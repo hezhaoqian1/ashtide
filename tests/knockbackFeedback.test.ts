@@ -9,6 +9,7 @@ import {
   KNOCKBACK_AFTERIMAGE_MAX_LIFE_MS,
   KNOCKBACK_AFTERIMAGE_MIN_LIFE_MS,
   KNOCKBACK_ASPHALT_HEX,
+  KNOCKBACK_BACKING_HEX,
   KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS,
   KNOCKBACK_CRIT_RIM_FLASH_HEX,
   KNOCKBACK_CRIT_RIM_STEADY_HEX,
@@ -17,7 +18,6 @@ import {
   KNOCKBACK_NORMAL_RIM_STEADY_HEX,
   KNOCKBACK_SKID_EMBER_STEADY_HEX,
   KNOCKBACK_SKID_NORMAL_FLASH_HEX,
-  KNOCKBACK_SKID_NORMAL_STEADY_HEX,
   KnockbackAfterimagePool,
   MAX_BOSS_HIT_RECOIL_PX,
   MAX_HIT_RECOIL_ENTRIES,
@@ -616,10 +616,15 @@ describe('KnockbackAfterimagePool', () => {
       expect(pool.getActiveSnapshots()[0]!.bright).toBe(false);
       const wgSuppressed = new MockWebGLGraphics();
       pool.render(wgSuppressed, HIGHWAY_BOUNDS, makeAccessibility(true, 1.0));
-      expect(wgSuppressed.triangles[0]!.color).toBe(KNOCKBACK_SKID_NORMAL_STEADY_HEX);
-      expect(wgSuppressed.triangles.slice(4).some((t) => t.color === KNOCKBACK_NORMAL_RIM_STEADY_HEX)).toBe(true);
-      expect(wgSuppressed.triangles.slice(4).some((t) => t.color === KNOCKBACK_NORMAL_RIM_FLASH_HEX)).toBe(false);
-      expect(wgSuppressed.triangles[0]!.color).not.toBe(KNOCKBACK_SKID_NORMAL_FLASH_HEX);
+      // R114-1: Suppressed (!bright) slot emits 0 dark backing & single unbacked leading steady rim silhouette
+      expect(wgSuppressed.triangles.some((t) => t.color === KNOCKBACK_BACKING_HEX)).toBe(false);
+      expect(wgSuppressed.triangles[0]!.color).toBe(KNOCKBACK_NORMAL_RIM_STEADY_HEX);
+      expect(wgSuppressed.triangles.some((t) => t.color === KNOCKBACK_NORMAL_RIM_FLASH_HEX)).toBe(
+        false,
+      );
+      expect(wgSuppressed.triangles.some((t) => t.color === KNOCKBACK_SKID_NORMAL_FLASH_HEX)).toBe(
+        false,
+      );
 
       // Expire suppressed slot and drain remaining 40ms with activeCount === 0 via tickBrightCooldown (wall-clock)
       pool.update(250, false); // active slots expire without touching cooldown
@@ -635,8 +640,10 @@ describe('KnockbackAfterimagePool', () => {
       expect(pool.getActiveSnapshots()[0]!.bright).toBe(true);
       const wgBright = new MockWebGLGraphics();
       pool.render(wgBright, HIGHWAY_BOUNDS, makeAccessibility(true, 1.0));
-      expect(wgBright.triangles[0]!.color).toBe(KNOCKBACK_SKID_NORMAL_FLASH_HEX);
-      expect(wgBright.triangles.slice(4).some((t) => t.color === KNOCKBACK_NORMAL_RIM_FLASH_HEX)).toBe(true);
+      const brightFgTris = wgBright.triangles.filter((t) => t.color !== KNOCKBACK_BACKING_HEX);
+      expect(wgBright.triangles[0]!.color).toBe(KNOCKBACK_BACKING_HEX);
+      expect(brightFgTris[0]!.color).toBe(KNOCKBACK_SKID_NORMAL_FLASH_HEX);
+      expect(brightFgTris.slice(4).some((t) => t.color === KNOCKBACK_NORMAL_RIM_FLASH_HEX)).toBe(true);
     });
 
     it('re-arms 340ms cooldown and clears stale burst suppression when reused tick fires after cooldown drains (P1)', () => {
@@ -767,8 +774,11 @@ describe('KnockbackAfterimagePool', () => {
       const wg = new MockWebGLGraphics();
       pool.render(wg, HIGHWAY_BOUNDS, DEFAULT_ACCESSIBILITY);
 
-      // 2 skid quads (4 tris) + 2 ghosts * (3 outer rim tris + 3 inner fill tris) = 16 tris
-      expect(wg.triangles).toHaveLength(16);
+      // Pass-1 dark backing: 2 skid quads (4 tris) + 2 ghost hull backings (6 tris) = 10 tris
+      // Pass-2 foreground: 2 skid quads (4 tris) + 2 ghosts * (3 outer rim + 3 inner fill) = 16 tris -> 26 total
+      expect(wg.triangles).toHaveLength(26);
+      expect(wg.triangles.slice(0, 10).every((t) => t.color === KNOCKBACK_BACKING_HEX)).toBe(true);
+      expect(wg.triangles.slice(10).every((t) => t.color !== KNOCKBACK_BACKING_HEX)).toBe(true);
       expect(wg.strokePathCalls).toBe(0);
       expect(wg.lineStyleCalls).toBe(0);
       expect(wg.fillRectCalls).toBe(0);
@@ -787,8 +797,11 @@ describe('KnockbackAfterimagePool', () => {
       const wg3 = new MockWebGLGraphics();
       pool.render(wg3, HIGHWAY_BOUNDS, DEFAULT_ACCESSIBILITY);
 
-      // 2 skid quads (4 tris) + 3 ghosts * 6 tris = 22 tris
-      expect(wg3.triangles).toHaveLength(22);
+      // Pass-1 dark backing: 2 skid quads (4 tris) + 3 ghost hull backings (9 tris) = 13 tris
+      // Pass-2 foreground: 2 skid quads (4 tris) + 3 ghosts * 6 tris = 22 tris -> 35 total
+      expect(wg3.triangles).toHaveLength(35);
+      expect(wg3.triangles.slice(0, 13).every((t) => t.color === KNOCKBACK_BACKING_HEX)).toBe(true);
+      expect(wg3.triangles.slice(13).every((t) => t.color !== KNOCKBACK_BACKING_HEX)).toBe(true);
       expect(wg3.strokePathCalls).toBe(0);
       expect(wg3.nonFiniteCalls).toBe(0);
     });
@@ -800,9 +813,12 @@ describe('KnockbackAfterimagePool', () => {
       const c2d = new MockCanvas2DGraphics();
       pool.render(c2d, HIGHWAY_BOUNDS, DEFAULT_ACCESSIBILITY);
 
-      // 2 skid quads (2 polys) + 3 ghosts * 6 fan tris (18 polys) = 20 filled polys
-      expect(c2d.polys).toHaveLength(20);
-      expect(c2d.fillPathCalls).toBe(20);
+      // Pass-1 dark backing: 2 skid quads (2 polys) + 3 ghost hull backings * 3 fan tris (9 polys) = 11 polys
+      // Pass-2 foreground: 2 skid quads (2 polys) + 3 ghosts * 6 fan tris (18 polys) = 20 polys -> 31 total
+      expect(c2d.polys).toHaveLength(31);
+      expect(c2d.fillPathCalls).toBe(31);
+      expect(c2d.polys.slice(0, 11).every((p) => p.color === KNOCKBACK_BACKING_HEX)).toBe(true);
+      expect(c2d.polys.slice(11).every((p) => p.color !== KNOCKBACK_BACKING_HEX)).toBe(true);
       expect(c2d.strokePathCalls).toBe(0);
       expect(c2d.lineStyleCalls).toBe(0);
       expect(c2d.fillRectCalls).toBe(0);
@@ -970,9 +986,9 @@ describe('KnockbackAfterimagePool', () => {
       const c2dEdge = new MockCanvas2DGraphics();
       pool.render(wgEdge, HIGHWAY_BOUNDS, DEFAULT_ACCESSIBILITY);
       pool.render(c2dEdge, HIGHWAY_BOUNDS, DEFAULT_ACCESSIBILITY);
-      // Only the 3 outer rims overlap minX=50; skids & inner fills are strictly <= 49.84 < 50
-      expect(wgEdge.fillStyleCalls).toBe(3);
-      expect(c2dEdge.fillStyleCalls).toBe(3);
+      // Only the 3 outer rims overlap minX=50 -> 1 batched Pass-1 backing fillStyle + 3 Pass-2 rim fillStyles = 4; skids & inner fills emit 0
+      expect(wgEdge.fillStyleCalls).toBe(4);
+      expect(c2dEdge.fillStyleCalls).toBe(4);
       expect(wgEdge.triangles.every((t) => t.color !== KNOCKBACK_FILL_DEFAULT_HEX)).toBe(true);
       expect(c2dEdge.polys.every((p) => p.color !== KNOCKBACK_FILL_DEFAULT_HEX)).toBe(true);
     });
@@ -1031,13 +1047,15 @@ describe('KnockbackAfterimagePool', () => {
       const c2dCombo = new MockCanvas2DGraphics();
       pool.render(wgCombo, HIGHWAY_BOUNDS, makeAccessibility(false, 1));
       pool.render(c2dCombo, HIGHWAY_BOUNDS, makeAccessibility(false, 1));
-      expect(wgCombo.triangles[0]!.color).toBe(KNOCKBACK_SKID_EMBER_STEADY_HEX);
-      expect(c2dCombo.polys[0]!.color).toBe(KNOCKBACK_SKID_EMBER_STEADY_HEX);
-      expect(wgCombo.triangles.slice(4).some((t) => t.color === KNOCKBACK_CRIT_RIM_STEADY_HEX)).toBe(
+      const wgComboFg = wgCombo.triangles.filter((t) => t.color !== KNOCKBACK_BACKING_HEX);
+      const c2dComboFg = c2dCombo.polys.filter((p) => p.color !== KNOCKBACK_BACKING_HEX);
+      expect(wgComboFg[0]!.color).toBe(KNOCKBACK_SKID_EMBER_STEADY_HEX);
+      expect(c2dComboFg[0]!.color).toBe(KNOCKBACK_SKID_EMBER_STEADY_HEX);
+      expect(wgComboFg.slice(4).some((t) => t.color === KNOCKBACK_CRIT_RIM_STEADY_HEX)).toBe(
         true,
       );
-      expect(wgCombo.triangles.slice(4).some((t) => t.color === customFill)).toBe(true);
-      expect(c2dCombo.polys.slice(2).some((p) => p.color === customFill)).toBe(true);
+      expect(wgComboFg.slice(4).some((t) => t.color === customFill)).toBe(true);
+      expect(c2dComboFg.slice(2).some((p) => p.color === customFill)).toBe(true);
 
       // Non-finite / out-of-range flashIntensity clamps cleanly to [0, 1]
       const wgNan = new MockWebGLGraphics();
@@ -1232,14 +1250,17 @@ describe('KnockbackAfterimagePool', () => {
           pool.render(wg, HIGHWAY_BOUNDS, acc);
           pool.render(c2d, HIGHWAY_BOUNDS, acc);
 
-          // Skid is drawn first (tris 0..3 on WebGL, polys 0..1 on Canvas2D)
-          const skidTri = wg.triangles[0]!;
-          const skidPoly = c2d.polys[0]!;
+          // Pass-1 dark backing strictly precedes Pass-2 foregrounds (skids first, then ghost rims/fills)
+          const wgFgTris = wg.triangles.filter((t) => t.color !== KNOCKBACK_BACKING_HEX);
+          const c2dFgPolys = c2d.polys.filter((p) => p.color !== KNOCKBACK_BACKING_HEX);
+          expect(wg.triangles[0]!.color).toBe(KNOCKBACK_BACKING_HEX);
+          const skidTri = wgFgTris[0]!;
+          const skidPoly = c2dFgPolys[0]!;
           expect(skidPoly.color).toBe(skidTri.color);
           expect(skidPoly.alpha).toBeCloseTo(skidTri.alpha, 8);
 
-          // Leading ghost rim is the highest-alpha non-fill ghost triangle
-          const ghostRimTris = wg.triangles
+          // Leading ghost rim is the highest-alpha non-fill foreground ghost triangle
+          const ghostRimTris = wgFgTris
             .slice(4)
             .filter((t) => t.color !== KNOCKBACK_FILL_DEFAULT_HEX);
           expect(ghostRimTris.length).toBeGreaterThan(0);
@@ -1292,8 +1313,9 @@ describe('KnockbackAfterimagePool', () => {
         // flashEnabled: false with flashIntensity: 1.0 must match flashIntensity: 0 exactly
         const wgDisabled = new MockWebGLGraphics();
         pool.render(wgDisabled, HIGHWAY_BOUNDS, makeAccessibility(false, 1.0));
-        const disabledSkid = wgDisabled.triangles[0]!;
-        const disabledPeakRim = wgDisabled.triangles
+        const wgDisabledFg = wgDisabled.triangles.filter((t) => t.color !== KNOCKBACK_BACKING_HEX);
+        const disabledSkid = wgDisabledFg[0]!;
+        const disabledPeakRim = wgDisabledFg
           .slice(4)
           .filter((t) => t.color !== KNOCKBACK_FILL_DEFAULT_HEX)
           .reduce((best, cur) => (cur.alpha > best.alpha ? cur : best));

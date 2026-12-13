@@ -2225,7 +2225,12 @@ export function applyExpansionCardEffect(
       em.cryoHotPenaltyPer10Pct = round4(clamp(sanitizeFinite(effect.hotFireRatePenaltyPer10Pct, CRYO_CFG.hotFireRatePenaltyPer10Pct, 0, 1), 0, 1));
       em.cryoOverheatLockReductionRatio = round4(clamp(sanitizeFinite(effect.overheatLockReductionRatio, CRYO_CFG.overheatLockReductionRatio, 0, 0.9), 0, 0.9));
       const spec = state.turret.spec;
-      state.turret.spec = { ...spec, coolRate: Math.max(0, round2(sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000) * sanitizeFinite(effect.passiveCoolMultiplier, CRYO_CFG.passiveCoolMultiplier, 0.05, 10))) };
+      const passiveCoolMult = sanitizeFinite(effect.passiveCoolMultiplier, CRYO_CFG.passiveCoolMultiplier, 0.05, 10);
+      state.turret.spec = { ...spec, coolRate: Math.max(0, round2(sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000) * passiveCoolMult)) };
+      if (passiveCoolMult < 1) {
+        const prevPermCoolPenalty = sanitizeFinite(cm.permanentPassiveCoolPenaltyMult, 1, 0, 1);
+        cm.permanentPassiveCoolPenaltyMult = round4(clamp(prevPermCoolPenalty * passiveCoolMult, 0, 1));
+      }
       state.turret.redlineMinRatio = lowMin; state.turret.redlineMaxRatio = lowMax;
       state.turret.inRedlineZone = isInRedlineZone(state.turret.heat, sanitizeFinite(state.turret.spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000), state.turret.overheated, lowMin, lowMax);
       break;
@@ -2422,6 +2427,10 @@ export function applyExpansionCardEffect(
       const spec = state.turret.spec;
       const prevCool = sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000);
       state.turret.spec = { ...spec, coolRate: Math.max(0, round4(prevCool * coolMult)) };
+      if (coolMult < 1) {
+        const prevPermCoolPenalty = sanitizeFinite(cm.permanentPassiveCoolPenaltyMult, 1, 0, 1);
+        cm.permanentPassiveCoolPenaltyMult = round4(clamp(prevPermCoolPenalty * coolMult, 0, 1));
+      }
       cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), shieldCap);
       const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
       const floorGrant = Math.min(cm.ventBarrierMax, shieldCap, tideStart);
@@ -2446,6 +2455,10 @@ export function applyExpansionCardEffect(
       const spec = state.turret.spec;
       const prevMaxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 1, 1_000_000);
       const maxHeatMult = round4(clamp(sanitizeFinite(effect.maxHeatMultiplier, THERMAL_SINK_CFG.maxHeatMultiplier, 0.1, 10), 0.1, 10));
+      if (maxHeatMult !== 1) {
+        const prevMaxHeatMult = sanitizeFinite(cm.maxHeatMultiplier, 1, 0.05, 10);
+        cm.maxHeatMultiplier = round4(clamp(prevMaxHeatMult * maxHeatMult, 0.05, 10));
+      }
       const nextMaxHeat = Math.max(1, round4(prevMaxHeat * maxHeatMult));
       const prevOverheatCool = sanitizeFinite(spec.overheatCoolRate, DEFAULT_TURRET_SPEC.overheatCoolRate, 0, 1_000_000);
       const nextOverheatCool =
@@ -3437,34 +3450,66 @@ function resolveSlagBleedDelayTicks(em: ExpansionCardModifiers): number {
   );
 }
 
-export function computeExpansionPassiveCoolMult(state: SimState, forContinuousFire = false): number {
-  const em = state.expansionMods;
-  if (em === undefined || state.turret.overheated) {
-    return 1;
-  }
-  let slagBleedMult = 1;
+function resolveSlagBleedCoolMult(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  forContinuousFire: boolean,
+): number {
   if (state.phase === 'combat' && em.hasSlagBleedCooler === true) {
     const delayTicks = resolveSlagBleedDelayTicks(em);
     if (forContinuousFire || sanitizeFinite(em.slagBleedCeaseTicks, 0, 0, 60_000) < delayTicks) {
-      slagBleedMult = clamp(
+      return clamp(
         sanitizeFinite(em.slagBleedFiringCoolMult, SLAG_BLEED_CFG.firingCoolMultiplier, 0, 10),
         0,
         10,
       );
-    } else if (
-      em.slagBleedActive === true ||
-      sanitizeFinite(state.turret.heat, 0, 0, 1_000_000) > 0
-    ) {
-      slagBleedMult = clamp(
+    }
+    if (em.slagBleedActive === true || sanitizeFinite(state.turret.heat, 0, 0, 1_000_000) > 0) {
+      return clamp(
         sanitizeFinite(em.slagBleedVentingCoolMult, SLAG_BLEED_CFG.ventingCoolMultiplier, 0, 10),
         0,
         10,
       );
     }
   }
-  const bulkheadMult = em.hasEmergencyBulkhead === true && em.bulkheadCoolPenaltyActive === true
-    ? clamp(sanitizeFinite(em.bulkheadPostTriggerCoolMult, BULKHEAD_CFG.postTriggerCoolMultiplier, 0.05, 10), 0.05, 10)
+  return 1;
+}
+
+function resolveBulkheadCoolMult(em: ExpansionCardModifiers): number {
+  return em.hasEmergencyBulkhead === true && em.bulkheadCoolPenaltyActive === true
+    ? clamp(
+        sanitizeFinite(em.bulkheadPostTriggerCoolMult, BULKHEAD_CFG.postTriggerCoolMultiplier, 0.05, 10),
+        0.05,
+        10,
+      )
     : 1;
+}
+
+/**
+ * Computes the penalty-only (<= 1) expansion passive cooling multiplier from #25 firing slow-cool
+ * and #53 post-trigger bulkhead slow-cool, explicitly excluding >1x boosts such as #51 slagPlateCoolMult
+ * and #25 venting acceleration. Used to scale #58 thermalSinkFlatCool without boost leaks.
+ */
+export function computeExpansionPassiveCoolPenaltyMult(
+  state: SimState,
+  forContinuousFire = false,
+): number {
+  const em = state.expansionMods;
+  if (em === undefined || state.turret.overheated) {
+    return 1;
+  }
+  const slagBleedMult = resolveSlagBleedCoolMult(state, em, forContinuousFire);
+  const bulkheadMult = resolveBulkheadCoolMult(em);
+  return Math.min(1, slagBleedMult) * Math.min(1, bulkheadMult);
+}
+
+export function computeExpansionPassiveCoolMult(state: SimState, forContinuousFire = false): number {
+  const em = state.expansionMods;
+  if (em === undefined || state.turret.overheated) {
+    return 1;
+  }
+  const slagBleedMult = resolveSlagBleedCoolMult(state, em, forContinuousFire);
+  const bulkheadMult = resolveBulkheadCoolMult(em);
   const maxHeat = sanitizeFinite(
     state.turret.spec.maxHeat,
     DEFAULT_TURRET_SPEC.maxHeat,

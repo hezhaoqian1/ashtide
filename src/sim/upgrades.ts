@@ -1891,6 +1891,10 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         ...spec,
         coolRate: Math.max(0, round2(baseCoolRate * passiveMult)),
       };
+      if (passiveMult < 1) {
+        const prevPermCoolPenalty = sanitizeFinite(cm.permanentPassiveCoolPenaltyMult ?? 1, 1, 0, 1);
+        cm.permanentPassiveCoolPenaltyMult = round4(clamp(prevPermCoolPenalty * passiveMult, 0, 1));
+      }
 
       const baseRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
       state.killHeatRefund = round2(
@@ -2067,6 +2071,21 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         baseColdDmg * sanitizeFinite(effect.coldDamageMultiplier, 1, 0, 100),
       );
 
+      if (effect.coldShieldDamageMultiplier !== undefined) {
+        const nextColdShieldMult = sanitizeFinite(effect.coldShieldDamageMultiplier, 1, 1, 1.6);
+        if (nextColdShieldMult > 1) {
+          const baseColdShieldMult = sanitizeFinite(
+            cm.coldBoreColdShieldDamageMult ?? 1,
+            1,
+            1,
+            1.6,
+          );
+          cm.coldBoreColdShieldDamageMult = round4(
+            clamp(baseColdShieldMult * nextColdShieldMult, 1, 1.6),
+          );
+        }
+      }
+
       const baseColdShred = sanitizeFinite(cm.coldBoreColdArmorShredBonus, 0, 0, 1);
       cm.coldBoreColdArmorShredBonus = round4(
         clamp(
@@ -2093,6 +2112,10 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         ...spec,
         coolRate: Math.max(0, round2(baseCoolRate * passiveMult)),
       };
+      if (passiveMult < 1) {
+        const prevPermCoolPenalty = sanitizeFinite(cm.permanentPassiveCoolPenaltyMult ?? 1, 1, 0, 1);
+        cm.permanentPassiveCoolPenaltyMult = round4(clamp(prevPermCoolPenalty * passiveMult, 0, 1));
+      }
       break;
     }
 
@@ -2690,7 +2713,12 @@ export function applyFieldTuning(
         1_000_000,
       );
       const capBonus = sanitizeFinite(effect.heatCapacityBonus, 0, 0, 100_000);
-      const nextMaxHeat = round2(baseMaxHeat + capBonus);
+      const maxHeatMult = sanitizeFinite(cm.maxHeatMultiplier ?? 1, 1, 0.05, 10);
+      const scaledCapBonus = maxHeatMult === 1 ? capBonus : round4(capBonus * maxHeatMult);
+      const nextMaxHeat =
+        maxHeatMult === 1
+          ? round2(baseMaxHeat + capBonus)
+          : round4(baseMaxHeat + scaledCapBonus);
       const baseOverheatCoolRate = sanitizeFinite(
         spec.overheatCoolRate,
         DEFAULT_TURRET_SPEC.overheatCoolRate,
@@ -2698,7 +2726,7 @@ export function applyFieldTuning(
         1_000_000,
       );
       const nextOverheatCoolRate =
-        baseMaxHeat > 0 && capBonus > 0
+        baseMaxHeat > 0 && scaledCapBonus > 0
           ? round4(Math.min(1_000_000, baseOverheatCoolRate * (nextMaxHeat / baseMaxHeat)))
           : baseOverheatCoolRate;
       state.turret.spec = {

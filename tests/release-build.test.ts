@@ -16,6 +16,13 @@ import { dirname, join, parse, resolve } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 import { build as viteBuild, createServer, type HtmlTagDescriptor, type Plugin } from 'vite';
 import { describe, expect, it } from 'vitest';
+import {
+  isDestroyedText,
+  isEligibleWebGLText,
+  setTextAndColorAtomic,
+  WebGLTextTextureCache,
+  type PhaserTextInternal,
+} from '../src/render/cachedWebGLText.ts';
 import { minifyInlineClassicScriptsInHtml } from '../tools/release/html-minify.ts';
 import { decodeBasicHtmlEntities } from '../tools/release/html-scanner.ts';
 import {
@@ -65,6 +72,7 @@ import {
   PHASER_SLIM_CANVAS_TEXTURE,
   PHASER_SLIM_COLOR,
   PHASER_SLIM_COMPONENTS_INDEX,
+  PHASER_SLIM_CONFIG,
   PHASER_SLIM_CREATE_DOM_CONTAINER,
   PHASER_SLIM_DATA_MANAGER,
   PHASER_SLIM_DEBUG_HEADER,
@@ -88,6 +96,9 @@ import {
   PHASER_SLIM_INPUT_MANAGER,
   PHASER_SLIM_INPUT_PLUGIN,
   PHASER_SLIM_KEY_COMBO,
+  PHASER_SLIM_KEYBOARD_PLUGIN,
+  PHASER_SLIM_TEXT,
+  PHASER_SLIM_TEXT_STYLE,
   PHASER_SLIM_LIST,
   PHASER_SLIM_LOADER_EVENTS,
   PHASER_SLIM_MAP,
@@ -537,6 +548,10 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(existsSync(PHASER_SLIM_CANVAS_TEXTURE)).toBe(true);
     expect(existsSync(PHASER_SLIM_INPUT_MANAGER)).toBe(true);
     expect(existsSync(PHASER_SLIM_POINTER)).toBe(true);
+    expect(existsSync(PHASER_SLIM_CONFIG)).toBe(true);
+    expect(existsSync(PHASER_SLIM_KEYBOARD_PLUGIN)).toBe(true);
+    expect(existsSync(PHASER_SLIM_TEXT)).toBe(true);
+    expect(existsSync(PHASER_SLIM_TEXT_STYLE)).toBe(true);
     const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
@@ -4824,6 +4839,1240 @@ describe('vite.config.ts build hardening & determinism', () => {
     ]) {
       expect(await loadHook!.call({} as never, invalidVirtualId)).toBeNull();
     }
+
+    // 15. Round-4J-1: Execute phaser-slim-config.cjs & phaser-slim-keyboard-plugin.cjs in VM
+    // 15a. phaser-slim-config.cjs
+    expect(
+      await resolveHook!.call(
+        {} as never,
+        './Config',
+        'D:/repo/node_modules/phaser/src/core/Game.js',
+        {} as never,
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-config.cjs').replace(/\\/g, '/'));
+    expect(
+      await resolveHook!.call(
+        {} as never,
+        './KeyboardPlugin',
+        'D:/repo/node_modules/phaser/src/input/keyboard/index.js',
+        {} as never,
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-keyboard-plugin.cjs').replace(/\\/g, '/'));
+    const cfgWin: Record<string, unknown> = {};
+    const loadSlimConfig = (winObj: Record<string, unknown> | undefined) => {
+      const mod: { exports: unknown } = { exports: {} };
+      const ctx = createContext({
+        module: mod,
+        exports: mod.exports,
+        ...(winObj !== undefined ? { window: winObj } : {}),
+        require: (id: string) => {
+          if (id === 'phaser/src/utils/Class.js') return makeExtendingClass;
+          if (id === 'phaser/src/const.js') return { AUTO: 0, CANVAS: 1, WEBGL: 2 };
+          if (id === 'phaser/src/plugins/DefaultPlugins.js') return { DefaultScene: ['InputPlugin', 'Clock'] };
+          if (id === 'phaser/src/device/index.js') return { input: { touch: true } };
+          if (id === 'phaser/src/utils/NOOP.js') return smNoop;
+          if (id === 'phaser/src/renderer/webgl/pipelines/const.js') return { MULTI_PIPELINE: 'MultiPipeline' };
+          if (id === 'phaser/src/display/color/ValueToColor.js') {
+            return (v: unknown) => ({ value: v, alpha: 255 });
+          }
+          throw new Error(`Unexpected Config require: ${id}`);
+        },
+      });
+      runInContext(readFileSync(PHASER_SLIM_CONFIG, 'utf8'), ctx);
+      return mod.exports as new (cfg?: unknown) => Record<string, unknown>;
+    };
+    const SlimConfig = loadSlimConfig(cfgWin);
+    const defaultCfg = new SlimConfig();
+    const nullCfg = new SlimConfig(null);
+    expect([defaultCfg.width, defaultCfg.height, defaultCfg.zoom, defaultCfg.scaleMode]).toEqual([1024, 768, 1, 0]);
+    expect([defaultCfg.antialias, defaultCfg.antialiasGL, defaultCfg.roundPixels, defaultCfg.pixelArt]).toEqual([true, true, false, false]);
+    expect([defaultCfg.clearBeforeRender, defaultCfg.premultipliedAlpha, defaultCfg.batchSize, defaultCfg.maxTextures]).toEqual([true, true, 4096, -1]);
+    expect([defaultCfg.inputKeyboard, defaultCfg.inputMouse, defaultCfg.inputTouch, defaultCfg.inputActivePointers]).toEqual([true, true, true, 1]);
+    expect([defaultCfg.inputMousePreventDefaultWheel, defaultCfg.inputTouchCapture, defaultCfg.inputWindowEvents]).toEqual([true, true, true]);
+    expect([defaultCfg.defaultPipeline, defaultCfg.autoMobilePipeline, defaultCfg.defaultPhysicsSystem]).toEqual(['MultiPipeline', true, false]);
+    expect(defaultCfg.preBoot).toBe(smNoop);
+    expect(defaultCfg.postBoot).toBe(smNoop);
+    expect(defaultCfg.inputKeyboardEventTarget).toBe(cfgWin);
+    expect(nullCfg.width).toBe(1024);
+    // Exact byte-for-byte base64 PNG parity with stock Phaser 3.90 core/Config.js
+    const stockCfgSource = readFileSync(resolve(PROJECT_ROOT, 'node_modules/phaser/src/core/Config.js'), 'utf8');
+    const stockPngPrefix = /var pngPrefix = '([^']+)';/.exec(stockCfgSource)![1]!;
+    const stockDefaultImg = stockPngPrefix + /'images\.default', pngPrefix \+ '([^']+)'/.exec(stockCfgSource)![1]!;
+    const stockMissingImg = stockPngPrefix + /'images\.missing', pngPrefix \+ '([^']+)'/.exec(stockCfgSource)![1]!;
+    const stockWhiteImg = /'images\.white', '([^']+)'/.exec(stockCfgSource)![1]!;
+    expect(defaultCfg.defaultImage).toBe(stockDefaultImg);
+    expect(defaultCfg.missingImage).toBe(stockMissingImg);
+    expect(defaultCfg.whiteImage).toBe(stockWhiteImg);
+    // 2-level scale/render override precedence, pixelArt/transparent coupling, input sub-objects, plugins & FORCE_WEBGL/CANVAS
+    const customCfg = new SlimConfig({
+      type: 1,
+      width: 800,
+      height: 600,
+      antialias: true,
+      backgroundColor: '#112233',
+      scale: {
+        width: 1280,
+        height: 720,
+        mode: 3,
+        autoCenter: 1,
+        autoRound: true,
+        min: { width: 320, height: 180 },
+        max: { width: 1920, height: 1080 },
+        snap: { width: 4, height: 4 },
+      },
+      render: { pixelArt: true, transparent: true, powerPreference: 'high-performance' },
+      input: {
+        activePointers: 3,
+        keyboard: { capture: [32] },
+        mouse: { preventDefaultWheel: false },
+        touch: { capture: false },
+      },
+      plugins: { global: [{ key: 'G' }], scene: [{ key: 'S' }], defaultMerge: ['Extra'] },
+    });
+    expect([customCfg.width, customCfg.height, customCfg.scaleMode, customCfg.autoCenter, customCfg.autoRound]).toEqual([1280, 720, 3, 1, true]);
+    expect([customCfg.minWidth, customCfg.maxHeight, customCfg.snapWidth]).toEqual([320, 1080, 4]);
+    expect([customCfg.antialias, customCfg.antialiasGL, customCfg.roundPixels, customCfg.pixelArt]).toEqual([false, false, true, true]);
+    expect(customCfg.backgroundColor).toEqual({ value: 0x000000, alpha: 0 });
+    expect(Boolean(customCfg.inputMouse)).toBe(true);
+    expect(customCfg.inputMousePreventDefaultWheel).toBe(false);
+    expect(customCfg.inputTouchCapture).toBe(false);
+    expect(customCfg.inputKeyboardCapture).toEqual([32]);
+    expect(customCfg.inputActivePointers).toBe(3);
+    expect(customCfg.defaultPlugins).toEqual(['InputPlugin', 'Clock', 'Extra']);
+    const disabledInCfg = new SlimConfig({
+      input: { keyboard: false, mouse: false, touch: false },
+      plugins: ['OnlyOne'],
+    });
+    expect([disabledInCfg.inputKeyboard, disabledInCfg.inputMouse, disabledInCfg.inputTouch]).toEqual([false, false, false]);
+    expect(disabledInCfg.defaultPlugins).toEqual(['OnlyOne']);
+    // [Audit R107 P2-1 & P2-3] Partial/null 2-level scale.min/max/snap fallback, zoom->pixelArt coupling, top-level scaleMode & plugins edge cases
+    const partialScaleCfg = new SlimConfig({
+      scaleMode: 3,
+      antialias: true,
+      min: { width: 320, height: 180 },
+      max: { width: 1920, height: 1080 },
+      snap: { width: 8, height: 4 },
+      scale: { min: { width: 640 }, max: null, snap: { height: 16 } },
+      render: { antialias: false },
+      plugins: { default: ['CustomOnly'] },
+    });
+    expect([partialScaleCfg.minWidth, partialScaleCfg.minHeight]).toEqual([640, 180]);
+    expect([partialScaleCfg.maxWidth, partialScaleCfg.maxHeight]).toEqual([1920, 1080]);
+    expect([partialScaleCfg.snapWidth, partialScaleCfg.snapHeight]).toEqual([8, 16]);
+    expect(partialScaleCfg.scaleMode).toBe(3);
+    expect([partialScaleCfg.antialias, partialScaleCfg.pixelArt]).toEqual([false, false]);
+    expect(partialScaleCfg.defaultPlugins).toEqual(['CustomOnly']);
+    const zoomPixelArtCfg = new SlimConfig({ zoom: 2 });
+    expect([zoomPixelArtCfg.pixelArt, zoomPixelArtCfg.antialias, zoomPixelArtCfg.roundPixels]).toEqual([true, false, true]);
+    const zoomNoPixelArtCfg = new SlimConfig({ zoom: 2, render: { pixelArt: false }, plugins: new Date() });
+    expect([zoomNoPixelArtCfg.pixelArt, zoomNoPixelArtCfg.antialias]).toEqual([false, true]);
+    expect(zoomNoPixelArtCfg.defaultPlugins).toEqual(['InputPlugin', 'Clock']);
+    cfgWin.FORCE_WEBGL = true;
+    expect(new SlimConfig({ type: 1 }).renderType).toBe(2);
+    delete cfgWin.FORCE_WEBGL;
+    cfgWin.FORCE_CANVAS = true;
+    expect(new SlimConfig({ type: 2 }).renderType).toBe(1);
+    delete cfgWin.FORCE_CANVAS;
+    // SSR safe when window is undefined
+    const SsrConfig = loadSlimConfig(undefined);
+    expect(new SsrConfig().inputKeyboardEventTarget).toBeNull();
+
+    // 15b. phaser-slim-keyboard-plugin.cjs
+    const kbRegistered: Array<[string, unknown, string, string, string]> = [];
+    const kbKeyEvents: Array<string> = [];
+    class MockKbKey {
+      plugin: unknown;
+      keyCode: number;
+      isDown = false;
+      emitOnRepeat = false;
+      destroyed = false;
+      resetCount = 0;
+      constructor(plugin: unknown, code: number) {
+        this.plugin = plugin;
+        this.keyCode = code;
+      }
+      setEmitOnRepeat(v: boolean) { this.emitOnRepeat = v; return this; }
+      onDown(ev: { keyCode: number }) { this.isDown = true; kbKeyEvents.push(`down:${ev.keyCode}`); }
+      onUp(ev: { keyCode: number }) { this.isDown = false; kbKeyEvents.push(`up:${ev.keyCode}`); }
+      reset() { this.isDown = false; this.resetCount += 1; }
+      destroy() { this.destroyed = true; }
+    }
+    const SlimKeyboardPlugin = runCjsStub(PHASER_SLIM_KEYBOARD_PLUGIN, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return makeExtendingClass;
+      if (id === 'phaser/src/events/EventEmitter.js') return TinyEmitter;
+      if (id === 'phaser/src/input/keyboard/events/index.js') return { ANY_KEY_DOWN: 'keydown', ANY_KEY_UP: 'keyup' };
+      if (id === 'phaser/src/core/events/index.js') return { BLUR: 'blur' };
+      if (id === 'phaser/src/input/events/index.js') {
+        return { BOOT: 'boot', START: 'start', SHUTDOWN: 'shutdown', DESTROY: 'destroy', MANAGER_PROCESS: 'process' };
+      }
+      if (id === 'phaser/src/input/InputPluginCache.js') {
+        return { register: (a: string, b: unknown, c: string, d: string, e: string) => kbRegistered.push([a, b, c, d, e]) };
+      }
+      if (id === 'phaser/src/input/keyboard/keys/Key.js') return MockKbKey;
+      if (id === 'phaser/src/scene/events/index.js') return { PAUSE: 'pause', SLEEP: 'sleep' };
+      throw new Error(`Unexpected KeyboardPlugin require: ${id}`);
+    }) as new (sceneInputPlugin: unknown) => Record<string, unknown>;
+    expect(kbRegistered).toHaveLength(1);
+    expect([kbRegistered[0]![0], kbRegistered[0]![2], kbRegistered[0]![3], kbRegistered[0]![4]]).toEqual([
+      'KeyboardPlugin', 'keyboard', 'keyboard', 'inputKeyboard',
+    ]);
+    const kbPluginEvents = new TinyEmitter();
+    const kbManagerEvents = new TinyEmitter();
+    const kbGameEvents = new TinyEmitter();
+    const kbSceneEvents = new TinyEmitter();
+    let externalBlurCalls = 0;
+    kbGameEvents.on('blur', () => { externalBlurCalls += 1; });
+    const kbCapturesAdded: unknown[] = [];
+    const kbCapturesRemoved: unknown[] = [];
+    const kbQueue: Array<Record<string, unknown>> = [];
+    const kbManager = {
+      queue: kbQueue,
+      addCapture: (c: unknown) => kbCapturesAdded.push(c),
+      removeCapture: (c: unknown) => kbCapturesRemoved.push(c),
+    };
+    const kbHost = {
+      systems: { game: { events: kbGameEvents } },
+      scene: { sys: { settings: { input: { keyboard: { capture: [32] } } }, events: kbSceneEvents, canInput: () => true } },
+      manager: { keyboard: kbManager, events: kbManagerEvents },
+      pluginEvents: kbPluginEvents,
+    };
+    const kbPlugin = new SlimKeyboardPlugin(kbHost);
+    kbPluginEvents.emit('boot');
+    expect(kbCapturesAdded).toEqual([[32]]);
+    kbPluginEvents.emit('start');
+    expect((kbPlugin.isActive as () => boolean)()).toBe(true);
+    const spaceKey = (kbPlugin.addKey as (k: number, cap?: boolean) => MockKbKey)(32, true);
+    const wKey = (kbPlugin.addKey as (k: number, cap?: boolean) => MockKbKey)(87, false);
+    expect(spaceKey.keyCode).toBe(32);
+    expect(wKey.keyCode).toBe(87);
+    expect((kbPlugin.addKey as (k: unknown) => unknown)(32.5)).toBeNull();
+    expect((kbPlugin.addKey as (k: unknown) => unknown)(-1)).toBeNull();
+    expect(() => (kbPlugin.addKey as (k: unknown) => unknown)('SPACE')).toThrow(/KeyboardPlugin\.addKey\(string\)/);
+    expect(() => (kbPlugin.removeKey as (k: unknown) => unknown)('SPACE')).toThrow(/KeyboardPlugin\.removeKey\(string\)/);
+    const anyEvents: string[] = [];
+    (kbPlugin.on as (e: string, fn: (ev: { keyCode: number }) => void) => void)('keydown', (ev) => anyEvents.push(`anyDown:${ev.keyCode}`));
+    (kbPlugin.on as (e: string, fn: (ev: { keyCode: number }) => void) => void)('keyup', (ev) => anyEvents.push(`anyUp:${ev.keyCode}`));
+    kbQueue.push(
+      { keyCode: 32, type: 'keydown', timeStamp: 10 },
+      { keyCode: 32, type: 'keydown', timeStamp: 10 }, // duplicate event -> bailed out
+      { keyCode: 32, type: 'keydown', timeStamp: 20 }, // repeat -> key.onDown runs, ANY_KEY_DOWN suppressed
+      { keyCode: 32, type: 'keyup', timeStamp: 30 },
+    );
+    kbManagerEvents.emit('process');
+    expect(kbKeyEvents).toEqual(['down:32', 'down:32', 'up:32']);
+    expect(anyEvents).toEqual(['anyDown:32', 'anyUp:32']);
+    kbQueue.length = 0;
+    kbGameEvents.emit('blur');
+    kbSceneEvents.emit('pause');
+    expect(spaceKey.resetCount).toBe(2);
+    // Ashtide's exact removeKey(KeyInstance, destroy=true, removeCapture=true) teardown path + numeric removeKey & addKey(KeyInstance)
+    (kbPlugin.removeKey as (k: unknown, d: boolean, rc: boolean) => unknown)(spaceKey, true, true);
+    expect(spaceKey.plugin).toBeNull();
+    expect(spaceKey.destroyed).toBe(true);
+    expect(kbCapturesRemoved).toEqual([32]);
+    const reAddedKey = new MockKbKey(kbPlugin, 65);
+    expect((kbPlugin.addKey as (k: unknown, cap?: boolean) => unknown)(reAddedKey, false)).toBe(reAddedKey);
+    (kbPlugin.removeKey as (k: number, d: boolean, rc: boolean) => unknown)(65, true, false);
+    expect(reAddedKey.destroyed).toBe(true);
+    // [Audit R107 P2-2] Per-key 'keydown-*'/'keyup-*' listeners MUST fail fast instead of silently never firing
+    for (const evName of ['keydown-SPACE', 'keyup-ESC']) {
+      expect(() => (kbPlugin.on as (e: string, fn: () => void) => unknown)(evName, () => {})).toThrow(
+        /Input\.Keyboard\.KeyboardPlugin\.on\([\s\S]*ASHTIDE_PHASER_MODE=full/,
+      );
+      expect(() => (kbPlugin.once as (e: string, fn: () => void) => unknown)(evName, () => {})).toThrow(
+        /Input\.Keyboard\.KeyboardPlugin\.once\([\s\S]*ASHTIDE_PHASER_MODE=full/,
+      );
+      expect(() => (kbPlugin.addListener as (e: string, fn: () => void) => unknown)(evName, () => {})).toThrow(
+        /Input\.Keyboard\.KeyboardPlugin\.addListener\([\s\S]*ASHTIDE_PHASER_MODE=full/,
+      );
+    }
+    // [Audit R107 P1-1] Multi-scene stopPropagation() on ev0 MUST stop ev0 (NOT mutate ev1.cancelled via shared var event!)
+    const sceneBEvents = new TinyEmitter();
+    const sceneBPluginEvents = new TinyEmitter();
+    const kbPluginB = new SlimKeyboardPlugin({
+      systems: { game: { events: kbGameEvents } },
+      scene: { sys: { settings: { input: {} }, events: sceneBEvents, canInput: () => true } },
+      manager: { keyboard: kbManager, events: kbManagerEvents },
+      pluginEvents: sceneBPluginEvents,
+    });
+    sceneBPluginEvents.emit('boot');
+    sceneBPluginEvents.emit('start');
+    const bKeyW = (kbPluginB.addKey as (k: number, cap?: boolean) => MockKbKey)(87, false);
+    const bKeyE = (kbPluginB.addKey as (k: number, cap?: boolean) => MockKbKey)(69, false);
+    const bAnyLog: number[] = [];
+    let bStopTriggerArmed = true;
+    const origBOnDown = bKeyW.onDown.bind(bKeyW);
+    bKeyW.onDown = (ev: { keyCode: number; stopPropagation?: () => void }) => {
+      origBOnDown(ev);
+      if (bStopTriggerArmed && ev.stopPropagation) {
+        bStopTriggerArmed = false;
+        ev.stopPropagation();
+      }
+    };
+    (kbPluginB.on as (e: string, fn: (ev: { keyCode: number }) => void) => void)('keydown', (ev) => bAnyLog.push(ev.keyCode));
+    kbQueue.push(
+      { keyCode: 87, type: 'keydown', timeStamp: 100 },
+      { keyCode: 69, type: 'keydown', timeStamp: 101 },
+    );
+    kbManagerEvents.emit('process');
+    // Scene B stopped ev0 (87) -> ev0 MUST NOT emit ANY_KEY_DOWN on B, and ev1 (69) MUST still reach B (not corrupted by ev0!)
+    expect(bAnyLog).toEqual([69]);
+    expect(bKeyE.isDown).toBe(true);
+    kbQueue.length = 0;
+    // [Audit R107 P1-2] Re-entrant queue clear & disable inside update() MUST NOT crash or dispatch remaining events
+    const bKeyR = (kbPluginB.addKey as (k: number, cap?: boolean) => MockKbKey)(82, false);
+    const bKeyT = (kbPluginB.addKey as (k: number, cap?: boolean) => MockKbKey)(84, false);
+    let rClearedQueue = false;
+    bKeyR.onDown = () => {
+      rClearedQueue = true;
+      kbQueue.length = 0;
+      kbPluginB.enabled = false;
+    };
+    bAnyLog.length = 0;
+    kbQueue.push(
+      { keyCode: 82, type: 'keydown', timeStamp: 200 },
+      { keyCode: 84, type: 'keydown', timeStamp: 201 },
+    );
+    expect(() => (kbPluginB.update as () => void)()).not.toThrow();
+    expect(rClearedQueue).toBe(true);
+    expect(bKeyT.isDown).toBe(false);
+    expect(bAnyLog).toEqual([]);
+    kbPluginB.enabled = true;
+    // SceneEvents.SLEEP resets keys & boot({ keyboard: false }) disables plugin
+    sceneBEvents.emit('sleep');
+    expect(bKeyE.resetCount).toBe(1);
+    const disabledKbEvents = new TinyEmitter();
+    const disabledKb = new SlimKeyboardPlugin({
+      ...kbHost,
+      scene: { sys: { settings: { input: { keyboard: false } }, events: new TinyEmitter(), canInput: () => true } },
+      pluginEvents: disabledKbEvents,
+    });
+    disabledKbEvents.emit('boot');
+    expect(disabledKb.enabled).toBe(false);
+    (disabledKb.destroy as () => void)();
+    for (const prunedKbMethod of [
+      'getCaptures', 'enableGlobalCapture', 'disableGlobalCapture', 'clearCaptures',
+      'createCursorKeys', 'addKeys', 'createCombo', 'checkDown',
+    ]) {
+      expect(() => (kbPlugin[prunedKbMethod] as () => void)()).toThrow(
+        new RegExp(`Input\\.Keyboard\\.KeyboardPlugin\\.${prunedKbMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    // [Audit R107 P2-3] shutdown() on plugin #1 MUST NOT strip plugin #2's shared resetKeys listener on game.events BLUR!
+    const bResetBeforeA = bKeyE.resetCount;
+    kbPluginEvents.emit('shutdown');
+    expect(wKey.destroyed).toBe(true);
+    expect(kbCapturesRemoved).toEqual([32]);
+    kbGameEvents.emit('blur');
+    expect(externalBlurCalls).toBe(2);
+    expect(bKeyE.resetCount).toBe(bResetBeforeA + 1);
+    expect(kbManagerEvents.listeners.get('process')?.length ?? 0).toBe(1);
+    sceneBPluginEvents.emit('destroy');
+    expect(kbManagerEvents.listeners.get('process')?.length ?? 0).toBe(0);
+    // Pre-boot destroy() detaches BOOT/START listeners cleanly and is idempotent
+    const preKbPluginEvents = new TinyEmitter();
+    const preKbPlugin = new SlimKeyboardPlugin({ ...kbHost, pluginEvents: preKbPluginEvents });
+    (preKbPlugin.destroy as () => void)();
+    expect(preKbPluginEvents.listeners.get('boot')?.length ?? 0).toBe(0);
+    expect(preKbPluginEvents.listeners.get('start')?.length ?? 0).toBe(0);
+    expect(() => (preKbPlugin.destroy as () => void)()).not.toThrow();
+    kbPluginEvents.emit('destroy');
+    expect(kbPlugin.manager).toBeNull();
+
+    // 16. Round-4K-1: Execute phaser-slim-text-style.cjs & phaser-slim-text.cjs in VM
+    const textSlimResolve = (
+      createPhaserSlimInternalsPlugin(customRoot).resolveId as (
+        source: string,
+        importer?: string,
+      ) => Promise<string | null>
+    );
+    expect(await textSlimResolve('phaser/src/gameobjects/text/Text.js')).toBe(
+      resolve(customRoot, 'tools/release/phaser-slim-text.cjs').replace(/\\/g, '/'),
+    );
+    expect(await textSlimResolve('phaser/src/gameobjects/text/TextStyle.js')).toBe(
+      resolve(customRoot, 'tools/release/phaser-slim-text-style.cjs').replace(/\\/g, '/'),
+    );
+    expect(
+      await textSlimResolve(
+        './TextStyle',
+        `${customRoot.replace(/\\/g, '/')}/node_modules/phaser/src/gameobjects/text/Text.js`,
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-text-style.cjs').replace(/\\/g, '/'));
+
+    const realPhaserClass = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => ({}));
+    const realPhaserGetValue = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/object/GetValue.js'),
+      () => ({}),
+    );
+    const realGetTextSize = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/text/GetTextSize.js'),
+      () => ({}),
+    );
+
+    // 16a. phaser-slim-text-style.cjs
+    let measureTextCalls = 0;
+    const observedMeasuredFonts: string[] = [];
+    const mockMeasureText = (styleObj: Record<string, unknown>) => {
+      measureTextCalls += 1;
+      // [Audit R109 P2] Verify _font, testString, baselineX, and baselineY are synced BEFORE MeasureText(this) runs
+      const expectedFont = [styleObj.fontStyle, styleObj.fontSize, styleObj.fontFamily].join(' ').trim();
+      expect(styleObj._font).toBe(expectedFont);
+      expect(typeof styleObj.testString).toBe('string');
+      expect(styleObj.baselineX).toBe(1.2);
+      expect(styleObj.baselineY).toBe(1.4);
+      observedMeasuredFonts.push(String(styleObj._font));
+      const fs = Number.parseFloat(String(styleObj.fontSize ?? '16px')) || 16;
+      return { ascent: Math.round(fs * 0.8), descent: Math.round(fs * 0.2), fontSize: fs };
+    };
+    // [Audit R109 P1 #1] Load SlimTextStyle with an Object.create counter inside its VM realm to prove 0 heap-map allocations on setStyle() hot path
+    let textStyleObjectCreateCalls = 0;
+    const textStyleVmCtx = createContext({});
+    runInContext(
+      `var __origObjectCreate = Object.create; Object.create = function () { __onObjectCreate(); return __origObjectCreate.apply(Object, arguments); };`,
+      Object.assign(textStyleVmCtx, {
+        __onObjectCreate: () => {
+          textStyleObjectCreateCalls += 1;
+        },
+      }),
+    );
+    const textStyleMod: { exports: unknown } = { exports: {} };
+    (
+      runInContext(
+        `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_TEXT_STYLE, 'utf8')}\n})`,
+        textStyleVmCtx,
+      ) as (req: (id: string) => unknown, m: unknown, e: unknown) => void
+    )(
+      (id) => {
+        if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+        if (id === 'phaser/src/utils/object/GetValue.js') return realPhaserGetValue;
+        if (id === 'phaser/src/gameobjects/text/MeasureText.js') return mockMeasureText;
+        throw new Error(`Unexpected TextStyle require: ${id}`);
+      },
+      textStyleMod,
+      textStyleMod.exports,
+    );
+    const SlimTextStyle = textStyleMod.exports as new (text: unknown, style?: unknown) => Record<string, unknown>;
+    const realGetAdvancedValue = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/object/GetAdvancedValue.js'),
+      (id) => {
+        if (id === './GetValue') return realPhaserGetValue;
+        if (id === '../../math') return {};
+        throw new Error(`Unexpected GetAdvancedValue require: ${id}`);
+      },
+    );
+    const StockTextStyle = runCjsStub(
+      resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/text/TextStyle.js'),
+      (id) => {
+        if (id === '../../utils/Class') return realPhaserClass;
+        if (id === '../../utils/object/GetAdvancedValue') return realGetAdvancedValue;
+        if (id === '../../utils/object/GetValue') return realPhaserGetValue;
+        if (id === './MeasureText') return mockMeasureText;
+        throw new Error(`Unexpected stock TextStyle require: ${id}`);
+      },
+    ) as new (text: unknown, style?: unknown) => Record<string, unknown>;
+
+    let parentUpdateTextCalls = 0;
+    const fakeTextParent = {
+      updateText: () => {
+        parentUpdateTextCalls += 1;
+        return fakeTextParent;
+      },
+    };
+    const defaultStyle = new SlimTextStyle(fakeTextParent);
+    expect(measureTextCalls).toBe(1);
+    expect(parentUpdateTextCalls).toBe(0);
+    // Exact 26 stock defaults including stock TextStyle.js:34 & AshtideScene.ts:11047 testString codepoints
+    expect(defaultStyle.fontFamily).toBe('Courier');
+    expect(defaultStyle.fontSize).toBe('16px');
+    expect(defaultStyle.fontStyle).toBe('');
+    expect(defaultStyle.backgroundColor).toBeNull();
+    expect(defaultStyle.color).toBe('#fff');
+    expect(defaultStyle.stroke).toBe('#fff');
+    expect(defaultStyle.strokeThickness).toBe(0);
+    expect(defaultStyle.shadowOffsetX).toBe(0);
+    expect(defaultStyle.shadowOffsetY).toBe(0);
+    expect(defaultStyle.shadowColor).toBe('#000');
+    expect(defaultStyle.shadowBlur).toBe(0);
+    expect(defaultStyle.shadowStroke).toBe(false);
+    expect(defaultStyle.shadowFill).toBe(false);
+    expect(defaultStyle.align).toBe('left');
+    expect(defaultStyle.maxLines).toBe(0);
+    expect(defaultStyle.fixedWidth).toBe(0);
+    expect(defaultStyle.fixedHeight).toBe(0);
+    expect(defaultStyle.resolution).toBe(0);
+    expect(defaultStyle.rtl).toBe(false);
+    expect(defaultStyle.testString).toBe('|M\u00c3\u2030qgy');
+    expect(defaultStyle.baselineX).toBe(1.2);
+    expect(defaultStyle.baselineY).toBe(1.4);
+    expect(defaultStyle.wordWrapWidth).toBeNull();
+    expect(defaultStyle.wordWrapCallback).toBeNull();
+    expect(defaultStyle.wordWrapCallbackScope).toBeNull();
+    expect(defaultStyle.wordWrapUseAdvanced).toBe(false);
+    expect(defaultStyle._font).toBe('16px Courier');
+
+    // Stock parity: numeric fontSize, nested frozen shadow toggling (incl. falsy 0/false), fill alias, metrics bypass,
+    // GetAdvancedValue null fallback vs wordWrapCallback null clearing, and CanvasGradient-like fill object
+    const critShadow = Object.freeze({
+      offsetX: 0,
+      offsetY: 2.5,
+      color: '#111',
+      blur: 0,
+      stroke: true,
+      fill: true,
+    });
+    const resetShadow = Object.freeze({
+      offsetX: 0,
+      offsetY: 0,
+      color: '#000',
+      blur: 0,
+      stroke: false,
+      fill: false,
+    });
+    const wrapCb = (t: string) => t;
+    const wrapScope = { tag: 'scope' };
+    const preMetrics = { ascent: 20, descent: 6, fontSize: 26 };
+    measureTextCalls = 0;
+    parentUpdateTextCalls = 0;
+    expect(
+      (defaultStyle.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(
+        {
+          fontFamily: 'Bahnschrift',
+          fontSize: 26,
+          fontStyle: '900',
+          fill: '#fbbf24',
+          backgroundColor: '#12141a',
+          stroke: '#000',
+          strokeThickness: 6,
+          resolution: 2,
+          align: 'center',
+          shadow: critShadow,
+          wordWrap: { width: 428, callback: wrapCb, callbackScope: wrapScope },
+          metrics: preMetrics,
+        },
+        false,
+        false,
+      ),
+    ).toBe(fakeTextParent);
+    expect(measureTextCalls).toBe(0);
+    expect(parentUpdateTextCalls).toBe(0);
+    expect(defaultStyle.fontSize).toBe('26px');
+    expect(defaultStyle._font).toBe('900 26px Bahnschrift');
+    expect(defaultStyle.color).toBe('#fbbf24');
+    expect(defaultStyle.shadowOffsetY).toBe(2.5);
+    expect(defaultStyle.shadowStroke).toBe(true);
+    expect(defaultStyle.shadowFill).toBe(true);
+    expect(defaultStyle.wordWrapWidth).toBe(428);
+    expect(defaultStyle.wordWrapCallback).toBe(wrapCb);
+    expect(defaultStyle.wordWrapCallbackScope).toBe(wrapScope);
+    const copiedMetrics = (defaultStyle.getTextMetrics as () => Record<string, number>)();
+    expect(copiedMetrics).toEqual(preMetrics);
+    expect(copiedMetrics).not.toBe(defaultStyle.metrics);
+
+    // Toggle shadow back to falsy defaults + phaserDamageNumbers null-metrics forced MeasureText with updateText=false
+    defaultStyle.metrics = null;
+    (defaultStyle.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(
+      {
+        shadow: resetShadow,
+        color: null,
+        backgroundColor: null,
+        wordWrap: { width: 0, callback: null, callbackScope: null },
+        metrics: undefined,
+      },
+      false,
+      false,
+    );
+    expect(measureTextCalls).toBe(1);
+    expect(parentUpdateTextCalls).toBe(0);
+    expect(defaultStyle.shadowOffsetY).toBe(0);
+    expect(defaultStyle.shadowStroke).toBe(false);
+    expect(defaultStyle.shadowFill).toBe(false);
+    // GetAdvancedValue null fallback preserves prior color & backgroundColor when setDefaults=false,
+    // while GetValue for wordWrapCallback/Scope accepts explicit null to clear them
+    expect(defaultStyle.color).toBe('#fbbf24');
+    expect(defaultStyle.backgroundColor).toBe('#12141a');
+    expect(defaultStyle.wordWrapCallback).toBeNull();
+    expect(defaultStyle.wordWrapCallbackScope).toBeNull();
+
+    // CanvasGradient-like plain object (without randInt/randFloat) passes through cleanly
+    const fakeGradient = { addColorStop: () => undefined };
+    (defaultStyle.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(
+      { color: fakeGradient, metrics: preMetrics },
+      false,
+      false,
+    );
+    expect(defaultStyle.color).toBe(fakeGradient);
+
+    // Live style mutators & Canvas2D sync helpers
+    (defaultStyle.setFontSize as (sz: number | string) => unknown)(26);
+    expect(measureTextCalls).toBe(1); // unchanged '26px' -> no-op
+    expect(parentUpdateTextCalls).toBe(0);
+    (defaultStyle.setFontSize as (sz: number | string) => unknown)(18);
+    expect(defaultStyle.fontSize).toBe('18px');
+    expect(defaultStyle._font).toBe('900 18px Bahnschrift');
+    expect(measureTextCalls).toBe(2);
+    expect(parentUpdateTextCalls).toBe(1);
+    (defaultStyle.setBackgroundColor as (c: string | null) => unknown)(null);
+    expect(defaultStyle.backgroundColor).toBeNull();
+    (defaultStyle.setColor as (c: string) => unknown)('#e2e8f0');
+    expect(defaultStyle.color).toBe('#e2e8f0');
+    (defaultStyle.setResolution as (r: number) => unknown)(3);
+    expect(defaultStyle.resolution).toBe(3);
+    expect(parentUpdateTextCalls).toBe(4);
+
+    const styleCtx: Record<string, unknown> = {};
+    (defaultStyle.syncFont as (c: unknown, ctx: Record<string, unknown>) => void)(null, styleCtx);
+    expect(styleCtx.font).toBe('900 18px Bahnschrift');
+    (defaultStyle.syncStyle as (c: unknown, ctx: Record<string, unknown>) => void)(null, styleCtx);
+    expect(styleCtx.textBaseline).toBe('alphabetic');
+    expect(styleCtx.fillStyle).toBe('#e2e8f0');
+    expect(styleCtx.strokeStyle).toBe('#000');
+    expect(styleCtx.lineWidth).toBe(6);
+    expect(styleCtx.lineCap).toBe('round');
+    expect(styleCtx.lineJoin).toBe('round');
+    defaultStyle.shadowOffsetX = 1;
+    defaultStyle.shadowOffsetY = 2;
+    defaultStyle.shadowColor = '#222';
+    defaultStyle.shadowBlur = 4;
+    (defaultStyle.syncShadow as (ctx: Record<string, unknown>, on: boolean) => void)(styleCtx, true);
+    expect([styleCtx.shadowOffsetX, styleCtx.shadowOffsetY, styleCtx.shadowColor, styleCtx.shadowBlur]).toEqual([
+      1, 2, '#222', 4,
+    ]);
+    (defaultStyle.syncShadow as (ctx: Record<string, unknown>, on: boolean) => void)(styleCtx, false);
+    expect([styleCtx.shadowOffsetX, styleCtx.shadowOffsetY, styleCtx.shadowColor, styleCtx.shadowBlur]).toEqual([
+      0, 0, 0, 0,
+    ]);
+
+    // [Audit R109 P1 #1] Hot-path setStyle() MUST allocate 0 Object.create() maps (phaserDamageNumbers reuse loop)
+    const objCreateBeforeHotPath = textStyleObjectCreateCalls;
+    for (let i = 0; i < 16; i += 1) {
+      (defaultStyle.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(
+        {
+          fontSize: i % 2 === 0 ? '26px' : '32px',
+          color: i % 2 === 0 ? '#fde047' : '#e2e8f0',
+          shadow: i % 2 === 0 ? critShadow : resetShadow,
+          metrics: preMetrics,
+        },
+        false,
+        false,
+      );
+    }
+    expect(textStyleObjectCreateCalls - objCreateBeforeHotPath).toBe(0);
+    // Restore expected state after hot-path check
+    (defaultStyle.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(
+      { fontSize: '18px', color: '#e2e8f0', align: 'center', shadow: resetShadow, metrics: preMetrics },
+      false,
+      false,
+    );
+
+    // [Audit R109 P3 #5] Explicit { font: undefined } must NOT throw (matches stock TextStyle.js)
+    expect(() =>
+      (defaultStyle.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(
+        { font: undefined, color: '#cbd5e1', metrics: preMetrics },
+        false,
+        false,
+      ),
+    ).not.toThrow();
+    expect(defaultStyle.color).toBe('#cbd5e1');
+    (defaultStyle.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(
+      { color: '#e2e8f0', metrics: preMetrics },
+      false,
+      false,
+    );
+
+    // [Audit R109 P1 #1] Re-entrant setStyle() invoked from a style property getter must not corrupt outer staging
+    const reentrantStyle: Record<string, unknown> = { color: '#38bdf8', metrics: preMetrics };
+    let reentrantTriggered = false;
+    Object.defineProperty(reentrantStyle, 'strokeThickness', {
+      enumerable: true,
+      get() {
+        if (!reentrantTriggered) {
+          reentrantTriggered = true;
+          (defaultStyle.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(
+            { color: '#ff0000', strokeThickness: 9, metrics: preMetrics },
+            false,
+            false,
+          );
+        }
+        return 4;
+      },
+    });
+    (defaultStyle.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(reentrantStyle, false, false);
+    expect(reentrantTriggered).toBe(true);
+    expect(defaultStyle.color).toBe('#38bdf8');
+    expect(defaultStyle.strokeThickness).toBe(4);
+    (defaultStyle.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(
+      { color: '#e2e8f0', strokeThickness: 6, metrics: preMetrics },
+      false,
+      false,
+    );
+
+    // [Audit R109 P2 #4] Differential parity vs stock Phaser 3.90 TextStyle.js across live config & mutator sequence
+    const stockParent = { updateText: () => stockParent };
+    const slimParityParent = { updateText: () => slimParityParent };
+    const parityInit = {
+      fontFamily: 'Bahnschrift',
+      fontSize: 22,
+      fontStyle: 'bold',
+      fill: '#fde047',
+      backgroundColor: '#111827',
+      stroke: '#000',
+      strokeThickness: 5,
+      align: 'right',
+      resolution: 2,
+      shadow: critShadow,
+      wordWrap: { width: 320, callback: wrapCb, callbackScope: wrapScope },
+    };
+    const stockStyleInst = new StockTextStyle(stockParent, parityInit);
+    const slimStyleInst = new SlimTextStyle(slimParityParent, parityInit);
+    const parityKeys = [
+      'fontFamily',
+      'fontSize',
+      'fontStyle',
+      'backgroundColor',
+      'color',
+      'stroke',
+      'strokeThickness',
+      'shadowOffsetX',
+      'shadowOffsetY',
+      'shadowColor',
+      'shadowBlur',
+      'shadowStroke',
+      'shadowFill',
+      'align',
+      'maxLines',
+      'fixedWidth',
+      'fixedHeight',
+      'resolution',
+      'rtl',
+      'testString',
+      'baselineX',
+      'baselineY',
+      'wordWrapWidth',
+      'wordWrapCallback',
+      'wordWrapCallbackScope',
+      'wordWrapUseAdvanced',
+      '_font',
+      'metrics',
+    ] as const;
+    for (const k of parityKeys) {
+      expect(slimStyleInst[k], `initial stock TextStyle parity mismatch for "${k}"`).toEqual(stockStyleInst[k]);
+    }
+    const parityPatch = {
+      fontSize: '15px',
+      color: null,
+      backgroundColor: null,
+      shadow: resetShadow,
+      metrics: preMetrics,
+    };
+    (stockStyleInst.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(parityPatch, false, false);
+    (slimStyleInst.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(parityPatch, false, false);
+    for (const k of parityKeys) {
+      expect(slimStyleInst[k], `patched stock TextStyle parity mismatch for "${k}"`).toEqual(stockStyleInst[k]);
+    }
+
+    // [Audit R109 P1 #3] Fail-loud unsupported style options (incl. wordWrapWidth without callback & letterSpacing) must NOT mutate existing TextStyle fields
+    for (const [badStyle, expectedPattern] of [
+      [{ color: '#00ff00', rtl: true }, /GameObjects\.TextStyle\.rtl[\s\S]*ASHTIDE_PHASER_MODE=full/],
+      [{ color: '#00ff00', align: 'justify' }, /GameObjects\.TextStyle\.align:justify[\s\S]*ASHTIDE_PHASER_MODE=full/],
+      [{ color: '#00ff00', font: 'bold 20px Arial' }, /GameObjects\.TextStyle\.setFont[\s\S]*ASHTIDE_PHASER_MODE=full/],
+      [{ color: '#00ff00', wordWrap: { width: 120 } }, /GameObjects\.TextStyle\.basicWordWrap[\s\S]*ASHTIDE_PHASER_MODE=full/],
+      [
+        { color: '#00ff00', wordWrap: { width: 120, useAdvancedWrap: true } },
+        /GameObjects\.TextStyle\.advancedWordWrap[\s\S]*ASHTIDE_PHASER_MODE=full/,
+      ],
+      [{ color: '#00ff00', letterSpacing: 2 }, /GameObjects\.TextStyle\.letterSpacing[\s\S]*ASHTIDE_PHASER_MODE=full/],
+      [{ color: ['#f00', '#0f0'] }, /GameObjects\.TextStyle\.GetAdvancedValue\(color\)/],
+      [{ fontSize: () => '12px' }, /GameObjects\.TextStyle\.GetAdvancedValue\(fontSize\)/],
+      [{ strokeThickness: { randInt: [1, 4] } }, /GameObjects\.TextStyle\.GetAdvancedValue\(strokeThickness\)/],
+      [{ strokeThickness: { randFloat: [1, 4] } }, /GameObjects\.TextStyle\.GetAdvancedValue\(strokeThickness\)/],
+    ] as const) {
+      expect(() =>
+        (defaultStyle.setStyle as (s: unknown, u?: boolean, d?: boolean) => unknown)(badStyle, false, false),
+      ).toThrow(expectedPattern);
+      expect(defaultStyle.color).toBe('#e2e8f0');
+      expect(defaultStyle.rtl).toBe(false);
+      expect(defaultStyle.align).toBe('center');
+      expect(defaultStyle.wordWrapWidth).toBe(0);
+    }
+
+    // All 18 pruned TextStyle methods fail loud
+    for (const prunedStyleMethod of [
+      'setFont',
+      'setFontFamily',
+      'setFontStyle',
+      'setTestString',
+      'setFixedSize',
+      'setFill',
+      'setStroke',
+      'setShadow',
+      'setShadowOffset',
+      'setShadowColor',
+      'setShadowBlur',
+      'setShadowStroke',
+      'setShadowFill',
+      'setWordWrapWidth',
+      'setWordWrapCallback',
+      'setAlign',
+      'setMaxLines',
+      'toJSON',
+    ]) {
+      expect(() => (defaultStyle[prunedStyleMethod] as () => void)()).toThrow(
+        new RegExp(`GameObjects\\.TextStyle\\.${prunedStyleMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    // Post-destroy safety
+    (defaultStyle.destroy as () => void)();
+    expect(defaultStyle.parent).toBeUndefined();
+    expect(() => (defaultStyle.update as (recalc: boolean) => unknown)(false)).not.toThrow();
+
+    // 16b. phaser-slim-text.cjs
+    const poolCreated: Array<Record<string, unknown>> = [];
+    const poolRemoved: Array<Record<string, unknown>> = [];
+    let nextTextUuid = 1;
+    const makeFakeCanvas = () => {
+      const drawOps: Array<Record<string, unknown>> = [];
+      const ctx: Record<string, unknown> = {
+        font: '',
+        direction: '',
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 0,
+        lineCap: '',
+        lineJoin: '',
+        textBaseline: '',
+        shadowOffsetX: 0,
+        shadowOffsetY: 0,
+        shadowColor: 0,
+        shadowBlur: 0,
+        measureText: (s: string) => ({ width: s.length * 10 }),
+        clearRect: (...args: unknown[]) => drawOps.push({ op: 'clearRect', args }),
+        save: () => drawOps.push({ op: 'save' }),
+        restore: () => drawOps.push({ op: 'restore' }),
+        scale: (sx: number, sy: number) => drawOps.push({ op: 'scale', sx, sy }),
+        translate: (tx: number, ty: number) => drawOps.push({ op: 'translate', tx, ty }),
+        fillRect: (...args: unknown[]) => drawOps.push({ op: 'fillRect', fillStyle: ctx.fillStyle, args }),
+        strokeText: (str: string, x: number, y: number) =>
+          drawOps.push({
+            op: 'strokeText',
+            str,
+            x,
+            y,
+            shadowOffsetY: ctx.shadowOffsetY,
+            strokeStyle: ctx.strokeStyle,
+            lineWidth: ctx.lineWidth,
+          }),
+        fillText: (str: string, x: number, y: number) =>
+          drawOps.push({
+            op: 'fillText',
+            str,
+            x,
+            y,
+            shadowOffsetY: ctx.shadowOffsetY,
+            fillStyle: ctx.fillStyle,
+          }),
+      };
+      return { width: 1, height: 1, dir: '', _ctx: ctx, _ops: drawOps };
+    };
+    const fakeCanvasPool = {
+      create: () => {
+        const c = makeFakeCanvas();
+        poolCreated.push(c);
+        return c;
+      },
+      remove: (c: Record<string, unknown>) => {
+        poolRemoved.push(c);
+      },
+    };
+    const noopMixin = {};
+    const FakeGameObject = function (this: Record<string, unknown>, scene: unknown, type: string) {
+      this.scene = scene;
+      this.type = type;
+      this.originX = 0;
+      this.originY = 0;
+      this.displayOriginX = 0;
+      this.displayOriginY = 0;
+      this.setPosition = (x: number, y: number) => {
+        this.x = x;
+        this.y = y;
+        return this;
+      };
+      this.setOrigin = (ox: number, oy: number) => {
+        this.originX = ox;
+        this.originY = oy;
+        return this;
+      };
+      this.updateDisplayOrigin = () => {
+        this.displayOriginX = (this.originX as number) * (this.width as number);
+        this.displayOriginY = (this.originY as number) * (this.height as number);
+        return this;
+      };
+      this.initPipeline = () => true;
+      this.initPostPipeline = () => undefined;
+      this.resetCropObject = () => ({ u0: 0, v0: 0, u1: 1, v1: 1 });
+    };
+    const SlimText = runCjsStub(PHASER_SLIM_TEXT, (id) => {
+      if (id === 'phaser/src/display/canvas/CanvasPool.js') return fakeCanvasPool;
+      if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
+      if (id === 'phaser/src/gameobjects/components/index.js') {
+        return {
+          Alpha: noopMixin,
+          BlendMode: noopMixin,
+          ComputedSize: noopMixin,
+          Crop: noopMixin,
+          Depth: noopMixin,
+          Flip: noopMixin,
+          GetBounds: noopMixin,
+          Mask: noopMixin,
+          Origin: noopMixin,
+          Pipeline: noopMixin,
+          PostPipeline: noopMixin,
+          ScrollFactor: noopMixin,
+          Tint: noopMixin,
+          Transform: noopMixin,
+          Visible: noopMixin,
+        };
+      }
+      if (id === 'phaser/src/gameobjects/GameObject.js') return FakeGameObject;
+      if (id === 'phaser/src/gameobjects/text/GetTextSize.js') return realGetTextSize;
+      if (id === 'phaser/src/utils/object/GetValue.js') return realPhaserGetValue;
+      if (id === 'phaser/src/gameobjects/text/TextRender.js') return noopMixin;
+      if (id === 'phaser/src/gameobjects/text/TextStyle.js') return SlimTextStyle;
+      if (id === 'phaser/src/utils/string/UUID.js') return () => `uuid-${nextTextUuid++}`;
+      throw new Error(`Unexpected Text require: ${id}`);
+    }) as new (scene: unknown, x?: number, y?: number, text?: unknown, style?: unknown) => Record<
+      string,
+      unknown
+    >;
+
+    const makeTextScene = (webgl: boolean) => {
+      const deletedTextures: unknown[] = [];
+      const uploads: Array<{ canvas: unknown; prevTex: unknown; noFlip: boolean }> = [];
+      const createdTextures: Array<Record<string, unknown>> = [];
+      let nextGlId = 1;
+      const renderer = webgl
+        ? {
+            gl: { webgl: true },
+            deleteTexture: (t: unknown) => deletedTextures.push(t),
+            canvasToTexture: (canvas: unknown, prevTex: unknown, noFlip: boolean) => {
+              uploads.push({ canvas, prevTex, noFlip });
+              return prevTex ?? { id: `gl-${nextGlId++}` };
+            },
+          }
+        : {};
+      const scene = {
+        sys: {
+          renderer,
+          textures: {
+            addCanvas: (key: string, canvas: Record<string, unknown>) => {
+              const initGl = webgl ? { id: `init-gl-${nextGlId++}` } : null;
+              const frame = {
+                width: 1,
+                height: 1,
+                source: { resolution: 1, glTexture: initGl as unknown },
+                setSize: function (w: number, h: number) {
+                  this.width = w;
+                  this.height = h;
+                },
+              };
+              const tex = {
+                key,
+                context: canvas._ctx,
+                destroyedCount: 0,
+                get: () => frame,
+                destroy: function () {
+                  this.destroyedCount += 1;
+                  frame.source = null as unknown as typeof frame.source;
+                },
+              };
+              createdTextures.push(tex);
+              return tex;
+            },
+          },
+        },
+      };
+      return { scene, deletedTextures, uploads, createdTextures };
+    };
+
+    // Fail-fast unsupported ctor options MUST NOT leak CanvasPool canvases or TextureManager CanvasTextures
+    const leakCheckEnv = makeTextScene(true);
+    const createdBeforeFail = poolCreated.length;
+    for (const [badCtorStyle, expectedErr] of [
+      [{ rtl: true }, /GameObjects\.TextStyle\.rtl/],
+      [{ align: 'justify' }, /GameObjects\.TextStyle\.align:justify/],
+      [{ letterSpacing: 2 }, /GameObjects\.Text(?:Style)?\.(?:setLetterSpacing|letterSpacing)/],
+      [{ wordWrap: { width: 120 } }, /GameObjects\.Text(?:Style)?\.basicWordWrap/],
+      [{ wordWrap: { width: 120, useAdvancedWrap: true } }, /GameObjects\.Text(?:Style)?\.advancedWordWrap/],
+    ] as const) {
+      expect(() => new SlimText(leakCheckEnv.scene, 0, 0, 'fail', badCtorStyle)).toThrow(expectedErr);
+    }
+    expect(poolCreated.length).toBe(createdBeforeFail);
+    expect(leakCheckEnv.createdTextures).toHaveLength(0);
+
+    // [Audit R109 P1 #2] Post-allocation throws inside Text ctor (wordWrapCallback throw/null, throwing toString, throwing padding getter)
+    // MUST roll back via preDestroy() with zero leaked CanvasPool entries or TextureManager CanvasTextures
+    const postAllocEnv = makeTextScene(true);
+    const createdBeforePostAlloc = poolCreated.length;
+    const removedBeforePostAlloc = poolRemoved.length;
+    expect(
+      () =>
+        new SlimText(postAllocEnv.scene, 0, 0, 'boom', {
+          wordWrap: {
+            width: 100,
+            callback: () => {
+              throw new Error('wrap-cb-boom');
+            },
+          },
+        }),
+    ).toThrow('wrap-cb-boom');
+    expect(
+      () =>
+        new SlimText(postAllocEnv.scene, 0, 0, 'boom', {
+          wordWrap: { width: 100, callback: () => null },
+        }),
+    ).toThrow(/Cannot read properties of null|split/);
+    expect(
+      () =>
+        new SlimText(postAllocEnv.scene, 0, 0, {
+          toString: () => {
+            throw new Error('tostring-boom');
+          },
+        }),
+    ).toThrow('tostring-boom');
+    const throwingPaddingStyle: Record<string, unknown> = { fontSize: 16 };
+    Object.defineProperty(throwingPaddingStyle, 'padding', {
+      enumerable: true,
+      get() {
+        throw new Error('padding-getter-boom');
+      },
+    });
+    expect(() => new SlimText(postAllocEnv.scene, 0, 0, 'ok-before-padding', throwingPaddingStyle)).toThrow(
+      'padding-getter-boom',
+    );
+    expect(poolCreated.length - createdBeforePostAlloc).toBe(4);
+    expect(poolRemoved.length - removedBeforePostAlloc).toBe(4);
+    expect(postAllocEnv.createdTextures).toHaveLength(4);
+    for (const leakedTex of postAllocEnv.createdTextures) {
+      expect(leakedTex.destroyedCount).toBe(1);
+    }
+
+    // WebGL Text lifecycle: deletes initial 1x1 glTexture, uploads via canvasToTexture, supports stroke+shadow+padding+lineSpacing+wordWrap callback
+    const glEnv = makeTextScene(true);
+    let wrapScopeObserved: unknown = null;
+    const glText = new SlimText(glEnv.scene, 12, 34, ['AB', 'CDEF'], {
+      fontFamily: 'Bahnschrift',
+      fontSize: 20,
+      color: '#fde047',
+      backgroundColor: '#0f172a',
+      stroke: '#000',
+      strokeThickness: 4,
+      align: 'center',
+      resolution: 2,
+      shadow: critShadow,
+      padding: { left: 4, right: 6, top: 2, bottom: 3 },
+      lineSpacing: 5,
+      wordWrap: {
+        width: 200,
+        callbackScope: wrapScope,
+        callback: function (this: unknown, raw: string) {
+          wrapScopeObserved = this;
+          return raw.split('\n');
+        },
+      },
+    });
+    expect(glText.x).toBe(12);
+    expect(glText.y).toBe(34);
+    expect(wrapScopeObserved).toBe(wrapScope);
+    expect(glEnv.deletedTextures).toHaveLength(1);
+    expect(glEnv.uploads.length).toBeGreaterThanOrEqual(3); // setText + setPadding + setLineSpacing
+    expect(glEnv.uploads[0]?.prevTex).toBeNull();
+    expect(glEnv.uploads[0]?.noFlip).toBe(true);
+    expect((glText.frame as { source: { resolution: number; glTexture: unknown } }).source.resolution).toBe(2);
+    expect((glText.frame as { source: { glTexture: { id: string } } }).source.glTexture.id).toBe('gl-2');
+    expect((glText.canvas as { dir: string }).dir).toBe('ltr');
+    expect((glText.context as { direction: string }).direction).toBe('ltr');
+    expect(glText.padding).toEqual({ left: 4, right: 6, top: 2, bottom: 3 });
+    expect(glText.lineSpacing).toBe(5);
+    const glOps = (glText.canvas as { _ops: Array<Record<string, unknown>> })._ops;
+    expect(glOps.some((o) => o.op === 'fillRect' && o.fillStyle === '#0f172a')).toBe(true);
+    // Centered line 0 ('AB', width 24) vs line 1 ('CDEF', width 44): line 0 X offset = 2 + (44 - 24)/2 = 12
+    const lastStrokeAB = [...glOps].reverse().find((o) => o.op === 'strokeText' && o.str === 'AB');
+    const lastFillAB = [...glOps].reverse().find((o) => o.op === 'fillText' && o.str === 'AB');
+    expect(lastStrokeAB?.x).toBe(12);
+    expect(lastStrokeAB?.shadowOffsetY).toBe(2.5);
+    expect(lastFillAB?.x).toBe(12);
+    expect(lastFillAB?.shadowOffsetY).toBe(2.5);
+
+    // setText edge cases (0 -> '0', null -> '', unchanged string no-op) + text getter/setter + hitArea sync
+    const hitArea = { width: 0, height: 0 };
+    glText.input = { customHitArea: false, hitArea };
+    const uploadsBeforeSet = glEnv.uploads.length;
+    (glText.setText as (v: unknown) => unknown)(0);
+    expect(glText.text).toBe('0');
+    expect(glEnv.uploads.length).toBe(uploadsBeforeSet + 1);
+    expect(hitArea.width).toBe(glText.width);
+    expect(hitArea.height).toBe(glText.height);
+    (glText.setText as (v: unknown) => unknown)('0');
+    expect(glEnv.uploads.length).toBe(uploadsBeforeSet + 1); // unchanged -> skipped
+    glText.text = null;
+    expect(glText.text).toBe('');
+    // customHitArea=true leaves hitArea untouched
+    const prevHitW = hitArea.width;
+    glText.input = { customHitArea: true, hitArea };
+    glText.text = 'WIDE TEXT';
+    expect(hitArea.width).toBe(prevHitW);
+
+    // setPadding overloads (x/y, numeric 1/2/4-arg, undefined, null) + right align + fixedWidth/fixedHeight
+    (glText.setPadding as (...a: unknown[]) => unknown)({ x: 8, y: 5 });
+    expect(glText.padding).toEqual({ left: 8, right: 8, top: 5, bottom: 5 });
+    (glText.setPadding as (...a: unknown[]) => unknown)(3);
+    expect(glText.padding).toEqual({ left: 3, right: 3, top: 3, bottom: 3 });
+    (glText.setPadding as (...a: unknown[]) => unknown)(2, 4);
+    expect(glText.padding).toEqual({ left: 2, right: 2, top: 4, bottom: 4 });
+    (glText.setPadding as (...a: unknown[]) => unknown)(1, 2, 3, 4);
+    expect(glText.padding).toEqual({ left: 1, top: 2, right: 3, bottom: 4 });
+    (glText.setPadding as (...a: unknown[]) => unknown)(null);
+    expect(glText.padding).toEqual({ left: 0, top: 0, right: 0, bottom: 0 });
+    (glText.setStyle as (s: unknown) => unknown)({ align: 'right', fixedWidth: 200, fixedHeight: 80 });
+    expect(glText.width).toBe(200);
+    expect(glText.height).toBe(80);
+    expect((glText.getTextMetrics as () => Record<string, number>)().fontSize).toBe(20);
+
+    // [Audit R109 P1 #3] Clearing wordWrapCallback while wordWrapWidth is set via setStyle() MUST fail atomically without poisoning Text
+    const prevColorBeforeBadWrap = (glText.style as Record<string, unknown>).color;
+    const prevWrapCbBeforeBadWrap = (glText.style as Record<string, unknown>).wordWrapCallback;
+    expect(() =>
+      (glText.setStyle as (s: unknown) => unknown)({ color: '#00ff00', wordWrap: { callback: null } }),
+    ).toThrow(/GameObjects\.TextStyle\.basicWordWrap/);
+    expect((glText.style as Record<string, unknown>).color).toBe(prevColorBeforeBadWrap);
+    expect((glText.style as Record<string, unknown>).wordWrapCallback).toBe(prevWrapCbBeforeBadWrap);
+    expect(() => (glText.setText as (v: unknown) => unknown)('STILL ALIVE')).not.toThrow();
+    expect(glText.text).toBe('STILL ALIVE');
+
+    // Direct post-construction mutations to pruned features fail loud in updateText() / runWordWrap()
+    (glText.style as Record<string, unknown>).rtl = true;
+    expect(() => (glText.updateText as () => unknown)()).toThrow(/GameObjects\.Text\.rtl/);
+    (glText.style as Record<string, unknown>).rtl = false;
+    (glText.style as Record<string, unknown>).align = 'justify';
+    expect(() => (glText.updateText as () => unknown)()).toThrow(/GameObjects\.Text\.align:justify/);
+    (glText.style as Record<string, unknown>).align = 'left';
+    glText.letterSpacing = 2;
+    expect(() => (glText.updateText as () => unknown)()).toThrow(/GameObjects\.Text\.letterSpacing/);
+    glText.letterSpacing = 0;
+    (glText.style as Record<string, unknown>).wordWrapCallback = null;
+    expect(() => (glText.updateText as () => unknown)()).toThrow(/GameObjects\.Text\.basicWordWrap/);
+    (glText.style as Record<string, unknown>).wordWrapUseAdvanced = true;
+    expect(() => (glText.updateText as () => unknown)()).toThrow(/GameObjects\.Text\.advancedWordWrap/);
+    (glText.style as Record<string, unknown>).wordWrapWidth = null;
+    (glText.style as Record<string, unknown>).wordWrapUseAdvanced = false;
+
+    // All 24 pruned Text methods fail loud
+    for (const prunedTextMethod of [
+      'initRTL',
+      'advancedWordWrap',
+      'basicWordWrap',
+      'getWrappedText',
+      'appendText',
+      'setFont',
+      'setFontFamily',
+      'setFontStyle',
+      'setFixedSize',
+      'setFill',
+      'setStroke',
+      'setShadow',
+      'setShadowOffset',
+      'setShadowColor',
+      'setShadowBlur',
+      'setShadowStroke',
+      'setShadowFill',
+      'setWordWrapWidth',
+      'setWordWrapCallback',
+      'setAlign',
+      'setLetterSpacing',
+      'setMaxLines',
+      'setRTL',
+      'toJSON',
+    ]) {
+      expect(() => (glText[prunedTextMethod] as () => void)()).toThrow(
+        new RegExp(`GameObjects\\.Text\\.${prunedTextMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+
+    // Canvas2D Text (no renderer.gl) forces default resolution 0->1 and never touches WebGL texture APIs
+    const c2dEnv = makeTextScene(false);
+    const c2dText = new SlimText(c2dEnv.scene, 0, 0, 'Canvas2D');
+    expect((c2dText.style as Record<string, unknown>).resolution).toBe(1);
+    expect((c2dText.frame as { source: { resolution: number } }).source.resolution).toBe(1);
+    expect(c2dEnv.deletedTextures).toHaveLength(0);
+    expect(c2dEnv.uploads).toHaveLength(0);
+
+    // [Audit R109 P2 #4] Real src/render/cachedWebGLText.ts integration against SlimText + SlimTextStyle
+    const cacheEnv = makeTextScene(true);
+    let nextCacheHandleId = 1;
+    (cacheEnv.scene.sys.renderer as Record<string, unknown>).canvasToTexture = (
+      canvas: unknown,
+      prevTex: Record<string, unknown> | null,
+      noFlip: boolean,
+    ) => {
+      cacheEnv.uploads.push({ canvas, prevTex, noFlip });
+      if (prevTex && prevTex.webGLTexture != null) {
+        return prevTex;
+      }
+      return { id: `cache-gl-${nextCacheHandleId}`, webGLTexture: { handle: nextCacheHandleId++ } };
+    };
+    const cacheText = new SlimText(cacheEnv.scene, 0, 0, '10%', {
+      fontFamily: 'Bahnschrift',
+      fontSize: 16,
+      color: '#e2e8f0',
+      resolution: 2,
+    });
+    const cacheInternal = cacheText as unknown as PhaserTextInternal;
+    expect(isDestroyedText(cacheInternal)).toBe(false);
+    expect(isEligibleWebGLText(cacheInternal)).toBe(true);
+    const glCache = new WebGLTextTextureCache(4);
+    const uploadsBeforeCache = cacheEnv.uploads.length;
+    expect(glCache.apply(cacheText as never, '25%', '#fde047')).toBe(false); // miss 1
+    expect(glCache.apply(cacheText as never, '50%', '#ef4444')).toBe(false); // miss 2
+    expect(cacheEnv.uploads.length).toBe(uploadsBeforeCache + 2);
+    expect(glCache.apply(cacheText as never, '25%', '#fde047')).toBe(true); // LRU hit -> 0 uploads
+    expect(cacheEnv.uploads.length).toBe(uploadsBeforeCache + 2);
+    expect(cacheText.text).toBe('25%');
+    // External fontSize mutation invalidates cache via hasExternalStyleMutation()
+    (cacheText.setFontSize as (sz: number) => unknown)(22);
+    expect(glCache.apply(cacheText as never, '25%', '#fde047')).toBe(false);
+    // Atomic single-upload helper works on SlimText
+    const uploadsBeforeAtomic = cacheEnv.uploads.length;
+    setTextAndColorAtomic(cacheText as never, '99%', '#22c55e');
+    expect(cacheEnv.uploads.length).toBe(uploadsBeforeAtomic + 1);
+    expect(cacheText.text).toBe('99%');
+    expect((cacheText.style as Record<string, unknown>).color).toBe('#22c55e');
+    glCache.clear(true);
+    (cacheText.preDestroy as () => void)();
+    expect(isDestroyedText(cacheInternal)).toBe(true);
+
+    // [Audit R109 P3 #5] preDestroy() must null this.texture before texture.destroy() and still destroy style if texture.destroy() throws
+    const throwDestroyEnv = makeTextScene(true);
+    const throwDestroyText = new SlimText(throwDestroyEnv.scene, 0, 0, 'throw-destroy');
+    const throwingTex = throwDestroyEnv.createdTextures[0]!;
+    throwingTex.destroy = function () {
+      (this.destroyedCount as number) += 1;
+      throw new Error('tex-destroy-boom');
+    };
+    expect(() => (throwDestroyText.preDestroy as () => void)()).toThrow('tex-destroy-boom');
+    expect(throwDestroyText.texture).toBeNull();
+    expect((throwDestroyText.style as Record<string, unknown>).parent).toBeUndefined();
+    expect(() => (throwDestroyText.preDestroy as () => void)()).not.toThrow();
+    expect(throwingTex.destroyedCount).toBe(1);
+
+    // preDestroy() is idempotent, removes canvas once, destroys texture once, destroys style, and makes updateText() a safe no-op
+    const removedBeforeDestroy = poolRemoved.length;
+    const glTexRecord = glEnv.createdTextures[0]!;
+    (glText.preDestroy as () => void)();
+    (glText.preDestroy as () => void)();
+    expect(poolRemoved.length).toBe(removedBeforeDestroy + 1);
+    expect(glTexRecord.destroyedCount).toBe(1);
+    expect((glText.style as Record<string, unknown>).parent).toBeUndefined();
+    expect((glText.updateText as () => unknown)()).toBe(glText);
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
@@ -7865,9 +9114,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       ]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
-      // Phaser Slim Round-4H keeps phaser-engine < 297 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4H 297 KiB ceiling`).toBeLessThan(
-        297 * 1024,
+      // Phaser Slim Round-4K-1 keeps phaser-engine < 286 KiB (matching DEFAULT_BUNDLE_BUDGET_LIMITS)
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4K-1 286 KiB ceiling`).toBeLessThan(
+        286 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
@@ -7881,11 +9130,13 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).toContain('GameObjects.Components.Mask.');
       expect(builtPhaserCode).toContain('Data.DataManager.');
       expect(builtPhaserCode).toContain('CacheManager.addCustom');
-      expect(builtPhaserCode).toContain('Input.Keyboard.KeyCombo');
+      expect(builtPhaserCode).toContain('Input.Keyboard.KeyboardPlugin.');
       expect(builtPhaserCode).toContain('Renderer.Snapshot');
       expect(builtPhaserCode).toContain('Geom.Rectangle.');
       expect(builtPhaserCode).toContain('Display.Color.');
-      expect(builtPhaserCode).toContain('Math.RandomDataGenerator.');
+      expect(builtPhaserCode).not.toContain('Math.RandomDataGenerator.');
+      expect(builtPhaserCode).toContain('GameObjects.Text.');
+      expect(builtPhaserCode).toContain('GameObjects.TextStyle.');
       expect(builtPhaserCode).toContain('GameObjects.Components.PostPipeline.');
       expect(builtPhaserCode).toContain('Structs.List.');
       expect(builtPhaserCode).toContain('Scenes.GetPhysicsPlugins');
@@ -7960,6 +9211,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).not.toContain('.pointWithinHitArea(');
       expect(builtPhaserCode).not.toContain('.setBounds(');
       expect(builtPhaserCode).not.toContain('this.manager.time');
+      expect(builtPhaserCode).not.toContain('capacitor://');
+      expect(builtPhaserCode).not.toContain('addCaptures(');
+      expect(builtPhaserCode).not.toContain('wordWrapWidth < a single character');
 
       // Verify ASHTIDE_PHASER_MODE=full escape hatch builds cleanly with larger stock Phaser engine chunk
       const fullOutDir = join(tmpDir, 'dist-full-fallback');
@@ -8030,6 +9284,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('.pointWithinHitArea(');
       expect(builtFullPhaserCode).toContain('.setBounds(');
       expect(builtFullPhaserCode).toContain('this.manager.time');
+      expect(builtFullPhaserCode).toContain('capacitor://');
+      expect(builtFullPhaserCode).toContain('addCaptures(');
+      expect(builtFullPhaserCode).toContain('wordWrapWidth < a single character');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -8388,6 +9645,14 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       '/node_modules/phaser/src/math/distance/DistanceBetween.js',
       '/node_modules/phaser/src/math/fuzzy/Equal.js',
       '/node_modules/phaser/src/math/interpolation/SmoothStepInterpolation.js',
+      '/node_modules/phaser/src/core/Config.js',
+      '/node_modules/phaser/src/input/keyboard/KeyboardPlugin.js',
+      '/node_modules/phaser/src/input/keyboard/keys/KeyMap.js',
+      '/node_modules/phaser/src/gameobjects/text/Text.js',
+      '/node_modules/phaser/src/gameobjects/text/TextStyle.js',
+      '/node_modules/phaser/src/utils/object/GetAdvancedValue.js',
+      '/node_modules/phaser/src/dom/RemoveFromDOM.js',
+      '/tools/release/phaser-slim-math.cjs',
     ]) {
       expect(
         normalizedModuleIds.some((id) => id.endsWith(excludedSubpath)),
@@ -8479,6 +9744,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(inputManagerImportMatch?.[1]).toBeTruthy();
       const pointerImportMatch = /from\s+"([^"]*phaser_src_input_Pointer__js[^"]*)"/.exec(slimCode);
       expect(pointerImportMatch?.[1]).toBeTruthy();
+      const keyboardPluginImportMatch = /from\s+"([^"]*phaser_src_input_keyboard_KeyboardPlugin__js[^"]*)"/.exec(slimCode);
+      expect(keyboardPluginImportMatch?.[1]).toBeTruthy();
+      const textImportMatch = /from\s+"([^"]*phaser_src_gameobjects_text_Text__js[^"]*)"/.exec(slimCode);
+      expect(textImportMatch?.[1]).toBeTruthy();
       // [Audit R104 P1 #4] Verify all 4 direct Round-4I event-barrel imports in phaser-slim.js resolve to browser-ESM chunks with real event payloads
       const directEventBarrelChecks: ReadonlyArray<[RegExp, string, string]> = [
         [/from\s+"([^"]*phaser_src_core_events[^"]*)"/, 'core/events', 'systemready'],
@@ -8503,6 +9772,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         baseCameraImportMatch![1]!,
         inputManagerImportMatch![1]!,
         pointerImportMatch![1]!,
+        keyboardPluginImportMatch![1]!,
+        textImportMatch![1]!,
       ]) {
         const depRes = await fetch(`http://127.0.0.1:${port}${depUrl}`);
         expect(depRes.status, `expected 200 for ${depUrl}`).toBe(200);
@@ -8578,6 +9849,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).not.toContain('.pointWithinHitArea(');
       expect(allDepsBody).not.toContain('.setBounds(');
       expect(allDepsBody).not.toContain('this.manager.time');
+      expect(allDepsBody).not.toContain('capacitor://');
+      expect(allDepsBody).not.toContain('addCaptures(');
+      expect(allDepsBody).not.toContain('wordWrapWidth < a single character');
       expect(allDepsBody).toContain('ASHTIDE_PHASER_MODE=slim');
       expect(allDepsBody).toContain('PipelineManager.');
       expect(allDepsBody).toContain('FX.');
@@ -8589,11 +9863,13 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('GameObjects.Components.Mask.');
       expect(allDepsBody).toContain('Data.DataManager.');
       expect(allDepsBody).toContain('CacheManager.addCustom');
-      expect(allDepsBody).toContain('Input.Keyboard.KeyCombo');
+      expect(allDepsBody).toContain('Input.Keyboard.KeyboardPlugin.');
       expect(allDepsBody).toContain('Renderer.Snapshot');
       expect(allDepsBody).toContain('Geom.Rectangle.');
       expect(allDepsBody).toContain('Display.Color.');
-      expect(allDepsBody).toContain('Math.RandomDataGenerator.');
+      expect(allDepsBody).not.toContain('Math.RandomDataGenerator.');
+      expect(allDepsBody).toContain('GameObjects.Text.');
+      expect(allDepsBody).toContain('GameObjects.TextStyle.');
       expect(allDepsBody).toContain('GameObjects.Components.PostPipeline.');
       expect(allDepsBody).toContain('Structs.List.');
       expect(allDepsBody).toContain('Scenes.GetPhysicsPlugins');
@@ -8701,6 +9977,14 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         '// node_modules/phaser/src/renderer/events/index.js',
         '// node_modules/phaser/src/renderer/webgl/pipelines/events/index.js',
         '// node_modules/phaser/src/input/keyboard/events/index.js',
+        '// node_modules/phaser/src/core/Config.js',
+        '// node_modules/phaser/src/input/keyboard/KeyboardPlugin.js',
+        '// node_modules/phaser/src/input/keyboard/keys/KeyMap.js',
+        '// node_modules/phaser/src/gameobjects/text/Text.js',
+        '// node_modules/phaser/src/gameobjects/text/TextStyle.js',
+        '// node_modules/phaser/src/utils/object/GetAdvancedValue.js',
+        '// node_modules/phaser/src/dom/RemoveFromDOM.js',
+        '// tools/release/phaser-slim-math.cjs',
       ]) {
         expect(allDepsBody, `expected dev optimizeDeps to exclude ${excludedDevModule}`).not.toContain(
           excludedDevModule,

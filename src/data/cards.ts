@@ -384,19 +384,19 @@ const SNIPER_HORIZON: UpgradeCardDef = {
     targetRule: 'damage_scaling_condition',
     trigger: 'on_hit',
     ruleChangeSummary:
-      '命中距炮台 650 单位以外的灰者时伤害提升至 123% 且暴击率 +14%；但命中 340 单位以内的近身目标时伤害降至 70%（不适用于近距霰炮裂口、燃雷迫炮余烬与回旋投刃折潮）。',
+      '命中距炮台 650 单位以外的灰者时伤害提升至 116% 且暴击率 +14%；但命中 300 单位以内的近身目标时伤害降至 76%（不适用于近距霰炮裂口、燃雷迫炮余烬与回旋投刃折潮）。',
     playstyleShift:
-      '与贴脸搏杀完全镜像：迫使玩家死盯公路地平线、在 650 路距外激进抢先截杀每一批灰者，严防任何单位跨过 340 近距衰减死线。',
+      '与贴脸搏杀完全镜像：迫使玩家死盯公路地平线、在 650 路距外激进抢先截杀每一批灰者，严防任何单位跨过 300 近距衰减死线。',
     tradeoffSummary:
-      '一旦漏防让掠灰疾足或裂灰幼体冲进 340 单位近廊，输出骤跌至 70% 导致越近越打不动，极易被贴脸滚雪球破防。',
+      '一旦漏防让掠灰疾足、裂灰幼体或贴壁执潮者冲进 300 单位近廊，输出骤跌至 76% 导致越近越打不动，极易被贴脸滚雪球破防。',
     effects: [
       {
         kind: 'long_range_acceleration',
         farThreshold: 650,
-        farDamageMultiplier: 1.23,
+        farDamageMultiplier: 1.16,
         farCritChanceBonus: 0.14,
-        nearThreshold: 340,
-        nearDamageMultiplier: 0.7,
+        nearThreshold: 300,
+        nearDamageMultiplier: 0.76,
       },
     ],
   },

@@ -352,6 +352,8 @@ export interface Projectile {
   ricochetTargetId?: number;
   armorShredBonus?: number;
   armorShredMult?: number;
+  /** Optional shield-only damage multiplier stamped by #07 cold_bore_burst when fired inside the cold band (only set when > 1; conditionally hashed). */
+  coldBoreShieldDamageMult?: number;
   hitIds: number[];
   lifeTicks: number;
   delivery?: TurretDelivery;
@@ -542,6 +544,8 @@ export interface CardModifiers {
   baseArmorShred: number;
   coldBoreColdThreshold: number;
   coldBoreColdDamageMult: number;
+  /** Optional shield-only damage multiplier for #07 cold_bore_burst when firing below coldThreshold (in [1.0, 1.60], unset/<=1 means disabled). */
+  coldBoreColdShieldDamageMult?: number;
   coldBoreColdArmorShredBonus: number;
   coldBoreHotThreshold: number;
   coldBoreHotDamageMult: number;
@@ -577,7 +581,11 @@ export interface CardModifiers {
   aegisRechargeSec: number;
   aegisReady: boolean;
   aegisCooldownTicks: number;
+  /** Multiplicative permanent passive cooling penalty accumulated from cards that scale spec.coolRate by < 1 (e.g. #02/#07/#26/#54); undefined means 1. */
+  permanentPassiveCoolPenaltyMult?: number;
   maxHpMultiplier: number;
+  /** Multiplicative permanent maxHeat scale accumulated from cards (e.g. #58 thermal_sink_tower_deploy 0.85x) so cooling_capacity tunings stay pick-order commutative; undefined means 1. */
+  maxHeatMultiplier?: number;
   counterSalvoShots: number;
   counterSalvoHeatRefund: number;
   counterSalvoFireStaggerSec: number;

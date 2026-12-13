@@ -1198,6 +1198,21 @@ export function validateCoreSingleRunProvenance(
       `${label}: mode=stress cannot have non-null startTide (environment.startTide=${formatSafeValue(ownEnvStartTide)}, gameplay.requestedStartTide=${formatSafeValue(ownRequestedStartTide)}, gameplay.startTide=${formatSafeValue(ownStartTide)})`,
     );
   }
+  // [R81-4] runner.ts unconditionally forces environment.unlockAllCards=true whenever startTide!==null
+  const ownUnlockAllCards = readOwnField(env, 'unlockAllCards');
+  const anyNonNullStartTide =
+    ownEnvStartTide !== null && ownEnvStartTide !== undefined
+      ? ownEnvStartTide
+      : ownRequestedStartTide !== null && ownRequestedStartTide !== undefined
+        ? ownRequestedStartTide
+        : ownStartTide !== null && ownStartTide !== undefined
+          ? ownStartTide
+          : null;
+  if (anyNonNullStartTide !== null && ownUnlockAllCards !== true) {
+    issues.push(
+      `${label}: startTide=${formatSafeValue(anyNonNullStartTide)} requires environment.unlockAllCards=true (got ${formatSafeValue(ownUnlockAllCards)})`,
+    );
+  }
   const rawEffectiveStartTide = ownStartTide ?? ownRequestedStartTide ?? null;
   const validEffectiveStartTide =
     typeof rawEffectiveStartTide === 'number' &&
@@ -1658,6 +1673,35 @@ export function validateCoreSingleRunProvenance(
         `${label}: environment.viewport.mobile=${formatSafeValue(mobileMeta.raw)} (must be boolean when present)`,
       );
     }
+  }
+  // [R79-8] Enforce own non-empty trimmed environment.nodeVersion and valid entity-ID arrays for appliedUpgrades/preAppliedUpgrades
+  const ownNodeVersion = readOwnExactNonBlankString(env, 'nodeVersion');
+  if (ownNodeVersion === null) {
+    issues.push(
+      `${label}: environment.nodeVersion=${formatSafeValue(readOwnField(env, 'nodeVersion'))} (must be non-empty trimmed string)`,
+    );
+  }
+  const badAppliedUpgradesReason = formatInvalidEntityIdListReason(
+    readOwnField(g, 'appliedUpgrades'),
+  );
+  if (badAppliedUpgradesReason !== null) {
+    issues.push(`${label}: gameplay.appliedUpgrades ${badAppliedUpgradesReason}`);
+  }
+  const ownPreAppliedUpgrades = readOwnField(g, 'preAppliedUpgrades');
+  const badPreAppliedUpgradesReason = formatInvalidEntityIdListReason(ownPreAppliedUpgrades);
+  if (badPreAppliedUpgradesReason !== null) {
+    issues.push(`${label}: gameplay.preAppliedUpgrades ${badPreAppliedUpgradesReason}`);
+  } else if (
+    ownMode === 'normal' &&
+    anyNonNullStartTide === null &&
+    Array.isArray(ownPreAppliedUpgrades) &&
+    ownPreAppliedUpgrades.length > 0
+  ) {
+    // [R81-4] In mode=normal without jump-start (startTide=null), sim never pre-applies upgrades at boot
+    // (mode=stress legitimately pre-applies 2 ballistic cards in createStressSimState).
+    issues.push(
+      `${label}: mode=normal with startTide=null cannot have non-empty gameplay.preAppliedUpgrades (got ${ownPreAppliedUpgrades.length})`,
+    );
   }
 
   // [R52-4c / R60-8 / R65-2 / R69-2] Core perf stats & perfByTide validation (own-property reads)
@@ -2734,6 +2778,21 @@ export function validateCoreSingleRunProvenance(
     }
 
     if (ownTideTimeline.length === 0) {
+      // [R79-7a] browser-harness calls getOrCreateTideTimeline on every measured frame regardless of phase,
+      // so measuredFrames > 0 always yields tideTimeline.length >= 1 (exact converse of measuredFrames=0 => length=0).
+      if (validGameplayMeasuredFrames && rawGameplayMeasuredFrames > 0) {
+        issues.push(
+          `${label}: gameplay.tideTimeline is empty while gameplay.measuredFrames=${rawGameplayMeasuredFrames} > 0`,
+        );
+      } else if (
+        !validGameplayMeasuredFrames &&
+        validPerfMeasuredFrames &&
+        rawPerfMeasuredFrames > 0
+      ) {
+        issues.push(
+          `${label}: gameplay.tideTimeline is empty while performance.measuredFrames=${rawPerfMeasuredFrames} > 0`,
+        );
+      }
       if (validCombatFrames && ownCombatFrames > 0) {
         issues.push(
           `${label}: gameplay.tideTimeline is empty while gameplay.combatFrames=${ownCombatFrames}`,
@@ -4735,12 +4794,6 @@ export function evaluateComparableMultiRunSpread(
     const rPerf = readOwnField(r, 'performance');
     issues.push(...validateRunProvenance(r, `run[${i}]`));
 
-    const badAppliedUpgradesReason = formatInvalidEntityIdListReason(
-      readOwnField(rGameplay, 'appliedUpgrades'),
-    );
-    if (badAppliedUpgradesReason !== null) {
-      issues.push(`run[${i}]: gameplay.appliedUpgrades ${badAppliedUpgradesReason}`);
-    }
     const hasOwnUnlockedCount = hasOwnField(rGameplay, 'unlockedCardCount');
     const ownUnlockedCount = readOwnField(rGameplay, 'unlockedCardCount');
     if (!hasOwnUnlockedCount || !isValidUnlockedCount(ownUnlockedCount)) {
@@ -4992,6 +5045,25 @@ export function evaluateComparableMultiRunSpread(
       ) {
         checkField('gameplay.unlockedCardCount', baseUnlockedCount, curUnlockedCount);
       }
+      // [R79-8] Enforce appliedUpgrades and preAppliedUpgrades parity in BOTH normal and stress modes
+      checkField(
+        'gameplay.appliedUpgrades',
+        normalizeComparableStringList(
+          readOwnField(base.gameplay, 'appliedUpgrades') as readonly string[] | null | undefined,
+        ),
+        normalizeComparableStringList(
+          readOwnField(cur.gameplay, 'appliedUpgrades') as readonly string[] | null | undefined,
+        ),
+      );
+      checkField(
+        'gameplay.preAppliedUpgrades',
+        normalizeComparableStringList(
+          readOwnField(base.gameplay, 'preAppliedUpgrades') as readonly string[] | null | undefined,
+        ),
+        normalizeComparableStringList(
+          readOwnField(cur.gameplay, 'preAppliedUpgrades') as readonly string[] | null | undefined,
+        ),
+      );
       checkField(
         'environment.gameTreeHash',
         readOwnField(base.environment, 'gameTreeHash'),
@@ -5036,6 +5108,11 @@ export function evaluateComparableMultiRunSpread(
         'environment.chromeVersion',
         readOwnField(base.environment, 'chromeVersion'),
         readOwnField(cur.environment, 'chromeVersion'),
+      );
+      checkField(
+        'environment.nodeVersion',
+        readOwnField(base.environment, 'nodeVersion'),
+        readOwnField(cur.environment, 'nodeVersion'),
       );
       checkField(
         'environment.platform',
@@ -5106,6 +5183,11 @@ export function evaluateComparableMultiRunSpread(
       }
       if (baseMode === 'stress' && curMode === 'stress') {
         checkField(
+          'gameplay.finalTide',
+          readOwnField(baseGameplay, 'finalTide'),
+          readOwnField(curGameplay, 'finalTide'),
+        );
+        checkField(
           'gameplay.finalTick',
           readOwnField(baseGameplay, 'finalTick'),
           readOwnField(curGameplay, 'finalTick'),
@@ -5131,15 +5213,6 @@ export function evaluateComparableMultiRunSpread(
           'gameplay.kills',
           readOwnField(baseGameplay, 'kills'),
           readOwnField(curGameplay, 'kills'),
-        );
-        checkField(
-          'gameplay.appliedUpgrades',
-          normalizeComparableStringList(
-            readOwnField(baseGameplay, 'appliedUpgrades') as readonly string[] | null | undefined,
-          ),
-          normalizeComparableStringList(
-            readOwnField(curGameplay, 'appliedUpgrades') as readonly string[] | null | undefined,
-          ),
         );
       }
       if (
@@ -5977,7 +6050,11 @@ export function compareDeterminism(
   const isNullablePosNumber = (v: unknown): boolean =>
     v === null || (typeof v === 'number' && Number.isFinite(v) && v > 0);
   const isNullableNonNegInt = (v: unknown): boolean => v === null || isValidNonNegativeInt(v);
-  const isNullablePosInt = (v: unknown): boolean => v === null || isPositiveInt(v);
+  const isNullableJumpStartTide = (v: unknown): boolean =>
+    v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 2 && v <= 20);
+  const isValidPolicy = (v: unknown): boolean => v === 'tactical' || v === 'dumb';
+  const isValidRendererType = (v: unknown): boolean =>
+    v === 'webgl2' || v === 'webgl' || v === 'canvas2d';
   const isBoolean = (v: unknown): boolean => typeof v === 'boolean';
 
   const scalarChecks: ReadonlyArray<{
@@ -5989,11 +6066,25 @@ export function compareDeterminism(
     readonly optionalNullable?: boolean;
   }> = [
     {
+      field: 'schemaVersion',
+      left: r1Obj,
+      right: r2Obj,
+      key: 'schemaVersion',
+      isValid: (v) => v === 1,
+    },
+    {
       field: 'mode',
       left: r1Obj,
       right: r2Obj,
       key: 'mode',
       isValid: (v) => v === 'normal' || v === 'stress',
+    },
+    {
+      field: 'report.policy',
+      left: r1Obj,
+      right: r2Obj,
+      key: 'policy',
+      isValid: isValidPolicy,
     },
     { field: 'noHitstop', left: r1Obj, right: r2Obj, key: 'noHitstop', isValid: isBoolean },
     {
@@ -6002,6 +6093,119 @@ export function compareDeterminism(
       right: e2Obj,
       key: 'unlockAllCards',
       isValid: isBoolean,
+    },
+    // [R79-7b] Provenance & run-config environment parity checks
+    {
+      field: 'environment.gameTreeHash',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'gameTreeHash',
+      isValid: isNonEmptyTrimmedString,
+    },
+    {
+      field: 'environment.gameDirty',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'gameDirty',
+      isValid: (v) => v === false,
+    },
+    {
+      field: 'environment.qaHarnessTreeHash',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'qaHarnessTreeHash',
+      isValid: isNonEmptyTrimmedString,
+    },
+    {
+      field: 'environment.qaHarnessDirty',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'qaHarnessDirty',
+      isValid: (v) => v === false,
+    },
+    {
+      field: 'environment.startTide',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'startTide',
+      isValid: isNullableJumpStartTide,
+    },
+    {
+      field: 'environment.screenshotsEnabled',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'screenshotsEnabled',
+      isValid: isBoolean,
+    },
+    {
+      field: 'environment.pace',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'pace',
+      isValid: isValidChromeFramePace,
+    },
+    {
+      field: 'environment.policy',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'policy',
+      isValid: isValidPolicy,
+    },
+    {
+      field: 'environment.policyVersion',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'policyVersion',
+      isValid: isNonEmptyTrimmedString,
+    },
+    {
+      field: 'environment.chromeVersion',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'chromeVersion',
+      isValid: isNonEmptyTrimmedString,
+    },
+    {
+      field: 'environment.rendererType',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'rendererType',
+      isValid: isValidRendererType,
+    },
+    {
+      field: 'environment.webglVendor',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'webglVendor',
+      isValid: isNullableNonEmptyString,
+    },
+    {
+      field: 'environment.webglRenderer',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'webglRenderer',
+      isValid: isNullableNonEmptyString,
+    },
+    {
+      field: 'environment.crossOriginIsolated',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'crossOriginIsolated',
+      isValid: isBoolean,
+    },
+    {
+      field: 'environment.nodeVersion',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'nodeVersion',
+      isValid: isNonEmptyTrimmedString,
+    },
+    {
+      field: 'environment.platform',
+      left: e1Obj,
+      right: e2Obj,
+      key: 'platform',
+      isValid: isNonEmptyTrimmedString,
     },
     {
       field: 'outcome',
@@ -6053,9 +6257,15 @@ export function compareDeterminism(
       left: g1Obj,
       right: g2Obj,
       key: 'requestedStartTide',
-      isValid: isNullablePosInt,
+      isValid: isNullableJumpStartTide,
     },
-    { field: 'startTide', left: g1Obj, right: g2Obj, key: 'startTide', isValid: isNullablePosInt },
+    {
+      field: 'startTide',
+      left: g1Obj,
+      right: g2Obj,
+      key: 'startTide',
+      isValid: isNullableJumpStartTide,
+    },
     {
       field: 'ticksPerFrame',
       left: r1Obj,
@@ -6264,6 +6474,150 @@ export function compareDeterminism(
     }
   }
 
+  // [R79-7b] 3-way policy sync, WebGL non-null webglRenderer, and normalized environment.chromeFlags parity
+  const r1PolicyOwn = readOwnField(r1Obj, 'policy');
+  const g1PolicyOwn = readOwnField(g1Obj, 'policy');
+  const e1PolicyOwn = readOwnField(e1Obj, 'policy');
+  const r2PolicyOwn = readOwnField(r2Obj, 'policy');
+  const g2PolicyOwn = readOwnField(g2Obj, 'policy');
+  const e2PolicyOwn = readOwnField(e2Obj, 'policy');
+  const run1PolicyDesync =
+    isValidPolicy(r1PolicyOwn) &&
+    isValidPolicy(g1PolicyOwn) &&
+    isValidPolicy(e1PolicyOwn) &&
+    (r1PolicyOwn !== g1PolicyOwn || e1PolicyOwn !== g1PolicyOwn);
+  const run2PolicyDesync =
+    isValidPolicy(r2PolicyOwn) &&
+    isValidPolicy(g2PolicyOwn) &&
+    isValidPolicy(e2PolicyOwn) &&
+    (r2PolicyOwn !== g2PolicyOwn || e2PolicyOwn !== g2PolicyOwn);
+  if (run1PolicyDesync || run2PolicyDesync) {
+    mismatches.push({
+      field: 'policySync',
+      run1: `${formatSafeValue(r1PolicyOwn)}/${formatSafeValue(g1PolicyOwn)}/${formatSafeValue(e1PolicyOwn)}`,
+      run2: `${formatSafeValue(r2PolicyOwn)}/${formatSafeValue(g2PolicyOwn)}/${formatSafeValue(e2PolicyOwn)}`,
+    });
+  }
+
+  // [R79-7b R2 / R81-4] 3-way startTide sync, stress-mode startTide ban, and jump-start unlockAllCards=true invariant
+  const r1ModeOwn = readOwnField(r1Obj, 'mode');
+  const r2ModeOwn = readOwnField(r2Obj, 'mode');
+  const e1StartTideOwn = readOwnField(e1Obj, 'startTide');
+  const g1ReqStartTideOwn = readOwnField(g1Obj, 'requestedStartTide');
+  const g1StartTideOwn = readOwnField(g1Obj, 'startTide');
+  const e2StartTideOwn = readOwnField(e2Obj, 'startTide');
+  const g2ReqStartTideOwn = readOwnField(g2Obj, 'requestedStartTide');
+  const g2StartTideOwn = readOwnField(g2Obj, 'startTide');
+  const run1StartTideDesync =
+    isNullableJumpStartTide(e1StartTideOwn) &&
+    isNullableJumpStartTide(g1ReqStartTideOwn) &&
+    isNullableJumpStartTide(g1StartTideOwn) &&
+    (e1StartTideOwn !== g1ReqStartTideOwn || g1StartTideOwn !== g1ReqStartTideOwn);
+  const run2StartTideDesync =
+    isNullableJumpStartTide(e2StartTideOwn) &&
+    isNullableJumpStartTide(g2ReqStartTideOwn) &&
+    isNullableJumpStartTide(g2StartTideOwn) &&
+    (e2StartTideOwn !== g2ReqStartTideOwn || g2StartTideOwn !== g2ReqStartTideOwn);
+  const run1HasNonNullStartTide =
+    (e1StartTideOwn !== null && e1StartTideOwn !== undefined) ||
+    (g1ReqStartTideOwn !== null && g1ReqStartTideOwn !== undefined) ||
+    (g1StartTideOwn !== null && g1StartTideOwn !== undefined);
+  const run2HasNonNullStartTide =
+    (e2StartTideOwn !== null && e2StartTideOwn !== undefined) ||
+    (g2ReqStartTideOwn !== null && g2ReqStartTideOwn !== undefined) ||
+    (g2StartTideOwn !== null && g2StartTideOwn !== undefined);
+  const run1StressStartTide = r1ModeOwn === 'stress' && run1HasNonNullStartTide;
+  const run2StressStartTide = r2ModeOwn === 'stress' && run2HasNonNullStartTide;
+  if (
+    run1StartTideDesync ||
+    run2StartTideDesync ||
+    run1StressStartTide ||
+    run2StressStartTide
+  ) {
+    mismatches.push({
+      field: 'startTideSync',
+      run1: `${formatSafeValue(r1ModeOwn)}:${formatSafeValue(e1StartTideOwn)}/${formatSafeValue(g1ReqStartTideOwn)}/${formatSafeValue(g1StartTideOwn)}`,
+      run2: `${formatSafeValue(r2ModeOwn)}:${formatSafeValue(e2StartTideOwn)}/${formatSafeValue(g2ReqStartTideOwn)}/${formatSafeValue(g2StartTideOwn)}`,
+    });
+  }
+  const e1UnlockAllCardsOwn = readOwnField(e1Obj, 'unlockAllCards');
+  const e2UnlockAllCardsOwn = readOwnField(e2Obj, 'unlockAllCards');
+  const run1JumpMissingUnlock = run1HasNonNullStartTide && e1UnlockAllCardsOwn !== true;
+  const run2JumpMissingUnlock = run2HasNonNullStartTide && e2UnlockAllCardsOwn !== true;
+  if (
+    (run1JumpMissingUnlock || run2JumpMissingUnlock) &&
+    !mismatches.some((m) => m.field === 'unlockAllCards')
+  ) {
+    mismatches.push({
+      field: 'unlockAllCards',
+      run1: run1JumpMissingUnlock
+        ? `<requires-true-for-startTide:${formatSafeValue(e1UnlockAllCardsOwn)}>`
+        : e1UnlockAllCardsOwn,
+      run2: run2JumpMissingUnlock
+        ? `<requires-true-for-startTide:${formatSafeValue(e2UnlockAllCardsOwn)}>`
+        : e2UnlockAllCardsOwn,
+    });
+  }
+
+  const r1RendererType = readOwnField(e1Obj, 'rendererType');
+  const r2RendererType = readOwnField(e2Obj, 'rendererType');
+  const r1WebglRenderer = readOwnField(e1Obj, 'webglRenderer');
+  const r2WebglRenderer = readOwnField(e2Obj, 'webglRenderer');
+  const r1MissingWebglRenderer =
+    (r1RendererType === 'webgl2' || r1RendererType === 'webgl') && r1WebglRenderer === null;
+  const r2MissingWebglRenderer =
+    (r2RendererType === 'webgl2' || r2RendererType === 'webgl') && r2WebglRenderer === null;
+  if (
+    (r1MissingWebglRenderer || r2MissingWebglRenderer) &&
+    !mismatches.some((m) => m.field === 'environment.webglRenderer')
+  ) {
+    mismatches.push({
+      field: 'environment.webglRenderer',
+      run1: r1MissingWebglRenderer
+        ? `<missing-for-${String(r1RendererType)}>`
+        : r1WebglRenderer,
+      run2: r2MissingWebglRenderer
+        ? `<missing-for-${String(r2RendererType)}>`
+        : r2WebglRenderer,
+    });
+  }
+
+  const leftHasChromeFlags = hasOwnField(e1Obj, 'chromeFlags');
+  const rightHasChromeFlags = hasOwnField(e2Obj, 'chromeFlags');
+  const rawFlags1 = leftHasChromeFlags
+    ? (readOwnField(e1Obj, 'chromeFlags') as readonly string[] | null | undefined)
+    : undefined;
+  const rawFlags2 = rightHasChromeFlags
+    ? (readOwnField(e2Obj, 'chromeFlags') as readonly string[] | null | undefined)
+    : undefined;
+  const flags1Valid = leftHasChromeFlags && hasValidChromeFlags(rawFlags1);
+  const flags2Valid = rightHasChromeFlags && hasValidChromeFlags(rawFlags2);
+  if (!flags1Valid || !flags2Valid) {
+    mismatches.push({
+      field: 'environment.chromeFlags',
+      run1: flags1Valid
+        ? normalizeComparableChromeFlags(rawFlags1)
+        : leftHasChromeFlags
+          ? `<invalid:${formatSafeValue(rawFlags1)}>`
+          : '<missing>',
+      run2: flags2Valid
+        ? normalizeComparableChromeFlags(rawFlags2)
+        : rightHasChromeFlags
+          ? `<invalid:${formatSafeValue(rawFlags2)}>`
+          : '<missing>',
+    });
+  } else {
+    const normFlags1 = normalizeComparableChromeFlags(rawFlags1);
+    const normFlags2 = normalizeComparableChromeFlags(rawFlags2);
+    if (normFlags1 !== normFlags2) {
+      mismatches.push({
+        field: 'environment.chromeFlags',
+        run1: normFlags1,
+        run2: normFlags2,
+      });
+    }
+  }
+
   // [R67-4] Strict own-property & domain parity check on environment.viewport (blocks desktop vs --mobile / DPR mixups)
   const leftHasViewport = hasOwnField(e1Obj, 'viewport');
   const rightHasViewport = hasOwnField(e2Obj, 'viewport');
@@ -6363,6 +6717,35 @@ export function compareDeterminism(
   checkOwnNestedField<PlaytestGameplayMetrics['preAppliedUpgrades']>('preAppliedUpgrades', (a, b) =>
     compareStringList('preAppliedUpgrades', a, b),
   );
+  // [R81-4] Mirror normal startTide=null preAppliedUpgrades=[] invariant in compareDeterminism
+  const g1PreAppliedOwn = readOwnField(g1Obj, 'preAppliedUpgrades');
+  const g2PreAppliedOwn = readOwnField(g2Obj, 'preAppliedUpgrades');
+  const run1IllegalNormalPreApplied =
+    r1ModeOwn === 'normal' &&
+    !run1HasNonNullStartTide &&
+    Array.isArray(g1PreAppliedOwn) &&
+    g1PreAppliedOwn.length > 0;
+  const run2IllegalNormalPreApplied =
+    r2ModeOwn === 'normal' &&
+    !run2HasNonNullStartTide &&
+    Array.isArray(g2PreAppliedOwn) &&
+    g2PreAppliedOwn.length > 0;
+  if (
+    (run1IllegalNormalPreApplied || run2IllegalNormalPreApplied) &&
+    !mismatches.some(
+      (m) => m.field === 'preAppliedUpgrades' || m.field.startsWith('preAppliedUpgrades['),
+    )
+  ) {
+    mismatches.push({
+      field: 'preAppliedUpgrades',
+      run1: run1IllegalNormalPreApplied
+        ? `<disallowed-for-normal-startTide-null:${formatSafeValue(g1PreAppliedOwn)}>`
+        : g1PreAppliedOwn,
+      run2: run2IllegalNormalPreApplied
+        ? `<disallowed-for-normal-startTide-null:${formatSafeValue(g2PreAppliedOwn)}>`
+        : g2PreAppliedOwn,
+    });
+  }
   checkOwnNestedField<PlaytestGameplayMetrics['seenAshlingKinds']>('seenAshlingKinds', (a, b) =>
     compareNumberMap('seenAshlingKinds', a, b),
   );
@@ -6908,6 +7291,22 @@ export function evaluatePolicyPairGate(
     provenanceIssues.push(
       `webglRenderer=(${formatSafeValue(dumbWebglRenderer)}, ${formatSafeValue(tactWebglRenderer)})`,
     );
+  }
+  const dumbNodeVersion = readOwnField(dumbEnv, 'nodeVersion');
+  const tactNodeVersion = readOwnField(tactEnv, 'nodeVersion');
+  if (dumbNodeVersion !== tactNodeVersion) {
+    provenanceIssues.push(
+      `nodeVersion=(${formatSafeValue(dumbNodeVersion)}, ${formatSafeValue(tactNodeVersion)})`,
+    );
+  }
+  const dumbPreApplied = normalizeComparableStringList(
+    readOwnField(d, 'preAppliedUpgrades') as readonly string[] | null | undefined,
+  );
+  const tactPreApplied = normalizeComparableStringList(
+    readOwnField(t, 'preAppliedUpgrades') as readonly string[] | null | undefined,
+  );
+  if (dumbPreApplied !== tactPreApplied) {
+    provenanceIssues.push(`preAppliedUpgrades=(${dumbPreApplied}, ${tactPreApplied})`);
   }
   const dumbPlatform = readOwnField(dumbEnv, 'platform');
   const tactPlatform = readOwnField(tactEnv, 'platform');
@@ -7636,17 +8035,40 @@ export function validatePlaytestDocHonesty(
     }
   }
 
-  for (const nonFiniteMatch of plainMarkdown.matchAll(/spreadRatio\s*[:=：＝≈~～为]\s*[-+]?(?:Infinity|NaN)\b/gi)) {
+  for (const nonFiniteMatch of plainMarkdown.matchAll(
+    /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*)spreadRatio\s*[:=：＝≈~～为]\s*[-+]?(?:Infinity|NaN)\b/gi,
+  )) {
     errors.push(`Non-finite spreadRatio citation is forbidden in report: "${nonFiniteMatch[0]}"`);
   }
 
+  const p50ThresholdPct = DEFAULT_P50_WARN_THRESHOLD_RATIO * 100;
+  const p95ThresholdPct = DEFAULT_TAIL_P95_WARN_THRESHOLD_RATIO * 100;
+  const p99ThresholdPct = DEFAULT_TAIL_P99_WARN_THRESHOLD_RATIO * 100;
+  const primaryP50SpreadPrefixes = new Set<string>(['', 'simactive', 'p50', 'simactivep50']);
+  const recognizedSpreadPrefixes = new Set<string>([
+    '',
+    'simactive',
+    'p50',
+    'simactivep50',
+    'p95',
+    'simactivep95',
+    'p99',
+    'simactivep99',
+  ]);
   const spreadPattern =
-    /spreadRatio\s*[:=：＝≈~～为]\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?)([ \t\u00a0]*[%％])?/gi;
+    /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*)spreadRatio\s*[:=：＝≈~～为]\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?)([ \t\u00a0]*[%％])?/gi;
   const negatedCaveatPattern =
     /(?:无需|无须|不需(?:要)?|不必|不用|没必要|不依赖)\s*(?:(?:再|做|进行|执行|开展)\s*){0,2}(?:交错\s*)?A\/B|(?:无|没有|非|并非|不是|不存在|不属(?:于)?|不算|不构成|未出现|忽略|排除)\s*高方差|高方差\s*(?:已|已经|可|可以|被|已被|无需|无须|不必|不用)[^。；;！？!?\n|]{0,20}?(?:消除|解除|忽略|排除|解决)|(?:(?<!不)可直接归因|(?<!不[得可能应]|不可以|勿|切勿|严禁|禁止|无法|不宜)直接归因)|\bno\s+(?:interleaved\s+)?A\/B\b|\bignore[ds]?\s+high\s+variance\b/i;
   const positiveProofClaimPattern =
     /(?:(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿)(?:证明|确证|确认|证实|验证|表明|说明|印证)了|(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|(?:须|需|应|待|有待|请)[^。；;！？!?\n|，,]{0,16}(?:A\/B\s*(?:(?:复测|对比)\s*)?(?:以|来)?|(?:以|来|再|进一步|复测|对比)\s*))(?:证明|确证|确认|证实|验证|表明|说明|印证)(?!了)|(?<!不)可证)[^。；;！？!?\n|]{0,28}?(?:优化|生效|有效|提升|改善|提速|降耗|降低|回退|退化|变快|变慢|收益|成立)|(?:(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿)(?:证明|确认|证实|验证)了|(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|(?:须|需|应|待|有待|请)[^。；;！？!?\n|，,]{0,16}(?:A\/B\s*(?:(?:复测|对比)\s*)?(?:以|来)?|(?:以|来|再|进一步|复测|对比)\s*))(?:证明|确认|证实|验证)(?!了))[^。；;！？!?\n|]{0,16}?(?:本提交|本版本|本次改动|改动)[^。；;！？!?\n|]{0,16}?(?:有效|生效|优化|提升|改善|降耗)|(?:优化|性能提升|帧耗(?:降低|下降|改善|回退|退化)|提速|降耗|改善|提升|收益|回退|退化|加速)[^。；;！？!?\n|]{0,24}?(?<!未能|未曾|尚未|并未|未|不[能可会应]|无法|难以|非|并非|无|尚)(?:已(?:经)?(?:获|被|得到|得以)?|获(?:得)?|被|得到|得以|确已|均已)[^。；;！？!?\n|，,未不无非尚难]{0,4}(?:证明|确证|确认|证实|验证|印证)|(?:(?<!不)可归因于|(?<!不[能可足会应]|无法|未能|尚未|并未|难以|不足以|切勿|勿)归因于)[^。；;！？!?\n|]{0,16}?(?:本提交|本版本|优化|改动)|\b(?<!not\s+|cannot\s+|can't\s+|never\s+|doesn't\s+|don't\s+|didn't\s+|to\s+)(?:proves?|confirms?|demonstrates?|verifies?)\b[^.;!?\n|]{0,40}?\b(?:optimization|improvement|speedup|gain|regression)\b|\b(?:optimization|improvement|speedup|gain|regression)\b[^.;!?\n|]{0,30}?\b(?:(?:is|was|are|were|has\s+been|have\s+been)\s+)?(?<!\bnot\s+|\bnot\s+been\s+|\bnot\s+yet\s+|\bnot\s+yet\s+been\s+|\bnever\s+|\bnever\s+been\s+|\bno\s+|n't\s+|n't\s+been\s+|\bcannot\s+be\s+|\bcan't\s+be\s+|\bto\s+be\s+|\bmust\s+be\s+|\bshould\s+be\s+|\bneeds?\s+to\s+be\s+)(?:proven|proved|confirmed|verified|demonstrated)\b/i;
-  const highVarFalsePattern = /highVarianceWarning\s*[:=：＝]\s*false\b/gi;
+  const highVarFalsePattern =
+    /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*)highVarianceWarning\s*[:=：＝]\s*false\b/gi;
+  const sameRunGapToken =
+    '(?:(?:p50|tail|simActive(?:P95|P99)?|p95|p99)?highVarianceWarning[ \\t\\u00a0]*[:=：＝][ \\t\\u00a0]*(?:true|false|n\\/a)|issues[ \\t\\u00a0]*[:=：＝][ \\t\\u00a0]*(?:\\d+|n\\/a))';
+  const sameRunMetricGapPattern = new RegExp(
+    `^[ \\t\\u00a0,，、/]*(?:${sameRunGapToken}(?:[ \\t\\u00a0,，、/]+|$))*$`,
+    'i',
+  );
   const positiveCaveatPattern = /(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证)|高方差)/i;
   const multiClauseDelimPattern = /(?:——|[。；;！？!?，,、：:\n()（）|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
   const hwClauseDelimPattern = /(?:[。；;！？!?\n()（）|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
@@ -7676,11 +8098,24 @@ export function validatePlaytestDocHonesty(
   let maxCitedSpreadPct: number | null = null;
   let spreadCitationCount = 0;
 
+  type SpreadCitationKind = 'p50' | 'p95' | 'p99';
+
   interface ParsedSpreadCitation {
     readonly start: number;
     readonly end: number;
     readonly raw: string;
     readonly pct: number;
+    readonly kind: SpreadCitationKind;
+    readonly rawPrefix: string;
+    readonly metricKey: string;
+    readonly thresholdPct: number;
+    readonly isHighVariance: boolean;
+  }
+
+  interface SpreadCitationCluster {
+    start: number;
+    end: number;
+    readonly metricKeys: Set<string>;
   }
 
   interface SentenceSegment {
@@ -7741,7 +8176,7 @@ export function validatePlaytestDocHonesty(
 
     const paraCitations: ParsedSpreadCitation[] = [];
     for (const match of plainPara.matchAll(spreadPattern)) {
-      const rawVal = Number(match[1]);
+      const rawVal = Number(match[2]);
       if (!Number.isFinite(rawVal)) {
         errors.push(`Non-finite spreadRatio citation is forbidden in report: "${match[0]}"`);
         continue;
@@ -7750,22 +8185,53 @@ export function validatePlaytestDocHonesty(
         errors.push(`Invalid negative spreadRatio citation is forbidden in report: "${match[0]}"`);
         continue;
       }
-      const pct = match[2] !== undefined ? rawVal : rawVal * 100;
+      const rawPrefix = (match[1] ?? '').toLowerCase();
+      let kind: SpreadCitationKind;
+      let thresholdPct: number;
+      if (rawPrefix === 'p95' || rawPrefix === 'simactivep95') {
+        kind = 'p95';
+        thresholdPct = p95ThresholdPct;
+      } else if (rawPrefix === 'p99' || rawPrefix === 'simactivep99') {
+        kind = 'p99';
+        thresholdPct = p99ThresholdPct;
+      } else {
+        kind = 'p50';
+        thresholdPct = p50ThresholdPct;
+      }
+      const pct = match[3] !== undefined ? rawVal : rawVal * 100;
+      if (!Number.isFinite(pct)) {
+        errors.push(`Non-finite spreadRatio citation is forbidden in report: "${match[0]}"`);
+        continue;
+      }
       const start = match.index ?? 0;
       const end = start + match[0].length;
-      paraCitations.push({ start, end, raw: match[0], pct });
-      spreadCitationCount += 1;
-      if (maxCitedSpreadPct === null || pct > maxCitedSpreadPct) {
-        maxCitedSpreadPct = pct;
+      const isHighVariance = pct > thresholdPct;
+      paraCitations.push({
+        start,
+        end,
+        raw: match[0],
+        pct,
+        kind,
+        rawPrefix,
+        metricKey: `${rawPrefix}spreadratio`,
+        thresholdPct,
+        isHighVariance,
+      });
+      if (primaryP50SpreadPrefixes.has(rawPrefix)) {
+        spreadCitationCount += 1;
+        if (maxCitedSpreadPct === null || pct > maxCitedSpreadPct) {
+          maxCitedSpreadPct = pct;
+        }
       }
     }
 
-    const hasHighVarCitation = paraCitations.some((c) => c.pct > 15);
+    const hasHighVarCitation = paraCitations.some((c) => c.isHighVariance);
     if (!hasHighVarCitation) {
       continue;
     }
 
     for (const hwMatch of plainPara.matchAll(highVarFalsePattern)) {
+      const hwPrefix = (hwMatch[1] ?? '').toLowerCase();
       const hwStart = hwMatch.index ?? 0;
       const hwEnd = hwStart + hwMatch[0].length;
       let clauseStart = 0;
@@ -7783,67 +8249,142 @@ export function validatePlaytestDocHonesty(
       const clauseCitations = paraCitations.filter(
         (c) => c.end > clauseStart && c.start < clauseEnd,
       );
+      let scopedCitations: ParsedSpreadCitation[];
+      let scopeDesc: string;
+      let extraScopeOk = true;
+      if (hwPrefix === 'tail') {
+        scopedCitations = clauseCitations.filter((c) => c.kind === 'p95' || c.kind === 'p99');
+        scopeDesc = `<=${p95ThresholdPct}%/${p99ThresholdPct}% tail spreadRatio`;
+      } else if (hwPrefix === 'p95') {
+        scopedCitations = clauseCitations.filter((c) => c.kind === 'p95');
+        scopeDesc = `<=${p95ThresholdPct}% p95 spreadRatio`;
+      } else if (hwPrefix === 'simactivep95') {
+        scopedCitations = clauseCitations.filter((c) => c.rawPrefix === 'simactivep95');
+        scopeDesc = `<=${p95ThresholdPct}% simActiveP95 spreadRatio`;
+      } else if (hwPrefix === 'p99') {
+        scopedCitations = clauseCitations.filter((c) => c.kind === 'p99');
+        scopeDesc = `<=${p99ThresholdPct}% p99 spreadRatio`;
+      } else if (hwPrefix === 'simactivep99') {
+        scopedCitations = clauseCitations.filter((c) => c.rawPrefix === 'simactivep99');
+        scopeDesc = `<=${p99ThresholdPct}% simActiveP99 spreadRatio`;
+      } else if (hwPrefix === '') {
+        const bareSpread = clauseCitations.filter((c) => c.rawPrefix === '');
+        if (bareSpread.length > 0) {
+          scopedCitations = bareSpread;
+          extraScopeOk = clauseCitations
+            .filter((c) => c.kind === 'p50' && c.rawPrefix !== 'simactive')
+            .every((c) => !c.isHighVariance);
+        } else {
+          scopedCitations = clauseCitations.filter((c) => c.rawPrefix === 'simactive');
+          extraScopeOk = clauseCitations
+            .filter((c) => c.kind === 'p50')
+            .every((c) => !c.isHighVariance);
+        }
+        scopeDesc = `<=${p50ThresholdPct}% spreadRatio`;
+      } else if (hwPrefix === 'p50') {
+        scopedCitations = clauseCitations.filter((c) => primaryP50SpreadPrefixes.has(c.rawPrefix));
+        extraScopeOk = clauseCitations
+          .filter((c) => c.kind === 'p50')
+          .every((c) => !c.isHighVariance);
+        scopeDesc = `<=${p50ThresholdPct}% p50/simActive spreadRatio`;
+      } else if (hwPrefix === 'simactive') {
+        scopedCitations = clauseCitations.filter(
+          (c) => c.rawPrefix === 'simactive' || c.rawPrefix === 'simactivep50',
+        );
+        scopeDesc = `<=${p50ThresholdPct}% simActive spreadRatio`;
+      } else {
+        scopedCitations = [];
+        extraScopeOk = false;
+        scopeDesc = 'recognized *HighVarianceWarning=false prefix';
+      }
       const pairedWithLocalLowSpread =
-        clauseCitations.length > 0 &&
-        clauseCitations.every((c) => c.pct <= 15) &&
-        clauseCitations.some(
+        extraScopeOk &&
+        scopedCitations.length > 0 &&
+        scopedCitations.every((c) => !c.isHighVariance) &&
+        scopedCitations.some(
           (c) => Math.min(Math.abs(hwStart - c.end), Math.abs(c.start - hwEnd)) <= 80,
         );
       if (!pairedWithLocalLowSpread) {
         errors.push(
-          `High-variance paragraph cannot declare "${hwMatch[0]}" outside an explicit local <=15% spreadRatio clause`,
+          `High-variance paragraph cannot declare "${hwMatch[0]}" outside an explicit local ${scopeDesc} clause`,
         );
       }
     }
 
-    const hasMultipleCitations = paraCitations.length > 1;
-    const hasMixedLowAndHigh = paraCitations.some((c) => c.pct <= 15);
+    const clusters: SpreadCitationCluster[] = [];
+    const clusterIdxByCitation: number[] = [];
+    for (let idx = 0; idx < paraCitations.length; idx += 1) {
+      const c = paraCitations[idx]!;
+      const prevCluster = clusters.length > 0 ? clusters[clusters.length - 1]! : null;
+      const gapText = prevCluster !== null ? plainPara.slice(prevCluster.end, c.start) : '';
+      if (
+        prevCluster !== null &&
+        !prevCluster.metricKeys.has(c.metricKey) &&
+        sameRunMetricGapPattern.test(gapText) &&
+        !commitHashRefPattern.test(gapText)
+      ) {
+        prevCluster.end = c.end;
+        prevCluster.metricKeys.add(c.metricKey);
+        clusterIdxByCitation.push(clusters.length - 1);
+      } else {
+        clusters.push({
+          start: c.start,
+          end: c.end,
+          metricKeys: new Set<string>([c.metricKey]),
+        });
+        clusterIdxByCitation.push(clusters.length - 1);
+      }
+    }
+
+    const hasMultipleClusters = clusters.length > 1;
 
     for (let idx = 0; idx < paraCitations.length; idx += 1) {
       const c = paraCitations[idx]!;
-      if (c.pct <= 15) {
+      if (!c.isHighVariance) {
         continue;
       }
+      const clusterIdx = clusterIdxByCitation[idx]!;
+      const cluster = clusters[clusterIdx]!;
       let hasPositiveCaveat: boolean;
-      if (hasMultipleCitations) {
-        const beforeLimit = Math.max(0, c.start - 120);
-        const afterLimit = Math.min(plainPara.length, c.end + 120);
+      if (hasMultipleClusters) {
+        const beforeLimit = Math.max(0, cluster.start - 120);
+        const afterLimit = Math.min(plainPara.length, cluster.end + 120);
         let atomStart = beforeLimit;
         let atomEnd = afterLimit;
         for (const dm of plainPara.matchAll(multiClauseDelimPattern)) {
           const dStart = dm.index ?? 0;
           const dEnd = dStart + dm[0].length;
-          if (dEnd <= c.start && dEnd > atomStart) {
+          if (dEnd <= cluster.start && dEnd > atomStart) {
             atomStart = dEnd;
-          } else if (dStart >= c.end && dStart < atomEnd) {
+          } else if (dStart >= cluster.end && dStart < atomEnd) {
             atomEnd = dStart;
             break;
           }
         }
-        const prevCitation = idx > 0 ? paraCitations[idx - 1]! : null;
+        const prevCluster = clusterIdx > 0 ? clusters[clusterIdx - 1]! : null;
         const beforeAtom =
-          prevCitation !== null && prevCitation.end > atomStart
+          prevCluster !== null && prevCluster.end > atomStart
             ? ''
-            : plainPara.slice(atomStart, c.start);
+            : plainPara.slice(atomStart, cluster.start);
 
-        const nextCitation = idx + 1 < paraCitations.length ? paraCitations[idx + 1]! : null;
+        const nextCluster = clusterIdx + 1 < clusters.length ? clusters[clusterIdx + 1]! : null;
         const afterAtom =
-          nextCitation !== null && nextCitation.start < atomEnd
+          nextCluster !== null && nextCluster.start < atomEnd
             ? ''
-            : plainPara.slice(c.end, atomEnd);
+            : plainPara.slice(cluster.end, atomEnd);
 
         hasPositiveCaveat = positiveCaveatPattern.test(`${beforeAtom} ${afterAtom}`);
       } else if (hasPipe) {
-        const pipeBefore = plainPara.lastIndexOf('|', c.start);
+        const pipeBefore = plainPara.lastIndexOf('|', cluster.start);
         const cellStart = pipeBefore === -1 ? 0 : pipeBefore + 1;
-        const pipeAfter = plainPara.indexOf('|', c.end);
+        const pipeAfter = plainPara.indexOf('|', cluster.end);
         const cellEnd = pipeAfter === -1 ? plainPara.length : pipeAfter;
         hasPositiveCaveat = positiveCaveatPattern.test(plainPara.slice(cellStart, cellEnd));
       } else {
         const overlappingIdxs: number[] = [];
         for (let si = 0; si < segments.length; si += 1) {
           const seg = segments[si]!;
-          if (seg.end > c.start && seg.start < c.end) {
+          if (seg.end > cluster.start && seg.start < cluster.end) {
             overlappingIdxs.push(si);
           }
         }
@@ -7882,20 +8423,41 @@ export function validatePlaytestDocHonesty(
         }
       }
 
+      const hasMixedLowAndHighForCur =
+        recognizedSpreadPrefixes.has(c.rawPrefix) &&
+        paraCitations.some(
+          (other) =>
+            !other.isHighVariance &&
+            recognizedSpreadPrefixes.has(other.rawPrefix) &&
+            other.metricKey === c.metricKey,
+        );
       let proofScope = plainPara;
-      if (hasMixedLowAndHigh) {
+      if (hasMixedLowAndHighForCur) {
         const includedTexts: string[] = [];
         for (let si = 0; si < segments.length; si += 1) {
           const seg = segments[si]!;
           const containsCurCitation = seg.end > c.start && seg.start < c.end;
           const hasOwnLowCitation = paraCitations.some(
-            (other) => other.pct <= 15 && seg.end > other.start && seg.start < other.end,
+            (other) =>
+              !other.isHighVariance &&
+              recognizedSpreadPrefixes.has(other.rawPrefix) &&
+              other.metricKey === c.metricKey &&
+              seg.end > other.start &&
+              seg.start < other.end,
+          );
+          const hasOwnHighCitation = paraCitations.some(
+            (other) => other.isHighVariance && seg.end > other.start && seg.start < other.end,
           );
           const hasCrossVersionCompare =
             crossVersionComparePattern.test(seg.text) ||
             historicalRefPattern.test(seg.text) ||
             commitHashRefPattern.test(seg.text);
-          if (containsCurCitation || !hasOwnLowCitation || hasCrossVersionCompare) {
+          if (
+            containsCurCitation ||
+            hasOwnHighCitation ||
+            !hasOwnLowCitation ||
+            hasCrossVersionCompare
+          ) {
             includedTexts.push(seg.text);
           }
         }
@@ -7904,11 +8466,11 @@ export function validatePlaytestDocHonesty(
 
       if (negatedCaveatPattern.test(plainPara) || !hasPositiveCaveat) {
         errors.push(
-          `High-variance citation (${c.raw} > 15%) must explicitly disclose positive A/B or 高方差 caveat in the same paragraph`,
+          `High-variance citation (${c.raw} > ${c.thresholdPct}%) must explicitly disclose positive A/B or 高方差 caveat in the same paragraph`,
         );
       } else if (positiveProofClaimPattern.test(proofScope)) {
         errors.push(
-          `High-variance citation (${c.raw} > 15%) cannot make an affirmative optimization/regression proof claim even when mentioning 高方差`,
+          `High-variance citation (${c.raw} > ${c.thresholdPct}%) cannot make an affirmative optimization/regression proof claim even when mentioning 高方差`,
         );
       }
     }

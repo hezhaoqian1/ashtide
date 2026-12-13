@@ -1082,13 +1082,21 @@ describe('[M5-1] Armor Deflect Ricochet & Glance Scene Integration', () => {
     clearTransientParticles(s);
     c2dFx.clear();
     s.renderWorld(1);
-    const throttledCritPoly = c2dFx.fillPolys.find(
-      (p) => p.color === ARMOR_DEFLECT_CRIT_CORE_STEADY_HEX,
+    // R114-2: bright slot emits crit gold core; throttled (!bright) slot emits single unbacked steel streak (<= 0.10) & 0 crit core
+    const throttledSteelPoly = c2dFx.fillPolys.find(
+      (p) =>
+        p.color === ARMOR_DEFLECT_STEEL_STEADY_HEX &&
+        p.alpha <= ARMOR_DEFLECT_THROTTLED_ALPHA_SCALE + 1e-9,
     );
-    expect(throttledCritPoly).toBeDefined();
-    expect(throttledCritPoly!.alpha / brightCritAlpha).toBeLessThanOrEqual(
-      ARMOR_DEFLECT_THROTTLED_ALPHA_SCALE + 1e-9,
-    );
+    expect(throttledSteelPoly).toBeDefined();
+    expect(brightCritAlpha).toBeGreaterThan(0);
+    expect(
+      c2dFx.fillPolys.some(
+        (p) =>
+          p.color === ARMOR_DEFLECT_CRIT_CORE_STEADY_HEX &&
+          p.alpha <= ARMOR_DEFLECT_THROTTLED_ALPHA_SCALE + 1e-9,
+      ),
+    ).toBe(false);
 
     // Drain remaining 160ms during hitstop freeze (effDtMs=0): cooldown hits 0, slots remain frozen
     s.updateVisualEffects(160, 0, 160);

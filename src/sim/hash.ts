@@ -459,6 +459,14 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedInt(h, 0x3a91, p.terminalRefundsUsed ?? 0);
     h = hashTaggedFloat(h, 0x3a95, p.shotHeatPerProjectile ?? 0);
     h = hashTaggedFloat(h, 0x3a96, p.critMultApplied ?? 0);
+    if (
+      p.coldBoreShieldDamageMult !== undefined &&
+      Number.isFinite(p.coldBoreShieldDamageMult) &&
+      p.coldBoreShieldDamageMult > 1
+    ) {
+      h = hashInt32(h, 0x43425332);
+      h = hashFloat64(h, p.coldBoreShieldDamageMult);
+    }
     if (Array.isArray(p.fissionExemptIds) && p.fissionExemptIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x3a92), p.fissionExemptIds.length);
       for (let j = 0; j < p.fissionExemptIds.length; j += 1) {
@@ -607,6 +615,14 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.baseArmorShred);
   h = hashFloat64(h, cm.coldBoreColdThreshold);
   h = hashFloat64(h, cm.coldBoreColdDamageMult);
+  if (
+    cm.coldBoreColdShieldDamageMult !== undefined &&
+    Number.isFinite(cm.coldBoreColdShieldDamageMult) &&
+    cm.coldBoreColdShieldDamageMult > 1
+  ) {
+    h = hashInt32(h, 0x43425331);
+    h = hashFloat64(h, cm.coldBoreColdShieldDamageMult);
+  }
   h = hashFloat64(h, cm.coldBoreColdArmorShredBonus);
   h = hashFloat64(h, cm.coldBoreHotThreshold);
   h = hashFloat64(h, cm.coldBoreHotDamageMult);
@@ -641,6 +657,21 @@ export function hashSimState(state: SimState): string {
   h = hashBool(h, cm.aegisReady);
   h = hashInt32(h, cm.aegisCooldownTicks);
   h = hashFloat64(h, cm.maxHpMultiplier);
+  if (
+    cm.permanentPassiveCoolPenaltyMult !== undefined &&
+    (!Number.isFinite(cm.permanentPassiveCoolPenaltyMult) ||
+      cm.permanentPassiveCoolPenaltyMult < 1)
+  ) {
+    h = hashInt32(h, 0x50435031);
+    h = hashFloat64(h, cm.permanentPassiveCoolPenaltyMult);
+  }
+  if (
+    cm.maxHeatMultiplier !== undefined &&
+    (!Number.isFinite(cm.maxHeatMultiplier) || cm.maxHeatMultiplier !== 1)
+  ) {
+    h = hashInt32(h, 0x4d484d31);
+    h = hashFloat64(h, cm.maxHeatMultiplier);
+  }
   h = hashInt32(h, cm.counterSalvoShots);
   h = hashFloat64(h, cm.counterSalvoHeatRefund);
   h = hashFloat64(h, cm.counterSalvoFireStaggerSec);

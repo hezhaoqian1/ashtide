@@ -26,8 +26,8 @@ export const MAX_ARMOR_DEFLECT_CUES = 18;
 /** WCAG 2.1 SC 2.3.1 bright-flash refractory interval (>= 340ms => <= 2.94 Hz < 3 Hz). */
 export const ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS = 340;
 
-/** WCAG 2.1 SC 2.3.1 highlight attenuation ceiling on 340ms-throttled (!bright) slots. */
-export const ARMOR_DEFLECT_THROTTLED_ALPHA_SCALE = 0.36;
+/** WCAG 2.1 SC 2.3.1 highlight attenuation ceiling on 340ms-throttled (!bright) slots (keeps 1..18 stacked |ΔL| < 0.09 over dark & #FFFDF7). */
+export const ARMOR_DEFLECT_THROTTLED_ALPHA_SCALE = 0.1;
 
 /** Cue duration bounds in ms (scales gently with hardness, mitigation ratio, and crit). */
 export const ARMOR_DEFLECT_MIN_LIFE_MS = 115;
@@ -228,7 +228,8 @@ export function resolveArmorDeflectFlash(
     accessibility === null ||
     accessibility === undefined ||
     typeof accessibility !== 'object' ||
-    accessibility.flashEnabled !== true
+    accessibility.flashEnabled !== true ||
+    accessibility.reducedMotion === true
   ) {
     return 0;
   }
@@ -397,6 +398,157 @@ function fillClippedQuad(
   }
   g.closePath!();
   g.fillPath!();
+}
+
+function isQuadVisibleInClip(
+  clipBounds: ArmorDeflectClipBounds,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): boolean {
+  const minX = clipBounds.minX;
+  const maxX = clipBounds.maxX;
+  const minY = clipBounds.minY;
+  const maxY = clipBounds.maxY;
+
+  const qMinX = Math.min(x0, x1, x2, x3);
+  const qMaxX = Math.max(x0, x1, x2, x3);
+  const qMinY = Math.min(y0, y1, y2, y3);
+  const qMaxY = Math.max(y0, y1, y2, y3);
+  if (
+    !Number.isFinite(qMinX) ||
+    !Number.isFinite(qMaxX) ||
+    !Number.isFinite(qMinY) ||
+    !Number.isFinite(qMaxY) ||
+    qMaxX <= minX ||
+    qMinX >= maxX ||
+    qMaxY <= minY ||
+    qMinY >= maxY
+  ) {
+    return false;
+  }
+
+  if (qMinX >= minX && qMaxX <= maxX && qMinY >= minY && qMaxY <= maxY) {
+    const area2 =
+      (x1 - x0) * (y2 - y0) -
+      (y1 - y0) * (x2 - x0) +
+      (x2 - x0) * (y3 - y0) -
+      (y2 - y0) * (x3 - x0);
+    return Math.abs(area2) > 1e-6;
+  }
+
+  CLIP_BUF_A[0] = x0;
+  CLIP_BUF_A[1] = y0;
+  CLIP_BUF_A[2] = x1;
+  CLIP_BUF_A[3] = y1;
+  CLIP_BUF_A[4] = x2;
+  CLIP_BUF_A[5] = y2;
+  CLIP_BUF_A[6] = x3;
+  CLIP_BUF_A[7] = y3;
+
+  let count = clipPolyHalfPlane(CLIP_BUF_A, 4, CLIP_BUF_B, 0, minX);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 1, maxX);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 2, minY);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 3, maxY);
+  if (count < 3) return false;
+
+  const p0x = clamp(CLIP_BUF_A[0]!, minX, maxX);
+  const p0y = clamp(CLIP_BUF_A[1]!, minY, maxY);
+  let area2 = 0;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ax = clamp(CLIP_BUF_A[i * 2]!, minX, maxX) - p0x;
+    const ay = clamp(CLIP_BUF_A[i * 2 + 1]!, minY, maxY) - p0y;
+    const bx = clamp(CLIP_BUF_A[(i + 1) * 2]!, minX, maxX) - p0x;
+    const by = clamp(CLIP_BUF_A[(i + 1) * 2 + 1]!, minY, maxY) - p0y;
+    area2 += ax * by - ay * bx;
+  }
+  return Math.abs(area2) > 1e-6;
+}
+
+function isGlanceChevronVisibleInClip(
+  clipBounds: ArmorDeflectClipBounds,
+  apexX: number,
+  apexY: number,
+  nx: number,
+  ny: number,
+  tx: number,
+  ty: number,
+  armLen: number,
+  backSweep: number,
+  halfW: number,
+): boolean {
+  const o0x = apexX + nx * halfW;
+  const o0y = apexY + ny * halfW;
+  const i0x = apexX - nx * halfW;
+  const i0y = apexY - ny * halfW;
+  const sweepX = nx * backSweep;
+  const sweepY = ny * backSweep;
+  const armX = tx * armLen;
+  const armY = ty * armLen;
+
+  return (
+    isQuadVisibleInClip(
+      clipBounds,
+      o0x,
+      o0y,
+      o0x - armX - sweepX,
+      o0y - armY - sweepY,
+      i0x - armX - sweepX,
+      i0y - armY - sweepY,
+      i0x,
+      i0y,
+    ) ||
+    isQuadVisibleInClip(
+      clipBounds,
+      o0x,
+      o0y,
+      i0x,
+      i0y,
+      i0x + armX - sweepX,
+      i0y + armY - sweepY,
+      o0x + armX - sweepX,
+      o0y + armY - sweepY,
+    )
+  );
+}
+
+function isRicochetNeedleVisibleInClip(
+  clipBounds: ArmorDeflectClipBounds,
+  cx: number,
+  cy: number,
+  ux: number,
+  uy: number,
+  tailDist: number,
+  tipDist: number,
+  shoulderFrac: number,
+  halfW: number,
+): boolean {
+  const len = tipDist - tailDist;
+  if (!(len > 1e-4) || !(halfW > 1e-4)) {
+    return false;
+  }
+  const midDist = tailDist + len * shoulderFrac;
+  const px = -uy;
+  const py = ux;
+  return isQuadVisibleInClip(
+    clipBounds,
+    cx + ux * tailDist,
+    cy + uy * tailDist,
+    cx + ux * midDist + px * halfW,
+    cy + uy * midDist + py * halfW,
+    cx + ux * tipDist,
+    cy + uy * tipDist,
+    cx + ux * midDist - px * halfW,
+    cy + uy * midDist - py * halfW,
+  );
 }
 
 /**
@@ -825,7 +977,244 @@ export class ArmorDeflectFxPool {
       return;
     }
     const globalFlashT = resolveArmorDeflectFlash(accessibility);
+    const reducedMotion =
+      accessibility !== null &&
+      accessibility !== undefined &&
+      typeof accessibility === 'object' &&
+      accessibility.reducedMotion === true;
 
+    let throttledCount = 0;
+    let hasBrightSlot = false;
+    for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
+      const slot = this.slots[i]!;
+      if (!slot.active) {
+        continue;
+      }
+      const progress = clamp01(slot.lifeMs > 0 ? slot.elapsedMs / slot.lifeMs : 1);
+      if (1 - progress <= 0) {
+        continue;
+      }
+      if (slot.bright) {
+        hasBrightSlot = true;
+      } else {
+        throttledCount += 1;
+      }
+    }
+    const throttledNormAlpha = ARMOR_DEFLECT_THROTTLED_ALPHA_SCALE / Math.max(1, throttledCount);
+
+    // Pool-level Pass-1: ALL bright-slot dark backings strictly BEFORE ANY foreground (darkAfterBright === 0).
+    // Throttled (!bright) slots emit 0 dark backing so rapid repeats never darken #FFFDF7 hit-flash surfaces.
+    if (hasBrightSlot) {
+      for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
+        const slot = this.slots[i]!;
+        if (!slot.active || !slot.bright) {
+          continue;
+        }
+        const progress = clamp01(slot.lifeMs > 0 ? slot.elapsedMs / slot.lifeMs : 1);
+        const remain = 1 - progress;
+        if (remain <= 0) {
+          continue;
+        }
+        const fade = remain * Math.sqrt(remain);
+        const backingAlpha = fade * BACKING_BASE_ALPHA;
+        const steelAlpha = fade * (STEEL_BASE_ALPHA + STEEL_FLASH_ALPHA_BOOST * globalFlashT);
+        const critAlpha = fade * (CRIT_BASE_ALPHA + CRIT_FLASH_ALPHA_BOOST * globalFlashT);
+        if (
+          backingAlpha <= MIN_DRAW_FADE ||
+          (steelAlpha <= MIN_DRAW_FADE && (!slot.isCrit || critAlpha <= MIN_DRAW_FADE))
+        ) {
+          continue;
+        }
+        const intensityScale =
+          0.88 +
+          0.24 * slot.hardness +
+          0.14 * slot.armorMitigatedRatio +
+          (slot.isCrit ? 0.12 : 0) +
+          (slot.isRedline ? 0.06 : 0);
+        const maxExtent = 48 * intensityScale;
+        const cx = slot.x;
+        const cy = slot.y;
+        if (
+          cx + maxExtent <= minX ||
+          cx - maxExtent >= maxX ||
+          cy + maxExtent <= minY ||
+          cy - maxExtent >= maxY
+        ) {
+          continue;
+        }
+        const geomRemain = reducedMotion ? 0.65 : remain;
+        const ease = 1 - geomRemain * geomRemain;
+        const nx = slot.cosNormal;
+        const ny = slot.sinNormal;
+        const tx = -ny;
+        const ty = nx;
+        const widthScale = clamp(intensityScale, 0.9, 1.25);
+        const apexTravel = (1.8 + 4.4 * ease) * intensityScale;
+        const apexX = cx + nx * apexTravel;
+        const apexY = cy + ny * apexTravel;
+        const armLen = (7.2 + 4.8 * ease) * intensityScale;
+        const chevHalfW = (1.35 + 0.45 * geomRemain) * widthScale;
+        const needleHalfW = (1.15 + 0.55 * geomRemain) * widthScale;
+        const tailBase = (3.5 + 15.5 * ease) * intensityScale;
+        const lenBase = (9.5 + 8.5 * geomRemain) * intensityScale;
+        const n0Tail = tailBase;
+        const n0Tip = n0Tail + lenBase;
+        const n1Tail = (3.5 + 15.5 * ease * 0.96) * intensityScale;
+        const n1Tip = n1Tail + lenBase * 0.92;
+        const n2Tail = (3.5 + 15.5 * ease * 1.12) * intensityScale;
+        const n2Tip = n2Tail + lenBase * 0.78;
+        const critTail = (-1.5 + 3.0 * ease) * intensityScale;
+        const critTip = critTail + (13.0 + 7.0 * geomRemain) * intensityScale;
+        const critHalfW = (1.55 + 0.65 * geomRemain) * clamp(intensityScale, 0.95, 1.25);
+
+        const backSweep = armLen * 0.56;
+        beginLazyPassStyle(ARMOR_DEFLECT_BACKING_HEX, backingAlpha);
+        if (steelAlpha > MIN_DRAW_FADE) {
+          if (
+            isGlanceChevronVisibleInClip(
+              clipBounds,
+              apexX,
+              apexY,
+              nx,
+              ny,
+              tx,
+              ty,
+              armLen,
+              backSweep,
+              chevHalfW,
+            )
+          ) {
+            drawGlanceChevron(
+              g,
+              fastWebGL,
+              clipBounds,
+              apexX,
+              apexY,
+              nx,
+              ny,
+              tx,
+              ty,
+              armLen + 1.6,
+              (armLen + 1.6) * 0.56,
+              chevHalfW + 1.25,
+            );
+          }
+          if (
+            isRicochetNeedleVisibleInClip(
+              clipBounds,
+              cx,
+              cy,
+              slot.n0x,
+              slot.n0y,
+              n0Tail,
+              n0Tip,
+              0.28,
+              needleHalfW,
+            )
+          ) {
+            drawRicochetNeedle(
+              g,
+              fastWebGL,
+              clipBounds,
+              cx,
+              cy,
+              slot.n0x,
+              slot.n0y,
+              n0Tail - 1.2,
+              n0Tip + 1.5,
+              0.28,
+              needleHalfW + 1.1,
+            );
+          }
+          if (
+            isRicochetNeedleVisibleInClip(
+              clipBounds,
+              cx,
+              cy,
+              slot.n1x,
+              slot.n1y,
+              n1Tail,
+              n1Tip,
+              0.28,
+              needleHalfW,
+            )
+          ) {
+            drawRicochetNeedle(
+              g,
+              fastWebGL,
+              clipBounds,
+              cx,
+              cy,
+              slot.n1x,
+              slot.n1y,
+              n1Tail - 1.2,
+              n1Tip + 1.5,
+              0.28,
+              needleHalfW + 1.1,
+            );
+          }
+          if (
+            slot.needleCount >= 3 &&
+            isRicochetNeedleVisibleInClip(
+              clipBounds,
+              cx,
+              cy,
+              slot.n2x,
+              slot.n2y,
+              n2Tail,
+              n2Tip,
+              0.28,
+              needleHalfW,
+            )
+          ) {
+            drawRicochetNeedle(
+              g,
+              fastWebGL,
+              clipBounds,
+              cx,
+              cy,
+              slot.n2x,
+              slot.n2y,
+              n2Tail - 1.2,
+              n2Tip + 1.5,
+              0.28,
+              needleHalfW + 1.1,
+            );
+          }
+        }
+        if (
+          slot.isCrit &&
+          critAlpha > MIN_DRAW_FADE &&
+          isRicochetNeedleVisibleInClip(
+            clipBounds,
+            cx,
+            cy,
+            slot.cosImpact,
+            slot.sinImpact,
+            critTail,
+            critTip,
+            0.3,
+            critHalfW,
+          )
+        ) {
+          drawRicochetNeedle(
+            g,
+            fastWebGL,
+            clipBounds,
+            cx,
+            cy,
+            slot.cosImpact,
+            slot.sinImpact,
+            critTail - 1.3,
+            critTip + 1.6,
+            0.3,
+            critHalfW + 1.15,
+          );
+        }
+      }
+    }
+
+    // Pool-level Pass-2: ALL bright metallic steel + crit gold foregrounds & !bright unbacked single-streak cues.
     for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
       const slot = this.slots[i]!;
       if (!slot.active) {
@@ -839,19 +1228,6 @@ export class ArmorDeflectFxPool {
       }
 
       const fade = remain * Math.sqrt(remain);
-      const slotFlashT = slot.bright ? globalFlashT : 0;
-      const throttleScale = slot.bright ? 1 : ARMOR_DEFLECT_THROTTLED_ALPHA_SCALE;
-
-      const backingAlpha = fade * BACKING_BASE_ALPHA * throttleScale;
-      const steelAlpha =
-        fade * (STEEL_BASE_ALPHA + STEEL_FLASH_ALPHA_BOOST * slotFlashT) * throttleScale;
-      const critAlpha =
-        fade * (CRIT_BASE_ALPHA + CRIT_FLASH_ALPHA_BOOST * slotFlashT) * throttleScale;
-
-      if (steelAlpha <= MIN_DRAW_FADE && (!slot.isCrit || critAlpha <= MIN_DRAW_FADE)) {
-        continue;
-      }
-
       const intensityScale =
         0.88 +
         0.24 * slot.hardness +
@@ -872,118 +1248,71 @@ export class ArmorDeflectFxPool {
         continue;
       }
 
-      const ease = 1 - remain * remain;
+      const geomRemain = reducedMotion ? 0.65 : remain;
+      const ease = 1 - geomRemain * geomRemain;
+      const widthScale = clamp(intensityScale, 0.9, 1.25);
+      const needleHalfW = (1.15 + 0.55 * geomRemain) * widthScale;
+      const tailBase = (3.5 + 15.5 * ease) * intensityScale;
+      const lenBase = (9.5 + 8.5 * geomRemain) * intensityScale;
+      const n0Tail = tailBase;
+      const n0Tip = n0Tail + lenBase;
+
+      const steadySteel = slot.isRedline
+        ? ARMOR_DEFLECT_REDLINE_STEADY_HEX
+        : ARMOR_DEFLECT_STEEL_STEADY_HEX;
+
+      if (!slot.bright) {
+        // Throttled repeat (!bright): zero dark backing, zero crit gold core, single unbacked streak normalized by 1/K.
+        const throttledAlpha = fade * throttledNormAlpha;
+        if (fade > MIN_DRAW_FADE && throttledAlpha > 0.001) {
+          beginLazyPassStyle(steadySteel, throttledAlpha);
+          drawRicochetNeedle(
+            g,
+            fastWebGL,
+            clipBounds,
+            cx,
+            cy,
+            slot.n0x,
+            slot.n0y,
+            n0Tail,
+            n0Tip,
+            0.28,
+            needleHalfW * 0.85,
+          );
+        }
+        continue;
+      }
+
+      const slotFlashT = globalFlashT;
+      const steelAlpha = fade * (STEEL_BASE_ALPHA + STEEL_FLASH_ALPHA_BOOST * slotFlashT);
+      const critAlpha = fade * (CRIT_BASE_ALPHA + CRIT_FLASH_ALPHA_BOOST * slotFlashT);
+      if (steelAlpha <= MIN_DRAW_FADE && (!slot.isCrit || critAlpha <= MIN_DRAW_FADE)) {
+        continue;
+      }
+
       const nx = slot.cosNormal;
       const ny = slot.sinNormal;
       const tx = -ny;
       const ty = nx;
-      const widthScale = clamp(intensityScale, 0.9, 1.25);
-
-      // Glance chevron geometry (strictly steady across Flash-OFF / Flash-ON).
+      // Glance chevron geometry (strictly steady across Flash-OFF / Flash-ON; frozen under reducedMotion).
       const apexTravel = (1.8 + 4.4 * ease) * intensityScale;
       const apexX = cx + nx * apexTravel;
       const apexY = cy + ny * apexTravel;
       const armLen = (7.2 + 4.8 * ease) * intensityScale;
       const backSweep = armLen * 0.56;
-      const chevHalfW = (1.35 + 0.45 * remain) * widthScale;
+      const chevHalfW = (1.35 + 0.45 * geomRemain) * widthScale;
 
-      // Ricochet needle scalar parameters.
-      const needleHalfW = (1.15 + 0.55 * remain) * widthScale;
-      const tailBase = (3.5 + 15.5 * ease) * intensityScale;
-      const lenBase = (9.5 + 8.5 * remain) * intensityScale;
-
-      const n0Tail = tailBase;
-      const n0Tip = n0Tail + lenBase;
       const n1Tail = (3.5 + 15.5 * ease * 0.96) * intensityScale;
       const n1Tip = n1Tail + lenBase * 0.92;
       const n2Tail = (3.5 + 15.5 * ease * 1.12) * intensityScale;
       const n2Tip = n2Tail + lenBase * 0.78;
 
-      // Crit armor-piercing gold core geometry along impact direction.
       const critTail = (-1.5 + 3.0 * ease) * intensityScale;
-      const critTip = critTail + (13.0 + 7.0 * remain) * intensityScale;
-      const critHalfW = (1.55 + 0.65 * remain) * clamp(intensityScale, 0.95, 1.25);
-
-      // 1. Dark backing pass (chevron + 2..3 tangent needles + optional crit core).
-      if (backingAlpha > MIN_DRAW_FADE) {
-        beginLazyPassStyle(ARMOR_DEFLECT_BACKING_HEX, backingAlpha);
-        drawGlanceChevron(
-          g,
-          fastWebGL,
-          clipBounds,
-          apexX,
-          apexY,
-          nx,
-          ny,
-          tx,
-          ty,
-          armLen + 1.6,
-          (armLen + 1.6) * 0.56,
-          chevHalfW + 1.25,
-        );
-        drawRicochetNeedle(
-          g,
-          fastWebGL,
-          clipBounds,
-          cx,
-          cy,
-          slot.n0x,
-          slot.n0y,
-          n0Tail - 1.2,
-          n0Tip + 1.5,
-          0.28,
-          needleHalfW + 1.1,
-        );
-        drawRicochetNeedle(
-          g,
-          fastWebGL,
-          clipBounds,
-          cx,
-          cy,
-          slot.n1x,
-          slot.n1y,
-          n1Tail - 1.2,
-          n1Tip + 1.5,
-          0.28,
-          needleHalfW + 1.1,
-        );
-        if (slot.needleCount >= 3) {
-          drawRicochetNeedle(
-            g,
-            fastWebGL,
-            clipBounds,
-            cx,
-            cy,
-            slot.n2x,
-            slot.n2y,
-            n2Tail - 1.2,
-            n2Tip + 1.5,
-            0.28,
-            needleHalfW + 1.1,
-          );
-        }
-        if (slot.isCrit) {
-          drawRicochetNeedle(
-            g,
-            fastWebGL,
-            clipBounds,
-            cx,
-            cy,
-            slot.cosImpact,
-            slot.sinImpact,
-            critTail - 1.3,
-            critTip + 1.6,
-            0.3,
-            critHalfW + 1.15,
-          );
-        }
-      }
+      const critTip = critTail + (13.0 + 7.0 * geomRemain) * intensityScale;
+      const critHalfW = (1.55 + 0.65 * geomRemain) * clamp(intensityScale, 0.95, 1.25);
 
       // 2. Metallic steel foreground pass (glance chevron + 2..3 ricochet needles).
       if (steelAlpha > MIN_DRAW_FADE) {
-        const steadySteel = slot.isRedline
-          ? ARMOR_DEFLECT_REDLINE_STEADY_HEX
-          : ARMOR_DEFLECT_STEEL_STEADY_HEX;
         const flashSteel = slot.isRedline
           ? ARMOR_DEFLECT_REDLINE_FLASH_HEX
           : ARMOR_DEFLECT_STEEL_FLASH_HEX;
