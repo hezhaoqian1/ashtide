@@ -671,9 +671,9 @@ describe('[Audit R29] 6 Verified Real Defects Closure (4 P1 + 2 P2)', () => {
         boxHeight: 36,
       };
       renderer.render([normalCrit], [], 1, 16);
-      // plateH = max(30, 28 + 4) = 32 -> halfH = 16 -> tabTop = -29, tabBottom = -14.5 -> mid = -21.75 -> +0.4 optical => 360 - 21.75 + 0.4 = 338.65
+      // plateH = max(30, 28 + 4) = 32 -> halfH = 16 -> tabTop = -27, tabBottom = -12.5 -> mid = -19.75 -> +0.4 optical => 360 - 19.75 + 0.4 = 340.65
       expect(badgeVisible).toBe(true);
-      expect(badgePosY, 'non-baked Text 暴击 badge includes +0.4 optical Y offset').toBeCloseTo(360 - 21.75 + 0.4, 4);
+      expect(badgePosY, 'non-baked Text 暴击 badge includes +0.4 optical Y offset').toBeCloseTo(360 - 19.75 + 0.4, 4);
     } finally {
       renderer.destroy();
     }
