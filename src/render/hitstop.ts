@@ -46,7 +46,11 @@ export class HitstopController {
   private budgetRemainingMs = DEFAULT_MAX_FROZEN_MS_PER_SEC;
 
   constructor(config?: Partial<HitstopConfig>) {
-    this.config = normalizeFeelConfig({ hitstop: config }, DEFAULT_FEEL_CONFIG).hitstop;
+    const safePatch = config != null && typeof config === 'object' ? config : undefined;
+    this.config = normalizeFeelConfig(
+      safePatch ? { hitstop: safePatch } : undefined,
+      DEFAULT_FEEL_CONFIG,
+    ).hitstop;
     this.budgetRemainingMs = this.getBudgetCapacityMs();
   }
 
@@ -88,8 +92,10 @@ export class HitstopController {
   }
 
   setConfig(config: Partial<HitstopConfig>): void {
+    const safePatch: Partial<HitstopConfig> | undefined =
+      config != null && typeof config === 'object' ? config : undefined;
     this.config = normalizeFeelConfig(
-      { hitstop: config },
+      safePatch ? { hitstop: safePatch } : undefined,
       { ...DEFAULT_FEEL_CONFIG, hitstop: this.config },
     ).hitstop;
     const capacity = this.getBudgetCapacityMs();
@@ -110,9 +116,11 @@ export class HitstopController {
         ? this.config.bossKillMs
         : this.config.maxMs;
       const activeMaxMs =
-        this.activePriority === 4 && config.maxMs === undefined && config.bossKillMs === undefined
+        this.activePriority === 4 &&
+        safePatch?.maxMs === undefined &&
+        safePatch?.bossKillMs === undefined
           ? Math.max(this.config.maxMs, bossKillMs, this.activeFreezeBaseMaxMs)
-          : this.activePriority === 4 && config.maxMs === undefined
+          : this.activePriority === 4 && safePatch?.maxMs === undefined
             ? Math.max(this.config.maxMs, bossKillMs)
             : this.config.maxMs;
       const maxAllowedTotalMs = activeMaxMs * scale;

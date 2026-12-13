@@ -10481,8 +10481,34 @@ describe('Ashtide game data validation', () => {
     const starved = audit50.peerStarvedCards;
     expect(Array.isArray(starved), '[R35-SYS-4] runDraftAudit must expose peerStarvedCards diagnostic').toBe(true);
     expect(
-      starved.some((s) => s.cardId === 'survival-weld-drone-bay' && s.ratio < 0.7 && s.conflictCount >= 7),
-      '[R35-SYS-4 / R37-SYS-2] eligible-slot peerStarvedCards must isolate #59 conflict starvation (<0.70x peer mean, >=7 bidirectional conflicts)',
+      starved,
+      '[Commit 6R] conflict-compensated draft picking must eliminate all conflict-starved archetype anchors on live 50-card pool',
+    ).toEqual([]);
+    const syntheticStarvedPool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS].map((c) =>
+      c.id === 'survival-weld-drone-bay'
+        ? {
+            ...c,
+            draftPolicy: {
+              ...c.draftPolicy,
+              conflictsWithCardIds: [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS]
+                .filter((other) => other.id !== c.id)
+                .slice(0, 32)
+                .map((other) => other.id),
+            },
+          }
+        : c,
+    );
+    const syntheticStarvedAudit = runDraftAudit({
+      data: cloneBundle(),
+      cards: syntheticStarvedPool,
+      offersPerTurret: 300,
+      baseSeed: 20261129,
+    });
+    expect(
+      syntheticStarvedAudit.peerStarvedCards.some(
+        (s) => s.cardId === 'survival-weld-drone-bay' && s.ratio < 0.75 && s.conflictCount >= 20,
+      ),
+      '[R35-SYS-4 / R37-SYS-2] eligible-slot peerStarvedCards must still isolate synthetic extreme-conflict starvation beyond compensation cap',
     ).toBe(true);
     const audit20 = runDraftAudit({
       data: cloneBundle(),
@@ -10896,7 +10922,7 @@ describe('Ashtide game data validation', () => {
     expect(riflingErr, '[5T-R2-P2] blast=300 rifling must still hard-error').toBeDefined();
     expect(riflingErr, '[5T-R2-P2] zero-effect feed bundle must not be attributed to the error message').not.toContain('tuning-feed-servo');
 
-    // 6. [R37-SYS-2 / Commit 6E] draft-audit eligible-slot normalized peerStarvedCards catches BOTH #26 and #59 on live pool, 0 on 20-card, deterministic hash, and renders in Markdown
+    // 6. [R37-SYS-2 / Commit 6E / Commit 6R] live 50-card pool rescues #26 and #59 to 0 starved cards; synthetic extreme-conflict fixture still triggers peerStarvedCards & Markdown rendering
     const audit50 = runDraftAudit({
       data: cloneBundle(),
       cards: [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS],
@@ -10907,12 +10933,36 @@ describe('Ashtide game data validation', () => {
     expect(audit50.deadBurnSourceOffers).toBe(0);
     expect(audit50.deadStatusSourceOffers).toBe(0);
     expect(audit50.conflictOffers).toBe(0);
-    const starvedIds = audit50.peerStarvedCards.map((s) => s.cardId);
-    expect(starvedIds, '[R37-SYS-2] live eligible-slot peerStarvedCards must isolate both #26 and #59').toContain(
+    expect(
+      audit50.peerStarvedCards,
+      '[Commit 6R] live 50-card pool must rescue both #26 and #59 to 0 conflict-starved cards',
+    ).toEqual([]);
+    const syntheticExtremePool = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS].map((c) =>
+      c.id === 'chassis-cryo-inversion-core' || c.id === 'survival-weld-drone-bay'
+        ? {
+            ...c,
+            draftPolicy: {
+              ...c.draftPolicy,
+              conflictsWithCardIds: [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS]
+                .filter((other) => other.id !== c.id)
+                .slice(0, 34)
+                .map((other) => other.id),
+            },
+          }
+        : c,
+    );
+    const syntheticAudit50 = runDraftAudit({
+      data: cloneBundle(),
+      cards: syntheticExtremePool,
+      offersPerTurret: 300,
+      baseSeed: 20261129,
+    });
+    const starvedIds = syntheticAudit50.peerStarvedCards.map((s) => s.cardId);
+    expect(starvedIds, '[R37-SYS-2] eligible-slot peerStarvedCards detector must isolate extreme-conflict #26 and #59').toContain(
       'chassis-cryo-inversion-core',
     );
     expect(starvedIds).toContain('survival-weld-drone-bay');
-    const md50 = formatDraftAuditMarkdown(audit50);
+    const md50 = formatDraftAuditMarkdown(syntheticAudit50);
     expect(md50, '[R37-SYS-2] formatDraftAuditMarkdown must surface peerStarvedCards section & IDs').toContain(
       'chassis-cryo-inversion-core',
     );
@@ -16358,5 +16408,98 @@ describe('Ashtide game data validation', () => {
       belowCapRes.warnings.some((w) => w.includes('cross-card split-harvest+cinderlets:')),
       '[R142-4] critMultiplier strictly below maxCritMultiplierCap (1.27 < 1.28) retains ramp headroom and must not warn',
     ).toBe(false);
+  });
+
+  it('[Commit 6R] conflict-compensated draft picking rescues archetype anchors (#26/#59/#51/#24) across LIVE50 & STAGED60 while keeping CORE20 3bff820e bit-identical and adversarial-RNG safe', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const draftAuditMod = await import('../tools/balance/draft-audit.ts');
+
+    // 1. CORE20 must stay 100% bit-identical (zero high-conflict cards -> exact uniform fast-path)
+    const audit20 = runDraftAudit({
+      data: cloneBundle(),
+      cards: UPGRADE_CARDS,
+      offersPerTurret: 500,
+      baseSeed: 20261129,
+    });
+    expect(audit20.fingerprintHash, '[Commit 6R] CORE20 draft fingerprint must remain bit-identical 3bff820e').toBe(
+      '3bff820e',
+    );
+    expect(audit20.peerStarvedCards).toEqual([]);
+
+    // 2. LIVE50 must rescue BOTH #26 and #59 to 0 conflict-starved cards with full quality & deterministic parity
+    const live50Cards = [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS];
+    const audit50A = runDraftAudit({
+      data: cloneBundle(),
+      cards: live50Cards,
+      offersPerTurret: 500,
+      baseSeed: 20261129,
+    });
+    const audit50B = runDraftAudit({
+      data: cloneBundle(),
+      cards: live50Cards,
+      offersPerTurret: 500,
+      baseSeed: 20261129,
+    });
+    expect(audit50A.fingerprintHash).toBe(audit50B.fingerprintHash);
+    expect(audit50A.peerStarvedCards, '[Commit 6R] LIVE50 must have 0 conflict-starved cards').toEqual([]);
+    expect(audit50A.deadBurnSourceOffers).toBe(0);
+    expect(audit50A.deadStatusSourceOffers).toBe(0);
+    expect(audit50A.conflictOffers).toBe(0);
+    expect(audit50A.budgetSpreadLe2Rate).toBe(1);
+    expect(audit50A.distinctCategoriesGe2Rate).toBe(1);
+    expect(audit50A.distinctRuleTargetsGe2Rate).toBe(1);
+    expect(audit50A.maxSlotCategorySkewRatio).toBeLessThanOrEqual(1.2);
+    expect(audit50A.maxToMinOfferRatio).toBeLessThan(4.8);
+
+    // 3. STAGED60 must rescue ALL 4 high-conflict archetype anchors (#26, #59, #51, #24)
+    const staged60Cards = draftAuditMod.resolveAuditCliPoolCards('staged60', cardsExpMod);
+    expect(staged60Cards?.length).toBe(60);
+    const audit60A = runDraftAudit({
+      data: cloneBundle(),
+      cards: staged60Cards,
+      offersPerTurret: 500,
+      baseSeed: 20261129,
+    });
+    const audit60B = runDraftAudit({
+      data: cloneBundle(),
+      cards: staged60Cards,
+      offersPerTurret: 500,
+      baseSeed: 20261129,
+    });
+    expect(audit60A.fingerprintHash).toBe(audit60B.fingerprintHash);
+    const starved60Ids = audit60A.peerStarvedCards.map((s) => s.cardId);
+    for (const rescuedId of [
+      'chassis-cryo-inversion-core',
+      'survival-weld-drone-bay',
+      'survival-slag-plate-converter',
+      'chassis-furnace-overpressure',
+    ] as const) {
+      expect(starved60Ids, `[Commit 6R] STAGED60 must rescue high-conflict archetype anchor ${rescuedId}`).not.toContain(
+        rescuedId,
+      );
+    }
+    expect(audit60A.deadBurnSourceOffers).toBe(0);
+    expect(audit60A.deadStatusSourceOffers).toBe(0);
+    expect(audit60A.conflictOffers).toBe(0);
+    expect(audit60A.budgetSpreadLe2Rate).toBe(1);
+    expect(audit60A.distinctCategoriesGe2Rate).toBe(1);
+    expect(audit60A.distinctRuleTargetsGe2Rate).toBe(1);
+    expect(audit60A.maxSlotCategorySkewRatio).toBeLessThanOrEqual(1.2);
+    expect(audit60A.maxToMinOfferRatio).toBeLessThan(5.0);
+
+    // 4. Adversarial RNG outputs (NaN, -1, Infinity, 1.0, 0) on high-conflict LIVE50 must never crash or yield malformed offers
+    for (const badVal of [Number.NaN, -1, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1, 0] as const) {
+      const offer = generateDraftOffer({
+        cards: live50Cards,
+        turretId: 'ridgebreaker',
+        tideNumber: 5,
+        ownedStacks: new Map(),
+        offerCount: 3,
+        rng: { next: () => badVal },
+      });
+      expect(offer.choices.length, `[Commit 6R] adversarial rng=${String(badVal)} must still return 3 valid cards`).toBe(3);
+      expect(new Set(offer.choices.map((c) => c.id)).size).toBe(3);
+      expect(offer.budgetSpread).toBeLessThanOrEqual(2);
+    }
   });
 });

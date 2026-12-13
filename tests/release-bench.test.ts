@@ -2017,6 +2017,17 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
           webglShaders: undefined,
         }),
       ).toContain('run #4: WebGL telemetry unavailable; cannot enforce --max-webgl-programs=0');
+
+      for (const badCap of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        expect(() =>
+          evaluateWebglProgramBudget({
+            runIndex: 5,
+            maxWebglPrograms: badCap,
+            webglPrograms: 3,
+            webglShaders: 6,
+          }),
+        ).toThrow(/Invalid maxWebglPrograms/i);
+      }
     });
 
     it('preserves 0 counts and omits missing telemetry across mixed runs, and renders N/A + cap row when maxWebglPrograms is set', () => {

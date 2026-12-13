@@ -135,7 +135,8 @@ export class HitFlashController {
       return 0;
     }
     const safeHardness = Number.isFinite(hardness) ? clamp01(hardness) : 0;
-    const newDurationMs = resolveHitFlashDurationMs(safeHardness, armorMitigated, this.config);
+    const safeArmorMitigated = armorMitigated === true;
+    const newDurationMs = resolveHitFlashDurationMs(safeHardness, safeArmorMitigated, this.config);
     const existing = this.entries.get(targetId);
     const existingRemainingMs = existing
       ? Math.max(0, existing.durationMs - existing.elapsedMs)
@@ -144,7 +145,7 @@ export class HitFlashController {
     const isHardHit =
       existing && existingRemainingMs > newDurationMs
         ? existing.isHardHit
-        : armorMitigated || safeHardness >= 0.6;
+        : safeArmorMitigated || safeHardness >= 0.6;
     const prevTrigger = this.lastTriggerMs.get(targetId);
     const isSameFrame = existing !== undefined && prevTrigger === this.clockMs;
     const prevBright = this.lastBrightFlashMs.get(targetId);
@@ -378,8 +379,9 @@ export class HitFlashController {
   }
 
   reset(preserveCooldown = false): void {
-    const savedGlobalRem = preserveCooldown ? this.globalBrightCooldownRemainingMs : 0;
-    const savedOwnRem = preserveCooldown ? this.ownBrightCooldownRemainingMs : 0;
+    const shouldPreserveCooldown = preserveCooldown === true;
+    const savedGlobalRem = shouldPreserveCooldown ? this.globalBrightCooldownRemainingMs : 0;
+    const savedOwnRem = shouldPreserveCooldown ? this.ownBrightCooldownRemainingMs : 0;
     if (this.entries.size > 0) {
       this.entries.forEach(this.recycleEntry);
       this.entries.clear();
@@ -455,18 +457,19 @@ export class HitFlashController {
     if (remaining <= 0) {
       return;
     }
+    const allowCoBurst = allowSameTickCoBurst === true;
     const burstMs = this.clockMs - (RAPID_HIT_WINDOW_MS - remaining);
     if (burstMs > this.lastGlobalBrightBurstMs + BURST_TIME_EPS_MS) {
       this.lastGlobalBrightBurstMs = burstMs;
       this._globalBrightBurstGeneration = (this._globalBrightBurstGeneration + 1) >>> 0;
-      if (allowSameTickCoBurst) {
+      if (allowCoBurst) {
         this.currentBurstBrightCount = 0;
       } else {
         this.currentBurstBrightCount = MAX_CONCURRENT_BRIGHT_FLASHES;
         this.externalBurstLockedAtMs = burstMs;
       }
     } else if (
-      !allowSameTickCoBurst &&
+      !allowCoBurst &&
       Math.abs(burstMs - this.lastGlobalBrightBurstMs) <= BURST_TIME_EPS_MS
     ) {
       this.currentBurstBrightCount = MAX_CONCURRENT_BRIGHT_FLASHES;
