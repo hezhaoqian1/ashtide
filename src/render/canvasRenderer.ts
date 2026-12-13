@@ -29,7 +29,7 @@ import {
   isSlagAegisShieldCracking,
   isSurgeEliteRedZoneRushing,
 } from './ashlingVisuals';
-import { DEFAULT_FEEL_CONFIG, clamp, clamp01, sanitizeDtMs } from './config';
+import { DEFAULT_FEEL_CONFIG, clamp, clamp01, sanitizeCooldownDtMs } from './config';
 import type { AccessibilitySettings } from './config';
 import type {
   AshlingEliteAffixId,
@@ -6104,20 +6104,31 @@ export class CanvasRenderer implements CanvasStrobeGate {
     let frameDt = 0;
     const elapsed = snapshot.elapsedMs;
     if (explicitDtMs !== undefined) {
-      // Authoritative explicit dtMs: zero/negative/non-finite fail closed with NO elapsedMs or ageMs fallthrough.
-      frameDt = sanitizeDtMs(explicitDtMs);
+      // Authoritative explicit dtMs: zero/negative/non-finite/>MAX_SAFE_COOLDOWN_DT_MS fail closed with NO fallthrough.
+      frameDt = sanitizeCooldownDtMs(explicitDtMs);
       if (Number.isFinite(elapsed)) {
-        this.lastElapsedMs = Number.isFinite(this.lastElapsedMs)
-          ? Math.max(this.lastElapsedMs, elapsed)
-          : elapsed;
+        if (!Number.isFinite(this.lastElapsedMs)) {
+          this.lastElapsedMs = elapsed;
+        } else if (
+          elapsed > this.lastElapsedMs &&
+          sanitizeCooldownDtMs(elapsed - this.lastElapsedMs) > 0
+        ) {
+          this.lastElapsedMs = elapsed;
+        }
       }
     } else {
       let allowAgeFallback = true;
       if (Number.isFinite(elapsed)) {
         if (Number.isFinite(this.lastElapsedMs)) {
           if (elapsed > this.lastElapsedMs) {
-            frameDt = elapsed - this.lastElapsedMs;
-            this.lastElapsedMs = elapsed;
+            const safeDelta = sanitizeCooldownDtMs(elapsed - this.lastElapsedMs);
+            if (safeDelta > 0) {
+              frameDt = safeDelta;
+              this.lastElapsedMs = elapsed;
+            } else {
+              frameDt = 0;
+              allowAgeFallback = false;
+            }
           } else if (elapsed < this.lastElapsedMs) {
             // Non-monotonic elapsedMs fails closed: clamp frameDt = 0, keep lastElapsedMs monotonic, NEVER auto-reset.
             frameDt = 0;
@@ -6140,7 +6151,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
           }
           for (let j = 0; j < this.trackedItemCount; j += 1) {
             if (this.trackedItemIds[j] === item.id) {
-              const delta = item.ageMs - this.trackedItemAges[j]!;
+              const delta = sanitizeCooldownDtMs(item.ageMs - this.trackedItemAges[j]!);
               if (delta > frameDt) {
                 frameDt = delta;
               }
@@ -6155,7 +6166,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
           }
           for (let j = 0; j < this.trackedParticleCount; j += 1) {
             if (this.trackedParticleIds[j] === p.id) {
-              const delta = p.ageMs - this.trackedParticleAges[j]!;
+              const delta = sanitizeCooldownDtMs(p.ageMs - this.trackedParticleAges[j]!);
               if (delta > frameDt) {
                 frameDt = delta;
               }
@@ -6755,7 +6766,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
       );
     }
 
-    drawTurret(ctx, snapshot.turret, pipeline.recoilOffset);
+    drawTurret(ctx, snapshot.turret, reducedMotion ? 0 : pipeline.recoilOffset);
     drawProjectiles(ctx, snapshot.projectiles, transientFlashIntensity);
     drawFrontParticles(ctx, activeParticles, transientFlashIntensity, this);
 
