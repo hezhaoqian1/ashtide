@@ -1115,7 +1115,7 @@ function scoreCardForAi(
       case 'kill_heat_vent':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score += profile === 'ace' ? -0.22 : -0.06;
+            score += profile === 'ace' ? -0.44 : -0.06;
             break;
           case 'rapid_stream':
             score += 0.05;
@@ -1373,19 +1373,19 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.15 : -0.08;
             break;
           case 'escalating_lance':
-            score += 0.03;
+            score += profile === 'ace' ? 0.01 : 0.03;
             break;
           case 'returning_blade':
             score += profile === 'ace' ? -0.2 : -0.06;
             break;
           case 'rapid_stream':
-            score += profile === 'ace' ? -0.05 : 0.0;
+            score += profile === 'ace' ? -0.08 : 0.0;
             break;
           case 'breach_scatter':
-            score += profile === 'ace' ? 0.0 : -0.05;
+            score += profile === 'ace' ? -0.04 : -0.05;
             break;
           case 'pierce_slug':
-            score += profile === 'ace' ? 0.04 : 0.0;
+            score += profile === 'ace' ? 0.02 : 0.0;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1435,7 +1435,7 @@ function scoreCardForAi(
         } else if (turret.delivery === 'returning_blade') {
           score += profile === 'ace' ? -0.22 : -0.16;
         } else if (turret.delivery === 'delayed_mortar' && profile === 'ace') {
-          score -= 0.28;
+          score -= 0.22;
         }
         if (ownedKinds.has('tide_rush_wager') || ownedKinds.has('mutual_fragility_pact')) {
           score += 0.05;
@@ -1537,10 +1537,10 @@ function scoreCardForAi(
       case 'armor_break_salvage_surge':
         switch (turret.delivery) {
           case 'pierce_slug':
-            score += profile === 'ace' ? 0.04 : 0.08;
+            score += profile === 'ace' ? 0.02 : 0.08;
             break;
           case 'escalating_lance':
-            score += profile === 'ace' ? 0.04 : 0.13;
+            score += profile === 'ace' ? 0.02 : 0.13;
             break;
           case 'breach_scatter':
             score += profile === 'ace' ? 0.02 : 0.14;
@@ -1552,7 +1552,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.18 : 0.05;
             break;
           case 'rapid_stream':
-            score += profile === 'ace' ? 0.03 : 0.07;
+            score += profile === 'ace' ? 0.01 : 0.07;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1720,7 +1720,8 @@ function scoreFieldTuningForAi(
       score += 0.54;
       break;
     case 'cooling_capacity':
-      score += turret.stats.heatPerShot >= 18 || turret.delivery === 'rapid_stream' ? 0.56 : 0.48;
+      // [Commit 6H / R56-4] Calibrate cooling_capacity below barrel_damage (0.55) / fire_cadence (0.54) so sim AI does not mask tuning dominance
+      score += turret.stats.heatPerShot >= 18 || turret.delivery === 'rapid_stream' ? 0.5 : 0.46;
       break;
     case 'armor_penetration': {
       const effectiveShred = Math.min(1, currentArmorShred + turret.stats.pierceArmorShredRamp * 1.5);
