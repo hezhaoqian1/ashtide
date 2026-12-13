@@ -264,6 +264,13 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : 48,
     coldBorePassiveCoolMult:
       coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.92,
+    coldBoreColdShieldDamageMult:
+      coldBore?.kind === 'cold_bore_burst' &&
+      typeof coldBore.coldShieldDamageMultiplier === 'number' &&
+      Number.isFinite(coldBore.coldShieldDamageMultiplier) &&
+      coldBore.coldShieldDamageMultiplier > 0
+        ? Math.min(2, Math.max(1, coldBore.coldShieldDamageMultiplier))
+        : 1.45,
     aegisShieldCost:
       aegis?.kind === 'aegis_shield_discharge' ? aegis.shieldCostPerTrigger : 4,
     aegisMinMaxBarrier:
@@ -1689,6 +1696,15 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         : typeof t.tick === 'number' && Number.isFinite(t.tick) && t.tick >= 0
           ? t.tick
           : 0;
+    const liveAimHeatRatio =
+      t.turret &&
+      typeof t.turret.heat === 'number' &&
+      Number.isFinite(t.turret.heat) &&
+      typeof t.turret.maxHeat === 'number' &&
+      Number.isFinite(t.turret.maxHeat) &&
+      t.turret.maxHeat > 0
+        ? t.turret.heat / t.turret.maxHeat
+        : null;
     const aimDecision = botPolicy.decideAim(
       cfg.policy,
       cfg.turretId,
@@ -1698,6 +1714,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       idleTicksSinceShot,
       botController,
       t.turret && typeof t.turret.shotsFired === 'number' ? t.turret.shotsFired : null,
+      liveAimHeatRatio,
     );
 
     const throttleDecision = botPolicy.decideThrottleAction(
