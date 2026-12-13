@@ -1646,4 +1646,75 @@ describe('installFastWebGLGraphicsBatch Pure SEG_FAST Contract', () => {
     expect(batchStats!.legacyCmdCount).toBe(0);
     expect(batchStats!.triCount).toBeGreaterThan(0);
   });
+
+  it('[R5 Part B #1 (P1)] emits 0 orphan #0d1015 backing & returns false/drawnCount=0 on corner & tilted-arrowhead grazing cues across all 3 kinds', () => {
+    const bounds = TELEGRAPH_DEFAULT_CLIP_BOUNDS;
+    const cornerGrazingSpecs: readonly TelegraphCueSpec[] = [
+      // area_blast corner grazing near 0 deg where no diagonal tick exists (dist 52.24 > outerRingR 51.22, < cornerR 52.51)
+      { kind: 'area_blast', x: -1, y: 828, radius: 50, progress: 0.5, urgency: 'standard' },
+      // lane_charge corner grazing where union AABB overlaps clipBounds while neither vertical rail nor horizontal end-cap fg overlaps
+      { kind: 'lane_charge', x: 29.5, y: 826.5, width: 40, length: 100, progress: 0.5, urgency: 'standard' },
+      // ranged_drop tilted incoming arrowhead grazing where axis-aligned AABB of shaft/barb overlaps clipBounds while oriented quad clips out
+      { kind: 'ranged_drop', x: 478.1869, y: 52.8259, radius: 20, progress: 0.5, urgency: 'standard', incomingAngleRad: 1.0 },
+    ];
+
+    for (const spec of cornerGrazingSpecs) {
+      for (const mode of ['webgl', 'canvas2d'] as const) {
+        const g = mode === 'webgl' ? new WebGLRecordingGraphics() : new Canvas2DRecordingGraphics();
+        const emitted = drawTelegraphCue(g, spec, {
+          clipBounds: bounds,
+          flashVisible: true,
+          flashIntensity: 1,
+          timeMs: 0,
+        });
+        expect(emitted, `R5-B#1 ${spec.kind} (${mode}): drawTelegraphCue must return false`).toBe(false);
+        expect(g.fillStyleCalls, `R5-B#1 ${spec.kind} (${mode}): 0 orphan fillStyle`).toBe(0);
+        if (g instanceof WebGLRecordingGraphics) {
+          expect(g.triangles.length, `R5-B#1 ${spec.kind} (webgl): 0 orphan dark backing tris`).toBe(0);
+        } else {
+          expect(g.polygons.length, `R5-B#1 ${spec.kind} (canvas2d): 0 orphan dark backing polys`).toBe(0);
+        }
+
+        const gBatch = mode === 'webgl' ? new WebGLRecordingGraphics() : new Canvas2DRecordingGraphics();
+        const drawnCount = drawTelegraphCueBatch(gBatch, [spec], 1, bounds, true, 1, 0, false);
+        expect(drawnCount, `R5-B#1 ${spec.kind} (${mode}): batch drawnCount === 0`).toBe(0);
+        expect(gBatch.fillStyleCalls, `R5-B#1 ${spec.kind} (${mode}): batch 0 orphan fillStyle`).toBe(0);
+        if (gBatch instanceof WebGLRecordingGraphics) {
+          expect(gBatch.triangles.length, `R5-B#1 ${spec.kind} (webgl): batch 0 orphan tris`).toBe(0);
+        } else {
+          expect(gBatch.polygons.length, `R5-B#1 ${spec.kind} (canvas2d): batch 0 orphan polys`).toBe(0);
+        }
+      }
+    }
+  });
+
+  it('[R5 Part B #3 (P2)] does not overflow dx*dx + dy*dy >= cornerR*cornerR and false-cull visible large-radius area_blast cues (r >= 1e155)', () => {
+    const bounds = TELEGRAPH_DEFAULT_CLIP_BOUNDS;
+    // dx = 1e156, dy = 0.5 (>0) => dx*dx overflows to Infinity >= Infinity in naive squaring,
+    // while East cardinal tick (y in [825.45, 827.55], x in [-0.12e156, +0.1e156]) genuinely intersects clipBounds.
+    const hugeVisibleSpec: TelegraphCueSpec = {
+      kind: 'area_blast',
+      x: -1e156,
+      y: 826.5,
+      radius: 1.1e156,
+      progress: 0.5,
+      urgency: 'standard',
+    };
+    const g = new WebGLRecordingGraphics();
+    const emitted = drawTelegraphCue(g, hugeVisibleSpec, {
+      clipBounds: bounds,
+      flashVisible: true,
+      flashIntensity: 1,
+      timeMs: 0,
+    });
+    expect(emitted, 'R5-B#3: huge finite area_blast intersecting highway must NOT be false-culled by squaring overflow').toBe(true);
+    expect(g.triangles.length).toBeGreaterThan(0);
+    for (const tri of g.triangles) {
+      expect(Number.isFinite(tri.x0) && Number.isFinite(tri.y0)).toBe(true);
+      expect(tri.x0).toBeGreaterThanOrEqual(bounds.minX - 1e-6);
+      expect(tri.x0).toBeLessThanOrEqual(bounds.maxX + 1e-6);
+      expect(tri.y0).toBeGreaterThanOrEqual(bounds.minY - 1e-6);
+      expect(tri.y0).toBeLessThanOrEqual(bounds.maxY + 1e-6);
+    }
+  });
 });

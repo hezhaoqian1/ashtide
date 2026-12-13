@@ -4,9 +4,15 @@ import {
   getFastWebGLGraphicsBatchStats,
   installFastWebGLGraphicsBatch,
   tryFillConvexPolyFanFastBatch,
+  tryFillPentagonFanFastBatch,
   tryFillQuadFastBatch,
   tryFillStarPolyFastBatch,
 } from '../src/render/fastGraphicsBatch.ts';
+import {
+  createFillStyleBatchScratch,
+  emitSwarmLodWedgeFast,
+  fillThickLineBatched,
+} from '../src/render/graphicsBatch.ts';
 import {
   fillStarPolyFast,
   fillStyledConvexPolyFast,
@@ -122,6 +128,10 @@ function createWebGLFastHarness(
       gfx.commandBuffer.push(7, c, a);
       return gfx;
     },
+    lineStyle(lineWidth: number, color: number, alpha = 1) {
+      gfx.commandBuffer.push(6, lineWidth, color, alpha);
+      return gfx;
+    },
     fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
       gfx.commandBuffer.push(10, x0, y0, x1, y1, x2, y2);
       return gfx;
@@ -148,6 +158,10 @@ function createWebGLFastHarness(
     },
     fillPath() {
       gfx.commandBuffer.push(8);
+      return gfx;
+    },
+    strokePath() {
+      gfx.commandBuffer.push(9);
       return gfx;
     },
     renderWebGL() {},
@@ -475,5 +489,111 @@ describe('Commit C3: FastGraphicsBatch direct poly/quad/star emitters & pure-tri
         expect(fastSnap.f32[v * 7 + 4]).toBe(3);
       }
     }
+  });
+
+  it('Commit C4b: tryFillPentagonFanFastBatch, emitSwarmLodWedgeFast, and fillThickLineBatched produce bit-identical buffers and enforce spy/bounds/active-path guards', () => {
+    const matrices = [
+      { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
+      { a: 2, b: 0, c: 0, d: 1.5, e: 14, f: -9 },
+      { a: 0.866, b: 0.5, c: -0.5, d: 0.866, e: 25, f: 40 },
+    ];
+    const bounds: TurretClipBounds = { minX: 40, maxX: 500, minY: 60, maxY: 820 };
+
+    for (const mat of matrices) {
+      const refH = createWebGLFastHarness(mat);
+      const fastH = createWebGLFastHarness(mat);
+
+      // 1. Direct pentagon fan vs 3x fillTriangle parity
+      refH.gfx.fillStyle(0xa9aeb5, 0.9);
+      refH.gfx.fillTriangle(100, 110, 130, 110, 138, 128);
+      refH.gfx.fillTriangle(100, 110, 138, 128, 115, 148);
+      refH.gfx.fillTriangle(100, 110, 115, 148, 92, 128);
+
+      fastH.gfx.fillStyle(0xa9aeb5, 0.9);
+      expect(tryFillPentagonFanFastBatch(fastH.gfx, 100, 110, 130, 110, 138, 128, 115, 148, 92, 128)).toBe(true);
+
+      // 2. emitSwarmLodWedgeFast direct fast-batch vs manual 3x fillTriangle
+      const cx = 220;
+      const cy = 340;
+      const r = 17;
+      const x0 = cx - r * 0.72;
+      const x1 = cx + r * 0.72;
+      const x2 = cx + r * 0.96;
+      const x4 = cx - r * 0.96;
+      const y0 = cy - r * 0.82;
+      const y2 = cy + r * 0.14;
+      const y3 = cy + r * 1.14;
+      refH.gfx.fillStyle(0x4e5460, 1);
+      refH.gfx.fillTriangle(x0, y0, x1, y0, x2, y2);
+      refH.gfx.fillTriangle(x0, y0, x2, y2, cx, y3);
+      refH.gfx.fillTriangle(x0, y0, cx, y3, x4, y2);
+
+      fastH.gfx.fillStyle(0x4e5460, 1);
+      expect(emitSwarmLodWedgeFast(fastH.gfx, cx, cy, r, bounds, true)).toBe(true);
+
+      // 3. fillThickLineBatched unclipped + edge-clipped + corner-clipped (6-gon >= 5 clipped verts) parity
+      const refScratch = createFillStyleBatchScratch();
+      const fastScratch = createFillStyleBatchScratch();
+      // Force fallback on refH by spying on fillTriangle so refH takes standard fillTriangle path
+      const refSpy = vi.spyOn(refH.gfx, 'fillTriangle');
+      expect(fillThickLineBatched(refH.gfx, 120, 200, 180, 260, 4, 0xfbbf24, 0.8, refScratch, bounds)).toBe(true);
+      expect(fillThickLineBatched(refH.gfx, 120, 40, 180, 100, 4, 0xfbbf24, 0.8, refScratch, bounds)).toBe(true);
+      expect(fillThickLineBatched(refH.gfx, 42, 120, 120, 62, 30, 0xfbbf24, 0.8, refScratch, bounds)).toBe(true);
+      expect(refSpy).toHaveBeenCalledTimes(8); // 2 (unclipped) + 2 (4-gon edge clip) + 4 (6-gon corner clip)
+      refSpy.mockRestore();
+
+      expect(fillThickLineBatched(fastH.gfx, 120, 200, 180, 260, 4, 0xfbbf24, 0.8, fastScratch, bounds)).toBe(true);
+      expect(fillThickLineBatched(fastH.gfx, 120, 40, 180, 100, 4, 0xfbbf24, 0.8, fastScratch, bounds)).toBe(true);
+      expect(fillThickLineBatched(fastH.gfx, 42, 120, 120, 62, 30, 0xfbbf24, 0.8, fastScratch, bounds)).toBe(true);
+
+      const refSnap = refH.renderAndSnapshot();
+      const fastSnap = fastH.renderAndSnapshot();
+      expect(fastSnap.vertexCount).toBe(42); // (3 + 3 + 2 + 2 + 4) tris * 3 verts = 42 verts
+      expect(fastSnap.vertexCount).toBe(refSnap.vertexCount);
+      expect(Array.from(fastSnap.u32)).toEqual(Array.from(refSnap.u32));
+      expect(Array.from(fastSnap.f32)).toEqual(Array.from(refSnap.f32));
+    }
+
+    // 4. Safety guards: no fillStyle, NaN/Inf/>65536, spied fillTriangle bypass, active path, hasLivePath->pathInterruptedByFast, preDestroy
+    const g = createWebGLFastHarness();
+    expect(tryFillPentagonFanFastBatch(g.gfx, 0, 0, 10, 0, 12, 8, 5, 14, -2, 8)).toBe(false);
+    g.gfx.fillStyle(0xffffff, 1);
+    expect(tryFillPentagonFanFastBatch(g.gfx, 0, 0, 10, 0, 12, Number.NaN, 5, 14, -2, 8)).toBe(false);
+    expect(tryFillPentagonFanFastBatch(g.gfx, 0, 0, 10, 0, 12, 8, 5, 70000, -2, 8)).toBe(false);
+    expect(tryFillPentagonFanFastBatch(g.gfx, 0, 0, 10, 0, 12, 8, 5, 14, -2, Number.POSITIVE_INFINITY)).toBe(false);
+    expect(getFastWebGLGraphicsBatchStats(g.gfx)?.triCount).toBe(0);
+
+    // Spied fillTriangle MUST receive all 3 triangles from emitSwarmLodWedgeFast!
+    const origTri = g.gfx.fillTriangle;
+    const triSpy = vi.spyOn(g.gfx, 'fillTriangle');
+    expect(emitSwarmLodWedgeFast(g.gfx, 220, 340, 17, bounds, true)).toBe(true);
+    expect(triSpy).toHaveBeenCalledTimes(3);
+    triSpy.mockRestore();
+    g.gfx.fillTriangle = origTri;
+
+    // Active unfinished path blocks tryFillPentagonFanFastBatch
+    g.gfx.beginPath();
+    expect(tryFillPentagonFanFastBatch(g.gfx, 0, 0, 10, 0, 12, 8, 5, 14, -2, 8)).toBe(false);
+    g.gfx.clear();
+    g.gfx.fillStyle(0xffffff, 1);
+    expect(tryFillPentagonFanFastBatch(g.gfx, 0, 0, 10, 0, 12, 8, 5, 14, -2, 8)).toBe(true);
+    expect(getFastWebGLGraphicsBatchStats(g.gfx)?.triCount).toBe(3);
+
+    // Live filled path interrupted by tryFillPentagonFanFastBatch -> subsequent strokePath MUST set mustMaterializeWebGL=true
+    g.gfx.clear();
+    g.gfx.fillStyle(0xffffff, 1);
+    g.gfx.lineStyle(2, 0x38bdf8, 1);
+    g.gfx.beginPath();
+    g.gfx.moveTo(10, 10);
+    g.gfx.lineTo(30, 10);
+    g.gfx.lineTo(20, 30);
+    g.gfx.fillPath();
+    expect(getFastWebGLGraphicsBatchStats(g.gfx)?.mustMaterializeWebGL).toBe(false);
+    expect(tryFillPentagonFanFastBatch(g.gfx, 100, 100, 120, 100, 125, 112, 110, 125, 95, 112)).toBe(true);
+    g.gfx.strokePath();
+    expect(getFastWebGLGraphicsBatchStats(g.gfx)?.mustMaterializeWebGL).toBe(true);
+
+    g.gfx.preDestroy();
+    expect(tryFillPentagonFanFastBatch(g.gfx, 0, 0, 10, 0, 12, 8, 5, 14, -2, 8)).toBe(false);
   });
 });

@@ -3023,6 +3023,95 @@ export function tryFillQuadFastBatch(
 }
 
 /**
+ * Direct zero-GC fast-batch emitter for a 5-vertex convex polygon fanned from `(x0, y0)` into
+ * 3 triangles `(0,1,2)`, `(0,2,3)`, `(0,3,4)` (e.g., `swarm_lod` directional grunt wedges).
+ * Returns `false` (leaving state untouched) on non-fast, spied, destroyed, non-finite, or
+ * out-of-range inputs so callers fall back cleanly to standard `g.fillTriangle(...)`.
+ */
+export function tryFillPentagonFanFastBatch(
+  gfx: unknown,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+  x4: number,
+  y4: number,
+): boolean {
+  const state = resolveDirectFastBatchState(gfx);
+  if (
+    state === null ||
+    typeof x0 !== 'number' ||
+    typeof y0 !== 'number' ||
+    typeof x1 !== 'number' ||
+    typeof y1 !== 'number' ||
+    typeof x2 !== 'number' ||
+    typeof y2 !== 'number' ||
+    typeof x3 !== 'number' ||
+    typeof y3 !== 'number' ||
+    typeof x4 !== 'number' ||
+    typeof y4 !== 'number' ||
+    !(Math.abs(x0) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y0) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(x1) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y1) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(x2) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y2) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(x3) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y3) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(x4) <= FAST_RECT_MAX_COORD) ||
+    !(Math.abs(y4) <= FAST_RECT_MAX_COORD)
+  ) {
+    return false;
+  }
+  const triIdx = state.triCount;
+  const nextTriCount = triIdx + 3;
+  if (nextTriCount > state.triCapacity && !growTriCoords(state, nextTriCount)) {
+    return false;
+  }
+  const coords = state.triCoords;
+  const off = triIdx * 6;
+  coords[off] = x0;
+  coords[off + 1] = y0;
+  coords[off + 2] = x1;
+  coords[off + 3] = y1;
+  coords[off + 4] = x2;
+  coords[off + 5] = y2;
+  coords[off + 6] = x0;
+  coords[off + 7] = y0;
+  coords[off + 8] = x2;
+  coords[off + 9] = y2;
+  coords[off + 10] = x3;
+  coords[off + 11] = y3;
+  coords[off + 12] = x0;
+  coords[off + 13] = y0;
+  coords[off + 14] = x3;
+  coords[off + 15] = y3;
+  coords[off + 16] = x4;
+  coords[off + 17] = y4;
+  const kinds = state.triIsRectHead;
+  kinds[triIdx] = TRI_KIND_NORMAL;
+  kinds[triIdx + 1] = TRI_KIND_NORMAL;
+  kinds[triIdx + 2] = TRI_KIND_NORMAL;
+  if (state.activeFastRun >= 0) {
+    state.triCount = nextTriCount;
+    state.runTriEnd[state.activeFastRun] = nextTriCount;
+  } else {
+    if (!commitFastRunSlow(state, nextTriCount)) {
+      return false;
+    }
+    state.triCount = nextTriCount;
+  }
+  if (state.hasLivePath) {
+    state.pathInterruptedByFast = true;
+  }
+  return true;
+}
+
+/**
  * Direct zero-GC fast-batch emitter for an N-vertex convex polygon fanned from `(verts[0], verts[1])`.
  * Emits bit-for-bit identical triangles to `for (i = 1; i < count - 1; i++) g.fillTriangle(...)`.
  */
