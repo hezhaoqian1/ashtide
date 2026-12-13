@@ -134,7 +134,7 @@ export interface DeliveryProjectileSnapshot {
   readonly phase?: ReturningBladePhase | undefined;
   readonly isHovering?: boolean | undefined;
   readonly isReturning?: boolean | undefined;
-  /** Optional rear-tail clearance clamp in px for escalating_lance, pierce_slug, and rapid_stream so freshly fired shots stay clear of the muzzle tip. */
+  /** Optional rear-tail clearance clamp in px for escalating_lance, pierce_slug, rapid_stream, and breach_scatter so freshly fired shots stay clear of the muzzle tip. */
   readonly muzzleTailClampDist?: number | undefined;
 }
 
@@ -261,6 +261,10 @@ const SCATTER_DIAMOND_SIDE_AXIAL_SHIFT_PX =
       SCATTER_DIAMOND_FRONT_RATIO * SCATTER_DIAMOND_BACK_SIDE)) /
   (SCATTER_DIAMOND_HALF_W_RATIO *
     (SCATTER_DIAMOND_FRONT_RATIO + SCATTER_DIAMOND_BACK_RATIO));
+const SCATTER_FAN_REAR_PX = 16;
+const SCATTER_FAN_REAR_BACKING_PX = SCATTER_FAN_REAR_PX + BACKING_TRIANGLE_PAD_PX;
+const SCATTER_S1_REAR_BACKING_PX = 8.5 + 3.0 + BACKING_TRIANGLE_PAD_PX;
+const SCATTER_S2_REAR_BACKING_PX = 11.5 + 2.8 + BACKING_TRIANGLE_PAD_PX;
 const BURN_ZONE_PULSE_HZ = 1.55;
 const BURN_ZONE_FLECK_COUNT = 6;
 const BURN_ZONE_SLAG_VEIN_COUNT = 4;
@@ -2227,11 +2231,19 @@ export function drawDeliveryProjectile(
           const maxMiterLen = BACKING_TRIANGLE_PAD_PX * BACKING_TRIANGLE_MAX_MITER;
           const casingBack = bodyRear + BACKING_TRIANGLE_PAD_PX;
           const effectiveClamp = Math.max(casingBack, rawClamp);
-          // Short-circuit large finite clamps (incl. 1e155/1e308) and large-radius casings that already exceed fullWakeLen + maxMiterLen
-          if (effectiveClamp < fullWakeLen + maxMiterLen) {
+          const fullApexMiter = Math.min(
+            maxMiterLen,
+            (BACKING_TRIANGLE_PAD_PX * Math.hypot(fullWakeLen - 4, fullWakeHalfW)) / fullWakeHalfW,
+          );
+          const fullClampNeeded = fullWakeLen + fullApexMiter;
+          // [R33 #4 P2] Short-circuit when effectiveClamp >= fullClampNeeded (incl. 1e155/1e308 & large radii)
+          // and taper wakeHalfW linearly by progress tTaper -> 1.0 at fullClampNeeded so width & length reach full
+          // silhouette simultaneously with 0.00px C0 discontinuity across ALL radii!
+          if (effectiveClamp < fullClampNeeded) {
             const availAlt = effectiveClamp - 4;
-            // Taper wake width smoothly near casingBack so base-corner miter backing never spikes wider than the unclamped silhouette
-            wakeHalfW = Math.min(fullWakeHalfW, Math.max(halfW * 0.65, availAlt * 0.32));
+            const minWakeHalfW = Math.min(fullWakeHalfW, halfW * 0.65);
+            const tTaper = clamp01((effectiveClamp - casingBack) / Math.max(1e-6, fullClampNeeded - casingBack));
+            wakeHalfW = minWakeHalfW + (fullWakeHalfW - minWakeHalfW) * tTaper;
             const padRatio = BACKING_TRIANGLE_PAD_PX / wakeHalfW;
             let maxSafeAlt = 0;
             if (availAlt > BACKING_TRIANGLE_PAD_PX && padRatio < 0.95) {
@@ -2241,12 +2253,8 @@ export function drawDeliveryProjectile(
             }
             const miteredSafeWakeLen = 4 + maxSafeAlt;
             const cappedSafeWakeLen = Math.max(miteredSafeWakeLen, effectiveClamp - maxMiterLen);
-            if (cappedSafeWakeLen < fullWakeLen) {
-              wakeLen = clamp(cappedSafeWakeLen, 6, fullWakeLen);
-              spineTailLen = Math.min(fullWakeLen * 0.55, Math.max(bodyRear, wakeLen));
-            } else {
-              wakeHalfW = fullWakeHalfW;
-            }
+            wakeLen = clamp(cappedSafeWakeLen, 6, fullWakeLen);
+            spineTailLen = Math.min(fullWakeLen * 0.55, Math.max(bodyRear, wakeLen));
           }
         }
 
@@ -2333,33 +2341,70 @@ export function drawDeliveryProjectile(
       case 'breach_scatter': {
         // 裂口: hot staggered buckshot ember shards
         const shardR = Math.max(4.5, radius * 0.95);
-        const s1x = px - dirX * 8.5 + perpX * (shardR * 0.95);
-        const s1y = py - dirY * 8.5 + perpY * (shardR * 0.95);
-        const s2x = px - dirX * 11.5 - perpX * (shardR * 0.9);
-        const s2y = py - dirY * 11.5 - perpY * (shardR * 0.9);
-
-        const fanAx = px - dirX * 16 + perpX * (shardR * 1.25);
-        const fanAy = py - dirY * 16 + perpY * (shardR * 1.25);
-        const fanBx = px + dirX * (shardR * 1.2);
-        const fanBy = py + dirY * (shardR * 1.2);
-        const fanCx = px - dirX * 16 - perpX * (shardR * 1.25);
-        const fanCy = py - dirY * 16 - perpY * (shardR * 1.25);
-        const s1Ax = s1x + dirX * 3.8;
-        const s1Ay = s1y + dirY * 3.8;
-        const s1Bx = s1x - dirX * 3.0 + perpX * 2.2;
-        const s1By = s1y - dirY * 3.0 + perpY * 2.2;
-        const s1Cx = s1x - dirX * 3.0 - perpX * 2.2;
-        const s1Cy = s1y - dirY * 3.0 - perpY * 2.2;
-        const s2Ax = s2x + dirX * 3.5;
-        const s2Ay = s2y + dirY * 3.5;
-        const s2Bx = s2x - dirX * 2.8 + perpX * 2.0;
-        const s2By = s2y - dirY * 2.8 + perpY * 2.0;
-        const s2Cx = s2x - dirX * 2.8 - perpX * 2.0;
-        const s2Cy = s2y - dirY * 2.8 - perpY * 2.0;
         const diamFront = shardR * SCATTER_DIAMOND_FRONT_RATIO;
         const diamBack = shardR * SCATTER_DIAMOND_BACK_RATIO;
         const diamHalfW = shardR * SCATTER_DIAMOND_HALF_W_RATIO;
         const diamBkHalfW = diamHalfW + SCATTER_DIAMOND_SIDE_LATERAL_EXTEND_PX;
+        const fanFront = shardR * 1.2;
+        const fullFanHalfW = shardR * 1.25;
+
+        let fanRear = SCATTER_FAN_REAR_PX;
+        let fanHalfW = fullFanHalfW;
+        let showS1 = true;
+        let showS2 = true;
+        const rawClamp = proj.muzzleTailClampDist;
+        if (rawClamp !== undefined && Number.isFinite(rawClamp)) {
+          const diamBackLimit = diamBack + SCATTER_DIAMOND_BACK_EXTEND_PX;
+          const effectiveClamp = Math.max(diamBackLimit, rawClamp);
+          // Short-circuit large finite clamps (incl. >= 17.5, 1e155, 1e308) and large-radius diamonds that already clear full fan + splinters
+          if (effectiveClamp < SCATTER_FAN_REAR_BACKING_PX) {
+            fanRear = Math.max(0, effectiveClamp - BACKING_TRIANGLE_PAD_PX);
+            // Keep exact fan cone opening angle (W / H = const) so Pass-1 base-corner miter backing never spikes laterally
+            fanHalfW = fullFanHalfW * ((fanFront + fanRear) / (fanFront + SCATTER_FAN_REAR_PX));
+            showS1 = effectiveClamp >= SCATTER_S1_REAR_BACKING_PX;
+            showS2 = effectiveClamp >= SCATTER_S2_REAR_BACKING_PX;
+          }
+        }
+
+        const fanAx = px - dirX * fanRear + perpX * fanHalfW;
+        const fanAy = py - dirY * fanRear + perpY * fanHalfW;
+        const fanBx = px + dirX * fanFront;
+        const fanBy = py + dirY * fanFront;
+        const fanCx = px - dirX * fanRear - perpX * fanHalfW;
+        const fanCy = py - dirY * fanRear - perpY * fanHalfW;
+
+        let s1Ax = 0;
+        let s1Ay = 0;
+        let s1Bx = 0;
+        let s1By = 0;
+        let s1Cx = 0;
+        let s1Cy = 0;
+        if (showS1) {
+          const s1x = px - dirX * 8.5 + perpX * (shardR * 0.95);
+          const s1y = py - dirY * 8.5 + perpY * (shardR * 0.95);
+          s1Ax = s1x + dirX * 3.8;
+          s1Ay = s1y + dirY * 3.8;
+          s1Bx = s1x - dirX * 3.0 + perpX * 2.2;
+          s1By = s1y - dirY * 3.0 + perpY * 2.2;
+          s1Cx = s1x - dirX * 3.0 - perpX * 2.2;
+          s1Cy = s1y - dirY * 3.0 - perpY * 2.2;
+        }
+        let s2Ax = 0;
+        let s2Ay = 0;
+        let s2Bx = 0;
+        let s2By = 0;
+        let s2Cx = 0;
+        let s2Cy = 0;
+        if (showS2) {
+          const s2x = px - dirX * 11.5 - perpX * (shardR * 0.9);
+          const s2y = py - dirY * 11.5 - perpY * (shardR * 0.9);
+          s2Ax = s2x + dirX * 3.5;
+          s2Ay = s2y + dirY * 3.5;
+          s2Bx = s2x - dirX * 2.8 + perpX * 2.0;
+          s2By = s2y - dirY * 2.8 + perpY * 2.0;
+          s2Cx = s2x - dirX * 2.8 - perpX * 2.0;
+          s2Cy = s2y - dirY * 2.8 - perpY * 2.0;
+        }
 
         if (drawBacking) {
           // Pass 1: Batched 0x0d1015 dark backing underneath buckshot fan, primary diamond & splinters (exact +1.2px edge-normal offset)
@@ -2376,8 +2421,12 @@ export function drawDeliveryProjectile(
             px + dirX * SCATTER_DIAMOND_SIDE_AXIAL_SHIFT_PX - perpX * diamBkHalfW,
             py + dirY * SCATTER_DIAMOND_SIDE_AXIAL_SHIFT_PX - perpY * diamBkHalfW,
           );
-          emitOffsetBackingTriangle(g, s1Ax, s1Ay, s1Bx, s1By, s1Cx, s1Cy, BACKING_TRIANGLE_PAD_PX);
-          emitOffsetBackingTriangle(g, s2Ax, s2Ay, s2Bx, s2By, s2Cx, s2Cy, BACKING_TRIANGLE_PAD_PX);
+          if (showS1) {
+            emitOffsetBackingTriangle(g, s1Ax, s1Ay, s1Bx, s1By, s1Cx, s1Cy, BACKING_TRIANGLE_PAD_PX);
+          }
+          if (showS2) {
+            emitOffsetBackingTriangle(g, s2Ax, s2Ay, s2Bx, s2By, s2Cx, s2Cy, BACKING_TRIANGLE_PAD_PX);
+          }
         }
 
         if (drawForeground) {
@@ -2402,10 +2451,16 @@ export function drawDeliveryProjectile(
             px - perpX * diamHalfW,
             py - perpY * diamHalfW,
           );
-          // Two staggered trailing hot slag splinters
-          setPendingFillStyle(glowColor, glowAlpha);
-          emitTriangle(g, s1Ax, s1Ay, s1Bx, s1By, s1Cx, s1Cy);
-          emitTriangle(g, s2Ax, s2Ay, s2Bx, s2By, s2Cx, s2Cy);
+          // Two staggered trailing hot slag splinters (gated identically to Pass-1 backing)
+          if (showS1 || showS2) {
+            setPendingFillStyle(glowColor, glowAlpha);
+            if (showS1) {
+              emitTriangle(g, s1Ax, s1Ay, s1Bx, s1By, s1Cx, s1Cy);
+            }
+            if (showS2) {
+              emitTriangle(g, s2Ax, s2Ay, s2Bx, s2By, s2Cx, s2Cy);
+            }
+          }
         }
         break;
       }
@@ -3210,7 +3265,7 @@ export function getTurretMuzzleTipAxial(delivery: TurretDelivery, recoilPx = 0):
   let baseTip: number;
   switch (delivery) {
     case 'pierce_slug':
-      baseTip = 47.5;
+      baseTip = 49.5;
       break;
     case 'breach_scatter':
       baseTip = 37.6;
@@ -3222,7 +3277,7 @@ export function getTurretMuzzleTipAxial(delivery: TurretDelivery, recoilPx = 0):
       baseTip = 36.7;
       break;
     case 'returning_blade':
-      baseTip = 38.5;
+      baseTip = 40.2;
       break;
     case 'rapid_stream':
     default:

@@ -552,7 +552,7 @@ export function resolveThrottleRedlineState(
   out?: MutableThrottleRedlineState,
 ): ThrottleRedlineState {
   const state = out ?? createThrottleRedlineScratch();
-  if (input == null) {
+  if (input == null || typeof input !== 'object') {
     return resetThrottleRedlineScratch(state);
   }
 
@@ -566,8 +566,8 @@ export function resolveThrottleRedlineState(
     typeof input.throttleLabel === 'string' ? input.throttleLabel.trim() : '';
   const tierLabel = trimmedLabel.length > 0 ? trimmedLabel : THROTTLE_TIER_LABELS[tier];
 
-  const heatRatio = clamp01(input.heatRatio);
-  const overheated = Boolean(input.overheated);
+  const heatRatio = typeof input.heatRatio === 'number' ? clamp01(input.heatRatio) : 0;
+  const overheated = input.overheated === true;
 
   const rawMin = clamp01(sanitizeFinite(input.redlineMinRatio, DEFAULT_REDLINE_MIN_RATIO));
   const rawMax = clamp01(sanitizeFinite(input.redlineMaxRatio, DEFAULT_REDLINE_MAX_RATIO));
@@ -602,20 +602,20 @@ export function resolveThrottleRedlineState(
     zone = 'cool';
   }
 
-  const reducedMotion = accessibility != null && accessibility.reducedMotion === true;
-  const flashEnabled = accessibility != null && Boolean(accessibility.flashEnabled);
-  const rawFlashIntensity = accessibility != null ? accessibility.flashIntensity : 0;
+  const hasA11yObj = accessibility != null && typeof accessibility === 'object';
+  const reducedMotion = hasA11yObj && accessibility.reducedMotion === true;
+  const flashEnabled = hasA11yObj && accessibility.flashEnabled === true;
+  const rawFlashIntensity = hasA11yObj ? accessibility.flashIntensity : 0;
   // Note: `main` R76 contract (`tests/audit-r76-throttle-redline-smooth.test.ts:729-741`) explicitly
   // specifies `flashIntensity: undefined | NaN -> 1` when `flashEnabled` is true, while `±Infinity` /
   // `1e308` / `MAX_VALUE` / `<= 0` / `null` fail closed to `0` via `resolveSafeIntensity01`.
-  const flashIntensity =
-    accessibility == null
-      ? 0
-      : rawFlashIntensity === undefined || Number.isNaN(rawFlashIntensity)
-        ? flashEnabled
-          ? 1
-          : 0
-        : resolveSafeIntensity01(flashEnabled, rawFlashIntensity);
+  const flashIntensity = !hasA11yObj
+    ? 0
+    : rawFlashIntensity === undefined || Number.isNaN(rawFlashIntensity)
+      ? flashEnabled
+        ? 1
+        : 0
+      : resolveSafeIntensity01(flashEnabled, rawFlashIntensity);
   const flashVisible = flashIntensity > 0;
   const effFlash = flashVisible ? flashIntensity : 0;
   const timeSec = sanitizeVisualTimeSec(input.visualTimeMs);
@@ -779,7 +779,7 @@ export function resolveThrottleRedlineState(
       : BARREL_HOT_AURA_REDLINE_STEADY_ALPHA;
   }
 
-  const shakeEnabled = input.shakeEnabled !== undefined ? Boolean(input.shakeEnabled) : true;
+  const shakeEnabled = input.shakeEnabled !== undefined ? input.shakeEnabled === true : true;
   const rawShakeIntensity = input.shakeIntensity;
   const shakeIntensity =
     rawShakeIntensity === undefined
@@ -1039,6 +1039,9 @@ export function resolveThrottleRedlineState(
 }
 
 function pointInButtonRect(px: number, py: number, rect: ThrottleButtonRect): boolean {
+  if (!rect || typeof rect !== 'object') {
+    return false;
+  }
   if (
     !Number.isFinite(rect.x) ||
     !Number.isFinite(rect.y) ||
@@ -1057,7 +1060,7 @@ export function hitTestThrottleControl(
   py: number,
   layout: ThrottleControlsLayout = DEFAULT_THROTTLE_CONTROLS_LAYOUT,
 ): 'down' | 'up' | null {
-  if (!Number.isFinite(px) || !Number.isFinite(py)) {
+  if (!Number.isFinite(px) || !Number.isFinite(py) || !layout || typeof layout !== 'object') {
     return null;
   }
   if (pointInButtonRect(px, py, layout.down)) {
@@ -1146,7 +1149,10 @@ function sanitizeHordeActiveCount(activeAsherCount: number): number {
 }
 
 export function resolveHordeKillHitstopKind(input: HordeKillHitstopInput): HitstopKind | null {
-  if (input.isBoss) {
+  if (!input || typeof input !== 'object') {
+    return null;
+  }
+  if (input.isBoss === true) {
     return 'boss_kill';
   }
 
@@ -1159,7 +1165,7 @@ export function resolveHordeKillHitstopKind(input: HordeKillHitstopInput): Hitst
   const radius = Number.isFinite(input.radius) ? input.radius : 0;
 
   if (
-    input.isCrit ||
+    input.isCrit === true ||
     sameTickKills >= HORDE_MULTIKILL_THRESHOLD ||
     radius >= HORDE_ELITE_RADIUS_PX ||
     input.kind === 'slag-carapace' ||
@@ -1173,7 +1179,7 @@ export function resolveHordeKillHitstopKind(input: HordeKillHitstopInput): Hitst
     input.kind === 'kiln-ram' ||
     input.kind === 'armored' ||
     input.kind === 'warden' ||
-    input.kind.startsWith('tidebringer-')
+    (typeof input.kind === 'string' && input.kind.startsWith('tidebringer-'))
   ) {
     return 'kill';
   }
@@ -1182,11 +1188,14 @@ export function resolveHordeKillHitstopKind(input: HordeKillHitstopInput): Hitst
 }
 
 export function resolveHordeHitHitstopKind(input: HordeHitHitstopInput): HitstopKind | null {
-  if (input.isCrit) {
+  if (!input || typeof input !== 'object') {
+    return null;
+  }
+  if (input.isCrit === true) {
     return 'crit';
   }
 
-  if (input.armorMitigated) {
+  if (input.armorMitigated === true) {
     return 'armored';
   }
 

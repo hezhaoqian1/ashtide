@@ -171,7 +171,7 @@ export function fillDefenseLineCueTone(
   reducedMotion = false,
 ): DefenseLineCueTone {
   const u = Number.isFinite(urgency) ? clamp01(urgency) : 0;
-  const isCritical = isBoss || u >= DEFENSE_PROXIMITY_CRITICAL_URGENCY;
+  const isCritical = isBoss === true || u >= DEFENSE_PROXIMITY_CRITICAL_URGENCY;
   const visScale = 0.74 + 0.26 * u;
   const clampedFlash = resolveSafeIntensity01(flashVisible === true, flashIntensity);
   const isFlashOn = clampedFlash > 0;
@@ -368,7 +368,10 @@ export function collectDefenseLineThreats(
       !Number.isFinite(asher.x) ||
       !Number.isFinite(asher.y) ||
       !Number.isFinite(asher.radius) ||
-      asher.radius <= 0
+      asher.radius <= 0 ||
+      asher.radius > 1e4 ||
+      Math.abs(asher.x) > 1e6 ||
+      Math.abs(asher.y) > 1e6
     ) {
       continue;
     }

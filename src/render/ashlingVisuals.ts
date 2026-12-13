@@ -444,7 +444,7 @@ const MAX_SAFE_ASHLING_INTENSITY = 1e6;
 
 function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): number {
   if (
-    !flashVisible ||
+    flashVisible !== true ||
     !Number.isFinite(flashIntensity) ||
     flashIntensity <= 0 ||
     flashIntensity > MAX_SAFE_ASHLING_INTENSITY
@@ -5193,10 +5193,15 @@ export class AshlingShieldShatterPool {
     const drawCore = passMode !== 'backing';
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
     const qWarderFlash = quantizeAshWarderFlash(effFlash);
-    const ringPeakAlpha = 0.88 + 0.1 * effFlash;
-    const edgePeakAlpha = 0.88 + 0.08 * effFlash;
-    const warderRingPeakAlpha = 0.88 + 0.1 * qWarderFlash;
-    const warderEdgePeakAlpha = 0.88 + 0.08 * qWarderFlash;
+    const qWarderLowAlphaFlash = quantizeAshWarderLowAlphaFlash(effFlash);
+    const ringPeakAlpha = 0.88 + 0.1 * qWarderFlash;
+    const edgePeakAlpha = 0.88 + 0.08 * qWarderFlash;
+    // [R125-1] Late-fade (fade < 0.45) aegis bright ring & shard bevel quantize to 4 macro steps
+    // (0/25/50/75/100%) with 0.88+0.08*q so low-alpha tail over #bc8025 (direct & Pass-0 backed)
+    // has 0 float & 0 8-bit inversions while preserving high-fade 6-level fidelity & warder/brood.
+    const aegisLowFadePeakAlpha = 0.88 + 0.08 * qWarderLowAlphaFlash;
+    const warderRingPeakAlpha = ringPeakAlpha;
+    const warderEdgePeakAlpha = edgePeakAlpha;
 
     // [ed7431e1 #3 / Commit 35AN 0b21e97d #2] Pass-0 (pool-wide bright-only): emit ALL 0x0d1015 dark contour
     // backings across every active bright slot strictly BEFORE Pass-1 foregrounds (and cross-pool when paired
@@ -5207,10 +5212,10 @@ export class AshlingShieldShatterPool {
         if (!slot.active || !slot.bright) {
           continue;
         }
+        const isBrood = slot.variant === 'brood';
         const isWarder = slot.variant === 'warder';
         const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
         const shardFade = Math.pow(1 - lifeT, 1.15);
-        const slotRingPeakAlpha = isWarder ? warderRingPeakAlpha : ringPeakAlpha;
 
         // 1a. [R84-F5] Pass-0 (bright-only): 0x0d1015 dark contour backing behind shield-shatter impact ring (<= 240ms)
         let ringBackAlpha = 0;
@@ -5218,6 +5223,11 @@ export class AshlingShieldShatterPool {
         if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
           const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
           const ringFade = Math.pow(1 - ringT, 1.15);
+          const slotRingPeakAlpha = isWarder
+            ? warderRingPeakAlpha
+            : isBrood || ringFade >= 0.45
+              ? ringPeakAlpha
+              : aegisLowFadePeakAlpha;
           const ringAlpha = slotRingPeakAlpha * ringFade;
           if (ringAlpha > 0.02) {
             const ringWidth = 2.6 - 0.8 * ringT;
@@ -5284,14 +5294,29 @@ export class AshlingShieldShatterPool {
       return;
     }
 
-    const qWarderLowAlphaFlash = quantizeAshWarderLowAlphaFlash(effFlash);
     const aegisEdgeColor =
-      effFlash > 0
-        ? lerpColorHex(SHIELD_SHATTER_STEADY_EDGE_COLOR, SHIELD_SHATTER_FLASH_EDGE_COLOR, effFlash)
+      qWarderFlash > 0
+        ? lerpColorHex(
+            SHIELD_SHATTER_STEADY_EDGE_COLOR,
+            SHIELD_SHATTER_FLASH_EDGE_COLOR,
+            qWarderFlash,
+          )
+        : SHIELD_SHATTER_STEADY_EDGE_COLOR;
+    const aegisThrottledColor =
+      qWarderLowAlphaFlash > 0
+        ? lerpColorHex(
+            SHIELD_SHATTER_STEADY_EDGE_COLOR,
+            SHIELD_SHATTER_FLASH_EDGE_COLOR,
+            qWarderLowAlphaFlash,
+          )
         : SHIELD_SHATTER_STEADY_EDGE_COLOR;
     const broodEdgeColor =
-      effFlash > 0
-        ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
+      qWarderFlash > 0
+        ? lerpColorHex(
+            CINDER_BROOD_SHIELD_STEADY_HEX,
+            CINDER_BROOD_SHIELD_FLASH_HEX,
+            qWarderFlash,
+          )
         : CINDER_BROOD_SHIELD_STEADY_HEX;
     const warderEdgeColor =
       qWarderFlash > 0
@@ -5302,11 +5327,11 @@ export class AshlingShieldShatterPool {
         ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, qWarderLowAlphaFlash)
         : ASH_WARDER_STEADY_TEAL_HEX;
     const broodThrottledColor =
-      effFlash > 0
+      qWarderLowAlphaFlash > 0
         ? lerpColorHex(
             SHIELD_SHATTER_THROTTLED_BROOD_STEADY_HEX,
             SHIELD_SHATTER_THROTTLED_BROOD_FLASH_HEX,
-            effFlash,
+            qWarderLowAlphaFlash,
           )
         : SHIELD_SHATTER_THROTTLED_BROOD_STEADY_HEX;
 
@@ -5323,10 +5348,12 @@ export class AshlingShieldShatterPool {
       }
     }
     const throttledInvCount = activeThrottledCount > 1 ? 1 / activeThrottledCount : 1;
-    const throttledRingPeakAlpha = (0.1 + 0.03 * effFlash) * throttledInvCount;
-    const throttledEdgePeakAlpha = (0.07 + 0.02 * effFlash) * throttledInvCount;
-    const warderThrottledRingPeakAlpha = (0.1 + 0.03 * qWarderLowAlphaFlash) * throttledInvCount;
-    const warderThrottledEdgePeakAlpha = (0.07 + 0.02 * qWarderLowAlphaFlash) * throttledInvCount;
+    const throttledRingPeakAlpha = (0.1 + 0.03 * qWarderLowAlphaFlash) * throttledInvCount;
+    const throttledEdgePeakAlpha = (0.07 + 0.02 * qWarderLowAlphaFlash) * throttledInvCount;
+    const aegisThrottledRingPeakAlpha = 0.1 * throttledInvCount;
+    const aegisThrottledEdgePeakAlpha = 0.07 * throttledInvCount;
+    const warderThrottledRingPeakAlpha = throttledRingPeakAlpha;
+    const warderThrottledEdgePeakAlpha = throttledEdgePeakAlpha;
 
     // Pass-1 (pool-wide foregrounds): throttled soft cues + bright shatter rings & 3-pass shard plates
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
@@ -5346,13 +5373,17 @@ export class AshlingShieldShatterPool {
           ? broodThrottledColor
           : isWarder
             ? warderThrottledColor
-            : aegisEdgeColor;
+            : aegisThrottledColor;
         const slotThrottledRingPeak = isWarder
           ? warderThrottledRingPeakAlpha
-          : throttledRingPeakAlpha;
+          : isBrood
+            ? throttledRingPeakAlpha
+            : aegisThrottledRingPeakAlpha;
         const slotThrottledEdgePeak = isWarder
           ? warderThrottledEdgePeakAlpha
-          : throttledEdgePeakAlpha;
+          : isBrood
+            ? throttledEdgePeakAlpha
+            : aegisThrottledEdgePeakAlpha;
         let softRingStyled = false;
         let softRingAlpha = 0;
         if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
@@ -5420,9 +5451,18 @@ export class AshlingShieldShatterPool {
         continue;
       }
 
-      const edgeColor = isBrood ? broodEdgeColor : isWarder ? warderEdgeColor : aegisEdgeColor;
-      const slotRingPeakAlpha = isWarder ? warderRingPeakAlpha : ringPeakAlpha;
-      const slotEdgePeakAlpha = isWarder ? warderEdgePeakAlpha : edgePeakAlpha;
+      const shardEdgeColor = isBrood
+        ? broodEdgeColor
+        : isWarder
+          ? warderEdgeColor
+          : shardFade >= 0.45
+            ? aegisEdgeColor
+            : aegisThrottledColor;
+      const slotEdgePeakAlpha = isWarder
+        ? warderEdgePeakAlpha
+        : isBrood || shardFade >= 0.45
+          ? edgePeakAlpha
+          : aegisLowFadePeakAlpha;
       const darkPlateColor = isBrood
         ? CINDER_BROOD_SHIELD_BACK_HEX
         : isWarder
@@ -5437,12 +5477,26 @@ export class AshlingShieldShatterPool {
       // 2. Pass-1 foreground: crisp shield-shatter impact ring (drawn strictly AFTER all pool Pass-0 0x0d1015 dark backings)
       let brightRingStyled = false;
       let brightRingAlpha = 0;
+      let brightRingColor = -1;
       if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
         const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
         const ringFade = Math.pow(1 - ringT, 1.15);
+        const ringEdgeColor = isBrood
+          ? broodEdgeColor
+          : isWarder
+            ? warderEdgeColor
+            : ringFade >= 0.45
+              ? aegisEdgeColor
+              : aegisThrottledColor;
+        const slotRingPeakAlpha = isWarder
+          ? warderRingPeakAlpha
+          : isBrood || ringFade >= 0.45
+            ? ringPeakAlpha
+            : aegisLowFadePeakAlpha;
         const ringAlpha = slotRingPeakAlpha * ringFade;
         if (ringAlpha > 0.02) {
           brightRingAlpha = ringAlpha;
+          brightRingColor = ringEdgeColor;
           brightRingStyled = drawRingFast(
             g,
             slot.x,
@@ -5450,7 +5504,7 @@ export class AshlingShieldShatterPool {
             slot.ringRadius,
             SHATTER_RING_UNIT_16,
             2.6 - 0.8 * ringT,
-            edgeColor,
+            ringEdgeColor,
             ringAlpha,
             clipBounds,
           );
@@ -5538,6 +5592,7 @@ export class AshlingShieldShatterPool {
         !darkPlateStyled &&
         !midPlateStyled &&
         brightRingStyled &&
+        brightRingColor === shardEdgeColor &&
         Math.abs(brightRingAlpha - edgeAlpha) <= 1e-9;
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
@@ -5559,7 +5614,7 @@ export class AshlingShieldShatterPool {
             shard.y + ty * hl + sin * rimOuter,
             shard.x - tx * hl + cos * rimOuter,
             shard.y - ty * hl + sin * rimOuter,
-            edgeColor,
+            shardEdgeColor,
             edgeAlpha,
             clipBounds,
             edgeStyled,
@@ -6625,32 +6680,32 @@ export class AshlingAuraCollapsePool {
     }
 
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const qWarderFlash = quantizeAshWarderFlash(effFlash);
-  const brightRingColor =
-    qWarderFlash > 0
-      ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, qWarderFlash)
+    const qWarderFlash = quantizeAshWarderFlash(effFlash);
+    const brightRingColor =
+      qWarderFlash > 0
+        ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, qWarderFlash)
         : ASH_WARDER_STEADY_TEAL_HEX;
     const brightShardColor =
-      effFlash > 0
-        ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
+      qWarderFlash > 0
+        ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, qWarderFlash)
         : ASH_WARDER_STEADY_CREST_HEX;
     const brightRingPeakAlpha = 0.88 + 0.08 * qWarderFlash;
-    const brightShardPeakAlpha = 0.8 + 0.16 * effFlash;
+    const brightShardPeakAlpha = 0.8 + 0.16 * qWarderFlash;
 
     const throttledRingColor =
-      effFlash > 0
+      qWarderFlash > 0
         ? lerpColorHex(
             AURA_COLLAPSE_THROTTLED_RING_STEADY_HEX,
             AURA_COLLAPSE_THROTTLED_RING_FLASH_HEX,
-            effFlash,
+            qWarderFlash,
           )
         : AURA_COLLAPSE_THROTTLED_RING_STEADY_HEX;
     const throttledShardColor =
-      effFlash > 0
+      qWarderFlash > 0
         ? lerpColorHex(
             AURA_COLLAPSE_THROTTLED_SHARD_STEADY_HEX,
             AURA_COLLAPSE_THROTTLED_SHARD_FLASH_HEX,
-            effFlash,
+            qWarderFlash,
           )
         : AURA_COLLAPSE_THROTTLED_SHARD_STEADY_HEX;
     // Count active throttled bursts so 2..6 overlapping rapid #9 collapses share the <= 0.085 |ΔL| WCAG 2.3.1 budget
@@ -6667,8 +6722,8 @@ export class AshlingAuraCollapsePool {
       }
     }
     const throttledInvCount = activeThrottledCount > 1 ? 1 / activeThrottledCount : 1;
-    const throttledRingPeakAlpha = (0.11 + 0.03 * effFlash) * throttledInvCount;
-    const throttledShardPeakAlpha = (0.08 + 0.02 * effFlash) * throttledInvCount;
+    const throttledRingPeakAlpha = (0.11 + 0.03 * qWarderFlash) * throttledInvCount;
+    const throttledShardPeakAlpha = (0.08 + 0.02 * qWarderFlash) * throttledInvCount;
 
     // Pass 2 (pool-wide foregrounds): inward-collapsing 6-sided hex ring & 6 vertex diamond shards
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
