@@ -215,6 +215,7 @@ import {
   KILN_RAM_RIM_ENRAGED_STEADY_HEX,
   KillClusterer,
   MAX_ACID_SPIT_BOLTS,
+  MAX_COMBAT_TELEGRAPH_CUES,
   MAX_HIT_SPARKS_PER_TICK,
   MAX_NON_BOSS_FLIPPED_BARS,
   MAX_SPLIT_POD_BURSTS,
@@ -224,6 +225,7 @@ import {
   TOP_HUD_EMERGENCE_SHADOW_BANDS,
   applyFillStyleCached,
   classifyHordeEntityLod,
+  collectCombatTelegraphCues,
   collectDefenseLineThreats,
   computeBossVisualRadius,
   computeBossWalkInRenderY,
@@ -235,11 +237,13 @@ import {
   createAshencrownLawTelegraphScratch,
   createAshencrownLawTelegraphToneScratch,
   createBulwarkAuraToneScratch,
+  createCombatTelegraphScratch,
   createDefenseLineThreatScratch,
   createEnragedVisualToneScratch,
   createFillStyleBatchScratch,
   createHorizonHordeScratch,
   createSwarmLodHullOutlineScratch,
+  createTelegraphDrawOptionsScratch,
   createThrottleRedlineScratch,
   createTransientFxCongestionScratch,
   createTurretMuzzleFlashScratch,
@@ -264,6 +268,7 @@ import {
   drawSlagAegisDetailOverlay,
   drawSlagAegisShieldHitFlash,
   drawSlagAegisShieldNonFlashCue,
+  drawTelegraphCueBatch,
   drawTurretAimPreview,
   drawTurretBarrelProfile,
   drawTurretMuzzleFlash,
@@ -325,10 +330,12 @@ import {
   type MutableAshencrownLawTelegraphInput,
   type MutableAshencrownLawTelegraphToneOptions,
   type MutableBossWalkInLayout,
+  type MutableCombatTelegraphCue,
   type MutableEliteMarkerSpec,
   type MutableHitFlashState,
   type MutableOptionalSimThrottleFields,
   type MutableSwarmLodHullOutline,
+  type MutableTelegraphDrawOptions,
   type MutableThrottleRedlineState,
   type SplitPodBurst,
   type SwarmLodVisualFlags,
@@ -8110,6 +8117,11 @@ export class AshtideScene extends Phaser.Scene {
   private lastUpdateClockMs = -1;
   private breachFlashPeakScale = 1;
   private readonly defenseLineThreatScratch = createDefenseLineThreatScratch();
+  private readonly combatTelegraphCuesScratch: MutableCombatTelegraphCue[] =
+    createCombatTelegraphScratch(MAX_COMBAT_TELEGRAPH_CUES);
+  private readonly combatTelegraphOptionsScratch: MutableTelegraphDrawOptions =
+    createTelegraphDrawOptionsScratch(WORLD_HIGHWAY_CLIP_BOUNDS);
+  private readonly volatileTelegraphAsherScratch: Asher[] = [];
   private defenseHpTrailRatio = 1;
   private defenseHpTrailHoldMs = 0;
   private readonly lowHpWarningScratch: MutableLowHpWarningState = createLowHpWarningScratch();
@@ -19086,6 +19098,7 @@ export class AshtideScene extends Phaser.Scene {
       this.bossInputScratch.enteringBoss = null;
       this.activeBossScratch.length = 0;
       this.summonedEscortScratch.length = 0;
+      this.volatileTelegraphAsherScratch.length = 0;
       this.tetheredEscortScratch.length = 0;
       this.tetheredEscortDrawXScratch.length = 0;
       this.tetheredEscortDrawYScratch.length = 0;
@@ -19725,6 +19738,7 @@ export class AshtideScene extends Phaser.Scene {
     this.renderWorldHasActiveBossScan = false;
     this.activeBossScratch.length = 0;
     this.summonedEscortScratch.length = 0;
+    this.volatileTelegraphAsherScratch.length = 0;
     this.bossWarningPlateBottomY = 0;
     this.bossBarBoundsApplied = false;
     this.bossLawBadgeVisible = false;
@@ -34771,6 +34785,7 @@ export class AshtideScene extends Phaser.Scene {
     let eliteCount = 0;
     this.activeBossScratch.length = 0;
     this.summonedEscortScratch.length = 0;
+    this.volatileTelegraphAsherScratch.length = 0;
     this.renderWorldHasActiveBossScan = false;
     try {
       const flippedBarBossHudActive =
@@ -34845,6 +34860,9 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (asher.summonerBossId !== undefined && asher.y + asher.radius > TOP_ENGAGE_Y) {
           this.summonedEscortScratch.push(asher);
+        }
+        if (asher.selfDestructOnAttack === true) {
+          this.volatileTelegraphAsherScratch.push(asher);
         }
         if (
           asher.kind === 'scorch-hexer' ||
@@ -35183,6 +35201,44 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
+
+      // Live combat danger telegraphs (in-flight Spitter/Scorch-Hexer ranged drops & imminent volatile area blasts):
+      // zero-GC Pass-0 piggyback + scratch collection + strict Plan-A 2-Pass backing-before-foreground batch on ground
+      // layer strictly BEFORE Ashers, projectiles, damage numbers & reticle; 0 draws / 0 fillStyle on calm frames.
+      if (
+        !this.armoryOpen &&
+        (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
+      ) {
+        const activeSpits = this.hordeSpecialFx.getActiveSpitsView();
+        if (activeSpits.length > 0 || this.volatileTelegraphAsherScratch.length > 0) {
+          const combatTelegraphCount = collectCombatTelegraphCues(
+            this.combatTelegraphCuesScratch,
+            activeSpits,
+            this.volatileTelegraphAsherScratch,
+            TOP_ENGAGE_Y,
+            this.sim.world.defenseLineY,
+          );
+          if (combatTelegraphCount > 0) {
+            const telegraphOpts = this.combatTelegraphOptionsScratch;
+            telegraphOpts.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+            telegraphOpts.flashVisible = flashVisible;
+            telegraphOpts.flashIntensity = worldFlashIntensity;
+            telegraphOpts.timeMs = worldReducedMotion ? 0 : this.visualTimeMs;
+            telegraphOpts.reducedMotion = worldReducedMotion;
+            drawTelegraphCueBatch(
+              g,
+              this.combatTelegraphCuesScratch,
+              combatTelegraphCount,
+              telegraphOpts.clipBounds,
+              telegraphOpts.flashVisible,
+              telegraphOpts.flashIntensity,
+              telegraphOpts.timeMs,
+              telegraphOpts.reducedMotion,
+            );
+          }
+        }
+      }
+      this.volatileTelegraphAsherScratch.length = 0;
 
       // Draw ashers (灰者) at interpolated positions with O(1) 200-entity LOD, parting corridor & Boss walk-in
       let nearStandardGruntBudget = activeCount > 60 ? 24 : activeCount;
@@ -38849,6 +38905,7 @@ export class AshtideScene extends Phaser.Scene {
       this.renderWorldHasActiveBossScan = false;
       this.activeBossScratch.length = 0;
       this.summonedEscortScratch.length = 0;
+      this.volatileTelegraphAsherScratch.length = 0;
     }
   }
 
