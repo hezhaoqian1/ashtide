@@ -166,6 +166,7 @@ import {
   EARLY_TIDE_ASHLING_DEBUTS,
   computeDebutBannerBackdropAlphaScale,
   drawAshlingDebutBannerPlate,
+  drawAshlingDebutTextBackingStrips,
   isCircleOverlappingDebutBannerRect,
   resolveAshlingDebutPlateWidth,
   resolveAshlingDebutPlateX,
@@ -677,6 +678,8 @@ const TOP_BAR_SAFE_Y = 70;
 const TOP_BAR_VISIBLE_CULL_Y = 62;
 const HP_TRAIL_HOLD_MS = 110;
 const HP_TRAIL_DECAY_PER_SEC = 1.8;
+const NON_BOSS_HP_TRAIL_HEX = 0xe5d8c0;
+const NON_BOSS_HP_TRAIL_ALPHA = 0.84;
 const DEFENSE_HP_TRAIL_HOLD_MS = 140;
 const DEFENSE_HP_TRAIL_DECAY_PER_SEC = 1.15;
 // WCAG 2.1 SC 2.3.1: keep all saturated red overheat pulses synchronized below 2.0 Hz (0.0115 rad/ms = 1.83 Hz)
@@ -34847,7 +34850,15 @@ export class AshtideScene extends Phaser.Scene {
       fontStyle: 'bold',
       color: '#f8fafc',
       stroke: '#090b10',
-      strokeThickness: 3,
+      strokeThickness: 4,
+      shadow: {
+        offsetX: 0,
+        offsetY: 1,
+        color: '#05070b',
+        blur: 0,
+        stroke: true,
+        fill: true,
+      },
     })
       .setOrigin(0, 0.5)
       .setDepth(51)
@@ -34860,7 +34871,15 @@ export class AshtideScene extends Phaser.Scene {
       fontStyle: 'bold',
       color: '#e2e8f0',
       stroke: '#090b10',
-      strokeThickness: 3,
+      strokeThickness: 4,
+      shadow: {
+        offsetX: 0,
+        offsetY: 1,
+        color: '#05070b',
+        blur: 0,
+        stroke: true,
+        fill: true,
+      },
     })
       .setOrigin(0, 0.5)
       .setDepth(51)
@@ -50041,6 +50060,8 @@ export class AshtideScene extends Phaser.Scene {
     const hpRatio = asher.maxHp > 0 ? clamp(asher.hp / asher.maxHp, 0, 1) : 0;
     const trail = this.hpTrailMap.get(asher.id);
     const trailRatio = trail !== undefined ? clamp(trail.ratio, hpRatio, 1) : hpRatio;
+    const hpTrailColor = asher.isBoss ? 0xffffff : NON_BOSS_HP_TRAIL_HEX;
+    const hpTrailAlpha = asher.isBoss ? 0.9 : NON_BOSS_HP_TRAIL_ALPHA;
     const hpFillColor = hpRatio > 0.5 ? 0xf43f5e : hpRatio >= 0.25 ? 0xf97316 : 0xfacc15;
     if (!isWarden) {
       const hpBarNeedsClip =
@@ -50076,7 +50097,17 @@ export class AshtideScene extends Phaser.Scene {
       fillStyledClippedRectFast(g, hpX, barY, hpW, barH, 0x0c0e13, 1, overlayClip, false);
       if (trailRatio > hpRatio + 0.002) {
         const trailW = Math.min(hpW, Math.max(0.5, hpW * trailRatio));
-        fillStyledClippedRectFast(g, hpX, barY, trailW, barH, 0xffffff, 0.9, overlayClip, false);
+        fillStyledClippedRectFast(
+          g,
+          hpX,
+          barY,
+          trailW,
+          barH,
+          hpTrailColor,
+          hpTrailAlpha,
+          overlayClip,
+          false,
+        );
       }
       if (hpRatio > 0) {
         const hpFillW = Math.min(hpW, Math.max(0.5, hpW * hpRatio));
@@ -50119,9 +50150,9 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(0x0c0e13, 1);
       g.fillRect(hpX, barY, hpW, barH);
 
-      // Delayed white damage trail
+      // Delayed damage-drain trail (calmed warm bone-amber on non-Boss units)
       if (trailRatio > hpRatio + 0.002) {
-        g.fillStyle(0xffffff, 0.9);
+        g.fillStyle(hpTrailColor, hpTrailAlpha);
         g.fillRect(hpX, barY, hpW * trailRatio, barH);
       }
 
@@ -56029,6 +56060,17 @@ export class AshtideScene extends Phaser.Scene {
       this.ashlingDebutCueLabel.setAlpha(labelAlpha);
       this.ashlingDebutTitleLabel.setVisible(true);
       this.ashlingDebutCueLabel.setVisible(true);
+      if (duck > 0) {
+        drawAshlingDebutTextBackingStrips(
+          g,
+          view,
+          WORLD_WIDTH,
+          duck,
+          reducedMotion,
+          this.ashlingDebutTitleLabel.width,
+          this.ashlingDebutCueLabel.width,
+        );
+      }
     }
   }
 
