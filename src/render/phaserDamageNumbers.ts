@@ -2293,14 +2293,28 @@ export class PhaserDamageNumberRenderer {
     const plateH = Math.max(30, fontSizePx + 4);
     const halfW = plateW * 0.5;
     const halfH = plateH * 0.5;
+    const validDraw =
+      isSafeCenterCoord(cx) &&
+      isSafeCenterCoord(cy) &&
+      Number.isFinite(tiltRad) &&
+      Number.isFinite(alpha) &&
+      alpha > 0 &&
+      Number.isFinite(scale) &&
+      scale > 0 &&
+      plateW * plateH * scale * scale > MIN_POLY_AREA2;
 
     // 1. Entity-edge X-impact slash queued ONCE (in Pass 1 / 'both') for pool-level 2-Pass baseGfx flush
-    //    (gated by >= 340ms bright refractory cooldown; never duplicated in Pass 2 'foreground')
-    if (pass !== 'foreground') {
+    //    (gated by validDraw + safe origin coords before consuming >= 340ms bright refractory cooldown)
+    if (pass !== 'foreground' && validDraw) {
       const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * alpha;
-      if (slashAlpha > 0.01 && this.resolveCritSlashBright(item.id)) {
-        const ox = finiteOr(item.originX, cx);
-        const oy = finiteOr(item.originY, cy);
+      const ox = finiteOr(item.originX, cx);
+      const oy = finiteOr(item.originY, cy);
+      if (
+        slashAlpha > 0.01 &&
+        isSafeCenterCoord(ox) &&
+        isSafeCenterCoord(oy) &&
+        this.resolveCritSlashBright(item.id)
+      ) {
         this.enqueueBaseSlash(ox, oy, cx, cy, slashAlpha);
       }
     }
@@ -2334,15 +2348,6 @@ export class PhaserDamageNumberRenderer {
     const tabTop = -halfH - 11;
     const tabBottom = -halfH + 1.5;
     const interiorScale = resolveCritPlateInteriorFillScale(alpha);
-    const validDraw =
-      isSafeCenterCoord(cx) &&
-      isSafeCenterCoord(cy) &&
-      Number.isFinite(tiltRad) &&
-      Number.isFinite(alpha) &&
-      alpha > 0 &&
-      Number.isFinite(scale) &&
-      scale > 0 &&
-      plateW * plateH * scale * scale > MIN_POLY_AREA2;
 
     if (pass !== 'foreground' && validDraw) {
       const plateBackPad = Math.max(2.0, (borderW * 0.5 + 1.0) / scale);
@@ -3212,15 +3217,19 @@ export class PhaserDamageNumberRenderer {
         continue;
       }
       const slashAlpha = clamp01(finiteOr(slash.alpha, 1));
-      if (slashAlpha > 0.01) {
+      const ox = finiteOr(slash.originX, 0);
+      const oy = finiteOr(slash.originY, 0);
+      const tx = finiteOr(slash.targetX, 0);
+      const ty = finiteOr(slash.targetY, 0);
+      if (
+        slashAlpha > 0.01 &&
+        isSafeCenterCoord(ox) &&
+        isSafeCenterCoord(oy) &&
+        isSafeCenterCoord(tx) &&
+        isSafeCenterCoord(ty)
+      ) {
         if (this.resolveCritSlashBright(slash.id)) {
-          this.enqueueBaseSlash(
-            finiteOr(slash.originX, 0),
-            finiteOr(slash.originY, 0),
-            finiteOr(slash.targetX, 0),
-            finiteOr(slash.targetY, 0),
-            slashAlpha,
-          );
+          this.enqueueBaseSlash(ox, oy, tx, ty, slashAlpha);
         }
       } else {
         this.markSlashDecisionSeen(slash.id, frameGen);
@@ -3239,7 +3248,7 @@ export class PhaserDamageNumberRenderer {
         item.lifetimeMs,
         item.tier,
       );
-      if (visibleAlpha > 0) {
+      if (visibleAlpha > 0 && isSafeCenterCoord(item.x) && isSafeCenterCoord(item.y)) {
         const mainIdx = this.mainSlotById.get(item.id);
         if (mainIdx !== undefined) {
           const existingSlot = this.mainTexts[mainIdx];

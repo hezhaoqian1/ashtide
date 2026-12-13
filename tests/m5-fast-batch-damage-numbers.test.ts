@@ -1619,6 +1619,58 @@ describe('[#361] WebGL Fast-Batch Part 4: phaserDamageNumbers', () => {
       } finally {
         noRectH.destroy();
       }
+
+      // 3A-4. Audit R27-R2 #1 [P1] & #2 [P2]:
+      //   - Pass-1/Pass-2 survival alignment: active crit moving to x=1_500_000 or NaN on Frame 2 releases & hides BOTH mainText and critBadge
+      //   - Out-of-world pendingSlash (originX=1_500_000) does NOT burn 340ms refractory cooldown before drawCritImpactSlash drops it
+      for (const badX of [1_500_000, Number.NaN] as const) {
+        const transH = createWebGLDamageHarness();
+        try {
+          const tApi = transH.renderer as unknown as {
+            mainTexts: Array<{ visible: boolean; obj: { visible: boolean } }>;
+            critBadges: Array<{ visible: boolean; obj: { visible: boolean } }>;
+          };
+          transH.renderer.render(
+            [makeItem({ id: 8801, tier: 'crit', text: '999', x: 250, y: 300, alpha: 1, slashAlpha: 0 })],
+            [],
+            1,
+            16,
+          );
+          expect(tApi.mainTexts[0]!.visible).toBe(true);
+          expect(tApi.critBadges[0]!.visible).toBe(true);
+          transH.renderer.render(
+            [makeItem({ id: 8801, tier: 'crit', text: '999', x: badX, y: 300, alpha: 1, slashAlpha: 0 })],
+            [],
+            1,
+            16,
+          );
+          expect(tApi.mainTexts[0]!.visible, `badX=${badX}: mainText hidden & released`).toBe(false);
+          expect(tApi.mainTexts[0]!.obj.visible, `badX=${badX}: mainText obj hidden`).toBe(false);
+          expect(tApi.critBadges[0]!.visible, `badX=${badX}: critBadge hidden & released`).toBe(false);
+          expect(tApi.critBadges[0]!.obj.visible, `badX=${badX}: critBadge obj hidden`).toBe(false);
+        } finally {
+          transH.destroy();
+        }
+      }
+
+      const slashCdH = createWebGLDamageHarness();
+      try {
+        slashCdH.renderer.render(
+          [],
+          [
+            { id: 9901, originX: 1_500_000, originY: 300, targetX: 1_500_020, targetY: 300, alpha: 1 },
+            { id: 9902, originX: 220, originY: 310, targetX: 260, targetY: 270, alpha: 1 },
+          ],
+          1,
+          16,
+        );
+        expect(
+          getFastWebGLGraphicsBatchStats(slashCdH.baseGfx)!.triCount,
+          'out-of-world pendingSlash must NOT burn 340ms cooldown and starve valid slash 9902 (16 tris)',
+        ).toBe(16);
+      } finally {
+        slashCdH.destroy();
+      }
     } finally {
       fastH.destroy();
       refH.destroy();
