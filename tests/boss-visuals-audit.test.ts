@@ -6809,6 +6809,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       }
       internals.resetExpansionFxPools();
       expect(internals.barrageBoltPool.filter((b) => b.active).length).toBe(0);
+      // Advance past A's 340ms anti-strobe refractory window before unrelated sub-scenario B
+      internals.updateVisualEffects(340, 340, 0);
 
       // B. Downward heat_flare highway thermal sweep
       const ironP2 = makeIronspineAsher({ id: 2731, formIndex: 2, x: 270, y: 260, telegraphKind: null });

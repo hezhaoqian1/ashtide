@@ -3315,73 +3315,178 @@ export function fillThickLineFast(
   const dx = sx1 - sx0;
   const dy = sy1 - sy0;
   const len = Math.hypot(dx, dy);
-  if (!Number.isFinite(len) || !(len > 3.1622776601683795e-5)) {
+  const halfW = width * 0.5;
+  let ux = 0;
+  let uy = 0;
+  if (Number.isFinite(len)) {
+    if (!(len > 3.1622776601683795e-5)) {
+      return false;
+    }
+    ux = dx / len;
+    uy = dy / len;
+  } else if (clipBounds !== undefined) {
+    const maxAbs = Math.max(Math.abs(sx0), Math.abs(sy0), Math.abs(sx1), Math.abs(sy1));
+    if (!Number.isFinite(maxAbs) || !(maxAbs > 0)) {
+      return false;
+    }
+    const sdx = sx1 / maxAbs - sx0 / maxAbs;
+    const sdy = sy1 / maxAbs - sy0 / maxAbs;
+    const slen = Math.hypot(sdx, sdy);
+    if (!Number.isFinite(slen) || !(slen > 0)) {
+      return false;
+    }
+    ux = sdx / slen;
+    uy = sdy / slen;
+  } else {
     return false;
   }
-  const halfW = width * 0.5;
-  const ux = dx / len;
-  const uy = dy / len;
   if (
     clipBounds !== undefined &&
     (Math.abs(sx0) > 1e6 || Math.abs(sy0) > 1e6 || Math.abs(sx1) > 1e6 || Math.abs(sy1) > 1e6)
   ) {
-    let rx0 = sx0;
-    let ry0 = sy0;
-    let rux = ux;
-    let ruy = uy;
-    if (Math.abs(sx0) + Math.abs(sy0) > Math.abs(sx1) + Math.abs(sy1)) {
-      rx0 = sx1;
-      ry0 = sy1;
-      rux = -ux;
-      ruy = -uy;
-    }
     const pad = halfW + 1;
     const eMinX = clipBounds.minX - pad;
     const eMaxX = clipBounds.maxX + pad;
     const eMinY = clipBounds.minY - pad;
     const eMaxY = clipBounds.maxY + pad;
-    let s0 = 0;
-    let s1 = len;
-    for (let edge = 0; edge < 4; edge += 1) {
-      const p = edge === 0 ? -rux : edge === 1 ? rux : edge === 2 ? -ruy : ruy;
-      const q =
-        edge === 0
-          ? rx0 - eMinX
-          : edge === 1
-            ? eMaxX - rx0
-            : edge === 2
-              ? ry0 - eMinY
-              : eMaxY - ry0;
-      if (p === 0) {
-        if (q < 0) {
+    if (
+      (sx0 < eMinX && sx1 < eMinX) ||
+      (sx0 > eMaxX && sx1 > eMaxX) ||
+      (sy0 < eMinY && sy1 < eMinY) ||
+      (sy0 > eMaxY && sy1 > eMaxY)
+    ) {
+      return false;
+    }
+    if (sy0 === sy1) {
+      sx0 = clamp(sx0, eMinX, eMaxX);
+      sx1 = clamp(sx1, eMinX, eMaxX);
+      if (!(Math.abs(sx1 - sx0) > 3.1622776601683795e-5)) {
+        return false;
+      }
+    } else if (sx0 === sx1) {
+      sy0 = clamp(sy0, eMinY, eMaxY);
+      sy1 = clamp(sy1, eMinY, eMaxY);
+      if (!(Math.abs(sy1 - sy0) > 3.1622776601683795e-5)) {
+        return false;
+      }
+    } else {
+      const clipCx = 0.5 * (clipBounds.minX + clipBounds.maxX);
+      const clipCy = 0.5 * (clipBounds.minY + clipBounds.maxY);
+      let rx0 = Number.NaN;
+      let ry0 = Number.NaN;
+      let s0 = 0;
+      let s1 = 0;
+      if (Math.abs(sx0 - clipCx) <= 1e5 && Math.abs(sy0 - clipCy) <= 1e5) {
+        rx0 = sx0;
+        ry0 = sy0;
+        s0 = 0;
+        s1 = Number.isFinite(len) ? len : Infinity;
+      } else if (Math.abs(sx1 - clipCx) <= 1e5 && Math.abs(sy1 - clipCy) <= 1e5) {
+        rx0 = sx1;
+        ry0 = sy1;
+        s0 = Number.isFinite(len) ? -len : -Infinity;
+        s1 = 0;
+      } else {
+        let ax = sx0;
+        let ay = sy0;
+        let bx = sx1;
+        let by = sy1;
+        for (let iter = 0; iter < 1100; iter += 1) {
+          if (Math.abs(ax - clipCx) <= 1e5 && Math.abs(ay - clipCy) <= 1e5) {
+            rx0 = ax;
+            ry0 = ay;
+            break;
+          }
+          if (Math.abs(bx - clipCx) <= 1e5 && Math.abs(by - clipCy) <= 1e5) {
+            rx0 = bx;
+            ry0 = by;
+            break;
+          }
+          const mx = 0.5 * ax + 0.5 * bx;
+          const my = 0.5 * ay + 0.5 * by;
+          if (
+            !Number.isFinite(mx) ||
+            !Number.isFinite(my) ||
+            (mx === ax && my === ay) ||
+            (mx === bx && my === by)
+          ) {
+            return false;
+          }
+          const leftHit =
+            Math.max(ax, mx) >= eMinX &&
+            Math.min(ax, mx) <= eMaxX &&
+            Math.max(ay, my) >= eMinY &&
+            Math.min(ay, my) <= eMaxY;
+          const rightHit =
+            Math.max(mx, bx) >= eMinX &&
+            Math.min(mx, bx) <= eMaxX &&
+            Math.max(my, by) >= eMinY &&
+            Math.min(my, by) <= eMaxY;
+          if (!leftHit && !rightHit) {
+            return false;
+          }
+          if (leftHit && rightHit) {
+            rx0 = mx;
+            ry0 = my;
+            break;
+          }
+          if (leftHit) {
+            bx = mx;
+            by = my;
+          } else {
+            ax = mx;
+            ay = my;
+          }
+        }
+        if (!Number.isFinite(rx0) || !Number.isFinite(ry0)) {
           return false;
         }
-      } else {
-        const r = q / p;
-        if (p < 0) {
-          if (r > s1) {
+        const sNeg = Math.hypot(rx0 - sx0, ry0 - sy0);
+        const sPos = Math.hypot(sx1 - rx0, sy1 - ry0);
+        s0 = Number.isFinite(sNeg) ? -sNeg : -Infinity;
+        s1 = Number.isFinite(sPos) ? sPos : Infinity;
+      }
+      for (let edge = 0; edge < 4; edge += 1) {
+        const p = edge === 0 ? -ux : edge === 1 ? ux : edge === 2 ? -uy : uy;
+        const q =
+          edge === 0
+            ? rx0 - eMinX
+            : edge === 1
+              ? eMaxX - rx0
+              : edge === 2
+                ? ry0 - eMinY
+                : eMaxY - ry0;
+        if (p === 0) {
+          if (q < 0) {
             return false;
-          }
-          if (r > s0) {
-            s0 = r;
           }
         } else {
-          if (r < s0) {
-            return false;
-          }
-          if (r < s1) {
-            s1 = r;
+          const r = q / p;
+          if (p < 0) {
+            if (r > s1) {
+              return false;
+            }
+            if (r > s0) {
+              s0 = r;
+            }
+          } else {
+            if (r < s0) {
+              return false;
+            }
+            if (r < s1) {
+              s1 = r;
+            }
           }
         }
       }
+      if (!Number.isFinite(s0) || !Number.isFinite(s1) || !(s1 > s0 + 3.1622776601683795e-5)) {
+        return false;
+      }
+      sx0 = rx0 + s0 * ux;
+      sy0 = ry0 + s0 * uy;
+      sx1 = rx0 + s1 * ux;
+      sy1 = ry0 + s1 * uy;
     }
-    if (!(s1 > s0 + 3.1622776601683795e-5)) {
-      return false;
-    }
-    sx0 = rx0 + s0 * rux;
-    sy0 = ry0 + s0 * ruy;
-    sx1 = rx0 + s1 * rux;
-    sy1 = ry0 + s1 * ruy;
     if (
       !Number.isFinite(sx0) ||
       !Number.isFinite(sy0) ||
@@ -27408,7 +27513,8 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'overheat_blast': {
           const endY = Math.max(TOP_ENGAGE_Y, ev.y - ev.radius);
-          this.spawnBlastBand(ROAD_LEFT, ROAD_RIGHT, ev.y, endY, 340);
+          const blastBandBright = this.acquireHitImpactRingBright(ev.tick);
+          this.spawnBlastBand(ROAD_LEFT, ROAD_RIGHT, ev.y, endY, 340, blastBandBright);
           this.considerShake('overheat_blast', Math.PI / 2);
           const roadSpan = ROAD_RIGHT - ROAD_LEFT;
           let blastActiveCombat = this.countActiveCombatParticles();
@@ -28520,33 +28626,20 @@ export class AshtideScene extends Phaser.Scene {
                   }
                   this.soundEngine.playHeatVent(false);
                 }
-                // Full-highway downward thermal pressure sweep from Boss to defense line ([R11-6]);
-                // honor boss-visuals-audit:6845 when no bright blastBand fired within 340ms, while blocking back-to-back <340ms highway curtain strobes.
+                // Full-highway downward thermal pressure sweep from Boss to defense line ([R11-6], [R135-1]);
+                // share heatFlareRingBright so the full-highway curtain strictly honors the 340ms cross-pool anti-strobe lock.
                 const sweepStartY = clamp(
                   ev.y,
                   TOP_ENGAGE_Y,
                   Math.max(TOP_ENGAGE_Y + 4, this.sim.world.defenseLineY - 12),
                 );
-                let hasRecentBrightBlastBand = false;
-                for (let bi = 0; bi < this.blastBands.length; bi += 1) {
-                  const existingBand = this.blastBands[bi]!;
-                  if (
-                    existingBand.active &&
-                    existingBand.bright !== false &&
-                    Number.isFinite(existingBand.elapsedMs) &&
-                    existingBand.elapsedMs < HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS
-                  ) {
-                    hasRecentBrightBlastBand = true;
-                    break;
-                  }
-                }
                 this.spawnBlastBand(
                   this.sim.world.roadLeft,
                   this.sim.world.roadRight,
                   sweepStartY,
                   this.sim.world.defenseLineY,
                   340,
-                  !hasRecentBrightBlastBand,
+                  heatFlareRingBright,
                 );
               }
             } else if (ev.abilityKind === 'lunge_surge') {
