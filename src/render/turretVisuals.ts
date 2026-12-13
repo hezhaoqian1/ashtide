@@ -1834,31 +1834,49 @@ export function drawTurretBarrelProfile(
       }
 
       case 'escalating_lance': {
-        // 贯灰: ultra-slender long magnetic needle spear with 3 capacitor rings
+        // 贯灰: ultra-slender long magnetic needle spear with obsidian-backed steel flanks, 3 capacitor rings & amber-gold focus ferrule
         const s = 5 - safeRecoil;
-        // Tapered magnetic accelerator housing
-        setPendingFillStyle(COLOR_CHASSIS_OUTLINE, 1);
+        // Tapered magnetic accelerator housing with obsidian 0x0c0f14 contour + twin machined-steel flank bevel strips (0% spine overlap)
+        setPendingFillStyle(COLOR_BARREL_CONTOUR_DARK, 1);
         fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s, 7.2, s + 14.5, 4.4);
         setPendingFillStyle(shroudMetal, 1);
         fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 1, 6.0, s + 13.5, 3.2);
-        // Ultra-slender long magnetic needle shaft
-        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 42, 0, 2.3, COLOR_CHASSIS_BRIGHT, COLOR_CHASSIS_OUTLINE, 1.0);
+        setPendingFillStyle(barrelSteelTrim, 1);
+        fillSymmetricTrapezoidPair(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 1.5, 1.45, s + 10.5, 0.5, 3.35);
+        // Ultra-slender long magnetic needle shaft (single-pass obsidian 0x0c0f14 contour + machined steel flank rails)
+        fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 41.2, 0, 2.5, barrelSteelTrim, COLOR_BARREL_CONTOUR_DARK, 1.0);
         // Recessed dark magnetic spine channel + luminous central spine painted BEFORE rings & spearhead (WCAG >= 4.8:1 over 0x11151d)
         setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
         fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 11.4, s + 41.2, 0, 1.7);
         setPendingFillStyle(thermal.accentColor, thermal.accentAlpha);
         fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 12, s + 41.0, 0, 1.0);
-        // 3 distinct electromagnetic capacitor rings wrapping cleanly OVER shaft & spine (zero-allocation module constants)
+        // 3 distinct electromagnetic capacitor rings wrapping cleanly OVER shaft & spine (zero-allocation module constants):
+        // Rings 0 & 1 use machined steel shoulder frames; Ring 2 (r = 38..41.2 clear outside r = 34 heat arc) uses steel-amber focus frame
         for (let i = 0; i < 3; i += 1) {
           const ax = s + LANCE_RING_OFFSETS[i]!;
           const hw = LANCE_RING_HALF_WS[i]!;
-          fillOutlinedBox(g, safeCx, safeCy, cos, sin, perpX, perpY, ax, ax + 3.2, 0, hw, COLOR_CHASSIS_SHADOW, COLOR_CHASSIS_OUTLINE, 1.0);
+          fillOutlinedBox(
+            g,
+            safeCx,
+            safeCy,
+            cos,
+            sin,
+            perpX,
+            perpY,
+            ax,
+            ax + 3.2,
+            0,
+            hw,
+            i === 2 ? barrelCrownLip : barrelSteelTrim,
+            COLOR_BARREL_CONTOUR_DARK,
+            1.0,
+          );
           setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
-          fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, ax + 0.35, ax + 2.85, 0, hw - 0.4);
+          fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, ax + 0.65, ax + 2.55, 0, hw - 1.0);
           setPendingFillStyle(thermal.color, thermal.alpha);
-          fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, ax + 0.7, ax + 2.5, 0, hw - 0.9);
+          fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, ax + 1.0, ax + 2.2, 0, hw - 1.4);
         }
-        // Dark spearhead base collar + exact +1.2px 0x0d1015 normal-offset backing seating razor spearhead cleanly (WCAG >= 5.9:1, strict 2-Pass)
+        // Obsidian-backed steel-amber spearhead mounting ferrule + recessed socket collar strictly BEFORE 0x0d1015 spearhead backing (0% occlusion)
         const tipBase = s + 41;
         const tipEnd = s + 48.5;
         const tipAx = safeCx + cos * tipBase + perpX * 2.8;
@@ -1867,8 +1885,12 @@ export function drawTurretBarrelProfile(
         const tipBy = safeCy + sin * tipEnd;
         const tipCx = safeCx + cos * tipBase - perpX * 2.8;
         const tipCy = safeCy + sin * tipBase - perpY * 2.8;
+        setPendingFillStyle(COLOR_BARREL_CONTOUR_DARK, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 37.6, 4.2, s + 41.6, 5.0);
+        setPendingFillStyle(barrelCrownLip, 1);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 38.65, 3.0, s + 39.75, 3.3);
         setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 40.6, s + 42.2, 0, 3.0);
+        fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 40.1, 4.55, s + 41.3, 4.5);
         setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
         emitOffsetBackingTriangle(g, tipAx, tipAy, tipBx, tipBy, tipCx, tipCy, BACKING_TRIANGLE_PAD_PX, false);
         setPendingFillStyle(thermal.color, thermal.alpha);
