@@ -11,6 +11,7 @@ import {
   sanitizeDtMs,
   type AccessibilitySettings,
 } from './config';
+import { tryFillConvexPolyFanFastBatch, tryFillQuadFastBatch } from './fastGraphicsBatch';
 import type { GraphicsLike } from './turretVisuals';
 
 /**
@@ -354,6 +355,7 @@ function buildUnitCircleTable(segments: number): Float32Array {
 }
 
 const UNIT_CIRCLE_12 = buildUnitCircleTable(12);
+const ELLIPSE_FAN_12_SCRATCH = new Float64Array(24);
 
 function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
@@ -696,11 +698,33 @@ function fillDiamond(
   rx: number,
   ry: number,
 ): void {
-  if (rx <= 0 || ry <= 0) {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(rx) ||
+    !Number.isFinite(ry) ||
+    !(rx > 0) ||
+    !(ry > 0)
+  ) {
     return;
   }
-  fillClampedTriangle(g, cx, cy - ry, cx + rx, cy, cx, cy + ry);
-  fillClampedTriangle(g, cx, cy - ry, cx, cy + ry, cx - rx, cy);
+  const topY = cy - ry;
+  const rightX = cx + rx;
+  const botY = cy + ry;
+  const leftX = cx - rx;
+  if (
+    hasFastFillTriangle(g) &&
+    rx * ry > 1e-6 &&
+    leftX >= 0 &&
+    rightX <= CLIMAX_OUTRO_WORLD_WIDTH &&
+    topY >= 0 &&
+    botY <= CLIMAX_OUTRO_WORLD_HEIGHT &&
+    tryFillQuadFastBatch(g, cx, topY, rightX, cy, cx, botY, leftX, cy)
+  ) {
+    return;
+  }
+  fillClampedTriangle(g, cx, topY, rightX, cy, cx, botY);
+  fillClampedTriangle(g, cx, topY, cx, botY, leftX, cy);
 }
 
 function fillEllipseFan12(
@@ -710,10 +734,63 @@ function fillEllipseFan12(
   rx: number,
   ry: number,
 ): void {
-  if (rx <= 0 || ry <= 0) {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(rx) ||
+    !Number.isFinite(ry) ||
+    !(rx > 0) ||
+    !(ry > 0)
+  ) {
     return;
   }
   const segs = 12;
+  if (
+    rx * ry > 1e-6 &&
+    cx - rx >= 0 &&
+    cx + rx <= CLIMAX_OUTRO_WORLD_WIDTH &&
+    cy - ry >= 0 &&
+    cy + ry <= CLIMAX_OUTRO_WORLD_HEIGHT
+  ) {
+    let allInBounds = true;
+    for (let i = 0; i < segs; i += 1) {
+      const vx = cx + (UNIT_CIRCLE_12[i * 2] ?? 0) * rx;
+      const vy = cy + (UNIT_CIRCLE_12[i * 2 + 1] ?? 0) * ry;
+      if (
+        vx < 0 ||
+        vx > CLIMAX_OUTRO_WORLD_WIDTH ||
+        vy < 0 ||
+        vy > CLIMAX_OUTRO_WORLD_HEIGHT
+      ) {
+        allInBounds = false;
+        break;
+      }
+      ELLIPSE_FAN_12_SCRATCH[i * 2] = vx;
+      ELLIPSE_FAN_12_SCRATCH[i * 2 + 1] = vy;
+    }
+    if (allInBounds) {
+      if (
+        hasFastFillTriangle(g) &&
+        tryFillConvexPolyFanFastBatch(g, ELLIPSE_FAN_12_SCRATCH, segs)
+      ) {
+        return;
+      }
+      const v0x = ELLIPSE_FAN_12_SCRATCH[0]!;
+      const v0y = ELLIPSE_FAN_12_SCRATCH[1]!;
+      for (let i = 1; i < segs - 1; i += 1) {
+        fillClampedTriangle(
+          g,
+          v0x,
+          v0y,
+          ELLIPSE_FAN_12_SCRATCH[i * 2]!,
+          ELLIPSE_FAN_12_SCRATCH[i * 2 + 1]!,
+          ELLIPSE_FAN_12_SCRATCH[(i + 1) * 2]!,
+          ELLIPSE_FAN_12_SCRATCH[(i + 1) * 2 + 1]!,
+        );
+      }
+      return;
+    }
+  }
   for (let i = 0; i < segs; i += 1) {
     const next = i + 1 === segs ? 0 : i + 1;
     const ax = cx + (UNIT_CIRCLE_12[i * 2] ?? 0) * rx;

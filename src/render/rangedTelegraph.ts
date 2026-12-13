@@ -14,6 +14,7 @@ import {
   type AccessibilitySettings,
 } from './config';
 import type { AshlingVisualGraphicsLike } from './ashlingVisuals';
+import { tryFillConvexPolyFanFastBatch } from './fastGraphicsBatch';
 import type { GraphicsLike, TurretClipBounds } from './turretVisuals';
 
 /** Reference asphalt tone used for WCAG 1.4.11 contrast checks. */
@@ -431,6 +432,9 @@ function fillClippedScratchPoly(
   }
 
   if (fastWebGL) {
+    if (tryFillConvexPolyFanFastBatch(g, CLIP_BUF_A, count)) {
+      return;
+    }
     const wg = g as GraphicsLike;
     for (let i = 1; i < count - 1; i += 1) {
       wg.fillTriangle(
@@ -521,6 +525,70 @@ function fillClippedHexDisk(
   minY: number,
   maxY: number,
 ): void {
+  if (
+    fastWebGL &&
+    rx > 1e-3 &&
+    ry > 1e-3 &&
+    cx - rx >= minX &&
+    cx + rx <= maxX &&
+    cy - ry >= minY &&
+    cy + ry <= maxY
+  ) {
+    let allInsideAndSafe = true;
+    for (let i = 0; i < 6; i += 1) {
+      const vx = cx + SAC_HEX_COS[i]! * rx;
+      const vy = cy + SAC_HEX_SIN[i]! * ry;
+      if (
+        !isSafeClipVertexCoord(vx) ||
+        !isSafeClipVertexCoord(vy) ||
+        vx < minX ||
+        vx > maxX ||
+        vy < minY ||
+        vy > maxY
+      ) {
+        allInsideAndSafe = false;
+        break;
+      }
+      CLIP_BUF_A[i * 2] = vx;
+      CLIP_BUF_A[i * 2 + 1] = vy;
+    }
+    if (allInsideAndSafe) {
+      const v0x = CLIP_BUF_A[0]!;
+      const v0y = CLIP_BUF_A[1]!;
+      let allTrisNonZero = true;
+      for (let i = 1; i < 5; i += 1) {
+        const ax = CLIP_BUF_A[i * 2]! - v0x;
+        const ay = CLIP_BUF_A[i * 2 + 1]! - v0y;
+        const bx = CLIP_BUF_A[(i + 1) * 2]! - v0x;
+        const by = CLIP_BUF_A[(i + 1) * 2 + 1]! - v0y;
+        if (!(Math.abs(ax * by - ay * bx) > 1e-6)) {
+          allTrisNonZero = false;
+          break;
+        }
+      }
+      if (allTrisNonZero) {
+        if (!activePassStyleApplied) {
+          g.fillStyle(activePassColor, activePassAlpha);
+          activePassStyleApplied = true;
+        }
+        if (tryFillConvexPolyFanFastBatch(g, CLIP_BUF_A, 6)) {
+          return;
+        }
+        const wg = g as GraphicsLike;
+        for (let i = 1; i < 5; i += 1) {
+          wg.fillTriangle(
+            v0x,
+            v0y,
+            CLIP_BUF_A[i * 2]!,
+            CLIP_BUF_A[i * 2 + 1]!,
+            CLIP_BUF_A[(i + 1) * 2]!,
+            CLIP_BUF_A[(i + 1) * 2 + 1]!,
+          );
+        }
+        return;
+      }
+    }
+  }
   const v0x = cx + SAC_HEX_COS[0]! * rx;
   const v0y = cy + SAC_HEX_SIN[0]! * ry;
   for (let i = 1; i < 5; i += 1) {
