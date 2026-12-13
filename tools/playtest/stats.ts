@@ -1197,7 +1197,8 @@ export function validateCoreSingleRunProvenance(
   }
 
   const ownKills = readOwnField(g, 'kills');
-  if (!isValidNonNegativeInt(ownKills)) {
+  const validKills = isValidNonNegativeInt(ownKills);
+  if (!validKills) {
     issues.push(
       `${label}: gameplay.kills=${formatSafeValue(ownKills)} (must be finite non-negative integer)`,
     );
@@ -2258,15 +2259,26 @@ export function validateCoreSingleRunProvenance(
     }
   }
 
-  // [R70-4] Full own-property validation on gameplay.tideTimeline (dense array, plain objects,
-  // strictly ascending tide in [effectiveMinTide, finalTide], hpStart/hpEnd/hpLost >= 0 with
-  // hpLost >= hpStart - hpEnd - 0.02, overheatsInTide sum === gameplay.overheatCount,
-  // combatFrames sum === gameplay.combatFrames, peakConcurrent domain/zero-combat binding,
-  // and perfByTide active membership/combatFrames/peakConcurrent parity).
+  // [R70-4 / R76-1] Full own-property validation on gameplay.tideTimeline (dense array, plain objects,
+  // strictly ascending tide in [effectiveMinTide, finalTide], monotonic startTick<=endTick<=finalTick,
+  // hpStart/hpEnd/hpLost >= 0 with hpLost >= hpStart - hpEnd - 0.02, killsInTide sum <= kills
+  // (=== kills when warmupFrames=0 and startTide=1), overheatsInTide sum === gameplay.overheatCount,
+  // combatFrames sum === gameplay.combatFrames, mutually exclusive redlineFrames/overheatedFrames
+  // with exact sums, dense 4-tuple throttleTierFrames with entry sum <= combatFrames & per-tier sums,
+  // peakConcurrent domain/zero-combat binding, terminal tide/hpEnd binding, and perfByTide parity).
   let activeTimelineTides = 0;
   const ownTideTimeline = readOwnField(g, 'tideTimeline');
   const ownOverheatCountForTl = readOwnField(g, 'overheatCount');
   const validOverheatCountForTl = isValidNonNegativeInt(ownOverheatCountForTl);
+  const ownRedlineFramesForTl = readOwnField(g, 'redlineFrames');
+  const validRedlineFramesForTl = isValidNonNegativeInt(ownRedlineFramesForTl);
+  const ownOverheatedFramesForTl = readOwnField(g, 'overheatedFrames');
+  const validOverheatedFramesForTl = isValidNonNegativeInt(ownOverheatedFramesForTl);
+  const ownThrottleTierFramesForTl = readOwnField(g, 'throttleTierFrames');
+  const validThrottleTierFramesForTl = hasValidThrottleTierFrames(ownThrottleTierFramesForTl);
+  const ownFinalHpForTl = readOwnField(g, 'finalHp');
+  const validFinalHpForTl =
+    typeof ownFinalHpForTl === 'number' && Number.isFinite(ownFinalHpForTl) && ownFinalHpForTl >= 0;
   const effectiveMinTimelineTide = validEffectiveStartTide ? rawEffectiveStartTide : 1;
   const perfByTidePlainForTl = isPlainObject(rawPerfByTide);
   const enforcePerfByTideForTl = options?.enforcePerfByTideSum !== false;
@@ -2282,11 +2294,22 @@ export function validateCoreSingleRunProvenance(
     const maxTimelineErrorEntries = 8;
     let badTimelineEntryCount = 0;
     let prevTimelineTide: number | null = null;
+    let prevTimelineEndTick: number | null = null;
+    let lastEntryValidTide: number | null = null;
+    let lastEntryValidHpEnd: number | null = null;
     let sumTimelineOverheats = 0;
     let sumTimelineCombatFrames = 0;
+    let sumTimelineKills = 0;
+    let sumTimelineRedlineFrames = 0;
+    let sumTimelineOverheatedFrames = 0;
+    const sumTimelineTierFrames: [number, number, number, number] = [0, 0, 0, 0];
     let allTimelineStructValid = true;
     let allTimelineOverheatsValid = true;
     let allTimelineCombatFramesValid = true;
+    let allTimelineKillsValid = true;
+    let allTimelineRedlineValid = true;
+    let allTimelineOverheatedValid = true;
+    let allTimelineThrottleTiersValid = true;
     const timelineCombatByTide = new Map<string, number>();
 
     for (let i = 0; i < ownTideTimeline.length; i += 1) {
@@ -2298,6 +2321,10 @@ export function validateCoreSingleRunProvenance(
         allTimelineStructValid = false;
         allTimelineOverheatsValid = false;
         allTimelineCombatFramesValid = false;
+        allTimelineKillsValid = false;
+        allTimelineRedlineValid = false;
+        allTimelineOverheatedValid = false;
+        allTimelineThrottleTiersValid = false;
         continue;
       }
       const entry: unknown = ownTideTimeline[i];
@@ -2311,6 +2338,10 @@ export function validateCoreSingleRunProvenance(
         allTimelineStructValid = false;
         allTimelineOverheatsValid = false;
         allTimelineCombatFramesValid = false;
+        allTimelineKillsValid = false;
+        allTimelineRedlineValid = false;
+        allTimelineOverheatedValid = false;
+        allTimelineThrottleTiersValid = false;
         continue;
       }
       const pushEntryIssue = (msg: string): void => {
@@ -2319,6 +2350,7 @@ export function validateCoreSingleRunProvenance(
         }
       };
       let entryBad = false;
+      const isLastTimelineEntry = i === ownTideTimeline.length - 1;
 
       const entryTide = readOwnField(entry, 'tide');
       let entryTideValid = false;
@@ -2328,6 +2360,9 @@ export function validateCoreSingleRunProvenance(
         );
         entryBad = true;
       } else {
+        if (isLastTimelineEntry) {
+          lastEntryValidTide = entryTide;
+        }
         let tideInOrderAndRange = true;
         if (prevTimelineTide !== null && entryTide <= prevTimelineTide) {
           pushEntryIssue(
@@ -2354,6 +2389,58 @@ export function validateCoreSingleRunProvenance(
         entryTideValid = tideInOrderAndRange;
       }
 
+      const entryStartTick = readOwnField(entry, 'startTick');
+      const entryEndTick = readOwnField(entry, 'endTick');
+      const validStartTick =
+        typeof entryStartTick === 'number' &&
+        Number.isSafeInteger(entryStartTick) &&
+        entryStartTick >= 0;
+      const validEndTick =
+        typeof entryEndTick === 'number' &&
+        Number.isSafeInteger(entryEndTick) &&
+        entryEndTick >= 0;
+      if (!validStartTick) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].startTick=${formatSafeValue(entryStartTick)} (must be finite non-negative safe integer)`,
+        );
+        entryBad = true;
+      } else {
+        if (validFinalTick && entryStartTick > ownFinalTick) {
+          pushEntryIssue(
+            `${label}: gameplay.tideTimeline[${i}].startTick=${entryStartTick} exceeds gameplay.finalTick=${ownFinalTick}`,
+          );
+          entryBad = true;
+        }
+        if (prevTimelineEndTick !== null && entryStartTick < prevTimelineEndTick) {
+          pushEntryIssue(
+            `${label}: gameplay.tideTimeline[${i}].startTick=${entryStartTick} is below previous entry endTick=${prevTimelineEndTick} (must be monotonic non-decreasing)`,
+          );
+          entryBad = true;
+        }
+      }
+      if (!validEndTick) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].endTick=${formatSafeValue(entryEndTick)} (must be finite non-negative safe integer)`,
+        );
+        entryBad = true;
+      } else {
+        if (validStartTick && entryStartTick > entryEndTick) {
+          pushEntryIssue(
+            `${label}: gameplay.tideTimeline[${i}].startTick=${entryStartTick} exceeds endTick=${entryEndTick}`,
+          );
+          entryBad = true;
+        }
+        if (validFinalTick && entryEndTick > ownFinalTick) {
+          pushEntryIssue(
+            `${label}: gameplay.tideTimeline[${i}].endTick=${entryEndTick} exceeds gameplay.finalTick=${ownFinalTick}`,
+          );
+          entryBad = true;
+        }
+        if (prevTimelineEndTick === null || entryEndTick > prevTimelineEndTick) {
+          prevTimelineEndTick = entryEndTick;
+        }
+      }
+
       const entryHpStart = readOwnField(entry, 'hpStart');
       const entryHpEnd = readOwnField(entry, 'hpEnd');
       const entryHpLost = readOwnField(entry, 'hpLost');
@@ -2374,6 +2461,8 @@ export function validateCoreSingleRunProvenance(
           `${label}: gameplay.tideTimeline[${i}].hpEnd=${formatSafeValue(entryHpEnd)} (must be finite number >= 0)`,
         );
         entryBad = true;
+      } else if (isLastTimelineEntry) {
+        lastEntryValidHpEnd = entryHpEnd;
       }
       if (!validHpLost) {
         pushEntryIssue(
@@ -2389,6 +2478,21 @@ export function validateCoreSingleRunProvenance(
           );
           entryBad = true;
         }
+      }
+
+      const entryKills = readOwnField(entry, 'killsInTide');
+      if (
+        typeof entryKills !== 'number' ||
+        !Number.isSafeInteger(entryKills) ||
+        entryKills < 0
+      ) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].killsInTide=${formatSafeValue(entryKills)} (must be finite non-negative safe integer)`,
+        );
+        entryBad = true;
+        allTimelineKillsValid = false;
+      } else {
+        sumTimelineKills += entryKills;
       }
 
       const entryOverheats = readOwnField(entry, 'overheatsInTide');
@@ -2421,6 +2525,110 @@ export function validateCoreSingleRunProvenance(
       } else {
         validEntryCombatFrames = entryCombatFrames;
         sumTimelineCombatFrames += entryCombatFrames;
+      }
+
+      const entryRedline = readOwnField(entry, 'redlineFrames');
+      const validEntryRedline =
+        typeof entryRedline === 'number' &&
+        Number.isSafeInteger(entryRedline) &&
+        entryRedline >= 0;
+      if (!validEntryRedline) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].redlineFrames=${formatSafeValue(entryRedline)} (must be finite non-negative safe integer)`,
+        );
+        entryBad = true;
+        allTimelineRedlineValid = false;
+      } else {
+        sumTimelineRedlineFrames += entryRedline;
+        if (validEntryCombatFrames !== null && entryRedline > validEntryCombatFrames) {
+          pushEntryIssue(
+            `${label}: gameplay.tideTimeline[${i}].redlineFrames=${entryRedline} exceeds combatFrames=${validEntryCombatFrames}`,
+          );
+          entryBad = true;
+        }
+      }
+
+      const entryOverheated = readOwnField(entry, 'overheatedFrames');
+      const validEntryOverheated =
+        typeof entryOverheated === 'number' &&
+        Number.isSafeInteger(entryOverheated) &&
+        entryOverheated >= 0;
+      if (!validEntryOverheated) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].overheatedFrames=${formatSafeValue(entryOverheated)} (must be finite non-negative safe integer)`,
+        );
+        entryBad = true;
+        allTimelineOverheatedValid = false;
+      } else {
+        sumTimelineOverheatedFrames += entryOverheated;
+        if (validEntryCombatFrames !== null && entryOverheated > validEntryCombatFrames) {
+          pushEntryIssue(
+            `${label}: gameplay.tideTimeline[${i}].overheatedFrames=${entryOverheated} exceeds combatFrames=${validEntryCombatFrames}`,
+          );
+          entryBad = true;
+        }
+      }
+
+      if (
+        validEntryCombatFrames !== null &&
+        validEntryRedline &&
+        validEntryOverheated &&
+        entryRedline <= validEntryCombatFrames &&
+        entryOverheated <= validEntryCombatFrames
+      ) {
+        const entryHeatSum = entryRedline + entryOverheated;
+        if (!Number.isSafeInteger(entryHeatSum) || entryHeatSum > validEntryCombatFrames) {
+          pushEntryIssue(
+            `${label}: gameplay.tideTimeline[${i}] redlineFrames(${entryRedline}) + overheatedFrames(${entryOverheated}) = ${entryHeatSum} exceeds combatFrames=${validEntryCombatFrames} (mutually exclusive)`,
+          );
+          entryBad = true;
+        }
+      }
+
+      const entryThrottleTiers = readOwnField(entry, 'throttleTierFrames');
+      let entryThrottleValid =
+        Array.isArray(entryThrottleTiers) && entryThrottleTiers.length === 4;
+      if (entryThrottleValid) {
+        const tierArr = entryThrottleTiers as readonly unknown[];
+        for (let ti = 0; ti < 4; ti += 1) {
+          if (!Object.prototype.hasOwnProperty.call(tierArr, ti)) {
+            entryThrottleValid = false;
+            break;
+          }
+          const tierVal = tierArr[ti];
+          if (typeof tierVal !== 'number' || !Number.isSafeInteger(tierVal) || tierVal < 0) {
+            entryThrottleValid = false;
+            break;
+          }
+        }
+      }
+      if (!entryThrottleValid) {
+        pushEntryIssue(
+          `${label}: gameplay.tideTimeline[${i}].throttleTierFrames=${formatSafeValue(entryThrottleTiers)} (must be dense 4-element tuple of non-negative safe integers)`,
+        );
+        entryBad = true;
+        allTimelineThrottleTiersValid = false;
+      } else {
+        const tiers = entryThrottleTiers as readonly [number, number, number, number];
+        const entryTierSum = tiers[0] + tiers[1] + tiers[2] + tiers[3];
+        if (!Number.isSafeInteger(entryTierSum)) {
+          pushEntryIssue(
+            `${label}: gameplay.tideTimeline[${i}].throttleTierFrames sum=${entryTierSum} exceeds safe integer range`,
+          );
+          entryBad = true;
+          allTimelineThrottleTiersValid = false;
+        } else {
+          if (validEntryCombatFrames !== null && entryTierSum > validEntryCombatFrames) {
+            pushEntryIssue(
+              `${label}: gameplay.tideTimeline[${i}].throttleTierFrames sum=${entryTierSum} exceeds combatFrames=${validEntryCombatFrames}`,
+            );
+            entryBad = true;
+          }
+          sumTimelineTierFrames[0] += tiers[0];
+          sumTimelineTierFrames[1] += tiers[1];
+          sumTimelineTierFrames[2] += tiers[2];
+          sumTimelineTierFrames[3] += tiers[3];
+        }
       }
 
       const entryPeak = readOwnField(entry, 'peakConcurrent');
@@ -2488,6 +2696,39 @@ export function validateCoreSingleRunProvenance(
           `${label}: gameplay.tideTimeline is empty while gameplay.overheatCount=${ownOverheatCountForTl}`,
         );
       }
+      if (validRedlineFramesForTl && ownRedlineFramesForTl > 0) {
+        issues.push(
+          `${label}: gameplay.tideTimeline is empty while gameplay.redlineFrames=${ownRedlineFramesForTl}`,
+        );
+      }
+      if (validOverheatedFramesForTl && ownOverheatedFramesForTl > 0) {
+        issues.push(
+          `${label}: gameplay.tideTimeline is empty while gameplay.overheatedFrames=${ownOverheatedFramesForTl}`,
+        );
+      }
+      if (
+        validThrottleTierFramesForTl &&
+        (ownThrottleTierFramesForTl[0] > 0 ||
+          ownThrottleTierFramesForTl[1] > 0 ||
+          ownThrottleTierFramesForTl[2] > 0 ||
+          ownThrottleTierFramesForTl[3] > 0)
+      ) {
+        issues.push(
+          `${label}: gameplay.tideTimeline is empty while gameplay.throttleTierFrames=[${ownThrottleTierFramesForTl[0]},${ownThrottleTierFramesForTl[1]},${ownThrottleTierFramesForTl[2]},${ownThrottleTierFramesForTl[3]}] is non-zero`,
+        );
+      }
+      if (
+        validGameplayMeasuredFrames &&
+        rawGameplayMeasuredFrames > 0 &&
+        validGameplayWarmupFrames &&
+        rawGameplayWarmupFrames === 0 &&
+        validKills &&
+        ownKills > 0
+      ) {
+        issues.push(
+          `${label}: gameplay.tideTimeline is empty while gameplay.kills=${ownKills} (warmupFrames=0, measuredFrames=${rawGameplayMeasuredFrames})`,
+        );
+      }
     } else {
       if (validGameplayMeasuredFrames && rawGameplayMeasuredFrames === 0) {
         issues.push(
@@ -2511,6 +2752,84 @@ export function validateCoreSingleRunProvenance(
         issues.push(
           `${label}: gameplay.tideTimeline combatFrames sum=${sumTimelineCombatFrames} mismatches gameplay.combatFrames=${ownCombatFrames}`,
         );
+      }
+      if (allTimelineKillsValid) {
+        if (!Number.isSafeInteger(sumTimelineKills)) {
+          issues.push(
+            `${label}: gameplay.tideTimeline killsInTide sum=${sumTimelineKills} exceeds safe integer range`,
+          );
+        } else if (validKills) {
+          if (sumTimelineKills > ownKills) {
+            issues.push(
+              `${label}: gameplay.tideTimeline killsInTide sum=${sumTimelineKills} exceeds gameplay.kills=${ownKills}`,
+            );
+          } else if (
+            validGameplayWarmupFrames &&
+            rawGameplayWarmupFrames === 0 &&
+            effectiveMinTimelineTide === 1 &&
+            sumTimelineKills !== ownKills
+          ) {
+            issues.push(
+              `${label}: gameplay.tideTimeline killsInTide sum=${sumTimelineKills} mismatches gameplay.kills=${ownKills} (warmupFrames=0, startTide=1)`,
+            );
+          }
+        }
+      }
+      if (allTimelineRedlineValid) {
+        if (!Number.isSafeInteger(sumTimelineRedlineFrames)) {
+          issues.push(
+            `${label}: gameplay.tideTimeline redlineFrames sum=${sumTimelineRedlineFrames} exceeds safe integer range`,
+          );
+        } else if (validRedlineFramesForTl && sumTimelineRedlineFrames !== ownRedlineFramesForTl) {
+          issues.push(
+            `${label}: gameplay.tideTimeline redlineFrames sum=${sumTimelineRedlineFrames} mismatches gameplay.redlineFrames=${ownRedlineFramesForTl}`,
+          );
+        }
+      }
+      if (allTimelineOverheatedValid) {
+        if (!Number.isSafeInteger(sumTimelineOverheatedFrames)) {
+          issues.push(
+            `${label}: gameplay.tideTimeline overheatedFrames sum=${sumTimelineOverheatedFrames} exceeds safe integer range`,
+          );
+        } else if (
+          validOverheatedFramesForTl &&
+          sumTimelineOverheatedFrames !== ownOverheatedFramesForTl
+        ) {
+          issues.push(
+            `${label}: gameplay.tideTimeline overheatedFrames sum=${sumTimelineOverheatedFrames} mismatches gameplay.overheatedFrames=${ownOverheatedFramesForTl}`,
+          );
+        }
+      }
+      if (allTimelineThrottleTiersValid) {
+        for (let tier = 0; tier < 4; tier += 1) {
+          const tierSum = sumTimelineTierFrames[tier]!;
+          if (!Number.isSafeInteger(tierSum)) {
+            issues.push(
+              `${label}: gameplay.tideTimeline throttleTierFrames[${tier}] sum=${tierSum} exceeds safe integer range`,
+            );
+          } else if (
+            validThrottleTierFramesForTl &&
+            tierSum !== ownThrottleTierFramesForTl[tier]
+          ) {
+            issues.push(
+              `${label}: gameplay.tideTimeline throttleTierFrames[${tier}] sum=${tierSum} mismatches gameplay.throttleTierFrames[${tier}]=${ownThrottleTierFramesForTl[tier]}`,
+            );
+          }
+        }
+      }
+      const lastTimelineIdx = ownTideTimeline.length - 1;
+      if (lastEntryValidTide !== null && validFinalTide && lastEntryValidTide < ownFinalTide) {
+        issues.push(
+          `${label}: gameplay.tideTimeline[${lastTimelineIdx}].tide=${lastEntryValidTide} mismatches gameplay.finalTide=${ownFinalTide}`,
+        );
+      }
+      if (lastEntryValidHpEnd !== null && validFinalHpForTl) {
+        const terminalHpDiff = Math.abs(lastEntryValidHpEnd - ownFinalHpForTl);
+        if (!Number.isFinite(terminalHpDiff) || roundMetric(terminalHpDiff, 6) > 0.02) {
+          issues.push(
+            `${label}: gameplay.tideTimeline[${lastTimelineIdx}].hpEnd=${lastEntryValidHpEnd} mismatches gameplay.finalHp=${ownFinalHpForTl} (tol=0.02)`,
+          );
+        }
       }
     }
 
