@@ -1689,7 +1689,14 @@ export class MetaProgressionStore {
               ? {
                   kind: 'settle_run' as const,
                   ashEarned: effectiveAshEarned,
-                  ...(deferredSupplyAsh > 0 ? { firstDefeatSupplyAsh: deferredSupplyAsh } : {}),
+                  ...(deferredSupplyAsh > 0
+                    ? {
+                        firstDefeatSupplyAsh: deferredSupplyAsh,
+                        ...(op.settlementSeq !== undefined
+                          ? { firstDefeatSupplySeq: op.settlementSeq }
+                          : {}),
+                      }
+                    : {}),
                   runs: op.runs,
                   victories: op.victories,
                   maxBestTide: op.rawSummary !== undefined ? nextBestTide : op.maxBestTide,

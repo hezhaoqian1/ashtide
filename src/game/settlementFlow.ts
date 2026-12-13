@@ -1753,6 +1753,8 @@ export interface ShowcaseActionStateInput {
   readonly activeMidRunProgress: boolean;
   readonly restartArmed: boolean;
   readonly readOnly?: boolean;
+  /** When true, local storage holds a newer schema version so unlocking/equipping is blocked in read-only mode. */
+  readonly futureVersionConflict?: boolean;
   /** When true, switches Showcase subtitle hint copy to mobile touch-swipe discoverability wording. */
   readonly isTouchMode?: boolean;
 }
@@ -1778,15 +1780,19 @@ export function computeShowcaseActionState(input: ShowcaseActionStateInput): Sho
   const unlocked = input.unlocked === true;
   const equipped = unlocked && input.equipped === true;
   const readOnly = input.readOnly === true;
+  const futureVersionConflict = input.futureVersionConflict === true;
   const isTouchMode = input.isTouchMode === true;
   const activeMidRunProgress = input.activeMidRunProgress === true;
   const restartArmed = activeMidRunProgress && input.restartArmed === true;
-  const canUnlockNow = !unlocked && !readOnly && ash >= cost;
+  const canUnlockNow = !unlocked && !readOnly && !futureVersionConflict && ash >= cost;
   const missingAsh = Math.max(1, cost - ash);
 
   let badgeText: string;
   let badgeColor: string;
-  if (unlocked && input.mode === 'unlock') {
+  if (futureVersionConflict && !equipped) {
+    badgeText = '高版本只读 · 仅试射';
+    badgeColor = '#fca5a5';
+  } else if (unlocked && input.mode === 'unlock') {
     badgeText = '新炮解锁 · 实弹试射';
     badgeColor = '#fde047';
   } else if (unlocked) {
@@ -1812,6 +1818,11 @@ export function computeShowcaseActionState(input: ShowcaseActionStateInput): Sho
     launchLabel = activeMidRunProgress ? (restartArmed ? '确认重开' : '放弃重开') : '立即出击';
     launchTone = restartArmed ? 'danger' : 'amber';
     launchTextColor = '#0b0e14';
+  } else if (futureVersionConflict) {
+    actionKind = 'locked_insufficient';
+    launchLabel = '高版本只读';
+    launchTone = 'muted';
+    launchTextColor = '#cbd5e1';
   } else if (unlocked) {
     actionKind = 'equip_and_launch';
     launchLabel = activeMidRunProgress ? (restartArmed ? '确认重开' : '装配并重开') : '装配并出击';
@@ -1836,7 +1847,10 @@ export function computeShowcaseActionState(input: ShowcaseActionStateInput): Sho
 
   let hintText: string;
   let hintColor: string;
-  if (unlocked) {
+  if (futureVersionConflict && !equipped) {
+    hintText = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
+    hintColor = '#fca5a5';
+  } else if (unlocked) {
     hintText = isTouchMode
       ? '拖动靶道试射 · 下方左右滑切 6 门炮'
       : '拖动靶道试射 · 左右切炮可试射全部 6 门炮';
