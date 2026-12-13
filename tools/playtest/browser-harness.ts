@@ -112,6 +112,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const volatileAshfall = getAnyKnownCardDef('tide-volatile-ashfall')?.ruleHook.effects.find(
     (e) => e.kind === 'volatile_ashfall_tide',
   );
+  const stormPylon = getAnyKnownCardDef('tide-storm-pylon-surge')?.ruleHook.effects.find(
+    (e) => e.kind === 'storm_pylon_surge_tide',
+  );
   const casingBypass = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']?.ruleHook.effects.find(
     (e) => e.kind === 'casing_bypass_core',
   );
@@ -306,7 +309,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       Number.isFinite(kilnDraft.forcedHeatPerSec) &&
       kilnDraft.forcedHeatPerSec >= 0
         ? kilnDraft.forcedHeatPerSec
-        : 6.0,
+        : 3.5,
     thermalShieldPassiveCoolMult:
       thermalShield?.kind === 'thermal_shield_capacitor' &&
       Number.isFinite(thermalShield.passiveCoolMultiplier) &&
@@ -332,6 +335,24 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       volatileAshfall.safeDistanceRoadUnits > 0
         ? volatileAshfall.safeDistanceRoadUnits
         : 150,
+    volatileAshfallSpeedMult:
+      volatileAshfall?.kind === 'volatile_ashfall_tide' &&
+      Number.isFinite(volatileAshfall.speedMultiplier) &&
+      volatileAshfall.speedMultiplier > 0
+        ? volatileAshfall.speedMultiplier
+        : 1.15,
+    stormPylonSpitterRangeBonusRoadUnits:
+      stormPylon?.kind === 'storm_pylon_surge_tide' &&
+      Number.isFinite(stormPylon.spitterRangeBonusRoadUnits) &&
+      stormPylon.spitterRangeBonusRoadUnits >= 0
+        ? stormPylon.spitterRangeBonusRoadUnits
+        : 40,
+    cinderlobBlastRadius:
+      typeof TURRET_BY_ID.cinderlob?.stats.blastRadius === 'number' &&
+      Number.isFinite(TURRET_BY_ID.cinderlob.stats.blastRadius) &&
+      TURRET_BY_ID.cinderlob.stats.blastRadius > 0
+        ? TURRET_BY_ID.cinderlob.stats.blastRadius
+        : 67,
     turretBaseHeatPerShot,
     turretBaseFireRate,
     turretBaseCoolRate,
@@ -1407,6 +1428,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   function releaseCombatControls(canvas) {
     desktopEmptyRoadHoldLatched = false;
     botController.lastHoldFire = false;
+    botController.filamentAnchorX = -1;
+    botController.filamentAnchorY = -1;
+    botController.filamentAnchorTick = -1000;
+    botController.pendingAimHitX = -1;
+    botController.pendingAimHitY = -1;
+    botController.lastAimHitX = -1;
+    botController.lastAimHitY = -1;
     aimTouchStartSimTick = -1;
     aimTouchStartRenderedFrame = -1;
     if (IS_MOBILE) {
@@ -1505,6 +1533,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       appliedCardIds,
       Boolean(t.turret && t.turret.inRedlineZone && !t.turret.overheated),
       idleTicksSinceShot,
+      botController,
     );
 
     const throttleDecision = botPolicy.decideThrottleAction(
