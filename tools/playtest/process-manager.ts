@@ -295,6 +295,8 @@ export async function probeAshtideHttp(
     const requestSignal =
       signal !== undefined ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
     const res = await fetch(`${baseUrl}/`, { signal: requestSignal });
+    const rawInstanceId = res.headers.get('x-ashtide-qa-instance')?.trim() ?? '';
+    const instanceId = rawInstanceId.length > 0 ? rawInstanceId : null;
     if (!res.ok) {
       return {
         ok: false,
@@ -302,7 +304,7 @@ export async function probeAshtideHttp(
         hasCrossOriginIsolation: false,
         qaRoot: null,
         matchesQaRoot: false,
-        instanceId: null,
+        instanceId,
         phaserMode: null,
         status: res.status,
       };
@@ -320,8 +322,6 @@ export async function probeAshtideHttp(
         ? qaRoot !== null
         : qaRoot !== null &&
           normalizeComparablePath(qaRoot) === normalizeComparablePath(expectedQaRoot);
-    const rawInstanceId = res.headers.get('x-ashtide-qa-instance')?.trim() ?? '';
-    const instanceId = rawInstanceId.length > 0 ? rawInstanceId : null;
     const rawPhaserMode = res.headers.get('x-ashtide-qa-phaser-mode')?.trim().toLowerCase() ?? '';
     const phaserMode = rawPhaserMode.length > 0 ? rawPhaserMode : null;
     return {
@@ -660,7 +660,7 @@ export async function ensureViteServer(
         500,
         normalizedProjectRoot,
       );
-      if (ownershipProbe.ok && ownershipProbe.instanceId === instanceId) {
+      if (ownershipProbe.instanceId === instanceId) {
         boundByUs = true;
       }
     }
