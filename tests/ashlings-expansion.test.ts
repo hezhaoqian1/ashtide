@@ -100952,4 +100952,940 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('131. Commit 35BZ-CrossPoolSceneHitFlashStrobeInterlock — Close R119 P0 #1 (Seg3c-t13 & #82B Bidirectional 340ms Cross-Pool Interlock across HitFlash, hitImpactRing, spark, Horde/Shatter/Collapse/Boss/Aegis/Expansion + R68-P1-1 externalSceneBrightLockMs Lifecycle)', () => {
+    type Scene35BZProbe = Omit<SceneProbe, 'aegisDeflectedBolts' | 'hordeSpecialFx' | 'hitFlashController'> & {
+      sceneBrightOpenedThisFrame: boolean;
+      externalSceneBrightLockMs: number;
+      sceneBrightBurstTick: number;
+      externalExpansionBrightLockMs: number;
+      expansionBrightCooldownMs: number;
+      hitImpactRingBrightCooldownMs: number;
+      hitImpactRingBrightBurstTick: number;
+      hitImpactRingBrightBurstState: boolean;
+      sparkBrightCooldownMs: number;
+      sparkBrightBurstTick: number;
+      sparkBrightBurstState: boolean;
+      arcChainBrightCooldownMs: number;
+      bossFlankCueBrightCooldownMs: number;
+      bossFlankCueBrightBurstTick: number;
+      bossFlankCueBrightBurstState: boolean;
+      coolantBackwashSweepBrightCooldownMs: number;
+      coolantBackwashSweepBright: boolean;
+      bossLawSweepBrightCooldownMs: number;
+      bossLawSweepBright: boolean;
+      aegisDeflectedBoltBrightCooldownMs: number;
+      externalAegisDeflectedBoltBrightLockMs: number;
+      bossExternalAegisImpactLockMs: number;
+      aegisDeflectedBolts: Array<{
+        active: boolean;
+        bright: boolean;
+        elapsedMs: number;
+        durationMs: number;
+        impactBrightEvaluated: boolean;
+        impactBright: boolean;
+      }>;
+      hitFlashController: HitFlashController;
+      hordeSpecialFx: Omit<SceneProbe['hordeSpecialFx'], 'getActiveSpitsView'> & {
+        hasActiveBrightCooldown: () => boolean;
+        getActiveSpitsView: () => readonly {
+          readonly sourceX: number;
+          readonly sourceY: number;
+          readonly targetX: number;
+          readonly targetY: number;
+          readonly bright: boolean;
+          readonly impactBright: boolean;
+        }[];
+      };
+      damageNumberPool: {
+        clear: () => void;
+        spawn: (req: {
+          x: number;
+          y: number;
+          damage: number;
+          isCrit: boolean;
+          armorMitigated: boolean;
+          targetId?: string;
+        }) => void;
+      };
+      damageNumberRenderer: {
+        clear: () => void;
+        readonly openedBrightBurstThisFrame: boolean;
+      };
+      frameDamageNumberStrobeDtMs: number;
+      renderWorld: (alpha: number) => void;
+      acquireHitImpactRingBright: (tick: number) => boolean;
+      acquireSparkBright: (tick: number) => boolean;
+      canEmitBrightSpark: (tick: number) => boolean;
+      resolveArcChainBright: (tick: number) => boolean;
+      acquireExpansionBright: (poolCooldownMs: number, tick: number, ownerBit: number) => boolean;
+      acquireBossFlankCueBright: (tick: number) => boolean;
+      spawnAegisDeflectedBolt: (sx: number, sy: number, tx: number, ty: number) => boolean;
+      triggerAshlingShieldShatter: (
+        x: number,
+        y: number,
+        radius: number,
+        variant: 'aegis' | 'brood' | 'warder',
+        deferHordeBrightNotify?: boolean,
+      ) => boolean;
+      triggerTaggedSplitterRupture: (
+        x: number,
+        y: number,
+        radius: number,
+        splitCount: number,
+        isCinderBrood: boolean,
+      ) => void;
+      detectAsherEnrageTransitions: () => void;
+      resetAegisDeflectedBolts: (preserveCooldown?: boolean) => void;
+      resetTransientWorldFxPools: (preserveCooldown?: boolean) => void;
+      resetExpansionFxPools: (preserveCooldown?: boolean) => void;
+      enterUpgradePhase: () => void;
+      freezeEndPhaseVisuals: (phase: 'victory' | 'defeat') => void;
+      startNewRun: (seed?: number) => void;
+      consumeSimEvents: (events: readonly SimEvent[]) => boolean;
+      updateVisualEffects: (
+        rawDtMs: number,
+        effDtMs?: number,
+        frozenDtMs?: number,
+        strobeCooldownDtMs?: number,
+        strictStrobeDtMs?: number,
+      ) => void;
+    };
+
+    const mount35BZScene = (): Scene35BZProbe => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene35BZProbe;
+      s.worldGfx = new RecordingWebGLGraphics();
+      s.fxGfx = new RecordingWebGLGraphics();
+      s.hudGfx = new RecordingWebGLGraphics();
+      s.sim.phase = 'combat';
+      s.sim.tide = 13;
+      s.sim.tick = 100;
+      s.sim.ashers = [];
+      s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+      return s;
+    };
+
+    const resetAll35BZ = (s: Scene35BZProbe): void => {
+      s.resetTransientWorldFxPools(false);
+      s.resetExpansionFxPools(false);
+      s.hitFlashController.reset(false);
+      s.ashlingShatterPool.reset(false);
+      s.ashlingAuraCollapsePool.reset(false);
+      s.hordeSpecialFx.reset();
+      s.resetAegisDeflectedBolts(false);
+      s.bossFlankCueBrightCooldownMs = 0;
+      s.bossFlankCueBrightBurstTick = -1;
+      s.bossFlankCueBrightBurstState = false;
+      s.coolantBackwashSweepBrightCooldownMs = 0;
+      s.coolantBackwashSweepBright = false;
+      s.bossLawSweepBrightCooldownMs = 0;
+      s.bossLawSweepBright = false;
+      s.sceneBrightOpenedThisFrame = false;
+    };
+
+    const makeUnit35BZ = (overrides: Partial<Asher> = {}): Asher => ({
+      id: 12900,
+      kind: 'kiln-ram',
+      name: '窑锤冲兽',
+      archetype: 'crawler',
+      x: 270,
+      y: 360,
+      vx: 0,
+      vy: 0,
+      radius: 18,
+      hp: 180,
+      maxHp: 180,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0.25,
+      speed: 24,
+      contactDamage: 12,
+      reward: 8,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      ...overrides,
+    });
+
+    const fireNonLethalHit35BZ = (s: Scene35BZProbe, target: Asher, tick: number): void => {
+      s.sim.tick = tick;
+      s.sim.ashers = [target];
+      s.syncAsherByIdIndex();
+      s.consumeSimEvents([
+        {
+          type: 'hit',
+          tick,
+          targetId: target.id,
+          x: target.x,
+          y: target.y,
+          damage: 18,
+          hpDamage: 18,
+          shieldDamage: 0,
+          armorMitigated: 0,
+          hardness: target.hardness,
+          isCrit: false,
+          angle: -Math.PI / 2,
+          piercedCount: 0,
+        },
+      ]);
+    };
+
+    const triggerEnrage35BZ = (s: Scene35BZProbe, id: number): boolean => {
+      const ram = makeUnit35BZ({
+        id,
+        kind: 'kiln-ram',
+        archetype: 'crawler',
+        x: 250,
+        y: 360,
+        hp: 100,
+        maxHp: 180,
+        enraged: false,
+      });
+      s.sim.ashers = [ram];
+      s.syncAsherByIdIndex();
+      s.capturePreStepAsherSnapshots();
+      ram.enraged = true;
+      s.detectAsherEnrageTransitions();
+      const enrages = s.hordeSpecialFx.getActiveEnrageIgnitionsView();
+      return enrages[enrages.length - 1]?.bright === true;
+    };
+
+    const triggerWarderCollapse35BZ = (s: Scene35BZProbe, id: number, tick: number): boolean => {
+      const warder = makeUnit35BZ({
+        id,
+        kind: 'ash-warder',
+        archetype: 'armored',
+        radius: 20,
+        x: 270,
+        y: 360,
+        hp: 60,
+        maxHp: 60,
+        bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+      });
+      s.sim.tick = tick;
+      s.sim.ashers = [warder];
+      s.syncAsherByIdIndex();
+      s.capturePreStepAsherSnapshots();
+      s.sim.ashers = [];
+      s.syncAsherByIdIndex();
+      const brightBefore = s.ashlingAuraCollapsePool.getBrightActiveCount();
+      s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick,
+          targetId: warder.id,
+          kind: 'ash-warder',
+          x: warder.x,
+          y: warder.y,
+          radius: warder.radius,
+          angle: -Math.PI / 2,
+          overkillDamage: 0,
+          isCrit: false,
+          isBoss: false,
+          isSplit: false,
+          reward: 4,
+        },
+      ]);
+      return s.ashlingAuraCollapsePool.getBrightActiveCount() > brightBefore;
+    };
+
+    it('130.1 [R119 P0 #1 · Seg3c-t13]: 4-step timeline (t=0ms hitFlash -> t=67ms kiln-ram enrage -> t=133ms fissure-husk hitImpactRing+spark -> t=350ms surge hitFlash) caps bright bursts <= 3 in 1000ms', () => {
+      const s = mount35BZScene();
+      try {
+        resetAll35BZ(s);
+        let brightBurstsIn1000ms = 0;
+
+        // Step 1 (t=0ms, tick=100): hitFlash opens bright on alive target
+        const ram = makeUnit35BZ({ id: 12901, kind: 'kiln-ram', hp: 160, maxHp: 180, enraged: false });
+        const gen0 = s.hitFlashController.brightBurstGeneration;
+        fireNonLethalHit35BZ(s, ram, 100);
+        const step1Opened = s.hitFlashController.brightBurstGeneration !== gen0;
+        expect(step1Opened, 't=0ms hitFlash opens bright').toBe(true);
+        brightBurstsIn1000ms += 1;
+        expect(s.sceneBrightOpenedThisFrame, 't=0ms hitFlash sets sceneBrightOpenedThisFrame').toBe(true);
+        expect(s.externalSceneBrightLockMs, 't=0ms hitFlash raises externalSceneBrightLockMs >= 340').toBeGreaterThanOrEqual(340);
+        expect(s.externalExpansionBrightLockMs, 't=0ms hitFlash raises externalExpansionBrightLockMs >= 340').toBeGreaterThanOrEqual(340);
+        expect(s.expansionBrightCooldownMs, 't=0ms hitFlash leaves expansionBrightCooldownMs untouched at 0').toBe(0);
+        expect(s.hordeSpecialFx.hasActiveBrightCooldown(), 't=0ms hitFlash locks hordeSpecialFx').toBe(true);
+        expect(s.coolantBackwashSweepBrightCooldownMs, 't=0ms hitFlash locks coolantBackwashSweep >= 340').toBeGreaterThanOrEqual(340);
+
+        // Step 2 (t=67ms, tick=104): kiln-ram enrage MUST be throttled (bright === false)
+        s.sceneBrightOpenedThisFrame = false;
+        s.updateVisualEffects(67, 67, 0, 67, 67);
+        s.sim.tick = 104;
+        const step2Opened = triggerEnrage35BZ(s, 12902);
+        if (step2Opened) brightBurstsIn1000ms += 1;
+        expect(step2Opened, 't=67ms kiln-ram enrage throttled (<340ms after hitFlash)').toBe(false);
+
+        // Step 3 (t=133ms, tick=108): fissure-husk hitImpactRing + spark + splitter MUST be throttled
+        s.updateVisualEffects(66, 66, 0, 66, 66);
+        s.sim.tick = 108;
+        const ringOpened = s.acquireHitImpactRingBright(108);
+        const sparkOpened = s.acquireSparkBright(108);
+        const canSpark = s.canEmitBrightSpark(108);
+        s.triggerTaggedSplitterRupture(270, 380, 16, 2, false);
+        const splits = s.hordeSpecialFx.getActiveSplitsView();
+        const splitOpened = splits[splits.length - 1]?.bright === true;
+        if (ringOpened || sparkOpened || splitOpened) brightBurstsIn1000ms += 1;
+        expect(ringOpened, 't=133ms fissure-husk hitImpactRing throttled (<340ms after hitFlash)').toBe(false);
+        expect(sparkOpened, 't=133ms fissure-husk spark throttled (<340ms after hitFlash)').toBe(false);
+        expect(canSpark, 't=133ms canEmitBrightSpark returns false while locked').toBe(false);
+        expect(splitOpened, 't=133ms fissure-husk splitter throttled (<340ms after hitFlash)').toBe(false);
+
+        // Step 4 (t=350ms, tick=121): >= 340ms elapsed -> surge elite hitFlash cleanly re-arms bright
+        s.updateVisualEffects(217, 217, 0, 217, 217);
+        const surgeTarget = makeUnit35BZ({
+          id: 12903,
+          kind: 'cinder-walker',
+          eliteAffix: 'surge',
+          x: 290,
+          y: 380,
+          hp: 150,
+          maxHp: 150,
+        });
+        const gen4 = s.hitFlashController.brightBurstGeneration;
+        fireNonLethalHit35BZ(s, surgeTarget, 121);
+        const step4Opened = s.hitFlashController.brightBurstGeneration !== gen4;
+        if (step4Opened) brightBurstsIn1000ms += 1;
+        expect(step4Opened, 't=350ms surge hitFlash re-arms bright cleanly after 340ms').toBe(true);
+        expect(
+          brightBurstsIn1000ms,
+          `Seg3c-t13 4-step timeline bright bursts (${brightBurstsIn1000ms}) must stay <= 3 in 1000ms`,
+        ).toBeLessThanOrEqual(3);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('130.2 [R119 P0 #1 · #82B + Escort Bidirectional Interlock]: hitFlash & acquireHitImpactRingBright/acquireSparkBright interlock bidirectionally (<340ms) with coolantBackwashSweep, bossFlankCue, bossLawSweep, aegis, hordeSpecialFx, ashlingShatterPool, ashlingAuraCollapsePool, and expansion', () => {
+      const s = mount35BZScene();
+      try {
+        // --- Forward direction: hitFlash / acquireHitImpactRingBright / acquireSparkBright @ t=0ms lock all cross-pools @ t=16.7ms ---
+        const forwardOpeners: ReadonlyArray<readonly [string, (seq: number) => void]> = [
+          [
+            'hitFlash',
+            (seq) => {
+              const target = makeUnit35BZ({ id: 12910 + seq, x: 260, y: 360 });
+              const genBefore = s.hitFlashController.brightBurstGeneration;
+              fireNonLethalHit35BZ(s, target, 200 + seq);
+              expect(s.hitFlashController.brightBurstGeneration).toBeGreaterThan(genBefore);
+            },
+          ],
+          [
+            'acquireHitImpactRingBright',
+            (seq) => {
+              s.sim.tick = 220 + seq;
+              expect(s.acquireHitImpactRingBright(220 + seq)).toBe(true);
+            },
+          ],
+          [
+            'acquireSparkBright',
+            (seq) => {
+              s.sim.tick = 240 + seq;
+              expect(s.acquireSparkBright(240 + seq)).toBe(true);
+            },
+          ],
+        ];
+
+        for (let fi = 0; fi < forwardOpeners.length; fi += 1) {
+          const [label, fireOpener] = forwardOpeners[fi]!;
+          resetAll35BZ(s);
+          fireOpener(fi);
+
+          expect(s.sceneBrightOpenedThisFrame, `${label} sets sceneBrightOpenedThisFrame`).toBe(true);
+          expect(s.externalExpansionBrightLockMs, `${label} raises externalExpansionBrightLockMs >= 340`).toBeGreaterThanOrEqual(340);
+          expect(s.expansionBrightCooldownMs, `${label} does NOT mutate expansionBrightCooldownMs`).toBe(0);
+          expect(s.coolantBackwashSweepBrightCooldownMs, `${label} locks coolantBackwash >= 340`).toBeGreaterThanOrEqual(340);
+          expect(s.bossFlankCueBrightCooldownMs, `${label} locks bossFlank >= 340`).toBeGreaterThanOrEqual(340);
+          expect(s.bossLawSweepBrightCooldownMs, `${label} locks bossLaw >= 340`).toBeGreaterThanOrEqual(340);
+          expect(s.aegisDeflectedBoltBrightCooldownMs, `${label} locks aegis >= 340`).toBeGreaterThanOrEqual(340);
+          expect(s.ashlingShatterPool.getBrightCooldownRemainingMs(), `${label} locks shatter >= 340`).toBeGreaterThanOrEqual(340);
+          expect(s.ashlingAuraCollapsePool.getBrightCooldownRemainingMs(), `${label} locks collapse >= 340`).toBeGreaterThanOrEqual(340);
+          expect(s.hordeSpecialFx.hasActiveBrightCooldown(), `${label} locks hordeSpecialFx`).toBe(true);
+
+          // Advance 16.7ms (< 340ms) -> every cross-pool MUST spawn throttled
+          s.updateVisualEffects(16.7, 16.7, 0, 16.7, 16.7);
+          const nextTick = s.sim.tick + 1;
+          s.sim.tick = nextTick;
+          s.consumeSimEvents([
+            {
+              type: 'boss_ability',
+              tick: nextTick,
+              targetId: 12920,
+              kind: 'tidebringer-ironspine',
+              abilityKind: 'heat_flare',
+              phase: 'trigger',
+              x: 270,
+              y: 260,
+              value: 0,
+              counterplayBreak: true,
+            },
+            {
+              type: 'boss_ability',
+              tick: nextTick,
+              targetId: 12921,
+              kind: 'tidebringer-ashencrown',
+              abilityKind: 'rule_override',
+              phase: 'trigger',
+              x: 270,
+              y: 260,
+              value: 2,
+            },
+          ]);
+          expect(s.coolantBackwashSweepBright, `${label} @16.7ms blocks coolantBackwashSweep`).toBe(false);
+          expect(s.bossLawSweepBright, `${label} @16.7ms blocks bossLawSweep`).toBe(false);
+          expect(s.acquireBossFlankCueBright(nextTick), `${label} @16.7ms blocks bossFlankCue`).toBe(false);
+          expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+          expect(s.aegisDeflectedBolts.find((b) => b.active)?.bright, `${label} @16.7ms blocks aegis`).toBe(false);
+          expect(s.triggerAshlingShieldShatter(270, 340, 18, 'aegis'), `${label} @16.7ms blocks shatter`).toBe(false);
+          expect(triggerWarderCollapse35BZ(s, 12930 + fi, nextTick), `${label} @16.7ms blocks aura collapse`).toBe(false);
+          expect(triggerEnrage35BZ(s, 12940 + fi), `${label} @16.7ms blocks horde enrage`).toBe(false);
+          expect(s.acquireExpansionBright(0, nextTick, 1), `${label} @16.7ms blocks expansion`).toBe(false);
+          if (label === 'hitFlash') {
+            expect(s.acquireHitImpactRingBright(nextTick), `${label} @16.7ms blocks hitImpactRing`).toBe(false);
+            expect(s.acquireSparkBright(nextTick), `${label} @16.7ms blocks spark`).toBe(false);
+          } else {
+            const genBefore = s.hitFlashController.brightBurstGeneration;
+            const probeUnit = makeUnit35BZ({ id: 12950 + fi, x: 270, y: 360 });
+            fireNonLethalHit35BZ(s, probeUnit, nextTick);
+            expect(s.hitFlashController.brightBurstGeneration, `${label} @16.7ms blocks hitFlash`).toBe(genBefore);
+            expect(
+              s.hitFlashController.getFlashState(s.getEntityIdKey(probeUnit.id), s.accessibility).suppressedStrobe,
+              `${label} @16.7ms suppresses hitFlash strobe`,
+            ).toBe(true);
+          }
+        }
+
+        // --- Reverse direction: #82B coolantBackwash / boss / aegis / horde / shatter / collapse @ t=0ms lock hitFlash + hitImpactRing + spark + expansion @ t=16.7ms ---
+        const reverseOpeners: ReadonlyArray<readonly [string, boolean, (seq: number) => void]> = [
+          [
+            'coolantBackwashSweep',
+            true,
+            (seq) => {
+              s.sim.tick = 300 + seq;
+              s.consumeSimEvents([
+                {
+                  type: 'boss_ability',
+                  tick: 300 + seq,
+                  targetId: 12960,
+                  kind: 'tidebringer-ironspine',
+                  abilityKind: 'heat_flare',
+                  phase: 'trigger',
+                  x: 270,
+                  y: 260,
+                  value: 0,
+                  counterplayBreak: true,
+                },
+              ]);
+              expect(s.coolantBackwashSweepBright).toBe(true);
+            },
+          ],
+          [
+            'bossFlankCue',
+            true,
+            (seq) => {
+              s.sim.tick = 310 + seq;
+              expect(s.acquireBossFlankCueBright(310 + seq)).toBe(true);
+            },
+          ],
+          [
+            'bossLawSweep',
+            true,
+            (seq) => {
+              s.sim.tick = 320 + seq;
+              s.consumeSimEvents([
+                {
+                  type: 'boss_ability',
+                  tick: 320 + seq,
+                  targetId: 12961,
+                  kind: 'tidebringer-ashencrown',
+                  abilityKind: 'rule_override',
+                  phase: 'trigger',
+                  x: 270,
+                  y: 260,
+                  value: 1,
+                },
+              ]);
+              expect(s.bossLawSweepBright).toBe(true);
+            },
+          ],
+          [
+            'aegisDeflectedBolt',
+            false,
+            (seq) => {
+              s.sim.tick = 330 + seq;
+              expect(s.spawnAegisDeflectedBolt(270, 340, 270, DEFENSE_LINE_Y)).toBe(true);
+              expect(s.aegisDeflectedBolts.find((b) => b.active)?.bright).toBe(true);
+            },
+          ],
+          [
+            'hordeSpecialFx(enrage)',
+            false,
+            (seq) => {
+              s.sim.tick = 340 + seq;
+              expect(triggerEnrage35BZ(s, 12965 + seq)).toBe(true);
+            },
+          ],
+          [
+            'ashlingShatterPool',
+            false,
+            (seq) => {
+              s.sim.tick = 350 + seq;
+              expect(s.triggerAshlingShieldShatter(270, 340, 18, 'aegis')).toBe(true);
+            },
+          ],
+          [
+            'ashlingAuraCollapsePool',
+            false,
+            (seq) => {
+              expect(triggerWarderCollapse35BZ(s, 12970 + seq, 360 + seq)).toBe(true);
+            },
+          ],
+        ];
+
+        for (let ri = 0; ri < reverseOpeners.length; ri += 1) {
+          const [label, isBossOrigin, fireOpener] = reverseOpeners[ri]!;
+          resetAll35BZ(s);
+          fireOpener(ri);
+
+          expect(s.externalExpansionBrightLockMs, `reverse ${label} raises externalExpansionBrightLockMs >= 340`).toBeGreaterThanOrEqual(340);
+          expect(s.expansionBrightCooldownMs, `reverse ${label} leaves expansionBrightCooldownMs === 0`).toBe(0);
+          if (isBossOrigin) {
+            expect(
+              s.externalAegisDeflectedBoltBrightLockMs,
+              `reverse ${label} preserves 35BU Boss/Aegis separation (externalAegisDeflectedBoltBrightLockMs === 0)`,
+            ).toBe(0);
+          }
+
+          // Advance 16.7ms (< 340ms): hitFlash, hitImpactRing, spark, canEmitBrightSpark & expansion ALL blocked
+          s.updateVisualEffects(16.7, 16.7, 0, 16.7, 16.7);
+          const probeTick = s.sim.tick + 1;
+          s.sim.tick = probeTick;
+          expect(s.acquireHitImpactRingBright(probeTick), `reverse ${label} @16.7ms blocks hitImpactRing`).toBe(false);
+          expect(s.acquireSparkBright(probeTick), `reverse ${label} @16.7ms blocks spark`).toBe(false);
+          expect(s.canEmitBrightSpark(probeTick), `reverse ${label} @16.7ms blocks canEmitBrightSpark`).toBe(false);
+          expect(s.acquireExpansionBright(0, probeTick, 1), `reverse ${label} @16.7ms blocks expansion`).toBe(false);
+          const genBefore = s.hitFlashController.brightBurstGeneration;
+          const probeTarget = makeUnit35BZ({ id: 12980 + ri, x: 270, y: 360 });
+          fireNonLethalHit35BZ(s, probeTarget, probeTick);
+          expect(s.hitFlashController.brightBurstGeneration, `reverse ${label} @16.7ms blocks hitFlash`).toBe(genBefore);
+          expect(
+            s.hitFlashController.getFlashState(s.getEntityIdKey(probeTarget.id), s.accessibility).suppressedStrobe,
+            `reverse ${label} @16.7ms suppresses hitFlash strobe`,
+          ).toBe(true);
+
+          // Advance +330ms (total 346.7ms > 340ms): hitFlash & hitImpactRing cleanly re-arm bright
+          // (for aegisDeflectedBolt, delayed impactBright opens during this step and re-arms externalSceneBrightLockMs -> 340, then drains after +350ms!)
+          s.updateVisualEffects(330, 330, 0, 330, 330);
+          if (label === 'aegisDeflectedBolt') {
+            expect(
+              s.externalSceneBrightLockMs,
+              'reverse aegisDeflectedBolt delayed impactBright re-arms externalSceneBrightLockMs >= 340',
+            ).toBeGreaterThanOrEqual(340);
+            s.updateVisualEffects(350, 350, 0, 350, 350);
+          }
+          expect(s.externalSceneBrightLockMs, `reverse ${label} drains externalSceneBrightLockMs -> 0`).toBe(0);
+          expect(s.externalExpansionBrightLockMs, `reverse ${label} drains externalExpansionBrightLockMs -> 0`).toBe(0);
+          expect(s.acquireHitImpactRingBright(probeTick + 20), `reverse ${label} re-arms hitImpactRing`).toBe(true);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('130.3 [R119 P0 #1 · Same-Tick Exemption & R68-P1-1 Lifecycle]: preserves same-tick co-burst exemption, clears sceneBrightBurstTick on rawDtMs>0, and enforces externalSceneBrightLockMs hitstop freeze, non-combat decay, live preservation/clamp/NaN sanitization, reset/shutdown zeroing, and non-finite fail-closed self-heal', () => {
+      const s = mount35BZScene();
+      try {
+        // --- Part A: Same-tick co-burst exemption (audit-r50 parity + hitFlash co-burst) & cross-frame clear ---
+        resetAll35BZ(s);
+        s.sim.tick = 42;
+        expect(s.acquireSparkBright(42)).toBe(true);
+        expect(s.acquireHitImpactRingBright(42)).toBe(true);
+        expect(s.resolveArcChainBright(42)).toBe(true);
+        expect(s.sceneBrightBurstTick).toBe(42);
+        s.updateVisualEffects(16.67, 16.67, 0, 16.67, 16.67);
+        expect(s.sceneBrightBurstTick, 'rawDtMs>0 clears sceneBrightBurstTick to -1').toBe(-1);
+        expect(s.acquireHitImpactRingBright(42), 'stale tick 42 hitImpactRing throttled on Frame N+1').toBe(false);
+        expect(s.acquireSparkBright(42), 'stale tick 42 spark throttled on Frame N+1').toBe(false);
+        expect(s.resolveArcChainBright(42), 'stale tick 42 arcChain throttled on Frame N+1').toBe(false);
+
+        // Same-tick hitFlash + hitImpactRing + spark co-burst allowed on tick 50, throttled on Frame N+1
+        resetAll35BZ(s);
+        const coTarget = makeUnit35BZ({ id: 12991, x: 270, y: 360 });
+        fireNonLethalHit35BZ(s, coTarget, 50);
+        expect(s.externalSceneBrightLockMs).toBeGreaterThanOrEqual(340);
+        expect(s.sceneBrightBurstTick).toBe(50);
+        expect(s.acquireHitImpactRingBright(50), 'same-tick hitImpactRing co-burst after hitFlash allowed').toBe(true);
+        expect(s.acquireSparkBright(50), 'same-tick spark co-burst after hitFlash allowed').toBe(true);
+        s.updateVisualEffects(16.67, 16.67, 0, 16.67, 16.67);
+        expect(s.sceneBrightBurstTick).toBe(-1);
+        expect(s.acquireHitImpactRingBright(50), 'next-frame stale tick 50 hitImpactRing blocked').toBe(false);
+        expect(s.acquireSparkBright(50), 'next-frame stale tick 50 spark blocked').toBe(false);
+
+        // --- Part B: R68-P1-1 hitstop freeze (poolStrobeDecayMs) & combat decay ---
+        resetAll35BZ(s);
+        s.sim.phase = 'combat';
+        s.externalSceneBrightLockMs = 340;
+        s.updateVisualEffects(360, 0, 360, 360, 360);
+        expect(s.externalSceneBrightLockMs, 'hitstop (effDtMs=0) freezes externalSceneBrightLockMs').toBe(340);
+        s.updateVisualEffects(100, 100, 0, 100, 100);
+        expect(s.externalSceneBrightLockMs, 'combat decay reduces externalSceneBrightLockMs 340 -> 240').toBeCloseTo(240, 4);
+
+        // --- Part C: Non-combat (upgrade/defeat/victory) wall-clock decay via nonCombatStrobeDecayMs + bad strictStrobeDtMs fail-closed ---
+        for (const phase of ['upgrade', 'defeat', 'victory'] as const) {
+          s.sim.phase = 'combat';
+          s.externalSceneBrightLockMs = 340;
+          if (phase === 'upgrade') {
+            s.enterUpgradePhase();
+            s.sim.phase = 'upgrade';
+          } else {
+            s.freezeEndPhaseVisuals(phase);
+            s.sim.phase = phase;
+          }
+          expect(s.externalSceneBrightLockMs, `${phase}: transition preserves externalSceneBrightLockMs`).toBe(340);
+          for (const badDt of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -40]) {
+            s.updateVisualEffects(100, 0, 100, 100, badDt);
+            expect(s.externalSceneBrightLockMs, `${phase} badDt=${badDt}: stays 340`).toBe(340);
+          }
+          s.updateVisualEffects(170, 0, 170, 170, 170);
+          expect(s.externalSceneBrightLockMs, `${phase} @170ms: decays 340 -> 170`).toBeCloseTo(170, 4);
+          s.updateVisualEffects(170, 0, 170, 170, 170);
+          expect(s.externalSceneBrightLockMs, `${phase} @340ms: drains to 0`).toBe(0);
+        }
+
+        // --- Part D: Live transitions preserve + clamp [0, 340] + sanitize NaN/negative/Inf -> 0; direct reset(false) & shutdown zero ---
+        const liveTransitions: ReadonlyArray<{ readonly name: string; readonly run: () => void }> = [
+          { name: 'enterUpgradePhase', run: () => s.enterUpgradePhase() },
+          { name: 'freezeEndPhaseVisuals(victory)', run: () => s.freezeEndPhaseVisuals('victory') },
+          { name: 'startNewRun', run: () => s.startNewRun(3599) },
+          { name: 'resetTransientWorldFxPools(true)', run: () => s.resetTransientWorldFxPools(true) },
+        ];
+        for (const tr of liveTransitions) {
+          s.sim.phase = 'combat';
+          s.externalSceneBrightLockMs = 210;
+          s.sceneBrightBurstTick = 77;
+          tr.run();
+          expect(s.externalSceneBrightLockMs, `${tr.name}: preserves 210`).toBe(210);
+          expect(s.sceneBrightBurstTick, `${tr.name}: clears sceneBrightBurstTick -> -1`).toBe(-1);
+
+          s.sim.phase = 'combat';
+          s.externalSceneBrightLockMs = 9999;
+          tr.run();
+          expect(s.externalSceneBrightLockMs, `${tr.name}: clamps 9999 -> 340`).toBe(340);
+
+          for (const badVal of [Number.NaN, -50, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+            s.sim.phase = 'combat';
+            s.externalSceneBrightLockMs = badVal;
+            tr.run();
+            expect(s.externalSceneBrightLockMs, `${tr.name}: sanitizes ${badVal} -> 0`).toBe(0);
+          }
+        }
+
+        // Direct resetTransientWorldFxPools(false) zeroes lock & burstTick
+        s.externalSceneBrightLockMs = 240;
+        s.sceneBrightBurstTick = 88;
+        s.resetTransientWorldFxPools(false);
+        expect(s.externalSceneBrightLockMs, 'resetTransientWorldFxPools(false) zeroes externalSceneBrightLockMs').toBe(0);
+        expect(s.sceneBrightBurstTick, 'resetTransientWorldFxPools(false) clears sceneBrightBurstTick').toBe(-1);
+
+        // --- Part E: Non-finite fail-closed self-heal to 340 in acquire* and updateVisualEffects ---
+        for (const badVal of [Number.NaN, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY]) {
+          resetAll35BZ(s);
+          s.externalSceneBrightLockMs = badVal;
+          expect(s.canEmitBrightSpark(60), `canEmitBrightSpark(${badVal}) fails closed`).toBe(false);
+          expect(s.acquireHitImpactRingBright(60), `acquireHitImpactRingBright(${badVal}) fails closed`).toBe(false);
+          expect(s.externalSceneBrightLockMs, `acquireHitImpactRingBright(${badVal}) self-heals -> 340`).toBe(340);
+
+          resetAll35BZ(s);
+          s.externalSceneBrightLockMs = badVal;
+          expect(s.acquireSparkBright(61), `acquireSparkBright(${badVal}) fails closed`).toBe(false);
+          expect(s.externalSceneBrightLockMs, `acquireSparkBright(${badVal}) self-heals -> 340`).toBe(340);
+
+          resetAll35BZ(s);
+          s.externalSceneBrightLockMs = badVal;
+          s.updateVisualEffects(16, 0, 16, 0, 0);
+          expect(s.externalSceneBrightLockMs, `updateVisualEffects(${badVal}) self-heals -> 340`).toBe(340);
+        }
+
+        // shutdown zeroes externalSceneBrightLockMs & sceneBrightBurstTick
+        s.externalSceneBrightLockMs = 260;
+        s.sceneBrightBurstTick = 99;
+        s.events.emit('shutdown');
+        expect(s.externalSceneBrightLockMs, 'shutdown zeroes externalSceneBrightLockMs').toBe(0);
+        expect(s.sceneBrightBurstTick, 'shutdown clears sceneBrightBurstTick').toBe(-1);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('130.4 [35BZ-R2 P1 #2 · Delayed Spit Impact 170ms Double-Bright Interlock]: t=0ms spit launch -> t=176ms delayed impact locks acquireHitImpactRingBright, acquireSparkBright, canEmitBrightSpark, and same-clockMs hitFlash across the full 340ms post-impact window without overwriting pre-impact cooldowns', () => {
+      const s = mount35BZScene();
+      try {
+        resetAll35BZ(s);
+        // t=0ms (tick=400): living ember-spitter fires a bright acid spit via consumeSimEvents
+        const spitter = makeUnit35BZ({
+          id: 13040,
+          kind: 'ember-spitter',
+          archetype: 'spitter',
+          x: 270,
+          y: 360,
+          hp: 90,
+          maxHp: 90,
+        });
+        s.sim.tick = 400;
+        s.sim.ashers = [spitter];
+        s.syncAsherByIdIndex();
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 400,
+            targetId: spitter.id,
+            sourceX: spitter.x,
+            sourceY: spitter.y,
+            damage: 6,
+            remainingHp: s.sim.hp,
+            attackKind: 'spit',
+          },
+        ]);
+        const spitsAtLaunch = s.hordeSpecialFx.getActiveSpitsView();
+        expect(spitsAtLaunch.length, 'spit bolt spawned').toBeGreaterThan(0);
+        expect(spitsAtLaunch[0]?.bright, 't=0ms spit bolt opens bright').toBe(true);
+        expect(spitsAtLaunch[0]?.impactBright, 't=0ms impact not reached yet').toBe(false);
+        expect(s.hitImpactRingBrightCooldownMs, 't=0ms spit launch arms ring cooldown=340').toBe(340);
+        expect(s.sparkBrightCooldownMs, 't=0ms spit launch arms spark cooldown=340').toBe(340);
+
+        // Advance to t=160ms (< 171ms): impact has NOT fired yet
+        for (let step = 0; step < 10; step += 1) {
+          s.updateVisualEffects(16, 16, 0, 16, 16);
+        }
+        expect(s.hordeSpecialFx.getActiveSpitsView()[0]?.impactBright, 't=160ms before impact').toBe(false);
+
+        // Cross 171ms threshold at t=176ms -> delayed spit impact opens bright!
+        s.updateVisualEffects(16, 16, 0, 16, 16);
+        expect(s.hordeSpecialFx.getActiveSpitsView()[0]?.impactBright, 't=176ms delayed spit impact opens bright').toBe(true);
+        // Must NOT overwrite existing hitImpactRing/spark cooldowns (preserves audit-r50:845,848 contract)
+        expect(s.hitImpactRingBrightCooldownMs, 't=176ms preserves pre-impact ring cooldown=164').toBeCloseTo(164, 4);
+        expect(s.sparkBrightCooldownMs, 't=176ms preserves pre-impact spark cooldown=164').toBeCloseTo(164, 4);
+
+        // Next frame's consumeSimEvents at the SAME hitFlashController clockMs must NOT fail-open bright hitFlash
+        const genAtImpact = s.hitFlashController.brightBurstGeneration;
+        const hitProbe = makeUnit35BZ({ id: 13041, x: 260, y: 360 });
+        fireNonLethalHit35BZ(s, hitProbe, 411);
+        expect(
+          s.hitFlashController.brightBurstGeneration,
+          'delayed spit impact locks hitFlash even on same clockMs',
+        ).toBe(genAtImpact);
+        expect(
+          s.hitFlashController.getFlashState(s.getEntityIdKey(hitProbe.id), s.accessibility).suppressedStrobe,
+          'delayed spit impact suppresses same-clockMs hitFlash strobe',
+        ).toBe(true);
+
+        // Advance +170ms to t=346ms (170ms after impact < 340ms, while launch cooldowns 164ms -> 0):
+        // ring & spark MUST STILL BE BLOCKED (closing the 170ms / 5.88Hz double-bright-burst gap!)
+        s.updateVisualEffects(170, 170, 0, 170, 170);
+        expect(s.hitImpactRingBrightCooldownMs, 'launch ring cooldown naturally drained to 0 at t=346ms').toBe(0);
+        expect(s.sparkBrightCooldownMs, 'launch spark cooldown naturally drained to 0 at t=346ms').toBe(0);
+        expect(
+          s.acquireHitImpactRingBright(422),
+          't=346ms (170ms post-impact) MUST block acquireHitImpactRingBright',
+        ).toBe(false);
+        expect(
+          s.acquireSparkBright(422),
+          't=346ms (170ms post-impact) MUST block acquireSparkBright',
+        ).toBe(false);
+        expect(
+          s.canEmitBrightSpark(422),
+          't=346ms (170ms post-impact) MUST block canEmitBrightSpark',
+        ).toBe(false);
+
+        // Advance +174ms to t=520ms (344ms >= 340ms post-impact): cleanly re-arms
+        s.updateVisualEffects(174, 174, 0, 174, 174);
+        expect(s.externalSceneBrightLockMs, 't=520ms post-impact lock drained to 0').toBe(0);
+        expect(s.acquireHitImpactRingBright(433), 't=520ms re-arms acquireHitImpactRingBright').toBe(true);
+
+        // R68-P1-1 lifecycle: delayed spit post-impact lock survives enterUpgradePhase() + upgrade decay, and zeroes on resetTransientWorldFxPools(false)
+        resetAll35BZ(s);
+        s.sim.tick = 450;
+        s.sim.ashers = [spitter];
+        s.syncAsherByIdIndex();
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 450,
+            targetId: spitter.id,
+            sourceX: spitter.x,
+            sourceY: spitter.y,
+            damage: 6,
+            remainingHp: s.sim.hp,
+            attackKind: 'spit',
+          },
+        ]);
+        for (let step = 0; step < 11; step += 1) {
+          s.updateVisualEffects(16, 16, 0, 16, 16);
+        }
+        s.enterUpgradePhase();
+        s.sim.phase = 'upgrade';
+        s.updateVisualEffects(170, 0, 170, 170, 170);
+        s.sim.phase = 'combat';
+        expect(
+          s.acquireHitImpactRingBright(465),
+          'delayed spit post-impact lock survives enterUpgradePhase() + 170ms upgrade decay',
+        ).toBe(false);
+        s.resetTransientWorldFxPools(false);
+        expect(s.acquireHitImpactRingBright(466), 'resetTransientWorldFxPools(false) clears delayed spit lock').toBe(true);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('130.5 [35BZ-R2 P1 #3 & P2 #4 · acquireHitImpactRingBright Lock Order, renderWorld DN Lockout & Tick Propagation]: blocks same-tick hitImpactRing/spark/hitFlash after renderWorld DN bright burst and propagates safeTick/ev.tick across all 4 cross-pool sites', () => {
+      const s = mount35BZScene();
+      try {
+        // --- Part A: acquireHitImpactRingBright checks externalSceneBrightLockMs BEFORE same-tick cache ---
+        resetAll35BZ(s);
+        s.hitImpactRingBrightBurstTick = 505;
+        s.hitImpactRingBrightBurstState = true;
+        s.externalSceneBrightLockMs = 340;
+        s.sceneBrightBurstTick = -1;
+        expect(
+          s.acquireHitImpactRingBright(505),
+          'externalSceneBrightLockMs > 0 MUST override stale same-tick cache in acquireHitImpactRingBright',
+        ).toBe(false);
+
+        // --- Part B: same-tick acquireHitImpactRingBright -> renderWorld DN bright burst -> re-calling ring/spark/hitFlash on same tick & clockMs MUST fail closed ---
+        resetAll35BZ(s);
+        s.sim.tick = 510;
+        expect(s.acquireHitImpactRingBright(510), 'initial ring opens bright on tick 510').toBe(true);
+        expect(s.acquireSparkBright(510), 'same-tick co-burst spark opens bright on tick 510').toBe(true);
+        // Simulate a frame where DN bright burst fires in renderWorld (e.g. after sceneBrightOpenedThisFrame cleared)
+        s.sceneBrightOpenedThisFrame = false;
+        s.damageNumberRenderer.clear();
+        s.damageNumberPool.clear();
+        s.damageNumberPool.spawn({
+          x: TURRET_X,
+          y: 360,
+          damage: 420,
+          isCrit: true,
+          armorMitigated: false,
+          targetId: 'dn-35bz-r2',
+        });
+        s.frameDamageNumberStrobeDtMs = 16;
+        s.renderWorld(1);
+        expect(s.damageNumberRenderer.openedBrightBurstThisFrame, 'DN bright burst opened in renderWorld').toBe(true);
+        expect(s.hitImpactRingBrightBurstTick, 'DN bright burst clears hitImpactRingBrightBurstTick').toBe(-1);
+        expect(s.hitImpactRingBrightBurstState, 'DN bright burst clears hitImpactRingBrightBurstState').toBe(false);
+        expect(s.sparkBrightBurstTick, 'DN bright burst clears sparkBrightBurstTick').toBe(-1);
+        expect(s.sparkBrightBurstState, 'DN bright burst clears sparkBrightBurstState').toBe(false);
+        expect(
+          s.acquireHitImpactRingBright(510),
+          're-calling acquireHitImpactRingBright(510) after DN bright burst MUST return false',
+        ).toBe(false);
+        expect(
+          s.acquireSparkBright(510),
+          're-calling acquireSparkBright(510) after DN bright burst MUST return false',
+        ).toBe(false);
+        // Next frame consumeSimEvents at the SAME hitFlashController clockMs (before updateVisualEffects advances clockMs) MUST NOT fail-open
+        const genAfterDn = s.hitFlashController.brightBurstGeneration;
+        const dnProbeUnit = makeUnit35BZ({ id: 13050, x: 270, y: 360 });
+        fireNonLethalHit35BZ(s, dnProbeUnit, 511);
+        expect(
+          s.hitFlashController.brightBurstGeneration,
+          'renderWorld DN bright burst MUST lock hitFlashController on the same clockMs (allowSameTickCoBurst=false)',
+        ).toBe(genAfterDn);
+        expect(
+          s.hitFlashController.getFlashState(s.getEntityIdKey(dnProbeUnit.id), s.accessibility).suppressedStrobe,
+          'hitFlash after DN bright burst on same clockMs MUST be strobe-suppressed',
+        ).toBe(true);
+
+        // --- Part C (P2 #4): All 4 remaining notifyCrossPoolBrightBurstOpened sites pass safeTick / ev.tick (not stale sim.tick) ---
+        // 1) acquireBossFlankCueBright(601) with sim.tick = 999
+        resetAll35BZ(s);
+        s.sim.tick = 999;
+        expect(s.acquireBossFlankCueBright(601)).toBe(true);
+        expect(s.sceneBrightBurstTick, 'acquireBossFlankCueBright propagates safeTick=601').toBe(601);
+
+        // 2) kill aura collapse with ev.tick = 602 while sim.tick = 999
+        resetAll35BZ(s);
+        const warder = makeUnit35BZ({
+          id: 13052,
+          kind: 'ash-warder',
+          archetype: 'armored',
+          radius: 20,
+          x: 270,
+          y: 360,
+          hp: 60,
+          maxHp: 60,
+          bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+        });
+        s.sim.tick = 999;
+        s.sim.ashers = [warder];
+        s.syncAsherByIdIndex();
+        s.capturePreStepAsherSnapshots();
+        s.sim.ashers = [];
+        s.syncAsherByIdIndex();
+        s.consumeSimEvents([
+          {
+            type: 'kill',
+            tick: 602,
+            targetId: warder.id,
+            kind: 'ash-warder',
+            x: warder.x,
+            y: warder.y,
+            radius: warder.radius,
+            angle: -Math.PI / 2,
+            overkillDamage: 0,
+            isCrit: false,
+            isBoss: false,
+            isSplit: false,
+            reward: 4,
+          },
+        ]);
+        expect(s.sceneBrightBurstTick, 'kill aura collapse propagates ev.tick=602').toBe(602);
+
+        // 3) boss_ability heat_flare counterplayBreak with ev.tick = 603 while sim.tick = 999
+        resetAll35BZ(s);
+        s.sim.tick = 999;
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 603,
+            targetId: 13053,
+            kind: 'tidebringer-ironspine',
+            abilityKind: 'heat_flare',
+            phase: 'trigger',
+            x: 270,
+            y: 260,
+            value: 0,
+            counterplayBreak: true,
+          },
+        ]);
+        expect(s.coolantBackwashSweepBright).toBe(true);
+        expect(s.sceneBrightBurstTick, 'boss_ability heat_flare propagates ev.tick=603').toBe(603);
+
+        // 4) boss_ability rule_override with ev.tick = 604 while sim.tick = 999
+        resetAll35BZ(s);
+        s.sim.tick = 999;
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 604,
+            targetId: 13054,
+            kind: 'tidebringer-ashencrown',
+            abilityKind: 'rule_override',
+            phase: 'trigger',
+            x: 270,
+            y: 260,
+            value: 1,
+          },
+        ]);
+        expect(s.bossLawSweepBright).toBe(true);
+        expect(s.sceneBrightBurstTick, 'boss_ability rule_override propagates ev.tick=604').toBe(604);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
 });
