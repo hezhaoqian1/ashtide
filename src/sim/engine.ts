@@ -7563,7 +7563,11 @@ function fireTurretVolley(
 
     const isCrit = nextFloat(state) < effectiveCritChance;
     const stampedCritMult =
-      isCrit && state.expansionMods?.hasKilnDraftBellows === true ? effectiveCritMult : 0;
+      isCrit &&
+      (state.expansionMods?.hasKilnDraftBellows === true ||
+        state.cardMods.offspringCritMultPerKill > 0)
+        ? effectiveCritMult
+        : 0;
     const rawBaseDamage =
       (isCrit ? specDamage * effectiveCritMult : specDamage) * tuningDamageMult;
     const baseDamage =
@@ -10075,6 +10079,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             damage: childDamage,
             baseDamage: proj.baseDamage,
             isCrit: proj.isCrit,
+            ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+              ? { critMultApplied: proj.critMultApplied }
+              : {}),
             ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
               ? { gearshiftBonusCrit: proj.gearshiftBonusCrit }
               : {}),
@@ -10350,6 +10357,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     damage: childDamage,
                     baseDamage: proj.baseDamage,
                     isCrit: proj.isCrit,
+                    ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+                      ? { critMultApplied: proj.critMultApplied }
+                      : {}),
                     ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
                       ? { gearshiftBonusCrit: proj.gearshiftBonusCrit }
                       : {}),
@@ -10833,6 +10843,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     damage: childDamage,
                     baseDamage: proj.baseDamage,
                     isCrit: proj.isCrit,
+                    ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+                      ? { critMultApplied: proj.critMultApplied }
+                      : {}),
                     ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
                       ? { gearshiftBonusCrit: proj.gearshiftBonusCrit }
                       : {}),
@@ -11201,6 +11214,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 damage: childDamage,
                 baseDamage: childBase,
                 isCrit: proj.isCrit,
+                ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+                  ? { critMultApplied: proj.critMultApplied }
+                  : {}),
                 ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
                   ? { gearshiftBonusCrit: proj.gearshiftBonusCrit }
                   : {}),
@@ -20497,12 +20513,30 @@ function vacYBandIdx(y: number): number {
  * never damped). Pull in open space, pull away from crowded neighbors, and opposite-direction
  * separation from identical X (|signedPreDx| <= 1e-6) stay 100% full strength.
  */
+function hasActiveGravityBarricade(state: SimState): boolean {
+  const deployables = state.deployables;
+  if (!Array.isArray(deployables) || deployables.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    if (d.kind === 'gravity_barricade' && Number.isFinite(d.hp) && d.hp > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function dampClosingVacuumPullOverlap(
   state: SimState,
   preMoveX: Float64Array,
 ): void {
   const lanes = state.vacuumLanes;
-  if (!Array.isArray(lanes) || lanes.length === 0) {
+  const hasVacuum = Array.isArray(lanes) && lanes.length > 0;
+  const hasBarricade =
+    state.expansionMods?.hasGravityBarricadeRig === true &&
+    hasActiveGravityBarricade(state);
+  if (!hasVacuum && !hasBarricade) {
     return;
   }
   const ashers = state.ashers;
@@ -20646,10 +20680,14 @@ function dampClosingVacuumPullOverlap(
     if (allowedStep < absVac) {
       const minX = roadLeft + ar;
       const maxX = roadRight - ar;
-      ashers[i]!.x =
+      const nextX =
         minX > maxX
           ? (roadLeft + roadRight) * 0.5
           : clamp(preAx + dir * allowedStep, minX, maxX);
+      if (nextX !== ashers[i]!.x) {
+        ashers[i]!.x = nextX;
+        invalidateRailCorridorDrCache();
+      }
     }
   }
 }
@@ -21085,12 +21123,18 @@ function stepAshersAndBreaches(
       pruneDeadPainShackles(state);
 
       if (state.hp > 0) {
-        if (state.vacuumLanes !== undefined && state.vacuumLanes.length > 0) {
+        const hasVacuumPull = state.vacuumLanes !== undefined && state.vacuumLanes.length > 0;
+        const hasGravityBarricadePull =
+          state.expansionMods?.hasGravityBarricadeRig === true &&
+          hasActiveGravityBarricade(state);
+        if (hasVacuumPull) {
           stepVacuumSlipstreamPullExpansion(state);
-          dampClosingVacuumPullOverlap(state, preMoveXScratch);
         }
-        if (state.expansionMods?.hasGravityBarricadeRig === true) {
+        if (hasGravityBarricadePull) {
           stepGravityBarricadePullExpansion(state);
+        }
+        if (hasVacuumPull || hasGravityBarricadePull) {
+          dampClosingVacuumPullOverlap(state, preMoveXScratch);
         }
         steerAshersOutOfBossCorridor(state);
         separateMovingAshers(state, preMoveXScratch, preMoveYScratch);

@@ -9309,6 +9309,7 @@ export class AshtideScene extends Phaser.Scene {
   private bossInterruptRecoilTrails: BossInterruptRecoilTrailSlot[] = [];
   private bossInterruptRecoilCursor = 0;
   private bossFlankCueBrightCooldownMs = 0;
+  private externalBossSpitBrightLockMs = 0;
   private bossFlankCueBrightBurstTick = -1;
   private bossFlankCueBrightBurstState = false;
   private expansionBrightCooldownMs = 0;
@@ -12515,6 +12516,12 @@ export class AshtideScene extends Phaser.Scene {
     this.spitLockMs = preserveCooldown
       ? preserveStrobeCooldown(this.spitLockMs, HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS)
       : 0;
+    this.externalBossSpitBrightLockMs = preserveCooldown
+      ? preserveStrobeCooldown(
+          this.externalBossSpitBrightLockMs,
+          BOSS_FLANK_CUE_BRIGHT_COOLDOWN_MS,
+        )
+      : 0;
     this.sceneBrightBurstTick = -1;
     this.prePendingBrightSpitRefsScratch.fill(null);
     this.clearHeatFlareHudTagHold();
@@ -13867,6 +13874,7 @@ export class AshtideScene extends Phaser.Scene {
       | 'aegis'
       | 'hitflash'
       | 'scene_fx'
+      | 'expansion'
       | 'overheat'
       | 'armorDeflect'
       | 'knockback',
@@ -13904,17 +13912,42 @@ export class AshtideScene extends Phaser.Scene {
       this.knockbackAfterimages.notifyExternalBrightBurst(340);
     }
     if (origin !== 'boss' && origin !== 'boss_flank') {
-      this.bossFlankCueBrightCooldownMs = raiseBrightCooldownMs(
-        this.bossFlankCueBrightCooldownMs,
-      );
+      if (
+        !isDelayedSpitImpact ||
+        !Number.isFinite(this.bossFlankCueBrightCooldownMs) ||
+        this.bossFlankCueBrightCooldownMs <= 0
+      ) {
+        this.bossFlankCueBrightCooldownMs = raiseBrightCooldownMs(
+          this.bossFlankCueBrightCooldownMs,
+        );
+      }
     }
     if (origin !== 'boss' && origin !== 'boss_backwash') {
-      this.coolantBackwashSweepBrightCooldownMs = raiseBrightCooldownMs(
-        this.coolantBackwashSweepBrightCooldownMs,
-      );
+      if (
+        !isDelayedSpitImpact ||
+        !Number.isFinite(this.coolantBackwashSweepBrightCooldownMs) ||
+        this.coolantBackwashSweepBrightCooldownMs <= 0
+      ) {
+        this.coolantBackwashSweepBrightCooldownMs = raiseBrightCooldownMs(
+          this.coolantBackwashSweepBrightCooldownMs,
+        );
+      }
     }
     if (origin !== 'boss' && origin !== 'boss_law') {
-      this.bossLawSweepBrightCooldownMs = raiseBrightCooldownMs(this.bossLawSweepBrightCooldownMs);
+      if (
+        !isDelayedSpitImpact ||
+        !Number.isFinite(this.bossLawSweepBrightCooldownMs) ||
+        this.bossLawSweepBrightCooldownMs <= 0
+      ) {
+        this.bossLawSweepBrightCooldownMs = raiseBrightCooldownMs(this.bossLawSweepBrightCooldownMs);
+      }
+    }
+    if (isDelayedSpitImpact && !isBossOrigin) {
+      this.externalBossSpitBrightLockMs = raiseBrightCooldownMs(
+        this.externalBossSpitBrightLockMs,
+      );
+      this.bossFlankCueBrightBurstTick = -1;
+      this.bossFlankCueBrightBurstState = false;
     }
     if (isBossOrigin) {
       this.aegisDeflectedBoltBrightCooldownMs = raiseBrightCooldownMs(
@@ -13940,7 +13973,11 @@ export class AshtideScene extends Phaser.Scene {
     if (origin !== 'hitflash') {
       this.hitFlashController.notifyExternalBrightBurst(340, !isDelayedSpitImpact);
     }
-    this.externalExpansionBrightLockMs = raiseBrightCooldownMs(this.externalExpansionBrightLockMs);
+    if (origin !== 'expansion') {
+      this.externalExpansionBrightLockMs = raiseBrightCooldownMs(
+        this.externalExpansionBrightLockMs,
+      );
+    }
     if (origin === 'horde') {
       const r = this.hitImpactRingBrightCooldownMs;
       const sp = this.sparkBrightCooldownMs;
@@ -19760,6 +19797,7 @@ export class AshtideScene extends Phaser.Scene {
       this.bossInterruptRecoilTrails.length = 0;
       this.bossInterruptRecoilCursor = 0;
       this.bossFlankCueBrightCooldownMs = 0;
+      this.externalBossSpitBrightLockMs = 0;
       this.bossFlankCueBrightBurstTick = -1;
       this.bossFlankCueBrightBurstState = false;
       this.activeLaw2TempoSurge = false;
@@ -21567,6 +21605,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bossFlankCuePool = [];
     this.bossFlankCueCursor = 0;
     this.bossFlankCueBrightCooldownMs = 0;
+    this.externalBossSpitBrightLockMs = 0;
     this.bossFlankCueBrightBurstTick = -1;
     this.bossFlankCueBrightBurstState = false;
     for (let i = 0; i < MAX_BOSS_FLANK_CUE_FX; i += 1) {
@@ -22075,12 +22114,20 @@ export class AshtideScene extends Phaser.Scene {
 
   private acquireBossFlankCueBright(tick: number): boolean {
     const safeTick = Number.isFinite(tick) ? Math.trunc(tick) : -1;
-    if (safeTick >= 0 && safeTick === this.bossFlankCueBrightBurstTick) {
+    if (!Number.isFinite(this.externalBossSpitBrightLockMs)) {
+      this.externalBossSpitBrightLockMs = BOSS_FLANK_CUE_BRIGHT_COOLDOWN_MS;
+    }
+    if (
+      safeTick >= 0 &&
+      safeTick === this.bossFlankCueBrightBurstTick &&
+      this.externalBossSpitBrightLockMs <= 0
+    ) {
       return this.bossFlankCueBrightBurstState;
     }
     if (
       Number.isFinite(this.bossFlankCueBrightCooldownMs) &&
-      this.bossFlankCueBrightCooldownMs <= 0
+      this.bossFlankCueBrightCooldownMs <= 0 &&
+      this.externalBossSpitBrightLockMs <= 0
     ) {
       this.bossFlankCueBrightCooldownMs = BOSS_FLANK_CUE_BRIGHT_COOLDOWN_MS;
       this.bossFlankCueBrightBurstTick = safeTick;
@@ -27663,9 +27710,13 @@ export class AshtideScene extends Phaser.Scene {
                 // [Commit #82B] Arm battlefield-wide Coolant-Backwash upward ground sweep (420ms, zero-GC, WCAG 2.3.1 340ms anti-strobe + R76-D2 lockstep)
                 this.coolantBackwashSweepTimerMs = COOLANT_BACKWASH_SWEEP_MS;
                 this.coolantBackwashSweepTotalMs = COOLANT_BACKWASH_SWEEP_MS;
+                if (!Number.isFinite(this.externalBossSpitBrightLockMs)) {
+                  this.externalBossSpitBrightLockMs = BOSS_FLANK_CUE_BRIGHT_COOLDOWN_MS;
+                }
                 if (
                   Number.isFinite(this.coolantBackwashSweepBrightCooldownMs) &&
-                  this.coolantBackwashSweepBrightCooldownMs <= 0
+                  this.coolantBackwashSweepBrightCooldownMs <= 0 &&
+                  this.externalBossSpitBrightLockMs <= 0
                 ) {
                   this.coolantBackwashSweepBright = true;
                   this.coolantBackwashSweepBrightCooldownMs = COOLANT_BACKWASH_SWEEP_BRIGHT_COOLDOWN_MS;
@@ -28734,9 +28785,13 @@ export class AshtideScene extends Phaser.Scene {
               const lawIdx = ev.value ?? 1;
               this.bossLawSweepLawKind = lawIdx === 2 ? 2 : lawIdx === 3 ? 3 : 1;
               this.bossLawSweepMs = BOSS_LAW_SWEEP_DURATION_MS;
+              if (!Number.isFinite(this.externalBossSpitBrightLockMs)) {
+                this.externalBossSpitBrightLockMs = BOSS_FLANK_CUE_BRIGHT_COOLDOWN_MS;
+              }
               if (
                 Number.isFinite(this.bossLawSweepBrightCooldownMs) &&
-                this.bossLawSweepBrightCooldownMs <= 0
+                this.bossLawSweepBrightCooldownMs <= 0 &&
+                this.externalBossSpitBrightLockMs <= 0
               ) {
                 this.bossLawSweepBright = true;
                 this.bossLawSweepBrightCooldownMs = BOSS_LAW_SWEEP_BRIGHT_COOLDOWN_MS;
@@ -29452,7 +29507,11 @@ export class AshtideScene extends Phaser.Scene {
       this.expansionBrightOwnerMask = ownerBit;
       this.expansionBrightBurstTick = safeTick;
       this.expansionBrightBurstState = true;
-      this.sceneBrightOpenedThisFrame = true;
+      if (this.externalExpansionBrightLockMs <= 0) {
+        this.notifyCrossPoolBrightBurstOpened('expansion', false, false, safeTick);
+      } else {
+        this.sceneBrightOpenedThisFrame = true;
+      }
       return true;
     }
     this.expansionBrightBurstTick = safeTick;
@@ -29564,7 +29623,7 @@ export class AshtideScene extends Phaser.Scene {
             const currentTick = Number.isFinite(this.sim.tick) ? Math.trunc(this.sim.tick) : laneTick;
             this.expansionBrightBurstTick = currentTick;
             this.expansionBrightBurstState = false;
-            this.sceneBrightOpenedThisFrame = true;
+            this.notifyCrossPoolBrightBurstOpened('expansion', false, false, currentTick);
           }
         } else {
           laneBright = this.acquireExpansionBright(
@@ -32058,6 +32117,15 @@ export class AshtideScene extends Phaser.Scene {
         this.spitLockMs = Math.max(0, this.spitLockMs - poolStrobeDecayMs);
       }
       if (
+        this.externalBossSpitBrightLockMs > 0 &&
+        Number.isFinite(this.externalBossSpitBrightLockMs)
+      ) {
+        this.externalBossSpitBrightLockMs = Math.max(
+          0,
+          this.externalBossSpitBrightLockMs - poolStrobeDecayMs,
+        );
+      }
+      if (
         this.bossLawSweepBrightCooldownMs > 0 &&
         Number.isFinite(this.bossLawSweepBrightCooldownMs)
       ) {
@@ -32102,6 +32170,9 @@ export class AshtideScene extends Phaser.Scene {
     if (!Number.isFinite(this.spitLockMs)) {
       this.externalSceneBrightLockMs = raiseBrightCooldownMs(this.externalSceneBrightLockMs);
       this.spitLockMs = 0;
+    }
+    if (!Number.isFinite(this.externalBossSpitBrightLockMs)) {
+      this.externalBossSpitBrightLockMs = BOSS_FLANK_CUE_BRIGHT_COOLDOWN_MS;
     }
     if (!Number.isFinite(this.bossLawSweepBrightCooldownMs)) {
       this.bossLawSweepBrightCooldownMs = BOSS_LAW_SWEEP_BRIGHT_COOLDOWN_MS;
