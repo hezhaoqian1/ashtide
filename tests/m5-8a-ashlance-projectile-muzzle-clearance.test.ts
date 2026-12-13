@@ -472,9 +472,13 @@ function expectedSpearLen(piercedCount: number, inRedline: boolean): number {
 
 function expectedVisibleChevrons(piercedCount: number, tailLen: number): number {
   const maxChevrons = Math.min(4, 1 + piercedCount);
+  const ramp = Math.min(1, Math.max(0, piercedCount / 5));
   let count = 0;
   for (let c = 0; c < maxChevrons; c += 1) {
-    if (6 + c * 9 + 3.8 <= tailLen + 1e-6) {
+    const wing = 6.2 + ramp * 3.0 - c * 0.55;
+    const wingBackPad =
+      ((CHEVRON_W + GROUND_CUE_BACKING_PAD_PX) * 0.5 * wing) / Math.hypot(7.4, wing);
+    if (6 + c * 9 + 3.8 + wingBackPad <= tailLen + 1e-6) {
       count = c + 1;
     } else {
       break;
@@ -672,20 +676,15 @@ describe('M5-8A Ashlance (escalating_lance) Projectile Rear-Tail Muzzle Clearanc
               5,
             );
 
-            // Global rear-vertex clearance across Pass 1 and Pass 2:
-            // With 0 chevrons: exact 0px overhang past -clampedTail.
-            // With chevrons: angled wing half-width pad <= chevronW * 0.5 (fg) / (chevronW + 2) * 0.5 (backing).
-            const fgRearPad = expectedChevs === 0 ? 0 : CHEVRON_W * 0.5;
-            const bkRearPad =
-              expectedChevs === 0 ? 0 : (CHEVRON_W + GROUND_CUE_BACKING_PAD_PX) * 0.5;
+            // [R30 #4] Global rear-vertex clearance across Pass 1 and Pass 2: exact 0.00px overhang past -clampedTail even with angled chevron arms
             expect(
               minAxialOfTris(fgTris, PX, PY, dirX, dirY),
-              `${label}: Pass-2 rear vertex >= -(clampedTail + ${fgRearPad})`,
-            ).toBeGreaterThanOrEqual(-(clampedTail + fgRearPad) - 1e-5);
+              `${label}: Pass-2 rear vertex >= -clampedTail`,
+            ).toBeGreaterThanOrEqual(-clampedTail - 1e-5);
             expect(
               minAxialOfTris(pass1Bks, PX, PY, dirX, dirY),
-              `${label}: Pass-1 rear vertex >= -(clampedTail + ${bkRearPad})`,
-            ).toBeGreaterThanOrEqual(-(clampedTail + bkRearPad) - 1e-5);
+              `${label}: Pass-1 rear vertex >= -clampedTail`,
+            ).toBeGreaterThanOrEqual(-clampedTail - 1e-5);
 
             // Spearhead triangle strictly remains at fgTris[2] & pass1Bks[2]
             assertSpearheadInvariant(
@@ -717,9 +716,9 @@ describe('M5-8A Ashlance (escalating_lance) Projectile Rear-Tail Muzzle Clearanc
     }
   });
 
-  it('3. chevrons emerge monotonically as muzzleTailClampDist grows (<9.8->0, 10->1, 19->2, 28->3, 37->4 when pierced>=3)', () => {
+  it('3. chevrons emerge monotonically as muzzleTailClampDist grows with 0.00px backing-corner overhang', () => {
     const sweep = [
-      -10, 0, 4, 9.7, 9.8, 10, 12, 18.7, 18.8, 19, 20, 27.7, 27.8, 28, 30, 36.7, 36.8, 37, 50, 70,
+      -10, 0, 4, 9.8, 10.5, 11.5, 12, 19, 21, 28, 30, 37, 39, 50, 70,
     ] as const;
 
     for (const piercedCount of [0, 1, 2, 3, 5] as const) {
@@ -749,12 +748,20 @@ describe('M5-8A Ashlance (escalating_lance) Projectile Rear-Tail Muzzle Clearanc
         const fgTris = spy.triangles.filter((t) => t.color !== DARK_BACKING_HEX);
         const bkChevs = (pass1Bks.length - 3) / 4;
         const fgChevs = (fgTris.length - 5) / 4;
+        const clampedTail = Math.min(expectedSpearLen(piercedCount, false), Math.max(4, d));
         expect(bkChevs, `p=${piercedCount} d=${d}: Pass-1 and Pass-2 chevron counts match`).toBe(
           fgChevs,
+        );
+        expect(fgChevs, `p=${piercedCount} d=${d}: matches exact backing-corner threshold`).toBe(
+          expectedVisibleChevrons(piercedCount, clampedTail),
         );
         expect(fgChevs, `p=${piercedCount} d=${d}: monotonic non-decreasing`).toBeGreaterThanOrEqual(
           prevDrawn,
         );
+        expect(
+          minAxialOfTris(pass1Bks, PX, PY, 0, -1),
+          `p=${piercedCount} d=${d}: 0.00px Pass-1 backing overhang past -${clampedTail}`,
+        ).toBeGreaterThanOrEqual(-clampedTail - 1e-5);
         prevDrawn = fgChevs;
         countsByClamp.set(d, fgChevs);
       }
@@ -763,22 +770,15 @@ describe('M5-8A Ashlance (escalating_lance) Projectile Rear-Tail Muzzle Clearanc
         expect(countsByClamp.get(-10)).toBe(0);
         expect(countsByClamp.get(0)).toBe(0);
         expect(countsByClamp.get(4)).toBe(0);
-        expect(countsByClamp.get(9.7)).toBe(0);
-        expect(countsByClamp.get(9.8)).toBe(1);
-        expect(countsByClamp.get(10)).toBe(1);
-        expect(countsByClamp.get(18.7)).toBe(1);
-        expect(countsByClamp.get(18.8)).toBe(2);
-        expect(countsByClamp.get(19)).toBe(2);
-        expect(countsByClamp.get(27.7)).toBe(2);
-        expect(countsByClamp.get(27.8)).toBe(3);
-        expect(countsByClamp.get(28)).toBe(3);
-        expect(countsByClamp.get(36.7)).toBe(3);
-        expect(countsByClamp.get(36.8)).toBe(4);
-        expect(countsByClamp.get(37)).toBe(4);
+        expect(countsByClamp.get(9.8)).toBe(0);
+        expect(countsByClamp.get(12)).toBe(1);
+        expect(countsByClamp.get(21)).toBe(2);
+        expect(countsByClamp.get(30)).toBe(3);
+        expect(countsByClamp.get(39)).toBe(4);
       } else {
         expect(countsByClamp.get(4)).toBe(0);
-        expect(countsByClamp.get(9.7)).toBe(0);
-        expect(countsByClamp.get(37)).toBe(1 + piercedCount);
+        expect(countsByClamp.get(9.8)).toBe(0);
+        expect(countsByClamp.get(39)).toBe(1 + piercedCount);
       }
     }
   });

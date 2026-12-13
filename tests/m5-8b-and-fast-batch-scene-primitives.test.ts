@@ -65,7 +65,10 @@ import { getFastWebGLGraphicsBatchStats, installFastWebGLGraphicsBatch } from '.
 const {
   AshtideScene,
   drawPolyArcFast,
+  fillMiteredChevronFast,
+  fillMiteredHorizontalChevronFast,
   fillPolyDisk,
+  fillQuadFast,
   strokeClosedPolyFast,
 } = await import('../src/game/AshtideScene.ts');
 
@@ -262,6 +265,66 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
     fallback.gfx.fillStyle(0xfbbf24, 1);
     fillPolyDisk(fallback.gfx, 70_000, 420, 20, 12);
     expect(getFastWebGLGraphicsBatchStats(fallback.gfx)!.hasLegacySeg).toBe(true);
+
+    // [R30 #1] fillQuadFast with clipBounds strictly enclosing quad routes directly via tryFillQuadFastBatch (0 fillTriangle wrappers)
+    resetTel(false);
+    const qFast = createFastGraphicsHarness();
+    qFast.gfx.fillStyle(0x38bdf8, 0.9);
+    const clip = { minX: 0, maxX: 540, minY: 0, maxY: 960 };
+    fillQuadFast(qFast.gfx, 100, 100, 140, 100, 140, 140, 100, 140, clip);
+    fillQuadFast(qFast.gfx, 200, 200, 240, 200, 240, 240, 200, 240);
+    // Out-of-bounds quad early-rejects cleanly (0 hits, 0 tris)
+    fillQuadFast(qFast.gfx, 600, 600, 640, 600, 640, 640, 600, 640, clip);
+    expect(qFast.getWrapperCalls(), 'fillQuadFast clipped-inside + unclipped emits 0 fillTriangle wrappers').toBe(0);
+    expect(tel.quadHits, 'fillQuadFast routes both quads via tryFillQuadFastBatch').toBe(2);
+    expect(getFastWebGLGraphicsBatchStats(qFast.gfx)!.triCount).toBe(4);
+
+    // [R30 #6] fillMiteredChevronFast & fillMiteredHorizontalChevronFast route via fastGraphicsBatch + reject extreme 1e308/-1e308 NaN/Infinity without fillStyle/fillTriangle + guard Canvas2D/null g
+    resetTel(false);
+    const chevFast = createFastGraphicsHarness();
+    fillMiteredChevronFast(chevFast.gfx, 270, 300, 312, 8, 2.4, 0xfbbf24, 0.9);
+    fillMiteredHorizontalChevronFast(chevFast.gfx, 300, 260, 272, 8, 2.4, 0xfbbf24, 0.9);
+    expect(chevFast.getWrapperCalls(), 'both mitered chevron helpers emit 0 fillTriangle wrappers').toBe(0);
+    expect(tel.quadHits, '2 chevrons x 2 arms = 4 fast-batch quads').toBe(4);
+    expect(getFastWebGLGraphicsBatchStats(chevFast.gfx)!.triCount).toBe(8);
+
+    let extremeStyles = 0;
+    let extremeTris = 0;
+    const extremeSpy = {
+      fillStyle() {
+        extremeStyles += 1;
+        return extremeSpy;
+      },
+      fillTriangle() {
+        extremeTris += 1;
+        return extremeSpy;
+      },
+    } as unknown as Phaser.GameObjects.Graphics;
+    fillMiteredChevronFast(extremeSpy, 0, 1e308, -1e308, 10, 4, 0xffffff, 1);
+    fillMiteredHorizontalChevronFast(extremeSpy, 0, 1e308, -1e308, 10, 4, 0xffffff, 1);
+    expect(extremeStyles, 'extreme 1e308/-1e308 chevrons emit 0 fillStyle').toBe(0);
+    expect(extremeTris, 'extreme 1e308/-1e308 chevrons emit 0 NaN/Inf triangles').toBe(0);
+
+    // [R30 #2] Null/partial-object & null clipBounds safety across ALL exported #361 Part 5 helpers
+    const poly = new Float64Array([100, 100, 140, 100, 120, 140]);
+    const partialNoStyle = { fillTriangle() {} } as unknown as Phaser.GameObjects.Graphics;
+    const nullG = null as unknown as Phaser.GameObjects.Graphics;
+    const nullClip = null as unknown as { minX: number; maxX: number; minY: number; maxY: number };
+    expect(() => strokeClosedPolyFast(nullG, poly, 3, 2, 0xffffff, 1)).not.toThrow();
+    expect(() => strokeClosedPolyFast(qFast.gfx, null as unknown as Float64Array, 3, 2, 0xffffff, 1)).not.toThrow();
+    expect(() => strokeClosedPolyFast(qFast.gfx, poly, 3, 2, 0xffffff, 1, nullClip)).not.toThrow();
+    expect(() => strokeClosedPolyFast(partialNoStyle, poly, 3, 2, 0xffffff, 1)).not.toThrow();
+    expect(() => fillPolyDisk(nullG, 100, 100, 10, 8)).not.toThrow();
+    expect(() => fillPolyDisk(qFast.gfx, 100, 100, 10, 8, nullClip)).not.toThrow();
+    expect(() => drawPolyArcFast(nullG, 100, 100, 20, 0, 1, 4, 2, 0xffffff, 1)).not.toThrow();
+    expect(() => drawPolyArcFast(qFast.gfx, 100, 100, 20, 0, 1, 4, 2, 0xffffff, 1, nullClip)).not.toThrow();
+    expect(() => drawPolyArcFast(partialNoStyle, 100, 100, 20, 0, 1, 4, 2, 0xffffff, 1)).not.toThrow();
+    expect(() => fillQuadFast(nullG, 0, 0, 10, 0, 10, 10, 0, 10)).not.toThrow();
+    expect(() => fillQuadFast(qFast.gfx, 0, 0, 10, 0, 10, 10, 0, 10, nullClip)).not.toThrow();
+    expect(() => fillMiteredChevronFast(nullG, 0, 10, 20, 5, 2, 0xffffff, 1)).not.toThrow();
+    expect(() => fillMiteredChevronFast(partialNoStyle, 0, 10, 20, 5, 2, 0xffffff, 1)).not.toThrow();
+    expect(() => fillMiteredHorizontalChevronFast(nullG, 0, 10, 20, 5, 2, 0xffffff, 1)).not.toThrow();
+    expect(() => fillMiteredHorizontalChevronFast(partialNoStyle, 0, 10, 20, 5, 2, 0xffffff, 1)).not.toThrow();
   });
 
   it('2. [M5-8A Scene Wiring] AshtideScene.fillDeliveryProjScratch clamps escalating_lance rear tail near muzzle ferrule (r=49) & leaves downrange/deployable/bounced shots unclamped', () => {
@@ -331,6 +394,16 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
     );
     expect(sideShot.muzzleTailClampDist).toBe(4);
 
+    // [R30 #4] Huge finite velocity (1.5e308, -1.5e308) where Math.hypot overflows to Infinity still normalizes via atan2 & clamps cleanly
+    const hugeVelShot = fillScratch.call(
+      fakeScene,
+      { vx: 1.5e308, vy: -1.5e308, radius: 5, delivery: 'escalating_lance', weaponId: 'ashlance', isCrit: false, piercedCount: 0, bouncedCount: 0 },
+      270 + Math.SQRT1_2 * 55,
+      820 - Math.SQRT1_2 * 55,
+      false,
+    );
+    expect(hugeVelShot.muzzleTailClampDist).toBeCloseTo(6, 4);
+
     // (c) Far downrange (r = 220px), deployable shot, bounced shot, and non-lance deliveries -> undefined
     expect(
       fillScratch.call(
@@ -375,18 +448,23 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
       AshtideScene.prototype as unknown as { drawBossHudAndWarning: (g: unknown) => void }
     ).drawBossHudAndWarning;
 
-    const runWithTrim = (barTrim: number, panelHeight = 42) => {
+    const runWithTrim = (
+      barTrim: number,
+      panelHeight = 42,
+      extra?: { readonly shatteredNotchAlpha?: number; readonly withAshencrownBridge?: boolean },
+    ) => {
       let appliedFormColor = '';
-      const rects: Array<{ y: number; h: number; color: number }> = [];
+      const rects: Array<{ order: number; x: number; y: number; w: number; h: number; color: number }> = [];
       let curColor = 0;
+      let seq = 0;
       const g = {
         fillStyle(c: number) {
           curColor = c;
           return g;
         },
         lineStyle: () => g,
-        fillRect(_x: number, y: number, _w: number, h: number) {
-          rects.push({ y, h, color: curColor });
+        fillRect(x: number, y: number, w: number, h: number) {
+          rects.push({ order: seq++, x, y, w, h, color: curColor });
           return g;
         },
         strokeRect: () => g,
@@ -421,7 +499,24 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
         resolveSafeFlashIntensity: () => 1,
         resolveSafeVisualTimeMs: () => 1000,
         renderWorldHasActiveBossScan: true,
-        activeBossScratch: [],
+        activeBossScratch: extra?.withAshencrownBridge
+          ? [
+              {
+                id: 99,
+                isBoss: true,
+                tidebringerId: 'tidebringer-ashencrown',
+                kind: 'tidebringer-ashencrown',
+                hp: 6500,
+                maxHp: 7200,
+                formIndex: 1,
+                y: 220,
+                activeLaw: { kind: 'thermal_suppression' },
+                nextLawKind: 'swarm_tempo_surge',
+                lawCycleTicksLeft: 30,
+                phaseTransitionTicks: 0,
+              },
+            ]
+          : [],
         bossPresentation: {
           getState: () => ({
             warning: { warningActive: false, bannerAlpha: 0, bannerSlideOffsetY: 0, vignetteAlpha: 0, bannerTitle: '', bannerSubtitle: '' },
@@ -432,11 +527,11 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
               panelHeight,
               x: 62,
               width: 416,
-              hpRatio: 0.85,
-              hpTrailRatio: 0.85,
+              hpRatio: 0.9,
+              hpTrailRatio: 0.9,
               shieldRatio: 0.25,
-              hpCurrent: 889,
-              hpMax: 889,
+              hpCurrent: 6500,
+              hpMax: 7200,
               shieldCurrent: 142,
               shieldMax: 200,
               displayName: '执潮者 · 灰幕',
@@ -446,16 +541,26 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
               phaseBarFlashT: 0,
               phaseFlashAlpha: 0,
               phaseFlashIsSteady: false,
-              shatteredNotchAlpha: 0,
-              shatteredNotchRatio: -1,
+              shatteredNotchAlpha: extra?.shatteredNotchAlpha ?? 0,
+              shatteredNotchRatio: extra?.shatteredNotchAlpha ? 0.66 : -1,
               notches: [0.66, 0.33],
+              lawTelegraph: { active: false, imminentReason: null, remainingSec: null, imminentLawKind: null },
               profile: { barTrim, barFill: 0xdc2626 },
             },
           }),
         },
-        bossLawTelegraphScratch: { active: false, imminentLawKind: null, urgency01: 0 },
+        bossLawTelegraphScratch: { active: false, imminentLawKind: null, urgency01: 0, thresholdRatio: null, remainingSec: null },
+        bossLawTelegraphInputScratch: {},
         bossLawTelegraphToneScratch: {},
         bossLawTelegraphToneOptsScratch: {},
+        resolveBossRuleOverride: (b: { activeLaw?: unknown }) => b?.activeLaw ?? null,
+        isShieldTetherVisuallyActive: () => false,
+        resolveShieldTetherMaxLinks: () => 0,
+        resolveBossStaggerRatio: () => 0,
+        resolveBossTelegraphInterruptRatio: () => 0,
+        resolveBossHeatFlareAdd: () => 0,
+        resolveDisplayedHeatFlareTagCode: () => 0,
+        isLaw3RedlineBrinkmanshipHot: () => false,
         heatFlareHudTagHoldCode: 0,
         heatFlareHudTagHoldMs: 0,
         heatFlareHudTagBossId: -1,
@@ -507,10 +612,17 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
       const def = TIDEBRINGER_BY_ID[id];
       const bundle = getTidebringerVisualBundle(def.tideNumber, id);
       for (const formIndex of [1, 2, 3] as readonly BossFormIndex[]) {
+        let steadyLum = 0;
+        let flashLum = 0;
         for (const flashVisible of [false, true] as const) {
           const prof = getTidebringerFormProfile(bundle, formIndex, flashVisible);
           const { appliedFormColor } = runWithTrim(prof.barTrim, 42);
           const hex = Number.parseInt(appliedFormColor.slice(1), 16);
+          if (flashVisible) {
+            flashLum = hexLum(hex);
+          } else {
+            steadyLum = hexLum(hex);
+          }
           for (const bg of [0x151b26, 0x141a24] as const) {
             expect(
               contrastRatio(hex, bg),
@@ -518,7 +630,39 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
             ).toBeGreaterThanOrEqual(8.0);
           }
         }
+        // Monotonicity: Flash-ON lifted form label luminance >= steady (Flash-OFF / reducedMotion) luminance
+        expect(flashLum, `${id} F${formIndex} flashLum >= steadyLum`).toBeGreaterThanOrEqual(steadyLum - 1e-6);
       }
+    }
+
+    // [R30 #5] panelH = 41 & 42 with shattered-notch flare + Ashencrown law-switch beacon/bridge:
+    // topmost visible pixel on the 2px bottom separation rim MUST remain 0x06080c (0% overpaint!)
+    const sampleTop = (
+      rects: ReadonlyArray<{ x: number; y: number; w: number; h: number; color: number }>,
+      px: number,
+      py: number,
+    ) => {
+      for (let i = rects.length - 1; i >= 0; i -= 1) {
+        const r = rects[i]!;
+        if (px >= r.x && px < r.x + r.w && py >= r.y && py < r.y + r.h) return r.color;
+      }
+      return -1;
+    };
+    for (const panelH of [41, 42] as const) {
+      const { rects } = runWithTrim(0x5ea3cc, panelH, {
+        shatteredNotchAlpha: 0.85,
+        withAshencrownBridge: true,
+      });
+      const notchX = 62 + 416 * 0.66;
+      const rimMidY = 66 + panelH - 1.5;
+      expect(
+        sampleTop(rects, notchX, rimMidY),
+        `panelH=${panelH} shattered-notch + Ashencrown bridge: rim at (${notchX.toFixed(1)}, ${rimMidY}) stays 0x06080c`,
+      ).toBe(0x06080c);
+      expect(
+        sampleTop(rects, notchX + 20, rimMidY),
+        `panelH=${panelH} bridge span: rim stays 0x06080c`,
+      ).toBe(0x06080c);
     }
 
     // R29-R2 minor note: panelHeight 38, 39, 40 suppresses carved notch caps (panelY + 39) so nothing clips into the 2px rim

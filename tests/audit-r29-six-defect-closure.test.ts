@@ -561,7 +561,9 @@ describe('[Audit R29] 6 Verified Real Defects Closure (4 P1 + 2 P2)', () => {
 
   it('R29 #6 [P2]: phaserDamageNumbers hides orphan 暴击 badge when tab vertices exceed ±1_010_000 AND applies +0.4 optical Y offset on non-baked Text fallback', () => {
     const colorCritAccent = Number.parseInt(PALETTE.damageNumber.critAccent.slice(1), 16);
+    const colorCritGold = Number.parseInt(PALETTE.damageNumber.critGold.slice(1), 16);
     const tabTris: number[] = [];
+    const leftEdgeGoldTris: number[] = [];
     let curTriColor = 0;
     let badgeVisible = false;
     let badgePosY = Number.NaN;
@@ -570,6 +572,7 @@ describe('[Audit R29] 6 Verified Real Defects Closure (4 P1 + 2 P2)', () => {
         setDepth: () => g,
         clear: () => {
           tabTris.length = 0;
+          leftEdgeGoldTris.length = 0;
           return g;
         },
         fillStyle: (c: number) => {
@@ -578,8 +581,9 @@ describe('[Audit R29] 6 Verified Real Defects Closure (4 P1 + 2 P2)', () => {
         },
         lineStyle: () => g,
         fillRect: () => g,
-        fillTriangle: () => {
+        fillTriangle: (x0: number) => {
           if (curTriColor === colorCritAccent) tabTris.push(1);
+          if (curTriColor === colorCritGold && x0 < -1_005_000) leftEdgeGoldTris.push(1);
           return g;
         },
         beginPath: () => g,
@@ -655,6 +659,19 @@ describe('[Audit R29] 6 Verified Real Defects Closure (4 P1 + 2 P2)', () => {
       renderer.render([extremeCrit], [], 1, 16);
       expect(tabTris.length, 'extreme-width out-of-bounds crit tab emits 0 accent triangles').toBe(0);
       expect(badgeVisible, 'orphan 暴击 badge MUST stay hidden when tab was not drawn').toBe(false);
+
+      // (a2) Sliver boundary where tabLeft < -1_010_000 (tabDrawn=false) while tabLeft+3 >= -1_010_000:
+      // if(tabDrawn) MUST suppress the 1.4px top gold bevel (0 left-edge gold triangles!)
+      const sliverCrit: DamageNumberItem = {
+        ...extremeCrit,
+        id: 11,
+        text: '9'.repeat(612), // halfW = 9997.84 -> tabLeft = -9994.84 -> *1.0006 = -10000.84 (OUT), tabLeft+3 -> -9997.84 (IN)
+        scale: 1.0006,
+      };
+      renderer.render([sliverCrit], [], 1, 16);
+      expect(tabTris.length, 'sliver crit tab emits 0 accent triangles').toBe(0);
+      expect(leftEdgeGoldTris.length, 'if(tabDrawn) suppresses orphan top gold bevel on sliver crit').toBe(0);
+      expect(badgeVisible, 'sliver crit badge stays hidden').toBe(false);
 
       // (b) Normal crit on non-baked Text fallback applies +0.4 optical center Y offset (matching CanvasRenderer)
       const normalCrit: DamageNumberItem = {

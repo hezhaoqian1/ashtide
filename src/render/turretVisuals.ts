@@ -2375,17 +2375,20 @@ export function drawDeliveryProjectile(
         const sheathW = 5.2 + ramp * 2.6;
         const coreW = 2.2 + ramp * 1.4;
         // Always render 1 lead magnetic stabilization collar at pierced=0 so the lance reads distinctly over the 6px center dash,
-        // escalating to 2..4 electrostatic penetration chevrons as piercedCount climbs, skipping any chevron extending past tailLen.
+        // escalating to 2..4 electrostatic penetration chevrons as piercedCount climbs, skipping any chevron whose angled backing arm extends past tailLen.
         const chevronCount = Math.min(4, 1 + pierced);
+        const chevronW = 2.0;
+        const chevronBackHalfW = (chevronW + GROUND_CUE_BACKING_PAD_PX) * 0.5;
         let visibleChevronCount = 0;
         for (let c = 0; c < chevronCount; c += 1) {
-          if (6 + c * 9 + 3.8 <= tailLen + 1e-6) {
+          const wing = 6.2 + ramp * 3.0 - c * 0.55;
+          const wingBackPad = (chevronBackHalfW * wing) / Math.hypot(7.4, wing);
+          if (6 + c * 9 + 3.8 + wingBackPad <= tailLen + 1e-6) {
             visibleChevronCount = c + 1;
           } else {
             break;
           }
         }
-        const chevronW = 2.0;
 
         const spearHalfW = sheathW * 0.84;
         const spearAx = px + dirX * 8 + perpX * spearHalfW;
