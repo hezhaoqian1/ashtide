@@ -5224,6 +5224,9 @@ function drawBackedBossArcFast(
 export interface OverheatReticleLabelLayoutParams {
   readonly reticleX: number;
   readonly reticleY: number;
+  readonly labelX?: number;
+  readonly roadLeft?: number;
+  readonly roadRight?: number;
   readonly labelHalfW: number;
   readonly minY: number;
   readonly maxY: number;
@@ -5581,6 +5584,37 @@ function selectFallbackOverheatLabelY(
   return bestY;
 }
 
+const OVERHEAT_LABEL_GUARDRAIL_PAD_PX = 2;
+const OVERHEAT_LABEL_GUARDRAIL_MIN_HALF_W = 32;
+
+/**
+ * Pure, zero-allocation horizontal guardrail clamp for the overheat reticle countdown label.
+ * Keeps the label center strictly inside `[roadLeft + halfW + 2, roadRight - halfW - 2]`
+ * (falling back cleanly to the road center when the road is narrower than the label + padding,
+ * or to `ROAD_LEFT` / `ROAD_RIGHT` if bounds are non-finite).
+ */
+export function computeOverheatReticleLabelX(
+  reticleX: number,
+  labelHalfW: number,
+  roadLeft: number = ROAD_LEFT,
+  roadRight: number = ROAD_RIGHT,
+): number {
+  const safeRoadLeft = Number.isFinite(roadLeft) ? roadLeft : ROAD_LEFT;
+  const safeRoadRight = Number.isFinite(roadRight) ? roadRight : ROAD_RIGHT;
+  const loRoad = Math.min(safeRoadLeft, safeRoadRight);
+  const hiRoad = Math.max(safeRoadLeft, safeRoadRight);
+  const safeReticleX = Number.isFinite(reticleX) ? reticleX : (loRoad + hiRoad) * 0.5;
+  const safeHalfW = Number.isFinite(labelHalfW)
+    ? Math.max(OVERHEAT_LABEL_GUARDRAIL_MIN_HALF_W, labelHalfW)
+    : OVERHEAT_LABEL_GUARDRAIL_MIN_HALF_W;
+  const minX = loRoad + safeHalfW + OVERHEAT_LABEL_GUARDRAIL_PAD_PX;
+  const maxX = hiRoad - safeHalfW - OVERHEAT_LABEL_GUARDRAIL_PAD_PX;
+  if (minX > maxX) {
+    return (loRoad + hiRoad) * 0.5;
+  }
+  return clamp(safeReticleX, minX, maxX);
+}
+
 /**
  * Pure, zero-allocation vertical layout solver for the overheat reticle countdown label.
  * Preserves top/bottom HUD, Boss Warning, onboarding hint, deferred Step 1 road hint, and
@@ -5589,12 +5623,22 @@ function selectFallbackOverheatLabelY(
  */
 export function computeOverheatReticleLabelY(params: OverheatReticleLabelLayoutParams): number {
   const safeReticleX = Number.isFinite(params.reticleX) ? params.reticleX : WORLD_WIDTH * 0.5;
-  const labelX = clamp(safeReticleX, 46, WORLD_WIDTH - 46);
+  const labelHalfW = Number.isFinite(params.labelHalfW) ? Math.max(0, params.labelHalfW) : 40;
+  const labelX =
+    params.labelX !== undefined && Number.isFinite(params.labelX)
+      ? params.labelX
+      : params.roadLeft !== undefined || params.roadRight !== undefined
+        ? computeOverheatReticleLabelX(
+            safeReticleX,
+            labelHalfW,
+            params.roadLeft,
+            params.roadRight,
+          )
+        : clamp(safeReticleX, 46, WORLD_WIDTH - 46);
   const minY = Number.isFinite(params.minY) ? params.minY : 82;
   const rawMaxY = Number.isFinite(params.maxY) ? params.maxY : DEFENSE_LINE_Y - 6;
   const maxY = Math.max(minY, rawMaxY);
   const reticleY = Number.isFinite(params.reticleY) ? params.reticleY : minY;
-  const labelHalfW = Number.isFinite(params.labelHalfW) ? Math.max(0, params.labelHalfW) : 40;
   const bossWarnVisible = params.bossWarnVisible;
   const warnAvoidTop = Number.isFinite(params.warnAvoidTop) ? params.warnAvoidTop : 202;
   const hintY = params.hintY;
@@ -8607,6 +8651,9 @@ export class AshtideScene extends Phaser.Scene {
   private readonly overheatLabelLayoutScratch = {
     reticleX: TURRET_X,
     reticleY: 300,
+    labelX: TURRET_X,
+    roadLeft: ROAD_LEFT,
+    roadRight: ROAD_RIGHT,
     labelHalfW: 40,
     minY: 82,
     maxY: DEFENSE_LINE_Y - 6,
@@ -40142,7 +40189,35 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (overheatReticleActive) {
-        const labelX = clamp(reticleX, 46, WORLD_WIDTH - 46);
+        if (turret.overheatExtraLockTicks > 0) {
+          const lockSec = formatLockSeconds(turret.overheatExtraLockTicks);
+          if (this.lastReticleLocked !== true || this.lastReticleLockSec !== lockSec) {
+            this.lastReticleLocked = true;
+            this.lastReticleLockSec = lockSec;
+            this.lastReticlePct = -1;
+            this.setTextIfChanged(this.overheatReticleLabel, `锁死 ${lockSec}s`);
+          }
+        } else {
+          const steppedPct = quantizeHudPercent(overheatCoolProgress * 100, 2);
+          if (this.lastReticleLocked !== false || this.lastReticlePct !== steppedPct) {
+            this.lastReticleLocked = false;
+            this.lastReticleLockSec = '';
+            this.lastReticlePct = steppedPct;
+            this.setTextIfChanged(this.overheatReticleLabel, `待冷 ${steppedPct}%`);
+          }
+        }
+        const rawOverheatLabelWidth = this.overheatReticleLabel?.width ?? 0;
+        const measuredOverheatLabelHalfW =
+          Number.isFinite(rawOverheatLabelWidth) && rawOverheatLabelWidth > 0
+            ? Math.ceil(rawOverheatLabelWidth * 0.5)
+            : 40;
+        const overheatLabelHalfW = Math.max(40, measuredOverheatLabelHalfW);
+        const labelX = computeOverheatReticleLabelX(
+          reticleX,
+          measuredOverheatLabelHalfW,
+          this.sim.world.roadLeft,
+          this.sim.world.roadRight,
+        );
         const bannerBottom = this.getBannerPlateBottomY();
         const debutBottom = this.getAshlingDebutPlateBottomY();
         const onboardingBottom = this.getCombatOnboardingBannerBottomY(this.bossBarBoundsApplied);
@@ -40169,10 +40244,6 @@ export class AshtideScene extends Phaser.Scene {
           this.onboardingHintMs > 0 &&
           this.onboardingHintLabel.visible &&
           Math.abs(labelX - this.onboardingHintLabel.x) < 164;
-        const overheatLabelHalfW = Math.max(
-          40,
-          Math.ceil((this.overheatReticleLabel?.width || 0) * 0.5),
-        );
         // Evaluate deferred Step 1 road hint live before renderHud()/renderOnboardingHud() so Frame 0 & expiry frames have 0-frame lag
         const roadHintCenterX =
           this.onboardingRoadHintLabel?.x ??
@@ -40260,6 +40331,9 @@ export class AshtideScene extends Phaser.Scene {
         const layout = this.overheatLabelLayoutScratch;
         layout.reticleX = reticleX;
         layout.reticleY = clampedReticleY;
+        layout.labelX = labelX;
+        layout.roadLeft = this.sim.world.roadLeft;
+        layout.roadRight = this.sim.world.roadRight;
         layout.labelHalfW = overheatLabelHalfW;
         layout.minY = minReticleLabelY;
         layout.maxY = DEFENSE_LINE_Y - 6;
@@ -40280,23 +40354,6 @@ export class AshtideScene extends Phaser.Scene {
         layout.bossY = bossY;
         layout.bossVisualRadius = bossVisualRadius;
         const labelY = computeOverheatReticleLabelY(layout);
-        if (turret.overheatExtraLockTicks > 0) {
-          const lockSec = formatLockSeconds(turret.overheatExtraLockTicks);
-          if (this.lastReticleLocked !== true || this.lastReticleLockSec !== lockSec) {
-            this.lastReticleLocked = true;
-            this.lastReticleLockSec = lockSec;
-            this.lastReticlePct = -1;
-            this.setTextIfChanged(this.overheatReticleLabel, `锁死 ${lockSec}s`);
-          }
-        } else {
-          const steppedPct = quantizeHudPercent(overheatCoolProgress * 100, 2);
-          if (this.lastReticleLocked !== false || this.lastReticlePct !== steppedPct) {
-            this.lastReticleLocked = false;
-            this.lastReticleLockSec = '';
-            this.lastReticlePct = steppedPct;
-            this.setTextIfChanged(this.overheatReticleLabel, `待冷 ${steppedPct}%`);
-          }
-        }
         this.overheatReticleLabel.setPosition(labelX, labelY);
         this.overheatReticleLabel.setVisible(true);
       } else {
