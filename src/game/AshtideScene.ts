@@ -13531,7 +13531,8 @@ export class AshtideScene extends Phaser.Scene {
       | 'boss_law'
       | 'aegis'
       | 'hitflash'
-      | 'scene_fx',
+      | 'scene_fx'
+      | 'expansion',
     deferHordeBrightNotify = false,
     isDelayedSpitImpact = false,
     burstTick = this.sim.tick,
@@ -13553,17 +13554,35 @@ export class AshtideScene extends Phaser.Scene {
       this.hordeSpecialFx.notifyExternalBrightBurst(340);
     }
     if (origin !== 'boss' && origin !== 'boss_flank') {
-      this.bossFlankCueBrightCooldownMs = raiseBrightCooldownMs(
-        this.bossFlankCueBrightCooldownMs,
-      );
+      if (
+        !isDelayedSpitImpact ||
+        !Number.isFinite(this.bossFlankCueBrightCooldownMs) ||
+        this.bossFlankCueBrightCooldownMs <= 0
+      ) {
+        this.bossFlankCueBrightCooldownMs = raiseBrightCooldownMs(
+          this.bossFlankCueBrightCooldownMs,
+        );
+      }
     }
     if (origin !== 'boss' && origin !== 'boss_backwash') {
-      this.coolantBackwashSweepBrightCooldownMs = raiseBrightCooldownMs(
-        this.coolantBackwashSweepBrightCooldownMs,
-      );
+      if (
+        !isDelayedSpitImpact ||
+        !Number.isFinite(this.coolantBackwashSweepBrightCooldownMs) ||
+        this.coolantBackwashSweepBrightCooldownMs <= 0
+      ) {
+        this.coolantBackwashSweepBrightCooldownMs = raiseBrightCooldownMs(
+          this.coolantBackwashSweepBrightCooldownMs,
+        );
+      }
     }
     if (origin !== 'boss' && origin !== 'boss_law') {
-      this.bossLawSweepBrightCooldownMs = raiseBrightCooldownMs(this.bossLawSweepBrightCooldownMs);
+      if (
+        !isDelayedSpitImpact ||
+        !Number.isFinite(this.bossLawSweepBrightCooldownMs) ||
+        this.bossLawSweepBrightCooldownMs <= 0
+      ) {
+        this.bossLawSweepBrightCooldownMs = raiseBrightCooldownMs(this.bossLawSweepBrightCooldownMs);
+      }
     }
     if (isBossOrigin) {
       this.aegisDeflectedBoltBrightCooldownMs = raiseBrightCooldownMs(
@@ -13589,7 +13608,11 @@ export class AshtideScene extends Phaser.Scene {
     if (origin !== 'hitflash') {
       this.hitFlashController.notifyExternalBrightBurst(340, !isDelayedSpitImpact);
     }
-    this.externalExpansionBrightLockMs = raiseBrightCooldownMs(this.externalExpansionBrightLockMs);
+    if (origin !== 'expansion') {
+      this.externalExpansionBrightLockMs = raiseBrightCooldownMs(
+        this.externalExpansionBrightLockMs,
+      );
+    }
     if (origin === 'horde') {
       const r = this.hitImpactRingBrightCooldownMs;
       const sp = this.sparkBrightCooldownMs;
@@ -28591,7 +28614,11 @@ export class AshtideScene extends Phaser.Scene {
       this.expansionBrightOwnerMask = ownerBit;
       this.expansionBrightBurstTick = safeTick;
       this.expansionBrightBurstState = true;
-      this.sceneBrightOpenedThisFrame = true;
+      if (this.externalExpansionBrightLockMs <= 0) {
+        this.notifyCrossPoolBrightBurstOpened('expansion', false, false, safeTick);
+      } else {
+        this.sceneBrightOpenedThisFrame = true;
+      }
       return true;
     }
     this.expansionBrightBurstTick = safeTick;
@@ -28703,7 +28730,7 @@ export class AshtideScene extends Phaser.Scene {
             const currentTick = Number.isFinite(this.sim.tick) ? Math.trunc(this.sim.tick) : laneTick;
             this.expansionBrightBurstTick = currentTick;
             this.expansionBrightBurstState = false;
-            this.sceneBrightOpenedThisFrame = true;
+            this.notifyCrossPoolBrightBurstOpened('expansion', false, false, currentTick);
           }
         } else {
           laneBright = this.acquireExpansionBright(
