@@ -902,25 +902,29 @@ function canCueRoughlyOverlapClip(
     const halfW = width * 0.5 + 2.4 + 0.6 * urgencyWeight;
     const yPad = 14 + 0.4 * urgencyWeight;
     const botY = y + laneLength;
+    const xSlop = Math.abs(x) * 1e-12 + halfW * 1e-12;
+    const ySlop = Math.abs(y) * 1e-12 + Math.abs(botY) * 1e-12;
     return (
       Number.isFinite(halfW) &&
       Number.isFinite(botY) &&
-      x + halfW > minX &&
-      x - halfW < maxX &&
-      botY + yPad > minY &&
-      y - yPad < maxY
+      x + halfW + xSlop > minX &&
+      x - halfW - xSlop < maxX &&
+      botY + yPad + ySlop > minY &&
+      y - yPad - ySlop < maxY
     );
   }
   const ext =
     kind === 'area_blast'
       ? radius + 6 + (2.4 + 0.6 * urgencyWeight) * SEC_16
       : radius + 18 + (2.2 + 0.55 * urgencyWeight) * SEC_8;
+  const slop = Math.abs(x) * 1e-12 + Math.abs(y) * 1e-12 + ext * 1e-12;
+  const bound = ext + slop;
   return (
-    Number.isFinite(ext) &&
-    x + ext > minX &&
-    x - ext < maxX &&
-    y + ext > minY &&
-    y - ext < maxY
+    Number.isFinite(bound) &&
+    x + bound > minX &&
+    x - bound < maxX &&
+    y + bound > minY &&
+    y - bound < maxY
   );
 }
 
@@ -937,6 +941,17 @@ function isCueStrictlyInsideClip(
   minY: number,
   maxY: number,
 ): boolean {
+  // At extreme float64 magnitudes (>= 1e12, ULP >= 2.4e-4 px), defer to the exact foreground probe
+  // so ULP collapse cannot skip Pass-2 foreground while still emitting Pass-1 padded backing.
+  if (
+    !(Math.abs(x) < 1e12) ||
+    !(Math.abs(y) < 1e12) ||
+    !(radius < 1e12) ||
+    !(width < 1e12) ||
+    !(laneLength < 1e12)
+  ) {
+    return false;
+  }
   if (kind === 'lane_charge') {
     const halfW = width * 0.5 + (2.4 + 0.6 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX);
     const yPad = 2.0 + 0.4 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX;
