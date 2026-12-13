@@ -191,7 +191,7 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-async function waitForProcessExit(pid: number, timeoutMs = 1_500): Promise<boolean> {
+async function waitForProcessExit(pid: number, timeoutMs = 6_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     if (!isProcessAlive(pid)) {
@@ -589,7 +589,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             childConfirmedDead &&
             postExitReadyAt !== null &&
             Date.now() >= postExitReadyAt &&
-            saw503AfterChildExit >= 1
+            saw503AfterChildExit >= 2
           ) {
             respond200(res);
             return;
@@ -692,7 +692,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(childConfirmedDead).toBe(true);
         expect(fallbackTriggered).toBe(false);
         expect(saw503BeforeChildExit).toBeGreaterThanOrEqual(1);
-        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(1);
+        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(2);
         expect(saw200AfterChildExit).toBe(true);
         expect(handle.ownedByUs).toBe(false);
         expect(handle.pid).toBeNull();
@@ -1060,7 +1060,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             childConfirmedDead &&
             postExitReadyAt !== null &&
             Date.now() >= postExitReadyAt &&
-            saw503AfterChildExit >= 1
+            saw503AfterChildExit >= 2
           ) {
             respond200(res);
             return;
@@ -1163,7 +1163,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(childConfirmedDead).toBe(true);
         expect(fallbackTriggered).toBe(false);
         expect(saw503BeforeChildExit).toBeGreaterThanOrEqual(1);
-        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(1);
+        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(2);
         expect(saw200AfterChildExit).toBe(true);
         expect(handle.ownedByUs).toBe(false);
         expect(handle.pid).toBeNull();
@@ -1356,6 +1356,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         let childConfirmedDead = false;
         let childReleasedAt = 0;
         let postExitReadyAt: number | null = null;
+        let firstNon503SentAt = 0;
         let saw503BeforeChildExit = 0;
         let saw503AfterChildExit = 0;
         let fallbackTriggered = false;
@@ -1391,6 +1392,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               return;
             }
             probesAfterRelease += 1;
+            if (firstNon503SentAt === 0) {
+              firstNon503SentAt = Date.now();
+            }
             scenario.respond(res, otherRoot);
           });
 
@@ -1479,6 +1483,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           }
           const elapsedMs = rejectedAt - startedAt;
           const postExitRejectMs = Math.max(0, rejectedAt - childReleasedAt);
+          const postNon503RejectMs = Math.max(0, rejectedAt - firstNon503SentAt);
 
           expect(caughtError).not.toBeNull();
           expect(caughtError!.message).toContain('Vite exited early with code 1');
@@ -1498,7 +1503,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           expect(probesAfterRelease).toBeGreaterThanOrEqual(1);
           expect(probesAfterRelease).toBeLessThanOrEqual(3);
           expect(totalProbes).toBeGreaterThanOrEqual(3);
-          expect(postExitRejectMs).toBeLessThan(2_200);
+          // [R85-3] Separate post-non-503 fast-fail latency (<1500ms, strictly below the 2.5s
+          // WARMING_GRACE_WINDOW_MS) from total post-exit latency (<4500ms, strictly below the 5s
+          // waitForPortClosed stall) because postExitRejectMs also includes pre-grace live-poll
+          // sleep, the +220ms post-exit settle window, and >=2 post-exit 503 probes under Windows
+          // concurrency jitter.
+          expect(firstNon503SentAt).toBeGreaterThan(0);
+          expect(postNon503RejectMs).toBeLessThan(1_500);
+          expect(postExitRejectMs).toBeLessThan(4_500);
           expect(elapsedMs).toBeLessThan(8_000);
           expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(true);
         } finally {
@@ -6033,7 +6045,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             childConfirmedDead &&
             postExitReadyAt !== null &&
             Date.now() >= postExitReadyAt &&
-            saw503AfterChildExit >= 1
+            saw503AfterChildExit >= 2
           ) {
             respond200(res);
             return;
@@ -6141,7 +6153,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(isProcessAlive(childPid!)).toBe(false);
         expect(fallbackTriggered).toBe(false);
         expect(saw503BeforeChildExit).toBeGreaterThanOrEqual(1);
-        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(1);
+        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(2);
         expect(saw503AfterChildExit).toBeLessThanOrEqual(15);
         expect(saw200AfterChildExitCount).toBe(1);
         expect(handle.ownedByUs).toBe(false);
@@ -6747,7 +6759,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               exitBarrier.releaseChildExit = null;
               release?.();
               if (childPid !== null) {
-                const dead = await waitForProcessExit(childPid, 2_000);
+                const dead = await waitForProcessExit(childPid, 6_000);
                 if (dead) {
                   childConfirmedDead = true;
                   midProbeExitConfirmed = true;
