@@ -580,12 +580,29 @@ export class WebGLTextTextureCache {
     const prevColor = style.color;
     const prevGlTex = source.glTexture;
     const prevActiveEntry = this.activeEntry;
+    let rollbackGlTex = prevGlTex;
     let evictedEntry: CachedWebGLTextEntry | undefined;
     let deferredEvictKey: string | undefined;
     let deferredEvictEntry: CachedWebGLTextEntry | undefined;
 
-    if (prevGlTex !== null && !this.ownedTextures.has(prevGlTex)) {
-      // Unowned texture (initial blank texture from new Text or post-clear active texture):
+    // Never feed a dead wrapper (webGLTexture == null) back to Phaser 3.90 canvasToTexture(canvas, dst):
+    // WebGLTextureWrapper.update() never calls createResource(), which would permanently brick the label.
+    if (
+      prevGlTex !== null &&
+      !this.ownedTextures.has(prevGlTex) &&
+      prevGlTex.webGLTexture == null
+    ) {
+      try {
+        renderer.deleteTexture!(prevGlTex);
+      } catch {
+        // Isolate cleanup error on dead null-handle unowned wrapper
+      }
+      source.glTexture = null;
+      rollbackGlTex = null;
+    }
+
+    if (rollbackGlTex !== null && !this.ownedTextures.has(rollbackGlTex)) {
+      // Live unowned texture (initial blank texture from new Text or post-clear active texture):
       // let Phaser's updateText() reuse it in-place.
     } else if (this.entries.size >= this.maxEntries) {
       const oldestKey = this.entries.keys().next().value;
@@ -600,7 +617,17 @@ export class WebGLTextTextureCache {
           this.entries.delete(oldestKey);
           if (evictedEntry) {
             this.ownedTextures.delete(evictedEntry.glTexture);
-            source.glTexture = evictedEntry.glTexture;
+            if (evictedEntry.glTexture.webGLTexture != null) {
+              source.glTexture = evictedEntry.glTexture;
+            } else {
+              try {
+                renderer.deleteTexture!(evictedEntry.glTexture);
+              } catch {
+                // Isolate cleanup error on dead evicted wrapper
+              }
+              evictedEntry = undefined;
+              source.glTexture = null;
+            }
           } else {
             source.glTexture = null;
           }
@@ -625,9 +652,9 @@ export class WebGLTextTextureCache {
       internal._text = prevText;
       const currentTex = source.glTexture;
       if (evictedEntry !== undefined) {
-        if (prevGlTex !== null && prevGlTex !== evictedEntry.glTexture) {
-          source.glTexture = prevGlTex;
-          if (currentTex !== null && currentTex !== prevGlTex && !this.ownedTextures.has(currentTex)) {
+        if (rollbackGlTex !== null && rollbackGlTex !== evictedEntry.glTexture) {
+          source.glTexture = rollbackGlTex;
+          if (currentTex !== null && currentTex !== rollbackGlTex && !this.ownedTextures.has(currentTex)) {
             try {
               renderer.deleteTexture!(currentTex);
             } catch {
@@ -645,9 +672,9 @@ export class WebGLTextTextureCache {
           source.glTexture = evictedEntry.glTexture;
         }
       } else if (currentTex === null) {
-        source.glTexture = prevGlTex;
-      } else if (currentTex !== prevGlTex && prevGlTex !== null && this.ownedTextures.has(prevGlTex)) {
-        source.glTexture = prevGlTex;
+        source.glTexture = rollbackGlTex;
+      } else if (currentTex !== rollbackGlTex && rollbackGlTex !== null && this.ownedTextures.has(rollbackGlTex)) {
+        source.glTexture = rollbackGlTex;
         try {
           renderer.deleteTexture!(currentTex);
         } catch {

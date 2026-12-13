@@ -703,7 +703,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     const card = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!;
     expect(card.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain', 'mawbore']);
     expect(eff.bankedDamageMultiplier).toBe(1.01);
-    expect(eff.bankedPierceBonus).toBe(1);
+    expect(eff.bankedPierceBonus).toBe(0);
     expect(eff.bankedArmorShredBonus).toBe(0);
     expect(card.ruleHook.ruleChangeSummary).toContain('72%');
     expect(card.ruleHook.ruleChangeSummary).toContain('101%');
@@ -4131,7 +4131,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('未触发新脉涌且连续开火超 2.20 秒');
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'tidereel', 'ashrain', 'mawbore']");
     expect(doc).toContain('bankedDamageMultiplier: 1.01');
-    expect(doc).toContain('bankedPierceBonus: 1');
+    expect(doc).toContain('bankedPierceBonus: 0');
     expect(doc).toContain('bankedArmorShredBonus: 0');
     expect(doc).toContain("excludedTurrets: ['ashrain', 'cinderlob']");
     expect(doc).toContain('radiusRoadUnits: 80');
@@ -5663,5 +5663,59 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
     expect(applyUpgradeCard(cinderSim, 'chassis-redline-governor')).toBe(false);
     expect(getActiveSynergyPartners('chassis-redline-governor', ['chassis-quench-discharge'])).toEqual([]);
     expect(getActiveSynergyPartners('chassis-quench-discharge', ['chassis-redline-governor'])).toEqual([]);
+  });
+
+  it('[Balance Calibration #29] removes +1 bankedPierceBonus (1 -> 0) to tame ridgebreaker AUTO_PICK outlier while preserving 1.01x banked / 0.72x unbanked & synced UI/docs copy', () => {
+    const card29 = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!;
+    const eff29 = getExpansionEffect('ballistics-guardrail-bankshot', 'guardrail_bankshot_ricochet');
+    expect(eff29.bankedPierceBonus).toBe(0);
+    expect(eff29.bankedDamageMultiplier).toBeCloseTo(1.01, 6);
+    expect(eff29.unbankedDamageMultiplier).toBeCloseTo(0.72, 6);
+    expect(eff29.bankedArmorShredBonus).toBeCloseTo(0, 6);
+    expect(eff29.bankedRangeMultiplier).toBeCloseTo(1.0, 6);
+
+    // Copy & UI meta parity (no stale +1 pierce / +0 pierce clutter)
+    expect(card29.oneLiner.length).toBeLessThanOrEqual(28);
+    expect(card29.oneLiner).not.toContain('补1层');
+    expect(card29.oneLiner).not.toContain('+1');
+    expect(card29.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(card29.ruleHook.ruleChangeSummary).not.toContain('+1 层贯穿');
+    const meta29 = getCardVisualMeta('ballistics-guardrail-bankshot')!;
+    expect(meta29.cardSummary.length).toBeLessThanOrEqual(25);
+    expect(meta29.cardSummary).not.toContain('补贯穿');
+    expect(meta29.detailSummary.length).toBeLessThanOrEqual(160);
+    expect(meta29.detailSummary).not.toContain('贯穿 +');
+
+    // Runtime check: banked shot starting with pierce=1 retains pierceLeft=1 after guardrail bounce (no +1 pierce bonus)
+    const bankSim = createSimState(29099, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 100,
+        fireRate: 1,
+        projectileSpeed: 900,
+        pierce: 1,
+        range: 600,
+        critChance: 0,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+        knockback: 0,
+        coolRate: 0,
+      },
+      enableUpgrades: false,
+      tideProvider: makeEmptyTideProvider(),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(bankSim);
+    expect(applyUpgradeCard(bankSim, 'ballistics-guardrail-bankshot')).toBe(true);
+    stepSim(bankSim, { aimX: ROAD_LEFT, aimY: 600, holdFire: true });
+    let bouncedPierceLeft = -1;
+    for (let t = 0; t < 40; t += 1) {
+      const evs = stepSim(bankSim, { aimX: ROAD_LEFT, aimY: 600, holdFire: false });
+      if (evs.some((e) => e.type === 'guardrail_bounce') && bankSim.projectiles[0]) {
+        bouncedPierceLeft = bankSim.projectiles[0]!.pierceLeft;
+        break;
+      }
+    }
+    expect(bouncedPierceLeft, 'banked bounce must keep pierceLeft=1 (0 bonus pierce)').toBe(1);
   });
 });

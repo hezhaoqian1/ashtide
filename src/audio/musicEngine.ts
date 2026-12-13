@@ -201,6 +201,21 @@ const TIDE_CLEAR_CADENCE_HIT2_PAN = 0.2;
 const TIDE_CLEAR_CADENCE_FILTER_START_MULT = 1.45;
 const TIDE_CLEAR_CADENCE_FILTER_END_MULT = 1.05;
 const TIDE_CLEAR_CADENCE_COOLDOWN_SEC = 0.8;
+const ENDLESS_START_TIDE = 20;
+const ENDLESS_ESCALATION_SPAN_TIDES = 40;
+const ENDLESS_COMBAT_MAX_BPM_BONUS = 12;
+const ENDLESS_COMBAT_MAX_FILTER_BONUS_HZ = 240;
+const ENDLESS_COMBAT_MAX_FILTER_HZ = 2440;
+const ENDLESS_PULSE_MAX_GAIN = 0.026;
+const ENDLESS_PULSE_PAN = 0.26;
+const ENDLESS_PULSE_EVEN_HZ = new Float32Array([
+  COMBAT_ROOT_HZ * 8,
+  COMBAT_ROOT_HZ * 8 * Math.pow(2, 7 / 12),
+]);
+const ENDLESS_PULSE_ODD_HZ = new Float32Array([
+  COMBAT_ROOT_HZ * 8 * Math.pow(2, 1 / 12),
+  COMBAT_ROOT_HZ * 8 * Math.pow(2, 7 / 12),
+]);
 
 // Precomputed semitone frequency ratios for offsets -24..+36 (zero Math.pow in hot loop).
 const SEMITONE_TABLE_OFFSET = 24;
@@ -526,9 +541,18 @@ function resolveApproachingBossRootHz(tide: number, activeBossId: TidebringerId 
   return 55.0;
 }
 
+function resolveEndlessRatio(tide: number): number {
+  return tide > ENDLESS_START_TIDE
+    ? clamp01((tide - ENDLESS_START_TIDE) / ENDLESS_ESCALATION_SPAN_TIDES)
+    : 0;
+}
+
 function resolveCombatBpm(tide: number): number {
-  const clampedTide = clampFinite(tide, 1, 20, 1);
-  return 108 + ((clampedTide - 1) / 19) * 16;
+  const safeTide = clampFinite(tide, 1, 10000, 1);
+  if (safeTide <= ENDLESS_START_TIDE) {
+    return 108 + ((safeTide - 1) / 19) * 16;
+  }
+  return 124 + resolveEndlessRatio(safeTide) * ENDLESS_COMBAT_MAX_BPM_BONUS;
 }
 
 function sanitizeVoiceStartTime(startTime: number): number {
@@ -1316,10 +1340,24 @@ export class ProceduralMusicEngine {
       targetBpm = theme.bpms[formIdx] ?? 124;
     } else {
       mode = 'combat';
+      const endlessRatio = resolveEndlessRatio(sanitizedTide);
       modeMixGain = 0.84 + intensity * 0.12;
-      targetFilterHz = state.turretOverheated ? 480 : 650 + intensity * 1550;
-      targetFilterQ = state.turretOverheated ? 1.4 : 1.2 + intensity * 0.5;
-      targetBpm = resolveCombatBpm(clampedTide);
+      if (state.turretOverheated) {
+        targetFilterHz = 480;
+        targetFilterQ = 1.4;
+      } else {
+        const baseFilterHz = 650 + intensity * 1550;
+        targetFilterHz =
+          endlessRatio > 0
+            ? Math.min(
+                ENDLESS_COMBAT_MAX_FILTER_HZ,
+                getContextMaxFreqHz(ctx),
+                baseFilterHz + endlessRatio * ENDLESS_COMBAT_MAX_FILTER_BONUS_HZ,
+              )
+            : baseFilterHz;
+        targetFilterQ = 1.2 + intensity * 0.5;
+      }
+      targetBpm = resolveCombatBpm(sanitizedTide);
     }
 
     const redlineActive =
@@ -1492,7 +1530,7 @@ export class ProceduralMusicEngine {
     }
 
     const stepBossId = mode === 'boss_warning' ? bossId : resolvedBossId;
-    const stepTide = mode === 'boss_warning' ? sanitizedTide : clampedTide;
+    const stepTide = mode === 'boss_warning' || mode === 'combat' ? sanitizedTide : clampedTide;
     let stepsScheduled = 0;
     while (this.nextStepTime < lookaheadHorizon && stepsScheduled < MAX_STEPS_PER_UPDATE) {
       const behindHalfStep = this.nextStepTime < safeNow - stepDurationSec * 0.5;
@@ -2054,6 +2092,11 @@ export class ProceduralMusicEngine {
     if (bunkerCriticalActive && (step === 0 || step === 3)) {
       this.spawnBunkerHeartbeatAccent(step, time, stepDur);
     }
+
+    // Endless mode (Tide 21+) high-tension D-Phrygian syncopated pulse (offbeat pickups 3 & 11, priority 1, strict headroom guard)
+    if (tide > ENDLESS_START_TIDE && (intensity >= 0.45 || tide >= 31) && (step === 3 || step === 11)) {
+      this.spawnEndlessTensionPulse(step, bar, time, stepDur, resolveEndlessRatio(tide));
+    }
   }
 
   private scheduleBossWarningStep(
@@ -2328,6 +2371,52 @@ export class ProceduralMusicEngine {
     const sustain = isLub ? 0.012 : 0.008;
     const peakGain = Math.min(BUNKER_HEARTBEAT_MAX_GAIN, isLub ? 0.042 : 0.034);
     this.spawnToneVoice('sine', startHz, endHz, time, dur, attack, sustain, peakGain, 1, 0);
+  }
+
+  private spawnEndlessTensionPulse(
+    step: number,
+    bar: number,
+    time: number,
+    stepDur: number,
+    endlessRatio: number,
+  ): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.musicEnabled ||
+      this.musicVolume <= 0 ||
+      this.activeVoices.length >= MAX_MUSIC_VOICES - 1
+    ) {
+      return;
+    }
+    if (step !== 3 && step !== 11) {
+      return;
+    }
+    const safeRatio = clamp01(endlessRatio);
+    if (safeRatio <= 0) {
+      return;
+    }
+    const safeStepDur = Number.isFinite(stepDur) && stepDur > 0 ? stepDur : 0.125;
+    const hz =
+      ((bar & 1) === 1 ? ENDLESS_PULSE_ODD_HZ : ENDLESS_PULSE_EVEN_HZ)[step === 3 ? 0 : 1] ?? 587.2;
+    const peakGain = Math.min(ENDLESS_PULSE_MAX_GAIN, 0.014 + safeRatio * 0.012);
+    const pulsePan = step === 3 ? -ENDLESS_PULSE_PAN : ENDLESS_PULSE_PAN;
+    this.spawnFilteredToneVoice(
+      'triangle',
+      hz,
+      undefined,
+      time,
+      clampFinite(safeStepDur * 0.55, 0.032, 0.25, 0.06),
+      0.004,
+      0.012,
+      peakGain,
+      'bandpass',
+      hz * 1.35,
+      hz * 0.95,
+      2.6,
+      1,
+      pulsePan,
+    );
   }
 
   private triggerBossFormEscalationFill(

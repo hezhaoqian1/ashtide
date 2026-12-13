@@ -1000,10 +1000,18 @@ describe('Commit #89G R58-C3-1 Sites 1, 3, 4, 5, 6: monotonic 0%->1%->100% smoot
       );
       const g = new MockGraphics(true);
       s.drawAsher(g, veilcaster, veilcaster.x, veilcaster.y, 1, 'elite', true);
-      const teleOps = g.ops.slice(baseG.ops.length);
-      // First non-backing triangle in teleOps is the ranged_barrage telegraph progress arc
-      const arcOp = teleOps.find((o) => o.op === 'tri' && o.color !== BOSS_RING_BACKING_COLOR && o.color !== 0x0b0e14);
-      // Sightline beams immediately follow the 0x0b0e14 @ BOSS_HIGH_CONTRAST_BACKING_ALPHA (0.92) backings
+      let diffStart = 0;
+      while (
+        diffStart < baseG.ops.length &&
+        diffStart < g.ops.length &&
+        g.ops[diffStart]!.op === baseG.ops[diffStart]!.op &&
+        g.ops[diffStart]!.color === baseG.ops[diffStart]!.color &&
+        Math.abs(g.ops[diffStart]!.alpha - baseG.ops[diffStart]!.alpha) < 1e-6
+      ) {
+        diffStart += 1;
+      }
+      const teleOps = g.ops.slice(diffStart);
+      // Sightline beams (Pass-3) & r+10 progress arc (Pass-4b) follow the 0x0b0e14 @ BOSS_HIGH_CONTRAST_BACKING_ALPHA (0.92) backings (strict 2-Pass)
       const beamBackIdx = teleOps.findIndex(
         (o) =>
           o.op === 'tri' &&
@@ -1011,9 +1019,24 @@ describe('Commit #89G R58-C3-1 Sites 1, 3, 4, 5, 6: monotonic 0%->1%->100% smoot
           Math.abs(o.alpha - BOSS_HIGH_CONTRAST_BACKING_ALPHA) < 0.005,
       );
       expect(beamBackIdx, `fi=${fi}: barrage sightline backing found`).toBeGreaterThanOrEqual(0);
-      const beamOp = teleOps
-        .slice(beamBackIdx + 1)
-        .find((o) => o.op === 'tri' && o.color !== 0x0b0e14 && o.color !== BOSS_RING_BACKING_COLOR);
+      const afterBackOps = teleOps.slice(beamBackIdx + 1);
+      // Pass-3 sightline beam spans down to DEFENSE_LINE_Y (820) from Boss body
+      const beamOp = afterBackOps.find(
+        (o) =>
+          o.op === 'tri' &&
+          o.color !== 0x0b0e14 &&
+          o.color !== BOSS_RING_BACKING_COLOR &&
+          Math.max(o.y!, o.y1!, o.y2!) >= DEFENSE_LINE_Y - 6 &&
+          Math.min(o.y!, o.y1!, o.y2!) < DEFENSE_LINE_Y - 16,
+      );
+      // Pass-4b ranged_barrage r+10 progress arc sits around Boss body (cy = 420, well above defense-line crossbars)
+      const arcOp = afterBackOps.find(
+        (o) =>
+          o.op === 'tri' &&
+          o.color !== 0x0b0e14 &&
+          o.color !== BOSS_RING_BACKING_COLOR &&
+          Math.max(o.y!, o.y1!, o.y2!) < DEFENSE_LINE_Y - 16,
+      );
       expect(arcOp, `fi=${fi}: barrage arc fg found`).toBeDefined();
       expect(beamOp, `fi=${fi}: barrage sightline fg found`).toBeDefined();
       return { arc: arcOp!, beam: beamOp! };

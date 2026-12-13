@@ -188,7 +188,7 @@ export interface TurretFeelProfile {
 }
 
 /** Anti-motion-sickness and tactile budget ceilings aligned with src/render/config.ts. */
-export const TURRET_FEEL_SAFETY_CAPS = Object.freeze({
+export const TURRET_FEEL_SAFETY_CAPS = /*#__PURE__*/ Object.freeze({
   maxRecoilImpulsePx: 14,
   minHitstopMs: 30,
   maxHitstopMs: 60,
@@ -588,149 +588,44 @@ function clampBetween(value: number, a: number, b: number): number {
   return a <= b ? clamp(value, a, b) : clamp(value, b, a);
 }
 
-function clipPolyMinX(
+function clipPolyAxis(
   inBuf: Float64Array,
   inCount: number,
-  boundX: number,
+  plane: 0 | 1 | 2 | 3,
+  bound: number,
   outBuf: Float64Array,
 ): number {
+  const isX = plane < 2;
+  const isMin = (plane & 1) === 0;
   let outCount = 0;
   let px = inBuf[(inCount - 1) * 2]!;
   let py = inBuf[(inCount - 1) * 2 + 1]!;
-  let pIn = px >= boundX;
+  let pp = isX ? px : py;
+  let pIn = isMin ? pp >= bound : pp <= bound;
   for (let i = 0; i < inCount; i += 1) {
     const cx = inBuf[i * 2]!;
     const cy = inBuf[i * 2 + 1]!;
-    const cIn = cx >= boundX;
+    const cp = isX ? cx : cy;
+    const cIn = isMin ? cp >= bound : cp <= bound;
     if (cIn) {
-      if (!pIn && cx > boundX) {
-        const t = clamp01((boundX - px) / (cx - px));
-        outBuf[outCount * 2] = boundX;
-        outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+      if (!pIn && (isMin ? cp > bound : cp < bound)) {
+        const t = clamp01((bound - pp) / (cp - pp));
+        outBuf[outCount * 2] = isX ? bound : clampBetween(px + (cx - px) * t, px, cx);
+        outBuf[outCount * 2 + 1] = isX ? clampBetween(py + (cy - py) * t, py, cy) : bound;
         outCount += 1;
       }
       outBuf[outCount * 2] = cx;
       outBuf[outCount * 2 + 1] = cy;
       outCount += 1;
-    } else if (pIn && px > boundX) {
-      const t = clamp01((boundX - px) / (cx - px));
-      outBuf[outCount * 2] = boundX;
-      outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+    } else if (pIn && (isMin ? pp > bound : pp < bound)) {
+      const t = clamp01((bound - pp) / (cp - pp));
+      outBuf[outCount * 2] = isX ? bound : clampBetween(px + (cx - px) * t, px, cx);
+      outBuf[outCount * 2 + 1] = isX ? clampBetween(py + (cy - py) * t, py, cy) : bound;
       outCount += 1;
     }
     px = cx;
     py = cy;
-    pIn = cIn;
-  }
-  return outCount;
-}
-
-function clipPolyMaxX(
-  inBuf: Float64Array,
-  inCount: number,
-  boundX: number,
-  outBuf: Float64Array,
-): number {
-  let outCount = 0;
-  let px = inBuf[(inCount - 1) * 2]!;
-  let py = inBuf[(inCount - 1) * 2 + 1]!;
-  let pIn = px <= boundX;
-  for (let i = 0; i < inCount; i += 1) {
-    const cx = inBuf[i * 2]!;
-    const cy = inBuf[i * 2 + 1]!;
-    const cIn = cx <= boundX;
-    if (cIn) {
-      if (!pIn && cx < boundX) {
-        const t = clamp01((boundX - px) / (cx - px));
-        outBuf[outCount * 2] = boundX;
-        outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
-        outCount += 1;
-      }
-      outBuf[outCount * 2] = cx;
-      outBuf[outCount * 2 + 1] = cy;
-      outCount += 1;
-    } else if (pIn && px < boundX) {
-      const t = clamp01((boundX - px) / (cx - px));
-      outBuf[outCount * 2] = boundX;
-      outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
-      outCount += 1;
-    }
-    px = cx;
-    py = cy;
-    pIn = cIn;
-  }
-  return outCount;
-}
-
-function clipPolyMinY(
-  inBuf: Float64Array,
-  inCount: number,
-  boundY: number,
-  outBuf: Float64Array,
-): number {
-  let outCount = 0;
-  let px = inBuf[(inCount - 1) * 2]!;
-  let py = inBuf[(inCount - 1) * 2 + 1]!;
-  let pIn = py >= boundY;
-  for (let i = 0; i < inCount; i += 1) {
-    const cx = inBuf[i * 2]!;
-    const cy = inBuf[i * 2 + 1]!;
-    const cIn = cy >= boundY;
-    if (cIn) {
-      if (!pIn && cy > boundY) {
-        const t = clamp01((boundY - py) / (cy - py));
-        outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
-        outBuf[outCount * 2 + 1] = boundY;
-        outCount += 1;
-      }
-      outBuf[outCount * 2] = cx;
-      outBuf[outCount * 2 + 1] = cy;
-      outCount += 1;
-    } else if (pIn && py > boundY) {
-      const t = clamp01((boundY - py) / (cy - py));
-      outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
-      outBuf[outCount * 2 + 1] = boundY;
-      outCount += 1;
-    }
-    px = cx;
-    py = cy;
-    pIn = cIn;
-  }
-  return outCount;
-}
-
-function clipPolyMaxY(
-  inBuf: Float64Array,
-  inCount: number,
-  boundY: number,
-  outBuf: Float64Array,
-): number {
-  let outCount = 0;
-  let px = inBuf[(inCount - 1) * 2]!;
-  let py = inBuf[(inCount - 1) * 2 + 1]!;
-  let pIn = py <= boundY;
-  for (let i = 0; i < inCount; i += 1) {
-    const cx = inBuf[i * 2]!;
-    const cy = inBuf[i * 2 + 1]!;
-    const cIn = cy <= boundY;
-    if (cIn) {
-      if (!pIn && cy < boundY) {
-        const t = clamp01((boundY - py) / (cy - py));
-        outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
-        outBuf[outCount * 2 + 1] = boundY;
-        outCount += 1;
-      }
-      outBuf[outCount * 2] = cx;
-      outBuf[outCount * 2 + 1] = cy;
-      outCount += 1;
-    } else if (pIn && py < boundY) {
-      const t = clamp01((boundY - py) / (cy - py));
-      outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
-      outBuf[outCount * 2 + 1] = boundY;
-      outCount += 1;
-    }
-    px = cx;
-    py = cy;
+    pp = cp;
     pIn = cIn;
   }
   return outCount;
@@ -794,7 +689,7 @@ export function fillClippedTriangle(
   let next = CLIP_TRI_BUF_B;
 
   if (tMinX < minX) {
-    count = clipPolyMinX(cur, count, minX, next);
+    count = clipPolyAxis(cur, count, 0, minX, next);
     if (count < 3) {
       return;
     }
@@ -803,7 +698,7 @@ export function fillClippedTriangle(
     next = tmp;
   }
   if (tMaxX > maxX) {
-    count = clipPolyMaxX(cur, count, maxX, next);
+    count = clipPolyAxis(cur, count, 1, maxX, next);
     if (count < 3) {
       return;
     }
@@ -812,7 +707,7 @@ export function fillClippedTriangle(
     next = tmp;
   }
   if (tMinY < minY) {
-    count = clipPolyMinY(cur, count, minY, next);
+    count = clipPolyAxis(cur, count, 2, minY, next);
     if (count < 3) {
       return;
     }
@@ -821,7 +716,7 @@ export function fillClippedTriangle(
     next = tmp;
   }
   if (tMaxY > maxY) {
-    count = clipPolyMaxY(cur, count, maxY, next);
+    count = clipPolyAxis(cur, count, 3, maxY, next);
     if (count < 3) {
       return;
     }
@@ -2345,6 +2240,45 @@ export function drawDeliveryProjectile(
   }
 }
 
+function populateBurnSlagVeins(
+  x: number,
+  y: number,
+  radius: number,
+  craterRot: number,
+  innerCraterLimit: number,
+  maxVeinW: number,
+): void {
+  for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
+    const off = v * 7;
+    const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
+    const rawR0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
+    const rawR1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
+    const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
+    const rawR2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
+    const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
+    const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
+    const recessW1 = Math.min(coreW + 2.2, maxVeinW);
+    const recessW2 = Math.min(coreW + 1.8, maxVeinW);
+    const maxMidR = Math.max(0, innerCraterLimit - recessW1 * 0.5);
+    const maxTipR = Math.max(0, innerCraterLimit - recessW2 * 0.5);
+    const veinScale = Math.min(
+      1,
+      rawR1 > 0 ? maxMidR / rawR1 : 1,
+      rawR2 > 0 ? maxTipR / rawR2 : 1,
+    );
+    const r0 = rawR0 * veinScale;
+    const r1 = rawR1 * veinScale;
+    const r2 = rawR2 * veinScale;
+    BURN_SLAG_VEIN_SCRATCH[off] = x + Math.cos(baseAngle) * r0;
+    BURN_SLAG_VEIN_SCRATCH[off + 1] = y + Math.sin(baseAngle) * r0;
+    BURN_SLAG_VEIN_SCRATCH[off + 2] = x + Math.cos(a1) * r1;
+    BURN_SLAG_VEIN_SCRATCH[off + 3] = y + Math.sin(a1) * r1;
+    BURN_SLAG_VEIN_SCRATCH[off + 4] = x + Math.cos(a2) * r2;
+    BURN_SLAG_VEIN_SCRATCH[off + 5] = y + Math.sin(a2) * r2;
+    BURN_SLAG_VEIN_SCRATCH[off + 6] = coreW;
+  }
+}
+
 /**
  * Renders cinderlob's persistent ground scorch/burn zone with dark charred base,
  * WCAG-safe pulsing ember rim (>= 3.0:1 over #25282f, monotonic 0% <= 50% <= 100%),
@@ -2459,46 +2393,13 @@ export function drawBurnZone(
       if (recessAlpha > 0) {
         setPendingFillStyle(BURN_CHAR_OUTER, recessAlpha);
       }
-      for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
-        const off = v * 7;
-        const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
-        const rawR0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
-        const rawR1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
-        const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
-        const rawR2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
-        const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
-        const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
-        const recessW1 = Math.min(coreW + 2.2, maxVeinW);
-        const recessW2 = Math.min(coreW + 1.8, maxVeinW);
-        const maxMidR = Math.max(0, innerCraterLimit - recessW1 * 0.5);
-        const maxTipR = Math.max(0, innerCraterLimit - recessW2 * 0.5);
-        const veinScale = Math.min(
-          1,
-          rawR1 > 0 ? maxMidR / rawR1 : 1,
-          rawR2 > 0 ? maxTipR / rawR2 : 1,
-        );
-        const r0 = rawR0 * veinScale;
-        const r1 = rawR1 * veinScale;
-        const r2 = rawR2 * veinScale;
-
-        const p0x = x + Math.cos(baseAngle) * r0;
-        const p0y = y + Math.sin(baseAngle) * r0;
-        const p1x = x + Math.cos(a1) * r1;
-        const p1y = y + Math.sin(a1) * r1;
-        const p2x = x + Math.cos(a2) * r2;
-        const p2y = y + Math.sin(a2) * r2;
-
-        BURN_SLAG_VEIN_SCRATCH[off] = p0x;
-        BURN_SLAG_VEIN_SCRATCH[off + 1] = p0y;
-        BURN_SLAG_VEIN_SCRATCH[off + 2] = p1x;
-        BURN_SLAG_VEIN_SCRATCH[off + 3] = p1y;
-        BURN_SLAG_VEIN_SCRATCH[off + 4] = p2x;
-        BURN_SLAG_VEIN_SCRATCH[off + 5] = p2y;
-        BURN_SLAG_VEIN_SCRATCH[off + 6] = coreW;
-
-        if (recessAlpha > 0) {
-          fillThickLineStyled(g, p0x, p0y, p1x, p1y, recessW1);
-          fillThickLineStyled(g, p1x, p1y, p2x, p2y, recessW2);
+      populateBurnSlagVeins(x, y, radius, craterRot, innerCraterLimit, maxVeinW);
+      if (recessAlpha > 0) {
+        for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
+          const off = v * 7;
+          const coreW = BURN_SLAG_VEIN_SCRATCH[off + 6]!;
+          fillThickLineStyled(g, BURN_SLAG_VEIN_SCRATCH[off]!, BURN_SLAG_VEIN_SCRATCH[off + 1]!, BURN_SLAG_VEIN_SCRATCH[off + 2]!, BURN_SLAG_VEIN_SCRATCH[off + 3]!, Math.min(coreW + 2.2, maxVeinW));
+          fillThickLineStyled(g, BURN_SLAG_VEIN_SCRATCH[off + 2]!, BURN_SLAG_VEIN_SCRATCH[off + 3]!, BURN_SLAG_VEIN_SCRATCH[off + 4]!, BURN_SLAG_VEIN_SCRATCH[off + 5]!, Math.min(coreW + 1.8, maxVeinW));
         }
       }
 
@@ -2527,36 +2428,7 @@ export function drawBurnZone(
     const veinCoreAlpha = tone.rimAlpha * 0.92;
     const veinTipAlpha = tone.rimAlpha * 0.86;
     if (!drawBacking && (veinCoreAlpha > 0 || veinTipAlpha > 0)) {
-      for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
-        const off = v * 7;
-        const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
-        const rawR0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
-        const rawR1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
-        const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
-        const rawR2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
-        const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
-        const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
-        const recessW1 = Math.min(coreW + 2.2, maxVeinW);
-        const recessW2 = Math.min(coreW + 1.8, maxVeinW);
-        const maxMidR = Math.max(0, innerCraterLimit - recessW1 * 0.5);
-        const maxTipR = Math.max(0, innerCraterLimit - recessW2 * 0.5);
-        const veinScale = Math.min(
-          1,
-          rawR1 > 0 ? maxMidR / rawR1 : 1,
-          rawR2 > 0 ? maxTipR / rawR2 : 1,
-        );
-        const r0 = rawR0 * veinScale;
-        const r1 = rawR1 * veinScale;
-        const r2 = rawR2 * veinScale;
-
-        BURN_SLAG_VEIN_SCRATCH[off] = x + Math.cos(baseAngle) * r0;
-        BURN_SLAG_VEIN_SCRATCH[off + 1] = y + Math.sin(baseAngle) * r0;
-        BURN_SLAG_VEIN_SCRATCH[off + 2] = x + Math.cos(a1) * r1;
-        BURN_SLAG_VEIN_SCRATCH[off + 3] = y + Math.sin(a1) * r1;
-        BURN_SLAG_VEIN_SCRATCH[off + 4] = x + Math.cos(a2) * r2;
-        BURN_SLAG_VEIN_SCRATCH[off + 5] = y + Math.sin(a2) * r2;
-        BURN_SLAG_VEIN_SCRATCH[off + 6] = coreW;
-      }
+      populateBurnSlagVeins(x, y, radius, craterRot, innerCraterLimit, maxVeinW);
     }
     if (veinCoreAlpha > 0) {
       setPendingFillStyle(tone.rimColor, veinCoreAlpha);
@@ -2951,28 +2823,28 @@ function emitClippedConvexPolyCanvas2D(
       return;
     }
     if (pMinX < activeClipMinX) {
-      count = clipPolyMinX(cur, count, activeClipMinX, next);
+      count = clipPolyAxis(cur, count, 0, activeClipMinX, next);
       if (count < 3) return;
       const tmp = cur;
       cur = next;
       next = tmp;
     }
     if (pMaxX > activeClipMaxX) {
-      count = clipPolyMaxX(cur, count, activeClipMaxX, next);
+      count = clipPolyAxis(cur, count, 1, activeClipMaxX, next);
       if (count < 3) return;
       const tmp = cur;
       cur = next;
       next = tmp;
     }
     if (pMinY < activeClipMinY) {
-      count = clipPolyMinY(cur, count, activeClipMinY, next);
+      count = clipPolyAxis(cur, count, 2, activeClipMinY, next);
       if (count < 3) return;
       const tmp = cur;
       cur = next;
       next = tmp;
     }
     if (pMaxY > activeClipMaxY) {
-      count = clipPolyMaxY(cur, count, activeClipMaxY, next);
+      count = clipPolyAxis(cur, count, 3, activeClipMaxY, next);
       if (count < 3) return;
       const tmp = cur;
       cur = next;

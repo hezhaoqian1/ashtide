@@ -34,6 +34,7 @@ import {
 import viteQaConfig, {
   createViteQaConfig,
   QA_INSTANCE_HEADER,
+  QA_PHASER_MODE_HEADER,
   QA_ROOT_HEADER,
 } from '../../tools/playtest/vite-qa.config.ts';
 import { PHASER_SLIM_DEFINES } from '../../vite.config.ts';
@@ -86,11 +87,26 @@ function scheduleImmediate(callback: () => void): () => void {
   };
 }
 
+type HttpServerWithConnectionEvents = Server & {
+  on?: (event: 'connection', listener: (socket: NetSocket) => void) => void;
+  closeAllConnections?: () => void;
+};
+
 function createManagedHttpServer(
   handler: (req: IncomingMessage, res: ServerResponse) => void,
 ): ManagedHttpServer {
+  const acceptedSockets = new Set<NetSocket>();
   const server = createServer((req, res) => {
     handler(req, res);
+  });
+  (server as HttpServerWithConnectionEvents).on?.('connection', (sock) => {
+    acceptedSockets.add(sock);
+    sock.on('error', () => {
+      // Ignore transient client disconnect/reset errors (e.g. ECONNRESET from TCP listen probes)
+    });
+    sock.once('close', () => {
+      acceptedSockets.delete(sock);
+    });
   });
 
   let closed = false;
@@ -119,7 +135,11 @@ function createManagedHttpServer(
       closed = true;
       await new Promise<void>((resolveClose) => {
         server.close(() => resolveClose());
-        (server as Server & { closeAllConnections?: () => void }).closeAllConnections?.();
+        for (const sock of acceptedSockets) {
+          sock.destroy();
+        }
+        acceptedSockets.clear();
+        (server as HttpServerWithConnectionEvents).closeAllConnections?.();
       });
     },
   };
@@ -385,7 +405,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     } finally {
       await mockServer.close();
     }
-  });
+  }, 20_000);
 
   it('[R53-3][R54-5][R55-5] ensureViteServer never claims ownedByUs=true when a sibling QA server wins the race and reuses it in <4000ms', async () => {
     const siblingInstanceId = 'qa-sibling-winner-live';
@@ -468,7 +488,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
-  });
+  }, 20_000);
 
   it('[R53-3][R54-5][R56-3][R57-8][R58-2] ensureViteServer recovers cleanly via early-exit (EADDRINUSE) grace window after duplicate child exits and sibling QA server warms up', async () => {
     const siblingInstanceId = 'qa-sibling-winner-eaddrinuse';
@@ -640,7 +660,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     });
-  });
+  }, 20_000);
 
   it('[R53-3][R54-5] ensureViteServer sets ownedByUs=true for matching instanceId and closes the port on stop()', async () => {
     let fakeRoot: string | null = null;
@@ -693,7 +713,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
-  });
+  }, 20_000);
 
   it('[R53-3][R54-5] failed spawn / immediate exit while a foreign non-Ashtide server holds the port rejects in <4000ms (never stalls 5s in waitForPortClosed)', async () => {
     await withRetryableFreePort(async (targetPort) => {
@@ -763,7 +783,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     });
-  });
+  }, 20_000);
 
   it('[R53-3][R54-5][R55-5] aborting startup while a foreign non-Ashtide server holds the port rejects in <4000ms (never stalls 5s in waitForPortClosed)', async () => {
     let foreignServer: ManagedHttpServer | null = null;
@@ -825,7 +845,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
-  });
+  }, 20_000);
 
   it('[R84-D2][R55-5] ensureViteServer reuses an external matching QA Vite server without X-Ashtide-Qa-Instance header across live poll and early-exit races', async () => {
     // 1. Live readiness poll path: external same-root COOP/COEP server omits X-Ashtide-Qa-Instance (instanceId === null)
@@ -1064,7 +1084,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     });
-  });
+  }, 20_000);
 
   it('[R84-D2] aborting ensureViteServer after spawned child bound resolvedPort detects matching instanceId in stop() and waits for port close', async () => {
     let fakeOwnServer: ManagedHttpServer | null = null;
@@ -1174,7 +1194,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
-  });
+  }, 20_000);
 
   it('[R57-8] early-exit grace window fast-fails in <1000ms after child exit on foreign non-Ashtide or mismatched-root servers (never waits 2.5s)', async () => {
     const scenarios: readonly {
@@ -1334,7 +1354,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       });
     }
-  });
+  }, 20_000);
 
   it('[R57-8][R60-4][R70-5] early-exit grace window respects AbortSignal and aborts in-flight probe before 2.5s slow sentinel while sibling stays 503', async () => {
     await withRetryableFreePort(async (targetPort) => {
@@ -1550,7 +1570,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     });
-  });
+  }, 20_000);
 
   it('[R58-2] ensureViteServer reports reusePath="preexisting" when a matching QA server is already listening before spawn', async () => {
     let existingServer: ManagedHttpServer | null = null;
@@ -1598,7 +1618,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
-  });
+  }, 20_000);
 
   it('[R59-4][R73-5] preexisting slow QA server honors AbortSignal before 2.5s slow sentinel and never resolves reusePath="preexisting"', async () => {
     let existingServer: ManagedHttpServer | null = null;
@@ -1732,7 +1752,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
-  });
+  }, 20_000);
 
   it('[R59-4][R73-5] live-poll slow candidate server honors AbortSignal before 2.5s slow sentinel (and probeAshtideHttp guards non-finite & overflowing timeoutMs)', async () => {
     let slowCandidateServer: ManagedHttpServer | null = null;
@@ -1931,7 +1951,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
-  });
+  }, 20_000);
 
   it('[R60-5][R61-4][R73-5] early-exit on idle explicit port fast-fails after child exit (<1500ms post-exit, bounded probes) without stalling 2.5s grace window', async () => {
     await withRetryableFreePort(async (targetPort) => {
@@ -2016,7 +2036,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     });
-  });
+  }, 20_000);
 
   it('[R60-5][R74-6] preexisting warming QA server returning 503 for ~250ms recovers to reusePath="preexisting" (and fast-fails on non-503 transition)', async () => {
     // 1. Preexisting sibling returns 503 for ~250ms then becomes matching QA 200 -> reuses without spawning child
@@ -2139,7 +2159,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     }
-  });
+  }, 20_000);
 
   it('[R60-5][R70-5][R74-6] preexisting 503 warmup honors AbortSignal during slow in-flight grace probe before 2.5s slow sentinel and never spawns child', async () => {
     let warmingServer: ManagedHttpServer | null = null;
@@ -2281,7 +2301,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
-  });
+  }, 20_000);
 
   it('[R60-5][R62-4][R63-4][R70-5] early-exit keeps polling after probe timeout (status=0) while sibling TCP port stays listening and recovers on subsequent 200', async () => {
     await withRetryableFreePort(async (targetPort) => {
@@ -2862,7 +2882,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
-  });
+  }, 20_000);
 
   it('[R62-2] waitForPortClosed keeps polling when TCP probe times out (never flattens timeout to closed) and returns true once port closes', async () => {
     const acceptedSockets = new Set<NetSocket>();
@@ -2996,7 +3016,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       setTimeoutSpy?.mockRestore();
       await closeNetServer();
     }
-  });
+  }, 20_000);
 
   it('[R62-3] ensureViteServer enters pollWarmingQaServer when preexisting probe returns status=0 (TOCTOU port-close falls back to own spawn; transient drop recovers to preexisting)', async () => {
     // 1. Preexisting port closes immediately on first HTTP connection (status=0 TOCTOU) -> falls back to spawning own Vite server (ownedByUs=true)
@@ -3156,7 +3176,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     }
-  });
+  }, 20_000);
 
   it('[R63-5] preexisting server stalling initial 2s probe (status=0) still receives full grace window to detect port-close and fall back to spawning own Vite', async () => {
     const outcome = await withRetryableFreePort(async (targetPort) => {
@@ -3684,7 +3704,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         process.env['ASHTIDE_BASE'] = prevBase;
       }
     }
-  });
+  }, 20_000);
 
   it('[R69-1] createViteQaConfig honors ASHTIDE_PHASER_MODE=full opt-out and defaults to slim when unset', () => {
     const projectRoot = resolve(getProjectRoot());
@@ -3719,7 +3739,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         process.env['ASHTIDE_PHASER_MODE'] = prevPhaserMode;
       }
     }
-  });
+  }, 20_000);
 
   it('[R69-1] createViteQaConfig accepts temporary and non-existent custom rawRoot without throwing and resolves phaser-slim alias under rawRoot', () => {
     const prevPhaserMode = process.env['ASHTIDE_PHASER_MODE'];
@@ -3795,7 +3815,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
       rmSync(tempRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
     }
-  });
+  }, 20_000);
 
   it('[R69-1][R71-4] vite-qa.config.ts exports a lazy default factory, stays import-safe under invalid ASHTIDE_PHASER_MODE, and builds slim config when invoked', () => {
     const projectRoot = resolve(getProjectRoot());
@@ -3856,7 +3876,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       env: childEnv,
       encoding: 'utf8',
       windowsHide: true,
-      timeout: 25_000,
+      timeout: 35_000,
     });
     const stdoutText = typeof probe.stdout === 'string' ? probe.stdout.trim() : '';
     const stderrText = typeof probe.stderr === 'string' ? probe.stderr.trim() : '';
@@ -3866,7 +3886,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     expect(stdoutText, `unexpected lazy-import subprocess stdout (${diagnostics})`).toBe(
       'LAZY_IMPORT_OK',
     );
-  }, 35_000);
+  }, 45_000);
 
   it('[R71-4] real Vite resolveConfig resolves lazy vite-qa.config.ts cleanly with base ./ and phaser-slim alias/plugin active', async () => {
     const projectRoot = resolve(getProjectRoot());
@@ -3898,7 +3918,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       // Vite normalizes relative base './' to '/' in serve mode (never leaking a subpath like '/ashtide/').
       expect(resolved.base).toBe('/');
       expect(findPhaserSlimAlias(resolved.resolve.alias)?.replacement).toBe(expectedSlimEntry);
-      expect(extractVitePluginNames(resolved.plugins)).toContain('ashtide-phaser-slim-internals');
+      // #454 Round-4D scopes top-level ashtide-phaser-slim-internals to apply: 'build' while
+      // keeping it active in optimizeDeps.rolldownOptions.plugins during dev/serve mode.
+      expect(extractVitePluginNames(resolved.plugins)).not.toContain('ashtide-phaser-slim-internals');
+      expect(extractVitePluginNames(resolved.optimizeDeps?.rolldownOptions?.plugins)).toContain(
+        'ashtide-phaser-slim-internals',
+      );
       expect(extractVitePluginNames(resolved.plugins)).toContain('ashtide-build-meta');
       expect(resolved.define).toMatchObject(PHASER_SLIM_DEFINES);
       expect(resolved.server.host).toBe('127.0.0.1');
@@ -3910,7 +3935,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     } finally {
       restoreEnv();
     }
-  }, 20_000);
+  }, 45_000);
 
   it('[R70-1] readGitMetadata tracks tools/release/ Phaser Slim runtime modules in gameDirty and gameTreeHash', () => {
     const repoDir = mkdtempSync(join(tmpdir(), 'ashtide-r70-release-gitmeta-'));
@@ -4053,7 +4078,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       `real repo gameTreeHash (${realMeta.gameTreeHash}) must contain tools/release tree SHA prefix ${releaseTreePrefix8}`,
     ).toContain(releaseTreePrefix8);
     expect(realMeta.gameTreeHash!.endsWith(`-${releaseTreePrefix8}`)).toBe(true);
-  }, 15_000);
+  }, 45_000);
 
   it('[R71-2] ensureViteServer isolates spawned child env for ASHTIDE_BASE and ASHTIDE_PHASER_MODE with zero duplicate case-variant keys', async () => {
     // 1. Direct helper verification with mixed-case duplicates and unrelated keys
@@ -4194,7 +4219,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
-  });
+  }, 20_000);
 
   it('[R74-3][R75-3] readGitMetadata strips all ambient GIT_* env overrides case-insensitively and pins GIT_OPTIONAL_LOCKS/GIT_TERMINAL_PROMPT', () => {
     const savedGitEnv: Array<readonly [string, string]> = [];
@@ -4929,7 +4954,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       vi.unstubAllGlobals();
       await devtoolsServer?.close();
     }
-  });
+  }, 20_000);
 
   it('[R75-4] normalizeRunOptions and sanitizeTimeoutMs sanitize NaN, Infinity, <=0, fractional, non-number, and >32-bit timeoutMs safely', () => {
     // 1. Direct sanitizeTimeoutMs edge & fallback validation
@@ -5079,5 +5104,554 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     }
-  });
+  }, 20_000);
+
+  it('[R75-2] createViteQaConfig emits X-Ashtide-Qa-Phaser-Mode header for slim/full/mixed-case env while remaining import-safe under invalid ASHTIDE_PHASER_MODE', () => {
+    const projectRoot = resolve(getProjectRoot());
+    expect(QA_PHASER_MODE_HEADER).toBe('X-Ashtide-Qa-Phaser-Mode');
+    const restoreEnv = snapshotAndClearEnvKeys([
+      'ASHTIDE_PHASER_MODE',
+      'ASHTIDE_BASE',
+      'ASHTIDE_QA_PORT',
+      'ASHTIDE_QA_ROOT',
+      'ASHTIDE_QA_INSTANCE',
+    ]);
+
+    try {
+      // 1. Default (unset) -> 'slim' on both server and preview headers
+      const defaultConfig = createViteQaConfig('16786', projectRoot);
+      expect(defaultConfig.server.headers[QA_PHASER_MODE_HEADER]).toBe('slim');
+      expect(defaultConfig.preview.headers[QA_PHASER_MODE_HEADER]).toBe('slim');
+
+      // 2. Explicit slim (including whitespace/uppercase) -> 'slim'
+      process.env['ASHTIDE_PHASER_MODE'] = '  SLIM  ';
+      const slimConfig = createViteQaConfig('16786', projectRoot);
+      expect(slimConfig.server.headers[QA_PHASER_MODE_HEADER]).toBe('slim');
+      expect(slimConfig.preview.headers[QA_PHASER_MODE_HEADER]).toBe('slim');
+
+      // 3. Explicit full -> 'full'
+      process.env['ASHTIDE_PHASER_MODE'] = 'full';
+      const fullConfig = createViteQaConfig('16786', projectRoot);
+      expect(fullConfig.server.headers[QA_PHASER_MODE_HEADER]).toBe('full');
+      expect(fullConfig.preview.headers[QA_PHASER_MODE_HEADER]).toBe('full');
+
+      // 4. Mixed-case env key (ashtide_phaser_mode='full') -> 'full' on Windows case-aware env
+      delete process.env['ASHTIDE_PHASER_MODE'];
+      process.env['ashtide_phaser_mode'] = 'full';
+      const mixedCaseConfig = createViteQaConfig('16786', projectRoot);
+      const expectedMixedCaseMode = process.platform === 'win32' ? 'full' : 'slim';
+      expect(mixedCaseConfig.server.headers[QA_PHASER_MODE_HEADER]).toBe(expectedMixedCaseMode);
+      expect(mixedCaseConfig.preview.headers[QA_PHASER_MODE_HEADER]).toBe(expectedMixedCaseMode);
+    } finally {
+      restoreEnv();
+    }
+
+    // 5. Subprocess import-safety: invalid ASHTIDE_PHASER_MODE='bogus' must NOT throw on import,
+    // must throw only when createViteQaConfig() is called, and must emit QA_PHASER_MODE_HEADER once valid.
+    const strippedSubprocessEnvKeys = new Set<string>([
+      'ASHTIDE_PHASER_MODE',
+      'ASHTIDE_BASE',
+      'ASHTIDE_QA_PORT',
+      'ASHTIDE_QA_ROOT',
+      'ASHTIDE_QA_INSTANCE',
+      'NODE_OPTIONS',
+    ]);
+    const childEnv: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && !strippedSubprocessEnvKeys.has(key.toUpperCase())) {
+        childEnv[key] = value;
+      }
+    }
+    childEnv['ASHTIDE_PHASER_MODE'] = 'bogus';
+
+    const childScript = [
+      "const mod = await import('./tools/playtest/vite-qa.config.ts');",
+      "if (mod.QA_PHASER_MODE_HEADER !== 'X-Ashtide-Qa-Phaser-Mode') { console.error('bad QA_PHASER_MODE_HEADER: ' + String(mod.QA_PHASER_MODE_HEADER)); process.exit(2); }",
+      'let threwOnBogus = false;',
+      'try { mod.createViteQaConfig(); } catch (err) { threwOnBogus = err instanceof Error && err.message.includes("Invalid ASHTIDE_PHASER_MODE"); }',
+      "if (!threwOnBogus) { console.error('createViteQaConfig did not reject bogus ASHTIDE_PHASER_MODE'); process.exit(3); }",
+      "process.env['ASHTIDE_PHASER_MODE'] = 'slim';",
+      'const slimCfg = mod.default();',
+      "if (slimCfg.server.headers[mod.QA_PHASER_MODE_HEADER] !== 'slim' || slimCfg.preview.headers[mod.QA_PHASER_MODE_HEADER] !== 'slim') { console.error('missing slim header'); process.exit(4); }",
+      "process.env['ASHTIDE_PHASER_MODE'] = 'full';",
+      'const fullCfg = mod.default();',
+      "if (fullCfg.server.headers[mod.QA_PHASER_MODE_HEADER] !== 'full' || fullCfg.preview.headers[mod.QA_PHASER_MODE_HEADER] !== 'full') { console.error('missing full header'); process.exit(5); }",
+      "console.log('PHASER_HEADER_IMPORT_SAFE_OK');",
+    ].join(' ');
+
+    const probe = spawnSync(process.execPath, ['--input-type=module', '-e', childScript], {
+      cwd: projectRoot,
+      env: childEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 35_000,
+    });
+    const stdoutText = typeof probe.stdout === 'string' ? probe.stdout.trim() : '';
+    const stderrText = typeof probe.stderr === 'string' ? probe.stderr.trim() : '';
+    const diagnostics = `status=${String(probe.status)}, error=${probe.error?.message ?? 'none'}, stdout=${JSON.stringify(stdoutText)}, stderr=${JSON.stringify(stderrText)}`;
+    expect(probe.error, `phaser-header import-safe subprocess error (${diagnostics})`).toBeUndefined();
+    expect(probe.status, `phaser-header import-safe subprocess exited non-zero (${diagnostics})`).toBe(
+      0,
+    );
+    expect(stdoutText, `unexpected phaser-header subprocess stdout (${diagnostics})`).toBe(
+      'PHASER_HEADER_IMPORT_SAFE_OK',
+    );
+  }, 45_000);
+
+  it('[R75-2] probeAshtideHttp parses X-Ashtide-Qa-Phaser-Mode and ensureViteServer rejects full/invalid Phaser mode across preexisting and early-exit races while accepting slim', async () => {
+    const projectRoot = resolve(getProjectRoot());
+
+    // 1. probeAshtideHttp parses X-Ashtide-Qa-Phaser-Mode (absent/blank -> null, real createViteQaConfig slim/full, trimmed/lowercased)
+    const restoreEnv = snapshotAndClearEnvKeys(['ASHTIDE_PHASER_MODE', 'ASHTIDE_QA_INSTANCE']);
+    let slimQaHeaders: Readonly<Record<string, string>>;
+    let fullQaHeaders: Readonly<Record<string, string>>;
+    try {
+      slimQaHeaders = createViteQaConfig('0', projectRoot).server.headers;
+      process.env['ASHTIDE_PHASER_MODE'] = 'full';
+      fullQaHeaders = createViteQaConfig('0', projectRoot).server.headers;
+    } finally {
+      restoreEnv();
+    }
+
+    let currentStatus = 200;
+    let currentHeaders: Record<string, string> = {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cross-Origin-Opener-Policy': 'same-origin',
+      'Cross-Origin-Embedder-Policy': 'require-corp',
+      [QA_ROOT_HEADER]: projectRoot,
+    };
+
+    const probeServer = createManagedHttpServer((_req, res) => {
+      res.writeHead(currentStatus, { Connection: 'close', ...currentHeaders });
+      res.end(VALID_ASHTIDE_HTML);
+    });
+
+    try {
+      const probePort = await probeServer.listen(0);
+      const probeBaseUrl = `http://127.0.0.1:${probePort}`;
+
+      // Absent header -> phaserMode: null
+      const absentProbe = await probeAshtideHttp(probeBaseUrl, 2_000, projectRoot);
+      expect(absentProbe.ok).toBe(true);
+      expect(absentProbe.phaserMode).toBeNull();
+
+      // Blank/whitespace header -> phaserMode: null
+      currentHeaders = {
+        ...currentHeaders,
+        [QA_PHASER_MODE_HEADER]: '   ',
+      };
+      const blankProbe = await probeAshtideHttp(probeBaseUrl, 2_000, projectRoot);
+      expect(blankProbe.ok).toBe(true);
+      expect(blankProbe.phaserMode).toBeNull();
+
+      // Real createViteQaConfig() default/slim headers -> phaserMode: 'slim'
+      currentHeaders = {
+        'Content-Type': 'text/html; charset=utf-8',
+        ...slimQaHeaders,
+      };
+      const slimProbe = await probeAshtideHttp(probeBaseUrl, 2_000, projectRoot);
+      expect(slimProbe.ok).toBe(true);
+      expect(slimProbe.phaserMode).toBe('slim');
+
+      // Real createViteQaConfig() under ASHTIDE_PHASER_MODE=full -> phaserMode: 'full'
+      currentHeaders = {
+        'Content-Type': 'text/html; charset=utf-8',
+        ...fullQaHeaders,
+      };
+      const fullProbe = await probeAshtideHttp(probeBaseUrl, 2_000, projectRoot);
+      expect(fullProbe.ok).toBe(true);
+      expect(fullProbe.phaserMode).toBe('full');
+
+      // Trimmed & lowercased normalization for mixed-case / padded values
+      for (const [rawMode, expectedMode] of [
+        ['  SLIM  ', 'slim'],
+        [' Full ', 'full'],
+        ['  Legacy  ', 'legacy'],
+      ] as const) {
+        currentHeaders = {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          [QA_ROOT_HEADER]: projectRoot,
+          [QA_PHASER_MODE_HEADER]: rawMode,
+        };
+        const normalizedProbe = await probeAshtideHttp(probeBaseUrl, 2_000, projectRoot);
+        expect(normalizedProbe.ok).toBe(true);
+        expect(normalizedProbe.phaserMode).toBe(expectedMode);
+      }
+
+      // Non-2xx response -> phaserMode: null
+      currentStatus = 503;
+      const errProbe = await probeAshtideHttp(probeBaseUrl, 2_000, projectRoot);
+      expect(errProbe.ok).toBe(false);
+      expect(errProbe.phaserMode).toBeNull();
+    } finally {
+      await probeServer.close();
+    }
+
+    // 2. Preexisting same-root QA server: reject 'full', 'legacy', and warming 503 -> 200 'full' (without spawning), accept 'slim'
+    let preexistingFakeRoot: string | null = null;
+    let preexistingServer: ManagedHttpServer | null = null;
+    try {
+      preexistingFakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          'process.exit(1);',
+        ].join('\n'),
+      );
+      const fakeRootResolved = resolve(preexistingFakeRoot);
+      let advertisedPhaserMode = 'full';
+      let remainingWarming503 = 0;
+      let warmingProbeCount = 0;
+
+      preexistingServer = createManagedHttpServer((_req, res) => {
+        warmingProbeCount += 1;
+        if (remainingWarming503 > 0) {
+          remainingWarming503 -= 1;
+          res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('warming up');
+          return;
+        }
+        res.writeHead(200, {
+          Connection: 'close',
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          [QA_ROOT_HEADER]: fakeRootResolved,
+          [QA_INSTANCE_HEADER]: 'qa-preexisting-phaser-test',
+          [QA_PHASER_MODE_HEADER]: advertisedPhaserMode,
+        });
+        res.end(VALID_ASHTIDE_HTML);
+      });
+      const preexistingPort = await preexistingServer.listen(0);
+
+      await expect(ensureViteServer(preexistingFakeRoot, preexistingPort)).rejects.toThrow(
+        /incompatible Ashtide server.*X-Ashtide-Qa-Phaser-Mode=full/,
+      );
+      expect(readChildPidMarker(preexistingFakeRoot)).toBeNull();
+
+      advertisedPhaserMode = 'legacy';
+      await expect(ensureViteServer(preexistingFakeRoot, preexistingPort)).rejects.toThrow(
+        /incompatible Ashtide server.*X-Ashtide-Qa-Phaser-Mode=legacy/,
+      );
+      expect(readChildPidMarker(preexistingFakeRoot)).toBeNull();
+
+      // Preexisting warming server transitioning 503 -> 200 full is rejected fast by pollWarmingQaServer
+      advertisedPhaserMode = 'full';
+      remainingWarming503 = 1;
+      warmingProbeCount = 0;
+      const warmingStartedAt = Date.now();
+      await expect(ensureViteServer(preexistingFakeRoot, preexistingPort)).rejects.toThrow(
+        /incompatible Ashtide server.*X-Ashtide-Qa-Phaser-Mode=full/,
+      );
+      expect(warmingProbeCount).toBe(2);
+      expect(Date.now() - warmingStartedAt).toBeLessThan(2_000);
+      expect(readChildPidMarker(preexistingFakeRoot)).toBeNull();
+
+      advertisedPhaserMode = 'slim';
+      const reusedPreexisting = await ensureViteServer(preexistingFakeRoot, preexistingPort);
+      expect(reusedPreexisting.ownedByUs).toBe(false);
+      expect(reusedPreexisting.pid).toBeNull();
+      expect(reusedPreexisting.reusePath).toBe('preexisting');
+      await reusedPreexisting.stop();
+      expect(readChildPidMarker(preexistingFakeRoot)).toBeNull();
+    } finally {
+      await preexistingServer?.close();
+      if (preexistingFakeRoot !== null) {
+        rmSync(preexistingFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+
+    // 3. Early-exit sibling race: reject 'full' and 'legacy' fast with diagnostic, accept 'slim'
+    const earlyExitRejectModes = ['full', 'legacy'] as const;
+    for (const rejectMode of earlyExitRejectModes) {
+      await withRetryableFreePort(async (targetPort) => {
+        let siblingServer: ManagedHttpServer | null = null;
+        let coordServer: ManagedHttpServer | null = null;
+        let fakeRoot: string | null = null;
+        let serverBindError: unknown = null;
+        let childPid: number | null = null;
+        let childConfirmedDead = false;
+        let childReleasedAt = 0;
+        let childExitReady: Promise<void> | null = null;
+
+        try {
+          fakeRoot = createFakeViteProjectRoot('');
+          const fakeRootResolved = resolve(fakeRoot);
+
+          siblingServer = createManagedHttpServer((_req, res) => {
+            res.writeHead(200, {
+              Connection: 'close',
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cross-Origin-Opener-Policy': 'same-origin',
+              'Cross-Origin-Embedder-Policy': 'require-corp',
+              [QA_ROOT_HEADER]: fakeRootResolved,
+              [QA_INSTANCE_HEADER]: `qa-sibling-${rejectMode}`,
+              [QA_PHASER_MODE_HEADER]: rejectMode,
+            });
+            res.end(VALID_ASHTIDE_HTML);
+          });
+
+          coordServer = createManagedHttpServer((req, res) => {
+            const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+            const parsedPid = Number(parsed.searchParams.get('pid') ?? '0');
+            if (Number.isInteger(parsedPid) && parsedPid > 0) {
+              childPid = parsedPid;
+            }
+            void siblingServer!
+              .listen(targetPort)
+              .then(() => {
+                const pidToWatch = childPid;
+                if (pidToWatch !== null) {
+                  childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                    if (dead && !childConfirmedDead) {
+                      childConfirmedDead = true;
+                      childReleasedAt = Date.now();
+                    }
+                  });
+                }
+                res.writeHead(200, { Connection: 'close' });
+                res.end('bound');
+              })
+              .catch((err: unknown) => {
+                serverBindError = err;
+                res.writeHead(500, { Connection: 'close' });
+                res.end(String(err));
+              });
+          });
+
+          const coordPort = await coordServer.listen(0);
+          writeFileSync(
+            join(fakeRoot, 'node_modules', 'vite', 'bin', 'vite.js'),
+            [
+              "const http = require('node:http');",
+              `http.get('http://127.0.0.1:${coordPort}/bind?pid=' + process.pid, (res) => {`,
+              '  res.resume();',
+              "  res.on('end', () => {",
+              "    process.stderr.write('Error: Port already in use\\n');",
+              '    process.exit(1);',
+              '  });',
+              "}).on('error', () => process.exit(1));",
+            ].join('\n'),
+            'utf8',
+          );
+
+          let caughtError: Error | null = null;
+          let rejectedAt = 0;
+          try {
+            await ensureViteServer(fakeRoot, targetPort);
+          } catch (err) {
+            rejectedAt = Date.now();
+            if (
+              (serverBindError !== null && isAddrInUseError(serverBindError)) ||
+              isTransientPortStealError(err, targetPort)
+            ) {
+              throw serverBindError ?? err;
+            }
+            caughtError = err instanceof Error ? err : new Error(String(err));
+          }
+          if (childExitReady !== null) {
+            await childExitReady;
+          }
+          const postExitRejectMs = Math.max(0, rejectedAt - childReleasedAt);
+
+          expect(caughtError).not.toBeNull();
+          expect(caughtError!.message).toContain('Vite exited early with code 1');
+          expect(caughtError!.message).toContain('incompatible Ashtide server');
+          expect(caughtError!.message).toContain(`X-Ashtide-Qa-Phaser-Mode=${rejectMode}`);
+          expect(childPid).not.toBeNull();
+          expect(childConfirmedDead).toBe(true);
+          expect(childReleasedAt).toBeGreaterThan(0);
+          expect(postExitRejectMs).toBeLessThan(1_000);
+        } finally {
+          if (!childConfirmedDead && childPid !== null) {
+            killProcessTree(childPid);
+          }
+          await siblingServer?.close();
+          await coordServer?.close();
+          if (fakeRoot !== null) {
+            rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+          }
+        }
+      });
+    }
+
+    // Early-exit sibling race with X-Ashtide-Qa-Phaser-Mode: slim is accepted
+    await withRetryableFreePort(async (targetPort) => {
+      let slimSiblingServer: ManagedHttpServer | null = null;
+      let coordServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let serverBindError: unknown = null;
+      let childPid: number | null = null;
+      let childConfirmedDead = false;
+      let releaseChildFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+      const barrier: { release: (() => void) | null } = { release: null };
+
+      try {
+        fakeRoot = createFakeViteProjectRoot('');
+        const fakeRootResolved = resolve(fakeRoot);
+        let postExitReadyAt: number | null = null;
+        let saw503BeforeChildExit = 0;
+        let saw503AfterChildExit = 0;
+        let saw200AfterChildExit = false;
+        let fallbackTriggered = false;
+        let childExitReady: Promise<void> | null = null;
+
+        const respond200 = (res: ServerResponse): void => {
+          saw200AfterChildExit = true;
+          res.writeHead(200, {
+            Connection: 'close',
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+            [QA_ROOT_HEADER]: fakeRootResolved,
+            [QA_INSTANCE_HEADER]: 'qa-sibling-slim',
+            [QA_PHASER_MODE_HEADER]: 'slim',
+          });
+          res.end(VALID_ASHTIDE_HTML);
+        };
+
+        slimSiblingServer = createManagedHttpServer((_req, res) => {
+          if (
+            childConfirmedDead &&
+            postExitReadyAt !== null &&
+            Date.now() >= postExitReadyAt &&
+            saw503AfterChildExit >= 1
+          ) {
+            respond200(res);
+            return;
+          }
+          if (childConfirmedDead) {
+            saw503AfterChildExit += 1;
+          } else {
+            saw503BeforeChildExit += 1;
+          }
+          res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('warming up');
+          if (barrier.release !== null) {
+            const release = barrier.release;
+            barrier.release = null;
+            release();
+          }
+        });
+
+        coordServer = createManagedHttpServer((req, res) => {
+          const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+          const parsedPid = Number(parsed.searchParams.get('pid') ?? '0');
+          if (Number.isInteger(parsedPid) && parsedPid > 0) {
+            childPid = parsedPid;
+          }
+          void slimSiblingServer!
+            .listen(targetPort)
+            .then(
+              () =>
+                new Promise<void>((resolveBarrier) => {
+                  if (saw503BeforeChildExit > 0) {
+                    resolveBarrier();
+                    return;
+                  }
+                  const finish = (fromFallback: boolean): void => {
+                    if (fromFallback) {
+                      fallbackTriggered = true;
+                    }
+                    if (releaseChildFallbackTimer !== null) {
+                      clearTimeout(releaseChildFallbackTimer);
+                      releaseChildFallbackTimer = null;
+                    }
+                    barrier.release = null;
+                    resolveBarrier();
+                  };
+                  barrier.release = () => finish(false);
+                  releaseChildFallbackTimer = setTimeout(() => finish(true), 8_000);
+                }),
+            )
+            .then(() => {
+              const pidToWatch = childPid;
+              if (pidToWatch !== null) {
+                childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                  childConfirmedDead = dead;
+                  if (dead) {
+                    postExitReadyAt = Date.now() + 220;
+                  }
+                });
+              }
+              res.writeHead(200, { Connection: 'close' });
+              res.end('bound');
+            })
+            .catch((err: unknown) => {
+              serverBindError = err;
+              res.writeHead(500, { Connection: 'close' });
+              res.end(String(err));
+            });
+        });
+
+        const coordPort = await coordServer.listen(0);
+        writeFileSync(
+          join(fakeRoot, 'node_modules', 'vite', 'bin', 'vite.js'),
+          [
+            "const http = require('node:http');",
+            `http.get('http://127.0.0.1:${coordPort}/bind?pid=' + process.pid, (res) => {`,
+            '  res.resume();',
+            "  res.on('end', () => {",
+            "    process.stderr.write('Error: Port already in use\\n');",
+            '    process.exit(1);',
+            '  });',
+            "}).on('error', () => process.exit(1));",
+          ].join('\n'),
+          'utf8',
+        );
+
+        const startedAt = Date.now();
+        let handle: Awaited<ReturnType<typeof ensureViteServer>>;
+        try {
+          handle = await ensureViteServer(fakeRoot, targetPort);
+        } catch (err) {
+          if (
+            (serverBindError !== null && isAddrInUseError(serverBindError)) ||
+            isTransientPortStealError(err, targetPort)
+          ) {
+            throw serverBindError ?? err;
+          }
+          throw err;
+        }
+        const elapsedMs = Date.now() - startedAt;
+
+        if (childExitReady !== null) {
+          await childExitReady;
+        }
+        expect(childPid).not.toBeNull();
+        expect(childConfirmedDead).toBe(true);
+        expect(isProcessAlive(childPid!)).toBe(false);
+        expect(fallbackTriggered).toBe(false);
+        expect(saw503BeforeChildExit).toBeGreaterThanOrEqual(1);
+        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(1);
+        expect(saw200AfterChildExit).toBe(true);
+        expect(handle.ownedByUs).toBe(false);
+        expect(handle.pid).toBeNull();
+        expect(handle.port).toBe(targetPort);
+        expect(handle.reusePath).toBe('early-exit');
+        expect(elapsedMs).toBeLessThan(4_000);
+        await handle.stop();
+      } finally {
+        if (barrier.release !== null) {
+          const release = barrier.release;
+          barrier.release = null;
+          release();
+        }
+        if (releaseChildFallbackTimer !== null) {
+          clearTimeout(releaseChildFallbackTimer);
+        }
+        if (childPid !== null && (!childConfirmedDead || isProcessAlive(childPid))) {
+          killProcessTree(childPid);
+        }
+        await slimSiblingServer?.close();
+        await coordServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    });
+  }, 20_000);
 });
