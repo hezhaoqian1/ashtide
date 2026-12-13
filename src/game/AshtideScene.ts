@@ -1864,6 +1864,7 @@ interface Particle {
   clipToHighway?: boolean;
   bright?: boolean;
   renderColorHint?: number;
+  ventPlume?: boolean;
 }
 
 interface MuzzleFlash {
@@ -12133,6 +12134,7 @@ export class AshtideScene extends Phaser.Scene {
       p.active = false;
       p.bright = true;
       p.priority = 1;
+      p.ventPlume = false;
     }
     this.hitSparkBurstIndex = 0;
     this.hitSparkRemainingBudget = MAX_HIT_SPARKS_PER_TICK;
@@ -20421,6 +20423,7 @@ export class AshtideScene extends Phaser.Scene {
         priority: 1,
         bright: true,
         renderColorHint: 0,
+        ventPlume: false,
       });
     }
   }
@@ -23087,6 +23090,7 @@ export class AshtideScene extends Phaser.Scene {
         count += 1;
       } else {
         p.active = false;
+        p.ventPlume = false;
       }
     }
     return count;
@@ -23119,6 +23123,7 @@ export class AshtideScene extends Phaser.Scene {
     renderColorHint = 0,
     priority?: CombatParticlePriority,
     knownActiveCombat?: number,
+    ventPlume = false,
   ): boolean {
     const len = this.particles.length;
     if (len === 0) {
@@ -23175,6 +23180,7 @@ export class AshtideScene extends Phaser.Scene {
     p.clipToHighway = clipToHighway;
     p.bright = bright;
     p.renderColorHint = renderColorHint;
+    p.ventPlume = isSteam && ventPlume;
     const isValidNewCombat = !isSteam && Number.isFinite(lifeMs) && lifeMs > 0;
     this.lastSpawnCombatDelta =
       isValidNewCombat && !wasActiveCombat ? 1 : !isValidNewCombat && wasActiveCombat ? -1 : 0;
@@ -23338,7 +23344,22 @@ export class AshtideScene extends Phaser.Scene {
           : perpY * side * (outSpeed * 0.55) - (62 + this.nextVisualRand() * 48);
       const size = 6.5 + this.nextVisualRand() * 4;
       const color = s === 0 ? 0xf1f5f9 : s === 1 ? 0xe2e8f0 : 0xcbd5e1;
-      this.spawnParticle(sx, sy, vx, vy, size, color, OVERHEAT_STEAM_LIFE_MS, 'steam');
+      this.spawnParticle(
+        sx,
+        sy,
+        vx,
+        vy,
+        size,
+        color,
+        OVERHEAT_STEAM_LIFE_MS,
+        'steam',
+        false,
+        true,
+        0,
+        undefined,
+        undefined,
+        true,
+      );
     }
   }
 
@@ -23372,7 +23393,22 @@ export class AshtideScene extends Phaser.Scene {
       const size = 7.5 + this.nextVisualRand() * 7;
       const color = i % 3 === 0 ? 0xf8fafc : i % 3 === 1 ? 0xe2e8f0 : 0xcbd5e1;
       const lifeMs = 680 + this.nextVisualRand() * 240;
-      this.spawnParticle(sx, sy, vx, vy, size, color, lifeMs, 'steam');
+      this.spawnParticle(
+        sx,
+        sy,
+        vx,
+        vy,
+        size,
+        color,
+        lifeMs,
+        'steam',
+        false,
+        true,
+        0,
+        undefined,
+        undefined,
+        true,
+      );
     }
   }
 
@@ -23400,6 +23436,12 @@ export class AshtideScene extends Phaser.Scene {
         i === 0 ? 0xa1aebf : 0x94a3b8,
         320 + this.nextVisualRand() * 110,
         'steam',
+        false,
+        true,
+        0,
+        undefined,
+        undefined,
+        true,
       );
     }
   }
@@ -23432,6 +23474,10 @@ export class AshtideScene extends Phaser.Scene {
         'steam',
         false,
         false,
+        0,
+        undefined,
+        undefined,
+        true,
       );
     }
   }
@@ -25772,6 +25818,7 @@ export class AshtideScene extends Phaser.Scene {
             this.overheatMisfireTwitchMs = 0;
             this.overheatUnlockReticleMs = 0;
             this.leftClickBuffered = false;
+            this.onboardingHintLabel?.setVisible(false);
             this.emitOverheatSteamBurst();
           } else {
             this.overheatMisfireCooldownMs = 0;
@@ -30728,6 +30775,7 @@ export class AshtideScene extends Phaser.Scene {
         this.onboardingHintMs > 0 &&
         !this.touchTracker.isTouchModeActive() &&
         !this.armoryOpen &&
+        !this.sim.turret.overheated &&
         this.sim.phase !== 'boss_intro' &&
         this.sim.phase !== 'upgrade' &&
         this.sim.phase !== 'victory' &&
@@ -31594,6 +31642,7 @@ export class AshtideScene extends Phaser.Scene {
           p.elapsedMs >= p.lifeMs
         ) {
           p.active = false;
+          p.ventPlume = false;
           continue;
         }
         p.x += p.vx * effDtSec;
@@ -37743,10 +37792,9 @@ export class AshtideScene extends Phaser.Scene {
         );
       } else if (p.kind === 'steam') {
         const lifeT = clamp(p.elapsedMs / Math.max(1, p.lifeMs), 0, 1);
-        const steamRadius = p.size * (1 + lifeT * 1.7);
         const isSootPuff = p.color === 0x94a3b8 || p.color === 0xa1aebf;
-        // Soft 16-sided volumetric steam cloud smoothly interpolated across combatTransientFi in [0, 1]
-        // (0%: cool-grey 0x94a3b8 @ 0.28/0.18 r*0.60 -> 100%: p.color @ 0.54 / inner @ 0.32 or 0.40 r*0.64)
+        // Smoothly interpolated across combatTransientFi in [0, 1]
+        // (0%: cool-grey 0x94a3b8 @ 0.28/0.18 -> 100%: p.color @ 0.54 / inner @ 0.32 or 0.40)
         const steamOuterColor =
           combatTransientFi > 0 ? lerpColor(0x94a3b8, p.color, combatTransientFi) : 0x94a3b8;
         const steamOuterAlpha = p.alpha * (0.28 + 0.26 * combatTransientFi);
@@ -37757,11 +37805,77 @@ export class AshtideScene extends Phaser.Scene {
             : 0x94a3b8;
         const steamInnerPeakAlpha = isSootPuff ? 0.32 : 0.4;
         const steamInnerAlpha = p.alpha * (0.18 + (steamInnerPeakAlpha - 0.18) * combatTransientFi);
-        const steamInnerRadiusScale = 0.6 + 0.04 * combatTransientFi;
-        applyFillStyleCached(fx, steamOuterColor, steamOuterAlpha, particleBatch);
-        fillPolyDisk(fx, p.x, p.y, steamRadius, 16);
-        applyFillStyleCached(fx, steamInnerColor, steamInnerAlpha, particleBatch);
-        fillPolyDisk(fx, p.x, p.y - steamRadius * 0.1, steamRadius * steamInnerRadiusScale, 12);
+        if (p.ventPlume === true) {
+          const steamRadius = p.size * (1 + lifeT * 1.15);
+          const speed = Math.hypot(p.vx, p.vy);
+          const hasVel = Number.isFinite(speed) && speed > 1e-3;
+          const ux = hasVel ? p.vx / speed : 0;
+          const uy = hasVel ? p.vy / speed : -1;
+          const px = -uy;
+          const py = ux;
+          const tailLen = steamRadius * 0.75;
+          const tipLen = steamRadius * 1.45;
+          const shoulderU = -steamRadius * 0.12;
+          const halfW = steamRadius * 0.44;
+          const ox0 = p.x - ux * tailLen;
+          const oy0 = p.y - uy * tailLen;
+          const osCx = p.x + ux * shoulderU;
+          const osCy = p.y + uy * shoulderU;
+          const ox1 = osCx + px * halfW;
+          const oy1 = osCy + py * halfW;
+          const ox2 = p.x + ux * tipLen;
+          const oy2 = p.y + uy * tipLen;
+          const ox3 = osCx - px * halfW;
+          const oy3 = osCy - py * halfW;
+          if (
+            !Number.isFinite(ox0) ||
+            !Number.isFinite(oy0) ||
+            !Number.isFinite(ox1) ||
+            !Number.isFinite(oy1) ||
+            !Number.isFinite(ox2) ||
+            !Number.isFinite(oy2) ||
+            !Number.isFinite(ox3) ||
+            !Number.isFinite(oy3) ||
+            Math.max(ox0, ox1, ox2, ox3) <= WORLD_PROJECTILE_CLIP_BOUNDS.minX ||
+            Math.min(ox0, ox1, ox2, ox3) >= WORLD_PROJECTILE_CLIP_BOUNDS.maxX ||
+            Math.max(oy0, oy1, oy2, oy3) <= WORLD_PROJECTILE_CLIP_BOUNDS.minY ||
+            Math.min(oy0, oy1, oy2, oy3) >= WORLD_PROJECTILE_CLIP_BOUNDS.maxY
+          ) {
+            continue;
+          }
+          applyFillStyleCached(fx, steamOuterColor, steamOuterAlpha, particleBatch);
+          fillQuadFast(fx, ox0, oy0, ox1, oy1, ox2, oy2, ox3, oy3, WORLD_PROJECTILE_CLIP_BOUNDS);
+          const innerTailLen = steamRadius * 0.42;
+          const innerTipLen = steamRadius * (0.98 + 0.07 * combatTransientFi);
+          const innerShoulderU = -steamRadius * 0.06;
+          const innerHalfW = steamRadius * (0.2 + 0.014 * combatTransientFi);
+          const ix0 = p.x - ux * innerTailLen;
+          const iy0 = p.y - uy * innerTailLen;
+          const isCx = p.x + ux * innerShoulderU;
+          const isCy = p.y + uy * innerShoulderU;
+          const ix1 = isCx + px * innerHalfW;
+          const iy1 = isCy + py * innerHalfW;
+          const ix2 = p.x + ux * innerTipLen;
+          const iy2 = p.y + uy * innerTipLen;
+          const ix3 = isCx - px * innerHalfW;
+          const iy3 = isCy - py * innerHalfW;
+          if (
+            Math.max(ix0, ix1, ix2, ix3) > WORLD_PROJECTILE_CLIP_BOUNDS.minX &&
+            Math.min(ix0, ix1, ix2, ix3) < WORLD_PROJECTILE_CLIP_BOUNDS.maxX &&
+            Math.max(iy0, iy1, iy2, iy3) > WORLD_PROJECTILE_CLIP_BOUNDS.minY &&
+            Math.min(iy0, iy1, iy2, iy3) < WORLD_PROJECTILE_CLIP_BOUNDS.maxY
+          ) {
+            applyFillStyleCached(fx, steamInnerColor, steamInnerAlpha, particleBatch);
+            fillQuadFast(fx, ix0, iy0, ix1, iy1, ix2, iy2, ix3, iy3, WORLD_PROJECTILE_CLIP_BOUNDS);
+          }
+        } else {
+          const steamRadius = p.size * (1 + lifeT * 1.7);
+          const steamInnerRadiusScale = 0.6 + 0.04 * combatTransientFi;
+          applyFillStyleCached(fx, steamOuterColor, steamOuterAlpha, particleBatch);
+          fillPolyDisk(fx, p.x, p.y, steamRadius, 16);
+          applyFillStyleCached(fx, steamInnerColor, steamInnerAlpha, particleBatch);
+          fillPolyDisk(fx, p.x, p.y - steamRadius * 0.1, steamRadius * steamInnerRadiusScale, 12);
+        }
       } else {
         if (!Number.isFinite(p.rotation)) {
           continue;
@@ -49116,11 +49230,12 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // First-run-only onboarding micro-pill backdrop above defense line (suppressed in touch mode & Armory; clear of turret bunker & upgrade overlay)
+    // First-run-only onboarding micro-pill backdrop above defense line (suppressed in touch mode, Armory & overheat steam venting; clear of turret bunker & upgrade overlay)
     if (
       this.onboardingHintMs > 0 &&
       !this.touchTracker.isTouchModeActive() &&
       !this.armoryOpen &&
+      !this.sim.turret.overheated &&
       this.sim.phase !== 'boss_intro' &&
       this.sim.phase !== 'upgrade' &&
       this.sim.phase !== 'victory' &&
@@ -49142,6 +49257,7 @@ export class AshtideScene extends Phaser.Scene {
     } else if (
       this.touchTracker.isTouchModeActive() ||
       this.armoryOpen ||
+      this.sim.turret.overheated ||
       this.sim.phase === 'boss_intro' ||
       this.sim.phase === 'upgrade' ||
       this.sim.phase === 'victory' ||
