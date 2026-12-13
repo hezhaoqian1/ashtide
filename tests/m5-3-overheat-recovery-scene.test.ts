@@ -998,13 +998,24 @@ describe('[M5-3] Overheat Recovery Pneumatic Unlock FX Scene Integration', () =>
       fxOrder.shapes.some((sh) => sh.color === 0x0d1015),
       'P2 #3A: zero 0x0d1015 ring backing on fxGfx cutting over overheatRecoveryFx',
     ).toBe(false);
-    const cleanRecoveryIdx = fxOrder.shapes.findIndex(
-      (sh) => sh.color === OVERHEAT_RECOVERY_BACKING_HEX,
+    expect(
+      worldGfx.shapes.some((sh) => sh.color === OVERHEAT_RECOVERY_BACKING_HEX),
+      'P2 #3A: clean-frame overheatRecoveryFx dark backing sits beneath fxGfx on worldGfx (Plan-A darkAfterBright=0)',
+    ).toBe(true);
+    expect(
+      fxOrder.shapes.some((sh) => sh.color === OVERHEAT_RECOVERY_BACKING_HEX),
+      'P2 #3A: zero 0x0f172a recovery dark backing emitted after bright impactRing foreground on fxGfx',
+    ).toBe(false);
+    const cleanRecoveryCoreIdx = fxOrder.shapes.findIndex(
+      (sh) => sh.color === OVERHEAT_RECOVERY_CORE_FLASH_HEX,
     );
-    expect(cleanRecoveryIdx, 'P2 #3A: overheatRecoveryFx renders after impactRing foreground on fxGfx').toBeGreaterThan(0);
+    expect(
+      cleanRecoveryCoreIdx,
+      'P2 #3A: overheatRecoveryFx bright core renders after impactRing foreground on fxGfx',
+    ).toBeGreaterThan(0);
 
-    // 6B. Prior-overlay frame (breachFlashMs > 0 => impactRing dark backing elevates onto fxGfx):
-    // EVERY 0x0d1015 ring backing shape on fxGfx MUST finish strictly BEFORE overheatRecoveryFx begins!
+    // 6B. Prior-overlay frame (breachFlashMs > 0 => dark backings elevate onto fxGfx):
+    // EVERY 0x0d1015 ring backing AND 0x0f172a recovery backing on fxGfx MUST finish strictly BEFORE overheatRecoveryFx foreground begins!
     sExt.breachFlashMs = 80;
     worldGfx.clear();
     fxOrder.clear();
@@ -1013,9 +1024,8 @@ describe('[M5-3] Overheat Recovery Pneumatic Unlock FX Scene Integration', () =>
 
     expect(fxOrder.nonFiniteArgs).toBe(0);
     expect(fxOrder.strokePathCalls).toBe(0);
-    const firstRecoveryIdx = fxOrder.shapes.findIndex(
+    const firstRecoveryFgIdx = fxOrder.shapes.findIndex(
       (sh) =>
-        sh.color === OVERHEAT_RECOVERY_BACKING_HEX ||
         sh.color === OVERHEAT_RECOVERY_CYAN_FLASH_HEX ||
         sh.color === OVERHEAT_RECOVERY_CORE_FLASH_HEX,
     );
@@ -1023,12 +1033,21 @@ describe('[M5-3] Overheat Recovery Pneumatic Unlock FX Scene Integration', () =>
       (acc, sh, idx) => (sh.color === 0x0d1015 ? idx : acc),
       -1,
     );
-    expect(firstRecoveryIdx, 'P2 #3B: overheatRecoveryFx shapes emitted in renderWorld').toBeGreaterThanOrEqual(0);
+    const lastRecoveryBackIdx = fxOrder.shapes.reduce(
+      (acc, sh, idx) => (sh.color === OVERHEAT_RECOVERY_BACKING_HEX ? idx : acc),
+      -1,
+    );
+    expect(firstRecoveryFgIdx, 'P2 #3B: overheatRecoveryFx foreground shapes emitted in renderWorld').toBeGreaterThanOrEqual(0);
     expect(lastRingDarkBackIdx, 'P2 #3B: elevated bright impactRing 0x0d1015 dark backing emitted on fxGfx').toBeGreaterThanOrEqual(0);
+    expect(lastRecoveryBackIdx, 'P2 #3B: elevated overheatRecoveryFx 0x0f172a dark backing emitted on fxGfx').toBeGreaterThanOrEqual(0);
     expect(
       lastRingDarkBackIdx,
-      'P2 #3B: elevated bright impactRing 0x0d1015 dark backing MUST finish strictly BEFORE overheatRecoveryFx begins',
-    ).toBeLessThan(firstRecoveryIdx);
+      'P2 #3B: elevated bright impactRing 0x0d1015 dark backing MUST finish strictly BEFORE overheatRecoveryFx foreground begins',
+    ).toBeLessThan(firstRecoveryFgIdx);
+    expect(
+      lastRecoveryBackIdx,
+      'P2 #3B: elevated overheatRecoveryFx 0x0f172a dark backing MUST finish strictly BEFORE overheatRecoveryFx foreground begins',
+    ).toBeLessThan(firstRecoveryFgIdx);
 
     s.events.emit('shutdown');
   });

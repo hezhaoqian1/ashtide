@@ -474,11 +474,21 @@ describe('Audit R20 Post-Merge Hardening (P1-A1..A5, P2-A6)', () => {
       }),
     ).not.toThrow();
 
-    // 2. flashIntensity=1e308 must fail closed to Flash-OFF ember (no bright core 0xfffbeb)
+    // 2. flashIntensity=1e308 must fail closed to Flash-OFF ember (0xd99226 only; zero Flash-ON 0xf59e0b / 0xffffff)
     const spyHuge = new AuditR20GraphicsSpy('webgl');
     drawTurretMuzzleFlash(spyHuge, { ...baseOpts, flashIntensity: 1e308 });
     expect(spyHuge.triCount).toBeGreaterThan(0);
-    expect(spyHuge.fills.some((f) => f.color === 0xfffbeb)).toBe(false);
+    expect(spyHuge.fills.length).toBeGreaterThan(0);
+    expect(spyHuge.fills.every((f) => f.color === 0xd99226)).toBe(true);
+    expect(spyHuge.fills.some((f) => f.color === 0xffffff || f.color === 0xf59e0b)).toBe(false);
+
+    // 2b. Redline variant with flashIntensity=1e308 must also fail closed to redline Flash-OFF ember (0xe87a38 only; zero 0xff6b2b / 0xfde047)
+    const spyHugeRedline = new AuditR20GraphicsSpy('webgl');
+    drawTurretMuzzleFlash(spyHugeRedline, { ...baseOpts, inRedline: true, flashIntensity: 1e308 });
+    expect(spyHugeRedline.triCount).toBeGreaterThan(0);
+    expect(spyHugeRedline.fills.length).toBeGreaterThan(0);
+    expect(spyHugeRedline.fills.every((f) => f.color === 0xe87a38)).toBe(true);
+    expect(spyHugeRedline.fills.some((f) => f.color === 0xff6b2b || f.color === 0xfde047)).toBe(false);
 
     // 3. flashIntensity=NaN with flashVisible=true & bright=true fails closed with 0 draws & 0 NaN (preserving turret-muzzle-readability contract)
     const spyNan = new AuditR20GraphicsSpy('webgl');
@@ -487,14 +497,17 @@ describe('Audit R20 Post-Merge Hardening (P1-A1..A5, P2-A6)', () => {
     expect(spyNan.fills.length).toBe(0);
     expect(spyNan.triCount).toBe(0);
 
-    // 4. Non-boolean truthy flashVisible='false' must fail closed to Flash-OFF
+    // 4. Non-boolean truthy flashVisible='false' must fail closed to Flash-OFF ember (0xd99226 only; zero 0xf59e0b / 0xffffff)
     const spyStr = new AuditR20GraphicsSpy('webgl');
     drawTurretMuzzleFlash(spyStr, {
       ...baseOpts,
       flashVisible: 'false' as unknown as boolean,
       flashIntensity: 1,
     });
-    expect(spyStr.fills.some((f) => f.color === 0xfffbeb)).toBe(false);
+    expect(spyStr.triCount).toBeGreaterThan(0);
+    expect(spyStr.fills.length).toBeGreaterThan(0);
+    expect(spyStr.fills.every((f) => f.color === 0xd99226)).toBe(true);
+    expect(spyStr.fills.some((f) => f.color === 0xffffff || f.color === 0xf59e0b)).toBe(false);
 
     // 5. Extreme 1e308 clipBounds must emit 0 orphan fillStyle and 0 geometry on WebGL & Canvas2D
     for (const mode of ['webgl', 'canvas2d'] as const) {

@@ -66,6 +66,8 @@ export const OVERHEAT_RECOVERY_CORE_FLASH_HEX = 0xe0f2fe;
 // Exported Types
 // ---------------------------------------------------------------------------
 
+export type OverheatRecoveryPassMode = 'both' | 'backing' | 'foreground';
+
 export interface OverheatRecoveryTriggerInput {
   readonly x: number;
   readonly y: number;
@@ -864,6 +866,7 @@ export class OverheatRecoveryFxController {
     g: OverheatRecoveryGraphicsLike,
     clipBounds: OverheatRecoveryClipBounds,
     accessibility?: OverheatRecoveryAccessibilityLike | null,
+    passMode: OverheatRecoveryPassMode = 'both',
   ): void {
     const slot = this.slot;
     if (
@@ -876,6 +879,9 @@ export class OverheatRecoveryFxController {
     ) {
       return;
     }
+
+    const emitBacking = passMode !== 'foreground';
+    const emitForeground = passMode !== 'backing';
 
     const fastWebGL = typeof g.fillTriangle === 'function';
     if (
@@ -909,7 +915,10 @@ export class OverheatRecoveryFxController {
       ? fade * (CORE_BASE_ALPHA + CORE_FLASH_ALPHA_BOOST * slotFlashT)
       : 0;
 
-    if (cyanAlpha <= MIN_DRAW_ALPHA && coreAlpha <= MIN_DRAW_ALPHA) {
+    if (
+      (!emitBacking || !(backingAlpha > MIN_DRAW_ALPHA)) &&
+      (!emitForeground || (cyanAlpha <= MIN_DRAW_ALPHA && coreAlpha <= MIN_DRAW_ALPHA))
+    ) {
       return;
     }
 
@@ -966,7 +975,7 @@ export class OverheatRecoveryFxController {
     const perpY = slot.perpY;
 
     // Pass 1 (bright only): Dark slate backing (ring + collar chevrons + lateral cold-vent purge wedges)
-    if (backingAlpha > MIN_DRAW_ALPHA) {
+    if (emitBacking && backingAlpha > MIN_DRAW_ALPHA) {
       beginLazyPassStyle(OVERHEAT_RECOVERY_BACKING_HEX, backingAlpha);
       drawPrecomputedRing16(
         g,
@@ -1051,7 +1060,7 @@ export class OverheatRecoveryFxController {
     }
 
     // Pass 2: Ice-cyan foreground (strictly non-overlapping ring + collar chevrons + purge wedges)
-    if (cyanAlpha > MIN_DRAW_ALPHA) {
+    if (emitForeground && cyanAlpha > MIN_DRAW_ALPHA) {
       const cyanColor =
         slotFlashT > 0
           ? lerpColorHex(
@@ -1133,7 +1142,7 @@ export class OverheatRecoveryFxController {
     }
 
     // Pass 3 (bright only): Crisp inner lock-crest & cold-jet spine (never emits 0xe0f2fe at Flash-OFF)
-    if (coreAlpha > MIN_DRAW_ALPHA) {
+    if (emitForeground && coreAlpha > MIN_DRAW_ALPHA) {
       const coreColor =
         slotFlashT > 0
           ? lerpColorHex(

@@ -669,6 +669,21 @@ export class ArmorDeflectFxPool {
     this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
   }
 
+  /**
+   * Cross-pool WCAG 2.1 SC 2.3.1 bright-flash interlock:
+   * raises the refractory cooldown up to `ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS` (340ms) when a peer
+   * pool opens a bright burst so combined flashes remain strictly <= 2.94 Hz (< 3.0 Hz).
+   */
+  public notifyExternalBrightBurst(cooldownMs = ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS): void {
+    if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
+      return;
+    }
+    const clamped = Math.min(ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS, cooldownMs);
+    if (clamped > this.brightCooldownMs) {
+      this.brightCooldownMs = clamped;
+    }
+  }
+
   public update(dtMs: number, tickCooldown = true): void {
     const dt = sanitizeSafeDtMs(dtMs);
     if (dt <= 0) {

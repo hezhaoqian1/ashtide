@@ -795,6 +795,23 @@ export class KnockbackAfterimagePool {
     }
   }
 
+  /**
+   * Cross-pool WCAG 2.1 SC 2.3.1 bright-flash interlock:
+   * raises the refractory cooldown up to `KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS` (340ms) when a peer
+   * pool opens a bright burst and clears same-tick burst reuse so combined flashes stay <= 2.94 Hz.
+   */
+  public notifyExternalBrightBurst(cooldownMs = KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS): void {
+    if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
+      return;
+    }
+    const clamped = Math.min(KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS, cooldownMs);
+    if (clamped > this.brightCooldownMs) {
+      this.brightCooldownMs = clamped;
+    }
+    this.brightBurstTick = -1;
+    this.brightBurstState = false;
+  }
+
   public update(dtMs: number, tickCooldown = true): void {
     const dt = sanitizeCooldownDtMs(dtMs);
     if (dt <= 0) {

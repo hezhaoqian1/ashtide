@@ -775,6 +775,18 @@ const MAX_SAFE_TURRET_CLIP_COORD = 1e6;
 const MAX_SAFE_TURRET_CLIP_VERTEX = 1_020_000;
 const MAX_SAFE_TURRET_RADIUS = 1e4;
 
+function hasNonZeroPolyArea(buf: Float64Array, count: number): boolean {
+  const ox = buf[0]!;
+  const oy = buf[1]!;
+  let area2 = 0;
+  for (let i = 1; i + 1 < count; i += 1) {
+    area2 +=
+      (buf[i * 2]! - ox) * (buf[(i + 1) * 2 + 1]! - oy) -
+      (buf[i * 2 + 1]! - oy) * (buf[(i + 1) * 2]! - ox);
+  }
+  return Math.abs(area2) > 1e-6;
+}
+
 function isInvalidTurretClipBounds(
   minX: number,
   maxX: number,
@@ -836,6 +848,9 @@ export function fillClippedTriangle(
   }
   const fastTri = hasFastFillTriangle(g);
   if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
+    if (!(Math.abs((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)) > 1e-6)) {
+      return;
+    }
     if (pendingStyleActive) {
       g.fillStyle(pendingStyleColor, pendingStyleAlpha);
       pendingStyleActive = false;
@@ -894,6 +909,9 @@ export function fillClippedTriangle(
     cur = next;
   }
 
+  if (!hasNonZeroPolyArea(cur, count)) {
+    return;
+  }
   if (pendingStyleActive) {
     g.fillStyle(pendingStyleColor, pendingStyleAlpha);
     pendingStyleActive = false;
@@ -2968,8 +2986,8 @@ function emitClippedConvexPolyCanvas2D(
   if (
     !Number.isFinite(v0x) ||
     !Number.isFinite(v0y) ||
-    Math.abs(v0x) > MAX_SAFE_TURRET_CLIP_COORD ||
-    Math.abs(v0y) > MAX_SAFE_TURRET_CLIP_COORD
+    Math.abs(v0x) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(v0y) > MAX_SAFE_TURRET_CLIP_VERTEX
   ) {
     return;
   }
@@ -2983,8 +3001,8 @@ function emitClippedConvexPolyCanvas2D(
     if (
       !Number.isFinite(vx) ||
       !Number.isFinite(vy) ||
-      Math.abs(vx) > MAX_SAFE_TURRET_CLIP_COORD ||
-      Math.abs(vy) > MAX_SAFE_TURRET_CLIP_COORD
+      Math.abs(vx) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+      Math.abs(vy) > MAX_SAFE_TURRET_CLIP_VERTEX
     ) {
       return;
     }
@@ -3034,6 +3052,9 @@ function emitClippedConvexPolyCanvas2D(
     }
   }
 
+  if (!hasNonZeroPolyArea(cur, count)) {
+    return;
+  }
   if (pendingStyleActive) {
     fx.fillStyle(pendingStyleColor, pendingStyleAlpha);
     pendingStyleActive = false;
@@ -3370,7 +3391,8 @@ export function drawTurretMuzzleFlash(
     !Number.isFinite(scale) ||
     (flashVisible && bright && !Number.isFinite(rawIntensity)) ||
     !(rawProgress > 0) ||
-    !(scale > 0)
+    !(scale > 0) ||
+    scale > MAX_SAFE_TURRET_RADIUS
   ) {
     return;
   }
@@ -3411,6 +3433,14 @@ export function drawTurretMuzzleFlash(
       : 0;
   const isBackingPass = options.passMode === 'backing';
   if (isBackingPass && !bright) {
+    return;
+  }
+  if (
+    isBackingPass &&
+    options.backingPadPx !== undefined &&
+    Number.isFinite(options.backingPadPx) &&
+    options.backingPadPx > MAX_SAFE_TURRET_RADIUS
+  ) {
     return;
   }
   const pad = isBackingPass
@@ -3479,10 +3509,14 @@ export function drawTurretMuzzleFlash(
   if (
     !Number.isFinite(sm) ||
     !Number.isFinite(maxReach) ||
+    maxReach > MAX_SAFE_TURRET_CLIP_VERTEX ||
     !Number.isFinite(mx + maxReach) ||
     !Number.isFinite(mx - maxReach) ||
     !Number.isFinite(my + maxReach) ||
     !Number.isFinite(my - maxReach) ||
+    (!useClip &&
+      (Math.abs(mx) + maxReach > MAX_SAFE_TURRET_CLIP_VERTEX ||
+        Math.abs(my) + maxReach > MAX_SAFE_TURRET_CLIP_VERTEX)) ||
     (useClip &&
       (mx + maxReach <= cMinX ||
         mx - maxReach >= cMaxX ||
