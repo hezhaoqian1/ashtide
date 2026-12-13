@@ -2231,11 +2231,19 @@ export function drawDeliveryProjectile(
           const maxMiterLen = BACKING_TRIANGLE_PAD_PX * BACKING_TRIANGLE_MAX_MITER;
           const casingBack = bodyRear + BACKING_TRIANGLE_PAD_PX;
           const effectiveClamp = Math.max(casingBack, rawClamp);
-          // Short-circuit large finite clamps (incl. 1e155/1e308) and large-radius casings that already exceed fullWakeLen + maxMiterLen
-          if (effectiveClamp < fullWakeLen + maxMiterLen) {
+          const fullApexMiter = Math.min(
+            maxMiterLen,
+            (BACKING_TRIANGLE_PAD_PX * Math.hypot(fullWakeLen - 4, fullWakeHalfW)) / fullWakeHalfW,
+          );
+          const fullClampNeeded = fullWakeLen + fullApexMiter;
+          // [R33 #4 P2] Short-circuit when effectiveClamp >= fullClampNeeded (incl. 1e155/1e308 & large radii)
+          // and taper wakeHalfW linearly by progress tTaper -> 1.0 at fullClampNeeded so width & length reach full
+          // silhouette simultaneously with 0.00px C0 discontinuity across ALL radii!
+          if (effectiveClamp < fullClampNeeded) {
             const availAlt = effectiveClamp - 4;
-            // Taper wake width smoothly near casingBack so base-corner miter backing never spikes wider than the unclamped silhouette
-            wakeHalfW = Math.min(fullWakeHalfW, Math.max(halfW * 0.65, availAlt * 0.32));
+            const minWakeHalfW = Math.min(fullWakeHalfW, halfW * 0.65);
+            const tTaper = clamp01((effectiveClamp - casingBack) / Math.max(1e-6, fullClampNeeded - casingBack));
+            wakeHalfW = minWakeHalfW + (fullWakeHalfW - minWakeHalfW) * tTaper;
             const padRatio = BACKING_TRIANGLE_PAD_PX / wakeHalfW;
             let maxSafeAlt = 0;
             if (availAlt > BACKING_TRIANGLE_PAD_PX && padRatio < 0.95) {
@@ -2245,12 +2253,8 @@ export function drawDeliveryProjectile(
             }
             const miteredSafeWakeLen = 4 + maxSafeAlt;
             const cappedSafeWakeLen = Math.max(miteredSafeWakeLen, effectiveClamp - maxMiterLen);
-            if (cappedSafeWakeLen < fullWakeLen) {
-              wakeLen = clamp(cappedSafeWakeLen, 6, fullWakeLen);
-              spineTailLen = Math.min(fullWakeLen * 0.55, Math.max(bodyRear, wakeLen));
-            } else {
-              wakeHalfW = fullWakeHalfW;
-            }
+            wakeLen = clamp(cappedSafeWakeLen, 6, fullWakeLen);
+            spineTailLen = Math.min(fullWakeLen * 0.55, Math.max(bodyRear, wakeLen));
           }
         }
 
@@ -3261,7 +3265,7 @@ export function getTurretMuzzleTipAxial(delivery: TurretDelivery, recoilPx = 0):
   let baseTip: number;
   switch (delivery) {
     case 'pierce_slug':
-      baseTip = 47.5;
+      baseTip = 49.5;
       break;
     case 'breach_scatter':
       baseTip = 37.6;

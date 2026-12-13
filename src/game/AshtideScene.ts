@@ -3024,7 +3024,15 @@ export function fillQuadFast(
     !Number.isFinite(x2) ||
     !Number.isFinite(y2) ||
     !Number.isFinite(x3) ||
-    !Number.isFinite(y3)
+    !Number.isFinite(y3) ||
+    Math.abs(x0) > 1e6 ||
+    Math.abs(y0) > 1e6 ||
+    Math.abs(x1) > 1e6 ||
+    Math.abs(y1) > 1e6 ||
+    Math.abs(x2) > 1e6 ||
+    Math.abs(y2) > 1e6 ||
+    Math.abs(x3) > 1e6 ||
+    Math.abs(y3) > 1e6
   ) {
     return;
   }
@@ -3036,6 +3044,10 @@ export function fillQuadFast(
       !Number.isFinite(clipBounds.maxX) ||
       !Number.isFinite(clipBounds.minY) ||
       !Number.isFinite(clipBounds.maxY) ||
+      Math.abs(clipBounds.minX) > 1e6 ||
+      Math.abs(clipBounds.maxX) > 1e6 ||
+      Math.abs(clipBounds.minY) > 1e6 ||
+      Math.abs(clipBounds.maxY) > 1e6 ||
       !(clipBounds.minX < clipBounds.maxX) ||
       !(clipBounds.minY < clipBounds.maxY)
     ) {
@@ -24788,8 +24800,8 @@ export class AshtideScene extends Phaser.Scene {
     scratch.fuseRemainingTicks = p.fuseRemainingTicks;
     scratch.fuseTicks = p.fuseTicks;
     scratch.bladePhase = p.bladePhase;
-    // [M5-8A + M5-9A + M5-10 + M5-11 + @tide-qa birth-frame fix] Smooth C0 axial launch projection (+ rear-tail clamp
-    // for tailed deliveries) across all 6 canonical turrets (escalating_lance r=54, pierce_slug r=48, rapid_stream r=39.5,
+    // [M5-8A + M5-9A + M5-10 + M5-11 + R142-1 + R33] Smooth C0 axial launch projection (+ rear-tail clamp
+    // for tailed deliveries) across all 6 canonical turrets (escalating_lance r=57.5, pierce_slug r=50.0, rapid_stream r=40.0,
     // breach_scatter r=38.5, delayed_mortar r=37.5, outbound returning_blade r=39.5) so tick-0 birth frames clear barrels
     // with 0.00px overlap (zero sim edits, zero GC; delayed_mortar & returning_blade keep muzzleTailClampDist === undefined).
     let renderPx = px;
@@ -24833,41 +24845,51 @@ export class AshtideScene extends Phaser.Scene {
           const fwd = rx * dx + ry * dy;
           const lat = Math.abs(rx * -dy + ry * dx);
           if (p.delivery === 'breach_scatter') {
-            // [R32 #2 P1] Short-circuit downrange pellets (max possible handoffFwd <= 115.04 < 124) to skip trig & plane math
-            if (fwd > 0 && fwd < 124 && lat <= 26) {
+            // [R32 #2 P1 + R142-1 P1] Compute exact diamond/fan extents first so maxFwd scales dynamically with
+            // radius & lat (0 trig on downrange pellets, full clearance for enlarged r=20/30 & wide +-50deg spread,
+            // smooth lat taper over [34.5, 42] eliminating the lat=26.05 hard cutoff).
+            if (fwd > 0 && lat < 42) {
               const muzzleWallR = 38.5;
               const safeRadius = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 5;
               const shardR = Math.max(4.5, safeRadius * 0.95);
-              const minRear = Math.min(14, shardR * 0.95 + SCATTER_DIAMOND_BACK_EXTEND_PX);
-              const clearStartRay = muzzleWallR + minRear;
-              let clearStart = clearStartRay;
-              if (Number.isFinite(turret.aimAngle)) {
-                const ax = Math.cos(turret.aimAngle);
-                const ay = Math.sin(turret.aimAngle);
-                const aimDot = dx * ax + dy * ay;
-                const aimSin = Math.abs(-dy * ax + dx * ay);
-                if (aimDot > 0.75 && aimSin > 1e-4) {
-                  const baseTurretFwd = rx * ax + ry * ay;
-                  const latMargin = Math.min(22, Math.max(shardR * 0.95 + 3.9, shardR * 1.25 + 2.1)) * aimSin;
-                  const rayLag = fwd - baseTurretFwd / aimDot;
-                  const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
-                  if (clearStartPlane > clearStartRay) {
-                    // [R32 #1 P1] Smoothly blend plane-clearance excess over aimDot in [0.75, 0.85]
-                    // (100% full plane clearance up to +-31.8deg spread, zero step teleport across aimDot=0.75)
-                    const planeBlend = Math.min(1, (aimDot - 0.75) / 0.1);
-                    clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+              const minRear = shardR * 0.95 + SCATTER_DIAMOND_BACK_EXTEND_PX;
+              const rawLatHalf = Math.max(shardR * 0.95 + 3.9, shardR * 1.25 + 2.1);
+              // Exact mathematical supremum of handoffFwd over aimDot in (0.50, 1] (peak at aimDot=0.62: sin/cos=1.2655)
+              const maxFwd = 90 + lat * 1.3 + minRear + rawLatHalf * 1.3;
+              if (fwd < maxFwd) {
+                const clearStartRay = muzzleWallR + minRear;
+                let clearStart = clearStartRay;
+                if (Number.isFinite(turret.aimAngle)) {
+                  const ax = Math.cos(turret.aimAngle);
+                  const ay = Math.sin(turret.aimAngle);
+                  const aimDot = dx * ax + dy * ay;
+                  const aimSin = Math.abs(-dy * ax + dx * ay);
+                  if (aimDot > 0.5 && aimSin > 1e-4) {
+                    const baseTurretFwd = rx * ax + ry * ay;
+                    const latMargin = rawLatHalf * aimSin;
+                    const rayLag = fwd - baseTurretFwd / aimDot;
+                    const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
+                    if (clearStartPlane > clearStartRay) {
+                      // [R32 #1 P1 + R142-1 P1] Full plane clearance up to +-51.7deg (aimDot >= 0.62, covering deg=50deg),
+                      // smoothly blending excess to 0 over aimDot in [0.50, 0.62] (0px step jump across all aim angles).
+                      const planeBlend = Math.min(1, (aimDot - 0.5) / 0.12);
+                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                    }
                   }
                 }
-              }
-              const handoffFwd = clearStart + 26;
-              // Exit strictly at handoffFwd (>= muzzleWallR + 24) so shift === 0 and clamp >= 32px >> 17.2px (0px pop)
-              if (fwd < handoffFwd) {
-                const u = Math.max(0, Math.min(1, (fwd - 28) / (handoffFwd - 28)));
-                const renderFwd = clearStart + u * (handoffFwd - clearStart);
-                const shift = renderFwd - fwd;
-                renderPx = px + dx * shift;
-                renderPy = py + dy * shift;
-                muzzleTailClampDist = Math.max(minRear, renderFwd - clearStart + minRear);
+                const handoffFwd = clearStart + 26;
+                // Exit strictly at handoffFwd (>= muzzleWallR + 24) so shift === 0 and clamp >= 32px >> 17.2px (0px pop)
+                if (fwd < handoffFwd) {
+                  const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
+                  const u = Math.max(0, Math.min(1, (fwd - 28) / (handoffFwd - 28)));
+                  const renderFwd = clearStart + u * (handoffFwd - clearStart);
+                  const shift = (renderFwd - fwd) * latBlend;
+                  renderPx = px + dx * shift;
+                  renderPy = py + dy * shift;
+                  const baseClamp = Math.max(minRear, renderFwd - clearStart + minRear);
+                  muzzleTailClampDist =
+                    latBlend >= 1 ? baseClamp : baseClamp + (1 - latBlend) * Math.max(0, 17.5 - baseClamp);
+                }
               }
             }
           } else if (p.delivery === 'delayed_mortar') {
@@ -24941,31 +24963,67 @@ export class AshtideScene extends Phaser.Scene {
               }
             }
           } else {
-            const maxFwd =
-              p.delivery === 'pierce_slug' ? 134 : p.delivery === 'escalating_lance' ? 122 : 84;
-            const maxLat = p.delivery === 'rapid_stream' ? 22 : 24;
-            if (fwd > 0 && fwd < maxFwd && lat <= maxLat) {
-              const muzzleWallR =
-                p.delivery === 'escalating_lance' ? 54 : p.delivery === 'pierce_slug' ? 48 : 39.5;
-              const minRear =
-                p.delivery === 'pierce_slug'
-                  ? Math.min(
-                      18,
-                      Math.max(16, (Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 5) * 2.4) * 0.55 +
-                        1.2,
-                    )
-                  : 4;
-              const clearStart = muzzleWallR + minRear;
-              const handoffFwd = p.delivery === 'rapid_stream' ? 72 : clearStart + 36;
-              let renderFwd = fwd;
-              if (fwd < handoffFwd) {
-                const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
-                renderFwd = clearStart + u * (handoffFwd - clearStart);
-                const shift = renderFwd - fwd;
-                renderPx = px + dx * shift;
-                renderPy = py + dy * shift;
+            // [R33 #1/#2 P1] Exact zero-recoil barrel-tip walls (escalating_lance 57.5 clears 56.931px mitered spearhead,
+            // pierce_slug 50.0 clears 49.500px flared muzzle brake, rapid_stream 40.0 clears 39.250px rotary lip)
+            // plus smooth C0 turret-axis plane clearance under trifurcate-prism / spread (0 downrange trig).
+            if (fwd > 0 && lat < 42) {
+              const isLance = p.delivery === 'escalating_lance';
+              const isSlug = p.delivery === 'pierce_slug';
+              const muzzleWallR = isLance ? 57.5 : isSlug ? 50.0 : 40.0;
+              const safeR = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 5;
+              const minRear = isSlug
+                ? Math.max(16, safeR * 2.4) * 0.55 + 1.2
+                : 4;
+              const rawLatHalf = isSlug
+                ? Math.max(3.6, safeR * 0.72) * 1.35 + 1.6
+                : isLance
+                  ? 5.0
+                  : 5.6;
+              // Supremum of handoffFwd & unclamped tail reach over all r & aimDot in [0.50, 1] (0 trig on downrange shots)
+              const tailReach = isSlug ? Math.max(86, minRear * 4.2) : isLance ? 68 : 44;
+              const maxFwd =
+                muzzleWallR * 1.65 +
+                lat * 1.3 +
+                rawLatHalf * 1.3 +
+                Math.max(tailReach, minRear + 40);
+              if (fwd < maxFwd) {
+                const clearStartRay = muzzleWallR + minRear;
+                let clearStart = clearStartRay;
+                if (Number.isFinite(turret.aimAngle)) {
+                  const ax = Math.cos(turret.aimAngle);
+                  const ay = Math.sin(turret.aimAngle);
+                  const aimDot = dx * ax + dy * ay;
+                  const aimSin = Math.abs(-dy * ax + dx * ay);
+                  if (aimDot > 0.5 && aimSin > 1e-4) {
+                    const baseTurretFwd = rx * ax + ry * ay;
+                    const latMargin = rawLatHalf * aimSin;
+                    const rayLag = fwd - baseTurretFwd / aimDot;
+                    const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
+                    if (clearStartPlane > clearStartRay) {
+                      const planeBlend = Math.min(1, (aimDot - 0.5) / 0.12);
+                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                    }
+                  }
+                }
+                const handoffFwd = isLance || isSlug ? clearStart + 36 : Math.max(72, clearStart + 28);
+                const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
+                let renderFwd = fwd;
+                if (fwd < handoffFwd) {
+                  const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                  const targetFwd = clearStart + u * (handoffFwd - clearStart);
+                  const shift = (targetFwd - fwd) * latBlend;
+                  renderFwd = fwd + shift;
+                  renderPx = px + dx * shift;
+                  renderPy = py + dy * shift;
+                }
+                const baseClamp = Math.max(minRear, renderFwd - clearStart + minRear);
+                if (fwd < handoffFwd || baseClamp < tailReach) {
+                  muzzleTailClampDist =
+                    latBlend >= 1
+                      ? baseClamp
+                      : baseClamp + (1 - latBlend) * Math.max(0, tailReach - baseClamp);
+                }
               }
-              muzzleTailClampDist = Math.max(4, renderFwd - muzzleWallR);
             }
           }
         }
@@ -38172,8 +38230,8 @@ export class AshtideScene extends Phaser.Scene {
               : isBounced
                 ? 28
                 : 22;
-        // [M5-9A + birth-frame C0 launch projection] Project & clamp emerging main-turret rapid_stream bolts
-        // cleanly outside the r=39.5 rotary muzzle crown (38.8px barrel tip) with 0.00px overlap from tick 0.
+        // [M5-9A + R33 #1/#2/#3] Project & clamp emerging main-turret rapid_stream bolts cleanly outside the
+        // r=40.0 rotary muzzle plane (clearing 39.25px backing & angled ±8deg+ Redline+Crit corners from renderAlpha=0).
         let renderPx = px;
         let renderPy = py;
         let tailLen = fullTailLen;
@@ -38188,16 +38246,42 @@ export class AshtideScene extends Phaser.Scene {
             const ry = py - turret.y;
             const fwd = rx * nx + ry * ny;
             const lat = Math.abs(rx * -ny + ry * nx);
-            if (fwd > 0 && fwd < 84 && lat <= 22) {
-              let renderFwd = fwd;
-              if (fwd < 72) {
-                const u = Math.max(0, Math.min(1, (fwd - 34) / (72 - 34)));
-                renderFwd = 43.5 + u * (72 - 43.5);
-                const shift = renderFwd - fwd;
-                renderPx = px + nx * shift;
-                renderPy = py + ny * shift;
+            if (fwd > 0 && lat < 42) {
+              const maxFwd = 118 + lat * 1.3;
+              if (fwd < maxFwd) {
+                const muzzleWallR = 40.0;
+                const clearStartRay = 44.0;
+                let clearStart = clearStartRay;
+                if (Number.isFinite(turret.aimAngle)) {
+                  const ax = Math.cos(turret.aimAngle);
+                  const ay = Math.sin(turret.aimAngle);
+                  const aimDot = nx * ax + ny * ay;
+                  const aimSin = Math.abs(-ny * ax + nx * ay);
+                  if (aimDot > 0.5 && aimSin > 1e-4) {
+                    const baseTurretFwd = rx * ax + ry * ay;
+                    const latMargin = 5.6 * aimSin;
+                    const rayLag = fwd - baseTurretFwd / aimDot;
+                    const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + 4;
+                    if (clearStartPlane > clearStartRay) {
+                      const planeBlend = Math.min(1, (aimDot - 0.5) / 0.12);
+                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                    }
+                  }
+                }
+                const handoffFwd = Math.max(72, clearStart + 28);
+                const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
+                let renderFwd = fwd;
+                if (fwd < handoffFwd) {
+                  const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                  const targetFwd = clearStart + u * (handoffFwd - clearStart);
+                  const shift = (targetFwd - fwd) * latBlend;
+                  renderFwd = fwd + shift;
+                  renderPx = px + nx * shift;
+                  renderPy = py + ny * shift;
+                }
+                const baseTail = Math.min(fullTailLen, Math.max(4, renderFwd - clearStart + 4));
+                tailLen = latBlend >= 1 ? baseTail : baseTail + (1 - latBlend) * (fullTailLen - baseTail);
               }
-              tailLen = Math.min(fullTailLen, Math.max(4, renderFwd - 39.5));
             }
           }
         }
