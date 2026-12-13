@@ -58320,6 +58320,7 @@ export class AshtideScene extends Phaser.Scene {
             this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
             this.showcaseInsufficientHintText = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
             this.resetArmoryOverlayCache();
+            this.soundEngine.playArmoryAction('reject');
             return;
           }
           this.triggerShowcaseInsufficientFeedback(turretId, store.getState(), activeMidRunProgress);
