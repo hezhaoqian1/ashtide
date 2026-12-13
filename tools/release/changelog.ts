@@ -493,6 +493,11 @@ export function parseChangelogCliArgs(argv: readonly string[]): ParsedChangelogC
     const rawValue = eqIdx >= 0 ? arg.slice(eqIdx + 1) : argv[i + 1];
 
     const consumeValue = (): string => {
+      if (rawValue !== undefined && /[\x00-\x1f\x7f]/.test(rawValue)) {
+        throw new Error(
+          `Invalid ${flag}${flag === '--write' ? ' path' : ' value'}: must not contain NUL or control characters`,
+        );
+      }
       const trimmed = rawValue?.trim() ?? '';
       if (trimmed.length === 0) {
         throw new Error(`Missing value for flag ${flag}`);

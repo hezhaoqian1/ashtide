@@ -278,27 +278,12 @@ export function parseSrcsetUrls(rawSrcset: string): readonly string[] {
     }
 
     const urlStart = i;
-    const isDataUri = /^data:/i.test(rawSrcset.slice(i, i + 5));
-    let candidateEnded = false;
-    let urlEnd = i;
-    if (isDataUri) {
-      while (i < len && !isAsciiWhitespace(rawSrcset[i]!)) {
-        i += 1;
-      }
-      urlEnd = i;
-    } else {
-      while (i < len && !isAsciiWhitespace(rawSrcset[i]!) && rawSrcset[i] !== ',') {
-        i += 1;
-      }
-      urlEnd = i;
-      if (i < len && rawSrcset[i] === ',') {
-        i += 1;
-        candidateEnded = true;
-      }
+    while (i < len && !isAsciiWhitespace(rawSrcset[i]!)) {
+      i += 1;
     }
-
-    let url = rawSrcset.slice(urlStart, urlEnd).trim();
-    if (isDataUri && url.endsWith(',')) {
+    let url = rawSrcset.slice(urlStart, i);
+    let candidateEnded = false;
+    if (url.endsWith(',')) {
       while (url.endsWith(',')) {
         url = url.slice(0, -1);
       }
@@ -309,10 +294,19 @@ export function parseSrcsetUrls(rawSrcset: string): readonly string[] {
     }
 
     if (!candidateEnded) {
-      while (i < len && rawSrcset[i] !== ',') {
-        i += 1;
-      }
-      if (i < len && rawSrcset[i] === ',') {
+      let inParens = false;
+      while (i < len) {
+        const ch = rawSrcset[i]!;
+        if (inParens) {
+          if (ch === ')') {
+            inParens = false;
+          }
+        } else if (ch === '(') {
+          inParens = true;
+        } else if (ch === ',') {
+          i += 1;
+          break;
+        }
         i += 1;
       }
     }
@@ -321,9 +315,110 @@ export function parseSrcsetUrls(rawSrcset: string): readonly string[] {
   return urls;
 }
 
+type DistDirEntriesCache = Map<string, ReadonlySet<string>>;
+
+function readDistDirEntries(dirPath: string, cache: DistDirEntriesCache): ReadonlySet<string> | null {
+  const cached = cache.get(dirPath);
+  if (cached !== undefined) {
+    return cached;
+  }
+  try {
+    const entries = new Set<string>(readdirSync(dirPath));
+    cache.set(dirPath, entries);
+    return entries;
+  } catch {
+    return null;
+  }
+}
+
+type ExactDistFileCheck =
+  | { readonly ok: true; readonly realPath: string }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | 'missing'
+        | 'case-mismatch'
+        | 'symlink'
+        | 'symlink-escape'
+        | 'not-file'
+        | 'escape';
+    };
+
+function verifyExactDistFile(
+  resolvedDist: string,
+  realDist: string,
+  targetPath: string,
+  cache: DistDirEntriesCache,
+): ExactDistFileCheck {
+  if (!isPathInsideDir(resolvedDist, targetPath)) {
+    return { ok: false, reason: 'escape' };
+  }
+  const rel = relative(resolvedDist, targetPath);
+  const segments = rel.split(/[\\/]+/).filter((seg) => seg.length > 0);
+  if (segments.length === 0) {
+    return { ok: false, reason: 'not-file' };
+  }
+
+  let curDir = realDist;
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    const entries = readDistDirEntries(curDir, cache);
+    if (entries === null) {
+      return { ok: false, reason: 'missing' };
+    }
+    const curPath = join(curDir, seg);
+    if (!entries.has(seg)) {
+      try {
+        lstatSync(curPath);
+        return { ok: false, reason: 'case-mismatch' };
+      } catch {
+        return { ok: false, reason: 'missing' };
+      }
+    }
+    let st: ReturnType<typeof lstatSync>;
+    try {
+      st = lstatSync(curPath);
+    } catch {
+      return { ok: false, reason: 'missing' };
+    }
+    if (st.isSymbolicLink()) {
+      try {
+        if (!isPathInsideDir(realDist, realpathSync(curPath))) {
+          return { ok: false, reason: 'symlink-escape' };
+        }
+      } catch {
+        // Broken symlink still rejected below as 'symlink'
+      }
+      return { ok: false, reason: 'symlink' };
+    }
+    const isLeaf = i === segments.length - 1;
+    if (isLeaf) {
+      if (!st.isFile()) {
+        return { ok: false, reason: 'not-file' };
+      }
+    } else if (!st.isDirectory()) {
+      return { ok: false, reason: 'missing' };
+    }
+    curDir = curPath;
+  }
+
+  let realTarget: string;
+  try {
+    realTarget = realpathSync(curDir);
+  } catch {
+    return { ok: false, reason: 'missing' };
+  }
+  if (!isPathInsideDir(realDist, realTarget)) {
+    return { ok: false, reason: 'escape' };
+  }
+  return { ok: true, realPath: realTarget };
+}
+
 function verifyRelativeDistFile(
   rawRef: string,
   resolvedDist: string,
+  realDist: string,
+  dirCache: DistDirEntriesCache,
   errors: string[],
 ): void {
   const withoutQueryOrHash = rawRef.split(/[?#]/, 1)[0] ?? '';
@@ -339,38 +434,37 @@ function verifyRelativeDistFile(
     decodedRef = withoutQueryOrHash;
   }
 
-  if (decodedRef.includes('\\') || decodedRef.includes('\0')) {
+  if (decodedRef.includes('\\') || decodedRef.includes('\0') || decodedRef.includes(':')) {
     errors.push(`Forbidden non-portable path separator in asset reference: "${rawRef}"`);
     return;
   }
 
   const targetPath = resolve(resolvedDist, decodedRef);
-  if (!isPathInsideDir(resolvedDist, targetPath)) {
-    errors.push(`Referenced asset escapes dist directory: "${rawRef}"`);
+  const check = verifyExactDistFile(resolvedDist, realDist, targetPath, dirCache);
+  if (check.ok) {
     return;
   }
-
-  let targetLstat: ReturnType<typeof lstatSync>;
-  try {
-    targetLstat = lstatSync(targetPath);
-  } catch {
-    errors.push(`Referenced asset does not exist in dist: "${rawRef}"`);
-    return;
-  }
-
-  if (targetLstat.isSymbolicLink()) {
-    errors.push(`Forbidden symlink asset reference in dist: "${rawRef}"`);
-    return;
-  }
-  if (!targetLstat.isFile()) {
-    errors.push(`Referenced asset is not a regular file in dist: "${rawRef}"`);
-    return;
-  }
-
-  const realDist = realpathSync(resolvedDist);
-  const realTarget = realpathSync(targetPath);
-  if (!isPathInsideDir(realDist, realTarget)) {
-    errors.push(`Referenced asset escapes dist directory via symlink: "${rawRef}"`);
+  switch (check.reason) {
+    case 'escape':
+      errors.push(`Referenced asset escapes dist directory: "${rawRef}"`);
+      break;
+    case 'symlink-escape':
+      errors.push(`Referenced asset escapes dist directory via symlink: "${rawRef}"`);
+      break;
+    case 'symlink':
+      errors.push(`Forbidden symlink asset reference in dist: "${rawRef}"`);
+      break;
+    case 'not-file':
+      errors.push(`Referenced asset is not a regular file in dist: "${rawRef}"`);
+      break;
+    case 'case-mismatch':
+      errors.push(
+        `Case mismatch on referenced asset in dist (breaks case-sensitive hosts): "${rawRef}"`,
+      );
+      break;
+    case 'missing':
+      errors.push(`Referenced asset does not exist in dist: "${rawRef}"`);
+      break;
   }
 }
 
@@ -380,6 +474,8 @@ function auditHtmlAttributeUrl(
   rawUrl: string,
   attrs: ReadonlyMap<string, string>,
   resolvedDist: string,
+  realDist: string,
+  dirCache: DistDirEntriesCache,
   errors: string[],
 ): void {
   const rawRef = rawUrl.trim();
@@ -450,7 +546,7 @@ function auditHtmlAttributeUrl(
     return;
   }
 
-  verifyRelativeDistFile(rawRef, resolvedDist, errors);
+  verifyRelativeDistFile(rawRef, resolvedDist, realDist, dirCache, errors);
 }
 
 function auditInlineScriptBody(body: string, errors: string[]): void {
@@ -648,7 +744,13 @@ function consumeCssUnquotedUrl(
   return { value, bad, nextPos: len };
 }
 
-function auditInlineStyleBody(body: string, resolvedDist: string, errors: string[]): void {
+function auditInlineStyleBody(
+  body: string,
+  resolvedDist: string,
+  realDist: string,
+  dirCache: DistDirEntriesCache,
+  errors: string[],
+): void {
   // CSS Syntax Level 3 §3.3 preprocessing normalizes CRLF / CR / FF to LF before tokenization
   const css = body.replace(/\r\n?|\f/g, '\n');
   const len = css.length;
@@ -676,7 +778,7 @@ function auditInlineStyleBody(body: string, resolvedDist: string, errors: string
       );
       return;
     }
-    verifyRelativeDistFile(trimmed, resolvedDist, errors);
+    verifyRelativeDistFile(trimmed, resolvedDist, realDist, dirCache, errors);
   };
 
   let i = 0;
@@ -784,23 +886,32 @@ function auditInlineStyleBody(body: string, resolvedDist: string, errors: string
 export function auditBuiltHtml(distDir: string): readonly string[] {
   const resolvedDist = resolve(distDir);
   const indexPath = join(resolvedDist, 'index.html');
-  let indexLstat: ReturnType<typeof lstatSync>;
+  let realDist: string;
   try {
-    indexLstat = lstatSync(indexPath);
+    realDist = realpathSync(resolvedDist);
   } catch {
     return [`Missing built HTML entrypoint: ${indexPath}`];
   }
-  if (indexLstat.isSymbolicLink()) {
-    return [`Forbidden symlink HTML entrypoint: ${indexPath}`];
-  }
-  if (!indexLstat.isFile()) {
-    return [`Built HTML entrypoint is not a regular file: ${indexPath}`];
-  }
-  if (!isPathInsideDir(realpathSync(resolvedDist), realpathSync(indexPath))) {
-    return [`Built HTML entrypoint escapes dist directory: ${indexPath}`];
+  const dirCache: DistDirEntriesCache = new Map();
+  const indexCheck = verifyExactDistFile(resolvedDist, realDist, indexPath, dirCache);
+  if (!indexCheck.ok) {
+    switch (indexCheck.reason) {
+      case 'symlink-escape':
+        return [`Built HTML entrypoint escapes dist directory via symlink: ${indexPath}`];
+      case 'symlink':
+        return [`Forbidden symlink HTML entrypoint: ${indexPath}`];
+      case 'not-file':
+        return [`Built HTML entrypoint is not a regular file: ${indexPath}`];
+      case 'escape':
+        return [`Built HTML entrypoint escapes dist directory: ${indexPath}`];
+      case 'case-mismatch':
+        return [`Case mismatch on built HTML entrypoint (expected exact "index.html"): ${indexPath}`];
+      case 'missing':
+        return [`Missing built HTML entrypoint: ${indexPath}`];
+    }
   }
 
-  const rawHtml = readFileSync(indexPath, 'utf8');
+  const rawHtml = readFileSync(indexCheck.realPath, 'utf8');
   const errors: string[] = [];
   let foundVersionMeta = false;
 
@@ -834,6 +945,8 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
           decodeBasicHtmlEntities(attrs.get(attrName) ?? '', true),
           attrs,
           resolvedDist,
+          realDist,
+          dirCache,
           errors,
         );
       }
@@ -845,6 +958,8 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
           decodeBasicHtmlEntities(attrs.get('data') ?? '', true),
           attrs,
           resolvedDist,
+          realDist,
+          dirCache,
           errors,
         );
       }
@@ -853,6 +968,8 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
         auditInlineStyleBody(
           decodeBasicHtmlEntities(attrs.get('style') ?? '', true),
           resolvedDist,
+          realDist,
+          dirCache,
           errors,
         );
       }
@@ -862,20 +979,29 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
           decodeBasicHtmlEntities(attrs.get('srcset') ?? '', true),
         );
         for (let c = 0; c < candidates.length; c += 1) {
-          auditHtmlAttributeUrl(tagName, 'srcset', candidates[c]!, attrs, resolvedDist, errors);
+          auditHtmlAttributeUrl(
+            tagName,
+            'srcset',
+            candidates[c]!,
+            attrs,
+            resolvedDist,
+            realDist,
+            dirCache,
+            errors,
+          );
         }
       }
     },
     onHtmlRawText(openTag, bodyStart, bodyEnd) {
       if (openTag.tagName === 'style') {
-        auditInlineStyleBody(rawHtml.slice(bodyStart, bodyEnd), resolvedDist, errors);
+        auditInlineStyleBody(rawHtml.slice(bodyStart, bodyEnd), resolvedDist, realDist, dirCache, errors);
       }
     },
     onHtmlScript(_openTag, bodyStart, bodyEnd) {
       auditInlineScriptBody(rawHtml.slice(bodyStart, bodyEnd), errors);
     },
     onForeignStyle(_openTag, decodedBody) {
-      auditInlineStyleBody(decodedBody, resolvedDist, errors);
+      auditInlineStyleBody(decodedBody, resolvedDist, realDist, dirCache, errors);
     },
     onForeignScript(_openTag, decodedBody) {
       auditInlineScriptBody(decodedBody, errors);
@@ -905,21 +1031,18 @@ export interface ExpectedHtmlIdentityMeta {
 export function extractBuiltHtmlMetaTags(distDir: string): BuiltHtmlMetaTags {
   const resolvedDist = resolve(distDir);
   const indexPath = join(resolvedDist, 'index.html');
-  let indexLstat: ReturnType<typeof lstatSync>;
+  let realDist: string;
   try {
-    indexLstat = lstatSync(indexPath);
+    realDist = realpathSync(resolvedDist);
   } catch {
     return { conflicts: [] };
   }
-  if (
-    indexLstat.isSymbolicLink() ||
-    !indexLstat.isFile() ||
-    !isPathInsideDir(realpathSync(resolvedDist), realpathSync(indexPath))
-  ) {
+  const indexCheck = verifyExactDistFile(resolvedDist, realDist, indexPath, new Map());
+  if (!indexCheck.ok) {
     return { conflicts: [] };
   }
 
-  const rawHtml = readFileSync(indexPath, 'utf8');
+  const rawHtml = readFileSync(indexCheck.realPath, 'utf8');
   let version: string | undefined;
   let commit: string | undefined;
   let buildEpoch: string | undefined;
@@ -1533,6 +1656,9 @@ export function parseReproCliArgs(argv: readonly string[]): ParsedReproCliArgs {
     const rawValue = eqIdx >= 0 ? arg.slice(eqIdx + 1) : argv[i + 1];
 
     const consumeValue = (): string => {
+      if (rawValue !== undefined && /[\x00-\x1f\x7f]/.test(rawValue)) {
+        throw new Error(`Invalid value for flag ${flag}: must not contain NUL or control characters`);
+      }
       const trimmedVal = rawValue?.trim() ?? '';
       if (trimmedVal.length === 0) {
         throw new Error(`Missing value for flag ${flag}`);

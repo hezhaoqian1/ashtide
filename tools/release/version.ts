@@ -296,7 +296,13 @@ export function toSafeArtifactSlug(versionTag: string, prefix = 'ashtide'): stri
     .replace(/^[.-]+|[.-]+$/g, '');
 
   const finalTag = sanitizedTag.length > 0 ? sanitizedTag : 'unknown';
-  let slug = safePrefix.length > 0 ? `${safePrefix}-${finalTag}` : finalTag;
+  let slug = (safePrefix.length > 0 ? `${safePrefix}-${finalTag}` : finalTag).replace(
+    /^[._-]+/,
+    '',
+  );
+  if (slug.length === 0) {
+    slug = 'unknown';
+  }
   if (WINDOWS_RESERVED_BASENAME_REGEX.test(slug)) {
     slug = `rel-${slug}`;
   }
