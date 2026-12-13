@@ -504,13 +504,14 @@ export async function runReleasePipeline(
       };
     }
     const smokeDuration = Math.max(0, Math.round(performance.now() - smokeStarted));
+    const verifiedRouteLabels = smokeReport.browserRoutes.map((r) => r.label).join(' + ');
     gates.push({
       name: 'browser-smoke',
       ok: smokeReport.ok,
       skipped: false,
       durationMs: smokeDuration,
       detail: smokeReport.ok
-        ? `root + ${args.subpath} verified in Chrome`
+        ? `${verifiedRouteLabels.length > 0 ? verifiedRouteLabels : `root + ${args.subpath}`} verified in Chrome`
         : smokeReport.errors.join('; '),
     });
     if (!smokeReport.ok) {
