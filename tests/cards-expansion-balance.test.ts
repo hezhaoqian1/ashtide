@@ -5138,4 +5138,108 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     const lancePackIn = chooseExpansionBotInput(lanceCol, 'ashlance', createExpansionBotState());
     expect(lancePackIn.aimX, '#57+#37 ashlance must detonate 3-enemy packed armed burn zone').toBeGreaterThan(TURRET_X + 60);
   });
+
+  it('[R41 Audit P1-1/P1-2/P2-4 Bot] guards NaN/Infinity in #37 grace/burnZones, #30 vacuumLanes, #59 weldLastFireTick, and hoists #37 zone blastCount O(Z*N)', () => {
+    // 1) [P2-4] #37 NaN fuelAirArmingGraceTicks must fall back to 15t grace and skip unarmed age-0 burn zone (aim at closer main threat instead)
+    const faNan = makeBotTestState('ashrain', ['ballistics-slag-mine-stake', 'ballistics-scorch-fuel-air']);
+    faNan.tick = 200;
+    faNan.expansionMods!.fuelAirArmingGraceTicks = Number.NaN;
+    faNan.ashers = [
+      makeAsher({ id: 99971, x: TURRET_X - 80, y: 520, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99972, x: TURRET_X + 100, y: 360, vy: 0, hp: 300, maxHp: 300 }),
+    ];
+    faNan.burnZones = [
+      { id: 99973, x: TURRET_X + 100, y: 360, radius: 70, dps: 25, armorShred: 0.25, remainingTicks: 120, maxTicks: 150, createdAtTick: 200 },
+    ];
+    const faNanIn = chooseExpansionBotInput(faNan, 'ashrain', createExpansionBotState());
+    expect(
+      faNanIn.aimX,
+      '#37 NaN graceTicks must fall back to 15t and skip age-0 unarmed burn zone',
+    ).toBeCloseTo(TURRET_X - 80, 0);
+
+    // #37 +Infinity burnZone.remainingTicks must fail closed and NOT dominate with score=+Infinity
+    faNan.expansionMods!.fuelAirArmingGraceTicks = 15;
+    faNan.burnZones = [
+      { id: 99974, x: TURRET_X + 100, y: 360, radius: 70, dps: 25, armorShred: 0.25, remainingTicks: Number.POSITIVE_INFINITY, maxTicks: 150, createdAtTick: 100 },
+    ];
+    const faInfIn = chooseExpansionBotInput(faNan, 'ashrain', createExpansionBotState());
+    expect(
+      faInfIn.aimX,
+      '#37 +Infinity burnZone.remainingTicks must fail closed and ignore corrupted zone',
+    ).toBeCloseTo(TURRET_X - 80, 0);
+
+    // #37 hoisted O(Z*N) blastCount parity on dense wave (100 ashers x 12 overlapping armed zones)
+    const faDense = makeBotTestState('ashrain', ['ballistics-slag-mine-stake', 'ballistics-scorch-fuel-air']);
+    faDense.tick = 200;
+    faDense.ashers = [];
+    for (let i = 0; i < 80; i += 1) {
+      faDense.ashers.push(
+        makeAsher({ id: 99100 + i, x: TURRET_X - 110 + (i % 8) * 6, y: 360 + Math.floor(i / 8) * 6, vy: 0, hp: 300, maxHp: 300 }),
+      );
+    }
+    for (let i = 0; i < 20; i += 1) {
+      faDense.ashers.push(
+        makeAsher({ id: 99200 + i, x: TURRET_X + 100 + (i % 4) * 5, y: 400 + Math.floor(i / 4) * 5, vy: 0, hp: 300, maxHp: 300 }),
+      );
+    }
+    faDense.burnZones = [];
+    for (let z = 0; z < 11; z += 1) {
+      faDense.burnZones.push({
+        id: 99300 + z, x: TURRET_X + 100, y: 400, radius: 60, dps: 25, armorShred: 0.25, remainingTicks: 100, maxTicks: 150, createdAtTick: 100,
+      });
+    }
+    faDense.burnZones.push({
+      id: 99311, x: TURRET_X - 90, y: 390, radius: 60, dps: 25, armorShred: 0.25, remainingTicks: 100, maxTicks: 150, createdAtTick: 100,
+    });
+    const faDenseIn = chooseExpansionBotInput(faDense, 'ashrain', createExpansionBotState());
+    expect(faDenseIn.aimX, 'hoisted O(Z*N) burn-zone scan must select denser 80-enemy cluster zone').toBeLessThan(TURRET_X - 50);
+
+    // 2) [P1-1 Bot] #30 NaN remainingTicks vacuum lane must fail closed and NOT pull aim off closer threat
+    // Spread 3 non-Boss in-lane enemies horizontally by 32px (> radius 14 + 10 = 24px ray tolerance) to isolate findVacuumLaneTarget from findSkewerAlignedTarget
+    const vacNan = makeBotTestState('ashlance', ['ballistics-vacuum-slipstream']);
+    vacNan.ashers = [
+      makeAsher({ id: 99975, x: TURRET_X - 90, y: 520, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99976, x: TURRET_X + 68, y: 340, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99977, x: TURRET_X + 100, y: 340, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99978, x: TURRET_X + 132, y: 340, vy: 0, hp: 300, maxHp: 300 }),
+    ];
+    // Positive control: finite active lane DOES pull aim to the 3-enemy lane cluster
+    vacNan.vacuumLanes = [
+      { id: 99979, x0: TURRET_X + 100, y0: 250, x1: TURRET_X + 100, y1: 400, halfWidthPx: 40, remainingTicks: 90, maxTicks: 156, createdAtTick: 0 },
+    ];
+    const vacOkIn = chooseExpansionBotInput(vacNan, 'ashlance', createExpansionBotState());
+    expect(vacOkIn.aimX, 'positive control: valid active vacuum lane pulls aim').toBeCloseTo(TURRET_X + 100, 0);
+    // Negative control: corrupted NaN remainingTicks lane MUST fail closed back to closer threat (TURRET_X - 90)
+    vacNan.vacuumLanes = [
+      { id: 99979, x0: TURRET_X + 100, y0: 250, x1: TURRET_X + 100, y1: 400, halfWidthPx: 40, remainingTicks: Number.NaN, maxTicks: 156, createdAtTick: 0 },
+    ];
+    const vacNanIn = chooseExpansionBotInput(vacNan, 'ashlance', createExpansionBotState());
+    expect(vacNanIn.aimX, '#30 NaN lane remainingTicks must fail closed').toBeCloseTo(TURRET_X - 90, 0);
+
+    // 3) [P1-2 Bot] #59 +Infinity weldLastFireTick must be treated as stale (weldFireStale=true) so #25 does NOT hold cease-fire
+    const weldInf = makeBotTestState('ashrain', ['chassis-slag-bleed-cooler', 'survival-weld-drone-bay']);
+    weldInf.tick = 500;
+    weldInf.turret.heat = 78;
+    weldInf.ashers = [
+      makeAsher({ id: 99980, x: TURRET_X - 30, y: DEFENSE_LINE_Y - 110, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99981, x: TURRET_X + 30, y: DEFENSE_LINE_Y - 120, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99982, x: TURRET_X - 10, y: DEFENSE_LINE_Y - 130, vy: 0, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 99983, x: TURRET_X + 10, y: DEFENSE_LINE_Y - 140, vy: 0, hp: 300, maxHp: 300 }),
+    ];
+    // Positive control: fresh weldLastFireTick=490 allows #25 packed-band cease-fire
+    weldInf.expansionMods!.weldLastFireTick = 490;
+    const weldFreshBot = createExpansionBotState();
+    const weldFreshIn = chooseExpansionBotInput(weldInf, 'ashrain', weldFreshBot);
+    expect(weldFreshIn.holdFire, 'positive control: fresh weldLastFireTick allows #25 band vent').toBe(false);
+    expect(weldFreshBot.slagBleedHoldTicksLeft).toBeGreaterThan(0);
+    // Negative control: +Infinity weldLastFireTick MUST fail closed as stale (weldFireStale=true) and keep firing
+    weldInf.expansionMods!.weldLastFireTick = Number.POSITIVE_INFINITY;
+    const weldInfBot = createExpansionBotState();
+    const weldInfIn = chooseExpansionBotInput(weldInf, 'ashrain', weldInfBot);
+    expect(
+      weldInfIn.holdFire,
+      '#59 +Infinity weldLastFireTick must be treated as stale so bot resumes firing instead of pausing for #25',
+    ).toBe(true);
+    expect(weldInfBot.slagBleedHoldTicksLeft).toBe(0);
+  });
 });
