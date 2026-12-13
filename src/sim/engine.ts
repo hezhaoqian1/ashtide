@@ -2369,6 +2369,10 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
 
   triggerOverheatBlast(state, events);
 
+  if (isSimDefeated(state)) {
+    return;
+  }
+
   if (thermalCap.active && thermalCap.consumed > 0 && thermalCap.cutTicks > 0 && turret.overheated) {
     // Cap partial (< cancelThreshold) lock reduction to <= 65% of total lock & keep heat strictly above unlockThreshold
     // so partial buyout NEVER instant-unlocks on the same tick or outperforms full >= 40 shield cancellation.
@@ -2722,7 +2726,10 @@ function applyExpansionExternalTurretDamage(
   }
   const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
   const effectiveDmg = incomingMult === 1 ? safeBase : round2(safeBase * incomingMult);
-  resolveEnemyAttackOnTurret(state, source, effectiveDmg, false, events, undefined);
+  const extResult = resolveEnemyAttackOnTurret(state, source, effectiveDmg, false, events, undefined);
+  if (deferKillVentInAsherStep && extResult.unspentHeatRefund > 0) {
+    pendingHeatRefundRemainderScratch += extResult.unspentHeatRefund;
+  }
   if (state.hp <= 0 && !isSimDefeated(state)) {
     triggerDefeat(state, events);
   }
@@ -20511,6 +20518,7 @@ function resolveEnemyAttackOnTurret(
     state.tideState.breachedInTide += 1;
   }
 
+  let emittedHitEvent: MutableTurretHitEvent | null = null;
   if (
     remainingDmg > 0 ||
     barrierAbsorbed > 0 ||
@@ -20532,6 +20540,7 @@ function resolveEnemyAttackOnTurret(
       ...(attackKind !== undefined ? { attackKind } : {}),
     };
     events.push(hitEv as TurretHitEvent);
+    emittedHitEvent = hitEv;
     out.emittedHitEvent = hitEv;
   }
 
@@ -20570,6 +20579,7 @@ function resolveEnemyAttackOnTurret(
   out.blockedByAegis = false;
   out.hullDamaged = hullDamaged;
   out.unspentHeatRefund = unspentHeatRefund;
+  out.emittedHitEvent = emittedHitEvent;
   return out;
 }
 
@@ -21133,9 +21143,12 @@ function stepAshersAndBreaches(
               isBoss ? 'melee' : 'breach',
               cardPoolOverride,
             );
+            const attackBlockedByAegis = attackResult.blockedByAegis;
+            const attackEmittedHitEvent = attackResult.emittedHitEvent;
+            const attackUnspentHeatRefund = attackResult.unspentHeatRefund;
             if (scaledVolatileDmg > 0 && state.hp > 0) {
               const volEvStart = events.length;
-              resolveEnemyAttackOnTurret(
+              const volResult = resolveEnemyAttackOnTurret(
                 state,
                 asher,
                 scaledVolatileDmg,
@@ -21144,6 +21157,9 @@ function stepAshersAndBreaches(
                 undefined,
                 cardPoolOverride,
               );
+              if (volResult.unspentHeatRefund > 0) {
+                pendingHeatRefundRemainderScratch += volResult.unspentHeatRefund;
+              }
               events.push({
                 type: 'volatile_ashfall_blast',
                 tick: state.tick,
@@ -21184,18 +21200,18 @@ function stepAshersAndBreaches(
                 preY = asher.y;
               }
             }
-            if (!attackResult.blockedByAegis && heatOnHit > 0 && state.hp > 0) {
+            if (!attackBlockedByAegis && heatOnHit > 0 && state.hp > 0) {
               pendingHeatOnHit += heatOnHit;
-              if (attackResult.emittedHitEvent !== null) {
-                pendingHeatHitEventsScratch[pendingHeatHitCount] = attackResult.emittedHitEvent;
+              if (attackEmittedHitEvent !== null) {
+                pendingHeatHitEventsScratch[pendingHeatHitCount] = attackEmittedHitEvent;
                 pendingHeatHitRawScratch[pendingHeatHitCount] = heatOnHit;
                 pendingHeatHitCount += 1;
               }
-            } else if (heatOnHit > 0 && attackResult.emittedHitEvent !== null) {
-              attackResult.emittedHitEvent.appliedHeat = 0;
+            } else if (heatOnHit > 0 && attackEmittedHitEvent !== null) {
+              attackEmittedHitEvent.appliedHeat = 0;
             }
-            if (attackResult.unspentHeatRefund > 0) {
-              pendingHeatRefundRemainderScratch += attackResult.unspentHeatRefund;
+            if (attackUnspentHeatRefund > 0) {
+              pendingHeatRefundRemainderScratch += attackUnspentHeatRefund;
             }
             if (state.hp <= 0) {
               break;
