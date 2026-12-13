@@ -7797,10 +7797,12 @@ export class AshtideScene extends Phaser.Scene {
   private cachedShowcaseActionActiveMidRun = false;
   private cachedShowcaseActionRestartArmed = false;
   private cachedShowcaseActionReadOnly = false;
+  private cachedShowcaseActionFutureVersionConflict = false;
   private cachedShowcaseActionDevTurretId: TurretId | null = null;
   private cachedShowcaseActionTouchMode = false;
   private cachedShowcaseRosterMetaRevision = -1;
   private cachedShowcaseRosterReadOnly = false;
+  private cachedShowcaseRosterFutureVersionConflict = false;
   private cachedShowcaseRosterDevTurretId: TurretId | null = null;
   private cachedShowcaseRosterTurretId: TurretId | null = null;
   private hasSettledCurrentRun = false;
@@ -18541,6 +18543,9 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           try {
             this.syncMetaStoreRespectingArmoryOcclusion();
+            if (!this.isMetaFutureVersionConflict()) {
+              this.getMetaStore().retryBackupMirror();
+            }
           } catch {
             /* best-effort unload flush */
           }
@@ -57917,10 +57922,12 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedShowcaseActionActiveMidRun = false;
     this.cachedShowcaseActionRestartArmed = false;
     this.cachedShowcaseActionReadOnly = false;
+    this.cachedShowcaseActionFutureVersionConflict = false;
     this.cachedShowcaseActionDevTurretId = null;
     this.cachedShowcaseActionTouchMode = false;
     this.cachedShowcaseRosterMetaRevision = -1;
     this.cachedShowcaseRosterReadOnly = false;
+    this.cachedShowcaseRosterFutureVersionConflict = false;
     this.cachedShowcaseRosterDevTurretId = null;
     this.cachedShowcaseRosterTurretId = null;
   }
@@ -57932,6 +57939,7 @@ export class AshtideScene extends Phaser.Scene {
     restartArmed: boolean,
   ): ShowcaseActionState {
     const readOnly = this.isMetaPersistenceDisabled();
+    const futureVersionConflict = this.isMetaFutureVersionConflict();
     const devTurretId = this.getReadOnlySelectedTurretId();
     const isTouchMode = this.touchTracker.isTouchModeActive();
     if (
@@ -57942,6 +57950,7 @@ export class AshtideScene extends Phaser.Scene {
       this.cachedShowcaseActionActiveMidRun === activeMidRunProgress &&
       this.cachedShowcaseActionRestartArmed === restartArmed &&
       this.cachedShowcaseActionReadOnly === readOnly &&
+      this.cachedShowcaseActionFutureVersionConflict === futureVersionConflict &&
       this.cachedShowcaseActionDevTurretId === devTurretId &&
       this.cachedShowcaseActionTouchMode === isTouchMode
     ) {
@@ -57961,6 +57970,7 @@ export class AshtideScene extends Phaser.Scene {
       activeMidRunProgress,
       restartArmed,
       readOnly,
+      futureVersionConflict,
       isTouchMode,
     });
     this.cachedShowcaseActionState = actionState;
@@ -57970,6 +57980,7 @@ export class AshtideScene extends Phaser.Scene {
     this.cachedShowcaseActionActiveMidRun = activeMidRunProgress;
     this.cachedShowcaseActionRestartArmed = restartArmed;
     this.cachedShowcaseActionReadOnly = readOnly;
+    this.cachedShowcaseActionFutureVersionConflict = futureVersionConflict;
     this.cachedShowcaseActionDevTurretId = devTurretId;
     this.cachedShowcaseActionTouchMode = isTouchMode;
     return actionState;
@@ -58301,6 +58312,17 @@ export class AshtideScene extends Phaser.Scene {
       case 'locked_insufficient': {
         this.clearArmoryRestartConfirm();
         if (!this.isMetaPersistenceDisabled()) {
+          if (this.isMetaFutureVersionConflict()) {
+            this.clearArmoryLockedPulse();
+            this.showcaseLockedPulseMs = 0;
+            this.armoryInsufficientAshTarget = null;
+            this.armoryNotice = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
+            this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
+            this.showcaseInsufficientHintText = ARMORY_FUTURE_VERSION_READONLY_NOTICE;
+            this.resetArmoryOverlayCache();
+            this.soundEngine.playArmoryAction('reject');
+            return;
+          }
           this.triggerShowcaseInsufficientFeedback(turretId, store.getState(), activeMidRunProgress);
         }
         return;
@@ -59526,10 +59548,12 @@ export class AshtideScene extends Phaser.Scene {
     );
 
     const devCardsReadOnly = this.isMetaPersistenceDisabled();
+    const futureVersionConflict = this.isMetaFutureVersionConflict();
     const devTurretId = this.getReadOnlySelectedTurretId();
     if (
       this.cachedShowcaseRosterMetaRevision !== this.metaStoreRevision ||
       this.cachedShowcaseRosterReadOnly !== devCardsReadOnly ||
+      this.cachedShowcaseRosterFutureVersionConflict !== futureVersionConflict ||
       this.cachedShowcaseRosterDevTurretId !== devTurretId ||
       this.cachedShowcaseRosterTurretId !== def.id
     ) {
@@ -59553,7 +59577,7 @@ export class AshtideScene extends Phaser.Scene {
           if (entry.id === selectedTurretId) {
             equippedTurretIndex = i;
           }
-        } else if (!devCardsReadOnly && ash >= entry.cost) {
+        } else if (!devCardsReadOnly && !futureVersionConflict && ash >= entry.cost) {
           affordableTurretMask |= bit;
         }
       }
@@ -59564,6 +59588,7 @@ export class AshtideScene extends Phaser.Scene {
       this.showcaseRenderOptsScratch.affordableTurretMask = affordableTurretMask;
       this.cachedShowcaseRosterMetaRevision = this.metaStoreRevision;
       this.cachedShowcaseRosterReadOnly = devCardsReadOnly;
+      this.cachedShowcaseRosterFutureVersionConflict = futureVersionConflict;
       this.cachedShowcaseRosterDevTurretId = devTurretId;
       this.cachedShowcaseRosterTurretId = def.id;
     }
