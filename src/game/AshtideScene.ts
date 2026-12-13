@@ -38083,9 +38083,6 @@ export class AshtideScene extends Phaser.Scene {
           fx.moveTo(reticleX + 5.5, clampedReticleY - 5.5);
           fx.lineTo(reticleX - 5.5, clampedReticleY + 5.5);
           fx.strokePath();
-        } else if (overheatUnlockDraw) {
-          fx.lineStyle(4.2, 0x090b10, 0.86 * unlockFade);
-          strokePolyRing(fx, reticleX, clampedReticleY, unlockRingR, 24);
         }
         if (chamberDrawMode !== 0) {
           fx.fillStyle(0x090b10, 0.92);
@@ -49299,27 +49296,34 @@ export class AshtideScene extends Phaser.Scene {
           this.resolveDisplayedHeatFlareVentReady(flareBoss, this.sim.turret, flareHeatAdd)
         ) {
           const cooledRatio = clamp((this.sim.turret.heat - ventCool) / maxHeat, 0, heatRatio);
-          if (heatRatio > cooledRatio + 0.001) {
+          const ventMaxX = heatBarX + unlockedBarW;
+          const ventEndX = Math.min(heatBarX + heatBarW * heatRatio, ventMaxX);
+          if (heatRatio > cooledRatio + 0.001 && ventEndX > heatBarX + 0.5) {
             const surgePulse = uiFlashVisible
               ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
               : 0;
             const ventColor = uiFlashVisible ? lerpColor(0x5ea3cc, 0x7dd3fc, uiFi) : 0x5ea3cc;
             const ventAlpha = 0.86 + 0.12 * uiFi * (0.4 + 0.6 * surgePulse);
-            const ventEndX = heatBarX + heatBarW * heatRatio;
             const ventW = Math.min(
-              Math.max(2, ventEndX - heatBarX),
+              ventEndX - heatBarX,
               Math.max(3, heatBarW * (heatRatio - cooledRatio)),
             );
             const ventX = Math.max(heatBarX, ventEndX - ventW);
+            const ventBackLeft = ventX - 1;
+            const ventBackRight = hasHudGovLock
+              ? Math.min(ventX + ventW + 1, ventMaxX)
+              : ventX + ventW + 1;
+            const ventTickBackRight = hasHudGovLock ? Math.min(ventX + 2, ventMaxX) : ventX + 2;
+            const ventTickRight = hasHudGovLock ? Math.min(ventX + 1, ventMaxX) : ventX + 1;
             const ventTickColor = uiFlashVisible ? lerpColor(0x7dd3fc, 0xbae6fd, uiFi) : 0x7dd3fc;
-            // Strict 2-Pass ([R100-P1-2] + [Commit #89M2 / R64-#10c]): Pass-1 dark backings (vent bar + 4px tick) strictly BEFORE Pass-2 bright cyan foregrounds
+            // Strict 2-Pass ([R100-P1-2] + [Commit #89M2 / R64-#10c] + [R111-P2-2]): Pass-1 dark backings (vent bar + tick) strictly BEFORE Pass-2 bright cyan foregrounds, clamped <= ventMaxX under #22 governor
             g.fillStyle(BOSS_RING_BACKING_COLOR, BOSS_HIGH_CONTRAST_BACKING_ALPHA);
-            g.fillRect(ventX - 1, heatBarY - 1, ventW + 2, heatBarH + 2);
-            g.fillRect(ventX - 2, heatBarY - 3, 4, heatBarH + 6);
+            g.fillRect(ventBackLeft, heatBarY - 1, ventBackRight - ventBackLeft, heatBarH + 2);
+            g.fillRect(ventX - 2, heatBarY - 3, ventTickBackRight - (ventX - 2), heatBarH + 6);
             g.fillStyle(ventColor, ventAlpha);
             g.fillRect(ventX, heatBarY, ventW, heatBarH);
             g.fillStyle(ventTickColor, 0.9 + 0.1 * uiFi);
-            g.fillRect(ventX - 1, heatBarY - 2.5, 2, heatBarH + 5);
+            g.fillRect(ventX - 1, heatBarY - 2.5, ventTickRight - (ventX - 1), heatBarH + 5);
           }
         } else if (heatRatio < 0.999) {
           const projRatio = clamp((this.sim.turret.heat + flareHeatAdd) / maxHeat, heatRatio, 1);
