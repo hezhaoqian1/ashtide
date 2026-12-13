@@ -690,6 +690,47 @@ const contagionTyScratch: readonly number[][] = [[0, 0, 0], [0, 0, 0], [0, 0, 0]
 const SLAG_CONTAGION_COOLDOWN_TICKS = 15;
 let slagContagionChainDepth = 0;
 let slagContagionDepth2Count = 0;
+let slagContagionFiredState: SimState | null = null;
+let slagContagionFiredTick = -1;
+const slagContagionFiredIdsScratch: number[] = [];
+const slagMineBlastKilledScratch: Asher[] = [];
+
+function syncSlagContagionFiredTracker(state: SimState): void {
+  if (slagContagionFiredState !== state || slagContagionFiredTick !== state.tick) {
+    slagContagionFiredState = state;
+    slagContagionFiredTick = state.tick;
+    slagContagionFiredIdsScratch.length = 0;
+  }
+}
+
+function clearSlagContagionFiredForAsher(state: SimState, asherId: number): void {
+  syncSlagContagionFiredTracker(state);
+  for (let i = slagContagionFiredIdsScratch.length - 1; i >= 0; i -= 1) {
+    if (slagContagionFiredIdsScratch[i] === asherId) {
+      const last = slagContagionFiredIdsScratch.length - 1;
+      slagContagionFiredIdsScratch[i] = slagContagionFiredIdsScratch[last]!;
+      slagContagionFiredIdsScratch.length = last;
+    }
+  }
+}
+
+function markSlagContagionFiredForAsher(state: SimState, asherId: number): void {
+  syncSlagContagionFiredTracker(state);
+  for (let i = 0; i < slagContagionFiredIdsScratch.length; i += 1) {
+    if (slagContagionFiredIdsScratch[i] === asherId) return;
+  }
+  slagContagionFiredIdsScratch.push(asherId);
+}
+
+export function hasSlagContagionFiredForAsherExpansion(state: SimState, asherId: number): boolean {
+  if (slagContagionFiredState !== state || slagContagionFiredTick !== state.tick) {
+    return false;
+  }
+  for (let i = 0; i < slagContagionFiredIdsScratch.length; i += 1) {
+    if (slagContagionFiredIdsScratch[i] === asherId) return true;
+  }
+  return false;
+}
 const segmentCircleScratch = { tHit: 0, hitX: 0, hitY: 0 };
 const shoulderInterceptScratch = { vx: 0, vy: -SHOULDER_PROJECTILE_SPEED, aimX: 0, aimY: 0 };
 
@@ -2686,6 +2727,11 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
 }
 
 export function onLeaveCombatExpansion(state: SimState): void {
+  if (slagContagionFiredState === state) {
+    slagContagionFiredState = null;
+    slagContagionFiredTick = -1;
+    slagContagionFiredIdsScratch.length = 0;
+  }
   const deployables = getOrInitDeployables(state);
   let write = 0;
   for (let i = 0; i < deployables.length; i += 1) {
@@ -3365,6 +3411,18 @@ export function onThrottleChangeExpansion(
           if (target.hp <= 0) {
             anyKilled = true;
             callbacks.markAsherKilled?.();
+            if (
+              em.hasSlagContagion === true &&
+              state.phase === 'combat' &&
+              !hasSlagContagionFiredForAsherExpansion(state, target.id)
+            ) {
+              target.quenchSlowTicksLeft = Math.max(
+                sanitizeInt(target.quenchSlowTicksLeft, 0, 0, 36_000),
+                slowTicks,
+              );
+              target.quenchSlowSpeedMult = slowMult;
+              handleSlagContagionOnKill(state, target, 0, 0, 0, events, callbacks);
+            }
           } else {
             target.quenchSlowTicksLeft = Math.max(
               sanitizeInt(target.quenchSlowTicksLeft, 0, 0, 36_000),
@@ -6488,9 +6546,107 @@ export function onMainHitAsherExpansion(
     }
   }
 
+  // R67-1: #45 one-shot kill ordering parity for #28/#27/#36/#42 on dead targets
+  // (applied post-kill so -15% clean-target tax & #28 non-self-buff stay intact)
+  let skipEmberForDeadContagion = false;
+  let skipArcTransferForDeadContagion = false;
+  if (
+    asher.hp <= 0 &&
+    em.hasSlagContagion === true &&
+    state.phase === 'combat' &&
+    !hasSlagContagionFiredForAsherExpansion(state, asher.id)
+  ) {
+    const appliedPositive = clampedAppliedDamage === undefined || clampedAppliedDamage > 0;
+    let postKillStatusAdded = false;
+    if (
+      em.hasSkewerRupture === true &&
+      isLinearOrBlade &&
+      !isRicochetShot &&
+      piercedBeforeHit >= 1 &&
+      appliedPositive
+    ) {
+      asher.ruptureMarkTicksLeft = sanitizeInt(em.skewerRuptureDurationTicks, 240, 1, 36_000);
+      asher.ruptureBonusRatio = Math.max(
+        sanitizeFinite(asher.ruptureBonusRatio, 0, 0, 10),
+        sanitizeFinite(em.skewerRuptureIncomingBonus, 0.18, 0, 10),
+      );
+      postKillStatusAdded = true;
+    }
+    if (isKilnDraftWindActive(em) && !isRicochetShot && appliedPositive) {
+      applyKilnDraftBurnOnHit(state, em, asher);
+      if ((asher.scorchBurnTicksLeft ?? 0) > 0) {
+        postKillStatusAdded = true;
+      }
+    }
+    let pendingDeadEmberCount = 0;
+    let pendingDeadEmberTicks = 0;
+    let emberProjQuotaUsed = 0;
+    let emberVolleyId = 0;
+    if (em.hasEmberDetonator === true && !isRicochetShot && emberChargesBeforeHit <= 0) {
+      emberProjQuotaUsed =
+        sourceProjectile !== undefined
+          ? Math.max(0, Math.trunc(sourceProjectile.emberPlantsCount ?? 0))
+          : 0;
+      emberVolleyId =
+        sourceProjectile !== undefined
+          ? Math.max(0, Math.trunc(sourceProjectile.emberVolleyId ?? 0))
+          : 0;
+      const emberVolleyQuotaUsed = emberVolleyId > 0 ? getEmberVolleyPlantCount(em, emberVolleyId) : 0;
+      if (
+        (sourceProjectile === undefined || emberProjQuotaUsed < EMBER_MAX_PLANTS_PER_PROJECTILE) &&
+        (emberVolleyId <= 0 || emberVolleyQuotaUsed < EMBER_MAX_PLANTS_PER_VOLLEY)
+      ) {
+        const attachCd = getEffectiveEmberAttachCooldownTicks(state);
+        const rawLastAttach = asher.emberLastAttachTick;
+        const lastAttach =
+          rawLastAttach !== undefined && Number.isFinite(rawLastAttach) ? rawLastAttach : -999;
+        if (state.tick - lastAttach >= attachCd) {
+          pendingDeadEmberCount = 1;
+          pendingDeadEmberTicks = sanitizeInt(em.emberChargeDurationTicks, 360, 1, 36_000);
+          postKillStatusAdded = true;
+        }
+      }
+    }
+    let pendingDeadArcTicks = 0;
+    if (
+      em.hasArcConductor === true &&
+      !isRicochetShot &&
+      !wasAnchoredBeforeHit &&
+      em.lastArcDischargeTick !== state.tick
+    ) {
+      pendingDeadArcTicks = sanitizeInt(em.arcAnchorDurationTicks, 270, 1, 36_000);
+      postKillStatusAdded = true;
+    }
+    if (postKillStatusAdded) {
+      const contagionFired = handleSlagContagionOnKill(
+        state,
+        asher,
+        pendingDeadEmberCount,
+        pendingDeadEmberTicks,
+        pendingDeadArcTicks,
+        events,
+        callbacks,
+      );
+      if (contagionFired) {
+        if (pendingDeadEmberCount > 0) {
+          if (sourceProjectile !== undefined) {
+            sourceProjectile.emberPlantsCount = emberProjQuotaUsed + 1;
+          }
+          if (emberVolleyId > 0) {
+            recordEmberVolleyPlant(em, emberVolleyId);
+          }
+          skipEmberForDeadContagion = true;
+        }
+        if (pendingDeadArcTicks > 0) {
+          skipArcTransferForDeadContagion = true;
+        }
+      }
+    }
+  }
+
   // #36 埋信引燃栓: #05 ricochet shots CANNOT attach or transfer ember charges;
-  // cap plants per projectile <= 2 AND per multi-pellet volley <= 3
-  if (em.hasEmberDetonator === true && !isRicochetShot) {
+  // cap per projectile <= 2 AND per multi-pellet volley <= 3
+  if (!skipEmberForDeadContagion && em.hasEmberDetonator === true && !isRicochetShot) {
     const projPlants =
       sourceProjectile !== undefined
         ? Math.max(0, Math.trunc(sourceProjectile.emberPlantsCount ?? 0))
@@ -6567,7 +6723,7 @@ export function onMainHitAsherExpansion(
       if (isAsherEngageable(asher, state.tick)) {
         plantArcAnchorOnAsher(state, asher);
       }
-    } else {
+    } else if (!skipArcTransferForDeadContagion) {
       const transferTarget = findArcTransferTarget(state, asher, hitOriginX, hitOriginY);
       if (transferTarget !== null) {
         plantArcAnchorOnAsher(state, transferTarget);
@@ -6723,6 +6879,7 @@ export function onAsherKilledExpansion(
 
   // #45 灰疫传裂: spread active negative statuses + ash-blight damage on death (before #35 early returns)
   if (em.hasSlagContagion === true && state.phase === 'combat') {
+    clearSlagContagionFiredForAsher(state, deadAsher.id);
     handleSlagContagionOnKill(state, deadAsher, deadEmberCount, deadEmberTicks, deadArcTicks, events, callbacks);
   }
 
@@ -8075,7 +8232,7 @@ function resetBatch2BCombatState(em: ExpansionCardModifiers, resetCooldowns: boo
 function applyCircularExpansionBlast(
   state: SimState, cx: number, cy: number, radiusPx: number, rawDamage: number, armorShred: number,
   knockbackPx: number, damageSource: ExpansionDamageSource, events: SimEvent[], callbacks: ExpansionDamageCallbacks,
-  overlapIds?: number[], overlapCounts?: number[],
+  overlapIds?: number[], overlapCounts?: number[], killedOut?: Asher[],
 ): { readonly hitCount: number; readonly anyKilled: boolean } {
   batch2bBlastTargetsScratch.length = 0; batch2bBlastSurvivedScratch.length = 0;
   let hitCount = 0; let anyKilled = false;
@@ -8108,7 +8265,11 @@ function applyCircularExpansionBlast(
       const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
       invokeExpansionApplyDamage(callbacks, state, target, effectiveDamage, armorShred, target.x, target.y, angle, damageSource, events, 2);
       hitCount += 1;
-      if (target.hp <= 0) { anyKilled = true; callbacks.markAsherKilled?.(); }
+      if (target.hp <= 0) {
+        anyKilled = true;
+        callbacks.markAsherKilled?.();
+        if (killedOut !== undefined) killedOut.push(target);
+      }
       else if (knockbackPx > 0) {
         if (callbacks.queueKnockback !== undefined) callbacks.queueKnockback(target, knockbackPx);
         else batch2bBlastSurvivedScratch.push(target);
@@ -8839,23 +9000,56 @@ function detonateSlagMineStake(
   const shred = empowered ? empShred : proxShred;
   const empKbRoad = sanitizeFinite(em.slagMineEmpoweredKnockbackRoadUnits, SLAG_MINE_CFG.empoweredKnockbackRoadUnits, 0, 10_000);
   const kbPx = empowered ? empKbRoad * ROAD_TO_WORLD_SCALE * sanitizeFinite(state.cardMods.snareKnockbackMult, 1, 0, 100) * getGlobalKnockbackMultExpansion(state) : 0;
+  const trackContagionKills = allowBurnZone && em.hasSlagContagion === true && state.phase === 'combat';
+  if (trackContagionKills) slagMineBlastKilledScratch.length = 0;
   const eventsStart = events.length;
-  const res = applyCircularExpansionBlast(state, stake.x, stake.y, radiusPx, dmg, shred, kbPx, 'slag_mine_blast', events, callbacks);
-  if (allowBurnZone && state.phase === 'combat') {
-    const defaultBurnDur = Math.max(0, Math.round(SLAG_MINE_CFG.burnDurationSec * TICK_RATE));
-    const fullBurnDur = sanitizeInt(em.slagMineBurnDurationTicks, defaultBurnDur, 0, 36_000);
-    const burnDur = empowered ? fullBurnDur : Math.max(0, Math.round(fullBurnDur * 0.5));
-    const fullBurnRoad = sanitizeFinite(em.slagMineBurnRadiusRoadUnits, SLAG_MINE_CFG.burnRadiusRoadUnits, 0, 10_000);
-    const burnRadiusPx = (empowered ? fullBurnRoad : Math.min(fullBurnRoad, 70)) * ROAD_TO_WORLD_SCALE;
-    const baseBurnDps = sanitizeFinite(em.slagMineBurnDps, SLAG_MINE_CFG.burnDps, 0, 1_000_000);
-    if (burnDur > 0 && baseBurnDps > 0 && state.burnZones.length < EXPANSION_MAX_BURN_ZONES) {
-      const zoneId = state.nextEntityId; state.nextEntityId += 1;
-      const scaledBurnDps = round2(baseBurnDps * tuningMult);
-      state.burnZones.push({ id: zoneId, x: stake.x, y: stake.y, radius: burnRadiusPx, dps: scaledBurnDps, armorShred: shred, remainingTicks: burnDur, maxTicks: burnDur, createdAtTick: state.tick, dpsIncludesTuning: true });
+  let hitCount = 0;
+  let anyKilled = false;
+  try {
+    const res = applyCircularExpansionBlast(
+      state,
+      stake.x,
+      stake.y,
+      radiusPx,
+      dmg,
+      shred,
+      kbPx,
+      'slag_mine_blast',
+      events,
+      callbacks,
+      undefined,
+      undefined,
+      trackContagionKills ? slagMineBlastKilledScratch : undefined,
+    );
+    hitCount = res.hitCount;
+    anyKilled = res.anyKilled;
+    let createdBurnZone = false;
+    if (allowBurnZone && state.phase === 'combat') {
+      const defaultBurnDur = Math.max(0, Math.round(SLAG_MINE_CFG.burnDurationSec * TICK_RATE));
+      const fullBurnDur = sanitizeInt(em.slagMineBurnDurationTicks, defaultBurnDur, 0, 36_000);
+      const burnDur = empowered ? fullBurnDur : Math.max(0, Math.round(fullBurnDur * 0.5));
+      const fullBurnRoad = sanitizeFinite(em.slagMineBurnRadiusRoadUnits, SLAG_MINE_CFG.burnRadiusRoadUnits, 0, 10_000);
+      const burnRadiusPx = (empowered ? fullBurnRoad : Math.min(fullBurnRoad, 70)) * ROAD_TO_WORLD_SCALE;
+      const baseBurnDps = sanitizeFinite(em.slagMineBurnDps, SLAG_MINE_CFG.burnDps, 0, 1_000_000);
+      if (burnDur > 0 && baseBurnDps > 0 && state.burnZones.length < EXPANSION_MAX_BURN_ZONES) {
+        const zoneId = state.nextEntityId; state.nextEntityId += 1;
+        const scaledBurnDps = round2(baseBurnDps * tuningMult);
+        state.burnZones.push({ id: zoneId, x: stake.x, y: stake.y, radius: burnRadiusPx, dps: scaledBurnDps, armorShred: shred, remainingTicks: burnDur, maxTicks: burnDur, createdAtTick: state.tick, dpsIncludesTuning: true });
+        createdBurnZone = true;
+      }
     }
+    if (createdBurnZone && trackContagionKills && slagMineBlastKilledScratch.length > 0) {
+      for (let i = 0; i < slagMineBlastKilledScratch.length; i += 1) {
+        if (triggerPostBurnZoneSlagContagionExpansion(state, slagMineBlastKilledScratch[i]!, events, callbacks)) {
+          anyKilled = true;
+        }
+      }
+    }
+  } finally {
+    slagMineBlastKilledScratch.length = 0;
   }
-  events.push({ type: 'slag_mine_detonate', tick: state.tick, deployableId: stake.id, x: stake.x, y: stake.y, radiusPx, damage: dmg, empowered, hitCount: res.hitCount, eventSpan: events.length - eventsStart });
-  return res.anyKilled;
+  events.push({ type: 'slag_mine_detonate', tick: state.tick, deployableId: stake.id, x: stake.x, y: stake.y, radiusPx, damage: dmg, empowered, hitCount, eventSpan: events.length - eventsStart });
+  return anyKilled;
 }
 
 function triggerEmpoweredStakeDetonation(state: SimState, bestIdx: number, events: SimEvent[], callbacks: ExpansionDamageCallbacks, allowBurnZone = true): boolean {
@@ -9481,17 +9675,17 @@ function applyContagionEmberCharge(state: SimState, target: Asher, durationTicks
 
 function handleSlagContagionOnKill(
   state: SimState, deadAsher: Asher, deadEmberCount: number, deadEmberTicks: number, deadArcTicks: number, events: SimEvent[], callbacks: ExpansionDamageCallbacks,
-): void {
+): boolean {
   const em = state.expansionMods;
-  if (em === undefined || em.hasSlagContagion !== true) return;
+  if (em === undefined || em.hasSlagContagion !== true) return false;
   const maxDepth = Math.max(1, Math.min(2, Math.trunc(sanitizeFinite(em.slagContagionMaxChainDepth, CONTAGION_CFG.maxChainDepth, 1, 2))));
   const maxPerTick = Math.max(1, Math.trunc(sanitizeFinite(em.slagContagionMaxTriggersPerTick, CONTAGION_CFG.maxTriggersPerTick, 1, 10)));
   const triggersSoFar = Math.max(0, Math.trunc(sanitizeFinite(em.slagContagionTriggersThisTick, 0, 0, 10_000)));
-  if (slagContagionChainDepth >= maxDepth) return;
+  if (slagContagionChainDepth >= maxDepth) return false;
   if (slagContagionChainDepth === 0) {
-    if ((em.slagContagionCooldownTicksLeft ?? 0) > 0 || triggersSoFar >= maxPerTick) return;
+    if ((em.slagContagionCooldownTicksLeft ?? 0) > 0 || triggersSoFar >= maxPerTick) return false;
   } else if (slagContagionDepth2Count >= maxPerTick) {
-    return;
+    return false;
   }
   const hasSnare = (deadAsher.snareTicksLeft ?? 0) > 0; const hasQuench = (deadAsher.quenchSlowTicksLeft ?? 0) > 0;
   const hasSlagSlow = (deadAsher.slagBleedSlowTicksLeft ?? 0) > 0; const hasFilamentSlow = (deadAsher.filamentSlowTicksLeft ?? 0) > 0;
@@ -9499,7 +9693,7 @@ function handleSlagContagionOnKill(
   const hasRupture = (deadAsher.ruptureMarkTicksLeft ?? 0) > 0;
   const inBurnZone = queryBestActiveBurnZoneAtAsher(state, deadAsher); const hasBurn = (deadAsher.scorchBurnTicksLeft ?? 0) > 0 || inBurnZone;
   const hasArc = deadArcTicks > 0; const hasEmber = deadEmberCount > 0; const hasShredDebuff = (deadAsher.shredResonanceTicksLeft ?? 0) > 0;
-  if (!hasSnare && !hasQuench && !hasSlagSlow && !hasFilamentSlow && !hasBarricadeSlow && !hasRupture && !hasBurn && !hasArc && !hasEmber && !hasShredDebuff) return;
+  if (!hasSnare && !hasQuench && !hasSlagSlow && !hasFilamentSlow && !hasBarricadeSlow && !hasRupture && !hasBurn && !hasArc && !hasEmber && !hasShredDebuff) return false;
 
   const depthIdx = slagContagionChainDepth;
   const targets = contagionTargetsScratch[depthIdx]!; const distSqBuf = contagionDistSqScratch[depthIdx]!;
@@ -9549,7 +9743,8 @@ function handleSlagContagionOnKill(
   try {
     collectNearestAshersInRadius(state, deadAsher.x, deadAsher.y, radiusPx, maxTargets, targets, distSqBuf, deadAsher.id);
     const targetCount = targets.length;
-    if (targetCount === 0) return;
+    if (targetCount === 0) return false;
+    markSlagContagionFiredForAsher(state, deadAsher.id);
     if (depthIdx === 0) {
       em.slagContagionTriggersThisTick = triggersSoFar + 1;
       em.slagContagionCooldownTicksLeft = SLAG_CONTAGION_COOLDOWN_TICKS;
@@ -9658,7 +9853,28 @@ function handleSlagContagionOnKill(
         eventSpan: events.length - eventsStart,
       });
     }
+    return appliedCount > 0;
   } finally { targets.length = 0; distSqBuf.length = 0; }
+}
+
+export function triggerPostBurnZoneSlagContagionExpansion(
+  state: SimState,
+  deadAsher: Asher,
+  events: SimEvent[],
+  callbacks: ExpansionDamageCallbacks,
+): boolean {
+  const em = state.expansionMods;
+  if (
+    em === undefined ||
+    em.hasSlagContagion !== true ||
+    state.phase !== 'combat' ||
+    deadAsher.hp > 0 ||
+    hasSlagContagionFiredForAsherExpansion(state, deadAsher.id) ||
+    !queryBestActiveBurnZoneAtAsher(state, deadAsher)
+  ) {
+    return false;
+  }
+  return handleSlagContagionOnKill(state, deadAsher, 0, 0, 0, events, callbacks);
 }
 
 function handleShredResonanceHit(
@@ -9701,8 +9917,18 @@ function handleShredResonanceHit(
       if (!isAsherEngageable(target, state.tick)) continue;
       const tx = target.x; const ty = target.y; const dx = tx - originX; const dy = ty - originY;
       if (arcDmg > 0) invokeExpansionApplyDamage(callbacks, state, target, arcDmg, effShred, tx, ty, dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2, 'shred_resonance', events, 2);
-      if (target.hp <= 0) callbacks.markAsherKilled?.();
-      else { target.shredResonanceTicksLeft = Math.max(target.shredResonanceTicksLeft ?? 0, debuffTicks); target.shredResonanceReduction = Math.max(target.shredResonanceReduction ?? 0, debuffRed); }
+      if (target.hp <= 0) {
+        callbacks.markAsherKilled?.();
+        if (
+          em.hasSlagContagion === true &&
+          state.phase === 'combat' &&
+          !hasSlagContagionFiredForAsherExpansion(state, target.id)
+        ) {
+          target.shredResonanceTicksLeft = Math.max(target.shredResonanceTicksLeft ?? 0, debuffTicks);
+          target.shredResonanceReduction = Math.max(target.shredResonanceReduction ?? 0, debuffRed);
+          handleSlagContagionOnKill(state, target, 0, 0, 0, events, callbacks);
+        }
+      } else { target.shredResonanceTicksLeft = Math.max(target.shredResonanceTicksLeft ?? 0, debuffTicks); target.shredResonanceReduction = Math.max(target.shredResonanceReduction ?? 0, debuffRed); }
       events.push({ type: 'arc_chain', tick: state.tick, fromX: originX, fromY: originY, toX: tx, toY: ty, damage: arcDmg, viaPylon: false, arcSource: 'shred_resonance', shredRatio: effShred });
       callbacks.syncGridAdditions?.();
     }
