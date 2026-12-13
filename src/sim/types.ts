@@ -436,7 +436,7 @@ export interface Projectile {
   consumed?: boolean;
 }
 
-export const MAX_DEPLOYABLES = 6;
+export const MAX_DEPLOYABLES = 9;
 
 export type DeployableKind =
   | 'shoulder_autocannon'
