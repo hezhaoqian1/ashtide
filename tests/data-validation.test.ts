@@ -9354,8 +9354,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U–6P] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+4 R66-2/3/5 monitors on 50-card pool: 46 -> 50)
-    const warnCeiling5M = allExpansion30.length > 30 ? 98 : 54;
+    // 3. [R31A-3 / R35 / Commit 5U–6Q] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+2 R67-2/4 monitors on 50-card pool: 50 -> 52)
+    const warnCeiling5M = allExpansion30.length > 30 ? 102 : 54;
     expect(fullLive50.warnings.length).toBeLessThanOrEqual(warnCeiling5M);
     const runaway53 = validateGameData({
       ...cloneBundle(),
@@ -9569,6 +9569,10 @@ describe('Ashtide game data validation', () => {
         !w.includes('[kinetic_bulwark_slam]: copy implies opt-in') &&
         !w.includes('cross-card split-harvest+cinderlets:') &&
         !w.includes('detailSummary omits ruleChangeSummary mechanic tokens') &&
+        !w.includes('cross-card fuel-air+burn-source:') &&
+        !w.includes('[storm_pylon_surge_tide]:') &&
+        !w.includes('[choke_bore_sabot]: standalone') &&
+        !w.includes('tradeoffSummary declares shared cooldown') &&
         !w.includes('[guardrail_bankshot_ricochet]: break-even bank rate') &&
         !w.includes('cross-card gravity-barricade+rail-corridor:') &&
         !w.includes('silently nullifies bonus crit from co-draftable') &&
@@ -9870,8 +9874,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6P] +4 real R66-2/3/5 monitors (#07+#23, #50 autovent/copy, #19+#39) on 50-card live pool (46 -> 50)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 98 : 54);
+    // [Commit 6Q] +2 real R67-2/4 monitors (#37 2.5x cap, #32 standalone laser/line) on 50-card live pool (50 -> 52)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 102 : 54);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -10126,8 +10130,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6P] +4 real R66-2/3/5 monitors (#07+#23, #50 autovent/copy, #19+#39) on 50-card live pool (46 -> 50)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 98 : 54);
+    // [Commit 6Q] +2 real R67-2/4 monitors (#37 2.5x cap, #32 standalone laser/line) on 50-card live pool (50 -> 52)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 102 : 54);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -16079,6 +16083,280 @@ describe('Ashtide game data validation', () => {
     expect(
       conflicted19x39.warnings.some((w) => w.includes('cross-card split-harvest+cinderlets:')),
       '[R66-5] conflicting #39 with #19 must clear split-harvest+cinderlets warning',
+    ).toBe(false);
+  });
+
+  it('[Commit 6Q / R141-5 + R67-2,3,4,6 + 6P P2s] hardens array/non-array cardVisualMeta & synergyPartnerIds, guards #37 2.5x flat cap, #48 must-pick payback, #32 standalone domination, #56 shared-CD copy, and 6P P2s', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    type StagedCard = (typeof stagedBundle.expansionCards)[number];
+    const patchStagedCard = (
+      id: string,
+      patch: (c: StagedCard) => StagedCard,
+    ): readonly StagedCard[] => stagedBundle.expansionCards.map((c) => (c.id === id ? patch(c) : c));
+
+    const live60Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+    expect(live60Res.errors).toEqual([]);
+
+    // 1. [R141-5 P1] cardVisualMeta entry as [] or non-array synergyPartnerIds must return structured errors, never uncaught TypeError
+    const arrayEntryMeta = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: {
+        ...stagedBundle.cardVisualMeta,
+        'survival-thermal-shield-capacitor': [] as unknown as (typeof stagedBundle.cardVisualMeta)[string],
+      },
+    });
+    expect(
+      arrayEntryMeta.errors.some(
+        (e) => e.includes('cardVisualMeta[survival-thermal-shield-capacitor]') && e.includes('non-null object'),
+      ),
+      '[R141-5] array cardVisualMeta entry [] must return structured validation error without throwing',
+    ).toBe(true);
+    const nullPartnersMeta = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: {
+        ...stagedBundle.cardVisualMeta,
+        'chassis-kill-vent': {
+          ...stagedBundle.cardVisualMeta['chassis-kill-vent']!,
+          synergyPartnerIds: null as unknown as readonly string[],
+        },
+      },
+    });
+    expect(
+      nullPartnersMeta.errors.some(
+        (e) => e.includes('cardVisualMeta[chassis-kill-vent]') && e.includes('synergyPartnerIds must be an array'),
+      ),
+      '[R141-5] non-array synergyPartnerIds (null) must return structured error without throwing TypeError',
+    ).toBe(true);
+
+    // 2. [Commit 6P P2-1/2/3] Exact line citations (engine.ts:8350 & 2118-2120) + R66-1 requires hover disclosure too
+    expect(
+      live60Res.warnings.some((w) => w.includes('[slag_plate_converter]:') && w.includes('engine.ts:8350')),
+      '[6P P2-1] R66-1 warning must cite exact hp<maxHp gate line engine.ts:8350',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some((w) => w.includes('cross-card split-harvest+cinderlets:') && w.includes('engine.ts:2118-2120')),
+      '[6P P2-1] R66-5 warning must cite exact crit-cap lines engine.ts:2118-2120',
+    ).toBe(true);
+    const summaryOnly51 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('survival-slag-plate-converter', (c) => ({
+        ...c,
+        ruleHook: { ...c.ruleHook, ruleChangeSummary: `${c.ruleHook.ruleChangeSummary}（静默自修仅本体受损时转盾）` },
+      }) as StagedCard),
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+    expect(
+      summaryOnly51.warnings.some((w) => w.includes('[slag_plate_converter]:') && w.includes('hp<maxHp')),
+      '[6P P2-3] disclosing hp<maxHp only in ruleChangeSummary while omitting it from hover detailSummary must still warn',
+    ).toBe(true);
+
+    // 3. [R67-2] #37 scorch_fuel_air_blast undisclosed 2.5x non-mortar flat-bonus cap clamping #36 (-62.3% flat) & #57 (-22.9% flat)
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card fuel-air+burn-source:') &&
+          w.includes('ballistics-scorch-fuel-air') &&
+          w.includes('ballistics-ember-detonator') &&
+          w.includes('ballistics-slag-mine-stake'),
+      ),
+      '[R67-2] live #37 must warn on undisclosed 2.5x non-mortar flat-bonus cap clamping #36 and #57',
+    ).toBe(true);
+    const disclosed37 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('ballistics-scorch-fuel-air', (c) => ({
+        ...c,
+        ruleHook: { ...c.ruleHook, ruleChangeSummary: `${c.ruleHook.ruleChangeSummary}（非迫炮附伤封顶余灼 2.5 倍）` },
+      }) as StagedCard),
+      cardVisualMeta: {
+        ...stagedBundle.cardVisualMeta,
+        'ballistics-scorch-fuel-air': {
+          ...stagedBundle.cardVisualMeta['ballistics-scorch-fuel-air']!,
+          detailSummary: `${stagedBundle.cardVisualMeta['ballistics-scorch-fuel-air']!.detailSummary}（非迫炮附伤封顶余灼 2.5 倍）`,
+        },
+      },
+    });
+    expect(
+      disclosed37.warnings.some((w) => w.includes('cross-card fuel-air+burn-source:')),
+      '[R67-2] explicitly disclosing 余灼 2.5 倍 in both ruleChangeSummary and detailSummary must clear warning',
+    ).toBe(false);
+
+    // 4. [R67-3] #48 storm_pylon_surge_tide zero-tax must-pick (>4.0x chain-damage payback vs added spitter HP)
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('expansionCard[tide-storm-pylon-surge][storm_pylon_surge_tide]:') &&
+          w.includes('added spitter HP'),
+      ),
+      '[R67-3] live #48 (7.16x added spitter HP from spitters alone / 9.1x incl. escorts + free heat vent) must warn',
+    ).toBe(true);
+    const nerfed48 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('tide-storm-pylon-surge', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'storm_pylon_surge_tide' ? { ...e, chainDamage: 10, chainMaxHops: 1 } : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      nerfed48.warnings.some((w) => w.includes('[storm_pylon_surge_tide]:') && w.includes('added spitter HP')),
+      '[R67-3] scaling #48 chain payload below 4.0x added spitter HP must clear must-pick warning',
+    ).toBe(false);
+
+    // 5. [R67-4] #32 choke_bore_sabot standalone 4-target line DPS (2.04x > 1.55x) & mawbore mid-range Boss DPS (1.68x > 1.35x) vs 1.013x heat/s
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('expansionCard[chassis-choke-bore-sabot][choke_bore_sabot]: standalone') &&
+          w.includes('mawbore') &&
+          w.includes('midBoss=1.68x'),
+      ),
+      '[R67-4] live #32 standalone 2.04x line DPS / 1.68x mawbore mid-range Boss DPS for +1.3% piercing heat/s must warn',
+    ).toBe(true);
+    const nerfed32 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('chassis-choke-bore-sabot', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'choke_bore_sabot'
+              ? {
+                  ...e,
+                  pierceBonus: 1,
+                  pierceDamageBonusPerStack: 0.05,
+                  pierceDamageMaxStacks: 1,
+                  optimalRangeMinRoadUnits: 320,
+                  firstPierceHeatRefundRatio: 0,
+                  fireRateMultiplier: 0.72,
+                }
+              : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      nerfed32.warnings.some((w) => w.includes('[choke_bore_sabot]: standalone')),
+      '[R67-4] tightening #32 pierce/range/cadence bounds must clear standalone domination warning',
+    ).toBe(false);
+
+    // 6. [R67-6] #56 arc_pylon_beacon tradeoffSummary declares shared cooldown omitted from draft/hover copy
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta[ballistics-arc-pylon-beacon]:') &&
+          w.includes('tradeoffSummary declares shared cooldown'),
+      ),
+      '[R67-6] live #56 hiding shared 0.65s relay cooldown in unrendered tradeoffSummary must warn',
+    ).toBe(true);
+    const fixed56Copy = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('ballistics-arc-pylon-beacon', (c) => ({
+        ...c,
+        ruleHook: { ...c.ruleHook, ruleChangeSummary: `${c.ruleHook.ruleChangeSummary}（全场共享 0.65 秒中继冷却）` },
+      }) as StagedCard),
+      cardVisualMeta: {
+        ...stagedBundle.cardVisualMeta,
+        'ballistics-arc-pylon-beacon': {
+          ...stagedBundle.cardVisualMeta['ballistics-arc-pylon-beacon']!,
+          detailSummary: `${stagedBundle.cardVisualMeta['ballistics-arc-pylon-beacon']!.detailSummary}（全场共享 0.65 秒中继冷却）`,
+        },
+      },
+    });
+    expect(
+      fixed56Copy.warnings.some((w) => w.includes('tradeoffSummary declares shared cooldown')),
+      '[R67-6] surfacing shared relay cooldown in both ruleChangeSummary and detailSummary must clear warning',
+    ).toBe(false);
+
+    // 7. [Commit 6Q R1-P1-2 & R1-P2] O(1) bounded loops on extreme chainMaxHops=1e9 / projectileCount=1e9, maxStacksPerTide=0 guard, and non-string synergyPartnerIds
+    const extremeInputsRes = validateGameData({
+      ...cloneBundle(),
+      turrets: TURRETS.map((t) =>
+        t.id === 'mawbore' ? { ...t, stats: { ...t.stats, projectileCount: 1e9 } } : t,
+      ),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'tide-split-harvest'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'splitter_frenzy_harvest' ? { ...e, maxStacksPerTide: 0 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+      tunings: FIELD_TUNINGS,
+      expansionCards: patchStagedCard('tide-storm-pylon-surge', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'storm_pylon_surge_tide' ? { ...e, chainMaxHops: 1e9 } : e,
+          ),
+        },
+      }) as StagedCard),
+      cardVisualMeta: {
+        ...stagedBundle.cardVisualMeta,
+        'chassis-kill-vent': {
+          ...stagedBundle.cardVisualMeta['chassis-kill-vent']!,
+          synergyPartnerIds: ['', 123 as unknown as string],
+        },
+      },
+    });
+    expect(
+      extremeInputsRes.errors.some((e) => e.includes('synergyPartnerIds entries must be non-empty strings')),
+      '[R141-5] empty/non-string synergyPartnerIds elements must emit structured validation error',
+    ).toBe(true);
+    expect(
+      extremeInputsRes.warnings.some((w) => w.includes('cross-card split-harvest+cinderlets:')),
+      '[6P P2-2 / R142-4] malformed maxStacksPerTide: 0 must not emit +0% split-harvest+cinderlets warning',
+    ).toBe(false);
+
+    // 8. [R142-4 P2] Exact equality (critMultiplier === maxCritMultiplierCap, e.g. 1.28 === 1.28) still clamps 100% of #19 critMult ramp to +0.00
+    const exactCapParityRes = validateGameData({
+      ...cloneBundle(),
+      turrets: TURRETS.map((t) => ({ ...t, stats: { ...t.stats, critMultiplier: 1.28 } })),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [...stagedBundle.expansionCards],
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+    expect(
+      exactCapParityRes.warnings.some(
+        (w) => w.includes('cross-card split-harvest+cinderlets:') && w.includes('maxCritMultiplierCap=1.28x'),
+      ),
+      '[R142-4] exact critMultiplier === maxCritMultiplierCap (1.28 === 1.28) must still emit split-harvest+cinderlets warning',
+    ).toBe(true);
+    const belowCapRes = validateGameData({
+      ...cloneBundle(),
+      turrets: TURRETS.map((t) => ({ ...t, stats: { ...t.stats, critMultiplier: 1.27 } })),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [...stagedBundle.expansionCards],
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+    expect(
+      belowCapRes.warnings.some((w) => w.includes('cross-card split-harvest+cinderlets:')),
+      '[R142-4] critMultiplier strictly below maxCritMultiplierCap (1.27 < 1.28) retains ramp headroom and must not warn',
     ).toBe(false);
   });
 });
