@@ -429,6 +429,7 @@ export function createPhaserSlimInternalsPlugin(
   const slimToolsDirPrefixLower = slimToolsDirPrefix.toLowerCase();
   const isWin32 = process.platform === 'win32';
   const SLIM_RELATIVE_CJS_RE = /^\.\/phaser-slim-[a-z0-9-]+\.cjs$/;
+  const VITE_ASSET_QUERY_RE = /[?&](?:raw|url|inline|worker|sharedworker)(?:=|&|$)/;
 
   const slimPipelineManager = resolveSlimTarget('tools/release/phaser-slim-pipeline-manager.cjs');
   const slimFxStub = resolveSlimTarget('tools/release/phaser-slim-fx-stub.cjs');
@@ -561,7 +562,13 @@ export function createPhaserSlimInternalsPlugin(
     ...(options.apply ? { apply: options.apply } : {}),
     enforce: 'pre',
     async resolveId(source, importer) {
-      if (source.startsWith('\0')) {
+      if (source.startsWith(PHASER_SLIM_EVENT_VIRTUAL_PREFIX)) {
+        const virtualSubpath = source.slice(PHASER_SLIM_EVENT_VIRTUAL_PREFIX.length);
+        return Object.prototype.hasOwnProperty.call(PHASER_SLIM_EVENT_BARRELS, virtualSubpath)
+          ? source
+          : null;
+      }
+      if (source.startsWith('\0') || VITE_ASSET_QUERY_RE.test(source)) {
         return null;
       }
       const normalizedSource = normalizePosixModulePath(source);

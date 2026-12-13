@@ -669,10 +669,6 @@ describe('vite.config.ts build hardening & determinism', () => {
     const pureConstantSpecs = new Set([
       'phaser/src/const.js',
       'phaser/src/utils/object/Extend.js',
-      'phaser/src/core/events/index.js',
-      'phaser/src/scene/events/index.js',
-      'phaser/src/cameras/2d/events/index.js',
-      'phaser/src/input/events/index.js',
       'phaser/src/input/keyboard/keys/KeyCodes.js',
       'phaser/src/renderer/BlendModes.js',
       'phaser/src/renderer/ScaleModes.js',
@@ -683,16 +679,18 @@ describe('vite.config.ts build hardening & determinism', () => {
     )) {
       const ident = m[1]!;
       const spec = m[2]!;
-      if (pureConstantSpecs.has(spec)) {
+      const eventSubpath = spec.startsWith('phaser/src/') ? spec.slice('phaser/src/'.length) : '';
+      if (eventSubpath && Object.prototype.hasOwnProperty.call(PHASER_SLIM_EVENT_BARRELS, eventSubpath)) {
+        // [Audit R104 P1 #4] Load Round-4I intercepted event barrels from PHASER_SLIM_EVENT_BARRELS (not stock Phaser)
+        evalBindings[ident] = PHASER_SLIM_EVENT_BARRELS[eventSubpath];
+      } else if (pureConstantSpecs.has(spec)) {
         evalBindings[ident] = loadPureCjs(join(CONFIG_ROOT, 'node_modules', spec));
       } else if (spec === 'phaser/src/scale/index.js') {
-        // Scale index merges ScaleManager + pure constants/events; load its pure constants + events directly
+        // Scale index merges ScaleManager + pure constants/events; load its pure constants + Round-4I Scale.Events
         const scaleConst = loadPureCjs(
           join(CONFIG_ROOT, 'node_modules/phaser/src/scale/const/index.js'),
         ) as Record<string, Record<string, unknown>>;
-        const scaleEvents = loadPureCjs(
-          join(CONFIG_ROOT, 'node_modules/phaser/src/scale/events/index.js'),
-        );
+        const scaleEvents = PHASER_SLIM_EVENT_BARRELS['scale/events/index.js'];
         evalBindings[ident] = {
           Events: scaleEvents,
           ScaleManager: function ScaleManager() {},
@@ -3645,6 +3643,50 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(receivedPreData.alias).toEqual({ level: 9 });
     expect(receivedPreData.protoToString).toEqual({});
     expect((preSm.isActive as (k: string) => boolean | null)('BootTarget')).toBe(true);
+    // [Audit R104 P1 #1 & P2 #6] Pre-boot add() MUST NOT cross-hijack another scene via unresolved key in _data,
+    // keys/_data MUST be null-prototype safe for '__proto__', and post-boot add() MUST NOT mutate frozen sceneConfig
+    const hijackEvents = new TinyEmitter();
+    let defaultStarted = false;
+    let hudReceived: unknown = null;
+    const hijackSm = new SlimSceneManager({ events: hijackEvents }, []);
+    expect(Object.getPrototypeOf(hijackSm.keys)).toBeNull();
+    expect(Object.getPrototypeOf(hijackSm._data)).toBeNull();
+    (hijackSm.add as (k: string, c: unknown, a: boolean, d: unknown) => unknown)(
+      'default',
+      { create() { defaultStarted = true; } },
+      false,
+      { owner: 'A' },
+    );
+    (hijackSm.add as (k: string, c: unknown, a: boolean, d: unknown) => unknown)(
+      'default',
+      { key: 'HUD', create(d: unknown) { hudReceived = d; } },
+      true,
+      { owner: 'HUD' },
+    );
+    (hijackSm.start as (k: string, d: unknown) => unknown)('__proto__', { p: 1 });
+    expect(Object.getPrototypeOf(hijackSm._data)).toBeNull();
+    hijackEvents.emit('ready');
+    const defaultSceneObj = (hijackSm.getScene as (k: string) => MockSceneBase | null)('default');
+    expect(defaultStarted).toBe(false);
+    expect((hijackSm.isActive as (k: string) => boolean | null)('default')).toBe(false);
+    expect((defaultSceneObj?.sys.settings as Record<string, unknown> | undefined)?.data).toEqual({ owner: 'A' });
+    expect(hudReceived).toEqual({ owner: 'HUD' });
+    expect((hijackSm.isActive as (k: string) => boolean | null)('HUD')).toBe(true);
+    // Post-boot frozen sceneConfig (with & without key) MUST NOT throw in strict mode
+    const frozenWithKey = Object.freeze({ key: 'FrozenHud', create() {} });
+    const frozenNoKey = Object.freeze({ create() {} });
+    expect(() => (hijackSm.add as (k: string, c: unknown, a: boolean) => unknown)('FrozenHud', frozenWithKey, true)).not.toThrow();
+    expect(() => (hijackSm.add as (k: string, c: unknown, a: boolean) => unknown)('FrozenAnon', frozenNoKey, true)).not.toThrow();
+    expect((hijackSm.isActive as (k: string) => boolean | null)('FrozenHud')).toBe(true);
+    expect((hijackSm.isActive as (k: string) => boolean | null)('FrozenAnon')).toBe(true);
+    // Post-boot '__proto__' key MUST stay null-prototype safe & enforce duplicate detection
+    const protoScene = (hijackSm.add as (k: string, c: unknown, a: boolean) => unknown)('__proto__', { create() {} }, false);
+    expect(Object.getPrototypeOf(hijackSm.keys)).toBeNull();
+    expect((hijackSm.getScene as (k: string) => unknown)('__proto__')).toBe(protoScene);
+    expect(() => (hijackSm.add as (k: string, c: unknown, a: boolean) => unknown)('__proto__', { create() {} }, false)).toThrow(/duplicate key/);
+    (hijackSm.destroy as () => void)();
+    expect(Object.getPrototypeOf(hijackSm.keys)).toBeNull();
+    expect(Object.getPrototypeOf(hijackSm._data)).toBeNull();
     (preSm.destroy as () => void)();
     const preDestroySmEvents = new TinyEmitter();
     const preDestroySm = new SlimSceneManager({ events: preDestroySmEvents }, []);
@@ -3714,20 +3756,21 @@ describe('vite.config.ts build hardening & determinism', () => {
         return { x: 0, y: 0, left: 0, top: 0, width: w, height: h };
       },
     };
+    const mockScaleWindow = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      pageXOffset: 0,
+      pageYOffset: 0,
+      addEventListener: (ev: string, fn: () => void) => {
+        const s = winListeners.get(ev) ?? new Set(); s.add(fn); winListeners.set(ev, s);
+      },
+      removeEventListener: (ev: string, fn: () => void) => { winListeners.get(ev)?.delete(fn); },
+    };
     const scaleMod: { exports: unknown } = { exports: {} };
     const scaleSandbox = createContext({
       module: scaleMod,
       exports: scaleMod.exports,
-      window: {
-        innerWidth: 1280,
-        innerHeight: 720,
-        pageXOffset: 0,
-        pageYOffset: 0,
-        addEventListener: (ev: string, fn: () => void) => {
-          const s = winListeners.get(ev) ?? new Set(); s.add(fn); winListeners.set(ev, s);
-        },
-        removeEventListener: (ev: string, fn: () => void) => { winListeners.get(ev)?.delete(fn); },
-      },
+      window: mockScaleWindow,
       document: { body: {}, documentElement: { clientLeft: 0, clientTop: 0, style: {} } },
       screen: {},
       require: (id: string) => {
@@ -3822,6 +3865,33 @@ describe('vite.config.ts build hardening & determinism', () => {
     for (const cb of [...(winListeners.get('resize') ?? [])]) cb();
     (rotMgr.step as (t: number, d: number) => void)(32, 16);
     expect([rotCanvas.style.width, rotCanvas.style.height]).toEqual(['1000px', '562px']);
+    // [Audit R104 P1 #3] Scrolled host page (pageYOffset=80) & DOMRect without .x/.y MUST NOT cause infinite step() refresh/RESIZE storm
+    mockScaleWindow.pageYOffset = 80;
+    const prevCanvasRectFn = rotCanvas.getBoundingClientRect;
+    rotCanvas.getBoundingClientRect = () => ({
+      left: 0,
+      top: 12,
+      width: Number.parseFloat(rotCanvas.style.width || '0') || 0,
+      height: Number.parseFloat(rotCanvas.style.height || '0') || 0,
+    } as never);
+    (rotMgr.refresh as () => unknown)();
+    const resizeCountAfterScrollSync = rotResizes.length;
+    (rotMgr.step as (t: number, d: number) => void)(600, 600);
+    (rotMgr.step as (t: number, d: number) => void)(1200, 600);
+    (rotMgr.step as (t: number, d: number) => void)(1800, 600);
+    expect(rotResizes.length).toBe(resizeCountAfterScrollSync);
+    rotCanvas.getBoundingClientRect = prevCanvasRectFn;
+    mockScaleWindow.pageYOffset = 0;
+    // [Audit R104 P2 #5 & R105 P2] setGameSize MUST ignore non-finite, non-positive, and post-autoRound sub-pixel-to-0 dimensions
+    const styleBeforeBadSize = [rotCanvas.style.width, rotCanvas.style.height];
+    for (const [bw, bh] of [
+      [0, 0], [540, 0], [Number.NaN, 720], [-10, 720], [Number.POSITIVE_INFINITY, 720],
+      [0.5, 0.5], [540, 0.5], [0.5, 720],
+    ] as const) {
+      (rotMgr.setGameSize as (w: number, h: number) => unknown)(bw, bh);
+    }
+    expect([rotCanvas.style.width, rotCanvas.style.height]).toEqual(styleBeforeBadSize);
+    expect(Number.isFinite((rotMgr.displaySize as { aspectRatio: number }).aspectRatio)).toBe(true);
     // [Audit R99 P2 #5] Zero-size canvas rect MUST NOT produce Infinity/NaN displayScale
     mockCanvasRectOverride = { x: 0, y: 0, left: 0, top: 0, width: 0, height: 0 };
     mockParentRect = { x: 0, y: 0, left: 0, top: 0, width: 1280, height: 720 };
@@ -3830,6 +3900,9 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(Number.isFinite((scaleMgr.displayScale as MockVec2).y)).toBe(true);
     mockCanvasRectOverride = { x: 10, y: 20, left: 10, top: 20, width: 640, height: 360 };
     rotGameEvents.emit('destroy');
+    // [Audit R104 P2 #5] Trailing DOM pointer transformX/transformY after ScaleManager.destroy() MUST NOT crash
+    expect((rotMgr.transformX as (x: number) => number)(100)).toBe(0);
+    expect((rotMgr.transformY as (y: number) => number)(100)).toBe(0);
     // [Audit R99 P1 #2] Pre-boot destroy() MUST detach BOOT listener and NEVER crash if BOOT fires afterward
     const preDestroyScaleEvents = new TinyEmitter();
     const preDestroyScale = new SlimScaleManager({ ...scaleGame, events: preDestroyScaleEvents });
@@ -4260,8 +4333,17 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect((texMgr.renameTexture as (a: string, b: unknown) => boolean)('px2', '')).toBe(false);
     expect((texMgr.renameTexture as (a: string, b: unknown) => boolean)('px2', null)).toBe(false);
     const listProtoBefore = Object.getPrototypeOf(texMgr.list);
+    expect(listProtoBefore).toBeNull();
     expect((texMgr.renameTexture as (a: string, b: string) => boolean)('px2', '__proto__')).toBe(false);
-    expect(Object.getPrototypeOf(texMgr.list)).toBe(listProtoBefore);
+    expect(Object.getPrototypeOf(texMgr.list)).toBeNull();
+    // [Audit R104 P1 #2] checkKey & creation APIs MUST reject '__proto__' and keep list null-prototype safe
+    expect((texMgr.checkKey as (k: string) => boolean)('__proto__')).toBe(false);
+    expect((texMgr.createCanvas as (k: string, w: number, h: number) => unknown)('__proto__', 8, 8)).toBeNull();
+    expect((texMgr.addCanvas as (k: string, s: unknown) => unknown)('__proto__', { width: 8, height: 8 })).toBeNull();
+    expect((texMgr.addImage as (k: string, s: unknown) => unknown)('__proto__', { width: 8, height: 8 })).toBeNull();
+    expect((texMgr.addUint8Array as (k: string, d: unknown, w: number, h: number) => unknown)('__proto__', new Uint8Array(4), 1, 1)).toBeNull();
+    expect((texMgr.create as (k: string, s: unknown, w: number, h: number) => unknown)('__proto__', { width: 8, height: 8 }, 8, 8)).toBeNull();
+    expect(Object.getPrototypeOf(texMgr.list)).toBeNull();
     expect((texMgr.addCanvas as (k: string, s: unknown) => unknown)('nullCanvas', null)).toBeNull();
     expect((texMgr.addUint8Array as (k: string, d: unknown, w: number, h: number) => unknown)('nullU8', null, 1, 1)).toBeNull();
     const eachVisited: Array<[string, unknown]> = [];
@@ -4295,6 +4377,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     const imgsBeforePostDestroyAdd = spawnedImages.length;
     (texMgr.addBase64 as (k: string, d: string) => unknown)('afterDestroy', 'data:after');
     expect(spawnedImages.length).toBe(imgsBeforePostDestroyAdd);
+    expect(Object.getPrototypeOf(texMgr.list)).toBeNull();
     expect(texMgr.list).toEqual({});
     expect(texMgr.game).toBeNull();
 
@@ -4691,6 +4774,7 @@ describe('vite.config.ts build hardening & determinism', () => {
         {} as never,
       ),
     ).toBeNull();
+    // [Audit R104 P1 #4] Re-resolving our own virtual event ID returns itself; unrelated \0 virtual IDs & Vite asset queries return null
     expect(
       await resolveHook!.call(
         {} as never,
@@ -4698,7 +4782,38 @@ describe('vite.config.ts build hardening & determinism', () => {
         undefined,
         {} as never,
       ),
+    ).toBe(`${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}input/events/index.js`);
+    expect(
+      await resolveHook!.call({} as never, '\0unrelated-virtual:foo', undefined, {} as never),
     ).toBeNull();
+    expect(
+      await resolveHook!.call(
+        {} as never,
+        `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}unknown/events/index.js`,
+        undefined,
+        {} as never,
+      ),
+    ).toBeNull();
+    expect(
+      await resolveHook!.call(
+        {} as never,
+        `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}input/events/index.js?raw`,
+        undefined,
+        {} as never,
+      ),
+    ).toBeNull();
+    for (const assetQuery of [
+      'phaser/src/scale/ScaleManager.js?raw',
+      'phaser/src/input/events/index.js?url',
+      'phaser/src/input/Pointer.js?inline',
+      'phaser/src/core/events/index.js?worker',
+      'phaser/src/core/events/index.js?sharedworker',
+    ]) {
+      expect(
+        await resolveHook!.call({} as never, assetQuery, undefined, {} as never),
+        `expected asset query ${assetQuery} to bypass slim interception`,
+      ).toBeNull();
+    }
     // load() MUST reject non-prefixed IDs, unknown subpaths, and Object.prototype keys
     for (const invalidVirtualId of [
       'input/events/index.js',
@@ -8364,6 +8479,19 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(inputManagerImportMatch?.[1]).toBeTruthy();
       const pointerImportMatch = /from\s+"([^"]*phaser_src_input_Pointer__js[^"]*)"/.exec(slimCode);
       expect(pointerImportMatch?.[1]).toBeTruthy();
+      // [Audit R104 P1 #4] Verify all 4 direct Round-4I event-barrel imports in phaser-slim.js resolve to browser-ESM chunks with real event payloads
+      const directEventBarrelChecks: ReadonlyArray<[RegExp, string, string]> = [
+        [/from\s+"([^"]*phaser_src_core_events[^"]*)"/, 'core/events', 'systemready'],
+        [/from\s+"([^"]*phaser_src_scene_events[^"]*)"/, 'scene/events', 'shutdown'],
+        [/from\s+"([^"]*phaser_src_cameras_2d_events[^"]*)"/, 'cameras/2d/events', 'camerashakestart'],
+        [/from\s+"([^"]*phaser_src_input_events[^"]*)"/, 'input/events', 'pointerdown'],
+      ];
+      const directEventDepUrls: Array<[string, string, string]> = [];
+      for (const [re, label, expectedLiteral] of directEventBarrelChecks) {
+        const m = re.exec(slimCode);
+        expect(m?.[1], `expected phaser-slim.js to import optimizeDeps chunk for ${label}`).toBeTruthy();
+        directEventDepUrls.push([m![1]!, label, expectedLiteral]);
+      }
 
       for (const depUrl of [
         gameImportMatch![1]!,
@@ -8381,6 +8509,14 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         const depBody = await depRes.text();
         expect(depBody, `expected browser ESM default export in ${depUrl}`).toContain('export default');
         expect(depBody, `expected no top-level raw CJS module.exports in ${depUrl}`).not.toMatch(/^module\.exports\s*=/m);
+      }
+      for (const [depUrl, label, expectedLiteral] of directEventDepUrls) {
+        const depRes = await fetch(`http://127.0.0.1:${port}${depUrl}`);
+        expect(depRes.status, `expected 200 for ${label} (${depUrl})`).toBe(200);
+        const depBody = await depRes.text();
+        expect(depBody, `expected browser ESM default export in ${label}`).toContain('export default');
+        expect(depBody, `expected no top-level raw CJS module.exports in ${label}`).not.toMatch(/^module\.exports\s*=/m);
+        expect(depBody, `expected event literal "${expectedLiteral}" in ${label} chunk`).toContain(expectedLiteral);
       }
 
       // [Audit R71 P1] Read ALL pre-bundled optimizeDeps chunks in cacheDir/deps (Rolldown hoists shared
