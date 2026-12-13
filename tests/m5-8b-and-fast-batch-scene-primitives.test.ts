@@ -325,6 +325,24 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
     expect(() => fillMiteredChevronFast(partialNoStyle, 0, 10, 20, 5, 2, 0xffffff, 1)).not.toThrow();
     expect(() => fillMiteredHorizontalChevronFast(nullG, 0, 10, 20, 5, 2, 0xffffff, 1)).not.toThrow();
     expect(() => fillMiteredHorizontalChevronFast(partialNoStyle, 0, 10, 20, 5, 2, 0xffffff, 1)).not.toThrow();
+
+    // [R30-R2 #1] Canvas2D strokeClosedPolyFast with null clipBounds & forceFilledCanvas2D=true emits unclipped stroke path (not dropped against [0,0]x[0,0])
+    let c2dStrokePathCalls = 0;
+    const c2dPolySpy = {
+      lineStyle: () => c2dPolySpy,
+      fillStyle: () => c2dPolySpy,
+      beginPath: () => c2dPolySpy,
+      moveTo: () => c2dPolySpy,
+      lineTo: () => c2dPolySpy,
+      closePath: () => c2dPolySpy,
+      fillPath: () => c2dPolySpy,
+      strokePath: () => {
+        c2dStrokePathCalls += 1;
+        return c2dPolySpy;
+      },
+    } as unknown as Phaser.GameObjects.Graphics;
+    strokeClosedPolyFast(c2dPolySpy, poly, 3, 2, 0x38bdf8, 1, nullClip, true);
+    expect(c2dStrokePathCalls, 'Canvas2D strokeClosedPolyFast(nullClip, forceFilledCanvas2D=true) executes unclipped strokePath').toBe(1);
   });
 
   it('2. [M5-8A Scene Wiring] AshtideScene.fillDeliveryProjScratch clamps escalating_lance rear tail near muzzle ferrule (r=49) & leaves downrange/deployable/bounced shots unclamped', () => {
@@ -506,7 +524,7 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
                 isBoss: true,
                 tidebringerId: 'tidebringer-ashencrown',
                 kind: 'tidebringer-ashencrown',
-                hp: 6500,
+                hp: 5148,
                 maxHp: 7200,
                 formIndex: 1,
                 y: 220,
@@ -527,16 +545,16 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
               panelHeight,
               x: 62,
               width: 416,
-              hpRatio: 0.9,
+              hpRatio: extra?.withAshencrownBridge ? 0.715 : 0.9,
               hpTrailRatio: 0.9,
               shieldRatio: 0.25,
-              hpCurrent: 6500,
+              hpCurrent: extra?.withAshencrownBridge ? 5148 : 6500,
               hpMax: 7200,
               shieldCurrent: 142,
               shieldMax: 200,
-              displayName: '执潮者 · 灰幕',
+              displayName: '执潮者 · 终烬',
               formIndex: 1,
-              formLabel: 'Ⅰ 灰幕织盾',
+              formLabel: 'Ⅰ 一律·熄冷压膛',
               justShiftedPhase: false,
               phaseBarFlashT: 0,
               phaseFlashAlpha: 0,
@@ -655,6 +673,14 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
       });
       const notchX = 62 + 416 * 0.66;
       const rimMidY = 66 + panelH - 1.5;
+      // [R30-R2 #2] Assert Ashencrown law-switch bridge rect (y === 103, w > 20) WAS genuinely emitted strictly BEFORE the panel's 0x06080c bottom rim
+      const bridgeRect = rects.find((r) => Math.abs(r.y - 103) < 1e-4 && r.w > 20 && Math.abs(r.h - 3.5) < 1e-4);
+      const panelBottomRim = rects.find(
+        (r) => r.x === 52 && r.y === 66 + panelH - 2 && r.w === 436 && r.h === 2 && r.color === 0x06080c,
+      );
+      expect(bridgeRect, `panelH=${panelH}: Ashencrown law-switch bridge rect emitted (non-vacuous)`).toBeDefined();
+      expect(panelBottomRim, `panelH=${panelH}: 0x06080c bottom rim emitted`).toBeDefined();
+      expect(bridgeRect!.order, `panelH=${panelH}: bridge drawn before bottom rim`).toBeLessThan(panelBottomRim!.order);
       expect(
         sampleTop(rects, notchX, rimMidY),
         `panelH=${panelH} shattered-notch + Ashencrown bridge: rim at (${notchX.toFixed(1)}, ${rimMidY}) stays 0x06080c`,

@@ -5045,7 +5045,7 @@ export function drawPrecomputedRingFast(
     }
     return true;
   }
-  if (useClip || (forceFilledCanvas2D && clipBounds !== undefined)) {
+  if (useClip || (forceFilledCanvas2D && clipBounds != null)) {
     const firstInX = cx + table[0]! * innerR;
     const firstInY = cy + table[1]! * innerR;
     const firstOutX = cx + table[0]! * outerR;
@@ -6684,7 +6684,7 @@ export function strokeClosedPolyFast(
     }
     return drewAny;
   }
-  if (useClip || (forceFilledCanvas2D && clipBounds !== undefined)) {
+  if (useClip || (forceFilledCanvas2D && clipBounds != null)) {
     let styled = alreadyStyled;
     let drewAny = false;
     for (let i = 0; i < vCount; i += 1) {
@@ -6835,7 +6835,7 @@ export function fillPolyDisk(
   if (!canCanvas2DFillPath(g)) {
     return;
   }
-  if (clipBounds !== undefined && useClip) {
+  if (clipBounds != null && useClip) {
     if (count <= 28) {
       for (let i = 0; i < count; i += 1) {
         SCENE_DISK_SCRATCH[i * 2] = cx + table[i * 2]! * r;
