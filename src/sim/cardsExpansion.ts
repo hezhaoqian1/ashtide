@@ -4,6 +4,7 @@ import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
   BLADE_MAX_FLANK_ARC,
   BOSS_ENGAGE_Y,
+  BOSS_SURGE_SNARE_FLOOR_MULT,
   clampThrottleTier,
   computeFlareSkitterPounceSpeedMult,
   DEFAULT_AIM_ANGLE,
@@ -11,6 +12,7 @@ import {
   DEFAULT_TURRET_SPEC,
   FIXED_DT,
   getThrottleTierSpec,
+  isBossLungeSurging,
   isBossPendingPhase1ArrivalSync,
   isInRedlineZone,
   MIN_MOVING_ASHER_SPEED,
@@ -1839,14 +1841,14 @@ export function applyExpansionCardEffect(
         Math.trunc(sanitizeFinite(effect.relayMaxTargets, 3, 1, 50)),
       );
       em.pylonRelayDamageRatio = round4(
-        sanitizeFinite(effect.relayDamageRatio, 0.5, 0, 10),
+        sanitizeFinite(effect.relayDamageRatio, 0.35, 0, 10),
       );
       em.pylonRelayArmorShred = round4(
         clamp(sanitizeFinite(effect.relayArmorShred, 0.45, 0, 1), 0, 1),
       );
       em.pylonRelayCooldownDurationTicks = Math.max(
         1,
-        Math.round(sanitizeFinite(effect.relayCooldownSec, 0.4, 0.02, 60) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.relayCooldownSec, 0.65, 0.02, 60) * TICK_RATE),
       );
       em.pylonGlobalRelayCooldownTicks = 0;
       em.pylonDirectDamageMult = round4(
@@ -1908,9 +1910,25 @@ export function applyExpansionCardEffect(
         clamp(sanitizeFinite(effect.heavyArmorShredBonus, 0.25, 0, 1), 0, 1),
       );
       em.casingUnshieldedDamageMult = round4(
-        sanitizeFinite(effect.unshieldedDamageMultiplier, 0.9, 0.05, 10),
+        sanitizeFinite(effect.unshieldedDamageMultiplier, 0.84, 0.05, 10),
       );
       em.casingSuppressShieldBreak = effect.suppressShieldBreakTriggers !== false;
+      if (effect.heatPerShotMultiplier !== undefined) {
+        const casingHeatMult = round4(sanitizeFinite(effect.heatPerShotMultiplier, 1, 0.05, 10));
+        if (casingHeatMult !== 1) {
+          const spec = state.turret.spec;
+          const baseHeatPerShot = sanitizeFinite(
+            spec.heatPerShot,
+            DEFAULT_TURRET_SPEC.heatPerShot,
+            0,
+            1_000_000,
+          );
+          state.turret.spec = {
+            ...spec,
+            heatPerShot: round4(baseHeatPerShot * casingHeatMult),
+          };
+        }
+      }
       break;
     }
 
@@ -2192,6 +2210,9 @@ export function applyExpansionCardEffect(
     case 'terminal_pierce_execution': {
       em.hasTerminalExecution = true;
       em.terminalInitialPierceDelta = Math.trunc(sanitizeFinite(effect.initialPierceDelta, TERMINAL_CFG.initialPierceDelta, -20, 0));
+      if (effect.maxStartingPierceLeft !== undefined) {
+        em.terminalMaxStartingPierceLeft = Math.max(0, Math.trunc(sanitizeFinite(effect.maxStartingPierceLeft, 2, 0, 20)));
+      }
       em.terminalDamageMult = round4(sanitizeFinite(effect.terminalDamageMultiplier, TERMINAL_CFG.terminalDamageMultiplier, 0.1, 10));
       em.terminalGuaranteedCrit = effect.terminalGuaranteedCrit !== false;
       em.terminalKillPierceRefund = Math.max(1, Math.trunc(sanitizeFinite(effect.killPierceRefund, TERMINAL_CFG.killPierceRefund, 1, 20)));
@@ -4504,7 +4525,8 @@ export function applyExpansionConditionalDamageSoftCap(
       em.hasVacuumSlipstream === true ||
       em.hasCryoInversion === true ||
       em.hasTerminalExecution === true ||
-      em.hasChokeBoreSabot === true);
+      em.hasChokeBoreSabot === true ||
+      em.hasKilnDraftBellows === true);
   const ruptureBonus =
     (asher.ruptureMarkTicksLeft ?? 0) > 0
       ? clamp(sanitizeFinite(asher.ruptureBonusRatio ?? 0, 0, 0, 10), 0, 10)
@@ -6745,6 +6767,9 @@ function computeAsherSnareSpeedMult(asher: Asher): number {
     const bossAdjusted = asher.isBoss === true ? 1 - (1 - rawFilMult) * 0.5 : rawFilMult;
     mult = Math.min(mult, 1 - (1 - bossAdjusted) * (1 - 0.5 * kbResist));
   }
+  if (isBossLungeSurging(asher)) {
+    return Math.max(BOSS_SURGE_SNARE_FLOOR_MULT, mult);
+  }
   return mult;
 }
 
@@ -7349,7 +7374,7 @@ function triggerArcPylonRelay(
   const relayRadiusPx =
     sanitizeFinite(em?.pylonRelayRadiusRoadUnits ?? 160, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const relayMaxTargets = sanitizeInt(em?.pylonRelayMaxTargets ?? 3, 3, 1, 50);
-  const relayCooldown = sanitizeInt(em?.pylonRelayCooldownDurationTicks ?? 24, 24, 1, 36_000);
+  const relayCooldown = sanitizeInt(em?.pylonRelayCooldownDurationTicks ?? 39, 39, 1, 36_000);
   const relayProcNorm = getChargeReleaseCooldownProcNorm(state, relayCooldown);
   const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
   const rawPreRelayDmg = Math.max(0, preRelayTriggerDamage);
@@ -7360,7 +7385,7 @@ function triggerArcPylonRelay(
       ? Math.min(normalizedPreRelayDmg, volleySpecDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
       : normalizedPreRelayDmg;
   const relayDmg =
-    safePreRelayDmg * sanitizeFinite(em?.pylonRelayDamageRatio ?? 0.5, 0.5, 0, 10);
+    safePreRelayDmg * sanitizeFinite(em?.pylonRelayDamageRatio ?? 0.35, 0.35, 0, 10);
   const relayShred = clamp(sanitizeFinite(em?.pylonRelayArmorShred ?? 0.45, 0.45, 0, 1), 0, 1);
   if (!(relayDmg > 0)) {
     return false;
@@ -7458,7 +7483,7 @@ function triggerArcPylonRelay(
 
     // Linkage with #42 导弧磁锚: pass un-normalized pre-crit (or R51-D2 phase-clamped) trigger dmg
     // + #56's relayCooldown gating override (triggerArcConductorChain normalizes once with #56's
-    // 24t gating cadence + 2.0x cap, zero double-normalization, exact #42/#56 = 0.45/0.50 = 0.9000
+    // 39t gating cadence + 2.0x cap, zero double-normalization, exact #42/#56 = 0.50/0.35
     // across all 4 throttle tiers!), enforce PYLON_RELAY_SHARED_ARC_BUDGET (5) across #56 relay +
     // #42 chain, and pass triggering pylon.id + relay-electrocuted IDs as pre-visited to prevent double hits!
     let remainingArcBudget = Math.max(0, PYLON_RELAY_SHARED_ARC_BUDGET - relayArcsEmitted);

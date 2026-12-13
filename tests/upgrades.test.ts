@@ -5460,7 +5460,7 @@ describe('Wave-14 P0-1 & P1-2: cardsExpansion O(1) bounds and NaN/Infinity harde
     );
     expect(nanGlobalEvents.length).toBe(0);
 
-    // 3. NaN relayMaxTargets falls back to 3 (not uncapped 6) & NaN/Infinity cooldownDuration falls back to finite 24
+    // 3. NaN relayMaxTargets falls back to 3 (not uncapped 6) & NaN/Infinity cooldownDuration falls back to finite 39 (Q10P 0.65s)
     for (const badCd of [Number.NaN, Number.POSITIVE_INFINITY]) {
       const pylon = { ...healthyPylon };
       state.deployables = [pylon];
@@ -5477,8 +5477,8 @@ describe('Wave-14 P0-1 & P1-2: cardsExpansion O(1) bounds and NaN/Infinity harde
       expect(res).toBe('relayed');
       const arcHits = relayEvents.filter((e) => e.type === 'arc_chain');
       expect(arcHits.length).toBe(3);
-      expect(pylon.relayCooldownTicks).toBe(24);
-      expect(em.pylonGlobalRelayCooldownTicks).toBe(24);
+      expect(pylon.relayCooldownTicks).toBe(39);
+      expect(em.pylonGlobalRelayCooldownTicks).toBe(39);
     }
   });
 

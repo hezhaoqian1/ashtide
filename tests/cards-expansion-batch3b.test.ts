@@ -3607,6 +3607,174 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(getCardVisualMeta(card30.id)!.detailSummary).toContain('+35%');
   });
 
+  it('[Q10P · R49-SYS-3] #56 ballistics-arc-pylon-beacon lowers relayDamageRatio to 0.35 & raises relayCooldownSec to 0.65 (39 ticks) across data, sim, copy, and docs/CARDS.md', () => {
+    const card56 = EXPANSION_CARD_BY_ID['ballistics-arc-pylon-beacon']!;
+    const meta56 = getCardVisualMeta('ballistics-arc-pylon-beacon')!;
+    const eff56 = card56.ruleHook.effects[0]!;
+    expect(eff56.kind).toBe('arc_pylon_beacon_deploy');
+    if (eff56.kind === 'arc_pylon_beacon_deploy') {
+      expect(eff56.relayDamageRatio).toBeCloseTo(0.35, 6);
+      expect(eff56.relayCooldownSec).toBeCloseTo(0.65, 6);
+    }
+
+    const s = makeSim(109956, { damage: 100, pierce: 2, critChance: 0, knockback: 0, fireRate: 2.0 }, 5);
+    expect(applyUpgradeCard(s, 'ballistics-arc-pylon-beacon', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(s.expansionMods?.pylonRelayDamageRatio).toBeCloseTo(0.35, 6);
+    expect(s.expansionMods?.pylonRelayCooldownDurationTicks).toBe(39);
+
+    s.deployables.push({
+      id: 9560, kind: 'arc_pylon', x: TURRET_X, y: 520, radius: 18,
+      permanent: false, remainingTicks: 600, maxTicks: 600, actionCooldownTicks: 999,
+      relayCooldownTicks: 0, hp: 100, maxHp: 100, createdAtTick: 0, side: 0,
+    });
+    const target = makeAsher({ id: 9561, x: TURRET_X + 60, y: 520, hp: 500, maxHp: 500 });
+    s.ashers.push(target);
+    const evs = fireOnce(s, TURRET_X, 520, 45);
+    const relayArc = evs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon === true);
+    expect(relayArc).toBeDefined();
+    // 100 base * 0.35 relayDamageRatio = 35 (0.92 direct tax restored on trigger)
+    expect(relayArc!.damage).toBeCloseTo(35, 2);
+    expect(s.deployables[0]!.relayCooldownTicks).toBeGreaterThanOrEqual(1);
+    expect(s.expansionMods!.pylonGlobalRelayCooldownTicks).toBeGreaterThanOrEqual(1);
+
+    // Copy redlines & docs/CARDS.md sync
+    const devCopyRe = /\(\s*\d+\s*,\s*\d+\s*\)|x\s*[∈=]|y\s*[∈=]|px|单位|路宽|路距|距内|\d+u\b|max\(|min\(|√/i;
+    expect(card56.oneLiner.length).toBeLessThanOrEqual(28);
+    expect(meta56.cardSummary.length).toBeLessThanOrEqual(25);
+    expect(/\d/.test(meta56.cardSummary)).toBe(false);
+    expect(card56.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta56.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(card56.ruleHook.ruleChangeSummary).toContain('35%');
+    expect(card56.ruleHook.ruleChangeSummary).toContain('0.65');
+    expect(meta56.detailSummary).toContain('35%');
+    expect(meta56.detailSummary).toContain('0.65');
+    expect(devCopyRe.test(meta56.cardSummary) || devCopyRe.test(meta56.detailSummary)).toBe(false);
+
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const sec56 = doc.slice(doc.indexOf('#### #56 `ballistics-arc-pylon-beacon`'), doc.indexOf('#### #57'));
+    expect(sec56).toContain('0.65 秒');
+    expect(sec56).toContain('0.35');
+    const b10 = doc.slice(doc.indexOf('#### [B1-10] #56 `ballistics-arc-pylon-beacon`'));
+    expect(b10).toContain('relayDamageRatio: 0.35');
+    expect(b10).toContain('relayCooldownSec: 0.65');
+    expect(b10).toContain('39');
+  });
+
+  it('[Q10P · R49-CARDS-2] #33 ballistics-terminal-execution caps starting pierceLeft<=2 (3rd hit guaranteed Terminal Execution on ridgebreaker/ashlance/tidereel), keeps -1 on low-pierce, and hashes conditionally', () => {
+    const card33 = EXPANSION_CARD_BY_ID['ballistics-terminal-execution']!;
+    const meta33 = getCardVisualMeta('ballistics-terminal-execution')!;
+    const eff33 = card33.ruleHook.effects[0]!;
+    expect(eff33.kind).toBe('terminal_pierce_execution');
+    expect(Reflect.get(eff33, 'maxStartingPierceLeft')).toBe(2);
+    if (eff33.kind === 'terminal_pierce_execution') {
+      expect(eff33.initialPierceDelta).toBe(-1);
+    }
+
+    // 1. All 3 eligible high-pierce turrets (ridgebreaker, ashlance, tidereel) trigger guaranteed Terminal Execution on 3rd hit (idx === 2)!
+    for (const turretId of ['ridgebreaker', 'ashlance', 'tidereel'] as const) {
+      const s = makeRealTurret(109933, turretId, 5);
+      s.turret.spec = { ...s.turret.spec, critChance: 0, critMultiplier: 2.0, knockback: 0, spreadRad: 0, heatSpreadRad: 0 };
+      expect(applyUpgradeCard(s, 'ballistics-terminal-execution', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(Reflect.get(s.expansionMods!, 'terminalMaxStartingPierceLeft')).toBe(2);
+      for (let i = 1; i <= 8; i += 1) {
+        s.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 5000, maxHp: 5000 }));
+      }
+      const hits = fireOnce(s, TURRET_X, 200, 30).filter((e): e is HitEvent => e.type === 'hit');
+      // Without kills (5000 hp), projectile starts with pierceLeft === 2 -> hits targets 1, 2, 3 ONLY, with 3rd hit (idx===2) guaranteed terminal crit!
+      expect(hits.slice(0, 3).map((h) => h.targetId), `${turretId} must hit 1..3`).toEqual([1, 2, 3]);
+      expect(hits[0]!.isCrit, `${turretId} hit 1 non-terminal`).toBe(false);
+      expect(hits[1]!.isCrit, `${turretId} hit 2 non-terminal`).toBe(false);
+      expect(hits[2]!.isCrit, `${turretId} hit 3 MUST be guaranteed Terminal Execution`).toBe(true);
+      if (turretId !== 'tidereel') {
+        expect(hits.length, `${turretId} non-kill terminal stops at 3 hits`).toBe(3);
+      }
+    }
+
+    // 2. Kill refund chain on ridgebreaker: 3rd (idx=2), 5th (idx=4), 7th (idx=6) are terminal crits -> 7 hits total (max 2 refunds)
+    const chain = makeRealTurret(109934, 'ridgebreaker', 5);
+    chain.turret.spec = { ...chain.turret.spec, critChance: 0, critMultiplier: 2.0, knockback: 0 };
+    expect(applyUpgradeCard(chain, 'ballistics-terminal-execution', ALL_UPGRADE_CARDS)).toBe(true);
+    for (let i = 1; i <= 9; i += 1) {
+      chain.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 200, maxHp: 200 }));
+    }
+    const cHits = fireOnce(chain, TURRET_X, 200, 60).filter((e): e is HitEvent => e.type === 'hit');
+    expect(cHits.map((h) => h.targetId)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    for (let idx = 0; idx < cHits.length; idx += 1) {
+      const isTerm = idx === 2 || idx === 4 || idx === 6;
+      expect(cHits[idx]!.isCrit).toBe(isTerm);
+      expect(cHits[idx]!.damage).toBeCloseTo(isTerm ? 270 : 100, 1);
+    }
+
+    // 3. Low-pierce build (spec.pierce=2 -> 2-1=1 <= cap 2) still drops by -1 (2nd hit terminal)
+    const low = makeSim(109935, { damage: 100, pierce: 2, critChance: 0, critMultiplier: 2.0, knockback: 0 }, 5);
+    expect(applyUpgradeCard(low, 'ballistics-terminal-execution', ALL_UPGRADE_CARDS)).toBe(true);
+    for (let i = 1; i <= 4; i += 1) {
+      low.ashers.push(makeAsher({ id: i, x: TURRET_X, y: 740 - i * 48, hp: 5000, maxHp: 5000 }));
+    }
+    const lowHits = fireOnce(low, TURRET_X, 200, 45).filter((e): e is HitEvent => e.type === 'hit');
+    expect(lowHits.map((h) => h.targetId)).toEqual([1, 2]);
+    expect(lowHits[0]!.isCrit).toBe(false);
+    expect(lowHits[1]!.isCrit).toBe(true);
+
+    // 4. Conditional hash sensitivity on terminalMaxStartingPierceLeft (0x3a32)
+    const hBase = hashSimState(chain);
+    Reflect.set(chain.expansionMods!, 'terminalMaxStartingPierceLeft', 3);
+    expect(hashSimState(chain)).not.toBe(hBase);
+
+    // 5. Copy redlines & docs/CARDS.md sync
+    const devCopyRe = /\(\s*\d+\s*,\s*\d+\s*\)|x\s*[∈=]|y\s*[∈=]|px|单位|路宽|路距|距内|\d+u\b|max\(|min\(|√/i;
+    expect(card33.oneLiner.length).toBeLessThanOrEqual(28);
+    expect(meta33.cardSummary.length).toBeLessThanOrEqual(25);
+    expect(/\d/.test(meta33.cardSummary)).toBe(false);
+    expect(card33.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta33.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(card33.ruleHook.ruleChangeSummary).toMatch(/至多\s*2|封顶\s*2|上限\s*2/);
+    expect(meta33.detailSummary).toMatch(/至多\s*2|封顶\s*2|上限\s*2/);
+    expect(devCopyRe.test(meta33.cardSummary) || devCopyRe.test(meta33.detailSummary)).toBe(false);
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const sec33 = doc.slice(doc.indexOf('#### #33 `ballistics-terminal-execution`'), doc.indexOf('#### #34'));
+    expect(sec33).toMatch(/至多\s*2|封顶\s*2|上限\s*2/);
+  });
+
+  it('[Q10P · R49-CARDS-1] #31 ballistics-casing-bypass tightens unshieldedDamageMultiplier to 0.84 (preserving 0-drift playtest-harness) across data, sim, copy, and docs/CARDS.md', () => {
+    const card31 = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']!;
+    const meta31 = getCardVisualMeta('ballistics-casing-bypass')!;
+    const eff31 = card31.ruleHook.effects[0]!;
+    expect(eff31.kind).toBe('casing_bypass_core');
+    if (eff31.kind === 'casing_bypass_core') {
+      expect(eff31.unshieldedDamageMultiplier).toBeCloseTo(0.84, 6);
+    }
+
+    const s = makeRealTurret(109931, 'ridgebreaker', 6);
+    s.turret.spec = { ...s.turret.spec, damage: 100, critChance: 0, knockback: 0, spreadRad: 0, heatSpreadRad: 0 };
+    expect(applyUpgradeCard(s, 'ballistics-casing-bypass', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(s.expansionMods?.casingUnshieldedDamageMult).toBeCloseTo(0.84, 6);
+
+    // Tier 2 unshielded regular crawler takes 0.84x (84), Tier 1 first hit takes full 1.00x (100)
+    const mobT2 = makeAsher({ id: 9311, x: TURRET_X, y: 500, hp: 500, maxHp: 500 });
+    s.ashers.push(mobT2);
+    const t2Hits = fireOnce(s, TURRET_X, 500, 30, 2).filter((e): e is HitEvent => e.type === 'hit' && e.targetId === 9311);
+    expect(t2Hits[0]!.damage).toBeCloseTo(84, 2);
+
+    s.ashers = [makeAsher({ id: 9312, x: TURRET_X, y: 500, hp: 500, maxHp: 500 })];
+    const t1Hits = fireOnce(s, TURRET_X, 500, 30, 1).filter((e): e is HitEvent => e.type === 'hit' && e.targetId === 9312);
+    expect(t1Hits[0]!.damage).toBeCloseTo(100, 2);
+
+    // Copy redlines & docs/CARDS.md sync
+    const devCopyRe = /\(\s*\d+\s*,\s*\d+\s*\)|x\s*[∈=]|y\s*[∈=]|px|单位|路宽|路距|距内|\d+u\b|max\(|min\(|√/i;
+    expect(card31.oneLiner.length).toBeLessThanOrEqual(28);
+    expect(meta31.cardSummary.length).toBeLessThanOrEqual(25);
+    expect(/\d/.test(meta31.cardSummary)).toBe(false);
+    expect(card31.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta31.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(card31.ruleHook.ruleChangeSummary).toContain('84%');
+    expect(meta31.detailSummary).toContain('84%');
+    expect(devCopyRe.test(meta31.cardSummary) || devCopyRe.test(meta31.detailSummary)).toBe(false);
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const sec31 = doc.slice(doc.indexOf('#### #31 `ballistics-casing-bypass`'), doc.indexOf('#### #32'));
+    expect(sec31).toContain('84%');
+  });
+
   it('[Post-#350 Balance #32] relaxes choke-bore-sabot spreadMultiplier 0.15 -> 0.25 (4.75 deg mawbore bundle) rescuing mawbore overkill trap & syncing copy/docs SSOT', () => {
     const card32 = EXPANSION_CARD_BY_ID['chassis-choke-bore-sabot']!;
     const eff32 = card32.ruleHook.effects[0]!;
