@@ -1,5 +1,5 @@
 import { lerpHexRgbMonotonic } from './bossPresentation';
-import { clamp, clamp01 } from './config';
+import { clamp, clamp01, resolveSafeIntensity01, sanitizeVisualTimeSec } from './config';
 import type { AccessibilitySettings } from './config';
 import type { HitstopKind } from './hitstop';
 
@@ -490,6 +490,55 @@ export function createThrottleRedlineScratch(): MutableThrottleRedlineState {
   };
 }
 
+function resetThrottleRedlineScratch(
+  state: MutableThrottleRedlineState,
+): MutableThrottleRedlineState {
+  state.hasSimThrottle = false;
+  state.tier = 1;
+  state.tierLabel = THROTTLE_TIER_LABELS[1];
+  state.heatRatio = 0;
+  state.redlineMinRatio = DEFAULT_REDLINE_MIN_RATIO;
+  state.redlineMaxRatio = DEFAULT_REDLINE_MAX_RATIO;
+  state.redlineDamageBonus = DEFAULT_REDLINE_DAMAGE_BONUS;
+  state.zone = 'cool';
+  state.inRedlineZone = false;
+  state.inCriticalZone = false;
+  state.barFillColor = BAR_COLOR_COOL;
+  state.redlineBracketColor = BRACKET_COLOR_INACTIVE;
+  state.redlineBracketAlpha = 0.78;
+  state.redlineGlowAlpha = 0;
+  state.redlineSteadyBorderAlpha = 0;
+  state.redlineBadgeText = '';
+  state.redlineBadgeColorCss = BADGE_COLOR_INACTIVE_CSS;
+  state.turretTierColor = TURRET_TIER_COLORS[1];
+  state.overdriveShimmerAlpha = 0;
+  state.switchFlashAlpha = 0;
+  state.switchSteadyRimAlpha = 0;
+  state.redlineEnterFlashAlpha = 0;
+  state.redlineEnterSteadyRingAlpha = 0;
+  state.redlineEnterRingScale = 0;
+  state.projectileRedlineBoost = false;
+  state.barrelHotAuraAlpha = 0;
+  state.barrelGlowColor = BARREL_GLOW_COLOR_WARM_FLASH;
+  state.barrelGlowAlpha = 0;
+  state.inDangerZone = false;
+  state.dangerUrgency = 0;
+  state.dangerUrgentPulseAlpha = 0;
+  state.turretJitterX = 0;
+  state.turretJitterY = 0;
+  state.overheatBarrelRetractPx = 0;
+  state.dangerBorderColor = DANGER_BORDER_COLOR_FLASH;
+  state.dangerBorderAlpha = 0;
+  state.heatTrend = 'steady';
+  state.heatTrendSymbol = '';
+  state.heatTrendColor = HEAT_TREND_COLOR_STEADY_OTHER;
+  state.heatTrendColorCss = HEAT_TREND_COLOR_STEADY_OTHER_CSS;
+  state.turretLedColor = TURRET_LED_COLOR_COOL;
+  state.turretTagText = '';
+  state.turretTagColorCss = TURRET_TAG_COLORS_CSS[1];
+  return state;
+}
+
 export type ThrottleRedlineAccessibility = Pick<
   AccessibilitySettings,
   'flashEnabled' | 'flashIntensity'
@@ -503,6 +552,9 @@ export function resolveThrottleRedlineState(
   out?: MutableThrottleRedlineState,
 ): ThrottleRedlineState {
   const state = out ?? createThrottleRedlineScratch();
+  if (input == null) {
+    return resetThrottleRedlineScratch(state);
+  }
 
   const hasSimThrottle =
     input.throttleTier !== undefined && Number.isFinite(input.throttleTier);
@@ -550,11 +602,23 @@ export function resolveThrottleRedlineState(
     zone = 'cool';
   }
 
-  const reducedMotion = accessibility.reducedMotion === true;
-  const flashIntensity = clamp01(sanitizeFinite(accessibility.flashIntensity, 1));
-  const flashVisible = !reducedMotion && Boolean(accessibility.flashEnabled) && flashIntensity > 0;
+  const reducedMotion = accessibility != null && accessibility.reducedMotion === true;
+  const flashEnabled = accessibility != null && Boolean(accessibility.flashEnabled);
+  const rawFlashIntensity = accessibility != null ? accessibility.flashIntensity : 0;
+  // Note: `main` R76 contract (`tests/audit-r76-throttle-redline-smooth.test.ts:729-741`) explicitly
+  // specifies `flashIntensity: undefined | NaN -> 1` when `flashEnabled` is true, while `±Infinity` /
+  // `1e308` / `MAX_VALUE` / `<= 0` / `null` fail closed to `0` via `resolveSafeIntensity01`.
+  const flashIntensity =
+    accessibility == null
+      ? 0
+      : rawFlashIntensity === undefined || Number.isNaN(rawFlashIntensity)
+        ? flashEnabled
+          ? 1
+          : 0
+        : resolveSafeIntensity01(flashEnabled, rawFlashIntensity);
+  const flashVisible = flashIntensity > 0;
   const effFlash = flashVisible ? flashIntensity : 0;
-  const timeSec = sanitizeFinite(input.visualTimeMs, 0) * 0.001;
+  const timeSec = sanitizeVisualTimeSec(input.visualTimeMs);
 
   const barFillColor = resolveBarFillColor(zone);
 
@@ -576,7 +640,7 @@ export function resolveThrottleRedlineState(
   }
 
   const redlinePulse =
-    flashVisible && (inRedlineZone || inDangerZone || overheated)
+    !reducedMotion && flashVisible && (inRedlineZone || inDangerZone || overheated)
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * REDLINE_PULSE_HZ)
       : 0;
 
@@ -607,7 +671,9 @@ export function resolveThrottleRedlineState(
 
   let overdriveShimmerAlpha = 0;
   if (hasSimThrottle && tier === 3 && !overheated && flashVisible) {
-    const shimmerPulse = 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * OVERDRIVE_SHIMMER_HZ);
+    const shimmerPulse = reducedMotion
+      ? 0
+      : 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * OVERDRIVE_SHIMMER_HZ);
     overdriveShimmerAlpha = clamp(
       (OVERDRIVE_SHIMMER_BASE_ALPHA + OVERDRIVE_SHIMMER_SWING_ALPHA * shimmerPulse) * effFlash,
       0,
@@ -669,7 +735,7 @@ export function resolveThrottleRedlineState(
       : 0;
 
   const dangerUrgentPulse =
-    flashVisible && inDangerZone && !overheated
+    !reducedMotion && flashVisible && inDangerZone && !overheated
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * DANGER_URGENT_PULSE_HZ)
       : 0;
 
@@ -717,10 +783,8 @@ export function resolveThrottleRedlineState(
   const rawShakeIntensity = input.shakeIntensity;
   const shakeIntensity =
     rawShakeIntensity === undefined
-      ? 1
-      : Number.isFinite(rawShakeIntensity)
-        ? clamp01(rawShakeIntensity)
-        : 0;
+      ? resolveSafeIntensity01(shakeEnabled, 1)
+      : resolveSafeIntensity01(shakeEnabled, rawShakeIntensity);
   let turretJitterX = 0;
   let turretJitterY = 0;
   if (!reducedMotion && inDangerZone && !overheated && shakeEnabled && shakeIntensity > 0) {

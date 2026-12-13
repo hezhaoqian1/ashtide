@@ -4,7 +4,7 @@ import {
   clamp,
   clamp01,
   normalizeFeelConfig,
-  sanitizeDtMs,
+  sanitizeCooldownDtMs,
 } from './config';
 import type { AccessibilitySettings, ScreenShakeConfig } from './config';
 
@@ -23,6 +23,9 @@ export interface MutableShakeSample {
 export const MAX_CONTINUOUS_SHAKE_MS = 420;
 export const SHAKE_REFRACTORY_MS = 180;
 const CALM_RESET_MS = 150;
+// Exact joint period for both cos(phase * 1.65) (165 full cycles) and sin(phase * 1.91) (191 full cycles)
+const SHAKE_PHASE_PERIOD = Math.PI * 200;
+const MAX_PHASE_DT_SEC = 60;
 
 const ZERO_SHAKE: ShakeSample = {
   offsetX: 0,
@@ -102,7 +105,7 @@ export class ScreenShakeController {
   }
 
   update(dtMs: number): void {
-    const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
+    const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
     if (dt === 0) {
       return;
     }
@@ -113,9 +116,13 @@ export class ScreenShakeController {
     const prevTrauma = this.currentTrauma;
     const dtSec = dt / 1000;
     const decay = this.config.decayPerSec * dtSec;
-    const nextPhase = this.phase + dtSec * 38;
-    const PHASE_WRAP = Math.PI * 200;
-    this.phase = Number.isFinite(nextPhase) ? nextPhase % PHASE_WRAP : 0.73;
+    const phaseDtSec = dtSec > MAX_PHASE_DT_SEC ? MAX_PHASE_DT_SEC : dtSec;
+    const nextPhase = this.phase + phaseDtSec * 38;
+    this.phase = Number.isFinite(nextPhase)
+      ? nextPhase >= SHAKE_PHASE_PERIOD
+        ? nextPhase % SHAKE_PHASE_PERIOD
+        : nextPhase
+      : 0;
     this.currentTrauma = Math.max(0, this.currentTrauma - decay);
     this.heavyTrauma = Math.max(0, Math.min(this.currentTrauma, this.heavyTrauma - decay));
     if (this.heavyTrauma <= 1e-6) {
@@ -149,7 +156,7 @@ export class ScreenShakeController {
         return;
       }
       if (calmStepMs > 0) {
-        this.calmStreakMs += calmStepMs;
+        this.calmStreakMs = Math.min(CALM_RESET_MS, this.calmStreakMs + calmStepMs);
         if (this.calmStreakMs >= CALM_RESET_MS) {
           this.continuousActiveMs = 0;
         }
@@ -157,7 +164,7 @@ export class ScreenShakeController {
         this.calmStreakMs = 0;
       }
     } else {
-      this.calmStreakMs += dt;
+      this.calmStreakMs = Math.min(CALM_RESET_MS, this.calmStreakMs + dt);
       if (this.calmStreakMs >= CALM_RESET_MS) {
         this.continuousActiveMs = 0;
       }
@@ -168,11 +175,15 @@ export class ScreenShakeController {
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
     out?: MutableShakeSample,
   ): ShakeSample {
-    const intensity = Number.isFinite(accessibility.shakeIntensity)
-      ? clamp01(accessibility.shakeIntensity)
-      : 0;
+    const validAcc = accessibility !== null && accessibility !== undefined && typeof accessibility === 'object';
+    const rawIntensity = validAcc ? accessibility.shakeIntensity : 0;
+    const intensity =
+      Number.isFinite(rawIntensity) && rawIntensity > 0 && rawIntensity <= 1e6
+        ? clamp01(rawIntensity)
+        : 0;
     if (
-      !accessibility.shakeEnabled ||
+      !validAcc ||
+      accessibility.shakeEnabled !== true ||
       accessibility.reducedMotion === true ||
       intensity <= 0 ||
       this.currentTrauma <= 0
