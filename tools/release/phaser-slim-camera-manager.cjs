@@ -51,6 +51,11 @@ var CameraManager = new Class({
 
     boot: function ()
     {
+        if (!this.systems)
+        {
+            return;
+        }
+
         var sys = this.systems;
 
         if (sys.settings.cameras)
@@ -280,6 +285,7 @@ var CameraManager = new Class({
 
         if (this.systems.events)
         {
+            this.systems.events.off(SceneEvents.BOOT, this.boot, this);
             this.systems.events.off(SceneEvents.START, this.start, this);
             this.systems.events.off(SceneEvents.DESTROY, this.destroy, this);
         }

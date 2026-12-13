@@ -177,6 +177,11 @@ var InputManager = new Class({
 
     updateInputPlugins: function (type, pointers)
     {
+        if (this._destroyed || !this.game || !this.game.scene)
+        {
+            return;
+        }
+
         var scenes = this.game.scene.getScenes(false, true);
 
         this._tempSkip = false;
@@ -321,6 +326,11 @@ var InputManager = new Class({
     {
         var mousePointer = this.mousePointer;
 
+        if (!mousePointer)
+        {
+            return;
+        }
+
         mousePointer.down(event);
         mousePointer.updateMotion();
         this.activePointer = mousePointer;
@@ -331,6 +341,11 @@ var InputManager = new Class({
     onMouseMove: function (event)
     {
         var mousePointer = this.mousePointer;
+
+        if (!mousePointer)
+        {
+            return;
+        }
 
         mousePointer.move(event);
         mousePointer.updateMotion();
@@ -343,6 +358,11 @@ var InputManager = new Class({
     {
         var mousePointer = this.mousePointer;
 
+        if (!mousePointer)
+        {
+            return;
+        }
+
         mousePointer.up(event);
         mousePointer.updateMotion();
         this.activePointer = mousePointer;
@@ -353,6 +373,11 @@ var InputManager = new Class({
     onMouseWheel: function (event)
     {
         var mousePointer = this.mousePointer;
+
+        if (!mousePointer)
+        {
+            return;
+        }
 
         mousePointer.wheel(event);
         this.activePointer = mousePointer;
@@ -380,6 +405,11 @@ var InputManager = new Class({
 
     transformPointer: function (pointer, pageX, pageY, wasMove)
     {
+        if (!this.scaleManager || !pointer)
+        {
+            return;
+        }
+
         var p0 = pointer.position;
         var p1 = pointer.prevPosition;
 
