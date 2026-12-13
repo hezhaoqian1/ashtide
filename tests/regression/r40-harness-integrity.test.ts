@@ -18,6 +18,7 @@ import {
   finalizeCliDeterminismVerification,
   formatCliUsage,
   formatComparableHighVarianceWarning,
+  type RunValidationOptions,
 } from '../../tools/playtest/cli.ts';
 import { ensureViteServer } from '../../tools/playtest/process-manager.ts';
 import {
@@ -88,8 +89,10 @@ import {
   validateThrottleAndRedlineConsistency,
 } from '../../tools/playtest/stats.ts';
 import type {
+  DeterminismVerificationReport,
   HarnessResultPayload,
   PercentileStats,
+  PlaytestRunOptions,
   PlaytestRunReport,
   TelemetryAsherSnapshot,
   TelemetrySnapshot,
@@ -1026,8 +1029,10 @@ function makeSampleRunReport(overrides?: {
     unrecognizedOfferedCardIds: [],
     peakConcurrentByTide: defaultPeakConcurrentMap,
     tideTimeline: defaultTideTimeline,
-    bossEncountered: true,
-    bossDisplayName: '终烬执潮者',
+    bossEncountered:
+      Array.isArray(overrides?.gameplay?.bossEncounters) &&
+      overrides.gameplay.bossEncounters.length > 0,
+    bossDisplayName: null,
     bossEncounters: [],
     deathContext: null,
     damageOverlapsPeak: 0,
@@ -9485,12 +9490,12 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         bossFormIndex: 0,
         bossHpRatio: null,
       };
-      // Positive controls: null deathContext and identical valid full deathContext pass cleanly
+      // Positive controls: null deathContext and identical valid full deathContext (on defeat with finalHp=0) pass cleanly
       expect(compareDeterminism(makeWithGameplay({ deathContext: null }), makeWithGameplay({ deathContext: null }))).toEqual([]);
       expect(
         compareDeterminism(
-          makeWithGameplay({ deathContext: validDeathCtx }),
-          makeWithGameplay({ deathContext: { ...validDeathCtx, activeByKind: { ...validDeathCtx.activeByKind }, nearDefenseLineTop5: [{ ...validDeathCtx.nearDefenseLineTop5[0]! }] } }),
+          makeWithGameplay({ outcome: 'defeat', finalHp: 0, deathContext: validDeathCtx }),
+          makeWithGameplay({ outcome: 'defeat', finalHp: 0, deathContext: { ...validDeathCtx, activeByKind: { ...validDeathCtx.activeByKind }, nearDefenseLineTop5: [{ ...validDeathCtx.nearDefenseLineTop5[0]! }] } }),
         ),
       ).toEqual([]);
 
@@ -16015,14 +16020,12 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       ).toBe(true);
 
       // 4. Positive control: legitimate nullable scalars (startTide: null, bossDisplayName: null, omitted stressTargetCount) pass when equal
-      // [R83-2] seed: null, metaLoadStatus: null, and normal-mode selectedTurretConfirmed: null are fatal invalidities and rejected separately.
+      // [R83-2 / R85-1] seed: null, metaLoadStatus: null, normal-mode selectedTurretConfirmed: null, and finalHp/maxHp: null are fatal invalidities and rejected separately.
       const nullableA = makeSampleRunReport({
         gameplay: {
           requestedStartTide: null,
           startTide: null,
           bossDisplayName: null,
-          finalHp: null,
-          maxHp: null,
           lastRunAshEarned: null,
           unlockedCardCount: null,
         },
@@ -16032,8 +16035,6 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           requestedStartTide: null,
           startTide: null,
           bossDisplayName: null,
-          finalHp: null,
-          maxHp: null,
           lastRunAshEarned: null,
           unlockedCardCount: null,
         },
@@ -31695,6 +31696,827 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       } finally {
         rmSync(tmpRoot, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('[R85-1 / R85-2 / R85-5] compareDeterminism paired core gameplay & timerResolutionMs invariants, buildDeterminismVerificationReport options drift, and CLI phaserMode/finalizer hardening', () => {
+    const validBossEncounter: PlaytestRunReport['gameplay']['bossEncounters'][number] = {
+      tide: 5,
+      displayName: '铁脊执潮者',
+      firstSeenTick: 6100,
+      defeatedTick: 7200,
+      defeated: true,
+      minHpRatio: 0,
+      maxFormSeen: 3,
+    };
+    const validDeathCtx: NonNullable<PlaytestRunReport['gameplay']['deathContext']> = {
+      tick: 9000,
+      tide: 8,
+      turretOverheated: false,
+      turretHeatRatio: 0.72,
+      throttleTier: 1,
+      activeAsherCount: 12,
+      reserveCount: 4,
+      activeByKind: { 'ash-dragger': 8, 'cinder-dart': 4 },
+      nearDefenseLineTop5: [
+        { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+      ],
+      bossAlive: false,
+      bossDisplayName: null,
+      bossFormIndex: 0,
+      bossHpRatio: null,
+    };
+    const makeR85Report = (
+      overrides?: Parameters<typeof makeSampleRunReport>[0],
+    ): PlaytestRunReport =>
+      makeSampleRunReport({
+        ...overrides,
+        gameplay: {
+          bossEncountered: false,
+          bossDisplayName: null,
+          bossEncounters: [],
+          deathContext: null,
+          ...overrides?.gameplay,
+        },
+      });
+    const makeR85StressReport = (
+      overrides?: Parameters<typeof makeSampleRunReport>[0],
+    ): PlaytestRunReport =>
+      makeR85Report({
+        mode: 'stress',
+        noHitstop: true,
+        ...overrides,
+        environment: {
+          screenshotsEnabled: false,
+          ...overrides?.environment,
+        },
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          finalTide: 1,
+          warmupFrames: 120,
+          measuredFrames: 1000,
+          renderedFrames: 1120,
+          combatFrames: 1000,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          overheatCount: 0,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [0, 1000, 0, 0],
+          preAppliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+          appliedUpgrades: ['ballistics-trifurcate-prism', 'ballistics-ricochet-edge'],
+          ...overrides?.gameplay,
+        },
+        performance: {
+          warmupFrames: 120,
+          measuredFrames: 1000,
+          ...overrides?.performance,
+        },
+      });
+
+    it('[R85-1] compareDeterminism rejects paired invalid HP/outcome bounds, frame/throttle/redline/overheat ledgers, and boss/deathContext contradictions without false positives', () => {
+      // Positive controls: victory (no boss & with boss + settlement), defeat with deathContext, stress, timeout, jump-start
+      const cleanVictory = makeR85Report();
+      expect(compareDeterminism(cleanVictory, makeR85Report())).toEqual([]);
+
+      const cleanBossVictory = makeR85Report({
+        gameplay: {
+          bossEncountered: true,
+          bossDisplayName: '铁脊执潮者',
+          bossEncounters: [validBossEncounter],
+          measuredFrames: 32000,
+          renderedFrames: 32120,
+        },
+      });
+      expect(compareDeterminism(cleanBossVictory, cleanBossVictory)).toEqual([]);
+
+      const cleanDefeat = makeR85Report({
+        gameplay: {
+          outcome: 'defeat',
+          finalHp: 0,
+          maxHp: 120,
+          deathContext: validDeathCtx,
+          bossEncountered: true,
+          bossDisplayName: '铁脊执潮者',
+          bossEncounters: [validBossEncounter],
+        },
+      });
+      expect(compareDeterminism(cleanDefeat, cleanDefeat)).toEqual([]);
+
+      const cleanStress = makeR85StressReport();
+      expect(compareDeterminism(cleanStress, makeR85StressReport())).toEqual([]);
+
+      const cleanTimeout = makeR85Report({
+        gameplay: { outcome: 'timeout', finalHp: 65, maxHp: 120, deathContext: null },
+      });
+      expect(compareDeterminism(cleanTimeout, cleanTimeout)).toEqual([]);
+
+      const cleanJump = makeR85Report({
+        environment: { startTide: 15, unlockAllCards: true },
+        gameplay: {
+          requestedStartTide: 15,
+          startTide: 15,
+          finalTide: 20,
+          preAppliedUpgrades: ['chassis-kill-vent'],
+          appliedUpgrades: ['chassis-kill-vent'],
+        },
+      });
+      expect(compareDeterminism(cleanJump, cleanJump)).toEqual([]);
+
+      // Paired bad-ledger negative cases: compareDeterminism(bad, bad) MUST fail closed
+      const pairedBadCases: readonly [string, PlaytestRunReport][] = [
+        [
+          'defeat-nonzero-hp',
+          makeR85Report({ gameplay: { outcome: 'defeat', finalHp: 45, maxHp: 120 } }),
+        ],
+        [
+          'victory-zero-hp',
+          makeR85Report({ gameplay: { outcome: 'victory', finalHp: 0, maxHp: 120 } }),
+        ],
+        [
+          'finalHp-exceeds-maxHp',
+          makeR85Report({ gameplay: { outcome: 'victory', finalHp: 150, maxHp: 120 } }),
+        ],
+        [
+          'null-finalHp-and-maxHp',
+          makeR85Report({ gameplay: { finalHp: null, maxHp: null } }),
+        ],
+        [
+          'renderedFrames-below-warmup-plus-measured',
+          makeR85Report({
+            gameplay: { warmupFrames: 120, measuredFrames: 1000, renderedFrames: 1050, combatFrames: 1000 },
+            performance: { warmupFrames: 120, measuredFrames: 1000 },
+          }),
+        ],
+        [
+          'renderedFrames-nan',
+          makeR85Report({ gameplay: { renderedFrames: Number.NaN } }),
+        ],
+        [
+          'renderedFrames-negative',
+          makeR85Report({ gameplay: { renderedFrames: -10 } }),
+        ],
+        [
+          'stress-renderedFrames-excess-delta',
+          makeR85StressReport({ gameplay: { renderedFrames: 1125 } }),
+        ],
+        [
+          'combatFrames-exceeds-measuredFrames',
+          makeR85Report({
+            gameplay: { measuredFrames: 1000, renderedFrames: 1000, combatFrames: 1200 },
+          }),
+        ],
+        [
+          'redlineFrames-exceeds-combatFrames',
+          makeR85Report({
+            gameplay: {
+              combatFrames: 1000,
+              measuredFrames: 1000,
+              renderedFrames: 1000,
+              redlineFrames: 1050,
+              redlineFrameRatio: 1,
+              throttleTierFrames: [200, 500, 200, 100],
+            },
+          }),
+        ],
+        [
+          'throttleTierFrames-sum-mismatch',
+          makeR85Report({
+            gameplay: {
+              combatFrames: 1000,
+              measuredFrames: 1000,
+              renderedFrames: 1000,
+              redlineFrames: 700,
+              redlineFrameRatio: 0.7,
+              throttleTierFrames: [100, 100, 100, 100],
+            },
+          }),
+        ],
+        [
+          'zero-overheatCount-with-overheatedFrames',
+          makeR85Report({
+            gameplay: {
+              combatFrames: 1000,
+              measuredFrames: 1000,
+              renderedFrames: 1000,
+              redlineFrames: 500,
+              redlineFrameRatio: 0.5,
+              overheatCount: 0,
+              overheatedFrames: 50,
+              overheatedFrameRatio: 0.05,
+              throttleTierFrames: [200, 500, 200, 100],
+            },
+          }),
+        ],
+        [
+          'redlineFrameRatio-mismatch',
+          makeR85Report({
+            gameplay: {
+              combatFrames: 1000,
+              measuredFrames: 1000,
+              renderedFrames: 1000,
+              redlineFrames: 700,
+              redlineFrameRatio: 0.2,
+              throttleTierFrames: [200, 500, 200, 100],
+            },
+          }),
+        ],
+        [
+          'bossEncountered-true-with-empty-bossEncounters',
+          makeR85Report({
+            gameplay: { bossEncountered: true, bossDisplayName: '终烬执潮者', bossEncounters: [] },
+          }),
+        ],
+        [
+          'bossEncountered-false-with-nonempty-bossEncounters',
+          makeR85Report({
+            gameplay: { bossEncountered: false, bossDisplayName: null, bossEncounters: [validBossEncounter] },
+          }),
+        ],
+        [
+          'victory-with-nonnull-deathContext',
+          makeR85Report({
+            gameplay: { outcome: 'victory', finalHp: 100, deathContext: validDeathCtx },
+          }),
+        ],
+        [
+          'stress-with-nonnull-deathContext',
+          makeR85StressReport({
+            gameplay: { deathContext: validDeathCtx },
+          }),
+        ],
+        [
+          'timeout-with-nonnull-deathContext',
+          makeR85Report({
+            gameplay: { outcome: 'timeout', finalHp: 60, deathContext: validDeathCtx },
+          }),
+        ],
+      ];
+
+      for (const [name, badRep] of pairedBadCases) {
+        const diffs = compareDeterminism(badRep, badRep);
+        expect(
+          diffs.length,
+          `[R85-1] compareDeterminism(${name}, ${name}) must fail closed`,
+        ).toBeGreaterThan(0);
+      }
+    });
+
+    it('[R85-2] compareDeterminism & buildDeterminismVerificationReport enforce environment.timerResolutionMs and options.{turret,seed,mode} parity', () => {
+      // Positive controls: slight valid timerResolutionMs jitter across runs stays green
+      const coiA = makeR85Report({ environment: { crossOriginIsolated: true, timerResolutionMs: 0.005 } });
+      const coiB = makeR85Report({ environment: { crossOriginIsolated: true, timerResolutionMs: 0.0052 } });
+      expect(compareDeterminism(coiA, coiB)).toEqual([]);
+
+      const nonCoiA = makeR85Report({ environment: { crossOriginIsolated: false, timerResolutionMs: 0.1 } });
+      const nonCoiB = makeR85Report({ environment: { crossOriginIsolated: false, timerResolutionMs: 0.12 } });
+      expect(compareDeterminism(nonCoiA, nonCoiB)).toEqual([]);
+
+      const validDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        coiA,
+        coiB,
+      );
+      expect(validDet.verified).toBe(true);
+      expect(validDet.mismatches).toEqual([]);
+
+      // Paired invalid timerResolutionMs cases MUST fail BOTH compareDeterminism and buildDeterminismVerificationReport
+      const badTimerCases: readonly [string, PlaytestRunReport][] = [
+        ['coi-true-0.5', makeR85Report({ environment: { crossOriginIsolated: true, timerResolutionMs: 0.5 } })],
+        ['coi-true-0.05-boundary', makeR85Report({ environment: { crossOriginIsolated: true, timerResolutionMs: 0.05 } })],
+        ['coi-false-0.26', makeR85Report({ environment: { crossOriginIsolated: false, timerResolutionMs: 0.26 } })],
+        ['zero', makeR85Report({ environment: { crossOriginIsolated: true, timerResolutionMs: 0 } })],
+        ['negative', makeR85Report({ environment: { crossOriginIsolated: true, timerResolutionMs: -0.005 } })],
+        ['nan', makeR85Report({ environment: { crossOriginIsolated: true, timerResolutionMs: Number.NaN } })],
+      ];
+      for (const [name, badTimerRep] of badTimerCases) {
+        const detDiffs = compareDeterminism(badTimerRep, badTimerRep);
+        expect(
+          detDiffs.some((m) => m.field === 'environment.timerResolutionMs'),
+          `[R85-2] compareDeterminism(${name}) must flag environment.timerResolutionMs`,
+        ).toBe(true);
+
+        const verif = buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+          badTimerRep,
+          badTimerRep,
+        );
+        expect(verif.verified, `[R85-2] buildDeterminismVerificationReport(${name}) must be false`).toBe(false);
+        expect(verif.mismatches.some((m) => m.field === 'environment.timerResolutionMs')).toBe(true);
+        expect(
+          verif.mismatches.some(
+            (m) =>
+              m.field === 'run1.provenance' &&
+              Array.isArray(m.run1) &&
+              m.run1.some((e) => typeof e === 'string' && e.includes('timerResolutionMs')),
+          ),
+          `[R85-2] buildDeterminismVerificationReport(${name}) run1.provenance must mention timerResolutionMs`,
+        ).toBe(true);
+      }
+
+      // Prototype-polluted missing own timerResolutionMs MUST fail closed
+      const { timerResolutionMs: _omitTimer, ...envWithoutTimer } = coiA.environment as unknown as Record<string, unknown>;
+      const missingTimerRep: PlaytestRunReport = {
+        ...coiA,
+        environment: envWithoutTimer as unknown as PlaytestRunReport['environment'],
+      };
+      const objProto = Object.prototype as Record<string, unknown>;
+      Object.defineProperty(objProto, 'timerResolutionMs', {
+        value: 0.005,
+        configurable: true,
+        writable: true,
+      });
+      try {
+        expect(
+          compareDeterminism(missingTimerRep, missingTimerRep).some(
+            (m) => m.field === 'environment.timerResolutionMs',
+          ),
+        ).toBe(true);
+        const protoTimerVerif = buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+          missingTimerRep,
+          missingTimerRep,
+        );
+        expect(protoTimerVerif.verified).toBe(false);
+        expect(
+          protoTimerVerif.mismatches.some(
+            (m) =>
+              m.field === 'run1.provenance' &&
+              Array.isArray(m.run1) &&
+              m.run1.some((e) => typeof e === 'string' && e.includes('timerResolutionMs')),
+          ),
+        ).toBe(true);
+      } finally {
+        delete objProto['timerResolutionMs'];
+      }
+
+      // options.{turret, seed, mode} drift against identical valid runs MUST fail buildDeterminismVerificationReport
+      const turretDrift = buildDeterminismVerificationReport(
+        { turret: 'cinderlob', seed: 20261129, mode: 'normal' },
+        coiA,
+        coiA,
+      );
+      expect(turretDrift.verified).toBe(false);
+      expect(turretDrift.mismatches.some((m) => m.field === 'options.turret')).toBe(true);
+
+      const seedDrift = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 99999999, mode: 'normal' },
+        coiA,
+        coiA,
+      );
+      expect(seedDrift.verified).toBe(false);
+      expect(seedDrift.mismatches.some((m) => m.field === 'options.seed')).toBe(true);
+
+      const modeDrift = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'stress' },
+        coiA,
+        coiA,
+      );
+      expect(modeDrift.verified).toBe(false);
+      expect(modeDrift.mismatches.some((m) => m.field === 'options.mode')).toBe(true);
+
+      // Prototype-only options MUST fail closed without throwing
+      const protoOptions = Object.create({
+        turret: 'ashrain',
+        seed: 20261129,
+        mode: 'normal',
+      }) as Pick<PlaytestRunOptions, 'turret' | 'seed' | 'mode'>;
+      const protoOptVerif = buildDeterminismVerificationReport(protoOptions, coiA, coiA);
+      expect(protoOptVerif.verified).toBe(false);
+      expect(protoOptVerif.mismatches.some((m) => m.field === 'options.turret')).toBe(true);
+      expect(protoOptVerif.mismatches.some((m) => m.field === 'options.seed')).toBe(true);
+      expect(protoOptVerif.mismatches.some((m) => m.field === 'options.mode')).toBe(true);
+    });
+
+    it('[R85-5] formatRunSummary prints own phaserMode cleanly and finalizeCliDeterminismVerification fails closed on null/non-object/non-array/prototype-polluted inputs', () => {
+      // 1. formatRunSummary surfaces phaser=slim / phaser=full and resists Object.prototype.phaserMode pollution
+      const slimRep = makeR85Report({ environment: { phaserMode: 'slim' } });
+      const fullRep = makeR85Report({ environment: { phaserMode: 'full' } });
+      expect(formatRunSummary('Slim', slimRep)).toContain('phaser=slim');
+      expect(formatRunSummary('Full', fullRep)).toContain('phaser=full');
+
+      const { phaserMode: _omitPhaser, ...envNoPhaser } = slimRep.environment as unknown as Record<string, unknown>;
+      const missingPhaserRep: PlaytestRunReport = {
+        ...slimRep,
+        environment: envNoPhaser as unknown as PlaytestRunReport['environment'],
+      };
+      const nullEnvRep: PlaytestRunReport = {
+        ...slimRep,
+        environment: null as unknown as PlaytestRunReport['environment'],
+      };
+      const objProto = Object.prototype as Record<string, unknown>;
+      Object.defineProperty(objProto, 'phaserMode', {
+        value: 'slim',
+        configurable: true,
+        writable: true,
+      });
+      try {
+        const missingSummary = formatRunSummary('NoPhaser', missingPhaserRep);
+        expect(missingSummary).toContain('phaser=n/a');
+        expect(missingSummary).not.toContain('phaser=slim');
+        expect(() => formatRunSummary('NullEnv', nullEnvRep)).not.toThrow();
+        expect(formatRunSummary('NullEnv', nullEnvRep)).toContain('phaser=n/a');
+      } finally {
+        delete objProto['phaserMode'];
+      }
+
+      // 2. finalizeCliDeterminismVerification fail-closed guards on null / non-object / non-array mismatches / prototype-polluted verified
+      const validRawDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        slimRep,
+        slimRep,
+      );
+      const validFinalized = finalizeCliDeterminismVerification(validRawDet);
+      expect(validFinalized.report.verified).toBe(true);
+      expect(validFinalized.report.mismatches).toEqual([]);
+      expect(validFinalized.run1Validation.ok).toBe(true);
+      expect(validFinalized.run2Validation.ok).toBe(true);
+
+      const nonObjectVerifs: readonly [string, unknown][] = [
+        ['null', null],
+        ['undefined', undefined],
+        ['string', 'corrupt'],
+        ['number', 42],
+        ['array', []],
+      ];
+      for (const [name, badInput] of nonObjectVerifs) {
+        let finalized: ReturnType<typeof finalizeCliDeterminismVerification> | null = null;
+        expect(() => {
+          finalized = finalizeCliDeterminismVerification(
+            badInput as unknown as DeterminismVerificationReport,
+          );
+        }, `[R85-5] finalizeCliDeterminismVerification(${name}) must not throw`).not.toThrow();
+        expect(finalized!.report.verified, `[R85-5] ${name} must be verified=false`).toBe(false);
+        expect(Array.isArray(finalized!.report.mismatches)).toBe(true);
+        expect(finalized!.report.mismatches.length).toBeGreaterThan(0);
+        expect(finalized!.run1Validation.ok).toBe(false);
+        expect(finalized!.run2Validation.ok).toBe(false);
+      }
+
+      // Missing / non-array / sparse mismatches MUST NOT throw and MUST fail closed
+      const { mismatches: _omitMismatches, ...verifWithoutMismatches } = validRawDet as unknown as Record<string, unknown>;
+      const sparseMismatches = new Array<unknown>(1);
+      const badMismatchesCases: readonly [string, unknown][] = [
+        ['missing-mismatches', verifWithoutMismatches],
+        ['null-mismatches', { ...validRawDet, mismatches: null }],
+        ['string-mismatches', { ...validRawDet, mismatches: 'not-an-array' }],
+        ['object-mismatches', { ...validRawDet, mismatches: {} }],
+        ['sparse-mismatches', { ...validRawDet, mismatches: sparseMismatches }],
+        ['non-object-mismatch-entry', { ...validRawDet, mismatches: [null] }],
+      ];
+      for (const [name, badVerif] of badMismatchesCases) {
+        let finalized: ReturnType<typeof finalizeCliDeterminismVerification> | null = null;
+        expect(() => {
+          finalized = finalizeCliDeterminismVerification(
+            badVerif as unknown as DeterminismVerificationReport,
+          );
+        }, `[R85-5] finalizeCliDeterminismVerification(${name}) must not throw`).not.toThrow();
+        expect(finalized!.report.verified, `[R85-5] ${name} must force verified=false`).toBe(false);
+        expect(finalized!.report.mismatches.length).toBeGreaterThan(0);
+      }
+
+      // Non-boolean truthy verified (e.g. 'true' or 1) MUST fail closed
+      for (const bogusVerified of ['true', 1, {}] as const) {
+        const finalized = finalizeCliDeterminismVerification({
+          ...validRawDet,
+          verified: bogusVerified as unknown as boolean,
+        });
+        expect(finalized.report.verified).toBe(false);
+        expect(finalized.report.mismatches.some((m) => m.field === 'verification.verified')).toBe(true);
+      }
+
+      // Prototype-polluted verified: true / mismatches: [] / run1 / run2 MUST NOT bypass own-property checks
+      const { verified: _omitVerif, ...verifNoOwnVerified } = validRawDet as unknown as Record<string, unknown>;
+      Object.defineProperty(objProto, 'verified', {
+        value: true,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(objProto, 'mismatches', {
+        value: [],
+        configurable: true,
+        writable: true,
+      });
+      try {
+        const protoVerified = finalizeCliDeterminismVerification(
+          verifNoOwnVerified as unknown as DeterminismVerificationReport,
+        );
+        expect(protoVerified.report.verified).toBe(false);
+        expect(protoVerified.report.mismatches.some((m) => m.field === 'verification.verified')).toBe(true);
+
+        const protoMismatches = finalizeCliDeterminismVerification(
+          verifWithoutMismatches as unknown as DeterminismVerificationReport,
+        );
+        expect(protoMismatches.report.verified).toBe(false);
+        expect(protoMismatches.report.mismatches.some((m) => m.field === 'verification.mismatches')).toBe(true);
+
+        const protoFull = Object.create(validRawDet) as DeterminismVerificationReport;
+        const protoFullRes = finalizeCliDeterminismVerification(protoFull);
+        expect(protoFullRes.report.verified).toBe(false);
+        expect(protoFullRes.run1Validation.ok).toBe(false);
+        expect(protoFullRes.run2Validation.ok).toBe(false);
+      } finally {
+        delete objProto['verified'];
+        delete objProto['mismatches'];
+      }
+    });
+
+    it('[R85-5-R2 P2-1a] finalizeCliDeterminismVerification writes explicit own allowDirty=false to block Object.prototype.allowDirty pollution on dirty runs', () => {
+      const cleanRep = makeR85Report();
+      const validRawDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        cleanRep,
+        cleanRep,
+      );
+      const dirtyRep = makeR85Report({ environment: { gameDirty: true } });
+      const dirtyDet: DeterminismVerificationReport = {
+        ...validRawDet,
+        run1: dirtyRep,
+        run2: dirtyRep,
+      };
+
+      const objProto = Object.prototype as Record<string, unknown>;
+      Object.defineProperty(objProto, 'allowDirty', {
+        value: true,
+        configurable: true,
+        writable: true,
+      });
+      try {
+        const dirtyNoOpt = finalizeCliDeterminismVerification(dirtyDet);
+        expect(dirtyNoOpt.report.verified).toBe(false);
+        expect(dirtyNoOpt.run1Validation.ok).toBe(false);
+        expect(dirtyNoOpt.run2Validation.ok).toBe(false);
+
+        const dirtyProtoOpt = finalizeCliDeterminismVerification(
+          dirtyDet,
+          Object.create({ allowDirty: true }) as RunValidationOptions,
+        );
+        expect(dirtyProtoOpt.report.verified).toBe(false);
+        expect(dirtyProtoOpt.run1Validation.ok).toBe(false);
+        expect(dirtyProtoOpt.run2Validation.ok).toBe(false);
+
+        // Positive control: explicit own opt-in still works cleanly
+        expect(finalizeCliDeterminismVerification(dirtyDet, { allowDirty: true }).report.verified).toBe(
+          true,
+        );
+      } finally {
+        delete objProto['allowDirty'];
+      }
+    });
+
+    it('[R85-5-R2 P2-1b] finalizeCliDeterminismVerification writes explicit own allowUnrecognizedEntities=false to block Object.prototype.allowUnrecognizedEntities pollution', () => {
+      const cleanRep = makeR85Report();
+      const validRawDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        cleanRep,
+        cleanRep,
+      );
+      const unrecRep = makeR85Report({
+        gameplay: { unrecognizedAshlingKinds: ['mystery'] },
+      });
+      const unrecDet: DeterminismVerificationReport = {
+        ...validRawDet,
+        run1: unrecRep,
+        run2: unrecRep,
+      };
+
+      const objProto = Object.prototype as Record<string, unknown>;
+      Object.defineProperty(objProto, 'allowUnrecognizedEntities', {
+        value: true,
+        configurable: true,
+        writable: true,
+      });
+      try {
+        const unrecNoOpt = finalizeCliDeterminismVerification(unrecDet);
+        expect(unrecNoOpt.report.verified).toBe(false);
+        expect(unrecNoOpt.run1Validation.ok).toBe(false);
+        expect(unrecNoOpt.run2Validation.ok).toBe(false);
+
+        const unrecProtoOpt = finalizeCliDeterminismVerification(
+          unrecDet,
+          Object.create({ allowUnrecognizedEntities: true }) as RunValidationOptions,
+        );
+        expect(unrecProtoOpt.report.verified).toBe(false);
+        expect(unrecProtoOpt.run1Validation.ok).toBe(false);
+        expect(unrecProtoOpt.run2Validation.ok).toBe(false);
+
+        // Positive control: explicit own opt-in still works cleanly
+        expect(
+          finalizeCliDeterminismVerification(unrecDet, { allowUnrecognizedEntities: true }).report
+            .verified,
+        ).toBe(true);
+      } finally {
+        delete objProto['allowUnrecognizedEntities'];
+      }
+    });
+
+    it('[R85-5-R2 P2-2a] finalizeCliDeterminismVerification explicitly materializes all 5 own top-level metadata fields on Object.create(validRawDet) and {}', () => {
+      const slimRep = makeR85Report({ environment: { phaserMode: 'slim' } });
+      const validRawDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        slimRep,
+        slimRep,
+      );
+      const stressRep = makeR85StressReport();
+      const validStressDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'stress' },
+        stressRep,
+        stressRep,
+      );
+      const metadataKeys = ['schemaVersion', 'timestampIso', 'turret', 'seed', 'mode'] as const;
+
+      // Positive controls: valid normal & stress reports preserve exact own metadata and verified=true
+      const okNormal = finalizeCliDeterminismVerification(validRawDet);
+      expect(okNormal.report.verified).toBe(true);
+      expect(okNormal.report.mismatches).toEqual([]);
+      for (const k of metadataKeys) {
+        expect(Object.hasOwn(okNormal.report, k), `normal own ${k}`).toBe(true);
+      }
+      expect(okNormal.report.schemaVersion).toBe(1);
+      expect(okNormal.report.timestampIso).toBe(validRawDet.timestampIso);
+      expect(okNormal.report.turret).toBe('ashrain');
+      expect(okNormal.report.seed).toBe(20261129);
+      expect(okNormal.report.mode).toBe('normal');
+
+      const okStress = finalizeCliDeterminismVerification(validStressDet);
+      expect(okStress.report.verified).toBe(true);
+      expect(okStress.report.mode).toBe('stress');
+
+      // Object.create(validRawDet) & {} MUST materialize all 5 own metadata properties with canonical fallbacks
+      for (const [label, payload] of [
+        ['Object.create(validRawDet)', Object.create(validRawDet)],
+        ['empty-object', {}],
+      ] as const) {
+        const res = finalizeCliDeterminismVerification(
+          payload as unknown as DeterminismVerificationReport,
+        );
+        expect(res.report.verified, `${label} must fail closed`).toBe(false);
+        for (const k of metadataKeys) {
+          expect(Object.hasOwn(res.report, k), `${label} must have own ${k}`).toBe(true);
+          expect(
+            res.report.mismatches.some((m) => m.field === `verification.${k}`),
+            `${label} must report verification.${k} mismatch`,
+          ).toBe(true);
+        }
+        expect(res.report.schemaVersion).toBe(1);
+        expect(
+          typeof res.report.timestampIso === 'string' && res.report.timestampIso.trim().length > 0,
+        ).toBe(true);
+        expect(res.report.turret).toBe('');
+        expect(Number.isNaN(res.report.seed)).toBe(true);
+        expect(res.report.mode).toBe('normal');
+      }
+    });
+
+    it('[R85-5-R2 P2-2b] finalizeCliDeterminismVerification rejects missing, prototype-polluted, and malformed top-level metadata fields with verified=false', () => {
+      const slimRep = makeR85Report({ environment: { phaserMode: 'slim' } });
+      const validRawDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        slimRep,
+        slimRep,
+      );
+      const metadataKeys = ['schemaVersion', 'timestampIso', 'turret', 'seed', 'mode'] as const;
+
+      // 1. Missing all 5 top-level metadata fields with valid run1/run2 MUST NOT return verified=true
+      const missingMetaPayload = {
+        verified: true,
+        mismatches: [],
+        run1: slimRep,
+        run2: slimRep,
+      } as unknown as DeterminismVerificationReport;
+      const missingMetaRes = finalizeCliDeterminismVerification(missingMetaPayload);
+      expect(missingMetaRes.report.verified).toBe(false);
+      for (const k of metadataKeys) {
+        expect(Object.hasOwn(missingMetaRes.report, k), `missingMeta own ${k}`).toBe(true);
+        expect(
+          missingMetaRes.report.mismatches.some((m) => m.field === `verification.${k}`),
+          `missingMeta mismatch verification.${k}`,
+        ).toBe(true);
+      }
+
+      // 2. Prototype-polluted top-level metadata MUST NOT bypass own-property validation
+      const objProto = Object.prototype as Record<string, unknown>;
+      Object.defineProperty(objProto, 'schemaVersion', { value: 1, configurable: true, writable: true });
+      Object.defineProperty(objProto, 'timestampIso', {
+        value: '2026-12-13T00:00:00.000Z',
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(objProto, 'turret', { value: 'ashrain', configurable: true, writable: true });
+      Object.defineProperty(objProto, 'seed', { value: 20261129, configurable: true, writable: true });
+      Object.defineProperty(objProto, 'mode', { value: 'normal', configurable: true, writable: true });
+      try {
+        const protoMetaRes = finalizeCliDeterminismVerification(missingMetaPayload);
+        expect(protoMetaRes.report.verified).toBe(false);
+        for (const k of metadataKeys) {
+          expect(Object.hasOwn(protoMetaRes.report, k), `protoMeta own ${k}`).toBe(true);
+          expect(protoMetaRes.report.mismatches.some((m) => m.field === `verification.${k}`)).toBe(
+            true,
+          );
+        }
+        expect(protoMetaRes.report.turret).toBe('');
+        expect(Number.isNaN(protoMetaRes.report.seed)).toBe(true);
+      } finally {
+        delete objProto['schemaVersion'];
+        delete objProto['timestampIso'];
+        delete objProto['turret'];
+        delete objProto['seed'];
+        delete objProto['mode'];
+      }
+
+      // 3. Malformed combined & individual top-level metadata fields MUST fail closed with canonical fallbacks
+      const malformedCombined = finalizeCliDeterminismVerification({
+        ...validRawDet,
+        schemaVersion: 2 as unknown as 1,
+        timestampIso: '   ',
+        turret: '' as unknown as PlaytestRunOptions['turret'],
+        seed: Number.NaN,
+        mode: 'bogus' as unknown as PlaytestRunOptions['mode'],
+      });
+      expect(malformedCombined.report.verified).toBe(false);
+      for (const k of metadataKeys) {
+        expect(Object.hasOwn(malformedCombined.report, k)).toBe(true);
+        expect(malformedCombined.report.mismatches.some((m) => m.field === `verification.${k}`)).toBe(
+          true,
+        );
+      }
+      expect(malformedCombined.report.schemaVersion).toBe(1);
+      expect(malformedCombined.report.timestampIso.trim().length).toBeGreaterThan(0);
+      expect(malformedCombined.report.turret).toBe('');
+      expect(Number.isNaN(malformedCombined.report.seed)).toBe(true);
+      expect(malformedCombined.report.mode).toBe('normal');
+
+      const singleFieldBadCases: readonly [string, (typeof metadataKeys)[number], Record<string, unknown>][] = [
+        ['schemaVersion-2', 'schemaVersion', { schemaVersion: 2 }],
+        ['schemaVersion-str', 'schemaVersion', { schemaVersion: '1' }],
+        ['timestampIso-empty', 'timestampIso', { timestampIso: '' }],
+        ['timestampIso-blank', 'timestampIso', { timestampIso: '   ' }],
+        ['timestampIso-num', 'timestampIso', { timestampIso: 12345 }],
+        ['turret-empty', 'turret', { turret: '' }],
+        ['turret-padded', 'turret', { turret: ' ashrain ' }],
+        ['turret-unknown-upper', 'turret', { turret: 'ASHRAIN' }],
+        ['seed-nan', 'seed', { seed: Number.NaN }],
+        ['seed-inf', 'seed', { seed: Number.POSITIVE_INFINITY }],
+        ['seed-str', 'seed', { seed: '20261129' }],
+        ['mode-bogus', 'mode', { mode: 'bogus' }],
+      ];
+      for (const [name, field, patch] of singleFieldBadCases) {
+        const res = finalizeCliDeterminismVerification({
+          ...validRawDet,
+          ...patch,
+        } as unknown as DeterminismVerificationReport);
+        expect(res.report.verified, `[P2-2] ${name} must reject`).toBe(false);
+        expect(
+          res.report.mismatches.some((m) => m.field === `verification.${field}`),
+          `[P2-2] ${name} must report verification.${field}`,
+        ).toBe(true);
+        expect(Object.hasOwn(res.report, field), `[P2-2] ${name} must have own ${field}`).toBe(true);
+      }
+    });
+
+    it('[R85-2-R2 Nit] buildDeterminismVerificationReport validates options.turret via isSupportedPlaytestTurret so forged unknown turret IDs cannot pass in pairs', () => {
+      for (const forgedTurret of ['ASHRAIN', 'unknown-turret', 'constructor'] as const) {
+        const forgedRep = makeR85Report({
+          gameplay: {
+            turretId: forgedTurret as unknown as PlaytestRunOptions['turret'],
+            simTurretId: forgedTurret,
+            selectedTurretConfirmed: forgedTurret,
+          },
+        });
+        const verif = buildDeterminismVerificationReport(
+          {
+            turret: forgedTurret as unknown as PlaytestRunOptions['turret'],
+            seed: 20261129,
+            mode: 'normal',
+          },
+          forgedRep,
+          forgedRep,
+        );
+        expect(verif.verified, `[Nit] forged turret "${forgedTurret}" must fail closed`).toBe(false);
+        expect(
+          verif.mismatches.some((m) => m.field === 'options.turret'),
+          `[Nit] forged turret "${forgedTurret}" must flag options.turret`,
+        ).toBe(true);
+        expect(verif.turret).toBe('');
+      }
+
+      // Positive control: canonical supported turret passes cleanly
+      const cinderRep = makeR85Report({
+        gameplay: {
+          turretId: 'cinderlob',
+          simTurretId: 'cinderlob',
+          selectedTurretConfirmed: 'cinderlob',
+        },
+      });
+      const validCinder = buildDeterminismVerificationReport(
+        { turret: 'cinderlob', seed: 20261129, mode: 'normal' },
+        cinderRep,
+        cinderRep,
+      );
+      expect(validCinder.verified).toBe(true);
+      expect(validCinder.turret).toBe('cinderlob');
     });
   });
 });
