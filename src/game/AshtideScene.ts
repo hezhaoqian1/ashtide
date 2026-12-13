@@ -1978,18 +1978,26 @@ function computeAsherBelowBarOffset(
   return kind === 'kiln-ram' ? 10 : 8;
 }
 
-function computeAsherShieldOuterOffsetPx(asher: Asher, r: number): number {
+function computeAsherShieldOuterOffsetPx(asher: Asher, r: number, prevY?: number): number {
   if (!Number.isFinite(r) || r <= 0) {
     return 0;
   }
+  const isWarden = asher.isBoss || asher.archetype === 'warden';
   const hasShield = asher.shield > 0;
+  const hasHeavyFrontShield =
+    !isWarden && hasShield && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
   const pounceOuterOffset = isFlareSkitterPounceActive(asher)
-    ? computeFlareSkitterPounceArcOuterRadius(r, hasShield)
+    ? computeFlareSkitterPounceArcOuterRadius(r, hasShield, hasHeavyFrontShield)
     : 0;
-  const approachRatio = computeFlareSkitterApproachRatio(asher);
+  const approachRatio = computeFlareSkitterApproachRatio(asher, prevY);
   const approachFuseOuterOffset =
     approachRatio > 0
-      ? computeFlareSkitterApproachFuseOuterBottomOffset(r, approachRatio)
+      ? computeFlareSkitterApproachFuseOuterBottomOffset(
+          r,
+          approachRatio,
+          hasShield,
+          hasHeavyFrontShield,
+        )
       : 0;
   const flareOuterOffset = Math.max(pounceOuterOffset, approachFuseOuterOffset);
   if (!hasShield) {
@@ -2002,10 +2010,10 @@ function computeAsherShieldOuterOffsetPx(asher: Asher, r: number): number {
   } else if (asher.kind === 'cinder-brood') {
     // CINDER_BROOD_PROW_POS_5 outermost wing vertex (-1.08r, 0.44r) + 5.8px outward miter backing (-0.753, 0.659)
     shieldOuterOffset = Math.hypot(r * 1.08 + 4.37, r * 0.44 + 3.82);
-  } else if (asher.isBoss || asher.archetype === 'warden') {
+  } else if (isWarden) {
     // Boss shield outer glow arc: shieldCy (0.08r) + (r + 7.5) + 2.6 half-width
     shieldOuterOffset = r * 1.08 + 10.1;
-  } else if (asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3) {
+  } else if (hasHeavyFrontShield) {
     // Heavy front tower-shield slab: slabCy (0.10r) + (r + 5.5) + 2.7 bevel + 1.2 half-width
     shieldOuterOffset = r * 1.1 + 9.4;
   } else {
@@ -35331,6 +35339,7 @@ export class AshtideScene extends Phaser.Scene {
             this.asherMarkerScratch.shieldOuterBottomOffsetPx = computeAsherShieldOuterOffsetPx(
               asher,
               asher.radius,
+              this.resolveSurgeElitePrevY(asher),
             );
             this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
             this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
@@ -40598,10 +40607,11 @@ export class AshtideScene extends Phaser.Scene {
 
   /**
    * Zero-GC lookup of an Ashling's previous fixed-tick Y coordinate from `renderInterp` for
-   * honest `surge` slipstream wake displacement gating (`@tide-core R121b-2`).
+   * honest downward-motion gating (`surge` slipstream wake `@tide-core R121b-2` & `#10 flare-skitter`
+   * approach fuse `Commit 35CB`).
    * Returns `undefined` when no tracked interpolation history exists yet or on unstepped
    * post-Armory resume frames snapped at the current `sim.tick` (`Commit 35BX-R2`), so active
-   * rushing units cleanly fall back to `vy > 0` + 5-class slow gating without 1–3 frame flicker.
+   * advancing units cleanly fall back to `vy > 0` gating without 1–3 frame flicker.
    */
   private resolveSurgeElitePrevY(asher: Asher): number | undefined {
     if (
@@ -42354,8 +42364,14 @@ export class AshtideScene extends Phaser.Scene {
         );
       }
       if (!isWarden && isFlareSkitterLod) {
-        const approachRatio = computeFlareSkitterApproachRatio(asher);
+        const approachRatio = computeFlareSkitterApproachRatio(
+          asher,
+          this.resolveSurgeElitePrevY(asher),
+        );
         if (approachRatio > 0) {
+          const hasShield = asher.shield > 0;
+          const hasHeavyFrontShield =
+            hasShield && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
           drawFlareSkitterApproachFuseOverlay(
             g,
             cx,
@@ -42367,6 +42383,8 @@ export class AshtideScene extends Phaser.Scene {
             this.visualTimeMs,
             bodyClip,
             this.isReducedMotionActive(),
+            hasShield,
+            hasHeavyFrontShield,
           );
         }
       }
@@ -45504,6 +45522,9 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
     } else if (asher.kind === 'flare-skitter') {
+      const hasShield = asher.shield > 0;
+      const hasHeavyFrontShield =
+        !isWarden && hasShield && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
       drawFlareSkitterDetailOverlay(
         g,
         cx,
@@ -45515,10 +45536,14 @@ export class AshtideScene extends Phaser.Scene {
         bodyClip,
         hasTopProtectionCrown,
         isFlareSkitterPounceActive(asher),
-        asher.shield > 0,
+        hasShield,
         this.isReducedMotionActive(),
+        hasHeavyFrontShield,
       );
-      const approachRatio = computeFlareSkitterApproachRatio(asher);
+      const approachRatio = computeFlareSkitterApproachRatio(
+        asher,
+        this.resolveSurgeElitePrevY(asher),
+      );
       if (approachRatio > 0) {
         drawFlareSkitterApproachFuseOverlay(
           g,
@@ -45531,6 +45556,8 @@ export class AshtideScene extends Phaser.Scene {
           this.visualTimeMs,
           bodyClip,
           this.isReducedMotionActive(),
+          hasShield,
+          hasHeavyFrontShield,
         );
       }
     } else if (isSprinter) {
