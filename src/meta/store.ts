@@ -9,9 +9,11 @@ import {
   META_BONUS_BY_ID,
   META_CARD_UNLOCKS,
   META_CARD_UNLOCK_BY_ID,
+  META_GATED_CARD_IDS,
   META_TURRET_UNLOCKS,
   META_TURRET_UNLOCK_BY_ID,
   STARTER_TURRET_ID,
+  STARTER_TURRET_IDS,
   calculateRunAshSettlement,
   computeMetaMilestones,
   getMetaBonusNextCost,
@@ -23,6 +25,7 @@ import {
   META_SAVE_FUTURE_BACKUP_KEY,
   META_SAVE_KEY,
   canRetryMirrorOverFutureBackup,
+  computeNewMetaPurchaseCatalogCost,
   createDefaultMetaSaveData,
   ensureFutureBackupArchived,
   getBrowserMetaStorage,
@@ -129,9 +132,40 @@ function clampMetaInt(value: number, max = MAX_SAFE_META_INT): number {
   return truncated > max ? max : truncated;
 }
 
+/**
+ * Returns true strictly for a clean zero-progress account (excluding onboarding flags,
+ * because a brand-new player may complete Steps 1-3 on Tide 1 before dying on Tide 2-3).
+ */
+export function isCleanFreshAccount(state: MetaSaveData): boolean {
+  if (
+    state.ash !== 0 ||
+    state.totalAshEarned !== 0 ||
+    state.stats.runsCompleted !== 0 ||
+    state.stats.victories !== 0 ||
+    state.stats.bestTide !== 0 ||
+    state.stats.totalKills !== 0 ||
+    state.bonusLevels.hull_reinforce !== 0 ||
+    state.bonusLevels.barrel_calibration !== 0 ||
+    state.bonusLevels.cooling_manifold !== 0 ||
+    state.bonusLevels.ash_salvage !== 0 ||
+    state.selectedTurretId !== STARTER_TURRET_ID ||
+    !areStringArraysEqual(state.unlockedTurretIds, STARTER_TURRET_IDS)
+  ) {
+    return false;
+  }
+  for (let i = 0; i < state.unlockedCardIds.length; i += 1) {
+    if (META_GATED_CARD_IDS.has(state.unlockedCardIds[i]!)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 interface ExternalSyncOutcome {
   readonly synced: boolean;
   readonly saveStatusChanged?: boolean;
+  readonly loadStatusChanged?: boolean;
+  readonly settlementReconciled?: boolean;
   readonly storageError?: string;
   readonly recoveredFromReadError?: boolean;
 }
@@ -151,14 +185,28 @@ type PendingMetaMutation =
   | {
       readonly kind: 'settle_run';
       readonly ashEarned: number;
+      readonly firstDefeatSupplyAsh?: number;
+      readonly firstDefeatSupplySeq?: number;
+      readonly enableFirstDefeatSupply?: boolean;
       readonly runs: number;
       readonly victories: number;
       readonly maxBestTide: number;
       readonly kills: number;
+      readonly rawSummary?: Pick<RunSummary, 'outcome' | 'finalTide' | 'kills'>;
+      readonly settlementSeq?: number;
     };
 
 export interface MetaProgressionStoreOptions {
   readonly readOnly?: boolean;
+}
+
+export interface SettleRunOptions {
+  /**
+   * Opt-in for live gameplay Run-1 early-defeat compensation: guarantees >= 20 Ash
+   * strictly once on a clean fresh account (runsCompleted === 0, totalAshEarned === 0,
+   * ash === 0, bestTide === 0, and no storage readError).
+   */
+  readonly enableFirstDefeatSupply?: boolean;
 }
 
 export class MetaProgressionStore {
@@ -168,19 +216,30 @@ export class MetaProgressionStore {
   private lastSyncedState: MetaSaveData;
   private pendingMutations: PendingMetaMutation[] = [];
   private loadStatus: MetaLoadStatus;
+  private lastRecoveredLoadStatus: MetaLoadStatus | null = null;
+  private lastRecoveredLoadStatusSeq = 0;
   private readError: string | null;
   private bootPrimaryReadFailed: boolean;
   private lastSaveResult: MetaSaveResult;
   private lastSyncedRaw: string | null;
   private lastSyncedBackupRaw: string | null;
+  private primaryReadOkAtBoot: boolean;
+  private backupReadOkAtBoot: boolean;
   private externalFutureVersion: number | null = null;
   private pendingStorageHeal = false;
+  private repairedFromCorruption = false;
+  private firstDefeatSupplyStripCount = 0;
   private pendingPrimaryHeal = false;
   private pendingBackupMirrorRaw: string | null = null;
   private pendingFuturePrimaryRestoreRaw: string | null = null;
   private pendingFutureArchiveRaw: string | null = null;
+  private settlementSeq = 0;
+  private lastRunSettlement: RunAshSettlement | null = null;
+  private lastRunSettlementSeq = 0;
   private stateRevision = 0;
   private readonly listeners = new Set<MetaStoreListener>();
+  private isNotifying = false;
+  private notifyPending = false;
 
   public constructor(storage?: StorageLike | null, options?: MetaProgressionStoreOptions) {
     this.storage = storage === undefined ? getBrowserMetaStorage() : storage;
@@ -189,15 +248,23 @@ export class MetaProgressionStore {
       loadResult: loaded,
       primaryRaw,
       backupRaw,
+      primaryReadOk,
+      backupReadOk,
       primaryReadFailed,
-    } = loadMetaSaveWithRaw(this.storage, this.readOnly ? { readOnly: true } : undefined);
+    } = loadMetaSaveWithRaw(
+      this.storage,
+      this.readOnly ? { readOnly: true } : undefined,
+    );
     this.state = loaded.data;
     this.lastSyncedState = cloneMetaSaveData(loaded.data);
     this.loadStatus = loaded.status;
+    this.repairedFromCorruption = loaded.status === 'repaired_corrupt';
     this.readError = loaded.readError ?? null;
     this.bootPrimaryReadFailed = primaryReadFailed === true;
     this.lastSyncedRaw = primaryRaw;
     this.lastSyncedBackupRaw = backupRaw;
+    this.primaryReadOkAtBoot = primaryReadOk ?? true;
+    this.backupReadOkAtBoot = backupReadOk ?? true;
     if (this.readOnly) {
       this.lastSaveResult = { ok: true };
     } else if (loaded.readError !== undefined) {
@@ -258,6 +325,14 @@ export class MetaProgressionStore {
       this.pendingBackupMirrorRaw,
       backupRaw,
     );
+    if (
+      loaded.status === 'recovered_from_backup' ||
+      loaded.status === 'repaired_corrupt' ||
+      loaded.status === 'migrated'
+    ) {
+      this.lastRecoveredLoadStatus = loaded.status;
+      this.lastRecoveredLoadStatusSeq = 1;
+    }
   }
 
   public isReadOnly(): boolean {
@@ -280,8 +355,42 @@ export class MetaProgressionStore {
     return this.loadStatus;
   }
 
+  public getLastRecoveredLoadStatus(): MetaLoadStatus | null {
+    return this.lastRecoveredLoadStatus;
+  }
+
+  public getLastRecoveredLoadStatusSeq(): number {
+    return this.lastRecoveredLoadStatusSeq;
+  }
+
+  public wasRepairedFromCorruption(): boolean {
+    return this.repairedFromCorruption;
+  }
+
+  public getFirstDefeatSupplyStripCount(): number {
+    return this.firstDefeatSupplyStripCount;
+  }
+
   public getLastSaveResult(): MetaSaveResult {
     return { ...this.lastSaveResult };
+  }
+
+  public hasExternalFutureVersionConflict(): boolean {
+    return this.externalFutureVersion !== null;
+  }
+
+  public getLastRunSettlement(): RunAshSettlement | null {
+    return this.lastRunSettlement !== null ? { ...this.lastRunSettlement } : null;
+  }
+
+  public hasPendingRunSettlementReconciliation(): boolean {
+    for (let i = 0; i < this.pendingMutations.length; i += 1) {
+      const entry = this.pendingMutations[i]!;
+      if (entry.kind === 'settle_run' && entry.rawSummary !== undefined) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -458,10 +567,13 @@ export class MetaProgressionStore {
       return { healed: false, statusChanged: false };
     }
 
+    const prevLoadStatus = this.loadStatus;
     const prevLastSaveOk = this.lastSaveResult.ok;
     const prevPrimarySaved = this.lastSaveResult.primarySaved;
     const prevBackupSaved = this.lastSaveResult.backupSaved;
-    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state);
+    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state, {
+      knownCurrentRaw: this.lastSyncedRaw,
+    });
     this.lastSaveResult = result;
     if (result.ok || result.primarySaved === true) {
       this.loadStatus = 'ok';
@@ -479,6 +591,7 @@ export class MetaProgressionStore {
       );
     }
     const statusChanged =
+      prevLoadStatus !== this.loadStatus ||
       prevLastSaveOk !== this.lastSaveResult.ok ||
       (!this.lastSaveResult.ok &&
         (prevPrimarySaved !== this.lastSaveResult.primarySaved ||
@@ -538,6 +651,7 @@ export class MetaProgressionStore {
       if (
         sync.synced ||
         sync.saveStatusChanged === true ||
+        sync.loadStatusChanged === true ||
         flushedStatusChanged ||
         healStatusChanged ||
         followUpStatusChanged
@@ -687,6 +801,7 @@ export class MetaProgressionStore {
       if (
         sync.synced ||
         sync.saveStatusChanged === true ||
+        sync.loadStatusChanged === true ||
         flushedStatusChanged ||
         healStatusChanged ||
         futureRestoreStatusChanged ||
@@ -808,6 +923,7 @@ export class MetaProgressionStore {
       if (
         sync.synced ||
         sync.saveStatusChanged === true ||
+        sync.loadStatusChanged === true ||
         flushedStatusChanged ||
         healStatusChanged ||
         followUpStatusChanged
@@ -1104,13 +1220,23 @@ export class MetaProgressionStore {
 
   public settleRun(
     summary: Pick<RunSummary, 'outcome' | 'finalTide' | 'kills'>,
+    options?: SettleRunOptions,
   ): RunAshSettlement {
     const sync = this.syncExternalStorage();
+    const allowFirstDefeatSupply =
+      options?.enableFirstDefeatSupply === true &&
+      this.readError === null &&
+      sync.storageError === undefined &&
+      this.externalFutureVersion === null &&
+      !this.repairedFromCorruption &&
+      this.loadStatus !== 'repaired_corrupt' &&
+      isCleanFreshAccount(this.state);
     const settlement = calculateRunAshSettlement(
       summary,
       this.state.bonusLevels.ash_salvage,
       this.state.stats.bestTide,
       this.state.ash,
+      allowFirstDefeatSupply ? { enableFirstDefeatSupply: true } : undefined,
     );
 
     const nextAsh = clampMetaInt(settlement.newAshBalance, MAX_SAFE_META_INT);
@@ -1143,15 +1269,47 @@ export class MetaProgressionStore {
         totalKills: nextTotalKills,
       },
     };
+    this.settlementSeq += 1;
+    const seq = this.settlementSeq;
+    this.lastRunSettlement = { ...settlement };
+    this.lastRunSettlementSeq = seq;
+    const deferSettlementRecalc =
+      this.externalFutureVersion !== null ||
+      this.readError !== null ||
+      sync.storageError !== undefined;
+    const preserveDeferredFirstDefeatSupply =
+      options?.enableFirstDefeatSupply === true &&
+      this.externalFutureVersion === null &&
+      !this.repairedFromCorruption &&
+      this.loadStatus !== 'repaired_corrupt';
     this.persistAndNotify(sync.storageError, {
       kind: 'settle_run',
       ashEarned: settlement.totalAshEarned,
+      ...(settlement.firstDefeatSupplyAsh !== undefined && settlement.firstDefeatSupplyAsh > 0
+        ? {
+            firstDefeatSupplyAsh: settlement.firstDefeatSupplyAsh,
+            firstDefeatSupplySeq: seq,
+          }
+        : {}),
       runs: 1,
       victories: settlement.outcome === 'victory' ? 1 : 0,
       maxBestTide: nextBestTide,
       kills: settlement.kills,
+      ...(deferSettlementRecalc
+        ? {
+            rawSummary: {
+              outcome: summary.outcome,
+              finalTide: summary.finalTide,
+              kills: summary.kills,
+            },
+            settlementSeq: seq,
+            ...(preserveDeferredFirstDefeatSupply ? { enableFirstDefeatSupply: true } : {}),
+          }
+        : {}),
     });
-    return settlement;
+    return this.lastRunSettlement !== null && this.lastRunSettlementSeq === seq
+      ? { ...this.lastRunSettlement }
+      : settlement;
   }
 
   public buildSimOptions(
@@ -1236,9 +1394,13 @@ export class MetaProgressionStore {
         })
       : base;
     this.readError = null;
+    this.primaryReadOkAtBoot = true;
+    this.backupReadOkAtBoot = true;
     this.bootPrimaryReadFailed = false;
     this.externalFutureVersion = null;
     this.pendingStorageHeal = false;
+    this.repairedFromCorruption = false;
+    this.firstDefeatSupplyStripCount = 0;
     this.pendingPrimaryHeal = false;
     this.pendingBackupMirrorRaw = null;
     this.pendingFuturePrimaryRestoreRaw = null;
@@ -1246,6 +1408,10 @@ export class MetaProgressionStore {
     this.lastSyncedState = cloneMetaSaveData(this.state);
     this.pendingMutations = [];
     this.loadStatus = 'fresh';
+    this.lastRecoveredLoadStatus = null;
+    this.lastRecoveredLoadStatusSeq = 0;
+    this.lastRunSettlement = null;
+    this.lastRunSettlementSeq = 0;
     if (this.readOnly) {
       this.lastSaveResult = { ok: true };
     } else {
@@ -1283,12 +1449,30 @@ export class MetaProgressionStore {
     list: PendingMetaMutation[],
     op: Extract<PendingMetaMutation, { kind: 'settle_run' }>,
   ): void {
+    if (op.rawSummary !== undefined) {
+      list.push(op);
+      return;
+    }
     for (let i = list.length - 1; i >= 0; i -= 1) {
       const entry = list[i]!;
       if (entry.kind === 'settle_run') {
+        if (entry.rawSummary !== undefined) {
+          break;
+        }
+        const mergedSupply = clampMetaInt(
+          (entry.firstDefeatSupplyAsh ?? 0) + (op.firstDefeatSupplyAsh ?? 0),
+          MAX_SAFE_META_INT,
+        );
+        const mergedSupplySeq = entry.firstDefeatSupplySeq ?? op.firstDefeatSupplySeq;
         list[i] = {
           kind: 'settle_run',
           ashEarned: clampMetaInt(entry.ashEarned + op.ashEarned, MAX_SAFE_META_INT),
+          ...(mergedSupply > 0
+            ? {
+                firstDefeatSupplyAsh: mergedSupply,
+                ...(mergedSupplySeq !== undefined ? { firstDefeatSupplySeq: mergedSupplySeq } : {}),
+              }
+            : {}),
           runs: clampMetaInt(entry.runs + op.runs, MAX_SAFE_META_INT),
           victories: clampMetaInt(entry.victories + op.victories, MAX_SAFE_META_INT),
           maxBestTide: Math.max(entry.maxBestTide, op.maxBestTide),
@@ -1378,9 +1562,13 @@ export class MetaProgressionStore {
   private replayPendingMutations(base: MetaSaveData): {
     readonly state: MetaSaveData;
     readonly remaining: PendingMetaMutation[];
+    readonly reconciledSettlement: RunAshSettlement | null;
+    readonly reconciledAnyDeferred: boolean;
   } {
     let current = cloneMetaSaveData(base);
     const remaining: PendingMetaMutation[] = [];
+    let reconciledSettlement: RunAshSettlement | null = null;
+    let reconciledAnyDeferred = false;
     let selectionMutatedByReplay = false;
     let explicitSelectionDeviatedFromBase = false;
     const isAlreadyUnlockedPurchaseRestorer = (entry: PendingMetaMutation): boolean =>
@@ -1403,10 +1591,53 @@ export class MetaProgressionStore {
       const op = this.pendingMutations[i]!;
       switch (op.kind) {
         case 'settle_run': {
-          const nextAsh = clampMetaInt(current.ash + op.ashEarned, MAX_SAFE_META_INT);
+          let effectiveAshEarned = op.ashEarned;
+          let maxBestTide = op.maxBestTide;
+          let stripSupply = false;
+          let strippedSupplyAsh = 0;
+          let deferredSupplyAsh = 0;
+          if (op.rawSummary !== undefined) {
+            reconciledAnyDeferred = true;
+            const allowDeferredSupply =
+              op.enableFirstDefeatSupply === true &&
+              this.readError === null &&
+              !this.repairedFromCorruption &&
+              this.loadStatus !== 'repaired_corrupt' &&
+              this.externalFutureVersion === null &&
+              isCleanFreshAccount(current);
+            const recalculated = calculateRunAshSettlement(
+              op.rawSummary,
+              current.bonusLevels.ash_salvage,
+              current.stats.bestTide,
+              current.ash,
+              allowDeferredSupply ? { enableFirstDefeatSupply: true } : undefined,
+            );
+            effectiveAshEarned = recalculated.totalAshEarned;
+            deferredSupplyAsh =
+              recalculated.firstDefeatSupplyAsh !== undefined &&
+              recalculated.firstDefeatSupplyAsh > 0
+                ? recalculated.firstDefeatSupplyAsh
+                : 0;
+            maxBestTide = recalculated.newBestTide;
+            if (op.settlementSeq !== undefined && op.settlementSeq === this.lastRunSettlementSeq) {
+              reconciledSettlement = recalculated;
+            }
+          } else {
+            const supplyAsh = clampMetaInt(op.firstDefeatSupplyAsh ?? 0, op.ashEarned);
+            stripSupply =
+              supplyAsh > 0 && (this.repairedFromCorruption || !isCleanFreshAccount(current));
+            if (stripSupply) {
+              this.firstDefeatSupplyStripCount += 1;
+              strippedSupplyAsh = supplyAsh;
+            }
+            effectiveAshEarned = stripSupply
+              ? clampMetaInt(op.ashEarned - supplyAsh, MAX_SAFE_META_INT)
+              : op.ashEarned;
+          }
+          const nextAsh = clampMetaInt(current.ash + effectiveAshEarned, MAX_SAFE_META_INT);
           const nextTotalAshEarned = Math.max(
             nextAsh,
-            clampMetaInt(current.totalAshEarned + op.ashEarned, MAX_SAFE_META_INT),
+            clampMetaInt(current.totalAshEarned + effectiveAshEarned, MAX_SAFE_META_INT),
           );
           const nextVictories = clampMetaInt(
             current.stats.victories + op.victories,
@@ -1418,12 +1649,30 @@ export class MetaProgressionStore {
           );
           const nextBestTide = Math.max(
             current.stats.bestTide,
-            clampMetaInt(op.maxBestTide, MAX_BEST_TIDE),
+            clampMetaInt(maxBestTide, MAX_BEST_TIDE),
           );
           const nextTotalKills = clampMetaInt(
             current.stats.totalKills + op.kills,
             MAX_SAFE_META_INT,
           );
+          if (
+            stripSupply &&
+            op.firstDefeatSupplySeq !== undefined &&
+            op.firstDefeatSupplySeq === this.lastRunSettlementSeq &&
+            this.lastRunSettlement !== null
+          ) {
+            const last = this.lastRunSettlement;
+            const { firstDefeatSupplyAsh: _strippedSupply, ...restLast } = last;
+            reconciledSettlement = {
+              ...restLast,
+              totalAshEarned: Math.max(0, last.totalAshEarned - strippedSupplyAsh),
+              previousAsh: current.ash,
+              newAshBalance: nextAsh,
+              prevBestTide: current.stats.bestTide,
+              newBestTide: nextBestTide,
+              isNewBestTide: last.finalTide > current.stats.bestTide,
+            };
+          }
           current = {
             ...current,
             ash: nextAsh,
@@ -1435,7 +1684,26 @@ export class MetaProgressionStore {
               totalKills: nextTotalKills,
             },
           };
-          this.appendCoalescedSettleRun(remaining, op);
+          const replayedOp =
+            op.rawSummary !== undefined || stripSupply
+              ? {
+                  kind: 'settle_run' as const,
+                  ashEarned: effectiveAshEarned,
+                  ...(deferredSupplyAsh > 0
+                    ? {
+                        firstDefeatSupplyAsh: deferredSupplyAsh,
+                        ...(op.settlementSeq !== undefined
+                          ? { firstDefeatSupplySeq: op.settlementSeq }
+                          : {}),
+                      }
+                    : {}),
+                  runs: op.runs,
+                  victories: op.victories,
+                  maxBestTide: op.rawSummary !== undefined ? nextBestTide : op.maxBestTide,
+                  kills: op.kills,
+                }
+              : op;
+          this.appendCoalescedSettleRun(remaining, replayedOp);
           break;
         }
         case 'purchase_turret': {
@@ -1571,7 +1839,7 @@ export class MetaProgressionStore {
       }
     }
 
-    return { state: current, remaining };
+    return { state: current, remaining, reconciledSettlement, reconciledAnyDeferred };
   }
 
   private recoverFromReadError(): ExternalSyncOutcome {
@@ -1581,6 +1849,8 @@ export class MetaProgressionStore {
 
     const prevLastSaveOk = this.lastSaveResult.ok;
     const prevLastSaveError = this.lastSaveResult.error;
+    const prevLoadStatus = this.loadStatus;
+    const prevRepairedFromCorruption = this.repairedFromCorruption;
     const prevPrimarySaved = this.lastSaveResult.primarySaved;
     const prevBackupSaved = this.lastSaveResult.backupSaved;
     const rawTriple = readMetaSaveRawTriple(this.storage, !this.readOnly);
@@ -1631,6 +1901,8 @@ export class MetaProgressionStore {
         (isValidChecksummedEnvelopeRaw(rawPrimary) || !isValidChecksummedEnvelopeRaw(rawBackup));
       if (isOwnBootLoadedFuturePrimary) {
         this.readError = null;
+        this.primaryReadOkAtBoot = true;
+        this.backupReadOkAtBoot = true;
         this.bootPrimaryReadFailed = false;
         this.externalFutureVersion = null;
         this.lastSyncedRaw = rawPrimary;
@@ -1693,16 +1965,15 @@ export class MetaProgressionStore {
         };
       }
       const isOwnBootFutureBackup =
+        !this.bootPrimaryReadFailed &&
         this.loadStatus === 'recovered_from_backup' &&
         this.lastSyncedBackupRaw !== null &&
         rawBackup !== null &&
         rawBackup === this.lastSyncedBackupRaw;
-      if (
-        isOwnBootFutureBackup &&
-        !this.bootPrimaryReadFailed &&
-        rawPrimary === this.lastSyncedBackupRaw
-      ) {
+      if (isOwnBootFutureBackup && rawPrimary === this.lastSyncedBackupRaw) {
         this.readError = null;
+        this.primaryReadOkAtBoot = true;
+        this.backupReadOkAtBoot = true;
         this.bootPrimaryReadFailed = false;
         this.externalFutureVersion = null;
         this.lastSyncedRaw = rawPrimary;
@@ -1732,6 +2003,8 @@ export class MetaProgressionStore {
           (rawPrimary === this.lastSyncedRaw && isValidChecksummedEnvelopeRaw(rawBackup)));
       if (isOwnBootLoadedFutureBackupNeedsRestore) {
         this.readError = null;
+        this.primaryReadOkAtBoot = true;
+        this.backupReadOkAtBoot = true;
         this.bootPrimaryReadFailed = false;
         this.externalFutureVersion = null;
         this.lastSyncedRaw = rawPrimary;
@@ -1762,6 +2035,8 @@ export class MetaProgressionStore {
         };
       }
       this.readError = null;
+      this.primaryReadOkAtBoot = true;
+      this.backupReadOkAtBoot = true;
       this.bootPrimaryReadFailed = false;
       this.pendingStorageHeal = false;
       this.pendingPrimaryHeal = false;
@@ -1769,6 +2044,7 @@ export class MetaProgressionStore {
       this.lastSyncedRaw = rawPrimary;
       this.lastSyncedBackupRaw = rawBackup;
       this.externalFutureVersion = inspected.version;
+      this.stripDeferredFirstDefeatSupplyFromPending();
       if (!this.readOnly) {
         this.lastSaveResult = {
           ok: false,
@@ -1786,12 +2062,20 @@ export class MetaProgressionStore {
       };
     }
 
+    const sameBootReadableSlots =
+      (this.primaryReadOkAtBoot || this.backupReadOkAtBoot) &&
+      (!this.primaryReadOkAtBoot || rawPrimary === this.lastSyncedRaw) &&
+      (!this.backupReadOkAtBoot || rawBackup === this.lastSyncedBackupRaw);
     this.readError = null;
+    this.primaryReadOkAtBoot = true;
+    this.backupReadOkAtBoot = true;
     this.bootPrimaryReadFailed = false;
     this.externalFutureVersion = null;
     this.lastSyncedRaw = rawPrimary;
     this.lastSyncedBackupRaw = rawBackup;
 
+    const prevRecoveredLoadStatus = this.lastRecoveredLoadStatus;
+    const prevRecoveredLoadStatusSeq = this.lastRecoveredLoadStatusSeq;
     const hadVerifiedBootState =
       this.loadStatus !== 'fresh' && this.loadStatus !== 'repaired_corrupt';
     let externalData: MetaSaveData | null = null;
@@ -1803,19 +2087,29 @@ export class MetaProgressionStore {
       if (this.loadStatus === 'fresh' || this.loadStatus === 'repaired_corrupt') {
         this.loadStatus = inspected.status;
       }
+      if (!sameBootReadableSlots || this.lastRecoveredLoadStatus !== inspected.status) {
+        this.lastRecoveredLoadStatus = inspected.status;
+        this.lastRecoveredLoadStatusSeq += 1;
+      }
       externalData = inspected.data;
     } else if (inspected.status === 'corrupted') {
+      this.repairedFromCorruption = true;
+      if (this.loadStatus === 'fresh') {
+        this.loadStatus = 'repaired_corrupt';
+      }
+      if (!sameBootReadableSlots || this.lastRecoveredLoadStatus !== 'repaired_corrupt') {
+        this.lastRecoveredLoadStatus = 'repaired_corrupt';
+        this.lastRecoveredLoadStatusSeq += 1;
+      }
       const salvaged = salvageCorruptedMetaSavePair(rawPrimary, rawBackup);
       if (salvaged.salvagedAnyField) {
-        if (this.loadStatus === 'fresh') {
-          this.loadStatus = 'repaired_corrupt';
-        }
         externalData = salvaged.data;
         salvagedResult = salvaged;
       }
     }
 
     let stateChanged = false;
+    let settlementReconciled = false;
     const recoveredFromBackup = inspected.status === 'recovered_from_backup';
     const mergeRecovered = (extData: MetaSaveData, localRef: MetaSaveData): MetaSaveData => {
       if (salvagedResult !== null) {
@@ -1837,9 +2131,18 @@ export class MetaProgressionStore {
         const mergedBaseline = mergeRecovered(externalData, this.lastSyncedState);
         mergedDiffersFromExternal = !areMetaSavesEqual(externalData, mergedBaseline);
         this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+        const stripCountBefore = this.firstDefeatSupplyStripCount;
         const replayed = this.replayPendingMutations(mergedBaseline);
         this.pendingMutations = replayed.remaining;
-        stateChanged = !areMetaSavesEqual(this.state, replayed.state);
+        if (replayed.reconciledSettlement !== null) {
+          this.lastRunSettlement = replayed.reconciledSettlement;
+        }
+        if (replayed.reconciledAnyDeferred) {
+          settlementReconciled = true;
+        }
+        stateChanged =
+          !areMetaSavesEqual(this.state, replayed.state) ||
+          this.firstDefeatSupplyStripCount !== stripCountBefore;
         if (stateChanged) {
           this.state = replayed.state;
         }
@@ -1847,9 +2150,18 @@ export class MetaProgressionStore {
     } else if (this.pendingMutations.length > 0) {
       const mergedBaseline = cloneMetaSaveData(this.lastSyncedState);
       this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+      const stripCountBefore = this.firstDefeatSupplyStripCount;
       const replayed = this.replayPendingMutations(mergedBaseline);
       this.pendingMutations = replayed.remaining;
-      stateChanged = !areMetaSavesEqual(this.state, replayed.state);
+      if (replayed.reconciledSettlement !== null) {
+        this.lastRunSettlement = replayed.reconciledSettlement;
+      }
+      if (replayed.reconciledAnyDeferred) {
+        settlementReconciled = true;
+      }
+      stateChanged =
+        !areMetaSavesEqual(this.state, replayed.state) ||
+        this.firstDefeatSupplyStripCount !== stripCountBefore;
       if (stateChanged) {
         this.state = replayed.state;
       }
@@ -1876,7 +2188,13 @@ export class MetaProgressionStore {
       synced: stateChanged,
       saveStatusChanged:
         prevLastSaveOk !== this.lastSaveResult.ok ||
-        prevLastSaveError !== this.lastSaveResult.error,
+        prevLastSaveError !== this.lastSaveResult.error ||
+        prevRepairedFromCorruption !== this.repairedFromCorruption,
+      loadStatusChanged:
+        prevLoadStatus !== this.loadStatus ||
+        prevRecoveredLoadStatus !== this.lastRecoveredLoadStatus ||
+        prevRecoveredLoadStatusSeq !== this.lastRecoveredLoadStatusSeq,
+      settlementReconciled,
       recoveredFromReadError: true,
     };
   }
@@ -1898,7 +2216,10 @@ export class MetaProgressionStore {
     const prevLastSaveError = this.lastSaveResult.error;
     const prevPrimarySaved = this.lastSaveResult.primarySaved;
     const prevBackupSaved = this.lastSaveResult.backupSaved;
-    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state);
+    const prevLoadStatus = this.loadStatus;
+    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state, {
+      knownCurrentRaw: this.lastSyncedRaw,
+    });
     this.lastSaveResult = result;
     if (result.ok || result.primarySaved === true) {
       this.loadStatus = 'ok';
@@ -1919,6 +2240,7 @@ export class MetaProgressionStore {
     return {
       saveStatusChanged:
         prevLastSaveOk !== this.lastSaveResult.ok ||
+        prevLoadStatus !== this.loadStatus ||
         (!this.lastSaveResult.ok &&
           (prevLastSaveError !== this.lastSaveResult.error ||
             prevPrimarySaved !== this.lastSaveResult.primarySaved ||
@@ -1934,9 +2256,56 @@ export class MetaProgressionStore {
     ) {
       flushedStatusChanged = this.flushPendingOrHealedState().saveStatusChanged;
     }
-    if (sync.synced || sync.saveStatusChanged === true || flushedStatusChanged) {
+    if (
+      sync.synced ||
+      sync.saveStatusChanged === true ||
+      sync.loadStatusChanged === true ||
+      sync.settlementReconciled === true ||
+      flushedStatusChanged
+    ) {
       this.commitSyncedStateOnly();
     }
+  }
+
+  private stripDeferredFirstDefeatSupplyFromPending(): void {
+    for (let i = 0; i < this.pendingMutations.length; i += 1) {
+      const entry = this.pendingMutations[i]!;
+      if (entry.kind === 'settle_run' && entry.enableFirstDefeatSupply === true) {
+        const { enableFirstDefeatSupply: _stripped, ...rest } = entry;
+        void _stripped;
+        this.pendingMutations[i] = rest;
+      }
+    }
+  }
+
+  private finalizeDeferredSettlementsAgainstBaseline(): {
+    readonly stateChanged: boolean;
+    readonly settlementReconciled: boolean;
+  } {
+    if (this.pendingMutations.length === 0) {
+      return { stateChanged: false, settlementReconciled: false };
+    }
+    let hasDeferred = false;
+    for (let i = 0; i < this.pendingMutations.length; i += 1) {
+      const entry = this.pendingMutations[i]!;
+      if (entry.kind === 'settle_run' && entry.rawSummary !== undefined) {
+        hasDeferred = true;
+        break;
+      }
+    }
+    if (!hasDeferred) {
+      return { stateChanged: false, settlementReconciled: false };
+    }
+    const replayed = this.replayPendingMutations(this.lastSyncedState);
+    this.pendingMutations = replayed.remaining;
+    const stateChanged = !areMetaSavesEqual(this.state, replayed.state);
+    if (stateChanged) {
+      this.state = replayed.state;
+    }
+    if (replayed.reconciledSettlement !== null) {
+      this.lastRunSettlement = replayed.reconciledSettlement;
+    }
+    return { stateChanged, settlementReconciled: replayed.reconciledAnyDeferred };
   }
 
   private syncExternalStorage(): ExternalSyncOutcome {
@@ -1958,6 +2327,15 @@ export class MetaProgressionStore {
     const rawPrimary = rawPair.primaryRaw;
     const rawBackup = rawPair.backupRaw;
     if (rawPrimary === this.lastSyncedRaw && rawBackup === this.lastSyncedBackupRaw) {
+      if (this.externalFutureVersion === null) {
+        const finalized = this.finalizeDeferredSettlementsAgainstBaseline();
+        if (finalized.stateChanged || finalized.settlementReconciled) {
+          return {
+            synced: finalized.stateChanged,
+            settlementReconciled: finalized.settlementReconciled,
+          };
+        }
+      }
       return { synced: false };
     }
 
@@ -2000,11 +2378,13 @@ export class MetaProgressionStore {
         ) {
           this.lastSaveResult = { ok: true };
         }
+        const finalized = this.finalizeDeferredSettlementsAgainstBaseline();
         return {
-          synced: false,
+          synced: finalized.stateChanged,
           saveStatusChanged:
             prevLastSaveOk !== this.lastSaveResult.ok ||
             prevLastSaveError !== this.lastSaveResult.error,
+          settlementReconciled: finalized.settlementReconciled,
         };
       }
       case 'future_version': {
@@ -2042,6 +2422,7 @@ export class MetaProgressionStore {
         this.lastSyncedRaw = rawPrimary;
         this.lastSyncedBackupRaw = rawBackup;
         this.externalFutureVersion = inspected.version;
+        this.stripDeferredFirstDefeatSupplyFromPending();
         this.pendingStorageHeal = false;
         this.pendingPrimaryHeal = false;
         this.pendingBackupMirrorRaw = null;
@@ -2063,6 +2444,13 @@ export class MetaProgressionStore {
         };
       }
       case 'corrupted': {
+        const prevLoadStatus = this.loadStatus;
+        const hadVerifiedState =
+          this.loadStatus !== 'fresh' && this.loadStatus !== 'repaired_corrupt';
+        this.repairedFromCorruption = true;
+        if (this.loadStatus === 'fresh') {
+          this.loadStatus = 'repaired_corrupt';
+        }
         this.lastSyncedRaw = rawPrimary;
         this.lastSyncedBackupRaw = rawBackup;
         const wasPendingPrimaryHeal = this.pendingPrimaryHeal;
@@ -2077,14 +2465,15 @@ export class MetaProgressionStore {
           clearedFutureConflict =
             this.lastSaveResult.error?.startsWith('future_version_conflict') === true;
         }
-        const hadVerifiedState =
-          this.loadStatus !== 'fresh' && this.loadStatus !== 'repaired_corrupt';
+        const prevRecoveredLoadStatus = this.lastRecoveredLoadStatus;
+        const prevRecoveredLoadStatusSeq = this.lastRecoveredLoadStatusSeq;
         const salvaged = salvageCorruptedMetaSavePair(rawPrimary, rawBackup);
+        const hasPendingSupplyMutation = this.pendingMutations.some(
+          (op) => op.kind === 'settle_run' && (op.firstDefeatSupplyAsh ?? 0) > 0,
+        );
         let stateChanged = false;
+        let settlementReconciled = false;
         if (salvaged.salvagedAnyField) {
-          if (this.loadStatus === 'fresh') {
-            this.loadStatus = 'repaired_corrupt';
-          }
           if (this.pendingMutations.length === 0) {
             const merged = this.mergeSalvagedSnapshot(salvaged, this.state, hadVerifiedState);
             this.lastSyncedState = cloneMetaSaveData(merged);
@@ -2099,16 +2488,51 @@ export class MetaProgressionStore {
               hadVerifiedState,
             );
             this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+            const stripCountBefore = this.firstDefeatSupplyStripCount;
             const replayed = this.replayPendingMutations(mergedBaseline);
             this.pendingMutations = replayed.remaining;
-            stateChanged = !areMetaSavesEqual(this.state, replayed.state);
+            if (replayed.reconciledSettlement !== null) {
+              this.lastRunSettlement = replayed.reconciledSettlement;
+            }
+            if (replayed.reconciledAnyDeferred) {
+              settlementReconciled = true;
+            }
+            stateChanged =
+              !areMetaSavesEqual(this.state, replayed.state) ||
+              this.firstDefeatSupplyStripCount !== stripCountBefore;
             if (stateChanged) {
               this.state = replayed.state;
             }
           }
+        } else if (hasPendingSupplyMutation) {
+          const mergedBaseline = cloneMetaSaveData(this.lastSyncedState);
+          this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+          const stripCountBefore = this.firstDefeatSupplyStripCount;
+          const replayed = this.replayPendingMutations(mergedBaseline);
+          this.pendingMutations = replayed.remaining;
+          if (replayed.reconciledSettlement !== null) {
+            this.lastRunSettlement = replayed.reconciledSettlement;
+          }
+          if (replayed.reconciledAnyDeferred) {
+            settlementReconciled = true;
+          }
+          stateChanged =
+            !areMetaSavesEqual(this.state, replayed.state) ||
+            this.firstDefeatSupplyStripCount !== stripCountBefore;
+          if (stateChanged) {
+            this.state = replayed.state;
+          }
+        } else {
+          const finalized = this.finalizeDeferredSettlementsAgainstBaseline();
+          stateChanged = finalized.stateChanged;
+          settlementReconciled = finalized.settlementReconciled;
+        }
+        if (stateChanged || !hadVerifiedState) {
+          this.lastRecoveredLoadStatus = 'repaired_corrupt';
+          this.lastRecoveredLoadStatusSeq += 1;
         }
         if (!this.readOnly) {
-          if (salvaged.salvagedAnyField) {
+          if (salvaged.salvagedAnyField || hasPendingSupplyMutation) {
             // Heal both primary and .bak via finishEarlySync() -> flushPendingOrHealedState().
             // Never mark lastSaveResult ok:true until the heal write actually succeeds.
             this.pendingStorageHeal = true;
@@ -2152,6 +2576,11 @@ export class MetaProgressionStore {
             prevLastSaveError !== this.lastSaveResult.error ||
             prevPrimarySaved !== this.lastSaveResult.primarySaved ||
             prevBackupSaved !== this.lastSaveResult.backupSaved,
+          loadStatusChanged:
+            prevLoadStatus !== this.loadStatus ||
+            prevRecoveredLoadStatus !== this.lastRecoveredLoadStatus ||
+            prevRecoveredLoadStatusSeq !== this.lastRecoveredLoadStatusSeq,
+          settlementReconciled,
         };
       }
       case 'ok':
@@ -2251,11 +2680,29 @@ export class MetaProgressionStore {
         ) {
           this.pendingFutureArchiveRaw = null;
         }
+        const prevLoadStatus = this.loadStatus;
+        const prevRecoveredLoadStatus = this.lastRecoveredLoadStatus;
+        const prevRecoveredLoadStatusSeq = this.lastRecoveredLoadStatusSeq;
         if (inspected.status === 'ok') {
           this.loadStatus = 'ok';
-        } else if (this.loadStatus === 'fresh') {
-          this.loadStatus = inspected.status;
+        } else {
+          const wasFresh = this.loadStatus === 'fresh';
+          if (wasFresh) {
+            this.loadStatus = inspected.status;
+          }
+          if (
+            inspected.status === 'recovered_from_backup'
+              ? !isStaleBackup
+              : !matchesLocalBaseline || wasFresh
+          ) {
+            this.lastRecoveredLoadStatus = inspected.status;
+            this.lastRecoveredLoadStatusSeq += 1;
+          }
         }
+        const loadStatusChanged =
+          prevLoadStatus !== this.loadStatus ||
+          prevRecoveredLoadStatus !== this.lastRecoveredLoadStatus ||
+          prevRecoveredLoadStatusSeq !== this.lastRecoveredLoadStatusSeq;
         if (this.pendingMutations.length === 0) {
           if (
             !this.readOnly &&
@@ -2293,14 +2740,19 @@ export class MetaProgressionStore {
             prevBackupSaved !== this.lastSaveResult.backupSaved;
           this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
           if (areMetaSavesEqual(this.state, mergedBaseline)) {
-            return { synced: false, saveStatusChanged };
+            return { synced: false, saveStatusChanged, loadStatusChanged };
           }
           this.state = mergedBaseline;
-          return { synced: true, saveStatusChanged };
+          return { synced: true, saveStatusChanged, loadStatusChanged };
         }
         this.lastSyncedState = cloneMetaSaveData(mergedBaseline);
+        const stripCountBefore = this.firstDefeatSupplyStripCount;
         const replayed = this.replayPendingMutations(mergedBaseline);
         this.pendingMutations = replayed.remaining;
+        if (replayed.reconciledSettlement !== null) {
+          this.lastRunSettlement = replayed.reconciledSettlement;
+        }
+        const settlementReconciled = replayed.reconciledAnyDeferred;
         if (replayed.remaining.length === 0) {
           promoteExternalRecoveryStatus();
           if (
@@ -2319,11 +2771,12 @@ export class MetaProgressionStore {
           prevLastSaveError !== this.lastSaveResult.error ||
           prevPrimarySaved !== this.lastSaveResult.primarySaved ||
           prevBackupSaved !== this.lastSaveResult.backupSaved;
-        if (areMetaSavesEqual(this.state, replayed.state)) {
-          return { synced: false, saveStatusChanged };
+        const supplyStripped = this.firstDefeatSupplyStripCount !== stripCountBefore;
+        if (!supplyStripped && areMetaSavesEqual(this.state, replayed.state)) {
+          return { synced: false, saveStatusChanged, loadStatusChanged, settlementReconciled };
         }
         this.state = replayed.state;
-        return { synced: true, saveStatusChanged };
+        return { synced: true, saveStatusChanged, loadStatusChanged, settlementReconciled };
       }
     }
   }
@@ -2351,7 +2804,14 @@ export class MetaProgressionStore {
       !salvaged.hasValidSelectedTurret ||
       salvagedStrictlyOlder ||
       (hadVerifiedState && !salvagedStrictlyNewer);
-    const nextAsh = keepLocalAsh ? localRef.ash : merged.ash;
+    const nextAsh = keepLocalAsh
+      ? localRef.ash
+      : merged.ash < localRef.ash
+        ? Math.max(
+            merged.ash,
+            Math.max(0, localRef.ash - computeNewMetaPurchaseCatalogCost(localRef, salvaged.data)),
+          )
+        : merged.ash;
     const nextTotalAshEarned = Math.max(merged.totalAshEarned, nextAsh);
     const nextSelectedTurretId =
       keepLocalSelected && merged.unlockedTurretIds.includes(localRef.selectedTurretId)
@@ -2470,7 +2930,9 @@ export class MetaProgressionStore {
       this.notify();
       return;
     }
-    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state);
+    const { result, encoded, backupRaw } = saveMetaSaveWithRaw(this.storage, this.state, {
+      knownCurrentRaw: this.lastSyncedRaw,
+    });
     this.lastSaveResult = result;
     if (result.ok || result.primarySaved === true) {
       this.loadStatus = 'ok';
@@ -2496,15 +2958,30 @@ export class MetaProgressionStore {
     if (this.listeners.size === 0) {
       return;
     }
-    const stateSnapshot = this.getState();
-    const catalogSnapshot = this.getCatalogSnapshot();
-    const snapshotListeners = Array.from(this.listeners);
-    for (let i = 0; i < snapshotListeners.length; i += 1) {
-      try {
-        snapshotListeners[i]!(stateSnapshot, catalogSnapshot);
-      } catch {
-        // Isolate subscriber errors so remaining listeners and run_end cleanup never abort
-      }
+    if (this.isNotifying) {
+      this.notifyPending = true;
+      return;
+    }
+    this.isNotifying = true;
+    try {
+      let guard = 0;
+      do {
+        this.notifyPending = false;
+        guard += 1;
+        const stateSnapshot = this.getState();
+        const catalogSnapshot = this.getCatalogSnapshot();
+        const snapshotListeners = Array.from(this.listeners);
+        for (let i = 0; i < snapshotListeners.length; i += 1) {
+          try {
+            snapshotListeners[i]!(stateSnapshot, catalogSnapshot);
+          } catch {
+            // Isolate subscriber errors so remaining listeners and run_end cleanup never abort
+          }
+        }
+      } while (this.notifyPending && guard < 16);
+    } finally {
+      this.isNotifying = false;
+      this.notifyPending = false;
     }
   }
 }

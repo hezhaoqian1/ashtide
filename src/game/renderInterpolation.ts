@@ -22,6 +22,8 @@ export function computeRenderAlpha(
   return ratio;
 }
 
+const TWO_PI = Math.PI * 2;
+
 export function lerpScalar(prev: number, curr: number, alpha: number): number {
   if (!Number.isFinite(prev)) {
     return Number.isFinite(curr) ? curr : 0;
@@ -30,7 +32,23 @@ export function lerpScalar(prev: number, curr: number, alpha: number): number {
     return prev;
   }
   const t = !Number.isFinite(alpha) ? 1 : alpha <= 0 ? 0 : alpha >= 1 ? 1 : alpha;
-  return prev + (curr - prev) * t;
+  if (t === 0) {
+    return prev;
+  }
+  if (t === 1) {
+    return curr;
+  }
+  if (prev === curr) {
+    return prev;
+  }
+  const diff = curr - prev;
+  const lo = prev < curr ? prev : curr;
+  const hi = prev < curr ? curr : prev;
+  const blended = Number.isFinite(diff) ? prev + diff * t : prev * (1 - t) + curr * t;
+  if (!Number.isFinite(blended)) {
+    return blended > 0 ? hi : blended < 0 ? lo : prev * 0.5 + curr * 0.5;
+  }
+  return blended < lo ? lo : blended > hi ? hi : blended;
 }
 
 export function lerpAngleRad(prev: number, curr: number, alpha: number): number {
@@ -41,7 +59,18 @@ export function lerpAngleRad(prev: number, curr: number, alpha: number): number 
     return prev;
   }
   const t = !Number.isFinite(alpha) ? 1 : alpha <= 0 ? 0 : alpha >= 1 ? 1 : alpha;
-  const delta = Math.atan2(Math.sin(curr - prev), Math.cos(curr - prev));
+  if (t === 0) {
+    return prev;
+  }
+  if (t === 1) {
+    return curr;
+  }
+  if (prev === curr) {
+    return prev;
+  }
+  const rawDiff = curr - prev;
+  const diff = Number.isFinite(rawDiff) ? rawDiff : (curr % TWO_PI) - (prev % TWO_PI);
+  const delta = Math.atan2(Math.sin(diff), Math.cos(diff));
   return prev + delta * t;
 }
 
@@ -169,8 +198,51 @@ export class RenderInterpolationTracker {
   public getAsherPos(asher: Asher, alpha: number, out: Vec2): Vec2 {
     const prev = this.prevAshers.get(asher.id);
     if (prev !== undefined) {
-      out.x = lerpScalar(prev.x, asher.x, alpha);
-      out.y = lerpScalar(prev.y, asher.y, alpha);
+      const px = prev.x;
+      const py = prev.y;
+      const cx = asher.x;
+      const cy = asher.y;
+      if (
+        Number.isFinite(alpha) &&
+        Number.isFinite(px) &&
+        Number.isFinite(py) &&
+        Number.isFinite(cx) &&
+        Number.isFinite(cy)
+      ) {
+        if (alpha <= 0) {
+          out.x = px;
+          out.y = py;
+          return out;
+        }
+        if (alpha >= 1) {
+          out.x = cx;
+          out.y = cy;
+          return out;
+        }
+        const dx = cx - px;
+        const dy = cy - py;
+        if (Number.isFinite(dx) && Number.isFinite(dy)) {
+          if (px === cx) {
+            out.x = px;
+          } else {
+            const bx = px + dx * alpha;
+            const loX = px < cx ? px : cx;
+            const hiX = px < cx ? cx : px;
+            out.x = bx < loX ? loX : bx > hiX ? hiX : bx;
+          }
+          if (py === cy) {
+            out.y = py;
+          } else {
+            const by = py + dy * alpha;
+            const loY = py < cy ? py : cy;
+            const hiY = py < cy ? cy : py;
+            out.y = by < loY ? loY : by > hiY ? hiY : by;
+          }
+          return out;
+        }
+      }
+      out.x = lerpScalar(px, cx, alpha);
+      out.y = lerpScalar(py, cy, alpha);
       return out;
     }
     if (!this.hasSnapshot) {
@@ -190,8 +262,51 @@ export class RenderInterpolationTracker {
   public getProjectilePos(proj: Projectile, alpha: number, out: Vec2): Vec2 {
     const prev = this.prevProjectiles.get(proj.id);
     if (prev !== undefined) {
-      out.x = lerpScalar(prev.x, proj.x, alpha);
-      out.y = lerpScalar(prev.y, proj.y, alpha);
+      const px = prev.x;
+      const py = prev.y;
+      const cx = proj.x;
+      const cy = proj.y;
+      if (
+        Number.isFinite(alpha) &&
+        Number.isFinite(px) &&
+        Number.isFinite(py) &&
+        Number.isFinite(cx) &&
+        Number.isFinite(cy)
+      ) {
+        if (alpha <= 0) {
+          out.x = px;
+          out.y = py;
+          return out;
+        }
+        if (alpha >= 1) {
+          out.x = cx;
+          out.y = cy;
+          return out;
+        }
+        const dx = cx - px;
+        const dy = cy - py;
+        if (Number.isFinite(dx) && Number.isFinite(dy)) {
+          if (px === cx) {
+            out.x = px;
+          } else {
+            const bx = px + dx * alpha;
+            const loX = px < cx ? px : cx;
+            const hiX = px < cx ? cx : px;
+            out.x = bx < loX ? loX : bx > hiX ? hiX : bx;
+          }
+          if (py === cy) {
+            out.y = py;
+          } else {
+            const by = py + dy * alpha;
+            const loY = py < cy ? py : cy;
+            const hiY = py < cy ? cy : py;
+            out.y = by < loY ? loY : by > hiY ? hiY : by;
+          }
+          return out;
+        }
+      }
+      out.x = lerpScalar(px, cx, alpha);
+      out.y = lerpScalar(py, cy, alpha);
       return out;
     }
     if (!this.hasSnapshot) {

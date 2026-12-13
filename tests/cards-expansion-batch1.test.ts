@@ -703,7 +703,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     const card = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!;
     expect(card.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain', 'mawbore']);
     expect(eff.bankedDamageMultiplier).toBe(1.01);
-    expect(eff.bankedPierceBonus).toBe(1);
+    expect(eff.bankedPierceBonus).toBe(0);
     expect(eff.bankedArmorShredBonus).toBe(0);
     expect(card.ruleHook.ruleChangeSummary).toContain('72%');
     expect(card.ruleHook.ruleChangeSummary).toContain('101%');
@@ -1577,7 +1577,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     expect(eff.pulseMaxTargets).toBe(1);
     expect(eff.pulseDamage).toBe(14);
     expect(eff.relayMaxTargets).toBe(3);
-    expect(eff.relayDamageRatio).toBe(0.5);
+    expect(eff.relayDamageRatio).toBe(0.35);
     expect(eff.mainTurretDirectDamageMultiplier).toBe(0.92);
 
     // 1. Spawning, aim clamping, 85% floor credit, max 2 eviction, zero-pierce-cost relay + 45% shred
@@ -2762,7 +2762,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
     });
     const bankedRelayEvs = stepSim(bankRelaySim, { aimX: TURRET_X, aimY: 400, holdFire: false });
     const bankedRelayArc = bankedRelayEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain')!;
-    expect(bankedRelayArc.damage).toBeCloseTo(100 * 1.01 * 0.5, 2);
+    expect(bankedRelayArc.damage).toBeCloseTo(100 * 1.01 * 0.35, 2);
 
     // 4. Same-tick pylon-before-unanchored-enemy causality: pylon at y=580 fires BEFORE unanchored E1 at y=520 is hit!
     const causalSim = createSimState(9504, {
@@ -3353,7 +3353,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const bankedPylonArc = mawPylonEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(bankedPylonArc).toBeDefined();
     expect(bankedPylonArc.damage).toBeCloseTo(
-      mawOpts.turretSpec.damage * 1.01 * expectedOrigFalloff * 0.5,
+      mawOpts.turretSpec.damage * 1.01 * expectedOrigFalloff * 0.35,
       1,
     );
 
@@ -3726,7 +3726,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const chainToR2 = ndEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.toX === r2.x)!;
     expect(relayToR1).toBeDefined();
     expect(chainToR2).toBeDefined();
-    expect(relayToR1.damage).toBeCloseTo(100 * 0.92 * 0.5, 2);
+    expect(relayToR1.damage).toBeCloseTo(100 * 0.92 * 0.35, 2);
     expect(chainToR2.damage).toBeCloseTo(100 * 0.92 * 0.5, 2);
 
     // 5. Pre-crit trigger base guard: guaranteed 2.5x crit strips critMultiplier before 0.45x arc ratio (and undoes 0.88x direct tax)!
@@ -3920,7 +3920,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(eff.pulseIntervalSec).toBe(1.5);
     expect(eff.pulseMaxTargets).toBe(1);
     expect(eff.relayMaxTargets).toBe(3);
-    expect(eff.relayDamageRatio).toBe(0.5);
+    expect(eff.relayDamageRatio).toBe(0.35);
     expect(eff.mainTurretDirectDamageMultiplier).toBe(0.92);
 
     // 1. Two pylons aligned along bullet path: shared global 0.40s relay cooldown + PYLON_RELAY_SHARED_ARC_BUDGET ensures total arcs <= 5!
@@ -3999,9 +3999,9 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     const mawPylonFarMult = mawOpts.turretSpec.farRangeDamageMult ?? 0.36;
     const expectedFalloff =
       1 - ((660 - mawPylonOpt) / (mawPylonRange - mawPylonOpt)) * (1 - mawPylonFarMult);
-    expect(mawRelayArc.damage).toBeCloseTo(mawOpts.turretSpec.damage * expectedFalloff * 0.5, 1);
+    expect(mawRelayArc.damage).toBeCloseTo(mawOpts.turretSpec.damage * expectedFalloff * 0.35, 1);
 
-    // 4. Pre-crit relay cap guard: guaranteed 2.5x crit projectile hitting pylon strips critMultiplier before 0.50x relay!
+    // 4. Pre-crit relay cap guard: guaranteed 2.5x crit projectile hitting pylon strips critMultiplier before 0.35x relay!
     const critRelaySim = createSimState(10905, {
       turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, pierce: 0, critChance: 1.0, critMultiplier: 2.5, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
       enableUpgrades: false,
@@ -4019,7 +4019,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     critRelaySim.ashers.push(critRelayVictim);
     const critRelayEvs = stepAndCollect(critRelaySim, 25, (t) => ({ aimX: TURRET_X, aimY: 300, holdFire: t === 0 }));
     const critRelayArc = critRelayEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
-    expect(critRelayArc.damage).toBeCloseTo(100 * 0.5, 2);
+    expect(critRelayArc.damage).toBeCloseTo(100 * 0.35, 2);
 
     // 5. P2-1 Same-tick dual-pylon sweep: fast bullet sweeping empty front pylon + populated back pylon in ONE tick still relays back pylon!
     const sameTickSim = createSimState(10904, {
@@ -4067,7 +4067,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(stFrontEmpty.relayCooldownTicks).toBe(0);
     expect(stBackPopulated.relayCooldownTicks).toBeGreaterThan(0);
     expect(stEvs.filter((e) => e.type === 'arc_chain' && e.viaPylon).length).toBe(1);
-    expect(stVictim.hp).toBeCloseTo(5000 - 100 * 0.5, 2);
+    expect(stVictim.hp).toBeCloseTo(5000 - 100 * 0.35, 2);
   });
 
   it('[Audit #10] createSimState merges EXPANSION_IMPLEMENTED_CARDS deduplicated when upgradeCards & includeExpansionCards:true, and baseline #01/#09 oneLiners fixed', () => {
@@ -4131,7 +4131,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('未触发新脉涌且连续开火超 2.20 秒');
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'tidereel', 'ashrain', 'mawbore']");
     expect(doc).toContain('bankedDamageMultiplier: 1.01');
-    expect(doc).toContain('bankedPierceBonus: 1');
+    expect(doc).toContain('bankedPierceBonus: 0');
     expect(doc).toContain('bankedArmorShredBonus: 0');
     expect(doc).toContain("excludedTurrets: ['ashrain', 'cinderlob']");
     expect(doc).toContain('radiusRoadUnits: 80');
@@ -4170,11 +4170,12 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(doc).toContain('pulseMaxTargets: 1');
     expect(doc).toContain('pulseDamage: 14');
     expect(doc).toContain('relayMaxTargets: 3');
-    expect(doc).toContain('relayDamageRatio: 0.5');
+    expect(doc).toContain('relayDamageRatio: 0.35');
     expect(doc).toContain('mainTurretDirectDamageMultiplier: 0.92');
     expect(doc).toContain('PYLON_RELAY_SHARED_ARC_BUDGET = 5');
-    // Batch 2-4 audit fixes
-    expect(doc).toContain('exclusiveGroup: corridor_geometry');
+    // Batch 2-4 audit fixes (#363 B4-SysPreFlip dropped exclusiveGroup: corridor_geometry on #34 so #01+#34 is co-draftable, keeping conflictsWithCardIds: ['tide-narrow-choke'])
+    expect(doc).not.toContain('exclusiveGroup: corridor_geometry');
+    expect(doc).toContain("conflictsWithCardIds: ['tide-narrow-choke']");
     expect(doc).not.toContain('corridor_geometry_override');
     expect(doc).toContain('exclusiveGroup: overheat_stance');
     expect(doc).toContain("excludedTurrets: ['cinderlob', 'ashrain', 'mawbore']");
@@ -4363,7 +4364,7 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     const mortarEvs = stepAndCollect(mortarCombo, 45, (t) => ({ aimX: TURRET_X, aimY: 450, holdFire: t === 0 }));
     const mortarArc = mortarEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(mortarArc).toBeDefined();
-    expect(mortarArc.damage).toBeCloseTo(cinderOpts.turretSpec.damage * 0.92 * 0.5, 2);
+    expect(mortarArc.damage).toBeCloseTo(cinderOpts.turretSpec.damage * 0.92 * 0.35, 2);
 
     // 3. Anti-nuke <= 2.0x cap STILL strictly enforced after undoing own direct tax with redline + aegis + gearshift!
     const capSim = createSimState(18706, {
@@ -4387,7 +4388,7 @@ describe('Post-Push 6-Category Audit (187c49c4) Red-to-Green suite', () => {
     const capEvs = stepAndCollect(capSim, 25, (t) => ({ aimX: TURRET_X, aimY: 400, holdFire: t === 0, throttleTier: 2 }));
     const capArc = capEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(capArc).toBeDefined();
-    expect(capArc.damage).toBeCloseTo(100 * 2.0 * 0.5, 2); // capped strictly at 2.0x * 0.50 = 100!
+    expect(capArc.damage).toBeCloseTo(100 * 2.0 * 0.35, 2); // capped strictly at 2.0x * 0.35 = 70!
   });
 
   it('[187c49c4 · #36] Hands-free overheat detonation triggers at 0.50x with 0 burnZones while holdFire:true/undefined AND quadratic O(k^2) same-tick overlap decays strictly 1.0x / 0.50x / 0.25x / 0.0x (max 1.75x)', () => {
@@ -5528,7 +5529,7 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
     const pylonEvs = stepAndCollect(stackSim, 25, (t) => ({ aimX: TURRET_X, aimY: 400, holdFire: t === 0 }));
     const relayEv = pylonEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.viaPylon)!;
     expect(relayEv).toBeDefined();
-    expect(relayEv.damage).toBeCloseTo(100 * 0.92 * 0.8 * 0.5, 2);
+    expect(relayEv.damage).toBeCloseTo(100 * 0.92 * 0.8 * 0.35, 2);
 
     // 2. Same-tick discharge & re-anchor block: single mortar blast hitting anchored A+B and unanchored C discharges A->B and MUST NOT plant an anchor on C on that same tick!
     const cinderOpts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
@@ -5662,5 +5663,59 @@ describe('Audit (bbbbfd95) 7-Fix Red-to-Green suite (Batch 1 cards)', () => {
     expect(applyUpgradeCard(cinderSim, 'chassis-redline-governor')).toBe(false);
     expect(getActiveSynergyPartners('chassis-redline-governor', ['chassis-quench-discharge'])).toEqual([]);
     expect(getActiveSynergyPartners('chassis-quench-discharge', ['chassis-redline-governor'])).toEqual([]);
+  });
+
+  it('[Balance Calibration #29] removes +1 bankedPierceBonus (1 -> 0) to tame ridgebreaker AUTO_PICK outlier while preserving 1.01x banked / 0.72x unbanked & synced UI/docs copy', () => {
+    const card29 = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!;
+    const eff29 = getExpansionEffect('ballistics-guardrail-bankshot', 'guardrail_bankshot_ricochet');
+    expect(eff29.bankedPierceBonus).toBe(0);
+    expect(eff29.bankedDamageMultiplier).toBeCloseTo(1.01, 6);
+    expect(eff29.unbankedDamageMultiplier).toBeCloseTo(0.72, 6);
+    expect(eff29.bankedArmorShredBonus).toBeCloseTo(0, 6);
+    expect(eff29.bankedRangeMultiplier).toBeCloseTo(1.0, 6);
+
+    // Copy & UI meta parity (no stale +1 pierce / +0 pierce clutter)
+    expect(card29.oneLiner.length).toBeLessThanOrEqual(28);
+    expect(card29.oneLiner).not.toContain('补1层');
+    expect(card29.oneLiner).not.toContain('+1');
+    expect(card29.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(card29.ruleHook.ruleChangeSummary).not.toContain('+1 层贯穿');
+    const meta29 = getCardVisualMeta('ballistics-guardrail-bankshot')!;
+    expect(meta29.cardSummary.length).toBeLessThanOrEqual(25);
+    expect(meta29.cardSummary).not.toContain('补贯穿');
+    expect(meta29.detailSummary.length).toBeLessThanOrEqual(160);
+    expect(meta29.detailSummary).not.toContain('贯穿 +');
+
+    // Runtime check: banked shot starting with pierce=1 retains pierceLeft=1 after guardrail bounce (no +1 pierce bonus)
+    const bankSim = createSimState(29099, {
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        damage: 100,
+        fireRate: 1,
+        projectileSpeed: 900,
+        pierce: 1,
+        range: 600,
+        critChance: 0,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+        knockback: 0,
+        coolRate: 0,
+      },
+      enableUpgrades: false,
+      tideProvider: makeEmptyTideProvider(),
+      includeExpansionCards: true,
+    });
+    keepCombatOpen(bankSim);
+    expect(applyUpgradeCard(bankSim, 'ballistics-guardrail-bankshot')).toBe(true);
+    stepSim(bankSim, { aimX: ROAD_LEFT, aimY: 600, holdFire: true });
+    let bouncedPierceLeft = -1;
+    for (let t = 0; t < 40; t += 1) {
+      const evs = stepSim(bankSim, { aimX: ROAD_LEFT, aimY: 600, holdFire: false });
+      if (evs.some((e) => e.type === 'guardrail_bounce') && bankSim.projectiles[0]) {
+        bouncedPierceLeft = bankSim.projectiles[0]!.pierceLeft;
+        break;
+      }
+    }
+    expect(bouncedPierceLeft, 'banked bounce must keep pierceLeft=1 (0 bonus pierce)').toBe(1);
   });
 });

@@ -31,6 +31,64 @@ export interface GraphicsLike {
   strokePath(): unknown;
 }
 
+/**
+ * Dual-backend graphics surface for muzzle flash rendering:
+ * - WebGL fast path when `typeof fillTriangle === 'function'` (0 strokePath, 0 fillPath, 0 earcut)
+ * - Canvas2D fallback via closed polygon `beginPath`/`moveTo`/`lineTo`/`closePath`/`fillPath`
+ */
+export interface MuzzleFlashGraphicsLike {
+  fillStyle(color: number, alpha?: number): unknown;
+  fillTriangle?(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ): unknown;
+  beginPath?(): unknown;
+  moveTo?(x: number, y: number): unknown;
+  lineTo?(x: number, y: number): unknown;
+  closePath?(): unknown;
+  fillPath?(): unknown;
+}
+
+export interface TurretMuzzleFlashOptions {
+  x: number;
+  y: number;
+  angle: number;
+  /** Normalized remaining flash lifetime in (0, 1] (remainingMs / totalMs). */
+  progress: number;
+  /** Combined redline & recoil-tier scale factor (> 0). */
+  scale: number;
+  delivery: TurretDelivery;
+  inRedline: boolean;
+  /** True when accessibility Flash is enabled and flashIntensity > 0. */
+  flashVisible: boolean;
+  /** Accessibility flash intensity in [0, 1]. */
+  flashIntensity: number;
+  /** False when cadence-throttled (< 3 Hz anti-strobe cap). */
+  bright: boolean;
+  /** Optional AABB clip rectangle (e.g. WORLD_PROJECTILE_CLIP_BOUNDS) constraining both WebGL & Canvas2D muzzle ink. */
+  clipBounds?: TurretClipBounds | undefined;
+  /** Optional Plan-A 2-Pass mode: `'backing'` emits dark contour only, `'foreground'` (default) emits outer + core. */
+  passMode?: 'backing' | 'foreground' | undefined;
+  /** Optional outward dark-backing contour pad in px (used only in `passMode: 'backing'`, default `2`). */
+  backingPadPx?: number | undefined;
+  /** Optional dark-backing hex color (used only in `passMode: 'backing'`, default `0x0d1015`). */
+  backingColor?: number | undefined;
+  /** Optional dark-backing alpha (used only in `passMode: 'backing'`). */
+  backingAlpha?: number | undefined;
+  /** Optional outer plume color override (e.g., `lerpColorMonotonic` 101-step scene ramp). */
+  outerColorOverride?: number | undefined;
+  /** Optional outer plume alpha override (e.g., exact scene monotonicity or `0.14 * t` throttled cap). */
+  outerAlphaOverride?: number | undefined;
+  /** Optional bright core alpha override (e.g., `0.96 * fi * t` continuous 0%->100% ramp). */
+  coreAlphaOverride?: number | undefined;
+  /** When true, smoothly interpolates `modeScale` from `MUZZLE_FLASH_OFF_SIZE_SCALE` (0%) to `1.0` (100%) by `flashIntensity`. */
+  smoothMorph?: boolean | undefined;
+}
+
 export interface DeliveryProjectileSnapshot {
   readonly x: number;
   readonly y: number;
@@ -130,7 +188,7 @@ export interface TurretFeelProfile {
 }
 
 /** Anti-motion-sickness and tactile budget ceilings aligned with src/render/config.ts. */
-export const TURRET_FEEL_SAFETY_CAPS = Object.freeze({
+export const TURRET_FEEL_SAFETY_CAPS = /*#__PURE__*/ Object.freeze({
   maxRecoilImpulsePx: 14,
   minHitstopMs: 30,
   maxHitstopMs: 60,
@@ -182,6 +240,9 @@ const BURN_ZONE_PULSE_HZ = 1.55;
 const BURN_ZONE_FLECK_COUNT = 6;
 const BURN_ZONE_SLAG_VEIN_COUNT = 4;
 const BURN_ZONE_ORBIT_SPARK_COUNT = 5;
+const MAX_DELIVERY_VISUAL_RADIUS = 2048;
+const MAX_MORTAR_VISUAL_BLAST_RADIUS = 2048;
+const MAX_BURN_ZONE_VISUAL_RADIUS = 2048;
 
 // 4 short staggered asymmetric kinked slag veins: [baseAngle, rStart, rMid, midAngleDelta, rEnd, endAngleDelta, coreW]
 const BURN_SLAG_VEIN_TABLE = new Float64Array([
@@ -430,10 +491,10 @@ function lerpColorHex(a: number, b: number, t: number): number {
 }
 
 function resolveProjectileDelivery(proj: DeliveryProjectileSnapshot): TurretDelivery {
-  if (proj.delivery !== undefined) {
+  if (proj.delivery !== undefined && proj.delivery !== null) {
     return proj.delivery;
   }
-  const weapon = (proj.weaponId ?? '').trim().toLowerCase();
+  const weapon = typeof proj.weaponId === 'string' ? proj.weaponId.trim().toLowerCase() : '';
   switch (weapon) {
     case 'ridgebreaker':
     case 'heavy_cannon':
@@ -527,149 +588,44 @@ function clampBetween(value: number, a: number, b: number): number {
   return a <= b ? clamp(value, a, b) : clamp(value, b, a);
 }
 
-function clipPolyMinX(
+function clipPolyAxis(
   inBuf: Float64Array,
   inCount: number,
-  boundX: number,
+  plane: 0 | 1 | 2 | 3,
+  bound: number,
   outBuf: Float64Array,
 ): number {
+  const isX = plane < 2;
+  const isMin = (plane & 1) === 0;
   let outCount = 0;
   let px = inBuf[(inCount - 1) * 2]!;
   let py = inBuf[(inCount - 1) * 2 + 1]!;
-  let pIn = px >= boundX;
+  let pp = isX ? px : py;
+  let pIn = isMin ? pp >= bound : pp <= bound;
   for (let i = 0; i < inCount; i += 1) {
     const cx = inBuf[i * 2]!;
     const cy = inBuf[i * 2 + 1]!;
-    const cIn = cx >= boundX;
+    const cp = isX ? cx : cy;
+    const cIn = isMin ? cp >= bound : cp <= bound;
     if (cIn) {
-      if (!pIn && cx > boundX) {
-        const t = clamp01((boundX - px) / (cx - px));
-        outBuf[outCount * 2] = boundX;
-        outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+      if (!pIn && (isMin ? cp > bound : cp < bound)) {
+        const t = clamp01((bound - pp) / (cp - pp));
+        outBuf[outCount * 2] = isX ? bound : clampBetween(px + (cx - px) * t, px, cx);
+        outBuf[outCount * 2 + 1] = isX ? clampBetween(py + (cy - py) * t, py, cy) : bound;
         outCount += 1;
       }
       outBuf[outCount * 2] = cx;
       outBuf[outCount * 2 + 1] = cy;
       outCount += 1;
-    } else if (pIn && px > boundX) {
-      const t = clamp01((boundX - px) / (cx - px));
-      outBuf[outCount * 2] = boundX;
-      outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+    } else if (pIn && (isMin ? pp > bound : pp < bound)) {
+      const t = clamp01((bound - pp) / (cp - pp));
+      outBuf[outCount * 2] = isX ? bound : clampBetween(px + (cx - px) * t, px, cx);
+      outBuf[outCount * 2 + 1] = isX ? clampBetween(py + (cy - py) * t, py, cy) : bound;
       outCount += 1;
     }
     px = cx;
     py = cy;
-    pIn = cIn;
-  }
-  return outCount;
-}
-
-function clipPolyMaxX(
-  inBuf: Float64Array,
-  inCount: number,
-  boundX: number,
-  outBuf: Float64Array,
-): number {
-  let outCount = 0;
-  let px = inBuf[(inCount - 1) * 2]!;
-  let py = inBuf[(inCount - 1) * 2 + 1]!;
-  let pIn = px <= boundX;
-  for (let i = 0; i < inCount; i += 1) {
-    const cx = inBuf[i * 2]!;
-    const cy = inBuf[i * 2 + 1]!;
-    const cIn = cx <= boundX;
-    if (cIn) {
-      if (!pIn && cx < boundX) {
-        const t = clamp01((boundX - px) / (cx - px));
-        outBuf[outCount * 2] = boundX;
-        outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
-        outCount += 1;
-      }
-      outBuf[outCount * 2] = cx;
-      outBuf[outCount * 2 + 1] = cy;
-      outCount += 1;
-    } else if (pIn && px < boundX) {
-      const t = clamp01((boundX - px) / (cx - px));
-      outBuf[outCount * 2] = boundX;
-      outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
-      outCount += 1;
-    }
-    px = cx;
-    py = cy;
-    pIn = cIn;
-  }
-  return outCount;
-}
-
-function clipPolyMinY(
-  inBuf: Float64Array,
-  inCount: number,
-  boundY: number,
-  outBuf: Float64Array,
-): number {
-  let outCount = 0;
-  let px = inBuf[(inCount - 1) * 2]!;
-  let py = inBuf[(inCount - 1) * 2 + 1]!;
-  let pIn = py >= boundY;
-  for (let i = 0; i < inCount; i += 1) {
-    const cx = inBuf[i * 2]!;
-    const cy = inBuf[i * 2 + 1]!;
-    const cIn = cy >= boundY;
-    if (cIn) {
-      if (!pIn && cy > boundY) {
-        const t = clamp01((boundY - py) / (cy - py));
-        outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
-        outBuf[outCount * 2 + 1] = boundY;
-        outCount += 1;
-      }
-      outBuf[outCount * 2] = cx;
-      outBuf[outCount * 2 + 1] = cy;
-      outCount += 1;
-    } else if (pIn && py > boundY) {
-      const t = clamp01((boundY - py) / (cy - py));
-      outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
-      outBuf[outCount * 2 + 1] = boundY;
-      outCount += 1;
-    }
-    px = cx;
-    py = cy;
-    pIn = cIn;
-  }
-  return outCount;
-}
-
-function clipPolyMaxY(
-  inBuf: Float64Array,
-  inCount: number,
-  boundY: number,
-  outBuf: Float64Array,
-): number {
-  let outCount = 0;
-  let px = inBuf[(inCount - 1) * 2]!;
-  let py = inBuf[(inCount - 1) * 2 + 1]!;
-  let pIn = py <= boundY;
-  for (let i = 0; i < inCount; i += 1) {
-    const cx = inBuf[i * 2]!;
-    const cy = inBuf[i * 2 + 1]!;
-    const cIn = cy <= boundY;
-    if (cIn) {
-      if (!pIn && cy < boundY) {
-        const t = clamp01((boundY - py) / (cy - py));
-        outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
-        outBuf[outCount * 2 + 1] = boundY;
-        outCount += 1;
-      }
-      outBuf[outCount * 2] = cx;
-      outBuf[outCount * 2 + 1] = cy;
-      outCount += 1;
-    } else if (pIn && py < boundY) {
-      const t = clamp01((boundY - py) / (cy - py));
-      outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
-      outBuf[outCount * 2 + 1] = boundY;
-      outCount += 1;
-    }
-    px = cx;
-    py = cy;
+    pp = cp;
     pIn = cIn;
   }
   return outCount;
@@ -688,6 +644,22 @@ export function fillClippedTriangle(
   minY: number,
   maxY: number,
 ): void {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    !Number.isFinite(minX) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxY) ||
+    minX >= maxX ||
+    minY >= maxY
+  ) {
+    return;
+  }
   const tMinX = x0 < x1 ? (x0 < x2 ? x0 : x2) : x1 < x2 ? x1 : x2;
   const tMaxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : x1 > x2 ? x1 : x2;
   const tMinY = y0 < y1 ? (y0 < y2 ? y0 : y2) : y1 < y2 ? y1 : y2;
@@ -717,7 +689,7 @@ export function fillClippedTriangle(
   let next = CLIP_TRI_BUF_B;
 
   if (tMinX < minX) {
-    count = clipPolyMinX(cur, count, minX, next);
+    count = clipPolyAxis(cur, count, 0, minX, next);
     if (count < 3) {
       return;
     }
@@ -726,7 +698,7 @@ export function fillClippedTriangle(
     next = tmp;
   }
   if (tMaxX > maxX) {
-    count = clipPolyMaxX(cur, count, maxX, next);
+    count = clipPolyAxis(cur, count, 1, maxX, next);
     if (count < 3) {
       return;
     }
@@ -735,7 +707,7 @@ export function fillClippedTriangle(
     next = tmp;
   }
   if (tMinY < minY) {
-    count = clipPolyMinY(cur, count, minY, next);
+    count = clipPolyAxis(cur, count, 2, minY, next);
     if (count < 3) {
       return;
     }
@@ -744,7 +716,7 @@ export function fillClippedTriangle(
     next = tmp;
   }
   if (tMaxY > maxY) {
-    count = clipPolyMaxY(cur, count, maxY, next);
+    count = clipPolyAxis(cur, count, 3, maxY, next);
     if (count < 3) {
       return;
     }
@@ -779,6 +751,16 @@ function emitTriangle(
   y2: number,
 ): void {
   if (!activeClipEnabled) {
+    if (
+      !Number.isFinite(x0) ||
+      !Number.isFinite(y0) ||
+      !Number.isFinite(x1) ||
+      !Number.isFinite(y1) ||
+      !Number.isFinite(x2) ||
+      !Number.isFinite(y2)
+    ) {
+      return;
+    }
     if (pendingStyleActive) {
       g.fillStyle(pendingStyleColor, pendingStyleAlpha);
       pendingStyleActive = false;
@@ -1022,7 +1004,7 @@ function fillThickLine(
   const dx = x1 - x0;
   const dy = y1 - y0;
   const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-8) || !(width > 0) || !(alpha > 0)) {
+  if (!Number.isFinite(lenSq) || !(lenSq > 1e-8) || !Number.isFinite(width) || !(width > 0) || !(alpha > 0)) {
     return;
   }
   const invLen = (width * 0.5) / Math.sqrt(lenSq);
@@ -1295,7 +1277,10 @@ export function resolveBurnZoneVisualTone(
  * profile for any of the 6 canonical turret deliveries.
  */
 export function getTurretFeelProfile(delivery: TurretDelivery): TurretFeelProfile {
-  return TURRET_FEEL_PROFILES[delivery] ?? TURRET_FEEL_PROFILES.rapid_stream;
+  return typeof delivery === 'string' &&
+    Object.prototype.hasOwnProperty.call(TURRET_FEEL_PROFILES, delivery)
+    ? TURRET_FEEL_PROFILES[delivery]
+    : TURRET_FEEL_PROFILES.rapid_stream;
 }
 
 /**
@@ -1620,10 +1605,10 @@ export function drawDeliveryProjectile(
     const cMinY = clipBounds.minY;
     const cMaxY = clipBounds.maxY;
     if (
-      Number.isNaN(cMinX) ||
-      Number.isNaN(cMaxX) ||
-      Number.isNaN(cMinY) ||
-      Number.isNaN(cMaxY) ||
+      !Number.isFinite(cMinX) ||
+      !Number.isFinite(cMaxX) ||
+      !Number.isFinite(cMinY) ||
+      !Number.isFinite(cMaxY) ||
       cMinX >= cMaxX ||
       cMinY >= cMaxY
     ) {
@@ -1656,7 +1641,7 @@ export function drawDeliveryProjectile(
     const py = finiteOr(proj.y, 0);
     const vx = finiteOr(proj.vx, 0);
     const vy = finiteOr(proj.vy, -1);
-    const radius = Math.max(2, finiteOr(proj.radius, 5));
+    const radius = clamp(finiteOr(proj.radius, 5), 2, MAX_DELIVERY_VISUAL_RADIUS);
     const delivery = resolveProjectileDelivery(proj);
     const effFlash = effectiveFlash(flashVisible, flashIntensity);
     const timeSec = finiteOr(timeMs, 0) * 0.001;
@@ -1664,8 +1649,16 @@ export function drawDeliveryProjectile(
     const isCrit = Boolean(proj.isCrit);
 
     const speed = Math.hypot(vx, vy);
-    const dirX = speed > 1e-4 ? vx / speed : 0;
-    const dirY = speed > 1e-4 ? vy / speed : -1;
+    let dirX = 0;
+    let dirY = -1;
+    if (Number.isFinite(speed) && speed > 1e-4) {
+      dirX = vx / speed;
+      dirY = vy / speed;
+    } else if (!Number.isFinite(speed)) {
+      const ang = Math.atan2(vy, vx);
+      dirX = Math.cos(ang);
+      dirY = Math.sin(ang);
+    }
     const perpX = -dirY;
     const perpY = dirX;
 
@@ -2012,7 +2005,11 @@ export function drawDeliveryProjectile(
       case 'delayed_mortar': {
         // 余烬: ground impact reticle showing exact blastRadius + parabolic arcing mortar shell
         const progress = resolveMortarProgress(proj);
-        const blastR = Math.max(12, finiteOr(proj.blastRadius, Math.max(radius * 3, 52)));
+        const blastR = clamp(
+          finiteOr(proj.blastRadius, Math.max(radius * 3, 52)),
+          12,
+          MAX_MORTAR_VISUAL_BLAST_RADIUS,
+        );
         const targetX = finiteOr(proj.targetX, px);
         const targetY = finiteOr(proj.targetY, py);
 
@@ -2030,10 +2027,10 @@ export function drawDeliveryProjectile(
           const rMinY = reticleClipBounds.minY;
           const rMaxY = reticleClipBounds.maxY;
           if (
-            Number.isNaN(rMinX) ||
-            Number.isNaN(rMaxX) ||
-            Number.isNaN(rMinY) ||
-            Number.isNaN(rMaxY) ||
+            !Number.isFinite(rMinX) ||
+            !Number.isFinite(rMaxX) ||
+            !Number.isFinite(rMinY) ||
+            !Number.isFinite(rMaxY) ||
             rMinX >= rMaxX ||
             rMinY >= rMaxY
           ) {
@@ -2048,8 +2045,9 @@ export function drawDeliveryProjectile(
         }
         if (drawReticle) {
           const countdownR = Math.max(4, blastR * (1 - progress * 0.85));
-          const tickIn = Math.max(2, blastR - 7);
-          const tickOut = blastR + 4;
+          // Inward-only cardinal ticks seated flush inside the outer blast ring (zero T/⊥ outer overhang past blastR)
+          const tickOut = Math.max(4, blastR - 1.4);
+          const tickIn = Math.max(2, tickOut - 6.6);
 
           if (drawBacking) {
             // Pass 1: Batched 0x0d1015 dark backing underneath ground impact reticle rings & cardinal ticks
@@ -2242,6 +2240,45 @@ export function drawDeliveryProjectile(
   }
 }
 
+function populateBurnSlagVeins(
+  x: number,
+  y: number,
+  radius: number,
+  craterRot: number,
+  innerCraterLimit: number,
+  maxVeinW: number,
+): void {
+  for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
+    const off = v * 7;
+    const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
+    const rawR0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
+    const rawR1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
+    const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
+    const rawR2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
+    const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
+    const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
+    const recessW1 = Math.min(coreW + 2.2, maxVeinW);
+    const recessW2 = Math.min(coreW + 1.8, maxVeinW);
+    const maxMidR = Math.max(0, innerCraterLimit - recessW1 * 0.5);
+    const maxTipR = Math.max(0, innerCraterLimit - recessW2 * 0.5);
+    const veinScale = Math.min(
+      1,
+      rawR1 > 0 ? maxMidR / rawR1 : 1,
+      rawR2 > 0 ? maxTipR / rawR2 : 1,
+    );
+    const r0 = rawR0 * veinScale;
+    const r1 = rawR1 * veinScale;
+    const r2 = rawR2 * veinScale;
+    BURN_SLAG_VEIN_SCRATCH[off] = x + Math.cos(baseAngle) * r0;
+    BURN_SLAG_VEIN_SCRATCH[off + 1] = y + Math.sin(baseAngle) * r0;
+    BURN_SLAG_VEIN_SCRATCH[off + 2] = x + Math.cos(a1) * r1;
+    BURN_SLAG_VEIN_SCRATCH[off + 3] = y + Math.sin(a1) * r1;
+    BURN_SLAG_VEIN_SCRATCH[off + 4] = x + Math.cos(a2) * r2;
+    BURN_SLAG_VEIN_SCRATCH[off + 5] = y + Math.sin(a2) * r2;
+    BURN_SLAG_VEIN_SCRATCH[off + 6] = coreW;
+  }
+}
+
 /**
  * Renders cinderlob's persistent ground scorch/burn zone with dark charred base,
  * WCAG-safe pulsing ember rim (>= 3.0:1 over #25282f, monotonic 0% <= 50% <= 100%),
@@ -2264,10 +2301,11 @@ export function drawBurnZone(
 ): void {
   const x = finiteOr(zone.x, 0);
   const y = finiteOr(zone.y, 0);
-  const radius = finiteOr(zone.radius, 0);
-  if (!(radius > 0)) {
+  const rawRadius = finiteOr(zone.radius, 0);
+  if (!(rawRadius > 0)) {
     return;
   }
+  const radius = Math.min(rawRadius, MAX_BURN_ZONE_VISUAL_RADIUS);
 
   const prevClipEnabled = activeClipEnabled;
   const prevClipMinX = activeClipMinX;
@@ -2280,10 +2318,10 @@ export function drawBurnZone(
     const cMinY = clipBounds.minY;
     const cMaxY = clipBounds.maxY;
     if (
-      Number.isNaN(cMinX) ||
-      Number.isNaN(cMaxX) ||
-      Number.isNaN(cMinY) ||
-      Number.isNaN(cMaxY) ||
+      !Number.isFinite(cMinX) ||
+      !Number.isFinite(cMaxX) ||
+      !Number.isFinite(cMinY) ||
+      !Number.isFinite(cMaxY) ||
       cMinX >= cMaxX ||
       cMinY >= cMaxY ||
       x + radius <= cMinX ||
@@ -2329,13 +2367,14 @@ export function drawBurnZone(
     const seedBase = x * 0.013 + y * 0.007;
     const craterRot = (x * 0.017 + y * 0.011) % TWO_PI;
 
-    const maxVeinW = radius * 0.62;
     const outerRimW = Math.min(3.2, radius * 0.45);
     const outerBackW = Math.min(outerRimW + GROUND_CUE_BACKING_PAD_PX, radius * 0.72);
     const outerRimR = Math.max(outerBackW * 0.5, radius - outerBackW * 0.5);
     const innerRimW = Math.min(1.6, radius * 0.24);
     const innerBackW = Math.min(innerRimW + GROUND_CUE_BACKING_PAD_PX, radius * 0.48);
     const innerRimR = Math.min(radius * 0.86, Math.max(innerBackW * 0.5, radius - innerBackW * 0.5));
+    const innerCraterLimit = Math.max(0, Math.min(outerRimR - outerRimW * 0.5, radius * 0.90));
+    const maxVeinW = Math.min(radius * 0.62, innerCraterLimit * 0.72);
 
     // Pass 1 (strict dark backing): crater char disks -> outer rim dark backing -> 4 slag vein dark recesses -> inner rim dark backing
     if (drawBacking) {
@@ -2354,36 +2393,13 @@ export function drawBurnZone(
       if (recessAlpha > 0) {
         setPendingFillStyle(BURN_CHAR_OUTER, recessAlpha);
       }
-      for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
-        const off = v * 7;
-        const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
-        const r0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
-        const r1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
-        const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
-        const r2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
-        const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
-        const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
-        const recessW1 = Math.min(coreW + 2.2, maxVeinW);
-        const recessW2 = Math.min(coreW + 1.8, maxVeinW);
-
-        const p0x = x + Math.cos(baseAngle) * r0;
-        const p0y = y + Math.sin(baseAngle) * r0;
-        const p1x = x + Math.cos(a1) * r1;
-        const p1y = y + Math.sin(a1) * r1;
-        const p2x = x + Math.cos(a2) * r2;
-        const p2y = y + Math.sin(a2) * r2;
-
-        BURN_SLAG_VEIN_SCRATCH[off] = p0x;
-        BURN_SLAG_VEIN_SCRATCH[off + 1] = p0y;
-        BURN_SLAG_VEIN_SCRATCH[off + 2] = p1x;
-        BURN_SLAG_VEIN_SCRATCH[off + 3] = p1y;
-        BURN_SLAG_VEIN_SCRATCH[off + 4] = p2x;
-        BURN_SLAG_VEIN_SCRATCH[off + 5] = p2y;
-        BURN_SLAG_VEIN_SCRATCH[off + 6] = coreW;
-
-        if (recessAlpha > 0) {
-          fillThickLineStyled(g, p0x, p0y, p1x, p1y, recessW1);
-          fillThickLineStyled(g, p1x, p1y, p2x, p2y, recessW2);
+      populateBurnSlagVeins(x, y, radius, craterRot, innerCraterLimit, maxVeinW);
+      if (recessAlpha > 0) {
+        for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
+          const off = v * 7;
+          const coreW = BURN_SLAG_VEIN_SCRATCH[off + 6]!;
+          fillThickLineStyled(g, BURN_SLAG_VEIN_SCRATCH[off]!, BURN_SLAG_VEIN_SCRATCH[off + 1]!, BURN_SLAG_VEIN_SCRATCH[off + 2]!, BURN_SLAG_VEIN_SCRATCH[off + 3]!, Math.min(coreW + 2.2, maxVeinW));
+          fillThickLineStyled(g, BURN_SLAG_VEIN_SCRATCH[off + 2]!, BURN_SLAG_VEIN_SCRATCH[off + 3]!, BURN_SLAG_VEIN_SCRATCH[off + 4]!, BURN_SLAG_VEIN_SCRATCH[off + 5]!, Math.min(coreW + 1.8, maxVeinW));
         }
       }
 
@@ -2412,24 +2428,7 @@ export function drawBurnZone(
     const veinCoreAlpha = tone.rimAlpha * 0.92;
     const veinTipAlpha = tone.rimAlpha * 0.86;
     if (!drawBacking && (veinCoreAlpha > 0 || veinTipAlpha > 0)) {
-      for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
-        const off = v * 7;
-        const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
-        const r0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
-        const r1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
-        const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
-        const r2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
-        const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
-        const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
-
-        BURN_SLAG_VEIN_SCRATCH[off] = x + Math.cos(baseAngle) * r0;
-        BURN_SLAG_VEIN_SCRATCH[off + 1] = y + Math.sin(baseAngle) * r0;
-        BURN_SLAG_VEIN_SCRATCH[off + 2] = x + Math.cos(a1) * r1;
-        BURN_SLAG_VEIN_SCRATCH[off + 3] = y + Math.sin(a1) * r1;
-        BURN_SLAG_VEIN_SCRATCH[off + 4] = x + Math.cos(a2) * r2;
-        BURN_SLAG_VEIN_SCRATCH[off + 5] = y + Math.sin(a2) * r2;
-        BURN_SLAG_VEIN_SCRATCH[off + 6] = coreW;
-      }
+      populateBurnSlagVeins(x, y, radius, craterRot, innerCraterLimit, maxVeinW);
     }
     if (veinCoreAlpha > 0) {
       setPendingFillStyle(tone.rimColor, veinCoreAlpha);
@@ -2467,12 +2466,11 @@ export function drawBurnZone(
     fillPolyRing(g, x, y, innerRimR, innerRimW, BURN_JAGGED_RING_16, 2);
 
     // 5. Five tiny orbiting/flickering ember sparks (< 2.0 Hz flicker, Flash-OFF steady, WCAG >= 3.0:1)
-    const maxOrbitSparkSize = radius * 0.24;
+    const maxOrbitSparkSize = Math.min(radius * 0.24, innerCraterLimit);
     for (let k = 0; k < BURN_ZONE_ORBIT_SPARK_COUNT; k += 1) {
       const off = k * 5;
       const orbAngle =
         craterRot + BURN_ORBIT_SPARK_TABLE[off]! + timeSec * BURN_ORBIT_SPARK_TABLE[off + 2]!;
-      const orbR = radius * BURN_ORBIT_SPARK_TABLE[off + 1]!;
       const sparkHz = BURN_ORBIT_SPARK_TABLE[off + 3]!;
       const sparkFlicker01 =
         effFlash > 0 && !reducedMotion
@@ -2482,6 +2480,8 @@ export function drawBurnZone(
         BURN_ORBIT_SPARK_TABLE[off + 4]! * (0.85 + 0.25 * sparkFlicker01 * effFlash),
         maxOrbitSparkSize,
       );
+      const maxOrbR = Math.max(0, innerCraterLimit - sparkSize);
+      const orbR = Math.min(radius * BURN_ORBIT_SPARK_TABLE[off + 1]!, maxOrbR);
       const sparkAlpha = clamp(
         (0.72 + (0.14 + 0.1 * sparkFlicker01) * effFlash) * tone.fade,
         0,
@@ -2504,8 +2504,8 @@ export function drawBurnZone(
       );
     }
 
-    // 6. Deterministic rising ember flecks (triangle sparks drifting upward, clamped inside radius, WCAG >= 3.0:1)
-    const maxFleckSize = radius * 0.25;
+    // 6. Deterministic rising ember flecks (triangle sparks drifting upward, radially clamped inside crater rim, WCAG >= 3.0:1)
+    const maxFleckSize = Math.min(radius * 0.25, innerCraterLimit / 1.25);
     const maxFleckSway = Math.min(3.5, radius * 0.15);
     for (let i = 0; i < BURN_ZONE_FLECK_COUNT; i += 1) {
       const phaseRaw = seedBase + (i + 0.5) * GOLDEN_RATIO_CONJUGATE + timeSec * (0.45 + (i % 3) * 0.14);
@@ -2517,16 +2517,17 @@ export function drawBurnZone(
       const padX = size * 0.85;
       const padTop = size * 1.25;
       const padBottom = size * 0.65;
-      const fx = clamp(
-        x + Math.cos(angle) * radialDist + Math.sin(cycle * TWO_PI + i) * maxFleckSway,
-        x - radius + padX,
-        x + radius - padX,
-      );
-      const fy = clamp(
-        y + Math.sin(angle) * radialDist * 0.75 - cycle * Math.min(28, radius * 0.46),
-        y - radius + padTop,
-        y + radius - padBottom,
-      );
+      let dfx = Math.cos(angle) * radialDist + Math.sin(cycle * TWO_PI + i) * maxFleckSway;
+      let dfy = Math.sin(angle) * radialDist * 0.75 - cycle * Math.min(28, radius * 0.46);
+      const maxFleckCenterR = Math.max(0, innerCraterLimit - padTop);
+      const fleckDistSq = dfx * dfx + dfy * dfy;
+      if (fleckDistSq > maxFleckCenterR * maxFleckCenterR) {
+        const fleckScale = maxFleckCenterR / Math.sqrt(fleckDistSq);
+        dfx *= fleckScale;
+        dfy *= fleckScale;
+      }
+      const fx = x + dfx;
+      const fy = y + dfy;
       const fleckAlpha = tone.fleckAlpha * (0.92 + 0.08 * env);
 
       setPendingFillStyle(tone.fleckColor, fleckAlpha);
@@ -2549,5 +2550,1458 @@ export function drawBurnZone(
     activeClipMaxX = prevClipMaxX;
     activeClipMinY = prevClipMinY;
     activeClipMaxY = prevClipMaxY;
+  }
+}
+
+const UNIT_CIRCLE_10 = buildUnitCircleTable(10);
+
+// Precomputed zero-GC geometry LUTs for 6-turret bespoke muzzle flash silhouettes.
+// Each arc strip table packs 4 floats per sample: [cos(phi), sin(phi), rIn, rOut].
+const SCATTER_PETAL_RAD = (22 * Math.PI) / 180;
+const SCATTER_PETAL_COS = Math.cos(SCATTER_PETAL_RAD);
+const SCATTER_PETAL_SIN = Math.sin(SCATTER_PETAL_RAD);
+
+const MUZZLE_FLASH_OFF_SIZE_SCALE = 0.72;
+const MUZZLE_OUTER_NORMAL_HEX = 0xf59e0b;
+const MUZZLE_OUTER_REDLINE_HEX = 0xff6b2b;
+const MUZZLE_CORE_NORMAL_HEX = 0xffffff;
+const MUZZLE_CORE_REDLINE_HEX = 0xfde047;
+const MUZZLE_EMBER_NORMAL_HEX = 0xd99226;
+const MUZZLE_EMBER_REDLINE_HEX = 0xe87a38;
+
+function buildMuzzleArcStripTable(
+  segments: number,
+  startPhi: number,
+  endPhi: number,
+  rInFn: (u: number) => number,
+  rOutFn: (u: number) => number,
+): Float32Array {
+  const count = segments + 1;
+  const table = new Float32Array(count * 4);
+  for (let i = 0; i < count; i += 1) {
+    const u = i / segments;
+    const phi = startPhi + (endPhi - startPhi) * u;
+    const off = i * 4;
+    table[off] = Math.cos(phi);
+    table[off + 1] = Math.sin(phi);
+    table[off + 2] = rInFn(u);
+    table[off + 3] = rOutFn(u);
+  }
+  return table;
+}
+
+// delayed_mortar (cinderlob): thick cupped upward crescent (r in [7.0, 13.6]) + detached outer propellant halo ring (r in [16.2, 18.8]).
+const MORTAR_CRESCENT_OUTER_LUT = buildMuzzleArcStripTable(
+  6,
+  -1.2,
+  1.2,
+  (u) => 13.6 - 6.6 * (0.2 + 0.8 * Math.cos((u - 0.5) * Math.PI)),
+  () => 13.6,
+);
+const MORTAR_HALO_OUTER_LUT = buildMuzzleArcStripTable(
+  8,
+  -1.52,
+  1.52,
+  () => 16.2,
+  () => 18.8,
+);
+const MORTAR_CRESCENT_CORE_LUT = buildMuzzleArcStripTable(
+  6,
+  -0.95,
+  0.95,
+  (u) => 12.2 - 3.8 * (0.25 + 0.75 * Math.cos((u - 0.5) * Math.PI)),
+  () => 12.2,
+);
+
+// returning_blade (tidereel): asymmetric swept twin rotary launch arcs with strict 0.28 rad angular gap (-0.78 < -0.50).
+const BLADE_PRIMARY_OUTER_LUT = buildMuzzleArcStripTable(
+  7,
+  -0.5,
+  1.25,
+  (u) => 13.5 + 8.0 * u - (1.0 + 5.2 * Math.sin(u * Math.PI)),
+  (u) => 13.5 + 8.0 * u,
+);
+const BLADE_SECONDARY_OUTER_LUT = buildMuzzleArcStripTable(
+  5,
+  -1.58,
+  -0.78,
+  (u) => 10.5 + 3.7 * u - (0.9 + 3.2 * Math.sin(u * Math.PI)),
+  (u) => 10.5 + 3.7 * u,
+);
+const BLADE_PRIMARY_CORE_LUT = buildMuzzleArcStripTable(
+  6,
+  -0.32,
+  1.08,
+  (u) => 14.3 + 6.4 * u - (0.7 + 2.4 * Math.sin(u * Math.PI)),
+  (u) => 14.3 + 6.4 * u,
+);
+const BLADE_SECONDARY_CORE_LUT = buildMuzzleArcStripTable(
+  4,
+  -1.42,
+  -0.92,
+  (u) => 11.0 + 2.6 * u - (0.6 + 1.4 * Math.sin(u * Math.PI)),
+  (u) => 11.0 + 2.6 * u,
+);
+
+// Preallocated convex polygon clip buffers for Canvas2D muzzle disks (10 verts -> <= 14 verts = 28 floats <= 32).
+const MUZZLE_CLIP_BUF_A = new Float64Array(32);
+const MUZZLE_CLIP_BUF_B = new Float64Array(32);
+
+/**
+ * Returns the axial distance (px from turret pivot) to each canonical turret's rendered barrel tip,
+ * matching `drawTurretBarrelProfile` geometry so bespoke muzzle flashes erupt flush from the muzzle
+ * mouth (and `escalating_lance`'s spearhead tip clears its 3rd glowing capacitor ring).
+ */
+export function getTurretMuzzleTipAxial(delivery: TurretDelivery, recoilPx = 0): number {
+  const safeRecoil = Number.isFinite(recoilPx) ? clamp(recoilPx, -4, 18) : 0;
+  let baseTip: number;
+  switch (delivery) {
+    case 'pierce_slug':
+      baseTip = 47.5;
+      break;
+    case 'breach_scatter':
+      baseTip = 33.5;
+      break;
+    case 'escalating_lance':
+      baseTip = 53.5;
+      break;
+    case 'delayed_mortar':
+      baseTip = 32;
+      break;
+    case 'returning_blade':
+      baseTip = 38.5;
+      break;
+    case 'rapid_stream':
+    default:
+      baseTip = 36;
+      break;
+  }
+  return Math.max(18, baseTip - safeRecoil);
+}
+
+/**
+ * Allocates a reusable mutable options scratch object for `drawTurretMuzzleFlash`
+ * so scene render loops stay strictly zero-GC.
+ */
+export function createTurretMuzzleFlashScratch(): TurretMuzzleFlashOptions {
+  return {
+    x: 0,
+    y: 0,
+    angle: -Math.PI * 0.5,
+    progress: 0,
+    scale: 1,
+    delivery: 'rapid_stream',
+    inRedline: false,
+    flashVisible: false,
+    flashIntensity: 0,
+    bright: true,
+    clipBounds: undefined,
+    passMode: undefined,
+    backingPadPx: undefined,
+    backingColor: undefined,
+    backingAlpha: undefined,
+    outerColorOverride: undefined,
+    outerAlphaOverride: undefined,
+    coreAlphaOverride: undefined,
+    smoothMorph: undefined,
+  };
+}
+
+let muzzleProbeHit = false;
+const MUZZLE_PROBE_GFX: MuzzleFlashGraphicsLike = {
+  fillStyle() {},
+  fillTriangle() {
+    muzzleProbeHit = true;
+  },
+  beginPath() {},
+  moveTo() {},
+  lineTo() {},
+  closePath() {},
+  fillPath() {
+    muzzleProbeHit = true;
+  },
+};
+
+function flushPendingMuzzleFillStyle(fx: MuzzleFlashGraphicsLike): void {
+  if (pendingStyleActive) {
+    fx.fillStyle(pendingStyleColor, pendingStyleAlpha);
+    pendingStyleActive = false;
+  }
+}
+
+function muzzleDiskOverlapsClip(
+  useFastTri: boolean,
+  cx: number,
+  cy: number,
+  r: number,
+  table: Float32Array,
+): boolean {
+  const savedActive = pendingStyleActive;
+  const savedColor = pendingStyleColor;
+  const savedAlpha = pendingStyleAlpha;
+  pendingStyleActive = false;
+  muzzleProbeHit = false;
+  try {
+    emitMuzzleDisk(MUZZLE_PROBE_GFX, useFastTri, cx, cy, r, table);
+    return muzzleProbeHit;
+  } finally {
+    pendingStyleActive = savedActive;
+    pendingStyleColor = savedColor;
+    pendingStyleAlpha = savedAlpha;
+  }
+}
+
+function emitMuzzleTriangle(
+  fx: MuzzleFlashGraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): void {
+  if (activeClipEnabled) {
+    fillClippedTriangle(
+      fx as unknown as GraphicsLike,
+      x0,
+      y0,
+      x1,
+      y1,
+      x2,
+      y2,
+      activeClipMinX,
+      activeClipMaxX,
+      activeClipMinY,
+      activeClipMaxY,
+    );
+    return;
+  }
+  flushPendingMuzzleFillStyle(fx);
+  fx.fillTriangle!(x0, y0, x1, y1, x2, y2);
+}
+
+function emitClippedConvexPolyCanvas2D(
+  fx: MuzzleFlashGraphicsLike,
+  inBuf: Float64Array,
+  vertCount: number,
+): void {
+  if (vertCount < 3) {
+    return;
+  }
+  let count = vertCount;
+  let cur: Float64Array = inBuf;
+  let next: Float64Array = cur === MUZZLE_CLIP_BUF_A ? MUZZLE_CLIP_BUF_B : MUZZLE_CLIP_BUF_A;
+
+  const v0x = cur[0]!;
+  const v0y = cur[1]!;
+  if (!Number.isFinite(v0x) || !Number.isFinite(v0y)) {
+    return;
+  }
+  let pMinX = v0x;
+  let pMaxX = v0x;
+  let pMinY = v0y;
+  let pMaxY = v0y;
+  for (let i = 1; i < count; i += 1) {
+    const vx = cur[i * 2]!;
+    const vy = cur[i * 2 + 1]!;
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+      return;
+    }
+    if (vx < pMinX) pMinX = vx;
+    if (vx > pMaxX) pMaxX = vx;
+    if (vy < pMinY) pMinY = vy;
+    if (vy > pMaxY) pMaxY = vy;
+  }
+
+  if (activeClipEnabled) {
+    if (
+      pMaxX <= activeClipMinX ||
+      pMinX >= activeClipMaxX ||
+      pMaxY <= activeClipMinY ||
+      pMinY >= activeClipMaxY
+    ) {
+      return;
+    }
+    if (pMinX < activeClipMinX) {
+      count = clipPolyAxis(cur, count, 0, activeClipMinX, next);
+      if (count < 3) return;
+      const tmp = cur;
+      cur = next;
+      next = tmp;
+    }
+    if (pMaxX > activeClipMaxX) {
+      count = clipPolyAxis(cur, count, 1, activeClipMaxX, next);
+      if (count < 3) return;
+      const tmp = cur;
+      cur = next;
+      next = tmp;
+    }
+    if (pMinY < activeClipMinY) {
+      count = clipPolyAxis(cur, count, 2, activeClipMinY, next);
+      if (count < 3) return;
+      const tmp = cur;
+      cur = next;
+      next = tmp;
+    }
+    if (pMaxY > activeClipMaxY) {
+      count = clipPolyAxis(cur, count, 3, activeClipMaxY, next);
+      if (count < 3) return;
+      const tmp = cur;
+      cur = next;
+      next = tmp;
+    }
+  }
+
+  flushPendingMuzzleFillStyle(fx);
+  fx.beginPath!();
+  fx.moveTo!(cur[0]!, cur[1]!);
+  for (let i = 1; i < count; i += 1) {
+    fx.lineTo!(cur[i * 2]!, cur[i * 2 + 1]!);
+  }
+  fx.closePath?.();
+  fx.fillPath!();
+}
+
+function emitMuzzleQuad(
+  fx: MuzzleFlashGraphicsLike,
+  useFastTri: boolean,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): void {
+  if (useFastTri) {
+    emitMuzzleTriangle(fx, x0, y0, x1, y1, x2, y2);
+    emitMuzzleTriangle(fx, x0, y0, x2, y2, x3, y3);
+    return;
+  }
+  if (activeClipEnabled) {
+    MUZZLE_CLIP_BUF_A[0] = x0;
+    MUZZLE_CLIP_BUF_A[1] = y0;
+    MUZZLE_CLIP_BUF_A[2] = x1;
+    MUZZLE_CLIP_BUF_A[3] = y1;
+    MUZZLE_CLIP_BUF_A[4] = x2;
+    MUZZLE_CLIP_BUF_A[5] = y2;
+    MUZZLE_CLIP_BUF_A[6] = x3;
+    MUZZLE_CLIP_BUF_A[7] = y3;
+    emitClippedConvexPolyCanvas2D(fx, MUZZLE_CLIP_BUF_A, 4);
+    return;
+  }
+  flushPendingMuzzleFillStyle(fx);
+  fx.beginPath!();
+  fx.moveTo!(x0, y0);
+  fx.lineTo!(x1, y1);
+  fx.lineTo!(x2, y2);
+  fx.lineTo!(x3, y3);
+  fx.closePath?.();
+  fx.fillPath!();
+}
+
+function emitMuzzleLocalQuad(
+  fx: MuzzleFlashGraphicsLike,
+  useFastTri: boolean,
+  mx: number,
+  my: number,
+  cos: number,
+  sin: number,
+  perpX: number,
+  perpY: number,
+  a0: number,
+  l0: number,
+  a1: number,
+  l1: number,
+  a2: number,
+  l2: number,
+  a3: number,
+  l3: number,
+): void {
+  emitMuzzleQuad(
+    fx,
+    useFastTri,
+    mx + cos * a0 + perpX * l0,
+    my + sin * a0 + perpY * l0,
+    mx + cos * a1 + perpX * l1,
+    my + sin * a1 + perpY * l1,
+    mx + cos * a2 + perpX * l2,
+    my + sin * a2 + perpY * l2,
+    mx + cos * a3 + perpX * l3,
+    my + sin * a3 + perpY * l3,
+  );
+}
+
+function emitMuzzleDisk(
+  fx: MuzzleFlashGraphicsLike,
+  useFastTri: boolean,
+  cx: number,
+  cy: number,
+  r: number,
+  table: Float32Array,
+): void {
+  if (!(r > 0)) {
+    return;
+  }
+  const count = table.length >> 1;
+  if (count < 3) {
+    return;
+  }
+  const firstX = cx + table[0]! * r;
+  const firstY = cy + table[1]! * r;
+  if (useFastTri) {
+    let px = cx + table[2]! * r;
+    let py = cy + table[3]! * r;
+    for (let i = 2; i < count; i += 1) {
+      const nx = cx + table[i * 2]! * r;
+      const ny = cy + table[i * 2 + 1]! * r;
+      emitMuzzleTriangle(fx, firstX, firstY, px, py, nx, ny);
+      px = nx;
+      py = ny;
+    }
+    return;
+  }
+  if (activeClipEnabled && count <= 12) {
+    for (let i = 0; i < count; i += 1) {
+      MUZZLE_CLIP_BUF_A[i * 2] = cx + table[i * 2]! * r;
+      MUZZLE_CLIP_BUF_A[i * 2 + 1] = cy + table[i * 2 + 1]! * r;
+    }
+    emitClippedConvexPolyCanvas2D(fx, MUZZLE_CLIP_BUF_A, count);
+    return;
+  }
+  flushPendingMuzzleFillStyle(fx);
+  fx.beginPath!();
+  fx.moveTo!(firstX, firstY);
+  for (let i = 1; i < count; i += 1) {
+    fx.lineTo!(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+  }
+  fx.closePath?.();
+  fx.fillPath!();
+}
+
+function emitMuzzleArcStrip(
+  fx: MuzzleFlashGraphicsLike,
+  useFastTri: boolean,
+  cx: number,
+  cy: number,
+  cos: number,
+  sin: number,
+  perpX: number,
+  perpY: number,
+  scale: number,
+  lut: Float32Array,
+  padPx = 0,
+): void {
+  const count = lut.length >> 2;
+  if (count < 2 || !(scale > 0)) {
+    return;
+  }
+  const hasPad = padPx > 0;
+  let startTanX = 0;
+  let startTanY = 0;
+  let endTanX = 0;
+  let endTanY = 0;
+  if (hasPad) {
+    const sDx0 = cos * lut[0]! + perpX * lut[1]!;
+    const sDy0 = sin * lut[0]! + perpY * lut[1]!;
+    const sDx1 = cos * lut[4]! + perpX * lut[5]!;
+    const sDy1 = sin * lut[4]! + perpY * lut[5]!;
+    const stx = sDx1 - sDx0;
+    const sty = sDy1 - sDy0;
+    const stLen = Math.hypot(stx, sty);
+    if (stLen > 1e-6) {
+      startTanX = (stx / stLen) * padPx;
+      startTanY = (sty / stLen) * padPx;
+    }
+    const lastOff = (count - 1) * 4;
+    const prevOff = (count - 2) * 4;
+    const eDx0 = cos * lut[prevOff]! + perpX * lut[prevOff + 1]!;
+    const eDy0 = sin * lut[prevOff]! + perpY * lut[prevOff + 1]!;
+    const eDx1 = cos * lut[lastOff]! + perpX * lut[lastOff + 1]!;
+    const eDy1 = sin * lut[lastOff]! + perpY * lut[lastOff + 1]!;
+    const etx = eDx1 - eDx0;
+    const ety = eDy1 - eDy0;
+    const etLen = Math.hypot(etx, ety);
+    if (etLen > 1e-6) {
+      endTanX = (etx / etLen) * padPx;
+      endTanY = (ety / etLen) * padPx;
+    }
+  }
+  if (useFastTri || activeClipEnabled) {
+    // Disjoint convex radial quads: on WebGL uses fillClippedTriangle; on Canvas2D with clipBounds
+    // avoids non-convex C-shape Sutherland-Hodgman bridge artifacts while keeping strict zero overlap.
+    let pC = lut[0]!;
+    let pS = lut[1]!;
+    let pRIn = hasPad ? Math.max(0, lut[2]! * scale - padPx) : lut[2]! * scale;
+    let pROut = lut[3]! * scale + padPx;
+    const pDx = cos * pC + perpX * pS;
+    const pDy = sin * pC + perpY * pS;
+    let pInX = cx + pDx * pRIn - startTanX;
+    let pInY = cy + pDy * pRIn - startTanY;
+    let pOutX = cx + pDx * pROut - startTanX;
+    let pOutY = cy + pDy * pROut - startTanY;
+
+    for (let i = 1; i < count; i += 1) {
+      const off = i * 4;
+      pC = lut[off]!;
+      pS = lut[off + 1]!;
+      pRIn = hasPad ? Math.max(0, lut[off + 2]! * scale - padPx) : lut[off + 2]! * scale;
+      pROut = lut[off + 3]! * scale + padPx;
+      const dx = cos * pC + perpX * pS;
+      const dy = sin * pC + perpY * pS;
+      const isLast = hasPad && i === count - 1;
+      const nInX = cx + dx * pRIn + (isLast ? endTanX : 0);
+      const nInY = cy + dy * pRIn + (isLast ? endTanY : 0);
+      const nOutX = cx + dx * pROut + (isLast ? endTanX : 0);
+      const nOutY = cy + dy * pROut + (isLast ? endTanY : 0);
+      emitMuzzleQuad(fx, useFastTri, pInX, pInY, pOutX, pOutY, nOutX, nOutY, nInX, nInY);
+      pInX = nInX;
+      pInY = nInY;
+      pOutX = nOutX;
+      pOutY = nOutY;
+    }
+    return;
+  }
+
+  flushPendingMuzzleFillStyle(fx);
+  fx.beginPath!();
+  for (let i = 0; i < count; i += 1) {
+    const off = i * 4;
+    const c = lut[off]!;
+    const s = lut[off + 1]!;
+    const rOut = lut[off + 3]! * scale + padPx;
+    const ox = hasPad ? (i === 0 ? -startTanX : i === count - 1 ? endTanX : 0) : 0;
+    const oy = hasPad ? (i === 0 ? -startTanY : i === count - 1 ? endTanY : 0) : 0;
+    const wx = cx + (cos * c + perpX * s) * rOut + ox;
+    const wy = cy + (sin * c + perpY * s) * rOut + oy;
+    if (i === 0) {
+      fx.moveTo!(wx, wy);
+    } else {
+      fx.lineTo!(wx, wy);
+    }
+  }
+  for (let i = count - 1; i >= 0; i -= 1) {
+    const off = i * 4;
+    const c = lut[off]!;
+    const s = lut[off + 1]!;
+    const rIn = hasPad ? Math.max(0, lut[off + 2]! * scale - padPx) : lut[off + 2]! * scale;
+    const ox = hasPad ? (i === 0 ? -startTanX : i === count - 1 ? endTanX : 0) : 0;
+    const oy = hasPad ? (i === 0 ? -startTanY : i === count - 1 ? endTanY : 0) : 0;
+    const wx = cx + (cos * c + perpX * s) * rIn + ox;
+    const wy = cy + (sin * c + perpY * s) * rIn + oy;
+    fx.lineTo!(wx, wy);
+  }
+  fx.closePath?.();
+  fx.fillPath!();
+}
+
+function emitScatterPetal(
+  fx: MuzzleFlashGraphicsLike,
+  useFastTri: boolean,
+  mx: number,
+  my: number,
+  cos: number,
+  sin: number,
+  perpX: number,
+  perpY: number,
+  rootA: number,
+  rootL: number,
+  dirCos: number,
+  dirSin: number,
+  petalLen: number,
+  shoulderDist: number,
+  shoulderHalfW: number,
+): void {
+  // Perpendicular to (dirCos, dirSin) in local (axial, lateral) space is (-dirSin, dirCos).
+  const shCenterA = rootA + dirCos * shoulderDist;
+  const shCenterL = rootL + dirSin * shoulderDist;
+  emitMuzzleLocalQuad(
+    fx,
+    useFastTri,
+    mx,
+    my,
+    cos,
+    sin,
+    perpX,
+    perpY,
+    rootA,
+    rootL,
+    shCenterA - dirSin * shoulderHalfW,
+    shCenterL + dirCos * shoulderHalfW,
+    rootA + dirCos * petalLen,
+    rootL + dirSin * petalLen,
+    shCenterA + dirSin * shoulderHalfW,
+    shCenterL - dirCos * shoulderHalfW,
+  );
+}
+
+/**
+ * Renders an iconic, zero-GC, zero-strokePath bespoke procedural muzzle flash silhouette
+ * for each of the 6 canonical turret deliveries:
+ * - `rapid_stream` (`ashrain`): compact tight needle diamond + crisp central core
+ * - `pierce_slug` (`ridgebreaker`): heavy twin-baffle perpendicular side-port plumes + forward shock diamond
+ * - `breach_scatter` (`mawbore`): wide 3-petal radial scatter bloom (-22° / 0° / +22°)
+ * - `escalating_lance` (`ashlance`): 2.0x+ elongated narrow axial railgun spear + twin parallel side needles
+ * - `delayed_mortar` (`cinderlob`): thick cupped mortar blast crown + detached outer propellant halo ring
+ * - `returning_blade` (`tidereel`): swept asymmetric rotary launch crescent (twin directional spin arcs)
+ *
+ * Strictly preserves exact color/alpha parity, 7-tier Flash luminance monotonicity,
+ * WCAG 1.4.11 >= 3.19:1 vs #333845 in unthrottled Flash-OFF, and zero self-overlap
+ * (composited ΔL < 0.085 at every pixel) in cadence-throttled (!bright) mode.
+ */
+function emitMuzzleFlashSilhouette(
+  fx: MuzzleFlashGraphicsLike,
+  useFastTri: boolean,
+  delivery: TurretDelivery,
+  mx: number,
+  my: number,
+  cos: number,
+  sin: number,
+  perpX: number,
+  perpY: number,
+  t: number,
+  scale: number,
+  modeScale: number,
+  sm: number,
+  baseLen: number,
+  baseW: number,
+  pad: number,
+  bright: boolean,
+  smoothMorph: boolean,
+  isBackingPass: boolean,
+  backingCoreEnabled: boolean,
+  emitCore: boolean,
+  coreAlpha: number,
+  intensity: number,
+  inRedline: boolean,
+  resolvedBackColor: number,
+  resolvedBackAlpha: number,
+  checkClipPerDisk: boolean,
+): void {
+  switch (delivery) {
+    case 'pierce_slug': {
+      // Heavy twin-baffle muzzle brake blast: deep forward shock diamond + disjoint perpendicular side-port plumes
+      const tip = baseLen * 1.22;
+      const shoulderA = tip * 0.24;
+      const centerW = baseW * 0.56;
+      const back = -3.5 * sm;
+      emitMuzzleLocalQuad(
+        fx,
+        useFastTri,
+        mx,
+        my,
+        cos,
+        sin,
+        perpX,
+        perpY,
+        tip + pad,
+        0,
+        shoulderA,
+        centerW + pad,
+        back - pad,
+        0,
+        shoulderA,
+        -(centerW + pad),
+      );
+
+      // Disjoint twin side-port baffle plumes strictly outside |lat| >= centerW + 1.5 * sm
+      const portStartLat = centerW + 1.5 * sm;
+      const portEndLat = baseW * 1.98;
+      const portMidLat = portStartLat + (portEndLat - portStartLat) * 0.48;
+      const portRearMidLat = portStartLat + (portEndLat - portStartLat) * 0.44;
+      const portCenterA = 1.8 * sm;
+      const portFwdA = portCenterA + 5.2 * sm;
+      const portRearA = portCenterA - 4.4 * sm;
+      const portTipA = portCenterA - 1.6 * sm;
+      const pStart = pad > 0 ? Math.max(0, portStartLat - pad * 0.5) : portStartLat;
+      const pEnd = portEndLat + pad;
+      const pMid = portMidLat + pad * 0.25;
+      const pRearMid = portRearMidLat + pad * 0.25;
+
+      // +mPerp baffle plume
+      emitMuzzleLocalQuad(
+        fx,
+        useFastTri,
+        mx,
+        my,
+        cos,
+        sin,
+        perpX,
+        perpY,
+        portCenterA,
+        pStart,
+        portFwdA + pad,
+        pMid,
+        portTipA,
+        pEnd,
+        portRearA - pad,
+        pRearMid,
+      );
+      // -mPerp baffle plume
+      emitMuzzleLocalQuad(
+        fx,
+        useFastTri,
+        mx,
+        my,
+        cos,
+        sin,
+        perpX,
+        perpY,
+        portCenterA,
+        -pStart,
+        portFwdA + pad,
+        -pMid,
+        portTipA,
+        -pEnd,
+        portRearA - pad,
+        -pRearMid,
+      );
+
+      if (emitCore && coreAlpha > 0) {
+        setPendingFillStyle(
+          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
+          coreAlpha,
+        );
+        emitMuzzleLocalQuad(
+          fx,
+          useFastTri,
+          mx,
+          my,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          tip * 0.64,
+          0,
+          shoulderA * 0.85,
+          centerW * 0.5,
+          -1.5 * sm,
+          0,
+          shoulderA * 0.85,
+          -centerW * 0.5,
+        );
+        const glintLat = portStartLat + (portEndLat - portStartLat) * 0.36;
+        const glintHalfL = 3.2 * sm;
+        const glintHalfA = 1.8 * sm;
+        const glintA = portCenterA + 0.5 * sm;
+        emitMuzzleLocalQuad(
+          fx,
+          useFastTri,
+          mx,
+          my,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          glintA + glintHalfA,
+          glintLat,
+          glintA,
+          glintLat + glintHalfL,
+          glintA - glintHalfA,
+          glintLat,
+          glintA,
+          glintLat - glintHalfL,
+        );
+        emitMuzzleLocalQuad(
+          fx,
+          useFastTri,
+          mx,
+          my,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          glintA + glintHalfA,
+          -glintLat,
+          glintA,
+          -glintLat + glintHalfL,
+          glintA - glintHalfA,
+          -glintLat,
+          glintA,
+          -glintLat - glintHalfL,
+        );
+      }
+      break;
+    }
+
+    case 'breach_scatter': {
+      // Wide 3-petal radial scatter bloom (-22° / 0° / +22°), strictly separated by |lat| = 3.6 vs 4.8 * sm
+      const centerLen = 28.0 * sm;
+      const centerShA = 11.5 * sm;
+      const centerShW = 3.6 * sm;
+      emitMuzzleLocalQuad(
+        fx,
+        useFastTri,
+        mx,
+        my,
+        cos,
+        sin,
+        perpX,
+        perpY,
+        centerLen + pad,
+        0,
+        centerShA,
+        centerShW + pad,
+        1.0 * sm - pad,
+        0,
+        centerShA,
+        -(centerShW + pad),
+      );
+
+      const sideRootA = 0.8 * sm;
+      const sideRootL = 4.8 * sm;
+      const sideLen = 26.5 * sm;
+      const sideShDist = 11.2 * sm;
+      const sideShHalfW = 3.4 * sm;
+      // +22° petal
+      emitScatterPetal(
+        fx,
+        useFastTri,
+        mx,
+        my,
+        cos,
+        sin,
+        perpX,
+        perpY,
+        sideRootA - SCATTER_PETAL_COS * pad * 0.5,
+        sideRootL - SCATTER_PETAL_SIN * pad * 0.5,
+        SCATTER_PETAL_COS,
+        SCATTER_PETAL_SIN,
+        sideLen + pad * 1.5,
+        sideShDist + pad * 0.5,
+        sideShHalfW + pad,
+      );
+      // -22° petal
+      emitScatterPetal(
+        fx,
+        useFastTri,
+        mx,
+        my,
+        cos,
+        sin,
+        perpX,
+        perpY,
+        sideRootA - SCATTER_PETAL_COS * pad * 0.5,
+        -(sideRootL - SCATTER_PETAL_SIN * pad * 0.5),
+        SCATTER_PETAL_COS,
+        -SCATTER_PETAL_SIN,
+        sideLen + pad * 1.5,
+        sideShDist + pad * 0.5,
+        sideShHalfW + pad,
+      );
+
+      if (backingCoreEnabled) {
+        const coreCx = mx + cos * 3.0 * sm;
+        const coreCy = my + sin * 3.0 * sm;
+        const coreR = 3.4 * sm;
+        if (!checkClipPerDisk || muzzleDiskOverlapsClip(useFastTri, coreCx, coreCy, coreR, UNIT_CIRCLE_10)) {
+          // Back the bright breech core disk smoothly by intensity so 0%->1% stays continuous while 100% gets full backing
+          if (intensity < 1) {
+            setPendingFillStyle(resolvedBackColor, resolvedBackAlpha * intensity);
+          }
+          emitMuzzleDisk(fx, useFastTri, coreCx, coreCy, coreR + pad, UNIT_CIRCLE_10);
+        }
+      }
+
+      if (emitCore && coreAlpha > 0) {
+        setPendingFillStyle(
+          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
+          coreAlpha,
+        );
+        emitMuzzleLocalQuad(
+          fx,
+          useFastTri,
+          mx,
+          my,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          centerLen * 0.62,
+          0,
+          centerShA * 0.72,
+          centerShW * 0.52,
+          1.8 * sm,
+          0,
+          centerShA * 0.72,
+          -centerShW * 0.52,
+        );
+        emitScatterPetal(
+          fx,
+          useFastTri,
+          mx,
+          my,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          sideRootA + 1.0 * sm,
+          sideRootL + 0.4 * sm,
+          SCATTER_PETAL_COS,
+          SCATTER_PETAL_SIN,
+          sideLen * 0.56,
+          sideShDist * 0.58,
+          sideShHalfW * 0.48,
+        );
+        emitScatterPetal(
+          fx,
+          useFastTri,
+          mx,
+          my,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          sideRootA + 1.0 * sm,
+          -(sideRootL + 0.4 * sm),
+          SCATTER_PETAL_COS,
+          -SCATTER_PETAL_SIN,
+          sideLen * 0.56,
+          sideShDist * 0.58,
+          sideShHalfW * 0.48,
+        );
+        emitMuzzleDisk(fx, useFastTri, mx + cos * 3.0 * sm, my + sin * 3.0 * sm, 3.4 * sm, UNIT_CIRCLE_10);
+      }
+      break;
+    }
+
+    case 'escalating_lance': {
+      // 2.0x+ elongated narrow axial railgun spear + disjoint twin parallel rail-discharge side needles
+      const spearLen = baseLen * 2.12;
+      const spearShA = spearLen * 0.14;
+      const spearHalfW = baseW * 0.34;
+      const back = -3.5 * sm;
+      emitMuzzleLocalQuad(
+        fx,
+        useFastTri,
+        mx,
+        my,
+        cos,
+        sin,
+        perpX,
+        perpY,
+        spearLen + pad,
+        0,
+        spearShA,
+        spearHalfW + pad,
+        back - pad,
+        0,
+        spearShA,
+        -(spearHalfW + pad),
+      );
+
+      // Twin parallel rail-discharge side needles strictly outside |lat| >= spearHalfW + 1.55 * sm
+      const sideLat = spearHalfW + 3.0 * sm;
+      const needleHalfW = 1.45 * sm;
+      const needleFront = spearLen * 0.62;
+      const needleMid = spearLen * 0.2;
+      const needleBack = 2.0 * sm;
+      emitMuzzleLocalQuad(
+        fx,
+        useFastTri,
+        mx,
+        my,
+        cos,
+        sin,
+        perpX,
+        perpY,
+        needleFront + pad,
+        sideLat,
+        needleMid,
+        sideLat + needleHalfW + pad,
+        needleBack - pad,
+        sideLat,
+        needleMid,
+        sideLat - needleHalfW - pad,
+      );
+      emitMuzzleLocalQuad(
+        fx,
+        useFastTri,
+        mx,
+        my,
+        cos,
+        sin,
+        perpX,
+        perpY,
+        needleFront + pad,
+        -sideLat,
+        needleMid,
+        -sideLat + needleHalfW + pad,
+        needleBack - pad,
+        -sideLat,
+        needleMid,
+        -sideLat - needleHalfW - pad,
+      );
+
+      if (emitCore && coreAlpha > 0) {
+        setPendingFillStyle(
+          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
+          coreAlpha,
+        );
+        emitMuzzleLocalQuad(
+          fx,
+          useFastTri,
+          mx,
+          my,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          spearLen * 0.78,
+          0,
+          spearLen * 0.12,
+          spearHalfW * 0.46,
+          -1.5 * sm,
+          0,
+          spearLen * 0.12,
+          -spearHalfW * 0.46,
+        );
+        const sideCoreFront = needleFront * 0.72;
+        const sideCoreMid = needleMid * 0.95;
+        const sideCoreBack = 4.5 * sm;
+        const sideCoreHalfW = 0.65 * sm;
+        emitMuzzleLocalQuad(
+          fx,
+          useFastTri,
+          mx,
+          my,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          sideCoreFront,
+          sideLat,
+          sideCoreMid,
+          sideLat + sideCoreHalfW,
+          sideCoreBack,
+          sideLat,
+          sideCoreMid,
+          sideLat - sideCoreHalfW,
+        );
+        emitMuzzleLocalQuad(
+          fx,
+          useFastTri,
+          mx,
+          my,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          sideCoreFront,
+          -sideLat,
+          sideCoreMid,
+          -sideLat + sideCoreHalfW,
+          sideCoreBack,
+          -sideLat,
+          sideCoreMid,
+          -sideLat - sideCoreHalfW,
+        );
+      }
+      break;
+    }
+
+    case 'delayed_mortar': {
+      // Thick cupped mortar blast crown (upward crescent + detached concentric outer propellant halo ring)
+      const cx = mx + cos * 4.5 * sm;
+      const cy = my + sin * 4.5 * sm;
+      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_CRESCENT_OUTER_LUT, pad);
+      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_HALO_OUTER_LUT, pad);
+
+      if (backingCoreEnabled) {
+        const coreCx = mx + cos * 3.2 * sm;
+        const coreCy = my + sin * 3.2 * sm;
+        const coreR = 3.8 * sm;
+        if (!checkClipPerDisk || muzzleDiskOverlapsClip(useFastTri, coreCx, coreCy, coreR, UNIT_CIRCLE_10)) {
+          // Back the bright bore core disk smoothly by intensity so 0%->1% stays continuous while 100% gets full backing
+          if (intensity < 1) {
+            setPendingFillStyle(resolvedBackColor, resolvedBackAlpha * intensity);
+          }
+          emitMuzzleDisk(fx, useFastTri, coreCx, coreCy, coreR + pad, UNIT_CIRCLE_10);
+        }
+      }
+
+      if (emitCore && coreAlpha > 0) {
+        setPendingFillStyle(
+          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
+          coreAlpha,
+        );
+        emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_CRESCENT_CORE_LUT);
+        emitMuzzleDisk(fx, useFastTri, mx + cos * 3.2 * sm, my + sin * 3.2 * sm, 3.8 * sm, UNIT_CIRCLE_10);
+      }
+      break;
+    }
+
+    case 'returning_blade': {
+      // Swept asymmetric rotary launch crescent (twin curved directional sawblade release arcs)
+      const cx = mx + cos * 5.0 * sm + perpX * 1.5 * sm;
+      const cy = my + sin * 5.0 * sm + perpY * 1.5 * sm;
+      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_PRIMARY_OUTER_LUT, pad);
+      emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_SECONDARY_OUTER_LUT, pad);
+
+      if (emitCore && coreAlpha > 0) {
+        setPendingFillStyle(
+          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
+          coreAlpha,
+        );
+        emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_PRIMARY_CORE_LUT);
+        emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, BLADE_SECONDARY_CORE_LUT);
+      }
+      break;
+    }
+
+    case 'rapid_stream':
+    default: {
+      if (smoothMorph && !bright && !isBackingPass) {
+        // Cadence-throttled (!bright) rapid_stream preserves exact 10-gon calm ember silhouette (8 tris, 0 self-overlap)
+        emitMuzzleDisk(
+          fx,
+          useFastTri,
+          mx + cos * 5,
+          my + sin * 5,
+          (4 * t + 2) * scale,
+          UNIT_CIRCLE_10,
+        );
+        break;
+      }
+      // Compact tight high-cadence needle diamond + crisp central core (keeps 8.9/s sightlines clean)
+      const tip = baseLen * 0.86;
+      const shoulderA = tip * 0.14;
+      const halfW = baseW * 0.62;
+      const back = -3.2 * sm;
+      emitMuzzleLocalQuad(
+        fx,
+        useFastTri,
+        mx,
+        my,
+        cos,
+        sin,
+        perpX,
+        perpY,
+        tip + pad,
+        0,
+        shoulderA,
+        halfW + pad,
+        back - pad,
+        0,
+        shoulderA,
+        -(halfW + pad),
+      );
+
+      if (emitCore && coreAlpha > 0) {
+        setPendingFillStyle(
+          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
+          coreAlpha,
+        );
+        emitMuzzleDisk(
+          fx,
+          useFastTri,
+          mx + cos * 3.8 * sm,
+          my + sin * 3.8 * sm,
+          (4.2 * t + 1.8) * scale * (smoothMorph ? modeScale : 1),
+          UNIT_CIRCLE_10,
+        );
+      }
+      break;
+    }
+  }
+}
+
+export function drawTurretMuzzleFlash(
+  fx: MuzzleFlashGraphicsLike,
+  options: TurretMuzzleFlashOptions,
+): void {
+  const mx = options.x;
+  const my = options.y;
+  const angle = options.angle;
+  const rawProgress = options.progress;
+  const scale = options.scale;
+  const rawIntensity = options.flashIntensity;
+  const bright = Boolean(options.bright);
+  const flashVisible = Boolean(options.flashVisible);
+
+  if (
+    !Number.isFinite(mx) ||
+    !Number.isFinite(my) ||
+    !Number.isFinite(angle) ||
+    !Number.isFinite(rawProgress) ||
+    !Number.isFinite(scale) ||
+    (flashVisible && bright && !Number.isFinite(rawIntensity)) ||
+    !(rawProgress > 0) ||
+    !(scale > 0)
+  ) {
+    return;
+  }
+
+  const clip = options.clipBounds;
+  let useClip = false;
+  let cMinX = 0;
+  let cMaxX = 0;
+  let cMinY = 0;
+  let cMaxY = 0;
+  if (clip !== undefined) {
+    if (
+      !Number.isFinite(clip.minX) ||
+      !Number.isFinite(clip.maxX) ||
+      !Number.isFinite(clip.minY) ||
+      !Number.isFinite(clip.maxY) ||
+      !(clip.minX < clip.maxX) ||
+      !(clip.minY < clip.maxY)
+    ) {
+      return;
+    }
+    useClip = true;
+    cMinX = clip.minX;
+    cMaxX = clip.maxX;
+    cMinY = clip.minY;
+    cMaxY = clip.maxY;
+  }
+
+  const useFastTri = typeof fx.fillTriangle === 'function';
+  if (
+    !useFastTri &&
+    (typeof fx.beginPath !== 'function' ||
+      typeof fx.moveTo !== 'function' ||
+      typeof fx.lineTo !== 'function' ||
+      typeof fx.fillPath !== 'function')
+  ) {
+    return;
+  }
+
+  const t = rawProgress > 1 ? 1 : rawProgress;
+  const intensity = flashVisible && bright ? clamp01(rawIntensity) : 0;
+  const inRedline = Boolean(options.inRedline);
+  const isBrightFlash = flashVisible && intensity > 0 && bright;
+  const isBackingPass = options.passMode === 'backing';
+  if (isBackingPass && !bright) {
+    return;
+  }
+  const pad = isBackingPass
+    ? options.backingPadPx !== undefined
+      ? Number.isFinite(options.backingPadPx) && options.backingPadPx >= 0
+        ? options.backingPadPx
+        : 0
+      : 2
+    : 0;
+  const emitCore = !isBackingPass && isBrightFlash;
+  const backingCoreEnabled =
+    isBackingPass &&
+    isBrightFlash &&
+    (options.coreAlphaOverride === undefined ||
+      (Number.isFinite(options.coreAlphaOverride) && options.coreAlphaOverride > 0));
+  let coreAlpha = 0;
+  if (emitCore) {
+    if (options.coreAlphaOverride !== undefined) {
+      coreAlpha =
+        Number.isFinite(options.coreAlphaOverride) && options.coreAlphaOverride > 0
+          ? clamp01(options.coreAlphaOverride)
+          : 0;
+    } else {
+      coreAlpha = (0.52 + 0.44 * intensity) * t;
+    }
+  }
+
+  const prevClipEnabled = activeClipEnabled;
+  const prevClipMinX = activeClipMinX;
+  const prevClipMaxX = activeClipMaxX;
+  const prevClipMinY = activeClipMinY;
+  const prevClipMaxY = activeClipMaxY;
+  const prevPendingActive = pendingStyleActive;
+  const prevPendingColor = pendingStyleColor;
+  const prevPendingAlpha = pendingStyleAlpha;
+  activeClipEnabled = useClip;
+  activeClipMinX = cMinX;
+  activeClipMaxX = cMaxX;
+  activeClipMinY = cMinY;
+  activeClipMaxY = cMaxY;
+  pendingStyleActive = false;
+  try {
+
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const perpX = -sin;
+  const perpY = cos;
+  const smoothMorph = Boolean(options.smoothMorph);
+
+  const modeScale = smoothMorph
+    ? bright
+      ? MUZZLE_FLASH_OFF_SIZE_SCALE + (1 - MUZZLE_FLASH_OFF_SIZE_SCALE) * intensity
+      : MUZZLE_FLASH_OFF_SIZE_SCALE
+    : isBrightFlash
+      ? 1
+      : MUZZLE_FLASH_OFF_SIZE_SCALE;
+  const pulse = 0.31 + 0.69 * t;
+  const sm = scale * modeScale * pulse;
+  const baseLen = (18 * t + 8) * scale * modeScale;
+  const baseW = (8 * t + 3) * scale * modeScale;
+  const isRapidThrottledDisk =
+    smoothMorph &&
+    !bright &&
+    !isBackingPass &&
+    options.delivery !== 'pierce_slug' &&
+    options.delivery !== 'breach_scatter' &&
+    options.delivery !== 'escalating_lance' &&
+    options.delivery !== 'delayed_mortar' &&
+    options.delivery !== 'returning_blade';
+  const baseReach = baseLen * 2.5 + baseW + pad * 2;
+  const maxReach = isRapidThrottledDisk ? Math.max(baseReach, 5 + (4 * t + 2) * scale) : baseReach;
+  if (
+    !Number.isFinite(sm) ||
+    !Number.isFinite(maxReach) ||
+    !Number.isFinite(mx + maxReach) ||
+    !Number.isFinite(mx - maxReach) ||
+    !Number.isFinite(my + maxReach) ||
+    !Number.isFinite(my - maxReach) ||
+    (useClip &&
+      (mx + maxReach <= cMinX ||
+        mx - maxReach >= cMaxX ||
+        my + maxReach <= cMinY ||
+        my - maxReach >= cMaxY))
+  ) {
+    return;
+  }
+
+  // 1. Resolve exact backing / outer / ember color & alpha BEFORE any geometry (fail-closed on non-finite/non-positive overrides; flushed lazily on first visible primitive)
+  let resolvedBackColor = 0x0d1015;
+  let resolvedBackAlpha = 0;
+  let outerColor = 0;
+  let outerAlpha = 0;
+  if (isBackingPass) {
+    if (options.backingColor !== undefined) {
+      if (!Number.isFinite(options.backingColor)) {
+        return;
+      }
+      resolvedBackColor = options.backingColor;
+    }
+    if (options.backingAlpha !== undefined) {
+      if (!Number.isFinite(options.backingAlpha) || !(options.backingAlpha > 0)) {
+        return;
+      }
+      resolvedBackAlpha = clamp01(options.backingAlpha);
+    } else {
+      resolvedBackAlpha = (0.88 + 0.02 * intensity) * t;
+    }
+    if (!(resolvedBackAlpha > 0)) {
+      return;
+    }
+  } else {
+    if (options.outerColorOverride !== undefined) {
+      if (!Number.isFinite(options.outerColorOverride)) {
+        return;
+      }
+      outerColor = options.outerColorOverride;
+    } else if (isBrightFlash) {
+      outerColor = inRedline ? MUZZLE_OUTER_REDLINE_HEX : MUZZLE_OUTER_NORMAL_HEX;
+    } else {
+      outerColor = inRedline ? MUZZLE_EMBER_REDLINE_HEX : MUZZLE_EMBER_NORMAL_HEX;
+    }
+    if (options.outerAlphaOverride !== undefined) {
+      if (!Number.isFinite(options.outerAlphaOverride) || !(options.outerAlphaOverride > 0)) {
+        return;
+      }
+      outerAlpha = clamp01(options.outerAlphaOverride);
+    } else if (isBrightFlash) {
+      outerAlpha = (inRedline ? 0.88 + 0.08 * intensity : 0.72 + 0.24 * intensity) * t;
+    } else {
+      const baseAlpha = bright ? (inRedline ? 0.82 : 0.76) : 0.35;
+      outerAlpha = baseAlpha * t;
+    }
+    if (!(outerAlpha > 0)) {
+      return;
+    }
+  }
+
+  const fullyInsideClip =
+    !useClip ||
+    (mx - maxReach >= cMinX &&
+      mx + maxReach <= cMaxX &&
+      my - maxReach >= cMinY &&
+      my + maxReach <= cMaxY);
+
+  // Grazing-clip guard: when passMode === 'backing' straddles clipBounds, verify unpadded foreground (pad = 0)
+  // actually survives clipBounds before emitting any #0d1015 dark backing (zero orphan dark smear, zero GC).
+  if (isBackingPass && useClip && !fullyInsideClip) {
+    muzzleProbeHit = false;
+    pendingStyleActive = false;
+    emitMuzzleFlashSilhouette(
+      MUZZLE_PROBE_GFX,
+      useFastTri,
+      options.delivery,
+      mx,
+      my,
+      cos,
+      sin,
+      perpX,
+      perpY,
+      t,
+      scale,
+      modeScale,
+      sm,
+      baseLen,
+      baseW,
+      0,
+      bright,
+      smoothMorph,
+      false,
+      false,
+      backingCoreEnabled,
+      backingCoreEnabled ? 1 : 0,
+      intensity,
+      inRedline,
+      resolvedBackColor,
+      resolvedBackAlpha,
+      false,
+    );
+    pendingStyleActive = false;
+    if (!muzzleProbeHit) {
+      return;
+    }
+  }
+
+  if (isBackingPass) {
+    setPendingFillStyle(resolvedBackColor, resolvedBackAlpha);
+  } else {
+    setPendingFillStyle(outerColor, outerAlpha);
+  }
+
+  // 2. Emit strictly non-overlapping outer silhouette per turret delivery (zero self-overlap in !bright mode)
+  emitMuzzleFlashSilhouette(
+    fx,
+    useFastTri,
+    options.delivery,
+    mx,
+    my,
+    cos,
+    sin,
+    perpX,
+    perpY,
+    t,
+    scale,
+    modeScale,
+    sm,
+    baseLen,
+    baseW,
+    pad,
+    bright,
+    smoothMorph,
+    isBackingPass,
+    backingCoreEnabled,
+    emitCore,
+    coreAlpha,
+    intensity,
+    inRedline,
+    resolvedBackColor,
+    resolvedBackAlpha,
+    isBackingPass && useClip && !fullyInsideClip,
+  );
+  } finally {
+    activeClipEnabled = prevClipEnabled;
+    activeClipMinX = prevClipMinX;
+    activeClipMaxX = prevClipMaxX;
+    activeClipMinY = prevClipMinY;
+    activeClipMaxY = prevClipMaxY;
+    pendingStyleActive = prevPendingActive;
+    pendingStyleColor = prevPendingColor;
+    pendingStyleAlpha = prevPendingAlpha;
   }
 }

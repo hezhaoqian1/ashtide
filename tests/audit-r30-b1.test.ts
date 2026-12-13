@@ -1,7 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RenderInterpolationTracker } from '../src/game/renderInterpolation.ts';
+import {
+  RenderInterpolationTracker,
+  lerpAngleRad,
+  lerpScalar,
+} from '../src/game/renderInterpolation.ts';
 import {
   DEFAULT_ACCESSIBILITY,
   DEFAULT_FEEL_CONFIG,
@@ -512,5 +516,110 @@ describe('R30-B1 Pure-Module Quality & Zero-GC Audit Regressions', () => {
     nullPool.setBounds({ left: 50, right: 490, top: 160, bottom: 780, orientation: 'vertical' });
     expect(nullPool.bounds).toBe(nullPoolRef);
     expect(nullPool.bounds!.top).toBe(160);
+  });
+
+  it('[R19-AUD-2] lerpScalar and lerpAngleRad stay finite when curr - prev overflows IEEE-754', () => {
+    expect(lerpScalar(-1e308, 1e308, 0)).toBe(-1e308);
+    expect(lerpScalar(-1e308, 1e308, 0.5)).toBe(0);
+    expect(lerpScalar(-1e308, 1e308, 1)).toBe(1e308);
+    expect(lerpScalar(Number.MAX_VALUE, Number.MAX_VALUE, 0.5)).toBe(Number.MAX_VALUE);
+
+    expect(lerpAngleRad(-1e308, 1e308, 0)).toBe(-1e308);
+    expect(lerpAngleRad(-1e308, 1e308, 1)).toBe(1e308);
+    expect(Number.isFinite(lerpAngleRad(-1e308, 1e308, 0.5))).toBe(true);
+    expect(lerpAngleRad(-0.5, 0.5, 0.5)).toBeCloseTo(0, 8);
+  });
+
+  it('[C4b · P1/P2] RenderInterpolationTracker.getAsherPos and getProjectilePos match lerpScalar bit-for-bit across overflow, boundary alpha, non-exact IEEE-754 endpoints, signed-zero, and non-finite inputs', () => {
+    const tracker = new RenderInterpolationTracker();
+    const out = { x: 0, y: 0 };
+
+    const coordPairs: ReadonlyArray<readonly [number, number]> = [
+      // [R19-AUD-2] IEEE-754 difference overflow pairs
+      [-1e308, 1e308],
+      [1e308, -1e308],
+      [Number.MAX_VALUE, Number.MAX_VALUE],
+      [-Number.MAX_VALUE, Number.MAX_VALUE],
+      // Ordinary highway coordinates where prev + (curr - prev) * 1 !== curr in IEEE-754
+      [500, 100.7],
+      [780, 100.1],
+      [100, 0.1],
+      [1e16, 1],
+      [0.1, 0.3],
+      // Signed-zero parity pairs
+      [-0, -0],
+      [-0, 0],
+      [0, -0],
+      [-0, 10],
+      [10, -0],
+      [-0, -Number.MIN_VALUE],
+      // Non-finite fallback pairs
+      [Number.NaN, 50],
+      [50, Number.NaN],
+      [Number.POSITIVE_INFINITY, 50],
+      [50, Number.NEGATIVE_INFINITY],
+      [Number.NaN, Number.NaN],
+    ];
+
+    const alphas: ReadonlyArray<number> = [
+      -0.5,
+      -0,
+      0,
+      0.25,
+      0.5,
+      0.75,
+      0.9999999999999999,
+      1,
+      1.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ];
+
+    for (let i = 0; i < coordPairs.length; i += 1) {
+      const [px, cx] = coordPairs[i]!;
+      const [py, cy] = coordPairs[(i + 5) % coordPairs.length]!;
+
+      const asher = makeMockAsher(1000 + i, px, py);
+      const proj = makeMockProjectile(2000 + i, px, py);
+      tracker.captureBeforeTick(makeMockSim([asher], [proj]));
+
+      asher.x = cx;
+      asher.y = cy;
+      proj.x = cx;
+      proj.y = cy;
+
+      for (const alpha of alphas) {
+        const expX = lerpScalar(px, cx, alpha);
+        const expY = lerpScalar(py, cy, alpha);
+
+        tracker.getAsherPos(asher, alpha, out);
+        expect(
+          Object.is(out.x, expX),
+          `getAsherPos.x mismatch for (${Object.is(px, -0) ? '-0' : px}, ${Object.is(cx, -0) ? '-0' : cx}, alpha=${alpha}): got ${Object.is(out.x, -0) ? '-0' : out.x}, expected ${Object.is(expX, -0) ? '-0' : expX}`,
+        ).toBe(true);
+        expect(
+          Object.is(out.y, expY),
+          `getAsherPos.y mismatch for (${Object.is(py, -0) ? '-0' : py}, ${Object.is(cy, -0) ? '-0' : cy}, alpha=${alpha}): got ${Object.is(out.y, -0) ? '-0' : out.y}, expected ${Object.is(expY, -0) ? '-0' : expY}`,
+        ).toBe(true);
+
+        if (Number.isFinite(px) && Number.isFinite(cx)) {
+          const loX = Math.min(px, cx);
+          const hiX = Math.max(px, cx);
+          expect(out.x).toBeGreaterThanOrEqual(loX);
+          expect(out.x).toBeLessThanOrEqual(hiX);
+        }
+
+        tracker.getProjectilePos(proj, alpha, out);
+        expect(
+          Object.is(out.x, expX),
+          `getProjectilePos.x mismatch for (${Object.is(px, -0) ? '-0' : px}, ${Object.is(cx, -0) ? '-0' : cx}, alpha=${alpha}): got ${Object.is(out.x, -0) ? '-0' : out.x}, expected ${Object.is(expX, -0) ? '-0' : expX}`,
+        ).toBe(true);
+        expect(
+          Object.is(out.y, expY),
+          `getProjectilePos.y mismatch for (${Object.is(py, -0) ? '-0' : py}, ${Object.is(cy, -0) ? '-0' : cy}, alpha=${alpha}): got ${Object.is(out.y, -0) ? '-0' : out.y}, expected ${Object.is(expY, -0) ? '-0' : expY}`,
+        ).toBe(true);
+      }
+    }
   });
 });

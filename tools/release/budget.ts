@@ -18,28 +18,32 @@ export interface BundleBudgetLimits {
   readonly requiredChunkPrefixes: readonly string[];
 }
 
-export const DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES = 2_400 * 1024;
+export const DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES = 2_650 * 1024;
 
 export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
-  // Guardrails calibrated against github/main@2db2de16 + Phaser Slim Round-4A Batch 2 4-chunk build
-  // (~2.53 MB raw / ~700 KB gzip L9 / ~715 KB zip; phaser-engine ~354.8 KB raw / 93.4 KB gz9 / 75.9 KiB br11
-  // after pruning FX/Utility pipelines, atlas parsers, DynamicTexture, GenerateTexture, AnimationManager,
-  // math/index.js 3D/easing, Camera2D effects, Matrix4/Vector3 3D, Device Video/Audio/DebugHeader,
-  // PathFollower/Texture components, BitmapMask/GeometryMask, Utils.Array matrix/unused helpers,
-  // DataManager, CacheManager, KeyCombo, Snapshot & Geom Circle/Ellipse/Triangle):
-  // leaves ~20% feature-growth headroom on game chunks while immediately catching regressions back to
-  // Round-4A Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), Round-1 (~528 KB), or full stock Phaser (~1.19 MB).
-  maxTotalRawBytes: 3_100_000,
-  maxTotalGzipBytes: 860_000,
+  // Guardrails calibrated against full-roster github/main@f2700fdf (#460) + Phaser Slim Round-4E
+  // 7-chunk zero-cycle build (phaser-engine, game-audio, game-data, game-sim, game-render, game-ui,
+  // index; dist raw ~3,075 KB / gz9 ~840 KB, leaving ~375 KB raw / ~100 KB gz headroom for full
+  // 8-team feature expansion including dev-art telegraph wiring, 8/8 dev-combat, and Batch 4 50->60
+  // cards while keeping every single JS chunk strictly <= 1024 KiB, index.html <= 12 KiB, and
+  // phaser-engine strictly locked <= 314 KiB [-73.5% vs stock Phaser]):
+  // immediately catches chunk-collapse regressions or Phaser regressions back to Round-4D (~333 KB),
+  // Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB),
+  // Round-3 (~394 KB), Round-2 (~456 KB), Round-1 (~528 KB), or full stock Phaser (~1.19 MB).
+  maxTotalRawBytes: 3_450_000,
+  maxTotalGzipBytes: 940_000,
   maxSingleJsChunkBytes: 1_024 * 1024,
-  maxPhaserChunkBytes: 360 * 1024,
-  maxIndexHtmlBytes: 24 * 1024,
-  maxZipBytes: 880 * 1024,
+  maxPhaserChunkBytes: 314 * 1024,
+  maxIndexHtmlBytes: 12 * 1024,
+  maxZipBytes: 960 * 1024,
   requiredChunkPrefixes: Object.freeze([
     'assets/index-',
     'assets/phaser-engine-',
     'assets/game-sim-',
+    'assets/game-data-',
+    'assets/game-audio-',
     'assets/game-render-',
+    'assets/game-ui-',
   ]),
 });
 

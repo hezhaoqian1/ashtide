@@ -13,7 +13,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
-import { isAsciiWhitespace, scanHtmlDocument } from './html-scanner.ts';
+import { decodeBasicHtmlEntities, isAsciiWhitespace, scanHtmlDocument } from './html-scanner.ts';
 import {
   inspectPathColonAndReservedDevice,
   WINDOWS_DEVICE_PREFIX_REGEX,
@@ -408,7 +408,10 @@ function auditHtmlAttributeUrl(
         tagName === 'audio' ||
         tagName === 'iframe' ||
         tagName === 'embed')) ||
-    (tagName === 'link' && attrName === 'href');
+    (tagName === 'link' && attrName === 'href') ||
+    ((attrName === 'xlink:href' || attrName === 'href') &&
+      (tagName === 'script' || tagName === 'image' || tagName === 'use' || tagName === 'feimage')) ||
+    (tagName === 'object' && attrName === 'data');
   const isRelativeAssetsPath =
     rawRef.startsWith('./assets/') ||
     rawRef.startsWith('assets/') ||
@@ -419,13 +422,14 @@ function auditHtmlAttributeUrl(
     if (tagName === 'script' && attrName === 'src') {
       errors.push('Empty src attribute on <script> tag');
     } else if (tagName === 'link' && attrName === 'href') {
-      const relTokens = (attrs.get('rel') ?? '')
+      const decodedRel = decodeBasicHtmlEntities(attrs.get('rel') ?? '', true);
+      const relTokens = decodedRel
         .trim()
         .toLowerCase()
         .split(/\s+/)
         .filter((token) => token.length > 0);
       if (relTokens.some((token) => ASSET_LINK_REL_TOKENS.has(token))) {
-        errors.push(`Empty href attribute on <link rel="${attrs.get('rel') ?? ''}"> tag`);
+        errors.push(`Empty href attribute on <link rel="${decodedRel}"> tag`);
       }
     }
     return;
@@ -464,8 +468,190 @@ function auditInlineScriptBody(body: string, errors: string[]): void {
   }
 }
 
+function isCssHexDigit(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 70) ||
+    (code >= 97 && code <= 102)
+  );
+}
+
+function isCssIdentStartChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code >= 0x80
+  );
+}
+
+function isCssIdentChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 45 ||
+    code >= 0x80
+  );
+}
+
+function isCssValidEscape(css: string, pos: number): boolean {
+  return pos < css.length && css[pos] === '\\' && (pos + 1 >= css.length || css[pos + 1] !== '\n');
+}
+
+function isCssIdentStartAt(css: string, pos: number): boolean {
+  if (pos >= css.length) {
+    return false;
+  }
+  const ch = css[pos]!;
+  if (ch === '-') {
+    const next = css[pos + 1];
+    if (next === undefined) {
+      return false;
+    }
+    return next === '-' || isCssIdentStartChar(next) || isCssValidEscape(css, pos + 1);
+  }
+  return isCssIdentStartChar(ch) || isCssValidEscape(css, pos);
+}
+
+// CSS Syntax Level 3 §4.3.7: consume an escaped code point starting right after '\'.
+function consumeCssEscape(css: string, afterBackslash: number): { readonly ch: string; readonly nextPos: number } {
+  const len = css.length;
+  if (afterBackslash >= len) {
+    return { ch: '\uFFFD', nextPos: len };
+  }
+  if (isCssHexDigit(css[afterBackslash]!)) {
+    let end = afterBackslash + 1;
+    while (end < len && end - afterBackslash < 6 && isCssHexDigit(css[end]!)) {
+      end += 1;
+    }
+    const codePoint = Number.parseInt(css.slice(afterBackslash, end), 16);
+    if (end < len && (css[end] === ' ' || css[end] === '\t' || css[end] === '\n')) {
+      end += 1;
+    }
+    const decoded =
+      codePoint === 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)
+        ? '\uFFFD'
+        : String.fromCodePoint(codePoint);
+    return { ch: decoded, nextPos: end };
+  }
+  return { ch: css[afterBackslash]!, nextPos: afterBackslash + 1 };
+}
+
+function consumeCssIdent(css: string, start: number): { readonly value: string; readonly nextPos: number } {
+  const len = css.length;
+  let i = start;
+  let value = '';
+  while (i < len) {
+    const ch = css[i]!;
+    if (isCssIdentChar(ch)) {
+      value += ch;
+      i += 1;
+      continue;
+    }
+    if (isCssValidEscape(css, i)) {
+      const esc = consumeCssEscape(css, i + 1);
+      value += esc.ch;
+      i = esc.nextPos;
+      continue;
+    }
+    break;
+  }
+  return { value, nextPos: i };
+}
+
+// CSS Syntax Level 3 §4.3.5: consume a <string-token> starting at the opening quote.
+function consumeCssString(
+  css: string,
+  start: number,
+): { readonly value: string; readonly bad: boolean; readonly nextPos: number } {
+  const len = css.length;
+  const quote = css[start]!;
+  let i = start + 1;
+  let value = '';
+  while (i < len) {
+    const ch = css[i]!;
+    if (ch === quote) {
+      return { value, bad: false, nextPos: i + 1 };
+    }
+    if (ch === '\n') {
+      return { value, bad: true, nextPos: i };
+    }
+    if (ch === '\\') {
+      if (i + 1 >= len) {
+        return { value, bad: false, nextPos: len };
+      }
+      if (css[i + 1] === '\n') {
+        // Escaped newline in CSS string is a line continuation (ignored)
+        i += 2;
+        continue;
+      }
+      const esc = consumeCssEscape(css, i + 1);
+      value += esc.ch;
+      i = esc.nextPos;
+      continue;
+    }
+    value += ch;
+    i += 1;
+  }
+  return { value, bad: false, nextPos: len };
+}
+
+// CSS Syntax Level 3 §4.3.6 & §4.3.14: consume an unquoted <url-token> starting after leading
+// whitespace of `url(`, honoring valid CSS escapes even when recovering <bad-url-token> remnants.
+function consumeCssUnquotedUrl(
+  css: string,
+  start: number,
+): { readonly value: string; readonly bad: boolean; readonly nextPos: number } {
+  const len = css.length;
+  let i = start;
+  let value = '';
+  let bad = false;
+  let sawTrailingWs = false;
+  while (i < len) {
+    const ch = css[i]!;
+    if (ch === ')') {
+      return { value, bad, nextPos: i + 1 };
+    }
+    if (ch === '\\') {
+      if (isCssValidEscape(css, i)) {
+        const esc = consumeCssEscape(css, i + 1);
+        if (sawTrailingWs || bad) {
+          bad = true;
+        } else {
+          value += esc.ch;
+        }
+        i = esc.nextPos;
+      } else {
+        bad = true;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\n') {
+      sawTrailingWs = true;
+      i += 1;
+      continue;
+    }
+    if (sawTrailingWs || bad || ch === '"' || ch === "'" || ch === '(') {
+      bad = true;
+      i += 1;
+      continue;
+    }
+    value += ch;
+    i += 1;
+  }
+  return { value, bad, nextPos: len };
+}
+
 function auditInlineStyleBody(body: string, resolvedDist: string, errors: string[]): void {
-  const stripped = body.replace(/\/\*[\s\S]*?\*\//g, '');
+  // CSS Syntax Level 3 §3.3 preprocessing normalizes CRLF / CR / FF to LF before tokenization
+  const css = body.replace(/\r\n?|\f/g, '\n');
+  const len = css.length;
 
   const checkStyleRef = (rawUrl: string, kind: 'url' | '@import'): void => {
     const trimmed = rawUrl.trim();
@@ -493,20 +679,105 @@ function auditInlineStyleBody(body: string, resolvedDist: string, errors: string
     verifyRelativeDistFile(trimmed, resolvedDist, errors);
   };
 
-  const urlRegex = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^'")\s]+))\s*\)/gi;
-  let urlMatch: RegExpExecArray | null = urlRegex.exec(stripped);
-  while (urlMatch !== null) {
-    const rawUrl = urlMatch[1] ?? urlMatch[2] ?? urlMatch[3] ?? '';
-    checkStyleRef(rawUrl, 'url');
-    urlMatch = urlRegex.exec(stripped);
-  }
+  let i = 0;
+  let expectImportString = false;
 
-  const bareImportRegex = /@import\s+(?:"([^"]*)"|'([^']*)')/gi;
-  let importMatch: RegExpExecArray | null = bareImportRegex.exec(stripped);
-  while (importMatch !== null) {
-    const rawUrl = importMatch[1] ?? importMatch[2] ?? '';
-    checkStyleRef(rawUrl, '@import');
-    importMatch = bareImportRegex.exec(stripped);
+  while (i < len) {
+    const ch = css[i]!;
+
+    // CSS comments (skipped without resetting @import expectation)
+    if (ch === '/' && i + 1 < len && css[i + 1] === '*') {
+      const closeIdx = css.indexOf('*/', i + 2);
+      i = closeIdx >= 0 ? closeIdx + 2 : len;
+      continue;
+    }
+
+    // CSS whitespace (skipped without resetting @import expectation)
+    if (ch === ' ' || ch === '\t' || ch === '\n') {
+      i += 1;
+      continue;
+    }
+
+    // CSS <string-token>: ONLY audited when directly following @import (never in content:"url(...)")
+    if (ch === '"' || ch === "'") {
+      const str = consumeCssString(css, i);
+      if (expectImportString && !str.bad) {
+        checkStyleRef(str.value, '@import');
+      }
+      expectImportString = false;
+      i = str.nextPos;
+      continue;
+    }
+
+    // CSS <at-keyword-token> (e.g. @import, @\69mport)
+    if (ch === '@' && isCssIdentStartAt(css, i + 1)) {
+      const ident = consumeCssIdent(css, i + 1);
+      expectImportString = ident.value.toLowerCase() === 'import';
+      i = ident.nextPos;
+      continue;
+    }
+
+    // CSS <hash-token> (e.g. #url(...)) must not misparse ident tail as url(...)
+    if (
+      ch === '#' &&
+      i + 1 < len &&
+      (isCssIdentChar(css[i + 1]!) || isCssValidEscape(css, i + 1))
+    ) {
+      expectImportString = false;
+      i = consumeCssIdent(css, i + 1).nextPos;
+      continue;
+    }
+
+    // CSS numeric/dimension tokens (e.g. 1url(...)) must not misparse trailing unit ident as url(...)
+    if (
+      (ch >= '0' && ch <= '9') ||
+      (ch === '.' && i + 1 < len && css[i + 1]! >= '0' && css[i + 1]! <= '9')
+    ) {
+      expectImportString = false;
+      while (i < len && css[i]! >= '0' && css[i]! <= '9') {
+        i += 1;
+      }
+      if (i < len && css[i] === '.' && i + 1 < len && css[i + 1]! >= '0' && css[i + 1]! <= '9') {
+        i += 1;
+        while (i < len && css[i]! >= '0' && css[i]! <= '9') {
+          i += 1;
+        }
+      }
+      if (isCssIdentStartAt(css, i)) {
+        i = consumeCssIdent(css, i).nextPos;
+      }
+      continue;
+    }
+
+    // CSS <ident-token> / <function-token> / <url-token>
+    if (isCssIdentStartAt(css, i)) {
+      const ident = consumeCssIdent(css, i);
+      i = ident.nextPos;
+      expectImportString = false;
+      if (ident.value.toLowerCase() === 'url' && i < len && css[i] === '(') {
+        i += 1;
+        while (i < len && (css[i] === ' ' || css[i] === '\t' || css[i] === '\n')) {
+          i += 1;
+        }
+        if (i < len && (css[i] === '"' || css[i] === "'")) {
+          const str = consumeCssString(css, i);
+          if (!str.bad) {
+            checkStyleRef(str.value, 'url');
+          }
+          i = str.nextPos;
+        } else {
+          const unquoted = consumeCssUnquotedUrl(css, i);
+          if (!unquoted.bad) {
+            checkStyleRef(unquoted.value, 'url');
+          }
+          i = unquoted.nextPos;
+        }
+      }
+      continue;
+    }
+
+    expectImportString = false;
+    i += 1;
   }
 }
 
@@ -534,11 +805,13 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
   let foundVersionMeta = false;
 
   scanHtmlDocument(rawHtml, {
-    onOpenTag(openTag, inForeignContent) {
+    onOpenTag(openTag, inForeignContent, _contextDepth, inTemplate) {
       const { tagName, attrs } = openTag;
-      if (!inForeignContent && tagName === 'meta') {
-        const metaName = attrs.get('name')?.trim().toLowerCase();
-        const metaContent = attrs.get('content')?.trim() ?? '';
+      if (!inForeignContent && !inTemplate && tagName === 'meta') {
+        const metaName = decodeBasicHtmlEntities(attrs.get('name') ?? '', true)
+          .trim()
+          .toLowerCase();
+        const metaContent = decodeBasicHtmlEntities(attrs.get('content') ?? '', true).trim();
         if (metaName === 'ashtide-version') {
           foundVersionMeta = true;
           if (metaContent.length === 0) {
@@ -551,22 +824,43 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
         }
       }
 
-      for (const attrName of ['src', 'href', 'poster'] as const) {
+      for (const attrName of ['src', 'href', 'xlink:href', 'poster'] as const) {
         if (!attrs.has(attrName)) {
           continue;
         }
         auditHtmlAttributeUrl(
           tagName,
           attrName,
-          attrs.get(attrName) ?? '',
+          decodeBasicHtmlEntities(attrs.get(attrName) ?? '', true),
           attrs,
           resolvedDist,
           errors,
         );
       }
 
+      if (tagName === 'object' && attrs.has('data')) {
+        auditHtmlAttributeUrl(
+          tagName,
+          'data',
+          decodeBasicHtmlEntities(attrs.get('data') ?? '', true),
+          attrs,
+          resolvedDist,
+          errors,
+        );
+      }
+
+      if (attrs.has('style')) {
+        auditInlineStyleBody(
+          decodeBasicHtmlEntities(attrs.get('style') ?? '', true),
+          resolvedDist,
+          errors,
+        );
+      }
+
       if (attrs.has('srcset')) {
-        const candidates = parseSrcsetUrls(attrs.get('srcset') ?? '');
+        const candidates = parseSrcsetUrls(
+          decodeBasicHtmlEntities(attrs.get('srcset') ?? '', true),
+        );
         for (let c = 0; c < candidates.length; c += 1) {
           auditHtmlAttributeUrl(tagName, 'srcset', candidates[c]!, attrs, resolvedDist, errors);
         }
@@ -579,6 +873,12 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
     },
     onHtmlScript(_openTag, bodyStart, bodyEnd) {
       auditInlineScriptBody(rawHtml.slice(bodyStart, bodyEnd), errors);
+    },
+    onForeignStyle(_openTag, decodedBody) {
+      auditInlineStyleBody(decodedBody, resolvedDist, errors);
+    },
+    onForeignScript(_openTag, decodedBody) {
+      auditInlineScriptBody(decodedBody, errors);
     },
   });
 
@@ -600,25 +900,6 @@ export interface ExpectedHtmlIdentityMeta {
   readonly versionTag: string;
   readonly shortSha: string;
   readonly buildDateIso: string;
-}
-
-function decodeBasicHtmlEntities(value: string): string {
-  return value.replace(/&(quot|#39|lt|gt|amp);/g, (_match, entity: string) => {
-    switch (entity) {
-      case 'quot':
-        return '"';
-      case '#39':
-        return "'";
-      case 'lt':
-        return '<';
-      case 'gt':
-        return '>';
-      case 'amp':
-        return '&';
-      default:
-        return _match;
-    }
-  });
 }
 
 export function extractBuiltHtmlMetaTags(distDir: string): BuiltHtmlMetaTags {
@@ -645,12 +926,14 @@ export function extractBuiltHtmlMetaTags(distDir: string): BuiltHtmlMetaTags {
   const conflicts: string[] = [];
 
   scanHtmlDocument(rawHtml, {
-    onOpenTag(openTag, inForeignContent) {
-      if (inForeignContent || openTag.tagName !== 'meta') {
+    onOpenTag(openTag, inForeignContent, _contextDepth, inTemplate) {
+      if (inForeignContent || inTemplate || openTag.tagName !== 'meta') {
         return;
       }
-      const metaName = openTag.attrs.get('name')?.trim().toLowerCase();
-      const metaContent = decodeBasicHtmlEntities(openTag.attrs.get('content')?.trim() ?? '');
+      const metaName = decodeBasicHtmlEntities(openTag.attrs.get('name') ?? '', true)
+        .trim()
+        .toLowerCase();
+      const metaContent = decodeBasicHtmlEntities(openTag.attrs.get('content') ?? '', true).trim();
       if (metaName === 'ashtide-version') {
         if (version !== undefined && version !== metaContent) {
           conflicts.push(`Conflicting duplicate <meta name="ashtide-version"> tags in index.html`);

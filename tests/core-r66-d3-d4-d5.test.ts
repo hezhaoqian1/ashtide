@@ -962,7 +962,12 @@ describe('R66-D3 [P1]: consumeSimEvents Boss shield shatter + same-tick phase re
       (s.sim.turret.spec as { critChance: number }).critChance = 0;
       s.armoryOpen = false;
 
-      const boss = makeIronspineBoss({ hp: 370, maxHp: 560, shield: 50 });
+      const singleShotBypassHp =
+        s.sim.turret.spec.damage * (1 - getCasingBypassShieldPortionFromSsot());
+      const phaseGateHp = Math.ceil(560 * 0.65); // 364
+      const phaseDeltaHp = Math.max(1, Math.floor(singleShotBypassHp * 0.75));
+      expect(singleShotBypassHp).toBeGreaterThan(phaseDeltaHp);
+      const boss = makeIronspineBoss({ hp: phaseGateHp + phaseDeltaHp, maxHp: 560, shield: 50 });
       s.sim.ashers = [boss];
 
       let phaseChangeEvents: readonly SimEvent[] = [];
@@ -998,11 +1003,11 @@ describe('R66-D3 [P1]: consumeSimEvents Boss shield shatter + same-tick phase re
       expect(hitEv!.shieldBroken).toBeUndefined();
       expect(hitEv!.shieldDamage).toBeGreaterThan(0);
       expect(hitEv!.shieldDamage).toBeLessThan(50);
-      expect(hitEv!.hpDamage).toBeCloseTo(6, 5);
+      expect(hitEv!.hpDamage).toBeCloseTo(phaseDeltaHp, 5);
       expect(phaseEv!.shieldGranted).toBe(0);
       expect(boss.shield).toBe(0);
 
-      // Shield was NOT broken (50 -> 43.968 before P2 phase wipe to 0): MUST classify as Tier 1 (95ms), NOT Tier 4 (130ms)
+      // Shield was NOT broken (partial shield hit before P2 phase wipe to 0): MUST classify as Tier 1 (95ms), NOT Tier 4 (130ms)
       expect(s.reticleHitConfirmKind).toBe(1);
       expect(s.reticleHitConfirmMs).toBe(95);
       expect(s.reticleHitConfirmTotalMs).toBe(95);

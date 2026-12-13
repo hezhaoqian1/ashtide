@@ -99,6 +99,9 @@ const POPUP_CANDIDATE_OFFSETS: readonly number[] = Object.freeze([
 
 const MAX_STEP_DT_MS = 50;
 const MAX_CACHED_DUMMY_BARS = 4;
+const MAX_CACHED_DUMMY_OBSTACLES = MAX_CACHED_DUMMY_BARS * 2;
+const POPUP_FADE_HOLD_RATIO = 0.72;
+const POPUP_FADE_TAIL_SPAN = 1 - POPUP_FADE_HOLD_RATIO;
 const MAX_PROJECTILES = 48;
 const MAX_BURN_ZONES = 4;
 const MAX_RINGS = 16;
@@ -469,6 +472,12 @@ function clamp01(value: number): number {
   return clamp(value, 0, 1);
 }
 
+function clampRatio01(value: number): number {
+  if (value === Number.POSITIVE_INFINITY) return 1;
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return value >= 1 ? 1 : value;
+}
+
 function finiteNonNeg(value: number): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
@@ -503,7 +512,8 @@ function computeRawImpactScore(def: TurretDef, damageBonusRatio = 0): number {
   const effectiveBurnDps = s.burnDps > 0 ? scaleStatWithBonus(s.burnDps, damageBonusRatio) : 0;
   const baseVolley = effectiveDamage * Math.max(1, finiteNonNeg(s.projectileCount));
   const rampBonus = 1 + finiteNonNeg(s.returnDamageMult) * 0.65 + finiteNonNeg(s.pierceDamageRamp) * 1.5;
-  return baseVolley * rampBonus + effectiveBurnDps * finiteNonNeg(s.burnDurationSec) * 0.5;
+  const volleyScore = baseVolley > 0 ? baseVolley * rampBonus : 0;
+  return volleyScore + effectiveBurnDps * finiteNonNeg(s.burnDurationSec) * 0.5;
 }
 
 function computeRawCoverageScore(def: TurretDef): number {
@@ -543,7 +553,11 @@ function formatImpactValueText(def: TurretDef, damageBonusRatio = 0): string {
   const dmg = scaleStatWithBonus(s.damage, damageBonusRatio);
   const count = Math.max(1, Math.round(finiteNonNeg(s.projectileCount)));
   if (count > 1) return `${Math.round(dmg)}×${count}`;
-  if (finiteNonNeg(s.returnDamageMult) > 0) return `${Math.round(dmg)}+${Math.round(dmg * s.returnDamageMult)}`;
+  const returnMult = finiteNonNeg(s.returnDamageMult);
+  if (returnMult > 0) {
+    const returnDmg = dmg * returnMult;
+    return Number.isFinite(returnDmg) ? `${Math.round(dmg)}+${Math.round(returnDmg)}` : `${Math.round(dmg)}+返`;
+  }
   if (finiteNonNeg(s.burnDps) > 0) return `${Math.round(dmg)}+灼`;
   if (finiteNonNeg(s.pierceDamageRamp) > 0) return `${Math.round(dmg)}↑`;
   return dmg < 20 ? dmg.toFixed(1) : `${Math.round(dmg)}`;
@@ -579,10 +593,10 @@ export function computeTurretStatBars(
   const coolRateBonusRatio = sanitizeBonusRatio(bonuses?.coolRateBonusRatio);
   const effectiveCool = scaleStatWithBonus(def.stats.coolPerSec, coolRateBonusRatio);
 
-  const impactRatio = clamp(Math.pow(clamp01(computeRawImpactScore(def, damageBonusRatio) / STAT_REFERENCE_MAX.maxImpact), 0.55), 0.12, 1.0);
-  const fireRateRatio = clamp(Math.pow(clamp01(finiteNonNeg(def.stats.fireRate) / STAT_REFERENCE_MAX.maxFireRate), 0.55), 0.12, 1.0);
-  const coverageRatio = clamp(clamp01(computeRawCoverageScore(def) / STAT_REFERENCE_MAX.maxCoverage), 0.12, 1.0);
-  const thermalRatio = clamp(clamp01(computeRawThermalControlScore(def, coolRateBonusRatio) / STAT_REFERENCE_MAX.maxThermal), 0.12, 1.0);
+  const impactRatio = clamp(Math.pow(clampRatio01(computeRawImpactScore(def, damageBonusRatio) / STAT_REFERENCE_MAX.maxImpact), 0.55), 0.12, 1.0);
+  const fireRateRatio = clamp(Math.pow(clampRatio01(finiteNonNeg(def.stats.fireRate) / STAT_REFERENCE_MAX.maxFireRate), 0.55), 0.12, 1.0);
+  const coverageRatio = clamp(clampRatio01(computeRawCoverageScore(def) / STAT_REFERENCE_MAX.maxCoverage), 0.12, 1.0);
+  const thermalRatio = clamp(clampRatio01(computeRawThermalControlScore(def, coolRateBonusRatio) / STAT_REFERENCE_MAX.maxThermal), 0.12, 1.0);
 
   return Object.freeze([
     Object.freeze({ label: '单发威力', ratio: impactRatio, valueText: formatImpactValueText(def, damageBonusRatio) }),
@@ -796,7 +810,7 @@ function writeSparkView(dst: MutableView<ShowcaseSparkView>, s: ShowcaseSpark): 
 function writeHitPopupView(dst: MutableView<ShowcaseHitPopupView>, h: ShowcaseHitPopup): void {
   const t = clamp01(h.ageMs / h.durationMs);
   dst.x = h.x; dst.y = h.y; dst.text = h.text; dst.value = h.value;
-  dst.alpha = t < 0.45 ? 1 : clamp01(1 - (t - 0.45) / 0.55);
+  dst.alpha = t <= POPUP_FADE_HOLD_RATIO ? 1 : clamp01(1 - (t - POPUP_FADE_HOLD_RATIO) / POPUP_FADE_TAIL_SPAN);
   dst.color = h.color; dst.isCrit = h.isCrit; dst.isBurn = h.isBurn;
 }
 
@@ -887,7 +901,6 @@ export class TurretShowcaseController {
   private hitBrightCooldownFloorMs = 0;
   private hitBrightBurstThisStep = false;
   private knockedDummyThisStep = false;
-  private spawnedPopupThisStep = false;
   private brightClockMs = 0;
   private readonly brightOnsetTimesMs = new Float64Array(SHOWCASE_MAX_BRIGHT_PER_SPAN).fill(
     SHOWCASE_BRIGHT_ONSET_INIT_MS,
@@ -912,7 +925,7 @@ export class TurretShowcaseController {
   private readonly sparkFreePool: ShowcaseSpark[] = prefillPool(MAX_SPARKS, createInternalSparkSlot);
   private readonly hitPopups: ShowcaseHitPopup[] = [];
   private readonly hitPopupFreePool: ShowcaseHitPopup[] = prefillPool(SHOWCASE_MAX_HIT_POPUPS, createInternalHitPopupSlot);
-  private readonly liveDummyBarBounds = new Float64Array(MAX_CACHED_DUMMY_BARS * 4);
+  private readonly liveDummyBarBounds = new Float64Array(MAX_CACHED_DUMMY_OBSTACLES * 4);
   private liveBarCount = 0;
   private readonly segmentHitsScratch: SegmentHitSlot[] = [];
   private readonly segmentHitPool: SegmentHitSlot[] = prefillPool(4, createSegmentHitSlot);
@@ -946,7 +959,6 @@ export class TurretShowcaseController {
     this.venting = false;
     this.hitBrightBurstThisStep = false;
     this.knockedDummyThisStep = false;
-    this.spawnedPopupThisStep = false;
     this.fireCooldownMs = INITIAL_FIRE_COOLDOWN_MS;
     this.shotSequence = 0;
     this.sparkSeed = 1;
@@ -1136,7 +1148,6 @@ export class TurretShowcaseController {
     this.fireCueCursor = this.hitCueCursor = this.mortarCueCursor = this.bladeCueCursor = 0;
     this.hitBrightBurstThisStep = false;
     this.knockedDummyThisStep = false;
-    this.spawnedPopupThisStep = false;
     if (!Number.isFinite(dtMs) || dtMs <= 0) {
       return outCues;
     }
@@ -1166,7 +1177,7 @@ export class TurretShowcaseController {
     this.stepDummies(clampedDtMs, dtSec);
     this.stepBurnZones(clampedDtMs, outCues);
     this.stepProjectiles(clampedDtMs, dtSec, outCues);
-    if (this.knockedDummyThisStep && this.spawnedPopupThisStep) {
+    if (this.knockedDummyThisStep && this.hitPopups.length > 0) {
       this.reconcileFreshHitPopups();
     }
     this.stepAim(def, clampedDtMs, dtSec);
@@ -1526,6 +1537,7 @@ export class TurretShowcaseController {
           dummy.y = dummy.anchorY;
           dummy.flashAlpha = SHOWCASE_HIT_COOLDOWN_FLASH_ALPHA;
           clampDummyPosition(dummy);
+          this.knockedDummyThisStep = true;
         }
         continue;
       }
@@ -1911,7 +1923,9 @@ export class TurretShowcaseController {
       const barX = clamp(barDx - barW * 0.5, LANE_LEFT + 5, LANE_RIGHT - 5 - barW);
       const barCenterX = barX + barW * 0.5;
       const popupHalfW = (popupText.length * 4.2 + 3.5) * (isCrit ? 1.15 : 1);
-      const lateralOffset = barW * 0.5 + 1 + popupHalfW + 3;
+      const barHalfClear = barW * 0.5 + 1;
+      const bodyHalfClear = barR + 2;
+      const lateralOffset = (bodyHalfClear > barHalfClear ? bodyHalfClear : barHalfClear) + popupHalfW + 3;
       const rightX = barCenterX + lateralOffset;
       const leftX = barCenterX - lateralOffset;
       spawnPopupX = (this.sparkSeed & 1) === 0
@@ -2053,6 +2067,12 @@ export class TurretShowcaseController {
       bounds[write + 2] = barTop - popupHalfH;
       bounds[write + 3] = botHpBarY + 5 + popupHalfH + maxRisePx;
       write += 4;
+      const bodyPad = r + 2;
+      bounds[write] = leftDx - bodyPad - popupHalfW;
+      bounds[write + 1] = rightDx + bodyPad + popupHalfW;
+      bounds[write + 2] = topDy - bodyPad - popupHalfH;
+      bounds[write + 3] = botDy + bodyPad + popupHalfH + maxRisePx;
+      write += 4;
     }
     this.liveBarCount = write >> 2;
   }
@@ -2080,14 +2100,18 @@ export class TurretShowcaseController {
     xSign: 1 | -1,
     candSepTerm: number,
     skipIdx: number,
+    popupHalfW: number,
   ): void {
-    let resolvedX = baseX;
+    const safeHalfW = popupHalfW > 22 ? popupHalfW : 22;
+    const minX = LANE_LEFT + safeHalfW;
+    const maxX = LANE_RIGHT - safeHalfW;
+    let resolvedX = baseX < minX ? minX : baseX > maxX ? maxX : baseX;
     let resolvedY = baseY;
     let placed = false;
 
     for (let i = 0; i < POPUP_CANDIDATE_OFFSETS.length; i += 2) {
       const rawX = baseX + POPUP_CANDIDATE_OFFSETS[i]! * xSign;
-      const candX = rawX < POPUP_MIN_X ? POPUP_MIN_X : rawX > POPUP_MAX_X ? POPUP_MAX_X : rawX;
+      const candX = rawX < minX ? minX : rawX > maxX ? maxX : rawX;
       const rawY = baseY + POPUP_CANDIDATE_OFFSETS[i + 1]!;
       const candY = rawY < POPUP_MIN_SPAWN_Y ? POPUP_MIN_SPAWN_Y : rawY > POPUP_MAX_SPAWN_Y ? POPUP_MAX_SPAWN_Y : rawY;
       if (this.hasLiveDummyBarOverlap(candX, candY)) {
@@ -2103,7 +2127,7 @@ export class TurretShowcaseController {
 
     if (!placed) {
       outer: for (let gy = POPUP_MIN_SPAWN_Y; gy <= POPUP_MAX_SPAWN_Y; gy += POPUP_GRID_STEP_Y) {
-        for (let gx = POPUP_MIN_X; gx <= POPUP_MAX_X; gx += POPUP_GRID_STEP_X) {
+        for (let gx = minX; gx <= maxX; gx += POPUP_GRID_STEP_X) {
           if (this.hasLiveDummyBarOverlap(gx, gy)) {
             continue;
           }
@@ -2119,7 +2143,7 @@ export class TurretShowcaseController {
 
     if (!placed) {
       outerFallback: for (let gy = POPUP_MIN_SPAWN_Y; gy <= POPUP_MAX_SPAWN_Y; gy += POPUP_GRID_STEP_Y) {
-        for (let gx = POPUP_MIN_X; gx <= POPUP_MAX_X; gx += POPUP_GRID_STEP_X) {
+        for (let gx = minX; gx <= maxX; gx += POPUP_GRID_STEP_X) {
           if (!this.hasHitPopupOverlap(gx, gy, candSepTerm, skipIdx)) {
             resolvedX = gx;
             resolvedY = gy;
@@ -2138,15 +2162,18 @@ export class TurretShowcaseController {
     const len = popups.length;
     for (let i = 0; i < len; i += 1) {
       const h = popups[i]!;
-      if (h.ageMs !== 0) continue;
       const scale = h.isCrit ? 1.15 : 1;
       const popupHalfW = (h.text.length * 4.2 + 3.5) * scale + 0.5;
       const popupHalfH = 9.5 * scale + 0.5;
-      const maxRisePx = Math.ceil(28 * (h.durationMs * 0.001));
-      this.prepareLiveDummyBarBounds(popupHalfW, popupHalfH, maxRisePx);
+      const remRisePx = Math.ceil(28 * Math.max(0, h.durationMs - h.ageMs) * 0.001);
+      this.prepareLiveDummyBarBounds(popupHalfW, popupHalfH, remRisePx);
       if (!this.hasLiveDummyBarOverlap(h.x, h.y)) continue;
+      const fullRisePx = Math.ceil(28 * h.durationMs * 0.001);
+      if (fullRisePx > remRisePx) {
+        this.prepareLiveDummyBarBounds(popupHalfW, popupHalfH, fullRisePx);
+      }
       const xSign: 1 | -1 = (h.spawnOrder & 1) === 0 ? 1 : -1;
-      this.resolveHitPopupPosition(h, h.x, h.y, xSign, h.sepHalfTerm + 8, i);
+      this.resolveHitPopupPosition(h, h.x, h.y, xSign, h.sepHalfTerm + 8, i, popupHalfW);
     }
   }
 
@@ -2183,8 +2210,7 @@ export class TurretShowcaseController {
     slot.text = text; slot.sepHalfTerm = sepHalfTerm; slot.value = value;
     slot.color = color; slot.isCrit = isCrit; slot.isBurn = isBurn;
     slot.ageMs = 0; slot.durationMs = durationMs; slot.spawnOrder = spawnOrder;
-    this.resolveHitPopupPosition(slot, baseX, baseY, xSign, candSepTerm, skipIdx);
-    this.spawnedPopupThisStep = true;
+    this.resolveHitPopupPosition(slot, baseX, baseY, xSign, candSepTerm, skipIdx, popupHalfW);
   }
 
   private stepRings(dtMs: number): void {

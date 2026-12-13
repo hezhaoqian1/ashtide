@@ -17,7 +17,7 @@
 'use strict';
 
 var Class = require('phaser/src/utils/Class.js');
-var CustomMap = require('phaser/src/structs/Map.js');
+var CustomMap = require('./phaser-slim-map.cjs');
 var EventEmitter = require('phaser/src/events/EventEmitter.js');
 var GameEvents = require('phaser/src/core/events/index.js');
 

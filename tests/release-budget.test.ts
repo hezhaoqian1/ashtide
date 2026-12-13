@@ -36,6 +36,18 @@ function withTempDir<T>(prefix: string, fn: (dir: string) => T): T {
 function makeHealthyInventory(): ArtifactEntry[] {
   return [
     {
+      relativePath: 'assets/game-audio-ltMDzKyy.js',
+      bytes: 179_930,
+      gzipBytes: 45_140,
+      sha256: '6'.repeat(64),
+    },
+    {
+      relativePath: 'assets/game-data-BG6R_leg.js',
+      bytes: 193_300,
+      gzipBytes: 61_220,
+      sha256: '7'.repeat(64),
+    },
+    {
       relativePath: 'assets/game-render-BhuGA3tO.js',
       bytes: 536_530,
       gzipBytes: 157_870,
@@ -43,20 +55,26 @@ function makeHealthyInventory(): ArtifactEntry[] {
     },
     {
       relativePath: 'assets/game-sim-Cf88-aM6.js',
-      bytes: 781_427,
-      gzipBytes: 226_330,
+      bytes: 408_197,
+      gzipBytes: 119_970,
       sha256: '2'.repeat(64),
     },
     {
+      relativePath: 'assets/game-ui-Or8icA4h.js',
+      bytes: 122_950,
+      gzipBytes: 38_390,
+      sha256: '8'.repeat(64),
+    },
+    {
       relativePath: 'assets/index-C58RBvYJ.js',
-      bytes: 846_024,
-      gzipBytes: 224_330,
+      bytes: 723_074,
+      gzipBytes: 185_940,
       sha256: '3'.repeat(64),
     },
     {
-      relativePath: 'assets/phaser-engine-BSKByo2A.js',
-      bytes: 354_758,
-      gzipBytes: 93_358,
+      relativePath: 'assets/phaser-engine-Bu9h1bZZ.js',
+      bytes: 316_748,
+      gzipBytes: 83_901,
       sha256: '4'.repeat(64),
     },
     {
@@ -74,7 +92,10 @@ function writeHealthyDiskDist(distDir: string): void {
   writeFileSync(join(distDir, 'assets', 'index-Ab12Cd34.js'), 'export const a = 1;\n', 'utf8');
   writeFileSync(join(distDir, 'assets', 'phaser-engine-Ef56Gh78.js'), 'export const b = 2;\n', 'utf8');
   writeFileSync(join(distDir, 'assets', 'game-sim-Ij90Kl12.js'), 'export const c = 3;\n', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'game-data-Qr12St34.js'), 'export const e = 5;\n', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'game-audio-Uv56Wx78.js'), 'export const f = 6;\n', 'utf8');
   writeFileSync(join(distDir, 'assets', 'game-render-Mn34Op56.js'), 'export const d = 4;\n', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'game-ui-Yz90Ab12.js'), 'export const g = 7;\n', 'utf8');
 }
 
 describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4)', () => {
@@ -122,7 +143,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
     );
   });
 
-  it('passes healthy Milestone R3 4-chunk inventory + ZIP with accurate non-contradictory PASS details', () => {
+  it('passes healthy 7-chunk inventory + ZIP with accurate non-contradictory PASS details', () => {
     withTempDir('ashtide-budget-pass-', (rootDir) => {
       const report = evaluateBundleBudget({
         distDir: join(rootDir, 'dist'),
@@ -132,15 +153,15 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
 
       expect(report.ok).toBe(true);
       expect(report.violations).toEqual([]);
-      expect(report.totalFiles).toBe(5);
-      expect(report.totalRawBytes).toBe(2_527_164);
-      expect(report.totalGzipBytes).toBe(705_358);
+      expect(report.totalFiles).toBe(8);
+      expect(report.totalRawBytes).toBe(2_489_154);
+      expect(report.totalGzipBytes).toBe(695_901);
       expect(report.zipBytes).toBe(726_728);
       expect(report.largestJsChunk?.path).toBe('assets/index-C58RBvYJ.js');
       expect(report.phaserChunk).toEqual({
-        path: 'assets/phaser-engine-BSKByo2A.js',
-        bytes: 354_758,
-        gzipBytes: 93_358,
+        path: 'assets/phaser-engine-Bu9h1bZZ.js',
+        bytes: 316_748,
+        gzipBytes: 83_901,
         chunkCount: 1,
       });
       expect(report.indexHtmlBytes).toBe(8_425);
@@ -170,8 +191,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         },
         {
           relativePath: 'assets/game-sim-Cf88-aM6.js',
-          bytes: 781_427,
-          gzipBytes: 226_330,
+          bytes: 1_100_000,
+          gzipBytes: 310_000,
           sha256: 'b'.repeat(64),
         },
         {
@@ -191,7 +212,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       const report = evaluateBundleBudget({
         distDir: join(rootDir, 'dist'),
         inventory: regressedInventory,
-        zipBytes: 920_000,
+        zipBytes: 1_020_000,
       });
 
       expect(report.ok).toBe(false);
@@ -201,14 +222,21 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(report.violations.some((v) => v.includes('Phaser engine chunk'))).toBe(true);
       expect(report.violations.some((v) => v.includes('index.html'))).toBe(true);
       expect(report.violations.some((v) => v.includes('assets/game-render-'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('assets/game-audio-'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('assets/game-data-'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('assets/game-ui-'))).toBe(true);
       expect(report.violations.some((v) => v.includes('Playable ZIP archive'))).toBe(true);
 
       const formatted = formatBundleBudgetReport(report);
       expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
       expect(formatted).toContain('Violations (7)');
 
-      // 1b. Regressing to Round-4A Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 360 KiB guardrail
+      // 1b. Regressing to Round-4D (~333 KB), Round-4C (~341 KB), Round-4B (~348 KB), Round-4A Batch 2 (~355 KB), Batch 1 (~372 KB), Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 314 KiB guardrail
       for (const [label, bytes, gzipBytes] of [
+        ['Round-4D', 333_390, 88_396],
+        ['Round-4C', 340_566, 90_179],
+        ['Round-4B', 348_442, 92_119],
+        ['Round-4A-Batch2', 355_219, 93_360],
         ['Round-4A-Batch1', 372_476, 98_400],
         ['Round-3', 394_093, 105_993],
         ['Round-2', 455_530, 121_500],
@@ -228,6 +256,64 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
           regressedPhaserReport.violations.some((v) => v.includes('Phaser engine chunk')),
         ).toBe(true);
       }
+
+      // 1c. [Audit R84 P2 #6] Tightened 12 KiB index.html ceiling catches unminified/bloated HTML (~13 KiB)
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxIndexHtmlBytes).toBe(12 * 1024);
+      const bloatedHtmlInv = makeHealthyInventory().map((e) =>
+        e.relativePath === 'index.html' ? { ...e, bytes: 13 * 1024, gzipBytes: 5_000 } : e,
+      );
+      const bloatedHtmlReport = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: bloatedHtmlInv,
+      });
+      expect(bloatedHtmlReport.ok).toBe(false);
+      expect(bloatedHtmlReport.violations.some((v) => v.includes('index.html'))).toBe(true);
+
+      // 1d. Full-roster calibration: ~3.16 MB raw / ~874 KB gzip / 920 KiB zip passes when all per-chunk caps hold,
+      //     while an isolated otherwise-healthy 7-chunk build exceeding 3.45 MB raw / 940 KB gzip / 960 KiB zip fails cleanly
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxTotalRawBytes).toBe(3_450_000);
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxTotalGzipBytes).toBe(940_000);
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxZipBytes).toBe(960 * 1024);
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxSingleJsChunkBytes).toBe(1_024 * 1024);
+      expect(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes).toBe(314 * 1024);
+      const fullRosterInv = makeHealthyInventory().map((e) => {
+        if (e.relativePath.startsWith('assets/index-')) return { ...e, bytes: 950_000, gzipBytes: 242_000 };
+        if (e.relativePath.startsWith('assets/game-render-')) return { ...e, bytes: 720_000, gzipBytes: 210_000 };
+        if (e.relativePath.startsWith('assets/game-sim-')) return { ...e, bytes: 670_000, gzipBytes: 190_000 };
+        return e;
+      });
+      const fullRosterPass = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: fullRosterInv,
+        zipBytes: 920 * 1024,
+      });
+      expect(fullRosterPass.ok).toBe(true);
+      expect(fullRosterPass.totalRawBytes).toBeGreaterThan(3_100_000);
+      expect(fullRosterPass.totalRawBytes).toBeLessThan(3_450_000);
+      expect(fullRosterPass.totalGzipBytes).toBeGreaterThan(860_000);
+      expect(fullRosterPass.totalGzipBytes).toBeLessThan(940_000);
+      expect(fullRosterPass.zipBytes).toBeGreaterThan(880 * 1024);
+      expect(fullRosterPass.zipBytes).toBeLessThan(960 * 1024);
+
+      const fullRosterOverInv = makeHealthyInventory().map((e) => {
+        if (e.relativePath.startsWith('assets/index-')) return { ...e, bytes: 1_020_000, gzipBytes: 265_000 };
+        if (e.relativePath.startsWith('assets/game-render-')) return { ...e, bytes: 960_000, gzipBytes: 260_000 };
+        if (e.relativePath.startsWith('assets/game-sim-')) return { ...e, bytes: 780_000, gzipBytes: 215_000 };
+        return e;
+      });
+      const fullRosterOverBudget = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: fullRosterOverInv,
+        zipBytes: 960 * 1024 + 1,
+      });
+      expect(fullRosterOverBudget.ok).toBe(false);
+      expect(fullRosterOverBudget.totalRawBytes).toBeGreaterThan(3_450_000);
+      expect(fullRosterOverBudget.totalGzipBytes).toBeGreaterThan(940_000);
+      expect(fullRosterOverBudget.largestJsChunk?.bytes).toBeLessThanOrEqual(1_024 * 1024);
+      expect(fullRosterOverBudget.violations).toHaveLength(3);
+      expect(fullRosterOverBudget.violations.some((v) => v.includes('total raw size'))).toBe(true);
+      expect(fullRosterOverBudget.violations.some((v) => v.includes('total gzip size'))).toBe(true);
+      expect(fullRosterOverBudget.violations.some((v) => v.includes('Playable ZIP archive'))).toBe(true);
 
       // 2. [Finding #2a & P3] Non-JS decoy (.js.map) and empty-hash (phaser-engine-.js) MUST NOT satisfy required-chunks or phaser-engine-chunk
       const decoyInventory = makeHealthyInventory().filter(
@@ -255,21 +341,25 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(decoyReport.violations.some((v) => v.includes('Missing required phaser-engine JS chunk'))).toBe(true);
       expect(decoyReport.violations.some((v) => v.includes('assets/phaser-engine-'))).toBe(true);
 
-      // 3. [Finding #2b] Split/duplicate phaser-engine chunks MUST be summed against maxPhaserChunkBytes
+      // 3. [Finding #2b & Audit R84 P1 #3] Split/duplicate phaser-engine chunks MUST be summed against maxPhaserChunkBytes
+      // Each individual split chunk MUST stay below maxPhaserChunkBytes so the test fails if summing regresses
+      const splitEachBytes = 200 * 1024;
+      expect(splitEachBytes).toBeLessThan(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes);
+      expect(splitEachBytes * 2).toBeGreaterThan(DEFAULT_BUNDLE_BUDGET_LIMITS.maxPhaserChunkBytes);
       const splitPhaserInventory = makeHealthyInventory().filter(
         (e) => !e.relativePath.startsWith('assets/phaser-engine-'),
       );
       splitPhaserInventory.push(
         {
           relativePath: 'assets/phaser-engine-Aa11Bb22.js',
-          bytes: 400 * 1024,
-          gzipBytes: 100_000,
+          bytes: splitEachBytes,
+          gzipBytes: 52_000,
           sha256: '7'.repeat(64),
         },
         {
           relativePath: 'assets/phaser-engine-Cc33Dd44.js',
-          bytes: 400 * 1024,
-          gzipBytes: 100_000,
+          bytes: splitEachBytes,
+          gzipBytes: 52_000,
           sha256: '8'.repeat(64),
         },
       );
@@ -279,7 +369,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       });
       expect(splitReport.ok).toBe(false);
       expect(splitReport.phaserChunk?.chunkCount).toBe(2);
-      expect(splitReport.phaserChunk?.bytes).toBe(800 * 1024);
+      expect(splitReport.phaserChunk?.bytes).toBe(splitEachBytes * 2);
       expect(splitReport.violations.some((v) => v.includes('across 2 file(s)'))).toBe(true);
 
       // 4. [Finding #2c] Nested JS chunk under assets/chunks/ exceeding 1024 KiB MUST fail largest-js-chunk
@@ -443,8 +533,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         baselinePath: validBase,
       });
       expect(baseReport.ok).toBe(true);
-      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-1.7, 1);
-      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(0.1, 1);
+      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-3.2, 1);
+      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-1.2, 1);
 
       // [Audit e576ecf1 P3-1] Unconditional Windows junction / dir symlink check on baselinePath
       expect(() =>

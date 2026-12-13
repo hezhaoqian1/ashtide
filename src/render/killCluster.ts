@@ -184,6 +184,26 @@ function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
 
+function blendFiniteConvex(a: number, b: number, rawRatio: number): number {
+  if (a === b) {
+    return a;
+  }
+  const r = rawRatio <= 0 ? 0 : rawRatio >= 1 ? 1 : rawRatio;
+  if (r === 0) {
+    return a;
+  }
+  if (r === 1) {
+    return b;
+  }
+  const lo = a < b ? a : b;
+  const hi = a < b ? b : a;
+  const blended = a * (1 - r) + b * r;
+  if (!Number.isFinite(blended)) {
+    return blended > 0 ? hi : blended < 0 ? lo : a * 0.5 + b * 0.5;
+  }
+  return blended < lo ? lo : blended > hi ? hi : blended;
+}
+
 function sanitizeColorHex(colorHex: number | undefined): number {
   if (colorHex === undefined || !Number.isFinite(colorHex)) {
     return DEFAULT_ASH_COLOR_HEX;
@@ -512,7 +532,7 @@ export class KillClusterer {
       const dx = x - cluster.centroidX;
       const dy = y - cluster.centroidY;
       const distSq = dx * dx + dy * dy;
-      if (distSq < nearestDistSq) {
+      if (nearestIndex === -1 || distSq < nearestDistSq) {
         nearestDistSq = distSq;
         nearestIndex = i;
       }
@@ -609,8 +629,15 @@ export class KillClusterer {
     }
     cluster.sumX += x;
     cluster.sumY += y;
-    cluster.centroidX = cluster.sumX / nextCount;
-    cluster.centroidY = cluster.sumY / nextCount;
+    const cx = cluster.sumX / nextCount;
+    const cy = cluster.sumY / nextCount;
+    const sampleRatio = 1 / nextCount;
+    cluster.centroidX = Number.isFinite(cx)
+      ? cx
+      : blendFiniteConvex(cluster.centroidX, x, sampleRatio);
+    cluster.centroidY = Number.isFinite(cy)
+      ? cy
+      : blendFiniteConvex(cluster.centroidY, y, sampleRatio);
 
     if (x < cluster.minX) {
       cluster.minX = x;
@@ -722,7 +749,7 @@ export class KillClusterer {
             const dx = a.centroidX - b.centroidX;
             const dy = a.centroidY - b.centroidY;
             const distSq = dx * dx + dy * dy;
-            if (distSq < bestDistSq) {
+            if (bestA === -1 || distSq < bestDistSq) {
               bestDistSq = distSq;
               bestA = i;
               bestB = j;
@@ -752,12 +779,20 @@ export class KillClusterer {
       return activeCount;
     }
 
-    const totalCount = a.count + b.count;
+    const prevCountA = a.count;
+    const totalCount = prevCountA + b.count;
     a.count = totalCount;
     a.sumX += b.sumX;
     a.sumY += b.sumY;
-    a.centroidX = a.sumX / totalCount;
-    a.centroidY = a.sumY / totalCount;
+    const cx = a.sumX / totalCount;
+    const cy = a.sumY / totalCount;
+    const ratioB = b.count / totalCount;
+    a.centroidX = Number.isFinite(cx)
+      ? cx
+      : blendFiniteConvex(a.centroidX, b.centroidX, ratioB);
+    a.centroidY = Number.isFinite(cy)
+      ? cy
+      : blendFiniteConvex(a.centroidY, b.centroidY, ratioB);
 
     if (b.minX < a.minX) {
       a.minX = b.minX;

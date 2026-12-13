@@ -92,6 +92,8 @@ export interface BotCardConstants {
   readonly quenchCoolFireRateMult?: number;
   readonly quenchCooldownTicks?: number;
   readonly quenchRecoveryTicks?: number;
+  readonly quenchRangePx?: number;
+  readonly quenchConeHalfAngleDeg?: number;
   readonly fuelAirHeatMult?: number;
   readonly fuelAirBlastRadiusMult?: number;
   readonly feedServoFireRateBonus?: number;
@@ -501,6 +503,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.quenchRecoveryTicks)
       ? Math.max(1, Math.round(cardConstants.quenchRecoveryTicks))
       : 42;
+  const QUENCH_RANGE_PX =
+    typeof cardConstants?.quenchRangePx === 'number' &&
+    Number.isFinite(cardConstants.quenchRangePx) &&
+    cardConstants.quenchRangePx > 0
+      ? cardConstants.quenchRangePx
+      : 255;
+  const QUENCH_CONE_HALF_ANGLE_DEG =
+    typeof cardConstants?.quenchConeHalfAngleDeg === 'number' &&
+    Number.isFinite(cardConstants.quenchConeHalfAngleDeg) &&
+    cardConstants.quenchConeHalfAngleDeg > 0
+      ? clamp(cardConstants.quenchConeHalfAngleDeg, 1, 180)
+      : 12;
   const FUEL_AIR_HEAT_MULT =
     typeof cardConstants?.fuelAirHeatMult === 'number' &&
     Number.isFinite(cardConstants.fuelAirHeatMult)
@@ -566,7 +580,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   const AEGIS_SHIELD_COST =
     typeof cardConstants?.aegisShieldCost === 'number' &&
     Number.isFinite(cardConstants.aegisShieldCost)
-      ? Math.min(48, Math.max(1, cardConstants.aegisShieldCost))
+      ? Math.min(36, Math.max(1, cardConstants.aegisShieldCost))
       : 4;
   // [Commit Q8] #49 survival-aegis-discharge minMaxBarrier SSOT default (36 on Q8, down from 48)
   const AEGIS_MIN_MAX_BARRIER =
@@ -3309,7 +3323,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const quenchAimAngle = hasExplicitAim
       ? Math.atan2(snapshot.aimY! - TURRET_Y, snapshot.aimX! - TURRET_X)
       : 0;
-    const QUENCH_HALF_ANGLE_RAD = (12 * Math.PI) / 180;
+    const QUENCH_HALF_ANGLE_RAD = (QUENCH_CONE_HALF_ANGLE_DEG * Math.PI) / 180;
     if (Array.isArray(snapshot.ashers)) {
       for (let i = 0; i < snapshot.ashers.length; i += 1) {
         const a = snapshot.ashers[i];
@@ -3341,8 +3355,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ) {
           hasCasingBypassTarget = true;
         }
-        // [R34-1B / R35-3] True directional +-12 deg cryo-cone check for #23 quench-discharge
-        // (cardsExpansion.ts:1825-1870: engageable only, live a.radius, dist <= 255 + r, within aim cone)
+        // [R34-1B / R35-3] True directional cryo-cone check for #23 quench-discharge
+        // (cardsExpansion.ts: engageable only, live a.radius, dist <= QUENCH_RANGE_PX + r, within aim cone)
         if (!hasEnemyInQuenchCone && isEngageableAsher(a)) {
           const fallbackRadius = a.isBoss
             ? 44
@@ -3361,7 +3375,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           const dx = a.simX - TURRET_X;
           const dy = a.simY - TURRET_Y;
           const dist = Math.hypot(dx, dy);
-          if (dist <= 255 + quenchTargetRadius) {
+          if (dist <= QUENCH_RANGE_PX + quenchTargetRadius) {
             if (!hasExplicitAim || dist <= quenchTargetRadius) {
               hasEnemyInQuenchCone = true;
             } else {
@@ -3728,7 +3742,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const effectiveTierRateMult = (tier: number): number =>
       hasQuenchDischarge && (tier === 0 || tick < controller.quenchRecoveryEndTick)
         ? QUENCH_COOL_FR_MULT
-        : (TIER_RATE_MULT[tier] ?? 1.0);
+        : Number.isInteger(tier) && tier >= 0 && tier < TIER_RATE_MULT.length
+          ? TIER_RATE_MULT[tier]!
+          : 1.0;
 
     // [R31-2 / R33-6 / R39-1 / R41-1 / R47-B5] Mirror src/sim/cardsExpansion.ts:2598-2607 & 3227-3236 #21 chassis-gearshift-surge timers
     // (156t cooldown, 48t surge window, 132t sameTierFiringTicks stale-tier tax with 30t hold-release decay)
@@ -5577,7 +5593,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
 
     // [R33-2 / R34-1B / R35-3 / R36-5] Under #23 chassis-quench-discharge, shifting 1->0 at >=60% heat off cooldown
-    // dumps dynamic 10-28 heat out of Redline and locks all tiers to 0.55x fire rate for 0.70s (42t). Unless an
+    // dumps dynamic 10-22 heat out of Redline and locks all tiers to 0.55x fire rate for 0.70s (42t). Unless an
     // engageable enemy lies inside the directional +-12 deg 255px cryo cone or a flare/heat threat requires emergency
     // vent, stay in Tier 1 & feather RMB.
     const avoidBlindQuenchDump =
@@ -6465,7 +6481,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return 68 - directTaxPenalty;
       // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5 / R42-3 / R44-2 / R44-3 / R47-D)
       case 'chassis-quench-discharge': {
-        // Quench instant vent dumps dynamic 10-28 heat out of Redline (anti-synergy with #22) and disarms #16;
+        // Quench instant vent dumps dynamic 10-22 heat out of Redline (anti-synergy with #22) and disarms #16;
         // also useless under #26 cryo-inversion ([10%, 30%] never reaches >=60% trigger).
         if (ownsRedlineGov || ownsCryoInversion) return 12;
         if (turretId === 'ashlance' || turretId === 'ashrain' || turretId === 'tidereel') {
@@ -6701,6 +6717,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       quenchCoolFireRateMult: QUENCH_COOL_FR_MULT,
       quenchCooldownTicks: QUENCH_COOLDOWN_TICKS,
       quenchRecoveryTicks: QUENCH_RECOVERY_TICKS,
+      quenchRangePx: QUENCH_RANGE_PX,
+      quenchConeHalfAngleDeg: QUENCH_CONE_HALF_ANGLE_DEG,
       fuelAirHeatMult: FUEL_AIR_HEAT_MULT,
       fuelAirBlastRadiusMult: FUEL_AIR_BLAST_MULT,
       feedServoFireRateBonus: FEED_SERVO_FR_BONUS,

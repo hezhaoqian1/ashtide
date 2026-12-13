@@ -235,9 +235,21 @@ function nonNegativeOr(value: number | undefined, fallback: number): number {
   return resolved < 0 ? 0 : resolved;
 }
 
-function positiveIntOr(value: number | undefined, fallback: number, min = 1): number {
+export const MAX_DAMAGE_NUMBERS_ACTIVE = 512;
+const MAX_PARTICLES_BUDGET = 4096;
+const MAX_EVENT_PARTICLE_COUNT = 256;
+
+function positiveIntOr(
+  value: number | undefined,
+  fallback: number,
+  min = 1,
+  max = Number.POSITIVE_INFINITY,
+): number {
   const resolved = Math.floor(finiteOr(value, fallback));
-  return resolved < min ? min : resolved;
+  if (resolved < min) {
+    return min;
+  }
+  return resolved > max ? max : resolved;
 }
 
 export function normalizeAccessibility(
@@ -340,7 +352,12 @@ export function normalizeFeelConfig(
             ),
     },
     damageNumbers: {
-      maxActive: positiveIntOr(dn?.maxActive, base.damageNumbers.maxActive, 1),
+      maxActive: positiveIntOr(
+        dn?.maxActive,
+        base.damageNumbers.maxActive,
+        1,
+        MAX_DAMAGE_NUMBERS_ACTIVE,
+      ),
       jitterX: nonNegativeOr(dn?.jitterX, base.damageNumbers.jitterX),
       jitterY: nonNegativeOr(dn?.jitterY, base.damageNumbers.jitterY),
       minSpacingX: nonNegativeOr(dn?.minSpacingX, base.damageNumbers.minSpacingX),
@@ -374,28 +391,62 @@ export function normalizeFeelConfig(
       turretHitTrauma: clamp01(finiteOr(ss?.turretHitTrauma, base.screenShake.turretHitTrauma)),
     },
     particles: {
-      maxParticles: positiveIntOr(pt?.maxParticles, base.particles.maxParticles, 1),
-      muzzleSparksCount: positiveIntOr(pt?.muzzleSparksCount, base.particles.muzzleSparksCount, 0),
-      hitSparksNormal: positiveIntOr(pt?.hitSparksNormal, base.particles.hitSparksNormal, 0),
-      hitSparksArmored: positiveIntOr(pt?.hitSparksArmored, base.particles.hitSparksArmored, 0),
-      hitSparksCrit: positiveIntOr(pt?.hitSparksCrit, base.particles.hitSparksCrit, 0),
-      killRingLifetimeMs: Math.max(
-        16,
-        finiteOr(pt?.killRingLifetimeMs, base.particles.killRingLifetimeMs),
+      maxParticles: positiveIntOr(
+        pt?.maxParticles,
+        base.particles.maxParticles,
+        1,
+        MAX_PARTICLES_BUDGET,
       ),
-      killShardsCount: positiveIntOr(pt?.killShardsCount, base.particles.killShardsCount, 0),
+      muzzleSparksCount: positiveIntOr(
+        pt?.muzzleSparksCount,
+        base.particles.muzzleSparksCount,
+        0,
+        MAX_EVENT_PARTICLE_COUNT,
+      ),
+      hitSparksNormal: positiveIntOr(
+        pt?.hitSparksNormal,
+        base.particles.hitSparksNormal,
+        0,
+        MAX_EVENT_PARTICLE_COUNT,
+      ),
+      hitSparksArmored: positiveIntOr(
+        pt?.hitSparksArmored,
+        base.particles.hitSparksArmored,
+        0,
+        MAX_EVENT_PARTICLE_COUNT,
+      ),
+      hitSparksCrit: positiveIntOr(
+        pt?.hitSparksCrit,
+        base.particles.hitSparksCrit,
+        0,
+        MAX_EVENT_PARTICLE_COUNT,
+      ),
+      killRingLifetimeMs: clamp(
+        finiteOr(pt?.killRingLifetimeMs, base.particles.killRingLifetimeMs),
+        16,
+        60_000,
+      ),
+      killShardsCount: positiveIntOr(
+        pt?.killShardsCount,
+        base.particles.killShardsCount,
+        0,
+        MAX_EVENT_PARTICLE_COUNT,
+      ),
       killShardsBossCount: positiveIntOr(
         pt?.killShardsBossCount,
         base.particles.killShardsBossCount,
         0,
+        MAX_EVENT_PARTICLE_COUNT,
       ),
-      killShardsLifetimeMs: Math.max(
-        16,
+      killShardsLifetimeMs: clamp(
         finiteOr(pt?.killShardsLifetimeMs, base.particles.killShardsLifetimeMs),
-      ),
-      overPenTrailLifetimeMs: Math.max(
         16,
+        60_000,
+      ),
+      overPenTrailLifetimeMs: clamp(
         finiteOr(pt?.overPenTrailLifetimeMs, base.particles.overPenTrailLifetimeMs),
+        16,
+        60_000,
       ),
     },
   };

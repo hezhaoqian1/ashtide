@@ -120,6 +120,12 @@ export class CameraShakeController {
   }
 
   public trigger(kind: ShakeImpulseKind, dirAngleRad = DEFAULT_VERTICAL_ANGLE): number {
+    if (
+      typeof kind !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(SHAKE_IMPULSE_PRESETS, kind)
+    ) {
+      return 0;
+    }
     const preset = SHAKE_IMPULSE_PRESETS[kind];
     return this.addImpulse(preset.magnitude, dirAngleRad, preset.durationMs);
   }

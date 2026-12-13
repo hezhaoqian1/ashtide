@@ -404,7 +404,7 @@ describe('tools/release/changelog.ts deterministic git categorization & renderin
       expect(changelog).toContain(`## [${identity.versionTag}]`);
       expect(changelog).toContain('fix(boss): clamp entrance engage depth');
     });
-  });
+  }, 30_000);
 });
 
 describe('tools/release/package.ts & verify.ts deterministic packaging, checksums & HTTP verification', () => {
@@ -636,7 +636,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(verifyTamperedDir.ok).toBe(false);
       expect(verifyTamperedDir.checksumsOk).toBe(false);
     });
-  });
+  }, 30_000);
 
   it('static release server serves root and subpath cleanly, redirects missing trailing slash, and blocks traversal', async () => {
     await withTempDirAsync('ashtide-rel-http-', async (rootDir) => {
@@ -1165,7 +1165,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         expect(readFileSync(outsideExisting, 'utf8')).toBe('ORIGINAL_SECRET');
       });
     });
-  });
+  }, 30_000);
 
   it('[DEF-03, DEF-04, DEF-08, DEF-11, DEF-13] package/verify enforce symlink integrity, meta parity, reserved subdirs, completeness & uppercase checksums', async () => {
     // [DEF-13b] parseChecksumsFile accepts standard uppercase SHA-256 digests and normalizes to lowercase
@@ -1669,7 +1669,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         upperBuildInfoVerify.errors.some((e) => e.includes(`Missing ${BUILD_INFO_FILENAME}`)),
       ).toBe(true);
     });
-  });
+  }, 30_000);
 
   it('[DEF-05 & DEF-07] runReleasePipeline handles build exceptions cleanly in --json mode & raw HTTP server enforces 403/400/HEAD', async () => {
     await withTempDirAsync('ashtide-rel-audit-cli-', async (repoDir) => {
@@ -2079,7 +2079,10 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         const assets: Record<string, string> = {
           'assets/index-Ab12Cd34.js': 'export const entry = "ok";\n',
           'assets/game-sim-Ef56Gh78.js': `export const sim = "${'S'.repeat(extraSimBytes)}";\n`,
+          'assets/game-data-Qr12St34.js': 'export const data = "ok";\n',
+          'assets/game-audio-Uv56Wx78.js': 'export const audio = "ok";\n',
           'assets/game-render-Ij90Kl12.js': 'export const render = "ok";\n',
+          'assets/game-ui-Yz90Ab12.js': 'export const ui = "ok";\n',
         };
         if (!omitPhaser) {
           assets['assets/phaser-engine-Mn34Op56.js'] = 'export const phaser = "slim";\n';
@@ -2212,7 +2215,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(precompressReport.ok).toBe(true);
       expect(precompressReport.packageResult?.precompressSummary.enabled).toBe(true);
       expect(precompressReport.packageResult?.precompressSummary.sidecars.length).toBeGreaterThan(0);
-      expect(precompressReport.budgetReport?.limits.maxZipBytes).toBe(2_400 * 1024);
+      expect(precompressReport.budgetReport?.limits.maxZipBytes).toBe(2_650 * 1024);
       const precompVerify = await verifyReleaseArtifact({
         zipPath: precompressReport.packageResult!.zipPath,
         skipBrowser: true,

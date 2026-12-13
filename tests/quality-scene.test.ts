@@ -2129,7 +2129,9 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     s.consumeSimEvents(fireBatch);
     expect(consumeSpy).toHaveBeenLastCalledWith(fireBatch);
 
-    // Simultaneous upgrade_picked + tide_start suppresses tide_start so pick chime stays crisp
+    // Simultaneous upgrade_picked + tide_start dispatches metadata-rich playUpgradeSelect once
+    // and suppresses both tide_start (no overlapping tide chime) and generic upgrade_picked (no double-fire)
+    const upgradeSelectSpy = vi.spyOn(s.soundEngine, 'playUpgradeSelect');
     const pickBatch: readonly SimEvent[] = [
       {
         type: 'upgrade_picked',
@@ -2149,8 +2151,14 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
       },
     ];
     s.consumeSimEvents(pickBatch);
+    expect(upgradeSelectSpy).toHaveBeenCalledTimes(1);
+    expect(upgradeSelectSpy).toHaveBeenCalledWith({
+      draftKind: 'rule_card',
+      rarity: 'common',
+      category: '炮体改造',
+    });
     const forwardedBatch = consumeSpy.mock.calls[consumeSpy.mock.calls.length - 1]?.[0];
-    expect(forwardedBatch?.map((e) => e.type)).toEqual(['upgrade_picked']);
+    expect(forwardedBatch?.map((e) => e.type)).toEqual([]);
 
     // Telemetry exposes audio snapshot + activeDraftKind
     const telemetryFn = (mockWindow as unknown as {

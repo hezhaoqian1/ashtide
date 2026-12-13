@@ -16,7 +16,8 @@ export interface ViteQaServerOptions {
   readonly headers: Readonly<Record<string, string>>;
 }
 
-export interface ViteQaConfig extends UserConfig {
+export interface ViteQaConfig extends Omit<UserConfig, 'root' | 'server' | 'preview'> {
+  readonly root: string;
   readonly server: ViteQaServerOptions;
   readonly preview: ViteQaServerOptions;
 }
@@ -73,11 +74,12 @@ function resolveQaBuildIdentity(qaRoot: string): BuildIdentity {
 
 /**
  * Pure factory for QA Vite config. Composes root `createAshtideViteConfig` (preserving
- * `phaser-slim` alias, `PHASER_SLIM_DEFINES`, `optimizeDeps.rolldownOptions`, and plugins)
- * while overriding `server`/`preview` with QA-namespaced `ASHTIDE_QA_PORT`, `ASHTIDE_QA_ROOT`,
- * and optional `ASHTIDE_QA_INSTANCE` so ambient `PORT` env vars cannot hijack port 16786 and
- * `probeAshtideHttp` can verify COOP/COEP isolation, exact worktree identity, Phaser build mode,
- * and per-spawn server instance ownership before claiming or reusing an existing server.
+ * `phaser-slim` alias, `PHASER_SLIM_DEFINES`, `optimizeDeps.rolldownOptions`, plugins,
+ * and build config) while setting `root: qaRoot` and overriding `server`/`preview` with
+ * QA-namespaced `ASHTIDE_QA_PORT`, `ASHTIDE_QA_ROOT`, and optional `ASHTIDE_QA_INSTANCE`
+ * so ambient `PORT` env vars cannot hijack port 16786 and `probeAshtideHttp` can verify
+ * COOP/COEP isolation, exact worktree identity, Phaser build mode, and per-spawn server
+ * instance ownership before claiming or reusing an existing server.
  */
 export function createViteQaConfig(
   rawPort: string | undefined = process.env['ASHTIDE_QA_PORT'],
@@ -95,6 +97,11 @@ export function createViteQaConfig(
   const trimmedInstance = typeof rawInstance === 'string' ? rawInstance.trim() : '';
   const phaserMode = resolvePhaserMode(readEnvCaseAware(process.env, 'ASHTIDE_PHASER_MODE'));
 
+  // Isolate QA from ambient ASHTIDE_BASE / PORT while honoring dev-qa R69-1 explicit ASHTIDE_PHASER_MODE opt-out (defaults to slim).
+  const rawPhaserMode = readEnvCaseAware(process.env, 'ASHTIDE_PHASER_MODE');
+  const qaEnv: Readonly<Record<string, string | undefined>> =
+    rawPhaserMode !== undefined ? { ASHTIDE_PHASER_MODE: rawPhaserMode } : {};
+
   const qaHeaders: Readonly<Record<string, string>> = {
     'Cross-Origin-Opener-Policy': 'same-origin',
     'Cross-Origin-Embedder-Policy': 'require-corp',
@@ -105,11 +112,13 @@ export function createViteQaConfig(
 
   const baseConfig = createAshtideViteConfig({
     projectRoot: qaRoot,
+    env: qaEnv,
     identity: resolveQaBuildIdentity(qaRoot),
   });
 
   return {
     ...baseConfig,
+    root: qaRoot,
     server: {
       host: '127.0.0.1',
       port,

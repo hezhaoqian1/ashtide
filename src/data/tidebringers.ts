@@ -333,9 +333,9 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
 /**
  * Tide 20 Grand Climax Tidebringer: 终烬执潮者 (Ashencrown Tidebringer — 三律灰冠).
  * Three-law endgame culmination rewriting global combat rules on every phase transition:
- *   Phase 1 (一律·熄冷压膛): thermal_suppression slows passive cooling to 82% while venting +8 heat_flare and summoning ember-spitters.
- *   Phase 2 (二律·灰潮沸腾): swarm_tempo_surge accelerates all non-boss ashers +15% with 15% non-stacking escort DR under 4-bolt ranged_barrage (exposing its core during telegraph: hardness 0.38 -> 0.12, shieldDR 0.24 -> 0.06) and continuous fissure-husk reinforcements.
- *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +18% while granting +50% damage at >=50% heat (2.175x stacked with redline) during relentless lunge_surges with explicit chargeInterrupt (4.5% / 0.85s / 85u).
+ *   Phase 1 (一律·熄冷压膛): thermal_suppression slows passive cooling to 82% while venting +8 heat_flare (cease-fire vent-deflect rebounds 8% maxHp furnace backfire & 48u siege pushback) and summoning ember-spitters (exhausted standoff marches at 16u/s siege pace).
+ *   Phase 2 (二律·灰潮沸腾): swarm_tempo_surge accelerates all non-boss ashers +15% with 15% non-stacking escort DR under 4-bolt ranged_barrage (1.50s telegraph exposing its core: hardness 0.38 -> 0.12, shieldDR 0.24 -> 0.06), deploying #9 ash-warder Bulwark commanders (player kill rebounds 12% maxHp backlash) paired 1.0s later with twin Law-2-eligible fissure-husk splitters (bulwarkAura === undefined; player kill rebounds 5% maxHp swarm backlash).
+ *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +18% while granting +50% damage at >=50% heat (2.175x stacked with redline) during relentless lunge_surges (1.25s telegraph, 3.0x speedMultiplier = 42px decisive rush, explicit chargeInterrupt 4.5% / 0.85s / 85u with 60% shield / 14% bare-core backfire) and flare-skitter escorts (player intercept rebounds 7% maxHp core backlash).
  */
 const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-ashencrown',
@@ -406,7 +406,7 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
         kind: 'ranged_barrage',
         range: 600,
         intervalSec: 6.2,
-        telegraphSec: 1.25,
+        telegraphSec: 1.5,
         projectileCount: 4,
         damagePerHit: 3,
       },
@@ -440,9 +440,9 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       pressure: {
         kind: 'lunge_surge',
         intervalSec: 6.2,
-        telegraphSec: 1.0,
+        telegraphSec: 1.25,
         durationSec: 1.0,
-        speedMultiplier: 2.2,
+        speedMultiplier: 3.0,
         surgeKnockbackResist: 0.96,
       },
       chargeInterrupt: {
@@ -489,7 +489,9 @@ export const TIDEBRINGER_BY_TIDE: Readonly<Record<number, TidebringerDef>> = {
  * and offline 1D `tools/balance/sim.ts`, preserves Tide 20 P1 entrance `ember-spitter` parity
  * (`tests/audit-r29-perf.test.ts` 360-tick golden hash & `tests/audit-r26-fixes.test.ts` T20 s=1018
  * anti-stall invariant, since Tide 20 already spawns 7 native `#8 scorch-hexer`s in its tide),
- * while live 2D `src/sim/` upgrades T15 P2 & T20 P2/P3 to `#9 ash-warder` and `#10 flare-skitter`.
+ * while live 2D `src/sim/` upgrades T15 P2 & T20 P2/P3 to `#9 ash-warder` and `#10 flare-skitter`
+ * (with T20 P2 pairing `#9 ash-warder` commanders with twin Law-2-eligible `fissure-husk` swarm
+ * surge escorts 1.0s into each summon cycle in `src/sim/tidebringer.ts` for `R62-C5-1` synergy).
  */
 export const TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES: Readonly<
   Partial<Record<TidebringerId, Readonly<Partial<Record<1 | 2 | 3, TidebringerSummonDef>>>>>

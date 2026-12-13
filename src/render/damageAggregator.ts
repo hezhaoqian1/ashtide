@@ -412,6 +412,18 @@ function initBucketFromHit(
   bucket.kept = false;
 }
 
+function blendFiniteConvex(a: number, b: number, rawRatio: number): number {
+  const r = Number.isFinite(rawRatio) ? (rawRatio <= 0 ? 0 : rawRatio >= 1 ? 1 : rawRatio) : 0.5;
+  if (a === b || r === 0) {
+    return a;
+  }
+  if (r === 1) {
+    return b;
+  }
+  const blended = a * (1 - r) + b * r;
+  return Number.isFinite(blended) ? blended : a * 0.5 + b * 0.5;
+}
+
 function addHitToBucket(
   bucket: ClusterBucket,
   x: number,
@@ -447,8 +459,8 @@ function addHitToBucket(
     bucket.centroidY = cy;
   } else {
     const ratio = damage / nextDamage;
-    bucket.centroidX = bucket.centroidX + (x - bucket.centroidX) * ratio;
-    bucket.centroidY = bucket.centroidY + (y - bucket.centroidY) * ratio;
+    bucket.centroidX = blendFiniteConvex(bucket.centroidX, x, ratio);
+    bucket.centroidY = blendFiniteConvex(bucket.centroidY, y, ratio);
   }
 
   bucket.hitCount += 1;
@@ -485,11 +497,11 @@ function addHitToBucket(
         const ratio = damage / nextEntityWeight;
         bucket.entityX =
           bucket.entityX !== undefined
-            ? bucket.entityX + (entityX - bucket.entityX) * ratio
+            ? blendFiniteConvex(bucket.entityX, entityX, ratio)
             : entityX;
         bucket.entityY =
           bucket.entityY !== undefined
-            ? bucket.entityY + (entityY - bucket.entityY) * ratio
+            ? blendFiniteConvex(bucket.entityY, entityY, ratio)
             : entityY;
       }
     }
@@ -558,8 +570,8 @@ function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
     target.centroidY = cy;
   } else {
     const ratio = source.damageSum / nextDamage;
-    target.centroidX = target.centroidX + (source.centroidX - target.centroidX) * ratio;
-    target.centroidY = target.centroidY + (source.centroidY - target.centroidY) * ratio;
+    target.centroidX = blendFiniteConvex(target.centroidX, source.centroidX, ratio);
+    target.centroidY = blendFiniteConvex(target.centroidY, source.centroidY, ratio);
   }
 
   target.hitCount += source.hitCount;
@@ -598,11 +610,11 @@ function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
         const ratio = source.entityWeightSum / nextEntityWeight;
         target.entityX =
           target.entityX !== undefined
-            ? target.entityX + (source.entityX - target.entityX) * ratio
+            ? blendFiniteConvex(target.entityX, source.entityX, ratio)
             : source.entityX;
         target.entityY =
           target.entityY !== undefined
-            ? target.entityY + (source.entityY - target.entityY) * ratio
+            ? blendFiniteConvex(target.entityY, source.entityY, ratio)
             : source.entityY;
       }
     }
@@ -1258,7 +1270,7 @@ export class DenseDamageAggregator {
       const dx = x - bucket.centroidX;
       const dy = y - bucket.centroidY;
       const distSq = dx * dx + dy * dy;
-      if (distSq < bestSameTierDistSq) {
+      if (bestSameTierIdx === -1 || distSq < bestSameTierDistSq) {
         bestSameTierDistSq = distSq;
         bestSameTierIdx = i;
       }
@@ -1398,22 +1410,26 @@ export class DenseDamageAggregator {
         const dx = a.centroidX - b.centroidX;
         const dy = a.centroidY - b.centroidY;
         const distSq = dx * dx + dy * dy;
-        if (distSq < bestAnyDistSq) {
+        if (bestAnyA === -1 || distSq < bestAnyDistSq) {
           bestAnyDistSq = distSq;
           bestAnyA = i;
           bestAnyB = j;
         }
-        if (!a.isBossScale && distSq < bestEscortAnyDistSq) {
+        if (!a.isBossScale && (bestEscortAnyA === -1 || distSq < bestEscortAnyDistSq)) {
           bestEscortAnyDistSq = distSq;
           bestEscortAnyA = i;
           bestEscortAnyB = j;
         }
-        if (a.tier !== TIER_CRIT && distSq < bestNonCritDistSq) {
+        if (a.tier !== TIER_CRIT && (bestNonCritA === -1 || distSq < bestNonCritDistSq)) {
           bestNonCritDistSq = distSq;
           bestNonCritA = i;
           bestNonCritB = j;
         }
-        if (!a.isBossScale && a.tier !== TIER_CRIT && distSq < bestEscortNonCritDistSq) {
+        if (
+          !a.isBossScale &&
+          a.tier !== TIER_CRIT &&
+          (bestEscortNonCritA === -1 || distSq < bestEscortNonCritDistSq)
+        ) {
           bestEscortNonCritDistSq = distSq;
           bestEscortNonCritA = i;
           bestEscortNonCritB = j;
@@ -1664,28 +1680,37 @@ export class DenseDamageAggregator {
         const distSq = dx * dx + dy * dy;
 
         if (kept.isBossScale === overflow.isBossScale) {
-          if (kept.tier === overflow.tier && distSq < bestSameScaleTierDistSq) {
+          if (
+            kept.tier === overflow.tier &&
+            (bestSameScaleTierIdx === -1 || distSq < bestSameScaleTierDistSq)
+          ) {
             bestSameScaleTierDistSq = distSq;
             bestSameScaleTierIdx = keptIdx;
           }
-          if (kept.tier !== TIER_CRIT && distSq < bestSameScaleNonCritDistSq) {
+          if (
+            kept.tier !== TIER_CRIT &&
+            (bestSameScaleNonCritIdx === -1 || distSq < bestSameScaleNonCritDistSq)
+          ) {
             bestSameScaleNonCritDistSq = distSq;
             bestSameScaleNonCritIdx = keptIdx;
           }
-          if (distSq < bestSameScaleAnyDistSq) {
+          if (bestSameScaleAnyIdx === -1 || distSq < bestSameScaleAnyDistSq) {
             bestSameScaleAnyDistSq = distSq;
             bestSameScaleAnyIdx = keptIdx;
           }
         }
-        if (kept.tier === overflow.tier && distSq < bestSameTierDistSq) {
+        if (kept.tier === overflow.tier && (bestSameTierIdx === -1 || distSq < bestSameTierDistSq)) {
           bestSameTierDistSq = distSq;
           bestSameTierIdx = keptIdx;
         }
-        if (kept.tier !== TIER_CRIT && distSq < bestNonCritFallbackDistSq) {
+        if (
+          kept.tier !== TIER_CRIT &&
+          (bestNonCritFallbackIdx === -1 || distSq < bestNonCritFallbackDistSq)
+        ) {
           bestNonCritFallbackDistSq = distSq;
           bestNonCritFallbackIdx = keptIdx;
         }
-        if (distSq < bestAnyFallbackDistSq) {
+        if (bestAnyFallbackIdx === -1 || distSq < bestAnyFallbackDistSq) {
           bestAnyFallbackDistSq = distSq;
           bestAnyFallbackIdx = keptIdx;
         }

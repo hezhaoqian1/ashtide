@@ -98,7 +98,16 @@ const DEFAULT_OFFER_COUNT = 3;
 
 export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
   const { data } = options;
-  const auditCards: readonly DraftableCardDef[] = options.cards ?? data.cards;
+  const rawCards: readonly DraftableCardDef[] = options.cards ?? data.cards;
+  const seenCardIds = new Set<string>();
+  const auditCards: DraftableCardDef[] = [];
+  for (const card of rawCards) {
+    if (seenCardIds.has(card.id)) {
+      continue;
+    }
+    seenCardIds.add(card.id);
+    auditCards.push(card);
+  }
   const offersPerTurret = options.offersPerTurret ?? 500;
   const baseSeed = options.baseSeed ?? 20261129;
 
@@ -529,6 +538,9 @@ export interface AuditCardsExpansionModuleLike {
   readonly BATCH3B_EXPANSION_CARDS?: readonly DraftableCardDef[];
   readonly BATCH4A_EXPANSION_CARDS?: readonly DraftableCardDef[];
   readonly BATCH4B_EXPANSION_CARDS?: readonly DraftableCardDef[];
+  readonly BATCH4A1_EXPANSION_CARDS?: readonly DraftableCardDef[];
+  readonly BATCH4B1_EXPANSION_CARDS?: readonly DraftableCardDef[];
+  readonly BATCH4B2_EXPANSION_CARDS?: readonly DraftableCardDef[];
 }
 
 export function resolveAuditCliPoolCards(
@@ -546,6 +558,9 @@ export function resolveAuditCliPoolCards(
           ...(cardsModule.BATCH3B_EXPANSION_CARDS ?? []),
           ...(cardsModule.BATCH4A_EXPANSION_CARDS ?? []),
           ...(cardsModule.BATCH4B_EXPANSION_CARDS ?? []),
+          ...(cardsModule.BATCH4A1_EXPANSION_CARDS ?? []),
+          ...(cardsModule.BATCH4B1_EXPANSION_CARDS ?? []),
+          ...(cardsModule.BATCH4B2_EXPANSION_CARDS ?? []),
         ]
       : [
           ...cardsModule.ALL_UPGRADE_CARDS,

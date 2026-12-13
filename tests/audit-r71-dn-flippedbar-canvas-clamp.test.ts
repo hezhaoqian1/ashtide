@@ -1332,4 +1332,23 @@ describe('R71-F5: Canvas2D drawDamageNumbers & config.ts fontSizePx / scale Clam
     expect(spawned.fontSizePx).toBe(48);
     expect(spawned.scale).toBeCloseTo(2.5, 6);
   });
+
+  it('[R25-AUD-5] clamps extreme finite roadBounds in DamageNumberPool so fillSafeRect never overflows midpoint or emits NaN/Infinity', () => {
+    const hugePool = new DamageNumberPool(
+      { handoffEnabled: false, jitterX: 0, jitterY: 0 },
+      71099,
+      { left: 1e308, right: 1e308, top: -1e308, bottom: 1e308, orientation: 'vertical' },
+    );
+    const item = hugePool.spawn({
+      x: 270,
+      y: 300,
+      damage: 42,
+      isCrit: false,
+      armorMitigated: false,
+    });
+    expect(Number.isFinite(item.x)).toBe(true);
+    expect(Number.isFinite(item.y)).toBe(true);
+    expect(Math.abs(item.x)).toBeLessThanOrEqual(1_000_000);
+    expect(Math.abs(item.y)).toBeLessThanOrEqual(1_000_000);
+  });
 });

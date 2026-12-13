@@ -152,6 +152,7 @@ export async function waitForPageTarget(
  */
 export class CdpClient {
   private ws: WebSocket | null = null;
+  private connectingWs: WebSocket | null = null;
   private detachWsListeners: (() => void) | null = null;
   private abortPendingConnect: (() => void) | null = null;
   private connectionEpoch = 0;
@@ -167,7 +168,7 @@ export class CdpClient {
     timeoutMs = 10_000,
     signal?: AbortSignal,
   ): Promise<void> {
-    if (this.ws !== null || this.abortPendingConnect !== null) {
+    if (this.ws !== null || this.connectingWs !== null || this.abortPendingConnect !== null) {
       throw new Error('CdpClient is already connected');
     }
     if (signal?.aborted) {
@@ -181,6 +182,7 @@ export class CdpClient {
 
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(wsUrl);
+      this.connectingWs = ws;
       let settled = false;
       let opened = false;
       let lastErrorMessage: string | null = null;
@@ -208,6 +210,9 @@ export class CdpClient {
       const cleanupHandshake = (): void => {
         clearTimeout(timer);
         signal?.removeEventListener('abort', handleAbort);
+        if (this.connectingWs === ws) {
+          this.connectingWs = null;
+        }
         if (this.abortPendingConnect === handleCloseDuringConnect) {
           this.abortPendingConnect = null;
         }
@@ -249,14 +254,14 @@ export class CdpClient {
       }, safeTimeoutMs);
 
       const handleOpen = (): void => {
-        if (settled) {
+        if (settled || this.connectingWs !== ws) {
           return;
         }
         if (signal?.aborted) {
           handleAbort();
           return;
         }
-        if (this.connectionEpoch !== epoch || this.closed) {
+        if (this.connectionEpoch !== epoch || this.closed || this.closingIntentionally) {
           failHandshake(new Error('CDP client closed'), false);
           return;
         }
@@ -269,6 +274,9 @@ export class CdpClient {
       };
 
       const handleError = (ev: Event): void => {
+        if (this.ws !== ws && this.connectingWs !== ws) {
+          return;
+        }
         const errMsg =
           'message' in ev && typeof (ev as { readonly message?: unknown }).message === 'string'
             ? (ev as { readonly message: string }).message
@@ -286,6 +294,9 @@ export class CdpClient {
       };
 
       const handleClose = (): void => {
+        if (this.ws !== ws && this.connectingWs !== ws) {
+          return;
+        }
         if (!settled) {
           failHandshake(new Error(`CDP WebSocket closed before opening (${wsUrl})`), false);
           return;
@@ -317,6 +328,7 @@ export class CdpClient {
       };
 
       this.abortPendingConnect = handleCloseDuringConnect;
+      this.detachWsListeners = detachListeners;
       signal?.addEventListener('abort', handleAbort, { once: true });
       ws.addEventListener('open', handleOpen);
       ws.addEventListener('error', handleError);
@@ -441,17 +453,30 @@ export class CdpClient {
     this.closed = true;
     const cancelConnect = this.abortPendingConnect;
     this.abortPendingConnect = null;
-    if (cancelConnect !== null) {
-      cancelConnect();
-    }
     const detach = this.detachWsListeners;
     this.detachWsListeners = null;
-    if (detach !== null) {
-      detach();
-    }
+    const connectingWs = this.connectingWs;
+    this.connectingWs = null;
     const ws = this.ws;
     this.ws = null;
     this.rejectAllPending(new Error('CDP client closed'));
+    if (detach !== null) {
+      detach();
+    }
+    if (cancelConnect !== null) {
+      cancelConnect();
+    } else if (connectingWs !== null) {
+      try {
+        if (
+          connectingWs.readyState === WebSocket.OPEN ||
+          connectingWs.readyState === WebSocket.CONNECTING
+        ) {
+          connectingWs.close();
+        }
+      } catch {
+        // Ignore close errors
+      }
+    }
     if (ws !== null) {
       try {
         if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {

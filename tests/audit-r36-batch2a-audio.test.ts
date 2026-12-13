@@ -73,26 +73,32 @@ class MockAudioParam implements AudioParamLike {
       this.value = value;
       this.lastScheduledValue = value;
       this.lastScheduledTime = time;
+    } else {
+      this.lastScheduledTime = null;
     }
   }
 
   setValueAtTime(value: number, startTime: number): void {
-    if (!Number.isFinite(value) || !Number.isFinite(startTime)) {
-      throw new RangeError(`setValueAtTime requires finite args, got (${value}, ${startTime})`);
+    if (!Number.isFinite(value) || !Number.isFinite(startTime) || startTime < 0) {
+      throw new RangeError(
+        `setValueAtTime requires finite args and time >= 0, got (${value}, ${startTime})`,
+      );
     }
     this.record('setValueAtTime', value, startTime);
   }
 
   linearRampToValueAtTime(value: number, endTime: number): void {
-    if (!Number.isFinite(value) || !Number.isFinite(endTime)) {
-      throw new RangeError(`linearRampToValueAtTime requires finite args, got (${value}, ${endTime})`);
+    if (!Number.isFinite(value) || !Number.isFinite(endTime) || endTime < 0) {
+      throw new RangeError(
+        `linearRampToValueAtTime requires finite args and time >= 0, got (${value}, ${endTime})`,
+      );
     }
     this.record('linearRampToValueAtTime', value, endTime);
   }
 
   exponentialRampToValueAtTime(value: number, endTime: number): void {
-    if (!Number.isFinite(value) || value <= 0) {
-      throw new RangeError(`exponentialRampToValueAtTime target must be > 0, got ${value}`);
+    if (!Number.isFinite(value) || value < 0.0001) {
+      throw new RangeError(`exponentialRampToValueAtTime target must be >= 0.0001, got ${value}`);
     }
     if (!Number.isFinite(this.lastScheduledValue) || this.lastScheduledValue <= 0) {
       throw new RangeError(
@@ -102,10 +108,18 @@ class MockAudioParam implements AudioParamLike {
     if (!Number.isFinite(endTime) || endTime < 0) {
       throw new RangeError(`exponentialRampToValueAtTime time must be >= 0, got ${endTime}`);
     }
+    if (this.lastScheduledTime !== null && endTime <= this.lastScheduledTime) {
+      throw new RangeError(
+        `exponentialRampToValueAtTime endTime (${endTime}) must be > lastScheduledTime (${this.lastScheduledTime})`,
+      );
+    }
     this.record('exponentialRampToValueAtTime', value, endTime);
   }
 
   cancelScheduledValues(cancelTime: number): void {
+    if (!Number.isFinite(cancelTime) || cancelTime < 0) {
+      throw new RangeError(`cancelScheduledValues requires finite time >= 0, got ${cancelTime}`);
+    }
     this.record('cancelScheduledValues', Number.NaN, cancelTime);
   }
 }
@@ -428,28 +442,39 @@ function assertVoiceHygiene(
       expect(osc.startedAt).not.toBeNull();
       expect(osc.startedAt!).toBeGreaterThanOrEqual(baseTimeSec - 1e-9);
     }
-    for (const op of osc.frequency.ops) {
+    for (let i = 0; i < osc.frequency.ops.length; i += 1) {
+      const op = osc.frequency.ops[i]!;
       expect(Number.isFinite(op.value)).toBe(true);
       expect(op.value).toBeGreaterThanOrEqual(20);
       expect(op.value).toBeLessThanOrEqual(12000);
       expect(Number.isFinite(op.time)).toBe(true);
+      if (i > 0) {
+        expect(op.time).toBeGreaterThan(osc.frequency.ops[i - 1]!.time);
+      }
     }
   }
 
   for (const flt of flts) {
     expect(Number.isFinite(flt.Q.value)).toBe(true);
     expect(flt.Q.value).toBeGreaterThan(0);
-    for (const op of flt.frequency.ops) {
+    for (let i = 0; i < flt.frequency.ops.length; i += 1) {
+      const op = flt.frequency.ops[i]!;
       expect(Number.isFinite(op.value)).toBe(true);
       expect(op.value).toBeGreaterThanOrEqual(20);
       expect(op.value).toBeLessThanOrEqual(12000);
       expect(Number.isFinite(op.time)).toBe(true);
+      if (i > 0) {
+        expect(op.time).toBeGreaterThan(flt.frequency.ops[i - 1]!.time);
+      }
     }
   }
 
   for (const g of gains) {
     const ops = g.gain.ops;
     expect(ops.length).toBeGreaterThanOrEqual(4);
+    for (let i = 1; i < ops.length; i += 1) {
+      expect(ops[i]!.time).toBeGreaterThan(ops[i - 1]!.time);
+    }
     expect(ops[0]?.op).toBe('setValueAtTime');
     expect(ops[0]?.value).toBe(0);
     const startT = ops[0]!.time;
@@ -464,6 +489,7 @@ function assertVoiceHygiene(
     expect(tailZero.op).toBe('linearRampToValueAtTime');
     expect(tailZero.value).toBe(0);
     expect(tailZero.time).toBeGreaterThan(expDecay.time);
+    expect(tailZero.time - expDecay.time).toBeCloseTo(0.005, 5);
     const attackSec = attack.time - startT;
     const durationSec = tailZero.time - startT;
     expect(attackSec).toBeLessThan(durationSec - 0.005 - 0.002);
@@ -860,6 +886,119 @@ describe('R36-A Batch 2A Card Procedural Audio Engine', () => {
     engine.dispose();
   });
 
+  it('dispatches arc_chain shackle routing (solo + mixed conductor/pylon) and coalesces same-tick multi-event Batch 2A bursts via coalesceMaxFinite', () => {
+    // 1. Solo arc_chain with arcSource: 'shackle' routes exclusively to playPainShackleLink()
+    const hSolo = createUnlockedHarness({ seed: 0x3651 });
+    const shackleSpy = vi.spyOn(hSolo.engine, 'playPainShackleLink');
+    const arcSpy = vi.spyOn(hSolo.engine, 'playArcChain');
+    hSolo.engine.consumeSimEvents([
+      {
+        type: 'arc_chain',
+        tick: 30,
+        fromX: 240,
+        fromY: 360,
+        toX: 310,
+        toY: 330,
+        damage: 18,
+        viaPylon: false,
+        arcSource: 'shackle',
+      },
+      {
+        type: 'arc_chain',
+        tick: 30,
+        fromX: 310,
+        fromY: 330,
+        toX: 370,
+        toY: 300,
+        damage: 18,
+        viaPylon: false,
+        arcSource: 'shackle',
+      },
+    ]);
+    expect(shackleSpy).toHaveBeenCalledTimes(1);
+    expect(arcSpy).not.toHaveBeenCalled();
+    expect(hSolo.engine.getTelemetry().playedCount).toBe(1);
+    assertVoiceHygiene(hSolo.ctx.oscillators, hSolo.ctx.filters, hSolo.ctx.voiceGains(), hSolo.ctx.currentTime);
+    hSolo.engine.dispose();
+
+    // 2. Mixed same-tick batch: shackle + conductor + pylon invokes BOTH playArcChain(true) and playPainShackleLink() once each
+    const hMix = createUnlockedHarness({ seed: 0x3652 });
+    const mixShackleSpy = vi.spyOn(hMix.engine, 'playPainShackleLink');
+    const mixArcSpy = vi.spyOn(hMix.engine, 'playArcChain');
+    hMix.engine.consumeSimEvents([
+      {
+        type: 'arc_chain',
+        tick: 31,
+        fromX: 200,
+        fromY: 380,
+        toX: 260,
+        toY: 340,
+        damage: 20,
+        viaPylon: false,
+        arcSource: 'conductor',
+      },
+      {
+        type: 'arc_chain',
+        tick: 31,
+        fromX: 260,
+        fromY: 340,
+        toX: 320,
+        toY: 300,
+        damage: 15,
+        viaPylon: false,
+        arcSource: 'shackle',
+      },
+      {
+        type: 'arc_chain',
+        tick: 31,
+        fromX: 320,
+        fromY: 300,
+        toX: 380,
+        toY: 260,
+        damage: 25,
+        viaPylon: false,
+        arcSource: 'pylon',
+      },
+    ]);
+    expect(mixArcSpy).toHaveBeenCalledTimes(1);
+    expect(mixArcSpy).toHaveBeenCalledWith(true);
+    expect(mixShackleSpy).toHaveBeenCalledTimes(1);
+    expect(hMix.engine.getTelemetry().playedCount).toBe(2);
+    assertVoiceHygiene(hMix.ctx.oscillators, hMix.ctx.filters, hMix.ctx.voiceGains(), hMix.ctx.currentTime);
+    hMix.engine.dispose();
+
+    // 3. Same-tick multi-event coalescing (coalesceMaxFinite) for quench_cone, fuel_air_blast, bulwark_slam
+    const hCoal = createUnlockedHarness({ seed: 0x3653 });
+    const quenchSpy = vi.spyOn(hCoal.engine, 'playQuenchCone');
+    const fuelSpy = vi.spyOn(hCoal.engine, 'playFuelAirBlast');
+    const bulwarkSpy = vi.spyOn(hCoal.engine, 'playBulwarkSlam');
+
+    hCoal.engine.consumeSimEvents([
+      { type: 'quench_cone', tick: 40, x: 270, y: 780, angle: -Math.PI / 2, rangePx: 260, halfAngleRad: 0.42, ventedHeat: 10, hitCount: 2 },
+      { type: 'quench_cone', tick: 40, x: 270, y: 780, angle: -Math.PI / 2, rangePx: 260, halfAngleRad: 0.42, ventedHeat: Number.NaN, hitCount: 3 },
+      { type: 'quench_cone', tick: 40, x: 270, y: 780, angle: -Math.PI / 2, rangePx: 260, halfAngleRad: 0.42, ventedHeat: 55, hitCount: 6 },
+      { type: 'quench_cone', tick: 40, x: 270, y: 780, angle: -Math.PI / 2, rangePx: 260, halfAngleRad: 0.42, ventedHeat: 22, hitCount: 4 },
+      { type: 'fuel_air_blast', tick: 40, x: 295, y: 410, radiusPx: Number.NaN, damage: 60 },
+      { type: 'fuel_air_blast', tick: 40, x: 295, y: 410, radiusPx: 80, damage: 70 },
+      { type: 'fuel_air_blast', tick: 40, x: 295, y: 410, radiusPx: 175, damage: 110 },
+      { type: 'fuel_air_blast', tick: 40, x: 295, y: 410, radiusPx: 110, damage: 85 },
+      { type: 'bulwark_slam', tick: 40, x: 270, y: 740, radiusPx: 90, damage: 50, hitCount: 3 },
+      { type: 'bulwark_slam', tick: 40, x: 270, y: 740, radiusPx: Number.POSITIVE_INFINITY, damage: 60, hitCount: 4 },
+      { type: 'bulwark_slam', tick: 40, x: 270, y: 740, radiusPx: 185, damage: 95, hitCount: 8 },
+      { type: 'bulwark_slam', tick: 40, x: 270, y: 740, radiusPx: 100, damage: 55, hitCount: 3 },
+    ]);
+
+    expect(quenchSpy).toHaveBeenCalledTimes(1);
+    expect(quenchSpy).toHaveBeenCalledWith(55);
+    expect(fuelSpy).toHaveBeenCalledTimes(1);
+    expect(fuelSpy).toHaveBeenCalledWith(175);
+    expect(bulwarkSpy).toHaveBeenCalledTimes(1);
+    expect(bulwarkSpy).toHaveBeenCalledWith(185);
+    expect(hCoal.engine.getTelemetry().playedCount).toBe(3);
+    assertVoiceHygiene(hCoal.ctx.oscillators, hCoal.ctx.filters, hCoal.ctx.voiceGains(), hCoal.ctx.currentTime);
+    hCoal.engine.dispose();
+  });
+
   it('enforces throttle-first zero-node rejection, unchanged rngState, locked/muted/disposed gating, zero Set iterators, and full dispose() cleanup across all 4 methods', () => {
     const cases: ReadonlyArray<{
       readonly name: string;
@@ -1020,37 +1159,105 @@ describe('R36-A Batch 2A Card Procedural Audio Engine', () => {
     }
   });
 
-  it('reuses zero-GC scratch layer specs across interleaved calls without leaking filters or stale parameters', () => {
+  it('reuses zero-GC scratch layer specs across interleaved calls (including midHz/midRatio/sustainSec/tone0.filter producers) without leaking filters or stale parameters', () => {
     const { ctx, engine } = createUnlockedHarness({ seed: 0x3688 });
+    const internal = engine as unknown as {
+      toneScratchPool: Array<{ sustainSec?: number }>;
+      noiseScratchPool: Array<{ sustainSec?: number }>;
+    };
 
-    // 1. playFuelAirBlast attaches batch2aTone1FilterScratch onto tone1 and uses 2 pink noises (3 filters total)
+    // 0. Dirty tone0.filter (ashlance), tone0+tone1 filters & noise0 midHz/midRatio (blade hover),
+    //    3 noises & noise0 midHz/midRatio (mortar detonate), all 4 tone slots (multiKillSweep), plus sustainSec
+    expect(engine.playFire('ashlance', 0.4)).toBe(true);
+    expect(engine.playBladeHoverOrReturn('hover')).toBe(true);
+    expect(engine.playMortarDetonate(120)).toBe(true);
+    expect(engine.playMultiKillSweep(7, true, true)).toBe(true);
+    internal.toneScratchPool[0]!.sustainSec = 0.04;
+    internal.toneScratchPool[1]!.sustainSec = 0.04;
+    internal.noiseScratchPool[0]!.sustainSec = 0.04;
+
+    // 1. playFuelAirBlast: must clear tone0.filter, noise0.midHz/midRatio, and sustainSec;
+    //    attaches filter ONLY to tone1 + 2 pink noises (3 filters total, each with 2 freq ops, 4 gain ops)
     const flt0 = ctx.filters.length;
+    const osc0 = ctx.oscillators.length;
+    const buf0 = ctx.bufferSources.length;
+    const gain0 = ctx.gains.length;
     expect(engine.playFuelAirBlast(160)).toBe(true);
     expect(ctx.filters.length - flt0).toBe(3);
+    expect(getConnectedFilterForSource(ctx.oscillators[osc0]!)).toBeNull();
+    expect(getConnectedFilterForSource(ctx.oscillators[osc0 + 1]!)).not.toBeNull();
+    // No leaked midHz on noise0 or noise1 filters (each has exact 2 ops: set + 1 exp ramp, NOT 3!)
+    expect(getConnectedFilterForSource(ctx.bufferSources[buf0]!)!.frequency.ops.length).toBe(2);
+    expect(getConnectedFilterForSource(ctx.bufferSources[buf0 + 1]!)!.frequency.ops.length).toBe(2);
+    // No leaked sustainSec (every gain envelope has exact 4 ops, NOT 5!)
+    for (const g of ctx.gains.slice(gain0)) {
+      expect(g.gain.ops.length).toBe(4);
+    }
 
-    // 2. Immediately follow with playBulwarkSlam: must clear tone1.filter and only allocate 1 filter (white bandpass burst)
+    // Re-dirty tone0.filter, midHz/midRatio, and sustainSec before playBulwarkSlam
+    ctx.advanceTime(0.2);
+    expect(engine.playBladeHoverOrReturn('return')).toBe(true);
+    internal.toneScratchPool[0]!.sustainSec = 0.05;
+    internal.noiseScratchPool[0]!.sustainSec = 0.05;
+
+    // 2. Immediately follow with playBulwarkSlam: must clear tone0.filter, tone1.filter, midHz, and sustainSec
     const flt1 = ctx.filters.length;
     const osc1 = ctx.oscillators.length;
+    const buf1 = ctx.bufferSources.length;
+    const gain1 = ctx.gains.length;
     expect(engine.playBulwarkSlam(150)).toBe(true);
     expect(ctx.filters.length - flt1).toBe(1);
+    expect(getConnectedFilterForSource(ctx.oscillators[osc1]!)).toBeNull();
     expect(getConnectedFilterForSource(ctx.oscillators[osc1 + 1]!)).toBeNull();
+    expect(getConnectedFilterForSource(ctx.bufferSources[buf1]!)!.frequency.ops.length).toBe(2);
+    for (const g of ctx.gains.slice(gain1)) {
+      expect(g.gain.ops.length).toBe(4);
+    }
 
-    // 3. Follow with playQuenchCone: must clear tone1.filter and only allocate 1 filter (white cryo hiss)
+    // Re-dirty tone0.filter, midHz/midRatio, and sustainSec before playQuenchCone
+    ctx.advanceTime(0.2);
+    expect(engine.playFire('ashlance', 0.4)).toBe(true);
+    expect(engine.playMortarDetonate(110)).toBe(true);
+    internal.toneScratchPool[0]!.sustainSec = 0.05;
+    internal.noiseScratchPool[0]!.sustainSec = 0.05;
+
+    // 3. Follow with playQuenchCone: must clear tone0/1/2 filters, midHz, and sustainSec
     const flt2 = ctx.filters.length;
     const osc2 = ctx.oscillators.length;
+    const buf2 = ctx.bufferSources.length;
+    const gain2 = ctx.gains.length;
     expect(engine.playQuenchCone(45)).toBe(true);
     expect(ctx.filters.length - flt2).toBe(1);
+    expect(getConnectedFilterForSource(ctx.oscillators[osc2]!)).toBeNull();
     expect(getConnectedFilterForSource(ctx.oscillators[osc2 + 1]!)).toBeNull();
+    expect(getConnectedFilterForSource(ctx.oscillators[osc2 + 2]!)).toBeNull();
+    expect(getConnectedFilterForSource(ctx.bufferSources[buf2]!)!.frequency.ops.length).toBe(2);
+    for (const g of ctx.gains.slice(gain2)) {
+      expect(g.gain.ops.length).toBe(4);
+    }
 
-    // 4. Follow with playPainShackleLink: must clear tone1.filter and only allocate 1 filter (Q=4.0 metallic scrape)
+    // Re-dirty tone0.filter, midHz/midRatio, and sustainSec before playPainShackleLink
+    ctx.advanceTime(0.2);
+    expect(engine.playBladeHoverOrReturn('hover')).toBe(true);
+    internal.toneScratchPool[0]!.sustainSec = 0.03;
+    internal.noiseScratchPool[0]!.sustainSec = 0.03;
+
+    // 4. Follow with playPainShackleLink: must clear tone0/tone1 filters, midHz, sustainSec, and preserve Q=4.0
     const flt3 = ctx.filters.length;
     const osc3 = ctx.oscillators.length;
+    const buf3 = ctx.bufferSources.length;
+    const gain3 = ctx.gains.length;
     expect(engine.playPainShackleLink()).toBe(true);
     expect(ctx.filters.length - flt3).toBe(1);
+    expect(getConnectedFilterForSource(ctx.oscillators[osc3]!)).toBeNull();
     expect(getConnectedFilterForSource(ctx.oscillators[osc3 + 1]!)).toBeNull();
     expect(ctx.filters[flt3]!.Q.value).toBeCloseTo(4.0, 4);
+    expect(getConnectedFilterForSource(ctx.bufferSources[buf3]!)!.frequency.ops.length).toBe(2);
+    for (const g of ctx.gains.slice(gain3)) {
+      expect(g.gain.ops.length).toBe(4);
+    }
 
-    assertVoiceHygiene(ctx.oscillators, ctx.filters, ctx.voiceGains(), ctx.currentTime);
+    assertVoiceHygiene(ctx.oscillators, ctx.filters, ctx.voiceGains());
     ctx.triggerAllEnded();
     expect(engine.getTelemetry().activeVoices).toBe(0);
     engine.dispose();

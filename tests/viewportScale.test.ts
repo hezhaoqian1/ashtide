@@ -84,4 +84,43 @@ describe('viewportScale (居中对称等比缩放与 HiDPI 物理像素缓冲)',
     expect(fallback.dpr).toBe(1);
     expect(computeTextResolution(Number.NaN, 1)).toBe(2);
   });
+
+  it('[R21-AUD-5] computeViewportScale keeps all derived metrics strictly finite and bounded on extreme finite positive inputs', () => {
+    const extremeInputs = [
+      {
+        viewportWidth: 1e308,
+        viewportHeight: 1e308,
+        devicePixelRatio: 1e308,
+        maxDpr: 1e308,
+        maxBackingHeight: 1e308,
+      },
+      {
+        viewportWidth: 1280,
+        viewportHeight: 720,
+        logicalWidth: 1e-308,
+        logicalHeight: 1e-308,
+        devicePixelRatio: 2,
+      },
+      {
+        logicalWidth: 16384,
+        logicalHeight: 540,
+        viewportWidth: 32768,
+        viewportHeight: 32768,
+        devicePixelRatio: 4,
+        maxBackingHeight: 16384,
+      },
+    ];
+    for (const inp of extremeInputs) {
+      const m = computeViewportScale(inp);
+      for (const [key, val] of Object.entries(m)) {
+        expect(Number.isFinite(val), `[R21-AUD-5] ${key}=${String(val)} must stay finite`).toBe(true);
+      }
+      expect(m.backingWidth).toBeGreaterThanOrEqual(1);
+      expect(m.backingWidth).toBeLessThanOrEqual(16384);
+      expect(m.backingHeight).toBeGreaterThanOrEqual(1);
+      expect(m.backingHeight).toBeLessThanOrEqual(16384);
+      expect(m.dpr).toBeGreaterThanOrEqual(1);
+      expect(m.dpr).toBeLessThanOrEqual(8);
+    }
+  });
 });

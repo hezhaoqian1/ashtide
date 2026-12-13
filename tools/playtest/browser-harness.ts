@@ -143,6 +143,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       quench?.kind === 'quench_discharge_cone' ? Math.round(quench.cooldownSec * 60) : 288,
     quenchRecoveryTicks:
       quench?.kind === 'quench_discharge_cone' ? Math.round(quench.recoveryDurationSec * 60) : 42,
+    quenchRangePx:
+      quench?.kind === 'quench_discharge_cone'
+        ? quench.rangeRoadUnits * ROAD_TO_WORLD_SCALE
+        : 340 * ROAD_TO_WORLD_SCALE,
+    quenchConeHalfAngleDeg:
+      quench?.kind === 'quench_discharge_cone' ? quench.coneHalfAngleDeg : 12,
     fuelAirHeatMult:
       fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
     fuelAirBlastRadiusMult:

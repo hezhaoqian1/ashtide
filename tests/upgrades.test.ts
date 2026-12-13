@@ -1,7 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
+import { getActiveSynergyPartners } from '../src/data/cardsExpansion.ts';
+import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { CardEffect, FieldTuningEffect, UpgradeCardDef } from '../src/data/types.ts';
+import { turretDefToCreateSimOptions } from '../src/sim/turretAdapter.ts';
 import {
+  checkMortarFuelAirDetonationExpansion,
+  checkMortarPylonRelayExpansion,
+  checkProjectilePylonRelayExpansion,
+  commitGuardrailBounce,
+  computePierceAndBankshotMult,
+  onBarrierAbsorbedExpansion,
+  onMainHitAsherExpansion,
+  prepareGuardrailWallContact,
+  releaseAsherEmberCharges,
+  stepTurretPostFireExpansion,
+} from '../src/sim/cardsExpansion.ts';
+import {
+  META_GATED_CARD_IDS,
+  STARTER_CARD_IDS,
+  resolveUnlockedUpgradeCards,
+} from '../src/meta/index.ts';
+import {
+  ALL_CARD_BY_ID,
+  ALL_IMPLEMENTED_UPGRADE_CARDS,
   ARMORED_ASHER_SPEC,
   ARMOR_MITIGATION_SCALE,
   DEFAULT_ASHER_SPEC,
@@ -14,6 +36,9 @@ import {
   HIGHWAY_LANES,
   IMPLEMENTED_UPGRADE_CARDS,
   IMPLEMENTED_UPGRADE_CARD_IDS,
+  MAX_DEPLOYABLES,
+  ONBOARDING_T1_TEACHING_BUCKETS,
+  ONBOARDING_T1_TRAP_CARD_IDS,
   POST_CLEAR_PAUSE_TICKS,
   ROAD_TO_WORLD_SCALE,
   RULE_CARD_DRAFT_TIDES,
@@ -21,30 +46,52 @@ import {
   TICK_RATE,
   TOP_ENGAGE_Y,
   TURRET_X,
+  TURRET_Y,
   UPGRADE_POOL,
   applyFieldTuning,
   applyUpgradeCard,
   buildTideState,
+  computeExpansionShotMods,
   countEligibleFieldTunings,
   countEligibleUpgrades,
   createSimState,
+  getCardVisualMeta,
   getDefaultTideConfig,
+  getEffectiveEmberAttachCooldownTicks,
+  getOrCreateExpansionMods,
   getOwnedTuningCount,
   getTideDraftKind,
   getUpgradeStackCount,
   hashSimState,
   makeWardenSpec,
+  onAsherKilledExpansion,
+  onBeginTideExpansion,
+  onMainTurretPostFireExpansion,
+  onThrottleChangeExpansion,
+  recordOfferedRuleCards,
   resolveDraftOfferKind,
   rollFieldTuningChoices,
   rollUpgradeChoices,
+  stepDeployablesExpansion,
+  stepExpansionTickTimers,
   stepSim,
   stepTideSpawner,
+  type ArcChainEvent,
+  type Asher,
   type AsherSpec,
   type CardModifiers,
+  type DeployableSpawnEvent,
+  type EmberDetonateEvent,
+  type ExpansionDamageCallbacks,
+  type ExpansionShotMods,
+  type FuelAirBlastEvent,
   type HitEvent,
   type KillEvent,
   type OverheatBlastEvent,
   type OverheatEvent,
+  type OverkillBlastEvent,
+  type Projectile,
+  type QuenchConeEvent,
   type SimEvent,
   type SimInput,
   type SimState,
@@ -1524,7 +1571,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     const t25Boss = makeWardenSpec(25);
     expect(t25Boss.id).toBe('tidebringer-ironspine');
     expect(t25Boss.formIndex).toBe(1);
-    expect(t25Boss.maxHp).toBe(7351);
+    expect(t25Boss.maxHp).toBe(8160);
     expect(t25Boss.reward).toBe(255);
     expect(t25Boss.contactDamage).toBe(26);
 
@@ -4004,6 +4051,122 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(edgeState.cardMods.activeTideArmorShredBonus).toBe(0);
     expect(edgeState.upgradeChoices.length).toBeLessThanOrEqual(3);
 
+    // (b) breached tide with NaN hullLossInTide must ALSO fail CLOSED (no cleanClear damage/armorShred bonus)
+    const nanHullState = createSimState(7312, {
+      totalTides: 2,
+      maxHp: 100,
+      upgradeCards: [customVentCard, UPGRADE_CARDS.find((c) => c.id === 'tide-blood-surge')!],
+      turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, spreadRad: 0, critChance: 0, projectileSpeed: 6000 },
+      tideProvider: (tide) => ({
+        tide,
+        name: `NaN 破防测试第 ${tide} 潮`,
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, maxHp: 40, speed: 0, contactDamage: 5 },
+            count: 1,
+            startDelayTicks: 0,
+            spawnIntervalTicks: 1,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(nanHullState, 'tide-blood-surge')).toBe(true);
+    stepSim(nanHullState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    nanHullState.tideState.breachedInTide = 1;
+    nanHullState.tideState.hullLossInTide = Number.NaN;
+    nanHullState.ashers[0]!.y = 400;
+    advanceUntilPhase(nanHullState, 'upgrade', 40, { aimX: TURRET_X, aimY: 400, holdFire: true });
+    expect(nanHullState.phase).toBe('upgrade');
+    expect(nanHullState.cardMods.activeTideDamageBonus).toBe(0);
+    expect(nanHullState.cardMods.activeTideArmorShredBonus).toBe(0);
+    expect(nanHullState.upgradeChoices.length).toBeLessThanOrEqual(3);
+
+    // (c) Infinity overheatCycleLockCutUsedSec must fail CLOSED: kills shave 0 extra lock (only passive 60 -> 59, heat unchanged)
+    const infCutState = createSimState(7313, {
+      totalTides: 2,
+      maxHp: 100,
+      upgradeCards: [customVentCard],
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatCoolRate: 46,
+        overheatUnlockRatio: 0.25,
+      },
+      tideProvider: (tide) => ({
+        tide,
+        name: `无穷锁定削减守卫第 ${tide} 潮`,
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0, contactDamage: 5 },
+            count: 1,
+            startDelayTicks: 0,
+            spawnIntervalTicks: 1,
+            laneX: [120],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(infCutState, 'custom-vent-default-ratio')).toBe(true);
+    stepSim(infCutState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    infCutState.ashers.push({
+      id: 9101,
+      kind: 'ash-mite',
+      name: '脆皮灰螨',
+      archetype: 'sprinter',
+      x: TURRET_X,
+      y: 740,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      hp: 10,
+      maxHp: 10,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 5,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    infCutState.projectiles.push({
+      id: infCutState.nextEntityId++,
+      weaponId: infCutState.turret.spec.id,
+      x: TURRET_X,
+      y: 760,
+      prevX: TURRET_X,
+      prevY: 760,
+      vx: 0,
+      vy: -6000,
+      radius: 6,
+      damage: 100,
+      baseDamage: 100,
+      isCrit: false,
+      pierceLeft: 2,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 0,
+    });
+    infCutState.turret.overheated = true;
+    infCutState.turret.heat = 80;
+    infCutState.turret.overheatExtraLockTicks = 60;
+    infCutState.turret.overheatCycleInitialLockSec = 75 / 46 + 60 / TICK_RATE;
+    infCutState.turret.overheatCycleLockCutUsedSec = Number.POSITIVE_INFINITY;
+    stepSim(infCutState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(infCutState.kills).toBe(1);
+    expect(infCutState.turret.overheated).toBe(true);
+    expect(infCutState.turret.overheatExtraLockTicks).toBe(59);
+    expect(infCutState.turret.heat).toBe(80);
+
     // Verify ee286f3 kill_heat_vent maxHeatRefundPerSec leaky-bucket cap under dense burst kills
     const capState = createSimState(7203, {
       maxHp: 100,
@@ -4639,5 +4802,2821 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     stepSim(ulpState, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(ulpState.turret.overheated).toBe(false);
     expect(ulpState.turret.heat).toBeLessThanOrEqual(ulpState.turret.spec.maxHeat * 0.28 + 1e-12);
+  });
+});
+
+describe('Wave-14 P0-1 & P1-2: cardsExpansion O(1) bounds and NaN/Infinity hardening', () => {
+  function makeTestAsher(id: number, x: number, y: number, hp = 200): Asher {
+    return {
+      id,
+      kind: 'ash-dragger',
+      name: '测试灰者',
+      archetype: 'crawler',
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      hp,
+      maxHp: hp,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 5,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    };
+  }
+
+  function makeDirectDamageCallbacks(): ExpansionDamageCallbacks {
+    return {
+      applyDamage: (_state, asher, params) => {
+        asher.hp = Math.max(0, asher.hp - params.rawDamage);
+      },
+    };
+  }
+
+  it('P0-1 #55/#56: onMainTurretPostFireExpansion uses O(1) math, caps #56 spawns at maxActive, and resists NaN/Infinity heat and NaN coordinates', () => {
+    const state = createSimState(14001);
+    const em = getOrCreateExpansionMods(state);
+    em.hasShoulderAutocannon = true;
+    em.shoulderMaxAmmoCharges = 12;
+    em.shoulderAmmoCharges = 0;
+    em.shoulderHeatPerCharge = 10;
+    em.shoulderMinBaseHeatFloorRatio = 0.85;
+    em.shoulderChargeHeatAccumulator = 0;
+    em.hasArcPylon = true;
+    em.pylonHeatThreshold = 125;
+    em.pylonMinBaseHeatFloorRatio = 0.85;
+    em.pylonMaxActive = 2;
+    em.pylonLifetimeTicks = 600;
+    em.pylonPulseIntervalTicks = 90;
+    em.pylonHeatAccumulator = 0;
+    state.turret.throttleTier = 1;
+
+    // 1. Normal #55 multi-charge parity: 25 heat / 10 per charge -> +2 charges, acc = 5
+    const normalEvents: SimEvent[] = [];
+    onMainTurretPostFireExpansion(
+      state,
+      { aimX: TURRET_X, aimY: 400, holdFire: true },
+      25,
+      10,
+      normalEvents,
+    );
+    expect(em.shoulderAmmoCharges).toBe(2);
+    expect(em.shoulderChargeHeatAccumulator).toBe(5);
+    expect(em.pylonHeatAccumulator).toBe(25);
+
+    // 2. NaN heat & NaN shoulder charges must NOT poison accumulators or ammo count
+    em.shoulderAmmoCharges = Number.NaN;
+    em.shoulderMaxAmmoCharges = Number.NaN;
+    em.shoulderChargeHeatAccumulator = Number.NaN;
+    em.pylonHeatAccumulator = Number.NaN;
+    onMainTurretPostFireExpansion(
+      state,
+      { aimX: TURRET_X, aimY: 400, holdFire: true },
+      Number.NaN,
+      Number.NaN,
+      [],
+    );
+    expect(Number.isFinite(em.shoulderAmmoCharges)).toBe(true);
+    expect(em.shoulderAmmoCharges).toBe(0);
+    expect(Number.isFinite(em.shoulderChargeHeatAccumulator)).toBe(true);
+    expect(em.shoulderChargeHeatAccumulator).toBe(0);
+    expect(Number.isFinite(em.pylonHeatAccumulator)).toBe(true);
+    expect(em.pylonHeatAccumulator).toBe(0);
+
+    // 3. #56 huge finite heat (50,000) with threshold = 1 and maxActive = 2 must NOT emit 50,000 events
+    em.pylonHeatThreshold = 1;
+    em.pylonMaxActive = 2;
+    em.pylonHeatAccumulator = 0;
+    state.deployables = [];
+    const burstEvents: SimEvent[] = [];
+    onMainTurretPostFireExpansion(
+      state,
+      { aimX: TURRET_X, aimY: 400, holdFire: true },
+      50_000,
+      50_000,
+      burstEvents,
+    );
+    const burstSpawns = burstEvents.filter(
+      (e): e is DeployableSpawnEvent => e.type === 'deployable_spawn',
+    );
+    expect(burstSpawns.length).toBe(2);
+    expect(state.deployables.filter((d) => d.kind === 'arc_pylon').length).toBe(2);
+    expect(em.pylonHeatAccumulator).toBe(0);
+
+    // 4. #56 NaN turret.x / turret.y / turret.aimAngle / input.aimX / input.aimY must spawn at finite clamped coordinates
+    state.deployables = [];
+    state.turret.x = Number.NaN;
+    state.turret.y = Number.NaN;
+    state.turret.aimAngle = Number.NaN;
+    em.pylonHeatThreshold = 10;
+    em.pylonHeatAccumulator = 0;
+    const nanCoordEvents: SimEvent[] = [];
+    onMainTurretPostFireExpansion(
+      state,
+      { aimX: Number.NaN, aimY: Number.NaN, holdFire: true },
+      15,
+      10,
+      nanCoordEvents,
+    );
+    const spawnedPylon = state.deployables.find((d) => d.kind === 'arc_pylon');
+    expect(spawnedPylon).toBeDefined();
+    expect(Number.isFinite(spawnedPylon!.x)).toBe(true);
+    expect(Number.isFinite(spawnedPylon!.y)).toBe(true);
+    expect(spawnedPylon!.x).toBeGreaterThanOrEqual(78);
+    expect(spawnedPylon!.x).toBeLessThanOrEqual(462);
+    expect(spawnedPylon!.y).toBeGreaterThanOrEqual(180);
+    expect(spawnedPylon!.y).toBeLessThanOrEqual(740);
+    const nanSpawnEv = nanCoordEvents.find(
+      (e): e is DeployableSpawnEvent => e.type === 'deployable_spawn',
+    );
+    expect(nanSpawnEv).toBeDefined();
+    expect(Number.isFinite(nanSpawnEv!.x)).toBe(true);
+    expect(Number.isFinite(nanSpawnEv!.y)).toBe(true);
+
+    // 5. #55/#56 Infinity heat sanitizes to 0 and terminates in O(1) with zero spawns
+    state.deployables = [];
+    em.shoulderMaxAmmoCharges = Number.POSITIVE_INFINITY;
+    em.shoulderAmmoCharges = 0;
+    em.shoulderHeatPerCharge = 1;
+    em.shoulderChargeHeatAccumulator = 0;
+    em.pylonMaxActive = Number.POSITIVE_INFINITY;
+    em.pylonLifetimeTicks = Number.POSITIVE_INFINITY;
+    em.pylonPulseIntervalTicks = Number.NaN;
+    em.pylonHeatThreshold = 1;
+    em.pylonHeatAccumulator = 0;
+    const infEvents: SimEvent[] = [];
+    onMainTurretPostFireExpansion(
+      state,
+      { aimX: TURRET_X, aimY: 400, holdFire: true },
+      Number.POSITIVE_INFINITY,
+      Number.POSITIVE_INFINITY,
+      infEvents,
+    );
+    expect(em.shoulderAmmoCharges).toBe(0);
+    expect(em.shoulderChargeHeatAccumulator).toBe(0);
+    expect(em.pylonHeatAccumulator).toBe(0);
+    expect(infEvents.length).toBe(0);
+    expect(state.deployables.length).toBe(0);
+
+    // 6. #55/#56 Large finite heat under Infinity maxCharges/maxActive/lifetime & NaN pulseInterval exercises fallbacks
+    const finiteUnderInfCapEvents: SimEvent[] = [];
+    onMainTurretPostFireExpansion(
+      state,
+      { aimX: TURRET_X, aimY: 400, holdFire: true },
+      50_000,
+      50_000,
+      finiteUnderInfCapEvents,
+    );
+    expect(em.shoulderAmmoCharges).toBe(12);
+    expect(em.shoulderChargeHeatAccumulator).toBe(0);
+    expect(em.pylonHeatAccumulator).toBe(0);
+    const finiteSpawnEvents = finiteUnderInfCapEvents.filter(
+      (e): e is DeployableSpawnEvent => e.type === 'deployable_spawn',
+    );
+    expect(finiteSpawnEvents.length).toBe(2);
+    expect(finiteSpawnEvents.length).toBeLessThanOrEqual(MAX_DEPLOYABLES);
+    expect(state.deployables.length).toBe(2);
+    for (const d of state.deployables) {
+      expect(d.remainingTicks).toBe(600);
+      expect(d.actionCooldownTicks).toBe(90);
+    }
+  });
+
+  it('P1-2 (1): computeExpansionShotMods sanitizes NaN/Infinity for #21 bonusCritChance, #22 redlineGovPierceBonus, and #29 guardrailMaxWallBounces', () => {
+    const state = createSimState(14002);
+    const em = getOrCreateExpansionMods(state);
+    em.hasGearshiftSurge = true;
+    em.gearshiftSurgeActive = true;
+    em.gearshiftSurgeWindowTicks = 30;
+    em.gearshiftSurgeExpireTicks = 60;
+    em.gearshiftMinShots = 1;
+    em.gearshiftMaxShots = 4;
+    em.gearshiftSurgeShotsUsed = 0;
+    em.gearshiftBonusCritChance = Number.NaN;
+
+    em.hasRedlineGovernor = true;
+    em.redlineGovForcedOverheatRatio = 0.9;
+    em.redlineGovPierceBonus = Number.NaN;
+
+    em.guardrailMaxWallBounces = Number.POSITIVE_INFINITY;
+
+    const out: ExpansionShotMods = {
+      directDamageMult: 1,
+      burnDpsMult: 1,
+      bonusCritChance: 0,
+      heatMult: 1,
+      extraArmorShred: 0,
+      extraPierce: 0,
+      mortarBlastMult: 1,
+      extraKnockbackPerProj: 0,
+      isShieldEmpowered: false,
+      isAegisForgeShot: false,
+      wallBouncesLeft: 0,
+      suppressRedlineDamageBonus: false,
+      extraSpreadRad: 0,
+      furnaceBlastStacks: 0,
+      furnaceBlastShotSeq: 0,
+      furnaceOutboundMult: 1,
+    };
+
+    computeExpansionShotMods(state, 0.8, 0.7, 1, 1, out, []);
+    expect(Number.isFinite(out.bonusCritChance)).toBe(true);
+    expect(out.bonusCritChance).toBeGreaterThanOrEqual(0);
+    expect(out.bonusCritChance).toBeLessThanOrEqual(1);
+    expect(Number.isFinite(out.extraPierce)).toBe(true);
+    expect(out.extraPierce).toBeGreaterThanOrEqual(0);
+    expect(out.extraPierce).toBeLessThanOrEqual(50);
+    expect(Number.isFinite(out.wallBouncesLeft)).toBe(true);
+    expect(out.wallBouncesLeft).toBeGreaterThanOrEqual(0);
+    expect(out.wallBouncesLeft).toBeLessThanOrEqual(100);
+
+    // Also test Infinity pierce bonus, NaN wall bounces, and oversized finite wall bounces
+    em.redlineGovPierceBonus = Number.POSITIVE_INFINITY;
+    em.guardrailMaxWallBounces = Number.NaN;
+    computeExpansionShotMods(state, 0.8, 0.7, 1, 1, out, []);
+    expect(Number.isFinite(out.extraPierce)).toBe(true);
+    expect(out.extraPierce).toBeLessThanOrEqual(50);
+    expect(out.wallBouncesLeft).toBe(0);
+
+    em.guardrailMaxWallBounces = 9999;
+    computeExpansionShotMods(state, 0.8, 0.7, 1, 1, out, []);
+    expect(out.wallBouncesLeft).toBe(100);
+  });
+
+  it('P1-2 (2): getEffectiveEmberAttachCooldownTicks falls back to finite [1, 36000] on NaN/Infinity', () => {
+    const state = createSimState(14003);
+    const em = getOrCreateExpansionMods(state);
+
+    em.emberAttachCooldownTicks = Number.NaN;
+    const fromNaN = getEffectiveEmberAttachCooldownTicks(state);
+    expect(Number.isFinite(fromNaN)).toBe(true);
+    expect(fromNaN).toBeGreaterThanOrEqual(1);
+    expect(fromNaN).toBeLessThanOrEqual(36_000);
+
+    em.emberAttachCooldownTicks = Number.POSITIVE_INFINITY;
+    const fromInf = getEffectiveEmberAttachCooldownTicks(state);
+    expect(Number.isFinite(fromInf)).toBe(true);
+    expect(fromInf).toBeGreaterThanOrEqual(1);
+    expect(fromInf).toBeLessThanOrEqual(36_000);
+
+    em.emberAttachCooldownTicks = 999_999;
+    const fromHuge = getEffectiveEmberAttachCooldownTicks(state);
+    expect(fromHuge).toBeLessThanOrEqual(36_000);
+  });
+
+  it('P1-2 (3): #23 Quench cone and #35 Overkill concussion normalize NaN/±Infinity angles to -PI/2 and never 360-degree hit behind targets', () => {
+    // Part A: #23 Quench cone with NaN / +Infinity / -Infinity turret.aimAngle
+    for (const badAngle of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const state = createSimState(14004);
+      const em = getOrCreateExpansionMods(state);
+      em.hasQuenchDischarge = true;
+      em.quenchMinHeatRatio = 0.6;
+      em.quenchCooldownTicks = 0;
+      em.quenchCooldownResetTicks = 240;
+      em.quenchRecoveryDurationTicks = 42;
+      em.quenchMinVentHeat = 10;
+      em.quenchMaxVentHeat = 28;
+      em.quenchRangeRoadUnits = 340;
+      em.quenchConeHalfAngleDeg = 12;
+      em.quenchBaseDamage = 20;
+      em.quenchDamagePerVentedHeat = 2;
+      em.quenchArmorShred = 0.35;
+      em.quenchSlowSpeedMult = 0.45;
+      em.quenchSlowDurationTicks = 132;
+      state.turret.heat = state.turret.spec.maxHeat * 0.8;
+      state.turret.x = TURRET_X;
+      state.turret.y = TURRET_Y;
+      state.turret.aimAngle = badAngle;
+
+      // Front target directly along default -PI/2 (upward, smaller y), behind target opposite (+y)
+      const frontAsher = makeTestAsher(101, TURRET_X, TURRET_Y - 120, 200);
+      const behindAsher = makeTestAsher(102, TURRET_X, TURRET_Y + 60, 200);
+      state.ashers.push(frontAsher, behindAsher);
+
+      const events: SimEvent[] = [];
+      onThrottleChangeExpansion(state, 1, 0, events, makeDirectDamageCallbacks());
+
+      const quenchEv = events.find((e): e is QuenchConeEvent => e.type === 'quench_cone');
+      expect(quenchEv).toBeDefined();
+      expect(quenchEv!.angle).toBe(-Math.PI / 2);
+      expect(quenchEv!.hitCount).toBe(1);
+      expect(frontAsher.hp).toBeLessThan(200);
+      expect(behindAsher.hp).toBe(200);
+    }
+
+    // Part B: #35 Overkill concussion with NaN / +Infinity / -Infinity hitAngle
+    for (const badAngle of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const state = createSimState(14005);
+      const em = getOrCreateExpansionMods(state);
+      em.hasOverkillConcussion = true;
+      em.overkillTransferRatio = 0.65;
+      em.overkillRadiusRoadUnits = 65; // 48.75 px
+      em.overkillConeHalfAngleDeg = 45;
+      em.overkillArmorShred = 0.4;
+      em.overkillKnockbackRoadUnits = 0;
+      em.overkillMaxBaseDamageMult = 1.5;
+      em.overkillMaxTriggersPerTick = 2;
+      em.overkillTriggersThisTick = 0;
+
+      const deadAsher = makeTestAsher(200, TURRET_X, 400, 0);
+      const frontAsher = makeTestAsher(201, TURRET_X, 370, 200); // along -PI/2 (upward)
+      const behindAsher = makeTestAsher(202, TURRET_X, 430, 200); // opposite (+PI/2)
+      state.ashers.push(frontAsher, behindAsher);
+
+      const events: SimEvent[] = [];
+      onAsherKilledExpansion(
+        state,
+        deadAsher,
+        50,
+        'direct_projectile',
+        badAngle,
+        events,
+        makeDirectDamageCallbacks(),
+      );
+
+      const blastEv = events.find((e): e is OverkillBlastEvent => e.type === 'overkill_blast');
+      expect(blastEv).toBeDefined();
+      expect(blastEv!.angle).toBe(-Math.PI / 2);
+      expect(blastEv!.hitCount).toBe(1);
+      expect(frontAsher.hp).toBeLessThan(200);
+      expect(behindAsher.hp).toBe(200);
+    }
+  });
+
+  it('P1-2 (4): #55 onBeginTideExpansion sanitizes NaN/Infinity shoulderMaxAmmoCharges and shoulderTideStartAmmoCharges', () => {
+    const state = createSimState(14006);
+    const em = getOrCreateExpansionMods(state);
+    em.hasShoulderAutocannon = true;
+
+    em.shoulderMaxAmmoCharges = Number.NaN;
+    em.shoulderTideStartAmmoCharges = Number.NaN;
+    onBeginTideExpansion(state, []);
+    expect(Number.isFinite(em.shoulderAmmoCharges)).toBe(true);
+    expect(Number.isInteger(em.shoulderAmmoCharges)).toBe(true);
+    expect(em.shoulderAmmoCharges).toBeGreaterThanOrEqual(0);
+    expect(em.shoulderAmmoCharges).toBeLessThanOrEqual(12);
+
+    em.shoulderMaxAmmoCharges = Number.POSITIVE_INFINITY;
+    em.shoulderTideStartAmmoCharges = Number.POSITIVE_INFINITY;
+    onBeginTideExpansion(state, []);
+    expect(Number.isFinite(em.shoulderAmmoCharges)).toBe(true);
+    expect(Number.isInteger(em.shoulderAmmoCharges)).toBe(true);
+    expect(em.shoulderAmmoCharges).toBeGreaterThanOrEqual(0);
+    expect(em.shoulderAmmoCharges).toBeLessThanOrEqual(12);
+  });
+
+  it('P1-2 (5): stepExpansionTickTimers and stepDeployablesExpansion clear NaN/Infinity timers/debuffs, prune corrupted temporary entities, and preserve permanent remainingTicks === -1', () => {
+    const state = createSimState(14007);
+    state.tick = 10;
+    const em = getOrCreateExpansionMods(state);
+    em.hasGearshiftSurge = true;
+    em.hasQuenchDischarge = true;
+    em.hasBulwarkSlam = true;
+    em.hasShoulderAutocannon = true;
+    em.hasArcPylon = true;
+    em.hasPainShackle = true;
+    em.shackleBreakDistRoadUnits = 260;
+
+    em.gearshiftCooldownTicks = Number.NaN;
+    em.quenchCooldownTicks = Number.POSITIVE_INFINITY;
+    em.bulwarkCooldownTicks = Number.NaN;
+
+    const a1 = makeTestAsher(301, TURRET_X, 400, 200);
+    a1.ruptureMarkTicksLeft = Number.NaN;
+    a1.ruptureBonusRatio = 0.25;
+    a1.quenchSlowTicksLeft = Number.POSITIVE_INFINITY;
+    a1.quenchSlowSpeedMult = 0.45;
+    a1.arcAnchorTicksLeft = Number.NaN;
+
+    const a2 = makeTestAsher(302, TURRET_X + 30, 400, 200);
+    a2.ruptureMarkTicksLeft = Number.POSITIVE_INFINITY;
+    a2.ruptureBonusRatio = 0.18;
+    a2.quenchSlowTicksLeft = Number.NaN;
+    a2.quenchSlowSpeedMult = 0.5;
+    a2.arcAnchorTicksLeft = Number.POSITIVE_INFINITY;
+    state.ashers.push(a1, a2);
+
+    state.painShackles = [
+      { id: 1, aId: 301, bId: 302, remainingTicks: Number.NaN, maxTicks: 180, cooldownTicksLeft: 0 },
+      { id: 2, aId: 301, bId: 302, remainingTicks: Number.POSITIVE_INFINITY, maxTicks: 180, cooldownTicksLeft: 0 },
+      { id: 3, aId: 301, bId: 302, remainingTicks: 20, maxTicks: 180, cooldownTicksLeft: Number.NaN },
+      { id: 4, aId: 301, bId: 302, remainingTicks: 20, maxTicks: 180, cooldownTicksLeft: Number.POSITIVE_INFINITY },
+    ];
+
+    stepExpansionTickTimers(state);
+
+    expect(em.gearshiftCooldownTicks).toBe(0);
+    // +Infinity cooldown fails closed via decrementExpansionCooldownCounter (clamped to 60s = 3600 ticks, then decremented to 3599)
+    expect(em.quenchCooldownTicks).toBe(3599);
+    expect(em.bulwarkCooldownTicks).toBe(0);
+
+    expect(a1.ruptureMarkTicksLeft).toBe(0);
+    expect(a1.ruptureBonusRatio).toBe(0);
+    expect(a1.quenchSlowTicksLeft).toBe(0);
+    expect(a1.quenchSlowSpeedMult).toBe(1);
+    expect(a1.arcAnchorTicksLeft).toBe(0);
+
+    expect(a2.ruptureMarkTicksLeft).toBe(0);
+    expect(a2.ruptureBonusRatio).toBe(0);
+    expect(a2.quenchSlowTicksLeft).toBe(0);
+    expect(a2.quenchSlowSpeedMult).toBe(1);
+    expect(a2.arcAnchorTicksLeft).toBe(0);
+
+    // Corrupted NaN / Infinity remainingTicks links must be pruned; valid links keep ticking with sanitized cooldowns
+    expect(state.painShackles.map((l) => l.id)).toEqual([3, 4]);
+    expect(state.painShackles[0]!.remainingTicks).toBe(19);
+    expect(state.painShackles[0]!.cooldownTicksLeft).toBe(0);
+    expect(state.painShackles[1]!.remainingTicks).toBe(19);
+    expect(state.painShackles[1]!.cooldownTicksLeft).toBe(3599);
+
+    // stepDeployablesExpansion: permanent shoulder_autocannon stays with remainingTicks === -1;
+    // non-permanent NaN/Infinity remainingTicks pylons are pruned; corrupted cooldowns cleared to 0.
+    state.deployables = [
+      {
+        id: 401,
+        kind: 'shoulder_autocannon',
+        x: TURRET_X - 40,
+        y: TURRET_Y,
+        radius: 12,
+        permanent: true,
+        remainingTicks: -1,
+        maxTicks: -1,
+        actionCooldownTicks: Number.NaN,
+        relayCooldownTicks: Number.POSITIVE_INFINITY,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 0,
+        side: -1,
+      },
+      {
+        id: 402,
+        kind: 'arc_pylon',
+        x: 100,
+        y: 220,
+        radius: 18,
+        permanent: false,
+        remainingTicks: Number.NaN,
+        maxTicks: 600,
+        actionCooldownTicks: 30,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: 0,
+      },
+      {
+        id: 403,
+        kind: 'arc_pylon',
+        x: 120,
+        y: 220,
+        radius: 18,
+        permanent: false,
+        remainingTicks: Number.POSITIVE_INFINITY,
+        maxTicks: 600,
+        actionCooldownTicks: 30,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: 0,
+      },
+      {
+        id: 404,
+        kind: 'arc_pylon',
+        x: 450,
+        y: 700,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 100,
+        maxTicks: 600,
+        actionCooldownTicks: Number.POSITIVE_INFINITY,
+        relayCooldownTicks: Number.NaN,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: 0,
+      },
+      {
+        id: 405,
+        kind: 'arc_pylon',
+        x: 200,
+        y: 400,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 50,
+        maxTicks: 600,
+        actionCooldownTicks: Number.NaN,
+        relayCooldownTicks: Number.POSITIVE_INFINITY,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 10,
+        side: 0,
+      },
+      {
+        id: 406,
+        kind: 'arc_pylon',
+        x: 240,
+        y: 420,
+        radius: 18,
+        permanent: false,
+        remainingTicks: Number.NaN,
+        maxTicks: 600,
+        actionCooldownTicks: 10,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 10,
+        side: 0,
+      },
+    ];
+    em.shoulderAmmoCharges = 0;
+
+    stepDeployablesExpansion(
+      state,
+      { aimX: TURRET_X, aimY: 400, holdFire: true },
+      [],
+      makeDirectDamageCallbacks(),
+    );
+
+    expect(state.deployables.map((d) => d.id)).toEqual([401, 404, 405]);
+    const permShoulder = state.deployables[0]!;
+    expect(permShoulder.permanent).toBe(true);
+    expect(permShoulder.remainingTicks).toBe(-1);
+    expect(permShoulder.actionCooldownTicks).toBe(0);
+    expect(permShoulder.relayCooldownTicks).toBe(0);
+
+    const healthyPylon = state.deployables[1]!;
+    expect(healthyPylon.remainingTicks).toBe(99);
+    expect(healthyPylon.actionCooldownTicks).toBe(0);
+    expect(healthyPylon.relayCooldownTicks).toBe(0);
+
+    const sameTickPylon = state.deployables[2]!;
+    expect(sameTickPylon.remainingTicks).toBe(50);
+    expect(sameTickPylon.actionCooldownTicks).toBe(0);
+    expect(sameTickPylon.relayCooldownTicks).toBe(0);
+  });
+
+  it('P1-2 (6): pylon relay fails closed on NaN/Infinity cooldowns & lifetimes and clamps NaN maxTargets/cooldownDuration', () => {
+    const state = createSimState(14007);
+    const em = getOrCreateExpansionMods(state);
+    em.hasArcPylon = true;
+    em.pylonRelayRadiusRoadUnits = 160;
+    em.pylonRelayDamageRatio = 0.5;
+    em.pylonRelayArmorShred = 0.45;
+    em.pylonRelayMaxTargets = 3;
+    em.pylonRelayCooldownDurationTicks = 24;
+    state.tick = 20;
+    state.ashers = [];
+    for (let i = 0; i < 6; i += 1) {
+      state.ashers.push(makeTestAsher(600 + i, 260 + i * 8, 420, 500));
+    }
+
+    const healthyPylon = {
+      id: 701,
+      kind: 'arc_pylon' as const,
+      x: 270,
+      y: 420,
+      radius: 18,
+      permanent: false,
+      remainingTicks: 120,
+      maxTicks: 600,
+      actionCooldownTicks: 10,
+      relayCooldownTicks: 0,
+      hp: 0,
+      maxHp: 0,
+      createdAtTick: 1,
+      side: 0 as const,
+    };
+    const badPylons = [
+      { ...healthyPylon, id: 702, remainingTicks: Number.NaN },
+      { ...healthyPylon, id: 703, remainingTicks: Number.POSITIVE_INFINITY },
+      { ...healthyPylon, id: 704, relayCooldownTicks: Number.NaN },
+    ];
+
+    const proj = {
+      id: 9001,
+      weaponId: 'ridgebreaker',
+      x: 270,
+      y: 420,
+      prevX: 270,
+      prevY: 460,
+      vx: 0,
+      vy: -600,
+      radius: 8,
+      damage: 40,
+      baseDamage: 40,
+      isCrit: false,
+      pierceLeft: 2,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [] as number[],
+      lifeTicks: 120,
+      delivery: 'pierce_slug' as const,
+      originX: TURRET_X,
+      originY: TURRET_Y,
+    };
+
+    // 1. Corrupted pylons (NaN/Infinity remainingTicks or NaN relayCooldownTicks) must never relay
+    state.deployables = badPylons;
+    em.pylonGlobalRelayCooldownTicks = 0;
+    const badPylonEvents: SimEvent[] = [];
+    expect(
+      checkProjectilePylonRelayExpansion(state, proj, badPylonEvents, makeDirectDamageCallbacks()),
+    ).toBe('none');
+    checkMortarPylonRelayExpansion(
+      state,
+      270,
+      420,
+      40,
+      50,
+      badPylonEvents,
+      makeDirectDamageCallbacks(),
+    );
+    expect(badPylonEvents.length).toBe(0);
+
+    // 2. NaN global relay cooldown must fail closed for both projectile and mortar relays
+    state.deployables = [{ ...healthyPylon }];
+    em.pylonGlobalRelayCooldownTicks = Number.NaN;
+    const nanGlobalEvents: SimEvent[] = [];
+    expect(
+      checkProjectilePylonRelayExpansion(state, proj, nanGlobalEvents, makeDirectDamageCallbacks()),
+    ).toBe('none');
+    checkMortarPylonRelayExpansion(
+      state,
+      270,
+      420,
+      40,
+      50,
+      nanGlobalEvents,
+      makeDirectDamageCallbacks(),
+    );
+    expect(nanGlobalEvents.length).toBe(0);
+
+    // 3. NaN relayMaxTargets falls back to 3 (not uncapped 6) & NaN/Infinity cooldownDuration falls back to finite 39 (Q10P 0.65s)
+    for (const badCd of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const pylon = { ...healthyPylon };
+      state.deployables = [pylon];
+      em.pylonGlobalRelayCooldownTicks = 0;
+      em.pylonRelayMaxTargets = Number.NaN;
+      em.pylonRelayCooldownDurationTicks = badCd;
+      const relayEvents: SimEvent[] = [];
+      const res = checkProjectilePylonRelayExpansion(
+        state,
+        proj,
+        relayEvents,
+        makeDirectDamageCallbacks(),
+      );
+      expect(res).toBe('relayed');
+      const arcHits = relayEvents.filter((e) => e.type === 'arc_chain');
+      expect(arcHits.length).toBe(3);
+      expect(pylon.relayCooldownTicks).toBe(39);
+      expect(em.pylonGlobalRelayCooldownTicks).toBe(39);
+    }
+  });
+
+  it('P1-2 (7): #36 stepTurretPostFireExpansion sanitizes Infinity/NaN globalEmberChargeCount and carrier emberChargeCount', () => {
+    // 1. globalEmberChargeCount = Infinity + finite carrier charges -> detonates cleanly and clears global count to finite 0
+    const s1 = createSimState(14008);
+    const em1 = getOrCreateExpansionMods(s1);
+    em1.hasEmberDetonator = true;
+    em1.emberFlatBlastDamage = 35;
+    em1.emberBaseDamageScale = 0.14;
+    em1.emberBlastRadiusRoadUnits = 95;
+    em1.emberHoldFireTicks = 29;
+    em1.emberHoldFireDetonateTicks = 30;
+    em1.globalEmberChargeCount = Number.POSITIVE_INFINITY;
+    const carrier1 = makeTestAsher(801, 270, 400, 1000);
+    carrier1.emberChargeCount = 2;
+    carrier1.emberChargeTicksLeft = 60;
+    s1.ashers = [carrier1];
+    const events1: SimEvent[] = [];
+    stepTurretPostFireExpansion(
+      s1,
+      { aimX: TURRET_X, aimY: 400, holdFire: false },
+      false,
+      false,
+      false,
+      events1,
+      makeDirectDamageCallbacks(),
+    );
+    expect(Number.isFinite(em1.globalEmberChargeCount)).toBe(true);
+    expect(em1.globalEmberChargeCount).toBe(0);
+    expect(Number.isFinite(carrier1.hp)).toBe(true);
+    expect(carrier1.emberChargeCount).toBe(0);
+    expect(carrier1.hp).toBeLessThan(1000);
+    expect(events1.some((e) => e.type === 'ember_detonate')).toBe(true);
+
+    // 1b. Oversized finite globalEmberChargeCount clamps to 10_000 and deducts detonated finite carrier charges cleanly
+    carrier1.emberChargeCount = 2;
+    carrier1.emberChargeTicksLeft = 60;
+    carrier1.hp = 1000;
+    events1.length = 0;
+    em1.globalEmberChargeCount = 20_000;
+    em1.emberHoldFireTicks = 29;
+    stepTurretPostFireExpansion(
+      s1,
+      { aimX: TURRET_X, aimY: 400, holdFire: false },
+      false,
+      false,
+      false,
+      events1,
+      makeDirectDamageCallbacks(),
+    );
+    expect(em1.globalEmberChargeCount).toBe(9_998);
+    expect(carrier1.emberChargeCount).toBe(0);
+    expect(carrier1.hp).toBeLessThan(1000);
+
+    // 2. Finite globalEmberChargeCount + carrier.emberChargeCount = Infinity -> clears corrupted carrier without Infinity damage or NaN global count
+    const s2 = createSimState(14009);
+    const em2 = getOrCreateExpansionMods(s2);
+    em2.hasEmberDetonator = true;
+    em2.emberFlatBlastDamage = 35;
+    em2.emberBaseDamageScale = 0.14;
+    em2.emberBlastRadiusRoadUnits = 95;
+    em2.emberHoldFireTicks = 29;
+    em2.emberHoldFireDetonateTicks = 30;
+    em2.globalEmberChargeCount = 5;
+    const carrier2 = makeTestAsher(802, 270, 400, 1000);
+    carrier2.emberChargeCount = Number.POSITIVE_INFINITY;
+    carrier2.emberChargeTicksLeft = 60;
+    s2.ashers = [carrier2];
+    const events2: SimEvent[] = [];
+    stepTurretPostFireExpansion(
+      s2,
+      { aimX: TURRET_X, aimY: 400, holdFire: false },
+      false,
+      false,
+      false,
+      events2,
+      makeDirectDamageCallbacks(),
+    );
+    expect(Number.isFinite(em2.globalEmberChargeCount)).toBe(true);
+    expect(em2.globalEmberChargeCount).toBe(5);
+    expect(carrier2.emberChargeCount).toBe(0);
+    expect(carrier2.hp).toBe(1000);
+  });
+});
+
+describe('Wave-21 Commit49 Retro Audit Fixes (P1-1, P1-2, P1-3, P2-1)', () => {
+  function makeTestAsher(id: number, x: number, y: number, hp = 1000): Asher {
+    return {
+      id,
+      kind: 'ash-dragger',
+      name: '测试灰者',
+      archetype: 'crawler',
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      hp,
+      maxHp: hp,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 5,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    };
+  }
+
+  function makeDirectDamageCallbacks(): ExpansionDamageCallbacks {
+    return {
+      applyDamage: (_state, asher, params) => {
+        asher.hp = Math.max(0, asher.hp - params.rawDamage);
+      },
+    };
+  }
+
+  function makeTestProjectile(overrides: Partial<Projectile> = {}): Projectile {
+    return {
+      id: 9001,
+      weaponId: 'ashlance',
+      x: 270,
+      y: 420,
+      prevX: 270,
+      prevY: 460,
+      vx: -300,
+      vy: -600,
+      radius: 4,
+      damage: 40,
+      baseDamage: 40,
+      isCrit: false,
+      pierceLeft: 1,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 120,
+      ...overrides,
+    };
+  }
+
+  it('P1-1: #36 stepTurretPostFireExpansion rebuilds globalEmberChargeCount on NaN/Infinity/negative and detonates living carriers', () => {
+    for (const corruptedGlobal of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -7,
+    ]) {
+      const state = createSimState(21001);
+      const em = getOrCreateExpansionMods(state);
+      em.hasEmberDetonator = true;
+      em.emberFlatBlastDamage = 30;
+      em.emberBaseDamageScale = 0.14;
+      em.emberBlastRadiusRoadUnits = 60;
+      em.emberBurnDurationTicks = Number.POSITIVE_INFINITY;
+      em.emberBurnDps = 10;
+      em.emberHoldFireDetonateTicks = 30;
+      em.emberHoldFireTicks = 10;
+      em.globalEmberChargeCount = corruptedGlobal;
+
+      const carrierA = makeTestAsher(101, 180, 360, 1000);
+      carrierA.emberChargeCount = 2;
+      carrierA.emberChargeTicksLeft = 60;
+      const carrierB = makeTestAsher(102, 360, 360, 1000);
+      carrierB.emberChargeCount = 3;
+      carrierB.emberChargeTicksLeft = 60;
+      const deadCarrier = makeTestAsher(103, 270, 360, 0);
+      deadCarrier.emberChargeCount = 5;
+      const badCarrier = makeTestAsher(104, 270, 200, 1000);
+      badCarrier.emberChargeCount = Number.POSITIVE_INFINITY;
+      badCarrier.emberChargeTicksLeft = 60;
+      state.ashers = [carrierA, carrierB, deadCarrier, badCarrier];
+
+      // Non-detonating tick immediately resyncs globalEmberChargeCount to living finite sum (2 + 3 = 5)
+      const earlyEvents: SimEvent[] = [];
+      stepTurretPostFireExpansion(
+        state,
+        { aimX: TURRET_X, aimY: 400, holdFire: false },
+        false,
+        false,
+        false,
+        earlyEvents,
+        makeDirectDamageCallbacks(),
+      );
+      expect(em.globalEmberChargeCount).toBe(5);
+      expect(earlyEvents.length).toBe(0);
+
+      // Re-corrupt global count right before the detonation tick (29 -> 30): rebuilds and detonates cleanly
+      em.globalEmberChargeCount = corruptedGlobal;
+      em.emberHoldFireTicks = 29;
+      const detEvents: SimEvent[] = [];
+      stepTurretPostFireExpansion(
+        state,
+        { aimX: TURRET_X, aimY: 400, holdFire: false },
+        false,
+        false,
+        false,
+        detEvents,
+        makeDirectDamageCallbacks(),
+      );
+
+      const emberEvs = detEvents.filter(
+        (e): e is EmberDetonateEvent => e.type === 'ember_detonate',
+      );
+      expect(emberEvs.length).toBe(2);
+      expect(emberEvs.every((e) => Number.isFinite(e.damage) && e.damage > 0)).toBe(true);
+      expect(carrierA.emberChargeCount).toBe(0);
+      expect(carrierB.emberChargeCount).toBe(0);
+      expect(badCarrier.emberChargeCount).toBe(0);
+      expect(carrierA.hp).toBeLessThan(1000);
+      expect(carrierB.hp).toBeLessThan(1000);
+      expect(badCarrier.hp).toBe(1000);
+      expect(em.globalEmberChargeCount).toBe(0);
+      // emberBurnDurationTicks = Infinity fell back to finite 66 ticks (not Infinity)
+      expect(state.burnZones.length).toBe(2);
+      for (const z of state.burnZones) {
+        expect(Number.isFinite(z.remainingTicks)).toBe(true);
+        expect(z.remainingTicks).toBe(66);
+      }
+    }
+  });
+
+  it('P1-2: #36 auto-overload attach/detonate path and releaseAsherEmberCharges sanitize NaN/Infinity fields', () => {
+    // Part A: attachEmberChargeToTarget + detonateEmberTarget + detonateEmberAtPosition via onMainHitAsherExpansion
+    const state = createSimState(21002);
+    state.tick = 100;
+    const em = getOrCreateExpansionMods(state);
+    em.hasEmberDetonator = true;
+    em.emberAttachCooldownTicks = 10;
+    em.emberMaxGlobalCharges = Number.NaN;
+    em.emberMaxChargesPerTarget = Number.NaN;
+    em.emberChargeDurationTicks = Number.POSITIVE_INFINITY;
+    em.emberFlatBlastDamage = 25;
+    em.emberBaseDamageScale = 0.14;
+    em.emberAutoOverloadDamageMult = 0.5;
+    em.emberBlastRadiusRoadUnits = 60;
+    em.emberBurnDurationTicks = Number.NaN;
+    em.emberBurnDps = 10;
+    em.globalEmberChargeCount = Number.POSITIVE_INFINITY;
+
+    const target = makeTestAsher(201, 270, 400, 1000);
+    target.emberChargeCount = Number.POSITIVE_INFINITY;
+    target.emberLastAttachTick = Number.POSITIVE_INFINITY;
+    state.ashers = [target];
+
+    const attachEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(
+      state,
+      target,
+      false,
+      20,
+      0,
+      true,
+      attachEvents,
+      makeDirectDamageCallbacks(),
+    );
+    expect(target.emberChargeCount).toBe(1);
+    expect(target.emberChargeTicksLeft).toBe(360);
+    expect(target.emberLastAttachTick).toBe(100);
+    expect(em.globalEmberChargeCount).toBe(1);
+    expect(attachEvents.length).toBe(0);
+
+    // Advance past attach cooldown and trigger 4-stack auto-overload with corrupted global count
+    state.tick = 130;
+    target.emberChargeCount = 3;
+    em.globalEmberChargeCount = Number.NaN;
+    const overloadEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(
+      state,
+      target,
+      false,
+      20,
+      0,
+      true,
+      overloadEvents,
+      makeDirectDamageCallbacks(),
+    );
+    const overloadEv = overloadEvents.find(
+      (e): e is EmberDetonateEvent => e.type === 'ember_detonate',
+    );
+    expect(overloadEv).toBeDefined();
+    expect(overloadEv!.charges).toBe(4);
+    expect(Number.isFinite(overloadEv!.damage)).toBe(true);
+    expect(overloadEv!.damage).toBeGreaterThan(0);
+    expect(target.emberChargeCount).toBe(0);
+    expect(target.emberChargeTicksLeft).toBe(0);
+    expect(target.hp).toBeLessThan(1000);
+    expect(Number.isFinite(em.globalEmberChargeCount)).toBe(true);
+    expect(em.globalEmberChargeCount).toBe(0);
+
+    // Part B: releaseAsherEmberCharges cleans NaN/Infinity/negative emberChargeCount, global count, and arcAnchorTicksLeft
+    const relState = createSimState(21003);
+    const relEm = getOrCreateExpansionMods(relState);
+    relEm.hasEmberDetonator = true;
+
+    const nanAsher = makeTestAsher(211, 270, 400, 100);
+    nanAsher.emberChargeCount = Number.NaN;
+    nanAsher.emberChargeTicksLeft = 90;
+    nanAsher.arcAnchorTicksLeft = Number.NaN;
+    relEm.globalEmberChargeCount = Number.POSITIVE_INFINITY;
+    releaseAsherEmberCharges(relState, nanAsher);
+    expect(nanAsher.emberChargeCount).toBe(0);
+    expect(nanAsher.emberChargeTicksLeft).toBe(0);
+    expect(nanAsher.arcAnchorTicksLeft).toBe(0);
+    expect(relEm.globalEmberChargeCount).toBe(0);
+
+    const infAsher = makeTestAsher(212, 270, 400, 100);
+    infAsher.emberChargeCount = Number.POSITIVE_INFINITY;
+    infAsher.emberChargeTicksLeft = 90;
+    infAsher.arcAnchorTicksLeft = -5;
+    relEm.globalEmberChargeCount = 5;
+    releaseAsherEmberCharges(relState, infAsher);
+    expect(infAsher.emberChargeCount).toBe(0);
+    expect(infAsher.emberChargeTicksLeft).toBe(0);
+    expect(infAsher.arcAnchorTicksLeft).toBe(0);
+    expect(relEm.globalEmberChargeCount).toBe(5);
+
+    const negAsher = makeTestAsher(213, 270, 400, 100);
+    negAsher.emberChargeCount = -3;
+    negAsher.emberChargeTicksLeft = 40;
+    negAsher.arcAnchorTicksLeft = Number.POSITIVE_INFINITY;
+    relEm.globalEmberChargeCount = 4;
+    releaseAsherEmberCharges(relState, negAsher);
+    expect(negAsher.emberChargeCount).toBe(0);
+    expect(negAsher.emberChargeTicksLeft).toBe(0);
+    expect(negAsher.arcAnchorTicksLeft).toBe(0);
+    expect(relEm.globalEmberChargeCount).toBe(4);
+
+    const finiteAsher = makeTestAsher(214, 270, 400, 100);
+    finiteAsher.emberChargeCount = 2;
+    finiteAsher.emberChargeTicksLeft = 40;
+    relEm.globalEmberChargeCount = Number.NaN;
+    releaseAsherEmberCharges(relState, finiteAsher);
+    expect(finiteAsher.emberChargeCount).toBe(0);
+    expect(finiteAsher.emberChargeTicksLeft).toBe(0);
+    expect(relEm.globalEmberChargeCount).toBe(0);
+  });
+
+  it('P1-3: #28/#29 computePierceAndBankshotMult and commitGuardrailBounce sanitize NaN/Infinity stacks, bounces, and pierce', () => {
+    const state = createSimState(21004);
+    const em = getOrCreateExpansionMods(state);
+    em.hasSkewerRupture = true;
+    em.skewerFirstHitDamageMult = 0.94;
+    em.skewerPerPierceBonus = 0.22;
+    em.skewerTotalPierceRampHardCap = 100;
+
+    // 1. skewerMaxRampStacks = NaN falls back to 4 (not NaN mult)
+    em.skewerMaxRampStacks = Number.NaN;
+    const projNan = makeTestProjectile({ piercedCount: 2, hitIds: [1, 2] });
+    const multNan = computePierceAndBankshotMult(state, projNan, 2, true);
+    expect(Number.isFinite(multNan)).toBe(true);
+    expect(multNan).toBeCloseTo(1 + 2 * 0.22, 6);
+
+    // 2. skewerMaxRampStacks = Infinity falls back to 4 (capped at 4 stacks, not 20)
+    em.skewerMaxRampStacks = Number.POSITIVE_INFINITY;
+    const projInf = makeTestProjectile({ piercedCount: 20, hitIds: [1] });
+    const multInf = computePierceAndBankshotMult(state, projInf, 20, true);
+    expect(Number.isFinite(multInf)).toBe(true);
+    expect(multInf).toBeCloseTo(1 + 4 * 0.22, 6);
+
+    // 3. commitGuardrailBounce sanitizes Infinity/NaN wallBouncesLeft, pierceLeft, guardrailBankedPierceBonus
+    em.guardrailBankedPierceBonus = Number.POSITIVE_INFINITY;
+    const bounceInfProj = makeTestProjectile({
+      wallBouncesLeft: Number.POSITIVE_INFINITY,
+      pierceLeft: Number.NaN,
+    });
+    const bounceEvents1: SimEvent[] = [];
+    commitGuardrailBounce(state, bounceInfProj, 'left', bounceEvents1);
+    expect(bounceInfProj.wallBouncesLeft).toBe(0);
+    expect(bounceInfProj.pierceLeft).toBe(1);
+    expect(bounceInfProj.hasWallBounced).toBe(true);
+    expect(bounceEvents1.some((e) => e.type === 'guardrail_bounce')).toBe(true);
+
+    em.guardrailBankedPierceBonus = Number.NaN;
+    const bounceNanProj = makeTestProjectile({
+      wallBouncesLeft: Number.NaN,
+      pierceLeft: Number.POSITIVE_INFINITY,
+    });
+    commitGuardrailBounce(state, bounceNanProj, 'right', []);
+    expect(bounceNanProj.wallBouncesLeft).toBe(0);
+    expect(bounceNanProj.pierceLeft).toBe(1);
+
+    // 4. Oversized finite wallBouncesLeft / pierceLeft / guardrailBankedPierceBonus clamp to bounds
+    em.guardrailBankedPierceBonus = 200;
+    const bounceHugeProj = makeTestProjectile({
+      wallBouncesLeft: 500,
+      pierceLeft: 5_000,
+    });
+    commitGuardrailBounce(state, bounceHugeProj, 'left', []);
+    expect(bounceHugeProj.wallBouncesLeft).toBe(99);
+    expect(bounceHugeProj.pierceLeft).toBe(1_050);
+
+    // 5. Wave-21 R1 P2: prepareGuardrailWallContact fails closed on NaN/Infinity wallBouncesLeft and NaN bouncedCount
+    for (const badOverrides of [
+      { wallBouncesLeft: Number.NaN, bouncedCount: 0 },
+      { wallBouncesLeft: Number.POSITIVE_INFINITY, bouncedCount: 0 },
+      { wallBouncesLeft: 1, bouncedCount: Number.NaN },
+    ]) {
+      const outsideX = state.world.roadLeft - 5;
+      const wallProj = makeTestProjectile({
+        x: outsideX,
+        prevX: state.world.roadLeft + 10,
+        y: 420,
+        prevY: 440,
+        ...badOverrides,
+      });
+      expect(prepareGuardrailWallContact(state, wallProj, 20)).toBeNull();
+      expect(wallProj.x).toBe(outsideX);
+    }
+  });
+
+  it('P2-1 (1): #50 onBarrierAbsorbedExpansion fails closed on NaN cooldown and sanitizes NaN/Infinity reset ticks', () => {
+    const state = createSimState(21005);
+    const em = getOrCreateExpansionMods(state);
+    em.hasBulwarkSlam = true;
+    em.bulwarkAbsorbThreshold = 14;
+    em.bulwarkMinShatterAbsorb = 10;
+    em.bulwarkMaxCycleAbsorbCap = 36;
+    em.bulwarkAbsorbedAccum = 0;
+    em.bulwarkBaseDamage = 65;
+    em.bulwarkDamagePerAbsorbed = 1.2;
+    em.bulwarkSlamRadiusRoadUnits = 320;
+    em.bulwarkKnockbackRoadUnits = 0;
+
+    const target = makeTestAsher(301, TURRET_X, DEFENSE_LINE_Y - 80, 500);
+    state.ashers = [target];
+
+    // 1. NaN cooldown must fail closed (no slam)
+    em.bulwarkCooldownTicks = Number.NaN;
+    const nanCdEvents: SimEvent[] = [];
+    const triggeredOnNan = onBarrierAbsorbedExpansion(
+      state,
+      20,
+      30,
+      10,
+      nanCdEvents,
+      makeDirectDamageCallbacks(),
+    );
+    expect(triggeredOnNan).toBe(false);
+    expect(nanCdEvents.length).toBe(0);
+    expect(target.hp).toBe(500);
+
+    // 2. NaN and Infinity bulwarkCooldownResetTicks fall back to finite 168 (main's rebalanced default)
+    for (const badReset of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      em.bulwarkCooldownTicks = 0;
+      em.bulwarkAbsorbedAccum = 0;
+      em.bulwarkCooldownResetTicks = badReset;
+      const events: SimEvent[] = [];
+      const triggered = onBarrierAbsorbedExpansion(
+        state,
+        20,
+        30,
+        10,
+        events,
+        makeDirectDamageCallbacks(),
+      );
+      expect(triggered).toBe(true);
+      expect(em.bulwarkCooldownTicks).toBe(168);
+      expect(events.some((e) => e.type === 'bulwark_slam')).toBe(true);
+    }
+  });
+
+  it('P2-1 (2): #43 handlePainShackleMainHit fails closed on NaN link timers and sanitizes NaN/Infinity duration & link cap', () => {
+    // 1. NaN remainingTicks or NaN cooldownTicksLeft must NOT propagate damage
+    const state = createSimState(21006);
+    state.tick = 100;
+    const em = getOrCreateExpansionMods(state);
+    em.hasPainShackle = true;
+    em.shackleLinkTimeoutTicks = 150;
+    em.shackleLinkMaxDistRoadUnits = 210;
+    em.shackleDurationTicks = 300;
+    em.shackleMaxActiveLinks = 3;
+    em.shackleTransferRatio = 0.5;
+    em.shackleMaxBaseDamageCapMult = 2.0;
+
+    const a = makeTestAsher(401, 240, 400, 1000);
+    const b = makeTestAsher(402, 290, 400, 1000);
+    state.ashers = [a, b];
+
+    state.painShackles = [
+      { id: 1, aId: a.id, bId: b.id, remainingTicks: Number.NaN, maxTicks: 300, cooldownTicksLeft: 0 },
+    ];
+    const nanRemEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(state, a, false, 40, 0, true, nanRemEvents, makeDirectDamageCallbacks());
+    expect(b.hp).toBe(1000);
+    expect(nanRemEvents.some((e) => e.type === 'arc_chain')).toBe(false);
+
+    state.painShackles = [
+      { id: 2, aId: a.id, bId: b.id, remainingTicks: 200, maxTicks: 300, cooldownTicksLeft: Number.NaN },
+    ];
+    const nanCdEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(state, a, false, 40, 0, true, nanCdEvents, makeDirectDamageCallbacks());
+    expect(b.hp).toBe(1000);
+    expect(nanCdEvents.some((e) => e.type === 'arc_chain')).toBe(false);
+
+    // 2. NaN/Infinity shackleDurationTicks & shackleMaxActiveLinks fall back to finite 360 (main's default) and cap 3
+    const capState = createSimState(21007);
+    capState.tick = 200;
+    const capEm = getOrCreateExpansionMods(capState);
+    capEm.hasPainShackle = true;
+    capEm.shackleLinkTimeoutTicks = Number.NaN;
+    capEm.shackleLinkMaxDistRoadUnits = 210;
+    capEm.shackleDurationTicks = Number.POSITIVE_INFINITY;
+    capEm.shackleMaxActiveLinks = Number.NaN;
+    capEm.shackleTransferRatio = 0.5;
+    capEm.shackleMaxBaseDamageCapMult = 2.0;
+
+    const ashers = Array.from({ length: 8 }, (_, idx) =>
+      makeTestAsher(500 + idx, 200 + (idx % 4) * 30, 380 + Math.floor(idx / 4) * 30, 1000),
+    );
+    capState.ashers = ashers;
+    const cb = makeDirectDamageCallbacks();
+    for (let pair = 0; pair < 4; pair += 1) {
+      capState.tick += 200;
+      onMainHitAsherExpansion(capState, ashers[pair * 2]!, false, 20, 0, true, [], cb);
+      capState.tick += 1;
+      onMainHitAsherExpansion(capState, ashers[pair * 2 + 1]!, false, 20, 0, true, [], cb);
+    }
+    expect(capState.painShackles).toBeDefined();
+    const activeShackles = capState.painShackles ?? [];
+    expect(activeShackles.length).toBe(3);
+    for (const link of activeShackles) {
+      expect(link.remainingTicks).toBe(360);
+      expect(link.maxTicks).toBe(360);
+      expect(Number.isFinite(link.cooldownTicksLeft ?? 0)).toBe(true);
+    }
+  });
+
+  it('P2-1 (3): #37 fuel-air detonation fails closed on NaN counters/grace/zone fields and sanitizes NaN/Infinity maxPerTick', () => {
+    const state = createSimState(21008);
+    state.tick = 100;
+    const em = getOrCreateExpansionMods(state);
+    em.hasScorchFuelAir = true;
+    em.fuelAirMaxDetonationsPerTick = 2;
+    em.fuelAirArmingGraceTicks = 15;
+    em.fuelAirBlastRadiusMult = 1.45;
+    em.fuelAirMaxBlastRadiusPx = 165;
+    em.fuelAirRemainingBurnRatio = 1.65;
+    em.fuelAirFlatBonusDamage = 34;
+    em.fuelAirMinDamageCap = 110;
+    em.fuelAirMaxBaseDamageCapMult = 2.0;
+    em.fuelAirArmorShred = 0.5;
+
+    const target = makeTestAsher(601, 270, 400, 1000);
+    state.ashers = [target];
+    const healthyZone = {
+      id: 1,
+      x: 270,
+      y: 400,
+      radius: 40,
+      dps: 12,
+      remainingTicks: 120,
+      maxTicks: 120,
+      createdAtTick: 50,
+    };
+
+    // 1. NaN fuelAirDetonationsThisTick must fail closed
+    state.burnZones = [{ ...healthyZone }];
+    em.fuelAirDetonationsThisTick = Number.NaN;
+    const nanUsedEvents: SimEvent[] = [];
+    expect(
+      checkMortarFuelAirDetonationExpansion(
+        state,
+        270,
+        400,
+        40,
+        nanUsedEvents,
+        makeDirectDamageCallbacks(),
+      ),
+    ).toBe(false);
+    expect(nanUsedEvents.length).toBe(0);
+    expect(state.burnZones.length).toBe(1);
+
+    // 2. NaN fuelAirMaxDetonationsPerTick falls back to 2 -> blocked when already used 2
+    state.burnZones = [{ ...healthyZone }];
+    em.fuelAirMaxDetonationsPerTick = Number.NaN;
+    em.fuelAirDetonationsThisTick = 2;
+    expect(
+      checkMortarFuelAirDetonationExpansion(state, 270, 400, 40, [], makeDirectDamageCallbacks()),
+    ).toBe(false);
+    expect(state.burnZones.length).toBe(1);
+
+    // 3. NaN fuelAirArmingGraceTicks falls back to 15 -> blocks newly created burnZone (age 0)
+    state.burnZones = [{ ...healthyZone, createdAtTick: 100 }];
+    em.fuelAirMaxDetonationsPerTick = 2;
+    em.fuelAirDetonationsThisTick = 0;
+    em.fuelAirArmingGraceTicks = Number.NaN;
+    expect(
+      checkMortarFuelAirDetonationExpansion(state, 270, 400, 40, [], makeDirectDamageCallbacks()),
+    ).toBe(false);
+    expect(state.burnZones.length).toBe(1);
+
+    // 4. Corrupted zone fields (NaN remainingTicks/dps/radius) must never emit NaN damage/radius
+    em.fuelAirArmingGraceTicks = 15;
+    for (const badZone of [
+      { ...healthyZone, remainingTicks: Number.NaN },
+      { ...healthyZone, dps: Number.NaN },
+      { ...healthyZone, radius: Number.NaN },
+    ]) {
+      state.burnZones = [badZone];
+      em.fuelAirDetonationsThisTick = 0;
+      const badZoneEvents: SimEvent[] = [];
+      const res = checkMortarFuelAirDetonationExpansion(
+        state,
+        270,
+        400,
+        40,
+        badZoneEvents,
+        makeDirectDamageCallbacks(),
+      );
+      expect(res).toBe(false);
+      const blasts = badZoneEvents.filter(
+        (e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast',
+      );
+      expect(blasts.length).toBe(0);
+      expect(Number.isFinite(target.hp)).toBe(true);
+    }
+  });
+
+  it('P2-1 (4): #42 arc conductor fails closed on NaN cooldown and sanitizes NaN/Infinity hops, cooldown reset, and anchor caps', () => {
+    // 1. Pylon relay hitting two anchored targets with NaN arcDischargeCooldownDurationTicks:
+    //    first conductor chain must write finite cooldown 12 (not NaN) so the second anchored target cannot fail-open on the same tick
+    const state = createSimState(21009);
+    state.tick = 100;
+    const em = getOrCreateExpansionMods(state);
+    em.hasArcPylon = true;
+    em.pylonRelayRadiusRoadUnits = 200;
+    em.pylonRelayMaxTargets = 2;
+    em.pylonRelayDamageRatio = 0.5;
+    em.pylonRelayCooldownDurationTicks = 24;
+    em.pylonGlobalRelayCooldownTicks = 0;
+    em.hasArcConductor = true;
+    em.arcChainRadiusRoadUnits = 100; // 75px: each anchored target reaches only its own nearby extra target
+    em.arcDamageRatio = 0.45;
+    em.arcMaxHops = 4;
+    em.arcDischargeCooldownTicks = 0;
+    em.arcDischargeCooldownDurationTicks = Number.NaN;
+
+    state.deployables = [
+      {
+        id: 1,
+        kind: 'arc_pylon',
+        x: 270,
+        y: 420,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 300,
+        maxTicks: 600,
+        actionCooldownTicks: 60,
+        relayCooldownTicks: 0,
+        hp: 100,
+        maxHp: 100,
+        createdAtTick: 1,
+        side: 0,
+      },
+    ];
+    const anchored1 = makeTestAsher(701, 180, 400, 1000);
+    anchored1.arcAnchorTicksLeft = 200;
+    const anchored2 = makeTestAsher(702, 360, 400, 1000);
+    anchored2.arcAnchorTicksLeft = 200;
+    const extra1 = makeTestAsher(703, 150, 360, 1000);
+    extra1.arcAnchorTicksLeft = 200;
+    const extra2 = makeTestAsher(704, 390, 360, 1000);
+    extra2.arcAnchorTicksLeft = 200;
+    state.ashers = [anchored1, anchored2, extra1, extra2];
+
+    const proj = makeTestProjectile({ x: 270, y: 420, prevX: 270, prevY: 460 });
+    const relayEvents: SimEvent[] = [];
+    expect(
+      checkProjectilePylonRelayExpansion(state, proj, relayEvents, makeDirectDamageCallbacks()),
+    ).toBe('relayed');
+    const conductorEvents = relayEvents.filter(
+      (e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'conductor',
+    );
+    expect(conductorEvents.length).toBe(1);
+    // Cooldown reset fell back to finite 12 (never NaN), preventing second conductor trigger on same tick
+    expect(em.arcDischargeCooldownTicks).toBe(12);
+    // Anchored2 & extra2 were NOT consumed by a second fail-open conductor chain
+    expect(anchored2.arcAnchorTicksLeft).toBe(200);
+    expect(extra2.arcAnchorTicksLeft).toBe(200);
+
+    // 2. Direct hit on anchored target with arcMaxHops = NaN & arcDischargeCooldownDurationTicks = Infinity
+    const chainState = createSimState(21010);
+    chainState.tick = 150;
+    const chainEm = getOrCreateExpansionMods(chainState);
+    chainEm.hasArcConductor = true;
+    chainEm.arcChainRadiusRoadUnits = 250;
+    chainEm.arcDamageRatio = 0.45;
+    chainEm.arcMaxHops = Number.NaN;
+    chainEm.arcDischargeCooldownTicks = 0;
+    chainEm.arcDischargeCooldownDurationTicks = Number.POSITIVE_INFINITY;
+
+    const startAsher = makeTestAsher(710, 270, 400, 1000);
+    startAsher.arcAnchorTicksLeft = 200;
+    const chainTargets = Array.from({ length: 6 }, (_, idx) => {
+      const a = makeTestAsher(711 + idx, 270, 380 - idx * 20, 1000);
+      a.arcAnchorTicksLeft = 200;
+      return a;
+    });
+    chainState.ashers = [startAsher, ...chainTargets];
+    const chainEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(
+      chainState,
+      startAsher,
+      true,
+      50,
+      0,
+      true,
+      chainEvents,
+      makeDirectDamageCallbacks(),
+    );
+    const arcs = chainEvents.filter(
+      (e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'conductor',
+    );
+    expect(arcs.length).toBe(4);
+    expect(chainEm.arcDischargeCooldownTicks).toBe(12);
+
+    // 2b. NaN arcDischargeCooldownTicks must fail closed (0 conductor hops)
+    chainEm.arcDischargeCooldownTicks = Number.NaN;
+    const blockedStart = makeTestAsher(720, 270, 400, 1000);
+    blockedStart.arcAnchorTicksLeft = 200;
+    const blockedNext = makeTestAsher(721, 270, 380, 1000);
+    blockedNext.arcAnchorTicksLeft = 200;
+    chainState.ashers = [blockedStart, blockedNext];
+    const nanCdEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(
+      chainState,
+      blockedStart,
+      true,
+      50,
+      0,
+      true,
+      nanCdEvents,
+      makeDirectDamageCallbacks(),
+    );
+    expect(nanCdEvents.some((e) => e.type === 'arc_chain')).toBe(false);
+    expect(blockedNext.hp).toBe(1000);
+
+    // 2c. Wave-21 R1 P1: neighbor with arcAnchorTicksLeft = NaN must NOT be arc-chained
+    chainEm.arcDischargeCooldownTicks = 0;
+    const startClean = makeTestAsher(722, 270, 400, 1000);
+    startClean.arcAnchorTicksLeft = 200;
+    const nanAnchorNeighbor = makeTestAsher(723, 270, 380, 1000);
+    nanAnchorNeighbor.arcAnchorTicksLeft = Number.NaN;
+    chainState.ashers = [startClean, nanAnchorNeighbor];
+    const nanNeighborEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(
+      chainState,
+      startClean,
+      true,
+      50,
+      0,
+      true,
+      nanNeighborEvents,
+      makeDirectDamageCallbacks(),
+    );
+    expect(nanNeighborEvents.some((e) => e.type === 'arc_chain')).toBe(false);
+    expect(nanAnchorNeighbor.hp).toBe(1000);
+    expect(chainEm.arcDischargeCooldownTicks).toBe(0);
+
+    // 3. plantArcAnchorOnAsher with NaN/Infinity arcAnchorDurationTicks & arcMaxGlobalAnchors caps at 8 and duration 270
+    const anchorState = createSimState(21011);
+    anchorState.tick = 200;
+    const anchorEm = getOrCreateExpansionMods(anchorState);
+    anchorEm.hasArcConductor = true;
+    anchorEm.arcAnchorDurationTicks = Number.POSITIVE_INFINITY;
+    anchorEm.arcMaxGlobalAnchors = Number.NaN;
+    const anchorAshers = Array.from({ length: 10 }, (_, idx) =>
+      makeTestAsher(750 + idx, 180 + idx * 20, 400, 1000),
+    );
+    anchorState.ashers = anchorAshers;
+    const cb = makeDirectDamageCallbacks();
+    for (let i = 0; i < anchorAshers.length; i += 1) {
+      anchorState.tick += 1;
+      onMainHitAsherExpansion(anchorState, anchorAshers[i]!, false, 20, 0, true, [], cb);
+    }
+    const activeAnchors = anchorAshers.filter((a) => (a.arcAnchorTicksLeft ?? 0) > 0);
+    expect(activeAnchors.length).toBe(8);
+    for (const a of activeAnchors) {
+      expect(a.arcAnchorTicksLeft).toBe(270);
+    }
+
+    // 3b. Wave-21 R1 P2: corrupted NaN arcAnchorTicksLeft enemy with earliest tick MUST NOT trick plantArcAnchorOnAsher eviction into exceeding maxAnchors
+    anchorEm.arcMaxGlobalAnchors = 2;
+    anchorState.tick = 300;
+    const corruptedAnchor = makeTestAsher(780, 200, 400, 1000);
+    corruptedAnchor.arcAnchorTicksLeft = Number.NaN;
+    corruptedAnchor.arcAnchorAttachedTick = 1;
+    const validAnchor1 = makeTestAsher(781, 220, 400, 1000);
+    validAnchor1.arcAnchorTicksLeft = 200;
+    validAnchor1.arcAnchorAttachedTick = 10;
+    const validAnchor2 = makeTestAsher(782, 240, 400, 1000);
+    validAnchor2.arcAnchorTicksLeft = 200;
+    validAnchor2.arcAnchorAttachedTick = 20;
+    const newAnchorTarget = makeTestAsher(783, 260, 400, 1000);
+    anchorState.ashers = [corruptedAnchor, validAnchor1, validAnchor2, newAnchorTarget];
+    onMainHitAsherExpansion(anchorState, newAnchorTarget, false, 20, 0, true, [], cb);
+    const validAfterEvict = anchorState.ashers.filter((a) => (a.arcAnchorTicksLeft ?? 0) > 0);
+    expect(validAfterEvict.length).toBe(2);
+    expect(validAfterEvict.map((a) => a.id)).toEqual([782, 783]);
+  });
+
+  it('P2-1 (5): #49/#28 onMainHitAsherExpansion sanitizes NaN/Infinity aegis counters/reset and skewer rupture fields', () => {
+    const state = createSimState(21012);
+    const em = getOrCreateExpansionMods(state);
+    em.hasAegisDischarge = true;
+    em.aegisMaxShieldForgedPerTide = 36;
+    em.aegisForgedInTide = 0;
+    em.aegisShieldRefillAmount = 4;
+    em.aegisMinMaxBarrier = 48;
+    em.aegisHitsPerRefill = Number.NaN;
+    em.aegisForgeCooldownResetTicks = Number.NaN;
+    em.aegisHitCounter = Number.NaN;
+    em.aegisForgeCooldownTicks = 0;
+
+    em.hasSkewerRupture = true;
+    em.skewerRuptureDurationTicks = Number.POSITIVE_INFINITY;
+    em.skewerRuptureIncomingBonus = 0.18;
+
+    const target = makeTestAsher(801, 270, 400, 1000);
+    target.ruptureBonusRatio = Number.NaN;
+    state.ashers = [target];
+
+    // Hit 1: heals aegisHitCounter (NaN -> 1), sanitizes skewer rupture duration (Infinity -> 240) and bonusRatio (NaN -> 0.18)
+    onMainHitAsherExpansion(
+      state,
+      target,
+      false,
+      25,
+      1,
+      true,
+      [],
+      makeDirectDamageCallbacks(),
+      0,
+      true,
+    );
+    expect(em.aegisHitCounter).toBe(1);
+    expect(state.cardMods.ventBarrierHp).toBe(0);
+    expect(target.ruptureMarkTicksLeft).toBe(240);
+    expect(target.ruptureBonusRatio).toBeCloseTo(0.18, 6);
+
+    // Hit 2: reaches fallback hitsPerRefill (2), forges +4 barrier, writes finite cooldown reset 27
+    target.ruptureBonusRatio = Number.POSITIVE_INFINITY;
+    em.skewerRuptureDurationTicks = Number.NaN;
+    onMainHitAsherExpansion(
+      state,
+      target,
+      false,
+      25,
+      1,
+      true,
+      [],
+      makeDirectDamageCallbacks(),
+      0,
+      true,
+    );
+    expect(em.aegisHitCounter).toBe(0);
+    expect(em.aegisForgeCooldownTicks).toBe(27);
+    expect(state.cardMods.ventBarrierHp).toBe(4);
+    expect(target.ruptureMarkTicksLeft).toBe(240);
+    expect(target.ruptureBonusRatio).toBeCloseTo(0.18, 6);
+
+    // NaN forge cooldown fails closed (does not increment counter or forge)
+    em.aegisForgeCooldownTicks = Number.NaN;
+    onMainHitAsherExpansion(
+      state,
+      target,
+      false,
+      25,
+      1,
+      true,
+      [],
+      makeDirectDamageCallbacks(),
+      0,
+      true,
+    );
+    expect(em.aegisHitCounter).toBe(0);
+    expect(state.cardMods.ventBarrierHp).toBe(4);
+
+    // Infinity aegisForgeCooldownResetTicks falls back to finite 27
+    em.aegisForgeCooldownTicks = 0;
+    em.aegisHitCounter = 1;
+    em.aegisHitsPerRefill = 2;
+    em.aegisForgeCooldownResetTicks = Number.POSITIVE_INFINITY;
+    onMainHitAsherExpansion(
+      state,
+      target,
+      false,
+      25,
+      1,
+      true,
+      [],
+      makeDirectDamageCallbacks(),
+      0,
+      true,
+    );
+    expect(em.aegisForgeCooldownTicks).toBe(27);
+    expect(state.cardMods.ventBarrierHp).toBe(8);
+  });
+});
+
+describe('R2-A: Onboarding Tide-1 teaching draft curve (enableOnboardingT1Draft)', () => {
+  const starterPool = resolveUnlockedUpgradeCards(
+    STARTER_CARD_IDS,
+    ALL_IMPLEMENTED_UPGRADE_CARDS,
+  );
+  const trapSet = new Set<string>(ONBOARDING_T1_TRAP_CARD_IDS);
+
+  it('exports frozen teaching buckets & trap card IDs covering starter-unlocked, minTide 1, ashrain-eligible cards', () => {
+    expect(Object.isFrozen(ONBOARDING_T1_TEACHING_BUCKETS)).toBe(true);
+    expect(Object.isFrozen(ONBOARDING_T1_TRAP_CARD_IDS)).toBe(true);
+    expect(ONBOARDING_T1_TEACHING_BUCKETS).toEqual([
+      ['chassis-kill-vent', 'chassis-quench-discharge'],
+      ['ballistics-ricochet-edge', 'ballistics-arc-conductor'],
+      ['survival-ablative-plates', 'chassis-shoulder-autocannon'],
+    ]);
+    for (const bucket of ONBOARDING_T1_TEACHING_BUCKETS) {
+      expect(Object.isFrozen(bucket)).toBe(true);
+      for (const id of bucket) {
+        const card = ALL_CARD_BY_ID[id];
+        expect(card, `teaching card ${id} must exist`).toBeDefined();
+        expect(META_GATED_CARD_IDS.has(id)).toBe(false);
+        expect(card!.draftPolicy.minTide).toBe(1);
+        expect(card!.draftPolicy.excludedTurrets ?? []).not.toContain('ashrain');
+        expect(trapSet.has(id)).toBe(false);
+      }
+    }
+    expect(ONBOARDING_T1_TRAP_CARD_IDS).toEqual([
+      'tide-blood-surge',
+      'survival-redline-adrenaline',
+      'chassis-overheat-blast',
+      'survival-emergency-purge-shield',
+      'survival-aegis-discharge',
+      'ballistics-sniper-horizon',
+      'chassis-gearshift-surge',
+      'tide-glass-bounty',
+      'survival-trench-baffle',
+      'chassis-choke-bore-sabot',
+    ]);
+    for (const id of ONBOARDING_T1_TRAP_CARD_IDS) {
+      expect(ALL_CARD_BY_ID[id], `trap card ${id} must exist`).toBeDefined();
+    }
+  });
+
+  it('100-seed sweep guarantees 1 card per archetype bucket, 0 traps, varied slot order, and full determinism + JSON round-trip hash equality', () => {
+    const seenCardIds = new Set<string>();
+    const seenSlotOrders = new Set<string>();
+
+    for (let seed = 1; seed <= 100; seed += 1) {
+      const simA = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+      const simB = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+
+      expect(simA.enableOnboardingT1Draft).toBe(true);
+      expect(hashSimState(simA)).toBe(hashSimState(simB));
+
+      // JSON round-trip before roll preserves flag and hash identically
+      const roundTrippedBefore = JSON.parse(JSON.stringify(simA)) as SimState;
+      expect(roundTrippedBefore.enableOnboardingT1Draft).toBe(true);
+      expect(hashSimState(roundTrippedBefore)).toBe(hashSimState(simA));
+
+      const choicesA = rollUpgradeChoices(simA, 3);
+      const choicesB = rollUpgradeChoices(simB, 3);
+
+      expect(choicesA).toEqual(choicesB);
+      expect(hashSimState(simA)).toBe(hashSimState(simB));
+      expect(hashSimState(JSON.parse(JSON.stringify(simA)) as SimState)).toBe(hashSimState(simA));
+
+      expect(choicesA.length).toBe(3);
+      expect(new Set(choicesA.map((c) => c.id)).size).toBe(3);
+
+      const bucketIndices: number[] = [];
+      for (const choice of choicesA) {
+        expect(trapSet.has(choice.id)).toBe(false);
+        seenCardIds.add(choice.id);
+        const bucketIdx = ONBOARDING_T1_TEACHING_BUCKETS.findIndex((b) => b.includes(choice.id));
+        expect(bucketIdx).toBeGreaterThanOrEqual(0);
+        bucketIndices.push(bucketIdx);
+      }
+      // Exactly 1 card from each of the 3 teaching buckets
+      expect([...bucketIndices].sort((a, b) => a - b)).toEqual([0, 1, 2]);
+      seenSlotOrders.add(bucketIndices.join(','));
+    }
+
+    // All 6 teaching cards should appear and slot permutation must vary across 100 seeds
+    for (const bucket of ONBOARDING_T1_TEACHING_BUCKETS) {
+      for (const id of bucket) {
+        expect(seenCardIds.has(id)).toBe(true);
+      }
+    }
+    expect(seenSlotOrders.size).toBeGreaterThanOrEqual(4);
+  });
+
+  it('produces bit-identical hashes & choices when enableOnboardingT1Draft is omitted or false, while differentiating true via sentinel', () => {
+    let sawTrapOrNonTeachingInBaseline = false;
+    const allTeachingIds = new Set<string>(ONBOARDING_T1_TEACHING_BUCKETS.flat());
+
+    for (let seed = 1; seed <= 40; seed += 1) {
+      const baseOmitted = createSimState(seed, { upgradeCards: starterPool });
+      const baseFalse = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: false,
+      });
+      const onboardingTrue = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+
+      expect('enableOnboardingT1Draft' in baseOmitted).toBe(false);
+      expect('enableOnboardingT1Draft' in baseFalse).toBe(false);
+      expect(baseOmitted.enableOnboardingT1Draft).toBeUndefined();
+      expect(baseFalse.enableOnboardingT1Draft).toBeUndefined();
+      expect(hashSimState(baseOmitted)).toBe(hashSimState(baseFalse));
+      expect(hashSimState(onboardingTrue)).not.toBe(hashSimState(baseOmitted));
+
+      const choicesOmitted = rollUpgradeChoices(baseOmitted, 3);
+      const choicesFalse = rollUpgradeChoices(baseFalse, 3);
+      expect(choicesOmitted).toEqual(choicesFalse);
+      expect(hashSimState(baseOmitted)).toBe(hashSimState(baseFalse));
+
+      if (choicesOmitted.some((c) => !allTeachingIds.has(c.id))) {
+        sawTrapOrNonTeachingInBaseline = true;
+      }
+    }
+    expect(sawTrapOrNonTeachingInBaseline).toBe(true);
+  });
+
+  it('reverts to normal pool at Tide 3 or once any upgrade is applied, and keeps rollUpgradeChoices(sim, 99) and countEligibleUpgrades untouched', () => {
+    const allTeachingIds = new Set<string>(ONBOARDING_T1_TEACHING_BUCKETS.flat());
+
+    // 1. rollUpgradeChoices(sim, 99) and countEligibleUpgrades remain full-pool on Tide 1
+    const inspectOnboarding = createSimState(7001, {
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+    });
+    const inspectBaseline = createSimState(7001, {
+      upgradeCards: starterPool,
+    });
+    const expectedEligibleCount = countEligibleUpgrades(inspectBaseline);
+    expect(countEligibleUpgrades(inspectOnboarding)).toBe(expectedEligibleCount);
+    expect(expectedEligibleCount).toBeGreaterThan(6);
+    const fullRoll = rollUpgradeChoices(inspectOnboarding, 99);
+    expect(fullRoll.length).toBe(expectedEligibleCount);
+
+    // 2. Tide 3 reverts to normal pool even if appliedUpgrades is empty
+    let sawNonTeachingAtTide3 = false;
+    for (let seed = 1; seed <= 30; seed += 1) {
+      const sim = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+      sim.tide = 3;
+      const choices = rollUpgradeChoices(sim, 3);
+      expect(choices.length).toBe(3);
+      if (choices.some((c) => !allTeachingIds.has(c.id))) {
+        sawNonTeachingAtTide3 = true;
+      }
+    }
+    expect(sawNonTeachingAtTide3).toBe(true);
+
+    // 3. Tide 1 with appliedUpgrades.length > 0 reverts to normal pool
+    let sawNonTeachingAfterPick = false;
+    for (let seed = 1; seed <= 30; seed += 1) {
+      const sim = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+      expect(applyUpgradeCard(sim, 'chassis-kill-vent')).toBe(true);
+      const choices = rollUpgradeChoices(sim, 3);
+      expect(choices.length).toBe(3);
+      if (choices.some((c) => !allTeachingIds.has(c.id))) {
+        sawNonTeachingAfterPick = true;
+      }
+    }
+    expect(sawNonTeachingAfterPick).toBe(true);
+  });
+
+  it('falls back gracefully on custom pools by prioritizing non-trap cards before trap cards', () => {
+    // Pool with 1 teaching card + 2 safe non-teaching cards + 4 trap cards -> 0 traps ever picked
+    const customSafePool = [
+      ALL_CARD_BY_ID['chassis-kill-vent']!,
+      ALL_CARD_BY_ID['ballistics-gravity-tether']!,
+      ALL_CARD_BY_ID['chassis-charge-capacitor']!,
+      ALL_CARD_BY_ID['tide-blood-surge']!,
+      ALL_CARD_BY_ID['survival-redline-adrenaline']!,
+      ALL_CARD_BY_ID['chassis-overheat-blast']!,
+      ALL_CARD_BY_ID['survival-emergency-purge-shield']!,
+    ];
+
+    for (let seed = 1; seed <= 50; seed += 1) {
+      const sim = createSimState(seed, {
+        upgradeCards: customSafePool,
+        enableOnboardingT1Draft: true,
+      });
+      const choices = rollUpgradeChoices(sim, 3);
+      expect(choices.length).toBe(3);
+      const ids = choices.map((c) => c.id);
+      expect(ids).toContain('chassis-kill-vent');
+      expect(ids).toContain('ballistics-gravity-tether');
+      expect(ids).toContain('chassis-charge-capacitor');
+      for (const id of ids) {
+        expect(trapSet.has(id)).toBe(false);
+      }
+    }
+
+    // Pool with only 1 teaching + 1 safe + 2 traps -> fills 3rd slot from trap cards instead of under-filling
+    const forcedTrapPool = [
+      ALL_CARD_BY_ID['chassis-kill-vent']!,
+      ALL_CARD_BY_ID['ballistics-gravity-tether']!,
+      ALL_CARD_BY_ID['tide-blood-surge']!,
+      ALL_CARD_BY_ID['survival-redline-adrenaline']!,
+    ];
+    const forcedSim = createSimState(99, {
+      upgradeCards: forcedTrapPool,
+      enableOnboardingT1Draft: true,
+    });
+    const forcedChoices = rollUpgradeChoices(forcedSim, 3);
+    expect(forcedChoices.length).toBe(3);
+    const forcedIds = forcedChoices.map((c) => c.id);
+    expect(forcedIds).toContain('chassis-kill-vent');
+    expect(forcedIds).toContain('ballistics-gravity-tether');
+    expect(forcedIds.filter((id) => trapSet.has(id)).length).toBe(1);
+  });
+
+  it('runs end-to-end Tide 1 clear -> intermission -> teaching rule_card draft -> Tide 2 -> Tide 3 R2-B synergy draft -> Tide 4 -> Tide 5 normal-pool fallback with identical dual-run hashes', () => {
+    const seed = 20261210;
+    const allTeachingIds = new Set<string>(ONBOARDING_T1_TEACHING_BUCKETS.flat());
+
+    const simA = createSimState(seed, {
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+    });
+    const simB = createSimState(seed, {
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+    });
+    expect(hashSimState(simA)).toBe(hashSimState(simB));
+
+    const buildCombatInput = (state: SimState): SimInput => {
+      const engageable = state.ashers
+        .filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y)
+        .sort((a, b) => b.y + b.radius - (a.y + a.radius) || a.id - b.id);
+      const target = engageable[0];
+      return {
+        aimX: target ? target.x : TURRET_X,
+        aimY: target ? target.y : 120,
+        holdFire:
+          target !== undefined &&
+          !state.turret.overheated &&
+          state.turret.heat < state.turret.spec.maxHeat * 0.88,
+      };
+    };
+
+    const stepBoth = (input: SimInput): readonly SimEvent[] => {
+      const evsA = stepSim(simA, input);
+      const evsB = stepSim(simB, input);
+      expect(evsA).toEqual(evsB);
+      expect(hashSimState(simA)).toBe(hashSimState(simB));
+      return evsA;
+    };
+
+    // 1. Fight through real Tide 1 -> intermission pause -> Tide 1 rule_card upgrade offer
+    let sawTide1Intermission = false;
+    let t1Offered: UpgradeOfferedEvent | undefined;
+    for (let t = 0; t < 6000 && simA.phase !== 'upgrade'; t += 1) {
+      expect(simA.phase).not.toBe('defeat');
+      const evs = stepBoth(buildCombatInput(simA));
+      if (
+        simA.phase === 'intermission' &&
+        simA.tide === 1 &&
+        simA.tideState.pendingUpgradeAfterClear
+      ) {
+        sawTide1Intermission = true;
+      }
+      const offered = evs.find((e): e is UpgradeOfferedEvent => e.type === 'upgrade_offered');
+      if (offered !== undefined) {
+        t1Offered = offered;
+      }
+    }
+
+    expect(sawTide1Intermission).toBe(true);
+    expect(simA.phase).toBe('upgrade');
+    expect(simA.tide).toBe(1);
+    expect(simA.activeDraftKind).toBe('rule_card');
+    expect(t1Offered).toBeDefined();
+    expect(t1Offered!.tide).toBe(1);
+    expect(t1Offered!.draftKind).toBe('rule_card');
+    expect(simA.upgradeChoices.length).toBe(3);
+    expect(t1Offered!.choices).toEqual(simA.upgradeChoices);
+
+    const assertTeachingBuckets = (choices: SimState['upgradeChoices']): void => {
+      expect(choices.length).toBe(3);
+      expect(new Set(choices.map((c) => c.id)).size).toBe(3);
+      const bucketIndices: number[] = [];
+      for (const choice of choices) {
+        expect(trapSet.has(choice.id)).toBe(false);
+        const bucketIdx = ONBOARDING_T1_TEACHING_BUCKETS.findIndex((b) => b.includes(choice.id));
+        expect(bucketIdx).toBeGreaterThanOrEqual(0);
+        bucketIndices.push(bucketIdx);
+      }
+      expect([...bucketIndices].sort((a, b) => a - b)).toEqual([0, 1, 2]);
+    };
+    assertTeachingBuckets(simA.upgradeChoices);
+    assertTeachingBuckets(t1Offered!.choices);
+
+    // 2. Pick slot 0 via stepSim(selectedCardIndex: 0) and advance into Tide 2
+    const pickedT1CardId = simA.upgradeChoices[0]!.id;
+    const t1PickEvents = stepBoth({ aimX: TURRET_X, aimY: 120, selectedCardIndex: 0 });
+    const t1Picked = t1PickEvents.find(
+      (e): e is UpgradePickedEvent => e.type === 'upgrade_picked',
+    );
+    expect(t1Picked).toBeDefined();
+    expect(t1Picked!.tide).toBe(1);
+    expect(t1Picked!.draftKind).toBe('rule_card');
+    expect(t1Picked!.cardId).toBe(pickedT1CardId);
+    expect(t1Picked!.choiceIndex).toBe(0);
+    expect(simA.phase).toBe('combat');
+    expect(simA.tide).toBe(2);
+    expect(simA.appliedUpgrades).toEqual([pickedT1CardId]);
+
+    // 3. Clear Tide 2 -> field_tuning upgrade -> pick slot 0 -> advance into Tide 3
+    for (let t = 0; t < 8000 && simA.phase !== 'upgrade'; t += 1) {
+      expect(simA.phase).not.toBe('defeat');
+      stepBoth(buildCombatInput(simA));
+    }
+    expect(simA.phase).toBe('upgrade');
+    expect(simA.tide).toBe(2);
+    expect(simA.activeDraftKind).toBe('field_tuning');
+    stepBoth({ aimX: TURRET_X, aimY: 120, selectedCardIndex: 0 });
+    expect(simA.phase).toBe('combat');
+    expect(simA.tide).toBe(3);
+
+    // 4. Clear Tide 3 -> verify Tide 3 R2-B build-synergy teaching draft (even with T2 field_tuning in appliedUpgrades)
+    let t3Offered: UpgradeOfferedEvent | undefined;
+    for (let t = 0; t < 10000 && simA.phase !== 'upgrade'; t += 1) {
+      expect(simA.phase).not.toBe('defeat');
+      const evs = stepBoth(buildCombatInput(simA));
+      const offered = evs.find((e): e is UpgradeOfferedEvent => e.type === 'upgrade_offered');
+      if (offered !== undefined) {
+        t3Offered = offered;
+      }
+    }
+
+    expect(simA.phase).toBe('upgrade');
+    expect(simA.tide).toBe(3);
+    expect(simA.activeDraftKind).toBe('rule_card');
+    expect(t3Offered).toBeDefined();
+    expect(t3Offered!.tide).toBe(3);
+    expect(t3Offered!.draftKind).toBe('rule_card');
+    expect(simA.upgradeChoices.length).toBe(3);
+    expect(t3Offered!.choices).toEqual(simA.upgradeChoices);
+    expect(simA.appliedUpgrades.length).toBe(2); // 1 rule card + 1 Tide-2 field tuning
+    expect(simA.upgradeChoices.some((c) => c.id === pickedT1CardId)).toBe(false);
+    expect(simA.upgradeChoices.some((c) => !allTeachingIds.has(c.id))).toBe(true);
+    for (const c of simA.upgradeChoices) {
+      expect(trapSet.has(c.id)).toBe(false);
+    }
+    const t1Meta = getCardVisualMeta(pickedT1CardId);
+    expect(t1Meta).toBeDefined();
+    expect(
+      simA.upgradeChoices.some((c) => {
+        const meta = getCardVisualMeta(c.id);
+        return (
+          meta?.archetype === t1Meta!.archetype ||
+          meta?.synergyPartnerIds.includes(pickedT1CardId) === true ||
+          t1Meta!.synergyPartnerIds.includes(c.id)
+        );
+      }),
+    ).toBe(true);
+    expect(
+      new Set(simA.upgradeChoices.map((c) => getCardVisualMeta(c.id)?.archetype)).size,
+    ).toBe(3);
+
+    // 5. Pick slot 0 at Tide 3 -> clear Tide 4 (field_tuning) -> clear Tide 5 -> reach final intermission tick before Tide 5 rule_card draft
+    const pickedT3CardId = simA.upgradeChoices[0]!.id;
+    stepBoth({ aimX: TURRET_X, aimY: 120, selectedCardIndex: 0 });
+    expect(simA.phase).toBe('combat');
+    expect(simA.tide).toBe(4);
+
+    for (let t = 0; t < 10000 && simA.phase !== 'upgrade'; t += 1) {
+      expect(simA.phase).not.toBe('defeat');
+      stepBoth(buildCombatInput(simA));
+    }
+    expect(simA.phase).toBe('upgrade');
+    expect(simA.tide).toBe(4);
+    expect(simA.activeDraftKind).toBe('field_tuning');
+    stepBoth({ aimX: TURRET_X, aimY: 120, selectedCardIndex: 0 });
+    expect(simA.phase).toBe('combat');
+    expect(simA.tide).toBe(5);
+
+    for (
+      let t = 0;
+      t < 15000 &&
+      !(
+        simA.phase === 'intermission' &&
+        simA.tide === 5 &&
+        simA.tideState.pendingUpgradeAfterClear &&
+        simA.tideState.intermissionTicksLeft === 1
+      );
+      t += 1
+    ) {
+      expect(simA.phase).not.toBe('defeat');
+      stepBoth(buildCombatInput(simA));
+    }
+    expect(simA.phase).toBe('intermission');
+    expect(simA.tide).toBe(5);
+    expect(simA.tideState.pendingUpgradeAfterClear).toBe(true);
+    expect(simA.tideState.intermissionTicksLeft).toBe(1);
+
+    // Clone right before Tide 5 offer with enableOnboardingT1Draft removed -> must match normal pool bit-identically
+    const normalBaseline = structuredClone(simA);
+    delete (normalBaseline as { enableOnboardingT1Draft?: boolean }).enableOnboardingT1Draft;
+    const t5OfferInput = buildCombatInput(simA);
+    const t5OfferEvents = stepBoth(t5OfferInput);
+    const baselineT5Events = stepSim(normalBaseline, t5OfferInput, undefined, starterPool);
+
+    expect(simA.phase).toBe('upgrade');
+    expect(simA.tide).toBe(5);
+    expect(simA.activeDraftKind).toBe('rule_card');
+    expect(normalBaseline.phase).toBe('upgrade');
+    expect(normalBaseline.tide).toBe(5);
+    expect(normalBaseline.activeDraftKind).toBe('rule_card');
+
+    const t5Offered = t5OfferEvents.find(
+      (e): e is UpgradeOfferedEvent => e.type === 'upgrade_offered',
+    );
+    const baselineT5Offered = baselineT5Events.find(
+      (e): e is UpgradeOfferedEvent => e.type === 'upgrade_offered',
+    );
+    expect(t5Offered).toBeDefined();
+    expect(baselineT5Offered).toBeDefined();
+    expect(simA.upgradeChoices).toEqual(normalBaseline.upgradeChoices);
+    expect(t5Offered!.choices).toEqual(baselineT5Offered!.choices);
+    expect(simA.upgradeChoices.length).toBe(3);
+    expect(simA.upgradeChoices.some((c) => c.id === pickedT1CardId)).toBe(false);
+    expect(simA.upgradeChoices.some((c) => c.id === pickedT3CardId)).toBe(false);
+  });
+
+  it('isCardEligible ignores prototype keys (toString / constructor) in appliedUpgrades without throwing', () => {
+    const cleanSim = createSimState(20261211, {
+      upgradeCards: starterPool,
+    });
+    const dirtySim = createSimState(20261211, {
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+    });
+    dirtySim.appliedUpgrades.push('toString', 'constructor');
+
+    const expectedEligible = countEligibleUpgrades(cleanSim);
+    expect(expectedEligible).toBeGreaterThanOrEqual(3);
+    expect(() => countEligibleUpgrades(dirtySim)).not.toThrow();
+    expect(countEligibleUpgrades(dirtySim)).toBe(expectedEligible);
+
+    let dirtyChoices: ReturnType<typeof rollUpgradeChoices> = [];
+    expect(() => {
+      dirtyChoices = rollUpgradeChoices(dirtySim, 3);
+    }).not.toThrow();
+    const expectedChoices = rollUpgradeChoices(cleanSim, 3);
+    expect(dirtyChoices.length).toBe(3);
+    expect(new Set(dirtyChoices.map((c) => c.id)).size).toBe(3);
+    for (const choice of dirtyChoices) {
+      expect(Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, choice.id)).toBe(true);
+      expect(choice.kind).toBe('rule_card');
+    }
+    expect(dirtyChoices).toEqual(expectedChoices);
+  });
+
+  it('resolveRegisteredCardPool ignores prototype keys (toString / constructor / valueOf) in deserialized expansionMods.poolCardIds without throwing', () => {
+    const sim = createSimState(20261212, {
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+    });
+    const deserialized = JSON.parse(JSON.stringify(sim)) as SimState;
+    expect(deserialized.expansionMods?.poolCardIds).toBeDefined();
+    const pollutedIds = ['toString', 'constructor', 'valueOf', ...deserialized.expansionMods!.poolCardIds!];
+    deserialized.expansionMods!.poolCardIds = pollutedIds;
+
+    expect(() => countEligibleUpgrades(deserialized)).not.toThrow();
+    expect(countEligibleUpgrades(deserialized)).toBe(countEligibleUpgrades(sim));
+
+    let choices: ReturnType<typeof rollUpgradeChoices> = [];
+    expect(() => {
+      choices = rollUpgradeChoices(deserialized, 3);
+    }).not.toThrow();
+    expect(choices.length).toBe(3);
+    for (const c of choices) {
+      expect(Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, c.id)).toBe(true);
+    }
+  });
+});
+
+describe('R2-B: Onboarding Tide-3 build-synergy teaching draft (enableOnboardingT1Draft)', () => {
+  const starterPool = resolveUnlockedUpgradeCards(
+    STARTER_CARD_IDS,
+    ALL_IMPLEMENTED_UPGRADE_CARDS,
+  );
+  const trapSet = new Set<string>(ONBOARDING_T1_TRAP_CARD_IDS);
+
+  const hasBiSynergy = (cardAId: string, cardBId: string): boolean => {
+    if (cardAId === cardBId) {
+      return false;
+    }
+    const metaA = getCardVisualMeta(cardAId);
+    const metaB = getCardVisualMeta(cardBId);
+    return (
+      (metaA !== undefined && metaA.synergyPartnerIds.includes(cardBId)) ||
+      (metaB !== undefined && metaB.synergyPartnerIds.includes(cardAId))
+    );
+  };
+
+  it('guarantees 0% traps, 100% non-trap synergy/same-archetype build anchor, >=2 (3) distinct archetypes, varied slot position, and determinism across all 6 T1 teaching cards on Tide 3', () => {
+    expect(starterPool.length).toBe(46);
+
+    const synergyBackedT1Ids = new Set<string>([
+      'chassis-kill-vent',
+      'ballistics-arc-conductor',
+      'ballistics-ricochet-edge',
+      'chassis-shoulder-autocannon',
+      'survival-ablative-plates',
+    ]);
+    const sameArchBackedT1Ids = new Set<string>([
+      'chassis-quench-discharge',
+    ]);
+    const allSixT1Ids = ONBOARDING_T1_TEACHING_BUCKETS.flat();
+    expect(allSixT1Ids.length).toBe(6);
+
+    for (const firstCardId of allSixT1Ids) {
+      const firstMeta = getCardVisualMeta(firstCardId);
+      expect(firstMeta, `${firstCardId} must have visual meta`).toBeDefined();
+      const anchorSlotIndices = new Set<number>();
+
+      for (let seed = 1; seed <= 40; seed += 1) {
+        const simA = createSimState(seed, {
+          upgradeCards: starterPool,
+          enableOnboardingT1Draft: true,
+        });
+        const simB = createSimState(seed, {
+          upgradeCards: starterPool,
+          enableOnboardingT1Draft: true,
+        });
+        expect(applyUpgradeCard(simA, firstCardId)).toBe(true);
+        expect(applyUpgradeCard(simB, firstCardId)).toBe(true);
+        simA.tide = 3;
+        simB.tide = 3;
+
+        const choicesA = rollUpgradeChoices(simA, 3);
+        const choicesB = rollUpgradeChoices(simB, 3);
+
+        // Determinism & JSON round-trip hash equality
+        expect(choicesA).toEqual(choicesB);
+        expect(hashSimState(simA)).toBe(hashSimState(simB));
+        expect(hashSimState(JSON.parse(JSON.stringify(simA)) as SimState)).toBe(
+          hashSimState(simA),
+        );
+
+        expect(choicesA.length).toBe(3);
+        expect(new Set(choicesA.map((c) => c.id)).size).toBe(3);
+        expect(choicesA.some((c) => c.id === firstCardId)).toBe(false);
+
+        // 0% trap cards offered on Tide 3
+        for (const choice of choicesA) {
+          expect(
+            trapSet.has(choice.id),
+            `first=${firstCardId} seed=${seed} offered trap ${choice.id}`,
+          ).toBe(false);
+        }
+
+        // 100% build-deepening anchor (non-trap bidirectional synergy or non-trap same-archetype)
+        if (synergyBackedT1Ids.has(firstCardId)) {
+          const synIdx = choicesA.findIndex(
+            (c) => !trapSet.has(c.id) && hasBiSynergy(c.id, firstCardId),
+          );
+          expect(
+            synIdx,
+            `first=${firstCardId} seed=${seed} must include non-trap bidirectional synergy partner, got ${choicesA.map((c) => c.id).join(',')}`,
+          ).toBeGreaterThanOrEqual(0);
+          anchorSlotIndices.add(synIdx);
+        } else {
+          expect(sameArchBackedT1Ids.has(firstCardId)).toBe(true);
+          const sameArchIdx = choicesA.findIndex(
+            (c) =>
+              !trapSet.has(c.id) &&
+              getCardVisualMeta(c.id)?.archetype === firstMeta!.archetype,
+          );
+          expect(
+            sameArchIdx,
+            `first=${firstCardId} seed=${seed} must include non-trap same-archetype partner, got ${choicesA.map((c) => c.id).join(',')}`,
+          ).toBeGreaterThanOrEqual(0);
+          anchorSlotIndices.add(sameArchIdx);
+        }
+
+        // >= 2 distinct archetypes (in fact 3 on the 31-card pool: 1 build anchor + 2 distinct safe pivots)
+        const archetypes = new Set(
+          choicesA.map((c) => getCardVisualMeta(c.id)?.archetype).filter((a) => a !== undefined),
+        );
+        expect(
+          archetypes.size,
+          `first=${firstCardId} seed=${seed} expected 3 distinct archetypes, got ${[...archetypes].join(',')}`,
+        ).toBe(3);
+      }
+
+      // Final shuffle must distribute anchor across multiple slot positions (not always slot 0)
+      expect(
+        anchorSlotIndices.size,
+        `first=${firstCardId} anchor slot position must vary across seeds`,
+      ).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('remains 100% bit-identical when enableOnboardingT1Draft is false/undefined and has zero effect on tide===5, appliedUpgrades.length!==1, or targetCount!==3', () => {
+    for (let seed = 1; seed <= 25; seed += 1) {
+      // 1. false vs omitted on Tide 3 with appliedUpgrades.length === 1 -> bit-identical
+      const omitted = createSimState(seed, { upgradeCards: starterPool });
+      const explicitFalse = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: false,
+      });
+      expect(applyUpgradeCard(omitted, 'ballistics-ricochet-edge')).toBe(true);
+      expect(applyUpgradeCard(explicitFalse, 'ballistics-ricochet-edge')).toBe(true);
+      omitted.tide = 3;
+      explicitFalse.tide = 3;
+      expect(rollUpgradeChoices(omitted, 3)).toEqual(rollUpgradeChoices(explicitFalse, 3));
+      expect(hashSimState(omitted)).toBe(hashSimState(explicitFalse));
+
+      // 2. tide === 5 with appliedUpgrades.length === 1 and === 2 -> zero effect vs disabled
+      for (const owned of [
+        ['ballistics-ricochet-edge'],
+        ['ballistics-ricochet-edge', 'tide-narrow-choke'],
+      ] as const) {
+        const onT5 = createSimState(seed, {
+          upgradeCards: starterPool,
+          enableOnboardingT1Draft: true,
+        });
+        const offT5 = createSimState(seed, { upgradeCards: starterPool });
+        for (const id of owned) {
+          expect(applyUpgradeCard(onT5, id)).toBe(true);
+          expect(applyUpgradeCard(offT5, id)).toBe(true);
+        }
+        onT5.tide = 5;
+        offT5.tide = 5;
+        expect(rollUpgradeChoices(onT5, 3)).toEqual(rollUpgradeChoices(offT5, 3));
+      }
+
+      // 3. tide === 3 with appliedUpgrades.length === 0 or === 2 -> zero effect vs disabled
+      for (const owned of [[], ['chassis-kill-vent', 'ballistics-arc-conductor']] as const) {
+        const onLen = createSimState(seed, {
+          upgradeCards: starterPool,
+          enableOnboardingT1Draft: true,
+        });
+        const offLen = createSimState(seed, { upgradeCards: starterPool });
+        for (const id of owned) {
+          expect(applyUpgradeCard(onLen, id)).toBe(true);
+          expect(applyUpgradeCard(offLen, id)).toBe(true);
+        }
+        onLen.tide = 3;
+        offLen.tide = 3;
+        expect(rollUpgradeChoices(onLen, 3)).toEqual(rollUpgradeChoices(offLen, 3));
+      }
+
+      // 4. tide === 3 with appliedUpgrades.length === 1 and targetCount !== 3 -> zero effect
+      for (const count of [2, 4, 99] as const) {
+        const onCnt = createSimState(seed, {
+          upgradeCards: starterPool,
+          enableOnboardingT1Draft: true,
+        });
+        const offCnt = createSimState(seed, { upgradeCards: starterPool });
+        expect(applyUpgradeCard(onCnt, 'chassis-shoulder-autocannon')).toBe(true);
+        expect(applyUpgradeCard(offCnt, 'chassis-shoulder-autocannon')).toBe(true);
+        onCnt.tide = 3;
+        offCnt.tide = 3;
+        expect(countEligibleUpgrades(onCnt)).toBe(countEligibleUpgrades(offCnt));
+        expect(rollUpgradeChoices(onCnt, count)).toEqual(rollUpgradeChoices(offCnt, count));
+      }
+    }
+  });
+
+  it('avoids back-to-back repeats against unpicked Tide-1 cards recorded by recordOfferedRuleCards while preserving synergy & archetype guarantees', () => {
+    for (let seed = 1; seed <= 50; seed += 1) {
+      const sim = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+      const t1Choices = rollUpgradeChoices(sim, 3);
+      recordOfferedRuleCards(sim, t1Choices);
+      const t1Ids = new Set(t1Choices.map((c) => c.id));
+      expect(applyUpgradeCard(sim, t1Choices[0]!.id)).toBe(true);
+
+      sim.tide = 3;
+      const t3Choices = rollUpgradeChoices(sim, 3);
+      expect(t3Choices.length).toBe(3);
+      for (const c of t3Choices) {
+        expect(t1Ids.has(c.id), `seed=${seed} repeated T1 card ${c.id} on T3`).toBe(false);
+        expect(trapSet.has(c.id)).toBe(false);
+      }
+      const archetypes = new Set(t3Choices.map((c) => getCardVisualMeta(c.id)?.archetype));
+      expect(archetypes.size).toBe(3);
+    }
+  });
+
+  it('handles small/custom pool fallbacks (Tier C trap synergy, <3 non-traps, limited archetypes) and prototype keys safely without throwing', () => {
+    // 1. Tier C fallback: only trap synergy partner exists (no safe synergy, no safe same-archetype)
+    const tierCPool = [
+      ALL_CARD_BY_ID['chassis-kill-vent']!,
+      ALL_CARD_BY_ID['chassis-gearshift-surge']!, // trap, bidirectional synergy with chassis-kill-vent
+      ALL_CARD_BY_ID['ballistics-gravity-tether']!, // safe, chain
+      ALL_CARD_BY_ID['ballistics-trifurcate-prism']!, // safe, pierce
+      ALL_CARD_BY_ID['ballistics-shrapnel-deathburst']!, // safe, blast
+    ];
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const sim = createSimState(seed, {
+        upgradeCards: tierCPool,
+        enableOnboardingT1Draft: true,
+      });
+      expect(applyUpgradeCard(sim, 'chassis-kill-vent')).toBe(true);
+      sim.tide = 3;
+      const choices = rollUpgradeChoices(sim, 3);
+      expect(choices.length).toBe(3);
+      const ids = choices.map((c) => c.id);
+      expect(new Set(ids).size).toBe(3);
+      expect(ids).toContain('chassis-gearshift-surge');
+      expect(ids.filter((id) => trapSet.has(id)).length).toBe(1);
+    }
+
+    // 2. < 3 non-trap cards in pool -> fills 3rd slot gracefully from trapRemainder
+    const underSafePool = [
+      ALL_CARD_BY_ID['survival-ablative-plates']!,
+      ALL_CARD_BY_ID['survival-reactive-counterbarrage']!, // safe, shield (same-arch)
+      ALL_CARD_BY_ID['ballistics-gravity-tether']!, // safe, chain
+      ALL_CARD_BY_ID['tide-blood-surge']!, // trap
+      ALL_CARD_BY_ID['chassis-overheat-blast']!, // trap
+    ];
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const sim = createSimState(seed, {
+        upgradeCards: underSafePool,
+        enableOnboardingT1Draft: true,
+      });
+      expect(applyUpgradeCard(sim, 'survival-ablative-plates')).toBe(true);
+      sim.tide = 3;
+      const choices = rollUpgradeChoices(sim, 3);
+      expect(choices.length).toBe(3);
+      const ids = choices.map((c) => c.id);
+      expect(new Set(ids).size).toBe(3);
+      expect(ids).toContain('survival-reactive-counterbarrage');
+      expect(ids).toContain('ballistics-gravity-tether');
+      expect(ids.filter((id) => trapSet.has(id)).length).toBe(1);
+    }
+
+    // 3. Limited diff-archetype non-traps -> fills from remaining safe cards rather than traps
+    const limitedArchPool = [
+      ALL_CARD_BY_ID['chassis-kill-vent']!,
+      ALL_CARD_BY_ID['chassis-redline-governor']!, // safe thermal
+      ALL_CARD_BY_ID['chassis-quench-discharge']!, // safe thermal
+      ALL_CARD_BY_ID['ballistics-gravity-tether']!, // safe chain
+      ALL_CARD_BY_ID['tide-blood-surge']!, // trap shield
+      ALL_CARD_BY_ID['tide-glass-bounty']!, // trap pierce
+    ];
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const sim = createSimState(seed, {
+        upgradeCards: limitedArchPool,
+        enableOnboardingT1Draft: true,
+      });
+      expect(applyUpgradeCard(sim, 'chassis-kill-vent')).toBe(true);
+      sim.tide = 3;
+      const choices = rollUpgradeChoices(sim, 3);
+      expect(choices.length).toBe(3);
+      const ids = choices.map((c) => c.id);
+      expect(ids).toContain('chassis-redline-governor');
+      expect(ids).toContain('chassis-quench-discharge');
+      expect(ids).toContain('ballistics-gravity-tether');
+      expect(ids.filter((id) => trapSet.has(id)).length).toBe(0);
+    }
+
+    // 4. Prototype keys ('__proto__', 'constructor', 'toString', 'valueOf') & unknown IDs never throw and fall back to normal draft
+    for (const badKey of ['__proto__', 'constructor', 'toString', 'valueOf', 'deprecated-unknown-card'] as const) {
+      expect(getCardVisualMeta(badKey)).toBeUndefined();
+      expect(getActiveSynergyPartners(badKey, ['chassis-kill-vent'])).toEqual([]);
+      const simOn = createSimState(777, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+      const simOff = createSimState(777, {
+        upgradeCards: starterPool,
+      });
+      simOn.tide = 3;
+      simOff.tide = 3;
+      simOn.appliedUpgrades.push(badKey);
+      simOff.appliedUpgrades.push(badKey);
+      let choicesOn: ReturnType<typeof rollUpgradeChoices> = [];
+      expect(() => {
+        choicesOn = rollUpgradeChoices(simOn, 3);
+      }).not.toThrow();
+      const choicesOff = rollUpgradeChoices(simOff, 3);
+      expect(choicesOn).toEqual(choicesOff);
+      expect(choicesOn.length).toBe(3);
+      expect(new Set(choicesOn.map((c) => c.id)).size).toBe(3);
+    }
+  });
+
+  it('activates cleanly on Tide 3 when Tide-2 field_tuning IDs also occupy appliedUpgrades (real-run layout), and skips when 0 or 2+ rule cards are present', () => {
+    for (let seed = 1; seed <= 25; seed += 1) {
+      // Real-run state: 1 T1 rule card + 1 T2 field tuning in appliedUpgrades (in either order)
+      const simNormalOrder = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+      expect(applyUpgradeCard(simNormalOrder, 'ballistics-ricochet-edge')).toBe(true);
+      expect(applyFieldTuning(simNormalOrder, 'tuning-bulkhead-brace')).toBe(true);
+      expect(simNormalOrder.appliedUpgrades).toEqual([
+        'ballistics-ricochet-edge',
+        'tuning-bulkhead-brace',
+      ]);
+      simNormalOrder.tide = 3;
+      const choicesNormal = rollUpgradeChoices(simNormalOrder, 3);
+      expect(choicesNormal.length).toBe(3);
+      for (const c of choicesNormal) {
+        expect(trapSet.has(c.id)).toBe(false);
+      }
+      expect(choicesNormal.some((c) => hasBiSynergy(c.id, 'ballistics-ricochet-edge'))).toBe(true);
+      expect(new Set(choicesNormal.map((c) => getCardVisualMeta(c.id)?.archetype)).size).toBe(3);
+
+      // Tuning-before-card order produces identical R2-B anchor choices
+      const simReversedOrder = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+      expect(applyFieldTuning(simReversedOrder, 'tuning-bulkhead-brace')).toBe(true);
+      expect(applyUpgradeCard(simReversedOrder, 'ballistics-ricochet-edge')).toBe(true);
+      simReversedOrder.tide = 3;
+      expect(rollUpgradeChoices(simReversedOrder, 3)).toEqual(choicesNormal);
+
+      // 0 rule cards (only a field tuning) -> must NOT activate R2-B (matches disabled baseline)
+      const tuningOnlyOn = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+      const tuningOnlyOff = createSimState(seed, { upgradeCards: starterPool });
+      expect(applyFieldTuning(tuningOnlyOn, 'tuning-bulkhead-brace')).toBe(true);
+      expect(applyFieldTuning(tuningOnlyOff, 'tuning-bulkhead-brace')).toBe(true);
+      tuningOnlyOn.tide = 3;
+      tuningOnlyOff.tide = 3;
+      expect(rollUpgradeChoices(tuningOnlyOn, 3)).toEqual(rollUpgradeChoices(tuningOnlyOff, 3));
+
+      // 2 rule cards + 1 field tuning -> must NOT activate R2-B (matches disabled baseline)
+      const twoCardsOn = createSimState(seed, {
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+      });
+      const twoCardsOff = createSimState(seed, { upgradeCards: starterPool });
+      for (const s of [twoCardsOn, twoCardsOff]) {
+        expect(applyUpgradeCard(s, 'chassis-kill-vent')).toBe(true);
+        expect(applyFieldTuning(s, 'tuning-bulkhead-brace')).toBe(true);
+        expect(applyUpgradeCard(s, 'ballistics-arc-conductor')).toBe(true);
+        s.tide = 3;
+      }
+      expect(rollUpgradeChoices(twoCardsOn, 3)).toEqual(rollUpgradeChoices(twoCardsOff, 3));
+    }
+  });
+
+  it('[Audit 8d677c9c P1-1/P1-2/P2-3/P2-4 & 76a75e1d P2s] verifies real starter turret ashrain (50% Tier-A 协同 + 50% Tier-B same-arch), standalone enableOnboardingT3Draft, base-pool anti-repeat, distinct-arch priority, zero-count tuning key & custom archetype fallback', () => {
+    const ashrainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+    const ashrainSynergyT1Ids = new Set<string>([
+      'chassis-kill-vent', // <-> chassis-redline-governor
+      'ballistics-ricochet-edge', // <-> ballistics-gravity-tether
+      'ballistics-arc-conductor', // <-> ballistics-arc-pylon-beacon / ballistics-pain-shackle
+    ]);
+    const ashrainSameArchT1Ids = new Set<string>([
+      'chassis-quench-discharge',
+      'survival-ablative-plates',
+      'chassis-shoulder-autocannon',
+    ]);
+
+    // 1. Real starter turret `ashrain` across all 6 T1 teaching cards x 40 seeds (with Tide-2 field_tuning present)
+    for (const firstCardId of ONBOARDING_T1_TEACHING_BUCKETS.flat()) {
+      const firstMeta = getCardVisualMeta(firstCardId)!;
+      const anchorSlotIndices = new Set<number>();
+      for (let seed = 1; seed <= 40; seed += 1) {
+        const sim = createSimState(seed, {
+          ...ashrainOpts,
+          upgradeCards: starterPool,
+          enableOnboardingT1Draft: true,
+        });
+        expect(applyUpgradeCard(sim, firstCardId)).toBe(true);
+        expect(applyFieldTuning(sim, 'tuning-bulkhead-brace')).toBe(true);
+        sim.tide = 3;
+        const choices = rollUpgradeChoices(sim, 3);
+        expect(choices.length).toBe(3);
+        for (const c of choices) {
+          expect(trapSet.has(c.id), `ashrain first=${firstCardId} seed=${seed} trap=${c.id}`).toBe(false);
+          const def = ALL_CARD_BY_ID[c.id];
+          expect(def?.draftPolicy.excludedTurrets ?? []).not.toContain('ashrain');
+        }
+        if (ashrainSynergyT1Ids.has(firstCardId)) {
+          const idx = choices.findIndex((c) => !trapSet.has(c.id) && hasBiSynergy(c.id, firstCardId));
+          expect(
+            idx,
+            `ashrain first=${firstCardId} seed=${seed} must offer Tier-A bidirectional 协同 partner, got ${choices.map((c) => c.id).join(',')}`,
+          ).toBeGreaterThanOrEqual(0);
+          anchorSlotIndices.add(idx);
+        } else {
+          expect(ashrainSameArchT1Ids.has(firstCardId)).toBe(true);
+          const idx = choices.findIndex(
+            (c) => !trapSet.has(c.id) && getCardVisualMeta(c.id)?.archetype === firstMeta.archetype,
+          );
+          expect(idx).toBeGreaterThanOrEqual(0);
+          anchorSlotIndices.add(idx);
+        }
+        const archCount = new Set(choices.map((c) => getCardVisualMeta(c.id)?.archetype)).size;
+        expect(archCount).toBe(3);
+      }
+      expect(anchorSlotIndices.size).toBeGreaterThanOrEqual(2);
+    }
+
+    // 2. Standalone enableOnboardingT3Draft: leaves T1 untouched, activates T3 R2-B, hashes cleanly, and supports explicit false override
+    const t3Only = createSimState(42, {
+      ...ashrainOpts,
+      upgradeCards: starterPool,
+      enableOnboardingT3Draft: true,
+    });
+    const baselineOff = createSimState(42, {
+      ...ashrainOpts,
+      upgradeCards: starterPool,
+    });
+    const explicitT3Off = createSimState(42, {
+      ...ashrainOpts,
+      upgradeCards: starterPool,
+      enableOnboardingT3Draft: false,
+    });
+    expect(hashSimState(baselineOff)).toBe(hashSimState(explicitT3Off));
+    expect(hashSimState(t3Only)).not.toBe(hashSimState(baselineOff));
+    // T1 is NOT altered by enableOnboardingT3Draft alone
+    expect(rollUpgradeChoices(t3Only, 3)).toEqual(rollUpgradeChoices(baselineOff, 3));
+    // T3 IS governed by R2-B under enableOnboardingT3Draft: true
+    expect(applyUpgradeCard(t3Only, 'ballistics-ricochet-edge')).toBe(true);
+    t3Only.tide = 3;
+    const t3Choices = rollUpgradeChoices(t3Only, 3);
+    expect(t3Choices.some((c) => c.id === 'ballistics-gravity-tether')).toBe(true);
+    for (const c of t3Choices) {
+      expect(trapSet.has(c.id)).toBe(false);
+    }
+    // Explicit enableOnboardingT3Draft: false overrides enableOnboardingT1Draft: true on Tide 3 AND produces distinct 'ONB0' hash
+    const t1OnlySim = createSimState(42, {
+      ...ashrainOpts,
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+      enableOnboardingT3Draft: false,
+    });
+    const t1DefaultT3Sim = createSimState(42, {
+      ...ashrainOpts,
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+    });
+    const t3DisabledCtrl = createSimState(42, {
+      ...ashrainOpts,
+      upgradeCards: starterPool,
+    });
+    expect(hashSimState(t1OnlySim)).not.toBe(hashSimState(t1DefaultT3Sim));
+    expect(applyUpgradeCard(t1OnlySim, 'ballistics-ricochet-edge')).toBe(true);
+    expect(applyUpgradeCard(t3DisabledCtrl, 'ballistics-ricochet-edge')).toBe(true);
+    t1OnlySim.tide = 3;
+    t3DisabledCtrl.tide = 3;
+    expect(rollUpgradeChoices(t1OnlySim, 3)).toEqual(rollUpgradeChoices(t3DisabledCtrl, 3));
+
+    // 3. [8d677c9c P2-4 & 6476df2f P2-2] Base-only UPGRADE_CARDS pool records lastOfferedRuleCardIds ONLY when T3 draft is active (tide < 3)
+    const baseOnlySim = createSimState(108, {
+      ...ashrainOpts,
+      upgradeCards: UPGRADE_CARDS,
+      enableOnboardingT1Draft: true,
+    });
+    const baseT1 = rollUpgradeChoices(baseOnlySim, 3);
+    recordOfferedRuleCards(baseOnlySim, baseT1, UPGRADE_CARDS);
+    expect(baseOnlySim.expansionMods?.lastOfferedRuleCardIds).toEqual(baseT1.map((c) => c.id));
+    expect(baseOnlySim.expansionMods?.consecutiveNoExpansionDrafts).toBe(0);
+
+    const baseT1OnlyNoT3 = createSimState(108, {
+      ...ashrainOpts,
+      upgradeCards: UPGRADE_CARDS,
+      enableOnboardingT1Draft: true,
+      enableOnboardingT3Draft: false,
+    });
+    recordOfferedRuleCards(baseT1OnlyNoT3, rollUpgradeChoices(baseT1OnlyNoT3, 3), UPGRADE_CARDS);
+    expect(baseT1OnlyNoT3.expansionMods).toBeUndefined();
+
+    // 4. [8d677c9c P2-3b] Constrained pool prefers a recent distinct-archetype safe card over duplicating an already-picked fresh archetype
+    const archPriorityPool = [
+      ALL_CARD_BY_ID['chassis-kill-vent']!, // owned thermal
+      ALL_CARD_BY_ID['chassis-redline-governor']!, // anchor thermal (safeSynergy)
+      ALL_CARD_BY_ID['ballistics-arc-conductor']!, // fresh chain
+      ALL_CARD_BY_ID['ballistics-gravity-tether']!, // fresh chain (duplicate arch!)
+      ALL_CARD_BY_ID['survival-ablative-plates']!, // recent shield (3rd distinct arch!)
+    ];
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const sim = createSimState(seed, {
+        ...ashrainOpts,
+        upgradeCards: archPriorityPool,
+        enableOnboardingT3Draft: true,
+      });
+      expect(applyUpgradeCard(sim, 'chassis-kill-vent')).toBe(true);
+      recordOfferedRuleCards(
+        sim,
+        [{ id: 'survival-ablative-plates', name: '剥蚀护板', category: '生存', summary: '' }],
+        archPriorityPool,
+      );
+      sim.tide = 3;
+      const choices = rollUpgradeChoices(sim, 3);
+      const archetypes = new Set(choices.map((c) => getCardVisualMeta(c.id)?.archetype));
+      expect(archetypes.size, `seed=${seed} must preserve 3 distinct archetypes`).toBe(3);
+      expect(choices.some((c) => c.id === 'survival-ablative-plates')).toBe(true);
+    }
+
+    // 5. [76a75e1d P2-2 & P2-4] Zero-count ownedTuningCounts key does not mask an applied rule card, and unregistered custom card archetype fallback works
+    const customShieldCard = {
+      ...ALL_CARD_BY_ID['survival-ablative-plates']!,
+      id: 'custom-unregistered-shield-card',
+      archetype: 'shield' as const,
+      rarity: 'common' as const,
+      oneLiner: '自定义护盾卡',
+      name: '自定义护盾卡',
+    };
+    const customPool = [
+      ALL_CARD_BY_ID['chassis-kill-vent']!,
+      ALL_CARD_BY_ID['chassis-redline-governor']!,
+      ALL_CARD_BY_ID['ballistics-arc-conductor']!,
+      ALL_CARD_BY_ID['ballistics-gravity-tether']!,
+      customShieldCard,
+    ];
+    for (let seed = 1; seed <= 20; seed += 1) {
+      const customSim = createSimState(seed, {
+        ...ashrainOpts,
+        upgradeCards: customPool,
+        enableOnboardingT3Draft: true,
+      });
+      expect(applyUpgradeCard(customSim, 'chassis-kill-vent')).toBe(true);
+      customSim.ownedTuningCounts['chassis-kill-vent'] = 0; // stale zero-count key must NOT be treated as tuning!
+      customSim.tide = 3;
+      const customChoices = rollUpgradeChoices(customSim, 3, customPool);
+      expect(customChoices.some((c) => c.id === 'chassis-redline-governor')).toBe(true);
+      expect(customChoices.some((c) => c.id === 'custom-unregistered-shield-card')).toBe(true);
+    }
+  });
+
+  it('[Audit 8d3aefa7 P2-4] hashes semantically equivalent onboarding T1/T3 flag combinations identically while distinguishing all 4 runtime modes', () => {
+    const ashrainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+    const makeState = (flags: {
+      enableOnboardingT1Draft?: boolean;
+      enableOnboardingT3Draft?: boolean;
+    }): SimState =>
+      createSimState(77, {
+        ...ashrainOpts,
+        upgradeCards: starterPool,
+        ...flags,
+      });
+
+    // Mode 0: T1 off, T3 off (baseline zero-delta equivalence across undefined/false)
+    const offUndefUndef = makeState({});
+    const offFalseUndef = makeState({ enableOnboardingT1Draft: false });
+    const offUndefFalse = makeState({ enableOnboardingT3Draft: false });
+    const offFalseFalse = makeState({
+      enableOnboardingT1Draft: false,
+      enableOnboardingT3Draft: false,
+    });
+    const hOff = hashSimState(offUndefUndef);
+    expect(hashSimState(offFalseUndef)).toBe(hOff);
+    expect(hashSimState(offUndefFalse)).toBe(hOff);
+    expect(hashSimState(offFalseFalse)).toBe(hOff);
+
+    // Mode 1: T1 on + T3 on — { T1: true } (T3 undefined) and { T1: true, T3: true } have identical runtime semantics and hash
+    const t1ImplicitT3 = makeState({ enableOnboardingT1Draft: true });
+    const t1ExplicitT3 = makeState({
+      enableOnboardingT1Draft: true,
+      enableOnboardingT3Draft: true,
+    });
+    const hBothOn = hashSimState(t1ImplicitT3);
+    expect(hashSimState(t1ExplicitT3)).toBe(hBothOn);
+    // Verify identical runtime behavior at Tide 1 and Tide 3
+    const t1ChoicesA = rollUpgradeChoices(t1ImplicitT3, 3);
+    const t1ChoicesB = rollUpgradeChoices(t1ExplicitT3, 3);
+    expect(t1ChoicesA).toEqual(t1ChoicesB);
+    expect(applyUpgradeCard(t1ImplicitT3, t1ChoicesA[0]!.id)).toBe(true);
+    expect(applyUpgradeCard(t1ExplicitT3, t1ChoicesB[0]!.id)).toBe(true);
+    t1ImplicitT3.tide = 3;
+    t1ExplicitT3.tide = 3;
+    expect(rollUpgradeChoices(t1ImplicitT3, 3)).toEqual(rollUpgradeChoices(t1ExplicitT3, 3));
+
+    // Mode 2: Standalone T3-only (T1 off/undefined, T3 true)
+    const t3OnlyUndef = makeState({ enableOnboardingT3Draft: true });
+    const t3OnlyFalse = makeState({
+      enableOnboardingT1Draft: false,
+      enableOnboardingT3Draft: true,
+    });
+    const hT3Only = hashSimState(t3OnlyUndef);
+    expect(hashSimState(t3OnlyFalse)).toBe(hT3Only);
+
+    // Mode 3: T1-only with explicit T3-off override
+    const t1OnlyT3Off = makeState({
+      enableOnboardingT1Draft: true,
+      enableOnboardingT3Draft: false,
+    });
+    const hT1Only = hashSimState(t1OnlyT3Off);
+
+    // All 4 semantic runtime modes produce pairwise-distinct state digests
+    expect(new Set([hOff, hBothOn, hT3Only, hT1Only]).size).toBe(4);
+  });
+
+  it('[Audit 8d3aefa7 P2-5] recordOfferedRuleCards on base-only IMPLEMENTED_UPGRADE_CARDS records Tide-1 IDs and clears them to [] at Tide 3 without allocating expansionMods when off', () => {
+    const ashrainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+
+    // Onboarding T1+T3 active on base-only pool: Tide 1 records, Tide 3 clears stale Tide-1 IDs
+    const simOn = createSimState(108, {
+      ...ashrainOpts,
+      upgradeCards: IMPLEMENTED_UPGRADE_CARDS,
+      enableOnboardingT1Draft: true,
+    });
+    const t1Choices = rollUpgradeChoices(simOn, 3, IMPLEMENTED_UPGRADE_CARDS);
+    expect(t1Choices.length).toBe(3);
+    recordOfferedRuleCards(simOn, t1Choices, IMPLEMENTED_UPGRADE_CARDS);
+    expect(simOn.expansionMods?.lastOfferedRuleCardIds).toEqual(t1Choices.map((c) => c.id));
+    expect(simOn.expansionMods?.consecutiveNoExpansionDrafts).toBe(0);
+
+    expect(applyUpgradeCard(simOn, t1Choices[0]!.id)).toBe(true);
+    simOn.tide = 3;
+    const t3Choices = rollUpgradeChoices(simOn, 3, IMPLEMENTED_UPGRADE_CARDS);
+    expect(t3Choices.length).toBe(3);
+    recordOfferedRuleCards(simOn, t3Choices, IMPLEMENTED_UPGRADE_CARDS);
+    expect(simOn.expansionMods?.lastOfferedRuleCardIds).toEqual([]);
+
+    // Tide 5 remains clean ([])
+    simOn.tide = 5;
+    const t5Choices = rollUpgradeChoices(simOn, 3, IMPLEMENTED_UPGRADE_CARDS);
+    recordOfferedRuleCards(simOn, t5Choices, IMPLEMENTED_UPGRADE_CARDS);
+    expect(simOn.expansionMods?.lastOfferedRuleCardIds).toEqual([]);
+
+    // Standalone T3 active on base-only pool also clears Tide-1 IDs at Tide 3
+    const simT3Only = createSimState(108, {
+      ...ashrainOpts,
+      upgradeCards: IMPLEMENTED_UPGRADE_CARDS,
+      enableOnboardingT3Draft: true,
+    });
+    const t1Standalone = rollUpgradeChoices(simT3Only, 3, IMPLEMENTED_UPGRADE_CARDS);
+    recordOfferedRuleCards(simT3Only, t1Standalone, IMPLEMENTED_UPGRADE_CARDS);
+    expect(simT3Only.expansionMods?.lastOfferedRuleCardIds).toEqual(t1Standalone.map((c) => c.id));
+    simT3Only.tide = 3;
+    const t3Standalone = rollUpgradeChoices(simT3Only, 3, IMPLEMENTED_UPGRADE_CARDS);
+    recordOfferedRuleCards(simT3Only, t3Standalone, IMPLEMENTED_UPGRADE_CARDS);
+    expect(simT3Only.expansionMods?.lastOfferedRuleCardIds).toEqual([]);
+
+    // Baseline OFF (and explicit T3-off override): NEVER allocates expansionMods at Tide 1 or Tide 3,
+    // while recording base-pool recentOfferedCardIds deterministically for main's sim-draft-v2 anti-repeat
+    for (const offOpts of [
+      {},
+      { enableOnboardingT1Draft: true, enableOnboardingT3Draft: false },
+    ] as const) {
+      const simOff = createSimState(108, {
+        ...ashrainOpts,
+        upgradeCards: IMPLEMENTED_UPGRADE_CARDS,
+        ...offOpts,
+      });
+      const offT1Choices = rollUpgradeChoices(simOff, 3, IMPLEMENTED_UPGRADE_CARDS);
+      recordOfferedRuleCards(simOff, offT1Choices, IMPLEMENTED_UPGRADE_CARDS);
+      expect(simOff.expansionMods).toBeUndefined();
+      expect(simOff.recentOfferedCardIds).toEqual(offT1Choices.map((c) => c.id));
+      expect(hashSimState(simOff)).toBe(hashSimState(JSON.parse(JSON.stringify(simOff)) as SimState));
+
+      simOff.tide = 3;
+      const offT3Choices = rollUpgradeChoices(simOff, 3, IMPLEMENTED_UPGRADE_CARDS);
+      recordOfferedRuleCards(simOff, offT3Choices, IMPLEMENTED_UPGRADE_CARDS);
+      expect(simOff.expansionMods).toBeUndefined();
+      expect(simOff.recentOfferedCardIds).toEqual(offT3Choices.map((c) => c.id));
+      expect(hashSimState(simOff)).toBe(hashSimState(JSON.parse(JSON.stringify(simOff)) as SimState));
+    }
+  });
+
+  it('[Commit M5] excludes Batch 3A/3B novice trap cards (survival-trench-baffle, chassis-choke-bore-sabot) from onboarding T1/T3 drafts while preserving veteran/T5+ draft eligibility', () => {
+    const ashrainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+    const batch3Traps = ['survival-trench-baffle', 'chassis-choke-bore-sabot'] as const;
+    const t1Cards = ONBOARDING_T1_TEACHING_BUCKETS.flat();
+
+    // 1. Onboarding T1 & T3 teaching drafts NEVER offer survival-trench-baffle or chassis-choke-bore-sabot
+    for (const t1Id of t1Cards) {
+      for (let seed = 1; seed <= 80; seed += 1) {
+        const sim = createSimState(seed, {
+          ...ashrainOpts,
+          upgradeCards: starterPool,
+          enableOnboardingT1Draft: true,
+          enableOnboardingT3Draft: true,
+        });
+        const t1Offer = rollUpgradeChoices(sim, 3);
+        for (const trapId of batch3Traps) {
+          expect(t1Offer.some((c) => c.id === trapId), `T1 seed=${seed} must exclude ${trapId}`).toBe(false);
+        }
+        expect(applyUpgradeCard(sim, t1Id)).toBe(true);
+        sim.tide = 3;
+        const t3Offer = rollUpgradeChoices(sim, 3);
+        for (const trapId of batch3Traps) {
+          expect(
+            t3Offer.some((c) => c.id === trapId),
+            `T3 after ${t1Id} seed=${seed} must exclude ${trapId}`,
+          ).toBe(false);
+        }
+      }
+    }
+
+    // 2. Normal/veteran runs (flags off) AND Tide-5+ runs (flags on) STILL draft both cards normally
+    const seenVeteranT3 = new Set<string>();
+    const seenOnboardingT5 = new Set<string>();
+    for (let seed = 1; seed <= 120; seed += 1) {
+      const vetSim = createSimState(seed, {
+        ...ashrainOpts,
+        upgradeCards: starterPool,
+      });
+      vetSim.tide = 3;
+      for (const c of rollUpgradeChoices(vetSim, 3)) {
+        seenVeteranT3.add(c.id);
+      }
+
+      const t5Sim = createSimState(seed, {
+        ...ashrainOpts,
+        upgradeCards: starterPool,
+        enableOnboardingT1Draft: true,
+        enableOnboardingT3Draft: true,
+      });
+      expect(applyUpgradeCard(t5Sim, 'chassis-kill-vent')).toBe(true);
+      t5Sim.tide = 5;
+      for (const c of rollUpgradeChoices(t5Sim, 3)) {
+        seenOnboardingT5.add(c.id);
+      }
+    }
+    for (const trapId of batch3Traps) {
+      expect(seenVeteranT3.has(trapId), `veteran T3 must still offer ${trapId}`).toBe(true);
+      expect(seenOnboardingT5.has(trapId), `T5+ must still offer ${trapId}`).toBe(true);
+    }
   });
 });

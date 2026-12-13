@@ -561,4 +561,13 @@ describe('R59-F2 [P0]: PhaserDamageNumberRenderer shared 340ms global bright ref
     expect(setHasSpy).toHaveBeenCalledTimes(0);
     renderer.destroy();
   });
+
+  it('[R22-AUD-3] caps PhaserDamageNumberRenderer constructor capacity at MAX_DAMAGE_NUMBERS_ACTIVE (512) to prevent unbounded text allocation', () => {
+    const mock = createMockDamageScene(0);
+    const textSpy = vi.spyOn(mock.scene.add, 'text');
+    const renderer = new PhaserDamageNumberRenderer(mock.scene, 100_000);
+    // Each pool slot allocates at most 2 Phaser text objects (mainText + critBadge)
+    expect(textSpy.mock.calls.length).toBeLessThanOrEqual(512 * 2);
+    renderer.destroy();
+  });
 });

@@ -23,8 +23,16 @@ export function nextFloat(state: RngCarrier): number {
 }
 
 export function nextRange(state: RngCarrier, min: number, max: number): number {
+  if (!Number.isFinite(min) || !Number.isFinite(max)) {
+    return Number.isFinite(min) ? min : Number.isFinite(max) ? max : 0;
+  }
   if (max <= min) {
     return min;
   }
-  return min + nextFloat(state) * (max - min);
+  const span = max - min;
+  if (Number.isFinite(span)) {
+    return min + nextFloat(state) * span;
+  }
+  const u = nextFloat(state);
+  return min * (1 - u) + max * u;
 }

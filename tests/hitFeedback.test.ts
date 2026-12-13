@@ -3409,4 +3409,200 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
     hs.setConfig({ scale: 0.5 });
     expect(hs.remainingMs).toBeCloseTo(41.5, 4);
   });
+
+  it('[R17-AUD-2] guards DamageNumberPool clockMs overflow, extreme entity anchor coordinates, and maxActive/maxParticles array caps', () => {
+    // 1. Huge dtMs (1e308) must not overflow clockMs to +Infinity or freeze comboIndex at 0
+    const clockPool = new DamageNumberPool({ handoffEnabled: false }, 20261702);
+    clockPool.update(1e308);
+    clockPool.update(1e308);
+    const c0 = clockPool.spawn({
+      x: 240,
+      y: 360,
+      damage: 25,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'r17-combo',
+      entityX: 240,
+      entityY: 360,
+      entityRadius: 17,
+    });
+    clockPool.update(16);
+    const c1 = clockPool.spawn({
+      x: 240,
+      y: 360,
+      damage: 25,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'r17-combo',
+      entityX: 240,
+      entityY: 360,
+      entityRadius: 17,
+    });
+    expect(c0.comboIndex, '[R17-AUD-2] first hit starts combo at 0').toBe(0);
+    expect(c1.comboIndex, '[R17-AUD-2] rapid follow-up hit after update(1e308) must advance comboIndex to 1').toBe(1);
+    clockPool.update(600);
+    const cReset = clockPool.spawn({
+      x: 240,
+      y: 360,
+      damage: 25,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'r17-combo',
+      entityX: 240,
+      entityY: 360,
+      entityRadius: 17,
+    });
+    expect(cReset.comboIndex, '[R17-AUD-2] combo window still expires normally after 600ms').toBe(0);
+
+    // 2. Extreme finite entityY/entityRadius must never leak -Infinity into item.y or item.originY
+    const unboundedPool = new DamageNumberPool({ handoffEnabled: false }, 20261703, null);
+    const extremeItem = unboundedPool.spawn({
+      x: 200,
+      y: 200,
+      damage: 50,
+      isCrit: false,
+      armorMitigated: false,
+      targetId: 'r17-extreme',
+      entityX: 200,
+      entityY: -1e308,
+      entityRadius: 1e308,
+    });
+    expect(Number.isFinite(extremeItem.x), '[R17-AUD-2] extremeItem.x must be finite').toBe(true);
+    expect(Number.isFinite(extremeItem.y), '[R17-AUD-2] extremeItem.y must be finite').toBe(true);
+    expect(Number.isFinite(extremeItem.originX), '[R17-AUD-2] extremeItem.originX must be finite').toBe(true);
+    expect(Number.isFinite(extremeItem.originY), '[R17-AUD-2] extremeItem.originY must be finite').toBe(true);
+
+    // 3. normalizeFeelConfig caps maxActive (<= 512) and maxParticles (<= 4096) so setConfig never throws RangeError
+    const normalized = normalizeFeelConfig({
+      damageNumbers: { maxActive: 1e308 },
+      particles: { maxParticles: 1e308 },
+    });
+    expect(normalized.damageNumbers.maxActive).toBeGreaterThanOrEqual(1);
+    expect(normalized.damageNumbers.maxActive).toBeLessThanOrEqual(512);
+    expect(normalized.particles.maxParticles).toBeGreaterThanOrEqual(1);
+    expect(normalized.particles.maxParticles).toBeLessThanOrEqual(4096);
+
+    const resizePool = new DamageNumberPool({ maxActive: 16 }, 20261704);
+    expect(() => resizePool.setConfig({ maxActive: 1e308 })).not.toThrow();
+    expect(() => new ParticleBudgetPool({ maxParticles: 1e308 })).not.toThrow();
+  });
+
+  it('[R18-AUD-5b] FeedbackPipeline fire recoil ignores Object.prototype weaponId keys and uses autocannon fallback', () => {
+    const pipeline = new FeedbackPipeline({ seed: 1852 });
+    pipeline.ingest([
+      {
+        type: 'fire',
+        weaponId: 'toString' as unknown as 'autocannon',
+        x: 270,
+        y: 800,
+        angle: -Math.PI / 2,
+      },
+    ]);
+    expect(
+      pipeline.recoilOffset,
+      '[R18-AUD-5b] prototype weaponId must fall back to autocannon recoil (3px), not NaN -> 0',
+    ).toBe(3);
+  });
+
+  it('[R20-AUD-2/3/5] caps per-event particle counts & finite sizing, guards HitFlashController clockMs overflow, and wraps ScreenShakeController phase', () => {
+    // 1. [R20-AUD-2] Per-event particle counts capped & emit loop bounded by pool capacity; huge radius/overPen stays finite
+    const cfg = normalizeFeelConfig({
+      particles: {
+        maxParticles: 64,
+        muzzleSparksCount: 200_000,
+        hitSparksNormal: 200_000,
+        hitSparksArmored: 200_000,
+        hitSparksCrit: 200_000,
+        killShardsCount: 200_000,
+        killShardsBossCount: 200_000,
+      },
+    });
+    expect(cfg.particles.muzzleSparksCount).toBeLessThanOrEqual(256);
+    expect(cfg.particles.hitSparksNormal).toBeLessThanOrEqual(256);
+    expect(cfg.particles.hitSparksArmored).toBeLessThanOrEqual(256);
+    expect(cfg.particles.hitSparksCrit).toBeLessThanOrEqual(256);
+    expect(cfg.particles.killShardsCount).toBeLessThanOrEqual(256);
+    expect(cfg.particles.killShardsBossCount).toBeLessThanOrEqual(256);
+
+    const pPool = new ParticleBudgetPool(cfg.particles, 20262002);
+    pPool.emitMuzzleFlash(270, 800, -Math.PI / 2);
+    expect(pPool.stats().evictedCount).toBeLessThanOrEqual(64);
+
+    pPool.clear();
+    pPool.emitKillBurst(270, 360, 1e308, 0, { isBoss: true });
+    pPool.emitOverPenTrail(-1e308, 0, 1e308, 0, 1);
+    for (const p of pPool.getActive()) {
+      expect(Number.isFinite(p.endSize), '[R20-AUD-2] particle endSize must be finite').toBe(true);
+      expect(Number.isFinite(p.length), '[R20-AUD-2] particle length must be finite').toBe(true);
+      expect(Number.isFinite(p.x), '[R20-AUD-2] particle x must be finite').toBe(true);
+      expect(Number.isFinite(p.y), '[R20-AUD-2] particle y must be finite').toBe(true);
+    }
+
+    // 2. [R20-AUD-3] HitFlashController clockMs overflow/precision-loss must never lock hordeBrightSaturated or bypass strobe cap
+    const hf = new HitFlashController();
+    hf.update(1e308);
+    hf.update(1e308);
+    for (let i = 0; i < 8; i += 1) {
+      hf.trigger(`t-${i}`, 0.2);
+    }
+    hf.update(5000);
+    hf.trigger('fresh-target', 0.2);
+    const freshSt = hf.getFlashState('fresh-target');
+    expect(freshSt.suppressedStrobe, '[R20-AUD-3] fresh target 5s later must NOT stay permanently strobe-locked').toBe(false);
+    expect(freshSt.alpha).toBeGreaterThan(0.5);
+
+    // 3. [R20-AUD-5] ScreenShakeController phase accumulation must never overflow to Infinity -> NaN sample()
+    const shake = new ScreenShakeController();
+    for (let i = 0; i < 60; i += 1) {
+      shake.update(1e308);
+    }
+    shake.addTrauma(0.8, 1, 0, true);
+    const sample = shake.sample();
+    expect(Number.isFinite(sample.offsetX), '[R20-AUD-5] offsetX must stay finite').toBe(true);
+    expect(Number.isFinite(sample.offsetY), '[R20-AUD-5] offsetY must stay finite').toBe(true);
+    expect(Number.isFinite(sample.rotationRad), '[R20-AUD-5] rotationRad must stay finite').toBe(true);
+  });
+
+  it('[R21-AUD-3] HitstopController.trigger rejects unknown kind without NaN-poisoning freeze or budget state', () => {
+    const hs = new HitstopController();
+    const bogusResult = hs.trigger('bogus' as unknown as Parameters<HitstopController['trigger']>[0]);
+    expect(bogusResult, '[R21-AUD-3] unknown HitstopKind must return false').toBe(false);
+    const step = hs.advance(16);
+    expect(step.frozen).toBe(false);
+    expect(step.freezeRemainingMs).toBe(0);
+    expect(step.effectiveDtMs).toBe(16);
+    // Subsequent valid trigger must still succeed (proving budgetRemainingMs was NOT poisoned with NaN)
+    expect(hs.trigger('kill')).toBe(true);
+  });
+
+  it('[R23-AUD-5a] bounds particle lifetimes in normalizeFeelConfig and clamps ParticleBudgetPool.update dtMs so huge dt never overflows coords/angle', () => {
+    const cfg = normalizeFeelConfig({
+      particles: {
+        killRingLifetimeMs: 1e308,
+        killShardsLifetimeMs: 1e308,
+        overPenTrailLifetimeMs: 1e308,
+      },
+    });
+    expect(cfg.particles.killRingLifetimeMs).toBeLessThanOrEqual(60_000);
+    expect(cfg.particles.killShardsLifetimeMs).toBeLessThanOrEqual(60_000);
+    expect(cfg.particles.overPenTrailLifetimeMs).toBeLessThanOrEqual(60_000);
+
+    // ParticleBudgetPool normalizes constructor lifetimes to <= 60_000 ms and clamps update(dtMs) to <= 60_000 ms
+    const rawPool = new ParticleBudgetPool({
+      ...DEFAULT_FEEL_CONFIG.particles,
+      killShardsLifetimeMs: 1e308,
+      killRingLifetimeMs: 1e308,
+    });
+    rawPool.emitKillBurst(270, 360, 16, 0);
+    rawPool.update(59_999);
+    const activeBeforeExpiry = rawPool.getActive();
+    expect(activeBeforeExpiry.length).toBeGreaterThan(0);
+    for (const p of activeBeforeExpiry) {
+      expect(Number.isFinite(p.x), '[R23-AUD-5a] particle x must remain finite').toBe(true);
+      expect(Number.isFinite(p.y), '[R23-AUD-5a] particle y must remain finite').toBe(true);
+      expect(Number.isFinite(p.angle), '[R23-AUD-5a] particle angle must remain finite').toBe(true);
+    }
+    rawPool.update(1e307);
+    expect(rawPool.getActive()).toHaveLength(0);
+  });
 });

@@ -3946,7 +3946,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       // Vite normalizes relative base './' to '/' in serve mode (never leaking a subpath like '/ashtide/').
       expect(resolved.base).toBe('/');
       expect(findPhaserSlimAlias(resolved.resolve.alias)?.replacement).toBe(expectedSlimEntry);
-      expect(extractVitePluginNames(resolved.plugins)).toContain('ashtide-phaser-slim-internals');
+      // #454 Round-4D scopes top-level ashtide-phaser-slim-internals to apply: 'build' while
+      // keeping it active in optimizeDeps.rolldownOptions.plugins during dev/serve mode.
+      expect(extractVitePluginNames(resolved.plugins)).not.toContain('ashtide-phaser-slim-internals');
+      expect(extractVitePluginNames(resolved.optimizeDeps?.rolldownOptions?.plugins)).toContain(
+        'ashtide-phaser-slim-internals',
+      );
       expect(extractVitePluginNames(resolved.plugins)).toContain('ashtide-build-meta');
       expect(resolved.define).toMatchObject(PHASER_SLIM_DEFINES);
       expect(resolved.server.host).toBe('127.0.0.1');
