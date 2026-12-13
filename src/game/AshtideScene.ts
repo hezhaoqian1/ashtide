@@ -24788,10 +24788,10 @@ export class AshtideScene extends Phaser.Scene {
     scratch.fuseRemainingTicks = p.fuseRemainingTicks;
     scratch.fuseTicks = p.fuseTicks;
     scratch.bladePhase = p.bladePhase;
-    // [M5-8A + M5-9A + M5-10 + @tide-qa birth-frame fix] Smooth C0 axial launch projection + rear-tail clamp
-    // for emerging main-turret tailed deliveries (escalating_lance r=54 crown, pierce_slug r=48 twin rails,
-    // rapid_stream r=39.5 rotary lip, breach_scatter r=38.5 choke mouth) so even tick-0 birth frames
-    // clear barrels with 0.00px overlap (zero sim edits, zero GC).
+    // [M5-8A + M5-9A + M5-10 + M5-11 + @tide-qa birth-frame fix] Smooth C0 axial launch projection (+ rear-tail clamp
+    // for tailed deliveries) across all 6 canonical turrets (escalating_lance r=54, pierce_slug r=48, rapid_stream r=39.5,
+    // breach_scatter r=38.5, delayed_mortar r=37.5, outbound returning_blade r=39.5) so tick-0 birth frames clear barrels
+    // with 0.00px overlap (zero sim edits, zero GC; delayed_mortar & returning_blade keep muzzleTailClampDist === undefined).
     let renderPx = px;
     let renderPy = py;
     let muzzleTailClampDist: number | undefined = undefined;
@@ -24801,7 +24801,10 @@ export class AshtideScene extends Phaser.Scene {
       (p.delivery === 'escalating_lance' ||
         p.delivery === 'pierce_slug' ||
         p.delivery === 'rapid_stream' ||
-        p.delivery === 'breach_scatter')
+        p.delivery === 'breach_scatter' ||
+        p.delivery === 'delayed_mortar' ||
+        (p.delivery === 'returning_blade' &&
+          (p.bladePhase === undefined || p.bladePhase === 'outbound')))
     ) {
       const turret = this.sim?.turret;
       if (
@@ -24865,6 +24868,76 @@ export class AshtideScene extends Phaser.Scene {
                 renderPx = px + dx * shift;
                 renderPy = py + dy * shift;
                 muzzleTailClampDist = Math.max(minRear, renderFwd - clearStart + minRear);
+              }
+            }
+          } else if (p.delivery === 'delayed_mortar') {
+            // [M5-11] Cinderlob mortar barrel tip = 36.7px -> muzzleWallR = 37.5px; max handoffFwd = 85.5 < 96.
+            // Never shifts scratch.targetX/targetY (ground impact reticle stays 100% locked to exact sim blast site).
+            if (fwd > 0 && fwd < 96 && lat <= 24) {
+              const muzzleWallR = 37.5;
+              const safeRadius = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 7;
+              // Covers Pass-1 rear stabilizer fin backing (1.45 * shellR + 1.2) including real tick-0 arcLift
+              // (mortarProgress = 1/30 -> shellScale ≈ 1.0502 adds +0.48px for canonical r=7), capped at 18px.
+              const minRear = Math.min(18, Math.max(5.5, safeRadius * 0.95) * 1.45 + 2.0);
+              const clearStart = muzzleWallR + minRear;
+              const handoffFwd = clearStart + 30;
+              if (fwd < handoffFwd) {
+                const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                let renderFwd = clearStart + u * (handoffFwd - clearStart);
+                // Short-range guard: airborne shell must never visually overshoot its own ground target reticle.
+                if (
+                  p.targetX !== undefined &&
+                  p.targetY !== undefined &&
+                  Number.isFinite(p.targetX) &&
+                  Number.isFinite(p.targetY)
+                ) {
+                  const targetFwd = (p.targetX - turret.x) * dx + (p.targetY - turret.y) * dy;
+                  if (Number.isFinite(targetFwd) && targetFwd > 0 && renderFwd > targetFwd) {
+                    renderFwd = targetFwd;
+                  }
+                }
+                renderFwd = Math.max(fwd, renderFwd);
+                const shift = renderFwd - fwd;
+                if (shift > 0) {
+                  renderPx = px + dx * shift;
+                  renderPy = py + dy * shift;
+                }
+              }
+            }
+          } else if (p.delivery === 'returning_blade') {
+            // [M5-11] Tidereel magnetic rail tip = 38.5px -> muzzleWallR = 39.5px; outbound-only (hover/return excluded above).
+            // Max handoffFwd = 39.5 + 27 + 30 = 96.5 < 104 (0px exit pop across all valid radii).
+            if (fwd > 0 && fwd < 104 && lat <= 24) {
+              const muzzleWallR = 39.5;
+              const safeRadius = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 7.5;
+              const bladeR = Math.max(9.5, safeRadius * 1.05);
+              const toothOuterR = bladeR + 3.8;
+              // Covers spinning 4-tooth Pass-1 backing including exact sharp-tip miter (+4.58px at r=7.5,
+              // +3.82px at canonical tidereel r=14.3, +3.56px at max r=18) across all 360deg spin angles.
+              const minRear = Math.min(27, toothOuterR + 4.8);
+              const clearStart = muzzleWallR + minRear;
+              const handoffFwd = clearStart + 30;
+              if (fwd < handoffFwd) {
+                const u = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                let renderFwd = clearStart + u * (handoffFwd - clearStart);
+                // Short-range apex guard (BLADE_MIN_APEX_DIST / maxBladeY): never overshoot outbound apex.
+                if (
+                  p.targetX !== undefined &&
+                  p.targetY !== undefined &&
+                  Number.isFinite(p.targetX) &&
+                  Number.isFinite(p.targetY)
+                ) {
+                  const targetFwd = (p.targetX - turret.x) * dx + (p.targetY - turret.y) * dy;
+                  if (Number.isFinite(targetFwd) && targetFwd > 0 && renderFwd > targetFwd) {
+                    renderFwd = targetFwd;
+                  }
+                }
+                renderFwd = Math.max(fwd, renderFwd);
+                const shift = renderFwd - fwd;
+                if (shift > 0) {
+                  renderPx = px + dx * shift;
+                  renderPy = py + dy * shift;
+                }
               }
             }
           } else {
