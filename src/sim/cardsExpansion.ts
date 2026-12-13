@@ -4472,6 +4472,8 @@ export function stepTurretPostFireExpansion(
       firedThisTick,
       wantsFire,
       overheatedBeforeThrottle,
+      effectivePassiveCoolRate,
+      heatBeforePassiveCool,
       events,
       callbacks,
     );
@@ -6112,7 +6114,11 @@ function canGrantManualVentBarrierInTideExpansion(cm: SimState['cardMods']): boo
   return grantsUsed < maxGrants;
 }
 
-function shouldBulwarkYieldToManualVentBarrier(state: SimState): boolean {
+function shouldBulwarkYieldToManualVentBarrier(
+  state: SimState,
+  effectivePassiveCoolRate: number,
+  heatBeforePassiveCool: number,
+): boolean {
   const cm = state.cardMods;
   if (cm.hasManualVentBarrier !== true || cm.ventBarrierArmed !== true) {
     return false;
@@ -6126,7 +6132,10 @@ function shouldBulwarkYieldToManualVentBarrier(state: SimState): boolean {
     return false;
   }
   const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, maxBar);
-  if (curBar >= maxBar - 1e-9) {
+  if (curBar + grant > maxBar + 1e-9) {
+    return false;
+  }
+  if (!Number.isFinite(effectivePassiveCoolRate) || effectivePassiveCoolRate <= 1e-9) {
     return false;
   }
   const maxHeat = sanitizeFinite(
@@ -6138,8 +6147,13 @@ function shouldBulwarkYieldToManualVentBarrier(state: SimState): boolean {
   if (!(maxHeat > 0)) {
     return false;
   }
+  const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+  const prevHeat = sanitizeFinite(heatBeforePassiveCool, curHeat, 0, 1_000_000);
+  if (curHeat >= prevHeat - 1e-9) {
+    return false;
+  }
   const coolTarget = sanitizeFinite(cm.ventBarrierCoolTargetHeat, 0, 0, 100);
-  const curHeatPct = (sanitizeFinite(state.turret.heat, 0, 0, 1_000_000) / maxHeat) * 100;
+  const curHeatPct = (curHeat / maxHeat) * 100;
   return curHeatPct > coolTarget + 1e-9;
 }
 
@@ -6176,10 +6190,15 @@ function shouldBulwarkYieldToEmberDetonator(
 function shouldBulwarkActiveVentYield(
   state: SimState,
   em: ExpansionCardModifiers,
+  effectivePassiveCoolRate: number,
+  heatBeforePassiveCool: number,
 ): boolean {
   return (
-    shouldBulwarkYieldToManualVentBarrier(state) ||
-    shouldBulwarkYieldToEmberDetonator(state, em)
+    shouldBulwarkYieldToManualVentBarrier(
+      state,
+      effectivePassiveCoolRate,
+      heatBeforePassiveCool,
+    ) || shouldBulwarkYieldToEmberDetonator(state, em)
   );
 }
 
@@ -6190,6 +6209,8 @@ function stepBulwarkActiveVent(
   firedThisTick: boolean,
   wantsFire: boolean,
   overheatedBeforeThrottle: boolean,
+  effectivePassiveCoolRate: number,
+  heatBeforePassiveCool: number,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
 ): void {
@@ -6227,7 +6248,14 @@ function stepBulwarkActiveVent(
   em.bulwarkActiveVentTicks = nextTicks;
 
   if (nextTicks >= delayTicks) {
-    if (shouldBulwarkActiveVentYield(state, em)) {
+    if (
+      shouldBulwarkActiveVentYield(
+        state,
+        em,
+        effectivePassiveCoolRate,
+        heatBeforePassiveCool,
+      )
+    ) {
       return;
     }
     executeKineticBulwarkSlam(

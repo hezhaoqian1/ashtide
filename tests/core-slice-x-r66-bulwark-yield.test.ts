@@ -470,4 +470,110 @@ describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to 
     expect(first.slamTick).toBe(36);
     expect(first.hashes).toEqual(second.hashes);
   });
+
+  it('X1G (Red-Team R1): #50+#16 does NOT yield when curBar + grant > maxBar (avoids overflow quota clip), while exact curBar + grant === maxBar still yields', () => {
+    // Overflow case: curBar=30, grant=20, maxBar=36 -> yielding would clip 30+20->36 then spend 10 -> 26;
+    // firing on tick 21 spends 10 (30->20) then #16 refills 20+20->36 (preserving +10 extra barrier!).
+    const overflowSim = createArenaState(16612);
+    expect(applyUpgradeCard(overflowSim, 'survival-emergency-purge-shield', FULL_CARD_POOL)).toBe(
+      true,
+    );
+    expect(applyUpgradeCard(overflowSim, 'survival-kinetic-bulwark-slam', FULL_CARD_POOL)).toBe(
+      true,
+    );
+    overflowSim.turret.heat = 60;
+    overflowSim.cardMods.ventBarrierArmed = true;
+    overflowSim.cardMods.ventBarrierGrantsInTide = 0;
+    overflowSim.cardMods.ventBarrierHp = 30;
+    injectAsher(overflowSim, { x: TURRET_X, y: DEFENSE_LINE_Y - 80, hp: 500, maxHp: 500 });
+
+    let slamTick = -1;
+    let grantTick = -1;
+    for (let t = 1; t <= 40; t += 1) {
+      const prevGrants = overflowSim.cardMods.ventBarrierGrantsInTide ?? 0;
+      const evs = stepSim(overflowSim, IDLE_INPUT);
+      if (findBulwarkSlams(evs).length > 0) slamTick = t;
+      if ((overflowSim.cardMods.ventBarrierGrantsInTide ?? 0) > prevGrants) grantTick = t;
+    }
+    expect(slamTick, 'must NOT yield when curBar + grant > maxBar').toBe(21);
+    expect(grantTick).toBe(36);
+    expect(overflowSim.cardMods.ventBarrierHp).toBe(36);
+
+    // Exact non-overflow boundary: curBar=16, grant=20, maxBar=36 -> 16+20===36 (0 overflow) still yields!
+    const exactFitSim = createArenaState(16613);
+    expect(applyUpgradeCard(exactFitSim, 'survival-emergency-purge-shield', FULL_CARD_POOL)).toBe(
+      true,
+    );
+    expect(applyUpgradeCard(exactFitSim, 'survival-kinetic-bulwark-slam', FULL_CARD_POOL)).toBe(
+      true,
+    );
+    exactFitSim.turret.heat = 60;
+    exactFitSim.cardMods.ventBarrierArmed = true;
+    exactFitSim.cardMods.ventBarrierGrantsInTide = 0;
+    exactFitSim.cardMods.ventBarrierHp = 16;
+    injectAsher(exactFitSim, { x: TURRET_X, y: DEFENSE_LINE_Y - 80, hp: 500, maxHp: 500 });
+
+    let exactSlamTick = -1;
+    let exactGrantTick = -1;
+    for (let t = 1; t <= 40; t += 1) {
+      const prevGrants = exactFitSim.cardMods.ventBarrierGrantsInTide ?? 0;
+      const evs = stepSim(exactFitSim, IDLE_INPUT);
+      if (findBulwarkSlams(evs).length > 0) exactSlamTick = t;
+      if ((exactFitSim.cardMods.ventBarrierGrantsInTide ?? 0) > prevGrants) exactGrantTick = t;
+    }
+    expect(exactGrantTick).toBe(36);
+    expect(exactSlamTick).toBe(36);
+    expect(exactFitSim.cardMods.ventBarrierHp).toBe(26);
+  });
+
+  it('X1H (Red-Team R1): #50+#16 never livelocks under zero passive cooling or #27 kiln-draft net-0 / net-heating wind', () => {
+    // 1. Zero passive coolRate -> heat does not descend -> must fire on exact tick 21
+    const zeroCoolSim = createArenaState(16614);
+    zeroCoolSim.turret.spec = { ...zeroCoolSim.turret.spec, coolRate: 0 };
+    expect(applyUpgradeCard(zeroCoolSim, 'survival-emergency-purge-shield', FULL_CARD_POOL)).toBe(
+      true,
+    );
+    expect(applyUpgradeCard(zeroCoolSim, 'survival-kinetic-bulwark-slam', FULL_CARD_POOL)).toBe(
+      true,
+    );
+    zeroCoolSim.turret.heat = 60;
+    zeroCoolSim.cardMods.ventBarrierArmed = true;
+    zeroCoolSim.cardMods.ventBarrierGrantsInTide = 0;
+    zeroCoolSim.cardMods.ventBarrierHp = 10;
+    injectAsher(zeroCoolSim, { x: TURRET_X, y: DEFENSE_LINE_Y - 80, hp: 500, maxHp: 500 });
+
+    let zeroCoolSlamTick = -1;
+    for (let t = 1; t <= 30; t += 1) {
+      if (findBulwarkSlams(stepSim(zeroCoolSim, IDLE_INPUT)).length > 0) {
+        zeroCoolSlamTick = t;
+        break;
+      }
+    }
+    expect(zeroCoolSlamTick).toBe(21);
+    expect(zeroCoolSim.cardMods.ventBarrierHp).toBe(0);
+
+    // 2. #27 kiln-draft active wind with forcedHeatPerSec >= coolRate (net-heating) -> must fire on tick 21, never stall into overheat!
+    const kilnSim = createArenaState(16615);
+    expect(applyUpgradeCard(kilnSim, 'survival-emergency-purge-shield', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(kilnSim, 'survival-kinetic-bulwark-slam', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(kilnSim, 'tide-kiln-draft-bellows', FULL_CARD_POOL)).toBe(true);
+    kilnSim.turret.spec = { ...kilnSim.turret.spec, coolRate: 10 };
+    kilnSim.expansionMods!.kilnDraftForcedHeatPerSec = 14;
+    kilnSim.expansionMods!.kilnDraftActiveTicks = 300;
+    kilnSim.turret.heat = 65;
+    kilnSim.cardMods.ventBarrierArmed = true;
+    kilnSim.cardMods.ventBarrierGrantsInTide = 0;
+    kilnSim.cardMods.ventBarrierHp = 10;
+    injectAsher(kilnSim, { x: TURRET_X, y: DEFENSE_LINE_Y - 80, hp: 500, maxHp: 500 });
+
+    let kilnSlamTick = -1;
+    for (let t = 1; t <= 30; t += 1) {
+      if (findBulwarkSlams(stepSim(kilnSim, IDLE_INPUT)).length > 0) {
+        kilnSlamTick = t;
+        break;
+      }
+    }
+    expect(kilnSlamTick).toBe(21);
+    expect(kilnSim.turret.overheated).toBe(false);
+  });
 });
