@@ -2512,8 +2512,22 @@ function drawBarricadeStripFast(
       const inY = py + ny * innerOffsetPx;
       const outX = px + nx * outerOffsetPx;
       const outY = py + ny * outerOffsetPx;
-      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
-      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      if (
+        !tryFillQuadFastBatch(
+          g,
+          prevInX,
+          prevInY,
+          prevOutX,
+          prevOutY,
+          outX,
+          outY,
+          inX,
+          inY,
+        )
+      ) {
+        g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
+        g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      }
       prevInX = inX;
       prevInY = inY;
       prevOutX = outX;
@@ -2802,15 +2816,43 @@ export function drawRingFast(
       const inY = cy + uy * innerR;
       const outX = cx + ux * outerR;
       const outY = cy + uy * outerR;
-      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
-      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      if (
+        !tryFillQuadFastBatch(
+          g,
+          prevInX,
+          prevInY,
+          prevOutX,
+          prevOutY,
+          outX,
+          outY,
+          inX,
+          inY,
+        )
+      ) {
+        g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
+        g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      }
       prevInX = inX;
       prevInY = inY;
       prevOutX = outX;
       prevOutY = outY;
     }
-    g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY);
-    g.fillTriangle(prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY);
+    if (
+      !tryFillQuadFastBatch(
+        g,
+        prevInX,
+        prevInY,
+        prevOutX,
+        prevOutY,
+        firstOutX,
+        firstOutY,
+        firstInX,
+        firstInY,
+      )
+    ) {
+      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY);
+      g.fillTriangle(prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY);
+    }
     return true;
   }
   if (clipBounds !== undefined) {
@@ -3064,8 +3106,22 @@ function drawOpenArcFast(
       const inY = cy + uy * innerR;
       const outX = cx + ux * outerR;
       const outY = cy + uy * outerR;
-      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
-      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      if (
+        !tryFillQuadFastBatch(
+          g,
+          prevInX,
+          prevInY,
+          prevOutX,
+          prevOutY,
+          outX,
+          outY,
+          inX,
+          inY,
+        )
+      ) {
+        g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
+        g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+      }
       prevInX = inX;
       prevInY = inY;
       prevOutX = outX;
@@ -10870,7 +10926,15 @@ function fillExpandedAffixTriNoStroke(
   if (isFastTriangleGraphics(g)) {
     const ax = AFFIX_MITER_SCRATCH[0]!;
     const ay = AFFIX_MITER_SCRATCH[1]!;
-    if (clipBounds !== undefined) {
+    if (
+      clipBounds !== undefined &&
+      !(
+        pMinX >= clipBounds.minX &&
+        pMaxX <= clipBounds.maxX &&
+        pMinY >= clipBounds.minY &&
+        pMaxY <= clipBounds.maxY
+      )
+    ) {
       let styled = alreadyStyled;
       let drewAny = false;
       for (let i = 1; i < vCount - 1; i += 1) {
@@ -10901,15 +10965,17 @@ function fillExpandedAffixTriNoStroke(
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    for (let i = 1; i < vCount - 1; i += 1) {
-      g.fillTriangle(
-        ax,
-        ay,
-        AFFIX_MITER_SCRATCH[i * 2]!,
-        AFFIX_MITER_SCRATCH[i * 2 + 1]!,
-        AFFIX_MITER_SCRATCH[(i + 1) * 2]!,
-        AFFIX_MITER_SCRATCH[(i + 1) * 2 + 1]!,
-      );
+    if (!tryFillConvexPolyFanFastBatch(g, AFFIX_MITER_SCRATCH, vCount)) {
+      for (let i = 1; i < vCount - 1; i += 1) {
+        g.fillTriangle(
+          ax,
+          ay,
+          AFFIX_MITER_SCRATCH[i * 2]!,
+          AFFIX_MITER_SCRATCH[i * 2 + 1]!,
+          AFFIX_MITER_SCRATCH[(i + 1) * 2]!,
+          AFFIX_MITER_SCRATCH[(i + 1) * 2 + 1]!,
+        );
+      }
     }
     return true;
   }

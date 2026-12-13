@@ -100588,4 +100588,368 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('130. Commit 35CC-R2-AshlingVisualsFastBatchLoops — Route Unclipped drawBarricadeStripFast / drawRingFast / drawOpenArcFast / fillExpandedAffixTriNoStroke Through Direct #361 WebGL Fast-Batch Helpers (Zero Fallback Calls, Bit-Exact Vertex Parity & Straddling Clip Guard)', () => {
+    it('130.1 [2b2af8c5 #4 · P2 + R1 7897a486 closure]: drawBarricadeStripFast, drawRingFast (incl. closing quad & AshWarder field), drawOpenArcFast (flare-skitter pounce), and fillExpandedAffixTriNoStroke (scorch-wake) route 100% of unclipped WebGL quads/fans through tryFillQuadFastBatch / tryFillConvexPolyFanFastBatch with 0 legacy commands, bit-exact float32 vertex/winding parity, and strict straddling-edge clip bounds', () => {
+      const makeFastBatchHarness130 = () => {
+        let fallbackCalls = 0;
+        let activeFallbackGate = true;
+        const vertexCapacity = 2048;
+        const buf = new ArrayBuffer(vertexCapacity * 7 * 4);
+        const pipeline = {
+          vertexCapacity,
+          vertexViewF32: new Float32Array(buf),
+          vertexViewU32: new Uint32Array(buf),
+          currentShader: {
+            vertexComponentCount: 7,
+            vertexSize: 28,
+            attributes: [
+              { name: 'inPosition', size: 2, type: 5126, normalized: false, offset: 0 },
+              { name: 'inTexCoord', size: 2, type: 5126, normalized: false, offset: 8 },
+              { name: 'inTexId', size: 1, type: 5126, normalized: false, offset: 16 },
+              { name: 'inTintEffect', size: 1, type: 5126, normalized: false, offset: 20 },
+              { name: 'inTint', size: 4, type: 5121, normalized: true, offset: 24 },
+            ],
+          },
+          topology: 4,
+          vertexCount: 0,
+          currentBatch: null as { start: number; count: number } | null,
+          currentUnit: 0,
+          onBatch() {},
+          shouldFlush(amount = 0) {
+            return this.vertexCount + amount > this.vertexCapacity;
+          },
+          flush() {
+            this.vertexCount = 0;
+            this.currentBatch = null;
+            this.currentUnit = 0;
+            return this;
+          },
+          setTexture2D() {
+            this.currentBatch = { start: this.vertexCount, count: 0 };
+            this.currentUnit = 0;
+            return 0;
+          },
+        };
+        const webglRenderer = {
+          pipelines: {
+            set: () => pipeline,
+            preBatch: () => {},
+            postBatch: () => {},
+          },
+        };
+        const camera = {
+          alpha: 1,
+          scrollX: 0,
+          scrollY: 0,
+          matrix: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
+          addToRenderList: () => {},
+        };
+
+        const fastGfx = {
+          commandBuffer: [6, 1, 0, 0, 7, 0, 0] as Array<number | boolean>,
+          x: 0,
+          y: 0,
+          rotation: 0,
+          scaleX: 1,
+          scaleY: 1,
+          scrollFactorX: 1,
+          scrollFactorY: 1,
+          alpha: 1,
+          pipeline,
+          hasPostPipeline: false,
+          defaultFillColor: -1,
+          defaultFillAlpha: 1,
+          defaultStrokeWidth: 1,
+          defaultStrokeColor: -1,
+          defaultStrokeAlpha: 1,
+          _lineWidth: 1,
+          clear() {
+            this.commandBuffer.length = 0;
+            return this;
+          },
+          fillStyle(color: number, alpha = 1) {
+            this.commandBuffer.push(7, color, alpha);
+            return this;
+          },
+          lineStyle(lineWidth: number, color: number, alpha = 1) {
+            this.commandBuffer.push(6, lineWidth, color, alpha);
+            this._lineWidth = lineWidth;
+            return this;
+          },
+          fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+            this.commandBuffer.push(10, x0, y0, x1, y1, x2, y2);
+            return this;
+          },
+          fillRect(x: number, y: number, w: number, h: number) {
+            this.commandBuffer.push(3, x, y, w, h);
+            return this;
+          },
+          beginPath() {
+            this.commandBuffer.push(1);
+            return this;
+          },
+          moveTo(x: number, y: number) {
+            this.commandBuffer.push(5, x, y);
+            return this;
+          },
+          lineTo(x: number, y: number) {
+            this.commandBuffer.push(4, x, y);
+            return this;
+          },
+          closePath() {
+            this.commandBuffer.push(2);
+            return this;
+          },
+          fillPath() {
+            this.commandBuffer.push(8);
+            return this;
+          },
+          strokePath() {
+            this.commandBuffer.push(9);
+            return this;
+          },
+          renderWebGL(_r?: unknown, _s?: unknown, _c?: unknown) {},
+          renderCanvas() {},
+          preDestroy() {
+            this.commandBuffer = [];
+          },
+        };
+        expect(
+          installFastWebGLGraphicsBatch(
+            fastGfx as unknown as Parameters<typeof installFastWebGLGraphicsBatch>[0],
+          ),
+        ).toBe(true);
+        const installedFillTri = fastGfx.fillTriangle;
+        Object.defineProperty(fastGfx, 'fillTriangle', {
+          configurable: true,
+          enumerable: true,
+          get() {
+            if (activeFallbackGate) {
+              const errStack = new Error().stack ?? '';
+              if (
+                !errStack.includes('isFastTriangleGraphics') &&
+                !errStack.includes('resolveDirectFastBatchState')
+              ) {
+                fallbackCalls += 1;
+              }
+            }
+            return installedFillTri;
+          },
+          set(next: typeof installedFillTri) {
+            Object.defineProperty(fastGfx, 'fillTriangle', {
+              configurable: true,
+              enumerable: true,
+              writable: true,
+              value: next,
+            });
+          },
+        });
+        return {
+          gfx: fastGfx as unknown as AshlingVisualGraphicsLike & { clear(): void },
+          raw: fastGfx,
+          reset() {
+            activeFallbackGate = false;
+            fastGfx.clear();
+            pipeline.flush();
+            fallbackCalls = 0;
+            activeFallbackGate = true;
+          },
+          getFallbacks() {
+            return fallbackCalls;
+          },
+          captureBatchedVerts(): number[] {
+            pipeline.flush();
+            fastGfx.renderWebGL(webglRenderer, fastGfx, camera);
+            const out: number[] = [];
+            for (let v = 0; v < pipeline.vertexCount; v += 1) {
+              const off = v * 7;
+              out.push(pipeline.vertexViewF32[off]!, pipeline.vertexViewF32[off + 1]!);
+            }
+            return out;
+          },
+        };
+      };
+
+      const makeRefRecorder130 = () => {
+        const verts: number[] = [];
+        const g: AshlingVisualGraphicsLike & {
+          clear(): void;
+          getTriCount(): number;
+          getVertsF32(): number[];
+        } = {
+          clear() {
+            verts.length = 0;
+          },
+          getTriCount() {
+            return verts.length / 6;
+          },
+          getVertsF32() {
+            return verts.map((n) => Math.fround(n));
+          },
+          fillStyle() {
+            return this;
+          },
+          lineStyle() {
+            return this;
+          },
+          fillRect(x: number, y: number, w: number, h: number) {
+            verts.push(x, y, x, y + h, x + w, y + h, x, y, x + w, y + h, x + w, y);
+            return this;
+          },
+          fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+            verts.push(x0, y0, x1, y1, x2, y2);
+            return this;
+          },
+          beginPath() {
+            return this;
+          },
+          moveTo() {
+            return this;
+          },
+          lineTo() {
+            return this;
+          },
+          closePath() {
+            return this;
+          },
+          fillPath() {
+            return this;
+          },
+          strokePath() {
+            return this;
+          },
+        };
+        return g;
+      };
+
+      const assertBitExactVerts130 = (
+        actualVerts: number[],
+        refVertsF32: number[],
+        label: string,
+      ) => {
+        expect(actualVerts.length, `${label}: exact vertex count`).toBe(refVertsF32.length);
+        for (let i = 0; i < refVertsF32.length; i += 1) {
+          expect(actualVerts[i], `${label}: vertex coord[${i}] float32-exact`).toBe(refVertsF32[i]);
+        }
+      };
+
+      const spy = makeFastBatchHarness130();
+      const ref = makeRefRecorder130();
+      const highwayClip = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: TOP_ENGAGE_Y,
+        maxY: DEFENSE_LINE_Y,
+      };
+      const unit16 = new Float32Array(32);
+      for (let i = 0; i < 16; i += 1) {
+        const a = (Math.PI * 2 * i) / 16;
+        unit16[i * 2] = Math.cos(a);
+        unit16[i * 2 + 1] = Math.sin(a);
+      }
+
+      for (const [clipLabel, clip] of [
+        ['unclipped', undefined],
+        ['interior highwayClip', highwayClip],
+      ] as const) {
+        // 1. drawBarricadeStripFast (#7 slag-aegis 6-seg=12 tris, #11 cinder-brood 4-seg=8 tris)
+        spy.reset();
+        ref.clear();
+        expect(drawSlagAegisShieldHitFlash(spy.gfx, 270, 360, 16, 0.85, clip)).toBe(true);
+        expect(drawSlagAegisShieldHitFlash(ref, 270, 360, 16, 0.85, clip)).toBe(true);
+        const s1 = getFastWebGLGraphicsBatchStats(spy.raw)!;
+        expect(spy.getFallbacks(), `barricade #7 (${clipLabel}): 0 fillTriangle fallbacks`).toBe(0);
+        expect(s1.triCount, `barricade #7 (${clipLabel}): 12 tris`).toBe(12);
+        expect(s1.hasFastSeg && !s1.hasLegacySeg && s1.legacyCmdCount === 0, `barricade #7 (${clipLabel}): pure fast`).toBe(true);
+        assertBitExactVerts130(spy.captureBatchedVerts(), ref.getVertsF32(), `barricade #7 (${clipLabel})`);
+
+        spy.reset();
+        ref.clear();
+        expect(drawCinderBroodShieldHitFlash(spy.gfx, 270, 360, 16, 0.85, clip)).toBe(true);
+        expect(drawCinderBroodShieldHitFlash(ref, 270, 360, 16, 0.85, clip)).toBe(true);
+        const s1b = getFastWebGLGraphicsBatchStats(spy.raw)!;
+        expect(spy.getFallbacks(), `barricade #11 (${clipLabel}): 0 fillTriangle fallbacks`).toBe(0);
+        expect(s1b.triCount, `barricade #11 (${clipLabel}): 8 tris`).toBe(8);
+        expect(s1b.hasFastSeg && !s1b.hasLegacySeg && s1b.legacyCmdCount === 0, `barricade #11 (${clipLabel}): pure fast`).toBe(true);
+        assertBitExactVerts130(spy.captureBatchedVerts(), ref.getVertsF32(), `barricade #11 (${clipLabel})`);
+
+        // 2. drawRingFast (direct 16-seg incl. closing quad = 32 tris + #9 ash-warder Bulwark field)
+        spy.reset();
+        ref.clear();
+        expect(drawRingFast(spy.gfx, 270, 360, 28, unit16, 2.4, 0x38bdf8, 0.9, clip)).toBe(true);
+        expect(drawRingFast(ref, 270, 360, 28, unit16, 2.4, 0x38bdf8, 0.9, clip)).toBe(true);
+        const s2 = getFastWebGLGraphicsBatchStats(spy.raw)!;
+        expect(spy.getFallbacks(), `drawRingFast (${clipLabel}): 0 fillTriangle fallbacks`).toBe(0);
+        expect(s2.triCount, `drawRingFast (${clipLabel}): exact 32 tris`).toBe(32);
+        expect(s2.hasFastSeg && !s2.hasLegacySeg && s2.legacyCmdCount === 0, `drawRingFast (${clipLabel}): pure fast`).toBe(true);
+        assertBitExactVerts130(spy.captureBatchedVerts(), ref.getVertsF32(), `drawRingFast (${clipLabel})`);
+
+        spy.reset();
+        ref.clear();
+        drawAshWarderBulwarkField(spy.gfx, 270, 360, 92, true, 1.0, 200, clip, false);
+        drawAshWarderBulwarkField(ref, 270, 360, 92, true, 1.0, 200, clip, false);
+        const s2b = getFastWebGLGraphicsBatchStats(spy.raw)!;
+        expect(spy.getFallbacks(), `AshWarderBulwarkField (${clipLabel}): 0 fillTriangle fallbacks`).toBe(0);
+        expect(s2b.triCount, `AshWarderBulwarkField (${clipLabel}): >=60 tris`).toBeGreaterThanOrEqual(60);
+        expect(s2b.hasFastSeg && !s2b.hasLegacySeg && s2b.legacyCmdCount === 0, `AshWarderBulwarkField (${clipLabel}): pure fast`).toBe(true);
+        assertBitExactVerts130(spy.captureBatchedVerts(), ref.getVertsF32(), `AshWarderBulwarkField (${clipLabel})`);
+
+        // 3. drawOpenArcFast (#10 flare-skitter pounce adds 10+8 = 18 quads = 36 arc tris -> 0 additional fallbacks)
+        spy.reset();
+        drawFlareSkitterDetailOverlay(spy.gfx, 270, 360, 13, true, 1.0, 200, clip, false, false, false, false);
+        const baseFallback = spy.getFallbacks();
+        const baseTris = getFastWebGLGraphicsBatchStats(spy.raw)!.triCount;
+
+        spy.reset();
+        ref.clear();
+        drawFlareSkitterDetailOverlay(spy.gfx, 270, 360, 13, true, 1.0, 200, clip, false, true, false, false);
+        drawFlareSkitterDetailOverlay(ref, 270, 360, 13, true, 1.0, 200, clip, false, true, false, false);
+        const s3 = getFastWebGLGraphicsBatchStats(spy.raw)!;
+        expect(
+          spy.getFallbacks() - baseFallback,
+          `drawOpenArcFast pounce (${clipLabel}): 0 additional fillTriangle fallbacks for 36 arc tris`,
+        ).toBe(0);
+        expect(s3.triCount - baseTris, `drawOpenArcFast pounce (${clipLabel}): +36 arc tris batched`).toBe(36);
+        expect(s3.hasFastSeg && !s3.hasLegacySeg && s3.legacyCmdCount === 0, `drawOpenArcFast (${clipLabel}): pure fast`).toBe(true);
+        assertBitExactVerts130(spy.captureBatchedVerts(), ref.getVertsF32(), `drawOpenArcFast (${clipLabel})`);
+
+        // 4. fillExpandedAffixTriNoStroke ('scorch-wake' is the live caller: Pass 1 = 4 miter fans [4-gon = 2 tris each = 8 tris via tryFillConvexPolyFanFastBatch, 0 fallbacks] + Pass 2 = 4 single fg tris [exact 4 fallbacks] -> 12 tris total)
+        spy.reset();
+        ref.clear();
+        drawAshlingEliteAffixSigil(spy.gfx, 270, 360, 14, 'scorch-wake', true, 1.0, 200, clip, false);
+        drawAshlingEliteAffixSigil(ref, 270, 360, 14, 'scorch-wake', true, 1.0, 200, clip, false);
+        const s4 = getFastWebGLGraphicsBatchStats(spy.raw)!;
+        expect(s4.triCount, `fillExpandedAffixTriNoStroke scorch-wake (${clipLabel}): exact 12 tris (8 miter + 4 fg)`).toBe(12);
+        expect(
+          spy.getFallbacks(),
+          `fillExpandedAffixTriNoStroke scorch-wake (${clipLabel}): exact 4 fg single-tri fallbacks, 0 miter-fan fallbacks`,
+        ).toBe(4);
+        expect(s4.hasFastSeg && !s4.hasLegacySeg && s4.legacyCmdCount === 0, `fillExpandedAffixTriNoStroke (${clipLabel}): pure fast`).toBe(true);
+        assertBitExactVerts130(spy.captureBatchedVerts(), ref.getVertsF32(), `fillExpandedAffixTriNoStroke scorch-wake (${clipLabel})`);
+      }
+
+      // 5. Straddling clipBounds guard for fillExpandedAffixTriNoStroke ('scorch-wake' straddling all 4 edges):
+      //    interior fast-path must NOT bypass clipping; every emitted vertex stays strictly inside highwayClip!
+      for (const [edgeLabel, ex, ey] of [
+        ['left edge', ROAD_LEFT + 18, 360],
+        ['right edge', ROAD_RIGHT - 18, 360],
+        ['top edge', 270, TOP_ENGAGE_Y + 12],
+        ['bottom edge', 270, DEFENSE_LINE_Y + 12],
+      ] as const) {
+        spy.reset();
+        drawAshlingEliteAffixSigil(spy.gfx, ex, ey, 14, 'scorch-wake', true, 1.0, 200, highwayClip, false);
+        const verts = spy.captureBatchedVerts();
+        expect(verts.length, `straddling ${edgeLabel}: emits clipped tris`).toBeGreaterThan(0);
+        for (let i = 0; i < verts.length; i += 2) {
+          const vx = verts[i]!;
+          const vy = verts[i + 1]!;
+          expect(vx, `straddling ${edgeLabel}: vx>=minX`).toBeGreaterThanOrEqual(highwayClip.minX - 1e-4);
+          expect(vx, `straddling ${edgeLabel}: vx<=maxX`).toBeLessThanOrEqual(highwayClip.maxX + 1e-4);
+          expect(vy, `straddling ${edgeLabel}: vy>=minY`).toBeGreaterThanOrEqual(highwayClip.minY - 1e-4);
+          expect(vy, `straddling ${edgeLabel}: vy<=maxY`).toBeLessThanOrEqual(highwayClip.maxY + 1e-4);
+        }
+      }
+    });
+  });
 });
