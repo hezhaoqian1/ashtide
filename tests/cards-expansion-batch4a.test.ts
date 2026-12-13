@@ -24,6 +24,7 @@ import {
 } from '../src/sim/cardsExpansion.ts';
 import {
   DEFAULT_ASHER_SPEC,
+  MAX_DEPLOYABLES,
   TURRET_X,
   applyFieldTuning,
   applyUpgradeCard,
@@ -1317,21 +1318,38 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     expect(applyUpgradeCard(s, 'chassis-thermal-sink-tower', fullPool)).toBe(true);
     expect(applyUpgradeCard(s, 'ballistics-arc-pylon-beacon', fullPool)).toBe(true);
     expect(applyUpgradeCard(s, 'ballistics-slag-mine-stake', fullPool)).toBe(true);
-    // Fill all 6 highway slots: 2 barricades + 2 thermal sink towers + 2 arc pylons (0 stakes)
+    // Fill all MAX_DEPLOYABLES highway slots: 2 barricades + 2 thermal sink towers + remaining arc pylons (0 stakes)
     expect(s.deployables.filter((d) => d.kind === 'gravity_barricade').length).toBe(2);
     s.deployables.push(
       { id: 9701, kind: 'thermal_sink_tower', x: 180, y: 380, radius: 16, permanent: false, remainingTicks: 600, maxTicks: 600, actionCooldownTicks: 0, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: 1, side: 0 },
       { id: 9702, kind: 'thermal_sink_tower', x: 360, y: 380, radius: 16, permanent: false, remainingTicks: 600, maxTicks: 600, actionCooldownTicks: 0, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: 2, side: 0 },
-      { id: 9703, kind: 'arc_pylon', x: 200, y: 460, radius: 18, permanent: false, remainingTicks: 600, maxTicks: 600, actionCooldownTicks: 90, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: 3, side: 0 },
-      { id: 9704, kind: 'arc_pylon', x: 340, y: 460, radius: 18, permanent: false, remainingTicks: 600, maxTicks: 600, actionCooldownTicks: 90, relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: 4, side: 0 },
     );
+    const pylonFillCount = Math.max(2, MAX_DEPLOYABLES - 4);
+    for (let k = 0; k < pylonFillCount; k += 1) {
+      s.deployables.push({
+        id: 9703 + k,
+        kind: 'arc_pylon',
+        x: 120 + (k % 5) * 65,
+        y: 440 + Math.floor(k / 5) * 40,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 600,
+        maxTicks: 600,
+        actionCooldownTicks: 90,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 3 + k,
+        side: 0,
+      });
+    }
     // Fire past #57's 3.5s spawn timer while keeping heat low so #58 doesn't spawn
     for (let t = 0; t < 260; t += 1) {
       s.turret.heat = 0;
       stepSim(s, { aimX: TURRET_X, aimY: 360, holdFire: t % 15 === 0, throttleTier: 1 });
     }
     expect(s.deployables.filter((d) => d.kind === 'thermal_sink_tower').length).toBe(2);
-    expect(s.deployables.filter((d) => d.kind === 'arc_pylon').length).toBe(2);
+    expect(s.deployables.filter((d) => d.kind === 'arc_pylon').length).toBe(pylonFillCount);
     expect(s.deployables.filter((d) => d.kind === 'slag_mine_stake').length).toBe(0);
   });
 
