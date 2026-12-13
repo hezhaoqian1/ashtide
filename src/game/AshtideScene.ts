@@ -20008,16 +20008,34 @@ export class AshtideScene extends Phaser.Scene {
     this.funnelEarlyDangerCueReportedMask = 0;
     this.funnelOfferCardIdsScratch.length = 0;
     this.onboardingFunnel.onTideStart(this.sim.tide, this.sessionFunnelElapsedMs);
-    const runStartLoadoutCue =
+    const reconciledLoadoutChanges =
       isStressMode || this.isDevJumpMode()
-        ? ''
-        : formatRunStartLoadoutCue(
-            this.reconcilePendingRunStartLoadoutChanges(
-              this.getMetaStore().getState(),
-              launchedTurretId,
-            ),
-            { activeTurretId: launchedTurretId },
+        ? null
+        : this.reconcilePendingRunStartLoadoutChanges(
+            this.getMetaStore().getState(),
+            launchedTurretId,
           );
+    const runStartLoadoutCue =
+      reconciledLoadoutChanges === null
+        ? ''
+        : formatRunStartLoadoutCue(reconciledLoadoutChanges, { activeTurretId: launchedTurretId });
+    let hasNewlyDeployedTurretChange = false;
+    if (
+      reconciledLoadoutChanges !== null &&
+      !this.isMetaPersistenceDisabled() &&
+      this.sim.tide === 1
+    ) {
+      for (let i = 0; i < reconciledLoadoutChanges.length; i += 1) {
+        const change = reconciledLoadoutChanges[i]!;
+        if (
+          (change.kind === 'unlock_turret' || change.kind === 'equip_turret') &&
+          change.id === launchedTurretId
+        ) {
+          hasNewlyDeployedTurretChange = true;
+          break;
+        }
+      }
+    }
     this.pendingRunStartLoadoutChanges = [];
     this.activeRunTurretId = launchedTurretId;
     this.syncA11yToastPosition();
@@ -20252,6 +20270,9 @@ export class AshtideScene extends Phaser.Scene {
       this.touchTracker.resetAllPointers();
     }
     this.onboardingFlow.resetForNewRun();
+    if (hasNewlyDeployedTurretChange) {
+      this.onboardingFlow.triggerNewTurretTip(launchedTurretId);
+    }
     this.coolPadLabel?.setVisible(false);
     this.onboardingStepTagLabel?.setVisible(false);
     this.onboardingPromptLabel?.setVisible(false);
