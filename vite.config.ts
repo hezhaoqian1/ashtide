@@ -122,6 +122,34 @@ export const PHASER_SLIM_MAP = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-map.cjs',
 );
+export const PHASER_SLIM_CANVAS_FEATURES = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-canvas-features.cjs',
+);
+export const PHASER_SLIM_STABLE_SORT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-stable-sort.cjs',
+);
+export const PHASER_SLIM_LIST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-list.cjs',
+);
+export const PHASER_SLIM_LOADER_EVENTS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-loader-events.cjs',
+);
+export const PHASER_SLIM_GET_PHYSICS_PLUGINS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-physics-plugins.cjs',
+);
+export const PHASER_SLIM_CREATE_DOM_CONTAINER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-create-dom-container.cjs',
+);
+export const PHASER_SLIM_GET_BOUNDS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-bounds.cjs',
+);
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
 
@@ -349,6 +377,13 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
   const slimValueToColor = resolveSlimTarget('tools/release/phaser-slim-value-to-color.cjs');
   const slimPostPipeline = resolveSlimTarget('tools/release/phaser-slim-post-pipeline.cjs');
   const slimMap = resolveSlimTarget('tools/release/phaser-slim-map.cjs');
+  const slimCanvasFeatures = resolveSlimTarget('tools/release/phaser-slim-canvas-features.cjs');
+  const slimStableSort = resolveSlimTarget('tools/release/phaser-slim-stable-sort.cjs');
+  const slimList = resolveSlimTarget('tools/release/phaser-slim-list.cjs');
+  const slimLoaderEvents = resolveSlimTarget('tools/release/phaser-slim-loader-events.cjs');
+  const slimGetPhysicsPlugins = resolveSlimTarget('tools/release/phaser-slim-get-physics-plugins.cjs');
+  const slimCreateDomContainer = resolveSlimTarget('tools/release/phaser-slim-create-dom-container.cjs');
+  const slimGetBounds = resolveSlimTarget('tools/release/phaser-slim-get-bounds.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -382,6 +417,13 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
     ['display/color/ValueToColor.js', slimValueToColor],
     ['gameobjects/components/PostPipeline.js', slimPostPipeline],
     ['structs/Map.js', slimMap],
+    ['device/CanvasFeatures.js', slimCanvasFeatures],
+    ['utils/array/StableSort.js', slimStableSort],
+    ['structs/List.js', slimList],
+    ['loader/events/index.js', slimLoaderEvents],
+    ['scene/GetPhysicsPlugins.js', slimGetPhysicsPlugins],
+    ['dom/CreateDOMContainer.js', slimCreateDomContainer],
+    ['gameobjects/components/GetBounds.js', slimGetBounds],
   ]);
 
   function lookupSlimTarget(rawSubpath: string): string | null {

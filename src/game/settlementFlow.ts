@@ -44,6 +44,9 @@ export const RUN_START_LOADOUT_CUE_MAX_WIDTH_PX = 436;
 /** Maximum logical width (px) for each line inside the Settlement "战局复盘" panel. */
 export const SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX = 424;
 
+/** Maximum logical width (px) for the Upgrade hover/long-press detail panel title at 12.5px CJK sizing (`UPGRADE_DETAIL_WRAP_W = 444 - 28`). */
+export const UPGRADE_DETAIL_TITLE_MAX_WIDTH_PX = 416;
+
 export type SettlementRecapHeadlineTone = 'boss_close' | 'defeat_cause' | 'loadout';
 
 export interface SettlementFatalCause {
@@ -158,6 +161,8 @@ export interface RunSettlementViewState {
   readonly isClimaxVictory: boolean;
   /** True when persistent meta save failed on a non-stress run. */
   readonly saveFailed: boolean;
+  /** True when a newer-schema save locks storage read-only on a non-stress run. */
+  readonly futureVersionConflict: boolean;
   readonly titleText: string;
   /** Dramatic climax tagline when `isClimaxVictory` is true; `null` otherwise. */
   readonly climaxSubtitleText: string | null;
@@ -195,6 +200,8 @@ export interface BuildRunSettlementViewInput {
   readonly isClimaxVictory?: boolean;
   /** When true on a non-stress run, surfaces a storage/private-mode save-failure warning in secondaryHintText. */
   readonly saveFailed?: boolean;
+  /** When true on a non-stress run, suppresses unlock/spend prompts and switches hint copy to newer-schema read-only protection. */
+  readonly futureVersionConflict?: boolean;
   /** Optional input for building the "战局复盘" (Run Recap) view beneath the Settlement card. */
   readonly recapInput?: SettlementRunRecapInput | null;
 }
@@ -239,6 +246,13 @@ export interface FormatArmoryBonusSubtextInput {
   readonly perLevelText: string;
   readonly currentValueText: string;
   readonly recommendedReasonTag?: string | null;
+  readonly maxWidthPx?: number;
+}
+
+export interface FormatUpgradeDetailTitleInput {
+  readonly cardName: string;
+  readonly synergyPartnerNames?: readonly string[];
+  readonly sameArchetypeNames?: readonly string[];
   readonly maxWidthPx?: number;
 }
 
@@ -982,13 +996,14 @@ export function buildRunSettlementViewState(
   const newBestBadgeText =
     !input.isStressMode && settlement?.isNewBestTide === true ? '新纪录！' : '';
 
+  const futureVersionConflict = input.futureVersionConflict === true && !input.isStressMode;
   const milestones = input.isStressMode ? null : (input.milestones ?? null);
   const affordableCount = milestones ? sanitizeNonNegInt(milestones.affordableCount) : 0;
-  const hasAffordableUnlock = milestones !== null && affordableCount > 0;
+  const hasAffordableUnlock = !futureVersionConflict && milestones !== null && affordableCount > 0;
 
   let unlockTeaserText = '';
   let unlockProgressRatio = 0;
-  if (milestones !== null) {
+  if (!futureVersionConflict && milestones !== null) {
     const nextTarget = milestones.nextCheapestUnlock ?? null;
     const nextCost = nextTarget !== null ? sanitizeNonNegInt(nextTarget.cost) : 0;
     if (
@@ -1064,6 +1079,7 @@ export function buildRunSettlementViewState(
     roll,
     isClimaxVictory,
     saveFailed,
+    futureVersionConflict,
     titleText: isClimaxVictory
       ? CLIMAX_VICTORY_TITLE_TEXT
       : input.outcome === 'victory'
@@ -1072,17 +1088,21 @@ export function buildRunSettlementViewState(
     climaxSubtitleText: isClimaxVictory ? CLIMAX_VICTORY_SUBTITLE_TEXT : null,
     primaryCtaLabel: input.isStressMode ? '立即重开' : '前往军械库',
     quickRestartCtaLabel: input.isStressMode ? '' : isTouchMode ? '再来一局' : '[R] 再来一局',
-    secondaryHintText: saveFailed
+    secondaryHintText: futureVersionConflict
       ? isTouchMode
-        ? '⚠ 存档写入失败 · 仅留当前会话 · 轻点上方继续'
-        : '⚠ 存档写入失败 · 仅留当前会话 · [Enter/R] 继续'
-      : isTouchMode
-        ? input.isStressMode
-          ? '轻点屏幕任意处重新开局'
-          : '轻点上方「前往军械库」或「再来一局」'
-        : input.isStressMode
-          ? '点击画布或按 R 立即重开'
-          : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
+        ? '⚠ 更新版本存档只读保护 · 请刷新页面或轻点继续'
+        : '⚠ 更新版本存档只读保护 · 请刷新页面 · [Enter/R] 继续'
+      : saveFailed
+        ? isTouchMode
+          ? '⚠ 存档写入失败 · 仅留当前会话 · 轻点上方继续'
+          : '⚠ 存档写入失败 · 仅留当前会话 · [Enter/R] 继续'
+        : isTouchMode
+          ? input.isStressMode
+            ? '轻点屏幕任意处重新开局'
+            : '轻点上方「前往军械库」或「再来一局」'
+          : input.isStressMode
+            ? '点击画布或按 R 立即重开'
+            : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
     ashBreakdownText,
     newBestBadgeText,
     hasAffordableUnlock,
@@ -1337,6 +1357,69 @@ export function formatArmoryBonusSubtext(input: FormatArmoryBonusSubtextInput): 
     return minimalCandidate;
   }
   return standard;
+}
+
+function collectDistinctNonEmptyStrings(source: readonly string[] | undefined): string[] {
+  if (!Array.isArray(source) || source.length === 0) {
+    return [];
+  }
+  const out: string[] = [];
+  for (let i = 0; i < source.length; i += 1) {
+    const raw = source[i];
+    if (typeof raw !== 'string') {
+      continue;
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && !out.includes(trimmed)) {
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+/**
+ * Formats the Upgrade hover/long-press detail panel title (`精确数值 · <卡名>`) and,
+ * when owned build-link partners exist and width permits (`<= 416px` at 12.5px CJK),
+ * appends exact partner card names (`· 协同：...` or T3 onboarding `· 同系：...`).
+ */
+export function formatUpgradeDetailTitle(input: FormatUpgradeDetailTitleInput): string {
+  const safeName = typeof input?.cardName === 'string' ? input.cardName.trim() : '';
+  const base = safeName.length > 0 ? `精确数值 · ${safeName}` : '精确数值';
+  if (!input) {
+    return base;
+  }
+
+  const synergyNames = collectDistinctNonEmptyStrings(input.synergyPartnerNames);
+  const badge = synergyNames.length > 0 ? '协同' : '同系';
+  const partnerNames =
+    synergyNames.length > 0 ? synergyNames : collectDistinctNonEmptyStrings(input.sameArchetypeNames);
+  if (partnerNames.length === 0) {
+    return base;
+  }
+
+  const safeMaxWidthPx =
+    input.maxWidthPx !== undefined && Number.isFinite(input.maxWidthPx) && input.maxWidthPx > 0
+      ? input.maxWidthPx
+      : UPGRADE_DETAIL_TITLE_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
+
+  if (partnerNames.length === 2) {
+    const pairCandidate = `${base} · ${badge}：${partnerNames[0]!} / ${partnerNames[1]!}`;
+    if (estimateCjkTenths(pairCandidate, 125, 71) <= maxWidthTenths) {
+      return pairCandidate;
+    }
+  }
+  if (partnerNames.length >= 2) {
+    const compactMulti = `${base} · ${badge}：${partnerNames[0]!} +${partnerNames.length - 1}`;
+    if (estimateCjkTenths(compactMulti, 125, 71) <= maxWidthTenths) {
+      return compactMulti;
+    }
+  }
+  const singleCandidate = `${base} · ${badge}：${partnerNames[0]!}`;
+  if (estimateCjkTenths(singleCandidate, 125, 71) <= maxWidthTenths) {
+    return singleCandidate;
+  }
+  return base;
 }
 
 /**
