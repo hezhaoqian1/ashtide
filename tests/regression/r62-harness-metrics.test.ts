@@ -6292,6 +6292,25 @@ describe('[R74-7] Desktop-only empty-road tactical RMB discipline vs Mobile touc
         malformedRun.box.mouseEvents.some((e) => e.button === 2 && e.type === 'mousedown'),
         `[R74-7] Invalid maxHeat guard (${tc.label}) must dispatch 0 RMB mousedown events`,
       ).toBe(false);
+
+      const malformedSpecialRun = runSingleCombatDecision({
+        mobile: false,
+        policy: 'tactical',
+        initialTelemetry: makeTelemetrySnapshot({
+          tick: 25,
+          ashers: [],
+          appliedUpgrades: ['chassis-redline-governor'],
+          turret: makeLanceTurret({ heat: tc.heat, maxHeat: tc.maxHeat }),
+        }),
+      });
+      expect(
+        malformedSpecialRun.rmbAfterFrame1,
+        `[R85-4] Invalid maxHeat guard (${tc.label}) with #22 chassis-redline-governor must NOT hold RMB on empty road`,
+      ).toBe(false);
+      expect(
+        malformedSpecialRun.box.mouseEvents.some((e) => e.button === 2 && e.type === 'mousedown'),
+        `[R85-4] Invalid maxHeat guard (${tc.label}) with #22 must dispatch 0 RMB mousedown events`,
+      ).toBe(false);
     }
 
     // 5b. Non-finite heat with valid maxHeat=100 (#501 Audit R2-P1-6 / R3 P1-3): upstream
@@ -9278,7 +9297,7 @@ describe('[R83-1] Mobile empty-road Cool Pad parity with AshtideScene.computeHol
       ).toEqual([[2], []]);
     }
 
-    // Invalid maxHeat on Mobile empty road must never hold COOL_ID=2
+    // Invalid maxHeat on Mobile empty road must never hold COOL_ID=2 (both vanilla and special cards like #22)
     for (const badMaxHeat of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
       const malformedRun = runMultiFrameMobileCombat({
         turretId: 'ashlance',
@@ -9295,6 +9314,23 @@ describe('[R83-1] Mobile empty-road Cool Pad parity with AshtideScene.computeHol
       expect(
         malformedRun.activeTouchesByFrame,
         `[R83-1] Mobile invalid maxHeat=${String(badMaxHeat)} must NOT hold COOL_ID=2 on empty road`,
+      ).toEqual([[]]);
+
+      const malformedSpecialRun = runMultiFrameMobileCombat({
+        turretId: 'ashlance',
+        policy: 'tactical',
+        frames: [
+          makeTelemetrySnapshot({
+            tick: 81,
+            ashers: [],
+            appliedUpgrades: ['chassis-redline-governor'],
+            turret: makeMobileTurret('ashlance', { heat: 50, maxHeat: badMaxHeat }),
+          }),
+        ],
+      });
+      expect(
+        malformedSpecialRun.activeTouchesByFrame,
+        `[R85-4] Mobile invalid maxHeat=${String(badMaxHeat)} with #22 chassis-redline-governor must NOT bypass hasValidHeat or hold COOL_ID=2 on empty road`,
       ).toEqual([[]]);
     }
   });

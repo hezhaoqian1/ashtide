@@ -112,6 +112,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const thermalSink = getAnyKnownCardDef('chassis-thermal-sink-tower')?.ruleHook.effects.find(
     (e) => e.kind === 'thermal_sink_tower_deploy',
   );
+  const shoulderAutocannon = EXPANSION_CARD_BY_ID[
+    'chassis-shoulder-autocannon'
+  ]?.ruleHook.effects.find((e) => e.kind === 'shoulder_autocannon_pair');
+  const twinBeamFilament = getAnyKnownCardDef(
+    'chassis-twin-beam-filament',
+  )?.ruleHook.effects.find((e) => e.kind === 'twin_beam_filament');
   const volatileAshfall = getAnyKnownCardDef('tide-volatile-ashfall')?.ruleHook.effects.find(
     (e) => e.kind === 'volatile_ashfall_tide',
   );
@@ -173,6 +179,28 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     bulwarkActiveVentBarrierCost,
     bulwarkActiveVentMinBarrierRaw,
   );
+  const filamentMinDistRoadUnits =
+    twinBeamFilament?.kind === 'twin_beam_filament' &&
+    Number.isFinite(twinBeamFilament.minDistanceRoadUnits) &&
+    twinBeamFilament.minDistanceRoadUnits > 0
+      ? twinBeamFilament.minDistanceRoadUnits
+      : 40;
+  const filamentMaxDistRoadUnits = Math.max(
+    filamentMinDistRoadUnits,
+    twinBeamFilament?.kind === 'twin_beam_filament' &&
+      Number.isFinite(twinBeamFilament.maxDistanceRoadUnits) &&
+      twinBeamFilament.maxDistanceRoadUnits > 0
+      ? twinBeamFilament.maxDistanceRoadUnits
+      : 220,
+  );
+  const tidereelBlastRadius =
+    typeof TURRET_BY_ID.tidereel?.stats.blastRadius === 'number' &&
+    Number.isFinite(TURRET_BY_ID.tidereel.stats.blastRadius) &&
+    TURRET_BY_ID.tidereel.stats.blastRadius > 0
+      ? TURRET_BY_ID.tidereel.stats.blastRadius
+      : 26;
+  const filamentCorridorBasePx =
+    Math.round(Math.max(7.5, Math.min(18, tidereelBlastRadius * 0.55)) * 1000) / 1000;
   return {
     adrenalineFireRatePer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
@@ -272,6 +300,18 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       cryo?.kind === 'cryo_inversion_redline' ? cryo.passiveCoolMultiplier : 0.9,
     weldDroneBarrierCap:
       weldDrone?.kind === 'weld_drone_bay' ? weldDrone.barrierCap : 24,
+    weldDroneMaxBarrierPerTide:
+      weldDrone?.kind === 'weld_drone_bay' &&
+      Number.isFinite(weldDrone.maxBarrierPerTide) &&
+      weldDrone.maxBarrierPerTide > 0
+        ? weldDrone.maxBarrierPerTide
+        : 24,
+    weldDroneMaxHullRepairPerTide:
+      weldDrone?.kind === 'weld_drone_bay' &&
+      Number.isFinite(weldDrone.maxHullRepairPerTide) &&
+      weldDrone.maxHullRepairPerTide > 0
+        ? weldDrone.maxHullRepairPerTide
+        : 6,
     slagBleedCeaseFireDelaySec:
       slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.ceaseFireDelaySec : 0.25,
     slagBleedBandDepthRoadUnits:
@@ -397,6 +437,33 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       TURRET_BY_ID.cinderlob.stats.blastRadius > 0
         ? TURRET_BY_ID.cinderlob.stats.blastRadius
         : 67,
+    shoulderAutocannonFireRateMult:
+      shoulderAutocannon?.kind === 'shoulder_autocannon_pair' &&
+      Number.isFinite(shoulderAutocannon.mainTurretFireRateMultiplier) &&
+      shoulderAutocannon.mainTurretFireRateMultiplier > 0
+        ? shoulderAutocannon.mainTurretFireRateMultiplier
+        : 0.94,
+    shoulderAutocannonHeatMult:
+      shoulderAutocannon?.kind === 'shoulder_autocannon_pair' &&
+      Number.isFinite(shoulderAutocannon.mainTurretHeatMultiplier) &&
+      shoulderAutocannon.mainTurretHeatMultiplier > 0
+        ? shoulderAutocannon.mainTurretHeatMultiplier
+        : 1.08,
+    thermalSinkMaxHeatMultiplier:
+      thermalSink?.kind === 'thermal_sink_tower_deploy' &&
+      Number.isFinite(thermalSink.maxHeatMultiplier) &&
+      thermalSink.maxHeatMultiplier > 0
+        ? thermalSink.maxHeatMultiplier
+        : 0.85,
+    filamentMinDistRoadUnits,
+    filamentMaxDistRoadUnits,
+    filamentWindowSec:
+      twinBeamFilament?.kind === 'twin_beam_filament' &&
+      Number.isFinite(twinBeamFilament.windowSec) &&
+      twinBeamFilament.windowSec > 0
+        ? twinBeamFilament.windowSec
+        : 1.2,
+    filamentCorridorBasePx,
     turretBaseHeatPerShot,
     turretBaseFireRate,
     turretBaseCoolRate,
@@ -1484,6 +1551,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     botController.bulwarkSlamCooldownUntilTick = -1000;
     botController.bulwarkReactiveAbsorbedAccum = 0;
     botController.prevBulwarkHadSemicircleTarget = false;
+    botController.bulwarkCeaseFireTicks = 0;
+    botController.weldDroneBarrierGrantedInTide = 0;
+    botController.weldDroneHullRepairedInTide = 0;
+    botController.lastLiveTurretHp = -1;
     aimTouchStartSimTick = -1;
     aimTouchStartRenderedFrame = -1;
     if (IS_MOBILE) {
@@ -1610,13 +1681,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const wantHoldFire = Boolean(aimDecision.holdFire || throttleDecision.holdFire);
     const isWarmupFrame = renderedFrames < cfg.warmupFrames;
 
-    // [R74-7 / R77-1 / R83-1] Shared Desktop + Mobile empty-road fire discipline:
-    // AshtideScene.computeHoldFire() hands-free auto-fires whenever neither RMB nor Cool Pad
-    // is held (it never checks touchTracker.isAimPointerActive()), so BOTH Desktop (RMB) and
-    // Mobile (TOUCH_COOL_ID=2) must hold fire during spawn gaps / tide start / invulnerable
-    // Boss walk-in when barrel heat is warm/near-overheat or sensitive empty-road cards
-    // (#07/#21/#22/#25/#26/#49) are active. Includes next-shot overheat headroom, cooling
-    // hysteresis (latch >= 0.68 / unlatch <= 0.56), and truthful botController.lastHoldFire sync.
+    // [R74-7 / R77-1 / R83-1 / R85-4] Shared Desktop + Mobile empty-road cooling posture:
+    // AshtideScene.computeHoldFire() auto-halts firing on an empty road via hasEngageableAsher()
+    // once fireInputBufferMs is inactive, while emptyRoadHold explicitly holds Desktop (RMB) /
+    // Mobile (TOUCH_COOL_ID=2) during spawn gaps / tide start / invulnerable Boss walk-in to flush
+    // residual fireInputBufferMs shots and keep a consistent manual-cool posture for warm/near-overheat
+    // barrels and active cooling/stance cards (#07/#21/#22/#25/#26/#49). Strictly gated by hasValidHeat
+    // (malformed maxHeat <= 0 / NaN / Infinity never latches even with special cards), with next-shot
+    // overheat headroom, cooling hysteresis (latch >= 0.68 / unlatch <= 0.56), and lastHoldFire sync.
     let emptyRoadHold = false;
     if (
       cfg.policy === 'tactical' &&
@@ -1703,7 +1775,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           nextShotThreat = heatRatio + nextShotRatio >= 1.0 - 0.04;
         }
       }
-      if (hasSpecialCard || heatRatio >= 0.68 || nextShotThreat) {
+      if (hasValidHeat && (hasSpecialCard || heatRatio >= 0.68 || nextShotThreat)) {
         emptyRoadHoldLatched = true;
       } else if (emptyRoadHoldLatched && hasValidHeat && heatRatio > 0.56) {
         emptyRoadHoldLatched = true;
@@ -1830,8 +1902,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           }
         }
       }
-      // [R79-4a] Sync Mobile firing suppression strictly with Cool Pad state (live
-      // AshtideScene.computeHoldFire() hands-free auto-fires whenever Cool Pad is not held).
+      // [R79-4a / R85-4] Sync Mobile explicit manual-cool state strictly with Cool Pad:
+      // AshtideScene.computeHoldFire() auto-halts on an empty road via hasEngageableAsher() once
+      // fireInputBufferMs expires, while holding COOL_ID=2 guarantees active manual-cool posture
+      // across residual fireInputBufferMs and sensitive-card cooling/stance windows.
       botController.lastHoldFire = activeTouches.has(TOUCH_COOL_ID);
       return;
     }

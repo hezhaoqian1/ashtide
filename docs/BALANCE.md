@@ -1481,3 +1481,53 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > > 3. **`R59-SYS-4`（`tools/balance/validate.ts:9097`）**：新增 `cross-card slag-plate+salvage:` 监测共抽 `#51 熔壳铸盾炉 + #17 破甲熔炉` 满血白嫖转盾（`+21.6 战中 + +18.0 潮修 = +39.6 未清跨潮盾/潮`，上限 `75% maxHp`）；60 卡全量 CLI **`0 errors / 62 warnings`**（较 Commit 6J `60` 条精准净增 `redline-gov+max-heat` 与 `slag-plate+salvage` 2 条，同时清零 `ashrain` 幽灵误报）。
 > > 4. **`R59-SYS-3` & `Commit 6J` P2 细节收口（`src/data/tunings.ts:29`, `docs/CODEX.md:143`, `tools/balance/validate.ts:7881`, `tools/balance/sim.ts:1179`, `tests/balance-sim.test.ts:4567`）**：同步 `#526 Core Slice Q` `src/sim/upgrades.ts:2716-2721`，在 `tuning-cooling-fins` 文案与 `CODEX.md` 明确「基础热量上限 +2 点（受热容倍率影响）」（对齐 `壁垒加固` 写法）；顺手修正 3 处注释漂移。
 > > 5. **360 局 CLI 技能梯度指纹（无 `sim.ts` 逻辑变更，与 Commit 6J 100% 位级一致，6/6 严格单调）**：`novice 19.2% (15.72T, 36940e9d)` < `tactical 43.6% (19.11T, a50a560e)` < `ace 78.9% (19.89T, b1f78c76)`。
+>
+> ---
+>
+> ## 四十五、Commit 6L（`#07 冷膛首弹` 实机启用 `coldShieldDamageMultiplier: 1.45` + `R60-1/2/3` + `R134-5` + `6K` P2 收口：冷膛破盾机制差异救援、`#03+#16` 有效生命实机对齐、`#51+#14`/`#54+#06` 守卫与 `#58` 塔散热红线奇点）
+>
+> > **背景**：继 `Commit 6K` 零冲突合入 `github/main@459cdf3f (#537)` 且 `@tide-core` `#535 Core Slice R` 解耦 `core-slice-p` 合成基线、`R134` 转交 `R134-5 [P2]`，系统组独立只读 `R60` 四类严审检出 6 项全新真缺陷（4 P1 + 2 P2）。本提交严格先红后绿（`RED_6L_VAL_EXIT=1 & RED_6L_SIM_EXIT=1`、`R60-1` 实测 `223 -> < 60`）一次性落地 `#07` 机制优先救援与全部 `R60-1/2/3` + `R134-5` + `6K` P2 闭环：
+> > 1. **`#07 冷膛首弹` 实机破盾机制激活（`src/data/cards.ts:216-229`, `tools/balance/validate.ts:2181`, `docs/CODEX.md:102,156`）**：
+> >    - 启用 **`coldShieldDamageMultiplier: 1.45`**（`#519 Core Slice P` 已实机接线，仅放大 `<= 28%` 冷膛对护盾伤害，击穿溢出不放大裸血，零裸血膨胀）；同步更新 `cards.ts` 与 `CODEX.md` 1:1 文案，并在 `validate.ts:2181` 新增硬报错守卫（当 `coldShieldDamageMultiplier > 1` 时强制 `ruleChangeSummary` 显式标注精确倍率与护盾词）。
+> > 2. **`R60-1 [P1]` `#03 濒死狂振 + #16 紧急泄压罩` 有效生命实机对齐（`src/data/cards.ts:81,518`, `tools/balance/sim.ts:1183,1561,4767,5481`, `docs/CODEX.md:120,124`）**：
+> >    - 对齐实机 `src/sim/cardsExpansion.ts:9632-9660`（持 `#16` 护罩时以 `effectiveHp = Math.min(effectiveMaxHp, hp + barrier)` 计算 `#03` 缺失耐久，对称作用于射速、产热与反制僵直），补齐 `#03/#16` 双向文案、`CODEX.md` 与 `sim.ts` 对称 `-0.06` 抓牌互斥；并按实测破盾价值与消融证据更新 `sim.ts` 抓牌评分（`#07` 破盾吸引分 `sim.ts:1289`、`#17` `tidereel -0.14` `sim.ts:1577`、`#11` `rapid_stream -0.12` / `pierce_slug -0.06` `sim.ts:1405,1411` 与 `#10` `escalating_lance 0.05` `sim.ts:1379`），保住 `tactical <= 74%`（`73.4%`）、`ace <= 74%`（`73.6%`）与全 6 炮单炮 `<= 82%`。
+> > 3. **`R60-2 [P1]` & `R60-3 [P1]` & `R134-5 [P2]` & `6K P2-1/2/3` 校验器闭环（`tools/balance/validate.ts:9115,9140,9198,9203,9371`, `tests/data-validation.test.ts`）**：
+> >    - **`R60-2`（`validate.ts:9140`）**：新增 `cross-card slag-plate+field-repair:` 监测 `#51 + #14` 掉 1 血后每潮转化 `+32.4` 战中 + `+12.6` 潮修 = **`+45.0`** 未清跨潮盾；
+> >    - **`R60-3`（`validate.ts:9371`）**：新增 `cross-card thermal-shield+blood-surge:` 监测 `#54 + #06` T1 开局 `30 + 30 = 60/潮`（上限 `60`）跨潮盾白嫖超频；
+> >    - **`R134-5`（`validate.ts:9198,9203`）**：将 `#58` 峰值塔平值散热 `+1.8/s`（受 `partnerCoolMult` 永久冷却税缩放，对齐 `#526 Core Slice Q`）折入 `evalRedlineSingularity` T0 冷却，并扩展通用搭档入口至 `partnerHeatMult > 1 || partnerFrMult < 1` 捕获纯降射速搭档（`cinderlob` 实盘 T0net 由 `-20.7%` 精准收敛至 `-23.5%`）；
+> >    - **`6K P2-1/2/3`**：修正 `validate.ts:9115` 注释与 `effectiveCombatBarrier = Math.min(effectivePerTideBarrier, salvageBarrier)` 封顶判断及 `data-validation.test.ts` 4 处描述数字；60 卡全量 CLI **`0 errors / 64 warnings`**（`2 + 62`，较 Commit 6K `62` 条精准净增 `slag-plate+field-repair` 与 `thermal-shield+blood-surge` 2 条）。
+> > 4. **Commit 6L 360 局 CLI 技能梯度实测（`node tools/balance/sim.ts --runs=360 --seed=20261129`, 6/6 严格单调）**：
+> >    - `novice`：**`17.8%`**（均潮 `15.71`，峰值 `185`，指纹 **`7267ad74`**）— `ridgebreaker 3.3% / ashrain 43.3% / cinderlob 8.3% / mawbore 23.3% / ashlance 6.7% / tidereel 21.7%`（较 6K `19.2%` 零膨胀且更诚实反映 `R60-1`）
+> >    - `tactical`：**`46.7%`**（均潮 `18.97`，峰值 `183`，指纹 **`ecc5a096`**，`#07` 挑率 `62.6%` / 胜率 **`50.0%`**，最高挑率 `73.4% <= 74%`）— `ridgebreaker 33.3% / ashrain 48.3% / cinderlob 26.7% / mawbore 73.3% / ashlance 48.3% / tidereel 50.0%`
+> >    - `ace`：**`81.9%`**（均潮 `19.89`，峰值 `179`，指纹 **`0cf282f8`**，最高挑率 `73.6% <= 74%`）— `ridgebreaker 78.3% / ashrain 75.0% / cinderlob 78.3% / mawbore 93.3% / ashlance 78.3% / tidereel 88.3%`
+> >    - **核心改善**：`#07 冷膛首弹` `ace` 360 局选中胜率由 **`70.6% → 79.2%`（`+8.6pp`）**、挑率 `54.9% → 58.2%`；最弱炮 `ashlance` 跃升 **`+10.0pp`（`68.3% → 78.3%`）**、`ridgebreaker +5.0pp`（`73.3% → 78.3%`）；全 6 炮 `ace` 胜率极差由 **`25.0pp` 收窄至 `18.3pp`（全部 `>= 75.0%`）**。
+> > 5. **后半批核心 10 卡消融基线（`Commit 6K` 上实测，`ace`, `SEED=20261213`, `N=16/炮`, Solo / Eq10）**：正收益/强分化 8 张——`#01 三棱折裂 (+9.4pp / +31.3pp)`、`#10 碎壳殉爆 (+3.8pp / +15.0pp)`、`#08 蓄压重发 (+0.0pp / +12.5pp)`、`#17 破甲熔炉 (+1.0pp / +11.5pp，仅 tidereel -12.5pp)`、`#11 滞灰锚索 (+4.2pp / +6.3pp)`、`#19 裂殖悬赏 (-1.6pp / +0.0pp)`、`#15 受创反倾 (+7.8pp / -1.6pp)`、`#04 熔芯泄爆 (+23.4pp / -4.7pp，tidereel +31.3pp)`；待 `Commit 6M` 救援 2 张——`#09 奇偶双膛 (-1.6pp / -9.4pp，R60-4 对盾倒挂)` 与 `#06 催潮赌注 (-1.0pp / -12.5pp，R60-5 AI 控损缺失与 1.46× 重税)`。
+>
+> ---
+>
+> ## 四十六、Commit 6M（`R61-1..4` + `R62-1..5` 12 项跨卡/文案/代价守卫 + `R60-5` `#06 催潮赌注` 控损 AI 救援 + `6L` 4 项 P2 收口与 13 卡抽屉约束实证）
+>
+> > **背景**：继 `Commit 6L` 零冲突合入 `github/main@a11cab25 (#547)`（`#07 冷膛首弹` 实机启用 `1.45×` 破盾后 `ace` 胜率 `+8.6pp`）且两轮独立只读四类严审 `R61`（`1bd40a95`，23 分钟）与 `R62`（`9112c073`，12 分钟）共检出 9 项全新 `[P1]` 真缺陷（含 1 项对 `Commit 6M` 自身 `#54+#02` 满盾买断分支的深度补漏），同时 `Commit 6L` 实测后 10 卡消融确认 `#06 催潮赌注` 仍为全场最弱卡（`Eq10 -15.6pp`）。本提交严格先红后绿（`RED_6M_VAL_EXIT=1 & RED_6M_SIM_EXIT=1 & RED_R62_EXIT=1`，精准复现 `mawbore + #06` `cleanTideClears: 0 → 1` 及全部 12 项校验盲区）一次性闭环：
+> > 1. **`R61-1..4` + `R62-1..5` 校验器 12 项全新守卫与 `6L` P2 收口（`tools/balance/validate.ts`, `tests/data-validation.test.ts`）**：
+> >    - **`R61-1`（`validate.ts:8853`）**：新增 `#40 破壳碎盾弹` 单卡 `shieldDamageEfficiencyMultiplier > 0.88x` 准白嫖破盾税告警（实盘 `0.94x` 且无裸血代价）、`cross-card shatter-breach+cold-bore:` 监测 `#40 (0.94x) × #07 (1.45x) = 1.363x` 对盾代价倒置、`cross-card shatter-breach+salvage:` 监测 `#40 + #17` 碎盾椎体以 `depth=0`（`engine.ts:4439`）二次级联触发 `#17`；
+> >    - **`R61-2`（`validate.ts:9241`）**：新增 `cross-card slag-plate+bulkhead:` 监测共抽 `#51 熔壳铸盾炉 + #53 危壁死守` 构成每潮免死 + 跨潮不清盾的 1 血永生闭环；
+> >    - **`R61-3`（`validate.ts:8198,9649`）**：新增 `cross-card cold-bore+thermal-sink:` 监测共抽 `#07 + #58`（布塔 `>=72%` 落在 `#07` `>48%` 降伤断崖且压缩 `-15% maxHeat` 构成不可触发死陷阱）与 `cross-card cold-bore+furnace:` 监测共抽 `#07 + #24`（`25%` 过热解锁 `<= 28%` 冷膛窗引发解锁瞬间三律+破盾超额核爆）；
+> >    - **`R61-4 + R62-5`（`validate.ts:9594,9607`）**：新增 `cross-card thermal-shield+kill-vent:` 监测共抽 `#54 + #02` 部分买断写入共享 `overheatCycleLockCutUsedSec`（`engine.ts:2413 vs 2503`），并对齐实机 `cardsExpansion.ts:10359,10386-10398` 计入耗尽 2 次免锁后的满 `shieldCap=60`（`2.10s`）买断分支，精准捕获全 5 门共适炮型（`tidereel(100%), ashlance(100%), ridgebreaker(95%), ashrain(81%), cinderlob(50%)`）；
+> >    - **`R62-1`（`validate.ts:2202`）**：新增 `#07 cold_bore_burst` `cardVisualMeta.detailSummary` 悬停文案守卫（监测当前 `cardsExpansion.ts:135` 漏标已启用的 `1.45×` 破盾伤害）；
+> >    - **`R62-2`（`validate.ts:9450,9476`）**：将 `R60-3` `#06` 跨潮盾白嫖守卫泛化至 `#49 蓄盾重轰`（`aegis-discharge+blood-surge`，T1 `14+36=50/潮 > 36`）与 `#59 焊修机蜂坞`（`weld-drone+blood-surge`，过热不清 `24` 盾 + 零暴代价被 `#06 +22%` 伤在全 **6/6** 炮严格倒置至 `1.066x..1.138x`）；
+> >    - **`R62-3`（`validate.ts:9414`）**：新增 `cross-card kiln-draft+terminal-execution:` 监测 `#27 (+0.90 暴伤) + #33 (135% 必暴 + tidereel 回程重置 pierceLeft)` 2 卡红线单击核爆 `> 4.5×`（`ridgebreaker 5.38x / tidereel 6.85x / ashlance 7.37x`）；
+> >    - **`R62-4`（`validate.ts:9509`）**：新增 `cross-card resonance-crater+twin-beam:` 监测 `#38 (>60px 0.82x) + #47 (<30px 0.80x)` 空间落点完全对冲却零互斥的永久直伤陷阱（`ridgebreaker / ashlance / tidereel`）；
+> >    - **`6L` 4 项 P2 细节收口**：补齐 `validate.ts:2192,2194` Unicode `×` 文案兼容、`validate.ts:9189` `engine.ts:3904` 注释行号、`tests/balance-sim.test.ts` `maxHp=100/hp=80` 注释及 `docs/BALANCE.md:1493` 行号；60 卡全量 CLI **`0 errors / 76 warnings`**（较 Commit 6L `64` 条精准净增 `R61` 7 条 + `R62` 5 条共 12 条真实缺陷监测）。
+> > 2. **`R60-5 [P2]` `#06 催潮赌注` 控损 AI 机制保真救援与 `tidereel` 选卡分散（`tools/balance/sim.ts:1132,1169,1232,1376,1919,5894-6004`, `tests/balance-sim.test.ts`）**：
+> >    - 在 `enemyThreatScore` 为持有 `#06`（`1.46×` 破城重税 + `<=8%` 洁净通关连胜赌注）的玩家提升正在咬城、近距吐灰者与逼近触线灰者的打断优先级；当本潮仍保有洁净通关资格（`wagerStillQualified`）时，禁止贪近距蓄势停火（`!wagerStillQualified`）并对可选护罩/冷膛停火窗口叠加 `+110u` 安全净空，真实还原玩家保连胜控损操作；
+> >    - 同步依据实测胜率放松 `returning_blade ace` 对两张高胜率卡 `#02 (95.1% WR, -0.18→-0.06)`、`#03 (81.6% WR, -0.20→-0.10)` 与已改善的 `#06 (-0.14→-0.12)` 的历史压制，并微调 `#10 (-0.14→-0.24)`，使 `tidereel` 全部 14 张卡单炮挑率健康落在 **`61.2%..81.7% <= 82%`**（守稳 `[R5-C3]`）；
+> >    - **实测收益（同种子 `SEED=20261213`, `ace`, `N=16/炮`）**：`#06` Eq10 胜率由 **`-15.6pp` 跃升 `+10.4pp` 至 `-5.2pp`**，Solo 胜率由 `-1.0pp` 翻正至 **`+1.0pp`**（`ashlance -37.5 → -12.5pp [+25.0pp]`、`ashrain +6.3 → +25.0pp [+18.7pp]`、`tidereel -12.5 → +6.3pp [+18.8pp]`、`ridgebreaker -31.3 → -18.8pp [+12.5pp]`）。
+> > 3. **为什么未对 `#07 +tidereel` / `#20 +mawbore` 追加核心池 `excludedTurrets`（13 卡抽屉约束实证）**：
+> >    - 虽然 `@tide-qa` `#543 QA #57` 已完成双状态解耦，但 360 局内存预演实证：核心 20 卡中 `mawbore` 与 `tidereel` 当前各有 `14` 张可用卡（`10` 选均挑率 `71.4%`）；若再排除 1 张降至 `13` 张（均挑率 `10/13 = 76.9%`），将触发抽屉原理导致 `mawbore` 胜率撞穿 `95%` 红线（实测 **`100.0%`**）且单炮挑率冲破 `82%` 红线（`88.1% / 90.0%`）。故坚持**不靠缩小 14 卡池硬排除、而靠真实机制差异与 AI 保真救援**的架构红线。
+> > 4. **Commit 6M 360 局 CLI 技能梯度实测（`node tools/balance/sim.ts --runs=360 --seed=20261129`, 6/6 严格单调）**：
+> >    - `novice`：**`17.8%`**（均潮 `15.71`，峰值 `185`，指纹 **`7267ad74`**）— `ridgebreaker 3.3% / ashrain 43.3% / cinderlob 8.3% / mawbore 23.3% / ashlance 6.7% / tidereel 21.7%`
+> >    - `tactical`：**`48.1%`**（均潮 `18.93`，峰值 `183`，指纹 **`cf6c3e63`**，最高挑率 **`71.9% <= 74%`**）— `ridgebreaker 30.0% / ashrain 61.7% / cinderlob 30.0% / mawbore 68.3% / ashlance 46.7% / tidereel 51.7%`
+> >    - `ace`：**`81.7%`**（均潮 `19.89`，峰值 `178`，指纹 **`7f213870`**，最高挑率 **`73.2% <= 74%`**，**6 炮胜率极差收窄至 `16.7pp`（`75.0%..91.7%`）**，`#06` 选中胜率 **`83.4%`**，`#07` 选中胜率 **`80.0%`**）— `ridgebreaker 81.7% / ashrain 75.0% / cinderlob 75.0% / mawbore 91.7% / ashlance 81.7% / tidereel 85.0%`
+> > 5. **Post-6L/6M 核心 10 卡消融复检（`ace`, `SEED=20261213`, `N=16/炮`, Eq10）**：正收益/中性 4 张——`#03 濒死狂振 (+2.5pp)`、`#12 远界惯性 (+2.1pp)`、`#17 破甲熔炉 (+2.1pp)`、`#20 薄壳死斗 (0.0pp)`；健康/改善中 4 张——`#09 奇偶双膛 (-4.7pp，R60-4 对盾倒挂已提跨组机制方案)`、`#06 催潮赌注 (-15.6pp → -5.2pp [+10.4pp]，Solo +1.0pp)`、`#14 静默自修 (-8.3pp)`、`#07 冷膛首弹 (-11.3pp @ T1 强制，主因 tidereel -25pp，360 局 ace 选中胜率已达 80.0%)`；条件强分化/互斥约束 2 张——`#16 紧急泄压罩 (-11.5pp，主因 tidereel 强制拿 #16 挤掉专属强势互斥卡 #04 熔芯泄爆)`、`#13 剥蚀护板 (-12.5pp，测试锁 maxHpMultiplier<=0.90 下的高风险防漏定位)`。
+>
+

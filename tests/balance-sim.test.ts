@@ -10663,6 +10663,15 @@ describe('Headless balance simulator', () => {
         speed: 10,
         contactDamage: 0,
       };
+      const unboostedColdCard: UpgradeCardDef = {
+        ...coldBoreCard,
+        ruleHook: {
+          ...coldBoreCard.ruleHook,
+          effects: coldBoreCard.ruleHook.effects.map((e) =>
+            e.kind === 'cold_bore_burst' ? { ...e, coldShieldDamageMultiplier: 1.0 } : e,
+          ),
+        },
+      };
       const boostedColdCard: UpgradeCardDef = {
         ...coldBoreCard,
         ruleHook: {
@@ -10697,7 +10706,7 @@ describe('Headless balance simulator', () => {
           startingCardIds: [coldBoreCard.id],
           enableDraft: false,
         });
-      const baseShieldRun = runShieldProbe(shieldMob, coldBoreCard);
+      const baseShieldRun = runShieldProbe(shieldMob, unboostedColdCard);
       const boostShieldRun = runShieldProbe(shieldMob, boostedColdCard);
       const boostHpRun = runShieldProbe(hpMob, boostedColdCard);
       expect(baseShieldRun.telemetry.shotsFired).toBe(2);
@@ -11750,6 +11759,237 @@ describe('Headless balance simulator', () => {
         noSuicideRes.telemetry.overheats,
         '[#16 AI] tidereel holding manual_vent_barrier must feather instead of blasting Tier 3 into self-burn overheat',
       ).toBe(0);
+    });
+
+    it('[Commit 6L] live #07 cold_bore_burst (coldShieldDamageMultiplier=1.45) shatters 210 shield in 1 cold shot without inflating unshielded HP damage', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const coldBoreCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+      const slagBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+      const probeTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          fireRate: 1.0,
+          heatPerShot: 1,
+          coolPerSec: 100,
+          critChance: 0,
+          armorShred: 1.0,
+          pierce: 1,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 1000,
+        },
+      };
+      // Live #07 coldDamageMultiplier=1.49, coldShieldDamageMultiplier=1.45 -> 149 * 1.45 = 216.05 > 210 shield (1 shot),
+      // while bare HP stays strictly 149 < 210 (2 shots -> zero unshielded stat-stick inflation).
+      const shielded210: AshlingDef = {
+        ...slagBase,
+        hp: 1,
+        shield: 210,
+        shieldDamageReduction: 0,
+        armorHardness: 0,
+        speed: 10,
+        contactDamage: 0,
+      };
+      const bare210: AshlingDef = {
+        ...slagBase,
+        hp: 210,
+        shield: 0,
+        shieldDamageReduction: 0,
+        armorHardness: 0,
+        speed: 10,
+        contactDamage: 0,
+      };
+      const runProbe = (mob: AshlingDef, label: string) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ashrain' ? probeTurret : t)),
+            ashlings: ASHLINGS.map((a) => (a.id === 'slag-carapace' ? mob : a)),
+            tides: [
+              {
+                tideNumber: 1,
+                label,
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: 'slag-carapace', count: 1, startDelaySec: 0, intervalSec: 1 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashrain',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: [coldBoreCard.id],
+          enableDraft: false,
+        });
+      const shieldRun = runProbe(shielded210, '第1潮·6L冷膛1.45x实机破盾验真');
+      const bareRun = runProbe(bare210, '第1潮·6L冷膛裸血零膨胀验真');
+      expect(
+        shieldRun.telemetry.shotsFired,
+        '[Commit 6L] live #07 (1.45x shield mult) must shatter 210 shield + kill 1-HP mob in 1 cold shot (149*1.45=216.05 > 210)',
+      ).toBe(1);
+      expect(
+        bareRun.telemetry.shotsFired,
+        '[Commit 6L] live #07 must NOT inflate unshielded 210-HP damage (149 < 210 -> still 2 shots)',
+      ).toBe(2);
+
+      // [Commit 6L / R60-1] #03 + #16 barrier counts toward #03 effective HP matching live src/sim/cardsExpansion.ts:9632-9660
+      // Setup: 2-tide run with synthetic ridgebreaker (maxHp=100, tideClearRepair=0).
+      // Tide 1: fast weak melee hits for 20 hull dmg -> hp=80 (20% missing), turret arms & cools #16 -> earns barrier=20 (effectiveHp = min(100, 80+20) = 100 -> 0 missing!).
+      // Tide 2: barrier=20 carries across tide while hp=80; with a slow non-attacking target, overdriveActiveTicks must stay 0 during Tide 2!
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const card03 = UPGRADE_CARDS.find((c) => c.id === 'survival-redline-adrenaline')!;
+      const card16 = UPGRADE_CARDS.find((c) => c.id === 'survival-emergency-purge-shield')!;
+      const r60Turret: TurretDef = {
+        ...ridgeBase,
+        hull: { maxHp: 100, tideClearRepair: 0 },
+        stats: {
+          ...ridgeBase.stats,
+          damage: 100,
+          fireRate: 1.0,
+          heatPerShot: 35, // 2 shots push heat >= 55% (arms #16) without overheating; tide clear grants barrier=20
+          coolPerSec: 12,
+          critChance: 0,
+          armorShred: 1.0,
+          pierce: 1,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 1000,
+        },
+      };
+      const nipperBase = ASHLINGS.find((a) => a.archetype === 'crawler')!;
+      const nipper: AshlingDef = {
+        ...nipperBase,
+        hp: 250, // reaches wall at ~0.2s, bites once at ~0.7s (attackCooldownSec*0.5=0.5s) dealing exact 20 hull dmg (hp=80), dies before 2nd bite
+        shield: 0,
+        shieldDamageReduction: 0,
+        armorHardness: 0,
+        speed: 4000,
+        contactDamage: 20,
+        attackCooldownSec: 1.0,
+      };
+      const slowDummy: AshlingDef = {
+        ...slagBase,
+        hp: 1000, // needs 10 shots (10s) at base fireRate=1.0; if #16 barrier=20 counts toward #03 effectiveHp=min(100,80+20)=100, zero overdrive ticks in Tide 2!
+        shield: 0,
+        shieldDamageReduction: 0,
+        armorHardness: 0,
+        speed: 1,
+        contactDamage: 0,
+        attackCooldownSec: 10,
+      };
+      const run03And16 = (withBarrier: boolean) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? r60Turret : t)),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === nipperBase.id ? nipper : a.id === 'slag-carapace' ? slowDummy : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·R60-1掉血20并获20护罩',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: nipperBase.id, count: 1, startDelaySec: 0, intervalSec: 1 }],
+              },
+              {
+                tideNumber: 2,
+                label: '第2潮·R60-1护罩抵消濒死有效生命验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: 'slag-carapace', count: 1, startDelaySec: 0, intervalSec: 1 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ridgebreaker',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: withBarrier ? [card03.id, card16.id] : [card03.id],
+          enableDraft: false,
+        });
+      const r60Without16 = run03And16(false);
+      const r60With16 = run03And16(true);
+      expect(r60With16.telemetry.ventBarriersEarned).toBeGreaterThanOrEqual(1);
+      expect(r60Without16.telemetry.overdriveActiveTicks).toBeGreaterThan(200);
+      expect(
+        r60With16.telemetry.overdriveActiveTicks,
+        '[R60-1] when #16 barrier=20 offsets 20 missing HP (effectiveHp=min(100,80+20)=100), Tide 2 must NOT accumulate #03 overdrive ticks',
+      ).toBeLessThan(60);
+    });
+
+    it('[Commit 6M / R60-5] #06 tide-blood-surge ace AI suppresses greedy close-range hold while clean-clear wager is alive to avoid needless breach', () => {
+      const mawBase = TURRETS.find((t) => t.id === 'mawbore')!;
+      const card06 = UPGRADE_CARDS.find((c) => c.id === 'tide-blood-surge')!;
+      const crawlerBase = ASHLINGS.find((a) => a.archetype === 'crawler')!;
+      // Fast melee crawler that dies if mawbore starts firing immediately instead of waiting for optimalRangeMax*1.1 close-range hold!
+      // Without wager-aware AI, mawbore holds fire until x <= ~315u, letting the fast tanky crawler reach x=0 and deal a wager-breaking breach!
+      const mawProbe: TurretDef = {
+        ...mawBase,
+        hull: { maxHp: 120, tideClearRepair: 0 },
+        stats: {
+          ...mawBase.stats,
+          damage: 25,
+          projectileCount: 4, // farRangeDamageMult=0.60 -> 60 dmg/shot at long range, 100 dmg/shot close
+          fireRate: 2.0,
+          heatPerShot: 5,
+          coolPerSec: 100,
+          critChance: 0,
+          armorShred: 1.0,
+          pierce: 1,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 900,
+        },
+      };
+      const rushRunner: AshlingDef = {
+        ...crawlerBase,
+        hp: 420, // dies in 7 far shots (3.5s) if firing from x=760 (travel 760/210=3.62s -> killed cleanly before wall!),
+        // but if mawbore holds fire until x<=315 (travel 315/210=1.5s -> only 3 shots=300 dmg -> reaches wall & breaches!)
+        shield: 0,
+        shieldDamageReduction: 0,
+        armorHardness: 0,
+        speed: 210,
+        contactDamage: 15,
+        attackCooldownSec: 0.2,
+      };
+      const wagerRun = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'mawbore' ? mawProbe : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === crawlerBase.id ? rushRunner : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R60-5催潮赌注禁贪近停火验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: crawlerBase.id, count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'mawbore',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [card06.id],
+        enableDraft: false,
+      });
+      expect(
+        wagerRun.telemetry.cleanTideClears,
+        '[R60-5] mawbore holding #06 blood-surge must fire early instead of greedy close-range hold to preserve clean-clear wager',
+      ).toBe(1);
     });
   });
 });

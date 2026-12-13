@@ -42,8 +42,9 @@ export const DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS = 340;
 
 const DAMAGE_TAIL_FADE_START_NORMAL = DEFAULT_FEEL_CONFIG.damageNumbers.fadeOutStartRatio;
 const DAMAGE_TAIL_FADE_START_CRIT = clamp01(DAMAGE_TAIL_FADE_START_NORMAL + 0.03);
-const DAMAGE_TAIL_FADE_EXTRA_EXP = 0.85;
-const DAMAGE_TAIL_FADE_CUTOFF_ALPHA = 0.16;
+const DAMAGE_TAIL_FADE_EXTRA_EXP_NON_CRIT = 0.5;
+const DAMAGE_TAIL_FADE_EXTRA_EXP_CRIT = 0.85;
+const DAMAGE_TAIL_FADE_CUTOFF_ALPHA = 0.26;
 const DAMAGE_TAIL_FADE_CUTOFF_ALPHA_CRIT = 0.32;
 const CRIT_PLATE_INTERIOR_FADE_END_ALPHA = 0.65;
 const CRIT_PLATE_INTERIOR_FADE_START_ALPHA = 0.75;
@@ -79,9 +80,9 @@ function hasValidWebGLTexture(
 
 /**
  * Shapes combat damage-number tail alpha strictly within the final fadeout tail
- * (`progress > fadeStart`), steepening `(1 - tailT)` to `~1.85` power and snapping
- * cleanly to `0` below `0.16` (`0.32` for crit plates/tabs) so fading popups vanish
- * crisply instead of lingering as muddy low-contrast dark-brown ghosts over asphalt.
+ * (`progress > fadeStart`), using a gentler `1.5` power and `0.26` crisp snap cutoff for
+ * non-crit popups (lifting `580/680` glance opacity while vanishing muddy `0.16..0.25` ghosts)
+ * and preserving `1.85` power with `0.32` cutoff for crit plates/tabs.
  * Hold-window (`progress <= fadeStart`) and non-aging synthetic items preserve linear `rawAlpha`.
  */
 export function resolveCrispDamageNumberAlpha(
@@ -105,7 +106,9 @@ export function resolveCrispDamageNumberAlpha(
     return safeAlpha;
   }
   const tailT = clamp01((progress - fadeStart) / (1 - fadeStart));
-  const shaped = safeAlpha * Math.pow(1 - tailT, DAMAGE_TAIL_FADE_EXTRA_EXP);
+  const extraExp =
+    tier === 'crit' ? DAMAGE_TAIL_FADE_EXTRA_EXP_CRIT : DAMAGE_TAIL_FADE_EXTRA_EXP_NON_CRIT;
+  const shaped = safeAlpha * Math.pow(1 - tailT, extraExp);
   const cutoff = tier === 'crit' ? DAMAGE_TAIL_FADE_CUTOFF_ALPHA_CRIT : DAMAGE_TAIL_FADE_CUTOFF_ALPHA;
   return shaped < cutoff ? 0 : clamp01(shaped);
 }
@@ -263,7 +266,7 @@ function setPhaserTextResolutionFieldsOnly(
 }
 
 const CRIT_BADGE_LOGICAL_W = 34;
-const CRIT_BADGE_LOGICAL_H = 14;
+const CRIT_BADGE_LOGICAL_H = 16;
 const CRIT_BADGE_TEX_PREFIX = 'ashtide-crit-badge-r';
 const MAX_TIER_METRICS_CACHE_ENTRIES = 64;
 
@@ -318,7 +321,7 @@ function ensureBakedCritBadgeTexture(
   ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('暴击', (CRIT_BADGE_LOGICAL_W * resolution) * 0.5, (CRIT_BADGE_LOGICAL_H * resolution) * 0.54);
+  ctx.fillText('暴击', (CRIT_BADGE_LOGICAL_W * resolution) * 0.5, (CRIT_BADGE_LOGICAL_H * resolution) * 0.52);
   canvasTex?.refresh?.();
   return { key, created: true };
 }
@@ -2345,7 +2348,7 @@ export class PhaserDamageNumberRenderer {
 
     const tabLeft = -halfW + 3;
     const tabRight = -halfW + 39;
-    const tabTop = -halfH - 11;
+    const tabTop = -halfH - 13;
     const tabBottom = -halfH + 1.5;
     const interiorScale = resolveCritPlateInteriorFillScale(alpha);
 
@@ -2562,7 +2565,7 @@ export class PhaserDamageNumberRenderer {
         buf[5] = tabBottom;
         buf[6] = tabLeft;
         buf[7] = tabBottom;
-        fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, COLOR_CRIT_ACCENT, 0.96 * alpha);
+        const tabDrawn = fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, COLOR_CRIT_ACCENT, 0.96 * alpha);
 
         projectLocal(cx, cy, tabLeft + 3, tabTop, cos, sin, scale, this.ptA);
         projectLocal(cx, cy, tabRight, tabTop, cos, sin, scale, this.ptB);
@@ -2572,7 +2575,7 @@ export class PhaserDamageNumberRenderer {
           cx,
           cy,
           (tabLeft + tabRight) * 0.5,
-          (tabTop + tabBottom) * 0.5,
+          (tabTop + tabBottom) * 0.5 + (badgeSlot.isBakedImage ? 0 : 0.4),
           cos,
           sin,
           scale,
@@ -2580,28 +2583,33 @@ export class PhaserDamageNumberRenderer {
         );
         const bx = this.ptScratch.x;
         const by = this.ptScratch.y;
-        const badgeScale = badgeSlot.isBakedImage ? scale / badgeSlot.appliedResolution : scale;
-        const badgeObj = badgeSlot.obj;
-        if (badgeSlot.lastX !== bx || badgeSlot.lastY !== by) {
-          badgeObj.setPosition(bx, by);
-          badgeSlot.lastX = bx;
-          badgeSlot.lastY = by;
-        }
-        if (badgeSlot.lastRotation !== tiltRad) {
-          badgeObj.setRotation(tiltRad);
-          badgeSlot.lastRotation = tiltRad;
-        }
-        if (badgeSlot.lastScale !== badgeScale) {
-          badgeObj.setScale(badgeScale);
-          badgeSlot.lastScale = badgeScale;
-        }
-        if (badgeSlot.lastAlpha !== alpha) {
-          badgeObj.setAlpha(alpha);
-          badgeSlot.lastAlpha = alpha;
-        }
-        if (!badgeSlot.visible) {
-          badgeObj.setVisible(true);
-          badgeSlot.visible = true;
+        if (tabDrawn && isSafeCoord(bx) && isSafeCoord(by)) {
+          const badgeScale = badgeSlot.isBakedImage ? scale / badgeSlot.appliedResolution : scale;
+          const badgeObj = badgeSlot.obj;
+          if (badgeSlot.lastX !== bx || badgeSlot.lastY !== by) {
+            badgeObj.setPosition(bx, by);
+            badgeSlot.lastX = bx;
+            badgeSlot.lastY = by;
+          }
+          if (badgeSlot.lastRotation !== tiltRad) {
+            badgeObj.setRotation(tiltRad);
+            badgeSlot.lastRotation = tiltRad;
+          }
+          if (badgeSlot.lastScale !== badgeScale) {
+            badgeObj.setScale(badgeScale);
+            badgeSlot.lastScale = badgeScale;
+          }
+          if (badgeSlot.lastAlpha !== alpha) {
+            badgeObj.setAlpha(alpha);
+            badgeSlot.lastAlpha = alpha;
+          }
+          if (!badgeSlot.visible) {
+            badgeObj.setVisible(true);
+            badgeSlot.visible = true;
+          }
+        } else if (badgeSlot.visible) {
+          badgeSlot.obj.setVisible(false);
+          badgeSlot.visible = false;
         }
       } else if (badgeSlot.visible) {
         badgeSlot.obj.setVisible(false);
