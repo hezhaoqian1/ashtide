@@ -1918,6 +1918,48 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
       const winCanvas: Record<string, unknown> = {};
       runInContext(WEBGL_TELEMETRY_PRELOAD_SCRIPT, createContext({ window: winCanvas, Object }));
       expect(winCanvas['__ASHTIDE_BENCH_GL__']).toEqual({ shaders: 0, programs: 0, ready: true });
+
+      // 5) [Audit R143 #4] Malformed / missing / non-function / throwing WebGL prototype properties MUST mark ready=false (fail-closed)
+      const MissingProtoGL = function () {};
+      MissingProtoGL.prototype = null as unknown as object;
+      const winMissingProto: Record<string, unknown> = { WebGLRenderingContext: MissingProtoGL };
+      runInContext(WEBGL_TELEMETRY_PRELOAD_SCRIPT, createContext({ window: winMissingProto, Object }));
+      expect(winMissingProto['__ASHTIDE_BENCH_GL__']).toEqual({ shaders: 0, programs: 0, ready: false });
+
+      class IncompleteGL {
+        createShader() {
+          return { s: 1 };
+        }
+        // missing createProgram
+      }
+      const winIncomplete: Record<string, unknown> = { WebGLRenderingContext: IncompleteGL };
+      runInContext(WEBGL_TELEMETRY_PRELOAD_SCRIPT, createContext({ window: winIncomplete, Object }));
+      expect(winIncomplete['__ASHTIDE_BENCH_GL__']).toEqual({ shaders: 0, programs: 0, ready: false });
+
+      class NonFnGL {
+        createShader = 'not-a-fn';
+        createProgram() {
+          return { p: 1 };
+        }
+      }
+      (NonFnGL.prototype as unknown as Record<string, unknown>)['createShader'] = 123;
+      const winNonFn: Record<string, unknown> = { WebGLRenderingContext: NonFnGL };
+      runInContext(WEBGL_TELEMETRY_PRELOAD_SCRIPT, createContext({ window: winNonFn, Object }));
+      expect(winNonFn['__ASHTIDE_BENCH_GL__']).toEqual({ shaders: 0, programs: 0, ready: false });
+
+      const ThrowingGetterGL = function () {};
+      Object.defineProperty(ThrowingGetterGL.prototype, 'createShader', {
+        get() {
+          throw new TypeError('Illegal invocation');
+        },
+        configurable: true,
+      });
+      (ThrowingGetterGL.prototype as Record<string, unknown>)['createProgram'] = () => ({ p: 1 });
+      const winThrowGetter: Record<string, unknown> = { WebGLRenderingContext: ThrowingGetterGL };
+      expect(() =>
+        runInContext(WEBGL_TELEMETRY_PRELOAD_SCRIPT, createContext({ window: winThrowGetter, Object })),
+      ).not.toThrow();
+      expect(winThrowGetter['__ASHTIDE_BENCH_GL__']).toEqual({ shaders: 0, programs: 0, ready: false });
     });
 
     it('evaluates FINAL_METRICS_EXPRESSION fail-closed (null instead of 0 when telemetry is missing, unready, or corrupted)', () => {
@@ -1983,6 +2025,18 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
           maxWebglPrograms: 0,
           webglPrograms: 0,
           webglShaders: 0,
+          renderer: 'canvas',
+          rendererKind: 'canvas',
+        }),
+      ).toBeNull();
+      expect(
+        evaluateWebglProgramBudget({
+          runIndex: 1,
+          maxWebglPrograms: 1,
+          webglPrograms: 0,
+          webglShaders: 0,
+          renderer: 'canvas',
+          rendererKind: 'canvas',
         }),
       ).toBeNull();
       expect(
@@ -1991,8 +2045,29 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
           maxWebglPrograms: 1,
           webglPrograms: 1,
           webglShaders: 2,
+          renderer: 'auto',
+          rendererKind: 'webgl',
         }),
       ).toBeNull();
+      // [Audit R143 #1] Fail-closed when maxWebglPrograms >= 1 and auto mode falls back to Canvas2D (0 programs)
+      expect(
+        evaluateWebglProgramBudget({
+          runIndex: 1,
+          maxWebglPrograms: 1,
+          webglPrograms: 0,
+          webglShaders: 0,
+        }),
+      ).toContain('expected >= 1 WebGL program');
+      expect(
+        evaluateWebglProgramBudget({
+          runIndex: 1,
+          maxWebglPrograms: 1,
+          webglPrograms: 0,
+          webglShaders: 0,
+          renderer: 'auto',
+          rendererKind: 'canvas',
+        }),
+      ).toContain('expected WebGL renderer');
       expect(
         evaluateWebglProgramBudget({
           runIndex: 2,

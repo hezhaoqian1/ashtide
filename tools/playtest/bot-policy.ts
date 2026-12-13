@@ -183,6 +183,8 @@ export interface BotCardConstants {
   readonly railCorridorMutualYBandPx?: number;
   readonly shatterBreachConeLengthPx?: number;
   readonly shatterBreachConeHalfAngleDeg?: number;
+  readonly narrowChokeSpawnWidthMult?: number;
+  readonly narrowChokeEnemyHpMult?: number;
   readonly turretBaseHeatPerShot?: Readonly<Record<string, number>>;
   readonly turretBaseFireRate?: Readonly<Record<string, number>>;
   readonly turretBaseCoolRate?: Readonly<Record<string, number>>;
@@ -1009,8 +1011,22 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   const SHATTER_BREACH_CONE_COS_HALF = Math.cos(
     (SHATTER_BREACH_CONE_HALF_ANGLE_DEG * Math.PI) / 180,
   );
+  // [R91-2] #18 tide-narrow-choke dynamic SSOT geometry & HP multipliers (0.56x spawn width, 1.13x enemy HP)
+  const NARROW_CHOKE_SPAWN_WIDTH_MULT =
+    typeof cardConstants?.narrowChokeSpawnWidthMult === 'number' &&
+    Number.isFinite(cardConstants.narrowChokeSpawnWidthMult) &&
+    cardConstants.narrowChokeSpawnWidthMult > 0
+      ? Math.min(1, Math.max(0.25, cardConstants.narrowChokeSpawnWidthMult))
+      : 0.56;
+  const NARROW_CHOKE_ENEMY_HP_MULT =
+    typeof cardConstants?.narrowChokeEnemyHpMult === 'number' &&
+    Number.isFinite(cardConstants.narrowChokeEnemyHpMult) &&
+    cardConstants.narrowChokeEnemyHpMult > 0
+      ? Math.min(2, Math.max(1, cardConstants.narrowChokeEnemyHpMult))
+      : 1.13;
   const TURRET_POS = { x: TURRET_X, y: TURRET_Y };
   const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set<number>();
+  const EMPTY_NUMBER_MAP: ReadonlyMap<number, number> = new Map<number, number>();
   // [R47-A / R49-2 / R51-1 / R54-2 / Q9 / Batch4] Dynamic SSOT symmetric card conflicts (exclusiveGroup + conflictsWithCardIds),
   // synced 1:1 with ALL_UPGRADE_CARDS + BATCH3A/3B + BATCH4B1/4B2/4A1 (60 cards).
   const DEFAULT_CARD_CONFLICTS: Readonly<Record<string, readonly string[]>> = {
@@ -2405,6 +2421,59 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     return flankHusks;
   }
 
+  // [R92-1] T20 Ashencrown P2/P3 escort-kill true-damage backlash (src/sim/tidebringer.ts:845-903):
+  // P2 ash-warder rebounds 12% maxHp, P2 fissure-husk rebounds 5% maxHp, P3 summoned escorts rebound 7% maxHp.
+  // Only active when an engageable (non-entering, non-transitioning) P2/P3 Ashencrown is on the field
+  // and no urgent non-Boss defense-line threat demands immediate interception.
+  function findAshencrownBacklashEscortMap(
+    engageable: readonly TelemetryAsherSnapshot[],
+  ): ReadonlyMap<number, number> {
+    let ashencrown: TelemetryAsherSnapshot | null = null;
+    const scorchUrgentY = SCORCH_WAKE_NEAR_DEATH_MIN_Y - 20;
+    for (let i = 0; i < engageable.length; i += 1) {
+      const a = engageable[i]!;
+      if (!a.isBoss) {
+        if (
+          a.simY >= 640 ||
+          (a.kind === 'flare-skitter' && a.simY >= 480) ||
+          (isKilnRamEnraged(a) && a.simY >= 540) ||
+          (isScorchWakeEliteAsher(a) && a.simY >= scorchUrgentY)
+        ) {
+          return EMPTY_NUMBER_MAP;
+        }
+      } else if (
+        ashencrown === null &&
+        isAshencrownSnapshot(a) &&
+        a.shieldTetherActive !== true &&
+        (a.formIndex === 2 || a.formIndex === 3)
+      ) {
+        ashencrown = a;
+      }
+    }
+    if (ashencrown === null) {
+      return EMPTY_NUMBER_MAP;
+    }
+    const map = new Map<number, number>();
+    for (let i = 0; i < engageable.length; i += 1) {
+      const a = engageable[i]!;
+      if (
+        !a.isBoss &&
+        typeof a.summonerBossId === 'number' &&
+        Number.isFinite(a.summonerBossId) &&
+        a.summonerBossId === ashencrown.id
+      ) {
+        const ratio =
+          ashencrown.formIndex === 2
+            ? a.kind === 'fissure-husk'
+              ? 0.05
+              : 0.12
+            : 0.07;
+        map.set(a.id, ratio);
+      }
+    }
+    return map.size > 0 ? map : EMPTY_NUMBER_MAP;
+  }
+
   function clampPointAlongRay(
     dx: number,
     dy: number,
@@ -2490,10 +2559,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const dx = other.simX - target.simX;
       const dy = other.simY - target.simY;
       const dist = Math.hypot(dx, dy);
-      if (dist > SHATTER_BREACH_CONE_LENGTH_PX + 1e-9) {
+      const otherRadius = Number.isFinite(other.radius) ? clamp(other.radius, 0, 200) : 0;
+      if (dist > SHATTER_BREACH_CONE_LENGTH_PX + otherRadius + 1e-9) {
         continue;
       }
-      if (dist > 1e-6 && dx * coneUx + dy * coneUy < dist * SHATTER_BREACH_CONE_COS_HALF - 1e-9) {
+      if (
+        dist > otherRadius + 1e-9 &&
+        dx * coneUx + dy * coneUy < dist * SHATTER_BREACH_CONE_COS_HALF - 1e-9
+      ) {
         continue;
       }
       count += 1;
@@ -2727,6 +2800,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       readonly mutualIds: ReadonlySet<number>;
     } = { active: false, committedSide: 0, midX: RAIL_CORRIDOR_MID_X, mutualIds: EMPTY_NUMBER_SET },
     coldBoreShieldBonusRatio = 0,
+    ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
   ): BotAimDecision {
     const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
@@ -2758,6 +2832,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           a.kind === 'scorch-hexer' ||
           a.kind === 'ash-warder' ||
           a.kind === 'flare-skitter' ||
+          ashencrownBacklashMap.has(a.id) ||
           a.isBoss
         ) {
           hasPriorityRangedOrBoss = true;
@@ -2866,9 +2941,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (isCommittedMutualTarget(a, railPlan)) {
         score += Math.max(115, RAIL_CORRIDOR_MUTUAL_Y_BAND_PX * 1.6);
       }
+      const ashenBacklashRatio = ashencrownBacklashMap.get(a.id) ?? 0;
+      if (ashenBacklashRatio > 0) {
+        score += 650 + ashenBacklashRatio * 2000;
+      }
       if (
         hasTrenchBaffle &&
         !a.isBoss &&
+        ashenBacklashRatio <= 0 &&
         a.kind !== 'ember-spitter' &&
         a.kind !== 'scorch-hexer' &&
         !isSpecialUrgent &&
@@ -2983,6 +3063,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       readonly mutualIds: ReadonlySet<number>;
     } = { active: false, committedSide: 0, midX: RAIL_CORRIDOR_MID_X, mutualIds: EMPTY_NUMBER_SET },
     coldBoreShieldBonusRatio = 0,
+    ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
   ): BotAimDecision {
     // [R33-3 / R39-4 / R82-1] #37 scorch-fuel-air shrinks live SSOT cinderlob mortar blast radius (67 * 0.95 = 63.65px)
     const BLAST_RADIUS = hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')
@@ -3022,12 +3103,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         isScorchWakeEliteAsher(a) && a.simY >= SCORCH_WAKE_NEAR_DEATH_MIN_Y - 120;
       const isNearScorchWake =
         isScorchWakeEliteAsher(a) && a.simY >= SCORCH_WAKE_NEAR_DEATH_MIN_Y - 20;
+      const isUrgentBreach =
+        !a.isBoss && (hasTrenchBaffle ? a.simY >= 680 || py >= 690 : a.simY >= 640);
       isUrgentSkitterFlags.push(isUrgentSkitter);
       let w = 1.0;
       if (isUrgentSkitter) {
-        w += 4.5 + Math.max(0, py + 160 - 620) / 100;
+        w += (a.simY >= 640 ? 9.5 : 8.5) + Math.max(0, py + 160 - 620) / 100;
       } else if (isNearScorchWake) {
-        w += (a.simY >= 620 || py >= 660 ? 2.5 : 1.8) + Math.max(0, py + 80 - 620) / 100;
+        w +=
+          (isUrgentBreach ? 8.5 : a.simY >= 620 || py >= 660 ? 2.5 : 1.8) +
+          Math.max(0, py + 80 - 620) / 100;
+      } else if (isUrgentBreach) {
+        w += 8.5 + Math.max(0, py - 620) / 100;
       } else if (hasTrenchBaffle ? a.simY >= 680 || py >= 690 : a.simY >= 620 || py >= 660) {
         w += 2.5 + Math.max(0, py - 620) / 100;
       }
@@ -3085,12 +3172,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (isCommittedMutualTarget(a, railPlan)) {
         w += 1.15;
       }
+      const ashenBacklashRatio = ashencrownBacklashMap.get(a.id) ?? 0;
+      if (ashenBacklashRatio > 0) {
+        w += 1.2 + ashenBacklashRatio * 3.5;
+      }
       if (a.isBoss) {
         w += 1.5;
       }
       if (
         hasTrenchBaffle &&
         !a.isBoss &&
+        ashenBacklashRatio <= 0 &&
         a.kind !== 'ember-spitter' &&
         a.kind !== 'scorch-hexer' &&
         !isUrgentSkitter &&
@@ -3188,6 +3280,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       readonly mutualIds: ReadonlySet<number>;
     } = { active: false, committedSide: 0, midX: RAIL_CORRIDOR_MID_X, mutualIds: EMPTY_NUMBER_SET },
     coldBoreShieldBonusRatio = 0,
+    ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
   ): BotAimDecision {
     const CORRIDOR_HALF_WIDTH = 28;
     const MAX_APEX_DIST = 880;
@@ -3309,6 +3402,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (isCommittedMutualTarget(b, railPlan)) {
           w += 1.15;
         }
+        const ashenBacklashRatio = ashencrownBacklashMap.get(b.id) ?? 0;
+        if (ashenBacklashRatio > 0) {
+          w += 1.6 + ashenBacklashRatio * 4.5;
+        }
         if (b.isBoss) {
           w += 1.8;
         }
@@ -3318,6 +3415,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (
           hasTrenchBaffle &&
           !b.isBoss &&
+          ashenBacklashRatio <= 0 &&
           b.kind !== 'ember-spitter' &&
           b.kind !== 'scorch-hexer' &&
           !isSpecialUrgent &&
@@ -3435,6 +3533,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       readonly mutualIds: ReadonlySet<number>;
     } = { active: false, committedSide: 0, midX: RAIL_CORRIDOR_MID_X, mutualIds: EMPTY_NUMBER_SET },
     coldBoreShieldBonusRatio = 0,
+    ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
   ): BotAimDecision {
     const isLance = turretId === 'ashlance';
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
@@ -3568,6 +3667,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (isCommittedMutualTarget(b, railPlan)) {
           w += 1.35;
         }
+        const ashenBacklashRatio = ashencrownBacklashMap.get(b.id) ?? 0;
+        if (ashenBacklashRatio > 0) {
+          w += 3.2 + ashenBacklashRatio * 10.0;
+        }
         if (b.isBoss) {
           w += isLance ? (k >= 1 ? 4.2 : 2.4) : 2.6;
         }
@@ -3577,6 +3680,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (
           hasTrenchBaffle &&
           !b.isBoss &&
+          ashenBacklashRatio <= 0 &&
           b.kind !== 'ember-spitter' &&
           b.kind !== 'scorch-hexer' &&
           !isSpecialUrgent &&
@@ -3657,6 +3761,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       readonly mutualIds: ReadonlySet<number>;
     } = { active: false, committedSide: 0, midX: RAIL_CORRIDOR_MID_X, mutualIds: EMPTY_NUMBER_SET },
     coldBoreShieldBonusRatio = 0,
+    ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
   ): BotAimDecision {
     const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
     const hasSlagContagion = hasCard(appliedCardIds, 'ballistics-slag-contagion');
@@ -3702,6 +3807,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (
         a.kind === 'scorch-hexer' ||
         a.kind === 'ash-warder' ||
+        ashencrownBacklashMap.has(a.id) ||
         (hasTrenchBaffle && a.kind === 'ember-spitter') ||
         (hasStormPylonSurge && isStormPylonTriggerTarget(a)) ||
         isSafeRangeVolatile ||
@@ -3788,6 +3894,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           if (isCommittedMutualTarget(a, railPlan)) {
             s += 140;
           }
+          const ashenBacklashRatio = ashencrownBacklashMap.get(a.id) ?? 0;
+          if (ashenBacklashRatio > 0) {
+            s += 420 + ashenBacklashRatio * 1000;
+          }
           if (a.isBoss) s += 250;
           if (
             s > bestFarScore + 1e-9 ||
@@ -3816,6 +3926,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ) {
         rangedCasters.push(a);
       } else if (
+        ashencrownBacklashMap.has(a.id) ||
         a.kind === 'scorch-hexer' ||
         a.kind === 'ember-spitter' ||
         a.kind === 'ash-warder' ||
@@ -3860,6 +3971,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (coldBoreShieldBonusRatio > 0 && u.shield > 0) {
         rank += 1;
       }
+      const ashenBacklashRatio = ashencrownBacklashMap.get(u.id) ?? 0;
+      if (ashenBacklashRatio > 0) {
+        rank += 4 + Math.round(ashenBacklashRatio * 20);
+      }
       return rank;
     };
     const railCreditPx = Math.max(90, RAIL_CORRIDOR_MUTUAL_Y_BAND_PX * 2.2);
@@ -3873,6 +3988,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (isCommittedMutualTarget(u, railPlan)) {
         d -= railCreditPx;
+      }
+      const ashenBacklashRatio = ashencrownBacklashMap.get(u.id) ?? 0;
+      if (ashenBacklashRatio > 0) {
+        d -= 260 + ashenBacklashRatio * 1200;
       }
       return d;
     };
@@ -4138,6 +4257,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       readonly midX: number;
       readonly mutualIds: ReadonlySet<number>;
     },
+    ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
   ): BotAimDecision {
     if (
       controller === undefined ||
@@ -4284,9 +4404,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         continue;
       }
       const tier = distFromAnchor <= FILAMENT_SAFE_MAX_DIST_PX ? 2 : 1;
-      // [R88-3] Under #34 rail-corridor-protocol + #47 twin-beam-filament, forbid non-filament tier=1
-      // (>160px) splits that cross midX away from the rail currently breaking -12% mutual DR.
-      if (isBreakingMutualRail && tier === 1 && (candHit.x < railPlan.midX) !== baseHitIsLeft) {
+      // [R88-3 / R91-4] Under #34 rail-corridor-protocol + #47 twin-beam-filament, forbid BOTH tier=1 (>160px)
+      // AND inward tier=2 (60..160px) splits that cross midX away from the rail currently breaking -12% mutual DR,
+      // eliminating cross-rail ping-pong while preserving same-rail longitudinal filaments.
+      if (isBreakingMutualRail && (candHit.x < railPlan.midX) !== baseHitIsLeft) {
         continue;
       }
       // Protect wall-pinning Bosses (simY >= 740) from diverting onto non-filament tier=1 (>160px) fodder
@@ -4298,6 +4419,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       else if (cand.kind === 'ember-spitter') score += 180;
       else if (cand.kind === 'ash-warder' || cand.kind === 'flare-skitter') score += 140;
       else if (cand.isBoss) score += 120;
+      const candBacklashRatio = ashencrownBacklashMap.get(cand.id) ?? 0;
+      if (candBacklashRatio > 0) score += 260 + candBacklashRatio * 1000;
       if (hasStormPylonSurge && isStormPylonTriggerTarget(cand)) score += 120;
       if (hasVolatileAshfall && isSafeVolatileAshfallTarget(cand)) score += 160;
       if (
@@ -4470,6 +4593,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
 
     const rawAshencrownForm = detectActiveAshencrownForm(ashers);
+    const ashencrownBacklashMap = findAshencrownBacklashEscortMap(engageable);
     const railPlan = resolveRailCorridorPlan(engageable, appliedCardIds, controller);
     if (controller !== undefined) {
       controller.railCorridorCommittedSide = railPlan.active ? railPlan.committedSide : 0;
@@ -4504,6 +4628,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           Boolean(inRedline),
           railPlan,
           coldBoreShieldBonusRatio,
+          ashencrownBacklashMap,
         );
         break;
       case 'cinderlob':
@@ -4513,6 +4638,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           rawAshencrownForm,
           railPlan,
           coldBoreShieldBonusRatio,
+          ashencrownBacklashMap,
         );
         break;
       case 'tidereel':
@@ -4522,6 +4648,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           Boolean(inRedline),
           railPlan,
           coldBoreShieldBonusRatio,
+          ashencrownBacklashMap,
         );
         break;
       case 'ridgebreaker':
@@ -4534,6 +4661,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           undefined,
           railPlan,
           coldBoreShieldBonusRatio,
+          ashencrownBacklashMap,
         );
         break;
       case 'ashrain': {
@@ -4563,8 +4691,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
               knownShotsFired,
               railPlan,
               coldBoreShieldBonusRatio,
+              ashencrownBacklashMap,
             )
-          : decideAshrainAim(engageable, appliedCardIds, railPlan, coldBoreShieldBonusRatio);
+          : decideAshrainAim(
+              engageable,
+              appliedCardIds,
+              railPlan,
+              coldBoreShieldBonusRatio,
+              ashencrownBacklashMap,
+            );
         break;
       }
       default:
@@ -4573,6 +4708,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           appliedCardIds,
           railPlan,
           coldBoreShieldBonusRatio,
+          ashencrownBacklashMap,
         );
         break;
     }
@@ -4587,6 +4723,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       idleTicksSinceShot,
       controller,
       railPlan,
+      ashencrownBacklashMap,
     );
   }
 
@@ -5394,6 +5531,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       liveVentBarrierHp > 0
         ? SLAG_PLATE_SHIELDED_COOL_MULT
         : 1;
+    // [R92-1] Fold T20 Ashencrown P1 thermal_suppression (0.82x passive cooling) directly into effCoolPerSec
+    // so inSafeMidReload / #44 kiln-draft / sub-cliff lookahead / shot detection all share exact live cooling.
+    const ashencrownP1CoolMult = ashencrownForm === 1 ? 0.82 : 1;
     const effCoolPerSec =
       (Object.prototype.hasOwnProperty.call(BASE_COOL_RATE, turretId)
         ? BASE_COOL_RATE[turretId]!
@@ -5404,7 +5544,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       (hasCryoInversion ? CRYO_PASSIVE_COOL_MULT : 1) *
       (hasThermalShieldCapacitor ? THERMAL_SHIELD_PASSIVE_COOL_MULT : 1) *
       (bulkheadCoolPenaltyActive ? EMERGENCY_BULKHEAD_POST_COOL_MULT : 1) *
-      slagPlateCoolMult;
+      slagPlateCoolMult *
+      ashencrownP1CoolMult;
     const preFlareNetCoolPerSec = Math.max(
       0,
       effCoolPerSec - (hasKilnDraftBellows ? KILN_DRAFT_FORCED_HEAT_PER_SEC : 0),
@@ -5580,7 +5721,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.lastShotsFired = rawShotsFired;
     } else {
       controller.lastShotsFired = -1;
-      const lawCoolMultForDetect = ashencrownForm === 1 ? 0.82 : 1;
+      // [R92-1] Ashencrown P1 0.82x passive cooling is already folded into effCoolPerSec (avoid 0.82^2 double-multiply).
       const slagBleedCoolMultForDetect = hasSlagBleedCooler
         ? controller.slagBleedCoolCycleActive &&
           controller.slagBleedCoolStartTick >= 0 &&
@@ -5589,7 +5730,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           : SLAG_BLEED_FIRING_COOL_MULT
         : 1;
       const coolPerTickForDetect =
-        (effCoolPerSec * lawCoolMultForDetect * slagBleedCoolMultForDetect) / (60 * maxHeatSafe);
+        (effCoolPerSec * slagBleedCoolMultForDetect) / (60 * maxHeatSafe);
       const canCompensateMultiTickCool =
         tickDelta > 1 && tickDelta <= 3 && heatRatio > 1e-6 && Math.abs(heatDelta) > 1e-6;
       const extraCoolRatio = canCompensateMultiTickCool
@@ -8494,16 +8635,30 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         const base = hpRatio < 0.7 ? 62 : 30;
         return ownsRedlineAdrenaline ? Math.max(12, base - 20) : base;
       }
-      case 'tide-narrow-choke':
-        // [R25-1.3 / R32-3 / R42-3 / R44-3 / R47-D] Turret exclusions enforced via CARD_EXCLUDED_TURRETS above;
-        // avoid inflating Boss/heavy HP (+15%) and locking out corridor_geometry trifurcate-prism.
-        if (turretId === 'cinderlob') {
-          return 18;
+      case 'tide-narrow-choke': {
+        // [R25-1.3 / R32-3 / R42-3 / R44-3 / R47-D / R91-2] Turret exclusions (ashrain/mawbore/tidereel) &
+        // corridor_geometry conflicts (#01 trifurcate-prism, #34 rail-corridor-protocol) return 5 above.
+        // Scale dynamically by live geometry density ratio 1 / (spawnWidthMult * enemyHpMult):
+        // live 0.56 / 1.13 -> density ~1.5803 (strong-core 65..72); rollback 0.65 / 1.15 -> density ~1.3378 (-30).
+        const density = 1 / (NARROW_CHOKE_SPAWN_WIDTH_MULT * NARROW_CHOKE_ENEMY_HP_MULT);
+        const densityDelta = Math.round(clamp((density - 1.58) * 125, -48, 16));
+        const base =
+          turretId === 'ashlance'
+            ? 69
+            : turretId === 'ridgebreaker'
+              ? 67
+              : turretId === 'cinderlob'
+                ? 65
+                : 60;
+        let synergyBonus = 0;
+        if (hasCard(owned, 'ballistics-gravity-tether')) {
+          synergyBonus += 3;
         }
-        if (turretId === 'ridgebreaker') {
-          return 24;
+        if (hasCard(owned, 'ballistics-scorch-fuel-air')) {
+          synergyBonus += 3;
         }
-        return turretId === 'ashlance' ? 34 : 44;
+        return clamp(base + densityDelta + synergyBonus, 12, 82);
+      }
       case 'tide-armor-salvage-bounty': {
         // [R34-1D / R46-6 / R68-5] Conflict with #31 casing-bypass returns 5 via CARD_CONFLICTS above.
         // Commit 6B caps hull salvage at maxHealPerTide (12 live) while keeping T5+ +2 slag-carapace/tide:
@@ -9133,6 +9288,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       railCorridorMutualYBandPx: RAIL_CORRIDOR_MUTUAL_Y_BAND_PX,
       shatterBreachConeLengthPx: SHATTER_BREACH_CONE_LENGTH_PX,
       shatterBreachConeHalfAngleDeg: SHATTER_BREACH_CONE_HALF_ANGLE_DEG,
+      narrowChokeSpawnWidthMult: NARROW_CHOKE_SPAWN_WIDTH_MULT,
+      narrowChokeEnemyHpMult: NARROW_CHOKE_ENEMY_HP_MULT,
       turretBaseHeatPerShot: BASE_HEAT_PER_SHOT,
       turretBaseFireRate: BASE_FIRE_RATE,
       turretBaseCoolRate: BASE_COOL_RATE,

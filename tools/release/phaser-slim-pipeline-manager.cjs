@@ -74,6 +74,7 @@ var PipelineManager = new Class({
         this._lazyBuiltIns = Object.create(null);
         this._lazyBuiltIns[CONST.MULTI_PIPELINE] = true;
         this._lazyBuiltIns[CONST.MOBILE_PIPELINE] = true;
+        this._materializingBuiltIn = null;
     },
 
     MULTI_PIPELINE: {
@@ -163,6 +164,9 @@ var PipelineManager = new Class({
         }
 
         var instance = new PipelineClass({ game: this.game });
+        var prevMaterializing = this._materializingBuiltIn;
+
+        this._materializingBuiltIn = pipelineName;
 
         try
         {
@@ -192,6 +196,10 @@ var PipelineManager = new Class({
             }
 
             throw err;
+        }
+        finally
+        {
+            this._materializingBuiltIn = prevMaterializing;
         }
     },
 
@@ -488,8 +496,9 @@ var PipelineManager = new Class({
 
         var pipelines = this.pipelines;
         var renderer = this.renderer;
-        var isNew = !pipelines.has(name);
         var wasLazy = Boolean(this._lazyBuiltIns && this._lazyBuiltIns[name]);
+        var isLazyExisting = Boolean((this._booted || this._booting) && wasLazy && this._materializingBuiltIn !== name);
+        var isNew = !pipelines.has(name) && !isLazyExisting;
 
         if (isNew)
         {
