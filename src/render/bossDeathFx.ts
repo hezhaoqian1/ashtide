@@ -4,9 +4,17 @@ import {
   clamp01,
   lerp,
   normalizeAccessibility,
+  resolveSafeIntensity01,
   sanitizeDtMs,
   type AccessibilitySettings,
 } from './config';
+
+const FAIL_CLOSED_ACCESSIBILITY: AccessibilitySettings = Object.freeze({
+  shakeEnabled: false,
+  shakeIntensity: 0,
+  flashEnabled: false,
+  flashIntensity: 0,
+});
 
 /** Heavy impactful hitstop duration on Boss kill (clearly heavier than regular 56ms kill). */
 export const BOSS_KILL_HITSTOP_MS = 115;
@@ -77,8 +85,13 @@ const DEFAULT_ROAD_BOUNDS: BossDeathRoadBounds = {
 };
 
 const DEFAULT_VISUAL_RADIUS = 36;
+const MAX_FINITE_COORD_ABS = 1e6;
+const MAX_FINITE_RADIUS = 1e4;
+const MAX_STAGE_TRIGGER_MS = 60_000;
+const MAX_SEQUENCE_ELAPSED_MS = 1e12;
 const DEFAULT_PRNG_SEED = 0x9e3779b9;
 const MAX_PHYSICS_SUBSTEP_MS = 16;
+const MAX_SCRAP_UPDATE_SUBSTEPS = Math.ceil(SCRAP_FADE_END_MS / MAX_PHYSICS_SUBSTEP_MS) + 2;
 const SCRAP_MIN_REBOUND_VZ = 42;
 const SCRAP_MAX_BOUNCES = 2;
 const SCRAP_AIR_DRAG_PER_SEC = 0.55;
@@ -444,13 +457,13 @@ function sanitizeSeed(seed: number | undefined, x: number, y: number): number {
 }
 
 function sanitizeRoadBounds(raw: BossDeathRoadBounds, out: MutableRoadBounds): void {
-  const leftFinite = Number.isFinite(raw.left);
-  const rightFinite = Number.isFinite(raw.right);
-  const topFinite = Number.isFinite(raw.top);
-  const bottomFinite = Number.isFinite(raw.bottom);
+  const leftValid = Number.isFinite(raw.left) && Math.abs(raw.left) <= MAX_FINITE_COORD_ABS;
+  const rightValid = Number.isFinite(raw.right) && Math.abs(raw.right) <= MAX_FINITE_COORD_ABS;
+  const topValid = Number.isFinite(raw.top) && Math.abs(raw.top) <= MAX_FINITE_COORD_ABS;
+  const bottomValid = Number.isFinite(raw.bottom) && Math.abs(raw.bottom) <= MAX_FINITE_COORD_ABS;
 
-  const validX = leftFinite && rightFinite && raw.right > raw.left;
-  const validY = topFinite && bottomFinite && raw.bottom > raw.top;
+  const validX = leftValid && rightValid && raw.right > raw.left;
+  const validY = topValid && bottomValid && raw.bottom > raw.top;
 
   out.left = validX ? raw.left : DEFAULT_ROAD_BOUNDS.left;
   out.right = validX ? raw.right : DEFAULT_ROAD_BOUNDS.right;
@@ -1107,10 +1120,14 @@ export class ScrapDebrisPool {
     const centerX = this.roadBounds.left * 0.5 + this.roadBounds.right * 0.5;
     const centerY = this.roadBounds.top * 0.5 + this.roadBounds.bottom * 0.5;
 
-    const safeOriginX = Number.isFinite(originX) ? originX : centerX;
-    const safeOriginY = Number.isFinite(originY) ? originY : centerY;
+    const safeOriginX =
+      Number.isFinite(originX) && Math.abs(originX) <= MAX_FINITE_COORD_ABS ? originX : centerX;
+    const safeOriginY =
+      Number.isFinite(originY) && Math.abs(originY) <= MAX_FINITE_COORD_ABS ? originY : centerY;
     const safeRadius =
-      Number.isFinite(visualRadius) && visualRadius > 0 ? visualRadius : DEFAULT_VISUAL_RADIUS;
+      Number.isFinite(visualRadius) && visualRadius > 0 && visualRadius <= MAX_FINITE_RADIUS
+        ? visualRadius
+        : DEFAULT_VISUAL_RADIUS;
 
     const count =
       requestedCount !== undefined && Number.isFinite(requestedCount)
@@ -1232,6 +1249,32 @@ export class ScrapDebrisPool {
       return;
     }
 
+    // Fast-path O(60) expiration when dt exceeds maximum scrap lifetime (guards huge finite dt & ULP stall)
+    if (dt >= SCRAP_FADE_END_MS) {
+      this.expireAllActive();
+      return;
+    }
+
+    // For multi-substep dt, skip stepping completely if every active piece would expire within this dt
+    if (dt > MAX_PHYSICS_SUBSTEP_MS) {
+      let maxRemainingLifeMs = 0;
+      for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
+        const m = this.meta[i];
+        const slot = this.slots[i];
+        if (!m || !slot || !m.active) {
+          continue;
+        }
+        const rem = slot.lifeMs - slot.elapsedMs;
+        if (rem > maxRemainingLifeMs) {
+          maxRemainingLifeMs = rem;
+        }
+      }
+      if (maxRemainingLifeMs <= 0 || dt >= maxRemainingLifeMs) {
+        this.expireAllActive();
+        return;
+      }
+    }
+
     const minX = this.roadBounds.left + SCRAP_ROAD_MARGIN_X;
     const maxX = this.roadBounds.right - SCRAP_ROAD_MARGIN_X;
     const minY = this.roadBounds.top + SCRAP_ROAD_MARGIN_TOP;
@@ -1240,15 +1283,24 @@ export class ScrapDebrisPool {
     const centerY = this.roadBounds.top * 0.5 + this.roadBounds.bottom * 0.5;
 
     let remaining = dt;
-    while (remaining > 0) {
+    let substeps = 0;
+    let anyActive = true;
+    while (remaining > 0 && substeps < MAX_SCRAP_UPDATE_SUBSTEPS) {
       const subDtMs = remaining > MAX_PHYSICS_SUBSTEP_MS ? MAX_PHYSICS_SUBSTEP_MS : remaining;
-      remaining -= subDtMs;
+      const nextRemaining = remaining - subDtMs;
+      if (nextRemaining >= remaining) {
+        break;
+      }
+      remaining = nextRemaining;
+      substeps += 1;
+
       const subDtSec = subDtMs * 0.001;
       const airDamp = Math.exp(-SCRAP_AIR_DRAG_PER_SEC * subDtSec);
       const groundDamp = Math.exp(-SCRAP_GROUND_FRICTION_PER_SEC * subDtSec);
       const spinDamp = Math.exp(-SCRAP_SPIN_FRICTION_PER_SEC * subDtSec);
       let anyActive = false;
 
+      anyActive = false;
       for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
         const m = this.meta[i];
         const slot = this.slots[i];
@@ -1263,6 +1315,8 @@ export class ScrapDebrisPool {
           slot.heatRatio = 0;
           continue;
         }
+        anyActive = true;
+
         anyActive = true;
 
         if (!slot.settled) {
@@ -1346,11 +1400,33 @@ export class ScrapDebrisPool {
           slot.alpha = Math.pow(1 - fadeProgress, 1.15);
         }
       }
+
       if (!anyActive) {
         break;
       }
     }
 
+    if (remaining > 0 && anyActive) {
+      this.expireAllActive();
+      return;
+    }
+
+    this.rebuildActiveView();
+  }
+
+  private expireAllActive(): void {
+    for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
+      const m = this.meta[i];
+      const slot = this.slots[i];
+      if (!m || !slot || !m.active) {
+        continue;
+      }
+      m.active = false;
+      slot.elapsedMs = slot.lifeMs;
+      slot.alpha = 0;
+      slot.heatRatio = 0;
+      slot.settled = true;
+    }
     this.rebuildActiveView();
   }
 
@@ -1528,14 +1604,19 @@ export class BossDeathFxController {
   ): void {
     this.reset();
     sanitizeRoadBounds(roadBounds, this.roadBounds);
-    const safeA11y = normalizeAccessibility(accessibility, DEFAULT_ACCESSIBILITY);
+    const safeA11y =
+      accessibility != null
+        ? normalizeAccessibility(accessibility, DEFAULT_ACCESSIBILITY)
+        : FAIL_CLOSED_ACCESSIBILITY;
 
     const centerX = this.roadBounds.left * 0.5 + this.roadBounds.right * 0.5;
     const centerY = this.roadBounds.top * 0.5 + this.roadBounds.bottom * 0.5;
-    const safeX = Number.isFinite(x) ? x : centerX;
-    const safeY = Number.isFinite(y) ? y : centerY;
+    const safeX = Number.isFinite(x) && Math.abs(x) <= MAX_FINITE_COORD_ABS ? x : centerX;
+    const safeY = Number.isFinite(y) && Math.abs(y) <= MAX_FINITE_COORD_ABS ? y : centerY;
     const safeRadius =
-      Number.isFinite(visualRadius) && visualRadius > 0 ? visualRadius : DEFAULT_VISUAL_RADIUS;
+      Number.isFinite(visualRadius) && visualRadius > 0 && visualRadius <= MAX_FINITE_RADIUS
+        ? visualRadius
+        : DEFAULT_VISUAL_RADIUS;
 
     this.prng.reseed(sanitizeSeed(seed, safeX, safeY));
     this.originX = safeX;
@@ -1703,7 +1784,10 @@ export class BossDeathFxController {
         continue;
       }
       const ts = rawTimestamps[i];
-      stage.triggerAtMs = ts !== undefined && Number.isFinite(ts) && ts >= 0 ? ts : stage.triggerAtMs;
+      stage.triggerAtMs =
+        ts !== undefined && Number.isFinite(ts) && ts >= 0
+          ? Math.min(ts, MAX_STAGE_TRIGGER_MS)
+          : stage.triggerAtMs;
       const customKind = deathProfile.detonationStageKinds?.[i];
       if (customKind !== undefined) {
         stage.stageKind = customKind;
@@ -1802,11 +1886,17 @@ export class BossDeathFxController {
     }
 
     const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
-    const rm = accessibility.reducedMotion === true;
-    const flashIntensity = rm ? 0 : clamp01(accessibility.flashIntensity);
-    const flashAllowed = !rm && accessibility.flashEnabled && flashIntensity > 0;
-    const shakeIntensity = rm ? 0 : clamp01(accessibility.shakeIntensity);
-    const shakeAllowed = !rm && accessibility.shakeEnabled && shakeIntensity > 0;
+    const rm = accessibility?.reducedMotion === true;
+    const flashIntensity =
+      !rm && accessibility != null
+        ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
+        : 0;
+    const flashAllowed = flashIntensity > 0;
+    const shakeIntensity =
+      !rm && accessibility != null
+        ? resolveSafeIntensity01(accessibility.shakeEnabled, accessibility.shakeIntensity)
+        : 0;
+    const shakeAllowed = shakeIntensity > 0;
 
     // Advance already-active visuals by dt before spawning newly crossed stages
     this.advanceBlasts(dt, flashAllowed, flashIntensity);
@@ -1814,7 +1904,7 @@ export class BossDeathFxController {
     this.advanceSmoke(dt, flashAllowed, flashIntensity);
     this.scrapPool.update(dt);
 
-    this.sequenceElapsedMs += dt;
+    this.sequenceElapsedMs = Math.min(MAX_SEQUENCE_ELAPSED_MS, this.sequenceElapsedMs + dt);
 
     // Evaluate staggered multi-stage detonations (4..6 stages depending on Boss tier)
     let triggeredCount = 0;
@@ -1904,9 +1994,12 @@ export class BossDeathFxController {
       return fb;
     }
 
-    const rm = accessibility.reducedMotion === true;
-    const flashIntensity = rm ? 0 : clamp01(accessibility.flashIntensity);
-    const flashAllowed = !rm && accessibility.flashEnabled && flashIntensity > 0;
+    const rm = accessibility?.reducedMotion === true;
+    const flashIntensity =
+      !rm && accessibility != null
+        ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
+        : 0;
+    const flashAllowed = flashIntensity > 0;
 
     for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
       const m = this.blastMeta[i];
@@ -2116,9 +2209,12 @@ export class BossDeathFxController {
     initialElapsedMs: number,
     accessibility: AccessibilitySettings,
   ): void {
-    const rm = accessibility.reducedMotion === true;
-    const flashIntensity = rm ? 0 : clamp01(accessibility.flashIntensity);
-    const flashAllowed = !rm && accessibility.flashEnabled && flashIntensity > 0;
+    const rm = accessibility?.reducedMotion === true;
+    const flashIntensity =
+      !rm && accessibility != null
+        ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
+        : 0;
+    const flashAllowed = flashIntensity > 0;
 
     this.spawnBlastSlot(stage, initialElapsedMs, flashAllowed, flashIntensity);
     this.spawnRingSlot(stage, initialElapsedMs, flashAllowed, flashIntensity);

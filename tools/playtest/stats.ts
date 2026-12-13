@@ -1164,21 +1164,51 @@ export function validateCoreSingleRunProvenance(
   const validFinalTide = isValidNonNegativeInt(ownFinalTide) && ownFinalTide >= 1;
   const ownFinalTick = readOwnField(g, 'finalTick');
   const validFinalTick = isValidNonNegativeInt(ownFinalTick) && Number.isSafeInteger(ownFinalTick);
-  const ownStartTide = readOwnField(g, 'startTide');
+  // [R78-2] Enforce environment.startTide domain [2, 20] & 3-way parity, stress-mode non-null ban,
+  // and finalTide >= startTide in validateCoreSingleRunProvenance so validateRunReport,
+  // validateRunProvenance, and direct callers all share identical startTide invariants.
+  const envStartTideValid = isValidOwnStartTide(env, 'startTide');
+  const ownEnvStartTide = readOwnField(env, 'startTide');
+  if (!envStartTideValid) {
+    issues.push(
+      `${label}: environment.startTide=${formatSafeValue(ownEnvStartTide)} (must be null or integer in [2, 20])`,
+    );
+  }
+  const hasOwnReqStartTide = hasOwnField(g, 'requestedStartTide');
+  const hasOwnStartTide = hasOwnField(g, 'startTide');
   const ownRequestedStartTide = readOwnField(g, 'requestedStartTide');
+  const ownStartTide = readOwnField(g, 'startTide');
+  if (envStartTideValid && (!hasOwnReqStartTide || ownRequestedStartTide !== ownEnvStartTide)) {
+    issues.push(
+      `${label}: gameplay.requestedStartTide=${formatSafeValue(ownRequestedStartTide)} (must equal environment.startTide=${formatSafeValue(ownEnvStartTide)})`,
+    );
+  }
+  if (!hasOwnStartTide || !hasOwnReqStartTide || ownStartTide !== ownRequestedStartTide) {
+    issues.push(
+      `${label}: gameplay.startTide=${formatSafeValue(ownStartTide)} (must equal requestedStartTide=${formatSafeValue(ownRequestedStartTide)})`,
+    );
+  }
+  if (
+    ownMode === 'stress' &&
+    ((ownEnvStartTide !== null && ownEnvStartTide !== undefined) ||
+      (ownRequestedStartTide !== null && ownRequestedStartTide !== undefined) ||
+      (ownStartTide !== null && ownStartTide !== undefined))
+  ) {
+    issues.push(
+      `${label}: mode=stress cannot have non-null startTide (environment.startTide=${formatSafeValue(ownEnvStartTide)}, gameplay.requestedStartTide=${formatSafeValue(ownRequestedStartTide)}, gameplay.startTide=${formatSafeValue(ownStartTide)})`,
+    );
+  }
   const rawEffectiveStartTide = ownStartTide ?? ownRequestedStartTide ?? null;
   const validEffectiveStartTide =
     typeof rawEffectiveStartTide === 'number' &&
     Number.isSafeInteger(rawEffectiveStartTide) &&
     rawEffectiveStartTide >= 2;
-  const validJumpStartTide =
-    typeof ownStartTide === 'number' &&
-    Number.isSafeInteger(ownStartTide) &&
-    ownStartTide >= 2 &&
-    ownStartTide <= Math.max(20, validFinalTide ? ownFinalTide : 20);
-  const maxAllowedRunTide = validFinalTide
-    ? Math.max(ownFinalTide, validJumpStartTide ? ownStartTide : 0)
-    : null;
+  if (validFinalTide && validEffectiveStartTide && ownFinalTide < rawEffectiveStartTide) {
+    issues.push(
+      `${label}: gameplay.finalTide=${ownFinalTide} is below effective startTide=${rawEffectiveStartTide}`,
+    );
+  }
+  const maxAllowedRunTide = validFinalTide ? ownFinalTide : null;
 
   if (ownMode === 'stress') {
     if (ownOutcome !== 'stress_complete') {
@@ -1316,7 +1346,7 @@ export function validateCoreSingleRunProvenance(
 
   // [R65-7 / R68-3] Validate every screenshot record (own fields, unique non-empty key, non-empty path,
   // valid PlaytestSimPhase whitelist, shared MIN_VALID_SCREENSHOT_BYTES with safe integer check,
-  // frame <= renderedFrames, tick <= finalTick, tide in [effectiveStartTide, max(finalTide, validStartTide)],
+  // frame <= renderedFrames, tick <= finalTick, tide in [effectiveStartTide, finalTide],
   // and required "final" screenshot key when screenshotsEnabled && renderedFrames > 0)
   if (Array.isArray(ownScreenshots) && ownScreenshots.length > 0) {
     const seenShotKeys = new Set<string>();
@@ -3262,11 +3292,17 @@ export function validateCoreSingleRunProvenance(
       const validSliceCombatFrames = isValidNonNegativeInt(sliceCombatFrames);
       if (!validSliceCombatFrames) {
         issues.push(
-          `${label}: performance.perfByTide[${tideKey}].combatFrames=${formatSafeValue(sliceCombatFrames)} (must be finite non-negative integer)`,
+          `${label}: performance.perfByTide[${tideKey}].combatFrames=${formatSafeValue(sliceCombatFrames)} (must be finite positive integer >= 1)`,
         );
         allSliceCountsValid = false;
       } else {
         sumCombatFrames += sliceCombatFrames;
+        // [R77-3] Ban zero-combat ghost slices (buildPerfByTide only emits slices with combatFrames >= 1)
+        if (sliceCombatFrames < 1) {
+          issues.push(
+            `${label}: performance.perfByTide[${tideKey}].combatFrames=0 (must be >= 1; zero-combat perfByTide slices are forbidden)`,
+          );
+        }
       }
       const rawSliceFw = readSliceOwn('frameWorkMs') as PercentileStats | null | undefined;
       const sliceFwIssues = validateFrameWorkStats(
@@ -3339,6 +3375,21 @@ export function validateCoreSingleRunProvenance(
         if (validSliceCombatFrames && sliceSimActiveFrames > sliceCombatFrames) {
           issues.push(
             `${label}: performance.perfByTide[${tideKey}].simActiveCombatFrames=${sliceSimActiveFrames} exceeds combatFrames=${sliceCombatFrames}`,
+          );
+        } else if (
+          validSliceCombatFrames &&
+          ((validOwnHitstopFrozen && hitstopFrozen === 0) || ownNoHitstop === true) &&
+          sliceSimActiveFrames !== sliceCombatFrames
+        ) {
+          // [R77-2] Zero hitstop (hitstopFrozenFrames === 0 or noHitstop === true) allows zero frozen slack in any slice
+          const zeroHitstopReason =
+            ownNoHitstop === true && validOwnHitstopFrozen && hitstopFrozen === 0
+              ? 'hitstopFrozenFrames=0 (noHitstop=true)'
+              : ownNoHitstop === true
+                ? 'noHitstop=true'
+                : 'hitstopFrozenFrames=0';
+          issues.push(
+            `${label}: performance.perfByTide[${tideKey}].simActiveCombatFrames=${sliceSimActiveFrames} must equal combatFrames=${sliceCombatFrames} when ${zeroHitstopReason}`,
           );
         }
       }
@@ -3877,7 +3928,12 @@ export function validateCoreSingleRunProvenance(
   const validateHeapTimelineArray = (
     rawTimeline: unknown,
     fieldName: string,
-    opts?: { readonly requireTide?: boolean },
+    opts?: {
+      readonly requireTide?: boolean;
+      readonly strictAscendingFrames?: boolean;
+      readonly warmupFrames?: number | null;
+      readonly measuredFrames?: number | null;
+    },
   ): {
     readonly isArray: boolean;
     readonly valid: boolean;
@@ -3890,7 +3946,22 @@ export function validateCoreSingleRunProvenance(
       );
       return { isArray: false, valid: false, length: 0, points: [] };
     }
-    const requireTide = opts?.requireTide === true;
+    const requireTide = readOwnField(opts, 'requireTide') === true;
+    const strictAscendingFrames = readOwnField(opts, 'strictAscendingFrames') === true;
+    const rawBoundedWarmup = readOwnField(opts, 'warmupFrames');
+    const boundedWarmup =
+      typeof rawBoundedWarmup === 'number' &&
+      Number.isSafeInteger(rawBoundedWarmup) &&
+      rawBoundedWarmup >= 0
+        ? rawBoundedWarmup
+        : null;
+    const rawBoundedMeasured = readOwnField(opts, 'measuredFrames');
+    const boundedMeasured =
+      typeof rawBoundedMeasured === 'number' &&
+      Number.isSafeInteger(rawBoundedMeasured) &&
+      rawBoundedMeasured >= 0
+        ? rawBoundedMeasured
+        : null;
     const points: Array<{ readonly frame: number; readonly usedMb: number }> = [];
     let prevFrame: number | null = null;
     let prevTide: number | null = null;
@@ -3920,11 +3991,46 @@ export function validateCoreSingleRunProvenance(
         );
         return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
       }
-      if (prevFrame !== null && frame < prevFrame) {
-        issues.push(
-          `${label}: performance.${fieldName}[${hi}].frame=${frame} is not monotonic non-decreasing (previous=${prevFrame})`,
-        );
-        return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+      // [R77-4] performance.heapTimeline is only recorded on measured frames strictly in [warmupFrames + 1, warmupFrames + measuredFrames]
+      if (boundedWarmup !== null) {
+        if (frame <= boundedWarmup) {
+          const minMeasuredHeapFrame = Number.isSafeInteger(boundedWarmup + 1)
+            ? String(boundedWarmup + 1)
+            : `${boundedWarmup}+1`;
+          issues.push(
+            `${label}: performance.${fieldName}[${hi}].frame=${frame} is below measured heap start frame ${minMeasuredHeapFrame} (warmupFrames=${boundedWarmup})`,
+          );
+          return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+        }
+        if (boundedMeasured !== null) {
+          const maxMeasuredHeapFrame = boundedWarmup + boundedMeasured;
+          if (!Number.isSafeInteger(maxMeasuredHeapFrame)) {
+            issues.push(
+              `${label}: performance.${fieldName}[${hi}].frame=${frame} cannot be bounded because warmupFrames(${boundedWarmup}) + measuredFrames(${boundedMeasured}) exceeds safe integer range`,
+            );
+            return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+          }
+          if (frame > maxMeasuredHeapFrame) {
+            issues.push(
+              `${label}: performance.${fieldName}[${hi}].frame=${frame} exceeds warmupFrames(${boundedWarmup}) + measuredFrames(${boundedMeasured}) = ${maxMeasuredHeapFrame}`,
+            );
+            return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+          }
+        }
+      }
+      if (prevFrame !== null) {
+        if (strictAscendingFrames && frame <= prevFrame) {
+          issues.push(
+            `${label}: performance.${fieldName}[${hi}].frame=${frame} is not strictly ascending (previous=${prevFrame})`,
+          );
+          return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+        }
+        if (!strictAscendingFrames && frame < prevFrame) {
+          issues.push(
+            `${label}: performance.${fieldName}[${hi}].frame=${frame} is not monotonic non-decreasing (previous=${prevFrame})`,
+          );
+          return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+        }
       }
       if (requireTide || Object.prototype.hasOwnProperty.call(entry, 'tide')) {
         const tide = readOwnField(entry, 'tide');
@@ -3972,8 +4078,23 @@ export function validateCoreSingleRunProvenance(
     return { isArray: true, valid: true, length: rawTimeline.length, points };
   };
 
+  const heapBoundWarmupFrames =
+    validPerfWarmupFrames && Number.isSafeInteger(rawPerfWarmupFrames)
+      ? rawPerfWarmupFrames
+      : validGameplayWarmupFrames && Number.isSafeInteger(rawGameplayWarmupFrames)
+        ? rawGameplayWarmupFrames
+        : null;
+  const heapBoundMeasuredFrames =
+    validPerfMeasuredFrames && Number.isSafeInteger(rawPerfMeasuredFrames)
+      ? rawPerfMeasuredFrames
+      : validGameplayMeasuredFrames && Number.isSafeInteger(rawGameplayMeasuredFrames)
+        ? rawGameplayMeasuredFrames
+        : null;
   const heapTlResult = validateHeapTimelineArray(readOwnField(p, 'heapTimeline'), 'heapTimeline', {
     requireTide: false,
+    strictAscendingFrames: true,
+    warmupFrames: heapBoundWarmupFrames,
+    measuredFrames: heapBoundMeasuredFrames,
   });
 
   // [R73-3] Validate performance.heapSamplesMb & performance.heapPeakMb (own properties, dense non-negative array,
@@ -4453,30 +4574,6 @@ export function validateRunProvenance(
   if (ownMetaLoadStatus !== 'ok') {
     issues.push(
       `${label}: gameplay.metaLoadStatus=${formatSafeValue(ownMetaLoadStatus)} (must be ok)`,
-    );
-  }
-
-  const envStartTideValid = isValidOwnStartTide(env, 'startTide');
-  const ownEnvStartTide = readOwnField(env, 'startTide');
-  if (!envStartTideValid) {
-    issues.push(
-      `${label}: environment.startTide=${formatSafeValue(ownEnvStartTide)} (must be null or integer in [2, 20])`,
-    );
-  }
-  const hasOwnReqStartTide = hasOwnField(g, 'requestedStartTide');
-  const hasOwnStartTide = hasOwnField(g, 'startTide');
-  const rawReqStartTide = readOwnField(g, 'requestedStartTide');
-  const rawStartTide = readOwnField(g, 'startTide');
-  const requestedStartTide = hasOwnReqStartTide ? (rawReqStartTide ?? null) : undefined;
-  const actualStartTide = hasOwnStartTide ? (rawStartTide ?? null) : undefined;
-  if (envStartTideValid && requestedStartTide !== ownEnvStartTide) {
-    issues.push(
-      `${label}: gameplay.requestedStartTide=${formatSafeValue(rawReqStartTide)} (must equal environment.startTide=${formatSafeValue(ownEnvStartTide)})`,
-    );
-  }
-  if (!hasOwnStartTide || actualStartTide !== requestedStartTide) {
-    issues.push(
-      `${label}: gameplay.startTide=${formatSafeValue(rawStartTide)} (must equal requestedStartTide=${formatSafeValue(rawReqStartTide)})`,
     );
   }
 

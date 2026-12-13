@@ -3,11 +3,11 @@ import {
   clamp,
   clamp01,
   normalizeFeelConfig,
-  sanitizeDtMs,
+  sanitizeCooldownDtMs,
 } from './config';
 import type { HitstopConfig } from './config';
 
-export type HitstopKind = 'normal' | 'armored' | 'crit' | 'kill' | 'boss_kill';
+export type HitstopKind = 'normal' | 'armored' | 'crit' | 'kill' | 'boss_milestone' | 'boss_kill';
 
 export interface HitstopStepResult {
   readonly frozen: boolean;
@@ -24,6 +24,8 @@ function priorityFor(kind: HitstopKind): number {
       return 2;
     case 'kill':
       return 3;
+    case 'boss_milestone':
+      return 3.5;
     case 'boss_kill':
       return 4;
     default:
@@ -141,10 +143,19 @@ export class HitstopController {
         rawMs = this.config.armoredMs;
         break;
       case 'crit':
-        rawMs = this.config.critMs;
+        rawMs =
+          durationOverrideMs !== undefined && Number.isFinite(durationOverrideMs) && durationOverrideMs > 0
+            ? durationOverrideMs
+            : this.config.critMs;
         break;
       case 'kill':
         rawMs = this.config.killMs;
+        break;
+      case 'boss_milestone':
+        rawMs =
+          durationOverrideMs !== undefined && Number.isFinite(durationOverrideMs) && durationOverrideMs > 0
+            ? durationOverrideMs
+            : Math.max(this.config.critMs, this.config.killMs);
         break;
       case 'boss_kill':
         rawMs =
@@ -186,9 +197,17 @@ export class HitstopController {
     }
 
     if (this.freezeRemainingMs > 0) {
-      // Same-frame or in-freeze higher-priority escalation: never stack additively past durationMs
+      // Same-frame or in-freeze higher-priority escalation (or same-priority explicit positive override):
+      // never stack additively past durationMs
+      const hasValidOverride =
+        durationOverrideMs !== undefined &&
+        Number.isFinite(durationOverrideMs) &&
+        durationOverrideMs > 0;
       const maxRemaining = Math.max(0, durationMs - this.activeFreezeElapsedMs);
-      if (rank > this.activePriority && maxRemaining > this.freezeRemainingMs) {
+      if (
+        (rank > this.activePriority || (rank === this.activePriority && hasValidOverride)) &&
+        maxRemaining > this.freezeRemainingMs
+      ) {
         const deltaMs = maxRemaining - this.freezeRemainingMs;
         if (rank < 4 && this.budgetRemainingMs < deltaMs) {
           return false;
@@ -247,7 +266,7 @@ export class HitstopController {
     dtMs: number,
     out: { frozen: boolean; freezeRemainingMs: number; effectiveDtMs: number },
   ): HitstopStepResult {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
 
     if (this.freezeRemainingMs <= 0) {
       this.cooldownSinceFreezeEndMs += dt;

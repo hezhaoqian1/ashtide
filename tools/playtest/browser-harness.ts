@@ -6,7 +6,11 @@ import {
   BATCH3A_EXPANSION_CARDS,
   BATCH3B_CARD_BY_ID,
   BATCH3B_EXPANSION_CARDS,
+  BATCH4A1_EXPANSION_CARDS,
+  BATCH4B1_EXPANSION_CARDS,
+  BATCH4B2_EXPANSION_CARDS,
   EXPANSION_CARD_BY_ID,
+  getAnyKnownCardDef,
 } from '../../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
 import { TURRET_BY_ID } from '../../src/data/turrets.ts';
@@ -90,6 +94,21 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const bulkhead = BATCH3B_CARD_BY_ID['survival-emergency-bulkhead']?.ruleHook.effects.find(
     (e) => e.kind === 'emergency_bulkhead_last_stand',
   );
+  const kilnDraft = getAnyKnownCardDef('tide-kiln-draft-bellows')?.ruleHook.effects.find(
+    (e) => e.kind === 'kiln_draft_bellows_tide',
+  );
+  const thermalShield = getAnyKnownCardDef(
+    'survival-thermal-shield-capacitor',
+  )?.ruleHook.effects.find((e) => e.kind === 'thermal_shield_capacitor');
+  const slagPlate = getAnyKnownCardDef('survival-slag-plate-converter')?.ruleHook.effects.find(
+    (e) => e.kind === 'slag_plate_converter',
+  );
+  const thermalSink = getAnyKnownCardDef('chassis-thermal-sink-tower')?.ruleHook.effects.find(
+    (e) => e.kind === 'thermal_sink_tower_deploy',
+  );
+  const volatileAshfall = getAnyKnownCardDef('tide-volatile-ashfall')?.ruleHook.effects.find(
+    (e) => e.kind === 'volatile_ashfall_tide',
+  );
   const casingBypass = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']?.ruleHook.effects.find(
     (e) => e.kind === 'casing_bypass_core',
   );
@@ -117,9 +136,14 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
   const fullCardCatalog = Array.from(
     new Map(
-      [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS].map(
-        (card) => [card.id, card] as const,
-      ),
+      [
+        ...ALL_UPGRADE_CARDS,
+        ...BATCH3A_EXPANSION_CARDS,
+        ...BATCH3B_EXPANSION_CARDS,
+        ...BATCH4B1_EXPANSION_CARDS,
+        ...BATCH4B2_EXPANSION_CARDS,
+        ...BATCH4A1_EXPANSION_CARDS,
+      ].map((card) => [card.id, card] as const),
     ).values(),
   );
   return {
@@ -250,6 +274,37 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       armorSalvage.maxHealPerTide > 0
         ? armorSalvage.maxHealPerTide
         : 12,
+    kilnDraftForcedHeatPerSec:
+      kilnDraft?.kind === 'kiln_draft_bellows_tide' &&
+      Number.isFinite(kilnDraft.forcedHeatPerSec) &&
+      kilnDraft.forcedHeatPerSec >= 0
+        ? kilnDraft.forcedHeatPerSec
+        : 6.0,
+    thermalShieldPassiveCoolMult:
+      thermalShield?.kind === 'thermal_shield_capacitor' &&
+      Number.isFinite(thermalShield.passiveCoolMultiplier) &&
+      thermalShield.passiveCoolMultiplier > 0
+        ? thermalShield.passiveCoolMultiplier
+        : 0.82,
+    slagPlateShieldedCoolMult:
+      slagPlate?.kind === 'slag_plate_converter' &&
+      Number.isFinite(slagPlate.shieldedCoolMultiplier) &&
+      slagPlate.shieldedCoolMultiplier > 0
+        ? slagPlate.shieldedCoolMultiplier
+        : 1.06,
+    thermalSinkDeployThresholdRatio:
+      thermalSink?.kind === 'thermal_sink_tower_deploy' &&
+      Number.isFinite(thermalSink.heatThresholdRatio) &&
+      thermalSink.heatThresholdRatio > 0 &&
+      thermalSink.heatThresholdRatio <= 1
+        ? thermalSink.heatThresholdRatio
+        : 0.72,
+    volatileAshfallSafeDistRoadUnits:
+      volatileAshfall?.kind === 'volatile_ashfall_tide' &&
+      Number.isFinite(volatileAshfall.safeDistanceRoadUnits) &&
+      volatileAshfall.safeDistanceRoadUnits > 0
+        ? volatileAshfall.safeDistanceRoadUnits
+        : 150,
     turretBaseHeatPerShot,
     turretBaseFireRate,
     turretBaseCoolRate,
@@ -573,6 +628,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let steadyBaselinePauseStartMs = null;
   let totalHostGcPauseMs = 0;
   let finished = false;
+  let doneNotified = false;
   let outcome = cfg.mode === 'stress' ? 'stress_complete' : 'timeout';
   let endPhaseSettleFrames = 0;
   let pausedForScreenshot = null;
@@ -1004,6 +1060,21 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
   }
 
+  function emitDoneOnce(t) {
+    if (doneNotified) {
+      return;
+    }
+    doneNotified = true;
+    notifyHost({
+      type: 'done',
+      outcome,
+      frame: renderedFrames,
+      tick: t ? t.tick : 0,
+      tide: normalizeBridgeTide(t ? t.tide : null),
+      phase: t ? t.phase : 'defeat',
+    });
+  }
+
   function dispatchKeyTap(key, code, keyCode) {
     const makeEv = (type) => {
       const ev = new KeyboardEvent(type, {
@@ -1176,7 +1247,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     );
   }
 
-  function touchStart(canvas, rect, identifier, simX, simY, simTick) {
+  function touchStart(canvas, rect, identifier, simX, simY, simTick, turretOverheated) {
     if (
       !canvas ||
       !isValidCanvasRect(rect) ||
@@ -1196,7 +1267,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       aimTouchStartSimTick = -1;
       aimTouchStartRenderedFrame = -1;
     } else if (identifier === TOUCH_AIM_ID) {
-      if (!activeTouches.has(TOUCH_COOL_ID)) {
+      if (!activeTouches.has(TOUCH_COOL_ID) && !turretOverheated) {
         aimTouchStartSimTick =
           typeof simTick === 'number' && Number.isFinite(simTick) ? simTick : -1;
         aimTouchStartRenderedFrame = renderedFrames;
@@ -1209,7 +1280,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     return true;
   }
 
-  function touchMove(canvas, rect, identifier, simX, simY, simTick) {
+  function touchMove(canvas, rect, identifier, simX, simY, simTick, turretOverheated) {
     if (
       !canvas ||
       !isValidCanvasRect(rect) ||
@@ -1219,7 +1290,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return false;
     }
     if (!activeTouches.has(identifier)) {
-      return touchStart(canvas, rect, identifier, simX, simY, simTick);
+      return touchStart(canvas, rect, identifier, simX, simY, simTick, turretOverheated);
     }
     const pt = simToClientPoint(rect, simX, simY);
     if (!hasFiniteTouchCoords(pt)) {
@@ -1308,6 +1379,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   function releaseCombatControls(canvas) {
     desktopEmptyRoadHoldLatched = false;
     botController.lastHoldFire = false;
+    aimTouchStartSimTick = -1;
+    aimTouchStartRenderedFrame = -1;
     if (IS_MOBILE) {
       releaseAllTouches(canvas);
     } else {
@@ -1435,11 +1508,26 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       const hasValidRect = Boolean(canvas && isValidCanvasRect(rect));
       const currentSimTick =
         typeof t.tick === 'number' && Number.isFinite(t.tick) ? t.tick : Number.NaN;
+      const isTurretOverheated = Boolean(t.turret && t.turret.overheated);
+      if (isTurretOverheated) {
+        aimTouchStartSimTick = -1;
+        aimTouchStartRenderedFrame = -1;
+      }
 
       // Press COOL_ID=2 before AIM_ID=1 when cooling is already required on initial finger press
       // so AshtideScene immediately sees manualCoolPause=true (no fireInputBufferMs or misfire click).
+      // Release a prior frame's COOL_ID=2 hold before starting/updating AIM_ID=1 when cooling is no
+      // longer needed (including releasing a >=1-frame empty-road fire-buffer flush started on frame N-1).
       if (wantHoldFire && !activeTouches.has(TOUCH_COOL_ID) && hasValidRect) {
         touchStart(canvas, rect, TOUCH_COOL_ID, TOUCH_LAYOUT.coolPadX, TOUCH_LAYOUT.coolPadY);
+      } else if (!wantHoldFire && activeTouches.has(TOUCH_COOL_ID)) {
+        touchEnd(
+          canvas,
+          hasValidRect ? rect : null,
+          TOUCH_COOL_ID,
+          TOUCH_LAYOUT.coolPadX,
+          TOUCH_LAYOUT.coolPadY,
+        );
       }
 
       if (aimDecision.hasEngageable) {
@@ -1455,16 +1543,33 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
             TOUCH_LAYOUT.aimRawMaxY - AIM_RAW_Y_EDGE_INSET,
           );
           if (activeTouches.has(TOUCH_AIM_ID)) {
-            touchMove(canvas, rect, TOUCH_AIM_ID, aimRawX, aimRawY, currentSimTick);
+            touchMove(
+              canvas,
+              rect,
+              TOUCH_AIM_ID,
+              aimRawX,
+              aimRawY,
+              currentSimTick,
+              isTurretOverheated,
+            );
           } else {
-            touchStart(canvas, rect, TOUCH_AIM_ID, aimRawX, aimRawY, currentSimTick);
+            touchStart(
+              canvas,
+              rect,
+              TOUCH_AIM_ID,
+              aimRawX,
+              aimRawY,
+              currentSimTick,
+              isTurretOverheated,
+            );
           }
         }
       } else if (activeTouches.has(TOUCH_AIM_ID)) {
-        // [R67-2] AshtideScene writes 120ms (~7.2 active 60Hz sim ticks, frozen during hitstop)
-        // fireInputBufferMs on touchstart when Cool Pad is not held and does not clear it on normal
-        // touchend; tapping Cool Pad flushes it immediately so slow-firing turrets never fire a
-        // wasted shot onto an empty road.
+        // [R67-2 / R78-5] AshtideScene writes 120ms (~7.2 active 60Hz sim ticks, frozen during hitstop)
+        // fireInputBufferMs on touchstart when Cool Pad is not held and turret is not overheated, and
+        // does not clear it on normal touchend. Hold Cool Pad across >=1 full frame (touchstart on
+        // frame N, touchend on frame N+1 once no longer needed) instead of a 0 ms same-frame
+        // touchstart+touchend macro so slow-firing turrets flush the buffer via a human-feasible press.
         const hasSimTickWindow =
           aimTouchStartSimTick >= 0 &&
           Number.isFinite(currentSimTick) &&
@@ -1474,21 +1579,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           : aimTouchStartRenderedFrame >= 0 &&
             renderedFrames - aimTouchStartRenderedFrame <= AIM_FIRE_BUFFER_FLUSH_MAX_TICKS;
         const shouldFlushFireBuffer =
-          !activeTouches.has(TOUCH_COOL_ID) && hasValidRect && withinFireBufferWindow;
+          !isTurretOverheated &&
+          !activeTouches.has(TOUCH_COOL_ID) &&
+          hasValidRect &&
+          withinFireBufferWindow;
         touchEnd(canvas, hasValidRect ? rect : null, TOUCH_AIM_ID, Number.NaN, Number.NaN);
         if (shouldFlushFireBuffer) {
-          touchTap(canvas, rect, TOUCH_COOL_ID, TOUCH_LAYOUT.coolPadX, TOUCH_LAYOUT.coolPadY);
+          touchStart(canvas, rect, TOUCH_COOL_ID, TOUCH_LAYOUT.coolPadX, TOUCH_LAYOUT.coolPadY);
         }
-      }
-
-      if (!wantHoldFire && activeTouches.has(TOUCH_COOL_ID)) {
-        touchEnd(
-          canvas,
-          hasValidRect ? rect : null,
-          TOUCH_COOL_ID,
-          TOUCH_LAYOUT.coolPadX,
-          TOUCH_LAYOUT.coolPadY,
-        );
       }
 
       if (hasValidRect) {
@@ -2212,14 +2310,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         pausedForScreenshot = 'done';
         cancelScheduledNativeRaf();
         cancelPendingScreenshotNotifyRaf();
-        notifyHost({
-          type: 'done',
-          outcome,
-          frame: renderedFrames,
-          tick: t.tick,
-          tide: normalizeBridgeTide(t ? t.tide : null),
-          phase: t.phase,
-        });
+        emitDoneOnce(t);
       }
       return;
     }
@@ -2752,6 +2843,12 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
   window.__playtestResume = function playtestResume() {
     cancelPendingScreenshotNotifyRaf();
+    // [R78-6] Idempotency guard: ignore spurious calls while actively running (pausedForScreenshot === null)
+    // or already finalized (pausedForScreenshot === 'done') so rafDtMs / combatWallDurationMs /
+    // lastWindowWasCombat continuity is preserved and { type: 'done' } is never emitted twice.
+    if (pausedForScreenshot === null || pausedForScreenshot === 'done') {
+      return;
+    }
     const wasFinished = finished;
     const last = lastTelemetry;
     const resumeNow = realPerfNow();
@@ -2789,14 +2886,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     if (wasFinished) {
       pausedForScreenshot = 'done';
       cancelScheduledNativeRaf();
-      notifyHost({
-        type: 'done',
-        outcome,
-        frame: renderedFrames,
-        tick: last ? last.tick : 0,
-        tide: normalizeBridgeTide(last ? last.tide : null),
-        phase: last ? last.phase : 'defeat',
-      });
+      emitDoneOnce(last);
       return;
     }
     pausedForScreenshot = null;

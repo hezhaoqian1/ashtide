@@ -68,6 +68,7 @@ export interface TelemetryAsherSnapshot {
   readonly shieldTetherActive?: boolean;
   readonly effectiveHardness?: number;
   readonly hasNegativeStatus?: boolean;
+  readonly isVolatileAshfall?: boolean;
 }
 
 export interface TelemetryUpgradeChoice {

@@ -1382,3 +1382,24 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 >    - `novice`：**`20.83%`**（均潮 `16.02`，指纹 `78d7a6bb`）— `ridgebreaker 3.3% / ashrain 33.3% / cinderlob 28.3% / mawbore 31.7% / ashlance 3.3% / tidereel 25.0%`
 >    - `tactical`：**`42.78%`**（均潮 `19.16`，指纹 `42388bfc`）— `ridgebreaker 16.7% / ashrain 45.0% / cinderlob 45.0% / mawbore 56.7% / ashlance 41.7% / tidereel 51.7%`
 >    - `ace`：**`79.72%`**（均潮 `19.88`，指纹 `6e81f560`）— `ridgebreaker 68.3% / ashrain 68.3% / cinderlob 90.0% / mawbore 85.0% / ashlance 78.3% / tidereel 88.3%`
+
+
+---
+
+## 四十、Commit 6G（`#08 蓄压重发` 红线奇点救援 + `R52-2 / R53-1..5 / R54-1,3,5` 深度审计闭环与 `6F` P2 收口）
+
+> **背景**：继 `Commit 6F` 零冲突并入 `github/main@16542415 (#471)` 后，基于连续三轮独立只读四类严审（`R52` / `R53` / `R54`）与 20 核心卡 / 10 扩编卡消融结果，本提交严格先红后绿一次性落地 `#08` 红线奇点救援与 6 项校验器/模拟器闭环，且 100% 兼容全仓跨组套件（零改动 `src/sim/`、`cardsExpansion.ts` 及任何友组测试）：
+> 1. **`#08 蓄压重发`（`chassis-charge-capacitor`，`src/data/cards.ts`, `docs/CODEX.md`）红线奇点清零与重穿反碾压校准**：
+>    - 由 `0.62x / 1.61x / 贯穿 +2 / 1.85x 击退 / 1.66x 产热` 校准至 **`0.72x / 1.38x / 贯穿 +1 / 1.85x 击退 / 1.42x 产热`**（单目标裸 DPS `0.994x <= 1.00x`、热效 `0.972x <= 0.98x`），将 `mawbore` 单发产热自 `26.89` 降至 **`23.00`**（`T1safe@96 = 73.0% >= 70%`、`T0net = -16.1 > -20`），**100% 清零 `validate.ts` 裂口红线奇点告警**；
+>    - 实证扫描表明若仅修奇点而保留 `+2` 贯穿（`2→4` 使 `mawbore` 5 弹片跃升至 20 命中/发），`mawbore` 会反冲为 `100% ace` 碾压（`charge+counterbarrage 86.7% > 80%`、`novice 24.44% > 22%`）；收紧至 `贯穿 +1`（`2→3`，+50% 纵列穿透）后，`mawbore` 战术单卡（Solo 20 局）自 `-2.13T` 救回至 **`-0.90T`（`+1.23T`）**、`ace` 单卡升至 **`+0.70T`**、`tactical` 全构筑升至 **`68.3%`（`+11.6pp`）**、`ace` 稳落 **`90.0% <= 95%`**、`ashrain` `ace` 稳保 **`68.3%`**（零退化），全 6 炮严守三档单调与 `<= 74%` 抓率红线。
+> 2. **`tools/balance/validate.ts`（`R52-2 / R53-1,2,3,5 / R54-3,5`）6 项校验器盲区闭环**：
+>    - **`R52-2 & R54-3`**（`#56 arc_pylon_beacon_deploy`）：将单目标中继有效倍率升级为 60Hz 离散冷却步进（`cdTicks = round(cd*60)`、`shotTicks = ceil(60/fr)`、`relayProcRate = 1/ceil(cdTicks/shotTicks)`）并按 `1 / projectileCount` 折算单弹片触发共享冷却，清除 `ridgebreaker(1.25x)` 连续数学假阳性（实为 `1.10x`），同时新增多弹片 `< 1.00x` 单目标陷阱告警（实盘精准暴露 `mawbore(0.96x)`）；
+>    - **`R53-1 & R53-3`**（`#33 terminal_pierce_execution`）：新增 Q10P `maxStartingPierceLeft ∈ [1, 4]` 整型硬报错，按实际 `min(t.stats.pierce + delta, maxStartingPierceLeft)` 重算末段穿序（清零过期 `5th+` 假阳性），并新增递增贯穿炮台被截断 `>= 50%` 告警（精准捕获 `ashlance(6->3 hits)`）；
+>    - **`R53-3`**（`#47 twin_beam_filament`）：补齐 0 档射速周期可达性监测（精准捕获 `cinderlob(1.33s) > 1.2s`）；
+>    - **`R53-5 & R54-5`**（`#31 casing_bypass_core`）：新增可选 `heatPerShotMultiplier ∈ [1.0, 1.35]` 硬报错（拦截 `< 1.0` 减热白嫖或 `NaN`），并将其接入 `#24 furnace_overpressure_chamber` 与 `#04 overheat_blast` 跨卡 60Hz 过热周期伙伴聚合；
+>    - **`R53-2`**（`#51 + #06`）：新增未清零高上限 `#51` 与 `#06 tide-blood-surge` 可共抽洁净通关绕过监测（`cross-card slag-plate+blood-surge:`）；60 卡全量 CLI **`0 errors / 51 warnings`**（`#08` 红线奇点清零）。
+> 3. **`tools/balance/sim.ts`（`R54-1` & `Commit 6F DiffReview P2`）**：导入 `TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES` 单一真源，将终烬 P3 回退 `cinder-dart` 击杀反噬触发次数按实机 `5× flare-skitter`（`maxTotalSummons = 5`，上限 `35% maxHp`）封顶（消除 `10×7%=70%` 双倍虚高），并收口 `Commit 6F P2` 冲锋末帧 `nextSurge > 1e-9` 缓速门控与行号注释。
+> 4. **Commit 6G 360 局技能梯度实测（`--runs=360 --seed=20261129`, 6/6 严格单调）**：
+>    - `novice`：**`19.72%`**（均潮 `15.98`，指纹 `9680db4d`）— `ridgebreaker 3.3% / ashrain 33.3% / cinderlob 26.7% / mawbore 26.7% / ashlance 3.3% / tidereel 25.0%`
+>    - `tactical`：**`43.89%`**（均潮 `19.36`，指纹 `8e72cbab`）— `ridgebreaker 16.7% / ashrain 40.0% / cinderlob 45.0% / mawbore 68.3% / ashlance 41.7% / tidereel 51.7%`
+>    - `ace`：**`80.28%`**（均潮 `19.88`，指纹 `51d7786f`）— `ridgebreaker 68.3% / ashrain 68.3% / cinderlob 88.3% / mawbore 90.0% / ashlance 78.3% / tidereel 88.3%`

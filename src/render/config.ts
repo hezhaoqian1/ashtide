@@ -226,6 +226,27 @@ export function sanitizeDtMs(dtMs: number): number {
   return dtMs;
 }
 
+/** Upper bound for single-frame WCAG 2.1 SC 2.3.1 bright-flash cooldown advancement (prevents 1e308 bypass). */
+export const MAX_SAFE_COOLDOWN_DT_MS = 1e6;
+
+export function sanitizeCooldownDtMs(dtMs: number): number {
+  if (!Number.isFinite(dtMs) || dtMs <= 0 || dtMs > MAX_SAFE_COOLDOWN_DT_MS) {
+    return 0;
+  }
+  return dtMs;
+}
+
+/** Upper bound for periodic animation timestamps in ms (~31.7 years) before float64 trig phase collapse. */
+export const MAX_SAFE_VISUAL_TIME_MS = 1e12;
+
+export function sanitizeVisualTimeSec(timeMs: number | undefined): number {
+  return timeMs !== undefined &&
+    Number.isFinite(timeMs) &&
+    Math.abs(timeMs) <= MAX_SAFE_VISUAL_TIME_MS
+    ? timeMs * 0.001
+    : 0;
+}
+
 function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
@@ -252,16 +273,30 @@ function positiveIntOr(
   return resolved > max ? max : resolved;
 }
 
+const MAX_SAFE_INTENSITY = 1e6;
+
+export function resolveSafeIntensity01(enabled: boolean, raw: number): number {
+  return enabled !== true || !Number.isFinite(raw) || raw <= 0 || raw > MAX_SAFE_INTENSITY
+    ? 0
+    : clamp01(raw);
+}
+
+function safeIntensity01(value: number): number {
+  return resolveSafeIntensity01(true, value);
+}
+
 export function normalizeAccessibility(
   partial?: Partial<AccessibilitySettings>,
   base: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
 ): AccessibilitySettings {
+  const baseShake = safeIntensity01(base.shakeIntensity);
+  const baseFlash = safeIntensity01(base.flashIntensity);
   if (!partial) {
     return {
       shakeEnabled: base.shakeEnabled,
-      shakeIntensity: clamp01(base.shakeIntensity),
+      shakeIntensity: baseShake,
       flashEnabled: base.flashEnabled,
-      flashIntensity: clamp01(base.flashIntensity),
+      flashIntensity: baseFlash,
       ...(typeof base.reducedMotion === 'boolean' ? { reducedMotion: base.reducedMotion } : {}),
     };
   }
@@ -274,10 +309,12 @@ export function normalizeAccessibility(
   return {
     shakeEnabled:
       typeof partial.shakeEnabled === 'boolean' ? partial.shakeEnabled : base.shakeEnabled,
-    shakeIntensity: clamp01(finiteOr(partial.shakeIntensity, base.shakeIntensity)),
+    shakeIntensity:
+      partial.shakeIntensity === undefined ? baseShake : safeIntensity01(partial.shakeIntensity),
     flashEnabled:
       typeof partial.flashEnabled === 'boolean' ? partial.flashEnabled : base.flashEnabled,
-    flashIntensity: clamp01(finiteOr(partial.flashIntensity, base.flashIntensity)),
+    flashIntensity:
+      partial.flashIntensity === undefined ? baseFlash : safeIntensity01(partial.flashIntensity),
     ...(reducedMotion !== undefined ? { reducedMotion } : {}),
   };
 }

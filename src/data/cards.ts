@@ -249,19 +249,19 @@ const CHARGE_CAPACITOR: UpgradeCardDef = {
     targetRule: 'fire_cadence',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '射速降至 62%，将每次击发蓄压为 161% 伤害、贯穿 +2、击退 185% 的重型深穿荷载，但单发产热同步升至 166%（仅适用于骤雨机炮与裂口霰炮）。',
+      '射速降至 72%，将每次击发蓄压为 138% 伤害、贯穿 +1、击退 185% 的重型深穿荷载，但单发产热同步升至 142%（仅适用于骤雨机炮与裂口霰炮）。',
     playstyleShift:
-      '把高频倾泻或近距多弹片炮台彻底重塑为 4 层深穿重炮：放弃高频容错，耐心等灰者排成纵列后用贯穿 +2 与 185% 重击退一发贯退整条战线。',
+      '把高频倾泻或近距多弹片炮台重塑为 3 层深穿重炮：放弃高频容错，耐心等灰者排成纵列后用贯穿 +1 与 185% 重击退一发贯退整条战线。',
     tradeoffSummary:
-      '单目标裸 DPS 净降至 99.8% 且单发热效降至 97.0%（单发产热 166%）、开火空窗明显拉长，面对分散高速疾足与裂灰幼体时一旦偏枪或仅命中 1 人将落后基线并易被贴脸突破。',
+      '单目标裸 DPS 净降至 99.4% 且单发热效降至 97.2%（单发产热 142%）、开火空窗明显拉长，面对分散高速疾足与裂灰幼体时一旦偏枪或仅命中 1 人将落后基线并易被贴脸突破。',
     effects: [
       {
         kind: 'charge_release_cadence',
-        fireRateMultiplier: 0.62,
-        damageMultiplier: 1.61,
-        pierceBonus: 2,
+        fireRateMultiplier: 0.72,
+        damageMultiplier: 1.38,
+        pierceBonus: 1,
         knockbackMultiplier: 1.85,
-        heatPerShotMultiplier: 1.66,
+        heatPerShotMultiplier: 1.42,
       },
     ],
   },

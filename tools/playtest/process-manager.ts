@@ -361,7 +361,7 @@ function isMatchingQaServerProbe(
     probe.isAshtide &&
     probe.hasCrossOriginIsolation &&
     probe.matchesQaRoot &&
-    (probe.phaserMode === null || probe.phaserMode === 'slim') &&
+    probe.phaserMode === 'slim' &&
     (excludeInstanceId === undefined || probe.instanceId !== excludeInstanceId)
   );
 }
@@ -739,7 +739,7 @@ export async function ensureViteServer(
         );
         const matchesQaServer = isMatchingQaServerProbe(probe);
         if (signal?.aborted) {
-          if (matchesQaServer) {
+          if (probe.ok && probe.isAshtide) {
             if (probe.instanceId === instanceId) {
               boundByUs = true;
             } else {
@@ -760,6 +760,21 @@ export async function ensureViteServer(
             };
           }
           return await reuseSiblingServer(resolvedPort, candidateBaseUrl, 'live-poll');
+        }
+        if (probe.ok && probe.isAshtide) {
+          if (probe.instanceId === instanceId) {
+            boundByUs = true;
+          } else {
+            siblingConfirmed = true;
+          }
+          if (exited) {
+            throw new Error(
+              `Vite exited early with code ${exitCode} while starting on port ${port}: port ${resolvedPort} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(probe, normalizedProjectRoot)}.\n${logs.join('')}`,
+            );
+          }
+          throw new Error(
+            `Port ${resolvedPort} is occupied by an incompatible Ashtide server ${formatIncompatibleAshtideServerDetail(probe, normalizedProjectRoot)}. Stop it or use a different --port.`,
+          );
         }
       }
       await sleep(150, signal);
