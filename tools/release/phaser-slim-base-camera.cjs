@@ -27,15 +27,7 @@ var Rectangle = require('./phaser-slim-geom-rectangle.cjs');
 var TransformMatrix = require('phaser/src/gameobjects/components/TransformMatrix.js');
 var ValueToColor = require('./phaser-slim-value-to-color.cjs');
 var Vector2 = require('./phaser-slim-vector2.cjs');
-
-function unsupportedSlimBaseCamera (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Cameras.Scene2D.BaseCamera.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable camera bounds, culling, masks, ignore filters, or JSON export.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var BaseCamera = new Class({
 
@@ -315,23 +307,6 @@ var BaseCamera = new Class({
         this._customViewport = custom;
     },
 
-    getScroll: function () { unsupportedSlimBaseCamera('getScroll'); },
-    centerOnX: function () { unsupportedSlimBaseCamera('centerOnX'); },
-    centerOnY: function () { unsupportedSlimBaseCamera('centerOnY'); },
-    centerOn: function () { unsupportedSlimBaseCamera('centerOn'); },
-    centerToBounds: function () { unsupportedSlimBaseCamera('centerToBounds'); },
-    centerToSize: function () { unsupportedSlimBaseCamera('centerToSize'); },
-    cull: function () { unsupportedSlimBaseCamera('cull'); },
-    ignore: function () { unsupportedSlimBaseCamera('ignore'); },
-    clampX: function () { unsupportedSlimBaseCamera('clampX'); },
-    clampY: function () { unsupportedSlimBaseCamera('clampY'); },
-    removeBounds: function () { unsupportedSlimBaseCamera('removeBounds'); },
-    setBounds: function () { unsupportedSlimBaseCamera('setBounds'); },
-    getBounds: function () { unsupportedSlimBaseCamera('getBounds'); },
-    setMask: function () { unsupportedSlimBaseCamera('setMask'); },
-    clearMask: function () { unsupportedSlimBaseCamera('clearMask'); },
-    toJSON: function () { unsupportedSlimBaseCamera('toJSON'); },
-
     destroy: function ()
     {
         if (this._destroyed)
@@ -463,5 +438,11 @@ var BaseCamera = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    BaseCamera.prototype,
+    'Cameras.Scene2D.BaseCamera',
+    'getScroll centerOnX centerOnY centerOn centerToBounds centerToSize cull ignore clampX clampY removeBounds setBounds getBounds setMask clearMask toJSON'
+);
 
 module.exports = BaseCamera;

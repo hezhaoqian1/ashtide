@@ -12,6 +12,8 @@
 
 'use strict';
 
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+
 var hasOwn = Object.prototype.hasOwnProperty;
 
 function SlimMap (elements)
@@ -169,12 +171,7 @@ SlimMap.prototype = {
         return this;
     },
 
-    dump: function ()
-    {
-        throw new Error(
-            'Structs.Map.dump is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable full Phaser Structs.Map.'
-        );
-    }
+    dump: slimUnsupported.makePruned('Structs.Map.dump')
 
 };
 

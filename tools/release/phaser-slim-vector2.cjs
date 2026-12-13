@@ -12,15 +12,7 @@
 'use strict';
 
 var Class = require('phaser/src/utils/Class.js');
-
-function unsupportedSlimVector2 (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Math.Vector2.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable full Phaser Math.Vector2.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var Vector2 = new Class({
 
@@ -92,38 +84,15 @@ var Vector2 = new Class({
         this.y = 0;
 
         return this;
-    },
-
-    setToPolar: function () { unsupportedSlimVector2('setToPolar'); },
-    fuzzyEquals: function () { unsupportedSlimVector2('fuzzyEquals'); },
-    angle: function () { unsupportedSlimVector2('angle'); },
-    setAngle: function () { unsupportedSlimVector2('setAngle'); },
-    add: function () { unsupportedSlimVector2('add'); },
-    subtract: function () { unsupportedSlimVector2('subtract'); },
-    multiply: function () { unsupportedSlimVector2('multiply'); },
-    scale: function () { unsupportedSlimVector2('scale'); },
-    divide: function () { unsupportedSlimVector2('divide'); },
-    negate: function () { unsupportedSlimVector2('negate'); },
-    distance: function () { unsupportedSlimVector2('distance'); },
-    distanceSq: function () { unsupportedSlimVector2('distanceSq'); },
-    length: function () { unsupportedSlimVector2('length'); },
-    setLength: function () { unsupportedSlimVector2('setLength'); },
-    lengthSq: function () { unsupportedSlimVector2('lengthSq'); },
-    normalize: function () { unsupportedSlimVector2('normalize'); },
-    normalizeRightHand: function () { unsupportedSlimVector2('normalizeRightHand'); },
-    normalizeLeftHand: function () { unsupportedSlimVector2('normalizeLeftHand'); },
-    dot: function () { unsupportedSlimVector2('dot'); },
-    cross: function () { unsupportedSlimVector2('cross'); },
-    lerp: function () { unsupportedSlimVector2('lerp'); },
-    transformMat3: function () { unsupportedSlimVector2('transformMat3'); },
-    transformMat4: function () { unsupportedSlimVector2('transformMat4'); },
-    limit: function () { unsupportedSlimVector2('limit'); },
-    reflect: function () { unsupportedSlimVector2('reflect'); },
-    mirror: function () { unsupportedSlimVector2('mirror'); },
-    rotate: function () { unsupportedSlimVector2('rotate'); },
-    project: function () { unsupportedSlimVector2('project'); }
+    }
 
 });
+
+slimUnsupported.attachPruned(
+    Vector2.prototype,
+    'Math.Vector2',
+    'setToPolar fuzzyEquals angle setAngle add subtract multiply scale divide negate distance distanceSq length setLength lengthSq normalize normalizeRightHand normalizeLeftHand dot cross lerp transformMat3 transformMat4 limit reflect mirror rotate project'
+);
 
 Vector2.ZERO = new Vector2();
 Vector2.RIGHT = new Vector2(1, 0);

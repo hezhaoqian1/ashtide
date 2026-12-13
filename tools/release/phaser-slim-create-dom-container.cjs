@@ -9,6 +9,8 @@
 
 'use strict';
 
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+
 module.exports = function CreateDOMContainer (game)
 {
     var config = game && game.config;
@@ -18,7 +20,5 @@ module.exports = function CreateDOMContainer (game)
         return;
     }
 
-    throw new Error(
-        '[Ashtide Phaser Slim] DOM.CreateDOMContainer is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser DOM containers.'
-    );
+    slimUnsupported.unsupported('DOM.CreateDOMContainer');
 };

@@ -1,5 +1,9 @@
 import type { TurretDelivery } from '../data/types.ts';
 import {
+  tryFillConvexPolyFanFastBatch,
+  tryFillQuadFastBatch,
+} from '../render/fastGraphicsBatch.ts';
+import {
   TURRET_VISUALS_ASPHALT_HEX, drawBurnZone, drawDeliveryProjectile, drawTurretBarrelProfile,
   type BurnZonePassMode, type BurnZoneSnapshot, type DeliveryProjectileSnapshot,
   type GraphicsLike, type TurretClipBounds,
@@ -156,6 +160,8 @@ const MUZZLE_TIP_OFFSET: Readonly<Record<TurretDelivery, number>> = Object.freez
 
 // Zero-GC mutable scratch used only when clamping an oversized burnZone radius inside SHOWCASE_LANE_RECT.
 const clampedBurnZoneScratch = { x: 0, y: 0, radius: 0, remainingTicks: 0, maxTicks: 1 };
+// Pre-allocated zero-GC scratch for convex polygon disk fans (up to 16 vertices [x, y, ...]).
+const SHOWCASE_DISK_SCRATCH_XY = new Float64Array(32);
 
 function lerpColorHex(a: number, b: number, t: number): number {
   const k = clamp01(t);
@@ -168,13 +174,24 @@ function lerpColorHex(a: number, b: number, t: number): number {
 function fillQuad(
   g: GraphicsLike, x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, x3: number, y3: number,
 ): void {
-  g.fillTriangle(x0, y0, x1, y1, x2, y2);
-  g.fillTriangle(x0, y0, x2, y2, x3, y3);
+  if (!tryFillQuadFastBatch(g, x0, y0, x1, y1, x2, y2, x3, y3)) {
+    g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    g.fillTriangle(x0, y0, x2, y2, x3, y3);
+  }
 }
 
 function fillPolyDisk(g: GraphicsLike, cx: number, cy: number, radius: number, table: Float32Array): void {
   const count = table.length >> 1;
   if (!(radius > 0) || count < 3) return;
+  if (count * 2 <= SHOWCASE_DISK_SCRATCH_XY.length) {
+    for (let i = 0; i < count; i += 1) {
+      SHOWCASE_DISK_SCRATCH_XY[i * 2] = cx + table[i * 2]! * radius;
+      SHOWCASE_DISK_SCRATCH_XY[i * 2 + 1] = cy + table[i * 2 + 1]! * radius;
+    }
+    if (tryFillConvexPolyFanFastBatch(g, SHOWCASE_DISK_SCRATCH_XY, count)) {
+      return;
+    }
+  }
   const firstX = cx + table[0]! * radius;
   const firstY = cy + table[1]! * radius;
   let px = cx + table[2]! * radius;

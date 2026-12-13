@@ -18,6 +18,7 @@
 
 var Commands = require('phaser/src/gameobjects/graphics/Commands.js');
 var SetTransform = require('phaser/src/renderer/canvas/utils/SetTransform.js');
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var GraphicsCanvasRenderer = function (renderer, src, camera, parentMatrix, renderTargetCtx, allowClip)
 {
@@ -148,11 +149,7 @@ var GraphicsCanvasRenderer = function (renderer, src, camera, parentMatrix, rend
                     break;
 
                 default:
-                    throw new Error(
-                        '[Ashtide Phaser Slim] GameObjects.Graphics.renderCanvas(cmd=' +
-                            String(commandID) +
-                            ') is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable pruned Graphics commands.'
-                    );
+                    slimUnsupported.unsupported('GameObjects.Graphics.renderCanvas(cmd=' + String(commandID) + ')');
             }
         }
     }

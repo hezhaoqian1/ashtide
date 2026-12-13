@@ -28,14 +28,7 @@ var MobilePipeline = require('phaser/src/renderer/webgl/pipelines/MobilePipeline
 var MultiPipeline = require('phaser/src/renderer/webgl/pipelines/MultiPipeline.js');
 var ArrayEach = require('phaser/src/utils/array/Each.js');
 var ArrayRemove = require('phaser/src/utils/array/Remove.js');
-
-function unsupportedSlimPipelineMethod (methodName)
-{
-    throw new Error(
-        'PipelineManager.' + methodName +
-        ' is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser FX/Utility pipelines.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var PipelineManager = new Class({
 
@@ -304,10 +297,7 @@ var PipelineManager = new Class({
 
             if (!resolvedDefault)
             {
-                throw new Error(
-                    'PipelineManager.boot: defaultPipeline "' + String(defaultPipeline) +
-                    '" is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable pruned Phaser pipelines.'
-                );
+                slimUnsupported.unsupported('PipelineManager.boot: defaultPipeline "' + String(defaultPipeline) + '"');
             }
 
             this.default = resolvedDefault;
@@ -676,46 +666,6 @@ var PipelineManager = new Class({
         return !(current !== pipeline || !currentShader || currentShader.program !== renderer.currentProgram);
     },
 
-    copyFrame: function ()
-    {
-        unsupportedSlimPipelineMethod('copyFrame');
-    },
-
-    copyToGame: function ()
-    {
-        unsupportedSlimPipelineMethod('copyToGame');
-    },
-
-    drawFrame: function ()
-    {
-        unsupportedSlimPipelineMethod('drawFrame');
-    },
-
-    blendFrames: function ()
-    {
-        unsupportedSlimPipelineMethod('blendFrames');
-    },
-
-    blendFramesAdditive: function ()
-    {
-        unsupportedSlimPipelineMethod('blendFramesAdditive');
-    },
-
-    clearFrame: function ()
-    {
-        unsupportedSlimPipelineMethod('clearFrame');
-    },
-
-    blitFrame: function ()
-    {
-        unsupportedSlimPipelineMethod('blitFrame');
-    },
-
-    copyFrameRect: function ()
-    {
-        unsupportedSlimPipelineMethod('copyFrameRect');
-    },
-
     forceZero: function ()
     {
         return Boolean(this.current && this.current.forceZero);
@@ -724,16 +674,6 @@ var PipelineManager = new Class({
     setMulti: function ()
     {
         return this.set(this.MULTI_PIPELINE);
-    },
-
-    setUtility: function ()
-    {
-        unsupportedSlimPipelineMethod('setUtility');
-    },
-
-    setFX: function ()
-    {
-        unsupportedSlimPipelineMethod('setFX');
     },
 
     restoreContext: function ()
@@ -836,21 +776,6 @@ var PipelineManager = new Class({
         }
     },
 
-    getRenderTarget: function ()
-    {
-        unsupportedSlimPipelineMethod('getRenderTarget');
-    },
-
-    getSwapRenderTarget: function ()
-    {
-        unsupportedSlimPipelineMethod('getSwapRenderTarget');
-    },
-
-    getAltSwapRenderTarget: function ()
-    {
-        unsupportedSlimPipelineMethod('getAltSwapRenderTarget');
-    },
-
     destroy: function ()
     {
         if (!this.pipelines)
@@ -916,5 +841,11 @@ var PipelineManager = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    PipelineManager.prototype,
+    'PipelineManager',
+    'copyFrame copyToGame drawFrame blendFrames blendFramesAdditive clearFrame blitFrame copyFrameRect setUtility setFX getRenderTarget getSwapRenderTarget getAltSwapRenderTarget'
+);
 
 module.exports = PipelineManager;

@@ -22,15 +22,7 @@ var Class = require('phaser/src/utils/Class.js');
 var PluginCache = require('phaser/src/plugins/PluginCache.js');
 var ScaleEvents = require('phaser/src/scale/events/index.js');
 var SceneEvents = require('phaser/src/scene/events/index.js');
-
-function unsupportedSlimCameraManager (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Cameras.Scene2D.CameraManager.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable JSON/multi-camera management.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var CameraManager = new Class({
 
@@ -243,13 +235,6 @@ var CameraManager = new Class({
         }
     },
 
-    addExisting: function () { unsupportedSlimCameraManager('addExisting'); },
-    fromJSON: function () { unsupportedSlimCameraManager('fromJSON'); },
-    getCamera: function () { unsupportedSlimCameraManager('getCamera'); },
-    getCamerasBelowPointer: function () { unsupportedSlimCameraManager('getCamerasBelowPointer'); },
-    remove: function () { unsupportedSlimCameraManager('remove'); },
-    resetAll: function () { unsupportedSlimCameraManager('resetAll'); },
-
     shutdown: function ()
     {
         this.main = undefined;
@@ -300,6 +285,12 @@ var CameraManager = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    CameraManager.prototype,
+    'Cameras.Scene2D.CameraManager',
+    'addExisting fromJSON getCamera getCamerasBelowPointer remove resetAll'
+);
 
 PluginCache.register('CameraManager', CameraManager, 'cameras');
 

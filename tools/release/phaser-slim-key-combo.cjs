@@ -10,9 +10,6 @@
 
 'use strict';
 
-module.exports = function KeyCombo ()
-{
-    throw new Error(
-        'Input.Keyboard.KeyCombo is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser KeyCombo.'
-    );
-};
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+
+module.exports = slimUnsupported.makePruned('Input.Keyboard.KeyCombo');

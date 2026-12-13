@@ -26,15 +26,7 @@ var GetValue = require('phaser/src/utils/object/GetValue.js');
 var NOOP = require('phaser/src/utils/NOOP.js');
 var Scene = require('phaser/src/scene/Scene.js');
 var Systems = require('phaser/src/scene/Systems.js');
-
-function unsupportedSlimSceneManager (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Scenes.SceneManager.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable multi-scene management or scene ordering.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var SceneManager = new Class({
 
@@ -284,7 +276,7 @@ var SceneManager = new Class({
 
         if (typeof scene.preload === 'function')
         {
-            unsupportedSlimSceneManager('preload');
+            slimUnsupported.unsupported('Scenes.SceneManager.preload');
         }
 
         this.create(scene);
@@ -596,24 +588,6 @@ var SceneManager = new Class({
         return this;
     },
 
-    remove: function () { unsupportedSlimSceneManager('remove'); },
-    pause: function () { unsupportedSlimSceneManager('pause'); },
-    resume: function () { unsupportedSlimSceneManager('resume'); },
-    sleep: function () { unsupportedSlimSceneManager('sleep'); },
-    wake: function () { unsupportedSlimSceneManager('wake'); },
-    run: function () { unsupportedSlimSceneManager('run'); },
-    stop: function () { unsupportedSlimSceneManager('stop'); },
-    switch: function () { unsupportedSlimSceneManager('switch'); },
-    bringToTop: function () { unsupportedSlimSceneManager('bringToTop'); },
-    sendToBack: function () { unsupportedSlimSceneManager('sendToBack'); },
-    moveDown: function () { unsupportedSlimSceneManager('moveDown'); },
-    moveUp: function () { unsupportedSlimSceneManager('moveUp'); },
-    moveAbove: function () { unsupportedSlimSceneManager('moveAbove'); },
-    moveBelow: function () { unsupportedSlimSceneManager('moveBelow'); },
-    queueOp: function () { unsupportedSlimSceneManager('queueOp'); },
-    swapPosition: function () { unsupportedSlimSceneManager('swapPosition'); },
-    dump: function () { unsupportedSlimSceneManager('dump'); },
-
     destroy: function ()
     {
         if (!this.game && !this.systemScene && this.scenes.length === 0)
@@ -651,5 +625,11 @@ var SceneManager = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    SceneManager.prototype,
+    'Scenes.SceneManager',
+    'remove pause resume sleep wake run stop switch bringToTop sendToBack moveDown moveUp moveAbove moveBelow queueOp swapPosition dump'
+);
 
 module.exports = SceneManager;

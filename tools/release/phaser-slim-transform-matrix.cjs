@@ -15,29 +15,7 @@
 'use strict';
 
 var Class = require('phaser/src/utils/Class.js');
-
-var PRUNED_METHODS = [
-    'rotate',
-    'transform',
-    'transformPoint',
-    'invert',
-    'copyFromArray',
-    'copyToArray',
-    'decomposeMatrix',
-    'applyInverse',
-    'getXRound',
-    'getYRound',
-    'getCSSMatrix'
-];
-
-function unsupportedSlimTransformMatrix (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] GameObjects.Components.TransformMatrix.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable full Phaser TransformMatrix operations.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var TransformMatrix = new Class({
 
@@ -179,10 +157,7 @@ var TransformMatrix = new Class({
 
     rotationNormalized: {
 
-        get: function ()
-        {
-            unsupportedSlimTransformMatrix('rotationNormalized');
-        }
+        get: slimUnsupported.makePruned('GameObjects.Components.TransformMatrix.rotationNormalized')
 
     },
 
@@ -447,15 +422,10 @@ var TransformMatrix = new Class({
 
 });
 
-for (var p = 0; p < PRUNED_METHODS.length; p++)
-{
-    (function (name)
-    {
-        TransformMatrix.prototype[name] = function ()
-        {
-            unsupportedSlimTransformMatrix(name);
-        };
-    })(PRUNED_METHODS[p]);
-}
+slimUnsupported.attachPruned(
+    TransformMatrix.prototype,
+    'GameObjects.Components.TransformMatrix',
+    'rotate transform transformPoint invert copyFromArray copyToArray decomposeMatrix applyInverse getXRound getYRound getCSSMatrix'
+);
 
 module.exports = TransformMatrix;

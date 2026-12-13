@@ -9,9 +9,6 @@
 
 'use strict';
 
-module.exports = function ToJSON ()
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] GameObjects.Components.ToJSON is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable GameObject.toJSON() serialization.'
-    );
-};
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+
+module.exports = slimUnsupported.makePruned('GameObjects.Components.ToJSON');

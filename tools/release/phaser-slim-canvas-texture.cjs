@@ -24,15 +24,7 @@ var Class = require('phaser/src/utils/Class.js');
 var CONST = require('phaser/src/const.js');
 var IsSizePowerOfTwo = require('phaser/src/math/pow2/IsSizePowerOfTwo.js');
 var Texture = require('phaser/src/textures/Texture.js');
-
-function unsupportedSlimCanvasTexture (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Textures.CanvasTexture.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable CanvasTexture pixel readback or blit helpers.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var CanvasTexture = new Class({
 
@@ -58,16 +50,6 @@ var CanvasTexture = new Class({
         this.buffer = null;
         this._destroyed = false;
     },
-
-    update: function () { unsupportedSlimCanvasTexture('update'); },
-    draw: function () { unsupportedSlimCanvasTexture('draw'); },
-    drawFrame: function () { unsupportedSlimCanvasTexture('drawFrame'); },
-    setPixel: function () { unsupportedSlimCanvasTexture('setPixel'); },
-    putData: function () { unsupportedSlimCanvasTexture('putData'); },
-    getData: function () { unsupportedSlimCanvasTexture('getData'); },
-    getPixel: function () { unsupportedSlimCanvasTexture('getPixel'); },
-    getPixels: function () { unsupportedSlimCanvasTexture('getPixels'); },
-    getIndex: function () { unsupportedSlimCanvasTexture('getIndex'); },
 
     refresh: function ()
     {
@@ -160,5 +142,11 @@ var CanvasTexture = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    CanvasTexture.prototype,
+    'Textures.CanvasTexture',
+    'update draw drawFrame setPixel putData getData getPixel getPixels getIndex'
+);
 
 module.exports = CanvasTexture;

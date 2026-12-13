@@ -10,9 +10,6 @@
 
 'use strict';
 
-module.exports = function RendererSnapshot ()
-{
-    throw new Error(
-        'Renderer.Snapshot is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable Phaser renderer snapshots.'
-    );
-};
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+
+module.exports = slimUnsupported.makePruned('Renderer.Snapshot');

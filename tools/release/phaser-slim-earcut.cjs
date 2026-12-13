@@ -17,14 +17,7 @@
 
 'use strict';
 
-function unsupportedSlimEarcut (featureName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Geom.Polygon.Earcut.' +
-            featureName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable polygon holes, dim!=2, or Earcut helpers.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 function Node (i, x, y)
 {
@@ -374,12 +367,12 @@ function earcut (data, holeIndices, dim)
 {
     if (holeIndices && holeIndices.length > 0)
     {
-        unsupportedSlimEarcut('holeIndices');
+        slimUnsupported.unsupported('Geom.Polygon.Earcut.holeIndices');
     }
 
     if (dim && dim !== 2)
     {
-        unsupportedSlimEarcut('dim!=2');
+        slimUnsupported.unsupported('Geom.Polygon.Earcut.dim!=2');
     }
 
     var triangles = [];
@@ -441,14 +434,6 @@ function earcut (data, holeIndices, dim)
     return triangles;
 }
 
-earcut.deviation = function ()
-{
-    unsupportedSlimEarcut('deviation');
-};
-
-earcut.flatten = function ()
-{
-    unsupportedSlimEarcut('flatten');
-};
+slimUnsupported.attachPruned(earcut, 'Geom.Polygon.Earcut', 'deviation flatten');
 
 module.exports = earcut;

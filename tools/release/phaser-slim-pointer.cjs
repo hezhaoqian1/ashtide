@@ -23,17 +23,9 @@
 var Class = require('phaser/src/utils/Class.js');
 var OS = require('phaser/src/device/OS.js');
 var Vector2 = require('./phaser-slim-vector2.cjs');
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var _tempPoint = { x: 0, y: 0 };
-
-function unsupportedSlimPointer (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Input.Pointer.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable Pointer gesture distance/angle/duration/interpolation helpers.'
-    );
-}
 
 var Pointer = new Class({
 
@@ -283,13 +275,6 @@ var Pointer = new Class({
     backButtonReleased: function () { return this.buttons === 0 ? (this.button === 3 && !this.isDown) : this.button === 3; },
     forwardButtonReleased: function () { return this.buttons === 0 ? (this.button === 4 && !this.isDown) : this.button === 4; },
 
-    getDistance: function () { unsupportedSlimPointer('getDistance'); },
-    getDistanceX: function () { unsupportedSlimPointer('getDistanceX'); },
-    getDistanceY: function () { unsupportedSlimPointer('getDistanceY'); },
-    getDuration: function () { unsupportedSlimPointer('getDuration'); },
-    getAngle: function () { unsupportedSlimPointer('getAngle'); },
-    getInterpolatedPosition: function () { unsupportedSlimPointer('getInterpolatedPosition'); },
-
     reset: function ()
     {
         this.event = null;
@@ -360,5 +345,11 @@ var Pointer = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    Pointer.prototype,
+    'Input.Pointer',
+    'getDistance getDistanceX getDistanceY getDuration getAngle getInterpolatedPosition'
+);
 
 module.exports = Pointer;

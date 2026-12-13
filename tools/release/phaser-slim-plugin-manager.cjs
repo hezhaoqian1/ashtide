@@ -20,15 +20,7 @@ var GameEvents = require('phaser/src/core/events/index.js');
 var EventEmitter = require('phaser/src/events/EventEmitter.js');
 var PluginCache = require('phaser/src/plugins/PluginCache.js');
 var CONST = require('phaser/src/const.js');
-
-function unsupportedSlimPluginManager (methodName)
-{
-    throw new Error(
-        '[Ashtide Phaser Slim] Plugins.PluginManager.' +
-            methodName +
-            ' is pruned in ASHTIDE_PHASER_MODE=slim. Rebuild with ASHTIDE_PHASER_MODE=full to enable dynamic global/scene plugins.'
-    );
-}
+var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var PluginManager = new Class({
 
@@ -68,14 +60,14 @@ var PluginManager = new Class({
 
         if (globalList.length > 0)
         {
-            unsupportedSlimPluginManager('install');
+            slimUnsupported.unsupported('Plugins.PluginManager.install');
         }
 
         var sceneList = (config.installScenePlugins || []).concat(this._pendingScene);
 
         if (sceneList.length > 0)
         {
-            unsupportedSlimPluginManager('installScenePlugin');
+            slimUnsupported.unsupported('Plugins.PluginManager.installScenePlugin');
         }
 
         this._pendingGlobal = [];
@@ -166,21 +158,6 @@ var PluginManager = new Class({
         return this.game.config.defaultPlugins.concat(this.scenePlugins);
     },
 
-    installScenePlugin: function () { unsupportedSlimPluginManager('installScenePlugin'); },
-    install: function () { unsupportedSlimPluginManager('install'); },
-    getIndex: function () { unsupportedSlimPluginManager('getIndex'); },
-    getEntry: function () { unsupportedSlimPluginManager('getEntry'); },
-    isActive: function () { unsupportedSlimPluginManager('isActive'); },
-    start: function () { unsupportedSlimPluginManager('start'); },
-    stop: function () { unsupportedSlimPluginManager('stop'); },
-    get: function () { unsupportedSlimPluginManager('get'); },
-    getClass: function () { unsupportedSlimPluginManager('getClass'); },
-    removeGlobalPlugin: function () { unsupportedSlimPluginManager('removeGlobalPlugin'); },
-    removeScenePlugin: function () { unsupportedSlimPluginManager('removeScenePlugin'); },
-    registerGameObject: function () { unsupportedSlimPluginManager('registerGameObject'); },
-    removeGameObject: function () { unsupportedSlimPluginManager('removeGameObject'); },
-    registerFileType: function () { unsupportedSlimPluginManager('registerFileType'); },
-
     destroy: function ()
     {
         if (!this.game)
@@ -212,5 +189,11 @@ var PluginManager = new Class({
     }
 
 });
+
+slimUnsupported.attachPruned(
+    PluginManager.prototype,
+    'Plugins.PluginManager',
+    'installScenePlugin install getIndex getEntry isActive start stop get getClass removeGlobalPlugin removeScenePlugin registerGameObject removeGameObject registerFileType'
+);
 
 module.exports = PluginManager;
