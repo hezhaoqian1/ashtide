@@ -19245,4 +19245,143 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       s.events.emit('shutdown');
     }
   });
+
+  it('68. [Wave-32U] Upgrade overlay & dirty-cache unify shouldDeferOnboardingBannerNow() with renderOnboardingHud() (no blank Step 3 banner box under Boss warning / debut deferral, clean cache invalidation on clear, and verified a11yToastLabel clearance)', () => {
+    type UpgradeDeferAccess = SceneTestAccess & {
+      bossPresentation: {
+        getState(): { warning: { warningActive: boolean; bannerAlpha: number } };
+        reset(): void;
+      };
+      upgradeHeader: StubTextView;
+      updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
+      isAshlingDebutBlockingTopSlot(): boolean;
+      renderOverlays(): void;
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as UpgradeDeferAccess;
+
+    const upgradeOnboardingBannerRects = () =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          r.x === ONBOARDING_BANNER_RECT.x &&
+          r.y === ONBOARDING_BANNER_RECT.y &&
+          r.w === ONBOARDING_BANNER_RECT.w &&
+          r.h === ONBOARDING_BANNER_RECT.h,
+      );
+
+    try {
+      s.bannerTimerMs = 0;
+      // Trigger a real active Boss warning banner via bossPresentation
+      s.sim.phase = 'combat';
+      s.sim.tide = 5;
+      s.sim.tideState.tideTick = 90;
+      s.sim.tideState.pendingSpawns = [
+        {
+          spawnAtTick: 180,
+          laneX: 270,
+          spec: {
+            id: 'tidebringer-ironspine',
+            name: '铁脊执潮者',
+            archetype: 'warden',
+            maxHp: 780,
+            maxShield: 240,
+            armor: 18,
+            speed: 38,
+            radius: 44,
+            contactDamage: 50,
+            reward: 120,
+            isBoss: true,
+            formIndex: 1,
+            tidebringerId: 'tidebringer-ironspine',
+          },
+        },
+      ];
+      s.updateVisualEffects(120, 120, 0);
+      expect(s.bossPresentation.getState().warning.warningActive).toBe(true);
+      expect(s.bossPresentation.getState().warning.bannerAlpha).toBeGreaterThan(0.02);
+
+      // Enter upgrade view while Boss warning is still active & bannerTimerMs === 0
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.upgradeChoices = [
+        {
+          id: 'chassis-kill-vent',
+          name: '杀烬急冷',
+          category: '炮体改造',
+          summary: '击杀排热',
+          kind: 'rule_card',
+        },
+      ];
+
+      // 1. Both renderOnboardingHud() AND renderUpgradeOverlay() MUST defer -> zero blank banner box!
+      s.renderHud();
+      s.renderOverlays();
+      expect(s.onboardingStepTagLabel.visible).toBe(false);
+      expect(s.onboardingPromptLabel.visible).toBe(false);
+      expect(s.onboardingConfirmLabel.visible).toBe(false);
+      expect(
+        upgradeOnboardingBannerRects(),
+        'renderUpgradeOverlay MUST NOT paint an empty Step 3 banner box while Boss warning defers onboarding text',
+      ).toHaveLength(0);
+
+      // 2. When Boss warning clears, renderOverlays() cache MUST invalidate immediately and restore banner box + labels together
+      const clearsBeforeBossRestore = s.overlayGfx.clearCalls;
+      s.bossPresentation.reset();
+      expect(s.bossPresentation.getState().warning.warningActive).toBe(false);
+      s.renderHud();
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsBeforeBossRestore + 1);
+      expect(s.onboardingStepTagLabel.visible).toBe(true);
+      expect(s.onboardingStepTagLabel.text).toBe('3/3');
+      expect(s.onboardingPromptLabel.visible).toBe(true);
+      expect(upgradeOnboardingBannerRects().length).toBeGreaterThan(0);
+
+      // Steady-state 0 redraws once restored
+      const steadyClears = s.overlayGfx.clearCalls;
+      for (let i = 0; i < 10; i += 1) {
+        s.renderOverlays();
+      }
+      expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+
+      // 3. Same parity & immediate cache invalidation when isAshlingDebutBlockingTopSlot() defers onboarding during upgrade
+      const debutSpy = vi.spyOn(s, 'isAshlingDebutBlockingTopSlot').mockReturnValue(true);
+      try {
+        const clearsBeforeDebutDefer = s.overlayGfx.clearCalls;
+        s.renderHud();
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeDebutDefer + 1);
+        expect(s.onboardingStepTagLabel.visible).toBe(false);
+        expect(s.onboardingPromptLabel.visible).toBe(false);
+        expect(
+          upgradeOnboardingBannerRects(),
+          'renderUpgradeOverlay MUST NOT paint an empty Step 3 banner box while debut banner defers onboarding text',
+        ).toHaveLength(0);
+      } finally {
+        debutSpy.mockRestore();
+      }
+      const clearsBeforeDebutRestore = s.overlayGfx.clearCalls;
+      s.renderHud();
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsBeforeDebutRestore + 1);
+      expect(s.onboardingStepTagLabel.visible).toBe(true);
+      expect(upgradeOnboardingBannerRects().length).toBeGreaterThan(0);
+
+      // 4. Verified geometry invariant: active Step 3 banner bottom (104) strictly clears upgrade a11yToastLabel (y=118, 110..126) & upgradeHeader (131..165)
+      s.keysByCode.get(77)?.emit('down', {}, { repeat: false });
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.y).toBe(118);
+      expect(ONBOARDING_BANNER_RECT.y + ONBOARDING_BANNER_RECT.h).toBe(104);
+      expect(s.a11yToastLabel.y - 8).toBeGreaterThan(
+        ONBOARDING_BANNER_RECT.y + ONBOARDING_BANNER_RECT.h,
+      );
+      expect(s.a11yToastLabel.y + 8).toBeLessThan(s.upgradeHeader.y - 17);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
 });
