@@ -1,15 +1,19 @@
 /**
  * Slim WebGL PipelineManager replacement for Phaser 3.90 (ASHTIDE_PHASER_MODE=slim).
  *
- * Ashtide renders exclusively via Graphics, Image, and Text using MultiPipeline (desktop) /
- * MobilePipeline (mobile) / SinglePipeline without PreFX, PostFX, Lights, Rope, BitmapMask,
+ * Ashtide renders exclusively via Graphics, Image, and Text using MultiPipeline (desktop) or
+ * MobilePipeline (mobile) without SinglePipeline, PreFX, PostFX, Lights, Rope, BitmapMask,
  * or UtilityPipeline shaders.
  *
  * Compared to stock Phaser 3.90 PipelineManager.js, this:
  * 1. Excludes 14 PostFX pipelines + FX shaders, FXPipeline, UtilityPipeline (5 shaders),
- *    LightPipeline, PointLightPipeline, RopePipeline, and BitmapMaskPipeline from the bundle.
+ *    LightPipeline, PointLightPipeline, RopePipeline, BitmapMaskPipeline, and SinglePipeline.
  * 2. Eliminates 55 idle WebGL framebuffer/render-target allocations on WebGL boot
- *    (51 PreFX RenderTargets + 4 UtilityPipeline RenderTargets) and 9 unused shader compiles.
+ *    (51 PreFX RenderTargets + 4 UtilityPipeline RenderTargets) and boots ONLY the single
+ *    platform-active built-in pipeline eagerly (`MultiPipeline` on desktop, `MobilePipeline`
+ *    on mobile when `autoMobilePipeline` is enabled — cutting cold-boot WebGL shader compiles/
+ *    links from 3 -> 1 and skipping ~1.5 MB of idle vertex ArrayBuffer/VBO allocations, while
+ *    still instantiating the alternate built-in pipeline lazily on demand via `get()`/`setMulti()`).
  *
  * Escape hatch: build with ASHTIDE_PHASER_MODE=full to bundle stock Phaser 3.90 untouched.
  */
@@ -22,7 +26,6 @@ var CustomMap = require('./phaser-slim-map.cjs');
 var Device = require('phaser/src/device/index.js');
 var MobilePipeline = require('phaser/src/renderer/webgl/pipelines/MobilePipeline.js');
 var MultiPipeline = require('phaser/src/renderer/webgl/pipelines/MultiPipeline.js');
-var SinglePipeline = require('phaser/src/renderer/webgl/pipelines/SinglePipeline.js');
 var ArrayEach = require('phaser/src/utils/array/Each.js');
 var ArrayRemove = require('phaser/src/utils/array/Remove.js');
 
@@ -45,7 +48,6 @@ var PipelineManager = new Class({
 
         this.classes = new CustomMap([
             [ CONST.MULTI_PIPELINE, MultiPipeline ],
-            [ CONST.SINGLE_PIPELINE, SinglePipeline ],
             [ CONST.MOBILE_PIPELINE, MobilePipeline ]
         ]);
 
@@ -72,20 +74,61 @@ var PipelineManager = new Class({
         this.maxDimension = 0;
         this.frameInc = 32;
         this.targetIndex = 0;
+
+        this._lazyBuiltIns = {};
+        this._lazyBuiltIns[CONST.MULTI_PIPELINE] = true;
+        this._lazyBuiltIns[CONST.MOBILE_PIPELINE] = true;
+    },
+
+    _ensureBuiltIn: function (pipelineName)
+    {
+        var existing = this.pipelines.get(pipelineName);
+
+        if (existing)
+        {
+            if (pipelineName === CONST.MULTI_PIPELINE)
+            {
+                this.MULTI_PIPELINE = existing;
+            }
+            else if (pipelineName === CONST.MOBILE_PIPELINE)
+            {
+                this.MOBILE_PIPELINE = existing;
+            }
+
+            return existing;
+        }
+
+        if (!this._lazyBuiltIns || !this._lazyBuiltIns[pipelineName])
+        {
+            return undefined;
+        }
+
+        var PipelineClass = this.classes.get(pipelineName);
+
+        if (!PipelineClass)
+        {
+            return undefined;
+        }
+
+        delete this._lazyBuiltIns[pipelineName];
+
+        var instance = this.add(pipelineName, new PipelineClass({ game: this.game }));
+
+        if (pipelineName === CONST.MULTI_PIPELINE)
+        {
+            this.MULTI_PIPELINE = instance;
+        }
+        else if (pipelineName === CONST.MOBILE_PIPELINE)
+        {
+            this.MOBILE_PIPELINE = instance;
+        }
+
+        return instance;
     },
 
     boot: function (pipelineConfig, defaultPipeline, autoMobilePipeline)
     {
-        var _this = this;
         var game = this.game;
-
-        this.classes.each(function (pipelineName, PipelineClass)
-        {
-            _this.add(pipelineName, new PipelineClass({ game: game }));
-        });
-
-        this.MULTI_PIPELINE = this.get(CONST.MULTI_PIPELINE);
-        this.MOBILE_PIPELINE = this.get(CONST.MOBILE_PIPELINE);
 
         if (pipelineConfig && typeof pipelineConfig === 'object')
         {
@@ -118,9 +161,15 @@ var PipelineManager = new Class({
             }
         }
 
-        if (defaultPipeline === undefined)
+        var useMobile = Boolean(autoMobilePipeline && !Device.os.desktop);
+
+        if (useMobile)
         {
-            this.default = this.MULTI_PIPELINE;
+            this.default = this._ensureBuiltIn(CONST.MOBILE_PIPELINE);
+        }
+        else if (defaultPipeline === undefined)
+        {
+            this.default = this._ensureBuiltIn(CONST.MULTI_PIPELINE);
         }
         else
         {
@@ -133,11 +182,6 @@ var PipelineManager = new Class({
                     '" is unavailable in ASHTIDE_PHASER_MODE=slim; rebuild with ASHTIDE_PHASER_MODE=full to enable pruned Phaser pipelines.'
                 );
             }
-        }
-
-        if (autoMobilePipeline && !Device.os.desktop)
-        {
-            this.default = this.MOBILE_PIPELINE;
         }
     },
 
@@ -170,6 +214,20 @@ var PipelineManager = new Class({
             pipeline.manager = this;
 
             pipelines.set(name, pipeline);
+
+            if (this._lazyBuiltIns)
+            {
+                delete this._lazyBuiltIns[name];
+            }
+
+            if (name === CONST.MULTI_PIPELINE)
+            {
+                this.MULTI_PIPELINE = pipeline;
+            }
+            else if (name === CONST.MOBILE_PIPELINE)
+            {
+                this.MOBILE_PIPELINE = pipeline;
+            }
         }
         else
         {
@@ -199,7 +257,7 @@ var PipelineManager = new Class({
 
     flush: function ()
     {
-        if (this.current)
+        if (this.current && (!this.renderer || !this.renderer.contextLost))
         {
             this.current.flush();
         }
@@ -227,7 +285,19 @@ var PipelineManager = new Class({
 
         if (typeof pipeline === 'string')
         {
-            return pipelines.get(pipeline);
+            var found = pipelines.get(pipeline);
+
+            if (found)
+            {
+                return found;
+            }
+
+            if (pipeline === CONST.MULTI_PIPELINE || pipeline === CONST.MOBILE_PIPELINE)
+            {
+                return this._ensureBuiltIn(pipeline);
+            }
+
+            return undefined;
         }
         else if (pipelines.contains(pipeline))
         {
@@ -300,6 +370,20 @@ var PipelineManager = new Class({
         if (removePostPipelineClass)
         {
             this.postPipelineClasses.delete(name);
+        }
+
+        if (this._lazyBuiltIns)
+        {
+            delete this._lazyBuiltIns[name];
+        }
+
+        if (name === CONST.MULTI_PIPELINE)
+        {
+            this.MULTI_PIPELINE = null;
+        }
+        else if (name === CONST.MOBILE_PIPELINE)
+        {
+            this.MOBILE_PIPELINE = null;
         }
     },
 
@@ -470,7 +554,7 @@ var PipelineManager = new Class({
 
     setMulti: function ()
     {
-        return this.set(this.MULTI_PIPELINE);
+        return this.set(this.MULTI_PIPELINE || this._ensureBuiltIn(CONST.MULTI_PIPELINE));
     },
 
     setUtility: function ()
@@ -485,7 +569,7 @@ var PipelineManager = new Class({
 
     restoreContext: function ()
     {
-        this.rebind();
+        var active = this.current || this.previous;
 
         this.pipelines.each(function (_, pipeline)
         {
@@ -496,6 +580,8 @@ var PipelineManager = new Class({
         {
             pipeline.restoreContext();
         });
+
+        this.rebind(active);
     },
 
     rebind: function (pipeline)
@@ -598,7 +684,21 @@ var PipelineManager = new Class({
 
     destroy: function ()
     {
+        if (!this.pipelines)
+        {
+            return;
+        }
+
         this.flush();
+
+        var toDestroy = [];
+
+        this.pipelines.each(function (_, pipeline)
+        {
+            toDestroy.push(pipeline);
+        });
+
+        var postToDestroy = this.postPipelineInstances ? this.postPipelineInstances.slice() : [];
 
         if (this.classes)
         {
@@ -608,14 +708,28 @@ var PipelineManager = new Class({
         {
             this.postPipelineClasses.clear();
         }
-        if (this.pipelines)
-        {
-            this.pipelines.clear();
-        }
+        this.pipelines.clear();
 
         this.postPipelineInstances = [];
         this.renderTargets = [];
 
+        for (var i = 0; i < toDestroy.length; i++)
+        {
+            if (toDestroy[i] && typeof toDestroy[i].destroy === 'function')
+            {
+                toDestroy[i].destroy();
+            }
+        }
+
+        for (var j = 0; j < postToDestroy.length; j++)
+        {
+            if (postToDestroy[j] && typeof postToDestroy[j].destroy === 'function')
+            {
+                postToDestroy[j].destroy();
+            }
+        }
+
+        this._lazyBuiltIns = null;
         this.renderer = null;
         this.game = null;
         this.classes = null;

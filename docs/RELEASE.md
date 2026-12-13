@@ -192,7 +192,7 @@ release/
 │   ├── index.html                 # 含零白屏内联 #boot-loader 首屏壳与 file:// 提示
 │   ├── assets/
 │   │   ├── index-<hash>.js        # 入口与主场景编排块（~870 kB / gzip ~220 kB）
-│   │   ├── phaser-engine-<hash>.js# 裁剪版 Phaser 3.90 长效缓存引擎块（~277 kB / 270.8 KiB / gz9 ~71.6 KiB / br11 ~60.2 KiB）
+│   │   ├── phaser-engine-<hash>.js# 裁剪版 Phaser 3.90 长效缓存引擎块（~278 kB / 271.8 KiB / gz9 ~72.1 KiB / br11 ~60.6 KiB）
 │   │   ├── game-sim-<hash>.js     # 确定性模拟与元进度块（~604 kB / gzip ~171 kB）
 │   │   ├── game-data-<hash>.js    # 卡牌与敌人数据叶子块（~193 kB / gzip ~61 kB）
 │   │   ├── game-audio-<hash>.js   # 程序化音效与音乐引擎叶子块（~180 kB / gzip ~45 kB）
@@ -214,7 +214,7 @@ release/
 | 序号 | 包内路径 | 角色与内容说明 |
 | --- | --- | --- |
 | 1 | `index.html` | 游戏 HTML5 入口；全部静态资源采用相对路径 `./assets/...` + `modulepreload`；内置零外部请求的暗灰/熔金 `#boot-loader` 即刻首屏壳（支持 `prefers-reduced-motion`、异常/15s 超时重试与 `file://` 本地打开提示）；`<head>` 注入 3 项 `<meta name="ashtide-*">` 与只读冻结的 `window.__ASHTIDE_BUILD__` |
-| 2 | `assets/`（7 个带内容哈希的 JS 分块） | Vite 8 Rolldown 七分块零环产出：`phaser-engine-*.js`、`game-audio-*.js`、`game-data-*.js`、`game-sim-*.js`、`game-render-*.js`、`game-ui-*.js`、`index-*.js`（全块 `< 1024 kB` 零告警，引擎/数据/音频块长效缓存解耦，引擎块 `< 275 KiB`） |
+| 2 | `assets/`（7 个带内容哈希的 JS 分块） | Vite 8 Rolldown 七分块零环产出：`phaser-engine-*.js`、`game-audio-*.js`、`game-data-*.js`、`game-sim-*.js`、`game-render-*.js`、`game-ui-*.js`、`index-*.js`（全块 `< 1024 kB` 零告警，引擎/数据/音频块长效缓存解耦，引擎块 `< 274 KiB`） |
 | 3 | `build-info.json` | `schemaVersion: 1` 的机器可读构建元数据清单，记录版本标签、`git` 完整指纹、`toolchain`（Node/Vite 版本）、`distManifestSha256`、`distTotalBytes`、`distTotalGzipBytes` 以及按码点排序的 `files[]` 逐文件字节与 SHA-256 |
 | 4 | `CHECKSUMS.sha256` | 全包完整性校验清单（标准双空格格式 `<64位小写SHA-256>  <相对路径>`），覆盖包内除自身外的全部文件 |
 | 5 | `RELEASE_NOTES.md` | 本次交付版本的中文分类变更说明、版本指纹、前端产物体积、构建清单哈希及快速试玩指引 |
@@ -440,17 +440,17 @@ npm run release -- --precompress --smoke
 
 > 统一测试环境：同机 Headless Chrome `1280×720@1x`、端口 `127.0.0.1:16819`、`?seed=20261207`、禁用缓存、每次独立临时用户目录（`npm run release:bench` 采集，全部档位 `console=0 / page=0 / failedRequests=0` 且 `bootShellDismissed=100%`）。
 
-| 指标 | R3 优化前（`e16d461` 同口径基准） | R3 优化后（Gzip） | R4.4 `--precompress`（Brotli Q11） | R4.4 Phaser Slim Round-2（Brotli Q11） | `ae3ddf35` Round-4B + `main` 全量内容（Brotli Q11） | 总收益（对比 R3 优化前） |
+| 指标 | R3 优化前（`e16d461` 同口径基准） | R3 优化后（Gzip） | R4.4 `--precompress`（Brotli Q11） | Round-4B + `main`（Brotli Q11） | Round-4K-4A + `main@#533` 全量内容（Brotli Q11） | 总收益（对比 R3 优化前） |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `dist/` 原始总体积 | `2,571,923 B` (`2.45 MiB`) | `1,913,297 B` (`1.82 MiB`) | `1,914,656 B` (`1.83 MiB`) | `1,842,698 B` (`1.76 MiB`) | **`2,973,830 B`** (`2.84 MiB`，合入 +295 上游内容提交) | 引擎裁剪对冲全量内容扩张 |
-| `dist/` 压缩总体积（Gzip L9 / Brotli Q11） | `704,672 B` (`688.2 KiB` gz9) | `532,555 B` (`520.1 KiB` gz9) | `431,157 B` (`421.1 KiB` br11) | `418,424 B` (`408.6 KiB` br11) | **`642,533 B`**（**`627.5 KiB`** br11；`794.3 KiB` gz9） | **`-8.8%`**（较 gz9 再降 **`-21.0%`**） |
-| Phaser 3.90 引擎块（`full` vs `slim`） | `1,194.29 kB`（gz `318.37 kB`） | `527.50 kB`（gz `140.48 kB`） | `527.50 kB`（br11 `110.35 KiB`） | `455.54 kB`（br11 `97.96 KiB`） | **`348.44 kB`**（gz `92.12 kB` / `89.96 KiB`，br11 **`74.95 KiB`**） | **`-70.8%`** raw / **`-71.1%`** gz |
-| WebGL 冷启动 FBO / 着色器程序 | `58` FBO / `12+` Program | `58` FBO / `12+` Program | `58` FBO / `12+` Program | **`3` FBO / `3` Program** | **`3` FBO / `3` Program** | **`-94.8%`** FBO / **`-75%+`** Shader |
-| **Regular 4G**（`~10 Mbps / 40ms RTT`，5 次中位数）**FCP** | `2,360.0 ms` | `508.0 ms`（gz） | `416.0 ms`（br11） | `628.0 ms`（br11，`410.1 KiB`） | **`516.0 ms`**（br11，线传 `628.9 KiB`） | **`-78.1%`** |
-| **Regular 4G** `canvasReadyMs` / `loadEventEnd` | `2,332.8 ms` / `2,644.6 ms` | `637.6 ms` / `955.4 ms`（gz `523.6 KiB`） | `538.8 ms` / `792.4 ms`（br11 `422.5 KiB`） | `655.0 ms` / `817.7 ms`（br11 `410.1 KiB`） | **`791.9 ms`** / **`807.7 ms`**（br11 `628.9 KiB`） | **`-66.1%`** / **`-69.5%`** |
-| **Fast 3G**（`1.6 Mbps / 150ms RTT`，3 次中位数）**FCP** | `13,148.0 ms` | `584.0 ms`（gz） | `512.0 ms`（br11） | `628.0 ms`（br11） | **`480.0 ms`**（br11） | **`-96.3%`**（消除 ~12.7s 白屏） |
-| **Fast 3G** `canvasReadyMs` / `loadEventEnd` | `13,172.3 ms` / `13,654.5 ms` | `3,004.0 ms` / `3,374.6 ms`（gz `523.7 KiB`） | `2,492.8 ms` / `2,737.2 ms`（br11 `422.5 KiB`） | `2,445.1 ms` / `2,644.0 ms`（br11 `410.1 KiB`） | **`3,657.8 ms`** / **`3,635.7 ms`**（br11 `628.9 KiB`） | **`-72.2%`** / **`-73.4%`** |
-| **Canvas2D 降级**（`--renderer=canvas`，2 次中位数）`canvasReadyMs` / `load` | `248.3 ms` / `373.0 ms`（不限速） | `127.0 ms` / `209.2 ms`（不限速） | — | — | **`739.4 ms`** / **`765.3 ms`**（4G br11；FCP **`460.0 ms`**） | 4G 弱网下 `< 0.8s` 首帧 |
+| `dist/` 原始总体积 | `2,571,923 B` (`2.45 MiB`) | `1,913,297 B` (`1.82 MiB`) | `1,914,656 B` (`1.83 MiB`) | `2,973,830 B` (`2.84 MiB`) | **`3,137,868 B`** (`2.99 MiB`，含 8 组全量主干内容) | 引擎裁剪持续对冲全量内容扩张 |
+| `dist/` 压缩总体积（Gzip L9 / Brotli Q11） | `704,672 B` (`688.2 KiB` gz9) | `532,555 B` (`520.1 KiB` gz9) | `431,157 B` (`421.1 KiB` br11) | `642,533 B` (`627.5 KiB` br11) | **`690,885 B`**（**`674.7 KiB`** br11；`848.4 KiB` gz9） | **`-2.0%`**（较 gz9 再降 **`-20.5%`**） |
+| Phaser 3.90 引擎块（`full` vs `slim`） | `1,194.29 kB`（gz `318.37 kB`） | `527.50 kB`（gz `140.48 kB`） | `527.50 kB`（br11 `110.35 KiB`） | `348.44 kB`（br11 `74.95 KiB`） | **`278.37 kB`**（**`271.85 KiB`**，gz9 `72.05 KiB`，br11 **`60.56 KiB`**） | **`-76.7%`** raw / **`-76.8%`** gz |
+| WebGL 冷启动 FBO / 着色器程序 | `58` FBO / `12+` Program | `58` FBO / `12+` Program | `58` FBO / `12+` Program | `3` FBO / `3` Program | **`0` FBO / `1` Program**（懒加载备选管线） | **`-100%`** FBO / **`-91.7%+`** Shader |
+| **Regular 4G**（`~10 Mbps / 40ms RTT`，5 次中位数）**FCP** | `2,360.0 ms` | `508.0 ms`（gz） | `416.0 ms`（br11） | `516.0 ms`（br11） | **`532.0 ms`**（br11，线传 `677.0 KiB`） | **`-77.5%`** |
+| **Regular 4G** `canvasReadyMs` / `loadEventEnd` | `2,332.8 ms` / `2,644.6 ms` | `637.6 ms` / `955.4 ms`（gz） | `538.8 ms` / `792.4 ms`（br11） | `791.9 ms` / `807.7 ms`（br11） | **`847.9 ms`** / **`847.9 ms`**（min `735.5 ms`，mean `822.2 ms`） | **`-63.7%`** / **`-67.9%`** |
+| **Fast 3G**（`1.6 Mbps / 150ms RTT`，3 次中位数）**FCP** | `13,148.0 ms` | `584.0 ms`（gz） | `512.0 ms`（br11） | `480.0 ms`（br11） | **`648.0 ms`**（br11） | **`-95.1%`**（消除 ~12.5s 白屏） |
+| **Fast 3G** `canvasReadyMs` / `loadEventEnd` | `13,172.3 ms` / `13,654.5 ms` | `3,004.0 ms` / `3,374.6 ms`（gz） | `2,492.8 ms` / `2,737.2 ms`（br11） | `3,657.8 ms` / `3,635.7 ms`（br11） | **`3,871.7 ms`** / **`3,925.5 ms`**（br11 `677.0 KiB`） | **`-70.6%`** / **`-71.3%`** |
+| **Canvas2D 降级**（`--renderer=canvas`，2 次中位数）`canvasReadyMs` / `load` | `248.3 ms` / `373.0 ms`（不限速） | `127.0 ms` / `209.2 ms`（不限速） | — | `739.4 ms` / `765.3 ms`（4G br11） | **`814.9 ms`** / **`836.6 ms`**（4G br11；FCP **`494.0 ms`**） | 4G 弱网下 `< 0.85s` 首帧 |
 | Console / Page / Network 错误 | `0 / 0 / 0` | `0 / 0 / 0` | `0 / 0 / 0` | `0 / 0 / 0` | `0 / 0 / 0` | WebGL 与 Canvas2D 双渲染器 0 报错 |
 
 > 注 1：本地 `127.0.0.1` 不限速 RTT `< 1 ms`，浏览器在首个合成器帧提交前即已下载完并行分块并直接进入同步模块求值；而在真实网络环境（Regular 4G / Fast 3G）下，内联 `#boot-loader` 首屏壳将 FCP 从 `2.36 s / 13.15 s` 压低至 `~0.5 s`（`-78%` ~ `-96%`），彻底消除白屏等待。
