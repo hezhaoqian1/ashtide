@@ -860,7 +860,12 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
             Number.isFinite(effect.coldShieldDamageMultiplier) &&
             effect.coldShieldDamageMultiplier > 1
           ) {
-            mods.coldBoreColdShieldDamageMult *= clamp(effect.coldShieldDamageMultiplier, 1, 2);
+            // [Commit 6J / R58-SYS-3] Mirror live src/sim/upgrades.ts:2071,2080 [1.0, 1.60] clamp on both input and cumulative product
+            mods.coldBoreColdShieldDamageMult = clamp(
+              mods.coldBoreColdShieldDamageMult * clamp(effect.coldShieldDamageMultiplier, 1, 1.6),
+              1,
+              1.6,
+            );
           }
           mods.coldBoreColdArmorShredBonus = Math.min(
             1,
@@ -1170,6 +1175,10 @@ function scoreCardForAi(
         if (ownedKinds.has('cold_bore_burst')) {
           clashPenalty -= 0.1;
         }
+        if (ownedKinds.has('hold_fire_field_repair')) {
+          // [Commit 6J] Symmetric clash penalty with #14 (hold_fire_field_repair already penalizes #03 by -0.16)
+          clashPenalty -= 0.16;
+        }
         break;
       case 'overheat_blast':
         if (turret.delivery === 'rapid_stream' && profile === 'ace') {
@@ -1315,10 +1324,10 @@ function scoreCardForAi(
             score += 0.14;
             break;
           case 'escalating_lance':
-            score += 0.01;
+            score += profile === 'ace' ? -0.05 : 0.01;
             break;
           case 'breach_scatter':
-            score += profile === 'ace' ? 0.0 : -0.1;
+            score += profile === 'ace' ? -0.05 : -0.1;
             break;
           case 'returning_blade':
             score += profile === 'ace' ? -0.18 : 0.0;
@@ -1335,7 +1344,7 @@ function scoreCardForAi(
           }
         }
         if (ownedKinds.has('armor_break_salvage_surge')) {
-          score += 0.04;
+          score += profile === 'ace' ? 0.01 : 0.04;
         }
         break;
       case 'corpse_shrapnel_burst':
@@ -5822,10 +5831,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 desiredTier = picked;
               } else if (
                 turret.stats.overheatLockSec >= 3.5 ||
+                mods.hasManualVentBarrier ||
                 (!mods.hasOverheatShockwave &&
                   tier0ShotCoolSec < turret.stats.overheatLockSec * 0.4)
               ) {
-                // [R24-D6] Brief 1-tick feather when cooling 1 Tier-0 shot is strictly faster than eating an overheat lock (e.g. tidereel 0.316s baseline / 0.479s with #02 < 0.60s = 40% of 1.5s lock)
+                // [R24-D6 / Commit 6J] Brief 1-tick feather when holding #16 manual_vent_barrier (avoid self-burn + barrier wipe) or cooling 1 Tier-0 shot is strictly faster than eating an overheat lock
                 desiredTier = throttleTier > 1 ? 1 : throttleTier;
                 isHoldingFire = true;
               } else {
@@ -5910,17 +5920,34 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               isColdBoreCooling = false;
             }
 
-            const wantsFieldRepairHold =
+            // [Commit 6J] Split #14 hold_fire_field_repair AI into end-of-tide straggler weld (time-to-wall >= 2.2s)
+            // and safe mid-wave rescue weld; never pause against active Tidebringers, out-of-range targets, or while #03 wants low HP
+            const fieldRepairBaseOk =
               mods.hasFieldRepair &&
               fieldRepairThisTide < mods.fieldRepairMaxPerTide - 1e-6 &&
               (hasFiredThisTide || breachedThisTide) &&
-              hp < effectiveMaxHp * 0.88 &&
-              livingCount >= 1 &&
-              livingCount <= 6 &&
-              nearestX > 420 &&
-              maxLivingSpeed <= 95 &&
+              hasTargetInRange &&
+              !hasActiveBossInRange &&
               !spitterInRange &&
-              !hasRangedBossThreat;
+              !hasRangedBossThreat &&
+              !(mods.hasMissingHpOverdrive && hp > effectiveMaxHp * 0.55);
+            const allSpawnsFinished =
+              nextSpawnIdx >= spawnQueue.length &&
+              (tidebringerDef === undefined || tidebringerSpawned);
+            const safeStragglerWeld =
+              allSpawnsFinished &&
+              livingCount >= 1 &&
+              livingCount <= 3 &&
+              hp < effectiveMaxHp - 2 &&
+              nearestX > 220 &&
+              nearestX / Math.max(1, maxLivingSpeed) >= 2.2;
+            const safeMidWaveWeld =
+              hp < effectiveMaxHp * 0.72 &&
+              livingCount >= 1 &&
+              livingCount <= 4 &&
+              nearestX > 500 &&
+              maxLivingSpeed <= 85;
+            const wantsFieldRepairHold = fieldRepairBaseOk && (safeStragglerWeld || safeMidWaveWeld);
 
             const closeHoldFactor = profile === 'ace' ? 1.1 : 1.15;
             const wantsCloseRangeHold =

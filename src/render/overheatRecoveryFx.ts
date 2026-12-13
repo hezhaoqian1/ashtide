@@ -474,6 +474,268 @@ function fillLocalQuad(
   );
 }
 
+function isQuadVisibleInClip(
+  clipBounds: OverheatRecoveryClipBounds,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+): boolean {
+  const minX = clipBounds.minX;
+  const maxX = clipBounds.maxX;
+  const minY = clipBounds.minY;
+  const maxY = clipBounds.maxY;
+
+  const qMinX = Math.min(x0, x1, x2, x3);
+  const qMaxX = Math.max(x0, x1, x2, x3);
+  const qMinY = Math.min(y0, y1, y2, y3);
+  const qMaxY = Math.max(y0, y1, y2, y3);
+  if (
+    !Number.isFinite(qMinX) ||
+    !Number.isFinite(qMaxX) ||
+    !Number.isFinite(qMinY) ||
+    !Number.isFinite(qMaxY) ||
+    qMaxX <= minX ||
+    qMinX >= maxX ||
+    qMaxY <= minY ||
+    qMinY >= maxY
+  ) {
+    return false;
+  }
+
+  if (qMinX >= minX && qMaxX <= maxX && qMinY >= minY && qMaxY <= maxY) {
+    const area2 =
+      (x1 - x0) * (y2 - y0) -
+      (y1 - y0) * (x2 - x0) +
+      (x2 - x0) * (y3 - y0) -
+      (y2 - y0) * (x3 - x0);
+    return Math.abs(area2) > 1e-6;
+  }
+
+  CLIP_BUF_A[0] = x0;
+  CLIP_BUF_A[1] = y0;
+  CLIP_BUF_A[2] = x1;
+  CLIP_BUF_A[3] = y1;
+  CLIP_BUF_A[4] = x2;
+  CLIP_BUF_A[5] = y2;
+  CLIP_BUF_A[6] = x3;
+  CLIP_BUF_A[7] = y3;
+
+  let count = clipPolyHalfPlane(CLIP_BUF_A, 4, CLIP_BUF_B, 0, minX);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 1, maxX);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 2, minY);
+  if (count < 3) return false;
+  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 3, maxY);
+  if (count < 3) return false;
+
+  const p0x = clamp(CLIP_BUF_A[0]!, minX, maxX);
+  const p0y = clamp(CLIP_BUF_A[1]!, minY, maxY);
+  let area2 = 0;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ax = clamp(CLIP_BUF_A[i * 2]!, minX, maxX) - p0x;
+    const ay = clamp(CLIP_BUF_A[i * 2 + 1]!, minY, maxY) - p0y;
+    const bx = clamp(CLIP_BUF_A[(i + 1) * 2]!, minX, maxX) - p0x;
+    const by = clamp(CLIP_BUF_A[(i + 1) * 2 + 1]!, minY, maxY) - p0y;
+    area2 += ax * by - ay * bx;
+  }
+  return Math.abs(area2) > 1e-6;
+}
+
+function isLocalQuadVisibleInClip(
+  clipBounds: OverheatRecoveryClipBounds,
+  cx: number,
+  cy: number,
+  cos: number,
+  sin: number,
+  perpX: number,
+  perpY: number,
+  f0: number,
+  l0: number,
+  f1: number,
+  l1: number,
+  f2: number,
+  l2: number,
+  f3: number,
+  l3: number,
+): boolean {
+  return isQuadVisibleInClip(
+    clipBounds,
+    cx + cos * f0 + perpX * l0,
+    cy + sin * f0 + perpY * l0,
+    cx + cos * f1 + perpX * l1,
+    cy + sin * f1 + perpY * l1,
+    cx + cos * f2 + perpX * l2,
+    cy + sin * f2 + perpY * l2,
+    cx + cos * f3 + perpX * l3,
+    cy + sin * f3 + perpY * l3,
+  );
+}
+
+function drawPrecomputedRing16BackingGated(
+  g: OverheatRecoveryGraphicsLike,
+  fastWebGL: boolean,
+  clipBounds: OverheatRecoveryClipBounds,
+  cx: number,
+  cy: number,
+  fgInnerRadius: number,
+  fgOuterRadius: number,
+  bkInnerRadius: number,
+  bkOuterRadius: number,
+): void {
+  const fgIn = Math.max(1.5, fgInnerRadius);
+  const bkIn = Math.max(1.5, bkInnerRadius);
+  if (!(fgOuterRadius > fgIn + 1e-4) || !(bkOuterRadius > bkIn + 1e-4)) {
+    return;
+  }
+  for (let i = 0; i < RING_SEGMENTS; i += 1) {
+    const next = (i + 1) & 15;
+    const c0 = UNIT_CIRCLE_16[i * 2]!;
+    const s0 = UNIT_CIRCLE_16[i * 2 + 1]!;
+    const c1 = UNIT_CIRCLE_16[next * 2]!;
+    const s1 = UNIT_CIRCLE_16[next * 2 + 1]!;
+    if (
+      !isQuadVisibleInClip(
+        clipBounds,
+        cx + c0 * fgIn,
+        cy + s0 * fgIn,
+        cx + c0 * fgOuterRadius,
+        cy + s0 * fgOuterRadius,
+        cx + c1 * fgOuterRadius,
+        cy + s1 * fgOuterRadius,
+        cx + c1 * fgIn,
+        cy + s1 * fgIn,
+      )
+    ) {
+      continue;
+    }
+    fillClippedQuad(
+      g,
+      fastWebGL,
+      clipBounds,
+      cx + c0 * bkIn,
+      cy + s0 * bkIn,
+      cx + c0 * bkOuterRadius,
+      cy + s0 * bkOuterRadius,
+      cx + c1 * bkOuterRadius,
+      cy + s1 * bkOuterRadius,
+      cx + c1 * bkIn,
+      cy + s1 * bkIn,
+    );
+  }
+}
+
+function isBarrelLockChevronVisibleInClip(
+  clipBounds: OverheatRecoveryClipBounds,
+  cx: number,
+  cy: number,
+  cos: number,
+  sin: number,
+  perpX: number,
+  perpY: number,
+  collarF: number,
+  apexLatDist: number,
+  sideSign: 1 | -1,
+  armLen: number,
+  backSweep: number,
+  halfW: number,
+): boolean {
+  if (!(armLen > 1e-4) || !(halfW > 1e-4)) {
+    return false;
+  }
+  const apexL = sideSign * apexLatDist;
+  const nL = -sideSign;
+  const tF = sideSign;
+  const o0l = apexL + nL * halfW;
+  const i0l = apexL - nL * halfW;
+  const sweepL = nL * backSweep;
+  const armF = tF * armLen;
+  return (
+    isLocalQuadVisibleInClip(
+      clipBounds,
+      cx,
+      cy,
+      cos,
+      sin,
+      perpX,
+      perpY,
+      collarF,
+      o0l,
+      collarF - armF,
+      o0l - sweepL,
+      collarF - armF,
+      i0l - sweepL,
+      collarF,
+      i0l,
+    ) ||
+    isLocalQuadVisibleInClip(
+      clipBounds,
+      cx,
+      cy,
+      cos,
+      sin,
+      perpX,
+      perpY,
+      collarF,
+      o0l,
+      collarF,
+      i0l,
+      collarF + armF,
+      i0l - sweepL,
+      collarF + armF,
+      o0l - sweepL,
+    )
+  );
+}
+
+function isColdVentPurgeWedgeVisibleInClip(
+  clipBounds: OverheatRecoveryClipBounds,
+  cx: number,
+  cy: number,
+  cos: number,
+  sin: number,
+  perpX: number,
+  perpY: number,
+  ventF: number,
+  sideSign: 1 | -1,
+  tailDist: number,
+  tipDist: number,
+  shoulderFrac: number,
+  halfW: number,
+): boolean {
+  const len = tipDist - tailDist;
+  if (!(len > 1e-4) || !(halfW > 1e-4)) {
+    return false;
+  }
+  const dirF = VENT_DIR_F;
+  const dirL = sideSign * VENT_DIR_L;
+  const midDist = tailDist + len * shoulderFrac;
+  const nF = -dirL;
+  const nL = dirF;
+  return isLocalQuadVisibleInClip(
+    clipBounds,
+    cx,
+    cy,
+    cos,
+    sin,
+    perpX,
+    perpY,
+    ventF + dirF * tailDist,
+    dirL * tailDist,
+    ventF + dirF * midDist + nF * halfW,
+    dirL * midDist + nL * halfW,
+    ventF + dirF * tipDist,
+    dirL * tipDist,
+    ventF + dirF * midDist - nF * halfW,
+    dirL * midDist - nL * halfW,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Layer Geometry Builders (Strictly Convex, Strictly Non-Overlapping)
 // ---------------------------------------------------------------------------
@@ -990,89 +1252,164 @@ export class OverheatRecoveryFxController {
     const perpX = slot.perpX;
     const perpY = slot.perpY;
 
-    // Pass 1 (bright only): Dark slate backing (ring + collar chevrons + lateral cold-vent purge wedges)
-    if (emitBacking && backingAlpha > MIN_DRAW_ALPHA) {
+    // Pass 1 (bright only): Dark slate backing gated per-primitive on unpadded Pass-2 foreground clip survival
+    if (emitBacking && backingAlpha > MIN_DRAW_ALPHA && cyanAlpha > MIN_DRAW_ALPHA) {
       beginLazyPassStyle(OVERHEAT_RECOVERY_BACKING_HEX, backingAlpha);
-      drawPrecomputedRing16(
+      drawPrecomputedRing16BackingGated(
         g,
         fastWebGL,
         clipBounds,
         cx,
         cy,
+        ringInner,
+        ringOuter,
         ringInner - 1.35,
         ringOuter + 1.35,
       );
+      const fgChevSweep = chevArm * 0.86;
       const backArm = chevArm + 1.4;
       const backSweep = backArm * 0.86;
       const backChevHalfW = chevHalfW + 1.15;
-      drawBarrelLockChevron(
-        g,
-        fastWebGL,
-        clipBounds,
-        cx,
-        cy,
-        cos,
-        sin,
-        perpX,
-        perpY,
-        collarF,
-        collarApexL,
-        1,
-        backArm,
-        backSweep,
-        backChevHalfW,
-      );
-      drawBarrelLockChevron(
-        g,
-        fastWebGL,
-        clipBounds,
-        cx,
-        cy,
-        cos,
-        sin,
-        perpX,
-        perpY,
-        collarF,
-        collarApexL,
-        -1,
-        backArm,
-        backSweep,
-        backChevHalfW,
-      );
-      drawColdVentPurgeWedge(
-        g,
-        fastWebGL,
-        clipBounds,
-        cx,
-        cy,
-        cos,
-        sin,
-        perpX,
-        perpY,
-        ventF,
-        1,
-        ventTailL - 1.3,
-        ventTipL + 1.6,
-        0.3,
-        ventHalfW + 1.15,
-      );
-      drawColdVentPurgeWedge(
-        g,
-        fastWebGL,
-        clipBounds,
-        cx,
-        cy,
-        cos,
-        sin,
-        perpX,
-        perpY,
-        ventF,
-        -1,
-        ventTailL - 1.3,
-        ventTipL + 1.6,
-        0.3,
-        ventHalfW + 1.15,
-      );
+      if (
+        isBarrelLockChevronVisibleInClip(
+          clipBounds,
+          cx,
+          cy,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          collarF,
+          collarApexL,
+          1,
+          chevArm,
+          fgChevSweep,
+          chevHalfW,
+        )
+      ) {
+        drawBarrelLockChevron(
+          g,
+          fastWebGL,
+          clipBounds,
+          cx,
+          cy,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          collarF,
+          collarApexL,
+          1,
+          backArm,
+          backSweep,
+          backChevHalfW,
+        );
+      }
+      if (
+        isBarrelLockChevronVisibleInClip(
+          clipBounds,
+          cx,
+          cy,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          collarF,
+          collarApexL,
+          -1,
+          chevArm,
+          fgChevSweep,
+          chevHalfW,
+        )
+      ) {
+        drawBarrelLockChevron(
+          g,
+          fastWebGL,
+          clipBounds,
+          cx,
+          cy,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          collarF,
+          collarApexL,
+          -1,
+          backArm,
+          backSweep,
+          backChevHalfW,
+        );
+      }
+      if (
+        isColdVentPurgeWedgeVisibleInClip(
+          clipBounds,
+          cx,
+          cy,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          ventF,
+          1,
+          ventTailL,
+          ventTipL,
+          0.3,
+          ventHalfW,
+        )
+      ) {
+        drawColdVentPurgeWedge(
+          g,
+          fastWebGL,
+          clipBounds,
+          cx,
+          cy,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          ventF,
+          1,
+          ventTailL - 1.3,
+          ventTipL + 1.6,
+          0.3,
+          ventHalfW + 1.15,
+        );
+      }
+      if (
+        isColdVentPurgeWedgeVisibleInClip(
+          clipBounds,
+          cx,
+          cy,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          ventF,
+          -1,
+          ventTailL,
+          ventTipL,
+          0.3,
+          ventHalfW,
+        )
+      ) {
+        drawColdVentPurgeWedge(
+          g,
+          fastWebGL,
+          clipBounds,
+          cx,
+          cy,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          ventF,
+          -1,
+          ventTailL - 1.3,
+          ventTipL + 1.6,
+          0.3,
+          ventHalfW + 1.15,
+        );
+      }
     }
 
     // Pass 2: Ice-cyan foreground (strictly non-overlapping ring + collar chevrons + purge wedges)

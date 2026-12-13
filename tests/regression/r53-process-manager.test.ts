@@ -612,7 +612,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             .then(() => {
               const pidToWatch = childPid;
               if (pidToWatch !== null) {
-                childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                childExitReady = waitForProcessExit(pidToWatch, 6_000).then((dead) => {
                   childConfirmedDead = dead;
                   if (dead) {
                     postExitReadyAt = Date.now() + 220;
@@ -756,11 +756,20 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let childPid: number | null = null;
       let childConfirmedDead = false;
       let postExitReadyAt: number | null = null;
+      let saw503AfterChildExit = 0;
       let childExitReady: Promise<void> | null = null;
 
       try {
         foreignServer = createManagedHttpServer((_req, res) => {
-          if (!childConfirmedDead || postExitReadyAt === null || Date.now() < postExitReadyAt) {
+          if (
+            !childConfirmedDead ||
+            saw503AfterChildExit < 2 ||
+            postExitReadyAt === null ||
+            Date.now() < postExitReadyAt
+          ) {
+            if (childConfirmedDead) {
+              saw503AfterChildExit += 1;
+            }
             res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
             res.end('warming up');
             return;
@@ -781,10 +790,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               foreignServerBound = true;
               const pidToWatch = childPid;
               if (pidToWatch !== null) {
-                childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                childExitReady = waitForProcessExit(pidToWatch, 6_000).then((dead) => {
                   if (dead) {
                     childConfirmedDead = true;
-                    postExitReadyAt = Date.now() + 50;
+                    postExitReadyAt = Date.now() + 220;
                   }
                 });
               }
@@ -1074,7 +1083,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             .then(() => {
               const pidToWatch = childPid;
               if (pidToWatch !== null) {
-                childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                childExitReady = waitForProcessExit(pidToWatch, 6_000).then((dead) => {
                   childConfirmedDead = dead;
                   if (dead) {
                     postExitReadyAt = Date.now() + 220;
@@ -1334,8 +1343,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             totalProbes += 1;
             if (
               !childConfirmedDead ||
-              saw503AfterChildExit < 1 ||
-              (postExitReadyAt !== null && Date.now() < postExitReadyAt)
+              saw503AfterChildExit < 2 ||
+              postExitReadyAt === null ||
+              Date.now() < postExitReadyAt
             ) {
               if (!childConfirmedDead) {
                 saw503BeforeChildExit += 1;
@@ -1388,11 +1398,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               .then(() => {
                 const pidToWatch = childPid;
                 if (pidToWatch !== null) {
-                  childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                  childExitReady = waitForProcessExit(pidToWatch, 6_000).then((dead) => {
                     if (dead && !childConfirmedDead) {
                       childConfirmedDead = true;
                       childReleasedAt = Date.now();
-                      postExitReadyAt = childReleasedAt + 30;
+                      postExitReadyAt = childReleasedAt + 220;
                     }
                   });
                 }
@@ -1455,7 +1465,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           expect(childReleasedAt).toBeGreaterThan(0);
           expect(fallbackTriggered).toBe(false);
           expect(saw503BeforeChildExit).toBeGreaterThanOrEqual(1);
-          expect(saw503AfterChildExit).toBeGreaterThanOrEqual(1);
+          expect(saw503AfterChildExit).toBeGreaterThanOrEqual(2);
           expect(probesAfterRelease).toBeGreaterThanOrEqual(1);
           expect(probesAfterRelease).toBeLessThanOrEqual(3);
           expect(totalProbes).toBeGreaterThanOrEqual(3);
@@ -1612,7 +1622,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             .then(() => {
               const pidToWatch = childPid;
               if (pidToWatch !== null) {
-                childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                childExitReady = waitForProcessExit(pidToWatch, 6_000).then((dead) => {
                   childConfirmedDead = dead;
                 });
               }
@@ -2557,7 +2567,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             .then(() => {
               const pidToWatch = childPid;
               if (pidToWatch !== null) {
-                childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                childExitReady = waitForProcessExit(pidToWatch, 6_000).then((dead) => {
                   if (dead) {
                     markChildConfirmedDead();
                   }
@@ -5790,6 +5800,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         let childReleasedAt = 0;
         let postExitReadyAt: number | null = null;
         let saw503BeforeChildExit = 0;
+        let saw503AfterChildExit = 0;
         let siblingProbeCount = 0;
         let fallbackTriggered = false;
         let childExitReady: Promise<void> | null = null;
@@ -5803,10 +5814,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           siblingServer = createManagedHttpServer((_req, res) => {
             if (
               !childConfirmedDead ||
-              (postExitReadyAt !== null && Date.now() < postExitReadyAt)
+              saw503AfterChildExit < 2 ||
+              postExitReadyAt === null ||
+              Date.now() < postExitReadyAt
             ) {
               if (!childConfirmedDead) {
                 saw503BeforeChildExit += 1;
+              } else {
+                saw503AfterChildExit += 1;
               }
               res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
               res.end('warming up');
@@ -5863,11 +5878,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               .then(() => {
                 const pidToWatch = childPid;
                 if (pidToWatch !== null) {
-                  childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                  childExitReady = waitForProcessExit(pidToWatch, 6_000).then((dead) => {
                     if (dead && !childConfirmedDead) {
                       childConfirmedDead = true;
                       childReleasedAt = Date.now();
-                      postExitReadyAt = childReleasedAt + 30;
+                      postExitReadyAt = childReleasedAt + 220;
                     }
                   });
                 }
@@ -5925,6 +5940,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           expect(childReleasedAt).toBeGreaterThan(0);
           expect(fallbackTriggered).toBe(false);
           expect(saw503BeforeChildExit).toBeGreaterThanOrEqual(1);
+          expect(saw503AfterChildExit).toBeGreaterThanOrEqual(2);
           expect(siblingProbeCount).toBe(1);
           expect(postExitRejectMs).toBeLessThan(8_000);
         } finally {
@@ -6040,7 +6056,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             .then(() => {
               const pidToWatch = childPid;
               if (pidToWatch !== null) {
-                childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                childExitReady = waitForProcessExit(pidToWatch, 6_000).then((dead) => {
                   childConfirmedDead = dead;
                   if (dead) {
                     postExitReadyAt = Date.now() + 220;

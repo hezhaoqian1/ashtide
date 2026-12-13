@@ -385,6 +385,10 @@ import {
   type TurretAimPreviewInput,
 } from '../render/turretAimPreview.ts';
 import {
+  TURRET_BARREL_MORTAR_LIP_FLASH_HEX,
+  TURRET_BARREL_MORTAR_LIP_STEADY_HEX,
+  TURRET_BARREL_STEEL_TRIM_FLASH_HEX,
+  TURRET_BARREL_STEEL_TRIM_STEADY_HEX,
   createTurretMuzzleFlashScratch,
   drawBurnZone,
   drawDeliveryProjectile,
@@ -601,6 +605,7 @@ import {
   computeEffectiveHardness,
   computeEffectiveMissingTenPctForAdrenaline,
   computeExpansionPassiveCoolMult,
+  computeExpansionPassiveCoolPenaltyMult,
   computeExpansionThrottleFireRateMult,
   computeHeatFlareVentCoolAmount,
   computeScorchHexerChargeRatio,
@@ -2732,11 +2737,11 @@ export function fillConvexPolyFan(
     }
     return;
   }
-  if (useClip && clipBounds !== undefined) {
-    fillClippedConvexPolyCanvas2D(g, verts, count, clipBounds);
+  if (!canCanvas2DFillPath(g)) {
     return;
   }
-  if (!canCanvas2DFillPath(g)) {
+  if (useClip && clipBounds !== undefined) {
+    fillClippedConvexPolyCanvas2D(g, verts, count, clipBounds);
     return;
   }
   g.beginPath();
@@ -3661,6 +3666,9 @@ function strokeClippedEliteBracketsCanvas2D(
   alpha: number,
   clipBounds: TurretClipBounds,
 ): void {
+  if (!canCanvas2DStrokePath(g)) {
+    return;
+  }
   const clipMinX = clipBounds.minX;
   const clipMaxX = clipBounds.maxX;
   const clipMinY = clipBounds.minY;
@@ -3747,6 +3755,9 @@ function strokeClippedEliteProwChevronCanvas2D(
   alpha: number,
   clipBounds: TurretClipBounds,
 ): void {
+  if (!canCanvas2DStrokePath(g)) {
+    return;
+  }
   const clipMinX = clipBounds.minX;
   const clipMaxX = clipBounds.maxX;
   const clipMinY = clipBounds.minY;
@@ -44851,7 +44862,12 @@ export class AshtideScene extends Phaser.Scene {
               );
             }
           }
-          if (!hasFastTri && !lodHpNeedsClip) {
+          if (
+            !hasFastTri &&
+            !lodHpNeedsClip &&
+            typeof g.lineStyle === 'function' &&
+            typeof g.strokeRect === 'function'
+          ) {
             // Preserve WCAG 1.4.11 >= 3.0:1 outer HP bar border in unclipped Canvas2D swarm_lod
             g.lineStyle(1, lodHpRimColor, lodHpRimAlpha);
             g.strokeRect(barX - 1, barY - 1, barW + 2, barH + 2);
@@ -45049,7 +45065,7 @@ export class AshtideScene extends Phaser.Scene {
         g.fillStyle(innerColor, innerAlpha);
         fillClippedRectFast(g, cx - r * 0.36 - 0.9, cy - r * 2.2, 1.8, r * 1.25, bodyClip);
         fillClippedRectFast(g, cx + r * 0.36 - 0.9, cy - r * 2.2, 1.8, r * 1.25, bodyClip);
-      } else {
+      } else if (canCanvas2DStrokePath(g)) {
         const clipMinX = bodyClip.minX;
         const clipMaxX = bodyClip.maxX;
         const clipMinY = bodyClip.minY;
@@ -45567,7 +45583,8 @@ export class AshtideScene extends Phaser.Scene {
           HULL_VERTS_SCRATCH[xi + 1] = cy + (HULL_VERTS_SCRATCH[xi + 1]! - cy) * sy;
         }
       }
-      if (needsHullDarkBacking) {
+      const canStrokeHull = canCanvas2DStrokePath(g);
+      if (needsHullDarkBacking && canStrokeHull && typeof g.closePath === 'function') {
         g.lineStyle(
           hullStrokeWidth + hullDarkPad * 2,
           BOSS_RING_BACKING_COLOR,
@@ -45581,16 +45598,22 @@ export class AshtideScene extends Phaser.Scene {
         g.closePath();
         g.strokePath();
       }
-      g.fillStyle(hullFill, 1);
-      g.lineStyle(hullStrokeWidth, hullStroke, 1);
-      g.beginPath();
-      g.moveTo(HULL_VERTS_SCRATCH[0]!, HULL_VERTS_SCRATCH[1]!);
-      for (let vi = 1; vi < vCount; vi += 1) {
-        g.lineTo(HULL_VERTS_SCRATCH[vi * 2]!, HULL_VERTS_SCRATCH[vi * 2 + 1]!);
+      if (canCanvas2DFillPath(g)) {
+        g.fillStyle(hullFill, 1);
+        if (canStrokeHull) {
+          g.lineStyle(hullStrokeWidth, hullStroke, 1);
+        }
+        g.beginPath();
+        g.moveTo(HULL_VERTS_SCRATCH[0]!, HULL_VERTS_SCRATCH[1]!);
+        for (let vi = 1; vi < vCount; vi += 1) {
+          g.lineTo(HULL_VERTS_SCRATCH[vi * 2]!, HULL_VERTS_SCRATCH[vi * 2 + 1]!);
+        }
+        g.closePath();
+        g.fillPath();
+        if (canStrokeHull) {
+          g.strokePath();
+        }
       }
-      g.closePath();
-      g.fillPath();
-      g.strokePath();
     }
 
     // [Commit #80A / R39-F3 #1] Defer T20 P2 barrage exposed core weakpoint until AFTER Boss 0xfffdf7 hit-flash overlay
@@ -47234,7 +47257,7 @@ export class AshtideScene extends Phaser.Scene {
                   clipMinY,
                   clipMaxY,
                 );
-                if (leg1Visible || leg2Visible) {
+                if ((leg1Visible || leg2Visible) && canCanvas2DStrokePath(g)) {
                   const bx0 = CLIP_SEG_SCRATCH[0]!;
                   const by0 = CLIP_SEG_SCRATCH[1]!;
                   const bx1 = CLIP_SEG_SCRATCH[2]!;
@@ -49480,7 +49503,12 @@ export class AshtideScene extends Phaser.Scene {
           );
         }
       }
-      if (!hasFastTri && !hpBarNeedsClip) {
+      if (
+        !hasFastTri &&
+        !hpBarNeedsClip &&
+        typeof g.lineStyle === 'function' &&
+        typeof g.strokeRect === 'function'
+      ) {
         // Crisp light-slate border (WCAG 1.4.11 >= 3.0:1 over dark backing & asphalt) in unclipped Canvas2D
         g.lineStyle(1.5, hpRimColor, hpRimAlpha);
         g.strokeRect(hpX - 1.5, barY - 1.5, hpW + 3, barH + 3);
@@ -49528,7 +49556,11 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      if (!hasFastTri) {
+      if (
+        !hasFastTri &&
+        typeof g.lineStyle === 'function' &&
+        typeof g.strokeRect === 'function'
+      ) {
         // Crisp light-slate border (WCAG 1.4.11 >= 3.0:1 over dark backing & asphalt)
         g.lineStyle(1.5, hpRimColor, hpRimAlpha);
         g.strokeRect(hpX - 1.5, barY - 1.5, hpW + 3, barH + 3);
@@ -50653,6 +50685,207 @@ export class AshtideScene extends Phaser.Scene {
         jacketColor,
         jacketStroke,
       );
+      // High-contrast machined barrel trim & slotted muzzle-brake shroud painted BEFORE the 0x11151d recessed thermal slot.
+      // Obsidian contour 0x0c0f14 keeps WCAG >= 10.75:1 / 11.36:1 while preserving the exact-96 0x0d1015 #49 backing & exact-2 0x11151d slot contracts.
+      const barrelContourDark = 0x0c0f14;
+      const barrelSteelTrim =
+        turretFi > 0
+          ? lerpColor(
+              TURRET_BARREL_STEEL_TRIM_STEADY_HEX,
+              TURRET_BARREL_STEEL_TRIM_FLASH_HEX,
+              turretFi,
+            )
+          : TURRET_BARREL_STEEL_TRIM_STEADY_HEX;
+      const barrelCrownLip =
+        turretFi > 0
+          ? lerpColor(
+              TURRET_BARREL_MORTAR_LIP_STEADY_HEX,
+              TURRET_BARREL_MORTAR_LIP_FLASH_HEX,
+              turretFi,
+            )
+          : TURRET_BARREL_MORTAR_LIP_STEADY_HEX;
+      const ribBackStart = Math.max(16.5, barrelStart + 2.5);
+      const ribBackEnd = barrelEnd - 9.0;
+      const showCoolingRibs = ribBackEnd > ribBackStart + 0.4;
+
+      // Pass 1: Obsidian dark contour backings (twin jacket flank cooling ribs + flared protruding muzzle-brake shroud)
+      let barrelDarkStyled = false;
+      if (showCoolingRibs) {
+        const rb0x = tx + cos * ribBackStart;
+        const rb0y = ty + sin * ribBackStart;
+        const rb1x = tx + cos * ribBackEnd;
+        const rb1y = ty + sin * ribBackEnd;
+        barrelDarkStyled =
+          fillStyledQuadFast(
+            g,
+            rb0x - perpX * 8.4,
+            rb0y - perpY * 8.4,
+            rb1x - perpX * 8.4,
+            rb1y - perpY * 8.4,
+            rb1x - perpX * 5.6,
+            rb1y - perpY * 5.6,
+            rb0x - perpX * 5.6,
+            rb0y - perpY * 5.6,
+            barrelContourDark,
+            1,
+            undefined,
+            barrelDarkStyled,
+          ) || barrelDarkStyled;
+        barrelDarkStyled =
+          fillStyledQuadFast(
+            g,
+            rb0x + perpX * 5.6,
+            rb0y + perpY * 5.6,
+            rb1x + perpX * 5.6,
+            rb1y + perpY * 5.6,
+            rb1x + perpX * 8.4,
+            rb1y + perpY * 8.4,
+            rb0x + perpX * 8.4,
+            rb0y + perpY * 8.4,
+            barrelContourDark,
+            1,
+            undefined,
+            barrelDarkStyled,
+          ) || barrelDarkStyled;
+      }
+      const mbBack0x = tx + cos * (barrelEnd - 3.0);
+      const mbBack0y = ty + sin * (barrelEnd - 3.0);
+      const mbBack1x = tx + cos * (barrelEnd + 4.8);
+      const mbBack1y = ty + sin * (barrelEnd + 4.8);
+      fillStyledQuadFast(
+        g,
+        mbBack0x - perpX * 5.0,
+        mbBack0y - perpY * 5.0,
+        mbBack1x - perpX * 5.8,
+        mbBack1y - perpY * 5.8,
+        mbBack1x + perpX * 5.8,
+        mbBack1y + perpY * 5.8,
+        mbBack0x + perpX * 5.0,
+        mbBack0y + perpY * 5.0,
+        barrelContourDark,
+        1,
+        undefined,
+        barrelDarkStyled,
+      );
+
+      // Pass 2: Machined steel trim (twin cooling-rib flank rails lat ±6.2..±7.9 + protruding muzzle-brake collar)
+      let barrelSteelStyled = false;
+      if (showCoolingRibs) {
+        const ribAxialInset = Math.min(0.6, (ribBackEnd - ribBackStart) * 0.25);
+        const rt0x = tx + cos * (ribBackStart + ribAxialInset);
+        const rt0y = ty + sin * (ribBackStart + ribAxialInset);
+        const rt1x = tx + cos * (ribBackEnd - ribAxialInset);
+        const rt1y = ty + sin * (ribBackEnd - ribAxialInset);
+        barrelSteelStyled =
+          fillStyledQuadFast(
+            g,
+            rt0x - perpX * 7.9,
+            rt0y - perpY * 7.9,
+            rt1x - perpX * 7.9,
+            rt1y - perpY * 7.9,
+            rt1x - perpX * 6.2,
+            rt1y - perpY * 6.2,
+            rt0x - perpX * 6.2,
+            rt0y - perpY * 6.2,
+            barrelSteelTrim,
+            1,
+            undefined,
+            barrelSteelStyled,
+          ) || barrelSteelStyled;
+        barrelSteelStyled =
+          fillStyledQuadFast(
+            g,
+            rt0x + perpX * 6.2,
+            rt0y + perpY * 6.2,
+            rt1x + perpX * 6.2,
+            rt1y + perpY * 6.2,
+            rt1x + perpX * 7.9,
+            rt1y + perpY * 7.9,
+            rt0x + perpX * 7.9,
+            rt0y + perpY * 7.9,
+            barrelSteelTrim,
+            1,
+            undefined,
+            barrelSteelStyled,
+          ) || barrelSteelStyled;
+      }
+      const mbSteel0x = tx + cos * (barrelEnd - 2.1);
+      const mbSteel0y = ty + sin * (barrelEnd - 2.1);
+      const mbSteel1x = tx + cos * (barrelEnd + 3.9);
+      const mbSteel1y = ty + sin * (barrelEnd + 3.9);
+      fillStyledQuadFast(
+        g,
+        mbSteel0x - perpX * 4.1,
+        mbSteel0y - perpY * 4.1,
+        mbSteel1x - perpX * 4.9,
+        mbSteel1y - perpY * 4.9,
+        mbSteel1x + perpX * 4.9,
+        mbSteel1y + perpY * 4.9,
+        mbSteel0x + perpX * 4.1,
+        mbSteel0y + perpY * 4.1,
+        barrelSteelTrim,
+        1,
+        undefined,
+        barrelSteelStyled,
+      );
+
+      // Pass 3: Twin symmetrical obsidian side exhaust notches recessed into muzzle-brake flanks
+      const notch0x = tx + cos * (barrelEnd - 0.8);
+      const notch0y = ty + sin * (barrelEnd - 0.8);
+      const notch1x = tx + cos * (barrelEnd + 1.3);
+      const notch1y = ty + sin * (barrelEnd + 1.3);
+      const notchStyled = fillStyledQuadFast(
+        g,
+        notch0x - perpX * 4.1,
+        notch0y - perpY * 4.1,
+        notch1x - perpX * 4.1,
+        notch1y - perpY * 4.1,
+        notch1x - perpX * 2.4,
+        notch1y - perpY * 2.4,
+        notch0x - perpX * 2.4,
+        notch0y - perpY * 2.4,
+        barrelContourDark,
+        1,
+        undefined,
+        false,
+      );
+      fillStyledQuadFast(
+        g,
+        notch0x + perpX * 2.4,
+        notch0y + perpY * 2.4,
+        notch1x + perpX * 2.4,
+        notch1y + perpY * 2.4,
+        notch1x + perpX * 4.1,
+        notch1y + perpY * 4.1,
+        notch0x + perpX * 4.1,
+        notch0y + perpY * 4.1,
+        barrelContourDark,
+        1,
+        undefined,
+        notchStyled,
+      );
+
+      // Pass 4: Steel-amber forward crown lip framing muzzle heading past r=28.2 Aegis barrier & r=34 heat arc
+      const lip0x = tx + cos * (barrelEnd + 2.3);
+      const lip0y = ty + sin * (barrelEnd + 2.3);
+      const lip1x = tx + cos * (barrelEnd + 3.9);
+      const lip1y = ty + sin * (barrelEnd + 3.9);
+      fillStyledQuadFast(
+        g,
+        lip0x - perpX * 4.8,
+        lip0y - perpY * 4.8,
+        lip1x - perpX * 4.8,
+        lip1y - perpY * 4.8,
+        lip1x + perpX * 4.8,
+        lip1y + perpY * 4.8,
+        lip0x + perpX * 4.8,
+        lip0y + perpY * 4.8,
+        barrelCrownLip,
+        1,
+        undefined,
+        false,
+      );
+
       // Progressive barrel thermal glow core over a recessed dark thermal-vent slot (0x11151d) clear of r=16 turret cap
       // Guarantees blended WCAG 1.4.11 >= 3.0:1 across redline, danger, and overheat for 0%/50%/100% flash & full recoil
       if (redlineState.barrelGlowAlpha > 0.01) {
@@ -54010,11 +54243,15 @@ export class AshtideScene extends Phaser.Scene {
       1_000_000,
     );
     const expansionCoolMult = computeExpansionPassiveCoolMult(this.sim, true);
+    const expansionCoolPenaltyMult = computeExpansionPassiveCoolPenaltyMult(this.sim, true);
+    const permCoolPenaltyMult = Number.isFinite(cm.permanentPassiveCoolPenaltyMult)
+      ? clamp(cm.permanentPassiveCoolPenaltyMult!, 0, 1)
+      : 1;
     const thermalSinkFlatCool = getThermalSinkBonusCoolRateExpansion(this.sim);
     const kilnForcedHeatPerSec = getKilnDraftForcedHeatPerSecExpansion(this.sim);
     const effectivePassiveCool =
       baseCoolRate * tuningCoolMult * lawCoolMult * expansionCoolMult +
-      thermalSinkFlatCool * lawCoolMult * Math.min(1, expansionCoolMult);
+      thermalSinkFlatCool * lawCoolMult * permCoolPenaltyMult * expansionCoolPenaltyMult;
     return effectiveFireRate * effectiveHeatPerShot + kilnForcedHeatPerSec - effectivePassiveCool;
   }
 

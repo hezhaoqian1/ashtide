@@ -4509,8 +4509,8 @@ describe('Headless balance simulator', () => {
       // Barrier earned in Tide 1 carries into Tide 2 and absorbs the 15-dmg spitter shot -> 0 hull dmg!
       expect(carryRes.tideStats[1]!.hullDamageTaken).toBe(0);
 
-      // Overheat wipe check: Tide 1 earns barrier cleanly (2 shots -> 71% heat -> pause -> barrier=22),
-      // then Tide 2 melee breacher forces ace into emergency fire -> 3rd shot overheats (wipes barrier + 5 self-damage) -> eats unshielded 15-dmg hit (>= 20)!
+      // Overheat wipe check: Tide 1 earns barrier cleanly (2 shots -> 71% heat -> 3.5s pause -> barrier=20),
+      // then Tide 2 melee breacher forces novice (ace now feathers to protect #16 barrier per Commit 6J) into emergency fire -> overheat wipes barrier + 5 self-damage -> eats unshielded 15-dmg hit (>= 20)!
       const overheatWipeTurret: TurretDef = {
         ...barrierCarryTurret,
         stats: {
@@ -4558,7 +4558,7 @@ describe('Headless balance simulator', () => {
         },
         turretId: 'ridgebreaker',
         seed: 1,
-        profile: 'ace',
+        profile: 'novice',
         startingCardIds: ['survival-emergency-purge-shield'],
         enableDraft: false,
       });
@@ -11469,6 +11469,287 @@ describe('Headless balance simulator', () => {
         p3CapRes.won,
         '[R54-1] Ashencrown P3 escort backlash must cap at 5 triggers (35% maxHp matching live 5x flare-skitter), NOT 10x7%=70% killing a 40%-HP boss',
       ).toBe(false);
+    });
+
+    it('[Commit 6J / R58-SYS-3 + #14/#16 AI Rescues] clamps #07 shield mult to [1, 1.6], fixes #14 boss-pause & end-of-tide straggler weld, and prevents #16 tidereel suicide overheat', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const tidereelBase = TURRETS.find((t) => t.id === 'tidereel')!;
+      const coldBoreCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+      const recoilBulwarkCard = UPGRADE_CARDS.find((c) => c.id === 'survival-recoil-bulwark')!;
+      const ventBarrierCard = UPGRADE_CARDS.find((c) => c.id === 'survival-emergency-purge-shield')!;
+      const killVentCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
+      const ironspine = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ironspine')!;
+      const slagBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+
+      // A. [R58-SYS-3] #07 coldShieldDamageMultiplier must clamp to [1.0, 1.60] matching live src/sim/upgrades.ts:2071,2080 (NOT 2.0)
+      const clampProbeTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          fireRate: 1.0,
+          heatPerShot: 1,
+          coolPerSec: 100,
+          critChance: 0,
+          armorShred: 1.0,
+          pierce: 1,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 1000,
+        },
+      };
+      const shield250Mob: AshlingDef = {
+        ...slagBase,
+        hp: 1,
+        shield: 250, // 100*1.49*1.60 = 238.4 < 250 (2 shots); uncapped 1.90 -> 283.1 > 250 (1 shot)
+        shieldDamageReduction: 0,
+        armorHardness: 0,
+        speed: 10,
+        contactDamage: 0,
+      };
+      const overCapColdCard: UpgradeCardDef = {
+        ...coldBoreCard,
+        ruleHook: {
+          ...coldBoreCard.ruleHook,
+          effects: coldBoreCard.ruleHook.effects.map((e) =>
+            e.kind === 'cold_bore_burst' ? { ...e, coldShieldDamageMultiplier: 1.9 } : e,
+          ),
+        },
+      };
+      const clampRun = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? clampProbeTurret : t)),
+          cards: UPGRADE_CARDS.map((c) => (c.id === coldBoreCard.id ? overCapColdCard : c)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'slag-carapace' ? shield250Mob : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R58-SYS-3冷膛破盾1.6x封顶验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'slag-carapace', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [coldBoreCard.id],
+        enableDraft: false,
+      });
+      expect(
+        clampRun.telemetry.shotsFired,
+        '[R58-SYS-3] sim.ts must clamp coldShieldDamageMultiplier to 1.60 matching src/sim/upgrades.ts (149*1.6=238.4 < 250 -> 2 shots, not 1)',
+      ).toBe(2);
+
+      // B1. [#14 静默自修] ace AI must NOT stop firing to field-repair while an active melee Tidebringer is advancing in range
+      const slowBoss: TidebringerDef = {
+        ...ironspine,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 2200,
+        contactDamage: 20,
+        attackCooldownSec: 5.0,
+        phases: [
+          {
+            ...ironspine.phases[0]!,
+            stopRange: 0,
+            speed: 35,
+            shieldGrantRatio: 0,
+            summon: undefined,
+            pressure: undefined,
+            chargeInterrupt: undefined,
+            ruleOverride: undefined,
+          },
+          {
+            ...ironspine.phases[1]!,
+            stopRange: 0,
+            speed: 35,
+            shieldGrantRatio: 0,
+            summon: undefined,
+            pressure: undefined,
+            chargeInterrupt: undefined,
+            ruleOverride: undefined,
+          },
+          {
+            ...ironspine.phases[2]!,
+            stopRange: 0,
+            speed: 35,
+            shieldGrantRatio: 0,
+            summon: undefined,
+            pressure: undefined,
+            chargeInterrupt: undefined,
+            ruleOverride: undefined,
+          },
+        ] as const,
+      };
+      const chipperMob: AshlingDef = {
+        ...slagBase,
+        hp: 200,
+        shield: 0,
+        speed: 600, // immediately chips 25% hull so hp < 88% before boss enters x=500
+        contactDamage: 25,
+        attackCooldownSec: 0.5,
+      };
+      const bossFightTurret: TurretDef = {
+        ...ashBase,
+        hull: { maxHp: 100, tideClearRepair: 0 },
+        stats: {
+          ...ashBase.stats,
+          damage: 25,
+          fireRate: 4.0,
+          heatPerShot: 1,
+          coolPerSec: 100,
+          critChance: 0,
+          knockback: 0,
+          range: 1000,
+        },
+      };
+      const bossWeldRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? bossFightTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'slag-carapace' ? chipperMob : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·#14执潮者在场禁停火自修验真',
+              phase: 'onboarding' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [{ ashlingId: 'slag-carapace', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [slowBoss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [recoilBulwarkCard.id],
+        enableDraft: false,
+      });
+      expect(bossWeldRes.remainingHp).toBeLessThan(88);
+      expect(
+        bossWeldRes.telemetry.fieldRepairHp,
+        '[#14 AI] ace must NOT pause firing to field-repair while an active Tidebringer is in range',
+      ).toBe(0);
+
+      // B2. [#14 静默自修] ace AI DOES perform end-of-tide straggler weld when spawns are exhausted, hp < maxHp-2, and 1 slow straggler has safe time-to-wall >= 2.2s
+      const chipper8Mob: AshlingDef = {
+        ...slagBase,
+        id: 'ash-mite',
+        hp: 200, // survives to wall, chips hull, then dies cleanly before straggler arrives
+        shield: 0,
+        speed: 600,
+        contactDamage: 8,
+        attackCooldownSec: 0.5,
+      };
+      const slowStraggler: AshlingDef = {
+        ...slagBase,
+        hp: 800,
+        shield: 0,
+        speed: 45, // reaches x=320 with >7s time-to-wall after spawns finish
+        contactDamage: 5,
+        attackCooldownSec: 5,
+      };
+      const weldTurret: TurretDef = {
+        ...ashBase,
+        hull: { maxHp: 100, tideClearRepair: 0 },
+        stats: {
+          ...ashBase.stats,
+          damage: 25,
+          fireRate: 2.0,
+          heatPerShot: 1,
+          coolPerSec: 100,
+          critChance: 0,
+          knockback: 0,
+          range: 1000,
+        },
+      };
+      const stragglerWeldRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? weldTurret : t)),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === 'ash-mite' ? chipper8Mob : a.id === 'slag-carapace' ? slowStraggler : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·#14潮末安全残怪焊修验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: 'ash-mite', count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: 'slag-carapace', count: 1, startDelaySec: 1.5, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [recoilBulwarkCard.id],
+        enableDraft: false,
+      });
+      expect(
+        stragglerWeldRes.telemetry.fieldRepairHp,
+        '[#14 AI] ace must perform end-of-tide straggler weld when hp=92% (< maxHp-2) and safe time-to-wall >= 2.2s',
+      ).toBeGreaterThan(2);
+
+      // C. [#16 紧急泄压罩] tidereel ace AI holding #16 + #02 + heavy heat tax must feather instead of deliberately blasting Tier 3 into self-burn overheat
+      const closeTank: AshlingDef = {
+        ...slagBase,
+        hp: 4000,
+        shield: 0,
+        speed: 450, // rushes straight into emergencyThreat (< 130u)
+        contactDamage: 1,
+        attackCooldownSec: 5,
+      };
+      const hotTidereel: TurretDef = {
+        ...tidereelBase,
+        hull: { maxHp: 200, tideClearRepair: 0 },
+        stats: {
+          ...tidereelBase.stats,
+          // heatPerShot=20 -> with #02 (0.66x cool = 13.53/s), tier0ShotCoolSec = 9/13.53 = 0.665s > 0.60s (1.5s * 0.4)
+          heatPerShot: 20,
+          overheatLockSec: 1.5,
+        },
+      };
+      const noSuicideRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'tidereel' ? hotTidereel : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === 'slag-carapace' ? closeTank : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·#16折潮禁应急自杀过热验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'slag-carapace', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'tidereel',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [ventBarrierCard.id, killVentCard.id],
+        enableDraft: false,
+      });
+      expect(noSuicideRes.telemetry.shotsFired).toBeGreaterThan(20);
+      expect(
+        noSuicideRes.telemetry.overheats,
+        '[#16 AI] tidereel holding manual_vent_barrier must feather instead of blasting Tier 3 into self-burn overheat',
+      ).toBe(0);
     });
   });
 });

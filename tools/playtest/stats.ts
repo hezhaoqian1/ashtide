@@ -8035,17 +8035,40 @@ export function validatePlaytestDocHonesty(
     }
   }
 
-  for (const nonFiniteMatch of plainMarkdown.matchAll(/spreadRatio\s*[:=：＝≈~～为]\s*[-+]?(?:Infinity|NaN)\b/gi)) {
+  for (const nonFiniteMatch of plainMarkdown.matchAll(
+    /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*)spreadRatio\s*[:=：＝≈~～为]\s*[-+]?(?:Infinity|NaN)\b/gi,
+  )) {
     errors.push(`Non-finite spreadRatio citation is forbidden in report: "${nonFiniteMatch[0]}"`);
   }
 
+  const p50ThresholdPct = DEFAULT_P50_WARN_THRESHOLD_RATIO * 100;
+  const p95ThresholdPct = DEFAULT_TAIL_P95_WARN_THRESHOLD_RATIO * 100;
+  const p99ThresholdPct = DEFAULT_TAIL_P99_WARN_THRESHOLD_RATIO * 100;
+  const primaryP50SpreadPrefixes = new Set<string>(['', 'simactive', 'p50', 'simactivep50']);
+  const recognizedSpreadPrefixes = new Set<string>([
+    '',
+    'simactive',
+    'p50',
+    'simactivep50',
+    'p95',
+    'simactivep95',
+    'p99',
+    'simactivep99',
+  ]);
   const spreadPattern =
-    /spreadRatio\s*[:=：＝≈~～为]\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?)([ \t\u00a0]*[%％])?/gi;
+    /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*)spreadRatio\s*[:=：＝≈~～为]\s*([-+]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[-+]?\d+)?)([ \t\u00a0]*[%％])?/gi;
   const negatedCaveatPattern =
     /(?:无需|无须|不需(?:要)?|不必|不用|没必要|不依赖)\s*(?:(?:再|做|进行|执行|开展)\s*){0,2}(?:交错\s*)?A\/B|(?:无|没有|非|并非|不是|不存在|不属(?:于)?|不算|不构成|未出现|忽略|排除)\s*高方差|高方差\s*(?:已|已经|可|可以|被|已被|无需|无须|不必|不用)[^。；;！？!?\n|]{0,20}?(?:消除|解除|忽略|排除|解决)|(?:(?<!不)可直接归因|(?<!不[得可能应]|不可以|勿|切勿|严禁|禁止|无法|不宜)直接归因)|\bno\s+(?:interleaved\s+)?A\/B\b|\bignore[ds]?\s+high\s+variance\b/i;
   const positiveProofClaimPattern =
     /(?:(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿)(?:证明|确证|确认|证实|验证|表明|说明|印证)了|(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|(?:须|需|应|待|有待|请)[^。；;！？!?\n|，,]{0,16}(?:A\/B\s*(?:(?:复测|对比)\s*)?(?:以|来)?|(?:以|来|再|进一步|复测|对比)\s*))(?:证明|确证|确认|证实|验证|表明|说明|印证)(?!了)|(?<!不)可证)[^。；;！？!?\n|]{0,28}?(?:优化|生效|有效|提升|改善|提速|降耗|降低|回退|退化|变快|变慢|收益|成立)|(?:(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿)(?:证明|确认|证实|验证)了|(?<!不[能可足会应]|无法|未能|尚未|并未|未曾|未获|未|难以|不足以|切勿|勿|有待|待|须|需|(?:须|需|应|待|有待|请)[^。；;！？!?\n|，,]{0,16}(?:A\/B\s*(?:(?:复测|对比)\s*)?(?:以|来)?|(?:以|来|再|进一步|复测|对比)\s*))(?:证明|确认|证实|验证)(?!了))[^。；;！？!?\n|]{0,16}?(?:本提交|本版本|本次改动|改动)[^。；;！？!?\n|]{0,16}?(?:有效|生效|优化|提升|改善|降耗)|(?:优化|性能提升|帧耗(?:降低|下降|改善|回退|退化)|提速|降耗|改善|提升|收益|回退|退化|加速)[^。；;！？!?\n|]{0,24}?(?<!未能|未曾|尚未|并未|未|不[能可会应]|无法|难以|非|并非|无|尚)(?:已(?:经)?(?:获|被|得到|得以)?|获(?:得)?|被|得到|得以|确已|均已)[^。；;！？!?\n|，,未不无非尚难]{0,4}(?:证明|确证|确认|证实|验证|印证)|(?:(?<!不)可归因于|(?<!不[能可足会应]|无法|未能|尚未|并未|难以|不足以|切勿|勿)归因于)[^。；;！？!?\n|]{0,16}?(?:本提交|本版本|优化|改动)|\b(?<!not\s+|cannot\s+|can't\s+|never\s+|doesn't\s+|don't\s+|didn't\s+|to\s+)(?:proves?|confirms?|demonstrates?|verifies?)\b[^.;!?\n|]{0,40}?\b(?:optimization|improvement|speedup|gain|regression)\b|\b(?:optimization|improvement|speedup|gain|regression)\b[^.;!?\n|]{0,30}?\b(?:(?:is|was|are|were|has\s+been|have\s+been)\s+)?(?<!\bnot\s+|\bnot\s+been\s+|\bnot\s+yet\s+|\bnot\s+yet\s+been\s+|\bnever\s+|\bnever\s+been\s+|\bno\s+|n't\s+|n't\s+been\s+|\bcannot\s+be\s+|\bcan't\s+be\s+|\bto\s+be\s+|\bmust\s+be\s+|\bshould\s+be\s+|\bneeds?\s+to\s+be\s+)(?:proven|proved|confirmed|verified|demonstrated)\b/i;
-  const highVarFalsePattern = /highVarianceWarning\s*[:=：＝]\s*false\b/gi;
+  const highVarFalsePattern =
+    /(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*)highVarianceWarning\s*[:=：＝]\s*false\b/gi;
+  const sameRunGapToken =
+    '(?:(?:p50|tail|simActive(?:P95|P99)?|p95|p99)?highVarianceWarning[ \\t\\u00a0]*[:=：＝][ \\t\\u00a0]*(?:true|false|n\\/a)|issues[ \\t\\u00a0]*[:=：＝][ \\t\\u00a0]*(?:\\d+|n\\/a))';
+  const sameRunMetricGapPattern = new RegExp(
+    `^[ \\t\\u00a0,，、/]*(?:${sameRunGapToken}(?:[ \\t\\u00a0,，、/]+|$))*$`,
+    'i',
+  );
   const positiveCaveatPattern = /(?:交错\s*A\/B|A\/B\s*(?:复测|对比|验证)|高方差)/i;
   const multiClauseDelimPattern = /(?:——|[。；;！？!?，,、：:\n()（）|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
   const hwClauseDelimPattern = /(?:[。；;！？!?\n()（）|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
@@ -8075,11 +8098,24 @@ export function validatePlaytestDocHonesty(
   let maxCitedSpreadPct: number | null = null;
   let spreadCitationCount = 0;
 
+  type SpreadCitationKind = 'p50' | 'p95' | 'p99';
+
   interface ParsedSpreadCitation {
     readonly start: number;
     readonly end: number;
     readonly raw: string;
     readonly pct: number;
+    readonly kind: SpreadCitationKind;
+    readonly rawPrefix: string;
+    readonly metricKey: string;
+    readonly thresholdPct: number;
+    readonly isHighVariance: boolean;
+  }
+
+  interface SpreadCitationCluster {
+    start: number;
+    end: number;
+    readonly metricKeys: Set<string>;
   }
 
   interface SentenceSegment {
@@ -8140,7 +8176,7 @@ export function validatePlaytestDocHonesty(
 
     const paraCitations: ParsedSpreadCitation[] = [];
     for (const match of plainPara.matchAll(spreadPattern)) {
-      const rawVal = Number(match[1]);
+      const rawVal = Number(match[2]);
       if (!Number.isFinite(rawVal)) {
         errors.push(`Non-finite spreadRatio citation is forbidden in report: "${match[0]}"`);
         continue;
@@ -8149,22 +8185,53 @@ export function validatePlaytestDocHonesty(
         errors.push(`Invalid negative spreadRatio citation is forbidden in report: "${match[0]}"`);
         continue;
       }
-      const pct = match[2] !== undefined ? rawVal : rawVal * 100;
+      const rawPrefix = (match[1] ?? '').toLowerCase();
+      let kind: SpreadCitationKind;
+      let thresholdPct: number;
+      if (rawPrefix === 'p95' || rawPrefix === 'simactivep95') {
+        kind = 'p95';
+        thresholdPct = p95ThresholdPct;
+      } else if (rawPrefix === 'p99' || rawPrefix === 'simactivep99') {
+        kind = 'p99';
+        thresholdPct = p99ThresholdPct;
+      } else {
+        kind = 'p50';
+        thresholdPct = p50ThresholdPct;
+      }
+      const pct = match[3] !== undefined ? rawVal : rawVal * 100;
+      if (!Number.isFinite(pct)) {
+        errors.push(`Non-finite spreadRatio citation is forbidden in report: "${match[0]}"`);
+        continue;
+      }
       const start = match.index ?? 0;
       const end = start + match[0].length;
-      paraCitations.push({ start, end, raw: match[0], pct });
-      spreadCitationCount += 1;
-      if (maxCitedSpreadPct === null || pct > maxCitedSpreadPct) {
-        maxCitedSpreadPct = pct;
+      const isHighVariance = pct > thresholdPct;
+      paraCitations.push({
+        start,
+        end,
+        raw: match[0],
+        pct,
+        kind,
+        rawPrefix,
+        metricKey: `${rawPrefix}spreadratio`,
+        thresholdPct,
+        isHighVariance,
+      });
+      if (primaryP50SpreadPrefixes.has(rawPrefix)) {
+        spreadCitationCount += 1;
+        if (maxCitedSpreadPct === null || pct > maxCitedSpreadPct) {
+          maxCitedSpreadPct = pct;
+        }
       }
     }
 
-    const hasHighVarCitation = paraCitations.some((c) => c.pct > 15);
+    const hasHighVarCitation = paraCitations.some((c) => c.isHighVariance);
     if (!hasHighVarCitation) {
       continue;
     }
 
     for (const hwMatch of plainPara.matchAll(highVarFalsePattern)) {
+      const hwPrefix = (hwMatch[1] ?? '').toLowerCase();
       const hwStart = hwMatch.index ?? 0;
       const hwEnd = hwStart + hwMatch[0].length;
       let clauseStart = 0;
@@ -8182,67 +8249,142 @@ export function validatePlaytestDocHonesty(
       const clauseCitations = paraCitations.filter(
         (c) => c.end > clauseStart && c.start < clauseEnd,
       );
+      let scopedCitations: ParsedSpreadCitation[];
+      let scopeDesc: string;
+      let extraScopeOk = true;
+      if (hwPrefix === 'tail') {
+        scopedCitations = clauseCitations.filter((c) => c.kind === 'p95' || c.kind === 'p99');
+        scopeDesc = `<=${p95ThresholdPct}%/${p99ThresholdPct}% tail spreadRatio`;
+      } else if (hwPrefix === 'p95') {
+        scopedCitations = clauseCitations.filter((c) => c.kind === 'p95');
+        scopeDesc = `<=${p95ThresholdPct}% p95 spreadRatio`;
+      } else if (hwPrefix === 'simactivep95') {
+        scopedCitations = clauseCitations.filter((c) => c.rawPrefix === 'simactivep95');
+        scopeDesc = `<=${p95ThresholdPct}% simActiveP95 spreadRatio`;
+      } else if (hwPrefix === 'p99') {
+        scopedCitations = clauseCitations.filter((c) => c.kind === 'p99');
+        scopeDesc = `<=${p99ThresholdPct}% p99 spreadRatio`;
+      } else if (hwPrefix === 'simactivep99') {
+        scopedCitations = clauseCitations.filter((c) => c.rawPrefix === 'simactivep99');
+        scopeDesc = `<=${p99ThresholdPct}% simActiveP99 spreadRatio`;
+      } else if (hwPrefix === '') {
+        const bareSpread = clauseCitations.filter((c) => c.rawPrefix === '');
+        if (bareSpread.length > 0) {
+          scopedCitations = bareSpread;
+          extraScopeOk = clauseCitations
+            .filter((c) => c.kind === 'p50' && c.rawPrefix !== 'simactive')
+            .every((c) => !c.isHighVariance);
+        } else {
+          scopedCitations = clauseCitations.filter((c) => c.rawPrefix === 'simactive');
+          extraScopeOk = clauseCitations
+            .filter((c) => c.kind === 'p50')
+            .every((c) => !c.isHighVariance);
+        }
+        scopeDesc = `<=${p50ThresholdPct}% spreadRatio`;
+      } else if (hwPrefix === 'p50') {
+        scopedCitations = clauseCitations.filter((c) => primaryP50SpreadPrefixes.has(c.rawPrefix));
+        extraScopeOk = clauseCitations
+          .filter((c) => c.kind === 'p50')
+          .every((c) => !c.isHighVariance);
+        scopeDesc = `<=${p50ThresholdPct}% p50/simActive spreadRatio`;
+      } else if (hwPrefix === 'simactive') {
+        scopedCitations = clauseCitations.filter(
+          (c) => c.rawPrefix === 'simactive' || c.rawPrefix === 'simactivep50',
+        );
+        scopeDesc = `<=${p50ThresholdPct}% simActive spreadRatio`;
+      } else {
+        scopedCitations = [];
+        extraScopeOk = false;
+        scopeDesc = 'recognized *HighVarianceWarning=false prefix';
+      }
       const pairedWithLocalLowSpread =
-        clauseCitations.length > 0 &&
-        clauseCitations.every((c) => c.pct <= 15) &&
-        clauseCitations.some(
+        extraScopeOk &&
+        scopedCitations.length > 0 &&
+        scopedCitations.every((c) => !c.isHighVariance) &&
+        scopedCitations.some(
           (c) => Math.min(Math.abs(hwStart - c.end), Math.abs(c.start - hwEnd)) <= 80,
         );
       if (!pairedWithLocalLowSpread) {
         errors.push(
-          `High-variance paragraph cannot declare "${hwMatch[0]}" outside an explicit local <=15% spreadRatio clause`,
+          `High-variance paragraph cannot declare "${hwMatch[0]}" outside an explicit local ${scopeDesc} clause`,
         );
       }
     }
 
-    const hasMultipleCitations = paraCitations.length > 1;
-    const hasMixedLowAndHigh = paraCitations.some((c) => c.pct <= 15);
+    const clusters: SpreadCitationCluster[] = [];
+    const clusterIdxByCitation: number[] = [];
+    for (let idx = 0; idx < paraCitations.length; idx += 1) {
+      const c = paraCitations[idx]!;
+      const prevCluster = clusters.length > 0 ? clusters[clusters.length - 1]! : null;
+      const gapText = prevCluster !== null ? plainPara.slice(prevCluster.end, c.start) : '';
+      if (
+        prevCluster !== null &&
+        !prevCluster.metricKeys.has(c.metricKey) &&
+        sameRunMetricGapPattern.test(gapText) &&
+        !commitHashRefPattern.test(gapText)
+      ) {
+        prevCluster.end = c.end;
+        prevCluster.metricKeys.add(c.metricKey);
+        clusterIdxByCitation.push(clusters.length - 1);
+      } else {
+        clusters.push({
+          start: c.start,
+          end: c.end,
+          metricKeys: new Set<string>([c.metricKey]),
+        });
+        clusterIdxByCitation.push(clusters.length - 1);
+      }
+    }
+
+    const hasMultipleClusters = clusters.length > 1;
 
     for (let idx = 0; idx < paraCitations.length; idx += 1) {
       const c = paraCitations[idx]!;
-      if (c.pct <= 15) {
+      if (!c.isHighVariance) {
         continue;
       }
+      const clusterIdx = clusterIdxByCitation[idx]!;
+      const cluster = clusters[clusterIdx]!;
       let hasPositiveCaveat: boolean;
-      if (hasMultipleCitations) {
-        const beforeLimit = Math.max(0, c.start - 120);
-        const afterLimit = Math.min(plainPara.length, c.end + 120);
+      if (hasMultipleClusters) {
+        const beforeLimit = Math.max(0, cluster.start - 120);
+        const afterLimit = Math.min(plainPara.length, cluster.end + 120);
         let atomStart = beforeLimit;
         let atomEnd = afterLimit;
         for (const dm of plainPara.matchAll(multiClauseDelimPattern)) {
           const dStart = dm.index ?? 0;
           const dEnd = dStart + dm[0].length;
-          if (dEnd <= c.start && dEnd > atomStart) {
+          if (dEnd <= cluster.start && dEnd > atomStart) {
             atomStart = dEnd;
-          } else if (dStart >= c.end && dStart < atomEnd) {
+          } else if (dStart >= cluster.end && dStart < atomEnd) {
             atomEnd = dStart;
             break;
           }
         }
-        const prevCitation = idx > 0 ? paraCitations[idx - 1]! : null;
+        const prevCluster = clusterIdx > 0 ? clusters[clusterIdx - 1]! : null;
         const beforeAtom =
-          prevCitation !== null && prevCitation.end > atomStart
+          prevCluster !== null && prevCluster.end > atomStart
             ? ''
-            : plainPara.slice(atomStart, c.start);
+            : plainPara.slice(atomStart, cluster.start);
 
-        const nextCitation = idx + 1 < paraCitations.length ? paraCitations[idx + 1]! : null;
+        const nextCluster = clusterIdx + 1 < clusters.length ? clusters[clusterIdx + 1]! : null;
         const afterAtom =
-          nextCitation !== null && nextCitation.start < atomEnd
+          nextCluster !== null && nextCluster.start < atomEnd
             ? ''
-            : plainPara.slice(c.end, atomEnd);
+            : plainPara.slice(cluster.end, atomEnd);
 
         hasPositiveCaveat = positiveCaveatPattern.test(`${beforeAtom} ${afterAtom}`);
       } else if (hasPipe) {
-        const pipeBefore = plainPara.lastIndexOf('|', c.start);
+        const pipeBefore = plainPara.lastIndexOf('|', cluster.start);
         const cellStart = pipeBefore === -1 ? 0 : pipeBefore + 1;
-        const pipeAfter = plainPara.indexOf('|', c.end);
+        const pipeAfter = plainPara.indexOf('|', cluster.end);
         const cellEnd = pipeAfter === -1 ? plainPara.length : pipeAfter;
         hasPositiveCaveat = positiveCaveatPattern.test(plainPara.slice(cellStart, cellEnd));
       } else {
         const overlappingIdxs: number[] = [];
         for (let si = 0; si < segments.length; si += 1) {
           const seg = segments[si]!;
-          if (seg.end > c.start && seg.start < c.end) {
+          if (seg.end > cluster.start && seg.start < cluster.end) {
             overlappingIdxs.push(si);
           }
         }
@@ -8281,20 +8423,41 @@ export function validatePlaytestDocHonesty(
         }
       }
 
+      const hasMixedLowAndHighForCur =
+        recognizedSpreadPrefixes.has(c.rawPrefix) &&
+        paraCitations.some(
+          (other) =>
+            !other.isHighVariance &&
+            recognizedSpreadPrefixes.has(other.rawPrefix) &&
+            other.metricKey === c.metricKey,
+        );
       let proofScope = plainPara;
-      if (hasMixedLowAndHigh) {
+      if (hasMixedLowAndHighForCur) {
         const includedTexts: string[] = [];
         for (let si = 0; si < segments.length; si += 1) {
           const seg = segments[si]!;
           const containsCurCitation = seg.end > c.start && seg.start < c.end;
           const hasOwnLowCitation = paraCitations.some(
-            (other) => other.pct <= 15 && seg.end > other.start && seg.start < other.end,
+            (other) =>
+              !other.isHighVariance &&
+              recognizedSpreadPrefixes.has(other.rawPrefix) &&
+              other.metricKey === c.metricKey &&
+              seg.end > other.start &&
+              seg.start < other.end,
+          );
+          const hasOwnHighCitation = paraCitations.some(
+            (other) => other.isHighVariance && seg.end > other.start && seg.start < other.end,
           );
           const hasCrossVersionCompare =
             crossVersionComparePattern.test(seg.text) ||
             historicalRefPattern.test(seg.text) ||
             commitHashRefPattern.test(seg.text);
-          if (containsCurCitation || !hasOwnLowCitation || hasCrossVersionCompare) {
+          if (
+            containsCurCitation ||
+            hasOwnHighCitation ||
+            !hasOwnLowCitation ||
+            hasCrossVersionCompare
+          ) {
             includedTexts.push(seg.text);
           }
         }
@@ -8303,11 +8466,11 @@ export function validatePlaytestDocHonesty(
 
       if (negatedCaveatPattern.test(plainPara) || !hasPositiveCaveat) {
         errors.push(
-          `High-variance citation (${c.raw} > 15%) must explicitly disclose positive A/B or 高方差 caveat in the same paragraph`,
+          `High-variance citation (${c.raw} > ${c.thresholdPct}%) must explicitly disclose positive A/B or 高方差 caveat in the same paragraph`,
         );
       } else if (positiveProofClaimPattern.test(proofScope)) {
         errors.push(
-          `High-variance citation (${c.raw} > 15%) cannot make an affirmative optimization/regression proof claim even when mentioning 高方差`,
+          `High-variance citation (${c.raw} > ${c.thresholdPct}%) cannot make an affirmative optimization/regression proof claim even when mentioning 高方差`,
         );
       }
     }

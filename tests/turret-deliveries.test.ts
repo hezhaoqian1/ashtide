@@ -426,7 +426,7 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
     expect(hits[5]!.armorMitigated).toBeCloseTo(0, 6);
   });
 
-  it('cinderlob: flies over intermediate ashers for 0.5s fuse, emits mortar_detonate with 70+r reach, creates non-stacking max-DPS BurnZones, supports split fan, and clears zones on tide end', () => {
+  it('cinderlob: flies over intermediate ashers for 0.5s fuse, emits mortar_detonate with blastRadius+r reach, creates non-stacking max-DPS BurnZones, supports split fan, and clears zones on tide end', () => {
     const opts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
     const state = createSimState(6001, {
       ...opts,
@@ -452,17 +452,19 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
     // [0] Intermediate blocker right in flight path (y = 640): MUST NOT be hit mid-flight!
     state.ashers[0]!.x = targetX;
     state.ashers[0]!.y = 640;
+    const lobStats = TURRET_BY_ID.cinderlob.stats;
+    const edgeReach = lobStats.blastRadius + 15;
     // [1] Center target at detonation point
     state.ashers[1]!.x = targetX;
     state.ashers[1]!.y = targetY;
-    // [2] Surface-reach boundary target at dist = 70 + 15 = 85 (MUST be hit!)
-    state.ashers[2]!.x = targetX + 85;
+    // [2] Surface-reach boundary target at dist = blastRadius + 15 (MUST be hit!)
+    state.ashers[2]!.x = targetX + edgeReach;
     state.ashers[2]!.y = targetY;
-    // [3] Just outside surface-reach at dist = 87 (MUST NOT be hit!)
-    state.ashers[3]!.x = targetX + 87;
+    // [3] Just outside surface-reach at dist = blastRadius + 17 (MUST NOT be hit!)
+    state.ashers[3]!.x = targetX + edgeReach + 2;
     state.ashers[3]!.y = targetY;
 
-    const expectedFuseTicks = Math.round(TURRET_BY_ID.cinderlob.stats.fuseSec * TICK_RATE); // 30
+    const expectedFuseTicks = Math.round(lobStats.fuseSec * TICK_RATE); // 30
     let detonateEvent: MortarDetonateEvent | undefined;
     let detonateStep = -1;
     let midFlightHits = 0;
@@ -483,7 +485,6 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
       }
     }
 
-    const lobStats = TURRET_BY_ID.cinderlob.stats;
     const expectedBurnTicks = Math.round(lobStats.burnDurationSec * TICK_RATE);
     expect(midFlightHits).toBe(0);
     expect(detonateStep).toBe(expectedFuseTicks - 1);
@@ -524,7 +525,7 @@ describe('canonical 6-turret adapter parity & delivery mechanics', () => {
     stepSim(state, { aimX: targetX, aimY: targetY, holdFire: false });
     const burnDelta1 = hpBeforeBurn - state.ashers[1]!.hp;
     expect(burnDelta1).toBeCloseTo(22 * FIXED_DT, 5);
-    // Out-of-range enemy at dist 87 takes 0 burn
+    // Out-of-range enemy at dist blastRadius+17 takes 0 burn
     expect(state.ashers[3]!.hp).toBe(500);
 
     // After stronger zone expires (29 more ticks), enemy falls back to lobStats.burnDps from original zone
