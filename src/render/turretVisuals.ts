@@ -508,6 +508,7 @@ function finiteOr(value: number | undefined, fallback: number): number {
 }
 
 const MAX_SAFE_TURRET_INTENSITY = 1e6;
+const TURRET_TONE_MACRO_STEPS = 12;
 
 function effectiveFlash(flashVisible: boolean, flashIntensity: number): number {
   if (
@@ -519,6 +520,16 @@ function effectiveFlash(flashVisible: boolean, flashIntensity: number): number {
     return 0;
   }
   return clamp01(flashIntensity);
+}
+
+function quantizeTurretFlash(effFlash: number): number {
+  if (effFlash <= 0) {
+    return 0;
+  }
+  if (effFlash >= 1) {
+    return 1;
+  }
+  return Math.round(effFlash * TURRET_TONE_MACRO_STEPS) / TURRET_TONE_MACRO_STEPS;
 }
 
 function lerpColorHex(a: number, b: number, t: number): number {
@@ -1454,7 +1465,7 @@ function fillTurretThermalPalette(
   overheated = false,
 ): MutableTurretThermalVisualTone {
   const h = clamp01(finiteOr(heatRatio, 0));
-  const effFlash = effectiveFlash(flashVisible, flashIntensity);
+  const effFlash = quantizeTurretFlash(effectiveFlash(flashVisible, flashIntensity));
 
   if (overheated || (!inRedline && h >= 0.9)) {
     out.color = lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_CRITICAL_FLASH, effFlash);
@@ -1926,16 +1937,16 @@ export function drawTurretBarrelProfile(
         fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.2, 9.4, s + 32.6, 11.2);
         setPendingFillStyle(barrelCrownLip, 1);
         fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 31.0, 10.4, s + 32.7, 11.4);
-        // Recessed dark hollow mortar bore + glowing thermal charge collar
-        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.6, s + 32.6, 0, 6.6);
-        setPendingFillStyle(thermal.color, thermal.alpha);
-        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.4, s + 31.8, 0, 5.2);
-        // Dark-backed forward aiming sight fin shifted +4.2px to s + 33.7 (100% fast-batch quads)
+        // Dark-backed forward aiming sight fin shifted +4.2px to s + 33.7 (emitted BEFORE bore & thermal charge collar so 0% of collar is occluded)
         setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
         fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 23.9, 2.65, s + 33.7, 1.65);
         setPendingFillStyle(barrelCrownLip, 1);
         fillRotatedTrapezoid(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 25.0, 1.45, s + 32.7, 0.65);
+        // Recessed dark hollow mortar bore + glowing thermal charge collar (0% occlusion)
+        setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 28.6, s + 32.6, 0, 6.6);
+        setPendingFillStyle(thermal.color, thermal.alpha);
+        fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 29.4, s + 31.8, 0, 5.2);
         break;
       }
 
@@ -2121,7 +2132,7 @@ export function drawDeliveryProjectile(
     const vy = finiteOr(proj.vy, -1);
     const radius = clamp(finiteOr(proj.radius, 5), 2, MAX_DELIVERY_VISUAL_RADIUS);
     const delivery = resolveProjectileDelivery(proj);
-    const effFlash = effectiveFlash(flashVisible, flashIntensity);
+    const effFlash = quantizeTurretFlash(effectiveFlash(flashVisible, flashIntensity));
     const timeSec = finiteOr(timeMs, 0) * 0.001;
     const isRedline = Boolean(proj.inRedline);
     const isCrit = Boolean(proj.isCrit);
@@ -3143,13 +3154,13 @@ export function getTurretMuzzleTipAxial(delivery: TurretDelivery, recoilPx = 0):
       baseTip = 47.5;
       break;
     case 'breach_scatter':
-      baseTip = 33.5;
+      baseTip = 37.6;
       break;
     case 'escalating_lance':
       baseTip = 53.5;
       break;
     case 'delayed_mortar':
-      baseTip = 32;
+      baseTip = 36.7;
       break;
     case 'returning_blade':
       baseTip = 38.5;
@@ -4520,9 +4531,9 @@ export function drawTurretMuzzleFlash(
       my - maxReach >= cMinY &&
       my + maxReach <= cMaxY);
 
-  // Grazing-clip guard: when passMode === 'backing' straddles clipBounds, verify unpadded foreground (pad = 0)
-  // actually survives clipBounds before emitting any #0d1015 dark backing (zero orphan dark smear, zero GC).
-  if (isBackingPass && useClip && !fullyInsideClip) {
+  // Grazing-clip & sub-epsilon guard: when passMode === 'backing' straddles clipBounds or has sub-epsilon dimensions,
+  // verify unpadded foreground (pad = 0) actually survives before emitting any #0d1015 dark backing (zero orphan smudge, zero GC).
+  if (isBackingPass && ((useClip && !fullyInsideClip) || baseLen * baseW <= 1e-4)) {
     muzzleProbeHit = false;
     pendingStyleActive = false;
     emitMuzzleFlashSilhouette(
