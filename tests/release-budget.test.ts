@@ -972,4 +972,86 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       ).toThrow(/overflow/i);
     });
   });
+
+  it('[Audit R159 B-3 P2] forwards custom projectRoot baseDir consistently on POSIX workspaces containing colons or reserved ancestor names', () => {
+    const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      const colonRoot = resolve('/builds/org:ashtide/aux/workspace');
+      // 1. runBudgetCli with custom projectRoot MUST strip colonRoot consistently instead of failing with raw-colon against process.cwd()
+      const logs: string[] = [];
+      const spy = vi.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+      try {
+        expect(runBudgetCli(['--dir=dist', '--json'], colonRoot)).toBe(1);
+        const parsed = JSON.parse(logs[0]!) as { ok: boolean; violations: string[] };
+        expect(parsed.ok).toBe(false);
+        expect(parsed.violations[0]).toContain('Built dist directory not found');
+        expect(parsed.violations[0]).not.toMatch(/forbidden colon\/ADS|reserved device/i);
+
+        // User-supplied colon or reserved segment in the target path MUST STILL be rejected!
+        logs.length = 0;
+        expect(runBudgetCli(['--dir=dist:ads', '--json'], colonRoot)).toBe(1);
+        const adsParsed = JSON.parse(logs[0]!) as { ok: boolean; violations: string[] };
+        expect(adsParsed.violations[0]).toMatch(/Invalid distDir.*forbidden colon\/ADS/i);
+
+        logs.length = 0;
+        expect(runBudgetCli(['--dir=AUX', '--json'], colonRoot)).toBe(1);
+        const auxParsed = JSON.parse(logs[0]!) as { ok: boolean; violations: string[] };
+        expect(auxParsed.violations[0]).toMatch(/Invalid distDir.*reserved device/i);
+
+        // [Audit R160-3a P2] runBudgetCli with --dir=. directly inside a colon-named root MUST NOT double-validate into false raw-colon rejection
+        logs.length = 0;
+        const directColonRoot = resolve('/builds/org:ashtide');
+        expect(runBudgetCli(['--dir=.', '--json'], directColonRoot)).toBe(1);
+        const dotParsed = JSON.parse(logs[0]!) as { ok: boolean; violations: string[] };
+        expect(dotParsed.ok).toBe(false);
+        expect(dotParsed.violations[0]).toContain('Built dist directory not found');
+        expect(dotParsed.violations[0]).not.toMatch(/forbidden colon\/ADS|reserved device/i);
+      } finally {
+        spy.mockRestore();
+      }
+
+      // 2. evaluateBundleBudget with explicit baseDir accepts distDir/zipPath AND preloadedBaseline under ambient POSIX colon/reserved root (R160-1 P1)
+      const report = evaluateBundleBudget({
+        distDir: resolve(colonRoot, 'dist'),
+        baseDir: colonRoot,
+        inventory: makeHealthyInventory(),
+        zipPath: resolve(colonRoot, 'release/pkg.zip'),
+        zipBytes: 256,
+        preloadedBaseline: {
+          baselinePath: resolve(colonRoot, 'release/build-info.json'),
+          versionTag: 'v0.1.0+prev',
+          totalRawBytes: 100,
+          totalGzipBytes: 50,
+          files: [{ path: 'index.html', bytes: 100, gzipBytes: 50 }],
+        },
+      });
+      expect(report.ok).toBe(true);
+      expect(report.baseline?.baselinePath).toBe(resolve(colonRoot, 'release/build-info.json'));
+
+      // 3. readBaselineBuildInfo with explicit baseDir accepts baseline under ambient POSIX colon/reserved root (reaches ENOENT, not colon rejection)
+      expect(() => readBaselineBuildInfo(resolve(colonRoot, 'base.json'), colonRoot)).toThrow(
+        /Baseline build-info\.json not found/,
+      );
+      expect(() => readBaselineBuildInfo(resolve(colonRoot, 'base.json:ads'), colonRoot)).toThrow(
+        /Invalid baselinePath.*forbidden colon\/ADS/i,
+      );
+
+      // 4. Malformed baseDir (empty/whitespace/control chars) rejected consistently
+      for (const badBaseDir of ['', '   ', '/tmp/\nevil']) {
+        expect(() =>
+          evaluateBundleBudget({
+            distDir: 'dist',
+            baseDir: badBaseDir,
+            inventory: makeHealthyInventory(),
+          }),
+        ).toThrow(/Invalid baseDir/i);
+        expect(() => readBaselineBuildInfo('base.json', badBaseDir)).toThrow(/Invalid baseDir/i);
+      }
+    } finally {
+      if (origPlatformDesc !== undefined) {
+        Object.defineProperty(process, 'platform', origPlatformDesc);
+      }
+    }
+  });
 });

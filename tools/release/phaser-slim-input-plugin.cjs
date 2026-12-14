@@ -74,6 +74,8 @@ var InputPlugin = new Class({
         this._draggable = [];
         this._dragState = [];
         this._updatedThisFrame = false;
+        this._shuttingDown = false;
+        this._destroying = false;
         this._destroyed = false;
 
         scene.sys.events.once(SceneEvents.BOOT, this.boot, this);
@@ -82,7 +84,7 @@ var InputPlugin = new Class({
 
     boot: function ()
     {
-        if (!this.systems)
+        if (this._destroyed || this._destroying || !this.systems)
         {
             return;
         }
@@ -97,7 +99,7 @@ var InputPlugin = new Class({
 
     start: function ()
     {
-        if (!this.systems || !this.manager)
+        if (this._destroyed || this._destroying || !this.systems || !this.manager)
         {
             return;
         }
@@ -152,9 +154,16 @@ var InputPlugin = new Class({
     {
         var manager = this.manager;
 
-        if (manager && manager.canvas && manager.canvas.style)
+        if (manager)
         {
-            manager.canvas.style.cursor = manager.defaultCursor;
+            if (typeof manager.resetCursor === 'function')
+            {
+                manager.resetCursor(null, true);
+            }
+            else if (manager.canvas && manager.canvas.style)
+            {
+                manager.canvas.style.cursor = manager.defaultCursor;
+            }
         }
     },
 
@@ -166,6 +175,11 @@ var InputPlugin = new Class({
         }
 
         this.pluginEvents.emit(Events.UPDATE, time, delta);
+
+        if (!this.isActive())
+        {
+            return false;
+        }
 
         if (this._updatedThisFrame)
         {
@@ -344,7 +358,10 @@ var InputPlugin = new Class({
 
     stopPropagation: function ()
     {
-        this._eventData.cancelled = true;
+        if (this.manager)
+        {
+            this.manager._tempSkip = true;
+        }
 
         return this;
     },
@@ -382,63 +399,200 @@ var InputPlugin = new Class({
 
     shutdown: function ()
     {
-        if (this._destroyed || !this.systems)
+        if (this._destroyed || this._shuttingDown || !this.systems)
         {
             return;
         }
 
-        this.pluginEvents.emit(Events.SHUTDOWN);
+        this._shuttingDown = true;
 
-        this._temp.length = 0;
-        this.removeAllListeners();
-
+        var systems = this.systems;
         var manager = this.manager;
-
-        if (manager && manager.canvas && manager.canvas.style)
+        var hasErr = false;
+        var firstErr;
+        var capture = function (err)
         {
-            manager.canvas.style.cursor = manager.defaultCursor;
+            if (!hasErr)
+            {
+                hasErr = true;
+                firstErr = err;
+            }
+        };
+
+        try
+        {
+            this.pluginEvents.emit(Events.SHUTDOWN);
+        }
+        catch (err)
+        {
+            capture(err);
+        }
+        finally
+        {
+            this._shuttingDown = false;
+            this._temp.length = 0;
+
+            try
+            {
+                this.removeAllListeners();
+            }
+            catch (err)
+            {
+                capture(err);
+            }
+
+            if (manager)
+            {
+                try
+                {
+                    if (typeof manager.resetCursor === 'function')
+                    {
+                        manager.resetCursor(null, true);
+                    }
+                    else if (manager.canvas && manager.canvas.style)
+                    {
+                        manager.canvas.style.cursor = manager.defaultCursor;
+                    }
+                }
+                catch (err)
+                {
+                    capture(err);
+                }
+            }
+
+            if (systems && systems.events)
+            {
+                try
+                {
+                    systems.events.off(SceneEvents.PRE_UPDATE, this.preUpdate, this);
+                    systems.events.off(SceneEvents.SHUTDOWN, this.shutdown, this);
+                }
+                catch (err)
+                {
+                    capture(err);
+                }
+            }
+
+            if (manager && manager.events)
+            {
+                try
+                {
+                    manager.events.off(Events.GAME_OUT, this.onGameOut, this);
+                    manager.events.off(Events.GAME_OVER, this.onGameOver, this);
+                }
+                catch (err)
+                {
+                    capture(err);
+                }
+            }
         }
 
-        var eventEmitter = this.systems.events;
-
-        if (eventEmitter)
+        if (hasErr)
         {
-            eventEmitter.off(SceneEvents.PRE_UPDATE, this.preUpdate, this);
-            eventEmitter.off(SceneEvents.SHUTDOWN, this.shutdown, this);
-        }
-
-        if (manager && manager.events)
-        {
-            manager.events.off(Events.GAME_OUT, this.onGameOut, this);
-            manager.events.off(Events.GAME_OVER, this.onGameOver, this);
+            throw firstErr;
         }
     },
 
     destroy: function ()
     {
-        if (this._destroyed)
+        if (this._destroyed || this._destroying)
         {
             return;
         }
 
-        this.shutdown();
-        this._destroyed = true;
+        this._destroying = true;
 
-        this.pluginEvents.emit(Events.DESTROY);
-        this.pluginEvents.removeAllListeners();
-
-        if (this.systems && this.systems.events)
+        var systems = this.systems;
+        var manager = this.manager;
+        var hasErr = false;
+        var firstErr;
+        var capture = function (err)
         {
-            this.systems.events.off(SceneEvents.START, this.start, this);
+            if (!hasErr)
+            {
+                hasErr = true;
+                firstErr = err;
+            }
+        };
+
+        try
+        {
+            try
+            {
+                this.shutdown();
+            }
+            catch (err)
+            {
+                capture(err);
+            }
+
+            this._destroyed = true;
+
+            try
+            {
+                this.pluginEvents.emit(Events.DESTROY);
+            }
+            catch (err)
+            {
+                capture(err);
+            }
+        }
+        finally
+        {
+            this._destroyed = true;
+            this._destroying = false;
+
+            try
+            {
+                this.pluginEvents.removeAllListeners();
+            }
+            catch (err)
+            {
+                capture(err);
+            }
+
+            if (systems && systems.events)
+            {
+                try
+                {
+                    systems.events.off(SceneEvents.BOOT, this.boot, this);
+                    systems.events.off(SceneEvents.START, this.start, this);
+                    systems.events.off(SceneEvents.PRE_UPDATE, this.preUpdate, this);
+                    systems.events.off(SceneEvents.SHUTDOWN, this.shutdown, this);
+                    systems.events.off(SceneEvents.DESTROY, this.destroy, this);
+                }
+                catch (err)
+                {
+                    capture(err);
+                }
+            }
+
+            if (manager && manager.events)
+            {
+                try
+                {
+                    manager.events.off(Events.GAME_OUT, this.onGameOut, this);
+                    manager.events.off(Events.GAME_OVER, this.onGameOver, this);
+                }
+                catch (err)
+                {
+                    capture(err);
+                }
+            }
+
+            this.scene = null;
+            this.systems = null;
+            this.settings = null;
+            this.cameras = null;
+            this.displayList = null;
+            this.manager = null;
+            this.mouse = null;
         }
 
-        this.scene = null;
-        this.systems = null;
-        this.settings = null;
-        this.cameras = null;
-        this.displayList = null;
-        this.manager = null;
-        this.mouse = null;
+        if (hasErr)
+        {
+            throw firstErr;
+        }
     },
 
     x: {
