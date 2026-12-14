@@ -147,7 +147,7 @@ const lerp = (a: number, b: number, t: number): number => a + (b - a) * clamp01(
 const MAX_SAFE_FLASH_INTENSITY = 1e6;
 const MAX_SAFE_BADGE_COORD = 65_000;
 const quantizeStep = (k: number, steps: number): number =>
-  k <= 0 ? 0 : k >= 1 ? 1 : Math.min(steps - 1, Math.floor(k * steps + 1e-12)) / steps;
+  k <= 0 ? 0 : k >= 1 ? 1 : Math.round(k * steps) / steps;
 const effectiveFlash = (enabled: boolean, intensity: number): number => {
   if (enabled !== true) return 0;
   if (Number.isNaN(intensity) || intensity === Number.POSITIVE_INFINITY) return 1;
@@ -671,7 +671,7 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
     const dx = clamp(d.x, LANE_LEFT + margin, LANE_RIGHT - margin);
     const dy = clamp(d.y, LANE_TOP + margin, LANE_BOTTOM - margin);
     const brightBoost = clamp01((hitAlpha - 0.25) / 0.3);
-    const rimRamp = quantizeStep(effFlash, 5);
+    const rimRamp = quantizeStep(effFlash, 12);
     const rimLow = lerpColorHex(0xeed0b8, 0xf2d4b8, brightBoost);
     const rimHigh = lerpColorHex(0xfdeab8, 0xfef3c7, brightBoost);
     const rimColor = lerpColorHex(rimLow, rimHigh, rimRamp);
@@ -806,10 +806,10 @@ function drawShowcaseTurretAndMuzzle(
     const baseDist = Math.max(18, tipOffset - recoil);
     const mx = SHOWCASE_TURRET_X + cos * baseDist, my = SHOWCASE_TURRET_Y + sin * baseDist;
     const brightBoost = clamp01((muzzleA - 0.25) / 0.35);
-    const muzzleRamp = quantizeStep(muzzleFlash, 4);
+    const muzzleRamp = quantizeStep(muzzleFlash, 12);
     const outerLen = 10 + 10 * muzzleFlash, outerHalfW = 4.5 + 3.5 * muzzleFlash;
     const outerLow = lerpColorHex(0xd8a696, 0xe2b296, brightBoost);
-    const outerHigh = lerpColorHex(0xf5c898, 0xfde6a4, brightBoost);
+    const outerHigh = lerpColorHex(0xf5c8b6, 0xfde6be, brightBoost);
     const outerAlpha = clamp((0.42 + (0.34 + 0.16 * brightBoost) * muzzleRamp) * muzzleA, 0, 0.94);
     g.fillStyle(lerpColorHex(outerLow, outerHigh, muzzleRamp), outerAlpha);
     g.fillTriangle(mx + perpX * outerHalfW, my + perpY * outerHalfW, mx + cos * outerLen, my + sin * outerLen, mx - perpX * outerHalfW, my - perpY * outerHalfW);

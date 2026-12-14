@@ -84,7 +84,7 @@ const clamp = (v: number, min: number, max: number): number => {
 };
 const clamp01 = (v: number): number => clamp(v, 0, 1);
 const quantizeStep = (k: number, steps: number): number =>
-  k <= 0 ? 0 : k >= 1 ? 1 : Math.min(steps - 1, Math.floor(k * steps + 1e-12)) / steps;
+  k <= 0 ? 0 : k >= 1 ? 1 : Math.round(k * steps) / steps;
 const effectiveFlash = (flashEnabled: boolean, flashIntensity: number): number =>
   resolveSafeIntensity01(flashEnabled === true, flashIntensity);
 const isValidRect = (r: TouchRect): boolean =>
@@ -148,7 +148,7 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
   const c = ONBOARDING_TOUCH_COLORS;
   const effFlash = effectiveFlash(input.flashEnabled, input.flashIntensity);
   const pulse = clamp01(finiteOr(view.pulseAlpha, 0));
-  const accentMix = quantizeStep(clamp01(effFlash * (0.35 + 0.65 * pulse)), 12);
+  const accentMix = clamp01(quantizeStep(effFlash, 12) * (0.35 + 0.65 * pulse));
 
   // 1. Top onboarding banner / confirmation toast plate
   if (input.deferBanner !== true && (view.bannerVisible || showingConfirm)) {
