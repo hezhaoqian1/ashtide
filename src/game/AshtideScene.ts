@@ -836,6 +836,7 @@ const FUEL_AIR_BRIGHT_COOLDOWN_MS = 340;
 const QUENCH_CONE_BRIGHT_COOLDOWN_MS = 340;
 const BULWARK_SLAM_BRIGHT_COOLDOWN_MS = 340;
 const HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS = 340;
+const BLAST_BAND_BRIGHT_COOLDOWN_MS = 340;
 const BOSS_MILESTONE_HITSTOP_MS = 48;
 const CHAIN_SWEEP_BRIGHT_COOLDOWN_MS = 340;
 const SPARK_BRIGHT_COOLDOWN_MS = 340;
@@ -9861,6 +9862,7 @@ export class AshtideScene extends Phaser.Scene {
   private spitLockMs = 0;
   private sceneBrightBurstTick = -1;
   private hitImpactRingBrightCooldownMs = 0;
+  private blastBandBrightCooldownMs = 0;
   private hitImpactRingBrightBurstTick = -1;
   private hitImpactRingBrightBurstState = false;
   private chainSweepBrightCooldownMs = 0;
@@ -13086,6 +13088,11 @@ export class AshtideScene extends Phaser.Scene {
           this.hitImpactRingBrightCooldownMs,
           HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS,
         )
+      : 0;
+    this.blastBandBrightCooldownMs = preserveCooldown
+      ? !Number.isFinite(this.blastBandBrightCooldownMs) || this.blastBandBrightCooldownMs < 0
+        ? BLAST_BAND_BRIGHT_COOLDOWN_MS
+        : preserveStrobeCooldown(this.blastBandBrightCooldownMs, BLAST_BAND_BRIGHT_COOLDOWN_MS)
       : 0;
     this.hitImpactRingBrightBurstTick = -1;
     this.hitImpactRingBrightBurstState = false;
@@ -20459,6 +20466,7 @@ export class AshtideScene extends Phaser.Scene {
       this.sceneBrightBurstTick = -1;
       this.prePendingBrightSpitRefsScratch.fill(null);
       this.hitImpactRingBrightCooldownMs = 0;
+      this.blastBandBrightCooldownMs = 0;
       this.hitImpactRingBrightBurstTick = -1;
       this.hitImpactRingBrightBurstState = false;
       this.chainSweepBrightCooldownMs = 0;
@@ -20764,21 +20772,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private resolveActiveTurretBarrelLength(): number {
-    switch (this.sim.turret.spec.delivery ?? 'rapid_stream') {
-      case 'escalating_lance':
-        return 44;
-      case 'pierce_slug':
-        return 41;
-      case 'breach_scatter':
-        return 37.6;
-      case 'delayed_mortar':
-        return 36.7;
-      case 'returning_blade':
-        return 40.2;
-      case 'rapid_stream':
-      default:
-        return 38.8;
-    }
+    return getTurretMuzzleTipAxial(this.sim.turret.spec.delivery ?? 'rapid_stream', 0);
   }
 
   private syncTurretHitstopConfig(force = false): void {
@@ -24290,7 +24284,6 @@ export class AshtideScene extends Phaser.Scene {
     let chosen: BlastBandEffect | null = null;
     let oldest = this.blastBands[0]!;
     let recentBrightCount = 0;
-    let firstRecentBright: BlastBandEffect | null = null;
     for (let i = 0; i < this.blastBands.length; i += 1) {
       const band = this.blastBands[i]!;
       if (!band.active) {
@@ -24302,16 +24295,23 @@ export class AshtideScene extends Phaser.Scene {
       if (band.elapsedMs > oldest.elapsedMs) {
         oldest = band;
       }
-      if (band.bright !== false && Number.isFinite(band.elapsedMs) && band.elapsedMs < 340) {
+      if (
+        band.bright !== false &&
+        Number.isFinite(band.elapsedMs) &&
+        band.elapsedMs < BLAST_BAND_BRIGHT_COOLDOWN_MS
+      ) {
         recentBrightCount += 1;
-        if (firstRecentBright === null) {
-          firstRecentBright = band;
-        }
       }
     }
     const target = chosen ?? oldest;
-    const hasOtherRecentBright =
-      recentBrightCount > 1 || (recentBrightCount === 1 && firstRecentBright !== target);
+    const rawCd = this.blastBandBrightCooldownMs;
+    const hasInvalidCooldown = !Number.isFinite(rawCd) || rawCd < 0;
+    if (hasInvalidCooldown) {
+      this.blastBandBrightCooldownMs = BLAST_BAND_BRIGHT_COOLDOWN_MS;
+    }
+    const hasCooldown = hasInvalidCooldown || rawCd > 0;
+    const hasRecentBright = hasCooldown || recentBrightCount > 0;
+    const isBright = bright === true && !hasRecentBright;
     target.active = true;
     target.leftX = leftX;
     target.rightX = rightX;
@@ -24319,7 +24319,10 @@ export class AshtideScene extends Phaser.Scene {
     target.endY = endY;
     target.elapsedMs = 0;
     target.lifeMs = lifeMs;
-    target.bright = bright === true && !hasOtherRecentBright;
+    target.bright = isBright;
+    if (isBright) {
+      this.blastBandBrightCooldownMs = BLAST_BAND_BRIGHT_COOLDOWN_MS;
+    }
   }
 
   private isSceneBrightLocked(safeTick: number): boolean {
@@ -33270,6 +33273,17 @@ export class AshtideScene extends Phaser.Scene {
       this.hitImpactRingBrightCooldownMs = Math.max(
         0,
         this.hitImpactRingBrightCooldownMs - sceneStrobeDecayMs,
+      );
+    }
+    if (!Number.isFinite(this.blastBandBrightCooldownMs) || this.blastBandBrightCooldownMs < 0) {
+      this.blastBandBrightCooldownMs = BLAST_BAND_BRIGHT_COOLDOWN_MS;
+    } else if (this.blastBandBrightCooldownMs > BLAST_BAND_BRIGHT_COOLDOWN_MS) {
+      this.blastBandBrightCooldownMs = BLAST_BAND_BRIGHT_COOLDOWN_MS;
+    }
+    if (this.blastBandBrightCooldownMs > 0) {
+      this.blastBandBrightCooldownMs = Math.max(
+        0,
+        this.blastBandBrightCooldownMs - sceneStrobeDecayMs,
       );
     }
     const hadChainSweepCd =

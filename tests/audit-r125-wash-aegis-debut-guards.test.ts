@@ -387,11 +387,15 @@ describe('[R125-1 · P2] AshlingShieldShatterPool aegis bright ring & shard beve
 
     const warderPool = new AshlingShieldShatterPool();
     warderPool.triggerShieldShatter(270, 360, 20, 'warder');
+    wgl.clear();
+    warderPool.draw(wgl, true, 0.05, ROAD_CLIP);
+    const warderRing0 = wgl.draws.find((d) => d.color !== 0x0d1015)!;
+    expect(warderRing0.color).toBe(lerpHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, 0.05));
     warderPool.update(154);
     wgl.clear();
     warderPool.draw(wgl, true, 0.05, ROAD_CLIP);
-    const warderRing = wgl.draws.find((d) => d.color !== 0x0d1015)!;
-    expect(warderRing.color).toBe(lerpHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, 0.05));
+    const warderRingLate = wgl.draws.find((d) => d.color !== 0x0d1015)!;
+    expect(warderRingLate.color).toBe(lerpHex(ASH_WARDER_STEADY_TEAL_HEX, 0x38d4bf, 0.05));
 
     const broodPool = new AshlingShieldShatterPool();
     broodPool.triggerShieldShatter(270, 360, 20, 'brood');
