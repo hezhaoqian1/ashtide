@@ -24841,7 +24841,8 @@ describe('Playtest Harness Regression Suite', () => {
         { tid: 'ashlance', cards: ['chassis-redline-governor'], minRlFloor: 0.78 },
         { tid: 'ashlance', cards: ['chassis-redline-governor', 'chassis-kill-vent'], minRlFloor: 0.78 },
         { tid: 'ashrain', cards: ['chassis-redline-governor'], minRlFloor: 0.9 },
-        { tid: 'ashrain', cards: ['chassis-redline-governor', 'chassis-kill-vent'], minRlFloor: 0.85 },
+        // [#629 Commit 6U] #02 kill-vent passiveCoolMultiplier 0.66 -> 0.71 cools slightly faster on 0-kill spits (minRedline 0.843, 0/30 OH)
+        { tid: 'ashrain', cards: ['chassis-redline-governor', 'chassis-kill-vent'], minRlFloor: 0.83 },
       ];
 
       for (const combo of combos) {
@@ -38907,11 +38908,11 @@ describe('Playtest Harness Regression Suite', () => {
       expect(createBotPolicyRuntime({ stormPylonSpitterRangeBonusRoadUnits: 0 }).CARD_CONSTANTS.stormPylonSpitterRangeBonusRoadUnits).toBe(0);
       expect(createBotPolicyRuntime({ stormPylonSpitterRangeBonusRoadUnits: 500 }).CARD_CONSTANTS.stormPylonSpitterRangeBonusRoadUnits).toBe(300);
 
-      // Blank-VM new Function zero-closure 90-key parity + harness script injection (Commit 6J 2-card tolerance)
+      // Blank-VM new Function zero-closure 92-key parity + harness script injection (Commit 6J 2-card tolerance)
       const vmFactory = new Function(`return (${createBotPolicyRuntime.toString()});`)() as typeof createBotPolicyRuntime;
       const vmBot = vmFactory();
       expect(vmBot.CARD_CONSTANTS.stormPylonSpitterRangeBonusRoadUnits).toBe(40);
-      expect(Object.keys(liveConsts)).toHaveLength(90);
+      expect(Object.keys(liveConsts)).toHaveLength(92);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
       expectDefaultCardConstantsWithCommit6JTolerance(vmBot.CARD_CONSTANTS, liveConsts);
       expect(
@@ -40464,7 +40465,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(resetCtrl.bulwarkReactiveAbsorbedAccum).toBe(0);
     });
 
-    it('[R79-3 SSOT] wires #50 kinetic-bulwark-slam dynamic constants with sanitization, 90-key blank-VM parity & harness script reset', () => {
+    it('[R79-3 SSOT] wires #50 kinetic-bulwark-slam dynamic constants with sanitization, 92-key blank-VM parity & harness script reset', () => {
       const liveConsts = readLiveBotCardConstants();
       const liveBot = createBotPolicyRuntime(liveConsts);
       const defaultBot = createBotPolicyRuntime();
@@ -40512,7 +40513,7 @@ describe('Playtest Harness Regression Suite', () => {
         createContext({}),
       ) as typeof createBotPolicyRuntime;
       const vmBot = vmFactory();
-      expect(Object.keys(liveConsts)).toHaveLength(90);
+      expect(Object.keys(liveConsts)).toHaveLength(92);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
       expectDefaultCardConstantsWithCommit6JTolerance(vmBot.CARD_CONSTANTS, liveConsts);
       expect(vmBot.CARD_CONSTANTS.bulwarkActiveVentHoldSec).toBeCloseTo(0.35, 6);
@@ -42355,7 +42356,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(defaultBot.CARD_CONSTANTS.shoulderAutocannonFireRateMult).toBeCloseTo(0.94, 6);
       expect(defaultBot.CARD_CONSTANTS.shoulderAutocannonHeatMult).toBeCloseTo(1.08, 6);
       expect(defaultBot.CARD_CONSTANTS.thermalSinkMaxHeatMultiplier).toBeCloseTo(0.85, 6);
-      expect(Object.keys(liveConsts)).toHaveLength(90);
+      expect(Object.keys(liveConsts)).toHaveLength(92);
 
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
         createContext({}),
@@ -43543,7 +43544,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(hsCtrl.bulwarkSlamHoldStartTick).toBe(-1000);
     });
 
-    it('[R87-2a] injects #59 weld-drone-bay per-tide barrier/hull caps with sanitization, 90-key blank-VM parity & harness script reset', () => {
+    it('[R87-2a] injects #59 weld-drone-bay per-tide barrier/hull caps with sanitization, 92-key blank-VM parity & harness script reset', () => {
       const liveConsts = readLiveBotCardConstants();
       const liveBot = createBotPolicyRuntime(liveConsts);
       const defaultBot = createBotPolicyRuntime();
@@ -43558,7 +43559,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(defaultBot.CARD_CONSTANTS.weldDroneMaxBarrierPerTide).toBe(24);
       expect(defaultBot.CARD_CONSTANTS.weldDroneMaxHullRepairPerTide).toBe(6);
       expect(liveBot.CARD_CONSTANTS).toEqual(liveConsts);
-      expect(Object.keys(liveConsts)).toHaveLength(90);
+      expect(Object.keys(liveConsts)).toHaveLength(92);
 
       for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -4] as const) {
         const sanitized = createBotPolicyRuntime({
@@ -44969,9 +44970,9 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('[tsx-__name] defines local __name shim before embedded functions in buildBrowserHarnessScript (blank VM zero ReferenceError) and preserves 90-key blank-VM parity', () => {
+    it('[tsx-__name] defines local __name shim before embedded functions in buildBrowserHarnessScript (blank VM zero ReferenceError) and preserves 92-key blank-VM parity', () => {
       const liveConsts = readLiveBotCardConstants();
-      expect(Object.keys(liveConsts)).toHaveLength(90);
+      expect(Object.keys(liveConsts)).toHaveLength(92);
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
         createContext({}),
       ) as typeof createBotPolicyRuntime;
@@ -45074,13 +45075,13 @@ describe('Playtest Harness Regression Suite', () => {
       'ashrain',
     ] as const;
 
-    it('[R89-2] wires #07 coldBoreColdShieldDamageMult (90-key SSOT + sanitization), cold-bore shield-break aim weighting (zeroed hot / at 1.0 / excluded / never overriding breach), & dynamic #07 upgrade scoring', () => {
+    it('[R89-2] wires #07 coldBoreColdShieldDamageMult (92-key SSOT + sanitization), cold-bore shield-break aim weighting (zeroed hot / at 1.0 / excluded / never overriding breach), & dynamic #07 upgrade scoring', () => {
       const liveConsts = readLiveBotCardConstants();
       const liveColdBore = UPGRADE_CARDS.find(
         (c) => c.id === 'chassis-cold-bore-chamber',
       )?.ruleHook.effects.find((e) => e.kind === 'cold_bore_burst');
       expect(liveColdBore?.kind).toBe('cold_bore_burst');
-      expect(Object.keys(liveConsts)).toHaveLength(90);
+      expect(Object.keys(liveConsts)).toHaveLength(92);
       if (liveColdBore?.kind === 'cold_bore_burst') {
         expect(liveConsts.coldBoreColdShieldDamageMult).toBeCloseTo(
           liveColdBore.coldShieldDamageMultiplier ?? 1.45,
@@ -46585,13 +46586,13 @@ describe('Playtest Harness Regression Suite', () => {
       'ridgebreaker',
     ] as const;
 
-    it('[R91-2] wires #18 tide-narrow-choke dynamic SSOT (90-key + blank-VM parity + sanitization) and scales upgrade scoring by density ratio 1/(spawnWidth*enemyHp)', () => {
+    it('[R91-2] wires #18 tide-narrow-choke dynamic SSOT (92-key + blank-VM parity + sanitization) and scales upgrade scoring by density ratio 1/(spawnWidth*enemyHp)', () => {
       const liveConsts = readLiveBotCardConstants();
       const liveNarrowChoke = UPGRADE_CARDS.find(
         (c) => c.id === 'tide-narrow-choke',
       )?.ruleHook.effects.find((e) => e.kind === 'corridor_chokepoint_compression');
       expect(liveNarrowChoke?.kind).toBe('corridor_chokepoint_compression');
-      expect(Object.keys(liveConsts)).toHaveLength(90);
+      expect(Object.keys(liveConsts)).toHaveLength(92);
       if (liveNarrowChoke?.kind === 'corridor_chokepoint_compression') {
         expect(liveConsts.narrowChokeSpawnWidthMult).toBeCloseTo(
           liveNarrowChoke.spawnWidthMultiplier,
@@ -48031,47 +48032,52 @@ describe('Playtest Harness Regression Suite', () => {
         expect(validDec.holdFire).toBe(false);
       }
 
-      // (d) #594 Core Slice X Smart Yield Parity:
-      //     (d1) #50 + #16 armed at barrier=10 (<=16) & heat=75% (>47%): sim yields #50 to #16,
-      //          so bot must NOT start a doomed proactive #50 slam that stalls into timeout.
-      const yield16Ctrl = bot.createControllerState();
-      yield16Ctrl.lastObservedTide = 8;
-      yield16Ctrl.lastVentTide = 8;
-      yield16Ctrl.ventBarrierArmed = true;
-      yield16Ctrl.lastSeenTick = 199;
-      yield16Ctrl.lastLiveVentBarrierHp = 10;
-      const yield16Dec = bot.decideThrottleAction(
-        'tactical',
-        'ashlance',
-        {
-          tick: 200,
-          tide: 8,
-          hitstopMs: 0,
-          hp: 120,
-          maxHp: 120,
-          hasEngageable: true,
-          ashers: closeCluster,
-          turret: {
-            heat: 75,
-            maxHeat: 100,
-            overheated: false,
-            throttleTier: 1,
-            inRedlineZone: true,
-            ventBarrierHp: 10,
+      // (d) #594 Core Slice X + #619 Core Slice Z Smart Yield & 21-tick Grace Window Parity:
+      //     (d1) #50 + #16 armed at barrier < maxBar(36) (both 10 and 24!) & heat=75% (>48%): sim yields #50 to #16,
+      //          so bot must NOT start a doomed proactive #50 slam that stalls into timeout; at barrier=36 (>= maxBar),
+      //          sim does NOT yield so bot DOES enter proactive #50 slam immediately!
+      for (const yieldingBarrier of [10, 24] as const) {
+        const yield16Ctrl = bot.createControllerState();
+        yield16Ctrl.lastObservedTide = 8;
+        yield16Ctrl.lastVentTide = 8;
+        yield16Ctrl.ventBarrierArmed = true;
+        yield16Ctrl.lastSeenTick = 199;
+        yield16Ctrl.lastLiveVentBarrierHp = yieldingBarrier;
+        const yield16Dec = bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 200,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: closeCluster,
+            turret: {
+              heat: 75,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: true,
+              ventBarrierHp: yieldingBarrier,
+            },
           },
-        },
-        yield16Ctrl,
-        ['survival-kinetic-bulwark-slam', 'survival-emergency-purge-shield'],
-      );
-      expect(
-        yield16Ctrl.bulwarkSlamCycleActive,
-        '[R93-2 Core Slice X] #50+#16 yielding window (armed, barrier<=16, heat>48%) must NOT enter doomed proactive #50 slam',
-      ).toBe(false);
-      expect(yield16Dec.holdFire).toBe(false);
+          yield16Ctrl,
+          ['survival-kinetic-bulwark-slam', 'survival-emergency-purge-shield'],
+        );
+        expect(
+          yield16Ctrl.bulwarkSlamCycleActive,
+          `[R93-2 Core Slice Z] #50+#16 yielding window (armed, barrier=${yieldingBarrier}<36, heat>48%) must NOT enter doomed proactive #50 slam`,
+        ).toBe(false);
+        expect(yield16Dec.holdFire).toBe(false);
+      }
 
-      //     (d1b) Core Slice X X1G 60Hz stepSim: #50+#16 armed with barrier=24 (>16 -> sim does NOT yield, fires at tick 21,
-      //           dropping barrier 24->14 <= 16!). Bot must evaluate yield on PRE-drop barrier (24 > 16) so completion stamps
-      //           cdUntil = slamTick + 168 and keeps bulwarkReactiveAbsorbedAccum === 0 (never polluting +10!).
+      //     (d1b) #619 Core Slice Z X1G 60Hz stepSim:
+      //           Part 1: #50+#16 armed with barrier=24 (< maxBar 36) & heat=60% yields to #16 while cooling > 48%
+      //           (resetting BOTH sim bulwarkActiveVentTicks=0 and bot bulwarkCeaseFireTicks=0 -> 0 slam on tick 21!),
+      //           receives +20 capped at 36 when crossing <= 48% with 0 instant slam (fresh 21-tick grace window!),
+      //           then if continuing cease-fire slams cleanly 20 ticks later (36 -> 26, cdUntil = slamTick + 168, accum = 0).
       {
         const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
         const sim = createSimState(20261296, {
@@ -48106,6 +48112,154 @@ describe('Playtest Harness Regression Suite', () => {
         simCtrl.lastVentTide = 8;
         simCtrl.ventBarrierArmed = true;
         simCtrl.lastLiveVentBarrierHp = 24;
+        simCtrl.lastHeatRatio = 0.6;
+        simCtrl.lastHoldFire = false;
+        let grantTick = -1;
+        let slamTick = -1;
+        const cards = ['survival-emergency-purge-shield', 'survival-kinetic-bulwark-slam'];
+        const stepDecision = () =>
+          bot.decideThrottleAction(
+            'tactical',
+            'ridgebreaker',
+            {
+              tick: sim.tick,
+              tide: 8,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: target.kind,
+                  name: target.name,
+                  simX: target.x,
+                  simY: target.y,
+                  radius: target.radius,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            simCtrl,
+            cards,
+          );
+        // Tick 0: bot must yield (not enter proactive #50 slam while armed #16 has barrier=24 < 36 & heat=60% > 48%)
+        const tick0Dec = stepDecision();
+        expect(
+          simCtrl.bulwarkSlamCycleActive,
+          '[R93-2 Core Slice Z X1G] barrier=24 < maxBar(36) must yield to armed #16 instead of starting proactive #50',
+        ).toBe(false);
+        expect(tick0Dec.holdFire).toBe(false);
+
+        // Hold cease-fire in sim (simulating manual vent wait) through heat 60 -> <= 48 payout, then let bot's
+        // proactive #50 cycle carry the fresh 21-tick grace window cleanly to slam at grantTick + 20.
+        let pendingHoldFire = true;
+        for (let t = 0; t < 75; t += 1) {
+          target.y = 690;
+          const appliedHold = grantTick < 0 ? true : pendingHoldFire;
+          simCtrl.lastHoldFire = appliedHold;
+          const evs = stepSim(sim, {
+            aimX: target.x,
+            aimY: target.y,
+            holdFire: !appliedHold,
+            throttleTier: 1,
+          });
+          const dec = stepDecision();
+          pendingHoldFire = dec.holdFire;
+          if (grantTick < 0) {
+            if (sim.cardMods.ventBarrierGrantsInTide === 1) {
+              grantTick = sim.tick;
+              expect(
+                evs.some((e) => e.type === 'bulwark_slam'),
+                '[R93-2 Core Slice Z X1G] #16 payout tick must have 0 instant bulwark_slam (fresh 21-tick grace window)',
+              ).toBe(false);
+              expect(sim.cardMods.ventBarrierHp).toBe(36);
+              expect(sim.expansionMods!.bulwarkActiveVentTicks).toBe(1);
+              expect(simCtrl.bulwarkCeaseFireTicks).toBe(1);
+              expect(simCtrl.ventBarrierArmed).toBe(false);
+              expect(simCtrl.ventBarrierGrantedTide).toBe(8);
+              expect(simCtrl.bulwarkSlamCycleActive).toBe(true);
+            } else {
+              expect(
+                evs.some((e) => e.type === 'bulwark_slam'),
+                `[R93-2 Core Slice Z X1G] barrier=24 must yield on tick ${sim.tick} before #16 payout`,
+              ).toBe(false);
+              expect(sim.expansionMods!.bulwarkActiveVentTicks).toBe(0);
+              expect(simCtrl.bulwarkCeaseFireTicks).toBe(0);
+            }
+          } else if (evs.some((e) => e.type === 'bulwark_slam')) {
+            slamTick = sim.tick;
+            break;
+          } else {
+            expect(
+              sim.cardMods.ventBarrierHp,
+              `[R93-2 Core Slice Z X1G] barrier must stay 36 during 21-tick grace window (tick ${sim.tick})`,
+            ).toBe(36);
+          }
+        }
+        expect(grantTick, '[R93-2 Core Slice Z X1G] #16 must pay out +20 capped at 36 once heat <= 48%').toBeGreaterThan(21);
+        expect(
+          slamTick,
+          '[R93-2 Core Slice Z X1G] fresh 21-tick grace window must fire bulwark_slam on exact grantTick + 20',
+        ).toBe(grantTick + 20);
+        expect(sim.cardMods.ventBarrierHp).toBe(26);
+        expect(simCtrl.bulwarkSlamCycleActive).toBe(false);
+        expect(
+          simCtrl.bulwarkSlamCooldownUntilTick,
+          '[R93-2 Core Slice Z X1G] post-grace barrier 36->26 completion must stamp cdUntil = slamTick + 168',
+        ).toBe(slamTick + expectedCdTicks);
+        expect(
+          simCtrl.bulwarkReactiveAbsorbedAccum,
+          '[R93-2 Core Slice Z X1G] post-grace active-vent completion must keep accum = 0',
+        ).toBe(0);
+      }
+
+      //           Part 2: #50+#16 armed with barrier=36 (>= maxBar 36) & heat=60% does NOT yield -> enters proactive #50
+      //           immediately and fires bulwark_slam on exact tick 21 (36 -> 26, cdUntil = 21 + 168, accum = 0, #16 stays armed)!
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+        const sim = createSimState(20261299, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-emergency-purge-shield', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        sim.cardMods.ventBarrierArmed = true;
+        sim.cardMods.ventBarrierGrantsInTide = 0;
+        sim.cardMods.ventBarrierHp = 36;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 60;
+        sim.turret.fireCooldown = 0;
+        const target = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('slag-carapace', 8),
+          TURRET_X,
+          [],
+          690,
+        );
+        target.hp = 1200;
+        target.maxHp = 1200;
+        target.speed = 0;
+        target.vy = 0;
+
+        const simCtrl = bot.createControllerState();
+        simCtrl.lastObservedTide = 8;
+        simCtrl.lastVentTide = 8;
+        simCtrl.ventBarrierArmed = true;
+        simCtrl.lastLiveVentBarrierHp = 36;
         simCtrl.lastHeatRatio = 0.6;
         simCtrl.lastHoldFire = true;
         let pendingHoldFire = true;
@@ -48160,20 +48314,21 @@ describe('Playtest Harness Regression Suite', () => {
           });
           if (evs.some((e) => e.type === 'bulwark_slam')) {
             slamTick = sim.tick;
-            stepDecision(); // process post-slam tick where barrier dropped 24 -> 14
+            stepDecision(); // process post-slam tick where barrier dropped 36 -> 26
             break;
           }
         }
-        expect(slamTick, '[R93-2 X1G stepSim] barrier=24 must fire bulwark_slam on tick 21').toBe(21);
-        expect(sim.cardMods.ventBarrierHp).toBe(14);
+        expect(slamTick, '[R93-2 Core Slice Z X1G] barrier=36 (>= maxBar) must fire bulwark_slam immediately on tick 21').toBe(21);
+        expect(sim.cardMods.ventBarrierHp).toBe(26);
+        expect(sim.cardMods.ventBarrierArmed).toBe(true);
         expect(simCtrl.bulwarkSlamCycleActive).toBe(false);
         expect(
           simCtrl.bulwarkSlamCooldownUntilTick,
-          '[R93-2 X1G stepSim] barrier 24->14 completion must stamp cdUntil = tick + 168',
+          '[R93-2 Core Slice Z X1G] barrier 36->26 completion must stamp cdUntil = 21 + 168',
         ).toBe(21 + expectedCdTicks);
         expect(
           simCtrl.bulwarkReactiveAbsorbedAccum,
-          '[R93-2 X1G stepSim] barrier 24->14 active-vent completion must keep accum = 0',
+          '[R93-2 Core Slice Z X1G] barrier 36->26 active-vent completion must keep accum = 0',
         ).toBe(0);
       }
 
@@ -48443,11 +48598,15 @@ describe('Playtest Harness Regression Suite', () => {
         ).toBe(true);
         expect(slamTick, '[R93-2 Core Slice X] heat=47.5% must complete #16 grant + #50 slam on tick 21').toBe(21);
         expect(sim.cardMods.ventBarrierHp).toBe(20); // 10 + 20 (#16) - 10 (#50)
+        expect(simCtrl.ventBarrierArmed).toBe(false);
+        expect(simCtrl.ventBarrierGrantedTide).toBe(8);
       }
 
-      //     (d2) #50 + #36 real 60Hz stepSim from ready-chamber cease-fire (emberChargeTicksLeft = 360, pendingHoldFire = true,
-      //          matching core-slice-x-r66-bulwark-yield.test.ts:288): #50 yields ticks 21..29 until #36 detonates at tick 30 ->
-      //          bot must NOT prematurely time out at tick 26/27; BOTH ember_detonate AND bulwark_slam fire on exact tick 30!
+      //     (d2) #50 + #36 real 60Hz stepSim (#619 Core Slice Z / R96-1): #50 yields ticks 1..29 (bulwarkActiveVentTicks=0)
+      //          until #36 detonates at tick 30 (0 instant slam, fresh 21-tick grace window ticks 30..49) ->
+      //          bot must NOT prematurely time out at tick 26..35, a 2-dmg barrier drop on tick 22 MUST NOT trigger
+      //          a phantom slam or 168t CD (must record +2 enemy absorption), ember_detonate fires on tick 30, and
+      //          bulwark_slam completes cleanly 20 ticks later on exact tick 50 preserving accum=2!
       {
         const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
         const sim = createSimState(20261294, {
@@ -48485,11 +48644,10 @@ describe('Playtest Harness Regression Suite', () => {
         let detTick = -1;
         let slamTick = -1;
         let timedOut = false;
+        let tick22PhantomSlam = false;
         const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'];
-        for (let t = 0; t < 40; t += 1) {
-          target.y = 690;
-          const wasActive = simCtrl.bulwarkSlamCycleActive;
-          const dec = bot.decideThrottleAction(
+        const stepDecision = () =>
+          bot.decideThrottleAction(
             'tactical',
             'ashlance',
             {
@@ -48524,6 +48682,19 @@ describe('Playtest Harness Regression Suite', () => {
             simCtrl,
             cards,
           );
+        for (let t = 0; t < 60; t += 1) {
+          target.y = 690;
+          const wasActive = simCtrl.bulwarkSlamCycleActive;
+          const dec = stepDecision();
+          if (sim.tick === 22) {
+            if (!simCtrl.bulwarkSlamCycleActive || simCtrl.bulwarkSlamCooldownUntilTick > sim.tick) {
+              tick22PhantomSlam = true;
+            }
+            expect(
+              simCtrl.bulwarkReactiveAbsorbedAccum,
+              '[R96-1] tick-22 2-dmg barrier hit during #36 yield must record +2 enemy absorption (not phantom slam)',
+            ).toBe(2);
+          }
           if (
             wasActive &&
             !simCtrl.bulwarkSlamCycleActive &&
@@ -48540,24 +48711,155 @@ describe('Playtest Harness Regression Suite', () => {
             holdFire: !appliedHold,
             throttleTier: 1,
           });
-          if (evs.some((e) => e.type === 'ember_detonate') && detTick < 0) detTick = sim.tick;
+          // Simulate a 2-dmg ranged ember-spitter hit on tick 22 (during #36 yield!)
+          if (sim.tick === 22) {
+            sim.cardMods.ventBarrierHp = Math.max(0, sim.cardMods.ventBarrierHp - 2);
+            sim.expansionMods!.bulwarkAbsorbedAccum = (sim.expansionMods!.bulwarkAbsorbedAccum ?? 0) + 2;
+          }
+          if (evs.some((e) => e.type === 'ember_detonate') && detTick < 0) {
+            detTick = sim.tick;
+            expect(
+              evs.some((e) => e.type === 'bulwark_slam'),
+              '[R93-2 Core Slice Z] #50+#36 must NOT instant-slam on tick 30 detonation (fresh 21-tick grace window)',
+            ).toBe(false);
+            expect(sim.expansionMods!.bulwarkActiveVentTicks).toBe(1);
+          }
           if (evs.some((e) => e.type === 'bulwark_slam')) {
             slamTick = sim.tick;
+            stepDecision(); // process post-slam tick (18 -> 8)
             break;
           }
         }
         expect(
+          tick22PhantomSlam,
+          '[R96-1] 2-dmg drop on tick 22 during #50+#36 yield must NOT trigger phantom slam or 168t CD',
+        ).toBe(false);
+        expect(
           timedOut,
-          '[R93-2 Core Slice X] #50+#36 must NOT prematurely time out at tick 26/27 while yielding to #36',
+          '[R93-2 Core Slice Z] #50+#36 must NOT prematurely time out during 29t yield + 21t post-detonation grace',
         ).toBe(false);
         expect(
           detTick,
-          '[R93-2 Core Slice X] #50+#36 must hold through 30t yield so ember_detonate fires at tick 30',
+          '[R93-2 Core Slice Z] #50+#36 must hold through 30t yield so ember_detonate fires at tick 30',
         ).toBe(30);
         expect(
           slamTick,
-          '[R93-2 Core Slice X] #50+#36 must complete bulwark_slam immediately after #36 detonation at tick 30',
-        ).toBe(30);
+          '[R93-2 Core Slice Z] #50+#36 must complete bulwark_slam after 21-tick grace window at exact tick 50',
+        ).toBe(50);
+        expect(sim.cardMods.ventBarrierHp).toBe(8); // 20 - 2 (tick-22 hit) - 10 (tick-50 slam)
+        expect(simCtrl.bulwarkSlamCycleActive).toBe(false);
+        expect(simCtrl.bulwarkSlamCooldownUntilTick).toBe(50 + expectedCdTicks);
+        expect(
+          simCtrl.bulwarkReactiveAbsorbedAccum,
+          '[R96-1] tick-50 active-vent slam must preserve tick-22 +2 enemy absorption',
+        ).toBe(2);
+
+        // Also verify R96-1 guards:
+        // (i) Incidental -10 drop on tick 22..49 under #50+#36 must NOT falsely lock 168t CD
+        const incEmberCtrl = bot.createControllerState();
+        incEmberCtrl.lastSeenTick = 221;
+        incEmberCtrl.lastHoldFire = true;
+        incEmberCtrl.lastLiveVentBarrierHp = 24;
+        incEmberCtrl.prevBulwarkHadSemicircleTarget = true;
+        incEmberCtrl.bulwarkCeaseFireTicks = 21; // +1 => 22 (< 50 strict delay under #36)
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 222,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: closeCluster,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 14,
+            },
+          },
+          incEmberCtrl,
+          cards,
+        );
+        expect(
+          incEmberCtrl.bulwarkSlamCooldownUntilTick,
+          '[R96-1] #50+#36 incidental -10 on tick 22 (<50) must NOT falsely lock 168t CD',
+        ).toBeLessThan(222);
+        expect(incEmberCtrl.bulwarkReactiveAbsorbedAccum).toBe(10);
+
+        // (ii) startRemSlamTicks / bulwarkRemSlamTicks 29t breach margin: fast runner ~38t from wall allows #50-only
+        //      (21t window) to start proactive slam, but blocks #50+#36 (50t window) to prevent wall breach before tick 50!
+        const approachingPair = [
+          makeAsher({ id: 9601, kind: 'cinder-dart', simX: TURRET_X - 20, simY: 745, radius: 14, hp: 180, maxHp: 180 }),
+          makeAsher({ id: 9602, kind: 'slag-carapace', simX: TURRET_X + 20, simY: 690, radius: 20, hp: 500, maxHp: 500 }),
+        ];
+        const solo50Ctrl = bot.createControllerState();
+        solo50Ctrl.lastSeenTick = 99;
+        solo50Ctrl.lastHoldFire = true;
+        solo50Ctrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 100,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: approachingPair,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          solo50Ctrl,
+          ['survival-kinetic-bulwark-slam'],
+        );
+        expect(
+          solo50Ctrl.bulwarkSlamCycleActive,
+          '[R96-1] #50-only (21t window) safely enters proactive slam with runner ~38t from wall',
+        ).toBe(true);
+
+        const ember50Ctrl = bot.createControllerState();
+        ember50Ctrl.lastSeenTick = 99;
+        ember50Ctrl.lastHoldFire = true;
+        ember50Ctrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 100,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: approachingPair,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          ember50Ctrl,
+          cards,
+        );
+        expect(
+          ember50Ctrl.bulwarkSlamCycleActive,
+          '[R96-1] #50+#36 (50t worst-case yield+grace window) must block proactive start when runner is ~38t from wall',
+        ).toBe(false);
       }
     });
 
@@ -49102,13 +49404,13 @@ describe('Playtest Harness Regression Suite', () => {
         '[R93-4] cinderlob owning #02 must penalize #58 (34) below neutral (50)',
       ).toBe(1);
 
-      // (c) Blank-VM zero-closure parity for R93-1..4 & 90/90 CARD_CONSTANTS
+      // (c) Blank-VM zero-closure parity for R93-1..4 & 92/92 CARD_CONSTANTS
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
         createContext({}),
       ) as typeof createBotPolicyRuntime;
       const vmBot = vmFactory(liveConsts);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
-      expect(Object.keys(vmBot.CARD_CONSTANTS).length).toBe(90);
+      expect(Object.keys(vmBot.CARD_CONSTANTS).length).toBe(92);
       expect(
         vmBot.selectUpgradeChoiceIndex('tactical', 'ashrain', [quenchChoice, emberChoice], {
           ...cleanCtx,
@@ -49121,6 +49423,1147 @@ describe('Playtest Harness Regression Suite', () => {
           appliedCardIds: ['chassis-kill-vent'],
         }),
       ).toBe(1);
+    });
+  });
+
+  describe('66. Bot Wave B3C-1 (#619 Core Slice Z, R94-1C, R95-1, R95-5): #50+#16 Grace & Ledger Sync, #01 Dynamic SSOT, & #03 Barrier Anti-Synergy', () => {
+    const FULL_60_CARDS = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+    ];
+
+    it('[R94-1C / #619 Core Slice Z] syncs #16 incidental +20 payout ledger outside ventBarrierCycleActive so subsequent proactive #50 slams fire in the same tide, and respects the 21-tick post-yield grace window', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const expectedCdTicks = Math.round(liveConsts.bulwarkCooldownSec * 60);
+      const cards = ['survival-emergency-purge-shield', 'survival-kinetic-bulwark-slam'];
+
+      // (a) Real 60Hz stepSim: incidental #16 payout (+20) during proactive #50 at heat=47.5% (outside ventBarrierCycleActive!)
+      //     MUST sync ventBarrierArmed=false & ventBarrierGrantedTide=8 so later in the SAME tide (heat=65%, barrier=20<36)
+      //     a second proactive #50 slam executes cleanly instead of being falsely suppressed for the rest of the tide!
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+        const sim = createSimState(20261301, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-emergency-purge-shield', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        sim.cardMods.ventBarrierArmed = true;
+        sim.cardMods.ventBarrierGrantsInTide = 0;
+        sim.cardMods.ventBarrierHp = 10;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 47.5;
+        sim.turret.fireCooldown = 0;
+
+        const target = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('slag-carapace', 8),
+          TURRET_X,
+          [],
+          690,
+        );
+        target.hp = 5000;
+        target.maxHp = 5000;
+        target.speed = 0;
+        target.vy = 0;
+
+        const simCtrl = bot.createControllerState();
+        simCtrl.lastObservedTide = 8;
+        simCtrl.lastVentTide = 8;
+        simCtrl.ventBarrierArmed = true;
+        simCtrl.lastLiveVentBarrierHp = 10;
+        simCtrl.lastHeatRatio = 0.475;
+        simCtrl.lastHoldFire = true;
+
+        const stepDecision = () =>
+          bot.decideThrottleAction(
+            'tactical',
+            'ridgebreaker',
+            {
+              tick: sim.tick,
+              tide: 8,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: target.kind,
+                  name: target.name,
+                  simX: target.x,
+                  simY: target.y,
+                  radius: target.radius,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            simCtrl,
+            cards,
+          );
+
+        // Phase 1: proactive #50 at heat=47.5% triggers incidental #16 +20 payout (10 -> 30) on tick 1 and slams on tick 21 (30 -> 20)
+        let pendingHoldFire = true;
+        let firstSlamTick = -1;
+        for (let t = 0; t < 25; t += 1) {
+          target.y = 690;
+          const dec = stepDecision();
+          const appliedHold = pendingHoldFire;
+          pendingHoldFire = dec.holdFire;
+          const evs = stepSim(sim, {
+            aimX: target.x,
+            aimY: target.y,
+            holdFire: !appliedHold,
+            throttleTier: 1,
+          });
+          if (evs.some((e) => e.type === 'bulwark_slam')) {
+            firstSlamTick = sim.tick;
+            stepDecision();
+            break;
+          }
+        }
+        expect(firstSlamTick).toBe(21);
+        expect(sim.cardMods.ventBarrierHp).toBe(20);
+        expect(sim.cardMods.ventBarrierGrantsInTide).toBe(1);
+        expect(sim.cardMods.ventBarrierArmed).toBe(false);
+        expect(
+          simCtrl.ventBarrierArmed,
+          '[R94-1C] incidental #16 payout during proactive #50 must clear controller.ventBarrierArmed',
+        ).toBe(false);
+        expect(
+          simCtrl.ventBarrierGrantedTide,
+          '[R94-1C] incidental #16 payout must stamp controller.ventBarrierGrantedTide = currentTide (8)',
+        ).toBe(8);
+
+        // Phase 2: later in the SAME tide (after 168t CD expires), heat rises back to 65% via barrel shots
+        // (re-arming ventBarrierArmed=true in sim & bot!) while barrier is still 20 (< maxBar 36).
+        // Because ventBarrierGrantedTide === 8, #16 has 0 grants left this tide, so #50 MUST NOT yield and MUST fire a 2nd slam!
+        sim.tick = firstSlamTick + expectedCdTicks + 2;
+        sim.expansionMods!.bulwarkCooldownTicks = 0;
+        sim.expansionMods!.bulwarkActiveVentTicks = 0;
+        sim.turret.heat = 65;
+        sim.turret.fireCooldown = 0;
+        sim.cardMods.ventBarrierArmed = true;
+        simCtrl.lastSeenTick = sim.tick - 1;
+        simCtrl.lastHeatRatio = 0.65;
+        simCtrl.ventBarrierArmed = true;
+        simCtrl.lastLiveVentBarrierHp = sim.cardMods.ventBarrierHp;
+        simCtrl.lastHoldFire = true;
+
+        pendingHoldFire = true;
+        let enteredSecondSlam = false;
+        let secondSlamTick = -1;
+        for (let t = 0; t < 25; t += 1) {
+          target.y = 690;
+          const dec = stepDecision();
+          if (t === 0) {
+            enteredSecondSlam = simCtrl.bulwarkSlamCycleActive && dec.holdFire;
+          }
+          const appliedHold = pendingHoldFire;
+          pendingHoldFire = dec.holdFire;
+          const evs = stepSim(sim, {
+            aimX: target.x,
+            aimY: target.y,
+            holdFire: !appliedHold,
+            throttleTier: 1,
+          });
+          if (evs.some((e) => e.type === 'bulwark_slam')) {
+            secondSlamTick = sim.tick;
+            stepDecision();
+            break;
+          }
+        }
+        expect(
+          enteredSecondSlam,
+          '[R94-1C] synced ventBarrierGrantedTide=8 must allow 2nd proactive #50 slam at heat=65%, barrier=20 in the same tide',
+        ).toBe(true);
+        expect(secondSlamTick).toBe(firstSlamTick + expectedCdTicks + 2 + 21);
+        expect(sim.cardMods.ventBarrierHp).toBe(10);
+        expect(simCtrl.bulwarkSlamCycleActive).toBe(false);
+      }
+
+      // (b) Sub-wave idle incidental #16 payout (!hasEngageable, barrier 16 -> 36 at heat=47.8%) also syncs ledger,
+      //     while active-firing +2 close-defense kill (34 -> 36 with prevHoldFire=false & hasEngageable=true) does NOT falsely consume grant!
+      const idleCtrl = bot.createControllerState();
+      idleCtrl.lastObservedTide = 7;
+      idleCtrl.lastVentTide = 7;
+      idleCtrl.ventBarrierArmed = true;
+      idleCtrl.lastSeenTick = 300;
+      idleCtrl.lastLiveVentBarrierHp = 16;
+      idleCtrl.lastHeatRatio = 0.485;
+      idleCtrl.lastHoldFire = true;
+      bot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 301,
+          tide: 7,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: false,
+          ashers: [],
+          turret: {
+            heat: 47.8,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            ventBarrierHp: 36,
+          },
+        },
+        idleCtrl,
+        cards,
+      );
+      expect(idleCtrl.ventBarrierArmed, '[R94-1C] sub-wave idle +20 payout clears armed').toBe(false);
+      expect(idleCtrl.ventBarrierGrantedTide, '[R94-1C] sub-wave idle +20 payout stamps grantedTide=7').toBe(7);
+
+      const activeRebuildCtrl = bot.createControllerState();
+      activeRebuildCtrl.lastObservedTide = 7;
+      activeRebuildCtrl.lastVentTide = 7;
+      activeRebuildCtrl.ventBarrierArmed = true;
+      activeRebuildCtrl.lastSeenTick = 300;
+      activeRebuildCtrl.lastLiveVentBarrierHp = 34;
+      activeRebuildCtrl.lastHeatRatio = 0.47;
+      activeRebuildCtrl.lastHoldFire = false;
+      bot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 301,
+          tide: 7,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9411, kind: 'ash-dragger', simX: TURRET_X, simY: 690 })],
+          turret: {
+            heat: 46.7,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            ventBarrierHp: 36,
+          },
+        },
+        activeRebuildCtrl,
+        cards,
+      );
+      expect(
+        activeRebuildCtrl.ventBarrierGrantedTide,
+        '[R94-1C] actively firing +2 close-defense kill (34->36) must NOT falsely consume #16 per-tide grant',
+      ).toBe(-1);
+
+      // (c) #619 Core Slice Z post-yield grace guard: while holding cease-fire for another reason, a -10 enemy hit
+      //     during the 21-tick post-#16 grace window (bulwarkCeaseFireTicks=2 < 21!) must NOT falsely trigger
+      //     bulwarkIncidentalActiveVentSlam (must preserve +10 enemy absorption & leave cooldown unlocked!).
+      const graceCtrl = bot.createControllerState();
+      graceCtrl.lastObservedTide = 8;
+      graceCtrl.lastVentTide = 8;
+      graceCtrl.ventBarrierArmed = true;
+      graceCtrl.lastSeenTick = 400;
+      graceCtrl.lastLiveVentBarrierHp = 18;
+      graceCtrl.lastHeatRatio = 0.486;
+      graceCtrl.lastHoldFire = true;
+      graceCtrl.bulwarkCeaseFireTicks = 20; // would have been >= 21 under old Core Slice X!
+      const closeTarget = [
+        makeAsher({ id: 9412, kind: 'slag-carapace', simX: TURRET_X, simY: 690, hp: 500, maxHp: 500 }),
+      ];
+      // Tick 401: still > 48% (48.2%), yielding to #16 -> resets bulwarkCeaseFireTicks = 0!
+      bot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 401,
+          tide: 8,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: closeTarget,
+          turret: {
+            heat: 48.2,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            ventBarrierHp: 18,
+          },
+        },
+        graceCtrl,
+        cards,
+      );
+      expect(graceCtrl.bulwarkCeaseFireTicks).toBe(0);
+      // Tick 402: crosses <= 48% (47.8%), #16 pays out 18 -> 36 -> fresh grace starts (bulwarkCeaseFireTicks = 1)
+      graceCtrl.lastHoldFire = true;
+      bot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 402,
+          tide: 8,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: closeTarget,
+          turret: {
+            heat: 47.8,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            ventBarrierHp: 36,
+          },
+        },
+        graceCtrl,
+        cards,
+      );
+      expect(graceCtrl.bulwarkCeaseFireTicks).toBe(1);
+      // Tick 403 (grace tick 2 < 21): enemy hits barrier for -10 (36 -> 26) while holding cease-fire
+      graceCtrl.bulwarkSlamCycleActive = false;
+      graceCtrl.lastHoldFire = true;
+      bot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 403,
+          tide: 8,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: closeTarget,
+          turret: {
+            heat: 47.4,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            ventBarrierHp: 26,
+          },
+        },
+        graceCtrl,
+        cards,
+      );
+      expect(
+        graceCtrl.bulwarkSlamCooldownUntilTick,
+        '[#619 Core Slice Z] -10 enemy hit during post-#16 21-tick grace must NOT falsely lock 168t incidental active-vent CD',
+      ).toBeLessThan(403);
+      expect(graceCtrl.bulwarkReactiveAbsorbedAccum).toBe(10);
+    });
+
+    it('[R95-1] wires #01 ballistics-trifurcate-prism dynamic SSOT (pierceDelta=-2, spreadAddDeg=23, 92-key blank-VM parity), aims at reachable 4th-slot spitter instead of unreachable 5th-slot Boss, and scales #01 draft weight', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const liveTri = UPGRADE_CARDS.find(
+        (c) => c.id === 'ballistics-trifurcate-prism',
+      )?.ruleHook.effects.find((e) => e.kind === 'split_projectile');
+      expect(liveTri?.kind).toBe('split_projectile');
+      expect(Object.keys(liveConsts)).toHaveLength(92);
+      if (liveTri?.kind === 'split_projectile') {
+        expect(liveConsts.trifurcatePierceDelta).toBe(liveTri.pierceDelta);
+        expect(liveConsts.trifurcateSpreadAddDeg).toBeCloseTo(liveTri.spreadAddDeg, 6);
+        expect(liveConsts.trifurcatePierceDelta).toBe(-2);
+        expect(liveConsts.trifurcateSpreadAddDeg).toBe(23);
+      }
+
+      // (a) 92/92 blank-VM vm.createContext({}) parity & sanitization
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmDefaultBot = vmFactory();
+      const vmLiveBot = vmFactory(liveConsts);
+      expect(Object.keys(vmDefaultBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
+      expect(Object.keys(vmLiveBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
+      expect(vmDefaultBot.CARD_CONSTANTS.trifurcatePierceDelta).toBe(-2);
+      expect(vmDefaultBot.CARD_CONSTANTS.trifurcateSpreadAddDeg).toBe(23);
+      expectDefaultCardConstantsWithCommit6JTolerance(vmDefaultBot.CARD_CONSTANTS, liveConsts);
+
+      const badSanitized = createBotPolicyRuntime({
+        ...liveConsts,
+        trifurcatePierceDelta: Number.NaN,
+        trifurcateSpreadAddDeg: Number.POSITIVE_INFINITY,
+      });
+      expect(badSanitized.CARD_CONSTANTS.trifurcatePierceDelta).toBe(-2);
+      expect(badSanitized.CARD_CONSTANTS.trifurcateSpreadAddDeg).toBe(23);
+      const posSanitized = createBotPolicyRuntime({
+        ...liveConsts,
+        trifurcatePierceDelta: 2,
+        trifurcateSpreadAddDeg: -10,
+      });
+      expect(posSanitized.CARD_CONSTANTS.trifurcatePierceDelta).toBe(-2);
+      expect(posSanitized.CARD_CONSTANTS.trifurcateSpreadAddDeg).toBe(23);
+      const clampedSanitized = createBotPolicyRuntime({
+        ...liveConsts,
+        trifurcatePierceDelta: -12,
+        trifurcateSpreadAddDeg: 180,
+      });
+      expect(clampedSanitized.CARD_CONSTANTS.trifurcatePierceDelta).toBe(-6);
+      expect(clampedSanitized.CARD_CONSTANTS.trifurcateSpreadAddDeg).toBe(90);
+      const zeroSanitized = createBotPolicyRuntime({
+        ...liveConsts,
+        trifurcatePierceDelta: -0,
+        trifurcateSpreadAddDeg: 1,
+      });
+      expect(Object.is(zeroSanitized.CARD_CONSTANTS.trifurcatePierceDelta, 0)).toBe(true);
+      expect(zeroSanitized.CARD_CONSTANTS.trifurcateSpreadAddDeg).toBe(5);
+
+      // (b) Real stepSim parity + RED->GREEN aim check on BOTH ridgebreaker and ashlance:
+      //     Left ray (-14.04 deg): 4 draggers + unreachable 5th-slot Boss (takes 0 damage in real sim at pierceDelta=-2!)
+      //     Right ray (+14.04 deg): 3 draggers + reachable 4th-slot ember-spitter!
+      const liveBot = createBotPolicyRuntime(liveConsts);
+      const legacyBot = createBotPolicyRuntime({ ...liveConsts, trifurcatePierceDelta: -1 });
+      const pierceScene: readonly TelemetryAsherSnapshot[] = [
+        // Left ray: x = 270 - 0.25 * (860 - y)
+        makeAsher({ id: 9511, kind: 'ash-dragger', simX: 205, simY: 600, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 9512, kind: 'ash-dragger', simX: 187.5, simY: 530, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 9513, kind: 'ash-dragger', simX: 170, simY: 460, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 9514, kind: 'ash-dragger', simX: 152.5, simY: 390, hp: 500, maxHp: 500 }),
+        makeAsher({
+          id: 9515,
+          kind: 'ironspine-matriarch',
+          name: '铁脊母潮',
+          isBoss: true,
+          simX: 130,
+          simY: 300,
+          radius: 36,
+          hp: 2000,
+          maxHp: 2000,
+        }),
+        // Right ray: x = 270 + 0.25 * (860 - y)
+        makeAsher({ id: 9521, kind: 'ash-dragger', simX: 335, simY: 600, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 9522, kind: 'ash-dragger', simX: 352.5, simY: 530, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 9523, kind: 'ash-dragger', simX: 370, simY: 460, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 9524, kind: 'ember-spitter', simX: 387.5, simY: 390, hp: 500, maxHp: 500 }),
+      ];
+
+      for (const tid of ['ridgebreaker', 'ashlance'] as const) {
+        // Real sim verification: spawned #01 projectile has pierceLeft===3 (4 hits), so 5th-slot Boss takes 0 damage!
+        const sim = createSimState(20261305, {
+          ...turretDefToCreateSimOptions(TURRET_BY_ID[tid]),
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'ballistics-trifurcate-prism', FULL_60_CARDS)).toBe(true);
+        sim.turret.fireCooldown = 0;
+        for (const [lx, ly] of [
+          [205, 600],
+          [187.5, 530],
+          [170, 460],
+          [152.5, 390],
+        ] as const) {
+          const dragger = spawnAsherFromSpec(sim, makeDataAsherSpec('ash-dragger', 8), lx, [], ly);
+          dragger.hp = 5000;
+          dragger.maxHp = 5000;
+          dragger.speed = 0;
+          dragger.vy = 0;
+        }
+        const fifthSlotBoss = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 8), 130, [], 300);
+        fifthSlotBoss.isBoss = true;
+        fifthSlotBoss.radius = 36;
+        fifthSlotBoss.hp = 2000;
+        fifthSlotBoss.maxHp = 2000;
+        fifthSlotBoss.speed = 0;
+        fifthSlotBoss.vy = 0;
+
+        stepSim(sim, { aimX: 130, aimY: 300, holdFire: true, throttleTier: 1 });
+        expect(sim.projectiles.length).toBeGreaterThanOrEqual(3);
+        const simHits = (sim.projectiles[0]?.pierceLeft ?? -1) + 1;
+        expect(simHits, `[R95-1] real sim ${tid}+#01 must have 4 total hits (pierceLeft=3)`).toBe(4);
+        expect(liveBot.computePiercingRayCap(tid, ['ballistics-trifurcate-prism'])).toBe(simHits);
+        expect(vmDefaultBot.computePiercingRayCap(tid, ['ballistics-trifurcate-prism'])).toBe(simHits);
+        for (let t = 0; t < 40; t += 1) {
+          stepSim(sim, { aimX: 130, aimY: 300, holdFire: false, throttleTier: 1 });
+        }
+        expect(
+          fifthSlotBoss.hp,
+          `[R95-1] real sim ${tid}+#01 projectile dies on 4th dragger -> 5th-slot Boss takes 0 damage`,
+        ).toBe(2000);
+
+        // Bot aim RED->GREEN: live (-2, cap 4) aims at reachable 4th-slot ember-spitter (right, aimX > 300);
+        // synthetic legacy (-1, cap 5) pivots to 5th-slot Boss (left, aimX < 240)!
+        const liveAim = liveBot.decideAim('tactical', tid, pierceScene, ['ballistics-trifurcate-prism']);
+        expect(
+          liveAim.aimX,
+          `[R95-1] live ${tid}+#01 (pierceDelta=-2, cap=4) must aim at reachable 4th-slot ember-spitter (right), NOT unreachable 5th-slot Boss`,
+        ).toBeGreaterThan(300);
+        const vmAim = vmDefaultBot.decideAim('tactical', tid, pierceScene, ['ballistics-trifurcate-prism']);
+        expect(vmAim.aimX).toBeGreaterThan(300);
+        const legacyAim = legacyBot.decideAim('tactical', tid, pierceScene, ['ballistics-trifurcate-prism']);
+        expect(
+          legacyAim.aimX,
+          `[R95-1] synthetic ${tid}+#01 (pierceDelta=-1, cap=5) must pivot to reachable 5th-slot Boss (left)`,
+        ).toBeLessThan(240);
+      }
+
+      // (c) Synthetic trifurcateSpreadAddDeg decoupling: wings at ±16 deg (32 deg spread) beat +40-deg decoy ONLY under spreadAddDeg=32,
+      //     while default spreadAddDeg=23 (±11.5 deg) misses the ±16 deg wings and aims at the +40-deg decoy!
+      const wideSpreadBot = createBotPolicyRuntime({ ...liveConsts, trifurcateSpreadAddDeg: 32 });
+      const rWing = 440;
+      const dx16 = Math.sin((16 * Math.PI) / 180) * rWing;
+      const dy16 = Math.cos((16 * Math.PI) / 180) * rWing;
+      const spreadScene: readonly TelemetryAsherSnapshot[] = [
+        // Center anchor at x=270 + two ±16 deg wings (missed by ±11.5 deg fan, hit by ±16 deg fan!)
+        makeAsher({ id: 9531, kind: 'ash-dragger', simX: 270, simY: 420 }),
+        makeAsher({ id: 9532, kind: 'ember-spitter', simX: 270 - dx16, simY: 860 - dy16 }),
+        makeAsher({ id: 9533, kind: 'ember-spitter', simX: 270 + dx16, simY: 860 - dy16 }),
+        // Decoy pair at +40 deg (well outside +16+16=+32 deg wing; beats lone center/wing, loses to center + 2 wing spitters!)
+        makeAsher({ id: 9534, kind: 'ember-spitter', simX: 456.4, simY: 637.8 }),
+        makeAsher({ id: 9535, kind: 'ash-dragger', simX: 488.5, simY: 599.5 }),
+      ];
+      expect(
+        liveBot.decideAim('tactical', 'ridgebreaker', spreadScene, ['ballistics-trifurcate-prism']).aimX,
+        '[R95-1] default 23-deg (±11.5) fan misses ±16-deg wings and picks +40-deg decoy',
+      ).toBeGreaterThan(430);
+      const wideAim = wideSpreadBot.decideAim('tactical', 'ridgebreaker', spreadScene, ['ballistics-trifurcate-prism']);
+      expect(wideAim.aimX, '[R95-1] synthetic 32-deg (±16) fan locks onto center to catch both ±16-deg wings').toBeGreaterThan(255);
+      expect(wideAim.aimX).toBeLessThan(285);
+
+      // (d) Dynamic #01 draft scoring scaled by TRIFURCATE_PIERCE_DELTA:
+      //     ashlance loses 5th/6th-layer pierce ramp at pierceDelta=-2 (74 < 76 feed-servo, yet > 69 narrow-choke & > 40 blood-surge),
+      //     whereas synthetic pierceDelta=-1 restores 86 (> 76 feed-servo)!
+      const triChoice: TelemetryUpgradeChoice = {
+        id: 'ballistics-trifurcate-prism',
+        name: '三棱折裂',
+        kind: 'rule_card',
+      };
+      const feedServoChoice: TelemetryUpgradeChoice = {
+        id: 'tuning-feed-servo',
+        name: '供弹伺服',
+        kind: 'field_tuning',
+      };
+      const bloodSurgeChoice: TelemetryUpgradeChoice = {
+        id: 'tide-blood-surge',
+        name: '血潮涌动',
+        kind: 'rule_card',
+      };
+      const cleanCtx = { hp: 100, maxHp: 100, tide: 6, appliedCardIds: [] as const };
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'ashlance', [triChoice, feedServoChoice], cleanCtx),
+        '[R95-1] live pierceDelta=-2 trims ashlance #01 (74) below feed-servo (76)',
+      ).toBe(1);
+      expect(
+        legacyBot.selectUpgradeChoiceIndex('tactical', 'ashlance', [triChoice, feedServoChoice], cleanCtx),
+        '[R95-1] synthetic pierceDelta=-1 restores ashlance #01 (86) above feed-servo (76)',
+      ).toBe(0);
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'ashlance', [triChoice, bloodSurgeChoice], cleanCtx),
+        '[R95-1] live pierceDelta=-2 keeps ashlance #01 (74) pickable over weaker blood-surge (40)',
+      ).toBe(0);
+      expect(
+        liveBot.selectUpgradeChoiceIndex('tactical', 'ridgebreaker', [triChoice, feedServoChoice], cleanCtx),
+        '[R95-1] live pierceDelta=-2 penalizes ridgebreaker less harshly than ashlance (79 > 76 feed-servo)',
+      ).toBe(0);
+    });
+
+    it('[R95-5] applies bidirectional #03 survival-redline-adrenaline <-> #54/#49/#50/#59 draft anti-synergy (live + blank-VM)', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const liveBot = createBotPolicyRuntime(liveConsts);
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory();
+
+      const c03: TelemetryUpgradeChoice = { id: 'survival-redline-adrenaline', name: '濒死狂振', kind: 'rule_card' };
+      const c20: TelemetryUpgradeChoice = { id: 'tide-glass-bounty', name: '玻璃赏金', kind: 'rule_card' };
+      const c14: TelemetryUpgradeChoice = { id: 'survival-reactive-counterbarrage', name: '受创反倾', kind: 'rule_card' };
+      const c48: TelemetryUpgradeChoice = { id: 'ballistics-shatter-breach-charge', name: '破盾定向装药', kind: 'rule_card' };
+      const c54: TelemetryUpgradeChoice = { id: 'survival-thermal-shield-capacitor', name: '吸热稳盾槽', kind: 'rule_card' };
+      const c49: TelemetryUpgradeChoice = { id: 'survival-aegis-discharge', name: '蓄盾重轰', kind: 'rule_card' };
+      const c59: TelemetryUpgradeChoice = { id: 'survival-weld-drone-bay', name: '焊修机蜂坞', kind: 'rule_card' };
+      const c50: TelemetryUpgradeChoice = { id: 'survival-kinetic-bulwark-slam', name: '破罩反震壁', kind: 'rule_card' };
+      const feedServo: TelemetryUpgradeChoice = { id: 'tuning-feed-servo', name: '供弹伺服', kind: 'field_tuning' };
+
+      for (const bot of [liveBot, vmBot] as const) {
+        // Direction 1: owning #03 at 50/100 HP no longer picks #54 (nor #49/#59/#50) over #48 shatter-breach-charge!
+        for (const tid of ['ashrain', 'ashlance', 'ridgebreaker', 'tidereel', 'cinderlob'] as const) {
+          // Baseline without #03 at 50/100 HP, tide 6: #54 (78..82) beats #48 (66..76)
+          expect(
+            bot.selectUpgradeChoiceIndex('tactical', tid, [c54, c48], {
+              hp: 50,
+              maxHp: 100,
+              tide: 6,
+              appliedCardIds: [],
+            }),
+            `[R95-5 baseline] ${tid} without #03 at 50/100 HP picks #54 over #48`,
+          ).toBe(0);
+          // Owning #03 at 50/100 HP, tide 6: #54 drops -32 (46..50) < #48 (66..76) -> picks #48!
+          expect(
+            bot.selectUpgradeChoiceIndex('tactical', tid, [c54, c48], {
+              hp: 50,
+              maxHp: 100,
+              tide: 6,
+              appliedCardIds: ['survival-redline-adrenaline'],
+            }),
+            `[R95-5] ${tid} owning #03 at 50/100 HP must NOT pick #54 over #48`,
+          ).toBe(1);
+          // Owning #03 at 50/100 HP also suppresses #49 (80-22=58 < #48) and #59 (80..86-24=56..62 < #48)
+          expect(
+            bot.selectUpgradeChoiceIndex('tactical', tid, [c49, c48], {
+              hp: 50,
+              maxHp: 100,
+              tide: 6,
+              appliedCardIds: ['survival-redline-adrenaline'],
+            }),
+            `[R95-5] ${tid} owning #03 at 50/100 HP must suppress #49 below #48`,
+          ).toBe(1);
+          expect(
+            bot.selectUpgradeChoiceIndex('tactical', tid, [c59, c48], {
+              hp: 50,
+              maxHp: 100,
+              tide: 6,
+              appliedCardIds: ['survival-redline-adrenaline'],
+            }),
+            `[R95-5] ${tid} owning #03 at 50/100 HP must suppress #59 below #48`,
+          ).toBe(1);
+          // Owning #03 at 50/100 HP suppresses #50 (84-18=66) below 76-pt feed-servo (previously 84 > 76!)
+          expect(
+            bot.selectUpgradeChoiceIndex('tactical', tid, [c50, feedServo], {
+              hp: 50,
+              maxHp: 100,
+              tide: 6,
+              appliedCardIds: ['survival-redline-adrenaline'],
+            }),
+            `[R95-5] ${tid} owning #03 at 50/100 HP must suppress #50 below feed-servo`,
+          ).toBe(1);
+        }
+
+        // Direction 2: owning #54 (30..60 barrier), #49, #59, or #50 avoids #03 over #20 tide-glass-bounty (32)!
+        // Baseline without barrier engine: #03 (38) beats #20 (32)
+        expect(
+          bot.selectUpgradeChoiceIndex('tactical', 'ashlance', [c20, c03], {
+            hp: 100,
+            maxHp: 100,
+            tide: 6,
+            appliedCardIds: [],
+          }),
+          '[R95-5 baseline] without barrier engine, #03 (38) beats #20 (32)',
+        ).toBe(1);
+        for (const barrierCard of [
+          'survival-thermal-shield-capacitor',
+          'survival-aegis-discharge',
+          'survival-weld-drone-bay',
+          'survival-kinetic-bulwark-slam',
+        ] as const) {
+          expect(
+            bot.selectUpgradeChoiceIndex('tactical', 'ashlance', [c20, c03], {
+              hp: 100,
+              maxHp: 100,
+              tide: 6,
+              appliedCardIds: [barrierCard],
+            }),
+            `[R95-5] owning ${barrierCard} must avoid #03 over #20 tide-glass-bounty`,
+          ).toBe(0);
+        }
+        // Verify tiered severity: #54 (-24 => 14) drops below 18-pt reactive-counterbarrage on ashlance,
+        // while #50 (-12 => 26) stays above 18 yet below #20 (32)!
+        expect(
+          bot.selectUpgradeChoiceIndex('tactical', 'ashlance', [c14, c03], {
+            hp: 100,
+            maxHp: 100,
+            tide: 6,
+            appliedCardIds: ['survival-thermal-shield-capacitor'],
+          }),
+          '[R95-5] owning #54 (-24 => 14) must suppress #03 even below 18-pt reactive-counterbarrage',
+        ).toBe(0);
+        expect(
+          bot.selectUpgradeChoiceIndex('tactical', 'ashlance', [c14, c03], {
+            hp: 100,
+            maxHp: 100,
+            tide: 6,
+            appliedCardIds: ['survival-kinetic-bulwark-slam'],
+          }),
+          '[R95-5] owning #50 (-12 => 26) keeps #03 above 18-pt reactive-counterbarrage while below #20 (32)',
+        ).toBe(1);
+      }
+    });
+
+    it('[R96-1 R2] tracks pre-reload #36 emberHoldFireTicks and closes proactive [21..strictDelay] exact -10 blind spot across all 6 turrets x tpf=1,2,3, mid-yield expiring ember (slamTick=30), and 0-ember tpf=1,2,3', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const expectedCdTicks = Math.round(liveConsts.bulwarkCooldownSec * 60);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+      const allTurrets: readonly TurretId[] = [
+        'ashrain',
+        'ashlance',
+        'ridgebreaker',
+        'tidereel',
+        'mawbore',
+        'cinderlob',
+      ];
+
+      // (a) 18/18 authentic firing-into-proactive-slam #50+#36 with live ember charges across all 6 turrets x tpf=1,2,3
+      let passedCombos = 0;
+      for (const tid of allTurrets) {
+        for (const tpf of [1, 2, 3] as const) {
+          const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[tid]);
+          const sim = createSimState(20261320 + tpf, {
+            ...adapted,
+            enableUpgrades: false,
+            upgradeCards: FULL_60_CARDS,
+          });
+          sim.tide = 8;
+          sim.tideState.pendingSpawns.length = 0;
+          expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+          expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+          sim.cardMods.ventBarrierHp = 20;
+          sim.turret.throttleTier = 1;
+          sim.turret.heat = 15;
+          sim.turret.fireCooldown = 0;
+
+          const target = spawnAsherFromSpec(
+            sim,
+            makeDataAsherSpec('slag-carapace', 8),
+            TURRET_X,
+            [],
+            690,
+          );
+          target.hp = 5000;
+          target.maxHp = 5000;
+          target.speed = 0;
+          target.vy = 0;
+          target.kbResist = 1;
+          target.emberChargeCount = 1;
+          target.emberChargeTicksLeft = 360;
+          sim.expansionMods!.globalEmberChargeCount = 1;
+
+          const simCtrl = bot.createControllerState();
+          simCtrl.lastObservedTide = 8;
+          simCtrl.lastLiveVentBarrierHp = 20;
+          simCtrl.lastHoldFire = false;
+          let pendingHoldFire = false;
+          let detTick = -1;
+          let slamTick = -1;
+          let observeTick = -1;
+          let timedOut = false;
+          let postReloadStartTick = -1;
+
+          const stepDecision = () =>
+            bot.decideThrottleAction(
+              'tactical',
+              tid,
+              {
+                tick: sim.tick,
+                tide: 8,
+                ticksPerFrame: tpf,
+                hitstopMs: 0,
+                hp: sim.hp,
+                maxHp: sim.maxHp,
+                hasEngageable: true,
+                ashers: [
+                  makeAsher({
+                    id: target.id,
+                    kind: target.kind,
+                    name: target.name,
+                    simX: target.x,
+                    simY: target.y,
+                    radius: target.radius,
+                    hp: target.hp,
+                    maxHp: target.maxHp,
+                  }),
+                ],
+                turret: {
+                  heat: sim.turret.heat,
+                  maxHeat: sim.turret.spec.maxHeat,
+                  overheated: sim.turret.overheated,
+                  throttleTier: sim.turret.throttleTier,
+                  inRedlineZone: sim.turret.inRedlineZone,
+                  shotsFired: sim.turret.shotsFired,
+                  ventBarrierHp: sim.cardMods.ventBarrierHp,
+                },
+              },
+              simCtrl,
+              cards,
+            );
+
+          for (let frame = 0; frame < 160; frame += 1) {
+            target.y = 690;
+            const wasActive = simCtrl.bulwarkSlamCycleActive;
+            const dec = stepDecision();
+            if (postReloadStartTick < 0 && simCtrl.bulwarkSlamHoldStartTick >= 0) {
+              postReloadStartTick = simCtrl.bulwarkSlamHoldStartTick;
+            }
+            if (
+              wasActive &&
+              !simCtrl.bulwarkSlamCycleActive &&
+              slamTick < 0 &&
+              simCtrl.bulwarkSlamCooldownUntilTick > sim.tick
+            ) {
+              timedOut = true;
+            }
+            const appliedHold = pendingHoldFire;
+            pendingHoldFire = dec.holdFire;
+            for (let sub = 0; sub < tpf; sub += 1) {
+              target.y = 690;
+              const evs = stepSim(sim, {
+                aimX: target.x,
+                aimY: target.y,
+                holdFire: !appliedHold,
+                throttleTier: 1,
+              });
+              if (evs.some((e) => e.type === 'ember_detonate') && detTick < 0) {
+                detTick = sim.tick;
+                expect(
+                  evs.some((e) => e.type === 'bulwark_slam'),
+                  `[R96-1 R2] ${tid} tpf=${tpf} must not instant-slam on detonation tick ${detTick}`,
+                ).toBe(false);
+              }
+              if (evs.some((e) => e.type === 'bulwark_slam') && slamTick < 0) {
+                slamTick = sim.tick;
+              }
+            }
+            if (slamTick >= 0) {
+              observeTick = sim.tick;
+              const postSlamDec = stepDecision();
+              expect(
+                postSlamDec.holdFire,
+                `[R96-1 R2] ${tid} tpf=${tpf} must release holdFire immediately on post-slam frame (zero dead-tick freeze)`,
+              ).toBe(false);
+              break;
+            }
+          }
+
+          const label = `[R96-1 R2] ${tid} tpf=${tpf}`;
+          expect(sim.turret.shotsFired, `${label} must fire >=1 real shot before proactive slam`).toBeGreaterThanOrEqual(1);
+          expect(timedOut, `${label} must not time out`).toBe(false);
+          expect(detTick, `${label} must trigger ember_detonate`).toBeGreaterThan(0);
+          expect(slamTick, `${label} must complete bulwark_slam 20t after ember_detonate`).toBe(detTick + 20);
+          expect(postReloadStartTick, `${label} must stamp post-reload hold start tick`).toBeGreaterThan(0);
+          expect(
+            slamTick - postReloadStartTick,
+            `${label} real pre-reload cease-fire must land slam strictly inside post-reload ticks [21..49]`,
+          ).toBeGreaterThanOrEqual(21);
+          expect(
+            slamTick - postReloadStartTick,
+            `${label} real pre-reload cease-fire must land slam strictly before tick 50`,
+          ).toBeLessThan(50);
+          expect(sim.cardMods.ventBarrierHp, `${label} barrier must drop 20 -> 10`).toBe(10);
+          expect(simCtrl.bulwarkSlamCycleActive, `${label} cycleActive must clear immediately`).toBe(false);
+          expect(
+            simCtrl.bulwarkSlamCooldownUntilTick,
+            `${label} cdUntil must equal observeTick + expectedCdTicks`,
+          ).toBe(observeTick + expectedCdTicks);
+          expect(simCtrl.bulwarkReactiveAbsorbedAccum, `${label} reactive accum must remain 0`).toBe(0);
+          passedCombos += 1;
+        }
+      }
+      expect(passedCombos).toBe(18);
+
+      // (b) #50+#36 mid-yield expiring ember (emberChargeTicksLeft = 10 -> slamTick = 30)
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+        const sim = createSimState(20261331, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+        sim.cardMods.ventBarrierHp = 20;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 15;
+        sim.turret.fireCooldown = 0;
+
+        const target = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('slag-carapace', 8),
+          TURRET_X,
+          [],
+          690,
+        );
+        target.hp = 5000;
+        target.maxHp = 5000;
+        target.speed = 0;
+        target.vy = 0;
+        target.kbResist = 1;
+        target.emberChargeCount = 2;
+        target.emberChargeTicksLeft = 10;
+        sim.expansionMods!.globalEmberChargeCount = 2;
+
+        const simCtrl = bot.createControllerState();
+        simCtrl.lastHoldFire = true;
+        simCtrl.lastLiveVentBarrierHp = 20;
+        let pendingHoldFire = true;
+        let detTick = -1;
+        let slamTick = -1;
+        let timedOut = false;
+
+        const stepDecision = () =>
+          bot.decideThrottleAction(
+            'tactical',
+            'ashlance',
+            {
+              tick: sim.tick,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: target.kind,
+                  name: target.name,
+                  simX: target.x,
+                  simY: target.y,
+                  radius: target.radius,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            simCtrl,
+            cards,
+          );
+
+        for (let t = 0; t < 45; t += 1) {
+          target.y = 690;
+          const wasActive = simCtrl.bulwarkSlamCycleActive;
+          const dec = stepDecision();
+          if (
+            wasActive &&
+            !simCtrl.bulwarkSlamCycleActive &&
+            slamTick < 0 &&
+            simCtrl.bulwarkSlamCooldownUntilTick > sim.tick
+          ) {
+            timedOut = true;
+          }
+          const appliedHold = pendingHoldFire;
+          pendingHoldFire = dec.holdFire;
+          const evs = stepSim(sim, {
+            aimX: target.x,
+            aimY: target.y,
+            holdFire: !appliedHold,
+            throttleTier: 1,
+          });
+          if (evs.some((e) => e.type === 'ember_detonate') && detTick < 0) {
+            detTick = sim.tick;
+          }
+          if (evs.some((e) => e.type === 'bulwark_slam')) {
+            slamTick = sim.tick;
+            const postSlamDec = stepDecision();
+            expect(postSlamDec.holdFire, '[R96-1 R2] expiring-ember slam must release holdFire immediately').toBe(false);
+            break;
+          }
+        }
+        expect(timedOut).toBe(false);
+        expect(detTick).toBe(-1);
+        expect(slamTick, '[R96-1 R2] emberChargeTicksLeft=10 must expire on tick 10 and slam on exact tick 30').toBe(30);
+        expect(sim.cardMods.ventBarrierHp).toBe(10);
+        expect(simCtrl.bulwarkSlamCycleActive).toBe(false);
+        expect(simCtrl.bulwarkSlamCooldownUntilTick).toBe(30 + expectedCdTicks);
+        expect(simCtrl.bulwarkReactiveAbsorbedAccum).toBe(0);
+      }
+
+      // (c) #50+#36 0-ember proactive slam across tpf=1,2,3 (including 1-frame input lag drift past tick 21)
+      for (const tpf of [1, 2, 3] as const) {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+        const sim = createSimState(20261340 + tpf, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+        sim.cardMods.ventBarrierHp = 20;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 15;
+        sim.turret.fireCooldown = 0;
+
+        const target = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('slag-carapace', 8),
+          TURRET_X,
+          [],
+          690,
+        );
+        target.hp = 5000;
+        target.maxHp = 5000;
+        target.speed = 0;
+        target.vy = 0;
+        target.kbResist = 1;
+        target.emberChargeCount = 0;
+        target.emberChargeTicksLeft = 0;
+        sim.expansionMods!.globalEmberChargeCount = 0;
+
+        const simCtrl = bot.createControllerState();
+        simCtrl.lastObservedTide = 8;
+        simCtrl.lastHoldFire = true;
+        simCtrl.lastLiveVentBarrierHp = 20;
+        let pendingHoldFire = true;
+        let detTick = -1;
+        let slamTick = -1;
+        let observeTick = -1;
+        let timedOut = false;
+
+        const stepDecision = () =>
+          bot.decideThrottleAction(
+            'tactical',
+            'ridgebreaker',
+            {
+              tick: sim.tick,
+              tide: 8,
+              ticksPerFrame: tpf,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: target.kind,
+                  name: target.name,
+                  simX: target.x,
+                  simY: target.y,
+                  radius: target.radius,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            simCtrl,
+            cards,
+          );
+
+        for (let frame = 0; frame < 40; frame += 1) {
+          target.y = 690;
+          const wasActive = simCtrl.bulwarkSlamCycleActive;
+          const dec = stepDecision();
+          if (
+            wasActive &&
+            !simCtrl.bulwarkSlamCycleActive &&
+            slamTick < 0 &&
+            simCtrl.bulwarkSlamCooldownUntilTick > sim.tick
+          ) {
+            timedOut = true;
+          }
+          const appliedHold = pendingHoldFire;
+          pendingHoldFire = dec.holdFire;
+          for (let sub = 0; sub < tpf; sub += 1) {
+            target.y = 690;
+            const evs = stepSim(sim, {
+              aimX: target.x,
+              aimY: target.y,
+              holdFire: !appliedHold,
+              throttleTier: 1,
+            });
+            if (evs.some((e) => e.type === 'ember_detonate') && detTick < 0) {
+              detTick = sim.tick;
+            }
+            if (evs.some((e) => e.type === 'bulwark_slam') && slamTick < 0) {
+              slamTick = sim.tick;
+            }
+          }
+          if (slamTick >= 0) {
+            observeTick = sim.tick;
+            const postSlamDec = stepDecision();
+            expect(
+              postSlamDec.holdFire,
+              `[R96-1 R2] 0-ember tpf=${tpf} must release holdFire immediately on post-slam frame`,
+            ).toBe(false);
+            break;
+          }
+        }
+        expect(timedOut).toBe(false);
+        expect(detTick).toBe(-1);
+        expect(slamTick, `[R96-1 R2] 0-ember tpf=${tpf} must slam on tick 21`).toBe(21);
+        expect(sim.cardMods.ventBarrierHp).toBe(10);
+        expect(simCtrl.bulwarkSlamCycleActive).toBe(false);
+        expect(simCtrl.bulwarkSlamCooldownUntilTick).toBe(observeTick + expectedCdTicks);
+        expect(simCtrl.bulwarkReactiveAbsorbedAccum).toBe(0);
+      }
+
+      // (d) Harness releaseCombatControls & controller reset hygiene
+      const harnessScript = buildBrowserHarnessScript({
+        mode: 'normal',
+        turretId: 'ashlance',
+        policy: 'tactical',
+        maxFrames: 120,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+        metaSeed: {
+          primaryKey: 'ashtide_meta_v2',
+          backupKey: 'ashtide_meta_v2_backup',
+          serializedEnvelope: '{}',
+          selectedTurretId: 'ashlance',
+          checksum: 'r96-r2-checksum',
+        },
+      });
+      expect(() => new Script(harnessScript)).not.toThrow();
+      expect(harnessScript).toContain('botController.emberHoldFireTicks = 0;');
+      expect(harnessScript).toContain('botController.bulwarkPreReloadEmberTicks = 0;');
+      const resetCtrl = bot.createControllerState();
+      expect(resetCtrl.emberHoldFireTicks).toBe(0);
+      expect(resetCtrl.bulwarkPreReloadEmberTicks).toBe(0);
+      resetCtrl.lastObservedTide = 7;
+      resetCtrl.emberHoldFireTicks = 17;
+      resetCtrl.bulwarkPreReloadEmberTicks = 12;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 500,
+          tide: 8,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: false,
+          ashers: [],
+          turret: {
+            heat: 0,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+          },
+        },
+        resetCtrl,
+        cards,
+      );
+      expect(resetCtrl.emberHoldFireTicks).toBe(0);
+      expect(resetCtrl.bulwarkPreReloadEmberTicks).toBe(0);
     });
   });
 });
