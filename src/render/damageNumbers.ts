@@ -81,10 +81,11 @@ export const MAX_ENTITY_BAR_CLEARANCE_PX = 64;
 export const MAX_NON_BOSS_FLIPPED_BARS = 16;
 export const MAX_NON_BOSS_SOFT_AVOID_BODIES = 36;
 const MAX_NON_BOSS_SOFT_AVOID_RADIUS_PX = 100_000;
-const SOFT_AVOID_INFLIGHT_STEP_60HZ_PX = 2.4;
+const SOFT_AVOID_INFLIGHT_STEP_60HZ_PX = 3;
 const SOFT_AVOID_INFLIGHT_FRAME_MS = 1000 / 60;
 const SOFT_AVOID_INFLIGHT_MAX_STEP_PER_CALL_PX = 6;
 const SOFT_AVOID_INFLIGHT_CLEAR_PAD_PX = 0.5;
+const SOFT_AVOID_DIAG_FACTOR = 0.7071067811865476;
 const SOFT_BODY_MAX_RING = 2;
 const NON_BOSS_FLIPPED_BAR_DIRTY_EPS = 1e-3;
 const NON_BOSS_FLIPPED_BAR_MOVE_RESET_PX = 4;
@@ -2333,12 +2334,22 @@ export class DamageNumberPool {
       }
       const rawReqX = halfW + other.boxWidth * 0.5 + OVERLAP_GAP_X;
       const rawReqY = halfH + other.boxHeight * 0.5 + OVERLAP_GAP_Y;
-      const reqX = minSpacingX > rawReqX ? minSpacingX : rawReqX;
-      const reqY = minSpacingY > rawReqY ? minSpacingY : rawReqY;
-      const dx = candX - other.x;
-      const dy = candY - other.y;
-      if ((dx < 0 ? -dx : dx) < reqX && (dy < 0 ? -dy : dy) < reqY) {
-        return true;
+      const reqX = (minSpacingX > rawReqX ? minSpacingX : rawReqX) - 1e-5;
+      const reqY = (minSpacingY > rawReqY ? minSpacingY : rawReqY) - 1e-5;
+      const candAbsDx = candX >= other.x ? candX - other.x : other.x - candX;
+      const candAbsDy = candY >= other.y ? candY - other.y : other.y - candY;
+      if (candAbsDx < reqX && candAbsDy < reqY) {
+        const curAbsDx = selfSlot.x >= other.x ? selfSlot.x - other.x : other.x - selfSlot.x;
+        const curAbsDy = selfSlot.y >= other.y ? selfSlot.y - other.y : other.y - selfSlot.y;
+        const alreadyPreFlushOverlap = curAbsDx < reqX && curAbsDy < reqY;
+        const strictlySeparating =
+          alreadyPreFlushOverlap &&
+          candAbsDx >= curAbsDx - 1e-4 &&
+          candAbsDy >= curAbsDy - 1e-4 &&
+          (candAbsDx > curAbsDx + 1e-4 || candAbsDy > curAbsDy + 1e-4);
+        if (!strictlySeparating) {
+          return true;
+        }
       }
     }
     return false;
@@ -2521,31 +2532,43 @@ export class DamageNumberPool {
     const primaryStep = desiredStep < maxStepPx ? desiredStep : maxStepPx;
     const primaryDx = pushMag > 1e-6 ? (pushX / pushMag) * primaryStep : 0;
     const primaryDy = pushMag > 1e-6 ? (pushY / pushMag) * primaryStep : -primaryStep;
-    const primaryHorizontal = Math.abs(primaryDx) > 1e-4;
     const sideSign = pushX > 1e-4 ? 1 : pushX < -1e-4 ? -1 : fallbackDirX;
+    const diagStep = maxStepPx * SOFT_AVOID_DIAG_FACTOR;
 
     let bestX = curX;
     let bestY = curY;
     let bestArea = curOverlapArea - 1e-4;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
+    for (let attempt = 0; attempt < 9; attempt += 1) {
       let stepDx = 0;
       let stepDy = 0;
       if (attempt === 0) {
         stepDx = primaryDx;
         stepDy = primaryDy;
       } else if (attempt === 1) {
-        if (primaryHorizontal) {
-          stepDy = -maxStepPx;
-        } else {
-          stepDx = sideSign * maxStepPx;
-        }
+        stepDx = sideSign * maxStepPx;
       } else if (attempt === 2) {
+        stepDy = -maxStepPx;
+      } else if (attempt === 3) {
+        stepDx = sideSign * diagStep;
+        stepDy = -diagStep;
+      } else if (attempt === 4) {
+        stepDx = sideSign * diagStep;
+        stepDy = diagStep;
+      } else if (attempt === 5) {
         stepDx = -sideSign * maxStepPx;
-      } else {
+      } else if (attempt === 6) {
         stepDy = maxStepPx;
+      } else if (attempt === 7) {
+        stepDx = -sideSign * diagStep;
+        stepDy = -diagStep;
+      } else {
+        stepDx = -sideSign * diagStep;
+        stepDy = diagStep;
       }
-      let candX = curX + stepDx;
-      let candY = curY + stepDy;
+      const unclampedX = curX + stepDx;
+      const unclampedY = curY + stepDy;
+      let candX = unclampedX;
+      let candY = unclampedY;
       if (rect !== null) {
         candX = clamp(candX, rect.minX, rect.maxX);
         candY = clamp(candY, rect.minY, rect.maxY);
@@ -2561,8 +2584,63 @@ export class DamageNumberPool {
         bestArea = nextArea;
         bestX = candX;
         bestY = candY;
-        if (attempt === 0) {
+        if (
+          attempt === 0 &&
+          (nextArea <= 1e-4 ||
+            (Math.abs(candX - unclampedX) <= 1e-4 && Math.abs(candY - unclampedY) <= 1e-4))
+        ) {
           break;
+        }
+      }
+    }
+
+    if (bestX === curX && bestY === curY) {
+      const halfStepPx = maxStepPx * 0.5;
+      const halfDiagStep = diagStep * 0.5;
+      for (let attempt = 0; attempt < 9; attempt += 1) {
+        let stepDx = 0;
+        let stepDy = 0;
+        if (attempt === 0) {
+          stepDx = primaryDx * 0.5;
+          stepDy = primaryDy * 0.5;
+        } else if (attempt === 1) {
+          stepDx = sideSign * halfStepPx;
+        } else if (attempt === 2) {
+          stepDx = -sideSign * halfStepPx;
+        } else if (attempt === 3) {
+          stepDy = -halfStepPx;
+        } else if (attempt === 4) {
+          stepDy = halfStepPx;
+        } else if (attempt === 5) {
+          stepDx = sideSign * halfDiagStep;
+          stepDy = -halfDiagStep;
+        } else if (attempt === 6) {
+          stepDx = sideSign * halfDiagStep;
+          stepDy = halfDiagStep;
+        } else if (attempt === 7) {
+          stepDx = -sideSign * halfDiagStep;
+          stepDy = -halfDiagStep;
+        } else {
+          stepDx = -sideSign * halfDiagStep;
+          stepDy = halfDiagStep;
+        }
+        let candX = curX + stepDx;
+        let candY = curY + stepDy;
+        if (rect !== null) {
+          candX = clamp(candX, rect.minX, rect.maxX);
+          candY = clamp(candY, rect.minY, rect.maxY);
+        }
+        if (Math.abs(candX - curX) <= 1e-4 && Math.abs(candY - curY) <= 1e-4) {
+          continue;
+        }
+        if (!this.canAcceptSoftAvoidNudge(slot, candX, candY, halfW, halfH)) {
+          continue;
+        }
+        const nextArea = this.computeSoftAvoidOverlapArea(slot, candX, candY, halfW, halfH);
+        if (nextArea < bestArea) {
+          bestArea = nextArea;
+          bestX = candX;
+          bestY = candY;
         }
       }
     }

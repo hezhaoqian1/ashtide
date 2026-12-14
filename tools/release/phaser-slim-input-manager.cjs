@@ -86,6 +86,11 @@ var InputManager = new Class({
 
         this.events.emit(Events.MANAGER_BOOT);
 
+        if (this._destroyed || !this.game)
+        {
+            return;
+        }
+
         events.on(GameEvents.PRE_RENDER, this.preRender, this);
         events.once(GameEvents.DESTROY, this.destroy, this);
     },
@@ -104,6 +109,11 @@ var InputManager = new Class({
 
     preRender: function ()
     {
+        if (this._destroyed || !this.game || !this.game.loop || !this.game.scene)
+        {
+            return;
+        }
+
         var time = this.game.loop.now;
         var delta = this.game.loop.delta;
         var scenes = this.game.scene.getScenes(true, true);
@@ -112,8 +122,18 @@ var InputManager = new Class({
 
         this.events.emit(Events.MANAGER_UPDATE);
 
+        if (this._destroyed)
+        {
+            return;
+        }
+
         for (var i = 0; i < scenes.length; i++)
         {
+            if (this._destroyed)
+            {
+                return;
+            }
+
             var scene = scenes[i];
 
             if (scene.sys.input && scene.sys.input.updatePoll(time, delta) && this.globalTopOnly)
@@ -427,34 +447,11 @@ var InputManager = new Class({
 
         this._destroyed = true;
 
-        this.events.removeAllListeners();
-
-        if (this.game && this.game.events)
-        {
-            this.game.events.off(GameEvents.BOOT, this.boot, this);
-            this.game.events.off(GameEvents.PRE_RENDER, this.preRender, this);
-            this.game.events.off(GameEvents.DESTROY, this.destroy, this);
-        }
-
-        if (this.keyboard)
-        {
-            this.keyboard.destroy();
-        }
-
-        if (this.mouse)
-        {
-            this.mouse.destroy();
-        }
-
-        if (this.touch)
-        {
-            this.touch.destroy();
-        }
-
-        for (var i = 0; i < this.pointers.length; i++)
-        {
-            this.pointers[i].destroy();
-        }
+        var game = this.game;
+        var keyboard = this.keyboard;
+        var mouse = this.mouse;
+        var touch = this.touch;
+        var pointers = this.pointers;
 
         this.pointers = [];
         this.mousePointer = null;
@@ -466,6 +463,68 @@ var InputManager = new Class({
         this.canvas = null;
         this.scaleManager = null;
         this.game = null;
+
+        var hasErr = false;
+        var firstErr;
+        var recordErr = function (err)
+        {
+            if (!hasErr)
+            {
+                hasErr = true;
+                firstErr = err;
+            }
+        };
+        var safeDestroy = function (target)
+        {
+            if (target)
+            {
+                try
+                {
+                    target.destroy();
+                }
+                catch (err)
+                {
+                    recordErr(err);
+                }
+            }
+        };
+
+        try
+        {
+            this.events.removeAllListeners();
+        }
+        catch (err)
+        {
+            recordErr(err);
+        }
+
+        if (game && game.events)
+        {
+            try
+            {
+                game.events.off(GameEvents.BOOT, this.boot, this);
+                game.events.off(GameEvents.PRE_RENDER, this.preRender, this);
+                game.events.off(GameEvents.DESTROY, this.destroy, this);
+            }
+            catch (err)
+            {
+                recordErr(err);
+            }
+        }
+
+        safeDestroy(keyboard);
+        safeDestroy(mouse);
+        safeDestroy(touch);
+
+        for (var i = 0; i < pointers.length; i++)
+        {
+            safeDestroy(pointers[i]);
+        }
+
+        if (hasErr)
+        {
+            throw firstErr;
+        }
     }
 
 });
