@@ -12,6 +12,7 @@ import {
 import {
   DEFAULT_FEEL_CONFIG,
   MAX_DAMAGE_NUMBERS_ACTIVE,
+  MAX_SAFE_VISUAL_TIME_MS,
   clamp01,
   sanitizeCooldownDtMs,
 } from './config';
@@ -2252,6 +2253,10 @@ export class PhaserDamageNumberRenderer {
     if (this.globalBrightBurstOpenedThisFrame) {
       return true;
     }
+    if (!Number.isFinite(this.globalBrightCdMs) || this.globalBrightCdMs < 0) {
+      this.globalBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+      return false;
+    }
     if (this.globalBrightCdMs > 0) {
       return false;
     }
@@ -2268,8 +2273,11 @@ export class PhaserDamageNumberRenderer {
         return this.slashDecisionBright[i] === 1;
       }
     }
-    const isBright = this.critSlashBrightCdMs <= 0 && this.consumeGlobalBrightBurst();
-    if (isBright) {
+    let isBright = false;
+    if (!Number.isFinite(this.critSlashBrightCdMs) || this.critSlashBrightCdMs < 0) {
+      this.critSlashBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+    } else if (this.critSlashBrightCdMs <= 0 && this.consumeGlobalBrightBurst()) {
+      isBright = true;
       this.critSlashBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
     }
     const cap = this.slashDecisionIds.length;
@@ -3153,11 +3161,18 @@ export class PhaserDamageNumberRenderer {
 
     // Advance shared + per-channel >= 340ms bright refractory cooldowns (explicit dtMs -> monotonic scene.time.now -> surviving item ageMs delta)
     const sceneTimeNow = (this.scene as unknown as { time?: { now?: number } }).time?.now;
-    const hasFiniteSceneTime = typeof sceneTimeNow === 'number' && Number.isFinite(sceneTimeNow);
-    const hasLastSceneTime = Number.isFinite(this.lastSceneTimeNow);
+    const hasFiniteSceneTime =
+      typeof sceneTimeNow === 'number' &&
+      Number.isFinite(sceneTimeNow) &&
+      sceneTimeNow >= 0 &&
+      sceneTimeNow <= MAX_SAFE_VISUAL_TIME_MS;
+    const hasLastSceneTime =
+      Number.isFinite(this.lastSceneTimeNow) &&
+      this.lastSceneTimeNow >= 0 &&
+      this.lastSceneTimeNow <= MAX_SAFE_VISUAL_TIME_MS;
     const isBackwardsSceneClock =
       hasFiniteSceneTime && hasLastSceneTime && sceneTimeNow < this.lastSceneTimeNow;
-    let isInvalidSceneJump = false;
+    let isInvalidSceneJump = sceneTimeNow !== undefined && !hasFiniteSceneTime;
     let sceneDt = 0;
     if (hasFiniteSceneTime) {
       if (hasLastSceneTime) {
@@ -3216,8 +3231,21 @@ export class PhaserDamageNumberRenderer {
         this.normalBaselineBrightCdMs = Math.max(0, this.normalBaselineBrightCdMs - frameDt);
       }
     }
-    if (this.pendingExternalBrightCdMs > this.globalBrightCdMs) {
-      this.globalBrightCdMs = this.pendingExternalBrightCdMs;
+    if (!Number.isFinite(this.globalBrightCdMs) || this.globalBrightCdMs < 0) {
+      this.globalBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+    }
+    if (!Number.isFinite(this.critSlashBrightCdMs) || this.critSlashBrightCdMs < 0) {
+      this.critSlashBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+    }
+    if (!Number.isFinite(this.normalBaselineBrightCdMs) || this.normalBaselineBrightCdMs < 0) {
+      this.normalBaselineBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+    }
+    const safePendingExternalCd =
+      !Number.isFinite(this.pendingExternalBrightCdMs) || this.pendingExternalBrightCdMs < 0
+        ? DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS
+        : Math.min(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS, this.pendingExternalBrightCdMs);
+    if (safePendingExternalCd > this.globalBrightCdMs) {
+      this.globalBrightCdMs = safePendingExternalCd;
     }
     this.pendingExternalBrightCdMs = 0;
 
@@ -3429,13 +3457,17 @@ export class PhaserDamageNumberRenderer {
               clamp01(1 - ageMs / 100) * alpha > 0.01
             ) {
               slot.baselineEvaluated = true;
-              const isBright = this.normalBaselineBrightCdMs <= 0 && this.consumeGlobalBrightBurst();
-              if (isBright) {
-                slot.brightBaseline = true;
+              let isBright = false;
+              if (
+                !Number.isFinite(this.normalBaselineBrightCdMs) ||
+                this.normalBaselineBrightCdMs < 0
+              ) {
                 this.normalBaselineBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
-              } else {
-                slot.brightBaseline = false;
+              } else if (this.normalBaselineBrightCdMs <= 0 && this.consumeGlobalBrightBurst()) {
+                isBright = true;
+                this.normalBaselineBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
               }
+              slot.brightBaseline = isBright;
             }
             if (slot.brightBaseline) {
               this.enqueueBaseNormalBaseline(item.text.length, fontSizePx, ageMs, cx, cy, scale, alpha);
@@ -3513,13 +3545,23 @@ export class PhaserDamageNumberRenderer {
       Number.isFinite(cooldownMs) && cooldownMs > 0
         ? Math.min(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS, cooldownMs)
         : 0;
-    if (safeCooldown > this.pendingExternalBrightCdMs) {
+    if (!Number.isFinite(this.pendingExternalBrightCdMs) || this.pendingExternalBrightCdMs < 0) {
+      this.pendingExternalBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+    } else if (safeCooldown > this.pendingExternalBrightCdMs) {
       this.pendingExternalBrightCdMs = safeCooldown;
     }
   }
 
   get globalBrightCooldownRemainingMs(): number {
-    return Math.max(this.globalBrightCdMs, this.pendingExternalBrightCdMs);
+    const safeGlobal =
+      !Number.isFinite(this.globalBrightCdMs) || this.globalBrightCdMs < 0
+        ? DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS
+        : this.globalBrightCdMs;
+    const safePending =
+      !Number.isFinite(this.pendingExternalBrightCdMs) || this.pendingExternalBrightCdMs < 0
+        ? DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS
+        : this.pendingExternalBrightCdMs;
+    return Math.max(safeGlobal, safePending);
   }
 
   get openedBrightBurstThisFrame(): boolean {
@@ -3571,24 +3613,24 @@ export class PhaserDamageNumberRenderer {
       this.critGfx.clear();
     }
     if (preserveCooldown) {
-      const mergedGlobal = Math.max(
-        Number.isFinite(this.globalBrightCdMs) && this.globalBrightCdMs > 0
-          ? this.globalBrightCdMs
-          : 0,
-        Number.isFinite(this.pendingExternalBrightCdMs) && this.pendingExternalBrightCdMs > 0
-          ? this.pendingExternalBrightCdMs
-          : 0,
-      );
-      this.globalBrightCdMs = Math.min(mergedGlobal, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      const safeGlobal =
+        !Number.isFinite(this.globalBrightCdMs) || this.globalBrightCdMs < 0
+          ? DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS
+          : Math.min(this.globalBrightCdMs, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      const safePending =
+        !Number.isFinite(this.pendingExternalBrightCdMs) || this.pendingExternalBrightCdMs < 0
+          ? DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS
+          : Math.min(this.pendingExternalBrightCdMs, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      this.globalBrightCdMs = Math.max(safeGlobal, safePending);
       this.pendingExternalBrightCdMs = 0;
       this.critSlashBrightCdMs =
-        Number.isFinite(this.critSlashBrightCdMs) && this.critSlashBrightCdMs > 0
-          ? Math.min(this.critSlashBrightCdMs, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS)
-          : 0;
+        !Number.isFinite(this.critSlashBrightCdMs) || this.critSlashBrightCdMs < 0
+          ? DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS
+          : Math.min(this.critSlashBrightCdMs, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
       this.normalBaselineBrightCdMs =
-        Number.isFinite(this.normalBaselineBrightCdMs) && this.normalBaselineBrightCdMs > 0
-          ? Math.min(this.normalBaselineBrightCdMs, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS)
-          : 0;
+        !Number.isFinite(this.normalBaselineBrightCdMs) || this.normalBaselineBrightCdMs < 0
+          ? DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS
+          : Math.min(this.normalBaselineBrightCdMs, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
     } else {
       this.globalBrightCdMs = 0;
       this.pendingExternalBrightCdMs = 0;

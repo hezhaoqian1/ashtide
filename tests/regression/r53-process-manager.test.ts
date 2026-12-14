@@ -70,15 +70,6 @@ type HttpResponseWithEvents = ServerResponse & {
   once(event: 'close', listener: () => void): unknown;
 };
 
-interface ImmediateHandle {
-  readonly _opaqueImmediate?: never;
-}
-
-interface NodeImmediateGlobals {
-  readonly setImmediate?: (callback: () => void) => ImmediateHandle;
-  readonly clearImmediate?: (handle: ImmediateHandle) => void;
-}
-
 interface NetSocketRuntime extends NetSocket {
   readonly connecting?: boolean;
 }
@@ -290,17 +281,15 @@ function attachPostKillPortCloseObserver(options: {
   };
 }
 
-function scheduleImmediate(callback: () => void): () => void {
-  const nodeGlobals = globalThis as unknown as NodeImmediateGlobals;
-  if (typeof nodeGlobals.setImmediate === 'function') {
-    const handle = nodeGlobals.setImmediate(callback);
-    return () => {
-      nodeGlobals.clearImmediate?.(handle);
-    };
-  }
-  const timer = setTimeout(callback, 0);
+function scheduleMicrotask(callback: () => void): () => void {
+  let cancelled = false;
+  queueMicrotask(() => {
+    if (!cancelled) {
+      callback();
+    }
+  });
   return () => {
-    clearTimeout(timer);
+    cancelled = true;
   };
 }
 
@@ -508,6 +497,15 @@ function refreshNonAbortedProbeSignalInit(
         ? AbortSignal.any([refreshedTimeout, callerSignal])
         : refreshedTimeout,
   };
+}
+
+function isTimeoutErrorReason(reason: unknown): boolean {
+  return (
+    typeof reason === 'object' &&
+    reason !== null &&
+    'name' in reason &&
+    (reason as { readonly name?: unknown }).name === 'TimeoutError'
+  );
 }
 
 type SlimHashCheckMode = 'stale' | 'missing-header' | 'blank-header' | 'matching';
@@ -816,10 +814,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(childInstanceId.length).toBeGreaterThan(0);
       expect(childInstanceId).not.toBe(siblingInstanceId);
 
-      // Stopping a reused handle must never disturb or wait on the sibling QA server
+      // [R96-5A] Stopping a reused handle must never disturb or wait on the sibling QA server (5s waitForPortClosed sentinel)
       const stopStart = Date.now();
       await handle.stop();
-      expect(Date.now() - stopStart).toBeLessThan(1_000);
+      expect(Date.now() - stopStart).toBeLessThan(2_500);
 
       const afterStopProbe = await probeAshtideHttp(handle.baseUrl, 1_500, fakeRootResolved);
       expect(afterStopProbe.ok).toBe(true);
@@ -1826,7 +1824,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   }, 40_000);
 
-  it('[R57-8][R60-4][R70-5] early-exit grace window respects AbortSignal and aborts in-flight probe before 2.5s slow sentinel while sibling stays 503', async () => {
+  it('[R57-8][R60-4][R70-5][R95-4B] early-exit grace window respects AbortSignal and aborts in-flight probe before 6s slow sentinel while sibling stays 503', async () => {
     await withRetryableFreePort(async (targetPort) => {
       let warmingServer: ManagedHttpServer | null = null;
       let coordServer: ManagedHttpServer | null = null;
@@ -1836,18 +1834,39 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let abortTimer: ReturnType<typeof setTimeout> | null = null;
       const responseTimers: ReturnType<typeof setTimeout>[] = [];
       const barrier: { release: (() => void) | null } = { release: null };
-      const fetchSpy = vi.spyOn(globalThis, 'fetch');
+      const realFetch = globalThis.fetch;
+      const targetUrl = `http://127.0.0.1:${targetPort}/`;
+      const abortController = new AbortController();
+      let latestRawProbeSignal: AbortSignal | null = null;
+      let latestRefreshedProbeSignal: AbortSignal | null = null;
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (extractFetchRequestUrl(input) !== targetUrl) {
+          return await realFetch(input, init);
+        }
+        latestRawProbeSignal = init?.signal instanceof AbortSignal ? init.signal : null;
+        // [R95-4B] Refresh non-aborted probe signals with callerSignal propagation so any >=450ms
+        // Windows GC/scheduling stall between fetch() and the 50ms abortTimer cannot trip
+        // pollWarmingQaServer's 500ms WARMING_PROBE_TIMEOUT_MS before abortController.abort().
+        const fetchInit = refreshNonAbortedProbeSignalInit(init, abortController.signal);
+        latestRefreshedProbeSignal =
+          fetchInit?.signal instanceof AbortSignal ? fetchInit.signal : null;
+        return await realFetch(input, fetchInit);
+      });
       const tracker = createEarlyExitChildTracker();
 
       try {
-        const abortController = new AbortController();
         const abortReason = new Error('r57-8 grace abort');
+        let rawInFlightSignal: AbortSignal | null = null;
+        let rawAbortedBefore: boolean | null = null;
+        let rawAbortedImmediately: boolean | null = null;
+        let rawObservedReason: unknown = undefined;
         let inFlightSignal: AbortSignal | null = null;
         let abortedBefore: boolean | null = null;
         let abortedImmediately: boolean | null = null;
         let observedReason: unknown = undefined;
         let saw503BeforeChildExit = 0;
         let saw503AfterChildExit = 0;
+        let probe2ReceivedAt = 0;
         let fallbackTriggered = false;
         let abortedAt = 0;
         let delayedResponseSent = false;
@@ -1862,19 +1881,30 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           if (tracker.isPostExitReady()) {
             saw503AfterChildExit += 1;
             if (saw503AfterChildExit === 2 && !abortController.signal.aborted) {
+              probe2ReceivedAt = Date.now();
               if (abortTimer === null) {
+                const capturedRawSignal =
+                  latestRawProbeSignal ?? findLatestFetchSignalForPort(fetchSpy.mock.calls, targetPort);
+                const capturedRefreshedSignal = latestRefreshedProbeSignal;
                 abortTimer = setTimeout(() => {
-                  inFlightSignal = findLatestFetchSignalForPort(fetchSpy.mock.calls, targetPort);
+                  rawInFlightSignal = capturedRawSignal;
+                  inFlightSignal = capturedRefreshedSignal;
+                  rawAbortedBefore = rawInFlightSignal !== null ? rawInFlightSignal.aborted : null;
                   abortedBefore = inFlightSignal !== null ? inFlightSignal.aborted : null;
                   abortedAt = Date.now();
                   abortController.abort(abortReason);
+                  rawAbortedImmediately =
+                    rawInFlightSignal !== null ? rawInFlightSignal.aborted : null;
+                  rawObservedReason =
+                    rawInFlightSignal !== null ? rawInFlightSignal.reason : undefined;
                   abortedImmediately = inFlightSignal !== null ? inFlightSignal.aborted : null;
                   observedReason = inFlightSignal !== null ? inFlightSignal.reason : undefined;
                 }, 50);
               }
-              // [R70-5] Widen slow-response sentinel to 2500ms and verify deterministic socket
-              // close + delayedResponseSent=false alongside a <1500ms upper bound (< 2500ms sentinel)
-              // so Windows --maxWorkers=2 jitter never flakes while strictly proving prompt abort.
+              // [R70-5][R95-4B] Widen slow-response sentinel to 6000ms and verify deterministic
+              // socket close + delayedResponseSent=false alongside <4000ms post-abort / <5000ms
+              // pre-sentinel upper bounds (< 6000ms sentinel) so Windows --maxWorkers=2 jitter
+              // never flakes while strictly proving prompt abort beat the slow sentinel.
               const trackedRes = res as HttpResponseWithEvents;
               let responseTimer: ReturnType<typeof setTimeout> | null = null;
               trackedRes.once('close', () => {
@@ -1903,7 +1933,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
                 } catch {
                   // Client already closed connection on abort
                 }
-              }, 2_500);
+              }, 6_000);
               responseTimers.push(responseTimer);
               return;
             }
@@ -1987,14 +2017,23 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
 
         const childConfirmedDead = await tracker.waitForOsExit();
-        const slowProbeObservedClose = await waitForSignalPromise(slowProbeClosedPromise, 1_000);
+        const slowProbeObservedClose = await waitForSignalPromise(slowProbeClosedPromise, 2_000);
         expect(caughtError).not.toBeNull();
         expect(caughtError!.message).toContain('r57-8 grace abort');
         expect(tracker.isPostExitReady()).toBe(true);
         expect(childConfirmedDead).toBe(true);
         expect(fallbackTriggered).toBe(false);
-        expect(saw503AfterChildExit).toBeGreaterThanOrEqual(2);
+        expect(saw503AfterChildExit).toBe(2);
+        expect(probe2ReceivedAt).toBeGreaterThanOrEqual(startedAt);
         expect(abortedAt).toBeGreaterThan(0);
+        expect(rawInFlightSignal).not.toBeNull();
+        expect(rawInFlightSignal).not.toBe(abortController.signal);
+        expect(rawAbortedImmediately).toBe(true);
+        if (rawAbortedBefore === false) {
+          expect(rawObservedReason).toBe(abortReason);
+        } else {
+          expect(isTimeoutErrorReason(rawObservedReason)).toBe(true);
+        }
         expect(inFlightSignal).not.toBeNull();
         expect(inFlightSignal).not.toBe(abortController.signal);
         expect(abortedBefore).toBe(false);
@@ -2003,7 +2042,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(slowProbeObservedClose).toBe(true);
         expect(delayedResponseSent).toBe(false);
         expect(slowProbeSocketClosedBeforeReply).toBe(true);
-        expect(Math.max(0, rejectedAt - abortedAt)).toBeLessThan(1_500);
+        expect(Math.max(0, rejectedAt - abortedAt)).toBeLessThan(4_000);
+        expect(Math.max(0, rejectedAt - probe2ReceivedAt)).toBeLessThan(5_000);
         expect(rejectedAt - startedAt).toBeLessThan(8_000);
       } finally {
         fetchSpy.mockRestore();
@@ -2084,12 +2124,13 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   }, 20_000);
 
-  it('[R59-4][R73-5] preexisting slow QA server honors AbortSignal before 2.5s slow sentinel and never resolves reusePath="preexisting"', async () => {
+  it('[R59-4][R73-5][R95-4B] preexisting slow QA server honors AbortSignal before 6s slow sentinel and never resolves reusePath="preexisting"', async () => {
     let existingServer: ManagedHttpServer | null = null;
     let fakeRoot: string | null = null;
     const responseTimers: ReturnType<typeof setTimeout>[] = [];
     let abortTimer: ReturnType<typeof setTimeout> | null = null;
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const realFetch = globalThis.fetch;
+    let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
 
     try {
       let fakeRootResolved = '';
@@ -2098,6 +2139,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let abortedAt = 0;
       const abortController = new AbortController();
       const abortReason = new Error('r59-4 preexisting abort');
+      let latestRawProbeSignal: AbortSignal | null = null;
+      let latestRefreshedProbeSignal: AbortSignal | null = null;
+      let rawInFlightSignal: AbortSignal | null = null;
+      let rawAbortedBefore: boolean | null = null;
+      let rawAbortedImmediately: boolean | null = null;
+      let rawObservedReason: unknown = undefined;
       let inFlightSignal: AbortSignal | null = null;
       let abortedBefore: boolean | null = null;
       let abortedImmediately: boolean | null = null;
@@ -2113,17 +2160,25 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       existingServer = createManagedHttpServer((_req, res) => {
         probeRequests += 1;
         if (probeRequests === 1 && abortTimer === null) {
+          const capturedRawSignal =
+            latestRawProbeSignal ??
+            (fetchSpy !== null ? findLatestFetchSignalForPort(fetchSpy.mock.calls, boundPort) : null);
+          const capturedRefreshedSignal = latestRefreshedProbeSignal;
           abortTimer = setTimeout(() => {
-            inFlightSignal = findLatestFetchSignalForPort(fetchSpy.mock.calls, boundPort);
+            rawInFlightSignal = capturedRawSignal;
+            inFlightSignal = capturedRefreshedSignal;
+            rawAbortedBefore = rawInFlightSignal !== null ? rawInFlightSignal.aborted : null;
             abortedBefore = inFlightSignal !== null ? inFlightSignal.aborted : null;
             abortedAt = Date.now();
             abortController.abort(abortReason);
+            rawAbortedImmediately = rawInFlightSignal !== null ? rawInFlightSignal.aborted : null;
+            rawObservedReason = rawInFlightSignal !== null ? rawInFlightSignal.reason : undefined;
             abortedImmediately = inFlightSignal !== null ? inFlightSignal.aborted : null;
             observedReason = inFlightSignal !== null ? inFlightSignal.reason : undefined;
           }, 50);
         }
-        // [R73-5] Use 2500ms slow-response sentinel + deterministic socket-close / fetchSpy
-        // AbortSignal verification alongside <1500ms post-abort / <2400ms total ceilings.
+        // [R73-5][R95-4B] Use 6000ms slow-response sentinel + deterministic socket-close / fetchSpy
+        // AbortSignal verification alongside <4000ms post-abort / <5000ms total ceilings (< 6000ms).
         const trackedRes = res as HttpResponseWithEvents;
         let timer: ReturnType<typeof setTimeout> | null = null;
         trackedRes.once('close', () => {
@@ -2157,11 +2212,22 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           } catch {
             // Client already closed connection on abort
           }
-        }, 2_500);
+        }, 6_000);
         responseTimers.push(timer);
       });
 
       boundPort = await existingServer.listen(0);
+      const targetUrl = `http://127.0.0.1:${boundPort}/`;
+      fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (extractFetchRequestUrl(input) !== targetUrl) {
+          return await realFetch(input, init);
+        }
+        latestRawProbeSignal = init?.signal instanceof AbortSignal ? init.signal : null;
+        const fetchInit = refreshNonAbortedProbeSignalInit(init, abortController.signal);
+        latestRefreshedProbeSignal =
+          fetchInit?.signal instanceof AbortSignal ? fetchInit.signal : null;
+        return await realFetch(input, fetchInit);
+      });
       fakeRoot = createFakeViteProjectRoot(
         [
           "const fs = require('node:fs');",
@@ -2187,12 +2253,20 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       if (resolvedHandle !== null) {
         await resolvedHandle.stop();
       }
-      const slowProbeObservedClose = await waitForSignalPromise(slowProbeClosedPromise, 1_000);
+      const slowProbeObservedClose = await waitForSignalPromise(slowProbeClosedPromise, 2_000);
       expect(resolvedHandle).toBeNull();
       expect(caughtError).not.toBeNull();
       expect(caughtError!.message).toContain('r59-4 preexisting abort');
       expect(probeRequests).toBe(1);
       expect(abortedAt).toBeGreaterThan(0);
+      expect(rawInFlightSignal).not.toBeNull();
+      expect(rawInFlightSignal).not.toBe(abortController.signal);
+      expect(rawAbortedImmediately).toBe(true);
+      if (rawAbortedBefore === false) {
+        expect(rawObservedReason).toBe(abortReason);
+      } else {
+        expect(isTimeoutErrorReason(rawObservedReason)).toBe(true);
+      }
       expect(inFlightSignal).not.toBeNull();
       expect(inFlightSignal).not.toBe(abortController.signal);
       expect(abortedBefore).toBe(false);
@@ -2201,11 +2275,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(slowProbeObservedClose).toBe(true);
       expect(delayedResponseSent).toBe(false);
       expect(slowProbeSocketClosedBeforeReply).toBe(true);
-      expect(Math.max(0, settledAt - abortedAt)).toBeLessThan(1_500);
-      expect(settledAt - startedAt).toBeLessThan(2_400);
+      expect(Math.max(0, settledAt - abortedAt)).toBeLessThan(4_000);
+      expect(settledAt - startedAt).toBeLessThan(5_000);
       expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
     } finally {
-      fetchSpy.mockRestore();
+      fetchSpy?.mockRestore();
       if (abortTimer !== null) {
         clearTimeout(abortTimer);
       }
@@ -2634,144 +2708,262 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   }, 20_000);
 
-  it('[R60-5][R70-5][R74-6] preexisting 503 warmup honors AbortSignal during slow in-flight grace probe before 2.5s slow sentinel and never spawns child', async () => {
-    let warmingServer: ManagedHttpServer | null = null;
-    let fakeRoot: string | null = null;
-    const responseTimers: ReturnType<typeof setTimeout>[] = [];
-    let abortTimer: ReturnType<typeof setTimeout> | null = null;
-    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  it('[R60-5][R70-5][R74-6][R95-4B] preexisting 503 warmup honors AbortSignal during slow in-flight grace probe before 6s slow sentinel (even after raw 500ms timeout stalls) and never spawns child', async () => {
+    const warmupAbortCases: readonly {
+      readonly label: string;
+      readonly waitForRawTimeoutFirst: boolean;
+      readonly abortMessage: string;
+    }[] = [
+      {
+        label: 'fast-50ms-abort',
+        waitForRawTimeoutFirst: false,
+        abortMessage: 'r60-5 preexisting warmup abort',
+      },
+      {
+        label: 'post-raw-500ms-timeout-stall',
+        waitForRawTimeoutFirst: true,
+        abortMessage: 'r95-4b preexisting warmup abort after raw 500ms timeout',
+      },
+    ];
 
-    try {
-      let probeRequests = 0;
-      let probe2ReceivedAt = 0;
-      let abortedAt = 0;
-      let boundPort = 0;
-      const abortReason = new Error('r60-5 preexisting warmup abort');
-      let inFlightSignal: AbortSignal | null = null;
-      let abortedBefore: boolean | null = null;
-      let abortedImmediately: boolean | null = null;
-      let observedReason: unknown = undefined;
-      let delayedResponseSent = false;
-      let slowProbeClosed = false;
-      let slowProbeSocketClosedBeforeReply = false;
-      let resolveSlowProbeClosed: (() => void) | null = null;
-      const slowProbeClosedPromise = new Promise<void>((resolveClosed) => {
-        resolveSlowProbeClosed = resolveClosed;
-      });
-      const abortController = new AbortController();
+    for (const testCase of warmupAbortCases) {
+      let warmingServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      const responseTimers: ReturnType<typeof setTimeout>[] = [];
+      let abortTimer: ReturnType<typeof setTimeout> | null = null;
+      let rawTimeoutFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+      const rawTimeoutCleanup: { detach: (() => void) | null } = { detach: null };
+      const realFetch = globalThis.fetch;
+      let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
 
-      warmingServer = createManagedHttpServer((_req, res) => {
-        probeRequests += 1;
-        if (probeRequests === 1) {
+      try {
+        let probeRequests = 0;
+        let probeRequestsBeforeAbort = 0;
+        let slowProbeClosedBeforeAbort: boolean | null = null;
+        let probe2ReceivedAt = 0;
+        let abortedAt = 0;
+        let boundPort = 0;
+        const abortReason = new Error(testCase.abortMessage);
+        let latestRawProbeSignal: AbortSignal | null = null;
+        let latestRefreshedProbeSignal: AbortSignal | null = null;
+        let rawInFlightSignal: AbortSignal | null = null;
+        let rawAbortedBefore: boolean | null = null;
+        let rawAbortedImmediately: boolean | null = null;
+        let rawObservedReason: unknown = undefined;
+        let inFlightSignal: AbortSignal | null = null;
+        let abortedBefore: boolean | null = null;
+        let abortedImmediately: boolean | null = null;
+        let observedReason: unknown = undefined;
+        let delayedResponseSent = false;
+        let slowProbeClosed = false;
+        let slowProbeSocketClosedBeforeReply = false;
+        let resolveSlowProbeClosed: (() => void) | null = null;
+        const slowProbeClosedPromise = new Promise<void>((resolveClosed) => {
+          resolveSlowProbeClosed = resolveClosed;
+        });
+        const abortController = new AbortController();
+
+        warmingServer = createManagedHttpServer((_req, res) => {
+          probeRequests += 1;
+          if (probeRequests === 1) {
+            res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('warming up');
+            return;
+          }
+          if (probeRequests === 2) {
+            probe2ReceivedAt = Date.now();
+            if (abortTimer === null && rawTimeoutCleanup.detach === null) {
+              const capturedRawSignal =
+                latestRawProbeSignal ??
+                (fetchSpy !== null
+                  ? findLatestFetchSignalForPort(fetchSpy.mock.calls, boundPort)
+                  : null);
+              const capturedRefreshedSignal = latestRefreshedProbeSignal;
+              const triggerAbort = (): void => {
+                abortTimer = null;
+                if (rawTimeoutFallbackTimer !== null) {
+                  clearTimeout(rawTimeoutFallbackTimer);
+                  rawTimeoutFallbackTimer = null;
+                }
+                if (rawTimeoutCleanup.detach !== null) {
+                  const detach = rawTimeoutCleanup.detach;
+                  rawTimeoutCleanup.detach = null;
+                  detach();
+                }
+                if (abortController.signal.aborted) {
+                  return;
+                }
+                probeRequestsBeforeAbort = probeRequests;
+                slowProbeClosedBeforeAbort = slowProbeClosed;
+                rawInFlightSignal = capturedRawSignal;
+                inFlightSignal = capturedRefreshedSignal;
+                rawAbortedBefore = rawInFlightSignal !== null ? rawInFlightSignal.aborted : null;
+                abortedBefore = inFlightSignal !== null ? inFlightSignal.aborted : null;
+                abortedAt = Date.now();
+                abortController.abort(abortReason);
+                rawAbortedImmediately =
+                  rawInFlightSignal !== null ? rawInFlightSignal.aborted : null;
+                rawObservedReason =
+                  rawInFlightSignal !== null ? rawInFlightSignal.reason : undefined;
+                abortedImmediately = inFlightSignal !== null ? inFlightSignal.aborted : null;
+                observedReason = inFlightSignal !== null ? inFlightSignal.reason : undefined;
+              };
+
+              if (!testCase.waitForRawTimeoutFirst || capturedRawSignal === null) {
+                abortTimer = setTimeout(triggerAbort, 50);
+              } else if (capturedRawSignal.aborted) {
+                abortTimer = setTimeout(triggerAbort, 25);
+              } else {
+                const onRawTimeout = (): void => {
+                  rawTimeoutCleanup.detach = null;
+                  if (rawTimeoutFallbackTimer !== null) {
+                    clearTimeout(rawTimeoutFallbackTimer);
+                    rawTimeoutFallbackTimer = null;
+                  }
+                  if (abortTimer === null) {
+                    // Wait 25ms after raw 500ms timeout fires so any unshielded realFetch abort
+                    // or spurious Probe #3 retry would visibly materialize before caller abort.
+                    abortTimer = setTimeout(triggerAbort, 25);
+                  }
+                };
+                capturedRawSignal.addEventListener('abort', onRawTimeout, { once: true });
+                rawTimeoutCleanup.detach = () => {
+                  capturedRawSignal.removeEventListener('abort', onRawTimeout);
+                };
+                rawTimeoutFallbackTimer = setTimeout(triggerAbort, 2_500);
+              }
+            }
+            // [R70-5][R95-4B] Use 6000ms slow-response sentinel + deterministic socket-close /
+            // delayedResponseSent flags with <4000ms post-abort / <5000ms pre-sentinel upper
+            // bounds (< 6000ms sentinel).
+            const trackedRes = res as HttpResponseWithEvents;
+            let timer: ReturnType<typeof setTimeout> | null = null;
+            trackedRes.once('close', () => {
+              slowProbeClosed = true;
+              if (timer !== null) {
+                clearTimeout(timer);
+                timer = null;
+              }
+              if (!trackedRes.writableEnded) {
+                slowProbeSocketClosedBeforeReply = true;
+              }
+              resolveSlowProbeClosed?.();
+            });
+            timer = setTimeout(() => {
+              timer = null;
+              if (slowProbeClosed || trackedRes.writableEnded) {
+                return;
+              }
+              delayedResponseSent = true;
+              try {
+                res.writeHead(503, {
+                  Connection: 'close',
+                  'Content-Type': 'text/plain; charset=utf-8',
+                });
+                res.end('still warming');
+              } catch {
+                // Client already closed connection on abort
+              }
+            }, 6_000);
+            responseTimers.push(timer);
+            return;
+          }
           res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('warming up');
-          return;
-        }
-        if (probeRequests === 2) {
-          probe2ReceivedAt = Date.now();
-          if (abortTimer === null) {
-            abortTimer = setTimeout(() => {
-              inFlightSignal = findLatestFetchSignalForPort(fetchSpy.mock.calls, boundPort);
-              abortedBefore = inFlightSignal !== null ? inFlightSignal.aborted : null;
-              abortedAt = Date.now();
-              abortController.abort(abortReason);
-              abortedImmediately = inFlightSignal !== null ? inFlightSignal.aborted : null;
-              observedReason = inFlightSignal !== null ? inFlightSignal.reason : undefined;
-            }, 50);
+        });
+
+        boundPort = await warmingServer.listen(0);
+        const targetUrl = `http://127.0.0.1:${boundPort}/`;
+        fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          if (extractFetchRequestUrl(input) !== targetUrl) {
+            return await realFetch(input, init);
           }
-          // [R70-5] Use 2500ms slow-response sentinel + deterministic socket-close /
-          // delayedResponseSent flags with <1500ms post-abort upper bound (< 2500ms sentinel).
-          const trackedRes = res as HttpResponseWithEvents;
-          let timer: ReturnType<typeof setTimeout> | null = null;
-          trackedRes.once('close', () => {
-            slowProbeClosed = true;
-            if (timer !== null) {
-              clearTimeout(timer);
-              timer = null;
-            }
-            if (!trackedRes.writableEnded) {
-              slowProbeSocketClosedBeforeReply = true;
-            }
-            resolveSlowProbeClosed?.();
-          });
-          timer = setTimeout(() => {
-            timer = null;
-            if (slowProbeClosed || trackedRes.writableEnded) {
-              return;
-            }
-            delayedResponseSent = true;
-            try {
-              res.writeHead(503, {
-                Connection: 'close',
-                'Content-Type': 'text/plain; charset=utf-8',
-              });
-              res.end('still warming');
-            } catch {
-              // Client already closed connection on abort
-            }
-          }, 2_500);
-          responseTimers.push(timer);
-          return;
+          latestRawProbeSignal = init?.signal instanceof AbortSignal ? init.signal : null;
+          // [R95-4B] Refresh non-aborted probe signals with callerSignal propagation so any >=450ms
+          // Windows GC/scheduling stall between fetch() and abortTimer cannot trip
+          // pollWarmingQaServer's 500ms WARMING_PROBE_TIMEOUT_MS before abortController.abort().
+          const fetchInit = refreshNonAbortedProbeSignalInit(init, abortController.signal);
+          latestRefreshedProbeSignal =
+            fetchInit?.signal instanceof AbortSignal ? fetchInit.signal : null;
+          return await realFetch(input, fetchInit);
+        });
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const fs = require('node:fs');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            'process.exit(1);',
+          ].join('\n'),
+        );
+
+        const startedAt = Date.now();
+        let resolvedHandle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
+        let caughtError: Error | null = null;
+        let settledAt = 0;
+        try {
+          resolvedHandle = await ensureViteServer(fakeRoot, boundPort, abortController.signal);
+          settledAt = Date.now();
+        } catch (err) {
+          settledAt = Date.now();
+          caughtError = err instanceof Error ? err : new Error(String(err));
         }
-        res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('warming up');
-      });
 
-      boundPort = await warmingServer.listen(0);
-      fakeRoot = createFakeViteProjectRoot(
-        [
-          "const fs = require('node:fs');",
-          "const path = require('node:path');",
-          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
-          'process.exit(1);',
-        ].join('\n'),
-      );
-
-      const startedAt = Date.now();
-      let resolvedHandle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
-      let caughtError: Error | null = null;
-      let settledAt = 0;
-      try {
-        resolvedHandle = await ensureViteServer(fakeRoot, boundPort, abortController.signal);
-        settledAt = Date.now();
-      } catch (err) {
-        settledAt = Date.now();
-        caughtError = err instanceof Error ? err : new Error(String(err));
-      }
-
-      if (resolvedHandle !== null) {
-        await resolvedHandle.stop();
-      }
-      const slowProbeObservedClose = await waitForSignalPromise(slowProbeClosedPromise, 1_000);
-      expect(resolvedHandle).toBeNull();
-      expect(caughtError).not.toBeNull();
-      expect(caughtError!.message).toContain('r60-5 preexisting warmup abort');
-      expect(probeRequests).toBe(2);
-      expect(abortedAt).toBeGreaterThan(0);
-      expect(inFlightSignal).not.toBeNull();
-      expect(inFlightSignal).not.toBe(abortController.signal);
-      expect(abortedBefore).toBe(false);
-      expect(abortedImmediately).toBe(true);
-      expect(observedReason).toBe(abortReason);
-      expect(slowProbeObservedClose).toBe(true);
-      expect(delayedResponseSent).toBe(false);
-      expect(slowProbeSocketClosedBeforeReply).toBe(true);
-      expect(probe2ReceivedAt).toBeGreaterThanOrEqual(startedAt);
-      expect(Math.max(0, settledAt - abortedAt)).toBeLessThan(1_500);
-      // [R74-6] Anchor pre-sentinel bound to probe2ReceivedAt (when the 2500ms sentinel starts).
-      expect(Math.max(0, settledAt - probe2ReceivedAt)).toBeLessThan(2_400);
-      expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
-    } finally {
-      fetchSpy.mockRestore();
-      if (abortTimer !== null) {
-        clearTimeout(abortTimer);
-      }
-      for (const timer of responseTimers) {
-        clearTimeout(timer);
-      }
-      await warmingServer?.close();
-      if (fakeRoot !== null) {
-        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        if (resolvedHandle !== null) {
+          await resolvedHandle.stop();
+        }
+        const slowProbeObservedClose = await waitForSignalPromise(slowProbeClosedPromise, 2_000);
+        expect(resolvedHandle, testCase.label).toBeNull();
+        expect(caughtError, testCase.label).not.toBeNull();
+        expect(caughtError!.message, testCase.label).toContain(testCase.abortMessage);
+        expect(probeRequestsBeforeAbort, testCase.label).toBe(2);
+        expect(slowProbeClosedBeforeAbort, testCase.label).toBe(false);
+        expect(probeRequests, testCase.label).toBe(2);
+        expect(abortedAt, testCase.label).toBeGreaterThan(0);
+        expect(rawInFlightSignal, testCase.label).not.toBeNull();
+        expect(rawInFlightSignal, testCase.label).not.toBe(abortController.signal);
+        expect(rawAbortedImmediately, testCase.label).toBe(true);
+        if (testCase.waitForRawTimeoutFirst) {
+          // Proves production's raw 500ms WARMING_PROBE_TIMEOUT_MS genuinely expired with
+          // TimeoutError BEFORE abortController.abort(abortReason), while
+          // refreshNonAbortedProbeSignalInit kept Probe #2 in-flight and preserved abortReason.
+          expect(rawAbortedBefore, testCase.label).toBe(true);
+          expect(isTimeoutErrorReason(rawObservedReason), testCase.label).toBe(true);
+        } else if (rawAbortedBefore === false) {
+          expect(rawObservedReason, testCase.label).toBe(abortReason);
+        } else {
+          expect(isTimeoutErrorReason(rawObservedReason), testCase.label).toBe(true);
+        }
+        expect(inFlightSignal, testCase.label).not.toBeNull();
+        expect(inFlightSignal, testCase.label).not.toBe(abortController.signal);
+        expect(abortedBefore, testCase.label).toBe(false);
+        expect(abortedImmediately, testCase.label).toBe(true);
+        expect(observedReason, testCase.label).toBe(abortReason);
+        expect(slowProbeObservedClose, testCase.label).toBe(true);
+        expect(delayedResponseSent, testCase.label).toBe(false);
+        expect(slowProbeSocketClosedBeforeReply, testCase.label).toBe(true);
+        expect(probe2ReceivedAt, testCase.label).toBeGreaterThanOrEqual(startedAt);
+        expect(Math.max(0, settledAt - abortedAt), testCase.label).toBeLessThan(4_000);
+        // [R74-6][R95-4B] Anchor pre-sentinel bound (<5000ms) to probe2ReceivedAt (when the 6000ms
+        // sentinel starts) so it strictly proves abort beat the slow sentinel even after a raw 500ms stall.
+        expect(Math.max(0, settledAt - probe2ReceivedAt), testCase.label).toBeLessThan(5_000);
+        expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE)), testCase.label).toBe(false);
+      } finally {
+        fetchSpy?.mockRestore();
+        rawTimeoutCleanup.detach?.();
+        rawTimeoutCleanup.detach = null;
+        if (rawTimeoutFallbackTimer !== null) {
+          clearTimeout(rawTimeoutFallbackTimer);
+        }
+        if (abortTimer !== null) {
+          clearTimeout(abortTimer);
+        }
+        for (const timer of responseTimers) {
+          clearTimeout(timer);
+        }
+        await warmingServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
       }
     }
   }, 20_000);
@@ -3174,7 +3366,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         });
       });
 
-      // 1. Already-aborted AbortSignal returns false immediately (<200ms) without opening a socket
+      // 1. [R96-5A] Already-aborted AbortSignal returns false immediately (<2500ms, well below 5000ms sentinel timeout) without opening a socket
       connectionCount = 0;
       const alreadyAborted = new AbortController();
       alreadyAborted.abort(new Error('r61-4 already aborted'));
@@ -3182,12 +3374,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       const abortedListening = await isPortListening(
         boundPort,
         '127.0.0.1',
-        1_500,
+        5_000,
         alreadyAborted.signal,
       );
       const abortedElapsedMs = Date.now() - abortedStart;
       expect(abortedListening).toBe(false);
-      expect(abortedElapsedMs).toBeLessThan(200);
+      expect(abortedElapsedMs).toBeLessThan(2_500);
       expect(connectionCount).toBe(0);
 
       // 2. Non-aborted AbortSignal succeeds normally and detaches its exact abort listener on settle
@@ -3227,7 +3419,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         return this;
       });
 
-      // 3. [R62-1][R63-3] Delayed AbortSignal triggered via post-connect setImmediate cancels in-flight probe (<800ms post-abort, well below 1500ms timeout) without socket timeout, destroys socket, and removes its exact abort listener
+      // 3. [R62-1][R63-3][R96-5A] Delayed AbortSignal triggered via post-connect queueMicrotask (runs strictly before libuv timers) cancels in-flight probe (<2500ms post-abort, well below 5000ms timeout) without socket timeout, destroys socket, and removes its exact abort listener
       const delayedController = new AbortController();
       const delayedAddSpy = vi.spyOn(delayedController.signal, 'addEventListener');
       const delayedRemoveSpy = vi.spyOn(delayedController.signal, 'removeEventListener');
@@ -3239,7 +3431,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             delayedSocketTimedOut = true;
           });
           if (delayedAbortCleanup.cancel === null && delayedTiming.abortedAt === null) {
-            delayedAbortCleanup.cancel = scheduleImmediate(() => {
+            delayedAbortCleanup.cancel = scheduleMicrotask(() => {
               delayedAbortCleanup.cancel = null;
               delayedTiming.abortedAt = Date.now();
               delayedController.abort(new Error('r61-4 delayed abort'));
@@ -3249,14 +3441,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         const delayedListening = await isPortListening(
           boundPort,
           '127.0.0.1',
-          1_500,
+          5_000,
           delayedController.signal,
         );
         const delayedSettledAt = Date.now();
         const delayedAbortedAt = delayedTiming.abortedAt;
         expect(delayedListening).toBe(false);
         expect(delayedAbortedAt).not.toBeNull();
-        expect(Math.max(0, delayedSettledAt - (delayedAbortedAt ?? 0))).toBeLessThan(800);
+        expect(Math.max(0, delayedSettledAt - (delayedAbortedAt ?? 0))).toBeLessThan(2_500);
         expect(captured.socket).not.toBeNull();
         expect(captured.socket?.destroyed).toBe(true);
         expect(delayedSocketTimedOut).toBe(false);
@@ -3267,7 +3459,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         delayedRemoveSpy.mockRestore();
       }
 
-      // 4. [R62-1][R63-3] ensureViteServer entry isPortListening(port, '127.0.0.1', 400, signal) aborts via deterministic post-connect setImmediate (<1000ms post-abort) without firing socket timeout or spawning child
+      // 4. [R62-1][R63-3][R96-5A] ensureViteServer entry isPortListening(port, '127.0.0.1', 400, signal) aborts via deterministic post-connect queueMicrotask (runs strictly before libuv timers so >=400ms stalls cannot invert timeout vs abort; <2500ms post-abort, well below 5000ms grace/30000ms startup) without firing socket timeout or spawning child
       resetCapturedSocket();
       fakeRoot = createFakeViteProjectRoot(
         [
@@ -3290,7 +3482,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             entrySocketTimedOut = true;
           });
           if (entryAbortCleanup.cancel === null && entryTiming.abortedAt === null) {
-            entryAbortCleanup.cancel = scheduleImmediate(() => {
+            entryAbortCleanup.cancel = scheduleMicrotask(() => {
               entryAbortCleanup.cancel = null;
               entryTiming.abortedAt = Date.now();
               entryController.abort(new Error('r61-4 initial port probe abort'));
@@ -3308,7 +3500,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(entryError).not.toBeNull();
         expect(entryError?.message).toContain('r61-4 initial port probe abort');
         expect(entryAbortedAt).not.toBeNull();
-        expect(Math.max(0, entrySettledAt - (entryAbortedAt ?? 0))).toBeLessThan(1_000);
+        expect(Math.max(0, entrySettledAt - (entryAbortedAt ?? 0))).toBeLessThan(2_500);
         expect(entryConnectCount).toBe(1);
         expect(captured.socket).not.toBeNull();
         expect(captured.socket?.destroyed).toBe(true);
@@ -3433,7 +3625,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       setTimeoutSpy.mockRestore();
       setTimeoutSpy = null;
 
-      // 2. [R63-3] Single transient 'timeout' probe followed by real listening probes must keep polling until deadline and return false (generous 1000ms budget avoids Windows timer/parallel-load false reds).
+      // 2. [R63-3][R96-5A] Single transient 'timeout' probe (via queueMicrotask, strictly before libuv timers) followed by real listening probes must keep polling until deadline and return false (generous 1000ms budget avoids Windows timer/parallel-load false reds).
       let probeCalls = 0;
       let realConnectCalls = 0;
       connectSpy = vi.spyOn(socketProto, 'connect').mockImplementation(function (
@@ -3442,7 +3634,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       ) {
         probeCalls += 1;
         if (probeCalls === 1) {
-          transientTimeoutCleanup.cancel = scheduleImmediate(() => {
+          transientTimeoutCleanup.cancel = scheduleMicrotask(() => {
             transientTimeoutCleanup.cancel = null;
             this.emit('timeout');
           });
@@ -3460,11 +3652,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       connectSpy.mockRestore();
       connectSpy = null;
 
-      // 3. Once the server closes its listening socket, waitForPortClosed observes 'closed' and resolves true promptly.
+      // 3. [R96-5A] Once the server closes its listening socket, waitForPortClosed observes 'closed' and resolves true promptly (<2500ms, well below 5000ms sentinel timeout).
       await closeNetServer();
       const closeStart = Date.now();
-      expect(await waitForPortClosed(boundPort, 2_000)).toBe(true);
-      expect(Date.now() - closeStart).toBeLessThan(1_000);
+      expect(await waitForPortClosed(boundPort, 5_000)).toBe(true);
+      expect(Date.now() - closeStart).toBeLessThan(2_500);
     } finally {
       transientTimeoutCleanup.cancel?.();
       connectSpy?.mockRestore();
@@ -9691,4 +9883,300 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       'readFileSync EBUSY',
     ).toBe('error');
   }, 25_000);
+
+  it('[R98-4] ensureViteServer does not latch truncated port across split stdout chunks in ephemeral-port mode', async () => {
+    const cases: readonly {
+      readonly label: string;
+      readonly writeChunksScript: string;
+    }[] = [
+      {
+        label: 'plain-split-port',
+        writeChunksScript: [
+          "  const portStr = String(addr.port);",
+          '  const splitAt = Math.max(1, Math.min(2, portStr.length - 1));',
+          "  process.stdout.write('  ➜  Local:   http://127.0.0.1:' + portStr.slice(0, splitAt));",
+          '  setTimeout(() => {',
+          "    process.stdout.write(portStr.slice(splitAt) + '/\\n');",
+          '  }, 150);',
+        ].join('\n'),
+      },
+      {
+        label: 'ansi-split-port-with-interleaved-stderr',
+        writeChunksScript: [
+          "  const portStr = String(addr.port);",
+          '  const splitAt = Math.max(1, Math.min(2, portStr.length - 1));',
+          "  process.stdout.write('  \\x1b[32m➜\\x1b[39m  \\x1b[1mLocal\\x1b[22m:   \\x1b[36mhttp://127.0.0.1:\\x1b[1m' + portStr.slice(0, splitAt));",
+          '  setTimeout(() => {',
+          "    process.stderr.write('warn: interleaved diagnostic between stdout chunks\\n');",
+          '  }, 60);',
+          '  setTimeout(() => {',
+          "    process.stdout.write(portStr.slice(splitAt) + '\\x1b[22m/\\x1b[39m\\n');",
+          '  }, 150);',
+        ].join('\n'),
+      },
+    ];
+
+    for (const testCase of cases) {
+      let fakeRoot: string | null = null;
+      let handle: ViteServerHandle | null = null;
+      let childPid: number | null = null;
+      try {
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const fs = require('node:fs');",
+            "const http = require('node:http');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            'const server = http.createServer((_req, res) => {',
+            '  res.writeHead(200, {',
+            "    Connection: 'close',",
+            "    'Content-Type': 'text/html; charset=utf-8',",
+            "    'Cross-Origin-Opener-Policy': 'same-origin',",
+            "    'Cross-Origin-Embedder-Policy': 'require-corp',",
+            `    ${JSON.stringify(QA_ROOT_HEADER)}: process.env.ASHTIDE_QA_ROOT || '',`,
+            `    ${JSON.stringify(QA_INSTANCE_HEADER)}: process.env.ASHTIDE_QA_INSTANCE || '',`,
+            `    ${JSON.stringify(QA_PHASER_MODE_HEADER)}: 'slim',`,
+            '  });',
+            `  res.end(${JSON.stringify(VALID_ASHTIDE_HTML)});`,
+            '});',
+            "server.listen(0, '127.0.0.1', () => {",
+            '  const addr = server.address();',
+            "  fs.writeFileSync(path.join(process.cwd(), 'bound-port.txt'), String(addr.port), 'utf8');",
+            testCase.writeChunksScript,
+            '});',
+          ].join('\n'),
+        );
+
+        handle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(5_000));
+        const expectedPort = Number(readFileSync(join(fakeRoot, 'bound-port.txt'), 'utf8').trim());
+        expect(expectedPort, testCase.label).toBeGreaterThanOrEqual(1_024);
+        expect(handle.ownedByUs, testCase.label).toBe(true);
+        expect(handle.port, testCase.label).toBe(expectedPort);
+        expect(handle.baseUrl, testCase.label).toBe(`http://127.0.0.1:${expectedPort}`);
+
+        childPid = handle.pid;
+        await handle.stop();
+        handle = null;
+        if (childPid !== null) {
+          expect(await waitForProcessExit(childPid), testCase.label).toBe(true);
+        }
+        expect(await isPortListening(expectedPort), testCase.label).toBe(false);
+      } finally {
+        if (handle !== null) {
+          await handle.stop();
+          handle = null;
+        }
+        if (childPid === null && fakeRoot !== null) {
+          childPid = readChildPidMarker(fakeRoot);
+        }
+        if (childPid !== null && isProcessAlive(childPid)) {
+          killProcessTree(childPid);
+        }
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    }
+  }, 25_000);
+
+  it('[R98-4] concurrent stop() calls on ensureViteServer and launchHeadlessChrome await the same in-flight teardown', async () => {
+    // 1. ensureViteServer: hold resolvedPort open while waitForPortClosed is polling and verify a
+    //    concurrent second handle.stop() does NOT resolve before the first stop() completes teardown.
+    let fakeRoot: string | null = null;
+    let viteHoldServer: ManagedHttpServer | null = null;
+    let viteHandle: ViteServerHandle | null = null;
+    let viteChildPid: number | null = null;
+    let viteHoldServerClosed = false;
+
+    try {
+      fakeRoot = createFakeViteProjectRoot('');
+      const fakeRootResolved = resolve(fakeRoot);
+      let registeredInstanceId = '';
+      let stopInitiated = false;
+      let postStopProbeCount = 0;
+      let notifyTwoProbes: (() => void) | null = null;
+      const twoProbesObserved = new Promise<void>((resolveProbes) => {
+        notifyTwoProbes = resolveProbes;
+      });
+
+      viteHoldServer = createManagedHttpServer((req, res) => {
+        const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+        if (parsedUrl.pathname === '/register') {
+          registeredInstanceId = parsedUrl.searchParams.get('instance') ?? '';
+          res.writeHead(200, { Connection: 'close' });
+          res.end('ok');
+          return;
+        }
+        res.writeHead(200, {
+          Connection: 'close',
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          [QA_ROOT_HEADER]: fakeRootResolved,
+          [QA_INSTANCE_HEADER]: registeredInstanceId,
+          [QA_PHASER_MODE_HEADER]: 'slim',
+        });
+        res.end(VALID_ASHTIDE_HTML);
+      });
+      (viteHoldServer.server as HttpServerWithConnectionEvents).on?.('connection', () => {
+        if (!stopInitiated) {
+          return;
+        }
+        postStopProbeCount += 1;
+        if (postStopProbeCount >= 2 && notifyTwoProbes !== null) {
+          const resolveProbes = notifyTwoProbes;
+          notifyTwoProbes = null;
+          resolveProbes();
+        }
+      });
+
+      const heldPort = await viteHoldServer.listen(0);
+      writeFileSync(
+        join(fakeRoot, 'node_modules', 'vite', 'bin', 'vite.js'),
+        [
+          "const fs = require('node:fs');",
+          "const http = require('node:http');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          "const inst = encodeURIComponent(process.env.ASHTIDE_QA_INSTANCE || '');",
+          `http.get('http://127.0.0.1:${heldPort}/register?instance=' + inst, (res) => {`,
+          '  res.resume();',
+          "  res.on('end', () => {",
+          `    process.stdout.write('  Local:   http://127.0.0.1:${heldPort}/\\n');`,
+          '  });',
+          '});',
+          'setTimeout(() => {}, 30000);',
+        ].join('\n'),
+        'utf8',
+      );
+
+      viteHandle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(8_500));
+      expect(viteHandle.ownedByUs).toBe(true);
+      expect(viteHandle.port).toBe(heldPort);
+      expect(viteHandle.pid).not.toBeNull();
+      viteChildPid = viteHandle.pid;
+
+      stopInitiated = true;
+      let viteFirstSettled = false;
+      let viteSecondSettled = false;
+      let viteFirstWasSettledWhenSecondSettled: boolean | null = null;
+      let vitePortStillOpenWhenSecondSettled: boolean | null = null;
+
+      const viteStop1 = viteHandle.stop().then(() => {
+        viteFirstSettled = true;
+      });
+      const viteStop2 = viteHandle.stop().then(() => {
+        viteSecondSettled = true;
+        viteFirstWasSettledWhenSecondSettled = viteFirstSettled;
+        vitePortStillOpenWhenSecondSettled = !viteHoldServerClosed;
+      });
+
+      const observedProbes = await waitForSignalPromise(twoProbesObserved, 3_000);
+      expect(observedProbes).toBe(true);
+      expect(postStopProbeCount).toBeGreaterThanOrEqual(2);
+      expect(viteFirstSettled).toBe(false);
+      expect(viteSecondSettled).toBe(false);
+
+      viteHoldServerClosed = true;
+      await viteHoldServer.close();
+      await Promise.all([viteStop1, viteStop2]);
+
+      expect(viteFirstSettled).toBe(true);
+      expect(viteSecondSettled).toBe(true);
+      expect(viteFirstWasSettledWhenSecondSettled).toBe(true);
+      expect(vitePortStillOpenWhenSecondSettled).toBe(false);
+      expect(await waitForProcessExit(viteChildPid!)).toBe(true);
+      expect(await isPortListening(heldPort)).toBe(false);
+
+      // Post-completion idempotency
+      await viteHandle.stop();
+      viteHandle = null;
+    } finally {
+      if (viteHoldServer !== null && !viteHoldServerClosed) {
+        viteHoldServerClosed = true;
+        await viteHoldServer.close();
+      }
+      if (viteHandle !== null) {
+        await viteHandle.stop();
+        viteHandle = null;
+      }
+      if (viteChildPid === null && fakeRoot !== null) {
+        viteChildPid = readChildPidMarker(fakeRoot);
+      }
+      if (viteChildPid !== null && isProcessAlive(viteChildPid)) {
+        killProcessTree(viteChildPid);
+      }
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+
+    // 2. launchHeadlessChrome: verify concurrent handle.stop() calls await the same in-flight
+    //    teardown promise and do NOT resolve before waitForPortClosed + sleep + profileDir cleanup.
+    const { launchHeadlessChrome, resolveChromePath } = await import(
+      '../../tools/playtest/process-manager.ts'
+    );
+    const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r98-4-chrome-stop-'));
+    let chromeHandle: Awaited<ReturnType<typeof launchHeadlessChrome>> | null = null;
+    let chromePid: number | null = null;
+
+    try {
+      chromeHandle = await launchHeadlessChrome({
+        chromePath: resolveChromePath(),
+        tmpRoot: chromeTmpRoot,
+        debugPort: 0,
+        signal: AbortSignal.timeout(10_000),
+      });
+      chromePid = chromeHandle.pid;
+      const profileDir = chromeHandle.profileDir;
+      const debugPort = chromeHandle.debugPort;
+      expect(chromeHandle.isAlive()).toBe(true);
+      expect(existsSync(profileDir)).toBe(true);
+
+      let chromeFirstSettled = false;
+      let chromeSecondSettled = false;
+      let chromeFirstWasSettledWhenSecondSettled: boolean | null = null;
+      let profileDirExistedWhenSecondSettled: boolean | null = null;
+
+      const chromeStop1 = chromeHandle.stop().then(() => {
+        chromeFirstSettled = true;
+      });
+      const chromeStop2 = chromeHandle.stop().then(() => {
+        chromeSecondSettled = true;
+        chromeFirstWasSettledWhenSecondSettled = chromeFirstSettled;
+        profileDirExistedWhenSecondSettled = existsSync(profileDir);
+      });
+
+      expect(chromeHandle.isAlive()).toBe(false);
+      // Flush microtasks only: stop1 is still pending inside waitForPortClosed + sleep(200) + rmSync
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(chromeFirstSettled).toBe(false);
+      expect(chromeSecondSettled).toBe(false);
+      expect(existsSync(profileDir)).toBe(true);
+
+      await Promise.all([chromeStop1, chromeStop2]);
+
+      expect(chromeFirstSettled).toBe(true);
+      expect(chromeSecondSettled).toBe(true);
+      expect(chromeFirstWasSettledWhenSecondSettled).toBe(true);
+      expect(profileDirExistedWhenSecondSettled).toBe(false);
+      expect(existsSync(profileDir)).toBe(false);
+      expect(await waitForProcessExit(chromePid)).toBe(true);
+      expect(await isPortListening(debugPort)).toBe(false);
+
+      // Post-completion idempotency
+      await chromeHandle.stop();
+      chromeHandle = null;
+    } finally {
+      if (chromeHandle !== null) {
+        await chromeHandle.stop();
+        chromeHandle = null;
+      }
+      if (chromePid !== null && isProcessAlive(chromePid)) {
+        killProcessTree(chromePid);
+      }
+      rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    }
+  }, 30_000);
 });

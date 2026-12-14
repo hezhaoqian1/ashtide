@@ -277,6 +277,7 @@ import {
 } from '../render/combatTelegraphCollector.ts';
 import {
   DEFAULT_ACCESSIBILITY,
+  MAX_SAFE_VISUAL_TIME_MS,
   computeDamageNumberHandoffMs,
   sanitizeCooldownDtMs,
   type AccessibilitySettings,
@@ -968,6 +969,18 @@ const WORLD_PROJECTILE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
 });
 // Exact breach_scatter primary diamond Pass-1 rear backing extend matching turretVisuals.ts (zero-GC)
 const SCATTER_DIAMOND_BACK_EXTEND_PX = (1.2 * Math.hypot(0.95, 0.85)) / 0.85;
+// [M5-14 + R36 + R37] Mawbore tick-0..tick+3 5-pellet flared-mouth M-chevron separation (render-only, zero sim edits, zero GC):
+// Staggers inner-flank pellets (±4.75°) forward via a symmetric M-chevron peak (+26px at |sin| = 0.092) fading gently over
+// clearStart + 74 (~119px, where natural sim spread clears diamond width so tick+0/+1/+2/+3 never re-fuse), paired with
+// algebraically coupled rational lateral spread ((40 - vChevronBase * slopeRatio) * signedAimSin, LMAX = 24px) fading over
+// clearStart + 44 (<= 92.7px < 95px for 0°/±18° m5-10 handoff). Because vChevronBase cancels identically in d|renderLat|/dfwd,
+// ALL pellets stay seated inside mawbore's flared ±13.5px mouth (<= ~9.6px) and expand strictly monotonically outward everywhere.
+const SCATTER_MOUTH_LAT_BUDGET_PX = 40;
+const SCATTER_MOUTH_LAT_MAX_PX = 24;
+const SCATTER_M_CHEVRON_MAX_PX = 26;
+const SCATTER_M_CHEVRON_MID_SIN = 0.092;
+const SCATTER_HANDOFF_DELTA_PX = 44;
+const SCATTER_M_CHEVRON_HANDOFF_DELTA_PX = 74;
 // Boss entrance corridor damage-number exclusion half-width (clears ±54px orange corridor + 4px rail stroke)
 const BOSS_CORRIDOR_DAMAGE_HALF_W = 58;
 const BOSS_CORRIDOR_DAMAGE_MAX_Y = 584;
@@ -1349,10 +1362,360 @@ function collectActiveSameArchetypePartnerNames(
   }
 }
 
-const CJK_NO_LINE_START = /^[，。、；：！？）》】」%°]$/;
+const CJK_NO_LINE_START = /^[，。、；：！？）》】」%°…]$/;
 const CJK_NO_LINE_END = /^[（《【「]$/;
 const CJK_WRAP_TOKEN_RE = /[A-Za-z0-9+\-.%°]+| |./gu;
+const CJK_SEMANTIC_BREAK_END_RE = /[·，；、：/）。！？】》」]$/;
+const CJK_AVOID_ORPHAN_LINE_START_RE = /^[·/，。、；：！？）》】」%°…]/;
+const CJK_ORPHAN_MAX_VISIBLE_CHARS = 2;
+const CJK_ORPHAN_MIN_WIDTH_PX = 24;
+const CJK_ORPHAN_REBALANCE_MAX_SCAN = 128;
 const CJK_WRAP_CACHE_MAX_ENTRIES = 256;
+
+function countCjkVisibleCodePoints(segment: string): number {
+  let count = 0;
+  for (let i = 0; i < segment.length; i += 1) {
+    const code = segment.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < segment.length) {
+      const next = segment.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+      }
+    }
+    if (code !== 32 && code !== 9) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function joinCjkTokensTrimmed(tokens: readonly string[], start: number, end: number): string {
+  let s = start;
+  let e = end;
+  while (s < e && tokens[s] === ' ') {
+    s += 1;
+  }
+  while (e > s && tokens[e - 1] === ' ') {
+    e -= 1;
+  }
+  let out = '';
+  for (let i = s; i < e; i += 1) {
+    out += tokens[i]!;
+  }
+  return out;
+}
+
+/**
+ * Pure deterministic CJK-aware text wrapper with trailing orphan-line prevention.
+ * Preserves atomic ASCII runs, UTF-16 surrogate pairs, and CJK line-start/end rules,
+ * and rebalances trailing `<= 2`-char or `< 24px` orphan lines across the penultimate
+ * and final lines without ever increasing total line count or overflowing `maxWidth`.
+ */
+export function wrapCjkTextPreventingOrphans(
+  text: string,
+  maxWidth: number,
+  measureWidth: (segment: string) => number,
+): string {
+  if (typeof text !== 'string' || text.length === 0) {
+    return '';
+  }
+  if (!Number.isFinite(maxWidth) || maxWidth <= 0 || typeof measureWidth !== 'function') {
+    return text;
+  }
+
+  const paragraphs = text.split(/\r\n|\r|\n/);
+  const wrappedParagraphs: string[] = [];
+
+  for (let p = 0; p < paragraphs.length; p += 1) {
+    const paragraph = paragraphs[p]!.replace(/ +/g, ' ').trim();
+    if (paragraph.length === 0) {
+      wrappedParagraphs.push('');
+      continue;
+    }
+
+    const fullWidth = measureWidth(paragraph);
+    if (!Number.isFinite(fullWidth) || fullWidth < 0 || fullWidth <= maxWidth) {
+      wrappedParagraphs.push(paragraph);
+      continue;
+    }
+
+    // Tokenize keeping ASCII runs (e.g. "1.12x", "+30%", "-1", "12°") and surrogate pairs atomic
+    const rawTokens = paragraph.match(CJK_WRAP_TOKEN_RE) ?? [paragraph];
+    const tokens: string[] = [];
+    for (let i = 0; i < rawTokens.length; i += 1) {
+      const tok = rawTokens[i]!;
+      if (CJK_NO_LINE_START.test(tok) && tokens.length > 0 && tokens[tokens.length - 1] !== ' ') {
+        tokens[tokens.length - 1] += tok;
+      } else if (CJK_NO_LINE_END.test(tok) && i + 1 < rawTokens.length) {
+        let glued = tok;
+        while (i + 1 < rawTokens.length && CJK_NO_LINE_END.test(rawTokens[i + 1]!)) {
+          i += 1;
+          glued += rawTokens[i]!;
+        }
+        if (i + 1 < rawTokens.length) {
+          i += 1;
+          glued += rawTokens[i]!;
+        }
+        tokens.push(glued);
+      } else {
+        tokens.push(tok);
+      }
+    }
+
+    const lineStarts: number[] = [];
+    const lineEnds: number[] = [];
+    let curStart = -1;
+    let curText = '';
+    let invalidMeasure = false;
+
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i]!;
+      if (curStart < 0 && tok === ' ') {
+        continue;
+      }
+      const candidate = curText + tok;
+      const measuredWidth = curStart < 0 ? 0 : measureWidth(candidate);
+      if (curStart >= 0 && (!Number.isFinite(measuredWidth) || measuredWidth < 0)) {
+        invalidMeasure = true;
+        break;
+      }
+      if (curStart < 0 || measuredWidth <= maxWidth) {
+        if (curStart < 0) {
+          curStart = i;
+        }
+        curText = candidate;
+      } else {
+        let endIdx = i;
+        while (endIdx > curStart && tokens[endIdx - 1] === ' ') {
+          endIdx -= 1;
+        }
+        lineStarts.push(curStart);
+        lineEnds.push(endIdx);
+        if (tok === ' ') {
+          curStart = -1;
+          curText = '';
+        } else {
+          curStart = i;
+          curText = tok;
+        }
+      }
+    }
+
+    if (invalidMeasure) {
+      wrappedParagraphs.push(paragraph);
+      continue;
+    }
+
+    if (curStart >= 0) {
+      let endIdx = tokens.length;
+      while (endIdx > curStart && tokens[endIdx - 1] === ' ') {
+        endIdx -= 1;
+      }
+      if (endIdx > curStart) {
+        lineStarts.push(curStart);
+        lineEnds.push(endIdx);
+      }
+    }
+
+    const lines: string[] = [];
+    for (let l = 0; l < lineStarts.length; l += 1) {
+      lines.push(joinCjkTokensTrimmed(tokens, lineStarts[l]!, lineEnds[l]!));
+    }
+
+    // Rebalance trailing orphan line (<= 2 visible chars or < 24px narrow stub)
+    // strictly across the last two lines so line count never increases and every line stays <= maxWidth.
+    if (lines.length >= 2) {
+      const lastIdx = lines.length - 1;
+      const prevIdx = lastIdx - 1;
+      const origLast = lines[lastIdx]!;
+      const origLastChars = countCjkVisibleCodePoints(origLast);
+      const origLastW = measureWidth(origLast);
+      const isNarrowOrphan =
+        Number.isFinite(origLastW) &&
+        origLastW >= 0 &&
+        origLastW < CJK_ORPHAN_MIN_WIDTH_PX &&
+        origLastW < maxWidth * 0.2;
+      const startsWithSlash = origLast.charCodeAt(0) === 47;
+
+      if (
+        origLastChars > 0 &&
+        (origLastChars <= CJK_ORPHAN_MAX_VISIBLE_CHARS || isNarrowOrphan || startsWithSlash)
+      ) {
+        const prevStart = lineStarts[prevIdx]!;
+        const lastStart = lineStarts[lastIdx]!;
+        const lastEnd = lineEnds[lastIdx]!;
+        const minSplit = Math.max(prevStart, lastStart - CJK_ORPHAN_REBALANCE_MAX_SCAN);
+        const minTargetChars = origLastChars === 1 ? 2 : 3;
+        const minTargetWidth = isNarrowOrphan
+          ? Math.min(CJK_ORPHAN_MIN_WIDTH_PX, maxWidth * 0.5)
+          : 0;
+        const minPrevWidth = maxWidth * 0.4;
+
+        let chosenPrev: string | null = null;
+        let chosenLast: string | null = null;
+
+        // Pass 1: Nearest preceding semantic clause/list boundary (· ， ； 、 ： / ） 。 ！ ？ 】 》 」)
+        for (let split = lastStart - 1; split > minSplit; split -= 1) {
+          const boundaryTok = tokens[split - 1]!;
+          if (!CJK_SEMANTIC_BREAK_END_RE.test(boundaryTok)) {
+            continue;
+          }
+          let firstLastIdx = split;
+          while (firstLastIdx < lastEnd && tokens[firstLastIdx] === ' ') {
+            firstLastIdx += 1;
+          }
+          if (
+            firstLastIdx >= lastEnd ||
+            CJK_AVOID_ORPHAN_LINE_START_RE.test(tokens[firstLastIdx]!)
+          ) {
+            continue;
+          }
+          const candPrev = joinCjkTokensTrimmed(tokens, prevStart, split);
+          const candLast = joinCjkTokensTrimmed(tokens, split, lastEnd);
+          if (candPrev.length === 0 || candLast.length === 0) {
+            continue;
+          }
+          if (CJK_AVOID_ORPHAN_LINE_START_RE.test(candLast)) {
+            continue;
+          }
+          if (countCjkVisibleCodePoints(candLast) < minTargetChars) {
+            continue;
+          }
+          if (countCjkVisibleCodePoints(candPrev) < 2) {
+            break;
+          }
+          const candLastW = measureWidth(candLast);
+          if (!Number.isFinite(candLastW) || candLastW < 0 || candLastW > maxWidth) {
+            break;
+          }
+          if (candLastW < minTargetWidth) {
+            continue;
+          }
+          const candPrevW = measureWidth(candPrev);
+          if (!Number.isFinite(candPrevW) || candPrevW < minPrevWidth) {
+            break;
+          }
+          if (candPrevW > maxWidth) {
+            continue;
+          }
+          chosenPrev = candPrev;
+          chosenLast = candLast;
+          break;
+        }
+
+        // Pass 2: Nearest preceding whitespace boundary (keeps number+unit or word pairs intact)
+        if (chosenPrev === null) {
+          for (let split = lastStart - 1; split > minSplit; split -= 1) {
+            if (tokens[split - 1] !== ' ') {
+              continue;
+            }
+            let firstLastIdx = split;
+            while (firstLastIdx < lastEnd && tokens[firstLastIdx] === ' ') {
+              firstLastIdx += 1;
+            }
+            if (
+              firstLastIdx >= lastEnd ||
+              CJK_AVOID_ORPHAN_LINE_START_RE.test(tokens[firstLastIdx]!)
+            ) {
+              continue;
+            }
+            const candPrev = joinCjkTokensTrimmed(tokens, prevStart, split);
+            const candLast = joinCjkTokensTrimmed(tokens, split, lastEnd);
+            if (candPrev.length === 0 || candLast.length === 0) {
+              continue;
+            }
+            if (CJK_AVOID_ORPHAN_LINE_START_RE.test(candLast)) {
+              continue;
+            }
+            if (countCjkVisibleCodePoints(candLast) < 3) {
+              continue;
+            }
+            if (countCjkVisibleCodePoints(candPrev) < 2) {
+              break;
+            }
+            const candLastW = measureWidth(candLast);
+            if (!Number.isFinite(candLastW) || candLastW < 0 || candLastW > maxWidth) {
+              break;
+            }
+            if (candLastW < minTargetWidth) {
+              continue;
+            }
+            const candPrevW = measureWidth(candPrev);
+            if (!Number.isFinite(candPrevW) || candPrevW < minPrevWidth) {
+              break;
+            }
+            if (candPrevW > maxWidth) {
+              continue;
+            }
+            chosenPrev = candPrev;
+            chosenLast = candLast;
+            break;
+          }
+        }
+
+        // Pass 3: Minimum-token mechanical pull for unbroken CJK spans without punctuation
+        // (Only for true short/narrow orphans — never split a full word mid-way solely for a leading '/')
+        if (chosenPrev === null && (origLastChars <= CJK_ORPHAN_MAX_VISIBLE_CHARS || isNarrowOrphan)) {
+          for (const desiredChars of [3, 2] as const) {
+            if (desiredChars <= origLastChars && !isNarrowOrphan) {
+              continue;
+            }
+            for (let split = lastStart - 1; split > minSplit; split -= 1) {
+              if (tokens[split] === ' ') {
+                continue;
+              }
+              if (CJK_AVOID_ORPHAN_LINE_START_RE.test(tokens[split]!)) {
+                continue;
+              }
+              const candPrev = joinCjkTokensTrimmed(tokens, prevStart, split);
+              const candLast = joinCjkTokensTrimmed(tokens, split, lastEnd);
+              if (candPrev.length === 0 || candLast.length === 0) {
+                continue;
+              }
+              if (CJK_AVOID_ORPHAN_LINE_START_RE.test(candLast)) {
+                continue;
+              }
+              if (countCjkVisibleCodePoints(candPrev) < 2) {
+                break;
+              }
+              const candLastW = measureWidth(candLast);
+              if (!Number.isFinite(candLastW) || candLastW < 0 || candLastW > maxWidth) {
+                break;
+              }
+              if (candLastW < minTargetWidth) {
+                continue;
+              }
+              const candPrevW = measureWidth(candPrev);
+              if (!Number.isFinite(candPrevW) || candPrevW < minPrevWidth) {
+                break;
+              }
+              if (candPrevW > maxWidth) {
+                continue;
+              }
+              if (countCjkVisibleCodePoints(candLast) >= desiredChars) {
+                chosenPrev = candPrev;
+                chosenLast = candLast;
+                break;
+              }
+            }
+            if (chosenPrev !== null) {
+              break;
+            }
+          }
+        }
+
+        if (chosenPrev !== null && chosenLast !== null) {
+          lines[prevIdx] = chosenPrev;
+          lines[lastIdx] = chosenLast;
+        }
+      }
+    }
+
+    wrappedParagraphs.push(lines.join('\n'));
+  }
+
+  return wrappedParagraphs.join('\n');
+}
 const TEXT_FONT_METRICS_CACHE_MAX_ENTRIES = 64;
 const TEXT_FONT_SIZE_CSS_RE = /^(\d+(?:\.\d+)?)(?:px|pt)$/i;
 const HUD_FONT_FAMILY =
@@ -11730,10 +12093,28 @@ export class AshtideScene extends Phaser.Scene {
       MAX_FRAME_DELTA_MS,
     );
     this.sessionFunnelElapsedMs += rawDt;
+    const validClockTime =
+      Number.isFinite(time) && time >= 0 && time <= MAX_SAFE_VISUAL_TIME_MS;
+    const rawLastClock = this.lastUpdateClockMs;
+    const hasCorruptLastClock =
+      !Number.isFinite(rawLastClock) ||
+      (rawLastClock < 0 && rawLastClock !== -1) ||
+      rawLastClock > MAX_SAFE_VISUAL_TIME_MS;
+    if (hasCorruptLastClock) {
+      this.lastUpdateClockMs = -1;
+    }
     let wallSafeDt = rawDt;
-    if (!Number.isFinite(time) || time < 0) {
-      // Invalid or negative timestamp: fail closed on wall-clock strobe/shake budget.
+    if (!validClockTime) {
+      // Invalid, negative, or out-of-range (> MAX_SAFE_VISUAL_TIME_MS) timestamp:
+      // fail closed on wall-clock strobe/shake budget without latching lastUpdateClockMs.
       wallSafeDt = 0;
+    } else if (hasCorruptLastClock) {
+      // Externally corrupted lastUpdateClockMs: fail closed on this recovery frame
+      // and re-anchor to the valid positive timestamp (or -1 when time === 0).
+      wallSafeDt = 0;
+      if (time > 0) {
+        this.lastUpdateClockMs = time;
+      }
     } else if (time === 0) {
       // Once a positive monotonic clock is established, time === 0 is backwards and fails closed.
       if (this.lastUpdateClockMs > 0) {
@@ -11752,7 +12133,7 @@ export class AshtideScene extends Phaser.Scene {
       this.lastUpdateClockMs = Math.max(this.lastUpdateClockMs, time);
     }
     const safeBufferDtMs =
-      Number.isFinite(time) && Number.isFinite(delta) && delta > 0 ? wallSafeDt : 0;
+      validClockTime && Number.isFinite(delta) && delta > 0 ? wallSafeDt : 0;
     if (!this.armoryOpen) {
       this.visualTimeMs += wallSafeDt;
       this.turretShowcase.decayBrightCooldowns(wallSafeDt);
@@ -15262,11 +15643,11 @@ export class AshtideScene extends Phaser.Scene {
     fontOverride?: string,
     fontSizeOverride?: string,
   ): string {
-    if (text.length === 0) {
+    if (typeof text !== 'string' || text.length === 0) {
       return '';
     }
     const ctx = textObj?.context;
-    if (!ctx || typeof ctx.measureText !== 'function' || !(maxWidth > 0)) {
+    if (!ctx || typeof ctx.measureText !== 'function' || !Number.isFinite(maxWidth) || !(maxWidth > 0)) {
       return text;
     }
     const host = textObj as unknown as CjkWrapTextHost;
@@ -15326,62 +15707,10 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     try {
-      const paragraphs = text.split(/\r\n|\r|\n/);
-      const wrappedParagraphs: string[] = [];
-
-      for (let p = 0; p < paragraphs.length; p += 1) {
-        const paragraph = paragraphs[p]!.replace(/ +/g, ' ').trim();
-        if (paragraph.length === 0) {
-          wrappedParagraphs.push('');
-          continue;
-        }
-
-        // Tokenize keeping ASCII runs (e.g. "1.12x", "+30%", "-1", "12°") and surrogate pairs atomic
-        const rawTokens = paragraph.match(CJK_WRAP_TOKEN_RE) ?? [paragraph];
-        const tokens: string[] = [];
-        for (let i = 0; i < rawTokens.length; i += 1) {
-          const tok = rawTokens[i]!;
-          if (CJK_NO_LINE_START.test(tok) && tokens.length > 0 && tokens[tokens.length - 1] !== ' ') {
-            tokens[tokens.length - 1] += tok;
-          } else if (CJK_NO_LINE_END.test(tok) && i + 1 < rawTokens.length) {
-            let glued = tok;
-            while (i + 1 < rawTokens.length && CJK_NO_LINE_END.test(rawTokens[i + 1]!)) {
-              i += 1;
-              glued += rawTokens[i]!;
-            }
-            if (i + 1 < rawTokens.length) {
-              i += 1;
-              glued += rawTokens[i]!;
-            }
-            tokens.push(glued);
-          } else {
-            tokens.push(tok);
-          }
-        }
-
-        const lines: string[] = [];
-        let currentLine = '';
-        for (let i = 0; i < tokens.length; i += 1) {
-          const tok = tokens[i]!;
-          if (currentLine.length === 0 && tok === ' ') {
-            continue;
-          }
-          const candidate = currentLine + tok;
-          const measuredWidth = currentLine.length === 0 ? 0 : ctx.measureText(candidate).width;
-          if (currentLine.length === 0 || (Number.isFinite(measuredWidth) && measuredWidth <= maxWidth)) {
-            currentLine = candidate;
-          } else {
-            lines.push(currentLine.trimEnd());
-            currentLine = tok === ' ' ? '' : tok;
-          }
-        }
-        if (currentLine.trimEnd().length > 0) {
-          lines.push(currentLine.trimEnd());
-        }
-        wrappedParagraphs.push(lines.join('\n'));
-      }
-
-      const wrapped = wrappedParagraphs.join('\n');
+      const wrapped = wrapCjkTextPreventingOrphans(text, maxWidth, (segment) => {
+        const measured = ctx.measureText(segment);
+        return measured ? measured.width : Number.NaN;
+      });
       if (canCache) {
         if (this.cjkWrapCache.size >= CJK_WRAP_CACHE_MAX_ENTRIES) {
           const oldestKey = this.cjkWrapCache.keys().next().value;
@@ -24306,7 +24635,7 @@ export class AshtideScene extends Phaser.Scene {
     const target = chosen ?? oldest;
     const rawCd = this.blastBandBrightCooldownMs;
     const hasInvalidCooldown = !Number.isFinite(rawCd) || rawCd < 0;
-    if (hasInvalidCooldown) {
+    if (hasInvalidCooldown || rawCd > BLAST_BAND_BRIGHT_COOLDOWN_MS) {
       this.blastBandBrightCooldownMs = BLAST_BAND_BRIGHT_COOLDOWN_MS;
     }
     const hasCooldown = hasInvalidCooldown || rawCd > 0;
@@ -24902,6 +25231,16 @@ export class AshtideScene extends Phaser.Scene {
           const ang = Math.atan2(p.vy, p.vx);
           dx = Math.cos(ang);
           dy = Math.sin(ang);
+        } else if (
+          p.vx !== 0 ||
+          p.vy !== 0 ||
+          (p.delivery !== 'delayed_mortar' && p.delivery !== 'returning_blade')
+        ) {
+          // [R147-3 P1] Align sub-1e-4 deadzone (and exact zero-vel tailed deliveries) with drawDeliveryProjectile's
+          // upright (0, -1) fallback so vertically-aimed birth frames project & tail-clamp cleanly outside barrel tips
+          // while preserving m5-11 unshifted parity for stationary (0, 0) mortar/blade and audit-r34 +X deadzone.
+          dx = 0;
+          dy = -1;
         }
         if (dx !== 0 || dy !== 0) {
           const rx = px - turret.x;
@@ -24918,39 +25257,85 @@ export class AshtideScene extends Phaser.Scene {
               const shardR = Math.max(4.5, safeRadius * 0.95);
               const minRear = shardR * 0.95 + SCATTER_DIAMOND_BACK_EXTEND_PX;
               const rawLatHalf = Math.max(shardR * 0.95 + 3.9, shardR * 1.25 + 2.1);
-              // Exact mathematical supremum of handoffFwd over aimDot in (0.50, 1] (peak at aimDot=0.62: sin/cos=1.2655)
-              const maxFwd = 90 + lat * 1.3 + minRear + rawLatHalf * 1.3;
+              // Exact mathematical supremum of handoffFwd (clearStart + 44) over aimDot in (0.50, 1] (peak at aimDot=0.62: sin/cos=1.2655)
+              // while keeping maxFwd <= 128 < 140 for canonical r=6, lat=0 (0 downrange trig).
+              const maxFwd = 108 + lat * 1.3 + minRear + rawLatHalf * 1.3;
               if (fwd < maxFwd) {
                 const clearStartRay = muzzleWallR + minRear;
                 let clearStart = clearStartRay;
+                let mouthPerpX = 0;
+                let mouthPerpY = 0;
+                let mouthLatBase = 0;
+                let vChevronBase = 0;
                 if (Number.isFinite(turret.aimAngle)) {
                   const ax = Math.cos(turret.aimAngle);
                   const ay = Math.sin(turret.aimAngle);
                   const aimDot = dx * ax + dy * ay;
-                  const aimSin = Math.abs(-dy * ax + dx * ay);
-                  if (aimDot > 0.5 && aimSin > 1e-4) {
-                    const baseTurretFwd = rx * ax + ry * ay;
-                    const latMargin = rawLatHalf * aimSin;
-                    const rayLag = fwd - baseTurretFwd / aimDot;
-                    const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
-                    if (clearStartPlane > clearStartRay) {
-                      // [R32 #1 P1 + R142-1 P1] Full plane clearance up to +-51.7deg (aimDot >= 0.62, covering deg=50deg),
-                      // smoothly blending excess to 0 over aimDot in [0.50, 0.62] (0px step jump across all aim angles).
-                      const planeBlend = Math.min(1, (aimDot - 0.5) / 0.12);
-                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                  // Signed sin(shotAngle - turret.aimAngle) along barrel-mouth perpendicular (-ay, ax):
+                  // +deg right-of-aim shifts right along (-ay, ax), preserving exact barrel-axial clearance (0.000px delta).
+                  const apx = -ay;
+                  const apy = ax;
+                  const signedAimSin = dx * apx + dy * apy;
+                  const aimSin = Math.abs(signedAimSin);
+                  if (aimDot > 0.5) {
+                    // [R32 #1 P1 + R142-1 P1] Full plane clearance & mouth-lip spread up to +-51.7deg (aimDot >= 0.62,
+                    // covering deg=50deg), smoothly blending to 0 over aimDot in [0.50, 0.62] (0px step jump across all aim angles).
+                    const planeBlend = Math.min(1, (aimDot - 0.5) / 0.12);
+                    if (aimSin > 1e-4) {
+                      const baseTurretFwd = rx * ax + ry * ay;
+                      const latMargin = rawLatHalf * aimSin;
+                      const rayLag = fwd - baseTurretFwd / aimDot;
+                      const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
+                      if (clearStartPlane > clearStartRay) {
+                        clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                      }
+                    }
+                    // [M5-14 + R36 + R37] Symmetric M-chevron forward stagger (0 at center & outer lip, +26px peak at +-5.3deg flank)
+                    // paired with algebraically coupled rational lateral spread ((40 - vChevronBase * slopeRatio) * signedAimSin)
+                    // so vChevronBase cancels identically in d|renderLat|/dfwd (> 0 everywhere) & stays inside +-13.5px mouth.
+                    if (aimSin < SCATTER_M_CHEVRON_MID_SIN * 2) {
+                      const mPeak = Math.max(0, 1 - Math.abs(aimSin / SCATTER_M_CHEVRON_MID_SIN - 1));
+                      vChevronBase = mPeak * SCATTER_M_CHEVRON_MAX_PX * planeBlend;
+                    }
+                    if (signedAimSin !== 0) {
+                      mouthPerpX = apx;
+                      mouthPerpY = apy;
+                      const slopeRatio =
+                        (clearStart + SCATTER_HANDOFF_DELTA_PX - 34) /
+                        (clearStart + SCATTER_M_CHEVRON_HANDOFF_DELTA_PX - 34);
+                      const rawMouthLat =
+                        signedAimSin * Math.max(0, SCATTER_MOUTH_LAT_BUDGET_PX - vChevronBase * slopeRatio);
+                      mouthLatBase =
+                        (rawMouthLat / (1 + Math.abs(rawMouthLat) / SCATTER_MOUTH_LAT_MAX_PX)) * planeBlend;
                     }
                   }
                 }
-                const handoffFwd = clearStart + 26;
-                // Exit strictly at handoffFwd (>= muzzleWallR + 24) so shift === 0 and clamp >= 32px >> 17.2px (0px pop)
-                if (fwd < handoffFwd) {
+                const handoffFwd = clearStart + SCATTER_HANDOFF_DELTA_PX;
+                const vChevHandoffFwd = clearStart + SCATTER_M_CHEVRON_HANDOFF_DELTA_PX;
+                const activeHandoffFwd = vChevronBase > 0 ? vChevHandoffFwd : handoffFwd;
+                // Exit strictly at activeHandoffFwd (<= 92.7px for 0°/±18° m5-10, <= 121px < 125px maxFwd for flank M-chevron)
+                if (fwd < activeHandoffFwd) {
                   const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
-                  const u = Math.max(0, Math.min(1, (fwd - 28) / (handoffFwd - 28)));
-                  const renderFwd = clearStart + u * (handoffFwd - clearStart);
-                  const shift = (renderFwd - fwd) * latBlend;
-                  renderPx = px + dx * shift;
-                  renderPy = py + dy * shift;
-                  const baseClamp = Math.max(minRear, renderFwd - clearStart + minRear);
+                  // Mouth-lip lateral spread & M-chevron only engage within the shotgun mouth cone (lat <= 14px),
+                  // smoothly tapering to 0 over lat in [14, 28] (zero coupling with R142-1 lat=34.5..42).
+                  const mouthLatBlend = lat <= 14 ? 1 : Math.max(0, (28 - lat) / 14);
+                  let baseRenderFwd = fwd;
+                  let mouthLat = 0;
+                  if (fwd < handoffFwd) {
+                    const u = Math.max(0, Math.min(1, (fwd - 28) / (handoffFwd - 28)));
+                    const uLat = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                    baseRenderFwd = clearStart + u * (handoffFwd - clearStart);
+                    mouthLat = mouthLatBase * (1 - uLat) * mouthLatBlend;
+                  }
+                  let vChev = 0;
+                  if (vChevronBase > 0 && fwd < vChevHandoffFwd) {
+                    const uChev = Math.max(0, Math.min(1, (fwd - 34) / (vChevHandoffFwd - 34)));
+                    vChev = vChevronBase * (1 - uChev) * mouthLatBlend;
+                  }
+                  const shift = (baseRenderFwd - fwd) * latBlend + vChev;
+                  renderPx = px + dx * shift + mouthPerpX * mouthLat;
+                  renderPy = py + dy * shift + mouthPerpY * mouthLat;
+                  const baseClamp = Math.max(minRear, baseRenderFwd + vChev - clearStart + minRear);
                   muzzleTailClampDist =
                     latBlend >= 1 ? baseClamp : baseClamp + (1 - latBlend) * Math.max(0, 17.5 - baseClamp);
                 }
@@ -33813,7 +34198,10 @@ export class AshtideScene extends Phaser.Scene {
         this.defenseHpTrailHoldMs = 0;
       }
 
-      if (this.damageNumberPool.getActiveCount() > 0) {
+      if (
+        this.damageNumberPool.getActiveCount() > 0 ||
+        this.damageNumberPool.getPendingCount() > 0
+      ) {
         this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
         this.syncDamageNumberNonBossBodyAvoidance(this.currentRenderAlpha);
       }
@@ -38305,6 +38693,7 @@ export class AshtideScene extends Phaser.Scene {
     const blastFi = worldReducedMotion ? 0 : flashIntensity;
     let hasActiveBlastBands = false;
     let hasBrightBlastBands = false;
+    let throttledBlastBandCount = 0;
     // Pass 0: ALL active bright bands' background translucent curtains (0xff5a1f) & wakes (0xf97316)
     for (let i = 0; i < this.blastBands.length; i += 1) {
       const band = this.blastBands[i]!;
@@ -38315,6 +38704,7 @@ export class AshtideScene extends Phaser.Scene {
       hasPriorWorldFxOverlay = true;
       hasActiveBlastBands = true;
       if (band.bright === false) {
+        throttledBlastBandCount += 1;
         continue;
       }
       hasBrightBlastBands = true;
@@ -38445,6 +38835,7 @@ export class AshtideScene extends Phaser.Scene {
         typeof fx.lineTo === 'function' &&
         typeof fx.strokePath === 'function';
       const edgeTickColor = blastFi > 0 ? lerpColor(0xfbbf24, 0xfef3c7, blastFi) : 0xfbbf24;
+      const throttledBlastBandAlphaScale = 0.14 / Math.max(1, throttledBlastBandCount);
       for (let i = 0; i < this.blastBands.length; i += 1) {
         const band = this.blastBands[i]!;
         const fade = resolveBlastBandFade(band);
@@ -38461,7 +38852,7 @@ export class AshtideScene extends Phaser.Scene {
         const trailSpan = Math.abs(frontY - band.startY);
 
         if (band.bright === false) {
-          // Throttled repeat (!bright): strictly unbacked calm leading strip <= 0.14 (|ΔL| < 0.09, fill-only)
+          // Throttled repeat (!bright): strictly unbacked calm leading strip scaled by 1/throttledBlastBandCount (|ΔL| < 0.09, fill-only)
           fillStyledClippedRectFast(
             fx,
             band.leftX,
@@ -38469,7 +38860,7 @@ export class AshtideScene extends Phaser.Scene {
             bandW,
             2.2,
             0xfbbf24,
-            0.14 * fade,
+            throttledBlastBandAlphaScale * fade,
             WORLD_HIGHWAY_CLIP_BOUNDS,
             false,
           );
@@ -38692,6 +39083,7 @@ export class AshtideScene extends Phaser.Scene {
       const coreAlpha = flashVisible ? 0.82 + 0.16 * worldFlashIntensity : 0.82;
       let rapidCount = 0;
       let hasNonRapidProj = false;
+      let scatterProjCount = 0;
       for (let i = 0; i < projCount; i += 1) {
         const p = this.sim.projectiles[i]!;
         const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
@@ -38703,6 +39095,9 @@ export class AshtideScene extends Phaser.Scene {
           (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
         if (p.delivery !== undefined && p.delivery !== 'rapid_stream') {
           hasNonRapidProj = true;
+          if (p.delivery === 'breach_scatter') {
+            scatterProjCount += 1;
+          }
           drawDeliveryProjectile(
             fx,
             this.fillDeliveryProjScratch(p, px, py, isRedlineShot),
@@ -38929,6 +39324,10 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (hasNonRapidProj) {
+        // [R37 Chrome P1 #1] When multiple breach_scatter pellets coexist, draw ALL yellow buckshot fan wakes & splinters
+        // (subpass 'glow') strictly BEFORE ALL tungsten-cyan diamond cores (subpass 'core') so forward pellets' yellow
+        // tails can never painter's-order erase rear pellets' cyan diamonds (0 extra tris, 0 GC, fewer fillStyle switches).
+        const splitScatterForeground = scatterProjCount > 1;
         for (let i = 0; i < projCount; i += 1) {
           const p = this.sim.projectiles[i]!;
           if (p.delivery === undefined || p.delivery === 'rapid_stream') {
@@ -38949,7 +39348,33 @@ export class AshtideScene extends Phaser.Scene {
             p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
             worldReducedMotion,
             'foreground',
+            splitScatterForeground && p.delivery === 'breach_scatter' ? 'glow' : 'all',
           );
+        }
+        if (splitScatterForeground) {
+          for (let i = 0; i < projCount; i += 1) {
+            const p = this.sim.projectiles[i]!;
+            if (p.delivery !== 'breach_scatter') {
+              continue;
+            }
+            const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
+            const isDeployableShot = p.isDeployableShot === true;
+            const isRedlineShot =
+              !isDeployableShot &&
+              (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
+            drawDeliveryProjectile(
+              fx,
+              this.fillDeliveryProjScratch(p, pos.x, pos.y, isRedlineShot),
+              flashVisible,
+              worldFlashIntensity,
+              this.visualTimeMs,
+              WORLD_PROJECTILE_CLIP_BOUNDS,
+              undefined,
+              worldReducedMotion,
+              'foreground',
+              'core',
+            );
+          }
         }
         resetFillStyleBatch(batch);
       }

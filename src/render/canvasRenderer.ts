@@ -6403,10 +6403,12 @@ export class CanvasRenderer implements CanvasStrobeGate {
   ): void {
     let frameDt = 0;
     const elapsed = snapshot.elapsedMs;
+    const hasValidElapsed =
+      Number.isFinite(elapsed) && Math.abs(elapsed) <= MAX_SAFE_VISUAL_TIME_MS;
     if (explicitDtMs !== undefined) {
       // Authoritative explicit dtMs: zero/negative/non-finite/>MAX_SAFE_COOLDOWN_DT_MS fail closed with NO fallthrough.
       frameDt = sanitizeCooldownDtMs(explicitDtMs);
-      if (Number.isFinite(elapsed)) {
+      if (hasValidElapsed) {
         if (!Number.isFinite(this.lastElapsedMs)) {
           this.lastElapsedMs = elapsed;
         } else if (
@@ -6418,7 +6420,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
       }
     } else {
       let allowAgeFallback = true;
-      if (Number.isFinite(elapsed)) {
+      if (hasValidElapsed) {
         if (Number.isFinite(this.lastElapsedMs)) {
           if (elapsed > this.lastElapsedMs) {
             const safeDelta = sanitizeCooldownDtMs(elapsed - this.lastElapsedMs);
@@ -6437,6 +6439,11 @@ export class CanvasRenderer implements CanvasStrobeGate {
         } else {
           this.lastElapsedMs = elapsed;
         }
+      } else if (elapsed !== undefined) {
+        // Out-of-range (> MAX_SAFE_VISUAL_TIME_MS), NaN, Infinity, or malformed elapsedMs fails closed
+        // for this frame WITHOUT latching/poisoning this.lastElapsedMs.
+        frameDt = 0;
+        allowAgeFallback = false;
       }
 
       if (

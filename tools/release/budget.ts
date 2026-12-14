@@ -59,6 +59,20 @@ function assertSafeBudgetFsPath(
   return resolved;
 }
 
+function assertSafeBudgetBaseDir(baseDir: string | undefined): string | undefined {
+  if (baseDir === undefined) {
+    return undefined;
+  }
+  if (typeof baseDir !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(baseDir)) {
+    throw new Error('Invalid baseDir: path must not contain ASCII control characters');
+  }
+  const trimmed = baseDir.trim();
+  if (trimmed.length === 0) {
+    throw new Error('Invalid baseDir: expected non-empty path');
+  }
+  return resolve(trimmed);
+}
+
 export interface BundleBudgetLimits {
   readonly maxTotalRawBytes: number;
   readonly maxTotalGzipBytes: number;
@@ -171,6 +185,7 @@ export interface PreloadedBaselineBuildInfo {
 
 export interface EvaluateBundleBudgetOptions {
   readonly distDir: string;
+  readonly baseDir?: string;
   readonly inventory?: readonly ArtifactEntry[];
   readonly zipPath?: string;
   readonly zipBytes?: number;
@@ -272,8 +287,12 @@ export function normalizeArtifactGroupKey(relativePath: string): string {
   return normalized;
 }
 
-export function readBaselineBuildInfo(baselinePath: string): PreloadedBaselineBuildInfo {
-  const resolved = assertSafeBudgetFsPath(baselinePath, 'baselinePath');
+export function readBaselineBuildInfo(
+  baselinePath: string,
+  baseDir?: string,
+): PreloadedBaselineBuildInfo {
+  const safeBaseDir = assertSafeBudgetBaseDir(baseDir);
+  const resolved = assertSafeBudgetFsPath(baselinePath, 'baselinePath', safeBaseDir);
   if (!existsSync(resolved)) {
     throw new Error(`Baseline build-info.json not found: ${resolved}`);
   }
@@ -386,7 +405,10 @@ function roundPct(delta: number, baseline: number): number | null {
   return rounded === 0 ? 0 : rounded;
 }
 
-function validatePreloadedBaseline(base: PreloadedBaselineBuildInfo): PreloadedBaselineBuildInfo {
+function validatePreloadedBaseline(
+  base: PreloadedBaselineBuildInfo,
+  baseDir?: string,
+): PreloadedBaselineBuildInfo {
   if (
     base === null ||
     typeof base !== 'object' ||
@@ -401,7 +423,7 @@ function validatePreloadedBaseline(base: PreloadedBaselineBuildInfo): PreloadedB
   ) {
     throw new Error('Invalid preloadedBaseline: malformed baseline summary fields');
   }
-  const safeBaselinePath = assertSafeBudgetFsPath(base.baselinePath, 'preloadedBaseline');
+  const safeBaselinePath = assertSafeBudgetFsPath(base.baselinePath, 'preloadedBaseline', baseDir);
   const seen = new Set<string>();
   let sumRaw = 0;
   let sumGzip = 0;
@@ -579,17 +601,17 @@ function isDirectJsChunkWithPrefix(relativePath: string, prefix: string): boolea
 }
 
 export function evaluateBundleBudget(options: EvaluateBundleBudgetOptions): BundleBudgetReport {
-  const resolvedDistDir = assertSafeBudgetFsPath(options.distDir, 'distDir');
+  const safeBaseDir = assertSafeBudgetBaseDir(options.baseDir);
+  const resolvedDistDir = assertSafeBudgetFsPath(options.distDir, 'distDir', safeBaseDir);
   if (options.baselinePath !== undefined && options.preloadedBaseline !== undefined) {
     throw new Error('Cannot specify both baselinePath and preloadedBaseline');
   }
-  const safeBaselinePath =
-    options.baselinePath !== undefined
-      ? assertSafeBudgetFsPath(options.baselinePath, 'baselinePath')
-      : undefined;
+  if (options.baselinePath !== undefined) {
+    assertSafeBudgetFsPath(options.baselinePath, 'baselinePath', safeBaseDir);
+  }
   const safeZipPath =
     options.zipPath !== undefined
-      ? assertSafeBudgetFsPath(options.zipPath, 'zipPath')
+      ? assertSafeBudgetFsPath(options.zipPath, 'zipPath', safeBaseDir)
       : undefined;
   const limits = resolveBundleBudgetLimits(options.limits);
 
@@ -818,9 +840,9 @@ export function evaluateBundleBudget(options: EvaluateBundleBudgetOptions): Bund
 
   const resolvedBaselineDoc =
     options.preloadedBaseline !== undefined
-      ? validatePreloadedBaseline(options.preloadedBaseline)
-      : safeBaselinePath !== undefined
-        ? readBaselineBuildInfo(safeBaselinePath)
+      ? validatePreloadedBaseline(options.preloadedBaseline, safeBaseDir)
+      : options.baselinePath !== undefined
+        ? readBaselineBuildInfo(options.baselinePath, safeBaseDir)
         : null;
   const baseline =
     resolvedBaselineDoc !== null
@@ -1064,14 +1086,11 @@ export function runBudgetCli(argv: readonly string[], projectRoot = process.cwd(
       return 0;
     }
 
-    const resolveArgPath = (p: string, label: string): string =>
-      assertSafeBudgetFsPath(p, label, resolvedRoot);
     const report = evaluateBundleBudget({
-      distDir: resolveArgPath(args.distDir, 'distDir'),
-      ...(args.zipPath !== undefined ? { zipPath: resolveArgPath(args.zipPath, 'zipPath') } : {}),
-      ...(args.baselinePath !== undefined
-        ? { baselinePath: resolveArgPath(args.baselinePath, 'baselinePath') }
-        : {}),
+      distDir: args.distDir,
+      baseDir: resolvedRoot,
+      ...(args.zipPath !== undefined ? { zipPath: args.zipPath } : {}),
+      ...(args.baselinePath !== undefined ? { baselinePath: args.baselinePath } : {}),
       limits: {
         ...(args.maxTotalRawBytes !== undefined ? { maxTotalRawBytes: args.maxTotalRawBytes } : {}),
         ...(args.maxTotalGzipBytes !== undefined ? { maxTotalGzipBytes: args.maxTotalGzipBytes } : {}),

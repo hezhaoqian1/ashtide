@@ -69,14 +69,16 @@ var KeyboardPlugin = new Class({
         this.prevCode = null;
         this.prevTime = 0;
         this.prevType = null;
+        this._managerEvents = null;
 
         sceneInputPlugin.pluginEvents.once(InputEvents.BOOT, this.boot, this);
         sceneInputPlugin.pluginEvents.on(InputEvents.START, this.start, this);
+        sceneInputPlugin.pluginEvents.once(InputEvents.DESTROY, this.destroy, this);
     },
 
     boot: function ()
     {
-        if (!this.sceneInputPlugin || !this.settings)
+        if (!this.sceneInputPlugin || this.sceneInputPlugin._destroyed || !this.settings)
         {
             return;
         }
@@ -101,20 +103,19 @@ var KeyboardPlugin = new Class({
         {
             this.enabled = true;
         }
-
-        this.sceneInputPlugin.pluginEvents.once(InputEvents.DESTROY, this.destroy, this);
     },
 
     start: function ()
     {
-        if (!this.sceneInputPlugin || !this.scene || !this.game)
+        if (!this.sceneInputPlugin || this.sceneInputPlugin._destroyed || !this.scene || !this.game)
         {
             return;
         }
 
         if (this.sceneInputPlugin.manager && this.sceneInputPlugin.manager.events)
         {
-            this.sceneInputPlugin.manager.events.on(InputEvents.MANAGER_PROCESS, this.update, this);
+            this._managerEvents = this.sceneInputPlugin.manager.events;
+            this._managerEvents.on(InputEvents.MANAGER_PROCESS, this.update, this);
         }
 
         this.sceneInputPlugin.pluginEvents.once(InputEvents.SHUTDOWN, this.shutdown, this);
@@ -236,14 +237,41 @@ var KeyboardPlugin = new Class({
         {
             ref.plugin = null;
 
+            var hasErr = false;
+            var firstErr;
+
             if (removeCapture)
             {
-                this.removeCapture(ref.keyCode);
+                try
+                {
+                    this.removeCapture(ref.keyCode);
+                }
+                catch (err)
+                {
+                    hasErr = true;
+                    firstErr = err;
+                }
             }
 
             if (destroy)
             {
-                ref.destroy();
+                try
+                {
+                    ref.destroy();
+                }
+                catch (err)
+                {
+                    if (!hasErr)
+                    {
+                        hasErr = true;
+                        firstErr = err;
+                    }
+                }
+            }
+
+            if (hasErr)
+            {
+                throw firstErr;
             }
         }
 
@@ -256,6 +284,8 @@ var KeyboardPlugin = new Class({
         if (removeCapture === undefined) { removeCapture = false; }
 
         var keys = this.keys;
+        var hasErr = false;
+        var firstErr;
 
         for (var i = 0; i < keys.length; i++)
         {
@@ -268,14 +298,41 @@ var KeyboardPlugin = new Class({
 
                 if (removeCapture)
                 {
-                    this.removeCapture(key.keyCode);
+                    try
+                    {
+                        this.removeCapture(key.keyCode);
+                    }
+                    catch (err)
+                    {
+                        if (!hasErr)
+                        {
+                            hasErr = true;
+                            firstErr = err;
+                        }
+                    }
                 }
 
                 if (destroy)
                 {
-                    key.destroy();
+                    try
+                    {
+                        key.destroy();
+                    }
+                    catch (err)
+                    {
+                        if (!hasErr)
+                        {
+                            hasErr = true;
+                            firstErr = err;
+                        }
+                    }
                 }
             }
+        }
+
+        if (hasErr)
+        {
+            throw firstErr;
         }
 
         return this;
@@ -295,7 +352,9 @@ var KeyboardPlugin = new Class({
             return;
         }
 
-        for (var i = 0; i < queue.length; i++)
+        var len = queue.length;
+
+        for (var i = 0; i < len && i < queue.length; i++)
         {
             if (!this.isActive() || !this.manager)
             {
@@ -310,7 +369,9 @@ var KeyboardPlugin = new Class({
             }
 
             var code = event.keyCode;
-            var key = this.keys[code];
+            var key = (typeof code === 'number' && Number.isInteger(code) && code >= 0 && Object.prototype.hasOwnProperty.call(this.keys, code))
+                ? this.keys[code]
+                : undefined;
             var repeat = false;
 
             if (event.cancelled === undefined)
@@ -382,56 +443,159 @@ var KeyboardPlugin = new Class({
 
     shutdown: function ()
     {
-        this.removeAllKeys(true);
-        this.removeAllListeners();
+        var managerEvents = this._managerEvents;
+        var inputPlugin = this.sceneInputPlugin;
+        var game = this.game;
+        var scene = this.scene;
 
-        if (this.sceneInputPlugin)
+        if (!managerEvents && inputPlugin && inputPlugin.manager && inputPlugin.manager.events)
         {
-            if (this.sceneInputPlugin.manager && this.sceneInputPlugin.manager.events)
+            managerEvents = inputPlugin.manager.events;
+        }
+
+        this._managerEvents = null;
+
+        var hasErr = false;
+        var firstErr;
+        var capture = function (err)
+        {
+            if (!hasErr)
             {
-                this.sceneInputPlugin.manager.events.off(InputEvents.MANAGER_PROCESS, this.update, this);
+                hasErr = true;
+                firstErr = err;
+            }
+        };
+
+        try
+        {
+            this.removeAllKeys(true);
+        }
+        catch (err)
+        {
+            capture(err);
+        }
+        finally
+        {
+            try
+            {
+                this.removeAllListeners();
+            }
+            catch (err)
+            {
+                capture(err);
             }
 
-            if (this.sceneInputPlugin.pluginEvents)
+            if (managerEvents)
             {
-                this.sceneInputPlugin.pluginEvents.off(InputEvents.SHUTDOWN, this.shutdown, this);
+                try
+                {
+                    managerEvents.off(InputEvents.MANAGER_PROCESS, this.update, this);
+                }
+                catch (err)
+                {
+                    capture(err);
+                }
+            }
+
+            if (inputPlugin && inputPlugin.pluginEvents)
+            {
+                try
+                {
+                    inputPlugin.pluginEvents.off(InputEvents.SHUTDOWN, this.shutdown, this);
+                }
+                catch (err)
+                {
+                    capture(err);
+                }
+            }
+
+            if (game && game.events)
+            {
+                try
+                {
+                    game.events.off(GameEvents.BLUR, this.resetKeys, this);
+                }
+                catch (err)
+                {
+                    capture(err);
+                }
+            }
+
+            if (scene && scene.sys && scene.sys.events)
+            {
+                try
+                {
+                    scene.sys.events.off(SceneEvents.PAUSE, this.resetKeys, this);
+                    scene.sys.events.off(SceneEvents.SLEEP, this.resetKeys, this);
+                }
+                catch (err)
+                {
+                    capture(err);
+                }
             }
         }
 
-        if (this.game && this.game.events)
+        if (hasErr)
         {
-            this.game.events.off(GameEvents.BLUR, this.resetKeys, this);
-        }
-
-        if (this.scene && this.scene.sys && this.scene.sys.events)
-        {
-            this.scene.sys.events.off(SceneEvents.PAUSE, this.resetKeys, this);
-            this.scene.sys.events.off(SceneEvents.SLEEP, this.resetKeys, this);
+            throw firstErr;
         }
     },
 
     destroy: function ()
     {
-        if (!this.sceneInputPlugin && !this.game && !this.scene && !this.manager && this.keys.length === 0)
+        if (!this.sceneInputPlugin && !this.game && !this.scene && !this.manager && !this._managerEvents && this.keys.length === 0)
         {
             return;
         }
 
+        var hasErr = false;
+        var firstErr;
+        var capture = function (err)
+        {
+            if (!hasErr)
+            {
+                hasErr = true;
+                firstErr = err;
+            }
+        };
+
         if (this.sceneInputPlugin && this.sceneInputPlugin.pluginEvents)
         {
-            this.sceneInputPlugin.pluginEvents.off(InputEvents.BOOT, this.boot, this);
-            this.sceneInputPlugin.pluginEvents.off(InputEvents.START, this.start, this);
-            this.sceneInputPlugin.pluginEvents.off(InputEvents.DESTROY, this.destroy, this);
+            try
+            {
+                this.sceneInputPlugin.pluginEvents.off(InputEvents.BOOT, this.boot, this);
+                this.sceneInputPlugin.pluginEvents.off(InputEvents.START, this.start, this);
+                this.sceneInputPlugin.pluginEvents.off(InputEvents.DESTROY, this.destroy, this);
+            }
+            catch (err)
+            {
+                capture(err);
+            }
         }
 
-        this.shutdown();
+        try
+        {
+            this.shutdown();
+        }
+        catch (err)
+        {
+            capture(err);
+        }
+        finally
+        {
+            this.keys = [];
+            this._managerEvents = null;
+            this.game = null;
+            this.scene = null;
+            this.settings = null;
+            this.sceneInputPlugin = null;
+            this.manager = null;
+        }
 
-        this.keys = [];
-        this.game = null;
-        this.scene = null;
-        this.settings = null;
-        this.sceneInputPlugin = null;
-        this.manager = null;
+        if (hasErr)
+        {
+            throw firstErr;
+        }
     },
 
     on: function (event, fn, context)

@@ -6773,11 +6773,18 @@ export class AshlingAuraCollapsePool {
       qWarderFlash > 0
         ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, qWarderFlash)
         : ASH_WARDER_STEADY_TEAL_HEX;
+    const brightRingLateColor =
+      qWarderFlash > 0
+        ? lerpColorHex(
+            ASH_WARDER_STEADY_TEAL_HEX,
+            SHIELD_SHATTER_WARDER_LATE_FLASH_TEAL_HEX,
+            qWarderFlash,
+          )
+        : ASH_WARDER_STEADY_TEAL_HEX;
     const brightShardColor =
       qWarderFlash > 0
         ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, qWarderFlash)
         : ASH_WARDER_STEADY_CREST_HEX;
-    const brightRingPeakAlpha = 0.88 + 0.08 * qWarderFlash;
     const brightShardPeakAlpha = 0.8 + 0.16 * qWarderFlash;
 
     const throttledRingColor =
@@ -6797,7 +6804,7 @@ export class AshlingAuraCollapsePool {
           )
         : AURA_COLLAPSE_THROTTLED_SHARD_STEADY_HEX;
     // Count active throttled bursts so 2..6 overlapping rapid #9 collapses share the <= 0.085 |ΔL| WCAG 2.3.1 budget
-    // while keeping a single throttled burst (activeThrottledCount === 1) 100% bit-identical.
+    // while keeping a single throttled burst (activeThrottledCount === 1) 100% bit-identical at Flash OFF.
     let activeThrottledCount = 0;
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
@@ -6810,8 +6817,11 @@ export class AshlingAuraCollapsePool {
       }
     }
     const throttledInvCount = activeThrottledCount > 1 ? 1 / activeThrottledCount : 1;
-    const throttledRingPeakAlpha = (0.11 + 0.03 * qWarderFlash) * throttledInvCount;
-    const throttledShardPeakAlpha = (0.08 + 0.02 * qWarderFlash) * throttledInvCount;
+    // Constant peak alpha across Flash percentiles matches AshlingShieldShatterPool warder/aegis
+    // throttled cues so darkening over #fffdf7 never drops 8-bit luminance while 20-step color lift
+    // preserves strict 8-bit monotonicity across 0%/5%/25%/50%/75%/100% on every combat surface.
+    const throttledRingPeakAlpha = 0.115 * throttledInvCount;
+    const throttledShardPeakAlpha = 0.08 * throttledInvCount;
 
     // Pass 2 (pool-wide foregrounds): inward-collapsing 6-sided hex ring & 6 vertex diamond shards
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
@@ -6825,9 +6835,30 @@ export class AshlingAuraCollapsePool {
         continue;
       }
 
-      const ringColor = slot.bright ? brightRingColor : throttledRingColor;
+      const warderRingBoost = clamp01(
+        (fade - SHIELD_SHATTER_FLASH_BOOST_FLOOR) / SHIELD_SHATTER_FLASH_BOOST_SPAN,
+      );
+      const ringColor = slot.bright
+        ? warderRingBoost >= 1
+          ? brightRingColor
+          : warderRingBoost <= 0
+            ? brightRingLateColor
+            : qWarderFlash > 0
+              ? lerpColorHex(
+                  ASH_WARDER_STEADY_TEAL_HEX,
+                  lerpColorHex(
+                    SHIELD_SHATTER_WARDER_LATE_FLASH_TEAL_HEX,
+                    ASH_WARDER_FLASH_TEAL_HEX,
+                    warderRingBoost,
+                  ),
+                  qWarderFlash,
+                )
+              : ASH_WARDER_STEADY_TEAL_HEX
+        : throttledRingColor;
       const shardColor = slot.bright ? brightShardColor : throttledShardColor;
-      const ringPeakAlpha = slot.bright ? brightRingPeakAlpha : throttledRingPeakAlpha;
+      const ringPeakAlpha = slot.bright
+        ? 0.88 + 0.08 * qWarderFlash * warderRingBoost
+        : throttledRingPeakAlpha;
       const shardPeakAlpha = slot.bright ? brightShardPeakAlpha : throttledShardPeakAlpha;
 
       const ringWidth = 2.8 - 1.0 * lifeT;

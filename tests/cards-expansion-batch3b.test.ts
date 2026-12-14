@@ -796,11 +796,19 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       makeAsher({ id: 720, y: DEFENSE_LINE_Y - 1, vy: 120, speed: 120, contactDamage: 40 }),
       makeAsher({ id: 721, x: TURRET_X, y: 600, hp: 5000, maxHp: 5000 }),
     );
-    // Step 1: fireCooldown ticks down to ~0.1933, then lethal hit triggers #53 (bulkhead invuln active) + #15 stagger (0.36s)
-    // Capped 2.5x: currentShotInterval = 0.20, staggerCap = 0.20 + 0.36 = 0.56 -> cd = min(max(0.1933, 0.56), 0.1933 + 0.36) = 0.5533
-    // Uncapped 2.865x: currentShotInterval = 0.1745, staggerCap = 0.5345 -> cd truncated to 0.5345!
+    const counterEffect = CARD_BY_ID['survival-reactive-counterbarrage']?.ruleHook.effects.find(
+      (e) => e.kind === 'hit_triggered_counter_salvo',
+    );
+    const staggerSec =
+      counterEffect && counterEffect.kind === 'hit_triggered_counter_salvo'
+        ? counterEffect.fireStaggerSec
+        : 0.28;
+    // Step 1: fireCooldown ticks down to ~0.1933, then lethal hit triggers #53 (bulkhead invuln active) + #15 stagger (SSOT 0.28s per #629 Commit 6U)
+    // Capped 2.5x: currentShotInterval = 0.20, staggerCap = 0.20 + staggerSec -> cd = min(max(0.1933, staggerCap), 0.1933 + staggerSec) = 0.1933 + staggerSec
+    // Uncapped 2.865x: currentShotInterval = 0.1745, staggerCap = 0.1745 + staggerSec -> cd truncated below 0.1933 + staggerSec!
     stepSim(stagSim, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
-    expect(stagSim.turret.fireCooldown).toBeCloseTo(0.21 - 1 / 60 + 0.36, 3);
+    expect(stagSim.turret.fireCooldown).toBeCloseTo(0.21 - 1 / 60 + staggerSec, 3);
+    expect(stagSim.turret.fireCooldown).toBeGreaterThan(1 / (2.0 * 2.865) + staggerSec + 0.01);
   });
 
   it('[Q-AUD-4] sanitizes NaN and Infinity on #45 contagion depth/triggers/targets, #53 bulkhead invuln, and #25 bleed delay', () => {
