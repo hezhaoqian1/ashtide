@@ -24889,7 +24889,7 @@ export class AshtideScene extends Phaser.Scene {
         if (Number.isFinite(speed) && speed > 1e-4) {
           dx = p.vx / speed;
           dy = p.vy / speed;
-        } else if (p.vx !== 0 || p.vy !== 0) {
+        } else if (!Number.isFinite(speed)) {
           const ang = Math.atan2(p.vy, p.vx);
           dx = Math.cos(ang);
           dy = Math.sin(ang);
@@ -38712,10 +38712,13 @@ export class AshtideScene extends Phaser.Scene {
         if (Number.isFinite(speed) && speed > 1e-4) {
           nx = p.vx / speed;
           ny = p.vy / speed;
-        } else {
+        } else if (!Number.isFinite(speed)) {
           const ang = Math.atan2(p.vy, p.vx);
           nx = Math.cos(ang);
           ny = Math.sin(ang);
+        } else {
+          nx = 0;
+          ny = -1;
         }
         const isBounced = p.bouncedCount > 0;
         const fullTailLen = isDeployableShot

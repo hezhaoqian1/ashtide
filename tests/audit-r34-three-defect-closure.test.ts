@@ -205,10 +205,10 @@ describe('[Audit R34] Multi-Commit Quality Audit 3-Defect Closure (RED -> GREEN)
     }
   });
 
-  it('3. [R34 #3 P2] sub-1e-4 non-zero velocity (vx=1e-5, vy=0) aligns drawDeliveryProjectile orientation with fillDeliveryProjScratch along +X (not rotated 90deg up)', () => {
+  it('3. [R34 #3 + R23-AUD-2] sub-1e-4 velocity honors upright (0,-1) deadzone without +X projection divergence, while overflowing 1.5e308 aligns BOTH projection and draw along +X', () => {
     const { scene, sim } = createMortarSceneHarness();
     sim.turret.aimAngle = 0; // pointing +X
-    const p: Projectile = {
+    const baseProj: Projectile = {
       id: 3430,
       weaponId: 'mawbore',
       x: 304, // fwd = 34 along +X from turret.x = 270
@@ -230,20 +230,30 @@ describe('[Audit R34] Multi-Commit Quality Audit 3-Defect Closure (RED -> GREEN)
       inRedline: false,
       delivery: 'breach_scatter',
     };
-    const snap = scene.fillDeliveryProjScratch(p, 304, 856, false);
-    // Launch projection shifts strictly along +X
-    expect(snap.x).toBeGreaterThan(308);
-    expect(snap.y).toBeCloseTo(856, 4);
+    // A. Sub-1e-4 deadzone: fillDeliveryProjScratch does NOT project +X (0 deg divergence from R23-AUD-2 (0,-1) fallback)
+    const tinySnap = scene.fillDeliveryProjScratch(baseProj, 304, 856, false);
+    expect(tinySnap.x, 'sub-1e-4 velocity stays unshifted (honors R23-AUD-2 deadzone)').toBe(304);
+    expect(tinySnap.y).toBe(856);
+    expect(tinySnap.muzzleTailClampDist).toBeUndefined();
+    const tinySpy = new StrictWebGLSpy();
+    const zeroSpy = new StrictWebGLSpy();
+    drawDeliveryProjectile(tinySpy, tinySnap, false, 0, 0);
+    drawDeliveryProjectile(zeroSpy, { ...tinySnap, vx: 0, vy: 0 }, false, 0, 0);
+    expect(tinySpy.triangles).toEqual(zeroSpy.triangles);
 
-    // Drawn projectile MUST be elongated along +X (horizontal span > vertical span) and clear x >= 270 + 38.5 = 308.5
-    const projSpy = new StrictWebGLSpy();
-    drawDeliveryProjectile(projSpy, snap, false, 0, 0);
-    expect(projSpy.triangles.length).toBeGreaterThanOrEqual(6);
-    const xs = projSpy.triangles.flatMap((t) => [t.x0, t.x1, t.x2]);
-    const ys = projSpy.triangles.flatMap((t) => [t.y0, t.y1, t.y2]);
+    // B. Overflowing hypot velocity (1.5e308, 0): BOTH fillDeliveryProjScratch and drawDeliveryProjectile align along +X
+    const hugeProj: Projectile = { ...baseProj, id: 3431, vx: 1.5e308, vy: 0 };
+    const hugeSnap = scene.fillDeliveryProjScratch(hugeProj, 304, 856, false);
+    expect(hugeSnap.x).toBeGreaterThan(308);
+    expect(hugeSnap.y).toBeCloseTo(856, 4);
+    const hugeSpy = new StrictWebGLSpy();
+    drawDeliveryProjectile(hugeSpy, hugeSnap, false, 0, 0);
+    expect(hugeSpy.triangles.length).toBeGreaterThanOrEqual(6);
+    const xs = hugeSpy.triangles.flatMap((t) => [t.x0, t.x1, t.x2]);
+    const ys = hugeSpy.triangles.flatMap((t) => [t.y0, t.y1, t.y2]);
     const spanX = Math.max(...xs) - Math.min(...xs);
     const spanY = Math.max(...ys) - Math.min(...ys);
-    expect(spanX, `sub-1e-4 +X scatter pellet must orient along +X (spanX=${spanX.toFixed(2)} > spanY=${spanY.toFixed(2)})`).toBeGreaterThan(spanY);
-    expect(Math.min(...xs), 'sub-1e-4 +X scatter pellet clears r=38.5 muzzle wall along +X').toBeGreaterThanOrEqual(270 + 38.5 - 0.15);
+    expect(spanX, `overflow +X scatter pellet orients along +X (spanX=${spanX.toFixed(2)} > spanY=${spanY.toFixed(2)})`).toBeGreaterThan(spanY);
+    expect(Math.min(...xs), 'overflow +X scatter pellet clears r=38.5 muzzle wall along +X').toBeGreaterThanOrEqual(270 + 38.5 - 0.15);
   });
 });
