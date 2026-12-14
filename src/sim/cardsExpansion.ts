@@ -1196,9 +1196,8 @@ function getNativeTurretPelletCount(state: SimState): number {
  * Returns full volley-level turret base damage with BOTH #08 lump inflation AND
  * #01 split_projectile per-beam division (0.42x) normalized out, multiplied by
  * native turret pellet count (`mawbore` 5 * 56 = 280; single-pellet turrets stay
- * bit-identical). Used by volley-gated proc effects (#37 fuel-air cap, #38 crater,
- * #39 cinderlets, #42 arc conductor, #44 capacitor, #45 contagion, #46 shred
- * resonance, #56 arc pylon). Zero-GC at 60Hz.
+ * bit-identical). Used by capped/additive volley-gated proc effects (#37 fuel-air cap,
+ * #38 crater, #39 cinderlets, #44 capacitor, #45 contagion). Zero-GC at 60Hz.
  */
 function getUninflatedVolleyBaseDamage(state: SimState): number {
   const pelletBase = getUninflatedPelletBaseDamage(state);
@@ -1207,6 +1206,134 @@ function getUninflatedVolleyBaseDamage(state: SimState): number {
   }
   const nativePellets = getNativeTurretPelletCount(state);
   return nativePellets > 1 ? pelletBase * nativePellets : pelletBase;
+}
+
+const NATIVE_SCATTER_CLOSE_CAP_MULT = 2.875;
+const NATIVE_SCATTER_PER_EXTRA_PELLET_GAIN = 0.46875;
+
+/**
+ * Returns effective projectile travel distance to `(targetX, targetY)`, using the
+ * true bounced path length for #28 wall-banked shots (blocking Euclidean shortcuts).
+ * Zero-GC at 60Hz.
+ */
+function computeProjectileEffectiveDist(
+  proj: Projectile | undefined,
+  originX: number,
+  originY: number,
+  targetX: number,
+  targetY: number,
+): number {
+  let effectiveDist = Math.hypot(targetX - originX, targetY - originY);
+  if (
+    proj !== undefined &&
+    proj.hasWallBounced === true &&
+    proj.traveledDist !== undefined &&
+    Number.isFinite(proj.traveledDist)
+  ) {
+    const segStepDist = Math.hypot(proj.x - proj.prevX, proj.y - proj.prevY);
+    const distAtSegStart = Math.max(0, proj.traveledDist - segStepDist);
+    const bouncedPathDist = distAtSegStart + Math.hypot(targetX - proj.prevX, targetY - proj.prevY);
+    if (bouncedPathDist > effectiveDist) {
+      effectiveDist = bouncedPathDist;
+    }
+  }
+  return effectiveDist;
+}
+
+/**
+ * Returns the close-range sublinear single-pellet trigger multiplier for native
+ * multi-pellet scatter turrets (`nativePellets = 1 -> 1`, `mawbore` 5 pellets -> `2.875`,
+ * capped <= `2.875`). Rescues close-range CD-gated traps on #42/#46/#56 without
+ * unbounded 5x graze fabrication. Zero-GC at 60Hz.
+ */
+function getNativeScatterCloseMult(state: SimState): number {
+  const nativePellets = getNativeTurretPelletCount(state);
+  if (nativePellets <= 1) {
+    return 1;
+  }
+  return Math.min(
+    NATIVE_SCATTER_CLOSE_CAP_MULT,
+    1 + (nativePellets - 1) * NATIVE_SCATTER_PER_EXTRA_PELLET_GAIN,
+  );
+}
+
+/**
+ * Returns uninflated single-hit scatter trigger base damage used as the cap reference
+ * for CD-gated single-pellet hit triggers (#42, #46, #56): `pelletBase * closeMult`
+ * (`mawbore`: 56 * 2.875 = 161; all 5 single-pellet turrets stay bit-identical).
+ * Zero-GC at 60Hz.
+ */
+function getUninflatedScatterTriggerBaseDamage(state: SimState): number {
+  const pelletBase = getUninflatedPelletBaseDamage(state);
+  if (!(pelletBase > 0)) {
+    return pelletBase;
+  }
+  const closeMult = getNativeScatterCloseMult(state);
+  return closeMult > 1 ? pelletBase * closeMult : pelletBase;
+}
+
+/**
+ * Returns distance-tapered native scatter single-hit compensation for CD-gated
+ * single-pellet triggers (#42, #46, #56). Inside `optimalRangeMax` (where scatter
+ * pellets converge), returns `getNativeScatterCloseMult(state)` (2.875x on mawbore).
+ * Beyond `optimalRangeMax`, tapers inversely with linear fan expansion
+ * `optimalRangeMax / effectiveDist` down to `1.0x` at far range (e.g. 660px on
+ * mawbore -> 1.0x), eliminating far-range 1-pellet graze exploits while staying
+ * 100% bit-identical (`1.0x`) on all 5 single-pellet turrets. Zero-GC at 60Hz.
+ */
+function getNativeScatterSingleHitMult(
+  state: SimState,
+  proj: Projectile | undefined,
+  targetX: number,
+  targetY: number,
+): number {
+  const closeMult = getNativeScatterCloseMult(state);
+  if (!(closeMult > 1)) {
+    return 1;
+  }
+  const spec = state.turret.spec;
+  const falloffRange =
+    proj?.falloffMaxRange !== undefined && proj.falloffMaxRange > 0
+      ? proj.falloffMaxRange
+      : sanitizeFinite(proj?.maxRange ?? spec.range, 0, 0, 100_000);
+  const optimalMax = sanitizeFinite(
+    proj?.optimalRangeMax ?? spec.optimalRangeMax ?? falloffRange,
+    falloffRange,
+    0,
+    100_000,
+  );
+  if (!(optimalMax > 0 && optimalMax < falloffRange)) {
+    return closeMult;
+  }
+  const ox = proj?.originX ?? state.turret.x;
+  const oy = proj?.originY ?? state.turret.y;
+  const effectiveDist = computeProjectileEffectiveDist(proj, ox, oy, targetX, targetY);
+  if (!Number.isFinite(effectiveDist)) {
+    return 1;
+  }
+  if (!(effectiveDist > optimalMax)) {
+    return closeMult;
+  }
+  return clamp(closeMult * (optimalMax / effectiveDist), 1, closeMult);
+}
+
+/**
+ * Returns single-pellet split/scatter restoration factor for #42/#46:
+ * preserves FULL #01 split_projectile un-scaling (1 / 0.42 = 2.381x) and combines
+ * it cleanly (zero double-counting) with distance-tapered native scatter
+ * compensation (`getNativeScatterSingleHitMult`). Zero-GC at 60Hz.
+ */
+function getScatterSingleHitSplitInv(
+  state: SimState,
+  proj: Projectile | undefined,
+  targetX: number,
+  targetY: number,
+): number {
+  const specDmg = getUninflatedTurretBaseDamage(state);
+  const pelletSpecDmg = getUninflatedPelletBaseDamage(state);
+  const prismSplitInv = specDmg > 0 && pelletSpecDmg > specDmg ? pelletSpecDmg / specDmg : 1;
+  const nativeScatterMult = getNativeScatterSingleHitMult(state, proj, targetX, targetY);
+  return nativeScatterMult > 1 ? prismSplitInv * nativeScatterMult : prismSplitInv;
 }
 
 const CHARGE_PROC_NORM_SAMPLES = 48;
@@ -4958,10 +5085,10 @@ function triggerArcConductorChain(
       : arcCooldownTicks;
   const arcProcNorm = getChargeReleaseCooldownProcNorm(state, normCooldownTicks);
   const normalizedTriggerDmg = arcProcNorm < 1 ? triggerDamage * arcProcNorm : triggerDamage;
-  const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
+  const scatterBaseDmg = getUninflatedScatterTriggerBaseDamage(state);
   const cappedTriggerDmg =
-    volleySpecDmg > 0
-      ? Math.min(normalizedTriggerDmg, volleySpecDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
+    scatterBaseDmg > 0
+      ? Math.min(normalizedTriggerDmg, scatterBaseDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
       : normalizedTriggerDmg;
   const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio, 0.5, 0, 10);
   const arcShred = clamp(sanitizeFinite(em.arcArmorShred, 0.52, 0, 1), 0, 1);
@@ -6808,9 +6935,7 @@ export function onMainHitAsherExpansion(
           : rawHitDamage;
         const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult, 0.92, 0.05, 10);
         const unClampedTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
-        const specDmg = getUninflatedTurretBaseDamage(state);
-        const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
-        const splitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
+        const splitInv = getScatterSingleHitSplitInv(state, sourceProjectile, hitOriginX, hitOriginY);
         const splitRestoredTriggerDmg =
           splitInv > 1 ? unClampedTriggerDmg * splitInv : unClampedTriggerDmg;
         const preCritTriggerDmg =
@@ -6913,7 +7038,7 @@ export function onMainHitAsherExpansion(
     }
     // #46 蚀甲共鸣链: non-ricochet main hit on shielded/hard-shelled target fires shred-scaled resonance arcs
     if (em.hasShredResonance === true && state.phase === 'combat' && (em.shredResonanceCooldownTicks ?? 0) <= 0) {
-      handleShredResonanceHit(state, asher, rawHitDamage, isCrit, hitOriginX, hitOriginY, events, callbacks, clampedAppliedDamage, hitOutcome);
+      handleShredResonanceHit(state, asher, rawHitDamage, isCrit, hitOriginX, hitOriginY, events, callbacks, clampedAppliedDamage, hitOutcome, sourceProjectile);
     }
     // #27 灰窑鼓风潮: during active kiln draft wind, main non-ricochet hit applies max non-stacking 2.0s scorch burn
     if (
@@ -7932,13 +8057,13 @@ function triggerArcPylonRelay(
   const relayMaxTargets = sanitizeInt(em?.pylonRelayMaxTargets, 3, 1, 50);
   const relayCooldown = sanitizeInt(em?.pylonRelayCooldownDurationTicks, 39, 1, 36_000);
   const relayProcNorm = getChargeReleaseCooldownProcNorm(state, relayCooldown);
-  const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
+  const scatterBaseDmg = getUninflatedScatterTriggerBaseDamage(state);
   const rawPreRelayDmg = Math.max(0, preRelayTriggerDamage);
   const normalizedPreRelayDmg =
     relayProcNorm < 1 ? rawPreRelayDmg * relayProcNorm : rawPreRelayDmg;
   const safePreRelayDmg =
-    volleySpecDmg > 0
-      ? Math.min(normalizedPreRelayDmg, volleySpecDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
+    scatterBaseDmg > 0
+      ? Math.min(normalizedPreRelayDmg, scatterBaseDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
       : normalizedPreRelayDmg;
   const relayDmg =
     safePreRelayDmg * sanitizeFinite(em?.pylonRelayDamageRatio, 0.35, 0, 10);
@@ -8111,20 +8236,7 @@ export function computeProjectileRangeFalloffMult(
   ) {
     return 1;
   }
-  const directDist = Math.hypot(targetX - originX, targetY - originY);
-  let effectiveDist = directDist;
-  if (
-    proj.hasWallBounced === true &&
-    proj.traveledDist !== undefined &&
-    Number.isFinite(proj.traveledDist)
-  ) {
-    const segStepDist = Math.hypot(proj.x - proj.prevX, proj.y - proj.prevY);
-    const distAtSegStart = Math.max(0, proj.traveledDist - segStepDist);
-    const bouncedPathDist = distAtSegStart + Math.hypot(targetX - proj.prevX, targetY - proj.prevY);
-    if (bouncedPathDist > effectiveDist) {
-      effectiveDist = bouncedPathDist;
-    }
-  }
+  const effectiveDist = computeProjectileEffectiveDist(proj, originX, originY, targetX, targetY);
   if (effectiveDist <= proj.optimalRangeMax) {
     return 1;
   }
@@ -8144,18 +8256,22 @@ function computePylonRelayTriggerDamage(
   if (proj.isCrit === true) {
     dmg /= resolveAppliedCritMult(state, proj.critMultApplied);
   }
-  // Undo ONLY #56's own direct tax (never other stacked cards' direct taxes), clamped <= 2.0x volley base damage
+  // Undo ONLY #56's own direct tax (never other stacked cards' direct taxes), clamped <= 2.0x scatter trigger base damage
   const ownTaxMult = sanitizeFinite(em?.pylonDirectDamageMult, 0.92, 0.05, 10);
   if (ownTaxMult < 1) {
     dmg /= ownTaxMult;
   }
   const specDmg = getUninflatedTurretBaseDamage(state);
-  const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
-  const splitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
-  if (splitInv > 1) {
-    // Cap #01 single-beam pylon graze restoration at 0.75x volley base damage
-    // so an outer split beam never grants full 100% volley relay on top of 3 free pass-through beams
-    dmg *= Math.max(1, splitInv * 0.75);
+  const pelletSpecDmg = getUninflatedPelletBaseDamage(state);
+  const prismSplitInv = specDmg > 0 && pelletSpecDmg > specDmg ? pelletSpecDmg / specDmg : 1;
+  if (prismSplitInv > 1) {
+    // Cap #01 single-beam pylon graze restoration at 0.75x base damage
+    // so an outer split beam never grants full 100% relay on top of 3 free pass-through beams
+    dmg *= Math.max(1, prismSplitInv * 0.75);
+  }
+  const nativeScatterMult = getNativeScatterSingleHitMult(state, proj, pylonX, pylonY);
+  if (nativeScatterMult > 1) {
+    dmg *= nativeScatterMult;
   }
 
   const ox = proj.originX ?? state.turret.x;
@@ -10044,6 +10160,7 @@ export function triggerPostBurnZoneSlagContagionExpansion(
 function handleShredResonanceHit(
   state: SimState, struckAsher: Asher, rawHitDamage: number, isCrit: boolean, originX: number, originY: number,
   events: SimEvent[], callbacks: ExpansionDamageCallbacks, clampedAppliedDamage?: number, hitOutcome?: ExpansionDamageOutcome,
+  sourceProjectile?: Projectile,
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasShredResonance !== true || (em.shredResonanceCooldownTicks ?? 0) > 0) return;
@@ -10065,14 +10182,14 @@ function handleShredResonanceHit(
     const cdTicks = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceCooldownResetTicks, defaultCdTicks, 1, 60 * TICK_RATE)));
     em.shredResonanceCooldownTicks = cdTicks;
     const rawPreCrit = isCrit ? rawHitDamage / resolveAppliedCritMult(state, hitOutcome?.critMultApplied) : rawHitDamage;
-    const specDmg = getUninflatedTurretBaseDamage(state); const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
-    const splitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
+    const splitInv = getScatterSingleHitSplitInv(state, sourceProjectile, originX, originY);
     let normalizedHit = (splitInv > 1 ? rawPreCrit * splitInv : rawPreCrit) * getChargeReleaseCooldownProcNorm(state, cdTicks);
     if (clampedAppliedDamage !== undefined) normalizedHit = Math.min(normalizedHit, Math.max(0, clampedAppliedDamage));
     const arcRatio = sanitizeFinite(em.shredResonanceArcDamageRatio, SHRED_RES_CFG.arcDamageRatio, 0, 10);
     const capMult = sanitizeFinite(em.shredResonanceMaxBaseCapMult, SHRED_RES_CFG.maxBaseDamageCapMult, 0.1, 100);
     const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
-    const arcDmg = round2(Math.min(normalizedHit * arcRatio, volleySpecDmg > 0 ? volleySpecDmg * capMult * tuningMult : normalizedHit * arcRatio));
+    const scatterBaseDmg = getUninflatedScatterTriggerBaseDamage(state);
+    const arcDmg = round2(Math.min(normalizedHit * arcRatio, scatterBaseDmg > 0 ? scatterBaseDmg * capMult * tuningMult : normalizedHit * arcRatio));
     const defaultDebuffTicks = Math.max(1, Math.round(SHRED_RES_CFG.debuffDurationSec * TICK_RATE));
     const debuffTicks = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceDebuffTicks, defaultDebuffTicks, 1, 120 * TICK_RATE)));
     const debuffRed = clamp(sanitizeFinite(em.shredResonanceMitigationReduction, SHRED_RES_CFG.shieldMitigationReduction, 0, 1), 0, 1);
