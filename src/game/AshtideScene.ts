@@ -968,6 +968,18 @@ const WORLD_PROJECTILE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
 });
 // Exact breach_scatter primary diamond Pass-1 rear backing extend matching turretVisuals.ts (zero-GC)
 const SCATTER_DIAMOND_BACK_EXTEND_PX = (1.2 * Math.hypot(0.95, 0.85)) / 0.85;
+// [M5-14 + R36 + R37] Mawbore tick-0..tick+3 5-pellet flared-mouth M-chevron separation (render-only, zero sim edits, zero GC):
+// Staggers inner-flank pellets (±4.75°) forward via a symmetric M-chevron peak (+26px at |sin| = 0.092) fading gently over
+// clearStart + 74 (~119px, where natural sim spread clears diamond width so tick+0/+1/+2/+3 never re-fuse), paired with
+// algebraically coupled rational lateral spread ((40 - vChevronBase * slopeRatio) * signedAimSin, LMAX = 24px) fading over
+// clearStart + 44 (<= 92.7px < 95px for 0°/±18° m5-10 handoff). Because vChevronBase cancels identically in d|renderLat|/dfwd,
+// ALL pellets stay seated inside mawbore's flared ±13.5px mouth (<= ~9.6px) and expand strictly monotonically outward everywhere.
+const SCATTER_MOUTH_LAT_BUDGET_PX = 40;
+const SCATTER_MOUTH_LAT_MAX_PX = 24;
+const SCATTER_M_CHEVRON_MAX_PX = 26;
+const SCATTER_M_CHEVRON_MID_SIN = 0.092;
+const SCATTER_HANDOFF_DELTA_PX = 44;
+const SCATTER_M_CHEVRON_HANDOFF_DELTA_PX = 74;
 // Boss entrance corridor damage-number exclusion half-width (clears ±54px orange corridor + 4px rail stroke)
 const BOSS_CORRIDOR_DAMAGE_HALF_W = 58;
 const BOSS_CORRIDOR_DAMAGE_MAX_Y = 584;
@@ -25200,6 +25212,16 @@ export class AshtideScene extends Phaser.Scene {
           const ang = Math.atan2(p.vy, p.vx);
           dx = Math.cos(ang);
           dy = Math.sin(ang);
+        } else if (
+          p.vx !== 0 ||
+          p.vy !== 0 ||
+          (p.delivery !== 'delayed_mortar' && p.delivery !== 'returning_blade')
+        ) {
+          // [R147-3 P1] Align sub-1e-4 deadzone (and exact zero-vel tailed deliveries) with drawDeliveryProjectile's
+          // upright (0, -1) fallback so vertically-aimed birth frames project & tail-clamp cleanly outside barrel tips
+          // while preserving m5-11 unshifted parity for stationary (0, 0) mortar/blade and audit-r34 +X deadzone.
+          dx = 0;
+          dy = -1;
         }
         if (dx !== 0 || dy !== 0) {
           const rx = px - turret.x;
@@ -25216,39 +25238,85 @@ export class AshtideScene extends Phaser.Scene {
               const shardR = Math.max(4.5, safeRadius * 0.95);
               const minRear = shardR * 0.95 + SCATTER_DIAMOND_BACK_EXTEND_PX;
               const rawLatHalf = Math.max(shardR * 0.95 + 3.9, shardR * 1.25 + 2.1);
-              // Exact mathematical supremum of handoffFwd over aimDot in (0.50, 1] (peak at aimDot=0.62: sin/cos=1.2655)
-              const maxFwd = 90 + lat * 1.3 + minRear + rawLatHalf * 1.3;
+              // Exact mathematical supremum of handoffFwd (clearStart + 44) over aimDot in (0.50, 1] (peak at aimDot=0.62: sin/cos=1.2655)
+              // while keeping maxFwd <= 128 < 140 for canonical r=6, lat=0 (0 downrange trig).
+              const maxFwd = 108 + lat * 1.3 + minRear + rawLatHalf * 1.3;
               if (fwd < maxFwd) {
                 const clearStartRay = muzzleWallR + minRear;
                 let clearStart = clearStartRay;
+                let mouthPerpX = 0;
+                let mouthPerpY = 0;
+                let mouthLatBase = 0;
+                let vChevronBase = 0;
                 if (Number.isFinite(turret.aimAngle)) {
                   const ax = Math.cos(turret.aimAngle);
                   const ay = Math.sin(turret.aimAngle);
                   const aimDot = dx * ax + dy * ay;
-                  const aimSin = Math.abs(-dy * ax + dx * ay);
-                  if (aimDot > 0.5 && aimSin > 1e-4) {
-                    const baseTurretFwd = rx * ax + ry * ay;
-                    const latMargin = rawLatHalf * aimSin;
-                    const rayLag = fwd - baseTurretFwd / aimDot;
-                    const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
-                    if (clearStartPlane > clearStartRay) {
-                      // [R32 #1 P1 + R142-1 P1] Full plane clearance up to +-51.7deg (aimDot >= 0.62, covering deg=50deg),
-                      // smoothly blending excess to 0 over aimDot in [0.50, 0.62] (0px step jump across all aim angles).
-                      const planeBlend = Math.min(1, (aimDot - 0.5) / 0.12);
-                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                  // Signed sin(shotAngle - turret.aimAngle) along barrel-mouth perpendicular (-ay, ax):
+                  // +deg right-of-aim shifts right along (-ay, ax), preserving exact barrel-axial clearance (0.000px delta).
+                  const apx = -ay;
+                  const apy = ax;
+                  const signedAimSin = dx * apx + dy * apy;
+                  const aimSin = Math.abs(signedAimSin);
+                  if (aimDot > 0.5) {
+                    // [R32 #1 P1 + R142-1 P1] Full plane clearance & mouth-lip spread up to +-51.7deg (aimDot >= 0.62,
+                    // covering deg=50deg), smoothly blending to 0 over aimDot in [0.50, 0.62] (0px step jump across all aim angles).
+                    const planeBlend = Math.min(1, (aimDot - 0.5) / 0.12);
+                    if (aimSin > 1e-4) {
+                      const baseTurretFwd = rx * ax + ry * ay;
+                      const latMargin = rawLatHalf * aimSin;
+                      const rayLag = fwd - baseTurretFwd / aimDot;
+                      const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
+                      if (clearStartPlane > clearStartRay) {
+                        clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                      }
+                    }
+                    // [M5-14 + R36 + R37] Symmetric M-chevron forward stagger (0 at center & outer lip, +26px peak at +-5.3deg flank)
+                    // paired with algebraically coupled rational lateral spread ((40 - vChevronBase * slopeRatio) * signedAimSin)
+                    // so vChevronBase cancels identically in d|renderLat|/dfwd (> 0 everywhere) & stays inside +-13.5px mouth.
+                    if (aimSin < SCATTER_M_CHEVRON_MID_SIN * 2) {
+                      const mPeak = Math.max(0, 1 - Math.abs(aimSin / SCATTER_M_CHEVRON_MID_SIN - 1));
+                      vChevronBase = mPeak * SCATTER_M_CHEVRON_MAX_PX * planeBlend;
+                    }
+                    if (signedAimSin !== 0) {
+                      mouthPerpX = apx;
+                      mouthPerpY = apy;
+                      const slopeRatio =
+                        (clearStart + SCATTER_HANDOFF_DELTA_PX - 34) /
+                        (clearStart + SCATTER_M_CHEVRON_HANDOFF_DELTA_PX - 34);
+                      const rawMouthLat =
+                        signedAimSin * Math.max(0, SCATTER_MOUTH_LAT_BUDGET_PX - vChevronBase * slopeRatio);
+                      mouthLatBase =
+                        (rawMouthLat / (1 + Math.abs(rawMouthLat) / SCATTER_MOUTH_LAT_MAX_PX)) * planeBlend;
                     }
                   }
                 }
-                const handoffFwd = clearStart + 26;
-                // Exit strictly at handoffFwd (>= muzzleWallR + 24) so shift === 0 and clamp >= 32px >> 17.2px (0px pop)
-                if (fwd < handoffFwd) {
+                const handoffFwd = clearStart + SCATTER_HANDOFF_DELTA_PX;
+                const vChevHandoffFwd = clearStart + SCATTER_M_CHEVRON_HANDOFF_DELTA_PX;
+                const activeHandoffFwd = vChevronBase > 0 ? vChevHandoffFwd : handoffFwd;
+                // Exit strictly at activeHandoffFwd (<= 92.7px for 0°/±18° m5-10, <= 121px < 125px maxFwd for flank M-chevron)
+                if (fwd < activeHandoffFwd) {
                   const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
-                  const u = Math.max(0, Math.min(1, (fwd - 28) / (handoffFwd - 28)));
-                  const renderFwd = clearStart + u * (handoffFwd - clearStart);
-                  const shift = (renderFwd - fwd) * latBlend;
-                  renderPx = px + dx * shift;
-                  renderPy = py + dy * shift;
-                  const baseClamp = Math.max(minRear, renderFwd - clearStart + minRear);
+                  // Mouth-lip lateral spread & M-chevron only engage within the shotgun mouth cone (lat <= 14px),
+                  // smoothly tapering to 0 over lat in [14, 28] (zero coupling with R142-1 lat=34.5..42).
+                  const mouthLatBlend = lat <= 14 ? 1 : Math.max(0, (28 - lat) / 14);
+                  let baseRenderFwd = fwd;
+                  let mouthLat = 0;
+                  if (fwd < handoffFwd) {
+                    const u = Math.max(0, Math.min(1, (fwd - 28) / (handoffFwd - 28)));
+                    const uLat = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                    baseRenderFwd = clearStart + u * (handoffFwd - clearStart);
+                    mouthLat = mouthLatBase * (1 - uLat) * mouthLatBlend;
+                  }
+                  let vChev = 0;
+                  if (vChevronBase > 0 && fwd < vChevHandoffFwd) {
+                    const uChev = Math.max(0, Math.min(1, (fwd - 34) / (vChevHandoffFwd - 34)));
+                    vChev = vChevronBase * (1 - uChev) * mouthLatBlend;
+                  }
+                  const shift = (baseRenderFwd - fwd) * latBlend + vChev;
+                  renderPx = px + dx * shift + mouthPerpX * mouthLat;
+                  renderPy = py + dy * shift + mouthPerpY * mouthLat;
+                  const baseClamp = Math.max(minRear, baseRenderFwd + vChev - clearStart + minRear);
                   muzzleTailClampDist =
                     latBlend >= 1 ? baseClamp : baseClamp + (1 - latBlend) * Math.max(0, 17.5 - baseClamp);
                 }
@@ -38993,6 +39061,7 @@ export class AshtideScene extends Phaser.Scene {
       const coreAlpha = flashVisible ? 0.82 + 0.16 * worldFlashIntensity : 0.82;
       let rapidCount = 0;
       let hasNonRapidProj = false;
+      let scatterProjCount = 0;
       for (let i = 0; i < projCount; i += 1) {
         const p = this.sim.projectiles[i]!;
         const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
@@ -39004,6 +39073,9 @@ export class AshtideScene extends Phaser.Scene {
           (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
         if (p.delivery !== undefined && p.delivery !== 'rapid_stream') {
           hasNonRapidProj = true;
+          if (p.delivery === 'breach_scatter') {
+            scatterProjCount += 1;
+          }
           drawDeliveryProjectile(
             fx,
             this.fillDeliveryProjScratch(p, px, py, isRedlineShot),
@@ -39230,6 +39302,10 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (hasNonRapidProj) {
+        // [R37 Chrome P1 #1] When multiple breach_scatter pellets coexist, draw ALL yellow buckshot fan wakes & splinters
+        // (subpass 'glow') strictly BEFORE ALL tungsten-cyan diamond cores (subpass 'core') so forward pellets' yellow
+        // tails can never painter's-order erase rear pellets' cyan diamonds (0 extra tris, 0 GC, fewer fillStyle switches).
+        const splitScatterForeground = scatterProjCount > 1;
         for (let i = 0; i < projCount; i += 1) {
           const p = this.sim.projectiles[i]!;
           if (p.delivery === undefined || p.delivery === 'rapid_stream') {
@@ -39250,7 +39326,33 @@ export class AshtideScene extends Phaser.Scene {
             p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
             worldReducedMotion,
             'foreground',
+            splitScatterForeground && p.delivery === 'breach_scatter' ? 'glow' : 'all',
           );
+        }
+        if (splitScatterForeground) {
+          for (let i = 0; i < projCount; i += 1) {
+            const p = this.sim.projectiles[i]!;
+            if (p.delivery !== 'breach_scatter') {
+              continue;
+            }
+            const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
+            const isDeployableShot = p.isDeployableShot === true;
+            const isRedlineShot =
+              !isDeployableShot &&
+              (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
+            drawDeliveryProjectile(
+              fx,
+              this.fillDeliveryProjScratch(p, pos.x, pos.y, isRedlineShot),
+              flashVisible,
+              worldFlashIntensity,
+              this.visualTimeMs,
+              WORLD_PROJECTILE_CLIP_BOUNDS,
+              undefined,
+              worldReducedMotion,
+              'foreground',
+              'core',
+            );
+          }
         }
         resetFillStyleBatch(batch);
       }
