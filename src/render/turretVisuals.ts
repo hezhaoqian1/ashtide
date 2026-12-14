@@ -2801,7 +2801,12 @@ export function drawDeliveryProjectile(
                 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * MORTAR_RETICLE_PULSE_HZ)
                 : 0;
             const reticleAlpha = clamp(0.86 + (0.04 + 0.06 * pulse01) * effFlash, 0.86, 0.96);
-            const innerReticleAlpha = clamp(0.82 + (0.06 + 0.06 * pulse01) * effFlash, 0.82, 0.94);
+            // [M5-16B] Boost terminal lock-on inner countdown ring alpha (+0.08*terminalT, <=0.98) so it clearly outshines the outer ring right before detonation (100% bit-identical for progress <= 0.70).
+            const innerReticleAlpha = clamp(
+              0.82 + (0.06 + 0.06 * pulse01) * effFlash + 0.08 * terminalT,
+              0.82,
+              0.98,
+            );
 
             // Pass 2: Foreground outer blast ring, shrinking fuse countdown ring & 4 cardinal bracket ticks
             setPendingFillStyle(reticleColor, reticleAlpha);
