@@ -4,11 +4,10 @@ import {
   getTurretMuzzleTipAxial,
   type DeliveryProjectileSnapshot,
   type GraphicsLike,
-  type TurretDeliveryKind,
 } from '../src/render/index.ts';
 import { TURRET_MUZZLE_LENGTH, TURRET_X, TURRET_Y } from '../src/sim/constants.ts';
 import { createSimState } from '../src/sim/engine.ts';
-import type { Projectile, SimState } from '../src/sim/types.ts';
+import type { Projectile, SimState, TurretDelivery } from '../src/sim/types.ts';
 
 interface RecordedTri {
   readonly x0: number;
@@ -79,7 +78,7 @@ function createSceneHarness() {
   return { scene, sim };
 }
 
-function makeBirthProj(delivery: TurretDeliveryKind, vx: number, vy: number): Projectile {
+function makeBirthProj(delivery: TurretDelivery, vx: number, vy: number): Projectile {
   const px = TURRET_X;
   const py = TURRET_Y - TURRET_MUZZLE_LENGTH;
   return {
@@ -126,7 +125,7 @@ function makeBirthProj(delivery: TurretDeliveryKind, vx: number, vy: number): Pr
 describe('[R147-3 P1] fillDeliveryProjScratch sub-1e-4 upright (0,-1) deadzone parity prevents tail penetration into barrel/chassis', () => {
   it('1. projects & tail-clamps ALL 5 non-rapid deliveries + rapid_stream at sub-1e-4 velocity (vx=0, vy=-1e-5) when aiming upright (-PI/2)', () => {
     const { scene } = createSceneHarness();
-    const deliveries: ReadonlyArray<{ delivery: TurretDeliveryKind; minTipAxial: number; expectsClamp: boolean }> = [
+    const deliveries: ReadonlyArray<{ delivery: TurretDelivery; minTipAxial: number; expectsClamp: boolean }> = [
       { delivery: 'pierce_slug', minTipAxial: getTurretMuzzleTipAxial('pierce_slug', 0), expectsClamp: true },
       { delivery: 'escalating_lance', minTipAxial: getTurretMuzzleTipAxial('escalating_lance', 0), expectsClamp: true },
       { delivery: 'breach_scatter', minTipAxial: getTurretMuzzleTipAxial('breach_scatter', 0), expectsClamp: true },
