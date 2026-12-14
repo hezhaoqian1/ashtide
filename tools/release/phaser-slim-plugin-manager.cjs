@@ -37,6 +37,7 @@ var PluginManager = new Class({
         this.scenePlugins = [];
         this._pendingGlobal = [];
         this._pendingScene = [];
+        this._destroyed = false;
 
         if (game.isBooted || game.config.renderType === CONST.HEADLESS)
         {
@@ -50,7 +51,7 @@ var PluginManager = new Class({
 
     boot: function ()
     {
-        if (!this.game)
+        if (this._destroyed || !this.game)
         {
             return;
         }
@@ -162,94 +163,52 @@ var PluginManager = new Class({
     {
         var game = this.game;
 
-        if (!game)
+        if (this._destroyed || !game)
         {
             return;
         }
 
-        var plugins = this.plugins;
+        this._destroyed = true;
 
-        this.game = null;
-        this.plugins = [];
-        this.scenePlugins = [];
-        this._pendingGlobal = [];
-        this._pendingScene = [];
-
-        var hasErr = false;
-        var firstErr;
-        var capture = function (err)
-        {
-            if (!hasErr)
-            {
-                hasErr = true;
-                firstErr = err;
-            }
-        };
-
-        if (game.events)
-        {
-            try
-            {
-                game.events.off(GameEvents.BOOT, this.boot, this);
-                game.events.off(GameEvents.DESTROY, this.destroy, this);
-            }
-            catch (err)
-            {
-                capture(err);
-            }
-        }
-
-        for (var i = 0; i < plugins.length; i++)
-        {
-            var entry = plugins[i];
-
-            if (entry && entry.plugin && typeof entry.plugin.destroy === 'function')
-            {
-                try
-                {
-                    entry.plugin.destroy();
-                }
-                catch (err)
-                {
-                    capture(err);
-                }
-            }
-        }
+        var plugins = this.plugins ? this.plugins.slice() : [];
+        var g = slimUnsupported.createGuard();
 
         try
         {
-            PluginCache.destroyCustomPlugins();
-        }
-        catch (err)
-        {
-            capture(err);
-        }
+            g.off(game.events, [
+                GameEvents.BOOT, this.boot,
+                GameEvents.DESTROY, this.destroy
+            ], this);
 
-        if (game.noReturn)
-        {
-            try
+            for (var i = 0; i < plugins.length; i++)
             {
-                PluginCache.destroyCorePlugins();
+                var entry = plugins[i];
+
+                if (entry && entry.plugin)
+                {
+                    g.run(entry.plugin.destroy, entry.plugin);
+                }
             }
-            catch (err)
+
+            g.run(PluginCache.destroyCustomPlugins, PluginCache);
+
+            if (game.noReturn)
             {
-                capture(err);
+                g.run(PluginCache.destroyCorePlugins, PluginCache);
             }
+
+            g.run(this.removeAllListeners, this);
+        }
+        finally
+        {
+            this.game = null;
+            this.plugins = [];
+            this.scenePlugins = [];
+            this._pendingGlobal = [];
+            this._pendingScene = [];
         }
 
-        try
-        {
-            this.removeAllListeners();
-        }
-        catch (err)
-        {
-            capture(err);
-        }
-
-        if (hasErr)
-        {
-            throw firstErr;
-        }
+        g.rethrow();
     }
 
 });

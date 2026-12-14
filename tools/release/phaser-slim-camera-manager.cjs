@@ -253,32 +253,17 @@ var CameraManager = new Class({
             this.systems.events.off(SceneEvents.SHUTDOWN, this.shutdown, this);
         }
 
-        var hasErr = false;
-        var firstErr;
+        var g = slimUnsupported.createGuard();
 
         for (var i = 0; i < cameras.length; i++)
         {
             if (cameras[i])
             {
-                try
-                {
-                    cameras[i].destroy();
-                }
-                catch (err)
-                {
-                    if (!hasErr)
-                    {
-                        hasErr = true;
-                        firstErr = err;
-                    }
-                }
+                g.run(cameras[i].destroy, cameras[i]);
             }
         }
 
-        if (hasErr)
-        {
-            throw firstErr;
-        }
+        g.rethrow();
     },
 
     destroy: function ()
@@ -296,70 +281,25 @@ var CameraManager = new Class({
         this.systems = null;
         this.default = null;
 
-        var hasErr = false;
-        var firstErr;
-        var capture = function (err)
-        {
-            if (!hasErr)
-            {
-                hasErr = true;
-                firstErr = err;
-            }
-        };
+        var g = slimUnsupported.createGuard();
 
-        if (sys.events)
-        {
-            try
-            {
-                sys.events.off(SceneEvents.BOOT, this.boot, this);
-                sys.events.off(SceneEvents.START, this.start, this);
-                sys.events.off(SceneEvents.UPDATE, this.update, this);
-                sys.events.off(SceneEvents.SHUTDOWN, this.shutdown, this);
-                sys.events.off(SceneEvents.DESTROY, this.destroy, this);
-            }
-            catch (err)
-            {
-                capture(err);
-            }
-        }
+        g.off(sys.events, [
+            SceneEvents.BOOT, this.boot,
+            SceneEvents.START, this.start,
+            SceneEvents.UPDATE, this.update,
+            SceneEvents.SHUTDOWN, this.shutdown,
+            SceneEvents.DESTROY, this.destroy
+        ], this);
 
-        if (sys.game && sys.game.scale)
-        {
-            try
-            {
-                sys.game.scale.off(ScaleEvents.RESIZE, this.onResize, this);
-            }
-            catch (err)
-            {
-                capture(err);
-            }
-        }
-
-        try
-        {
-            this.shutdown();
-        }
-        catch (err)
-        {
-            capture(err);
-        }
+        g.off(sys.game && sys.game.scale, ScaleEvents.RESIZE, this.onResize, this);
+        g.run(this.shutdown, this);
 
         if (defaultCam)
         {
-            try
-            {
-                defaultCam.destroy();
-            }
-            catch (err)
-            {
-                capture(err);
-            }
+            g.run(defaultCam.destroy, defaultCam);
         }
 
-        if (hasErr)
-        {
-            throw firstErr;
-        }
+        g.rethrow();
     }
 
 });

@@ -453,83 +453,36 @@ var InputManager = new Class({
         var touch = this.touch;
         var pointers = this.pointers;
 
-        var hasErr = false;
-        var firstErr;
-        var recordErr = function (err)
-        {
-            if (!hasErr)
-            {
-                hasErr = true;
-                firstErr = err;
-            }
-        };
-        var safeDestroy = function (target)
-        {
-            if (target)
-            {
-                try
-                {
-                    target.destroy();
-                }
-                catch (err)
-                {
-                    recordErr(err);
-                }
-            }
-        };
+        var g = slimUnsupported.createGuard();
 
         try
         {
-            try
-            {
-                this.events.removeAllListeners();
-            }
-            catch (err)
-            {
-                recordErr(err);
-            }
+            g.run(this.events.removeAllListeners, this.events);
 
-            if (game && game.events)
-            {
-                try
-                {
-                    game.events.off(GameEvents.BOOT, this.boot, this);
-                    game.events.off(GameEvents.PRE_RENDER, this.preRender, this);
-                    game.events.off(GameEvents.DESTROY, this.destroy, this);
-                }
-                catch (err)
-                {
-                    recordErr(err);
-                }
-            }
+            g.off(game && game.events, [
+                GameEvents.BOOT, this.boot,
+                GameEvents.PRE_RENDER, this.preRender,
+                GameEvents.DESTROY, this.destroy
+            ], this);
 
-            safeDestroy(keyboard);
-            safeDestroy(mouse);
-            safeDestroy(touch);
+            if (keyboard) { g.run(keyboard.destroy, keyboard); }
+            if (mouse) { g.run(mouse.destroy, mouse); }
+            if (touch) { g.run(touch.destroy, touch); }
 
             for (var i = 0; i < pointers.length; i++)
             {
-                safeDestroy(pointers[i]);
+                if (pointers[i]) { g.run(pointers[i].destroy, pointers[i]); }
             }
         }
         finally
         {
             this.pointers = [];
-            this.mousePointer = null;
-            this.activePointer = null;
             this.mousePointerContainer = [];
-            this.keyboard = null;
-            this.mouse = null;
-            this.touch = null;
-            this.canvas = null;
-            this.scaleManager = null;
-            this.game = null;
+            this.mousePointer = this.activePointer = this.keyboard = this.mouse =
+                this.touch = this.canvas = this.scaleManager = this.game = null;
         }
 
-        if (hasErr)
-        {
-            throw firstErr;
-        }
+        g.rethrow();
     }
 
 });
