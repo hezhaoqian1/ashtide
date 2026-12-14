@@ -2179,6 +2179,30 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(setterDesktopPm.MOBILE_PIPELINE).toBe(reAddedMobile);
     (setterDesktopPm.destroy as () => void)();
 
+    // [Audit R150 #2] postBatch / postBatchCamera MUST re-evaluate postPipelines.length dynamically so a callback removing a sibling post-pipeline never crashes with TypeError
+    const mutatingPostTarget: { hasPostPipeline: boolean; postPipelines: Array<{ active: boolean; postBatch: () => void }> } = {
+      hasPostPipeline: true,
+      postPipelines: [],
+    };
+    const postCalls: string[] = [];
+    mutatingPostTarget.postPipelines.push(
+      {
+        active: true,
+        postBatch: () => {
+          postCalls.push('p0');
+          mutatingPostTarget.postPipelines.pop();
+        },
+      },
+      {
+        active: true,
+        postBatch: () => {
+          postCalls.push('p1');
+        },
+      },
+    );
+    expect(() => (pm.postBatch as (t: unknown) => void)(mutatingPostTarget)).not.toThrow();
+    expect(postCalls).toEqual(['p0']);
+
     // destroy() must clean up and remain safely idempotent if called twice
     (pm.destroy as () => void)();
     expect(pm.renderer).toBeNull();
@@ -8101,6 +8125,47 @@ describe('vite.config.ts build hardening & determinism', () => {
     glr.isBooted = origIsBooted;
     glr.blankTexture = origBlankTex;
     glr.pipelines = origPipelines;
+
+    // [Audit R150 #1] setContextHandlers MUST only record context*Handler / previousContext*Handler AFTER each canvas.addEventListener succeeds (leaving unattached slots at NOOP)
+    const origCanvas = glr.canvas;
+    const origLostH = glr.contextLostHandler;
+    const origRestoredH = glr.contextRestoredHandler;
+    const origPrevLostH = glr.previousContextLostHandler;
+    const origPrevRestoredH = glr.previousContextRestoredHandler;
+    const removedEvents: string[] = [];
+    glr.canvas = {
+      removeEventListener: (ev: string) => {
+        removedEvents.push(ev);
+      },
+      addEventListener: (ev: string) => {
+        if (ev === 'webglcontextrestored') {
+          throw new Error('restored-listener-boom');
+        }
+      },
+    };
+    expect(() => (glr.setContextHandlers as () => void)()).toThrow('restored-listener-boom');
+    // 'webglcontextlost' succeeded -> recorded; 'webglcontextrestored' threw -> stayed NOOP (distinct from attached handler!)
+    expect(glr.contextLostHandler).toBe(glr.previousContextLostHandler);
+    expect(glr.contextRestoredHandler).toBe(glr.previousContextRestoredHandler);
+    expect(glr.contextLostHandler).not.toBe(glr.contextRestoredHandler);
+    removedEvents.length = 0;
+    glr.canvas = {
+      removeEventListener: (ev: string) => {
+        removedEvents.push(ev);
+      },
+      addEventListener: () => {
+        throw new Error('lost-listener-boom');
+      },
+    };
+    expect(() => (glr.setContextHandlers as () => void)()).toThrow('lost-listener-boom');
+    // Only the previously attached 'webglcontextlost' listener was removed (NOT the unattached 'webglcontextrestored'!), and now both slots are reset to NOOP!
+    expect(removedEvents).toEqual(['webglcontextlost']);
+    expect(glr.contextLostHandler).toBe(glr.contextRestoredHandler);
+    glr.canvas = origCanvas;
+    glr.contextLostHandler = origLostH;
+    glr.contextRestoredHandler = origRestoredH;
+    glr.previousContextLostHandler = origPrevLostH;
+    glr.previousContextRestoredHandler = origPrevRestoredH;
 
     // Boundary safety: if pipelines.default lacks drawFillRect AND setMulti() returns undefined (removed MultiPipeline), camera pre/postRender must NOT throw TypeError
     glr.pipelines = {
