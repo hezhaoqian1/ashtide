@@ -1635,5 +1635,23 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > >    - `tactical` 中手偏弱 2 张（0 正炮，但 `ace` 为正）：`#02 杀烬急冷 (-10.4pp / dT +0.50T / best 0.0pp)`、`#15 受创反倾 (-14.1pp / dT +0.70T / best 0.0pp)`。
 > > 4. **360 局 CLI 技能梯度（零漂移）**：`novice 20.3% (d0f08573) < tactical 54.4% (1d7a70c9) < ace 85.0% (34394e1c)`。
 >
+> ---
+>
+> ## 五十三、Commit 6T（闭环独立只读 `R68-1..6` 全部 6 项严审缺陷：`#01 三棱折裂` `pierceDelta -1 → -2` 机制校准 + 7 条新校验守卫 + 4 处实机行号对齐）
+>
+> > **背景**：独立只读 `R68` 四类严审（`34a16299`，37 分钟，零重叠）经 60Hz `stepSim` 与 `sim.ts` 现场证真 6 项全新缺陷（`R68-1..6`）。同时全量 18 契约套件验证确认核心组 `tests/save-replay-determinism.test.ts:4868` 硬编码锁定 `#01` `20 * 0.42`、`tests/audit-synergy-sim.test.ts:138` 依赖 `23°` 扇面。本提交严守不改姐妹组测试红线、践行「机制差异优先于数值」，严格先红后绿（`RED_6T_EXIT=1` → `91/91 PASS`），一次性闭环全部 `R68-1..6`：
+> > 1. **`R68-1 [P1]` `#01 三棱折裂` 机制级校准与三路守卫（`src/data/cards.ts:12-26`, `tools/balance/validate.ts:10861-10951`）**：
+> >    - 保持单束 `0.42×` 与 `23°` 扇面零破坏既有契约，将 `pierceDelta` 由 `-1` 校准为 **`-2`**（双适用 6 穿炮 `ridgebreaker`/`ashlance` 均保留 `4` 层穿透，满贯多目标总伤由 `3×5×0.42 = 6.30 > 6.00` 精准收敛至 **`3×4×0.42 = 5.04 < 6.00`**，深化与深穿纵列流派的机制取舍；`src/data/cardsExpansion.ts:111` 悬停文案自动同步 `贯穿 -2`）；
+> >    - 在 `validate.ts:10861-10951` 新增 `split_projectile` 满贯总伤硬报错（`> t.stats.pierce`）与 `ruleChangeSummary` `42%` / `贯穿层数 -2` 1:1 文案硬报错，以及 `cross-card split-prism+terminal-execution:`（`#01+#33` 按 `engine.ts:7945-7949` 叠算 `initialPierceDelta` 后抹除穿透税）与 `cross-card split-prism+rail-corridor:`（`#01+#34` 漏 `corridor_geometry` 互斥）两条跨卡监测。
+> > 2. **`R68-2..6` 其余 5 项守卫与 4 处实机行号对齐（`tools/balance/validate.ts`）**：
+> >    - **`R68-2`（`:3797-3828`）**：`#28 贯脊裂隙` 零产热税稳态 2 目标（`>1.12×`）/ 4 目标（`>1.30×`）多目标 DPS 碾压监测（严格按 `cardsExpansion.ts:4534-4535` 与固有贯穿递增加算再钳顶 `totalPierceRampHardCap`，实盘 `ridgebreaker 1.166×/1.439×`、`ashlance 1.168×/1.377×`、`tidereel 1.166×/1.439×`）；
+> >    - **`R68-3`（`:5241-5254`）**：`#30 穿幕真空槽` 执潮者 DPH（`>1.18×`）叠低击退炮（`kb<=5`）监测（实盘 `1.250×` on `ashlance kb=4`）；
+> >    - **`R68-4`（`:10952-11002`）**：`cross-card redline-adrenaline+high-barrier:` 监测 `#03+#54` 在 50% 血时以 `30` 底盾抹除 `52.6%`、以 `60` 满盾抹除 `100.0%` 狂振射速（`cardsExpansion.ts:9754-9755`）；
+> >    - **`R68-5`（`:11840`）**：悬停词条守卫补入 `'有效生命'`，零误报捕获 `#03 濒死狂振` 与 `#16 紧急泄压罩` 悬停 `detailSummary` 漏标；
+> >    - **`R68-6`（`:8890,:9041,:9602,:10550-10571,:11856`）**：`#50` 停火碰撞纳入 `#25 沥渣导热管`（并修正文案为 `partial-yield auto-vent (yields #16/#36 only)`），同步 4 处漂移实机行号（`cardsExpansion.ts:7706-7709`、`engine.ts:7540`、`engine.ts:4463-4472`、`engine.ts:4280-4287`）；60 卡全量 CLI **`0 errors / 103 warnings`**（较 Commit 6S `96` 条精准净增 `R68` 7 条真实缺陷监测）。
+> > 3. **360 局标准 CLI 技能梯度（`node tools/balance/sim.ts --runs=360 --seed=20261129`，6/6 严格单调）**：
+> >    - `novice`: **`19.7%`**（`c76e530e`，`#01` 胜率 `7.1%`）< `tactical`: **`53.6%`**（`0e2ae7cb`，`#01` 挑中胜率 `64.5% → 59.7%`）< `ace`: **`83.6%`**（`885503bd`，**`#01` 挑中胜率从异常必选 `96.8%` 回落至健康 `88.9%` (`-7.9pp`)**，6 炮极差维持紧凑 **`16.7pp`** [`75.0%..91.7%`]：`ridgebreaker 88.3% / ashrain 75.0% / cinderlob 81.7% / mawbore 91.7% / ashlance 80.0% / tidereel 85.0%`）。
+>
+>
 >
 

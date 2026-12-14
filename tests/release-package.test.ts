@@ -778,6 +778,9 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
     expect(() => parseChangelogCliArgs(['--mode=bad'])).toThrow(/Invalid --mode/);
     expect(() => parseChangelogCliArgs(['--from=--exec=bad'])).toThrow(/Invalid git from ref/);
     expect(() => parseChangelogCliArgs(['--to=--upload-pack=bad'])).toThrow(/Invalid git to ref/);
+    // [Audit R148 #4] parseChangelogCliArgs rejects ASCII control chars BEFORE .trim()
+    expect(() => parseChangelogCliArgs(['--write=\nnotes.md'])).toThrow(/control characters/i);
+    expect(() => parseChangelogCliArgs(['--write', 'notes.md\r\n'])).toThrow(/control characters/i);
 
     const gateTests = discoverReleaseGateTestFiles(CONFIG_ROOT);
     expect(gateTests).toContain('tests/determinism.test.ts');
