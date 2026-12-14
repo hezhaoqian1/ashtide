@@ -4407,6 +4407,166 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(destroyedSysKeys).toContain('ObjScene');
     expect(destroyedSysKeys).toContain('__SYSTEM');
 
+    // [Audit R156 4.1..4.4] SceneManager bootScene stock status/re-entrancy, bootQueue/update/processQueue/render safety, and destroy() re-entrancy + exception isolation
+    {
+      // 4.1: Scene init() calling sceneManager.start(self) must match stock Phaser 3.90 (status === START during init, no infinite recursion)
+      const r41Events = new TinyEmitter();
+      let r41StatusDuringInit = -1;
+      let r41InitCount = 0;
+      let r41CreateCount = 0;
+      let r41Sm!: Record<string, unknown>;
+      class SelfStartScene extends MockSceneBase {
+        constructor() { super({ key: 'SelfStart' }); }
+        init() {
+          r41InitCount += 1;
+          r41StatusDuringInit = Number((this.sys.settings as Record<string, unknown>).status);
+          (r41Sm.start as (k: string) => unknown)('SelfStart');
+        }
+        create() { r41CreateCount += 1; }
+      }
+      r41Sm = new SlimSceneManager({ events: r41Events }, [SelfStartScene]);
+      expect(() => r41Events.emit('ready')).not.toThrow();
+      expect([r41InitCount, r41CreateCount, r41StatusDuringInit]).toEqual([1, 1, SCENE_CONST.START]);
+      (r41Sm.destroy as () => void)();
+
+      // 4.2a: destroy() during SYSTEM_READY must leave isBooted=false and scenes empty
+      const r42aEvents = new TinyEmitter();
+      let r42aSm!: Record<string, unknown>;
+      let r42aFired = false;
+      r42aEvents.once('systemready', () => {
+        r42aFired = true;
+        (r42aSm.destroy as () => void)();
+      });
+      r42aSm = new SlimSceneManager({ events: r42aEvents }, [SampleGameScene]);
+      r42aEvents.emit('ready');
+      expect([r42aFired, r42aSm.isBooted, (r42aSm.scenes as unknown[]).length]).toEqual([true, false, 0]);
+
+      // 4.2b: destroy() during pending scene constructor in bootQueue must NOT call sys.init(null), re-insert zombie scene, or start it
+      const r42bEvents = new TinyEmitter();
+      let r42bSm!: Record<string, unknown>;
+      let r42bZombieStarted = false;
+      let r42bInitCalledWithNull = false;
+      class DestroyingScene extends MockSceneBase {
+        constructor() {
+          super({ key: 'Killer' });
+          this.sys.init = (g?: unknown) => {
+            if (!g) {
+              r42bInitCalledWithNull = true;
+              throw new Error('real-phaser-systems-init-null-game');
+            }
+          };
+          (r42bSm.destroy as () => void)();
+        }
+        create() { r42bZombieStarted = true; }
+      }
+      r42bSm = new SlimSceneManager({ events: r42bEvents }, [DestroyingScene]);
+      expect(() => r42bEvents.emit('ready')).not.toThrow();
+      expect([r42bSm.isBooted, (r42bSm.scenes as unknown[]).length, r42bZombieStarted, r42bInitCalledWithNull]).toEqual([
+        false, 0, false, false,
+      ]);
+
+      // 4.3a: update() where scene[1].step() calls destroy() must NOT crash with TypeError on i=0
+      const r43aEvents = new TinyEmitter();
+      let r43aSm!: Record<string, unknown>;
+      r43aSm = new SlimSceneManager({ events: r43aEvents }, [
+        { key: 'S0', active: true, create() {} },
+        { key: 'S1', active: true, create() {} },
+      ]);
+      r43aEvents.emit('ready');
+      const r43aScenes = r43aSm.scenes as MockSceneBase[];
+      let s0Stepped = 0;
+      r43aScenes[0]!.sys.step = () => { s0Stepped += 1; };
+      r43aScenes[1]!.sys.step = () => { (r43aSm.destroy as () => void)(); };
+      expect(() => (r43aSm.update as (t: number, d: number) => void)(16, 16)).not.toThrow();
+      expect(s0Stepped).toBe(0);
+
+      // 4.3b: processQueue() throwing add() must NOT retry forever; throwing update() / render() must reset isProcessing=false
+      const r43bEvents = new TinyEmitter();
+      const r43bSm = new SlimSceneManager({ events: r43bEvents }, [{ key: 'Base', active: true, create() {} }]);
+      r43bEvents.emit('ready');
+      r43bSm.isProcessing = true;
+      (r43bSm.add as (k: string, c: unknown, a: boolean) => unknown)('Base', { create() {} }, false); // duplicate key throws inside processQueue
+      r43bSm.isProcessing = false;
+      expect(() => (r43bSm.processQueue as () => void)()).toThrow(/duplicate key/);
+      // Next processQueue must NOT retry the failed entry forever!
+      expect(() => (r43bSm.processQueue as () => void)()).not.toThrow();
+      // Throwing update() must reset isProcessing = false so subsequent processQueue() doesn't re-queue
+      const baseSceneRef = (r43bSm.getScene as (k: string) => MockSceneBase)('Base');
+      baseSceneRef.sys.step = () => { throw new Error('step-boom'); };
+      expect(() => (r43bSm.update as (t: number, d: number) => void)(16, 16)).toThrow('step-boom');
+      expect(r43bSm.isProcessing).toBe(false);
+      // Throwing render() must reset isProcessing = false
+      baseSceneRef.sys.render = () => { throw new Error('render-boom'); };
+      r43bSm.isProcessing = true;
+      expect(() => (r43bSm.render as (r: unknown) => void)({})).toThrow('render-boom');
+      expect(r43bSm.isProcessing).toBe(false);
+      (r43bSm.destroy as () => void)();
+
+      // 4.3c: processQueue() -> add() where constructor calls destroy() must NOT call sys.init(null), insert zombie scene, or queue post-destroy adds/starts
+      const r43cEvents = new TinyEmitter();
+      let r43cSm!: Record<string, unknown>;
+      r43cSm = new SlimSceneManager({ events: r43cEvents }, [{ key: 'Live', active: true, create() {} }]);
+      r43cEvents.emit('ready');
+      r43cSm.isProcessing = true;
+      class KillerPending extends MockSceneBase {
+        constructor() {
+          super({ key: 'KP1' });
+          this.sys.init = (g?: unknown) => {
+            if (!g) { throw new Error('real-phaser-systems-init-null-game'); }
+          };
+          (r43cSm.destroy as () => void)();
+        }
+      }
+      (r43cSm.add as (k: string, c: unknown, a: boolean) => unknown)('KP1', KillerPending, true);
+      (r43cSm.add as (k: string, c: unknown, a: boolean) => unknown)('KP2', { create() {} }, true);
+      r43cSm.isProcessing = false;
+      expect(() => (r43cSm.processQueue as () => void)()).not.toThrow();
+      expect(r43cSm.game).toBeNull();
+      expect(r43cSm.scenes).toEqual([]);
+      expect(Object.keys(r43cSm.keys as object)).toEqual([]);
+      expect((r43cSm.add as (k: string, c: unknown, a: boolean) => unknown)('AfterDestroy', { create() {} }, true)).toBeNull();
+      expect(r43cSm._pending).toEqual([]);
+      (r43cSm.start as (k: string, d: unknown) => unknown)('AfterDestroy', { x: 1 });
+      expect(Object.keys(r43cSm._data as object)).toEqual([]);
+
+      // 4.4: destroy() re-entrancy (no double destroy / recursion) + throwing scene0.sys.destroy() still destroys scene1, systemScene, detaches READY, resets state (incl. customViewports=0 even after BaseCamera decrement), and rethrows first error
+      const r44Events = new TinyEmitter();
+      let r44Sm!: Record<string, unknown>;
+      r44Sm = new SlimSceneManager({ events: r44Events }, [
+        { key: 'D0', active: true, create() {} },
+        { key: 'D1', active: true, create() {} },
+      ]);
+      r44Events.emit('ready');
+      r44Sm.customViewports = 1;
+      let d0DestroyCount = 0;
+      let d1DestroyCount = 0;
+      let sysDestroyCount = 0;
+      const d0 = (r44Sm.getScene as (k: string) => MockSceneBase)('D0');
+      const d1 = (r44Sm.getScene as (k: string) => MockSceneBase)('D1');
+      const sysSc = r44Sm.systemScene as MockSceneBase;
+      d0.sys.destroy = () => {
+        d0DestroyCount += 1;
+        // Simulate real BaseCamera.destroy() decrementing sceneManager.customViewports during teardown
+        r44Sm.customViewports = Number(r44Sm.customViewports) - 1;
+        // Re-entrant destroy() MUST be a no-op (no recursion / double destroy)
+        (r44Sm.destroy as () => void)();
+        throw new Error('d0-destroy-boom');
+      };
+      d1.sys.destroy = () => {
+        d1DestroyCount += 1;
+        throw new Error('d1-secondary-boom');
+      };
+      sysSc.sys.destroy = () => { sysDestroyCount += 1; };
+      expect(() => (r44Sm.destroy as () => void)()).toThrow('d0-destroy-boom');
+      expect([d0DestroyCount, d1DestroyCount, sysDestroyCount]).toEqual([1, 1, 1]);
+      expect(r44Events.listeners.get('ready')?.length ?? 0).toBe(0);
+      expect([r44Sm.game, r44Sm.systemScene, r44Sm.isBooted, r44Sm.isProcessing, r44Sm.customViewports]).toEqual([
+        null, null, false, false, 0,
+      ]);
+      expect(r44Sm.scenes).toEqual([]);
+      expect(() => (r44Sm.render as (r: unknown) => void)({})).not.toThrow();
+    }
+
     // 11b. phaser-slim-scale-manager.cjs (using REAL phaser/src/structs/Size.js, real DOM listeners & step())
     const SCALE_CONST = {
       SCALE_MODE: { NONE: 0, WIDTH_CONTROLS_HEIGHT: 1, HEIGHT_CONTROLS_WIDTH: 2, FIT: 3, ENVELOP: 4, RESIZE: 5, EXPAND: 6 },
@@ -4765,6 +4925,63 @@ describe('vite.config.ts build hardening & determinism', () => {
     cmSceneEvents.emit('destroy');
     expect(() => (camMgr.destroy as () => void)()).not.toThrow();
 
+    // [Audit R156 1.1..1.3] CameraManager re-entrant destroy, teardown exception isolation (incl. ScaleEvents.RESIZE), and destroyed start() guard
+    {
+      // 1.1: Re-entrant cameras.destroy() from main camera destroy() MUST NOT crash on this.systems.events
+      const r11Events = new TinyEmitter();
+      const r11Scale = new TinyEmitter();
+      const r11Mgr = new SlimCameraManager({
+        sys: { settings: { cameras: null }, events: r11Events, scale: { width: 800, height: 600 }, game: { config: { roundPixels: false }, scale: r11Scale } },
+      });
+      r11Events.emit('boot');
+      r11Events.emit('start');
+      let r11DefaultDestroyed = 0;
+      (r11Mgr.main as MockSlimCamera).destroy = () => {
+        (r11Mgr.destroy as () => void)();
+      };
+      (r11Mgr.default as MockSlimCamera).destroy = () => { r11DefaultDestroyed += 1; };
+      expect(() => (r11Mgr.destroy as () => void)()).not.toThrow();
+      expect(r11DefaultDestroyed).toBe(1);
+      expect([r11Mgr.scene, r11Mgr.systems, r11Mgr.default]).toEqual([null, null, null]);
+      expect(r11Scale.listeners.get('resize')?.length ?? 0).toBe(0);
+      expect(r11Events.listeners.get('update')?.length ?? 0).toBe(0);
+      expect(r11Events.listeners.get('destroy')?.length ?? 0).toBe(0);
+
+      // 1.2: Throwing camera[0].destroy() during shutdown() & destroy() still destroys camera[1] + default, detaches ScaleEvents.RESIZE & SceneEvents, and rethrows first error
+      const r12Events = new TinyEmitter();
+      const r12Scale = new TinyEmitter();
+      const r12Mgr = new SlimCameraManager({
+        sys: { settings: { cameras: null }, events: r12Events, scale: { width: 800, height: 600 }, game: { config: { roundPixels: false }, scale: r12Scale } },
+      });
+      r12Events.emit('boot');
+      r12Events.emit('start');
+      const secondCam = (r12Mgr.add as (x: number, y: number, w: number, h: number) => MockSlimCamera)(0, 0, 100, 100);
+      let secondCamDestroyed = 0;
+      let r12DefaultDestroyed = 0;
+      (r12Mgr.main as MockSlimCamera).destroy = () => { throw new Error('cam0-boom'); };
+      secondCam.destroy = () => { secondCamDestroyed += 1; throw new Error('cam1-secondary'); };
+      (r12Mgr.default as MockSlimCamera).destroy = () => { r12DefaultDestroyed += 1; };
+      expect(() => (r12Mgr.destroy as () => void)()).toThrow('cam0-boom');
+      expect([secondCamDestroyed, r12DefaultDestroyed]).toEqual([1, 1]);
+      expect(r12Scale.listeners.get('resize')?.length ?? 0).toBe(0);
+      expect(r12Events.listeners.get('update')?.length ?? 0).toBe(0);
+      expect(r12Events.listeners.get('shutdown')?.length ?? 0).toBe(0);
+      expect(r12Events.listeners.get('start')?.length ?? 0).toBe(0);
+      expect([r12Mgr.scene, r12Mgr.systems, r12Mgr.default]).toEqual([null, null, null]);
+
+      // 1.3: Snapshotted SceneEvents.START listener calling destroy() ahead of CameraManager.start() must NOT crash
+      const r13Events = new TinyEmitter();
+      const r13Scale = new TinyEmitter();
+      let r13Mgr!: Record<string, unknown>;
+      r13Events.on('start', () => { (r13Mgr.destroy as () => void)(); });
+      r13Mgr = new SlimCameraManager({
+        sys: { settings: { cameras: null }, events: r13Events, scale: { width: 800, height: 600 }, game: { config: { roundPixels: false }, scale: r13Scale } },
+      });
+      expect(() => r13Events.emit('start')).not.toThrow();
+      expect(r13Events.listeners.get('update')?.length ?? 0).toBe(0);
+      expect(r13Events.listeners.get('shutdown')?.length ?? 0).toBe(0);
+    }
+
     // 12. Execute Round-4G slim modules (BaseCamera, TextureManager) in VM
     // 12a. phaser-slim-base-camera.cjs
     const RealPhaserClass = runCjsStub(resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/Class.js'));
@@ -4901,6 +5118,34 @@ describe('vite.config.ts build hardening & determinism', () => {
     (baseCam.destroy as () => void)();
     expect(() => (baseCam.destroy as () => void)()).not.toThrow();
     expect([bcDestroyEvents, bcMatrixDestroyed, sceneMgrB.customViewports]).toEqual([1, 1, 0]);
+
+    // [Audit R156 2.1] Throwing CameraEvents.DESTROY listener MUST still decrement sceneManager.customViewports, destroy matrix, removeAllListeners, and null refs
+    {
+      const r21SceneMgr = { customViewports: 0 };
+      const r21Scene = { sys: { game: { scene: r21SceneMgr }, scale: { width: 800, height: 600 }, cameras: {} } };
+      const r21Cam = new SlimBaseCamera(10, 0, 400, 300);
+      (r21Cam.setScene as (s: unknown) => unknown)(r21Scene);
+      (r21Cam.addToRenderList as (c: unknown) => void)({ id: 'obj' });
+      expect(r21SceneMgr.customViewports).toBe(1);
+      const matrixBefore = bcMatrixDestroyed;
+      let r21ListenerCalls = 0;
+      (r21Cam.on as (e: string, fn: () => void) => void)('cameradestroy', () => {
+        r21ListenerCalls += 1;
+        throw new Error('basecam-destroy-listener-boom');
+      });
+      expect(() => (r21Cam.destroy as () => void)()).toThrow('basecam-destroy-listener-boom');
+      expect(r21ListenerCalls).toBe(1);
+      expect(r21SceneMgr.customViewports).toBe(0);
+      expect(bcMatrixDestroyed).toBe(matrixBefore + 1);
+      expect((r21Cam.listeners as Map<string, unknown[]>).get('cameradestroy')?.length ?? 0).toBe(0);
+      expect([r21Cam.renderList, r21Cam.culledObjects]).toEqual([[], []]);
+      expect([r21Cam.scene, r21Cam.scaleManager, r21Cam.sceneManager, r21Cam.cameraManager, r21Cam._bounds]).toEqual([
+        null, null, null, null, null,
+      ]);
+      // Repeat destroy() must NOT double-decrement customViewports
+      expect(() => (r21Cam.destroy as () => void)()).not.toThrow();
+      expect(r21SceneMgr.customViewports).toBe(0);
+    }
 
     // 12b. phaser-slim-texture-manager.cjs
     let tmCreate2DCalls = 0;
@@ -5082,6 +5327,52 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(Object.getPrototypeOf(texMgr.list)).toBeNull();
     expect(texMgr.list).toEqual({});
     expect(texMgr.game).toBeNull();
+
+    // [Audit R156 3.1..3.2] TextureManager re-entrant destroy() during boot() (__NORMAL ADD) and destroy() exception isolation
+    {
+      // 3.1: Re-entrant destroy() inside ADD('__NORMAL') during boot() must NOT crash on this.game.events or emit READY
+      const r31Events = new TinyEmitter();
+      const r31Mgr = new SlimTextureManager({
+        events: r31Events,
+        renderer: { gl: { ok: true } },
+        config: { defaultImage: null, missingImage: null, whiteImage: null },
+      });
+      let r31ReadyCount = 0;
+      let r31DestroyTriggered = false;
+      (r31Mgr.on as (e: string, fn: (k: string) => void) => void)('addtexture', (key: string) => {
+        if (key === '__NORMAL') {
+          r31DestroyTriggered = true;
+          (r31Mgr.destroy as () => void)();
+        }
+      });
+      (r31Mgr.on as (e: string, fn: () => void) => void)('ready', () => { r31ReadyCount += 1; });
+      expect(() => r31Events.emit('boot')).not.toThrow();
+      expect([r31DestroyTriggered, r31ReadyCount]).toEqual([true, 0]);
+      expect(r31Events.listeners.get('destroy')?.length ?? 0).toBe(0);
+      expect(r31Mgr.game).toBeNull();
+
+      // 3.2: Throwing texture[0].destroy() during TextureManager.destroy() must still destroy texture[1], detach game.events & listeners, null game, and rethrow first error
+      const r32Events = new TinyEmitter();
+      const r32Mgr = new SlimTextureManager({
+        events: r32Events,
+        renderer: { gl: null },
+        config: { defaultImage: null, missingImage: null, whiteImage: null },
+      });
+      r32Events.emit('boot');
+      let t2Destroyed = 0;
+      let r32ReadyAfterDestroy = 0;
+      (r32Mgr.on as (e: string, fn: () => void) => void)('ready', () => { r32ReadyAfterDestroy += 1; });
+      (r32Mgr.list as Record<string, unknown>)['t1'] = { destroy: () => { throw new Error('tex1-boom'); } };
+      (r32Mgr.list as Record<string, unknown>)['t2'] = { destroy: () => { t2Destroyed += 1; throw new Error('tex2-secondary'); } };
+      expect(() => (r32Mgr.destroy as () => void)()).toThrow('tex1-boom');
+      expect(t2Destroyed).toBe(1);
+      expect(r32Mgr.list).toEqual({});
+      expect(r32Events.listeners.get('boot')?.length ?? 0).toBe(0);
+      expect(r32Events.listeners.get('destroy')?.length ?? 0).toBe(0);
+      (r32Mgr.emit as (e: string) => void)('ready');
+      expect(r32ReadyAfterDestroy).toBe(0);
+      expect(r32Mgr.game).toBeNull();
+    }
 
     // 13. Execute Round-4H slim modules (CanvasTexture, InputManager, Pointer) in VM
     // 13a. phaser-slim-canvas-texture.cjs
