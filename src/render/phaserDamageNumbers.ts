@@ -316,12 +316,21 @@ function ensureBakedCritBadgeTexture(
     }
     return null;
   }
+  const centerX = CRIT_BADGE_LOGICAL_W * resolution * 0.5;
+  const centerY = CRIT_BADGE_LOGICAL_H * resolution * 0.52;
   ctx.clearRect(0, 0, CRIT_BADGE_LOGICAL_W * resolution, CRIT_BADGE_LOGICAL_H * resolution);
   ctx.font = `bold ${11 * resolution}px ${NUMBER_FONT_FAMILY}`;
-  ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('暴击', (CRIT_BADGE_LOGICAL_W * resolution) * 0.5, (CRIT_BADGE_LOGICAL_H * resolution) * 0.52);
+  if (typeof ctx.strokeText === 'function') {
+    ctx.lineJoin = 'round';
+    ctx.miterLimit = 2;
+    ctx.strokeStyle = PALETTE.damageNumber.crit;
+    ctx.lineWidth = Math.max(2, 2.2 * resolution);
+    ctx.strokeText('暴击', centerX, centerY);
+  }
+  ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
+  ctx.fillText('暴击', centerX, centerY);
   canvasTex?.refresh?.();
   return { key, created: true };
 }
@@ -1001,6 +1010,8 @@ export class PhaserDamageNumberRenderer {
       fontSize: '11px',
       fontStyle: 'bold',
       color: PALETTE.damageNumber.critPlateBg,
+      stroke: PALETTE.damageNumber.crit,
+      strokeThickness: 2.2,
       resolution: this.textResolution,
       padding: { left: 2, right: 2, top: 1, bottom: 1 },
     };

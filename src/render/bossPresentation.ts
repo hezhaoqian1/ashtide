@@ -2,10 +2,12 @@ import { TIDEBRINGER_BY_ID, getTidebringerWarningLeadTicks } from '../data/tideb
 import type { TidebringerId, TidebringerRuleOverride } from '../data/types';
 import { BOSS_ENGAGE_Y } from '../sim/constants';
 import {
+  MAX_SAFE_VISUAL_TIME_MS,
   clamp,
   clamp01,
   resolveSafeIntensity01,
   sanitizeDtMs,
+  sanitizeVisualTimeSec,
   type AccessibilitySettings,
 } from './config';
 import { getTidebringerFormProfile, getTidebringerVisualBundle } from './tidebringerRegistry';
@@ -838,18 +840,22 @@ export function createAshencrownLawTelegraphScratch(): AshencrownLawTelegraphSta
 export function resetAshencrownLawTelegraphState(
   out: AshencrownLawTelegraphState,
 ): AshencrownLawTelegraphState {
-  out.active = false;
-  out.imminentLawKind = null;
-  out.imminentLawIndex = null;
-  out.imminentReason = null;
-  out.urgency01 = 0;
-  out.remainingSec = null;
-  out.thresholdRatio = null;
-  out.hpMarginRatio = null;
-  out.nextLawLabel = '';
-  out.calloutText = '';
-  out.badgeTagText = '';
-  return out;
+  const target =
+    out != null && typeof out === 'object' && !Array.isArray(out)
+      ? out
+      : createAshencrownLawTelegraphScratch();
+  target.active = false;
+  target.imminentLawKind = null;
+  target.imminentLawIndex = null;
+  target.imminentReason = null;
+  target.urgency01 = 0;
+  target.remainingSec = null;
+  target.thresholdRatio = null;
+  target.hpMarginRatio = null;
+  target.nextLawLabel = '';
+  target.calloutText = '';
+  target.badgeTagText = '';
+  return target;
 }
 
 /**
@@ -863,7 +869,14 @@ export function fillAshencrownLawTelegraph(
   out: AshencrownLawTelegraphState,
   input: AshencrownLawTelegraphInput,
 ): AshencrownLawTelegraphState {
+  const target =
+    out != null && typeof out === 'object' && !Array.isArray(out)
+      ? out
+      : createAshencrownLawTelegraphScratch();
   if (
+    input == null ||
+    typeof input !== 'object' ||
+    Array.isArray(input) ||
     input.bossAlive === false ||
     input.isEntering === true ||
     (input.phaseTransitionTicks !== undefined &&
@@ -871,14 +884,14 @@ export function fillAshencrownLawTelegraph(
       input.phaseTransitionTicks > 0) ||
     !isTidebringerId(input.tidebringerId)
   ) {
-    return resetAshencrownLawTelegraphState(out);
+    return resetAshencrownLawTelegraphState(target);
   }
 
   const def = TIDEBRINGER_BY_ID[input.tidebringerId];
   const formIndex = normalizeBossFormIndex(input.formIndex);
   const currentPhase = def.phases[formIndex - 1];
   if (currentPhase?.ruleOverride === undefined) {
-    return resetAshencrownLawTelegraphState(out);
+    return resetAshencrownLawTelegraphState(target);
   }
 
   // 1. Evaluate periodic law-cycle pre-warning window (<= 1.5s / 90 ticks)
@@ -942,43 +955,43 @@ export function fillAshencrownLawTelegraph(
   }
 
   if (!cycleActive && !thresholdActive) {
-    return resetAshencrownLawTelegraphState(out);
+    return resetAshencrownLawTelegraphState(target);
   }
 
   // Dual-window arbitration: higher urgency wins; ties prefer fixed periodic countdown ('cycle')
   const useCycle =
     cycleActive && (!thresholdActive || cycleUrgency >= thresholdUrgency - 1e-9);
   if (useCycle && cycleMeta !== null) {
-    out.active = true;
-    out.imminentLawKind = cycleMeta.kind;
-    out.imminentLawIndex = cycleMeta.index;
-    out.imminentReason = 'cycle';
-    out.urgency01 = cycleUrgency;
-    out.remainingSec = cycleRemainingSec;
-    out.thresholdRatio = thresholdActive ? thresholdRatio : null;
-    out.hpMarginRatio = thresholdActive ? hpMarginRatio : null;
-    out.nextLawLabel = cycleMeta.label;
-    out.calloutText = cycleMeta.cycleCallout;
-    out.badgeTagText = cycleMeta.cycleBadgeTag;
-    return out;
+    target.active = true;
+    target.imminentLawKind = cycleMeta.kind;
+    target.imminentLawIndex = cycleMeta.index;
+    target.imminentReason = 'cycle';
+    target.urgency01 = cycleUrgency;
+    target.remainingSec = cycleRemainingSec;
+    target.thresholdRatio = thresholdActive ? thresholdRatio : null;
+    target.hpMarginRatio = thresholdActive ? hpMarginRatio : null;
+    target.nextLawLabel = cycleMeta.label;
+    target.calloutText = cycleMeta.cycleCallout;
+    target.badgeTagText = cycleMeta.cycleBadgeTag;
+    return target;
   }
 
   if (thresholdMeta !== null) {
-    out.active = true;
-    out.imminentLawKind = thresholdMeta.kind;
-    out.imminentLawIndex = thresholdMeta.index;
-    out.imminentReason = 'threshold';
-    out.urgency01 = thresholdUrgency;
-    out.remainingSec = null;
-    out.thresholdRatio = thresholdRatio;
-    out.hpMarginRatio = hpMarginRatio;
-    out.nextLawLabel = thresholdMeta.label;
-    out.calloutText = thresholdMeta.thresholdCallout;
-    out.badgeTagText = thresholdMeta.thresholdBadgeTag;
-    return out;
+    target.active = true;
+    target.imminentLawKind = thresholdMeta.kind;
+    target.imminentLawIndex = thresholdMeta.index;
+    target.imminentReason = 'threshold';
+    target.urgency01 = thresholdUrgency;
+    target.remainingSec = null;
+    target.thresholdRatio = thresholdRatio;
+    target.hpMarginRatio = hpMarginRatio;
+    target.nextLawLabel = thresholdMeta.label;
+    target.calloutText = thresholdMeta.thresholdCallout;
+    target.badgeTagText = thresholdMeta.thresholdBadgeTag;
+    return target;
   }
 
-  return resetAshencrownLawTelegraphState(out);
+  return resetAshencrownLawTelegraphState(target);
 }
 
 /** Pure allocating convenience wrapper over `fillAshencrownLawTelegraph` for unit tests and read-only snapshots. */
@@ -1012,51 +1025,66 @@ export function fillAshencrownLawTelegraphTone(
   visualTimeMs: number,
   options: AshencrownLawTelegraphToneOptions,
 ): AshencrownLawTelegraphTone {
+  const target =
+    out != null && typeof out === 'object' && !Array.isArray(out)
+      ? out
+      : createAshencrownLawTelegraphToneScratch();
   const pal =
     typeof lawKind === 'string' &&
     Object.prototype.hasOwnProperty.call(ASHENCROWN_LAW_PALETTE, lawKind)
       ? ASHENCROWN_LAW_PALETTE[lawKind]
       : ASHENCROWN_LAW_PALETTE.thermal_suppression;
-  const safeIntensity = clamp01(sanitizeFinite(options.flashIntensity, 1));
-  const flashVisible = options.flashEnabled && safeIntensity > 0;
-  const highContrast = options.highContrast === true;
-  const reducedMotion = options.reducedMotion === true;
+  const hasOptions = options != null && typeof options === 'object' && !Array.isArray(options);
+  const safeIntensity = hasOptions
+    ? resolveSafeIntensity01(options.flashEnabled === true, options.flashIntensity)
+    : 0;
+  const flashVisible = safeIntensity > 0;
+  const highContrast = hasOptions && options.highContrast === true;
+  const reducedMotion = hasOptions && options.reducedMotion === true;
   const steadyMode = !flashVisible || reducedMotion || highContrast;
   const safeUrgency = clamp01(sanitizeFinite(urgency01, 0));
 
-  out.backingColor = ASHENCROWN_LAW_TELEGRAPH_BACKING_HEX;
-  out.backingAlpha = ASHENCROWN_LAW_TELEGRAPH_BACKING_ALPHA;
+  target.backingColor = ASHENCROWN_LAW_TELEGRAPH_BACKING_HEX;
+  target.backingAlpha = ASHENCROWN_LAW_TELEGRAPH_BACKING_ALPHA;
 
   if (steadyMode) {
-    out.isSteady = true;
-    out.pulse01 = 0;
+    target.isSteady = true;
+    target.pulse01 = 0;
     if (highContrast) {
-      out.accentColor = pal.highContrastHex;
-      out.accentAlpha = 0.96;
-      out.textColorCss = pal.flashTextCss;
+      target.accentColor = pal.highContrastHex;
+      target.accentAlpha = 0.96;
+      target.textColorCss = pal.flashTextCss;
     } else if (reducedMotion && flashVisible) {
-      out.accentColor = lerpHexRgbMonotonic(pal.steadyHex, pal.flashPeakHex, safeIntensity);
-      out.accentAlpha = clamp(pal.steadyAlpha + pal.flashAlphaSpan * safeIntensity * 0.85, 0, 0.96);
-      out.textColorCss = resolveAshencrownLawTextColorCss(lawKind, safeIntensity);
+      target.accentColor = lerpHexRgbMonotonic(pal.steadyHex, pal.flashPeakHex, safeIntensity);
+      target.accentAlpha = clamp(
+        pal.steadyAlpha + pal.flashAlphaSpan * safeIntensity * 0.85,
+        0,
+        0.96,
+      );
+      target.textColorCss = resolveAshencrownLawTextColorCss(lawKind, safeIntensity);
     } else {
-      out.accentColor = pal.steadyHex;
-      out.accentAlpha = pal.steadyAlpha;
-      out.textColorCss = pal.steadyTextCss;
+      target.accentColor = pal.steadyHex;
+      target.accentAlpha = pal.steadyAlpha;
+      target.textColorCss = pal.steadyTextCss;
     }
-    return out;
+    return target;
   }
 
-  const safeTimeMs = sanitizeFinite(visualTimeMs, 0);
-  const pulsePeriodMs = 1000 / ASHENCROWN_LAW_TELEGRAPH_PULSE_HZ;
-  const wrappedSec = (safeTimeMs % pulsePeriodMs) * 0.001;
+  const safeTimeSec = sanitizeVisualTimeSec(visualTimeMs);
+  const pulsePeriodSec = 1 / ASHENCROWN_LAW_TELEGRAPH_PULSE_HZ;
+  const wrappedSec = safeTimeSec % pulsePeriodSec;
   const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * ASHENCROWN_LAW_TELEGRAPH_PULSE_HZ * wrappedSec);
   const urgencyLift = 0.65 + 0.35 * pulse01 * (0.7 + 0.3 * safeUrgency);
-  out.isSteady = false;
-  out.pulse01 = pulse01;
-  out.accentColor = lerpHexRgbMonotonic(pal.steadyHex, pal.flashPeakHex, safeIntensity);
-  out.accentAlpha = clamp(pal.steadyAlpha + pal.flashAlphaSpan * safeIntensity * urgencyLift, 0, 0.96);
-  out.textColorCss = resolveAshencrownLawTextColorCss(lawKind, safeIntensity);
-  return out;
+  target.isSteady = false;
+  target.pulse01 = pulse01;
+  target.accentColor = lerpHexRgbMonotonic(pal.steadyHex, pal.flashPeakHex, safeIntensity);
+  target.accentAlpha = clamp(
+    pal.steadyAlpha + pal.flashAlphaSpan * safeIntensity * urgencyLift,
+    0,
+    0.96,
+  );
+  target.textColorCss = resolveAshencrownLawTextColorCss(lawKind, safeIntensity);
+  return target;
 }
 
 function sanitizeFinite(value: number | undefined, fallback: number): number {
@@ -1223,49 +1251,53 @@ export function fillBossFormVisualProfile(
   flashIntensity: number,
   tidebringerId?: string,
 ): BossFormVisualProfile {
+  const target =
+    out != null && typeof out === 'object' && !Array.isArray(out)
+      ? out
+      : createBossFormVisualProfileScratch();
   const normalized = normalizeBossFormIndex(formIndex);
-  const t = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
+  const t = resolveSafeIntensity01(true, flashIntensity);
   if (t <= 0) {
     const steady = lookupFrozenBossFormVisualProfile(normalized, false, tidebringerId);
-    out.formIndex = steady.formIndex;
-    out.phaseBanner = steady.phaseBanner;
-    out.phaseCallout = steady.phaseCallout;
-    out.barFill = steady.barFill;
-    out.barTrim = steady.barTrim;
-    out.hullFill = steady.hullFill;
-    out.hullRim = steady.hullRim;
-    out.coreColor = steady.coreColor;
-    out.shieldColor = steady.shieldColor;
-    out.flashBurstColor = steady.flashBurstColor;
-    return out;
+    target.formIndex = steady.formIndex;
+    target.phaseBanner = steady.phaseBanner;
+    target.phaseCallout = steady.phaseCallout;
+    target.barFill = steady.barFill;
+    target.barTrim = steady.barTrim;
+    target.hullFill = steady.hullFill;
+    target.hullRim = steady.hullRim;
+    target.coreColor = steady.coreColor;
+    target.shieldColor = steady.shieldColor;
+    target.flashBurstColor = steady.flashBurstColor;
+    return target;
   }
   if (t >= 1) {
     const flash = lookupFrozenBossFormVisualProfile(normalized, true, tidebringerId);
-    out.formIndex = flash.formIndex;
-    out.phaseBanner = flash.phaseBanner;
-    out.phaseCallout = flash.phaseCallout;
-    out.barFill = flash.barFill;
-    out.barTrim = flash.barTrim;
-    out.hullFill = flash.hullFill;
-    out.hullRim = flash.hullRim;
-    out.coreColor = flash.coreColor;
-    out.shieldColor = flash.shieldColor;
-    out.flashBurstColor = flash.flashBurstColor;
-    return out;
+    target.formIndex = flash.formIndex;
+    target.phaseBanner = flash.phaseBanner;
+    target.phaseCallout = flash.phaseCallout;
+    target.barFill = flash.barFill;
+    target.barTrim = flash.barTrim;
+    target.hullFill = flash.hullFill;
+    target.hullRim = flash.hullRim;
+    target.coreColor = flash.coreColor;
+    target.shieldColor = flash.shieldColor;
+    target.flashBurstColor = flash.flashBurstColor;
+    return target;
   }
   const steady = lookupFrozenBossFormVisualProfile(normalized, false, tidebringerId);
   const flash = lookupFrozenBossFormVisualProfile(normalized, true, tidebringerId);
-  out.formIndex = flash.formIndex;
-  out.phaseBanner = flash.phaseBanner;
-  out.phaseCallout = flash.phaseCallout;
-  out.barFill = lerpHexRgbMonotonic(steady.barFill, flash.barFill, t);
-  out.barTrim = lerpHexRgbMonotonic(steady.barTrim, flash.barTrim, t);
-  out.hullFill = lerpHexRgbMonotonic(steady.hullFill, flash.hullFill, t);
-  out.hullRim = lerpHexRgbMonotonic(steady.hullRim, flash.hullRim, t);
-  out.coreColor = lerpHexRgbMonotonic(steady.coreColor, flash.coreColor, t);
-  out.shieldColor = lerpHexRgbMonotonic(steady.shieldColor, flash.shieldColor, t);
-  out.flashBurstColor = lerpHexRgbMonotonic(steady.flashBurstColor, flash.flashBurstColor, t);
-  return out;
+  target.formIndex = flash.formIndex;
+  target.phaseBanner = flash.phaseBanner;
+  target.phaseCallout = flash.phaseCallout;
+  target.barFill = lerpHexRgbMonotonic(steady.barFill, flash.barFill, t);
+  target.barTrim = lerpHexRgbMonotonic(steady.barTrim, flash.barTrim, t);
+  target.hullFill = lerpHexRgbMonotonic(steady.hullFill, flash.hullFill, t);
+  target.hullRim = lerpHexRgbMonotonic(steady.hullRim, flash.hullRim, t);
+  target.coreColor = lerpHexRgbMonotonic(steady.coreColor, flash.coreColor, t);
+  target.shieldColor = lerpHexRgbMonotonic(steady.shieldColor, flash.shieldColor, t);
+  target.flashBurstColor = lerpHexRgbMonotonic(steady.flashBurstColor, flash.flashBurstColor, t);
+  return target;
 }
 
 export function getBossFormVisualProfile(
@@ -1275,13 +1307,13 @@ export function getBossFormVisualProfile(
   flashIntensity?: number,
 ): BossFormVisualProfile {
   const normalized = normalizeBossFormIndex(formIndex);
-  if (!flashVisible) {
+  if (flashVisible !== true) {
     return lookupFrozenBossFormVisualProfile(normalized, false, tidebringerId);
   }
   if (flashIntensity === undefined) {
     return lookupFrozenBossFormVisualProfile(normalized, true, tidebringerId);
   }
-  const t = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 1;
+  const t = resolveSafeIntensity01(true, flashIntensity);
   if (t <= 0) {
     return lookupFrozenBossFormVisualProfile(normalized, false, tidebringerId);
   }
@@ -1379,7 +1411,7 @@ export function computeBossWalkInRenderY(
   const fullyInFrame = safeSimY >= fullFrameY;
   const renderY = safeSimY;
 
-  if (out !== undefined) {
+  if (out != null && typeof out === 'object' && !Array.isArray(out)) {
     out.renderY = renderY;
     out.entryProgress = entryProgress;
     out.fullyInFrame = fullyInFrame;
@@ -1411,7 +1443,8 @@ export function computeBossBarWalkInAlpha(
   }
   const safeRadius =
     Number.isFinite(radius) && radius > 0 ? Math.min(200, radius) : BOSS_MIN_VISUAL_RADIUS;
-  const safeEngageY = sanitizeFinite(engageY, BOSS_WALK_IN_FULL_FRAME_Y);
+  const rawEngageY = sanitizeFinite(engageY, BOSS_WALK_IN_FULL_FRAME_Y);
+  const safeEngageY = Math.abs(rawEngageY) <= 1e6 ? rawEngageY : BOSS_WALK_IN_FULL_FRAME_Y;
   const safeSimY = sanitizeFinite(simY, -safeRadius);
   if (safeSimY >= safeEngageY) {
     return 1;
@@ -1527,12 +1560,27 @@ function findIncomingBossPendingSpawn(
   tideTick: number,
   tide: number,
 ): BossPendingSpawnInput | null {
+  if (
+    pendingSpawns == null ||
+    typeof pendingSpawns !== 'object' ||
+    typeof pendingSpawns.length !== 'number' ||
+    !Number.isFinite(pendingSpawns.length) ||
+    pendingSpawns.length <= 0
+  ) {
+    return null;
+  }
   let best: BossPendingSpawnInput | null = null;
   let bestDelta = Number.POSITIVE_INFINITY;
 
   for (let i = 0; i < pendingSpawns.length; i += 1) {
     const entry = pendingSpawns[i];
-    if (entry === undefined || entry.spec === undefined || entry.spec.isBoss !== true) {
+    if (
+      entry == null ||
+      typeof entry !== 'object' ||
+      entry.spec == null ||
+      typeof entry.spec !== 'object' ||
+      entry.spec.isBoss !== true
+    ) {
       continue;
     }
     const delta = entry.spawnAtTick - tideTick;
@@ -1552,12 +1600,27 @@ function findUpcomingBossPendingSpawn(
   pendingSpawns: readonly BossPendingSpawnInput[],
   tideTick: number,
 ): BossPendingSpawnInput | null {
+  if (
+    pendingSpawns == null ||
+    typeof pendingSpawns !== 'object' ||
+    typeof pendingSpawns.length !== 'number' ||
+    !Number.isFinite(pendingSpawns.length) ||
+    pendingSpawns.length <= 0
+  ) {
+    return null;
+  }
   let best: BossPendingSpawnInput | null = null;
   let bestDelta = Number.POSITIVE_INFINITY;
 
   for (let i = 0; i < pendingSpawns.length; i += 1) {
     const entry = pendingSpawns[i];
-    if (entry === undefined || entry.spec === undefined || entry.spec.isBoss !== true) {
+    if (
+      entry == null ||
+      typeof entry !== 'object' ||
+      entry.spec == null ||
+      typeof entry.spec !== 'object' ||
+      entry.spec.isBoss !== true
+    ) {
       continue;
     }
     const delta = entry.spawnAtTick - tideTick;
@@ -1803,12 +1866,19 @@ export class BossPresentationController {
    * accessibility changes while paused, in Armory, or during hitstop (zero allocations).
    */
   syncAccessibility(accessibility: BossFlashAccessibility): BossPresentationState {
-    const flashEnabled = accessibility != null && Boolean(accessibility.flashEnabled);
-    const safeIntensity =
-      accessibility != null ? resolveSafeFlashIntensity(accessibility.flashIntensity, 1) : 0;
+    const hasA11y =
+      accessibility != null && typeof accessibility === 'object' && !Array.isArray(accessibility);
+    const flashEnabled = hasA11y && accessibility.flashEnabled === true;
+    const safeIntensity = hasA11y
+      ? accessibility.flashIntensity !== undefined
+        ? resolveSafeFlashIntensity(accessibility.flashIntensity, 1)
+        : flashEnabled
+          ? 1
+          : 0
+      : 0;
     const flashIntensity = flashEnabled ? safeIntensity : 0;
     const reducedMotion =
-      accessibility != null && accessibility.reducedMotion !== undefined
+      hasA11y && accessibility.reducedMotion !== undefined
         ? accessibility.reducedMotion === true
         : this.lastReducedMotion;
     const flashVisible = flashEnabled && flashIntensity > 0;
@@ -1821,8 +1891,9 @@ export class BossPresentationController {
     const effectiveFi = effectiveFlashVisible ? flashIntensity : 0;
     if (warning.warningActive) {
       const walkInTaper = this.lastWarningWalkInTaper;
-      const pulsePeriodMs = 1000 / WARNING_PULSE_HZ;
-      const pulseTimeSec = ((this.lastVisualTimeMs ?? this.warningTimeMs) % pulsePeriodMs) * 0.001;
+      const pulsePeriodSec = 1 / WARNING_PULSE_HZ;
+      const pulseTimeSec =
+        sanitizeVisualTimeSec(this.lastVisualTimeMs ?? this.warningTimeMs) % pulsePeriodSec;
       this.applyWarningFlashOutputs(
         walkInTaper,
         flashVisible,
@@ -2007,16 +2078,26 @@ export class BossPresentationController {
       this.lastBossTidebringerId = tidebringerId;
     }
 
+    const hasA11y =
+      accessibility != null && typeof accessibility === 'object' && !Array.isArray(accessibility);
     const flashEnabled =
-      accessibility === null ? false : (accessibility?.flashEnabled ?? this.lastFlashEnabled);
+      accessibility === undefined
+        ? this.lastFlashEnabled === true
+        : hasA11y && accessibility.flashEnabled === true;
     const safeIntensity =
-      accessibility === null
-        ? 0
-        : resolveSafeFlashIntensity(accessibility?.flashIntensity, this.lastFlashIntensity);
+      accessibility === undefined
+        ? resolveSafeFlashIntensity(undefined, this.lastFlashIntensity)
+        : hasA11y
+          ? accessibility.flashIntensity !== undefined
+            ? resolveSafeFlashIntensity(accessibility.flashIntensity, this.lastFlashIntensity)
+            : flashEnabled
+              ? resolveSafeFlashIntensity(undefined, this.lastFlashIntensity)
+              : 0
+          : 0;
     const flashIntensity = flashEnabled ? safeIntensity : 0;
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = safeIntensity;
-    if (accessibility?.reducedMotion !== undefined) {
+    if (hasA11y && accessibility.reducedMotion !== undefined) {
       this.lastReducedMotion = accessibility.reducedMotion === true;
     }
 
@@ -2037,6 +2118,19 @@ export class BossPresentationController {
     dtMs?: number,
     accessibility?: BossFlashAccessibility,
   ): BossPresentationState {
+    if (input == null || typeof input !== 'object' || Array.isArray(input)) {
+      if (accessibility !== undefined) {
+        this.syncAccessibility(accessibility);
+      } else {
+        this.lastFlashEnabled = false;
+        this.lastFlashIntensity = 0;
+      }
+      this.resetWarningOutputs(DEFAULT_BOSS_CENTER_LANE_X);
+      this.resetWalkInOutputs();
+      this.resetBarOutputs();
+      return this.state;
+    }
+
     const safeTide = Math.trunc(sanitizeFinite(input.tide, 1));
     const safeTideTick = sanitizeFinite(input.tideTick, 0);
 
@@ -2060,7 +2154,10 @@ export class BossPresentationController {
 
     // Resolve deterministic step delta & clock (capped <= 60_000ms per update so huge jumps never overflow accumulators).
     const MAX_BOSS_STEP_DT_MS = 60_000;
-    const hasVisualTime = input.visualTimeMs !== undefined && Number.isFinite(input.visualTimeMs);
+    const hasVisualTime =
+      input.visualTimeMs !== undefined &&
+      Number.isFinite(input.visualTimeMs) &&
+      Math.abs(input.visualTimeMs) <= MAX_SAFE_VISUAL_TIME_MS;
     let effectiveDtMs: number;
     if (dtMs !== undefined) {
       effectiveDtMs = Math.min(MAX_BOSS_STEP_DT_MS, sanitizeDtMs(dtMs));
@@ -2078,29 +2175,51 @@ export class BossPresentationController {
     this.lastVisualTimeMs = hasVisualTime ? (input.visualTimeMs as number) : null;
     this.elapsedMs = addFiniteMs(this.elapsedMs, effectiveDtMs);
 
+    const hasA11y =
+      accessibility != null && typeof accessibility === 'object' && !Array.isArray(accessibility);
     const flashEnabled =
-      accessibility === null
-        ? false
-        : (accessibility?.flashEnabled ?? input.flashEnabled ?? true);
+      accessibility !== undefined
+        ? hasA11y && accessibility.flashEnabled === true
+        : input.flashEnabled !== undefined
+          ? input.flashEnabled === true
+          : true;
     const rawFlashIntensity =
-      accessibility === null
-        ? 0
-        : accessibility?.flashIntensity !== undefined
-          ? accessibility.flashIntensity
-          : input.flashIntensity;
+      accessibility !== undefined
+        ? hasA11y
+          ? accessibility.flashIntensity !== undefined
+            ? accessibility.flashIntensity
+            : flashEnabled
+              ? input.flashIntensity
+              : 0
+          : 0
+        : input.flashIntensity;
     const safeIntensity = resolveSafeFlashIntensity(rawFlashIntensity, 1);
     const flashIntensity = flashEnabled ? safeIntensity : 0;
     const reducedMotion =
-      (accessibility?.reducedMotion ?? input.reducedMotion ?? this.lastReducedMotion) === true;
+      (hasA11y && accessibility.reducedMotion !== undefined
+        ? accessibility.reducedMotion
+        : input.reducedMotion !== undefined
+          ? input.reducedMotion
+          : this.lastReducedMotion) === true;
     const flashVisible = flashEnabled && flashIntensity > 0;
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = safeIntensity;
     this.lastReducedMotion = reducedMotion;
 
     // 1. Evaluate Boss walk-in state (if an alive Boss is active).
-    const activeBoss = input.activeBoss;
+    const rawActiveBoss = input.activeBoss;
+    const activeBoss =
+      rawActiveBoss != null && typeof rawActiveBoss === 'object' && !Array.isArray(rawActiveBoss)
+        ? rawActiveBoss
+        : null;
     const bossAlive = activeBoss !== null && sanitizeFinite(activeBoss.hp, 0) > 0;
-    const enteringBoss = input.enteringBoss ?? null;
+    const rawEnteringBoss = input.enteringBoss;
+    const enteringBoss =
+      rawEnteringBoss != null &&
+      typeof rawEnteringBoss === 'object' &&
+      !Array.isArray(rawEnteringBoss)
+        ? rawEnteringBoss
+        : null;
     const enteringBossAlive = enteringBoss !== null && sanitizeFinite(enteringBoss.hp, 0) > 0;
     const walkInBoss = enteringBossAlive ? enteringBoss : bossAlive ? activeBoss : null;
     const walkInBossAlive = walkInBoss !== null;
@@ -2115,9 +2234,10 @@ export class BossPresentationController {
       // [R55-C1-2] When an explicit enteringBoss drives walk-in (e.g. non-Law Ironspine entering while
       // Ashencrown's Law Badge sets topHudBottomY=130), use walkInBoss's own rule-override clearance so
       // entryProgress tapers smoothly to 1.0 on its exact simEngageY tick with zero 0.370->0 snap.
-      const topClearY = enteringBossAlive
-        ? defaultTopClearY
-        : sanitizeFinite(input.topHudBottomY, defaultTopClearY);
+      const rawTopHudBottomY = sanitizeFinite(input.topHudBottomY, defaultTopClearY);
+      const safeTopHudBottomY =
+        Math.abs(rawTopHudBottomY) <= 1e6 ? rawTopHudBottomY : defaultTopClearY;
+      const topClearY = enteringBossAlive ? defaultTopClearY : safeTopHudBottomY;
       const visualRadius = computeBossVisualRadius(walkInBoss.radius);
       const walk = computeBossWalkInRenderY(
         walkInBoss.y,
@@ -2378,9 +2498,9 @@ export class BossPresentationController {
 
       // Red pulsing edge vignette at 1.65 Hz (< 2.0 Hz WCAG 2.1 SC 2.3.1), ramping continuously from
       // steady 0.55 amber-crimson (0%) to full pulsing red (100%) with zero 0% -> 1% cliff.
-      const pulsePeriodMs = 1000 / WARNING_PULSE_HZ;
+      const pulsePeriodSec = 1 / WARNING_PULSE_HZ;
       const rawPulseMs = hasVisualTime ? (input.visualTimeMs as number) : this.warningTimeMs;
-      const pulseTimeSec = (rawPulseMs % pulsePeriodMs) * 0.001;
+      const pulseTimeSec = sanitizeVisualTimeSec(rawPulseMs) % pulsePeriodSec;
 
       this.lastWarningWalkInTaper = walkInTaper;
       warning.warningActive = true;
@@ -2399,11 +2519,14 @@ export class BossPresentationController {
       warning.bannerSlideOffsetY = bannerSlideOffsetY;
       warning.corridorLaneX = corridorLaneX;
       warning.corridorAlpha = corridorAlpha;
-      const chevronPeriodMs = 1000 / WARNING_CHEVRON_SCROLL_SPEED;
+      const chevronPeriodSec = 1 / WARNING_CHEVRON_SCROLL_SPEED;
       const rawChevronMs = hasVisualTime ? (input.visualTimeMs as number) : this.elapsedMs;
       warning.chevronPhase = reducedMotion
         ? 0
-        : fract(((rawChevronMs % chevronPeriodMs) * 0.001) * WARNING_CHEVRON_SCROLL_SPEED);
+        : fract(
+            (sanitizeVisualTimeSec(rawChevronMs) % chevronPeriodSec) *
+              WARNING_CHEVRON_SCROLL_SPEED,
+          );
       warning.ticksUntilSpawn = ticksUntilSpawn;
     } else {
       this.wasWarningActive = false;

@@ -2354,10 +2354,14 @@ describe('Ashtide game data validation', () => {
       'validator must reject hull_plating instantRepair exceeding 0.5x hull_repair',
     ).toBe(true);
 
-    // 3. [C3-3] ballistics-trifurcate-prism must keep pierceDelta >= -1 so ashlance retains escalating lance ramp layers (not amputated by -2)
+    // 3. [C3-3 / Commit 6T R68-1] ballistics-trifurcate-prism keeps pierceDelta >= -2 (retaining >= 4 pierce per beam on pierce-6 ridgebreaker/ashlance so ashlance still ramps 4 layers while capping multi-hit volley 3x4x0.42=5.04 <= 6.00)
     const triCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')!;
     const triEff = triCard.ruleHook.effects[0] as Extract<CardEffect, { kind: 'split_projectile' }>;
-    expect(triEff.pierceDelta).toBeGreaterThanOrEqual(-1);
+    expect(triEff.pierceDelta).toBeGreaterThanOrEqual(-2);
+    for (const tid of ['ridgebreaker', 'ashlance'] as const) {
+      const t = TURRETS.find((turret) => turret.id === tid)!;
+      expect(t.stats.pierce + triEff.pierceDelta).toBeGreaterThanOrEqual(4);
+    }
 
     // 4. [C2-1 / C4-S4] tide_rush_wager must have breach multiplier >= 1.25 (survives Math.round on 2/3/4 dmg enemies in src/sim/)
     const surgeCard = UPGRADE_CARDS.find((c) => c.id === 'tide-blood-surge')!;
@@ -4594,7 +4598,7 @@ describe('Ashtide game data validation', () => {
     const liveTriEff = liveTri.ruleHook.effects[0] as Extract<CardEffect, { kind: 'split_projectile' }>;
     expect(liveTriEff.damageMultiplier).toBeGreaterThanOrEqual(0.41 - 1e-9);
     expect(liveTriEff.spreadAddDeg).toBe(23);
-    expect(liveTriEff.pierceDelta).toBe(-1);
+    expect(liveTriEff.pierceDelta).toBe(-2);
 
     // [R15-06] Validator gaps closed: missing_hp_overdrive pure 1..9 peak sweep, base copy guards, split_projectile tight-boss stat-stick & overheat_blast fuzz guard
     // 0.12 FR / 0.055 heat passes >= 0.45*FR, 50% HP <= 1.27x (max 1.261x), and 10% HP >= 1.05x (min 1.218x), triggering ONLY the new 1..9 peak guard (1.384x > 1.32x at 20% HP on cinderlob)
@@ -9354,8 +9358,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U–6Q] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+2 R67-2/4 monitors on 50-card pool: 50 -> 52)
-    const warnCeiling5M = allExpansion30.length > 30 ? 102 : 54;
+    // 3. [R31A-3 / R35 / Commit 5U–6T] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+3 R68-1b/2/3 monitors on 50-card pool: 52 -> 55)
+    const warnCeiling5M = allExpansion30.length > 30 ? 108 : 58;
     expect(fullLive50.warnings.length).toBeLessThanOrEqual(warnCeiling5M);
     const runaway53 = validateGameData({
       ...cloneBundle(),
@@ -9573,6 +9577,11 @@ describe('Ashtide game data validation', () => {
         !w.includes('[storm_pylon_surge_tide]:') &&
         !w.includes('[choke_bore_sabot]: standalone') &&
         !w.includes('tradeoffSummary declares shared cooldown') &&
+        !w.includes('cross-card split-prism+terminal-execution:') &&
+        !w.includes('cross-card split-prism+rail-corridor:') &&
+        !w.includes('[skewer_rupture_ramp]: zero-tax steady-state multi-target DPS') &&
+        !w.includes('[vacuum_slipstream_lane]: standalone Boss DPH') &&
+        !w.includes('cross-card redline-adrenaline+high-barrier:') &&
         !w.includes('[guardrail_bankshot_ricochet]: break-even bank rate') &&
         !w.includes('cross-card gravity-barricade+rail-corridor:') &&
         !w.includes('silently nullifies bonus crit from co-draftable') &&
@@ -9874,8 +9883,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6Q] +2 real R67-2/4 monitors (#37 2.5x cap, #32 standalone laser/line) on 50-card live pool (50 -> 52)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 102 : 54);
+    // [Commit 6T] +3 real R68-1b/2/3 monitors (#01+#33, #28, #30) on 50-card live pool (52 -> 55)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 108 : 58);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -10130,8 +10139,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6Q] +2 real R67-2/4 monitors (#37 2.5x cap, #32 standalone laser/line) on 50-card live pool (50 -> 52)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 102 : 54);
+    // [Commit 6T] +3 real R68-1b/2/3 monitors (#01+#33, #28, #30) on 50-card live pool (52 -> 55)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 108 : 58);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -16014,25 +16023,30 @@ describe('Ashtide game data validation', () => {
       '[R66-2] conflicting #23 with #07 must clear cold-bore+quench-discharge warning',
     ).toBe(false);
 
-    // 3. [R66-3] #50 kinetic_bulwark_slam 0.35s unconditional auto-vent colliding with #16/#14/#36 + opt-in "可耗" copy mismatch
+    // 3. [R66-3 / #594 Core Slice X / R68-6] #50 kinetic_bulwark_slam yields to #16 & #36 (cardsExpansion.ts:6104-6272), so #14 (0.50s) and #25 (0.25s band displaced at tick 21) still collide + opt-in "可耗" copy mismatch
+    const warn50Hold = live60Res.warnings.find(
+      (w) => w.includes('cross-card bulwark-autovent+hold-fire:') && w.includes('survival-kinetic-bulwark-slam'),
+    );
     expect(
-      live60Res.warnings.some(
-        (w) =>
-          w.includes('cross-card bulwark-autovent+hold-fire:') &&
-          w.includes('survival-kinetic-bulwark-slam') &&
-          w.includes('survival-emergency-purge-shield') &&
-          w.includes('survival-recoil-bulwark') &&
-          w.includes('ballistics-ember-detonator'),
-      ),
-      '[R66-3] live #50 (0.35s auto-vent) must warn on hold-fire collision with #16/#14/#36',
+      warn50Hold !== undefined &&
+        warn50Hold.includes('survival-recoil-bulwark') &&
+        warn50Hold.includes('chassis-slag-bleed-cooler') &&
+        warn50Hold.includes('partial-yield auto-vent (yields #16/#36 only, cardsExpansion.ts:6205)'),
+      '[R66-3 / #594 Slice X / R68-6] live #50 (0.35s auto-vent) must warn on #14 & #25 hold-fire collisions with accurate partial-yield wording at cardsExpansion.ts:6205',
     ).toBe(true);
+    expect(
+      warn50Hold !== undefined &&
+        (warn50Hold.includes('survival-emergency-purge-shield') || warn50Hold.includes('ballistics-ember-detonator')),
+      '[#594 Core Slice X] #50 smart-yield closed #16 and #36 collisions — must NOT emit stale #16/#36 collision warnings',
+    ).toBe(false);
     expect(
       live60Res.warnings.some(
         (w) =>
           w.includes('expansionCard[survival-kinetic-bulwark-slam][kinetic_bulwark_slam]:') &&
-          w.includes('copy implies opt-in'),
+          w.includes('copy implies opt-in') &&
+          w.includes('cardsExpansion.ts:6205'),
       ),
-      '[R66-3] live #50 copy ("可耗10盾") must emit opt-in wording mismatch warning',
+      '[R66-3] live #50 copy ("可耗10盾") must emit opt-in wording mismatch warning referencing cardsExpansion.ts:6205',
     ).toBe(true);
     const fixed50 = validateGameData({
       ...cloneBundle(),
@@ -16043,9 +16057,8 @@ describe('Ashtide game data validation', () => {
           ...c.draftPolicy,
           conflictsWithCardIds: [
             ...(c.draftPolicy.conflictsWithCardIds ?? []),
-            'survival-emergency-purge-shield',
             'survival-recoil-bulwark',
-            'ballistics-ember-detonator',
+            'chassis-slag-bleed-cooler',
           ],
         },
         ruleHook: {
@@ -16105,8 +16118,13 @@ describe('Ashtide game data validation', () => {
       },
     });
     expect(
-      fixed58x60Meta.warnings.some((w) => w.includes('detailSummary omits ruleChangeSummary mechanic tokens')),
-      '[R66-4] adding missing 冷却惩罚/吃整备 tokens to #58/#60 detailSummary must clear token-parity warnings',
+      fixed58x60Meta.warnings.some(
+        (w) =>
+          (w.includes('cardVisualMeta[chassis-thermal-sink-tower]:') ||
+            w.includes('cardVisualMeta[tide-gravity-barricade-rig]:')) &&
+          w.includes('detailSummary omits ruleChangeSummary mechanic tokens'),
+      ),
+      '[R66-4] adding missing 冷却惩罚/吃整备 tokens to #58/#60 detailSummary must clear #58/#60 token-parity warnings',
     ).toBe(false);
 
     // 5. [R66-5] #19 splitter_frenzy_harvest (+36% critMult ramp) + #39 cluster_cinderlets_on_crit (1.28x crit cap) 100% ramp nullification
@@ -16487,19 +16505,299 @@ describe('Ashtide game data validation', () => {
     expect(audit60A.maxSlotCategorySkewRatio).toBeLessThanOrEqual(1.2);
     expect(audit60A.maxToMinOfferRatio).toBeLessThan(5.0);
 
-    // 4. Adversarial RNG outputs (NaN, -1, Infinity, 1.0, 0) on high-conflict LIVE50 must never crash or yield malformed offers
+    // 4. Adversarial RNG outputs (NaN, -1, Infinity, 1.0, 0) on high-conflict LIVE50 must never crash, maintain zero intra-offer conflicts, and consume exactly 5 RNG draws per 3-choice offer
     for (const badVal of [Number.NaN, -1, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1, 0] as const) {
+      let rngDraws = 0;
       const offer = generateDraftOffer({
         cards: live50Cards,
         turretId: 'ridgebreaker',
         tideNumber: 5,
         ownedStacks: new Map(),
         offerCount: 3,
-        rng: { next: () => badVal },
+        rng: {
+          next: () => {
+            rngDraws += 1;
+            return badVal;
+          },
+        },
       });
       expect(offer.choices.length, `[Commit 6R] adversarial rng=${String(badVal)} must still return 3 valid cards`).toBe(3);
       expect(new Set(offer.choices.map((c) => c.id)).size).toBe(3);
       expect(offer.budgetSpread).toBeLessThanOrEqual(2);
+      expect(rngDraws, `[Commit 6S / 6R-P2] adversarial rng=${String(badVal)} must consume exactly 5 RNG draws per 3-choice offer`).toBe(5);
+      for (let i = 0; i < offer.choices.length; i += 1) {
+        const a = offer.choices[i]!;
+        for (let j = i + 1; j < offer.choices.length; j += 1) {
+          const b = offer.choices[j]!;
+          expect(
+            a.draftPolicy.conflictsWithCardIds?.includes(b.id) === true ||
+              b.draftPolicy.conflictsWithCardIds?.includes(a.id) === true,
+            `[Commit 6S / 6R-P2] adversarial rng=${String(badVal)} offer must have 0 intra-offer bidirectional conflicts (${a.id} vs ${b.id})`,
+          ).toBe(false);
+        }
+      }
     }
+  });
+
+  it('[Commit 6T / R68-1..6] calibrates #01 trifurcate-prism pierceDelta -1->-2 (5.04<6.00) with multi-hit/copy hard guards, guards #01+#33/#34, #28 zero-tax DPS, #30 Boss DPH, #03+#54 overdrive erasure, #03/#16 有效生命 hover parity, #50+#25 yield gap, and syncs 4 sim line citations', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    type StagedCard = (typeof stagedBundle.expansionCards)[number];
+    const patchStagedCard = (id: string, fn: (c: StagedCard) => StagedCard) =>
+      stagedBundle.expansionCards.map((c) => (c.id === id ? fn(c) : c));
+    const baseStaged60 = () => ({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+
+    const live60Res = validateGameData(baseStaged60());
+    expect(live60Res.errors).toEqual([]);
+
+    // 1. [R68-1] Live #01 calibrated to pierceDelta: -2 (3x4x0.42 = 5.04 < 6.00) with 1:1 copy parity; regressing to pierceDelta: -1 (6.30 > 6.00) or drifting copy hard-errors; #01+#33 and #01+#34 warn
+    const prism01 = UPGRADE_CARDS.find((c) => c.id === 'ballistics-trifurcate-prism')!;
+    const prismEff = prism01.ruleHook.effects[0]!;
+    expect(prismEff.kind).toBe('split_projectile');
+    if (prismEff.kind === 'split_projectile') {
+      expect(prismEff.damageMultiplier).toBe(0.42);
+      expect(prismEff.pierceDelta).toBe(-2);
+    }
+    expect(prism01.ruleHook.ruleChangeSummary).toContain('42%');
+    expect(prism01.ruleHook.ruleChangeSummary).toContain('贯穿层数 -2');
+    expect(prism01.ruleHook.tradeoffSummary).toContain('净减 2 层');
+
+    const regressed01 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-trifurcate-prism'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                ruleChangeSummary: c.ruleHook.ruleChangeSummary.replace('贯穿层数 -2', '贯穿层数 -1'),
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'split_projectile' ? { ...e, pierceDelta: -1 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      regressed01.errors.some((e) => e.includes('[split_projectile]: max multi-hit volley')),
+      '[R68-1] regressing #01 pierceDelta to -1 (3*5*0.42 = 6.30 > 6.00) must hard-error',
+    ).toBe(true);
+
+    const driftedCopy01 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-trifurcate-prism'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                ruleChangeSummary: c.ruleHook.ruleChangeSummary.replace('贯穿层数 -2', '贯穿层数 -1'),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      driftedCopy01.errors.some((e) => e.includes('[split_projectile]:') && e.includes('贯穿层数 -2')),
+      '[R68-1] #01 ruleChangeSummary copy mismatch vs pierceDelta (-2) must hard-error',
+    ).toBe(true);
+
+    expect(
+      live60Res.warnings.some((w) => w.includes('cross-card split-prism+terminal-execution:')),
+      '[R68-1] co-draftable #01+#33 erasing #01 -1 pierce tax must warn',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some((w) => w.includes('cross-card split-prism+rail-corridor:')),
+      '[R68-1] co-draftable #01+#34 missing corridor_geometry mutex must warn',
+    ).toBe(true);
+    const fixed01Cross = validateGameData({
+      ...baseStaged60(),
+      expansionCards: stagedBundle.expansionCards.map((c) =>
+        c.id === 'ballistics-terminal-execution' || c.id === 'tide-rail-corridor-protocol'
+          ? ({
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'ballistics-trifurcate-prism'],
+              },
+            }) as StagedCard
+          : c,
+      ),
+    });
+    expect(
+      fixed01Cross.warnings.some(
+        (w) =>
+          w.includes('cross-card split-prism+terminal-execution:') ||
+          w.includes('cross-card split-prism+rail-corridor:'),
+      ),
+      '[R68-1] conflicting #33 & #34 with #01 must clear both split-prism cross-card warnings',
+    ).toBe(false);
+    // [6T R2 P2] #33 initialPierceDelta (-1) applied before cap: pierceDelta=-3 yields splitLeft=min(5-3-1,2)=1 !== baseLeft=2 (NOT erased)
+    const deepSplit01 = validateGameData({
+      ...baseStaged60(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-trifurcate-prism'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                ruleChangeSummary: c.ruleHook.ruleChangeSummary.replace('贯穿层数 -2', '贯穿层数 -3'),
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'split_projectile' ? { ...e, pierceDelta: -3 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      deepSplit01.warnings.some((w) => w.includes('cross-card split-prism+terminal-execution:')),
+      '[6T R2 P2] pierceDelta=-3 with #33 initialPierceDelta=-1 gives splitLeft=1 !== baseLeft=2 and must NOT false-positive',
+    ).toBe(false);
+
+    // 2. [R68-2] #28 skewer_rupture_ramp zero-tax steady-state multi-target DPS domination (additive native ramp + hardCap per cardsExpansion.ts:4534-4535)
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('ballistics-skewer-rupture') &&
+          w.includes('[skewer_rupture_ramp]: zero-tax steady-state multi-target DPS') &&
+          w.includes('ashlance(2t=1.168x,4t=1.377x)'),
+      ),
+      '[R68-2] live #28 zero-tax multi-target DPS must warn with additive ashlance 1.168x/1.377x',
+    ).toBe(true);
+    const tamed28 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('ballistics-skewer-rupture', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'skewer_rupture_ramp'
+              ? { ...e, firstHitDamageMultiplier: 0.8, perPierceDamageBonus: 0.1, ruptureIncomingBonus: 0.08 }
+              : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      tamed28.warnings.some((w) => w.includes('[skewer_rupture_ramp]: zero-tax steady-state multi-target DPS')),
+      '[R68-2] taming #28 ramp/rupture & deepening first-hit tax must clear warning',
+    ).toBe(false);
+
+    // 3. [R68-3] #30 vacuum_slipstream_lane standalone Boss DPH (>1.18x) on low-KB turret (ashlance kb=4)
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('ballistics-vacuum-slipstream') &&
+          w.includes('[vacuum_slipstream_lane]: standalone Boss DPH') &&
+          w.includes('ashlance'),
+      ),
+      '[R68-3] live #30 1.250x Boss DPH on low-KB ashlance must warn',
+    ).toBe(true);
+    const tamed30 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('ballistics-vacuum-slipstream', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'vacuum_slipstream_lane' ? { ...e, bossInLaneDamageBonus: 0.22 } : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      tamed30.warnings.some((w) => w.includes('[vacuum_slipstream_lane]: standalone Boss DPH')),
+      '[R68-3] trimming #30 Boss bonus to 0.22 (1.130x DPH <= 1.18x) must clear warning',
+    ).toBe(false);
+
+    // 4. [R68-4] Co-draftable #03 redline-adrenaline + #54 high-barrier overdrive erasure
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card redline-adrenaline+high-barrier:') &&
+          w.includes('survival-thermal-shield-capacitor') &&
+          w.includes('ridgebreaker'),
+      ),
+      '[R68-4] live #03+#54 erasing 52.6%-100.0% of 50%-HP overdrive must warn',
+    ).toBe(true);
+    const fixed0354 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('survival-thermal-shield-capacitor', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'survival-redline-adrenaline'],
+        },
+      }) as StagedCard),
+    });
+    expect(
+      fixed0354.warnings.some((w) => w.includes('cross-card redline-adrenaline+high-barrier:')),
+      '[R68-4] conflicting #54 with #03 must clear redline-adrenaline+high-barrier warning',
+    ).toBe(false);
+
+    // 5. [R68-5] Hover detailSummary parity for 有效生命 on #03 and #16
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta[survival-redline-adrenaline]: detailSummary omits ruleChangeSummary mechanic tokens') &&
+          w.includes('有效生命'),
+      ),
+      '[R68-5] live #03 hover detailSummary omitting 有效生命 must warn',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta[survival-emergency-purge-shield]: detailSummary omits ruleChangeSummary mechanic tokens') &&
+          w.includes('有效生命'),
+      ),
+      '[R68-5] live #16 hover detailSummary omitting 有效生命 must warn',
+    ).toBe(true);
+    const fixedHoverEhp = validateGameData({
+      ...baseStaged60(),
+      cardVisualMeta: {
+        ...stagedBundle.cardVisualMeta,
+        'survival-redline-adrenaline': {
+          ...stagedBundle.cardVisualMeta['survival-redline-adrenaline']!,
+          detailSummary: `${stagedBundle.cardVisualMeta['survival-redline-adrenaline']!.detailSummary} · 护罩计入有效生命`,
+        },
+        'survival-emergency-purge-shield': {
+          ...stagedBundle.cardVisualMeta['survival-emergency-purge-shield']!,
+          detailSummary: `${stagedBundle.cardVisualMeta['survival-emergency-purge-shield']!.detailSummary} · 护罩计入有效生命`,
+        },
+      },
+    });
+    expect(
+      fixedHoverEhp.warnings.some(
+        (w) =>
+          (w.includes('cardVisualMeta[survival-redline-adrenaline]:') ||
+            w.includes('cardVisualMeta[survival-emergency-purge-shield]:')) &&
+          w.includes('有效生命'),
+      ),
+      '[R68-5] adding 有效生命 to #03 and #16 detailSummary must clear both hover warnings',
+    ).toBe(false);
+
+    // 6. [R68-6] 4 synced src/sim/ line citations (zero stale 7591-7594 / 7515 / 4439 / 4261)
+    expect(live60Res.warnings.some((w) => w.includes('cardsExpansion.ts:7706-7709'))).toBe(true);
+    expect(live60Res.warnings.some((w) => w.includes('engine.ts:7540'))).toBe(true);
+    expect(live60Res.warnings.some((w) => w.includes('engine.ts:4463-4472'))).toBe(true);
+    expect(live60Res.warnings.some((w) => w.includes('engine.ts:4280-4287'))).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardsExpansion.ts:7591-7594') ||
+          w.includes('engine.ts:7515') ||
+          w.includes('engine.ts:4439') ||
+          w.includes('engine.ts:4261'),
+      ),
+      '[R68-6] zero stale drifted sim line citations may remain in validateGameData warnings',
+    ).toBe(false);
   });
 });

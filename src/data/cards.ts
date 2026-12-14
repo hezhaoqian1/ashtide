@@ -10,18 +10,18 @@ const TRIFURCATE_PRISM: UpgradeCardDef = {
     targetRule: 'projectile_trajectory',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '每次开火将弹道折射为 3 束 23° 中近距扇形齐射，单束伤害与击退均降至 42%，贯穿层数 -1（最低 1）（仅适用于断脊重轨炮与贯灰长矛，不适用于骤雨、余烬、裂口与折潮；与断桥窄道互斥）。',
+      '每次开火将弹道折射为 3 束 23° 中近距扇形齐射，单束伤害与击退均降至 42%，贯穿层数 -2（最低 1）（仅适用于断脊重轨炮与贯灰长矛，不适用于骤雨、余烬、裂口与折潮；与断桥窄道互斥）。',
     playstyleShift:
       '把远程单点重轨/磁针改造成 23° 三束扇面横扫武器，既能覆盖公路宽幅又保留近中距多束交叠，奖励择机收口扫群而非死盯单线狙击。',
     tradeoffSummary:
-      '仅命中 1 束时单目标伤害与击退骤降至 42%，点杀孤立烬喉远吐或贴脸单只重甲效率明显下滑，且单束贯穿层数净减 1 层（削弱末段深穿与贯灰递进倍率）。',
+      '仅命中 1 束时单目标伤害与击退骤降至 42%，点杀孤立烬喉远吐或贴脸单只重甲效率明显下滑，且单束贯穿层数净减 2 层（大幅削弱末段深穿与贯灰 5–6 层满额递进倍率）。',
     effects: [
       {
         kind: 'split_projectile',
         countMultiplier: 3,
         spreadAddDeg: 23,
         damageMultiplier: 0.42,
-        pierceDelta: -1,
+        pierceDelta: -2,
         blastRadiusMultiplier: 1,
       },
     ],

@@ -9,7 +9,13 @@
  */
 
 import { lerpHexRgbMonotonic } from './bossPresentation';
-import { clamp, clamp01, type AccessibilitySettings } from './config';
+import {
+  clamp,
+  clamp01,
+  resolveSafeIntensity01,
+  sanitizeVisualTimeSec,
+  type AccessibilitySettings,
+} from './config';
 import type { BattlePhase } from './contracts';
 
 /** Defense-line HP ratio activation ceiling (<= 35% HP while alive in combat). */
@@ -82,6 +88,8 @@ const BRACKET_THICKNESS_FLASH_SPAN_PX = 0.15;
 const BRACKET_THICKNESS_PULSE_SPAN_PX = 0.2;
 const VIGNETTE_PULSE_FLOOR = 0.65;
 const VIGNETTE_PULSE_SWING = 0.35;
+/** Upper bound for viewport & inset coordinates preventing WebGL Float32 overflow and ULP collapse. */
+const MAX_SAFE_LOW_HP_COORD_PX = 1e6;
 
 export type LowHpWarningPhase = BattlePhase | 'menu' | 'intermission';
 
@@ -205,9 +213,11 @@ export function resolveLowHpWarningState(
   a11y: LowHpWarningAccessibility = DEFAULT_LOW_HP_WARNING_ACCESSIBILITY,
   out?: MutableLowHpWarningState,
 ): LowHpWarningState {
-  const state = out ?? createLowHpWarningScratch();
+  const state = out != null && typeof out === 'object' ? out : createLowHpWarningScratch();
 
   if (
+    input == null ||
+    typeof input !== 'object' ||
     !Number.isFinite(input.hp) ||
     !Number.isFinite(input.maxHp) ||
     !Number.isFinite(input.visualTimeMs) ||
@@ -242,12 +252,15 @@ export function resolveLowHpWarningState(
 
   const severity = clamp01((LOW_HP_WARNING_THRESHOLD - hpRatio) / LOW_HP_WARNING_THRESHOLD);
 
-  const reducedMotion = a11y.reducedMotion === true;
-  const flashIntensity = Number.isFinite(a11y.flashIntensity) ? clamp01(a11y.flashIntensity) : 0;
-  const flashVisible = !reducedMotion && a11y.flashEnabled === true && flashIntensity > 0;
+  const hasA11y = a11y != null && typeof a11y === 'object';
+  const reducedMotion = hasA11y && a11y.reducedMotion === true;
+  const flashIntensity = hasA11y
+    ? resolveSafeIntensity01(a11y.flashEnabled === true, a11y.flashIntensity)
+    : 0;
+  const flashVisible = !reducedMotion && flashIntensity > 0;
   const effFlash = flashVisible ? flashIntensity : 0;
 
-  const timeSec = input.visualTimeMs * 0.001;
+  const timeSec = sanitizeVisualTimeSec(input.visualTimeMs);
   const pulse01 = flashVisible
     ? clamp01(0.5 + 0.5 * Math.sin(timeSec * TWO_PI * LOW_HP_WARNING_PULSE_HZ))
     : 0;
@@ -324,7 +337,15 @@ export function drawLowHpCornerBrackets(
   safeBottomPx: number = DEFAULT_LOW_HP_SAFE_BOTTOM_PX,
   sideInsetPx: number = LOW_HP_CORNER_INSET_PX,
 ): boolean {
-  if (!state.active) {
+  if (
+    g == null ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    typeof g.fillRect !== 'function' ||
+    state == null ||
+    typeof state !== 'object' ||
+    state.active !== true
+  ) {
     return false;
   }
   if (
@@ -332,15 +353,22 @@ export function drawLowHpCornerBrackets(
     !Number.isFinite(height) ||
     width <= 0 ||
     height <= 0 ||
+    width > MAX_SAFE_LOW_HP_COORD_PX ||
+    height > MAX_SAFE_LOW_HP_COORD_PX ||
     !Number.isFinite(safeTopPx) ||
+    Math.abs(safeTopPx) > MAX_SAFE_LOW_HP_COORD_PX ||
     !Number.isFinite(safeBottomPx) ||
+    Math.abs(safeBottomPx) > MAX_SAFE_LOW_HP_COORD_PX ||
     !Number.isFinite(sideInsetPx) ||
+    Math.abs(sideInsetPx) > MAX_SAFE_LOW_HP_COORD_PX ||
     !Number.isFinite(state.bracketAlpha) ||
     state.bracketAlpha <= 0 ||
     !Number.isFinite(state.bracketThicknessPx) ||
     state.bracketThicknessPx <= 0 ||
+    state.bracketThicknessPx > MAX_SAFE_LOW_HP_COORD_PX ||
     !Number.isFinite(state.bracketArmLenPx) ||
     state.bracketArmLenPx <= 0 ||
+    state.bracketArmLenPx > MAX_SAFE_LOW_HP_COORD_PX ||
     !Number.isFinite(state.bracketColor) ||
     !Number.isFinite(state.backingColor)
   ) {
@@ -391,11 +419,14 @@ export function drawLowHpCornerBrackets(
   const backThick = thick + pad * 2;
   const backVertLen = backArm - backThick;
 
-  const backingAlpha = Number.isFinite(state.backingAlpha) ? clamp01(state.backingAlpha) : 0;
-  const bracketAlpha = clamp01(state.bracketAlpha);
-  const vignetteAlpha = Number.isFinite(state.cornerVignetteAlpha)
-    ? clamp(state.cornerVignetteAlpha, 0, LOW_HP_VIGNETTE_MAX_ALPHA)
-    : 0;
+  const backingAlpha = resolveSafeIntensity01(true, state.backingAlpha);
+  const bracketAlpha = resolveSafeIntensity01(true, state.bracketAlpha);
+  if (bracketAlpha <= 0) {
+    return false;
+  }
+  const rawVignetteAlpha = resolveSafeIntensity01(true, state.cornerVignetteAlpha);
+  const vignetteAlpha =
+    rawVignetteAlpha > LOW_HP_VIGNETTE_MAX_ALPHA ? LOW_HP_VIGNETTE_MAX_ALPHA : rawVignetteAlpha;
 
   // Pass-1: Dark backing L-brackets across all 4 corners (non-overlapping horizontal + vertical arms)
   if (backingAlpha > 0) {
