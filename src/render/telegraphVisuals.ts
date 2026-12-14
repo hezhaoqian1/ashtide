@@ -231,6 +231,11 @@ const TWO_PI = Math.PI * 2;
 const HALF_PI = Math.PI * 0.5;
 const BACKING_HALF_PAD_PX = TELEGRAPH_BACKING_PAD_PX * 0.5;
 const MIN_SEGMENT_LEN_PX = 1e-4;
+const MAX_TELEGRAPH_BATCH_COUNT = 256;
+const STRICT_INSIDE_MAX_COORD = 65_536;
+const MIN_F32_DEGEN_CHECK_COORD = 16_384;
+const MAX_F32_DEGEN_CHECK_COORD = 1e11;
+const MAX_F32_FINITE_COORD = 3.4028234663852886e38;
 const INCOMING_BARB_SPREAD_RAD = (32 * Math.PI) / 180;
 const INCOMING_BARB_COS = Math.cos(INCOMING_BARB_SPREAD_RAD);
 const INCOMING_BARB_SIN = Math.sin(INCOMING_BARB_SPREAD_RAD);
@@ -540,31 +545,41 @@ function fillClippedConvexPolyFromBufA(
     if (avx > maxAbsX) maxAbsX = avx;
     if (avy > maxAbsY) maxAbsY = avy;
   }
+  const maxAbs = maxAbsX > maxAbsY ? maxAbsX : maxAbsY;
+  if (maxAbs > MAX_F32_FINITE_COORD) {
+    return false;
+  }
   let area2 = 0;
-  if (maxAbsX > 1e100 || maxAbsY > 1e100) {
-    const invScaleX = maxAbsX > 1e100 ? 1 / maxAbsX : 1;
-    const invScaleY = maxAbsY > 1e100 ? 1 / maxAbsY : 1;
-    const svx0 = vx0 * invScaleX;
-    const svy0 = vy0 * invScaleY;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ux = src[i * 2]! - vx0;
+    const uy = src[i * 2 + 1]! - vy0;
+    const wx = src[(i + 1) * 2]! - vx0;
+    const wy = src[(i + 1) * 2 + 1]! - vy0;
+    area2 += ux * wy - uy * wx;
+  }
+  if (!Number.isFinite(area2) || !(Math.abs(area2) > 1e-6)) {
+    return false;
+  }
+
+  if (
+    hasFastTri &&
+    maxAbs >= MIN_F32_DEGEN_CHECK_COORD &&
+    maxAbs <= MAX_F32_DEGEN_CHECK_COORD
+  ) {
+    const fvx0 = Math.fround(vx0);
+    const fvy0 = Math.fround(vy0);
+    let hasNonDegenF32Tri = false;
     for (let i = 1; i < count - 1; i += 1) {
-      const ux = src[i * 2]! * invScaleX - svx0;
-      const uy = src[i * 2 + 1]! * invScaleY - svy0;
-      const wx = src[(i + 1) * 2]! * invScaleX - svx0;
-      const wy = src[(i + 1) * 2 + 1]! * invScaleY - svy0;
-      area2 += ux * wy - uy * wx;
+      const fx1 = Math.fround(src[i * 2]!);
+      const fy1 = Math.fround(src[i * 2 + 1]!);
+      const fx2 = Math.fround(src[(i + 1) * 2]!);
+      const fy2 = Math.fround(src[(i + 1) * 2 + 1]!);
+      if (Math.abs((fx1 - fvx0) * (fy2 - fvy0) - (fy1 - fvy0) * (fx2 - fvx0)) > 0) {
+        hasNonDegenF32Tri = true;
+        break;
+      }
     }
-    if (!Number.isFinite(area2) || !(Math.abs(area2) > 1e-15)) {
-      return false;
-    }
-  } else {
-    for (let i = 1; i < count - 1; i += 1) {
-      const ux = src[i * 2]! - vx0;
-      const uy = src[i * 2 + 1]! - vy0;
-      const wx = src[(i + 1) * 2]! - vx0;
-      const wy = src[(i + 1) * 2 + 1]! - vy0;
-      area2 += ux * wy - uy * wx;
-    }
-    if (!Number.isFinite(area2) || !(Math.abs(area2) > 1e-6)) {
+    if (!hasNonDegenF32Tri) {
       return false;
     }
   }
@@ -781,6 +796,7 @@ function fillPaddedSegmentBatched(
   alpha: number,
   scratch: FillStyleBatchScratch,
   clipBounds: TelegraphClipBounds,
+  hasFastTri: boolean,
 ): boolean {
   const dx = x1 - x0;
   const dy = y1 - y0;
@@ -799,6 +815,60 @@ function fillPaddedSegmentBatched(
     sy0 -= uy;
     sx1 += ux;
     sy1 += uy;
+  }
+  const halfW = width * 0.5;
+  const segMinX = (sx0 < sx1 ? sx0 : sx1) - halfW;
+  const segMaxX = (sx0 > sx1 ? sx0 : sx1) + halfW;
+  const segMinY = (sy0 < sy1 ? sy0 : sy1) - halfW;
+  const segMaxY = (sy0 > sy1 ? sy0 : sy1) + halfW;
+  const clippedMinX = segMinX > clipBounds.minX ? segMinX : clipBounds.minX;
+  const clippedMaxX = segMaxX < clipBounds.maxX ? segMaxX : clipBounds.maxX;
+  const clippedMinY = segMinY > clipBounds.minY ? segMinY : clipBounds.minY;
+  const clippedMaxY = segMaxY < clipBounds.maxY ? segMaxY : clipBounds.maxY;
+  const clippedMaxCoord = Math.max(
+    Math.abs(clippedMinX),
+    Math.abs(clippedMaxX),
+    Math.abs(clippedMinY),
+    Math.abs(clippedMaxY),
+  );
+  const strictlyInsideClip =
+    segMinX >= clipBounds.minX &&
+    segMaxX <= clipBounds.maxX &&
+    segMinY >= clipBounds.minY &&
+    segMaxY <= clipBounds.maxY;
+  const needsF32DegenCheck =
+    hasFastTri &&
+    clippedMaxCoord >= MIN_F32_DEGEN_CHECK_COORD &&
+    (!strictlyInsideClip || clippedMaxCoord <= MAX_F32_DEGEN_CHECK_COORD);
+  const needsF32OverflowCheck = clippedMaxCoord > MAX_F32_FINITE_COORD;
+  if (needsF32DegenCheck || needsF32OverflowCheck) {
+    const sdx = sx1 - sx0;
+    const sdy = sy1 - sy0;
+    const sLen = Math.hypot(sdx, sdy);
+    if (!Number.isFinite(sLen) || !(sLen > 3.1622776601683795e-5) || !(sLen * width > 1e-6)) {
+      return false;
+    }
+    const nx = (-sdy / sLen) * halfW;
+    const ny = (sdx / sLen) * halfW;
+    return fillClippedQuadBatched(
+      g,
+      sx0 + nx,
+      sy0 + ny,
+      sx1 + nx,
+      sy1 + ny,
+      sx1 - nx,
+      sy1 - ny,
+      sx0 - nx,
+      sy0 - ny,
+      color,
+      alpha,
+      scratch,
+      clipBounds.minX,
+      clipBounds.maxX,
+      clipBounds.minY,
+      clipBounds.maxY,
+      hasFastTri,
+    );
   }
   return fillThickLineBatched(g, sx0, sy0, sx1, sy1, width, color, alpha, scratch, clipBounds);
 }
@@ -974,15 +1044,15 @@ function isCueStrictlyInsideClip(
   minY: number,
   maxY: number,
 ): boolean {
-  // At high coordinate magnitudes (|coord| > 1e6) or sub-0.05px lane_charge spans, defer to the
+  // At high coordinate magnitudes (|coord| > 65_536) or sub-0.05px lane_charge spans, defer to the
   // exact foreground probe so WebGL Float32 / Float64 ULP collapse cannot skip Pass-2 foreground
   // while still emitting Pass-1 padded dark backing.
   if (
-    !(Math.abs(x) <= 1e6) ||
-    !(Math.abs(y) <= 1e6) ||
-    !(radius <= 1e6) ||
-    !(width <= 1e6) ||
-    !(laneLength <= 1e6)
+    !(Math.abs(x) <= STRICT_INSIDE_MAX_COORD) ||
+    !(Math.abs(y) <= STRICT_INSIDE_MAX_COORD) ||
+    !(radius <= STRICT_INSIDE_MAX_COORD) ||
+    !(width <= STRICT_INSIDE_MAX_COORD) ||
+    !(laneLength <= STRICT_INSIDE_MAX_COORD)
   ) {
     return false;
   }
@@ -992,12 +1062,16 @@ function isCueStrictlyInsideClip(
     }
     const halfW = width * 0.5 + (2.4 + 0.6 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX);
     const yPad = 2.0 + 0.4 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX;
+    const botY = y + laneLength;
     return (
       Number.isFinite(halfW) &&
+      Math.abs(x) + halfW <= STRICT_INSIDE_MAX_COORD &&
+      Math.abs(y - yPad) <= STRICT_INSIDE_MAX_COORD &&
+      Math.abs(botY + yPad) <= STRICT_INSIDE_MAX_COORD &&
       x - halfW >= minX &&
       x + halfW <= maxX &&
       y - yPad >= minY &&
-      y + laneLength + yPad <= maxY
+      botY + yPad <= maxY
     );
   }
   const padExtent =
@@ -1006,6 +1080,8 @@ function isCueStrictlyInsideClip(
       : radius + 18 + (2.2 + 0.55 * urgencyWeight + TELEGRAPH_BACKING_PAD_PX) * SEC_8;
   return (
     Number.isFinite(padExtent) &&
+    Math.abs(x) + padExtent <= STRICT_INSIDE_MAX_COORD &&
+    Math.abs(y) + padExtent <= STRICT_INSIDE_MAX_COORD &&
     x - padExtent >= minX &&
     x + padExtent <= maxX &&
     y - padExtent >= minY &&
@@ -1094,6 +1170,7 @@ function emitAreaBlastPass(
         alpha,
         scratch,
         clipBounds,
+        hasFastTri,
       )
     ) {
       emitted = true;
@@ -1176,6 +1253,7 @@ function emitLaneChargePass(
       alpha,
       scratch,
       clipBounds,
+      hasFastTri,
     )
   ) {
     emitted = true;
@@ -1193,6 +1271,7 @@ function emitLaneChargePass(
       alpha,
       scratch,
       clipBounds,
+      hasFastTri,
     )
   ) {
     emitted = true;
@@ -1203,8 +1282,8 @@ function emitLaneChargePass(
   if (capLen >= 2) {
     for (let row = 0; row < 2; row += 1) {
       const capY = row === 0 ? topY : botY;
-      if (fillPaddedSegmentBatched(g, leftX, capY, leftX + capLen, capY, capW, endPad, color, alpha, scratch, clipBounds)) emitted = true;
-      if (fillPaddedSegmentBatched(g, rightX - capLen, capY, rightX, capY, capW, endPad, color, alpha, scratch, clipBounds)) emitted = true;
+      if (fillPaddedSegmentBatched(g, leftX, capY, leftX + capLen, capY, capW, endPad, color, alpha, scratch, clipBounds, hasFastTri)) emitted = true;
+      if (fillPaddedSegmentBatched(g, rightX - capLen, capY, rightX, capY, capW, endPad, color, alpha, scratch, clipBounds, hasFastTri)) emitted = true;
     }
   }
 
@@ -1385,6 +1464,7 @@ function emitRangedDropPass(
       alpha,
       scratch,
       clipBounds,
+      hasFastTri,
     )
   ) {
     emitted = true;
@@ -1410,6 +1490,7 @@ function emitRangedDropPass(
       alpha,
       scratch,
       clipBounds,
+      hasFastTri,
     )
   ) {
     emitted = true;
@@ -1427,6 +1508,7 @@ function emitRangedDropPass(
       alpha,
       scratch,
       clipBounds,
+      hasFastTri,
     )
   ) {
     emitted = true;
@@ -1808,15 +1890,18 @@ export function drawTelegraphCueBatch(
     typeof g !== 'object' ||
     specs == null ||
     typeof specs !== 'object' ||
-    typeof specs.length !== 'number' ||
-    !Number.isFinite(specs.length) ||
     clipBounds == null ||
     typeof clipBounds !== 'object' ||
-    !Number.isFinite(count)
+    !Number.isFinite(count) ||
+    !(count > 0)
   ) {
     return 0;
   }
-  const n = Math.min(Math.floor(count), specs.length);
+  const rawLen = specs.length;
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || !(rawLen > 0)) {
+    return 0;
+  }
+  const n = Math.min(Math.floor(count), Math.floor(rawLen), MAX_TELEGRAPH_BATCH_COUNT);
   if (n <= 0) {
     return 0;
   }

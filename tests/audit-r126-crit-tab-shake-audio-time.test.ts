@@ -166,6 +166,7 @@ interface BakedTextDrawOp {
   readonly fillStyle: string;
   readonly strokeStyle: string;
   readonly lineWidth: number;
+  readonly lineCap: string;
   readonly lineJoin: string;
   readonly miterLimit: number;
   readonly textAlign: string;
@@ -248,6 +249,7 @@ function createCritBadgeMockScene(opts: {
             fillStyle: '',
             strokeStyle: '',
             lineWidth: 1,
+            lineCap: 'butt',
             lineJoin: 'miter',
             miterLimit: 10,
             textAlign: '',
@@ -263,6 +265,7 @@ function createCritBadgeMockScene(opts: {
                 fillStyle: String(ctx.fillStyle),
                 strokeStyle: String(ctx.strokeStyle),
                 lineWidth: Number(ctx.lineWidth),
+                lineCap: String(ctx.lineCap),
                 lineJoin: String(ctx.lineJoin),
                 miterLimit: Number(ctx.miterLimit),
                 textAlign: String(ctx.textAlign),
@@ -281,6 +284,7 @@ function createCritBadgeMockScene(opts: {
                 fillStyle: String(ctx.fillStyle),
                 strokeStyle: String(ctx.strokeStyle),
                 lineWidth: Number(ctx.lineWidth),
+                lineCap: String(ctx.lineCap),
                 lineJoin: String(ctx.lineJoin),
                 miterLimit: Number(ctx.miterLimit),
                 textAlign: String(ctx.textAlign),
@@ -400,10 +404,11 @@ describe('R126-1 [P1]: Crit 暴击 Tab Contrast Rescue in PhaserDamageNumberRend
 
         expect(strokeOp.kind, `res=${res}: strokeText must paint strictly before fillText`).toBe('strokeText');
         expect(strokeOp.text).toBe('暴击');
+        expect(strokeOp.lineCap).toBe('round');
         expect(strokeOp.lineJoin).toBe('round');
         expect(strokeOp.miterLimit).toBe(2);
         expect(strokeOp.strokeStyle.toLowerCase()).toBe(PALETTE.damageNumber.crit.toLowerCase());
-        expect(strokeOp.lineWidth).toBeCloseTo(Math.max(2, 2.2 * res), 4);
+        expect(strokeOp.lineWidth).toBeCloseTo(Math.max(1.6, 1.6 * res), 4);
         expect(strokeOp.x).toBeCloseTo(17 * res, 4);
         expect(strokeOp.y).toBeCloseTo(16 * res * 0.52, 4);
 
@@ -443,7 +448,7 @@ describe('R126-1 [P1]: Crit 暴击 Tab Contrast Rescue in PhaserDamageNumberRend
     }
   });
 
-  it('1B. configures fallback Phaser Text 暴击 badge with #120D0A fill, #FFF5C0 outer halo stroke, and strokeThickness 2.2', () => {
+  it('1B. configures fallback Phaser Text 暴击 badge with #120D0A fill, #FFF5C0 outer halo stroke, and integer strokeThickness 2', () => {
     const mock = createCritBadgeMockScene({ withBakedCanvas: false });
     const renderer = new PhaserDamageNumberRenderer(mock.scene, 4, 2, 1);
     try {
@@ -452,7 +457,7 @@ describe('R126-1 [P1]: Crit 暴击 Tab Contrast Rescue in PhaserDamageNumberRend
       const style = mock.fallbackBadgeStyles[0]!;
       expect(String(style.color).toLowerCase()).toBe(PALETTE.damageNumber.critPlateBg.toLowerCase());
       expect(String(style.stroke).toLowerCase()).toBe(PALETTE.damageNumber.crit.toLowerCase());
-      expect(style.strokeThickness).toBe(2.2);
+      expect(style.strokeThickness).toBe(2);
     } finally {
       renderer.destroy();
     }

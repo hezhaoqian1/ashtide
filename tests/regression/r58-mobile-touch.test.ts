@@ -3627,13 +3627,138 @@ describe('[R58-5] --mobile 3-finger TouchEvent portrait driver', () => {
       expect(mobileOverrideOs['linux']).toBe(false);
       expect(mobileOverrideOs['macOS']).toBe(false);
 
-      // Verify #544 pipeline manager selects MOBILE_PIPELINE when !Device.os.desktop
-      const pipelineMgrSource = readFileSync(
-        resolve(process.cwd(), 'tools/release/phaser-slim-pipeline-manager.cjs'),
-        'utf8',
+      // Verify phaser-slim-pipeline-manager.cjs behaviorally selects MOBILE_PIPELINE when !Device.os.desktop
+      // (and MULTI_PIPELINE when Device.os.desktop) using real phaser-slim-device-os.cjs output — resilient
+      // to internal refactors like #616 deduplicating `useMobile` -> `targetName`.
+      const loadCjsInCtx = (
+        filePath: string,
+        ctx: ReturnType<typeof createContext>,
+        reqFn: (id: string) => unknown,
+      ): unknown => {
+        const src = readFileSync(filePath, 'utf8');
+        const mod: { exports: unknown } = { exports: {} };
+        const fn = new Script(`(function(require, module, exports) {\n${src}\n})`).runInContext(
+          ctx,
+        ) as (req: (id: string) => unknown, m: { exports: unknown }, e: unknown) => void;
+        fn(reqFn, mod, mod.exports);
+        return mod.exports;
+      };
+      const pmCtx = createContext({ console, Object, Error, Boolean });
+      const realClass = loadCjsInCtx(
+        resolve(process.cwd(), 'node_modules/phaser/src/utils/Class.js'),
+        pmCtx,
+        (id: string) => {
+          throw new Error(`Unexpected Class.js require: ${id}`);
+        },
       );
-      expect(pipelineMgrSource).toContain('var useMobile = Boolean(autoMobilePipeline && !Device.os.desktop);');
-      expect(pipelineMgrSource).toContain('this._ensureBuiltIn(CONST.MOBILE_PIPELINE)');
+      const realSlimUnsupported = loadCjsInCtx(
+        resolve(process.cwd(), 'tools/release/phaser-slim-unsupported.cjs'),
+        pmCtx,
+        (id: string) => {
+          throw new Error(`Unexpected phaser-slim-unsupported.cjs require: ${id}`);
+        },
+      );
+      const realCustomMap = loadCjsInCtx(
+        resolve(process.cwd(), 'tools/release/phaser-slim-map.cjs'),
+        pmCtx,
+        (id: string) => {
+          if (id === './phaser-slim-unsupported.cjs') return realSlimUnsupported;
+          throw new Error(`Unexpected phaser-slim-map.cjs require: ${id}`);
+        },
+      );
+      const makeMockPipe = (kind: string) =>
+        class MockBuiltInPipeline {
+          readonly kind = kind;
+          isPostFX = false;
+          isPreFX = false;
+          hasBooted = false;
+          glReset = false;
+          name = '';
+          manager: unknown = null;
+          boot(): void {
+            this.hasBooted = true;
+          }
+          resize(): void {}
+          bind(): void {}
+          unbind(): void {}
+          flush(): void {}
+          rebind(): void {}
+          destroy(): void {}
+        };
+      const deviceState: { os: Record<string, unknown> } = { os: mobileOverrideOs };
+      const SlimPipelineManager = loadCjsInCtx(
+        resolve(process.cwd(), 'tools/release/phaser-slim-pipeline-manager.cjs'),
+        pmCtx,
+        (id: string) => {
+          if (id === './phaser-slim-map.cjs') return realCustomMap;
+          if (id === './phaser-slim-unsupported.cjs') return realSlimUnsupported;
+          if (id.endsWith('/utils/Class.js')) return realClass;
+          if (id.endsWith('/pipelines/const.js')) {
+            return {
+              MULTI_PIPELINE: 'MultiPipeline',
+              SINGLE_PIPELINE: 'SinglePipeline',
+              MOBILE_PIPELINE: 'MobilePipeline',
+            };
+          }
+          if (id.endsWith('/device/index.js')) return deviceState;
+          if (id.endsWith('/MultiPipeline.js')) return makeMockPipe('multi');
+          if (id.endsWith('/MobilePipeline.js')) return makeMockPipe('mobile');
+          if (id.endsWith('/array/Each.js')) {
+            return (arr: unknown[], cb: (v: unknown) => void) => arr.forEach(cb);
+          }
+          if (id.endsWith('/array/Remove.js')) {
+            return (arr: unknown[], item: unknown) => {
+              const idx = arr.indexOf(item);
+              if (idx !== -1) arr.splice(idx, 1);
+            };
+          }
+          throw new Error(`Unexpected phaser-slim-pipeline-manager.cjs require: ${id}`);
+        },
+      ) as new (renderer: unknown) => {
+        readonly default: { readonly kind: string } | null;
+        readonly MULTI_PIPELINE: { readonly kind: string } | null;
+        readonly MOBILE_PIPELINE: { readonly kind: string } | null;
+        readonly pipelines: { has: (name: string) => boolean };
+        boot: (cfg: unknown, defaultPipeline: string, autoMobilePipeline: boolean) => void;
+        destroy: () => void;
+      };
+      const mockRenderer = {
+        game: {},
+        width: 390,
+        height: 844,
+        currentProgram: null,
+        hasActiveStencilMask: () => false,
+        setBlendMode: () => {},
+        gl: {
+          DEPTH_TEST: 1,
+          CULL_FACE: 2,
+          STENCIL_TEST: 3,
+          DEPTH_BUFFER_BIT: 4,
+          STENCIL_BUFFER_BIT: 8,
+          disable: () => {},
+          clear: () => {},
+          viewport: () => {},
+          bindBuffer: () => {},
+          useProgram: () => {},
+        },
+      };
+
+      const pmMobile = new SlimPipelineManager(mockRenderer);
+      pmMobile.boot(undefined, 'MultiPipeline', true);
+      expect(pmMobile.pipelines.has('MobilePipeline')).toBe(true);
+      expect(pmMobile.pipelines.has('MultiPipeline')).toBe(false);
+      expect(pmMobile.default).toBe(pmMobile.MOBILE_PIPELINE);
+      expect(pmMobile.default?.kind).toBe('mobile');
+      pmMobile.destroy();
+
+      deviceState.os = winControl;
+      const pmDesktop = new SlimPipelineManager(mockRenderer);
+      pmDesktop.boot(undefined, 'MultiPipeline', true);
+      expect(pmDesktop.pipelines.has('MultiPipeline')).toBe(true);
+      expect(pmDesktop.pipelines.has('MobilePipeline')).toBe(false);
+      expect(pmDesktop.default).toBe(pmDesktop.MULTI_PIPELINE);
+      expect(pmDesktop.default?.kind).toBe('multi');
+      pmDesktop.destroy();
     });
   });
 });

@@ -1555,24 +1555,28 @@ export function getBossWarningLeadTicks(tidebringerId?: string, _tide = 5): numb
   return getTidebringerWarningLeadTicks(tidebringerId);
 }
 
+const MAX_BOSS_PENDING_SPAWN_SCAN = 4096;
+
 function findIncomingBossPendingSpawn(
   pendingSpawns: readonly BossPendingSpawnInput[],
   tideTick: number,
   tide: number,
 ): BossPendingSpawnInput | null {
-  if (
-    pendingSpawns == null ||
-    typeof pendingSpawns !== 'object' ||
-    typeof pendingSpawns.length !== 'number' ||
-    !Number.isFinite(pendingSpawns.length) ||
-    pendingSpawns.length <= 0
-  ) {
+  if (pendingSpawns == null || typeof pendingSpawns !== 'object') {
+    return null;
+  }
+  const rawLen = pendingSpawns.length;
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || !(rawLen > 0)) {
+    return null;
+  }
+  const len = Math.min(Math.floor(rawLen), MAX_BOSS_PENDING_SPAWN_SCAN);
+  if (len <= 0) {
     return null;
   }
   let best: BossPendingSpawnInput | null = null;
   let bestDelta = Number.POSITIVE_INFINITY;
 
-  for (let i = 0; i < pendingSpawns.length; i += 1) {
+  for (let i = 0; i < len; i += 1) {
     const entry = pendingSpawns[i];
     if (
       entry == null ||
@@ -1600,19 +1604,21 @@ function findUpcomingBossPendingSpawn(
   pendingSpawns: readonly BossPendingSpawnInput[],
   tideTick: number,
 ): BossPendingSpawnInput | null {
-  if (
-    pendingSpawns == null ||
-    typeof pendingSpawns !== 'object' ||
-    typeof pendingSpawns.length !== 'number' ||
-    !Number.isFinite(pendingSpawns.length) ||
-    pendingSpawns.length <= 0
-  ) {
+  if (pendingSpawns == null || typeof pendingSpawns !== 'object') {
+    return null;
+  }
+  const rawLen = pendingSpawns.length;
+  if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || !(rawLen > 0)) {
+    return null;
+  }
+  const len = Math.min(Math.floor(rawLen), MAX_BOSS_PENDING_SPAWN_SCAN);
+  if (len <= 0) {
     return null;
   }
   let best: BossPendingSpawnInput | null = null;
   let bestDelta = Number.POSITIVE_INFINITY;
 
-  for (let i = 0; i < pendingSpawns.length; i += 1) {
+  for (let i = 0; i < len; i += 1) {
     const entry = pendingSpawns[i];
     if (
       entry == null ||
