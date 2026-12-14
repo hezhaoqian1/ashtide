@@ -37,20 +37,20 @@ const MAX_SAFE_KNOCKBACK_COORD_ABS = 1e6;
 const MAX_SAFE_KNOCKBACK_BOUNDS_ABS = 1e6;
 const MAX_SAFE_KNOCKBACK_RADIUS = 1e4;
 const MAX_SAFE_CLIP_VERTEX_ABS = 2e6;
-/** 4-step macro-quantization (0/25/50/75/100%) guaranteeing 0 float & 0 8-bit inversions across all built-in/custom rims & fade levels. */
-const KNOCKBACK_FLASH_MACRO_STEPS = 4;
+/** 12-step rounded macro-quantization (`q(1%)=0`, `q(5%)=1/12>0`) guaranteeing 0% < 5% and 0 float & 0 8-bit inversions across all built-in/custom rims & fade levels. */
+const KNOCKBACK_FLASH_MACRO_STEPS = 12;
 
 export const KNOCKBACK_NORMAL_RIM_STEADY_HEX = 0x94a3b8;
 export const KNOCKBACK_NORMAL_RIM_FLASH_HEX = 0xe2e8f0;
 export const KNOCKBACK_CRIT_RIM_STEADY_HEX = 0xd99226;
 export const KNOCKBACK_CRIT_RIM_FLASH_HEX = 0xfde047;
 export const KNOCKBACK_REDLINE_RIM_STEADY_HEX = 0xe08a38;
-export const KNOCKBACK_REDLINE_RIM_FLASH_HEX = 0xfb923c;
+export const KNOCKBACK_REDLINE_RIM_FLASH_HEX = 0xfb9648;
 export const KNOCKBACK_FILL_DEFAULT_HEX = 0x1e2430;
 export const KNOCKBACK_SKID_NORMAL_STEADY_HEX = 0x9aa4b2;
 export const KNOCKBACK_SKID_NORMAL_FLASH_HEX = 0xdbeafe;
 export const KNOCKBACK_SKID_EMBER_STEADY_HEX = 0xd99224;
-export const KNOCKBACK_SKID_EMBER_FLASH_HEX = 0xfbbf24;
+export const KNOCKBACK_SKID_EMBER_FLASH_HEX = 0xfbc43c;
 
 export interface KnockbackAfterimageParams {
   readonly fromX: number;
