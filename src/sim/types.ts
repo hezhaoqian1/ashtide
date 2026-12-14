@@ -958,7 +958,8 @@ export interface ExpansionCardModifiers {
   filamentSameSpotDamageMult?: number;
   filamentLastHitX?: number; filamentLastHitY?: number;
   filamentLastHitTick?: number; filamentLastVolleyId?: number; filamentLastVolleyPenalized?: boolean;
-  filamentLastVolleyAnchorDev?: number; filamentLastVolleySpawned?: boolean;
+  filamentPendingVolleyId?: number; filamentPendingHitX?: number; filamentPendingHitY?: number;
+  filamentPendingAnchorDev?: number; filamentPendingHitTick?: number;
   filamentPrevHitX?: number; filamentPrevHitY?: number; filamentPrevHitTick?: number;
   hasSlagPlateConverter?: boolean; slagPlateConversionMult?: number;
   slagPlateBarrierCapRatio?: number; slagPlateMaxBarrierPerTide?: number;

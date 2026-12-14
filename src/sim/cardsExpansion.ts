@@ -2591,8 +2591,7 @@ export function applyExpansionCardEffect(
       em.filamentLastHitTick = -999;
       em.filamentLastVolleyId = 0;
       em.filamentLastVolleyPenalized = false;
-      em.filamentLastVolleyAnchorDev = undefined;
-      em.filamentLastVolleySpawned = undefined;
+      clearTwinBeamPendingVolley(em);
       em.filamentPrevHitX = 0;
       em.filamentPrevHitY = 0;
       em.filamentPrevHitTick = -999;
@@ -6911,8 +6910,7 @@ export function onMainHitAsherExpansion(
         impactY,
         volleyId,
         events,
-        sourceProjectile?.bladePhase === 'return',
-        sourceProjectile?.volleyAimAngle,
+        sourceProjectile,
         piercedBeforeHit,
       );
     }
@@ -11516,8 +11514,7 @@ function resetBatch4ACombatState(
     em.filamentLastHitTick = -999;
     em.filamentLastVolleyId = 0;
     em.filamentLastVolleyPenalized = false;
-    em.filamentLastVolleyAnchorDev = undefined;
-    em.filamentLastVolleySpawned = undefined;
+    clearTwinBeamPendingVolley(em);
     em.filamentPrevHitX = 0;
     em.filamentPrevHitY = 0;
     em.filamentPrevHitTick = -999;
@@ -12387,15 +12384,34 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
   );
   const passKey = volleyId > 0 ? volleyId : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
+  const pendingVolleyId = Math.trunc(em.filamentPendingVolleyId ?? 0);
   // Out-of-order older volley (e.g. tidereel V1 return arriving after V2 outbound, or delayed far hit):
-  // NEVER penalize an older volley against a newer volley's anchor!
+  // NEVER penalize an older volley against a newer committed or pending volley's anchor!
   if (passKey > 0 && lastVolleyId > 0 && passKey < lastVolleyId) {
     return 1;
   }
-  const usePrevAnchor = passKey !== 0 && passKey === lastVolleyId;
-  const refTick = Math.trunc(
-    usePrevAnchor ? (em.filamentPrevHitTick ?? -999) : (em.filamentLastHitTick ?? -999),
-  );
+  if (passKey > 0 && pendingVolleyId > 0 && passKey < pendingVolleyId && passKey !== lastVolleyId) {
+    return 1;
+  }
+
+  let refX: number;
+  let refY: number;
+  let refTick: number;
+  if (passKey > 0 && pendingVolleyId > 0 && passKey > pendingVolleyId) {
+    // Newer volley arriving while an earlier volley is still pending:
+    // evaluate against the earlier pending volley's tentative anchor (which commits next).
+    refX = em.filamentPendingHitX ?? 0;
+    refY = em.filamentPendingHitY ?? 0;
+    refTick = Math.trunc(em.filamentPendingHitTick ?? -999);
+  } else if (passKey !== 0 && passKey === lastVolleyId) {
+    refX = em.filamentPrevHitX ?? 0;
+    refY = em.filamentPrevHitY ?? 0;
+    refTick = Math.trunc(em.filamentPrevHitTick ?? -999);
+  } else {
+    refX = em.filamentLastHitX ?? 0;
+    refY = em.filamentLastHitY ?? 0;
+    refTick = Math.trunc(em.filamentLastHitTick ?? -999);
+  }
   if (refTick < 0) {
     return 1;
   }
@@ -12421,92 +12437,95 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
       1,
       5_000,
     ) * ROAD_TO_WORLD_SCALE;
-  const refX = usePrevAnchor ? (em.filamentPrevHitX ?? 0) : (em.filamentLastHitX ?? 0);
-  const refY = usePrevAnchor ? (em.filamentPrevHitY ?? 0) : (em.filamentLastHitY ?? 0);
   const dx = hitX - refX;
   const dy = hitY - refY;
   return dx * dx + dy * dy < minDistPx * minDistPx - 1e-9 ? sameSpotMult : 1;
 }
 
-// Zero-GC same-tick batching scratch for multi-pellet #47 twin_beam_filament volleys
-let twinBeamVolleyBatchDepth = 0;
-let pendingFilamentVolleyId = 0;
-let pendingFilamentHitX = 0;
-let pendingFilamentHitY = 0;
-let pendingFilamentAnchorDev = Number.POSITIVE_INFINITY;
-
-export function beginTwinBeamVolleyBatchExpansion(): void {
-  twinBeamVolleyBatchDepth += 1;
+function clearTwinBeamPendingVolley(em: ExpansionCardModifiers): void {
+  em.filamentPendingVolleyId = undefined;
+  em.filamentPendingHitX = undefined;
+  em.filamentPendingHitY = undefined;
+  em.filamentPendingAnchorDev = undefined;
+  em.filamentPendingHitTick = undefined;
 }
 
-export function resetTwinBeamVolleyBatchExpansion(): void {
-  if (twinBeamVolleyBatchDepth > 0) {
-    twinBeamVolleyBatchDepth -= 1;
-  }
-  if (twinBeamVolleyBatchDepth === 0) {
-    pendingFilamentVolleyId = 0;
-    pendingFilamentHitX = 0;
-    pendingFilamentHitY = 0;
-    pendingFilamentAnchorDev = Number.POSITIVE_INFINITY;
-  }
-}
-
-export function flushTwinBeamVolleyBatchExpansion(
+function computeProjectileAimDeviationRank(
   state: SimState,
-  events: SimEvent[],
-): void {
-  if (pendingFilamentVolleyId <= 0) {
-    return;
-  }
-  const passKey = pendingFilamentVolleyId;
-  const hitX = pendingFilamentHitX;
-  const hitY = pendingFilamentHitY;
-  const anchorDev = pendingFilamentAnchorDev;
-  pendingFilamentVolleyId = 0;
-  pendingFilamentHitX = 0;
-  pendingFilamentHitY = 0;
-  pendingFilamentAnchorDev = Number.POSITIVE_INFINITY;
-  const em = state.expansionMods;
-  if (em === undefined || em.hasTwinBeamFilament !== true || state.phase !== 'combat') {
-    return;
-  }
-  commitTwinBeamFilamentHit(state, em, hitX, hitY, passKey, anchorDev, true, events);
-}
-
-export function flushTwinBeamVolleyBatchIfChangedExpansion(
-  state: SimState,
-  nextVolleyId: number,
-  events: SimEvent[],
-): void {
-  if (
-    pendingFilamentVolleyId > 0 &&
-    nextVolleyId > 0 &&
-    nextVolleyId !== pendingFilamentVolleyId
-  ) {
-    flushTwinBeamVolleyBatchExpansion(state, events);
-  }
-}
-
-function computeTwinBeamAimDeviationRank(
-  state: SimState,
-  hitX: number,
-  hitY: number,
+  proj: Projectile | undefined,
   volleyAimAngle: number,
   piercedBeforeHit: number,
 ): number {
-  const originX = sanitizeFinite(state.turret.x, TURRET_X, -100_000, 100_000);
-  const originY = sanitizeFinite(state.turret.y, TURRET_Y, -100_000, 100_000);
-  const dx = hitX - originX;
-  const dy = hitY - originY;
+  let dx = proj !== undefined ? proj.vx : 0;
+  let dy = proj !== undefined ? proj.vy : 0;
+  if (!(Number.isFinite(dx) && Number.isFinite(dy) && dx * dx + dy * dy > 1e-9)) {
+    if (proj !== undefined) {
+      const originX = sanitizeFinite(proj.originX ?? state.turret.x, TURRET_X, -100_000, 100_000);
+      const originY = sanitizeFinite(proj.originY ?? state.turret.y, TURRET_Y, -100_000, 100_000);
+      dx = proj.x - originX;
+      dy = proj.y - originY;
+    }
+  }
   let aimDev = 0;
   if (Number.isFinite(dx) && Number.isFinite(dy) && dx * dx + dy * dy > 1e-9) {
     const cosA = Math.cos(volleyAimAngle);
     const sinA = Math.sin(volleyAimAngle);
     aimDev = Math.abs(Math.atan2(dy * cosA - dx * sinA, dx * cosA + dy * sinA));
   }
-  const roundedDev = round4(aimDev);
-  // First-contact hits (piercedBeforeHit === 0) stay in [0, PI] and strictly beat pierced follow-through hits (+10)
-  return piercedBeforeHit > 0 ? roundedDev + 10 : roundedDev;
+  let rank = round4(aimDev);
+  // Direct unbounced first-contact pellets [0, PI] strictly beat wall-bounced (+5)
+  // and pierced or post-outbound returning-blade hits (+10).
+  if (proj?.hasWallBounced === true) {
+    rank += 5;
+  }
+  if (
+    piercedBeforeHit > 0 ||
+    (proj?.delivery === 'returning_blade' &&
+      (proj.bladePhase === 'hover' || proj.bladePhase === 'return'))
+  ) {
+    rank += 10;
+  }
+  return rank;
+}
+
+function hasBetterInFlightVolleyPellet(
+  state: SimState,
+  volleyId: number,
+  currentDev: number,
+  excludeProjectile: Projectile | undefined,
+): boolean {
+  if (volleyId <= 0 || !(currentDev > 1e-6)) {
+    return false;
+  }
+  const projectiles = state.projectiles;
+  for (let i = 0; i < projectiles.length; i += 1) {
+    const q = projectiles[i]!;
+    if (
+      q === excludeProjectile ||
+      q.consumed === true ||
+      q.volleyId !== volleyId ||
+      q.piercedCount > 0 ||
+      q.isRicochetShot === true ||
+      q.bouncedCount > 0 ||
+      q.isDeployableShot === true
+    ) {
+      continue;
+    }
+    const aimAngle = q.volleyAimAngle;
+    if (aimAngle === undefined || !Number.isFinite(aimAngle)) {
+      continue;
+    }
+    if (q.delivery === 'returning_blade') {
+      if ((q.bladePhase ?? 'outbound') !== 'outbound' || q.pierceLeft < 0) {
+        continue;
+      }
+    }
+    const qDev = computeProjectileAimDeviationRank(state, q, aimAngle, 0);
+    if (qDev < currentDev - 1e-6) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function commitTwinBeamFilamentHit(
@@ -12515,37 +12534,18 @@ function commitTwinBeamFilamentHit(
   hitX: number,
   hitY: number,
   passKey: number,
-  anchorDev: number,
-  isMultiPellet: boolean,
+  hitTick: number,
   events: SimEvent[],
 ): void {
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
   const lastTick = Math.trunc(em.filamentLastHitTick ?? -999);
-  const isSameVolleyPromotion =
-    isMultiPellet && passKey > 0 && lastVolleyId > 0 && passKey === lastVolleyId;
-
-  if (isSameVolleyPromotion) {
-    if (em.filamentLastVolleySpawned === true) {
-      return;
-    }
-    const existingDev =
-      typeof em.filamentLastVolleyAnchorDev === 'number' &&
-      Number.isFinite(em.filamentLastVolleyAnchorDev) &&
-      em.filamentLastVolleyAnchorDev >= 0
-        ? em.filamentLastVolleyAnchorDev
-        : Number.POSITIVE_INFINITY;
-    if (!(anchorDev < existingDev - 1e-6)) {
-      return;
-    }
-  } else {
-    // Monotonic volley deduplication: ignore same volley AND out-of-order older volleys so tidereel
-    // return ping-pong or delayed hits never spawn duplicate filaments or rewind filamentLastVolleyId!
-    if (passKey !== 0 && lastVolleyId > 0 && passKey <= lastVolleyId) {
-      return;
-    }
-    if (passKey === 0 && lastTick === state.tick) {
-      return;
-    }
+  // Monotonic volley deduplication: ignore same volley AND out-of-order older volleys so tidereel
+  // return ping-pong or delayed hits never spawn duplicate filaments or rewind filamentLastVolleyId!
+  if (passKey !== 0 && lastVolleyId > 0 && passKey <= lastVolleyId) {
+    return;
+  }
+  if (passKey === 0 && lastTick === hitTick) {
+    return;
   }
   const defaultWinTicks = Math.max(1, Math.round(TWIN_BEAM_CFG.windowSec * TICK_RATE));
   const windowTicks = Math.max(
@@ -12574,15 +12574,12 @@ function commitTwinBeamFilamentHit(
       10_000,
     ) * ROAD_TO_WORLD_SCALE;
 
-  const refX = isSameVolleyPromotion ? (em.filamentPrevHitX ?? 0) : (em.filamentLastHitX ?? 0);
-  const refY = isSameVolleyPromotion ? (em.filamentPrevHitY ?? 0) : (em.filamentLastHitY ?? 0);
-  const refTick = isSameVolleyPromotion
-    ? Math.trunc(em.filamentPrevHitTick ?? -999)
-    : lastTick;
+  const refX = em.filamentLastHitX ?? 0;
+  const refY = em.filamentLastHitY ?? 0;
+  const refTick = lastTick;
 
   let penalized = false;
-  let spawned = false;
-  if (refTick >= 0 && state.tick - refTick <= windowTicks) {
+  if (refTick >= 0 && hitTick - refTick <= windowTicks) {
     const dx = hitX - refX;
     const dy = hitY - refY;
     const distSq = dx * dx + dy * dy;
@@ -12646,22 +12643,59 @@ function commitTwinBeamFilamentHit(
         y2,
         durationTicks,
       });
-      spawned = true;
     }
   }
 
-  if (!isSameVolleyPromotion) {
-    em.filamentPrevHitX = refX;
-    em.filamentPrevHitY = refY;
-    em.filamentPrevHitTick = refTick;
-  }
+  em.filamentPrevHitX = refX;
+  em.filamentPrevHitY = refY;
+  em.filamentPrevHitTick = refTick;
   em.filamentLastHitX = round2(hitX);
   em.filamentLastHitY = round2(hitY);
-  em.filamentLastHitTick = state.tick;
+  em.filamentLastHitTick = Math.trunc(hitTick);
   em.filamentLastVolleyId = passKey;
   em.filamentLastVolleyPenalized = penalized;
-  em.filamentLastVolleyAnchorDev = isMultiPellet ? anchorDev : undefined;
-  em.filamentLastVolleySpawned = isMultiPellet ? spawned : undefined;
+}
+
+function flushTwinBeamPendingVolleyNow(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  events: SimEvent[],
+): void {
+  const pendingVolleyId = Math.trunc(em.filamentPendingVolleyId ?? 0);
+  if (pendingVolleyId <= 0) {
+    clearTwinBeamPendingVolley(em);
+    return;
+  }
+  const hitX = em.filamentPendingHitX ?? 0;
+  const hitY = em.filamentPendingHitY ?? 0;
+  const hitTick = Math.trunc(em.filamentPendingHitTick ?? state.tick);
+  clearTwinBeamPendingVolley(em);
+  if (state.phase !== 'combat') {
+    return;
+  }
+  commitTwinBeamFilamentHit(state, em, hitX, hitY, pendingVolleyId, hitTick, events);
+}
+
+export function flushTwinBeamPendingVolleyIfReadyExpansion(
+  state: SimState,
+  events: SimEvent[],
+): void {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasTwinBeamFilament !== true) {
+    return;
+  }
+  const pendingVolleyId = Math.trunc(em.filamentPendingVolleyId ?? 0);
+  if (pendingVolleyId <= 0) {
+    return;
+  }
+  if (state.phase !== 'combat') {
+    clearTwinBeamPendingVolley(em);
+    return;
+  }
+  const pendingDev = sanitizeFinite(em.filamentPendingAnchorDev, 0, 0, 100);
+  if (!hasBetterInFlightVolleyPellet(state, pendingVolleyId, pendingDev, undefined)) {
+    flushTwinBeamPendingVolleyNow(state, em, events);
+  }
 }
 
 function handleTwinBeamFilamentHit(
@@ -12671,66 +12705,72 @@ function handleTwinBeamFilamentHit(
   hitY: number,
   volleyId: number,
   events: SimEvent[],
-  _isReturningBladeReturn = false,
-  volleyAimAngle?: number,
+  sourceProjectile?: Projectile,
   piercedBeforeHit = 0,
 ): void {
   const passKey = volleyId > 0 ? volleyId : 0;
+  const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
+  if (passKey > 0 && lastVolleyId > 0 && passKey <= lastVolleyId) {
+    return;
+  }
+
+  let pendingVolleyId = Math.trunc(em.filamentPendingVolleyId ?? 0);
+  if (pendingVolleyId > 0) {
+    if (passKey > 0 && passKey < pendingVolleyId) {
+      // Interleaved older volley must never prematurely flush or split a newer pending volley
+      return;
+    }
+    if (passKey === 0 || passKey > pendingVolleyId) {
+      flushTwinBeamPendingVolleyNow(state, em, events);
+      pendingVolleyId = 0;
+      const postFlushLastId = Math.trunc(em.filamentLastVolleyId ?? 0);
+      if (passKey > 0 && postFlushLastId > 0 && passKey <= postFlushLastId) {
+        return;
+      }
+    }
+  }
+
+  const volleyAimAngle = sourceProjectile?.volleyAimAngle;
   const isMultiPellet =
     passKey > 0 && volleyAimAngle !== undefined && Number.isFinite(volleyAimAngle);
 
   if (!isMultiPellet) {
-    if (pendingFilamentVolleyId > 0 && passKey !== pendingFilamentVolleyId) {
-      flushTwinBeamVolleyBatchExpansion(state, events);
-    }
-    commitTwinBeamFilamentHit(state, em, hitX, hitY, passKey, 0, false, events);
+    commitTwinBeamFilamentHit(state, em, hitX, hitY, passKey, state.tick, events);
     return;
   }
 
-  const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
-  if (lastVolleyId > 0 && passKey < lastVolleyId) {
-    return;
-  }
-  if (lastVolleyId > 0 && passKey === lastVolleyId && em.filamentLastVolleySpawned === true) {
-    return;
-  }
-
-  const anchorDev = computeTwinBeamAimDeviationRank(
+  const anchorDev = computeProjectileAimDeviationRank(
     state,
-    hitX,
-    hitY,
+    sourceProjectile,
     volleyAimAngle,
     piercedBeforeHit,
   );
 
-  if (twinBeamVolleyBatchDepth > 0) {
-    if (pendingFilamentVolleyId > 0 && pendingFilamentVolleyId !== passKey) {
-      flushTwinBeamVolleyBatchExpansion(state, events);
-      const postFlushLastId = Math.trunc(em.filamentLastVolleyId ?? 0);
-      if (postFlushLastId > 0 && passKey < postFlushLastId) {
-        return;
-      }
-      if (
-        postFlushLastId > 0 &&
-        passKey === postFlushLastId &&
-        em.filamentLastVolleySpawned === true
-      ) {
-        return;
-      }
+  if (pendingVolleyId === passKey) {
+    const existingDev = sanitizeFinite(em.filamentPendingAnchorDev, 100, 0, 100);
+    if (anchorDev < existingDev - 1e-6) {
+      em.filamentPendingHitX = round2(hitX);
+      em.filamentPendingHitY = round2(hitY);
+      em.filamentPendingAnchorDev = anchorDev;
+      em.filamentPendingHitTick = state.tick;
     }
-    if (
-      pendingFilamentVolleyId !== passKey ||
-      anchorDev < pendingFilamentAnchorDev - 1e-6
-    ) {
-      pendingFilamentVolleyId = passKey;
-      pendingFilamentHitX = hitX;
-      pendingFilamentHitY = hitY;
-      pendingFilamentAnchorDev = anchorDev;
+    const curDev = sanitizeFinite(em.filamentPendingAnchorDev, anchorDev, 0, 100);
+    if (!hasBetterInFlightVolleyPellet(state, passKey, curDev, sourceProjectile)) {
+      flushTwinBeamPendingVolleyNow(state, em, events);
     }
     return;
   }
 
-  commitTwinBeamFilamentHit(state, em, hitX, hitY, passKey, anchorDev, true, events);
+  if (hasBetterInFlightVolleyPellet(state, passKey, anchorDev, sourceProjectile)) {
+    em.filamentPendingVolleyId = passKey;
+    em.filamentPendingHitX = round2(hitX);
+    em.filamentPendingHitY = round2(hitY);
+    em.filamentPendingAnchorDev = anchorDev;
+    em.filamentPendingHitTick = state.tick;
+    return;
+  }
+
+  commitTwinBeamFilamentHit(state, em, hitX, hitY, passKey, state.tick, events);
 }
 
 function pointToSegmentDistSq(

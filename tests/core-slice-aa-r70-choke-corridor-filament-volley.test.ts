@@ -13,6 +13,7 @@ import {
   ROAD_LEFT,
   ROAD_RIGHT,
   TURRET_X,
+  TURRET_Y,
   applyUpgradeCard,
   createSimState,
   hashSimState,
@@ -22,6 +23,7 @@ import {
   type AnyUpgradeCardDef,
   type Asher,
   type AsherSpec,
+  type Projectile,
   type SimState,
   type TideConfig,
   type TideProvider,
@@ -683,5 +685,463 @@ describe('Core Slice AA: R70-1 (#18 choke corridor flank compression) & R70-4 (#
     expect(reelV2Fired).toBe(true);
     expect(reelFilaments).toBe(1);
     expect(reelState.expansionMods?.filamentLastVolleyId).toBe(2);
+  });
+
+  it('[R70-4][P1] blocks stationary Boss + closer escort cross-tick anchor ping-pong on both mawbore and ashlance+#01 (0 filaments, exact 0.80x on V2..V10)', () => {
+    const runStationaryBossEscort = (config: {
+      readonly turretId: 'mawbore' | 'ashlance';
+      readonly withTrifurcate: boolean;
+      readonly bossY: number;
+      readonly escortX: number;
+      readonly escortY: number;
+      readonly seed: number;
+    }): {
+      readonly filaments: number;
+      readonly bossHits: ReadonlyArray<{ readonly volley: number; readonly damage: number }>;
+      readonly escortHits: number;
+      readonly lastVolleyId: number;
+      readonly lastPenalized: boolean;
+      readonly lastHitX: number;
+      readonly lastHitY: number;
+      readonly hash: string;
+    } => {
+      const state = createSimState(config.seed, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID[config.turretId]),
+        enableUpgrades: false,
+        tideProvider: makeDormantTideProvider(),
+      });
+      state.tide = 5;
+      if (config.withTrifurcate) {
+        expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism', FULL_CARD_POOL)).toBe(true);
+      }
+      expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+      state.turret.spec = {
+        ...state.turret.spec,
+        damage: 100,
+        critChance: 0,
+        knockback: 0,
+        heatPerShot: 0,
+        optimalRangeMax: 2000,
+        farRangeDamageMult: 1,
+      };
+      const boss = injectAsher(state, {
+        x: TURRET_X,
+        y: config.bossY,
+        hp: 500_000,
+        maxHp: 500_000,
+        armor: 0,
+        speed: 0,
+        vy: 0,
+        radius: 34,
+        isBoss: true,
+        entranceComplete: true,
+      });
+      const escort = injectAsher(state, {
+        x: config.escortX,
+        y: config.escortY,
+        hp: 500_000,
+        maxHp: 500_000,
+        armor: 0,
+        speed: 0,
+        vy: 0,
+        radius: 22,
+      });
+
+      const targetVolleys = 10;
+      let firedVolleys = 0;
+      let filaments = 0;
+      const bossHits: Array<{ readonly volley: number; readonly damage: number }> = [];
+      let escortHits = 0;
+      for (let t = 0; t < 1800; t += 1) {
+        const shouldFire = firedVolleys < targetVolleys && state.turret.fireCooldown <= 0;
+        const shotsBefore = state.turret.shotsFired;
+        const evs = stepSim(state, {
+          holdFire: shouldFire,
+          aimX: boss.x,
+          aimY: boss.y,
+          throttleTier: 1,
+        });
+        if (state.turret.shotsFired > shotsBefore) {
+          firedVolleys += 1;
+        }
+        for (const e of evs) {
+          if (e.type === 'filament_spawn') {
+            filaments += 1;
+          }
+          if (e.type === 'hit') {
+            if (e.targetId === boss.id) {
+              bossHits.push({ volley: state.turret.shotsFired, damage: e.damage });
+            } else if (e.targetId === escort.id) {
+              escortHits += 1;
+            }
+          }
+        }
+        if (
+          firedVolleys >= targetVolleys &&
+          state.projectiles.length === 0 &&
+          (state.expansionMods?.filamentLastVolleyId ?? 0) >= targetVolleys
+        ) {
+          break;
+        }
+      }
+      return {
+        filaments,
+        bossHits,
+        escortHits,
+        lastVolleyId: state.expansionMods?.filamentLastVolleyId ?? 0,
+        lastPenalized: state.expansionMods?.filamentLastVolleyPenalized === true,
+        lastHitX: state.expansionMods?.filamentLastHitX ?? 0,
+        lastHitY: state.expansionMods?.filamentLastHitY ?? 0,
+        hash: hashSimState(state),
+      };
+    };
+
+    const maw = runStationaryBossEscort({
+      turretId: 'mawbore',
+      withTrifurcate: false,
+      bossY: 500,
+      escortX: 230,
+      escortY: 620,
+      seed: 70411,
+    });
+    const mawTwin = runStationaryBossEscort({
+      turretId: 'mawbore',
+      withTrifurcate: false,
+      bossY: 500,
+      escortX: 230,
+      escortY: 620,
+      seed: 70411,
+    });
+    expect(maw.hash, 'mawbore stationary Boss+escort determinism').toBe(mawTwin.hash);
+    expect(maw.escortHits, 'closer escort must actually be struck by outer pellets').toBeGreaterThanOrEqual(10);
+    expect(maw.lastVolleyId).toBe(10);
+    expect(maw.filaments, 'mawbore fixed cursor on Boss+closer escort must spawn 0 filaments').toBe(0);
+    expect(maw.lastPenalized).toBe(true);
+    expect(maw.lastHitX).toBeCloseTo(TURRET_X, 1);
+    expect(maw.lastHitY).toBeCloseTo(500, 1);
+    expect(maw.bossHits.length).toBeGreaterThanOrEqual(10);
+    const mawV1Hits = maw.bossHits.filter((h) => h.volley === 1);
+    const mawLaterHits = maw.bossHits.filter((h) => h.volley >= 2);
+    expect(mawV1Hits.length).toBeGreaterThanOrEqual(1);
+    expect(mawLaterHits.length).toBeGreaterThanOrEqual(9);
+    for (const h of mawV1Hits) {
+      expect(h.damage).toBeCloseTo(100, 1);
+    }
+    for (const h of mawLaterHits) {
+      expect(h.damage, `mawbore Boss volley #${h.volley} hit must be 80 (0.80x), never 100`).toBeCloseTo(80, 1);
+    }
+
+    const lance = runStationaryBossEscort({
+      turretId: 'ashlance',
+      withTrifurcate: true,
+      bossY: 460,
+      escortX: 220,
+      escortY: 600,
+      seed: 70412,
+    });
+    const lanceTwin = runStationaryBossEscort({
+      turretId: 'ashlance',
+      withTrifurcate: true,
+      bossY: 460,
+      escortX: 220,
+      escortY: 600,
+      seed: 70412,
+    });
+    expect(lance.hash, 'ashlance+#01 stationary Boss+escort determinism').toBe(lanceTwin.hash);
+    expect(lance.escortHits, 'closer escort must actually be struck by side beam').toBeGreaterThanOrEqual(10);
+    expect(lance.lastVolleyId).toBe(10);
+    expect(lance.filaments, 'ashlance+#01 fixed cursor on Boss+closer escort must spawn 0 filaments').toBe(0);
+    expect(lance.lastPenalized).toBe(true);
+    expect(lance.lastHitX).toBeCloseTo(TURRET_X, 1);
+    expect(lance.lastHitY).toBeCloseTo(460, 1);
+    expect(lance.bossHits.length).toBeGreaterThanOrEqual(10);
+    const lanceV1Hits = lance.bossHits.filter((h) => h.volley === 1);
+    const lanceLaterHits = lance.bossHits.filter((h) => h.volley >= 2);
+    expect(lanceV1Hits.length).toBeGreaterThanOrEqual(1);
+    expect(lanceLaterHits.length).toBeGreaterThanOrEqual(9);
+    for (const h of lanceV1Hits) {
+      expect(h.damage).toBeCloseTo(100, 1);
+    }
+    for (const h of lanceLaterHits) {
+      expect(h.damage, `ashlance+#01 Boss volley #${h.volley} hit must be 80 (0.80x), never 100`).toBeCloseTo(80, 1);
+    }
+  });
+
+  it('[R70-4][P1] eliminates Boss-vs-flank anchor ping-pong on unmodified real Tide 5 (seed 12345, AFK cursor (270, 450))', () => {
+    const runRealTide5Afk = (
+      turretId: 'mawbore' | 'ashlance',
+      withTrifurcate: boolean,
+    ): {
+      readonly bossCenterVolleys: number;
+      readonly bossFlankPingPongFilaments: number;
+      readonly bossStolenAnchorVolleys: number;
+      readonly hash: string;
+    } => {
+      const state = createSimState(12345, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID[turretId]),
+        startTide: 5,
+        totalTides: 5,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+      });
+      if (withTrifurcate) {
+        expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism', FULL_CARD_POOL)).toBe(true);
+      }
+      expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+
+      let bossCenterVolleys = 0;
+      let bossFlankPingPongFilaments = 0;
+      let bossStolenAnchorVolleys = 0;
+      let prevCommittedVolley = 0;
+      let bossHitSinceLastCommit = false;
+      let bossCommittedOnce = false;
+
+      for (let t = 0; t < 2400 && state.phase === 'combat'; t += 1) {
+        const bossBefore = state.ashers.find(
+          (a) => a.hp > 0 && a.isBoss && a.entranceComplete === true && (a.phaseTransitionTicks ?? 0) <= 0,
+        );
+        const evs = stepSim(state, {
+          holdFire: true,
+          aimX: TURRET_X,
+          aimY: 450,
+          throttleTier: 1,
+        });
+        const bossNow =
+          state.ashers.find(
+            (a) => a.hp > 0 && a.isBoss && a.entranceComplete === true && (a.phaseTransitionTicks ?? 0) <= 0,
+          ) ?? bossBefore;
+
+        for (const e of evs) {
+          if (e.type === 'hit' && bossNow !== undefined && e.targetId === bossNow.id) {
+            bossHitSinceLastCommit = true;
+          }
+          if (e.type === 'filament_spawn' && bossNow !== undefined && bossCommittedOnce) {
+            const p1NearBossAxis = Math.abs(e.x1 - TURRET_X) <= bossNow.radius + 8;
+            const p2NearBossAxis = Math.abs(e.x2 - TURRET_X) <= bossNow.radius + 8;
+            const p1Flank = Math.abs(e.x1 - TURRET_X) >= bossNow.radius + 16;
+            const p2Flank = Math.abs(e.x2 - TURRET_X) >= bossNow.radius + 16;
+            if ((p1NearBossAxis && p2Flank) || (p2NearBossAxis && p1Flank)) {
+              bossFlankPingPongFilaments += 1;
+            }
+          }
+        }
+
+        const curVolley = state.expansionMods?.filamentLastVolleyId ?? 0;
+        if (curVolley > prevCommittedVolley) {
+          prevCommittedVolley = curVolley;
+          if (bossNow !== undefined && bossHitSinceLastCommit) {
+            bossCenterVolleys += 1;
+            bossCommittedOnce = true;
+            const commitX = state.expansionMods?.filamentLastHitX ?? 0;
+            if (Math.abs(commitX - TURRET_X) >= bossNow.radius + 16) {
+              bossStolenAnchorVolleys += 1;
+            }
+          }
+          bossHitSinceLastCommit = false;
+        }
+      }
+      return {
+        bossCenterVolleys,
+        bossFlankPingPongFilaments,
+        bossStolenAnchorVolleys,
+        hash: hashSimState(state),
+      };
+    };
+
+    const mawT5 = runRealTide5Afk('mawbore', false);
+    const mawT5B = runRealTide5Afk('mawbore', false);
+    expect(mawT5.hash, 'real Tide 5 mawbore determinism').toBe(mawT5B.hash);
+    expect(mawT5.bossCenterVolleys, 'real Tide 5 mawbore must engage Boss').toBeGreaterThanOrEqual(5);
+    expect(mawT5.bossFlankPingPongFilaments, 'real Tide 5 mawbore must have 0 Boss<->flank ping-pong filaments').toBe(0);
+    expect(mawT5.bossStolenAnchorVolleys, 'real Tide 5 mawbore Boss volley anchors must never be stolen by flanks').toBe(0);
+
+    const lanceT5 = runRealTide5Afk('ashlance', true);
+    const lanceT5B = runRealTide5Afk('ashlance', true);
+    expect(lanceT5.hash, 'real Tide 5 ashlance+#01 determinism').toBe(lanceT5B.hash);
+    expect(lanceT5.bossCenterVolleys, 'real Tide 5 ashlance+#01 must engage Boss').toBeGreaterThanOrEqual(5);
+    expect(lanceT5.bossFlankPingPongFilaments, 'real Tide 5 ashlance+#01 must have 0 Boss<->flank ping-pong filaments').toBe(0);
+    expect(lanceT5.bossStolenAnchorVolleys, 'real Tide 5 ashlance+#01 Boss volley anchors must never be stolen by flanks').toBe(0);
+  });
+
+  it('[R70-4][P1] falls back cleanly when center pellet misses into air and preserves mid-flight JSON round-trip hash parity', () => {
+    const runCenterMissFallback = (splitWhilePending: boolean): {
+      readonly sawPendingMidFlight: boolean;
+      readonly filaments: number;
+      readonly lastVolleyId: number;
+      readonly pendingCleared: boolean;
+      readonly lastHitX: number;
+      readonly lastHitY: number;
+      readonly hash: string;
+    } => {
+      let state = createSimState(70413, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
+        enableUpgrades: false,
+        tideProvider: makeDormantTideProvider(),
+      });
+      state.tide = 5;
+      expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism', FULL_CARD_POOL)).toBe(true);
+      expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+      state.turret.spec = {
+        ...state.turret.spec,
+        damage: 100,
+        critChance: 0,
+        knockback: 0,
+        heatPerShot: 0,
+        projectileSpeed: 900,
+        range: 980,
+      };
+      // V1 aims at Mob A (235, 440) -> center beam hits Mob A.
+      // V2 aims straight up (270, 400) -> center beam AND -11.5° left beam miss into empty air
+      // (Mob A sits cleanly between left beam x=191 and center x=270), while +11.5° right beam hits Mob B (325, 560)!
+      // Distance(Mob A, Mob B) = hypot(90, 120) = 150px in [30, 165].
+      const mobA = injectAsher(state, { x: 235, y: 440, hp: 50_000, maxHp: 50_000, speed: 0, vy: 0, radius: 16 });
+      injectAsher(state, { x: 325, y: 560, hp: 50_000, maxHp: 50_000, speed: 0, vy: 0, radius: 24 });
+
+      let firedV2 = false;
+      let sawPendingMidFlight = false;
+      let didRoundTrip = false;
+      let filaments = 0;
+
+      for (let t = 0; t < 240; t += 1) {
+        const fireV1 = t === 0;
+        const fireV2 =
+          !firedV2 &&
+          (state.expansionMods?.filamentLastVolleyId ?? 0) === 1 &&
+          state.turret.fireCooldown <= 0;
+        if (fireV2) firedV2 = true;
+        const evs = stepSim(state, {
+          holdFire: fireV1 || fireV2,
+          aimX: fireV2 ? TURRET_X : mobA.x,
+          aimY: fireV2 ? 400 : mobA.y,
+          throttleTier: 1,
+        });
+        filaments += evs.filter((e) => e.type === 'filament_spawn').length;
+
+        const pendingId = state.expansionMods?.filamentPendingVolleyId ?? 0;
+        if (pendingId === 2) {
+          sawPendingMidFlight = true;
+          expect(state.expansionMods?.filamentLastVolleyId).toBe(1);
+          if (splitWhilePending && !didRoundTrip) {
+            state = JSON.parse(JSON.stringify(state)) as SimState;
+            didRoundTrip = true;
+          }
+        }
+      }
+
+      return {
+        sawPendingMidFlight,
+        filaments,
+        lastVolleyId: state.expansionMods?.filamentLastVolleyId ?? 0,
+        pendingCleared: state.expansionMods?.filamentPendingVolleyId === undefined,
+        lastHitX: state.expansionMods?.filamentLastHitX ?? 0,
+        lastHitY: state.expansionMods?.filamentLastHitY ?? 0,
+        hash: hashSimState(state),
+      };
+    };
+
+    const direct = runCenterMissFallback(false);
+    const roundTrip = runCenterMissFallback(true);
+    expect(direct.sawPendingMidFlight, 'outer hit must defer to pending while center pellet is still flying').toBe(true);
+    expect(roundTrip.sawPendingMidFlight).toBe(true);
+    expect(roundTrip.hash, 'mid-flight pending JSON round-trip must produce identical hash').toBe(direct.hash);
+    expect(direct.filaments, 'deferred outer hit must still spawn 1 filament after missed center despawns').toBe(1);
+    expect(direct.lastVolleyId).toBe(2);
+    expect(direct.pendingCleared).toBe(true);
+    expect(direct.lastHitX).toBeCloseTo(325, 1);
+    expect(direct.lastHitY).toBeCloseTo(560, 1);
+  });
+
+  it('[R70-4][P2] does not prematurely split Volley 2 when an older stray Volley 1 projectile is interleaved [V2_outer, V1_stray, V2_center]', () => {
+    const state = createSimState(70414, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
+      enableUpgrades: false,
+      tideProvider: makeDormantTideProvider(),
+    });
+    state.tide = 5;
+    expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+
+    // V1 already committed at Mob A (240, 500).
+    // Mob D at (190, 500) is 50px left of Mob A (>= 30px) -> hit by V2_outer!
+    // Mob B at (300, 500) is 60px right of Mob A (>= 30px) -> aimed target hit by V2_center!
+    // Mob C at (140, 400) -> hit by interleaved older V1_stray!
+    injectAsher(state, { x: 240, y: 500, hp: 50_000, maxHp: 50_000, speed: 0, vy: 0, radius: 18 });
+    injectAsher(state, { x: 190, y: 500, hp: 50_000, maxHp: 50_000, speed: 0, vy: 0, radius: 18 });
+    injectAsher(state, { x: 300, y: 500, hp: 50_000, maxHp: 50_000, speed: 0, vy: 0, radius: 18 });
+    injectAsher(state, { x: 140, y: 400, hp: 50_000, maxHp: 50_000, speed: 0, vy: 0, radius: 18 });
+
+    const em = state.expansionMods!;
+    em.filamentLastVolleyId = 1;
+    em.filamentLastHitX = 240;
+    em.filamentLastHitY = 500;
+    em.filamentLastHitTick = state.tick;
+    em.filamentLastVolleyPenalized = false;
+
+    const aimAtB = Math.round(Math.atan2(500 - TURRET_Y, 300 - TURRET_X) * 10_000) / 10_000;
+    const aimAtA = Math.round(Math.atan2(500 - TURRET_Y, 240 - TURRET_X) * 10_000) / 10_000;
+    const outerAngle = Math.atan2(500 - TURRET_Y, 190 - TURRET_X);
+    const strayAngle = Math.atan2(400 - TURRET_Y, 140 - TURRET_X);
+    const speed = 1200;
+
+    const makeProj = (
+      id: number,
+      targetX: number,
+      targetY: number,
+      angle: number,
+      volleyId: number,
+      volleyAimAngle: number,
+    ): Projectile => {
+      const vx = Math.cos(angle) * speed;
+      const vy = Math.sin(angle) * speed;
+      return {
+        id,
+        weaponId: 'ashlance',
+        x: targetX - vx * (1 / 120),
+        y: targetY - vy * (1 / 120),
+        prevX: targetX - vx * (1 / 120),
+        prevY: targetY - vy * (1 / 120),
+        vx,
+        vy,
+        radius: 6,
+        damage: 100,
+        baseDamage: 100,
+        isCrit: false,
+        inRedline: false,
+        inLaw3Hot: false,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        armorShredBonus: 0,
+        hitIds: [],
+        lifeTicks: 1,
+        volleyId,
+        volleyAimAngle,
+        originX: TURRET_X,
+        originY: TURRET_Y,
+      };
+    };
+
+    // Exact interleaved order [V2_outer, V1_stray, V2_center]
+    state.projectiles.push(
+      makeProj(9001, 190, 500, outerAngle, 2, aimAtB),
+      makeProj(9002, 140, 400, strayAngle, 1, aimAtA),
+      makeProj(9003, 300, 500, aimAtB, 2, aimAtB),
+    );
+
+    const evs = stepSim(state, { holdFire: false, aimX: 300, aimY: 500, throttleTier: 1 });
+    const spawned = evs.filter((e) => e.type === 'filament_spawn');
+    expect(spawned.length, 'must spawn exactly 1 filament from V1 -> V2_center').toBe(1);
+    const f = spawned[0]!;
+    if (f.type === 'filament_spawn') {
+      expect(f.x1).toBeCloseTo(240, 1);
+      expect(f.y1).toBeCloseTo(500, 1);
+      expect(f.x2, 'interleaved V1_stray must NOT prematurely commit V2_outer (x=190)').toBeCloseTo(300, 1);
+      expect(f.y2).toBeCloseTo(500, 1);
+    }
+    expect(state.expansionMods?.filamentLastVolleyId).toBe(2);
+    expect(state.expansionMods?.filamentLastHitX).toBeCloseTo(300, 1);
+    expect(state.expansionMods?.filamentLastHitY).toBeCloseTo(500, 1);
+    expect(state.expansionMods?.filamentPendingVolleyId).toBeUndefined();
   });
 });

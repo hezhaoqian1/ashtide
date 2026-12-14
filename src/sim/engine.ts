@@ -17,7 +17,6 @@ import {
   checkProjectileSlagMineDetonationExpansion,
   commitGuardrailBounce,
   computeCombinedCardFireRateMultExpansion,
-  beginTwinBeamVolleyBatchExpansion,
   computeEffectiveMissingTenPctForAdrenaline,
   computeExpansionPassiveCoolMult,
   computeExpansionPassiveCoolPenaltyMult,
@@ -61,10 +60,8 @@ import {
   prepareGuardrailWallContact,
   pruneDeadPainShackles,
   flushDeferredAsherScorchBurnDecayExpansion,
-  flushTwinBeamVolleyBatchExpansion,
-  flushTwinBeamVolleyBatchIfChangedExpansion,
+  flushTwinBeamPendingVolleyIfReadyExpansion,
   releaseAsherEmberCharges,
-  resetTwinBeamVolleyBatchExpansion,
   resolveThermalShieldOverheatBuyoutExpansion,
   shouldTriggerOverheatExpansion,
   stepAsherScorchBurnsExpansion,
@@ -9797,6 +9794,9 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   const projectiles = state.projectiles;
   const projLen = projectiles.length;
   if (projLen === 0) {
+    if (state.expansionMods?.hasTwinBeamFilament === true) {
+      flushTwinBeamPendingVolleyIfReadyExpansion(state, events);
+    }
     return;
   }
 
@@ -9815,16 +9815,9 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   projExpPendingCandidateRevalidate = false;
   projExpActiveProjectileScratch = undefined;
   activeProjExpansionCallbacks = PROJ_EXPANSION_CALLBACKS;
-  const twinBeamBatchEnabled = state.expansionMods?.hasTwinBeamFilament === true;
-  if (twinBeamBatchEnabled) {
-    beginTwinBeamVolleyBatchExpansion();
-  }
   try {
     return stepProjectilesAndDamageBody(state, events);
   } finally {
-    if (twinBeamBatchEnabled) {
-      resetTwinBeamVolleyBatchExpansion();
-    }
     projExpStateScratch = prevProjExpState;
     projExpEventsScratch = prevProjExpEvents;
     projExpAnyAsherKilled = prevProjExpAnyAsherKilled;
@@ -9922,9 +9915,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
 
   for (let i = 0; i < projLen; i += 1) {
     const proj = projectiles[i]!;
-    if (state.expansionMods?.hasTwinBeamFilament === true) {
-      flushTwinBeamVolleyBatchIfChangedExpansion(state, proj.volleyId ?? 0, events);
-    }
     projExpPendingCandidateRevalidate = false;
     projExpActiveProjectileScratch = proj.delivery === 'delayed_mortar' ? undefined : proj;
 
@@ -11546,10 +11536,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
     }
   }
 
-  if (state.expansionMods?.hasTwinBeamFilament === true) {
-    flushTwinBeamVolleyBatchExpansion(state, events);
-  }
-
   projectiles.length = survivingWrite;
   for (let s = 0; s < spawnedRicochetCount; s += 1) {
     const child = spawnedRicochetsScratch[s]!;
@@ -11561,6 +11547,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
     ) {
       projectiles.push(child);
     }
+  }
+
+  if (state.expansionMods?.hasTwinBeamFilament === true) {
+    flushTwinBeamPendingVolleyIfReadyExpansion(state, events);
   }
 
   projGridActive = false;

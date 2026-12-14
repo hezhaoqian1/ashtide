@@ -1244,8 +1244,11 @@ export function hashSimState(state: SimState): string {
       h = hashTaggedFloat(h, 0x4a58, em.filamentPrevHitX ?? 0);
       h = hashTaggedFloat(h, 0x4a59, em.filamentPrevHitY ?? 0);
       h = hashTaggedInt(h, 0x4a5a, em.filamentPrevHitTick ?? -999, -999);
-      h = hashOptFloat(h, 0x4a5b, em.filamentLastVolleyAnchorDev);
-      h = hashTaggedBool(h, 0x4a5c, em.filamentLastVolleySpawned === true);
+      h = hashOptInt(h, 0x4a5b, em.filamentPendingVolleyId);
+      h = hashOptFloat(h, 0x4a5c, em.filamentPendingHitX);
+      h = hashOptFloat(h, 0x4a5d, em.filamentPendingHitY);
+      h = hashOptFloat(h, 0x4a5e, em.filamentPendingAnchorDev);
+      h = hashOptInt(h, 0x4a5f, em.filamentPendingHitTick);
     }
     if (em.hasSlagPlateConverter === true) {
       h = hashTaggedBool(h, 0x4a51, true);
