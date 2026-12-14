@@ -690,6 +690,7 @@ const contagionTyScratch: readonly number[][] = [[0, 0, 0], [0, 0, 0], [0, 0, 0]
 const SLAG_CONTAGION_COOLDOWN_TICKS = 15;
 let slagContagionChainDepth = 0;
 let slagContagionDepth2Count = 0;
+let lastSlagContagionAddedEmber = false;
 interface SlagContagionFiredTracker {
   tick: number;
   ids: number[];
@@ -6679,20 +6680,23 @@ export function onMainHitAsherExpansion(
       postKillStatusAdded = true;
     }
     if (postKillStatusAdded) {
-      let prevEvictCount = 0;
+      let didPreEvictEmber = false;
       let prevEvictTicks: number | undefined;
-      let prevGlobalCount = 0;
       if (emberEvictTarget !== null && pendingDeadEmberCount > 0) {
-        prevEvictCount = sanitizeInt(emberEvictTarget.emberChargeCount, 0, 0, 100);
+        const prevEvictCount = sanitizeInt(emberEvictTarget.emberChargeCount, 0, 0, 100);
         prevEvictTicks = emberEvictTarget.emberChargeTicksLeft;
-        prevGlobalCount = sanitizeInt(em.globalEmberChargeCount, 0, 0, 10_000);
-        const nextOldestCount = Math.max(0, prevEvictCount - 1);
-        emberEvictTarget.emberChargeCount = nextOldestCount;
-        if (nextOldestCount <= 0) {
-          emberEvictTarget.emberChargeTicksLeft = 0;
+        const prevGlobalCount = sanitizeInt(em.globalEmberChargeCount, 0, 0, 10_000);
+        if (prevEvictCount > 0 && prevGlobalCount > 0) {
+          didPreEvictEmber = true;
+          const nextOldestCount = prevEvictCount - 1;
+          emberEvictTarget.emberChargeCount = nextOldestCount;
+          if (nextOldestCount <= 0) {
+            emberEvictTarget.emberChargeTicksLeft = 0;
+          }
+          em.globalEmberChargeCount = prevGlobalCount - 1;
         }
-        em.globalEmberChargeCount = Math.max(0, prevGlobalCount - 1);
       }
+      lastSlagContagionAddedEmber = false;
       const contagionFired = handleSlagContagionOnKill(
         state,
         asher,
@@ -6702,23 +6706,34 @@ export function onMainHitAsherExpansion(
         events,
         callbacks,
       );
+      const contagionAddedEmber = contagionFired && lastSlagContagionAddedEmber;
       if (contagionFired) {
         if (pendingDeadEmberCount > 0) {
+          skipEmberForDeadContagion = true;
+        }
+        if (pendingDeadEmberCount > 0 && contagionAddedEmber) {
           if (sourceProjectile !== undefined) {
             sourceProjectile.emberPlantsCount = emberProjQuotaUsed + 1;
           }
           if (emberVolleyId > 0) {
             recordEmberVolleyPlant(em, emberVolleyId);
           }
-          skipEmberForDeadContagion = true;
         }
         if (pendingDeadArcTicks > 0) {
           skipArcTransferForDeadContagion = true;
         }
-      } else if (emberEvictTarget !== null && pendingDeadEmberCount > 0) {
-        emberEvictTarget.emberChargeCount = prevEvictCount;
-        emberEvictTarget.emberChargeTicksLeft = prevEvictTicks;
-        em.globalEmberChargeCount = prevGlobalCount;
+      }
+      if (didPreEvictEmber && !contagionAddedEmber && emberEvictTarget !== null && emberEvictTarget.hp > 0) {
+        const curEvictCount = sanitizeInt(emberEvictTarget.emberChargeCount, 0, 0, 100);
+        emberEvictTarget.emberChargeCount = curEvictCount + 1;
+        if (curEvictCount <= 0) {
+          emberEvictTarget.emberChargeTicksLeft = prevEvictTicks;
+        } else if (prevEvictTicks !== undefined && Number.isFinite(prevEvictTicks)) {
+          const curEvictTicks = sanitizeContagionTicks(emberEvictTarget.emberChargeTicksLeft);
+          emberEvictTarget.emberChargeTicksLeft = Math.max(curEvictTicks, prevEvictTicks);
+        }
+        const curGlobalCount = sanitizeInt(em.globalEmberChargeCount, 0, 0, 10_000);
+        em.globalEmberChargeCount = curGlobalCount + 1;
       }
     }
   }
@@ -9715,7 +9730,7 @@ function applyContagionArcAnchor(state: SimState, target: Asher, durationTicks: 
   }
 }
 
-function applyContagionEmberCharge(state: SimState, target: Asher, durationTicks: number): void {
+function applyContagionEmberCharge(state: SimState, target: Asher, durationTicks: number): boolean {
   const em = state.expansionMods;
   const safeDur = sanitizeContagionTicks(durationTicks);
   const maxPerTarget = Math.max(
@@ -9734,7 +9749,7 @@ function applyContagionEmberCharge(state: SimState, target: Asher, durationTicks
   if (cur >= maxPerTarget - 1) {
     target.emberChargeCount = cur;
     target.emberChargeTicksLeft = Math.max(prevTicks, safeDur);
-    return;
+    return false;
   }
   if (em?.hasEmberDetonator === true) {
     const maxGlobal = Math.max(1, Math.trunc(sanitizeFinite(em.emberMaxGlobalCharges, 40, 1, 10_000)));
@@ -9743,18 +9758,20 @@ function applyContagionEmberCharge(state: SimState, target: Asher, durationTicks
       em.globalEmberChargeCount = globalCount;
       target.emberChargeCount = cur;
       if (cur > 0) target.emberChargeTicksLeft = Math.max(prevTicks, safeDur);
-      return;
+      return false;
     }
     em.globalEmberChargeCount = globalCount + 1;
   }
   target.emberChargeCount = cur + 1;
   target.emberChargeTicksLeft = Math.max(prevTicks, safeDur);
   target.emberLastAttachTick = state.tick;
+  return true;
 }
 
 function handleSlagContagionOnKill(
   state: SimState, deadAsher: Asher, deadEmberCount: number, deadEmberTicks: number, deadArcTicks: number, events: SimEvent[], callbacks: ExpansionDamageCallbacks,
 ): boolean {
+  lastSlagContagionAddedEmber = false;
   const em = state.expansionMods;
   if (em === undefined || em.hasSlagContagion !== true) return false;
   const maxDepth = Math.max(1, Math.min(2, Math.trunc(sanitizeFinite(em.slagContagionMaxChainDepth, CONTAGION_CFG.maxChainDepth, 1, 2))));
@@ -9840,6 +9857,7 @@ function handleSlagContagionOnKill(
     const blightDmg = round2((volleyBaseDmg > 0 ? Math.min(baseBlight, volleyBaseDmg * capMult) : baseBlight) * depthScale * tuningMult);
     const blightShred = clamp(sanitizeFinite(em.slagContagionArmorShred, CONTAGION_CFG.armorShred, 0, 1), 0, 1);
     let appliedCount = 0;
+    let addedEmberThisCall = false;
     slagContagionChainDepth = curChainDepth;
     try {
       for (let i = 0; i < targetCount; i += 1) {
@@ -9906,7 +9924,9 @@ function handleSlagContagionOnKill(
           target.scorchBurnFromZone = targetHadDirectBurn || spreadDirectBurn ? false : undefined;
         }
         if (hasArc) applyContagionArcAnchor(state, target, arcDur);
-        if (hasEmber && curChainDepth === 1) applyContagionEmberCharge(state, target, emberDur);
+        if (hasEmber && curChainDepth === 1 && applyContagionEmberCharge(state, target, emberDur)) {
+          addedEmberThisCall = true;
+        }
         if (hasShredDebuff) {
           const curTicks = sanitizeContagionTicks(target.shredResonanceTicksLeft);
           target.shredResonanceTicksLeft = Math.max(curTicks, shredDebuffDur);
@@ -9922,6 +9942,7 @@ function handleSlagContagionOnKill(
     } finally {
       slagContagionChainDepth = depthIdx;
       if (depthIdx === 0) slagContagionDepth2Count = 0;
+      lastSlagContagionAddedEmber = addedEmberThisCall;
     }
     if (appliedCount > 0) {
       events.push({
