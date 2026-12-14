@@ -34,6 +34,8 @@ import {
   DEFAULT_BENCH_RUNS,
   DEFAULT_BENCH_SUBPATH,
   DEFAULT_BENCH_THROTTLE,
+  evaluateAutoRendererConsistency,
+  evaluateBenchRunRenderer,
   evaluateWebglProgramBudget,
   FINAL_METRICS_EXPRESSION,
   FINAL_METRICS_RESERVE_MS,
@@ -2181,6 +2183,155 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
       await expect(
         runLoadBenchmark({ dirPath: 'dist', maxWebglPrograms: Number.MAX_SAFE_INTEGER + 1 }),
       ).rejects.toThrow(/Invalid maxWebglPrograms/);
+    });
+  });
+
+  describe('[R162 B-4 & B-6b] renderer consistency, unknown-renderer fail-closed, WebGL-subset stats & CLI control-char guard', () => {
+    it('computes webglShaders/webglPrograms from WebGL runs only in mixed samples while preserving pure-canvas zero summaries', () => {
+      const mixedWebglAndCanvas: BenchRunResult[] = [
+        makeRunResult({ runIndex: 1, rendererKind: 'webgl', webglShaders: 2, webglPrograms: 1 }),
+        makeRunResult({ runIndex: 2, rendererKind: 'canvas', webglShaders: 0, webglPrograms: 0 }),
+        makeRunResult({ runIndex: 3, rendererKind: 'canvas', webglShaders: 0, webglPrograms: 0 }),
+        makeRunResult({ runIndex: 4, rendererKind: 'canvas', webglShaders: 0, webglPrograms: 0 }),
+        makeRunResult({ runIndex: 5, rendererKind: 'webgl', webglShaders: 2, webglPrograms: 1 }),
+      ];
+      const mixedSummary = summarizeBenchRuns(mixedWebglAndCanvas);
+      expect(mixedSummary.rendererKinds).toEqual(['webgl', 'canvas']);
+      expect(mixedSummary.webglShaders).toEqual({ count: 2, median: 2, min: 2, max: 2, mean: 2 });
+      expect(mixedSummary.webglPrograms).toEqual({ count: 2, median: 1, min: 1, max: 1, mean: 1 });
+
+      // WebGL run missing telemetry + Canvas2D 0/0 must NOT report Canvas2D zeros as WebGL stats
+      const webglMissingTelemetry: BenchRunResult[] = [
+        makeRunResult({ runIndex: 1, rendererKind: 'webgl' }),
+        makeRunResult({ runIndex: 2, rendererKind: 'canvas', webglShaders: 0, webglPrograms: 0 }),
+      ];
+      const missingGlSummary = summarizeBenchRuns(webglMissingTelemetry);
+      expect(missingGlSummary.webglShaders).toBeUndefined();
+      expect(missingGlSummary.webglPrograms).toBeUndefined();
+
+      // Pure Canvas2D samples (--renderer=canvas or all-canvas host) continue summarizing 0s as before
+      const pureCanvasRuns: BenchRunResult[] = [
+        makeRunResult({ runIndex: 1, rendererKind: 'canvas', webglShaders: 0, webglPrograms: 0 }),
+        makeRunResult({ runIndex: 2, rendererKind: 'canvas', webglShaders: 0, webglPrograms: 0 }),
+      ];
+      const pureCanvasSummary = summarizeBenchRuns(pureCanvasRuns);
+      expect(pureCanvasSummary.rendererKinds).toEqual(['canvas']);
+      expect(pureCanvasSummary.webglShaders).toEqual({ count: 2, median: 0, min: 0, max: 0, mean: 0 });
+      expect(pureCanvasSummary.webglPrograms).toEqual({ count: 2, median: 0, min: 0, max: 0, mean: 0 });
+    });
+
+    it('fails closed on unknown renderer in both auto and canvas modes via evaluateBenchRunRenderer', () => {
+      const autoUnknown = evaluateBenchRunRenderer({
+        runIndex: 1,
+        renderer: 'auto',
+        rendererKind: 'unknown',
+      });
+      expect(autoUnknown).not.toBeNull();
+      expect(autoUnknown).toContain('run #1');
+      expect(autoUnknown).toContain('unknown');
+
+      const canvasUnknown = evaluateBenchRunRenderer({
+        runIndex: 2,
+        renderer: 'canvas',
+        rendererKind: 'unknown',
+      });
+      expect(canvasUnknown).toBe(
+        'run #2: expected Canvas2D fallback renderer ("canvas"), got "unknown"',
+      );
+
+      const canvasWebgl = evaluateBenchRunRenderer({
+        runIndex: 3,
+        renderer: 'canvas',
+        rendererKind: 'webgl',
+      });
+      expect(canvasWebgl).toBe(
+        'run #3: expected Canvas2D fallback renderer ("canvas"), got "webgl"',
+      );
+
+      expect(
+        evaluateBenchRunRenderer({ runIndex: 1, renderer: 'auto', rendererKind: 'webgl' }),
+      ).toBeNull();
+      expect(
+        evaluateBenchRunRenderer({ runIndex: 2, renderer: 'auto', rendererKind: 'canvas' }),
+      ).toBeNull();
+      expect(
+        evaluateBenchRunRenderer({ runIndex: 3, renderer: 'canvas', rendererKind: 'canvas' }),
+      ).toBeNull();
+    });
+
+    it('fails closed on mixed WebGL/Canvas2D runs in --renderer=auto and passes homogeneous runs via evaluateAutoRendererConsistency', () => {
+      const mixedPassed = evaluateAutoRendererConsistency('auto', [
+        makeRunResult({ runIndex: 1, ok: true, rendererKind: 'webgl' }),
+        makeRunResult({ runIndex: 2, ok: true, rendererKind: 'canvas' }),
+        makeRunResult({ runIndex: 3, ok: true, rendererKind: 'webgl' }),
+      ]);
+      expect(mixedPassed).not.toBeNull();
+      expect(mixedPassed).toMatch(/mixed WebGL.*Canvas2D/i);
+      expect(mixedPassed).toContain('#1, #3');
+      expect(mixedPassed).toContain('#2');
+
+      // Mixed detected renderers even when one run failed still flags inconsistency
+      const mixedWithFail = evaluateAutoRendererConsistency('auto', [
+        makeRunResult({ runIndex: 1, ok: true, rendererKind: 'webgl' }),
+        makeRunResult({ runIndex: 2, ok: false, rendererKind: 'canvas', errors: ['run #2: console err'] }),
+      ]);
+      expect(mixedWithFail).not.toBeNull();
+      expect(mixedWithFail).toMatch(/mixed WebGL.*Canvas2D/i);
+
+      // Homogeneous WebGL, homogeneous Canvas2D, single-renderer + failed unknown, empty, and canvas mode pass
+      expect(
+        evaluateAutoRendererConsistency('auto', [
+          makeRunResult({ runIndex: 1, ok: true, rendererKind: 'webgl' }),
+          makeRunResult({ runIndex: 2, ok: true, rendererKind: 'webgl' }),
+        ]),
+      ).toBeNull();
+      expect(
+        evaluateAutoRendererConsistency('auto', [
+          makeRunResult({ runIndex: 1, ok: true, rendererKind: 'canvas' }),
+          makeRunResult({ runIndex: 2, ok: true, rendererKind: 'canvas' }),
+        ]),
+      ).toBeNull();
+      expect(
+        evaluateAutoRendererConsistency('auto', [
+          makeRunResult({ runIndex: 1, ok: true, rendererKind: 'webgl' }),
+          makeRunResult({ runIndex: 2, ok: false, rendererKind: 'unknown', errors: ['run #2: timeout'] }),
+        ]),
+      ).toBeNull();
+      expect(evaluateAutoRendererConsistency('auto', [])).toBeNull();
+      expect(
+        evaluateAutoRendererConsistency('canvas', [
+          makeRunResult({ runIndex: 1, ok: false, rendererKind: 'webgl' }),
+          makeRunResult({ runIndex: 2, ok: true, rendererKind: 'canvas' }),
+        ]),
+      ).toBeNull();
+    });
+
+    it('rejects ASCII control characters in parseBenchCliArgs before .trim() while preserving regular space trimming', () => {
+      for (const badArgv of [
+        ['--dir=\ndist\r'],
+        ['--dir', '\tfoo\n'],
+        ['--zip=\nrelease/pkg.zip\r'],
+        ['--out', '\treport.json\n'],
+        ['--runs=\n3\r'],
+        ['--port', '16819\n'],
+        ['--subpath=\t/play/\n'],
+        ['--throttle=\n4g\r'],
+        ['--renderer=\ncanvas\r'],
+        ['--compression=\tbr\n'],
+        ['--device=\nmobile\r'],
+        ['--max-webgl-programs=\n1\r'],
+        ['--chrome-path', '/usr/bin/chrome\x00'],
+        ['--dir=dist\x7f'],
+      ]) {
+        expect(
+          () => parseBenchCliArgs(badArgv),
+          `expected control-char reject for ${JSON.stringify(badArgv)}`,
+        ).toThrow(/control character/i);
+      }
+      expect(parseBenchCliArgs(['--dir= dist ', '--out', ' out/report.json '])).toMatchObject({
+        dirPath: 'dist',
+        outPath: 'out/report.json',
+      });
     });
   });
 });

@@ -247,6 +247,7 @@ const DEVTOOLS_ENDPOINT_REGEX =
 const MAX_CHROME_STDERR_CHARS = 16_384;
 const DEVTOOLS_SCAN_WINDOW_CHARS = 2_048;
 const SAFE_SUBPATH_REGEX = /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\/$/;
+const ASCII_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 
 export interface DevToolsEndpoint {
   readonly host: string;
@@ -409,6 +410,7 @@ export interface BrowserRouteCheckResult {
 export interface VerifyReleaseArtifactOptions {
   readonly zipPath?: string;
   readonly dirPath?: string;
+  readonly baseDir?: string;
   readonly port?: number;
   readonly subpath?: string;
   readonly skipBrowser?: boolean;
@@ -416,6 +418,14 @@ export interface VerifyReleaseArtifactOptions {
   readonly maxMobileWebglPrograms?: number;
   readonly chromePath?: string;
   readonly browserTimeoutMs?: number;
+}
+
+export function resolveVerifyChecksumBaseDir(
+  tempExtractDir: string | null,
+  resolvedBaseDir: string,
+  tempRoot: string = tmpdir(),
+): string {
+  return tempExtractDir !== null ? tempRoot : resolvedBaseDir;
 }
 
 export interface ReleaseVerificationReport {
@@ -2389,11 +2399,29 @@ export async function verifyReleaseArtifact(
   if (options.zipPath !== undefined && options.dirPath !== undefined) {
     throw new Error('Cannot specify both zipPath and dirPath');
   }
-  if (options.dirPath !== undefined && options.dirPath.trim().length === 0) {
-    throw new Error('Invalid dirPath: expected a non-empty directory path');
+  if (
+    options.dirPath !== undefined &&
+    (ASCII_CONTROL_CHAR_REGEX.test(options.dirPath) || options.dirPath.trim().length === 0)
+  ) {
+    throw new Error('Invalid dirPath: expected a non-empty directory path without control characters');
   }
-  if (options.zipPath !== undefined && options.zipPath.trim().length === 0) {
-    throw new Error('Invalid zipPath: expected a non-empty ZIP archive path');
+  if (
+    options.zipPath !== undefined &&
+    (ASCII_CONTROL_CHAR_REGEX.test(options.zipPath) || options.zipPath.trim().length === 0)
+  ) {
+    throw new Error('Invalid zipPath: expected a non-empty ZIP archive path without control characters');
+  }
+
+  let resolvedBaseDir = resolve(process.cwd());
+  if (options.baseDir !== undefined) {
+    if (typeof options.baseDir !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(options.baseDir)) {
+      throw new Error('Invalid baseDir: path must not contain ASCII control characters');
+    }
+    const trimmedBaseDir = options.baseDir.trim();
+    if (trimmedBaseDir.length === 0) {
+      throw new Error('Invalid baseDir: expected non-empty path');
+    }
+    resolvedBaseDir = resolve(trimmedBaseDir);
   }
 
   const subpath = normalizeVerifySubpath(options.subpath ?? DEFAULT_VERIFY_SUBPATH);
@@ -2430,7 +2458,8 @@ export async function verifyReleaseArtifact(
   }
 
   const sourceKind: 'zip' | 'dir' = options.zipPath !== undefined ? 'zip' : 'dir';
-  const sourcePath = resolve((options.zipPath ?? options.dirPath!).trim());
+  const rawSourcePath = (options.zipPath ?? options.dirPath!).trim();
+  const sourcePath = resolve(resolvedBaseDir, rawSourcePath);
   const errors: string[] = [];
   let zipSha256Verified: boolean | null = null;
   let tempExtractDir: string | null = null;
@@ -2522,13 +2551,20 @@ export async function verifyReleaseArtifact(
     }
 
     if (targetDir !== null) {
+      const checksumTargetDir = tempExtractDir !== null ? targetDir : options.dirPath!;
+      const checksumBaseDir = resolveVerifyChecksumBaseDir(tempExtractDir, resolvedBaseDir);
       const {
         result: checksumResult,
         actualFiles,
         fileContents: retainedSidecarBuffers,
-      } = verifyDirectoryChecksumsWithInventory(targetDir, CHECKSUMS_FILENAME, {
-        retainFilter: (rel) => /\.(?:br|gz)$/i.test(rel),
-      });
+      } = verifyDirectoryChecksumsWithInventory(
+        checksumTargetDir,
+        CHECKSUMS_FILENAME,
+        {
+          retainFilter: (rel) => /\.(?:br|gz)$/i.test(rel),
+        },
+        checksumBaseDir,
+      );
       checksumsOk = checksumResult.ok;
       verifiedFileCount = checksumResult.verifiedCount;
       if (!checksumResult.ok) {
@@ -2808,7 +2844,15 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
     const rawValue = eqIdx >= 0 ? arg.slice(eqIdx + 1) : argv[i + 1];
 
     const consumeValue = (): string => {
-      const trimmed = rawValue?.trim() ?? '';
+      if (rawValue === undefined) {
+        throw new Error(`Missing value for flag ${flag}`);
+      }
+      if (ASCII_CONTROL_CHAR_REGEX.test(rawValue)) {
+        throw new Error(
+          `Invalid value for flag ${flag}: must not contain ASCII control characters`,
+        );
+      }
+      const trimmed = rawValue.trim();
       if (trimmed.length === 0) {
         throw new Error(`Missing value for flag ${flag}`);
       }
@@ -2940,8 +2984,9 @@ export async function runVerifyCli(
   let report: ReleaseVerificationReport;
   try {
     report = await verifyReleaseArtifact({
-      ...(resolvedZipPath !== undefined ? { zipPath: resolve(resolvedRoot, resolvedZipPath) } : {}),
-      ...(args.dirPath !== undefined ? { dirPath: resolve(resolvedRoot, args.dirPath) } : {}),
+      ...(resolvedZipPath !== undefined ? { zipPath: resolvedZipPath } : {}),
+      ...(args.dirPath !== undefined ? { dirPath: args.dirPath } : {}),
+      baseDir: resolvedRoot,
       port: args.port,
       subpath: args.subpath,
       skipBrowser: args.skipBrowser,
