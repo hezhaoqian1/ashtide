@@ -475,6 +475,7 @@ function fillClippedConvexPolyFromBufA(
   minY: number,
   maxY: number,
   hasFastTri: boolean,
+  forceF32DegenCheck = false,
 ): boolean {
   if (vertCount < 3 || !(alpha > 0)) {
     return false;
@@ -561,10 +562,20 @@ function fillClippedConvexPolyFromBufA(
     return false;
   }
 
+  const apMinX = pMinX < 0 ? -pMinX : pMinX;
+  const apMaxX = pMaxX < 0 ? -pMaxX : pMaxX;
+  const apMinY = pMinY < 0 ? -pMinY : pMinY;
+  const apMaxY = pMaxY < 0 ? -pMaxY : pMaxY;
+  const preClipMaxX = apMinX > apMaxX ? apMinX : apMaxX;
+  const preClipMaxY = apMinY > apMaxY ? apMinY : apMaxY;
+  const preClipMaxAbs = preClipMaxX > preClipMaxY ? preClipMaxX : preClipMaxY;
+
   if (
     hasFastTri &&
-    maxAbs >= MIN_F32_DEGEN_CHECK_COORD &&
-    maxAbs <= MAX_F32_DEGEN_CHECK_COORD
+    maxAbs <= MAX_F32_DEGEN_CHECK_COORD &&
+    (forceF32DegenCheck ||
+      maxAbs >= MIN_F32_DEGEN_CHECK_COORD ||
+      preClipMaxAbs <= STRICT_INSIDE_MAX_COORD)
   ) {
     const fvx0 = Math.fround(vx0);
     const fvy0 = Math.fround(vy0);
@@ -644,6 +655,7 @@ function fillClippedQuadBatched(
   minY: number,
   maxY: number,
   hasFastTri: boolean,
+  forceF32DegenCheck = false,
 ): boolean {
   TELEGRAPH_CLIP_BUF_A[0] = x0;
   TELEGRAPH_CLIP_BUF_A[1] = y0;
@@ -653,7 +665,19 @@ function fillClippedQuadBatched(
   TELEGRAPH_CLIP_BUF_A[5] = y2;
   TELEGRAPH_CLIP_BUF_A[6] = x3;
   TELEGRAPH_CLIP_BUF_A[7] = y3;
-  return fillClippedConvexPolyFromBufA(g, 4, color, alpha, scratch, minX, maxX, minY, maxY, hasFastTri);
+  return fillClippedConvexPolyFromBufA(
+    g,
+    4,
+    color,
+    alpha,
+    scratch,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    hasFastTri,
+    forceF32DegenCheck,
+  );
 }
 
 function fillClippedTriBatched(
@@ -831,15 +855,8 @@ function fillPaddedSegmentBatched(
     Math.abs(clippedMinY),
     Math.abs(clippedMaxY),
   );
-  const strictlyInsideClip =
-    segMinX >= clipBounds.minX &&
-    segMaxX <= clipBounds.maxX &&
-    segMinY >= clipBounds.minY &&
-    segMaxY <= clipBounds.maxY;
   const needsF32DegenCheck =
-    hasFastTri &&
-    clippedMaxCoord >= MIN_F32_DEGEN_CHECK_COORD &&
-    (!strictlyInsideClip || clippedMaxCoord <= MAX_F32_DEGEN_CHECK_COORD);
+    hasFastTri && clippedMaxCoord <= MAX_F32_DEGEN_CHECK_COORD;
   const needsF32OverflowCheck = clippedMaxCoord > MAX_F32_FINITE_COORD;
   if (needsF32DegenCheck || needsF32OverflowCheck) {
     const sdx = sx1 - sx0;
@@ -868,6 +885,7 @@ function fillPaddedSegmentBatched(
       clipBounds.minY,
       clipBounds.maxY,
       hasFastTri,
+      true,
     );
   }
   return fillThickLineBatched(g, sx0, sy0, sx1, sy1, width, color, alpha, scratch, clipBounds);
@@ -961,11 +979,36 @@ function fillChevronBatched(
 
 // Zero-GC exact foreground probe sinks (1:1 WebGL & Canvas2D clipping parity for straddling cues)
 let telegraphProbeHit = false;
+let telegraphProbeHasF32Area = false;
+let telegraphProbeMaxAbs = 0;
 const TELEGRAPH_PROBE_BATCH_SCRATCH: FillStyleBatchScratch = createFillStyleBatchScratch();
 const TELEGRAPH_PROBE_WEBGL_GFX: TelegraphGraphicsLike = {
   fillStyle() {},
-  fillTriangle() {
+  fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
     telegraphProbeHit = true;
+    const ax0 = x0 < 0 ? -x0 : x0;
+    const ay0 = y0 < 0 ? -y0 : y0;
+    const ax1 = x1 < 0 ? -x1 : x1;
+    const ay1 = y1 < 0 ? -y1 : y1;
+    const ax2 = x2 < 0 ? -x2 : x2;
+    const ay2 = y2 < 0 ? -y2 : y2;
+    if (ax0 > telegraphProbeMaxAbs) telegraphProbeMaxAbs = ax0;
+    if (ay0 > telegraphProbeMaxAbs) telegraphProbeMaxAbs = ay0;
+    if (ax1 > telegraphProbeMaxAbs) telegraphProbeMaxAbs = ax1;
+    if (ay1 > telegraphProbeMaxAbs) telegraphProbeMaxAbs = ay1;
+    if (ax2 > telegraphProbeMaxAbs) telegraphProbeMaxAbs = ax2;
+    if (ay2 > telegraphProbeMaxAbs) telegraphProbeMaxAbs = ay2;
+    if (!telegraphProbeHasF32Area) {
+      const fx0 = Math.fround(x0);
+      const fy0 = Math.fround(y0);
+      const fx1 = Math.fround(x1);
+      const fy1 = Math.fround(y1);
+      const fx2 = Math.fround(x2);
+      const fy2 = Math.fround(y2);
+      if (Math.abs((fx1 - fx0) * (fy2 - fy0) - (fy1 - fy0) * (fx2 - fx0)) > 0) {
+        telegraphProbeHasF32Area = true;
+      }
+    }
   },
   beginPath() {},
   moveTo() {},
@@ -1737,23 +1780,36 @@ export function drawTelegraphCue(
     return false;
   }
 
-  if (
-    effectiveDrawBacking &&
-    !isCueStrictlyInsideClip(
-      kind,
-      spec.x,
-      spec.y,
-      radius,
-      width,
-      laneLength,
-      tone.urgencyWeight,
-      minX,
-      maxX,
-      minY,
-      maxY,
-    )
-  ) {
+  const cueStrictlyInside = isCueStrictlyInsideClip(
+    kind,
+    spec.x,
+    spec.y,
+    radius,
+    width,
+    laneLength,
+    tone.urgencyWeight,
+    minX,
+    maxX,
+    minY,
+    maxY,
+  );
+  const needsUltraHighCoordF32Guard =
+    hasFastTri &&
+    !cueStrictlyInside &&
+    (Math.abs(spec.x) > MAX_F32_DEGEN_CHECK_COORD ||
+      Math.abs(spec.y) > MAX_F32_DEGEN_CHECK_COORD ||
+      radius > MAX_F32_DEGEN_CHECK_COORD ||
+      width > MAX_F32_DEGEN_CHECK_COORD ||
+      laneLength > MAX_F32_DEGEN_CHECK_COORD ||
+      Math.abs(minX) > MAX_F32_DEGEN_CHECK_COORD ||
+      Math.abs(maxX) > MAX_F32_DEGEN_CHECK_COORD ||
+      Math.abs(minY) > MAX_F32_DEGEN_CHECK_COORD ||
+      Math.abs(maxY) > MAX_F32_DEGEN_CHECK_COORD);
+
+  if ((effectiveDrawBacking && !cueStrictlyInside) || needsUltraHighCoordF32Guard) {
     telegraphProbeHit = false;
+    telegraphProbeHasF32Area = false;
+    telegraphProbeMaxAbs = 0;
     resetFillStyleBatch(TELEGRAPH_PROBE_BATCH_SCRATCH);
     emitCuePass(
       hasFastTri ? TELEGRAPH_PROBE_WEBGL_GFX : TELEGRAPH_PROBE_CANVAS2D_GFX,
@@ -1776,6 +1832,41 @@ export function drawTelegraphCue(
     );
     if (!telegraphProbeHit) {
       return false;
+    }
+    if (
+      hasFastTri &&
+      !telegraphProbeHasF32Area &&
+      telegraphProbeMaxAbs > MAX_F32_DEGEN_CHECK_COORD
+    ) {
+      // In (1e11, 3.4e38], reject cues whose foreground collapses to zero Float32 area while
+      // Pass-1 padded backing crosses a Float32 ULP midpoint and would draw a giant orphan dark
+      // bar (R147-1), while preserving float64 parity cues where both passes collapse identically.
+      telegraphProbeHit = false;
+      telegraphProbeHasF32Area = false;
+      telegraphProbeMaxAbs = 0;
+      resetFillStyleBatch(TELEGRAPH_PROBE_BATCH_SCRATCH);
+      emitCuePass(
+        TELEGRAPH_PROBE_WEBGL_GFX,
+        kind,
+        spec.x,
+        spec.y,
+        radius,
+        width,
+        laneLength,
+        spec.progress,
+        incomingAngle,
+        tone.urgencyWeight,
+        true,
+        tone.backingColor,
+        tone.backingAlpha,
+        TELEGRAPH_PROBE_BATCH_SCRATCH,
+        clipBounds,
+        true,
+        isThrottledCalm,
+      );
+      if (telegraphProbeHasF32Area) {
+        return false;
+      }
     }
   }
 
