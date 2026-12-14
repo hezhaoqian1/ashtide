@@ -277,6 +277,7 @@ import {
 } from '../render/combatTelegraphCollector.ts';
 import {
   DEFAULT_ACCESSIBILITY,
+  MAX_SAFE_VISUAL_TIME_MS,
   computeDamageNumberHandoffMs,
   sanitizeCooldownDtMs,
   type AccessibilitySettings,
@@ -12080,10 +12081,28 @@ export class AshtideScene extends Phaser.Scene {
       MAX_FRAME_DELTA_MS,
     );
     this.sessionFunnelElapsedMs += rawDt;
+    const validClockTime =
+      Number.isFinite(time) && time >= 0 && time <= MAX_SAFE_VISUAL_TIME_MS;
+    const rawLastClock = this.lastUpdateClockMs;
+    const hasCorruptLastClock =
+      !Number.isFinite(rawLastClock) ||
+      (rawLastClock < 0 && rawLastClock !== -1) ||
+      rawLastClock > MAX_SAFE_VISUAL_TIME_MS;
+    if (hasCorruptLastClock) {
+      this.lastUpdateClockMs = -1;
+    }
     let wallSafeDt = rawDt;
-    if (!Number.isFinite(time) || time < 0) {
-      // Invalid or negative timestamp: fail closed on wall-clock strobe/shake budget.
+    if (!validClockTime) {
+      // Invalid, negative, or out-of-range (> MAX_SAFE_VISUAL_TIME_MS) timestamp:
+      // fail closed on wall-clock strobe/shake budget without latching lastUpdateClockMs.
       wallSafeDt = 0;
+    } else if (hasCorruptLastClock) {
+      // Externally corrupted lastUpdateClockMs: fail closed on this recovery frame
+      // and re-anchor to the valid positive timestamp (or -1 when time === 0).
+      wallSafeDt = 0;
+      if (time > 0) {
+        this.lastUpdateClockMs = time;
+      }
     } else if (time === 0) {
       // Once a positive monotonic clock is established, time === 0 is backwards and fails closed.
       if (this.lastUpdateClockMs > 0) {
@@ -12102,7 +12121,7 @@ export class AshtideScene extends Phaser.Scene {
       this.lastUpdateClockMs = Math.max(this.lastUpdateClockMs, time);
     }
     const safeBufferDtMs =
-      Number.isFinite(time) && Number.isFinite(delta) && delta > 0 ? wallSafeDt : 0;
+      validClockTime && Number.isFinite(delta) && delta > 0 ? wallSafeDt : 0;
     if (!this.armoryOpen) {
       this.visualTimeMs += wallSafeDt;
       this.turretShowcase.decayBrightCooldowns(wallSafeDt);
@@ -24604,7 +24623,7 @@ export class AshtideScene extends Phaser.Scene {
     const target = chosen ?? oldest;
     const rawCd = this.blastBandBrightCooldownMs;
     const hasInvalidCooldown = !Number.isFinite(rawCd) || rawCd < 0;
-    if (hasInvalidCooldown) {
+    if (hasInvalidCooldown || rawCd > BLAST_BAND_BRIGHT_COOLDOWN_MS) {
       this.blastBandBrightCooldownMs = BLAST_BAND_BRIGHT_COOLDOWN_MS;
     }
     const hasCooldown = hasInvalidCooldown || rawCd > 0;
@@ -38606,6 +38625,7 @@ export class AshtideScene extends Phaser.Scene {
     const blastFi = worldReducedMotion ? 0 : flashIntensity;
     let hasActiveBlastBands = false;
     let hasBrightBlastBands = false;
+    let throttledBlastBandCount = 0;
     // Pass 0: ALL active bright bands' background translucent curtains (0xff5a1f) & wakes (0xf97316)
     for (let i = 0; i < this.blastBands.length; i += 1) {
       const band = this.blastBands[i]!;
@@ -38616,6 +38636,7 @@ export class AshtideScene extends Phaser.Scene {
       hasPriorWorldFxOverlay = true;
       hasActiveBlastBands = true;
       if (band.bright === false) {
+        throttledBlastBandCount += 1;
         continue;
       }
       hasBrightBlastBands = true;
@@ -38746,6 +38767,7 @@ export class AshtideScene extends Phaser.Scene {
         typeof fx.lineTo === 'function' &&
         typeof fx.strokePath === 'function';
       const edgeTickColor = blastFi > 0 ? lerpColor(0xfbbf24, 0xfef3c7, blastFi) : 0xfbbf24;
+      const throttledBlastBandAlphaScale = 0.14 / Math.max(1, throttledBlastBandCount);
       for (let i = 0; i < this.blastBands.length; i += 1) {
         const band = this.blastBands[i]!;
         const fade = resolveBlastBandFade(band);
@@ -38762,7 +38784,7 @@ export class AshtideScene extends Phaser.Scene {
         const trailSpan = Math.abs(frontY - band.startY);
 
         if (band.bright === false) {
-          // Throttled repeat (!bright): strictly unbacked calm leading strip <= 0.14 (|ΔL| < 0.09, fill-only)
+          // Throttled repeat (!bright): strictly unbacked calm leading strip scaled by 1/throttledBlastBandCount (|ΔL| < 0.09, fill-only)
           fillStyledClippedRectFast(
             fx,
             band.leftX,
@@ -38770,7 +38792,7 @@ export class AshtideScene extends Phaser.Scene {
             bandW,
             2.2,
             0xfbbf24,
-            0.14 * fade,
+            throttledBlastBandAlphaScale * fade,
             WORLD_HIGHWAY_CLIP_BOUNDS,
             false,
           );
