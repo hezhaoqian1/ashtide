@@ -1057,6 +1057,7 @@ function resolveAppliedCritMult(state: SimState, applied?: number): number {
 const CHARGE_RELEASE_DAMAGE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
 const CHARGE_RELEASE_FIRE_RATE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
 const SPLIT_PROJECTILE_DAMAGE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
+const SPLIT_PROJECTILE_COUNT_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
 for (const card of Object.values(CARD_BY_ID)) {
   const effects = card.ruleHook.effects;
   for (let e = 0; e < effects.length; e += 1) {
@@ -1077,6 +1078,11 @@ for (const card of Object.values(CARD_BY_ID)) {
       if (sd > 0 && sd < 1) {
         SPLIT_PROJECTILE_DAMAGE_MULT_BY_CARD_ID[card.id] =
           (SPLIT_PROJECTILE_DAMAGE_MULT_BY_CARD_ID[card.id] ?? 1) * sd;
+      }
+      const sc = sanitizeFinite(eff.countMultiplier, 1, 1, 24);
+      if (sc > 1) {
+        SPLIT_PROJECTILE_COUNT_MULT_BY_CARD_ID[card.id] =
+          (SPLIT_PROJECTILE_COUNT_MULT_BY_CARD_ID[card.id] ?? 1) * sc;
       }
     }
   }
@@ -1132,12 +1138,13 @@ export function getUninflatedTurretBaseDamage(state: SimState): number {
 }
 
 /**
- * Returns volley-level turret base damage with BOTH #08 lump inflation AND
- * #01 split_projectile per-beam division (0.42x) normalized out, so volley-capped
- * proc effects (#38 resonance crater, #44 capacitor strike) do not suffer a -46%..-58%
- * penalty when paired with #01 trifurcate-prism. Zero-GC at 60Hz.
+ * Returns per-pellet turret base damage with BOTH #08 lump inflation AND
+ * #01 split_projectile per-beam division (0.42x) normalized out, WITHOUT
+ * multiplying by native scatter pellet count (e.g. mawbore's 5 pellets).
+ * Used for per-pellet effects (#36 ember detonator) or effects with dedicated
+ * multi-pellet formulas (#35 overkill concussion, #43 pain shackle). Zero-GC at 60Hz.
  */
-function getUninflatedVolleyBaseDamage(state: SimState): number {
+function getUninflatedPelletBaseDamage(state: SimState): number {
   const base = getUninflatedTurretBaseDamage(state);
   if (!(base > 0)) {
     return base;
@@ -1154,6 +1161,52 @@ function getUninflatedVolleyBaseDamage(state: SimState): number {
     }
   }
   return splitMult < 1 ? base / splitMult : base;
+}
+
+/**
+ * Returns native turret pellet count per volley with any #01 split_projectile
+ * countMultiplier divided out (`mawbore` = 5, single-slug turrets = 1 even with #01).
+ * Zero-GC at 60Hz.
+ */
+function getNativeTurretPelletCount(state: SimState): number {
+  const specCount = sanitizeInt(
+    state.turret.spec.projectileCount,
+    DEFAULT_TURRET_SPEC.projectileCount,
+    1,
+    64,
+  );
+  if (specCount <= 1) {
+    return 1;
+  }
+  const applied = state.appliedUpgrades;
+  if (applied.length === 0) {
+    return specCount;
+  }
+  let splitCountMult = 1;
+  for (let i = 0; i < applied.length; i += 1) {
+    const c = SPLIT_PROJECTILE_COUNT_MULT_BY_CARD_ID[applied[i]!];
+    if (c !== undefined && c > 1) {
+      splitCountMult *= c;
+    }
+  }
+  return splitCountMult > 1 ? Math.max(1, Math.round(specCount / splitCountMult)) : specCount;
+}
+
+/**
+ * Returns full volley-level turret base damage with BOTH #08 lump inflation AND
+ * #01 split_projectile per-beam division (0.42x) normalized out, multiplied by
+ * native turret pellet count (`mawbore` 5 * 56 = 280; single-pellet turrets stay
+ * bit-identical). Used by volley-gated proc effects (#37 fuel-air cap, #38 crater,
+ * #39 cinderlets, #42 arc conductor, #44 capacitor, #45 contagion, #46 shred
+ * resonance, #56 arc pylon). Zero-GC at 60Hz.
+ */
+function getUninflatedVolleyBaseDamage(state: SimState): number {
+  const pelletBase = getUninflatedPelletBaseDamage(state);
+  if (!(pelletBase > 0)) {
+    return pelletBase;
+  }
+  const nativePellets = getNativeTurretPelletCount(state);
+  return nativePellets > 1 ? pelletBase * nativePellets : pelletBase;
 }
 
 const CHARGE_PROC_NORM_SAMPLES = 48;
@@ -4168,7 +4221,7 @@ function detonateEmberAtPosition(
   const overloadMult = isAutoOverload
     ? sanitizeFinite(em.emberAutoOverloadDamageMult, 0.5, 0.05, 10)
     : 1;
-  const specDmg = getUninflatedVolleyBaseDamage(state);
+  const specDmg = getUninflatedPelletBaseDamage(state);
   const blastDamage = safeCharges * (flatDmg + specDmg * scale) * overloadMult;
   const radiusPx =
     sanitizeFinite(em.emberBlastRadiusRoadUnits, 56, 1, 10_000) * ROAD_TO_WORLD_SCALE;
@@ -5874,7 +5927,7 @@ function handlePainShackleMainHit(
       const shackleTaxInv = shackleDirectMult < 1 ? 1 / shackleDirectMult : 1;
       const taxRestoredPreCrit = shackleTaxInv > 1 ? rawPreCrit * shackleTaxInv : rawPreCrit;
       const specDmg = getUninflatedTurretBaseDamage(state);
-      const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
+      const volleySpecDmg = getUninflatedPelletBaseDamage(state);
       const rawSplitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
       let volleyAlreadySplitBoosted = false;
       if (rawSplitInv > 1 && sourceVolleyId > 0 && Array.isArray(em.shackleSplitBoostVolleyIds)) {
@@ -6997,7 +7050,7 @@ export function onAsherKilledExpansion(
     const transferRatio = sanitizeFinite(em.overkillTransferRatio, 0.55, 0, 10);
     const maxCapMult = sanitizeFinite(em.overkillMaxBaseDamageMult, 0.95, 0.1, 100);
     const specDmg = getUninflatedTurretBaseDamage(state);
-    const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
+    const volleySpecDmg = getUninflatedPelletBaseDamage(state);
     const splitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
     const nativePellets =
       state.turret.spec.delivery === 'breach_scatter'
