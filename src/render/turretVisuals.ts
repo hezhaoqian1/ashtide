@@ -2179,6 +2179,7 @@ export function drawDeliveryProjectile(
   reticleClipBounds?: TurretClipBounds,
   reducedMotion = false,
   passMode: DeliveryProjectilePassMode = 'both',
+  scatterForegroundSubpass: 'all' | 'glow' | 'core' = 'all',
 ): void {
   if (
     !isUsableTurretGraphics(g) ||
@@ -2238,6 +2239,8 @@ export function drawDeliveryProjectile(
 
   const drawBacking = passMode !== 'foreground';
   const drawForeground = passMode !== 'backing';
+  const drawScatterGlow = scatterForegroundSubpass !== 'core';
+  const drawScatterCore = scatterForegroundSubpass !== 'glow';
 
   try {
     const px = finiteOr(proj.x, 0);
@@ -2246,6 +2249,9 @@ export function drawDeliveryProjectile(
     const vy = finiteOr(proj.vy, -1);
     const radius = clamp(finiteOr(proj.radius, 5), 2, MAX_DELIVERY_VISUAL_RADIUS);
     const delivery = resolveProjectileDelivery(proj);
+    if (passMode === 'foreground' && scatterForegroundSubpass === 'core' && delivery !== 'breach_scatter') {
+      return;
+    }
     const effFlash = quantizeTurretFlash(effectiveFlash(flashVisible, flashIntensity));
     const timeSec = sanitizeTurretVisualTimeSec(timeMs);
     const isRedline = Boolean(proj.inRedline);
@@ -2543,27 +2549,32 @@ export function drawDeliveryProjectile(
           const coreColor = lerpColorHex(SCATTER_CORE_STEADY, SCATTER_CORE_FLASH, effFlash);
           const coreAlpha = lerp(0.96, 1.0, effFlash);
 
-          // Pass 2: Short wide hot buckshot fan wake + jagged tungsten-cyan diamond (1.52px obsidian rim) + trailing splinters
-          setPendingFillStyle(glowColor, glowAlpha);
-          emitTriangle(g, fanAx, fanAy, fanBx, fanBy, fanCx, fanCy);
-          // Jagged primary buckshot diamond shard (exact -0.32px edge-normal inset inside unchanged Pass-1 backing)
-          const fgDiamFront = diamFront - SCATTER_DIAMOND_FG_FRONT_INSET_PX;
-          const fgDiamBack = diamBack - SCATTER_DIAMOND_FG_BACK_INSET_PX;
-          const fgDiamHalfW = diamHalfW - SCATTER_DIAMOND_FG_LATERAL_INSET_PX;
-          setPendingFillStyle(coreColor, coreAlpha);
-          fillQuad(
-            g,
-            px + dirX * fgDiamFront,
-            py + dirY * fgDiamFront,
-            px - dirX * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX + perpX * fgDiamHalfW,
-            py - dirY * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX + perpY * fgDiamHalfW,
-            px - dirX * fgDiamBack,
-            py - dirY * fgDiamBack,
-            px - dirX * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX - perpX * fgDiamHalfW,
-            py - dirY * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX - perpY * fgDiamHalfW,
-          );
+          // Preserve exact single-call triangle order [fan, diamond, splinters] when scatterForegroundSubpass === 'all',
+          // while allowing multi-pellet callers to emit all 'glow' (fan+splinters) strictly before all 'core' (cyan diamonds).
+          if (drawScatterGlow) {
+            setPendingFillStyle(glowColor, glowAlpha);
+            emitTriangle(g, fanAx, fanAy, fanBx, fanBy, fanCx, fanCy);
+          }
+          if (drawScatterCore) {
+            // Jagged primary tungsten-cyan diamond shard (exact -0.32px edge-normal inset inside unchanged Pass-1 backing)
+            const fgDiamFront = diamFront - SCATTER_DIAMOND_FG_FRONT_INSET_PX;
+            const fgDiamBack = diamBack - SCATTER_DIAMOND_FG_BACK_INSET_PX;
+            const fgDiamHalfW = diamHalfW - SCATTER_DIAMOND_FG_LATERAL_INSET_PX;
+            setPendingFillStyle(coreColor, coreAlpha);
+            fillQuad(
+              g,
+              px + dirX * fgDiamFront,
+              py + dirY * fgDiamFront,
+              px - dirX * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX + perpX * fgDiamHalfW,
+              py - dirY * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX + perpY * fgDiamHalfW,
+              px - dirX * fgDiamBack,
+              py - dirY * fgDiamBack,
+              px - dirX * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX - perpX * fgDiamHalfW,
+              py - dirY * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX - perpY * fgDiamHalfW,
+            );
+          }
           // Two staggered trailing hot slag splinters (gated identically to Pass-1 backing)
-          if (showS1 || showS2) {
+          if (drawScatterGlow && (showS1 || showS2)) {
             setPendingFillStyle(glowColor, glowAlpha);
             if (showS1) {
               emitTriangle(g, s1Ax, s1Ay, s1Bx, s1By, s1Cx, s1Cy);
