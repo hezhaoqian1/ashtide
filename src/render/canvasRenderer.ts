@@ -29,7 +29,14 @@ import {
   isSlagAegisShieldCracking,
   isSurgeEliteRedZoneRushing,
 } from './ashlingVisuals';
-import { DEFAULT_FEEL_CONFIG, clamp, clamp01, sanitizeCooldownDtMs } from './config';
+import {
+  DEFAULT_FEEL_CONFIG,
+  MAX_SAFE_VISUAL_TIME_MS,
+  clamp,
+  clamp01,
+  sanitizeCooldownDtMs,
+  sanitizeVisualTimeSec,
+} from './config';
 import type { AccessibilitySettings } from './config';
 import type {
   AshlingEliteAffixId,
@@ -70,8 +77,21 @@ const CANVAS_ZERO_SHAKE: MutableShakeSample = {
   rotationRad: 0,
 };
 
+const CANVAS_INACTIVE_FLASH: MutableHitFlashState = {
+  active: false,
+  alpha: 0,
+  nonFlashCueAlpha: 0,
+  progress: 1,
+  durationMs: 0,
+  isHardHit: false,
+  suppressedStrobe: false,
+};
+
 const CANVAS_SHAKE_OVERRIDE_MAX_OFFSET_PX = 24;
 const CANVAS_SHAKE_OVERRIDE_MAX_ROTATION_RAD = 0.12;
+export const MAX_CANVAS_COORD = 1_000_000;
+export const MAX_CANVAS_RADIUS = 10_000;
+const MAX_CANVAS_INTENSITY = 1_000_000;
 
 interface MutableScorchHexerApproachScratch {
   kind: string;
@@ -291,6 +311,10 @@ const ROAD_CENTER_DASH = [28, 26];
 const DEFENSE_LINE_DASH = [10, 8];
 const AIM_SIGHTLINE_DASH = [7, 9];
 const EMPTY_DASH: number[] = [];
+const EMPTY_ENEMIES: readonly RenderEnemySnapshot[] = [];
+const EMPTY_PROJECTILES: readonly RenderProjectileSnapshot[] = [];
+const EMPTY_PARTICLES: readonly ParticleItem[] = [];
+const EMPTY_DAMAGE_NUMBERS: readonly DamageNumberItem[] = [];
 const EMPTY_PENDING_SLASHES: readonly PendingImpactSlash[] = [];
 
 const MUTED_PROJ_CORE = '#D4A56A';
@@ -519,8 +543,8 @@ function lerpCustomHexFromRgb(
   targetHex: string,
   t: number,
 ): string {
-  if (targetHex.length !== 7 || targetHex.charCodeAt(0) !== 35) {
-    return targetHex;
+  if (typeof targetHex !== 'string' || targetHex.length !== 7 || targetHex.charCodeAt(0) !== 35) {
+    return typeof targetHex === 'string' ? targetHex : MUTED_ASH_RING_OUTER;
   }
   const r1 = Number.parseInt(targetHex.slice(1, 3), 16);
   const g1 = Number.parseInt(targetHex.slice(3, 5), 16);
@@ -670,7 +694,12 @@ export function getFlashPaletteCacheRecomputeCount(): number {
 }
 
 function resolveSafeFlashIntensity(flashEnabled: boolean, flashIntensity: number): number {
-  if (!flashEnabled || !Number.isFinite(flashIntensity) || flashIntensity <= 0) {
+  if (
+    flashEnabled !== true ||
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_CANVAS_INTENSITY
+  ) {
     return 0;
   }
   return clamp01(flashIntensity);
@@ -796,7 +825,7 @@ function resolveAshRingOuterColor(
   flashIntensity: number,
   colors: FlashPaletteCache,
 ): string {
-  if (flashIntensity <= 0) {
+  if (flashIntensity <= 0 || typeof rawColor !== 'string') {
     return MUTED_ASH_RING_OUTER;
   }
   if (flashIntensity >= 1) {
@@ -813,6 +842,9 @@ function resolveHitSparkColor(
   flashIntensity: number,
   colors: FlashPaletteCache,
 ): string {
+  if (typeof rawColor !== 'string') {
+    return MUTED_HIT_SPARK;
+  }
   if (flashIntensity <= 0) {
     return rawColor === PALETTE.damageNumber.armored ? MUTED_HIT_SPARK_ARMORED : MUTED_HIT_SPARK;
   }
@@ -929,6 +961,113 @@ function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isSafeCanvasCoord(value: number): boolean {
+  return Number.isFinite(value) && Math.abs(value) <= MAX_CANVAS_COORD;
+}
+
+function isSafeCanvasRadius(value: number): boolean {
+  return Number.isFinite(value) && value > 0 && value <= MAX_CANVAS_RADIUS;
+}
+
+function isSafeCanvasAngle(value: number): boolean {
+  return Number.isFinite(value) && Math.abs(value) <= MAX_CANVAS_COORD;
+}
+
+function safeCoordOr(value: number, fallback: number): number {
+  return isSafeCanvasCoord(value) ? value : fallback;
+}
+
+function sanitizeViewportDim(value: number, fallback: number): number {
+  if (!Number.isFinite(value) || value > MAX_CANVAS_COORD) {
+    return fallback;
+  }
+  return Math.max(1, value);
+}
+
+function safeBoundedUnitOr(value: number, fallback: number): number {
+  if (!Number.isFinite(value) || value > MAX_CANVAS_COORD) {
+    return fallback;
+  }
+  return clamp01(value);
+}
+
+function isSafeBackParticle(p: ParticleItem | null | undefined): boolean {
+  if (!isPlainRecord(p)) {
+    return false;
+  }
+  if (!Number.isFinite(p.alpha) || p.alpha <= 0 || p.alpha > MAX_CANVAS_COORD) {
+    return false;
+  }
+  if (!isSafeCanvasCoord(p.x) || !isSafeCanvasCoord(p.y) || !isSafeCanvasRadius(p.size)) {
+    return false;
+  }
+  if (p.kind === 'overpen_trail') {
+    return isSafeCanvasCoord(p.x2) && isSafeCanvasCoord(p.y2);
+  }
+  return p.kind === 'ash_ring';
+}
+
+function isSafeFrontParticleGeometry(p: ParticleItem | null | undefined): boolean {
+  if (!isPlainRecord(p)) {
+    return false;
+  }
+  if (!Number.isFinite(p.alpha) || p.alpha <= 0 || p.alpha > MAX_CANVAS_COORD) {
+    return false;
+  }
+  if (
+    !isSafeCanvasCoord(p.x) ||
+    !isSafeCanvasCoord(p.y) ||
+    !isSafeCanvasRadius(p.size) ||
+    !isSafeCanvasAngle(p.angle)
+  ) {
+    return false;
+  }
+  if (p.kind === 'muzzle_flash' || p.kind === 'hit_spark') {
+    return isSafeCanvasRadius(p.length);
+  }
+  return p.kind === 'shell_shard';
+}
+
+function hasVisibleBackParticles(particles: readonly ParticleItem[]): boolean {
+  for (let i = 0; i < particles.length; i += 1) {
+    if (isSafeBackParticle(particles[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasVisibleFrontParticles(
+  particles: readonly ParticleItem[],
+  safeFlashIntensity: number,
+  scratch: Uint8Array,
+): boolean {
+  const scratchCap = scratch.length;
+  for (let i = 0; i < particles.length; i += 1) {
+    const p = particles[i];
+    if (!p || !isSafeFrontParticleGeometry(p)) {
+      continue;
+    }
+    if (p.kind === 'muzzle_flash') {
+      if (
+        safeFlashIntensity > 0 &&
+        clamp01(p.alpha * safeFlashIntensity) > 0 &&
+        i < scratchCap &&
+        scratch[i] === 1
+      ) {
+        return true;
+      }
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
 function sanitizeShakeComponent(value: number, maxAbs: number): number {
   if (!Number.isFinite(value) || value === 0) {
     return 0;
@@ -957,20 +1096,23 @@ function isEnemySelfDestructVolatile(enemy: RenderEnemySnapshot): boolean {
 }
 
 function isActiveWarderGroundAuraEmitter(
-  enemy: RenderEnemySnapshot,
+  enemy: RenderEnemySnapshot | null | undefined,
   isHorizontal: boolean,
 ): boolean {
+  if (!isPlainRecord(enemy)) {
+    return false;
+  }
   const rawRadius = enemy.bulwarkAuraRadius;
-  if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+  if (rawRadius === undefined || !isSafeCanvasRadius(rawRadius)) {
     return false;
   }
   if (!Number.isFinite(enemy.hp) || enemy.hp <= 0) {
     return false;
   }
-  if (!Number.isFinite(enemy.x) || !Number.isFinite(enemy.y)) {
+  if (!isSafeCanvasCoord(enemy.x) || !isSafeCanvasCoord(enemy.y)) {
     return false;
   }
-  if (!Number.isFinite(enemy.radius) || enemy.radius <= 0) {
+  if (!isSafeCanvasRadius(enemy.radius)) {
     return false;
   }
   if (!isHorizontal && enemy.y + enemy.radius <= TOP_ENGAGE_Y) {
@@ -980,19 +1122,30 @@ function isActiveWarderGroundAuraEmitter(
 }
 
 function sanitizeRoad(
-  road: RenderRoadBounds,
+  road: RenderRoadBounds | null | undefined,
   width: number,
   height: number,
 ): RenderRoadBounds {
-  const rawLeft = finiteOr(road.left, 0);
-  const rawRight = finiteOr(road.right, width);
-  const rawTop = finiteOr(road.top, 0);
-  const rawBottom = finiteOr(road.bottom, height);
+  if (!isPlainRecord(road)) {
+    ROAD_SCRATCH.left = 0;
+    ROAD_SCRATCH.right = width;
+    ROAD_SCRATCH.top = 0;
+    ROAD_SCRATCH.bottom = height;
+    ROAD_SCRATCH.orientation = undefined;
+    return ROAD_SCRATCH;
+  }
+  const rawLeft = safeCoordOr(road.left, 0);
+  const rawRight = safeCoordOr(road.right, width);
+  const rawTop = safeCoordOr(road.top, 0);
+  const rawBottom = safeCoordOr(road.bottom, height);
   ROAD_SCRATCH.left = Math.min(rawLeft, rawRight);
   ROAD_SCRATCH.right = Math.max(rawLeft, rawRight);
   ROAD_SCRATCH.top = Math.min(rawTop, rawBottom);
   ROAD_SCRATCH.bottom = Math.max(rawTop, rawBottom);
-  ROAD_SCRATCH.orientation = road.orientation;
+  ROAD_SCRATCH.orientation =
+    road.orientation === 'horizontal' || road.orientation === 'vertical'
+      ? road.orientation
+      : undefined;
   return ROAD_SCRATCH;
 }
 
@@ -1042,7 +1195,7 @@ function strokeRectPath(
 }
 
 function resolveHeatColor(heatRatio: number, overheated: boolean): string {
-  if (overheated || heatRatio >= 1) {
+  if (overheated === true || heatRatio >= 1) {
     return PALETTE.heat.overheat;
   }
   if (heatRatio >= 0.75) {
@@ -1054,12 +1207,17 @@ function resolveHeatColor(heatRatio: number, overheated: boolean): string {
   return PALETTE.heat.cool;
 }
 
-function resolveRoadDefenseLine(road: RenderRoadBounds, turret: RenderTurretSnapshot): number {
+function resolveRoadDefenseLine(
+  road: RenderRoadBounds,
+  turret: RenderTurretSnapshot | null,
+): number {
   if (road.orientation === 'horizontal') {
-    const safeTurretX = finiteOr(turret.x, road.left + 80);
+    const safeTurretX =
+      turret !== null ? safeCoordOr(turret.x, road.left + 80) : road.left + 80;
     return Math.max(road.left + 24, Math.min(road.right - 24, safeTurretX + 42));
   }
-  const safeTurretY = finiteOr(turret.y, road.bottom - 80);
+  const safeTurretY =
+    turret !== null ? safeCoordOr(turret.y, road.bottom - 80) : road.bottom - 80;
   return Math.max(road.top + 24, Math.min(road.bottom - 24, safeTurretY - 44));
 }
 
@@ -1068,7 +1226,7 @@ function drawRoadEnvironment(
   width: number,
   height: number,
   road: RenderRoadBounds,
-  turret: RenderTurretSnapshot,
+  turret: RenderTurretSnapshot | null,
 ): void {
   ctx.save();
   const isHorizontal = road.orientation === 'horizontal';
@@ -1254,12 +1412,22 @@ function drawRoadEnvironment(
 
 function drawAimSightline(
   ctx: CanvasRenderingContext2D,
-  turret: RenderTurretSnapshot,
+  turret: RenderTurretSnapshot | null,
   maxLength: number,
 ): void {
-  const tx = finiteOr(turret.x, 0);
-  const ty = finiteOr(turret.y, 0);
-  const aimAngle = finiteOr(turret.aimAngle, -Math.PI / 2);
+  if (
+    turret === null ||
+    !isSafeCanvasCoord(turret.x) ||
+    !isSafeCanvasCoord(turret.y) ||
+    !Number.isFinite(maxLength) ||
+    maxLength <= 0 ||
+    maxLength > MAX_CANVAS_COORD * 2
+  ) {
+    return;
+  }
+  const tx = turret.x;
+  const ty = turret.y;
+  const aimAngle = isSafeCanvasAngle(turret.aimAngle) ? turret.aimAngle : -Math.PI / 2;
   const dirX = Math.cos(aimAngle);
   const dirY = Math.sin(aimAngle);
   const startX = tx + dirX * 34;
@@ -1307,12 +1475,22 @@ function traceReticleCrosshair(
 
 function drawAimReticle(
   ctx: CanvasRenderingContext2D,
-  turret: RenderTurretSnapshot,
+  turret: RenderTurretSnapshot | null,
   maxLength: number,
 ): void {
-  const tx = finiteOr(turret.x, 0);
-  const ty = finiteOr(turret.y, 0);
-  const aimAngle = finiteOr(turret.aimAngle, -Math.PI / 2);
+  if (
+    turret === null ||
+    !isSafeCanvasCoord(turret.x) ||
+    !isSafeCanvasCoord(turret.y) ||
+    !Number.isFinite(maxLength) ||
+    maxLength <= 0 ||
+    maxLength > MAX_CANVAS_COORD * 2
+  ) {
+    return;
+  }
+  const tx = turret.x;
+  const ty = turret.y;
+  const aimAngle = isSafeCanvasAngle(turret.aimAngle) ? turret.aimAngle : -Math.PI / 2;
   const dirX = Math.cos(aimAngle);
   const dirY = Math.sin(aimAngle);
   const dist = Math.min(280, maxLength * 0.42);
@@ -1370,25 +1548,26 @@ function drawDiamond(
 }
 
 function isChargingScorchHexer(
-  enemy: RenderEnemySnapshot,
+  enemy: RenderEnemySnapshot | null | undefined,
   isHorizontal: boolean,
 ): boolean {
-  if (enemy.species !== 'scorch-hexer') {
+  if (!isPlainRecord(enemy) || enemy.species !== 'scorch-hexer') {
     return false;
   }
   if (!Number.isFinite(enemy.hp) || enemy.hp <= 0) {
     return false;
   }
-  if (!Number.isFinite(enemy.x) || !Number.isFinite(enemy.y)) {
+  if (!isSafeCanvasCoord(enemy.x) || !isSafeCanvasCoord(enemy.y)) {
     return false;
   }
-  if (!Number.isFinite(enemy.radius) || enemy.radius <= 0) {
+  if (!isSafeCanvasRadius(enemy.radius)) {
     return false;
   }
   if (
     enemy.chargeRatio === undefined ||
     !Number.isFinite(enemy.chargeRatio) ||
-    enemy.chargeRatio <= 0.01
+    enemy.chargeRatio <= 0.01 ||
+    enemy.chargeRatio > MAX_CANVAS_COORD
   ) {
     return false;
   }
@@ -1409,15 +1588,16 @@ function drawScorchHexerSightlinePass(
   clipTopY: number,
 ): void {
   if (
-    !Number.isFinite(enemy.x) ||
-    !Number.isFinite(enemy.y) ||
-    !Number.isFinite(enemy.radius) ||
-    enemy.radius <= 0 ||
-    !Number.isFinite(targetX) ||
-    !Number.isFinite(targetY) ||
+    !isPlainRecord(enemy) ||
+    !isSafeCanvasCoord(enemy.x) ||
+    !isSafeCanvasCoord(enemy.y) ||
+    !isSafeCanvasRadius(enemy.radius) ||
+    !isSafeCanvasCoord(targetX) ||
+    !isSafeCanvasCoord(targetY) ||
     enemy.chargeRatio === undefined ||
     !Number.isFinite(enemy.chargeRatio) ||
-    enemy.chargeRatio <= 0.01
+    enemy.chargeRatio <= 0.01 ||
+    enemy.chargeRatio > MAX_CANVAS_COORD
   ) {
     return;
   }
@@ -1547,7 +1727,7 @@ function drawEnemyGroundAuras(
   ctx: CanvasRenderingContext2D,
   enemies: readonly RenderEnemySnapshot[],
   road: RenderRoadBounds,
-  turret: RenderTurretSnapshot,
+  turret: RenderTurretSnapshot | null,
   flashIntensity: number,
 ): void {
   const isHorizontal = road.orientation === 'horizontal';
@@ -1588,8 +1768,14 @@ function drawEnemyGroundAuras(
   const crestAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
 
   const defenseLine = resolveRoadDefenseLine(road, turret);
-  const safeTurretX = finiteOr(turret.x, (road.left + road.right) * 0.5);
-  const safeTurretY = finiteOr(turret.y, (road.top + road.bottom) * 0.5);
+  const safeTurretX =
+    turret !== null
+      ? safeCoordOr(turret.x, (road.left + road.right) * 0.5)
+      : (road.left + road.right) * 0.5;
+  const safeTurretY =
+    turret !== null
+      ? safeCoordOr(turret.y, (road.top + road.bottom) * 0.5)
+      : (road.top + road.bottom) * 0.5;
   const hexerTargetX = isHorizontal ? defenseLine + 4 : safeTurretX;
   const hexerTargetY = isHorizontal ? safeTurretY : defenseLine - 4;
   if (!isHorizontal && hasChargingHexer && hexerTargetY - 12 <= TOP_ENGAGE_Y) {
@@ -1961,6 +2147,7 @@ function drawExpansionSpeciesDetails(
   reducedMotion = false,
   defenseLineY?: number,
 ): void {
+  const isReducedMotion = reducedMotion === true;
   const species = enemy.species;
   const accentAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
   const brightAlpha = clamp(0.9 + 0.1 * safeFlash, 0, 1);
@@ -1981,9 +2168,9 @@ function drawExpansionSpeciesDetails(
       SLAG_AEGIS_SHIELD_CRACK_SCRATCH.maxShield = enemy.maxShield;
       if (isSlagAegisShieldCracking(SLAG_AEGIS_SHIELD_CRACK_SCRATCH)) {
         isLowShieldCracking = true;
-        const safeTimeSec = Number.isFinite(elapsedMs) ? elapsedMs * 0.001 : 0;
+        const safeTimeSec = sanitizeVisualTimeSec(elapsedMs);
         const crackPulse01 =
-          safeFlash > 0 && !reducedMotion
+          safeFlash > 0 && !isReducedMotion
             ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ)
             : 0;
         crackAlpha = clamp(0.9 + (0.05 + 0.04 * crackPulse01) * safeFlash, 0.9, 0.99);
@@ -2208,9 +2395,9 @@ function drawExpansionSpeciesDetails(
     let pipRx = 0;
     let pipRy = 0;
     if (approach > 0) {
-      const safeTimeSec = Number.isFinite(elapsedMs) ? elapsedMs * 0.001 : 0;
+      const safeTimeSec = sanitizeVisualTimeSec(elapsedMs);
       const approachPulse01 =
-        safeFlash > 0 && !reducedMotion
+        safeFlash > 0 && !isReducedMotion
           ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * SCORCH_HEXER_APPROACH_PULSE_HZ)
           : 0;
       const pipPulseScale = 1 + 0.06 * approachPulse01 * safeFlash;
@@ -2361,9 +2548,9 @@ function drawExpansionSpeciesDetails(
     let critOuterAlpha = accentAlpha;
     let critCrackR = 0;
     if (isCriticalUnstable) {
-      const safeTimeSec = Number.isFinite(elapsedMs) ? elapsedMs * 0.001 : 0;
+      const safeTimeSec = sanitizeVisualTimeSec(elapsedMs);
       const critPulse01 =
-        safeFlash > 0 && !reducedMotion
+        safeFlash > 0 && !isReducedMotion
           ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * ASH_WARDER_CRIT_PULSE_HZ)
           : 0;
       critCrystalR = crystalR * (1 + (0.04 + 0.08 * critPulse01) * safeFlash);
@@ -2811,9 +2998,9 @@ function drawExpansionSpeciesDetails(
       ctx.fillRect(-r * 0.85, r * 0.34, r * 0.22, r * 0.18);
     } else if (preEnrage > 0.01) {
       // Pre-boil anticipation (50% < hp/maxHp <= 65%, !enraged): widening molten inner core on middle gX1 grate
-      const safeTimeSec = Number.isFinite(elapsedMs) ? elapsedMs * 0.001 : 0;
+      const safeTimeSec = sanitizeVisualTimeSec(elapsedMs);
       const prePulse01 =
-        safeFlash > 0 && !reducedMotion
+        safeFlash > 0 && !isReducedMotion
           ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * KILN_RAM_PRE_ENRAGE_PULSE_HZ)
           : 0;
       const preCoreHalfY =
@@ -2836,11 +3023,7 @@ function drawExpansionSpeciesDetails(
 }
 
 function isCanvasBastionEliteShieldCracking(enemy: RenderEnemySnapshot): boolean {
-  if (
-    enemy.eliteAffix !== 'bastion' ||
-    !Number.isFinite(enemy.radius) ||
-    enemy.radius <= 0
-  ) {
+  if (enemy.eliteAffix !== 'bastion' || !isSafeCanvasRadius(enemy.radius)) {
     return false;
   }
   const isBoss = enemy.isBoss === true || enemy.kind === 'boss';
@@ -2862,12 +3045,12 @@ function computeBastionEliteShieldCrackGeom(
   elapsedMs: number,
   reducedMotion: boolean,
 ): MutableBastionCrackGeomScratch | null {
-  if (!Number.isFinite(r) || r <= 0 || !Number.isFinite(shieldR) || shieldR <= 0) {
+  if (!isSafeCanvasRadius(r) || !isSafeCanvasRadius(shieldR)) {
     return null;
   }
-  const safeTimeSec = Number.isFinite(elapsedMs) ? elapsedMs * 0.001 : 0;
+  const safeTimeSec = sanitizeVisualTimeSec(elapsedMs);
   const pulse01 =
-    safeFlash > 0 && !reducedMotion
+    safeFlash > 0 && reducedMotion !== true
       ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * BASTION_ELITE_SHIELD_CRACK_PULSE_HZ)
       : 0;
   const pulseScale = 1 + 0.14 * pulse01 * safeFlash;
@@ -3490,14 +3673,15 @@ function drawEnemyEliteAffixSigil(
   ) {
     return;
   }
-  if (!Number.isFinite(r) || r <= 0) {
+  if (!isSafeCanvasRadius(r)) {
     return;
   }
 
-  const safeElapsedMs = Number.isFinite(elapsedMs) ? elapsedMs : 0;
+  const isReducedMotion = reducedMotion === true;
+  const safeTimeSec = sanitizeVisualTimeSec(elapsedMs);
   const pulse01 =
-    !reducedMotion && safeFlash > 0
-      ? 0.5 + 0.5 * Math.sin(safeElapsedMs * 0.001 * TWO_PI * ELITE_AFFIX_PULSE_HZ)
+    !isReducedMotion && safeFlash > 0
+      ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * ELITE_AFFIX_PULSE_HZ)
       : 0;
   const sigilAlpha = clamp(0.92 + (0.05 + 0.03 * pulse01) * safeFlash, 0.92, 1);
 
@@ -3527,8 +3711,8 @@ function drawEnemyEliteAffixSigil(
     let rushFgAlpha = 0.94;
     if (showSurgeRush) {
       const rushPulse01 =
-        !reducedMotion && safeFlash > 0
-          ? 0.5 + 0.5 * Math.sin(safeElapsedMs * 0.001 * TWO_PI * SURGE_ELITE_RUSH_PULSE_HZ)
+        !isReducedMotion && safeFlash > 0
+          ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * SURGE_ELITE_RUSH_PULSE_HZ)
           : 0;
       const rushPulseScale = 1 + 0.14 * rushPulse01 * safeFlash;
       rushFgHalfW = Math.max(2.6, Math.min(4.6, r * 0.24)) * rushPulseScale;
@@ -3657,8 +3841,8 @@ function drawEnemyEliteAffixSigil(
     let splitFgAlpha = 0.95;
     if (showFissionSplit) {
       const splitPulse01 =
-        !reducedMotion && safeFlash > 0
-          ? 0.5 + 0.5 * Math.sin(safeElapsedMs * 0.001 * TWO_PI * FISSION_IMMINENT_SPLIT_PULSE_HZ)
+        !isReducedMotion && safeFlash > 0
+          ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * FISSION_IMMINENT_SPLIT_PULSE_HZ)
           : 0;
       const splitPulseScale = 1 + 0.18 * splitPulse01 * safeFlash;
       const splitPulseOutShift = 1.2 * splitPulse01 * safeFlash;
@@ -3843,13 +4027,13 @@ function drawEnemyScorchWakeNearDeathCorePulse(
   colors: FlashPaletteCache,
   reducedMotion = false,
 ): void {
-  if (!Number.isFinite(r) || r <= 0) {
+  if (!isSafeCanvasRadius(r)) {
     return;
   }
-  const safeElapsedMs = Number.isFinite(elapsedMs) ? elapsedMs : 0;
+  const safeTimeSec = sanitizeVisualTimeSec(elapsedMs);
   const pulse01 =
-    !reducedMotion && safeFlash > 0
-      ? 0.5 + 0.5 * Math.sin(safeElapsedMs * 0.001 * TWO_PI * ELITE_AFFIX_PULSE_HZ)
+    reducedMotion !== true && safeFlash > 0
+      ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * ELITE_AFFIX_PULSE_HZ)
       : 0;
   const pulseScale = 1 + 0.08 * pulse01 * safeFlash;
   const isCompact = r <= 12;
@@ -3897,13 +4081,13 @@ function drawEnemyFlareSkitterNearDetonationArc(
   reducedMotion = false,
   hasShield = false,
 ): void {
-  if (!Number.isFinite(r) || r <= 0) {
+  if (!isSafeCanvasRadius(r)) {
     return;
   }
-  const safeElapsedMs = Number.isFinite(elapsedMs) ? elapsedMs : 0;
+  const safeTimeSec = sanitizeVisualTimeSec(elapsedMs);
   const pouncePulse01 =
-    !reducedMotion && safeFlash > 0
-      ? 0.5 + 0.5 * Math.sin(safeElapsedMs * 0.001 * TWO_PI * FLARE_SKITTER_POUNCE_PULSE_HZ)
+    reducedMotion !== true && safeFlash > 0
+      ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * FLARE_SKITTER_POUNCE_PULSE_HZ)
       : 0;
   const basePounceR = hasShield ? Math.max(r * 1.46 + 4.0, r + 10.6) : r * 1.46 + 4.0;
   const pounceArcR = basePounceR + 0.45 * pouncePulse01 * safeFlash;
@@ -3933,8 +4117,8 @@ function drawEnemyFlareSkitterNearDetonationArc(
 
 function drawEnemy(
   ctx: CanvasRenderingContext2D,
-  enemy: RenderEnemySnapshot,
-  turret: RenderTurretSnapshot,
+  enemy: RenderEnemySnapshot | null | undefined,
+  turret: RenderTurretSnapshot | null,
   pipeline: FeedbackPipeline,
   showBars: boolean,
   flashIntensity = 1,
@@ -3942,18 +4126,27 @@ function drawEnemy(
   strobeGate?: CanvasStrobeGate,
   reducedMotion = false,
   defenseLineY?: number,
-  hitFlashA11y: AccessibilitySettings = pipeline.accessibility,
+  hitFlashA11y: AccessibilitySettings = CANVAS_HIT_FLASH_A11Y_SCRATCH,
   isHorizontalRoad = false,
   roadLeft = 0,
   roadRight = 0,
 ): void {
-  const ex = finiteOr(enemy.x, 0);
-  const ey = finiteOr(enemy.y, 0);
-  const evx = finiteOr(enemy.vx, 0);
-  const evy = finiteOr(enemy.vy, 0);
-  const tx = finiteOr(turret.x, ex);
-  const ty = finiteOr(turret.y, ey + 1);
-  const r = Math.max(6, finiteOr(enemy.radius, 18));
+  if (
+    !isPlainRecord(enemy) ||
+    !isSafeCanvasCoord(enemy.x) ||
+    !isSafeCanvasCoord(enemy.y) ||
+    !isSafeCanvasRadius(enemy.radius)
+  ) {
+    return;
+  }
+  const isReducedMotion = reducedMotion === true;
+  const ex = enemy.x;
+  const ey = enemy.y;
+  const evx = safeCoordOr(enemy.vx, 0);
+  const evy = safeCoordOr(enemy.vy, 0);
+  const tx = turret !== null ? safeCoordOr(turret.x, ex) : ex;
+  const ty = turret !== null ? safeCoordOr(turret.y, ey + 1) : ey + 1;
+  const r = Math.max(6, enemy.radius);
   const speedSq = evx * evx + evy * evy;
   const heading =
     speedSq > 1e-3 ? Math.atan2(evy, evx) : Math.atan2(ty - ey, tx - ex);
@@ -3963,11 +4156,11 @@ function drawEnemy(
   const colors = syncFlashPaletteCache(safeFlash);
   const species = enemy.species;
   const isExpansion = isExpansionAshlingSpecies(species);
-  const flash = pipeline.hitFlash.getFlashState(
-    enemy.id,
-    hitFlashA11y,
-    CANVAS_FLASH_SCRATCH,
-  );
+  const hasHitFlash =
+    isPlainRecord(pipeline.hitFlash) && typeof pipeline.hitFlash.getFlashState === 'function';
+  const flash = hasHitFlash
+    ? pipeline.hitFlash.getFlashState(enemy.id, hitFlashA11y, CANVAS_FLASH_SCRATCH)
+    : CANVAS_INACTIVE_FLASH;
 
   ctx.save();
   ctx.translate(ex, ey);
@@ -4057,7 +4250,7 @@ function drawEnemy(
     ctx.restore();
   }
 
-  drawEnemyDetails(ctx, enemy, r, safeFlash, elapsedMs, reducedMotion, defenseLineY);
+  drawEnemyDetails(ctx, enemy, r, safeFlash, elapsedMs, isReducedMotion, defenseLineY);
   ctx.restore();
 
   const safeHp = finiteOr(enemy.hp, 0);
@@ -4079,7 +4272,7 @@ function drawEnemy(
       safeFlash,
       elapsedMs,
       colors,
-      reducedMotion,
+      isReducedMotion,
       hasShield,
     );
   }
@@ -4092,7 +4285,7 @@ function drawEnemy(
       Number.isFinite(enemy.y) &&
       enemy.y >= SCORCH_WAKE_NEAR_DEATH_MIN_Y
     ) {
-      drawEnemyScorchWakeNearDeathCorePulse(ctx, r, safeFlash, elapsedMs, colors, reducedMotion);
+      drawEnemyScorchWakeNearDeathCorePulse(ctx, r, safeFlash, elapsedMs, colors, isReducedMotion);
     }
     let fissionImminentSplit = false;
     if (enemy.eliteAffix === 'fission') {
@@ -4141,7 +4334,7 @@ function drawEnemy(
       safeFlash,
       elapsedMs,
       colors,
-      reducedMotion,
+      isReducedMotion,
       fissionImminentSplit,
       surgeRedZoneRush,
     );
@@ -4358,17 +4551,24 @@ function drawTurretBarrel(
 
 function drawTurret(
   ctx: CanvasRenderingContext2D,
-  turret: RenderTurretSnapshot,
+  turret: RenderTurretSnapshot | null,
   recoilOffset: number,
 ): void {
-  const tx = finiteOr(turret.x, 0);
-  const ty = finiteOr(turret.y, 0);
-  const aimAngle = finiteOr(turret.aimAngle, -Math.PI / 2);
-  const safeRecoil = Math.max(0, finiteOr(recoilOffset, 0));
+  if (turret === null || !isSafeCanvasCoord(turret.x) || !isSafeCanvasCoord(turret.y)) {
+    return;
+  }
+  const tx = turret.x;
+  const ty = turret.y;
+  const aimAngle = isSafeCanvasAngle(turret.aimAngle) ? turret.aimAngle : -Math.PI / 2;
+  const safeRecoil =
+    isSafeCanvasCoord(recoilOffset) && recoilOffset > 0
+      ? Math.min(recoilOffset, MAX_CANVAS_RADIUS)
+      : 0;
   const safeHeat = finiteOr(turret.heat, 0);
   const safeMaxHeat = finiteOr(turret.maxHeat, 0);
   const heatRatio = safeMaxHeat > 0 ? clamp01(safeHeat / safeMaxHeat) : 0;
-  const heatColor = resolveHeatColor(heatRatio, turret.overheated);
+  const isOverheated = turret.overheated === true;
+  const heatColor = resolveHeatColor(heatRatio, isOverheated);
 
   ctx.save();
   ctx.translate(tx, ty);
@@ -4406,7 +4606,7 @@ function drawTurret(
   ctx.arc(0, 0, 21, 0, Math.PI * 2);
   ctx.stroke();
 
-  if (heatRatio > 0.01 || turret.overheated) {
+  if (heatRatio > 0.01 || isOverheated) {
     ctx.strokeStyle = heatColor;
     ctx.lineWidth = 3.2;
     ctx.beginPath();
@@ -4440,7 +4640,7 @@ function drawTurret(
   ctx.arc(2, 0, 5.5, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.fillStyle = turret.overheated ? PALETTE.heat.overheat : PALETTE.turret.sight;
+  ctx.fillStyle = isOverheated ? PALETTE.heat.overheat : PALETTE.turret.sight;
   ctx.beginPath();
   ctx.arc(2, 0, 4, 0, Math.PI * 2);
   ctx.fill();
@@ -4472,16 +4672,24 @@ function drawProjectiles(
 
   // Pass 1: ALL #0D1015 @ 0.85 (+2.0px) tracer & silhouette dark backings (never slice over prior foreground cores)
   for (let i = 0; i < projectiles.length; i += 1) {
-    const proj = projectiles[i]!;
-    const px = finiteOr(proj.x, 0);
-    const py = finiteOr(proj.y, 0);
-    const prevX = finiteOr(proj.prevX, px);
-    const prevY = finiteOr(proj.prevY, py);
+    const proj = projectiles[i];
+    if (
+      !isPlainRecord(proj) ||
+      !isSafeCanvasCoord(proj.x) ||
+      !isSafeCanvasCoord(proj.y) ||
+      !isSafeCanvasRadius(proj.radius)
+    ) {
+      continue;
+    }
+    const px = proj.x;
+    const py = proj.y;
+    const prevX = safeCoordOr(proj.prevX, px);
+    const prevY = safeCoordOr(proj.prevY, py);
     const isOverPen = Number.isFinite(proj.piercedCount) && proj.piercedCount > 0;
     const dx = px - prevX;
     const dy = py - prevY;
     const angle = Math.hypot(dx, dy) > 1e-3 ? Math.atan2(dy, dx) : -Math.PI / 2;
-    const r = Math.max(2.5, finiteOr(proj.radius, 4));
+    const r = Math.max(2.5, proj.radius);
     const isLance = proj.weaponId === 'pierce_lance';
     const streakWidth = isOverPen ? r * 1.35 : isLance ? r * 0.95 : r * 1.15;
 
@@ -4543,16 +4751,25 @@ function drawProjectiles(
 
   // Pass 2: ALL colored foreground tracer streaks & weapon-differentiated heads
   for (let i = 0; i < projectiles.length; i += 1) {
-    const proj = projectiles[i]!;
-    const px = finiteOr(proj.x, 0);
-    const py = finiteOr(proj.y, 0);
-    const prevX = finiteOr(proj.prevX, px);
-    const prevY = finiteOr(proj.prevY, py);
+    const proj = projectiles[i];
+    if (
+      !isPlainRecord(proj) ||
+      !isSafeCanvasCoord(proj.x) ||
+      !isSafeCanvasCoord(proj.y) ||
+      !isSafeCanvasRadius(proj.radius)
+    ) {
+      continue;
+    }
+    const px = proj.x;
+    const py = proj.y;
+    const prevX = safeCoordOr(proj.prevX, px);
+    const prevY = safeCoordOr(proj.prevY, py);
     const isOverPen = Number.isFinite(proj.piercedCount) && proj.piercedCount > 0;
+    const isCrit = proj.isCrit === true;
     const dx = px - prevX;
     const dy = py - prevY;
     const angle = Math.hypot(dx, dy) > 1e-3 ? Math.atan2(dy, dx) : -Math.PI / 2;
-    const r = Math.max(2.5, finiteOr(proj.radius, 4));
+    const r = Math.max(2.5, proj.radius);
     const isLance = proj.weaponId === 'pierce_lance';
     const useOverPenStreak = isOverPen || isLance;
     const streakWidth = isOverPen ? r * 1.35 : isLance ? r * 0.95 : r * 1.15;
@@ -4613,14 +4830,14 @@ function drawProjectiles(
       ctx.lineTo(-r * 1.0, 0);
       ctx.lineTo(-r * 1.6, -r * 0.65);
       ctx.closePath();
-      ctx.fillStyle = proj.isCrit ? colors.projCrit : colors.projCore;
-      ctx.globalAlpha = proj.isCrit ? critAlpha : coreAlpha;
+      ctx.fillStyle = isCrit ? colors.projCrit : colors.projCore;
+      ctx.globalAlpha = isCrit ? critAlpha : coreAlpha;
       ctx.fill();
     } else {
       ctx.beginPath();
       ctx.ellipse(0, 0, r * 1.9, r * 0.82, 0, 0, Math.PI * 2);
-      ctx.fillStyle = proj.isCrit ? colors.projCrit : colors.projCore;
-      ctx.globalAlpha = proj.isCrit ? critAlpha : coreAlpha;
+      ctx.fillStyle = isCrit ? colors.projCrit : colors.projCore;
+      ctx.globalAlpha = isCrit ? critAlpha : coreAlpha;
       ctx.fill();
     }
     ctx.restore();
@@ -4677,7 +4894,7 @@ function drawBackParticles(
   flashIntensity: number,
   strobeGate: CanvasStrobeGate,
 ): void {
-  if (particles.length === 0) {
+  if (particles.length === 0 || !hasVisibleBackParticles(particles)) {
     return;
   }
   const safeFlashIntensity = resolveSafeFlashIntensity(true, flashIntensity);
@@ -4697,9 +4914,12 @@ function drawBackParticles(
 
   // Pass 1: Bright-only #0D1015 dark backings strictly before ANY back-particle foreground so overlaps never slice prior cores
   for (let i = 0; i < particles.length; i += 1) {
-    const p = particles[i]!;
+    const p = particles[i];
+    if (!p || !isSafeBackParticle(p)) {
+      continue;
+    }
+    const fade = clamp01(p.alpha);
     if (p.kind === 'overpen_trail') {
-      const fade = clamp01(p.alpha);
       if (fade <= 0 || !(i < scratchCap && scratch[i] === 1)) {
         continue;
       }
@@ -4717,12 +4937,11 @@ function drawBackParticles(
         safeFlashIntensity,
       );
     } else if (p.kind === 'ash_ring') {
-      const fade = clamp01(p.alpha);
       if (fade <= 0 || !(i < scratchCap && scratch[i] === 1)) {
         continue;
       }
       const outerR = Math.max(1, p.size);
-      const outerW = Math.max(1.5, 4 * p.alpha);
+      const outerW = Math.max(1.5, 4 * fade);
       const bkHalfW = (outerW + CANVAS_DARK_BACKING_WIDTH_PAD_PX) * 0.5;
       const bkOuterR = outerR + bkHalfW;
       const bkInnerR = outerR - bkHalfW;
@@ -4738,7 +4957,7 @@ function drawBackParticles(
       ctx.fill();
 
       const innerR = Math.max(1, p.size * 0.72);
-      const innerW = Math.max(1, 2 * p.alpha);
+      const innerW = Math.max(1, 2 * fade);
       const innerBkHalfW = (innerW + CANVAS_DARK_BACKING_WIDTH_PAD_PX) * 0.5;
       const innerBkOuterR = innerR + innerBkHalfW;
       const innerBkInnerR = innerR - innerBkHalfW;
@@ -4755,17 +4974,20 @@ function drawBackParticles(
 
   // Pass 2: All back-particle foregrounds (bright backed in Pass 1; throttled !isBright strictly unbacked so concurrent |ΔL| < 0.02)
   for (let i = 0; i < particles.length; i += 1) {
-    const p = particles[i]!;
+    const p = particles[i];
+    if (!p || !isSafeBackParticle(p)) {
+      continue;
+    }
+    const fade = clamp01(p.alpha);
+    if (fade <= 0) {
+      continue;
+    }
     if (p.kind === 'overpen_trail') {
-      const fade = clamp01(p.alpha);
-      if (fade <= 0) {
-        continue;
-      }
       const isBright = i < scratchCap && scratch[i] === 1;
       const coreW = Math.max(1.2, p.size * overPenCoreWidthScale);
       const haloW = p.size * 2.6;
       if (isBright && safeFlashIntensity > 0) {
-        ctx.globalAlpha = clamp01(p.alpha * 0.4 * safeFlashIntensity);
+        ctx.globalAlpha = clamp01(fade * 0.4 * safeFlashIntensity);
         ctx.strokeStyle = PALETTE.projectile.overPen;
         ctx.lineWidth = haloW;
         ctx.beginPath();
@@ -4781,13 +5003,9 @@ function drawBackParticles(
       ctx.lineTo(p.x2, p.y2);
       ctx.stroke();
     } else if (p.kind === 'ash_ring') {
-      const fade = clamp01(p.alpha);
-      if (fade <= 0) {
-        continue;
-      }
       const isBright = i < scratchCap && scratch[i] === 1;
       const outerR = Math.max(1, p.size);
-      const outerW = Math.max(1.5, 4 * p.alpha);
+      const outerW = Math.max(1.5, 4 * fade);
       ctx.globalAlpha = fade * (isBright ? ashRingOuterAlphaScale : throttledAshRingOuterAlpha);
       ctx.strokeStyle = isBright
         ? resolveAshRingOuterColor(p.color, safeFlashIntensity, colors)
@@ -4798,8 +5016,12 @@ function drawBackParticles(
       ctx.stroke();
 
       ctx.globalAlpha = fade * (isBright ? ashRingInnerAlphaScale : throttledAshRingInnerAlpha);
-      ctx.strokeStyle = isBright ? colors.ashRingInner : p.strokeColor;
-      ctx.lineWidth = Math.max(1, 2 * p.alpha);
+      ctx.strokeStyle = isBright
+        ? colors.ashRingInner
+        : typeof p.strokeColor === 'string'
+          ? p.strokeColor
+          : MUTED_ASH_RING_INNER;
+      ctx.lineWidth = Math.max(1, 2 * fade);
       ctx.beginPath();
       ctx.arc(p.x, p.y, Math.max(1, p.size * 0.72), 0, Math.PI * 2);
       ctx.stroke();
@@ -4820,10 +5042,13 @@ function drawFrontParticles(
   }
   const safeFlashIntensity = resolveSafeFlashIntensity(true, flashIntensity);
   const colors = syncFlashPaletteCache(safeFlashIntensity);
+  const scratch = particleBrightScratch;
+  if (!hasVisibleFrontParticles(particles, safeFlashIntensity, scratch)) {
+    return;
+  }
+  const scratchCap = scratch.length;
   const sparkCoreAlphaScale = 0.68 + 0.32 * safeFlashIntensity;
   const sparkHaloAlphaScale = 0.65 * safeFlashIntensity;
-  const scratch = particleBrightScratch;
-  const scratchCap = scratch.length;
   const throttledShellShardAlpha = strobeGate.throttledShellShardAlpha;
   const throttledHitSparkAlpha = strobeGate.throttledHitSparkAlpha;
 
@@ -4832,12 +5057,16 @@ function drawFrontParticles(
 
   // Pass 1: Bright-only #0D1015 dark backings strictly before ANY front-particle foreground so overlaps never slice prior cores
   for (let i = 0; i < particles.length; i += 1) {
-    const p = particles[i]!;
+    const p = particles[i];
+    if (!p || !isSafeFrontParticleGeometry(p)) {
+      continue;
+    }
+    const fade = clamp01(p.alpha);
     if (p.kind === 'muzzle_flash') {
       if (safeFlashIntensity <= 0) {
         continue;
       }
-      const muzzleAlpha = clamp01(p.alpha * safeFlashIntensity);
+      const muzzleAlpha = clamp01(fade * safeFlashIntensity);
       if (muzzleAlpha <= 0 || !(i < scratchCap && scratch[i] === 1)) {
         continue;
       }
@@ -4856,18 +5085,16 @@ function drawFrontParticles(
       ctx.stroke();
       ctx.restore();
     } else if (p.kind === 'hit_spark') {
-      const fade = clamp01(p.alpha);
       if (fade <= 0 || !(i < scratchCap && scratch[i] === 1)) {
         continue;
       }
-      const len = Math.max(5, p.length * (0.55 + 0.45 * p.alpha));
+      const len = Math.max(5, p.length * (0.55 + 0.45 * fade));
       const tx = p.x - Math.cos(p.angle) * len;
       const ty = p.y - Math.sin(p.angle) * len;
       const coreW = Math.max(1, p.size);
       const haloW = coreW + 1.1;
       strokeSmoothLineDarkBacking(ctx, tx, ty, p.x, p.y, coreW, haloW, fade, safeFlashIntensity);
     } else if (p.kind === 'shell_shard') {
-      const fade = clamp01(p.alpha);
       if (fade <= 0 || !(i < scratchCap && scratch[i] === 1)) {
         continue;
       }
@@ -4893,12 +5120,19 @@ function drawFrontParticles(
   // Pass 2: All front-particle foregrounds (preserving muzzle_flash visibility, <= 8 throttled hit_spark cap & shell_shard round join on bright)
   let throttledHitSparkCount = 0;
   for (let i = 0; i < particles.length; i += 1) {
-    const p = particles[i]!;
+    const p = particles[i];
+    if (!p || !isSafeFrontParticleGeometry(p)) {
+      continue;
+    }
+    const fade = clamp01(p.alpha);
+    if (fade <= 0) {
+      continue;
+    }
     if (p.kind === 'muzzle_flash') {
       if (safeFlashIntensity <= 0) {
         continue;
       }
-      const muzzleAlpha = clamp01(p.alpha * safeFlashIntensity);
+      const muzzleAlpha = clamp01(fade * safeFlashIntensity);
       if (muzzleAlpha <= 0 || !(i < scratchCap && scratch[i] === 1)) {
         continue;
       }
@@ -4913,11 +5147,11 @@ function drawFrontParticles(
       ctx.lineTo(0, p.size * 0.52);
       ctx.closePath();
       ctx.globalAlpha = muzzleAlpha;
-      ctx.fillStyle = p.strokeColor;
+      ctx.fillStyle = typeof p.strokeColor === 'string' ? p.strokeColor : PALETTE.projectile.ember;
       ctx.fill();
 
       // White-hot inner core
-      ctx.fillStyle = p.color;
+      ctx.fillStyle = typeof p.color === 'string' ? p.color : PALETTE.projectile.core;
       ctx.beginPath();
       ctx.moveTo(0, -p.size * 0.28);
       ctx.lineTo(p.length * 0.65, 0);
@@ -4926,10 +5160,6 @@ function drawFrontParticles(
       ctx.fill();
       ctx.restore();
     } else if (p.kind === 'hit_spark') {
-      const fade = clamp01(p.alpha);
-      if (fade <= 0) {
-        continue;
-      }
       const isBright = i < scratchCap && scratch[i] === 1;
       if (!isBright) {
         if (throttledHitSparkCount >= MAX_THROTTLED_HIT_SPARK_STROKES_PER_FRAME) {
@@ -4937,14 +5167,15 @@ function drawFrontParticles(
         }
         throttledHitSparkCount += 1;
       }
-      const len = Math.max(5, p.length * (0.55 + 0.45 * p.alpha));
+      const len = Math.max(5, p.length * (0.55 + 0.45 * fade));
       const tx = p.x - Math.cos(p.angle) * len;
       const ty = p.y - Math.sin(p.angle) * len;
       const coreW = Math.max(1, p.size);
       const haloW = coreW + 1.1;
       if (isBright && safeFlashIntensity > 0) {
-        ctx.globalAlpha = clamp01(p.alpha * sparkHaloAlphaScale);
-        ctx.strokeStyle = p.strokeColor;
+        ctx.globalAlpha = clamp01(fade * sparkHaloAlphaScale);
+        ctx.strokeStyle =
+          typeof p.strokeColor === 'string' ? p.strokeColor : PALETTE.projectile.ember;
         ctx.lineWidth = haloW;
         ctx.beginPath();
         ctx.moveTo(tx, ty);
@@ -4962,10 +5193,6 @@ function drawFrontParticles(
       ctx.lineTo(p.x, p.y);
       ctx.stroke();
     } else if (p.kind === 'shell_shard') {
-      const fade = clamp01(p.alpha);
-      if (fade <= 0) {
-        continue;
-      }
       const isBright = i < scratchCap && scratch[i] === 1;
       const s = Math.max(1.5, p.size);
       ctx.save();
@@ -4983,7 +5210,7 @@ function drawFrontParticles(
       // Share particleBurstOpenedThisFrame with ash_ring; bright rim scales Flash 0%..100% via resolveAshRingOuterColor (#B5A692 L=0.3917 -> #D9CBB5);
       // throttled (!isBright) stays strictly unbacked with muted rim #B5A692 and frame budget min(0.05, 0.20/N) so Boss 6x & multi-kill 12x..80x |ΔL| <= 0.076 < 0.09
       ctx.globalAlpha = fade * (isBright ? 1 : throttledShellShardAlpha);
-      ctx.fillStyle = p.color;
+      ctx.fillStyle = typeof p.color === 'string' ? p.color : PALETTE.enemies.crawler.shell;
       ctx.strokeStyle = isBright
         ? resolveAshRingOuterColor(p.strokeColor, safeFlashIntensity, colors)
         : MUTED_ASH_RING_OUTER;
@@ -5029,7 +5256,13 @@ function drawCanvasCritImpactSlashBacking(
   drawY: number,
   slashAlpha: number,
 ): void {
-  if (slashAlpha <= 0.01) {
+  if (
+    slashAlpha <= 0.01 ||
+    !isSafeCanvasCoord(ox) ||
+    !isSafeCanvasCoord(oy) ||
+    !isSafeCanvasCoord(drawX) ||
+    !isSafeCanvasCoord(drawY)
+  ) {
     return;
   }
   const gdx = drawX - ox;
@@ -5076,7 +5309,13 @@ function drawCanvasCritImpactSlashForeground(
   isBright = true,
   throttledAlpha = THROTTLED_CRIT_SLASH_ALPHA,
 ): void {
-  if (slashAlpha <= 0.01) {
+  if (
+    slashAlpha <= 0.01 ||
+    !isSafeCanvasCoord(ox) ||
+    !isSafeCanvasCoord(oy) ||
+    !isSafeCanvasCoord(drawX) ||
+    !isSafeCanvasCoord(drawY)
+  ) {
     return;
   }
   const gdx = drawX - ox;
@@ -5167,13 +5406,14 @@ function clampDamageNumberX(
   road: RenderRoadBounds,
   roadMidX: number,
 ): number {
-  const boxW = Math.max(46, finiteOr(item.boxWidth, 46));
+  const rawBoxW = isSafeCanvasRadius(item.boxWidth) ? item.boxWidth : 46;
+  const boxW = Math.max(46, rawBoxW);
   const padX = Math.max(36, boxW * 0.5 + 4);
   const rawMinX = road.left + padX;
   const rawMaxX = road.right - padX;
   const minX = rawMinX <= rawMaxX ? rawMinX : roadMidX;
   const maxX = rawMinX <= rawMaxX ? rawMaxX : roadMidX;
-  return clamp(finiteOr(item.x, minX), minX, maxX);
+  return clamp(safeCoordOr(item.x, minX), minX, maxX);
 }
 
 function clampDamageNumberY(
@@ -5182,7 +5422,8 @@ function clampDamageNumberY(
   roadHeight: number,
   roadMidY: number,
 ): number {
-  const boxH = Math.max(24, finiteOr(item.boxHeight, 36));
+  const rawBoxH = isSafeCanvasRadius(item.boxHeight) ? item.boxHeight : 36;
+  const boxH = Math.max(24, rawBoxH);
   const padY = Math.min(Math.max(24, boxH * 0.5 + 4), roadHeight * 0.25);
   const critTopPad = item.tier === 'crit' ? 18 : 0;
   const topPadY = Math.min(Math.max(24, boxH * 0.5 + 4) + critTopPad, roadHeight * 0.25);
@@ -5190,7 +5431,25 @@ function clampDamageNumberY(
   const rawMaxY = road.bottom - padY;
   const minY = rawMinY <= rawMaxY ? rawMinY : roadMidY;
   const maxY = rawMinY <= rawMaxY ? rawMaxY : roadMidY;
-  return clamp(finiteOr(item.y, minY), minY, maxY);
+  return clamp(safeCoordOr(item.y, minY), minY, maxY);
+}
+
+function isSafePendingSlash(slash: PendingImpactSlash | null | undefined): slash is PendingImpactSlash {
+  return (
+    isPlainRecord(slash) &&
+    isSafeCanvasCoord(slash.originX) &&
+    isSafeCanvasCoord(slash.originY) &&
+    isSafeCanvasCoord(slash.targetX) &&
+    isSafeCanvasCoord(slash.targetY)
+  );
+}
+
+function isSafeDamageItemCoords(item: DamageNumberItem | null | undefined): item is DamageNumberItem {
+  return (
+    isPlainRecord(item) &&
+    isSafeCanvasCoord(item.x) &&
+    isSafeCanvasCoord(item.y)
+  );
 }
 
 function drawDamageNumbers(
@@ -5227,8 +5486,11 @@ function drawDamageNumbers(
 
   // Pool-wide crit impact X-slash Pass 1: paint ALL bright #0E1116 dark backings across BOTH pendingSlashes AND active crit items strictly BEFORE ANY slash foreground
   for (let s = 0; s < pendingSlashes.length; s += 1) {
-    const slash = pendingSlashes[s]!;
-    const slashAlpha = clamp01(finiteOr(slash.alpha, 1));
+    const slash = pendingSlashes[s];
+    if (!isSafePendingSlash(slash)) {
+      continue;
+    }
+    const slashAlpha = safeBoundedUnitOr(slash.alpha, 1);
     if (slashAlpha <= 0.01) {
       continue;
     }
@@ -5243,21 +5505,21 @@ function drawDamageNumbers(
     }
     drawCanvasCritImpactSlashBacking(
       ctx,
-      finiteOr(slash.originX, roadMidX),
-      finiteOr(slash.originY, roadMidY),
-      finiteOr(slash.targetX, roadMidX),
-      finiteOr(slash.targetY, roadMidY),
+      slash.originX,
+      slash.originY,
+      slash.targetX,
+      slash.targetY,
       slashAlpha,
     );
   }
 
   for (let idx = 0; idx < items.length; idx += 1) {
-    const item = items[idx]!;
-    if (item.tier !== 'crit') {
+    const item = items[idx];
+    if (!isSafeDamageItemCoords(item) || item.tier !== 'crit') {
       continue;
     }
-    const drawAlpha = clamp01(finiteOr(item.alpha, 1));
-    const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * drawAlpha;
+    const drawAlpha = safeBoundedUnitOr(item.alpha, 1);
+    const slashAlpha = safeBoundedUnitOr(item.slashAlpha, 0) * drawAlpha;
     if (slashAlpha <= 0.01) {
       continue;
     }
@@ -5272,15 +5534,18 @@ function drawDamageNumbers(
     }
     const drawX = clampDamageNumberX(item, road, roadMidX);
     const drawY = clampDamageNumberY(item, road, roadHeight, roadMidY);
-    const ox = finiteOr(item.originX, drawX);
-    const oy = finiteOr(item.originY, drawY);
+    const ox = safeCoordOr(item.originX, drawX);
+    const oy = safeCoordOr(item.originY, drawY);
     drawCanvasCritImpactSlashBacking(ctx, ox, oy, drawX, drawY, slashAlpha);
   }
 
   // Pool-wide crit impact X-slash Pass 2: paint ALL foreground strokes (bright & unbacked throttled) strictly AFTER all backings and BEFORE DAMAGE_TIER_PASS_ORDER
   for (let s = 0; s < pendingSlashes.length; s += 1) {
-    const slash = pendingSlashes[s]!;
-    const slashAlpha = clamp01(finiteOr(slash.alpha, 1));
+    const slash = pendingSlashes[s];
+    if (!isSafePendingSlash(slash)) {
+      continue;
+    }
+    const slashAlpha = safeBoundedUnitOr(slash.alpha, 1);
     if (slashAlpha <= 0.01) {
       continue;
     }
@@ -5292,10 +5557,10 @@ function drawDamageNumbers(
           : strobeGate.resolveCritSlashBright(slash.id);
     drawCanvasCritImpactSlashForeground(
       ctx,
-      finiteOr(slash.originX, roadMidX),
-      finiteOr(slash.originY, roadMidY),
-      finiteOr(slash.targetX, roadMidX),
-      finiteOr(slash.targetY, roadMidY),
+      slash.originX,
+      slash.originY,
+      slash.targetX,
+      slash.targetY,
       slashAlpha,
       flashIntensity,
       isBright,
@@ -5304,19 +5569,19 @@ function drawDamageNumbers(
   }
 
   for (let idx = 0; idx < items.length; idx += 1) {
-    const item = items[idx]!;
-    if (item.tier !== 'crit') {
+    const item = items[idx];
+    if (!isSafeDamageItemCoords(item) || item.tier !== 'crit') {
       continue;
     }
-    const drawAlpha = clamp01(finiteOr(item.alpha, 1));
-    const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * drawAlpha;
+    const drawAlpha = safeBoundedUnitOr(item.alpha, 1);
+    const slashAlpha = safeBoundedUnitOr(item.slashAlpha, 0) * drawAlpha;
     if (slashAlpha <= 0.01) {
       continue;
     }
     const drawX = clampDamageNumberX(item, road, roadMidX);
     const drawY = clampDamageNumberY(item, road, roadHeight, roadMidY);
-    const ox = finiteOr(item.originX, drawX);
-    const oy = finiteOr(item.originY, drawY);
+    const ox = safeCoordOr(item.originX, drawX);
+    const oy = safeCoordOr(item.originY, drawY);
     const isBright =
       strobeGate === undefined
         ? true
@@ -5339,16 +5604,33 @@ function drawDamageNumbers(
   for (let pass = 0; pass < DAMAGE_TIER_PASS_ORDER.length; pass += 1) {
     const passTier = DAMAGE_TIER_PASS_ORDER[pass]!;
     for (let idx = 0; idx < items.length; idx += 1) {
-      const item = items[idx]!;
-      if (item.tier !== passTier) {
+      const item = items[idx];
+      if (!isSafeDamageItemCoords(item) || item.tier !== passTier) {
         continue;
       }
-    const drawX = clampDamageNumberX(item, road, roadMidX);
-    const drawY = clampDamageNumberY(item, road, roadHeight, roadMidY);
-    const drawScale = Math.min(2.5, Math.max(0.5, finiteOr(item.scale, 1)));
-    const drawAlpha = clamp01(finiteOr(item.alpha, 1));
-    const drawTilt = finiteOr(item.tiltRad, 0);
-    const fontSizePx = Math.min(48, Math.max(8, Math.round(finiteOr(item.fontSizePx, 26))));
+      const itemText = typeof item.text === 'string' ? item.text : '';
+      const itemColor = typeof item.color === 'string' ? item.color : PALETTE.damageNumber.normal;
+      const itemStrokeColor =
+        typeof item.strokeColor === 'string' ? item.strokeColor : PALETTE.damageNumber.stroke;
+      const drawX = clampDamageNumberX(item, road, roadMidX);
+      const drawY = clampDamageNumberY(item, road, roadHeight, roadMidY);
+      const drawScale = Math.min(
+        2.5,
+        Math.max(0.5, Number.isFinite(item.scale) && item.scale <= MAX_CANVAS_RADIUS ? item.scale : 1),
+      );
+      const drawAlpha = safeBoundedUnitOr(item.alpha, 1);
+      const drawTilt = isSafeCanvasAngle(item.tiltRad) ? item.tiltRad : 0;
+      const fontSizePx = Math.min(
+        48,
+        Math.max(
+          8,
+          Math.round(
+            Number.isFinite(item.fontSizePx) && item.fontSizePx <= MAX_CANVAS_RADIUS
+              ? item.fontSizePx
+              : 26,
+          ),
+        ),
+      );
 
     // Apply cached tier font BEFORE per-item ctx.save() so Canvas2D restore() retains it across same-tier popups
     if (item.tier === 'armored') {
@@ -5374,7 +5656,7 @@ function drawDamageNumbers(
     ctx.globalAlpha = drawAlpha;
 
     if (item.tier === 'crit') {
-      const plateW = Math.max(58, item.text.length * fontSizePx * 0.68 + 20);
+      const plateW = Math.max(58, itemText.length * fontSizePx * 0.68 + 20);
       const plateH = Math.max(30, fontSizePx + 4);
       const halfW = plateW * 0.5;
       const halfH = plateH * 0.5;
@@ -5484,16 +5766,16 @@ function drawDamageNumbers(
       ctx.font = getDamageNumberFont(900, fontSizePx);
       ctx.lineWidth = 6.5;
       ctx.strokeStyle = PALETTE.damageNumber.critShadow;
-      ctx.strokeText(item.text, 2, 3.5);
+      ctx.strokeText(itemText, 2, 3.5);
 
       ctx.lineWidth = 5.8;
-      ctx.strokeStyle = item.strokeColor;
-      ctx.strokeText(item.text, 2, 1);
+      ctx.strokeStyle = itemStrokeColor;
+      ctx.strokeText(itemText, 2, 1);
 
-      ctx.fillStyle = item.color;
-      ctx.fillText(item.text, 2, 1);
+      ctx.fillStyle = itemColor;
+      ctx.fillText(itemText, 2, 1);
     } else if (item.tier === 'armored') {
-      const numHalfW = Math.max(12, item.text.length * fontSizePx * 0.31);
+      const numHalfW = Math.max(12, itemText.length * fontSizePx * 0.31);
       const baseX = -(numHalfW + 6);
       const slashH = 6.8;
       const slashSkew = 2.6;
@@ -5522,14 +5804,14 @@ function drawDamageNumbers(
       ctx.globalAlpha = drawAlpha;
       ctx.lineWidth = 5.4;
       ctx.strokeStyle = PALETTE.damageNumber.stroke;
-      ctx.strokeText(item.text, 4, 2);
+      ctx.strokeText(itemText, 4, 2);
 
       ctx.lineWidth = 5;
-      ctx.strokeStyle = item.strokeColor;
-      ctx.strokeText(item.text, 4, 0);
+      ctx.strokeStyle = itemStrokeColor;
+      ctx.strokeText(itemText, 4, 0);
 
-      ctx.fillStyle = item.color;
-      ctx.fillText(item.text, 4, 0);
+      ctx.fillStyle = itemColor;
+      ctx.fillText(itemText, 4, 0);
     } else {
       // Normal hit: first 100ms crisp 2px warm bone-white short baseline (gated by >= 340ms bright refractory cooldown)
       if (Number.isFinite(item.ageMs) && item.ageMs >= 0 && item.ageMs < 100) {
@@ -5541,7 +5823,7 @@ function drawDamageNumbers(
               : idx < itemScratchCap
                 ? ITEM_BRIGHT_SCRATCH[idx] === 1
                 : strobeGate.resolveNormalBaselineBright(item.id);
-          const halfLineW = Math.max(10, item.text.length * fontSizePx * 0.25);
+          const halfLineW = Math.max(10, itemText.length * fontSizePx * 0.25);
           const lineY = fontSizePx * 0.54;
           ctx.save();
           if (isBright) {
@@ -5575,11 +5857,11 @@ function drawDamageNumbers(
       }
 
       ctx.lineWidth = 4.6;
-      ctx.strokeStyle = item.strokeColor;
-      ctx.strokeText(item.text, 0, 0);
+      ctx.strokeStyle = itemStrokeColor;
+      ctx.strokeText(itemText, 0, 0);
 
-      ctx.fillStyle = item.color;
-      ctx.fillText(item.text, 0, 0);
+      ctx.fillStyle = itemColor;
+      ctx.fillText(itemText, 0, 0);
     }
 
       ctx.restore();
@@ -5622,7 +5904,8 @@ function drawMinimalHud(
   ctx.textBaseline = 'top';
 
   // Left shoulder panel: turret HP & heat compact readout (strictly never enters vertical road zone)
-  if (drawLeft) {
+  const turret = isPlainRecord(snapshot.turret) ? snapshot.turret : null;
+  if (drawLeft && turret !== null) {
     traceRoundedRect(ctx, pad, pad, leftW, 68, 4);
     ctx.fillStyle = PALETTE.hud.panelBg;
     ctx.fill();
@@ -5630,17 +5913,17 @@ function drawMinimalHud(
     ctx.lineWidth = 1.2;
     ctx.stroke();
 
-    const safeHp = finiteOr(snapshot.turret.hp, 0);
-    const safeMaxHp = finiteOr(snapshot.turret.maxHp, 0);
-    const safeHeat = finiteOr(snapshot.turret.heat, 0);
-    const safeMaxHeat = finiteOr(snapshot.turret.maxHeat, 0);
+    const safeHp = finiteOr(turret.hp, 0);
+    const safeMaxHp = finiteOr(turret.maxHp, 0);
+    const safeHeat = finiteOr(turret.heat, 0);
+    const safeMaxHeat = finiteOr(turret.maxHeat, 0);
     const hpRatio = safeMaxHp > 0 ? clamp01(safeHp / safeMaxHp) : 0;
     const heatRatio = safeMaxHeat > 0 ? clamp01(safeHeat / safeMaxHeat) : 0;
     const barX = pad + 40;
     const barW = Math.max(24, leftW - 50);
     const labelMaxW = barX - (pad + 10) - 4;
 
-    const isOverheated = snapshot.turret.overheated;
+    const isOverheated = turret.overheated === true;
     const hpLabelY = isOverheated ? pad + 6 : pad + 13;
     const hpBarY = isOverheated ? pad + 7 : pad + 15;
     const heatLabelY = isOverheated ? pad + 26 : pad + 40;
@@ -5692,17 +5975,34 @@ function drawMinimalHud(
     ctx.lineWidth = 1.2;
     ctx.stroke();
 
-    const safeTide = Math.max(0, Math.round(finiteOr(snapshot.tide, 0)));
-    const safeTotalTides = Math.max(0, Math.round(finiteOr(snapshot.totalTides, 0)));
-    const safeKills = Math.max(0, Math.round(finiteOr(snapshot.kills, 0)));
-    const hitstopFrozen = pipeline.hitstop.isFrozen;
+    const safeTide =
+      Number.isFinite(snapshot.tide) && snapshot.tide >= 0 && snapshot.tide <= MAX_CANVAS_COORD
+        ? Math.round(snapshot.tide)
+        : 0;
+    const safeTotalTides =
+      Number.isFinite(snapshot.totalTides) &&
+      snapshot.totalTides >= 0 &&
+      snapshot.totalTides <= MAX_CANVAS_COORD
+        ? Math.round(snapshot.totalTides)
+        : 0;
+    const safeKills =
+      Number.isFinite(snapshot.kills) && snapshot.kills >= 0 && snapshot.kills <= MAX_CANVAS_COORD
+        ? Math.round(snapshot.kills)
+        : 0;
+    const hitstop = isPlainRecord(pipeline.hitstop) ? pipeline.hitstop : null;
+    const hitstopFrozen = hitstop !== null && hitstop.isFrozen === true;
     const hitstopFitsBelow = !isHorizontal || pad + 74 + 14 + 4 <= road.top;
     const inlineHitstop = hitstopFrozen && !hitstopFitsBelow;
     const inlineRow1Hitstop = inlineHitstop && rightW >= 184;
     const isWideRight = rightW >= 164;
-    const safeHitstopMs = hitstopFrozen
-      ? Math.max(0, Math.round(finiteOr(pipeline.hitstop.remainingMs, 0)))
-      : 0;
+    const safeHitstopMs =
+      hitstopFrozen &&
+      hitstop !== null &&
+      Number.isFinite(hitstop.remainingMs) &&
+      hitstop.remainingMs >= 0 &&
+      hitstop.remainingMs <= MAX_CANVAS_COORD
+        ? Math.round(hitstop.remainingMs)
+        : 0;
 
     let progX: number;
     let progY: number;
@@ -5740,7 +6040,7 @@ function drawMinimalHud(
     ctx.fillStyle = PALETTE.road.void;
     ctx.fillRect(progX, progY, progW, 7);
     ctx.fillStyle = PALETTE.turret.trim;
-    ctx.fillRect(progX, progY, progW * clamp01(snapshot.tideProgress), 7);
+    ctx.fillRect(progX, progY, progW * safeBoundedUnitOr(snapshot.tideProgress, 0), 7);
     ctx.strokeStyle = PALETTE.hud.panelBorder;
     ctx.lineWidth = 1;
     strokeRectPath(ctx, progX, progY, progW, 7);
@@ -6145,8 +6445,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
         (this.trackedItemCount > 0 || this.trackedParticleCount > 0)
       ) {
         for (let i = 0; i < items.length; i += 1) {
-          const item = items[i]!;
-          if (!Number.isFinite(item.ageMs)) {
+          const item = items[i];
+          if (!isPlainRecord(item) || !Number.isFinite(item.ageMs)) {
             continue;
           }
           for (let j = 0; j < this.trackedItemCount; j += 1) {
@@ -6160,8 +6460,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
           }
         }
         for (let i = 0; i < particles.length; i += 1) {
-          const p = particles[i]!;
-          if (!Number.isFinite(p.ageMs)) {
+          const p = particles[i];
+          if (!isPlainRecord(p) || !Number.isFinite(p.ageMs)) {
             continue;
           }
           for (let j = 0; j < this.trackedParticleCount; j += 1) {
@@ -6271,20 +6571,28 @@ export class CanvasRenderer implements CanvasStrobeGate {
     }
 
     const itemTrackCap = this.trackedItemIds.length;
-    const nextItemCount = Math.min(items.length, itemTrackCap);
-    for (let i = 0; i < nextItemCount; i += 1) {
-      const item = items[i]!;
-      this.trackedItemIds[i] = item.id;
-      this.trackedItemAges[i] = Number.isFinite(item.ageMs) ? item.ageMs : 0;
+    let nextItemCount = 0;
+    for (let i = 0; i < items.length && nextItemCount < itemTrackCap; i += 1) {
+      const item = items[i];
+      if (!isPlainRecord(item) || !Number.isFinite(item.id)) {
+        continue;
+      }
+      this.trackedItemIds[nextItemCount] = item.id;
+      this.trackedItemAges[nextItemCount] = Number.isFinite(item.ageMs) ? item.ageMs : 0;
+      nextItemCount += 1;
     }
     this.trackedItemCount = nextItemCount;
 
     const particleTrackCap = this.trackedParticleIds.length;
-    const nextParticleCount = Math.min(particles.length, particleTrackCap);
-    for (let i = 0; i < nextParticleCount; i += 1) {
-      const p = particles[i]!;
-      this.trackedParticleIds[i] = p.id;
-      this.trackedParticleAges[i] = Number.isFinite(p.ageMs) ? p.ageMs : 0;
+    let nextParticleCount = 0;
+    for (let i = 0; i < particles.length && nextParticleCount < particleTrackCap; i += 1) {
+      const p = particles[i];
+      if (!isPlainRecord(p) || !Number.isFinite(p.id)) {
+        continue;
+      }
+      this.trackedParticleIds[nextParticleCount] = p.id;
+      this.trackedParticleAges[nextParticleCount] = Number.isFinite(p.ageMs) ? p.ageMs : 0;
+      nextParticleCount += 1;
     }
     this.trackedParticleCount = nextParticleCount;
   }
@@ -6293,6 +6601,9 @@ export class CanvasRenderer implements CanvasStrobeGate {
     this.pendingUnanchoredOwnBurst = false;
     this.pendingUnanchoredOwnBurstGen = -1;
     const hitFlash = pipeline.hitFlash;
+    if (!isPlainRecord(hitFlash)) {
+      return;
+    }
     const isGlobalBurstLocked = hitFlash.isGlobalBurstLocked === true;
     const coBurstFloorMs = CANVAS_BRIGHT_COOLDOWN_MS - SAME_FRAME_STEP_COBURST_MAX_MS;
     const ownRemainingMs =
@@ -6367,20 +6678,32 @@ export class CanvasRenderer implements CanvasStrobeGate {
     this._throttledSuppressedFlashCount = 0;
 
     let hasUnsuppressedEnemyFlash = false;
-    for (let e = 0; e < enemies.length; e += 1) {
-      const enemy = enemies[e]!;
-      const flash = pipeline.hitFlash.getFlashState(
-        enemy.id,
-        hitFlashA11y,
-        CANVAS_FLASH_SCRATCH,
-      );
-      if (flash.active) {
-        if (flash.suppressedStrobe === true) {
-          if (flash.alpha > 0.01 || flash.nonFlashCueAlpha > 0) {
-            this._throttledSuppressedFlashCount += 1;
+    const hasHitFlash =
+      isPlainRecord(pipeline.hitFlash) && typeof pipeline.hitFlash.getFlashState === 'function';
+    if (hasHitFlash) {
+      for (let e = 0; e < enemies.length; e += 1) {
+        const enemy = enemies[e];
+        if (
+          !isPlainRecord(enemy) ||
+          !isSafeCanvasCoord(enemy.x) ||
+          !isSafeCanvasCoord(enemy.y) ||
+          !isSafeCanvasRadius(enemy.radius)
+        ) {
+          continue;
+        }
+        const flash = pipeline.hitFlash.getFlashState(
+          enemy.id,
+          hitFlashA11y,
+          CANVAS_FLASH_SCRATCH,
+        );
+        if (flash.active) {
+          if (flash.suppressedStrobe === true) {
+            if (flash.alpha > 0.01 || flash.nonFlashCueAlpha > 0) {
+              this._throttledSuppressedFlashCount += 1;
+            }
+          } else if (flash.alpha > 0 || flash.nonFlashCueAlpha > 0) {
+            hasUnsuppressedEnemyFlash = true;
           }
-        } else if (flash.alpha > 0 || flash.nonFlashCueAlpha > 0) {
-          hasUnsuppressedEnemyFlash = true;
         }
       }
     }
@@ -6392,9 +6715,13 @@ export class CanvasRenderer implements CanvasStrobeGate {
 
     const particleScratch = ensureParticleBrightScratch(particles.length);
     for (let i = 0; i < particles.length; i += 1) {
-      const p = particles[i]!;
+      const p = particles[i];
+      if (!isPlainRecord(p)) {
+        particleScratch[i] = 0;
+        continue;
+      }
       if (p.kind === 'overpen_trail') {
-        if (clamp01(p.alpha) > 0) {
+        if (isSafeBackParticle(p)) {
           const isBright = this.resolveParticleBright(p.id);
           particleScratch[i] = isBright ? 1 : 0;
           if (!isBright) {
@@ -6410,7 +6737,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
           particleScratch[i] = 0;
         }
       } else if (p.kind === 'ash_ring') {
-        if (clamp01(p.alpha) > 0) {
+        if (isSafeBackParticle(p)) {
           const isBright = this.resolveParticleBright(p.id);
           particleScratch[i] = isBright ? 1 : 0;
           if (!isBright) {
@@ -6426,7 +6753,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
           particleScratch[i] = 0;
         }
       } else if (p.kind === 'muzzle_flash') {
-        if (safeFlash > 0 && clamp01(p.alpha * safeFlash) > 0) {
+        if (isSafeFrontParticleGeometry(p) && safeFlash > 0 && clamp01(p.alpha * safeFlash) > 0) {
           const isBright = this.resolveMuzzleFlashBright(p.id);
           particleScratch[i] = isBright ? 1 : 0;
         } else {
@@ -6439,7 +6766,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
           particleScratch[i] = 0;
         }
       } else if (p.kind === 'hit_spark') {
-        if (clamp01(p.alpha) > 0) {
+        if (isSafeFrontParticleGeometry(p)) {
           const isBright = this.resolveParticleBright(p.id);
           particleScratch[i] = isBright ? 1 : 0;
           if (!isBright) {
@@ -6455,7 +6782,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
           particleScratch[i] = 0;
         }
       } else if (p.kind === 'shell_shard') {
-        if (clamp01(p.alpha) > 0) {
+        if (isSafeFrontParticleGeometry(p)) {
           const isBright = this.resolveParticleBright(p.id);
           particleScratch[i] = isBright ? 1 : 0;
           if (!isBright) {
@@ -6470,14 +6797,22 @@ export class CanvasRenderer implements CanvasStrobeGate {
           );
           particleScratch[i] = 0;
         }
+      } else {
+        particleScratch[i] = 0;
       }
     }
 
     ensurePendingSlashBrightScratch(pendingSlashes.length);
     const pendingScratchCap = PENDING_SLASH_BRIGHT_SCRATCH.length;
     for (let s = 0; s < pendingSlashes.length; s += 1) {
-      const slash = pendingSlashes[s]!;
-      const slashAlpha = clamp01(finiteOr(slash.alpha, 1));
+      const slash = pendingSlashes[s];
+      if (!isSafePendingSlash(slash)) {
+        if (s < pendingScratchCap) {
+          PENDING_SLASH_BRIGHT_SCRATCH[s] = 0;
+        }
+        continue;
+      }
+      const slashAlpha = safeBoundedUnitOr(slash.alpha, 1);
       if (slashAlpha > 0.01) {
         const isBright = this.resolveCritSlashBright(slash.id);
         if (s < pendingScratchCap) {
@@ -6502,12 +6837,18 @@ export class CanvasRenderer implements CanvasStrobeGate {
     ensureItemBrightScratch(items.length);
     const itemScratchCap = ITEM_BRIGHT_SCRATCH.length;
     for (let idx = 0; idx < items.length; idx += 1) {
-      const item = items[idx]!;
+      const item = items[idx];
+      if (!isSafeDamageItemCoords(item)) {
+        if (idx < itemScratchCap) {
+          ITEM_BRIGHT_SCRATCH[idx] = 0;
+        }
+        continue;
+      }
       if (item.tier === 'normal') {
         const withinBaselineWindow =
           Number.isFinite(item.ageMs) && item.ageMs >= 0 && item.ageMs < 100;
         const baseAlpha = withinBaselineWindow
-          ? clamp01(1 - item.ageMs / 100) * clamp01(finiteOr(item.alpha, 1))
+          ? clamp01(1 - item.ageMs / 100) * safeBoundedUnitOr(item.alpha, 1)
           : 0;
         if (baseAlpha > 0.01) {
           const isBright = this.resolveNormalBaselineBright(item.id);
@@ -6530,7 +6871,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
         }
       } else if (item.tier === 'crit') {
         const slashAlpha =
-          clamp01(finiteOr(item.slashAlpha, 0)) * clamp01(finiteOr(item.alpha, 1));
+          safeBoundedUnitOr(item.slashAlpha, 0) * safeBoundedUnitOr(item.alpha, 1);
         if (slashAlpha > 0.01) {
           const isBright = this.resolveCritSlashBright(item.id);
           if (idx < itemScratchCap) {
@@ -6598,18 +6939,60 @@ export class CanvasRenderer implements CanvasStrobeGate {
     pipeline: FeedbackPipeline,
     options: RenderCanvasOptions = EMPTY_RENDER_OPTIONS,
   ): void {
-    const width = Math.max(1, Number.isFinite(snapshot.width) ? snapshot.width : 1280);
-    const height = Math.max(1, Number.isFinite(snapshot.height) ? snapshot.height : 720);
-    const road = sanitizeRoad(snapshot.road, width, height);
-    const showAimReticle = options.showAimReticle !== false;
-    const showEnemyBars = options.showEnemyBars !== false;
-    const showMinimalHud = options.showMinimalHud === true;
-    const reducedMotion =
-      options.reducedMotion === true || pipeline.accessibility.reducedMotion === true;
+    if (
+      !isPlainRecord(ctx) ||
+      typeof ctx.save !== 'function' ||
+      typeof ctx.restore !== 'function' ||
+      !isPlainRecord(snapshot) ||
+      !isPlainRecord(pipeline)
+    ) {
+      return;
+    }
 
-    const activeParticles = pipeline.particles.getActiveView();
-    const activeDamageNumbers = pipeline.damageNumbers.getActiveView();
-    const pendingCritSlashes = pipeline.damageNumbers.getPendingCritSlashesView();
+    const hasMalformedOptions = options !== undefined && !isPlainRecord(options);
+    const safeOptions: RenderCanvasOptions =
+      options === undefined || hasMalformedOptions ? EMPTY_RENDER_OPTIONS : options;
+    const rawA11y = pipeline.accessibility;
+    const hasValidA11y = isPlainRecord(rawA11y);
+    const failClosedA11y = !hasValidA11y || hasMalformedOptions;
+
+    const width = sanitizeViewportDim(snapshot.width, 1280);
+    const height = sanitizeViewportDim(snapshot.height, 720);
+    const road = sanitizeRoad(snapshot.road, width, height);
+    const turret = isPlainRecord(snapshot.turret) ? snapshot.turret : null;
+    const enemies = Array.isArray(snapshot.enemies) ? snapshot.enemies : EMPTY_ENEMIES;
+    const projectiles = Array.isArray(snapshot.projectiles)
+      ? snapshot.projectiles
+      : EMPTY_PROJECTILES;
+    const showAimReticle = safeOptions.showAimReticle !== false;
+    const showEnemyBars = safeOptions.showEnemyBars !== false;
+    const showMinimalHud = safeOptions.showMinimalHud === true;
+    const reducedMotion =
+      failClosedA11y ||
+      safeOptions.reducedMotion === true ||
+      rawA11y.reducedMotion === true;
+
+    const rawParticles =
+      isPlainRecord(pipeline.particles) && typeof pipeline.particles.getActiveView === 'function'
+        ? pipeline.particles.getActiveView()
+        : EMPTY_PARTICLES;
+    const activeParticles = Array.isArray(rawParticles) ? rawParticles : EMPTY_PARTICLES;
+    const rawDamageNumbers =
+      isPlainRecord(pipeline.damageNumbers) &&
+      typeof pipeline.damageNumbers.getActiveView === 'function'
+        ? pipeline.damageNumbers.getActiveView()
+        : EMPTY_DAMAGE_NUMBERS;
+    const activeDamageNumbers = Array.isArray(rawDamageNumbers)
+      ? rawDamageNumbers
+      : EMPTY_DAMAGE_NUMBERS;
+    const rawPendingSlashes =
+      isPlainRecord(pipeline.damageNumbers) &&
+      typeof pipeline.damageNumbers.getPendingCritSlashesView === 'function'
+        ? pipeline.damageNumbers.getPendingCritSlashesView()
+        : EMPTY_PENDING_SLASHES;
+    const pendingCritSlashes = Array.isArray(rawPendingSlashes)
+      ? rawPendingSlashes
+      : EMPTY_PENDING_SLASHES;
 
     const pipelineResetGen =
       typeof pipeline.resetGeneration === 'number' ? pipeline.resetGeneration : -1;
@@ -6639,22 +7022,23 @@ export class CanvasRenderer implements CanvasStrobeGate {
       this.muzzleFlashDecisionSeenGen.fill(0);
     }
 
-    this.advanceCooldowns(snapshot, activeDamageNumbers, activeParticles, options.dtMs);
+    this.advanceCooldowns(snapshot, activeDamageNumbers, activeParticles, safeOptions.dtMs);
     this.particleBurstOpenedThisFrame = false;
     this._globalBrightBurstOpenedThisFrame = false;
     this.shouldNotifyExternalBrightBurstThisFrame = false;
     this.syncHitFlashGateBeforeFrame(pipeline);
 
-    const effectiveFlashIntensity = resolveSafeFlashIntensity(
-      pipeline.accessibility.flashEnabled,
-      pipeline.accessibility.flashIntensity,
-    );
+    const effectiveFlashIntensity = failClosedA11y
+      ? 0
+      : resolveSafeFlashIntensity(rawA11y.flashEnabled, rawA11y.flashIntensity);
     const transientFlashIntensity = reducedMotion ? 0 : effectiveFlashIntensity;
-    const rawShakeIntensity = pipeline.accessibility.shakeIntensity;
+    const rawShakeIntensity = failClosedA11y ? Number.NaN : rawA11y.shakeIntensity;
     const hasInvalidShakeIntensity =
-      !Number.isFinite(rawShakeIntensity) || rawShakeIntensity < 0;
+      !Number.isFinite(rawShakeIntensity) ||
+      rawShakeIntensity < 0 ||
+      rawShakeIntensity > MAX_CANVAS_INTENSITY;
     const safeShakeIntensity = hasInvalidShakeIntensity ? 0 : clamp01(rawShakeIntensity);
-    const shakeEnabled = pipeline.accessibility.shakeEnabled === true;
+    const shakeEnabled = !failClosedA11y && rawA11y.shakeEnabled === true;
 
     CANVAS_HIT_FLASH_A11Y_SCRATCH.shakeEnabled = shakeEnabled;
     CANVAS_HIT_FLASH_A11Y_SCRATCH.shakeIntensity = safeShakeIntensity;
@@ -6663,7 +7047,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
     CANVAS_HIT_FLASH_A11Y_SCRATCH.reducedMotion = reducedMotion;
 
     this.prepareStrobeDecisionsAndBudgets(
-      snapshot.enemies,
+      enemies,
       pipeline,
       activeParticles,
       activeDamageNumbers,
@@ -6673,6 +7057,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
     );
     if (
       (this._globalBrightBurstOpenedThisFrame || this.shouldNotifyExternalBrightBurstThisFrame) &&
+      isPlainRecord(pipeline.hitFlash) &&
       typeof pipeline.hitFlash.notifyExternalBrightBurst === 'function'
     ) {
       pipeline.hitFlash.notifyExternalBrightBurst(this._globalBrightCooldownMs);
@@ -6691,27 +7076,33 @@ export class CanvasRenderer implements CanvasStrobeGate {
       snapshot.phase === 'upgrade' ||
       snapshot.phase === 'victory' ||
       snapshot.phase === 'defeat';
-    const shakeOverride = options.shakeOverride;
-    const hasShakeOverride = shakeOverride !== undefined && shakeOverride !== null;
+    const rawShakeOverride = safeOptions.shakeOverride;
+    const hasShakeOverride = isPlainRecord(rawShakeOverride);
     const suppressNormalShake = !shakeEnabled || safeShakeIntensity <= 0;
-    const respectShakeA11y = options.respectShakeAccessibility === true;
+    const respectShakeA11y = safeOptions.respectShakeAccessibility === true;
     const suppressOverrideByAccessibility = respectShakeA11y && suppressNormalShake;
     const overrideScale = hasShakeOverride
       ? respectShakeA11y || shakeEnabled || safeShakeIntensity > 0
         ? safeShakeIntensity
         : 1
       : 1;
+    const hitstopFrozen = isPlainRecord(pipeline.hitstop) && pipeline.hitstop.isFrozen === true;
     const suppressShake =
       suppressOverlayShake ||
-      pipeline.hitstop.isFrozen ||
+      hitstopFrozen ||
       reducedMotion ||
       hasInvalidShakeIntensity ||
       (hasShakeOverride ? suppressOverrideByAccessibility || overrideScale <= 0 : suppressNormalShake);
-    const rawShake = suppressShake
+    const hasScreenShake =
+      isPlainRecord(pipeline.screenShake) && typeof pipeline.screenShake.sample === 'function';
+    const sampledShake = suppressShake
       ? CANVAS_ZERO_SHAKE
       : hasShakeOverride
-        ? shakeOverride
-        : pipeline.screenShake.sample(pipeline.accessibility, CANVAS_SHAKE_SCRATCH);
+        ? rawShakeOverride
+        : hasScreenShake
+          ? pipeline.screenShake.sample(rawA11y, CANVAS_SHAKE_SCRATCH)
+          : CANVAS_ZERO_SHAKE;
+    const rawShake = isPlainRecord(sampledShake) ? sampledShake : CANVAS_ZERO_SHAKE;
     const maxShakeOffsetPx = hasShakeOverride
       ? CANVAS_SHAKE_OVERRIDE_MAX_OFFSET_PX
       : DEFAULT_FEEL_CONFIG.screenShake.heavyMaxOffsetPx;
@@ -6738,20 +7129,24 @@ export class CanvasRenderer implements CanvasStrobeGate {
       ctx.translate(-width * 0.5, -height * 0.5);
     }
 
-    drawRoadEnvironment(ctx, width, height, road, snapshot.turret);
-    drawAimSightline(ctx, snapshot.turret, maxSightLength);
+    drawRoadEnvironment(ctx, width, height, road, turret);
+    drawAimSightline(ctx, turret, maxSightLength);
     drawBackParticles(ctx, activeParticles, transientFlashIntensity, this);
 
-    drawEnemyGroundAuras(ctx, snapshot.enemies, road, snapshot.turret, effectiveFlashIntensity);
+    drawEnemyGroundAuras(ctx, enemies, road, turret, effectiveFlashIntensity);
 
-    const safeElapsedMs = finiteOr(snapshot.elapsedMs, 0);
+    const safeElapsedMs =
+      Number.isFinite(snapshot.elapsedMs) &&
+      Math.abs(snapshot.elapsedMs) <= MAX_SAFE_VISUAL_TIME_MS
+        ? snapshot.elapsedMs
+        : 0;
     const isHorizontalRoad = road.orientation === 'horizontal';
     const defenseLineY = isHorizontalRoad ? Number.NaN : snapshot.defenseLineY;
-    for (let i = 0; i < snapshot.enemies.length; i += 1) {
+    for (let i = 0; i < enemies.length; i += 1) {
       drawEnemy(
         ctx,
-        snapshot.enemies[i]!,
-        snapshot.turret,
+        enemies[i],
+        turret,
         pipeline,
         showEnemyBars,
         effectiveFlashIntensity,
@@ -6766,12 +7161,12 @@ export class CanvasRenderer implements CanvasStrobeGate {
       );
     }
 
-    drawTurret(ctx, snapshot.turret, reducedMotion ? 0 : pipeline.recoilOffset);
-    drawProjectiles(ctx, snapshot.projectiles, transientFlashIntensity);
+    drawTurret(ctx, turret, reducedMotion ? 0 : pipeline.recoilOffset);
+    drawProjectiles(ctx, projectiles, transientFlashIntensity);
     drawFrontParticles(ctx, activeParticles, transientFlashIntensity, this);
 
     if (showAimReticle) {
-      drawAimReticle(ctx, snapshot.turret, maxSightLength);
+      drawAimReticle(ctx, turret, maxSightLength);
     }
 
     // Damage numbers always render above enemies, flashes, projectiles, particles, and aim reticle
@@ -6798,7 +7193,9 @@ let pipelineCanvasRenderers = new WeakMap<FeedbackPipeline, CanvasRenderer>();
 
 export function resetCanvasRendererStrobeState(pipeline?: FeedbackPipeline): void {
   if (pipeline !== undefined) {
-    pipelineCanvasRenderers.get(pipeline)?.reset();
+    if (isPlainRecord(pipeline)) {
+      pipelineCanvasRenderers.get(pipeline)?.reset();
+    }
     return;
   }
   pipelineCanvasRenderers = new WeakMap<FeedbackPipeline, CanvasRenderer>();
@@ -6810,6 +7207,15 @@ export function renderBattleCanvas(
   pipeline: FeedbackPipeline,
   options: RenderCanvasOptions = EMPTY_RENDER_OPTIONS,
 ): void {
+  if (
+    !isPlainRecord(ctx) ||
+    typeof ctx.save !== 'function' ||
+    typeof ctx.restore !== 'function' ||
+    !isPlainRecord(snapshot) ||
+    !isPlainRecord(pipeline)
+  ) {
+    return;
+  }
   let renderer = pipelineCanvasRenderers.get(pipeline);
   if (renderer === undefined) {
     renderer = new CanvasRenderer();
