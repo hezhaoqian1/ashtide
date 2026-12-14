@@ -40,6 +40,8 @@ export interface CardOfferDistribution {
   readonly category: CardCategory;
   readonly powerBudget: number;
   readonly minTide: number;
+  readonly eligibleOffers: number;
+  readonly expectedOffers: number;
   readonly offerCount: number;
   readonly offerShare: number;
 }
@@ -124,10 +126,12 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
 
   const cardOfferCounts = new Map<string, number>();
   const cardEligibleOffers = new Map<string, number>();
+  const cardExpectedOffers = new Map<string, number>();
   const cardById = new Map<string, DraftableCardDef>();
   for (const card of auditCards) {
     cardOfferCounts.set(card.id, 0);
     cardEligibleOffers.set(card.id, 0);
+    cardExpectedOffers.set(card.id, 0);
     cardById.set(card.id, card);
   }
 
@@ -186,6 +190,13 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
         }
       }
 
+      const eligibleNow = filterEligibleCards(
+        auditCards,
+        turret.id,
+        tideNumber,
+        ownedStacks,
+        ownedExclusiveGroups,
+      );
       const offer = generateDraftOffer({
         cards: auditCards,
         turretId: turret.id,
@@ -197,13 +208,12 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
       });
 
       totalOffers += 1;
-      for (const card of auditCards) {
-        if (
-          tideNumber >= card.draftPolicy.minTide &&
-          card.draftPolicy.excludedTurrets?.includes(turret.id) !== true
-        ) {
-          cardEligibleOffers.set(card.id, (cardEligibleOffers.get(card.id) ?? 0) + 1);
-        }
+      // [Commit 6V / R70-5] Count true eligible-conditioned opportunities & draw-level uniform null expectation (eliminates both blocked-conflict denom inflation and pool-size Simpson's paradox)
+      const drawSlotShare =
+        eligibleNow.length > 0 ? Math.min(DEFAULT_OFFER_COUNT, eligibleNow.length) / eligibleNow.length : 0;
+      for (const card of eligibleNow) {
+        cardEligibleOffers.set(card.id, (cardEligibleOffers.get(card.id) ?? 0) + 1);
+        cardExpectedOffers.set(card.id, (cardExpectedOffers.get(card.id) ?? 0) + drawSlotShare);
       }
       const buildHasBurn = hasBuildBurnSource(turret.id, ownedStacks, auditCards);
       const buildHasStatus = hasBuildStatusSource(turret.id, ownedStacks, auditCards);
@@ -308,7 +318,7 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
     });
   }
 
-  // [Commit 5U / R37-SYS-2] Eligible-slot normalized peer starvation diagnostic across all non-prerequisite cards (zero RNG perturbation)
+  // [Commit 5U / R37-SYS-2 -> Commit 6V / R70-5] Draw-level uniform-null peer starvation diagnostic across all non-prerequisite cards (zero RNG perturbation)
   if (totalOffers >= 60) {
     const eligiblePeers = auditCards.filter(
       (c) =>
@@ -317,46 +327,38 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
         (cardEligibleOffers.get(c.id) ?? 0) > 0,
     );
     if (eligiblePeers.length >= 2) {
-      let peerRateSum = 0;
       for (const p of eligiblePeers) {
+        const cnt = cardOfferCounts.get(p.id) ?? 0;
         const elig = cardEligibleOffers.get(p.id) ?? 0;
-        peerRateSum += elig > 0 ? (cardOfferCounts.get(p.id) ?? 0) / elig : 0;
-      }
-      const peerMeanRate = peerRateSum / eligiblePeers.length;
-      if (peerMeanRate > 0) {
-        for (const p of eligiblePeers) {
-          const cnt = cardOfferCounts.get(p.id) ?? 0;
-          const elig = cardEligibleOffers.get(p.id) ?? 0;
-          const expectedOffers = peerMeanRate * elig;
-          if (expectedOffers < 20) continue;
-          const offerRate = cnt / elig;
-          const ratio = offerRate / peerMeanRate;
-          if (ratio < 0.75 - 1e-9) {
-            const conflictPartners = new Set<string>();
-            for (const cid of p.draftPolicy.conflictsWithCardIds ?? []) {
-              if (cid !== p.id) conflictPartners.add(cid);
-            }
-            for (const other of auditCards) {
-              if (other.id === p.id) continue;
-              if (
-                other.draftPolicy.conflictsWithCardIds?.includes(p.id) === true ||
-                (p.draftPolicy.exclusiveGroup !== undefined &&
-                  other.draftPolicy.exclusiveGroup === p.draftPolicy.exclusiveGroup)
-              ) {
-                conflictPartners.add(other.id);
-              }
-            }
-            peerStarvedCards.push({
-              cardId: p.id,
-              name: p.name,
-              offerCount: cnt,
-              eligibleOffers: elig,
-              offerRate,
-              peerMeanOffers: expectedOffers,
-              ratio,
-              conflictCount: conflictPartners.size,
-            });
+        const expectedOffers = cardExpectedOffers.get(p.id) ?? 0;
+        if (expectedOffers < 15) continue;
+        const offerRate = elig > 0 ? cnt / elig : 0;
+        const ratio = cnt / expectedOffers;
+        if (ratio < 0.75 - 1e-9) {
+          const conflictPartners = new Set<string>();
+          for (const cid of p.draftPolicy.conflictsWithCardIds ?? []) {
+            if (cid !== p.id) conflictPartners.add(cid);
           }
+          for (const other of auditCards) {
+            if (other.id === p.id) continue;
+            if (
+              other.draftPolicy.conflictsWithCardIds?.includes(p.id) === true ||
+              (p.draftPolicy.exclusiveGroup !== undefined &&
+                other.draftPolicy.exclusiveGroup === p.draftPolicy.exclusiveGroup)
+            ) {
+              conflictPartners.add(other.id);
+            }
+          }
+          peerStarvedCards.push({
+            cardId: p.id,
+            name: p.name,
+            offerCount: cnt,
+            eligibleOffers: elig,
+            offerRate,
+            peerMeanOffers: expectedOffers,
+            ratio,
+            conflictCount: conflictPartners.size,
+          });
         }
       }
     }
@@ -393,6 +395,8 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
       category: card.category,
       powerBudget: card.draftPolicy.powerBudget,
       minTide: card.draftPolicy.minTide,
+      eligibleOffers: cardEligibleOffers.get(card.id) ?? 0,
+      expectedOffers: cardExpectedOffers.get(card.id) ?? 0,
       offerCount: count,
       offerShare: totalCardSlotsOffered > 0 ? count / totalCardSlotsOffered : 0,
     });

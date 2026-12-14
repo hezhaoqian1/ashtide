@@ -26,9 +26,9 @@ import type {
 const DEFAULT_MAX_BUDGET_SPREAD = 2;
 const BUDGET_EPSILON = 1e-12;
 const CATEGORY_IMBALANCE_RATIO_THRESHOLD = 1.5;
-const CONFLICT_COMPENSATION_MIN_EFFECTIVE_DEGREE = 3;
-const CONFLICT_COMPENSATION_EXPONENT = 3.0;
-const CONFLICT_COMPENSATION_MAX_WEIGHT = 2.4;
+const CONFLICT_COMPENSATION_MIN_BIDIR_DEGREE = 3;
+const CONFLICT_COMPENSATION_SLOT_EXPONENT_SCALE = 1.25;
+const CONFLICT_COMPENSATION_MAX_WEIGHT = 1.8;
 const CONFLICT_COMPENSATION_MAX_BLOCK_FRACTION = 0.45;
 
 export const BURN_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
@@ -141,51 +141,65 @@ function pickWeightedCard<TCard extends DraftableCardDef>(
 }
 
 /**
- * Computes bounded inverse-survival pick weights for high-conflict archetype anchors
- * (`effDeg = bidirConflicts + 0.5 * groupOnlyConflicts >= 3`) inside large pools so
- * sequential intra-offer conflict filtering does not starve build-defining cards.
- * Returns `undefined` when no eligible card reaches the threshold (preserving bit-exact
- * uniform picking on the 20-card core pool).
+ * Counts bidirectional conflicts within the currently eligible pool for high-conflict
+ * archetype anchors (`bidir >= 3`, matching intra-offer filtering which never filters
+ * `exclusiveGroup` intra-offer). Returns `undefined` when no eligible card reaches
+ * the threshold (preserving bit-exact uniform picking on the 20-card core pool).
  */
-function computeConflictCompensationWeights<TCard extends DraftableCardDef>(
+function computeBidirectionalConflictDegrees<TCard extends DraftableCardDef>(
   eligible: readonly TCard[],
 ): ReadonlyMap<string, number> | undefined {
   const n = eligible.length;
   if (n <= 1) {
     return undefined;
   }
-  const denom = n - 1;
-  const minSurvival = 1 / CONFLICT_COMPENSATION_MAX_WEIGHT;
-  let weights: Map<string, number> | undefined;
+  let degrees: Map<string, number> | undefined;
 
   for (let i = 0; i < n; i++) {
     const a = eligible[i]!;
-    const aGroup = a.draftPolicy.exclusiveGroup;
     let bidir = 0;
-    let grpOnly = 0;
     for (let j = 0; j < n; j++) {
       if (i === j) {
         continue;
       }
-      const b = eligible[j]!;
-      if (cardsConflictBidirectionally(a, b)) {
+      if (cardsConflictBidirectionally(a, eligible[j]!)) {
         bidir += 1;
-      } else if (aGroup !== undefined && aGroup.length > 0 && b.draftPolicy.exclusiveGroup === aGroup) {
-        grpOnly += 1;
       }
     }
-    const effDeg = bidir + 0.5 * grpOnly;
-    if (effDeg >= CONFLICT_COMPENSATION_MIN_EFFECTIVE_DEGREE) {
-      const blockFrac = Math.min(CONFLICT_COMPENSATION_MAX_BLOCK_FRACTION, effDeg / denom);
-      const survival = Math.max(minSurvival, Math.pow(1 - blockFrac, CONFLICT_COMPENSATION_EXPONENT));
-      const weight = Math.min(CONFLICT_COMPENSATION_MAX_WEIGHT, 1 / survival);
-      if (weights === undefined) {
-        weights = new Map<string, number>();
+    if (bidir >= CONFLICT_COMPENSATION_MIN_BIDIR_DEGREE) {
+      if (degrees === undefined) {
+        degrees = new Map<string, number>();
       }
-      weights.set(a.id, weight);
+      degrees.set(a.id, bidir);
     }
   }
 
+  return degrees;
+}
+
+/**
+ * Computes slot-indexed inverse-survival weights for slots `slotIndex >= 1`, where
+ * sequential intra-offer conflict filtering has removed conflicting cards with
+ * approximate survival `(1 - bidir / (n - 1)) ^ slotIndex`. Slot 0 stays strictly
+ * uniform so high-conflict anchors are de-starved without over-offering.
+ */
+function computeSlotConflictWeights(
+  bidirDegrees: ReadonlyMap<string, number> | undefined,
+  eligibleCount: number,
+  slotIndex: number,
+): ReadonlyMap<string, number> | undefined {
+  if (bidirDegrees === undefined || eligibleCount <= 1 || slotIndex < 1) {
+    return undefined;
+  }
+  const denom = eligibleCount - 1;
+  const minSurvival = 1 / CONFLICT_COMPENSATION_MAX_WEIGHT;
+  const exponent = slotIndex * CONFLICT_COMPENSATION_SLOT_EXPONENT_SCALE;
+  const weights = new Map<string, number>();
+  for (const [id, bidir] of bidirDegrees.entries()) {
+    const blockFrac = Math.min(CONFLICT_COMPENSATION_MAX_BLOCK_FRACTION, bidir / denom);
+    const survival = Math.max(minSurvival, Math.pow(1 - blockFrac, exponent));
+    weights.set(id, Math.min(CONFLICT_COMPENSATION_MAX_WEIGHT, 1 / survival));
+  }
   return weights;
 }
 
@@ -959,8 +973,9 @@ export function generateDraftOffer<TCard extends DraftableCardDef = UpgradeCardD
     }
   }
 
-  const conflictWeights = computeConflictCompensationWeights(eligible);
-  const anchor = pickWeightedCard(options.rng, anchorPool, conflictWeights);
+  const bidirConflictDegrees = computeBidirectionalConflictDegrees(eligible);
+  // [Commit 6V / R70-5] Keep Slot 0 (anchor) strictly uniform: no intra-offer conflict filtering has occurred yet.
+  const anchor = anchorPool[pickRandomIndex(options.rng, anchorPool.length)];
   if (anchor === undefined) {
     return summarizeOffer<TCard>([]);
   }
@@ -1084,7 +1099,8 @@ export function generateDraftOffer<TCard extends DraftableCardDef = UpgradeCardD
       }
     }
 
-    const picked = pickWeightedCard(options.rng, bestCandidates, conflictWeights);
+    const slotWeights = computeSlotConflictWeights(bidirConflictDegrees, eligible.length, choices.length);
+    const picked = pickWeightedCard(options.rng, bestCandidates, slotWeights);
     if (picked === undefined) {
       break;
     }
