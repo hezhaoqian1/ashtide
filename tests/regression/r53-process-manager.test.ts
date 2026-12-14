@@ -9883,4 +9883,300 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       'readFileSync EBUSY',
     ).toBe('error');
   }, 25_000);
+
+  it('[R98-4] ensureViteServer does not latch truncated port across split stdout chunks in ephemeral-port mode', async () => {
+    const cases: readonly {
+      readonly label: string;
+      readonly writeChunksScript: string;
+    }[] = [
+      {
+        label: 'plain-split-port',
+        writeChunksScript: [
+          "  const portStr = String(addr.port);",
+          '  const splitAt = Math.max(1, Math.min(2, portStr.length - 1));',
+          "  process.stdout.write('  ➜  Local:   http://127.0.0.1:' + portStr.slice(0, splitAt));",
+          '  setTimeout(() => {',
+          "    process.stdout.write(portStr.slice(splitAt) + '/\\n');",
+          '  }, 150);',
+        ].join('\n'),
+      },
+      {
+        label: 'ansi-split-port-with-interleaved-stderr',
+        writeChunksScript: [
+          "  const portStr = String(addr.port);",
+          '  const splitAt = Math.max(1, Math.min(2, portStr.length - 1));',
+          "  process.stdout.write('  \\x1b[32m➜\\x1b[39m  \\x1b[1mLocal\\x1b[22m:   \\x1b[36mhttp://127.0.0.1:\\x1b[1m' + portStr.slice(0, splitAt));",
+          '  setTimeout(() => {',
+          "    process.stderr.write('warn: interleaved diagnostic between stdout chunks\\n');",
+          '  }, 60);',
+          '  setTimeout(() => {',
+          "    process.stdout.write(portStr.slice(splitAt) + '\\x1b[22m/\\x1b[39m\\n');",
+          '  }, 150);',
+        ].join('\n'),
+      },
+    ];
+
+    for (const testCase of cases) {
+      let fakeRoot: string | null = null;
+      let handle: ViteServerHandle | null = null;
+      let childPid: number | null = null;
+      try {
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const fs = require('node:fs');",
+            "const http = require('node:http');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            'const server = http.createServer((_req, res) => {',
+            '  res.writeHead(200, {',
+            "    Connection: 'close',",
+            "    'Content-Type': 'text/html; charset=utf-8',",
+            "    'Cross-Origin-Opener-Policy': 'same-origin',",
+            "    'Cross-Origin-Embedder-Policy': 'require-corp',",
+            `    ${JSON.stringify(QA_ROOT_HEADER)}: process.env.ASHTIDE_QA_ROOT || '',`,
+            `    ${JSON.stringify(QA_INSTANCE_HEADER)}: process.env.ASHTIDE_QA_INSTANCE || '',`,
+            `    ${JSON.stringify(QA_PHASER_MODE_HEADER)}: 'slim',`,
+            '  });',
+            `  res.end(${JSON.stringify(VALID_ASHTIDE_HTML)});`,
+            '});',
+            "server.listen(0, '127.0.0.1', () => {",
+            '  const addr = server.address();',
+            "  fs.writeFileSync(path.join(process.cwd(), 'bound-port.txt'), String(addr.port), 'utf8');",
+            testCase.writeChunksScript,
+            '});',
+          ].join('\n'),
+        );
+
+        handle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(5_000));
+        const expectedPort = Number(readFileSync(join(fakeRoot, 'bound-port.txt'), 'utf8').trim());
+        expect(expectedPort, testCase.label).toBeGreaterThanOrEqual(1_024);
+        expect(handle.ownedByUs, testCase.label).toBe(true);
+        expect(handle.port, testCase.label).toBe(expectedPort);
+        expect(handle.baseUrl, testCase.label).toBe(`http://127.0.0.1:${expectedPort}`);
+
+        childPid = handle.pid;
+        await handle.stop();
+        handle = null;
+        if (childPid !== null) {
+          expect(await waitForProcessExit(childPid), testCase.label).toBe(true);
+        }
+        expect(await isPortListening(expectedPort), testCase.label).toBe(false);
+      } finally {
+        if (handle !== null) {
+          await handle.stop();
+          handle = null;
+        }
+        if (childPid === null && fakeRoot !== null) {
+          childPid = readChildPidMarker(fakeRoot);
+        }
+        if (childPid !== null && isProcessAlive(childPid)) {
+          killProcessTree(childPid);
+        }
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    }
+  }, 25_000);
+
+  it('[R98-4] concurrent stop() calls on ensureViteServer and launchHeadlessChrome await the same in-flight teardown', async () => {
+    // 1. ensureViteServer: hold resolvedPort open while waitForPortClosed is polling and verify a
+    //    concurrent second handle.stop() does NOT resolve before the first stop() completes teardown.
+    let fakeRoot: string | null = null;
+    let viteHoldServer: ManagedHttpServer | null = null;
+    let viteHandle: ViteServerHandle | null = null;
+    let viteChildPid: number | null = null;
+    let viteHoldServerClosed = false;
+
+    try {
+      fakeRoot = createFakeViteProjectRoot('');
+      const fakeRootResolved = resolve(fakeRoot);
+      let registeredInstanceId = '';
+      let stopInitiated = false;
+      let postStopProbeCount = 0;
+      let notifyTwoProbes: (() => void) | null = null;
+      const twoProbesObserved = new Promise<void>((resolveProbes) => {
+        notifyTwoProbes = resolveProbes;
+      });
+
+      viteHoldServer = createManagedHttpServer((req, res) => {
+        const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+        if (parsedUrl.pathname === '/register') {
+          registeredInstanceId = parsedUrl.searchParams.get('instance') ?? '';
+          res.writeHead(200, { Connection: 'close' });
+          res.end('ok');
+          return;
+        }
+        res.writeHead(200, {
+          Connection: 'close',
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          [QA_ROOT_HEADER]: fakeRootResolved,
+          [QA_INSTANCE_HEADER]: registeredInstanceId,
+          [QA_PHASER_MODE_HEADER]: 'slim',
+        });
+        res.end(VALID_ASHTIDE_HTML);
+      });
+      (viteHoldServer.server as HttpServerWithConnectionEvents).on?.('connection', () => {
+        if (!stopInitiated) {
+          return;
+        }
+        postStopProbeCount += 1;
+        if (postStopProbeCount >= 2 && notifyTwoProbes !== null) {
+          const resolveProbes = notifyTwoProbes;
+          notifyTwoProbes = null;
+          resolveProbes();
+        }
+      });
+
+      const heldPort = await viteHoldServer.listen(0);
+      writeFileSync(
+        join(fakeRoot, 'node_modules', 'vite', 'bin', 'vite.js'),
+        [
+          "const fs = require('node:fs');",
+          "const http = require('node:http');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          "const inst = encodeURIComponent(process.env.ASHTIDE_QA_INSTANCE || '');",
+          `http.get('http://127.0.0.1:${heldPort}/register?instance=' + inst, (res) => {`,
+          '  res.resume();',
+          "  res.on('end', () => {",
+          `    process.stdout.write('  Local:   http://127.0.0.1:${heldPort}/\\n');`,
+          '  });',
+          '});',
+          'setTimeout(() => {}, 30000);',
+        ].join('\n'),
+        'utf8',
+      );
+
+      viteHandle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(8_500));
+      expect(viteHandle.ownedByUs).toBe(true);
+      expect(viteHandle.port).toBe(heldPort);
+      expect(viteHandle.pid).not.toBeNull();
+      viteChildPid = viteHandle.pid;
+
+      stopInitiated = true;
+      let viteFirstSettled = false;
+      let viteSecondSettled = false;
+      let viteFirstWasSettledWhenSecondSettled: boolean | null = null;
+      let vitePortStillOpenWhenSecondSettled: boolean | null = null;
+
+      const viteStop1 = viteHandle.stop().then(() => {
+        viteFirstSettled = true;
+      });
+      const viteStop2 = viteHandle.stop().then(() => {
+        viteSecondSettled = true;
+        viteFirstWasSettledWhenSecondSettled = viteFirstSettled;
+        vitePortStillOpenWhenSecondSettled = !viteHoldServerClosed;
+      });
+
+      const observedProbes = await waitForSignalPromise(twoProbesObserved, 3_000);
+      expect(observedProbes).toBe(true);
+      expect(postStopProbeCount).toBeGreaterThanOrEqual(2);
+      expect(viteFirstSettled).toBe(false);
+      expect(viteSecondSettled).toBe(false);
+
+      viteHoldServerClosed = true;
+      await viteHoldServer.close();
+      await Promise.all([viteStop1, viteStop2]);
+
+      expect(viteFirstSettled).toBe(true);
+      expect(viteSecondSettled).toBe(true);
+      expect(viteFirstWasSettledWhenSecondSettled).toBe(true);
+      expect(vitePortStillOpenWhenSecondSettled).toBe(false);
+      expect(await waitForProcessExit(viteChildPid!)).toBe(true);
+      expect(await isPortListening(heldPort)).toBe(false);
+
+      // Post-completion idempotency
+      await viteHandle.stop();
+      viteHandle = null;
+    } finally {
+      if (viteHoldServer !== null && !viteHoldServerClosed) {
+        viteHoldServerClosed = true;
+        await viteHoldServer.close();
+      }
+      if (viteHandle !== null) {
+        await viteHandle.stop();
+        viteHandle = null;
+      }
+      if (viteChildPid === null && fakeRoot !== null) {
+        viteChildPid = readChildPidMarker(fakeRoot);
+      }
+      if (viteChildPid !== null && isProcessAlive(viteChildPid)) {
+        killProcessTree(viteChildPid);
+      }
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+
+    // 2. launchHeadlessChrome: verify concurrent handle.stop() calls await the same in-flight
+    //    teardown promise and do NOT resolve before waitForPortClosed + sleep + profileDir cleanup.
+    const { launchHeadlessChrome, resolveChromePath } = await import(
+      '../../tools/playtest/process-manager.ts'
+    );
+    const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r98-4-chrome-stop-'));
+    let chromeHandle: Awaited<ReturnType<typeof launchHeadlessChrome>> | null = null;
+    let chromePid: number | null = null;
+
+    try {
+      chromeHandle = await launchHeadlessChrome({
+        chromePath: resolveChromePath(),
+        tmpRoot: chromeTmpRoot,
+        debugPort: 0,
+        signal: AbortSignal.timeout(10_000),
+      });
+      chromePid = chromeHandle.pid;
+      const profileDir = chromeHandle.profileDir;
+      const debugPort = chromeHandle.debugPort;
+      expect(chromeHandle.isAlive()).toBe(true);
+      expect(existsSync(profileDir)).toBe(true);
+
+      let chromeFirstSettled = false;
+      let chromeSecondSettled = false;
+      let chromeFirstWasSettledWhenSecondSettled: boolean | null = null;
+      let profileDirExistedWhenSecondSettled: boolean | null = null;
+
+      const chromeStop1 = chromeHandle.stop().then(() => {
+        chromeFirstSettled = true;
+      });
+      const chromeStop2 = chromeHandle.stop().then(() => {
+        chromeSecondSettled = true;
+        chromeFirstWasSettledWhenSecondSettled = chromeFirstSettled;
+        profileDirExistedWhenSecondSettled = existsSync(profileDir);
+      });
+
+      expect(chromeHandle.isAlive()).toBe(false);
+      // Flush microtasks only: stop1 is still pending inside waitForPortClosed + sleep(200) + rmSync
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(chromeFirstSettled).toBe(false);
+      expect(chromeSecondSettled).toBe(false);
+      expect(existsSync(profileDir)).toBe(true);
+
+      await Promise.all([chromeStop1, chromeStop2]);
+
+      expect(chromeFirstSettled).toBe(true);
+      expect(chromeSecondSettled).toBe(true);
+      expect(chromeFirstWasSettledWhenSecondSettled).toBe(true);
+      expect(profileDirExistedWhenSecondSettled).toBe(false);
+      expect(existsSync(profileDir)).toBe(false);
+      expect(await waitForProcessExit(chromePid)).toBe(true);
+      expect(await isPortListening(debugPort)).toBe(false);
+
+      // Post-completion idempotency
+      await chromeHandle.stop();
+      chromeHandle = null;
+    } finally {
+      if (chromeHandle !== null) {
+        await chromeHandle.stop();
+        chromeHandle = null;
+      }
+      if (chromePid !== null && isProcessAlive(chromePid)) {
+        killProcessTree(chromePid);
+      }
+      rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    }
+  }, 30_000);
 });
