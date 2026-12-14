@@ -5159,6 +5159,35 @@ function triggerArcConductorChain(
   return hopsDone;
 }
 
+function findOldestLivingEmberCarrier(state: SimState, excludeAsherId: number): Asher | null {
+  let oldest: Asher | null = null;
+  let oldestRemTicks = Number.POSITIVE_INFINITY;
+  let oldestAttachTick = Number.POSITIVE_INFINITY;
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    const aCharges = sanitizeInt(a.emberChargeCount, 0, 0, 100);
+    if (a.id === excludeAsherId || a.hp <= 0 || aCharges <= 0) {
+      continue;
+    }
+    const rawRem = a.emberChargeTicksLeft;
+    const rem =
+      rawRem !== undefined && Number.isFinite(rawRem) ? rawRem : Number.POSITIVE_INFINITY;
+    const rawAtt = a.emberLastAttachTick;
+    const att = rawAtt !== undefined && Number.isFinite(rawAtt) ? rawAtt : -999;
+    if (
+      rem < oldestRemTicks ||
+      (rem === oldestRemTicks &&
+        (att < oldestAttachTick || (att === oldestAttachTick && oldest !== null && a.id < oldest.id)))
+    ) {
+      oldestRemTicks = rem;
+      oldestAttachTick = att;
+      oldest = a;
+    }
+  }
+  return oldest;
+}
+
 function attachEmberChargeToTarget(
   state: SimState,
   target: Asher,
@@ -5187,31 +5216,7 @@ function attachEmberChargeToTarget(
   let globalCount = sanitizeInt(em.globalEmberChargeCount, 0, 0, 10_000);
   if (globalCount >= maxGlobal) {
     // At global cap (40): evict 1 charge from oldest carrier (lowest remaining ticks, tie-break lowest attach tick, then lowest id)
-    let oldest: Asher | null = null;
-    let oldestRemTicks = Number.POSITIVE_INFINITY;
-    let oldestAttachTick = Number.POSITIVE_INFINITY;
-    const ashers = state.ashers;
-    for (let i = 0; i < ashers.length; i += 1) {
-      const a = ashers[i]!;
-      const aCharges = sanitizeInt(a.emberChargeCount, 0, 0, 100);
-      if (a.id === target.id || a.hp <= 0 || aCharges <= 0) {
-        continue;
-      }
-      const rawRem = a.emberChargeTicksLeft;
-      const rem =
-        rawRem !== undefined && Number.isFinite(rawRem) ? rawRem : Number.POSITIVE_INFINITY;
-      const rawAtt = a.emberLastAttachTick;
-      const att = rawAtt !== undefined && Number.isFinite(rawAtt) ? rawAtt : -999;
-      if (
-        rem < oldestRemTicks ||
-        (rem === oldestRemTicks &&
-          (att < oldestAttachTick || (att === oldestAttachTick && oldest !== null && a.id < oldest.id)))
-      ) {
-        oldestRemTicks = rem;
-        oldestAttachTick = att;
-        oldest = a;
-      }
-    }
+    const oldest = findOldestLivingEmberCarrier(state, target.id);
     if (oldest === null) {
       return false;
     }
@@ -6600,7 +6605,7 @@ export function onMainHitAsherExpansion(
     let pendingDeadEmberTicks = 0;
     let emberProjQuotaUsed = 0;
     let emberVolleyId = 0;
-    let emberEvictTarget: Asher | null = null;
+    let emberEvictBudget = 0;
     if (
       em.hasEmberDetonator === true &&
       !isRicochetShot &&
@@ -6629,35 +6634,10 @@ export function onMainHitAsherExpansion(
           const globalCount = sanitizeInt(em.globalEmberChargeCount, 0, 0, 10_000);
           let canAttachEmber = true;
           if (globalCount >= maxGlobal) {
-            let oldest: Asher | null = null;
-            let oldestRemTicks = Number.POSITIVE_INFINITY;
-            let oldestAttachTick = Number.POSITIVE_INFINITY;
-            const ashers = state.ashers;
-            for (let i = 0; i < ashers.length; i += 1) {
-              const a = ashers[i]!;
-              const aCharges = sanitizeInt(a.emberChargeCount, 0, 0, 100);
-              if (a.id === asher.id || a.hp <= 0 || aCharges <= 0) {
-                continue;
-              }
-              const rawRem = a.emberChargeTicksLeft;
-              const rem =
-                rawRem !== undefined && Number.isFinite(rawRem) ? rawRem : Number.POSITIVE_INFINITY;
-              const rawAtt = a.emberLastAttachTick;
-              const att = rawAtt !== undefined && Number.isFinite(rawAtt) ? rawAtt : -999;
-              if (
-                rem < oldestRemTicks ||
-                (rem === oldestRemTicks &&
-                  (att < oldestAttachTick || (att === oldestAttachTick && oldest !== null && a.id < oldest.id)))
-              ) {
-                oldestRemTicks = rem;
-                oldestAttachTick = att;
-                oldest = a;
-              }
-            }
-            if (oldest === null) {
+            if (findOldestLivingEmberCarrier(state, asher.id) === null) {
               canAttachEmber = false;
             } else {
-              emberEvictTarget = oldest;
+              emberEvictBudget = 1;
             }
           }
           if (canAttachEmber) {
@@ -6680,33 +6660,26 @@ export function onMainHitAsherExpansion(
       postKillStatusAdded = true;
     }
     if (postKillStatusAdded) {
-      let didPreEvictEmber = false;
-      let prevEvictTicks: number | undefined;
-      if (emberEvictTarget !== null && pendingDeadEmberCount > 0) {
-        const prevEvictCount = sanitizeInt(emberEvictTarget.emberChargeCount, 0, 0, 100);
-        prevEvictTicks = emberEvictTarget.emberChargeTicksLeft;
-        const prevGlobalCount = sanitizeInt(em.globalEmberChargeCount, 0, 0, 10_000);
-        if (prevEvictCount > 0 && prevGlobalCount > 0) {
-          didPreEvictEmber = true;
-          const nextOldestCount = prevEvictCount - 1;
-          emberEvictTarget.emberChargeCount = nextOldestCount;
-          if (nextOldestCount <= 0) {
-            emberEvictTarget.emberChargeTicksLeft = 0;
-          }
-          em.globalEmberChargeCount = prevGlobalCount - 1;
-        }
-      }
+      const prevLastAddedEmber = lastSlagContagionAddedEmber;
       lastSlagContagionAddedEmber = false;
-      const contagionFired = handleSlagContagionOnKill(
-        state,
-        asher,
-        pendingDeadEmberCount,
-        pendingDeadEmberTicks,
-        pendingDeadArcTicks,
-        events,
-        callbacks,
-      );
-      const contagionAddedEmber = contagionFired && lastSlagContagionAddedEmber;
+      let contagionFired = false;
+      let contagionAddedEmber = false;
+      try {
+        contagionFired = handleSlagContagionOnKill(
+          state,
+          asher,
+          pendingDeadEmberCount,
+          pendingDeadEmberTicks,
+          pendingDeadArcTicks,
+          events,
+          callbacks,
+          emberEvictBudget,
+          true,
+        );
+        contagionAddedEmber = contagionFired && lastSlagContagionAddedEmber;
+      } finally {
+        lastSlagContagionAddedEmber = prevLastAddedEmber;
+      }
       if (contagionFired) {
         if (pendingDeadEmberCount > 0) {
           skipEmberForDeadContagion = true;
@@ -6722,18 +6695,6 @@ export function onMainHitAsherExpansion(
         if (pendingDeadArcTicks > 0) {
           skipArcTransferForDeadContagion = true;
         }
-      }
-      if (didPreEvictEmber && !contagionAddedEmber && emberEvictTarget !== null && emberEvictTarget.hp > 0) {
-        const curEvictCount = sanitizeInt(emberEvictTarget.emberChargeCount, 0, 0, 100);
-        emberEvictTarget.emberChargeCount = curEvictCount + 1;
-        if (curEvictCount <= 0) {
-          emberEvictTarget.emberChargeTicksLeft = prevEvictTicks;
-        } else if (prevEvictTicks !== undefined && Number.isFinite(prevEvictTicks)) {
-          const curEvictTicks = sanitizeContagionTicks(emberEvictTarget.emberChargeTicksLeft);
-          emberEvictTarget.emberChargeTicksLeft = Math.max(curEvictTicks, prevEvictTicks);
-        }
-        const curGlobalCount = sanitizeInt(em.globalEmberChargeCount, 0, 0, 10_000);
-        em.globalEmberChargeCount = curGlobalCount + 1;
       }
     }
   }
@@ -9730,7 +9691,13 @@ function applyContagionArcAnchor(state: SimState, target: Asher, durationTicks: 
   }
 }
 
-function applyContagionEmberCharge(state: SimState, target: Asher, durationTicks: number): boolean {
+// Returns 0 = not added (refresh-only or capped), 1 = added without eviction, 2 = added using 1 lazy eviction slot
+function applyContagionEmberCharge(
+  state: SimState,
+  target: Asher,
+  durationTicks: number,
+  allowSingleEvict = false,
+): 0 | 1 | 2 {
   const em = state.expansionMods;
   const safeDur = sanitizeContagionTicks(durationTicks);
   const maxPerTarget = Math.max(
@@ -9749,29 +9716,56 @@ function applyContagionEmberCharge(state: SimState, target: Asher, durationTicks
   if (cur >= maxPerTarget - 1) {
     target.emberChargeCount = cur;
     target.emberChargeTicksLeft = Math.max(prevTicks, safeDur);
-    return false;
+    return 0;
   }
+  let usedEviction = false;
   if (em?.hasEmberDetonator === true) {
     const maxGlobal = Math.max(1, Math.trunc(sanitizeFinite(em.emberMaxGlobalCharges, 40, 1, 10_000)));
-    const globalCount = Math.max(0, Math.trunc(sanitizeFinite(em.globalEmberChargeCount, 0, 0, 10_000)));
+    let globalCount = Math.max(0, Math.trunc(sanitizeFinite(em.globalEmberChargeCount, 0, 0, 10_000)));
     if (globalCount >= maxGlobal) {
-      em.globalEmberChargeCount = globalCount;
-      target.emberChargeCount = cur;
-      if (cur > 0) target.emberChargeTicksLeft = Math.max(prevTicks, safeDur);
-      return false;
+      if (!allowSingleEvict) {
+        em.globalEmberChargeCount = globalCount;
+        target.emberChargeCount = cur;
+        if (cur > 0) target.emberChargeTicksLeft = Math.max(prevTicks, safeDur);
+        return 0;
+      }
+      const oldest = findOldestLivingEmberCarrier(state, target.id);
+      if (oldest === null) {
+        em.globalEmberChargeCount = globalCount;
+        target.emberChargeCount = cur;
+        if (cur > 0) target.emberChargeTicksLeft = Math.max(prevTicks, safeDur);
+        return 0;
+      }
+      const nextOldestCount = Math.max(0, sanitizeInt(oldest.emberChargeCount, 0, 0, 100) - 1);
+      oldest.emberChargeCount = nextOldestCount;
+      if (nextOldestCount <= 0) {
+        oldest.emberChargeTicksLeft = 0;
+      }
+      globalCount = Math.max(0, globalCount - 1);
+      usedEviction = true;
     }
     em.globalEmberChargeCount = globalCount + 1;
   }
   target.emberChargeCount = cur + 1;
   target.emberChargeTicksLeft = Math.max(prevTicks, safeDur);
   target.emberLastAttachTick = state.tick;
-  return true;
+  return usedEviction ? 2 : 1;
 }
 
 function handleSlagContagionOnKill(
-  state: SimState, deadAsher: Asher, deadEmberCount: number, deadEmberTicks: number, deadArcTicks: number, events: SimEvent[], callbacks: ExpansionDamageCallbacks,
+  state: SimState,
+  deadAsher: Asher,
+  deadEmberCount: number,
+  deadEmberTicks: number,
+  deadArcTicks: number,
+  events: SimEvent[],
+  callbacks: ExpansionDamageCallbacks,
+  emberEvictBudget = 0,
+  recordAddedEmber = false,
 ): boolean {
-  lastSlagContagionAddedEmber = false;
+  if (recordAddedEmber && slagContagionChainDepth === 0) {
+    lastSlagContagionAddedEmber = false;
+  }
   const em = state.expansionMods;
   if (em === undefined || em.hasSlagContagion !== true) return false;
   const maxDepth = Math.max(1, Math.min(2, Math.trunc(sanitizeFinite(em.slagContagionMaxChainDepth, CONTAGION_CFG.maxChainDepth, 1, 2))));
@@ -9858,6 +9852,8 @@ function handleSlagContagionOnKill(
     const blightShred = clamp(sanitizeFinite(em.slagContagionArmorShred, CONTAGION_CFG.armorShred, 0, 1), 0, 1);
     let appliedCount = 0;
     let addedEmberThisCall = false;
+    let remainingEmberEvictBudget =
+      curChainDepth === 1 ? Math.max(0, Math.trunc(emberEvictBudget)) : 0;
     slagContagionChainDepth = curChainDepth;
     try {
       for (let i = 0; i < targetCount; i += 1) {
@@ -9924,8 +9920,19 @@ function handleSlagContagionOnKill(
           target.scorchBurnFromZone = targetHadDirectBurn || spreadDirectBurn ? false : undefined;
         }
         if (hasArc) applyContagionArcAnchor(state, target, arcDur);
-        if (hasEmber && curChainDepth === 1 && applyContagionEmberCharge(state, target, emberDur)) {
-          addedEmberThisCall = true;
+        if (hasEmber && curChainDepth === 1) {
+          const emberRes = applyContagionEmberCharge(
+            state,
+            target,
+            emberDur,
+            remainingEmberEvictBudget > 0,
+          );
+          if (emberRes > 0) {
+            addedEmberThisCall = true;
+            if (emberRes === 2 && remainingEmberEvictBudget > 0) {
+              remainingEmberEvictBudget -= 1;
+            }
+          }
         }
         if (hasShredDebuff) {
           const curTicks = sanitizeContagionTicks(target.shredResonanceTicksLeft);
@@ -9941,8 +9948,12 @@ function handleSlagContagionOnKill(
       }
     } finally {
       slagContagionChainDepth = depthIdx;
-      if (depthIdx === 0) slagContagionDepth2Count = 0;
-      lastSlagContagionAddedEmber = addedEmberThisCall;
+      if (depthIdx === 0) {
+        slagContagionDepth2Count = 0;
+        if (recordAddedEmber) {
+          lastSlagContagionAddedEmber = addedEmberThisCall;
+        }
+      }
     }
     if (appliedCount > 0) {
       events.push({
