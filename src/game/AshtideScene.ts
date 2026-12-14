@@ -967,6 +967,11 @@ const WORLD_PROJECTILE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
 });
 // Exact breach_scatter primary diamond Pass-1 rear backing extend matching turretVisuals.ts (zero-GC)
 const SCATTER_DIAMOND_BACK_EXTEND_PX = (1.2 * Math.hypot(0.95, 0.85)) / 0.85;
+// [M5-14] Mawbore tick-0 5-pellet lateral mouth-lip separation (render-only, zero sim edits, zero GC):
+// Fans pellets along barrel-mouth perpendicular (-ay, ax) across birth frames (fwd <= 34) and fades linearly to 0 at
+// handoffFwd, preserving exact barrel-plane axial clearance (0.000px delta) and strict monotonicity (28 * 0.7846 < 22.34).
+const SCATTER_MOUTH_LAT_GAIN_PX = 158;
+const SCATTER_MOUTH_LAT_MAX_PX = 28;
 // Boss entrance corridor damage-number exclusion half-width (clears ±54px orange corridor + 4px rail stroke)
 const BOSS_CORRIDOR_DAMAGE_HALF_W = 58;
 const BOSS_CORRIDOR_DAMAGE_MAX_Y = 584;
@@ -24920,33 +24925,62 @@ export class AshtideScene extends Phaser.Scene {
               if (fwd < maxFwd) {
                 const clearStartRay = muzzleWallR + minRear;
                 let clearStart = clearStartRay;
+                let mouthPerpX = 0;
+                let mouthPerpY = 0;
+                let mouthLatBase = 0;
                 if (Number.isFinite(turret.aimAngle)) {
                   const ax = Math.cos(turret.aimAngle);
                   const ay = Math.sin(turret.aimAngle);
                   const aimDot = dx * ax + dy * ay;
-                  const aimSin = Math.abs(-dy * ax + dx * ay);
-                  if (aimDot > 0.5 && aimSin > 1e-4) {
-                    const baseTurretFwd = rx * ax + ry * ay;
-                    const latMargin = rawLatHalf * aimSin;
-                    const rayLag = fwd - baseTurretFwd / aimDot;
-                    const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
-                    if (clearStartPlane > clearStartRay) {
-                      // [R32 #1 P1 + R142-1 P1] Full plane clearance up to +-51.7deg (aimDot >= 0.62, covering deg=50deg),
-                      // smoothly blending excess to 0 over aimDot in [0.50, 0.62] (0px step jump across all aim angles).
-                      const planeBlend = Math.min(1, (aimDot - 0.5) / 0.12);
-                      clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                  // Signed sin(shotAngle - turret.aimAngle) along barrel-mouth perpendicular (-ay, ax):
+                  // +deg right-of-aim shifts right along (-ay, ax), preserving exact barrel-axial clearance (0.000px delta).
+                  const apx = -ay;
+                  const apy = ax;
+                  const signedAimSin = dx * apx + dy * apy;
+                  const aimSin = Math.abs(signedAimSin);
+                  if (aimDot > 0.5) {
+                    // [R32 #1 P1 + R142-1 P1] Full plane clearance & mouth-lip spread up to +-51.7deg (aimDot >= 0.62,
+                    // covering deg=50deg), smoothly blending to 0 over aimDot in [0.50, 0.62] (0px step jump across all aim angles).
+                    const planeBlend = Math.min(1, (aimDot - 0.5) / 0.12);
+                    if (aimSin > 1e-4) {
+                      const baseTurretFwd = rx * ax + ry * ay;
+                      const latMargin = rawLatHalf * aimSin;
+                      const rayLag = fwd - baseTurretFwd / aimDot;
+                      const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + minRear;
+                      if (clearStartPlane > clearStartRay) {
+                        clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
+                      }
+                    }
+                    if (signedAimSin !== 0) {
+                      // [M5-14] Smooth C0 lateral mouth-lip spread across mawbore's flared twin-choke mouth so all 5
+                      // tick-0 tungsten-cyan pellets separate with crisp obsidian gaps instead of fusing into a crown.
+                      mouthPerpX = apx;
+                      mouthPerpY = apy;
+                      const rawMouthLat = signedAimSin * SCATTER_MOUTH_LAT_GAIN_PX;
+                      const clampedMouthLat =
+                        rawMouthLat > SCATTER_MOUTH_LAT_MAX_PX
+                          ? SCATTER_MOUTH_LAT_MAX_PX
+                          : rawMouthLat < -SCATTER_MOUTH_LAT_MAX_PX
+                            ? -SCATTER_MOUTH_LAT_MAX_PX
+                            : rawMouthLat;
+                      mouthLatBase = clampedMouthLat * planeBlend;
                     }
                   }
                 }
                 const handoffFwd = clearStart + 26;
-                // Exit strictly at handoffFwd (>= muzzleWallR + 24) so shift === 0 and clamp >= 32px >> 17.2px (0px pop)
+                // Exit strictly at handoffFwd (>= muzzleWallR + 24) so shift === 0, mouthLat === 0, and clamp >= 32px >> 17.2px (0px pop)
                 if (fwd < handoffFwd) {
                   const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
                   const u = Math.max(0, Math.min(1, (fwd - 28) / (handoffFwd - 28)));
                   const renderFwd = clearStart + u * (handoffFwd - clearStart);
                   const shift = (renderFwd - fwd) * latBlend;
-                  renderPx = px + dx * shift;
-                  renderPy = py + dy * shift;
+                  let mouthLat = 0;
+                  if (mouthLatBase !== 0) {
+                    const uLat = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                    mouthLat = mouthLatBase * (1 - uLat) * latBlend;
+                  }
+                  renderPx = px + dx * shift + mouthPerpX * mouthLat;
+                  renderPy = py + dy * shift + mouthPerpY * mouthLat;
                   const baseClamp = Math.max(minRear, renderFwd - clearStart + minRear);
                   muzzleTailClampDist =
                     latBlend >= 1 ? baseClamp : baseClamp + (1 - latBlend) * Math.max(0, 17.5 - baseClamp);
