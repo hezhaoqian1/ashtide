@@ -213,11 +213,15 @@ export function resolveLowHpWarningState(
   a11y: LowHpWarningAccessibility = DEFAULT_LOW_HP_WARNING_ACCESSIBILITY,
   out?: MutableLowHpWarningState,
 ): LowHpWarningState {
-  const state = out != null && typeof out === 'object' ? out : createLowHpWarningScratch();
+  const state =
+    out != null && typeof out === 'object' && !Array.isArray(out)
+      ? out
+      : createLowHpWarningScratch();
 
   if (
     input == null ||
     typeof input !== 'object' ||
+    Array.isArray(input) ||
     !Number.isFinite(input.hp) ||
     !Number.isFinite(input.maxHp) ||
     !Number.isFinite(input.visualTimeMs) ||
@@ -252,7 +256,7 @@ export function resolveLowHpWarningState(
 
   const severity = clamp01((LOW_HP_WARNING_THRESHOLD - hpRatio) / LOW_HP_WARNING_THRESHOLD);
 
-  const hasA11y = a11y != null && typeof a11y === 'object';
+  const hasA11y = a11y != null && typeof a11y === 'object' && !Array.isArray(a11y);
   const reducedMotion = hasA11y && a11y.reducedMotion === true;
   const flashIntensity = hasA11y
     ? resolveSafeIntensity01(a11y.flashEnabled === true, a11y.flashIntensity)
@@ -340,10 +344,12 @@ export function drawLowHpCornerBrackets(
   if (
     g == null ||
     typeof g !== 'object' ||
+    Array.isArray(g) ||
     typeof g.fillStyle !== 'function' ||
     typeof g.fillRect !== 'function' ||
     state == null ||
     typeof state !== 'object' ||
+    Array.isArray(state) ||
     state.active !== true
   ) {
     return false;
