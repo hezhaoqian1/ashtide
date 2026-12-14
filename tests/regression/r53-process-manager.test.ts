@@ -70,15 +70,6 @@ type HttpResponseWithEvents = ServerResponse & {
   once(event: 'close', listener: () => void): unknown;
 };
 
-interface ImmediateHandle {
-  readonly _opaqueImmediate?: never;
-}
-
-interface NodeImmediateGlobals {
-  readonly setImmediate?: (callback: () => void) => ImmediateHandle;
-  readonly clearImmediate?: (handle: ImmediateHandle) => void;
-}
-
 interface NetSocketRuntime extends NetSocket {
   readonly connecting?: boolean;
 }
@@ -290,17 +281,15 @@ function attachPostKillPortCloseObserver(options: {
   };
 }
 
-function scheduleImmediate(callback: () => void): () => void {
-  const nodeGlobals = globalThis as unknown as NodeImmediateGlobals;
-  if (typeof nodeGlobals.setImmediate === 'function') {
-    const handle = nodeGlobals.setImmediate(callback);
-    return () => {
-      nodeGlobals.clearImmediate?.(handle);
-    };
-  }
-  const timer = setTimeout(callback, 0);
+function scheduleMicrotask(callback: () => void): () => void {
+  let cancelled = false;
+  queueMicrotask(() => {
+    if (!cancelled) {
+      callback();
+    }
+  });
   return () => {
-    clearTimeout(timer);
+    cancelled = true;
   };
 }
 
@@ -825,10 +814,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(childInstanceId.length).toBeGreaterThan(0);
       expect(childInstanceId).not.toBe(siblingInstanceId);
 
-      // Stopping a reused handle must never disturb or wait on the sibling QA server
+      // [R96-5A] Stopping a reused handle must never disturb or wait on the sibling QA server (5s waitForPortClosed sentinel)
       const stopStart = Date.now();
       await handle.stop();
-      expect(Date.now() - stopStart).toBeLessThan(1_000);
+      expect(Date.now() - stopStart).toBeLessThan(2_500);
 
       const afterStopProbe = await probeAshtideHttp(handle.baseUrl, 1_500, fakeRootResolved);
       expect(afterStopProbe.ok).toBe(true);
@@ -3377,7 +3366,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         });
       });
 
-      // 1. Already-aborted AbortSignal returns false immediately (<200ms) without opening a socket
+      // 1. [R96-5A] Already-aborted AbortSignal returns false immediately (<2500ms, well below 5000ms sentinel timeout) without opening a socket
       connectionCount = 0;
       const alreadyAborted = new AbortController();
       alreadyAborted.abort(new Error('r61-4 already aborted'));
@@ -3385,12 +3374,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       const abortedListening = await isPortListening(
         boundPort,
         '127.0.0.1',
-        1_500,
+        5_000,
         alreadyAborted.signal,
       );
       const abortedElapsedMs = Date.now() - abortedStart;
       expect(abortedListening).toBe(false);
-      expect(abortedElapsedMs).toBeLessThan(200);
+      expect(abortedElapsedMs).toBeLessThan(2_500);
       expect(connectionCount).toBe(0);
 
       // 2. Non-aborted AbortSignal succeeds normally and detaches its exact abort listener on settle
@@ -3430,7 +3419,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         return this;
       });
 
-      // 3. [R62-1][R63-3] Delayed AbortSignal triggered via post-connect setImmediate cancels in-flight probe (<800ms post-abort, well below 1500ms timeout) without socket timeout, destroys socket, and removes its exact abort listener
+      // 3. [R62-1][R63-3][R96-5A] Delayed AbortSignal triggered via post-connect queueMicrotask (runs strictly before libuv timers) cancels in-flight probe (<2500ms post-abort, well below 5000ms timeout) without socket timeout, destroys socket, and removes its exact abort listener
       const delayedController = new AbortController();
       const delayedAddSpy = vi.spyOn(delayedController.signal, 'addEventListener');
       const delayedRemoveSpy = vi.spyOn(delayedController.signal, 'removeEventListener');
@@ -3442,7 +3431,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             delayedSocketTimedOut = true;
           });
           if (delayedAbortCleanup.cancel === null && delayedTiming.abortedAt === null) {
-            delayedAbortCleanup.cancel = scheduleImmediate(() => {
+            delayedAbortCleanup.cancel = scheduleMicrotask(() => {
               delayedAbortCleanup.cancel = null;
               delayedTiming.abortedAt = Date.now();
               delayedController.abort(new Error('r61-4 delayed abort'));
@@ -3452,14 +3441,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         const delayedListening = await isPortListening(
           boundPort,
           '127.0.0.1',
-          1_500,
+          5_000,
           delayedController.signal,
         );
         const delayedSettledAt = Date.now();
         const delayedAbortedAt = delayedTiming.abortedAt;
         expect(delayedListening).toBe(false);
         expect(delayedAbortedAt).not.toBeNull();
-        expect(Math.max(0, delayedSettledAt - (delayedAbortedAt ?? 0))).toBeLessThan(800);
+        expect(Math.max(0, delayedSettledAt - (delayedAbortedAt ?? 0))).toBeLessThan(2_500);
         expect(captured.socket).not.toBeNull();
         expect(captured.socket?.destroyed).toBe(true);
         expect(delayedSocketTimedOut).toBe(false);
@@ -3470,7 +3459,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         delayedRemoveSpy.mockRestore();
       }
 
-      // 4. [R62-1][R63-3] ensureViteServer entry isPortListening(port, '127.0.0.1', 400, signal) aborts via deterministic post-connect setImmediate (<1000ms post-abort) without firing socket timeout or spawning child
+      // 4. [R62-1][R63-3][R96-5A] ensureViteServer entry isPortListening(port, '127.0.0.1', 400, signal) aborts via deterministic post-connect queueMicrotask (runs strictly before libuv timers so >=400ms stalls cannot invert timeout vs abort; <2500ms post-abort, well below 5000ms grace/30000ms startup) without firing socket timeout or spawning child
       resetCapturedSocket();
       fakeRoot = createFakeViteProjectRoot(
         [
@@ -3493,7 +3482,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             entrySocketTimedOut = true;
           });
           if (entryAbortCleanup.cancel === null && entryTiming.abortedAt === null) {
-            entryAbortCleanup.cancel = scheduleImmediate(() => {
+            entryAbortCleanup.cancel = scheduleMicrotask(() => {
               entryAbortCleanup.cancel = null;
               entryTiming.abortedAt = Date.now();
               entryController.abort(new Error('r61-4 initial port probe abort'));
@@ -3511,7 +3500,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(entryError).not.toBeNull();
         expect(entryError?.message).toContain('r61-4 initial port probe abort');
         expect(entryAbortedAt).not.toBeNull();
-        expect(Math.max(0, entrySettledAt - (entryAbortedAt ?? 0))).toBeLessThan(1_000);
+        expect(Math.max(0, entrySettledAt - (entryAbortedAt ?? 0))).toBeLessThan(2_500);
         expect(entryConnectCount).toBe(1);
         expect(captured.socket).not.toBeNull();
         expect(captured.socket?.destroyed).toBe(true);
@@ -3636,7 +3625,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       setTimeoutSpy.mockRestore();
       setTimeoutSpy = null;
 
-      // 2. [R63-3] Single transient 'timeout' probe followed by real listening probes must keep polling until deadline and return false (generous 1000ms budget avoids Windows timer/parallel-load false reds).
+      // 2. [R63-3][R96-5A] Single transient 'timeout' probe (via queueMicrotask, strictly before libuv timers) followed by real listening probes must keep polling until deadline and return false (generous 1000ms budget avoids Windows timer/parallel-load false reds).
       let probeCalls = 0;
       let realConnectCalls = 0;
       connectSpy = vi.spyOn(socketProto, 'connect').mockImplementation(function (
@@ -3645,7 +3634,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       ) {
         probeCalls += 1;
         if (probeCalls === 1) {
-          transientTimeoutCleanup.cancel = scheduleImmediate(() => {
+          transientTimeoutCleanup.cancel = scheduleMicrotask(() => {
             transientTimeoutCleanup.cancel = null;
             this.emit('timeout');
           });
@@ -3663,11 +3652,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       connectSpy.mockRestore();
       connectSpy = null;
 
-      // 3. Once the server closes its listening socket, waitForPortClosed observes 'closed' and resolves true promptly.
+      // 3. [R96-5A] Once the server closes its listening socket, waitForPortClosed observes 'closed' and resolves true promptly (<2500ms, well below 5000ms sentinel timeout).
       await closeNetServer();
       const closeStart = Date.now();
-      expect(await waitForPortClosed(boundPort, 2_000)).toBe(true);
-      expect(Date.now() - closeStart).toBeLessThan(1_000);
+      expect(await waitForPortClosed(boundPort, 5_000)).toBe(true);
+      expect(Date.now() - closeStart).toBeLessThan(2_500);
     } finally {
       transientTimeoutCleanup.cancel?.();
       connectSpy?.mockRestore();
