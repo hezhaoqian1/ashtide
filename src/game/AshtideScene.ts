@@ -12933,6 +12933,7 @@ export class AshtideScene extends Phaser.Scene {
         this.damageNumberPool.getPendingCount() > 0
       ) {
         this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
+        this.syncDamageNumberNonBossBodyAvoidance(this.currentRenderAlpha);
       }
       this.damageNumberPool.syncTargetPositions(this.lookupAsherPosition);
     } else if (phaseNow === 'upgrade' || phaseNow === 'defeat' || (phaseNow === 'victory' && !holdingClimaxOutroNow)) {
@@ -34141,6 +34142,11 @@ export class AshtideScene extends Phaser.Scene {
     // Synchronized "停 → 亮 → 数字" handoff: pending reveal counts down during hitstop freeze,
     // while hit-flash decay pauses during freeze so short 32-36ms armored flashes stay intact.
     if (frozenDtMs > 0) {
+      if (effDtMs <= 0 && this.damageNumberPool.getPendingCount() > 0) {
+        this.syncDamageNumberBossSilhouette(this.currentRenderAlpha);
+        this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
+        this.syncDamageNumberNonBossBodyAvoidance(this.currentRenderAlpha);
+      }
       this.damageNumberPool.advancePendingReveals(frozenDtMs);
     }
 
@@ -34202,6 +34208,7 @@ export class AshtideScene extends Phaser.Scene {
         this.damageNumberPool.getActiveCount() > 0 ||
         this.damageNumberPool.getPendingCount() > 0
       ) {
+        this.syncDamageNumberBossSilhouette(this.currentRenderAlpha);
         this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
         this.syncDamageNumberNonBossBodyAvoidance(this.currentRenderAlpha);
       }
@@ -57142,6 +57149,22 @@ export class AshtideScene extends Phaser.Scene {
 
   private syncDamageNumberNonBossBodyAvoidance(renderAlpha: number): void {
     if (!this.damageNumberPool || !this.sim) {
+      return;
+    }
+    const phase = this.sim.phase;
+    const holdingClimaxOutro =
+      phase === 'victory' && (this.climaxVictoryOutro?.isHoldingSettlement() ?? false);
+    if (
+      phase === 'upgrade' ||
+      phase === 'defeat' ||
+      (phase === 'victory' && !holdingClimaxOutro)
+    ) {
+      this.nonBossSoftAvoidCacheAshersRef = null;
+      this.nonBossSoftAvoidCacheTick = -1;
+      this.nonBossSoftAvoidCacheActiveCount = -1;
+      this.nonBossSoftAvoidCacheAlpha = Number.NaN;
+      this.nonBossSoftAvoidTargetIdScratch.fill(null);
+      this.damageNumberPool.setNonBossBodyAvoidance?.(null, 0, null);
       return;
     }
     const ashers = this.sim.ashers;
