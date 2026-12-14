@@ -2890,6 +2890,42 @@ export function drawDeliveryProjectile(
         const outerRingW = isHotPhase ? 3.2 : 2.0;
         const toothOuterR = bladeR + (isHotPhase ? 5.2 : 3.8);
         const toothInnerR = bladeR * 0.64;
+        // [M5-16C] Moving return-phase blades (1.34x behind-shield cleave) trail a swept 2-Pass molten slipstream wake
+        // along -dir using precomputed (dirX, dirY, perpX, perpY) (0 extra trig, 0 GC, distinct from stationary hover).
+        const hasReturnWake = phase === 'return' && (!Number.isFinite(speed) || speed > 1e-4);
+        let wakeTailX = 0;
+        let wakeTailY = 0;
+        let wakeBaseLX = 0;
+        let wakeBaseLY = 0;
+        let wakeBaseRX = 0;
+        let wakeBaseRY = 0;
+        let wakeCoreTailX = 0;
+        let wakeCoreTailY = 0;
+        let wakeCoreLX = 0;
+        let wakeCoreLY = 0;
+        let wakeCoreRX = 0;
+        let wakeCoreRY = 0;
+        if (hasReturnWake) {
+          const wakeBaseDist = outerRingR;
+          const wakeTailDist = outerRingR + Math.max(20, bladeR * 1.95);
+          const wakeHalfW = Math.max(4.6, bladeR * 0.46);
+          const wakeCoreTailDist = outerRingR + Math.max(13, bladeR * 1.3);
+          const wakeCoreHalfW = wakeHalfW * 0.46;
+          const baseCx = px - dirX * wakeBaseDist;
+          const baseCy = py - dirY * wakeBaseDist;
+          wakeTailX = px - dirX * wakeTailDist;
+          wakeTailY = py - dirY * wakeTailDist;
+          wakeBaseLX = baseCx + perpX * wakeHalfW;
+          wakeBaseLY = baseCy + perpY * wakeHalfW;
+          wakeBaseRX = baseCx - perpX * wakeHalfW;
+          wakeBaseRY = baseCy - perpY * wakeHalfW;
+          wakeCoreTailX = px - dirX * wakeCoreTailDist;
+          wakeCoreTailY = py - dirY * wakeCoreTailDist;
+          wakeCoreLX = baseCx + perpX * wakeCoreHalfW;
+          wakeCoreLY = baseCy + perpY * wakeCoreHalfW;
+          wakeCoreRX = baseCx - perpX * wakeCoreHalfW;
+          wakeCoreRY = baseCy - perpY * wakeCoreHalfW;
+        }
 
         // Precompute 4 sawblade tooth vertices once in module scratch so 'both' stays <= 24 trig calls
         // and independent 'backing'/'foreground' passes never read stale vertices from another blade.
@@ -2907,9 +2943,21 @@ export function drawDeliveryProjectile(
         }
 
         if (drawBacking) {
-          // Pass 1: Batched 0x0d1015 dark backing underneath outer cutting-arc ring & 4 sawblade teeth (+1.2px exact edge-normal offset),
+          // Pass 1: Batched 0x0d1015 dark backing underneath return slipstream wake, outer cutting-arc ring & 4 sawblade teeth (+1.2px exact edge-normal offset),
           // followed by opaque 0x0d1015 hub disc outer casing.
           setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
+          if (hasReturnWake) {
+            emitOffsetBackingTriangle(
+              g,
+              wakeTailX,
+              wakeTailY,
+              wakeBaseLX,
+              wakeBaseLY,
+              wakeBaseRX,
+              wakeBaseRY,
+              BACKING_TRIANGLE_PAD_PX,
+            );
+          }
           fillPolyRing(g, px, py, outerRingR, outerRingW + GROUND_CUE_BACKING_PAD_PX, UNIT_CIRCLE_16);
           for (let t = 0; t < 4; t += 1) {
             const base = t * 6;
@@ -2939,8 +2987,11 @@ export function drawDeliveryProjectile(
             ? lerpColorHex(COLOR_CHASSIS_STEEL, BLADE_HOT_STEADY, 0.45)
             : COLOR_CHASSIS_STEEL;
 
-          // Pass 2: Outer kinetic cutting-arc glow ring + 4 swept industrial sawblade teeth (reusing cached vertices)
+          // Pass 2: Return-cleave molten slipstream wake (if moving return), outer kinetic cutting-arc ring & 4 sawblade teeth
           setPendingFillStyle(rimColor, rimAlpha);
+          if (hasReturnWake) {
+            emitTriangle(g, wakeTailX, wakeTailY, wakeBaseLX, wakeBaseLY, wakeBaseRX, wakeBaseRY);
+          }
           fillPolyRing(g, px, py, outerRingR, outerRingW, UNIT_CIRCLE_16);
           for (let t = 0; t < 4; t += 1) {
             const base = t * 6;
@@ -2952,6 +3003,21 @@ export function drawDeliveryProjectile(
               BLADE_TOOTH_VERT_SCRATCH[base + 3]!,
               BLADE_TOOTH_VERT_SCRATCH[base + 4]!,
               BLADE_TOOTH_VERT_SCRATCH[base + 5]!,
+            );
+          }
+          if (hasReturnWake) {
+            setPendingFillStyle(
+              lerpColorHex(0xfde68a, 0xfffbeb, effFlash),
+              lerp(0.86, 0.98, effFlash),
+            );
+            emitTriangle(
+              g,
+              wakeCoreTailX,
+              wakeCoreTailY,
+              wakeCoreLX,
+              wakeCoreLY,
+              wakeCoreRX,
+              wakeCoreRY,
             );
           }
 
