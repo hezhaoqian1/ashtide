@@ -1674,6 +1674,39 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > > 6. **360 局标准 CLI 技能梯度（`node tools/balance/sim.ts --runs=360 --seed=20261129`，6/6 严格单调）**：
 > >    - `novice`: **`21.1%`**（`c105c097`，`avgTide 15.68`，稳居 DESIGN.md `10%–22%`）< `tactical`: **`52.5%`**（`7552e3f3`，`avgTide 19.23`）< `ace`: **`81.4%`**（`48bf6b5e`，`avgTide 19.89`，6 炮极差维持紧凑 **`16.7pp`** [`75.0%..91.7%`]：`ridgebreaker 75.0% / ashrain 75.0% / cinderlob 86.7% / mawbore 91.7% / ashlance 83.3% / tidereel 76.7%`；`#04` 挑中胜率 **`80.4%`**、`#02` **`81.6%`**、`#15` **`86.9%`**）。
 >
+> ---
+>
+> ## 五十五、Commit 6V（闭环独立只读 `R70-2,3,4,5 + R71-1,2,3,5 + R72-1,2,4,5`：`tuning-slag-coating +8%/4层` 与 ROI 硬门禁 + `draft.ts` Slot-0 均匀防过发 & `draft-audit.ts` 精确等权期望 + `#09` 护盾契约/守卫 + 9 项扩编严审守卫 + Post-6U 10 卡双档消融）
+>
+> > **背景**：连续三轮独立只读四类严审（`R70`、`R71`、`R72`，合计 15 项真缺陷，零重叠）均已向跨组通告，其中 `@tide-core` 已于 `#631 Core Slice AB` 合主闭环 `R71-4` 并正在 `Core Slice AA` 收口 `R70-1`/`R70-4`。本提交严格先红后绿（`RED_6V_EXIT=1` → `data-validation 93/93 + 跨组 5 套契约 261/261 + balance-sim 93/93` 全绿），一次性闭环系统组自有全部缺陷并落地全套扩编回归守卫：
+> > 1. **`R70-2 [P1]` `tuning-slag-coating` 死整备救援与 T5–T20 ROI 硬门禁（`src/data/tunings.ts:60-70`, `tools/balance/validate.ts:2873-2876,:3039-3098`）**：
+> >    - 保留 `maxStacks: 4`（严守核心组 `tests/upgrades.test.ts:2827` 契约零破坏）与单层上限 `<= 0.08`，将 `armorShredBonus` 从 `0.05 → 0.08`（池化上限 `0.25 → 0.32`，`ridgebreaker 68%+32%=100%` 零浪费；文案补明「削弱敌方护盾减伤」与 `+8%`）。T5–T20 全敌护盾加权 DPS 收益在 `ashrain` 上由死区 `+0.83%` 升至 **`+1.30%`**（超 `70%` 膛线底线 `+0.98%` 且对抗重甲/铁脊盾达 `+8.0%/层`，在高破甲炮 `ridgebreaker +0.81%` 仍严格低于膛线 `+1.40%` 保持情境分化）；
+> >    - 在 `validate.ts:3044-3098` 新增 T5–T20 护盾加权 ROI 硬报错守卫（最优炮型收益 `< 70% × barrel_damage` 即硬报错，退回 `+5%` 立即阻断）。
+> > 2. **`R70-5 [P1]` `draft.ts` Slot-0 严格均匀防过发 + `draft-audit.ts` 精确等权期望消除辛普森悖论（`src/data/draft.ts:149-204,:976,:1102`, `tools/balance/draft-audit.ts:43-44,:128-134,:211-217,:320-366,:398-399`）**：
+> >    - 移除 `Commit 6R` 的 `0.5 * grpOnly` 扭曲与 Slot-0 `k=3.0 / cap=2.4` 过发，改为纯双向冲突统计 `computeBidirectionalConflictDegrees`（仅 `bidir >= 3` 生效）、**Slot-0 严格均匀**（`pickRandomIndex`），仅在 `slotIndex >= 1` 通过 `computeSlotConflictWeights` 按 `exp = 1.25 * slotIndex` / `cap = 1.80` 补偿后续槽位冲突淘汰；
+> >    - `draft-audit.ts` 将 `cardEligibleOffers` 改为真实 `filterEligibleCards` 条件计数，并累计逐抽等权期望 `expectedOffers = sum_{d: c in E_d} (min(3, |E_d|) / |E_d|)`，彻底消除拥有冲突阻塞分母膨胀与异质池规模辛普森悖论：
+> >      - **`CORE20`（`--pool=base`）**：指纹严格锁定 **`3bff820e`（零漂移）**，`0` 饥饿卡、`slotSkew 1.08×`；
+> >      - **`LIVE50`（`--pool=all`）**：指纹 `3c2a18b6`（`--seed=20261210` `98b3449a`），**`#59` 真实条件过发从 `1.42× → 1.01×`**（`182/1919` vs 等权期望 `179.93`，对中位条件率 `1.00×`），`0` 饥饿卡、`slotSkew 1.10×`、`0` 死源/冲突；
+> >      - **`STAGED60`（`--pool=staged60`）**：指纹 `bc818b6f`，**`#59` 真实条件过发从 `1.53× → 0.96×`**（`137/1848` vs 等权期望 `143.49`，对中位条件率 `0.97×`），全数救回 4 张高冲突原型锚点卡 `#26/#59/#51/#24`，`slotSkew 1.13×`、`0` 死源/冲突。
+> > 3. **`R71-1 [P1]` `#09 奇偶双膛` 护盾回归监测与可选 `oddShieldDamageMultiplier` 契约（`src/data/types.ts`, `tools/balance/sim.ts:338,708,890-901,6385`, `tools/balance/validate.ts:645-654,:2275-2325`）**：
+> >    - 严守核心组 `tests/rule-cards-batch1.test.ts:271-272` 偶数发零破甲锁与 `cards-expansion-batch4a.test.ts:1586` 峰值锁，新增与 `#07` 同源的可选 `oddShieldDamageMultiplier ∈ [1.0, 1.60]` 类型/模拟器/校验器契约，并在 `validate.ts:2275-2325` 新增 2 发护盾 DPS 回归监测（实时捕获 `cinderlob 0.898× / mawbore 0.946× / tidereel 0.963×`；接线 `1.35×` 后 4 适用炮翻正至 `1.109×–1.236×` [含排除炮全 6 炮 `1.006×–1.311×`] 清零告警，同步向 `@tide-core` 提请实机接线）。
+> > 4. **`R70-3/4 + R71-2/3/5 + R72-1/2/4/5` 全部 10 项扩编守卫与 `#619 Slice Z` 对齐（`tools/balance/validate.ts`）**：
+> >    - `#49 aegis_shield_discharge`（`:4274`）60Hz 3 档重轰发数断层监测（`ashrain=4` vs 4/6 炮锁死 `1` 发）；
+> >    - `#55 shoulder_autocannon_pair`（`:4402`）补齐原生灼烧 + 迫炮双目标护盾回本检查，同步捕获 `cinderlob(sh=93.3%)` 与 `mawbore(72.7%)`；
+> >    - `#23 quench_discharge_cone`（`:4607,:4622`）按 `#619 Core Slice Z`（`cardsExpansion.ts:3348-3350`）乘入池化 `1 + maxBarrelDamageBonus`（`1.07×`）硬封顶校验，并监测草稿/悬停缺失「吃整备/随整备」词条；
+> >    - `#43 pain_shackle_link`（`:5171`）独立链伤 DPH（`1.232× > 1.15×` / 执潮者 `1.188× > 1.12×`）监测；
+> >    - `#38 resonance_crater_anchor`（`:5549`）站桩执潮者 DPH（`1.240×–1.311× > 1.18×`）监测；
+> >    - `#33 terminal_pierce_execution`（`:6127`）3 目标零返穿 EV（`1.305×–1.401× > 1.18×`）监测；
+> >    - `#27 kiln_draft_bellows_tide`（`:7340`）执潮者豁免移速税周期 DPS（`> 1.10×`）监测；
+> >    - `#47 twin_beam_filament`（`:7585`）2 目标固定 DoT（`> 1.25×`）与 `mawbore` 齐射 0 号弹片自残监测；
+> >    - `#26 cryo_inversion_redline`（`:8105`）护盾（`0.62` 减伤）持续冷区红线 DPS（5/5 适用炮 `1.111×–1.136× > 1.06×`）监测；
+> >    - **60 卡全量 CLI：`0 errors / 113 warnings`**（较 Commit 6U `104` 条精准净增 `9` 条真实缺陷监测）。
+> > 5. **Post-6U 双档 10 卡消融复验（`SEED=20261219 tactical` + `SEED=20261220 ace`，`N=16/炮`、`#01,#02,#04,#06,#07,#09,#12,#14,#15,#18`）**：
+> >    - `tactical`：`#02 杀烬急冷` 从 `-10.4pp (0/6 正)` 翻正至 **`+3.1pp (2/6 正，折潮 +43.8pp)`**，`#15 受创反倾` 从 `-14.1pp (0/4 正)` 改善至 **`-6.3pp (2/4 正，裂口 +18.8pp / 余烬 +12.5pp)`**；最弱为 `#09 奇偶双膛`（`dT -1.22T`）；
+> >    - `ace`：`#01 +12.5pp` 稳健，`#15` 提升至 `2/4 正`（`mawbore/ashlance +6.3pp`），`#09` 仍 `-6.3pp`（`cinderlob -18.8pp / tidereel -12.5pp`），与 `R71-1` 护盾数学解析结论一致。
+> > 6. **360 局标准 CLI 技能梯度（`node tools/balance/sim.ts --runs=360 --seed=20261129`，6/6 严格单调）**：
+> >    - `novice`: **`21.9%`**（`899137f9`，`avgTide 15.71`，稳居 DESIGN.md `10%–22%`）< `tactical`: **`53.6%`**（`081ca071`，`avgTide 19.22`，较 6U **`+1.1pp`**）< `ace`: **`82.5%`**（`328cdffe`，`avgTide 19.89`，较 6U **`+1.1pp`**，低破甲炮 `ashrain 75.0%→80.0% (+5.0pp)`、`tidereel 76.7%→78.3% (+1.6pp)` 显著受惠于 `tuning-slag-coating +8%`，6 炮极差维持紧凑 **`16.7pp`** [`75.0%..91.7%`]：`ridgebreaker 75.0% / ashrain 80.0% / cinderlob 86.7% / mawbore 91.7% / ashlance 83.3% / tidereel 78.3%`）。
+>
 >
 >
 >

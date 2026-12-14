@@ -67,6 +67,8 @@ export interface BotControllerState {
   bulwarkReactiveAbsorbedAccum: number;
   prevBulwarkHadSemicircleTarget: boolean;
   bulwarkCeaseFireTicks: number;
+  emberHoldFireTicks: number;
+  bulwarkPreReloadEmberTicks: number;
   weldDroneBarrierGrantedInTide: number;
   weldDroneHullRepairedInTide: number;
   lastLiveTurretHp: number;
@@ -119,6 +121,8 @@ export interface BotCardConstants {
   readonly killVentPassiveCoolMult?: number;
   readonly coolingFinsCoolRateBonus?: number;
   readonly trifurcateDamageMult?: number;
+  readonly trifurcatePierceDelta?: number;
+  readonly trifurcateSpreadAddDeg?: number;
   readonly slagMineMortarFuseAddSec?: number;
   readonly vacuumSlipstreamHeatMult?: number;
   readonly coldBoreColdThreshold?: number;
@@ -605,7 +609,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     typeof cardConstants?.killVentPassiveCoolMult === 'number' &&
     Number.isFinite(cardConstants.killVentPassiveCoolMult)
       ? cardConstants.killVentPassiveCoolMult
-      : 0.66;
+      : 0.71;
   const COOLING_FINS_COOL_BONUS =
     typeof cardConstants?.coolingFinsCoolRateBonus === 'number' &&
     Number.isFinite(cardConstants.coolingFinsCoolRateBonus)
@@ -616,6 +620,19 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.trifurcateDamageMult)
       ? cardConstants.trifurcateDamageMult
       : 0.42;
+  // [R95-1 / #612 Commit 6T] #01 ballistics-trifurcate-prism dynamic SSOT (pierceDelta=-2, spreadAddDeg=23)
+  const TRIFURCATE_PIERCE_DELTA =
+    typeof cardConstants?.trifurcatePierceDelta === 'number' &&
+    Number.isFinite(cardConstants.trifurcatePierceDelta) &&
+    cardConstants.trifurcatePierceDelta <= 0
+      ? Math.max(-6, Math.trunc(cardConstants.trifurcatePierceDelta)) || 0
+      : -2;
+  const TRIFURCATE_SPREAD_ADD_DEG =
+    typeof cardConstants?.trifurcateSpreadAddDeg === 'number' &&
+    Number.isFinite(cardConstants.trifurcateSpreadAddDeg) &&
+    cardConstants.trifurcateSpreadAddDeg > 0
+      ? Math.min(90, Math.max(5, cardConstants.trifurcateSpreadAddDeg))
+      : 23;
   const SLAG_MINE_MORTAR_FUSE_ADD_SEC =
     typeof cardConstants?.slagMineMortarFuseAddSec === 'number' &&
     Number.isFinite(cardConstants.slagMineMortarFuseAddSec)
@@ -770,6 +787,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.slagBleedBandDepthRoadUnits)
       ? Math.min(10_000, Math.max(1, cardConstants.slagBleedBandDepthRoadUnits))
       : 280;
+  const SLAG_BLEED_BAND_DEPTH_PX = SLAG_BLEED_BAND_DEPTH_ROAD_UNITS * 0.75;
   const SLAG_BLEED_FIRING_COOL_MULT =
     typeof cardConstants?.slagBleedFiringCoolMult === 'number' &&
     Number.isFinite(cardConstants.slagBleedFiringCoolMult)
@@ -1611,6 +1629,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       bulwarkReactiveAbsorbedAccum: 0,
       prevBulwarkHadSemicircleTarget: false,
       bulwarkCeaseFireTicks: 0,
+      emberHoldFireTicks: 0,
+      bulwarkPreReloadEmberTicks: 0,
       weldDroneBarrierGrantedInTide: 0,
       weldDroneHullRepairedInTide: 0,
       lastLiveTurretHp: -1,
@@ -3494,8 +3514,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       0,
       baseSpecPierce +
         (hasChargeCapacitor ? CHARGE_CAP_PIERCE_BONUS : 0) +
-        (hasChokeBore ? CHOKE_BORE_PIERCE_BONUS : 0) -
-        (hasTrifurcate ? 1 : 0),
+        (hasChokeBore ? CHOKE_BORE_PIERCE_BONUS : 0) +
+        (hasTrifurcate ? TRIFURCATE_PIERCE_DELTA : 0),
     );
     const hasValidShotsFired =
       typeof shotsFired === 'number' && Number.isFinite(shotsFired) && shotsFired >= 0;
@@ -3563,7 +3583,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     // discount the even-only bonus hit to its 50% expected value instead of assuming 100% pierce.
     const hasHalfChanceRedlineExtraHit =
       turretId === 'ashrain' && hasRedlineGov && inRedline && !hasValidShotsFired;
-    const fanHalfAngleRad = (11.5 * Math.PI) / 180;
+    const fanHalfAngleRad = (TRIFURCATE_SPREAD_ADD_DEG * 0.5 * Math.PI) / 180;
     const fanCos = Math.cos(fanHalfAngleRad);
     const fanSin = Math.sin(fanHalfAngleRad);
 
@@ -4741,6 +4761,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.hadBreachfangP3LungePrevTick = false;
       controller.prevBulwarkHadSemicircleTarget = false;
       controller.bulwarkCeaseFireTicks = 0;
+      controller.emberHoldFireTicks = 0;
+      controller.bulwarkPreReloadEmberTicks = 0;
       controller.weldDroneBarrierGrantedInTide = 0;
       controller.weldDroneHullRepairedInTide = 0;
       controller.lastLiveTurretHp = -1;
@@ -4781,6 +4803,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const hasTwinBeamFilament = hasCard(appliedCardIds, 'chassis-twin-beam-filament');
     const hasKineticBulwarkSlam = hasCard(appliedCardIds, 'survival-kinetic-bulwark-slam');
     const hasWeldDroneBay = hasCard(appliedCardIds, 'survival-weld-drone-bay');
+    const hasKillVent = hasCard(appliedCardIds, 'chassis-kill-vent');
+    const hasPurgeShield = hasCard(appliedCardIds, 'survival-emergency-purge-shield');
+    const hasEmberDetonator = hasCard(appliedCardIds, 'ballistics-ember-detonator');
     let hasHeatFlareTelegraph = false;
     let hasHeavyHeatFlareTelegraph = false;
     let heatFlareTelegraphTicksLeft: number | null = null;
@@ -4792,6 +4817,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     let hasLiveBoss = false;
     let engageableNonBossCount = 0;
     let hasQuietRangedThreat = false;
+    let hasEnemyInSlagBand = false;
     let bulwarkInSemicircleCount = 0;
     let bulwarkHasSubstantialTarget = false;
     let bulwarkMinTicksToWallInside = Number.POSITIVE_INFINITY;
@@ -4844,6 +4870,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
               (a.kind === 'ash-warder' && a.simY >= 320)
             ) {
               hasQuietRangedThreat = true;
+            }
+          }
+          if (hasSlagBleedCooler && Number.isFinite(a.simY)) {
+            const slagRadius =
+              typeof a.radius === 'number' && Number.isFinite(a.radius) && a.radius > 0
+                ? a.radius
+                : a.isBoss
+                  ? 44
+                  : 17;
+            if (
+              820 - a.simY <= SLAG_BLEED_BAND_DEPTH_PX + slagRadius + 1e-9 &&
+              a.simY <= 820 + slagRadius + 1e-9
+            ) {
+              hasEnemyInSlagBand = true;
             }
           }
           if (hasKineticBulwarkSlam && Number.isFinite(a.simX) && Number.isFinite(a.simY)) {
@@ -5118,6 +5158,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.bulwarkReactiveAbsorbedAccum = 0;
       controller.prevBulwarkHadSemicircleTarget = false;
       controller.bulwarkCeaseFireTicks = 0;
+      controller.emberHoldFireTicks = 0;
+      controller.bulwarkPreReloadEmberTicks = 0;
       controller.weldDroneBarrierGrantedInTide = 0;
       controller.weldDroneHullRepairedInTide = 0;
       controller.lastLiveTurretHp = -1;
@@ -5215,9 +5257,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       Number.isFinite(controller.lastLiveTurretHp)
         ? controller.lastLiveTurretHp
         : -1;
-    const ventBarrierAlreadyFull = liveVentBarrierHp !== null && liveVentBarrierHp >= 36 - 1e-9;
+    const ventBarrierMaxCap = hasAegisDischarge ? Math.max(36, AEGIS_MIN_MAX_BARRIER) : 36;
+    const ventBarrierAlreadyFull =
+      liveVentBarrierHp !== null && liveVentBarrierHp >= ventBarrierMaxCap - 1e-9;
     const ventBarrierWasAlreadyFullBeforeTick =
-      liveVentBarrierHp !== null && prevLiveVentBarrierHp >= 36 - 1e-9;
+      liveVentBarrierHp !== null && prevLiveVentBarrierHp >= ventBarrierMaxCap - 1e-9;
     const isNewAegisTide = currentTide !== null && controller.aegisTide !== currentTide;
     const preSyncAegisBarrierBudget = isNewAegisTide
       ? (liveVentBarrierHp ?? controller.aegisBarrierBudget)
@@ -6235,10 +6279,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       return { action, holdFire, safeCeiling };
     };
 
-    // [R31-2] Mirror live engine.ts:4037-4048 ventBarrierArmed: ONLY verified barrel shots
+    // [R31-2 / R93-2] Mirror live engine.ts:4037-4048 ventBarrierArmed: ONLY verified barrel shots
     // pushing >=55% (with no active heat-on-hit threat) arm emergency-purge-shield;
     // external heat flares and post-intermission residual heat NEVER arm it.
-    if (hasCard(appliedCardIds, 'survival-emergency-purge-shield')) {
+    let prevVentBarrierArmed = false;
+    if (hasPurgeShield) {
       if (currentTide !== null && controller.lastVentTide !== currentTide) {
         controller.lastVentTide = currentTide;
         controller.ventBarrierCycleActive = false;
@@ -6246,8 +6291,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (turret.overheated || quenchTriggeredThisTick) {
         controller.ventBarrierArmed = false;
-      } else if (detectedBarrelShot && heatRatio >= 0.55 && asherHeatMargin === 0) {
-        controller.ventBarrierArmed = true;
+      } else {
+        prevVentBarrierArmed = controller.ventBarrierArmed;
+        if (detectedBarrelShot && heatRatio >= 0.55 && asherHeatMargin === 0) {
+          controller.ventBarrierArmed = true;
+        }
       }
     } else {
       controller.ventBarrierArmed = false;
@@ -6427,7 +6475,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const ventBarrierLiveGrantJump =
       liveVentBarrierHp !== null &&
       prevLiveVentBarrierHp >= 0 &&
-      prevLiveVentBarrierHp < 36 - 1e-9 &&
+      prevLiveVentBarrierHp < ventBarrierMaxCap - 1e-9 &&
       (liveVentBarrierHp >= prevLiveVentBarrierHp + 10 - 1e-6 || ventBarrierAlreadyFull);
     const ventBarrierCompletedThisTick =
       controller.ventBarrierCycleActive &&
@@ -6451,10 +6499,78 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const ventBarrierHoldInvalidated =
       controller.ventBarrierCycleActive &&
       (ventBarrierCycleExitedThisTick || ventBarrierAbortedThisTick);
+    const slagFrontlineAbort =
+      hasBossInterruptTelegraph ||
+      maxNonBossSimY >= 740 ||
+      hasUrgentCloseSpecial ||
+      (maxNonBossSimY >= 640 && (engageableNonBossCount >= 3 || hasKillVent));
     const slagBleedHoldInvalidated =
-      controller.slagBleedCoolCycleActive &&
-      (barrelLockedInReload || maxNonBossSimY >= 740 || hasBossInterruptTelegraph);
-    // [R79-3 / R87-1] #50 survival-kinetic-bulwark-slam completion, incidental/reactive cooldown detection, and abort/timeout state
+      controller.slagBleedCoolCycleActive && (barrelLockedInReload || slagFrontlineAbort);
+    // [R79-3 / R87-1 / R93-2 / R94-1C / #619 Core Slice Z] #50 survival-kinetic-bulwark-slam completion,
+    // incidental/reactive cooldown detection, #16 incidental +20 payout ledger sync,
+    // #619 Core Slice Z smart yield parity (curBar < maxBar - 1e-9 & 21-tick post-yield grace window
+    // resetting bulwarkActiveVentTicks=0 while yielding to #16 or #36), and abort/timeout state.
+    const manualVentGrantAvailableBeforeIncidental = !(
+      currentTide !== null && controller.ventBarrierGrantedTide === currentTide
+    );
+    const ventBarrierIncidentalCeaseFireOrBigJump =
+      prevHoldFire ||
+      !snapshot.hasEngageable ||
+      (liveVentBarrierHp !== null &&
+        prevLiveVentBarrierHp >= 0 &&
+        liveVentBarrierHp >= prevLiveVentBarrierHp + 10 - 1e-6);
+    const ventBarrierIncidentalGrantThisTick =
+      hasPurgeShield &&
+      !turret.overheated &&
+      controller.ventBarrierArmed &&
+      manualVentGrantAvailableBeforeIncidental &&
+      !controller.ventBarrierCycleActive &&
+      !detectedBarrelShot &&
+      ventBarrierIncidentalCeaseFireOrBigJump &&
+      heatRatio <= 0.48 + 1e-9 &&
+      ventBarrierLiveGrantJump;
+    if (ventBarrierIncidentalGrantThisTick) {
+      controller.ventBarrierArmed = false;
+      if (currentTide !== null) {
+        controller.ventBarrierGrantedTide = currentTide;
+      }
+    } else if (
+      hasPurgeShield &&
+      !turret.overheated &&
+      controller.ventBarrierArmed &&
+      !controller.ventBarrierCycleActive &&
+      !detectedBarrelShot &&
+      (prevHoldFire || !snapshot.hasEngageable) &&
+      heatRatio <= 0.48 + 1e-9 &&
+      ventBarrierWasAlreadyFullBeforeTick
+    ) {
+      // Mirror engine.ts:298,306-308: cooling to <=48% while already at maxBar disarms #16 without spending per-tide grant.
+      controller.ventBarrierArmed = false;
+    }
+    const manualVentGrantAvailableThisTide = !(
+      currentTide !== null && controller.ventBarrierGrantedTide === currentTide
+    );
+    const bulwarkYieldingToManualVentNow =
+      hasKineticBulwarkSlam &&
+      hasPurgeShield &&
+      controller.ventBarrierArmed &&
+      manualVentGrantAvailableThisTide &&
+      liveVentBarrierHp !== null &&
+      liveVentBarrierHp < ventBarrierMaxCap - 1e-9 &&
+      heatRatio > 0.48 + 1e-9 &&
+      effCoolPerSec > 1e-9 &&
+      !(prevHoldFire && tickDelta > 0 && prevHeatRatio >= 0 && heatRatio >= prevHeatRatio - 1e-9);
+    const bulwarkWasYieldingToManualVent =
+      hasKineticBulwarkSlam &&
+      hasPurgeShield &&
+      prevVentBarrierArmed &&
+      manualVentGrantAvailableBeforeIncidental &&
+      prevLiveVentBarrierHp >= 0 &&
+      prevLiveVentBarrierHp < ventBarrierMaxCap - 1e-9 &&
+      prevHeatRatio > 0.48 + 1e-9 &&
+      heatRatio > 0.48 + 1e-9 &&
+      effCoolPerSec > 1e-9 &&
+      heatRatio < prevHeatRatio - 1e-9;
     const bulwarkHeldPostReloadTicks =
       controller.bulwarkSlamHoldStartTick >= 0 && tick >= controller.bulwarkSlamHoldStartTick
         ? tick - controller.bulwarkSlamHoldStartTick
@@ -6465,9 +6581,28 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.bulwarkCeaseFireTicks > 0
         ? controller.bulwarkCeaseFireTicks
         : 0;
+    // [R96-1 R2] Mirror src/sim/cardsExpansion.ts:4399-4404 em.emberHoldFireTicks pre-reload accumulation
+    // (increments on holdFire && !firedThisTick && !overheated regardless of fireCooldown).
+    const prevEmberHoldFireTicks =
+      typeof controller.emberHoldFireTicks === 'number' &&
+      Number.isFinite(controller.emberHoldFireTicks) &&
+      controller.emberHoldFireTicks > 0
+        ? controller.emberHoldFireTicks
+        : 0;
+    if (hasEmberDetonator && !turret.overheated && prevHoldFire && !detectedBarrelShot) {
+      controller.emberHoldFireTicks =
+        tickDelta > 0
+          ? Math.min(1_000_000, prevEmberHoldFireTicks + tickDelta)
+          : prevEmberHoldFireTicks;
+    } else {
+      controller.emberHoldFireTicks = 0;
+    }
     const bulwarkChargeBarrierReady =
       prevLiveVentBarrierHp >= BULWARK_ACTIVE_VENT_MIN_BARRIER - 1e-9 ||
       (prevLiveVentBarrierHp < 0 &&
+        liveVentBarrierHp !== null &&
+        liveVentBarrierHp >= BULWARK_ACTIVE_VENT_MIN_BARRIER - 1e-9) ||
+      ((ventBarrierCompletedThisTick || ventBarrierIncidentalGrantThisTick) &&
         liveVentBarrierHp !== null &&
         liveVentBarrierHp >= BULWARK_ACTIVE_VENT_MIN_BARRIER - 1e-9);
     const bulwarkCanChargeCeaseFire =
@@ -6477,10 +6612,32 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       chamberReadyForCeaseFire &&
       tick >= controller.bulwarkSlamCooldownUntilTick &&
       bulwarkChargeBarrierReady;
-    if (bulwarkCanChargeCeaseFire) {
+    const bulwarkEmberYieldMarginTicks = hasEmberDetonator ? 29 : 0;
+    const bulwarkTimeoutBaseTicks = BULWARK_ACTIVE_VENT_DELAY_TICKS + bulwarkEmberYieldMarginTicks;
+    const bulwarkChargedCeaseFireThisTick =
+      bulwarkCanChargeCeaseFire && !bulwarkWasYieldingToManualVent;
+    const prevBulwarkPreReloadEmberTicks =
+      typeof controller.bulwarkPreReloadEmberTicks === 'number' &&
+      Number.isFinite(controller.bulwarkPreReloadEmberTicks) &&
+      controller.bulwarkPreReloadEmberTicks > 0
+        ? controller.bulwarkPreReloadEmberTicks
+        : 0;
+    let preReloadEmberTicks = prevBulwarkPreReloadEmberTicks;
+    if (bulwarkChargedCeaseFireThisTick) {
+      if (prevBulwarkCeaseFireTicks === 0) {
+        preReloadEmberTicks = hasEmberDetonator ? prevEmberHoldFireTicks : 0;
+        controller.bulwarkPreReloadEmberTicks = preReloadEmberTicks;
+      }
+    } else {
+      preReloadEmberTicks = 0;
+      controller.bulwarkPreReloadEmberTicks = 0;
+    }
+    const remEmberYieldTicks = hasEmberDetonator ? Math.max(0, 29 - preReloadEmberTicks) : 0;
+    const cycleStrictDelayTicks = BULWARK_ACTIVE_VENT_DELAY_TICKS + remEmberYieldTicks;
+    if (bulwarkChargedCeaseFireThisTick) {
       controller.bulwarkCeaseFireTicks =
         tickDelta > 0
-          ? Math.min(BULWARK_ACTIVE_VENT_DELAY_TICKS + 4, prevBulwarkCeaseFireTicks + tickDelta)
+          ? Math.min(cycleStrictDelayTicks + 4, prevBulwarkCeaseFireTicks + tickDelta)
           : prevBulwarkCeaseFireTicks;
     } else {
       controller.bulwarkCeaseFireTicks = 0;
@@ -6489,19 +6646,45 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       liveVentBarrierHp !== null && prevLiveVentBarrierHp >= 0
         ? Math.max(0, prevLiveVentBarrierHp - liveVentBarrierHp)
         : 0;
+    const bulwarkCeaseFireAtDelay =
+      controller.bulwarkCeaseFireTicks >= BULWARK_ACTIVE_VENT_DELAY_TICKS;
+    const bulwarkCeaseFireAtStrictDelay =
+      controller.bulwarkCeaseFireTicks >= cycleStrictDelayTicks;
+    const bulwarkHeldAtStrictDelay =
+      controller.bulwarkSlamHoldStartTick >= 0 &&
+      bulwarkHeldPostReloadTicks >= cycleStrictDelayTicks - 1;
+    // [R96-1 / R96-1 R2 / #619 Core Slice Z] Under #50+#36, live ember charges hold bulwarkActiveVentTicks=0 until
+    // em.emberHoldFireTicks reaches 30 (including pre-reload cease-fire ticks R), leaving remEmberYieldTicks = max(0, 29 - R)
+    // post-reload yield ticks before a fresh 21t grace window -> cycleStrictDelayTicks = 21 + remEmberYieldTicks in [21..50].
+    // Keep fuzzy rebuild/mixed/stacked matching & incidental CD lock gated on strict delay (!bulwarkInEmberYieldOrGrace /
+    // bulwarkCeaseFireAtStrictDelay) so a 2-dmg hit (or incidental -10) during yield never triggers a phantom slam, while
+    // allowing an exact -10 active-vent drop inside an active proactive cycle across the full [21..cycleStrictDelayTicks]
+    // window (covering pre-reload accumulation, expiring/killed-carrier embers, and 0-ember tpf=1..3 drift).
+    const bulwarkInEmberYieldOrGrace =
+      hasEmberDetonator && !bulwarkCeaseFireAtStrictDelay && !bulwarkHeldAtStrictDelay;
+    const bulwarkCeaseFireKnownPreDelay =
+      prevBulwarkCeaseFireTicks > 0 && !bulwarkCeaseFireAtDelay;
+    const bulwarkProactiveExactWindow =
+      controller.bulwarkSlamCycleActive &&
+      bulwarkChargedCeaseFireThisTick &&
+      !bulwarkCeaseFireKnownPreDelay &&
+      (bulwarkInSemicircleCount > 0 || prevBulwarkHadSemicircleTarget) &&
+      (bulwarkCeaseFireAtDelay ||
+        (controller.bulwarkSlamHoldStartTick >= 0 &&
+          bulwarkHeldPostReloadTicks >= BULWARK_ACTIVE_VENT_DELAY_TICKS - 1));
     const bulwarkInProactiveDueWindow =
       controller.bulwarkSlamCycleActive &&
-      bulwarkCanChargeCeaseFire &&
+      bulwarkChargedCeaseFireThisTick &&
+      !bulwarkInEmberYieldOrGrace &&
       (bulwarkInSemicircleCount > 0 || prevBulwarkHadSemicircleTarget) &&
-      ((controller.bulwarkSlamHoldStartTick >= 0 &&
-        bulwarkHeldPostReloadTicks >= BULWARK_ACTIVE_VENT_DELAY_TICKS - 1) ||
-        controller.bulwarkCeaseFireTicks >= BULWARK_ACTIVE_VENT_DELAY_TICKS);
-    // [R87-1a / R90-1] Active vent deducts exact BULWARK_ACTIVE_VENT_BARRIER_COST (10). Inside the strict proactive
+      (bulwarkHeldAtStrictDelay || bulwarkCeaseFireAtStrictDelay);
+    // [R87-1a / R90-1 / R93-2] Active vent deducts exact BULWARK_ACTIVE_VENT_BARRIER_COST (10). Inside the strict proactive
     // due window (guaranteed active-vent firing tick with semicircle target), recognize:
-    // - same-tick k in {0..4} non-bulwark close-defense +2 kill rebuilds (cost - 2*k > 0: 10/8/6/4/2),
-    // - same-tick mixed active-vent + close-defense +2*k rebuild + enemy hit (0 < drop < cost, e.g. -10 + 4 - 3 = -9, or 7/5/3/1),
+    // - same-tick k in {0..4} non-bulwark close-defense +2 kill rebuilds (cost - 2*k > 0: 10/8/6/4/2, capped at 8/tide in sim),
+    // - same-tick mixed active-vent + close-defense +2*k rebuild (1 <= k < bulwarkMaxRebuildK so cost - 2*k >= 2) + enemy hit
+    //   strictly at bulwarkCeaseFireTicks >= BULWARK_ACTIVE_VENT_DELAY_TICKS (never degenerating to drop > 1e-6 at held=20t!),
     // - same-tick stacked enemy barrier hits (drop > cost: e.g. spitter 2 -> 12, hexer 3 -> 13, dragger 5 -> 15),
-    // routing ONLY enemyAbsorbed into bulwarkReactiveAbsorbedAccum without polluting the ledger.
+    // routing real enemyAbsorbed into bulwarkReactiveAbsorbedAccum without polluting or dropping the ledger.
     const bulwarkExactActiveVentDrop =
       Math.abs(bulwarkBarrierDrop - BULWARK_ACTIVE_VENT_BARRIER_COST) <= 1e-6;
     const bulwarkMaxRebuildK = Math.min(
@@ -6509,7 +6692,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       Math.max(1, Math.ceil(BULWARK_ACTIVE_VENT_BARRIER_COST / 2)),
     );
     let bulwarkProactiveRebuildMatch = false;
-    if (bulwarkInProactiveDueWindow) {
+    if (bulwarkInProactiveDueWindow && !bulwarkCeaseFireKnownPreDelay) {
       for (let k = 0; k < bulwarkMaxRebuildK; k += 1) {
         const expectedNetDrop = BULWARK_ACTIVE_VENT_BARRIER_COST - 2 * k;
         if (expectedNetDrop > 1e-6 && Math.abs(bulwarkBarrierDrop - expectedNetDrop) <= 1e-6) {
@@ -6519,27 +6702,37 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
     }
     let bulwarkProactiveMixedDrop = false;
+    let bulwarkProactiveMixedEnemyAbsorbed = 0;
     if (
       bulwarkInProactiveDueWindow &&
+      bulwarkCeaseFireAtDelay &&
       !bulwarkProactiveRebuildMatch &&
       bulwarkBarrierDrop > 1e-6 &&
       bulwarkBarrierDrop < BULWARK_ACTIVE_VENT_BARRIER_COST - 1e-6
     ) {
-      for (let k = 1; k <= bulwarkMaxRebuildK; k += 1) {
-        if (bulwarkBarrierDrop > BULWARK_ACTIVE_VENT_BARRIER_COST - 2 * k + 1e-6) {
+      for (let k = 1; k < bulwarkMaxRebuildK; k += 1) {
+        const netAfterRebuild = BULWARK_ACTIVE_VENT_BARRIER_COST - 2 * k;
+        if (netAfterRebuild > 1e-6 && bulwarkBarrierDrop > netAfterRebuild + 1e-6) {
           bulwarkProactiveMixedDrop = true;
+          bulwarkProactiveMixedEnemyAbsorbed = Math.max(
+            0,
+            Math.round((bulwarkBarrierDrop - netAfterRebuild) * 100) / 100,
+          );
           break;
         }
       }
     }
     const bulwarkProactiveStackedDrop =
       bulwarkInProactiveDueWindow &&
+      !bulwarkCeaseFireKnownPreDelay &&
       bulwarkBarrierDrop > BULWARK_ACTIVE_VENT_BARRIER_COST + 1e-6;
     const bulwarkProactiveDropMatched =
       bulwarkProactiveRebuildMatch ||
       bulwarkProactiveMixedDrop ||
       bulwarkProactiveStackedDrop ||
-      (bulwarkExactActiveVentDrop && bulwarkInProactiveDueWindow);
+      (bulwarkExactActiveVentDrop &&
+        ((bulwarkInProactiveDueWindow && !bulwarkCeaseFireKnownPreDelay) ||
+          bulwarkProactiveExactWindow));
     const bulwarkLiveBarrierDropped =
       hasKineticBulwarkSlam &&
       liveVentBarrierHp !== null &&
@@ -6548,15 +6741,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       bulwarkProactiveDropMatched;
     const bulwarkSlamCompletedThisTick =
       controller.bulwarkSlamCycleActive && !turret.overheated && bulwarkLiveBarrierDropped;
-    // [R87-1b / R90-1] Detect incidental exact -10 active-vent slams while holding fire for another reason (#07/#25/heat_flare/#16),
-    // strictly gated on semicircle target (now or prior tick), chamber readiness (fireCooldown <= 0), and >= DELAY (21) 1-indexed cease-fire ticks.
+    // [R87-1b / R90-1 / R93-2 / R96-1] Detect incidental exact -10 active-vent slams while holding fire for another reason
+    // (#07/#25/heat_flare/#16), strictly gated on semicircle target (now or prior tick), chamber readiness (fireCooldown <= 0),
+    // >= strict delay (21t normally; 50t under #36 ember yield + 21t grace), and !bulwarkWasYieldingToManualVent.
     const bulwarkIncidentalActiveVentSlam =
       hasKineticBulwarkSlam &&
       !controller.bulwarkSlamCycleActive &&
+      !bulwarkWasYieldingToManualVent &&
       !turret.overheated &&
       prevHoldFire &&
       chamberReadyForCeaseFire &&
-      controller.bulwarkCeaseFireTicks >= BULWARK_ACTIVE_VENT_DELAY_TICKS &&
+      bulwarkCeaseFireAtStrictDelay &&
       (bulwarkInSemicircleCount > 0 || prevBulwarkHadSemicircleTarget) &&
       liveVentBarrierHp !== null &&
       prevLiveVentBarrierHp >= BULWARK_ACTIVE_VENT_MIN_BARRIER - 1e-9 &&
@@ -6574,9 +6769,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             0,
             Math.round((bulwarkBarrierDrop - BULWARK_ACTIVE_VENT_BARRIER_COST) * 100) / 100,
           )
-        : !bulwarkSlamCompletedThisTick && !bulwarkIncidentalActiveVentSlam
-          ? bulwarkBarrierDrop
-          : 0;
+        : bulwarkSlamCompletedThisTick && bulwarkProactiveMixedDrop
+          ? bulwarkProactiveMixedEnemyAbsorbed
+          : !bulwarkSlamCompletedThisTick && !bulwarkIncidentalActiveVentSlam
+            ? bulwarkBarrierDrop
+            : 0;
     if (
       hasKineticBulwarkSlam &&
       !turret.overheated &&
@@ -6611,6 +6808,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (bulwarkSlamCompletedThisTick || bulwarkReactiveSlamDetected) {
       controller.bulwarkSlamCooldownUntilTick = tick + BULWARK_COOLDOWN_TICKS;
       controller.bulwarkCeaseFireTicks = 0;
+      controller.bulwarkPreReloadEmberTicks = 0;
       if (!bulwarkSlamCompletedThisTick && !bulwarkIncidentalActiveVentSlam) {
         controller.bulwarkReactiveAbsorbedAccum = 0;
       }
@@ -6624,11 +6822,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const bulwarkTimedOut =
       controller.bulwarkSlamCycleActive &&
       controller.bulwarkSlamHoldStartTick >= 0 &&
-      bulwarkHeldPostReloadTicks >= BULWARK_ACTIVE_VENT_DELAY_TICKS + effectiveTpf + 4;
+      bulwarkHeldPostReloadTicks >= cycleStrictDelayTicks + effectiveTpf + 4;
+    const bulwarkActiveRemDelayTicks =
+      controller.bulwarkSlamHoldStartTick >= 0
+        ? cycleStrictDelayTicks
+        : BULWARK_ACTIVE_VENT_DELAY_TICKS +
+          (hasEmberDetonator ? Math.max(0, 29 - controller.emberHoldFireTicks) : 0);
     const bulwarkRemSlamTicks =
       controller.bulwarkSlamHoldStartTick >= 0
-        ? Math.max(1, BULWARK_ACTIVE_VENT_DELAY_TICKS - bulwarkHeldPostReloadTicks + effectiveTpf)
-        : estChamberRemTicks + BULWARK_ACTIVE_VENT_DELAY_TICKS + effectiveTpf + 2;
+        ? Math.max(1, cycleStrictDelayTicks - bulwarkHeldPostReloadTicks + effectiveTpf)
+        : estChamberRemTicks + bulwarkActiveRemDelayTicks + effectiveTpf + 2;
     const bulwarkBreachUnsafeActive =
       bulwarkMinTicksToWallOutside < bulwarkRemSlamTicks + 2 ||
       bulwarkMinTicksToWallInside < Math.max(2, bulwarkRemSlamTicks - 1);
@@ -6639,6 +6842,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       (!hasKineticBulwarkSlam ||
         !bulwarkHasBarrier ||
         !bulwarkOffCooldown ||
+        bulwarkYieldingToManualVentNow ||
         bulwarkInSemicircleCount === 0 ||
         hasBossInterruptTelegraph ||
         hasHeatFlareTelegraph ||
@@ -6711,10 +6915,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       !ventBarrierCycleExitedThisTick &&
       !ventBarrierAbortedThisTick;
     const hitstopSlagHold =
-      !barrelLockedInReload &&
-      controller.slagBleedCoolCycleActive &&
-      !hasBossInterruptTelegraph &&
-      maxNonBossSimY < 740;
+      !barrelLockedInReload && controller.slagBleedCoolCycleActive && !slagFrontlineAbort;
     const hitstopBulwarkHold =
       !barrelLockedInReload &&
       controller.bulwarkSlamCycleActive &&
@@ -6748,6 +6949,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.bulwarkReactiveAbsorbedAccum = 0;
         controller.prevBulwarkHadSemicircleTarget = false;
         controller.bulwarkCeaseFireTicks = 0;
+        controller.emberHoldFireTicks = 0;
+        controller.bulwarkPreReloadEmberTicks = 0;
       } else if (policy === 'tactical' && ventBarrierCycleExitedThisTick) {
         controller.ventBarrierCycleActive = false;
         if (ventBarrierCompletedThisTick) {
@@ -6767,7 +6970,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (
         policy === 'tactical' &&
         controller.slagBleedCoolCycleActive &&
-        (maxNonBossSimY >= 740 || hasBossInterruptTelegraph) &&
+        slagFrontlineAbort &&
         !hitstopOverheatOrFlareHold
       ) {
         controller.slagBleedCoolCycleActive = false;
@@ -6842,6 +7045,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.bulwarkReactiveAbsorbedAccum = 0;
       controller.prevBulwarkHadSemicircleTarget = false;
       controller.bulwarkCeaseFireTicks = 0;
+      controller.emberHoldFireTicks = 0;
+      controller.bulwarkPreReloadEmberTicks = 0;
       return finish('none', false, true, false, 'none');
     }
 
@@ -7167,6 +7372,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       targetTier: number,
       multOverride = activeGearshiftMult,
       allowAegisCruiseOverride = false,
+      cryoHoldCapOverride?: number,
     ): boolean => {
       const curMult = TIER_HEAT_MULT[currentTier] ?? 1.0;
       const nextMult = TIER_HEAT_MULT[targetTier] ?? 1.0;
@@ -7223,6 +7429,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             : Math.min(hasRedlineGov ? 0.8 : 0.82, targetCeiling - 0.04) - 0.005;
         if (hasCryoInversion) {
           tierHoldCap = Math.min(tierHoldCap, CRYO_LOW_REDLINE_MAX_RATIO - 0.01);
+          if (
+            targetTier === 1 &&
+            typeof cryoHoldCapOverride === 'number' &&
+            Number.isFinite(cryoHoldCapOverride)
+          ) {
+            tierHoldCap = Math.min(tierHoldCap, cryoHoldCapOverride);
+          }
         }
         if (worstPostHeat >= tierHoldCap) {
           return true;
@@ -7308,7 +7521,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         const startRemSlamTicks =
           estChamberRemTicks +
           lagShotPenaltyTicks +
-          BULWARK_ACTIVE_VENT_DELAY_TICKS +
+          bulwarkTimeoutBaseTicks +
           effectiveTpf +
           2;
         const safeToStartBulwarkSlam =
@@ -7317,6 +7530,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (
           bulwarkHasBarrier &&
           bulwarkOffCooldown &&
+          !bulwarkYieldingToManualVentNow &&
           bulwarkHasTargetValue &&
           !hasBossInterruptTelegraph &&
           !hasHeatFlareTelegraph &&
@@ -7333,7 +7547,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
       }
       if (controller.bulwarkSlamCycleActive) {
-        if (controller.bulwarkSlamHoldStartTick >= 0 && !bulwarkCanChargeCeaseFire) {
+        if (controller.bulwarkSlamHoldStartTick >= 0 && !bulwarkChargedCeaseFireThisTick) {
           controller.bulwarkSlamHoldStartTick = -1000;
         }
         if (
@@ -7341,7 +7555,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           chamberReadyForCeaseFire &&
           !barrelLockedInReload &&
           prevHoldFire &&
-          bulwarkChargeBarrierReady
+          bulwarkChargeBarrierReady &&
+          !bulwarkWasYieldingToManualVent
         ) {
           controller.bulwarkSlamHoldStartTick = tick;
         }
@@ -7359,6 +7574,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.bulwarkReactiveAbsorbedAccum = 0;
       controller.prevBulwarkHadSemicircleTarget = false;
       controller.bulwarkCeaseFireTicks = 0;
+      controller.bulwarkPreReloadEmberTicks = 0;
     }
 
     // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3 / R46-5 / R51-2 / R52-11 / Commit 5M / #304 / R69-3]
@@ -7534,6 +7750,40 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const effectiveCryoT1DownThreshold = wantWeldDroneDropToT0
         ? Math.min(cryoT1DownThreshold, Math.max(cryoT0UpThreshold + 0.051, cryoMin + 0.106))
         : cryoT1DownThreshold;
+      const cryoT0ShotCdTicks = Math.max(
+        1,
+        Math.ceil(
+          60 /
+            (effFireRate *
+              (heatRatio < cryoMin ? CRYO_COLD_FIRE_RATE_MULT : 1) *
+              effectiveTierRateMult(0)) -
+            1e-4,
+        ),
+      );
+      const cryoT0RemCdTicks =
+        controller.lastShotTick >= 0 && tick >= controller.lastShotTick
+          ? Math.max(0, cryoT0ShotCdTicks - ticksSinceShot)
+          : 0;
+      const fullSurcharge01 =
+        ((TIER_HEAT_MULT[1]! - TIER_HEAT_MULT[0]!) * effHeatPerShot) / maxHeatSafe;
+      const cryoReadyBarrelKnown =
+        controller.lastShotTick >= 0
+          ? prevSeenTick >= 0
+            ? Math.min(estRemCdTicks, cryoT0RemCdTicks) <= effectiveTpf * 2
+            : cryoT0RemCdTicks > 0 && cryoT0RemCdTicks <= effectiveTpf * 2
+          : prevSeenTick >= 0 || !(typeof turret.shotsFired === 'number' && turret.shotsFired > 0);
+      const needsCryoReadyPreHold =
+        currentTier === 0 &&
+        !prevHoldFire &&
+        snapshot.hasEngageable &&
+        cryoReadyBarrelKnown &&
+        heatRatio + nextShot0 + fullSurcharge01 >= effectiveCryoT1DownThreshold - 0.01;
+      const cryoReadyUpshiftHoldCap =
+        currentTier === 0 &&
+        (controller.lastShotTick < 0 ||
+          Math.min(estRemCdTicks, cryoT0RemCdTicks) <= effectiveTpf * 2)
+          ? effectiveCryoT1DownThreshold - 0.01
+          : undefined;
       const canCryoUpshiftTo = (targetTier: number): boolean => {
         const postSurcharge = heatRatio + estimateUpshiftSurcharge(targetTier);
         if (postSurcharge > cryoMax - 0.02) {
@@ -7542,33 +7792,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (targetTier === 1) {
           if (postSurcharge >= effectiveCryoT1DownThreshold - 0.01) {
             return false;
-          }
-          const cryoT0ShotCdTicks = Math.max(
-            1,
-            Math.ceil(
-              60 /
-                (effFireRate *
-                  (heatRatio < cryoMin ? CRYO_COLD_FIRE_RATE_MULT : 1) *
-                  effectiveTierRateMult(0)) -
-                1e-4,
-            ),
-          );
-          const cryoT0RemCdTicks =
-            controller.lastShotTick >= 0 && tick >= controller.lastShotTick
-              ? Math.max(0, cryoT0ShotCdTicks - ticksSinceShot)
-              : 0;
-          if (
-            currentTier === 0 &&
-            !prevHoldFire &&
-            controller.lastShotTick >= 0 &&
-            cryoT0RemCdTicks > 0 &&
-            cryoT0RemCdTicks <= effectiveTpf * 2
-          ) {
-            const fullSurcharge01 =
-              ((TIER_HEAT_MULT[1]! - TIER_HEAT_MULT[0]!) * effHeatPerShot) / maxHeatSafe;
-            if (heatRatio + nextShot0 + fullSurcharge01 >= effectiveCryoT1DownThreshold - 0.01) {
-              return false;
-            }
           }
           if (nextShot1 >= 0.2 && remFrac > 0.28) {
             return false;
@@ -7645,9 +7868,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             !wouldStripGearshiftOrigin(nextTier) &&
             canCryoUpshiftTo(nextTier)
           ) {
+            if (nextTier === 1 && needsCryoReadyPreHold) {
+              return finish('none', true, false, false, 'other');
+            }
             controller.lastThrottleTick = tick;
             controller.pendingTargetTier = nextTier;
-            return finish('up', shouldHoldFireOnUpshift(nextTier));
+            return finish(
+              'up',
+              shouldHoldFireOnUpshift(
+                nextTier,
+                activeGearshiftMult,
+                false,
+                nextTier === 1 ? cryoReadyUpshiftHoldCap : undefined,
+              ),
+            );
           }
           return finish('none', false);
         }
@@ -7720,9 +7954,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         !wouldStripGearshiftOrigin(1) &&
         canCryoUpshiftTo(1)
       ) {
+        if (needsCryoReadyPreHold) {
+          return finish('none', true, false, false, 'other');
+        }
         controller.lastThrottleTick = tick;
         controller.pendingTargetTier = 1;
-        return finish('up', shouldHoldFireOnUpshift(1));
+        return finish(
+          'up',
+          shouldHoldFireOnUpshift(1, activeGearshiftMult, false, cryoReadyUpshiftHoldCap),
+        );
       }
 
       return finish(
@@ -7761,31 +8001,50 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       currentTier > 0 &&
       heatRatio + nextShotCurrentCliffGuard + flareMargin >= overheatLimit - overheatBuffer;
 
-    // [R51-1 / R52-2c / Commit Q10C / R58-4] Batch 3B #25 chassis-slag-bleed-cooler: SLAG_BLEED_FIRING_COOL_MULT (0.85x) passive cooling during fire/reload
-    // AND first SLAG_BLEED_DELAY_TICKS (9t) of cease-fire, then SLAG_BLEED_VENTING_COOL_MULT (1.85x) + heat band. Execute an intentional cool-vent burst cycle
-    // in current tier (avoiding T0 cooldown-stretching & 4t RMB micro-holds that yield 0 slag-band uptime).
+    // [R51-1 / R52-2c / Commit Q10C / R58-4 / R93-1] Batch 3B #25 chassis-slag-bleed-cooler: SLAG_BLEED_FIRING_COOL_MULT (0.85x) passive cooling during fire/reload
+    // AND first SLAG_BLEED_DELAY_TICKS (15t) of cease-fire, then SLAG_BLEED_VENTING_COOL_MULT (1.45x) + 210px heat band. Gate cycle entry on real
+    // hasEnemyInSlagBand (falling through cleanly to T0 cruise when band is empty), exit immediately on <=slagBleedResumeHeat under #02/horde/empty band,
+    // and abort frontline pressure >=640 or urgent close threats before enemies reach 740.
     if (hasSlagBleedCooler) {
       const slagBleedVentTrigger = Math.min(
         safeCeiling,
         overheatLimit - nextShotCurrentCliffGuard - flareMargin - (hasRedlineGov ? 0.015 : 0.03),
       );
-      const slagBleedMinFloor = hasRedlineGov ? 0.64 : 0.34;
+      const slagHordePressure =
+        engageableNonBossCount >= 5 || (engageableNonBossCount >= 3 && maxNonBossSimY >= 640);
+      const slagBleedTargetCap = hasRedlineGov
+        ? 0.72
+        : hasKillVent
+          ? 0.7
+          : slagHordePressure
+            ? 0.69
+            : 0.68;
+      const slagBleedMinFloor = hasRedlineGov
+        ? 0.64
+        : hasKillVent
+          ? 0.66
+          : slagHordePressure
+            ? 0.65
+            : 0.34;
+      const slagBleedDropSpan = hasKillVent
+        ? 0.08
+        : slagHordePressure
+          ? 0.1
+          : Math.min(0.18, Math.max(0.14, nextShot1 * 0.72));
       const slagBleedResumeHeat = clamp(
-        Math.min(
-          hasRedlineGov ? 0.72 : 0.68,
-          slagBleedVentTrigger - Math.min(0.18, Math.max(0.14, nextShot1 * 0.72)),
-        ),
+        Math.min(slagBleedTargetCap, slagBleedVentTrigger - slagBleedDropSpan),
         slagBleedMinFloor,
         Math.max(slagBleedMinFloor, slagBleedVentTrigger - 0.06),
       );
       const slagEmergencyAbort =
-        (hasBossInterruptTelegraph || maxNonBossSimY >= 740 || guaranteedEarlyFlareVent) &&
+        (slagFrontlineAbort || guaranteedEarlyFlareVent) &&
         !imminentOverheatAtT0 &&
         !imminentOverheatWithMargin &&
         heatRatio + nextShotCurrentCliffGuard + flareMargin < overheatLimit - 0.03;
       if (
         !controller.slagBleedCoolCycleActive &&
         !slagEmergencyAbort &&
+        hasEnemyInSlagBand &&
         (heatRatio >= slagBleedVentTrigger || imminentOverheatAtT0 || imminentOverheatWithMargin)
       ) {
         controller.slagBleedCoolCycleActive = true;
@@ -7804,8 +8063,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           controller.slagBleedCoolStartTick = tick;
         }
         const slagVentMinActiveTicks = 12;
+        const slagEarlyHeatExit =
+          heatRatio <= slagBleedResumeHeat &&
+          (hasKillVent || slagHordePressure || !hasEnemyInSlagBand);
         const cooledEnoughForSlag =
           heatRatio <= 0.03 ||
+          slagEarlyHeatExit ||
           (controller.slagBleedCoolStartTick >= 0 &&
             tick - controller.slagBleedCoolStartTick >=
               SLAG_BLEED_DELAY_TICKS + slagVentMinActiveTicks &&
@@ -8458,6 +8721,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const ownsRedlineGov = hasCard(owned, 'chassis-redline-governor');
     const ownsQuench = hasCard(owned, 'chassis-quench-discharge');
     const ownsPurgeShield = hasCard(owned, 'survival-emergency-purge-shield');
+    const ownsAegisDischarge = hasCard(owned, 'survival-aegis-discharge');
+    const ownsKineticBulwarkSlam = hasCard(owned, 'survival-kinetic-bulwark-slam');
     const ownsRedlineAdrenaline = hasCard(owned, 'survival-redline-adrenaline');
     const ownsVacuumSlipstream = hasCard(owned, 'ballistics-vacuum-slipstream');
     const ownsGearshiftSurge = hasCard(owned, 'chassis-gearshift-surge');
@@ -8586,16 +8851,33 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
               : turretId === 'cinderlob'
                 ? 48
                 : 86;
-          // [R28-D1.4 / R35-6 / R44-2 / R46-6] Monotonic worst-conflict penalty across cold-bore (-45) and symmetric ashlance #30 guard (34)
+          // [R28-D1.4 / R35-6 / R44-2 / R46-6 / R93-1] Monotonic worst-conflict penalty across cold-bore (-45),
+          // slag-bleed-cooler (0.66x passive cool slashes #25 firing/venting cooling & band DPS by -34%), and symmetric ashlance #30 guard (34)
           const coldScore = ownsColdBore ? Math.max(8, base - 45) : base;
+          const slagScore = ownsSlagBleedCooler ? Math.min(24, Math.max(12, base - 64)) : base;
+          let resolved = Math.min(coldScore, slagScore);
           if (turretId === 'ashlance' && ownsVacuumSlipstream) {
-            return Math.min(34, coldScore);
+            resolved = Math.min(34, resolved);
           }
-          return coldScore;
+          return resolved;
         }
       case 'ballistics-trifurcate-prism': {
+        // [R95-1 / #612 Commit 6T] Scale dynamically with TRIFURCATE_PIERCE_DELTA (live -2 trims 5th/6th-layer pierce,
+        // hitting ashlance's +21%/layer ramp harder than ridgebreaker while staying pickable vs weak alternatives).
         const base = turretId === 'ridgebreaker' || turretId === 'ashlance' ? 86 : 38;
-        return ownsSniperHorizon ? base - 25 : base;
+        const extraPierceLoss = Math.max(0, -TRIFURCATE_PIERCE_DELTA - 1);
+        const piercePenalty =
+          turretId === 'ashlance'
+            ? extraPierceLoss * 12
+            : turretId === 'ridgebreaker'
+              ? extraPierceLoss * 7
+              : extraPierceLoss * 4;
+        const zeroLossBonus =
+          TRIFURCATE_PIERCE_DELTA === 0 && (turretId === 'ridgebreaker' || turretId === 'ashlance')
+            ? 4
+            : 0;
+        const score = base - piercePenalty + zeroLossBonus - (ownsSniperHorizon ? 25 : 0);
+        return Math.max(12, Math.min(92, score));
       }
       case 'ballistics-ricochet-edge':
         return (
@@ -8697,10 +8979,23 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'tide-blood-surge':
         return 40;
       case 'survival-redline-adrenaline': {
-        // [R89-3 / #547 Commit 6L] #16 manual vent barrier counts toward #03 effective vitality -> bidirectional anti-synergy.
+        // [R89-3 / R95-5 / #547 Commit 6L] Persistent/high-cap barrier engines (#54/#49/#59/#16/#50) count toward #03
+        // effective vitality (hp + barrier) and suppress missing-HP overdrive -> bidirectional anti-synergy.
         let score = turretId === 'ashlance' && ownsVacuumSlipstream ? 26 : 38;
+        if (ownsThermalShieldCapacitor) {
+          score -= 24;
+        }
+        if (ownsAegisDischarge) {
+          score -= 18;
+        }
+        if (ownsWeldDroneBay) {
+          score -= 18;
+        }
         if (ownsPurgeShield) {
           score -= 18;
+        }
+        if (ownsKineticBulwarkSlam) {
+          score -= 12;
         }
         return Math.max(12, score);
       }
@@ -8717,6 +9012,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           hasCard(owned, 'chassis-furnace-overpressure')
         ) {
           return 8;
+        }
+        if (ownsQuench) {
+          return 12;
         }
         const shieldBreakBonus = Math.round(Math.max(0, COLD_BORE_COLD_SHIELD_DMG_MULT - 1) * 40);
         let score = 24 + shieldBreakBonus;
@@ -8770,8 +9068,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return Math.max(8, 28 - directTaxPenalty);
       case 'ballistics-arc-conductor':
         return 84 - directTaxPenalty;
-      case 'survival-aegis-discharge':
-        return (hpRatio < 0.75 ? 80 : 64) - directTaxPenalty;
+      case 'survival-aegis-discharge': {
+        // [R95-5] Reciprocal anti-synergy with #03 redline-adrenaline (14..36 persistent shield suppresses missing-HP overdrive).
+        const base = (hpRatio < 0.75 ? 80 : 64) - (ownsRedlineAdrenaline ? 22 : 0);
+        return Math.max(12, base - directTaxPenalty);
+      }
       case 'chassis-shoulder-autocannon':
         if (turretId === 'ashlance' && ownsVacuumSlipstream) {
           return 34;
@@ -8783,8 +9084,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5 / R42-3 / R44-2 / R44-3 / R47-D)
       case 'chassis-quench-discharge': {
         // Quench instant vent dumps dynamic 10-22 heat out of Redline (anti-synergy with #22) and disarms #16;
-        // also useless under #26 cryo-inversion ([10%, 30%] never reaches >=60% trigger).
-        if (ownsRedlineGov || ownsCryoInversion) return 12;
+        // also useless under #26 cryo-inversion ([10%, 30%] never reaches >=60% trigger) and #07 cold-bore (<=28% never reaches >=60%).
+        if (ownsRedlineGov || ownsCryoInversion || ownsColdBore) return 12;
         if (turretId === 'ashlance' || turretId === 'ashrain' || turretId === 'tidereel') {
           return ownsPurgeShield ? 24 : 34;
         }
@@ -8811,9 +9112,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           return Math.max(8, 34 - directTaxPenalty);
         }
         return (turretId === 'ashrain' || turretId === 'tidereel' ? 80 : 70) - directTaxPenalty;
-      case 'survival-kinetic-bulwark-slam':
-        // [R51-2] Q5 tuned barrier 26->18 EHP; retains strong frontline slam survival value
-        return (hpRatio < 0.75 ? 84 : 76) - directTaxPenalty;
+      case 'survival-kinetic-bulwark-slam': {
+        // [R51-2 / R95-5] Q5 tuned barrier 26->18 EHP; retains strong frontline slam survival value,
+        // with reciprocal anti-synergy when #03 redline-adrenaline is already owned.
+        const base = (hpRatio < 0.75 ? 84 : 76) - (ownsRedlineAdrenaline ? 18 : 0);
+        return Math.max(12, base - directTaxPenalty);
+      }
       // Batch 2B expansion cards ([R43-3 / R44-2 / R44-3 / R47-D] dynamic SSOT excludedTurrets, bidirectional #30 guard, #38/#57 calibration)
       case 'chassis-furnace-overpressure':
         // Zero-overheat tactical bot never triggers overheat stacks; align with #04 chassis-overheat-blast (10)
@@ -8920,6 +9224,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (ownsSniperHorizon || ownsGearshiftSurge) {
           score -= 44;
         }
+        if (ownsRedlineAdrenaline) {
+          score -= 24;
+        }
         return Math.max(14, score);
       }
       // Batch 3B expansion cards ([R51-1 / R54-2] Commit Q7 R2 explicit scoring, synergy & anti-synergy calibration)
@@ -8937,6 +9244,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             : 58;
         if (ownsSlagContagion) score += 6;
         if (ownsRedlineGov) score -= 10;
+        if (ownsKillVent) {
+          score = Math.min(24, score - 34);
+        }
         return Math.max(18, score);
       }
       case 'chassis-choke-bore-sabot': {
@@ -9027,10 +9337,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (ownsKillVent) score -= 14;
         if (ownsKilnDraftBellows) score -= 16;
         if (ownsColdBore) score -= 12;
+        if (ownsRedlineAdrenaline) score -= 32;
         return Math.max(20, Math.min(92, score));
       }
       case 'chassis-thermal-sink-tower': {
         // Hard conflicts (#26/#04) enforced via CARD_CONFLICTS above; -15% maxHeat, deploys sink tower at >=72% heat (+1.2/+0.6 cool/s + burn aura)
+        // [R93-4 / #582 R66-4] #02 kill-vent 0.66x passive cool cuts #58 flat cooling by -34% -> penalty (-10), not bonus.
         let score =
           turretId === 'ashrain' || turretId === 'ashlance' || turretId === 'tidereel'
             ? 74
@@ -9039,12 +9351,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
               : 44;
         if (
           ownsGearshiftSurge ||
-          ownsKillVent ||
           ownsGravityBarricadeRig ||
           hasCard(owned, 'ballistics-gravity-tether')
         ) {
           score += 6;
         }
+        if (ownsKillVent) score -= 10;
         if (ownsColdBore) score -= 42;
         if (ownsRedlineGov) score -= 18;
         if (ownsChargeCapacitor) score -= turretId === 'mawbore' ? 46 : 16;
@@ -9224,6 +9536,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       killVentPassiveCoolMult: KILL_VENT_COOL_MULT,
       coolingFinsCoolRateBonus: COOLING_FINS_COOL_BONUS,
       trifurcateDamageMult: TRIFURCATE_DMG_MULT,
+      trifurcatePierceDelta: TRIFURCATE_PIERCE_DELTA,
+      trifurcateSpreadAddDeg: TRIFURCATE_SPREAD_ADD_DEG,
       slagMineMortarFuseAddSec: SLAG_MINE_MORTAR_FUSE_ADD_SEC,
       vacuumSlipstreamHeatMult: VACUUM_SLIPSTREAM_HEAT_MULT,
       coldBoreColdThreshold: COLD_BORE_COLD_THRESHOLD,

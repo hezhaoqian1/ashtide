@@ -643,6 +643,16 @@ function validateCardEffect(
         errors.push(`${cardContext}[alternating_salvo_polarity]: oddArmorShredBonus must be in (0, 0.75]`);
       }
       if (
+        effect.oddShieldDamageMultiplier !== undefined &&
+        (!isFiniteNum(effect.oddShieldDamageMultiplier) ||
+          effect.oddShieldDamageMultiplier < 1 - 1e-9 ||
+          effect.oddShieldDamageMultiplier > 1.6 + 1e-9)
+      ) {
+        errors.push(
+          `${cardContext}[alternating_salvo_polarity]: optional oddShieldDamageMultiplier must be in [1.0, 1.60]`,
+        );
+      }
+      if (
         !isFiniteNum(effect.oddKnockbackMultiplier) ||
         effect.oddKnockbackMultiplier < 0 ||
         effect.oddKnockbackMultiplier > 0.5 + 1e-9
@@ -2262,6 +2272,57 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           );
         }
       }
+      // [Commit 6V / R71-1] #09 alternating_salvo_polarity 2-shot shielded DPS regression monitor across eligible turrets
+      if (
+        eff.kind === 'alternating_salvo_polarity' &&
+        isFiniteNum(eff.oddDamageMultiplier) &&
+        isFiniteNum(eff.oddArmorShredBonus) &&
+        isFiniteNum(eff.evenDamageMultiplier) &&
+        isFiniteNum(eff.evenArmorShredMultiplier)
+      ) {
+        let maxShieldDr = 0;
+        for (const a of bundle.ashlings) {
+          if (
+            a !== null &&
+            a !== undefined &&
+            isFiniteNum(a.shield) &&
+            a.shield > 0 &&
+            isFiniteNum(a.shieldDamageReduction) &&
+            a.shieldDamageReduction < 1 &&
+            a.shieldDamageReduction > maxShieldDr
+          ) {
+            maxShieldDr = a.shieldDamageReduction;
+          }
+        }
+        if (maxShieldDr > 0) {
+          const oddShieldMult =
+            eff.oddShieldDamageMultiplier !== undefined &&
+            isFiniteNum(eff.oddShieldDamageMultiplier) &&
+            eff.oddShieldDamageMultiplier > 1
+              ? Math.min(1.6, eff.oddShieldDamageMultiplier)
+              : 1;
+          const degradedShieldTurrets: string[] = [];
+          for (const t of eligibleTurrets) {
+            if (!isFiniteNum(t.stats.armorShred)) continue;
+            const s = Math.min(1, Math.max(0, t.stats.armorShred));
+            const baseMult = 1 - maxShieldDr * (1 - s);
+            if (!(baseMult > 1e-9)) continue;
+            const oddShred = Math.min(1, Math.max(0, s + eff.oddArmorShredBonus));
+            const evenShred = Math.min(1, Math.max(0, s * eff.evenArmorShredMultiplier));
+            const oddEff = eff.oddDamageMultiplier * oddShieldMult * (1 - maxShieldDr * (1 - oddShred));
+            const evenEff = eff.evenDamageMultiplier * (1 - maxShieldDr * (1 - evenShred));
+            const ratio = (oddEff + evenEff) / (2 * baseMult);
+            if (ratio < 0.995 - 1e-9) {
+              degradedShieldTurrets.push(`${t.id}(${ratio.toFixed(3)}x)`);
+            }
+          }
+          if (degradedShieldTurrets.length > 0) {
+            warnings.push(
+              `card[${card.id}][alternating_salvo_polarity]: 2-shot shielded DPS (DR=${(maxShieldDr * 100).toFixed(0)}%, oddShieldMult=${oddShieldMult.toFixed(2)}x) regresses below baseline on [${degradedShieldTurrets.join(', ')}]`,
+            );
+          }
+        }
+      }
       // [Commit 6D / R47-SYS-1] Discrete heat-chunk Redline-singularity guard for charge_release_cadence (#08):
       // flags turrets where T1 safe ceiling (96 - chargedHeat) drops below Redline min (70%) AND T0 reload cooling
       // ejects wider than the entire [70%,90%] Redline band (-20 heat), collapsing Redline uptime.
@@ -2975,10 +3036,65 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         `tunings[hull_plating]: pooled max stacked maxHpBonus (${pooledHullPlatingHp}) must be <= 45% of min turret maxHp (${(minTurretHpForTuning * 0.45).toFixed(2)})`,
       );
     }
-    if (pooledArmorPen > 0.25 + 1e-9) {
+    if (pooledArmorPen > 0.32 + 1e-9) {
       errors.push(
-        `tunings[armor_penetration]: pooled max stacked armorShredBonus (${pooledArmorPen.toFixed(4)}) must be <= 0.25`,
+        `tunings[armor_penetration]: pooled max stacked armorShredBonus (${pooledArmorPen.toFixed(4)}) must be <= 0.32`,
       );
+    }
+    // [Commit 6V / R70-2] T5-T20 weighted shielded-EHP DPS ROI hard floor for armor_penetration tunings (>= 70% of barrel_damage on best turret)
+    if (Number.isFinite(minBarrelDmgPerStack) && minBarrelDmgPerStack > 0 && bundle.tides.length > 0 && bundle.turrets.length > 0) {
+      const tuningAshMap = new Map(bundle.ashlings.map((a) => [a.id, a]));
+      for (const tuning of bundle.tunings) {
+        if (
+          tuning.effect.kind !== 'armor_penetration' ||
+          !isFiniteNum(tuning.effect.armorShredBonus) ||
+          tuning.effect.armorShredBonus <= 0
+        ) {
+          continue;
+        }
+        const startTide = tuning.minTide ?? 1;
+        const shredDelta = tuning.effect.armorShredBonus;
+        let bestGain = 0;
+        let bestTurretId = '';
+        let hasShieldedEhp = false;
+        for (const t of bundle.turrets) {
+          if (!isFiniteNum(t.stats.armorShred)) continue;
+          const s = Math.min(1, Math.max(0, t.stats.armorShred));
+          let baseShots = 0;
+          let tunedShots = 0;
+          for (const tide of bundle.tides) {
+            if (tide.tideNumber < startTide || !isFiniteNum(tide.hpScale) || tide.hpScale <= 0) continue;
+            for (const g of tide.groups) {
+              const a = tuningAshMap.get(g.ashlingId);
+              if (a === undefined || !isFiniteNum(g.count) || g.count <= 0) continue;
+              const hpPool = isFiniteNum(a.hp) && a.hp > 0 ? g.count * a.hp * tide.hpScale : 0;
+              const shPool = isFiniteNum(a.shield) && a.shield > 0 ? g.count * a.shield * tide.hpScale : 0;
+              const dr =
+                isFiniteNum(a.shieldDamageReduction) && a.shieldDamageReduction > 0 && a.shieldDamageReduction < 1
+                  ? a.shieldDamageReduction
+                  : 0;
+              if (shPool > 0 && dr > 0) hasShieldedEhp = true;
+              const m0 = 1 - dr * (1 - s);
+              const m1 = 1 - dr * (1 - Math.min(1, s + shredDelta));
+              baseShots += hpPool + (shPool > 0 && m0 > 1e-9 ? shPool / m0 : 0);
+              tunedShots += hpPool + (shPool > 0 && m1 > 1e-9 ? shPool / m1 : 0);
+            }
+          }
+          if (tunedShots > 1e-9 && baseShots > 0) {
+            const gain = baseShots / tunedShots - 1;
+            if (gain > bestGain) {
+              bestGain = gain;
+              bestTurretId = t.id;
+            }
+          }
+        }
+        const minRoiFloor = 0.7 * minBarrelDmgPerStack;
+        if (hasShieldedEhp && bestGain < minRoiFloor - 1e-9) {
+          errors.push(
+            `tuning[${tuning.id}][armor_penetration]: best-turret (${bestTurretId}) T5-T20 weighted DPS gain (+${(bestGain * 100).toFixed(2)}%) falls below 70% barrel_damage floor (+${(minRoiFloor * 100).toFixed(2)}%), creating a dead tuning option`,
+          );
+        }
+      }
     }
     if (unconditionalEarlyCapacities.length >= 3) {
       // Exact pigeonhole condition: sorting capacities c_1 <= ... <= c_k, worst-case greedy depletion
@@ -4155,6 +4271,36 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
           }
         }
+        // [Commit 6V / R71-3] Discrete 60Hz Tier-3 empowered volley disparity monitor across eligible turrets
+        if (
+          isFiniteNum(effect.empoweredWindowSec) &&
+          effect.empoweredWindowSec > 0 &&
+          isFiniteNum(effect.empoweredMaxShots) &&
+          effect.empoweredMaxShots >= 3
+        ) {
+          const aegisEligible = bundle.turrets.filter((t) => !excludedSet.has(t.id));
+          const windowTicks = Math.max(1, Math.round(effect.empoweredWindowSec * 60));
+          const pinnedOne: string[] = [];
+          let maxVolleys = 0;
+          let maxTurret = '';
+          for (const t of aegisEligible) {
+            if (!isFiniteNum(t.stats.fireRate) || t.stats.fireRate <= 0) continue;
+            const t3ShotTicks = Math.max(1, Math.ceil(60 / (t.stats.fireRate * THROTTLE_TIERS[3].fireRateMult)));
+            const volleys = Math.min(effect.empoweredMaxShots, 1 + Math.floor((windowTicks - 1) / t3ShotTicks));
+            if (volleys > maxVolleys) {
+              maxVolleys = volleys;
+              maxTurret = t.id;
+            }
+            if (volleys <= 1) {
+              pinnedOne.push(`${t.id}(1/${effect.empoweredMaxShots})`);
+            }
+          }
+          if (pinnedOne.length >= 2 && maxVolleys >= 3) {
+            warnings.push(
+              `${cardContext}[aegis_shield_discharge]: 60Hz Tier-3 empowered volley disparity (${maxTurret}=${maxVolleys} vs 1-shot cap on ${pinnedOne.length}/${aegisEligible.length} turrets: [${pinnedOne.join(', ')}])`,
+            );
+          }
+        }
         return { hasDownside: hasUnemp && hasVuln };
       }
 
@@ -4214,6 +4360,24 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           effect.mainTurretHeatMultiplier > 1 + 1e-9
         ) {
           const shoulderTrapTurrets: string[] = [];
+          let maxShieldDr55 = 0;
+          for (const a of bundle.ashlings) {
+            if (
+              a !== null &&
+              a !== undefined &&
+              isFiniteNum(a.shield) &&
+              a.shield > 0 &&
+              isFiniteNum(a.shieldDamageReduction) &&
+              a.shieldDamageReduction < 1 &&
+              a.shieldDamageReduction > maxShieldDr55
+            ) {
+              maxShieldDr55 = a.shieldDamageReduction;
+            }
+          }
+          const shoulderShred55 = isFiniteNum(effect.turretArmorShred)
+            ? Math.min(1, Math.max(0, effect.turretArmorShred))
+            : 0;
+          const shoulderArmMult55 = maxShieldDr55 > 0 ? 1 - maxShieldDr55 * (1 - shoulderShred55) : 1;
           for (const t of bundle.turrets) {
             if (
               excludedSet.has(t.id) ||
@@ -4235,12 +4399,37 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               mainDmgPerHeat * effect.heatPerCharge * (1 - 1 / effect.mainTurretHeatMultiplier);
             if (!(lostMainDmgPerCharge > 1e-9)) continue;
             const payback = effect.turretDamage / lostMainDmgPerCharge;
+            // [Commit 6V / R72-4] Shielded + native burn + delayed_mortar 2-target splash payback check (catches cinderlob alongside mawbore)
+            const nativeBurnPerShot =
+              isFiniteNum(t.stats.burnDps) &&
+              t.stats.burnDps > 0 &&
+              isFiniteNum(t.stats.burnDurationSec) &&
+              t.stats.burnDurationSec > 0
+                ? t.stats.burnDps * t.stats.burnDurationSec
+                : 0;
+            const splashTargets =
+              t.delivery === 'delayed_mortar' && isFiniteNum(t.stats.blastRadius) && t.stats.blastRadius > 0 ? 2 : 1;
+            const mainShred55 = isFiniteNum(t.stats.armorShred) ? Math.min(1, Math.max(0, t.stats.armorShred)) : 0;
+            const mainArmMult55 = maxShieldDr55 > 0 ? 1 - maxShieldDr55 * (1 - mainShred55) : 1;
+            const shieldedMainPerHeat =
+              ((t.stats.damage * t.stats.projectileCount * critMultEff + nativeBurnPerShot) *
+                splashTargets *
+                mainArmMult55) /
+              t.stats.heatPerShot;
+            const lostShieldedPerCharge =
+              shieldedMainPerHeat * effect.heatPerCharge * (1 - 1 / effect.mainTurretHeatMultiplier);
+            const shieldedPayback =
+              lostShieldedPerCharge > 1e-9 ? (effect.turretDamage * shoulderArmMult55) / lostShieldedPerCharge : payback;
             if (payback < 0.4 - 1e-9) {
               errors.push(
                 `${cardContext}[shoulder_autocannon_pair]: turret[${t.id}] single-target damage-per-heat payback (${(payback * 100).toFixed(1)}%) falls below 40% hard trap floor (add to excludedTurrets)`,
               );
-            } else if (payback < 1.0 - 1e-9) {
-              shoulderTrapTurrets.push(`${t.id}(${(payback * 100).toFixed(1)}%)`);
+            } else if (payback < 1.0 - 1e-9 || shieldedPayback < 1.0 - 1e-9) {
+              shoulderTrapTurrets.push(
+                payback < 1.0 - 1e-9
+                  ? `${t.id}(${(payback * 100).toFixed(1)}%)`
+                  : `${t.id}(sh=${(shieldedPayback * 100).toFixed(1)}%)`,
+              );
             }
           }
           if (shoulderTrapTurrets.length > 0) {
@@ -4415,15 +4604,33 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           errors.push(`${cardContext}[quench_discharge_cone]: damagePerVentedHeat must be in [0, 10]`);
         }
         if (isFiniteNum(effect.baseDamage) && isFiniteNum(effect.damagePerVentedHeat) && validMaxVent) {
-          const maxPayload = effect.baseDamage + effect.maxVentHeat * effect.damagePerVentedHeat;
-          if (maxPayload <= 0 || maxPayload > 250 + 1e-9) {
+          // [Commit 6V / R72-5] Post-#619 Core Slice Z (cardsExpansion.ts:3348-3350): scale quench payload by pooled 1 + maxBarrelDamageBonus
+          const riflingMult23 = 1 + maxBarrelDamageBonus;
+          const rawMaxPayload = effect.baseDamage + effect.maxVentHeat * effect.damagePerVentedHeat;
+          const maxPayload = rawMaxPayload * riflingMult23;
+          if (rawMaxPayload <= 0 || maxPayload > 250 + 1e-9) {
             errors.push(
-              `${cardContext}[quench_discharge_cone]: max payload (${maxPayload.toFixed(1)}) must be in (0, 250]`,
+              `${cardContext}[quench_discharge_cone]: max payload (${maxPayload.toFixed(1)}, raw=${rawMaxPayload.toFixed(1)} x ${riflingMult23.toFixed(2)}x rifling) must be in (0, 250]`,
             );
           }
           if (validCd && maxPayload / effect.cooldownSec > 40 + 1e-9) {
             errors.push(
-              `${cardContext}[quench_discharge_cone]: max AoE DPS (${(maxPayload / effect.cooldownSec).toFixed(1)}) must be <= 40`,
+              `${cardContext}[quench_discharge_cone]: max AoE DPS (${(maxPayload / effect.cooldownSec).toFixed(1)}, raw=${(rawMaxPayload / effect.cooldownSec).toFixed(1)} x ${riflingMult23.toFixed(2)}x rifling) must be <= 40`,
+            );
+          }
+        }
+        // [Commit 6V / R72-5] Verify draft ruleChangeSummary & hover detailSummary disclose post-#619 tuningDamageBonus scaling ("吃整备"/"随整备")
+        {
+          const cardObj23 = (bundle.expansionCards ?? []).find((c) => c !== null && c !== undefined && c.id === cardId);
+          const rc23 = cardObj23?.ruleHook?.ruleChangeSummary;
+          const ds23 = bundle.cardVisualMeta?.[cardId]?.detailSummary;
+          const hasScaleWord = (s: string): boolean => s.includes('吃整备') || s.includes('随整备');
+          const missingRc = typeof rc23 === 'string' && !hasScaleWord(rc23);
+          const missingDs = typeof ds23 === 'string' && !hasScaleWord(ds23);
+          if (missingRc || missingDs) {
+            const where = [missingRc ? 'ruleChangeSummary' : '', missingDs ? 'detailSummary' : ''].filter(Boolean).join('+');
+            warnings.push(
+              `${cardContext}[quench_discharge_cone]: missing tuning-scaling disclosure ("吃整备"/"随整备") in ${where} despite post-#619 Core Slice Z tuningDamageBonus (cardsExpansion.ts:3348-3350)`,
             );
           }
         }
@@ -4961,6 +5168,20 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             `${cardContext}[pain_shackle_link]: single-link heat efficiency (1+transferRatio)/activeHeatMultiplier (${((1 + effect.transferRatio) / effect.activeHeatMultiplier).toFixed(3)}x) exceeds 1.25x`,
           );
         }
+        // [Commit 6V / R71-5] Standalone linked DPH (directMult + transferRatio) / activeHeatMultiplier (>1.15x normal or >1.12x Boss)
+        if (validTransfer && isFiniteNum(effect.bossTransferRatio) && hasDownside) {
+          const directMult43 =
+            effect.directDamageMultiplier !== undefined && isFiniteNum(effect.directDamageMultiplier)
+              ? effect.directDamageMultiplier
+              : 1;
+          const linkedDph = (directMult43 + effect.transferRatio) / effect.activeHeatMultiplier;
+          const bossLinkedDph = (directMult43 + effect.bossTransferRatio) / effect.activeHeatMultiplier;
+          if (linkedDph > 1.15 + 1e-9 || bossLinkedDph > 1.12 + 1e-9) {
+            warnings.push(
+              `${cardContext}[pain_shackle_link]: standalone linked DPH (${linkedDph.toFixed(3)}x vs 1.15x cap, Boss ${bossLinkedDph.toFixed(3)}x vs 1.12x cap)`,
+            );
+          }
+        }
         return { hasDownside };
       }
 
@@ -5324,6 +5545,58 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         const hasOffAnchorDownside = isFiniteNum(offAnchorMult) && offAnchorMult > 0 && offAnchorMult <= 0.96 + 1e-9;
         if (!hasOffAnchorDownside) {
           errors.push(`${cardContext}[resonance_crater_anchor]: offAnchorDamageMultiplier must be in (0, 0.96]`);
+        }
+        // [Commit 6V / R70-3] Standalone stationary/slow Boss DPH monitor across Tier-0/Tier-1 (>1.18x)
+        if (
+          isFiniteNum(reqStacks) &&
+          reqStacks >= 2 &&
+          isFiniteNum(maxStacksPerVolley) &&
+          maxStacksPerVolley >= 1 &&
+          isFiniteNum(cd) &&
+          cd >= 0 &&
+          isFiniteNum(dmgScale) &&
+          dmgScale > 0 &&
+          isFiniteNum(maxDmgCap) &&
+          maxDmgCap > 0
+        ) {
+          const highBossDphTurrets: string[] = [];
+          const shotsToFill = Math.ceil(reqStacks / maxStacksPerVolley);
+          for (const t of bundle.turrets) {
+            if (
+              excludedSet.has(t.id) ||
+              !isFiniteNum(t.stats.damage) ||
+              t.stats.damage <= 0 ||
+              !isFiniteNum(t.stats.projectileCount) ||
+              t.stats.projectileCount <= 0 ||
+              !isFiniteNum(t.stats.fireRate) ||
+              t.stats.fireRate <= 0
+            ) {
+              continue;
+            }
+            const critEv =
+              isFiniteNum(t.stats.critChance) && isFiniteNum(t.stats.critMultiplier)
+                ? 1 + Math.min(1, Math.max(0, t.stats.critChance)) * Math.max(0, t.stats.critMultiplier - 1)
+                : 1;
+            const rawVolleyDmg = t.stats.damage * t.stats.projectileCount;
+            const expVolleyDmg = rawVolleyDmg * critEv;
+            const craterDmg = Math.min(maxDmgCap, reqStacks * rawVolleyDmg * dmgScale);
+            let worstDph = 1;
+            for (const tierIdx of [0, 1] as const) {
+              const tierFr = t.stats.fireRate * THROTTLE_TIERS[tierIdx].fireRateMult;
+              const blockedShots = Math.floor(cd * tierFr + 1e-9);
+              const shotsPerCycle = Math.max(shotsToFill, shotsToFill + blockedShots);
+              const dph = 1 + craterDmg / (shotsPerCycle * expVolleyDmg);
+              if (dph > worstDph) worstDph = dph;
+            }
+            if (worstDph > 1.18 + 1e-9) {
+              highBossDphTurrets.push(`${t.id}(${worstDph.toFixed(3)}x)`);
+            }
+          }
+          if (highBossDphTurrets.length > 0) {
+            warnings.push(
+              `${cardContext}[resonance_crater_anchor]: standalone Boss DPH exceeds 1.18x on [${highBossDphTurrets.join(', ')}]`,
+            );
+          }
         }
         return { hasDownside: hasOffAnchorDownside };
       }
@@ -5850,6 +6123,44 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           warnings.push(
             `${cardContext}[terminal_pierce_execution]: terminal execution requires 5th+ collinear hit on [${deepPierceTurrets.join(', ')}]`,
           );
+        }
+        // [Commit 6V / R71-2] 3-target collinear zero-refund EV domination (>1.18x) monitor when effTerminalHit <= 3
+        if (isFiniteNum(termDmg) && termDmg > 1 && typeof termCrit === 'boolean') {
+          const nonTermMult33 = nonTermDmg !== undefined && isFiniteNum(nonTermDmg) ? nonTermDmg : 1;
+          const high3tEvTurrets: string[] = [];
+          for (const t of bundle.turrets) {
+            if (
+              excludedSet.has(t.id) ||
+              !isFiniteNum(t.stats.pierce) ||
+              !isFiniteNum(t.stats.critChance) ||
+              !isFiniteNum(t.stats.critMultiplier)
+            ) {
+              continue;
+            }
+            const effTerminalHit = resolveTerminalHitIndex(t.stats.pierce);
+            if (effTerminalHit < 2 || effTerminalHit > 3) continue;
+            const ramp33 = isFiniteNum(t.stats.pierceDamageRamp) && t.stats.pierceDamageRamp > 0 ? t.stats.pierceDamageRamp : 0;
+            const critChance33 = Math.min(1, Math.max(0, t.stats.critChance));
+            const baseCritEv = 1 + critChance33 * Math.max(0, t.stats.critMultiplier - 1);
+            const nonTermCritEv = 1 + 0.5 * critChance33 * Math.max(0, t.stats.critMultiplier - 1);
+            const termHitMult = termDmg * (termCrit ? t.stats.critMultiplier : nonTermCritEv);
+            let baseSum = 0;
+            let modSum = 0;
+            for (let k = 0; k < effTerminalHit; k++) {
+              const rm = 1 + k * ramp33;
+              baseSum += rm * baseCritEv;
+              modSum += rm * (k + 1 === effTerminalHit ? termHitMult : nonTermMult33 * nonTermCritEv);
+            }
+            const ratio3t = baseSum > 1e-9 ? modSum / baseSum : 1;
+            if (ratio3t > 1.18 + 1e-9) {
+              high3tEvTurrets.push(`${t.id}(${effTerminalHit}t=${ratio3t.toFixed(3)}x)`);
+            }
+          }
+          if (high3tEvTurrets.length > 0) {
+            warnings.push(
+              `${cardContext}[terminal_pierce_execution]: 3-target zero-refund EV exceeds 1.18x on [${high3tEvTurrets.join(', ')}]`,
+            );
+          }
         }
         return { hasDownside: validDelta };
       }
@@ -7026,6 +7337,52 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             );
           }
         }
+        // [Commit 6V / R72-2] Boss-exempt cycle DPS monitor (Boss ignores enemySpeedMultiplier, receiving wind burn + critMult uptime)
+        if (
+          validInterval &&
+          validDur &&
+          isFiniteNum(effect.burnDps) &&
+          effect.burnDps > 0 &&
+          isFiniteNum(effect.burnDurationSec) &&
+          effect.burnDurationSec > 0 &&
+          isFiniteNum(effect.critMultiplierBonus) &&
+          effect.critMultiplierBonus > 0
+        ) {
+          const cycleSec27 = effect.intervalSec + effect.durationSec;
+          const windDuty27 = effect.durationSec / cycleSec27;
+          const burnUptime27 = Math.min(1, (effect.durationSec + effect.burnDurationSec) / cycleSec27);
+          const bossCycleTurrets: string[] = [];
+          for (const t of bundle.turrets) {
+            if (
+              excludedSet.has(t.id) ||
+              !isFiniteNum(t.stats.damage) ||
+              t.stats.damage <= 0 ||
+              !isFiniteNum(t.stats.projectileCount) ||
+              t.stats.projectileCount <= 0 ||
+              !isFiniteNum(t.stats.fireRate) ||
+              t.stats.fireRate <= 0 ||
+              !isFiniteNum(t.stats.critChance) ||
+              !isFiniteNum(t.stats.critMultiplier)
+            ) {
+              continue;
+            }
+            const critChance27 = Math.min(1, Math.max(0, t.stats.critChance));
+            const baseCritEv = 1 + critChance27 * Math.max(0, t.stats.critMultiplier - 1);
+            const windCritEv = 1 + critChance27 * Math.max(0, Math.min(2.5, t.stats.critMultiplier + effect.critMultiplierBonus) - 1);
+            const critGain = baseCritEv > 1e-9 ? windDuty27 * (windCritEv / baseCritEv - 1) : 0;
+            const baseDps = t.stats.damage * t.stats.projectileCount * t.stats.fireRate * baseCritEv;
+            if (!(baseDps > 1e-9)) continue;
+            const bossCycleRatio = 1 + critGain + (burnUptime27 * effect.burnDps) / baseDps;
+            if (bossCycleRatio > 1.1 + 1e-9) {
+              bossCycleTurrets.push(`${t.id}(${bossCycleRatio.toFixed(3)}x)`);
+            }
+          }
+          if (bossCycleTurrets.length > 0) {
+            warnings.push(
+              `${cardContext}[kiln_draft_bellows_tide]: Boss-exempt cycle DPS exceeds 1.10x on [${bossCycleTurrets.join(', ')}]`,
+            );
+          }
+        }
         return { hasDownside: validHeat && validSpeed };
       }
 
@@ -7224,6 +7581,52 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           errors.push(
             `${cardContext}[twin_beam_filament]: must NOT be in BURN_SOURCE_EFFECT_KINDS (electric slow filament does not spawn burn zones)`,
           );
+        }
+        // [Commit 6V / R70-4] 2-target flat DoT DPS domination (>1.25x) & breach_scatter multi-pellet volley index-0 self-sabotage monitor
+        if (
+          isFiniteNum(effect.pulseDamage) &&
+          effect.pulseDamage > 0 &&
+          isFiniteNum(effect.pulseIntervalSec) &&
+          effect.pulseIntervalSec > 0
+        ) {
+          const twoTargetDotDps = (2 * effect.pulseDamage) / effect.pulseIntervalSec;
+          const highDotTurrets: string[] = [];
+          const multiPelletTurrets: string[] = [];
+          for (const t of bundle.turrets) {
+            if (excludedSet.has(t.id)) continue;
+            if (t.delivery === 'breach_scatter' || (isFiniteNum(t.stats.projectileCount) && t.stats.projectileCount > 1)) {
+              multiPelletTurrets.push(`${t.id}(pellets=${t.stats.projectileCount})`);
+            }
+            if (
+              !isFiniteNum(t.stats.damage) ||
+              t.stats.damage <= 0 ||
+              !isFiniteNum(t.stats.projectileCount) ||
+              t.stats.projectileCount <= 0 ||
+              !isFiniteNum(t.stats.fireRate) ||
+              t.stats.fireRate <= 0
+            ) {
+              continue;
+            }
+            const critEv =
+              isFiniteNum(t.stats.critChance) && isFiniteNum(t.stats.critMultiplier)
+                ? 1 + Math.min(1, Math.max(0, t.stats.critChance)) * Math.max(0, t.stats.critMultiplier - 1)
+                : 1;
+            const baseDps = t.stats.damage * t.stats.projectileCount * t.stats.fireRate * critEv;
+            const twoTargetRatio = 1 + twoTargetDotDps / baseDps;
+            if (twoTargetRatio > 1.25 + 1e-9) {
+              highDotTurrets.push(`${t.id}(2t=${twoTargetRatio.toFixed(2)}x)`);
+            }
+          }
+          if (highDotTurrets.length > 0 || multiPelletTurrets.length > 0) {
+            const parts: string[] = [];
+            if (highDotTurrets.length > 0) {
+              parts.push(`2-target DPS (${twoTargetDotDps.toFixed(1)} flat DPS) > 1.25x on [${highDotTurrets.join(', ')}]`);
+            }
+            if (multiPelletTurrets.length > 0) {
+              parts.push(`multi-pellet volley index-0 self-sabotage on [${multiPelletTurrets.join(', ')}]`);
+            }
+            warnings.push(`${cardContext}[twin_beam_filament]: flat DoT / volley monitor — ${parts.join('; ')}`);
+          }
         }
         return { hasDownside: validSameSpot };
       }
@@ -7699,6 +8102,24 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         let worstTurretId = '';
         let breachCount = 0;
         let eligibleCount = 0;
+        // [Commit 6V / R72-1] Shielded (0.62 DR) sustained Cryo-Redline DPS factoring cryoRedlineArmorShredBonus
+        const rawCryoShred = cryoEff['cryoRedlineArmorShredBonus'];
+        const cryoShredBonus = typeof rawCryoShred === 'number' && isFiniteNum(rawCryoShred) && rawCryoShred > 0 ? rawCryoShred : 0;
+        let maxShieldDr26 = 0;
+        for (const a of bundle.ashlings) {
+          if (
+            a !== null &&
+            a !== undefined &&
+            isFiniteNum(a.shield) &&
+            a.shield > 0 &&
+            isFiniteNum(a.shieldDamageReduction) &&
+            a.shieldDamageReduction < 1 &&
+            a.shieldDamageReduction > maxShieldDr26
+          ) {
+            maxShieldDr26 = a.shieldDamageReduction;
+          }
+        }
+        const shieldedCryoBreaches: string[] = [];
         for (const t of bundle.turrets) {
           if (
             cryoExcl.has(t.id) ||
@@ -7721,6 +8142,20 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               worstTurretId = t.id;
             }
           }
+          if (maxShieldDr26 > 0 && cryoShredBonus > 0 && isFiniteNum(t.stats.armorShred)) {
+            const s = Math.min(1, Math.max(0, t.stats.armorShred));
+            const baseArm = 1 - maxShieldDr26 * (1 - s);
+            const cryoArm = 1 - maxShieldDr26 * (1 - Math.min(1, s + cryoShredBonus));
+            const shieldedRatio = baseArm > 1e-9 ? ratio * (cryoArm / baseArm) : ratio;
+            if (shieldedRatio > 1.06 + 1e-9) {
+              shieldedCryoBreaches.push(`${t.id}(${shieldedRatio.toFixed(3)}x)`);
+            }
+          }
+        }
+        if (shieldedCryoBreaches.length > 0) {
+          warnings.push(
+            `expansionCard[${expCard.id}][cryo_inversion_redline]: shielded sustained Cryo-Redline DPS (DR=${(maxShieldDr26 * 100).toFixed(0)}%, +${(cryoShredBonus * 100).toFixed(0)}% shred) exceeds 1.06x on ${shieldedCryoBreaches.length}/${eligibleCount} eligible turrets [${shieldedCryoBreaches.join(', ')}]`,
+          );
         }
         const overdriveCards = allCardsWithEffects.filter((c) =>
           c.effects.some(

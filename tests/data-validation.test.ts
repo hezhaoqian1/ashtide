@@ -9384,8 +9384,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U–6T] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+3 R68-1b/2/3 monitors on 50-card pool: 52 -> 55)
-    const warnCeiling5M = allExpansion30.length > 30 ? 108 : 58;
+    // 3. [R31A-3 / R35 / Commit 5U–6V] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+7 R70/R71/R72 monitors on 50-card pool)
+    const warnCeiling5M = allExpansion30.length > 30 ? 118 : 66;
     expect(fullLive50.warnings.length).toBeLessThanOrEqual(warnCeiling5M);
     const runaway53 = validateGameData({
       ...cloneBundle(),
@@ -9602,6 +9602,13 @@ describe('Ashtide game data validation', () => {
         !w.includes('cross-card fuel-air+burn-source:') &&
         !w.includes('[storm_pylon_surge_tide]:') &&
         !w.includes('[volatile_ashfall_tide]:') &&
+        !w.includes('[alternating_salvo_polarity]: 2-shot shielded DPS') &&
+        !w.includes('[resonance_crater_anchor]: standalone Boss DPH') &&
+        !w.includes('[twin_beam_filament]:') &&
+        !w.includes('[aegis_shield_discharge]: 60Hz Tier-3 empowered volley disparity') &&
+        !w.includes('[pain_shackle_link]: standalone linked DPH') &&
+        !w.includes('[kiln_draft_bellows_tide]: Boss-exempt cycle DPS') &&
+        !w.includes('[quench_discharge_cone]: missing tuning-scaling') &&
         !w.includes('[choke_bore_sabot]: standalone') &&
         !w.includes('tradeoffSummary declares shared cooldown') &&
         !w.includes('cross-card split-prism+terminal-execution:') &&
@@ -9910,8 +9917,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6T] +3 real R68-1b/2/3 monitors (#01+#33, #28, #30) on 50-card live pool (52 -> 55)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 108 : 58);
+    // [Commit 6V] +7 real R70/R71/R72 monitors on 50-card live pool (55 -> 62)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 118 : 66);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -9938,8 +9945,12 @@ describe('Ashtide game data validation', () => {
       });
       expect(
         q10d26.errors.some((e) => e.includes('chassis-cryo-inversion-core')) ||
-          q10d26.warnings.some((w) => w.includes('[cryo_inversion_redline]')),
-        `[R33-SYS-1a / Commit 5Q] #26 ${fieldName}=1.10 (Q10D R2) must clear Cryo Redline dominance & cap-bypass errors/warnings instead of falling back to 1.35x`,
+          q10d26.warnings.some(
+            (w) =>
+              w.includes('[cryo_inversion_redline]') &&
+              !w.includes('shielded sustained Cryo-Redline DPS'),
+          ),
+        `[R33-SYS-1a / Commit 5Q] #26 ${fieldName}=1.10 (Q10D R2) must clear unarmored Cryo Redline dominance & cap-bypass errors/warnings instead of falling back to 1.35x`,
       ).toBe(false);
     }
 
@@ -10166,8 +10177,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6T] +3 real R68-1b/2/3 monitors (#01+#33, #28, #30) on 50-card live pool (52 -> 55)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 108 : 58);
+    // [Commit 6V] +7 real R70/R71/R72 monitors on 50-card live pool (55 -> 62)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 118 : 66);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -10981,7 +10992,7 @@ describe('Ashtide game data validation', () => {
               ...c.draftPolicy,
               conflictsWithCardIds: [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS]
                 .filter((other) => other.id !== c.id)
-                .slice(0, 34)
+                .slice(0, 42)
                 .map((other) => other.id),
             },
           }
@@ -16534,7 +16545,8 @@ describe('Ashtide game data validation', () => {
     expect(audit50A.distinctCategoriesGe2Rate).toBe(1);
     expect(audit50A.distinctRuleTargetsGe2Rate).toBe(1);
     expect(audit50A.maxSlotCategorySkewRatio).toBeLessThanOrEqual(1.2);
-    expect(audit50A.maxToMinOfferRatio).toBeLessThan(4.8);
+    // [Commit 6V / R70-5] Slot-0 strictly uniform drops #59 over-offer 1.42x->1.01x vs expectedOffers (1.00x vs median eligible rate); raw max/min (5.02x) reflects turret/minTide eligibility span
+    expect(audit50A.maxToMinOfferRatio).toBeLessThan(5.2);
 
     // 3. STAGED60 must rescue ALL 4 high-conflict archetype anchors (#26, #59, #51, #24)
     const staged60Cards = draftAuditMod.resolveAuditCliPoolCards('staged60', cardsExpMod);
@@ -16570,7 +16582,8 @@ describe('Ashtide game data validation', () => {
     expect(audit60A.distinctCategoriesGe2Rate).toBe(1);
     expect(audit60A.distinctRuleTargetsGe2Rate).toBe(1);
     expect(audit60A.maxSlotCategorySkewRatio).toBeLessThanOrEqual(1.2);
-    expect(audit60A.maxToMinOfferRatio).toBeLessThan(5.0);
+    // [Commit 6V / R70-5] Slot-0 strictly uniform drops #59 over-offer 1.53x->0.96x vs expectedOffers (0.97x vs median eligible rate) while rescuing all 4 high-conflict anchors (#26/#59/#51/#24); raw max/min (6.40x) reflects turret/minTide eligibility span
+    expect(audit60A.maxToMinOfferRatio).toBeLessThan(6.8);
 
     // 4. Adversarial RNG outputs (NaN, -1, Infinity, 1.0, 0) on high-conflict LIVE50 must never crash, maintain zero intra-offer conflicts, and consume exactly 5 RNG draws per 3-choice offer
     for (const badVal of [Number.NaN, -1, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1, 0] as const) {
@@ -17071,6 +17084,332 @@ describe('Ashtide game data validation', () => {
     expect(
       negSafe41.warnings.some((w) => w.includes('[volatile_ashfall_tide]: T3-T20 safe-zone blast payback')),
       '[6U R1 Nit-5] negative safeDistanceRoadUnits must not emit >100% highway safe payback warning',
+    ).toBe(false);
+  });
+
+  it('[Commit 6V / R70-2,3,4,5 + R71-1,2,3,5 + R72-1,2,4,5] calibrates tuning-slag-coating (+8%/4x + ROI hard guard), fixes R70-5 draft Slot-0 uniform & true eligible denom, adds #09 oddShieldDamageMultiplier contract & shielded DPS guard, and guards #38/#47/#33/#49/#43/#26/#27/#55/#23', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const draftAuditMod = await import('../tools/balance/draft-audit.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    type StagedCard = (typeof stagedBundle.expansionCards)[number];
+    const patchStagedCard = (id: string, fn: (c: StagedCard) => StagedCard) =>
+      stagedBundle.expansionCards.map((c) => (c.id === id ? fn(c) : c));
+    const baseStaged60 = () => ({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+
+    const live60Res = validateGameData(baseStaged60());
+    expect(live60Res.errors).toEqual([]);
+
+    // 1. [R70-2] tuning-slag-coating calibrated to armorShredBonus=0.08, maxStacks=4 (pooled 0.32, +1.30% ashrain T5-T20 weighted DPS) with anti-shield copy; regressing to 0.05 fails T5-T20 weighted DPS ROI hard guard
+    const slagTuning = FIELD_TUNINGS.find((t) => t.id === 'tuning-slag-coating')!;
+    expect(slagTuning.maxStacks).toBe(4);
+    expect(slagTuning.effect.kind).toBe('armor_penetration');
+    if (slagTuning.effect.kind === 'armor_penetration') {
+      expect(slagTuning.effect.armorShredBonus).toBeCloseTo(0.08, 6);
+    }
+    expect(slagTuning.summary).toContain('护盾');
+    expect(slagTuning.summary).toContain('+8%');
+    expect(slagTuning.summary).toContain('4 层');
+
+    const regressedSlag = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.id === 'tuning-slag-coating'
+          ? { ...t, maxStacks: 4, effect: { kind: 'armor_penetration' as const, armorShredBonus: 0.05 } }
+          : t,
+      ),
+    });
+    expect(
+      regressedSlag.errors.some((e) => e.includes('tuning-slag-coating') && e.includes('T5-T20 weighted DPS')),
+      '[R70-2] regressing tuning-slag-coating to +5% (0.83% best-turret T5-T20 DPS < 70% barrel-rifling) must hard-error',
+    ).toBe(true);
+
+    const overSlag = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.id === 'tuning-slag-coating'
+          ? { ...t, maxStacks: 4, effect: { kind: 'armor_penetration' as const, armorShredBonus: 0.1 } }
+          : t,
+      ),
+    });
+    expect(
+      overSlag.errors.some((e) => e.includes('armor_penetration') && e.includes('armorShredBonus')),
+      '[R70-2] armorShredBonus > 0.08 must still hard-error',
+    ).toBe(true);
+
+    // 2. [R70-5] draft.ts Slot-0 uniform + bidir-only slot-s weighting + draft-audit.ts true filterEligibleCards denominator
+    const audit20 = runDraftAudit({
+      data: cloneBundle(),
+      cards: UPGRADE_CARDS,
+      offersPerTurret: 500,
+      baseSeed: 20261129,
+    });
+    expect(audit20.fingerprintHash, '[R70-5] CORE20 fingerprint must stay 100% bit-identical').toBe('3bff820e');
+    expect(audit20.peerStarvedCards).toEqual([]);
+
+    const live50Cards = draftAuditMod.resolveAuditCliPoolCards('all', cardsExpMod);
+    const audit50 = runDraftAudit({
+      data: cloneBundle(),
+      cards: live50Cards,
+      offersPerTurret: 500,
+      baseSeed: 20261129,
+    });
+    expect(audit50.peerStarvedCards, '[R70-5] LIVE50 must have 0 peer-starved cards under true eligible denom').toEqual([]);
+    expect(audit50.conflictOffers).toBe(0);
+    expect(audit50.deadBurnSourceOffers).toBe(0);
+    expect(audit50.deadStatusSourceOffers).toBe(0);
+    // True eligible denominator: #59 weld-drone-bay has conflicts/exclusiveGroups so its eligibleOffers must be strictly < totalOffers (3000) AND over-offer vs median <= 1.25x
+    const drone50 = audit50.byCard.find((s) => s.cardId === 'survival-weld-drone-bay')!;
+    const live50Rates = audit50.byCard
+      .filter((s) => s.eligibleOffers > 0)
+      .map((s) => s.offerCount / s.eligibleOffers)
+      .sort((a, b) => a - b);
+    const med50 = live50Rates[Math.floor(live50Rates.length / 2)]!;
+    expect(drone50.eligibleOffers, '[R70-5] draft-audit must exclude owned-conflict-blocked draws from eligibleOffers').toBeLessThan(
+      audit50.totalOffers,
+    );
+    expect(
+      drone50.offerCount / drone50.eligibleOffers / med50,
+      '[R70-5] #59 weld-drone-bay true eligible-conditioned over-offer ratio on LIVE50 must be <= 1.25x (was 1.42x)',
+    ).toBeLessThanOrEqual(1.25);
+
+    const staged60Cards = draftAuditMod.resolveAuditCliPoolCards('staged60', cardsExpMod);
+    const audit60 = runDraftAudit({
+      data: cloneBundle(),
+      cards: staged60Cards,
+      offersPerTurret: 500,
+      baseSeed: 20261129,
+    });
+    const drone60 = audit60.byCard.find((s) => s.cardId === 'survival-weld-drone-bay')!;
+    const staged60Rates = audit60.byCard
+      .filter((s) => s.eligibleOffers > 0)
+      .map((s) => s.offerCount / s.eligibleOffers)
+      .sort((a, b) => a - b);
+    const med60 = staged60Rates[Math.floor(staged60Rates.length / 2)]!;
+    expect(
+      drone60.offerCount / drone60.eligibleOffers / med60,
+      '[R70-5] #59 weld-drone-bay true eligible-conditioned over-offer ratio on STAGED60 must be <= 1.25x (was 1.53x)',
+    ).toBeLessThanOrEqual(1.25);
+
+    // 3. [R71-1] #09 alternating_salvo_polarity shielded 2-shot DPS regression guard + optional oddShieldDamageMultiplier [1.0, 1.60] contract
+    const warn09 = live60Res.warnings.find(
+      (w) => w.includes('chassis-alternating-barrels') && w.includes('[alternating_salvo_polarity]: 2-shot shielded DPS'),
+    );
+    expect(
+      warn09 !== undefined && warn09.includes('cinderlob') && warn09.includes('mawbore') && warn09.includes('tidereel'),
+      '[R71-1] live #09 must warn on negative 2-shot shielded DPS across cinderlob/mawbore/tidereel',
+    ).toBe(true);
+    const rescued09 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-alternating-barrels'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'alternating_salvo_polarity' ? { ...e, oddShieldDamageMultiplier: 1.35 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(rescued09.errors).toEqual([]);
+    expect(
+      rescued09.warnings.some((w) => w.includes('[alternating_salvo_polarity]: 2-shot shielded DPS')),
+      '[R71-1] enabling oddShieldDamageMultiplier=1.35 on #09 must clear negative shielded-DPS warning',
+    ).toBe(false);
+    const badShield09 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-alternating-barrels'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'alternating_salvo_polarity' ? { ...e, oddShieldDamageMultiplier: 1.8 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      badShield09.errors.some((e) => e.includes('oddShieldDamageMultiplier')),
+      '[R71-1] oddShieldDamageMultiplier > 1.60 must hard-error',
+    ).toBe(true);
+
+    // 4. [R70-3] #38 resonance_crater_anchor standalone slow/stationary Boss DPH (>1.18x) monitor
+    expect(
+      live60Res.warnings.some(
+        (w) => w.includes('ballistics-resonance-crater') && w.includes('[resonance_crater_anchor]: standalone Boss DPH'),
+      ),
+      '[R70-3] live #38 (>1.18x standalone Boss DPH) must warn',
+    ).toBe(true);
+    const tamed38 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('ballistics-resonance-crater', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'resonance_crater_anchor' ? { ...e, damageScalePerStack: 0.2 } : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      tamed38.warnings.some((w) => w.includes('[resonance_crater_anchor]: standalone Boss DPH')),
+      '[R70-3] trimming #38 damageScalePerStack to 0.20 must clear Boss DPH warning',
+    ).toBe(false);
+
+    // 5. [R70-4] #47 twin_beam_filament flat DoT 2-target DPS (>1.25x) & breach_scatter index-0 self-sabotage monitor
+    expect(
+      live60Res.warnings.some(
+        (w) => w.includes('chassis-twin-beam-filament') && w.includes('[twin_beam_filament]: flat DoT') && w.includes('mawbore'),
+      ),
+      '[R70-4] live staged #47 must warn on 2-target flat DoT domination & mawbore multi-pellet volley index-0 self-sabotage',
+    ).toBe(true);
+
+    // 6. [R71-2] #33 terminal_pierce_execution 3-target zero-refund EV domination (>1.18x) monitor
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('ballistics-terminal-execution') &&
+          w.includes('[terminal_pierce_execution]: 3-target zero-refund EV') &&
+          w.includes('ridgebreaker'),
+      ),
+      '[R71-2] live #33 (+30.5%..+40.1% 3-target zero-refund EV) must warn',
+    ).toBe(true);
+
+    // 7. [R71-3] #49 aegis_shield_discharge 60Hz Tier-3 empowered volley disparity (4/6 turrets pinned at 1 shot vs ashrain 4)
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('survival-aegis-discharge') &&
+          w.includes('[aegis_shield_discharge]: 60Hz Tier-3 empowered volley disparity') &&
+          w.includes('ridgebreaker'),
+      ),
+      '[R71-3] live #49 (0.40s window pinning 4/6 turrets at 1 shot vs ashrain 4) must warn',
+    ).toBe(true);
+
+    // 8. [R71-5] #43 pain_shackle_link standalone linked DPH (>1.15x / Boss >1.12x) monitor
+    expect(
+      live60Res.warnings.some(
+        (w) => w.includes('ballistics-pain-shackle') && w.includes('[pain_shackle_link]: standalone linked DPH'),
+      ),
+      '[R71-5] live #43 (1.232x linked / 1.188x Boss DPH) must warn',
+    ).toBe(true);
+
+    // 9. [R72-1] #26 cryo_inversion_redline shielded (0.62 DR) sustained Cryo-Redline DPS (>1.06x) monitor
+    expect(
+      live60Res.warnings.some(
+        (w) => w.includes('chassis-cryo-inversion-core') && w.includes('[cryo_inversion_redline]: shielded sustained Cryo-Redline DPS'),
+      ),
+      '[R72-1] live #26 (+11.1%..+13.6% shielded sustained Cryo-Redline DPS on 5/5 turrets) must warn',
+    ).toBe(true);
+
+    // 10. [R72-2] #27 kiln_draft_bellows_tide Boss-exempt cycle DPS (>1.10x) monitor
+    expect(
+      live60Res.warnings.some(
+        (w) => w.includes('tide-kiln-draft-bellows') && w.includes('[kiln_draft_bellows_tide]: Boss-exempt cycle DPS'),
+      ),
+      '[R72-2] live staged #27 (Boss-exempt flat burn + critMult cycle DPS >1.10x) must warn',
+    ).toBe(true);
+
+    // 11. [R72-4] #55 shoulder_autocannon_pair Boss-range / delayed_mortar net-negative monitor catching cinderlob alongside mawbore
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('chassis-shoulder-autocannon') &&
+          w.includes('[shoulder_autocannon_pair]:') &&
+          w.includes('cinderlob'),
+      ),
+      '[R72-4] live #55 must flag cinderlob alongside mawbore as net-negative trap',
+    ).toBe(true);
+
+    // 12. [R72-5] #23 quench_discharge_cone post-#619 Core Slice Z pooled 5x barrel_damage scaling & missing 吃整备 copy/hover disclosure
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('chassis-quench-discharge') &&
+          w.includes('[quench_discharge_cone]: missing tuning-scaling'),
+      ),
+      '[R72-5] live #23 (post-#619 Slice Z tuningDamageBonus) omitting 吃整备 in draft/hover copy must warn',
+    ).toBe(true);
+    const boosted23 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('chassis-quench-discharge', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'quench_discharge_cone' ? { ...e, baseDamage: 140, damagePerVentedHeat: 5 } : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      boosted23.errors.some((e) => e.includes('[quench_discharge_cone]: max payload')),
+      '[R72-5] #23 maxPayload=250 * 1.07 (5x barrel-rifling) = 267.5 > 250 must hard-error under pooled tuning scaling',
+    ).toBe(true);
+
+    // 13. [6V R1 P2-1/P2-2] Malformed negative critChance, shieldDamageReduction >= 1, Symbol cryoRedlineArmorShredBonus, and negative oddArmorShredBonus must fail cleanly without Infinity/TypeError/nonsensical ratios
+    const negCrit27 = validateGameData({
+      ...baseStaged60(),
+      turrets: TURRETS.map((t) =>
+        t.id === 'ridgebreaker' ? { ...t, stats: { ...t.stats, critChance: -2, critMultiplier: 1.5 } } : t,
+      ),
+    });
+    expect(negCrit27.ok).toBe(false);
+    expect(
+      negCrit27.warnings.some(
+        (w) => (w.includes('kiln_draft_bellows_tide') || w.includes('terminal_pierce_execution')) && w.includes('Infinity'),
+      ),
+      '[6V R1 P2-1] malformed negative critChance must never emit Infinityx warning on #27/#33',
+    ).toBe(false);
+
+    const badDrAndSym = validateGameData({
+      ...baseStaged60(),
+      ashlings: ASHLINGS.map((a) =>
+        a.id === 'slag-carapace' ? { ...a, shieldDamageReduction: 1.5 } : a,
+      ),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-alternating-barrels'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'alternating_salvo_polarity' ? { ...e, oddArmorShredBonus: -2 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+      expansionCards: patchStagedCard('chassis-cryo-inversion-core', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'cryo_inversion_redline'
+              ? ({ ...e, cryoRedlineArmorShredBonus: Symbol('bad') as unknown as number })
+              : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(badDrAndSym.ok, '[6V R1 P2-2] malformed shieldDamageReduction>=1, Symbol shred & negative oddArmorShredBonus must fail cleanly without throwing').toBe(false);
+    expect(
+      badDrAndSym.warnings.some((w) => w.includes('DR=150%') || w.includes('sh=-')),
+      '[6V R1 P2-2] shieldDamageReduction >= 1 must be ignored by shielded monitors',
     ).toBe(false);
   });
 });

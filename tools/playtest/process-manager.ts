@@ -12,7 +12,9 @@ export const DEFAULT_TMP_ROOT = 'D:\\learn-data\\.tmp';
 const DEVTOOLS_PORT_REGEX =
   /DevTools listening on ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)\//;
 const ANSI_ESCAPE_REGEX = /\x1B\[[0-9;]*[A-Za-z]/g;
-const VITE_LOCAL_URL_REGEX = /http:\/\/127\.0\.0\.1:(\d+)(?:\/|\s|$)/;
+// [R98-4] Require a trailing delimiter ('/' or whitespace) after the port digits so chunk-split
+// stdout (e.g. "http://127.0.0.1:51" before "734/\n") never latches a truncated ephemeral port.
+const VITE_LOCAL_URL_REGEX = /http:\/\/127\.0\.0\.1:(\d+)(?:\/|\s)/;
 
 export type ViteServerReusePath = 'preexisting' | 'live-poll' | 'early-exit';
 
@@ -640,21 +642,29 @@ export async function ensureViteServer(
 
   let resolvedPort = port > 0 ? port : 0;
   const logs: string[] = [];
-  const pushLog = (chunk: string | Uint8Array): void => {
-    const text = typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk);
-    logs.push(text);
-    if (logs.length > 40) {
-      logs.shift();
-    }
-    if (resolvedPort === 0) {
-      const parsed = parseVitePortFromOutput(logs.join(''));
-      if (parsed !== null) {
-        resolvedPort = parsed;
+  const createStreamLogHandler = (): ((chunk: string | Uint8Array) => void) => {
+    const decoder = new TextDecoder();
+    const streamLogs: string[] = [];
+    return (chunk: string | Uint8Array): void => {
+      const text = typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+      logs.push(text);
+      if (logs.length > 40) {
+        logs.shift();
       }
-    }
+      streamLogs.push(text);
+      if (streamLogs.length > 40) {
+        streamLogs.shift();
+      }
+      if (resolvedPort === 0) {
+        const parsed = parseVitePortFromOutput(streamLogs.join(''));
+        if (parsed !== null) {
+          resolvedPort = parsed;
+        }
+      }
+    };
   };
-  child.stdout?.on('data', pushLog);
-  child.stderr?.on('data', pushLog);
+  child.stdout?.on('data', createStreamLogHandler());
+  child.stderr?.on('data', createStreamLogHandler());
 
   let exited = false;
   let exitCode: number | null = null;
@@ -670,31 +680,33 @@ export async function ensureViteServer(
   const pid = child.pid ?? null;
   let boundByUs = false;
   let siblingConfirmed = false;
-  let stopped = false;
-  const stop = async (): Promise<void> => {
-    if (stopped) {
-      return;
+  let stopPromise: Promise<void> | null = null;
+  const stop = (): Promise<void> => {
+    if (stopPromise !== null) {
+      return stopPromise;
     }
-    stopped = true;
-    // [R84-D2] If aborted/failed after our child bound resolvedPort but before the readiness poll
-    // confirmed ownership, run a quick probe before killing pid so waitForPortClosed runs only
-    // when our own instance owns the port (preserving zero 5s stall on sibling/foreign servers).
-    if (!boundByUs && !siblingConfirmed && resolvedPort > 0 && pid !== null && !exited) {
-      const ownershipProbe = await probeAshtideHttp(
-        `http://127.0.0.1:${resolvedPort}`,
-        1_000,
-        normalizedProjectRoot,
-      );
-      if (ownershipProbe.instanceId === instanceId) {
-        boundByUs = true;
+    stopPromise = (async (): Promise<void> => {
+      // [R84-D2] If aborted/failed after our child bound resolvedPort but before the readiness poll
+      // confirmed ownership, run a quick probe before killing pid so waitForPortClosed runs only
+      // when our own instance owns the port (preserving zero 5s stall on sibling/foreign servers).
+      if (!boundByUs && !siblingConfirmed && resolvedPort > 0 && pid !== null && !exited) {
+        const ownershipProbe = await probeAshtideHttp(
+          `http://127.0.0.1:${resolvedPort}`,
+          1_000,
+          normalizedProjectRoot,
+        );
+        if (ownershipProbe.instanceId === instanceId) {
+          boundByUs = true;
+        }
       }
-    }
-    if (pid !== null && !exited) {
-      killProcessTree(pid);
-    }
-    if (boundByUs && resolvedPort > 0) {
-      await waitForPortClosed(resolvedPort, 5_000);
-    }
+      if (pid !== null && !exited) {
+        killProcessTree(pid);
+      }
+      if (boundByUs && resolvedPort > 0) {
+        await waitForPortClosed(resolvedPort, 5_000);
+      }
+    })();
+    return stopPromise;
   };
 
   const reuseSiblingServer = async (
@@ -982,6 +994,7 @@ export async function launchHeadlessChrome(options: {
     const pid = child.pid;
     const debugPort = resolvedDebugPort;
     let stopped = false;
+    let stopPromise: Promise<void> | null = null;
 
     const isAlive = (): boolean => !exited && !stopped;
 
@@ -1000,20 +1013,23 @@ export async function launchHeadlessChrome(options: {
       };
     };
 
-    const stop = async (): Promise<void> => {
-      if (stopped) {
-        return;
+    const stop = (): Promise<void> => {
+      if (stopPromise !== null) {
+        return stopPromise;
       }
       stopped = true;
-      exitListeners.clear();
-      killProcessTree(pid);
-      await waitForPortClosed(debugPort, 3_000);
-      await sleep(200);
-      try {
-        rmSync(profileDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
-      } catch {
-        // Best-effort cleanup; Chrome profile locks on Windows can lag briefly
-      }
+      stopPromise = (async (): Promise<void> => {
+        exitListeners.clear();
+        killProcessTree(pid);
+        await waitForPortClosed(debugPort, 3_000);
+        await sleep(200);
+        try {
+          rmSync(profileDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
+        } catch {
+          // Best-effort cleanup; Chrome profile locks on Windows can lag briefly
+        }
+      })();
+      return stopPromise;
     };
 
     return {

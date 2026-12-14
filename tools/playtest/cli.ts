@@ -1258,10 +1258,27 @@ export function formatComparableMultiRunSpreadSummary(
     spread !== null ? safeScalarString(readOwnRecordProp(spread, 'max') ?? 'n/a') : 'n/a';
   const spreadPct =
     spread !== null ? formatSpreadRatioPct(readOwnRecordProp(spread, 'spreadRatio')) : 'n/a';
+  const rawP50HighVar = readOwnRecordProp(result, 'p50HighVarianceWarning');
+  const rawSpreadHighVar =
+    spread !== null ? readOwnRecordProp(spread, 'highVarianceWarning') : undefined;
+  const rawSimActiveHighVar =
+    simActiveSpread !== null
+      ? readOwnRecordProp(simActiveSpread, 'highVarianceWarning')
+      : undefined;
   const highVarLabel =
-    spread !== null
-      ? safeScalarString(readOwnRecordProp(spread, 'highVarianceWarning') ?? 'n/a')
-      : 'n/a';
+    typeof rawP50HighVar === 'boolean'
+      ? String(rawP50HighVar)
+      : rawSpreadHighVar === true || rawSimActiveHighVar === true
+        ? 'true'
+        : rawSpreadHighVar === false || rawSimActiveHighVar === false
+          ? 'false'
+          : rawP50HighVar !== undefined
+            ? safeScalarString(rawP50HighVar)
+            : rawSpreadHighVar !== undefined
+              ? safeScalarString(rawSpreadHighVar)
+              : rawSimActiveHighVar !== undefined
+                ? safeScalarString(rawSimActiveHighVar)
+                : 'n/a';
   const rawTailHighVar = readOwnRecordProp(result, 'tailHighVarianceWarning');
   const derivedTailHighVar =
     (tailP95 !== null && readOwnRecordProp(tailP95, 'highVarianceWarning') === true) ||
