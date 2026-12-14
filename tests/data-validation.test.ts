@@ -1813,9 +1813,9 @@ describe('Ashtide game data validation', () => {
         }),
       });
     };
-    // [R8-P1-4] maxHeatRefundPerSec is now required and bounded by cross-entity [H6] net-heat invariants
+    // [R8-P1-4 / Commit 6U R69-4] maxHeatRefundPerSec is now required and bounded by cross-entity [H6] net-heat invariants
     expect(withKillVentCap(undefined).ok).toBe(false);
-    expect(withKillVentCap(10.5).ok).toBe(true);
+    expect(withKillVentCap(9.2).ok).toBe(true);
     expect(withKillVentCap(100).ok).toBe(false);
     for (const badCap of [0, -5, 1.5, 101, Number.NaN, Number.POSITIVE_INFINITY]) {
       const badRes = withKillVentCap(badCap);
@@ -3385,8 +3385,8 @@ describe('Ashtide game data validation', () => {
       { kind: 'overheat_blast' }
     >;
     expect(blastEff.extraLockSec).toBeGreaterThanOrEqual(0.55 - 1e-9);
-    // [R14 D-01] 230 dmg on tidereel's real 25%-unlock 60Hz cycle (3.25s) keeps AoE DPS at 70.77 <= 72 while still 1-shotting slag-aegis 155 shield
-    expect(blastEff.damage).toBeGreaterThanOrEqual(225);
+    // [R14 D-01 -> Commit 6U R69-2] 220 dmg / +0.90s lock on tidereel's real 25%-unlock 60Hz cycle (3.60s) brings AoE DPS down to 61.11 <= 64 while still 1-shotting slag-aegis 155 shield (0.78 DR -> 159.94 > 155; slag-carapace 0.62 DR -> 172.26 > 155)
+    expect(blastEff.damage).toBeGreaterThanOrEqual(215);
 
     const kvEff = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!.ruleHook.effects[0] as Extract<
       CardEffect,
@@ -4579,11 +4579,11 @@ describe('Ashtide game data validation', () => {
     const codexText = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
     expect(codexText).toContain('独立缩锁');
 
-    // [R15-04 / R17-4] survival-reactive-counterbarrage avoids self-stun (< 0.55s) while preventing dumb T15 cruise (<= 4 heat refund, >= 0.35s stagger; preserves 0.68x/0.70s contract)
+    // [R15-04 / R17-4 -> Commit 6U R69-3] survival-reactive-counterbarrage avoids self-stun (< 0.55s) and severe sustained-pressure DPS collapse (>= 0.25s stagger, <= 3.0 heat refund; preserves 0.68x/0.70s contract)
     const liveCounter = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
     const liveCounterEff = liveCounter.ruleHook.effects[0] as Extract<CardEffect, { kind: 'hit_triggered_counter_salvo' }>;
     expect(liveCounterEff.fireStaggerSec).toBeLessThan(0.55);
-    expect(liveCounterEff.fireStaggerSec).toBeGreaterThanOrEqual(0.35 - 1e-9);
+    expect(liveCounterEff.fireStaggerSec).toBeGreaterThanOrEqual(0.25 - 1e-9);
     expect(liveCounterEff.heatRefundOnHit).toBeGreaterThanOrEqual(2 - 1e-9);
     expect(liveCounterEff.heatRefundOnHit).toBeLessThanOrEqual(4 + 1e-9);
 
@@ -5353,7 +5353,7 @@ describe('Ashtide game data validation', () => {
     expect(counterEff.kind).toBe('hit_triggered_counter_salvo');
     if (counterEff.kind === 'hit_triggered_counter_salvo') {
       expect(counterEff.heatRefundOnHit).toBeLessThanOrEqual(3);
-      expect(counterEff.fireStaggerSec).toBeGreaterThanOrEqual(0.35);
+      expect(counterEff.fireStaggerSec).toBeGreaterThanOrEqual(0.25);
     }
 
     const ricoEff = UPGRADE_CARDS.find((c) => c.id === 'ballistics-ricochet-edge')!.ruleHook.effects[0]!;
@@ -5381,7 +5381,7 @@ describe('Ashtide game data validation', () => {
     const blastEff = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!.ruleHook.effects[0]!;
     expect(blastEff.kind).toBe('overheat_blast');
     if (blastEff.kind === 'overheat_blast') {
-      expect(blastEff.damage).toBeGreaterThanOrEqual(232);
+      expect(blastEff.damage).toBeGreaterThanOrEqual(220);
       expect(blastEff.radius).toBeGreaterThanOrEqual(295);
       expect(blastEff.knockback).toBeGreaterThanOrEqual(220);
     }
@@ -6084,7 +6084,7 @@ describe('Ashtide game data validation', () => {
               ruleHook: {
                 ...c.ruleHook,
                 effects: c.ruleHook.effects.map((e) =>
-                  e.kind === 'overheat_blast' ? { ...e, damage: 320 } : e,
+                  e.kind === 'overheat_blast' ? { ...e, damage: 370 } : e,
                 ),
               },
             }
@@ -8567,6 +8567,19 @@ describe('Ashtide game data validation', () => {
     // AND assert live Q6 Batch 3B clears all 7 resolved warnings (#25 vs #04/#24, #32 x3, #46 minTide=5, #53+#03).
     const legacy3BMonitorRes = validateGameData({
       ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-overheat-blast'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'overheat_blast' ? { ...e, damage: 232, extraLockSec: 0.55 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
       tunings: FIELD_TUNINGS,
       expansionCards: allExpansion30.map((c) => {
         if (c.id === 'chassis-slag-bleed-cooler') {
@@ -8974,32 +8987,32 @@ describe('Ashtide game data validation', () => {
     const kvCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
     const kvEff = kvCard.ruleHook.effects[0] as Extract<CardEffect, { kind: 'kill_heat_vent' }>;
     expect(kvEff.heatRefund).toBeCloseTo(5.8, 6);
-    expect(kvEff.maxHeatRefundPerSec).toBeCloseTo(10.5, 6);
+    expect(kvEff.maxHeatRefundPerSec).toBeCloseTo(9.2, 6);
     expect(kvEff.overheatLockCutSec).toBeCloseTo(0.15, 6);
     expect(kvEff.maxLockCutRatio).toBeCloseTo(0.5, 6);
-    expect(kvEff.passiveCoolMultiplier).toBeCloseTo(0.66, 6);
+    expect(kvEff.passiveCoolMultiplier).toBeCloseTo(0.71, 6);
     expect(kvCard.draftPolicy.excludedTurrets ?? []).toEqual([]);
     for (const turret of TURRETS) {
       const gross = turret.stats.fireRate * turret.stats.heatPerShot;
       const baseMaxCool = turret.stats.coolPerSec * kvEff.passiveCoolMultiplier + (kvEff.maxHeatRefundPerSec ?? 0);
-      expect(baseMaxCool, `[Commit 5L] ${turret.id} baseMaxCool must stay strictly < Tier-1 gross`).toBeLessThan(gross);
+      expect(baseMaxCool, `[Commit 5L / 6U] ${turret.id} baseMaxCool must stay strictly < Tier-1 gross`).toBeLessThan(gross);
     }
     expect(kvCard.ruleHook.ruleChangeSummary).toContain('5.8 点热量');
-    expect(kvCard.ruleHook.ruleChangeSummary).toContain('10.5 点/秒');
+    expect(kvCard.ruleHook.ruleChangeSummary).toContain('9.2 点/秒');
     expect(kvCard.ruleHook.ruleChangeSummary).toContain('0.15 秒');
 
     const counterCard = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
     const counterEff = counterCard.ruleHook.effects[0] as Extract<CardEffect, { kind: 'hit_triggered_counter_salvo' }>;
     expect(counterEff.heatRefundOnHit).toBeCloseTo(3.0, 6);
-    expect(counterEff.fireStaggerSec).toBeCloseTo(0.36, 6);
+    expect(counterEff.fireStaggerSec).toBeCloseTo(0.28, 6);
     expect(counterEff.counterCooldownSec).toBeCloseTo(0.7, 6);
     expect(counterEff.counterDamageMultiplier).toBeCloseTo(0.68, 6);
     expect(counterCard.draftPolicy.excludedTurrets).toEqual(['ashrain', 'tidereel']);
     // Suite 31 coupled cold-turret bound: #15 heatRefundOnHit + #02 heatRefund < 9.0
     expect(counterEff.heatRefundOnHit + kvEff.heatRefund).toBeLessThan(9.0);
-    // [R29-A3 / R30-A5] #15 copy precision & strict [135, 160] UI char budget
+    // [R29-A3 / R30-A5 / Commit 6U R69-3] #15 copy precision & strict [135, 160] UI char budget
     expect(counterCard.ruleHook.ruleChangeSummary).toContain('3.0 点');
-    expect(counterCard.ruleHook.ruleChangeSummary).toContain('0.36 秒');
+    expect(counterCard.ruleHook.ruleChangeSummary).toContain('0.28 秒');
     expect(counterCard.ruleHook.ruleChangeSummary).toContain('基线命中特效');
     expect(counterCard.ruleHook.ruleChangeSummary).toContain('静默自修停火计时');
     expect(counterCard.ruleHook.ruleChangeSummary.length).toBeGreaterThanOrEqual(135);
@@ -9066,6 +9079,19 @@ describe('Ashtide game data validation', () => {
 
     const regressed3BRes = validateGameData({
       ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-overheat-blast'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'overheat_blast' ? { ...e, damage: 232, extraLockSec: 0.55 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
       tunings: FIELD_TUNINGS,
       expansionCards: allExpansion30.map((c) => {
         if (c.id === 'chassis-slag-bleed-cooler') {
@@ -9575,6 +9601,7 @@ describe('Ashtide game data validation', () => {
         !w.includes('detailSummary omits ruleChangeSummary mechanic tokens') &&
         !w.includes('cross-card fuel-air+burn-source:') &&
         !w.includes('[storm_pylon_surge_tide]:') &&
+        !w.includes('[volatile_ashfall_tide]:') &&
         !w.includes('[choke_bore_sabot]: standalone') &&
         !w.includes('tradeoffSummary declares shared cooldown') &&
         !w.includes('cross-card split-prism+terminal-execution:') &&
@@ -11401,7 +11428,7 @@ describe('Ashtide game data validation', () => {
               ruleHook: {
                 ...c.ruleHook,
                 effects: c.ruleHook.effects.map((e) =>
-                  e.kind === 'kill_heat_vent' ? { ...e, maxLockCutRatio: 0.65 } : e,
+                  e.kind === 'kill_heat_vent' ? { ...e, maxLockCutRatio: 0.65, passiveCoolMultiplier: 0.66 } : e,
                 ),
               },
             }
@@ -11418,14 +11445,13 @@ describe('Ashtide game data validation', () => {
       '[R40-SYS-1A] extreme #24+#02 lock-cut (> 135 AoE DPS) must hard-error',
     ).toBe(true);
 
-    // 4. [R40-SYS-1B] #04 overheat_blast cross-card & feed-tuning 60Hz overheat-cycle guard (tidereel 5xFeed 73.26, +heat-tax 80.93, +#03@50%HP 90.98, +#02@lockCut 104.27) + extreme hard ERR
+    // 4. [R40-SYS-1B -> Commit 6U R69-2] #04 overheat_blast cross-card & feed-tuning 60Hz overheat-cycle guard (post-6U 220/0.90 brings tidereel 5xFeed cleanly <= 72 while heat-tax/conditional partners still warn) + extreme hard ERR
     const obCrossWarn = full50.warnings.find(
       (w) => w.includes('cross-card overheat-cycle:') && w.includes('chassis-overheat-blast'),
     );
-    expect(obCrossWarn, '[R40-SYS-1B] live #04 must warn on tidereel 5xFeed / heat-tax / conditional partners > 72 AoE DPS').toBeDefined();
+    expect(obCrossWarn, '[R40-SYS-1B / 6U] live #04 must warn on tidereel heat-tax / conditional partners > 72 AoE DPS').toBeDefined();
     expect(obCrossWarn).toContain('tidereel');
-    expect(obCrossWarn).toContain('tuning-feed-servo');
-    expect(obCrossWarn).toContain('ballistics-vacuum-slipstream');
+    expect(obCrossWarn).not.toContain('[5xtuning-feed-servo(');
     expect(obCrossWarn).toContain('survival-redline-adrenaline@50%HP');
     expect(obCrossWarn).toContain('chassis-kill-vent@lockCut');
     // Must not trip legacy [R23-5] #22+#04 assertion (which checks w.includes('overheat_blast') && w.includes('80.93'))
@@ -11433,6 +11459,19 @@ describe('Ashtide game data validation', () => {
 
     const extremeFeedOb = validateGameData({
       ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-overheat-blast'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'overheat_blast' ? { ...e, damage: 232, extraLockSec: 0.55 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
       tunings: FIELD_TUNINGS.map((t) =>
         t.id === 'tuning-feed-servo'
           ? { ...t, maxStacks: 5, effect: { kind: 'fire_cadence' as const, fireRateBonusRatio: 0.08, heatPerShotMultiplier: 1.05 } }
@@ -11508,14 +11547,14 @@ describe('Ashtide game data validation', () => {
     });
     expect(full50.errors).toEqual([]);
 
-    // 1. [R41-T1] #04 overheat_blast cross-card guard must include #06 tide-blood-surge (+22% clean-clear -> tidereel 87.09, +5x feed -> 89.38) & hard-error > 95
+    // 1. [R41-T1 -> Commit 6U R69-2] #04 overheat_blast cross-card guard must include #06 tide-blood-surge (+22% clean-clear -> tidereel 74.56, +5x feed -> 76.32 post-6U 220/0.90) & hard-error > 95
     const obCrossWarn = full50.warnings.find(
       (w) => w.includes('cross-card overheat-cycle:') && w.includes('chassis-overheat-blast'),
     );
     expect(obCrossWarn, '[R41-T1] #04 cross-card warning must exist').toBeDefined();
-    expect(obCrossWarn, '[R41-T1] #04 must monitor #06 tide-blood-surge (tidereel 87.09)').toContain('tide-blood-surge(87.09)');
-    expect(obCrossWarn, '[R41-T1] #04 must monitor #06 + 5x feed-servo (tidereel 89.38)').toContain(
-      'tide-blood-surge+5xtuning-feed-servo(89.38)',
+    expect(obCrossWarn, '[R41-T1 / 6U] #04 must monitor #06 tide-blood-surge (tidereel 74.56)').toContain('tide-blood-surge(74.56)');
+    expect(obCrossWarn, '[R41-T1 / 6U] #04 must monitor #06 + 5x feed-servo (tidereel 76.32)').toContain(
+      'tide-blood-surge+5xtuning-feed-servo(76.32)',
     );
     const extremeWager06 = validateGameData({
       ...cloneBundle(),
@@ -11527,7 +11566,7 @@ describe('Ashtide game data validation', () => {
               ruleHook: {
                 ...c.ruleHook,
                 effects: c.ruleHook.effects.map((e) =>
-                  e.kind === 'tide_rush_wager' ? { ...e, cleanClearNextTideDamageBonus: 0.35 } : e,
+                  e.kind === 'tide_rush_wager' ? { ...e, cleanClearNextTideDamageBonus: 0.6 } : e,
                 ),
               },
             }
@@ -11542,7 +11581,7 @@ describe('Ashtide game data validation', () => {
           e.includes('chassis-overheat-blast') &&
           e.includes('tide-blood-surge'),
       ),
-      '[R41-T1] extreme #04 + #06 clean-clear bonus (+35% -> 96.37 > 95) must hard-error',
+      '[R41-T1 / 6U] extreme #04 + #06 clean-clear bonus (+60% -> 97.78 > 95) must hard-error',
     ).toBe(true);
 
     // 2. [R41-T3] Cross-card #21+#02 (INF on cinderlob/mawbore/tidereel) & #32+#02 (mawbore 56.9s/86.7s, INF on 0.14 refund hard ERR) Tier-1 sustain guards
@@ -11553,7 +11592,7 @@ describe('Ashtide game data validation', () => {
         w.includes('chassis-kill-vent'),
     );
     expect(gearKvWarn, '[R41-T3] live #21+#02 must warn on >38s/Inf Tier-1 sustain').toBeDefined();
-    expect(gearKvWarn).toContain('cinderlob(0-tun=Inf,pooled=Inf)');
+    expect(gearKvWarn).toContain('cinderlob(0-tun=422.4s,pooled=Inf)');
     expect(gearKvWarn).toContain('mawbore(0-tun=Inf');
     expect(gearKvWarn).toContain('tidereel(0-tun=Inf');
 
@@ -11618,6 +11657,21 @@ describe('Ashtide game data validation', () => {
     // 3. [R41-T4] #22+#02 & #22+#23 use pooled HEAT_MAX + maxCoolHeatCapBonus (+10 from 5x cooling-fins) + constants.ts SSOT
     const capBoundary2202 = validateGameData({
       ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-kill-vent'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'kill_heat_vent'
+                    ? { ...e, passiveCoolMultiplier: 0.66, maxHeatRefundPerSec: 10.5 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
       tunings: FIELD_TUNINGS,
       expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
         c.id === 'chassis-redline-governor'
@@ -12038,8 +12092,8 @@ describe('Ashtide game data validation', () => {
       cryoKvWarn,
       '[R43-BAL-1] co-draftable #26 + #02 must emit cross-card cryo+kill-vent 4-tier sustained Cryo Redline DPS warning',
     ).toBeDefined();
-    expect(cryoKvWarn).toContain('tidereel(1.106x)');
-    expect(cryoKvWarn).toContain('ridgebreaker(1.103x)');
+    expect(cryoKvWarn).toContain('tidereel(1.097x)');
+    expect(cryoKvWarn).toContain('ridgebreaker(1.095x)');
 
     // Adding chassis-kill-vent to #26 conflictsWithCardIds (deduped) clears cross-card cryo+kill-vent cleanly
     const conflictedCryoKvRes = validateGameData({
@@ -14022,6 +14076,19 @@ describe('Ashtide game data validation', () => {
     // 8. [R54-5] #31 casing_bypass_core optional heatPerShotMultiplier (>1) is wired into #24 & #04 overheat-cycle partner checks
     const heatTax31Res = validateGameData({
       ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-overheat-blast'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'overheat_blast' ? { ...e, damage: 232, extraLockSec: 0.55 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
       tunings: FIELD_TUNINGS,
       expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
         c.id === 'ballistics-casing-bypass'
@@ -16023,7 +16090,7 @@ describe('Ashtide game data validation', () => {
       '[R66-2] conflicting #23 with #07 must clear cold-bore+quench-discharge warning',
     ).toBe(false);
 
-    // 3. [R66-3 / #594 Core Slice X / R68-6] #50 kinetic_bulwark_slam yields to #16 & #36 (cardsExpansion.ts:6104-6272), so #14 (0.50s) and #25 (0.25s band displaced at tick 21) still collide + opt-in "可耗" copy mismatch
+    // 3. [R66-3 / #594 Core Slice X / R68-6 / #619 Core Slice Z] Post-#619 stepBulwarkActiveVent (cardsExpansion.ts:6278, curBar<maxBar at :6208 & 21t grace at :6317-6327) cleanly yields to #16 & #36, leaving #14 (0.50s) & #25 (0.25s band) + opt-in "可耗" copy mismatch
     const warn50Hold = live60Res.warnings.find(
       (w) => w.includes('cross-card bulwark-autovent+hold-fire:') && w.includes('survival-kinetic-bulwark-slam'),
     );
@@ -16031,22 +16098,22 @@ describe('Ashtide game data validation', () => {
       warn50Hold !== undefined &&
         warn50Hold.includes('survival-recoil-bulwark') &&
         warn50Hold.includes('chassis-slag-bleed-cooler') &&
-        warn50Hold.includes('partial-yield auto-vent (yields #16/#36 only, cardsExpansion.ts:6205)'),
-      '[R66-3 / #594 Slice X / R68-6] live #50 (0.35s auto-vent) must warn on #14 & #25 hold-fire collisions with accurate partial-yield wording at cardsExpansion.ts:6205',
+        warn50Hold.includes('yields #16/#36 with 21t grace, cardsExpansion.ts:6278'),
+      '[R66-3 / #619 Core Slice Z] live #50 (0.35s auto-vent) must warn on #14 & #25 hold-fire collisions citing post-#619 cardsExpansion.ts:6278',
     ).toBe(true);
     expect(
       warn50Hold !== undefined &&
         (warn50Hold.includes('survival-emergency-purge-shield') || warn50Hold.includes('ballistics-ember-detonator')),
-      '[#594 Core Slice X] #50 smart-yield closed #16 and #36 collisions — must NOT emit stale #16/#36 collision warnings',
+      '[#619 Core Slice Z] closed R69-1 #16 & #36 collisions — must NOT emit stale #16/#36 collision warnings',
     ).toBe(false);
     expect(
       live60Res.warnings.some(
         (w) =>
           w.includes('expansionCard[survival-kinetic-bulwark-slam][kinetic_bulwark_slam]:') &&
           w.includes('copy implies opt-in') &&
-          w.includes('cardsExpansion.ts:6205'),
+          w.includes('cardsExpansion.ts:6278'),
       ),
-      '[R66-3] live #50 copy ("可耗10盾") must emit opt-in wording mismatch warning referencing cardsExpansion.ts:6205',
+      '[R66-3 / #619 Core Slice Z] live #50 copy ("可耗10盾") must emit opt-in wording mismatch warning referencing post-#619 cardsExpansion.ts:6278',
     ).toBe(true);
     const fixed50 = validateGameData({
       ...cloneBundle(),
@@ -16798,6 +16865,212 @@ describe('Ashtide game data validation', () => {
           w.includes('engine.ts:4261'),
       ),
       '[R68-6] zero stale drifted sim line citations may remain in validateGameData warnings',
+    ).toBe(false);
+  });
+
+  it('[Commit 6U / R69-1..5] calibrates #04 (220/+0.90s <=64 hard cap), #15 (0.28s stagger + single-beam split copy hard guard), #02 (71%/9.2 cap <=1.15 k/s BE preserving Suite 31 <9.0), syncs #619 Core Slice Z (#50 cardsExpansion.ts:6278), and guards #41 safe-zone payback', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    type StagedCard = (typeof stagedBundle.expansionCards)[number];
+    const patchStagedCard = (id: string, fn: (c: StagedCard) => StagedCard) =>
+      stagedBundle.expansionCards.map((c) => (c.id === id ? fn(c) : c));
+    const baseStaged60 = () => ({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+
+    const live60Res = validateGameData(baseStaged60());
+    expect(live60Res.errors).toEqual([]);
+
+    // 1. [R69-2] #04 overheat_blast calibrated to damage=220 / extraLockSec=0.90 (tidereel 61.11 <= 64); standalone > 64 AoE DPS (old 232/0.55 = 71.38) must hard-error
+    const ob04 = UPGRADE_CARDS.find((c) => c.id === 'chassis-overheat-blast')!;
+    const ob04Eff = ob04.ruleHook.effects[0]!;
+    expect(ob04Eff.kind).toBe('overheat_blast');
+    if (ob04Eff.kind === 'overheat_blast') {
+      expect(ob04Eff.damage).toBe(220);
+      expect(ob04Eff.extraLockSec).toBeCloseTo(0.9, 6);
+    }
+    expect(ob04.ruleHook.ruleChangeSummary).toContain('220 伤害');
+    expect(ob04.ruleHook.ruleChangeSummary).toContain('0.90 秒');
+    expect(ob04.ruleHook.tradeoffSummary).toContain('0.90 秒');
+
+    const regressed04 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-overheat-blast'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'overheat_blast' ? { ...e, damage: 232, extraLockSec: 0.55 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      regressed04.errors.some(
+        (e) => e.includes('chassis-overheat-blast') && e.includes('tidereel') && e.includes('must be <= 64'),
+      ),
+      '[R69-2] regressing #04 to 232/0.55 (tidereel 71.38 > 64 standalone AoE DPS) must hard-error',
+    ).toBe(true);
+
+    // 2. [R69-3] #15 reactive-counterbarrage calibrated to fireStaggerSec=0.28 (heatRefundOnHit=3.0, counterCooldownSec=0.70, counterDamageMultiplier=0.68) with honest single-beam split copy
+    const cnt15 = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
+    const cnt15Eff = cnt15.ruleHook.effects[0]!;
+    expect(cnt15Eff.kind).toBe('hit_triggered_counter_salvo');
+    if (cnt15Eff.kind === 'hit_triggered_counter_salvo') {
+      expect(cnt15Eff.fireStaggerSec).toBeCloseTo(0.28, 6);
+      expect(cnt15Eff.heatRefundOnHit).toBeCloseTo(3.0, 6);
+      expect(cnt15Eff.counterCooldownSec).toBeCloseTo(0.7, 6);
+      expect(cnt15Eff.counterDamageMultiplier).toBeCloseTo(0.68, 6);
+    }
+    expect(cnt15.ruleHook.ruleChangeSummary).toContain('单弹折裂');
+    expect(cnt15.ruleHook.ruleChangeSummary).toContain('不分叉');
+    expect(cnt15.ruleHook.ruleChangeSummary).toContain('0.28 秒');
+    expect(cnt15.ruleHook.playstyleShift).toContain('0.28 秒');
+    expect(cnt15.ruleHook.tradeoffSummary).toContain('0.28 秒');
+
+    const tooLowStagger15 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'survival-reactive-counterbarrage'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'hit_triggered_counter_salvo' ? { ...e, fireStaggerSec: 0.2 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      tooLowStagger15.errors.some((e) => e.includes('hit_triggered_counter_salvo') && e.includes('fireStaggerSec')),
+      '[R69-3] fireStaggerSec < 0.25 must still hard-error to preserve trade-off',
+    ).toBe(true);
+
+    const misleadingSplitCopy15 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'survival-reactive-counterbarrage'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                ruleChangeSummary: c.ruleHook.ruleChangeSummary.replace('单弹折裂降伤而不分叉', '折裂'),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      misleadingSplitCopy15.errors.some(
+        (e) => e.includes('hit_triggered_counter_salvo') && e.includes('折裂'),
+      ),
+      '[R69-3] claiming "折裂" on #15 without disclosing single-beam / non-split behavior must hard-error',
+    ).toBe(true);
+    // [6U R1 P2-2] Malformed non-string ruleChangeSummary on #15 must return structured error (never throw TypeError)
+    const malformedCopy15 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'survival-reactive-counterbarrage'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                ruleChangeSummary: undefined as unknown as string,
+              },
+            }
+          : c,
+      ),
+    });
+    expect(malformedCopy15.ok, '[6U R1 P2-2] malformed non-string ruleChangeSummary on #15 must fail cleanly without throwing').toBe(false);
+
+    // 3. [R69-4] #02 kill-vent calibrated to passiveCoolMultiplier=0.71, maxHeatRefundPerSec=9.2, heatRefund=5.8 (<=1.15 kills/s break-even on all 6 turrets & Suite 31 3.0+5.8=8.8<9.0)
+    const kv02 = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;
+    const kv02Eff = kv02.ruleHook.effects[0]!;
+    expect(kv02Eff.kind).toBe('kill_heat_vent');
+    if (kv02Eff.kind === 'kill_heat_vent') {
+      expect(kv02Eff.passiveCoolMultiplier).toBeCloseTo(0.71, 6);
+      expect(kv02Eff.maxHeatRefundPerSec).toBeCloseTo(9.2, 6);
+      expect(kv02Eff.heatRefund).toBeCloseTo(5.8, 6);
+      for (const t of TURRETS) {
+        const breakEvenKillsPerSec = (t.stats.coolPerSec * (1 - kv02Eff.passiveCoolMultiplier)) / kv02Eff.heatRefund;
+        expect(breakEvenKillsPerSec, `[R69-4] ${t.id} #02 break-even kills/sec must be <= 1.16`).toBeLessThanOrEqual(1.16);
+      }
+    }
+    expect(kv02.ruleHook.ruleChangeSummary).toContain('9.2 点/秒');
+    expect(kv02.ruleHook.ruleChangeSummary).toContain('71%');
+    expect(kv02.ruleHook.tradeoffSummary).toContain('9.2 点/秒');
+    expect(kv02.ruleHook.tradeoffSummary).toContain('71%');
+
+    // 4. [R69-5] #41 volatile_ashfall_tide T3-T20 safe-zone blast payback guard (> 3.5x 1-target warns, > 8.0x hard-errors, taming clears)
+    const warn41 = live60Res.warnings.find(
+      (w) => w.includes('tide-volatile-ashfall') && w.includes('[volatile_ashfall_tide]: T3-T20 safe-zone blast payback'),
+    );
+    expect(
+      warn41 !== undefined && warn41.includes('4.20x') && warn41.includes('12.59x'),
+      '[R69-5] live staged #41 must warn on 4.20x (1-tgt) / 12.59x (3-tgt) safe-zone payback',
+    ).toBe(true);
+
+    const tamed41 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('tide-volatile-ashfall', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'volatile_ashfall_tide' ? { ...e, blastDamage: 32 } : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      tamed41.warnings.some((w) => w.includes('[volatile_ashfall_tide]: T3-T20 safe-zone blast payback')),
+      '[R69-5] taming #41 blastDamage to 32 (2.92x <= 3.5x) must clear payback warning',
+    ).toBe(false);
+
+    const extreme41 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('tide-volatile-ashfall', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'volatile_ashfall_tide' ? { ...e, blastDamage: 100 } : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      extreme41.errors.some((e) => e.includes('[volatile_ashfall_tide]: T3-T20 safe-zone blast payback')),
+      '[R69-5] extreme #41 blastDamage=100 (9.12x > 8.0x 1-tgt payback) must hard-error',
+    ).toBe(true);
+    // [6U R1 Nit-5] Malformed negative safeDistanceRoadUnits must NOT emit nonsensical >100% highway safe payback warning
+    const negSafe41 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('tide-volatile-ashfall', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'volatile_ashfall_tide' ? { ...e, safeDistanceRoadUnits: -50 } : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(negSafe41.ok).toBe(false);
+    expect(
+      negSafe41.warnings.some((w) => w.includes('[volatile_ashfall_tide]: T3-T20 safe-zone blast payback')),
+      '[6U R1 Nit-5] negative safeDistanceRoadUnits must not emit >100% highway safe payback warning',
     ).toBe(false);
   });
 });

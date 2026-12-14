@@ -64,6 +64,8 @@ var TextureManager = new Class({
             return;
         }
 
+        this.game.events.once(GameEvents.DESTROY, this.destroy, this);
+
         var config = this.game.config;
         var pending = 0;
 
@@ -81,17 +83,25 @@ var TextureManager = new Class({
             if (config.defaultImage != null)
             {
                 this.addBase64('__DEFAULT', config.defaultImage);
+                if (this._destroyed || !this.game) { return; }
             }
 
             if (config.missingImage != null)
             {
                 this.addBase64('__MISSING', config.missingImage);
+                if (this._destroyed || !this.game) { return; }
             }
 
             if (config.whiteImage != null)
             {
                 this.addBase64('__WHITE', config.whiteImage);
+                if (this._destroyed || !this.game) { return; }
             }
+        }
+
+        if (this._destroyed || !this.game)
+        {
+            return;
         }
 
         if (this.game.renderer && this.game.renderer.gl)
@@ -99,7 +109,10 @@ var TextureManager = new Class({
             this.addUint8Array('__NORMAL', new Uint8Array([ 127, 127, 255, 255 ]), 1, 1);
         }
 
-        this.game.events.once(GameEvents.DESTROY, this.destroy, this);
+        if (this._destroyed || !this.game)
+        {
+            return;
+        }
 
         if (pending === 0)
         {
@@ -461,26 +474,66 @@ var TextureManager = new Class({
 
         this._destroyed = true;
 
-        for (var texture in this.list)
+        var list = this.list;
+        var game = this.game;
+
+        this.list = Object.create(null);
+        this._pending = 0;
+        this.game = null;
+        this.stamp = null;
+
+        var hasErr = false;
+        var firstErr;
+        var capture = function (err)
         {
-            if (Object.prototype.hasOwnProperty.call(this.list, texture) && this.list[texture])
+            if (!hasErr)
             {
-                this.list[texture].destroy();
+                hasErr = true;
+                firstErr = err;
+            }
+        };
+
+        if (game && game.events)
+        {
+            try
+            {
+                game.events.off(GameEvents.BOOT, this.boot, this);
+                game.events.off(GameEvents.DESTROY, this.destroy, this);
+            }
+            catch (err)
+            {
+                capture(err);
             }
         }
 
-        this.list = Object.create(null);
-
-        if (this.game && this.game.events)
+        try
         {
-            this.game.events.off(GameEvents.BOOT, this.boot, this);
-            this.game.events.off(GameEvents.DESTROY, this.destroy, this);
+            this.removeAllListeners();
+        }
+        catch (err)
+        {
+            capture(err);
         }
 
-        this.removeAllListeners();
+        for (var texture in list)
+        {
+            if (Object.prototype.hasOwnProperty.call(list, texture) && list[texture])
+            {
+                try
+                {
+                    list[texture].destroy();
+                }
+                catch (err)
+                {
+                    capture(err);
+                }
+            }
+        }
 
-        this.game = null;
-        this.stamp = null;
+        if (hasErr)
+        {
+            throw firstErr;
+        }
     }
 
 });

@@ -316,28 +316,34 @@ var BaseCamera = new Class({
 
         this._destroyed = true;
 
-        this.emit(Events.DESTROY, this);
-        this.removeAllListeners();
-
-        if (this.matrix)
+        try
         {
-            this.matrix.destroy();
+            this.emit(Events.DESTROY, this);
         }
-
-        this.culledObjects = [];
-
-        if (this._customViewport && this.sceneManager)
+        finally
         {
-            this.sceneManager.customViewports--;
-            this._customViewport = false;
-        }
+            this.removeAllListeners();
 
-        this.renderList = [];
-        this._bounds = null;
-        this.scene = null;
-        this.scaleManager = null;
-        this.sceneManager = null;
-        this.cameraManager = null;
+            if (this.matrix)
+            {
+                this.matrix.destroy();
+            }
+
+            this.culledObjects = [];
+
+            if (this._customViewport && this.sceneManager)
+            {
+                this.sceneManager.customViewports--;
+                this._customViewport = false;
+            }
+
+            this.renderList = [];
+            this._bounds = null;
+            this.scene = null;
+            this.scaleManager = null;
+            this.sceneManager = null;
+            this.cameraManager = null;
+        }
     },
 
     x: {
