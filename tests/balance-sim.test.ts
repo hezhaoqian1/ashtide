@@ -2939,7 +2939,7 @@ describe('Headless balance simulator', () => {
       const lobBase = TURRETS.find((t) => t.id === 'cinderlob')!;
       const burstLob: TurretDef = {
         ...lobBase,
-        stats: { ...lobBase.stats, fireRate: 1, fuseSec: 0.05, blastRadius: 300, heatPerShot: 80, coolPerSec: 0.01, damage: 50, spreadDeg: 0, heatSpreadDeg: 0 },
+        stats: { ...lobBase.stats, fireRate: 1, fuseSec: 0.05, blastRadius: 300, heatPerShot: 75, coolPerSec: 0.01, damage: 50, spreadDeg: 0, heatSpreadDeg: 0 },
       };
       const swarmTide: TideDef = {
         tideNumber: 1,
