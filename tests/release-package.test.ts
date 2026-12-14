@@ -2805,4 +2805,244 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       ).toBe(true);
     });
   }, 60_000);
+
+  it('[Audit R151 #2/#3/#4/#6/#7] hardens ZIP dir case-collisions, extractZipSafe destDir, hostOs reparse/DOS-dir, checksum manifest/dir verification, and pre-wipe package validation', () => {
+    // Helper to synthesize a minimal valid ZIP with custom raw entry names & CD attributes (supports explicit dirs)
+    const buildRawZip = (
+      specs: readonly { name: string; data?: Uint8Array; versionMadeBy?: number; externalAttrs?: number }[],
+    ): Uint8Array => {
+      const enc = new TextEncoder();
+      const lfhChunks: Uint8Array[] = [];
+      const cdChunks: Uint8Array[] = [];
+      let localOffset = 0;
+      for (const spec of specs) {
+        const nameBytes = enc.encode(spec.name);
+        const payload = spec.data ?? new Uint8Array(0);
+        const entryCrc = crc32(payload);
+        const lfh = new Uint8Array(30 + nameBytes.byteLength + payload.byteLength);
+        const lv = new DataView(lfh.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(6, 0x0800, true);
+        lv.setUint16(8, 0, true);
+        lv.setUint32(14, entryCrc, true);
+        lv.setUint32(18, payload.byteLength, true);
+        lv.setUint32(22, payload.byteLength, true);
+        lv.setUint16(26, nameBytes.byteLength, true);
+        lfh.set(nameBytes, 30);
+        lfh.set(payload, 30 + nameBytes.byteLength);
+        lfhChunks.push(lfh);
+
+        const cd = new Uint8Array(46 + nameBytes.byteLength);
+        const cv = new DataView(cd.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, spec.versionMadeBy ?? ((3 << 8) | 20), true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(8, 0x0800, true);
+        cv.setUint16(10, 0, true);
+        cv.setUint32(16, entryCrc, true);
+        cv.setUint32(20, payload.byteLength, true);
+        cv.setUint32(24, payload.byteLength, true);
+        cv.setUint16(28, nameBytes.byteLength, true);
+        cv.setUint32(38, spec.externalAttrs ?? 0, true);
+        cv.setUint32(42, localOffset, true);
+        cd.set(nameBytes, 46);
+        cdChunks.push(cd);
+
+        localOffset += lfh.byteLength;
+      }
+      const cdSize = cdChunks.reduce((s, c) => s + c.byteLength, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(8, specs.length, true);
+      ev.setUint16(10, specs.length, true);
+      ev.setUint32(12, cdSize, true);
+      ev.setUint32(16, localOffset, true);
+
+      const out = new Uint8Array(localOffset + cdSize + 22);
+      let pos = 0;
+      for (const c of [...lfhChunks, ...cdChunks, eocd]) {
+        out.set(c, pos);
+        pos += c.byteLength;
+      }
+      return out;
+    };
+
+    // R151 #2: Case-colliding directory segments and duplicate/case-colliding explicit dirs rejected in create & read
+    expect(() =>
+      createDeterministicZip([
+        { path: 'assets/a.js', data: TEXT_ENCODER.encode('1') },
+        { path: 'ASSETS/b.js', data: TEXT_ENCODER.encode('2') },
+      ]),
+    ).toThrow(/Case-colliding ZIP directory path/);
+
+    const caseDirFilesZip = buildRawZip([
+      { name: 'assets/a.js', data: TEXT_ENCODER.encode('1') },
+      { name: 'ASSETS/b.js', data: TEXT_ENCODER.encode('2') },
+    ]);
+    expect(() => readZipEntries(caseDirFilesZip)).toThrow(/Case-colliding ZIP directory path/);
+
+    const caseExplicitDirsZip = buildRawZip([
+      { name: 'assets/', externalAttrs: (0o040755 << 16) >>> 0 },
+      { name: 'ASSETS/', externalAttrs: (0o040755 << 16) >>> 0 },
+    ]);
+    expect(() => readZipEntries(caseExplicitDirsZip)).toThrow(/Case-colliding ZIP directory path|Duplicate/);
+
+    const dupExplicitDirsZip = buildRawZip([
+      { name: 'assets/', externalAttrs: (0o040755 << 16) >>> 0 },
+      { name: 'assets/', externalAttrs: (0o040755 << 16) >>> 0 },
+    ]);
+    expect(() => readZipEntries(dupExplicitDirsZip)).toThrow(/Duplicate.*ZIP directory entry/);
+
+    // Legitimate explicit dir followed by same-cased file still passes cleanly
+    const validDirAndFileZip = buildRawZip([
+      { name: 'assets/', externalAttrs: (0o040755 << 16) >>> 0 },
+      { name: 'assets/a.js', data: TEXT_ENCODER.encode('ok') },
+    ]);
+    expect(readZipEntries(validDirAndFileZip)).toHaveLength(1);
+
+    // R151 #4: Windows reparse-point (0x0400) rejected regardless of hostOs (VFAT=14, UNIX=3); VFAT DOS dir (0x10) rejected without trailing '/'
+    const vfatReparseZip = buildRawZip([
+      { name: 'hello.txt', data: TEXT_ENCODER.encode('x'), versionMadeBy: (14 << 8) | 20, externalAttrs: 0x0400 },
+    ]);
+    expect(() => readZipEntries(vfatReparseZip)).toThrow(/Forbidden Windows reparse-point/);
+
+    const unixReparseZip = buildRawZip([
+      {
+        name: 'hello.txt',
+        data: TEXT_ENCODER.encode('x'),
+        versionMadeBy: (3 << 8) | 20,
+        externalAttrs: ((0o100644 << 16) >>> 0) | 0x0400,
+      },
+    ]);
+    expect(() => readZipEntries(unixReparseZip)).toThrow(/Forbidden Windows reparse-point/);
+
+    const vfatDosDirNoSlashZip = buildRawZip([
+      { name: 'hello.txt', data: TEXT_ENCODER.encode('x'), versionMadeBy: (14 << 8) | 20, externalAttrs: 0x10 },
+    ]);
+    expect(() => readZipEntries(vfatDosDirNoSlashZip)).toThrow(/directory-mode entry.*missing trailing "\/"/);
+
+    // R151 #3: extractZipSafe rejects empty/whitespace/control-char/ADS/device/drive-relative destDir without touching CWD
+    const sentinelZipName = 'ashtide-r151-never-write-to-cwd.txt';
+    const smallValidZip = createDeterministicZip([
+      { path: sentinelZipName, data: TEXT_ENCODER.encode('must-not-land-in-cwd') },
+    ]);
+    withTempDir('ashtide-r151-ext-', (dir) => {
+      for (const badDest of [
+        '',
+        '   ',
+        '\nout',
+        'out\x00',
+        join(dir, 'out:ads'),
+        join(dir, 'CON'),
+        'C:out',
+        '\\\\?\\C:\\out',
+      ]) {
+        expect(() => extractZipSafe(smallValidZip, badDest)).toThrow(/Invalid ZIP extract destination/);
+      }
+      expect(existsSync(resolve(process.cwd(), sentinelZipName))).toBe(false);
+    });
+
+    // R151 #6: formatChecksumsFile, parseChecksumsFile, and verifyDirectoryChecksums hardening
+    const validHashA = 'a'.repeat(64);
+    const validHashB = 'b'.repeat(64);
+    expect(() =>
+      formatChecksumsFile([{ relativePath: `index.html\n${validHashB}  evil.js`, sha256: validHashA }]),
+    ).toThrow();
+    expect(() => formatChecksumsFile([{ relativePath: 'index.html', sha256: 'not-a-hash' }])).toThrow(
+      /Invalid SHA-256/,
+    );
+    expect(() =>
+      formatChecksumsFile([
+        { relativePath: 'assets/app.js', sha256: validHashA },
+        { relativePath: 'assets/APP.js', sha256: validHashB },
+      ]),
+    ).toThrow(/Duplicate or case-colliding/);
+
+    expect(() => parseChecksumsFile(`${validHashA}  index.html:$DATA\n`)).toThrow(/Unsafe path/);
+    expect(() => parseChecksumsFile(`${validHashA}  assets/CON.txt\n`)).toThrow(/Unsafe path/);
+    expect(() => parseChecksumsFile(`${validHashA}  assets/trailing \n`)).toThrow(/Unsafe path/);
+    expect(() => parseChecksumsFile(`${validHashA}  assets/trailing.\n`)).toThrow(/Unsafe path/);
+    expect(() =>
+      parseChecksumsFile(`${validHashA}  assets/app.js\n${validHashB}  assets/APP.js\n`),
+    ).toThrow(/Duplicate or case-colliding/);
+    expect(() =>
+      parseChecksumsFile(`${validHashA}  assets/a.js\n${validHashB}  ASSETS/b.js\n`),
+    ).toThrow(/Case-colliding/);
+
+    withTempDir('ashtide-r151-pkg-', (dir) => {
+      const pkgDir = join(dir, 'pkg');
+      mkdirSync(pkgDir, { recursive: true });
+      writeFileSync(join(pkgDir, 'index.html'), 'hi', 'utf8');
+      writeFileSync(
+        join(pkgDir, CHECKSUMS_FILENAME),
+        formatChecksumsFile([
+          { relativePath: 'index.html', sha256: createHash('sha256').update('hi').digest('hex') },
+        ]),
+        'utf8',
+      );
+      expect(verifyDirectoryChecksums(pkgDir).ok).toBe(true);
+
+      // Empty/whitespace/control-char/ADS packageDir and ADS checksumsFileName fail cleanly
+      expect(verifyDirectoryChecksums('').ok).toBe(false);
+      expect(verifyDirectoryChecksums('   ').ok).toBe(false);
+      expect(verifyDirectoryChecksums('\npkg').ok).toBe(false);
+      expect(verifyDirectoryChecksums(`${pkgDir}:ads`).ok).toBe(false);
+      expect(verifyDirectoryChecksums(pkgDir, 'CHECKSUMS.sha256::$DATA').ok).toBe(false);
+      expect(verifyDirectoryChecksums(pkgDir, 'CON').ok).toBe(false);
+
+      // Symlink/junction packageDir is rejected via lstatSync
+      const linkPkgDir = join(dir, 'link-pkg');
+      symlinkSync(pkgDir, linkPkgDir, process.platform === 'win32' ? 'junction' : 'dir');
+      const linkCheck = verifyDirectoryChecksums(linkPkgDir);
+      expect(linkCheck.ok).toBe(false);
+      expect(linkCheck.errors.some((e) => /symlink/i.test(e))).toBe(true);
+
+      // R151 #7: assembleReleasePackage validates compressionLevel & buildEpochSec BEFORE wiping existing stageDir
+      const repoDir = join(dir, 'repo');
+      const distDir = join(repoDir, 'dist');
+      const relDir = join(repoDir, 'release');
+      mkdirSync(join(distDir, 'assets'), { recursive: true });
+      writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ name: 'ashtide', version: '0.1.0' }), 'utf8');
+      const identity = resolveBuildIdentity(repoDir, {
+        env: { SOURCE_DATE_EPOCH: '1700000000', ASHTIDE_RELEASE_TAG: 'v0.1.0-r151' },
+      });
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          `<meta name="ashtide-version" content="${identity.versionTag}">`,
+          `<meta name="ashtide-commit" content="${identity.git.shortSha}">`,
+          `<meta name="ashtide-build-epoch" content="${identity.buildDateIso}">`,
+          '</head><body><script type="module" src="./assets/index-Ab12Cd34.js"></script></body></html>',
+        ].join(''),
+        'utf8',
+      );
+      writeFileSync(join(distDir, 'assets', 'index-Ab12Cd34.js'), 'export const x = 1;\n', 'utf8');
+      const stageDir = join(relDir, identity.artifactSlug);
+      const sentinel = join(stageDir, 'keep-me.txt');
+      mkdirSync(stageDir, { recursive: true });
+      writeFileSync(sentinel, 'preserve', 'utf8');
+
+      expect(() =>
+        assembleReleasePackage(repoDir, {
+          distDir,
+          releaseDir: relDir,
+          identity,
+          compressionLevel: 99,
+        }),
+      ).toThrow(/Invalid ZIP compressionLevel/);
+      expect(existsSync(sentinel)).toBe(true);
+
+      expect(() =>
+        assembleReleasePackage(repoDir, {
+          distDir,
+          releaseDir: relDir,
+          identity: { ...identity, buildEpochSec: Number.NaN },
+        }),
+      ).toThrow(/Invalid ZIP mtime epoch seconds/);
+      expect(existsSync(sentinel)).toBe(true);
+    });
+  });
 });

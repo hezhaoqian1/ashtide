@@ -2,6 +2,11 @@
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import {
+  inspectPathColonAndReservedDevice,
+  WINDOWS_DEVICE_PREFIX_REGEX,
+  WINDOWS_DRIVE_RELATIVE_REGEX,
+} from './path-safety.ts';
 import { compareCodePoint } from './repro.ts';
 
 const SIG_LOCAL_FILE_HEADER = 0x04034b50;
@@ -171,12 +176,13 @@ function registerPathAndCheckCollisions(
   safePath: string,
   isDirectory: boolean,
   seenFiles: Set<string>,
-  seenDirs: Set<string>,
+  seenDirs: Map<string, string>,
+  seenExplicitDirs?: Set<string>,
 ): void {
   const foldKey = safePath.toLowerCase();
   const segments = safePath.split('/');
 
-  // Register ancestor directories and ensure none collide with an existing file
+  // Register ancestor directories and ensure none collide with an existing file or differing directory casing
   let prefix = '';
   const ancestorLimit = isDirectory ? segments.length : segments.length - 1;
   for (let i = 0; i < ancestorLimit; i += 1) {
@@ -185,10 +191,20 @@ function registerPathAndCheckCollisions(
     if (seenFiles.has(prefixKey)) {
       throw new Error(`ZIP path collides between file and directory: "${safePath}"`);
     }
-    seenDirs.add(prefixKey);
+    const existingDir = seenDirs.get(prefixKey);
+    if (existingDir !== undefined && existingDir !== prefix) {
+      throw new Error(`Case-colliding ZIP directory path "${prefix}" conflicts with "${existingDir}"`);
+    }
+    seenDirs.set(prefixKey, prefix);
   }
 
   if (isDirectory) {
+    if (seenExplicitDirs !== undefined) {
+      if (seenExplicitDirs.has(foldKey)) {
+        throw new Error(`Duplicate or case-colliding ZIP directory entry: "${safePath}/"`);
+      }
+      seenExplicitDirs.add(foldKey);
+    }
     return;
   }
 
@@ -249,7 +265,7 @@ export function createDeterministicZip(
 
   const normalizedEntries: { readonly path: string; readonly data: Uint8Array }[] = [];
   const seenFiles = new Set<string>();
-  const seenDirs = new Set<string>();
+  const seenDirs = new Map<string, string>();
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i]!;
     const safePath = normalizeZipEntryPath(entry.path);
@@ -431,7 +447,8 @@ export function readZipEntries(
 
   const parsed: ParsedZipEntry[] = [];
   const seenFiles = new Set<string>();
-  const seenDirs = new Set<string>();
+  const seenDirs = new Map<string, string>();
+  const seenExplicitDirs = new Set<string>();
   let totalUncompressed = 0;
   let pos = cdOffset;
   const cdEnd = cdOffset + cdSize;
@@ -487,11 +504,12 @@ export function readZipEntries(
     if (unixMode !== 0 && unixMode !== ZIP_UNIX_TYPE_REG && unixMode !== ZIP_UNIX_TYPE_DIR) {
       throw new Error(`Forbidden special UNIX file entry inside ZIP archive: "${rawName}"`);
     }
-    if ((hostOs === 0 || hostOs === 10 || hostOs === 11) && (externalAttrs & ZIP_WINDOWS_REPARSE_ATTR) !== 0) {
+    if ((externalAttrs & ZIP_WINDOWS_REPARSE_ATTR) !== 0) {
       throw new Error(`Forbidden Windows reparse-point/symlink entry inside ZIP archive: "${rawName}"`);
     }
     const isDosDirAttr =
-      (hostOs === 0 || hostOs === 10 || hostOs === 11) && (externalAttrs & 0x10) !== 0;
+      (hostOs === 0 || hostOs === 10 || hostOs === 11 || hostOs === 14) &&
+      (externalAttrs & 0x10) !== 0;
     const hasDirMetadata = unixMode === ZIP_UNIX_TYPE_DIR || isDosDirAttr;
     if (rawName.endsWith('/') && unixMode === ZIP_UNIX_TYPE_REG) {
       throw new Error(
@@ -570,12 +588,12 @@ export function readZipEntries(
           throw new Error(`Invalid non-empty directory entry inside ZIP archive: "${rawName}"`);
         }
       }
-      registerPathAndCheckCollisions(safeDirPath, true, seenFiles, seenDirs);
+      registerPathAndCheckCollisions(safeDirPath, true, seenFiles, seenDirs, seenExplicitDirs);
       continue;
     }
 
     const safePath = normalizeZipEntryPath(rawName);
-    registerPathAndCheckCollisions(safePath, false, seenFiles, seenDirs);
+    registerPathAndCheckCollisions(safePath, false, seenFiles, seenDirs, seenExplicitDirs);
 
     if (method !== ZIP_METHOD_STORE && method !== ZIP_METHOD_DEFLATE) {
       throw new Error(`Unsupported ZIP compression method ${method} for "${safePath}"`);
@@ -689,16 +707,44 @@ function isInsideStrict(parentDir: string, candidatePath: string): boolean {
   );
 }
 
+function isEnoentError(err: unknown): boolean {
+  return (
+    err !== null &&
+    typeof err === 'object' &&
+    'code' in err &&
+    (err as { readonly code?: unknown }).code === 'ENOENT'
+  );
+}
+
 export function extractZipSafe(
   archiveBytes: Uint8Array,
   destDir: string,
   options: ReadZipOptions = {},
 ): readonly ExtractedZipEntry[] {
-  const resolvedDest = resolve(destDir);
+  if (typeof destDir !== 'string' || /[\x00-\x1f\x7f]/.test(destDir)) {
+    throw new Error('Invalid ZIP extract destination: must be a string without control characters');
+  }
+  const trimmedDest = destDir.trim();
+  if (trimmedDest.length === 0) {
+    throw new Error('Invalid ZIP extract destination: expected non-empty directory path');
+  }
+  if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmedDest) || WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmedDest)) {
+    throw new Error(`Invalid ZIP extract destination: unsafe Windows path "${trimmedDest}"`);
+  }
+  const resolvedDest = resolve(trimmedDest);
+  const destHazard = inspectPathColonAndReservedDevice(trimmedDest, resolvedDest, process.cwd());
+  if (destHazard !== null) {
+    throw new Error(
+      `Invalid ZIP extract destination "${trimmedDest}": forbidden colon/ADS or Windows reserved device segment (${destHazard})`,
+    );
+  }
   let destStat: ReturnType<typeof lstatSync> | null = null;
   try {
     destStat = lstatSync(resolvedDest);
-  } catch {
+  } catch (err) {
+    if (!isEnoentError(err)) {
+      throw err;
+    }
     destStat = null;
   }
   if (destStat !== null) {
@@ -734,7 +780,10 @@ export function extractZipSafe(
       let segStat: ReturnType<typeof lstatSync> | null = null;
       try {
         segStat = lstatSync(nextDir);
-      } catch {
+      } catch (err) {
+        if (!isEnoentError(err)) {
+          throw err;
+        }
         segStat = null;
       }
       if (segStat !== null) {
@@ -753,11 +802,18 @@ export function extractZipSafe(
       currentDir = realNextDir;
     }
 
-    // Refuse overwriting a pre-existing symlink or directory at targetPath
+    // Derive final file target strictly from canonicalized currentDir and refuse overwriting symlinks/dirs
+    const finalTarget = resolve(currentDir, segments[segments.length - 1]!);
+    if (!isInsideStrict(realDest, finalTarget)) {
+      throw new Error(`ZIP entry escapes destination directory: "${entry.path}"`);
+    }
     let existingTarget: ReturnType<typeof lstatSync> | null = null;
     try {
-      existingTarget = lstatSync(targetPath);
-    } catch {
+      existingTarget = lstatSync(finalTarget);
+    } catch (err) {
+      if (!isEnoentError(err)) {
+        throw err;
+      }
       existingTarget = null;
     }
     if (existingTarget !== null) {
@@ -766,10 +822,10 @@ export function extractZipSafe(
       }
     }
 
-    writeFileSync(targetPath, entry.data);
+    writeFileSync(finalTarget, entry.data);
     extracted.push({
       path: entry.path,
-      fullPath: targetPath,
+      fullPath: finalTarget,
       bytes: entry.uncompressedBytes,
       crc32: entry.crc32,
     });
