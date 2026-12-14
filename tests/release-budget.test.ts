@@ -792,4 +792,184 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(subParsed.distDir).toBe(resolve(rootDir, 'dist'));
     });
   });
+
+  it('[Audit R151 #1/#5/#8] rejects NTFS ADS/device/drive-relative paths, ASCII control chars before trim, -0 leakage, and unsafe integer sum overflow', () => {
+    // R151 #5: CLI control characters before .trim() MUST throw (not be silently stripped)
+    for (const badArgv of [
+      ['--dir=\ndist\r'],
+      ['--zip', '\tpkg.zip\n'],
+      ['--max-raw=\n1000\r'],
+      ['--dir=dist\x00evil'],
+      ['--baseline=base\x1b[31m.json'],
+    ]) {
+      expect(() => parseBudgetCliArgs(badArgv)).toThrow(/control character/i);
+    }
+
+    // R151 #5: requiredChunkPrefixes control characters rejected
+    expect(() => resolveBundleBudgetLimits({ requiredChunkPrefixes: ['assets/index-\n'] })).toThrow(
+      /requiredChunkPrefixes/i,
+    );
+
+    withTempDir('ashtide-budget-r151-', (rootDir) => {
+      const distDir = join(rootDir, 'dist');
+      writeHealthyDiskDist(distDir);
+
+      // R151 #1: NTFS ADS (:), device prefix, drive-relative, and reserved device names rejected across API & CLI
+      const validBase = join(rootDir, 'valid-base.json');
+      writeFileSync(
+        validBase,
+        JSON.stringify({
+          versionTag: 'v0.1.0+r151',
+          distTotalBytes: 3_115_000,
+          distTotalGzipBytes: 860_000,
+          files: [{ path: 'index.html', bytes: 3_115_000, gzipBytes: 860_000 }],
+        }),
+        'utf8',
+      );
+      const smallZip = join(rootDir, 'small.zip');
+      writeFileSync(smallZip, new Uint8Array(128));
+
+      for (const badZip of [
+        `${smallZip}::$DATA`,
+        `${smallZip}:Zone.Identifier`,
+        join(rootDir, 'CON'),
+        'C:small.zip',
+        '\\\\?\\C:\\small.zip',
+      ]) {
+        expect(() => evaluateBundleBudget({ distDir, zipPath: badZip })).toThrow(/Invalid zipPath/i);
+      }
+      for (const badBase of [
+        `${validBase}::$DATA`,
+        `${validBase}:hidden`,
+        join(rootDir, 'NUL'),
+        'C:valid-base.json',
+        '\\\\?\\C:\\valid-base.json',
+      ]) {
+        expect(() => readBaselineBuildInfo(badBase)).toThrow(/Invalid baselinePath/i);
+      }
+      for (const badDist of [
+        `${distDir}:ads`,
+        join(rootDir, 'AUX'),
+        'C:dist',
+        '\\\\?\\C:\\dist',
+        '\ndist\r',
+      ]) {
+        expect(() => evaluateBundleBudget({ distDir: badDist, inventory: makeHealthyInventory() })).toThrow(
+          /Invalid distDir/i,
+        );
+      }
+
+      // On Windows NTFS, verify a real oversized ZIP + tiny :tiny ADS stream cannot bypass maxZipBytes
+      if (process.platform === 'win32') {
+        const oversizedZip = join(rootDir, 'oversized.zip');
+        writeFileSync(oversizedZip, new Uint8Array(2 * 1024 * 1024));
+        const adsPath = `${oversizedZip}:tiny`;
+        let adsCreated = false;
+        try {
+          writeFileSync(adsPath, new Uint8Array([1, 2, 3, 4]));
+          adsCreated = true;
+        } catch {
+          // Non-NTFS temp filesystem may not support ADS
+        }
+        if (adsCreated) {
+          expect(() => evaluateBundleBudget({ distDir, zipPath: adsPath })).toThrow(/Invalid zipPath/i);
+          const logs: string[] = [];
+          const spy = vi.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+          try {
+            expect(runBudgetCli(['--dir=dist', '--zip=oversized.zip:tiny', '--json'], rootDir)).toBe(1);
+            const parsed = JSON.parse(logs[0]!) as { ok: boolean; violations: string[] };
+            expect(parsed.ok).toBe(false);
+            expect(parsed.violations[0]).toMatch(/Invalid zipPath/i);
+          } finally {
+            spy.mockRestore();
+          }
+        }
+      }
+
+      // runBudgetCli rejects drive-relative C:dist against projectRoot
+      {
+        const logs: string[] = [];
+        const spy = vi.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+        try {
+          expect(runBudgetCli(['--dir=C:dist', '--json'], rootDir)).toBe(1);
+          const parsed = JSON.parse(logs[0]!) as { ok: boolean; violations: string[] };
+          expect(parsed.ok).toBe(false);
+          expect(parsed.violations[0]).toMatch(/Invalid distDir/i);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+
+      // R151 #5: control chars in baseline JSON file paths & inventory relativePath rejected
+      const ctrlBase = join(rootDir, 'ctrl-base.json');
+      writeFileSync(
+        ctrlBase,
+        JSON.stringify({
+          files: [{ path: '\nindex.html\r', bytes: 10, gzipBytes: 5 }],
+        }),
+        'utf8',
+      );
+      expect(() => readBaselineBuildInfo(ctrlBase)).toThrow(/malformed file entry/i);
+
+      expect(() =>
+        evaluateBundleBudget({
+          distDir,
+          inventory: [{ relativePath: 'index.html\x00', bytes: 10, gzipBytes: 5, sha256: 'a'.repeat(64) }],
+        }),
+      ).toThrow(/Invalid inventory entry/i);
+
+      // R151 #8: roundPct MUST NOT leak -0 on small negative deltas; -0 bytes/zipBytes MUST normalize to +0
+      const tinyDeltaInventory: ArtifactEntry[] = [
+        ...makeHealthyInventory().slice(0, -1),
+        {
+          relativePath: 'index.html',
+          bytes: 3_114_900 - makeHealthyInventory().slice(0, -1).reduce((s, e) => s + e.bytes, 0),
+          gzipBytes: 859_950 - makeHealthyInventory().slice(0, -1).reduce((s, e) => s + e.gzipBytes, 0),
+          sha256: '5'.repeat(64),
+        },
+      ];
+      const negZeroReport = evaluateBundleBudget({
+        distDir,
+        inventory: tinyDeltaInventory,
+        baselinePath: validBase,
+        zipBytes: -0,
+      });
+      expect(Object.is(negZeroReport.zipBytes, 0)).toBe(true);
+      expect(negZeroReport.baseline?.deltaTotalRawBytes).toBe(-100);
+      expect(Object.is(negZeroReport.baseline?.deltaTotalRawPct, 0)).toBe(true);
+      expect(Object.is(negZeroReport.baseline?.deltaTotalGzipPct, 0)).toBe(true);
+
+      const zeroEntryReport = evaluateBundleBudget({
+        distDir,
+        inventory: [{ relativePath: 'index.html', bytes: -0, gzipBytes: -0, sha256: 'a'.repeat(64) }],
+      });
+      expect(Object.is(zeroEntryReport.totalRawBytes, 0)).toBe(true);
+      expect(Object.is(zeroEntryReport.totalGzipBytes, 0)).toBe(true);
+      expect(Object.is(zeroEntryReport.indexHtmlBytes, 0)).toBe(true);
+
+      // R151 #8: safe-integer sum overflow in readBaselineBuildInfo & evaluateBundleBudget throws cleanly
+      const overflowBase = join(rootDir, 'overflow-base.json');
+      writeFileSync(
+        overflowBase,
+        JSON.stringify({
+          files: [
+            { path: 'a.js', bytes: Number.MAX_SAFE_INTEGER, gzipBytes: 10 },
+            { path: 'b.js', bytes: Number.MAX_SAFE_INTEGER, gzipBytes: 10 },
+          ],
+        }),
+        'utf8',
+      );
+      expect(() => readBaselineBuildInfo(overflowBase)).toThrow(/overflow/i);
+
+      expect(() =>
+        evaluateBundleBudget({
+          distDir,
+          inventory: [
+            { relativePath: 'assets/phaser-engine-Ab12Cd34.js', bytes: Number.MAX_SAFE_INTEGER, gzipBytes: 10, sha256: 'a'.repeat(64) },
+            { relativePath: 'assets/phaser-engine-Ef56Gh78.js', bytes: Number.MAX_SAFE_INTEGER, gzipBytes: 10, sha256: 'b'.repeat(64) },
+          ],
+        }),
+      ).toThrow(/overflow/i);
+    });
+  });
 });

@@ -20,6 +20,12 @@ import {
   type GitCommitRangeResult,
 } from './changelog.ts';
 import {
+  hasWindowsReservedDeviceSegment,
+  inspectPathColonAndReservedDevice,
+  WINDOWS_DEVICE_PREFIX_REGEX,
+  WINDOWS_DRIVE_RELATIVE_REGEX,
+} from './path-safety.ts';
+import {
   generatePrecompressedSidecars,
   stripSidecarBuffers,
   type GeneratedSidecar,
@@ -40,7 +46,9 @@ import {
   resolveBuildIdentity,
   type BuildIdentity,
 } from './version.ts';
-import { createDeterministicZip, readZipEntries } from './zip.ts';
+import { createDeterministicZip, normalizeZipEntryPath, readZipEntries } from './zip.ts';
+
+const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/i;
 
 export const BUILD_INFO_SCHEMA_VERSION = 1;
 export const CHECKSUMS_FILENAME = 'CHECKSUMS.sha256';
@@ -241,16 +249,61 @@ export function createBuildInfoDocument(params: {
   };
 }
 
+function registerRelativePathAndCheckCaseCollisions(
+  safePath: string,
+  seenFiles: Set<string>,
+  seenDirs: Map<string, string>,
+  contextLabel: string,
+): void {
+  const foldKey = safePath.toLowerCase();
+  const segments = safePath.split('/');
+  let prefix = '';
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    prefix = i === 0 ? segments[i]! : `${prefix}/${segments[i]!}`;
+    const prefixKey = prefix.toLowerCase();
+    if (seenFiles.has(prefixKey)) {
+      throw new Error(`Path collides between file and directory in ${contextLabel}: "${safePath}"`);
+    }
+    const existingDir = seenDirs.get(prefixKey);
+    if (existingDir !== undefined && existingDir !== prefix) {
+      throw new Error(
+        `Case-colliding directory path "${prefix}" conflicts with "${existingDir}" in ${contextLabel}`,
+      );
+    }
+    seenDirs.set(prefixKey, prefix);
+  }
+  if (seenFiles.has(foldKey)) {
+    throw new Error(`Duplicate or case-colliding path in ${contextLabel}: "${safePath}"`);
+  }
+  if (seenDirs.has(foldKey)) {
+    throw new Error(`Path collides between file and directory in ${contextLabel}: "${safePath}"`);
+  }
+  seenFiles.add(foldKey);
+}
+
 export function formatChecksumsFile(entries: readonly ChecksumEntry[]): string {
-  const sorted = [...entries].sort((a, b) => compareCodePoint(a.relativePath, b.relativePath));
-  const lines = sorted.map((entry) => `${entry.sha256.toLowerCase()}  ${entry.relativePath}`);
+  const validated: ChecksumEntry[] = [];
+  const seenFiles = new Set<string>();
+  const seenDirs = new Map<string, string>();
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    const safePath = normalizeZipEntryPath(entry.relativePath);
+    if (typeof entry.sha256 !== 'string' || !SHA256_HEX_REGEX.test(entry.sha256)) {
+      throw new Error(`Invalid SHA-256 hash in CHECKSUMS.sha256 entry for "${safePath}"`);
+    }
+    registerRelativePathAndCheckCaseCollisions(safePath, seenFiles, seenDirs, CHECKSUMS_FILENAME);
+    validated.push({ relativePath: safePath, sha256: entry.sha256.toLowerCase() });
+  }
+  const sorted = validated.sort((a, b) => compareCodePoint(a.relativePath, b.relativePath));
+  const lines = sorted.map((entry) => `${entry.sha256}  ${entry.relativePath}`);
   return `${lines.join('\n')}\n`;
 }
 
 export function parseChecksumsFile(content: string): readonly ChecksumEntry[] {
   const lines = normalizeLf(content).split('\n');
   const entries: ChecksumEntry[] = [];
-  const seen = new Set<string>();
+  const seenFiles = new Set<string>();
+  const seenDirs = new Map<string, string>();
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
@@ -263,20 +316,14 @@ export function parseChecksumsFile(content: string): readonly ChecksumEntry[] {
     }
     const sha256 = match[1].toLowerCase();
     const relativePath = match[2];
-    if (
-      relativePath.includes('\\') ||
-      relativePath.startsWith('/') ||
-      /^[A-Za-z]:/.test(relativePath) ||
-      /[\x00-\x1f\x7f]/.test(relativePath) ||
-      relativePath.split('/').some((seg) => seg === '' || seg === '.' || seg === '..')
-    ) {
+    let safePath: string;
+    try {
+      safePath = normalizeZipEntryPath(relativePath);
+    } catch {
       throw new Error(`Unsafe path in CHECKSUMS.sha256 line ${i + 1}: "${relativePath}"`);
     }
-    if (seen.has(relativePath)) {
-      throw new Error(`Duplicate path in CHECKSUMS.sha256: "${relativePath}"`);
-    }
-    seen.add(relativePath);
-    entries.push({ relativePath, sha256 });
+    registerRelativePathAndCheckCaseCollisions(safePath, seenFiles, seenDirs, CHECKSUMS_FILENAME);
+    entries.push({ relativePath: safePath, sha256 });
   }
 
   return entries;
@@ -312,20 +359,50 @@ export function verifyDirectoryChecksumsWithInventory(
   });
 
   if (
+    typeof checksumsFileName !== 'string' ||
     checksumsFileName.length === 0 ||
     checksumsFileName === '.' ||
     checksumsFileName === '..' ||
     checksumsFileName.includes('/') ||
     checksumsFileName.includes('\\') ||
-    /^[A-Za-z]:/.test(checksumsFileName) ||
-    /[\x00-\x1f\x7f]/.test(checksumsFileName)
+    checksumsFileName.includes(':') ||
+    /[\x00-\x1f\x7f]/.test(checksumsFileName) ||
+    checksumsFileName.endsWith(' ') ||
+    checksumsFileName.endsWith('.') ||
+    hasWindowsReservedDeviceSegment(checksumsFileName)
   ) {
     return emptyFail(`Invalid checksum manifest filename: ${JSON.stringify(checksumsFileName)}`);
   }
 
-  const resolvedDir = resolve(packageDir);
-  if (!existsSync(resolvedDir) || !statSync(resolvedDir).isDirectory()) {
+  if (typeof packageDir !== 'string' || /[\x00-\x1f\x7f]/.test(packageDir)) {
+    return emptyFail(`Invalid package directory path: ${JSON.stringify(packageDir)}`);
+  }
+  const trimmedPackageDir = packageDir.trim();
+  if (
+    trimmedPackageDir.length === 0 ||
+    WINDOWS_DEVICE_PREFIX_REGEX.test(trimmedPackageDir) ||
+    WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmedPackageDir)
+  ) {
+    return emptyFail(`Invalid package directory path: ${JSON.stringify(packageDir)}`);
+  }
+
+  const resolvedDir = resolve(trimmedPackageDir);
+  const dirHazard = inspectPathColonAndReservedDevice(trimmedPackageDir, resolvedDir, process.cwd());
+  if (dirHazard !== null) {
+    return emptyFail(
+      `Invalid package directory path (${dirHazard}): ${JSON.stringify(packageDir)}`,
+    );
+  }
+  let dirStat: ReturnType<typeof lstatSync>;
+  try {
+    dirStat = lstatSync(resolvedDir);
+  } catch {
     return emptyFail(`Package directory does not exist or is not a directory: ${resolvedDir}`);
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    return emptyFail(
+      `Package directory must be a real directory (not a symlink or file): ${resolvedDir}`,
+    );
   }
   const realDir = realpathSync(resolvedDir);
   const checksumPath = join(realDir, checksumsFileName);
@@ -634,15 +711,28 @@ export function assembleReleasePackage(
   if (distInventory.length === 0) {
     throw new Error(`Built dist directory contains zero files: ${resolvedDistDir}`);
   }
+  if (
+    options.compressionLevel !== undefined &&
+    (!Number.isInteger(options.compressionLevel) ||
+      options.compressionLevel < 0 ||
+      options.compressionLevel > 9)
+  ) {
+    throw new Error(
+      `Invalid ZIP compressionLevel: ${String(options.compressionLevel)} (expected 0..9)`,
+    );
+  }
+
   const distLowerSet = new Set<string>();
+  const distSeenDirs = new Map<string, string>();
   for (let i = 0; i < distInventory.length; i += 1) {
     const entry = distInventory[i]!;
-    if (isReservedPackageMetadataFile(entry.relativePath)) {
+    const safeRel = normalizeZipEntryPath(entry.relativePath);
+    if (isReservedPackageMetadataFile(safeRel)) {
       throw new Error(
-        `Built dist artifact "${entry.relativePath}" collides with reserved release metadata file`,
+        `Built dist artifact "${safeRel}" collides with reserved release metadata file`,
       );
     }
-    distLowerSet.add(entry.relativePath.toLowerCase());
+    registerRelativePathAndCheckCaseCollisions(safeRel, distLowerSet, distSeenDirs, 'dist');
   }
   // Reject pre-existing .br/.gz sidecars paired with a dist source artifact OR reserved root metadata file
   // even when --precompress is off, so unverified sidecars cannot be smuggled into build-info.json files[].
@@ -672,6 +762,9 @@ export function assembleReleasePackage(
     });
 
   const slug = identity.artifactSlug;
+  if (!Number.isFinite(identity.buildEpochSec)) {
+    throw new Error(`Invalid ZIP mtime epoch seconds: ${String(identity.buildEpochSec)}`);
+  }
   if (
     !SAFE_ARTIFACT_SLUG_REGEX.test(slug) ||
     slug.includes('..') ||
