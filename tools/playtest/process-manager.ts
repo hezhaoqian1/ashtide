@@ -366,6 +366,9 @@ function isMatchingQaServerProbe(
   excludeInstanceId?: string,
   expectedSlimHash?: string,
 ): probe is AshtideHttpProbeResult & { readonly phaserMode: PhaserBuildMode } {
+  if (expectedSlimHash === 'error' || probe.slimHash === 'error') {
+    return false;
+  }
   return (
     probe.ok &&
     probe.isAshtide &&

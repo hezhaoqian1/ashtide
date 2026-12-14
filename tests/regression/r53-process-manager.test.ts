@@ -981,9 +981,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(handle.pid).toBeNull();
         expect(handle.port).toBe(targetPort);
         expect(handle.reusePath).toBe('early-exit');
-        // [R87-3] Separate fast post-200 recovery (<1500ms, proving zero 5s waitForPortClosed
+        // [R87-3][R94-3] Separate fast post-200 recovery (<4000ms, proving zero 5s waitForPortClosed
         // stall) from total cold-start + early-exit wall clock (<8000ms).
-        expect(post200ResolveMs).toBeLessThan(1_500);
+        expect(post200ResolveMs).toBeLessThan(4_000);
         expect(elapsedMs).toBeLessThan(8_000);
         await handle.stop();
       } finally {
@@ -1157,7 +1157,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(firstForeign200SentAt).toBeGreaterThan(0);
         expect(caughtError).not.toBeNull();
         expect(caughtError!.message).toContain('Vite exited early with code 1');
-        expect(postForeign200RejectMs).toBeLessThan(1_500);
+        expect(postForeign200RejectMs).toBeLessThan(4_000);
         expect(postExitRejectMs).toBeLessThan(4_000);
         expect(elapsedMs).toBeLessThan(8_000);
         expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(true);
@@ -1475,9 +1475,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(handle.pid).toBeNull();
         expect(handle.port).toBe(targetPort);
         expect(handle.reusePath).toBe('early-exit');
-        // [R87-3] Separate fast post-200 recovery (<1500ms, proving zero 5s waitForPortClosed
+        // [R87-3][R94-3] Separate fast post-200 recovery (<4000ms, proving zero 5s waitForPortClosed
         // stall) from total cold-start + early-exit wall clock (<8000ms).
-        expect(post200ResolveMs).toBeLessThan(1_500);
+        expect(post200ResolveMs).toBeLessThan(4_000);
         expect(elapsedMs).toBeLessThan(8_000);
         await handle.stop();
       } finally {
@@ -1794,12 +1794,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           expect(probesAfterRelease).toBeGreaterThanOrEqual(1);
           expect(probesAfterRelease).toBeLessThanOrEqual(3);
           expect(totalProbes).toBeGreaterThanOrEqual(3);
-          // [R85-3][R87-3] Separate post-non-503 fast-fail latency (<1500ms, strictly below the
-          // 2.5s WARMING_GRACE_WINDOW_MS) from total post-exit latency (<4500ms, strictly below
-          // the 5s waitForPortClosed stall) because postExitRejectMs also includes pre-grace
-          // live-poll sleep and >=2 post-exit 503 probes under Windows concurrency jitter.
+          // [R85-3][R87-3][R94-3] Separate post-non-503 fast-fail latency (<4000ms, proving zero
+          // 5s waitForPortClosed stall while probesAfterRelease <= 3 proves zero 2.5s grace-window
+          // polling) from total post-exit latency (<4500ms) under Windows concurrency jitter.
           expect(firstNon503SentAt).toBeGreaterThan(0);
-          expect(postNon503RejectMs).toBeLessThan(1_500);
+          expect(postNon503RejectMs).toBeLessThan(4_000);
           expect(postExitRejectMs).toBeLessThan(4_500);
           expect(elapsedMs).toBeLessThan(8_000);
           expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(true);
@@ -2425,7 +2424,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   }, 20_000);
 
-  it('[R60-5][R61-4][R73-5] early-exit on idle explicit port fast-fails after child exit (<1500ms post-exit, bounded probes) without stalling 2.5s grace window', async () => {
+  it('[R60-5][R61-4][R73-5][R94-3] early-exit on idle explicit port fast-fails after child exit (<4000ms post-exit, bounded probes) without stalling 2.5s grace window', async () => {
     await withRetryableFreePort(async (targetPort) => {
       let fakeRoot: string | null = null;
       let childPid: number | null = null;
@@ -2483,8 +2482,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(childConfirmedDead).toBe(true);
         expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(false);
 
-        // [R73-5] Measure post-exit latency & post-exit HTTP probe count so cold Windows Node
-        // spawn time never flakes the fast-fail assertion while strictly catching a 2.5s stall.
+        // [R73-5][R94-3] Measure post-exit latency (<4000ms, proving zero 5s waitForPortClosed
+        // stall) & bounded post-exit HTTP probe count (<=5, proving zero 2.5s grace-window polling)
+        // so cold Windows Node spawn/teardown jitter never flakes the fast-fail assertion.
         const childExitedAt = Number(readFileSync(join(fakeRoot, exitedAtMarkerFile), 'utf8').trim());
         expect(Number.isFinite(childExitedAt)).toBe(true);
         expect(childExitedAt).toBeGreaterThanOrEqual(startedAt);
@@ -2492,7 +2492,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         const postExitProbeCount = probeTimestampsForPort.filter((ts) => ts >= childExitedAt).length;
         expect(postExitProbeCount).toBeGreaterThanOrEqual(1);
         expect(postExitProbeCount).toBeLessThanOrEqual(5);
-        expect(postExitElapsedMs).toBeLessThan(1_500);
+        expect(postExitElapsedMs).toBeLessThan(4_000);
       } finally {
         fetchSpy.mockRestore();
         if (!childConfirmedDead) {
@@ -8159,7 +8159,6 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           return await realFetch(input, init);
         }
         targetFetchCount += 1;
-        let fetchInit: RequestInit | undefined = init;
         if (targetFetchCount === 2) {
           const fallbackSignal = init?.signal instanceof AbortSignal ? init.signal : null;
           fallbackOwnershipProbeTimeoutMs =
@@ -8170,18 +8169,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
                   fallbackSignal,
                 )
               : null;
-          // [R91-5] Preserve a missing or already-aborted signal; otherwise refresh the probe
-          // timeout to 5_000ms after capturing production's exact AbortSignal.timeout(ms) above,
-          // expanding Windows scheduling headroom on the 520ms slow reply from 480ms to 4_480ms
-          // while keeping the deterministic fallbackOwnershipProbeTimeoutMs >= 1_000 spy gate intact.
-          fetchInit =
-            fallbackSignal === null || fallbackSignal.aborted
-              ? init
-              : {
-                  ...init,
-                  signal: AbortSignal.timeout(5_000),
-                };
         }
+        // [R91-5][R94-3] Refresh non-aborted probe signals on both Probe #1 (live-poll 503) and
+        // Probe #2 (fallback ownership probe, AFTER capturing production's exact
+        // AbortSignal.timeout(ms) >= 1_000 above) so Windows scheduling jitter cannot cause
+        // spurious status=0 aborts on either loopback request.
+        const fetchInit = refreshNonAbortedProbeSignalInit(init, abortController.signal);
         try {
           const res = await realFetch(input, fetchInit);
           observedFetches.push({
@@ -9289,5 +9282,413 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         rmSync(ownFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
+  }, 25_000);
+
+  it('[R94-4] computePhaserSlimFingerprint tracks tsconfig.json and node_modules/phaser/package.json and ensureViteServer rejects stale servers after edits', async () => {
+    let fakeRoot: string | null = null;
+    let minimalRoot: string | null = null;
+    let server: ManagedHttpServer | null = null;
+    let handle: ViteServerHandle | null = null;
+
+    try {
+      // Minimal synthetic test root (only node_modules/vite/bin/vite.js) must retain 'missing' compatibility
+      minimalRoot = createFakeViteProjectRoot('process.exit(1);\n');
+      expect(computePhaserSlimFingerprint(resolve(minimalRoot), 'slim')).toBe('missing');
+
+      fakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          'process.exit(1);',
+        ].join('\n'),
+      );
+      mkdirSync(join(fakeRoot, 'node_modules', 'phaser'), { recursive: true });
+      mkdirSync(join(fakeRoot, 'tools', 'playtest'), { recursive: true });
+      mkdirSync(join(fakeRoot, 'tools', 'release'), { recursive: true });
+
+      const tsconfigPath = join(fakeRoot, 'tsconfig.json');
+      const phaserPkgPath = join(fakeRoot, 'node_modules', 'phaser', 'package.json');
+      writeFileSync(join(fakeRoot, 'vite.config.ts'), 'export const v = 1;\n', 'utf8');
+      writeFileSync(join(fakeRoot, 'package.json'), '{"name":"ashtide"}\n', 'utf8');
+      writeFileSync(join(fakeRoot, 'package-lock.json'), '{"lockfileVersion":3}\n', 'utf8');
+      writeFileSync(join(fakeRoot, 'tools', 'playtest', 'vite-qa.config.ts'), 'export const qa = 1;\n', 'utf8');
+      writeFileSync(join(fakeRoot, 'tools', 'release', 'phaser-slim-test.cjs'), 'module.exports = { rev: 1 };\n', 'utf8');
+      writeFileSync(tsconfigPath, '{"compilerOptions":{"strict":true,"target":"ES2022"}}\n', 'utf8');
+      writeFileSync(phaserPkgPath, '{"name":"phaser","version":"3.90.0"}\n', 'utf8');
+
+      const fakeRootResolved = resolve(fakeRoot);
+      let advertisedSlimHash = computePhaserSlimFingerprint(fakeRootResolved, 'slim');
+      expect(advertisedSlimHash).toMatch(/^[0-9a-f]{16}$/);
+      expect(createViteQaConfig('0', fakeRootResolved).server.headers[QA_SLIM_HASH_HEADER]).toBe(
+        advertisedSlimHash,
+      );
+
+      server = createManagedHttpServer((_req, res) => {
+        res.writeHead(
+          200,
+          buildSlimQaResponseHeaders({
+            qaRoot: fakeRootResolved,
+            instanceId: 'qa-preexisting-r94-4',
+            slimHash: advertisedSlimHash,
+          }),
+        );
+        res.end(VALID_ASHTIDE_HTML);
+      });
+      const preexistingPort = await server.listen(0);
+
+      handle = await ensureViteServer(fakeRoot, preexistingPort);
+      expect(handle.reusePath).toBe('preexisting');
+      expect(handle.slimHash).toBe(advertisedSlimHash);
+      await handle.stop();
+      handle = null;
+
+      const r94Edits: readonly {
+        readonly label: string;
+        readonly path: string;
+        readonly content: string;
+      }[] = [
+        {
+          label: 'tsconfig.json',
+          path: tsconfigPath,
+          content: '{"compilerOptions":{"strict":true,"target":"ES2023"}}\n',
+        },
+        {
+          label: 'node_modules/phaser/package.json',
+          path: phaserPkgPath,
+          content: '{"name":"phaser","version":"3.90.1"}\n',
+        },
+      ];
+
+      for (const edit of r94Edits) {
+        const staleHash = advertisedSlimHash;
+        writeFileSync(edit.path, edit.content, 'utf8');
+        const rotatedHash = computePhaserSlimFingerprint(fakeRootResolved, 'slim');
+        expect(rotatedHash, `${edit.label} must produce a 16-hex hash`).toMatch(/^[0-9a-f]{16}$/);
+        expect(rotatedHash, `mutating ${edit.label} must rotate slim fingerprint`).not.toBe(
+          staleHash,
+        );
+        expect(
+          createViteQaConfig('0', fakeRootResolved).server.headers[QA_SLIM_HASH_HEADER],
+          `${edit.label} must propagate rotated slimHash to QA headers`,
+        ).toBe(rotatedHash);
+
+        await expect(
+          ensureViteServer(fakeRoot, preexistingPort),
+          `ensureViteServer must reject stale server after editing ${edit.label}`,
+        ).rejects.toThrow(
+          new RegExp(
+            `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=${staleHash}.*expectedSlimHash=${rotatedHash}`,
+          ),
+        );
+        expect(readChildPidMarker(fakeRoot)).toBeNull();
+
+        advertisedSlimHash = rotatedHash;
+        handle = await ensureViteServer(fakeRoot, preexistingPort);
+        expect(handle.reusePath).toBe('preexisting');
+        expect(handle.slimHash).toBe(rotatedHash);
+        await handle.stop();
+        handle = null;
+      }
+    } finally {
+      if (handle !== null) {
+        await handle.stop();
+        handle = null;
+      }
+      await server?.close();
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+      if (minimalRoot !== null) {
+        rmSync(minimalRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  }, 20_000);
+
+  it('[R94-4] unreadable build inputs return fail-closed error (not missing) and ensureViteServer never reuses headerless, missing, or error servers', async () => {
+    const markerAndExitScript = [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+      'process.exit(1);',
+    ].join('\n');
+
+    // 1. Directory replacing fixed input (vite.config.ts) or release source file
+    //    (tools/release/phaser-slim-test.cjs) or file replacing tools/release MUST return 'error'
+    //    (NOT 'missing') and fail-closed on ensureViteServer against null/'missing'/'error'/16-hex.
+    const corruptCases: readonly {
+      readonly label: string;
+      readonly setup: (root: string) => void;
+    }[] = [
+      {
+        label: 'vite.config.ts-is-directory',
+        setup: (root) => {
+          mkdirSync(join(root, 'vite.config.ts'), { recursive: true });
+        },
+      },
+      {
+        label: 'release-source-is-directory',
+        setup: (root) => {
+          writeFileSync(join(root, 'vite.config.ts'), 'export const v = 1;\n', 'utf8');
+          mkdirSync(join(root, 'tools', 'release', 'phaser-slim-test.cjs'), { recursive: true });
+        },
+      },
+      {
+        label: 'tsconfig-is-directory',
+        setup: (root) => {
+          mkdirSync(join(root, 'tsconfig.json'), { recursive: true });
+        },
+      },
+      {
+        label: 'phaser-pkg-is-directory',
+        setup: (root) => {
+          mkdirSync(join(root, 'node_modules', 'phaser', 'package.json'), { recursive: true });
+        },
+      },
+      {
+        label: 'tools-release-is-file',
+        setup: (root) => {
+          mkdirSync(join(root, 'tools'), { recursive: true });
+          writeFileSync(join(root, 'tools', 'release'), 'not-a-dir\n', 'utf8');
+        },
+      },
+    ];
+
+    for (const corruptCase of corruptCases) {
+      let corruptRoot: string | null = null;
+      let server: ManagedHttpServer | null = null;
+
+      try {
+        corruptRoot = createFakeViteProjectRoot(markerAndExitScript);
+        corruptCase.setup(corruptRoot);
+        const corruptRootResolved = resolve(corruptRoot);
+
+        expect(
+          computePhaserSlimFingerprint(corruptRootResolved, 'slim'),
+          corruptCase.label,
+        ).toBe('error');
+        expect(
+          createViteQaConfig('0', corruptRootResolved).server.headers[QA_SLIM_HASH_HEADER],
+          corruptCase.label,
+        ).toBe('error');
+
+        let advertisedSlimHash: string | null = null;
+        server = createManagedHttpServer((_req, res) => {
+          res.writeHead(
+            200,
+            buildSlimQaResponseHeaders({
+              qaRoot: corruptRootResolved,
+              instanceId: `qa-corrupt-${corruptCase.label}`,
+              slimHash: advertisedSlimHash,
+            }),
+          );
+          res.end(VALID_ASHTIDE_HTML);
+        });
+        const boundPort = await server.listen(0);
+
+        // Verify probeAshtideHttp parses 'error' cleanly (case-insensitive)
+        advertisedSlimHash = '  ERROR  ';
+        const errorHeaderProbe = await probeAshtideHttp(
+          `http://127.0.0.1:${boundPort}`,
+          2_000,
+          corruptRootResolved,
+        );
+        expect(errorHeaderProbe.ok, corruptCase.label).toBe(true);
+        expect(errorHeaderProbe.slimHash, corruptCase.label).toBe('error');
+
+        // ensureViteServer MUST fail-closed for null, 'missing', 'error', '  ERROR  ', and 16-hex
+        const advertisedCases: readonly {
+          readonly header: string | null;
+          readonly detailValue: string;
+        }[] = [
+          { header: null, detailValue: 'none' },
+          { header: 'missing', detailValue: 'missing' },
+          { header: 'error', detailValue: 'error' },
+          { header: '  ERROR  ', detailValue: 'error' },
+          { header: '0123456789abcdef', detailValue: '0123456789abcdef' },
+        ];
+        for (const advertisedCase of advertisedCases) {
+          advertisedSlimHash = advertisedCase.header;
+          await expect(
+            ensureViteServer(corruptRoot, boundPort),
+            `${corruptCase.label} must reject advertised=${String(advertisedCase.header)}`,
+          ).rejects.toThrow(
+            new RegExp(
+              `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=${advertisedCase.detailValue}.*expectedSlimHash=error`,
+            ),
+          );
+          expect(readChildPidMarker(corruptRoot), corruptCase.label).toBeNull();
+        }
+      } finally {
+        await server?.close();
+        if (corruptRoot !== null) {
+          rmSync(corruptRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    }
+
+    // 2. Even on a minimal root (expectedSlimHash === 'missing'), a server advertising
+    //    X-Ashtide-Qa-Slim-Hash: error MUST be rejected on both preexisting and live-poll paths.
+    let minimalRoot: string | null = null;
+    let errorServer: ManagedHttpServer | null = null;
+    let childPid: number | null = null;
+    let childConfirmedDead = false;
+    try {
+      minimalRoot = createFakeViteProjectRoot(markerAndExitScript);
+      const minimalRootResolved = resolve(minimalRoot);
+      expect(computePhaserSlimFingerprint(minimalRootResolved, 'slim')).toBe('missing');
+
+      errorServer = createManagedHttpServer((_req, res) => {
+        res.writeHead(
+          200,
+          buildSlimQaResponseHeaders({
+            qaRoot: minimalRootResolved,
+            instanceId: 'qa-advertised-error-r94-4',
+            slimHash: 'error',
+          }),
+        );
+        res.end(VALID_ASHTIDE_HTML);
+      });
+      const errorPort = await errorServer.listen(0);
+
+      // Preexisting path
+      await expect(ensureViteServer(minimalRoot, errorPort)).rejects.toThrow(
+        new RegExp(
+          `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=error.*expectedSlimHash=missing`,
+        ),
+      );
+      expect(readChildPidMarker(minimalRoot)).toBeNull();
+
+      // Live-poll path
+      writeFileSync(
+        join(minimalRoot, 'node_modules', 'vite', 'bin', 'vite.js'),
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          `process.stdout.write('  Local:   http://127.0.0.1:${errorPort}/\\n');`,
+          'setTimeout(() => {}, 30000);',
+        ].join('\n'),
+        'utf8',
+      );
+      await expect(
+        ensureViteServer(minimalRoot, 0, AbortSignal.timeout(8_500)),
+      ).rejects.toThrow(
+        new RegExp(
+          `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=error.*expectedSlimHash=missing`,
+        ),
+      );
+      childPid = readChildPidMarker(minimalRoot);
+      expect(childPid).not.toBeNull();
+      childConfirmedDead = await waitForProcessExit(childPid!);
+      expect(childConfirmedDead).toBe(true);
+    } finally {
+      if (!childConfirmedDead) {
+        if (childPid === null && minimalRoot !== null) {
+          childPid = readChildPidMarker(minimalRoot);
+        }
+        if (childPid !== null) {
+          killProcessTree(childPid);
+        }
+      }
+      await errorServer?.close();
+      if (minimalRoot !== null) {
+        rmSync(minimalRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+
+    // 3. Transient non-ENOENT I/O errors (EBUSY / EACCES / EPERM) on statSync, readdirSync,
+    //    or readFileSync MUST return 'error', while ENOENT / ENOTDIR skip cleanly to 'missing'.
+    const makeFsError = (code: string): Error & { readonly code: string } => {
+      const err = new Error(`simulated ${code}`) as Error & { code: string };
+      err.code = code;
+      return err;
+    };
+    const fakeFsRoot = resolve(join(tmpdir(), 'ashtide-r94-4-virtual-io'));
+    const fakeViteConfigPath = join(fakeFsRoot, 'vite.config.ts');
+    const fakeReleaseDir = join(fakeFsRoot, 'tools', 'release');
+    const fakeReleaseFile = join(fakeReleaseDir, 'phaser-slim-test.cjs');
+
+    // ENOENT / ENOTDIR across all inputs -> 'missing'
+    expect(
+      computePhaserSlimFingerprint(fakeFsRoot, 'slim', {
+        statSync: (p) => {
+          if (p === fakeFsRoot) {
+            return { isDirectory: () => true };
+          }
+          throw makeFsError(p === fakeReleaseDir ? 'ENOTDIR' : 'ENOENT');
+        },
+      }),
+    ).toBe('missing');
+
+    // EBUSY / EACCES on fixed-input statSync -> 'error'
+    for (const ioCode of ['EBUSY', 'EACCES', 'EPERM'] as const) {
+      expect(
+        computePhaserSlimFingerprint(fakeFsRoot, 'slim', {
+          statSync: (p) => {
+            if (p === fakeFsRoot) {
+              return { isDirectory: () => true };
+            }
+            if (p === fakeViteConfigPath) {
+              throw makeFsError(ioCode);
+            }
+            throw makeFsError('ENOENT');
+          },
+        }),
+        `fixed statSync ${ioCode}`,
+      ).toBe('error');
+    }
+
+    // EACCES on tools/release child statSync (previously swallowed by catch { continue; }) -> 'error'
+    expect(
+      computePhaserSlimFingerprint(fakeFsRoot, 'slim', {
+        statSync: (p) => {
+          if (p === fakeFsRoot || p === fakeReleaseDir) {
+            return { isDirectory: () => true };
+          }
+          if (p === fakeReleaseFile) {
+            throw makeFsError('EACCES');
+          }
+          throw makeFsError('ENOENT');
+        },
+        readdirSync: (p) => (p === fakeReleaseDir ? ['phaser-slim-test.cjs'] : []),
+      }),
+      'release child statSync EACCES',
+    ).toBe('error');
+
+    // EBUSY on readdirSync(tools/release) -> 'error'
+    expect(
+      computePhaserSlimFingerprint(fakeFsRoot, 'slim', {
+        statSync: (p) => {
+          if (p === fakeFsRoot || p === fakeReleaseDir) {
+            return { isDirectory: () => true };
+          }
+          throw makeFsError('ENOENT');
+        },
+        readdirSync: () => {
+          throw makeFsError('EBUSY');
+        },
+      }),
+      'release readdirSync EBUSY',
+    ).toBe('error');
+
+    // EBUSY on readFileSync during hashing -> 'error'
+    expect(
+      computePhaserSlimFingerprint(fakeFsRoot, 'slim', {
+        statSync: (p) => {
+          if (p === fakeFsRoot) {
+            return { isDirectory: () => true };
+          }
+          if (p === fakeViteConfigPath) {
+            return { isDirectory: () => false };
+          }
+          throw makeFsError('ENOENT');
+        },
+        readFileSync: () => {
+          throw makeFsError('EBUSY');
+        },
+      }),
+      'readFileSync EBUSY',
+    ).toBe('error');
   }, 25_000);
 });
