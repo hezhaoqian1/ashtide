@@ -273,6 +273,8 @@ export interface PlaytestEnvironmentInfo {
   readonly qaHarnessTreeHash: string | null;
   readonly qaHarnessDirty: boolean | null;
   readonly phaserMode: PhaserBuildMode;
+  readonly phaserSlimHash?: string | null;
+  readonly viteReusePath?: 'spawned' | 'preexisting' | 'live-poll' | 'early-exit';
   readonly unlockAllCards: boolean;
   readonly startTide: number | null;
   readonly screenshotsEnabled: boolean;

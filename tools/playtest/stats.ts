@@ -118,6 +118,9 @@ export function computePercentiles(samples: readonly number[]): PercentileStats 
 export const DEFAULT_P50_WARN_THRESHOLD_RATIO = 0.15;
 export const DEFAULT_TAIL_P95_WARN_THRESHOLD_RATIO = 0.25;
 export const DEFAULT_TAIL_P99_WARN_THRESHOLD_RATIO = 0.35;
+const MAX_COMPARABLE_COMBAT_FPS_SPREAD_RATIO = 0.35;
+const MAX_COMPARABLE_COMBAT_RAF_P50_SPREAD_RATIO = 0.35;
+const PHASER_SLIM_HASH_HEX_REGEX = /^[0-9a-f]{16}$/;
 
 const VALID_PLAYTEST_SIM_PHASES: ReadonlySet<string> = new Set<PlaytestSimPhase>([
   'combat',
@@ -346,6 +349,70 @@ function isValidChromeFramePace(value: unknown): value is ChromeFramePace {
 
 function isValidPhaserBuildMode(value: unknown): value is PhaserBuildMode {
   return value === 'slim' || value === 'full';
+}
+
+function isValidPhaserSlimHash(value: unknown): value is string | null {
+  return (
+    value === null ||
+    value === 'missing' ||
+    value === 'full' ||
+    (typeof value === 'string' && PHASER_SLIM_HASH_HEX_REGEX.test(value))
+  );
+}
+
+function readOwnPhaserSlimHash(env: unknown): {
+  readonly present: boolean;
+  readonly valid: boolean;
+  readonly value: string | null | undefined;
+  readonly raw: unknown;
+} {
+  if (!isPlainObject(env)) {
+    return { present: false, valid: false, value: undefined, raw: undefined };
+  }
+  if (!Object.prototype.hasOwnProperty.call(env, 'phaserSlimHash')) {
+    return { present: false, valid: true, value: undefined, raw: undefined };
+  }
+  const raw = env['phaserSlimHash'];
+  if (raw === undefined) {
+    return { present: false, valid: true, value: undefined, raw: undefined };
+  }
+  if (isValidPhaserSlimHash(raw)) {
+    return { present: true, valid: true, value: raw, raw };
+  }
+  return { present: true, valid: false, value: undefined, raw };
+}
+
+function isValidViteReusePath(
+  value: unknown,
+): value is 'spawned' | 'preexisting' | 'live-poll' | 'early-exit' {
+  return (
+    value === 'spawned' ||
+    value === 'preexisting' ||
+    value === 'live-poll' ||
+    value === 'early-exit'
+  );
+}
+
+function readOwnViteReusePath(env: unknown): {
+  readonly present: boolean;
+  readonly valid: boolean;
+  readonly value: 'spawned' | 'preexisting' | 'live-poll' | 'early-exit' | undefined;
+  readonly raw: unknown;
+} {
+  if (!isPlainObject(env)) {
+    return { present: false, valid: false, value: undefined, raw: undefined };
+  }
+  if (!Object.prototype.hasOwnProperty.call(env, 'viteReusePath')) {
+    return { present: false, valid: true, value: undefined, raw: undefined };
+  }
+  const raw = env['viteReusePath'];
+  if (raw === undefined) {
+    return { present: false, valid: true, value: undefined, raw: undefined };
+  }
+  if (isValidViteReusePath(raw)) {
+    return { present: true, valid: true, value: raw, raw };
+  }
+  return { present: true, valid: false, value: undefined, raw };
 }
 
 function readOwnViewportMobile(
@@ -1931,6 +1998,19 @@ export function validateCoreSingleRunProvenance(
   if (!isValidPhaserBuildMode(ownPhaserMode)) {
     issues.push(
       `${label}: environment.phaserMode=${formatSafeValue(ownPhaserMode)} (must be slim or full)`,
+    );
+  }
+  // [R92-4 Part 2] Validate own environment.phaserSlimHash and environment.viteReusePath when present
+  const phaserSlimHashMeta = readOwnPhaserSlimHash(env);
+  if (!phaserSlimHashMeta.valid) {
+    issues.push(
+      `${label}: environment.phaserSlimHash=${formatSafeValue(phaserSlimHashMeta.raw)} (must be null, "missing", "full", or 16-hex /^[0-9a-f]{16}$/ when present)`,
+    );
+  }
+  const viteReusePathMeta = readOwnViteReusePath(env);
+  if (!viteReusePathMeta.valid) {
+    issues.push(
+      `${label}: environment.viteReusePath=${formatSafeValue(viteReusePathMeta.raw)} (must be "spawned", "preexisting", "live-poll", or "early-exit" when present)`,
     );
   }
   const ownChromeFlags = readOwnField(env, 'chromeFlags') as readonly string[] | null | undefined;
@@ -5194,6 +5274,13 @@ export function evaluateComparableMultiRunSpread(
       );
     }
 
+    const ownDamageOverlapsPeak = readOwnField(rGameplay, 'damageOverlapsPeak');
+    if (!isValidNonNegativeInt(ownDamageOverlapsPeak)) {
+      issues.push(
+        `run[${i}]: gameplay.damageOverlapsPeak=${formatSafeValue(ownDamageOverlapsPeak)} (must be finite non-negative integer)`,
+      );
+    }
+
     const cfw = readOwnField(rPerf, 'combatFrameWorkMs');
     const cfwOwnCount = readOwnField(cfw, 'count');
     const ownCombatFrames = readOwnField(rGameplay, 'combatFrames');
@@ -5492,6 +5579,18 @@ export function evaluateComparableMultiRunSpread(
         readOwnField(base.environment, 'phaserMode'),
         readOwnField(cur.environment, 'phaserMode'),
       );
+      // [R92-4 Part 2] Require exact cross-run parity on environment.phaserSlimHash when present on any compared run
+      const baseSlimHash = readOwnPhaserSlimHash(base.environment);
+      const curSlimHash = readOwnPhaserSlimHash(cur.environment);
+      if (
+        baseSlimHash.valid &&
+        curSlimHash.valid &&
+        (baseSlimHash.present !== curSlimHash.present || baseSlimHash.value !== curSlimHash.value)
+      ) {
+        issues.push(
+          `run[${i}] environment.phaserSlimHash mismatch: ${baseSlimHash.present ? formatSafeValue(baseSlimHash.value) : '<missing>'} vs ${curSlimHash.present ? formatSafeValue(curSlimHash.value) : '<missing>'}`,
+        );
+      }
       checkField(
         'environment.screenshotsEnabled',
         readOwnField(base.environment, 'screenshotsEnabled'),
@@ -5663,6 +5762,149 @@ export function evaluateComparableMultiRunSpread(
           readOwnField(curGameplay, 'kills'),
         );
       }
+      // [R86-3] Enforce cross-run workload parity: per-tide peaks, throttle tiers, thermal/overheat counts,
+      // damage overlaps, and per-tide perfByTide combat/simActive/peak slices
+      const peakDiffs = compareNumberMap(
+        'peakConcurrentByTide',
+        readOwnField(baseGameplay, 'peakConcurrentByTide') as
+          | Readonly<Record<string, number>>
+          | null
+          | undefined,
+        readOwnField(curGameplay, 'peakConcurrentByTide') as
+          | Readonly<Record<string, number>>
+          | null
+          | undefined,
+      );
+      if (peakDiffs.length > 0) {
+        const firstPeakDiff = peakDiffs[0]!;
+        issues.push(
+          `run[${i}] gameplay.${firstPeakDiff.field} mismatch: ${formatSafeValue(firstPeakDiff.run1)} vs ${formatSafeValue(firstPeakDiff.run2)}`,
+        );
+      }
+      const throttleTierDiffs = compareThrottleTierFrames(
+        'throttleTierFrames',
+        readOwnField(baseGameplay, 'throttleTierFrames'),
+        readOwnField(curGameplay, 'throttleTierFrames'),
+      );
+      if (throttleTierDiffs.length > 0) {
+        const firstTierDiff = throttleTierDiffs[0]!;
+        issues.push(
+          `run[${i}] gameplay.${firstTierDiff.field} mismatch: ${formatSafeValue(firstTierDiff.run1)} vs ${formatSafeValue(firstTierDiff.run2)}`,
+        );
+      }
+      checkField(
+        'gameplay.redlineFrames',
+        readOwnField(baseGameplay, 'redlineFrames'),
+        readOwnField(curGameplay, 'redlineFrames'),
+      );
+      checkField(
+        'gameplay.overheatCount',
+        readOwnField(baseGameplay, 'overheatCount'),
+        readOwnField(curGameplay, 'overheatCount'),
+      );
+      checkField(
+        'gameplay.overheatedFrames',
+        readOwnField(baseGameplay, 'overheatedFrames'),
+        readOwnField(curGameplay, 'overheatedFrames'),
+      );
+      checkField(
+        'gameplay.damageOverlapsPeak',
+        readOwnField(baseGameplay, 'damageOverlapsPeak'),
+        readOwnField(curGameplay, 'damageOverlapsPeak'),
+      );
+      const basePerfByTide = readOwnField(base.performance, 'perfByTide');
+      const curPerfByTide = readOwnField(cur.performance, 'perfByTide');
+      if (isPlainObject(basePerfByTide) && isPlainObject(curPerfByTide)) {
+        const allPerfTideKeys = Array.from(
+          new Set([...Object.keys(basePerfByTide), ...Object.keys(curPerfByTide)]),
+        ).sort((x, y) => {
+          const nx = Number(x);
+          const ny = Number(y);
+          if (Number.isFinite(nx) && Number.isFinite(ny) && nx !== ny) {
+            return nx - ny;
+          }
+          return x.localeCompare(y);
+        });
+        for (let ti = 0; ti < allPerfTideKeys.length; ti += 1) {
+          const tideKey = allPerfTideKeys[ti]!;
+          const bHas = Object.prototype.hasOwnProperty.call(basePerfByTide, tideKey);
+          const cHas = Object.prototype.hasOwnProperty.call(curPerfByTide, tideKey);
+          if (!bHas || !cHas) {
+            issues.push(
+              `run[${i}] performance.perfByTide[${tideKey}] mismatch: ${bHas ? '<present>' : '<missing>'} vs ${cHas ? '<present>' : '<missing>'}`,
+            );
+            continue;
+          }
+          const bSlice: unknown = basePerfByTide[tideKey];
+          const cSlice: unknown = curPerfByTide[tideKey];
+          if (!isPlainObject(bSlice) || !isPlainObject(cSlice)) {
+            continue;
+          }
+          checkField(
+            `performance.perfByTide[${tideKey}].combatFrames`,
+            readOwnField(bSlice, 'combatFrames'),
+            readOwnField(cSlice, 'combatFrames'),
+          );
+          checkField(
+            `performance.perfByTide[${tideKey}].simActiveCombatFrames`,
+            readOwnField(bSlice, 'simActiveCombatFrames'),
+            readOwnField(cSlice, 'simActiveCombatFrames'),
+          );
+          checkField(
+            `performance.perfByTide[${tideKey}].peakConcurrent`,
+            readOwnField(bSlice, 'peakConcurrent'),
+            readOwnField(cSlice, 'peakConcurrent'),
+          );
+        }
+      }
+      // [R93-6] Enforce steady-state post-hydration & CDP post-GC baseline availability/frame symmetry
+      const readGcPointState = (
+        perf: unknown,
+        mbKey: string,
+        frameKey: string,
+      ): {
+        readonly present: boolean;
+        readonly captured: boolean;
+        readonly frame: unknown;
+      } => {
+        const rawMb = readOwnField(perf, mbKey);
+        const rawFrame = readOwnField(perf, frameKey);
+        const present =
+          (hasOwnField(perf, mbKey) && rawMb !== undefined) ||
+          (hasOwnField(perf, frameKey) && rawFrame !== undefined);
+        const captured = typeof rawMb === 'number' && Number.isFinite(rawMb) && rawMb >= 0;
+        return { present, captured, frame: rawFrame };
+      };
+      const checkGcPointParity = (
+        labelPrefix: string,
+        mbKey: string,
+        frameKey: string,
+      ): void => {
+        const basePt = readGcPointState(base.performance, mbKey, frameKey);
+        const curPt = readGcPointState(cur.performance, mbKey, frameKey);
+        if (basePt.captured !== curPt.captured) {
+          const baseDesc = basePt.captured
+            ? `captured@frame=${formatSafeValue(basePt.frame)}`
+            : basePt.present
+              ? 'null'
+              : '<missing>';
+          const curDesc = curPt.captured
+            ? `captured@frame=${formatSafeValue(curPt.frame)}`
+            : curPt.present
+              ? 'null'
+              : '<missing>';
+          issues.push(
+            `run[${i}] performance.${labelPrefix} availability mismatch: ${baseDesc} vs ${curDesc}`,
+          );
+        } else if (basePt.captured && curPt.captured && basePt.frame !== curPt.frame) {
+          issues.push(
+            `run[${i}] performance.${frameKey} mismatch: ${formatSafeValue(basePt.frame)} vs ${formatSafeValue(curPt.frame)}`,
+          );
+        }
+      };
+      checkGcPointParity('cdpPostGcSteadyStart', 'cdpPostGcSteadyStartMb', 'cdpPostGcSteadyStartFrame');
+      checkGcPointParity('cdpPostGcStart', 'cdpPostGcStartMb', 'cdpPostGcStartFrame');
+      checkGcPointParity('cdpPostGcEnd', 'cdpPostGcEndMb', 'cdpPostGcEndFrame');
       if (
         readOwnField(base.environment, 'screenshotsEnabled') === true &&
         readOwnField(cur.environment, 'screenshotsEnabled') === true
@@ -5714,26 +5956,143 @@ export function evaluateComparableMultiRunSpread(
 
   let hasZeroCombatLongTasks = false;
   let hasPositiveCombatLongTasks = false;
+  let validCombatLongTaskRuns = 0;
+  let minCombatLongTasks = Number.POSITIVE_INFINITY;
+  let maxCombatLongTasks = Number.NEGATIVE_INFINITY;
   const combatLongTaskSummary: string[] = [];
+  let validCombatMaxLongTaskRuns = 0;
+  let minCombatMaxLongTaskMs = Number.POSITIVE_INFINITY;
+  let maxCombatMaxLongTaskMs = Number.NEGATIVE_INFINITY;
+  const combatMaxLongTaskSummary: string[] = [];
+  const combatFpsValues: number[] = [];
+  const combatFpsSummary: string[] = [];
+  const combatRafP50Values: number[] = [];
+  const combatRafP50Summary: string[] = [];
   for (let i = 0; i < reports.length; i += 1) {
     if (!validOwnReportMask[i]) {
       continue;
     }
-    const rawLongTasks = readOwnField(reports[i]!.performance, 'combatLongTaskCount');
-    if (!isValidNonNegativeInt(rawLongTasks)) {
-      continue;
+    const perf = reports[i]!.performance;
+    const rawLongTasks = readOwnField(perf, 'combatLongTaskCount');
+    if (isValidNonNegativeInt(rawLongTasks)) {
+      validCombatLongTaskRuns += 1;
+      combatLongTaskSummary.push(`run[${i}]=${rawLongTasks}`);
+      if (rawLongTasks < minCombatLongTasks) minCombatLongTasks = rawLongTasks;
+      if (rawLongTasks > maxCombatLongTasks) maxCombatLongTasks = rawLongTasks;
+      if (rawLongTasks === 0) {
+        hasZeroCombatLongTasks = true;
+      } else {
+        hasPositiveCombatLongTasks = true;
+        const rawMaxLtMs = readOwnField(perf, 'combatMaxLongTaskMs');
+        if (typeof rawMaxLtMs === 'number' && Number.isFinite(rawMaxLtMs) && rawMaxLtMs > 0) {
+          validCombatMaxLongTaskRuns += 1;
+          combatMaxLongTaskSummary.push(`run[${i}]=${rawMaxLtMs}ms`);
+          if (rawMaxLtMs < minCombatMaxLongTaskMs) minCombatMaxLongTaskMs = rawMaxLtMs;
+          if (rawMaxLtMs > maxCombatMaxLongTaskMs) maxCombatMaxLongTaskMs = rawMaxLtMs;
+        }
+      }
     }
-    combatLongTaskSummary.push(`run[${i}]=${rawLongTasks}`);
-    if (rawLongTasks === 0) {
-      hasZeroCombatLongTasks = true;
-    } else {
-      hasPositiveCombatLongTasks = true;
+    const rawCombatFps = readOwnField(perf, 'combatEffectiveFps');
+    if (typeof rawCombatFps === 'number' && Number.isFinite(rawCombatFps) && rawCombatFps > 0) {
+      combatFpsValues.push(rawCombatFps);
+      combatFpsSummary.push(`run[${i}]=${rawCombatFps}`);
+    }
+    const rawCombatRaf = readOwnField(perf, 'combatRafDtMs');
+    if (isPlainObject(rawCombatRaf)) {
+      const rafCount = readOwnField(rawCombatRaf, 'count');
+      const rafP50 = readOwnField(rawCombatRaf, 'p50');
+      if (
+        isValidNonNegativeInt(rafCount) &&
+        rafCount > 0 &&
+        typeof rafP50 === 'number' &&
+        Number.isFinite(rafP50) &&
+        rafP50 > 0
+      ) {
+        combatRafP50Values.push(rafP50);
+        combatRafP50Summary.push(`run[${i}]=${rafP50}ms`);
+      }
     }
   }
   if (hasZeroCombatLongTasks && hasPositiveCombatLongTasks) {
     issues.push(
       `performance.combatLongTaskCount mismatch across runs (mixes 0 and >0 long tasks: ${combatLongTaskSummary.join(', ')})`,
     );
+  } else if (!hasZeroCombatLongTasks && hasPositiveCombatLongTasks) {
+    // [R92-5] Quantified drift guards when all runs exhibit positive combat long tasks
+    if (
+      validCombatLongTaskRuns >= 2 &&
+      maxCombatLongTasks - minCombatLongTasks >= 5 &&
+      maxCombatLongTasks >= 3 * Math.max(1, minCombatLongTasks)
+    ) {
+      issues.push(
+        `performance.combatLongTaskCount divergence across runs: min=${minCombatLongTasks}, max=${maxCombatLongTasks} (delta=${maxCombatLongTasks - minCombatLongTasks} >= 5, ratio=${roundMetric(maxCombatLongTasks / Math.max(1, minCombatLongTasks), 2)}x >= 3x; ${combatLongTaskSummary.join(', ')})`,
+      );
+    }
+    if (
+      validCombatMaxLongTaskRuns >= 2 &&
+      minCombatMaxLongTaskMs > 0 &&
+      maxCombatMaxLongTaskMs / minCombatMaxLongTaskMs > 2.5 + 1e-9 &&
+      maxCombatMaxLongTaskMs - minCombatMaxLongTaskMs >= 50
+    ) {
+      issues.push(
+        `performance.combatMaxLongTaskMs divergence across runs: min=${minCombatMaxLongTaskMs}ms, max=${maxCombatMaxLongTaskMs}ms (ratio=${roundMetric(maxCombatMaxLongTaskMs / minCombatMaxLongTaskMs, 2)}x > 2.5x, delta=${roundMetric(maxCombatMaxLongTaskMs - minCombatMaxLongTaskMs, 2)}ms >= 50ms; ${combatMaxLongTaskSummary.join(', ')})`,
+      );
+    }
+  }
+  // [R92-5] Quantified pacing/throughput divergence guard on combatEffectiveFps & combatRafDtMs.p50
+  if (combatFpsValues.length >= 2) {
+    let minFps = combatFpsValues[0]!;
+    let maxFps = combatFpsValues[0]!;
+    let meanFps = 0;
+    for (let i = 0; i < combatFpsValues.length; i += 1) {
+      const v = combatFpsValues[i]!;
+      if (v < minFps) minFps = v;
+      if (v > maxFps) maxFps = v;
+      const delta = v - meanFps;
+      meanFps += Number.isFinite(delta) ? delta / (i + 1) : v / (i + 1) - meanFps / (i + 1);
+    }
+    const fpsDiff = maxFps - minFps;
+    const fpsSpreadRatio =
+      Number.isFinite(meanFps) && meanFps > 0
+        ? Number.isFinite(fpsDiff)
+          ? fpsDiff / meanFps
+          : maxFps / meanFps - minFps / meanFps
+        : Number.POSITIVE_INFINITY;
+    if (
+      !Number.isFinite(fpsSpreadRatio) ||
+      fpsSpreadRatio > MAX_COMPARABLE_COMBAT_FPS_SPREAD_RATIO + 1e-9
+    ) {
+      issues.push(
+        `performance.combatEffectiveFps divergence across runs: min=${roundMetric(minFps, 2)}, max=${roundMetric(maxFps, 2)}, mean=${roundMetric(meanFps, 2)} (spread=${roundMetric(fpsSpreadRatio * 100, 1)}% > ${Math.round(MAX_COMPARABLE_COMBAT_FPS_SPREAD_RATIO * 100)}%; ${combatFpsSummary.join(', ')})`,
+      );
+    }
+  }
+  if (combatRafP50Values.length >= 2) {
+    let minRafP50 = combatRafP50Values[0]!;
+    let maxRafP50 = combatRafP50Values[0]!;
+    let meanRafP50 = 0;
+    for (let i = 0; i < combatRafP50Values.length; i += 1) {
+      const v = combatRafP50Values[i]!;
+      if (v < minRafP50) minRafP50 = v;
+      if (v > maxRafP50) maxRafP50 = v;
+      const delta = v - meanRafP50;
+      meanRafP50 += Number.isFinite(delta) ? delta / (i + 1) : v / (i + 1) - meanRafP50 / (i + 1);
+    }
+    const rafP50Diff = maxRafP50 - minRafP50;
+    const rafP50SpreadRatio =
+      Number.isFinite(meanRafP50) && meanRafP50 > 0
+        ? Number.isFinite(rafP50Diff)
+          ? rafP50Diff / meanRafP50
+          : maxRafP50 / meanRafP50 - minRafP50 / meanRafP50
+        : Number.POSITIVE_INFINITY;
+    if (
+      !Number.isFinite(rafP50SpreadRatio) ||
+      rafP50SpreadRatio > MAX_COMPARABLE_COMBAT_RAF_P50_SPREAD_RATIO + 1e-9
+    ) {
+      issues.push(
+        `performance.combatRafDtMs.p50 divergence across runs: min=${roundMetric(minRafP50, 3)}ms, max=${roundMetric(maxRafP50, 3)}ms, mean=${roundMetric(meanRafP50, 3)}ms (spread=${roundMetric(rafP50SpreadRatio * 100, 1)}% > ${Math.round(MAX_COMPARABLE_COMBAT_RAF_P50_SPREAD_RATIO * 100)}%; ${combatRafP50Summary.join(', ')})`,
+      );
+    }
   }
 
   const samples: number[] = [];
@@ -7723,6 +8082,49 @@ export function compareDeterminism(
     });
   }
 
+  // [R92-4 Part 2] Strict own-property format & cross-run parity on environment.phaserSlimHash,
+  // plus format validation (allowing legitimate cross-run differences) on environment.viteReusePath
+  const sh1 = readOwnPhaserSlimHash(e1Obj);
+  const sh2 = readOwnPhaserSlimHash(e2Obj);
+  if (!sh1.valid || !sh2.valid) {
+    mismatches.push({
+      field: 'environment.phaserSlimHash',
+      run1: !sh1.present
+        ? '<missing>'
+        : sh1.valid
+          ? sh1.value
+          : `<invalid:${formatSafeValue(sh1.raw)}>`,
+      run2: !sh2.present
+        ? '<missing>'
+        : sh2.valid
+          ? sh2.value
+          : `<invalid:${formatSafeValue(sh2.raw)}>`,
+    });
+  } else if (sh1.present !== sh2.present || sh1.value !== sh2.value) {
+    mismatches.push({
+      field: 'environment.phaserSlimHash',
+      run1: sh1.present ? sh1.value : '<missing>',
+      run2: sh2.present ? sh2.value : '<missing>',
+    });
+  }
+  const vr1 = readOwnViteReusePath(e1Obj);
+  const vr2 = readOwnViteReusePath(e2Obj);
+  if (!vr1.valid || !vr2.valid) {
+    mismatches.push({
+      field: 'environment.viteReusePath',
+      run1: !vr1.present
+        ? '<missing>'
+        : vr1.valid
+          ? vr1.value
+          : `<invalid:${formatSafeValue(vr1.raw)}>`,
+      run2: !vr2.present
+        ? '<missing>'
+        : vr2.valid
+          ? vr2.value
+          : `<invalid:${formatSafeValue(vr2.raw)}>`,
+    });
+  }
+
   // [R88-1] Strict own-property, viewport.mobile coupling & parity check on environment.mobileUserAgent
   const vp1MobileForUa = vp1 !== null ? readOwnViewportMobile(vp1) : null;
   const vp2MobileForUa = vp2 !== null ? readOwnViewportMobile(vp2) : null;
@@ -8727,6 +9129,18 @@ export function evaluatePolicyPairGate(
   ) {
     provenanceIssues.push(
       `phaserMode=(${formatSafeValue(dumbPhaserMode)}, ${formatSafeValue(tactPhaserMode)})`,
+    );
+  }
+  // [R92-4 Part 2] Enforce environment.phaserSlimHash parity across policy pair when present
+  const dumbSlimHash = readOwnPhaserSlimHash(dumbEnv);
+  const tactSlimHash = readOwnPhaserSlimHash(tactEnv);
+  if (
+    dumbSlimHash.valid &&
+    tactSlimHash.valid &&
+    (dumbSlimHash.present !== tactSlimHash.present || dumbSlimHash.value !== tactSlimHash.value)
+  ) {
+    provenanceIssues.push(
+      `phaserSlimHash=(${dumbSlimHash.present ? formatSafeValue(dumbSlimHash.value) : '<missing>'}, ${tactSlimHash.present ? formatSafeValue(tactSlimHash.value) : '<missing>'})`,
     );
   }
   const botRuntime = createBotPolicyRuntime();
