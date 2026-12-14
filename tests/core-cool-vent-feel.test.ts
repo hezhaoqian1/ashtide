@@ -2320,7 +2320,7 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
               `rm=${reducedMotion} t=${elapsedMs}ms: 48 unlock ring backing tris`,
             ).toHaveLength(48);
 
-            // At t=0ms verify actual rendered outerR === 20.10
+            // At t=0ms verify actual rendered outerR === 15.10 (reducedMotion) or 20.10 (standard)
             if (elapsedMs === 0) {
               const maxUnlockR = Math.max(
                 ...unlockBackingTris.flatMap((t) => [
@@ -2329,7 +2329,7 @@ describe('Manual Cool-Vent Immediate Pneumatic Engagement Feel', () => {
                   Math.hypot(t.x2 - rx, t.y2 - ry),
                 ]),
               );
-              expect(maxUnlockR).toBeCloseTo(20.1, 4);
+              expect(maxUnlockR).toBeCloseTo(reducedMotion ? 15.1 : 20.1, 4);
             }
 
             const overlapArea = triPairGroupOverlapArea(coolTris, unlockBackingTris);

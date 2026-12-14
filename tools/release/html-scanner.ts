@@ -740,7 +740,11 @@ export function scanHtmlDocument(html: string, visitor: HtmlScanVisitor): void {
 
   const removeFromAfe = (node: OpenElement): void => {
     for (let idx = afeList.length - 1; idx >= 0; idx -= 1) {
-      if (afeList[idx] === node) {
+      const entry = afeList[idx];
+      if (entry === null) {
+        return;
+      }
+      if (entry === node) {
         afeList.splice(idx, 1);
         return;
       }

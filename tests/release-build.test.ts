@@ -28,7 +28,7 @@ import {
   installFastWebGLGraphicsBatch,
 } from '../src/render/fastGraphicsBatch.ts';
 import { minifyInlineClassicScriptsInHtml } from '../tools/release/html-minify.ts';
-import { decodeBasicHtmlEntities } from '../tools/release/html-scanner.ts';
+import { decodeBasicHtmlEntities, scanHtmlDocument } from '../tools/release/html-scanner.ts';
 import {
   auditBuiltHtml,
   buildGzipCacheFromInventory,
@@ -2178,6 +2178,30 @@ describe('vite.config.ts build hardening & determinism', () => {
     (setterDesktopPm.add as (n: string, p: unknown) => unknown)('MobilePipeline', reAddedMobile);
     expect(setterDesktopPm.MOBILE_PIPELINE).toBe(reAddedMobile);
     (setterDesktopPm.destroy as () => void)();
+
+    // [Audit R150 #2] postBatch / postBatchCamera MUST re-evaluate postPipelines.length dynamically so a callback removing a sibling post-pipeline never crashes with TypeError
+    const mutatingPostTarget: { hasPostPipeline: boolean; postPipelines: Array<{ active: boolean; postBatch: () => void }> } = {
+      hasPostPipeline: true,
+      postPipelines: [],
+    };
+    const postCalls: string[] = [];
+    mutatingPostTarget.postPipelines.push(
+      {
+        active: true,
+        postBatch: () => {
+          postCalls.push('p0');
+          mutatingPostTarget.postPipelines.pop();
+        },
+      },
+      {
+        active: true,
+        postBatch: () => {
+          postCalls.push('p1');
+        },
+      },
+    );
+    expect(() => (pm.postBatch as (t: unknown) => void)(mutatingPostTarget)).not.toThrow();
+    expect(postCalls).toEqual(['p0']);
 
     // destroy() must clean up and remain safely idempotent if called twice
     (pm.destroy as () => void)();
@@ -8102,6 +8126,47 @@ describe('vite.config.ts build hardening & determinism', () => {
     glr.blankTexture = origBlankTex;
     glr.pipelines = origPipelines;
 
+    // [Audit R150 #1] setContextHandlers MUST only record context*Handler / previousContext*Handler AFTER each canvas.addEventListener succeeds (leaving unattached slots at NOOP)
+    const origCanvas = glr.canvas;
+    const origLostH = glr.contextLostHandler;
+    const origRestoredH = glr.contextRestoredHandler;
+    const origPrevLostH = glr.previousContextLostHandler;
+    const origPrevRestoredH = glr.previousContextRestoredHandler;
+    const removedEvents: string[] = [];
+    glr.canvas = {
+      removeEventListener: (ev: string) => {
+        removedEvents.push(ev);
+      },
+      addEventListener: (ev: string) => {
+        if (ev === 'webglcontextrestored') {
+          throw new Error('restored-listener-boom');
+        }
+      },
+    };
+    expect(() => (glr.setContextHandlers as () => void)()).toThrow('restored-listener-boom');
+    // 'webglcontextlost' succeeded -> recorded; 'webglcontextrestored' threw -> stayed NOOP (distinct from attached handler!)
+    expect(glr.contextLostHandler).toBe(glr.previousContextLostHandler);
+    expect(glr.contextRestoredHandler).toBe(glr.previousContextRestoredHandler);
+    expect(glr.contextLostHandler).not.toBe(glr.contextRestoredHandler);
+    removedEvents.length = 0;
+    glr.canvas = {
+      removeEventListener: (ev: string) => {
+        removedEvents.push(ev);
+      },
+      addEventListener: () => {
+        throw new Error('lost-listener-boom');
+      },
+    };
+    expect(() => (glr.setContextHandlers as () => void)()).toThrow('lost-listener-boom');
+    // Only the previously attached 'webglcontextlost' listener was removed (NOT the unattached 'webglcontextrestored'!), and now both slots are reset to NOOP!
+    expect(removedEvents).toEqual(['webglcontextlost']);
+    expect(glr.contextLostHandler).toBe(glr.contextRestoredHandler);
+    glr.canvas = origCanvas;
+    glr.contextLostHandler = origLostH;
+    glr.contextRestoredHandler = origRestoredH;
+    glr.previousContextLostHandler = origPrevLostH;
+    glr.previousContextRestoredHandler = origPrevRestoredH;
+
     // Boundary safety: if pipelines.default lacks drawFillRect AND setMulti() returns undefined (removed MultiPipeline), camera pre/postRender must NOT throw TypeError
     glr.pipelines = {
       default: { name: 'CustomNoDrawFillRect' },
@@ -12177,6 +12242,12 @@ describe('tools/release/version.ts deterministic metadata & isolation', () => {
     expect(toSafeArtifactSlug('com0', '')).toBe('rel-com0');
     expect(toSafeArtifactSlug(`CON.${'a'.repeat(130)}`, '').length).toBeLessThanOrEqual(128);
     expect(toSafeArtifactSlug(`v${'1'.repeat(200)}`).length).toBeLessThanOrEqual(128);
+    // [Audit R148 #5] Leading underscores must be stripped so slug always starts with [A-Za-z0-9] (SAFE_ARTIFACT_SLUG_REGEX parity)
+    expect(toSafeArtifactSlug('_v1.0.0', '')).toBe('v1.0.0');
+    expect(toSafeArtifactSlug('v1.0.0', '_ashtide')).toBe('ashtide-v1.0.0');
+    expect(toSafeArtifactSlug('___', '')).toBe('unknown');
+    expect(toSafeArtifactSlug('_CON', '')).toBe('rel-CON');
+    expect(toSafeArtifactSlug('_v1.0.0', 'ashtide')).toBe('ashtide-_v1.0.0');
 
     expect(normalizeReleaseTag('   ')).toBeNull();
     expect(normalizeReleaseTag('0.1.0')).toBe('v0.1.0');
@@ -12730,13 +12801,24 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
         }).some((e) => e.includes('Conflicting duplicate')),
       ).toBe(true);
 
-      // 9j. parseSrcsetUrls handles descriptor-less non-data URLs without trailing commas, preserves candidates after data: URI, and inline <style> catches both url() & @import ../ escapes
+      // 9j. [Audit R148 #2] parseSrcsetUrls follows WHATWG HTML5 §4.8.4.3.7 uniformly:
+      //     in-parens descriptors cannot hide root-absolute URLs, valid comma-bearing URLs stay intact,
+      //     and no-space comma pairs are NOT split (matching browsers which fetch the single URL -> 404).
       expect(
         parseSrcsetUrls('./assets/index-abc.js, ./assets/style-abc.css 2x'),
       ).toEqual(['./assets/index-abc.js', './assets/style-abc.css']);
       expect(
         parseSrcsetUrls('./assets/index-abc.js,./assets/style-abc.css'),
-      ).toEqual(['./assets/index-abc.js', './assets/style-abc.css']);
+      ).toEqual(['./assets/index-abc.js,./assets/style-abc.css']);
+      expect(
+        parseSrcsetUrls('./assets/ok.png (1,data:x),/assets/evil.png 2x'),
+      ).toEqual(['./assets/ok.png', '/assets/evil.png']);
+      expect(
+        parseSrcsetUrls('https://res.cloudinary.com/demo/image/upload/w_400,f_auto/hero.png 1x, ./assets/index-abc.js 2x'),
+      ).toEqual([
+        'https://res.cloudinary.com/demo/image/upload/w_400,f_auto/hero.png',
+        './assets/index-abc.js',
+      ]);
       expect(
         parseSrcsetUrls('data:image/png;base64,iVBORw0KGgo=, /assets/leak.png 2x'),
       ).toEqual(['data:image/png;base64,iVBORw0KGgo=', '/assets/leak.png']);
@@ -12793,6 +12875,90 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(htmlEdgeErrors.some((e) => e.includes('../outside-srcset.js'))).toBe(true);
       expect(htmlEdgeErrors.some((e) => e.includes('./missing-sprite.png'))).toBe(true);
       expect(extractBuiltHtmlMetaTags(distDir).version).toBeUndefined();
+
+      // [Audit R148 #2] In-parens srcset descriptor MUST NOT hide a subsequent /assets/evil.png root-absolute bypass,
+      // and a valid comma-bearing external URL must NOT produce false missing-file errors.
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0" />',
+          '<img srcset="./assets/index-abc.js (1,data:x),/assets/evil.png 2x" />',
+          '<img srcset="https://res.cloudinary.com/demo/image/upload/w_400,f_auto/hero.png 1x" />',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const parensSrcsetErrors = auditBuiltHtml(distDir);
+      expect(parensSrcsetErrors.some((e) => e.includes('/assets/evil.png'))).toBe(true);
+      expect(parensSrcsetErrors.some((e) => e.includes('f_auto'))).toBe(false);
+
+      // [Audit R148 #3] Case-exact asset & entrypoint checks, ADS colon guard, and intermediate in-dist symlink rejection
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0" />',
+          '<script type="module" src="./assets/INDEX-ABC.JS"></script>',
+          '<script type="module" src="./assets/index-abc.js:$DATA"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      const caseMismatchErrors = auditBuiltHtml(distDir);
+      expect(caseMismatchErrors.length).toBeGreaterThan(0);
+      expect(
+        caseMismatchErrors.some((e) => /case mismatch|does not exist/i.test(e) && e.includes('INDEX-ABC.JS')),
+      ).toBe(true);
+      expect(
+        caseMismatchErrors.some((e) => /non-portable/i.test(e) && e.includes(':$DATA')),
+      ).toBe(true);
+
+      const aliasDir = join(distDir, 'alias-assets');
+      symlinkSync(join(distDir, 'assets'), aliasDir, process.platform === 'win32' ? 'junction' : 'dir');
+      try {
+        writeFileSync(
+          join(distDir, 'index.html'),
+          [
+            '<!doctype html><html><head>',
+            '<meta name="ashtide-version" content="v0.1.0" />',
+            '<script type="module" src="./alias-assets/index-abc.js"></script>',
+            '</head><body></body></html>',
+          ].join('\n'),
+          'utf8',
+        );
+        const interSymlinkErrors = auditBuiltHtml(distDir);
+        expect(interSymlinkErrors.some((e) => /symlink/i.test(e) && e.includes('alias-assets'))).toBe(
+          true,
+        );
+      } finally {
+        rmSync(aliasDir, { force: true });
+      }
+
+      // Uppercase INDEX.HTML entrypoint must be rejected by both auditBuiltHtml and extractBuiltHtmlMetaTags
+      const upperEntryDir = mkdtempSync(join(tmpdir(), 'ashtide-upper-index-'));
+      try {
+        writeFileSync(
+          join(upperEntryDir, 'INDEX.HTML'),
+          '<!doctype html><html><head><meta name="ashtide-version" content="v0.1.0" /></head><body></body></html>',
+          'utf8',
+        );
+        const upperErrors = auditBuiltHtml(upperEntryDir);
+        expect(upperErrors.length).toBeGreaterThan(0);
+        expect(extractBuiltHtmlMetaTags(upperEntryDir).version).toBeUndefined();
+      } finally {
+        rmSync(upperEntryDir, { recursive: true, force: true });
+      }
+
+      // [Audit R148 #1] removeFromAfe must stop at the most recent null marker (O(N), NOT O(N^2))
+      const afeStartMs = performance.now();
+      scanHtmlDocument(`${'<object>'.repeat(12_000)}${'<a>'.repeat(12_000)}`, {});
+      const afeElapsedMs = performance.now() - afeStartMs;
+      expect(afeElapsedMs).toBeLessThan(1_000);
+
+      // [Audit R148 #4] parseReproCliArgs rejects ASCII control chars before .trim()
+      expect(() => parseReproCliArgs(['--out-dir=dist\r\n'])).toThrow(/control characters/i);
+      expect(() => parseReproCliArgs(['--out-dir', '\tdist'])).toThrow(/control characters/i);
 
       // 9l. [Audit R64 P1-2] auditBuiltHtml & extractBuiltHtmlMetaTags MUST share HTML5 script-data
       //     double-escaped states (<!-- <script></script> -->) and <svg>/<math> foreign self-closing awareness
