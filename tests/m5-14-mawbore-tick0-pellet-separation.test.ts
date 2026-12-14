@@ -536,6 +536,57 @@ interface PelletDiamondInterval {
   readonly minLat: number;
   readonly maxLat: number;
   readonly centerLat: number;
+  readonly hull: ReadonlyArray<readonly [number, number]>;
+}
+
+function buildConvexHullFromVerts(verts: ReadonlyArray<readonly [number, number]>): ReadonlyArray<readonly [number, number]> {
+  const unique: Array<readonly [number, number]> = [];
+  for (const pt of verts) {
+    if (!unique.some((q) => Math.hypot(q[0] - pt[0], q[1] - pt[1]) < 1e-3)) {
+      unique.push(pt);
+    }
+  }
+  const cx = unique.reduce((s, p) => s + p[0], 0) / Math.max(1, unique.length);
+  const cy = unique.reduce((s, p) => s + p[1], 0) / Math.max(1, unique.length);
+  return unique.sort((p, q) => Math.atan2(p[1] - cy, p[0] - cx) - Math.atan2(q[1] - cy, q[0] - cx));
+}
+
+function convexPoly2DSeparationPx(
+  a: ReadonlyArray<readonly [number, number]>,
+  b: ReadonlyArray<readonly [number, number]>,
+): number {
+  let maxSep = -Infinity;
+  const check = (poly: ReadonlyArray<readonly [number, number]>) => {
+    for (let i = 0; i < poly.length; i += 1) {
+      const p0 = poly[i]!;
+      const p1 = poly[(i + 1) % poly.length]!;
+      const ex = p1[0] - p0[0];
+      const ey = p1[1] - p0[1];
+      const len = Math.hypot(ex, ey);
+      if (len < 1e-9) continue;
+      const nx = -ey / len;
+      const ny = ex / len;
+      let minA = Infinity;
+      let maxA = -Infinity;
+      for (const p of a) {
+        const d = p[0] * nx + p[1] * ny;
+        if (d < minA) minA = d;
+        if (d > maxA) maxA = d;
+      }
+      let minB = Infinity;
+      let maxB = -Infinity;
+      for (const p of b) {
+        const d = p[0] * nx + p[1] * ny;
+        if (d < minB) minB = d;
+        if (d > maxB) maxB = d;
+      }
+      const sep = Math.max(minB - maxA, minA - maxB);
+      if (sep > maxSep) maxSep = sep;
+    }
+  };
+  check(a);
+  check(b);
+  return maxSep;
 }
 
 function extractPelletCyanIntervalsFromOps(
@@ -554,14 +605,20 @@ function extractPelletCyanIntervalsFromOps(
   for (let i = 0; i < 5; i += 1) {
     const opA = diamOps[i * 2]!;
     const opB = diamOps[i * 2 + 1]!;
+    const allVerts = [...opA.verts, ...opB.verts];
     let minLat = Infinity;
     let maxLat = -Infinity;
-    for (const [vx, vy] of [...opA.verts, ...opB.verts]) {
+    for (const [vx, vy] of allVerts) {
       const lat = (vx - turretX) * apx + (vy - turretY) * apy;
       if (lat < minLat) minLat = lat;
       if (lat > maxLat) maxLat = lat;
     }
-    intervals.push({ minLat, maxLat, centerLat: (minLat + maxLat) * 0.5 });
+    intervals.push({
+      minLat,
+      maxLat,
+      centerLat: (minLat + maxLat) * 0.5,
+      hull: buildConvexHullFromVerts(allVerts),
+    });
   }
   return intervals;
 }
@@ -569,8 +626,10 @@ function extractPelletCyanIntervalsFromOps(
 function computeAdjacentGaps(intervals: readonly PelletDiamondInterval[]): number[] {
   const sorted = [...intervals].sort((a, b) => a.centerLat - b.centerLat);
   const gaps: number[] = [];
-  for (let i = 1; i < sorted.length; i += 1) {
-    gaps.push(sorted[i]!.minLat - sorted[i - 1]!.maxLat);
+  for (let i = 0; i < sorted.length; i += 1) {
+    for (let j = i + 1; j < sorted.length; j += 1) {
+      gaps.push(convexPoly2DSeparationPx(sorted[i]!.hull, sorted[j]!.hull));
+    }
   }
   return gaps;
 }
@@ -716,8 +775,14 @@ describe('[M5-14] mawbore (breach_scatter) tick-0 5-pellet lateral mouth-lip sep
       const minGap = Math.min(...gaps);
       expect(
         minGap,
-        `${tc.label}: ALL 4 adjacent tick-0 cyan diamond gaps MUST be > 0.5px (gaps=[${gaps.map((g) => g.toFixed(2)).join(', ')}])`,
+        `${tc.label}: ALL 10 pairwise tick-0 2D cyan diamond gaps MUST be > 0.5px (min=${minGap.toFixed(2)}px)`,
       ).toBeGreaterThan(0.5);
+      // Flared-mouth containment check: outer pellets stay seated inside mawbore +-13.5px mouth lip
+      const maxOuterCenterLat = Math.max(...intervals.map((iv) => Math.abs(iv.centerLat)));
+      expect(
+        maxOuterCenterLat,
+        `${tc.label}: outer pellet center |lat| (${maxOuterCenterLat.toFixed(2)}px) <= 13.5px flared mouth`,
+      ).toBeLessThanOrEqual(13.5);
 
       // Signed-angle ordering check: pellets ordered by signed angle MUST keep identical left-to-right lateral order (no center crossover!)
       const ax = Math.cos(s.sim.turret.aimAngle);
@@ -735,11 +800,11 @@ describe('[M5-14] mawbore (breach_scatter) tick-0 5-pellet lateral mouth-lip sep
         expect(
           orderedByAngle[k]!.centerLat,
           `${tc.label}: pellet ${k} must lie strictly right of pellet ${k - 1} (no crossover)`,
-        ).toBeGreaterThan(orderedByAngle[k - 1]!.centerLat + 7.0);
+        ).toBeGreaterThan(orderedByAngle[k - 1]!.centerLat + 1.0);
       }
     }
 
-    // B. Multi-seed real stepSim robustness sweep (25 consecutive seeds + seed 95, Normal & Redline at alpha=0)
+    // B. Multi-seed real stepSim robustness sweep (27 seeds incl. seed 95 & 5133, Normal & Redline across alpha=0/0.5/1)
     const sweepScene = mountMawboreScene(1);
     const sweepFx = new SceneWebGLSpy(sweepScene.textures as never);
     sweepScene.fxGfx = sweepFx;
@@ -759,23 +824,31 @@ describe('[M5-14] mawbore (breach_scatter) tick-0 5-pellet lateral mouth-lip sep
         stepSim(sweepScene.sim, { aimX: TURRET_X, aimY: 460, holdFire: true });
         expect(sweepScene.sim.projectiles.length).toBe(5);
 
-        const intervals: PelletDiamondInterval[] = [];
-        const probe = { x: 0, y: 0 };
-        for (const p of sweepScene.sim.projectiles) {
-          sweepScene.renderInterp.getProjectilePos(p, 0, probe);
-          const snap = sweepScene.fillDeliveryProjScratch(p, probe.x, probe.y, inRedline);
-          const spy = new SceneWebGLSpy(sweepScene.textures as never);
-          drawDeliveryProjectile(spy as unknown as GraphicsLike, snap, true, 1, 250, undefined, undefined, false, 'foreground');
-          const fanColor = spy.ops[0]!.color;
-          const dOps = spy.ops.filter((o) => o.color !== fanColor);
-          const xs = dOps.flatMap((o) => o.verts.map((v) => v[0] - TURRET_X));
-          intervals.push({ minLat: Math.min(...xs), maxLat: Math.max(...xs), centerLat: (Math.min(...xs) + Math.max(...xs)) * 0.5 });
+        for (const alpha of [0, 0.5, 1] as const) {
+          const intervals: PelletDiamondInterval[] = [];
+          const probe = { x: 0, y: 0 };
+          for (const p of sweepScene.sim.projectiles) {
+            sweepScene.renderInterp.getProjectilePos(p, alpha, probe);
+            const snap = sweepScene.fillDeliveryProjScratch(p, probe.x, probe.y, inRedline);
+            const spy = new SceneWebGLSpy(sweepScene.textures as never);
+            drawDeliveryProjectile(spy as unknown as GraphicsLike, snap, true, 1, 250, undefined, undefined, false, 'foreground');
+            const fanColor = spy.ops[0]!.color;
+            const dOps = spy.ops.filter((o) => o.color !== fanColor);
+            const allVerts = dOps.flatMap((o) => o.verts);
+            const xs = allVerts.map((v) => v[0] - TURRET_X);
+            intervals.push({
+              minLat: Math.min(...xs),
+              maxLat: Math.max(...xs),
+              centerLat: (Math.min(...xs) + Math.max(...xs)) * 0.5,
+              hull: buildConvexHullFromVerts(allVerts),
+            });
+          }
+          const minGap = Math.min(...computeAdjacentGaps(intervals));
+          expect(
+            minGap,
+            `27-seed sweep seed=${seed} redline=${inRedline} alpha=${alpha}: 2D minGap (${minGap.toFixed(2)}px) > 0.5px`,
+          ).toBeGreaterThan(0.5);
         }
-        const minGap = Math.min(...computeAdjacentGaps(intervals));
-        expect(
-          minGap,
-          `27-seed sweep seed=${seed} redline=${inRedline}: tick-0 minGap (${minGap.toFixed(2)}px) > 0.5px`,
-        ).toBeGreaterThan(0.5);
       }
     }
 
@@ -801,14 +874,20 @@ describe('[M5-14] mawbore (breach_scatter) tick-0 5-pellet lateral mouth-lip sep
         drawDeliveryProjectile(spy as unknown as GraphicsLike, snap, true, 1, 250, undefined, undefined, false, 'foreground');
         const fanColor = spy.ops[0]!.color;
         const dOps = spy.ops.filter((o) => o.color !== fanColor);
-        const xs = dOps.flatMap((o) => o.verts.map((v) => v[0] - TURRET_X));
-        intervals.push({ minLat: Math.min(...xs), maxLat: Math.max(...xs), centerLat: (Math.min(...xs) + Math.max(...xs)) * 0.5 });
+        const allVerts = dOps.flatMap((o) => o.verts);
+        const xs = allVerts.map((v) => v[0] - TURRET_X);
+        intervals.push({
+          minLat: Math.min(...xs),
+          maxLat: Math.max(...xs),
+          centerLat: (Math.min(...xs) + Math.max(...xs)) * 0.5,
+          hull: buildConvexHullFromVerts(allVerts),
+        });
       }
       const gaps = computeAdjacentGaps(intervals);
       const minGap = Math.min(...gaps);
       expect(
         minGap,
-        `canonical 19° volley alpha=${renderAlpha}: minGap (${minGap.toFixed(2)}px) > 0.5px`,
+        `canonical 19° volley alpha=${renderAlpha}: 2D minGap (${minGap.toFixed(2)}px) > 0.5px`,
       ).toBeGreaterThan(0.5);
     }
   });
@@ -1028,8 +1107,29 @@ describe('[M5-14] mawbore (breach_scatter) tick-0 5-pellet lateral mouth-lip sep
     );
     expect(pastAimSnap.x, 'aimDot <= 0.50 produces exact 0px lateral mouth offset').toBeCloseTo(TURRET_X, 6);
 
-    // C. Smooth lat sweep across [33, 43] at angled spread = +18° (step 0.1px) — zero cliff and exact 0 at lat >= 42
+    // C. Smooth lat sweep across BOTH mouthLatBlend [12, 30] and R142-1 latBlend [33, 43] at angled spread = +18° and +5° (step 0.1px)
     s.sim.turret.aimAngle = -Math.PI * 0.5;
+    const ang5 = ((-90 + 5) * Math.PI) / 180;
+    const dx5 = Math.cos(ang5);
+    const dy5 = Math.sin(ang5);
+    let prevMouthLatX = NaN;
+    let prevMouthLatY = NaN;
+    for (let l10 = 120; l10 <= 300; l10 += 1) {
+      const L = l10 * 0.1;
+      const px = TURRET_X + dx5 * 40 + -dy5 * L;
+      const py = TURRET_Y + dy5 * 40 + dx5 * L;
+      const p = makePellet(3050, { x: px, y: py, vx: dx5 * 980, vy: dy5 * 980, radius: 4.5 });
+      const snap = s.fillDeliveryProjScratch(p, px, py, true);
+      if (Number.isFinite(prevMouthLatX)) {
+        expect(
+          Math.hypot(snap.x - prevMouthLatX, snap.y - prevMouthLatY),
+          `lat=${L.toFixed(1)} @ +5°: 0.1px mouthLatBlend step stays C0 smooth (< 0.35px)`,
+        ).toBeLessThan(0.35);
+      }
+      prevMouthLatX = snap.x;
+      prevMouthLatY = snap.y;
+    }
+
     const ang18 = ((-90 + 18) * Math.PI) / 180;
     const dx18 = Math.cos(ang18);
     const dy18 = Math.sin(ang18);

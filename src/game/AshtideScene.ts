@@ -967,11 +967,17 @@ const WORLD_PROJECTILE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
 });
 // Exact breach_scatter primary diamond Pass-1 rear backing extend matching turretVisuals.ts (zero-GC)
 const SCATTER_DIAMOND_BACK_EXTEND_PX = (1.2 * Math.hypot(0.95, 0.85)) / 0.85;
-// [M5-14] Mawbore tick-0 5-pellet lateral mouth-lip separation (render-only, zero sim edits, zero GC):
-// Fans pellets along barrel-mouth perpendicular (-ay, ax) across birth frames (fwd <= 34) and fades linearly to 0 at
-// handoffFwd, preserving exact barrel-plane axial clearance (0.000px delta) and strict monotonicity (28 * 0.7846 < 22.34).
-const SCATTER_MOUTH_LAT_GAIN_PX = 158;
-const SCATTER_MOUTH_LAT_MAX_PX = 28;
+// [M5-14 + R36] Mawbore tick-0 5-pellet flared-mouth M-chevron separation (render-only, zero sim edits, zero GC):
+// Staggers inner-flank pellets (±4.75°) forward via a symmetric M-chevron peak (+22px at |sin| = 0.088) while giving
+// outer/center pellets pure lateral mouth-lip spread using the algebraically coupled budget (40 - vChevronBase) * signedAimSin
+// (soft-saturated via rational LMAX = 24px). Because vChevronBase cancels identically in d|renderLat|/dfwd, ALL pellets stay
+// seated inside mawbore's flared ±13.5px shotgun mouth (<= ~9.1px), expand strictly monotonically outward (d|renderLat|/dfwd > 0,
+// zero -45deg pinch, zero BOTTOM_BAR_TOP_Y clip), and hand off cleanly to exact sim coords at handoffFwd (<= 92.7px < 95px).
+const SCATTER_MOUTH_LAT_BUDGET_PX = 40;
+const SCATTER_MOUTH_LAT_MAX_PX = 24;
+const SCATTER_M_CHEVRON_MAX_PX = 22;
+const SCATTER_M_CHEVRON_MID_SIN = 0.088;
+const SCATTER_HANDOFF_DELTA_PX = 44;
 // Boss entrance corridor damage-number exclusion half-width (clears ±54px orange corridor + 4px rail stroke)
 const BOSS_CORRIDOR_DAMAGE_HALF_W = 58;
 const BOSS_CORRIDOR_DAMAGE_MAX_Y = 584;
@@ -24920,14 +24926,16 @@ export class AshtideScene extends Phaser.Scene {
               const shardR = Math.max(4.5, safeRadius * 0.95);
               const minRear = shardR * 0.95 + SCATTER_DIAMOND_BACK_EXTEND_PX;
               const rawLatHalf = Math.max(shardR * 0.95 + 3.9, shardR * 1.25 + 2.1);
-              // Exact mathematical supremum of handoffFwd over aimDot in (0.50, 1] (peak at aimDot=0.62: sin/cos=1.2655)
-              const maxFwd = 90 + lat * 1.3 + minRear + rawLatHalf * 1.3;
+              // Exact mathematical supremum of handoffFwd (clearStart + 44) over aimDot in (0.50, 1] (peak at aimDot=0.62: sin/cos=1.2655)
+              // while keeping maxFwd <= 128 < 140 for canonical r=6, lat=0 (0 downrange trig).
+              const maxFwd = 108 + lat * 1.3 + minRear + rawLatHalf * 1.3;
               if (fwd < maxFwd) {
                 const clearStartRay = muzzleWallR + minRear;
                 let clearStart = clearStartRay;
                 let mouthPerpX = 0;
                 let mouthPerpY = 0;
                 let mouthLatBase = 0;
+                let vChevronBase = 0;
                 if (Number.isFinite(turret.aimAngle)) {
                   const ax = Math.cos(turret.aimAngle);
                   const ay = Math.sin(turret.aimAngle);
@@ -24951,37 +24959,41 @@ export class AshtideScene extends Phaser.Scene {
                         clearStart = clearStartRay + (clearStartPlane - clearStartRay) * planeBlend;
                       }
                     }
+                    // [M5-14 + R36] Symmetric M-chevron forward stagger (0 at center & outer lip, +22px peak at +-5deg flank)
+                    // paired with algebraically coupled rational lateral spread ((40 - vChevronBase) * signedAimSin) so
+                    // vChevronBase cancels identically in d|renderLat|/dfwd (guaranteed > 0 everywhere) & stays inside +-13.5px mouth.
+                    if (aimSin < SCATTER_M_CHEVRON_MID_SIN * 2) {
+                      const mPeak = Math.max(0, 1 - Math.abs(aimSin / SCATTER_M_CHEVRON_MID_SIN - 1));
+                      vChevronBase = mPeak * SCATTER_M_CHEVRON_MAX_PX * planeBlend;
+                    }
                     if (signedAimSin !== 0) {
-                      // [M5-14] Smooth C0 lateral mouth-lip spread across mawbore's flared twin-choke mouth so all 5
-                      // tick-0 tungsten-cyan pellets separate with crisp obsidian gaps instead of fusing into a crown.
                       mouthPerpX = apx;
                       mouthPerpY = apy;
-                      const rawMouthLat = signedAimSin * SCATTER_MOUTH_LAT_GAIN_PX;
-                      const clampedMouthLat =
-                        rawMouthLat > SCATTER_MOUTH_LAT_MAX_PX
-                          ? SCATTER_MOUTH_LAT_MAX_PX
-                          : rawMouthLat < -SCATTER_MOUTH_LAT_MAX_PX
-                            ? -SCATTER_MOUTH_LAT_MAX_PX
-                            : rawMouthLat;
-                      mouthLatBase = clampedMouthLat * planeBlend;
+                      const rawMouthLat =
+                        signedAimSin * Math.max(0, SCATTER_MOUTH_LAT_BUDGET_PX - vChevronBase);
+                      mouthLatBase =
+                        (rawMouthLat / (1 + Math.abs(rawMouthLat) / SCATTER_MOUTH_LAT_MAX_PX)) * planeBlend;
                     }
                   }
                 }
-                const handoffFwd = clearStart + 26;
-                // Exit strictly at handoffFwd (>= muzzleWallR + 24) so shift === 0, mouthLat === 0, and clamp >= 32px >> 17.2px (0px pop)
+                const handoffFwd = clearStart + SCATTER_HANDOFF_DELTA_PX;
+                // Exit strictly at handoffFwd (<= 92.7px for r=6 +-18deg) so shift === 0, mouthLat === 0, vChev === 0 (0px pop)
                 if (fwd < handoffFwd) {
                   const latBlend = lat <= 34.5 ? 1 : Math.max(0, (42 - lat) / 7.5);
+                  // Mouth-lip lateral spread & W-chevron only engage within the shotgun mouth cone (lat <= 14px),
+                  // smoothly tapering to 0 over lat in [14, 28] (<= 0.63px per 0.5px lat step, zero coupling with R142-1 lat=34.5..42).
+                  const mouthLatBlend = lat <= 14 ? 1 : Math.max(0, (28 - lat) / 14);
                   const u = Math.max(0, Math.min(1, (fwd - 28) / (handoffFwd - 28)));
-                  const renderFwd = clearStart + u * (handoffFwd - clearStart);
-                  const shift = (renderFwd - fwd) * latBlend;
-                  let mouthLat = 0;
-                  if (mouthLatBase !== 0) {
-                    const uLat = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
-                    mouthLat = mouthLatBase * (1 - uLat) * latBlend;
-                  }
+                  const uLat = Math.max(0, Math.min(1, (fwd - 34) / (handoffFwd - 34)));
+                  const mouthFade = (1 - uLat) * mouthLatBlend;
+                  // Pure linear fade with coupled (BUDGET - vChevronBase) guarantees d|renderLat|/dfwd > 0 & d(renderFwd)/dfwd > 0 everywhere
+                  const vChev = vChevronBase * mouthFade;
+                  const baseRenderFwd = clearStart + u * (handoffFwd - clearStart);
+                  const shift = (baseRenderFwd - fwd) * latBlend + vChev;
+                  const mouthLat = mouthLatBase * mouthFade;
                   renderPx = px + dx * shift + mouthPerpX * mouthLat;
                   renderPy = py + dy * shift + mouthPerpY * mouthLat;
-                  const baseClamp = Math.max(minRear, renderFwd - clearStart + minRear);
+                  const baseClamp = Math.max(minRear, baseRenderFwd + vChev - clearStart + minRear);
                   muzzleTailClampDist =
                     latBlend >= 1 ? baseClamp : baseClamp + (1 - latBlend) * Math.max(0, 17.5 - baseClamp);
                 }
