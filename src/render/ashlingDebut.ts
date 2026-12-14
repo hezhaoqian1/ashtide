@@ -117,9 +117,13 @@ export interface AshlingDebutUpdateOptions {
   readonly reducedMotion?: boolean | undefined;
 }
 
+export type AshlingDebutBannerPass = 'backing' | 'foreground' | 'both';
+
 export interface AshlingDebutDrawOptions {
   readonly reducedMotion?: boolean | undefined;
   readonly backdropAlphaScale?: number | undefined;
+  readonly pass?: AshlingDebutBannerPass | undefined;
+  readonly compactPlateWidthPx?: number | undefined;
 }
 
 export interface AshlingDebutBannerViewState {
@@ -182,7 +186,12 @@ function resolveOptionalReducedMotion(
   if (typeof arg === 'boolean') {
     return arg;
   }
-  if (arg !== undefined && typeof arg.reducedMotion === 'boolean') {
+  if (
+    arg !== null &&
+    typeof arg === 'object' &&
+    !Array.isArray(arg) &&
+    typeof arg.reducedMotion === 'boolean'
+  ) {
     return arg.reducedMotion;
   }
   return undefined;
@@ -195,7 +204,7 @@ function resolveOptionalReducedMotion(
 export function resolveAshlingDebutBackdropAlphaScale(
   arg?: boolean | AshlingDebutDrawOptions,
 ): number {
-  if (typeof arg !== 'object' || arg === null) {
+  if (typeof arg !== 'object' || arg === null || Array.isArray(arg)) {
     return 1;
   }
   const raw = arg.backdropAlphaScale;
@@ -358,6 +367,56 @@ export function resolveAshlingDebutPlateX(worldWidth: number): number {
   }
   const boxW = Math.min(safeWidth, 120);
   return (safeWidth - boxW) * 0.5;
+}
+
+function resolveDebutBannerStripContentWidth(
+  text: string,
+  measuredWidth: number,
+  cjkAdvancePx: number,
+  asciiAdvancePx: number,
+): number {
+  const safeMeasured =
+    Number.isFinite(measuredWidth) && measuredWidth > 0 && measuredWidth <= MAX_SAFE_DEBUT_SIZE
+      ? measuredWidth
+      : 0;
+  const estW = estimateDebutBannerTextWidth(text, cjkAdvancePx, asciiAdvancePx);
+  if (estW <= 0) {
+    return 0;
+  }
+  return safeMeasured >= estW * 0.72 ? safeMeasured : estW;
+}
+
+/**
+ * Resolves a compact Debut Banner frame width hugging the measured/estimated title & cue text strips
+ * (clamped within `[min(120, fullPlateWidth), fullPlateWidth]`, failing closed to `fullPlateWidth`).
+ */
+export function resolveAshlingDebutCompactPlateWidth(
+  view: AshlingDebutBannerViewState,
+  worldWidth: number,
+  titleMeasuredWidth = 0,
+  cueMeasuredWidth = 0,
+): number {
+  const fullBoxW = resolveAshlingDebutPlateWidth(worldWidth);
+  if (!view || typeof view !== 'object' || Array.isArray(view)) {
+    return fullBoxW;
+  }
+  const leftOffset = Math.max(Math.min(5, fullBoxW) + 1, 10);
+  const rightClearMargin = Math.min(2, fullBoxW) + 2;
+  const maxStripW = fullBoxW - leftOffset - rightClearMargin;
+  if (!(maxStripW > 4)) {
+    return fullBoxW;
+  }
+  const rawTitleW = resolveDebutBannerStripContentWidth(view.title, titleMeasuredWidth, 13.5, 8.5);
+  const rawCueW = resolveDebutBannerStripContentWidth(view.cue, cueMeasuredWidth, 10.8, 7);
+  const titleStripW = rawTitleW > 0 ? Math.min(maxStripW, rawTitleW + 8) : 0;
+  const cueStripW = rawCueW > 0 ? Math.min(maxStripW, rawCueW + 8) : 0;
+  const maxContentStripW = titleStripW > cueStripW ? titleStripW : cueStripW;
+  if (!(maxContentStripW > 0)) {
+    return fullBoxW;
+  }
+  const minCompactW = Math.min(120, fullBoxW);
+  // +6px = 4px inner right breathing room + 2px right accent end cap
+  return clamp(Math.ceil(leftOffset + maxContentStripW + 6), minCompactW, fullBoxW);
 }
 
 /**
@@ -799,6 +858,8 @@ export function drawAshlingDebutBannerPlate(
   flashVisible: boolean,
   flashIntensity: number,
   reducedMotionOrOptions: boolean | AshlingDebutDrawOptions = false,
+  pass?: AshlingDebutBannerPass,
+  compactPlateWidthPx?: number,
 ): void {
   if (!g || !view || !view.active || !Number.isFinite(view.alpha) || view.alpha <= 0.01) {
     return;
@@ -815,9 +876,32 @@ export function drawAshlingDebutBannerPlate(
 
   const reducedMotion = resolveOptionalReducedMotion(reducedMotionOrOptions) === true;
   const backdropAlphaScale = resolveAshlingDebutBackdropAlphaScale(reducedMotionOrOptions);
+  const resolvedPass =
+    pass !== undefined
+      ? pass
+      : typeof reducedMotionOrOptions === 'object' &&
+          reducedMotionOrOptions !== null &&
+          !Array.isArray(reducedMotionOrOptions)
+        ? reducedMotionOrOptions.pass
+        : undefined;
+  const drawBacking = resolvedPass !== 'foreground';
+  const drawForeground = resolvedPass !== 'backing';
   const alpha = clamp01(view.alpha);
   const boxX = resolveAshlingDebutPlateX(worldWidth);
-  const boxW = resolveAshlingDebutPlateWidth(worldWidth);
+  const fullBoxW = resolveAshlingDebutPlateWidth(worldWidth);
+  const rawCompactW =
+    compactPlateWidthPx !== undefined
+      ? compactPlateWidthPx
+      : typeof reducedMotionOrOptions === 'object' &&
+          reducedMotionOrOptions !== null &&
+          !Array.isArray(reducedMotionOrOptions)
+        ? reducedMotionOrOptions.compactPlateWidthPx
+        : undefined;
+  const minCompactW = Math.min(120, fullBoxW);
+  const boxW =
+    typeof rawCompactW === 'number' && Number.isFinite(rawCompactW) && rawCompactW > 0
+      ? clamp(rawCompactW, minCompactW, fullBoxW)
+      : fullBoxW;
   if (reducedMotion && !Number.isFinite(view.slideOffsetY)) {
     return;
   }
@@ -835,33 +919,37 @@ export function drawAshlingDebutBannerPlate(
     return;
   }
 
-  const effFlash = reducedMotion ? 0 : resolveEffectiveFlash(flashVisible, flashIntensity);
-  const rampT =
-    effFlash > 0 && needsMonotonicMacroQuantize(view.steadyAccentHex, view.accentHex)
-      ? quantizeMacroStep(effFlash, ASHLING_DEBUT_FLASH_MACRO_STEPS)
-      : effFlash;
-  const accentColor =
-    rampT > 0 ? lerpColorHex(view.steadyAccentHex, view.accentHex, rampT) : view.steadyAccentHex;
-  const barAlpha = clamp((0.86 + 0.12 * rampT) * alpha, 0, 0.98);
-  const borderAlpha = clamp((0.78 + 0.18 * rampT) * alpha, 0, 0.96);
-  const backdropAlpha =
-    backdropAlphaScale === 1 ? 0.9 * alpha : 0.9 * alpha * backdropAlphaScale;
+  if (drawBacking) {
+    const backdropAlpha =
+      backdropAlphaScale === 1 ? 0.9 * alpha : 0.9 * alpha * backdropAlphaScale;
+    // Industrial obsidian backdrop (ducks to smoked glass when active enemies overlap plate)
+    g.fillStyle(ASHLING_DEBUT_BACKDROP_HEX, backdropAlpha);
+    g.fillRect(boxX, boxY, boxW, boxH);
+  }
 
-  // Industrial obsidian backdrop (ducks to smoked glass when active enemies overlap plate)
-  g.fillStyle(ASHLING_DEBUT_BACKDROP_HEX, backdropAlpha);
-  g.fillRect(boxX, boxY, boxW, boxH);
+  if (drawForeground) {
+    const effFlash = reducedMotion ? 0 : resolveEffectiveFlash(flashVisible, flashIntensity);
+    const rampT =
+      effFlash > 0 && needsMonotonicMacroQuantize(view.steadyAccentHex, view.accentHex)
+        ? quantizeMacroStep(effFlash, ASHLING_DEBUT_FLASH_MACRO_STEPS)
+        : effFlash;
+    const accentColor =
+      rampT > 0 ? lerpColorHex(view.steadyAccentHex, view.accentHex, rampT) : view.steadyAccentHex;
+    const barAlpha = clamp((0.86 + 0.12 * rampT) * alpha, 0, 0.98);
+    const borderAlpha = clamp((0.78 + 0.18 * rampT) * alpha, 0, 0.96);
 
-  // Left 5px species accent vertical bar
-  g.fillStyle(accentColor, barAlpha);
-  g.fillRect(boxX, boxY, Math.min(5, boxW), boxH);
+    // Left 5px species accent vertical bar
+    g.fillStyle(accentColor, barAlpha);
+    g.fillRect(boxX, boxY, Math.min(5, boxW), boxH);
 
-  // Top & bottom 1.5px high-contrast border lines + 2px right end cap
-  const borderH = Math.min(1.5, boxH);
-  const capW = Math.min(2, boxW);
-  g.fillStyle(accentColor, borderAlpha);
-  g.fillRect(boxX, boxY, boxW, borderH);
-  g.fillRect(boxX, boxY + boxH - borderH, boxW, borderH);
-  g.fillRect(boxX + boxW - capW, boxY, capW, boxH);
+    // Top & bottom 1.5px high-contrast border lines + 2px right end cap
+    const borderH = Math.min(1.5, boxH);
+    const capW = Math.min(2, boxW);
+    g.fillStyle(accentColor, borderAlpha);
+    g.fillRect(boxX, boxY, boxW, borderH);
+    g.fillRect(boxX, boxY + boxH - borderH, boxW, borderH);
+    g.fillRect(boxX + boxW - capW, boxY, capW, boxH);
+  }
 }
 
 /**
@@ -938,33 +1026,8 @@ export function drawAshlingDebutTextBackingStrips(
     return;
   }
 
-  const safeTitleMeasured =
-    Number.isFinite(titleMeasuredWidth) &&
-    titleMeasuredWidth > 0 &&
-    titleMeasuredWidth <= MAX_SAFE_DEBUT_SIZE
-      ? titleMeasuredWidth
-      : 0;
-  const safeCueMeasured =
-    Number.isFinite(cueMeasuredWidth) &&
-    cueMeasuredWidth > 0 &&
-    cueMeasuredWidth <= MAX_SAFE_DEBUT_SIZE
-      ? cueMeasuredWidth
-      : 0;
-
-  const estTitleW = estimateDebutBannerTextWidth(view.title, 13.5, 8.5);
-  const estCueW = estimateDebutBannerTextWidth(view.cue, 10.8, 7);
-  const rawTitleW =
-    estTitleW > 0
-      ? safeTitleMeasured >= estTitleW * 0.72
-        ? safeTitleMeasured
-        : estTitleW
-      : 0;
-  const rawCueW =
-    estCueW > 0
-      ? safeCueMeasured >= estCueW * 0.72
-        ? safeCueMeasured
-        : estCueW
-      : 0;
+  const rawTitleW = resolveDebutBannerStripContentWidth(view.title, titleMeasuredWidth, 13.5, 8.5);
+  const rawCueW = resolveDebutBannerStripContentWidth(view.cue, cueMeasuredWidth, 10.8, 7);
 
   const titleTop = Math.max(innerTop, boxY + 5);
   const titleBottom = Math.min(innerBottom, titleTop + ASHLING_DEBUT_TITLE_ROW_HEIGHT);
