@@ -2205,6 +2205,8 @@ interface ImpactRing {
   lifeMs: number;
   spawnSeq: number;
   renderColorHint?: number;
+  /** When true (turret-mounted rings such as returning-blade fork catches), clip to WORLD_PROJECTILE_CLIP_BOUNDS (maxY=906) even when y < DEFENSE_LINE_Y. */
+  clipToProjectileBounds?: boolean;
 }
 
 interface BlastBandEffect {
@@ -12706,7 +12708,6 @@ export class AshtideScene extends Phaser.Scene {
           this.detectBossEntranceCompletions();
           this.detectAsherEnrageTransitions();
           this.syncRedlineProjectiles(inRedlineBeforeTick, true, law3HotBeforeTick);
-          this.detectReturningBladeCatches();
           if (isStressMode) {
             const preReplenishLen = this.sim.ashers.length;
             replenishStressAshers(this.sim, this.stressTargetCount);
@@ -14115,9 +14116,8 @@ export class AshtideScene extends Phaser.Scene {
     }
     const liveProjs = this.sim.projectiles;
     const liveLen = liveProjs.length;
-    const flashVisible =
-      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-    const emitSparks = !this.accessibility.reducedMotion;
+    // [R38 + Chrome P2] Honor BOTH in-game reducedMotion AND OS prefers-reduced-motion via isReducedMotionActive().
+    const emitSparks = !this.isReducedMotionActive();
     const tick = this.sim.tick;
     let emitted = 0;
     let activeCombat = -1;
@@ -14138,14 +14138,11 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
 
-      const catchBright = flashVisible && this.acquireHitImpactRingBright(tick);
-      const ringColor = snap.inRedline
-        ? flashVisible
-          ? 0xfde047
-          : 0xe5a835
-        : flashVisible
-          ? 0x7dd3fc
-          : 0x5ea3cc;
+      // [R38 #1/#2 P1] Acquire anti-strobe bright gate unconditionally (matching all other callers so Flash-OFF
+      // renders backed steady WCAG >= 3.05:1 with zero 0%->1% cliff), pass canonical mapped keys (0xfde047 / 0x7dd3fc),
+      // and clip to WORLD_PROJECTILE_CLIP_BOUNDS so -90deg center-aim catches (catchY=819.8 < 820) never guillotine.
+      const catchBright = this.acquireHitImpactRingBright(tick);
+      const ringColor = snap.inRedline ? 0xfde047 : 0x7dd3fc;
       this.spawnImpactRing(
         catchX,
         catchY,
@@ -14153,9 +14150,10 @@ export class AshtideScene extends Phaser.Scene {
         26,
         ringColor,
         155,
-        catchBright ? 0.8 : 0.62,
+        0.8,
         catchBright,
         0,
+        true,
         true,
       );
 
@@ -14173,7 +14171,7 @@ export class AshtideScene extends Phaser.Scene {
             COMBAT_PARTICLE_HARD_CAP,
           ) >= 0
         ) {
-          const sparkBright = flashVisible && this.acquireSparkBright(tick);
+          const sparkBright = this.acquireSparkBright(tick);
           for (let s = 0; s < 3; s += 1) {
             const ang = aimAngle + (s - 1) * 0.55;
             const spd = 85 + this.nextVisualRand() * 65;
@@ -25063,6 +25061,7 @@ export class AshtideScene extends Phaser.Scene {
     bright = true,
     renderColorHint = 0,
     highPriority = false,
+    clipToProjectileBounds = false,
   ): void {
     const len = this.impactRings.length;
     if (len === 0) {
@@ -25224,6 +25223,7 @@ export class AshtideScene extends Phaser.Scene {
     this.throttledFxSpawnSeq += 1;
     target.spawnSeq = this.throttledFxSpawnSeq;
     target.renderColorHint = renderColorHint;
+    target.clipToProjectileBounds = clipToProjectileBounds;
   }
 
   private lastSpawnCombatDelta = 0;
@@ -26334,6 +26334,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hitSparkRemainingBudget = MAX_HIT_SPARKS_PER_TICK;
     this.hitSparkBurstTick = Number.NaN;
     if (events.length === 0) {
+      this.detectReturningBladeCatches();
       this.tickBypassedShieldTargetCount = 0;
       this.clearPreStepProjectiles(false);
       this.sameTickFireRayCount = 0;
@@ -31037,6 +31038,9 @@ export class AshtideScene extends Phaser.Scene {
         this.soundEngine.playBunkerCriticalAlert?.(hpRatio);
       }
     }
+    // [R38 #3 P1] Detect returning-blade catches AFTER primary sim events (fire/hit/kill/overheat_exit) have
+    // claimed cross-pool bright priority (and only while this.sim === settledSim), right before clearing pre-step snaps.
+    this.detectReturningBladeCatches();
     this.clearPreStepProjectiles(false);
     if (this.freshHpTrailIdsScratch.size > 0) {
       this.freshHpTrailIdsScratch.clear();
@@ -39664,7 +39668,9 @@ export class AshtideScene extends Phaser.Scene {
             ? baseRingWidth
             : resolveTransientFxStrokeWidth(baseRingWidth, fxCongestion.strokeWidthScale);
         const ringClip =
-          ring.y < DEFENSE_LINE_Y ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS;
+          ring.clipToProjectileBounds !== true && ring.y < DEFENSE_LINE_Y
+            ? WORLD_HIGHWAY_CLIP_BOUNDS
+            : WORLD_PROJECTILE_CLIP_BOUNDS;
         drawPrecomputedRingFast(
           ringBackGfx,
           ring.x,
@@ -39764,7 +39770,9 @@ export class AshtideScene extends Phaser.Scene {
             ? baseRingWidth
             : resolveTransientFxStrokeWidth(baseRingWidth, fxCongestion.strokeWidthScale);
         const ringClip =
-          ring.y < DEFENSE_LINE_Y ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS;
+          ring.clipToProjectileBounds !== true && ring.y < DEFENSE_LINE_Y
+            ? WORLD_HIGHWAY_CLIP_BOUNDS
+            : WORLD_PROJECTILE_CLIP_BOUNDS;
         drawPrecomputedRingFast(
           fx,
           ring.x,

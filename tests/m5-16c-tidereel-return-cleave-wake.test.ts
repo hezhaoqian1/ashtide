@@ -164,36 +164,75 @@ describe('[M5-16C] tidereel returning_blade return-phase kinetic cleave wake (RE
     drawDeliveryProjectile(rm1, proj, true, 1, 4750, undefined, undefined, true);
     expect(rm1.triangles.map(sig)).toEqual(rm0.triangles.map(sig));
 
-    // 101 Flash steps float & 8-bit luminance monotonicity & WCAG >= 4.5:1 for wake core over dark backing
-    const bgDark = unpackRgb(0x0d1015);
-    const bgLum = relLum(bgDark);
-    let prevCoreLum = -1;
-    let prevCoreLum8 = -1;
-    for (let fi = 0; fi <= 100; fi += 1) {
-      const g = new SpyWebGL();
-      drawDeliveryProjectile(g, proj, fi > 0, fi / 100, 250, undefined, undefined, true, 'foreground');
-      // Trailing wake triangles: outer amber wake + inner bright gold-white core
-      const trailing = g.triangles.filter((t) => Math.min(t.y0, t.y1, t.y2) < 440 - 24);
-      expect(trailing.length).toBe(2);
-      const core = trailing[1]!;
-      const rgb = unpackRgb(core.color);
-      const comp: readonly [number, number, number] = [
-        rgb[0] * core.alpha + bgDark[0] * (1 - core.alpha),
-        rgb[1] * core.alpha + bgDark[1] * (1 - core.alpha),
-        rgb[2] * core.alpha + bgDark[2] * (1 - core.alpha),
-      ];
-      const comp8: readonly [number, number, number] = [
-        Math.round(comp[0]),
-        Math.round(comp[1]),
-        Math.round(comp[2]),
-      ];
-      const l = relLum(comp);
-      const l8 = relLum(comp8);
-      expect(l, `flash=${fi}% wake core float mono`).toBeGreaterThanOrEqual(prevCoreLum - 1e-12);
-      expect(l8, `flash=${fi}% wake core 8-bit mono`).toBeGreaterThanOrEqual(prevCoreLum8 - 1e-12);
-      expect(contrastRatio(l, bgLum), `flash=${fi}% wake core CR >= 4.5`).toBeGreaterThanOrEqual(4.5);
-      prevCoreLum = l;
-      prevCoreLum8 = l8;
+    // 101 Flash steps float & 8-bit luminance monotonicity & WCAG >= 4.5:1 for BOTH wake outer & wake core over 0x0d1015 & #333845
+    const surfaces = [unpackRgb(0x0d1015), unpackRgb(0x333845)] as const;
+    for (const bg of surfaces) {
+      const bgLum = relLum(bg);
+      let prevOuterLum = -1;
+      let prevOuterLum8 = -1;
+      let prevCoreLum = -1;
+      let prevCoreLum8 = -1;
+      for (let fi = 0; fi <= 100; fi += 1) {
+        const g = new SpyWebGL();
+        drawDeliveryProjectile(g, proj, fi > 0, fi / 100, 250, undefined, undefined, true, 'foreground');
+        // Trailing wake triangles: outer amber wake (index 0) + inner bright gold-white core (index 1) strictly before outerRing & teeth
+        const trailing = g.triangles.filter((t) => Math.min(t.y0, t.y1, t.y2) < 440 - 24);
+        expect(trailing.length).toBe(2);
+        const outer = trailing[0]!;
+        const core = trailing[1]!;
+        expect(outer.order).toBeLessThan(core.order);
+
+        for (const [tri, kind] of [[outer, 'outer'], [core, 'core']] as const) {
+          const rgb = unpackRgb(tri.color);
+          const comp: readonly [number, number, number] = [
+            rgb[0] * tri.alpha + bg[0] * (1 - tri.alpha),
+            rgb[1] * tri.alpha + bg[1] * (1 - tri.alpha),
+            rgb[2] * tri.alpha + bg[2] * (1 - tri.alpha),
+          ];
+          const comp8: readonly [number, number, number] = [
+            Math.round(comp[0]),
+            Math.round(comp[1]),
+            Math.round(comp[2]),
+          ];
+          const l = relLum(comp);
+          const l8 = relLum(comp8);
+          if (kind === 'outer') {
+            expect(l, `flash=${fi}% outer float mono`).toBeGreaterThanOrEqual(prevOuterLum - 1e-12);
+            expect(l8, `flash=${fi}% outer 8-bit mono`).toBeGreaterThanOrEqual(prevOuterLum8 - 1e-12);
+            expect(contrastRatio(l, bgLum), `flash=${fi}% outer CR >= 3.0`).toBeGreaterThanOrEqual(3.0);
+            prevOuterLum = l;
+            prevOuterLum8 = l8;
+          } else {
+            expect(l, `flash=${fi}% core float mono`).toBeGreaterThanOrEqual(prevCoreLum - 1e-12);
+            expect(l8, `flash=${fi}% core 8-bit mono`).toBeGreaterThanOrEqual(prevCoreLum8 - 1e-12);
+            expect(contrastRatio(l, bgLum), `flash=${fi}% core CR >= 4.5`).toBeGreaterThanOrEqual(4.5);
+            prevCoreLum = l;
+            prevCoreLum8 = l8;
+          }
+        }
+      }
+    }
+
+    // Edge cases: canonical tidereel r=14.3, extreme radii (2, 2048), sub-1e-4 deadzone (0 spurious wake), NaN & overflow 1e308 velocity
+    for (const r of [2, 14.3, 2048] as const) {
+      const gR = new SpyWebGL();
+      drawDeliveryProjectile(gR, makeBlade({ radius: r, bladePhase: 'return', vx: 0, vy: 880 }), true, 1, 250);
+      expect(gR.triangles.length).toBeGreaterThan(100);
+      for (const t of gR.triangles) {
+        expect(Number.isFinite(t.x0) && Number.isFinite(t.y0) && Number.isFinite(t.x1) && Number.isFinite(t.y1) && Number.isFinite(t.x2) && Number.isFinite(t.y2)).toBe(true);
+      }
+    }
+    const gSub = new SpyWebGL();
+    drawDeliveryProjectile(gSub, makeBlade({ bladePhase: 'return', vx: 1e-5, vy: 0 }), true, 1, 250);
+    const gHov = new SpyWebGL();
+    drawDeliveryProjectile(gHov, makeBlade({ bladePhase: 'hover', vx: 0, vy: 0 }), true, 1, 250);
+    expect(gSub.triangles.length, 'sub-1e-4 velocity emits 0 spurious return wake').toBe(gHov.triangles.length);
+    for (const badVel of [{ vx: Number.NaN, vy: 880 }, { vx: 1.5e308, vy: 1.5e308 }] as const) {
+      const gBad = new SpyWebGL();
+      drawDeliveryProjectile(gBad, makeBlade({ bladePhase: 'return', ...badVel }), true, 1, 250);
+      for (const t of gBad.triangles) {
+        expect(Number.isFinite(t.x0) && Number.isFinite(t.y0)).toBe(true);
+      }
     }
   });
 });

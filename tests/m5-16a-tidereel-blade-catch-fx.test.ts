@@ -801,22 +801,22 @@ describe('M5-16A: tidereel returning-blade fork-catcher visual confirmation', ()
         expectedAlpha: 0.8,
       },
       {
-        label: 'Normal + flashEnabled=false',
+        label: 'Normal + flashEnabled=false (canonical mapped key, backed steady in renderWorld)',
         inRedline: false,
         flashEnabled: false,
         flashIntensity: 1.0,
-        expectedColor: 0x5ea3cc,
-        expectedBright: false,
-        expectedAlpha: 0.62,
+        expectedColor: 0x7dd3fc,
+        expectedBright: true,
+        expectedAlpha: 0.8,
       },
       {
-        label: 'Normal + flashIntensity=0',
+        label: 'Normal + flashIntensity=0 (canonical mapped key, backed steady in renderWorld)',
         inRedline: false,
         flashEnabled: true,
         flashIntensity: 0,
-        expectedColor: 0x5ea3cc,
-        expectedBright: false,
-        expectedAlpha: 0.62,
+        expectedColor: 0x7dd3fc,
+        expectedBright: true,
+        expectedAlpha: 0.8,
       },
       {
         label: 'Redline + flashVisible=true',
@@ -828,22 +828,22 @@ describe('M5-16A: tidereel returning-blade fork-catcher visual confirmation', ()
         expectedAlpha: 0.8,
       },
       {
-        label: 'Redline + flashEnabled=false',
+        label: 'Redline + flashEnabled=false (canonical mapped key, backed steady in renderWorld)',
         inRedline: true,
         flashEnabled: false,
         flashIntensity: 1.0,
-        expectedColor: 0xe5a835,
-        expectedBright: false,
-        expectedAlpha: 0.62,
+        expectedColor: 0xfde047,
+        expectedBright: true,
+        expectedAlpha: 0.8,
       },
       {
-        label: 'Redline + flashIntensity=0',
+        label: 'Redline + flashIntensity=0 (canonical mapped key, backed steady in renderWorld)',
         inRedline: true,
         flashEnabled: true,
         flashIntensity: 0,
-        expectedColor: 0xe5a835,
-        expectedBright: false,
-        expectedAlpha: 0.62,
+        expectedColor: 0xfde047,
+        expectedBright: true,
+        expectedAlpha: 0.8,
       },
     ])(
       'selects WCAG >= 3.0:1 color palette and bright/alpha state for $label',
@@ -920,7 +920,8 @@ describe('M5-16A: tidereel returning-blade fork-catcher visual confirmation', ()
           if (rings[0]!.bright === true) {
             brightTimesMs.push(timeMs);
           } else {
-            expect(rings[0]!.alpha).toBeCloseTo(0.62, 5);
+            expect(rings[0]!.bright).toBe(false);
+            expect(rings[0]!.alpha).toBeCloseTo(0.8, 5);
           }
         }
         timeMs += FIXED_DT_MS;

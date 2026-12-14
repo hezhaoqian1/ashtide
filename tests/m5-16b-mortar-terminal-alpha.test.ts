@@ -67,10 +67,10 @@ function getInnerAndOuterRingAlpha(
   const g = new SpyGfx();
   drawDeliveryProjectile(g, makeMortar(fuseProgress), flashVisible, flashIntensity, timeMs, undefined, undefined, reducedMotion, 'foreground');
   // Unclipped delayed_mortar foreground layout:
-  // outer ring (40 tris, UNIT_CIRCLE_20 x 2) + 4 ticks (8 tris) + inner ring (32 tris, UNIT_CIRCLE_16 x 2) + shell/cap (24 tris)
+  // outer ring (20 tris, UNIT_CIRCLE_20 stride 2) + 4 ticks (8 tris) = 28 tris -> inner ring spans indices 28..59 (32 tris, UNIT_CIRCLE_16 stride 1)
   expect(g.triangles.length).toBeGreaterThanOrEqual(80);
   const outer = g.triangles[0]!;
-  const inner = g.triangles[48]!;
+  const inner = g.triangles[28]!;
   return {
     outerAlpha: outer.alpha,
     innerAlpha: inner.alpha,
@@ -137,20 +137,23 @@ describe('[M5-16B] cinderlob terminal countdown innerReticleAlpha luminance punc
     ] as const;
     const baseTriCount = getInnerAndOuterRingAlpha(0.5, true, 1, 200).triCount;
 
-    for (const p of [0.7, 0.75, 0.85, 0.95, 1.0] as const) {
-      for (const bg of surfaces) {
-        let prevF = -1;
-        let prev8 = -1;
-        for (let fi = 0; fi <= 100; fi += 1) {
-          const r = getInnerAndOuterRingAlpha(p, fi > 0, fi / 100, 517.241379, true);
-          expect(r.triCount).toBe(baseTriCount);
-          const rgb = unpackRgb(r.innerColor);
-          const lf = relLum(blendFloat(rgb, r.innerAlpha, bg));
-          const l8 = relLum(blend8(rgb, r.innerAlpha, bg));
-          expect(lf, `p=${p} fi=${fi}% float mono`).toBeGreaterThanOrEqual(prevF - 1e-12);
-          expect(l8, `p=${p} fi=${fi}% 8-bit mono`).toBeGreaterThanOrEqual(prev8 - 1e-12);
-          prevF = lf;
-          prev8 = l8;
+    for (const reducedMotion of [true, false] as const) {
+      const sampleTimeMs = reducedMotion ? 517.241379 : 172.413793; // trough vs peak pulse01
+      for (const p of [0.7, 0.75, 0.85, 0.95, 1.0] as const) {
+        for (const bg of surfaces) {
+          let prevF = -1;
+          let prev8 = -1;
+          for (let fi = 0; fi <= 100; fi += 1) {
+            const r = getInnerAndOuterRingAlpha(p, fi > 0, fi / 100, sampleTimeMs, reducedMotion);
+            expect(r.triCount).toBe(baseTriCount);
+            const rgb = unpackRgb(r.innerColor);
+            const lf = relLum(blendFloat(rgb, r.innerAlpha, bg));
+            const l8 = relLum(blend8(rgb, r.innerAlpha, bg));
+            expect(lf, `rm=${reducedMotion} p=${p} fi=${fi}% float mono`).toBeGreaterThanOrEqual(prevF - 1e-12);
+            expect(l8, `rm=${reducedMotion} p=${p} fi=${fi}% 8-bit mono`).toBeGreaterThanOrEqual(prev8 - 1e-12);
+            prevF = lf;
+            prev8 = l8;
+          }
         }
       }
     }

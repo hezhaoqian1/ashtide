@@ -2987,25 +2987,11 @@ export function drawDeliveryProjectile(
             ? lerpColorHex(COLOR_CHASSIS_STEEL, BLADE_HOT_STEADY, 0.45)
             : COLOR_CHASSIS_STEEL;
 
-          // Pass 2: Return-cleave molten slipstream wake (if moving return), outer kinetic cutting-arc ring & 4 sawblade teeth
-          setPendingFillStyle(rimColor, rimAlpha);
+          // [R38 #4 P2] Pass 2: Draw full 2-layer return-cleave molten slipstream (outer wake + inner bright core)
+          // strictly BEFORE outer cutting-arc ring & 4 sawblade teeth so the wake never paints over the spinning blade.
           if (hasReturnWake) {
+            setPendingFillStyle(rimColor, rimAlpha);
             emitTriangle(g, wakeTailX, wakeTailY, wakeBaseLX, wakeBaseLY, wakeBaseRX, wakeBaseRY);
-          }
-          fillPolyRing(g, px, py, outerRingR, outerRingW, UNIT_CIRCLE_16);
-          for (let t = 0; t < 4; t += 1) {
-            const base = t * 6;
-            emitTriangle(
-              g,
-              BLADE_TOOTH_VERT_SCRATCH[base]!,
-              BLADE_TOOTH_VERT_SCRATCH[base + 1]!,
-              BLADE_TOOTH_VERT_SCRATCH[base + 2]!,
-              BLADE_TOOTH_VERT_SCRATCH[base + 3]!,
-              BLADE_TOOTH_VERT_SCRATCH[base + 4]!,
-              BLADE_TOOTH_VERT_SCRATCH[base + 5]!,
-            );
-          }
-          if (hasReturnWake) {
             setPendingFillStyle(
               lerpColorHex(0xfde68a, 0xfffbeb, effFlash),
               lerp(0.86, 0.98, effFlash),
@@ -3018,6 +3004,20 @@ export function drawDeliveryProjectile(
               wakeCoreLY,
               wakeCoreRX,
               wakeCoreRY,
+            );
+          }
+          setPendingFillStyle(rimColor, rimAlpha);
+          fillPolyRing(g, px, py, outerRingR, outerRingW, UNIT_CIRCLE_16);
+          for (let t = 0; t < 4; t += 1) {
+            const base = t * 6;
+            emitTriangle(
+              g,
+              BLADE_TOOTH_VERT_SCRATCH[base]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 1]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 2]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 3]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 4]!,
+              BLADE_TOOTH_VERT_SCRATCH[base + 5]!,
             );
           }
 
