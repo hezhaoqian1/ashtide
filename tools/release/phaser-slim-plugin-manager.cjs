@@ -160,32 +160,96 @@ var PluginManager = new Class({
 
     destroy: function ()
     {
-        if (!this.game)
+        var game = this.game;
+
+        if (!game)
         {
             return;
         }
 
-        for (var i = 0; i < this.plugins.length; i++)
-        {
-            if (this.plugins[i].plugin && typeof this.plugins[i].plugin.destroy === 'function')
-            {
-                this.plugins[i].plugin.destroy();
-            }
-        }
-
-        PluginCache.destroyCustomPlugins();
-
-        if (this.game.noReturn)
-        {
-            PluginCache.destroyCorePlugins();
-        }
+        var plugins = this.plugins;
 
         this.game = null;
         this.plugins = [];
         this.scenePlugins = [];
         this._pendingGlobal = [];
         this._pendingScene = [];
-        this.removeAllListeners();
+
+        var hasErr = false;
+        var firstErr;
+        var capture = function (err)
+        {
+            if (!hasErr)
+            {
+                hasErr = true;
+                firstErr = err;
+            }
+        };
+
+        if (game.events)
+        {
+            try
+            {
+                game.events.off(GameEvents.BOOT, this.boot, this);
+                game.events.off(GameEvents.DESTROY, this.destroy, this);
+            }
+            catch (err)
+            {
+                capture(err);
+            }
+        }
+
+        for (var i = 0; i < plugins.length; i++)
+        {
+            var entry = plugins[i];
+
+            if (entry && entry.plugin && typeof entry.plugin.destroy === 'function')
+            {
+                try
+                {
+                    entry.plugin.destroy();
+                }
+                catch (err)
+                {
+                    capture(err);
+                }
+            }
+        }
+
+        try
+        {
+            PluginCache.destroyCustomPlugins();
+        }
+        catch (err)
+        {
+            capture(err);
+        }
+
+        if (game.noReturn)
+        {
+            try
+            {
+                PluginCache.destroyCorePlugins();
+            }
+            catch (err)
+            {
+                capture(err);
+            }
+        }
+
+        try
+        {
+            this.removeAllListeners();
+        }
+        catch (err)
+        {
+            capture(err);
+        }
+
+        if (hasErr)
+        {
+            throw firstErr;
+        }
     }
 
 });

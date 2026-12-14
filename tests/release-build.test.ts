@@ -4015,6 +4015,116 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(pluginLifecycle).toContain('shutdown');
     expect(pluginLifecycle).toContain('destroy');
 
+    // [Audit R158 3.1..3.6] InputPlugin stopPropagation, resetCursor, re-entrant shutdown/destroy/updatePoll, exception isolation & BOOT/DESTROY listener detach
+    {
+      // 3.1 & 3.6: stopPropagation() sets manager._tempSkip = true; resetCursor() prefers manager.resetCursor(null, true)
+      const ipEvents = new TinyEmitter();
+      const ipMgrEvents = new TinyEmitter();
+      let resetCursorArgs: unknown[] | null = null;
+      const ipMgr: Record<string, unknown> = {
+        enabled: true,
+        globalTopOnly: true,
+        _tempSkip: false,
+        mouse: {},
+        pointers: [{ updateMotion: () => {} }],
+        canvas: { style: { cursor: 'pointer' } },
+        defaultCursor: 'default',
+        game: { canvas: {} },
+        events: ipMgrEvents,
+        resetCursor: (...args: unknown[]) => { resetCursorArgs = args; },
+      };
+      const ip = new SlimInputPlugin({
+        sys: { settings: { key: 'IP' }, game: { input: ipMgr }, events: ipEvents, cameras: {}, displayList: {}, canInput: () => true },
+      });
+      ipEvents.emit('boot');
+      ipEvents.emit('start');
+      expect((ip.stopPropagation as () => unknown)()).toBe(ip);
+      expect(ipMgr._tempSkip).toBe(true);
+      (ip.resetCursor as () => void)();
+      expect(resetCursorArgs).toEqual([null, true]);
+
+      // 3.4: Re-entrant destroy() inside Events.UPDATE during updatePoll() must NOT null-deref this.manager.pointers
+      let updateDestroyFired = false;
+      (ip.pluginEvents as InstanceType<typeof TinyEmitter>).once('update', () => {
+        updateDestroyFired = true;
+        (ip.destroy as () => void)();
+      });
+      expect(() => (ip.updatePoll as (t: number, d: number) => boolean)(16, 16)).not.toThrow();
+      expect(updateDestroyFired).toBe(true);
+      expect(ip.manager).toBeNull();
+      // 3.5: Direct destroy() after boot() must detach BOOT, START, and DESTROY from scene.sys.events
+      expect(ipEvents.listeners.get('boot')?.length ?? 0).toBe(0);
+      expect(ipEvents.listeners.get('start')?.length ?? 0).toBe(0);
+      expect(ipEvents.listeners.get('destroy')?.length ?? 0).toBe(0);
+      expect(ipEvents.listeners.get('preupdate')?.length ?? 0).toBe(0);
+      expect(ipEvents.listeners.get('shutdown')?.length ?? 0).toBe(0);
+      expect(ipMgrEvents.listeners.get('gameout')?.length ?? 0).toBe(0);
+      expect(ipMgrEvents.listeners.get('gameover')?.length ?? 0).toBe(0);
+
+      // 3.5 (pre-boot): destroy() before SceneEvents.BOOT must detach BOOT and START
+      const ipPreEvents = new TinyEmitter();
+      const ipPre = new SlimInputPlugin({
+        sys: { settings: { key: 'IPPre' }, game: { input: ipMgr }, events: ipPreEvents, cameras: {}, displayList: {}, canInput: () => true },
+      });
+      (ipPre.destroy as () => void)();
+      expect(ipPreEvents.listeners.get('boot')?.length ?? 0).toBe(0);
+      expect(ipPreEvents.listeners.get('start')?.length ?? 0).toBe(0);
+
+      // 3.2: Re-entrant destroy() from .on(SHUTDOWN) (infinite recursion guard) AND .once(SHUTDOWN) (null-deref systems.events guard)
+      const ipRe1Events = new TinyEmitter();
+      const ipRe1 = new SlimInputPlugin({
+        sys: { settings: { key: 'IPRe1' }, game: { input: ipMgr }, events: ipRe1Events, cameras: {}, displayList: {}, canInput: () => true },
+      });
+      ipRe1Events.emit('boot');
+      ipRe1Events.emit('start');
+      (ipRe1.pluginEvents as InstanceType<typeof TinyEmitter>).on('shutdown', () => {
+        (ipRe1.destroy as () => void)();
+      });
+      expect(() => (ipRe1.destroy as () => void)()).not.toThrow();
+      expect(ipRe1.systems).toBeNull();
+
+      const ipRe2Events = new TinyEmitter();
+      const ipRe2 = new SlimInputPlugin({
+        sys: { settings: { key: 'IPRe2' }, game: { input: ipMgr }, events: ipRe2Events, cameras: {}, displayList: {}, canInput: () => true },
+      });
+      ipRe2Events.emit('boot');
+      ipRe2Events.emit('start');
+      (ipRe2.pluginEvents as InstanceType<typeof TinyEmitter>).once('shutdown', () => {
+        (ipRe2.destroy as () => void)();
+      });
+      expect(() => (ipRe2.shutdown as () => void)()).not.toThrow();
+      expect(ipRe2.systems).toBeNull();
+
+      // 3.3: Throwing SHUTDOWN and DESTROY listeners must still run Events.DESTROY (for KeyboardPlugin), detach all listeners, null all refs, and preserve first error
+      const ipErrEvents = new TinyEmitter();
+      const ipErrMgrEvents = new TinyEmitter();
+      const ipErrMgr = { ...ipMgr, events: ipErrMgrEvents };
+      const ipErr = new SlimInputPlugin({
+        sys: { settings: { key: 'IPErr' }, game: { input: ipErrMgr }, events: ipErrEvents, cameras: {}, displayList: {}, canInput: () => true },
+      });
+      ipErrEvents.emit('boot');
+      ipErrEvents.emit('start');
+      let destroyEmittedAfterShutdownThrow = 0;
+      (ipErr.pluginEvents as InstanceType<typeof TinyEmitter>).on('shutdown', () => {
+        throw new Error('ip-shutdown-boom');
+      });
+      (ipErr.pluginEvents as InstanceType<typeof TinyEmitter>).on('destroy', () => {
+        destroyEmittedAfterShutdownThrow += 1;
+        throw new Error('ip-destroy-secondary-boom');
+      });
+      expect(() => (ipErr.destroy as () => void)()).toThrow('ip-shutdown-boom');
+      expect(destroyEmittedAfterShutdownThrow).toBe(1);
+      expect(ipErrEvents.listeners.get('preupdate')?.length ?? 0).toBe(0);
+      expect(ipErrEvents.listeners.get('shutdown')?.length ?? 0).toBe(0);
+      expect(ipErrEvents.listeners.get('start')?.length ?? 0).toBe(0);
+      expect(ipErrEvents.listeners.get('destroy')?.length ?? 0).toBe(0);
+      expect(ipErrMgrEvents.listeners.get('gameout')?.length ?? 0).toBe(0);
+      expect(ipErrMgrEvents.listeners.get('gameover')?.length ?? 0).toBe(0);
+      expect([ipErr.scene, ipErr.systems, ipErr.settings, ipErr.cameras, ipErr.displayList, ipErr.manager, ipErr.mouse]).toEqual([
+        null, null, null, null, null, null, null,
+      ]);
+    }
+
     // 10b. phaser-slim-plugin-manager.cjs
     let customPluginsDestroyed = 0;
     let corePluginsDestroyed = 0;
@@ -4090,6 +4200,64 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(() => (pluginMgr.destroy as () => void)()).not.toThrow();
     expect(customPluginsDestroyed).toBe(1);
     expect(corePluginsDestroyed).toBe(1);
+
+    // [Audit R158 1.1..1.3] PluginManager destroy() re-entrancy, null-entry safety, exception isolation, and BOOT/DESTROY listener detach
+    {
+      // 1.3: Pre-boot destroy() detaches GameEvents.BOOT; direct post-boot destroy() detaches GameEvents.DESTROY
+      const pmPreEv = new TinyEmitter();
+      const pmPre = new SlimPluginManager({ isBooted: false, events: pmPreEv, config: { renderType: 1 } });
+      (pmPre.destroy as () => void)();
+      expect(pmPreEv.listeners.get('boot')?.length ?? 0).toBe(0);
+
+      const pmPostEv = new TinyEmitter();
+      const pmPost = new SlimPluginManager({ isBooted: false, events: pmPostEv, config: { renderType: 1 } });
+      pmPostEv.emit('boot');
+      (pmPost.destroy as () => void)();
+      expect(pmPostEv.listeners.get('destroy')?.length ?? 0).toBe(0);
+
+      // 1.1: Re-entrant destroy() (unconditional + one-shot with noReturn=true) and null entry do not recurse or throw
+      const pmReEv = new TinyEmitter();
+      const pmRe = new SlimPluginManager({ isBooted: false, noReturn: true, events: pmReEv, config: { renderType: 1 } });
+      let pmReDestroyCalls = 0;
+      (pmRe.plugins as unknown[]).push(
+        null,
+        {
+          plugin: {
+            destroy: () => {
+              pmReDestroyCalls += 1;
+              (pmRe.destroy as () => void)();
+            },
+          },
+        },
+      );
+      expect(() => (pmRe.destroy as () => void)()).not.toThrow();
+      expect(pmReDestroyCalls).toBe(1);
+      expect(pmRe.game).toBeNull();
+      expect(pmRe.plugins).toEqual([]);
+
+      // 1.2: Throwing plugin[0].destroy() still destroys plugin[1], calls PluginCache cleanup, detaches game.events, removes listeners, clears refs, and rethrows first error
+      const pmErrEv = new TinyEmitter();
+      const pmErr = new SlimPluginManager({ isBooted: false, noReturn: true, events: pmErrEv, config: { renderType: 1 } });
+      pmErrEv.emit('boot');
+      let pmErrEvtCalls = 0;
+      (pmErr.on as (e: string, fn: () => void) => void)('custom', () => { pmErrEvtCalls += 1; });
+      let plugin2Destroyed = 0;
+      const customBefore = customPluginsDestroyed;
+      const coreBefore = corePluginsDestroyed;
+      (pmErr.plugins as unknown[]).push(
+        { plugin: { destroy: () => { throw new Error('pm-plugin1-boom'); } } },
+        { plugin: { destroy: () => { plugin2Destroyed += 1; throw new Error('pm-plugin2-secondary'); } } },
+      );
+      expect(() => (pmErr.destroy as () => void)()).toThrow('pm-plugin1-boom');
+      expect(plugin2Destroyed).toBe(1);
+      expect(customPluginsDestroyed).toBe(customBefore + 1);
+      expect(corePluginsDestroyed).toBe(coreBefore + 1);
+      expect(pmErrEv.listeners.get('destroy')?.length ?? 0).toBe(0);
+      (pmErr.emit as (e: string) => void)('custom');
+      expect(pmErrEvtCalls).toBe(0);
+      expect(pmErr.game).toBeNull();
+      expect(pmErr.plugins).toEqual([]);
+    }
 
     // 10c. phaser-slim-features.cjs (WebGL on, WebGL off/Canvas2D fallback, WebGL throws + finally cleanup, zero create2D/global mutations)
     const runFeaturesVm = (env: {
@@ -6300,6 +6468,95 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(() => (preKbPlugin.destroy as () => void)()).not.toThrow();
     kbPluginEvents.emit('destroy');
     expect(kbPlugin.manager).toBeNull();
+
+    // [Audit R158 4.1..4.4] KeyboardPlugin pre-boot/BOOT destroy safety, Array.prototype keyCode guard, queue snapshot, and teardown exception isolation
+    {
+      // 4.1a: Pre-boot InputPlugin.destroy() destroys KeyboardPlugin immediately (no orphan leak)
+      const r41aPlugEv = new TinyEmitter();
+      const r41aHost = { ...kbHost, pluginEvents: r41aPlugEv, _destroyed: false };
+      const r41aKb = new SlimKeyboardPlugin(r41aHost);
+      const r41aKey = (r41aKb.addKey as (k: number, c: boolean) => MockKbKey)(65, false);
+      r41aHost._destroyed = true;
+      r41aPlugEv.emit('destroy');
+      expect(r41aKey.destroyed).toBe(true);
+      expect(r41aKb.sceneInputPlugin).toBeNull();
+      expect(r41aKb.manager).toBeNull();
+      expect(r41aPlugEv.listeners.get('boot')?.length ?? 0).toBe(0);
+
+      // 4.1b: Re-entrant InputPlugin destroy ahead of kb.boot() prevents addCapture & listener leak
+      const r41bPlugEv = new TinyEmitter();
+      const r41bCaptures: unknown[] = [];
+      const r41bHost = {
+        ...kbHost,
+        manager: { keyboard: { queue: [], addCapture: (c: unknown) => r41bCaptures.push(c), removeCapture: () => {} }, events: new TinyEmitter() },
+        pluginEvents: r41bPlugEv,
+        _destroyed: false,
+      };
+      r41bPlugEv.once('boot', () => {
+        r41bHost._destroyed = true;
+        r41bPlugEv.emit('destroy');
+      });
+      const r41bKb = new SlimKeyboardPlugin(r41bHost);
+      r41bPlugEv.emit('boot');
+      expect(r41bCaptures).toEqual([]);
+      expect(r41bPlugEv.listeners.get('destroy')?.length ?? 0).toBe(0);
+      expect(r41bKb.sceneInputPlugin).toBeNull();
+
+      // 4.2 & 4.4: Array.prototype keyCode ('push'/'toString'/'constructor'/'length') MUST NOT throw; re-entrant queue.push during update() terminates at initial len
+      const r42Queue: Array<Record<string, unknown>> = [];
+      const r42PlugEv = new TinyEmitter();
+      const r42MgrEv = new TinyEmitter();
+      const r42GameEv = new TinyEmitter();
+      const r42SceneEv = new TinyEmitter();
+      const r42Kb = new SlimKeyboardPlugin({
+        systems: { game: { events: r42GameEv } },
+        scene: { sys: { settings: { input: {} }, events: r42SceneEv, canInput: () => true } },
+        manager: { keyboard: { queue: r42Queue, addCapture: () => {}, removeCapture: () => {} }, events: r42MgrEv },
+        pluginEvents: r42PlugEv,
+      });
+      r42PlugEv.emit('boot');
+      r42PlugEv.emit('start');
+      const r42KeyA = (r42Kb.addKey as (k: number, c: boolean) => MockKbKey)(65, false);
+      let anyDownCount = 0;
+      (r42Kb.on as (e: string, fn: () => void) => void)('keydown', () => {
+        anyDownCount += 1;
+        // Re-entrant push during update() MUST NOT cause infinite loop (stock Phaser snapshots len)
+        if (anyDownCount <= 20) {
+          r42Queue.push({ keyCode: 66, type: 'keydown', timeStamp: 900 + anyDownCount });
+        }
+      });
+      r42Queue.push(
+        { keyCode: 'push', type: 'keydown', timeStamp: 1 },
+        { keyCode: 'toString', type: 'keyup', timeStamp: 2 },
+        { keyCode: 'constructor', type: 'keydown', timeStamp: 3 },
+        { keyCode: 'length', type: 'keydown', timeStamp: 4 },
+        { keyCode: 65, type: 'keydown', timeStamp: 5 },
+      );
+      expect(() => (r42Kb.update as () => void)()).not.toThrow();
+      expect(r42KeyA.isDown).toBe(true);
+      expect(anyDownCount).toBe(4); // 'push', 'constructor', 'length', 65 — NOT the re-entrantly pushed 66s!
+
+      // 4.3: Throwing key[65].destroy() during destroy() still destroys key[66], detaches ALL listeners (incl. MANAGER_PROCESS even if sceneInputPlugin.manager was nulled), nulls all refs, and rethrows first error
+      const r42KeyB = (r42Kb.addKey as (k: number, c: boolean) => MockKbKey)(66, false);
+      let keyBDestroyed = 0;
+      r42KeyA.destroy = () => { throw new Error('kb-keyA-boom'); };
+      r42KeyB.destroy = () => { keyBDestroyed += 1; throw new Error('kb-keyB-secondary'); };
+      (r42Kb.sceneInputPlugin as Record<string, unknown>).manager = null;
+      expect(() => (r42Kb.destroy as () => void)()).toThrow('kb-keyA-boom');
+      expect(keyBDestroyed).toBe(1);
+      expect(r42MgrEv.listeners.get('process')?.length ?? 0).toBe(0);
+      expect(r42GameEv.listeners.get('blur')?.length ?? 0).toBe(0);
+      expect(r42SceneEv.listeners.get('pause')?.length ?? 0).toBe(0);
+      expect(r42SceneEv.listeners.get('sleep')?.length ?? 0).toBe(0);
+      expect(r42PlugEv.listeners.get('boot')?.length ?? 0).toBe(0);
+      expect(r42PlugEv.listeners.get('start')?.length ?? 0).toBe(0);
+      expect(r42PlugEv.listeners.get('shutdown')?.length ?? 0).toBe(0);
+      expect(r42PlugEv.listeners.get('destroy')?.length ?? 0).toBe(0);
+      expect([r42Kb.game, r42Kb.scene, r42Kb.settings, r42Kb.sceneInputPlugin, r42Kb.manager]).toEqual([
+        null, null, null, null, null,
+      ]);
+      expect(r42Kb.keys).toEqual([]);
+    }
 
     // 16. Round-4K-1: Execute phaser-slim-text-style.cjs & phaser-slim-text.cjs in VM
     const textSlimResolve = (
