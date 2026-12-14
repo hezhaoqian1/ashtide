@@ -10,7 +10,11 @@ import {
   type BrowserHarnessConfig,
 } from '../../tools/playtest/browser-harness.ts';
 import type { CdpCloseListener, CdpEventListener } from '../../tools/playtest/cdp.ts';
-import { validateRunReport } from '../../tools/playtest/cli.ts';
+import {
+  formatComparableHighVarianceWarning,
+  formatComparableMultiRunSpreadSummary,
+  validateRunReport,
+} from '../../tools/playtest/cli.ts';
 import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
 import {
   buildPerfByTide,
@@ -1508,11 +1512,55 @@ function createManagedMockCdpHarness(
   };
 }
 
+const MOCK_RUNNER_GIT_COMMIT = '01234567';
+const MOCK_RUNNER_GAME_LS_TREE_STDOUT = [
+  '040000 tree aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tsrc',
+  '100644 blob bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tindex.html',
+  '100644 blob cccccccccccccccccccccccccccccccccccccccc\tpackage.json',
+  '100644 blob dddddddddddddddddddddddddddddddddddddddd\tpackage-lock.json',
+  '100644 blob eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\tvite.config.ts',
+  '100644 blob ffffffffffffffffffffffffffffffffffffffff\ttsconfig.json',
+  '040000 tree 1111111111111111111111111111111111111111\ttools/release',
+].join('\n');
+const MOCK_RUNNER_QA_LS_TREE_STDOUT =
+  '100644 blob 2222222222222222222222222222222222222222\ttools/playtest/runner.ts\n';
+
 function mockRunnerDependencies(CdpClientClass: ManagedMockCdpHarness['CdpClientClass']): {
   readonly triggerChromeExit: (code: number | null, signal: string | null) => void;
+  readonly gitSpawnCalls: readonly (readonly string[])[];
 } {
   const chromeExitListeners = new Set<(code: number | null, signal: string | null) => void>();
+  const gitSpawnCalls: string[][] = [];
   let chromeAlive = true;
+
+  // [R97-3] Stub node:child_process spawnSync so runPlaytest -> readGitMetadata() never spawns real
+  // git subprocesses and remains deterministic even when executed inside a non-git temp directory.
+  vi.doMock('node:child_process', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:child_process')>();
+    const stubbedSpawnSync: typeof actual.spawnSync = (command, args = []) => {
+      if (command !== 'git') {
+        throw new Error(`Unexpected spawnSync command in mocked runPlaytest test: ${command}`);
+      }
+      gitSpawnCalls.push([...args]);
+      if (args[0] === 'rev-parse') {
+        return { status: 0, stdout: `${MOCK_RUNNER_GIT_COMMIT}\n`, stderr: '' };
+      }
+      if (args.includes('ls-tree') && args.includes('-r')) {
+        return { status: 0, stdout: MOCK_RUNNER_QA_LS_TREE_STDOUT, stderr: '' };
+      }
+      if (args.includes('ls-tree')) {
+        return { status: 0, stdout: MOCK_RUNNER_GAME_LS_TREE_STDOUT, stderr: '' };
+      }
+      if (args.includes('status')) {
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      return { status: 1, stdout: '', stderr: `unexpected git args: ${args.join(' ')}` };
+    };
+    return {
+      ...actual,
+      spawnSync: stubbedSpawnSync,
+    };
+  });
 
   vi.doMock('../../tools/playtest/process-manager.ts', () => ({
     DEFAULT_PLAYTEST_PORT: 4173,
@@ -1561,6 +1609,7 @@ function mockRunnerDependencies(CdpClientClass: ManagedMockCdpHarness['CdpClient
         listener(code, signal);
       }
     },
+    gitSpawnCalls,
   };
 }
 
@@ -1699,6 +1748,7 @@ describe('[R62-6] Zero unpaused Performance.getMetrics CDP injection during live
         await mock.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -1791,6 +1841,7 @@ describe('[R62-6] Zero unpaused Performance.getMetrics CDP injection during live
         await mock.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -1928,6 +1979,7 @@ describe('[R62-6] Zero unpaused Performance.getMetrics CDP injection during live
         await mock.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -2097,6 +2149,7 @@ describe('[R64-6 / R65-1] cdpHeapTimeline start & end baselines use homogeneous 
         await mock.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -2226,6 +2279,7 @@ describe('[R64-6 / R65-1] cdpHeapTimeline start & end baselines use homogeneous 
         await mock.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -2326,6 +2380,7 @@ describe('[R64-7] Boundary-frame sampling parity (frame-1 defeat heap retention 
         await mockZeroWarmup.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
 
@@ -2412,6 +2467,7 @@ describe('[R64-7] Boundary-frame sampling parity (frame-1 defeat heap retention 
         await mockPostWarmup.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
 
@@ -2828,6 +2884,7 @@ describe('[R64-7] Boundary-frame sampling parity (frame-1 defeat heap retention 
         await mockLastWarmup.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -2955,6 +3012,7 @@ describe('[R73-4] Warmup and zero-measured-frame defeat performance.memory heap 
         await mockWarmupDefeat.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -3076,6 +3134,7 @@ describe('[R73-4] Warmup and zero-measured-frame defeat performance.memory heap 
         await mockZeroFrame1Defeat.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -3191,6 +3250,7 @@ describe('[R73-4] Warmup and zero-measured-frame defeat performance.memory heap 
         await mockPosZero.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
 
@@ -3312,6 +3372,7 @@ describe('[R73-4] Warmup and zero-measured-frame defeat performance.memory heap 
         await mockPosWarmup.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -3370,35 +3431,38 @@ describe('[R64-4 / R65-5] Mock CDP close() wakes suspended waiters and terminate
       });
 
       const client = new mock.CdpClientClass();
+      vi.useFakeTimers();
       try {
         await client.connect();
         await client.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
         await client.send('Page.navigate', { url: 'http://127.0.0.1:4173/?seed=1' });
 
-        // [R65-5] Deterministically await pause-window suspension (zero wall-clock polling)
+        // [R65-5 / R97-3] Deterministically await pause-window suspension (zero wall-clock polling)
         await mock.waitForPauseWindow('warmup-complete');
         expect(mock.getActivePauseWindow()).toBe('warmup-complete');
 
-        // Now close() WITHOUT ever calling window.__playtestResume()!
-        const t0 = Date.now();
-        client.close();
-        const outcome = await new Promise<'exited' | 'timed-out'>((resolve) => {
-          const timer = setTimeout(() => resolve('timed-out'), 2_000);
-          void mock.waitForSimExit().then(() => {
-            clearTimeout(timer);
-            resolve('exited');
-          });
+        let simExited = false;
+        const simExitPromise = mock.waitForSimExit().then(() => {
+          simExited = true;
         });
-        const elapsedMs = Date.now() - t0;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(simExited).toBe(false);
+
+        // Now close() WITHOUT ever calling window.__playtestResume()!
+        client.close();
+        await vi.advanceTimersByTimeAsync(0);
 
         expect(
-          outcome,
-          '[R64-4 / R65-5] MockCdpClient.close() must set closed=true, wake resumeWaiter, and cleanly exit the simulated loop well below 2000ms',
-        ).toBe('exited');
-        expect(elapsedMs).toBeLessThan(2_000);
+          simExited,
+          '[R64-4 / R65-5 / R97-3] MockCdpClient.close() must set closed=true, wake resumeWaiter, and cleanly exit the simulated loop with zero timer advancement',
+        ).toBe(true);
+        await simExitPromise;
+        expect(vi.getTimerCount()).toBe(0);
       } finally {
         client.close();
         await mock.waitForSimExit();
+        vi.clearAllTimers();
+        vi.useRealTimers();
       }
 
       // [R65-5] Deterministic runPlaytest mid-pause teardown under timeoutMs: 10_000:
@@ -3445,6 +3509,7 @@ describe('[R64-4 / R65-5] Mock CDP close() wakes suspended waiters and terminate
 
       try {
         const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        vi.useFakeTimers();
         const runPromise = runPlaytest({
           mode: 'normal',
           turret: 'ashrain',
@@ -3471,28 +3536,34 @@ describe('[R64-4 / R65-5] Mock CDP close() wakes suspended waiters and terminate
           ),
         ).toBe(true);
 
-        const teardownT0 = Date.now();
+        let teardownSimExited = false;
+        const teardownSimExitPromise = timeoutMock.waitForSimExit().then(() => {
+          teardownSimExited = true;
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(teardownSimExited).toBe(false);
+
         runnerDeps.triggerChromeExit(1, null);
+        await vi.advanceTimersByTimeAsync(0);
 
         const runErr = await capturedErrorPromise;
         expect(runErr).not.toBeNull();
         expect(runErr!.message).toContain('Headless Chrome exited unexpectedly during playtest');
         expect(timeoutMock.isClientClosed()).toBe(true);
-
-        const teardownExitOutcome = await new Promise<'exited' | 'timed-out'>((resolve) => {
-          const timer = setTimeout(() => resolve('timed-out'), 2_000);
-          void timeoutMock.waitForSimExit().then(() => {
-            clearTimeout(timer);
-            resolve('exited');
-          });
-        });
-        expect(teardownExitOutcome).toBe('exited');
-        expect(Date.now() - teardownT0).toBeLessThan(2_000);
+        expect(
+          teardownSimExited,
+          '[R65-5 / R97-3] runPlaytest mid-pause Chrome exit must close CDP and exit the simulated loop with zero timer advancement',
+        ).toBe(true);
+        await teardownSimExitPromise;
+        expect(vi.getTimerCount()).toBe(0);
       } finally {
         timeoutMock.closeActiveClient();
         await timeoutMock.waitForSimExit();
+        vi.clearAllTimers();
+        vi.useRealTimers();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -3549,24 +3620,35 @@ describe('[R64-4 / R65-5] Mock CDP close() wakes suspended waiters and terminate
       });
 
       const client = new mock.CdpClientClass();
+      vi.useFakeTimers();
       try {
         await client.connect();
         await client.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
 
-        const doneWaiter = mock.waitForPauseWindow('done', 2_000);
+        let doneResolved = false;
+        const doneWaiter = mock.waitForPauseWindow('done', 2_000).then(() => {
+          doneResolved = true;
+        });
+        expect(vi.getTimerCount()).toBe(1);
 
         await client.send('Page.navigate', { url: 'http://127.0.0.1:4173/?seed=1' });
         await mock.waitForPauseWindow('warmup-complete', 2_000);
-        const resumeAt = Date.now();
-        await client.evaluate('window.__playtestResume()');
+        expect(doneResolved).toBe(false);
+        expect(vi.getTimerCount()).toBe(1);
 
+        await client.evaluate('window.__playtestResume()');
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(doneResolved).toBe(true);
         await doneWaiter;
         expect(mock.getActivePauseWindow()).toBe('done');
-        expect(Date.now() - resumeAt).toBeLessThan(1_500);
+        expect(vi.getTimerCount()).toBe(0);
         await mock.waitForSimExit();
       } finally {
         mock.closeActiveClient();
         await mock.waitForSimExit();
+        vi.clearAllTimers();
+        vi.useRealTimers();
       }
     },
     10_000,
@@ -3582,26 +3664,47 @@ describe('[R64-4 / R65-5] Mock CDP close() wakes suspended waiters and terminate
       });
 
       const client = new mock.CdpClientClass();
+      vi.useFakeTimers();
       try {
         await client.connect();
 
-        const versionWaiter = mock.waitForMethodCall('Browser.getVersion', 500);
-        const addScriptWaiter = mock.waitForMethodCall(
-          'Page.addScriptToEvaluateOnNewDocument',
-          500,
-        );
+        let versionNotified = false;
+        let addScriptNotified = false;
+        const versionWaiter = mock.waitForMethodCall('Browser.getVersion', 500).then(() => {
+          versionNotified = true;
+        });
+        const addScriptWaiter = mock
+          .waitForMethodCall('Page.addScriptToEvaluateOnNewDocument', 500)
+          .then(() => {
+            addScriptNotified = true;
+          });
+        expect(vi.getTimerCount()).toBe(2);
 
         const version = await client.send<{ product: string }>('Browser.getVersion');
         expect(version.product).toBe('HeadlessChrome/Mock');
-        await client.send('Page.addScriptToEvaluateOnNewDocument', { source: '' });
+        await versionWaiter;
+        expect(versionNotified).toBe(true);
+        expect(addScriptNotified).toBe(false);
+        expect(vi.getTimerCount()).toBe(1);
 
-        await Promise.all([versionWaiter, addScriptWaiter]);
-        // Subsequent calls resolve immediately via recordedMethods
-        await mock.waitForMethodCall('Browser.getVersion', 500);
-        await mock.waitForMethodCall('Page.addScriptToEvaluateOnNewDocument', 500);
+        await client.send('Page.addScriptToEvaluateOnNewDocument', { source: '' });
+        await addScriptWaiter;
+        expect(addScriptNotified).toBe(true);
+        expect(vi.getTimerCount()).toBe(0);
+
+        // Subsequent calls resolve immediately via recordedMethods without arming timers
+        const cachedVersionWaiter = mock.waitForMethodCall('Browser.getVersion', 500);
+        const cachedAddScriptWaiter = mock.waitForMethodCall(
+          'Page.addScriptToEvaluateOnNewDocument',
+          500,
+        );
+        expect(vi.getTimerCount()).toBe(0);
+        await Promise.all([cachedVersionWaiter, cachedAddScriptWaiter]);
       } finally {
         mock.closeActiveClient();
         await mock.waitForSimExit();
+        vi.clearAllTimers();
+        vi.useRealTimers();
       }
     },
     10_000,
@@ -3776,6 +3879,7 @@ describe('[R65-1] cdpHeapTimeline uses homogeneous post-GC start & end baselines
         await mock.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -3878,6 +3982,7 @@ describe('[R65-1] cdpHeapTimeline uses homogeneous post-GC start & end baselines
         await mock.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -4138,6 +4243,7 @@ describe('[R65-1] cdpHeapTimeline uses homogeneous post-GC start & end baselines
         await mock.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -4267,6 +4373,7 @@ describe('[R65-1] cdpHeapTimeline uses homogeneous post-GC start & end baselines
         await mock.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
         rmSync(screenshotDir, { recursive: true, force: true });
       }
@@ -4618,6 +4725,7 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
         await mock.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -4910,6 +5018,7 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
         await mockT1Defeat.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
 
@@ -5013,6 +5122,7 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
         await mockStress.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -5176,6 +5286,7 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
         await mock.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
       }
     },
@@ -5668,6 +5779,7 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
         await mock.waitForSimExit();
         vi.doUnmock('../../tools/playtest/process-manager.ts');
         vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
         vi.resetModules();
         rmSync(screenshotDir, { recursive: true, force: true });
       }
@@ -8001,6 +8113,7 @@ describe('[R77-6] Never emit tide: 0 into cdpHeapTimeline or browser-harness don
           await mock.waitForSimExit();
           vi.doUnmock('../../tools/playtest/process-manager.ts');
           vi.doUnmock('../../tools/playtest/cdp.ts');
+          vi.doUnmock('node:child_process');
           vi.resetModules();
         }
       }
@@ -9359,5 +9472,208 @@ describe('[R83-1] Mobile empty-road Cool Pad parity with AshtideScene.computeHol
       '[R83-1] dumb policy on Mobile empty road must NEVER press COOL_ID=2 ([], [])',
     ).toEqual([[], []]);
     expect(dumbRun.box.touchEvents).toHaveLength(0);
+  });
+});
+
+describe('[R97-1] formatComparableMultiRunSpreadSummary reflects aggregate p50HighVarianceWarning (combatFrameWorkMs.p50 || simActive.p50)', () => {
+  type SpreadSummaryInput = Parameters<typeof formatComparableMultiRunSpreadSummary>[0];
+
+  it('prints highVarianceWarning=true matching formatComparableHighVarianceWarning when simActive.p50 > 15% while combatFrameWorkMs.p50 <= 15%', () => {
+    const hitstopMaskedResult: SpreadSummaryInput = {
+      comparable: true,
+      issues: [],
+      spread: {
+        count: 3,
+        min: 1.45,
+        median: 1.5,
+        max: 1.54,
+        spreadRatio: 0.06,
+        highVarianceWarning: false,
+      },
+      p50HighVarianceWarning: true,
+      tailHighVarianceWarning: false,
+      simActiveSpread: {
+        count: 3,
+        min: 2.0,
+        median: 2.2,
+        max: 2.4,
+        spreadRatio: 0.1818,
+        highVarianceWarning: true,
+      },
+    };
+
+    const summary = formatComparableMultiRunSpreadSummary(hitstopMaskedResult);
+    const warning = formatComparableHighVarianceWarning(hitstopMaskedResult);
+
+    expect(warning).not.toBeNull();
+    expect(warning!).toContain('simActive.p50=18.2% (> 15%)');
+    expect(summary).toContain('spreadRatio=6.0%');
+    expect(summary).toContain('highVarianceWarning=true tailHighVarianceWarning=false');
+    expect(summary).toContain('simActiveSpreadRatio=18.2%');
+  });
+
+  it('derives highVarianceWarning fail-closed from own spread/simActiveSpread when p50HighVarianceWarning is omitted or non-boolean, and ignores prototype pollution', () => {
+    const legacyOmittedAggregate = {
+      comparable: true,
+      issues: [],
+      spread: {
+        count: 3,
+        min: 1.45,
+        median: 1.5,
+        max: 1.54,
+        spreadRatio: 0.06,
+        highVarianceWarning: false,
+      },
+      tailHighVarianceWarning: false,
+      simActiveSpread: {
+        count: 3,
+        min: 2.0,
+        median: 2.2,
+        max: 2.4,
+        spreadRatio: 0.1818,
+        highVarianceWarning: true,
+      },
+    } as unknown as SpreadSummaryInput;
+    expect(formatComparableMultiRunSpreadSummary(legacyOmittedAggregate)).toContain(
+      'highVarianceWarning=true tailHighVarianceWarning=false',
+    );
+
+    const legacyClean = {
+      comparable: true,
+      issues: [],
+      spread: {
+        count: 3,
+        min: 1.48,
+        median: 1.5,
+        max: 1.52,
+        spreadRatio: 0.0267,
+        highVarianceWarning: false,
+      },
+      simActiveSpread: {
+        count: 3,
+        min: 1.48,
+        median: 1.5,
+        max: 1.52,
+        spreadRatio: 0.0267,
+        highVarianceWarning: false,
+      },
+    } as unknown as SpreadSummaryInput;
+    expect(formatComparableMultiRunSpreadSummary(legacyClean)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+
+    const malformedNonBoolAggregate = {
+      comparable: true,
+      issues: [],
+      p50HighVarianceWarning: Object.create(null),
+      tailHighVarianceWarning: false,
+      spread: {
+        count: 3,
+        min: 1.48,
+        median: 1.5,
+        max: 1.52,
+        spreadRatio: 0.0267,
+        highVarianceWarning: false,
+      },
+      simActiveSpread: {
+        count: 3,
+        min: 2.0,
+        median: 2.2,
+        max: 2.4,
+        spreadRatio: 0.1818,
+        highVarianceWarning: true,
+      },
+    } as unknown as SpreadSummaryInput;
+    expect(formatComparableMultiRunSpreadSummary(malformedNonBoolAggregate)).toContain(
+      'highVarianceWarning=true tailHighVarianceWarning=false',
+    );
+
+    const protoPollutedAggregate = Object.assign(
+      Object.create({
+        p50HighVarianceWarning: true,
+        simActiveSpread: {
+          count: 3,
+          min: 2.0,
+          median: 2.2,
+          max: 2.4,
+          spreadRatio: 0.1818,
+          highVarianceWarning: true,
+        },
+      }) as Record<string, unknown>,
+      {
+        comparable: true,
+        issues: [],
+        spread: {
+          count: 3,
+          min: 1.48,
+          median: 1.5,
+          max: 1.52,
+          spreadRatio: 0.0267,
+          highVarianceWarning: false,
+        },
+        tailHighVarianceWarning: false,
+      },
+    ) as unknown as SpreadSummaryInput;
+    const protoSummary = formatComparableMultiRunSpreadSummary(protoPollutedAggregate);
+    expect(protoSummary).toContain('highVarianceWarning=false tailHighVarianceWarning=false');
+    expect(protoSummary).not.toContain('simActiveSpreadRatio=');
+    expect(formatComparableHighVarianceWarning(protoPollutedAggregate)).toBeNull();
+
+    const protoPollutedSubFlag = {
+      comparable: true,
+      issues: [],
+      spread: Object.assign(
+        Object.create({ highVarianceWarning: true }) as Record<string, unknown>,
+        { count: 3, min: 1.48, median: 1.5, max: 1.52, spreadRatio: 0.0267 },
+      ),
+      simActiveSpread: Object.assign(
+        Object.create({ highVarianceWarning: true }) as Record<string, unknown>,
+        { count: 3, min: 1.48, median: 1.5, max: 1.52, spreadRatio: 0.0267 },
+      ),
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadSummaryInput;
+    expect(formatComparableMultiRunSpreadSummary(protoPollutedSubFlag)).toContain(
+      'highVarianceWarning=n/a tailHighVarianceWarning=false',
+    );
+    expect(formatComparableHighVarianceWarning(protoPollutedSubFlag)).toBeNull();
+  });
+});
+
+describe('[R97-3] mockRunnerDependencies eliminates real git subprocess spawns and stays deterministic in non-git directories', () => {
+  it('intercepts all 4 readGitMetadata git probes in-process with deterministic provenance even against a non-git temp dir', async () => {
+    vi.resetModules();
+    const mock = createManagedMockCdpHarness({
+      initialHeapUsedMb: 20,
+      onCollectGarbage: () => 20,
+      setupGame: () => undefined,
+    });
+    const deps = mockRunnerDependencies(mock.CdpClientClass);
+    const nonGitDir = mkdtempSync(join(tmpdir(), 'ashtide-r97-3-nongit-'));
+    try {
+      const { readGitMetadata } = await import('../../tools/playtest/runner.ts');
+      const meta = readGitMetadata(nonGitDir);
+      expect(deps.gitSpawnCalls).toHaveLength(4);
+      expect(meta.gitCommit).toBe(MOCK_RUNNER_GIT_COMMIT);
+      expect(meta.gitDirty).toBe(false);
+      expect(meta.gameDirty).toBe(false);
+      expect(meta.qaHarnessDirty).toBe(false);
+      expect(typeof meta.gameTreeHash).toBe('string');
+      expect(meta.gameTreeHash!.length).toBeGreaterThan(0);
+      expect(typeof meta.qaHarnessTreeHash).toBe('string');
+      expect(meta.qaHarnessTreeHash!.length).toBe(12);
+
+      const childProc = await import('node:child_process');
+      expect(() => childProc.spawnSync('not-git', ['--version'])).toThrow(
+        /Unexpected spawnSync command/,
+      );
+    } finally {
+      rmSync(nonGitDir, { recursive: true, force: true });
+      mock.closeActiveClient();
+      await mock.waitForSimExit();
+      vi.doUnmock('../../tools/playtest/process-manager.ts');
+      vi.doUnmock('../../tools/playtest/cdp.ts');
+      vi.doUnmock('node:child_process');
+      vi.resetModules();
+    }
   });
 });

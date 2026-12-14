@@ -28996,8 +28996,10 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         );
 
         // 6e. simActive.p50 > 15% with combatFrameWorkMs.p50 <= 15%:
-        // (a) Honest verbatim 2-line CLI output (line-1 highVarianceWarning=false for combatFrameWorkMs.p50=5.7%
-        //     + line-2 HIGH VARIANCE WARNING: simActive.p50=20.0%) MUST PASS cleanly.
+        // (a) [R97-1] Honest verbatim 2-line CLI output (line-1 highVarianceWarning=true via aggregate
+        //     p50HighVarianceWarning + line-2 HIGH VARIANCE WARNING: simActive.p50=20.0%) MUST PASS cleanly,
+        //     and legacy 2-line citations with bare highVarianceWarning=false for combatFrameWorkMs.p50=5.7%
+        //     paired with the line-2 warning MUST remain accepted (while uncaveated forms MUST fail).
         const honestSimActiveResult = {
           ...makeSpreadResult({
             p50: 0.057,
@@ -29014,7 +29016,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         const honestSimActiveSummary = formatComparableMultiRunSpreadSummary(honestSimActiveResult);
         const honestSimActiveWarning = formatComparableHighVarianceWarning(honestSimActiveResult);
         expect(honestSimActiveSummary).toContain('spreadRatio=5.7%');
-        expect(honestSimActiveSummary).toContain('highVarianceWarning=false');
+        expect(honestSimActiveSummary).toContain('highVarianceWarning=true');
         expect(honestSimActiveSummary).toContain('simActiveSpreadRatio=20.0%');
         expect(honestSimActiveWarning).not.toBeNull();
         expect(honestSimActiveWarning!).toContain('simActive.p50=20.0%');
@@ -29026,6 +29028,32 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         expect(honestSimActiveTwoLineRes.errors).toEqual([]);
         expect(honestSimActiveTwoLineRes.ok).toBe(true);
         expect(honestSimActiveTwoLineRes.maxCitedSpreadPct).toBeCloseTo(20.0, 2);
+
+        const legacyHonestSimActiveSummary = honestSimActiveSummary.replace(
+          'highVarianceWarning=true',
+          'highVarianceWarning=false',
+        );
+        expect(legacyHonestSimActiveSummary).toContain('highVarianceWarning=false');
+        const legacyHonestSimActiveTwoLineRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n${legacyHonestSimActiveSummary}\n${honestSimActiveWarning!}`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(legacyHonestSimActiveTwoLineRes.errors).toEqual([]);
+        expect(legacyHonestSimActiveTwoLineRes.ok).toBe(true);
+        expect(legacyHonestSimActiveTwoLineRes.maxCitedSpreadPct).toBeCloseTo(20.0, 2);
+
+        const legacyUncaveatedSimActiveRes = validatePlaytestDocHonesty(
+          `${baseDoc}\n\n${legacyHonestSimActiveSummary}`,
+          tmpScreensDir,
+          opts,
+        );
+        expect(legacyUncaveatedSimActiveRes.ok).toBe(false);
+        expect(
+          legacyUncaveatedSimActiveRes.errors.some((e) =>
+            e.includes('simActiveSpreadRatio=20.0% > 15%'),
+          ),
+        ).toBe(true);
 
         // (b) Un-caveated simActiveSpreadRatio=20.0% (and combined simActiveP99SpreadRatio=42.0% + tailHighVarianceWarning=false) MUST FAIL
         const uncaveatedSimActiveRes = validatePlaytestDocHonesty(
