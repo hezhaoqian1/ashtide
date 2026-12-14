@@ -69,6 +69,11 @@ var CameraManager = new Class({
 
     start: function ()
     {
+        if (!this.systems)
+        {
+            return;
+        }
+
         if (!this.main)
         {
             var sys = this.systems;
@@ -239,11 +244,7 @@ var CameraManager = new Class({
     {
         this.main = undefined;
 
-        for (var i = 0; i < this.cameras.length; i++)
-        {
-            this.cameras[i].destroy();
-        }
-
+        var cameras = this.cameras;
         this.cameras = [];
 
         if (this.systems && this.systems.events)
@@ -251,37 +252,114 @@ var CameraManager = new Class({
             this.systems.events.off(SceneEvents.UPDATE, this.update, this);
             this.systems.events.off(SceneEvents.SHUTDOWN, this.shutdown, this);
         }
+
+        var hasErr = false;
+        var firstErr;
+
+        for (var i = 0; i < cameras.length; i++)
+        {
+            if (cameras[i])
+            {
+                try
+                {
+                    cameras[i].destroy();
+                }
+                catch (err)
+                {
+                    if (!hasErr)
+                    {
+                        hasErr = true;
+                        firstErr = err;
+                    }
+                }
+            }
+        }
+
+        if (hasErr)
+        {
+            throw firstErr;
+        }
     },
 
     destroy: function ()
     {
-        if (!this.systems)
+        var sys = this.systems;
+
+        if (!sys)
         {
             return;
         }
 
-        this.shutdown();
-
-        if (this.default)
-        {
-            this.default.destroy();
-            this.default = null;
-        }
-
-        if (this.systems.events)
-        {
-            this.systems.events.off(SceneEvents.BOOT, this.boot, this);
-            this.systems.events.off(SceneEvents.START, this.start, this);
-            this.systems.events.off(SceneEvents.DESTROY, this.destroy, this);
-        }
-
-        if (this.systems.game && this.systems.game.scale)
-        {
-            this.systems.game.scale.off(ScaleEvents.RESIZE, this.onResize, this);
-        }
+        var defaultCam = this.default;
 
         this.scene = null;
         this.systems = null;
+        this.default = null;
+
+        var hasErr = false;
+        var firstErr;
+        var capture = function (err)
+        {
+            if (!hasErr)
+            {
+                hasErr = true;
+                firstErr = err;
+            }
+        };
+
+        if (sys.events)
+        {
+            try
+            {
+                sys.events.off(SceneEvents.BOOT, this.boot, this);
+                sys.events.off(SceneEvents.START, this.start, this);
+                sys.events.off(SceneEvents.UPDATE, this.update, this);
+                sys.events.off(SceneEvents.SHUTDOWN, this.shutdown, this);
+                sys.events.off(SceneEvents.DESTROY, this.destroy, this);
+            }
+            catch (err)
+            {
+                capture(err);
+            }
+        }
+
+        if (sys.game && sys.game.scale)
+        {
+            try
+            {
+                sys.game.scale.off(ScaleEvents.RESIZE, this.onResize, this);
+            }
+            catch (err)
+            {
+                capture(err);
+            }
+        }
+
+        try
+        {
+            this.shutdown();
+        }
+        catch (err)
+        {
+            capture(err);
+        }
+
+        if (defaultCam)
+        {
+            try
+            {
+                defaultCam.destroy();
+            }
+            catch (err)
+            {
+                capture(err);
+            }
+        }
+
+        if (hasErr)
+        {
+            throw firstErr;
+        }
     }
 
 });

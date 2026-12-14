@@ -8,8 +8,10 @@ import {
   constants as zlibConstants,
   gunzipSync,
   gzipSync,
+  inflateRawSync,
 } from 'node:zlib';
 import { buildGzipCacheKey, compareCodePoint } from './repro.ts';
+import { crc32, normalizeZipEntryPath } from './zip.ts';
 
 export type PrecompressEncoding = 'br' | 'gzip';
 
@@ -119,17 +121,31 @@ function isReusableL9GzipBuffer(candidate: Uint8Array, rawData: Uint8Array): boo
   ) {
     return false;
   }
-  const trailerIsize =
-    (candidate[candidate.byteLength - 4]! |
-      (candidate[candidate.byteLength - 3]! << 8) |
-      (candidate[candidate.byteLength - 2]! << 16) |
-      (candidate[candidate.byteLength - 1]! << 24)) >>>
+  const len = candidate.byteLength;
+  const trailerCrc =
+    (candidate[len - 8]! |
+      (candidate[len - 7]! << 8) |
+      (candidate[len - 6]! << 16) |
+      (candidate[len - 5]! << 24)) >>>
     0;
-  if (trailerIsize !== (rawData.byteLength >>> 0)) {
+  const trailerIsize =
+    (candidate[len - 4]! |
+      (candidate[len - 3]! << 8) |
+      (candidate[len - 2]! << 16) |
+      (candidate[len - 1]! << 24)) >>>
+    0;
+  if (trailerIsize !== (rawData.byteLength >>> 0) || trailerCrc !== crc32(rawData)) {
     return false;
   }
+  const deflateBody = candidate.subarray(10, len - 8);
   try {
-    const inflated = gunzipSync(candidate, { maxOutputLength: rawData.byteLength + 1 });
+    const { buffer: inflated, engine } = inflateRawSync(deflateBody, {
+      maxOutputLength: rawData.byteLength + 1,
+      info: true,
+    });
+    if (engine.bytesWritten !== deflateBody.byteLength) {
+      return false;
+    }
     if (inflated.byteLength !== rawData.byteLength) {
       return false;
     }
@@ -199,31 +215,35 @@ export function generatePrecompressedSidecars(
   }
 
   const existingLower = new Set<string>();
-  const existingDirsLower = new Set<string>();
+  const existingDirs = new Map<string, string>();
   const normalizedInputs: PrecompressInputEntry[] = [];
   for (let i = 0; i < entries.length; i += 1) {
     const item = entries[i]!;
-    const relPath = item.relativePath.replace(/\\/g, '/');
-    const segments = relPath.split('/');
-    if (
-      relPath.length === 0 ||
-      relPath.startsWith('/') ||
-      /^[A-Za-z]:/.test(relPath) ||
-      /[\x00-\x1f\x7f]/.test(relPath) ||
-      segments.some((seg) => seg.length === 0 || seg === '.' || seg === '..')
-    ) {
-      throw new Error(`Unsafe input path for precompression: "${item.relativePath}"`);
+    let relPath: string;
+    try {
+      relPath = normalizeZipEntryPath(item.relativePath);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new Error(`Unsafe input path for precompression: "${item.relativePath}" (${detail})`);
     }
+    const segments = relPath.split('/');
     const foldKey = relPath.toLowerCase();
-    if (existingLower.has(foldKey) || existingDirsLower.has(foldKey)) {
+    if (existingLower.has(foldKey) || existingDirs.has(foldKey)) {
       throw new Error(`Duplicate or colliding input path for precompression: "${relPath}"`);
     }
     for (let s = 1; s < segments.length; s += 1) {
-      const dirKey = segments.slice(0, s).join('/').toLowerCase();
+      const dirPrefix = segments.slice(0, s).join('/');
+      const dirKey = dirPrefix.toLowerCase();
       if (existingLower.has(dirKey)) {
         throw new Error(`Input path "${relPath}" collides with file "${dirKey}"`);
       }
-      existingDirsLower.add(dirKey);
+      const prevDir = existingDirs.get(dirKey);
+      if (prevDir !== undefined && prevDir !== dirPrefix) {
+        throw new Error(
+          `Case-colliding directory path "${dirPrefix}" conflicts with "${prevDir}" for precompression`,
+        );
+      }
+      existingDirs.set(dirKey, dirPrefix);
     }
     existingLower.add(foldKey);
     normalizedInputs.push({
@@ -258,7 +278,7 @@ export function generatePrecompressedSidecars(
     const brFold = brPath.toLowerCase();
     if (
       existingLower.has(gzFold) ||
-      existingDirsLower.has(gzFold) ||
+      existingDirs.has(gzFold) ||
       emittedLower.has(gzFold)
     ) {
       throw new Error(
@@ -267,7 +287,7 @@ export function generatePrecompressedSidecars(
     }
     if (
       existingLower.has(brFold) ||
-      existingDirsLower.has(brFold) ||
+      existingDirs.has(brFold) ||
       emittedLower.has(brFold)
     ) {
       throw new Error(
@@ -342,12 +362,47 @@ export function verifyPrecompressedSidecarPayload(params: {
   readonly expectedSourceBytes?: number;
   readonly maxOutputLength?: number;
 }): SidecarPayloadVerificationResult {
-  const maxOutputLength =
-    params.maxOutputLength ??
-    (params.expectedSourceBytes !== undefined
-      ? Math.max(1024, Math.min(DEFAULT_PRECOMPRESS_MAX_OUTPUT_BYTES, params.expectedSourceBytes + 1024))
-      : DEFAULT_PRECOMPRESS_MAX_OUTPUT_BYTES);
-  if (!Number.isSafeInteger(maxOutputLength) || maxOutputLength < 1) {
+  if (params.encoding !== 'br' && params.encoding !== 'gzip') {
+    return { ok: false, error: `Unsupported sidecar encoding: ${String(params.encoding)}` };
+  }
+  if (!(params.compressed instanceof Uint8Array)) {
+    return { ok: false, error: 'Invalid compressed payload: expected Uint8Array' };
+  }
+  if (
+    typeof params.expectedSourceSha256 !== 'string' ||
+    !SHA256_HEX_REGEX.test(params.expectedSourceSha256)
+  ) {
+    return {
+      ok: false,
+      error: `Invalid expectedSourceSha256: expected 64-char hex digest`,
+    };
+  }
+  if (
+    params.expectedSourceBytes !== undefined &&
+    (typeof params.expectedSourceBytes !== 'number' ||
+      !Number.isSafeInteger(params.expectedSourceBytes) ||
+      params.expectedSourceBytes < 0)
+  ) {
+    return {
+      ok: false,
+      error: `Invalid expectedSourceBytes: ${String(params.expectedSourceBytes)}`,
+    };
+  }
+  const derivedMaxOutput =
+    params.expectedSourceBytes !== undefined
+      ? params.expectedSourceBytes >= DEFAULT_PRECOMPRESS_MAX_OUTPUT_BYTES
+        ? DEFAULT_PRECOMPRESS_MAX_OUTPUT_BYTES
+        : Math.max(
+            1024,
+            Math.min(DEFAULT_PRECOMPRESS_MAX_OUTPUT_BYTES, params.expectedSourceBytes + 1024),
+          )
+      : DEFAULT_PRECOMPRESS_MAX_OUTPUT_BYTES;
+  const maxOutputLength = params.maxOutputLength ?? derivedMaxOutput;
+  if (
+    typeof maxOutputLength !== 'number' ||
+    !Number.isSafeInteger(maxOutputLength) ||
+    maxOutputLength < 1
+  ) {
     return { ok: false, error: `Invalid maxOutputLength: ${String(maxOutputLength)}` };
   }
 

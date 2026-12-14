@@ -683,6 +683,7 @@ describe('[R121-1 · P1] spawnBlastBand 340ms single-bright-curtain interlock (i
       expect(bands[1]!.bright, 'same-tick second blastBand forced to bright=false').toBe(false);
 
       // 1B. Inactive slot BEFORE active recent bright slot must still see the active bright slot (no premature break!)
+      scene['blastBandBrightCooldownMs'] = 0;
       for (const b of bands) {
         b.active = false;
         b.elapsedMs = 0;
@@ -707,7 +708,8 @@ describe('[R121-1 · P1] spawnBlastBand 340ms single-bright-curtain interlock (i
       spawnBlastBand.call(scene, ROAD_LEFT, ROAD_RIGHT, DEFENSE_LINE_Y, TOP_ENGAGE_Y, 340, true);
       expect(bands[0]!.bright, '340ms re-arms bright=true').toBe(true);
 
-      // 1D. Pool full where ONLY the oldest slot being replaced as target is bright (< 340ms): replacement is allowed
+      // 1D. [R127-1] Pool full where ONLY the oldest slot being replaced as target is bright (< 340ms): MUST stay bright=false until >= 340ms
+      scene['blastBandBrightCooldownMs'] = 0;
       for (let i = 0; i < bands.length; i += 1) {
         bands[i]!.active = true;
         bands[i]!.elapsedMs = 40;
@@ -718,9 +720,17 @@ describe('[R121-1 · P1] spawnBlastBand 340ms single-bright-curtain interlock (i
       bands[0]!.bright = true;
       spawnBlastBand.call(scene, ROAD_LEFT, ROAD_RIGHT, DEFENSE_LINE_Y, TOP_ENGAGE_Y, 340, true);
       expect(bands[0]!.elapsedMs).toBe(0);
-      expect(bands[0]!.bright, 'replacing the sole bright target slot itself allows bright=true').toBe(true);
+      expect(bands[0]!.bright, 'replacing active bright target slot at 200ms (< 340ms) MUST downgrade to bright=false').toBe(false);
+
+      bands[0]!.elapsedMs = 340;
+      bands[0]!.bright = true;
+      scene['blastBandBrightCooldownMs'] = 0;
+      spawnBlastBand.call(scene, ROAD_LEFT, ROAD_RIGHT, DEFENSE_LINE_Y, TOP_ENGAGE_Y, 340, true);
+      expect(bands[0]!.elapsedMs).toBe(0);
+      expect(bands[0]!.bright, 'once >= 340ms elapses, full-pool replacement re-arms bright=true cleanly').toBe(true);
 
       // 1E. Hostile non-boolean truthy bright fails closed to false
+      scene['blastBandBrightCooldownMs'] = 0;
       for (const b of bands) {
         b.active = false;
         b.bright = false;
@@ -822,8 +832,8 @@ describe('[R121-5 · P2] resolveActiveTurretBarrelLength matches getTurretMuzzle
       { delivery: 'returning_blade', expected: 40.2 },
       { delivery: 'breach_scatter', expected: 37.6 },
       { delivery: 'delayed_mortar', expected: 36.7 },
-      { delivery: 'pierce_slug', expected: 41 },
-      { delivery: 'escalating_lance', expected: 44 },
+      { delivery: 'pierce_slug', expected: 49.5 },
+      { delivery: 'escalating_lance', expected: 53.5 },
     ];
 
     for (const tc of cases) {

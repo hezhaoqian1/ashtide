@@ -78,7 +78,7 @@ function unsupported (suffix)
     slimUnsupported.unsupported(RENDERER_NAME + '.' + suffix);
 }
 
-function runWrappers (renderer, method, clear)
+function runWrappers (renderer, method, clear, errState)
 {
     var len = WRAPPER_KEYS.length;
 
@@ -93,7 +93,32 @@ function runWrappers (renderer, method, clear)
 
         for (var i = 0; i < list.length; i++)
         {
-            list[i][method]();
+            var item = list[i];
+
+            if (!item)
+            {
+                continue;
+            }
+
+            if (errState)
+            {
+                try
+                {
+                    item[method]();
+                }
+                catch (err)
+                {
+                    if (!errState.has)
+                    {
+                        errState.has = true;
+                        errState.err = err;
+                    }
+                }
+            }
+            else
+            {
+                item[method]();
+            }
         }
 
         if (clear)
@@ -1173,27 +1198,47 @@ var WebGLRenderer = new Class({
 
         this.contextLost = true;
 
-        if (this.pipelines)
+        var errState = { has: false, err: null };
+
+        try
         {
-            this.pipelines.destroy();
+            if (this.pipelines)
+            {
+                try
+                {
+                    this.pipelines.destroy();
+                }
+                catch (err)
+                {
+                    errState.has = true;
+                    errState.err = err;
+                }
+            }
+
+            runWrappers(this, 'destroy', true, errState);
+        }
+        finally
+        {
+            this.removeAllListeners();
+
+            this.fboStack = [];
+            this.maskStack = [];
+            this.scissorStack = [];
+            this.extensions = {};
+            this.textureIndexes = [];
+
+            this.gl = this.game = this.canvas = this.pipelines = this.projectionMatrix =
+                this.blankTexture = this.normalTexture = this.whiteTexture = this.currentProgram =
+                this.currentScissor = this.currentMask = this.currentCameraMask =
+                this.supportedExtensions = this.vaoExtension = null;
+            this.contextLost = true;
+            this.isBooted = false;
         }
 
-        runWrappers(this, 'destroy', true);
-
-        this.removeAllListeners();
-
-        this.fboStack = [];
-        this.maskStack = [];
-        this.scissorStack = [];
-        this.extensions = {};
-        this.textureIndexes = [];
-
-        this.gl = this.game = this.canvas = this.pipelines = this.projectionMatrix =
-            this.blankTexture = this.normalTexture = this.whiteTexture = this.currentProgram =
-            this.currentScissor = this.currentMask = this.currentCameraMask =
-            this.supportedExtensions = this.vaoExtension = null;
-        this.contextLost = true;
-        this.isBooted = false;
+        if (errState.has)
+        {
+            throw errState.err;
+        }
     }
 
 });
