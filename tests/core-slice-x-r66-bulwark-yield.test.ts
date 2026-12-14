@@ -109,7 +109,7 @@ function findEmberDetonations(events: readonly SimEvent[]): EmberDetonateEvent[]
 }
 
 describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to #16 manual vent barrier & #36 ember detonator', () => {
-  it('X1A: #50+#16 armed waiting to cool past 48% yields past tick 21 without burning barrier, then fires seamlessly once #16 pays out', () => {
+  it('X1A: #50+#16 armed waiting to cool past 48% yields past tick 21 (holding active-vent timer at 0), gives 21-tick grace after #16 payout, then slams if still holding', () => {
     const state = createArenaState(16601);
     expect(applyUpgradeCard(state, 'survival-emergency-purge-shield', FULL_CARD_POOL)).toBe(true);
     expect(applyUpgradeCard(state, 'survival-kinetic-bulwark-slam', FULL_CARD_POOL)).toBe(true);
@@ -137,22 +137,31 @@ describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to 
       expect(state.cardMods.ventBarrierHp).toBe(10);
       expect(state.cardMods.ventBarrierArmed).toBe(true);
       expect(state.cardMods.ventBarrierGrantsInTide).toBe(0);
-      if (t >= 21) {
-        expect(
-          state.expansionMods!.bulwarkActiveVentTicks,
-          `bulwarkActiveVentTicks must stay primed at 21 while yielding on tick ${t}`,
-        ).toBe(21);
-      }
+      expect(
+        state.expansionMods!.bulwarkActiveVentTicks,
+        `bulwarkActiveVentTicks must stay reset at 0 while yielding on tick ${t}`,
+      ).toBe(0);
     }
 
     // Tick 36: heat crosses <= 48% (47.7), #16 grants +20 (10 -> 30) and clears ventBarrierArmed,
-    // then #50 immediately fires bulwark_slam in the same tick (30 -> 20).
+    // then #50 starts a fresh 21-tick grace window (bulwarkActiveVentTicks: 0 -> 1, 0 instant burn).
     const tick36Events = stepSim(state, IDLE_INPUT);
     expect(state.turret.heat).toBeLessThanOrEqual(48 + 1e-9);
     expect(state.cardMods.ventBarrierArmed).toBe(false);
     expect(state.cardMods.ventBarrierGrantsInTide).toBe(1);
+    expect(findBulwarkSlams(tick36Events).length).toBe(0);
+    expect(state.cardMods.ventBarrierHp).toBe(30);
+    expect(state.expansionMods!.bulwarkActiveVentTicks).toBe(1);
 
-    const slams = findBulwarkSlams(tick36Events);
+    for (let t = 37; t <= 55; t += 1) {
+      expect(findBulwarkSlams(stepSim(state, IDLE_INPUT)).length).toBe(0);
+      expect(state.cardMods.ventBarrierHp).toBe(30);
+      expect(state.expansionMods!.bulwarkActiveVentTicks).toBe(t - 35);
+    }
+
+    // Tick 56 (36 + 20): continuing to hold cease-fire completes the 21-tick charge and fires bulwark_slam (30 -> 20).
+    const tick56Events = stepSim(state, IDLE_INPUT);
+    const slams = findBulwarkSlams(tick56Events);
     expect(slams.length).toBe(1);
     expect(slams[0]!.hitCount).toBe(1);
     expect(state.cardMods.ventBarrierHp).toBe(20); // 10 + 20 (#16) - 10 (#50)
@@ -228,7 +237,7 @@ describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to 
     expect(fullBarrier.cardMods.ventBarrierHp).toBe(36);
   });
 
-  it('X1C: #50+#36 with live ember charges yields until tick 30 detonation (saving 10 barrier on lethal blast, or slamming survivors immediately after)', () => {
+  it('X1C: #50+#36 with live ember charges yields until tick 30 detonation (saving 10 barrier on lethal blast, or giving 21-tick grace before slamming tough survivors)', () => {
     // Part 1: lethal #36 detonation clears the semicircle -> #50 saves 10 barrier with 0 waste
     const lethalSim = createArenaState(16605);
     expect(applyUpgradeCard(lethalSim, 'ballistics-ember-detonator', FULL_CARD_POOL)).toBe(true);
@@ -253,9 +262,7 @@ describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to 
         `#50 must yield to live #36 countdown on tick ${t}`,
       ).toBe(0);
       expect(lethalSim.cardMods.ventBarrierHp).toBe(10);
-      if (t >= 21) {
-        expect(lethalSim.expansionMods!.bulwarkActiveVentTicks).toBe(21);
-      }
+      expect(lethalSim.expansionMods!.bulwarkActiveVentTicks).toBe(0);
     }
 
     const lethalTick30 = stepSim(lethalSim, IDLE_INPUT);
@@ -271,7 +278,7 @@ describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to 
     expect(lethalSim.expansionMods!.bulwarkRebuiltInTide).toBe(2);
     expect(lethalSim.expansionMods!.bulwarkCooldownTicks).toBe(0);
 
-    // Part 2: tough survivor remains after #36 detonation -> #50 immediately slams after #36 on tick 30
+    // Part 2: tough survivor remains after #36 detonation -> 21-tick grace window (0 instant burn on tick 30), then slams on tick 50
     const survivorSim = createArenaState(16606);
     expect(applyUpgradeCard(survivorSim, 'ballistics-ember-detonator', FULL_CARD_POOL)).toBe(true);
     expect(applyUpgradeCard(survivorSim, 'survival-kinetic-bulwark-slam', FULL_CARD_POOL)).toBe(
@@ -295,13 +302,23 @@ describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to 
       expect(findEmberDetonations(evs).length).toBe(0);
       expect(findBulwarkSlams(evs).length).toBe(0);
       expect(survivorSim.cardMods.ventBarrierHp).toBe(10);
+      expect(survivorSim.expansionMods!.bulwarkActiveVentTicks).toBe(0);
     }
 
     const survivorTick30 = stepSim(survivorSim, IDLE_INPUT);
-    const detIdx = survivorTick30.findIndex((e) => e.type === 'ember_detonate');
-    const slamIdx = survivorTick30.findIndex((e) => e.type === 'bulwark_slam');
-    expect(detIdx).toBeGreaterThanOrEqual(0);
-    expect(slamIdx).toBeGreaterThan(detIdx);
+    expect(findEmberDetonations(survivorTick30).length).toBe(1);
+    expect(findBulwarkSlams(survivorTick30).length).toBe(0);
+    expect(survivorSim.cardMods.ventBarrierHp).toBe(10);
+    expect(survivorSim.expansionMods!.bulwarkActiveVentTicks).toBe(1);
+
+    for (let t = 31; t <= 49; t += 1) {
+      expect(findBulwarkSlams(stepSim(survivorSim, IDLE_INPUT)).length).toBe(0);
+      expect(survivorSim.cardMods.ventBarrierHp).toBe(10);
+      expect(survivorSim.expansionMods!.bulwarkActiveVentTicks).toBe(t - 29);
+    }
+
+    const survivorTick50 = stepSim(survivorSim, IDLE_INPUT);
+    expect(findBulwarkSlams(survivorTick50).length).toBe(1);
     expect(survivorSim.cardMods.ventBarrierHp).toBe(0);
     expect(tough.hp).toBeLessThan(450); // both #36 detonation and #50 slam dealt damage
     expect(tough.y).toBeLessThan(toughStartY); // knocked back by #50
@@ -367,7 +384,7 @@ describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to 
     ).toBe(1);
     expect(dirtyPositive.cardMods.ventBarrierHp).toBe(0);
 
-    // 3. Live ember expires on tick 24 before tick 30 -> #50 yields ticks 21..23, then fires immediately on tick 24
+    // 3. Live ember expires on tick 24 before tick 30 -> #50 yields ticks 1..23 (timer at 0), then charges cleanly 21 ticks and fires on tick 44 (never stalls)
     const expiring = createArenaState(16609);
     expect(applyUpgradeCard(expiring, 'ballistics-ember-detonator', FULL_CARD_POOL)).toBe(true);
     expect(applyUpgradeCard(expiring, 'survival-kinetic-bulwark-slam', FULL_CARD_POOL)).toBe(true);
@@ -384,11 +401,19 @@ describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to 
 
     for (let t = 1; t <= 23; t += 1) {
       expect(findBulwarkSlams(stepSim(expiring, IDLE_INPUT)).length).toBe(0);
+      expect(expiring.expansionMods!.bulwarkActiveVentTicks).toBe(0);
     }
-    expect(expiring.expansionMods!.bulwarkActiveVentTicks).toBe(21);
     const tick24Events = stepSim(expiring, IDLE_INPUT);
     expect(findEmberDetonations(tick24Events).length).toBe(0);
-    expect(findBulwarkSlams(tick24Events).length).toBe(1);
+    expect(findBulwarkSlams(tick24Events).length).toBe(0);
+    expect(expiring.expansionMods!.bulwarkActiveVentTicks).toBe(1);
+
+    for (let t = 25; t <= 43; t += 1) {
+      expect(findBulwarkSlams(stepSim(expiring, IDLE_INPUT)).length).toBe(0);
+      expect(expiring.expansionMods!.bulwarkActiveVentTicks).toBe(t - 23);
+    }
+    const tick44Events = stepSim(expiring, IDLE_INPUT);
+    expect(findBulwarkSlams(tick44Events).length).toBe(1);
     expect(expiring.cardMods.ventBarrierHp).toBe(0);
   });
 
@@ -420,7 +445,7 @@ describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to 
     expect(a.hashes).toEqual(b.hashes);
   });
 
-  it('X1F: triple-card #50+#16+#36 yields across both #36 (tick 30) and #16 (tick 36) with deterministic hashSimState', () => {
+  it('X1F: triple-card #50+#16+#36 yields across both #36 (tick 30) and #16 (tick 36), grants 21-tick grace, then slams at tick 56 with deterministic hashSimState', () => {
     const runTriple = (): { detTick: number; grantTick: number; slamTick: number; hashes: string[] } => {
       const sim = createArenaState(16611);
       expect(applyUpgradeCard(sim, 'survival-emergency-purge-shield', FULL_CARD_POOL)).toBe(true);
@@ -445,7 +470,7 @@ describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to 
       let grantTick = -1;
       let slamTick = -1;
       const hashes: string[] = [];
-      for (let t = 1; t <= 40; t += 1) {
+      for (let t = 1; t <= 60; t += 1) {
         const prevGrants = sim.cardMods.ventBarrierGrantsInTide ?? 0;
         const evs = stepSim(sim, IDLE_INPUT);
         if (findEmberDetonations(evs).length > 0) {
@@ -467,39 +492,44 @@ describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to 
     const second = runTriple();
     expect(first.detTick).toBe(30);
     expect(first.grantTick).toBe(36);
-    expect(first.slamTick).toBe(36);
+    expect(first.slamTick).toBe(56);
     expect(first.hashes).toEqual(second.hashes);
   });
 
-  it('X1G (Red-Team R1): #50+#16 does NOT yield when curBar + grant > maxBar (avoids overflow quota clip), while exact curBar + grant === maxBar still yields', () => {
-    // Overflow case: curBar=30, grant=20, maxBar=36 -> yielding would clip 30+20->36 then spend 10 -> 26;
-    // firing on tick 21 spends 10 (30->20) then #16 refills 20+20->36 (preserving +10 extra barrier!).
-    const overflowSim = createArenaState(16612);
-    expect(applyUpgradeCard(overflowSim, 'survival-emergency-purge-shield', FULL_CARD_POOL)).toBe(
-      true,
-    );
-    expect(applyUpgradeCard(overflowSim, 'survival-kinetic-bulwark-slam', FULL_CARD_POOL)).toBe(
-      true,
-    );
-    overflowSim.turret.heat = 60;
-    overflowSim.cardMods.ventBarrierArmed = true;
-    overflowSim.cardMods.ventBarrierGrantsInTide = 0;
-    overflowSim.cardMods.ventBarrierHp = 30;
-    injectAsher(overflowSim, { x: TURRET_X, y: DEFENSE_LINE_Y - 80, hp: 500, maxHp: 500 });
+  it('X1G (R69-1 upgraded contract): #50+#16 yields for any non-full barrier curBar < maxBar (giving 21-tick grace after grant), while full barrier curBar === maxBar fires at tick 21', () => {
+    // Partial headroom case: curBar=30 < maxBar=36 -> yields through tick 35, #16 tops 30->36 on tick 36 with 0 instant burn,
+    // and continuing to hold slams cleanly 20 ticks later on tick 56 (36 -> 26).
+    const partialHeadroomSim = createArenaState(16612);
+    expect(
+      applyUpgradeCard(partialHeadroomSim, 'survival-emergency-purge-shield', FULL_CARD_POOL),
+    ).toBe(true);
+    expect(
+      applyUpgradeCard(partialHeadroomSim, 'survival-kinetic-bulwark-slam', FULL_CARD_POOL),
+    ).toBe(true);
+    partialHeadroomSim.turret.heat = 60;
+    partialHeadroomSim.cardMods.ventBarrierArmed = true;
+    partialHeadroomSim.cardMods.ventBarrierGrantsInTide = 0;
+    partialHeadroomSim.cardMods.ventBarrierHp = 30;
+    injectAsher(partialHeadroomSim, { x: TURRET_X, y: DEFENSE_LINE_Y - 80, hp: 500, maxHp: 500 });
 
     let slamTick = -1;
     let grantTick = -1;
-    for (let t = 1; t <= 40; t += 1) {
-      const prevGrants = overflowSim.cardMods.ventBarrierGrantsInTide ?? 0;
-      const evs = stepSim(overflowSim, IDLE_INPUT);
+    let barrierAtGrant = -1;
+    for (let t = 1; t <= 60; t += 1) {
+      const prevGrants = partialHeadroomSim.cardMods.ventBarrierGrantsInTide ?? 0;
+      const evs = stepSim(partialHeadroomSim, IDLE_INPUT);
       if (findBulwarkSlams(evs).length > 0) slamTick = t;
-      if ((overflowSim.cardMods.ventBarrierGrantsInTide ?? 0) > prevGrants) grantTick = t;
+      if ((partialHeadroomSim.cardMods.ventBarrierGrantsInTide ?? 0) > prevGrants) {
+        grantTick = t;
+        barrierAtGrant = partialHeadroomSim.cardMods.ventBarrierHp;
+      }
     }
-    expect(slamTick, 'must NOT yield when curBar + grant > maxBar').toBe(21);
     expect(grantTick).toBe(36);
-    expect(overflowSim.cardMods.ventBarrierHp).toBe(36);
+    expect(barrierAtGrant).toBe(36);
+    expect(slamTick, 'must yield during cooling and give 21-tick grace after #16 grant').toBe(56);
+    expect(partialHeadroomSim.cardMods.ventBarrierHp).toBe(26);
 
-    // Exact non-overflow boundary: curBar=16, grant=20, maxBar=36 -> 16+20===36 (0 overflow) still yields!
+    // Exact non-overflow boundary: curBar=16, grant=20, maxBar=36 -> yields through tick 35, grants 16->36 on tick 36, slams on tick 56 (36->26)
     const exactFitSim = createArenaState(16613);
     expect(applyUpgradeCard(exactFitSim, 'survival-emergency-purge-shield', FULL_CARD_POOL)).toBe(
       true,
@@ -515,14 +545,19 @@ describe('Core Slice X — R66-3 [P1]: #50 bulwark active-vent zero-GC yield to 
 
     let exactSlamTick = -1;
     let exactGrantTick = -1;
-    for (let t = 1; t <= 40; t += 1) {
+    let exactBarrierAtGrant = -1;
+    for (let t = 1; t <= 60; t += 1) {
       const prevGrants = exactFitSim.cardMods.ventBarrierGrantsInTide ?? 0;
       const evs = stepSim(exactFitSim, IDLE_INPUT);
       if (findBulwarkSlams(evs).length > 0) exactSlamTick = t;
-      if ((exactFitSim.cardMods.ventBarrierGrantsInTide ?? 0) > prevGrants) exactGrantTick = t;
+      if ((exactFitSim.cardMods.ventBarrierGrantsInTide ?? 0) > prevGrants) {
+        exactGrantTick = t;
+        exactBarrierAtGrant = exactFitSim.cardMods.ventBarrierHp;
+      }
     }
     expect(exactGrantTick).toBe(36);
-    expect(exactSlamTick).toBe(36);
+    expect(exactBarrierAtGrant).toBe(36);
+    expect(exactSlamTick).toBe(56);
     expect(exactFitSim.cardMods.ventBarrierHp).toBe(26);
   });
 
