@@ -41,7 +41,7 @@ class SpyWebGL implements GraphicsLike {
   strokePath(): this { return this; }
 }
 
-class SpyCanvas2D implements GraphicsLike {
+class SpyCanvas2D implements Omit<GraphicsLike, 'fillTriangle'> {
   readonly polys: Array<{ color: number; alpha: number; verts: Array<readonly [number, number]> }> = [];
   private fillColor = 0xffffff;
   private fillAlpha = 1;
@@ -139,7 +139,7 @@ describe('[M5-16C] tidereel returning_blade return-phase kinetic cleave wake (RE
 
     // Canvas2D emits finite polygons & matches backing+fg count
     const c2d = new SpyCanvas2D();
-    drawDeliveryProjectile(c2d, proj, true, 1, 320, { minX: 50, maxX: 490, minY: 40, maxY: 906 });
+    drawDeliveryProjectile(c2d as unknown as GraphicsLike, proj, true, 1, 320, { minX: 50, maxX: 490, minY: 40, maxY: 906 });
     expect(c2d.polys.length).toBeGreaterThan(20);
     for (const p of c2d.polys) {
       for (const [vx, vy] of p.verts) {
