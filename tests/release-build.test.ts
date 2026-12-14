@@ -5395,6 +5395,149 @@ describe('vite.config.ts build hardening & determinism', () => {
     imGameEvents.emit('prerender');
     expect([externalPreRenderCalls, imPollCalls]).toEqual([2, 1]);
 
+    // [Audit R154 B1] Destroying InputManager during MANAGER_BOOT or MANAGER_UPDATE must NOT leak PRE_RENDER/DESTROY listeners or crash/poll
+    {
+      const b1Events = new TinyEmitter();
+      let b1PollCalls = 0;
+      const b1Game = {
+        ...imGame,
+        events: b1Events,
+        scene: {
+          getScenes: () => [
+            { sys: { input: { updatePoll: () => { b1PollCalls += 1; return false; } } } },
+          ],
+        },
+      };
+      const b1Mgr = new SlimInputManager(b1Game, {
+        inputKeyboard: false,
+        inputMouse: false,
+        inputTouch: false,
+        inputActivePointers: 1,
+        inputSmoothFactor: 0,
+      });
+      let b1BootDestroyed = false;
+      (b1Mgr.events as InstanceType<typeof TinyEmitter>).once('boot', () => {
+        b1BootDestroyed = true;
+        (b1Mgr.destroy as () => void)();
+      });
+      b1Events.emit('boot');
+      expect(b1BootDestroyed).toBe(true);
+      expect(b1Events.listeners.get('prerender')?.length ?? 0).toBe(0);
+      expect(b1Events.listeners.get('destroy')?.length ?? 0).toBe(0);
+      expect(() => (b1Mgr.preRender as () => void)()).not.toThrow();
+      expect(b1PollCalls).toBe(0);
+
+      // Destroy during MANAGER_UPDATE ('update') skips scene updatePoll cleanly
+      const b1uEvents = new TinyEmitter();
+      const b1uMgr = new SlimInputManager(
+        { ...b1Game, events: b1uEvents },
+        { inputKeyboard: false, inputMouse: false, inputTouch: false, inputActivePointers: 1, inputSmoothFactor: 0 },
+      );
+      b1uEvents.emit('boot');
+      let b1UpdateDestroyed = false;
+      (b1uMgr.events as InstanceType<typeof TinyEmitter>).once('update', () => {
+        b1UpdateDestroyed = true;
+        (b1uMgr.destroy as () => void)();
+      });
+      expect(() => b1uEvents.emit('prerender')).not.toThrow();
+      expect(b1UpdateDestroyed).toBe(true);
+      expect(b1uMgr.game).toBeNull();
+      expect(b1PollCalls).toBe(0);
+
+      // Destroy inside scene[0].updatePoll() must skip scene[1].updatePoll() cleanly
+      const b1sEvents = new TinyEmitter();
+      let scene0PollCalls = 0;
+      let scene1PollCalls = 0;
+      let b1sMgr!: Record<string, unknown>;
+      b1sMgr = new SlimInputManager(
+        {
+          ...imGame,
+          events: b1sEvents,
+          scene: {
+            getScenes: () => [
+              {
+                sys: {
+                  input: {
+                    updatePoll: () => {
+                      scene0PollCalls += 1;
+                      (b1sMgr.destroy as () => void)();
+                      return false;
+                    },
+                  },
+                },
+              },
+              {
+                sys: {
+                  input: {
+                    updatePoll: () => {
+                      scene1PollCalls += 1;
+                      return false;
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        },
+        { inputKeyboard: false, inputMouse: false, inputTouch: false, inputActivePointers: 1, inputSmoothFactor: 0 },
+      );
+      b1sEvents.emit('boot');
+      expect(() => b1sEvents.emit('prerender')).not.toThrow();
+      expect([scene0PollCalls, scene1PollCalls]).toEqual([1, 0]);
+      expect(b1sMgr.game).toBeNull();
+    }
+
+    // [Audit R154 B2] If keyboard.destroy() (and even mouse.destroy()) throws during InputManager.destroy(),
+    // mouse/touch/pointer teardown, events listener removal, and ref clearing MUST still complete while preserving first error
+    {
+      const b2Events = new TinyEmitter();
+      const b2Mgr = new SlimInputManager(
+        { ...imGame, events: b2Events },
+        { inputKeyboard: true, inputMouse: true, inputTouch: true, inputActivePointers: 1, inputSmoothFactor: 0 },
+      );
+      b2Events.emit('boot');
+      let b2MgrEvtCalls = 0;
+      (b2Mgr.events as InstanceType<typeof TinyEmitter>).on('gameover', () => {
+        b2MgrEvtCalls += 1;
+      });
+      let mouseDestroyed = 0;
+      let touchDestroyed = 0;
+      let ptrsDestroyed = 0;
+      b2Mgr.keyboard = { destroy: () => { throw new Error('kb-destroy-boom'); } };
+      b2Mgr.mouse = {
+        destroy: () => {
+          mouseDestroyed += 1;
+          throw new Error('mouse-destroy-secondary-boom');
+        },
+      };
+      b2Mgr.touch = { destroy: () => { touchDestroyed += 1; } };
+      for (const ptr of b2Mgr.pointers as Array<Record<string, unknown>>) {
+        ptr.destroy = () => { ptrsDestroyed += 1; };
+      }
+      const expectedPtrCount = (b2Mgr.pointers as unknown[]).length;
+      expect(expectedPtrCount).toBeGreaterThan(0);
+      expect(() => (b2Mgr.destroy as () => void)()).toThrow('kb-destroy-boom');
+      expect(mouseDestroyed).toBe(1);
+      expect(touchDestroyed).toBe(1);
+      expect(ptrsDestroyed).toBe(expectedPtrCount);
+      (b2Mgr.events as InstanceType<typeof TinyEmitter>).emit('gameover');
+      expect(b2MgrEvtCalls).toBe(0);
+      expect(b2Events.listeners.get('prerender')?.length ?? 0).toBe(0);
+      expect(b2Events.listeners.get('destroy')?.length ?? 0).toBe(0);
+      expect(b2Mgr.game).toBeNull();
+      expect(b2Mgr.canvas).toBeNull();
+      expect(b2Mgr.scaleManager).toBeNull();
+      expect(b2Mgr.keyboard).toBeNull();
+      expect(b2Mgr.mouse).toBeNull();
+      expect(b2Mgr.touch).toBeNull();
+      expect(b2Mgr.mousePointer).toBeNull();
+      expect(b2Mgr.activePointer).toBeNull();
+      expect(b2Mgr.pointers).toEqual([]);
+      expect(b2Mgr.mousePointerContainer).toEqual([]);
+      // Subsequent destroy() call remains idempotent no-op
+      expect(() => (b2Mgr.destroy as () => void)()).not.toThrow();
+    }
+
     // 14. Round-4I: Consolidated Phaser event barrels (10 namespaces / 153 string constants replacing 163 CJS files)
     expect(Object.isFrozen(PHASER_SLIM_EVENT_BARRELS)).toBe(true);
     const barrelEntries = Object.entries(PHASER_SLIM_EVENT_BARRELS);
