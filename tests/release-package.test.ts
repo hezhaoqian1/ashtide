@@ -2219,6 +2219,18 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(blankBaselineReport.reproReport).toBeNull();
       expect(blankBaselineReport.errors.some((e) => /Invalid baselinePath/i.test(e))).toBe(true);
 
+      // 6b) [Audit R160-3b P2] Raw baselinePath hazards (control chars, reserved traversal, ADS traversal)
+      //     MUST be rejected before path.resolve() collapses them
+      for (const badRawBaseline of ['\nrelease/build-info.json\r', 'aux/../build-info.json', 'foo:ads/../build-info.json']) {
+        const badRawReport = await runReleasePipeline(fixtureRoot, {
+          ...firstArgs,
+          baselinePath: badRawBaseline,
+        });
+        expect(badRawReport.ok).toBe(false);
+        expect(badRawReport.reproReport).toBeNull();
+        expect(badRawReport.errors.some((e) => /Invalid baselinePath/i.test(e))).toBe(true);
+      }
+
       // 7) [Audit Finding #6 & P3 #1] runReleasePipeline --precompress emits .gz/.br sidecars,
       //    uses DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES when sidecars > 0, and verifies cleanly via verifyReleaseArtifact
       writeBuildSpec(800);

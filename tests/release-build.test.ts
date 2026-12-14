@@ -4670,6 +4670,163 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(r43bSm.isProcessing).toBe(false);
       (r43bSm.destroy as () => void)();
 
+      // [Audit R159 B-2 P1] processQueue() MUST add ALL pending scenes before starting any autoStart scene
+      // (matching stock Phaser 3.90 SceneManager.js:287-307,395-405), while still resetting _flushingPending on throw
+      const r159b2Events = new TinyEmitter();
+      const r159b2Sm = new SlimSceneManager({ events: r159b2Events }, [{ key: 'Root', active: true, create() {} }]);
+      r159b2Events.emit('ready');
+      let seenBatchBInA = false;
+      let batchBCreated = false;
+      r159b2Sm.isProcessing = true;
+      (r159b2Sm.add as (k: string, c: unknown, a: boolean) => unknown)(
+        'BatchA',
+        {
+          create() {
+            seenBatchBInA = Boolean((r159b2Sm.getScene as (k: string) => unknown)('BatchB'));
+            (r159b2Sm.start as (k: string) => unknown)('BatchB');
+          },
+        },
+        true,
+      );
+      (r159b2Sm.add as (k: string, c: unknown, a: boolean) => unknown)(
+        'BatchB',
+        {
+          create() {
+            batchBCreated = true;
+          },
+        },
+        false,
+      );
+      r159b2Sm.isProcessing = false;
+      (r159b2Sm.processQueue as () => void)();
+      expect(seenBatchBInA).toBe(true);
+      expect(batchBCreated).toBe(true);
+      expect(r159b2Sm._pending).toEqual([]);
+      // Verify throwing add() inside processQueue() resets _flushingPending AND clears leaked _start entries
+      // so (a) direct add(..., true) still starts immediately and (b) earlier autoStart scenes from the failed batch
+      // are NOT spuriously started/restarted by a later unrelated processQueue() (R160-2 P1)
+      let afterThrowCreated = false;
+      let leakedAutoStartCount = 0;
+      r159b2Sm.isProcessing = true;
+      (r159b2Sm.add as (k: string, c: unknown, a: boolean) => unknown)(
+        'BatchGoodBeforeThrow',
+        { create() { leakedAutoStartCount += 1; } },
+        true,
+      );
+      (r159b2Sm.add as (k: string, c: unknown, a: boolean) => unknown)('BatchA', { create() {} }, false); // duplicate throws
+      r159b2Sm.isProcessing = false;
+      expect(() => (r159b2Sm.processQueue as () => void)()).toThrow(/duplicate key/);
+      expect(r159b2Sm._start).toEqual([]);
+      expect(leakedAutoStartCount).toBe(0);
+      // Flushing a later unrelated non-autoStart pending scene must NOT spuriously start BatchGoodBeforeThrow
+      r159b2Sm.isProcessing = true;
+      (r159b2Sm.add as (k: string, c: unknown, a: boolean) => unknown)('UnrelatedPending', { create() {} }, false);
+      r159b2Sm.isProcessing = false;
+      (r159b2Sm.processQueue as () => void)();
+      expect(leakedAutoStartCount).toBe(0);
+      (r159b2Sm.add as (k: string, c: unknown, a: boolean) => unknown)(
+        'DirectAfterThrow',
+        { create() { afterThrowCreated = true; } },
+        true,
+      );
+      expect(afterThrowCreated).toBe(true);
+      (r159b2Sm.destroy as () => void)();
+
+      // [Audit R148-2 #2/#3/#4 P1] SceneManager re-entrant destroy() inside start()->SHUTDOWN, add()/bootQueue()->sys.init/BOOT, start()->START, and bootScene()/create()
+      // #2: start() on running scene where SHUTDOWN re-entrantly calls destroy() must NOT crash on sys.events.emit or pollute status to START (2)
+      {
+        const s2Events = new TinyEmitter();
+        let s2Sm!: Record<string, unknown>;
+        s2Sm = new SlimSceneManager({ events: s2Events }, [{ key: 'S2', active: true, create() {} }]);
+        s2Events.emit('ready');
+        const s2 = (s2Sm.getScene as (k: string) => MockSceneBase)('S2');
+        s2.sys.shutdown = () => {
+          (s2.sys.settings as Record<string, unknown>).status = 8; // CONST.SHUTDOWN
+          (s2Sm.destroy as () => void)();
+        };
+        s2.sys.destroy = () => {
+          (s2.sys.settings as Record<string, unknown>).status = 9; // DESTROYED
+          (s2.sys as Record<string, unknown>).events = null;
+        };
+        s2.sys.start = () => {
+          (s2.sys.settings as Record<string, unknown>).status = 2; // START
+          (s2.sys.events as { emit: (e: string) => void }).emit('start');
+        };
+        expect(() => (s2Sm.start as (k: string) => unknown)('S2')).not.toThrow();
+        expect((s2.sys.settings as Record<string, unknown>).status).toBe(9);
+      }
+
+      // #3: add() where sys.init/BOOT re-entrantly calls destroy() must destroy the unattached newly created scene (no leak!)
+      {
+        const s3Events = new TinyEmitter();
+        let s3Sm!: Record<string, unknown>;
+        s3Sm = new SlimSceneManager({ events: s3Events }, [{ key: 'S3Base', active: true, create() {} }]);
+        s3Events.emit('ready');
+        let leakedDestroyCount = 0;
+        const leakedScene = new MockSceneBase({ key: 'S3Leaked' });
+        leakedScene.sys.init = () => {
+          (leakedScene.sys.settings as Record<string, unknown>).status = 1; // INIT
+          (s3Sm.destroy as () => void)();
+        };
+        leakedScene.sys.destroy = () => {
+          leakedDestroyCount += 1;
+          (leakedScene.sys.settings as Record<string, unknown>).status = 9; // DESTROYED
+        };
+        const added = (s3Sm.add as (k: string, c: unknown, a: boolean) => unknown)('S3Leaked', leakedScene, false);
+        expect(added).toBeNull();
+        expect(leakedDestroyCount).toBe(1);
+        expect((leakedScene.sys.settings as Record<string, unknown>).status).toBe(9);
+      }
+
+      // #4: start() where START callback re-entrantly calls destroy() must NOT call scene.init() on the destroyed scene
+      {
+        const s4Events = new TinyEmitter();
+        let s4Sm!: Record<string, unknown>;
+        let initCalledAfterDestroy = false;
+        s4Sm = new SlimSceneManager({ events: s4Events }, [
+          { key: 'S4Base', active: true, create() {} },
+          {
+            key: 'S4Target',
+            active: false,
+            init() { initCalledAfterDestroy = true; },
+            create() {},
+          },
+        ]);
+        s4Events.emit('ready');
+        const s4 = (s4Sm.getScene as (k: string) => MockSceneBase)('S4Target');
+        s4.sys.start = () => {
+          (s4.sys.settings as Record<string, unknown>).status = 2; // START
+          (s4Sm.destroy as () => void)();
+        };
+        s4.sys.destroy = () => {
+          (s4.sys.settings as Record<string, unknown>).status = 9; // DESTROYED
+          (s4.sys as Record<string, unknown>).game = null;
+        };
+        expect(() => (s4Sm.start as (k: string) => unknown)('S4Target')).not.toThrow();
+        expect(initCalledAfterDestroy).toBe(false);
+        expect((s4.sys.settings as Record<string, unknown>).status).toBe(9);
+      }
+
+      // #3b: bootQueue() where pending scene's sys.init re-entrantly calls destroy() must destroy the unattached scene (no leak!)
+      {
+        const bqEvents = new TinyEmitter();
+        let bqLeakedDestroy = 0;
+        const bqScene = new MockSceneBase({ key: 'BQLeaked' });
+        let bqSm!: Record<string, unknown>;
+        bqScene.sys.init = () => {
+          (bqScene.sys.settings as Record<string, unknown>).status = 1;
+          (bqSm.destroy as () => void)();
+        };
+        bqScene.sys.destroy = () => {
+          bqLeakedDestroy += 1;
+          (bqScene.sys.settings as Record<string, unknown>).status = 9;
+        };
+        bqSm = new SlimSceneManager({ events: bqEvents }, [bqScene]);
+        bqEvents.emit('ready');
+        expect(bqLeakedDestroy).toBe(1);
+        expect(bqSm.game).toBeNull();
+      }
+
       // 4.3c: processQueue() -> add() where constructor calls destroy() must NOT call sys.init(null), insert zombie scene, or queue post-destroy adds/starts
       const r43cEvents = new TinyEmitter();
       let r43cSm!: Record<string, unknown>;
@@ -5740,7 +5897,25 @@ describe('vite.config.ts build hardening & determinism', () => {
           return { MANAGER_BOOT: 'boot', MANAGER_UPDATE: 'update', GAME_OVER: 'gameover', GAME_OUT: 'gameout', POINTERLOCK_CHANGE: 'pointerlockchange' };
         }
         if (id === 'phaser/src/core/events/index.js') return { BOOT: 'boot', PRE_RENDER: 'prerender', DESTROY: 'destroy' };
-        if (id === 'phaser/src/input/keyboard/KeyboardManager.js') return class { destroy() { imSubDestroyed += 1; } };
+        if (id === 'phaser/src/input/keyboard/KeyboardManager.js') {
+          return class {
+            manager: Record<string, unknown>;
+            target: unknown = {};
+            enabled = true;
+            constructor(manager: Record<string, unknown>) {
+              this.manager = manager;
+            }
+            destroy() {
+              // Mirrors stock Phaser 3.90 KeyboardManager.js:429:
+              // `this.manager.game.events.off(GameEvents.POST_RENDER, this.postUpdate, this);`
+              (this.manager.game as { events: InstanceType<typeof TinyEmitter> }).events.off('postrender', this.destroy, this);
+              this.target = null;
+              this.enabled = false;
+              this.manager = null as unknown as Record<string, unknown>;
+              imSubDestroyed += 1;
+            }
+          };
+        }
         if (id === 'phaser/src/input/mouse/MouseManager.js') return class { locked = true; destroy() { imSubDestroyed += 1; } };
         if (id === 'phaser/src/input/touch/TouchManager.js') return class { destroy() { imSubDestroyed += 1; } };
         if (id === 'phaser/src/input/Pointer.js') return SlimPointer;
@@ -5995,6 +6170,96 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(b2Mgr.mousePointerContainer).toEqual([]);
       // Subsequent destroy() call remains idempotent no-op
       expect(() => (b2Mgr.destroy as () => void)()).not.toThrow();
+    }
+
+    // [Audit R159 B-1 P0] InputManager.destroy() MUST keep this.game / this.canvas / this.scaleManager intact
+    // until AFTER stock KeyboardManager/MouseManager/TouchManager/Pointer destroy() finishes (stock KeyboardManager.js:429
+    // reads `this.manager.game.events.off(POST_RENDER, ...)`); null refs in finally even if a sub-manager throws
+    {
+      const b1Events = new TinyEmitter();
+      let postRenderCalls = 0;
+      const b1Game = { ...imGame, events: b1Events };
+      const b1Mgr = new SlimInputManager(b1Game, {
+        inputKeyboard: true, inputMouse: true, inputTouch: true, inputActivePointers: 1, inputSmoothFactor: 0,
+      });
+      b1Events.emit('boot');
+      const postUpdateFn = () => { postRenderCalls += 1; };
+      let sawGameCanvasScale = false;
+      let reentrantDestroyRan = false;
+      const fakeKb: {
+        manager: Record<string, unknown> | null;
+        target: unknown;
+        enabled: boolean;
+        destroy(): void;
+      } = {
+        manager: b1Mgr,
+        target: {},
+        enabled: true,
+        destroy() {
+          const mgr = this.manager!;
+          sawGameCanvasScale = mgr.game === b1Game && mgr.canvas === imCanvas && mgr.scaleManager === imGame.scale;
+          (mgr.game as { events: InstanceType<typeof TinyEmitter> }).events.off('postrender', postUpdateFn, this);
+          // Re-entrant destroy() inside keyboard.destroy() MUST be a safe no-op
+          reentrantDestroyRan = true;
+          (mgr.destroy as () => void)();
+          this.target = null;
+          this.enabled = false;
+          this.manager = null;
+        },
+      };
+      b1Events.on('postrender', postUpdateFn, fakeKb);
+      b1Mgr.keyboard = fakeKb;
+      let downstreamDestroyRan = false;
+      b1Events.once('destroy', () => { downstreamDestroyRan = true; });
+      expect(() => b1Events.emit('destroy')).not.toThrow();
+      expect([sawGameCanvasScale, reentrantDestroyRan, downstreamDestroyRan]).toEqual([true, true, true]);
+      b1Events.emit('postrender');
+      expect(postRenderCalls).toBe(0);
+      expect([b1Mgr.game, b1Mgr.canvas, b1Mgr.scaleManager, b1Mgr.keyboard]).toEqual([null, null, null, null]);
+
+      // Real stock Phaser 3.90 KeyboardManager.js + Game.runDestroy() integration test (closes @tide-core R148-1 P0)
+      const addedWinEvents: string[] = [];
+      const removedWinEvents: string[] = [];
+      const fakeWin = {
+        addEventListener: (ev: string) => { addedWinEvents.push(ev); },
+        removeEventListener: (ev: string) => { removedWinEvents.push(ev); },
+      };
+      const realKbMod = { exports: {} as unknown };
+      const realKbSandbox = createContext({
+        module: realKbMod,
+        exports: realKbMod.exports,
+        window: fakeWin,
+        require: (id: string) => {
+          if (id === '../../utils/array/Remove') return (arr: unknown[], item: unknown) => { const idx = arr.indexOf(item); if (idx > -1) arr.splice(idx, 1); return item; };
+          if (id === '../../utils/Class') return makeExtendingClass;
+          if (id === '../../core/events') return { POST_STEP: 'poststep', POST_RENDER: 'postrender', BOOT: 'boot', DESTROY: 'destroy' };
+          if (id === '../events') return { MANAGER_BOOT: 'boot', MANAGER_UPDATE: 'update' };
+          if (id === '../../input/keyboard/keys/KeyCodes') return { SPACE: 32 };
+          if (id === '../../utils/NOOP') return () => {};
+          throw new Error(`Unexpected real KeyboardManager.js require: ${id}`);
+        },
+      });
+      runInContext(
+        readFileSync(resolve(CONFIG_ROOT, 'node_modules/phaser/src/input/keyboard/KeyboardManager.js'), 'utf8'),
+        realKbSandbox,
+      );
+      const RealKeyboardManager = realKbMod.exports as new (m: unknown) => Record<string, unknown>;
+      const rkEvents = new TinyEmitter();
+      const rkGame = { ...imGame, events: rkEvents };
+      const rkMgr = new SlimInputManager(rkGame, {
+        inputKeyboard: true, inputKeyboardCapture: [32], inputMouse: false, inputTouch: false, inputActivePointers: 1, inputSmoothFactor: 0,
+      });
+      const realKb = new RealKeyboardManager(rkMgr);
+      rkMgr.keyboard = realKb;
+      rkEvents.emit('boot');
+      expect(addedWinEvents).toEqual(['keydown', 'keyup']);
+      let downstreamRendererDestroyed = 0;
+      rkEvents.once('destroy', () => { downstreamRendererDestroyed += 1; });
+      expect(() => rkEvents.emit('destroy')).not.toThrow();
+      expect(downstreamRendererDestroyed).toBe(1);
+      expect(removedWinEvents).toEqual(['keydown', 'keyup']);
+      expect([realKb.target, realKb.enabled, realKb.manager]).toEqual([null, false, null]);
+      expect([rkMgr.game, rkMgr.canvas, rkMgr.scaleManager, rkMgr.keyboard]).toEqual([null, null, null, null]);
     }
 
     // 14. Round-4I: Consolidated Phaser event barrels (10 namespaces / 153 string constants replacing 163 CJS files)
