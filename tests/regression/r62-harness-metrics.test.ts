@@ -24,6 +24,7 @@ import {
 import {
   computeHeapSummary,
   computePercentiles,
+  evaluateDifficultyGate,
   validateCoreSingleRunProvenance,
   validateRunProvenance,
 } from '../../tools/playtest/stats.ts';
@@ -4884,14 +4885,8 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
           startTide: number,
           finalTide: number,
           rafCount: number,
-        ): PlaytestRunReport => ({
-          ...reportT1,
-          environment: {
-            ...reportT1.environment,
-            startTide,
-            unlockAllCards: true,
-          },
-          gameplay: {
+        ): PlaytestRunReport => {
+          const nextGameplay: PlaytestRunReport['gameplay'] = {
             ...reportT1.gameplay,
             startTide,
             requestedStartTide: startTide,
@@ -4901,21 +4896,39 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
               ...entry,
               tide: finalTide,
             })),
-          },
-          performance: {
-            ...reportT1.performance,
-            rafDtMs: { ...reportT1.performance.rafDtMs, count: rafCount },
-            combatRafDtMs: {
-              ...reportT1.performance.combatRafDtMs,
-              count: Math.min(reportT1.performance.combatRafDtMs.count, rafCount),
-            },
-            perfByTide: { [String(finalTide)]: tide1PerfSlice },
-            cdpHeapTimeline: (reportT1.performance.cdpHeapTimeline ?? []).map((pt, idx) => ({
-              ...pt,
-              tide: idx === 0 ? startTide : finalTide,
+            bossEncounters: reportT1.gameplay.bossEncounters.map((enc) => ({
+              ...enc,
+              tide: Math.max(startTide, Math.min(finalTide, enc.tide)),
             })),
-          },
-        });
+            deathContext:
+              reportT1.gameplay.deathContext !== null
+                ? { ...reportT1.gameplay.deathContext, tide: finalTide }
+                : null,
+          };
+          return {
+            ...reportT1,
+            environment: {
+              ...reportT1.environment,
+              startTide,
+              unlockAllCards: true,
+            },
+            gameplay: nextGameplay,
+            difficultyGate: evaluateDifficultyGate(nextGameplay, reportT1.mode),
+            performance: {
+              ...reportT1.performance,
+              rafDtMs: { ...reportT1.performance.rafDtMs, count: rafCount },
+              combatRafDtMs: {
+                ...reportT1.performance.combatRafDtMs,
+                count: Math.min(reportT1.performance.combatRafDtMs.count, rafCount),
+              },
+              perfByTide: { [String(finalTide)]: tide1PerfSlice },
+              cdpHeapTimeline: (reportT1.performance.cdpHeapTimeline ?? []).map((pt, idx) => ({
+                ...pt,
+                tide: idx === 0 ? startTide : finalTide,
+              })),
+            },
+          };
+        };
 
         // --start-tide=10 Tide-10 defeat & --start-tide=20 Tide-20 ending pass at measuredFrames - 1 and reject measuredFrames - 2
         for (const sameTide of [10, 20]) {

@@ -263,12 +263,20 @@ function makeSampleRunReport(overrides?: {
   const derivedThrottleTierFrames: readonly [number, number, number, number] =
     overrides?.gameplay?.throttleTierFrames ??
     (combatFrames === 28000 ? [4000, 18000, 5000, 1000] : [0, combatFrames, 0, 0]);
+  const defaultOutcome = overrides?.gameplay?.outcome ?? 'victory';
   const defaultStartTide =
     typeof overrides?.gameplay?.startTide === 'number' &&
     Number.isSafeInteger(overrides.gameplay.startTide) &&
     overrides.gameplay.startTide >= 2
       ? overrides.gameplay.startTide
       : 1;
+  const defaultRequestedStartTide =
+    typeof overrides?.gameplay?.requestedStartTide === 'number' &&
+    Number.isSafeInteger(overrides.gameplay.requestedStartTide) &&
+    overrides.gameplay.requestedStartTide >= 2
+      ? overrides.gameplay.requestedStartTide
+      : 1;
+  const effectiveDefaultStartTide = Math.max(defaultStartTide, defaultRequestedStartTide);
   const defaultFinalTide =
     typeof overrides?.gameplay?.finalTide === 'number' &&
     Number.isSafeInteger(overrides.gameplay.finalTide) &&
@@ -282,6 +290,67 @@ function makeSampleRunReport(overrides?: {
     overrides.gameplay.finalTick >= 0
       ? overrides.gameplay.finalTick
       : 32000;
+  const candidateBossTide = Math.ceil(effectiveDefaultStartTide / 5) * 5;
+  const defaultBossTide =
+    mode === 'normal' && candidateBossTide <= defaultFinalTide ? candidateBossTide : null;
+  const defaultBossEncounters: PlaytestRunReport['gameplay']['bossEncounters'] =
+    defaultBossTide !== null
+      ? [
+          defaultOutcome === 'defeat' && defaultBossTide === defaultFinalTide
+            ? {
+                tide: defaultBossTide,
+                displayName: '铁脊执潮者',
+                firstSeenTick: Math.min(6100, defaultFinalTick),
+                defeatedTick: null,
+                defeated: false,
+                minHpRatio: 0.4,
+                maxFormSeen: 3,
+              }
+            : {
+                tide: defaultBossTide,
+                displayName: '铁脊执潮者',
+                firstSeenTick: Math.min(6100, defaultFinalTick),
+                defeatedTick: Math.min(7200, defaultFinalTick),
+                defeated: true,
+                minHpRatio: 0,
+                maxFormSeen: 3,
+              },
+        ]
+      : [];
+  const resolvedBossEncounters = Array.isArray(overrides?.gameplay?.bossEncounters)
+    ? overrides.gameplay.bossEncounters
+    : defaultBossEncounters;
+  const defaultBossEncountered = resolvedBossEncounters.length > 0;
+  const defaultBossDisplayName =
+    resolvedBossEncounters.length > 0
+      ? (resolvedBossEncounters[resolvedBossEncounters.length - 1]?.displayName ?? '铁脊执潮者')
+      : null;
+  const defaultDeathContext: PlaytestRunReport['gameplay']['deathContext'] =
+    defaultOutcome === 'defeat'
+      ? {
+          tick: defaultFinalTick,
+          tide: defaultFinalTide,
+          turretOverheated: false,
+          turretHeatRatio: 0.62,
+          throttleTier: 1,
+          activeAsherCount: 4,
+          reserveCount: 2,
+          activeByKind: { 'ash-dragger': 4 },
+          nearDefenseLineTop5: [
+            {
+              kind: 'ash-dragger',
+              simX: 270,
+              simY: 810,
+              hp: 24,
+              shield: 0,
+            },
+          ],
+          bossAlive: false,
+          bossDisplayName: null,
+          bossFormIndex: 0,
+          bossHpRatio: null,
+        }
+      : null;
   const defaultKills =
     typeof overrides?.gameplay?.kills === 'number' &&
     Number.isSafeInteger(overrides.gameplay.kills) &&
@@ -363,20 +432,10 @@ function makeSampleRunReport(overrides?: {
             },
           ]
         : [],
-    bossEncountered: true,
-    bossDisplayName: '铁脊执潮者',
-    bossEncounters: [
-      {
-        tide: 5,
-        displayName: '铁脊执潮者',
-        firstSeenTick: 6100,
-        defeatedTick: 7200,
-        defeated: true,
-        minHpRatio: 0,
-        maxFormSeen: 3,
-      },
-    ],
-    deathContext: null,
+    bossEncountered: defaultBossEncountered,
+    bossDisplayName: defaultBossDisplayName,
+    bossEncounters: defaultBossEncounters,
+    deathContext: defaultDeathContext,
     damageOverlapsPeak: 0,
     consoleErrorCount: 0,
     metaLoadStatus: 'ok',
