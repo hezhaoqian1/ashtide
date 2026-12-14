@@ -228,6 +228,8 @@ export const TURRET_FEEL_SAFETY_CAPS = /*#__PURE__*/ Object.freeze({
 const TWO_PI = Math.PI * 2;
 const GOLDEN_RATIO_CONJUGATE = 0.6180339887498949;
 const MORTAR_RETICLE_PULSE_HZ = 1.45;
+const MORTAR_TERMINAL_PROGRESS_START = 0.7;
+const MORTAR_TERMINAL_PROGRESS_SPAN = 0.3;
 // 4-fold tooth-pass frequency = 4 * spinRateRadPerMs * 1000 / TWO_PI (< 3.0 Hz WCAG 2.1 SC 2.3.1):
 // outbound: 0.0030 rad/ms -> 1.91 Hz; hot (hover/return): 0.0044 rad/ms -> 2.80 Hz
 const BLADE_OUTBOUND_SPIN_RAD_PER_MS = 0.003;
@@ -356,6 +358,10 @@ const LANCE_CORE_GOLD_FLASH = 0xfffbeb;
 
 const MORTAR_RETICLE_STEADY = 0xf5a646;
 const MORTAR_RETICLE_FLASH = 0xfde047;
+// [M5-15] Incandescent lock-on terminal gold-white ramp (progress in (0.70, 1.0]):
+// Strictly channel-wise monotonic vs MORTAR_RETICLE_* and steady <= flash (0 float & 0 8-bit inversions across 101 Flash steps).
+const MORTAR_TERMINAL_STEADY = 0xffcf5c;
+const MORTAR_TERMINAL_FLASH = 0xfff099;
 
 const BLADE_OUTBOUND_STEADY = 0x82bedc;
 const BLADE_OUTBOUND_FLASH = 0xbae6fd;
@@ -401,11 +407,88 @@ function buildJaggedRingTable(segs: number): Float32Array {
   return table;
 }
 
+function buildMuzzleArcStripTable(
+  segments: number,
+  startPhi: number,
+  endPhi: number,
+  rInFn: (u: number) => number,
+  rOutFn: (u: number) => number,
+): Float32Array {
+  const count = segments + 1;
+  const table = new Float32Array(count * 4);
+  for (let i = 0; i < count; i += 1) {
+    const u = i / segments;
+    const phi = startPhi + (endPhi - startPhi) * u;
+    const off = i * 4;
+    table[off] = Math.cos(phi);
+    table[off + 1] = Math.sin(phi);
+    table[off + 2] = rInFn(u);
+    table[off + 3] = rOutFn(u);
+  }
+  return table;
+}
+
 const UNIT_CIRCLE_8 = buildUnitCircleTable(8);
+const UNIT_CIRCLE_10 = buildUnitCircleTable(10);
 const UNIT_CIRCLE_12 = buildUnitCircleTable(12);
 const UNIT_CIRCLE_16 = buildUnitCircleTable(16);
 const UNIT_CIRCLE_20 = buildUnitCircleTable(20);
 const BURN_JAGGED_RING_16 = buildJaggedRingTable(16);
+
+// Precomputed zero-GC geometry LUTs for 6-turret bespoke muzzle flash silhouettes.
+// Each arc strip table packs 4 floats per sample: [cos(phi), sin(phi), rIn, rOut].
+// delayed_mortar (cinderlob): thick cupped upward crescent (r in [7.0, 13.6]) + detached outer propellant halo ring (r in [16.2, 18.8]).
+const MORTAR_CRESCENT_OUTER_LUT = buildMuzzleArcStripTable(
+  6,
+  -1.2,
+  1.2,
+  (u) => 13.6 - 6.6 * (0.2 + 0.8 * Math.cos((u - 0.5) * Math.PI)),
+  () => 13.6,
+);
+const MORTAR_HALO_OUTER_LUT = buildMuzzleArcStripTable(
+  8,
+  -1.52,
+  1.52,
+  () => 16.2,
+  () => 18.8,
+);
+const MORTAR_CRESCENT_CORE_LUT = buildMuzzleArcStripTable(
+  6,
+  -0.95,
+  0.95,
+  (u) => 12.2 - 3.8 * (0.25 + 0.75 * Math.cos((u - 0.5) * Math.PI)),
+  () => 12.2,
+);
+
+// returning_blade (tidereel): asymmetric swept twin rotary launch arcs with strict 0.28 rad angular gap (-0.78 < -0.50).
+const BLADE_PRIMARY_OUTER_LUT = buildMuzzleArcStripTable(
+  7,
+  -0.5,
+  1.25,
+  (u) => 13.5 + 8.0 * u - (1.0 + 5.2 * Math.sin(u * Math.PI)),
+  (u) => 13.5 + 8.0 * u,
+);
+const BLADE_SECONDARY_OUTER_LUT = buildMuzzleArcStripTable(
+  5,
+  -1.58,
+  -0.78,
+  (u) => 10.5 + 3.7 * u - (0.9 + 3.2 * Math.sin(u * Math.PI)),
+  (u) => 10.5 + 3.7 * u,
+);
+const BLADE_PRIMARY_CORE_LUT = buildMuzzleArcStripTable(
+  6,
+  -0.32,
+  1.08,
+  (u) => 14.3 + 6.4 * u - (0.7 + 2.4 * Math.sin(u * Math.PI)),
+  (u) => 14.3 + 6.4 * u,
+);
+const BLADE_SECONDARY_CORE_LUT = buildMuzzleArcStripTable(
+  4,
+  -1.42,
+  -0.92,
+  (u) => 11.0 + 2.6 * u - (0.6 + 1.4 * Math.sin(u * Math.PI)),
+  (u) => 11.0 + 2.6 * u,
+);
 
 const LANCE_RING_OFFSETS = [16, 24.5, 33] as const;
 const LANCE_RING_HALF_WS = [7.0, 5.8, 4.6] as const;
@@ -647,6 +730,9 @@ function resolveMortarProgress(proj: DeliveryProjectileSnapshot): number {
 // A triangle (3 verts) clipped against 4 half-planes produces at most 7 vertices = 14 floats (<= 16).
 const CLIP_TRI_BUF_A = new Float64Array(16);
 const CLIP_TRI_BUF_B = new Float64Array(16);
+// Preallocated convex polygon clip buffers for Canvas2D muzzle disks (10 verts -> <= 14 verts = 28 floats <= 32).
+const MUZZLE_CLIP_BUF_A = new Float64Array(32);
+const MUZZLE_CLIP_BUF_B = new Float64Array(32);
 // Preallocated convex polygon fan scratch (up to 20 verts = 40 floats) for direct WebGL fast-batch disks.
 const POLY_FAN_SCRATCH = new Float64Array(40);
 // Preallocated scratch for 4 sawblade teeth (4 * 6 = 24 floats: x0, y0, xTip, yTip, xBack, yBack).
@@ -2093,6 +2179,7 @@ export function drawDeliveryProjectile(
   reticleClipBounds?: TurretClipBounds,
   reducedMotion = false,
   passMode: DeliveryProjectilePassMode = 'both',
+  scatterForegroundSubpass: 'all' | 'glow' | 'core' = 'all',
 ): void {
   if (
     !isUsableTurretGraphics(g) ||
@@ -2152,6 +2239,8 @@ export function drawDeliveryProjectile(
 
   const drawBacking = passMode !== 'foreground';
   const drawForeground = passMode !== 'backing';
+  const drawScatterGlow = scatterForegroundSubpass !== 'core';
+  const drawScatterCore = scatterForegroundSubpass !== 'glow';
 
   try {
     const px = finiteOr(proj.x, 0);
@@ -2160,6 +2249,9 @@ export function drawDeliveryProjectile(
     const vy = finiteOr(proj.vy, -1);
     const radius = clamp(finiteOr(proj.radius, 5), 2, MAX_DELIVERY_VISUAL_RADIUS);
     const delivery = resolveProjectileDelivery(proj);
+    if (passMode === 'foreground' && scatterForegroundSubpass === 'core' && delivery !== 'breach_scatter') {
+      return;
+    }
     const effFlash = quantizeTurretFlash(effectiveFlash(flashVisible, flashIntensity));
     const timeSec = sanitizeTurretVisualTimeSec(timeMs);
     const isRedline = Boolean(proj.inRedline);
@@ -2457,27 +2549,32 @@ export function drawDeliveryProjectile(
           const coreColor = lerpColorHex(SCATTER_CORE_STEADY, SCATTER_CORE_FLASH, effFlash);
           const coreAlpha = lerp(0.96, 1.0, effFlash);
 
-          // Pass 2: Short wide hot buckshot fan wake + jagged tungsten-cyan diamond (1.52px obsidian rim) + trailing splinters
-          setPendingFillStyle(glowColor, glowAlpha);
-          emitTriangle(g, fanAx, fanAy, fanBx, fanBy, fanCx, fanCy);
-          // Jagged primary buckshot diamond shard (exact -0.32px edge-normal inset inside unchanged Pass-1 backing)
-          const fgDiamFront = diamFront - SCATTER_DIAMOND_FG_FRONT_INSET_PX;
-          const fgDiamBack = diamBack - SCATTER_DIAMOND_FG_BACK_INSET_PX;
-          const fgDiamHalfW = diamHalfW - SCATTER_DIAMOND_FG_LATERAL_INSET_PX;
-          setPendingFillStyle(coreColor, coreAlpha);
-          fillQuad(
-            g,
-            px + dirX * fgDiamFront,
-            py + dirY * fgDiamFront,
-            px - dirX * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX + perpX * fgDiamHalfW,
-            py - dirY * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX + perpY * fgDiamHalfW,
-            px - dirX * fgDiamBack,
-            py - dirY * fgDiamBack,
-            px - dirX * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX - perpX * fgDiamHalfW,
-            py - dirY * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX - perpY * fgDiamHalfW,
-          );
+          // Preserve exact single-call triangle order [fan, diamond, splinters] when scatterForegroundSubpass === 'all',
+          // while allowing multi-pellet callers to emit all 'glow' (fan+splinters) strictly before all 'core' (cyan diamonds).
+          if (drawScatterGlow) {
+            setPendingFillStyle(glowColor, glowAlpha);
+            emitTriangle(g, fanAx, fanAy, fanBx, fanBy, fanCx, fanCy);
+          }
+          if (drawScatterCore) {
+            // Jagged primary tungsten-cyan diamond shard (exact -0.32px edge-normal inset inside unchanged Pass-1 backing)
+            const fgDiamFront = diamFront - SCATTER_DIAMOND_FG_FRONT_INSET_PX;
+            const fgDiamBack = diamBack - SCATTER_DIAMOND_FG_BACK_INSET_PX;
+            const fgDiamHalfW = diamHalfW - SCATTER_DIAMOND_FG_LATERAL_INSET_PX;
+            setPendingFillStyle(coreColor, coreAlpha);
+            fillQuad(
+              g,
+              px + dirX * fgDiamFront,
+              py + dirY * fgDiamFront,
+              px - dirX * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX + perpX * fgDiamHalfW,
+              py - dirY * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX + perpY * fgDiamHalfW,
+              px - dirX * fgDiamBack,
+              py - dirY * fgDiamBack,
+              px - dirX * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX - perpX * fgDiamHalfW,
+              py - dirY * SCATTER_DIAMOND_FG_SIDE_AXIAL_SHIFT_PX - perpY * fgDiamHalfW,
+            );
+          }
           // Two staggered trailing hot slag splinters (gated identically to Pass-1 backing)
-          if (showS1 || showS2) {
+          if (drawScatterGlow && (showS1 || showS2)) {
             setPendingFillStyle(glowColor, glowAlpha);
             if (showS1) {
               emitTriangle(g, s1Ax, s1Ay, s1Bx, s1By, s1Cx, s1Cy);
@@ -2633,6 +2730,11 @@ export function drawDeliveryProjectile(
       case 'delayed_mortar': {
         // 余烬: ground impact reticle showing exact blastRadius + parabolic arcing mortar shell
         const progress = resolveMortarProgress(proj);
+        const terminalT =
+          progress > MORTAR_TERMINAL_PROGRESS_START
+            ? clamp01((progress - MORTAR_TERMINAL_PROGRESS_START) / MORTAR_TERMINAL_PROGRESS_SPAN)
+            : 0;
+        const innerRingW = 2.0 + terminalT;
         const blastR = clamp(
           finiteOr(proj.blastRadius, Math.max(radius * 3, 52)),
           12,
@@ -2644,6 +2746,14 @@ export function drawDeliveryProjectile(
         const reticleColor = drawForeground
           ? lerpColorHex(MORTAR_RETICLE_STEADY, MORTAR_RETICLE_FLASH, effFlash)
           : MORTAR_RETICLE_STEADY;
+        const terminalColor =
+          drawForeground && terminalT > 0
+            ? lerpColorHex(
+                reticleColor,
+                lerpColorHex(MORTAR_TERMINAL_STEADY, MORTAR_TERMINAL_FLASH, effFlash),
+                terminalT,
+              )
+            : reticleColor;
 
         // 1. Ground impact blastRadius reticle (precomputed polygon segments, ZERO arc/strokeCircle)
         // Optional reticleClipBounds keeps the ground reticle strictly inside the combat highway while
@@ -2678,7 +2788,7 @@ export function drawDeliveryProjectile(
             // Pass 1: Batched 0x0d1015 dark backing underneath ground impact reticle rings & cardinal ticks
             setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
             fillPolyRing(g, targetX, targetY, blastR, 2.8 + GROUND_CUE_BACKING_PAD_PX, UNIT_CIRCLE_20, 2);
-            fillPolyRing(g, targetX, targetY, countdownR, 2.0 + GROUND_CUE_BACKING_PAD_PX, UNIT_CIRCLE_16, 1);
+            fillPolyRing(g, targetX, targetY, countdownR, innerRingW + GROUND_CUE_BACKING_PAD_PX, UNIT_CIRCLE_16, 1);
             fillThickLineStyled(g, targetX + tickIn, targetY, targetX + tickOut, targetY, 2.2 + GROUND_CUE_BACKING_PAD_PX);
             fillThickLineStyled(g, targetX - tickIn, targetY, targetX - tickOut, targetY, 2.2 + GROUND_CUE_BACKING_PAD_PX);
             fillThickLineStyled(g, targetX, targetY + tickIn, targetX, targetY + tickOut, 2.2 + GROUND_CUE_BACKING_PAD_PX);
@@ -2702,8 +2812,8 @@ export function drawDeliveryProjectile(
             fillThickLineStyled(g, targetX, targetY - tickIn, targetX, targetY - tickOut, 2.2);
 
             // Shrinking fuse-countdown inner ring converging toward detonation center
-            setPendingFillStyle(reticleColor, innerReticleAlpha);
-            fillPolyRing(g, targetX, targetY, countdownR, 2.0, UNIT_CIRCLE_16, 1);
+            setPendingFillStyle(terminalColor, innerReticleAlpha);
+            fillPolyRing(g, targetX, targetY, countdownR, innerRingW, UNIT_CIRCLE_16, 1);
           }
         }
 
@@ -2754,7 +2864,7 @@ export function drawDeliveryProjectile(
           setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
           fillPolyDisk(g, warheadX, warheadY, shellR * 0.66, UNIT_CIRCLE_8);
           // Glowing incandescent incendiary warhead cap
-          setPendingFillStyle(reticleColor, clamp(0.84 + 0.14 * effFlash, 0.84, 0.98));
+          setPendingFillStyle(terminalColor, clamp(0.84 + 0.14 * effFlash, 0.84, 0.98));
           fillPolyDisk(g, warheadX, warheadY, shellR * 0.5, UNIT_CIRCLE_8);
         }
         break;
@@ -3186,10 +3296,7 @@ export function drawBurnZone(
   }
 }
 
-const UNIT_CIRCLE_10 = buildUnitCircleTable(10);
-
-// Precomputed zero-GC geometry LUTs for 6-turret bespoke muzzle flash silhouettes.
-// Each arc strip table packs 4 floats per sample: [cos(phi), sin(phi), rIn, rOut].
+// Scalar constants for 6-turret bespoke muzzle flash silhouettes (precomputed LUTs & scratch buffers hoisted above drawDeliveryProjectile).
 const SCATTER_PETAL_RAD = (22 * Math.PI) / 180;
 const SCATTER_PETAL_COS = Math.cos(SCATTER_PETAL_RAD);
 const SCATTER_PETAL_SIN = Math.sin(SCATTER_PETAL_RAD);
@@ -3201,84 +3308,6 @@ const MUZZLE_CORE_NORMAL_HEX = 0xffffff;
 const MUZZLE_CORE_REDLINE_HEX = 0xfde047;
 const MUZZLE_EMBER_NORMAL_HEX = 0xd99226;
 const MUZZLE_EMBER_REDLINE_HEX = 0xe87a38;
-
-function buildMuzzleArcStripTable(
-  segments: number,
-  startPhi: number,
-  endPhi: number,
-  rInFn: (u: number) => number,
-  rOutFn: (u: number) => number,
-): Float32Array {
-  const count = segments + 1;
-  const table = new Float32Array(count * 4);
-  for (let i = 0; i < count; i += 1) {
-    const u = i / segments;
-    const phi = startPhi + (endPhi - startPhi) * u;
-    const off = i * 4;
-    table[off] = Math.cos(phi);
-    table[off + 1] = Math.sin(phi);
-    table[off + 2] = rInFn(u);
-    table[off + 3] = rOutFn(u);
-  }
-  return table;
-}
-
-// delayed_mortar (cinderlob): thick cupped upward crescent (r in [7.0, 13.6]) + detached outer propellant halo ring (r in [16.2, 18.8]).
-const MORTAR_CRESCENT_OUTER_LUT = buildMuzzleArcStripTable(
-  6,
-  -1.2,
-  1.2,
-  (u) => 13.6 - 6.6 * (0.2 + 0.8 * Math.cos((u - 0.5) * Math.PI)),
-  () => 13.6,
-);
-const MORTAR_HALO_OUTER_LUT = buildMuzzleArcStripTable(
-  8,
-  -1.52,
-  1.52,
-  () => 16.2,
-  () => 18.8,
-);
-const MORTAR_CRESCENT_CORE_LUT = buildMuzzleArcStripTable(
-  6,
-  -0.95,
-  0.95,
-  (u) => 12.2 - 3.8 * (0.25 + 0.75 * Math.cos((u - 0.5) * Math.PI)),
-  () => 12.2,
-);
-
-// returning_blade (tidereel): asymmetric swept twin rotary launch arcs with strict 0.28 rad angular gap (-0.78 < -0.50).
-const BLADE_PRIMARY_OUTER_LUT = buildMuzzleArcStripTable(
-  7,
-  -0.5,
-  1.25,
-  (u) => 13.5 + 8.0 * u - (1.0 + 5.2 * Math.sin(u * Math.PI)),
-  (u) => 13.5 + 8.0 * u,
-);
-const BLADE_SECONDARY_OUTER_LUT = buildMuzzleArcStripTable(
-  5,
-  -1.58,
-  -0.78,
-  (u) => 10.5 + 3.7 * u - (0.9 + 3.2 * Math.sin(u * Math.PI)),
-  (u) => 10.5 + 3.7 * u,
-);
-const BLADE_PRIMARY_CORE_LUT = buildMuzzleArcStripTable(
-  6,
-  -0.32,
-  1.08,
-  (u) => 14.3 + 6.4 * u - (0.7 + 2.4 * Math.sin(u * Math.PI)),
-  (u) => 14.3 + 6.4 * u,
-);
-const BLADE_SECONDARY_CORE_LUT = buildMuzzleArcStripTable(
-  4,
-  -1.42,
-  -0.92,
-  (u) => 11.0 + 2.6 * u - (0.6 + 1.4 * Math.sin(u * Math.PI)),
-  (u) => 11.0 + 2.6 * u,
-);
-
-// Preallocated convex polygon clip buffers for Canvas2D muzzle disks (10 verts -> <= 14 verts = 28 floats <= 32).
-const MUZZLE_CLIP_BUF_A = new Float64Array(32);
-const MUZZLE_CLIP_BUF_B = new Float64Array(32);
 
 /**
  * Returns the axial distance (px from turret pivot) to each canonical turret's rendered barrel tip,

@@ -1672,7 +1672,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.04 : 0.03;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.18 : -0.24;
+            score += profile === 'ace' ? -0.26 : -0.24;
             break;
           case 'breach_scatter':
             score -= 0.05;

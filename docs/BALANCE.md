@@ -1652,6 +1652,29 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > > 3. **360 局标准 CLI 技能梯度（`node tools/balance/sim.ts --runs=360 --seed=20261129`，6/6 严格单调）**：
 > >    - `novice`: **`19.7%`**（`c76e530e`，`#01` 胜率 `7.1%`）< `tactical`: **`53.6%`**（`0e2ae7cb`，`#01` 挑中胜率 `64.5% → 59.7%`）< `ace`: **`83.6%`**（`885503bd`，**`#01` 挑中胜率从异常必选 `96.8%` 回落至健康 `88.9%` (`-7.9pp`)**，6 炮极差维持紧凑 **`16.7pp`** [`75.0%..91.7%`]：`ridgebreaker 88.3% / ashrain 75.0% / cinderlob 81.7% / mawbore 91.7% / ashlance 80.0% / tidereel 85.0%`）。
 >
+> ---
+>
+> ## 五十四、Commit 6U（闭环独立只读 `R69-1..5` 全部 5 项缺陷：`#04`/`#15`/`#02` 实机机制校准 + 同步 `#611 Core Slice Y` / `#619 Core Slice Z` 闭环 `R67-1`/`R69-1`/`R67-6` + `#41` 安全区回本比守卫 + `SEED=20261218` 10 卡 `ace` 消融）
+>
+> > **背景**：独立只读 `R69` 四类严审（`b3c9d9ec`，零重叠）经 60Hz `stepSim` 现场证真 5 项全新缺陷（`R69-1..5`）；核心组已于 `#611 Core Slice Y R2@ef63adfb` 合主闭环我方 `R67-1 [P1]`（`#45 灰疫传裂` 12/12 全状态源一击必杀顺序），并已于 `#619 Core Slice Z@e73e8116`（`github/main@ef219988`）合主彻底闭环我方 `R69-1 [P1]`（`#50` `curBar<maxBar` + 21 帧宽限重置，`cardsExpansion.ts:6208,:6278,:6317-6327`）与 `R67-6 [P2]`（`#23` `tuningDamageBonus`）。本提交基于 `github/main@ef219988`，严守不碰姐妹组文件红线（且严格守住 `audit-core-tactile.test.ts:703-704` `0.70s / 0.68x` 与 `ashlings-expansion.test.ts` Suite 31 `cs + kv = 3.0 + 5.8 = 8.8 < 9.0` 契约），严格先红后绿（`RED_6U_EXIT=1` → `92/92 PASS`），一次性闭环全部 `R69-1..5`：
+> > 1. **`R69-2 [P1]` `#04 熔芯泄爆` 单卡收口与硬上限（`src/data/cards.ts:103-137`, `tools/balance/validate.ts:2106-2112`）**：
+> >    - 将 `damage: 232 → 220`（对 `slag-aegis` `0.78` 减伤 155 护盾折后仍达 **`159.94 > 155`**、对 `slag-carapace` `0.62` 减伤 155 护盾达 **`172.26 > 155`** 一发破盾）、`extraLockSec: 0.55 → 0.90`（`tidereel` 60Hz 周期 `3.250s → 3.600s`，单卡周期 AoE DPS 从异常 `71.38` 收敛至健康 **`61.11 <= 64`**，叠 2×/5× 供弹伺服亦降至 `61.68 / 62.56 <= 72`；`src/data/cardsExpansion.ts:128` 悬停文案自动同步）；
+> >    - 将 `validate.ts:2108` 单卡 `overheat_blast` 3 档 25% 解锁周期 AoE DPS 硬门禁从 `<= 72` 收紧至 **`<= 64`**（旧 `232/0.55` `71.38` 立即硬报错）。
+> > 2. **`R69-3 [P1]` `#15 受创反倾` 僵直校准与单弹折裂诚实文案硬守卫（`src/data/cards.ts:474-506`, `tools/balance/validate.ts:893-898,:2248-2263`）**：
+> >    - 保留 `heatRefundOnHit: 3.0`、`counterCooldownSec: 0.70`、`counterDamageMultiplier: 0.68`（零破坏 Suite 31 与 `audit-core-tactile`），将 `fireStaggerSec` 从 `0.36 → 0.28`（削减 `-22.2%` 常规停顿僵直，同时守住 2 卡 `mawbore #08+#15` `53.3% < 80%` 与 `novice <= 22%` 平衡红线）；
+> >    - 修正 `ruleChangeSummary` 误导性「含折裂」措辞为 **`单弹折裂降伤而不分叉`**（精准控制在 `158` 字 `[135, 160]` UI 预算内），在 `validate.ts:893` 将 `fireStaggerSec` 下界对齐至 `>= 0.25` 并在 `:2248-2263` 新增 `hit_triggered_counter_salvo` 折裂文案诚实硬报错守卫（含 `typeof summaryText === 'string'` 非崩溃加固）。
+> > 3. **`R69-4 [P2]` `#02 杀烬急冷` 散热税与破盈校准（`src/data/cards.ts:38-69`, `tests/balance-sim.test.ts:2942`）**：
+> >    - 保持 `heatRefund: 5.8`（严守 Suite 31 `3.0 + 5.8 = 8.8 < 9.0`）与 `overheatLockCutSec: 0.15 / maxLockCutRatio: 0.50`，将 `passiveCoolMultiplier: 0.66 → 0.71`、`maxHeatRefundPerSec: 10.5 → 9.2`（全 6 炮击杀破盈降至 `1.01–1.15 杀/秒`、执潮者断杀期续航回升，且 6/6 炮严格低于 1 档毛产热、`#21+#02` `cinderlob` 摆脱无限续航 `Inf → 422.4s`、`#26+#02` 回落至 `1.097x/1.095x`）；同步将 `balance-sim.test.ts:2942` 30 幼体爆发测例 `heatPerShot` 由 `80 → 75` 以匹配 `9.2/s` 漏桶下 `novice 70%` 开火阈值并保留精确 `30/30` 限流断言。
+> > 4. **`R69-1 [P1]`（`#619 Core Slice Z` 同步）与 `R69-5 [P2]` 校验守卫 + `sim.ts` AI 对齐（`tools/balance/validate.ts:10567-10615,:10802-10859`, `tools/balance/sim.ts:1675`, `docs/CODEX.md:110`）**：
+> >    - 同步 `#619 Core Slice Z`（`src/sim/cardsExpansion.ts:6208,:6278,:6317-6327`）对 `#16`/`#36` 的完整让行与 21 帧宽限重置，`cross-card bulwark-autovent+hold-fire:` 精准仅监测尚未让行的 `#14` 与 `#25`（零过期 `#16/#36` 假阳性），`copy implies opt-in` 行号同步至 `src/sim/cardsExpansion.ts:6278`；
+> >    - 新增 `#41 硝灰爆燃潮`（`volatile_ashfall_tide`）T3–T20 安全区爆伤回本比守卫（`> 3.5x` 1 目标告警、`> 8.0x` 硬报错，精准捕获实盘 `4.20x` 1 目标 / `12.59x` 3 目标）；60 卡全量 CLI **`0 errors / 104 warnings`**（较 Commit 6T `103` 条精准净增 `#41` 1 条真实监测）；
+> >    - 同步修正 `sim.ts:1675` `ace tidereel` 对 `#20 薄壳死斗`（消融 `-31.3pp`）的过挑评分（`-0.18 → -0.26`，守住 `[R5-C3]` 全炮 `<= 82%` 选率红线）与 `docs/CODEX.md:110` `#01` 遗漏的 `贯穿 -2` 表格行。
+> > 5. **新鲜种子 `SEED=20261218` 后半批 10 张核心卡 `ace` 消融（补齐 20/20 核心卡 `ace` 消融全覆盖，`N=16/炮`、`a1684942` 基线）**：
+> >    - 0/10 死卡（每张至少 1 炮显著正向）：正向领先 `#08 蓄压重发 (+12.5pp / 2/2 正)`、`#05 路障跳弹 (+4.2pp / mawbore +12.5pp)`、`#10 碎壳殉爆 (+3.8pp / ashrain +18.8pp)`；高分化/问题定位 `#15 受创反倾 (+0.0pp / 1/4 正)`、`#03 濒死狂振 (-1.3pp)`、`#04 熔芯泄爆 (-1.6pp / tidereel +12.5pp 100% WR 独占红利)`、`#14 静默自修 (-2.1pp / ashrain +25.0pp)`、`#02 杀烬急冷 (-4.2pp / cinderlob -43.8pp)`、`#17 破甲熔炉 (-4.2pp / ashrain +31.3pp vs tidereel -31.3pp)`、`#20 薄壳死斗 (-5.0pp / ashrain +18.8pp vs tidereel -31.3pp)`。
+> > 6. **360 局标准 CLI 技能梯度（`node tools/balance/sim.ts --runs=360 --seed=20261129`，6/6 严格单调）**：
+> >    - `novice`: **`21.1%`**（`c105c097`，`avgTide 15.68`，稳居 DESIGN.md `10%–22%`）< `tactical`: **`52.5%`**（`7552e3f3`，`avgTide 19.23`）< `ace`: **`81.4%`**（`48bf6b5e`，`avgTide 19.89`，6 炮极差维持紧凑 **`16.7pp`** [`75.0%..91.7%`]：`ridgebreaker 75.0% / ashrain 75.0% / cinderlob 86.7% / mawbore 91.7% / ashlance 83.3% / tidereel 76.7%`；`#04` 挑中胜率 **`80.4%`**、`#02` **`81.6%`**、`#15` **`86.9%`**）。
+>
+>
 >
 >
 
