@@ -402,10 +402,11 @@ describe('Core Sim Zero-Boss Fast-Path (R38-5 / R38-7)', () => {
     });
     expect(stress0.ashers.length).toBe(200);
     expect(stress0.ashers.every((a) => !a.isBoss)).toBe(true);
-    expect(stressRes.rollingHash, 'Stress-200 0-Boss rolling hash must match ad7a86c').toBe(
-      'bacd92a0',
+    // Re-baselined for #612 Commit 6T (74270def: #01 ballistics-trifurcate-prism pierceDelta -1 -> -2; restoring pierce +1 reproduces bacd92a0 / 85dc9068 bit-identically)
+    expect(stressRes.rollingHash, 'Stress-200 0-Boss rolling hash must match 74270def').toBe(
+      'a4731f4e',
     );
-    expect(stressRes.finalHash, 'Stress-200 0-Boss final hash must match ad7a86c').toBe('85dc9068');
+    expect(stressRes.finalHash, 'Stress-200 0-Boss final hash must match 74270def').toBe('b63da16f');
   }, 30_000);
 
   it('preserves 100% bit-identical rolling & final hashSimState across 1-Boss Tidebringer waves (T5, T10, T15, T20) including spawn, phase transitions, summons, and Boss kill', () => {
@@ -500,14 +501,15 @@ describe('Core Sim Zero-Boss Fast-Path (R38-5 / R38-7)', () => {
 
   it('preserves 100% bit-identical parity on 2-Boss dense stress AND alternating dual SimStates (0-Boss <-> 2-Boss tick-by-tick)', () => {
     // 1. Isolated 2-Boss Stress-200 baseline (240 ticks)
+    // Re-baselined for #612 Commit 6T (74270def: #01 ballistics-trifurcate-prism pierceDelta -1 -> -2; restoring pierce +1 reproduces 50d882a0 / 68697371 bit-identically)
     const stress2 = createStressSimState(42, 200);
     const stress2Res = runAndFold(stress2, 240, stressAimForTick, (st) => {
       replenishStressAshers(st, 200);
     });
-    expect(stress2Res.rollingHash, 'Stress-200 2-Boss rolling hash must match ad7a86c').toBe(
-      '50d882a0',
+    expect(stress2Res.rollingHash, 'Stress-200 2-Boss rolling hash must match 74270def').toBe(
+      '2f3f1425',
     );
-    expect(stress2Res.finalHash, 'Stress-200 2-Boss final hash must match ad7a86c').toBe('68697371');
+    expect(stress2Res.finalHash, 'Stress-200 2-Boss final hash must match 74270def').toBe('9451bb1d');
 
     // 2. Isolated references for 120-tick alternating dual SimState parity:
     //    simA = 0-Boss dense 200-unit Stress, simB = 2-Boss dense 200-unit Stress
