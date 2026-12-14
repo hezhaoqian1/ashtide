@@ -444,7 +444,6 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(h, p.volleyId);
     }
     h = hashOptFloat(h, 0x4a89, p.volleyAimAngle);
-    h = hashOptInt(h, 0x4a8a, p.filamentFanSlotRank);
     h = hashTaggedInt(h, 0x2b91, p.furnaceBlastStacks ?? 0);
     h = hashTaggedInt(h, 0x2b92, p.furnaceBlastShotSeq ?? 0);
     if (Array.isArray(p.vacuumHitIds) && p.vacuumHitIds.length > 0) {

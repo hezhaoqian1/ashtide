@@ -7612,9 +7612,6 @@ function fireTurretVolley(
 
   const volleyStartProjIdx = state.projectiles.length;
   for (let i = 0; i < count; i += 1) {
-    const shotFanSlotRank = isTwinBeamMultiPellet
-      ? 2 * Math.abs(2 * i - (count - 1)) + (2 * i > count - 1 ? 1 : 0)
-      : undefined;
     let spreadOffset = 0;
     if (count === 1) {
       if (effectiveSpreadRad > 0) {
@@ -7748,7 +7745,6 @@ function fireTurretVolley(
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
         ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
-        ...(shotFanSlotRank !== undefined ? { filamentFanSlotRank: shotFanSlotRank } : {}),
         ...(state.expansionMods?.hasPainShackle === true &&
         count > 1 &&
         i !== Math.floor(count / 2)
@@ -7904,7 +7900,6 @@ function fireTurretVolley(
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
         ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
-        ...(shotFanSlotRank !== undefined ? { filamentFanSlotRank: shotFanSlotRank } : {}),
         ...(state.expansionMods?.hasPainShackle === true &&
         count > 1 &&
         i !== Math.floor(count / 2)
@@ -7985,7 +7980,6 @@ function fireTurretVolley(
       ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
       ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
       ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
-      ...(shotFanSlotRank !== undefined ? { filamentFanSlotRank: shotFanSlotRank } : {}),
       ...(state.expansionMods?.hasPainShackle === true &&
       count > 1 &&
       i !== Math.floor(count / 2)

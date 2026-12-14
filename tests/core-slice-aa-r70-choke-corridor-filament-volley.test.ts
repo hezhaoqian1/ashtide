@@ -19,6 +19,7 @@ import {
   createSimState,
   flushTwinBeamPendingVolleyIfReadyExpansion,
   hashSimState,
+  onMainHitAsherExpansion,
   spawnAsherFromSpec,
   stepSim,
   turretDefToCreateSimOptions,
@@ -1541,7 +1542,7 @@ describe('Core Slice AA: R70-1 (#18 choke corridor flank compression) & R70-4 (#
     expect(em.filamentPendingVolleys.length).toBe(0);
     expect(em.filamentLastVolleyId).toBe(1);
 
-    // 3. Non-#47 multi-pellet turret never stamps filamentFanSlotRank or volleyAimAngle
+    // 3. Non-#47 multi-pellet turret never stamps volleyAimAngle
     const plainMaw = createSimState(70442, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.mawbore),
       enableUpgrades: false,
@@ -1550,8 +1551,400 @@ describe('Core Slice AA: R70-1 (#18 choke corridor flank compression) & R70-4 (#
     stepSim(plainMaw, { holdFire: true, aimX: TURRET_X, aimY: 400, throttleTier: 1 });
     expect(plainMaw.projectiles.length).toBe(5);
     for (const p of plainMaw.projectiles) {
-      expect(p.filamentFanSlotRank).toBeUndefined();
       expect(p.volleyAimAngle).toBeUndefined();
     }
+  });
+
+  const runSymmetricFlanksMode = (config: {
+    readonly turretId: 'mawbore' | 'ashlance' | 'ridgebreaker';
+    readonly withTrifurcate: boolean;
+    readonly dx: number;
+    readonly radius: number;
+    readonly targetVolleys: number;
+    readonly seed: number;
+  }): {
+    readonly filaments: number;
+    readonly leftHits: ReadonlyArray<{ readonly volley: number; readonly damage: number }>;
+    readonly rightHits: ReadonlyArray<{ readonly volley: number; readonly damage: number }>;
+    readonly lastVolleyId: number;
+    readonly lastPenalized: boolean;
+    readonly lastHitX: number;
+    readonly lastHitY: number;
+    readonly hash: string;
+  } => {
+    const state = createSimState(config.seed, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID[config.turretId]),
+      enableUpgrades: false,
+      tideProvider: makeDormantTideProvider(),
+    });
+    state.tide = 5;
+    if (config.withTrifurcate) {
+      expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism', FULL_CARD_POOL)).toBe(true);
+    }
+    expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+    state.turret.spec = {
+      ...state.turret.spec,
+      damage: 100,
+      critChance: 0,
+      knockback: 0,
+      heatPerShot: 0,
+      optimalRangeMax: 2000,
+      farRangeDamageMult: 1,
+    };
+
+    const leftFlank = injectAsher(state, {
+      x: TURRET_X - config.dx,
+      y: 660,
+      hp: 500_000,
+      maxHp: 500_000,
+      armor: 0,
+      speed: 0,
+      vy: 0,
+      radius: config.radius,
+    });
+    const rightFlank = injectAsher(state, {
+      x: TURRET_X + config.dx,
+      y: 660,
+      hp: 500_000,
+      maxHp: 500_000,
+      armor: 0,
+      speed: 0,
+      vy: 0,
+      radius: config.radius,
+    });
+
+    let firedVolleys = 0;
+    let filaments = 0;
+    const leftHits: Array<{ readonly volley: number; readonly damage: number }> = [];
+    const rightHits: Array<{ readonly volley: number; readonly damage: number }> = [];
+
+    for (let t = 0; t < 3600; t += 1) {
+      const shouldFire = firedVolleys < config.targetVolleys && state.turret.fireCooldown <= 0;
+      const shotsBefore = state.turret.shotsFired;
+      const evs = stepSim(state, {
+        holdFire: shouldFire,
+        aimX: TURRET_X,
+        aimY: 400,
+        throttleTier: 1,
+      });
+      if (state.turret.shotsFired > shotsBefore) {
+        firedVolleys += 1;
+      }
+      for (const e of evs) {
+        if (e.type === 'filament_spawn') {
+          filaments += 1;
+        }
+        if (e.type === 'hit') {
+          if (e.targetId === leftFlank.id) {
+            leftHits.push({ volley: state.turret.shotsFired, damage: e.damage });
+          } else if (e.targetId === rightFlank.id) {
+            rightHits.push({ volley: state.turret.shotsFired, damage: e.damage });
+          }
+        }
+      }
+      if (
+        firedVolleys >= config.targetVolleys &&
+        state.projectiles.length === 0 &&
+        (state.expansionMods?.filamentLastVolleyId ?? 0) >= config.targetVolleys
+      ) {
+        break;
+      }
+    }
+
+    return {
+      filaments,
+      leftHits,
+      rightHits,
+      lastVolleyId: state.expansionMods?.filamentLastVolleyId ?? 0,
+      lastPenalized: state.expansionMods?.filamentLastVolleyPenalized === true,
+      lastHitX: state.expansionMods?.filamentLastHitX ?? 0,
+      lastHitY: state.expansionMods?.filamentLastHitY ?? 0,
+      hash: hashSimState(state),
+    };
+  };
+
+  it('[R70-4][R4 P1-1 Mode 1] eliminates mawbore+#47 inner-pellet graze ping-pong at (230,660)/(310,660) with r=20 and r=22 across 20 seeds each', () => {
+    for (const radius of [20, 22] as const) {
+      for (let s = 0; s < 20; s += 1) {
+        const seed = 70500 + radius * 100 + s;
+        const res = runSymmetricFlanksMode({
+          turretId: 'mawbore',
+          withTrifurcate: false,
+          dx: 40,
+          radius,
+          targetVolleys: 10,
+          seed,
+        });
+        expect(res.lastVolleyId, `Mode 1 r=${radius} seed=${seed} must commit all 10 volleys`).toBe(10);
+        expect(res.leftHits.length, `Mode 1 r=${radius} seed=${seed} must hit left flank`).toBeGreaterThanOrEqual(10);
+        expect(res.rightHits.length, `Mode 1 r=${radius} seed=${seed} must hit right flank`).toBeGreaterThanOrEqual(10);
+        expect(res.filaments, `Mode 1 r=${radius} seed=${seed} must spawn 0 free filaments`).toBe(0);
+        expect(res.lastPenalized, `Mode 1 r=${radius} seed=${seed} must remain same-spot penalized`).toBe(true);
+        expect(res.lastHitX).toBeCloseTo(230, 1);
+        expect(res.lastHitY).toBeCloseTo(660, 1);
+        const v1Left = res.leftHits.filter((h) => h.volley === 1);
+        const laterLeft = res.leftHits.filter((h) => h.volley >= 2);
+        expect(v1Left.length).toBeGreaterThanOrEqual(1);
+        expect(laterLeft.length).toBeGreaterThanOrEqual(9);
+        for (const h of v1Left) expect(h.damage).toBeCloseTo(100, 1);
+        for (const h of laterLeft) {
+          expect(h.damage, `Mode 1 r=${radius} seed=${seed} volley #${h.volley} left hit must be 80 (0.80x)`).toBeCloseTo(80, 1);
+        }
+      }
+    }
+  });
+
+  it('[R70-4][R4 P1-1 Mode 2] eliminates center-pellet ±12% jitter ping-pong at (270 ± 24, 660) r=20 across 20 volleys on ashlance+#01, ridgebreaker+#01 & mawbore', () => {
+    const mode2Configs = [
+      { label: 'ashlance+#01+#47', turretId: 'ashlance' as const, withTrifurcate: true, seed: 70601 },
+      { label: 'ridgebreaker+#01+#47', turretId: 'ridgebreaker' as const, withTrifurcate: true, seed: 70602 },
+      { label: 'mawbore+#47', turretId: 'mawbore' as const, withTrifurcate: false, seed: 70603 },
+    ];
+    for (const cfg of mode2Configs) {
+      const resA = runSymmetricFlanksMode({
+        turretId: cfg.turretId,
+        withTrifurcate: cfg.withTrifurcate,
+        dx: 24,
+        radius: 20,
+        targetVolleys: 20,
+        seed: cfg.seed,
+      });
+      const resB = runSymmetricFlanksMode({
+        turretId: cfg.turretId,
+        withTrifurcate: cfg.withTrifurcate,
+        dx: 24,
+        radius: 20,
+        targetVolleys: 20,
+        seed: cfg.seed,
+      });
+      expect(resA.hash, `Mode 2 ${cfg.label} determinism`).toBe(resB.hash);
+      expect(resA.lastVolleyId, `Mode 2 ${cfg.label} must commit all 20 volleys`).toBe(20);
+      expect(resA.leftHits.length, `Mode 2 ${cfg.label} must hit left flank`).toBeGreaterThanOrEqual(20);
+      expect(resA.rightHits.length, `Mode 2 ${cfg.label} must hit right flank`).toBeGreaterThanOrEqual(20);
+      expect(resA.filaments, `Mode 2 ${cfg.label} must spawn 0 free filaments`).toBe(0);
+      expect(resA.lastPenalized, `Mode 2 ${cfg.label} must stay same-spot penalized`).toBe(true);
+      expect(resA.lastHitX).toBeCloseTo(TURRET_X - 24, 1);
+      expect(resA.lastHitY).toBeCloseTo(660, 1);
+      const v1Left = resA.leftHits.filter((h) => h.volley === 1);
+      const laterLeft = resA.leftHits.filter((h) => h.volley >= 2);
+      expect(v1Left.length).toBeGreaterThanOrEqual(1);
+      expect(laterLeft.length).toBeGreaterThanOrEqual(19);
+      for (const h of v1Left) expect(h.damage).toBeCloseTo(100, 1);
+      for (const h of laterLeft) {
+        expect(h.damage, `Mode 2 ${cfg.label} volley #${h.volley} left hit must be 80 (0.80x)`).toBeCloseTo(80, 1);
+      }
+    }
+  });
+
+  const makeCorruptedQueueState = (seed: number): SimState => {
+    const s = createSimState(seed, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
+      enableUpgrades: false,
+      tideProvider: makeDormantTideProvider(),
+    });
+    s.tide = 5;
+    expect(applyUpgradeCard(s, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+    return s;
+  };
+
+  const makeCorruptedBlockerProj = (id: number, volleyId: number): Projectile => ({
+    id,
+    weaponId: 'ashlance',
+    x: TURRET_X,
+    y: 700,
+    prevX: TURRET_X,
+    prevY: 700,
+    vx: 0,
+    vy: -1200,
+    radius: 5,
+    damage: 100,
+    baseDamage: 100,
+    isCrit: false,
+    inRedline: false,
+    inLaw3Hot: false,
+    pierceLeft: 0,
+    piercedCount: 0,
+    bouncesLeft: 0,
+    bouncedCount: 0,
+    armorShredBonus: 0,
+    hitIds: [],
+    lifeTicks: 1,
+    volleyId,
+    volleyAimAngle: -Math.PI / 2,
+    originX: TURRET_X,
+    originY: TURRET_Y,
+  });
+
+  it('[R70-4][R4 P2-1.1] fails closed to 1.0x on NaN refTick and non-finite refX/refY', () => {
+    const state = makeCorruptedQueueState(70701);
+    const em = state.expansionMods!;
+    state.tick = 100;
+    em.filamentLastHitX = 270;
+    em.filamentLastHitY = 500;
+    em.filamentLastHitTick = Number.NaN;
+    em.filamentLastVolleyId = 1;
+    em.filamentPendingVolleys = [];
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(state, 270, 500, 2, false),
+      'NaN filamentLastHitTick must fail closed to 1.0x',
+    ).toBe(1);
+
+    em.filamentLastHitTick = 100;
+    em.filamentPrevHitX = 270;
+    em.filamentPrevHitY = 500;
+    em.filamentPrevHitTick = Number.NaN;
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(state, 270, 500, 1, false),
+      'NaN filamentPrevHitTick must fail closed to 1.0x',
+    ).toBe(1);
+
+    em.filamentLastHitX = Number.NaN;
+    em.filamentLastHitTick = 100;
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(state, 270, 500, 2, false),
+      'NaN filamentLastHitX must fail closed to 1.0x',
+    ).toBe(1);
+
+    em.filamentLastHitX = 270;
+    em.filamentLastHitTick = -999;
+    em.filamentPendingVolleys = [2, 270, 500, Number.NaN, 0];
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(state, 270, 500, 3, false),
+      'NaN pending entry tick must fail closed to 1.0x',
+    ).toBe(1);
+  });
+
+  it('[R70-4][R4 P2-1.2] ignores negative/invalid entryId when passKey===0', () => {
+    const state = makeCorruptedQueueState(70702);
+    const em = state.expansionMods!;
+    state.tick = 100;
+    em.filamentLastVolleyId = 0;
+    em.filamentLastHitTick = -999;
+    em.filamentPrevHitTick = -999;
+    em.filamentPendingVolleys = [-5, 270, 500, 100, 0];
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(state, 270, 500, 0, false),
+      'passKey===0 with negative entryId=-5 must fail closed to 1.0x',
+    ).toBe(1);
+
+    em.filamentPendingVolleys = [0, 270, 500, 100, 0];
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(state, 270, 500, 0, false),
+      'passKey===0 with entryId=0 must fail closed to 1.0x',
+    ).toBe(1);
+  });
+
+  it('[R70-4][R4 P2-1.3] truncates non-multiple-of-5 trailing garbage across drainReady and overflow forceFlushOldest', () => {
+    // 3a: drainReady while head is still blocked by an in-flight volley pellet
+    const state = makeCorruptedQueueState(70703);
+    const em = state.expansionMods!;
+    state.tick = 100;
+    state.projectiles.push(makeCorruptedBlockerProj(9201, 2));
+    em.filamentPendingVolleys = [2, 310, 660, 100, 4000, 999, 888];
+    flushTwinBeamPendingVolleyIfReadyExpansion(state, []);
+    expect(
+      em.filamentPendingVolleys.length,
+      'drainReady must truncate trailing garbage from length===7 down to 5 even when head stays blocked',
+    ).toBe(5);
+    expect(em.filamentPendingVolleys).toEqual([2, 310, 660, 100, 4000]);
+
+    // 3b: forceFlushOldest when length===82 (16 blocked volleys + 2 trailing garbage) and volley 17 arrives
+    const stateOverflow = makeCorruptedQueueState(70704);
+    const emOv = stateOverflow.expansionMods!;
+    stateOverflow.tick = 200;
+    const pendingOv: number[] = [];
+    for (let v = 1; v <= 16; v += 1) {
+      pendingOv.push(v, 310, 660, 180 + v, 4000);
+      stateOverflow.projectiles.push(makeCorruptedBlockerProj(9300 + v, v));
+    }
+    pendingOv.push(999, 888); // trailing garbage -> length === 82
+    emOv.filamentPendingVolleys = pendingOv;
+    const target17 = injectAsher(stateOverflow, { x: 310, y: 660, hp: 50_000, maxHp: 50_000, radius: 18 });
+    stateOverflow.projectiles.push(makeCorruptedBlockerProj(9399, 17));
+    const hitProj17 = makeCorruptedBlockerProj(9398, 17);
+    const ovEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(
+      stateOverflow,
+      target17,
+      false,
+      100,
+      0,
+      true,
+      ovEvents,
+      {
+        applyDamage: () => {},
+      },
+      0,
+      false,
+      false,
+      false,
+      false,
+      hitProj17,
+      target17.x,
+      target17.y,
+      100,
+    );
+    expect(emOv.filamentPendingVolleys.length % 5, 'queue length after overflow forceFlushOldest must be multiple of 5').toBe(0);
+    expect(emOv.filamentPendingVolleys.length).toBeLessThanOrEqual(80);
+    expect(emOv.filamentLastVolleyId, 'oldest volley 1 must have force-flushed').toBe(1);
+    expect(emOv.filamentPendingVolleys.includes(999)).toBe(false);
+    expect(emOv.filamentPendingVolleys.includes(888)).toBe(false);
+  });
+
+  it('[R70-4][R4 P2-1.4] repairs unsorted pending [5,...,1,...] for highest-entryId lookup and duplicate-free upsert', () => {
+    // 4a: unsorted reference lookup in computeTwinBeamSameSpotDamageMultExpansion
+    const stateLookup = makeCorruptedQueueState(70705);
+    const emL = stateLookup.expansionMods!;
+    stateLookup.tick = 106;
+    emL.filamentLastVolleyId = 0;
+    emL.filamentLastHitTick = -999;
+    emL.filamentPendingVolleys = [
+      5, 270, 500, 105, 4000,
+      1, 100, 100, 101, 4000,
+    ];
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(stateLookup, 270, 500, 6, false),
+      'unsorted pending lookup for passKey=6 must compare against highest entryId<6 (volley 5 at 270,500), yielding 0.80x',
+    ).toBeCloseTo(0.8, 4);
+
+    // 4b: unsorted upsert via onMainHitAsherExpansion must normalize & deduplicate, never insert duplicate volleyId=1
+    const stateUpsert = makeCorruptedQueueState(70706);
+    const emU = stateUpsert.expansionMods!;
+    stateUpsert.tick = 106;
+    emU.filamentLastVolleyId = 0;
+    emU.filamentLastHitTick = -999;
+    emU.filamentPendingVolleys = [
+      5, 350, 500, 105, 4000,
+      1, 150, 500, 101, 5000,
+    ];
+    const mobLeft = injectAsher(stateUpsert, { x: 230, y: 660, hp: 50_000, maxHp: 50_000, radius: 18 });
+    stateUpsert.projectiles.push(makeCorruptedBlockerProj(9401, 1));
+    stateUpsert.projectiles.push(makeCorruptedBlockerProj(9402, 5));
+    const hitProj1 = makeCorruptedBlockerProj(9403, 1);
+    onMainHitAsherExpansion(
+      stateUpsert,
+      mobLeft,
+      false,
+      100,
+      0,
+      true,
+      [],
+      {
+        applyDamage: () => {},
+      },
+      0,
+      false,
+      false,
+      false,
+      false,
+      hitProj1,
+      mobLeft.x,
+      mobLeft.y,
+      100,
+    );
+    expect(emU.filamentPendingVolleys.length, 'upsert on unsorted [5,...,1,...] must not insert duplicate volleyId=1').toBe(10);
+    expect(emU.filamentPendingVolleys[0], 'repaired pending queue must be sorted with volley 1 first').toBe(1);
+    expect(emU.filamentPendingVolleys[5], 'repaired pending queue must have volley 5 second').toBe(5);
+    expect(emU.filamentPendingVolleys[1], 'better-ranked hit on volley 1 must replace older entry').toBeCloseTo(230, 1);
   });
 });
