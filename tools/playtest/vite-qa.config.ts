@@ -40,12 +40,17 @@ const SLIM_FINGERPRINT_FIXED_INPUTS: readonly {
   readonly relPath: string;
   readonly segments: readonly string[];
 }[] = [
+  {
+    relPath: 'node_modules/phaser/package.json',
+    segments: ['node_modules', 'phaser', 'package.json'],
+  },
   { relPath: 'package-lock.json', segments: ['package-lock.json'] },
   { relPath: 'package.json', segments: ['package.json'] },
   {
     relPath: 'tools/playtest/vite-qa.config.ts',
     segments: ['tools', 'playtest', 'vite-qa.config.ts'],
   },
+  { relPath: 'tsconfig.json', segments: ['tsconfig.json'] },
   { relPath: 'vite.config.ts', segments: ['vite.config.ts'] },
 ];
 
@@ -62,6 +67,12 @@ const SLIM_RELEASE_EXCLUDED_DIRS = new Set<string>([
 
 const SLIM_RELEASE_SOURCE_EXT_REGEX = /\.(?:[cm]?[jt]s|json)$/i;
 
+export interface SlimFingerprintFsOps {
+  readonly statSync: (path: string) => { isDirectory(): boolean };
+  readonly readdirSync: (path: string) => readonly string[];
+  readonly readFileSync: (path: string) => Uint8Array;
+}
+
 interface SlimFingerprintFileEntry {
   readonly relPath: string;
   readonly absPath: string;
@@ -71,33 +82,62 @@ function compareCodePoint(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function getFsErrorCode(err: unknown): string | null {
+  if (typeof err !== 'object' || err === null || !('code' in err)) {
+    return null;
+  }
+  const code = (err as { readonly code?: unknown }).code;
+  return typeof code === 'string' ? code : null;
+}
+
+function isMissingFsError(err: unknown): boolean {
+  const code = getFsErrorCode(err);
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
 function collectReleaseBuildInputs(
   dirAbsPath: string,
   relPrefix: string,
   entries: SlimFingerprintFileEntry[],
   depth: number,
+  fs: SlimFingerprintFsOps,
 ): void {
   if (depth > MAX_RELEASE_WALK_DEPTH) {
     return;
   }
-  const childNames = readdirSync(dirAbsPath).sort(compareCodePoint);
+  let childNames: string[];
+  try {
+    childNames = [...fs.readdirSync(dirAbsPath)].sort(compareCodePoint);
+  } catch (err) {
+    if (isMissingFsError(err)) {
+      return;
+    }
+    throw err;
+  }
   for (let i = 0; i < childNames.length; i += 1) {
     const name = childNames[i]!;
     if (name.startsWith('.')) {
+      continue;
+    }
+    if (SLIM_RELEASE_EXCLUDED_DIRS.has(name.toLowerCase())) {
       continue;
     }
     const absPath = join(dirAbsPath, name);
     const relPath = `${relPrefix}/${name}`;
     let isDir = false;
     try {
-      isDir = statSync(absPath).isDirectory();
-    } catch {
-      continue;
+      isDir = fs.statSync(absPath).isDirectory();
+    } catch (err) {
+      if (isMissingFsError(err)) {
+        continue;
+      }
+      throw err;
     }
     if (isDir) {
-      if (!SLIM_RELEASE_EXCLUDED_DIRS.has(name.toLowerCase())) {
-        collectReleaseBuildInputs(absPath, relPath, entries, depth + 1);
+      if (SLIM_RELEASE_SOURCE_EXT_REGEX.test(name)) {
+        throw new Error(`Unexpected directory at release source input path: ${relPath}`);
       }
+      collectReleaseBuildInputs(absPath, relPath, entries, depth + 1, fs);
       continue;
     }
     if (SLIM_RELEASE_SOURCE_EXT_REGEX.test(name)) {
@@ -117,34 +157,76 @@ function updateHashWithBytes(hash: Hash, bytes: Uint8Array): void {
 /**
  * Computes a deterministic 16-hex SHA-256 fingerprint covering build inputs under `qaRoot`
  * when `phaserMode === 'slim'`: `vite.config.ts`, `tools/playtest/vite-qa.config.ts`,
- * `package.json`, `package-lock.json`, and all source files recursively under `tools/release/`
- * (sorted by normalized POSIX relative path, excluding build/temp/dist/hidden directories and
- * non-source artifacts). Returns `'full'` in full mode and gracefully degrades to `'missing'`
- * without throwing when the root or all target build inputs are absent (e.g. minimal temporary
- * test roots).
+ * `tsconfig.json`, `package.json`, `package-lock.json`, `node_modules/phaser/package.json`,
+ * and all source files recursively under `tools/release/` (sorted by normalized POSIX
+ * relative path, excluding build/temp/dist/hidden directories and non-source artifacts).
+ * Returns `'full'` in full mode, `'missing'` when the root or all target build inputs are
+ * genuinely absent (`ENOENT`/`ENOTDIR`, e.g. minimal temporary test roots), and `'error'`
+ * (fail-closed) if any build input encounters a non-missing I/O error (`EACCES`, `EBUSY`,
+ * `EISDIR`, `EPERM`, mid-hash read failure, or unexpected directory/file type).
  */
 export function computePhaserSlimFingerprint(
   qaRoot: string,
   phaserMode: PhaserBuildMode,
+  fsOps?: Partial<SlimFingerprintFsOps>,
 ): string {
   if (phaserMode === 'full') {
     return 'full';
   }
+  if (qaRoot.includes('\0')) {
+    return 'missing';
+  }
+  const fs: SlimFingerprintFsOps = {
+    statSync: fsOps?.statSync ?? ((targetPath: string) => statSync(targetPath)),
+    readdirSync: fsOps?.readdirSync ?? ((targetPath: string) => readdirSync(targetPath)),
+    readFileSync: fsOps?.readFileSync ?? ((targetPath: string) => readFileSync(targetPath)),
+  };
   try {
     const normalizedRoot = resolve(qaRoot);
+    try {
+      if (!fs.statSync(normalizedRoot).isDirectory()) {
+        return 'missing';
+      }
+    } catch (err) {
+      if (isMissingFsError(err)) {
+        return 'missing';
+      }
+      return 'error';
+    }
+
     const entries: SlimFingerprintFileEntry[] = [];
 
     for (let i = 0; i < SLIM_FINGERPRINT_FIXED_INPUTS.length; i += 1) {
       const input = SLIM_FINGERPRINT_FIXED_INPUTS[i]!;
       const absPath = join(normalizedRoot, ...input.segments);
-      if (existsSync(absPath) && !statSync(absPath).isDirectory()) {
+      try {
+        if (fs.statSync(absPath).isDirectory()) {
+          return 'error';
+        }
         entries.push({ relPath: input.relPath, absPath });
+      } catch (err) {
+        if (isMissingFsError(err)) {
+          continue;
+        }
+        return 'error';
       }
     }
 
     const releaseDir = join(normalizedRoot, 'tools', 'release');
-    if (existsSync(releaseDir) && statSync(releaseDir).isDirectory()) {
-      collectReleaseBuildInputs(releaseDir, 'tools/release', entries, 0);
+    let hasReleaseDir = false;
+    try {
+      if (fs.statSync(releaseDir).isDirectory()) {
+        hasReleaseDir = true;
+      } else {
+        return 'error';
+      }
+    } catch (err) {
+      if (!isMissingFsError(err)) {
+        return 'error';
+      }
+    }
+    if (hasReleaseDir) {
+      collectReleaseBuildInputs(releaseDir, 'tools/release', entries, 0, fs);
     }
 
     if (entries.length === 0) {
@@ -156,14 +238,14 @@ export function computePhaserSlimFingerprint(
     const hash = createHash('sha256');
     for (let i = 0; i < entries.length; i += 1) {
       const entry = entries[i]!;
-      const bytes = readFileSync(entry.absPath);
+      const bytes = fs.readFileSync(entry.absPath);
       hash.update(`file:${entry.relPath}\0${bytes.length}\0`, 'utf8');
       updateHashWithBytes(hash, bytes);
       hash.update('\0', 'utf8');
     }
     return hash.digest('hex').slice(0, 16);
   } catch {
-    return 'missing';
+    return 'error';
   }
 }
 

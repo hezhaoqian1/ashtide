@@ -30,6 +30,144 @@ var ArrayEach = require('phaser/src/utils/array/Each.js');
 var ArrayRemove = require('phaser/src/utils/array/Remove.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+function safeDestroy (instance, detach)
+{
+    if (detach && instance)
+    {
+        instance.manager = null;
+    }
+
+    if (instance && typeof instance.destroy === 'function')
+    {
+        try
+        {
+            instance.destroy();
+        }
+        catch (_err)
+        {
+            // Preserve original error if secondary cleanup throws.
+        }
+    }
+}
+
+function clearPipelineRefs (mgr, inst)
+{
+    if (mgr._multiPipeline === inst) { mgr._multiPipeline = null; }
+    if (mgr._mobilePipeline === inst) { mgr._mobilePipeline = null; }
+    if (mgr.current === inst) { mgr.current = null; }
+    if (mgr.previous === inst) { mgr.previous = null; }
+}
+
+function syncBuiltInCache (mgr, name, inst)
+{
+    if (name === CONST.MULTI_PIPELINE && !mgr._multiPipelineExplicit)
+    {
+        mgr._multiPipeline = inst;
+    }
+    else if (name === CONST.MOBILE_PIPELINE && !mgr._mobilePipelineExplicit)
+    {
+        mgr._mobilePipeline = inst;
+    }
+}
+
+function makeBuiltInAccessor (constName, cacheProp, explicitProp)
+{
+    return {
+        get: function ()
+        {
+            if (this[explicitProp] || this[cacheProp])
+            {
+                return this[cacheProp];
+            }
+
+            if ((this._booted || this._booting) && this.pipelines && this._lazyBuiltIns && this._lazyBuiltIns[constName])
+            {
+                return this._ensureBuiltIn(constName) || null;
+            }
+
+            return null;
+        },
+
+        set: function (value)
+        {
+            this[cacheProp] = value;
+            this[explicitProp] = true;
+        }
+    };
+}
+
+function rollbackPipelines (mgr, names, restoreLazy)
+{
+    for (var i = names.length - 1; i >= 0; i--)
+    {
+        var name = names[i];
+        var inst = mgr.pipelines.get(name);
+
+        mgr.pipelines.delete(name);
+
+        if (inst)
+        {
+            clearPipelineRefs(mgr, inst);
+            safeDestroy(inst, true);
+        }
+
+        if (restoreLazy && mgr._lazyBuiltIns)
+        {
+            mgr._lazyBuiltIns[name] = true;
+        }
+    }
+}
+
+function runPostBatch (mgr, target, isPost)
+{
+    if (target && target.hasPostPipeline)
+    {
+        mgr.flush();
+
+        var pipelines = target.postPipelines;
+        var i;
+        var pipeline;
+
+        if (isPost)
+        {
+            for (i = 0; i < pipelines.length; i++)
+            {
+                pipeline = pipelines[i];
+
+                if (pipeline && pipeline.active)
+                {
+                    pipeline.postBatch(target);
+                }
+            }
+        }
+        else
+        {
+            for (i = pipelines.length - 1; i >= 0; i--)
+            {
+                pipeline = pipelines[i];
+
+                if (pipeline && pipeline.active)
+                {
+                    pipeline.preBatch(target);
+                }
+            }
+        }
+    }
+}
+
+function resetRendererBindings (renderer)
+{
+    renderer.currentProgram = null;
+    renderer.setBlendMode(0, true);
+
+    var vao = renderer.vaoExtension;
+
+    if (vao)
+    {
+        vao.bindVertexArrayOES(null);
+    }
+}
+
 var PipelineManager = new Class({
 
     initialize:
@@ -47,97 +185,26 @@ var PipelineManager = new Class({
         this.postPipelineClasses = new CustomMap();
         this.pipelines = new CustomMap();
         this.postPipelineInstances = [];
-
-        this.default = null;
-        this.current = null;
-        this.previous = null;
-
-        this._booted = false;
-        this._booting = false;
-        this._activeBootRollback = null;
-        this._multiPipeline = null;
-        this._mobilePipeline = null;
-        this.BITMAPMASK_PIPELINE = null;
-        this.UTILITY_PIPELINE = null;
-        this.FX_PIPELINE = null;
-
-        this.fullFrame1 = null;
-        this.fullFrame2 = null;
-        this.halfFrame1 = null;
-        this.halfFrame2 = null;
-
         this.renderTargets = [];
-        this.maxDimension = 0;
+
+        this.default = this.current = this.previous = this._activeBootRollback =
+            this._multiPipeline = this._mobilePipeline = this.BITMAPMASK_PIPELINE =
+            this.UTILITY_PIPELINE = this.FX_PIPELINE = this.fullFrame1 = this.fullFrame2 =
+            this.halfFrame1 = this.halfFrame2 = this._materializingBuiltIn = null;
+
+        this._booted = this._booting = this._multiPipelineExplicit = this._mobilePipelineExplicit = false;
+
+        this.maxDimension = this.targetIndex = 0;
         this.frameInc = 32;
-        this.targetIndex = 0;
 
         this._lazyBuiltIns = Object.create(null);
         this._lazyBuiltIns[CONST.MULTI_PIPELINE] = true;
         this._lazyBuiltIns[CONST.MOBILE_PIPELINE] = true;
-        this._materializingBuiltIn = null;
-        this._multiPipelineExplicit = false;
-        this._mobilePipelineExplicit = false;
     },
 
-    MULTI_PIPELINE: {
+    MULTI_PIPELINE: makeBuiltInAccessor(CONST.MULTI_PIPELINE, '_multiPipeline', '_multiPipelineExplicit'),
 
-        get: function ()
-        {
-            if (this._multiPipelineExplicit)
-            {
-                return this._multiPipeline;
-            }
-
-            if (this._multiPipeline)
-            {
-                return this._multiPipeline;
-            }
-
-            if ((this._booted || this._booting) && this.pipelines && this._lazyBuiltIns && this._lazyBuiltIns[CONST.MULTI_PIPELINE])
-            {
-                return this._ensureBuiltIn(CONST.MULTI_PIPELINE) || null;
-            }
-
-            return null;
-        },
-
-        set: function (value)
-        {
-            this._multiPipeline = value;
-            this._multiPipelineExplicit = true;
-        }
-
-    },
-
-    MOBILE_PIPELINE: {
-
-        get: function ()
-        {
-            if (this._mobilePipelineExplicit)
-            {
-                return this._mobilePipeline;
-            }
-
-            if (this._mobilePipeline)
-            {
-                return this._mobilePipeline;
-            }
-
-            if ((this._booted || this._booting) && this.pipelines && this._lazyBuiltIns && this._lazyBuiltIns[CONST.MOBILE_PIPELINE])
-            {
-                return this._ensureBuiltIn(CONST.MOBILE_PIPELINE) || null;
-            }
-
-            return null;
-        },
-
-        set: function (value)
-        {
-            this._mobilePipeline = value;
-            this._mobilePipelineExplicit = true;
-        }
-
-    },
+    MOBILE_PIPELINE: makeBuiltInAccessor(CONST.MOBILE_PIPELINE, '_mobilePipeline', '_mobilePipelineExplicit'),
 
     _ensureBuiltIn: function (pipelineName)
     {
@@ -152,14 +219,7 @@ var PipelineManager = new Class({
         {
             if (existing.hasBooted)
             {
-                if (pipelineName === CONST.MULTI_PIPELINE && !this._multiPipelineExplicit)
-                {
-                    this._multiPipeline = existing;
-                }
-                else if (pipelineName === CONST.MOBILE_PIPELINE && !this._mobilePipelineExplicit)
-                {
-                    this._mobilePipeline = existing;
-                }
+                syncBuiltInCache(this, pipelineName, existing);
             }
 
             return existing;
@@ -195,19 +255,7 @@ var PipelineManager = new Class({
         }
         catch (err)
         {
-            instance.manager = null;
-
-            if (typeof instance.destroy === 'function')
-            {
-                try
-                {
-                    instance.destroy();
-                }
-                catch (destroyErr)
-                {
-                    // Preserve original boot/resize failure if secondary cleanup throws.
-                }
-            }
+            safeDestroy(instance, true);
 
             throw err;
         }
@@ -244,17 +292,7 @@ var PipelineManager = new Class({
                 }
             }
 
-            if (typeof instance.destroy === 'function')
-            {
-                try
-                {
-                    instance.destroy();
-                }
-                catch (_probeCleanupErr)
-                {
-                    // Ignore destroy errors from unbooted PostFX probe instances.
-                }
-            }
+            safeDestroy(instance, false);
         }
         else if (resolvedName && !this.pipelines.has(resolvedName) && !(this._lazyBuiltIns && this._lazyBuiltIns[resolvedName]))
         {
@@ -278,33 +316,14 @@ var PipelineManager = new Class({
             }
             catch (err)
             {
-                instance.manager = null;
-
-                if (typeof instance.destroy === 'function')
-                {
-                    try
-                    {
-                        instance.destroy();
-                    }
-                    catch (destroyErr)
-                    {
-                        // Preserve original registration failure if secondary cleanup throws.
-                    }
-                }
+                safeDestroy(instance, true);
 
                 throw err;
             }
         }
-        else if (typeof instance.destroy === 'function')
+        else
         {
-            try
-            {
-                instance.destroy();
-            }
-            catch (_dupProbeCleanupErr)
-            {
-                // Ignore destroy errors from unbooted duplicate/built-in probe instances.
-            }
+            safeDestroy(instance, false);
         }
     },
 
@@ -323,16 +342,6 @@ var PipelineManager = new Class({
 
         try
         {
-            if (pipelineConfig && typeof pipelineConfig === 'object' && !Array.isArray(pipelineConfig))
-            {
-                var cfgFrameInc = pipelineConfig.frameInc;
-
-                if (typeof cfgFrameInc === 'number' && Number.isFinite(cfgFrameInc) && cfgFrameInc >= 1)
-                {
-                    this.frameInc = Math.floor(cfgFrameInc);
-                }
-            }
-
             if (Array.isArray(pipelineConfig))
             {
                 for (var i = 0; i < pipelineConfig.length; i++)
@@ -351,36 +360,30 @@ var PipelineManager = new Class({
             }
             else if (pipelineConfig && typeof pipelineConfig === 'object')
             {
+                var cfgFrameInc = pipelineConfig.frameInc;
+
+                if (typeof cfgFrameInc === 'number' && Number.isFinite(cfgFrameInc) && cfgFrameInc >= 1)
+                {
+                    this.frameInc = Math.floor(cfgFrameInc);
+                }
+
                 for (var pipelineName in pipelineConfig)
                 {
-                    if (!Object.prototype.hasOwnProperty.call(pipelineConfig, pipelineName))
+                    if (Object.prototype.hasOwnProperty.call(pipelineConfig, pipelineName))
                     {
-                        continue;
+                        this._registerConfigPipeline(pipelineName, pipelineConfig[pipelineName], rollbackLog);
                     }
-
-                    this._registerConfigPipeline(pipelineName, pipelineConfig[pipelineName], rollbackLog);
                 }
             }
 
-            var useMobile = Boolean(autoMobilePipeline && !Device.os.desktop);
-            var resolvedDefault = null;
-
-            if (useMobile)
-            {
-                resolvedDefault = this._ensureBuiltIn(CONST.MOBILE_PIPELINE);
-            }
-            else if (defaultPipeline === undefined || defaultPipeline === null || defaultPipeline === '')
-            {
-                resolvedDefault = this._ensureBuiltIn(CONST.MULTI_PIPELINE);
-            }
-            else if (defaultPipeline === CONST.MULTI_PIPELINE || defaultPipeline === CONST.MOBILE_PIPELINE)
-            {
-                resolvedDefault = this._ensureBuiltIn(defaultPipeline);
-            }
-            else
-            {
-                resolvedDefault = this.get(defaultPipeline);
-            }
+            var targetName = (autoMobilePipeline && !Device.os.desktop)
+                ? CONST.MOBILE_PIPELINE
+                : ((defaultPipeline === undefined || defaultPipeline === null || defaultPipeline === '')
+                    ? CONST.MULTI_PIPELINE
+                    : defaultPipeline);
+            var resolvedDefault = (targetName === CONST.MULTI_PIPELINE || targetName === CONST.MOBILE_PIPELINE)
+                ? this._ensureBuiltIn(targetName)
+                : this.get(targetName);
 
             if (!resolvedDefault)
             {
@@ -392,70 +395,8 @@ var PipelineManager = new Class({
         }
         catch (err)
         {
-            for (var r = rollbackLog.pipelines.length - 1; r >= 0; r--)
-            {
-                var addedName = rollbackLog.pipelines[r];
-                var addedInst = this.pipelines.get(addedName);
-
-                this.pipelines.delete(addedName);
-
-                if (addedInst)
-                {
-                    if (this._multiPipeline === addedInst) { this._multiPipeline = null; }
-                    if (this._mobilePipeline === addedInst) { this._mobilePipeline = null; }
-                    if (this.current === addedInst) { this.current = null; }
-                    if (this.previous === addedInst) { this.previous = null; }
-
-                    addedInst.manager = null;
-
-                    if (typeof addedInst.destroy === 'function')
-                    {
-                        try
-                        {
-                            addedInst.destroy();
-                        }
-                        catch (rollbackErr)
-                        {
-                            // Preserve original boot error if rollback cleanup throws.
-                        }
-                    }
-                }
-            }
-
-            for (var b = rollbackLog.builtIns.length - 1; b >= 0; b--)
-            {
-                var builtInName = rollbackLog.builtIns[b];
-                var builtInInst = this.pipelines.get(builtInName);
-
-                this.pipelines.delete(builtInName);
-
-                if (builtInInst)
-                {
-                    if (this._multiPipeline === builtInInst) { this._multiPipeline = null; }
-                    if (this._mobilePipeline === builtInInst) { this._mobilePipeline = null; }
-                    if (this.current === builtInInst) { this.current = null; }
-                    if (this.previous === builtInInst) { this.previous = null; }
-
-                    builtInInst.manager = null;
-
-                    if (typeof builtInInst.destroy === 'function')
-                    {
-                        try
-                        {
-                            builtInInst.destroy();
-                        }
-                        catch (builtInRollbackErr)
-                        {
-                            // Preserve original boot error if built-in rollback cleanup throws.
-                        }
-                    }
-                }
-
-                if (this._lazyBuiltIns)
-                {
-                    this._lazyBuiltIns[builtInName] = true;
-                }
-            }
+            rollbackPipelines(this, rollbackLog.pipelines, false);
+            rollbackPipelines(this, rollbackLog.builtIns, true);
 
             for (var c = rollbackLog.classes.length - 1; c >= 0; c--)
             {
@@ -544,11 +485,7 @@ var PipelineManager = new Class({
             {
                 pipelines.delete(name);
                 pipeline.manager = null;
-
-                if (this._multiPipeline === pipeline) { this._multiPipeline = null; }
-                if (this._mobilePipeline === pipeline) { this._mobilePipeline = null; }
-                if (this.current === pipeline) { this.current = null; }
-                if (this.previous === pipeline) { this.previous = null; }
+                clearPipelineRefs(this, pipeline);
 
                 if (this._lazyBuiltIns && wasLazy)
                 {
@@ -566,14 +503,7 @@ var PipelineManager = new Class({
                 delete this._lazyBuiltIns[name];
             }
 
-            if (name === CONST.MULTI_PIPELINE && !this._multiPipelineExplicit)
-            {
-                this._multiPipeline = pipeline;
-            }
-            else if (name === CONST.MOBILE_PIPELINE && !this._mobilePipelineExplicit)
-            {
-                this._mobilePipeline = pipeline;
-            }
+            syncBuiltInCache(this, name, pipeline);
         }
 
         return pipeline;
@@ -760,82 +690,22 @@ var PipelineManager = new Class({
 
     preBatch: function (gameObject)
     {
-        if (gameObject && gameObject.hasPostPipeline)
-        {
-            this.flush();
-
-            var pipelines = gameObject.postPipelines;
-
-            for (var i = pipelines.length - 1; i >= 0; i--)
-            {
-                var pipeline = pipelines[i];
-
-                if (pipeline.active)
-                {
-                    pipeline.preBatch(gameObject);
-                }
-            }
-        }
+        runPostBatch(this, gameObject, false);
     },
 
     postBatch: function (gameObject)
     {
-        if (gameObject && gameObject.hasPostPipeline)
-        {
-            this.flush();
-
-            var pipelines = gameObject.postPipelines;
-
-            for (var i = 0; i < pipelines.length; i++)
-            {
-                var pipeline = pipelines[i];
-
-                if (pipeline.active)
-                {
-                    pipeline.postBatch(gameObject);
-                }
-            }
-        }
+        runPostBatch(this, gameObject, true);
     },
 
     preBatchCamera: function (camera)
     {
-        if (camera && camera.hasPostPipeline)
-        {
-            this.flush();
-
-            var pipelines = camera.postPipelines;
-
-            for (var i = pipelines.length - 1; i >= 0; i--)
-            {
-                var pipeline = pipelines[i];
-
-                if (pipeline.active)
-                {
-                    pipeline.preBatch(camera);
-                }
-            }
-        }
+        runPostBatch(this, camera, false);
     },
 
     postBatchCamera: function (camera)
     {
-        if (camera && camera.hasPostPipeline)
-        {
-            this.flush();
-
-            var pipelines = camera.postPipelines;
-
-            for (var i = 0; i < pipelines.length; i++)
-            {
-                var pipeline = pipelines[i];
-
-                if (pipeline.active)
-                {
-                    pipeline.postBatch(camera);
-                }
-            }
-        }
+        runPostBatch(this, camera, true);
     },
 
     isCurrent: function (pipeline, currentShader)
@@ -903,16 +773,7 @@ var PipelineManager = new Class({
 
         gl.viewport(0, 0, renderer.width, renderer.height);
 
-        renderer.currentProgram = null;
-
-        renderer.setBlendMode(0, true);
-
-        var vao = renderer.vaoExtension;
-
-        if (vao)
-        {
-            vao.bindVertexArrayOES(null);
-        }
+        resetRendererBindings(renderer);
 
         var entries = this.pipelines.entries;
 
@@ -949,16 +810,7 @@ var PipelineManager = new Class({
             this.previous = null;
         }
 
-        renderer.currentProgram = null;
-
-        renderer.setBlendMode(0, true);
-
-        var vao = renderer.vaoExtension;
-
-        if (vao)
-        {
-            vao.bindVertexArrayOES(null);
-        }
+        resetRendererBindings(renderer);
     },
 
     destroy: function ()
@@ -988,7 +840,15 @@ var PipelineManager = new Class({
             toDestroy.push(pipeline);
         });
 
-        var postToDestroy = this.postPipelineInstances ? this.postPipelineInstances.slice() : [];
+        var postInsts = this.postPipelineInstances;
+
+        if (postInsts)
+        {
+            for (var j = 0; j < postInsts.length; j++)
+            {
+                toDestroy.push(postInsts[j]);
+            }
+        }
 
         if (this.classes)
         {
@@ -1003,47 +863,21 @@ var PipelineManager = new Class({
         this.postPipelineInstances = [];
         this.renderTargets = [];
 
-        this._booted = false;
-        this._booting = false;
-        this._activeBootRollback = null;
-        this._lazyBuiltIns = null;
-        this._materializingBuiltIn = null;
-        this._multiPipelineExplicit = false;
-        this._mobilePipelineExplicit = false;
-        this.default = null;
-        this.current = null;
-        this.previous = null;
-        this._multiPipeline = null;
-        this._mobilePipeline = null;
+        this._booted = this._booting = this._multiPipelineExplicit = this._mobilePipelineExplicit = false;
+        this._activeBootRollback = this._lazyBuiltIns = this._materializingBuiltIn =
+            this.default = this.current = this.previous = this._multiPipeline = this._mobilePipeline = null;
 
         try
         {
             for (var i = 0; i < toDestroy.length; i++)
             {
-                if (toDestroy[i] && typeof toDestroy[i].destroy === 'function')
-                {
-                    try
-                    {
-                        toDestroy[i].destroy();
-                    }
-                    catch (err)
-                    {
-                        if (!hasFirstError)
-                        {
-                            firstError = err;
-                            hasFirstError = true;
-                        }
-                    }
-                }
-            }
+                var item = toDestroy[i];
 
-            for (var j = 0; j < postToDestroy.length; j++)
-            {
-                if (postToDestroy[j] && typeof postToDestroy[j].destroy === 'function')
+                if (item && typeof item.destroy === 'function')
                 {
                     try
                     {
-                        postToDestroy[j].destroy();
+                        item.destroy();
                     }
                     catch (err)
                     {
@@ -1058,14 +892,8 @@ var PipelineManager = new Class({
         }
         finally
         {
-            this.renderer = null;
-            this.game = null;
-            this.classes = null;
-            this.postPipelineClasses = null;
-            this.pipelines = null;
-            this.BITMAPMASK_PIPELINE = null;
-            this.UTILITY_PIPELINE = null;
-            this.FX_PIPELINE = null;
+            this.renderer = this.game = this.classes = this.postPipelineClasses =
+                this.pipelines = this.BITMAPMASK_PIPELINE = this.UTILITY_PIPELINE = this.FX_PIPELINE = null;
         }
 
         if (hasFirstError)

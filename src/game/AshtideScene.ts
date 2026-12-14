@@ -400,6 +400,7 @@ import {
   drawTurretMuzzleFlash,
   fillClippedTriangle,
   getTurretFeelProfile,
+  getTurretMuzzleTipAxial,
   resolveTurretHitstopTimings,
   type DeliveryProjectileSnapshot,
   type MutableTurretHitstopTimings,
@@ -24894,7 +24895,7 @@ export class AshtideScene extends Phaser.Scene {
         if (Number.isFinite(speed) && speed > 1e-4) {
           dx = p.vx / speed;
           dy = p.vy / speed;
-        } else if (p.vx !== 0 || p.vy !== 0) {
+        } else if (!Number.isFinite(speed)) {
           const ang = Math.atan2(p.vy, p.vx);
           dx = Math.cos(ang);
           dy = Math.sin(ang);
@@ -26931,8 +26932,25 @@ export class AshtideScene extends Phaser.Scene {
       switch (ev.type) {
         case 'fire': {
           const turret = this.sim.turret;
-          this.muzzleFlash.x = ev.muzzleX;
-          this.muzzleFlash.y = ev.muzzleY;
+          const fireDelivery = ev.delivery ?? turret.spec.delivery ?? 'rapid_stream';
+          // [M5-13A] Anchor live muzzle flash at the equipped turret's resting barrel tip
+          // (getTurretMuzzleTipAxial(delivery, 0)), eliminating ~6-23px back-bite over front rails
+          // & forward capacitor coils caused by sim's fixed TURRET_MUZZLE_LENGTH = 34px while
+          // keeping direct s.muzzleFlash fixture injection in drawTurret 100% intact.
+          const muzzleTipAxial = getTurretMuzzleTipAxial(fireDelivery, 0);
+          const hasValidTurretOrigin =
+            Number.isFinite(turret.x) &&
+            Number.isFinite(turret.y) &&
+            Math.abs(turret.x) <= 1e6 &&
+            Math.abs(turret.y) <= 1e6 &&
+            Number.isFinite(ev.angle) &&
+            Math.abs(ev.angle) <= 1e6;
+          this.muzzleFlash.x = hasValidTurretOrigin
+            ? turret.x + Math.cos(ev.angle) * muzzleTipAxial
+            : ev.muzzleX;
+          this.muzzleFlash.y = hasValidTurretOrigin
+            ? turret.y + Math.sin(ev.angle) * muzzleTipAxial
+            : ev.muzzleY;
           this.muzzleFlash.angle = ev.angle;
           this.muzzleFlash.remainingMs = 52;
           this.muzzleFlash.totalMs = 52;
@@ -26969,7 +26987,6 @@ export class AshtideScene extends Phaser.Scene {
           // Rapid stream / lance / blade rely purely on physical barrel recoil (zero camera shake);
           // slow heavy cannons (pierce_slug, breach_scatter, delayed_mortar) add a subtle, bounded kick
           // gated by a 450ms refractory cooldown so high fire-rate builds never cause sustained screen wobble.
-          const fireDelivery = ev.delivery ?? turret.spec.delivery ?? 'rapid_stream';
           const fireFeel = getTurretFeelProfile(fireDelivery);
           if (fireFeel.cameraShake.heavyImpact && fireFeel.cameraShake.fireTrauma > 0) {
             if (this.heavyFireShakeLastDelivery !== fireDelivery) {
@@ -38702,10 +38719,13 @@ export class AshtideScene extends Phaser.Scene {
         if (Number.isFinite(speed) && speed > 1e-4) {
           nx = p.vx / speed;
           ny = p.vy / speed;
-        } else {
+        } else if (!Number.isFinite(speed)) {
           const ang = Math.atan2(p.vy, p.vx);
           nx = Math.cos(ang);
           ny = Math.sin(ang);
+        } else {
+          nx = 0;
+          ny = -1;
         }
         const isBounced = p.bouncedCount > 0;
         const fullTailLen = isDeployableShot

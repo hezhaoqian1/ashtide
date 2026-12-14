@@ -3345,7 +3345,9 @@ export function onThrottleChangeExpansion(
       const coneUy = Math.sin(coneAngle);
       const baseDmg = sanitizeFinite(em.quenchBaseDamage, QUENCH_CFG.baseDamage, 0, 1_000_000);
       const dmgPerVented = sanitizeFinite(em.quenchDamagePerVentedHeat, QUENCH_CFG.damagePerVentedHeat, 0, 100);
-      const coneDamage = baseDmg + ventedHeat * dmgPerVented;
+      const rawConeDamage = baseDmg + ventedHeat * dmgPerVented;
+      const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
+      const coneDamage = tuningMult === 1 ? rawConeDamage : rawConeDamage * tuningMult;
       const armorShred = clamp(sanitizeFinite(em.quenchArmorShred, QUENCH_CFG.armorShred, 0, 1), 0, 1);
       const slowMult = clamp(
         sanitizeFinite(em.quenchSlowSpeedMult, QUENCH_CFG.slowSpeedMultiplier, 0.05, 1),
@@ -6203,7 +6205,7 @@ function shouldBulwarkYieldToManualVentBarrier(
     return false;
   }
   const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, maxBar);
-  if (curBar + grant > maxBar + 1e-9) {
+  if (!(curBar < maxBar - 1e-9)) {
     return false;
   }
   if (!Number.isFinite(effectivePassiveCoolRate) || effectivePassiveCoolRate <= 1e-9) {
@@ -6312,6 +6314,18 @@ function stepBulwarkActiveVent(
     return;
   }
 
+  if (
+    shouldBulwarkActiveVentYield(
+      state,
+      em,
+      effectivePassiveCoolRate,
+      heatBeforePassiveCool,
+    )
+  ) {
+    em.bulwarkActiveVentTicks = 0;
+    return;
+  }
+
   const nextTicks = Math.min(
     delayTicks,
     sanitizeInt(em.bulwarkActiveVentTicks, 0, 0, 1_000_000) + 1,
@@ -6319,16 +6333,6 @@ function stepBulwarkActiveVent(
   em.bulwarkActiveVentTicks = nextTicks;
 
   if (nextTicks >= delayTicks) {
-    if (
-      shouldBulwarkActiveVentYield(
-        state,
-        em,
-        effectivePassiveCoolRate,
-        heatBeforePassiveCool,
-      )
-    ) {
-      return;
-    }
     executeKineticBulwarkSlam(
       state,
       em,
