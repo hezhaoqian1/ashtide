@@ -398,6 +398,8 @@ export interface Projectile {
   volleyId?: number;
   /** Central turret aimAngle stamped on multi-pellet (count > 1) volleys while #47 twin_beam_filament is active (conditionally hashed). */
   volleyAimAngle?: number;
+  /** Deterministic fan-slot priority rank stamped on multi-pellet (count > 1) volleys while #47 twin_beam_filament is active (0 = center, even = left, odd = right; conditionally hashed). */
+  filamentFanSlotRank?: number;
   /** True on non-center #01 split side beams when #43 pain-shackle is active so outer beams never sever existing shackles. */
   isSplitSideBeam?: boolean;
   furnaceBlastStacks?: number;
@@ -958,8 +960,8 @@ export interface ExpansionCardModifiers {
   filamentSameSpotDamageMult?: number;
   filamentLastHitX?: number; filamentLastHitY?: number;
   filamentLastHitTick?: number; filamentLastVolleyId?: number; filamentLastVolleyPenalized?: boolean;
-  filamentPendingVolleyId?: number; filamentPendingHitX?: number; filamentPendingHitY?: number;
-  filamentPendingAnchorDev?: number; filamentPendingHitTick?: number;
+  /** Bounded (<=16 records = 80 numbers) flat stride-5 [volleyId, x, y, tick, anchorRank] FIFO pending queue for #47 (zero-GC). */
+  filamentPendingVolleys?: number[];
   filamentPrevHitX?: number; filamentPrevHitY?: number; filamentPrevHitTick?: number;
   hasSlagPlateConverter?: boolean; slagPlateConversionMult?: number;
   slagPlateBarrierCapRatio?: number; slagPlateMaxBarrierPerTide?: number;

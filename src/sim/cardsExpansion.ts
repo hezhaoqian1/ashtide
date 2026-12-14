@@ -12360,6 +12360,10 @@ export function onAsherShieldBrokenExpansion(
   }
 }
 
+const TWIN_BEAM_PENDING_STRIDE = 5; // flat stride-5: [volleyId, x, y, tick, anchorRank]
+const MAX_TWIN_BEAM_PENDING_VOLLEYS = 16;
+const MAX_TWIN_BEAM_PENDING_LEN = MAX_TWIN_BEAM_PENDING_VOLLEYS * TWIN_BEAM_PENDING_STRIDE;
+
 export function computeTwinBeamSameSpotDamageMultExpansion(
   state: SimState,
   hitX: number,
@@ -12382,35 +12386,53 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
     0.1,
     2,
   );
-  const passKey = volleyId > 0 ? volleyId : 0;
+  const passKey = volleyId > 0 ? Math.trunc(volleyId) : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
-  const pendingVolleyId = Math.trunc(em.filamentPendingVolleyId ?? 0);
+  const lastTick = Math.trunc(em.filamentLastHitTick ?? -999);
   // Out-of-order older volley (e.g. tidereel V1 return arriving after V2 outbound, or delayed far hit):
-  // NEVER penalize an older volley against a newer committed or pending volley's anchor!
+  // NEVER penalize an older volley against a newer committed volley's anchor!
   if (passKey > 0 && lastVolleyId > 0 && passKey < lastVolleyId) {
     return 1;
   }
-  if (passKey > 0 && pendingVolleyId > 0 && passKey < pendingVolleyId && passKey !== lastVolleyId) {
-    return 1;
+
+  let refX = 0;
+  let refY = 0;
+  let refTick = -999;
+
+  // Evaluate against the latest committed-or-pending entry with volleyId < passKey
+  // (strictly < passKey so V_k's center pellet skips V_k's own pending outer entry and compares to V_{k-1}).
+  const pending = em.filamentPendingVolleys;
+  let pendingRefIdx = -1;
+  if (Array.isArray(pending) && pending.length >= TWIN_BEAM_PENDING_STRIDE) {
+    const alignedEnd = pending.length - (pending.length % TWIN_BEAM_PENDING_STRIDE);
+    if (passKey > 0) {
+      for (let i = alignedEnd - TWIN_BEAM_PENDING_STRIDE; i >= 0; i -= TWIN_BEAM_PENDING_STRIDE) {
+        const entryId = Math.trunc(pending[i] ?? 0);
+        if (entryId > 0 && entryId < passKey) {
+          pendingRefIdx = i;
+          break;
+        }
+      }
+    } else {
+      pendingRefIdx = alignedEnd - TWIN_BEAM_PENDING_STRIDE;
+    }
   }
 
-  let refX: number;
-  let refY: number;
-  let refTick: number;
-  if (passKey > 0 && pendingVolleyId > 0 && passKey > pendingVolleyId) {
-    // Newer volley arriving while an earlier volley is still pending:
-    // evaluate against the earlier pending volley's tentative anchor (which commits next).
-    refX = em.filamentPendingHitX ?? 0;
-    refY = em.filamentPendingHitY ?? 0;
-    refTick = Math.trunc(em.filamentPendingHitTick ?? -999);
-  } else if (passKey !== 0 && passKey === lastVolleyId) {
+  if (pendingRefIdx >= 0) {
+    refX = pending![pendingRefIdx + 1] ?? 0;
+    refY = pending![pendingRefIdx + 2] ?? 0;
+    refTick = Math.trunc(pending![pendingRefIdx + 3] ?? -999);
+  } else if (
+    (passKey !== 0 && passKey === lastVolleyId) ||
+    (passKey === 0 && lastTick === state.tick)
+  ) {
     refX = em.filamentPrevHitX ?? 0;
     refY = em.filamentPrevHitY ?? 0;
     refTick = Math.trunc(em.filamentPrevHitTick ?? -999);
   } else {
     refX = em.filamentLastHitX ?? 0;
     refY = em.filamentLastHitY ?? 0;
-    refTick = Math.trunc(em.filamentLastHitTick ?? -999);
+    refTick = lastTick;
   }
   if (refTick < 0) {
     return 1;
@@ -12427,7 +12449,7 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
       ),
     ),
   );
-  if (state.tick - refTick > windowTicks) {
+  if (Math.abs(state.tick - refTick) > windowTicks) {
     return 1;
   }
   const minDistPx =
@@ -12443,11 +12465,9 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
 }
 
 function clearTwinBeamPendingVolley(em: ExpansionCardModifiers): void {
-  em.filamentPendingVolleyId = undefined;
-  em.filamentPendingHitX = undefined;
-  em.filamentPendingHitY = undefined;
-  em.filamentPendingAnchorDev = undefined;
-  em.filamentPendingHitTick = undefined;
+  if (em.filamentPendingVolleys !== undefined) {
+    em.filamentPendingVolleys.length = 0;
+  }
 }
 
 function computeProjectileAimDeviationRank(
@@ -12456,34 +12476,46 @@ function computeProjectileAimDeviationRank(
   volleyAimAngle: number,
   piercedBeforeHit: number,
 ): number {
-  let dx = proj !== undefined ? proj.vx : 0;
-  let dy = proj !== undefined ? proj.vy : 0;
-  if (!(Number.isFinite(dx) && Number.isFinite(dy) && dx * dx + dy * dy > 1e-9)) {
-    if (proj !== undefined) {
-      const originX = sanitizeFinite(proj.originX ?? state.turret.x, TURRET_X, -100_000, 100_000);
-      const originY = sanitizeFinite(proj.originY ?? state.turret.y, TURRET_Y, -100_000, 100_000);
-      dx = proj.x - originX;
-      dy = proj.y - originY;
+  let rank: number;
+  if (
+    proj !== undefined &&
+    typeof proj.filamentFanSlotRank === 'number' &&
+    Number.isFinite(proj.filamentFanSlotRank) &&
+    proj.filamentFanSlotRank >= 0
+  ) {
+    // Deterministic fan-slot integer rank (0 = center, 2k = left, 2k+1 = right), immune to random spread jitter
+    rank = Math.trunc(proj.filamentFanSlotRank);
+  } else {
+    let dx = proj !== undefined ? proj.vx : 0;
+    let dy = proj !== undefined ? proj.vy : 0;
+    if (!(Number.isFinite(dx) && Number.isFinite(dy) && dx * dx + dy * dy > 1e-9)) {
+      if (proj !== undefined) {
+        const originX = sanitizeFinite(proj.originX ?? state.turret.x, TURRET_X, -100_000, 100_000);
+        const originY = sanitizeFinite(proj.originY ?? state.turret.y, TURRET_Y, -100_000, 100_000);
+        dx = proj.x - originX;
+        dy = proj.y - originY;
+      }
     }
+    let aimDev = 0;
+    if (Number.isFinite(dx) && Number.isFinite(dy) && dx * dx + dy * dy > 1e-9) {
+      const cosA = Math.cos(volleyAimAngle);
+      const sinA = Math.sin(volleyAimAngle);
+      aimDev = Math.abs(Math.atan2(dy * cosA - dx * sinA, dx * cosA + dy * sinA));
+    }
+    rank = round4(aimDev);
   }
-  let aimDev = 0;
-  if (Number.isFinite(dx) && Number.isFinite(dy) && dx * dx + dy * dy > 1e-9) {
-    const cosA = Math.cos(volleyAimAngle);
-    const sinA = Math.sin(volleyAimAngle);
-    aimDev = Math.abs(Math.atan2(dy * cosA - dx * sinA, dx * cosA + dy * sinA));
-  }
-  let rank = round4(aimDev);
-  // Direct unbounced first-contact pellets [0, PI] strictly beat wall-bounced (+5)
-  // and pierced or post-outbound returning-blade hits (+10).
-  if (proj?.hasWallBounced === true) {
-    rank += 5;
+  // Direct unbounced first-contact pellets strictly beat bounced (+100)
+  // and pierced or post-outbound returning-blade hits (+200).
+  if (proj?.hasWallBounced === true || (proj?.bouncedCount ?? 0) > 0) {
+    rank += 100;
   }
   if (
     piercedBeforeHit > 0 ||
+    (proj?.piercedCount ?? 0) > 0 ||
     (proj?.delivery === 'returning_blade' &&
       (proj.bladePhase === 'hover' || proj.bladePhase === 'return'))
   ) {
-    rank += 10;
+    rank += 200;
   }
   return rank;
 }
@@ -12491,10 +12523,10 @@ function computeProjectileAimDeviationRank(
 function hasBetterInFlightVolleyPellet(
   state: SimState,
   volleyId: number,
-  currentDev: number,
+  currentRank: number,
   excludeProjectile: Projectile | undefined,
 ): boolean {
-  if (volleyId <= 0 || !(currentDev > 1e-6)) {
+  if (volleyId <= 0 || !(currentRank > 1e-6)) {
     return false;
   }
   const projectiles = state.projectiles;
@@ -12511,8 +12543,12 @@ function hasBetterInFlightVolleyPellet(
     ) {
       continue;
     }
+    const hasFanRank =
+      typeof q.filamentFanSlotRank === 'number' &&
+      Number.isFinite(q.filamentFanSlotRank) &&
+      q.filamentFanSlotRank >= 0;
     const aimAngle = q.volleyAimAngle;
-    if (aimAngle === undefined || !Number.isFinite(aimAngle)) {
+    if (!hasFanRank && (aimAngle === undefined || !Number.isFinite(aimAngle))) {
       continue;
     }
     if (q.delivery === 'returning_blade') {
@@ -12520,8 +12556,8 @@ function hasBetterInFlightVolleyPellet(
         continue;
       }
     }
-    const qDev = computeProjectileAimDeviationRank(state, q, aimAngle, 0);
-    if (qDev < currentDev - 1e-6) {
+    const qRank = computeProjectileAimDeviationRank(state, q, aimAngle ?? 0, 0);
+    if (qRank < currentRank - 1e-6) {
       return true;
     }
   }
@@ -12579,7 +12615,7 @@ function commitTwinBeamFilamentHit(
   const refTick = lastTick;
 
   let penalized = false;
-  if (refTick >= 0 && hitTick - refTick <= windowTicks) {
+  if (refTick >= 0 && Math.abs(hitTick - refTick) <= windowTicks) {
     const dx = hitX - refX;
     const dy = hitY - refY;
     const distSq = dx * dx + dy * dy;
@@ -12652,28 +12688,137 @@ function commitTwinBeamFilamentHit(
   em.filamentLastHitX = round2(hitX);
   em.filamentLastHitY = round2(hitY);
   em.filamentLastHitTick = Math.trunc(hitTick);
-  em.filamentLastVolleyId = passKey;
+  if (passKey > 0) {
+    em.filamentLastVolleyId = passKey;
+  }
   em.filamentLastVolleyPenalized = penalized;
 }
 
-function flushTwinBeamPendingVolleyNow(
+function upsertTwinBeamPendingVolley(
+  em: ExpansionCardModifiers,
+  volleyId: number,
+  x: number,
+  y: number,
+  tick: number,
+  anchorRank: number,
+): void {
+  let pending = em.filamentPendingVolleys;
+  if (!Array.isArray(pending)) {
+    pending = [];
+    em.filamentPendingVolleys = pending;
+  }
+  const rx = round2(sanitizeFinite(x, 0, -100_000, 100_000));
+  const ry = round2(sanitizeFinite(y, 0, -100_000, 100_000));
+  const rTick = Math.trunc(sanitizeFinite(tick, 0, -100_000, 1_000_000_000));
+  const rRank = sanitizeFinite(anchorRank, 100_000, 0, 100_000);
+  const alignedEnd = pending.length - (pending.length % TWIN_BEAM_PENDING_STRIDE);
+  if (alignedEnd !== pending.length) {
+    pending.length = alignedEnd;
+  }
+  let insertIdx = alignedEnd;
+  for (let i = 0; i < alignedEnd; i += TWIN_BEAM_PENDING_STRIDE) {
+    const entryId = pending[i]!;
+    if (entryId === volleyId) {
+      const existingRank = sanitizeFinite(pending[i + 4], 100_000, 0, 100_000);
+      if (rRank < existingRank - 1e-6) {
+        pending[i + 1] = rx;
+        pending[i + 2] = ry;
+        pending[i + 3] = rTick;
+        pending[i + 4] = rRank;
+      }
+      return;
+    }
+    if (entryId > volleyId) {
+      insertIdx = i;
+      break;
+    }
+  }
+  if (insertIdx === alignedEnd) {
+    pending.push(volleyId, rx, ry, rTick, rRank);
+  } else {
+    pending.length = alignedEnd + TWIN_BEAM_PENDING_STRIDE;
+    for (let j = alignedEnd - 1; j >= insertIdx; j -= 1) {
+      pending[j + TWIN_BEAM_PENDING_STRIDE] = pending[j]!;
+    }
+    pending[insertIdx] = volleyId;
+    pending[insertIdx + 1] = rx;
+    pending[insertIdx + 2] = ry;
+    pending[insertIdx + 3] = rTick;
+    pending[insertIdx + 4] = rRank;
+  }
+}
+
+function forceFlushOldestTwinBeamPendingVolley(
   state: SimState,
   em: ExpansionCardModifiers,
   events: SimEvent[],
 ): void {
-  const pendingVolleyId = Math.trunc(em.filamentPendingVolleyId ?? 0);
-  if (pendingVolleyId <= 0) {
-    clearTwinBeamPendingVolley(em);
+  const pending = em.filamentPendingVolleys;
+  if (!Array.isArray(pending) || pending.length < TWIN_BEAM_PENDING_STRIDE) {
+    if (Array.isArray(pending)) pending.length = 0;
     return;
   }
-  const hitX = em.filamentPendingHitX ?? 0;
-  const hitY = em.filamentPendingHitY ?? 0;
-  const hitTick = Math.trunc(em.filamentPendingHitTick ?? state.tick);
-  clearTwinBeamPendingVolley(em);
+  const headVolleyId = Math.trunc(sanitizeFinite(pending[0], 0, 0, 1_000_000_000));
+  const headX = sanitizeFinite(pending[1], 0, -100_000, 100_000);
+  const headY = sanitizeFinite(pending[2], 0, -100_000, 100_000);
+  const headTick = Math.trunc(sanitizeFinite(pending[3], state.tick, -100_000, 1_000_000_000));
+  const nextLen = pending.length - TWIN_BEAM_PENDING_STRIDE;
+  for (let i = 0; i < nextLen; i += 1) {
+    pending[i] = pending[i + TWIN_BEAM_PENDING_STRIDE]!;
+  }
+  pending.length = nextLen;
   if (state.phase !== 'combat') {
+    pending.length = 0;
     return;
   }
-  commitTwinBeamFilamentHit(state, em, hitX, hitY, pendingVolleyId, hitTick, events);
+  if (headVolleyId <= 0) {
+    return;
+  }
+  commitTwinBeamFilamentHit(state, em, headX, headY, headVolleyId, headTick, events);
+}
+
+function drainReadyTwinBeamPendingVolleys(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  events: SimEvent[],
+  excludeProjectile: Projectile | undefined,
+): void {
+  const pending = em.filamentPendingVolleys;
+  if (!Array.isArray(pending) || pending.length < TWIN_BEAM_PENDING_STRIDE) {
+    if (Array.isArray(pending) && pending.length > 0) pending.length = 0;
+    return;
+  }
+  if (state.phase !== 'combat') {
+    pending.length = 0;
+    return;
+  }
+  const alignedEnd = pending.length - (pending.length % TWIN_BEAM_PENDING_STRIDE);
+  let drainedEnd = 0;
+  while (drainedEnd < alignedEnd) {
+    const headVolleyId = Math.trunc(sanitizeFinite(pending[drainedEnd], 0, 0, 1_000_000_000));
+    if (headVolleyId <= 0) {
+      drainedEnd += TWIN_BEAM_PENDING_STRIDE;
+      continue;
+    }
+    const headRank = sanitizeFinite(pending[drainedEnd + 4], 0, 0, 100_000);
+    if (hasBetterInFlightVolleyPellet(state, headVolleyId, headRank, excludeProjectile)) {
+      break;
+    }
+    const headX = sanitizeFinite(pending[drainedEnd + 1], 0, -100_000, 100_000);
+    const headY = sanitizeFinite(pending[drainedEnd + 2], 0, -100_000, 100_000);
+    const headTick = Math.trunc(
+      sanitizeFinite(pending[drainedEnd + 3], state.tick, -100_000, 1_000_000_000),
+    );
+    commitTwinBeamFilamentHit(state, em, headX, headY, headVolleyId, headTick, events);
+    drainedEnd += TWIN_BEAM_PENDING_STRIDE;
+  }
+  if (drainedEnd > 0) {
+    const remaining = alignedEnd - drainedEnd;
+    for (let i = 0; i < remaining; i += 1) {
+      pending[i] = pending[drainedEnd + i]!;
+    }
+    pending.length = remaining;
+  }
 }
 
 export function flushTwinBeamPendingVolleyIfReadyExpansion(
@@ -12684,18 +12829,15 @@ export function flushTwinBeamPendingVolleyIfReadyExpansion(
   if (em === undefined || em.hasTwinBeamFilament !== true) {
     return;
   }
-  const pendingVolleyId = Math.trunc(em.filamentPendingVolleyId ?? 0);
-  if (pendingVolleyId <= 0) {
+  const pending = em.filamentPendingVolleys;
+  if (!Array.isArray(pending) || pending.length === 0) {
     return;
   }
   if (state.phase !== 'combat') {
     clearTwinBeamPendingVolley(em);
     return;
   }
-  const pendingDev = sanitizeFinite(em.filamentPendingAnchorDev, 0, 0, 100);
-  if (!hasBetterInFlightVolleyPellet(state, pendingVolleyId, pendingDev, undefined)) {
-    flushTwinBeamPendingVolleyNow(state, em, events);
-  }
+  drainReadyTwinBeamPendingVolleys(state, em, events, undefined);
 }
 
 function handleTwinBeamFilamentHit(
@@ -12708,69 +12850,79 @@ function handleTwinBeamFilamentHit(
   sourceProjectile?: Projectile,
   piercedBeforeHit = 0,
 ): void {
-  const passKey = volleyId > 0 ? volleyId : 0;
+  const passKey = volleyId > 0 ? Math.trunc(volleyId) : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
   if (passKey > 0 && lastVolleyId > 0 && passKey <= lastVolleyId) {
     return;
   }
 
-  let pendingVolleyId = Math.trunc(em.filamentPendingVolleyId ?? 0);
-  if (pendingVolleyId > 0) {
-    if (passKey > 0 && passKey < pendingVolleyId) {
-      // Interleaved older volley must never prematurely flush or split a newer pending volley
-      return;
-    }
-    if (passKey === 0 || passKey > pendingVolleyId) {
-      flushTwinBeamPendingVolleyNow(state, em, events);
-      pendingVolleyId = 0;
-      const postFlushLastId = Math.trunc(em.filamentLastVolleyId ?? 0);
-      if (passKey > 0 && postFlushLastId > 0 && passKey <= postFlushLastId) {
-        return;
+  if (passKey === 0) {
+    const pending = em.filamentPendingVolleys;
+    if (Array.isArray(pending) && pending.length > 0) {
+      while (pending.length >= TWIN_BEAM_PENDING_STRIDE) {
+        forceFlushOldestTwinBeamPendingVolley(state, em, events);
       }
+      pending.length = 0;
     }
+    commitTwinBeamFilamentHit(state, em, hitX, hitY, 0, state.tick, events);
+    return;
   }
 
+  const hasFanSlotRank =
+    sourceProjectile !== undefined &&
+    typeof sourceProjectile.filamentFanSlotRank === 'number' &&
+    Number.isFinite(sourceProjectile.filamentFanSlotRank) &&
+    sourceProjectile.filamentFanSlotRank >= 0;
   const volleyAimAngle = sourceProjectile?.volleyAimAngle;
   const isMultiPellet =
-    passKey > 0 && volleyAimAngle !== undefined && Number.isFinite(volleyAimAngle);
+    hasFanSlotRank || (volleyAimAngle !== undefined && Number.isFinite(volleyAimAngle));
 
-  if (!isMultiPellet) {
+  const anchorRank = isMultiPellet
+    ? computeProjectileAimDeviationRank(
+        state,
+        sourceProjectile,
+        volleyAimAngle ?? 0,
+        piercedBeforeHit,
+      )
+    : 0;
+
+  const pending = em.filamentPendingVolleys;
+  const hasPending = Array.isArray(pending) && pending.length >= TWIN_BEAM_PENDING_STRIDE;
+
+  if (!hasPending) {
+    if (
+      isMultiPellet &&
+      hasBetterInFlightVolleyPellet(state, passKey, anchorRank, sourceProjectile)
+    ) {
+      upsertTwinBeamPendingVolley(em, passKey, hitX, hitY, state.tick, anchorRank);
+      return;
+    }
     commitTwinBeamFilamentHit(state, em, hitX, hitY, passKey, state.tick, events);
     return;
   }
 
-  const anchorDev = computeProjectileAimDeviationRank(
-    state,
-    sourceProjectile,
-    volleyAimAngle,
-    piercedBeforeHit,
-  );
-
-  if (pendingVolleyId === passKey) {
-    const existingDev = sanitizeFinite(em.filamentPendingAnchorDev, 100, 0, 100);
-    if (anchorDev < existingDev - 1e-6) {
-      em.filamentPendingHitX = round2(hitX);
-      em.filamentPendingHitY = round2(hitY);
-      em.filamentPendingAnchorDev = anchorDev;
-      em.filamentPendingHitTick = state.tick;
+  // Queue is non-empty: keep V_k pending without force-flushing when V_{k+1} arrives;
+  // only force-flush oldest head if queue reaches MAX_TWIN_BEAM_PENDING_VOLLEYS.
+  let alreadyQueued = false;
+  for (let i = 0; i + TWIN_BEAM_PENDING_STRIDE <= pending.length; i += TWIN_BEAM_PENDING_STRIDE) {
+    if (pending[i] === passKey) {
+      alreadyQueued = true;
+      break;
     }
-    const curDev = sanitizeFinite(em.filamentPendingAnchorDev, anchorDev, 0, 100);
-    if (!hasBetterInFlightVolleyPellet(state, passKey, curDev, sourceProjectile)) {
-      flushTwinBeamPendingVolleyNow(state, em, events);
+  }
+  if (!alreadyQueued && pending.length >= MAX_TWIN_BEAM_PENDING_LEN) {
+    drainReadyTwinBeamPendingVolleys(state, em, events, sourceProjectile);
+    while (pending.length >= MAX_TWIN_BEAM_PENDING_LEN) {
+      forceFlushOldestTwinBeamPendingVolley(state, em, events);
     }
-    return;
+    const postCapLastId = Math.trunc(em.filamentLastVolleyId ?? 0);
+    if (postCapLastId > 0 && passKey <= postCapLastId) {
+      return;
+    }
   }
 
-  if (hasBetterInFlightVolleyPellet(state, passKey, anchorDev, sourceProjectile)) {
-    em.filamentPendingVolleyId = passKey;
-    em.filamentPendingHitX = round2(hitX);
-    em.filamentPendingHitY = round2(hitY);
-    em.filamentPendingAnchorDev = anchorDev;
-    em.filamentPendingHitTick = state.tick;
-    return;
-  }
-
-  commitTwinBeamFilamentHit(state, em, hitX, hitY, passKey, state.tick, events);
+  upsertTwinBeamPendingVolley(em, passKey, hitX, hitY, state.tick, anchorRank);
+  drainReadyTwinBeamPendingVolleys(state, em, events, sourceProjectile);
 }
 
 function pointToSegmentDistSq(

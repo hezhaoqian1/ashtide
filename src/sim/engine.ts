@@ -7598,10 +7598,10 @@ function fireTurretVolley(
     state.expansionMods?.hasTwinBeamFilament === true
       ? Math.max(1, Math.trunc(turret.shotsFired) + 1)
       : 0;
+  const isTwinBeamMultiPellet =
+    state.expansionMods?.hasTwinBeamFilament === true && count > 1;
   const shotVolleyAimAngle =
-    state.expansionMods?.hasTwinBeamFilament === true &&
-    count > 1 &&
-    Number.isFinite(turret.aimAngle)
+    isTwinBeamMultiPellet && Number.isFinite(turret.aimAngle)
       ? Math.round(turret.aimAngle * 10_000) / 10_000
       : undefined;
   const stampedGearshiftCrit =
@@ -7612,6 +7612,9 @@ function fireTurretVolley(
 
   const volleyStartProjIdx = state.projectiles.length;
   for (let i = 0; i < count; i += 1) {
+    const shotFanSlotRank = isTwinBeamMultiPellet
+      ? 2 * Math.abs(2 * i - (count - 1)) + (2 * i > count - 1 ? 1 : 0)
+      : undefined;
     let spreadOffset = 0;
     if (count === 1) {
       if (effectiveSpreadRad > 0) {
@@ -7745,6 +7748,7 @@ function fireTurretVolley(
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
         ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
+        ...(shotFanSlotRank !== undefined ? { filamentFanSlotRank: shotFanSlotRank } : {}),
         ...(state.expansionMods?.hasPainShackle === true &&
         count > 1 &&
         i !== Math.floor(count / 2)
@@ -7900,6 +7904,7 @@ function fireTurretVolley(
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
         ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
+        ...(shotFanSlotRank !== undefined ? { filamentFanSlotRank: shotFanSlotRank } : {}),
         ...(state.expansionMods?.hasPainShackle === true &&
         count > 1 &&
         i !== Math.floor(count / 2)
@@ -7980,6 +7985,7 @@ function fireTurretVolley(
       ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
       ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
       ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
+      ...(shotFanSlotRank !== undefined ? { filamentFanSlotRank: shotFanSlotRank } : {}),
       ...(state.expansionMods?.hasPainShackle === true &&
       count > 1 &&
       i !== Math.floor(count / 2)

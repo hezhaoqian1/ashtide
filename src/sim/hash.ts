@@ -444,6 +444,7 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(h, p.volleyId);
     }
     h = hashOptFloat(h, 0x4a89, p.volleyAimAngle);
+    h = hashOptInt(h, 0x4a8a, p.filamentFanSlotRank);
     h = hashTaggedInt(h, 0x2b91, p.furnaceBlastStacks ?? 0);
     h = hashTaggedInt(h, 0x2b92, p.furnaceBlastShotSeq ?? 0);
     if (Array.isArray(p.vacuumHitIds) && p.vacuumHitIds.length > 0) {
@@ -1244,11 +1245,13 @@ export function hashSimState(state: SimState): string {
       h = hashTaggedFloat(h, 0x4a58, em.filamentPrevHitX ?? 0);
       h = hashTaggedFloat(h, 0x4a59, em.filamentPrevHitY ?? 0);
       h = hashTaggedInt(h, 0x4a5a, em.filamentPrevHitTick ?? -999, -999);
-      h = hashOptInt(h, 0x4a5b, em.filamentPendingVolleyId);
-      h = hashOptFloat(h, 0x4a5c, em.filamentPendingHitX);
-      h = hashOptFloat(h, 0x4a5d, em.filamentPendingHitY);
-      h = hashOptFloat(h, 0x4a5e, em.filamentPendingAnchorDev);
-      h = hashOptInt(h, 0x4a5f, em.filamentPendingHitTick);
+      const pendingVolleys = em.filamentPendingVolleys;
+      if (Array.isArray(pendingVolleys) && pendingVolleys.length > 0) {
+        h = hashInt32(hashInt32(h, 0x4a5b), pendingVolleys.length);
+        for (let i = 0; i < pendingVolleys.length; i += 1) {
+          h = hashFloat64(h, pendingVolleys[i]!);
+        }
+      }
     }
     if (em.hasSlagPlateConverter === true) {
       h = hashTaggedBool(h, 0x4a51, true);

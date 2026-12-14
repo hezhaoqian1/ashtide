@@ -15,7 +15,9 @@ import {
   TURRET_X,
   TURRET_Y,
   applyUpgradeCard,
+  computeTwinBeamSameSpotDamageMultExpansion,
   createSimState,
+  flushTwinBeamPendingVolleyIfReadyExpansion,
   hashSimState,
   spawnAsherFromSpec,
   stepSim,
@@ -24,6 +26,7 @@ import {
   type Asher,
   type AsherSpec,
   type Projectile,
+  type SimEvent,
   type SimState,
   type TideConfig,
   type TideProvider,
@@ -1017,7 +1020,7 @@ describe('Core Slice AA: R70-1 (#18 choke corridor flank compression) & R70-4 (#
         });
         filaments += evs.filter((e) => e.type === 'filament_spawn').length;
 
-        const pendingId = state.expansionMods?.filamentPendingVolleyId ?? 0;
+        const pendingId = state.expansionMods?.filamentPendingVolleys?.[0] ?? 0;
         if (pendingId === 2) {
           sawPendingMidFlight = true;
           expect(state.expansionMods?.filamentLastVolleyId).toBe(1);
@@ -1032,7 +1035,7 @@ describe('Core Slice AA: R70-1 (#18 choke corridor flank compression) & R70-4 (#
         sawPendingMidFlight,
         filaments,
         lastVolleyId: state.expansionMods?.filamentLastVolleyId ?? 0,
-        pendingCleared: state.expansionMods?.filamentPendingVolleyId === undefined,
+        pendingCleared: (state.expansionMods?.filamentPendingVolleys?.length ?? 0) === 0,
         lastHitX: state.expansionMods?.filamentLastHitX ?? 0,
         lastHitY: state.expansionMods?.filamentLastHitY ?? 0,
         hash: hashSimState(state),
@@ -1142,6 +1145,413 @@ describe('Core Slice AA: R70-1 (#18 choke corridor flank compression) & R70-4 (#
     expect(state.expansionMods?.filamentLastVolleyId).toBe(2);
     expect(state.expansionMods?.filamentLastHitX).toBeCloseTo(300, 1);
     expect(state.expansionMods?.filamentLastHitY).toBeCloseTo(500, 1);
-    expect(state.expansionMods?.filamentPendingVolleyId).toBeUndefined();
+    expect(state.expansionMods?.filamentPendingVolleys?.length ?? 0).toBe(0);
+  });
+
+  it('[R70-4][R3 P1-1] blocks multi-volley-in-flight force-flush bypass on stationary far Boss (270,120) + closer flank escort(s) (230,690)/(310,690) at Tier 2/3', () => {
+    const runMultiVolleyBossEscort = (config: {
+      readonly turretId: 'mawbore' | 'ashlance';
+      readonly withTrifurcate: boolean;
+      readonly throttleTier: 2 | 3;
+      readonly dualFlanks: boolean;
+      readonly seed: number;
+      readonly splitAtVolleyFired?: number;
+    }): {
+      readonly filaments: number;
+      readonly bossHits: ReadonlyArray<{ readonly volley: number; readonly damage: number }>;
+      readonly escortHits: number;
+      readonly maxConcurrentInFlightVolleys: number;
+      readonly lastVolleyId: number;
+      readonly lastPenalized: boolean;
+      readonly lastHitX: number;
+      readonly lastHitY: number;
+      readonly hash: string;
+    } => {
+      let state = createSimState(config.seed, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID[config.turretId]),
+        enableUpgrades: false,
+        tideProvider: makeDormantTideProvider(),
+      });
+      state.tide = 5;
+      if (config.withTrifurcate) {
+        expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism', FULL_CARD_POOL)).toBe(true);
+      }
+      expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+      state.turret.spec = {
+        ...state.turret.spec,
+        damage: 100,
+        critChance: 0,
+        knockback: 0,
+        heatPerShot: 0,
+        optimalRangeMax: 2000,
+        farRangeDamageMult: 1,
+      };
+      const boss = injectAsher(state, {
+        x: TURRET_X,
+        y: 120,
+        hp: 500_000,
+        maxHp: 500_000,
+        armor: 0,
+        speed: 0,
+        vy: 0,
+        radius: 34,
+        isBoss: true,
+        entranceComplete: true,
+      });
+      const leftEscort = injectAsher(state, {
+        x: 230,
+        y: 690,
+        hp: 500_000,
+        maxHp: 500_000,
+        armor: 0,
+        speed: 0,
+        vy: 0,
+        radius: 22,
+      });
+      const rightEscort = config.dualFlanks
+        ? injectAsher(state, {
+            x: 310,
+            y: 690,
+            hp: 500_000,
+            maxHp: 500_000,
+            armor: 0,
+            speed: 0,
+            vy: 0,
+            radius: 22,
+          })
+        : undefined;
+
+      const targetVolleys = 10;
+      let firedVolleys = 0;
+      let filaments = 0;
+      let escortHits = 0;
+      let maxConcurrentInFlightVolleys = 0;
+      let didSplit = false;
+      const bossHits: Array<{ readonly volley: number; readonly damage: number }> = [];
+      let bossHitSeq = 0;
+
+      for (let t = 0; t < 2400; t += 1) {
+        const shouldFire = firedVolleys < targetVolleys && state.turret.fireCooldown <= 0;
+        const shotsBefore = state.turret.shotsFired;
+        const evs = stepSim(state, {
+          holdFire: shouldFire,
+          aimX: boss.x,
+          aimY: boss.y,
+          throttleTier: config.throttleTier,
+        });
+        if (state.turret.shotsFired > shotsBefore) {
+          firedVolleys += 1;
+        }
+        const distinctVolleys = new Set<number>();
+        for (const p of state.projectiles) {
+          if ((p.volleyId ?? 0) > 0) distinctVolleys.add(p.volleyId!);
+        }
+        if (distinctVolleys.size > maxConcurrentInFlightVolleys) {
+          maxConcurrentInFlightVolleys = distinctVolleys.size;
+        }
+        for (const e of evs) {
+          if (e.type === 'filament_spawn') {
+            filaments += 1;
+          }
+          if (e.type === 'hit') {
+            if (e.targetId === boss.id) {
+              bossHitSeq += 1;
+              bossHits.push({ volley: bossHitSeq, damage: e.damage });
+            } else if (
+              e.targetId === leftEscort.id ||
+              (rightEscort !== undefined && e.targetId === rightEscort.id)
+            ) {
+              escortHits += 1;
+            }
+          }
+        }
+        if (
+          config.splitAtVolleyFired !== undefined &&
+          !didSplit &&
+          firedVolleys >= config.splitAtVolleyFired &&
+          distinctVolleys.size >= 2
+        ) {
+          state = JSON.parse(JSON.stringify(state)) as SimState;
+          didSplit = true;
+        }
+        if (
+          firedVolleys >= targetVolleys &&
+          state.projectiles.length === 0 &&
+          (state.expansionMods?.filamentLastVolleyId ?? 0) >= targetVolleys
+        ) {
+          break;
+        }
+      }
+
+      return {
+        filaments,
+        bossHits,
+        escortHits,
+        maxConcurrentInFlightVolleys,
+        lastVolleyId: state.expansionMods?.filamentLastVolleyId ?? 0,
+        lastPenalized: state.expansionMods?.filamentLastVolleyPenalized === true,
+        lastHitX: state.expansionMods?.filamentLastHitX ?? 0,
+        lastHitY: state.expansionMods?.filamentLastHitY ?? 0,
+        hash: hashSimState(state),
+      };
+    };
+
+    // 1. mawbore + #47 Tier 2 (single closer flank escort)
+    const mawT2 = runMultiVolleyBossEscort({
+      turretId: 'mawbore',
+      withTrifurcate: false,
+      throttleTier: 2,
+      dualFlanks: false,
+      seed: 70421,
+    });
+    expect(mawT2.maxConcurrentInFlightVolleys, 'mawbore T2 must overlap >= 2 volleys in flight').toBeGreaterThanOrEqual(2);
+    expect(mawT2.escortHits).toBeGreaterThanOrEqual(10);
+    expect(mawT2.lastVolleyId).toBe(10);
+    expect(mawT2.filaments, 'mawbore T2 stationary Boss + closer escort must spawn 0 filaments').toBe(0);
+    expect(mawT2.lastPenalized).toBe(true);
+    expect(mawT2.lastHitX).toBeCloseTo(TURRET_X, 1);
+    expect(mawT2.lastHitY).toBeCloseTo(120, 1);
+    expect(mawT2.bossHits.length).toBe(10);
+    expect(mawT2.bossHits[0]!.damage).toBeCloseTo(100, 1);
+    for (let i = 1; i < mawT2.bossHits.length; i += 1) {
+      expect(mawT2.bossHits[i]!.damage, `mawbore T2 Boss hit #${i + 1} must be exact 80 (0.80x)`).toBeCloseTo(80, 1);
+    }
+
+    // 2. mawbore + #47 Tier 3 with 2 flanks + mid-flight JSON round-trip parity
+    const mawT3 = runMultiVolleyBossEscort({
+      turretId: 'mawbore',
+      withTrifurcate: false,
+      throttleTier: 3,
+      dualFlanks: true,
+      seed: 70422,
+    });
+    const mawT3RoundTrip = runMultiVolleyBossEscort({
+      turretId: 'mawbore',
+      withTrifurcate: false,
+      throttleTier: 3,
+      dualFlanks: true,
+      seed: 70422,
+      splitAtVolleyFired: 3,
+    });
+    expect(mawT3RoundTrip.hash, 'mawbore T3 multi-pending JSON round-trip parity').toBe(mawT3.hash);
+    expect(mawT3.maxConcurrentInFlightVolleys, 'mawbore T3 must overlap >= 2 volleys in flight').toBeGreaterThanOrEqual(2);
+    expect(mawT3.escortHits).toBeGreaterThanOrEqual(20);
+    expect(mawT3.lastVolleyId).toBe(10);
+    expect(mawT3.filaments, 'mawbore T3 stationary Boss + dual flanks must spawn 0 filaments').toBe(0);
+    expect(mawT3.lastPenalized).toBe(true);
+    expect(mawT3.bossHits.length).toBe(10);
+    expect(mawT3.bossHits[0]!.damage).toBeCloseTo(100, 1);
+    for (let i = 1; i < mawT3.bossHits.length; i += 1) {
+      expect(mawT3.bossHits[i]!.damage, `mawbore T3 Boss hit #${i + 1} must be exact 80 (0.80x)`).toBeCloseTo(80, 1);
+    }
+
+    // 3. ashlance + #01 + #47 Tier 3 with dual flanks
+    const lanceT3 = runMultiVolleyBossEscort({
+      turretId: 'ashlance',
+      withTrifurcate: true,
+      throttleTier: 3,
+      dualFlanks: true,
+      seed: 70423,
+    });
+    expect(lanceT3.maxConcurrentInFlightVolleys, 'ashlance+#01 T3 must overlap >= 2 volleys in flight').toBeGreaterThanOrEqual(2);
+    expect(lanceT3.escortHits).toBeGreaterThanOrEqual(20);
+    expect(lanceT3.lastVolleyId).toBe(10);
+    expect(lanceT3.filaments, 'ashlance+#01 T3 stationary Boss + dual flanks must spawn 0 filaments').toBe(0);
+    expect(lanceT3.lastPenalized).toBe(true);
+    expect(lanceT3.bossHits.length).toBe(10);
+    expect(lanceT3.bossHits[0]!.damage).toBeCloseTo(100, 1);
+    for (let i = 1; i < lanceT3.bossHits.length; i += 1) {
+      expect(lanceT3.bossHits[i]!.damage, `ashlance+#01 T3 Boss hit #${i + 1} must be exact 80 (0.80x)`).toBeCloseTo(80, 1);
+    }
+  });
+
+  it('[R70-4][R3 P1-2] eliminates symmetric outer-pellet spread-jitter ping-pong across 10 volleys with 0px cursor movement (mawbore & ashlance+#01 Tier 1)', () => {
+    const runSymmetricFlanks = (config: {
+      readonly turretId: 'mawbore' | 'ashlance';
+      readonly withTrifurcate: boolean;
+      readonly seed: number;
+    }): {
+      readonly filaments: number;
+      readonly leftHits: ReadonlyArray<number>;
+      readonly rightHits: ReadonlyArray<number>;
+      readonly lastVolleyId: number;
+      readonly lastPenalized: boolean;
+      readonly lastHitX: number;
+      readonly lastHitY: number;
+      readonly hash: string;
+    } => {
+      const state = createSimState(config.seed, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID[config.turretId]),
+        enableUpgrades: false,
+        tideProvider: makeDormantTideProvider(),
+      });
+      state.tide = 5;
+      if (config.withTrifurcate) {
+        expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism', FULL_CARD_POOL)).toBe(true);
+      }
+      expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+      state.turret.spec = {
+        ...state.turret.spec,
+        damage: 100,
+        critChance: 0,
+        knockback: 0,
+        heatPerShot: 0,
+        optimalRangeMax: 2000,
+        farRangeDamageMult: 1,
+      };
+      // Two symmetric stationary flanks at (230, 660) & (310, 660); center aim (270, 400) misses into air
+      const leftFlank = injectAsher(state, {
+        x: 230,
+        y: 660,
+        hp: 500_000,
+        maxHp: 500_000,
+        armor: 0,
+        speed: 0,
+        vy: 0,
+        radius: 16,
+      });
+      const rightFlank = injectAsher(state, {
+        x: 310,
+        y: 660,
+        hp: 500_000,
+        maxHp: 500_000,
+        armor: 0,
+        speed: 0,
+        vy: 0,
+        radius: 16,
+      });
+
+      const targetVolleys = 10;
+      let firedVolleys = 0;
+      let filaments = 0;
+      const leftHits: number[] = [];
+      const rightHits: number[] = [];
+
+      for (let t = 0; t < 2400; t += 1) {
+        const shouldFire = firedVolleys < targetVolleys && state.turret.fireCooldown <= 0;
+        const shotsBefore = state.turret.shotsFired;
+        const evs = stepSim(state, {
+          holdFire: shouldFire,
+          aimX: TURRET_X,
+          aimY: 400,
+          throttleTier: 1,
+        });
+        if (state.turret.shotsFired > shotsBefore) {
+          firedVolleys += 1;
+        }
+        for (const e of evs) {
+          if (e.type === 'filament_spawn') {
+            filaments += 1;
+          }
+          if (e.type === 'hit') {
+            if (e.targetId === leftFlank.id) leftHits.push(e.damage);
+            else if (e.targetId === rightFlank.id) rightHits.push(e.damage);
+          }
+        }
+        if (
+          firedVolleys >= targetVolleys &&
+          state.projectiles.length === 0 &&
+          (state.expansionMods?.filamentLastVolleyId ?? 0) >= targetVolleys
+        ) {
+          break;
+        }
+      }
+
+      return {
+        filaments,
+        leftHits,
+        rightHits,
+        lastVolleyId: state.expansionMods?.filamentLastVolleyId ?? 0,
+        lastPenalized: state.expansionMods?.filamentLastVolleyPenalized === true,
+        lastHitX: state.expansionMods?.filamentLastHitX ?? 0,
+        lastHitY: state.expansionMods?.filamentLastHitY ?? 0,
+        hash: hashSimState(state),
+      };
+    };
+
+    const mawSym = runSymmetricFlanks({ turretId: 'mawbore', withTrifurcate: false, seed: 70431 });
+    const mawSymTwin = runSymmetricFlanks({ turretId: 'mawbore', withTrifurcate: false, seed: 70431 });
+    expect(mawSym.hash, 'mawbore symmetric flanks determinism').toBe(mawSymTwin.hash);
+    expect(mawSym.leftHits.length).toBeGreaterThanOrEqual(10);
+    expect(mawSym.rightHits.length).toBeGreaterThanOrEqual(10);
+    expect(mawSym.lastVolleyId).toBe(10);
+    expect(mawSym.filaments, 'mawbore symmetric flanks with 0px cursor movement must spawn 0 filaments').toBe(0);
+    expect(mawSym.lastPenalized).toBe(true);
+    expect(mawSym.lastHitX).toBeCloseTo(230, 1);
+    expect(mawSym.lastHitY).toBeCloseTo(660, 1);
+    expect(mawSym.leftHits[0]).toBeCloseTo(100, 1);
+    for (let i = 1; i < mawSym.leftHits.length; i += 1) {
+      expect(mawSym.leftHits[i], `mawbore left flank hit #${i + 1} must be exact 80 (0.80x)`).toBeCloseTo(80, 1);
+    }
+
+    const lanceSym = runSymmetricFlanks({ turretId: 'ashlance', withTrifurcate: true, seed: 70432 });
+    const lanceSymTwin = runSymmetricFlanks({ turretId: 'ashlance', withTrifurcate: true, seed: 70432 });
+    expect(lanceSym.hash, 'ashlance+#01 symmetric flanks determinism').toBe(lanceSymTwin.hash);
+    expect(lanceSym.leftHits.length).toBeGreaterThanOrEqual(10);
+    expect(lanceSym.rightHits.length).toBeGreaterThanOrEqual(10);
+    expect(lanceSym.lastVolleyId).toBe(10);
+    expect(lanceSym.filaments, 'ashlance+#01 symmetric flanks with 0px cursor movement must spawn 0 filaments').toBe(0);
+    expect(lanceSym.lastPenalized).toBe(true);
+    expect(lanceSym.lastHitX).toBeCloseTo(230, 1);
+    expect(lanceSym.lastHitY).toBeCloseTo(660, 1);
+    expect(lanceSym.leftHits[0]).toBeCloseTo(100, 1);
+    for (let i = 1; i < lanceSym.leftHits.length; i += 1) {
+      expect(lanceSym.leftHits[i], `ashlance+#01 left flank hit #${i + 1} must be exact 80 (0.80x)`).toBeCloseTo(80, 1);
+    }
+  });
+
+  it('[R70-4][R3] enforces passKey===0 same-tick parity, non-combat phase clear, and zero non-#47 projectile/hash stamping', () => {
+    // 1. passKey === 0 same-tick hit evaluates against filamentPrevHit (not filamentLastHit)
+    const state = createSimState(70441, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      enableUpgrades: false,
+      tideProvider: makeDormantTideProvider(),
+    });
+    state.tide = 5;
+    expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+    const em = state.expansionMods!;
+    state.tick = 100;
+    em.filamentLastHitX = 270;
+    em.filamentLastHitY = 500;
+    em.filamentLastHitTick = 100;
+    em.filamentLastVolleyId = 0;
+    em.filamentPrevHitX = 0;
+    em.filamentPrevHitY = 0;
+    em.filamentPrevHitTick = -999;
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(state, 270, 500, 0, false),
+      'passKey===0 same-tick second hit must not self-penalize against first hit of same tick',
+    ).toBe(1);
+    state.tick = 110;
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(state, 270, 500, 0, false),
+      'passKey===0 next-tick same-spot hit must apply 0.80x',
+    ).toBeCloseTo(0.8, 4);
+
+    // 2. Non-combat phase flush clears pending queue with 0 filament_spawn events
+    em.filamentLastHitX = 200;
+    em.filamentLastHitY = 500;
+    em.filamentLastHitTick = 110;
+    em.filamentLastVolleyId = 1;
+    em.filamentPendingVolleys = [2, 300, 500, 112, 4];
+    state.phase = 'upgrade';
+    const nonCombatEvents: SimEvent[] = [];
+    flushTwinBeamPendingVolleyIfReadyExpansion(state, nonCombatEvents);
+    expect(nonCombatEvents.length).toBe(0);
+    expect(em.filamentPendingVolleys.length).toBe(0);
+    expect(em.filamentLastVolleyId).toBe(1);
+
+    // 3. Non-#47 multi-pellet turret never stamps filamentFanSlotRank or volleyAimAngle
+    const plainMaw = createSimState(70442, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.mawbore),
+      enableUpgrades: false,
+      tideProvider: makeDormantTideProvider(),
+    });
+    stepSim(plainMaw, { holdFire: true, aimX: TURRET_X, aimY: 400, throttleTier: 1 });
+    expect(plainMaw.projectiles.length).toBe(5);
+    for (const p of plainMaw.projectiles) {
+      expect(p.filamentFanSlotRank).toBeUndefined();
+      expect(p.volleyAimAngle).toBeUndefined();
+    }
   });
 });
