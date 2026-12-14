@@ -252,11 +252,25 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
         ? feedServo.heatPerShotMultiplier
         : 0.992,
     killVentPassiveCoolMult:
-      killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : 0.66,
+      killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : 0.71,
     coolingFinsCoolRateBonus:
       coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.007,
     trifurcateDamageMult:
       trifurcate?.kind === 'split_projectile' ? trifurcate.damageMultiplier : 0.42,
+    trifurcatePierceDelta:
+      trifurcate?.kind === 'split_projectile' &&
+      typeof trifurcate.pierceDelta === 'number' &&
+      Number.isFinite(trifurcate.pierceDelta) &&
+      trifurcate.pierceDelta <= 0
+        ? Math.max(-6, Math.trunc(trifurcate.pierceDelta)) || 0
+        : -2,
+    trifurcateSpreadAddDeg:
+      trifurcate?.kind === 'split_projectile' &&
+      typeof trifurcate.spreadAddDeg === 'number' &&
+      Number.isFinite(trifurcate.spreadAddDeg) &&
+      trifurcate.spreadAddDeg > 0
+        ? Math.min(90, Math.max(5, trifurcate.spreadAddDeg))
+        : 23,
     slagMineMortarFuseAddSec:
       slagMine?.kind === 'slag_mine_stake_deploy' ? slagMine.mortarFuseAddSec : 0,
     vacuumSlipstreamHeatMult:
@@ -1617,6 +1631,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     botController.bulwarkReactiveAbsorbedAccum = 0;
     botController.prevBulwarkHadSemicircleTarget = false;
     botController.bulwarkCeaseFireTicks = 0;
+    botController.emberHoldFireTicks = 0;
+    botController.bulwarkPreReloadEmberTicks = 0;
     botController.weldDroneBarrierGrantedInTide = 0;
     botController.weldDroneHullRepairedInTide = 0;
     botController.lastLiveTurretHp = -1;

@@ -49,6 +49,7 @@ import {
 import { createDeterministicZip, normalizeZipEntryPath, readZipEntries } from './zip.ts';
 
 const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/i;
+const ASCII_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 
 export const BUILD_INFO_SCHEMA_VERSION = 1;
 export const CHECKSUMS_FILENAME = 'CHECKSUMS.sha256';
@@ -344,6 +345,7 @@ export function verifyDirectoryChecksumsWithInventory(
   packageDir: string,
   checksumsFileName = CHECKSUMS_FILENAME,
   options: VerifyDirectoryChecksumsOptions = {},
+  baseDir?: string,
 ): ChecksumVerificationWithInventoryResult {
   const emptyFail = (errorMsg: string): ChecksumVerificationWithInventoryResult => ({
     result: {
@@ -374,7 +376,7 @@ export function verifyDirectoryChecksumsWithInventory(
     return emptyFail(`Invalid checksum manifest filename: ${JSON.stringify(checksumsFileName)}`);
   }
 
-  if (typeof packageDir !== 'string' || /[\x00-\x1f\x7f]/.test(packageDir)) {
+  if (typeof packageDir !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(packageDir)) {
     return emptyFail(`Invalid package directory path: ${JSON.stringify(packageDir)}`);
   }
   const trimmedPackageDir = packageDir.trim();
@@ -386,8 +388,24 @@ export function verifyDirectoryChecksumsWithInventory(
     return emptyFail(`Invalid package directory path: ${JSON.stringify(packageDir)}`);
   }
 
-  const resolvedDir = resolve(trimmedPackageDir);
-  const dirHazard = inspectPathColonAndReservedDevice(trimmedPackageDir, resolvedDir, process.cwd());
+  let resolvedBaseDir = resolve(process.cwd());
+  if (baseDir !== undefined) {
+    if (typeof baseDir !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(baseDir)) {
+      return emptyFail('Invalid baseDir: path must not contain ASCII control characters');
+    }
+    const trimmedBaseDir = baseDir.trim();
+    if (trimmedBaseDir.length === 0) {
+      return emptyFail('Invalid baseDir: expected non-empty path');
+    }
+    resolvedBaseDir = resolve(trimmedBaseDir);
+  }
+
+  const resolvedDir = resolve(resolvedBaseDir, trimmedPackageDir);
+  const dirHazard = inspectPathColonAndReservedDevice(
+    trimmedPackageDir,
+    resolvedDir,
+    resolvedBaseDir,
+  );
   if (dirHazard !== null) {
     return emptyFail(
       `Invalid package directory path (${dirHazard}): ${JSON.stringify(packageDir)}`,
@@ -541,8 +559,9 @@ export function verifyDirectoryChecksumsWithInventory(
 export function verifyDirectoryChecksums(
   packageDir: string,
   checksumsFileName = CHECKSUMS_FILENAME,
+  baseDir?: string,
 ): ChecksumVerificationResult {
-  return verifyDirectoryChecksumsWithInventory(packageDir, checksumsFileName).result;
+  return verifyDirectoryChecksumsWithInventory(packageDir, checksumsFileName, {}, baseDir).result;
 }
 
 export function renderPlayableReadme(
@@ -971,7 +990,12 @@ export function assembleReleasePackage(
     result: stageCheck,
     actualFiles: fullStageInventory,
     fileContents: stageFileContents,
-  } = verifyDirectoryChecksumsWithInventory(stageDir, CHECKSUMS_FILENAME, { retainBuffers: true });
+  } = verifyDirectoryChecksumsWithInventory(
+    stageDir,
+    CHECKSUMS_FILENAME,
+    { retainBuffers: true },
+    resolvedRoot,
+  );
   if (!stageCheck.ok || fullStageInventory === null || stageFileContents === undefined) {
     throw new Error(`Staged package checksum self-check failed: ${stageCheck.errors.join('; ')}`);
   }

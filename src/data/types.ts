@@ -274,6 +274,8 @@ export type CardEffect =
       readonly evenKnockbackMultiplier: number;
       /** Even-shot armor shred multiplier (e.g. 0 strips shred on shove shot). */
       readonly evenArmorShredMultiplier: number;
+      /** Optional odd-shot shield-only damage multiplier ([1.0, 1.60], applied only to shield absorption so odd shots break shields even when base shred saturates 100%). */
+      readonly oddShieldDamageMultiplier?: number;
     }
   | {
       readonly kind: 'corpse_shrapnel_burst';

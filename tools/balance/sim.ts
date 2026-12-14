@@ -335,6 +335,7 @@ interface CompiledCardMods {
 
   hasPolarity: boolean;
   polarityOddDamageMult: number;
+  polarityOddShieldDamageMult: number;
   polarityOddArmorShredBonus: number;
   polarityOddKnockbackMult: number;
   polarityEvenDamageMult: number;
@@ -704,6 +705,7 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
 
     hasPolarity: false,
     polarityOddDamageMult: 1,
+    polarityOddShieldDamageMult: 1,
     polarityOddArmorShredBonus: 0,
     polarityOddKnockbackMult: 1,
     polarityEvenDamageMult: 1,
@@ -885,6 +887,18 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
         case 'alternating_salvo_polarity':
           mods.hasPolarity = true;
           mods.polarityOddDamageMult *= effect.oddDamageMultiplier;
+          if (
+            effect.oddShieldDamageMultiplier !== undefined &&
+            Number.isFinite(effect.oddShieldDamageMultiplier) &&
+            effect.oddShieldDamageMultiplier > 1
+          ) {
+            // [Commit 6V / R71-1] Mirror cold_bore_burst [1.0, 1.60] clamp on optional odd-shot anti-shield multiplier
+            mods.polarityOddShieldDamageMult = clamp(
+              mods.polarityOddShieldDamageMult * clamp(effect.oddShieldDamageMultiplier, 1, 1.6),
+              1,
+              1.6,
+            );
+          }
           mods.polarityOddArmorShredBonus = Math.min(
             1,
             mods.polarityOddArmorShredBonus + effect.oddArmorShredBonus,
@@ -6368,6 +6382,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               telemetry.polarityShotsFired += 1;
               if (salvoShotIndex % 2 === 1) {
                 shotDamageMult *= mods.polarityOddDamageMult;
+                shotShieldDamageMult *= mods.polarityOddShieldDamageMult;
                 shotArmorShred = Math.min(1, shotArmorShred + mods.polarityOddArmorShredBonus);
                 shotKnockback *= mods.polarityOddKnockbackMult;
               } else {
