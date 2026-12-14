@@ -17,6 +17,7 @@ import {
   checkProjectileSlagMineDetonationExpansion,
   commitGuardrailBounce,
   computeCombinedCardFireRateMultExpansion,
+  beginTwinBeamVolleyBatchExpansion,
   computeEffectiveMissingTenPctForAdrenaline,
   computeExpansionPassiveCoolMult,
   computeExpansionPassiveCoolPenaltyMult,
@@ -60,7 +61,10 @@ import {
   prepareGuardrailWallContact,
   pruneDeadPainShackles,
   flushDeferredAsherScorchBurnDecayExpansion,
+  flushTwinBeamVolleyBatchExpansion,
+  flushTwinBeamVolleyBatchIfChangedExpansion,
   releaseAsherEmberCharges,
+  resetTwinBeamVolleyBatchExpansion,
   resolveThermalShieldOverheatBuyoutExpansion,
   shouldTriggerOverheatExpansion,
   stepAsherScorchBurnsExpansion,
@@ -7597,6 +7601,12 @@ function fireTurretVolley(
     state.expansionMods?.hasTwinBeamFilament === true
       ? Math.max(1, Math.trunc(turret.shotsFired) + 1)
       : 0;
+  const shotVolleyAimAngle =
+    state.expansionMods?.hasTwinBeamFilament === true &&
+    count > 1 &&
+    Number.isFinite(turret.aimAngle)
+      ? Math.round(turret.aimAngle * 10_000) / 10_000
+      : undefined;
   const stampedGearshiftCrit =
     (state.expansionMods?.hasCapacitorStrike === true || state.cardMods.longRangeFarCritBonus > 0) &&
     expansionShotModsScratch.bonusCritChance > 0
@@ -7737,6 +7747,7 @@ function fireTurretVolley(
           : {}),
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+        ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
         ...(state.expansionMods?.hasPainShackle === true &&
         count > 1 &&
         i !== Math.floor(count / 2)
@@ -7891,6 +7902,7 @@ function fireTurretVolley(
           : {}),
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+        ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
         ...(state.expansionMods?.hasPainShackle === true &&
         count > 1 &&
         i !== Math.floor(count / 2)
@@ -7970,6 +7982,7 @@ function fireTurretVolley(
         : {}),
       ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
       ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+      ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
       ...(state.expansionMods?.hasPainShackle === true &&
       count > 1 &&
       i !== Math.floor(count / 2)
@@ -9802,9 +9815,16 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   projExpPendingCandidateRevalidate = false;
   projExpActiveProjectileScratch = undefined;
   activeProjExpansionCallbacks = PROJ_EXPANSION_CALLBACKS;
+  const twinBeamBatchEnabled = state.expansionMods?.hasTwinBeamFilament === true;
+  if (twinBeamBatchEnabled) {
+    beginTwinBeamVolleyBatchExpansion();
+  }
   try {
     return stepProjectilesAndDamageBody(state, events);
   } finally {
+    if (twinBeamBatchEnabled) {
+      resetTwinBeamVolleyBatchExpansion();
+    }
     projExpStateScratch = prevProjExpState;
     projExpEventsScratch = prevProjExpEvents;
     projExpAnyAsherKilled = prevProjExpAnyAsherKilled;
@@ -9902,6 +9922,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
 
   for (let i = 0; i < projLen; i += 1) {
     const proj = projectiles[i]!;
+    if (state.expansionMods?.hasTwinBeamFilament === true) {
+      flushTwinBeamVolleyBatchIfChangedExpansion(state, proj.volleyId ?? 0, events);
+    }
     projExpPendingCandidateRevalidate = false;
     projExpActiveProjectileScratch = proj.delivery === 'delayed_mortar' ? undefined : proj;
 
@@ -11521,6 +11544,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
     } else {
       proj.consumed = true;
     }
+  }
+
+  if (state.expansionMods?.hasTwinBeamFilament === true) {
+    flushTwinBeamVolleyBatchExpansion(state, events);
   }
 
   projectiles.length = survivingWrite;

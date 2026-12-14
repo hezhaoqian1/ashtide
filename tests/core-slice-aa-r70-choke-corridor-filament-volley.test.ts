@@ -1,0 +1,687 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ALL_UPGRADE_CARDS,
+  BATCH4A1_EXPANSION_CARDS,
+  BATCH4B1_EXPANSION_CARDS,
+  BATCH4B2_EXPANSION_CARDS,
+} from '../src/data/cardsExpansion.ts';
+import { TURRET_BY_ID } from '../src/data/turrets.ts';
+import {
+  BOSS_CORRIDOR_HALF_WIDTH,
+  DEFAULT_ASHER_SPEC,
+  DEFENSE_LINE_Y,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  TURRET_X,
+  applyUpgradeCard,
+  createSimState,
+  hashSimState,
+  spawnAsherFromSpec,
+  stepSim,
+  turretDefToCreateSimOptions,
+  type AnyUpgradeCardDef,
+  type Asher,
+  type AsherSpec,
+  type SimState,
+  type TideConfig,
+  type TideProvider,
+} from '../src/sim/index.ts';
+
+const FULL_CARD_POOL: readonly AnyUpgradeCardDef[] = [
+  ...ALL_UPGRADE_CARDS,
+  ...BATCH4A1_EXPANSION_CARDS,
+  ...BATCH4B1_EXPANSION_CARDS,
+  ...BATCH4B2_EXPANSION_CARDS,
+];
+
+function makeDormantTideProvider(): TideProvider {
+  return (tide: number): TideConfig => ({
+    tide,
+    name: `Slice AA Dormant ${tide}`,
+    isBossTide: false,
+    intermissionTicks: 0,
+    groups: [
+      {
+        startDelayTicks: 999_999,
+        count: 1,
+        spawnIntervalTicks: 999_999,
+        spec: { ...DEFAULT_ASHER_SPEC, maxHp: 100, speed: 0 },
+      },
+    ],
+  });
+}
+
+function makeBossArenaTideProvider(
+  regularSpec: AsherSpec,
+  count: number,
+  options?: {
+    readonly laneX?: readonly number[];
+    readonly spawnIntervalTicks?: number;
+    readonly bossDelayTicks?: number;
+  },
+): TideProvider {
+  const bossDelayTicks = options?.bossDelayTicks ?? 120;
+  const bossSpec: AsherSpec = {
+    ...DEFAULT_ASHER_SPEC,
+    id: 'boss-ironspine-test',
+    name: 'Test Ironspine',
+    maxHp: 50_000,
+    maxShield: 1000,
+    speed: 18,
+    radius: 34,
+    isBoss: true,
+    tidebringerId: 'tidebringer-ironspine',
+    formIndex: 1,
+  };
+  return (tide: number): TideConfig => ({
+    tide,
+    name: `Slice AA Boss Tide ${tide}`,
+    isBossTide: true,
+    intermissionTicks: 0,
+    groups: [
+      {
+        startDelayTicks: 0,
+        count,
+        spawnIntervalTicks: options?.spawnIntervalTicks ?? 3,
+        ...(options?.laneX !== undefined ? { laneX: options.laneX } : {}),
+        spec: regularSpec,
+      },
+      {
+        startDelayTicks: bossDelayTicks,
+        count: 1,
+        spawnIntervalTicks: 1,
+        laneX: [TURRET_X],
+        spec: bossSpec,
+      },
+    ],
+  });
+}
+
+function injectAsher(state: SimState, overrides: Partial<Asher> = {}): Asher {
+  const id = state.nextEntityId;
+  state.nextEntityId += 1;
+  const maxHp = overrides.maxHp ?? overrides.hp ?? 500;
+  const asher: Asher = {
+    id,
+    kind: overrides.kind ?? 'ash-dragger',
+    name: overrides.name ?? 'Test Asher',
+    archetype: overrides.archetype ?? 'crawler',
+    x: overrides.x ?? TURRET_X,
+    y: overrides.y ?? DEFENSE_LINE_Y - 360,
+    vx: overrides.vx ?? 0,
+    vy: overrides.vy ?? overrides.speed ?? 0,
+    radius: overrides.radius ?? 16,
+    hp: overrides.hp ?? maxHp,
+    maxHp,
+    shield: overrides.shield ?? 0,
+    maxShield: overrides.maxShield ?? overrides.shield ?? 0,
+    armor: overrides.armor ?? 0,
+    hardness: overrides.hardness ?? 0,
+    speed: overrides.speed ?? 0,
+    contactDamage: overrides.contactDamage ?? 10,
+    reward: overrides.reward ?? 5,
+    hitFlashMs: 0,
+    kbResist: overrides.kbResist ?? 1,
+    formIndex: overrides.formIndex ?? 0,
+    isBoss: overrides.isBoss ?? false,
+    ...(overrides.entranceComplete !== undefined
+      ? { entranceComplete: overrides.entranceComplete }
+      : {}),
+    ...(overrides.tidebringerId !== undefined
+      ? { tidebringerId: overrides.tidebringerId }
+      : {}),
+  };
+  state.ashers.push(asher);
+  return asher;
+}
+
+describe('Core Slice AA: R70-1 (#18 choke corridor flank compression) & R70-4 (#47 multi-pellet filament volley)', () => {
+  it('[R70-1] compresses both free-lane and explicit-lane flanks inward toward Boss corridor edges under #18 without any corridor intrusion', () => {
+    const radius = 14;
+    const centerX = (ROAD_LEFT + ROAD_RIGHT) * 0.5; // 270
+    const rawMinX = ROAD_LEFT + radius; // 64
+    const rawMaxX = ROAD_RIGHT - radius; // 476
+    const leftFlankMax = centerX - BOSS_CORRIDOR_HALF_WIDTH - radius; // 161
+    const rightFlankMin = centerX + BOSS_CORRIDOR_HALF_WIDTH + radius; // 379
+
+    const regularSpec: AsherSpec = {
+      ...DEFAULT_ASHER_SPEC,
+      id: 'slice-aa-grunt',
+      maxHp: 200,
+      maxShield: 100,
+      speed: 45,
+      radius,
+    };
+
+    const runBossTide = (withChoke: boolean): {
+      readonly spawnXs: number[];
+      readonly widthMult: number;
+      readonly hash: string;
+    } => {
+      const state = createSimState(70101, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+        startTide: 5,
+        totalTides: 5,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: makeBossArenaTideProvider(regularSpec, 60, {
+          spawnIntervalTicks: 3,
+          bossDelayTicks: 90,
+        }),
+      });
+      if (withChoke) {
+        expect(applyUpgradeCard(state, 'tide-narrow-choke', FULL_CARD_POOL)).toBe(true);
+      }
+      const seenIds = new Set<number>();
+      const spawnXs: number[] = [];
+      let sawWarningSpawns = 0;
+      let sawEntranceSpawns = 0;
+      for (let t = 0; t < 240; t += 1) {
+        const warningActive = state.tideState.bossWarningTicksLeft > 0;
+        const entranceActive = state.ashers.some(
+          (a) => a.hp > 0 && a.isBoss && a.entranceComplete !== true,
+        );
+        const corridorActiveBeforeStep = warningActive || entranceActive;
+        stepSim(state, { aimX: TURRET_X, aimY: 220, holdFire: false });
+        for (const a of state.ashers) {
+          if (a.isBoss || seenIds.has(a.id)) continue;
+          seenIds.add(a.id);
+          if (corridorActiveBeforeStep) {
+            spawnXs.push(a.x);
+            if (warningActive) sawWarningSpawns += 1;
+            if (entranceActive) sawEntranceSpawns += 1;
+          }
+        }
+      }
+      expect(sawWarningSpawns).toBeGreaterThan(10);
+      expect(sawEntranceSpawns).toBeGreaterThan(5);
+      return {
+        spawnXs,
+        widthMult: state.cardMods.spawnWidthMultiplier,
+        hash: hashSimState(state),
+      };
+    };
+
+    const base = runBossTide(false);
+    const chokedA = runBossTide(true);
+    const chokedB = runBossTide(true);
+
+    expect(chokedA.hash, 'R70-1 twin-run determinism with #18').toBe(chokedB.hash);
+    expect(chokedA.widthMult).toBeLessThan(1);
+    expect(chokedA.spawnXs.length).toBeGreaterThanOrEqual(30);
+
+    const expectedLeftMin = leftFlankMax - (leftFlankMax - rawMinX) * chokedA.widthMult;
+    const expectedRightMax = rightFlankMin + (rawMaxX - rightFlankMin) * chokedA.widthMult;
+
+    // Baseline (spawnWidthMult === 1) must span into outer flanks outside the compressed band
+    const baseOuterCount = base.spawnXs.filter(
+      (x) => x < expectedLeftMin - 1e-4 || x > expectedRightMax + 1e-4,
+    ).length;
+    expect(
+      baseOuterCount,
+      'baseline Boss tide without #18 must use outer flank edges for contrast',
+    ).toBeGreaterThan(5);
+
+    // Choked (#18) must keep 100% Boss corridor clearance AND stay strictly inside compressed flank bands
+    let leftCount = 0;
+    let rightCount = 0;
+    for (const x of chokedA.spawnXs) {
+      const inLeftCompressed =
+        x >= expectedLeftMin - 1e-6 && x <= leftFlankMax + 1e-6;
+      const inRightCompressed =
+        x >= rightFlankMin - 1e-6 && x <= expectedRightMax + 1e-6;
+      expect(
+        Math.abs(x - centerX),
+        `regular unit at x=${x.toFixed(2)} must never intrude Boss corridor`,
+      ).toBeGreaterThanOrEqual(BOSS_CORRIDOR_HALF_WIDTH + radius - 1e-6);
+      expect(
+        inLeftCompressed || inRightCompressed,
+        `#18 unit at x=${x.toFixed(2)} must sit inside compressed left [${expectedLeftMin.toFixed(2)}, ${leftFlankMax.toFixed(2)}] or right [${rightFlankMin.toFixed(2)}, ${expectedRightMax.toFixed(2)}]`,
+      ).toBe(true);
+      if (inLeftCompressed) leftCount += 1;
+      if (inRightCompressed) rightCount += 1;
+    }
+    expect(leftCount).toBeGreaterThan(5);
+    expect(rightCount).toBeGreaterThan(5);
+
+    // Explicit laneX during avoidCorridor=true + #18 must also compress inward without intruding Boss corridor
+    const laneState = createSimState(70102, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
+      enableUpgrades: false,
+      tideProvider: makeDormantTideProvider(),
+    });
+    expect(applyUpgradeCard(laneState, 'tide-narrow-choke', FULL_CARD_POOL)).toBe(true);
+    const mult = laneState.cardMods.spawnWidthMultiplier;
+    const leftExplicit = spawnAsherFromSpec(laneState, regularSpec, 105, [], undefined, false, false, true);
+    const rightExplicit = spawnAsherFromSpec(laneState, regularSpec, 435, [], undefined, false, false, true);
+    const innerLeftExplicit = spawnAsherFromSpec(laneState, regularSpec, 188, [], undefined, false, false, true);
+    const innerRightExplicit = spawnAsherFromSpec(laneState, regularSpec, 352, [], undefined, false, false, true);
+
+    expect(leftExplicit.x).toBeCloseTo(leftFlankMax + (105 - leftFlankMax) * mult, 4);
+    expect(rightExplicit.x).toBeCloseTo(rightFlankMin + (435 - rightFlankMin) * mult, 4);
+    expect(innerLeftExplicit.x).toBeCloseTo(leftFlankMax, 4);
+    expect(innerRightExplicit.x).toBeCloseTo(rightFlankMin, 4);
+    for (const unit of [leftExplicit, rightExplicit, innerLeftExplicit, innerRightExplicit]) {
+      expect(Math.abs(unit.x - centerX)).toBeGreaterThanOrEqual(
+        BOSS_CORRIDOR_HALF_WIDTH + radius - 1e-6,
+      );
+    }
+
+    // Extreme narrow choke (0.05x) + Boss corridor never deadlocks and never violates Boss corridor
+    const extremeState = createSimState(70103, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      startTide: 5,
+      totalTides: 5,
+      maxHp: 1_000_000,
+      enableUpgrades: false,
+      tideProvider: makeBossArenaTideProvider(regularSpec, 14, {
+        spawnIntervalTicks: 1,
+        bossDelayTicks: 60,
+      }),
+    });
+    extremeState.cardMods.spawnWidthMultiplier = 0.05;
+    for (let t = 0; t < 780 && extremeState.phase === 'combat'; t += 1) {
+      stepSim(extremeState, { aimX: TURRET_X, aimY: 220, holdFire: false });
+    }
+    expect(extremeState.tideState.pendingSpawns.length).toBe(0);
+    for (const a of extremeState.ashers) {
+      if (a.isBoss) continue;
+      expect(Number.isFinite(a.x) && Number.isFinite(a.y)).toBe(true);
+      expect(a.x).toBeGreaterThanOrEqual(ROAD_LEFT + a.radius - 1e-6);
+      expect(a.x).toBeLessThanOrEqual(ROAD_RIGHT - a.radius + 1e-6);
+    }
+
+    // JSON round-trip parity mid-Boss-tide with #18 active
+    const runRoundTrip = (splitTick: number): string => {
+      let cur = createSimState(70104, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+        startTide: 5,
+        totalTides: 5,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+        tideProvider: makeBossArenaTideProvider(regularSpec, 30, {
+          spawnIntervalTicks: 4,
+          bossDelayTicks: 80,
+        }),
+      });
+      expect(applyUpgradeCard(cur, 'tide-narrow-choke', FULL_CARD_POOL)).toBe(true);
+      for (let t = 0; t < 150; t += 1) {
+        if (t === splitTick) {
+          cur = JSON.parse(JSON.stringify(cur)) as SimState;
+        }
+        stepSim(cur, { aimX: TURRET_X, aimY: 220, holdFire: false });
+      }
+      return hashSimState(cur);
+    };
+    expect(runRoundTrip(70)).toBe(runRoundTrip(-1));
+  });
+
+  it('[R70-4] #47 multi-pellet volleys (mawbore 5-pellet & ashlance+#01 3-beam) cleanly alternate 60px aim with 0 self-penalized volleys and consistent filaments', () => {
+    const runAlternatingMultiPellet = (
+      turretId: 'mawbore' | 'ashlance',
+      withTrifurcate: boolean,
+      targetY: number,
+      targetVolleys: number,
+      seed: number,
+    ): {
+      readonly volleysObserved: number;
+      readonly penalizedVolleys: number;
+      readonly filamentsSpawned: number;
+      readonly aimedCenterHits: number;
+      readonly penalizedCenterHits: number;
+      readonly hash: string;
+    } => {
+      const state = createSimState(seed, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID[turretId]),
+        enableUpgrades: false,
+        tideProvider: makeDormantTideProvider(),
+      });
+      state.tide = 5;
+      if (withTrifurcate) {
+        expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism', FULL_CARD_POOL)).toBe(true);
+      }
+      expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+      state.turret.spec = {
+        ...state.turret.spec,
+        damage: 100,
+        critChance: 0,
+        knockback: 0,
+        heatPerShot: 0,
+        optimalRangeMax: 2000,
+        farRangeDamageMult: 1,
+      };
+      const expectedFullDmg = 100;
+
+      // Two targets 60px apart (80u >= 40u minDist): outer pellets of Volley N overlap Volley N-1's target!
+      const leftMob = injectAsher(state, {
+        x: 240,
+        y: targetY,
+        hp: 100_000,
+        maxHp: 100_000,
+        armor: 0,
+        speed: 0,
+        vy: 0,
+        radius: 22,
+      });
+      const rightMob = injectAsher(state, {
+        x: 300,
+        y: targetY,
+        hp: 100_000,
+        maxHp: 100_000,
+        armor: 0,
+        speed: 0,
+        vy: 0,
+        radius: 22,
+      });
+
+      let volleyIndex = 0;
+      let lastCommittedVolley = 0;
+      let penalizedVolleys = 0;
+      let filamentsSpawned = 0;
+      let aimedCenterHits = 0;
+      let penalizedCenterHits = 0;
+      const volleyTargetId = new Map<number, number>();
+
+      for (let t = 0; t < 2400 && lastCommittedVolley < targetVolleys; t += 1) {
+        const shouldFire =
+          volleyIndex < targetVolleys && state.turret.fireCooldown <= 0;
+        const aimRight = volleyIndex % 2 === 1;
+        const aimMob = aimRight ? rightMob : leftMob;
+        const shotsBefore = state.turret.shotsFired;
+        const evs = stepSim(state, {
+          holdFire: shouldFire,
+          aimX: aimMob.x,
+          aimY: aimMob.y,
+          throttleTier: 1,
+        });
+        if (state.turret.shotsFired > shotsBefore) {
+          volleyTargetId.set(state.turret.shotsFired, aimMob.id);
+          volleyIndex += 1;
+        }
+        for (const e of evs) {
+          if (e.type === 'filament_spawn') {
+            filamentsSpawned += 1;
+          }
+          if (e.type === 'hit' && e.damage > 20) {
+            const currentAimedId = volleyTargetId.get(state.turret.shotsFired);
+            if (e.targetId === currentAimedId) {
+              aimedCenterHits += 1;
+              if (e.damage < expectedFullDmg * 0.9) {
+                penalizedCenterHits += 1;
+              }
+            }
+          }
+        }
+        const curVolley = state.expansionMods?.filamentLastVolleyId ?? 0;
+        if (curVolley > lastCommittedVolley) {
+          lastCommittedVolley = curVolley;
+          if (state.expansionMods?.filamentLastVolleyPenalized === true) {
+            penalizedVolleys += 1;
+          }
+        }
+      }
+
+      return {
+        volleysObserved: lastCommittedVolley,
+        penalizedVolleys,
+        filamentsSpawned,
+        aimedCenterHits,
+        penalizedCenterHits,
+        hash: hashSimState(state),
+      };
+    };
+
+    // 1. mawbore (5 spread pellets) alternating 60px across 24 volleys
+    const mawA = runAlternatingMultiPellet('mawbore', false, 500, 24, 70401);
+    const mawB = runAlternatingMultiPellet('mawbore', false, 500, 24, 70401);
+    expect(mawA.hash, 'R70-4 mawbore twin-run determinism').toBe(mawB.hash);
+    expect(mawA.volleysObserved).toBe(24);
+    expect(mawA.penalizedVolleys, 'mawbore alternating 60px must have 0 self-penalized volleys').toBe(0);
+    expect(mawA.filamentsSpawned, 'mawbore alternating 60px must weave filaments consistently').toBeGreaterThanOrEqual(22);
+    expect(mawA.aimedCenterHits).toBeGreaterThanOrEqual(24);
+    expect(mawA.penalizedCenterHits, 'mawbore aimed center target must never be self-penalized').toBe(0);
+
+    // 2. ashlance + #01 (3-beam split) alternating 60px across 39 volleys
+    const lanceA = runAlternatingMultiPellet('ashlance', true, 560, 39, 70402);
+    const lanceB = runAlternatingMultiPellet('ashlance', true, 560, 39, 70402);
+    expect(lanceA.hash, 'R70-4 ashlance+#01 twin-run determinism').toBe(lanceB.hash);
+    expect(lanceA.volleysObserved).toBe(39);
+    expect(lanceA.penalizedVolleys, 'ashlance+#01 alternating 60px must have 0 self-penalized volleys').toBe(0);
+    expect(lanceA.filamentsSpawned, 'ashlance+#01 alternating 60px must weave filaments (not 0/39!)').toBeGreaterThanOrEqual(37);
+    expect(lanceA.aimedCenterHits).toBeGreaterThanOrEqual(39);
+    expect(lanceA.penalizedCenterHits, 'ashlance+#01 aimed center target must never be self-penalized').toBe(0);
+  });
+
+  it('[R70-4] promotes cross-tick center pellet over earlier closer outer pellet, enforces exact 0.80x same-spot penalty (incl. packed row, pierce column & isolated Boss), and preserves JSON round-trip & tidereel parity', () => {
+    // 1. Cross-tick promotion: outer-left target is CLOSER (y=580 -> hit first), center aimed target is FURTHER (y=460 -> hit ticks later!)
+    const runCrossTick = (splitTick: number): {
+      readonly filaments: number;
+      readonly penalized: boolean;
+      readonly lastX: number;
+      readonly lastY: number;
+      readonly hash: string;
+    } => {
+      let state = createSimState(70403, {
+        ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
+        enableUpgrades: false,
+        tideProvider: makeDormantTideProvider(),
+      });
+      state.tide = 5;
+      expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism', FULL_CARD_POOL)).toBe(true);
+      expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+      state.turret.spec = {
+        ...state.turret.spec,
+        damage: 100,
+        critChance: 0,
+        knockback: 0,
+        heatPerShot: 0,
+        projectileSpeed: 900,
+      };
+      // Closer left mob at (240, 580), further right mob at (300, 460) -> dist = hypot(60, -120) = 134.16px in [30, 165]
+      // When aiming at (300, 460), outer-left -11.5° beam passes near (235, 580) and hits closeMob ticks BEFORE center beam hits farMob!
+      const closeLeftMob = injectAsher(state, {
+        x: 238,
+        y: 580,
+        hp: 50_000,
+        maxHp: 50_000,
+        armor: 0,
+        speed: 0,
+        vy: 0,
+        radius: 22,
+      });
+      const farRightMob = injectAsher(state, {
+        x: 300,
+        y: 460,
+        hp: 50_000,
+        maxHp: 50_000,
+        armor: 0,
+        speed: 0,
+        vy: 0,
+        radius: 22,
+      });
+
+      let filaments = 0;
+      let firedV2 = false;
+      for (let t = 0; t < 120; t += 1) {
+        if (t === splitTick) {
+          state = JSON.parse(JSON.stringify(state)) as SimState;
+        }
+        const fireV1 = t === 0;
+        const fireV2 =
+          !firedV2 &&
+          (state.expansionMods?.filamentLastVolleyId ?? 0) === 1 &&
+          state.turret.fireCooldown <= 0;
+        if (fireV2) firedV2 = true;
+        const evs = stepSim(state, {
+          holdFire: fireV1 || fireV2,
+          aimX: fireV2 ? farRightMob.x : closeLeftMob.x,
+          aimY: fireV2 ? farRightMob.y : closeLeftMob.y,
+          throttleTier: 1,
+        });
+        filaments += evs.filter((e) => e.type === 'filament_spawn').length;
+      }
+      return {
+        filaments,
+        penalized: state.expansionMods?.filamentLastVolleyPenalized === true,
+        lastX: state.expansionMods?.filamentLastHitX ?? 0,
+        lastY: state.expansionMods?.filamentLastHitY ?? 0,
+        hash: hashSimState(state),
+      };
+    };
+
+    const crossDirect = runCrossTick(-1);
+    const crossRoundTrip = runCrossTick(44); // mid-flight between outer-left hit and center hit
+    expect(crossRoundTrip.hash, 'R70-4 cross-tick JSON round-trip parity').toBe(crossDirect.hash);
+    expect(crossDirect.filaments, 'cross-tick center promotion must spawn exactly 1 filament').toBe(1);
+    expect(crossDirect.penalized).toBe(false);
+    expect(crossDirect.lastX).toBeCloseTo(300, 1);
+    expect(crossDirect.lastY).toBeCloseTo(460, 1);
+
+    // 2. Same-spot firing on packed horizontal row with mawbore MUST still apply exact 0.80x penalty & spawn 0 filaments
+    const sameSpotState = createSimState(70404, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.mawbore),
+      enableUpgrades: false,
+      tideProvider: makeDormantTideProvider(),
+    });
+    sameSpotState.tide = 5;
+    expect(applyUpgradeCard(sameSpotState, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+    sameSpotState.turret.spec = {
+      ...sameSpotState.turret.spec,
+      damage: 100,
+      critChance: 0,
+      knockback: 0,
+      heatPerShot: 0,
+      optimalRangeMax: 2000,
+      farRangeDamageMult: 1,
+    };
+    const centerMob = injectAsher(sameSpotState, { x: 270, y: 500, hp: 50_000, maxHp: 50_000, armor: 0, speed: 0, vy: 0, radius: 18 });
+    injectAsher(sameSpotState, { x: 210, y: 500, hp: 50_000, maxHp: 50_000, armor: 0, speed: 0, vy: 0, radius: 18 });
+    injectAsher(sameSpotState, { x: 330, y: 500, hp: 50_000, maxHp: 50_000, armor: 0, speed: 0, vy: 0, radius: 18 });
+    injectAsher(sameSpotState, { x: 270, y: 400, hp: 50_000, maxHp: 50_000, armor: 0, speed: 0, vy: 0, radius: 18 }); // pierce behind
+
+    const centerHits: number[] = [];
+    let sameSpotFilaments = 0;
+    let firedSecondSame = false;
+    for (let t = 0; t < 120; t += 1) {
+      const fire2 =
+        !firedSecondSame &&
+        (sameSpotState.expansionMods?.filamentLastVolleyId ?? 0) === 1 &&
+        sameSpotState.turret.fireCooldown <= 0;
+      if (fire2) firedSecondSame = true;
+      const evs = stepSim(sameSpotState, {
+        holdFire: t === 0 || fire2,
+        aimX: centerMob.x,
+        aimY: centerMob.y,
+        throttleTier: 1,
+      });
+      sameSpotFilaments += evs.filter((e) => e.type === 'filament_spawn').length;
+      for (const e of evs) {
+        if (e.type === 'hit' && e.targetId === centerMob.id) centerHits.push(e.damage);
+      }
+    }
+    expect(firedSecondSame).toBe(true);
+    expect(sameSpotFilaments, 'stationary same-spot multi-pellet fire must spawn 0 filaments even with side/pierce mobs').toBe(0);
+    expect(sameSpotState.expansionMods?.filamentLastVolleyPenalized).toBe(true);
+    expect(centerHits.length).toBeGreaterThanOrEqual(2);
+    expect(centerHits[0]).toBeCloseTo(100, 1);
+    expect(centerHits[centerHits.length - 1]).toBeCloseTo(80, 1);
+
+    // 3. Isolated Boss aim-wiggle anti-exploit: wiggling aim ±35px across a lone Boss must NEVER spawn air filaments or bypass 0.80x
+    const bossState = createSimState(70405, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.mawbore),
+      enableUpgrades: false,
+      tideProvider: makeDormantTideProvider(),
+    });
+    bossState.tide = 5;
+    expect(applyUpgradeCard(bossState, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+    bossState.turret.spec = {
+      ...bossState.turret.spec,
+      damage: 100,
+      critChance: 0,
+      knockback: 0,
+      heatPerShot: 0,
+      optimalRangeMax: 2000,
+      farRangeDamageMult: 1,
+    };
+    const loneBoss = injectAsher(bossState, {
+      x: TURRET_X,
+      y: 500,
+      hp: 50_000,
+      maxHp: 50_000,
+      armor: 0,
+      speed: 0,
+      vy: 0,
+      radius: 34,
+      isBoss: true,
+      entranceComplete: true,
+    });
+    let bossFilaments = 0;
+    let firedSecondBoss = false;
+    const bossV2Hits: number[] = [];
+    for (let t = 0; t < 120; t += 1) {
+      const fire2 =
+        !firedSecondBoss &&
+        (bossState.expansionMods?.filamentLastVolleyId ?? 0) === 1 &&
+        bossState.turret.fireCooldown <= 0;
+      if (fire2) firedSecondBoss = true;
+      const evs = stepSim(bossState, {
+        holdFire: t === 0 || fire2,
+        aimX: fire2 ? TURRET_X + 35 : TURRET_X - 35,
+        aimY: 500,
+        throttleTier: 1,
+      });
+      bossFilaments += evs.filter((e) => e.type === 'filament_spawn').length;
+      if (firedSecondBoss) {
+        for (const e of evs) {
+          if (e.type === 'hit' && e.targetId === loneBoss.id) bossV2Hits.push(e.damage);
+        }
+      }
+    }
+    expect(firedSecondBoss).toBe(true);
+    expect(bossFilaments, 'wiggling aim on lone Boss must spawn 0 filaments').toBe(0);
+    expect(bossState.expansionMods?.filamentLastVolleyPenalized).toBe(true);
+    expect(bossV2Hits.length).toBeGreaterThan(0);
+    for (const dmg of bossV2Hits) {
+      expect(dmg).toBeCloseTo(80, 1);
+    }
+
+    // 4. Single-pellet tidereel outbound/return & out-of-order V1/V2 parity remains intact
+    const reelState = createSimState(70406, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.tidereel),
+      enableUpgrades: false,
+      tideProvider: makeDormantTideProvider(),
+    });
+    reelState.tide = 5;
+    expect(applyUpgradeCard(reelState, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+    reelState.turret.spec = {
+      ...reelState.turret.spec,
+      damage: 100,
+      critChance: 0,
+      spreadRad: 0,
+      heatSpreadRad: 0,
+      knockback: 0,
+      fireRate: 3.0,
+    };
+    const rMobA = injectAsher(reelState, { x: TURRET_X - 50, y: 260, hp: 5000, maxHp: 5000, speed: 0, vy: 0, radius: 22 });
+    const rMobB = injectAsher(reelState, { x: TURRET_X + 50, y: 260, hp: 5000, maxHp: 5000, speed: 0, vy: 0, radius: 22 });
+    let reelFilaments = 0;
+    let reelV2Fired = false;
+    for (let t = 0; t < 240; t += 1) {
+      const fireV2 =
+        !reelV2Fired &&
+        (reelState.expansionMods?.filamentLastVolleyId ?? 0) === 1 &&
+        reelState.turret.fireCooldown <= 0;
+      if (fireV2) reelV2Fired = true;
+      const evs = stepSim(reelState, {
+        holdFire: t === 0 || fireV2,
+        aimX: fireV2 ? rMobB.x : rMobA.x,
+        aimY: 260,
+        throttleTier: 1,
+      });
+      reelFilaments += evs.filter((e) => e.type === 'filament_spawn').length;
+    }
+    expect(reelV2Fired).toBe(true);
+    expect(reelFilaments).toBe(1);
+    expect(reelState.expansionMods?.filamentLastVolleyId).toBe(2);
+  });
+});
