@@ -2910,6 +2910,7 @@ interface PreStepProjectileSnap {
   hadWallBounce?: boolean;
   preBladePhase?: 'outbound' | 'hover' | 'return';
   preHoverTicksLeft?: number;
+  preReturnWillComplete?: boolean;
   preStepIndex?: number;
   isMortar?: boolean;
   isTerminalEligible?: boolean;
@@ -9714,6 +9715,7 @@ export class AshtideScene extends Phaser.Scene {
   private readonly preStepProjectiles: PreStepProjectileSnap[] = [];
   private readonly preStepProjById = new Map<number, PreStepProjectileSnap>();
   private preStepProjectileCount = 0;
+  private preStepReturningBladeCatchCount = 0;
   private preStepProjIndexDirty = false;
   private aliveProjIdScratchValid = false;
   private readonly preStepAsherPool: PreStepAsherSnap[] = [];
@@ -12553,6 +12555,7 @@ export class AshtideScene extends Phaser.Scene {
           const liveProjs = this.sim.projectiles;
           let hadRedlineLive = this.redlineProjectileIds.size > 0;
           this.preStepProjectileCount = liveProjs.length;
+          this.preStepReturningBladeCatchCount = 0;
           this.preStepProjIndexDirty = liveProjs.length > 0;
           this.aliveProjIdScratchValid = false;
           if (liveProjs.length === 0 && this.preStepProjById.size > 0) {
@@ -12598,6 +12601,42 @@ export class AshtideScene extends Phaser.Scene {
             const snapY = isMortar ? (p.targetY ?? p.y) : p.y;
             const snapVx = isMortar ? 0 : p.vx;
             const snapVy = isMortar ? 0 : p.vy;
+            let preReturnWillComplete = false;
+            if (isBlade && preBladePhase === 'return') {
+              const totalTicks = Math.max(
+                1,
+                Math.trunc(
+                  Number.isFinite(p.returnTotalTicks)
+                    ? Math.max(1, Math.min(3600, p.returnTotalTicks!))
+                    : 1,
+                ),
+              );
+              const prevProg = Number.isFinite(p.returnProgress)
+                ? Math.max(0, Math.min(1, p.returnProgress!))
+                : 0;
+              const willComplete = prevProg + 1 / totalTicks >= 1 - 1e-9;
+              if (willComplete) {
+                const tx = this.sim.turret.x;
+                const ty = this.sim.turret.y;
+                if (
+                  Number.isFinite(snapX) &&
+                  Number.isFinite(snapY) &&
+                  Number.isFinite(tx) &&
+                  Number.isFinite(ty) &&
+                  Math.abs(snapX) <= 1e6 &&
+                  Math.abs(snapY) <= 1e6 &&
+                  Math.abs(tx) <= 1e6 &&
+                  Math.abs(ty) <= 1e6
+                ) {
+                  const dx = snapX - tx;
+                  const dy = snapY - ty;
+                  if (dx * dx + dy * dy <= 120 * 120) {
+                    preReturnWillComplete = true;
+                    this.preStepReturningBladeCatchCount += 1;
+                  }
+                }
+              }
+            }
             const matchRadius = isMortar
               ? Math.max(52, (p.blastRadius ?? 70) + 48)
               : isBlade
@@ -12623,6 +12662,7 @@ export class AshtideScene extends Phaser.Scene {
                 hadWallBounce: snapHadWallBounce,
                 preBladePhase,
                 preHoverTicksLeft,
+                preReturnWillComplete,
                 preStepIndex: i,
                 isMortar,
                 isTerminalEligible: snapTerminalEligible,
@@ -12650,6 +12690,7 @@ export class AshtideScene extends Phaser.Scene {
               snap.hadWallBounce = snapHadWallBounce;
               snap.preBladePhase = preBladePhase;
               snap.preHoverTicksLeft = preHoverTicksLeft;
+              snap.preReturnWillComplete = preReturnWillComplete;
               snap.preStepIndex = i;
               snap.isMortar = isMortar;
               snap.isTerminalEligible = snapTerminalEligible;
@@ -12665,6 +12706,7 @@ export class AshtideScene extends Phaser.Scene {
           this.detectBossEntranceCompletions();
           this.detectAsherEnrageTransitions();
           this.syncRedlineProjectiles(inRedlineBeforeTick, true, law3HotBeforeTick);
+          this.detectReturningBladeCatches();
           if (isStressMode) {
             const preReplenishLen = this.sim.ashers.length;
             replenishStressAshers(this.sim, this.stressTargetCount);
@@ -13390,9 +13432,14 @@ export class AshtideScene extends Phaser.Scene {
     this.sameTickFireRayCount = 0;
     this.preStepAsherById.releaseReferences();
     this.preStepAsherCount = 0;
-    if (this.preStepProjectileCount > 0 || this.preStepProjById.size > 0) {
+    if (
+      this.preStepProjectileCount > 0 ||
+      this.preStepReturningBladeCatchCount > 0 ||
+      this.preStepProjById.size > 0
+    ) {
       this.clearPreStepProjectiles(true);
     } else {
+      this.preStepReturningBladeCatchCount = 0;
       this.preStepProjIndexDirty = false;
       this.aliveProjIdScratchValid = false;
     }
@@ -13941,6 +13988,7 @@ export class AshtideScene extends Phaser.Scene {
         snap.preHitIdsRef = null;
         snap.preBladePhase = undefined;
         snap.preHoverTicksLeft = 0;
+        snap.preReturnWillComplete = false;
         snap.preStepIndex = -1;
         snap.isMortar = false;
         snap.isTerminalEligible = false;
@@ -13954,6 +14002,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hitProjMatchScratch.matchedDeployableRay = false;
     this.hitProjMatchScratch.matchedTurretRayIdx = -1;
     this.preStepProjectileCount = 0;
+    this.preStepReturningBladeCatchCount = 0;
     this.preStepProjIndexDirty = false;
     this.aliveProjIdScratchValid = false;
     if (this.preStepProjById.size > 0) {
@@ -14028,6 +14077,132 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (postEntering < preCount) {
       this.bossHudNeedsPostStepResync = true;
+    }
+  }
+
+  private detectReturningBladeCatches(): void {
+    const candidateCount = this.preStepReturningBladeCatchCount;
+    if (candidateCount === 0) {
+      return;
+    }
+    this.preStepReturningBladeCatchCount = 0;
+    if (this.sim.phase !== 'combat') {
+      return;
+    }
+    const turret = this.sim.turret;
+    const tx = turret.x;
+    const ty = turret.y;
+    const aimAngle = turret.aimAngle;
+    if (
+      !Number.isFinite(tx) ||
+      !Number.isFinite(ty) ||
+      !Number.isFinite(aimAngle) ||
+      Math.abs(tx) > 1e6 ||
+      Math.abs(ty) > 1e6 ||
+      Math.abs(aimAngle) > 1e6
+    ) {
+      return;
+    }
+    const snapLimit = Math.min(this.preStepProjectileCount, this.preStepProjectiles.length);
+    if (snapLimit <= 0) {
+      return;
+    }
+    const tipAx = getTurretMuzzleTipAxial('returning_blade', 0);
+    const catchX = tx + Math.cos(aimAngle) * tipAx;
+    const catchY = ty + Math.sin(aimAngle) * tipAx;
+    if (!Number.isFinite(catchX) || !Number.isFinite(catchY)) {
+      return;
+    }
+    const liveProjs = this.sim.projectiles;
+    const liveLen = liveProjs.length;
+    const flashVisible =
+      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+    const emitSparks = !this.accessibility.reducedMotion;
+    const tick = this.sim.tick;
+    let emitted = 0;
+    let activeCombat = -1;
+
+    for (let i = 0; i < snapLimit; i += 1) {
+      const snap = this.preStepProjectiles[i];
+      if (snap === undefined || snap.preReturnWillComplete !== true) {
+        continue;
+      }
+      let stillLive = false;
+      for (let j = 0; j < liveLen; j += 1) {
+        if (liveProjs[j]!.id === snap.id) {
+          stillLive = true;
+          break;
+        }
+      }
+      if (stillLive) {
+        continue;
+      }
+
+      const catchBright = flashVisible && this.acquireHitImpactRingBright(tick);
+      const ringColor = snap.inRedline
+        ? flashVisible
+          ? 0xfde047
+          : 0xe5a835
+        : flashVisible
+          ? 0x7dd3fc
+          : 0x5ea3cc;
+      this.spawnImpactRing(
+        catchX,
+        catchY,
+        7,
+        26,
+        ringColor,
+        155,
+        catchBright ? 0.8 : 0.62,
+        catchBright,
+        0,
+        true,
+      );
+
+      if (emitSparks) {
+        if (activeCombat < 0) {
+          activeCombat = this.countActiveCombatParticles();
+        }
+        if (
+          selectCombatParticleSlot(
+            this.particles,
+            this.particleCursor,
+            3,
+            false,
+            activeCombat,
+            COMBAT_PARTICLE_HARD_CAP,
+          ) >= 0
+        ) {
+          const sparkBright = flashVisible && this.acquireSparkBright(tick);
+          for (let s = 0; s < 3; s += 1) {
+            const ang = aimAngle + (s - 1) * 0.55;
+            const spd = 85 + this.nextVisualRand() * 65;
+            const size = 2.6 + this.nextVisualRand() * 1.0;
+            const lifeMs = 115 + this.nextVisualRand() * 50;
+            this.spawnParticle(
+              catchX,
+              catchY,
+              Math.cos(ang) * spd,
+              Math.sin(ang) * spd,
+              size,
+              ringColor,
+              lifeMs,
+              'spark',
+              false,
+              sparkBright,
+              0,
+              3,
+              activeCombat,
+            );
+            activeCombat += this.lastSpawnCombatDelta;
+          }
+        }
+      }
+
+      emitted += 1;
+      if (emitted >= 2) {
+        break;
+      }
     }
   }
 
