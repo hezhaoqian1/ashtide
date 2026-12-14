@@ -1159,6 +1159,7 @@ function clipSegmentToRect(
 }
 
 const MAX_CARD_POLY_VERTICES = 256;
+const MITER_POLY_COMPACT_SCRATCH = new Float64Array(MAX_CARD_POLY_VERTICES * 2);
 
 function isValidPolyCoords(
   coords: unknown,
@@ -1178,6 +1179,15 @@ function isValidPolyCoords(
     vertexCount * 2 <= len &&
     typeof (coords as unknown as { readonly [index: number]: unknown })[0] === 'number'
   );
+}
+
+function areAllSafeCardCoords(coords: Float64Array, vertexCount: number): boolean {
+  for (let i = 0; i < vertexCount; i += 1) {
+    if (!isSafeCardCoord(coords[i * 2]!) || !isSafeCardCoord(coords[i * 2 + 1]!)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isCallableGraphics(
@@ -3438,12 +3448,12 @@ function drawSegmentQuadFast(
   bounds?: ClipBoundsRect | undefined,
 ): void {
   if (
-    !Number.isFinite(x1) ||
-    !Number.isFinite(y1) ||
-    !Number.isFinite(x2) ||
-    !Number.isFinite(y2) ||
-    !Number.isFinite(width) ||
-    width <= 0 ||
+    !isSafeCardCoord(x1) ||
+    !isSafeCardCoord(y1) ||
+    !isSafeCardCoord(x2) ||
+    !isSafeCardCoord(y2) ||
+    !isSafeCardRadius(width) ||
+    !Number.isFinite(color) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -3511,14 +3521,15 @@ export function drawPolylineFast(
   if (
     !isCallableGraphics(g) ||
     !isValidPolyCoords(coords, vertexCount, 2) ||
-    !Number.isFinite(width) ||
-    width <= 0 ||
+    !isSafeCardRadius(width) ||
+    !Number.isFinite(color) ||
     !Number.isFinite(alpha) ||
-    alpha <= 0
+    alpha <= 0 ||
+    hasInvalidProvidedBounds(bounds) ||
+    !areAllSafeCardCoords(coords, vertexCount)
   ) {
     return;
   }
-  if (hasInvalidProvidedBounds(bounds)) return;
   const hasClip = hasValidBounds(bounds);
   const loX = hasClip ? Math.min(bounds.minX, bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(bounds.minX, bounds.maxX) : Infinity;
@@ -3656,30 +3667,33 @@ export function drawMiteredPolylineFast(
     !isCallableGraphics(g) ||
     !isValidPolyCoords(coords, vertexCount, 2) ||
     !isSafeCardRadius(width) ||
+    !Number.isFinite(color) ||
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
     hasInvalidProvidedBounds(bounds)
   ) {
     return;
   }
-  if (!isSafeCardCoord(coords[0]!) || !isSafeCardCoord(coords[1]!)) {
+  const firstX = coords[0]!;
+  const firstY = coords[1]!;
+  if (!isSafeCardCoord(firstX) || !isSafeCardCoord(firstY)) {
     return;
   }
   if (typeof g.fillTriangle !== 'function') {
-    for (let i = 1; i < vertexCount; i += 1) {
-      if (!isSafeCardCoord(coords[i * 2]!) || !isSafeCardCoord(coords[i * 2 + 1]!)) {
-        return;
-      }
+    if (!areAllSafeCardCoords(coords, vertexCount)) {
+      return;
     }
     drawPolylineFast(g, coords, vertexCount, width, color, alpha, bounds);
     return;
   }
 
-  // Compact consecutive duplicate points in-place (zero allocation) with strict safe-coord guard
+  // Compact consecutive duplicate points into pre-allocated module scratch (zero GC, caller `coords` immutable)
+  MITER_POLY_COMPACT_SCRATCH[0] = firstX;
+  MITER_POLY_COMPACT_SCRATCH[1] = firstY;
   let n = 1;
   for (let i = 1; i < vertexCount; i += 1) {
-    const px = coords[(n - 1) * 2]!;
-    const py = coords[(n - 1) * 2 + 1]!;
+    const px = MITER_POLY_COMPACT_SCRATCH[(n - 1) * 2]!;
+    const py = MITER_POLY_COMPACT_SCRATCH[(n - 1) * 2 + 1]!;
     const cx = coords[i * 2]!;
     const cy = coords[i * 2 + 1]!;
     if (!isSafeCardCoord(cx) || !isSafeCardCoord(cy)) {
@@ -3690,15 +3704,12 @@ export function drawMiteredPolylineFast(
       return;
     }
     if (segLen > 1e-3) {
-      coords[n * 2] = cx;
-      coords[n * 2 + 1] = cy;
+      MITER_POLY_COMPACT_SCRATCH[n * 2] = cx;
+      MITER_POLY_COMPACT_SCRATCH[n * 2 + 1] = cy;
       n += 1;
     }
   }
   if (n < 2) {
-    return;
-  }
-  if (hasInvalidProvidedBounds(bounds)) {
     return;
   }
 
@@ -3718,8 +3729,8 @@ export function drawMiteredPolylineFast(
   if (!clipWithinFastBatch) {
     const miterExpand = hw * 1.75;
     for (let i = 0; i < n; i += 1) {
-      const vx = coords[i * 2]!;
-      const vy = coords[i * 2 + 1]!;
+      const vx = MITER_POLY_COMPACT_SCRATCH[i * 2]!;
+      const vy = MITER_POLY_COMPACT_SCRATCH[i * 2 + 1]!;
       if (
         !isFastBatchCoord(hasClip ? clamp(vx - miterExpand, loX, hiX) : vx - miterExpand) ||
         !isFastBatchCoord(hasClip ? clamp(vx + miterExpand, loX, hiX) : vx + miterExpand) ||
@@ -3738,34 +3749,34 @@ export function drawMiteredPolylineFast(
   let styleSet = false;
 
   for (let i = 0; i < n; i += 1) {
-    const vx = coords[i * 2]!;
-    const vy = coords[i * 2 + 1]!;
-    const nextRawCosH = computeMiterVertexRawCosH(coords, n, i + 1);
+    const vx = MITER_POLY_COMPACT_SCRATCH[i * 2]!;
+    const vy = MITER_POLY_COMPACT_SCRATCH[i * 2 + 1]!;
+    const nextRawCosH = computeMiterVertexRawCosH(MITER_POLY_COMPACT_SCRATCH, n, i + 1);
     let bx: number;
     let by: number;
     let m: number;
     let curRawCosH = 1;
 
     if (i === 0) {
-      const dx = coords[2]! - vx;
-      const dy = coords[3]! - vy;
+      const dx = MITER_POLY_COMPACT_SCRATCH[2]! - vx;
+      const dy = MITER_POLY_COMPACT_SCRATCH[3]! - vy;
       const len = Math.hypot(dx, dy);
       bx = -dy / len;
       by = dx / len;
       m = Math.min(hw, 0.42 * len * nextRawCosH);
     } else if (i === n - 1) {
-      const dx = vx - coords[(i - 1) * 2]!;
-      const dy = vy - coords[(i - 1) * 2 + 1]!;
+      const dx = vx - MITER_POLY_COMPACT_SCRATCH[(i - 1) * 2]!;
+      const dy = vy - MITER_POLY_COMPACT_SCRATCH[(i - 1) * 2 + 1]!;
       const len = Math.hypot(dx, dy);
       bx = -dy / len;
       by = dx / len;
       m = Math.min(hw, 0.42 * len * prevRawCosH);
     } else {
-      const dx0 = vx - coords[(i - 1) * 2]!;
-      const dy0 = vy - coords[(i - 1) * 2 + 1]!;
+      const dx0 = vx - MITER_POLY_COMPACT_SCRATCH[(i - 1) * 2]!;
+      const dy0 = vy - MITER_POLY_COMPACT_SCRATCH[(i - 1) * 2 + 1]!;
       const l0 = Math.hypot(dx0, dy0);
-      const dx1 = coords[(i + 1) * 2]! - vx;
-      const dy1 = coords[(i + 1) * 2 + 1]! - vy;
+      const dx1 = MITER_POLY_COMPACT_SCRATCH[(i + 1) * 2]! - vx;
+      const dy1 = MITER_POLY_COMPACT_SCRATCH[(i + 1) * 2 + 1]! - vy;
       const l1 = Math.hypot(dx1, dy1);
       const n0x = -dy0 / l0;
       const n0y = dx0 / l0;
@@ -3841,14 +3852,15 @@ export function drawPolygonOutlineFast(
   if (
     !isCallableGraphics(g) ||
     !isValidPolyCoords(coords, vertexCount, 3) ||
-    !Number.isFinite(width) ||
-    width <= 0 ||
+    !isSafeCardRadius(width) ||
+    !Number.isFinite(color) ||
     !Number.isFinite(alpha) ||
-    alpha <= 0
+    alpha <= 0 ||
+    hasInvalidProvidedBounds(bounds) ||
+    !areAllSafeCardCoords(coords, vertexCount)
   ) {
     return;
   }
-  if (hasInvalidProvidedBounds(bounds)) return;
   const hasClip = hasValidBounds(bounds);
   const loX = hasClip ? Math.min(bounds.minX, bounds.maxX) : -Infinity;
   const hiX = hasClip ? Math.max(bounds.minX, bounds.maxX) : Infinity;
@@ -4034,7 +4046,17 @@ export function drawChamferedCardOutlineFast(
   alpha: number,
   innerAligned = false,
 ): void {
-  if (!isCallableGraphics(g) || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0 || !Number.isFinite(width) || width <= 0 || !Number.isFinite(alpha) || alpha <= 0) {
+  if (
+    !isCallableGraphics(g) ||
+    !isSafeCardCoord(x) ||
+    !isSafeCardCoord(y) ||
+    !isSafeCardDimension(w) ||
+    !isSafeCardDimension(h) ||
+    !isSafeCardRadius(width) ||
+    !Number.isFinite(color) ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
     return;
   }
   const c = clamp(Number.isFinite(chamfer) ? chamfer : 0, 0, Math.min(w, h) * 0.5);
@@ -4133,6 +4155,7 @@ function drawRingOutlineFromTableFast(
     !isSafeCardCoord(cy) ||
     !isSafeCardRadius(r) ||
     !isSafeCardRadius(width) ||
+    !Number.isFinite(color) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -4306,6 +4329,7 @@ function drawArcOutlineFast(
     !Number.isFinite(span) ||
     Math.abs(span) <= 1e-6 ||
     !isSafeCardRadius(width) ||
+    !Number.isFinite(color) ||
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
@@ -6233,8 +6257,8 @@ function strokeScratchSegs(
 ): boolean {
   if (
     segCount <= 0 ||
-    !Number.isFinite(lineWidth) ||
-    lineWidth <= 0 ||
+    !isSafeCardRadius(lineWidth) ||
+    !Number.isFinite(color) ||
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
     (bounds !== undefined && !hasValidBounds(bounds))
@@ -6309,6 +6333,17 @@ function strokeScratchSegs(
       g.strokePath();
     }
     return false;
+  }
+  for (let i = 0; i < segCount; i += 1) {
+    const base = i * 4;
+    if (
+      !isSafeCardCoord(buf[base]!) ||
+      !isSafeCardCoord(buf[base + 1]!) ||
+      !isSafeCardCoord(buf[base + 2]!) ||
+      !isSafeCardCoord(buf[base + 3]!)
+    ) {
+      return false;
+    }
   }
   g.lineStyle(lineWidth, color, alpha);
   g.beginPath();

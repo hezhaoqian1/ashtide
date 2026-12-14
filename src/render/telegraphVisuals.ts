@@ -234,6 +234,7 @@ const MIN_SEGMENT_LEN_PX = 1e-4;
 const MAX_TELEGRAPH_BATCH_COUNT = 256;
 const STRICT_INSIDE_MAX_COORD = 65_536;
 const MIN_F32_DEGEN_CHECK_COORD = 16_384;
+const MAX_PRECLIP_F32_DEGEN_CHECK_COORD = 1e8;
 const MAX_F32_DEGEN_CHECK_COORD = 1e11;
 const MAX_F32_FINITE_COORD = 3.4028234663852886e38;
 const INCOMING_BARB_SPREAD_RAD = (32 * Math.PI) / 180;
@@ -575,7 +576,7 @@ function fillClippedConvexPolyFromBufA(
     maxAbs <= MAX_F32_DEGEN_CHECK_COORD &&
     (forceF32DegenCheck ||
       maxAbs >= MIN_F32_DEGEN_CHECK_COORD ||
-      preClipMaxAbs <= STRICT_INSIDE_MAX_COORD)
+      preClipMaxAbs <= MAX_PRECLIP_F32_DEGEN_CHECK_COORD)
   ) {
     const fvx0 = Math.fround(vx0);
     const fvy0 = Math.fround(vy0);
@@ -696,6 +697,7 @@ function fillClippedTriBatched(
   minY: number,
   maxY: number,
   hasFastTri: boolean,
+  forceF32DegenCheck = false,
 ): boolean {
   TELEGRAPH_CLIP_BUF_A[0] = x0;
   TELEGRAPH_CLIP_BUF_A[1] = y0;
@@ -703,7 +705,19 @@ function fillClippedTriBatched(
   TELEGRAPH_CLIP_BUF_A[3] = y1;
   TELEGRAPH_CLIP_BUF_A[4] = x2;
   TELEGRAPH_CLIP_BUF_A[5] = y2;
-  return fillClippedConvexPolyFromBufA(g, 3, color, alpha, scratch, minX, maxX, minY, maxY, hasFastTri);
+  return fillClippedConvexPolyFromBufA(
+    g,
+    3,
+    color,
+    alpha,
+    scratch,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    hasFastTri,
+    forceF32DegenCheck,
+  );
 }
 
 /**
@@ -726,6 +740,7 @@ function fillMiteredPolyRingBatched(
   minY: number,
   maxY: number,
   hasFastTri: boolean,
+  forceF32DegenCheck = false,
 ): boolean {
   if (!(radius > 0) || !(lineWidth > 0)) {
     return false;
@@ -764,6 +779,7 @@ function fillMiteredPolyRingBatched(
           minY,
           maxY,
           hasFastTri,
+          forceF32DegenCheck,
         )
       ) {
         emitted = true;
@@ -797,6 +813,7 @@ function fillMiteredPolyRingBatched(
         minY,
         maxY,
         hasFastTri,
+        forceF32DegenCheck,
       )
     ) {
       emitted = true;
@@ -943,6 +960,7 @@ function fillChevronBatched(
       minY,
       maxY,
       hasFastTri,
+      true,
     )
   ) {
     emitted = true;
@@ -966,6 +984,7 @@ function fillChevronBatched(
       minY,
       maxY,
       hasFastTri,
+      true,
     )
   ) {
     emitted = true;
@@ -1183,6 +1202,7 @@ function emitAreaBlastPass(
       minY,
       maxY,
       hasFastTri,
+      true,
     )
   ) {
     emitted = true;
@@ -1238,6 +1258,7 @@ function emitAreaBlastPass(
       minY,
       maxY,
       hasFastTri,
+      true,
     )
   ) {
     emitted = true;
@@ -1453,6 +1474,7 @@ function emitRangedDropPass(
       minY,
       maxY,
       hasFastTri,
+      true,
     )
   ) {
     emitted = true;
@@ -1479,6 +1501,7 @@ function emitRangedDropPass(
       minY,
       maxY,
       hasFastTri,
+      true,
     )
   ) {
     emitted = true;
@@ -1806,6 +1829,8 @@ export function drawTelegraphCue(
       Math.abs(minY) > MAX_F32_DEGEN_CHECK_COORD ||
       Math.abs(maxY) > MAX_F32_DEGEN_CHECK_COORD);
 
+  let backingUsePad = true;
+
   if ((effectiveDrawBacking && !cueStrictlyInside) || needsUltraHighCoordF32Guard) {
     telegraphProbeHit = false;
     telegraphProbeHasF32Area = false;
@@ -1833,39 +1858,43 @@ export function drawTelegraphCue(
     if (!telegraphProbeHit) {
       return false;
     }
-    if (
-      hasFastTri &&
-      !telegraphProbeHasF32Area &&
-      telegraphProbeMaxAbs > MAX_F32_DEGEN_CHECK_COORD
-    ) {
-      // In (1e11, 3.4e38], reject cues whose foreground collapses to zero Float32 area while
-      // Pass-1 padded backing crosses a Float32 ULP midpoint and would draw a giant orphan dark
-      // bar (R147-1), while preserving float64 parity cues where both passes collapse identically.
-      telegraphProbeHit = false;
-      telegraphProbeHasF32Area = false;
-      telegraphProbeMaxAbs = 0;
-      resetFillStyleBatch(TELEGRAPH_PROBE_BATCH_SCRATCH);
-      emitCuePass(
-        TELEGRAPH_PROBE_WEBGL_GFX,
-        kind,
-        spec.x,
-        spec.y,
-        radius,
-        width,
-        laneLength,
-        spec.progress,
-        incomingAngle,
-        tone.urgencyWeight,
-        true,
-        tone.backingColor,
-        tone.backingAlpha,
-        TELEGRAPH_PROBE_BATCH_SCRATCH,
-        clipBounds,
-        true,
-        isThrottledCalm,
-      );
-      if (telegraphProbeHasF32Area) {
-        return false;
+    if (hasFastTri && !telegraphProbeHasF32Area) {
+      if (telegraphProbeMaxAbs > MAX_F32_DEGEN_CHECK_COORD) {
+        // In (1e11, 3.4e38], reject cues whose foreground collapses to zero Float32 area while
+        // Pass-1 padded backing crosses a Float32 ULP midpoint and would draw a giant orphan dark
+        // bar (R147-1), while preserving float64 parity cues where both passes collapse identically.
+        telegraphProbeHit = false;
+        telegraphProbeHasF32Area = false;
+        telegraphProbeMaxAbs = 0;
+        resetFillStyleBatch(TELEGRAPH_PROBE_BATCH_SCRATCH);
+        emitCuePass(
+          TELEGRAPH_PROBE_WEBGL_GFX,
+          kind,
+          spec.x,
+          spec.y,
+          radius,
+          width,
+          laneLength,
+          spec.progress,
+          incomingAngle,
+          tone.urgencyWeight,
+          true,
+          tone.backingColor,
+          tone.backingAlpha,
+          TELEGRAPH_PROBE_BATCH_SCRATCH,
+          clipBounds,
+          true,
+          isThrottledCalm,
+        );
+        if (telegraphProbeHasF32Area) {
+          return false;
+        }
+      } else {
+        // For extreme preClipMaxAbs > 1e8 grazing cues whose clipped vertices lie within [-1e11, 1e11]
+        // and whose Pass-2 foreground collapses to zero Float32 area (e.g. R110 Repro D1 float64 ULP
+        // overshoot), suppress Pass-1 backing padding so Pass-1 matches Pass-2's exact zero-Float32-area
+        // silhouette (bkF32Pos === 0: zero orphan #0d1015 dark bar on WebGL GPU).
+        backingUsePad = false;
       }
     }
   }
@@ -1898,7 +1927,7 @@ export function drawTelegraphCue(
       spec.progress,
       incomingAngle,
       tone.urgencyWeight,
-      true,
+      backingUsePad,
       tone.backingColor,
       tone.backingAlpha,
       scratch,
