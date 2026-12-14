@@ -1448,10 +1448,47 @@ export function formatRunTimeoutMessage(params: FormatRunTimeoutMessageParams): 
   return `${baseHeader}; ${diagParts.join(', ')})`;
 }
 
+export type ViteRunReusePath = 'spawned' | 'preexisting' | 'live-poll' | 'early-exit';
+
+export interface ViteServerEnvironmentProvenance {
+  readonly phaserSlimHash: string | null;
+  readonly viteReusePath: ViteRunReusePath;
+}
+
+/**
+ * [R92-4 Part 2] Extracts deterministic Vite server provenance (`phaserSlimHash` & `viteReusePath`)
+ * from a `ViteServerHandle` for recording onto `PlaytestRunReport.environment`.
+ */
+export function resolveViteEnvironmentProvenance(
+  vite: Pick<ViteServerHandle, 'slimHash' | 'reusePath'>,
+): ViteServerEnvironmentProvenance {
+  const rawSlimHash: unknown = vite.slimHash;
+  const phaserSlimHash = typeof rawSlimHash === 'string' ? rawSlimHash : null;
+  const rawReusePath: unknown = vite.reusePath;
+  let viteReusePath: ViteRunReusePath;
+  if (
+    rawReusePath === 'preexisting' ||
+    rawReusePath === 'live-poll' ||
+    rawReusePath === 'early-exit' ||
+    rawReusePath === 'spawned'
+  ) {
+    viteReusePath = rawReusePath;
+  } else if (rawReusePath === 'reused-existing') {
+    viteReusePath = 'preexisting';
+  } else {
+    viteReusePath = 'spawned';
+  }
+  return {
+    phaserSlimHash,
+    viteReusePath,
+  };
+}
+
 async function executeIsolatedChromeRun(
   options: PlaytestRunOptions,
   baseUrl: string,
   phaserMode: PhaserBuildMode,
+  viteProvenance: ViteServerEnvironmentProvenance,
   projectRoot: string,
   abortSignal?: AbortSignal,
 ): Promise<PlaytestRunReport> {
@@ -2114,6 +2151,8 @@ async function executeIsolatedChromeRun(
         qaHarnessTreeHash: gitMeta.qaHarnessTreeHash,
         qaHarnessDirty: gitMeta.qaHarnessDirty,
         phaserMode,
+        phaserSlimHash: viteProvenance.phaserSlimHash,
+        viteReusePath: viteProvenance.viteReusePath,
         unlockAllCards: Boolean(options.unlockAllCards) || requestedStartTide !== null,
         startTide: requestedStartTide,
         screenshotsEnabled: screenshotDir !== undefined,
@@ -2350,6 +2389,7 @@ export async function runPlaytest(
       options,
       vite.baseUrl,
       vite.phaserMode,
+      resolveViteEnvironmentProvenance(vite),
       projectRoot,
       abortController.signal,
     );
@@ -2543,10 +2583,12 @@ export async function runDeterminismVerification(
 
   try {
     vite = await ensureViteServer(projectRoot, options.port, abortController.signal);
+    const viteProvenance = resolveViteEnvironmentProvenance(vite);
     const run1 = await executeIsolatedChromeRun(
       { ...options, runLabel: 'run1' },
       vite.baseUrl,
       vite.phaserMode,
+      viteProvenance,
       projectRoot,
       abortController.signal,
     );
@@ -2554,6 +2596,7 @@ export async function runDeterminismVerification(
       { ...options, runLabel: 'run2' },
       vite.baseUrl,
       vite.phaserMode,
+      viteProvenance,
       projectRoot,
       abortController.signal,
     );

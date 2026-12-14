@@ -79,8 +79,12 @@ const NON_BOSS_BAR_CLEAR_GAP_Y = 2;
 const NON_BOSS_MIN_BAR_HALF_W_PX = 22;
 export const MAX_ENTITY_BAR_CLEARANCE_PX = 64;
 export const MAX_NON_BOSS_FLIPPED_BARS = 16;
-export const MAX_NON_BOSS_SOFT_AVOID_BODIES = 24;
+export const MAX_NON_BOSS_SOFT_AVOID_BODIES = 36;
 const MAX_NON_BOSS_SOFT_AVOID_RADIUS_PX = 100_000;
+const SOFT_AVOID_INFLIGHT_STEP_60HZ_PX = 2.4;
+const SOFT_AVOID_INFLIGHT_FRAME_MS = 1000 / 60;
+const SOFT_AVOID_INFLIGHT_MAX_STEP_PER_CALL_PX = 6;
+const SOFT_AVOID_INFLIGHT_CLEAR_PAD_PX = 0.5;
 const SOFT_BODY_MAX_RING = 2;
 const NON_BOSS_FLIPPED_BAR_DIRTY_EPS = 1e-3;
 const NON_BOSS_FLIPPED_BAR_MOVE_RESET_PX = 4;
@@ -2311,6 +2315,262 @@ export class DamageNumberPool {
       return;
     }
     slot.driftVx = -slot.driftVx;
+  }
+
+  private overlapsOtherActiveSlotForSoftNudge(
+    selfSlot: DamageNumberSlot,
+    candX: number,
+    candY: number,
+    halfW: number,
+    halfH: number,
+  ): boolean {
+    const minSpacingX = this.config.minSpacingX;
+    const minSpacingY = this.config.minSpacingY;
+    for (let i = 0; i < this.slots.length; i += 1) {
+      const other = this.slots[i]!;
+      if (!other.active || other.revealDelayMs > 0 || other === selfSlot) {
+        continue;
+      }
+      const rawReqX = halfW + other.boxWidth * 0.5 + OVERLAP_GAP_X;
+      const rawReqY = halfH + other.boxHeight * 0.5 + OVERLAP_GAP_Y;
+      const reqX = minSpacingX > rawReqX ? minSpacingX : rawReqX;
+      const reqY = minSpacingY > rawReqY ? minSpacingY : rawReqY;
+      const dx = candX - other.x;
+      const dy = candY - other.y;
+      if ((dx < 0 ? -dx : dx) < reqX && (dy < 0 ? -dy : dy) < reqY) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private canAcceptSoftAvoidNudge(
+    slot: DamageNumberSlot,
+    candX: number,
+    candY: number,
+    halfW: number,
+    halfH: number,
+  ): boolean {
+    if (!Number.isFinite(candX) || !Number.isFinite(candY)) {
+      return false;
+    }
+    if (this.corridorActive && this.overlapsCorridor(candX, candY, halfW, halfH)) {
+      return false;
+    }
+    if (
+      this.isBossSilhouetteSubject(slot) &&
+      this.overlapsBossSilhouetteStrict(candX, candY, halfW, halfH)
+    ) {
+      return false;
+    }
+    if (slot.hasEntityAnchor && slot.entityRadius > 0) {
+      const isBossAnchor = slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
+      if (
+        this.overlapsEntityBody(
+          candX,
+          candY,
+          halfW,
+          halfH,
+          slot.lastTargetX,
+          slot.lastTargetY,
+          slot.entityRadius,
+          isBossAnchor ? 0 : slot.entityTopClearancePx,
+          isBossAnchor ? 0 : slot.entityBottomClearancePx,
+          isBossAnchor ? 0 : slot.entityBarHalfWidthPx,
+        )
+      ) {
+        return false;
+      }
+    }
+    if (this.nonBossFlippedBarCount > 0 && this.overlapsNonBossFlippedBar(candX, candY, halfW, halfH)) {
+      return false;
+    }
+    if (this.overlapsOtherActiveSlotForSoftNudge(slot, candX, candY, halfW, halfH)) {
+      return false;
+    }
+    return true;
+  }
+
+  private computeSoftAvoidOverlapArea(
+    slot: DamageNumberSlot,
+    cx: number,
+    cy: number,
+    halfW: number,
+    halfH: number,
+  ): number {
+    const count = this.nonBossSoftAvoidCount;
+    if (count === 0 || cy + halfH < this.nonBossSoftAvoidMinY || cy - halfH > this.nonBossSoftAvoidMaxY) {
+      return 0;
+    }
+    const bodies = this.nonBossSoftAvoidBodies;
+    const ids = this.nonBossSoftAvoidTargetIds;
+    const ownTargetId = slot.targetId;
+    let totalArea = 0;
+    for (let i = 0; i < count; i += 1) {
+      const entryId = ids[i];
+      const base = i * 3;
+      const bx = bodies[base]!;
+      const by = bodies[base + 1]!;
+      if (entryId !== null && entryId !== undefined && entryId !== '-1') {
+        if (ownTargetId !== null && entryId === ownTargetId) {
+          continue;
+        }
+        if (ownTargetId === null && slot.hasEntityAnchor) {
+          const odx = bx - slot.lastTargetX;
+          const ody = by - slot.lastTargetY;
+          if (odx > -1 && odx < 1 && ody > -1 && ody < 1) {
+            continue;
+          }
+        }
+      }
+      const br = bodies[base + 2]!;
+      const dx = cx - bx;
+      const dy = cy - by;
+      const absDx = dx < 0 ? -dx : dx;
+      const absDy = dy < 0 ? -dy : dy;
+      const reqX = halfW + br;
+      const reqY = halfH + br;
+      if (absDx < reqX && absDy < reqY) {
+        totalArea += (reqX - absDx) * (reqY - absDy);
+      }
+    }
+    return totalArea;
+  }
+
+  private nudgeSlotAwayFromNonBossSoftAvoidBodies(
+    slot: DamageNumberSlot,
+    activeDtMs: number,
+    rect: SafeRect | null,
+  ): void {
+    const count = this.nonBossSoftAvoidCount;
+    if (count === 0 || !Number.isFinite(activeDtMs) || activeDtMs <= 0) {
+      return;
+    }
+    const halfW = slot.boxWidth * 0.5;
+    const halfH = slot.boxHeight * 0.5;
+    const curX = slot.x;
+    const curY = slot.y;
+    if (curY + halfH < this.nonBossSoftAvoidMinY || curY - halfH > this.nonBossSoftAvoidMaxY) {
+      return;
+    }
+
+    const bodies = this.nonBossSoftAvoidBodies;
+    const ids = this.nonBossSoftAvoidTargetIds;
+    const ownTargetId = slot.targetId;
+    let pushX = 0;
+    let pushY = 0;
+    let curOverlapArea = 0;
+    let fallbackDirX = slot.driftVx < 0 ? -1 : 1;
+
+    for (let i = 0; i < count; i += 1) {
+      const entryId = ids[i];
+      const base = i * 3;
+      const bx = bodies[base]!;
+      const by = bodies[base + 1]!;
+      if (entryId !== null && entryId !== undefined && entryId !== '-1') {
+        if (ownTargetId !== null && entryId === ownTargetId) {
+          continue;
+        }
+        if (ownTargetId === null && slot.hasEntityAnchor) {
+          const odx = bx - slot.lastTargetX;
+          const ody = by - slot.lastTargetY;
+          if (odx > -1 && odx < 1 && ody > -1 && ody < 1) {
+            continue;
+          }
+        }
+      }
+      const br = bodies[base + 2]!;
+      const dx = curX - bx;
+      const dy = curY - by;
+      const absDx = dx < 0 ? -dx : dx;
+      const absDy = dy < 0 ? -dy : dy;
+      const reqX = halfW + br;
+      const reqY = halfH + br;
+      if (absDx < reqX && absDy < reqY) {
+        const penX = reqX - absDx;
+        const penY = reqY - absDy;
+        curOverlapArea += penX * penY;
+        const dirX = dx > 1e-4 ? 1 : dx < -1e-4 ? -1 : fallbackDirX;
+        fallbackDirX = dirX;
+        if (dy < -1e-4 && penY < penX * 0.85) {
+          pushY -= penY;
+        } else {
+          pushX += dirX * penX;
+        }
+      }
+    }
+
+    if (curOverlapArea <= 1e-4) {
+      return;
+    }
+
+    const rawStepPx = (SOFT_AVOID_INFLIGHT_STEP_60HZ_PX * activeDtMs) / SOFT_AVOID_INFLIGHT_FRAME_MS;
+    const maxStepPx =
+      rawStepPx > SOFT_AVOID_INFLIGHT_MAX_STEP_PER_CALL_PX
+        ? SOFT_AVOID_INFLIGHT_MAX_STEP_PER_CALL_PX
+        : rawStepPx;
+    if (maxStepPx <= 1e-4) {
+      return;
+    }
+
+    if (Math.abs(pushX) <= 1e-4 && Math.abs(pushY) <= 1e-4) {
+      pushY = -maxStepPx;
+    }
+    const pushMag = Math.hypot(pushX, pushY);
+    const desiredStep = pushMag + SOFT_AVOID_INFLIGHT_CLEAR_PAD_PX;
+    const primaryStep = desiredStep < maxStepPx ? desiredStep : maxStepPx;
+    const primaryDx = pushMag > 1e-6 ? (pushX / pushMag) * primaryStep : 0;
+    const primaryDy = pushMag > 1e-6 ? (pushY / pushMag) * primaryStep : -primaryStep;
+    const primaryHorizontal = Math.abs(primaryDx) > 1e-4;
+    const sideSign = pushX > 1e-4 ? 1 : pushX < -1e-4 ? -1 : fallbackDirX;
+
+    let bestX = curX;
+    let bestY = curY;
+    let bestArea = curOverlapArea - 1e-4;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let stepDx = 0;
+      let stepDy = 0;
+      if (attempt === 0) {
+        stepDx = primaryDx;
+        stepDy = primaryDy;
+      } else if (attempt === 1) {
+        if (primaryHorizontal) {
+          stepDy = -maxStepPx;
+        } else {
+          stepDx = sideSign * maxStepPx;
+        }
+      } else if (attempt === 2) {
+        stepDx = -sideSign * maxStepPx;
+      } else {
+        stepDy = maxStepPx;
+      }
+      let candX = curX + stepDx;
+      let candY = curY + stepDy;
+      if (rect !== null) {
+        candX = clamp(candX, rect.minX, rect.maxX);
+        candY = clamp(candY, rect.minY, rect.maxY);
+      }
+      if (Math.abs(candX - curX) <= 1e-4 && Math.abs(candY - curY) <= 1e-4) {
+        continue;
+      }
+      if (!this.canAcceptSoftAvoidNudge(slot, candX, candY, halfW, halfH)) {
+        continue;
+      }
+      const nextArea = this.computeSoftAvoidOverlapArea(slot, candX, candY, halfW, halfH);
+      if (nextArea < bestArea) {
+        bestArea = nextArea;
+        bestX = candX;
+        bestY = candY;
+        if (attempt === 0) {
+          break;
+        }
+      }
+    }
+
+    if (bestX !== curX || bestY !== curY) {
+      slot.x = bestX;
+      slot.y = bestY;
+    }
   }
 
   private syncNonBossFlippedBarBackoffAnchor(): void {
@@ -11568,6 +11828,9 @@ export class DamageNumberPool {
       }
       if (this.nonBossFlippedBarCount > 0) {
         this.holdSlotOutsideNonBossFlippedBars(slot, slotIdx, prevX, prevY, rect);
+      }
+      if (this.nonBossSoftAvoidCount > 0) {
+        this.nudgeSlotAwayFromNonBossSoftAvoidBodies(slot, activeDt, rect);
       }
       // Absorb clamp deficit into sepOffset so expiring a top/side neighbor never causes a sudden teleport
       if (slot.x !== rawX) {

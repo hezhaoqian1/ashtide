@@ -817,7 +817,7 @@ function syncEnrageFlashRamp(effFlash: number): number {
 
 const ACID_SPIT_RAMP_STEPS = 24;
 const VOLATILE_CORE_TONE_RAMP_STEPS = 20;
-const BULWARK_RIM_RAMP_STEPS = 12;
+const BULWARK_RIM_RAMP_STEPS = 10;
 const BULWARK_FILL_RAMP_STEPS = 6;
 
 /**
@@ -860,6 +860,14 @@ function syncVolatileCoreToneRamp(effFlash: number): number {
   );
 }
 
+/**
+ * Synchronized monotonic 10-step half-up flash ramp for Bulwark rims (`rim`, `memberRim`),
+ * enraged tones (`vent`, `wake`, `rim`), and spit cores (`0 -> 0`, `0.01 -> 0`, `0.05 -> 0.1`,
+ * `0.5 -> 0.5`, `1 -> 1`): resolves the `0% === 5%` collision (`22.4` / `R126-3`) while keeping
+ * `dr=+11` (`memberRim`) and `dg=+20` (`rim`) advancing by >= 1 LSB per step so all 101 Flash
+ * levels × all pulse phases hold 0 float & 0 8-bit inversions over `#0d1015..#4e5460`,
+ * `#bc8025`, `#ff8e4a`, `2xBulwarkPeak`, and `2xWarder`.
+ */
 function syncBulwarkRimRamp(effFlash: number): number {
   const k = clamp01(effFlash);
   if (k <= 0) {
@@ -869,15 +877,17 @@ function syncBulwarkRimRamp(effFlash: number): number {
     return 1;
   }
   return (
-    Math.min(BULWARK_RIM_RAMP_STEPS - 1, Math.floor(k * BULWARK_RIM_RAMP_STEPS + 1e-12)) /
-    BULWARK_RIM_RAMP_STEPS
+    Math.min(
+      BULWARK_RIM_RAMP_STEPS - 1,
+      Math.floor(k * BULWARK_RIM_RAMP_STEPS + 0.5 + 1e-12),
+    ) / BULWARK_RIM_RAMP_STEPS
   );
 }
 
 /**
  * Synchronized monotonic 6-step flash ramp for Bulwark aura fills (`0 -> 0`, `0.5 -> 0.5`, `1 -> 1`):
- * exact divisor of `BULWARK_RIM_RAMP_STEPS` (12) so 1x/2x aura fill steps align with rim/volatile/enraged
- * macro-steps and hold 0 float & 0 8-bit drops across `#181c23..#4e5460`, `#464b56`, `#bc8025`, and `2xBulwarkPeak`.
+ * holds 0 float & 0 8-bit drops across `#181c23..#4e5460`, `#464b56`, `#bc8025`, and `2xBulwarkPeak`
+ * across all pulse phases (`steps >= 7` or 12-step half-up introduce 8-bit inversions over `#bc8025`).
  */
 function syncBulwarkFillRamp(effFlash: number): number {
   const k = clamp01(effFlash);

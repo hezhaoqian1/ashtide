@@ -75,6 +75,7 @@ import {
   resolveBootTimeoutError,
   resolveLiveSimTurretId,
   resolveLiveStressTargetCount,
+  resolveViteEnvironmentProvenance,
 } from '../../tools/playtest/runner.ts';
 import {
   compareDeterminism,
@@ -4733,8 +4734,11 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(lowPeakRes.comparable).toBe(false);
       expect(lowPeakRes.issues.some((i) => i.includes('peakConcurrent'))).toBe(true);
 
-      const boundaryPeakStress = makeStress(1.5, { gameplay: { peakConcurrentByTide: { '1': 180 } } });
-      expect(evaluateComparableMultiRunSpread([s1, boundaryPeakStress]).comparable).toBe(true);
+      const boundaryPeakStressA = makeStress(1.48, { gameplay: { peakConcurrentByTide: { '1': 180 } } });
+      const boundaryPeakStressB = makeStress(1.5, { gameplay: { peakConcurrentByTide: { '1': 180 } } });
+      expect(evaluateComparableMultiRunSpread([boundaryPeakStressA, boundaryPeakStressB]).comparable).toBe(true);
+      // [R86-3] Cross-run peakConcurrentByTide divergence (200 vs 180) must NOT be deemed comparable
+      expect(evaluateComparableMultiRunSpread([s1, boundaryPeakStressB]).comparable).toBe(false);
 
       // 3. simActiveCombatFrameWorkMs validation across spread, pair, and validateRunReport
       const badSimActiveCases = [
@@ -34826,6 +34830,627 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         expect(finalizedBadRuns.run1Validation.ok).toBe(false);
         expect(finalizedBadRuns.run2Validation.ok).toBe(false);
       }
+    });
+  });
+
+  describe('[Stats Wave S2C-1] Multi-run workload/GC comparability (R86-3 / R93-6), phaserSlimHash & viteReusePath provenance (R92-4 Part 2), and quantified long-task / FPS drift (R92-5)', () => {
+    const makeS2cNormalReport = (overrides?: {
+      readonly cfwP50?: number;
+      readonly combatFrames?: number;
+      readonly t1Combat?: number;
+      readonly t2Combat?: number;
+      readonly t1SimActive?: number;
+      readonly t2SimActive?: number;
+      readonly t1Peak?: number;
+      readonly t2Peak?: number;
+      readonly throttleTierFrames?: readonly [number, number, number, number];
+      readonly redlineFrames?: number;
+      readonly overheatCount?: number;
+      readonly overheatedFrames?: number;
+      readonly damageOverlapsPeak?: number;
+      readonly steadyMode?: 'captured' | 'null' | 'omitted';
+      readonly steadyFrame?: number;
+      readonly startGcNull?: boolean;
+      readonly endGcNull?: boolean;
+      readonly environment?: Record<string, unknown>;
+      readonly omitEnvKeys?: readonly string[];
+    }): PlaytestRunReport => {
+      const p50 = overrides?.cfwP50 ?? 2.0;
+      const t1Combat = overrides?.t1Combat ?? 400;
+      const t2Combat = overrides?.t2Combat ?? 600;
+      const combatFrames = overrides?.combatFrames ?? t1Combat + t2Combat;
+      const t1SimActive = overrides?.t1SimActive ?? 350;
+      const t2SimActive = overrides?.t2SimActive ?? 550;
+      const simActiveTotal = t1SimActive + t2SimActive;
+      const hitstopFrozen = combatFrames - simActiveTotal;
+      const t1Peak = overrides?.t1Peak ?? 12;
+      const t2Peak = overrides?.t2Peak ?? 24;
+      const throttleTierFrames = overrides?.throttleTierFrames ?? ([150, 500, 250, 100] as const);
+      const redlineFrames = overrides?.redlineFrames ?? 300;
+      const overheatCount = overrides?.overheatCount ?? 1;
+      const overheatedFrames = overrides?.overheatedFrames ?? 40;
+      const damageOverlapsPeak = overrides?.damageOverlapsPeak ?? 3;
+      const steadyMode = overrides?.steadyMode ?? 'captured';
+      const steadyFrame = overrides?.steadyFrame ?? 420;
+      const startGcNull = overrides?.startGcNull === true;
+      const endGcNull = overrides?.endGcNull === true;
+
+      const makeStats = (count: number): PercentileStats => ({
+        count,
+        min: roundMetric(p50 * 0.6, 3),
+        avg: p50,
+        p50,
+        p95: roundMetric(p50 * 1.4, 3),
+        p99: roundMetric(p50 * 1.8, 3),
+        max: roundMetric(p50 * 2.0, 3),
+      });
+
+      const cfw = makeStats(combatFrames);
+      const simStats = makeStats(simActiveTotal);
+      const t1Fw = makeStats(t1Combat);
+      const t2Fw = makeStats(t2Combat);
+      const t1SimFw = makeStats(t1SimActive);
+      const t2SimFw = makeStats(t2SimActive);
+
+      const t1Redline = Math.min(t1Combat, redlineFrames);
+      const t2Redline = redlineFrames - t1Redline;
+      const t1Overheated = Math.min(t1Combat - t1Redline, overheatedFrames);
+      const t2Overheated = overheatedFrames - t1Overheated;
+
+      const remTiers: [number, number, number, number] = [
+        throttleTierFrames[0],
+        throttleTierFrames[1],
+        throttleTierFrames[2],
+        throttleTierFrames[3],
+      ];
+      let t1Cap = t1Combat;
+      const t1T0 = Math.min(t1Cap, remTiers[0]);
+      remTiers[0] -= t1T0;
+      t1Cap -= t1T0;
+      const t1T1 = Math.min(t1Cap, remTiers[1]);
+      remTiers[1] -= t1T1;
+      t1Cap -= t1T1;
+      const t1T2 = Math.min(t1Cap, remTiers[2]);
+      remTiers[2] -= t1T2;
+      t1Cap -= t1T2;
+      const t1T3 = Math.min(t1Cap, remTiers[3]);
+      remTiers[3] -= t1T3;
+
+      const startMb = startGcNull ? null : 14;
+      const startFrame = startGcNull ? null : 0;
+      const endMb = endGcNull ? null : 17;
+      const endFrame = endGcNull ? null : combatFrames;
+      const retainedDelta = startMb !== null && endMb !== null ? roundMetric(endMb - startMb, 3) : null;
+      const cdpTimeline = [
+        ...(startMb !== null && startFrame !== null ? [{ frame: startFrame, tide: 1, usedMb: startMb }] : []),
+        ...(endMb !== null && endFrame !== null ? [{ frame: endFrame, tide: 2, usedMb: endMb }] : []),
+      ];
+
+      const steadyPerf: Record<string, unknown> =
+        steadyMode === 'captured'
+          ? {
+              cdpPostGcSteadyStartMb: 18.5,
+              cdpPostGcSteadyStartFrame: steadyFrame,
+              cdpLazyHydrationDeltaMb: startMb !== null ? roundMetric(18.5 - startMb, 3) : null,
+              cdpSteadyRetainedDeltaMb: endMb !== null ? roundMetric(endMb - 18.5, 3) : null,
+            }
+          : steadyMode === 'null'
+            ? {
+                cdpPostGcSteadyStartMb: null,
+                cdpPostGcSteadyStartFrame: null,
+                cdpLazyHydrationDeltaMb: null,
+                cdpSteadyRetainedDeltaMb: null,
+              }
+            : {};
+
+      const baseRep = makeSampleRunReport({
+        mode: 'normal',
+        noHitstop: false,
+        environment: {
+          screenshotsEnabled: false,
+          ...(overrides?.environment ?? {}),
+        } as NonNullable<Parameters<typeof makeSampleRunReport>[0]>['environment'],
+        gameplay: {
+          outcome: 'victory',
+          turretId: 'ashrain',
+          simTurretId: 'ashrain',
+          selectedTurretConfirmed: 'ashrain',
+          finalTide: 2,
+          finalTick: combatFrames,
+          renderedFrames: combatFrames,
+          warmupFrames: 0,
+          measuredFrames: combatFrames,
+          combatFrames,
+          kills: 120,
+          finalHp: 100,
+          maxHp: 120,
+          redlineFrames,
+          redlineFrameRatio: roundMetric(redlineFrames / combatFrames, 4),
+          overheatCount,
+          overheatedFrames,
+          overheatedFrameRatio: roundMetric(overheatedFrames / combatFrames, 4),
+          throttleTierFrames,
+          damageOverlapsPeak,
+          peakConcurrentByTide: { '1': t1Peak, '2': t2Peak },
+          tideTimeline: [
+            {
+              tide: 1,
+              startTick: 1,
+              endTick: t1Combat,
+              hpStart: 120,
+              hpEnd: 110,
+              hpLost: 10,
+              killsInTide: 50,
+              overheatsInTide: overheatCount,
+              peakConcurrent: t1Peak,
+              combatFrames: t1Combat,
+              redlineFrames: t1Redline,
+              overheatedFrames: t1Overheated,
+              throttleTierFrames: [t1T0, t1T1, t1T2, t1T3] as const,
+            },
+            {
+              tide: 2,
+              startTick: t1Combat + 1,
+              endTick: combatFrames,
+              hpStart: 110,
+              hpEnd: 100,
+              hpLost: 10,
+              killsInTide: 70,
+              overheatsInTide: 0,
+              peakConcurrent: t2Peak,
+              combatFrames: t2Combat,
+              redlineFrames: t2Redline,
+              overheatedFrames: t2Overheated,
+              throttleTierFrames: [remTiers[0], remTiers[1], remTiers[2], remTiers[3]] as const,
+            },
+          ],
+        },
+        performance: {
+          warmupFrames: 0,
+          measuredFrames: combatFrames,
+          hitstopFrozenFrames: hitstopFrozen,
+          hitstopFrozenFrameRatio: roundMetric(hitstopFrozen / combatFrames, 4),
+          screenshotPauseMs: 0,
+          combatFrameWorkMs: cfw,
+          simActiveCombatFrameWorkMs: simStats,
+          perfByTide: {
+            '1': {
+              combatFrames: t1Combat,
+              frameWorkMs: t1Fw,
+              simActiveCombatFrames: t1SimActive,
+              simActiveFrameWorkMs: t1SimFw,
+              peakConcurrent: t1Peak,
+            },
+            '2': {
+              combatFrames: t2Combat,
+              frameWorkMs: t2Fw,
+              simActiveCombatFrames: t2SimActive,
+              simActiveFrameWorkMs: t2SimFw,
+              peakConcurrent: t2Peak,
+            },
+          },
+          cdpPostGcStartMb: startMb,
+          cdpPostGcStartFrame: startFrame,
+          cdpPostGcEndMb: endMb,
+          cdpPostGcEndFrame: endFrame,
+          cdpRetainedDeltaMb: retainedDelta,
+          cdpHeapTimeline: cdpTimeline,
+          cdpHeapSummary: computeHeapSummary(cdpTimeline),
+          ...steadyPerf,
+        } as NonNullable<Parameters<typeof makeSampleRunReport>[0]>['performance'],
+      });
+
+      if (overrides?.omitEnvKeys && overrides.omitEnvKeys.length > 0) {
+        const envOwn: Record<string, unknown> = {
+          ...(baseRep.environment as unknown as Record<string, unknown>),
+        };
+        for (const k of overrides.omitEnvKeys) {
+          delete envOwn[k];
+        }
+        return {
+          ...baseRep,
+          environment: envOwn as unknown as PlaytestRunReport['environment'],
+        };
+      }
+      return baseRep;
+    };
+
+    const makeS2cStressReport = (overrides?: {
+      readonly cfwP50?: number;
+      readonly peakConcurrent?: number;
+      readonly combatLongTaskCount?: number;
+      readonly combatMaxLongTaskMs?: number;
+      readonly combatRafAvgMs?: number;
+      readonly combatRafP50Ms?: number;
+      readonly combatEffectiveFps?: number;
+      readonly environment?: Record<string, unknown>;
+    }): PlaytestRunReport => {
+      const p50 = overrides?.cfwP50 ?? 2.0;
+      const peakConcurrent = overrides?.peakConcurrent ?? 200;
+      const ltCount = overrides?.combatLongTaskCount ?? 0;
+      const ltMaxMs = overrides?.combatMaxLongTaskMs ?? (ltCount > 0 ? 52 : 0);
+      const rafAvg = overrides?.combatRafAvgMs ?? 2.0;
+      const rafP50 = overrides?.combatRafP50Ms ?? rafAvg;
+      const rafMin = roundMetric(Math.min(rafAvg, rafP50) * 0.7, 3);
+      const rafMax = roundMetric(Math.max(rafAvg, rafP50) * 1.8, 3);
+      const rafP95 = roundMetric(Math.min(rafMax, Math.max(rafAvg, rafP50) * 1.3), 3);
+      const rafP99 = roundMetric(Math.min(rafMax, Math.max(rafAvg, rafP50) * 1.5), 3);
+      const rafStats: PercentileStats = {
+        count: 999,
+        min: rafMin,
+        avg: rafAvg,
+        p50: rafP50,
+        p95: rafP95,
+        p99: rafP99,
+        max: rafMax,
+      };
+      const combatFps = overrides?.combatEffectiveFps ?? roundMetric(1000 / rafAvg, 2);
+      const cfw: PercentileStats = {
+        count: 1000,
+        min: roundMetric(p50 * 0.7, 3),
+        avg: p50,
+        p50,
+        p95: roundMetric(p50 * 1.3, 3),
+        p99: roundMetric(p50 * 1.6, 3),
+        max: roundMetric(p50 * 1.8, 3),
+      };
+      const wallMs = Math.max(12000, Math.ceil(1000 * Math.max(rafAvg, p50)) + 1000);
+      return makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        environment: {
+          screenshotsEnabled: false,
+          ...(overrides?.environment ?? {}),
+        } as NonNullable<Parameters<typeof makeSampleRunReport>[0]>['environment'],
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          warmupFrames: 120,
+          measuredFrames: 1000,
+          combatFrames: 1000,
+          finalTick: 1120,
+          peakConcurrentByTide: { '1': peakConcurrent },
+        },
+        performance: {
+          wallDurationMs: wallMs,
+          combatWallDurationMs: wallMs,
+          warmupFrames: 120,
+          measuredFrames: 1000,
+          hitstopFrozenFrames: 0,
+          screenshotPauseMs: 0,
+          effectiveFps: roundMetric((1000 * 1000) / wallMs, 2),
+          combatEffectiveFps: combatFps,
+          rafDtMs: rafStats,
+          combatRafDtMs: rafStats,
+          combatFrameWorkMs: cfw,
+          simActiveCombatFrameWorkMs: cfw,
+          combatLongTaskCount: ltCount,
+          combatMaxLongTaskMs: ltMaxMs,
+          longTaskCount: ltCount,
+          maxLongTaskMs: ltMaxMs,
+        },
+      });
+    };
+
+    it('[R86-3 / R93-6] enforces per-tide peakConcurrentByTide, throttleTierFrames, redline/overheat, damageOverlapsPeak, perfByTide slices, and steady-state/GC baseline symmetry', () => {
+      const normalBase = makeS2cNormalReport({ cfwP50: 2.0 });
+      const normalPeer = makeS2cNormalReport({ cfwP50: 2.04 });
+      expect(evaluateComparableMultiRunSpread([normalBase, normalPeer]).comparable).toBe(true);
+      expect(evaluateComparableMultiRunSpread([normalBase, normalPeer]).issues).toEqual([]);
+
+      const stress200A = makeS2cStressReport({ cfwP50: 2.0, peakConcurrent: 200 });
+      const stress200B = makeS2cStressReport({ cfwP50: 2.04, peakConcurrent: 200 });
+      expect(evaluateComparableMultiRunSpread([stress200A, stress200B]).comparable).toBe(true);
+
+      // 1. Stress peakConcurrentByTide 200 vs 180 (both >= 90% of stressTargetCount=200!) MUST fail
+      const stress180 = makeS2cStressReport({ cfwP50: 2.02, peakConcurrent: 180 });
+      expect(validateRunProvenance(stress180, 'stress180')).toEqual([]);
+      const stressPeakRes = evaluateComparableMultiRunSpread([stress200A, stress180]);
+      expect(stressPeakRes.comparable).toBe(false);
+      expect(stressPeakRes.issues.some((e) => e.includes('peakConcurrentByTide'))).toBe(true);
+
+      // 2..10 Normal-mode single-axis workload & steady-GC parity rejections (all peers valid single runs!)
+      const mismatchCases: readonly [string, PlaytestRunReport, string][] = [
+        ['normal-peakConcurrentByTide', makeS2cNormalReport({ t2Peak: 36 }), 'peakConcurrentByTide'],
+        [
+          'throttleTierFrames',
+          makeS2cNormalReport({ throttleTierFrames: [150, 450, 300, 100] }),
+          'throttleTierFrames',
+        ],
+        ['redlineFrames', makeS2cNormalReport({ redlineFrames: 450 }), 'redlineFrames'],
+        ['overheatCount', makeS2cNormalReport({ overheatCount: 2 }), 'overheatCount'],
+        ['overheatedFrames', makeS2cNormalReport({ overheatedFrames: 80 }), 'overheatedFrames'],
+        ['damageOverlapsPeak', makeS2cNormalReport({ damageOverlapsPeak: 9 }), 'damageOverlapsPeak'],
+        [
+          'perfByTide-combatFrames-split',
+          makeS2cNormalReport({ t1Combat: 500, t2Combat: 500, t1SimActive: 450, t2SimActive: 450 }),
+          'perfByTide[1].combatFrames',
+        ],
+        [
+          'perfByTide-simActive-split',
+          makeS2cNormalReport({ t1SimActive: 380, t2SimActive: 520 }),
+          'perfByTide[1].simActiveCombatFrames',
+        ],
+        ['steady-captured-vs-null', makeS2cNormalReport({ steadyMode: 'null' }), 'cdpPostGcSteadyStart'],
+        ['steady-captured-vs-omitted', makeS2cNormalReport({ steadyMode: 'omitted' }), 'cdpPostGcSteadyStart'],
+        [
+          'steady-different-frame',
+          makeS2cNormalReport({ steadyMode: 'captured', steadyFrame: 680 }),
+          'cdpPostGcSteadyStartFrame',
+        ],
+        ['start-gc-availability', makeS2cNormalReport({ startGcNull: true }), 'cdpPostGcStart'],
+        ['end-gc-availability', makeS2cNormalReport({ endGcNull: true }), 'cdpPostGcEnd'],
+      ];
+
+      for (const [label, mutated, expectedFragment] of mismatchCases) {
+        expect(validateRunProvenance(mutated, label), `${label} single-run provenance`).toEqual([]);
+        const res = evaluateComparableMultiRunSpread([normalBase, mutated]);
+        expect(res.comparable, `[R86-3/R93-6] ${label} must fail comparability`).toBe(false);
+        expect(
+          res.issues.some((e) => e.includes(expectedFragment)),
+          `[R86-3/R93-6] ${label} must cite ${expectedFragment} (got: ${res.issues.join(' | ')})`,
+        ).toBe(true);
+      }
+
+      // Paired invalid damageOverlapsPeak (-1, NaN) MUST fail comparability
+      for (const badOverlap of [-1, Number.NaN] as const) {
+        const badOverlapRep = makeS2cNormalReport({ damageOverlapsPeak: badOverlap });
+        const badOverlapRes = evaluateComparableMultiRunSpread([badOverlapRep, badOverlapRep]);
+        expect(badOverlapRes.comparable).toBe(false);
+        expect(badOverlapRes.issues.some((e) => e.includes('damageOverlapsPeak'))).toBe(true);
+      }
+    });
+
+    it('[R92-4 Part 2] populates phaserSlimHash & viteReusePath provenance in runner.ts and validates format & cross-run parity in stats.ts', () => {
+      expect(resolveViteEnvironmentProvenance({ slimHash: '0123456789abcdef' })).toEqual({
+        phaserSlimHash: '0123456789abcdef',
+        viteReusePath: 'spawned',
+      });
+      expect(resolveViteEnvironmentProvenance({ slimHash: 'missing', reusePath: 'preexisting' })).toEqual({
+        phaserSlimHash: 'missing',
+        viteReusePath: 'preexisting',
+      });
+      expect(resolveViteEnvironmentProvenance({ slimHash: 'full', reusePath: 'live-poll' })).toEqual({
+        phaserSlimHash: 'full',
+        viteReusePath: 'live-poll',
+      });
+      expect(resolveViteEnvironmentProvenance({ slimHash: null, reusePath: 'early-exit' })).toEqual({
+        phaserSlimHash: null,
+        viteReusePath: 'early-exit',
+      });
+
+      // Positive controls: all valid phaserSlimHash & viteReusePath values pass
+      const hashA = '0123456789abcdef';
+      const hashB = 'fedcba9876543210';
+      for (const validHash of [hashA, 'missing', 'full', null] as const) {
+        const repSpawned = makeS2cStressReport({
+          environment: { phaserSlimHash: validHash, viteReusePath: 'spawned' },
+        });
+        const repPreexisting = makeS2cStressReport({
+          environment: { phaserSlimHash: validHash, viteReusePath: 'preexisting' },
+        });
+        const repLivePoll = makeS2cStressReport({
+          environment: { phaserSlimHash: validHash, viteReusePath: 'live-poll' },
+        });
+        const repEarlyExit = makeS2cStressReport({
+          environment: { phaserSlimHash: validHash, viteReusePath: 'early-exit' },
+        });
+        for (const rep of [repSpawned, repPreexisting, repLivePoll, repEarlyExit]) {
+          expect(validateCoreSingleRunProvenance(rep, `valid-${String(validHash)}`)).toEqual([]);
+          expect(validateRunReport(`valid-${String(validHash)}`, rep).ok).toBe(true);
+        }
+        // Legitimate cross-run viteReusePath difference ('spawned' vs 'preexisting' / 'live-poll' / 'early-exit') MUST NOT fail spread or determinism
+        expect(evaluateComparableMultiRunSpread([repSpawned, repPreexisting]).comparable).toBe(true);
+        expect(evaluateComparableMultiRunSpread([repLivePoll, repEarlyExit]).comparable).toBe(true);
+        expect(compareDeterminism(repSpawned, repPreexisting)).toEqual([]);
+        expect(compareDeterminism(repLivePoll, repEarlyExit)).toEqual([]);
+        expect(
+          buildDeterminismVerificationReport(
+            { turret: 'ashrain', seed: 20261129, mode: 'stress' },
+            repSpawned,
+            repPreexisting,
+          ).verified,
+        ).toBe(true);
+      }
+
+      // Cross-run phaserSlimHash mismatches (hex vs hex, hex vs missing, hex vs null, hex vs omitted, null vs omitted) MUST fail closed
+      const repHashA = makeS2cStressReport({ environment: { phaserSlimHash: hashA, viteReusePath: 'spawned' } });
+      const repHashB = makeS2cStressReport({ environment: { phaserSlimHash: hashB, viteReusePath: 'spawned' } });
+      const repMissing = makeS2cStressReport({ environment: { phaserSlimHash: 'missing', viteReusePath: 'spawned' } });
+      const repNull = makeS2cStressReport({ environment: { phaserSlimHash: null, viteReusePath: 'spawned' } });
+      const repOmitted = makeS2cStressReport({ environment: { viteReusePath: 'spawned' } });
+
+      for (const [label, a, b] of [
+        ['hex-vs-hex', repHashA, repHashB],
+        ['hex-vs-missing', repHashA, repMissing],
+        ['hex-vs-null', repHashA, repNull],
+        ['hex-vs-omitted', repHashA, repOmitted],
+        ['null-vs-omitted', repNull, repOmitted],
+      ] as const) {
+        const spreadRes = evaluateComparableMultiRunSpread([a, b]);
+        expect(spreadRes.comparable, `[R92-4] spread ${label} must fail`).toBe(false);
+        expect(
+          spreadRes.issues.some((e) => e.includes('phaserSlimHash')),
+          `[R92-4] spread ${label} must cite phaserSlimHash`,
+        ).toBe(true);
+
+        const detRes = compareDeterminism(a, b);
+        expect(
+          detRes.some((m) => m.field === 'environment.phaserSlimHash'),
+          `[R92-4] compareDeterminism ${label} must flag environment.phaserSlimHash`,
+        ).toBe(true);
+      }
+
+      // Policy pair gate must also reject mismatched phaserSlimHash while allowing matched hashes
+      const pairDumbHashA = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { phaserSlimHash: hashA, viteReusePath: 'spawned' },
+        gameplay: { outcome: 'defeat', finalTide: 8, finalHp: 0, kills: 500 },
+      });
+      const pairTactHashA = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { phaserSlimHash: hashA, viteReusePath: 'preexisting' },
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      const pairTactHashB = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { phaserSlimHash: hashB, viteReusePath: 'preexisting' },
+        gameplay: { outcome: 'victory', finalTide: 20, finalHp: 90, kills: 2400 },
+      });
+      expect(evaluatePolicyPairGate(pairDumbHashA, pairTactHashA).passed).toBe(true);
+      const pairHashMismatch = evaluatePolicyPairGate(pairDumbHashA, pairTactHashB);
+      expect(pairHashMismatch.passed).toBe(false);
+      expect(
+        pairHashMismatch.alarms.some(
+          (a) => a.code === 'pair_provenance_mismatch' && a.message.includes('phaserSlimHash'),
+        ),
+      ).toBe(true);
+
+      // Malformed phaserSlimHash values MUST fail closed (single AND paired)
+      for (const badHash of [
+        '',
+        '   ',
+        '0123456789ABCDEF',
+        '0123456789abcde',
+        '0123456789abcdef0',
+        'zzzzzzzzzzzzzzzz',
+        'slim',
+        ` ${hashA}`,
+        123,
+        true,
+        {},
+      ]) {
+        const badRep = makeS2cStressReport({ environment: { phaserSlimHash: badHash } });
+        expect(
+          validateCoreSingleRunProvenance(badRep, 'badHash').some((e) => e.includes('phaserSlimHash')),
+          `[R92-4] single provenance must reject phaserSlimHash=${String(badHash)}`,
+        ).toBe(true);
+        expect(evaluateComparableMultiRunSpread([badRep, badRep]).comparable).toBe(false);
+        expect(
+          compareDeterminism(badRep, badRep).some((m) => m.field === 'environment.phaserSlimHash'),
+          `[R92-4] compareDeterminism must reject paired phaserSlimHash=${String(badHash)}`,
+        ).toBe(true);
+      }
+
+      // Malformed viteReusePath values MUST fail closed (single AND paired)
+      for (const badPath of [null, '', '   ', 'reused', 'SPAWNED', ' spawned ', 123, false, {}]) {
+        const badRep = makeS2cStressReport({ environment: { viteReusePath: badPath } });
+        expect(
+          validateCoreSingleRunProvenance(badRep, 'badPath').some((e) => e.includes('viteReusePath')),
+          `[R92-4] single provenance must reject viteReusePath=${String(badPath)}`,
+        ).toBe(true);
+        expect(evaluateComparableMultiRunSpread([badRep, badRep]).comparable).toBe(false);
+        expect(
+          compareDeterminism(badRep, badRep).some((m) => m.field === 'environment.viteReusePath'),
+          `[R92-4] compareDeterminism must reject paired viteReusePath=${String(badPath)}`,
+        ).toBe(true);
+      }
+
+      // Prototype pollution resistance for phaserSlimHash & viteReusePath
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        objProto['phaserSlimHash'] = hashA;
+        objProto['viteReusePath'] = 'bogus-proto';
+        expect(evaluateComparableMultiRunSpread([repHashA, repOmitted]).comparable).toBe(false);
+        expect(
+          compareDeterminism(repHashA, repOmitted).some((m) => m.field === 'environment.phaserSlimHash'),
+        ).toBe(true);
+        expect(validateCoreSingleRunProvenance(repOmitted, 'protoClean')).toEqual([]);
+      } finally {
+        delete objProto['phaserSlimHash'];
+        delete objProto['viteReusePath'];
+      }
+    });
+
+    it('[R92-5] rejects quantified combatLongTaskCount / combatMaxLongTaskMs drift and extreme combatEffectiveFps / combatRafDtMs.p50 divergence while allowing normal desktop FPS variance', () => {
+      // 1. Positive control: normal desktop FPS fluctuation 705 vs 585 FPS (~18.6%) MUST remain comparable
+      const fps705 = makeS2cStressReport({
+        cfwP50: 1.4,
+        combatRafAvgMs: 1.418,
+        combatRafP50Ms: 1.418,
+        combatEffectiveFps: 705.22,
+      });
+      const fps585 = makeS2cStressReport({
+        cfwP50: 1.45,
+        combatRafAvgMs: 1.709,
+        combatRafP50Ms: 1.709,
+        combatEffectiveFps: 585.14,
+      });
+      const normalFpsRes = evaluateComparableMultiRunSpread([fps705, fps585]);
+      expect(normalFpsRes.issues).toEqual([]);
+      expect(normalFpsRes.comparable).toBe(true);
+
+      // 2. Positive control: mild long-task fluctuation (1@55ms vs 3@95ms, and 5@60ms vs 14@110ms) stays comparable
+      const lt1Mild = makeS2cStressReport({ combatLongTaskCount: 1, combatMaxLongTaskMs: 55 });
+      const lt3Mild = makeS2cStressReport({ combatLongTaskCount: 3, combatMaxLongTaskMs: 95 });
+      expect(evaluateComparableMultiRunSpread([lt1Mild, lt3Mild]).comparable).toBe(true);
+
+      const lt5Mild = makeS2cStressReport({ combatLongTaskCount: 5, combatMaxLongTaskMs: 60 });
+      const lt14Mild = makeS2cStressReport({ combatLongTaskCount: 14, combatMaxLongTaskMs: 110 });
+      expect(evaluateComparableMultiRunSpread([lt5Mild, lt14Mild]).comparable).toBe(true);
+
+      // 3. Quantified combatLongTaskCount drift: 1@52ms vs 45@52ms (delta=44>=5, ratio=45>=3) & boundary 3 vs 9
+      const lt1Base = makeS2cStressReport({ combatLongTaskCount: 1, combatMaxLongTaskMs: 52 });
+      const lt45SameMs = makeS2cStressReport({ combatLongTaskCount: 45, combatMaxLongTaskMs: 52 });
+      const ltCountDriftRes = evaluateComparableMultiRunSpread([lt1Base, lt45SameMs]);
+      expect(ltCountDriftRes.comparable).toBe(false);
+      expect(ltCountDriftRes.issues.some((e) => e.includes('combatLongTaskCount'))).toBe(true);
+
+      const lt3Base = makeS2cStressReport({ combatLongTaskCount: 3, combatMaxLongTaskMs: 55 });
+      const lt9Boundary = makeS2cStressReport({ combatLongTaskCount: 9, combatMaxLongTaskMs: 55 });
+      const ltBoundaryRes = evaluateComparableMultiRunSpread([lt3Base, lt9Boundary]);
+      expect(ltBoundaryRes.comparable).toBe(false);
+      expect(ltBoundaryRes.issues.some((e) => e.includes('combatLongTaskCount'))).toBe(true);
+
+      // 4. Quantified combatMaxLongTaskMs drift with identical count: 2@52ms vs 2@210ms (ratio=4.04x>2.5x, delta=158>=50)
+      const lt2LowMs = makeS2cStressReport({ combatLongTaskCount: 2, combatMaxLongTaskMs: 52 });
+      const lt2HighMs = makeS2cStressReport({ combatLongTaskCount: 2, combatMaxLongTaskMs: 210 });
+      const ltMaxMsRes = evaluateComparableMultiRunSpread([lt2LowMs, lt2HighMs]);
+      expect(ltMaxMsRes.comparable).toBe(false);
+      expect(ltMaxMsRes.issues.some((e) => e.includes('combatMaxLongTaskMs'))).toBe(true);
+
+      // 5. Combined repro: count=1 (max=52ms) vs count=45 (max=210ms) flags BOTH count & maxMs
+      const lt45HighMs = makeS2cStressReport({ combatLongTaskCount: 45, combatMaxLongTaskMs: 210 });
+      const combinedLtRes = evaluateComparableMultiRunSpread([lt1Base, lt45HighMs]);
+      expect(combinedLtRes.comparable).toBe(false);
+      expect(combinedLtRes.issues.some((e) => e.includes('combatLongTaskCount'))).toBe(true);
+      expect(combinedLtRes.issues.some((e) => e.includes('combatMaxLongTaskMs'))).toBe(true);
+
+      // 6. Extreme combatEffectiveFps divergence: 195 vs 82 FPS (~81.6% > 35%) with identical combatFrameWorkMs
+      const fps195 = makeS2cStressReport({
+        cfwP50: 2.0,
+        combatRafAvgMs: 5.128,
+        combatRafP50Ms: 5.128,
+        combatEffectiveFps: 195.01,
+      });
+      const fps82 = makeS2cStressReport({
+        cfwP50: 2.0,
+        combatRafAvgMs: 12.195,
+        combatRafP50Ms: 12.195,
+        combatEffectiveFps: 82.0,
+      });
+      const fpsDriftRes = evaluateComparableMultiRunSpread([fps195, fps82]);
+      expect(fpsDriftRes.comparable).toBe(false);
+      expect(fpsDriftRes.issues.some((e) => e.includes('combatEffectiveFps'))).toBe(true);
+      expect(fpsDriftRes.issues.some((e) => e.includes('combatRafDtMs.p50'))).toBe(true);
+
+      // 7. Pure combatRafDtMs.p50 divergence (same 125 FPS avg=8.0ms, but p50=4.0ms vs p50=9.0ms -> 76.9% > 35%)
+      const rafP50Low = makeS2cStressReport({
+        cfwP50: 2.0,
+        combatRafAvgMs: 8.0,
+        combatRafP50Ms: 4.0,
+        combatEffectiveFps: 125.0,
+      });
+      const rafP50High = makeS2cStressReport({
+        cfwP50: 2.0,
+        combatRafAvgMs: 8.0,
+        combatRafP50Ms: 9.0,
+        combatEffectiveFps: 125.0,
+      });
+      const rafP50DriftRes = evaluateComparableMultiRunSpread([rafP50Low, rafP50High]);
+      expect(rafP50DriftRes.comparable).toBe(false);
+      expect(rafP50DriftRes.issues.some((e) => e.includes('combatRafDtMs.p50'))).toBe(true);
     });
   });
 });

@@ -168,9 +168,11 @@ import {
   drawAshlingDebutBannerPlate,
   drawAshlingDebutTextBackingStrips,
   isCircleOverlappingDebutBannerRect,
+  resolveAshlingDebutCompactPlateWidth,
   resolveAshlingDebutPlateWidth,
   resolveAshlingDebutPlateX,
   resolveEarlyAshlingDebutMaskBit,
+  type AshlingDebutBannerPass,
 } from '../render/ashlingDebut.ts';
 import {
   AshlingAuraCollapsePool,
@@ -398,6 +400,7 @@ import {
   drawTurretMuzzleFlash,
   fillClippedTriangle,
   getTurretFeelProfile,
+  getTurretMuzzleTipAxial,
   resolveTurretHitstopTimings,
   type DeliveryProjectileSnapshot,
   type MutableTurretHitstopTimings,
@@ -9505,9 +9508,13 @@ export class AshtideScene extends Phaser.Scene {
   private readonly debutBannerDrawOptionsScratch: {
     reducedMotion: boolean;
     backdropAlphaScale: number;
+    pass: AshlingDebutBannerPass;
+    compactPlateWidthPx: number | undefined;
   } = {
     reducedMotion: false,
     backdropAlphaScale: 1,
+    pass: 'both',
+    compactPlateWidthPx: undefined,
   };
   private readonly bulwarkEmitterPool: ActiveBulwarkEmitter[] = [];
   private activeBulwarkEmitterCount = 0;
@@ -24888,7 +24895,7 @@ export class AshtideScene extends Phaser.Scene {
         if (Number.isFinite(speed) && speed > 1e-4) {
           dx = p.vx / speed;
           dy = p.vy / speed;
-        } else if (p.vx !== 0 || p.vy !== 0) {
+        } else if (!Number.isFinite(speed)) {
           const ang = Math.atan2(p.vy, p.vx);
           dx = Math.cos(ang);
           dy = Math.sin(ang);
@@ -26925,8 +26932,25 @@ export class AshtideScene extends Phaser.Scene {
       switch (ev.type) {
         case 'fire': {
           const turret = this.sim.turret;
-          this.muzzleFlash.x = ev.muzzleX;
-          this.muzzleFlash.y = ev.muzzleY;
+          const fireDelivery = ev.delivery ?? turret.spec.delivery ?? 'rapid_stream';
+          // [M5-13A] Anchor live muzzle flash at the equipped turret's resting barrel tip
+          // (getTurretMuzzleTipAxial(delivery, 0)), eliminating ~6-23px back-bite over front rails
+          // & forward capacitor coils caused by sim's fixed TURRET_MUZZLE_LENGTH = 34px while
+          // keeping direct s.muzzleFlash fixture injection in drawTurret 100% intact.
+          const muzzleTipAxial = getTurretMuzzleTipAxial(fireDelivery, 0);
+          const hasValidTurretOrigin =
+            Number.isFinite(turret.x) &&
+            Number.isFinite(turret.y) &&
+            Math.abs(turret.x) <= 1e6 &&
+            Math.abs(turret.y) <= 1e6 &&
+            Number.isFinite(ev.angle) &&
+            Math.abs(ev.angle) <= 1e6;
+          this.muzzleFlash.x = hasValidTurretOrigin
+            ? turret.x + Math.cos(ev.angle) * muzzleTipAxial
+            : ev.muzzleX;
+          this.muzzleFlash.y = hasValidTurretOrigin
+            ? turret.y + Math.sin(ev.angle) * muzzleTipAxial
+            : ev.muzzleY;
           this.muzzleFlash.angle = ev.angle;
           this.muzzleFlash.remainingMs = 52;
           this.muzzleFlash.totalMs = 52;
@@ -26963,7 +26987,6 @@ export class AshtideScene extends Phaser.Scene {
           // Rapid stream / lance / blade rely purely on physical barrel recoil (zero camera shake);
           // slow heavy cannons (pierce_slug, breach_scatter, delayed_mortar) add a subtle, bounded kick
           // gated by a 450ms refractory cooldown so high fire-rate builds never cause sustained screen wobble.
-          const fireDelivery = ev.delivery ?? turret.spec.delivery ?? 'rapid_stream';
           const fireFeel = getTurretFeelProfile(fireDelivery);
           if (fireFeel.cameraShake.heavyImpact && fireFeel.cameraShake.fireTrauma > 0) {
             if (this.heavyFireShakeLastDelivery !== fireDelivery) {
@@ -33778,6 +33801,7 @@ export class AshtideScene extends Phaser.Scene {
 
       if (this.damageNumberPool.getActiveCount() > 0) {
         this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
+        this.syncDamageNumberNonBossBodyAvoidance(this.currentRenderAlpha);
       }
       this.damageNumberPool.update(effDtMs);
 
@@ -36123,7 +36147,7 @@ export class AshtideScene extends Phaser.Scene {
           fontStyle: 'bold',
           color: '#f8fafc',
           stroke: '#090c12',
-          strokeThickness: 3,
+          strokeThickness: 4,
         })
           .setOrigin(0.5, 0.5)
           .setDepth(67)
@@ -38695,10 +38719,13 @@ export class AshtideScene extends Phaser.Scene {
         if (Number.isFinite(speed) && speed > 1e-4) {
           nx = p.vx / speed;
           ny = p.vy / speed;
-        } else {
+        } else if (!Number.isFinite(speed)) {
           const ang = Math.atan2(p.vy, p.vx);
           nx = Math.cos(ang);
           ny = Math.sin(ang);
+        } else {
+          nx = 0;
+          ny = -1;
         }
         const isBounced = p.bouncedCount > 0;
         const fullTailLen = isDeployableShot
@@ -56367,11 +56394,45 @@ export class AshtideScene extends Phaser.Scene {
     const duck = Number.isFinite(this.debutBannerBackdropDuck)
       ? clamp(this.debutBannerBackdropDuck, 0, 1)
       : 0;
+    const titleLabel = this.ashlingDebutTitleLabel;
+    const cueLabel = this.ashlingDebutCueLabel;
+    const hasLabels = titleLabel !== null && titleLabel !== undefined && cueLabel !== null && cueLabel !== undefined;
+    if (hasLabels) {
+      const clampedAlpha = clamp(view.alpha, 0, 1);
+      const labelAlpha = clampedAlpha * (1 - ASHLING_DEBUT_TEXT_DUCK_ATTENUATION * duck);
+      this.setTextIfChanged(titleLabel, view.title);
+      this.setTextIfChanged(cueLabel, view.cue);
+      titleLabel.setPosition(70, boxY + 14);
+      cueLabel.setPosition(70, boxY + 33);
+      titleLabel.setAlpha(labelAlpha);
+      cueLabel.setAlpha(labelAlpha);
+      titleLabel.setVisible(true);
+      cueLabel.setVisible(true);
+    }
+
+    let compactFrameWidth: number | undefined = undefined;
+    if (duck > 0 && hasLabels) {
+      const fullBoxW = resolveAshlingDebutPlateWidth(WORLD_WIDTH);
+      const targetCompactW = resolveAshlingDebutCompactPlateWidth(
+        view,
+        WORLD_WIDTH,
+        titleLabel.width,
+        cueLabel.width,
+      );
+      compactFrameWidth = reducedMotion
+        ? targetCompactW
+        : fullBoxW + (targetCompactW - fullBoxW) * duck;
+    }
+
+    // Strict Plan-A 2-pass order (darkAfterBright === 0):
+    // Pass 1: smoked-glass obsidian backdrop -> Pass 2: localized dark text chips -> Pass 3: bright accent frame
     this.debutBannerDrawOptionsScratch.reducedMotion = reducedMotion;
     this.debutBannerDrawOptionsScratch.backdropAlphaScale = computeDebutBannerBackdropAlphaScale(
       duck,
       reducedMotion,
     );
+    this.debutBannerDrawOptionsScratch.pass = 'backing';
+    this.debutBannerDrawOptionsScratch.compactPlateWidthPx = undefined;
     drawAshlingDebutBannerPlate(
       g,
       view,
@@ -56381,29 +56442,28 @@ export class AshtideScene extends Phaser.Scene {
       this.debutBannerDrawOptionsScratch,
     );
 
-    if (this.ashlingDebutTitleLabel && this.ashlingDebutCueLabel) {
-      const clampedAlpha = clamp(view.alpha, 0, 1);
-      const labelAlpha = clampedAlpha * (1 - ASHLING_DEBUT_TEXT_DUCK_ATTENUATION * duck);
-      this.setTextIfChanged(this.ashlingDebutTitleLabel, view.title);
-      this.setTextIfChanged(this.ashlingDebutCueLabel, view.cue);
-      this.ashlingDebutTitleLabel.setPosition(70, boxY + 14);
-      this.ashlingDebutCueLabel.setPosition(70, boxY + 33);
-      this.ashlingDebutTitleLabel.setAlpha(labelAlpha);
-      this.ashlingDebutCueLabel.setAlpha(labelAlpha);
-      this.ashlingDebutTitleLabel.setVisible(true);
-      this.ashlingDebutCueLabel.setVisible(true);
-      if (duck > 0) {
-        drawAshlingDebutTextBackingStrips(
-          g,
-          view,
-          WORLD_WIDTH,
-          duck,
-          reducedMotion,
-          this.ashlingDebutTitleLabel.width,
-          this.ashlingDebutCueLabel.width,
-        );
-      }
+    if (duck > 0 && hasLabels) {
+      drawAshlingDebutTextBackingStrips(
+        g,
+        view,
+        WORLD_WIDTH,
+        duck,
+        reducedMotion,
+        titleLabel.width,
+        cueLabel.width,
+      );
     }
+
+    this.debutBannerDrawOptionsScratch.pass = 'foreground';
+    this.debutBannerDrawOptionsScratch.compactPlateWidthPx = compactFrameWidth;
+    drawAshlingDebutBannerPlate(
+      g,
+      view,
+      WORLD_WIDTH,
+      flashVisible,
+      flashIntensity,
+      this.debutBannerDrawOptionsScratch,
+    );
   }
 
   private syncDamageNumberTopBound(
@@ -56663,8 +56723,9 @@ export class AshtideScene extends Phaser.Scene {
 
     const dst = this.nonBossSoftAvoidScratch;
     const idDst = this.nonBossSoftAvoidTargetIdScratch;
+    const enemyBodyCap = Math.min(24, MAX_NON_BOSS_SOFT_AVOID_BODIES);
     let count = 0;
-    for (let i = 0; i < activeCount && count < MAX_NON_BOSS_SOFT_AVOID_BODIES; i += 1) {
+    for (let i = 0; i < activeCount && count < enemyBodyCap; i += 1) {
       const a = ashers[i]!;
       if (a.isBoss || !Number.isFinite(a.hp) || a.hp <= 0 || !Number.isFinite(a.radius) || a.radius <= 0) {
         continue;
@@ -56682,6 +56743,83 @@ export class AshtideScene extends Phaser.Scene {
       idDst[count] = this.getEntityIdKey(a.id);
       count += 1;
     }
+
+    // Append active ranged & volatile breach telegraph danger circles (targetId = null, zero-GC)
+    const defY = this.sim.world?.defenseLineY;
+    if (
+      defY !== undefined &&
+      Number.isFinite(defY) &&
+      defY > TOP_ENGAGE_Y &&
+      count < MAX_NON_BOSS_SOFT_AVOID_BODIES
+    ) {
+      for (let i = 0; i < activeCount && count < MAX_NON_BOSS_SOFT_AVOID_BODIES; i += 1) {
+        const a = ashers[i]!;
+        if (a.isBoss || !Number.isFinite(a.hp) || a.hp <= 0 || !Number.isFinite(a.radius) || a.radius <= 0) {
+          continue;
+        }
+        const isSpitter = a.kind === 'ember-spitter';
+        const isHexer = !isSpitter && a.kind === 'scorch-hexer';
+        const isVolatile = a.selfDestructOnAttack === true && a.archetype !== 'warden';
+        if (!isSpitter && !isHexer && !isVolatile) {
+          continue;
+        }
+        const pos = this.renderInterp
+          ? this.renderInterp.getAsherPos(a, renderAlpha, this.interpPosScratch)
+          : a;
+        if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || pos.y + a.radius <= TOP_ENGAGE_Y) {
+          continue;
+        }
+        if (isSpitter) {
+          const spitterTele = sampleEmberSpitterTelegraphInto(
+            a,
+            defY,
+            this.emberSpitterTelegraphScratch,
+            TOP_ENGAGE_Y,
+          );
+          if (spitterTele.active) {
+            const teleR = a.radius * (1.48 - 0.52 * spitterTele.chargeRatio) + 4;
+            const base = count * 3;
+            dst[base] = pos.x;
+            dst[base + 1] = pos.y;
+            dst[base + 2] = teleR;
+            idDst[count] = null;
+            count += 1;
+          }
+        } else if (isHexer) {
+          const hexerCharge = computeScorchHexerChargeRatio(a, defY);
+          if (hexerCharge > 0) {
+            const teleR = a.radius * (1.45 - 0.4 * hexerCharge) + 4;
+            if (Number.isFinite(teleR) && teleR > 0) {
+              const base = count * 3;
+              dst[base] = pos.x;
+              dst[base + 1] = pos.y;
+              dst[base + 2] = teleR;
+              idDst[count] = null;
+              count += 1;
+            }
+          }
+        }
+        if (isVolatile && count < MAX_NON_BOSS_SOFT_AVOID_BODIES) {
+          const volTele = computeVolatileBreachTelegraph(
+            a,
+            defY,
+            this.volatileTelegraphScratch,
+            TOP_ENGAGE_Y,
+            this.activeLaw2SpeedMult,
+          );
+          if (volTele.active) {
+            const teleR = a.radius * (1.56 - 0.52 * volTele.urgency) + 4;
+            const base = count * 3;
+            dst[base] = pos.x;
+            dst[base + 1] = pos.y;
+            dst[base + 2] = teleR;
+            idDst[count] = null;
+            count += 1;
+          }
+        }
+      }
+    }
+
     for (let i = count; i < MAX_NON_BOSS_SOFT_AVOID_BODIES; i += 1) {
       idDst[i] = null;
     }
@@ -63709,7 +63847,10 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < this.showcaseHitPopupLabels.length; i += 1) {
       const label = this.showcaseHitPopupLabels[i]!;
       const popup = i < hitPopups.length ? hitPopups[i] : undefined;
-      if (!popup || popup.alpha <= 0.02 || popup.text.length === 0) {
+      const rawAlpha =
+        popup && Number.isFinite(popup.alpha) ? clamp(popup.alpha, 0, 1) : 0;
+      const visAlpha = rawAlpha >= 1 ? 1 : rawAlpha > 0 ? Math.pow(rawAlpha, 1.35) : 0;
+      if (!popup || visAlpha < 0.35 || popup.text.length === 0) {
         if (label.visible) {
           label.setVisible(false);
         }
@@ -63727,7 +63868,7 @@ export class AshtideScene extends Phaser.Scene {
       this.setTextIfChanged(label, popup.text);
       this.setColorIfChanged(label, cssColor);
       label.setScale(popup.isCrit ? 1.15 : 1);
-      label.setAlpha(clamp(popup.alpha, 0, 1));
+      label.setAlpha(visAlpha);
       if (!label.visible) {
         label.setVisible(true);
       }
