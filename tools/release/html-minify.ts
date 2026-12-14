@@ -15,6 +15,19 @@ function isClassicInlineJsScript(attrs: ReadonlyMap<string, string>): boolean {
   if (attrs.has('src')) {
     return false;
   }
+  // WHATWG HTML5 §4.12.1.1 ("prepare the script element", step 17):
+  // A classic script with both `for` and `event` attributes does not execute unless
+  // ASCII-whitespace-stripped `for` ASCII-case-insensitively equals "window" AND
+  // ASCII-whitespace-stripped `event` ASCII-case-insensitively equals "onload" or "onload()".
+  const rawFor = attrs.get('for');
+  const rawEvent = attrs.get('event');
+  if (rawFor !== undefined && rawEvent !== undefined) {
+    const forVal = stripAsciiWhitespace(decodeBasicHtmlEntities(rawFor, true)).toLowerCase();
+    const eventVal = stripAsciiWhitespace(decodeBasicHtmlEntities(rawEvent, true)).toLowerCase();
+    if (forVal !== 'window' || (eventVal !== 'onload' && eventVal !== 'onload()')) {
+      return false;
+    }
+  }
   // WHATWG HTML5 §4.12.1.1 ("prepare the script element", steps 7-10):
   // - Empty type="" OR (absent type & absent/empty language="") -> "text/javascript" (classic JS)
   // - Non-empty type -> type string is decoded type

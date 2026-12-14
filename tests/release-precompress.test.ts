@@ -241,8 +241,32 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       generatePrecompressedSidecars([{ relativePath: '', data: bigJs }]),
     ).toThrow(/Unsafe/i);
 
+    // [Audit R152 #3] Cross-platform path safety & case-colliding directory guards in generatePrecompressedSidecars
+    expect(() =>
+      generatePrecompressedSidecars([
+        { relativePath: 'assets/a.js', data: bigJs },
+        { relativePath: 'ASSETS/b.js', data: bigJs },
+      ]),
+    ).toThrow(/Case-colliding/i);
+    for (const badPath of [
+      'assets:ads/app.js',
+      'assets/CON.js',
+      'assets/NUL.json',
+      'assets /app.js',
+      'assets./app.js',
+      'assets/a<b.js',
+      'assets/bad\uD800.js',
+      'assets\\app.js',
+    ]) {
+      expect(
+        () => generatePrecompressedSidecars([{ relativePath: badPath, data: bigJs }]),
+        `expected unsafe path ${JSON.stringify(badPath)} to throw`,
+      ).toThrow(/Unsafe/i);
+    }
+
     // Payload verification + bomb protection
     const brSidecar = resA.sidecars.find((s) => s.path === 'assets/app.js.br')!;
+    const gzSidecar = resA.sidecars.find((s) => s.path === 'assets/app.js.gz')!;
     const expectedHash = sha256(bigJs);
     expect(
       verifyPrecompressedSidecarPayload({
@@ -268,6 +292,50 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
         expectedSourceSha256: expectedHash,
       }).ok,
     ).toBe(false);
+
+    // [Audit R152 #4] Fail-closed input validation in verifyPrecompressedSidecarPayload (never throw TypeError, reject unknown encoding & invalid expectedSourceBytes)
+    const badEncRes = verifyPrecompressedSidecarPayload({
+      encoding: 'deflate' as unknown as 'gzip',
+      compressed: gzSidecar.data,
+      expectedSourceSha256: expectedHash,
+    });
+    expect(badEncRes.ok).toBe(false);
+    expect(badEncRes.error).toMatch(/Unsupported sidecar encoding/i);
+
+    const undefShaRes = verifyPrecompressedSidecarPayload({
+      encoding: 'gzip',
+      compressed: gzSidecar.data,
+      expectedSourceSha256: undefined as unknown as string,
+    });
+    expect(undefShaRes.ok).toBe(false);
+    expect(undefShaRes.error).toMatch(/Invalid expectedSourceSha256/i);
+
+    const badShaRes = verifyPrecompressedSidecarPayload({
+      encoding: 'gzip',
+      compressed: gzSidecar.data,
+      expectedSourceSha256: 'not-hex',
+    });
+    expect(badShaRes.ok).toBe(false);
+    expect(badShaRes.error).toMatch(/Invalid expectedSourceSha256/i);
+
+    const badBufRes = verifyPrecompressedSidecarPayload({
+      encoding: 'gzip',
+      compressed: 'not-uint8array' as unknown as Uint8Array,
+      expectedSourceSha256: expectedHash,
+    });
+    expect(badBufRes.ok).toBe(false);
+    expect(badBufRes.error).toMatch(/Uint8Array/i);
+
+    for (const badExpectedBytes of [Number.POSITIVE_INFINITY, -1, 1.5, Number.NaN]) {
+      const res = verifyPrecompressedSidecarPayload({
+        encoding: 'gzip',
+        compressed: gzSidecar.data,
+        expectedSourceSha256: expectedHash,
+        expectedSourceBytes: badExpectedBytes,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/Invalid expectedSourceBytes/i);
+    }
   });
 
   it('negotiates RFC 9110 Accept-Encoding for br and gzip with strict qvalues and precedence', () => {
@@ -436,6 +504,27 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       truncated18[16] = (htmlBytes.byteLength >>> 16) & 0xff;
       truncated18[17] = (htmlBytes.byteLength >>> 24) & 0xff;
 
+      // [Audit R152 #2] Multi-member concatenated GZIP (empty L9 member + L1 member with non-zero mtime & OS)
+      // and trailing-garbage single-member GZIP MUST NOT be reused!
+      const emptyL9Member = new Uint8Array(gzipSync(new Uint8Array(0), { level: 9 }));
+      const fastL1Member = new Uint8Array(gzipSync(htmlBytes, { level: 1 }));
+      fastL1Member[4] = 0x12;
+      fastL1Member[5] = 0x34;
+      fastL1Member[6] = 0x56;
+      fastL1Member[7] = 0x78;
+      fastL1Member[9] = 0x03;
+      const multiMemberBypass = new Uint8Array(emptyL9Member.byteLength + fastL1Member.byteLength);
+      multiMemberBypass.set(emptyL9Member, 0);
+      multiMemberBypass.set(fastL1Member, emptyL9Member.byteLength);
+
+      const trailingGarbage = new Uint8Array(origCachedSnapshot.byteLength + 4);
+      trailingGarbage.set(origCachedSnapshot.subarray(0, origCachedSnapshot.byteLength - 8), 0);
+      trailingGarbage.set([0xde, 0xad, 0xbe, 0xef], origCachedSnapshot.byteLength - 8);
+      trailingGarbage.set(
+        origCachedSnapshot.subarray(origCachedSnapshot.byteLength - 8),
+        origCachedSnapshot.byteLength - 4,
+      );
+
       const expectedFreshGz = compressDeterministicGzip(htmlBytes);
       for (const badBuf of [
         level6Cached,
@@ -445,6 +534,8 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
         badReservedFlg,
         badCrcBody,
         truncated18,
+        multiMemberBypass,
+        trailingGarbage,
         new Uint8Array([1, 2, 3]),
       ]) {
         const fbRes = generatePrecompressedSidecars(
