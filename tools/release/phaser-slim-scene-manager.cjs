@@ -78,6 +78,11 @@ var SceneManager = new Class({
 
         this.game.events.emit(GameEvents.SYSTEM_READY, this.systemScene, this);
 
+        if (!this.game)
+        {
+            return;
+        }
+
         var i;
         var entry;
         var key;
@@ -85,6 +90,11 @@ var SceneManager = new Class({
 
         for (i = 0; i < this._pending.length; i++)
         {
+            if (!this.game)
+            {
+                return;
+            }
+
             entry = this._pending[i];
             key = entry.key;
             sceneConfig = entry.scene;
@@ -102,6 +112,11 @@ var SceneManager = new Class({
             else if (typeof sceneConfig === 'function')
             {
                 newScene = this.createSceneFromFunction(key, sceneConfig);
+            }
+
+            if (!this.game)
+            {
+                return;
             }
 
             if (!newScene)
@@ -138,24 +153,40 @@ var SceneManager = new Class({
             }
         }
 
+        if (!this.game)
+        {
+            return;
+        }
+
         this._pending.length = 0;
         this._data = Object.create(null);
         this.isBooted = true;
 
-        for (i = 0; i < this._start.length; i++)
-        {
-            this.start(this._start[i]);
-        }
+        var toStart = this._start;
+        this._start = [];
 
-        this._start.length = 0;
+        for (i = 0; i < toStart.length; i++)
+        {
+            if (!this.game)
+            {
+                return;
+            }
+
+            this.start(toStart[i]);
+        }
     },
 
     processQueue: function ()
     {
-        var pendingLength = this._pending.length;
-        var queueLength = this._queue.length;
+        if (!this.game)
+        {
+            return;
+        }
 
-        if (pendingLength === 0 && queueLength === 0)
+        var pending = this._pending;
+        var queue = this._queue;
+
+        if (pending.length === 0 && queue.length === 0)
         {
             return;
         }
@@ -163,39 +194,62 @@ var SceneManager = new Class({
         var i;
         var entry;
 
-        if (pendingLength)
+        if (pending.length)
         {
-            for (i = 0; i < pendingLength; i++)
+            this._pending = [];
+
+            for (i = 0; i < pending.length; i++)
             {
-                entry = this._pending[i];
+                if (!this.game)
+                {
+                    return;
+                }
+
+                entry = pending[i];
 
                 this.add(entry.key, entry.scene, entry.autoStart, entry.data);
             }
 
-            for (i = 0; i < this._start.length; i++)
-            {
-                this.start(this._start[i]);
-            }
+            var toStart = this._start;
+            this._start = [];
 
-            this._start.length = 0;
-            this._pending.length = 0;
+            for (i = 0; i < toStart.length; i++)
+            {
+                if (!this.game)
+                {
+                    return;
+                }
+
+                this.start(toStart[i]);
+            }
         }
 
-        if (this._queue.length)
+        if (this._queue.length && this.game)
         {
-            for (i = 0; i < this._queue.length; i++)
+            var ops = this._queue;
+            this._queue = [];
+
+            for (i = 0; i < ops.length; i++)
             {
-                entry = this._queue[i];
+                if (!this.game)
+                {
+                    return;
+                }
+
+                entry = ops[i];
 
                 this[entry.op](entry.keyA, entry.keyB, entry.data);
             }
-
-            this._queue.length = 0;
         }
     },
 
     add: function (key, sceneConfig, autoStart, data)
     {
+        if (!this.game)
+        {
+            return null;
+        }
+
         if (autoStart === undefined) { autoStart = false; }
         if (data === undefined) { data = {}; }
 
@@ -228,7 +282,7 @@ var SceneManager = new Class({
             newScene = this.createSceneFromFunction(key, sceneConfig);
         }
 
-        if (!newScene)
+        if (!this.game || !newScene)
         {
             return null;
         }
@@ -264,14 +318,14 @@ var SceneManager = new Class({
 
         if (scene.init)
         {
-            settings.status = CONST.INIT;
-
             scene.init.call(scene, settings.data);
 
             if (settings.status === CONST.DESTROYED)
             {
                 return;
             }
+
+            settings.status = CONST.INIT;
         }
 
         if (typeof scene.preload === 'function')
@@ -286,32 +340,69 @@ var SceneManager = new Class({
     {
         this.processQueue();
 
+        if (!this.game)
+        {
+            return;
+        }
+
         this.isProcessing = true;
 
-        for (var i = this.scenes.length - 1; i >= 0; i--)
+        try
         {
-            var sys = this.scenes[i].sys;
-
-            if (sys.settings.status > CONST.START && sys.settings.status <= CONST.RUNNING)
+            for (var i = this.scenes.length - 1; i >= 0; i--)
             {
-                sys.step(time, delta);
+                if (!this.game)
+                {
+                    return;
+                }
+
+                var scene = this.scenes[i];
+
+                if (!scene || !scene.sys)
+                {
+                    continue;
+                }
+
+                var sys = scene.sys;
+
+                if (sys.settings.status > CONST.START && sys.settings.status <= CONST.RUNNING)
+                {
+                    sys.step(time, delta);
+                }
             }
+        }
+        catch (err)
+        {
+            this.isProcessing = false;
+            throw err;
         }
     },
 
     render: function (renderer)
     {
-        for (var i = 0; i < this.scenes.length; i++)
+        try
         {
-            var sys = this.scenes[i].sys;
-
-            if (sys.settings.visible && sys.settings.status >= CONST.LOADING && sys.settings.status < CONST.SLEEPING)
+            for (var i = 0; i < this.scenes.length; i++)
             {
-                sys.render(renderer);
+                var scene = this.scenes[i];
+
+                if (!scene || !scene.sys)
+                {
+                    continue;
+                }
+
+                var sys = scene.sys;
+
+                if (sys.settings.visible && sys.settings.status >= CONST.LOADING && sys.settings.status < CONST.SLEEPING)
+                {
+                    sys.render(renderer);
+                }
             }
         }
-
-        this.isProcessing = false;
+        finally
+        {
+            this.isProcessing = false;
+        }
     },
 
     create: function (scene)
@@ -345,6 +436,11 @@ var SceneManager = new Class({
     {
         var newScene = new scene();
 
+        if (!this.game)
+        {
+            return null;
+        }
+
         if (newScene instanceof Scene)
         {
             var configKey = newScene.sys.settings.key;
@@ -371,6 +467,11 @@ var SceneManager = new Class({
 
     createSceneFromInstance: function (key, newScene)
     {
+        if (!this.game)
+        {
+            return null;
+        }
+
         var configKey = newScene.sys.settings.key;
 
         if (configKey === '')
@@ -385,6 +486,11 @@ var SceneManager = new Class({
 
     createSceneFromObject: function (key, sceneConfig)
     {
+        if (!this.game)
+        {
+            return null;
+        }
+
         var newScene = new Scene(sceneConfig);
         var configKey = newScene.sys.settings.key;
 
@@ -547,6 +653,11 @@ var SceneManager = new Class({
 
     start: function (key, data)
     {
+        if (!this.game)
+        {
+            return this;
+        }
+
         if (!this.isBooted)
         {
             this._data[key] = {
@@ -595,33 +706,80 @@ var SceneManager = new Class({
             return;
         }
 
-        for (var i = 0; i < this.scenes.length; i++)
-        {
-            if (this.scenes[i] && this.scenes[i].sys)
-            {
-                this.scenes[i].sys.destroy();
-            }
-        }
-
-        if (this.game && this.game.events)
-        {
-            this.game.events.off(GameEvents.READY, this.bootQueue, this);
-        }
-
-        if (this.systemScene && this.systemScene.sys)
-        {
-            this.systemScene.sys.destroy();
-        }
+        var scenes = this.scenes;
+        var systemScene = this.systemScene;
+        var game = this.game;
 
         this.update = NOOP;
+        this.render = NOOP;
         this.keys = Object.create(null);
         this.scenes = [];
         this._pending = [];
         this._start = [];
         this._queue = [];
         this._data = Object.create(null);
+        this.isProcessing = false;
+        this.isBooted = false;
+        this.customViewports = 0;
         this.game = null;
         this.systemScene = null;
+
+        var hasErr = false;
+        var firstErr;
+        var capture = function (err)
+        {
+            if (!hasErr)
+            {
+                hasErr = true;
+                firstErr = err;
+            }
+        };
+
+        if (game && game.events)
+        {
+            try
+            {
+                game.events.off(GameEvents.READY, this.bootQueue, this);
+            }
+            catch (err)
+            {
+                capture(err);
+            }
+        }
+
+        for (var i = 0; i < scenes.length; i++)
+        {
+            if (scenes[i] && scenes[i].sys)
+            {
+                try
+                {
+                    scenes[i].sys.destroy();
+                }
+                catch (err)
+                {
+                    capture(err);
+                }
+            }
+        }
+
+        if (systemScene && systemScene.sys)
+        {
+            try
+            {
+                systemScene.sys.destroy();
+            }
+            catch (err)
+            {
+                capture(err);
+            }
+        }
+
+        this.customViewports = 0;
+
+        if (hasErr)
+        {
+            throw firstErr;
+        }
     }
 
 });

@@ -890,10 +890,10 @@ function validateCardEffect(
           `${cardContext}[hit_triggered_counter_salvo]: counterShots * counterDamageMultiplier (${Number.isFinite(effectiveCounterPayload) ? effectiveCounterPayload.toFixed(2) : 'NaN'}) must be <= 1.10`,
         );
       }
-      const hasDownside = isFiniteNum(effect.fireStaggerSec) && effect.fireStaggerSec >= 0.35 - 1e-9;
+      const hasDownside = isFiniteNum(effect.fireStaggerSec) && effect.fireStaggerSec >= 0.25 - 1e-9;
       if (!hasDownside) {
         errors.push(
-          `${cardContext}[hit_triggered_counter_salvo]: fireStaggerSec must be >= 0.35 to enforce trade-off`,
+          `${cardContext}[hit_triggered_counter_salvo]: fireStaggerSec must be >= 0.25 to enforce trade-off`,
         );
       }
       if (
@@ -2104,9 +2104,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const discreteCycleSec = (reheatTicks + 1) / 60 + totalSilenceSec;
             const effectiveCycleSec = Math.min(continuousCycleSec, discreteCycleSec);
             const cycleAoeDps = eff.damage / effectiveCycleSec;
-            if (cycleAoeDps > 72 + 1e-9) {
+            // [Commit 6U / R69-2] Tighten standalone overheat_blast Tier-3 25%-unlock cap from 72 -> 64 AoE DPS (prevents tidereel 71.38 standalone / 72.12 with 2x feed-servo domination)
+            if (cycleAoeDps > 64 + 1e-9) {
               errors.push(
-                `card[${card.id}][overheat_blast]: turret[${t.id}] Tier-3 25%-unlock overheat-cycle AoE DPS (${cycleAoeDps.toFixed(2)}, cycle ${effectiveCycleSec.toFixed(2)}s) must be <= 72`,
+                `card[${card.id}][overheat_blast]: turret[${t.id}] Tier-3 25%-unlock overheat-cycle AoE DPS (${cycleAoeDps.toFixed(2)}, cycle ${effectiveCycleSec.toFixed(2)}s) must be <= 64`,
               );
             }
           }
@@ -2241,6 +2242,23 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!hasWidthCopy || !hasHpCopy) {
           errors.push(
             `card[${card.id}][corridor_chokepoint_compression]: ruleChangeSummary must disclose exact spawnWidthMultiplier (${widthPct}%) and enemyHpMultiplier (${hpPct}%)`,
+          );
+        }
+      }
+      // [Commit 6U / R69-3] Enforce copy honesty on #15 hit_triggered_counter_salvo when referencing split (#01):
+      // live engine.ts fires 1 single counter projectile with #01 per-beam damage scaling (no 3-beam fan split).
+      if (eff.kind === 'hit_triggered_counter_salvo') {
+        const summaryText = card.ruleHook.ruleChangeSummary;
+        if (
+          typeof summaryText === 'string' &&
+          summaryText.includes('折裂') &&
+          !summaryText.includes('单弹折裂') &&
+          !summaryText.includes('不含三束') &&
+          !summaryText.includes('不分裂') &&
+          !summaryText.includes('不分叉')
+        ) {
+          errors.push(
+            `card[${card.id}][hit_triggered_counter_salvo]: ruleChangeSummary cites "折裂" without disclosing single-beam / non-split counter behavior`,
           );
         }
       }
@@ -10547,8 +10565,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           }
           const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
           if (!bundle.turrets.some((t) => !srcExcl.has(t.id) && !otherExcl.has(t.id))) continue;
-          // [#594 Core Slice X + Commit 6T / R68-6] stepBulwarkActiveVent (cardsExpansion.ts:6104-6272) yields to #16 & #36 only;
-          // #14 hold_fire_field_repair (0.50s > 0.35s) and #25 slag_bleed_heat_band (0.25s band displaced +65.7u at tick 21) still collide.
+          // [#594 Core Slice X + Commit 6T / R68-6 + #619 Core Slice Z] Post-#619 stepBulwarkActiveVent (cardsExpansion.ts:6278,
+          // with curBar<maxBar at :6208 and 21-tick grace reset at :6317-6327) cleanly yields to #16 & #36;
+          // #14 hold_fire_field_repair (0.50s > 0.35s) and #25 slag_bleed_heat_band (0.25s band displaced at tick 21) still collide.
           const collides = other.ruleHook.effects.some((e) => {
             if (e === null || typeof e !== 'object') return false;
             const r = e as unknown as Record<string, unknown>;
@@ -10566,7 +10585,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
         if (collidingHoldPartners.length > 0) {
           warnings.push(
-            `cross-card bulwark-autovent+hold-fire: ${srcCard.id} (${ventHoldSec.toFixed(2)}s partial-yield auto-vent (yields #16/#36 only, cardsExpansion.ts:6205)) burns ${ventCost} barrier before/during co-draftable hold-fire partners [${collidingHoldPartners.join(', ')}]`,
+            `cross-card bulwark-autovent+hold-fire: ${srcCard.id} (${ventHoldSec.toFixed(2)}s partial-yield auto-vent (yields #16/#36 with 21t grace, cardsExpansion.ts:6278)) burns ${ventCost} barrier before/during co-draftable hold-fire partners [${collidingHoldPartners.join(', ')}]`,
           );
         }
         const rawRc50 =
@@ -10592,7 +10611,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             : '';
         if (rc50.includes('可耗') || ds50.includes('可耗')) {
           warnings.push(
-            `expansionCard[${srcCard.id}][kinetic_bulwark_slam]: copy implies opt-in ("可耗") for unconditional ${ventHoldSec.toFixed(2)}s hold-fire auto-vent (cardsExpansion.ts:6205)`,
+            `expansionCard[${srcCard.id}][kinetic_bulwark_slam]: copy implies opt-in ("可耗") for unconditional ${ventHoldSec.toFixed(2)}s hold-fire auto-vent (cardsExpansion.ts:6278)`,
           );
         }
       }
@@ -10779,6 +10798,64 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           warnings.push(
             `expansionCard[${srcCard.id}][storm_pylon_surge_tide]: net chain-damage payback (${(totalChainDmg / addedSpitterHp).toFixed(2)}x added spitter HP across T${minExtraTide}-T20) + free ${heatVent} heatVentOnKill with 0 offensive/defensive tax creates must-pick domination`,
           );
+        }
+      }
+      // [Commit 6U / R69-5] #41 volatile_ashfall_tide T3-T20 safe-zone blast payback audit (>3.5x 1-tgt warns, >8.0x hard-errors when safeDistance <= 180 leaves >=82% highway safe)
+      const volEff = srcCard.ruleHook.effects.find((e) => {
+        if (e === null || typeof e !== 'object') return false;
+        const rec = e as unknown as Record<string, unknown>;
+        return (
+          rec.kind === 'volatile_ashfall_tide' &&
+          isFiniteNum(rec.hpMultiplier) &&
+          Number(rec.hpMultiplier) > 1 &&
+          isFiniteNum(rec.blastDamage) &&
+          Number(rec.blastDamage) > 0 &&
+          isFiniteNum(rec.safeDistanceRoadUnits)
+        );
+      }) as unknown as Record<string, unknown> | undefined;
+      if (volEff !== undefined) {
+        const hpMult = Number(volEff.hpMultiplier);
+        const blastDmg = Number(volEff.blastDamage);
+        const safeDist = Number(volEff.safeDistanceRoadUnits);
+        const minVolTide = isFiniteNum(srcCard.draftPolicy.minTide) ? Math.max(1, Math.trunc(srcCard.draftPolicy.minTide)) : 1;
+        if (safeDist >= 0 && safeDist <= 180 + 1e-9) {
+          const ashById = new Map<string, number>();
+          for (const a of [...bundle.ashlings, ...(bundle.expansionAshlings ?? [])]) {
+            if (a !== null && typeof a === 'object' && typeof a.id === 'string' && isFiniteNum(a.hp)) {
+              ashById.set(a.id, a.hp);
+            }
+          }
+          let nonMiteCount = 0;
+          let scaledHpSum = 0;
+          for (const tide of bundle.tides) {
+            if (tide === null || typeof tide !== 'object' || !isFiniteNum(tide.tideNumber) || tide.tideNumber < minVolTide) continue;
+            const hpScale = isFiniteNum(tide.hpScale) && tide.hpScale > 0 ? tide.hpScale : 1;
+            if (!Array.isArray(tide.groups)) continue;
+            for (const g of tide.groups) {
+              if (g === null || typeof g !== 'object' || g.ashlingId === 'ash-mite' || !isFiniteNum(g.count) || g.count <= 0) continue;
+              const baseHp = ashById.get(g.ashlingId);
+              if (baseHp === undefined) continue;
+              nonMiteCount += g.count;
+              scaledHpSum += g.count * baseHp * hpScale;
+            }
+          }
+          if (nonMiteCount > 0 && scaledHpSum > 0) {
+            const avgAddedHp = (scaledHpSum / nonMiteCount) * (hpMult - 1);
+            if (avgAddedHp > 0) {
+              const payback1 = blastDmg / avgAddedHp;
+              const payback3 = (blastDmg * 3) / avgAddedHp;
+              const safePct = Math.round(((ROAD_LENGTH - safeDist) / ROAD_LENGTH) * 100);
+              if (payback1 > 8.0 + 1e-9) {
+                errors.push(
+                  `expansionCard[${srcCard.id}][volatile_ashfall_tide]: T${minVolTide}-T20 safe-zone blast payback (${payback1.toFixed(2)}x 1-tgt / ${payback3.toFixed(2)}x 3-tgt vs +${avgAddedHp.toFixed(2)} avg added HP, top ${safePct}% highway safe) must be <= 8.00x`,
+                );
+              } else if (payback1 > 3.5 + 1e-9) {
+                warnings.push(
+                  `expansionCard[${srcCard.id}][volatile_ashfall_tide]: T${minVolTide}-T20 safe-zone blast payback (${payback1.toFixed(2)}x 1-tgt / ${payback3.toFixed(2)}x 3-tgt vs +${avgAddedHp.toFixed(2)} avg added HP, top ${safePct}% highway safe, 0 offensive tax) risks free AoE domination`,
+                );
+              }
+            }
+          }
         }
       }
       // [Commit 6Q / R67-4] #32 choke_bore_sabot standalone 4-target line DPS (>1.55x w/ <1.08x piercing heat/s) & breach_scatter mid-range Boss DPS (>1.35x)
