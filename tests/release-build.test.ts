@@ -8253,6 +8253,61 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(webglEnv.canvasListeners.get('webglcontextlost')?.length ?? 0).toBe(0);
     expect(webglEnv.canvasListeners.get('webglcontextrestored')?.length ?? 0).toBe(0);
     expect(createdTex.destroyed).toBe(1);
+
+    // [Audit R152 #1] WebGLRenderer.destroy() MUST still destroy all remaining GPU wrappers, remove EventEmitter listeners,
+    // null renderer refs, and reset isBooted=false when pipelines.destroy() or an individual GPU wrapper .destroy() throws
+    {
+      const env1 = makeWebGLGame();
+      const r1 = new SlimWebGLRenderer(env1.game);
+      (r1.boot as () => void)();
+      let listenerCalls = 0;
+      (r1.on as (ev: string, fn: () => void) => void)('resize', () => {
+        listenerCalls += 1;
+      });
+      let w1Destroyed = 0;
+      let w2Destroyed = 0;
+      (r1.glTextureWrappers as unknown[]).push({ destroy: () => { w1Destroyed += 1; } });
+      (r1.glBufferWrappers as unknown[]).push({ destroy: () => { w2Destroyed += 1; } });
+      r1.pipelines = {
+        destroy: () => {
+          throw new Error('pipeline-teardown-boom');
+        },
+      };
+      expect(() => (r1.destroy as () => void)()).toThrow('pipeline-teardown-boom');
+      expect(w1Destroyed).toBe(1);
+      expect(w2Destroyed).toBe(1);
+      expect((r1.glTextureWrappers as unknown[]).length).toBe(0);
+      expect((r1.glBufferWrappers as unknown[]).length).toBe(0);
+      (r1.emit as (ev: string) => void)('resize');
+      expect(listenerCalls).toBe(0);
+      expect(r1.gl).toBeNull();
+      expect(r1.game).toBeNull();
+      expect(r1.canvas).toBeNull();
+      expect(r1.pipelines).toBeNull();
+      expect(r1.projectionMatrix).toBeNull();
+      expect(r1.isBooted).toBe(false);
+
+      const env2 = makeWebGLGame();
+      const r2 = new SlimWebGLRenderer(env2.game);
+      (r2.boot as () => void)();
+      let survivingWrapperDestroyed = 0;
+      (r2.glUniformLocationWrappers as unknown[]).push({
+        destroy: () => {
+          throw new Error('wrapper-boom');
+        },
+      });
+      (r2.glTextureWrappers as unknown[]).push({
+        destroy: () => {
+          survivingWrapperDestroyed += 1;
+        },
+      });
+      expect(() => (r2.destroy as () => void)()).toThrow('wrapper-boom');
+      expect(survivingWrapperDestroyed).toBe(1);
+      expect((r2.glUniformLocationWrappers as unknown[]).length).toBe(0);
+      expect((r2.glTextureWrappers as unknown[]).length).toBe(0);
+      expect(r2.gl).toBeNull();
+      expect(r2.isBooted).toBe(false);
+    }
     expect(prog.destroyed).toBe(1);
     expect(glr.isBooted).toBe(false);
     expect(glr.contextLost).toBe(true);
@@ -11261,6 +11316,29 @@ describe('vite.config.ts build hardening & determinism', () => {
     afterSvgCtx.window = afterSvgCtx;
     runInContext(afterSvgMatch![1]!, createContext(afterSvgCtx));
     expect(afterSvgCtx.__AFTER_SVG__).toBe(42);
+
+    // [Audit R152 #5] WHATWG HTML5 §4.12.1.1 step 17: classic inline <script> with both `for` and `event`
+    // does NOT execute unless ASCII-trimmed `for` === "window" and `event` === "onload" | "onload()" (case-insensitive)
+    const inertForEventHtml =
+      '<!doctype html><html><body><script for="legacyWidget" event="onclick">non-js ::: %%%</script></body></html>';
+    expect(() => minifyInlineClassicScriptsInHtml(inertForEventHtml)).not.toThrow();
+    expect(minifyInlineClassicScriptsInHtml(inertForEventHtml)).toBe(inertForEventHtml);
+    const activeForEventHtml = [
+      '<!doctype html><html><body>',
+      '<script for=" WINDOW " event=" OnLoad() ">',
+      '  var fromWindowOnload = 1 + 2;',
+      '  window.__FOR_EVENT_OK__ = fromWindowOnload;',
+      '</script>',
+      '<script for="window" event="onload">',
+      '  var fromWindowOnload2 = 3 + 4;',
+      '  window.__FOR_EVENT_OK2__ = fromWindowOnload2;',
+      '</script>',
+      '</body></html>',
+    ].join('\n');
+    const minForEvent = minifyInlineClassicScriptsInHtml(activeForEventHtml);
+    expect(minForEvent.length).toBeLessThan(activeForEventHtml.length);
+    expect(minForEvent).toContain('var fromWindowOnload=3;window.__FOR_EVENT_OK__=fromWindowOnload;');
+    expect(minForEvent).toContain('var fromWindowOnload2=7;window.__FOR_EVENT_OK2__=fromWindowOnload2;');
 
     // [Audit R57 P1-2, R58, R59] Foreign-content <svg>/<math> <script> blocks run in HTML5 data state (CDATA/entities active):
     // MUST be preserved untouched (fail-safe: never minify scripts nested under <svg>/<math>, never cross-switch

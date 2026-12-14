@@ -323,10 +323,11 @@ function ensureBakedCritBadgeTexture(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   if (typeof ctx.strokeText === 'function') {
+    ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.miterLimit = 2;
     ctx.strokeStyle = PALETTE.damageNumber.crit;
-    ctx.lineWidth = Math.max(2, 2.2 * resolution);
+    ctx.lineWidth = Math.max(1.6, 1.6 * resolution);
     ctx.strokeText('暴击', centerX, centerY);
   }
   ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
@@ -1011,7 +1012,7 @@ export class PhaserDamageNumberRenderer {
       fontStyle: 'bold',
       color: PALETTE.damageNumber.critPlateBg,
       stroke: PALETTE.damageNumber.crit,
-      strokeThickness: 2.2,
+      strokeThickness: 2,
       resolution: this.textResolution,
       padding: { left: 2, right: 2, top: 1, bottom: 1 },
     };
