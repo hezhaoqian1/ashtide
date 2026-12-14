@@ -187,10 +187,7 @@ export async function runReleasePipeline(
   if (!args.noBudget && args.baselinePath !== undefined) {
     const preloadStarted = performance.now();
     try {
-      const trimmedBaseline = args.baselinePath.trim();
-      preloadedBaseline = readBaselineBuildInfo(
-        trimmedBaseline.length > 0 ? resolve(resolvedRoot, trimmedBaseline) : '',
-      );
+      preloadedBaseline = readBaselineBuildInfo(args.baselinePath, resolvedRoot);
     } catch (err) {
       const preloadDuration = Math.max(0, Math.round(performance.now() - preloadStarted));
       const message = err instanceof Error ? err.message : String(err);
@@ -435,6 +432,7 @@ export async function runReleasePipeline(
       }));
       budgetReport = evaluateBundleBudget({
         distDir: reproReport.outDir,
+        baseDir: resolvedRoot,
         ...(packagedInventory.length > 0 ? { inventory: packagedInventory } : {}),
         zipPath: packageResult.zipPath,
         zipBytes: packageResult.zipBytes,

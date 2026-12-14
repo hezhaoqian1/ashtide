@@ -28,6 +28,14 @@ var Scene = require('phaser/src/scene/Scene.js');
 var Systems = require('phaser/src/scene/Systems.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+function destroyUnattachedScene (scene)
+{
+    if (scene && scene.sys && (!scene.sys.settings || scene.sys.settings.status !== CONST.DESTROYED) && typeof scene.sys.destroy === 'function')
+    {
+        scene.sys.destroy();
+    }
+}
+
 var SceneManager = new Class({
 
     initialize:
@@ -42,6 +50,7 @@ var SceneManager = new Class({
         this._queue = [];
         this._data = Object.create(null);
         this.isProcessing = false;
+        this._flushingPending = false;
         this.isBooted = false;
         this.customViewports = 0;
         this.systemScene = undefined;
@@ -74,7 +83,15 @@ var SceneManager = new Class({
             return;
         }
 
-        this.systemScene = this.createSceneFromInstance('__SYSTEM', new Scene());
+        var systemScene = this.createSceneFromInstance('__SYSTEM', new Scene());
+
+        if (!this.game)
+        {
+            destroyUnattachedScene(systemScene);
+            return;
+        }
+
+        this.systemScene = systemScene;
 
         this.game.events.emit(GameEvents.SYSTEM_READY, this.systemScene, this);
 
@@ -116,6 +133,7 @@ var SceneManager = new Class({
 
             if (!this.game)
             {
+                destroyUnattachedScene(newScene);
                 return;
             }
 
@@ -197,17 +215,30 @@ var SceneManager = new Class({
         if (pending.length)
         {
             this._pending = [];
+            this._flushingPending = true;
 
-            for (i = 0; i < pending.length; i++)
+            try
             {
-                if (!this.game)
+                for (i = 0; i < pending.length; i++)
                 {
-                    return;
+                    if (!this.game)
+                    {
+                        return;
+                    }
+
+                    entry = pending[i];
+
+                    this.add(entry.key, entry.scene, entry.autoStart, entry.data);
                 }
-
-                entry = pending[i];
-
-                this.add(entry.key, entry.scene, entry.autoStart, entry.data);
+            }
+            catch (err)
+            {
+                this._start = [];
+                throw err;
+            }
+            finally
+            {
+                this._flushingPending = false;
             }
 
             var toStart = this._start;
@@ -284,6 +315,11 @@ var SceneManager = new Class({
 
         if (!this.game || !newScene)
         {
+            if (!this.game)
+            {
+                destroyUnattachedScene(newScene);
+            }
+
             return null;
         }
 
@@ -296,7 +332,7 @@ var SceneManager = new Class({
 
         if (autoStart || newScene.sys.settings.active)
         {
-            if (this._pending.length)
+            if (this._pending.length || this._flushingPending)
             {
                 this._start.push(key);
             }
@@ -320,7 +356,7 @@ var SceneManager = new Class({
         {
             scene.init.call(scene, settings.data);
 
-            if (settings.status === CONST.DESTROYED)
+            if (!this.game || settings.status === CONST.DESTROYED)
             {
                 return;
             }
@@ -416,7 +452,7 @@ var SceneManager = new Class({
 
             scene.create.call(scene, settings.data);
 
-            if (settings.status === CONST.DESTROYED)
+            if (!this.game || settings.status === CONST.DESTROYED)
             {
                 return;
             }
@@ -678,13 +714,19 @@ var SceneManager = new Class({
         var sys = scene.sys;
         var status = sys.settings.status;
 
-        if (status >= CONST.START && status <= CONST.CREATING)
+        if (status === CONST.DESTROYED || (status >= CONST.START && status <= CONST.CREATING))
         {
             return this;
         }
         else if (status >= CONST.RUNNING && status <= CONST.SLEEPING)
         {
             sys.shutdown();
+
+            if (!this.game || sys.settings.status === CONST.DESTROYED)
+            {
+                return this;
+            }
+
             sys.sceneUpdate = NOOP;
             sys.start(data);
         }
@@ -692,6 +734,11 @@ var SceneManager = new Class({
         {
             sys.sceneUpdate = NOOP;
             sys.start(data);
+        }
+
+        if (!this.game || sys.settings.status === CONST.DESTROYED)
+        {
+            return this;
         }
 
         this.bootScene(scene);
@@ -719,6 +766,7 @@ var SceneManager = new Class({
         this._queue = [];
         this._data = Object.create(null);
         this.isProcessing = false;
+        this._flushingPending = false;
         this.isBooted = false;
         this.customViewports = 0;
         this.game = null;

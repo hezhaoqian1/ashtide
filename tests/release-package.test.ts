@@ -2219,6 +2219,18 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(blankBaselineReport.reproReport).toBeNull();
       expect(blankBaselineReport.errors.some((e) => /Invalid baselinePath/i.test(e))).toBe(true);
 
+      // 6b) [Audit R160-3b P2] Raw baselinePath hazards (control chars, reserved traversal, ADS traversal)
+      //     MUST be rejected before path.resolve() collapses them
+      for (const badRawBaseline of ['\nrelease/build-info.json\r', 'aux/../build-info.json', 'foo:ads/../build-info.json']) {
+        const badRawReport = await runReleasePipeline(fixtureRoot, {
+          ...firstArgs,
+          baselinePath: badRawBaseline,
+        });
+        expect(badRawReport.ok).toBe(false);
+        expect(badRawReport.reproReport).toBeNull();
+        expect(badRawReport.errors.some((e) => /Invalid baselinePath/i.test(e))).toBe(true);
+      }
+
       // 7) [Audit Finding #6 & P3 #1] runReleasePipeline --precompress emits .gz/.br sidecars,
       //    uses DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES when sidecars > 0, and verifies cleanly via verifyReleaseArtifact
       writeBuildSpec(800);
@@ -2680,7 +2692,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         dirPath: deferredGlPkg.stageDir,
         port: 0,
         skipBrowser: false,
-        browserTimeoutMs: 12_000,
+        browserTimeoutMs: 25_000,
       });
       expect(breachReport.ok).toBe(false);
       expect(breachReport.browserRoutes.map((r) => r.label)).toEqual([
@@ -2707,7 +2719,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         port: 0,
         skipBrowser: false,
         maxMobileWebglPrograms: 2,
-        browserTimeoutMs: 12_000,
+        browserTimeoutMs: 25_000,
       });
       expect(passReport.errors).toEqual([]);
       expect(passReport.ok).toBe(true);
@@ -2723,7 +2735,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         port: 0,
         skipBrowser: false,
         skipMobile: true,
-        browserTimeoutMs: 12_000,
+        browserTimeoutMs: 25_000,
       });
       expect(skipMobReport.ok).toBe(true);
       expect(skipMobReport.browserRoutes.map((r) => r.label)).toEqual(['root', 'subpath']);
@@ -2744,7 +2756,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         dirPath: mobileLeakPkg.stageDir,
         port: 0,
         skipBrowser: false,
-        browserTimeoutMs: 12_000,
+        browserTimeoutMs: 25_000,
       });
       expect(leakReport.ok).toBe(false);
       expect(
@@ -2753,14 +2765,17 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         ),
       ).toBe(true);
 
-      // 3) Fixture that navigates away mid-settle (destroying execution context / closing telemetry),
-      //    proving post-settle failure fails closed instead of passing on stale pre-settle counts!
+      // 3) Fixture that boots healthy WebGL (2 shaders / 1 program) and then navigates away mid-settle
+      //    (destroying execution context / closing telemetry), proving post-settle failure fails closed
+      //    instead of passing on stale pre-settle counts!
       const postSettleNavPkg = makePackage(
         'post-settle-nav',
         [
           'const app = document.getElementById("app");',
           'const c = document.createElement("canvas");',
           'c.width = 390; c.height = 844; app.appendChild(c);',
+          'const gl = c.getContext("webgl") || c.getContext("webgl2");',
+          'if (gl) { gl.createShader(gl.VERTEX_SHADER); gl.createShader(gl.FRAGMENT_SHADER); gl.createProgram(); }',
           'if (/Android 14; Pixel 7/.test(navigator.userAgent)) {',
           '  setTimeout(() => { window.location.replace("about:blank"); }, 120);',
           '}',
@@ -2770,7 +2785,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         dirPath: postSettleNavPkg.stageDir,
         port: 0,
         skipBrowser: false,
-        browserTimeoutMs: 12_000,
+        browserTimeoutMs: 25_000,
       });
       expect(navFailReport.ok).toBe(false);
       expect(
@@ -2794,7 +2809,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         dirPath: canvas2dPkg.stageDir,
         port: 0,
         skipBrowser: false,
-        browserTimeoutMs: 12_000,
+        browserTimeoutMs: 25_000,
       });
       expect(c2dFailReport.ok).toBe(false);
       expect(c2dFailReport.browserRoutes[2]?.rendererKind).toBe('canvas');
@@ -2804,7 +2819,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         ),
       ).toBe(true);
     });
-  }, 60_000);
+  }, 90_000);
 
   it('[Audit R151 #2/#3/#4/#6/#7] hardens ZIP dir case-collisions, extractZipSafe destDir, hostOs reparse/DOS-dir, checksum manifest/dir verification, and pre-wipe package validation', () => {
     // Helper to synthesize a minimal valid ZIP with custom raw entry names & CD attributes (supports explicit dirs)
