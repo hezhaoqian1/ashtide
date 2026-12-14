@@ -467,6 +467,14 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(h, 0x43425332);
       h = hashFloat64(h, p.coldBoreShieldDamageMult);
     }
+    if (
+      p.oddShieldDamageMult !== undefined &&
+      Number.isFinite(p.oddShieldDamageMult) &&
+      p.oddShieldDamageMult > 1
+    ) {
+      h = hashInt32(h, 0x414f5332);
+      h = hashFloat64(h, p.oddShieldDamageMult);
+    }
     if (Array.isArray(p.fissionExemptIds) && p.fissionExemptIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x3a92), p.fissionExemptIds.length);
       for (let j = 0; j < p.fissionExemptIds.length; j += 1) {
@@ -638,6 +646,14 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.incomingDamageMultiplier);
   h = hashBool(h, cm.hasAlternatingPolarity);
   h = hashFloat64(h, cm.oddDamageMult);
+  if (
+    cm.oddShieldDamageMult !== undefined &&
+    Number.isFinite(cm.oddShieldDamageMult) &&
+    cm.oddShieldDamageMult > 1
+  ) {
+    h = hashInt32(h, 0x414f5331);
+    h = hashFloat64(h, cm.oddShieldDamageMult);
+  }
   h = hashFloat64(h, cm.oddArmorShredBonus);
   h = hashFloat64(h, cm.oddKnockbackMult);
   h = hashFloat64(h, cm.evenDamageMult);
