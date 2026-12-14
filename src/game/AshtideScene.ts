@@ -24910,6 +24910,16 @@ export class AshtideScene extends Phaser.Scene {
           const ang = Math.atan2(p.vy, p.vx);
           dx = Math.cos(ang);
           dy = Math.sin(ang);
+        } else if (
+          p.vx !== 0 ||
+          p.vy !== 0 ||
+          (p.delivery !== 'delayed_mortar' && p.delivery !== 'returning_blade')
+        ) {
+          // [R147-3 P1] Align sub-1e-4 deadzone (and exact zero-vel tailed deliveries) with drawDeliveryProjectile's
+          // upright (0, -1) fallback so vertically-aimed birth frames project & tail-clamp cleanly outside barrel tips
+          // while preserving m5-11 unshifted parity for stationary (0, 0) mortar/blade and audit-r34 +X deadzone.
+          dx = 0;
+          dy = -1;
         }
         if (dx !== 0 || dy !== 0) {
           const rx = px - turret.x;
