@@ -2151,6 +2151,19 @@ describe('Core Slice AN (R155-1): Moving-Boss vs Stationary-Boss separation & tr
       ticks: 1800,
       checkFlips30: true,
     },
+    {
+      label: 'Case 16 [AN-R7-1] — Repro D (seed 500093, pure melee Call-2 sepPass rebound > 0.75px pace anchor)',
+      seed: 500093,
+      stationaryX: [437.92, 172.1],
+      moving: [
+        { name: '#3', x: 225.94, y: 691.15, speed: 44.2 },
+        { name: '#4', x: 137.05, y: 677.95, speed: 46.7 },
+        { name: '#5', x: 329.39, y: 592.69, speed: 44.1 },
+        { name: '#6', x: 434.89, y: 599.07, speed: 17.0 },
+      ],
+      ticks: 2400,
+      checkFlips30: true,
+    },
   ];
 
   for (const tc of r6Cases) {

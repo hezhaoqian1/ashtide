@@ -20156,6 +20156,8 @@ function clampDirectXForHigherPriorityMovingBosses(
   if (movingBossCount < 2) {
     return candX;
   }
+  const selfIdx = movingBossIndicesScratch[selfOrderIdx]!;
+  const selfPreX = movingPreXScratch[selfIdx]!;
   let clamped = candX;
   let chainPinComputed = false;
   for (let ob = 0; ob < movingBossCount; ob += 1) {
@@ -20295,8 +20297,9 @@ function clampDirectXForHigherPriorityMovingBosses(
         : 0;
     if (dirX > 0 && ox > ax) {
       let limitX = ox - reqDx;
-      if (paceUnpinnedContact && limitX > ax + 0.75) {
-        limitX = ax + 0.75;
+      const paceX = (ax > selfPreX ? ax : selfPreX) + 0.75;
+      if (paceUnpinnedContact && limitX > paceX) {
+        limitX = paceX;
       }
       const safeX = limitX > ax ? limitX : ax;
       if (clamped > safeX) {
@@ -20304,8 +20307,9 @@ function clampDirectXForHigherPriorityMovingBosses(
       }
     } else if (dirX < 0 && ox < ax) {
       let limitX = ox + reqDx;
-      if (paceUnpinnedContact && limitX < ax - 0.75) {
-        limitX = ax - 0.75;
+      const paceX = (ax < selfPreX ? ax : selfPreX) - 0.75;
+      if (paceUnpinnedContact && limitX < paceX) {
+        limitX = paceX;
       }
       const safeX = limitX < ax ? limitX : ax;
       if (clamped < safeX) {
