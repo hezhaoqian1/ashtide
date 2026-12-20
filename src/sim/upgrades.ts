@@ -38,6 +38,7 @@ import {
   getOrCreateExpansionMods,
   getSlagPlateTuningHealMultExpansion,
   isImplementedExpansionEffect,
+  syncSlagPlateBarrierCapExpansion,
 } from './cardsExpansion.ts';
 import { DEFAULT_MAX_HP, DEFAULT_TURRET_SPEC } from './constants.ts';
 import { nextFloat } from './rng.ts';
@@ -2440,6 +2441,7 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       if (state.hp > nextMaxHp) {
         state.hp = normalizeHp(nextMaxHp, nextMaxHp);
       }
+      syncSlagPlateBarrierCapExpansion(state);
       break;
     }
 
@@ -2823,6 +2825,7 @@ export function applyFieldTuning(
       if (state.hp > 0 && healAmount > 0) {
         state.hp = normalizeHp(state.hp + healAmount, state.maxHp);
       }
+      syncSlagPlateBarrierCapExpansion(state);
       break;
     }
 
