@@ -1097,6 +1097,32 @@ describe('Slim Core.Game, Core.CreateRenderer & GameObjects.MeasureText parity, 
       expect(game.cache.json).toBeNull();
     });
 
+    it('[R225-3 P1 & R225-4 P2] direct boot() detaches pending DOMContentLoaded/load listeners, and Game.prototype.constructor/destroy match stock descriptors & arity', () => {
+      const hStock = createGameHarness(false, { readyState: 'loading' });
+      const hSlim = createGameHarness(true, { readyState: 'loading' });
+
+      // [R225-4] Game.prototype.constructor must be non-enumerable (no for..in / Object.keys leak) and destroy.length === 2
+      const stockCtorDesc = Object.getOwnPropertyDescriptor(hStock.GameCtor.prototype, 'constructor');
+      const slimCtorDesc = Object.getOwnPropertyDescriptor(hSlim.GameCtor.prototype, 'constructor');
+      expect(slimCtorDesc?.enumerable).toBe(false);
+      expect(slimCtorDesc?.enumerable).toBe(stockCtorDesc?.enumerable);
+      expect(Object.keys(hSlim.GameCtor.prototype)).not.toContain('constructor');
+      expect(hSlim.GameCtor.prototype.destroy.length).toBe(hStock.GameCtor.prototype.destroy.length);
+      expect(hSlim.GameCtor.prototype.destroy.length).toBe(2);
+
+      // [R225-3] Calling boot() directly while readyState === 'loading' MUST detach both DOMContentLoaded and load listeners
+      const g = new hSlim.GameCtor({});
+      expect(hSlim.docListeners.get('DOMContentLoaded')?.length).toBe(1);
+      expect(hSlim.winListeners.get('load')?.length).toBe(1);
+      g.boot();
+      expect(hSlim.docListeners.get('DOMContentLoaded')?.length ?? 0).toBe(0);
+      expect(hSlim.winListeners.get('load')?.length ?? 0).toBe(0);
+      g.destroy(true, false);
+      g.runDestroy();
+      expect(hSlim.docListeners.get('DOMContentLoaded')?.length ?? 0).toBe(0);
+      expect(hSlim.winListeners.get('load')?.length ?? 0).toBe(0);
+    });
+
     it('proves slim runDestroy is idempotent & re-entrancy safe, aborts pre-boot & in-boot destroy cleanly, and guards all post-destroy calls', () => {
       // A. Repeat & re-entrant runDestroy (stock crashes on repeat loop.destroy)
       const hStock = createGameHarness(false, { autoTexturesReadyOnBoot: true });

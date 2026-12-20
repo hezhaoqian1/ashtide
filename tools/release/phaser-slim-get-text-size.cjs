@@ -12,7 +12,7 @@
 
 'use strict';
 
-module.exports = function (text, size, lines)
+function GetTextSize (text, size, lines)
 {
     var ctx = text.context;
     var style = text.style;
@@ -72,4 +72,6 @@ module.exports = function (text, size, lines)
         lineSpacing,
         lineHeight
     };
-};
+}
+
+module.exports = GetTextSize;

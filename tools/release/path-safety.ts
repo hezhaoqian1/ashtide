@@ -33,13 +33,18 @@ export function relativeForPathPlatform(platform: string, from: string, to: stri
   if (platform === 'win32') {
     return win32Path.relative(from, to);
   }
-  if (to.startsWith('/') && !isWinHostPath(to)) {
-    if (from.startsWith('/') && !isWinHostPath(from)) {
+  const fromIsPosix = from.startsWith('/') && !isWinHostPath(from);
+  const toIsPosix = to.startsWith('/') && !isWinHostPath(to);
+  if (toIsPosix) {
+    if (fromIsPosix) {
       return posixPath.relative(from, to);
     }
     if (isWinHostPath(from)) {
       return posixPath.resolve(to);
     }
+  }
+  if (fromIsPosix && isWinHostPath(to)) {
+    return to;
   }
   return relative(from, to);
 }
@@ -298,12 +303,27 @@ export function hasWindowsReservedDeviceSegment(pathValue: string): boolean {
  * hazardous leaves (e.g. `/builds/org:ashtide/CON`, `/builds/org:ashtide/a:b`) and
  * strict-ancestor targets are still caught.
  */
-export function stripSharedBasePrefix(resolvedBase: string, rawPath: string): string {
-  if (!rawPath.startsWith('/') && !rawPath.startsWith('\\') && !/^[A-Za-z]:[\\/]/.test(rawPath)) {
+export function stripSharedBasePrefix(
+  resolvedBase: string,
+  rawPath: string,
+  platform: string = process.platform,
+): string {
+  const usePosixSeparators =
+    platform !== 'win32' && !isWinHostPath(resolvedBase) && !isWinHostPath(rawPath);
+  if (usePosixSeparators) {
+    if (!rawPath.startsWith('/')) {
+      return rawPath;
+    }
+  } else if (
+    !rawPath.startsWith('/') &&
+    !rawPath.startsWith('\\') &&
+    !/^[A-Za-z]:[\\/]/.test(rawPath)
+  ) {
     return rawPath;
   }
+  const sepRegex = usePosixSeparators ? /\/+/ : /[\\/]+/;
   const splitNonTrailing = (p: string): string[] => {
-    const parts = p.split(/[\\/]+/);
+    const parts = p.split(sepRegex);
     while (parts.length > 1 && parts[parts.length - 1] === '') {
       parts.pop();
     }
@@ -350,7 +370,7 @@ export function inspectPathColonAndReservedDevice(
   platform: string = process.platform,
 ): PathHazardKind | null {
   const isWin32 = platform === 'win32';
-  const rawInspect = isWin32 ? rawPath : stripSharedBasePrefix(resolvedBase, rawPath);
+  const rawInspect = isWin32 ? rawPath : stripSharedBasePrefix(resolvedBase, rawPath, platform);
   const resolvedInspect = isWin32
     ? resolvedPath
     : relativeForPathPlatform(platform, resolvedBase, resolvedPath);

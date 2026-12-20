@@ -26,8 +26,10 @@ module.exports = {
         return this.setTint(WHITE);
     },
 
-    setTint (topLeft = WHITE, topRight, bottomLeft, bottomRight)
+    setTint (topLeft, topRight, bottomLeft, bottomRight)
     {
+        if (topLeft === undefined) topLeft = WHITE;
+
         if (topRight === undefined)
         {
             topRight = bottomLeft = bottomRight = topLeft;

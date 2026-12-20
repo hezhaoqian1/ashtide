@@ -1265,5 +1265,25 @@ describe('Vite slim-vs-full wiring and hygiene for Key, WebGL Utils, GameObjectF
       const src = readFileSync(filePath, 'utf8');
       expect(src).not.toMatch(/require\s*\(\s*['"]eventemitter3['"]\s*\)/);
     }
+
+    // [R225-4 P2] Method arity parity for Pipeline.resetPipeline and TextureCrop.setFrame vs stock Phaser 3.90
+    const stockPipeline = loadCjsModule(STOCK_PIPELINE_COMPONENT) as Record<
+      string,
+      (...a: unknown[]) => unknown
+    >;
+    const slimPipeline = loadCjsModule(PHASER_SLIM_PIPELINE_COMPONENT) as Record<
+      string,
+      (...a: unknown[]) => unknown
+    >;
+    const stockTextureCrop = loadCjsModule(STOCK_TEXTURE_CROP) as Record<
+      string,
+      (...a: unknown[]) => unknown
+    >;
+    const slimTextureCrop = loadCjsModule(PHASER_SLIM_TEXTURE_CROP) as Record<
+      string,
+      (...a: unknown[]) => unknown
+    >;
+    expect(slimPipeline.resetPipeline!.length).toBe(stockPipeline.resetPipeline!.length);
+    expect(slimTextureCrop.setFrame!.length).toBe(stockTextureCrop.setFrame!.length);
   });
 });
