@@ -47,8 +47,11 @@ module.exports = {
 
     },
 
-    setOrigin (x = 0.5, y = x)
+    setOrigin (x, y)
     {
+        if (x === undefined) x = 0.5;
+        if (y === undefined) y = x;
+
         this.originX = x;
         this.originY = y;
 
@@ -70,8 +73,11 @@ module.exports = {
         return this.updateDisplayOrigin();
     },
 
-    setDisplayOrigin (x = 0, y = x)
+    setDisplayOrigin (x, y)
     {
+        if (x === undefined) x = 0;
+        if (y === undefined) y = x;
+
         this.displayOriginX = x;
         this.displayOriginY = y;
 

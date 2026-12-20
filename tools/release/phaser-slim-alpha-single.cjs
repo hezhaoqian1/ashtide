@@ -21,9 +21,9 @@ module.exports = {
         return this.setAlpha(1);
     },
 
-    setAlpha (value = 1)
+    setAlpha (value)
     {
-        this.alpha = value;
+        this.alpha = value === undefined ? 1 : value;
 
         return this;
     },
