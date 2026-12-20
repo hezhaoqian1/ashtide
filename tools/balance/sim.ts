@@ -149,6 +149,7 @@ export interface RunTelemetry {
   readonly longRangeBonusHits: number;
   readonly aegisBlocks: number;
   readonly fieldRepairHp: number;
+  readonly fieldRepairEmpowerShots: number;
   readonly counterSalvoHits: number;
   readonly ventBarriersEarned: number;
   readonly armorSalvagePulses: number;
@@ -373,6 +374,9 @@ interface CompiledCardMods {
   fieldRepairHoldDelaySec: number;
   fieldRepairPerSec: number;
   fieldRepairMaxPerTide: number;
+  fieldRepairPostHoldEmpowerSec: number;
+  fieldRepairPostHoldDamageMult: number;
+  fieldRepairPostHoldArmorShredBonus: number;
 
   hasCounterSalvo: boolean;
   counterSalvoShots: number;
@@ -601,6 +605,7 @@ interface MutableTelemetry {
   longRangeBonusHits: number;
   aegisBlocks: number;
   fieldRepairHp: number;
+  fieldRepairEmpowerShots: number;
   counterSalvoHits: number;
   ventBarriersEarned: number;
   armorSalvagePulses: number;
@@ -747,6 +752,9 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
     fieldRepairHoldDelaySec: Number.POSITIVE_INFINITY,
     fieldRepairPerSec: 0,
     fieldRepairMaxPerTide: Number.POSITIVE_INFINITY,
+    fieldRepairPostHoldEmpowerSec: 0,
+    fieldRepairPostHoldDamageMult: 1,
+    fieldRepairPostHoldArmorShredBonus: 0,
 
     hasCounterSalvo: false,
     counterSalvoShots: 0,
@@ -1004,6 +1012,39 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
             mods.fieldRepairMaxPerTide = Number.isFinite(mods.fieldRepairMaxPerTide)
               ? mods.fieldRepairMaxPerTide + effect.maxRepairPerTide
               : effect.maxRepairPerTide;
+          }
+          if (
+            effect.postHoldEmpowerSec !== undefined &&
+            Number.isFinite(effect.postHoldEmpowerSec) &&
+            effect.postHoldEmpowerSec > 0
+          ) {
+            mods.fieldRepairPostHoldEmpowerSec = clamp(
+              mods.fieldRepairPostHoldEmpowerSec + clamp(effect.postHoldEmpowerSec, 0, 2.0),
+              0,
+              2.0,
+            );
+          }
+          if (
+            effect.postHoldDamageMultiplier !== undefined &&
+            Number.isFinite(effect.postHoldDamageMultiplier) &&
+            effect.postHoldDamageMultiplier > 1
+          ) {
+            mods.fieldRepairPostHoldDamageMult = clamp(
+              mods.fieldRepairPostHoldDamageMult * clamp(effect.postHoldDamageMultiplier, 1, 1.35),
+              1,
+              1.35,
+            );
+          }
+          if (
+            effect.postHoldArmorShredBonus !== undefined &&
+            Number.isFinite(effect.postHoldArmorShredBonus) &&
+            effect.postHoldArmorShredBonus > 0
+          ) {
+            mods.fieldRepairPostHoldArmorShredBonus = clamp(
+              mods.fieldRepairPostHoldArmorShredBonus + clamp(effect.postHoldArmorShredBonus, 0, 0.25),
+              0,
+              0.25,
+            );
           }
           break;
         case 'hit_triggered_counter_salvo':
@@ -3319,6 +3360,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     longRangeBonusHits: 0,
     aegisBlocks: 0,
     fieldRepairHp: 0,
+    fieldRepairEmpowerShots: 0,
     counterSalvoHits: 0,
     ventBarriersEarned: 0,
     armorSalvagePulses: 0,
@@ -3454,6 +3496,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     let ventArmed = false;
     let ventBarriersThisTide = 0;
     let fieldRepairThisTide = 0;
+    let fieldRepairRepairedDuringCurrentHold = false;
+    let fieldRepairPostHoldEmpowerSecLeft = 0;
     let salvageHullHealUsedInTide = 0;
     let nonFiringNonOverheatSec = 0;
     let salvoShotIndex = 0;
@@ -4656,6 +4700,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       isColdBoreCooling = false;
       ventArmed = false;
       nonFiringNonOverheatSec = 0;
+      // Mirror src/sim/engine.ts:2428-2431: overheat clears pending hold/arming, while active empower timer continues ticking down during lock (22800-22808) and clears on tide boundary (22665-22666)
+      fieldRepairRepairedDuringCurrentHold = false;
       telemetry.overheats += 1;
 
       if (mods.hasManualVentBarrier) {
@@ -6463,6 +6509,29 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               }
             }
 
+            // [Commit 7C / #708 Core Slice AO Parity] Grant & apply post-hold empower strictly after realized >0 field repair (before #09 polarity even-shot zero-shred)
+            let postHoldEmpowerShotMult = 1;
+            if (fieldRepairRepairedDuringCurrentHold) {
+              fieldRepairRepairedDuringCurrentHold = false;
+              if (
+                mods.fieldRepairPostHoldEmpowerSec > 0 &&
+                (mods.fieldRepairPostHoldDamageMult > 1 || mods.fieldRepairPostHoldArmorShredBonus > 0)
+              ) {
+                fieldRepairPostHoldEmpowerSecLeft = Math.min(
+                  2.0,
+                  Math.max(fieldRepairPostHoldEmpowerSecLeft, mods.fieldRepairPostHoldEmpowerSec),
+                );
+              }
+            }
+            if (fieldRepairPostHoldEmpowerSecLeft > 1e-9) {
+              postHoldEmpowerShotMult = mods.fieldRepairPostHoldDamageMult;
+              shotDamageMult *= postHoldEmpowerShotMult;
+              if (mods.fieldRepairPostHoldArmorShredBonus > 0) {
+                shotArmorShred = Math.min(1, shotArmorShred + mods.fieldRepairPostHoldArmorShredBonus);
+              }
+              telemetry.fieldRepairEmpowerShots += 1;
+            }
+
             if (mods.hasPolarity) {
               salvoShotIndex += 1;
               telemetry.polarityShotsFired += 1;
@@ -6516,7 +6585,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   redlineDamageMult *
                   lawHotDamageMult *
                   (1 + activeOverclockDamageBonus);
-                const burnDpsScaled = turret.stats.burnDps * burnBaseDamageMult * coldBoreShotMult;
+                const burnDpsScaled =
+                  turret.stats.burnDps * burnBaseDamageMult * coldBoreShotMult * postHoldEmpowerShotMult;
 
                 const maxMortarRoad = Math.max(10, worldRangePxToCenterlineRoad(turret.stats.range));
                 for (let p = 0; p < projCount; p++) {
@@ -7024,11 +7094,15 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               const healed = hp - beforeHp;
               if (healed > 0) {
                 fieldRepairThisTide += healed;
+                fieldRepairRepairedDuringCurrentHold = true;
                 telemetry.fieldRepairHp += healed;
                 telemetry.hullRepaired += healed;
               }
             }
           }
+        }
+        if (fieldRepairPostHoldEmpowerSecLeft > 0) {
+          fieldRepairPostHoldEmpowerSecLeft = Math.max(0, fieldRepairPostHoldEmpowerSecLeft - DT);
         }
         // Mirror src/sim/engine.ts:19467 recoil decay (9/s -> settles in ~111ms) & R73-D1 deliberate cease-fire timer (counter-salvo #15 does NOT reset cease-fire)
         if (overheatLockTimer > 0) {
