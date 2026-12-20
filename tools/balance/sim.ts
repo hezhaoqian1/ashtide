@@ -78,6 +78,9 @@ import { MAX_JOINT_CARD_SHIELD_DAMAGE_MULT } from '../../src/sim/engine.ts';
 import type { ThrottleTier } from '../../src/sim/types.ts';
 
 export const DT = 0.05;
+const FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP = 1.5;
+const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = 6;
+const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 8;
 export const CORRIDOR_HALF_WIDTH = 110;
 export const SPAWN_Y_LIMIT = LANE_HALF_WIDTH;
 /** [R26-D2 / R27-P0-2] Mirrors live src/sim/constants.ts world-pixel geometry (40px setback, 220px half-width vs 110u sim corridor). */
@@ -156,6 +159,7 @@ export interface RunTelemetry {
   readonly chokepointTides: number;
   readonly offspringHarvestStacks: number;
   readonly fragilityPactTides: number;
+  readonly fragilityHeatRefunded: number;
   readonly peakConcurrent: number;
   readonly maxEnemyAbsY: number;
   readonly heatFlareVentDeflects: number;
@@ -414,6 +418,7 @@ interface CompiledCardMods {
   offspringMaxStacksPerTide: number;
 
   hasMutualFragility: boolean;
+  fragilityKillHeatRefund: number;
 }
 
 interface ActiveEnemy {
@@ -612,6 +617,7 @@ interface MutableTelemetry {
   chokepointTides: number;
   offspringHarvestStacks: number;
   fragilityPactTides: number;
+  fragilityHeatRefunded: number;
   peakConcurrent: number;
   maxEnemyAbsY: number;
   heatFlareVentDeflects: number;
@@ -792,6 +798,7 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
     offspringMaxStacksPerTide: 0,
 
     hasMutualFragility: false,
+    fragilityKillHeatRefund: 0,
   };
 
   for (const card of cards) {
@@ -1121,6 +1128,21 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
           mods.enemyHpMult *= effect.enemyHpMultiplier;
           mods.allIncomingDamageMult *= effect.incomingDamageMultiplier;
           mods.enemySpeedMult *= effect.enemySpeedMultiplier;
+          if (
+            effect.killHeatRefund !== undefined &&
+            Number.isFinite(effect.killHeatRefund) &&
+            effect.killHeatRefund > 0
+          ) {
+            mods.fragilityKillHeatRefund =
+              Math.round(
+                clamp(
+                  mods.fragilityKillHeatRefund +
+                    clamp(effect.killHeatRefund, 0, MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX),
+                  0,
+                  MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX,
+                ) * 10_000,
+              ) / 10_000;
+          }
           break;
         default: {
           const _exhaustive: never = effect;
@@ -3367,6 +3389,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     chokepointTides: 0,
     offspringHarvestStacks: 0,
     fragilityPactTides: 0,
+    fragilityHeatRefunded: 0,
     peakConcurrent: 0,
     maxEnemyAbsY: 0,
     heatFlareVentDeflects: 0,
@@ -3496,6 +3519,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     let ventArmed = false;
     let ventBarriersThisTide = 0;
     let fieldRepairThisTide = 0;
+    let fieldRepairPostHoldReadySec = 0;
+    let fieldRepairCurrentHoldRepairedHp = 0;
     let fieldRepairRepairedDuringCurrentHold = false;
     let fieldRepairPostHoldEmpowerSecLeft = 0;
     let salvageHullHealUsedInTide = 0;
@@ -3503,6 +3528,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     let salvoShotIndex = 0;
     let tideOffspringStacks = 0;
     let killVentBudget = mods.killHeatRefundMaxPerSec;
+    let fragilityHeatRefundBudgetUsed = 0;
     const makeFallbackWardenDef = (tideNumber: number, hpScale: number): TidebringerDef => {
       // Exact parity with src/sim/tide.ts makeWardenSpec() for T15 / T20 elite tides
       const formIndex = Math.max(1, Math.min(4, Math.floor(tideNumber / 5)));
@@ -4427,6 +4453,31 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
         }
 
+        // [Commit 7G / #735 Core Slice AR Parity] Mirror src/sim/engine.ts:2808-2843,4840:
+        // optional #20 mutual_fragility_pact.killHeatRefund vents non-overheated heat (<=8/s leaky bucket, never unlocks/cuts overheat)
+        if (
+          mods.fragilityKillHeatRefund > 0 &&
+          overheatLockTimer <= 0 &&
+          !shotOverheatedMuzzle &&
+          heat > 0
+        ) {
+          const remainingCap = Math.max(
+            0,
+            MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC - fragilityHeatRefundBudgetUsed,
+          );
+          if (remainingCap > 1e-9) {
+            const refunded = Math.min(heat, mods.fragilityKillHeatRefund, remainingCap);
+            if (refunded > 0) {
+              heat = Math.max(0, heat - refunded);
+              fragilityHeatRefundBudgetUsed = Math.min(
+                MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+                fragilityHeatRefundBudgetUsed + refunded,
+              );
+              telemetry.fragilityHeatRefunded += refunded;
+            }
+          }
+        }
+
         if (mods.hasSplitterFrenzy && target.isOffspring) {
           if (tideOffspringStacks < mods.offspringMaxStacksPerTide) {
             tideOffspringStacks += 1;
@@ -4700,8 +4751,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       isColdBoreCooling = false;
       ventArmed = false;
       nonFiringNonOverheatSec = 0;
-      // Mirror src/sim/engine.ts:2428-2431: overheat clears pending hold/arming, while active empower timer continues ticking down during lock (22800-22808) and clears on tide boundary (22665-22666)
+      // [Commit 7G / #735 Core Slice AR Parity] Mirror src/sim/engine.ts:2508 clearFieldRepairEmpowerAll(cm):
+      // overheat clears ready-hold progress, armed flag, AND active post-hold empower timer (closes R80-2)
+      fieldRepairPostHoldReadySec = 0;
+      fieldRepairCurrentHoldRepairedHp = 0;
       fieldRepairRepairedDuringCurrentHold = false;
+      fieldRepairPostHoldEmpowerSecLeft = 0;
       telemetry.overheats += 1;
 
       if (mods.hasManualVentBarrier) {
@@ -4897,6 +4952,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 }
                 firedCounterSalvoThisTick = true;
                 firedCounterShotThisSalvo = true;
+                // [Commit 7G / #735 Core Slice AR Parity] Mirror src/sim/engine.ts:21364 clearFieldRepairHoldEmpowerArmed(cm)
+                fieldRepairPostHoldReadySec = 0;
+                fieldRepairCurrentHoldRepairedHp = 0;
+                fieldRepairRepairedDuringCurrentHold = false;
                 telemetry.counterSalvoHits += 1;
                 const impactX = counterTarget.x;
                 const impactY = counterTarget.y;
@@ -5660,6 +5719,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       }
 
       // 6. Turret heat, 4-tier throttle shifting & firing (matches src/sim/engine.ts:3435-4186)
+      // [Commit 7G / #735 Core Slice AR Parity] Mirror src/sim/engine.ts:8674-8686 leaky-bucket decay (8 heat/sec every tick)
+      if (fragilityHeatRefundBudgetUsed > 0) {
+        const nextUsed =
+          fragilityHeatRefundBudgetUsed - MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC * DT;
+        fragilityHeatRefundBudgetUsed = nextUsed > 1e-9 ? nextUsed : 0;
+      }
       exitedOverheatLastTick = false;
       if (overheatLockTimer > 0) {
         nonFiringNonOverheatSec = 0;
@@ -7068,16 +7133,23 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         }
 
         // Field repair strictly requires active hold-fire after genuine engagement (fired or took hull damage this tide; blocks opener AFK healing on all 6 turrets)
+        // [Commit 7G / #735 Core Slice AR Parity] Mirror src/sim/engine.ts:8713-8804:
+        // environmental breaks & counter-salvo clear armed empower; post-hold empower strictly requires weaponReadyToFire (fireCooldown <= 1e-9) for > holdDelaySec AND >= 1.5 HP realized weld (closes R80-1 & R157-3)
         const repairEngaged = hasFiredThisTide || breachedThisTide;
+        const holdBrokenByEnvironment =
+          overheatLockTimer > 0 || !hasTargetInRange || !repairEngaged;
         if (
-          overheatLockTimer > 0 ||
+          holdBrokenByEnvironment ||
           firedThisTick ||
           firedCounterSalvoThisTick ||
-          !hasTargetInRange ||
-          !isHoldingFire ||
-          !repairEngaged
+          !isHoldingFire
         ) {
           nonFiringNonOverheatSec = 0;
+          fieldRepairPostHoldReadySec = 0;
+          fieldRepairCurrentHoldRepairedHp = 0;
+          if (holdBrokenByEnvironment || firedCounterSalvoThisTick) {
+            fieldRepairRepairedDuringCurrentHold = false;
+          }
         } else {
           const prevHoldSec = nonFiringNonOverheatSec;
           nonFiringNonOverheatSec += DT;
@@ -7085,6 +7157,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             DT,
             nonFiringNonOverheatSec - Math.max(prevHoldSec, mods.fieldRepairHoldDelaySec),
           );
+          let healedThisTick = 0;
           if (mods.hasFieldRepair && repairDt > 1e-9 && hp > 0 && hp < effectiveMaxHp) {
             const remainingRepairCap = Math.max(0, mods.fieldRepairMaxPerTide - fieldRepairThisTide);
             const rawHeal = Math.min(mods.fieldRepairPerSec * repairDt, remainingRepairCap);
@@ -7093,11 +7166,36 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               hp = Math.min(effectiveMaxHp, hp + rawHeal);
               const healed = hp - beforeHp;
               if (healed > 0) {
+                healedThisTick = healed;
                 fieldRepairThisTide += healed;
-                fieldRepairRepairedDuringCurrentHold = true;
                 telemetry.fieldRepairHp += healed;
                 telemetry.hullRepaired += healed;
               }
+            }
+          }
+          if (
+            mods.fieldRepairPostHoldEmpowerSec > 0 &&
+            (mods.fieldRepairPostHoldDamageMult > 1 || mods.fieldRepairPostHoldArmorShredBonus > 0)
+          ) {
+            const weaponReadyToFire = fireCooldown <= 1e-9;
+            if (weaponReadyToFire) {
+              fieldRepairPostHoldReadySec += DT;
+              if (
+                healedThisTick > 0 &&
+                fieldRepairPostHoldReadySec > mods.fieldRepairHoldDelaySec + 1e-9
+              ) {
+                fieldRepairCurrentHoldRepairedHp =
+                  Math.round((fieldRepairCurrentHoldRepairedHp + healedThisTick) * 100) / 100;
+                if (
+                  fieldRepairCurrentHoldRepairedHp >=
+                  FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP - 1e-9
+                ) {
+                  fieldRepairRepairedDuringCurrentHold = true;
+                }
+              }
+            } else {
+              fieldRepairPostHoldReadySec = 0;
+              fieldRepairCurrentHoldRepairedHp = 0;
             }
           }
         }

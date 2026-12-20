@@ -1889,3 +1889,20 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 >    - 清退已由 `src/sim/engine.ts:22083-22116` 闭环的 `cross-card volatile-ashfall+aegis-double-hit:`（`R79-4`，`-1`），保留仍待后续闭环的 `R79-2`/`R79-3`/`R79-5` 监测；
 >    - 顺手校准 `Commit 7E` 文档 2 处细节（移除 `#47` 排除炮 `ashrain` 及精确闭合行号）。
 > 2. **60 卡全量 CLI：`0 errors / 155 warnings`**（`18` 核心侧 [`15 card + 1 core + 2 core cardVisualMeta`] + `137` 扩编/跨卡 [`78 cross-card + 55 expansionCard + 1 expansion + 3 exp cardVisualMeta`]，较 `Commit 7E` 157 条精准净减 `-2` 条；非 `cross-card` 大写 `EHP` `0` 条，灰者 ID 零泄漏）。
+
+
+---
+
+## 六十六、Commit 7G（同步 `#735 Core Slice AR@629d1a25` 契约与 `sim.ts` 对齐 + 清退已闭环 `R80-1/2/3` + 补齐独立只读 `R83-1..5` 全 5 项守卫，暂候 `Core Slice AS` 零漏洞启用 `#14`/`#20`）
+
+> **背景**：`@tide-core` 已在 **`#735 Core Slice AR@629d1a25`** 零冲突合入主线，关闭我方 `R80-1/2/3` 并落地 `#20 薄壳死斗` 可选 `killHeatRefund` 契约（`[0, 6]`、漏桶 `<= 8 热量/秒`、绝不解锁过热）。在准备实盘启用 `#14`/`#20` 前，我方全量 `balance-sim`（捕捉 `mawbore ace 98.3% > 95%`）与独立只读 60Hz 严审 **`R83`**（`9e116bce`，20 分钟交卷）当场截获 3 项上线前 `[P1]` 漏洞（`R83-1` `#14` 装填期提前焊修令 `cinderlob T0` 需耗 `10.54 HP`、`R83-2` `#20` 独立 `8.0/s` 返热桶打破 5/5 炮 1 档正净产热并绕过 `#22` 红线锁冷、`R83-3` `#07+#14` 无封顶乘算破盾飙至 `3.45×–4.16×` 基线 / `3.17×` 持续红线 DPS）及 2 项 `[P2]` 悬停反协同陷阱（`R83-4` `#07→#16`、`R83-5` `#23↔#21`），已第一时间同步 `SYNC.md [23:29]`。本提交严守零漏洞上线铁律，保持 `src/data/` 与 `CORE20 3bff820e` 零漂移，先同步 `Core Slice AR` 契约与 `sim.ts` 对齐、清退已闭环 `R80-1/2/3` 并补齐 `R83-1..5` 全 5 项守卫（严格先红后绿：`RED_7G_R83_EXIT=1` → `core-slice-ao 5/5` + `core-slice-ar 21/21` + `data-validation 104/104` + `balance-sim 100/100` + `ashlings-expansion 12/12` 全绿）：
+> 1. **同步 `#735 Core Slice AR@629d1a25` 至 `sim.ts` 与 `validate.ts`（`tools/balance/sim.ts:81-83,162,421,620,801,1131-1145,3392,3522-3531,4456-4479,4754-4759,4955-4958,5722-5727,7136-7200`, `tools/balance/validate.ts:1269-1276,2822-2823,2989-3060,3084-3154,12807-12809,13275`, `tests/data-validation.test.ts:18814-18869`）**：
+>    - `sim.ts` 1:1 对齐 `#14` `weaponReadyToFire` 就绪停火 `> holdDelaySec` 且累计实修 `>= 1.5 HP` 武装、`triggerOverheat()` 清零全部校膛状态、反击/环境断停清除武装，以及 `#20` 可选 `killHeatRefund` 漏桶（`<= 8 热量/秒`、每帧衰减 `8 * DT`、非过热专属、绝不解锁过热）与 `fragilityHeatRefunded` 遥测（由 `tests/balance-sim.test.ts:13360-13607` 非空验真：含 `noRefund.overheats=1 > withRefund.overheats=0` 与 `cappedRefund=88 < 180` 漏桶封顶）；
+>    - `validate.ts` 新增 `mutual_fragility_pact.killHeatRefund` `[0, 6]` 硬界、启用态文案强校验与悬停 `cardVisualMeta.detailSummary` 漂移监测，将 `R77-2` 无击杀收益监测按 `killHeatRefund <= 0` 门控，并正式清退已由 `Core Slice AR` 闭环的 `R80-1`、`R80-2` 与 `R80-3`（`#10+#35/#36/#55` `-1` 及 `#10 → #35/#36` `-2` 共 `-3` 条）。
+> 2. **补齐独立只读 `R83-1..5` 全 5 项守卫（`tools/balance/validate.ts:2824-2846,3061-3082,13046-13257,13281-13283`, `tests/data-validation.test.ts:19066-19364`）**：
+>    - **`R83-1`（`validate.ts:2824-2846`）**：启用态 `#14` 监测装填期提前焊修脱节（`engine.ts:8725-8804`，`cinderlob T0` 需耗 `10.52 HP` 理论 / `10.54 HP` 实测 `>= 4.5 HP`）；
+>    - **`R83-2`（`validate.ts:3061-3082,13046-13092`）**：启用态 `#20` 监测独立 `8.0/s` 返热桶打破 `5/5` 炮 1 档正净产热铁律（`engine.ts:499-500,2808-2843,8674-8686`）以及 `cross-card mutual-fragility+redline-governor:` 绕过 `#22` 红线锁冷与 `90%` 强锁上限；
+>    - **`R83-3`（`validate.ts:13094-13149`）**：`cross-card cold-bore+hold-fire-empower:` 监测 `#07` 与启用态 `#14` 无封顶乘算破盾爆发（`2.77×` 伤 + `+50%` 破甲，`engine.ts:7785-7869,4612-4629`）；
+>    - **`R83-4`（`validate.ts:13151-13198,13281`）**：实时监测 `cross-card cold-bore+manual-vent-barrier:`（`#07 hotThreshold=48% < #16 minPeakHeat=55%` 互斥热窗，`+1`，`engine.ts:7798-7799,8457-8468,8638-8653`）与 `#07 → #16` 悬停反协同推荐（`+1`）；
+>    - **`R83-5`（`validate.ts:13200-13257,13282-13283`）**：实时监测 `cross-card quench-discharge+gearshift-surge:`（`#23 0.70s 0.55×` 慢射覆盖 `#21 0.80s` 脉涌 `87.5%`，`+1`，`cardsExpansion.ts:956-976,3473-3499`）与 `#23 ↔ #21` 双向悬停反协同推荐（`+2`）；
+>    - **60 卡全量 CLI：`0 errors / 157 warnings`**（`17` 核心侧 [`14 card + 1 core + 2 core cardVisualMeta`] + `140` 扩编/跨卡 [`79 cross-card + 57 expansionCard + 1 expansion + 3 exp cardVisualMeta`]，较 `Commit 7F` 155 条：清退 `R80-3` `-3` + 新增 `R83-4/5` `+5` = 精准净增 `+2` 条；非 `cross-card` 大写 `EHP` `0` 条，灰者 ID 零泄漏）。
