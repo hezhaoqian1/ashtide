@@ -14120,6 +14120,8 @@ export class AshtideScene extends Phaser.Scene {
     // [R38 + Chrome P2] Honor BOTH in-game reducedMotion AND OS prefers-reduced-motion via isReducedMotionActive().
     const emitSparks = !this.isReducedMotionActive();
     const tick = this.sim.tick;
+    let caughtCount = 0;
+    let caughtRedline = false;
     let emitted = 0;
     let activeCombat = -1;
 
@@ -14139,69 +14141,81 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
 
-      // [R38 #1/#2 P1] Acquire anti-strobe bright gate unconditionally (matching all other callers so Flash-OFF
-      // renders backed steady WCAG >= 3.05:1 with zero 0%->1% cliff), pass canonical mapped keys (0xfde047 / 0x7dd3fc),
-      // and clip to WORLD_PROJECTILE_CLIP_BOUNDS so -90deg center-aim catches (catchY=819.8 < 820) never guillotine.
-      const catchBright = this.acquireHitImpactRingBright(tick);
-      const ringColor = snap.inRedline ? 0xfde047 : 0x7dd3fc;
-      this.spawnImpactRing(
-        catchX,
-        catchY,
-        7,
-        26,
-        ringColor,
-        155,
-        0.8,
-        catchBright,
-        0,
-        true,
-        true,
-      );
+      caughtCount += 1;
+      if (snap.inRedline) {
+        caughtRedline = true;
+      }
 
-      if (emitSparks) {
-        if (activeCombat < 0) {
-          activeCombat = this.countActiveCombatParticles();
-        }
-        if (
-          selectCombatParticleSlot(
-            this.particles,
-            this.particleCursor,
-            3,
-            false,
-            activeCombat,
-            COMBAT_PARTICLE_HARD_CAP,
-          ) >= 0
-        ) {
-          const sparkBright = this.acquireSparkBright(tick);
-          for (let s = 0; s < 3; s += 1) {
-            const ang = aimAngle + (s - 1) * 0.55;
-            const spd = 85 + this.nextVisualRand() * 65;
-            const size = 2.6 + this.nextVisualRand() * 1.0;
-            const lifeMs = 115 + this.nextVisualRand() * 50;
-            this.spawnParticle(
-              catchX,
-              catchY,
-              Math.cos(ang) * spd,
-              Math.sin(ang) * spd,
-              size,
-              ringColor,
-              lifeMs,
-              'spark',
-              false,
-              sparkBright,
-              0,
+      if (emitted < 2) {
+        // [R38 #1/#2 P1] Acquire anti-strobe bright gate unconditionally (matching all other callers so Flash-OFF
+        // renders backed steady WCAG >= 3.05:1 with zero 0%->1% cliff), pass canonical mapped keys (0xfde047 / 0x7dd3fc),
+        // and clip to WORLD_PROJECTILE_CLIP_BOUNDS so -90deg center-aim catches (catchY=819.8 < 820) never guillotine.
+        const catchBright = this.acquireHitImpactRingBright(tick);
+        const ringColor = snap.inRedline ? 0xfde047 : 0x7dd3fc;
+        this.spawnImpactRing(
+          catchX,
+          catchY,
+          7,
+          26,
+          ringColor,
+          155,
+          0.8,
+          catchBright,
+          0,
+          true,
+          true,
+        );
+
+        if (emitSparks) {
+          if (activeCombat < 0) {
+            activeCombat = this.countActiveCombatParticles();
+          }
+          if (
+            selectCombatParticleSlot(
+              this.particles,
+              this.particleCursor,
               3,
+              false,
               activeCombat,
-            );
-            activeCombat += this.lastSpawnCombatDelta;
+              COMBAT_PARTICLE_HARD_CAP,
+            ) >= 0
+          ) {
+            const sparkBright = this.acquireSparkBright(tick);
+            for (let s = 0; s < 3; s += 1) {
+              const ang = aimAngle + (s - 1) * 0.55;
+              const spd = 85 + this.nextVisualRand() * 65;
+              const size = 2.6 + this.nextVisualRand() * 1.0;
+              const lifeMs = 115 + this.nextVisualRand() * 50;
+              this.spawnParticle(
+                catchX,
+                catchY,
+                Math.cos(ang) * spd,
+                Math.sin(ang) * spd,
+                size,
+                ringColor,
+                lifeMs,
+                'spark',
+                false,
+                sparkBright,
+                0,
+                3,
+                activeCombat,
+              );
+              activeCombat += this.lastSpawnCombatDelta;
+            }
           }
         }
+
+        emitted += 1;
       }
 
-      emitted += 1;
-      if (emitted >= 2) {
+      if (emitted >= 2 && caughtRedline) {
         break;
       }
+    }
+
+    if (caughtCount > 0) {
+      this.soundEngine.playBladeCatch(caughtRedline);
     }
   }
 

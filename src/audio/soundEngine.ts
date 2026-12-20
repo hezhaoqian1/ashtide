@@ -289,6 +289,7 @@ const DELIVERY_THROTTLE_KEYS: Readonly<Record<TurretDelivery, string>> = {
 
 export const MORTAR_DETONATE_COOLDOWN_MS = 90;
 export const BLADE_PHASE_COOLDOWN_MS = 110;
+export const BLADE_CATCH_THROTTLE_MS = 85;
 
 const HIT_NORMAL_THROTTLE_MS = 35;
 export const HIT_LIGHT_THROTTLE_MS = 28;
@@ -3028,6 +3029,70 @@ export class ProceduralSoundEngine {
 
   playBladeReturn(): boolean {
     return this.playBladeHoverOrReturn('return');
+  }
+
+  playBladeCatch(inRedline = false): boolean {
+    const slot = this.b('blade:catch', BLADE_CATCH_THROTTLE_MS, 2, 3);
+    if (!slot) {
+      return false;
+    }
+
+    const redline = Boolean(inRedline);
+    const pitch = this.p();
+    const s = this.s;
+
+    // Short mid-low mechanical magnetic latch clack (420Hz -> 165Hz triangle, 44ms)
+    putFilteredTone(
+      s,
+      0,
+      T_TRI,
+      420,
+      165,
+      0.044,
+      0.001,
+      redline ? 0.14 : 0.15,
+      F_LP,
+      1350,
+      520,
+      1.6,
+      pitch,
+    );
+    // High-Q damped metallic rail shing resonance (+8ms staggered, 1480Hz -> 1240Hz, Q = 6.2)
+    putFilteredTone(
+      s,
+      1,
+      T_TRI,
+      1480,
+      1240,
+      redline ? 0.094 : 0.09,
+      0.002,
+      redline ? 0.095 : 0.105,
+      F_BP,
+      1520,
+      1260,
+      6.2,
+      pitch,
+      0.008,
+    );
+    if (redline) {
+      // Overcharged high-fifth -> octave thermal harmonic shimmer (+11ms, 2220Hz -> 2960Hz)
+      putTone(s, 2, T_SINE, 2220, 2960, 0.104, 0.002, 0.115, pitch, 0.011);
+    }
+    // High-Q metallic fork-catcher detent contact transient (white noise bandpass)
+    putNoise(
+      s,
+      0,
+      N_WHITE,
+      redline ? 0.044 : 0.036,
+      0.001,
+      redline ? 0.078 : 0.07,
+      F_BP,
+      redline ? 3950 : 2900,
+      redline ? 2850 : 1950,
+      redline ? 5.2 : 5.5,
+      pitch,
+    );
+    return this.renderVoice(redline ? s.t[3] : s.t[2], s.n[1], slot);
   }
 
   playHit(opts: PlayHitSoundOptions): boolean {
