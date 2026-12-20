@@ -1373,6 +1373,7 @@ export class ProceduralSoundEngine {
   private frnHits = 0;
   private grvHits = 0;
   private vabHits = 0;
+  private smnHits = 0;
 
   private isUnlocked = false;
   private unlTok = 0;
@@ -1620,14 +1621,14 @@ export class ProceduralSoundEngine {
     bv: new Array<number>(7).fill(0),
     bx: new Array<number>(7).fill(Number.NaN),
     bxv: new Array<number>(7).fill(Number.NaN),
-    rh: new Array<number>(8).fill(0),
-    rc: new Array<number>(8).fill(0),
-    rfv: new Array<number>(8).fill(Number.NaN),
-    rfvc: new Array<number>(8).fill(-1),
-    rfvr: new Array<number>(8).fill(-2),
-    rx: new Array<number>(8).fill(Number.NaN),
-    rxc: new Array<number>(8).fill(-1),
-    rxr: new Array<number>(8).fill(-2),
+    rh: new Array<number>(10).fill(0),
+    rc: new Array<number>(10).fill(0),
+    rfv: new Array<number>(10).fill(Number.NaN),
+    rfvc: new Array<number>(10).fill(-1),
+    rfvr: new Array<number>(10).fill(-2),
+    rx: new Array<number>(10).fill(Number.NaN),
+    rxc: new Array<number>(10).fill(-1),
+    rxr: new Array<number>(10).fill(-2),
     dh: [0, 0],
     dk: [undefined, undefined],
     dx: [Number.NaN, Number.NaN],
@@ -2192,7 +2193,7 @@ export class ProceduralSoundEngine {
     for (let k = 0; k < 7; k += 1) {
       sc.bh[k] = 0;
     }
-    for (let k = 0; k < 8; k += 1) {
+    for (let k = 0; k < 10; k += 1) {
       sc.rh[k] = 0;
     }
     sc.dh[0] = 0;
@@ -2210,10 +2211,6 @@ export class ProceduralSoundEngine {
     let painShackleXCount = 0;
     let hasShieldDischarge = false;
     let maxShieldSpent = 0;
-    let hasSlagMineDetonate = false;
-    let slagMineEmpowered = false;
-    let slagMineX = Number.NaN;
-    let slagMineEmpoweredX = Number.NaN;
     let hasEmergencyBulkhead = false;
     let maxEmergencyBulkheadInvulnTicks = 0;
     let maxSlagContagionChainDepth = 0;
@@ -2772,20 +2769,17 @@ export class ProceduralSoundEngine {
           case 'capacitor_strike':
             coalesceSlot(sc, 2, event.hopCount, event.x);
             break;
-          case 'slag_mine_detonate':
-            if (!hasSlagMineDetonate) {
-              hasSlagMineDetonate = true;
-              slagMineX = event.x;
-            } else if (!isFiniteNum(slagMineX) && isFiniteNum(event.x)) {
-              slagMineX = event.x;
-            }
-            if (event.empowered === true) {
-              slagMineEmpowered = true;
-              if (!isFiniteNum(slagMineEmpoweredX) && isFiniteNum(event.x)) {
-                slagMineEmpoweredX = event.x;
-              }
-            }
+          case 'slag_mine_detonate': {
+            const smnX = typeof event.x === 'number' ? event.x : Number.NaN;
+            const smnHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount >= 5
+                ? Math.min(8, Math.trunc(event.hitCount))
+                : 0;
+            coalesceRankedSlot(sc, event.empowered === true ? 8 : 9, smnHitCount, 0, 0, smnX);
             break;
+          }
           case 'cinderlet_detonate':
             coalesceSlot(sc, 3, event.hitCount, event.x);
             break;
@@ -3040,9 +3034,19 @@ export class ProceduralSoundEngine {
         this.x(bx[0]!);
         this.playEmberDetonate(bv[0]!);
       }
-      if (hasSlagMineDetonate) {
-        this.x(isFiniteNum(slagMineEmpoweredX) ? slagMineEmpoweredX : slagMineX);
-        this.playSlagMineDetonate(slagMineEmpowered);
+      if (rh[8] !== 0 || rh[9] !== 0) {
+        const hasSmnEmp = rh[8] !== 0;
+        const hasSmnNorm = rh[9] !== 0;
+        const chosenX = hasSmnEmp
+          ? isFiniteNum(rx[8]!)
+            ? rx[8]!
+            : hasSmnNorm
+              ? rx[9]!
+              : Number.NaN
+          : rx[9]!;
+        this.x(chosenX);
+        this.smnHits = hasSmnEmp ? rc[8]! : rc[9]!;
+        this.playSlagMineDetonate(hasSmnEmp);
       }
       if (bh[3] !== 0) {
         this.x(bx[3]!);
@@ -3142,6 +3146,7 @@ export class ProceduralSoundEngine {
       this.frnHits = 0;
       this.grvHits = 0;
       this.vabHits = 0;
+      this.smnHits = 0;
       this.z();
     }
   }
@@ -6100,6 +6105,8 @@ export class ProceduralSoundEngine {
   }
 
   playSlagMineDetonate(empowered?: boolean): boolean {
+    const rawHits = this.smnHits;
+    this.smnHits = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -6130,6 +6137,33 @@ export class ProceduralSoundEngine {
     putNoise(s, 0, N_WHITE, 0.026, 0.001, 0.11, F_HP, 3400 * pitch, 0, 2.2);
     // Dirty mid-low slag shrapnel crunch wash (+16ms pink bandpass 840 -> 220 Hz)
     putNoise(s, 1, N_PINK, isEmpowered ? 0.195 : 0.16, 0.002, isEmpowered ? 0.17 : 0.14, F_BP, 840, 220, 1.4, pitch, 0.016);
+
+    const hasCluster = typeof rawHits === 'number' && isFiniteNum(rawHits) && rawHits >= 5;
+    if (hasCluster) {
+      const clusterNorm = (Math.min(8, Math.trunc(rawHits)) - 5) / 3;
+      // Staggered (+24ms) shrapnel molten-bell overtone resonance for large clusters (5..8+)
+      putFilteredTone(
+        s,
+        isEmpowered ? 3 : 2,
+        T_TRI,
+        isEmpowered ? 2280 + clusterNorm * 320 : 1440 + clusterNorm * 240,
+        isEmpowered ? 1620 + clusterNorm * 220 : 980 + clusterNorm * 160,
+        isEmpowered ? 0.148 + clusterNorm * 0.024 : 0.122 + clusterNorm * 0.022,
+        0.001,
+        (isEmpowered ? 0.082 : 0.088) + clusterNorm * 0.026,
+        F_BP,
+        isEmpowered ? 2620 + clusterNorm * 380 : 1780 + clusterNorm * 300,
+        isEmpowered ? 1740 + clusterNorm * 240 : 1120 + clusterNorm * 180,
+        4.6 + clusterNorm * 0.9,
+        pitch,
+        0.024,
+      );
+      return this.renderVoice(
+        isEmpowered ? s.t[4] : s.t[3],
+        s.n[2],
+        slot,
+      );
+    }
 
     return this.renderVoice(
       isEmpowered ? s.t[3] : s.t[2],
@@ -7071,6 +7105,7 @@ export class ProceduralSoundEngine {
     this.frnHits = 0;
     this.grvHits = 0;
     this.vabHits = 0;
+    this.smnHits = 0;
     this.musicHeavyDuckUntilSec = 0;
     this.dckRaw = 0;
     this.stopAllVoices();
@@ -7093,6 +7128,7 @@ export class ProceduralSoundEngine {
     this.frnHits = 0;
     this.grvHits = 0;
     this.vabHits = 0;
+    this.smnHits = 0;
     this.clrPrev();
 
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
