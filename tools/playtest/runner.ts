@@ -2402,39 +2402,648 @@ export async function runPlaytest(
   }
 }
 
+export type DeterminismExpectedOptions = Partial<PlaytestRunOptions> & {
+  readonly screenshotsEnabled?: boolean;
+};
+
+export type BuildDeterminismVerificationOptions = Pick<
+  PlaytestRunOptions,
+  'turret' | 'seed' | 'mode'
+> &
+  Omit<DeterminismExpectedOptions, 'turret' | 'seed' | 'mode'> & {
+    readonly allowNormalTimeout?: boolean;
+  };
+
+let cachedExpectedPolicyVersions: Readonly<Record<BotPolicyName, string>> | null = null;
+
+function getExpectedPolicyVersion(policy: BotPolicyName): string {
+  if (cachedExpectedPolicyVersions === null) {
+    const rt = createBotPolicyRuntime();
+    cachedExpectedPolicyVersions = {
+      tactical: rt.getPolicyVersion('tactical'),
+      dumb: rt.getPolicyVersion('dumb'),
+    };
+  }
+  return cachedExpectedPolicyVersions[policy];
+}
+
+function isPlainRecordObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && v !== undefined && typeof v === 'object' && !Array.isArray(v);
+}
+
+function readOwnRecordValue(obj: Record<string, unknown> | null, key: string): unknown {
+  return obj !== null && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function hasOwnDefinedRecordValue(obj: Record<string, unknown> | null, key: string): boolean {
+  return (
+    obj !== null &&
+    Object.prototype.hasOwnProperty.call(obj, key) &&
+    obj[key] !== undefined
+  );
+}
+
+function formatDeterminismScalar(v: unknown): string {
+  if (v === null) return 'null';
+  if (v === undefined) return 'undefined';
+  if (
+    typeof v === 'string' ||
+    typeof v === 'number' ||
+    typeof v === 'boolean' ||
+    typeof v === 'bigint'
+  ) {
+    return String(v);
+  }
+  if (typeof v === 'symbol') return v.toString();
+  return Array.isArray(v) ? '[array]' : `[${typeof v}]`;
+}
+
 /**
- * [R83-2 / R85-2 / R98-3] Builds a DeterminismVerificationReport combining `compareDeterminism` with single-run
- * core provenance/HP/simActive/throttle/timerResolutionMs checks and requested `options.{turret,seed,mode}`
- * parity so paired invalid, timed-out (unless own `allowNormalTimeout: true`), or drifted runs never report `verified: true`.
+ * [R102-6] Resolves the full effective expected run-option set from a normalized
+ * `PlaytestRunOptions` object so determinism verification enforces every deterministic
+ * configuration axis (including derived `unlockAllCards` and `screenshotsEnabled`).
+ */
+export function resolveEffectiveDeterminismExpectedOptions(
+  normalizedOptions: PlaytestRunOptions,
+): DeterminismExpectedOptions {
+  const optRec = isPlainRecordObject(normalizedOptions) ? normalizedOptions : null;
+  const ownStartTide = readOwnRecordValue(optRec, 'startTide');
+  const effectiveStartTide =
+    typeof ownStartTide === 'number' && Number.isInteger(ownStartTide) ? ownStartTide : null;
+  const ownUnlockAllCards = readOwnRecordValue(optRec, 'unlockAllCards');
+  const effectiveUnlockAllCards = ownUnlockAllCards === true || effectiveStartTide !== null;
+  const ownScreenshotDir = readOwnRecordValue(optRec, 'screenshotDir');
+  const effectiveScreenshotsEnabled =
+    typeof ownScreenshotDir === 'string' && ownScreenshotDir.trim().length > 0;
+  return {
+    turret: readOwnRecordValue(optRec, 'turret') as PlaytestRunOptions['turret'],
+    seed: readOwnRecordValue(optRec, 'seed') as PlaytestRunOptions['seed'],
+    mode: readOwnRecordValue(optRec, 'mode') as PlaytestRunOptions['mode'],
+    policy: readOwnRecordValue(optRec, 'policy') as PlaytestRunOptions['policy'],
+    startTide: effectiveStartTide,
+    ticksPerFrame: readOwnRecordValue(optRec, 'ticksPerFrame') as PlaytestRunOptions['ticksPerFrame'],
+    noHitstop: readOwnRecordValue(optRec, 'noHitstop') as PlaytestRunOptions['noHitstop'],
+    unlockAllCards: effectiveUnlockAllCards,
+    pace: readOwnRecordValue(optRec, 'pace') as PlaytestRunOptions['pace'],
+    mobile: readOwnRecordValue(optRec, 'mobile') as PlaytestRunOptions['mobile'],
+    viewportWidth: readOwnRecordValue(optRec, 'viewportWidth') as PlaytestRunOptions['viewportWidth'],
+    viewportHeight: readOwnRecordValue(optRec, 'viewportHeight') as PlaytestRunOptions['viewportHeight'],
+    dpr: readOwnRecordValue(optRec, 'dpr') as PlaytestRunOptions['dpr'],
+    warmupFrames: readOwnRecordValue(optRec, 'warmupFrames') as PlaytestRunOptions['warmupFrames'],
+    maxFrames: readOwnRecordValue(optRec, 'maxFrames') as PlaytestRunOptions['maxFrames'],
+    screenshotsEnabled: effectiveScreenshotsEnabled,
+  };
+}
+
+/**
+ * [R102-6] Verifies that a run actually executed combat (`combatFrames > 0`, `finalTick > 0`,
+ * and `performance.combatFrameWorkMs.count > 0` when `combatFrames > 0`). Even when
+ * `allowNormalTimeout: true`, determinism verification must never certify vacuous zero-combat hangs.
+ */
+export function validateDeterminismObservedCombatExecution(
+  rep: PlaytestRunReport,
+  label: string,
+): readonly string[] {
+  const repRec = isPlainRecordObject(rep) ? rep : null;
+  if (repRec === null) {
+    return [];
+  }
+  const gRaw = readOwnRecordValue(repRec, 'gameplay');
+  const gRec = isPlainRecordObject(gRaw) ? gRaw : null;
+  if (gRec === null) {
+    return [];
+  }
+  const pRaw = readOwnRecordValue(repRec, 'performance');
+  const pRec = isPlainRecordObject(pRaw) ? pRaw : null;
+
+  const issues: string[] = [];
+  const ownCombatFrames = readOwnRecordValue(gRec, 'combatFrames');
+  const hasPositiveCombatFrames =
+    typeof ownCombatFrames === 'number' &&
+    Number.isSafeInteger(ownCombatFrames) &&
+    ownCombatFrames > 0;
+  if (!hasPositiveCombatFrames) {
+    issues.push(
+      `${label}: gameplay.combatFrames=${formatDeterminismScalar(ownCombatFrames)} (determinism verification requires combatFrames > 0)`,
+    );
+  }
+
+  const ownFinalTick = readOwnRecordValue(gRec, 'finalTick');
+  const hasPositiveFinalTick =
+    typeof ownFinalTick === 'number' &&
+    Number.isSafeInteger(ownFinalTick) &&
+    ownFinalTick > 0;
+  if (!hasPositiveFinalTick) {
+    issues.push(
+      `${label}: gameplay.finalTick=${formatDeterminismScalar(ownFinalTick)} (determinism verification requires finalTick > 0)`,
+    );
+  }
+
+  if (hasPositiveCombatFrames) {
+    const cfwRaw = readOwnRecordValue(pRec, 'combatFrameWorkMs');
+    const cfwRec = isPlainRecordObject(cfwRaw) ? cfwRaw : null;
+    const ownCfwCount = readOwnRecordValue(cfwRec, 'count');
+    const hasPositiveCfwCount =
+      typeof ownCfwCount === 'number' &&
+      Number.isSafeInteger(ownCfwCount) &&
+      ownCfwCount > 0;
+    if (!hasPositiveCfwCount) {
+      issues.push(
+        `${label}: performance.combatFrameWorkMs.count=${formatDeterminismScalar(ownCfwCount)} (must be > 0 when combatFrames=${ownCombatFrames} > 0)`,
+      );
+    }
+  }
+
+  return issues;
+}
+
+/**
+ * [R102-6] Verifies that both `run1` and `run2` match every own-property option present on
+ * `options` (prototype-pollution safe). When `requireCoreOptions` is true (used by
+ * `buildDeterminismVerificationReport`), `turret`, `seed`, and `mode` are always enforced;
+ * all other run options are enforced strictly when present as own defined properties.
+ */
+export function collectDeterminismExpectedOptionMismatches(
+  options: unknown,
+  run1: PlaytestRunReport,
+  run2: PlaytestRunReport,
+  config?: { readonly requireCoreOptions?: boolean },
+): readonly DeterminismMismatch[] {
+  const requireCoreOptions =
+    readOwnRecordValue(isPlainRecordObject(config) ? config : null, 'requireCoreOptions') === true;
+  const optRec = isPlainRecordObject(options) ? options : null;
+  const mismatches: DeterminismMismatch[] = [];
+
+  const r1Rec = isPlainRecordObject(run1) ? run1 : null;
+  const r2Rec = isPlainRecordObject(run2) ? run2 : null;
+  const g1Raw = readOwnRecordValue(r1Rec, 'gameplay');
+  const g2Raw = readOwnRecordValue(r2Rec, 'gameplay');
+  const g1Rec = isPlainRecordObject(g1Raw) ? g1Raw : null;
+  const g2Rec = isPlainRecordObject(g2Raw) ? g2Raw : null;
+  const e1Raw = readOwnRecordValue(r1Rec, 'environment');
+  const e2Raw = readOwnRecordValue(r2Rec, 'environment');
+  const e1Rec = isPlainRecordObject(e1Raw) ? e1Raw : null;
+  const e2Rec = isPlainRecordObject(e2Raw) ? e2Raw : null;
+  const p1Raw = readOwnRecordValue(r1Rec, 'performance');
+  const p2Raw = readOwnRecordValue(r2Rec, 'performance');
+  const p1Rec = isPlainRecordObject(p1Raw) ? p1Raw : null;
+  const p2Rec = isPlainRecordObject(p2Raw) ? p2Raw : null;
+  const vp1Raw = readOwnRecordValue(e1Rec, 'viewport');
+  const vp2Raw = readOwnRecordValue(e2Rec, 'viewport');
+  const vp1Rec = isPlainRecordObject(vp1Raw) ? vp1Raw : null;
+  const vp2Rec = isPlainRecordObject(vp2Raw) ? vp2Raw : null;
+
+  const optMode = readOwnRecordValue(optRec, 'mode');
+  const validOptMode = optMode === 'normal' || optMode === 'stress';
+
+  if (requireCoreOptions || hasOwnDefinedRecordValue(optRec, 'turret')) {
+    const optTurret = readOwnRecordValue(optRec, 'turret');
+    const validOptTurret = isSupportedPlaytestTurret(optTurret);
+    const r1Turret = readOwnRecordValue(g1Rec, 'turretId');
+    const r2Turret = readOwnRecordValue(g2Rec, 'turretId');
+    const r1TurretMatch = validOptTurret && r1Turret === optTurret;
+    const r2TurretMatch = validOptTurret && r2Turret === optTurret;
+    if (!validOptTurret || !r1TurretMatch || !r2TurretMatch) {
+      mismatches.push({
+        field: 'options.turret',
+        run1: r1TurretMatch
+          ? r1Turret
+          : `<expected-${formatDeterminismScalar(optTurret)}:${formatDeterminismScalar(r1Turret)}>`,
+        run2: r2TurretMatch
+          ? r2Turret
+          : `<expected-${formatDeterminismScalar(optTurret)}:${formatDeterminismScalar(r2Turret)}>`,
+      });
+    }
+  }
+
+  if (requireCoreOptions || hasOwnDefinedRecordValue(optRec, 'seed')) {
+    const optSeed = readOwnRecordValue(optRec, 'seed');
+    const validOptSeed = isUint32Seed(optSeed);
+    const r1ReqSeed = readOwnRecordValue(g1Rec, 'requestedSeed');
+    const r1Seed = readOwnRecordValue(g1Rec, 'seed');
+    const r2ReqSeed = readOwnRecordValue(g2Rec, 'requestedSeed');
+    const r2Seed = readOwnRecordValue(g2Rec, 'seed');
+    const r1SeedMatch = validOptSeed && r1ReqSeed === optSeed && r1Seed === optSeed;
+    const r2SeedMatch = validOptSeed && r2ReqSeed === optSeed && r2Seed === optSeed;
+    if (!validOptSeed || !r1SeedMatch || !r2SeedMatch) {
+      mismatches.push({
+        field: 'options.seed',
+        run1: r1SeedMatch
+          ? r1Seed
+          : `<expected-${formatDeterminismScalar(optSeed)}:requested=${formatDeterminismScalar(r1ReqSeed)},reported=${formatDeterminismScalar(r1Seed)}>`,
+        run2: r2SeedMatch
+          ? r2Seed
+          : `<expected-${formatDeterminismScalar(optSeed)}:requested=${formatDeterminismScalar(r2ReqSeed)},reported=${formatDeterminismScalar(r2Seed)}>`,
+      });
+    }
+  }
+
+  if (requireCoreOptions || hasOwnDefinedRecordValue(optRec, 'mode')) {
+    const r1Mode = readOwnRecordValue(r1Rec, 'mode');
+    const r2Mode = readOwnRecordValue(r2Rec, 'mode');
+    const r1ModeMatch = validOptMode && r1Mode === optMode;
+    const r2ModeMatch = validOptMode && r2Mode === optMode;
+    if (!validOptMode || !r1ModeMatch || !r2ModeMatch) {
+      mismatches.push({
+        field: 'options.mode',
+        run1: r1ModeMatch
+          ? r1Mode
+          : `<expected-${formatDeterminismScalar(optMode)}:${formatDeterminismScalar(r1Mode)}>`,
+        run2: r2ModeMatch
+          ? r2Mode
+          : `<expected-${formatDeterminismScalar(optMode)}:${formatDeterminismScalar(r2Mode)}>`,
+      });
+    }
+  }
+
+  if (hasOwnDefinedRecordValue(optRec, 'policy')) {
+    const optPolicy = readOwnRecordValue(optRec, 'policy');
+    const validOptPolicy = optPolicy === 'tactical' || optPolicy === 'dumb';
+    const expectedPolicyVersion = validOptPolicy ? getExpectedPolicyVersion(optPolicy) : null;
+    const checkRunPolicy = (
+      rRec: Record<string, unknown> | null,
+      gRec: Record<string, unknown> | null,
+      eRec: Record<string, unknown> | null,
+    ): { readonly match: boolean; readonly detail: unknown } => {
+      const rPolicy = readOwnRecordValue(rRec, 'policy');
+      const gPolicy = readOwnRecordValue(gRec, 'policy');
+      const ePolicy = readOwnRecordValue(eRec, 'policy');
+      const ePolicyVersion = readOwnRecordValue(eRec, 'policyVersion');
+      const match =
+        validOptPolicy &&
+        rPolicy === optPolicy &&
+        gPolicy === optPolicy &&
+        ePolicy === optPolicy &&
+        ePolicyVersion === expectedPolicyVersion;
+      return {
+        match,
+        detail: match
+          ? `${optPolicy}(${expectedPolicyVersion})`
+          : `<expected-${formatDeterminismScalar(optPolicy)}(${formatDeterminismScalar(expectedPolicyVersion)}):report=${formatDeterminismScalar(rPolicy)},gameplay=${formatDeterminismScalar(gPolicy)},env=${formatDeterminismScalar(ePolicy)},version=${formatDeterminismScalar(ePolicyVersion)}>`,
+      };
+    };
+    const r1P = checkRunPolicy(r1Rec, g1Rec, e1Rec);
+    const r2P = checkRunPolicy(r2Rec, g2Rec, e2Rec);
+    if (!validOptPolicy || !r1P.match || !r2P.match) {
+      mismatches.push({
+        field: 'options.policy',
+        run1: r1P.detail,
+        run2: r2P.detail,
+      });
+    }
+  }
+
+  if (hasOwnDefinedRecordValue(optRec, 'startTide')) {
+    const optStartTide = readOwnRecordValue(optRec, 'startTide');
+    const validOptStartTide =
+      (optStartTide === null ||
+        (typeof optStartTide === 'number' &&
+          Number.isInteger(optStartTide) &&
+          optStartTide >= 2 &&
+          optStartTide <= 20)) &&
+      !(validOptMode && optMode === 'stress' && optStartTide !== null);
+    const checkRunStartTide = (
+      gRec: Record<string, unknown> | null,
+      eRec: Record<string, unknown> | null,
+    ): { readonly match: boolean; readonly detail: unknown } => {
+      const hasOwnE = eRec !== null && Object.prototype.hasOwnProperty.call(eRec, 'startTide');
+      const hasOwnGReq =
+        gRec !== null && Object.prototype.hasOwnProperty.call(gRec, 'requestedStartTide');
+      const hasOwnG = gRec !== null && Object.prototype.hasOwnProperty.call(gRec, 'startTide');
+      const eSt = hasOwnE ? eRec['startTide'] : undefined;
+      const gReqSt = hasOwnGReq ? gRec['requestedStartTide'] : undefined;
+      const gSt = hasOwnG ? gRec['startTide'] : undefined;
+      const match =
+        validOptStartTide &&
+        hasOwnE &&
+        hasOwnGReq &&
+        hasOwnG &&
+        eSt === optStartTide &&
+        gReqSt === optStartTide &&
+        gSt === optStartTide;
+      return {
+        match,
+        detail: match
+          ? optStartTide
+          : `<expected-${formatDeterminismScalar(optStartTide)}:env=${formatDeterminismScalar(eSt)},requested=${formatDeterminismScalar(gReqSt)},reported=${formatDeterminismScalar(gSt)}>`,
+      };
+    };
+    const r1St = checkRunStartTide(g1Rec, e1Rec);
+    const r2St = checkRunStartTide(g2Rec, e2Rec);
+    if (!validOptStartTide || !r1St.match || !r2St.match) {
+      mismatches.push({
+        field: 'options.startTide',
+        run1: r1St.detail,
+        run2: r2St.detail,
+      });
+    }
+  }
+
+  if (hasOwnDefinedRecordValue(optRec, 'ticksPerFrame')) {
+    const optTpf = readOwnRecordValue(optRec, 'ticksPerFrame');
+    const validOptTpf =
+      typeof optTpf === 'number' && Number.isInteger(optTpf) && optTpf >= 1 && optTpf <= 3;
+    const r1Tpf = readOwnRecordValue(r1Rec, 'ticksPerFrame');
+    const r2Tpf = readOwnRecordValue(r2Rec, 'ticksPerFrame');
+    const r1Match = validOptTpf && r1Tpf === optTpf;
+    const r2Match = validOptTpf && r2Tpf === optTpf;
+    if (!validOptTpf || !r1Match || !r2Match) {
+      mismatches.push({
+        field: 'options.ticksPerFrame',
+        run1: r1Match
+          ? r1Tpf
+          : `<expected-${formatDeterminismScalar(optTpf)}:${formatDeterminismScalar(r1Tpf)}>`,
+        run2: r2Match
+          ? r2Tpf
+          : `<expected-${formatDeterminismScalar(optTpf)}:${formatDeterminismScalar(r2Tpf)}>`,
+      });
+    }
+  }
+
+  if (hasOwnDefinedRecordValue(optRec, 'noHitstop')) {
+    const optNoHitstop = readOwnRecordValue(optRec, 'noHitstop');
+    const validOptNoHitstop =
+      typeof optNoHitstop === 'boolean' &&
+      !(validOptMode && optMode === 'normal' && optNoHitstop === true);
+    const r1Nh = readOwnRecordValue(r1Rec, 'noHitstop');
+    const r2Nh = readOwnRecordValue(r2Rec, 'noHitstop');
+    const r1Match = validOptNoHitstop && r1Nh === optNoHitstop;
+    const r2Match = validOptNoHitstop && r2Nh === optNoHitstop;
+    if (!validOptNoHitstop || !r1Match || !r2Match) {
+      mismatches.push({
+        field: 'options.noHitstop',
+        run1: r1Match
+          ? r1Nh
+          : `<expected-${formatDeterminismScalar(optNoHitstop)}:${formatDeterminismScalar(r1Nh)}>`,
+        run2: r2Match
+          ? r2Nh
+          : `<expected-${formatDeterminismScalar(optNoHitstop)}:${formatDeterminismScalar(r2Nh)}>`,
+      });
+    }
+  }
+
+  if (hasOwnDefinedRecordValue(optRec, 'unlockAllCards')) {
+    const optUnlock = readOwnRecordValue(optRec, 'unlockAllCards');
+    const validOptUnlock = typeof optUnlock === 'boolean';
+    const r1Unlock = readOwnRecordValue(e1Rec, 'unlockAllCards');
+    const r2Unlock = readOwnRecordValue(e2Rec, 'unlockAllCards');
+    const r1Match = validOptUnlock && r1Unlock === optUnlock;
+    const r2Match = validOptUnlock && r2Unlock === optUnlock;
+    if (!validOptUnlock || !r1Match || !r2Match) {
+      mismatches.push({
+        field: 'options.unlockAllCards',
+        run1: r1Match
+          ? r1Unlock
+          : `<expected-${formatDeterminismScalar(optUnlock)}:${formatDeterminismScalar(r1Unlock)}>`,
+        run2: r2Match
+          ? r2Unlock
+          : `<expected-${formatDeterminismScalar(optUnlock)}:${formatDeterminismScalar(r2Unlock)}>`,
+      });
+    }
+  }
+
+  if (hasOwnDefinedRecordValue(optRec, 'pace')) {
+    const optPace = readOwnRecordValue(optRec, 'pace');
+    const validOptPace = optPace === 'fast' || optPace === 'uncapped' || optPace === 'vsync';
+    const r1Pace = readOwnRecordValue(e1Rec, 'pace');
+    const r2Pace = readOwnRecordValue(e2Rec, 'pace');
+    const r1Match = validOptPace && r1Pace === optPace;
+    const r2Match = validOptPace && r2Pace === optPace;
+    if (!validOptPace || !r1Match || !r2Match) {
+      mismatches.push({
+        field: 'options.pace',
+        run1: r1Match
+          ? r1Pace
+          : `<expected-${formatDeterminismScalar(optPace)}:${formatDeterminismScalar(r1Pace)}>`,
+        run2: r2Match
+          ? r2Pace
+          : `<expected-${formatDeterminismScalar(optPace)}:${formatDeterminismScalar(r2Pace)}>`,
+      });
+    }
+  }
+
+  if (hasOwnDefinedRecordValue(optRec, 'mobile')) {
+    const optMobile = readOwnRecordValue(optRec, 'mobile');
+    const validOptMobile = typeof optMobile === 'boolean';
+    const readOwnViewportMobile = (
+      vpRec: Record<string, unknown> | null,
+    ): { readonly valid: boolean; readonly value: boolean; readonly raw: unknown } => {
+      if (vpRec === null) {
+        return { valid: false, value: false, raw: undefined };
+      }
+      if (!Object.prototype.hasOwnProperty.call(vpRec, 'mobile')) {
+        return { valid: true, value: false, raw: undefined };
+      }
+      const raw = vpRec['mobile'];
+      if (raw === undefined) {
+        return { valid: true, value: false, raw: undefined };
+      }
+      if (typeof raw === 'boolean') {
+        return { valid: true, value: raw, raw };
+      }
+      return { valid: false, value: false, raw };
+    };
+    const m1 = readOwnViewportMobile(vp1Rec);
+    const m2 = readOwnViewportMobile(vp2Rec);
+    const r1Match = validOptMobile && m1.valid && m1.value === optMobile;
+    const r2Match = validOptMobile && m2.valid && m2.value === optMobile;
+    if (!validOptMobile || !r1Match || !r2Match) {
+      mismatches.push({
+        field: 'options.mobile',
+        run1: r1Match
+          ? m1.value
+          : `<expected-${formatDeterminismScalar(optMobile)}:${m1.valid ? String(m1.value) : formatDeterminismScalar(m1.raw)}>`,
+        run2: r2Match
+          ? m2.value
+          : `<expected-${formatDeterminismScalar(optMobile)}:${m2.valid ? String(m2.value) : formatDeterminismScalar(m2.raw)}>`,
+      });
+    }
+  }
+
+  if (hasOwnDefinedRecordValue(optRec, 'viewportWidth')) {
+    const optWidth = readOwnRecordValue(optRec, 'viewportWidth');
+    const validOptWidth =
+      typeof optWidth === 'number' &&
+      Number.isInteger(optWidth) &&
+      optWidth >= 320 &&
+      optWidth <= 7680;
+    const r1Width = readOwnRecordValue(vp1Rec, 'width');
+    const r2Width = readOwnRecordValue(vp2Rec, 'width');
+    const r1Match = validOptWidth && vp1Rec !== null && r1Width === optWidth;
+    const r2Match = validOptWidth && vp2Rec !== null && r2Width === optWidth;
+    if (!validOptWidth || !r1Match || !r2Match) {
+      mismatches.push({
+        field: 'options.viewportWidth',
+        run1: r1Match
+          ? r1Width
+          : `<expected-${formatDeterminismScalar(optWidth)}:${formatDeterminismScalar(r1Width)}>`,
+        run2: r2Match
+          ? r2Width
+          : `<expected-${formatDeterminismScalar(optWidth)}:${formatDeterminismScalar(r2Width)}>`,
+      });
+    }
+  }
+
+  if (hasOwnDefinedRecordValue(optRec, 'viewportHeight')) {
+    const optHeight = readOwnRecordValue(optRec, 'viewportHeight');
+    const validOptHeight =
+      typeof optHeight === 'number' &&
+      Number.isInteger(optHeight) &&
+      optHeight >= 240 &&
+      optHeight <= 4320;
+    const r1Height = readOwnRecordValue(vp1Rec, 'height');
+    const r2Height = readOwnRecordValue(vp2Rec, 'height');
+    const r1Match = validOptHeight && vp1Rec !== null && r1Height === optHeight;
+    const r2Match = validOptHeight && vp2Rec !== null && r2Height === optHeight;
+    if (!validOptHeight || !r1Match || !r2Match) {
+      mismatches.push({
+        field: 'options.viewportHeight',
+        run1: r1Match
+          ? r1Height
+          : `<expected-${formatDeterminismScalar(optHeight)}:${formatDeterminismScalar(r1Height)}>`,
+        run2: r2Match
+          ? r2Height
+          : `<expected-${formatDeterminismScalar(optHeight)}:${formatDeterminismScalar(r2Height)}>`,
+      });
+    }
+  }
+
+  if (hasOwnDefinedRecordValue(optRec, 'dpr')) {
+    const optDpr = readOwnRecordValue(optRec, 'dpr');
+    const validOptDpr =
+      typeof optDpr === 'number' && Number.isFinite(optDpr) && optDpr >= 0.5 && optDpr <= 4;
+    const r1Dpr = readOwnRecordValue(vp1Rec, 'dpr');
+    const r2Dpr = readOwnRecordValue(vp2Rec, 'dpr');
+    const r1Match =
+      validOptDpr && vp1Rec !== null && typeof r1Dpr === 'number' && Number.isFinite(r1Dpr) && r1Dpr === optDpr;
+    const r2Match =
+      validOptDpr && vp2Rec !== null && typeof r2Dpr === 'number' && Number.isFinite(r2Dpr) && r2Dpr === optDpr;
+    if (!validOptDpr || !r1Match || !r2Match) {
+      mismatches.push({
+        field: 'options.dpr',
+        run1: r1Match
+          ? r1Dpr
+          : `<expected-${formatDeterminismScalar(optDpr)}:${formatDeterminismScalar(r1Dpr)}>`,
+        run2: r2Match
+          ? r2Dpr
+          : `<expected-${formatDeterminismScalar(optDpr)}:${formatDeterminismScalar(r2Dpr)}>`,
+      });
+    }
+  }
+
+  if (hasOwnDefinedRecordValue(optRec, 'warmupFrames')) {
+    const optWarmup = readOwnRecordValue(optRec, 'warmupFrames');
+    const validOptWarmup =
+      typeof optWarmup === 'number' && Number.isSafeInteger(optWarmup) && optWarmup >= 0;
+    const g1Warmup = readOwnRecordValue(g1Rec, 'warmupFrames');
+    const p1Warmup = readOwnRecordValue(p1Rec, 'warmupFrames');
+    const g2Warmup = readOwnRecordValue(g2Rec, 'warmupFrames');
+    const p2Warmup = readOwnRecordValue(p2Rec, 'warmupFrames');
+    const r1Match = validOptWarmup && g1Warmup === optWarmup && p1Warmup === optWarmup;
+    const r2Match = validOptWarmup && g2Warmup === optWarmup && p2Warmup === optWarmup;
+    if (!validOptWarmup || !r1Match || !r2Match) {
+      mismatches.push({
+        field: 'options.warmupFrames',
+        run1: r1Match
+          ? g1Warmup
+          : `<expected-${formatDeterminismScalar(optWarmup)}:gameplay=${formatDeterminismScalar(g1Warmup)},performance=${formatDeterminismScalar(p1Warmup)}>`,
+        run2: r2Match
+          ? g2Warmup
+          : `<expected-${formatDeterminismScalar(optWarmup)}:gameplay=${formatDeterminismScalar(g2Warmup)},performance=${formatDeterminismScalar(p2Warmup)}>`,
+      });
+    }
+  }
+
+  if (hasOwnDefinedRecordValue(optRec, 'maxFrames')) {
+    const optMaxFrames = readOwnRecordValue(optRec, 'maxFrames');
+    const validOptMaxFrames =
+      typeof optMaxFrames === 'number' &&
+      Number.isSafeInteger(optMaxFrames) &&
+      optMaxFrames > 0;
+    const checkRunMaxFrames = (
+      gRec: Record<string, unknown> | null,
+      pRec: Record<string, unknown> | null,
+    ): { readonly match: boolean; readonly detail: unknown } => {
+      const outcome = readOwnRecordValue(gRec, 'outcome');
+      const gMeasured = readOwnRecordValue(gRec, 'measuredFrames');
+      const pMeasured = readOwnRecordValue(pRec, 'measuredFrames');
+      const validMeasured =
+        typeof gMeasured === 'number' &&
+        Number.isSafeInteger(gMeasured) &&
+        gMeasured >= 0 &&
+        pMeasured === gMeasured;
+      const match =
+        validOptMaxFrames &&
+        validMeasured &&
+        (outcome === 'timeout' || outcome === 'stress_complete'
+          ? gMeasured === optMaxFrames
+          : outcome === 'victory' || outcome === 'defeat'
+            ? gMeasured <= optMaxFrames
+            : false);
+      return {
+        match,
+        detail: match
+          ? gMeasured
+          : `<expected-maxFrames=${formatDeterminismScalar(optMaxFrames)}:outcome=${formatDeterminismScalar(outcome)},gameplay=${formatDeterminismScalar(gMeasured)},performance=${formatDeterminismScalar(pMeasured)}>`,
+      };
+    };
+    const r1Mf = checkRunMaxFrames(g1Rec, p1Rec);
+    const r2Mf = checkRunMaxFrames(g2Rec, p2Rec);
+    if (!validOptMaxFrames || !r1Mf.match || !r2Mf.match) {
+      mismatches.push({
+        field: 'options.maxFrames',
+        run1: r1Mf.detail,
+        run2: r2Mf.detail,
+      });
+    }
+  }
+
+  const hasOptScreenshotsEnabled = hasOwnDefinedRecordValue(optRec, 'screenshotsEnabled');
+  const hasOptScreenshotDir = hasOwnDefinedRecordValue(optRec, 'screenshotDir');
+  if (hasOptScreenshotsEnabled || hasOptScreenshotDir) {
+    const rawOptSe = readOwnRecordValue(optRec, 'screenshotsEnabled');
+    const rawOptSd = readOwnRecordValue(optRec, 'screenshotDir');
+    const validSe = !hasOptScreenshotsEnabled || typeof rawOptSe === 'boolean';
+    const validSd = !hasOptScreenshotDir || typeof rawOptSd === 'string';
+    const derivedFromDir = typeof rawOptSd === 'string' && rawOptSd.trim().length > 0;
+    const consistentBoth =
+      !hasOptScreenshotsEnabled || !hasOptScreenshotDir || rawOptSe === derivedFromDir;
+    const validExpectedSe = validSe && validSd && consistentBoth;
+    const expectedSe = hasOptScreenshotsEnabled ? rawOptSe : derivedFromDir;
+    const r1Se = readOwnRecordValue(e1Rec, 'screenshotsEnabled');
+    const r2Se = readOwnRecordValue(e2Rec, 'screenshotsEnabled');
+    const r1Match = validExpectedSe && r1Se === expectedSe;
+    const r2Match = validExpectedSe && r2Se === expectedSe;
+    if (!validExpectedSe || !r1Match || !r2Match) {
+      mismatches.push({
+        field: 'options.screenshotsEnabled',
+        run1: r1Match
+          ? r1Se
+          : `<expected-${validExpectedSe ? formatDeterminismScalar(expectedSe) : 'invalid'}:${formatDeterminismScalar(r1Se)}>`,
+        run2: r2Match
+          ? r2Se
+          : `<expected-${validExpectedSe ? formatDeterminismScalar(expectedSe) : 'invalid'}:${formatDeterminismScalar(r2Se)}>`,
+      });
+    }
+  }
+
+  return mismatches;
+}
+
+/**
+ * [R83-2 / R85-2 / R98-3 / R102-6] Builds a DeterminismVerificationReport combining `compareDeterminism`
+ * with single-run core provenance/HP/simActive/throttle/timerResolutionMs checks, observed combat execution
+ * (`combatFrames > 0 && finalTick > 0` even with `allowNormalTimeout: true`), and full requested option
+ * parity so paired invalid, zero-combat, timed-out (unless own `allowNormalTimeout: true`), or drifted runs
+ * never report `verified: true`.
  */
 export function buildDeterminismVerificationReport(
-  options: Pick<PlaytestRunOptions, 'turret' | 'seed' | 'mode'> & {
-    readonly allowNormalTimeout?: boolean;
-  },
+  options: BuildDeterminismVerificationOptions,
   run1: PlaytestRunReport,
   run2: PlaytestRunReport,
 ): DeterminismVerificationReport {
-  const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
-    v !== null && v !== undefined && typeof v === 'object' && !Array.isArray(v);
-  const readOwnProp = (obj: Record<string, unknown> | null, key: string): unknown =>
-    obj !== null && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
-  const formatScalar = (v: unknown): string => {
-    if (v === null) return 'null';
-    if (v === undefined) return 'undefined';
-    if (
-      typeof v === 'string' ||
-      typeof v === 'number' ||
-      typeof v === 'boolean' ||
-      typeof v === 'bigint'
-    ) {
-      return String(v);
-    }
-    if (typeof v === 'symbol') return v.toString();
-    return Array.isArray(v) ? '[array]' : `[${typeof v}]`;
-  };
-
-  const optRec = isPlainRecord(options) ? options : null;
-  const allowNormalTimeout = readOwnProp(optRec, 'allowNormalTimeout') === true;
+  const optRec = isPlainRecordObject(options) ? options : null;
+  const allowNormalTimeout = readOwnRecordValue(optRec, 'allowNormalTimeout') === true;
 
   const mismatches: DeterminismMismatch[] = [...compareDeterminism(run1, run2)];
   const collectSingleRunValidityIssues = (
@@ -2457,18 +3066,19 @@ export function buildDeterminismVerificationReport(
         enforcePerfByTideSum: true,
       }),
     );
+    pushUnique(validateDeterminismObservedCombatExecution(rep, label));
     pushUnique(validateOutcomeHpBounds(rep, label, { enforceDefeatZeroHp: true }));
     pushUnique(validateSimActiveCombatFrameWorkMs(rep, label));
     pushUnique(validateThrottleAndRedlineConsistency(rep, label));
-    const repRec = isPlainRecord(rep) ? rep : null;
-    const rawEnv = readOwnProp(repRec, 'environment');
-    const envRec = isPlainRecord(rawEnv) ? rawEnv : null;
+    const repRec = isPlainRecordObject(rep) ? rep : null;
+    const rawEnv = readOwnRecordValue(repRec, 'environment');
+    const envRec = isPlainRecordObject(rawEnv) ? rawEnv : null;
     if (envRec !== null) {
-      const ownCoi = readOwnProp(envRec, 'crossOriginIsolated');
-      const ownTimerRes = readOwnProp(envRec, 'timerResolutionMs');
+      const ownCoi = readOwnRecordValue(envRec, 'crossOriginIsolated');
+      const ownTimerRes = readOwnRecordValue(envRec, 'timerResolutionMs');
       if (!isValidTimerResolutionMs(ownCoi, ownTimerRes)) {
         pushUnique([
-          `${label}: environment.timerResolutionMs=${formatScalar(ownTimerRes)} invalid for crossOriginIsolated=${formatScalar(ownCoi)}`,
+          `${label}: environment.timerResolutionMs=${formatDeterminismScalar(ownTimerRes)} invalid for crossOriginIsolated=${formatDeterminismScalar(ownCoi)}`,
         ]);
       }
     }
@@ -2483,69 +3093,18 @@ export function buildDeterminismVerificationReport(
     mismatches.push({ field: 'run2.provenance', run1: null, run2: run2Issues });
   }
 
-  const optTurret = readOwnProp(optRec, 'turret');
-  const optSeed = readOwnProp(optRec, 'seed');
-  const optMode = readOwnProp(optRec, 'mode');
+  mismatches.push(
+    ...collectDeterminismExpectedOptionMismatches(options, run1, run2, {
+      requireCoreOptions: true,
+    }),
+  );
+
+  const optTurret = readOwnRecordValue(optRec, 'turret');
+  const optSeed = readOwnRecordValue(optRec, 'seed');
+  const optMode = readOwnRecordValue(optRec, 'mode');
   const validOptTurret = isSupportedPlaytestTurret(optTurret);
   const validOptSeed = isUint32Seed(optSeed);
   const validOptMode = optMode === 'normal' || optMode === 'stress';
-
-  const r1Rec = isPlainRecord(run1) ? run1 : null;
-  const r2Rec = isPlainRecord(run2) ? run2 : null;
-  const g1Raw = readOwnProp(r1Rec, 'gameplay');
-  const g2Raw = readOwnProp(r2Rec, 'gameplay');
-  const g1Rec = isPlainRecord(g1Raw) ? g1Raw : null;
-  const g2Rec = isPlainRecord(g2Raw) ? g2Raw : null;
-
-  const r1Turret = readOwnProp(g1Rec, 'turretId');
-  const r2Turret = readOwnProp(g2Rec, 'turretId');
-  const r1TurretMatch = validOptTurret && r1Turret === optTurret;
-  const r2TurretMatch = validOptTurret && r2Turret === optTurret;
-  if (!validOptTurret || !r1TurretMatch || !r2TurretMatch) {
-    mismatches.push({
-      field: 'options.turret',
-      run1: r1TurretMatch
-        ? r1Turret
-        : `<expected-${formatScalar(optTurret)}:${formatScalar(r1Turret)}>`,
-      run2: r2TurretMatch
-        ? r2Turret
-        : `<expected-${formatScalar(optTurret)}:${formatScalar(r2Turret)}>`,
-    });
-  }
-
-  const r1ReqSeed = readOwnProp(g1Rec, 'requestedSeed');
-  const r1Seed = readOwnProp(g1Rec, 'seed');
-  const r2ReqSeed = readOwnProp(g2Rec, 'requestedSeed');
-  const r2Seed = readOwnProp(g2Rec, 'seed');
-  const r1SeedMatch = validOptSeed && r1ReqSeed === optSeed && r1Seed === optSeed;
-  const r2SeedMatch = validOptSeed && r2ReqSeed === optSeed && r2Seed === optSeed;
-  if (!validOptSeed || !r1SeedMatch || !r2SeedMatch) {
-    mismatches.push({
-      field: 'options.seed',
-      run1: r1SeedMatch
-        ? r1Seed
-        : `<expected-${formatScalar(optSeed)}:requested=${formatScalar(r1ReqSeed)},reported=${formatScalar(r1Seed)}>`,
-      run2: r2SeedMatch
-        ? r2Seed
-        : `<expected-${formatScalar(optSeed)}:requested=${formatScalar(r2ReqSeed)},reported=${formatScalar(r2Seed)}>`,
-    });
-  }
-
-  const r1Mode = readOwnProp(r1Rec, 'mode');
-  const r2Mode = readOwnProp(r2Rec, 'mode');
-  const r1ModeMatch = validOptMode && r1Mode === optMode;
-  const r2ModeMatch = validOptMode && r2Mode === optMode;
-  if (!validOptMode || !r1ModeMatch || !r2ModeMatch) {
-    mismatches.push({
-      field: 'options.mode',
-      run1: r1ModeMatch
-        ? r1Mode
-        : `<expected-${formatScalar(optMode)}:${formatScalar(r1Mode)}>`,
-      run2: r2ModeMatch
-        ? r2Mode
-        : `<expected-${formatScalar(optMode)}:${formatScalar(r2Mode)}>`,
-    });
-  }
 
   return {
     schemaVersion: 1,
@@ -2567,14 +3126,13 @@ export function buildDeterminismVerificationReport(
 export async function runDeterminismVerification(
   partialOptions: Partial<PlaytestRunOptions> & { readonly allowNormalTimeout?: boolean } = {},
 ): Promise<DeterminismVerificationReport> {
-  const options = normalizeRunOptions(partialOptions);
+  const safePartialOptions: Partial<PlaytestRunOptions> = isPlainRecordObject(partialOptions)
+    ? (Object.assign(Object.create(null) as Record<string, unknown>, partialOptions) as Partial<PlaytestRunOptions>)
+    : (Object.create(null) as Partial<PlaytestRunOptions>);
+  const options = normalizeRunOptions(safePartialOptions);
   const allowNormalTimeout =
-    partialOptions !== null &&
-    partialOptions !== undefined &&
-    typeof partialOptions === 'object' &&
-    !Array.isArray(partialOptions) &&
-    Object.prototype.hasOwnProperty.call(partialOptions, 'allowNormalTimeout') &&
-    partialOptions.allowNormalTimeout === true;
+    isPlainRecordObject(partialOptions) &&
+    readOwnRecordValue(partialOptions, 'allowNormalTimeout') === true;
   const projectRoot = getProjectRoot();
   let vite: ViteServerHandle | null = null;
   const abortController = new AbortController();
@@ -2611,7 +3169,17 @@ export async function runDeterminismVerification(
       projectRoot,
       abortController.signal,
     );
-    return buildDeterminismVerificationReport({ ...options, allowNormalTimeout }, run1, run2);
+    return buildDeterminismVerificationReport(
+      {
+        ...resolveEffectiveDeterminismExpectedOptions(options),
+        turret: options.turret,
+        seed: options.seed,
+        mode: options.mode,
+        allowNormalTimeout,
+      },
+      run1,
+      run2,
+    );
   } finally {
     process.off('SIGINT', onSigInt);
     process.off('SIGTERM', onSigTerm);

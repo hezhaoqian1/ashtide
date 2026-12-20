@@ -409,7 +409,7 @@ function makeSampleRunReport(overrides?: {
     upgradesPicked: [],
     appliedUpgrades: [],
     preAppliedUpgrades: [],
-    seenAshlingKinds: {},
+    seenAshlingKinds: defaultOutcome === 'defeat' ? { 'ash-dragger': 4 } : {},
     offeredCardIds: {},
     unrecognizedAshlingKinds: [],
     unrecognizedOfferedCardIds: [],

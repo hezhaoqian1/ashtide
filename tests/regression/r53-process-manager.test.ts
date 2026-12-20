@@ -23,6 +23,7 @@ import {
   probeAshtideHttp,
   sanitizeTimeoutMs,
   waitForPortClosed,
+  type EnsureViteServerOptions,
   type HeadlessChromeHandle,
   type ViteServerHandle,
 } from '../../tools/playtest/process-manager.ts';
@@ -11327,14 +11328,207 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   }, 15_000);
 
-  it('[R102-4] ensureViteServer flushes streaming TextDecoder and drains stdio after early exit', async () => {
+  it('[R102-4][R103-3] ensureViteServer flushes streaming TextDecoder and drains stdio after early exit (DI race + stuck-pipe cap + real child)', async () => {
+    interface FakeReadableStream {
+      readableEnded: boolean;
+      destroyed: boolean;
+      on(event: 'data', listener: (chunk: string | Uint8Array) => void): FakeReadableStream;
+      once(event: 'end' | 'close', listener: () => void): FakeReadableStream;
+      off(event: 'end' | 'close', listener: () => void): FakeReadableStream;
+      emitData(chunk: string | Uint8Array): void;
+      emitEnd(): void;
+      emitClose(): void;
+    }
+
+    const createFakeReadableStream = (): FakeReadableStream => {
+      const dataListeners = new Set<(chunk: string | Uint8Array) => void>();
+      const endListeners = new Set<() => void>();
+      const closeListeners = new Set<() => void>();
+      const stream: FakeReadableStream = {
+        readableEnded: false,
+        destroyed: false,
+        on(event, listener) {
+          if (event === 'data') {
+            dataListeners.add(listener);
+          }
+          return stream;
+        },
+        once(event, listener) {
+          if (event === 'end') {
+            endListeners.add(listener);
+          } else {
+            closeListeners.add(listener);
+          }
+          return stream;
+        },
+        off(event, listener) {
+          if (event === 'end') {
+            endListeners.delete(listener);
+          } else {
+            closeListeners.delete(listener);
+          }
+          return stream;
+        },
+        emitData(chunk) {
+          for (const listener of [...dataListeners]) {
+            listener(chunk);
+          }
+        },
+        emitEnd() {
+          stream.readableEnded = true;
+          const snapshot = [...endListeners];
+          endListeners.clear();
+          for (const listener of snapshot) {
+            listener();
+          }
+        },
+        emitClose() {
+          stream.destroyed = true;
+          const snapshot = [...closeListeners];
+          closeListeners.clear();
+          for (const listener of snapshot) {
+            listener();
+          }
+        },
+      };
+      return stream;
+    };
+
+    interface FakeViteChildProcess extends nodeChildProcess.ChildProcess {
+      readonly fakeStdout: FakeReadableStream;
+      readonly fakeStderr: FakeReadableStream;
+      emitExit(code: number | null, signal: string | null): void;
+      emitClose(code: number | null, signal: string | null): void;
+    }
+
+    const createFakeViteChild = (
+      onExitListenerAttached: (child: FakeViteChildProcess) => void,
+    ): FakeViteChildProcess => {
+      const fakeStdout = createFakeReadableStream();
+      const fakeStderr = createFakeReadableStream();
+      const exitListeners = new Set<(code: number | null, signal: string | null) => void>();
+      const errorListeners = new Set<(err: Error) => void>();
+      const closeListeners = new Set<(code: number | null, signal: string | null) => void>();
+      const closeWrapperByOriginal = new Map<
+        (code: number | null, signal: string | null) => void,
+        (code: number | null, signal: string | null) => void
+      >();
+      let currentExitCode: number | null = null;
+      let killed = false;
+      const child: FakeViteChildProcess = {
+        get pid() {
+          return undefined;
+        },
+        get exitCode() {
+          return currentExitCode;
+        },
+        get killed() {
+          return killed;
+        },
+        stdout: fakeStdout,
+        stderr: fakeStderr,
+        fakeStdout,
+        fakeStderr,
+        kill() {
+          killed = true;
+          return true;
+        },
+        on(
+          event: 'exit' | 'error' | 'close',
+          listener:
+            | ((code: number | null, signal: string | null) => void)
+            | ((err: Error) => void),
+        ) {
+          if (event === 'exit') {
+            exitListeners.add(listener as (code: number | null, signal: string | null) => void);
+          } else if (event === 'close') {
+            closeListeners.add(listener as (code: number | null, signal: string | null) => void);
+          } else {
+            errorListeners.add(listener as (err: Error) => void);
+          }
+          return child;
+        },
+        once(
+          event: 'exit' | 'error' | 'close',
+          listener:
+            | ((code: number | null, signal: string | null) => void)
+            | ((err: Error) => void),
+        ) {
+          if (event === 'exit') {
+            const fn = listener as (code: number | null, signal: string | null) => void;
+            const wrapped = (code: number | null, signal: string | null): void => {
+              exitListeners.delete(wrapped);
+              fn(code, signal);
+            };
+            exitListeners.add(wrapped);
+            onExitListenerAttached(child);
+          } else if (event === 'close') {
+            const fn = listener as (code: number | null, signal: string | null) => void;
+            const wrapped = (code: number | null, signal: string | null): void => {
+              closeListeners.delete(wrapped);
+              closeWrapperByOriginal.delete(fn);
+              fn(code, signal);
+            };
+            closeListeners.add(wrapped);
+            closeWrapperByOriginal.set(fn, wrapped);
+          } else {
+            const fn = listener as (err: Error) => void;
+            const wrapped = (err: Error): void => {
+              errorListeners.delete(wrapped);
+              fn(err);
+            };
+            errorListeners.add(wrapped);
+          }
+          return child;
+        },
+        off(
+          event: 'exit' | 'error' | 'close',
+          listener:
+            | ((code: number | null, signal: string | null) => void)
+            | ((err: Error) => void),
+        ) {
+          if (event === 'close') {
+            const fn = listener as (code: number | null, signal: string | null) => void;
+            const wrapped = closeWrapperByOriginal.get(fn);
+            if (wrapped !== undefined) {
+              closeListeners.delete(wrapped);
+              closeWrapperByOriginal.delete(fn);
+            }
+            closeListeners.delete(fn);
+          } else if (event === 'exit') {
+            exitListeners.delete(listener as (code: number | null, signal: string | null) => void);
+          } else {
+            errorListeners.delete(listener as (err: Error) => void);
+          }
+          return child;
+        },
+        emitExit(code: number | null, signal: string | null): void {
+          currentExitCode = code;
+          for (const listener of [...exitListeners]) {
+            listener(code, signal);
+          }
+        },
+        emitClose(code: number | null, signal: string | null): void {
+          for (const listener of [...closeListeners]) {
+            listener(code, signal);
+          }
+        },
+      } as unknown as FakeViteChildProcess;
+      return child;
+    };
+
+    const flushMicrotasks = async (ticks = 16): Promise<void> => {
+      for (let i = 0; i < ticks; i += 1) {
+        await Promise.resolve();
+      }
+    };
+
     // 1. Real fast-exiting child with truncated trailing UTF-8 bytes: without final
     //    TextDecoder.decode() flush, the incomplete multi-byte tail is silently dropped instead
     //    of being flushed as U+FFFD.
     let truncatedFakeRoot: string | null = null;
     let splitFakeRoot: string | null = null;
-    let raceFakeRoot: string | null = null;
-    let delayedChunkTimer: ReturnType<typeof setTimeout> | null = null;
+    let diFakeRoot: string | null = null;
     try {
       truncatedFakeRoot = createFakeViteProjectRoot(
         [
@@ -11356,101 +11550,144 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(truncatedMsg).toContain('vite-truncated-tail:\uFFFD');
       expect(truncatedMsg).not.toContain('\uFFFD\uFFFD');
 
-      // 2. Deterministic exit-before-stderr-drain race on ensureViteServer: spawn a child whose
-      //    stdio stays open momentarily (via a live timer) while we fire synthetic 'exit' right
-      //    after chunk 1 (first 2 bytes of '灰'), then deliver chunk 2 (remaining byte + trailing
-      //    text) + 'end'/'close' 20ms later and kill the child. Because the child has not closed
-      //    stderr yet, ensureViteServer MUST await bounded stderr drain instead of throwing on
-      //    the first poll after 'exit'.
-      const expectedRaceMarker = '灰潮-Vite-STDERR-DRAIN-RACE-OK';
-      const raceBytes = new TextEncoder().encode(`${expectedRaceMarker}\n`);
-      const raceChunk1 = raceBytes.subarray(0, 2);
-      const raceChunk2 = raceBytes.subarray(2);
+      // 2. [R103-3] Deterministic exit-before-stdio-drain race on ensureViteServer via spawnProcess
+      //    DI (zero real child process, zero wall-clock timer race): emit the first 2 bytes of
+      //    3-byte UTF-8 '灰' (0xE7 0x81) on both stderr and stdout, then emit 'exit' synchronously
+      //    while stdio pipes stay open. Verify ensureViteServer remains suspended inside
+      //    awaitBoundedDrain() across microtasks until BOTH stderr and stdout drain, then
+      //    reassembles both multi-byte markers intact with zero U+FFFD corruption.
+      const expectedRaceStderrMarker = '灰潮-Vite-STDERR-DRAIN-RACE-OK';
+      const raceStderrBytes = new TextEncoder().encode(`${expectedRaceStderrMarker}\n`);
+      const raceStderrChunk1 = raceStderrBytes.subarray(0, 2);
+      const raceStderrChunk2 = raceStderrBytes.subarray(2);
 
-      interface SpyableStreamLike {
-        emit(event: string | symbol, ...args: unknown[]): boolean;
-      }
-      interface SpyableChildLike extends ChildProcessRuntime {
-        readonly stderr?: SpyableStreamLike | null;
-        readonly stdout?: SpyableStreamLike | null;
-      }
+      const expectedRaceStdoutMarker = '灰潮-Vite-STDOUT-DRAIN-RACE-OK';
+      const raceStdoutBytes = new TextEncoder().encode(`${expectedRaceStdoutMarker}\n`);
+      const raceStdoutChunk1 = raceStdoutBytes.subarray(0, 2);
+      const raceStdoutChunk2 = raceStdoutBytes.subarray(2);
 
-      raceFakeRoot = createFakeViteProjectRoot(
-        [
-          "const fs = require('node:fs');",
-          "const path = require('node:path');",
-          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
-          "process.stdout.write('ready-marker\\n');",
-          'setTimeout(() => {}, 30000);',
-        ].join('\n'),
+      diFakeRoot = createFakeViteProjectRoot('process.exit(99);\n');
+
+      let raceChild: FakeViteChildProcess | null = null;
+      let raceSpawnCount = 0;
+      let raceError: unknown = null;
+      let raceSettled = false;
+      const raceTimeoutSignal = AbortSignal.timeout(8_500);
+      const raceOptions: EnsureViteServerOptions = {
+        spawnProcess: () => {
+          raceSpawnCount += 1;
+          return createFakeViteChild((child) => {
+            raceChild = child;
+            child.fakeStderr.emitData(raceStderrChunk1);
+            child.fakeStdout.emitData(raceStdoutChunk1);
+            child.emitExit(1, null);
+          });
+        },
+      };
+
+      const racePromise = ensureViteServer(diFakeRoot, 0, raceTimeoutSignal, raceOptions);
+      const raceCompletion = racePromise.then(
+        () => {
+          raceSettled = true;
+        },
+        (err: unknown) => {
+          raceError = err;
+          raceSettled = true;
+        },
       );
 
-      const childProcessProto = getChildProcessPrototype();
-      const origChildEmit = childProcessProto.emit;
-      let interceptedRaceChild = false;
-      let raceChildPid: number | null = null;
-      let raceTargetChild: SpyableChildLike | null = null;
-      const raceEmitSpy = vi.spyOn(childProcessProto, 'emit').mockImplementation(function (
-        this: SpyableChildLike,
-        event: string | symbol,
-        ...args: unknown[]
-      ) {
-        if (event === 'spawn' && !interceptedRaceChild && this.stderr && this.stdout) {
-          interceptedRaceChild = true;
-          raceTargetChild = this;
-          if (typeof this.pid === 'number') {
-            raceChildPid = this.pid;
-          }
-          const spawnResult = origChildEmit.call(this, event, ...args);
-          const stderrStream = this.stderr;
-          const stdoutStream = this.stdout;
-          // Emit 'exit' synchronously right before ensureViteServer's next 150ms poll, and deliver
-          // chunk 2 + 'end'/'close' ~180ms later (i.e. AFTER the poll wakes on exited=true, yet
-          // well within the 250ms bounded stdio drain window).
-          stderrStream.emit('data', raceChunk1);
-          origChildEmit.call(this, 'exit', 1, null);
-          delayedChunkTimer = setTimeout(() => {
-            stderrStream.emit('data', raceChunk2);
-            stderrStream.emit('end');
-            stderrStream.emit('close');
-            stdoutStream.emit('end');
-            stdoutStream.emit('close');
-          }, 180);
-          return spawnResult;
-        }
-        // Suppress any duplicate real 'exit' event after synthetic exit if child dies later.
-        if (event === 'exit' && this === raceTargetChild) {
-          return false;
-        }
-        return origChildEmit.call(this, event, ...args);
-      });
+      // Pure microtask barrier (16 ticks, >2x the async drain chain, zero timer advancement):
+      // ensureViteServer must remain suspended in awaitBoundedDrain(stdioDrained, STDIO_DRAIN_BOUND_MS, signal) while pipes remain open.
+      await flushMicrotasks();
+      expect(raceSpawnCount).toBe(1);
+      expect(raceChild).not.toBeNull();
+      expect(raceSettled).toBe(false);
 
-      let raceError: unknown = null;
-      try {
-        await ensureViteServer(raceFakeRoot, 0, AbortSignal.timeout(8_500));
-      } catch (err) {
-        raceError = err;
-      } finally {
-        raceEmitSpy.mockRestore();
-        if (delayedChunkTimer !== null) {
-          clearTimeout(delayedChunkTimer);
-          delayedChunkTimer = null;
-        }
-        if (raceChildPid === null && raceFakeRoot !== null) {
-          raceChildPid = readChildPidMarker(raceFakeRoot);
-        }
-        if (raceChildPid !== null && isProcessAlive(raceChildPid)) {
-          killProcessTree(raceChildPid);
-        }
-      }
-      expect(interceptedRaceChild).toBe(true);
+      // Drain stderr first; stdout is still open so stdioDrained must remain pending across 16 microtasks.
+      raceChild!.fakeStderr.emitData(raceStderrChunk2);
+      raceChild!.fakeStderr.emitEnd();
+      raceChild!.fakeStderr.emitClose();
+      await flushMicrotasks();
+      expect(raceSettled).toBe(false);
+
+      // Deliver remaining stdout bytes + stream/child close; bounded drain must resolve immediately
+      // on the microtask queue before any 250ms drain-cap timer can fire.
+      raceChild!.fakeStdout.emitData(raceStdoutChunk2);
+      raceChild!.fakeStdout.emitEnd();
+      raceChild!.fakeStdout.emitClose();
+      raceChild!.emitClose(1, null);
+
+      await flushMicrotasks();
+      expect(raceSettled).toBe(true);
+      await raceCompletion;
+      expect(raceTimeoutSignal.aborted).toBe(false);
       expect(raceError).toBeInstanceOf(Error);
       const raceMsg = raceError instanceof Error ? raceError.message : '';
       expect(raceMsg).toContain('Vite exited early with code 1');
-      expect(raceMsg).toContain(expectedRaceMarker);
+      expect(raceMsg).toContain(expectedRaceStderrMarker);
+      expect(raceMsg).toContain(expectedRaceStdoutMarker);
       expect(raceMsg).not.toContain('\uFFFD');
 
-      // 3. Real fast-exiting child writing split valid multi-byte UTF-8 directly to stderr and
+      // 3. [R103-3] Deterministic bounded stdio drain cap on ensureViteServer via spawnProcess DI:
+      //    emit incomplete trailing UTF-8 bytes (0xE7 0x81) + 'exit' and NEVER end/close stdout,
+      //    stderr, or child (simulating a grandchild keeping inherited stdio handles open).
+      //    ensureViteServer must enter awaitBoundedDrain (staying pending across microtasks), then
+      //    reject promptly at STDIO_DRAIN_BOUND_MS (before the 5s outer abort timeout) with a
+      //    single idempotent U+FFFD flush.
+      const stuckBytes = new Uint8Array([
+        ...new TextEncoder().encode('vite-stuck-pipe:'),
+        0xe7,
+        0x81,
+      ]);
+      let stuckChild: FakeViteChildProcess | null = null;
+      let stuckSpawnCount = 0;
+      let stuckError: unknown = null;
+      let stuckSettled = false;
+      const stuckTimeoutSignal = AbortSignal.timeout(5_000);
+      const stuckOptions: EnsureViteServerOptions = {
+        spawnProcess: () => {
+          stuckSpawnCount += 1;
+          return createFakeViteChild((child) => {
+            stuckChild = child;
+            child.fakeStderr.emitData(stuckBytes);
+            child.emitExit(1, null);
+          });
+        },
+      };
+
+      const stuckPromise = ensureViteServer(diFakeRoot, 0, stuckTimeoutSignal, stuckOptions);
+      const stuckCompletion = stuckPromise.then(
+        () => {
+          stuckSettled = true;
+        },
+        (err: unknown) => {
+          stuckError = err;
+          stuckSettled = true;
+        },
+      );
+
+      await flushMicrotasks();
+      expect(stuckSpawnCount).toBe(1);
+      expect(stuckChild).not.toBeNull();
+      expect(stuckSettled).toBe(false);
+
+      await stuckCompletion;
+      expect(stuckSettled).toBe(true);
+      expect(stuckTimeoutSignal.aborted).toBe(false);
+      expect(stuckError).toBeInstanceOf(Error);
+      const stuckMsg = stuckError instanceof Error ? stuckError.message : '';
+      expect(stuckMsg).toContain('Vite exited early with code 1');
+      expect(stuckMsg).toContain('vite-stuck-pipe:\uFFFD');
+      expect(stuckMsg).not.toContain('\uFFFD\uFFFD');
+
+      // Late stream/child close arriving after the bounded drain cap must remain an idempotent no-op.
+      stuckChild!.fakeStderr.emitEnd();
+      stuckChild!.fakeStderr.emitClose();
+      stuckChild!.fakeStdout.emitEnd();
+      stuckChild!.fakeStdout.emitClose();
+      stuckChild!.emitClose(1, null);
+
+      // 4. Real fast-exiting child writing split valid multi-byte UTF-8 directly to stderr and
       //    calling process.exit(1) immediately (no sync barrier).
       const expectedRealMarker = '灰潮-Vite实进程-🚀-OK';
       const realBytes = new TextEncoder().encode(`${expectedRealMarker}\n`);
@@ -11478,14 +11715,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(splitMsg).toContain(expectedRealMarker);
       expect(splitMsg).not.toContain('\uFFFD');
     } finally {
-      if (delayedChunkTimer !== null) {
-        clearTimeout(delayedChunkTimer);
-      }
       if (truncatedFakeRoot !== null) {
         rmSync(truncatedFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
-      if (raceFakeRoot !== null) {
-        rmSync(raceFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      if (diFakeRoot !== null) {
+        rmSync(diFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
       if (splitFakeRoot !== null) {
         rmSync(splitFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });

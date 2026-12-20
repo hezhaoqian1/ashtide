@@ -1620,6 +1620,7 @@ export function validateBossAndDeathContextIntegrity(
   label: string,
   options?: {
     readonly requireDeathContextOnDefeat?: boolean;
+    readonly requireSeenAshlingKinds?: boolean;
   },
 ): string[] {
   const invalidReportMsg = describeInvalidReportSections(r, label, ['gameplay']);
@@ -1627,6 +1628,9 @@ export function validateBossAndDeathContextIntegrity(
     return [invalidReportMsg];
   }
   const issues: string[] = [];
+  const optRec = isPlainObject(options) ? options : null;
+  const requireDeathContextOnDefeat = readOwnField(optRec, 'requireDeathContextOnDefeat') !== false;
+  const requireSeenAshlingKinds = readOwnField(optRec, 'requireSeenAshlingKinds') !== false;
   const g = readOwnField(r, 'gameplay');
 
   const ownOutcome = readOwnField(g, 'outcome');
@@ -1668,15 +1672,26 @@ export function validateBossAndDeathContextIntegrity(
     );
   }
 
+  const validEncounters: Array<{
+    readonly tide: number;
+    readonly displayName: string;
+    readonly defeated: boolean;
+    readonly maxFormSeen: number;
+  }> = [];
+  const validEncounterDisplayNames: string[] = [];
+  let allEncounterNamesValid = true;
+
   const ownBossEncounters = readOwnField(g, 'bossEncounters');
   if (!Array.isArray(ownBossEncounters)) {
     issues.push(
       `${label}: gameplay.bossEncounters must be an array (got ${formatSafeValue(ownBossEncounters)})`,
     );
+    allEncounterNamesValid = false;
   } else if (ownBossEncounters.length > MAX_ENDLESS_TIDE_CAP) {
     issues.push(
       `${label}: gameplay.bossEncounters.length=${ownBossEncounters.length} exceeds max ${MAX_ENDLESS_TIDE_CAP}`,
     );
+    allEncounterNamesValid = false;
   } else {
     if (validBossEncountered && ownBossEncountered !== (ownBossEncounters.length > 0)) {
       issues.push(
@@ -1687,37 +1702,41 @@ export function validateBossAndDeathContextIntegrity(
     let badBossEntries = 0;
     let prevBossTide: number | null = null;
     let prevFirstSeenTick: number | null = null;
-    for (let bi = 0; bi < ownBossEncounters.length; bi += 1) {
-      if (badBossEntries >= maxBossErrs) {
-        break;
+    let prevBossEndTick: number | null = null;
+    let prevLastSeenTick: number | null = null;
+    const pushBossIssue = (msg: string): void => {
+      if (badBossEntries < maxBossErrs) {
+        issues.push(msg);
       }
+    };
+    for (let bi = 0; bi < ownBossEncounters.length; bi += 1) {
       if (!Object.prototype.hasOwnProperty.call(ownBossEncounters, bi)) {
-        issues.push(`${label}: gameplay.bossEncounters[${bi}] is a sparse hole`);
+        pushBossIssue(`${label}: gameplay.bossEncounters[${bi}] is a sparse hole`);
         badBossEntries += 1;
+        allEncounterNamesValid = false;
         continue;
       }
       const enc: unknown = ownBossEncounters[bi];
       if (!isStrictPlainObject(enc)) {
-        issues.push(
+        pushBossIssue(
           `${label}: gameplay.bossEncounters[${bi}] must be a plain object (got ${formatSafeValue(enc)})`,
         );
         badBossEntries += 1;
+        allEncounterNamesValid = false;
         continue;
       }
       let entryBad = false;
       const encTide = readOwnField(enc, 'tide');
-      if (
-        !isValidSafeNonNegativeInt(encTide) ||
-        encTide < 1 ||
-        encTide > MAX_ENDLESS_TIDE_CAP
-      ) {
-        issues.push(
+      const validEncTide =
+        isValidSafeNonNegativeInt(encTide) && encTide >= 1 && encTide <= MAX_ENDLESS_TIDE_CAP;
+      if (!validEncTide) {
+        pushBossIssue(
           `${label}: gameplay.bossEncounters[${bi}].tide=${formatSafeValue(encTide)} (must be positive safe integer in [1, ${MAX_ENDLESS_TIDE_CAP}])`,
         );
         entryBad = true;
       } else {
         if (prevBossTide !== null && encTide <= prevBossTide) {
-          issues.push(
+          pushBossIssue(
             `${label}: gameplay.bossEncounters[${bi}].tide=${encTide} must be strictly ascending after tide=${prevBossTide}`,
           );
           entryBad = true;
@@ -1725,13 +1744,13 @@ export function validateBossAndDeathContextIntegrity(
           prevBossTide = encTide;
         }
         if (effectiveStartTide !== null && encTide < effectiveStartTide) {
-          issues.push(
+          pushBossIssue(
             `${label}: gameplay.bossEncounters[${bi}].tide=${encTide} is below effective startTide=${effectiveStartTide}`,
           );
           entryBad = true;
         }
         if (validFinalTide && encTide > ownFinalTide) {
-          issues.push(
+          pushBossIssue(
             `${label}: gameplay.bossEncounters[${bi}].tide=${encTide} exceeds gameplay.finalTide=${ownFinalTide}`,
           );
           entryBad = true;
@@ -1739,99 +1758,202 @@ export function validateBossAndDeathContextIntegrity(
       }
 
       const encName = readOwnField(enc, 'displayName');
-      if (!isValidExactTrimmedNonEmptyString(encName)) {
-        issues.push(
+      const validEncName = isValidExactTrimmedNonEmptyString(encName);
+      if (!validEncName) {
+        pushBossIssue(
           `${label}: gameplay.bossEncounters[${bi}].displayName=${formatSafeValue(encName)} (must be non-empty trimmed string)`,
         );
         entryBad = true;
+        allEncounterNamesValid = false;
+      } else {
+        validEncounterDisplayNames.push(encName);
       }
 
       const encFirstSeen = readOwnField(enc, 'firstSeenTick');
       const validFirstSeen = isValidSafeNonNegativeInt(encFirstSeen);
+      let firstSeenOrderBad = false;
       if (!validFirstSeen) {
-        issues.push(
+        pushBossIssue(
           `${label}: gameplay.bossEncounters[${bi}].firstSeenTick=${formatSafeValue(encFirstSeen)} (must be non-negative safe integer)`,
         );
         entryBad = true;
       } else {
         if (prevFirstSeenTick !== null && encFirstSeen < prevFirstSeenTick) {
-          issues.push(
+          pushBossIssue(
             `${label}: gameplay.bossEncounters[${bi}].firstSeenTick=${encFirstSeen} is below previous firstSeenTick=${prevFirstSeenTick}`,
           );
           entryBad = true;
+          firstSeenOrderBad = true;
         } else {
           prevFirstSeenTick = encFirstSeen;
         }
+        if (!firstSeenOrderBad && prevBossEndTick !== null && encFirstSeen < prevBossEndTick) {
+          pushBossIssue(
+            `${label}: gameplay.bossEncounters[${bi}].firstSeenTick=${encFirstSeen} is below previous boss completion tick=${prevBossEndTick}`,
+          );
+          entryBad = true;
+          firstSeenOrderBad = true;
+        }
         if (validFinalTick && encFirstSeen > ownFinalTick) {
-          issues.push(
+          pushBossIssue(
             `${label}: gameplay.bossEncounters[${bi}].firstSeenTick=${encFirstSeen} exceeds gameplay.finalTick=${ownFinalTick}`,
           );
           entryBad = true;
         }
       }
 
+      // Optional lastSeenTick check (defensive: if present, enforce monotonic [firstSeenTick, finalTick])
+      const hasOwnLastSeen =
+        hasOwnField(enc, 'lastSeenTick') && readOwnField(enc, 'lastSeenTick') !== undefined;
+      const encLastSeen = hasOwnLastSeen ? readOwnField(enc, 'lastSeenTick') : undefined;
+      const validLastSeen = hasOwnLastSeen && isValidSafeNonNegativeInt(encLastSeen);
+      if (hasOwnLastSeen) {
+        if (!validLastSeen) {
+          pushBossIssue(
+            `${label}: gameplay.bossEncounters[${bi}].lastSeenTick=${formatSafeValue(encLastSeen)} (must be non-negative safe integer)`,
+          );
+          entryBad = true;
+        } else {
+          if (validFirstSeen && encLastSeen < encFirstSeen) {
+            pushBossIssue(
+              `${label}: gameplay.bossEncounters[${bi}].lastSeenTick=${encLastSeen} is below firstSeenTick=${encFirstSeen}`,
+            );
+            entryBad = true;
+          }
+          if (prevLastSeenTick !== null && encLastSeen < prevLastSeenTick) {
+            pushBossIssue(
+              `${label}: gameplay.bossEncounters[${bi}].lastSeenTick=${encLastSeen} is below previous lastSeenTick=${prevLastSeenTick}`,
+            );
+            entryBad = true;
+          } else {
+            prevLastSeenTick = encLastSeen;
+          }
+          if (validFinalTick && encLastSeen > ownFinalTick) {
+            pushBossIssue(
+              `${label}: gameplay.bossEncounters[${bi}].lastSeenTick=${encLastSeen} exceeds gameplay.finalTick=${ownFinalTick}`,
+            );
+            entryBad = true;
+          }
+        }
+      }
+
       const encDefeated = readOwnField(enc, 'defeated');
       const validDefeated = typeof encDefeated === 'boolean';
       if (!validDefeated) {
-        issues.push(
+        pushBossIssue(
           `${label}: gameplay.bossEncounters[${bi}].defeated=${formatSafeValue(encDefeated)} (must be boolean)`,
         );
         entryBad = true;
+      } else if (encDefeated === false) {
+        if (ownOutcome === 'victory') {
+          pushBossIssue(
+            `${label}: gameplay.bossEncounters[${bi}].defeated=false (must be true for outcome=victory)`,
+          );
+          entryBad = true;
+        }
+        if (validEncTide && validFinalTide && encTide < ownFinalTide) {
+          pushBossIssue(
+            `${label}: gameplay.bossEncounters[${bi}].defeated=false at past tide=${encTide} < gameplay.finalTide=${ownFinalTide} (must be defeated before advancing past tide)`,
+          );
+          entryBad = true;
+        }
       }
 
       const hasOwnDefeatedTick = hasOwnField(enc, 'defeatedTick');
       const encDefeatedTick = readOwnField(enc, 'defeatedTick');
+      let validDefeatedTick = false;
       if (!hasOwnDefeatedTick) {
-        issues.push(`${label}: gameplay.bossEncounters[${bi}].defeatedTick is missing`);
+        pushBossIssue(`${label}: gameplay.bossEncounters[${bi}].defeatedTick is missing`);
         entryBad = true;
       } else if (encDefeated === false) {
         if (encDefeatedTick !== null) {
-          issues.push(
+          pushBossIssue(
             `${label}: gameplay.bossEncounters[${bi}].defeatedTick=${formatSafeValue(encDefeatedTick)} (must be null when defeated=false)`,
           );
           entryBad = true;
         }
       } else if (encDefeated === true) {
         if (!isValidSafeNonNegativeInt(encDefeatedTick)) {
-          issues.push(
+          pushBossIssue(
             `${label}: gameplay.bossEncounters[${bi}].defeatedTick=${formatSafeValue(encDefeatedTick)} (must be non-negative safe integer when defeated=true)`,
           );
           entryBad = true;
         } else {
+          validDefeatedTick = true;
           if (validFirstSeen && encDefeatedTick < encFirstSeen) {
-            issues.push(
+            pushBossIssue(
               `${label}: gameplay.bossEncounters[${bi}].defeatedTick=${encDefeatedTick} is below firstSeenTick=${encFirstSeen}`,
             );
             entryBad = true;
           }
+          if (validLastSeen && encDefeatedTick > encLastSeen) {
+            pushBossIssue(
+              `${label}: gameplay.bossEncounters[${bi}].defeatedTick=${encDefeatedTick} exceeds lastSeenTick=${encLastSeen}`,
+            );
+            entryBad = true;
+          }
+          if (!validFirstSeen && prevBossEndTick !== null && encDefeatedTick < prevBossEndTick) {
+            pushBossIssue(
+              `${label}: gameplay.bossEncounters[${bi}].defeatedTick=${encDefeatedTick} is below previous boss completion tick=${prevBossEndTick}`,
+            );
+            entryBad = true;
+          }
           if (validFinalTick && encDefeatedTick > ownFinalTick) {
-            issues.push(
+            pushBossIssue(
               `${label}: gameplay.bossEncounters[${bi}].defeatedTick=${encDefeatedTick} exceeds gameplay.finalTick=${ownFinalTick}`,
             );
             entryBad = true;
           }
         }
       } else if (encDefeatedTick !== null && !isValidSafeNonNegativeInt(encDefeatedTick)) {
-        issues.push(
+        pushBossIssue(
           `${label}: gameplay.bossEncounters[${bi}].defeatedTick=${formatSafeValue(encDefeatedTick)} (must be null or non-negative safe integer)`,
         );
         entryBad = true;
       }
 
+      let candidateEndTick: number | null = validFirstSeen ? encFirstSeen : null;
+      if (validDefeatedTick && (candidateEndTick === null || (encDefeatedTick as number) > candidateEndTick)) {
+        candidateEndTick = encDefeatedTick as number;
+      }
+      if (validLastSeen && (candidateEndTick === null || encLastSeen > candidateEndTick)) {
+        candidateEndTick = encLastSeen;
+      }
+      if (candidateEndTick !== null && (prevBossEndTick === null || candidateEndTick >= prevBossEndTick)) {
+        prevBossEndTick = candidateEndTick;
+      }
+
       const encMinHp = readOwnField(enc, 'minHpRatio');
-      if (typeof encMinHp !== 'number' || !Number.isFinite(encMinHp) || encMinHp < 0 || encMinHp > 1) {
-        issues.push(
+      const validMinHp =
+        typeof encMinHp === 'number' && Number.isFinite(encMinHp) && encMinHp >= 0 && encMinHp <= 1;
+      if (!validMinHp) {
+        pushBossIssue(
           `${label}: gameplay.bossEncounters[${bi}].minHpRatio=${formatSafeValue(encMinHp)} (must be finite number in [0, 1])`,
+        );
+        entryBad = true;
+      } else if (encDefeated === true && encMinHp !== 0) {
+        pushBossIssue(
+          `${label}: gameplay.bossEncounters[${bi}].minHpRatio=${encMinHp} (must be 0 when defeated=true)`,
         );
         entryBad = true;
       }
 
       const encMaxForm = readOwnField(enc, 'maxFormSeen');
-      if (!isValidSafeNonNegativeInt(encMaxForm) || encMaxForm < 1) {
-        issues.push(
+      const validMaxForm = isValidSafeNonNegativeInt(encMaxForm) && encMaxForm >= 1;
+      if (!validMaxForm) {
+        pushBossIssue(
           `${label}: gameplay.bossEncounters[${bi}].maxFormSeen=${formatSafeValue(encMaxForm)} (must be positive safe integer >= 1)`,
         );
         entryBad = true;
+      }
+
+      if (validEncTide && validEncName && validDefeated && validMaxForm) {
+        validEncounters.push({
+          tide: encTide,
+          displayName: encName,
+          defeated: encDefeated,
+          maxFormSeen: encMaxForm,
+        });
       }
 
       if (entryBad) {
@@ -1840,15 +1962,30 @@ export function validateBossAndDeathContextIntegrity(
     }
   }
 
-  if (validBossEncountered && validBossDisplayName) {
-    if (ownBossEncountered === false && ownBossDisplayName !== null) {
-      issues.push(
-        `${label}: gameplay.bossDisplayName=${formatSafeValue(ownBossDisplayName)} (must be null when bossEncountered=false)`,
-      );
-    } else if (ownBossEncountered === true && ownBossDisplayName === null) {
-      issues.push(
-        `${label}: gameplay.bossDisplayName=null (must be non-empty trimmed string when bossEncountered=true)`,
-      );
+  const hasEncounters = Array.isArray(ownBossEncounters) && ownBossEncounters.length > 0;
+  const emptyEncounters = Array.isArray(ownBossEncounters) && ownBossEncounters.length === 0;
+  if (validBossDisplayName) {
+    if ((validBossEncountered && ownBossEncountered === false) || emptyEncounters) {
+      if (ownBossDisplayName !== null) {
+        issues.push(
+          `${label}: gameplay.bossDisplayName=${formatSafeValue(ownBossDisplayName)} (must be null when bossEncountered=false or bossEncounters is empty)`,
+        );
+      }
+    } else if ((validBossEncountered && ownBossEncountered === true) || hasEncounters) {
+      if (ownBossDisplayName === null) {
+        issues.push(
+          `${label}: gameplay.bossDisplayName=null (must be non-empty trimmed string when bossEncountered=true)`,
+        );
+      } else if (
+        hasEncounters &&
+        allEncounterNamesValid &&
+        validEncounterDisplayNames.length > 0 &&
+        !validEncounterDisplayNames.includes(ownBossDisplayName)
+      ) {
+        issues.push(
+          `${label}: gameplay.bossDisplayName=${formatSafeValue(ownBossDisplayName)} does not match any gameplay.bossEncounters displayName ([${validEncounterDisplayNames.join(', ')}])`,
+        );
+      }
     }
   }
 
@@ -1860,7 +1997,7 @@ export function validateBossAndDeathContextIntegrity(
     return issues;
   }
   if (ownDeathCtx === null) {
-    if (options?.requireDeathContextOnDefeat === true && ownOutcome === 'defeat') {
+    if (requireDeathContextOnDefeat && ownOutcome === 'defeat') {
       issues.push(`${label}: gameplay.deathContext=null (must be non-null plain object for outcome=defeat)`);
     }
     return issues;
@@ -1907,6 +2044,10 @@ export function validateBossAndDeathContextIntegrity(
     if (validFinalTide && dcTide > ownFinalTide) {
       issues.push(
         `${label}: gameplay.deathContext.tide=${dcTide} exceeds gameplay.finalTide=${ownFinalTide}`,
+      );
+    } else if (ownOutcome === 'defeat' && validFinalTide && dcTide !== ownFinalTide) {
+      issues.push(
+        `${label}: gameplay.deathContext.tide=${dcTide} must equal gameplay.finalTide=${ownFinalTide} for outcome=defeat`,
       );
     }
   }
@@ -1990,6 +2131,28 @@ export function validateBossAndDeathContextIntegrity(
     issues.push(
       `${label}: gameplay.deathContext.bossFormIndex=${dcBossForm} (must be 0 when bossAlive=false)`,
     );
+  } else if (dcBossAlive === true && dcBossForm < 1) {
+    issues.push(
+      `${label}: gameplay.deathContext.bossFormIndex=${dcBossForm} (must be >= 1 when bossAlive=true)`,
+    );
+  }
+
+  if (dcBossAlive === true && Array.isArray(ownBossEncounters) && validFinalTide && ownBossEncountered !== false) {
+    const undefeatedAtFinalTide = validEncounters.filter(
+      (e) => e.tide === ownFinalTide && e.defeated === false,
+    );
+    if (undefeatedAtFinalTide.length === 0) {
+      issues.push(
+        `${label}: gameplay.deathContext.bossAlive=true requires an undefeated gameplay.bossEncounters entry at finalTide=${ownFinalTide}`,
+      );
+    } else if (
+      isValidExactTrimmedNonEmptyString(dcBossName) &&
+      !undefeatedAtFinalTide.some((e) => e.displayName === dcBossName)
+    ) {
+      issues.push(
+        `${label}: gameplay.deathContext.bossDisplayName=${formatSafeValue(dcBossName)} does not match any undefeated gameplay.bossEncounters entry at finalTide=${ownFinalTide}`,
+      );
+    }
   }
 
   const hasOwnDcBossHp = hasOwnField(ownDeathCtx, 'bossHpRatio');
@@ -2062,6 +2225,37 @@ export function validateBossAndDeathContextIntegrity(
         }
       }
     }
+
+    // [R100-4] Unconditionally cross-check activeByKind keys against gameplay.seenAshlingKinds whenever kindKeys.length > 0
+    const ownSeenAshlings = readOwnField(g, 'seenAshlingKinds');
+    if (requireSeenAshlingKinds && kindKeys.length > 0) {
+      if (!isStrictPlainObject(ownSeenAshlings)) {
+        issues.push(
+          `${label}: gameplay.seenAshlingKinds must be a plain object when deathContext.activeByKind is non-empty (got ${formatSafeValue(ownSeenAshlings)})`,
+        );
+      } else {
+        let badSeenCount = 0;
+        for (let ki = 0; ki < kindKeys.length && badSeenCount < maxKindErrs; ki += 1) {
+          const k = kindKeys[ki]!;
+          const activeVal: unknown = dcActiveByKind[k];
+          if (!isValidExactTrimmedNonEmptyString(k) || !isValidSafeNonNegativeInt(activeVal)) {
+            continue;
+          }
+          const hasSeen = Object.prototype.hasOwnProperty.call(ownSeenAshlings, k);
+          const seenVal: unknown = hasSeen ? ownSeenAshlings[k] : undefined;
+          if (
+            !hasSeen ||
+            !isValidSafeNonNegativeInt(seenVal) ||
+            (activeVal > 0 && seenVal < activeVal)
+          ) {
+            issues.push(
+              `${label}: gameplay.deathContext.activeByKind.${k}=${activeVal} is not backed by gameplay.seenAshlingKinds.${k}=${hasSeen ? formatSafeValue(seenVal) : '<missing>'}`,
+            );
+            badSeenCount += 1;
+          }
+        }
+      }
+    }
   }
 
   const dcTop5 = readOwnField(ownDeathCtx, 'nearDefenseLineTop5');
@@ -2078,6 +2272,7 @@ export function validateBossAndDeathContextIntegrity(
     const scanLen = Math.min(dcTop5.length, 8);
     let liveTop5Count = 0;
     let allTop5Valid = dcTop5.length <= 5;
+    const top5CountByKind = new Map<string, number>();
     for (let ti = 0; ti < scanLen; ti += 1) {
       if (!Object.prototype.hasOwnProperty.call(dcTop5, ti)) {
         issues.push(`${label}: gameplay.deathContext.nearDefenseLineTop5[${ti}] is a sparse hole`);
@@ -2098,6 +2293,8 @@ export function validateBossAndDeathContextIntegrity(
           `${label}: gameplay.deathContext.nearDefenseLineTop5[${ti}].kind=${formatSafeValue(itemKind)} (must be non-empty trimmed string)`,
         );
         allTop5Valid = false;
+      } else {
+        top5CountByKind.set(itemKind, (top5CountByKind.get(itemKind) ?? 0) + 1);
       }
       const itemSimX = readOwnField(item, 'simX');
       if (typeof itemSimX !== 'number' || !Number.isFinite(itemSimX)) {
@@ -2139,9 +2336,166 @@ export function validateBossAndDeathContextIntegrity(
         `${label}: gameplay.deathContext.nearDefenseLineTop5 has ${liveTop5Count} live entries exceeding activeByKind sum=${validSumActiveByKind}`,
       );
     }
+    if (allTop5Valid && isStrictPlainObject(dcActiveByKind)) {
+      for (const [kind, top5Count] of top5CountByKind.entries()) {
+        const hasActiveKind = Object.prototype.hasOwnProperty.call(dcActiveByKind, kind);
+        const activeForKind: unknown = hasActiveKind ? dcActiveByKind[kind] : undefined;
+        if (
+          !hasActiveKind ||
+          (isValidSafeNonNegativeInt(activeForKind) && top5Count > activeForKind)
+        ) {
+          issues.push(
+            `${label}: gameplay.deathContext.nearDefenseLineTop5 has ${top5Count} "${kind}" entr${top5Count === 1 ? 'y' : 'ies'} exceeding activeByKind.${kind}=${hasActiveKind ? formatSafeValue(activeForKind) : '<missing>'}`,
+          );
+        }
+      }
+    }
   }
 
   return issues;
+}
+
+interface DifficultyGateTimelineSummary {
+  readonly timelineIsArray: boolean;
+  readonly hpByTide: Record<string, number | null>;
+  readonly hpLostThroughTide9: number;
+  readonly hpLostThroughTide10: number;
+  readonly roundedLossThroughT9: number | null;
+  readonly roundedLossThroughT10: number | null;
+  readonly sawAnyTideUpTo9: boolean;
+  readonly sawAnyTideUpTo10: boolean;
+  readonly hasAnyDamageThroughT9: boolean;
+  readonly hasAnyDamageThroughT10: boolean;
+  readonly missingTidesT1ToT9: readonly number[];
+  readonly missingTidesT1ToT10: readonly number[];
+}
+
+function resolveDifficultyGateEffectiveStartTide(gameplay: unknown): number | null {
+  const isValidJumpStart = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= 2 && v <= 20;
+  const ownStartTide = readOwnField(gameplay, 'startTide');
+  if (isValidJumpStart(ownStartTide)) {
+    return ownStartTide;
+  }
+  const ownRequestedStartTide = readOwnField(gameplay, 'requestedStartTide');
+  if (isValidJumpStart(ownRequestedStartTide)) {
+    return ownRequestedStartTide;
+  }
+  return null;
+}
+
+function summarizeDifficultyGateTimeline(rawTimeline: unknown): DifficultyGateTimelineSummary {
+  const posFinite = (value: unknown): number =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+
+  const hpByTide: Record<string, number | null> = {};
+  const lossByTide = new Map<number, { effectiveLoss: number; sawDrop: boolean }>();
+  const validEvidenceTides = new Set<number>();
+  const corruptedTides = new Set<number>();
+  const timelineIsArray = Array.isArray(rawTimeline);
+  const timeline = timelineIsArray ? rawTimeline : [];
+
+  for (let i = 0; i < timeline.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(timeline, i)) {
+      continue;
+    }
+    const entry = timeline[i];
+    if (!isStrictPlainObject(entry)) {
+      continue;
+    }
+    const rawTide = readOwnField(entry, 'tide');
+    if (
+      typeof rawTide !== 'number' ||
+      !Number.isSafeInteger(rawTide) ||
+      rawTide < 1 ||
+      rawTide > MAX_ENDLESS_TIDE_CAP
+    ) {
+      continue;
+    }
+    const rawHpStart = readOwnField(entry, 'hpStart');
+    const rawHpEnd = readOwnField(entry, 'hpEnd');
+    const rawHpLost = readOwnField(entry, 'hpLost');
+    hpByTide[String(rawTide)] =
+      typeof rawHpEnd === 'number' && Number.isFinite(rawHpEnd) ? rawHpEnd : null;
+
+    const validHpStart =
+      typeof rawHpStart === 'number' && Number.isFinite(rawHpStart) && rawHpStart >= 0;
+    const validHpEnd =
+      typeof rawHpEnd === 'number' && Number.isFinite(rawHpEnd) && rawHpEnd >= 0;
+    const validHpLost =
+      typeof rawHpLost === 'number' && Number.isFinite(rawHpLost) && rawHpLost >= 0;
+    const validHpPair = validHpStart && validHpEnd;
+
+    if (validHpPair && validHpLost) {
+      validEvidenceTides.add(rawTide);
+    } else {
+      corruptedTides.add(rawTide);
+    }
+
+    const dropLoss = validHpPair ? posFinite(rawHpStart - rawHpEnd) : 0;
+    const effectiveLoss = Math.max(posFinite(rawHpLost), dropLoss);
+    const entrySawDrop = validHpPair && rawHpEnd < rawHpStart;
+    const prev = lossByTide.get(rawTide);
+    if (prev === undefined) {
+      lossByTide.set(rawTide, { effectiveLoss, sawDrop: entrySawDrop });
+    } else {
+      lossByTide.set(rawTide, {
+        effectiveLoss: Math.max(prev.effectiveLoss, effectiveLoss),
+        sawDrop: prev.sawDrop || entrySawDrop,
+      });
+    }
+  }
+
+  let hpLostThroughTide9 = 0;
+  let hpLostThroughTide10 = 0;
+  let sawAnyTideUpTo9 = false;
+  let sawAnyTideUpTo10 = false;
+  let sawDropOnAnyTideUpTo9 = false;
+  let sawDropOnAnyTideUpTo10 = false;
+  for (const [tide, rec] of lossByTide.entries()) {
+    if (tide >= 1 && tide <= 9) {
+      sawAnyTideUpTo9 = true;
+      hpLostThroughTide9 += rec.effectiveLoss;
+      if (rec.sawDrop) {
+        sawDropOnAnyTideUpTo9 = true;
+      }
+    }
+    if (tide >= 1 && tide <= 10) {
+      sawAnyTideUpTo10 = true;
+      hpLostThroughTide10 += rec.effectiveLoss;
+      if (rec.sawDrop) {
+        sawDropOnAnyTideUpTo10 = true;
+      }
+    }
+  }
+
+  const missingTidesT1ToT9: number[] = [];
+  const missingTidesT1ToT10: number[] = [];
+  for (let t = 1; t <= 10; t += 1) {
+    const hasCompleteEvidence =
+      timelineIsArray && validEvidenceTides.has(t) && !corruptedTides.has(t);
+    if (!hasCompleteEvidence) {
+      if (t <= 9) {
+        missingTidesT1ToT9.push(t);
+      }
+      missingTidesT1ToT10.push(t);
+    }
+  }
+
+  return {
+    timelineIsArray,
+    hpByTide,
+    hpLostThroughTide9,
+    hpLostThroughTide10,
+    roundedLossThroughT9: sawAnyTideUpTo9 ? roundMetric(hpLostThroughTide9, 2) : null,
+    roundedLossThroughT10: sawAnyTideUpTo10 ? roundMetric(hpLostThroughTide10, 2) : null,
+    sawAnyTideUpTo9,
+    sawAnyTideUpTo10,
+    hasAnyDamageThroughT9: hpLostThroughTide9 > 0 || sawDropOnAnyTideUpTo9,
+    hasAnyDamageThroughT10: hpLostThroughTide10 > 0 || sawDropOnAnyTideUpTo10,
+    missingTidesT1ToT9,
+    missingTidesT1ToT10,
+  };
 }
 
 /**
@@ -2320,6 +2674,33 @@ export function validateDifficultyGateIntegrity(
   const ownOutcome = readOwnField(g, 'outcome');
   const ownFinalTide = readOwnField(g, 'finalTide');
   const ownTimeline = readOwnField(g, 'tideTimeline');
+  if (!Array.isArray(ownTimeline)) {
+    issues.push(
+      `${label}: gameplay.tideTimeline must be an array (got ${formatSafeValue(ownTimeline)})`,
+    );
+  }
+  const dgEffectiveStartTide = resolveDifficultyGateEffectiveStartTide(g);
+  const dgHasWarmupTruncation = validWarmupFrames && ownWarmupFrames > 0;
+  if (
+    ownMode === 'normal' &&
+    ownPolicy === 'dumb' &&
+    dgEffectiveStartTide === null &&
+    !dgHasWarmupTruncation &&
+    isValidSafeNonNegativeInt(ownFinalTide) &&
+    ownFinalTide >= 10 &&
+    validEvaluated &&
+    dgEvaluated === true &&
+    validPassed &&
+    dgPassed === true
+  ) {
+    const tlSummary = summarizeDifficultyGateTimeline(ownTimeline);
+    if (tlSummary.missingTidesT1ToT10.length > 0) {
+      issues.push(
+        `${label}: difficultyGate.passed=true is invalid for dumb normal T${ownFinalTide} run missing required tideTimeline evidence for T1..T10 (missing: ${tlSummary.missingTidesT1ToT10.map((t) => `T${t}`).join(',')})`,
+      );
+    }
+  }
+
   const canRecompute =
     (ownMode === 'normal' || ownMode === 'stress') &&
     (ownPolicy === 'tactical' || ownPolicy === 'dumb') &&
@@ -6125,7 +6506,12 @@ export function validateCoreSingleRunProvenance(
   pushUniqueCoreIssues(validateOutcomeHpBounds(r, label, { enforceDefeatZeroHp: true }));
   pushUniqueCoreIssues(validateSimActiveCombatFrameWorkMs(r, label));
   pushUniqueCoreIssues(validateThrottleAndRedlineConsistency(r, label));
-  pushUniqueCoreIssues(validateBossAndDeathContextIntegrity(r, label));
+  pushUniqueCoreIssues(
+    validateBossAndDeathContextIntegrity(r, label, {
+      requireDeathContextOnDefeat: true,
+      requireSeenAshlingKinds: true,
+    }),
+  );
   pushUniqueCoreIssues(validateDifficultyGateIntegrity(r, label));
 
   return issues;
@@ -7656,6 +8042,8 @@ function compareBossEncounters(
   let prevTideB: number | null = null;
   let prevFirstSeenA: number | null = null;
   let prevFirstSeenB: number | null = null;
+  let prevEndTickA: number | null = null;
+  let prevEndTickB: number | null = null;
 
   for (let i = 0; i < a.length; i += 1) {
     const aHasOwn = Object.prototype.hasOwnProperty.call(a, i);
@@ -7685,6 +8073,8 @@ function compareBossEncounters(
     const rightFirstSeen = readOwnField(right, 'firstSeenTick');
     const leftDefeated = readOwnField(left, 'defeated');
     const rightDefeated = readOwnField(right, 'defeated');
+    const leftDefeatedTick = readOwnField(left, 'defeatedTick');
+    const rightDefeatedTick = readOwnField(right, 'defeatedTick');
 
     compareOwnValidatedField(
       mismatches,
@@ -7716,8 +8106,14 @@ function compareBossEncounters(
       left,
       right,
       'firstSeenTick',
-      (v) => isNonNegSafeInt(v) && (prevFirstSeenA === null || (v as number) >= prevFirstSeenA),
-      (v) => isNonNegSafeInt(v) && (prevFirstSeenB === null || (v as number) >= prevFirstSeenB),
+      (v) =>
+        isNonNegSafeInt(v) &&
+        (prevFirstSeenA === null || (v as number) >= prevFirstSeenA) &&
+        (prevEndTickA === null || (v as number) >= prevEndTickA),
+      (v) =>
+        isNonNegSafeInt(v) &&
+        (prevFirstSeenB === null || (v as number) >= prevFirstSeenB) &&
+        (prevEndTickB === null || (v as number) >= prevEndTickB),
     );
     if (
       isNonNegSafeInt(leftFirstSeen) &&
@@ -7741,8 +8137,35 @@ function compareBossEncounters(
       defeatedTickValidatorFor(leftDefeated, leftFirstSeen),
       defeatedTickValidatorFor(rightDefeated, rightFirstSeen),
     );
+    const leftEndCandidate =
+      leftDefeated === true && isNonNegSafeInt(leftDefeatedTick)
+        ? Math.max(isNonNegSafeInt(leftFirstSeen) ? (leftFirstSeen as number) : 0, leftDefeatedTick as number)
+        : isNonNegSafeInt(leftFirstSeen)
+          ? (leftFirstSeen as number)
+          : null;
+    if (leftEndCandidate !== null && (prevEndTickA === null || leftEndCandidate >= prevEndTickA)) {
+      prevEndTickA = leftEndCandidate;
+    }
+    const rightEndCandidate =
+      rightDefeated === true && isNonNegSafeInt(rightDefeatedTick)
+        ? Math.max(isNonNegSafeInt(rightFirstSeen) ? (rightFirstSeen as number) : 0, rightDefeatedTick as number)
+        : isNonNegSafeInt(rightFirstSeen)
+          ? (rightFirstSeen as number)
+          : null;
+    if (rightEndCandidate !== null && (prevEndTickB === null || rightEndCandidate >= prevEndTickB)) {
+      prevEndTickB = rightEndCandidate;
+    }
+
     compareOwnValidatedField(mismatches, path, left, right, 'defeated', isBool);
-    compareOwnValidatedField(mismatches, path, left, right, 'minHpRatio', isUnitRatio);
+    compareOwnValidatedField(
+      mismatches,
+      path,
+      left,
+      right,
+      'minHpRatio',
+      (v) => isUnitRatio(v) && (leftDefeated !== true || v === 0),
+      (v) => isUnitRatio(v) && (rightDefeated !== true || v === 0),
+    );
     compareOwnValidatedField(mismatches, path, left, right, 'maxFormSeen', isPositiveSafeInt);
   }
   return mismatches;
@@ -8082,8 +8505,12 @@ function compareDeathContext(
     a,
     b,
     'bossFormIndex',
-    (v) => isNonNegSafeInt(v) && (aBossAlive !== false || v === 0),
-    (v) => isNonNegSafeInt(v) && (bBossAlive !== false || v === 0),
+    (v) =>
+      isNonNegSafeInt(v) &&
+      (aBossAlive === false ? v === 0 : aBossAlive === true ? (v as number) >= 1 : true),
+    (v) =>
+      isNonNegSafeInt(v) &&
+      (bBossAlive === false ? v === 0 : bBossAlive === true ? (v as number) >= 1 : true),
   );
   compareOwnValidatedField(
     mismatches,
@@ -8258,6 +8685,8 @@ function compareDeathContext(
     ];
     let aLiveTop5 = 0;
     let bLiveTop5 = 0;
+    const aTop5ByKind = new Map<string, number>();
+    const bTop5ByKind = new Map<string, number>();
     for (let i = 0; i < aTop5.length; i += 1) {
       const aHasOwn = Object.prototype.hasOwnProperty.call(aTop5, i);
       const bHasOwn = Object.prototype.hasOwnProperty.call(bTop5, i);
@@ -8279,6 +8708,14 @@ function compareDeathContext(
         });
         continue;
       }
+      const lKind = readOwnField(left, 'kind');
+      const rKind = readOwnField(right, 'kind');
+      if (isTrimmedNonEmptyStr(lKind)) {
+        aTop5ByKind.set(lKind as string, (aTop5ByKind.get(lKind as string) ?? 0) + 1);
+      }
+      if (isTrimmedNonEmptyStr(rKind)) {
+        bTop5ByKind.set(rKind as string, (bTop5ByKind.get(rKind as string) ?? 0) + 1);
+      }
       const lHp = readOwnField(left, 'hp');
       const rHp = readOwnField(right, 'hp');
       if (isNonNegFinite(lHp) && (lHp as number) > 0) {
@@ -8299,20 +8736,46 @@ function compareDeathContext(
         );
       }
     }
+    const aActiveMap = aHasActiveByKind && isStrictPlainObject(a['activeByKind']) ? a['activeByKind'] : null;
+    const bActiveMap = bHasActiveByKind && isStrictPlainObject(b['activeByKind']) ? b['activeByKind'] : null;
+    const hasGhostTop5Kind = (
+      top5Map: ReadonlyMap<string, number>,
+      activeMap: Record<string, unknown> | null,
+    ): string | null => {
+      if (activeMap === null) {
+        return null;
+      }
+      for (const [kind, count] of top5Map.entries()) {
+        const hasOwn = Object.prototype.hasOwnProperty.call(activeMap, kind);
+        const activeVal: unknown = hasOwn ? activeMap[kind] : undefined;
+        if (!hasOwn || !isNonNegSafeInt(activeVal) || count > (activeVal as number)) {
+          return `${kind}:${count}/${hasOwn ? formatSafeValue(activeVal) : '<missing>'}`;
+        }
+      }
+      return null;
+    };
+    const aGhostKind = hasGhostTop5Kind(aTop5ByKind, aActiveMap);
+    const bGhostKind = hasGhostTop5Kind(bTop5ByKind, bActiveMap);
     const aTop5OverCount =
       (isNonNegSafeInt(aActiveAsherCount) && aLiveTop5 > (aActiveAsherCount as number)) ||
-      (aSumActiveByKind !== null && aLiveTop5 > aSumActiveByKind);
+      (aSumActiveByKind !== null && aLiveTop5 > aSumActiveByKind) ||
+      aGhostKind !== null;
     const bTop5OverCount =
       (isNonNegSafeInt(bActiveAsherCount) && bLiveTop5 > (bActiveAsherCount as number)) ||
-      (bSumActiveByKind !== null && bLiveTop5 > bSumActiveByKind);
+      (bSumActiveByKind !== null && bLiveTop5 > bSumActiveByKind) ||
+      bGhostKind !== null;
     if (aTop5OverCount || bTop5OverCount) {
       mismatches.push({
         field: 'deathContext.nearDefenseLineTop5',
         run1: aTop5OverCount
-          ? `<live-entries-exceed-active:${aLiveTop5}/${formatSafeValue(aActiveAsherCount)}>`
+          ? aGhostKind !== null
+            ? `<ghost-or-overcount-kind:${aGhostKind}>`
+            : `<live-entries-exceed-active:${aLiveTop5}/${formatSafeValue(aActiveAsherCount)}>`
           : aTop5,
         run2: bTop5OverCount
-          ? `<live-entries-exceed-active:${bLiveTop5}/${formatSafeValue(bActiveAsherCount)}>`
+          ? bGhostKind !== null
+            ? `<ghost-or-overcount-kind:${bGhostKind}>`
+            : `<live-entries-exceed-active:${bLiveTop5}/${formatSafeValue(bActiveAsherCount)}>`
           : bTop5,
       });
     }
@@ -9982,9 +10445,11 @@ export function compareDeterminism(
   if (!hasBossOrDeathMismatch) {
     const r1BossDeathIssues = validateBossAndDeathContextIntegrity(run1, 'run1', {
       requireDeathContextOnDefeat: true,
+      requireSeenAshlingKinds: true,
     });
     const r2BossDeathIssues = validateBossAndDeathContextIntegrity(run2, 'run2', {
       requireDeathContextOnDefeat: true,
+      requireSeenAshlingKinds: true,
     });
     if (r1BossDeathIssues.length > 0 || r2BossDeathIssues.length > 0) {
       const mentionsDeath = [...r1BossDeathIssues, ...r2BossDeathIssues].some((msg) =>
@@ -10021,84 +10486,24 @@ export function evaluateDifficultyGate(
   gameplay: PlaytestGameplayMetrics,
   mode: PlaytestMode,
 ): DifficultyGateEvaluation {
-  const posFinite = (value: unknown): number =>
-    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+  const {
+    hpByTide,
+    hpLostThroughTide9,
+    hpLostThroughTide10,
+    roundedLossThroughT9,
+    roundedLossThroughT10,
+    sawAnyTideUpTo9,
+    sawAnyTideUpTo10,
+    hasAnyDamageThroughT9,
+    hasAnyDamageThroughT10,
+    missingTidesT1ToT9,
+    missingTidesT1ToT10,
+  } = summarizeDifficultyGateTimeline(readOwnField(gameplay, 'tideTimeline'));
 
-  const hpByTide: Record<string, number | null> = {};
-  const lossByTide = new Map<number, { effectiveLoss: number; sawDrop: boolean }>();
-  const rawTimeline = readOwnField(gameplay, 'tideTimeline');
-  const timeline = Array.isArray(rawTimeline) ? rawTimeline : [];
-
-  for (let i = 0; i < timeline.length; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(timeline, i)) {
-      continue;
-    }
-    const entry = timeline[i];
-    if (!isPlainObject(entry)) {
-      continue;
-    }
-    const rawTide = readOwnField(entry, 'tide');
-    if (typeof rawTide !== 'number' || !Number.isInteger(rawTide) || rawTide < 1) {
-      continue;
-    }
-    const rawHpStart = readOwnField(entry, 'hpStart');
-    const rawHpEnd = readOwnField(entry, 'hpEnd');
-    const rawHpLost = readOwnField(entry, 'hpLost');
-    hpByTide[String(rawTide)] =
-      typeof rawHpEnd === 'number' && Number.isFinite(rawHpEnd) ? rawHpEnd : null;
-
-    const validHpPair =
-      typeof rawHpStart === 'number' &&
-      Number.isFinite(rawHpStart) &&
-      typeof rawHpEnd === 'number' &&
-      Number.isFinite(rawHpEnd);
-    const dropLoss = validHpPair ? posFinite(rawHpStart - rawHpEnd) : 0;
-    const effectiveLoss = Math.max(posFinite(rawHpLost), dropLoss);
-    const entrySawDrop = validHpPair && rawHpEnd < rawHpStart;
-    const prev = lossByTide.get(rawTide);
-    if (prev === undefined) {
-      lossByTide.set(rawTide, { effectiveLoss, sawDrop: entrySawDrop });
-    } else {
-      lossByTide.set(rawTide, {
-        effectiveLoss: Math.max(prev.effectiveLoss, effectiveLoss),
-        sawDrop: prev.sawDrop || entrySawDrop,
-      });
-    }
-  }
-
-  let hpLostThroughTide9 = 0;
-  let hpLostThroughTide10 = 0;
-  let sawAnyTideUpTo9 = false;
-  let sawAnyTideUpTo10 = false;
-  let sawDropOnAnyTideUpTo9 = false;
-  let sawDropOnAnyTideUpTo10 = false;
-  for (const [tide, rec] of lossByTide.entries()) {
-    if (tide >= 1 && tide <= 9) {
-      sawAnyTideUpTo9 = true;
-      hpLostThroughTide9 += rec.effectiveLoss;
-      if (rec.sawDrop) {
-        sawDropOnAnyTideUpTo9 = true;
-      }
-    }
-    if (tide >= 1 && tide <= 10) {
-      sawAnyTideUpTo10 = true;
-      hpLostThroughTide10 += rec.effectiveLoss;
-      if (rec.sawDrop) {
-        sawDropOnAnyTideUpTo10 = true;
-      }
-    }
-  }
-
-  const roundedLossThroughT9 = sawAnyTideUpTo9 ? roundMetric(hpLostThroughTide9, 2) : null;
-  const roundedLossThroughT10 = sawAnyTideUpTo10 ? roundMetric(hpLostThroughTide10, 2) : null;
-  const hasAnyDamageThroughT9 = hpLostThroughTide9 > 0 || sawDropOnAnyTideUpTo9;
-  const hasAnyDamageThroughT10 = hpLostThroughTide10 > 0 || sawDropOnAnyTideUpTo10;
   const formatLossDisplay = (rounded: number, raw: number): number =>
     rounded > 0 ? rounded : raw > 0 ? Number(raw.toPrecision(3)) : 0;
 
-  const ownStartTide = readOwnField(gameplay, 'startTide');
-  const ownRequestedStartTide = readOwnField(gameplay, 'requestedStartTide');
-  const effectiveStartTide = ownStartTide ?? ownRequestedStartTide ?? null;
+  const effectiveStartTide = resolveDifficultyGateEffectiveStartTide(gameplay);
   const ownWarmupFrames = readOwnField(gameplay, 'warmupFrames');
   const hasWarmupTruncation =
     isValidSafeNonNegativeInt(ownWarmupFrames) && ownWarmupFrames > 0;
@@ -10134,80 +10539,150 @@ export function evaluateDifficultyGate(
       ? `${ownFinalHp}/${ownMaxHp}`
       : 'full';
 
-  // Alarm 1: Dumb tier clears Tide 10 with zero HP lost across T1..T10
+  // Alarm 1..4: Dumb tier T1..T9 / T1..T10 pressure gates (fail-closed if contiguous T1..T10 tideTimeline evidence is missing/corrupted)
   const validFinalTide = typeof ownFinalTide === 'number' && Number.isFinite(ownFinalTide);
   const clearedTide10 =
     validFinalTide && (ownFinalTide > 10 || (ownFinalTide === 10 && ownOutcome === 'victory'));
-  const triggeredNoDamageT10 =
-    ownPolicy === 'dumb' &&
-    clearedTide10 &&
-    sawAnyTideUpTo10 &&
-    !hasAnyDamageThroughT10;
-  const triggeredZeroDamageT9 =
-    !triggeredNoDamageT10 &&
-    ownPolicy === 'dumb' &&
-    validFinalTide &&
-    ownFinalTide >= 10 &&
-    sawAnyTideUpTo9 &&
-    !hasAnyDamageThroughT9;
-
-  if (triggeredNoDamageT10) {
-    alarms.push({
-      code: 'dumb_no_damage_past_t10',
-      notify: '@tide-sys',
-      message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档（瞄最近/不换档/选首卡）无伤通过第 10 潮（T1–T10 掉血 0，最终抵达 T${formatSafeValue(ownFinalTide)} ${formatSafeValue(ownOutcome)}，终局耐久 ${hpSummary}），请 @tide-sys 核查难度退化！`,
-    });
-  }
-
-  // Alarm 2 (C4-1): Dumb tier reaches Tide 10+ with zero HP lost across T1..T9 (when T10 broke the streak)
-  else if (triggeredZeroDamageT9) {
-    alarms.push({
-      code: 'dumb_zero_damage_t1_t9',
-      notify: '@tide-sys',
-      message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档 T1–T9 连续 9 潮 0 掉血（仅到 T10 才开始承压，最终 T${formatSafeValue(ownFinalTide)} ${formatSafeValue(ownOutcome)}），请 @tide-sys 核查前中盘压迫感空心！`,
-    });
-  }
-
-  // Alarm 3 (C4-1 / R26-4.1 / R62-10): Dumb tier reaches Tide 10+ with trivial <= 5% maxHp total loss across T1..T9
   const maxHpRef =
     typeof ownMaxHp === 'number' && Number.isFinite(ownMaxHp) && ownMaxHp > 0
       ? ownMaxHp
       : 120;
-  if (
-    ownPolicy === 'dumb' &&
-    validFinalTide &&
-    ownFinalTide >= 10 &&
-    sawAnyTideUpTo9 &&
-    !triggeredNoDamageT10 &&
-    !triggeredZeroDamageT9 &&
-    hasAnyDamageThroughT9 &&
-    Number.isFinite(hpLostThroughTide9) &&
-    roundedLossThroughT9 !== null &&
-    roundedLossThroughT9 <= Math.round(maxHpRef * 0.05)
-  ) {
-    alarms.push({
-      code: 'dumb_low_pressure_t1_t9',
-      notify: '@tide-sys',
-      message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档抵达第 10 潮前 T1–T9 累计仅掉血 ${formatLossDisplay(roundedLossThroughT9, hpLostThroughTide9)}（<= 5% 最大耐久 ${maxHpRef}，最终 T${formatSafeValue(ownFinalTide)} ${formatSafeValue(ownOutcome)}），请 @tide-sys 核查前中盘压迫不足！`,
-    });
-  }
 
-  // Alarm 4 (C4-1 / R62-10): Dumb tier clears Tide 10 with trivial <= 10% maxHp total loss across T1..T10
-  if (
-    ownPolicy === 'dumb' &&
-    clearedTide10 &&
-    sawAnyTideUpTo10 &&
-    !triggeredNoDamageT10 &&
-    hasAnyDamageThroughT10 &&
-    Number.isFinite(hpLostThroughTide10) &&
-    roundedLossThroughT10 !== null &&
-    roundedLossThroughT10 <= Math.round(maxHpRef * 0.1)
-  ) {
-    alarms.push({
-      code: 'dumb_low_pressure_t1_t10',
-      notify: '@tide-sys',
-      message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档过第 10 潮时 T1–T10 累计仅掉血 ${formatLossDisplay(roundedLossThroughT10, hpLostThroughTide10)}（<= 10% 最大耐久 ${maxHpRef}，最终 T${formatSafeValue(ownFinalTide)} ${formatSafeValue(ownOutcome)}），请 @tide-sys 核查中盘压迫不足！`,
-    });
+  const hasMissingT1ToT9 = missingTidesT1ToT9.length > 0;
+  const hasMissingT1ToT10 = missingTidesT1ToT10.length > 0;
+  const missingT9Label = missingTidesT1ToT9.map((t) => `T${t}`).join(',');
+  const missingT10Label = missingTidesT1ToT10.map((t) => `T${t}`).join(',');
+
+  if (ownPolicy === 'dumb' && validFinalTide && ownFinalTide >= 10 && hasMissingT1ToT10) {
+    if (clearedTide10) {
+      if (!hasAnyDamageThroughT10) {
+        alarms.push({
+          code: 'dumb_no_damage_past_t10',
+          notify: '@tide-sys',
+          message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档抵达 T${formatSafeValue(ownFinalTide)} (${formatSafeValue(ownOutcome)}) 但 missing tideTimeline evidence for T1..T10 (missing: ${missingT10Label})，无法证实 T1–T10 承压，按 fail-closed 告警，请 @tide-sys 核查！`,
+        });
+      } else if (hasMissingT1ToT9 && !hasAnyDamageThroughT9) {
+        alarms.push({
+          code: 'dumb_zero_damage_t1_t9',
+          notify: '@tide-sys',
+          message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档抵达 T${formatSafeValue(ownFinalTide)} (${formatSafeValue(ownOutcome)}) 但 missing tideTimeline evidence for T1..T9 (missing: ${missingT9Label})，无法证实前中盘承压，按 fail-closed 告警，请 @tide-sys 核查！`,
+        });
+      } else {
+        alarms.push({
+          code: 'dumb_low_pressure_t1_t10',
+          notify: '@tide-sys',
+          message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档抵达 T${formatSafeValue(ownFinalTide)} (${formatSafeValue(ownOutcome)}) 但 missing tideTimeline evidence for T1..T10 (missing: ${missingT10Label})，无法证实 T1–T10 连续承压，按 fail-closed 告警，请 @tide-sys 核查！`,
+        });
+      }
+    } else if (hasMissingT1ToT9) {
+      if (!hasAnyDamageThroughT9) {
+        alarms.push({
+          code: 'dumb_zero_damage_t1_t9',
+          notify: '@tide-sys',
+          message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档抵达 T${formatSafeValue(ownFinalTide)} (${formatSafeValue(ownOutcome)}) 但 missing tideTimeline evidence for T1..T9 (missing: ${missingT9Label})，无法证实 T1–T9 承压，按 fail-closed 告警，请 @tide-sys 核查！`,
+        });
+      } else {
+        alarms.push({
+          code: 'dumb_low_pressure_t1_t9',
+          notify: '@tide-sys',
+          message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档抵达 T${formatSafeValue(ownFinalTide)} (${formatSafeValue(ownOutcome)}) 但 missing tideTimeline evidence for T1..T9 (missing: ${missingT9Label})，无法证实 T1–T9 连续承压，按 fail-closed 告警，请 @tide-sys 核查！`,
+        });
+      }
+    } else {
+      // T1..T9 complete, only T10 missing on a finalTide === 10 non-victory run: preserve T1..T9 checks and fail closed on missing T10
+      if (sawAnyTideUpTo9 && !hasAnyDamageThroughT9) {
+        alarms.push({
+          code: 'dumb_zero_damage_t1_t9',
+          notify: '@tide-sys',
+          message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档 T1–T9 连续 9 潮 0 掉血（仅到 T10 才开始承压，最终 T${formatSafeValue(ownFinalTide)} ${formatSafeValue(ownOutcome)}），请 @tide-sys 核查前中盘压迫感空心！`,
+        });
+      } else if (
+        sawAnyTideUpTo9 &&
+        hasAnyDamageThroughT9 &&
+        Number.isFinite(hpLostThroughTide9) &&
+        roundedLossThroughT9 !== null &&
+        roundedLossThroughT9 <= Math.round(maxHpRef * 0.05)
+      ) {
+        alarms.push({
+          code: 'dumb_low_pressure_t1_t9',
+          notify: '@tide-sys',
+          message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档抵达第 10 潮前 T1–T9 累计仅掉血 ${formatLossDisplay(roundedLossThroughT9, hpLostThroughTide9)}（<= 5% 最大耐久 ${maxHpRef}，最终 T${formatSafeValue(ownFinalTide)} ${formatSafeValue(ownOutcome)}），请 @tide-sys 核查前中盘压迫不足！`,
+        });
+      }
+      alarms.push({
+        code: 'dumb_low_pressure_t1_t10',
+        notify: '@tide-sys',
+        message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档抵达 T${formatSafeValue(ownFinalTide)} (${formatSafeValue(ownOutcome)}) 但 missing tideTimeline evidence for T1..T10 (missing: ${missingT10Label})，无法证实 T10 承压，按 fail-closed 告警，请 @tide-sys 核查！`,
+      });
+    }
+  } else {
+    const triggeredNoDamageT10 =
+      ownPolicy === 'dumb' &&
+      clearedTide10 &&
+      sawAnyTideUpTo10 &&
+      !hasAnyDamageThroughT10;
+    const triggeredZeroDamageT9 =
+      !triggeredNoDamageT10 &&
+      ownPolicy === 'dumb' &&
+      validFinalTide &&
+      ownFinalTide >= 10 &&
+      sawAnyTideUpTo9 &&
+      !hasAnyDamageThroughT9;
+
+    if (triggeredNoDamageT10) {
+      alarms.push({
+        code: 'dumb_no_damage_past_t10',
+        notify: '@tide-sys',
+        message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档（瞄最近/不换档/选首卡）无伤通过第 10 潮（T1–T10 掉血 0，最终抵达 T${formatSafeValue(ownFinalTide)} ${formatSafeValue(ownOutcome)}，终局耐久 ${hpSummary}），请 @tide-sys 核查难度退化！`,
+      });
+    }
+
+    // Alarm 2 (C4-1): Dumb tier reaches Tide 10+ with zero HP lost across T1..T9 (when T10 broke the streak)
+    else if (triggeredZeroDamageT9) {
+      alarms.push({
+        code: 'dumb_zero_damage_t1_t9',
+        notify: '@tide-sys',
+        message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档 T1–T9 连续 9 潮 0 掉血（仅到 T10 才开始承压，最终 T${formatSafeValue(ownFinalTide)} ${formatSafeValue(ownOutcome)}），请 @tide-sys 核查前中盘压迫感空心！`,
+      });
+    }
+
+    // Alarm 3 (C4-1 / R26-4.1 / R62-10): Dumb tier reaches Tide 10+ with trivial <= 5% maxHp total loss across T1..T9
+    if (
+      ownPolicy === 'dumb' &&
+      validFinalTide &&
+      ownFinalTide >= 10 &&
+      sawAnyTideUpTo9 &&
+      !triggeredNoDamageT10 &&
+      !triggeredZeroDamageT9 &&
+      hasAnyDamageThroughT9 &&
+      Number.isFinite(hpLostThroughTide9) &&
+      roundedLossThroughT9 !== null &&
+      roundedLossThroughT9 <= Math.round(maxHpRef * 0.05)
+    ) {
+      alarms.push({
+        code: 'dumb_low_pressure_t1_t9',
+        notify: '@tide-sys',
+        message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档抵达第 10 潮前 T1–T9 累计仅掉血 ${formatLossDisplay(roundedLossThroughT9, hpLostThroughTide9)}（<= 5% 最大耐久 ${maxHpRef}，最终 T${formatSafeValue(ownFinalTide)} ${formatSafeValue(ownOutcome)}），请 @tide-sys 核查前中盘压迫不足！`,
+      });
+    }
+
+    // Alarm 4 (C4-1 / R62-10): Dumb tier clears Tide 10 with trivial <= 10% maxHp total loss across T1..T10
+    if (
+      ownPolicy === 'dumb' &&
+      clearedTide10 &&
+      sawAnyTideUpTo10 &&
+      !triggeredNoDamageT10 &&
+      hasAnyDamageThroughT10 &&
+      Number.isFinite(hpLostThroughTide10) &&
+      roundedLossThroughT10 !== null &&
+      roundedLossThroughT10 <= Math.round(maxHpRef * 0.1)
+    ) {
+      alarms.push({
+        code: 'dumb_low_pressure_t1_t10',
+        notify: '@tide-sys',
+        message: `[DIFFICULTY ALARM] ${formatSafeValue(ownTurretId)} (seed=${seedLabel}) 笨档过第 10 潮时 T1–T10 累计仅掉血 ${formatLossDisplay(roundedLossThroughT10, hpLostThroughTide10)}（<= 10% 最大耐久 ${maxHpRef}，最终 T${formatSafeValue(ownFinalTide)} ${formatSafeValue(ownOutcome)}），请 @tide-sys 核查中盘压迫不足！`,
+      });
+    }
   }
 
   // Alarm 5 (R26-4.1): Dumb tier clears T15 Boss (reaches T16+) without throttle control or smart drafting

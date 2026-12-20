@@ -16193,6 +16193,195 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
     });
   });
 
+  it('[R175-1] resolveOutDirSafe rejects external symlink ancestors & poisoned TMPDIR, and runCleanViteBuild fails fast on emitted symlinks', () => {
+    withTempDir('ashtide-rel-r175-1-', (sandbox) => {
+      const projDir = join(sandbox, 'proj');
+      const victimDir = join(sandbox, 'victim');
+      const victimExistingSub = join(victimDir, 'existing-sub');
+      const victimNestedDeep = join(victimDir, 'nested', 'existing-deep');
+      mkdirSync(projDir, { recursive: true });
+      mkdirSync(victimExistingSub, { recursive: true });
+      mkdirSync(victimNestedDeep, { recursive: true });
+      writeFileSync(join(projDir, 'package.json'), JSON.stringify({ version: '0.1.0' }), 'utf8');
+      const sentinelFile = join(victimExistingSub, 'keep.txt');
+      writeFileSync(sentinelFile, 'MUST_NOT_BE_DELETED', 'utf8');
+
+      // Sibling symlink/junction OUTSIDE projectRoot pointing to arbitrary victim directory
+      const outLink = join(sandbox, 'out-link');
+      symlinkSync(victimDir, outLink, process.platform === 'win32' ? 'junction' : 'dir');
+
+      // Existing directory under external symlink (direct & nested) MUST be rejected
+      expect(() => resolveOutDirSafe(projDir, '../out-link/existing-sub')).toThrow(
+        /traversing symbolic link/i,
+      );
+      expect(() => resolveOutDirSafe(projDir, '../out-link/nested/existing-deep')).toThrow(
+        /traversing symbolic link/i,
+      );
+      expect(() => resolveOutDirSafe(projDir, join(outLink, 'existing-sub'))).toThrow(
+        /traversing symbolic link/i,
+      );
+
+      // Non-existent leaf under external symlink (direct & under existing child) MUST be rejected
+      expect(() => resolveOutDirSafe(projDir, '../out-link/new-sub')).toThrow(
+        /traversing symbolic link/i,
+      );
+      expect(() => resolveOutDirSafe(projDir, '../out-link/existing-sub/new-leaf')).toThrow(
+        /traversing symbolic link/i,
+      );
+      expect(() => resolveOutDirSafe(projDir, join(outLink, 'new-sub'))).toThrow(
+        /traversing symbolic link/i,
+      );
+
+      // runCleanViteBuild MUST refuse before rmSync so sentinelFile survives intact
+      const fakeViteBinDir = join(projDir, 'node_modules', 'vite', 'bin');
+      mkdirSync(fakeViteBinDir, { recursive: true });
+      writeFileSync(join(fakeViteBinDir, 'vite.js'), 'process.exit(0);\n', 'utf8');
+      expect(() => runCleanViteBuild(projDir, { outDir: '../out-link/existing-sub' })).toThrow(
+        /traversing symbolic link/i,
+      );
+      expect(existsSync(sentinelFile)).toBe(true);
+      expect(readFileSync(sentinelFile, 'utf8')).toBe('MUST_NOT_BE_DELETED');
+
+      // Positive guard: genuine non-symlink sibling directory under system tmpdir() STILL succeeds
+      const safeSibling = join(sandbox, 'safe-sibling-out');
+      mkdirSync(safeSibling, { recursive: true });
+      expect(resolveOutDirSafe(projDir, '../safe-sibling-out')).toBe(resolve(safeSibling));
+      expect(resolveOutDirSafe(projDir, '../safe-sibling-out/new-sub')).toBe(
+        resolve(safeSibling, 'new-sub'),
+      );
+
+      // Poisoned workspace-local or relative TMPDIR/TEMP/TMP MUST NOT whitelist symlinks
+      const projLink = join(projDir, 'proj-link');
+      symlinkSync(victimDir, projLink, process.platform === 'win32' ? 'junction' : 'dir');
+      const prevTemp = process.env.TEMP;
+      const prevTmp = process.env.TMP;
+      const prevTmpdir = process.env.TMPDIR;
+      try {
+        process.env.TEMP = projLink;
+        process.env.TMP = projLink;
+        process.env.TMPDIR = projLink;
+        expect(() => resolveOutDirSafe(projDir, 'proj-link/existing-sub')).toThrow(
+          /traversing symbolic link/i,
+        );
+        expect(() => resolveOutDirSafe(projDir, 'proj-link/new-sub')).toThrow(
+          /traversing symbolic link/i,
+        );
+      } finally {
+        if (prevTemp === undefined) delete process.env.TEMP;
+        else process.env.TEMP = prevTemp;
+        if (prevTmp === undefined) delete process.env.TMP;
+        else process.env.TMP = prevTmp;
+        if (prevTmpdir === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = prevTmpdir;
+      }
+
+      // Relative TMPDIR/TEMP/TMP = 'proj-link' in child process with cwd=projDir MUST NOT whitelist symlink
+      const childEnv: NodeJS.ProcessEnv = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (v === undefined) continue;
+        const upper = k.toUpperCase();
+        if (upper === 'TEMP' || upper === 'TMP' || upper === 'TMPDIR') continue;
+        childEnv[k] = v;
+      }
+      childEnv.TEMP = 'proj-link';
+      childEnv.TMP = 'proj-link';
+      childEnv.TMPDIR = 'proj-link';
+      const reproModPath = resolve(PROJECT_ROOT, 'tools', 'release', 'repro.ts');
+      const relTmpChild = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import { pathToFileURL } from 'node:url';
+           const mod = await import(pathToFileURL(process.argv[1]).href);
+           mod.resolveOutDirSafe(process.cwd(), process.argv[2]);`,
+          reproModPath,
+          'proj-link/new-sub',
+        ],
+        {
+          cwd: projDir,
+          env: childEnv,
+          encoding: 'utf8',
+          stdio: 'pipe',
+          windowsHide: true,
+          timeout: 15_000,
+        },
+      );
+      expect(relTmpChild.status).not.toBe(0);
+      expect(relTmpChild.stderr).toMatch(/traversing symbolic link/i);
+
+      // runCleanViteBuild MUST fail fast when a build emits a symlink/junction inside dist/
+      const symlinkEmittingVite = [
+        "import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';",
+        "import { join, resolve } from 'node:path';",
+        "const idx = process.argv.indexOf('--outDir');",
+        "const outDir = resolve(idx >= 0 ? process.argv[idx + 1] : 'dist');",
+        "mkdirSync(join(outDir, 'assets'), { recursive: true });",
+        "writeFileSync(join(outDir, 'assets', 'app.js'), 'console.log(1);\\n', 'utf8');",
+        "writeFileSync(join(outDir, 'index.html'), '<!doctype html><html><head><meta name=\"ashtide-version\" content=\"v0.1.0\"><meta name=\"ashtide-commit\" content=\"0000000\"><meta name=\"ashtide-build-epoch\" content=\"2026-01-01T00:00:00.000Z\"><script type=\"module\" src=\"./assets/app.js\"></script></head><body></body></html>', 'utf8');",
+        `symlinkSync(${JSON.stringify(victimDir)}, join(outDir, 'assets', 'sneaky-link'), process.platform === 'win32' ? 'junction' : 'dir');`,
+      ].join('\n');
+      writeFileSync(join(fakeViteBinDir, 'vite.js'), symlinkEmittingVite, 'utf8');
+      expect(() => runCleanViteBuild(projDir, { outDir: 'dist-symlink-emit' })).toThrow(
+        /symlinks or special files.*symlink: assets\/sneaky-link/i,
+      );
+
+      const cliLogs: string[] = [];
+      const origConsoleLog = console.log;
+      console.log = (...args: unknown[]) => {
+        cliLogs.push(args.map(String).join(' '));
+      };
+      let cliCode = 0;
+      try {
+        cliCode = runReproCli(['--single', '--json', '--out-dir=dist-symlink-emit'], projDir);
+      } finally {
+        console.log = origConsoleLog;
+      }
+      expect(cliCode).toBe(1);
+      const cliJson = JSON.parse(cliLogs.join('\n')) as {
+        readonly ok: boolean;
+        readonly errors: readonly string[];
+      };
+      expect(cliJson.ok).toBe(false);
+      expect(cliJson.errors.some((e) => /symlinks or special files/i.test(e))).toBe(true);
+
+      // [R178-B #2a] Post-build refusal when build creates resolvedOutDir itself as a symlink/junction
+      const leafSymlinkVite = [
+        "import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';",
+        "import { join, resolve } from 'node:path';",
+        "const idx = process.argv.indexOf('--outDir');",
+        "const outDir = resolve(idx >= 0 ? process.argv[idx + 1] : 'dist');",
+        `const realOut = ${JSON.stringify(join(victimDir, 'leaf-target'))};`,
+        "mkdirSync(join(realOut, 'assets'), { recursive: true });",
+        "writeFileSync(join(realOut, 'assets', 'app.js'), 'console.log(1);\\n', 'utf8');",
+        "writeFileSync(join(realOut, 'index.html'), '<!doctype html><html><head><meta name=\"ashtide-version\" content=\"v0.1.0\"><meta name=\"ashtide-commit\" content=\"0000000\"><meta name=\"ashtide-build-epoch\" content=\"2026-01-01T00:00:00.000Z\"><script type=\"module\" src=\"./assets/app.js\"></script></head><body></body></html>', 'utf8');",
+        "symlinkSync(realOut, outDir, process.platform === 'win32' ? 'junction' : 'dir');",
+      ].join('\n');
+      writeFileSync(join(fakeViteBinDir, 'vite.js'), leafSymlinkVite, 'utf8');
+      expect(() => runCleanViteBuild(projDir, { outDir: 'dist-leaf-symlink' })).toThrow(
+        /Refusing build output directory that is a symbolic link/i,
+      );
+
+      // [R178-B #2b] Post-build refusal when build creates a nested outDir's intermediate parent as a symlink/junction
+      const parentSymlinkVite = [
+        "import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';",
+        "import { dirname, join, resolve } from 'node:path';",
+        "const idx = process.argv.indexOf('--outDir');",
+        "const outDir = resolve(idx >= 0 ? process.argv[idx + 1] : 'dist');",
+        "const parentDir = dirname(outDir);",
+        `const realParent = ${JSON.stringify(join(victimDir, 'parent-target'))};`,
+        "mkdirSync(join(realParent, 'dist', 'assets'), { recursive: true });",
+        "writeFileSync(join(realParent, 'dist', 'assets', 'app.js'), 'console.log(1);\\n', 'utf8');",
+        "writeFileSync(join(realParent, 'dist', 'index.html'), '<!doctype html><html><head><meta name=\"ashtide-version\" content=\"v0.1.0\"><meta name=\"ashtide-commit\" content=\"0000000\"><meta name=\"ashtide-build-epoch\" content=\"2026-01-01T00:00:00.000Z\"><script type=\"module\" src=\"./assets/app.js\"></script></head><body></body></html>', 'utf8');",
+        "symlinkSync(realParent, parentDir, process.platform === 'win32' ? 'junction' : 'dir');",
+      ].join('\n');
+      writeFileSync(join(fakeViteBinDir, 'vite.js'), parentSymlinkVite, 'utf8');
+      expect(() => runCleanViteBuild(projDir, { outDir: 'nested-stage/dist' })).toThrow(
+        /traversing symbolic link/i,
+      );
+    });
+  });
+
   it('parseReproCliArgs parses flags and rejects invalid combinations', () => {
     expect(parseReproCliArgs([])).toEqual({
       help: false,
