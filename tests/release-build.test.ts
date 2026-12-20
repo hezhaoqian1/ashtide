@@ -20804,6 +20804,105 @@ describe('R151-3 & R151-4b slim WebGLShader & WebGLPipeline GPU leak fixes', () 
       expect(new Set(env.deletedUniforms).size).toBe(env.createdUniforms.length);
     }
   });
+
+  it('[R191-7 P2] WebGLPipeline.boot() cleans up orphan VBO & listeners on mid-boot re-entrant destroy() and rolls back compiled shaders on throw', () => {
+    const { SlimWebGLPipeline, realWebGLConst, realEventEmitter } = loadSlimWebGLModules();
+    const rendererEvtNames = ['resize', 'prerender', 'render', 'postrender'];
+
+    // Subcase A: re-entrant pipe.destroy() inside renderer.createVertexBuffer() MUST delete orphan VBO & leave 0 listeners/shaders
+    {
+      const env = makeTrackedGpuEnv(realEventEmitter, { getActiveUniformNames: () => ['uProjectionMatrix'] });
+      let pipeRef: Record<string, unknown> | null = null;
+      const origCreateVbo = env.renderer.createVertexBuffer as (d: unknown, u: unknown) => unknown;
+      env.renderer.createVertexBuffer = (d: unknown, u: unknown) => {
+        const vbo = origCreateVbo(d, u);
+        (pipeRef!.destroy as () => unknown)();
+        return vbo;
+      };
+      const pipe = new SlimWebGLPipeline({
+        game: { canvas: {}, renderer: env.renderer },
+        name: 'MidCreateVboDestroyPipe',
+        vertShader: 'void main() {}',
+        fragShader: 'void main() {}',
+        attributes: [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }],
+        batchSize: 4,
+      });
+      pipeRef = pipe;
+      expect(() => (pipe.boot as () => void)()).not.toThrow();
+      expect(pipe._destroyed).toBe(true);
+      expect(pipe.vertexBuffer).toBeNull();
+      expect(env.liveBuffers.size).toBe(0);
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+      for (const evName of rendererEvtNames) {
+        expect((env.renderer.listenerCount as (e: string) => number)(evName)).toBe(0);
+      }
+    }
+
+    // Subcase B: re-entrant pipe.destroy() inside renderer.on('resize') MUST stop registering remaining listeners & leave 0 listeners
+    {
+      const env = makeTrackedGpuEnv(realEventEmitter, { getActiveUniformNames: () => ['uProjectionMatrix'] });
+      let pipeRef: Record<string, unknown> | null = null;
+      const origOn = env.renderer.on as (ev: string, fn: unknown, ctx: unknown) => unknown;
+      env.renderer.on = function (ev: string, fn: unknown, ctx: unknown) {
+        const res = origOn.call(this, ev, fn, ctx);
+        if (ev === 'resize' && pipeRef && !pipeRef._destroyed) {
+          (pipeRef.destroy as () => unknown)();
+        }
+        return res;
+      };
+      const pipe = new SlimWebGLPipeline({
+        game: { canvas: {}, renderer: env.renderer },
+        name: 'MidOnResizeDestroyPipe',
+        vertShader: 'void main() {}',
+        fragShader: 'void main() {}',
+        attributes: [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }],
+        batchSize: 4,
+      });
+      pipeRef = pipe;
+      expect(() => (pipe.boot as () => void)()).not.toThrow();
+      expect(pipe._destroyed).toBe(true);
+      expect(env.liveBuffers.size).toBe(0);
+      expect(env.livePrograms.size).toBe(0);
+      for (const evName of rendererEvtNames) {
+        expect((env.renderer.listenerCount as (e: string) => number)(evName), `leaked ${evName}`).toBe(0);
+      }
+    }
+
+    // Subcase C: throw inside createVertexBuffer() or shaders[0].rebind() MUST roll back compiled shaders (0 live programs/uniforms) AND allow clean retry
+    {
+      let failCreateVboOnce = true;
+      const env = makeTrackedGpuEnv(realEventEmitter, { getActiveUniformNames: () => ['uProjectionMatrix'] });
+      const origCreateVbo = env.renderer.createVertexBuffer as (d: unknown, u: unknown) => unknown;
+      env.renderer.createVertexBuffer = (d: unknown, u: unknown) => {
+        if (failCreateVboOnce) {
+          failCreateVboOnce = false;
+          throw new Error('r191-create-vbo-boom');
+        }
+        return origCreateVbo(d, u);
+      };
+      const pipe = new SlimWebGLPipeline({
+        game: { canvas: {}, renderer: env.renderer },
+        name: 'ThrowVboRollbackShadersPipe',
+        vertShader: 'void main() {}',
+        fragShader: 'void main() {}',
+        attributes: [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }],
+        batchSize: 4,
+      });
+      expect(() => (pipe.boot as () => void)()).toThrow('r191-create-vbo-boom');
+      expect(env.liveBuffers.size).toBe(0);
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+      expect(pipe.shaders).toEqual([]);
+      // Retry succeeds cleanly with 1 live program, 1 live VBO, 1 listener each
+      expect(() => (pipe.boot as () => void)()).not.toThrow();
+      expect(pipe.hasBooted).toBe(true);
+      expect(env.liveBuffers.size).toBe(1);
+      expect(env.livePrograms.size).toBe(1);
+      (pipe.destroy as () => unknown)();
+      expect([env.liveBuffers.size, env.livePrograms.size, env.liveUniforms.size]).toEqual([0, 0, 0]);
+    }
+  });
 });
 
 

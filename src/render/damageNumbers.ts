@@ -88,7 +88,9 @@ const SOFT_AVOID_INFLIGHT_CLEAR_PAD_PX = 0.5;
 const SOFT_AVOID_INFLIGHT_FRAME_DISP_CAP_PX = 39.5;
 const SOFT_AVOID_INFLIGHT_NAT_DISP_GUARD_PX = 12;
 const SOFT_AVOID_DIAG_FACTOR = 0.7071067811865476;
-const SOFT_BODY_MAX_RING = 2;
+const SOFT_BODY_MAX_RING = 3;
+const SOFT_BODY_MAX_DIST_PX = 125;
+const SOFT_BODY_MAX_DIST_SQ = SOFT_BODY_MAX_DIST_PX * SOFT_BODY_MAX_DIST_PX;
 const NON_BOSS_SOFT_BAR_MIN_TOP_Y = 105;
 const NON_BOSS_SOFT_BAR_TOP_OFFSET_PX = 17.5;
 const NON_BOSS_SOFT_BAR_BOT_OFFSET_PX = 6.5;
@@ -303,6 +305,89 @@ function computeNonBossBelowFeetGapY(bottomClearancePx: number): number {
   }
   const padded = bottomClearancePx + NON_BOSS_BAR_CLEAR_GAP_Y;
   return padded > BELOW_FEET_GAP_Y ? padded : BELOW_FEET_GAP_Y;
+}
+
+function isBetterSoftAvoidCandidate(
+  candBodyArea: number,
+  candSoftScore: number,
+  candDistSq: number,
+  bestBodyArea: number,
+  bestSoftScore: number,
+  bestDistSq: number,
+  hasBest: boolean,
+): boolean {
+  if (!hasBest) {
+    return true;
+  }
+  const candClearBody = candBodyArea <= 1e-4;
+  const bestClearBody = bestBodyArea <= 1e-4;
+  if (candClearBody !== bestClearBody) {
+    return candClearBody;
+  }
+  if (!candClearBody) {
+    if (candBodyArea < bestBodyArea - 1e-4) {
+      return true;
+    }
+    if (candBodyArea > bestBodyArea + 1e-4) {
+      return false;
+    }
+  }
+  if (candSoftScore < bestSoftScore - 1e-4) {
+    return true;
+  }
+  if (candSoftScore > bestSoftScore + 1e-4) {
+    return false;
+  }
+  return candDistSq < bestDistSq - 1e-4;
+}
+
+function isBetterSoftAvoidPathCandidate(
+  candT0BodyArea: number,
+  candBodyArea: number,
+  candSoftScore: number,
+  candDistSq: number,
+  bestT0BodyArea: number,
+  bestBodyArea: number,
+  bestSoftScore: number,
+  bestDistSq: number,
+  hasBest: boolean,
+): boolean {
+  if (!hasBest) {
+    return true;
+  }
+  const candPathClear = candBodyArea <= 1e-4;
+  const bestPathClear = bestBodyArea <= 1e-4;
+  if (candPathClear !== bestPathClear) {
+    return candPathClear;
+  }
+  if (!candPathClear) {
+    const candT0Clear = candT0BodyArea <= 1e-4;
+    const bestT0Clear = bestT0BodyArea <= 1e-4;
+    if (candT0Clear !== bestT0Clear) {
+      return candT0Clear;
+    }
+    if (!candT0Clear) {
+      if (candT0BodyArea < bestT0BodyArea - 1e-4) {
+        return true;
+      }
+      if (candT0BodyArea > bestT0BodyArea + 1e-4) {
+        return false;
+      }
+    }
+    if (candBodyArea < bestBodyArea - 1e-4) {
+      return true;
+    }
+    if (candBodyArea > bestBodyArea + 1e-4) {
+      return false;
+    }
+  }
+  if (candSoftScore < bestSoftScore - 1e-4) {
+    return true;
+  }
+  if (candSoftScore > bestSoftScore + 1e-4) {
+    return false;
+  }
+  return candDistSq < bestDistSq - 1e-4;
 }
 
 function fillNormalizedRoadBounds(
@@ -734,7 +819,16 @@ export class DamageNumberPool {
   private nonBossSoftAvoidMinY = Number.POSITIVE_INFINITY;
   private nonBossSoftAvoidMaxY = Number.NEGATIVE_INFINITY;
   private readonly softAvoidAreaScratch = { bodyArea: 0, barArea: 0 };
-  private readonly softAvoidPathScratch = { bodyArea: 0, barArea: 0, score: 0 };
+  private readonly softAvoidPathScratch = { t0BodyArea: 0, bodyArea: 0, barArea: 0, score: 0 };
+  private hasSeededSoftFb = false;
+  private seededSoftFbX = 0;
+  private seededSoftFbY = 0;
+  private seededSoftFbT0BodyArea = Number.POSITIVE_INFINITY;
+  private seededSoftFbBodyArea = Number.POSITIVE_INFINITY;
+  private seededSoftFbScore = Number.POSITIVE_INFINITY;
+  private seededSoftFbDistSq = Number.POSITIVE_INFINITY;
+  private seededSoftFbDirX: 1 | -1 = 1;
+  private seededSoftFbBelow = false;
   private relocAttemptsUsed = 0;
   private relocFailedUsed = 0;
   private readonly activeViewPool: MutableDamageNumberItem[] = [];
@@ -2108,6 +2202,67 @@ export class DamageNumberPool {
     this.nonBossSoftAvoidMaxY = nextMaxY;
   }
 
+  private resetSeededSoftFallback(): void {
+    this.hasSeededSoftFb = false;
+    this.seededSoftFbT0BodyArea = Number.POSITIVE_INFINITY;
+    this.seededSoftFbBodyArea = Number.POSITIVE_INFINITY;
+    this.seededSoftFbScore = Number.POSITIVE_INFINITY;
+    this.seededSoftFbDistSq = Number.POSITIVE_INFINITY;
+    this.seededSoftFbBelow = false;
+  }
+
+  private considerSeededSoftFallback(
+    x: number,
+    y: number,
+    t0BodyArea: number,
+    bodyArea: number,
+    score: number,
+    distSq: number,
+    dirX: 1 | -1,
+    placedBelow: boolean,
+  ): void {
+    const hadBest = this.hasSeededSoftFb;
+    if (
+      !isBetterSoftAvoidPathCandidate(
+        t0BodyArea,
+        bodyArea,
+        score,
+        distSq,
+        this.seededSoftFbT0BodyArea,
+        this.seededSoftFbBodyArea,
+        this.seededSoftFbScore,
+        this.seededSoftFbDistSq,
+        hadBest,
+      )
+    ) {
+      return;
+    }
+    const t0StrictlyBetter =
+      !hadBest ||
+      (t0BodyArea <= 1e-4 && this.seededSoftFbT0BodyArea > 1e-4) ||
+      t0BodyArea < this.seededSoftFbT0BodyArea - 1e-4;
+    const bodyStrictlyBetter =
+      !hadBest ||
+      t0StrictlyBetter ||
+      (bodyArea <= 1e-4 && this.seededSoftFbBodyArea > 1e-4) ||
+      bodyArea < this.seededSoftFbBodyArea - 1e-4;
+    this.hasSeededSoftFb = true;
+    this.seededSoftFbX = x;
+    this.seededSoftFbY = y;
+    if (!hadBest || t0BodyArea < this.seededSoftFbT0BodyArea) {
+      this.seededSoftFbT0BodyArea = t0BodyArea;
+    }
+    if (t0StrictlyBetter || bodyArea < this.seededSoftFbBodyArea) {
+      this.seededSoftFbBodyArea = bodyArea;
+    }
+    if (bodyStrictlyBetter || score < this.seededSoftFbScore) {
+      this.seededSoftFbScore = score;
+    }
+    this.seededSoftFbDistSq = distSq;
+    this.seededSoftFbDirX = dirX;
+    this.seededSoftFbBelow = placedBelow;
+  }
+
   private shouldSkipSoftAvoidEntry(
     entryId: string | null | undefined,
     bx: number,
@@ -2216,8 +2371,9 @@ export class DamageNumberPool {
     risePx: number,
     entityAnchor: { readonly x: number; readonly y: number } | null,
     ownTargetId: string | null,
-    out: { bodyArea: number; barArea: number; score: number },
+    out: { t0BodyArea: number; bodyArea: number; barArea: number; score: number },
   ): void {
+    out.t0BodyArea = 0;
     out.bodyArea = 0;
     out.barArea = 0;
     out.score = 0;
@@ -2229,7 +2385,8 @@ export class DamageNumberPool {
     const ownY = hasOwn ? entityAnchor.y : 0;
     const scratch = this.softAvoidAreaScratch;
     this.evaluateSoftAvoidOverlap(cx, cy, halfW, halfH, ownX, ownY, hasOwn, ownTargetId, scratch);
-    let bodyArea = scratch.bodyArea;
+    const t0BodyArea = scratch.bodyArea;
+    let bodyArea = t0BodyArea;
     let barArea = scratch.barArea;
     if (risePx > 2) {
       this.evaluateSoftAvoidOverlap(
@@ -2246,6 +2403,7 @@ export class DamageNumberPool {
       bodyArea += 0.5 * scratch.bodyArea;
       barArea += 0.5 * scratch.barArea;
     }
+    out.t0BodyArea = t0BodyArea;
     out.bodyArea = bodyArea;
     out.barArea = barArea;
     out.score = bodyArea + NON_BOSS_SOFT_BAR_AREA_WEIGHT * barArea;
@@ -2380,10 +2538,12 @@ export class DamageNumberPool {
       ownTargetId,
       pathScratch,
     );
+    const initialT0BodyArea = pathScratch.t0BodyArea;
     const initialBodyArea = pathScratch.bodyArea;
     const initialScore = pathScratch.score;
     let bestX = initialX;
     let bestY = initialY;
+    let bestT0BodyArea = initialT0BodyArea;
     let bestBodyArea = initialBodyArea;
     let bestScore = initialScore;
 
@@ -2500,6 +2660,7 @@ export class DamageNumberPool {
         ownTargetId,
         pathScratch,
       );
+      const candT0BodyArea = pathScratch.t0BodyArea;
       const candBodyArea = pathScratch.bodyArea;
       const score = pathScratch.score;
       if (score <= 1e-4) {
@@ -2507,30 +2668,57 @@ export class DamageNumberPool {
         this.resolvePosScratch.y = cy;
         return true;
       }
-      if (candBodyArea > initialBodyArea + 1e-4) {
+      if (candT0BodyArea > initialT0BodyArea + 1e-4) {
+        continue;
+      }
+      if (candT0BodyArea >= initialT0BodyArea - 1e-4 && candBodyArea > initialBodyArea + 1e-4) {
         continue;
       }
       if (
-        candBodyArea < bestBodyArea - 1e-4 ||
-        (candBodyArea <= bestBodyArea + 1e-4 && score < bestScore - 1e-4)
+        isBetterSoftAvoidPathCandidate(
+          candT0BodyArea,
+          candBodyArea,
+          score,
+          0,
+          bestT0BodyArea,
+          bestBodyArea,
+          bestScore,
+          0,
+          true,
+        )
       ) {
-        if (candBodyArea < bestBodyArea) {
+        const t0Better =
+          (candT0BodyArea <= 1e-4 && bestT0BodyArea > 1e-4) ||
+          candT0BodyArea < bestT0BodyArea - 1e-4;
+        const bodyBetter =
+          t0Better ||
+          (candBodyArea <= 1e-4 && bestBodyArea > 1e-4) ||
+          candBodyArea < bestBodyArea - 1e-4;
+        if (candT0BodyArea < bestT0BodyArea) {
+          bestT0BodyArea = candT0BodyArea;
+        }
+        if (t0Better || candBodyArea < bestBodyArea) {
           bestBodyArea = candBodyArea;
         }
-        bestScore = score;
+        if (bodyBetter || score < bestScore) {
+          bestScore = score;
+        }
         bestX = cx;
         bestY = cy;
       }
     }
 
+    const t0Improved =
+      bestT0BodyArea < initialT0BodyArea - 1e-4 &&
+      (bestT0BodyArea <= initialT0BodyArea * 0.75 || initialT0BodyArea - bestT0BodyArea >= 32);
     const bodyImproved =
       bestBodyArea < initialBodyArea - 1e-4 &&
       (bestBodyArea <= initialBodyArea * 0.75 || initialBodyArea - bestBodyArea >= 32);
     const scoreImproved = bestScore <= initialScore * 0.75 || initialScore - bestScore >= 32;
     if (
       (bestX !== initialX || bestY !== initialY) &&
-      bestBodyArea <= initialBodyArea + 1e-4 &&
-      (bodyImproved || scoreImproved)
+      bestT0BodyArea <= initialT0BodyArea + 1e-4 &&
+      (t0Improved || (bestBodyArea <= initialBodyArea + 1e-4 && (bodyImproved || scoreImproved)))
     ) {
       this.resolvePosScratch.x = bestX;
       this.resolvePosScratch.y = bestY;
@@ -3454,6 +3642,7 @@ export class DamageNumberPool {
     risePx: number,
     avoidCorridor: boolean,
     avoidBossSilhouette: boolean,
+    ownTargetId: string | null = null,
   ): boolean {
     const barIdx = this.findOverlappingNonBossFlippedBarIndex(initialX, initialY, halfW, halfH);
     if (barIdx < 0) {
@@ -3497,9 +3686,13 @@ export class DamageNumberPool {
     const stepX = Math.max(this.config.minSpacingX, Math.ceil(halfW * 2 + OVERLAP_GAP_X + 2));
     const stepY = Math.max(this.config.minSpacingY, Math.ceil(halfH * 2 + OVERLAP_GAP_Y + 2));
 
+    const checkSoftAvoid = this.nonBossSoftAvoidCount > 0;
     let bestX = initialX;
     let bestY = initialY;
     let bestDistSq = Number.POSITIVE_INFINITY;
+    let bestT0BodyArea = Number.POSITIVE_INFINITY;
+    let bestBodyArea = Number.POSITIVE_INFINITY;
+    let bestSoftScore = Number.POSITIVE_INFINITY;
     let bestDirX: 1 | -1 = resolvedDirX;
 
     for (let c = 0; c < 14; c += 1) {
@@ -3528,7 +3721,10 @@ export class DamageNumberPool {
       const ddx = tx - anchorX;
       const ddy = ty - anchorY;
       const distSq = ddx * ddx + ddy * ddy;
-      if (distSq >= bestDistSq) {
+      if (
+        (!checkSoftAvoid || (bestBodyArea <= 1e-4 && bestSoftScore <= 1e-4)) &&
+        distSq >= bestDistSq
+      ) {
         continue;
       }
       if (avoidCorridor && this.overlapsCorridor(tx, ty, halfW, halfH)) {
@@ -3558,7 +3754,62 @@ export class DamageNumberPool {
       if (this.overlapsNonBossFlippedBar(tx, ty, halfW, halfH)) {
         continue;
       }
-      if (!this.hasPackedOverlapFast(tx, ty)) {
+      if (this.hasPackedOverlapFast(tx, ty)) {
+        continue;
+      }
+      if (checkSoftAvoid) {
+        const pathScratch = this.softAvoidPathScratch;
+        this.evaluateSoftAvoidPathScoreInto(
+          tx,
+          ty,
+          halfW,
+          halfH,
+          risePx,
+          entityAnchor,
+          ownTargetId,
+          pathScratch,
+        );
+        const softT0BodyArea = pathScratch.t0BodyArea;
+        const softBodyArea = pathScratch.bodyArea;
+        const softScore = pathScratch.score;
+        const hadBest = bestDistSq < Number.POSITIVE_INFINITY;
+        if (
+          isBetterSoftAvoidPathCandidate(
+            softT0BodyArea,
+            softBodyArea,
+            softScore,
+            distSq,
+            bestT0BodyArea,
+            bestBodyArea,
+            bestSoftScore,
+            bestDistSq,
+            hadBest,
+          )
+        ) {
+          const t0StrictlyBetter =
+            !hadBest ||
+            (softT0BodyArea <= 1e-4 && bestT0BodyArea > 1e-4) ||
+            softT0BodyArea < bestT0BodyArea - 1e-4;
+          const bodyStrictlyBetter =
+            !hadBest ||
+            t0StrictlyBetter ||
+            (softBodyArea <= 1e-4 && bestBodyArea > 1e-4) ||
+            softBodyArea < bestBodyArea - 1e-4;
+          if (!hadBest || softT0BodyArea < bestT0BodyArea) {
+            bestT0BodyArea = softT0BodyArea;
+          }
+          if (t0StrictlyBetter || softBodyArea < bestBodyArea) {
+            bestBodyArea = softBodyArea;
+          }
+          if (bodyStrictlyBetter || softScore < bestSoftScore) {
+            bestSoftScore = softScore;
+          }
+          bestDistSq = distSq;
+          bestX = tx;
+          bestY = ty;
+          bestDirX = candDirX;
+        }
+      } else {
         bestDistSq = distSq;
         bestX = tx;
         bestY = ty;
@@ -3570,19 +3821,51 @@ export class DamageNumberPool {
       return false;
     }
 
-    this.resolvePosScratch.x = bestX;
-    this.resolvePosScratch.y = bestY;
     const dirAfterBoss = avoidBossSilhouette
       ? this.resolveBossSilhouetteFlankDirX(bestX, bestY, halfW, halfH, risePx, bestDirX)
       : bestDirX;
-    this.resolvePosScratch.resolvedDirX = avoidCorridor
+    const finalDirX = avoidCorridor
       ? this.resolveFlankDirX(bestX, bestY, halfW, halfH, dirAfterBoss)
       : dirAfterBoss;
-    this.resolvePosScratch.hadOverlap = false;
-    this.resolvePosScratch.placedBelowEntity =
+    const placedBelow =
       avoidEntityBody &&
       entityAnchor !== null &&
       this.isPlacedDirectlyBelowEntity(bestX, bestY, halfW, halfH, risePx, entityAnchor);
+
+    if (
+      checkSoftAvoid &&
+      bestBodyArea > 1e-4 &&
+      this.hasSeededSoftFb &&
+      isBetterSoftAvoidPathCandidate(
+        this.seededSoftFbT0BodyArea,
+        this.seededSoftFbBodyArea,
+        this.seededSoftFbScore,
+        this.seededSoftFbDistSq,
+        bestT0BodyArea,
+        bestBodyArea,
+        bestSoftScore,
+        bestDistSq,
+        true,
+      )
+    ) {
+      this.considerSeededSoftFallback(
+        bestX,
+        bestY,
+        bestT0BodyArea,
+        bestBodyArea,
+        bestSoftScore,
+        bestDistSq,
+        finalDirX,
+        placedBelow,
+      );
+      return false;
+    }
+
+    this.resolvePosScratch.x = bestX;
+    this.resolvePosScratch.y = bestY;
+    this.resolvePosScratch.resolvedDirX = finalDirX;
+    this.resolvePosScratch.hadOverlap = false;
+    this.resolvePosScratch.placedBelowEntity = placedBelow;
     return true;
   }
 
@@ -4515,6 +4798,7 @@ export class DamageNumberPool {
     let softFbY = 0;
     let softFbDirX: 1 | -1 = preferredSide;
     let softFbBelow = false;
+    let softFbT0BodyArea = Number.POSITIVE_INFINITY;
     let softFbBodyArea = Number.POSITIVE_INFINITY;
     let softFbScore = Number.POSITIVE_INFINITY;
 
@@ -4655,18 +4939,42 @@ export class DamageNumberPool {
             ownTargetId,
             pathScratch,
           );
+          const softT0BodyArea = pathScratch.t0BodyArea;
           const softBodyArea = pathScratch.bodyArea;
           const softScore = pathScratch.score;
           if (softScore > 1e-4) {
             if (
-              softBodyArea < softFbBodyArea - 1e-4 ||
-              (softBodyArea <= softFbBodyArea + 1e-4 && softScore < softFbScore - 1e-4)
+              isBetterSoftAvoidPathCandidate(
+                softT0BodyArea,
+                softBodyArea,
+                softScore,
+                0,
+                softFbT0BodyArea,
+                softFbBodyArea,
+                softFbScore,
+                0,
+                hasSoftFb,
+              )
             ) {
+              const t0Better =
+                !hasSoftFb ||
+                (softT0BodyArea <= 1e-4 && softFbT0BodyArea > 1e-4) ||
+                softT0BodyArea < softFbT0BodyArea - 1e-4;
+              const bodyBetter =
+                !hasSoftFb ||
+                t0Better ||
+                (softBodyArea <= 1e-4 && softFbBodyArea > 1e-4) ||
+                softBodyArea < softFbBodyArea - 1e-4;
               hasSoftFb = true;
-              if (softBodyArea < softFbBodyArea) {
+              if (softT0BodyArea < softFbT0BodyArea) {
+                softFbT0BodyArea = softT0BodyArea;
+              }
+              if (t0Better || softBodyArea < softFbBodyArea) {
                 softFbBodyArea = softBodyArea;
               }
-              softFbScore = softScore;
+              if (bodyBetter || softScore < softFbScore) {
+                softFbScore = softScore;
+              }
               softFbX = finalX;
               softFbY = finalY;
               softFbDirX = pDirX;
@@ -4763,18 +5071,42 @@ export class DamageNumberPool {
               ownTargetId,
               pathScratch,
             );
+            const softT0BodyArea = pathScratch.t0BodyArea;
             const softBodyArea = pathScratch.bodyArea;
             const softScore = pathScratch.score;
             if (softScore > 1e-4) {
               if (
-                softBodyArea < softFbBodyArea - 1e-4 ||
-                (softBodyArea <= softFbBodyArea + 1e-4 && softScore < softFbScore - 1e-4)
+                isBetterSoftAvoidPathCandidate(
+                  softT0BodyArea,
+                  softBodyArea,
+                  softScore,
+                  0,
+                  softFbT0BodyArea,
+                  softFbBodyArea,
+                  softFbScore,
+                  0,
+                  hasSoftFb,
+                )
               ) {
+                const t0Better =
+                  !hasSoftFb ||
+                  (softT0BodyArea <= 1e-4 && softFbT0BodyArea > 1e-4) ||
+                  softT0BodyArea < softFbT0BodyArea - 1e-4;
+                const bodyBetter =
+                  !hasSoftFb ||
+                  t0Better ||
+                  (softBodyArea <= 1e-4 && softFbBodyArea > 1e-4) ||
+                  softBodyArea < softFbBodyArea - 1e-4;
                 hasSoftFb = true;
-                if (softBodyArea < softFbBodyArea) {
+                if (softT0BodyArea < softFbT0BodyArea) {
+                  softFbT0BodyArea = softT0BodyArea;
+                }
+                if (t0Better || softBodyArea < softFbBodyArea) {
                   softFbBodyArea = softBodyArea;
                 }
-                softFbScore = softScore;
+                if (bodyBetter || softScore < softFbScore) {
+                  softFbScore = softScore;
+                }
                 softFbX = finalX;
                 softFbY = finalY;
                 softFbDirX = preferredSide;
@@ -4881,18 +5213,42 @@ export class DamageNumberPool {
               ownTargetId,
               pathScratch,
             );
+            const softT0BodyArea = pathScratch.t0BodyArea;
             const softBodyArea = pathScratch.bodyArea;
             const softScore = pathScratch.score;
             if (softScore > 1e-4) {
               if (
-                softBodyArea < softFbBodyArea - 1e-4 ||
-                (softBodyArea <= softFbBodyArea + 1e-4 && softScore < softFbScore - 1e-4)
+                isBetterSoftAvoidPathCandidate(
+                  softT0BodyArea,
+                  softBodyArea,
+                  softScore,
+                  0,
+                  softFbT0BodyArea,
+                  softFbBodyArea,
+                  softFbScore,
+                  0,
+                  hasSoftFb,
+                )
               ) {
+                const t0Better =
+                  !hasSoftFb ||
+                  (softT0BodyArea <= 1e-4 && softFbT0BodyArea > 1e-4) ||
+                  softT0BodyArea < softFbT0BodyArea - 1e-4;
+                const bodyBetter =
+                  !hasSoftFb ||
+                  t0Better ||
+                  (softBodyArea <= 1e-4 && softFbBodyArea > 1e-4) ||
+                  softBodyArea < softFbBodyArea - 1e-4;
                 hasSoftFb = true;
-                if (softBodyArea < softFbBodyArea) {
+                if (softT0BodyArea < softFbT0BodyArea) {
+                  softFbT0BodyArea = softT0BodyArea;
+                }
+                if (t0Better || softBodyArea < softFbBodyArea) {
                   softFbBodyArea = softBodyArea;
                 }
-                softFbScore = softScore;
+                if (bodyBetter || softScore < softFbScore) {
+                  softFbScore = softScore;
+                }
                 softFbX = px;
                 softFbY = py;
                 softFbDirX = side;
@@ -4918,18 +5274,34 @@ export class DamageNumberPool {
     }
 
     if (hasSoftFb) {
-      this.resolvePosScratch.x = softFbX;
-      this.resolvePosScratch.y = softFbY;
       const dirAfterBoss =
         !isLargeBoss && this.bossSilhouetteActive
           ? this.resolveBossSilhouetteFlankDirX(softFbX, softFbY, halfW, halfH, risePx, softFbDirX)
           : softFbDirX;
-      this.resolvePosScratch.resolvedDirX = avoidCorridor
+      const finalFbDirX = avoidCorridor
         ? this.resolveFlankDirX(softFbX, softFbY, halfW, halfH, dirAfterBoss)
         : dirAfterBoss;
-      this.resolvePosScratch.hadOverlap = false;
-      this.resolvePosScratch.placedBelowEntity = softFbBelow;
-      return true;
+      if (softFbBodyArea <= 1e-4) {
+        this.resolvePosScratch.x = softFbX;
+        this.resolvePosScratch.y = softFbY;
+        this.resolvePosScratch.resolvedDirX = finalFbDirX;
+        this.resolvePosScratch.hadOverlap = false;
+        this.resolvePosScratch.placedBelowEntity = softFbBelow;
+        return true;
+      }
+      const fdx = softFbX - ex;
+      const fdy = softFbY - ey;
+      this.considerSeededSoftFallback(
+        softFbX,
+        softFbY,
+        softFbT0BodyArea,
+        softFbBodyArea,
+        softFbScore,
+        fdx * fdx + fdy * fdy,
+        finalFbDirX,
+        softFbBelow,
+      );
+      return false;
     }
 
     return false;
@@ -4947,6 +5319,7 @@ export class DamageNumberPool {
     jx: number,
     jy: number,
     avoidCorridor: boolean,
+    ownTargetId: string | null = null,
   ): boolean {
     if (!this.bossSilhouetteActive) {
       return false;
@@ -4985,9 +5358,13 @@ export class DamageNumberPool {
         ? entityAnchor.barHalfWidthPx
         : 0;
 
+    const checkSoftAvoid = this.nonBossSoftAvoidCount > 0;
     let bestX = clampedOrigX;
     let bestY = clampedOrigY;
     let bestScore = Number.POSITIVE_INFINITY;
+    let bestT0BodyArea = Number.POSITIVE_INFINITY;
+    let bestBodyArea = Number.POSITIVE_INFINITY;
+    let bestSoftScore = Number.POSITIVE_INFINITY;
 
     for (let c = 0; c < 23; c += 1) {
       let px = clampedOrigX;
@@ -5116,15 +5493,71 @@ export class DamageNumberPool {
       const isDirectlyBelowBoss =
         c >= 16 && c <= 18 && Math.abs(px - bx) < halfW + bossHalfX;
       const score = ddx * ddx + ddy * ddy + (isDirectlyBelowBoss ? 64 : 0);
-      if (score >= bestScore) {
+      if (
+        (!checkSoftAvoid || (bestBodyArea <= 1e-4 && bestSoftScore <= 1e-4)) &&
+        score >= bestScore
+      ) {
         continue;
       }
       if (this.hasPackedOverlapFast(px, py)) {
         continue;
       }
-      bestScore = score;
-      bestX = px;
-      bestY = py;
+      if (checkSoftAvoid) {
+        const pathScratch = this.softAvoidPathScratch;
+        this.evaluateSoftAvoidPathScoreInto(
+          px,
+          py,
+          halfW,
+          halfH,
+          risePx,
+          entityAnchor,
+          ownTargetId,
+          pathScratch,
+        );
+        const softT0BodyArea = pathScratch.t0BodyArea;
+        const softBodyArea = pathScratch.bodyArea;
+        const softScore = pathScratch.score;
+        const hadBest = bestScore < Number.POSITIVE_INFINITY;
+        if (
+          isBetterSoftAvoidPathCandidate(
+            softT0BodyArea,
+            softBodyArea,
+            softScore,
+            score,
+            bestT0BodyArea,
+            bestBodyArea,
+            bestSoftScore,
+            bestScore,
+            hadBest,
+          )
+        ) {
+          const t0StrictlyBetter =
+            !hadBest ||
+            (softT0BodyArea <= 1e-4 && bestT0BodyArea > 1e-4) ||
+            softT0BodyArea < bestT0BodyArea - 1e-4;
+          const bodyStrictlyBetter =
+            !hadBest ||
+            t0StrictlyBetter ||
+            (softBodyArea <= 1e-4 && bestBodyArea > 1e-4) ||
+            softBodyArea < bestBodyArea - 1e-4;
+          if (!hadBest || softT0BodyArea < bestT0BodyArea) {
+            bestT0BodyArea = softT0BodyArea;
+          }
+          if (t0StrictlyBetter || softBodyArea < bestBodyArea) {
+            bestBodyArea = softBodyArea;
+          }
+          if (bodyStrictlyBetter || softScore < bestSoftScore) {
+            bestSoftScore = softScore;
+          }
+          bestScore = score;
+          bestX = px;
+          bestY = py;
+        }
+      } else {
+        bestScore = score;
+        bestX = px;
+        bestY = py;
+      }
     }
 
     if (bestScore === Number.POSITIVE_INFINITY) {
@@ -5148,8 +5581,31 @@ export class DamageNumberPool {
         !this.overlapsNonBossFlippedBar(candX, candY, halfW, halfH) &&
         !this.hasPackedOverlapFast(candX, candY)
       ) {
-        finalX = candX;
-        finalY = candY;
+        let microSoftOk = true;
+        if (checkSoftAvoid) {
+          const pathScratch = this.softAvoidPathScratch;
+          this.evaluateSoftAvoidPathScoreInto(
+            candX,
+            candY,
+            halfW,
+            halfH,
+            risePx,
+            entityAnchor,
+            ownTargetId,
+            pathScratch,
+          );
+          if (
+            pathScratch.t0BodyArea > bestT0BodyArea + 1e-4 ||
+            pathScratch.bodyArea > bestBodyArea + 1e-4 ||
+            (bestBodyArea <= 1e-4 && pathScratch.score > bestSoftScore + 1e-4)
+          ) {
+            microSoftOk = false;
+          }
+        }
+        if (microSoftOk) {
+          finalX = candX;
+          finalY = candY;
+        }
       }
     }
 
@@ -5161,16 +5617,50 @@ export class DamageNumberPool {
       risePx,
       prefSide,
     );
-    this.resolvePosScratch.x = finalX;
-    this.resolvePosScratch.y = finalY;
-    this.resolvePosScratch.resolvedDirX = avoidCorridor
+    const finalDirX = avoidCorridor
       ? this.resolveFlankDirX(finalX, finalY, halfW, halfH, dirAfterBoss)
       : dirAfterBoss;
-    this.resolvePosScratch.hadOverlap = false;
-    this.resolvePosScratch.placedBelowEntity =
+    const placedBelow =
       hasOwnEntity &&
       entityAnchor !== null &&
       this.isPlacedDirectlyBelowEntity(finalX, finalY, halfW, halfH, risePx, entityAnchor);
+
+    if (
+      checkSoftAvoid &&
+      bestBodyArea > 1e-4 &&
+      this.hasSeededSoftFb &&
+      isBetterSoftAvoidPathCandidate(
+        this.seededSoftFbT0BodyArea,
+        this.seededSoftFbBodyArea,
+        this.seededSoftFbScore,
+        this.seededSoftFbDistSq,
+        bestT0BodyArea,
+        bestBodyArea,
+        bestSoftScore,
+        bestScore,
+        true,
+      )
+    ) {
+      const sdx = finalX - clampedOrigX;
+      const sdy = finalY - clampedOrigY;
+      this.considerSeededSoftFallback(
+        finalX,
+        finalY,
+        bestT0BodyArea,
+        bestBodyArea,
+        bestSoftScore,
+        sdx * sdx + sdy * sdy,
+        finalDirX,
+        placedBelow,
+      );
+      return false;
+    }
+
+    this.resolvePosScratch.x = finalX;
+    this.resolvePosScratch.y = finalY;
+    this.resolvePosScratch.resolvedDirX = finalDirX;
+    this.resolvePosScratch.hadOverlap = false;
+    this.resolvePosScratch.placedBelowEntity = placedBelow;
     return true;
   }
 
@@ -5197,6 +5687,7 @@ export class DamageNumberPool {
     readonly placedBelowEntity: boolean;
   } {
     this.resolvePosScratch.placedBelowEntity = false;
+    this.resetSeededSoftFallback();
     const hasSafeRect = fillSafeRect(
       risePx,
       boxWidth,
@@ -5500,6 +5991,12 @@ export class DamageNumberPool {
       }
     }
 
+    if (this.hasSeededSoftFb) {
+      const sdx = this.seededSoftFbX - anchorX;
+      const sdy = this.seededSoftFbY - anchorY;
+      this.seededSoftFbDistSq = sdx * sdx + sdy * sdy;
+    }
+
     if (chainedFrom !== null && entityAnchor !== null && safeRect !== null) {
       if (
         this.overlapsEntityBody(
@@ -5667,6 +6164,7 @@ export class DamageNumberPool {
           jx,
           jy,
           avoidCorridor,
+          ownTargetId,
         )
       ) {
         return this.resolvePosScratch;
@@ -5725,6 +6223,7 @@ export class DamageNumberPool {
           risePx,
           avoidCorridor,
           avoidBossSilhouette,
+          ownTargetId,
         )
       ) {
         return this.resolvePosScratch;
@@ -5732,115 +6231,115 @@ export class DamageNumberPool {
     }
 
     if (
-      packedCount === 0 &&
-      !initialOverlapsEntity &&
-      !initialOverlapsBossSilhouette &&
-      !initialOverlapsFlippedBar
-    ) {
-      let chosenX = initialX;
-      let chosenY = initialY;
-      if (
-        this.nonBossSoftAvoidCount > 0 &&
-        this.overlapsNearbyNonBossPath(initialX, initialY, halfW, halfH, risePx, entityAnchor, ownTargetId) &&
-        this.tryFindSoftBodyClearPocket(
-          initialX,
-          initialY,
-          halfW,
-          halfH,
-          risePx,
-          resolvedDirX,
-          safeRect,
-          avoidCorridor,
-          avoidBossSilhouette,
-          avoidEntityBody,
-          entityAnchor,
-          entityTopClear,
-          entityBotClear,
-          entityBarHalfW,
-          false,
-          ownTargetId,
-        )
-      ) {
-        chosenX = this.resolvePosScratch.x;
-        chosenY = this.resolvePosScratch.y;
-      }
-      this.resolvePosScratch.x = chosenX;
-      this.resolvePosScratch.y = chosenY;
-      const dirAfterBoss = avoidBossSilhouette
-        ? this.resolveBossSilhouetteFlankDirX(
-            chosenX,
-            chosenY,
-            halfW,
-            halfH,
-            risePx,
-            resolvedDirX,
-          )
-        : resolvedDirX;
-      this.resolvePosScratch.resolvedDirX = avoidCorridor
-        ? this.resolveFlankDirX(chosenX, chosenY, halfW, halfH, dirAfterBoss)
-        : dirAfterBoss;
-      this.resolvePosScratch.hadOverlap = false;
-      this.resolvePosScratch.placedBelowEntity =
-        avoidEntityBody &&
-        entityAnchor !== null &&
-        this.isPlacedDirectlyBelowEntity(chosenX, chosenY, halfW, halfH, risePx, entityAnchor);
-      return this.resolvePosScratch;
-    }
-
-    if (
       !initialOverlapsEntity &&
       !initialOverlapsBossSilhouette &&
       !initialOverlapsFlippedBar &&
-      !this.hasPackedOverlapFast(initialX, initialY)
+      (packedCount === 0 || !this.hasPackedOverlapFast(initialX, initialY))
     ) {
       let chosenX = initialX;
       let chosenY = initialY;
+      let shouldCommitInitial = true;
       if (
         this.nonBossSoftAvoidCount > 0 &&
-        this.overlapsNearbyNonBossPath(initialX, initialY, halfW, halfH, risePx, entityAnchor, ownTargetId) &&
-        this.tryFindSoftBodyClearPocket(
-          initialX,
-          initialY,
-          halfW,
-          halfH,
-          risePx,
-          resolvedDirX,
-          safeRect,
-          avoidCorridor,
-          avoidBossSilhouette,
-          avoidEntityBody,
-          entityAnchor,
-          entityTopClear,
-          entityBotClear,
-          entityBarHalfW,
-          true,
-          ownTargetId,
-        )
+        this.overlapsNearbyNonBossPath(initialX, initialY, halfW, halfH, risePx, entityAnchor, ownTargetId)
       ) {
-        chosenX = this.resolvePosScratch.x;
-        chosenY = this.resolvePosScratch.y;
-      }
-      this.resolvePosScratch.x = chosenX;
-      this.resolvePosScratch.y = chosenY;
-      const dirAfterBoss = avoidBossSilhouette
-        ? this.resolveBossSilhouetteFlankDirX(
-            chosenX,
-            chosenY,
+        if (
+          this.tryFindSoftBodyClearPocket(
+            initialX,
+            initialY,
             halfW,
             halfH,
             risePx,
             resolvedDirX,
+            safeRect,
+            avoidCorridor,
+            avoidBossSilhouette,
+            avoidEntityBody,
+            entityAnchor,
+            entityTopClear,
+            entityBotClear,
+            entityBarHalfW,
+            packedCount > 0,
+            ownTargetId,
           )
-        : resolvedDirX;
-      this.resolvePosScratch.resolvedDirX = avoidCorridor
-        ? this.resolveFlankDirX(chosenX, chosenY, halfW, halfH, dirAfterBoss)
-        : dirAfterBoss;
-      this.resolvePosScratch.hadOverlap = false;
-      this.resolvePosScratch.placedBelowEntity =
-        avoidEntityBody &&
-        entityAnchor !== null &&
-        this.isPlacedDirectlyBelowEntity(chosenX, chosenY, halfW, halfH, risePx, entityAnchor);
-      return this.resolvePosScratch;
+        ) {
+          chosenX = this.resolvePosScratch.x;
+          chosenY = this.resolvePosScratch.y;
+        }
+        const pathScratch = this.softAvoidPathScratch;
+        this.evaluateSoftAvoidPathScoreInto(
+          chosenX,
+          chosenY,
+          halfW,
+          halfH,
+          risePx,
+          entityAnchor,
+          ownTargetId,
+          pathScratch,
+        );
+        if (pathScratch.bodyArea > 1e-4) {
+          shouldCommitInitial = false;
+          const dirAfterBoss = avoidBossSilhouette
+            ? this.resolveBossSilhouetteFlankDirX(
+                chosenX,
+                chosenY,
+                halfW,
+                halfH,
+                risePx,
+                resolvedDirX,
+              )
+            : resolvedDirX;
+          const candDirX = avoidCorridor
+            ? this.resolveFlankDirX(chosenX, chosenY, halfW, halfH, dirAfterBoss)
+            : dirAfterBoss;
+          const candBelow =
+            avoidEntityBody &&
+            entityAnchor !== null &&
+            this.isPlacedDirectlyBelowEntity(
+              chosenX,
+              chosenY,
+              halfW,
+              halfH,
+              risePx,
+              entityAnchor,
+            );
+          const cdx = chosenX - anchorX;
+          const cdy = chosenY - anchorY;
+          this.considerSeededSoftFallback(
+            chosenX,
+            chosenY,
+            pathScratch.t0BodyArea,
+            pathScratch.bodyArea,
+            pathScratch.score,
+            cdx * cdx + cdy * cdy,
+            candDirX,
+            candBelow,
+          );
+        }
+      }
+      if (shouldCommitInitial) {
+        this.resolvePosScratch.x = chosenX;
+        this.resolvePosScratch.y = chosenY;
+        const dirAfterBoss = avoidBossSilhouette
+          ? this.resolveBossSilhouetteFlankDirX(
+              chosenX,
+              chosenY,
+              halfW,
+              halfH,
+              risePx,
+              resolvedDirX,
+            )
+          : resolvedDirX;
+        this.resolvePosScratch.resolvedDirX = avoidCorridor
+          ? this.resolveFlankDirX(chosenX, chosenY, halfW, halfH, dirAfterBoss)
+          : dirAfterBoss;
+        this.resolvePosScratch.hadOverlap = false;
+        this.resolvePosScratch.placedBelowEntity =
+          avoidEntityBody &&
+          entityAnchor !== null &&
+          this.isPlacedDirectlyBelowEntity(chosenX, chosenY, halfW, halfH, risePx, entityAnchor);
+        return this.resolvePosScratch;
+      }
     }
 
     // For target-anchored combo cascades, try gentle nudges strictly along the same diagonal first (zero tuple allocations)
@@ -5851,6 +6350,7 @@ export class DamageNumberPool {
       let hasCascadeSoftFb = false;
       let cascadeSoftFbX = 0;
       let cascadeSoftFbY = 0;
+      let cascadeSoftFbT0BodyArea = Number.POSITIVE_INFINITY;
       let cascadeSoftFbBodyArea = Number.POSITIVE_INFINITY;
       let cascadeSoftFbScore = Number.POSITIVE_INFINITY;
       for (let ci = 0; ci < 8; ci += 1) {
@@ -5938,19 +6438,42 @@ export class DamageNumberPool {
               ownTargetId,
               pathScratch,
             );
+            const softT0BodyArea = pathScratch.t0BodyArea;
             const softBodyArea = pathScratch.bodyArea;
             const softScore = pathScratch.score;
             if (softScore > 1e-4) {
               if (
-                softBodyArea < cascadeSoftFbBodyArea - 1e-4 ||
-                (softBodyArea <= cascadeSoftFbBodyArea + 1e-4 &&
-                  softScore < cascadeSoftFbScore - 1e-4)
+                isBetterSoftAvoidPathCandidate(
+                  softT0BodyArea,
+                  softBodyArea,
+                  softScore,
+                  0,
+                  cascadeSoftFbT0BodyArea,
+                  cascadeSoftFbBodyArea,
+                  cascadeSoftFbScore,
+                  0,
+                  hasCascadeSoftFb,
+                )
               ) {
+                const t0Better =
+                  !hasCascadeSoftFb ||
+                  (softT0BodyArea <= 1e-4 && cascadeSoftFbT0BodyArea > 1e-4) ||
+                  softT0BodyArea < cascadeSoftFbT0BodyArea - 1e-4;
+                const bodyBetter =
+                  !hasCascadeSoftFb ||
+                  t0Better ||
+                  (softBodyArea <= 1e-4 && cascadeSoftFbBodyArea > 1e-4) ||
+                  softBodyArea < cascadeSoftFbBodyArea - 1e-4;
                 hasCascadeSoftFb = true;
-                if (softBodyArea < cascadeSoftFbBodyArea) {
+                if (softT0BodyArea < cascadeSoftFbT0BodyArea) {
+                  cascadeSoftFbT0BodyArea = softT0BodyArea;
+                }
+                if (t0Better || softBodyArea < cascadeSoftFbBodyArea) {
                   cascadeSoftFbBodyArea = softBodyArea;
                 }
-                cascadeSoftFbScore = softScore;
+                if (bodyBetter || softScore < cascadeSoftFbScore) {
+                  cascadeSoftFbScore = softScore;
+                }
                 cascadeSoftFbX = tx;
                 cascadeSoftFbY = ty;
               }
@@ -5974,8 +6497,6 @@ export class DamageNumberPool {
         }
       }
       if (hasCascadeSoftFb) {
-        this.resolvePosScratch.x = cascadeSoftFbX;
-        this.resolvePosScratch.y = cascadeSoftFbY;
         const dirAfterBoss = avoidBossSilhouette
           ? this.resolveBossSilhouetteFlankDirX(
               cascadeSoftFbX,
@@ -5986,11 +6507,10 @@ export class DamageNumberPool {
               resolvedDirX,
             )
           : resolvedDirX;
-        this.resolvePosScratch.resolvedDirX = avoidCorridor
+        const finalFbDirX = avoidCorridor
           ? this.resolveFlankDirX(cascadeSoftFbX, cascadeSoftFbY, halfW, halfH, dirAfterBoss)
           : dirAfterBoss;
-        this.resolvePosScratch.hadOverlap = false;
-        this.resolvePosScratch.placedBelowEntity =
+        const fbBelow =
           avoidEntityBody &&
           entityAnchor !== null &&
           this.isPlacedDirectlyBelowEntity(
@@ -6001,7 +6521,26 @@ export class DamageNumberPool {
             risePx,
             entityAnchor,
           );
-        return this.resolvePosScratch;
+        if (cascadeSoftFbBodyArea <= 1e-4) {
+          this.resolvePosScratch.x = cascadeSoftFbX;
+          this.resolvePosScratch.y = cascadeSoftFbY;
+          this.resolvePosScratch.resolvedDirX = finalFbDirX;
+          this.resolvePosScratch.hadOverlap = false;
+          this.resolvePosScratch.placedBelowEntity = fbBelow;
+          return this.resolvePosScratch;
+        }
+        const cdx = cascadeSoftFbX - anchorX;
+        const cdy = cascadeSoftFbY - anchorY;
+        this.considerSeededSoftFallback(
+          cascadeSoftFbX,
+          cascadeSoftFbY,
+          cascadeSoftFbT0BodyArea,
+          cascadeSoftFbBodyArea,
+          cascadeSoftFbScore,
+          cdx * cdx + cdy * cdy,
+          finalFbDirX,
+          fbBelow,
+        );
       }
     }
 
@@ -6104,11 +6643,33 @@ export class DamageNumberPool {
       ? Math.max(Math.abs(minValidGx), Math.abs(maxValidGx))
       : 12;
 
-    let hasSoftBodyFallback = false;
-    let softBodyFallbackX = initialX;
-    let softBodyFallbackY = initialY;
-    let softBodyFallbackBodyArea = Number.POSITIVE_INFINITY;
-    let softBodyFallbackScore = Number.POSITIVE_INFINITY;
+    let hasSoftBodyFallback = this.hasSeededSoftFb;
+    let softBodyFallbackX = this.hasSeededSoftFb ? this.seededSoftFbX : initialX;
+    let softBodyFallbackY = this.hasSeededSoftFb ? this.seededSoftFbY : initialY;
+    let softBodyFallbackT0BodyArea = this.hasSeededSoftFb
+      ? this.seededSoftFbT0BodyArea
+      : Number.POSITIVE_INFINITY;
+    let softBodyFallbackBodyArea = this.hasSeededSoftFb
+      ? this.seededSoftFbBodyArea
+      : Number.POSITIVE_INFINITY;
+    let softBodyFallbackScore = this.hasSeededSoftFb
+      ? this.seededSoftFbScore
+      : Number.POSITIVE_INFINITY;
+    let softBodyFallbackDistSq = this.hasSeededSoftFb
+      ? this.seededSoftFbDistSq
+      : Number.POSITIVE_INFINITY;
+    let hasSoftBodyFallbackMeta = this.hasSeededSoftFb;
+    const softBodyFallbackSeededDirX: 1 | -1 = this.hasSeededSoftFb
+      ? this.seededSoftFbDirX
+      : resolvedDirX;
+    const softBodyFallbackSeededBelow = this.hasSeededSoftFb ? this.seededSoftFbBelow : false;
+    let hasFarRingFallback = false;
+    let farRingFallbackX = initialX;
+    let farRingFallbackY = initialY;
+    let farRingFallbackT0BodyArea = Number.POSITIVE_INFINITY;
+    let farRingFallbackBodyArea = Number.POSITIVE_INFINITY;
+    let farRingFallbackScore = Number.POSITIVE_INFINITY;
+    let farRingFallbackDistSq = Number.POSITIVE_INFINITY;
     let hasFlippedBarFallback = false;
     let flippedBarFallbackX = initialX;
     let flippedBarFallbackY = initialY;
@@ -6138,94 +6699,119 @@ export class DamageNumberPool {
     }
 
     // Fast Pass 1: spatial-grid overlap-only search finds the exact first overlap-free spot in O(1)/candidate
+    const checkRingSoftAvoid = this.nonBossSoftAvoidCount > 0;
     for (let ring = 1; ring <= 12; ring += 1) {
       const gyStart = -ring > minValidGy ? -ring : minValidGy;
       const gyEnd = ring < maxValidGy ? ring : maxValidGy;
+      const inSoftRing = checkRingSoftAvoid && ring <= SOFT_BODY_MAX_RING;
       for (let gy = gyStart; gy <= gyEnd; gy += 1) {
         const ty = ringBaseY + gy * stepY;
         const absGy = gy < 0 ? -gy : gy;
         const startMagX = absGy === ring ? 0 : ring;
-        const endMagX = ring < maxValidMagX ? ring : maxValidMagX;
+        const endMagX = inSoftRing
+          ? ring
+          : ring < maxValidMagX
+            ? ring
+            : maxValidMagX;
         for (let magX = startMagX; magX <= endMagX; magX += 1) {
-          if (magX === 0) {
+          const sideLimit = magX === 0 ? 1 : 2;
+          const gx1 = magX * dirSign;
+          for (let sideIdx = 0; sideIdx < sideLimit; sideIdx += 1) {
+            let tx =
+              magX === 0
+                ? ringBaseX
+                : sideIdx === 0
+                  ? ringBaseX + gx1 * stepX
+                  : ringBaseX - gx1 * stepX;
+            if (safeRect) {
+              if (tx < safeRect.minX) {
+                if (inSoftRing && tx + stepX > safeRect.minX + 1e-4) {
+                  tx = safeRect.minX;
+                } else {
+                  continue;
+                }
+              } else if (tx > safeRect.maxX) {
+                if (inSoftRing && tx - stepX < safeRect.maxX - 1e-4) {
+                  tx = safeRect.maxX;
+                } else {
+                  continue;
+                }
+              }
+            }
+            if (avoidCorridor && this.overlapsCorridor(tx, ty, halfW, halfH)) {
+              continue;
+            }
+            if (this.hasPackedOverlapFast(tx, ty)) {
+              continue;
+            }
+            if (avoidBossSilhouette && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+              if (!hasBossSilhouetteFallback) {
+                hasBossSilhouetteFallback = true;
+                bossSilhouetteFallbackX = tx;
+                bossSilhouetteFallbackY = ty;
+              }
+              continue;
+            }
             if (
-              (!safeRect || (ringBaseX >= safeRect.minX && ringBaseX <= safeRect.maxX)) &&
-              !(avoidCorridor && this.overlapsCorridor(ringBaseX, ty, halfW, halfH))
+              avoidEntityBody &&
+              entityAnchor !== null &&
+              this.overlapsEntityBody(
+                tx,
+                ty,
+                halfW,
+                halfH,
+                entityAnchor.x,
+                entityAnchor.y,
+                entityAnchor.radius,
+                entityTopClear,
+                entityBotClear,
+                entityBarHalfW,
+              )
             ) {
-              if (!this.hasPackedOverlapFast(ringBaseX, ty)) {
+              if (!hasEntityOverlapFallback) {
+                hasEntityOverlapFallback = true;
+                entityFallbackX = tx;
+                entityFallbackY = ty;
+              }
+              continue;
+            }
+            if (this.overlapsNonBossFlippedBar(tx, ty, halfW, halfH)) {
+              if (!hasFlippedBarFallback) {
+                hasFlippedBarFallback = true;
+                flippedBarFallbackX = tx;
+                flippedBarFallbackY = ty;
+              }
+              continue;
+            }
+            if (inSoftRing) {
+              const sdx = tx - anchorX;
+              const sdy = ty - anchorY;
+              const softDistSq = sdx * sdx + sdy * sdy;
+              let withinSoftLocal = softDistSq <= SOFT_BODY_MAX_DIST_SQ;
+              if (withinSoftLocal && entityAnchor !== null && !isLargeBoss) {
+                const edx = tx - entityAnchor.x;
+                const edy = ty - entityAnchor.y;
+                if (edx * edx + edy * edy > SOFT_BODY_MAX_DIST_SQ) {
+                  withinSoftLocal = false;
+                }
+              }
+              if (withinSoftLocal) {
                 if (
-                  avoidBossSilhouette &&
-                  this.overlapsBossSilhouetteStrict(ringBaseX, ty, halfW, halfH)
-                ) {
-                  if (!hasBossSilhouetteFallback) {
-                    hasBossSilhouetteFallback = true;
-                    bossSilhouetteFallbackX = ringBaseX;
-                    bossSilhouetteFallbackY = ty;
-                  }
-                } else if (
-                  avoidEntityBody &&
-                  entityAnchor !== null &&
-                  this.overlapsEntityBody(
-                    ringBaseX,
-                    ty,
-                    halfW,
-                    halfH,
-                    entityAnchor.x,
-                    entityAnchor.y,
-                    entityAnchor.radius,
-                    entityTopClear,
-                    entityBotClear,
-                    entityBarHalfW,
-                  )
-                ) {
-                  if (!hasEntityOverlapFallback) {
-                    hasEntityOverlapFallback = true;
-                    entityFallbackX = ringBaseX;
-                    entityFallbackY = ty;
-                  }
-                } else if (this.overlapsNonBossFlippedBar(ringBaseX, ty, halfW, halfH)) {
-                  if (!hasFlippedBarFallback) {
-                    hasFlippedBarFallback = true;
-                    flippedBarFallbackX = ringBaseX;
-                    flippedBarFallbackY = ty;
-                  }
-                } else if (
-                  ring <= SOFT_BODY_MAX_RING &&
-                  this.nonBossSoftAvoidCount > 0 &&
-                  this.overlapsNearbyNonBossPath(ringBaseX, ty, halfW, halfH, risePx, entityAnchor, ownTargetId)
-                ) {
-                  const pathScratch = this.softAvoidPathScratch;
-                  this.evaluateSoftAvoidPathScoreInto(
-                    ringBaseX,
+                  !this.overlapsNearbyNonBossPath(
+                    tx,
                     ty,
                     halfW,
                     halfH,
                     risePx,
                     entityAnchor,
                     ownTargetId,
-                    pathScratch,
-                  );
-                  const softBodyArea = pathScratch.bodyArea;
-                  const softScore = pathScratch.score;
-                  if (
-                    softBodyArea < softBodyFallbackBodyArea - 1e-4 ||
-                    (softBodyArea <= softBodyFallbackBodyArea + 1e-4 &&
-                      softScore < softBodyFallbackScore - 1e-4)
-                  ) {
-                    hasSoftBodyFallback = true;
-                    if (softBodyArea < softBodyFallbackBodyArea) {
-                      softBodyFallbackBodyArea = softBodyArea;
-                    }
-                    softBodyFallbackScore = softScore;
-                    softBodyFallbackX = ringBaseX;
-                    softBodyFallbackY = ty;
-                  }
-                } else {
-                  this.resolvePosScratch.x = ringBaseX;
+                  )
+                ) {
+                  this.resolvePosScratch.x = tx;
                   this.resolvePosScratch.y = ty;
                   const dirAfterBoss = avoidBossSilhouette
                     ? this.resolveBossSilhouetteFlankDirX(
-                        ringBaseX,
+                        tx,
                         ty,
                         halfW,
                         halfH,
@@ -6234,219 +6820,145 @@ export class DamageNumberPool {
                       )
                     : resolvedDirX;
                   this.resolvePosScratch.resolvedDirX = avoidCorridor
-                    ? this.resolveFlankDirX(ringBaseX, ty, halfW, halfH, dirAfterBoss)
+                    ? this.resolveFlankDirX(tx, ty, halfW, halfH, dirAfterBoss)
                     : dirAfterBoss;
                   this.resolvePosScratch.hadOverlap = false;
                   this.resolvePosScratch.placedBelowEntity =
                     avoidEntityBody &&
                     entityAnchor !== null &&
-                    this.isPlacedDirectlyBelowEntity(ringBaseX, ty, halfW, halfH, risePx, entityAnchor);
+                    this.isPlacedDirectlyBelowEntity(tx, ty, halfW, halfH, risePx, entityAnchor);
                   return this.resolvePosScratch;
                 }
-              }
-            }
-          } else {
-            const gx1 = magX * dirSign;
-            const tx1 = ringBaseX + gx1 * stepX;
-            if (
-              (!safeRect || (tx1 >= safeRect.minX && tx1 <= safeRect.maxX)) &&
-              !(avoidCorridor && this.overlapsCorridor(tx1, ty, halfW, halfH))
-            ) {
-              if (!this.hasPackedOverlapFast(tx1, ty)) {
+                const pathScratch = this.softAvoidPathScratch;
+                this.evaluateSoftAvoidPathScoreInto(
+                  tx,
+                  ty,
+                  halfW,
+                  halfH,
+                  risePx,
+                  entityAnchor,
+                  ownTargetId,
+                  pathScratch,
+                );
+                const softT0BodyArea = pathScratch.t0BodyArea;
+                const softBodyArea = pathScratch.bodyArea;
+                const softScore = pathScratch.score;
                 if (
-                  avoidBossSilhouette &&
-                  this.overlapsBossSilhouetteStrict(tx1, ty, halfW, halfH)
-                ) {
-                  if (!hasBossSilhouetteFallback) {
-                    hasBossSilhouetteFallback = true;
-                    bossSilhouetteFallbackX = tx1;
-                    bossSilhouetteFallbackY = ty;
-                  }
-                } else if (
-                  avoidEntityBody &&
-                  entityAnchor !== null &&
-                  this.overlapsEntityBody(
-                    tx1,
-                    ty,
-                    halfW,
-                    halfH,
-                    entityAnchor.x,
-                    entityAnchor.y,
-                    entityAnchor.radius,
-                    entityTopClear,
-                    entityBotClear,
-                    entityBarHalfW,
+                  isBetterSoftAvoidPathCandidate(
+                    softT0BodyArea,
+                    softBodyArea,
+                    softScore,
+                    softDistSq,
+                    softBodyFallbackT0BodyArea,
+                    softBodyFallbackBodyArea,
+                    softBodyFallbackScore,
+                    softBodyFallbackDistSq,
+                    hasSoftBodyFallback,
                   )
                 ) {
-                  if (!hasEntityOverlapFallback) {
-                    hasEntityOverlapFallback = true;
-                    entityFallbackX = tx1;
-                    entityFallbackY = ty;
+                  const t0StrictlyBetter =
+                    !hasSoftBodyFallback ||
+                    (softT0BodyArea <= 1e-4 && softBodyFallbackT0BodyArea > 1e-4) ||
+                    softT0BodyArea < softBodyFallbackT0BodyArea - 1e-4;
+                  const bodyStrictlyBetter =
+                    !hasSoftBodyFallback ||
+                    t0StrictlyBetter ||
+                    (softBodyArea <= 1e-4 && softBodyFallbackBodyArea > 1e-4) ||
+                    softBodyArea < softBodyFallbackBodyArea - 1e-4;
+                  if (!hasSoftBodyFallback || softT0BodyArea < softBodyFallbackT0BodyArea) {
+                    softBodyFallbackT0BodyArea = softT0BodyArea;
                   }
-                } else if (this.overlapsNonBossFlippedBar(tx1, ty, halfW, halfH)) {
-                  if (!hasFlippedBarFallback) {
-                    hasFlippedBarFallback = true;
-                    flippedBarFallbackX = tx1;
-                    flippedBarFallbackY = ty;
+                  if (t0StrictlyBetter || softBodyArea < softBodyFallbackBodyArea) {
+                    softBodyFallbackBodyArea = softBodyArea;
                   }
-                } else if (
-                  ring <= SOFT_BODY_MAX_RING &&
-                  this.nonBossSoftAvoidCount > 0 &&
-                  this.overlapsNearbyNonBossPath(tx1, ty, halfW, halfH, risePx, entityAnchor, ownTargetId)
-                ) {
-                  const pathScratch = this.softAvoidPathScratch;
-                  this.evaluateSoftAvoidPathScoreInto(
-                    tx1,
-                    ty,
-                    halfW,
-                    halfH,
-                    risePx,
-                    entityAnchor,
-                    ownTargetId,
-                    pathScratch,
-                  );
-                  const softBodyArea = pathScratch.bodyArea;
-                  const softScore = pathScratch.score;
-                  if (
-                    softBodyArea < softBodyFallbackBodyArea - 1e-4 ||
-                    (softBodyArea <= softBodyFallbackBodyArea + 1e-4 &&
-                      softScore < softBodyFallbackScore - 1e-4)
-                  ) {
-                    hasSoftBodyFallback = true;
-                    if (softBodyArea < softBodyFallbackBodyArea) {
-                      softBodyFallbackBodyArea = softBodyArea;
-                    }
+                  if (bodyStrictlyBetter || softScore < softBodyFallbackScore) {
                     softBodyFallbackScore = softScore;
-                    softBodyFallbackX = tx1;
-                    softBodyFallbackY = ty;
                   }
-                } else {
-                  this.resolvePosScratch.x = tx1;
-                  this.resolvePosScratch.y = ty;
-                  const dirAfterBoss = avoidBossSilhouette
-                    ? this.resolveBossSilhouetteFlankDirX(
-                        tx1,
-                        ty,
-                        halfW,
-                        halfH,
-                        risePx,
-                        resolvedDirX,
-                      )
-                    : resolvedDirX;
-                  this.resolvePosScratch.resolvedDirX = avoidCorridor
-                    ? this.resolveFlankDirX(tx1, ty, halfW, halfH, dirAfterBoss)
-                    : dirAfterBoss;
-                  this.resolvePosScratch.hadOverlap = false;
-                  this.resolvePosScratch.placedBelowEntity =
-                    avoidEntityBody &&
-                    entityAnchor !== null &&
-                    this.isPlacedDirectlyBelowEntity(tx1, ty, halfW, halfH, risePx, entityAnchor);
-                  return this.resolvePosScratch;
+                  softBodyFallbackDistSq = softDistSq;
+                  softBodyFallbackX = tx;
+                  softBodyFallbackY = ty;
+                  hasSoftBodyFallback = true;
+                  hasSoftBodyFallbackMeta = false;
                 }
-              }
-            }
-            const tx2 = ringBaseX - gx1 * stepX;
-            if (
-              (!safeRect || (tx2 >= safeRect.minX && tx2 <= safeRect.maxX)) &&
-              !(avoidCorridor && this.overlapsCorridor(tx2, ty, halfW, halfH))
-            ) {
-              if (!this.hasPackedOverlapFast(tx2, ty)) {
+              } else if (!hasSoftBodyFallback) {
+                const pathScratch = this.softAvoidPathScratch;
+                this.evaluateSoftAvoidPathScoreInto(
+                  tx,
+                  ty,
+                  halfW,
+                  halfH,
+                  risePx,
+                  entityAnchor,
+                  ownTargetId,
+                  pathScratch,
+                );
+                const softT0BodyArea = pathScratch.t0BodyArea;
+                const softBodyArea = pathScratch.bodyArea;
+                const softScore = pathScratch.score;
                 if (
-                  avoidBossSilhouette &&
-                  this.overlapsBossSilhouetteStrict(tx2, ty, halfW, halfH)
-                ) {
-                  if (!hasBossSilhouetteFallback) {
-                    hasBossSilhouetteFallback = true;
-                    bossSilhouetteFallbackX = tx2;
-                    bossSilhouetteFallbackY = ty;
-                  }
-                } else if (
-                  avoidEntityBody &&
-                  entityAnchor !== null &&
-                  this.overlapsEntityBody(
-                    tx2,
-                    ty,
-                    halfW,
-                    halfH,
-                    entityAnchor.x,
-                    entityAnchor.y,
-                    entityAnchor.radius,
-                    entityTopClear,
-                    entityBotClear,
-                    entityBarHalfW,
+                  isBetterSoftAvoidPathCandidate(
+                    softT0BodyArea,
+                    softBodyArea,
+                    softScore,
+                    softDistSq,
+                    farRingFallbackT0BodyArea,
+                    farRingFallbackBodyArea,
+                    farRingFallbackScore,
+                    farRingFallbackDistSq,
+                    hasFarRingFallback,
                   )
                 ) {
-                  if (!hasEntityOverlapFallback) {
-                    hasEntityOverlapFallback = true;
-                    entityFallbackX = tx2;
-                    entityFallbackY = ty;
+                  const t0StrictlyBetter =
+                    !hasFarRingFallback ||
+                    (softT0BodyArea <= 1e-4 && farRingFallbackT0BodyArea > 1e-4) ||
+                    softT0BodyArea < farRingFallbackT0BodyArea - 1e-4;
+                  const bodyStrictlyBetter =
+                    !hasFarRingFallback ||
+                    t0StrictlyBetter ||
+                    (softBodyArea <= 1e-4 && farRingFallbackBodyArea > 1e-4) ||
+                    softBodyArea < farRingFallbackBodyArea - 1e-4;
+                  if (!hasFarRingFallback || softT0BodyArea < farRingFallbackT0BodyArea) {
+                    farRingFallbackT0BodyArea = softT0BodyArea;
                   }
-                } else if (this.overlapsNonBossFlippedBar(tx2, ty, halfW, halfH)) {
-                  if (!hasFlippedBarFallback) {
-                    hasFlippedBarFallback = true;
-                    flippedBarFallbackX = tx2;
-                    flippedBarFallbackY = ty;
+                  if (t0StrictlyBetter || softBodyArea < farRingFallbackBodyArea) {
+                    farRingFallbackBodyArea = softBodyArea;
                   }
-                } else if (
-                  ring <= SOFT_BODY_MAX_RING &&
-                  this.nonBossSoftAvoidCount > 0 &&
-                  this.overlapsNearbyNonBossPath(tx2, ty, halfW, halfH, risePx, entityAnchor, ownTargetId)
-                ) {
-                  const pathScratch = this.softAvoidPathScratch;
-                  this.evaluateSoftAvoidPathScoreInto(
-                    tx2,
-                    ty,
-                    halfW,
-                    halfH,
-                    risePx,
-                    entityAnchor,
-                    ownTargetId,
-                    pathScratch,
-                  );
-                  const softBodyArea = pathScratch.bodyArea;
-                  const softScore = pathScratch.score;
-                  if (
-                    softBodyArea < softBodyFallbackBodyArea - 1e-4 ||
-                    (softBodyArea <= softBodyFallbackBodyArea + 1e-4 &&
-                      softScore < softBodyFallbackScore - 1e-4)
-                  ) {
-                    hasSoftBodyFallback = true;
-                    if (softBodyArea < softBodyFallbackBodyArea) {
-                      softBodyFallbackBodyArea = softBodyArea;
-                    }
-                    softBodyFallbackScore = softScore;
-                    softBodyFallbackX = tx2;
-                    softBodyFallbackY = ty;
+                  if (bodyStrictlyBetter || softScore < farRingFallbackScore) {
+                    farRingFallbackScore = softScore;
                   }
-                } else {
-                  this.resolvePosScratch.x = tx2;
-                  this.resolvePosScratch.y = ty;
-                  const dirAfterBoss = avoidBossSilhouette
-                    ? this.resolveBossSilhouetteFlankDirX(
-                        tx2,
-                        ty,
-                        halfW,
-                        halfH,
-                        risePx,
-                        resolvedDirX,
-                      )
-                    : resolvedDirX;
-                  this.resolvePosScratch.resolvedDirX = avoidCorridor
-                    ? this.resolveFlankDirX(tx2, ty, halfW, halfH, dirAfterBoss)
-                    : dirAfterBoss;
-                  this.resolvePosScratch.hadOverlap = false;
-                  this.resolvePosScratch.placedBelowEntity =
-                    avoidEntityBody &&
-                    entityAnchor !== null &&
-                    this.isPlacedDirectlyBelowEntity(tx2, ty, halfW, halfH, risePx, entityAnchor);
-                  return this.resolvePosScratch;
+                  farRingFallbackDistSq = softDistSq;
+                  farRingFallbackX = tx;
+                  farRingFallbackY = ty;
+                  hasFarRingFallback = true;
                 }
               }
+              continue;
             }
+            this.resolvePosScratch.x = tx;
+            this.resolvePosScratch.y = ty;
+            const dirAfterBoss = avoidBossSilhouette
+              ? this.resolveBossSilhouetteFlankDirX(
+                  tx,
+                  ty,
+                  halfW,
+                  halfH,
+                  risePx,
+                  resolvedDirX,
+                )
+              : resolvedDirX;
+            this.resolvePosScratch.resolvedDirX = avoidCorridor
+              ? this.resolveFlankDirX(tx, ty, halfW, halfH, dirAfterBoss)
+              : dirAfterBoss;
+            this.resolvePosScratch.hadOverlap = false;
+            this.resolvePosScratch.placedBelowEntity =
+              avoidEntityBody &&
+              entityAnchor !== null &&
+              this.isPlacedDirectlyBelowEntity(tx, ty, halfW, halfH, risePx, entityAnchor);
+            return this.resolvePosScratch;
           }
         }
       }
-      if (ring === SOFT_BODY_MAX_RING && hasSoftBodyFallback) {
+      if (ring === SOFT_BODY_MAX_RING && (hasSoftBodyFallback || hasFarRingFallback)) {
         break;
       }
     }
@@ -6454,10 +6966,46 @@ export class DamageNumberPool {
     if (hasSoftBodyFallback) {
       this.resolvePosScratch.x = softBodyFallbackX;
       this.resolvePosScratch.y = softBodyFallbackY;
-      const dirAfterBoss = avoidBossSilhouette
-        ? this.resolveBossSilhouetteFlankDirX(
+      if (hasSoftBodyFallbackMeta) {
+        this.resolvePosScratch.resolvedDirX = softBodyFallbackSeededDirX;
+        this.resolvePosScratch.placedBelowEntity = softBodyFallbackSeededBelow;
+      } else {
+        const dirAfterBoss = avoidBossSilhouette
+          ? this.resolveBossSilhouetteFlankDirX(
+              softBodyFallbackX,
+              softBodyFallbackY,
+              halfW,
+              halfH,
+              risePx,
+              resolvedDirX,
+            )
+          : resolvedDirX;
+        this.resolvePosScratch.resolvedDirX = avoidCorridor
+          ? this.resolveFlankDirX(softBodyFallbackX, softBodyFallbackY, halfW, halfH, dirAfterBoss)
+          : dirAfterBoss;
+        this.resolvePosScratch.placedBelowEntity =
+          avoidEntityBody &&
+          entityAnchor !== null &&
+          this.isPlacedDirectlyBelowEntity(
             softBodyFallbackX,
             softBodyFallbackY,
+            halfW,
+            halfH,
+            risePx,
+            entityAnchor,
+          );
+      }
+      this.resolvePosScratch.hadOverlap = false;
+      return this.resolvePosScratch;
+    }
+
+    if (hasFarRingFallback) {
+      this.resolvePosScratch.x = farRingFallbackX;
+      this.resolvePosScratch.y = farRingFallbackY;
+      const dirAfterBoss = avoidBossSilhouette
+        ? this.resolveBossSilhouetteFlankDirX(
+            farRingFallbackX,
+            farRingFallbackY,
             halfW,
             halfH,
             risePx,
@@ -6465,15 +7013,15 @@ export class DamageNumberPool {
           )
         : resolvedDirX;
       this.resolvePosScratch.resolvedDirX = avoidCorridor
-        ? this.resolveFlankDirX(softBodyFallbackX, softBodyFallbackY, halfW, halfH, dirAfterBoss)
+        ? this.resolveFlankDirX(farRingFallbackX, farRingFallbackY, halfW, halfH, dirAfterBoss)
         : dirAfterBoss;
       this.resolvePosScratch.hadOverlap = false;
       this.resolvePosScratch.placedBelowEntity =
         avoidEntityBody &&
         entityAnchor !== null &&
         this.isPlacedDirectlyBelowEntity(
-          softBodyFallbackX,
-          softBodyFallbackY,
+          farRingFallbackX,
+          farRingFallbackY,
           halfW,
           halfH,
           risePx,
@@ -6495,9 +7043,13 @@ export class DamageNumberPool {
       const bossExtraCols = avoidBossSilhouette ? 2 : 0;
       const corrExtraRows = canFitBelow ? 1 : 0;
       const bossExtraRows = avoidBossSilhouette ? 2 : 0;
+      const checkFineSoft = this.nonBossSoftAvoidCount > 0;
       let fineBestX = ringBaseX;
       let fineBestY = ringBaseY;
       let fineBestDistSq = Number.POSITIVE_INFINITY;
+      let fineBestT0BodyArea = Number.POSITIVE_INFINITY;
+      let fineBestBodyArea = Number.POSITIVE_INFINITY;
+      let fineBestSoftScore = Number.POSITIVE_INFINITY;
       for (let ry = 0; ry <= rows + corrExtraRows + bossExtraRows; ry += 1) {
         let ty: number;
         if (ry <= rows) {
@@ -6522,7 +7074,10 @@ export class DamageNumberPool {
         }
         const ddy = ty - ringBaseY;
         const ddySq = ddy * ddy;
-        if (ddySq >= fineBestDistSq) {
+        if (
+          (!checkFineSoft || (fineBestBodyArea <= 1e-4 && fineBestSoftScore <= 1e-4)) &&
+          ddySq >= fineBestDistSq
+        ) {
           continue;
         }
         for (let cx = 0; cx <= cols + corrExtraCols + bossExtraCols; cx += 1) {
@@ -6558,7 +7113,9 @@ export class DamageNumberPool {
           }
           const ddx = tx - ringBaseX;
           const distSq = ddx * ddx + ddySq;
-          if (distSq < fineBestDistSq && !this.hasPackedOverlapFast(tx, ty)) {
+          const pruneFineByDist =
+            !checkFineSoft || (fineBestBodyArea <= 1e-4 && fineBestSoftScore <= 1e-4);
+          if ((!pruneFineByDist || distSq < fineBestDistSq) && !this.hasPackedOverlapFast(tx, ty)) {
             if (avoidBossSilhouette && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
               if (!hasBossSilhouetteFallback) {
                 hasBossSilhouetteFallback = true;
@@ -6591,6 +7148,57 @@ export class DamageNumberPool {
                 hasFlippedBarFallback = true;
                 flippedBarFallbackX = tx;
                 flippedBarFallbackY = ty;
+              }
+            } else if (checkFineSoft) {
+              const pathScratch = this.softAvoidPathScratch;
+              this.evaluateSoftAvoidPathScoreInto(
+                tx,
+                ty,
+                halfW,
+                halfH,
+                risePx,
+                entityAnchor,
+                ownTargetId,
+                pathScratch,
+              );
+              const softT0BodyArea = pathScratch.t0BodyArea;
+              const softBodyArea = pathScratch.bodyArea;
+              const softScore = pathScratch.score;
+              const hadBest = fineBestDistSq < Number.POSITIVE_INFINITY;
+              if (
+                isBetterSoftAvoidPathCandidate(
+                  softT0BodyArea,
+                  softBodyArea,
+                  softScore,
+                  distSq,
+                  fineBestT0BodyArea,
+                  fineBestBodyArea,
+                  fineBestSoftScore,
+                  fineBestDistSq,
+                  hadBest,
+                )
+              ) {
+                const t0StrictlyBetter =
+                  !hadBest ||
+                  (softT0BodyArea <= 1e-4 && fineBestT0BodyArea > 1e-4) ||
+                  softT0BodyArea < fineBestT0BodyArea - 1e-4;
+                const bodyStrictlyBetter =
+                  !hadBest ||
+                  t0StrictlyBetter ||
+                  (softBodyArea <= 1e-4 && fineBestBodyArea > 1e-4) ||
+                  softBodyArea < fineBestBodyArea - 1e-4;
+                if (!hadBest || softT0BodyArea < fineBestT0BodyArea) {
+                  fineBestT0BodyArea = softT0BodyArea;
+                }
+                if (t0StrictlyBetter || softBodyArea < fineBestBodyArea) {
+                  fineBestBodyArea = softBodyArea;
+                }
+                if (bodyStrictlyBetter || softScore < fineBestSoftScore) {
+                  fineBestSoftScore = softScore;
+                }
+                fineBestDistSq = distSq;
+                fineBestX = tx;
+                fineBestY = ty;
               }
             } else {
               fineBestDistSq = distSq;
@@ -7436,6 +8044,35 @@ export class DamageNumberPool {
             slot.sepOffsetY += slot.y - beforeHoldY;
             heldMoved = true;
           }
+        }
+      }
+
+      if (!isPending && this.nonBossSoftAvoidCount > 0 && (shouldFollow || heldMoved)) {
+        if (!hasRectComputed) {
+          rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);
+          hasRectComputed = true;
+        }
+        const beforeHoldX = slot.x;
+        const beforeHoldY = slot.y;
+        const softOriginX =
+          this.hasFrameSyncOrigin[slotIdx] === 1 ? this.frameSyncOriginX[slotIdx]! : prevX;
+        const softOriginY =
+          this.hasFrameSyncOrigin[slotIdx] === 1 ? this.frameSyncOriginY[slotIdx]! : prevY;
+        this.holdSlotSoftAvoidNaturalMotion(
+          slot,
+          prevX,
+          prevY,
+          rect,
+          softOriginX,
+          softOriginY,
+        );
+        if (slot.x !== beforeHoldX) {
+          slot.sepOffsetX += slot.x - beforeHoldX;
+          heldMoved = true;
+        }
+        if (slot.y !== beforeHoldY) {
+          slot.sepOffsetY += slot.y - beforeHoldY;
+          heldMoved = true;
         }
       }
 
@@ -10234,9 +10871,15 @@ export class DamageNumberPool {
       this.canFitBelowCorridor(halfH, hasRect ? rMaxY : Number.POSITIVE_INFINITY);
     const avoidCorridor = canFitFlank || canFitBelow;
 
+    const checkSoftAvoid = this.nonBossSoftAvoidCount > 0;
+    const hasOwnSoft = m.hasEntityAnchor;
+    const ownSoftId = m.targetId;
+    const softAreaScratch = this.softAvoidAreaScratch;
     let bestX = origX;
     let bestY = origY;
     let bestDistSq = Number.POSITIVE_INFINITY;
+    let bestBodyArea = Number.POSITIVE_INFINITY;
+    let bestSoftScore = Number.POSITIVE_INFINITY;
     // 1. Direct neighbor-edge escapes around the blocker (cardinal, vertical-under/over blocker, and diagonals)
     const bReqX = Math.max(minX, (m.boxWidth + blocker.boxWidth) * 0.5 + OVERLAP_GAP_X) + 0.5;
     const bReqY = Math.max(minY, (m.boxHeight + blocker.boxHeight) * 0.5 + OVERLAP_GAP_Y) + 0.5;
@@ -10334,18 +10977,62 @@ export class DamageNumberPool {
       const fdx = tx - frameOrigX;
       const fdy = ty - frameOrigY;
       const frameDistSq = fdx * fdx + fdy * fdy;
+      const pruneByDist =
+        !checkSoftAvoid || (bestBodyArea <= 1e-4 && bestSoftScore <= 1e-4);
       if (
         frameDistSq <= maxRelocDistSq &&
-        frameDistSq < bestDistSq &&
+        (!pruneByDist || frameDistSq < bestDistSq) &&
         !this.overlapsOtherRevealed(activeLen, slotOrderIdx, tx, ty, m.boxWidth, m.boxHeight, minX, minY)
       ) {
-        bestDistSq = frameDistSq;
-        bestX = tx;
-        bestY = ty;
+        if (checkSoftAvoid) {
+          this.evaluateSoftAvoidOverlap(
+            tx,
+            ty,
+            halfW,
+            halfH,
+            ownEx,
+            ownEy,
+            hasOwnSoft,
+            ownSoftId,
+            softAreaScratch,
+          );
+          const softBodyArea = softAreaScratch.bodyArea;
+          const softScore = softBodyArea + NON_BOSS_SOFT_BAR_AREA_WEIGHT * softAreaScratch.barArea;
+          const hadBest = bestDistSq < Number.POSITIVE_INFINITY;
+          if (
+            isBetterSoftAvoidCandidate(
+              softBodyArea,
+              softScore,
+              frameDistSq,
+              bestBodyArea,
+              bestSoftScore,
+              bestDistSq,
+              hadBest,
+            )
+          ) {
+            const bodyStrictlyBetter =
+              !hadBest ||
+              (softBodyArea <= 1e-4 && bestBodyArea > 1e-4) ||
+              softBodyArea < bestBodyArea - 1e-4;
+            if (!hadBest || softBodyArea < bestBodyArea) {
+              bestBodyArea = softBodyArea;
+            }
+            if (bodyStrictlyBetter || softScore < bestSoftScore) {
+              bestSoftScore = softScore;
+            }
+            bestDistSq = frameDistSq;
+            bestX = tx;
+            bestY = ty;
+          }
+        } else {
+          bestDistSq = frameDistSq;
+          bestX = tx;
+          bestY = ty;
+        }
       }
     }
 
-    if (bestDistSq === Number.POSITIVE_INFINITY) {
+    if (bestDistSq === Number.POSITIVE_INFINITY || (checkSoftAvoid && bestBodyArea > 1e-4)) {
       // 2. Bounded local expanding ring grid scan scaled to max(self, blocker) box so normals/crits
       //    can step cleanly past wide 105-154x77 crit plates within maxRelocDistSq <= 136px.
       const refW = m.boxWidth > blocker.boxWidth ? m.boxWidth : blocker.boxWidth;
@@ -10416,18 +11103,63 @@ export class DamageNumberPool {
             }
             const fdx = tx - frameOrigX;
             const frameDistSq = fdx * fdx + fdySq;
+            const pruneByDist =
+              !checkSoftAvoid || (bestBodyArea <= 1e-4 && bestSoftScore <= 1e-4);
             if (
               frameDistSq <= maxRelocDistSq &&
-              frameDistSq < bestDistSq &&
+              (!pruneByDist || frameDistSq < bestDistSq) &&
               !this.overlapsOtherRevealed(activeLen, slotOrderIdx, tx, ty, m.boxWidth, m.boxHeight, minX, minY)
             ) {
-              bestDistSq = frameDistSq;
-              bestX = tx;
-              bestY = ty;
+              if (checkSoftAvoid) {
+                this.evaluateSoftAvoidOverlap(
+                  tx,
+                  ty,
+                  halfW,
+                  halfH,
+                  ownEx,
+                  ownEy,
+                  hasOwnSoft,
+                  ownSoftId,
+                  softAreaScratch,
+                );
+                const softBodyArea = softAreaScratch.bodyArea;
+                const softScore =
+                  softBodyArea + NON_BOSS_SOFT_BAR_AREA_WEIGHT * softAreaScratch.barArea;
+                const hadBest = bestDistSq < Number.POSITIVE_INFINITY;
+                if (
+                  isBetterSoftAvoidCandidate(
+                    softBodyArea,
+                    softScore,
+                    frameDistSq,
+                    bestBodyArea,
+                    bestSoftScore,
+                    bestDistSq,
+                    hadBest,
+                  )
+                ) {
+                  const bodyStrictlyBetter =
+                    !hadBest ||
+                    (softBodyArea <= 1e-4 && bestBodyArea > 1e-4) ||
+                    softBodyArea < bestBodyArea - 1e-4;
+                  if (!hadBest || softBodyArea < bestBodyArea) {
+                    bestBodyArea = softBodyArea;
+                  }
+                  if (bodyStrictlyBetter || softScore < bestSoftScore) {
+                    bestSoftScore = softScore;
+                  }
+                  bestDistSq = frameDistSq;
+                  bestX = tx;
+                  bestY = ty;
+                }
+              } else {
+                bestDistSq = frameDistSq;
+                bestX = tx;
+                bestY = ty;
+              }
             }
           }
         }
-        if (bestDistSq < Number.POSITIVE_INFINITY) {
+        if (bestDistSq < Number.POSITIVE_INFINITY && (!checkSoftAvoid || bestBodyArea <= 1e-4)) {
           break;
         }
       }
@@ -10438,7 +11170,10 @@ export class DamageNumberPool {
     //     diagonal pockets (origX ± {52, 92}, blocker.y ± bReqY) within 136px ([R57-FIND-1]),
     //     plus wall-hug adjacent-row pockets (rMinX/rMaxX, blocker.y ± bReqY) within 141px
     //     for midline-to-wall escapes (~140.54px in Boss Warning bounds, [R87-F4]).
-    if (bestDistSq === Number.POSITIVE_INFINITY && isWidePlate) {
+    if (
+      (bestDistSq === Number.POSITIVE_INFINITY || (checkSoftAvoid && bestBodyArea > 1e-4)) &&
+      isWidePlate
+    ) {
       const wallDiagMaxDistSq =
         bReqX > 134 && MAX_WIDE_WALL_DIAG_DISP_SQ > maxRelocDistSq
           ? MAX_WIDE_WALL_DIAG_DISP_SQ
@@ -10479,21 +11214,69 @@ export class DamageNumberPool {
         const fdy = ty - frameOrigY;
         const frameDistSq = fdx * fdx + fdy * fdy;
         const limSq = isWallDiag ? wallDiagMaxDistSq : maxRelocDistSq;
+        const pruneByDist =
+          !checkSoftAvoid || (bestBodyArea <= 1e-4 && bestSoftScore <= 1e-4);
         if (
           frameDistSq <= limSq &&
-          frameDistSq < bestDistSq &&
+          (!pruneByDist || frameDistSq < bestDistSq) &&
           !this.overlapsOtherRevealed(activeLen, slotOrderIdx, tx, ty, m.boxWidth, m.boxHeight, minX, minY)
         ) {
-          bestDistSq = frameDistSq;
-          bestX = tx;
-          bestY = ty;
+          if (checkSoftAvoid) {
+            this.evaluateSoftAvoidOverlap(
+              tx,
+              ty,
+              halfW,
+              halfH,
+              ownEx,
+              ownEy,
+              hasOwnSoft,
+              ownSoftId,
+              softAreaScratch,
+            );
+            const softBodyArea = softAreaScratch.bodyArea;
+            const softScore =
+              softBodyArea + NON_BOSS_SOFT_BAR_AREA_WEIGHT * softAreaScratch.barArea;
+            const hadBest = bestDistSq < Number.POSITIVE_INFINITY;
+            if (
+              isBetterSoftAvoidCandidate(
+                softBodyArea,
+                softScore,
+                frameDistSq,
+                bestBodyArea,
+                bestSoftScore,
+                bestDistSq,
+                hadBest,
+              )
+            ) {
+              const bodyStrictlyBetter =
+                !hadBest ||
+                (softBodyArea <= 1e-4 && bestBodyArea > 1e-4) ||
+                softBodyArea < bestBodyArea - 1e-4;
+              if (!hadBest || softBodyArea < bestBodyArea) {
+                bestBodyArea = softBodyArea;
+              }
+              if (bodyStrictlyBetter || softScore < bestSoftScore) {
+                bestSoftScore = softScore;
+              }
+              bestDistSq = frameDistSq;
+              bestX = tx;
+              bestY = ty;
+            }
+          } else {
+            bestDistSq = frameDistSq;
+            bestX = tx;
+            bestY = ty;
+          }
         }
       }
     }
 
     // 3. When corridor exclusion is active and the current flank is full, probe opposite flank
     //    strictly within maxRelocDistSq so wide corridors never trigger cross-road teleports ([R22-6]).
-    if (bestDistSq === Number.POSITIVE_INFINITY && canFitFlank) {
+    if (
+      (bestDistSq === Number.POSITIVE_INFINITY || (checkSoftAvoid && bestBodyArea > 1e-4)) &&
+      canFitFlank
+    ) {
       const corridorMidX = this.corridorMinX * 0.5 + this.corridorMaxX * 0.5;
       const leftEdge = this.corridorMinX - halfW - CORRIDOR_FLANK_PAD_PX;
       const rightEdge = this.corridorMaxX + halfW + CORRIDOR_FLANK_PAD_PX;
@@ -10531,7 +11314,9 @@ export class DamageNumberPool {
             }
             const fdy = ty - frameOrigY;
             const frameDistSq = oppDxSq + fdy * fdy;
-            if (frameDistSq > maxRelocDistSq || frameDistSq >= bestDistSq) {
+            const pruneByDist =
+              !checkSoftAvoid || (bestBodyArea <= 1e-4 && bestSoftScore <= 1e-4);
+            if (frameDistSq > maxRelocDistSq || (pruneByDist && frameDistSq >= bestDistSq)) {
               continue;
             }
             const cdx = oppX - origX;
@@ -10542,9 +11327,52 @@ export class DamageNumberPool {
             if (
               !this.overlapsOtherRevealed(activeLen, slotOrderIdx, oppX, ty, m.boxWidth, m.boxHeight, minX, minY)
             ) {
-              bestDistSq = frameDistSq;
-              bestX = oppX;
-              bestY = ty;
+              if (checkSoftAvoid) {
+                this.evaluateSoftAvoidOverlap(
+                  oppX,
+                  ty,
+                  halfW,
+                  halfH,
+                  ownEx,
+                  ownEy,
+                  hasOwnSoft,
+                  ownSoftId,
+                  softAreaScratch,
+                );
+                const softBodyArea = softAreaScratch.bodyArea;
+                const softScore =
+                  softBodyArea + NON_BOSS_SOFT_BAR_AREA_WEIGHT * softAreaScratch.barArea;
+                const hadBest = bestDistSq < Number.POSITIVE_INFINITY;
+                if (
+                  isBetterSoftAvoidCandidate(
+                    softBodyArea,
+                    softScore,
+                    frameDistSq,
+                    bestBodyArea,
+                    bestSoftScore,
+                    bestDistSq,
+                    hadBest,
+                  )
+                ) {
+                  const bodyStrictlyBetter =
+                    !hadBest ||
+                    (softBodyArea <= 1e-4 && bestBodyArea > 1e-4) ||
+                    softBodyArea < bestBodyArea - 1e-4;
+                  if (!hadBest || softBodyArea < bestBodyArea) {
+                    bestBodyArea = softBodyArea;
+                  }
+                  if (bodyStrictlyBetter || softScore < bestSoftScore) {
+                    bestSoftScore = softScore;
+                  }
+                  bestDistSq = frameDistSq;
+                  bestX = oppX;
+                  bestY = ty;
+                }
+              } else {
+                bestDistSq = frameDistSq;
+                bestX = oppX;
+                bestY = ty;
+              }
             }
           }
         }
@@ -10559,6 +11387,9 @@ export class DamageNumberPool {
       if (avoidBossBody) {
         this.alignDriftAwayFromBoss(m);
       } else {
+        if (checkSoftAvoid) {
+          this.alignDriftAwayFromNearbyNonBoss(m);
+        }
         if (avoidOwnBody) {
           this.alignDriftAwayFromOwnBody(m);
         }

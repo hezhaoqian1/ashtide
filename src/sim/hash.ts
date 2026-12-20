@@ -480,6 +480,13 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(h, 0x4c525032);
     }
     if (
+      p.terminalExecutionsUsed !== undefined &&
+      (!Number.isFinite(p.terminalExecutionsUsed) || p.terminalExecutionsUsed > 0)
+    ) {
+      h = hashInt32(h, 0x54455831);
+      h = hashInt32(h, p.terminalExecutionsUsed);
+    }
+    if (
       p.totalPiercedCount !== undefined &&
       (!Number.isFinite(p.totalPiercedCount) ||
         (p.totalPiercedCount > 0 &&

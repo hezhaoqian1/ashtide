@@ -1107,4 +1107,130 @@ describe('[R155-3 P2] BaseCamera & Camera destroy() throw isolation, FX teardown
       expect(fx.camera).toBeNull();
     }
   });
+
+  it('[R191-1 P1] unmocked Camera.destroy() -> FX.destroy() -> PostPipeline.resetPostPipeline() isolates throwing postPipelines & preFX.list, clears gameObject/data, and never double-destroys', () => {
+    const { SlimCamera } = loadSlimCameraStack();
+    const { scene } = makeSceneFixture();
+    const cam = new SlimCamera(0, 0, 800, 600);
+    cam.setScene(scene);
+    // Attach real preFX too via initPostPipeline(true)
+    (cam as unknown as { initPostPipeline: (preFX?: boolean) => void }).initPostPipeline(true);
+
+    const capturedPostFX = cam.postFX!;
+    const capturedPreFX = cam.preFX!;
+    capturedPostFX.enabled = true;
+    capturedPreFX.enabled = true;
+
+    let p1Calls = 0;
+    let p2Calls = 0;
+    let pre1Calls = 0;
+    let pre2Calls = 0;
+
+    (cam.postPipelines as unknown[]).push(
+      {
+        destroy() {
+          p1Calls += 1;
+          throw new Error('r191-p1-boom');
+        },
+      },
+      {
+        destroy() {
+          p2Calls += 1;
+        },
+      },
+    );
+    (cam as unknown as { setPostPipelineData: (k: string, v: unknown) => unknown }).setPostPipelineData(
+      'k',
+      'v',
+    );
+    (capturedPreFX as unknown as { list: unknown[] }).list.push(
+      {
+        destroy() {
+          pre1Calls += 1;
+          throw new Error('r191-pre1-secondary');
+        },
+      },
+      {
+        destroy() {
+          pre2Calls += 1;
+        },
+      },
+    );
+
+    expect(() => cam.destroy()).toThrow('r191-p1-boom');
+    expect([p1Calls, p2Calls, pre1Calls, pre2Calls]).toEqual([1, 1, 1, 1]);
+    expect(cam.postPipelines).toEqual([]);
+    expect((cam as unknown as { postPipelineData: Record<string, unknown> }).postPipelineData).toEqual({});
+    expect((cam as unknown as { hasPostPipeline: boolean }).hasPostPipeline).toBe(false);
+    expect([capturedPostFX.gameObject, capturedPostFX.enabled]).toEqual([null, false]);
+    expect([capturedPreFX.gameObject, capturedPreFX.enabled]).toEqual([null, false]);
+    expect((capturedPreFX as unknown as { list: unknown[] }).list).toEqual([]);
+    expect([cam.postFX, cam.preFX, cam._destroyed, cam._destroying]).toEqual([null, null, true, false]);
+  });
+
+  it('[R191-5 P2] Camera.destroy() runs resetFX() before Events.DESTROY (stock Phaser order) and never exposes simultaneous _destroyed && _destroying', () => {
+    const { SlimCamera } = loadSlimCameraStack();
+    const { scene } = makeSceneFixture();
+    const cam = new SlimCamera(0, 0, 800, 600);
+    cam.setScene(scene);
+
+    cam.fadeEffect!.isRunning = true;
+    cam.fadeEffect!.isComplete = true;
+    cam.flashEffect!.isRunning = true;
+
+    let statesInDestroyEvent: [boolean, boolean | undefined, boolean, boolean, boolean] | null = null;
+    cam.on('cameradestroy', () => {
+      statesInDestroyEvent = [
+        cam.fadeEffect!.isRunning,
+        cam.fadeEffect!.isComplete,
+        cam.flashEffect!.isRunning,
+        cam._destroying,
+        cam._destroyed,
+      ];
+    });
+
+    const statesDuringEffectDestroy: Array<[boolean, boolean]> = [];
+    const origZoomDestroy = cam.zoomEffect!.destroy.bind(cam.zoomEffect);
+    cam.zoomEffect!.destroy = () => {
+      statesDuringEffectDestroy.push([cam._destroying, cam._destroyed]);
+      origZoomDestroy();
+    };
+
+    expect(() => cam.destroy()).not.toThrow();
+    expect(statesInDestroyEvent).toEqual([false, false, false, true, false]);
+    expect(statesDuringEffectDestroy).toEqual([[true, false]]);
+    expect([cam._destroying, cam._destroyed]).toEqual([false, true]);
+  });
+
+  it('[R191-6 P2] CameraManager.start() guards re-entrant destroy() triggered inside initMain() without TypeError or leaked listeners', () => {
+    const { SlimCamera, SlimCameraManager } = loadSlimCameraStack();
+    const { scene, events, sceneManager } = makeSceneFixture();
+
+    const mgr = new SlimCameraManager(scene);
+    mgr.boot();
+    mgr.shutdown();
+    expect(mgr.main).toBeUndefined();
+
+    // Trigger re-entrant mgr.destroy() from inside Camera.prototype.setScene during mgr.start() -> initMain() -> add()
+    let triggerOnce = true;
+    const origSetScene = SlimCamera.prototype.setScene as (s: unknown, isScene?: boolean) => unknown;
+    SlimCamera.prototype.setScene = function (this: unknown, sc: unknown, isScene?: boolean) {
+      const res = origSetScene.call(this, sc, isScene);
+      if (triggerOnce) {
+        triggerOnce = false;
+        mgr.destroy();
+      }
+      return res;
+    };
+    try {
+      expect(() => mgr.start()).not.toThrow();
+    } finally {
+      SlimCamera.prototype.setScene = origSetScene;
+    }
+
+    expect([mgr._destroyed, mgr._destroying, mgr.systems]).toEqual([true, false, null]);
+    expect(events.listeners.get('update')?.length ?? 0).toBe(0);
+    expect(events.listeners.get('shutdown')?.length ?? 0).toBe(0);
+    expect(sceneManager.customViewports).toBe(0);
+  });
 });

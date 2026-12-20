@@ -34,6 +34,7 @@ import {
   expansionShotModsScratch,
   getCrossTideBarrierRetentionCap,
   getCumulativePiercedCount,
+  getExpansionSideKillSeq,
   getGlobalKnockbackMultExpansion,
   getKilnDraftCritMultBonusExpansion,
   getKilnDraftForcedHeatPerSecExpansion,
@@ -4630,6 +4631,7 @@ function applyDamageToAsher(
       params.shrapnelDepth ?? 0,
       events,
       activeProjExpansionCallbacks ?? DEFAULT_EXPANSION_CALLBACKS,
+      params.damageSource,
     );
   }
 
@@ -9310,6 +9312,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
     }
   }
 
+  const sideKillsBeforeBurnZones = getExpansionSideKillSeq();
   let anyAsherKilled = false;
   const acquiredAuras =
     burnZoneTargetsScratch.length > 0 ? collectActiveAuraEmitters(state) : false;
@@ -9395,7 +9398,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
     releaseActiveAuraEmitters(acquiredAuras);
   }
 
-  if (anyAsherKilled) {
+  if (anyAsherKilled || getExpansionSideKillSeq() !== sideKillsBeforeBurnZones) {
     let asherWrite = 0;
     for (let i = 0; i < ashers.length; i += 1) {
       const a = ashers[i]!;
@@ -9693,6 +9696,26 @@ function applyProjectileHitDamage(
 }
 
 const LONG_RANGE_FAR_PIERCE_BONUS_MAX = 2;
+
+function canReturningBladeTriggerTerminal(proj: Projectile): boolean {
+  const execsUsed = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(proj.terminalExecutionsUsed ?? 0, 0, 0, 100)),
+  );
+  const refundsUsed = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(proj.terminalRefundsUsed ?? 0, 0, 0, 100)),
+  );
+  return execsUsed < 1 + refundsUsed;
+}
+
+function recordReturningBladeTerminalExecution(proj: Projectile): void {
+  const execsUsed = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(proj.terminalExecutionsUsed ?? 0, 0, 0, 100)),
+  );
+  proj.terminalExecutionsUsed = execsUsed + 1;
+}
 
 function sanitizeFarPierceBonus(raw: number | undefined): number {
   if (raw === undefined || !Number.isFinite(raw)) {
@@ -11054,7 +11077,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               const isBladeOutTerminal =
                 state.expansionMods?.hasTerminalExecution === true &&
                 !isBladeRicochet &&
-                proj.pierceLeft === 0;
+                proj.pierceLeft === 0 &&
+                canReturningBladeTriggerTerminal(proj);
+              if (isBladeOutTerminal) {
+                recordReturningBladeTerminalExecution(proj);
+              }
               resolveProjectileImpact(
                 state,
                 asher,
@@ -11338,7 +11365,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             const isHoverTerminal =
               state.expansionMods?.hasTerminalExecution === true &&
               !isHoverRicochet &&
-              proj.pierceLeft === 0;
+              proj.pierceLeft === 0 &&
+              canReturningBladeTriggerTerminal(proj);
+            if (isHoverTerminal) {
+              recordReturningBladeTerminalExecution(proj);
+            }
             resolveProjectileImpact(
               state,
               asher,
@@ -11544,7 +11575,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               const isBladeRetTerminal =
                 state.expansionMods?.hasTerminalExecution === true &&
                 !isBladeRicochet &&
-                proj.pierceLeft === 0;
+                proj.pierceLeft === 0 &&
+                canReturningBladeTriggerTerminal(proj);
+              if (isBladeRetTerminal) {
+                recordReturningBladeTerminalExecution(proj);
+              }
               resolveProjectileImpact(
                 state,
                 asher,
