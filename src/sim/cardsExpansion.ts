@@ -6741,47 +6741,50 @@ export function onMainHitAsherExpansion(
 
   // #32 缩膛收束套: Sabot Multi-Pierce Heat Bleed — on a primary projectile's first pierced hit
   // (piercedBeforeHit === 1, non-ricochet, non-wall-bounced, non-deployable, non-counter-salvo),
-  // bleed 8% of that projectile's actual paid shot-heat share while not overheated.
+  // unconditionally consume its shot-heat bleed entitlement once and bleed 8% of that projectile's
+  // actual paid shot-heat share while not overheated.
   if (
     em.hasChokeBoreSabot === true &&
     isLinearOrBlade &&
     !isRicochetShot &&
     sourceProjectile !== undefined &&
     sourceProjectile.hasWallBounced !== true &&
-    piercedBeforeHit === 1 &&
-    !state.turret.overheated
+    piercedBeforeHit === 1
   ) {
     const paidHeatShare = sanitizeFinite(sourceProjectile.shotHeatPerProjectile, 0, 0, 1_000_000);
-    const refundRatio = clamp(
-      sanitizeFinite(
-        em.chokeBoreFirstPierceHeatRefundRatio,
-        CHOKE_BORE_CFG.firstPierceHeatRefundRatio,
+    sourceProjectile.shotHeatPerProjectile = undefined;
+    if (!state.turret.overheated) {
+      const refundRatio = clamp(
+        sanitizeFinite(
+          em.chokeBoreFirstPierceHeatRefundRatio,
+          CHOKE_BORE_CFG.firstPierceHeatRefundRatio,
+          0,
+          0.5,
+        ),
         0,
         0.5,
-      ),
-      0,
-      0.5,
-    );
-    if (paidHeatShare > 0 && refundRatio > 0) {
-      const refund = paidHeatShare * refundRatio;
-      const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
-      if (refund > 0 && curHeat > 0) {
-        state.turret.heat = Math.max(0, round4(curHeat - refund));
-        const maxHeat = sanitizeFinite(
-          state.turret.spec.maxHeat,
-          DEFAULT_TURRET_SPEC.maxHeat,
-          0,
-          1_000_000,
-        );
-        const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, 0.7, 0, 1), 0, 1);
-        const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
-        const suppressRedline =
-          em.hasFurnaceOverpressure === true &&
-          (state.turret.throttleTier === 3 ||
-            (em.furnaceOverpressureArmed === true && (em.furnaceStacks ?? 0) > 0));
-        state.turret.inRedlineZone =
-          !suppressRedline &&
-          isInRedlineZone(state.turret.heat, maxHeat, state.turret.overheated, rMin, rMax);
+      );
+      if (paidHeatShare > 0 && refundRatio > 0) {
+        const refund = paidHeatShare * refundRatio;
+        const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+        if (refund > 0 && curHeat > 0) {
+          state.turret.heat = Math.max(0, round4(curHeat - refund));
+          const maxHeat = sanitizeFinite(
+            state.turret.spec.maxHeat,
+            DEFAULT_TURRET_SPEC.maxHeat,
+            0,
+            1_000_000,
+          );
+          const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, 0.7, 0, 1), 0, 1);
+          const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
+          const suppressRedline =
+            em.hasFurnaceOverpressure === true &&
+            (state.turret.throttleTier === 3 ||
+              (em.furnaceOverpressureArmed === true && (em.furnaceStacks ?? 0) > 0));
+          state.turret.inRedlineZone =
+            !suppressRedline &&
+            isInRedlineZone(state.turret.heat, maxHeat, state.turret.overheated, rMin, rMax);
+        }
       }
     }
   }
@@ -7515,7 +7518,7 @@ function computeShoulderLeadIntercept(
     const effectiveMoveMult = isBossTarget
       ? snareMult
       : snareMult *
-        clamp(sanitizeFinite(lawNonBossSpeedMult, 1, 1, 2.5), 1, 2.5) *
+        clamp(sanitizeFinite(lawNonBossSpeedMult, 1, 0.5, 7.5), 0.5, 7.5) *
         computeFlareSkitterPounceSpeedMult(target, world.defenseLineY);
     tvy = sanitizeFinite(target.vy, 0, -5_000, 5_000) * effectiveMoveMult;
   }
@@ -8921,7 +8924,12 @@ export function stepVacuumSlipstreamPullExpansion(state: SimState): void {
     if (!(maxPullPx > 0)) continue;
     const stepX = Math.abs(bestDx) <= maxPullPx ? bestDx : bestDx > 0 ? maxPullPx : -maxPullPx;
     const minX = world.roadLeft + a.radius; const maxX = world.roadRight - a.radius;
-    a.x = minX > maxX ? (world.roadLeft + world.roadRight) * 0.5 : clamp(a.x + stepX, minX, maxX);
+    const nextX =
+      minX > maxX ? (world.roadLeft + world.roadRight) * 0.5 : clamp(a.x + stepX, minX, maxX);
+    if (nextX !== a.x) {
+      a.x = nextX;
+      invalidateRailCorridorDrCache();
+    }
   }
 }
 
