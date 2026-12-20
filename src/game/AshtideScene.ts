@@ -10158,6 +10158,9 @@ export class AshtideScene extends Phaser.Scene {
     fuseTicks: number | undefined;
     bladePhase: BladePhase | undefined;
     muzzleTailClampDist: number | undefined;
+    traveledDist: number | undefined;
+    optimalRangeMax: number | undefined;
+    falloffMaxRange: number | undefined;
   } = {
     x: 0,
     y: 0,
@@ -10178,6 +10181,9 @@ export class AshtideScene extends Phaser.Scene {
     fuseTicks: undefined,
     bladePhase: undefined,
     muzzleTailClampDist: undefined,
+    traveledDist: undefined,
+    optimalRangeMax: undefined,
+    falloffMaxRange: undefined,
   };
   private readonly aimPreviewScratch: {
     delivery: TurretDelivery;
@@ -25624,6 +25630,9 @@ export class AshtideScene extends Phaser.Scene {
     scratch.fuseRemainingTicks = p.fuseRemainingTicks;
     scratch.fuseTicks = p.fuseTicks;
     scratch.bladePhase = p.bladePhase;
+    scratch.traveledDist = p.traveledDist;
+    scratch.optimalRangeMax = p.optimalRangeMax;
+    scratch.falloffMaxRange = p.falloffMaxRange ?? p.maxRange;
     // [M5-8A + M5-9A + M5-10 + M5-11 + R142-1 + R33] Smooth C0 axial launch projection (+ rear-tail clamp
     // for tailed deliveries) across all 6 canonical turrets (escalating_lance r=57.5, pierce_slug r=50.0, rapid_stream r=40.0,
     // breach_scatter r=38.5, delayed_mortar r=37.5, outbound returning_blade r=40.8) so tick-0 birth frames clear barrels

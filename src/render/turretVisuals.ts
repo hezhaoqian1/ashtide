@@ -136,6 +136,12 @@ export interface DeliveryProjectileSnapshot {
   readonly isReturning?: boolean | undefined;
   /** Optional rear-tail clearance clamp in px for escalating_lance, pierce_slug, rapid_stream, and breach_scatter so freshly fired shots stay clear of the muzzle tip. */
   readonly muzzleTailClampDist?: number | undefined;
+  /** Optional cumulative projectile travel distance in px for breach_scatter range-falloff visual taper. */
+  readonly traveledDist?: number | undefined;
+  /** Optional optimal full-damage range limit in px (e.g. 220px for mawbore, 345px with choke bore). */
+  readonly optimalRangeMax?: number | undefined;
+  /** Optional far attenuation range ceiling in px (e.g. 760px for mawbore). */
+  readonly falloffMaxRange?: number | undefined;
 }
 
 export interface BurnZoneSnapshot {
@@ -382,6 +388,11 @@ const BLADE_HOT_REDLINE_FLASH = 0xfff8b8;
 
 const SCATTER_GLOW_STEADY = 0xf2ab44;
 const SCATTER_GLOW_REDLINE_FLASH = 0xffe65c;
+// [M5-24] Cooled smoky-copper far-range falloff ember ramp (channel-wise monotonic steady <= flash,
+// WCAG >= 3.13:1 bare across all 5 surfaces & >= 3.25:1 over #333845+2x Bulwark aura, >= 5.41:1 Pass-1 backed over #464b56+2x):
+const SCATTER_GLOW_FAR_STEADY = 0xe0a674;
+const SCATTER_GLOW_FAR_FLASH = 0xf0c088;
+const SCATTER_GLOW_FAR_REDLINE_FLASH = 0xf6cc8c;
 // [M5-13B] Forged tungsten-steel cyan buckshot diamond core (channel-wise monotonic 0x2e8fc6 -> 0x3497d0 @ 0.96 -> 1.00):
 // WCAG >= 3.14:1 & dRGB >= 229 directly vs normal white blast core, >= 2.40:1 & dRGB >= 253 vs redline yellow core,
 // >= 3.35:1 vs obsidian 0x0d1015@0.85 rim over blast core, >= 3.13:1 bare over #333845, and CVD-safe vs warm amber petals.
@@ -2521,8 +2532,31 @@ export function drawDeliveryProjectile(
         const fanFront = shardR * 1.2;
         const fullFanHalfW = shardR * 1.25;
 
-        let fanRear = SCATTER_FAN_REAR_PX;
-        let fanHalfW = fullFanHalfW;
+        let falloffT = 0;
+        const rawTraveled = proj.traveledDist;
+        const rawOpt = proj.optimalRangeMax;
+        const rawFalloffMax = proj.falloffMaxRange;
+        if (
+          typeof rawTraveled === 'number' &&
+          typeof rawOpt === 'number' &&
+          typeof rawFalloffMax === 'number' &&
+          Number.isFinite(rawTraveled) &&
+          Number.isFinite(rawOpt) &&
+          Number.isFinite(rawFalloffMax) &&
+          rawOpt > 0 &&
+          rawFalloffMax > rawOpt &&
+          rawTraveled > rawOpt
+        ) {
+          falloffT = clamp01((rawTraveled - rawOpt) / (rawFalloffMax - rawOpt));
+        }
+
+        const targetFanRear =
+          falloffT > 0 ? SCATTER_FAN_REAR_PX * (1 - 0.38 * falloffT) : SCATTER_FAN_REAR_PX;
+        let fanRear = targetFanRear;
+        let fanHalfW =
+          falloffT > 0
+            ? fullFanHalfW * ((fanFront + targetFanRear) / (fanFront + SCATTER_FAN_REAR_PX))
+            : fullFanHalfW;
         let showS1 = true;
         let showS2 = true;
         const rawClamp = proj.muzzleTailClampDist;
@@ -2531,9 +2565,12 @@ export function drawDeliveryProjectile(
           const effectiveClamp = Math.max(diamBackLimit, rawClamp);
           // Short-circuit large finite clamps (incl. >= 17.5, 1e155, 1e308) and large-radius diamonds that already clear full fan + splinters
           if (effectiveClamp < SCATTER_FAN_REAR_BACKING_PX) {
-            fanRear = Math.max(0, effectiveClamp - BACKING_TRIANGLE_PAD_PX);
-            // Keep exact fan cone opening angle (W / H = const) so Pass-1 base-corner miter backing never spikes laterally
-            fanHalfW = fullFanHalfW * ((fanFront + fanRear) / (fanFront + SCATTER_FAN_REAR_PX));
+            const clampedFanRear = Math.max(0, effectiveClamp - BACKING_TRIANGLE_PAD_PX);
+            if (clampedFanRear < fanRear) {
+              fanRear = clampedFanRear;
+              // Keep exact fan cone opening angle (W / H = const) so Pass-1 base-corner miter backing never spikes laterally
+              fanHalfW = fullFanHalfW * ((fanFront + fanRear) / (fanFront + SCATTER_FAN_REAR_PX));
+            }
             showS1 = effectiveClamp >= SCATTER_S1_REAR_BACKING_PX;
             showS2 = effectiveClamp >= SCATTER_S2_REAR_BACKING_PX;
           }
@@ -2603,12 +2640,26 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const glowColor = lerpColorHex(
-            SCATTER_GLOW_STEADY,
-            isRedline ? SCATTER_GLOW_REDLINE_FLASH : THERMAL_WARM_FLASH,
-            effFlash,
-          );
-          const glowAlpha = isRedline ? lerp(0.86, 0.98, effFlash) : lerp(0.78, 0.94, effFlash);
+          const baseGlowFlash = isRedline ? SCATTER_GLOW_REDLINE_FLASH : THERMAL_WARM_FLASH;
+          const glowSteadyColor =
+            falloffT > 0 ? lerpColorHex(SCATTER_GLOW_STEADY, SCATTER_GLOW_FAR_STEADY, falloffT) : SCATTER_GLOW_STEADY;
+          const glowFlashColor =
+            falloffT > 0
+              ? lerpColorHex(
+                  baseGlowFlash,
+                  isRedline ? SCATTER_GLOW_FAR_REDLINE_FLASH : SCATTER_GLOW_FAR_FLASH,
+                  falloffT,
+                )
+              : baseGlowFlash;
+          const glowColor = lerpColorHex(glowSteadyColor, glowFlashColor, effFlash);
+          const glowAlpha =
+            falloffT > 0
+              ? isRedline
+                ? lerp(0.86 - 0.04 * falloffT, 0.98 - 0.06 * falloffT, effFlash)
+                : lerp(0.78, 0.94 - 0.06 * falloffT, effFlash)
+              : isRedline
+                ? lerp(0.86, 0.98, effFlash)
+                : lerp(0.78, 0.94, effFlash);
           const coreColor = lerpColorHex(SCATTER_CORE_STEADY, SCATTER_CORE_FLASH, effFlash);
           const coreAlpha = lerp(0.96, 1.0, effFlash);
 
