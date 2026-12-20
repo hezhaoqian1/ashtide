@@ -25909,18 +25909,30 @@ export class AshtideScene extends Phaser.Scene {
             if (fwd > 0 && lat < 42) {
               const isLance = p.delivery === 'escalating_lance';
               const isSlug = p.delivery === 'pierce_slug';
+              const slugPierceTier =
+                isSlug &&
+                typeof p.piercedCount === 'number' &&
+                Number.isFinite(p.piercedCount) &&
+                p.piercedCount >= 1
+                  ? Math.min(3, Math.trunc(p.piercedCount))
+                  : 0;
               const muzzleWallR = isLance ? 57.5 : isSlug ? 50.0 : 40.0;
               const safeR = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 5;
               const minRear = isSlug
                 ? Math.max(16, safeR * 2.4) * 0.55 + 1.2
                 : 4;
               const rawLatHalf = isSlug
-                ? Math.max(3.6, safeR * 0.72) * 1.35 + 1.6
+                ? Math.max(3.6, safeR * 0.72) * (1.35 + slugPierceTier * 0.08) + 1.6
                 : isLance
                   ? 5.0
                   : 5.6;
-              // Supremum of handoffFwd & unclamped tail reach over all r & aimDot in [0.50, 1] (0 trig on downrange shots)
-              const tailReach = isSlug ? Math.max(86, minRear * 4.2) : isLance ? 68 : 44;
+              // Supremum of handoffFwd & unclamped tail reach over all r & aimDot in [0.50, 1] (0 trig on downrange shots);
+              // [M5-23 / R43 #1] scales with +slugPierceTier * 6 (86/92/98/104) while keeping tier 0 bit-identical to 86.
+              const tailReach = isSlug
+                ? Math.max(86 + slugPierceTier * 6, minRear * 4.2)
+                : isLance
+                  ? 68
+                  : 44;
               const maxFwd =
                 muzzleWallR * 1.65 +
                 lat * 1.3 +

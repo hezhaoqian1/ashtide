@@ -57,6 +57,8 @@ import {
   onMainHitAsherExpansion,
   onMainTurretPostFireExpansion,
   onThrottleChangeExpansion,
+  peekEarliestMortarPylonDistSqExpansion,
+  peekEarliestMortarSlagMineDistSqExpansion,
   peekEarliestProjectilePylonMetricExpansion,
   peekEarliestProjectileSlagMineMetricExpansion,
   prepareGuardrailWallContact,
@@ -10021,6 +10023,37 @@ function shouldCheckSlagMineBeforePylon(
   return tMine < tPylon - 1e-9;
 }
 
+// [R153-4] Zero-GC radial distSq spatial arbitration for delayed_mortar detonations between
+// #56 arc_pylon and #57 slag_mine_stake. Returns true iff an armed #57 slag_mine_stake sits
+// strictly closer to (tx, ty) than the closest eligible non-empty #56 arc_pylon.
+// Fast-paths to false whenever #57 or #56 is inactive/unavailable/empty or on exact tie (pylon-first),
+// preserving 100% backward-compatible #56 -> #36 -> #57 order and zero overhead without #57.
+function shouldCheckMortarSlagMineBeforePylon(
+  state: SimState,
+  tx: number,
+  ty: number,
+  blastR: number,
+): boolean {
+  const em = state.expansionMods;
+  if (
+    em === undefined ||
+    em.hasSlagMineStake !== true ||
+    !((em.pylonGlobalRelayCooldownTicks ?? 0) <= 0)
+  ) {
+    return false;
+  }
+  const deployables = state.deployables;
+  if (!Array.isArray(deployables) || deployables.length === 0) {
+    return false;
+  }
+  const distSqMine = peekEarliestMortarSlagMineDistSqExpansion(state, tx, ty, blastR);
+  if (distSqMine === Number.POSITIVE_INFINITY) {
+    return false;
+  }
+  const distSqPylon = peekEarliestMortarPylonDistSqExpansion(state, tx, ty, blastR);
+  return distSqPylon < Number.POSITIVE_INFINITY && distSqMine < distSqPylon - 1e-9;
+}
+
 // [R152-1] Zero-GC bounded pre-hit deployable recheck loop preserving both spatial tHit ordering
 // (#56 vs #57) and immediate Core Slice AE R2 [AE-R1-1] candidate revalidation after any displacement.
 function runPreHitDeployableRecheckLoop(
@@ -10554,27 +10587,67 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       }
       blastTargetsScratch.length = 0;
 
-      checkMortarPylonRelayExpansion(
-        state,
-        tx,
-        ty,
-        blastR,
-        detDamage,
-        events,
-        PROJ_EXPANSION_CALLBACKS,
-        proj.isCrit,
-        proj.critMultApplied,
-      );
+      let triggeredFuelAir: boolean;
+      if (shouldCheckMortarSlagMineBeforePylon(state, tx, ty, blastR)) {
+        triggeredFuelAir = checkMortarFuelAirDetonationExpansion(
+          state,
+          tx,
+          ty,
+          blastR,
+          events,
+          PROJ_EXPANSION_CALLBACKS,
+        );
+        checkMortarSlagMineDetonationExpansion(
+          state,
+          tx,
+          ty,
+          blastR,
+          events,
+          PROJ_EXPANSION_CALLBACKS,
+          !triggeredFuelAir,
+        );
+        checkMortarPylonRelayExpansion(
+          state,
+          tx,
+          ty,
+          blastR,
+          detDamage,
+          events,
+          PROJ_EXPANSION_CALLBACKS,
+          proj.isCrit,
+          proj.critMultApplied,
+        );
+      } else {
+        checkMortarPylonRelayExpansion(
+          state,
+          tx,
+          ty,
+          blastR,
+          detDamage,
+          events,
+          PROJ_EXPANSION_CALLBACKS,
+          proj.isCrit,
+          proj.critMultApplied,
+        );
 
-      const triggeredFuelAir = checkMortarFuelAirDetonationExpansion(
-        state,
-        tx,
-        ty,
-        blastR,
-        events,
-        PROJ_EXPANSION_CALLBACKS,
-      );
-      checkMortarSlagMineDetonationExpansion(state, tx, ty, blastR, events, PROJ_EXPANSION_CALLBACKS, !triggeredFuelAir);
+        triggeredFuelAir = checkMortarFuelAirDetonationExpansion(
+          state,
+          tx,
+          ty,
+          blastR,
+          events,
+          PROJ_EXPANSION_CALLBACKS,
+        );
+        checkMortarSlagMineDetonationExpansion(
+          state,
+          tx,
+          ty,
+          blastR,
+          events,
+          PROJ_EXPANSION_CALLBACKS,
+          !triggeredFuelAir,
+        );
+      }
 
       if (proj.bouncesLeft > 0 && epicenterTarget !== null) {
         const nextTarget = findRicochetTarget(

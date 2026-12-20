@@ -2362,11 +2362,18 @@ export function drawDeliveryProjectile(
 
       case 'pierce_slug': {
         // 断脊: blazing heavy armor-piercing tungsten dart with long molten wake
-        const fullWakeLen = (isRedline ? 56 : 46) + (isCrit ? 10 : 0);
+        // [M5-23] Mid-flight penetration superheat wake escalation for piercedCount >= 1 (tier 1..3),
+        // keeping pierceTier === 0 100% bit-identical to existing baseline geometry, colors & alphas.
+        const rawPierced = proj.piercedCount;
+        const pierceTier =
+          typeof rawPierced === 'number' && Number.isFinite(rawPierced) && rawPierced >= 1
+            ? Math.min(3, Math.trunc(rawPierced))
+            : 0;
+        const fullWakeLen = (isRedline ? 56 : 46) + (isCrit ? 10 : 0) + pierceTier * 6;
         const bodyLen = Math.max(16, radius * 2.4);
         const halfW = Math.max(3.6, radius * 0.72);
         const bodyRear = bodyLen * 0.55;
-        const fullWakeHalfW = halfW * (isRedline ? 1.5 : 1.35);
+        const fullWakeHalfW = halfW * ((isRedline ? 1.5 : 1.35) + pierceTier * 0.08);
         let wakeHalfW = fullWakeHalfW;
         const rawClamp = proj.muzzleTailClampDist;
         let wakeLen = fullWakeLen;
@@ -2415,10 +2422,10 @@ export function drawDeliveryProjectile(
         const noseCx = px + dirX * (bodyLen * 0.3) - perpX * halfW;
         const noseCy = py + dirY * (bodyLen * 0.3) - perpY * halfW;
 
-        const spineW = isRedline ? 3.6 : 3.0;
-        // [R39 #2 P1] Keep redline 3.6px spine strictly inside the tapered nosecone (nose halfW >= 1.828px > 1.80px even at r=2..4,
-        // preserving sharp dart tip & >= 1.22px noseBk normal clearance while keeping cold inRedline=false bit-identical at 0.75).
-        const spineTipDist = bodyLen * (isRedline ? 0.62 : 0.75);
+        const spineW = isRedline ? 3.6 : 3.0 + pierceTier * 0.2;
+        // [R39 #2 P1][M5-23] Keep any spineW > 3.0 (capped <= 3.6px) strictly inside the tapered nosecone (nose halfW >= 1.828px > 1.80px even at r=2..4,
+        // preserving sharp dart tip & >= 1.22px noseBk normal clearance while keeping cold tier-0 bit-identical at 0.75).
+        const spineTipDist = bodyLen * (spineW > 3.0 ? 0.62 : 0.75);
         if (drawBacking) {
           // Pass 1: Batched 0x0d1015 dark backing underneath molten wake, nosecone & trailing spine (+1.2px exact edge-normal offset),
           // followed by opaque 0x0d1015 outer dart casing strictly before Pass-2 molten wake & alloy body.
@@ -2450,12 +2457,26 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const wakeColor = lerpColorHex(
-            0xf5a646,
-            isRedline ? PIERCE_WAKE_REDLINE_FLASH : 0xfdce52,
-            effFlash,
-          );
-          const wakeAlpha = isRedline ? lerp(0.92, 0.98, effFlash) : lerp(0.84, 0.94, effFlash);
+          const baseWakeFlash = isRedline ? PIERCE_WAKE_REDLINE_FLASH : 0xfdce52;
+          const wakeSteadyColor =
+            pierceTier > 0 ? lerpColorHex(0xf5a646, 0xfbc758, pierceTier / 3) : 0xf5a646;
+          const wakeFlashColor =
+            pierceTier > 0
+              ? lerpColorHex(baseWakeFlash, isRedline ? 0xfff0a0 : 0xffe678, pierceTier / 3)
+              : baseWakeFlash;
+          const wakeColor = lerpColorHex(wakeSteadyColor, wakeFlashColor, effFlash);
+          const wakeAlpha =
+            pierceTier > 0
+              ? isRedline
+                ? lerp(Math.min(0.96, 0.92 + pierceTier * 0.013), 0.98, effFlash)
+                : lerp(
+                    Math.min(0.92, 0.84 + pierceTier * 0.025),
+                    Math.min(0.98, 0.94 + pierceTier * 0.013),
+                    effFlash,
+                  )
+              : isRedline
+                ? lerp(0.92, 0.98, effFlash)
+                : lerp(0.84, 0.94, effFlash);
           const coreColor = lerpColorHex(0xf7d88a, 0xfffdf2, effFlash);
           const coreAlpha = lerp(0.92, 1.0, effFlash);
 
