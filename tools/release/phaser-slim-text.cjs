@@ -5,11 +5,13 @@
  * 1. Drops RTL DOM attachment (`AddToDOM` / `RemoveFromDOM`), built-in `basicWordWrap` /
  *    `advancedWordWrap`, `align: 'justify'`, per-character `letterSpacing`, `toJSON`,
  *    `appendText`, `getWrappedText`, and 17 unused convenience delegates.
- * 2. Preserves exact GameObject mixins, CanvasPool + CanvasTexture lifecycle, initial WebGL
- *    1x1 glTexture disposal + `canvasToTexture` GPU upload, `runWordWrap` custom callback path,
- *    `stroke`, `shadow`, `backgroundColor`, `align` (`left`/`center`/`right`), `fixedWidth`/
- *    `fixedHeight`, `padding`, `lineSpacing`, `resolution`, `getTextMetrics`, `text` accessor,
- *    `cachedWebGLText` invariants, and idempotent `preDestroy`.
+ * 2. Preserves exact GameObject component mixins and `renderWebGL` / `renderCanvas` prototype
+ *    methods (requiring `TextWebGLRenderer.js` and `TextCanvasRenderer.js` directly to tree-shake
+ *    the `TextRender.js` wrapper out of `phaser-engine`), CanvasPool + CanvasTexture lifecycle,
+ *    initial WebGL 1x1 glTexture disposal + `canvasToTexture` GPU upload, `runWordWrap` custom
+ *    callback path, `stroke`, `shadow`, `backgroundColor`, `align` (`left`/`center`/`right`),
+ *    `fixedWidth`/`fixedHeight`, `padding`, `lineSpacing`, `resolution`, `getTextMetrics`,
+ *    `text` accessor, `cachedWebGLText` invariants, and idempotent `preDestroy`.
  * 3. Fails loud on pruned methods and unsupported options (`rtl`, `align: 'justify'`,
  *    `letterSpacing !== 0`, `wordWrapWidth` without `wordWrapCallback`) before allocating
  *    a CanvasPool canvas or TextureManager CanvasTexture on construction.
@@ -25,8 +27,9 @@ var Components = require('phaser/src/gameobjects/components/index.js');
 var GameObject = require('phaser/src/gameobjects/GameObject.js');
 var GetTextSize = require('phaser/src/gameobjects/text/GetTextSize.js');
 var GetValue = require('phaser/src/utils/object/GetValue.js');
-var TextRender = require('phaser/src/gameobjects/text/TextRender.js');
+var TextCanvasRenderer = require('phaser/src/gameobjects/text/TextCanvasRenderer.js');
 var TextStyle = require('phaser/src/gameobjects/text/TextStyle.js');
+var TextWebGLRenderer = require('phaser/src/gameobjects/text/TextWebGLRenderer.js');
 var UUID = require('phaser/src/utils/string/UUID.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
@@ -49,8 +52,7 @@ var Text = new Class({
         Components.ScrollFactor,
         Components.Tint,
         Components.Transform,
-        Components.Visible,
-        TextRender
+        Components.Visible
     ],
 
     initialize:
@@ -422,7 +424,11 @@ var Text = new Class({
     getTextMetrics ()
     {
         return this.style.getTextMetrics();
-    }
+    },
+
+    renderWebGL: TextWebGLRenderer,
+
+    renderCanvas: TextCanvasRenderer
 
 });
 

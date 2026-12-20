@@ -7940,7 +7940,8 @@ describe('vite.config.ts build hardening & determinism', () => {
       if (id === 'phaser/src/gameobjects/GameObject.js') return FakeGameObject;
       if (id === 'phaser/src/gameobjects/text/GetTextSize.js') return realGetTextSize;
       if (id === 'phaser/src/utils/object/GetValue.js') return realPhaserGetValue;
-      if (id === 'phaser/src/gameobjects/text/TextRender.js') return noopMixin;
+      if (id === 'phaser/src/gameobjects/text/TextWebGLRenderer.js') return () => undefined;
+      if (id === 'phaser/src/gameobjects/text/TextCanvasRenderer.js') return () => undefined;
       if (id === 'phaser/src/gameobjects/text/TextStyle.js') return SlimTextStyle;
       if (id === 'phaser/src/utils/string/UUID.js') return () => `uuid-${nextTextUuid++}`;
       throw new Error(`Unexpected Text require: ${id}`);
@@ -11967,7 +11968,8 @@ describe('vite.config.ts build hardening & determinism', () => {
         if (id === 'phaser/src/gameobjects/graphics/Commands.js') return realGfxCommands;
         if (id === 'phaser/src/gameobjects/components/index.js') return fakeGfxComponents;
         if (id === 'phaser/src/gameobjects/GameObject.js') return FakeGfxGameObject;
-        if (id === 'phaser/src/gameobjects/graphics/GraphicsRender.js') return fakeGfxRender;
+        if (id === 'phaser/src/gameobjects/graphics/GraphicsWebGLRenderer.js') return fakeGfxRender.renderWebGL;
+        if (id === 'phaser/src/gameobjects/graphics/GraphicsCanvasRenderer.js') return fakeGfxRender.renderCanvas;
         throw new Error(`Unexpected SlimGraphics require: ${id}`);
       },
       { HTMLCanvasElement: FakeHtmlCanvas },
@@ -12168,7 +12170,8 @@ describe('vite.config.ts build hardening & determinism', () => {
           if (id === 'phaser/src/gameobjects/graphics/Commands.js') return realGfxCommands;
           if (id === 'phaser/src/gameobjects/components/index.js') return fakeGfxComponents;
           if (id === 'phaser/src/gameobjects/GameObject.js') return FakeGfxGameObject;
-          if (id === 'phaser/src/gameobjects/graphics/GraphicsRender.js') return fakeGfxRender;
+          if (id === 'phaser/src/gameobjects/graphics/GraphicsWebGLRenderer.js') return fakeGfxRender.renderWebGL;
+          if (id === 'phaser/src/gameobjects/graphics/GraphicsCanvasRenderer.js') return fakeGfxRender.renderCanvas;
           throw new Error(`Unexpected SlimGraphicsRealCam require: ${id}`);
         },
         { HTMLCanvasElement: FakeHtmlCanvas },
@@ -22444,7 +22447,8 @@ describe('R184 & R154-3 slim regressions & teardown isolation', () => {
       if (id === 'phaser/src/gameobjects/GameObject.js') return class FakeGO {};
       if (id === 'phaser/src/gameobjects/text/GetTextSize.js') return () => ({});
       if (id === 'phaser/src/utils/object/GetValue.js') return () => undefined;
-      if (id === 'phaser/src/gameobjects/text/TextRender.js') return noopMixin;
+      if (id === 'phaser/src/gameobjects/text/TextWebGLRenderer.js') return () => undefined;
+      if (id === 'phaser/src/gameobjects/text/TextCanvasRenderer.js') return () => undefined;
       if (id === 'phaser/src/gameobjects/text/TextStyle.js') return class FakeStyle {};
       if (id === 'phaser/src/utils/string/UUID.js') return () => 'uuid';
       throw new Error(`Unexpected R184-4 Text require: ${id}`);
