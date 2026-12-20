@@ -12758,6 +12758,14 @@ export class AshtideScene extends Phaser.Scene {
     try {
       this.updateVisualEffects(rawDt, effDt, frozenDt, wallSafeDt, safeBufferDtMs);
 
+      if (
+        !Number.isFinite(this.accumulatorMs) ||
+        this.accumulatorMs < 0 ||
+        this.accumulatorMs > FIXED_DT_MS * MAX_TICKS_PER_FRAME
+      ) {
+        this.accumulatorMs = 0;
+      }
+
       if (this.sim.phase === 'upgrade') {
         this.accumulatorMs = 0;
         this.leftClickBuffered = false;
