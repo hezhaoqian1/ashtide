@@ -29,6 +29,11 @@ function isDead (cm)
     return cm._destroyed || cm._destroying;
 }
 
+function isTearingDown (cm)
+{
+    return cm._destroyed || cm._destroying || cm._shuttingDown;
+}
+
 function initMain (cm, sys)
 {
     if (sys.settings.cameras)
@@ -65,7 +70,7 @@ var CameraManager = new Class({
 
     boot: function ()
     {
-        if (isDead(this) || !this.systems)
+        if (isTearingDown(this) || !this.systems)
         {
             return;
         }
@@ -82,7 +87,7 @@ var CameraManager = new Class({
 
     start: function ()
     {
-        if (isDead(this) || !this.systems)
+        if (isTearingDown(this) || !this.systems)
         {
             return;
         }
@@ -100,6 +105,11 @@ var CameraManager = new Class({
 
     add: function (x, y, width, height, makeMain, name)
     {
+        if (isTearingDown(this) || !this.scene || !this.systems)
+        {
+            return null;
+        }
+
         if (x === undefined) { x = 0; }
         if (y === undefined) { y = 0; }
         if (width === undefined) { width = this.scene.sys.scale.width; }
@@ -178,6 +188,11 @@ var CameraManager = new Class({
 
     render: function (renderer, displayList)
     {
+        if (isTearingDown(this))
+        {
+            return;
+        }
+
         var scene = this.scene;
         var cameras = this.cameras;
 
@@ -215,6 +230,11 @@ var CameraManager = new Class({
 
     update: function (time, delta)
     {
+        if (isTearingDown(this))
+        {
+            return;
+        }
+
         for (var i = 0; i < this.cameras.length; i++)
         {
             this.cameras[i].update(time, delta);
@@ -223,6 +243,11 @@ var CameraManager = new Class({
 
     onResize: function (gameSize, baseSize, displaySize, previousWidth, previousHeight)
     {
+        if (isTearingDown(this))
+        {
+            return;
+        }
+
         for (var i = 0; i < this.cameras.length; i++)
         {
             var cam = this.cameras[i];
@@ -236,6 +261,11 @@ var CameraManager = new Class({
 
     resize: function (width, height)
     {
+        if (isTearingDown(this))
+        {
+            return;
+        }
+
         for (var i = 0; i < this.cameras.length; i++)
         {
             this.cameras[i].setSize(width, height);
@@ -244,7 +274,7 @@ var CameraManager = new Class({
 
     shutdown: function ()
     {
-        if (this._shuttingDown)
+        if (this._shuttingDown || this._destroyed)
         {
             return;
         }
