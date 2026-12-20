@@ -450,6 +450,18 @@ export const PHASER_SLIM_BLEND_MODE = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-blend-mode.cjs',
 );
+export const PHASER_SLIM_IMAGE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-image.cjs',
+);
+export const PHASER_SLIM_GET_CALC_MATRIX = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-calc-matrix.cjs',
+);
+export const PHASER_SLIM_TEXT_WEBGL_RENDERER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-text-webgl-renderer.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -789,6 +801,11 @@ export function createPhaserSlimInternalsPlugin(
   const slimFlip = resolveSlimTarget('tools/release/phaser-slim-flip.cjs');
   const slimAlphaSingle = resolveSlimTarget('tools/release/phaser-slim-alpha-single.cjs');
   const slimBlendMode = resolveSlimTarget('tools/release/phaser-slim-blend-mode.cjs');
+  const slimImage = resolveSlimTarget('tools/release/phaser-slim-image.cjs');
+  const slimGetCalcMatrix = resolveSlimTarget('tools/release/phaser-slim-get-calc-matrix.cjs');
+  const slimTextWebGLRenderer = resolveSlimTarget(
+    'tools/release/phaser-slim-text-webgl-renderer.cjs',
+  );
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -903,6 +920,9 @@ export function createPhaserSlimInternalsPlugin(
     ['gameobjects/components/Flip.js', slimFlip],
     ['gameobjects/components/AlphaSingle.js', slimAlphaSingle],
     ['gameobjects/components/BlendMode.js', slimBlendMode],
+    ['gameobjects/image/Image.js', slimImage],
+    ['gameobjects/GetCalcMatrix.js', slimGetCalcMatrix],
+    ['gameobjects/text/TextWebGLRenderer.js', slimTextWebGLRenderer],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
