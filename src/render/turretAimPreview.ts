@@ -862,10 +862,16 @@ function drawDelayedMortarPreview(
 
   const baseColor =
     overheated || inDangerZone
-      ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+      ? effFlash > 0
+        ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+        : COLOR_OVERHEAT_STEADY
       : inRedline
-        ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
-        : lerpColorHex(COLOR_MORTAR_STEADY, COLOR_MORTAR_FLASH, effFlash);
+        ? effFlash > 0
+          ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
+          : COLOR_REDLINE_STEADY
+        : effFlash > 0
+          ? lerpColorHex(COLOR_MORTAR_STEADY, COLOR_MORTAR_FLASH, effFlash)
+          : COLOR_MORTAR_STEADY;
   const ringAlpha = computePulseAlpha(0.86, 0.06, 0.06, effFlash, pulse01);
   const tickAlpha = computePulseAlpha(0.88, 0.06, 0.04, effFlash, pulse01);
 
@@ -1001,13 +1007,21 @@ function drawBreachScatterPreview(
 
   const useDangerPalette = overheated || inDangerZone;
   const coneColor = useDangerPalette
-    ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+    ? effFlash > 0
+      ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+      : COLOR_OVERHEAT_STEADY
     : inRedline
-      ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
-      : lerpColorHex(COLOR_SCATTER_STEADY, COLOR_SCATTER_FLASH, effFlash);
+      ? effFlash > 0
+        ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
+        : COLOR_REDLINE_STEADY
+      : effFlash > 0
+        ? lerpColorHex(COLOR_SCATTER_STEADY, COLOR_SCATTER_FLASH, effFlash)
+        : COLOR_SCATTER_STEADY;
   const arcColor = useDangerPalette
     ? coneColor
-    : lerpColorHex(COLOR_SCATTER_ARC_STEADY, COLOR_SCATTER_ARC_FLASH, effFlash);
+    : effFlash > 0
+      ? lerpColorHex(COLOR_SCATTER_ARC_STEADY, COLOR_SCATTER_ARC_FLASH, effFlash)
+      : COLOR_SCATTER_ARC_STEADY;
 
   const coneAlpha = computePulseAlpha(0.8, 0.08, 0.06, effFlash, pulse01);
   const arcAlpha = computePulseAlpha(0.84, 0.08, 0.06, effFlash, pulse01);
@@ -1098,13 +1112,21 @@ function drawReturningBladePreview(
 
   const useDangerPalette = overheated || inDangerZone;
   const outColor = useDangerPalette
-    ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+    ? effFlash > 0
+      ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+      : COLOR_OVERHEAT_STEADY
     : inRedline
-      ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
-      : lerpColorHex(COLOR_BLADE_OUT_STEADY, COLOR_BLADE_OUT_FLASH, effFlash);
+      ? effFlash > 0
+        ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
+        : COLOR_REDLINE_STEADY
+      : effFlash > 0
+        ? lerpColorHex(COLOR_BLADE_OUT_STEADY, COLOR_BLADE_OUT_FLASH, effFlash)
+        : COLOR_BLADE_OUT_STEADY;
   const retColor = useDangerPalette
     ? outColor
-    : lerpColorHex(COLOR_BLADE_RET_STEADY, COLOR_BLADE_RET_FLASH, effFlash);
+    : effFlash > 0
+      ? lerpColorHex(COLOR_BLADE_RET_STEADY, COLOR_BLADE_RET_FLASH, effFlash)
+      : COLOR_BLADE_RET_STEADY;
 
   const outAlpha = computePulseAlpha(0.78, 0.08, 0.06, effFlash, pulse01);
   const retAlpha = computePulseAlpha(0.82, 0.08, 0.08, effFlash, pulse01);
@@ -1356,14 +1378,22 @@ function drawEscalatingLancePreview(
 
   const useDangerPalette = overheated || inDangerZone;
   const railColor = useDangerPalette
-    ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+    ? effFlash > 0
+      ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+      : COLOR_OVERHEAT_STEADY
     : inRedline
-      ? lerpColorHex(COLOR_LANCE_GOLD_STEADY, COLOR_LANCE_GOLD_FLASH, effFlash)
-      : lerpColorHex(COLOR_LANCE_COOL_STEADY, COLOR_LANCE_COOL_FLASH, effFlash);
+      ? effFlash > 0
+        ? lerpColorHex(COLOR_LANCE_GOLD_STEADY, COLOR_LANCE_GOLD_FLASH, effFlash)
+        : COLOR_LANCE_GOLD_STEADY
+      : effFlash > 0
+        ? lerpColorHex(COLOR_LANCE_COOL_STEADY, COLOR_LANCE_COOL_FLASH, effFlash)
+        : COLOR_LANCE_COOL_STEADY;
   const coreColor = useDangerPalette
     ? railColor
     : inRedline
-      ? lerpColorHex(COLOR_LANCE_CORE_GOLD_STEADY, COLOR_LANCE_CORE_GOLD_FLASH, effFlash)
+      ? effFlash > 0
+        ? lerpColorHex(COLOR_LANCE_CORE_GOLD_STEADY, COLOR_LANCE_CORE_GOLD_FLASH, effFlash)
+        : COLOR_LANCE_CORE_GOLD_STEADY
       : railColor;
 
   const railAlpha = computePulseAlpha(0.8, 0.08, 0.08, effFlash, pulse01);
@@ -1483,13 +1513,21 @@ function drawPierceSlugPreview(
 
   const useDangerPalette = overheated || inDangerZone;
   const bracketColor = useDangerPalette
-    ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+    ? effFlash > 0
+      ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+      : COLOR_OVERHEAT_STEADY
     : inRedline
-      ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
-      : lerpColorHex(COLOR_SLUG_STEEL_STEADY, COLOR_SLUG_STEEL_FLASH, effFlash);
+      ? effFlash > 0
+        ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
+        : COLOR_REDLINE_STEADY
+      : effFlash > 0
+        ? lerpColorHex(COLOR_SLUG_STEEL_STEADY, COLOR_SLUG_STEEL_FLASH, effFlash)
+        : COLOR_SLUG_STEEL_STEADY;
   const chevronColor = useDangerPalette
     ? bracketColor
-    : lerpColorHex(COLOR_SLUG_GOLD_STEADY, COLOR_SLUG_GOLD_FLASH, effFlash);
+    : effFlash > 0
+      ? lerpColorHex(COLOR_SLUG_GOLD_STEADY, COLOR_SLUG_GOLD_FLASH, effFlash)
+      : COLOR_SLUG_GOLD_STEADY;
 
   const bracketAlpha = computePulseAlpha(0.82, 0.08, 0.06, effFlash, pulse01);
   const chevronAlpha = computePulseAlpha(0.84, 0.08, 0.06, effFlash, pulse01);
@@ -1662,10 +1700,12 @@ function drawRapidStreamPreview(
   } else if (heatRatio >= 0.45) {
     const warmT = clamp01((heatRatio - 0.45) / 0.45);
     steadyColor = lerpColorHex(COLOR_RAPID_COOL_STEADY, COLOR_RAPID_WARM_STEADY, warmT);
-    flashColor = lerpColorHex(COLOR_RAPID_COOL_FLASH, COLOR_RAPID_WARM_FLASH, warmT);
+    if (effFlash > 0) {
+      flashColor = lerpColorHex(COLOR_RAPID_COOL_FLASH, COLOR_RAPID_WARM_FLASH, warmT);
+    }
   }
 
-  const color = lerpColorHex(steadyColor, flashColor, effFlash);
+  const color = effFlash > 0 ? lerpColorHex(steadyColor, flashColor, effFlash) : steadyColor;
   const alpha = computePulseAlpha(0.78, 0.1, 0.08, effFlash, pulse01);
 
   // Left & right dynamic bloom bracket ticks (clamped inside road guardrails with 11px vertex pad so zero stroke

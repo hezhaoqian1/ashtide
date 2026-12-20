@@ -66,6 +66,9 @@ export const REDLINE_MIN_RATIO = 0.7;
 export const REDLINE_MAX_RATIO = 0.9;
 export const REDLINE_DAMAGE_BONUS = 0.45;
 export const MIN_OVERHEAT_COOL_RATE = 0.01;
+/** Single source of truth for #20 mutual_fragility_pact leaky-bucket heat refund cap & per-kill clamp (heat/sec). */
+export const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 0.75;
+export const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC;
 
 /**
  * Provisional 4-tier Net-Heat throttle table (continuous passive cooling while firing).

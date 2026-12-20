@@ -693,9 +693,26 @@ export function notifyExpansionSideKill(): void {
 }
 const filamentTargetsScratch: Asher[] = [];
 const slagBleedTargetsScratch: Asher[] = [];
+
 const scorchBurnTargetsScratch: Asher[] = [];
-const scorchBurnInitialTicksScratch: number[] = [];
+let scorchBurnInitialTicksScratch = new Float64Array(256);
+let scorchBurnInitialDpsScratch = new Float64Array(256);
+let scorchBurnInitialShredScratch = new Float64Array(256);
+function ensureScorchBurnSnapshotCapacity(needed: number): void {
+  if (needed <= scorchBurnInitialTicksScratch.length) {
+    return;
+  }
+  let cap = scorchBurnInitialTicksScratch.length;
+  while (cap < needed) {
+    cap *= 2;
+  }
+  scorchBurnInitialTicksScratch = new Float64Array(cap);
+  scorchBurnInitialDpsScratch = new Float64Array(cap);
+  scorchBurnInitialShredScratch = new Float64Array(cap);
+}
 const scorchWonIdsScratch: number[] = [];
+const scorchBurnMergedIdsScratch: number[] = [];
+let scorchBurnDecayTrackingActive = false;
 const deferredScorchDecayAshersScratch: Asher[] = [];
 const deferredScorchDecayPriorTicksScratch: number[] = [];
 const shredArcTargetsScratch: Asher[] = [];
@@ -10680,6 +10697,27 @@ export function compareCoupledDotTotalDamageOnAsher(
 
 const MAX_CONTAGION_BURN_ZONE_TICKS = 120;
 
+function recordScorchBurnMergedInTick(asherId: number): void {
+  if (!scorchBurnDecayTrackingActive) {
+    return;
+  }
+  for (let i = 0; i < scorchBurnMergedIdsScratch.length; i += 1) {
+    if (scorchBurnMergedIdsScratch[i] === asherId) {
+      return;
+    }
+  }
+  scorchBurnMergedIdsScratch.push(asherId);
+}
+
+function wasScorchBurnMergedInTick(asherId: number): boolean {
+  for (let i = 0; i < scorchBurnMergedIdsScratch.length; i += 1) {
+    if (scorchBurnMergedIdsScratch[i] === asherId) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function mergeCoupledScorchBurnOnTarget(
   state: SimState,
   target: Asher,
@@ -10705,6 +10743,7 @@ function mergeCoupledScorchBurnOnTarget(
     target.scorchBurnArmorShred = safeInShred;
     target.scorchBurnTicksLeft = safeInTicks;
     if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
+    recordScorchBurnMergedInTick(target.id);
     return;
   }
   if (
@@ -10713,6 +10752,9 @@ function mergeCoupledScorchBurnOnTarget(
   ) {
     target.scorchBurnTicksLeft = Math.max(curTicks, safeInTicks);
     if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
+    if (safeInTicks >= curTicks) {
+      recordScorchBurnMergedInTick(target.id);
+    }
     return;
   }
   if (
@@ -10731,6 +10773,7 @@ function mergeCoupledScorchBurnOnTarget(
     target.scorchBurnArmorShred = safeInShred;
     target.scorchBurnTicksLeft = safeInTicks;
     if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
+    recordScorchBurnMergedInTick(target.id);
   }
 }
 
@@ -10876,6 +10919,8 @@ export function stepAsherScorchBurnsExpansion(
   deferDecay = false,
 ): void {
   clearScratchArray(scorchWonIdsScratch);
+  clearScratchArray(scorchBurnMergedIdsScratch);
+  scorchBurnDecayTrackingActive = false;
   if (deferDecay) {
     clearScratchArray(deferredScorchDecayAshersScratch);
     clearScratchArray(deferredScorchDecayPriorTicksScratch);
@@ -10886,7 +10931,6 @@ export function stepAsherScorchBurnsExpansion(
     (state.expansionMods?.hasSlagContagion !== true && state.expansionMods?.hasKilnDraftBellows !== true)
   ) return;
   clearScratchArray(scorchBurnTargetsScratch);
-  clearScratchArray(scorchBurnInitialTicksScratch);
   const sideKillsBeforeScorch = expansionSideKillSeq; let anyKilled = false;
   const snareDirectDamageMult = sanitizeFinite(state.cardMods.snareDirectDamageMult, 1, 0, 100);
   try {
@@ -10914,15 +10958,46 @@ export function stepAsherScorchBurnsExpansion(
         if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; if (a.scorchBurnFromZone !== undefined) a.scorchBurnFromZone = undefined; }
       }
     }
-    if (scorchBurnTargetsScratch.length > 1 && !scorchTargetsSorted) {
+    const targetCount = scorchBurnTargetsScratch.length;
+    if (targetCount > 1 && !scorchTargetsSorted) {
       scorchBurnTargetsScratch.sort(compareAshersById);
     }
-    for (let i = 0; i < scorchBurnTargetsScratch.length; i += 1) {
-      scorchBurnInitialTicksScratch.push(scorchBurnTargetsScratch[i]!.scorchBurnTicksLeft ?? 0);
+    ensureScorchBurnSnapshotCapacity(targetCount);
+    for (let i = 0; i < targetCount; i += 1) {
+      const t = scorchBurnTargetsScratch[i]!;
+      scorchBurnInitialTicksScratch[i] = t.scorchBurnTicksLeft ?? 0;
+      const rawDps = t.scorchBurnDps;
+      scorchBurnInitialDpsScratch[i] =
+        typeof rawDps === 'number' && rawDps - rawDps === 0
+          ? rawDps < 0
+            ? 0
+            : rawDps > 1_000_000
+              ? 1_000_000
+              : rawDps === 0
+                ? 0
+                : rawDps
+          : 0;
+      const rawShred = t.scorchBurnArmorShred;
+      const safeShred =
+        typeof rawShred === 'number' && rawShred - rawShred === 0
+          ? rawShred < 0
+            ? 0
+            : rawShred > 1
+              ? 1
+              : rawShred === 0
+                ? 0
+                : rawShred
+          : 0.35;
+      scorchBurnInitialShredScratch[i] = safeShred;
     }
-    for (let i = 0; i < scorchBurnTargetsScratch.length; i += 1) {
+    if (targetCount > 0) {
+      scorchBurnDecayTrackingActive = true;
+    }
+    for (let i = 0; i < targetCount; i += 1) {
       const a = scorchBurnTargetsScratch[i]!;
       const initialPriorTicks = scorchBurnInitialTicksScratch[i]!;
+      const scorchDps = scorchBurnInitialDpsScratch[i]!;
+      const scorchShred = scorchBurnInitialShredScratch[i]!;
       if (
         a.scorchBurnTicksLeft === undefined ||
         !Number.isFinite(a.scorchBurnTicksLeft) ||
@@ -10935,8 +11010,6 @@ export function stepAsherScorchBurnsExpansion(
         continue;
       }
       if (!isAsherEngageable(a, state.tick)) continue;
-      const scorchDps = sanitizeFinite(a.scorchBurnDps, 0, 0, 1_000_000);
-      const scorchShred = clamp(sanitizeFinite(a.scorchBurnArmorShred, 0.35, 0, 1), 0, 1);
       // [R84-2] Mutual-winner coupled (dps, armorShred) dedup against active BurnZones:
       // compare post-mitigation effective DPS on `a`; winner deals full coupled (dps, shred) atomically
       // and records `a.id` so same-tick stepBurnZones skips it (immune to mid-tick shield-break flip).
@@ -10985,7 +11058,7 @@ export function stepAsherScorchBurnsExpansion(
       else if (deferDecay) {
         deferredScorchDecayAshersScratch.push(a);
         deferredScorchDecayPriorTicksScratch.push(initialPriorTicks);
-      } else if (!(a.scorchBurnTicksLeft > initialPriorTicks)) {
+      } else if (!wasScorchBurnMergedInTick(a.id) && !(a.scorchBurnTicksLeft > initialPriorTicks)) {
         const nextTicks = decrementExpansionEffectTimer(a.scorchBurnTicksLeft);
         a.scorchBurnTicksLeft = nextTicks;
         if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; if (a.scorchBurnFromZone !== undefined) a.scorchBurnFromZone = undefined; }
@@ -10993,7 +11066,10 @@ export function stepAsherScorchBurnsExpansion(
     }
   } finally {
     clearScratchArray(scorchBurnTargetsScratch);
-    clearScratchArray(scorchBurnInitialTicksScratch);
+    if (!deferDecay || deferredScorchDecayAshersScratch.length === 0) {
+      clearScratchArray(scorchBurnMergedIdsScratch);
+      scorchBurnDecayTrackingActive = false;
+    }
   }
   if (anyKilled || expansionSideKillSeq !== sideKillsBeforeScorch) { compactDeadAshersInPlace(state); pruneDeadPainShackles(state); }
 }
@@ -11005,8 +11081,9 @@ export function flushDeferredAsherScorchBurnDecayExpansion(): void {
       if (a.hp <= 0) continue;
       const priorTicks = deferredScorchDecayPriorTicksScratch[i]!;
       const curTicks = a.scorchBurnTicksLeft ?? 0;
-      // Preserve contagion refresh applied during same-tick scorchBurn or stepBurnZones (e.g. 1 -> 120 ticks)
-      if (Number.isFinite(curTicks) && curTicks > priorTicks) continue;
+      // [R168-1] Preserve same-tick contagion/Kiln merge applied during scorchBurn or stepBurnZones,
+      // including higher-DPS / shorter-duration replacements (curTicks <= priorTicks) and exact-duration refreshes.
+      if (wasScorchBurnMergedInTick(a.id) || (Number.isFinite(curTicks) && curTicks > priorTicks)) continue;
       const nextTicks = decrementExpansionEffectTimer(curTicks);
       a.scorchBurnTicksLeft = nextTicks;
       if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; if (a.scorchBurnFromZone !== undefined) a.scorchBurnFromZone = undefined; }
@@ -11015,6 +11092,8 @@ export function flushDeferredAsherScorchBurnDecayExpansion(): void {
     clearScratchArray(deferredScorchDecayAshersScratch);
     clearScratchArray(deferredScorchDecayPriorTicksScratch);
     clearScratchArray(scorchWonIdsScratch);
+    clearScratchArray(scorchBurnMergedIdsScratch);
+    scorchBurnDecayTrackingActive = false;
   }
 }
 

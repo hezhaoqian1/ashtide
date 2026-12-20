@@ -5080,4 +5080,24 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       compareSpy.mockRestore();
     }
   });
+
+  it('[R230-3 P1] non-win32 target rejects Windows drive-colon paths even when rawPath shares Windows host resolvedBase', () => {
+    expect(
+      inspectPathColonAndReservedDevice(
+        'D:\\work\\sub\\dist',
+        'D:\\work\\sub\\dist',
+        'D:\\work\\sub',
+        'linux',
+      ),
+    ).toBe('raw-colon');
+    if (process.platform === 'win32') {
+      const winDriveChild = join(process.cwd(), 'chrome.exe');
+      expect(() => validateChromePath(winDriveChild, 'chromePath', undefined, 'linux')).toThrow(
+        /raw-colon|colon/i,
+      );
+      expect(() =>
+        assertSafeChangelogWritePath(join(process.cwd(), 'out.md'), undefined, 'linux'),
+      ).toThrow(/colons/i);
+    }
+  });
 });

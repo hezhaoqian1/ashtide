@@ -162,9 +162,9 @@ Object.assign(Game.prototype, {
         if (s.isBooted || halt(s)) return;
         if (!PluginCache.hasCore('EventEmitter')) return console.warn('Aborting. Core Plugins missing.');
 
-        var c = s._c;
+        var off = s._c;
         s._c = null;
-        if (c) c();
+        if (off) off();
         if (halt(s)) return;
 
         s.isBooted = true;
@@ -179,8 +179,31 @@ Object.assign(Game.prototype, {
         }
 
         s.scale.preBoot();
+        if (halt(s)) return;
+
         CreateRenderer(s);
+        if (s._d)
+        {
+            var rg = slimUnsupported.createGuard();
+            if (s.renderer) rg.run(s.renderer.destroy, s.renderer);
+            if (s.removeCanvas && s.canvas)
+            {
+                rg.run(CanvasPool.remove, CanvasPool, s.canvas);
+                if (s.canvas.parentNode) rg.run(s.canvas.parentNode.removeChild, s.canvas.parentNode, s.canvas);
+            }
+            rg.rethrow();
+            return;
+        }
+        if (halt(s)) return;
+
         addToDOM(s.canvas, c.parent);
+        if (s._d)
+        {
+            if (s.removeCanvas && s.canvas?.parentNode) s.canvas.parentNode.removeChild(s.canvas);
+            return;
+        }
+        if (halt(s)) return;
+
         s.textures?.once(TextureEvents.READY, s.texturesReady, s);
         s.events.emit(Events.BOOT);
         halt(s);
@@ -207,7 +230,13 @@ Object.assign(Game.prototype, {
         s.loop.start((s.renderer ? s.step : s.headlessStep).bind(s));
         if (halt(s)) return;
 
-        s._v = VisibilityHandler(s) || null;
+        var v = VisibilityHandler(s) || null;
+        if (s._d)
+        {
+            v?.();
+            return;
+        }
+        s._v = v;
         if (halt(s)) return;
 
         var ev = s.events;

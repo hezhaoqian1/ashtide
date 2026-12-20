@@ -2343,8 +2343,6 @@ describe('vite.config.ts build hardening & determinism', () => {
     // 4. Execute Phaser Slim Round-3A stubs in VM & verify deps, lifecycle, and fail-loudly guards
     const parsersModule: { exports: Record<string, unknown> } = { exports: {} };
     const parserRequires: string[] = [];
-    const mockCanvasParser = () => 'canvas-parsed';
-    const mockImageParser = () => 'image-parsed';
     const parsersVmCtx = createContext({});
     const parsersFactory = runInContext(
       `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_TEXTURE_PARSERS, 'utf8')}\n})`,
@@ -2354,21 +2352,28 @@ describe('vite.config.ts build hardening & determinism', () => {
       (id: string) => {
         parserRequires.push(id);
         if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(parsersVmCtx);
-        expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
-        if (id.endsWith('/textures/parsers/Canvas.js')) return mockCanvasParser;
-        if (id.endsWith('/textures/parsers/Image.js')) return mockImageParser;
         throw new Error(`Unexpected require in phaser-slim-texture-parsers.cjs: ${id}`);
       },
       parsersModule,
       parsersModule.exports,
     );
-    expect(parserRequires.sort()).toEqual([
-      './phaser-slim-unsupported.cjs',
-      'phaser/src/textures/parsers/Canvas.js',
-      'phaser/src/textures/parsers/Image.js',
-    ]);
-    expect(parsersModule.exports.Canvas).toBe(mockCanvasParser);
-    expect(parsersModule.exports.Image).toBe(mockImageParser);
+    expect(parserRequires).toEqual(['./phaser-slim-unsupported.cjs']);
+    expect(typeof parsersModule.exports.Canvas).toBe('function');
+    expect(typeof parsersModule.exports.Image).toBe('function');
+    expect(parsersModule.exports.Canvas).toBe(parsersModule.exports.Image);
+    expect((parsersModule.exports.Canvas as (...args: unknown[]) => unknown).length).toBe(2);
+    for (const key of ['Canvas', 'Image'] as const) {
+      const addCalls: unknown[][] = [];
+      const mockTex = {
+        source: [{ width: 32, height: 16 }, { width: 64, height: 48 }],
+        add: (...args: unknown[]) => {
+          addCalls.push(args);
+        },
+      };
+      const ret = (parsersModule.exports[key] as (t: unknown, idx: number) => unknown)(mockTex, 1);
+      expect(ret).toBe(mockTex);
+      expect(addCalls).toEqual([['__BASE', 1, 0, 0, 64, 48]]);
+    }
     for (const prunedParser of [
       'AtlasXML',
       'JSONArray',
@@ -19080,6 +19085,86 @@ describe('R150-3 & R169-B slim WebGLRenderer/AnimationManager/TextureManager tea
       expect(glT.created).toHaveLength(4);
       expect(glT.liveTextures.size).toBe(0);
     }
+  });
+
+  it('[R230-4, R230-5 & R230-6 P2] WebGLRenderer guards post-destroy onResize, skips deleteTexture on stale pre-loss handles via gl.isTexture, and preserves live-method arity', () => {
+    const deps = loadCommonDeps();
+    class StubPM {
+      restoreContext() { return undefined; }
+      boot() { return undefined; }
+      flush() { return undefined; }
+      destroy() { return undefined; }
+    }
+    const SlimRenderer = loadSlimWebGLRenderer(
+      deps,
+      StubPM as unknown as new (r: unknown) => Record<string, unknown>,
+    );
+
+    // [R230-4] Earlier ScaleEvents.RESIZE sibling listener destroys renderer -> onResize must be a safe no-op (zero TypeError)
+    {
+      const glT = createTrackingGl();
+      const env = makeRendererGame(deps, glT.gl, 4);
+      let rendererRef: Record<string, unknown> | null = null;
+      (env.scale.on as (e: string, fn: () => void) => void)('resize', () => {
+        (rendererRef?.destroy as (() => void) | undefined)?.();
+      });
+      rendererRef = new SlimRenderer(env.game);
+      (env.textures.emit as (e: string) => void)('ready');
+      expect(rendererRef.isBooted).toBe(true);
+      expect(() =>
+        (env.scale.emit as (e: string, gs: unknown, bs: unknown) => void)(
+          'resize',
+          { width: 1024, height: 768 },
+          { width: 1024, height: 768 },
+        ),
+      ).not.toThrow();
+      expect(rendererRef._destroyed).toBe(true);
+    }
+
+    // [R230-5] Context restore with WebGL gl.isTexture(oldTex) === false must NOT call gl.deleteTexture on pre-loss handles
+    {
+      const glT = createTrackingGl();
+      let epoch = 1;
+      const texEpoch = new WeakMap<object, number>();
+      const origCreateTexture = glT.gl.createTexture as () => object;
+      glT.gl.createTexture = function () {
+        const tex = origCreateTexture.call(this);
+        texEpoch.set(tex, epoch);
+        return tex;
+      };
+      glT.gl.isTexture = function (tex: object | null) {
+        return Boolean(
+          tex &&
+            !(glT.gl.isContextLost as () => boolean)() &&
+            texEpoch.get(tex) === epoch &&
+            glT.liveTextures.has(tex),
+        );
+      };
+      const env = makeRendererGame(deps, glT.gl, 4);
+      const r = new SlimRenderer(env.game);
+      expect(glT.created).toHaveLength(4);
+      expect(glT.deleteCalls).toBe(0);
+
+      // Context loss invalidates prior epoch handles (isTexture === false on restored context)
+      glT.setLost(true);
+      (r.dispatchContextLost as () => void)();
+      epoch += 1;
+      glT.setLost(false);
+      (r.dispatchContextRestored as () => void)();
+      expect(glT.deleteCalls).toBe(0);
+      expect(glT.created).toHaveLength(8);
+
+      // Live destroy() still deletes the 4 current-epoch live handles
+      (r.destroy as () => void)();
+      expect(glT.deleteCalls).toBe(4);
+    }
+
+    // [R230-6] Live WebGLRenderer.prototype methods match stock Phaser 3.90 Function.length arity
+    const proto = SlimRenderer.prototype as Record<string, (...a: unknown[]) => unknown>;
+    expect(proto.pushScissor!.length).toBe(5);
+    expect(proto.setScissor!.length).toBe(5);
+    expect(proto.setBlendMode!.length).toBe(2);
+    expect(proto.canvasToTexture!.length).toBe(4);
   });
 });
 

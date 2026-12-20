@@ -10786,7 +10786,7 @@ export function drawElectricFilament(
   const ny = dx / dist;
   const segCount = clamp(Math.round(dist / 24), 3, 8);
   const crackleAmp = Math.min(5.2, Math.max(2.0, dist * 0.045));
-  const phaseSign = rm ? 1 : ((Math.floor(timeSec * 2.5) & 1) === 0 ? 1 : -1);
+  const phaseSign = rm || effFlash <= 0 ? 1 : ((Math.floor(timeSec * 2.5) & 1) === 0 ? 1 : -1);
 
   SHACKLE_SCRATCH_XY[0] = sx;
   SHACKLE_SCRATCH_XY[1] = sy;

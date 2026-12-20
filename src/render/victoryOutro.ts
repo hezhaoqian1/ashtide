@@ -362,6 +362,17 @@ function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
 
+function isValidOutroTimerMs(value: number): boolean {
+  return Number.isFinite(value) && value >= 0 && value <= MAX_TRACKED_ELAPSED_MS;
+}
+
+function sanitizeOutroTimerMs(value: number, fallback: number): number {
+  if (!isValidOutroTimerMs(value)) {
+    return fallback;
+  }
+  return value === 0 ? 0 : value;
+}
+
 function smoothstep01(t: number): number {
   const k = clamp01(t);
   return k * k * (3 - 2 * k);
@@ -988,6 +999,9 @@ export class ClimaxVictoryOutroController {
         : this.lastReducedMotion;
     this.lastReducedMotion = reducedMotion;
 
+    this.elapsedMs = sanitizeOutroTimerMs(this.elapsedMs, 0);
+    this.settlementElapsedMs = sanitizeOutroTimerMs(this.settlementElapsedMs, 0);
+
     if (!this.active) {
       this.syncSnapshot(flash, reducedMotion);
       return this.snapshot;
@@ -1004,9 +1018,12 @@ export class ClimaxVictoryOutroController {
         this.settlementElapsedMs = 0;
       } else {
         this.act = 'settlement';
-        this.settlementElapsedMs = Math.max(
-          this.settlementElapsedMs,
-          this.elapsedMs - CLIMAX_OUTRO_RECEDE_END_MS,
+        this.settlementElapsedMs = Math.min(
+          MAX_TRACKED_ELAPSED_MS,
+          Math.max(
+            this.settlementElapsedMs,
+            this.elapsedMs - CLIMAX_OUTRO_RECEDE_END_MS,
+          ),
         );
       }
     } else {
@@ -1021,12 +1038,22 @@ export class ClimaxVictoryOutroController {
 
   public skipToSettlement(): ClimaxVictoryOutroSnapshot {
     if (!this.active) {
+      if (!isValidOutroTimerMs(this.elapsedMs) || !isValidOutroTimerMs(this.settlementElapsedMs)) {
+        this.elapsedMs = sanitizeOutroTimerMs(this.elapsedMs, 0);
+        this.settlementElapsedMs = sanitizeOutroTimerMs(this.settlementElapsedMs, 0);
+        this.syncSnapshot(this.lastFlashFactor, this.lastReducedMotion);
+      }
       return this.snapshot;
     }
     this.act = 'settlement';
-    this.elapsedMs = Math.max(this.elapsedMs, CLIMAX_OUTRO_TOTAL_MS);
-    this.settlementElapsedMs = Math.max(
+    const safeElapsed = sanitizeOutroTimerMs(this.elapsedMs, CLIMAX_OUTRO_TOTAL_MS);
+    const safeSettlement = sanitizeOutroTimerMs(
       this.settlementElapsedMs,
+      CLIMAX_OUTRO_SETTLEMENT_FADE_MS,
+    );
+    this.elapsedMs = Math.max(safeElapsed, CLIMAX_OUTRO_TOTAL_MS);
+    this.settlementElapsedMs = Math.max(
+      safeSettlement,
       CLIMAX_OUTRO_SETTLEMENT_FADE_MS,
     );
     this.syncSnapshot(this.lastFlashFactor, this.lastReducedMotion);
@@ -1055,10 +1082,36 @@ export class ClimaxVictoryOutroController {
   }
 
   public getSnapshot(): ClimaxVictoryOutroSnapshot {
+    if (
+      !isValidOutroTimerMs(this.elapsedMs) ||
+      !isValidOutroTimerMs(this.settlementElapsedMs) ||
+      !isValidOutroTimerMs(this.snapshot.elapsedMs) ||
+      !isValidOutroTimerMs(this.snapshot.settlementElapsedMs)
+    ) {
+      this.syncSnapshot(this.lastFlashFactor, this.lastReducedMotion);
+    }
     return this.snapshot;
   }
 
   private syncSnapshot(flash: number, reducedMotion: boolean): void {
+    const elapsedInvalid = !isValidOutroTimerMs(this.elapsedMs);
+    const settlementInvalid = !isValidOutroTimerMs(this.settlementElapsedMs);
+    if (elapsedInvalid) {
+      this.elapsedMs = this.active && !this.isClimax ? CLIMAX_OUTRO_TOTAL_MS : 0;
+      if (this.active && this.isClimax) {
+        this.act = 'detonation';
+        this.settlementElapsedMs = 0;
+      }
+    } else if (this.elapsedMs === 0) {
+      this.elapsedMs = 0;
+    }
+    if (settlementInvalid) {
+      this.settlementElapsedMs =
+        this.active && !this.isClimax ? CLIMAX_OUTRO_SETTLEMENT_FADE_MS : 0;
+    } else if (this.settlementElapsedMs === 0) {
+      this.settlementElapsedMs = 0;
+    }
+
     const snap = this.snapshot;
     const banner = this.bannerSpec;
     const f = clamp01(flash);

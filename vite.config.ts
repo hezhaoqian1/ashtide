@@ -510,6 +510,34 @@ export const PHASER_SLIM_GET_TARGET = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-get-target.cjs',
 );
+export const PHASER_SLIM_SCALE_CONST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-scale-const.cjs',
+);
+export const PHASER_SLIM_SCALE_INDEX = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-scale-index.cjs',
+);
+export const PHASER_SLIM_TEXTURES_INDEX = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-textures-index.cjs',
+);
+export const PHASER_SLIM_DEFAULT_PLUGINS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-default-plugins.cjs',
+);
+export const PHASER_SLIM_GET_FAST_VALUE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-fast-value.cjs',
+);
+export const PHASER_SLIM_UUID = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-uuid.cjs',
+);
+export const PHASER_SLIM_IS_SIZE_POWER_OF_TWO = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-is-size-power-of-two.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -868,6 +896,15 @@ export function createPhaserSlimInternalsPlugin(
   const slimVisible = resolveSlimTarget('tools/release/phaser-slim-visible.cjs');
   const slimScrollFactor = resolveSlimTarget('tools/release/phaser-slim-scroll-factor.cjs');
   const slimGetTarget = resolveSlimTarget('tools/release/phaser-slim-get-target.cjs');
+  const slimScaleConst = resolveSlimTarget('tools/release/phaser-slim-scale-const.cjs');
+  const slimScaleIndex = resolveSlimTarget('tools/release/phaser-slim-scale-index.cjs');
+  const slimTexturesIndex = resolveSlimTarget('tools/release/phaser-slim-textures-index.cjs');
+  const slimDefaultPlugins = resolveSlimTarget('tools/release/phaser-slim-default-plugins.cjs');
+  const slimGetFastValue = resolveSlimTarget('tools/release/phaser-slim-get-fast-value.cjs');
+  const slimUuid = resolveSlimTarget('tools/release/phaser-slim-uuid.cjs');
+  const slimIsSizePowerOfTwo = resolveSlimTarget(
+    'tools/release/phaser-slim-is-size-power-of-two.cjs',
+  );
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -997,6 +1034,13 @@ export function createPhaserSlimInternalsPlugin(
     ['gameobjects/components/Visible.js', slimVisible],
     ['gameobjects/components/ScrollFactor.js', slimScrollFactor],
     ['dom/GetTarget.js', slimGetTarget],
+    ['scale/const/index.js', slimScaleConst],
+    ['scale/index.js', slimScaleIndex],
+    ['textures/index.js', slimTexturesIndex],
+    ['plugins/DefaultPlugins.js', slimDefaultPlugins],
+    ['utils/object/GetFastValue.js', slimGetFastValue],
+    ['utils/string/UUID.js', slimUuid],
+    ['math/pow2/IsSizePowerOfTwo.js', slimIsSizePowerOfTwo],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
