@@ -378,6 +378,18 @@ export const PHASER_SLIM_TEXTURE_CROP = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-texture-crop.cjs',
 );
+export const PHASER_SLIM_GAME = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-game.cjs',
+);
+export const PHASER_SLIM_CREATE_RENDERER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-create-renderer.cjs',
+);
+export const PHASER_SLIM_MEASURE_TEXT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-measure-text.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -693,6 +705,9 @@ export function createPhaserSlimInternalsPlugin(
     'tools/release/phaser-slim-pipeline-component.cjs',
   );
   const slimTextureCrop = resolveSlimTarget('tools/release/phaser-slim-texture-crop.cjs');
+  const slimGame = resolveSlimTarget('tools/release/phaser-slim-game.cjs');
+  const slimCreateRenderer = resolveSlimTarget('tools/release/phaser-slim-create-renderer.cjs');
+  const slimMeasureText = resolveSlimTarget('tools/release/phaser-slim-measure-text.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -789,6 +804,9 @@ export function createPhaserSlimInternalsPlugin(
     ['gameobjects/GameObjectFactory.js', slimGameObjectFactory],
     ['gameobjects/components/Pipeline.js', slimPipelineComponent],
     ['gameobjects/components/TextureCrop.js', slimTextureCrop],
+    ['core/Game.js', slimGame],
+    ['core/CreateRenderer.js', slimCreateRenderer],
+    ['gameobjects/text/MeasureText.js', slimMeasureText],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
