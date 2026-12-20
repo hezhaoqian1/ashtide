@@ -4,6 +4,7 @@ import {
   clamp01,
   lerp,
   resolveSafeIntensity01,
+  sanitizeCooldownDtMs,
   sanitizeDtMs,
   type AccessibilitySettings,
 } from './config';
@@ -40,6 +41,9 @@ const MAX_SCHEDULED_DETONATION_STAGES = 6;
 
 /** WCAG 2.1 SC 2.3.1: strict large-area detonation glow alpha ceiling when flashEnabled=true. */
 export const BOSS_DEATH_MAX_CORE_GLOW_ALPHA = 0.62;
+
+/** WCAG 2.1 SC 2.3.1 (< 3 Hz): bright-flash refractory cooldown window across rapid Boss deaths & sibling bursts. */
+export const BOSS_DEATH_BRIGHT_COOLDOWN_MS = 340;
 
 /** WCAG 2.1 SC 2.3.1: max primary-core glow disk radius (<= 150px => < 15% of 540x960 viewport). */
 export const BOSS_DEATH_MAX_CORE_GLOW_RADIUS = 148;
@@ -1572,6 +1576,8 @@ export class BossDeathFxController {
 
   private sequenceRunning = false;
   private sequenceElapsedMs = 0;
+  private brightCooldownMs = 0;
+  private sequenceBrightAllowed = true;
   private originX = 0;
   private originY = 0;
   private originVisualRadius = DEFAULT_VISUAL_RADIUS;
@@ -1644,7 +1650,19 @@ export class BossDeathFxController {
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
     deathProfile?: BossDeathProfileOverride,
   ): void {
-    this.reset();
+    const cd = this.brightCooldownMs;
+    let allowBright = false;
+    if (!Number.isFinite(cd) || cd < 0 || cd > BOSS_DEATH_BRIGHT_COOLDOWN_MS) {
+      this.brightCooldownMs = BOSS_DEATH_BRIGHT_COOLDOWN_MS;
+      allowBright = false;
+    } else if (cd > 0) {
+      allowBright = false;
+    } else {
+      this.brightCooldownMs = BOSS_DEATH_BRIGHT_COOLDOWN_MS;
+      allowBright = true;
+    }
+    this.reset(true);
+    this.sequenceBrightAllowed = allowBright;
     sanitizeRoadBounds(roadBounds, this.roadBounds);
     const safeA11y = populateSafeAccessibility(accessibility, this.a11yScratch);
 
@@ -1920,13 +1938,15 @@ export class BossDeathFxController {
     fb.originCueY = this.originY;
     fb.originCueRadius = 0;
 
+    this.tickBrightCooldown(dtMs);
+
     if (!this.sequenceRunning) {
       return fb;
     }
 
     const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
     const safeA11y = populateSafeAccessibility(accessibility, this.a11yScratch);
-    const flashIntensity = safeA11y.flashIntensity;
+    const flashIntensity = this.sequenceBrightAllowed ? safeA11y.flashIntensity : 0;
     const flashAllowed = flashIntensity > 0;
     const shakeIntensity = safeA11y.shakeIntensity;
     const shakeAllowed = shakeIntensity > 0;
@@ -2028,7 +2048,7 @@ export class BossDeathFxController {
     }
 
     const safeA11y = populateSafeAccessibility(accessibility, this.a11yScratch);
-    const flashIntensity = safeA11y.flashIntensity;
+    const flashIntensity = this.sequenceBrightAllowed ? safeA11y.flashIntensity : 0;
     const flashAllowed = flashIntensity > 0;
 
     for (let i = 0; i < BOSS_DEATH_POOL_BLAST_CAPACITY; i += 1) {
@@ -2142,13 +2162,83 @@ export class BossDeathFxController {
     return this.sequenceElapsedMs;
   }
 
+  public tickBrightCooldown(dtMs: number): void {
+    const safeDt = sanitizeCooldownDtMs(dtMs);
+    if (!Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs < 0) {
+      this.brightCooldownMs = BOSS_DEATH_BRIGHT_COOLDOWN_MS;
+      return;
+    }
+    const clamped =
+      this.brightCooldownMs > BOSS_DEATH_BRIGHT_COOLDOWN_MS
+        ? BOSS_DEATH_BRIGHT_COOLDOWN_MS
+        : this.brightCooldownMs;
+    if (safeDt <= 0 || clamped <= 0) {
+      this.brightCooldownMs = clamped === 0 ? 0 : clamped;
+      return;
+    }
+    const next = clamped - safeDt;
+    this.brightCooldownMs = next <= 0 ? 0 : next;
+  }
+
+  public notifyExternalBrightBurst(
+    cooldownMs = BOSS_DEATH_BRIGHT_COOLDOWN_MS,
+  ): void {
+    const current =
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > BOSS_DEATH_BRIGHT_COOLDOWN_MS
+        ? BOSS_DEATH_BRIGHT_COOLDOWN_MS
+        : this.brightCooldownMs === 0
+          ? 0
+          : this.brightCooldownMs;
+    const safeCd =
+      !Number.isFinite(cooldownMs) || cooldownMs < 0
+        ? BOSS_DEATH_BRIGHT_COOLDOWN_MS
+        : cooldownMs > BOSS_DEATH_BRIGHT_COOLDOWN_MS
+          ? BOSS_DEATH_BRIGHT_COOLDOWN_MS
+          : cooldownMs === 0
+            ? 0
+            : cooldownMs;
+    this.brightCooldownMs = current >= safeCd ? current : safeCd;
+  }
+
+  public getBrightCooldownRemainingMs(): number {
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > BOSS_DEATH_BRIGHT_COOLDOWN_MS
+    ) {
+      return BOSS_DEATH_BRIGHT_COOLDOWN_MS;
+    }
+    return this.brightCooldownMs === 0 ? 0 : this.brightCooldownMs;
+  }
+
+  public hasActiveBrightCooldown(): boolean {
+    return !Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs !== 0;
+  }
+
   isActive(): boolean {
     return this.sequenceRunning && this.hasPendingOrActiveWork();
   }
 
-  reset(): void {
+  public reset(preserveCooldown = false): void {
     this.sequenceRunning = false;
     this.sequenceElapsedMs = 0;
+    if (preserveCooldown === true) {
+      if (
+        !Number.isFinite(this.brightCooldownMs) ||
+        this.brightCooldownMs < 0 ||
+        this.brightCooldownMs > BOSS_DEATH_BRIGHT_COOLDOWN_MS
+      ) {
+        this.brightCooldownMs = BOSS_DEATH_BRIGHT_COOLDOWN_MS;
+      } else if (this.brightCooldownMs === 0) {
+        this.brightCooldownMs = 0;
+      }
+      this.sequenceBrightAllowed = this.brightCooldownMs === 0;
+    } else {
+      this.brightCooldownMs = 0;
+      this.sequenceBrightAllowed = true;
+    }
     this.activeStageCount = 4;
     this.activeCoreGlowCeiling = BOSS_DEATH_MAX_CORE_GLOW_ALPHA;
     this.activeCoreGlowPeak = BOSS_DEATH_CORE_GLOW_PEAK_ALPHA;
@@ -2240,10 +2330,11 @@ export class BossDeathFxController {
     accessibility: AccessibilitySettings,
   ): void {
     const rm = accessibility?.reducedMotion === true;
-    const flashIntensity =
+    const rawFlashIntensity =
       !rm && accessibility != null && typeof accessibility === 'object'
         ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
         : 0;
+    const flashIntensity = this.sequenceBrightAllowed ? rawFlashIntensity : 0;
     const flashAllowed = flashIntensity > 0;
 
     this.spawnBlastSlot(stage, initialElapsedMs, flashAllowed, flashIntensity);
