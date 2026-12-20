@@ -1636,4 +1636,83 @@ describe('Vite slim-vs-full wiring & production WEBGL_DEBUG DCE (W196)', () => {
     inst.destroy();
     expect(inst._destroyed).toBe(true);
   });
+
+  it('[R232-1 P1] WebGLTextureWrapper skips gl.deleteTexture on stale pre-loss handles via gl.isTexture during context-restore createResource() and destroy()', () => {
+    const attachIsTexture = (h: MockTexGlHarness): Set<MockGlTextureHandle> => {
+      const epochLive = new Set<MockGlTextureHandle>();
+      const origCreate = h.gl.createTexture;
+      h.gl.createTexture = function createTexWithEpoch() {
+        const tex = origCreate.call(this);
+        if (tex) epochLive.add(tex);
+        return tex;
+      };
+      const origDelete = h.gl.deleteTexture;
+      h.gl.deleteTexture = function deleteTexWithEpoch(tex: MockGlTextureHandle | null) {
+        if (tex) epochLive.delete(tex);
+        return origDelete.call(this, tex);
+      };
+      (h.gl as unknown as { isTexture: (t: MockGlTextureHandle | null) => boolean }).isTexture = (
+        t: MockGlTextureHandle | null,
+      ) => Boolean(t && !h.contextLost && epochLive.has(t));
+      return epochLive;
+    };
+
+    const mkWrapper = (h: MockTexGlHarness) =>
+      new SlimWebGLTextureWrapper(
+        h.gl,
+        0,
+        h.gl.LINEAR,
+        h.gl.LINEAR,
+        h.gl.CLAMP_TO_EDGE,
+        h.gl.CLAMP_TO_EDGE,
+        h.gl.RGBA,
+        null,
+        16,
+        16,
+      );
+
+    // Case A: context restore -> createResource() skips deleting stale pre-loss handle; live destroy() deletes restored handle
+    const hA = createMockTexGl();
+    const liveA = attachIsTexture(hA);
+    const wA = mkWrapper(hA);
+    const staleTex = wA.webGLTexture;
+    expect(staleTex).not.toBeNull();
+    hA.simulateContextLoss();
+    liveA.clear();
+    hA.simulateContextRestore();
+
+    wA.createResource();
+    expect(hA.methodCounts.deleteTexture).toBe(0);
+    expect(wA.webGLTexture).not.toBeNull();
+    expect(wA.webGLTexture).not.toBe(staleTex);
+    wA.destroy();
+    expect(hA.methodCounts.deleteTexture).toBe(1);
+    expect(hA.deleted).toEqual([hA.created[1]]);
+
+    // Case B: context restore -> direct destroy() skips deleting stale pre-loss handle while clearing state
+    const hB = createMockTexGl();
+    const liveB = attachIsTexture(hB);
+    const wB = mkWrapper(hB);
+    hB.simulateContextLoss();
+    liveB.clear();
+    hB.simulateContextRestore();
+
+    wB.destroy();
+    expect(hB.methodCounts.deleteTexture).toBe(0);
+    expect(wB._destroyed).toBe(true);
+    expect(wB.webGLTexture).toBeNull();
+    expect(wB.gl).toBeNull();
+    expect(wB.pixels).toBeNull();
+
+    // Case C: live repeat createResource() (isTexture === true) still frees prior handle
+    const hC = createMockTexGl();
+    attachIsTexture(hC);
+    const wC = mkWrapper(hC);
+    const firstTex = wC.webGLTexture;
+    wC.createResource();
+    expect(hC.methodCounts.deleteTexture).toBe(1);
+    expect(hC.deleted).toEqual([firstTex]);
+    wC.destroy();
+    expect(hC.methodCounts.deleteTexture).toBe(2);
+  });
 });

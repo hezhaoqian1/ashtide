@@ -1211,4 +1211,117 @@ describe('7. Vite slim-vs-full wiring & hygiene for core utils and cache batch',
     expect(slimGetInnerHeight.name).toBe(stockGetInnerHeight.name);
     expect(slimGetInnerHeight.length).toBe(stockGetInnerHeight.length);
   });
+
+  it('[R168-3 P1] strict-mode Extend and Class preserve stock sloppy-mode parity for unbound Extend, primitive targets, readonly inherited props, and frozen definitions', () => {
+    const StockExtend = loadCjsModule(STOCK_EXTEND) as (...a: unknown[]) => unknown;
+    const SlimExtend = loadCjsModule(PHASER_SLIM_EXTEND) as (...a: unknown[]) => unknown;
+    const StockClass = loadCjsModule(STOCK_CLASS) as new (d?: unknown) => {
+      prototype: Record<string, unknown>;
+    };
+    const SlimClass = loadCjsModule(PHASER_SLIM_CLASS) as new (d?: unknown) => {
+      prototype: Record<string, unknown>;
+    };
+
+    // 1. Unbound Extend(src) & Extend(true, src): this === undefined in strict mode must fall back to globalThis (stock parity)
+    const tag1 = '__ashtide_r168_3_shallow__';
+    const tag2 = '__ashtide_r168_3_deep__';
+    const r1 = SlimExtend({ [tag1]: 42 }) as Record<string, unknown>;
+    const s1 = StockExtend({ [tag1]: 42 }) as Record<string, unknown>;
+    expect(r1[tag1]).toBe(42);
+    expect(s1[tag1]).toBe(42);
+    delete r1[tag1];
+    delete s1[tag1];
+
+    const r2 = SlimExtend(true, { [tag2]: { nested: 7 } }) as Record<string, unknown>;
+    const s2 = StockExtend(true, { [tag2]: { nested: 7 } }) as Record<string, unknown>;
+    expect(r2[tag2]).toEqual({ nested: 7 });
+    expect(s2[tag2]).toEqual({ nested: 7 });
+    expect(r2).toBe(r1);
+    delete r2[tag2];
+    delete s2[tag2];
+
+    // 2. Primitive target Extend(123, { a: 1 }) & Extend(true, 'hi', { a: { b: 1 } }): must NOT throw TypeError, returns primitive
+    expect(SlimExtend(123, { a: 1 })).toBe(StockExtend(123, { a: 1 }));
+    expect(SlimExtend(true, 123, { a: { b: 1 } })).toBe(StockExtend(true, 123, { a: { b: 1 } }));
+    expect(SlimExtend('hi', { a: 1 })).toBe(StockExtend('hi', { a: 1 }));
+
+    // 3. Class({ Extends: BaseWithReadonlyProp, ro: 2 }): silent non-override on inherited read-only property (stock parity)
+    function Base() {}
+    Object.defineProperty(Base.prototype, 'ro', {
+      value: 1,
+      writable: false,
+      configurable: true,
+      enumerable: true,
+    });
+    const StockSub = new StockClass({ Extends: Base, ro: 2 });
+    const SlimSub = new SlimClass({ Extends: Base, ro: 2 });
+    expect(SlimSub.prototype.ro).toBe(StockSub.prototype.ro);
+    expect(Object.hasOwn(SlimSub.prototype, 'ro')).toBe(Object.hasOwn(StockSub.prototype, 'ro'));
+
+    // 4. Class(Object.freeze(...)): delete on frozen definition must NOT throw TypeError (stock parity)
+    const frozenStock = Object.freeze({
+      initialize: function FrozenInit() {},
+      Extends: Base,
+      Mixins: [{ m: 1 }],
+      x: 9,
+    });
+    const frozenSlim = Object.freeze({
+      initialize: function FrozenInit() {},
+      Extends: Base,
+      Mixins: [{ m: 1 }],
+      x: 9,
+    });
+    const StockFrozen = new StockClass(frozenStock);
+    const SlimFrozen = new SlimClass(frozenSlim);
+    expect(SlimFrozen.prototype.x).toBe(StockFrozen.prototype.x);
+    expect(SlimFrozen.prototype.m).toBe(StockFrozen.prototype.m);
+    expect(Object.hasOwn(SlimFrozen.prototype, 'initialize')).toBe(
+      Object.hasOwn(StockFrozen.prototype, 'initialize'),
+    );
+    expect(Object.hasOwn(SlimFrozen.prototype, 'Extends')).toBe(
+      Object.hasOwn(StockFrozen.prototype, 'Extends'),
+    );
+
+    // [R232-R2-1] Remaining Class strict-mode guards: frozen accessor descriptor, readonly inherited constructor, non-writable initialize.prototype
+    const frozenGetterDef = Object.freeze({ foo: Object.freeze({ get() { return 1; } }) });
+    const StockFrozenAcc = new StockClass(frozenGetterDef);
+    const SlimFrozenAcc = new SlimClass(frozenGetterDef);
+    expect(SlimFrozenAcc.prototype.foo).toBe(StockFrozenAcc.prototype.foo);
+
+    const StockFrozenMixin = new StockClass({ Mixins: [{ foo: Object.freeze({ get() { return 2; } }) }] });
+    const SlimFrozenMixin = new SlimClass({ Mixins: [{ foo: Object.freeze({ get() { return 2; } }) }] });
+    expect(SlimFrozenMixin.prototype.foo).toBe(StockFrozenMixin.prototype.foo);
+
+    function BaseRO() {}
+    Object.defineProperty(BaseRO.prototype, 'constructor', {
+      value: BaseRO,
+      writable: false,
+      configurable: true,
+    });
+    const StockRoCtor = new StockClass({ Extends: BaseRO, foo() { return 1; } });
+    const SlimRoCtor = new SlimClass({ Extends: BaseRO, foo() { return 1; } });
+    expect(SlimRoCtor.prototype.constructor).toBe(StockRoCtor.prototype.constructor);
+
+    function CustomInitStock() {}
+    Object.defineProperty(CustomInitStock, 'prototype', { value: Object.freeze({}), writable: false });
+    function CustomInitSlim() {}
+    Object.defineProperty(CustomInitSlim, 'prototype', { value: Object.freeze({}), writable: false });
+    expect(() => new StockClass({ initialize: CustomInitStock, Extends: function B() {} })).not.toThrow();
+    expect(() => new SlimClass({ initialize: CustomInitSlim, Extends: function B() {} })).not.toThrow();
+
+    // [R232-R2-2] Extend.call(primitive, src) boxes `this` via Object(this), and primitive 2-arg target still evaluates source getters
+    const stockBoxed = StockExtend.call(42, { a: 1 }) as Record<string, unknown>;
+    const slimBoxed = SlimExtend.call(42, { a: 1 }) as Record<string, unknown>;
+    expect(typeof slimBoxed).toBe(typeof stockBoxed);
+    expect(Number(slimBoxed)).toBe(Number(stockBoxed));
+    expect(slimBoxed.a).toBe(stockBoxed.a);
+
+    const getterSrc = {
+      get a() {
+        throw new Error('getter-boom');
+      },
+    };
+    expect(() => StockExtend(42, getterSrc)).toThrow('getter-boom');
+    expect(() => SlimExtend(42, getterSrc)).toThrow('getter-boom');
+  });
 });

@@ -34,7 +34,7 @@ function deleteOwned (gl, tex)
 {
     try
     {
-        if (!isLost(gl))
+        if (!isLost(gl) && (!gl.isTexture || gl.isTexture(tex)))
         {
             gl.deleteTexture?.(tex);
         }
@@ -277,7 +277,7 @@ var WebGLTextureWrapper = new Class({
         s._destroyed = true;
         s.pixels = s.webGLTexture = s.gl = null;
 
-        if (tex && !borrowed && !isLost(gl))
+        if (tex && !borrowed && !isLost(gl) && (!gl.isTexture || gl.isTexture(tex)))
         {
             gl.deleteTexture?.(tex);
         }

@@ -1353,6 +1353,97 @@ describe('Slim Core.Game, Core.CreateRenderer & GameObjects.MeasureText parity, 
       expect(body2b.children).toHaveLength(0);
     });
 
+    it('[R232-2 P1] Game.runDestroy() destroys real slim DataManager game.registry so parent and separate EventEmitter listeners do not leak', () => {
+      const SlimDataManager = loadCjsModule(
+        resolve(CONFIG_ROOT, 'tools/release/phaser-slim-data-manager.cjs'),
+        {
+          overrides: {
+            'phaser/src/utils/Class.js': loadCjsModule(
+              resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/Class.js'),
+            ),
+            'phaser/src/data/events/index.js': {
+              CHANGE_DATA: 'changedata',
+              CHANGE_DATA_KEY: 'changedata-',
+              REMOVE_DATA: 'removedata',
+              SET_DATA: 'setdata',
+            },
+          },
+        },
+      );
+      const StubMgr = function (this: Record<string, unknown>, g: unknown) {
+        this.game = g;
+        this.destroyed = 0;
+        this.destroy = () => {
+          this.destroyed = (this.destroyed as number) + 1;
+        };
+      };
+      let loopDestroyed = 0;
+      const StubLoop = function (this: Record<string, unknown>, g: unknown) {
+        this.game = g;
+        this.start = () => undefined;
+        this.destroy = () => {
+          loopDestroyed += 1;
+        };
+      };
+      const StubConfig = function (this: Record<string, unknown>) {
+        this.sceneConfig = null;
+        this.fps = {};
+        this.parent = null;
+        this.domCreateContainer = false;
+        this.preBoot = () => undefined;
+        this.postBoot = () => undefined;
+      };
+      const SlimGameReg = loadCjsModule(PHASER_SLIM_GAME, {
+        globals: {
+          document: { readyState: 'loading', addEventListener: () => undefined, removeEventListener: () => undefined },
+          window: { addEventListener: () => undefined, removeEventListener: () => undefined },
+        },
+        overrides: {
+          'eventemitter3': MiniEmitter,
+          'phaser/src/events/EventEmitter.js': MiniEmitter,
+          'phaser/src/animations/AnimationManager.js': StubMgr,
+          'phaser/src/cache/CacheManager.js': StubMgr,
+          'phaser/src/display/canvas/CanvasPool.js': createMockCanvasPool(),
+          'phaser/src/core/Config.js': StubConfig,
+          'phaser/src/core/CreateRenderer.js': () => undefined,
+          'phaser/src/data/DataManager.js': SlimDataManager,
+          'phaser/src/device/index.js': { os: { cordova: false } },
+          'phaser/src/input/InputManager.js': StubMgr,
+          'phaser/src/plugins/PluginCache.js': { hasCore: () => true },
+          'phaser/src/plugins/PluginManager.js': StubMgr,
+          'phaser/src/scale/ScaleManager.js': StubMgr,
+          'phaser/src/scene/SceneManager.js': StubMgr,
+          'phaser/src/textures/TextureManager.js': StubMgr,
+          'phaser/src/core/TimeStep.js': StubLoop,
+          'phaser/src/core/VisibilityHandler.js': () => undefined,
+        },
+      }) as new (cfg?: Record<string, unknown>) => GameInstanceLike & Record<string, unknown>;
+
+      const g = new SlimGameReg({});
+      const reg = g.registry as {
+        parent: unknown;
+        events: InstanceType<typeof MiniEmitter> | null;
+        destroy: () => void;
+      };
+      const regEvents = reg.events!;
+      expect(reg.parent).toBe(g);
+      expect(regEvents.listenerCount('destroy')).toBe(1);
+
+      g.runDestroy();
+      expect(reg.parent).toBeNull();
+      expect(reg.events).toBeNull();
+      expect(regEvents.listenerCount('destroy')).toBe(0);
+      expect(loopDestroyed).toBe(1);
+
+      // Throwing registry.destroy must still complete loop teardown and rethrow
+      const gFail = new SlimGameReg({});
+      (gFail.registry as { destroy: () => void }).destroy = () => {
+        throw new Error('registry-destroy-boom');
+      };
+      expect(() => gFail.runDestroy()).toThrow('registry-destroy-boom');
+      expect(loopDestroyed).toBe(2);
+    });
+
     it('proves slim runDestroy is idempotent & re-entrancy safe, aborts pre-boot & in-boot destroy cleanly, and guards all post-destroy calls', () => {
       // A. Repeat & re-entrant runDestroy (stock crashes on repeat loop.destroy)
       const hStock = createGameHarness(false, { autoTexturesReadyOnBoot: true });

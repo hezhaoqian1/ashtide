@@ -1291,5 +1291,26 @@ describe('phaser-slim-webgl-program-wrapper.cjs (R180-A GPU shader/program leak 
         ).toBe(true);
       }
     });
+
+    it('[R232-1 P1] WebGLProgramWrapper.destroy() skips gl.deleteProgram on stale pre-loss handles via gl.isProgram after context restore', () => {
+      // Case A: context loss + restore without createResource() -> destroy() must NOT call gl.deleteProgram on stale pre-loss handle
+      const hA = createMockGl();
+      const wA = new SlimWebGLProgramWrapper(hA.gl, 'void main(){}', 'void main(){}');
+      expect(wA.webGLProgram).not.toBeNull();
+      hA.simulateContextLoss();
+      hA.simulateContextRestore();
+
+      wA.destroy();
+      expect(hA.methodCounts.deleteProgram).toBe(0);
+      expect(wA.webGLProgram).toBeNull();
+      expect(wA.gl).toBeNull();
+
+      // Case B: live destroy() (without context loss, isProgram === true) still deletes the program
+      const hB = createMockGl();
+      const wB = new SlimWebGLProgramWrapper(hB.gl, 'void main(){}', 'void main(){}');
+      wB.destroy();
+      expect(hB.methodCounts.deleteProgram).toBe(1);
+      expect(hB.livePrograms()).toBe(0);
+    });
   });
 });
