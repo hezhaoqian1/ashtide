@@ -1757,3 +1757,42 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 >    - `novice`: **`18.1%`**（`1e6b2d48`，`avgTide 15.22`，稳居 DESIGN.md `10%–22%` 中心；`cinderlob avgTide 13.40 >= 10.0`）；
 >    - `tactical`: **`51.9%`**（`5bf75ab0`，`avgTide 19.17`，**`#09 奇偶双膛` 选中胜率跃升至 `66.7% (+14.8pp)`** 且挑率健康 `65.9%`）；
 >    - `ace`: **`81.7%`**（`6a0bb9b3`，`avgTide 19.88`，最高挑率 `73.1% <= 74%`，全 20 卡选中胜率收敛于 `72.2%–89.2%`，**`#09` 选中胜率 `84.8% (+3.1pp)` / 挑率 `68.8%`**，而 1 卡无草稿杂兵潮隔离基准保持 `T18.38 vs T18.41` 零杂兵膨胀，印证 `1.35×` 精准服务于 T5–T20 重甲/执潮者破盾而非无脑数值碾压；全 6 炮紧收于 `18.3pp` 区间：`ridgebreaker 75.0% / ashrain 71.7% / cinderlob 90.0% / mawbore 88.3% / ashlance 86.7% / tidereel 78.3%`）。
+
+---
+
+## 五十八、Commit 6Y（闭环独立只读 `R76-1..5` 全 5 项守卫 + `sim.ts` 执潮者裸核 `rampStart` 断崖对齐 / `#13` 短冷却 `minLower` 对齐 / `#14` 余烬中波防断火 AI 修复）
+
+> **背景**：`Commit 6X`（`#675`）合主后，独立只读四类严审 **`R76`**（`59faf572`，零重叠现存 123 条告警）覆盖 `#653..#668` 实证 4 项全新 `[P1]` + 1 项 `[P2]` 缺陷并已第一时间同步 `SYNC.md`，同时只读保真调研（`a4ee08a4` / `45854eb7`）定位出 `sim.ts` 两处执潮者裸核破招 `rampStart` 断崖（长期低估 `#09`/`#07`/`#17` 对灰幕/终烬的破盾回馈）与 `#14 静默自修` 在 `cinderlob` 上的中波停火断火自杀 AI 缺陷（实测倒亏 `-10pp`）。本提交严格先红后绿（`RED_6Y_DV_EXIT=1 | RED_6Y_SIM_EXIT=1` → 全绿）：
+> 1. **闭环 `R76-1..5` 全部 5 项校验守卫（`tools/balance/validate.ts:2280-2346,2471-2550,7927-7944,10681-10687,11952-12063`, `tests/data-validation.test.ts:9594-9604,15969-15975,17891-18065`, `docs/CODEX.md:260`）**：
+>    - **`R76-1`（`validate.ts:2280-2346`）**：新增 `#07 cold_bore_burst` 0 档无限零热全自动与 `<= coldThreshold` 冷膛悬停对最优 0 过热红线悬停（复用 `calc4TierSustainedFr`）护盾 DPS 碾压监测，实时捕获全部 5/5 适用炮（`ridgebreaker T0sh=1.41x/hovSh=1.80x`、`ashrain 1.49x/1.95x`、`mawbore 1.39x/1.89x`、`ashlance 1.46x/1.92x`、`tidereel 1.37x/1.89x`）；
+>    - **`R76-2`（`validate.ts:2471-2550,11952-12000`）**：在 `#665 Core Slice AG`（`MAX_JOINT_CARD_SHIELD_DAMAGE_MULT = 1.70`）封顶下新增 `cross-card cold-bore+polarity-shield-regression:`（捕获 `#07+#09` 3/3 共适炮偶数发全破甲归零倒退：`mawbore 0.803x / ashlance 0.838x / tidereel 0.815x`）以及池化 `4× tuning-slag-coating (+32%) + #09` 回归监测（捕获全 4/4 适用炮：`cinderlob 0.872x / mawbore 0.908x / ashlance 0.948x / tidereel 0.921x`，对齐 `engine.ts:7683,11627-11637`）；
+>    - **`R76-3`（`validate.ts:7927-7944`）**：新增 `#47 twin_beam_filament` 迫炮爆心落锚绕过单体 `-20%` 同点罚伤监测（捕获 `cinderlob blast=67px>minDist=30px`，对齐 `engine.ts:10457-10469`）；
+>    - **`R76-4`（`validate.ts:12002-12063`）**：新增 `cross-card bankshot-pierce-reset:` 监测 `#28` 折墙清零 `proj.piercedCount=0`（`cardsExpansion.ts:5029`）破坏共抽 `#29`（二次首击税 + 漏裂隙）与 `#31`（0/1 档穿盾归零），并纳入 `antiSynergyKindPairs` 实时捕获全部 4 处双向 `synergyPartnerIds` 陷阱推荐；
+>    - **`R76-5`（`validate.ts:10681-10687,12059`）**：将 `#50 kinetic_bulwark_slam` 补入 `#52 trench_baffle_thorns` 护罩非对称与 `synergyPartnerIds` 反协同守卫（实时捕获 `#52 → #50`）；
+>    - **60 卡全量 CLI：`0 errors / 133 warnings`**（9 条核心侧监测 + 124 条扩编与跨卡监测；较 `Commit 6X 123` 条精准净增 `+10` 条真实缺陷监测）。
+> 2. **闭环 `sim.ts` 执潮者裸核 `rampStart` 断崖、`#13` 短冷却 `minLower` 与 `#14` 余烬防断火 AI（`tools/balance/sim.ts:967-972,3890-3894,3960-3964,4387-4390,6062-6096`, `tests/balance-sim.test.ts:12572-12846`）**：
+>    - **Gap 4 执潮者裸核 `rampStart` 对齐（`sim.ts:3890-3894,3960-3964`）**：同步实机 `src/sim/tidebringer.ts:1987-1990`（灰幕 P2/P3 与终烬 P2 `ranged_barrage`）及 `:2070-2073`（终烬 P3 `lunge_surge`），将 `rampStart` 与 `accumulatedShieldDmg` 解耦为 `damageThreshold * 0.5`（单测实证：残盾破招 `accumulatedDmg=50 < 60` 与 `80 < 120` 均由假零 `0` 恢复精确触发 `bareCoreBackfires >= 1`）；
+>    - **`#13` 短冷却 `minLower` 防御对齐（`sim.ts:967-972,4387-4390`）**：使用 `minLower = Math.min(mods.aegisRechargeSec, 1.5)` 对齐 `src/sim/upgrades.ts:2396` & `src/sim/engine.ts:2121`，避免短冷却场景 `clamp` 区间倒置；
+>    - **`#14` 迫炮防断火 AI 修复（`sim.ts:6062-6096`）**：对 `delayed_mortar`（`cinderlob`）禁闭中波停火焊修（保持瞬发重炮如 `ridgebreaker` 正常中波安全焊修与全 6 炮 `ace >= tac` 严格单调）并为潮尾残怪焊修补齐 `fuseSec` 与迫炮装填时间 `1/fireRate` 反应缓冲（单测实证：中波焊修 `14.62 → 0 HP`，潮尾安全残怪仍稳修 `18 HP`）。
+> 3. **360 局标准 CLI 技能梯度（`node tools/balance/sim.ts --runs=360 --seed=20261129`，6/6 严格单调）**：
+>    - `novice`: **`18.1%`**（`b223e47d`，`avgTide 15.22`，稳居 DESIGN.md `10%–22%` 中心；`cinderlob avgTide 13.40 >= 10.0`）；
+>    - `tactical`: **`52.2%`**（`99e3b67e`，`avgTide 19.16`，`cinderlob 58.3%`，`#14` 选中胜率 `53.9%`）；
+>    - `ace`: **`81.4%`**（`9c20cc11`，`avgTide 19.87`，最高挑率 `73.5% <= 74%`，全 6 炮 `avgTide`/`winRate` 严格单调且极差收紧至 **`16.6pp`** [`ridgebreaker 75.0% (19.75) / ashrain 71.7% (20.00) / cinderlob 88.3% (19.53) / mawbore 88.3% (19.97) / ashlance 86.7% (20.00) / tidereel 78.3% (19.95)`]，**`#09 奇偶双膛` 选中胜率升至 `85.5% (+4.1pp)`**）。
+
+---
+
+## 五十九、Commit 6Z（同步 `#682 Core Slice AI` `#12 远界惯性` 可选 `farPierceBonus` 契约至 `validate.ts` & `sim.ts` + 240 局消融验效与 `batch3a.test.ts:562` 预检解耦）
+
+> **背景**：`@tide-core` 已在 `#682 Core Slice AI@049081e2` 合主实现系统组提案的 **`#12 远界惯性`（`long_range_acceleration`）可选 `farPierceBonus ∈ [0, 2]`** 实机契约（`src/data/types.ts:317`、`src/sim/upgrades.ts:2329-2367`、`src/sim/engine.ts:9562,11608-11622`）。在 240 局等量 10 抓消融验证中（每炮台 `N=40`，覆盖全部 3 门适用炮），实装 `farPierceBonus: 1` 将 `#12` 从垫底卡跃升为强机制差异化核心卡且绝非必选卡：
+> - **Tactical（`N=120`）**：`40.8% → 50.8%（+10.0pp，相对无 #12 42.5% 净升 +8.3pp）` — `ridgebreaker 35.0%→50.0% (+15.0pp)`、`ashrain 60.0%→65.0% (+5.0pp)`、`ashlance 27.5%→37.5% (+10.0pp)`；
+> - **Ace（`N=120`）**：`70.8% → 83.3%（+12.5pp，低于无 #12 90.0%，保留 `<300u` `76%` 弱点权衡）` — `ridgebreaker 75.0%→90.0% (+15.0pp)`、`ashrain 82.5%→92.5% (+10.0pp)`、`ashlance 55.0%→67.5% (+12.5pp)`。
+> - **全仓预检发现唯一跨组测试锁定**：`tests/cards-expansion-batch3a.test.ts:562-566`（`[Q5]`，`@tide-cards` 归属）硬编码了 `#33+#12` 对 `y=180 (907u > 650u)` 执潮者仅放 2 只前置挡怪；按 `#682 Core Slice AI` 契约，启用 `farPierceBonus: 1` 后首击远距目标先加 `+1` 贯穿再判 `#33` 末穿，致 `scHits[0].isCrit` 变为 `false`。已发 `SYNC.md` 协调 `@tide-cards` 2 行向前兼容解耦；本提交先严格先红后绿（`RED_6Z_DV_EXIT=1 | RED_6Z_SIM_EXIT=1` → 全绿）交付全部契约、校验与模拟器同步，零破坏全仓测试，待解耦后 10 行即可激活 `src/data/cards.ts`：
+> 1. **校验器契约与文案守卫（`tools/balance/validate.ts:839-850,2725-2762`, `tests/data-validation.test.ts:9595,18066-18171`, `docs/CODEX.md:260`）**：
+>    - 强校验可选 `farPierceBonus` 必须为 `[1, 2]` 整数（对齐 `src/sim/engine.ts:9562 LONG_RANGE_FAR_PIERCE_BONUS_MAX`，拦截 `0 / -1 / 1.5 / 3 / NaN`）；
+>    - 当 `farPierceBonus >= 1` 启用时：`ruleChangeSummary` 缺 `+<n>` / `贯穿` 词条硬报错，`cardVisualMeta.detailSummary` 漏标发 UI 悬停漂移告警（正则边界 `(?!\d|%)` 免疫 `+14%` 暴击词条误匹配）；
+>    - **60 卡全量 CLI：`0 errors / 133 warnings`**（`9` 核心侧 + `124` 扩编/跨卡，与 `Commit 6Y` 持平）。
+> 2. **模拟器远界贯势双路径保真（`tools/balance/sim.ts:361,735,953-958,6727-6787,6879-6937`, `tests/balance-sim.test.ts:12846-13068`）**：
+>    - 编译累加 `longRangeFarPierceBonus`（下取整并封顶 `2`，对齐 `src/sim/upgrades.ts:2329-2367`）；
+>    - 在 `pellet_spread` 与 `pierce_slug`/`rapid_stream`/`escalating_lance` 两条直线弹道循环中严格对齐 `src/sim/engine.ts:11608-11622`：单发弹道首次命中 `> longRangeFarThreshold` 目标时一次性扩展 `maxHits += longRangeFarPierceBonus`，并在 `buildRicochetExcludedIds` 之前生效，确保 `#05` 跳弹不抢占扩展后的第 3 次直穿目标（单测实证：`ashrain` `>650u` `pierceBonusHits 1→2`、`<=650u` 维持 `1`、`count=3` 非空洞预留实证 `#05` 单卡 `pierce=1, ricochet=1` vs `#12+#05` `pierce=2, ricochet=0`、`count=4` `pierce=2, ricochet=1`，且 `pellet_spread` 支路同步实证 `pierce=2, ricochet=0`）。
+> 3. **360 局标准 CLI 技能梯度（`src/data/cards.ts` 零改动，哈希与 `Commit 6Y` 100% 比特一致）**：
+>    - `novice`: **`18.1%`**（`b223e47d`） < `tactical`: **`52.2%`**（`99e3b67e`） < `ace`: **`81.4%`**（`9c20cc11`，6/6 严格单调，极差 `16.6pp`）。

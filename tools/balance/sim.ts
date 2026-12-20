@@ -358,6 +358,7 @@ interface CompiledCardMods {
   longRangeFarThreshold: number;
   longRangeFarDamageMult: number;
   longRangeFarCritChanceBonus: number;
+  longRangeFarPierceBonus: number;
   longRangeNearThreshold: number;
   longRangeNearDamageMult: number;
 
@@ -731,6 +732,7 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
     longRangeFarThreshold: ROAD_LENGTH,
     longRangeFarDamageMult: 1,
     longRangeFarCritChanceBonus: 0,
+    longRangeFarPierceBonus: 0,
     longRangeNearThreshold: 0,
     longRangeNearDamageMult: 1,
 
@@ -948,6 +950,12 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
             1,
             mods.longRangeFarCritChanceBonus + effect.farCritChanceBonus,
           );
+          if (effect.farPierceBonus !== undefined && Number.isFinite(effect.farPierceBonus)) {
+            const nextFarPierce = clamp(Math.floor(effect.farPierceBonus), 0, 2);
+            if (nextFarPierce > 0) {
+              mods.longRangeFarPierceBonus = Math.min(2, mods.longRangeFarPierceBonus + nextFarPierce);
+            }
+          }
           mods.longRangeNearDamageMult *= effect.nearDamageMultiplier;
           break;
         case 'regenerating_aegis_plate':
@@ -964,9 +972,10 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
               0,
               1.5,
             );
+            const minLower = Math.min(mods.aegisRechargeSec, 1.5);
             const floorCandidate =
               effect.minRechargeSec !== undefined && Number.isFinite(effect.minRechargeSec)
-                ? clamp(effect.minRechargeSec, 1.5, mods.aegisRechargeSec)
+                ? clamp(effect.minRechargeSec, minLower, mods.aegisRechargeSec)
                 : Math.min(mods.aegisRechargeSec, 2.0);
             mods.aegisMinRechargeSec = Math.min(mods.aegisMinRechargeSec, floorCandidate);
           }
@@ -3886,13 +3895,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               targetShieldBackfire,
               accumulatedShieldDmg + actualBackfireShieldDamage,
             );
-            const rampStart = Math.max(accumulatedShieldDmg, damageThreshold * 0.5);
+            // [Commit 6Y / Gap 4 Parity] Mirror live src/sim/tidebringer.ts:1987-1990: decouple rampStart from accumulatedShieldDmg
+            const rampStart = damageThreshold * 0.5;
             const effortScale = meaningfulShieldBreak
-              ? damageThreshold > rampStart
-                ? clamp((accumulatedDmg - rampStart) / (damageThreshold - rampStart), 0, 1)
-                : accumulatedDmg >= damageThreshold
-                  ? 1
-                  : 0
+              ? clamp((accumulatedDmg - rampStart) / Math.max(1, damageThreshold - rampStart), 0, 1)
               : 1;
             const leftoverFrac =
               (targetShieldBackfire > 0 ? clamp(1 - shieldUsed / targetShieldBackfire, 0, 1) : 1) *
@@ -3959,13 +3965,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               targetShieldBackfire,
               accumulatedShieldDmg + actualBackfireShieldDamage,
             );
-            const rampStart = Math.max(accumulatedShieldDmg, damageThreshold * 0.5);
+            // [Commit 6Y / Gap 4 Parity] Mirror live src/sim/tidebringer.ts:2070-2073: decouple rampStart from accumulatedShieldDmg
+            const rampStart = damageThreshold * 0.5;
             const effortScale = meaningfulShieldBreak
-              ? damageThreshold > rampStart
-                ? clamp((accumulatedDmg - rampStart) / (damageThreshold - rampStart), 0, 1)
-                : accumulatedDmg >= damageThreshold
-                  ? 1
-                  : 0
+              ? clamp((accumulatedDmg - rampStart) / Math.max(1, damageThreshold - rampStart), 0, 1)
               : 1;
             const leftoverFrac =
               (targetShieldBackfire > 0 ? clamp(1 - shieldUsed / targetShieldBackfire, 0, 1) : 1) *
@@ -4389,8 +4392,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
         // [Commit 6X / #13 Core Slice AF Contract] Optional kill-reforge shaves active Aegis recharge timer while respecting minRechargeSec hit-free floor
         if (mods.hasAegisPlate && !aegisReady && mods.aegisRechargeCutOnKillSec > 0) {
+          const minLower = Math.min(mods.aegisRechargeSec, 1.5);
           const minFloor = Number.isFinite(mods.aegisMinRechargeSec)
-            ? Math.min(mods.aegisRechargeSec, Math.max(1.5, mods.aegisMinRechargeSec))
+            ? Math.min(mods.aegisRechargeSec, Math.max(minLower, mods.aegisMinRechargeSec))
             : mods.aegisRechargeSec;
           const maxCycleCut = Math.max(0, mods.aegisRechargeSec - minFloor);
           const remainingCut = Math.max(0, maxCycleCut - aegisKillCutUsedThisCycle);
@@ -6063,8 +6067,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               isColdBoreCooling = false;
             }
 
-            // [Commit 6J] Split #14 hold_fire_field_repair AI into end-of-tide straggler weld (time-to-wall >= 2.2s)
-            // and safe mid-wave rescue weld; never pause against active Tidebringers, out-of-range targets, or while #03 wants low HP
+            // [Commit 6J -> Commit 6Y] Split #14 hold_fire_field_repair AI into end-of-tide straggler weld (accounting for fuse + reload)
+            // and safe mid-wave rescue weld; never pause delayed_mortar mid-wave (prevents -10pp cinderlob stall deaths)
             const fieldRepairBaseOk =
               mods.hasFieldRepair &&
               fieldRepairThisTide < mods.fieldRepairMaxPerTide - 1e-6 &&
@@ -6077,14 +6081,21 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             const allSpawnsFinished =
               nextSpawnIdx >= spawnQueue.length &&
               (tidebringerDef === undefined || tidebringerSpawned);
+            const stragglerTimeBufferSec =
+              2.2 +
+              turret.stats.fuseSec +
+              (turret.delivery === 'delayed_mortar'
+                ? 1 / Math.max(0.5, turret.stats.fireRate * tuningMods.fireRateMult)
+                : 0);
             const safeStragglerWeld =
               allSpawnsFinished &&
               livingCount >= 1 &&
               livingCount <= 3 &&
               hp < effectiveMaxHp - 2 &&
               nearestX > 220 &&
-              nearestX / Math.max(1, maxLivingSpeed) >= 2.2;
+              nearestX / Math.max(1, maxLivingSpeed) >= stragglerTimeBufferSec;
             const safeMidWaveWeld =
+              turret.delivery !== 'delayed_mortar' &&
               hp < effectiveMaxHp * 0.72 &&
               livingCount >= 1 &&
               livingCount <= 4 &&
@@ -6713,9 +6724,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   projHitIdsScratch.length = 0;
                   let pelletHasBounced = false;
                   let hitsLanded = 0;
+                  let pelletMaxHits = effectivePierce;
+                  let pelletFarPierceGranted = false;
                   for (
                     let idx = 0;
-                    idx < rayHitsScratch.length && hitsLanded < effectivePierce;
+                    idx < rayHitsScratch.length && hitsLanded < pelletMaxHits;
                     idx++
                   ) {
                     const hitEnemy = rayHitsScratch[idx];
@@ -6727,15 +6740,24 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     ) {
                       continue;
                     }
+                    const impactX = hitEnemy.x;
+                    const impactY = hitEnemy.y;
+                    const distPx = roadToWorldDistPx(impactX, impactY);
+                    if (
+                      mods.hasLongRangeAccel &&
+                      mods.longRangeFarPierceBonus > 0 &&
+                      !pelletFarPierceGranted &&
+                      distPx / ROAD_TO_WORLD_SCALE > mods.longRangeFarThreshold
+                    ) {
+                      pelletMaxHits += mods.longRangeFarPierceBonus;
+                      pelletFarPierceGranted = true;
+                    }
                     const h = hitsLanded;
                     hitsLanded += 1;
                     projHitIdsScratch.push(hitEnemy.id);
                     if (h >= 1) {
                       telemetry.pierceBonusHits += 1;
                     }
-                    const impactX = hitEnemy.x;
-                    const impactY = hitEnemy.y;
-                    const distPx = roadToWorldDistPx(impactX, impactY);
                     const distMult = computeDistanceDamageMult(distPx, turret.stats);
                     if (turret.stats.farRangeDamageMult < 1) {
                       if (distPx <= turret.stats.optimalRangeMax) {
@@ -6758,7 +6780,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                           projHitIdsScratch,
                           rayHitsScratch,
                           idx + 1,
-                          effectivePierce - hitsLanded,
+                          pelletMaxHits - hitsLanded,
                         ),
                         shotShieldDamageMult,
                       );
@@ -6854,10 +6876,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   projHitIdsScratch.length = 0;
                   let rayHasBounced = false;
                   let hitsLanded = 0;
+                  let rayMaxHits = effectivePierce;
+                  let rayFarPierceGranted = false;
 
                   for (
                     let idx = 0;
-                    idx < rayHitsScratch.length && hitsLanded < effectivePierce;
+                    idx < rayHitsScratch.length && hitsLanded < rayMaxHits;
                     idx++
                   ) {
                     const hitEnemy = rayHitsScratch[idx];
@@ -6868,6 +6892,17 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       (hitsLanded >= 1 && ricochetVisitedScratch.includes(hitEnemy.id))
                     ) {
                       continue;
+                    }
+                    const impactX = hitEnemy.x;
+                    const impactY = hitEnemy.y;
+                    if (
+                      mods.hasLongRangeAccel &&
+                      mods.longRangeFarPierceBonus > 0 &&
+                      !rayFarPierceGranted &&
+                      roadToWorldDistPx(impactX, impactY) / ROAD_TO_WORLD_SCALE > mods.longRangeFarThreshold
+                    ) {
+                      rayMaxHits += mods.longRangeFarPierceBonus;
+                      rayFarPierceGranted = true;
                     }
                     const h = hitsLanded;
                     hitsLanded += 1;
@@ -6882,8 +6917,6 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                         telemetry.escalatingPierceBonusDamage += hitDirectDmg - unRampedDirectDmg;
                       }
                     }
-                    const impactX = hitEnemy.x;
-                    const impactY = hitEnemy.y;
                     applyDirectWeaponHit(hitEnemy, hitBaseDmg, hitArmorShred, shotKnockback, shotShieldDamageMult);
                     if (mods.hasRicochet && !rayHasBounced) {
                       rayHasBounced = triggerRicochet(
@@ -6897,7 +6930,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                           projHitIdsScratch,
                           rayHitsScratch,
                           idx + 1,
-                          effectivePierce - hitsLanded,
+                          rayMaxHits - hitsLanded,
                         ),
                         shotShieldDamageMult,
                       );

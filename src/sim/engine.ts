@@ -57,6 +57,8 @@ import {
   onMainHitAsherExpansion,
   onMainTurretPostFireExpansion,
   onThrottleChangeExpansion,
+  peekEarliestMortarPylonDistSqExpansion,
+  peekEarliestMortarSlagMineDistSqExpansion,
   peekEarliestProjectilePylonMetricExpansion,
   peekEarliestProjectileSlagMineMetricExpansion,
   prepareGuardrailWallContact,
@@ -3028,6 +3030,13 @@ function resolveLawNonBossSpeedMult(state: SimState): number {
     : 1;
 }
 
+function resolveEffectiveNonBossSpeedMult(state: SimState): number {
+  const lawMult = resolveLawNonBossSpeedMult(state);
+  return state.expansionMods?.hasKilnDraftBellows === true
+    ? lawMult * getKilnDraftNonBossSpeedMultExpansion(state)
+    : lawMult;
+}
+
 function resetSplitGridFlags(): void {
   splitGridBuilt = false;
   splitGridIndexedLen = 0;
@@ -4241,6 +4250,7 @@ function triggerArmorBreakSalvage(
                 projGridDisplaced = true;
               }
               invalidateSplitPlacementBatch();
+              invalidateRailCorridorDrCache();
               if (
                 depth < 1 &&
                 otherShieldBeforeInterrupt > 0 &&
@@ -4311,6 +4321,7 @@ function triggerArmorBreakSalvage(
             projGridDisplaced = true;
           }
           invalidateSplitPlacementBatch();
+          invalidateRailCorridorDrCache();
           if (
             depth < 1 &&
             otherShieldBeforeInterrupt > 0 &&
@@ -4569,6 +4580,9 @@ function applyDamageToAsher(
   const armorMitigated = Math.max(0, rawDamage - (shieldDamage + hpDamage));
 
   asher.hp = nextHp;
+  if (nextHp <= 0) {
+    invalidateRailCorridorDrCache();
+  }
   if (asher.tidebringerId === undefined) {
     asher.hardness = computeEffectiveHardness(asher);
     maybeTriggerAsherEnrage(asher);
@@ -4621,6 +4635,7 @@ function applyDamageToAsher(
       projGridDisplaced = true;
     }
     invalidateSplitPlacementBatch();
+    invalidateRailCorridorDrCache();
     return;
   }
 
@@ -4639,6 +4654,7 @@ function applyDamageToAsher(
         projGridDisplaced = true;
       }
       invalidateSplitPlacementBatch();
+      invalidateRailCorridorDrCache();
       if (
         !shieldBroken &&
         shieldBeforeInterrupt > 0 &&
@@ -6900,7 +6916,7 @@ function reaimRicochetsAfterKnockback(
     }
 
     const defenseLineY = state.world.defenseLineY;
-    const lawNonBossSpeedMult = resolveLawNonBossSpeedMult(state);
+    const effectiveNonBossSpeedMult = resolveEffectiveNonBossSpeedMult(state);
     for (let i = 0; i < projLen; i += 1) {
       const p = projectiles[i]!;
       if (p.bouncedCount <= 0 || p.ricochetTargetId === undefined) {
@@ -6954,7 +6970,7 @@ function reaimRicochetsAfterKnockback(
         defenseLineY,
         state.world.roadLeft,
         state.world.roadRight,
-        lawNonBossSpeedMult,
+        effectiveNonBossSpeedMult,
       );
       p.vx = dir.nx * speed;
       p.vy = dir.ny * speed;
@@ -7178,6 +7194,9 @@ function resolveChargeInterruptPushbackClearance(state: SimState, boss: Asher): 
 
       other.x = placedX;
       other.y = placedY;
+      if (placedX !== origX || placedY !== origY) {
+        invalidateRailCorridorDrCache();
+      }
       if (
         isHeatRanged &&
         (placedY < stopY - 1e-6 ||
@@ -8706,7 +8725,7 @@ function computeRicochetDirection(
     const effectiveMoveMult = isBossTarget
       ? snareMult
       : snareMult *
-        clamp(sanitizeFinite(lawNonBossSpeedMult, 1, 1, 2.5), 1, 2.5) *
+        clamp(sanitizeFinite(lawNonBossSpeedMult, 1, 0.5, 7.5), 0.5, 7.5) *
         computeFlareSkitterPounceSpeedMult(target, defenseLineY);
     tvy = target.vy * effectiveMoveMult;
   }
@@ -9110,7 +9129,7 @@ function resolveRicochetVelocity(
     state.world.defenseLineY,
     state.world.roadLeft,
     state.world.roadRight,
-    resolveLawNonBossSpeedMult(state),
+    resolveEffectiveNonBossSpeedMult(state),
   );
   ricochetVelScratch.vx = nx * speed;
   ricochetVelScratch.vy = ny * speed;
@@ -10021,6 +10040,37 @@ function shouldCheckSlagMineBeforePylon(
   return tMine < tPylon - 1e-9;
 }
 
+// [R153-4] Zero-GC radial distSq spatial arbitration for delayed_mortar detonations between
+// #56 arc_pylon and #57 slag_mine_stake. Returns true iff an armed #57 slag_mine_stake sits
+// strictly closer to (tx, ty) than the closest eligible non-empty #56 arc_pylon.
+// Fast-paths to false whenever #57 or #56 is inactive/unavailable/empty or on exact tie (pylon-first),
+// preserving 100% backward-compatible #56 -> #36 -> #57 order and zero overhead without #57.
+function shouldCheckMortarSlagMineBeforePylon(
+  state: SimState,
+  tx: number,
+  ty: number,
+  blastR: number,
+): boolean {
+  const em = state.expansionMods;
+  if (
+    em === undefined ||
+    em.hasSlagMineStake !== true ||
+    !((em.pylonGlobalRelayCooldownTicks ?? 0) <= 0)
+  ) {
+    return false;
+  }
+  const deployables = state.deployables;
+  if (!Array.isArray(deployables) || deployables.length === 0) {
+    return false;
+  }
+  const distSqMine = peekEarliestMortarSlagMineDistSqExpansion(state, tx, ty, blastR);
+  if (distSqMine === Number.POSITIVE_INFINITY) {
+    return false;
+  }
+  const distSqPylon = peekEarliestMortarPylonDistSqExpansion(state, tx, ty, blastR);
+  return distSqPylon < Number.POSITIVE_INFINITY && distSqMine < distSqPylon - 1e-9;
+}
+
 // [R152-1] Zero-GC bounded pre-hit deployable recheck loop preserving both spatial tHit ordering
 // (#56 vs #57) and immediate Core Slice AE R2 [AE-R1-1] candidate revalidation after any displacement.
 function runPreHitDeployableRecheckLoop(
@@ -10554,27 +10604,67 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       }
       blastTargetsScratch.length = 0;
 
-      checkMortarPylonRelayExpansion(
-        state,
-        tx,
-        ty,
-        blastR,
-        detDamage,
-        events,
-        PROJ_EXPANSION_CALLBACKS,
-        proj.isCrit,
-        proj.critMultApplied,
-      );
+      let triggeredFuelAir: boolean;
+      if (shouldCheckMortarSlagMineBeforePylon(state, tx, ty, blastR)) {
+        triggeredFuelAir = checkMortarFuelAirDetonationExpansion(
+          state,
+          tx,
+          ty,
+          blastR,
+          events,
+          PROJ_EXPANSION_CALLBACKS,
+        );
+        checkMortarSlagMineDetonationExpansion(
+          state,
+          tx,
+          ty,
+          blastR,
+          events,
+          PROJ_EXPANSION_CALLBACKS,
+          !triggeredFuelAir,
+        );
+        checkMortarPylonRelayExpansion(
+          state,
+          tx,
+          ty,
+          blastR,
+          detDamage,
+          events,
+          PROJ_EXPANSION_CALLBACKS,
+          proj.isCrit,
+          proj.critMultApplied,
+        );
+      } else {
+        checkMortarPylonRelayExpansion(
+          state,
+          tx,
+          ty,
+          blastR,
+          detDamage,
+          events,
+          PROJ_EXPANSION_CALLBACKS,
+          proj.isCrit,
+          proj.critMultApplied,
+        );
 
-      const triggeredFuelAir = checkMortarFuelAirDetonationExpansion(
-        state,
-        tx,
-        ty,
-        blastR,
-        events,
-        PROJ_EXPANSION_CALLBACKS,
-      );
-      checkMortarSlagMineDetonationExpansion(state, tx, ty, blastR, events, PROJ_EXPANSION_CALLBACKS, !triggeredFuelAir);
+        triggeredFuelAir = checkMortarFuelAirDetonationExpansion(
+          state,
+          tx,
+          ty,
+          blastR,
+          events,
+          PROJ_EXPANSION_CALLBACKS,
+        );
+        checkMortarSlagMineDetonationExpansion(
+          state,
+          tx,
+          ty,
+          blastR,
+          events,
+          PROJ_EXPANSION_CALLBACKS,
+          !triggeredFuelAir,
+        );
+      }
 
       if (proj.bouncesLeft > 0 && epicenterTarget !== null) {
         const nextTarget = findRicochetTarget(
@@ -10602,7 +10692,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             state.world.defenseLineY,
             state.world.roadLeft,
             state.world.roadRight,
-            resolveLawNonBossSpeedMult(state),
+            resolveEffectiveNonBossSpeedMult(state),
           );
           const childId = state.nextEntityId;
           state.nextEntityId += 1;
@@ -12013,7 +12103,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
 
     if (pendingRicochetCount > 0) {
       const defenseLineY = state.world.defenseLineY;
-      const lawNonBossSpeedMult = resolveLawNonBossSpeedMult(state);
+      const effectiveNonBossSpeedMult = resolveEffectiveNonBossSpeedMult(state);
       for (let r = 0; r < pendingRicochetCount; r += 1) {
         const rProj = pendingRicochetProjsScratch[r]!;
         const rTarget = pendingRicochetTargetsScratch[r]!;
@@ -12038,7 +12128,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             defenseLineY,
             state.world.roadLeft,
             state.world.roadRight,
-            lawNonBossSpeedMult,
+            effectiveNonBossSpeedMult,
           );
           rProj.vx = dir.nx * rSpeed;
           rProj.vy = dir.ny * rSpeed;
@@ -20340,6 +20430,7 @@ const TIDEBRINGER_SUMMON_HELPERS: TidebringerSummonHelpers = {
   findBestLateralX: findBestLateralXForPlacement,
   minClearanceToAshers: minClearanceForPlacement,
   registerAuraEmitter: registerAuraEmitterIfActive,
+  onAsherRelocated: invalidateRailCorridorDrCache,
 };
 
 const TIDEBRINGER_ABILITY_CALLBACKS: TidebringerAbilityCallbacks = {
@@ -22564,10 +22655,7 @@ export function stepSim(
             input,
             events,
             DEFAULT_EXPANSION_CALLBACKS,
-            resolveLawNonBossSpeedMult(state) *
-              (state.expansionMods?.hasKilnDraftBellows === true
-                ? getKilnDraftNonBossSpeedMultExpansion(state)
-                : 1),
+            resolveEffectiveNonBossSpeedMult(state),
           );
         } finally {
           releaseActiveAuraEmitters(acquiredDeployableAuras);

@@ -60,6 +60,7 @@ export interface TidebringerSummonHelpers {
     cutoff?: number,
   ) => number;
   readonly registerAuraEmitter?: (asher: Asher) => void;
+  readonly onAsherRelocated?: () => void;
 }
 
 export interface TidebringerAbilityCallbacks {
@@ -1485,6 +1486,9 @@ function clearOverlappedAshersAfterBossRecoil(
 
       other.x = placedX;
       other.y = placedY;
+      if (placedX !== origX || placedY !== origY) {
+        helpers.onAsherRelocated?.();
+      }
       if (
         isHeatRanged &&
         (placedY < stopY - 1e-6 ||

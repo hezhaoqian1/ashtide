@@ -12568,5 +12568,503 @@ describe('Headless balance simulator', () => {
         '[#13 Contract] heatRefundOnBlock=22 must strictly increase shotsFired vs 0-refund control when Aegis blocks under load',
       ).toBeGreaterThan(activeNoHeatRefund13.telemetry.shotsFired);
     });
+
+    it('[Commit 6Y / Gap 4 Tidebringer rampStart + #14 AI] aligns bare-core interrupt effortScale with tidebringer.ts:1987,2070 and prevents cinderlob #14 mid-wave suicide hold', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const cinderBase = TURRETS.find((t) => t.id === 'cinderlob')!;
+      const ashencrown = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+
+      // 1a. Gap 4 (ranged_barrage): Ashencrown P2 baseHp=2000, shieldGrantRatio=0.20 (phaseMaxShield=400, targetShieldBackfire=120, damageThreshold=60).
+      // Opening lead is 0.35 * intervalSec (18.6 * 0.35 = 6.51s): 7 shots of 50 (t=0..6) chip shield 400->50; Shot 8 (t=7, during telegraph 6.51..7.76) breaks remaining 50 shield.
+      // Live tidebringer.ts:1987-1990 rampStart=30 -> effortScale=(50-30)/30=0.667 -> bareCoreBackfires >= 1 (stale rampStart=max(50,30)=50 collapsed to 0!).
+      const barrageBoss: TidebringerDef = {
+        ...ashencrown,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 2000,
+        contactDamage: 0,
+        phases: [
+          {
+            ...ashencrown.phases[1]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            stopRange: 340,
+            shieldGrantRatio: 0.2,
+            shieldDamageReduction: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'ranged_barrage',
+              intervalSec: 18.6,
+              telegraphSec: 1.25,
+              range: 1000,
+              projectileCount: 1,
+              damagePerHit: 0,
+            },
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 2,
+            hpThresholdRatio: 0.9,
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 3,
+            hpThresholdRatio: 0.05,
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+        ],
+      };
+      const barrageRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id === 'ridgebreaker'
+              ? {
+                  ...ridgeBase,
+                  stats: {
+                    ...ridgeBase.stats,
+                    damage: 50,
+                    fireRate: 1.0,
+                    heatPerShot: 0,
+                    coolPerSec: 30,
+                    critChance: 0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    range: 1200,
+                  },
+                }
+              : t,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·6Y执潮者齐射rampStart对齐',
+              phase: 'endgame' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [barrageBoss],
+        },
+        turretId: 'ridgebreaker',
+        seed: 11,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(
+        barrageRes.telemetry.bareCoreBackfires,
+        '[Commit 6Y / Gap 4] Ashencrown P2 ranged_barrage break at accumulatedDmg=50 (0.5*60 < 50 < 60) must fire bare-core overload via live rampStart=30',
+      ).toBeGreaterThanOrEqual(1);
+
+      // 1b. Gap 4 (lunge_surge): Ashencrown P3 baseHp=2000, shieldGrantRatio=0.12 (phaseMaxShield=240, targetShieldBackfire=144, damageThreshold=120).
+      // Opening lead is 0.35 * intervalSec (4.4 * 0.35 = 1.54s): 2 shots of 80 (t=0,1) chip shield 240->80; Shot 3 (t=2, during telegraph 1.54..2.74) breaks remaining 80 shield.
+      // Live tidebringer.ts:2070-2073 rampStart=60 -> effortScale=(80-60)/60=0.333 -> bareCoreBackfires >= 1 (stale rampStart=80 collapsed to 0!).
+      const lungeBoss: TidebringerDef = {
+        ...ashencrown,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 2000,
+        contactDamage: 0,
+        phases: [
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            stopRange: 400,
+            shieldGrantRatio: 0.12,
+            shieldDamageReduction: 0,
+            armorHardness: 0,
+            summon: undefined,
+            ruleOverride: undefined,
+            pressure: {
+              kind: 'lunge_surge',
+              intervalSec: 4.4,
+              telegraphSec: 1.2,
+              durationSec: 1.0,
+              speedMultiplier: 3.0,
+              surgeKnockbackResist: 0.96,
+            },
+            chargeInterrupt: {
+              damageThresholdRatio: 0.06,
+              staggerSec: 1.0,
+              pushbackRoadUnits: 85,
+            },
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 2,
+            hpThresholdRatio: 0.9,
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 3,
+            hpThresholdRatio: 0.05,
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+        ],
+      };
+      const lungeRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id === 'ridgebreaker'
+              ? {
+                  ...ridgeBase,
+                  stats: {
+                    ...ridgeBase.stats,
+                    damage: 80,
+                    fireRate: 1.0,
+                    heatPerShot: 0,
+                    coolPerSec: 30,
+                    critChance: 0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    range: 1200,
+                  },
+                }
+              : t,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·6Y执潮者冲锋rampStart对齐',
+              phase: 'endgame' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [lungeBoss],
+        },
+        turretId: 'ridgebreaker',
+        seed: 11,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(
+        lungeRes.telemetry.bareCoreBackfires,
+        '[Commit 6Y / Gap 4] Ashencrown P3 lunge_surge break at accumulatedDmg=80 (0.5*120 < 80 < 120) must fire bare-core overload via live rampStart=60',
+      ).toBeGreaterThanOrEqual(1);
+
+      // 2. [#14 cinderlob AI mid-wave suicide hold fix] Damaged cinderlob with active mid-wave spawns must keep firing mortars instead of stalling to weld,
+      // while still welding safely during an end-of-tide slow straggler window once all spawns have finished.
+      const dartBase = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
+      const chunkPoker = { ...spitterBase, hp: 10, speed: 500, attackRange: 800, contactDamage: 45, attackCooldownSec: 0.2 };
+      const slowMid = { ...draggerBase, hp: 200, speed: 40, contactDamage: 12 };
+      const fastTail = { ...dartBase, hp: 10, speed: 300, contactDamage: 1 };
+      const cinderMidData = {
+        ...DATA,
+        turrets: TURRETS.map((t) => (t.id === 'cinderlob' ? { ...cinderBase } : t)),
+        ashlings: ASHLINGS.map((a) =>
+          a.id === spitterBase.id ? chunkPoker : a.id === draggerBase.id ? slowMid : a.id === dartBase.id ? fastTail : a,
+        ),
+      };
+      const cinder14MidRes = simulateRun({
+        data: {
+          ...cinderMidData,
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·6Y余烬停火自修中波防断火验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: draggerBase.id, count: 1, startDelaySec: 1.5, intervalSec: 1 },
+                { ashlingId: dartBase.id, count: 4, startDelaySec: 9.0, intervalSec: 0.5 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'cinderlob',
+        seed: 5,
+        profile: 'ace',
+        startingCardIds: ['survival-recoil-bulwark'],
+        enableDraft: false,
+      });
+      expect(
+        cinder14MidRes.telemetry.fieldRepairHp,
+        '[Commit 6Y / #14 AI] delayed_mortar cinderlob must NOT trigger suicidal mid-wave weld hold while spawns are still queued (was 14.62 HP before 6Y)',
+      ).toBe(0);
+
+      const cinder14StragglerRes = simulateRun({
+        data: {
+          ...cinderMidData,
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·6Y余烬潮尾安全残怪焊修验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: draggerBase.id, count: 1, startDelaySec: 1.5, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'cinderlob',
+        seed: 5,
+        profile: 'ace',
+        startingCardIds: ['survival-recoil-bulwark'],
+        enableDraft: false,
+      });
+      expect(
+        cinder14StragglerRes.telemetry.fieldRepairHp,
+        '[Commit 6Y / #14 AI] damaged cinderlob still heals cleanly during a safe end-of-tide slow straggler window',
+      ).toBeGreaterThanOrEqual(10);
+    });
+
+    it('[Commit 6Z / #12 farPierceBonus sim.ts parity] grants +1 pierce once per linear projectile beyond farThreshold, skips near/mid hits, and reserves expanded pierce before #05 ricochet', () => {
+      const ashrainBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const sniperColTurret = {
+        ...ashrainBase,
+        stats: {
+          ...ashrainBase.stats,
+          damage: 20,
+          fireRate: 0.5, // fires 1 shot at t=0, next shot at t=2.0s (after tide ends or within single-shot window)
+          pierce: 2,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          heatPerShot: 0,
+          coolPerSec: 30,
+          knockback: 0,
+          critChance: 0,
+          range: 950,
+        },
+      };
+      // Use a lethal-fast wave so 4 stationary dummies spawn at x=1000 (road dist > 650u) and survive exactly 1 shot?
+      // Better: give dummies hp=10 and spawn 4 at t=0 (all clustered near x=1000 > 650u) while turret has 1 shot before dummy suicide?
+      // Even cleaner: give turret damage=100, fireRate=0.2 (5s reload), 4 fragile targets (hp=10, speed=0, contactDamage=0) with 1 killer spitter arriving at t=0.5s that kills hull so run ends after EXACTLY 1 shot!
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const oneShotKiller = {
+        ...spitterBase,
+        hp: 99999,
+        speed: 4000,
+        attackRange: 990,
+        contactDamage: 500,
+        attackCooldownSec: 0.25,
+      };
+      const farDummy = {
+        ...draggerBase,
+        hp: 10,
+        armor: 0,
+        shield: 0,
+        speed: 0,
+        contactDamage: 0,
+      };
+      const chokeBase = UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!;
+      const zeroWidthChoke = {
+        ...chokeBase,
+        ruleHook: {
+          ...chokeBase.ruleHook,
+          effects: [{ kind: 'corridor_chokepoint_compression' as const, spawnWidthMultiplier: 0.01, enemyHpMultiplier: 1 }],
+        },
+      };
+      const sniperBase = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!;
+      const sniperFarPierce1 = {
+        ...sniperBase,
+        ruleHook: {
+          ...sniperBase.ruleHook,
+          effects: sniperBase.ruleHook.effects.map((e) =>
+            e.kind === 'long_range_acceleration' ? { ...e, farPierceBonus: 1 } : e,
+          ),
+        },
+      };
+      const makeColRun = (
+        cards: readonly string[],
+        spawnSpeed: number,
+        spawnDelayForKiller: number,
+        rangePx = 950,
+        enemyCount = 4,
+      ) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            cards: UPGRADE_CARDS.map((c) =>
+              c.id === chokeBase.id ? zeroWidthChoke : c.id === sniperBase.id ? sniperFarPierce1 : c,
+            ),
+            turrets: TURRETS.map((t) =>
+              t.id === 'ashrain'
+                ? {
+                    ...sniperColTurret,
+                    stats: {
+                      ...sniperColTurret.stats,
+                      damage: 100,
+                      fireRate: 0.15, // fires once right when targets enter range, then cannot fire again for 6.67s
+                      range: rangePx,
+                    },
+                  }
+                : t,
+            ),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === draggerBase.id
+                ? { ...farDummy, speed: spawnSpeed }
+                : a.id === spitterBase.id
+                  ? oneShotKiller
+                  : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·6Z远界贯势1发穿深验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [
+                  // enemyCount enemies on centerline y ~ 0 -> 1 shot pierces min(enemyCount, projMaxHits)
+                  { ashlingId: draggerBase.id, count: enemyCount, startDelaySec: 0, intervalSec: 0 },
+                  { ashlingId: spitterBase.id, count: 1, startDelaySec: spawnDelayForKiller, intervalSec: 1 },
+                ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashrain',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: ['tide-narrow-choke', ...cards],
+          enableDraft: false,
+        });
+
+      // 1. Far zone (x ~ 998u > 650u): base ashrain pierce=2 kills 2 (pierceBonusHits=1);
+      // with #12 farPierceBonus=1 kills 3 (pierceBonusHits=2, capped at +1 not 4)!
+      const farBase = makeColRun([], 150, 1.0, 950, 4);
+      const farWith12 = makeColRun(['ballistics-sniper-horizon'], 150, 1.0, 950, 4);
+      expect(farBase.telemetry.shotsFired, '[Commit 6Z] farBase must fire exactly 1 shot').toBe(1);
+      expect(farWith12.telemetry.shotsFired, '[Commit 6Z] farWith12 must fire exactly 1 shot').toBe(1);
+      expect(farBase.telemetry.pierceBonusHits, '[Commit 6Z] base ashrain pierce=2 gets 1 pierce bonus hit').toBe(1);
+      expect(
+        farWith12.telemetry.pierceBonusHits,
+        '[Commit 6Z] #12 farPierceBonus=1 expands ashrain pierce 2->3 beyond 650u (2 pierce bonus hits, once per projectile)',
+      ).toBe(2);
+
+      // 2. Near/Mid zone (turret range=420px -> road dist <= 507u < 650u):
+      // #12 MUST NOT grant farPierceBonus inside farThreshold!
+      const nearRun = makeColRun(['ballistics-sniper-horizon'], 600, 1.5, 420, 4);
+      expect(nearRun.telemetry.shotsFired, '[Commit 6Z] nearRun must fire exactly 1 shot').toBe(1);
+      expect(
+        nearRun.telemetry.pierceBonusHits,
+        '[Commit 6Z] #12 must NOT grant farPierceBonus at dist <= 650u (stays 1 pierce bonus hit)',
+      ).toBe(1);
+
+      // 3a. Non-vacuous #05 ricochet pierce reservation (count=3 on-ray):
+      // Without #12: pierce=2 reserves only 2nd enemy -> ricochet steals 3rd enemy (pierceBonusHits=1, ricochetHits=1).
+      // With #12 (farPierceBonus=1): expanded pierce=3 reserves 2nd & 3rd -> ricochet steals 0 (pierceBonusHits=2, ricochetHits=0)!
+      const far3With05Only = makeColRun(['ballistics-ricochet-edge'], 150, 1.0, 950, 3);
+      const far3With12And05 = makeColRun(['ballistics-sniper-horizon', 'ballistics-ricochet-edge'], 150, 1.0, 950, 3);
+      expect(far3With05Only.telemetry.pierceBonusHits, '[Commit 6Z] #05-only on 3 enemies keeps 1 pierce bonus hit').toBe(1);
+      expect(far3With05Only.telemetry.ricochetHits, '[Commit 6Z] #05-only on 3 enemies ricochets to unreserved 3rd').toBe(1);
+      expect(
+        far3With12And05.telemetry.pierceBonusHits,
+        '[Commit 6Z] #12+#05 on 3 enemies reserves expanded 3rd on-ray pierce hit (non-vacuous reservation proof)',
+      ).toBe(2);
+      expect(
+        far3With12And05.telemetry.ricochetHits,
+        '[Commit 6Z] #12+#05 on 3 enemies yields 0 ricochets because all 3 on-ray targets are reserved',
+      ).toBe(0);
+
+      // 3b. With count=4 on-ray: #12+#05 reserves 2nd & 3rd and ricochets cleanly to the 4th unreserved target
+      const far4With12And05 = makeColRun(['ballistics-sniper-horizon', 'ballistics-ricochet-edge'], 150, 1.0, 950, 4);
+      expect(far4With12And05.telemetry.shotsFired, '[Commit 6Z] far4With12And05 must fire exactly 1 shot').toBe(1);
+      expect(far4With12And05.telemetry.pierceBonusHits).toBe(2);
+      expect(far4With12And05.telemetry.ricochetHits).toBe(1);
+
+      // 4. Direct coverage of pellet_spread branch (sim.ts:6727-6787): synthetic single-pellet breach_scatter with farPierceBonus=1 + #05 on count=3
+      const mawBase = TURRETS.find((t) => t.id === 'mawbore')!;
+      const sniperAllTurrets = {
+        ...sniperFarPierce1,
+        draftPolicy: { ...sniperFarPierce1.draftPolicy, excludedTurrets: [] },
+      };
+      const pelletRes = simulateRun({
+        data: {
+          ...DATA,
+          cards: UPGRADE_CARDS.map((c) =>
+            c.id === chokeBase.id ? zeroWidthChoke : c.id === sniperBase.id ? sniperAllTurrets : c,
+          ),
+          turrets: TURRETS.map((t) =>
+            t.id === 'mawbore'
+              ? {
+                  ...mawBase,
+                  stats: {
+                    ...mawBase.stats,
+                    damage: 100,
+                    projectileCount: 1,
+                    pierce: 2,
+                    fireRate: 0.15,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    heatPerShot: 0,
+                    coolPerSec: 30,
+                    knockback: 0,
+                    critChance: 0,
+                    range: 950,
+                  },
+                }
+              : t,
+          ),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === draggerBase.id ? { ...farDummy, speed: 150 } : a.id === spitterBase.id ? oneShotKiller : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·6Z散射弹道远界贯势验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: draggerBase.id, count: 3, startDelaySec: 0, intervalSec: 0 },
+                { ashlingId: spitterBase.id, count: 1, startDelaySec: 1.0, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'mawbore',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['tide-narrow-choke', 'ballistics-sniper-horizon', 'ballistics-ricochet-edge'],
+        enableDraft: false,
+      });
+      expect(pelletRes.telemetry.shotsFired, '[Commit 6Z] pellet_spread probe fires 1 shot').toBe(1);
+      expect(
+        pelletRes.telemetry.pierceBonusHits,
+        '[Commit 6Z] pellet_spread + #12 farPierceBonus=1 reserves expanded 3rd pierce on 3 enemies',
+      ).toBe(2);
+      expect(
+        pelletRes.telemetry.ricochetHits,
+        '[Commit 6Z] pellet_spread + #12+#05 on 3 enemies steals 0 reserved pierce hits',
+      ).toBe(0);
+    });
   });
 });

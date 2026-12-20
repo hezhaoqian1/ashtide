@@ -296,6 +296,12 @@ function scheduleMicrotask(callback: () => void): () => void {
   };
 }
 
+async function flushMicrotasks(ticks = 16): Promise<void> {
+  for (let i = 0; i < ticks; i += 1) {
+    await Promise.resolve();
+  }
+}
+
 type HttpServerWithConnectionEvents = Server & {
   on?: (event: 'connection', listener: (socket: NetSocket) => void) => void;
   closeAllConnections?: () => void;
@@ -11009,13 +11015,16 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   }, 10_000);
 
-  it('[R102-4] launchHeadlessChrome awaits bounded stderr drain after exit before flushing TextDecoder (DI race + stuck-pipe cap)', async () => {
+  it('[R102-4][R105-4] launchHeadlessChrome awaits bounded stderr drain after exit before flushing TextDecoder (DI race + listener detach + stuck-pipe cap)', async () => {
     interface FakeReadableStream {
       readableEnded: boolean;
       destroyed: boolean;
       on(event: 'data', listener: (chunk: string | Uint8Array) => void): FakeReadableStream;
       once(event: 'end' | 'close', listener: () => void): FakeReadableStream;
       off(event: 'end' | 'close', listener: () => void): FakeReadableStream;
+      removeListener(event: 'end' | 'close', listener: () => void): FakeReadableStream;
+      getEndListenerCount(): number;
+      getCloseListenerCount(): number;
       emitData(chunk: string | Uint8Array): void;
       emitEnd(): void;
       emitClose(): void;
@@ -11050,6 +11059,15 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           }
           return stream;
         },
+        removeListener(event, listener) {
+          return stream.off(event, listener);
+        },
+        getEndListenerCount() {
+          return endListeners.size;
+        },
+        getCloseListenerCount() {
+          return closeListeners.size;
+        },
         emitData(chunk) {
           for (const listener of [...dataListeners]) {
             listener(chunk);
@@ -11075,21 +11093,138 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       return stream;
     };
 
+    type ChildExitCloseListener = (code: number | null, signal: string | null) => void;
+    type ChildErrorListener = (err: Error) => void;
+    type ChildEventListener = ChildExitCloseListener | ChildErrorListener;
+
     interface FakeChildProcess extends nodeChildProcess.ChildProcess {
       readonly fakeStderr: FakeReadableStream;
+      getExitListenerCount(): number;
+      getCloseListenerCount(): number;
+      getCloseOffCallCount(): number;
+      getCloseRemoveListenerCallCount(): number;
+      getCloseDetachedCount(): number;
       emitExit(code: number | null, signal: string | null): void;
       emitClose(code: number | null, signal: string | null): void;
     }
 
     const createFakeChild = (
       onExitListenerAttached: (child: FakeChildProcess) => void,
+      options?: { readonly omitOff?: boolean },
     ): FakeChildProcess => {
       const fakeStderr = createFakeReadableStream();
-      const exitListeners = new Set<(code: number | null, signal: string | null) => void>();
-      const errorListeners = new Set<(err: Error) => void>();
-      const closeListeners = new Set<(code: number | null, signal: string | null) => void>();
+      const exitListeners = new Set<ChildExitCloseListener>();
+      const errorListeners = new Set<ChildErrorListener>();
+      const closeListeners = new Set<ChildExitCloseListener>();
+      const exitWrappersByOriginal = new Map<ChildExitCloseListener, Set<ChildExitCloseListener>>();
+      const errorWrappersByOriginal = new Map<ChildErrorListener, Set<ChildErrorListener>>();
+      const closeWrappersByOriginal = new Map<
+        ChildExitCloseListener,
+        Set<ChildExitCloseListener>
+      >();
       let currentExitCode: number | null = null;
       let killed = false;
+      let closeOffCallCount = 0;
+      let closeRemoveListenerCallCount = 0;
+      let closeDetachedCount = 0;
+
+      const registerOnceWrapper = <L>(
+        wrappersByOriginal: Map<L, Set<L>>,
+        original: L,
+        wrapped: L,
+      ): void => {
+        let wrappers = wrappersByOriginal.get(original);
+        if (wrappers === undefined) {
+          wrappers = new Set<L>();
+          wrappersByOriginal.set(original, wrappers);
+        }
+        wrappers.add(wrapped);
+      };
+
+      const unregisterOnceWrapper = <L>(
+        wrappersByOriginal: Map<L, Set<L>>,
+        original: L,
+        wrapped: L,
+      ): void => {
+        const wrappers = wrappersByOriginal.get(original);
+        if (wrappers === undefined) {
+          return;
+        }
+        wrappers.delete(wrapped);
+        if (wrappers.size === 0) {
+          wrappersByOriginal.delete(original);
+        }
+      };
+
+      const removeMatchingListener = <L>(
+        listeners: Set<L>,
+        wrappersByOriginal: Map<L, Set<L>>,
+        listener: L,
+      ): boolean => {
+        let removed = listeners.delete(listener);
+        const wrappers = wrappersByOriginal.get(listener);
+        if (wrappers !== undefined) {
+          for (const wrapped of wrappers) {
+            if (listeners.delete(wrapped)) {
+              removed = true;
+            }
+          }
+          wrappersByOriginal.delete(listener);
+        }
+        return removed;
+      };
+
+      const detachListener = (
+        event: 'exit' | 'error' | 'close',
+        listener: ChildEventListener,
+        via: 'off' | 'removeListener',
+      ): void => {
+        if (event === 'close') {
+          if (via === 'off') {
+            closeOffCallCount += 1;
+          } else {
+            closeRemoveListenerCallCount += 1;
+          }
+          if (
+            removeMatchingListener(
+              closeListeners,
+              closeWrappersByOriginal,
+              listener as ChildExitCloseListener,
+            )
+          ) {
+            closeDetachedCount += 1;
+          }
+        } else if (event === 'exit') {
+          removeMatchingListener(
+            exitListeners,
+            exitWrappersByOriginal,
+            listener as ChildExitCloseListener,
+          );
+        } else {
+          removeMatchingListener(
+            errorListeners,
+            errorWrappersByOriginal,
+            listener as ChildErrorListener,
+          );
+        }
+      };
+
+      const offFn = (
+        event: 'exit' | 'error' | 'close',
+        listener: ChildEventListener,
+      ): FakeChildProcess => {
+        detachListener(event, listener, 'off');
+        return child;
+      };
+
+      const removeListenerFn = (
+        event: 'exit' | 'error' | 'close',
+        listener: ChildEventListener,
+      ): FakeChildProcess => {
+        detachListener(event, listener, 'removeListener');
+        return child;
+      };
+
       const child: FakeChildProcess = {
         get pid() {
           return undefined;
@@ -11107,49 +11242,64 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           killed = true;
           return true;
         },
-        on(
-          event: 'exit' | 'error',
-          listener:
-            | ((code: number | null, signal: string | null) => void)
-            | ((err: Error) => void),
-        ) {
+        on(event: 'exit' | 'error' | 'close', listener: ChildEventListener) {
           if (event === 'exit') {
-            exitListeners.add(listener as (code: number | null, signal: string | null) => void);
+            exitListeners.add(listener as ChildExitCloseListener);
+          } else if (event === 'close') {
+            closeListeners.add(listener as ChildExitCloseListener);
           } else {
-            errorListeners.add(listener as (err: Error) => void);
+            errorListeners.add(listener as ChildErrorListener);
           }
           return child;
         },
-        once(
-          event: 'exit' | 'error' | 'close',
-          listener:
-            | ((code: number | null, signal: string | null) => void)
-            | ((err: Error) => void),
-        ) {
+        once(event: 'exit' | 'error' | 'close', listener: ChildEventListener) {
           if (event === 'exit') {
-            const fn = listener as (code: number | null, signal: string | null) => void;
-            const wrapped = (code: number | null, signal: string | null): void => {
+            const fn = listener as ChildExitCloseListener;
+            const wrapped: ChildExitCloseListener = (code, signal) => {
               exitListeners.delete(wrapped);
+              unregisterOnceWrapper(exitWrappersByOriginal, fn, wrapped);
               fn(code, signal);
             };
             exitListeners.add(wrapped);
+            registerOnceWrapper(exitWrappersByOriginal, fn, wrapped);
             onExitListenerAttached(child);
           } else if (event === 'close') {
-            const fn = listener as (code: number | null, signal: string | null) => void;
-            const wrapped = (code: number | null, signal: string | null): void => {
+            const fn = listener as ChildExitCloseListener;
+            const wrapped: ChildExitCloseListener = (code, signal) => {
               closeListeners.delete(wrapped);
+              unregisterOnceWrapper(closeWrappersByOriginal, fn, wrapped);
               fn(code, signal);
             };
             closeListeners.add(wrapped);
+            registerOnceWrapper(closeWrappersByOriginal, fn, wrapped);
           } else {
-            const fn = listener as (err: Error) => void;
-            const wrapped = (err: Error): void => {
+            const fn = listener as ChildErrorListener;
+            const wrapped: ChildErrorListener = (err) => {
               errorListeners.delete(wrapped);
+              unregisterOnceWrapper(errorWrappersByOriginal, fn, wrapped);
               fn(err);
             };
             errorListeners.add(wrapped);
+            registerOnceWrapper(errorWrappersByOriginal, fn, wrapped);
           }
           return child;
+        },
+        removeListener: removeListenerFn,
+        ...(options?.omitOff === true ? {} : { off: offFn }),
+        getExitListenerCount(): number {
+          return exitListeners.size;
+        },
+        getCloseListenerCount(): number {
+          return closeListeners.size;
+        },
+        getCloseOffCallCount(): number {
+          return closeOffCallCount;
+        },
+        getCloseRemoveListenerCallCount(): number {
+          return closeRemoveListenerCallCount;
+        },
+        getCloseDetachedCount(): number {
+          return closeDetachedCount;
         },
         emitExit(code: number | null, signal: string | null): void {
           currentExitCode = code;
@@ -11168,46 +11318,88 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
     const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r102-4-chrome-di-'));
     const fakeChromePath = join(chromeTmpRoot, 'nonexistent-chrome-binary.exe');
-    let trailingTimer: ReturnType<typeof setTimeout> | null = null;
 
     try {
-      // 1. Deterministic exit-before-stderr-drain race: chunk 1 carries first 2 bytes of 3-byte
-      //    Chinese char '灰' (E7 81 B0), child emits 'exit' immediately, and chunk 2 + 'end'/'close'
-      //    arrive 15ms later.
+      // 1. [R105-4] Deterministic exit-before-stderr-drain race (zero wall-clock timer race):
+      //    chunk 1 carries the first 2 bytes of 3-byte UTF-8 '灰' (0xE7 0x81), child emits 'exit'
+      //    synchronously while stderr remains open, and launchHeadlessChrome must stay suspended
+      //    across a 16-tick microtask barrier until chunk 2 + stderr 'end' arrive.
       const expectedMarker = '灰潮-启动失败-STDERR-DRAIN-OK';
       const rawBytes = new TextEncoder().encode(`${expectedMarker}\n`);
       const chunk1 = rawBytes.subarray(0, 2);
       const chunk2 = rawBytes.subarray(2);
+      let raceChild: FakeChildProcess | null = null;
+      let raceSpawnCount = 0;
       let capturedProfileDir: string | null = null;
       let caughtRaceError: unknown = null;
+      let raceSettled = false;
+      const raceTimeoutSignal = AbortSignal.timeout(8_500);
 
-      try {
-        await launchHeadlessChrome({
-          chromePath: fakeChromePath,
-          tmpRoot: chromeTmpRoot,
-          debugPort: 0,
-          signal: AbortSignal.timeout(8_500),
-          spawnProcess: (_command, args) => {
-            const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
-            if (userDataArg !== undefined) {
-              capturedProfileDir = userDataArg.slice('--user-data-dir='.length);
-            }
-            return createFakeChild((child) => {
-              child.fakeStderr.emitData(chunk1);
-              child.emitExit(1, null);
-              trailingTimer = setTimeout(() => {
-                child.fakeStderr.emitData(chunk2);
-                child.fakeStderr.emitEnd();
-                child.fakeStderr.emitClose();
-                child.emitClose(1, null);
-              }, 15);
-            });
-          },
-        });
-      } catch (err) {
-        caughtRaceError = err;
-      }
+      const racePromise = launchHeadlessChrome({
+        chromePath: fakeChromePath,
+        tmpRoot: chromeTmpRoot,
+        debugPort: 0,
+        signal: raceTimeoutSignal,
+        spawnProcess: (_command, args) => {
+          raceSpawnCount += 1;
+          const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+          if (userDataArg !== undefined) {
+            capturedProfileDir = userDataArg.slice('--user-data-dir='.length);
+          }
+          return createFakeChild((child) => {
+            raceChild = child;
+            child.fakeStderr.emitData(chunk1);
+            child.emitExit(1, null);
+          });
+        },
+      });
+      const raceCompletion = racePromise.then(
+        () => {
+          raceSettled = true;
+        },
+        (err: unknown) => {
+          caughtRaceError = err;
+          raceSettled = true;
+        },
+      );
 
+      // Pure microtask barrier (16 ticks, >2x the async drain chain, zero timer advancement):
+      // launchHeadlessChrome must remain suspended in awaitBoundedDrain while stderr is open,
+      // with 'exit' already consumed and the child 'close' drain listener still registered.
+      await flushMicrotasks(16);
+      expect(raceSpawnCount).toBe(1);
+      expect(raceChild).not.toBeNull();
+      expect(raceSettled).toBe(false);
+      expect(raceChild!.getExitListenerCount()).toBe(0);
+      expect(raceChild!.getCloseListenerCount()).toBe(1);
+      expect(raceChild!.getCloseOffCallCount()).toBe(0);
+      expect(raceChild!.getCloseRemoveListenerCallCount()).toBe(0);
+      expect(raceChild!.getCloseDetachedCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getEndListenerCount()).toBe(1);
+      expect(raceChild!.fakeStderr.getCloseListenerCount()).toBe(1);
+
+      // Emit chunk 2 + stderr 'end' BEFORE any 'close' event so detachChildCloseListener
+      // genuinely detaches the active wrapped 'close' listener via child.off('close', finish).
+      raceChild!.fakeStderr.emitData(chunk2);
+      raceChild!.fakeStderr.emitEnd();
+      expect(raceChild!.getCloseListenerCount()).toBe(0);
+      expect(raceChild!.getCloseOffCallCount()).toBe(1);
+      expect(raceChild!.getCloseRemoveListenerCallCount()).toBe(0);
+      expect(raceChild!.getCloseDetachedCount()).toBe(1);
+      expect(raceChild!.getExitListenerCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getEndListenerCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+
+      // Subsequent stream/child 'close' events must remain harmless no-ops.
+      raceChild!.fakeStderr.emitClose();
+      raceChild!.emitClose(1, null);
+      expect(raceChild!.getCloseListenerCount()).toBe(0);
+      expect(raceChild!.getCloseOffCallCount()).toBe(1);
+
+      await flushMicrotasks(16);
+      expect(raceSettled).toBe(true);
+      await raceCompletion;
+      expect(raceTimeoutSignal.aborted).toBe(false);
       expect(caughtRaceError).toBeInstanceOf(Error);
       const raceMessage = caughtRaceError instanceof Error ? caughtRaceError.message : '';
       expect(raceMessage).toContain('Headless Chrome exited immediately on startup (code=1');
@@ -11216,49 +11408,188 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(capturedProfileDir).not.toBeNull();
       expect(existsSync(capturedProfileDir!)).toBe(false);
 
-      // 2. Bounded drain cap: if a grandchild keeps stderr open after child 'exit' without ever
-      //    emitting 'end'/'close', launchHeadlessChrome caps the drain cleanly and flushes any
-      //    trailing incomplete UTF-8 sequence once.
+      // 1b. [R105-4] Verify detachChildCloseListener also exercises the removeListener() fallback
+      //     branch when a child emitter exposes removeListener without off.
+      let fallbackChild: FakeChildProcess | null = null;
+      let fallbackProfileDir: string | null = null;
+      let caughtFallbackError: unknown = null;
+      let fallbackSettled = false;
+      const fallbackTimeoutSignal = AbortSignal.timeout(8_500);
+
+      const fallbackPromise = launchHeadlessChrome({
+        chromePath: fakeChromePath,
+        tmpRoot: chromeTmpRoot,
+        debugPort: 0,
+        signal: fallbackTimeoutSignal,
+        spawnProcess: (_command, args) => {
+          const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+          if (userDataArg !== undefined) {
+            fallbackProfileDir = userDataArg.slice('--user-data-dir='.length);
+          }
+          return createFakeChild(
+            (child) => {
+              fallbackChild = child;
+              child.fakeStderr.emitData(chunk1);
+              child.emitExit(1, null);
+            },
+            { omitOff: true },
+          );
+        },
+      });
+      const fallbackCompletion = fallbackPromise.then(
+        () => {
+          fallbackSettled = true;
+        },
+        (err: unknown) => {
+          caughtFallbackError = err;
+          fallbackSettled = true;
+        },
+      );
+
+      await flushMicrotasks(16);
+      expect(fallbackChild).not.toBeNull();
+      expect(fallbackSettled).toBe(false);
+      expect(fallbackChild!.getExitListenerCount()).toBe(0);
+      expect(fallbackChild!.getCloseListenerCount()).toBe(1);
+      expect(fallbackChild!.getCloseOffCallCount()).toBe(0);
+      expect(fallbackChild!.getCloseRemoveListenerCallCount()).toBe(0);
+      expect(fallbackChild!.getCloseDetachedCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getEndListenerCount()).toBe(1);
+      expect(fallbackChild!.fakeStderr.getCloseListenerCount()).toBe(1);
+
+      fallbackChild!.fakeStderr.emitData(chunk2);
+      fallbackChild!.fakeStderr.emitEnd();
+      expect(fallbackChild!.getCloseListenerCount()).toBe(0);
+      expect(fallbackChild!.getCloseOffCallCount()).toBe(0);
+      expect(fallbackChild!.getCloseRemoveListenerCallCount()).toBe(1);
+      expect(fallbackChild!.getCloseDetachedCount()).toBe(1);
+      expect(fallbackChild!.getExitListenerCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getEndListenerCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+
+      fallbackChild!.fakeStderr.emitClose();
+      fallbackChild!.emitClose(1, null);
+      expect(fallbackChild!.getCloseListenerCount()).toBe(0);
+      expect(fallbackChild!.getCloseOffCallCount()).toBe(0);
+      expect(fallbackChild!.getCloseRemoveListenerCallCount()).toBe(1);
+      await flushMicrotasks(16);
+      expect(fallbackSettled).toBe(true);
+      await fallbackCompletion;
+      expect(fallbackTimeoutSignal.aborted).toBe(false);
+      expect(caughtFallbackError).toBeInstanceOf(Error);
+      const fallbackMessage =
+        caughtFallbackError instanceof Error ? caughtFallbackError.message : '';
+      expect(fallbackMessage).toContain('Headless Chrome exited immediately on startup (code=1');
+      expect(fallbackMessage).toContain(expectedMarker);
+      expect(fallbackMessage).not.toContain('\uFFFD');
+      expect(fallbackProfileDir).not.toBeNull();
+      expect(existsSync(fallbackProfileDir!)).toBe(false);
+
+      // 2. [R105-4] Bounded drain cap: if a grandchild keeps stderr open after child 'exit'
+      //    without ever emitting 'end'/'close', launchHeadlessChrome stays suspended across
+      //    microtasks, then rejects promptly at STDIO_DRAIN_BOUND_MS (before the outer 5s abort
+      //    signal fires) with a single idempotent U+FFFD flush. Late post-cap stderr chunks and
+      //    close events must remain throw-free, rejection-free no-ops that detach listeners cleanly.
       const stuckBytes = new Uint8Array([
         ...new TextEncoder().encode('chrome-stuck-pipe:'),
         0xe7,
         0x81,
       ]);
+      const lateChunk2 = new Uint8Array([0xb0, ...new TextEncoder().encode('-late-after-cap\n')]);
+      let stuckChild: FakeChildProcess | null = null;
+      let stuckSpawnCount = 0;
       let caughtStuckError: unknown = null;
+      let stuckSettled = false;
       let stuckProfileDir: string | null = null;
+      const stuckTimeoutSignal = AbortSignal.timeout(5_000);
 
-      try {
-        await launchHeadlessChrome({
-          chromePath: fakeChromePath,
-          tmpRoot: chromeTmpRoot,
-          debugPort: 0,
-          signal: AbortSignal.timeout(8_500),
-          spawnProcess: (_command, args) => {
-            const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
-            if (userDataArg !== undefined) {
-              stuckProfileDir = userDataArg.slice('--user-data-dir='.length);
-            }
-            return createFakeChild((child) => {
-              child.fakeStderr.emitData(stuckBytes);
-              child.emitExit(1, null);
-            });
-          },
-        });
-      } catch (err) {
-        caughtStuckError = err;
-      }
+      const stuckPromise = launchHeadlessChrome({
+        chromePath: fakeChromePath,
+        tmpRoot: chromeTmpRoot,
+        debugPort: 0,
+        signal: stuckTimeoutSignal,
+        spawnProcess: (_command, args) => {
+          stuckSpawnCount += 1;
+          const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+          if (userDataArg !== undefined) {
+            stuckProfileDir = userDataArg.slice('--user-data-dir='.length);
+          }
+          return createFakeChild((child) => {
+            stuckChild = child;
+            child.fakeStderr.emitData(stuckBytes);
+            child.emitExit(1, null);
+          });
+        },
+      });
+      const stuckCompletion = stuckPromise.then(
+        () => {
+          stuckSettled = true;
+        },
+        (err: unknown) => {
+          caughtStuckError = err;
+          stuckSettled = true;
+        },
+      );
 
+      await flushMicrotasks(16);
+      expect(stuckSpawnCount).toBe(1);
+      expect(stuckChild).not.toBeNull();
+      expect(stuckSettled).toBe(false);
+      expect(stuckChild!.getExitListenerCount()).toBe(0);
+      expect(stuckChild!.getCloseListenerCount()).toBe(1);
+      expect(stuckChild!.fakeStderr.getEndListenerCount()).toBe(1);
+      expect(stuckChild!.fakeStderr.getCloseListenerCount()).toBe(1);
+
+      await stuckCompletion;
+      expect(stuckSettled).toBe(true);
+      expect(stuckTimeoutSignal.aborted).toBe(false);
       expect(caughtStuckError).toBeInstanceOf(Error);
       const stuckMessage = caughtStuckError instanceof Error ? caughtStuckError.message : '';
       expect(stuckMessage).toContain('Headless Chrome exited immediately on startup (code=1');
       expect(stuckMessage).toContain('chrome-stuck-pipe:\uFFFD');
       expect(stuckMessage).not.toContain('\uFFFD\uFFFD');
+      expect(stuckMessage).not.toContain('late-after-cap');
       expect(stuckProfileDir).not.toBeNull();
       expect(existsSync(stuckProfileDir!)).toBe(false);
-    } finally {
-      if (trailingTimer !== null) {
-        clearTimeout(trailingTimer);
+
+      // Post-cap late chunk2 / end / close idempotency: neither synchronous throws nor
+      // unhandled rejections may occur, and remaining stream/child listeners detach cleanly.
+      interface ProcessUnhandledRejectionEmitter {
+        on(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
+        off(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
       }
+      const rejectionProcess = process as unknown as ProcessUnhandledRejectionEmitter;
+      const unhandledRejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown): void => {
+        unhandledRejections.push(reason);
+      };
+      rejectionProcess.on('unhandledRejection', onUnhandledRejection);
+      try {
+        expect(() => {
+          stuckChild!.fakeStderr.emitData(lateChunk2);
+          stuckChild!.fakeStderr.emitEnd();
+        }).not.toThrow();
+        expect(stuckChild!.getCloseListenerCount()).toBe(0);
+        expect(stuckChild!.getCloseOffCallCount()).toBe(1);
+        expect(stuckChild!.getCloseDetachedCount()).toBe(1);
+        expect(stuckChild!.getExitListenerCount()).toBe(0);
+        expect(stuckChild!.fakeStderr.getEndListenerCount()).toBe(0);
+        expect(stuckChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+        expect(() => {
+          stuckChild!.fakeStderr.emitClose();
+          stuckChild!.emitClose(1, null);
+        }).not.toThrow();
+        await flushMicrotasks(16);
+        await new Promise<void>((resolveTurn) => setTimeout(resolveTurn, 0));
+        expect(unhandledRejections).toEqual([]);
+        const postCapStuckMessage =
+          caughtStuckError instanceof Error ? caughtStuckError.message : '';
+        expect(postCapStuckMessage).toBe(stuckMessage);
+        expect(postCapStuckMessage).not.toContain('late-after-cap');
+      } finally {
+        rejectionProcess.off('unhandledRejection', onUnhandledRejection);
+      }
+    } finally {
       rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   }, 15_000);
@@ -11515,12 +11846,6 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         },
       } as unknown as FakeViteChildProcess;
       return child;
-    };
-
-    const flushMicrotasks = async (ticks = 16): Promise<void> => {
-      for (let i = 0; i < ticks; i += 1) {
-        await Promise.resolve();
-      }
     };
 
     // 1. Real fast-exiting child with truncated trailing UTF-8 bytes: without final
