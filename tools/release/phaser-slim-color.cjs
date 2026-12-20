@@ -15,21 +15,12 @@
 
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-function Color (red, green, blue, alpha)
+function Color (red = 0, green = 0, blue = 0, alpha = 255)
 {
-    if (red === undefined) { red = 0; }
-    if (green === undefined) { green = 0; }
-    if (blue === undefined) { blue = 0; }
-    if (alpha === undefined) { alpha = 255; }
-
-    this.r = 0;
-    this.g = 0;
-    this.b = 0;
+    this.r = this.g = this.b = this._color = this._color32 = 0;
     this.a = 255;
     this._locked = false;
     this.gl = [ 0, 0, 0, 1 ];
-    this._color = 0;
-    this._color32 = 0;
     this._rgba = '';
 
     this.setTo(red, green, blue, alpha);
@@ -39,52 +30,43 @@ Color.prototype = {
 
     constructor: Color,
 
-    transparent: function ()
+    transparent ()
     {
         return this.setTo(0, 0, 0, 0);
     },
 
-    setTo: function (red, green, blue, alpha)
+    setTo (red, green, blue, alpha = 255)
     {
-        if (alpha === undefined) { alpha = 255; }
-
         this._locked = true;
-
         this.red = red;
         this.green = green;
         this.blue = blue;
         this.alpha = alpha;
-
         this._locked = false;
 
         return this.update();
     },
 
-    setGLTo: function (red, green, blue, alpha)
+    setGLTo (red, green, blue, alpha = 1)
     {
-        if (alpha === undefined) { alpha = 1; }
-
         this._locked = true;
-
         this.redGL = red;
         this.greenGL = green;
         this.blueGL = blue;
         this.alphaGL = alpha;
-
         this._locked = false;
 
         return this.update();
     },
 
-    setFromRGB: function (color)
+    setFromRGB (color)
     {
         this._locked = true;
-
         this.red = color.r;
         this.green = color.g;
         this.blue = color.b;
 
-        if (Object.prototype.hasOwnProperty.call(color, 'a'))
+        if (Object.hasOwn(color, 'a'))
         {
             this.alpha = color.a;
         }
@@ -94,7 +76,7 @@ Color.prototype = {
         return this.update();
     },
 
-    update: function ()
+    update ()
     {
         if (this._locked)
         {
@@ -107,18 +89,18 @@ Color.prototype = {
         var a = this.a;
 
         this._color = (r << 16) | (g << 8) | b;
-        this._color32 = (a << 24) | (r << 16) | (g << 8) | b;
+        this._color32 = (a << 24) | this._color;
         this._rgba = 'rgba(' + r + ',' + g + ',' + b + ',' + (a / 255) + ')';
 
         return this;
     },
 
-    clone: function ()
+    clone ()
     {
         return new Color(this.r, this.g, this.b, this.a);
     },
 
-    gray: function (shade)
+    gray (shade)
     {
         return this.setTo(shade, shade, shade);
     }
@@ -131,97 +113,39 @@ slimUnsupported.attachPruned(
     'setFromHSV updateHSV random randomGray saturate desaturate lighten darken brighten'
 );
 
-Object.defineProperties(Color.prototype, {
+var colorProps = {
+    color: { get () { return this._color; } },
+    color32: { get () { return this._color32; } },
+    rgba: { get () { return this._rgba; } }
+};
 
-    color: { get: function () { return this._color; } },
-    color32: { get: function () { return this._color32; } },
-    rgba: { get: function () { return this._rgba; } },
+'red green blue alpha'.split(' ').forEach(function (name, i)
+{
+    var ch = name[0];
 
-    redGL: {
-        get: function () { return this.gl[0]; },
-        set: function (value)
+    colorProps[name + 'GL'] = {
+        get () { return this.gl[i]; },
+        set (value)
         {
-            this.gl[0] = Math.min(Math.abs(value), 1);
-            this.r = Math.floor(this.gl[0] * 255);
+            this.gl[i] = Math.min(Math.abs(value), 1);
+            this[ch] = Math.floor(this.gl[i] * 255);
             this.update();
         }
-    },
+    };
 
-    greenGL: {
-        get: function () { return this.gl[1]; },
-        set: function (value)
-        {
-            this.gl[1] = Math.min(Math.abs(value), 1);
-            this.g = Math.floor(this.gl[1] * 255);
-            this.update();
-        }
-    },
-
-    blueGL: {
-        get: function () { return this.gl[2]; },
-        set: function (value)
-        {
-            this.gl[2] = Math.min(Math.abs(value), 1);
-            this.b = Math.floor(this.gl[2] * 255);
-            this.update();
-        }
-    },
-
-    alphaGL: {
-        get: function () { return this.gl[3]; },
-        set: function (value)
-        {
-            this.gl[3] = Math.min(Math.abs(value), 1);
-            this.a = Math.floor(this.gl[3] * 255);
-            this.update();
-        }
-    },
-
-    red: {
-        get: function () { return this.r; },
-        set: function (value)
+    colorProps[name] = {
+        get () { return this[ch]; },
+        set (value)
         {
             value = Math.floor(Math.abs(value));
-            this.r = Math.min(value, 255);
-            this.gl[0] = value / 255;
+            this[ch] = Math.min(value, 255);
+            this.gl[i] = value / 255;
             this.update();
         }
-    },
-
-    green: {
-        get: function () { return this.g; },
-        set: function (value)
-        {
-            value = Math.floor(Math.abs(value));
-            this.g = Math.min(value, 255);
-            this.gl[1] = value / 255;
-            this.update();
-        }
-    },
-
-    blue: {
-        get: function () { return this.b; },
-        set: function (value)
-        {
-            value = Math.floor(Math.abs(value));
-            this.b = Math.min(value, 255);
-            this.gl[2] = value / 255;
-            this.update();
-        }
-    },
-
-    alpha: {
-        get: function () { return this.a; },
-        set: function (value)
-        {
-            value = Math.floor(Math.abs(value));
-            this.a = Math.min(value, 255);
-            this.gl[3] = value / 255;
-            this.update();
-        }
-    }
-
+    };
 });
+
+Object.defineProperties(Color.prototype, colorProps);
 
 slimUnsupported.attachPrunedAccessors(Color.prototype, 'Display.Color', 'h s v', false);
 

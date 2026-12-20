@@ -29,6 +29,8 @@ var Events = require('phaser/src/gameobjects/events/index.js');
 var SceneEvents = require('phaser/src/scene/events/index.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+function noop () {}
+
 var GameObject = new Class({
 
     Extends: EventEmitter,
@@ -37,57 +39,46 @@ var GameObject = new Class({
 
     function GameObject (scene, type)
     {
-        EventEmitter.call(this);
+        var s = this;
 
-        this.scene = scene;
-        this.displayList = null;
-        this.type = type;
-        this.state = 0;
-        this.parentContainer = null;
-        this.name = '';
-        this.active = true;
-        this.tabIndex = -1;
-        this.data = null;
-        this.renderFlags = 15;
-        this.cameraFilter = 0;
-        this.input = null;
-        this.body = null;
-        this.ignoreDestroy = false;
-        this._destroying = false;
+        EventEmitter.call(s);
 
-        this.on(Events.ADDED_TO_SCENE, this.addedToScene, this);
-        this.on(Events.REMOVED_FROM_SCENE, this.removedFromScene, this);
+        s.scene = scene;
+        s.type = type;
+        s.displayList = s.parentContainer = s.data = s.input = s.body = null;
+        s.state = s.cameraFilter = 0;
+        s.name = '';
+        s.active = true;
+        s.tabIndex = -1;
+        s.renderFlags = 15;
+        s.ignoreDestroy = s._destroying = false;
+
+        s.on(Events.ADDED_TO_SCENE, s.addedToScene, s);
+        s.on(Events.REMOVED_FROM_SCENE, s.removedFromScene, s);
 
         scene.sys.queueDepthSort();
     },
 
-    addedToScene: function ()
-    {
-    },
+    addedToScene: noop,
 
-    removedFromScene: function ()
-    {
-    },
+    removedFromScene: noop,
 
-    update: function ()
-    {
-    },
+    update: noop,
 
-    willRender: function (camera)
+    willRender (camera)
     {
         var listWillRender = (this.displayList && this.displayList.active) ? this.displayList.willRender(camera) : true;
 
         return !(!listWillRender || GameObject.RENDER_MASK !== this.renderFlags || (this.cameraFilter !== 0 && (this.cameraFilter & camera.id)));
     },
 
-    removeFromDisplayList: function ()
+    removeFromDisplayList ()
     {
         var displayList = this.displayList || (this.scene && this.scene.sys ? this.scene.sys.displayList : null);
 
         if (displayList && displayList.exists(this))
         {
             displayList.remove(this, true);
-
             displayList.queueDepthSort();
 
             this.displayList = null;
@@ -103,7 +94,7 @@ var GameObject = new Class({
         return this;
     },
 
-    removeFromUpdateList: function ()
+    removeFromUpdateList ()
     {
         if (this.scene && this.scene.sys && this.scene.sys.updateList && this.preUpdate)
         {
@@ -113,154 +104,92 @@ var GameObject = new Class({
         return this;
     },
 
-    getDisplayList: function ()
+    getDisplayList ()
     {
-        var list = null;
-
-        if (this.parentContainer)
-        {
-            list = this.parentContainer.list;
-        }
-        else if (this.displayList)
-        {
-            list = this.displayList.list;
-        }
-
-        return list;
+        return this.parentContainer ? this.parentContainer.list : (this.displayList ? this.displayList.list : null);
     },
 
-    destroy: function (fromScene)
+    destroy (fromScene = false)
     {
-        if (this._destroying || !this.scene || this.ignoreDestroy)
+        var s = this;
+
+        if (s._destroying || !s.scene || s.ignoreDestroy)
         {
             return;
         }
 
-        this._destroying = true;
-
-        if (fromScene === undefined) { fromScene = false; }
+        s._destroying = true;
 
         var hasErr = false;
         var firstErr;
 
         try
         {
-            if (this.preDestroy)
+            if (s.preDestroy)
             {
-                try
+                try { s.preDestroy.call(s); }
+                catch (err) { hasErr = true; firstErr = err; }
+            }
+
+            try { s.emit(Events.DESTROY, s, fromScene); }
+            catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
+
+            try { s.removeAllListeners(); }
+            catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
+
+            if (s.postPipelines)
+            {
+                try { s.resetPostPipeline(true); }
+                catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
+            }
+
+            try { s.removeFromDisplayList(); }
+            catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
+
+            try { s.removeFromUpdateList(); }
+            catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
+
+            if (s.input)
+            {
+                if (s.scene && s.scene.sys && s.scene.sys.input)
                 {
-                    this.preDestroy.call(this);
-                }
-                catch (err)
-                {
-                    hasErr = true;
-                    firstErr = err;
-                }
-            }
-
-            try
-            {
-                this.emit(Events.DESTROY, this, fromScene);
-            }
-            catch (err)
-            {
-                if (!hasErr) { hasErr = true; firstErr = err; }
-            }
-
-            try
-            {
-                this.removeAllListeners();
-            }
-            catch (err)
-            {
-                if (!hasErr) { hasErr = true; firstErr = err; }
-            }
-
-            if (this.postPipelines)
-            {
-                try
-                {
-                    this.resetPostPipeline(true);
-                }
-                catch (err)
-                {
-                    if (!hasErr) { hasErr = true; firstErr = err; }
-                }
-            }
-
-            try
-            {
-                this.removeFromDisplayList();
-            }
-            catch (err)
-            {
-                if (!hasErr) { hasErr = true; firstErr = err; }
-            }
-
-            try
-            {
-                this.removeFromUpdateList();
-            }
-            catch (err)
-            {
-                if (!hasErr) { hasErr = true; firstErr = err; }
-            }
-
-            if (this.input)
-            {
-                if (this.scene && this.scene.sys && this.scene.sys.input)
-                {
-                    try
-                    {
-                        this.scene.sys.input.clear(this);
-                    }
-                    catch (err)
-                    {
-                        if (!hasErr) { hasErr = true; firstErr = err; }
-                    }
+                    try { s.scene.sys.input.clear(s); }
+                    catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
                 }
 
-                this.input = undefined;
+                s.input = undefined;
             }
 
             var sub;
 
-            if ((sub = this.data))
+            if ((sub = s.data))
             {
-                this.data = undefined;
-
+                s.data = undefined;
                 try { sub.destroy(); } catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
             }
 
-            if ((sub = this.body))
+            if ((sub = s.body))
             {
-                this.body = undefined;
-
+                s.body = undefined;
                 try { sub.destroy(); } catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
             }
 
-            if ((sub = this.preFX))
+            if ((sub = s.preFX))
             {
-                this.preFX = undefined;
-
+                s.preFX = undefined;
                 try { sub.destroy(); } catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
             }
 
-            if ((sub = this.postFX))
+            if ((sub = s.postFX))
             {
-                this.postFX = undefined;
-
+                s.postFX = undefined;
                 try { sub.destroy(); } catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
             }
         }
         finally
         {
-            this.active = false;
-            this.visible = false;
-
-            this.scene = undefined;
-            this.parentContainer = undefined;
-            this._destroying = false;
+            s.active = s.visible = s._destroying = false;
+            s.scene = s.parentContainer = undefined;
         }
 
         if (hasErr)

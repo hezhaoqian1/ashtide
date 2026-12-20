@@ -29,22 +29,23 @@ var UpdateList = new Class({
         this._active = [];
         this._destroy = [];
         this._toProcess = 0;
+        this._destroying = this._destroyed = false;
 
         scene.sys.events.once(SceneEvents.BOOT, this.boot, this);
         scene.sys.events.on(SceneEvents.START, this.start, this);
     },
 
-    boot: function ()
+    boot ()
     {
-        if (this.systems && this.systems.events)
+        if (!this._destroyed && !this._destroying && this.systems && this.systems.events)
         {
             this.systems.events.once(SceneEvents.DESTROY, this.destroy, this);
         }
     },
 
-    start: function ()
+    start ()
     {
-        if (this.systems && this.systems.events)
+        if (!this._destroyed && !this._destroying && this.systems && this.systems.events)
         {
             this.systems.events.once(SceneEvents.SHUTDOWN, this.shutdown, this);
         }
@@ -52,65 +53,71 @@ var UpdateList = new Class({
 
     add: slimUnsupported.makePruned('GameObjects.UpdateList.add'),
 
-    remove: function ()
-    {
-        return this;
-    },
+    remove () { return this; },
 
-    removeAll: function ()
-    {
-        return this;
-    },
+    removeAll () { return this; },
 
-    update: function ()
-    {
-        return this._active;
-    },
+    update () { return this._active; },
 
-    sceneUpdate: function ()
-    {
-    },
+    sceneUpdate () {},
 
-    getActive: function ()
-    {
-        return this._active;
-    },
+    getActive () { return this._active; },
 
-    removeAllListeners: function ()
-    {
-        return this;
-    },
+    removeAllListeners () { return this; },
 
-    shutdown: function ()
+    shutdown ()
     {
         this._toProcess = 0;
         this._pending = [];
         this._active = [];
         this._destroy = [];
 
-        if (this.systems && this.systems.events)
+        var ev = this.systems && this.systems.events;
+
+        if (ev)
         {
-            this.systems.events.off(SceneEvents.SHUTDOWN, this.shutdown, this);
+            var g = slimUnsupported.createGuard();
+
+            g.off(ev, SceneEvents.SHUTDOWN, this.shutdown, this);
+            g.rethrow();
         }
     },
 
-    destroy: function ()
+    destroy ()
     {
-        this.shutdown();
+        var s = this;
 
-        if (this.systems && this.systems.events)
+        if (s._destroyed || s._destroying)
         {
-            this.systems.events.off(SceneEvents.BOOT, this.boot, this);
-            this.systems.events.off(SceneEvents.START, this.start, this);
-            this.systems.events.off(SceneEvents.DESTROY, this.destroy, this);
+            return;
         }
 
-        this.scene = null;
-        this.systems = null;
+        s._destroying = true;
+
+        var ev = s.systems && s.systems.events;
+        var g = slimUnsupported.createGuard();
+
+        try
+        {
+            g.run(s.shutdown, s);
+            g.off(ev, [
+                SceneEvents.BOOT, s.boot,
+                SceneEvents.START, s.start,
+                SceneEvents.DESTROY, s.destroy
+            ], s);
+        }
+        finally
+        {
+            s._destroyed = true;
+            s._destroying = false;
+            s.scene = s.systems = null;
+        }
+
+        g.rethrow();
     },
 
     length: {
-        get: function () { return 0; }
+        get () { return 0; }
     }
 
 });

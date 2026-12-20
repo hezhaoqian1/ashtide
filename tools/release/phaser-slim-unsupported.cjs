@@ -25,19 +25,9 @@ function makePruned (qualifiedName)
     };
 }
 
-function normalizeNames (names)
+function forEachPruned (prefix, names, cb)
 {
-    if (typeof names === 'string')
-    {
-        return names.split(/\s+/);
-    }
-
-    return Array.isArray(names) ? names : [];
-}
-
-function attachPruned (target, prefix, names)
-{
-    var list = normalizeNames(names);
+    var list = typeof names === 'string' ? names.split(/\s+/) : (Array.isArray(names) ? names : []);
 
     for (var i = 0; i < list.length; i++)
     {
@@ -46,35 +36,34 @@ function attachPruned (target, prefix, names)
 
         if (name)
         {
-            target[name] = makePruned(prefix ? prefix + '.' + name : name);
+            cb(name, makePruned(prefix ? prefix + '.' + name : name));
         }
     }
+}
+
+function attachPruned (target, prefix, names)
+{
+    forEachPruned(prefix, names, function (name, fn)
+    {
+        target[name] = fn;
+    });
 
     return target;
 }
 
 function attachPrunedAccessors (target, prefix, names, enumerable)
 {
-    var list = normalizeNames(names);
     var isEnumerable = (enumerable !== false);
 
-    for (var i = 0; i < list.length; i++)
+    forEachPruned(prefix, names, function (name, fn)
     {
-        var raw = list[i];
-        var name = typeof raw === 'string' ? raw.trim() : '';
-
-        if (name)
-        {
-            var fn = makePruned(prefix ? prefix + '.' + name : name);
-
-            Object.defineProperty(target, name, {
-                configurable: true,
-                enumerable: isEnumerable,
-                get: fn,
-                set: fn
-            });
-        }
-    }
+        Object.defineProperty(target, name, {
+            configurable: true,
+            enumerable: isEnumerable,
+            get: fn,
+            set: fn
+        });
+    });
 
     return target;
 }
@@ -93,7 +82,7 @@ function createGuard ()
         }
     }
 
-    function run (fn, ctx, a, b, c)
+    function run (fn, ctx, ...args)
     {
         if (typeof fn !== 'function')
         {
@@ -102,12 +91,7 @@ function createGuard ()
 
         try
         {
-            var n = arguments.length;
-
-            if (n <= 2) { fn.call(ctx); }
-            else if (n === 3) { fn.call(ctx, a); }
-            else if (n === 4) { fn.call(ctx, a, b); }
-            else { fn.call(ctx, a, b, c); }
+            fn.apply(ctx, args);
         }
         catch (err)
         {
@@ -136,10 +120,10 @@ function createGuard ()
     }
 
     return {
-        capture: capture,
-        run: run,
-        off: off,
-        rethrow: function ()
+        capture,
+        run,
+        off,
+        rethrow ()
         {
             if (hasErr)
             {
@@ -150,9 +134,9 @@ function createGuard ()
 }
 
 module.exports = {
-    unsupported: unsupported,
-    makePruned: makePruned,
-    attachPruned: attachPruned,
-    attachPrunedAccessors: attachPrunedAccessors,
-    createGuard: createGuard
+    unsupported,
+    makePruned,
+    attachPruned,
+    attachPrunedAccessors,
+    createGuard
 };
