@@ -27,8 +27,11 @@ module.exports = Object.assign({}, Crop, {
         return this.setFrame(frame);
     },
 
-    setFrame (frame, updateSize = true, updateOrigin = true)
+    setFrame (frame, updateSize, updateOrigin)
     {
+        if (updateSize === undefined) updateSize = true;
+        if (updateOrigin === undefined) updateOrigin = true;
+
         var f;
 
         if (frame instanceof Frame)

@@ -154,9 +154,7 @@ function Game (config)
     s._c = onDOMReady(s.boot.bind(s));
 }
 
-Game.prototype = {
-
-    constructor: Game,
+Object.assign(Game.prototype, {
 
     boot ()
     {
@@ -164,7 +162,11 @@ Game.prototype = {
         if (s.isBooted || halt(s)) return;
         if (!PluginCache.hasCore('EventEmitter')) return console.warn('Aborting. Core Plugins missing.');
 
+        var c = s._c;
         s._c = null;
+        if (c) c();
+        if (halt(s)) return;
+
         s.isBooted = true;
 
         var c = s.config;
@@ -280,12 +282,12 @@ Game.prototype = {
         return this.loop?.now ?? 0;
     },
 
-    destroy (removeCanvas, noReturn = false)
+    destroy (removeCanvas, noReturn)
     {
         if (this._d) return;
         this.pendingDestroy = true;
         this.removeCanvas = removeCanvas;
-        this.noReturn = noReturn;
+        this.noReturn = noReturn === undefined ? false : noReturn;
     },
 
     runDestroy ()
@@ -341,6 +343,6 @@ Game.prototype = {
         g.rethrow();
     }
 
-};
+});
 
 module.exports = Game;

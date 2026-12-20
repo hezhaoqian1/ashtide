@@ -1477,23 +1477,36 @@ describe('M5-34 #38 fuel_air_blast large-cluster (hitCount >= 4) thermobaric ove
         h.engine.dispose();
       }
 
-      // Equal hitCount=5: non-finite / non-positive radiusPx (-1 rank) loses to valid radiusPx=60
+      // Equal hitCount=5: non-finite (-1) and non-positive (0) radiusPx both lose to valid positive radiusPx=60 in BOTH orders
       for (const badRadius of [Number.NaN, Number.POSITIVE_INFINITY, 0, -25] as const) {
-        const h = createUnlockedHarness({ seed: 0x534509 });
-        h.engine.consumeSimEvents([
-          makeFuelAirEvent({ x: 110, radiusPx: badRadius, hitCount: 5 }),
-          makeFuelAirEvent({ x: 420, radiusPx: 60, hitCount: 5 }),
-        ]);
-        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
-        expect(snap.oscs.length).toBe(3);
         const direct = captureIsolated((e) => {
           e.setNextVoicePanFromX(420);
           return e.playFuelAirBlast(60, 5);
         }, 0x534509);
-        expect(await sha256Json(snap), `badRadius=${String(badRadius)}`).toBe(
-          await sha256Json(direct.snap),
-        );
-        h.engine.dispose();
+        const expectedSha = await sha256Json(direct.snap);
+        for (const [ord, batch] of [
+          [
+            'bad-first',
+            [
+              makeFuelAirEvent({ x: 110, radiusPx: badRadius, hitCount: 5 }),
+              makeFuelAirEvent({ x: 420, radiusPx: 60, hitCount: 5 }),
+            ],
+          ],
+          [
+            'good-first',
+            [
+              makeFuelAirEvent({ x: 420, radiusPx: 60, hitCount: 5 }),
+              makeFuelAirEvent({ x: 110, radiusPx: badRadius, hitCount: 5 }),
+            ],
+          ],
+        ] as const) {
+          const h = createUnlockedHarness({ seed: 0x534509 });
+          h.engine.consumeSimEvents(batch);
+          const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+          expect(snap.oscs.length).toBe(3);
+          expect(await sha256Json(snap), `badRadius=${String(badRadius)} (${ord})`).toBe(expectedSha);
+          h.engine.dispose();
+        }
       }
     });
 
@@ -1671,6 +1684,56 @@ describe('M5-34 #38 fuel_air_blast large-cluster (hitCount >= 4) thermobaric ove
         internal.fabHits = 6;
         h.engine.dispose();
         expect(internal.fabHits).toBe(0);
+      }
+
+      // (viii) [Audit R60 #5 P2] Throwing spy inside consumeSimEvents clears fabHits in finally
+      {
+        const h = createUnlockedHarness({ seed: 0x534590 });
+        const spy = vi.spyOn(h.engine, 'playFuelAirBlast').mockImplementation(() => {
+          throw new Error('simulated fuel-air spy error');
+        });
+        expect(() =>
+          h.engine.consumeSimEvents([makeFuelAirEvent({ radiusPx: 165, hitCount: 7 })]),
+        ).toThrow('simulated fuel-air spy error');
+        spy.mockRestore();
+        expect((h.engine as unknown as { fabHits: number }).fabHits).toBe(0);
+        expect(h.engine.playFuelAirBlast(125)).toBe(true);
+        expect(await sha256Json(sliceVoiceSnapshot(h.ctx, true, 0, 0, 0))).toBe(expectedBaselineSha);
+        h.engine.dispose();
+      }
+
+      // (ix) Direct 2-arg override (hitCount=0) overrides & clears pre-seeded fabHits
+      {
+        const h = createUnlockedHarness({ seed: 0x534590 });
+        const internal = h.engine as unknown as { fabHits: number };
+        internal.fabHits = 7;
+        expect(h.engine.playFuelAirBlast(125, 0)).toBe(true);
+        expect(internal.fabHits).toBe(0);
+        expect(await sha256Json(sliceVoiceSnapshot(h.ctx, true, 0, 0, 0))).toBe(expectedBaselineSha);
+        h.engine.dispose();
+      }
+
+      // (x) Direct muted / throttled / locked playFuelAirBlast clears pre-seeded fabHits before early return
+      {
+        const h = createUnlockedHarness({ seed: 0x534527 });
+        const internal = h.engine as unknown as { fabHits: number };
+        h.engine.setMuted(true);
+        internal.fabHits = 7;
+        expect(h.engine.playFuelAirBlast(125)).toBe(false);
+        expect(internal.fabHits).toBe(0);
+        h.engine.setMuted(false);
+        expect(h.engine.playFuelAirBlast(125)).toBe(true);
+        internal.fabHits = 7;
+        expect(h.engine.playFuelAirBlast(125)).toBe(false);
+        expect(internal.fabHits).toBe(0);
+        h.engine.dispose();
+
+        const lockedCtx = new MockAudioContext(44100);
+        const lockedEng = new ProceduralSoundEngine({ contextFactory: () => lockedCtx, seed: 0x534528 });
+        (lockedEng as unknown as { fabHits: number }).fabHits = 7;
+        expect(lockedEng.playFuelAirBlast(125)).toBe(false);
+        expect((lockedEng as unknown as { fabHits: number }).fabHits).toBe(0);
+        lockedEng.dispose();
       }
     });
   });

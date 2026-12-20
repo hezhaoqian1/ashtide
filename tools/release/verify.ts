@@ -1,4 +1,5 @@
 /// <reference path="./node-env.d.ts" />
+import { Buffer } from 'node:buffer';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -797,13 +798,9 @@ export async function startStaticReleaseServer(
           null,
           ext,
         );
-        let match = decompressed.buffer.byteLength === sourceBytes.byteLength;
-        for (let i = 0; match && i < sourceBytes.byteLength; i += 1) {
-          if (decompressed.buffer[i] !== sourceBytes[i]) {
-            match = false;
-          }
-        }
-        valid = match;
+        valid =
+          decompressed.buffer.byteLength === sourceBytes.byteLength &&
+          Buffer.compare(decompressed.buffer, sourceBytes) === 0;
         cacheVerdict = true;
         if (valid && cachedAsset === undefined) {
           loadedBytes = bytes;

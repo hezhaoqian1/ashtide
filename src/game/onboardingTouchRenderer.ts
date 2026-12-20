@@ -165,7 +165,8 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
     drawRectBorder(g, banner.x, banner.y, banner.w, banner.h, 1.5, borderColor, borderAlpha);
 
     // Left step-tag / confirmation badge pill inside banner left edge (34x20)
-    g.fillStyle(showingConfirm ? c.confirmBadgeFill : c.stepBadgeFill, clamp01(0.96 * bannerOpacity));
+    const badgeOpacity = clamp(Math.sqrt(bannerOpacity) * 1.12, bannerOpacity, 1);
+    g.fillStyle(showingConfirm ? c.confirmBadgeFill : c.stepBadgeFill, clamp01(0.96 * badgeOpacity));
     g.fillRect(badge.x, badge.y, badge.w, badge.h);
   }
 
