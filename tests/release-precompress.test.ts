@@ -336,6 +336,135 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       expect(res.ok).toBe(false);
       expect(res.error).toMatch(/Invalid expectedSourceBytes/i);
     }
+
+    // [Audit R175-2 P1] Reject trailing garbage on .br/.gz sidecars and empty/truncated streams while preserving valid empty payloads
+    const emptySha256 = createHash('sha256').update(new Uint8Array(0)).digest('hex');
+    const brWithJunk = new Uint8Array(brSidecar.data.byteLength + 4);
+    brWithJunk.set(brSidecar.data, 0);
+    brWithJunk.set([0xde, 0xad, 0xbe, 0xef], brSidecar.data.byteLength);
+    const brJunkRes = verifyPrecompressedSidecarPayload({
+      encoding: 'br',
+      compressed: brWithJunk,
+      expectedSourceSha256: expectedHash,
+      expectedSourceBytes: bigJs.byteLength,
+    });
+    expect(brJunkRes.ok).toBe(false);
+    expect(brJunkRes.error).toMatch(/trailing|unconsumed/i);
+
+    const brWithOneByte = new Uint8Array(brSidecar.data.byteLength + 1);
+    brWithOneByte.set(brSidecar.data, 0);
+    brWithOneByte[brSidecar.data.byteLength] = 0x00;
+    expect(
+      verifyPrecompressedSidecarPayload({
+        encoding: 'br',
+        compressed: brWithOneByte,
+        expectedSourceSha256: expectedHash,
+        expectedSourceBytes: bigJs.byteLength,
+      }).ok,
+    ).toBe(false);
+
+    const gzWithTrailingZero = new Uint8Array(gzSidecar.data.byteLength + 1);
+    gzWithTrailingZero.set(gzSidecar.data, 0);
+    gzWithTrailingZero[gzSidecar.data.byteLength] = 0x00;
+    const gzZeroRes = verifyPrecompressedSidecarPayload({
+      encoding: 'gzip',
+      compressed: gzWithTrailingZero,
+      expectedSourceSha256: expectedHash,
+      expectedSourceBytes: bigJs.byteLength,
+    });
+    expect(gzZeroRes.ok).toBe(false);
+    expect(gzZeroRes.error).toMatch(/trailing|unconsumed/i);
+
+    const emptyBrRes = verifyPrecompressedSidecarPayload({
+      encoding: 'br',
+      compressed: new Uint8Array(0),
+      expectedSourceSha256: emptySha256,
+      expectedSourceBytes: 0,
+    });
+    expect(emptyBrRes.ok).toBe(false);
+    expect(emptyBrRes.error).toMatch(/empty|invalid/i);
+
+    const emptyGzRes = verifyPrecompressedSidecarPayload({
+      encoding: 'gzip',
+      compressed: new Uint8Array(0),
+      expectedSourceSha256: emptySha256,
+      expectedSourceBytes: 0,
+    });
+    expect(emptyGzRes.ok).toBe(false);
+    expect(emptyGzRes.error).toMatch(/empty|short|invalid/i);
+
+    const shortGzRes = verifyPrecompressedSidecarPayload({
+      encoding: 'gzip',
+      compressed: new Uint8Array(19),
+      expectedSourceSha256: emptySha256,
+      expectedSourceBytes: 0,
+    });
+    expect(shortGzRes.ok).toBe(false);
+    expect(shortGzRes.error).toMatch(/too short|20 B/i);
+
+    // Truncated Brotli (1-byte 0x00 and full stream minus last byte), lone trailing 0x1f on gzip, and multi-member gzip + trailing byte MUST all reject
+    expect(
+      verifyPrecompressedSidecarPayload({
+        encoding: 'br',
+        compressed: new Uint8Array([0x00]),
+        expectedSourceSha256: emptySha256,
+        expectedSourceBytes: 0,
+      }).ok,
+    ).toBe(false);
+    expect(
+      verifyPrecompressedSidecarPayload({
+        encoding: 'br',
+        compressed: brSidecar.data.subarray(0, brSidecar.data.byteLength - 1),
+        expectedSourceSha256: expectedHash,
+        expectedSourceBytes: bigJs.byteLength,
+      }).ok,
+    ).toBe(false);
+    const gzWithTrailing1f = new Uint8Array(gzSidecar.data.byteLength + 1);
+    gzWithTrailing1f.set(gzSidecar.data, 0);
+    gzWithTrailing1f[gzSidecar.data.byteLength] = 0x1f;
+    expect(
+      verifyPrecompressedSidecarPayload({
+        encoding: 'gzip',
+        compressed: gzWithTrailing1f,
+        expectedSourceSha256: expectedHash,
+        expectedSourceBytes: bigJs.byteLength,
+      }).ok,
+    ).toBe(false);
+    const validEmptyGzForMulti = compressDeterministicGzip(new Uint8Array(0));
+    const gzMultiWithTrailingZero = new Uint8Array(
+      gzSidecar.data.byteLength + validEmptyGzForMulti.byteLength + 1,
+    );
+    gzMultiWithTrailingZero.set(gzSidecar.data, 0);
+    gzMultiWithTrailingZero.set(validEmptyGzForMulti, gzSidecar.data.byteLength);
+    gzMultiWithTrailingZero[gzMultiWithTrailingZero.byteLength - 1] = 0x00;
+    const gzMultiJunkRes = verifyPrecompressedSidecarPayload({
+      encoding: 'gzip',
+      compressed: gzMultiWithTrailingZero,
+      expectedSourceSha256: expectedHash,
+      expectedSourceBytes: bigJs.byteLength,
+    });
+    expect(gzMultiJunkRes.ok).toBe(false);
+    expect(gzMultiJunkRes.error).toMatch(/trailing|unconsumed/i);
+
+    // Valid compressed empty payloads (1-byte RFC 7932 Brotli & 20-byte RFC 1952 GZIP) MUST still verify ok
+    const validEmptyBr = compressDeterministicBrotli(new Uint8Array(0), 'assets/empty.js');
+    expect(
+      verifyPrecompressedSidecarPayload({
+        encoding: 'br',
+        compressed: validEmptyBr,
+        expectedSourceSha256: emptySha256,
+        expectedSourceBytes: 0,
+      }).ok,
+    ).toBe(true);
+    const validEmptyGz = compressDeterministicGzip(new Uint8Array(0));
+    expect(
+      verifyPrecompressedSidecarPayload({
+        encoding: 'gzip',
+        compressed: validEmptyGz,
+        expectedSourceSha256: emptySha256,
+        expectedSourceBytes: 0,
+      }).ok,
+    ).toBe(true);
   });
 
   it('negotiates RFC 9110 Accept-Encoding for br and gzip with strict qvalues and precedence', () => {

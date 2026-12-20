@@ -406,16 +406,40 @@ export function verifyPrecompressedSidecarPayload(params: {
     return { ok: false, error: `Invalid maxOutputLength: ${String(maxOutputLength)}` };
   }
 
+  if (params.compressed.byteLength === 0) {
+    return {
+      ok: false,
+      error: `Invalid ${params.encoding} sidecar: compressed payload is empty`,
+    };
+  }
+  if (params.encoding === 'gzip' && params.compressed.byteLength < 20) {
+    return {
+      ok: false,
+      error: `Invalid gzip sidecar: compressed payload too short (${params.compressed.byteLength} B < 20 B minimum)`,
+    };
+  }
+
   let decompressed: Uint8Array;
+  let bytesConsumed: number;
   try {
-    decompressed =
+    const result =
       params.encoding === 'br'
-        ? brotliDecompressSync(params.compressed, { maxOutputLength })
-        : gunzipSync(params.compressed, { maxOutputLength });
+        ? brotliDecompressSync(params.compressed, { maxOutputLength, info: true })
+        : gunzipSync(params.compressed, { maxOutputLength, info: true });
+    decompressed = result.buffer;
+    bytesConsumed = result.engine.bytesWritten;
   } catch (err) {
     return {
       ok: false,
       error: `Failed to decompress ${params.encoding} sidecar: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (bytesConsumed !== params.compressed.byteLength) {
+    return {
+      ok: false,
+      decompressedBytes: decompressed.byteLength,
+      error: `Invalid ${params.encoding} sidecar: trailing unconsumed bytes (${params.compressed.byteLength - bytesConsumed} B trailing; consumed ${bytesConsumed}/${params.compressed.byteLength} B)`,
     };
   }
 
