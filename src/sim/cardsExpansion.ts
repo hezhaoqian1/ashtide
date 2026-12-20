@@ -11828,29 +11828,48 @@ function handleStormPylonSurgeOnKill(
     0,
     1_000,
   );
-  if (
-    heatVent > 0 &&
-    !state.turret.overheated &&
-    !isExpansionCoolingRefundBlocked(state, heatVent, preKillHeat)
-  ) {
-    const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
-    if (curHeat > 0) {
-      state.turret.heat = Math.max(0, round4(curHeat - heatVent));
-      const maxHeat = sanitizeFinite(
-        state.turret.spec.maxHeat,
-        DEFAULT_TURRET_SPEC.maxHeat,
-        0,
-        1_000_000,
-      );
-      const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1), 0, 1);
-      const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
-      const suppressRedline =
-        em.hasFurnaceOverpressure === true &&
-        (state.turret.throttleTier === 3 ||
-          (em.furnaceOverpressureArmed === true && (em.furnaceStacks ?? 0) > 0));
-      state.turret.inRedlineZone =
-        !suppressRedline &&
-        isInRedlineZone(state.turret.heat, maxHeat, state.turret.overheated, rMin, rMax);
+  if (heatVent > 0 && !state.turret.overheated) {
+    const killVentRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
+    const sharesKillHeatBudget = killVentRefund > 0;
+    const maxKillRefundPerSec = sharesKillHeatBudget
+      ? sanitizeFinite(state.cardMods.killHeatRefundMaxPerSec, 0, 0, 1_000_000)
+      : 0;
+    const availKillBudget =
+      sharesKillHeatBudget && maxKillRefundPerSec > 0
+        ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxKillRefundPerSec)
+        : 0;
+    const effectiveHeatVent = sharesKillHeatBudget
+      ? availKillBudget > 1e-9
+        ? Math.min(heatVent, availKillBudget)
+        : 0
+      : heatVent;
+    if (
+      effectiveHeatVent > 1e-9 &&
+      !isExpansionCoolingRefundBlocked(state, effectiveHeatVent, preKillHeat)
+    ) {
+      const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+      if (curHeat > 0) {
+        const vented = Math.min(curHeat, effectiveHeatVent);
+        state.turret.heat = Math.max(0, round4(curHeat - vented));
+        if (sharesKillHeatBudget && maxKillRefundPerSec > 0 && vented > 0) {
+          state.cardMods.killHeatRefundBudget = Math.max(0, availKillBudget - vented);
+        }
+        const maxHeat = sanitizeFinite(
+          state.turret.spec.maxHeat,
+          DEFAULT_TURRET_SPEC.maxHeat,
+          0,
+          1_000_000,
+        );
+        const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1), 0, 1);
+        const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
+        const suppressRedline =
+          em.hasFurnaceOverpressure === true &&
+          (state.turret.throttleTier === 3 ||
+            (em.furnaceOverpressureArmed === true && (em.furnaceStacks ?? 0) > 0));
+        state.turret.inRedlineZone =
+          !suppressRedline &&
+          isInRedlineZone(state.turret.heat, maxHeat, state.turret.overheated, rMin, rMax);
+      }
     }
   }
 
