@@ -6911,7 +6911,6 @@ export function onMainHitAsherExpansion(
         volleyId,
         events,
         sourceProjectile,
-        piercedBeforeHit,
       );
     }
   }
@@ -12535,7 +12534,7 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
   // (strictly < passKey so V_k's center pellet skips V_k's own pending outer entry and compares to V_{k-1}).
   const pending = em.filamentPendingVolleys;
   let pendingRefIdx = -1;
-  let bestEntryId = 0;
+  let bestEntryId = lastVolleyId;
   if (Array.isArray(pending) && pending.length > 0) {
     normalizeTwinBeamPendingVolleys(pending);
     for (let i = 0; i + TWIN_BEAM_PENDING_STRIDE <= pending.length; i += TWIN_BEAM_PENDING_STRIDE) {
@@ -12629,19 +12628,16 @@ function clearTwinBeamPendingVolley(em: ExpansionCardModifiers): void {
 
 function computeProjectileTier(
   proj: Projectile | undefined,
-  piercedBeforeHit: number,
 ): number {
   let tier = 0;
   if (proj?.hasWallBounced === true || (proj?.bouncedCount ?? 0) > 0) {
     tier += 1;
   }
   if (
-    piercedBeforeHit > 0 ||
-    (proj?.piercedCount ?? 0) > 0 ||
-    (proj?.delivery === 'returning_blade' &&
-      (proj.bladePhase === 'hover' ||
-        proj.bladePhase === 'return' ||
-        proj.pierceLeft < 0))
+    proj?.delivery === 'returning_blade' &&
+    (proj.bladePhase === 'hover' ||
+      proj.bladePhase === 'return' ||
+      proj.pierceLeft < 0)
   ) {
     tier += 2;
   }
@@ -12654,7 +12650,6 @@ function computeTargetAngleAnchorRank(
   hitX: number,
   hitY: number,
   volleyAimAngle: number,
-  piercedBeforeHit: number,
 ): number {
   const originX = sanitizeFinite(state.turret.x, TURRET_X, -100_000, 100_000);
   const originY = sanitizeFinite(state.turret.y, TURRET_Y, -100_000, 100_000);
@@ -12682,7 +12677,7 @@ function computeTargetAngleAnchorRank(
     absTargetAngle <= 1e-4
       ? 0
       : 2 * Math.round(absTargetAngle * 10_000) + (signedCross > 1e-6 ? 1 : 0);
-  const tier = computeProjectileTier(proj, piercedBeforeHit);
+  const tier = computeProjectileTier(proj);
   return tier * TWIN_BEAM_TIER_STRIDE + baseRank;
 }
 
@@ -12703,17 +12698,24 @@ function hasBetterInFlightVolleyPellet(
   for (let i = 0; i < projectiles.length; i += 1) {
     const q = projectiles[i]!;
     if (
-      q === excludeProjectile ||
-      (excludeProjId !== undefined && q.id === excludeProjId) ||
       q.consumed === true ||
       q.volleyId !== volleyId ||
       q.isRicochetShot === true ||
       q.bouncedCount > 0 ||
-      q.isDeployableShot === true
+      q.isDeployableShot === true ||
+      (q.delivery === 'returning_blade' &&
+        q.bladePhase === 'return' &&
+        q.pierceLeft < 0)
     ) {
       continue;
     }
-    const qTier = computeProjectileTier(q, 0);
+    const isExcludedSelf =
+      q === excludeProjectile ||
+      (excludeProjId !== undefined && q.id === excludeProjId);
+    if (isExcludedSelf && !(q.pierceLeft > 0 && currentBaseRank > 2)) {
+      continue;
+    }
+    const qTier = computeProjectileTier(q);
     if (qTier < currentTier || (qTier === currentTier && currentBaseRank > 2)) {
       return true;
     }
@@ -12995,10 +12997,15 @@ function drainReadyTwinBeamPendingVolleys(
     pending.length = 0;
     return;
   }
+  const rawLastId = em.filamentLastVolleyId;
+  let committedLastId =
+    rawLastId !== undefined && Number.isFinite(rawLastId) && rawLastId > 0
+      ? Math.trunc(rawLastId)
+      : 0;
   let drainedEnd = 0;
   while (drainedEnd < alignedEnd) {
     const headVolleyId = Math.trunc(sanitizeFinite(pending[drainedEnd], 0, 0, 1_000_000_000));
-    if (headVolleyId <= 0) {
+    if (headVolleyId <= 0 || headVolleyId <= committedLastId) {
       drainedEnd += TWIN_BEAM_PENDING_STRIDE;
       continue;
     }
@@ -13017,6 +13024,7 @@ function drainReadyTwinBeamPendingVolleys(
       sanitizeFinite(pending[drainedEnd + 3], state.tick, 0, 1_000_000_000),
     );
     commitTwinBeamFilamentHit(state, em, headX, headY, headVolleyId, headTick, events);
+    committedLastId = headVolleyId;
     drainedEnd += TWIN_BEAM_PENDING_STRIDE;
   }
   if (drainedEnd > 0) {
@@ -13025,6 +13033,9 @@ function drainReadyTwinBeamPendingVolleys(
       pending[i] = pending[drainedEnd + i]!;
     }
     pending.length = remaining;
+  }
+  while (pending.length > MAX_TWIN_BEAM_PENDING_LEN) {
+    forceFlushOldestTwinBeamPendingVolley(state, em, events);
   }
 }
 
@@ -13055,7 +13066,6 @@ function handleTwinBeamFilamentHit(
   volleyId: number,
   events: SimEvent[],
   sourceProjectile?: Projectile,
-  piercedBeforeHit = 0,
 ): void {
   if (!Number.isFinite(hitX) || !Number.isFinite(hitY)) {
     return;
@@ -13096,7 +13106,6 @@ function handleTwinBeamFilamentHit(
         hitX,
         hitY,
         volleyAimAngle,
-        piercedBeforeHit,
       )
     : 0;
 
@@ -13115,7 +13124,7 @@ function handleTwinBeamFilamentHit(
   }
 
   // Queue is non-empty: keep V_k pending without force-flushing when V_{k+1} arrives;
-  // only force-flush oldest head if queue reaches MAX_TWIN_BEAM_PENDING_VOLLEYS.
+  // enforce MAX_TWIN_BEAM_PENDING_LEN unconditionally to bound even hostilely mutated queues.
   let alreadyQueued = false;
   for (let i = 0; i + TWIN_BEAM_PENDING_STRIDE <= pending.length; i += TWIN_BEAM_PENDING_STRIDE) {
     if (pending[i] === passKey) {
@@ -13123,9 +13132,12 @@ function handleTwinBeamFilamentHit(
       break;
     }
   }
-  if (!alreadyQueued && pending.length >= MAX_TWIN_BEAM_PENDING_LEN) {
+  const maxLenBeforeUpsert = alreadyQueued
+    ? MAX_TWIN_BEAM_PENDING_LEN
+    : MAX_TWIN_BEAM_PENDING_LEN - TWIN_BEAM_PENDING_STRIDE;
+  if (pending.length > maxLenBeforeUpsert) {
     drainReadyTwinBeamPendingVolleys(state, em, events, sourceProjectile);
-    while (pending.length >= MAX_TWIN_BEAM_PENDING_LEN) {
+    while (pending.length > maxLenBeforeUpsert) {
       forceFlushOldestTwinBeamPendingVolley(state, em, events);
     }
     const postRawLastId = em.filamentLastVolleyId;
@@ -13140,6 +13152,9 @@ function handleTwinBeamFilamentHit(
 
   upsertTwinBeamPendingVolley(em, passKey, hitX, hitY, state.tick, anchorRank);
   drainReadyTwinBeamPendingVolleys(state, em, events, sourceProjectile);
+  while (pending.length > MAX_TWIN_BEAM_PENDING_LEN) {
+    forceFlushOldestTwinBeamPendingVolley(state, em, events);
+  }
 }
 
 function pointToSegmentDistSq(

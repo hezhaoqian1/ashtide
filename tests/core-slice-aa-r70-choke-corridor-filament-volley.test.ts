@@ -1947,4 +1947,533 @@ describe('Core Slice AA: R70-1 (#18 choke corridor flank compression) & R70-4 (#
     expect(emU.filamentPendingVolleys[5], 'repaired pending queue must have volley 5 second').toBe(5);
     expect(emU.filamentPendingVolleys[1], 'better-ranked hit on volley 1 must replace older entry').toBeCloseTo(230, 1);
   });
+
+  const runLinearPierceSymmetricPair = (config: {
+    readonly turretId: 'ridgebreaker' | 'ashlance' | 'mawbore';
+    readonly withTrifurcate: boolean;
+    readonly aimAngle: number;
+    readonly dist: number;
+    readonly dx: number;
+    readonly radius: number;
+    readonly targetVolleys: number;
+    readonly seed: number;
+  }): {
+    readonly filaments: number;
+    readonly leftHits: ReadonlyArray<{ readonly volley: number; readonly damage: number }>;
+    readonly rightHits: ReadonlyArray<{ readonly volley: number; readonly damage: number }>;
+    readonly lastVolleyId: number;
+    readonly lastPenalized: boolean;
+    readonly lastHitX: number;
+    readonly lastHitY: number;
+    readonly expectedLeftX: number;
+    readonly expectedLeftY: number;
+    readonly hash: string;
+  } => {
+    const state = createSimState(config.seed, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID[config.turretId]),
+      enableUpgrades: false,
+      tideProvider: makeDormantTideProvider(),
+    });
+    state.tide = 5;
+    if (config.withTrifurcate) {
+      expect(applyUpgradeCard(state, 'ballistics-trifurcate-prism', FULL_CARD_POOL)).toBe(true);
+    }
+    expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+    state.turret.spec = {
+      ...state.turret.spec,
+      damage: 100,
+      critChance: 0,
+      knockback: 0,
+      heatPerShot: 0,
+      optimalRangeMax: 2000,
+      farRangeDamageMult: 1,
+    };
+
+    const fx = Math.cos(config.aimAngle);
+    const fy = Math.sin(config.aimAngle);
+    // Unit vector to the right of aim ray: aimCos * ry - aimSin * rx = fx*fx + fy*fy = +1 > 0
+    const rx = -fy;
+    const ry = fx;
+    const cx = TURRET_X + fx * config.dist;
+    const cy = TURRET_Y + fy * config.dist;
+    const leftX = cx - rx * config.dx;
+    const leftY = cy - ry * config.dx;
+    const rightX = cx + rx * config.dx;
+    const rightY = cy + ry * config.dx;
+    const aimX = TURRET_X + fx * (config.dist + 200);
+    const aimY = TURRET_Y + fy * (config.dist + 200);
+
+    const leftMob = injectAsher(state, {
+      x: leftX,
+      y: leftY,
+      hp: 500_000,
+      maxHp: 500_000,
+      armor: 0,
+      speed: 0,
+      vy: 0,
+      radius: config.radius,
+    });
+    const rightMob = injectAsher(state, {
+      x: rightX,
+      y: rightY,
+      hp: 500_000,
+      maxHp: 500_000,
+      armor: 0,
+      speed: 0,
+      vy: 0,
+      radius: config.radius,
+    });
+
+    let firedVolleys = 0;
+    let filaments = 0;
+    const leftHits: Array<{ readonly volley: number; readonly damage: number }> = [];
+    const rightHits: Array<{ readonly volley: number; readonly damage: number }> = [];
+
+    for (let t = 0; t < 3600; t += 1) {
+      const shouldFire = firedVolleys < config.targetVolleys && state.turret.fireCooldown <= 0;
+      const shotsBefore = state.turret.shotsFired;
+      const evs = stepSim(state, {
+        holdFire: shouldFire,
+        aimX,
+        aimY,
+        throttleTier: 1,
+      });
+      if (state.turret.shotsFired > shotsBefore) {
+        firedVolleys += 1;
+      }
+      for (const e of evs) {
+        if (e.type === 'filament_spawn') {
+          filaments += 1;
+        }
+        if (e.type === 'hit') {
+          if (e.targetId === leftMob.id) {
+            leftHits.push({ volley: state.turret.shotsFired, damage: e.damage });
+          } else if (e.targetId === rightMob.id) {
+            rightHits.push({ volley: state.turret.shotsFired, damage: e.damage });
+          }
+        }
+      }
+      if (
+        firedVolleys >= config.targetVolleys &&
+        state.projectiles.length === 0 &&
+        (state.expansionMods?.filamentLastVolleyId ?? 0) >= config.targetVolleys
+      ) {
+        break;
+      }
+    }
+
+    return {
+      filaments,
+      leftHits,
+      rightHits,
+      lastVolleyId: state.expansionMods?.filamentLastVolleyId ?? 0,
+      lastPenalized: state.expansionMods?.filamentLastVolleyPenalized === true,
+      lastHitX: state.expansionMods?.filamentLastHitX ?? 0,
+      lastHitY: state.expansionMods?.filamentLastHitY ?? 0,
+      expectedLeftX: leftX,
+      expectedLeftY: leftY,
+      hash: hashSimState(state),
+    };
+  };
+
+  it('[R70-4][R5 P1-1a] linear forward pierce preserves target-angle rank on ridgebreaker+#01 (y=600 dx=16..20)', () => {
+    const verticalAim = -Math.PI / 2;
+    for (const dx of [16, 17, 18, 19, 20] as const) {
+      const res = runLinearPierceSymmetricPair({
+        turretId: 'ridgebreaker',
+        withTrifurcate: true,
+        aimAngle: verticalAim,
+        dist: TURRET_Y - 600,
+        dx,
+        radius: 20,
+        targetVolleys: 16,
+        seed: 70800 + dx,
+      });
+      expect(res.lastVolleyId, `ridgebreaker+#01 y=600 dx=${dx} must commit all 16 volleys`).toBe(16);
+      expect(res.leftHits.length, `ridgebreaker+#01 y=600 dx=${dx} must hit L`).toBeGreaterThanOrEqual(16);
+      expect(res.rightHits.length, `ridgebreaker+#01 y=600 dx=${dx} must hit R`).toBeGreaterThanOrEqual(16);
+      expect(res.filaments, `ridgebreaker+#01 y=600 dx=${dx} must spawn 0 free filaments on R->L pierce`).toBe(0);
+      expect(res.lastPenalized, `ridgebreaker+#01 y=600 dx=${dx} must stay same-spot penalized`).toBe(true);
+      expect(res.lastHitX).toBeCloseTo(res.expectedLeftX, 1);
+      expect(res.lastHitY).toBeCloseTo(res.expectedLeftY, 1);
+    }
+  });
+
+  it('[R70-4][R5 P1-1b] linear forward pierce preserves target-angle rank on ashlance+#01 (y=660/600/540 dx=16..20)', () => {
+    const verticalAim = -Math.PI / 2;
+    for (const y of [660, 600, 540] as const) {
+      for (const dx of [16, 17, 18, 19, 20] as const) {
+        const res = runLinearPierceSymmetricPair({
+          turretId: 'ashlance',
+          withTrifurcate: true,
+          aimAngle: verticalAim,
+          dist: TURRET_Y - y,
+          dx,
+          radius: 24,
+          targetVolleys: 16,
+          seed: 70900 + y + dx,
+        });
+        expect(res.lastVolleyId, `ashlance+#01 y=${y} dx=${dx} must commit all 16 volleys`).toBe(16);
+        expect(res.leftHits.length, `ashlance+#01 y=${y} dx=${dx} must hit L`).toBeGreaterThanOrEqual(16);
+        expect(res.rightHits.length, `ashlance+#01 y=${y} dx=${dx} must hit R`).toBeGreaterThanOrEqual(16);
+        expect(res.filaments, `ashlance+#01 y=${y} dx=${dx} must spawn 0 free filaments on R->L pierce`).toBe(0);
+        expect(res.lastPenalized, `ashlance+#01 y=${y} dx=${dx} must stay same-spot penalized`).toBe(true);
+        expect(res.lastHitX).toBeCloseTo(res.expectedLeftX, 1);
+        expect(res.lastHitY).toBeCloseTo(res.expectedLeftY, 1);
+      }
+    }
+  });
+
+  it('[R70-4][R5 P1-1c] linear forward pierce preserves target-angle rank on mawbore (y=320 dx=16)', () => {
+    const verticalAim = -Math.PI / 2;
+    for (let s = 0; s < 5; s += 1) {
+      const mawRes = runLinearPierceSymmetricPair({
+        turretId: 'mawbore',
+        withTrifurcate: false,
+        aimAngle: verticalAim,
+        dist: TURRET_Y - 320,
+        dx: 16,
+        radius: 24,
+        targetVolleys: 16,
+        seed: 71016 + s,
+      });
+      expect(mawRes.lastVolleyId, `mawbore y=320 dx=16 seed=${71016 + s} must commit all 16 volleys`).toBe(16);
+      expect(mawRes.leftHits.length, `mawbore y=320 dx=16 seed=${71016 + s} must hit L`).toBeGreaterThanOrEqual(16);
+      expect(mawRes.rightHits.length, `mawbore y=320 dx=16 seed=${71016 + s} must hit R`).toBeGreaterThanOrEqual(16);
+      expect(mawRes.filaments, `mawbore y=320 dx=16 seed=${71016 + s} must spawn 0 free filaments on R->L pierce`).toBe(0);
+      expect(mawRes.lastPenalized, `mawbore y=320 dx=16 seed=${71016 + s} must stay same-spot penalized`).toBe(true);
+      expect(mawRes.lastHitX).toBeCloseTo(mawRes.expectedLeftX, 1);
+      expect(mawRes.lastHitY).toBeCloseTo(mawRes.expectedLeftY, 1);
+    }
+  });
+
+  it('[R70-4][R5 P1-1d] linear forward pierce preserves target-angle rank under diagonal aim (dist=260)', () => {
+    const verticalAim = -Math.PI / 2;
+    for (const cfg of [
+      { label: 'ridgebreaker+#01 diag +0.35', turretId: 'ridgebreaker' as const, aimAngle: verticalAim + 0.35, seed: 71101 },
+      { label: 'ridgebreaker+#01 diag -0.35', turretId: 'ridgebreaker' as const, aimAngle: verticalAim - 0.35, seed: 71102 },
+      { label: 'ashlance+#01 diag +0.35', turretId: 'ashlance' as const, aimAngle: verticalAim + 0.35, seed: 71103 },
+      { label: 'ashlance+#01 diag -0.35', turretId: 'ashlance' as const, aimAngle: verticalAim - 0.35, seed: 71104 },
+    ]) {
+      const diagA = runLinearPierceSymmetricPair({
+        turretId: cfg.turretId,
+        withTrifurcate: true,
+        aimAngle: cfg.aimAngle,
+        dist: 260,
+        dx: 18,
+        radius: 20,
+        targetVolleys: 16,
+        seed: cfg.seed,
+      });
+      const diagB = runLinearPierceSymmetricPair({
+        turretId: cfg.turretId,
+        withTrifurcate: true,
+        aimAngle: cfg.aimAngle,
+        dist: 260,
+        dx: 18,
+        radius: 20,
+        targetVolleys: 16,
+        seed: cfg.seed,
+      });
+      expect(diagA.hash, `${cfg.label} determinism`).toBe(diagB.hash);
+      expect(diagA.lastVolleyId, `${cfg.label} must commit all 16 volleys`).toBe(16);
+      expect(diagA.leftHits.length, `${cfg.label} must hit L`).toBeGreaterThanOrEqual(16);
+      expect(diagA.rightHits.length, `${cfg.label} must hit R`).toBeGreaterThanOrEqual(16);
+      expect(diagA.filaments, `${cfg.label} must spawn 0 free filaments on diagonal R->L pierce`).toBe(0);
+      expect(diagA.lastPenalized, `${cfg.label} must stay same-spot penalized`).toBe(true);
+      expect(diagA.lastHitX).toBeCloseTo(diagA.expectedLeftX, 1);
+      expect(diagA.lastHitY).toBeCloseTo(diagA.expectedLeftY, 1);
+    }
+  });
+
+  it('[R70-4][R5 P1-1] sole surviving piercing pellet defers R->L sweep to promote L and flushes R cleanly on despawn when no L exists ahead', () => {
+    // Part A: Sole surviving center pellet of volley 2 (outer pellets already gone) hits R first then pierces into L in the same tick.
+    const state = makeCorruptedQueueState(71201);
+    const em = state.expansionMods!;
+    em.filamentLastVolleyId = 1;
+    em.filamentLastHitX = TURRET_X - 18;
+    em.filamentLastHitY = 600;
+    em.filamentLastHitTick = state.tick;
+    em.filamentLastVolleyPenalized = false;
+
+    const leftMob = injectAsher(state, {
+      x: TURRET_X - 18,
+      y: 590,
+      hp: 50_000,
+      maxHp: 50_000,
+      armor: 0,
+      speed: 0,
+      vy: 0,
+      radius: 20,
+    });
+    const rightMob = injectAsher(state, {
+      x: TURRET_X + 18,
+      y: 600,
+      hp: 50_000,
+      maxHp: 50_000,
+      armor: 0,
+      speed: 0,
+      vy: 0,
+      radius: 20,
+    });
+    // Sole pellet in flight for volley 2, tilted slightly left from (275, 622) -> passes through R (288, 600) first, then pierces into L (252, 590)
+    const soleProj: Projectile = {
+      id: 9501,
+      weaponId: 'ashlance',
+      x: TURRET_X + 5,
+      y: 622,
+      prevX: TURRET_X + 5,
+      prevY: 622,
+      vx: -360,
+      vy: -1440,
+      radius: 6,
+      damage: 100,
+      baseDamage: 100,
+      isCrit: false,
+      inRedline: false,
+      inLaw3Hot: false,
+      pierceLeft: 3,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      armorShredBonus: 0,
+      hitIds: [],
+      lifeTicks: 1,
+      volleyId: 2,
+      volleyAimAngle: -Math.PI / 2,
+      originX: TURRET_X,
+      originY: TURRET_Y,
+      maxRange: 980,
+      traveledDist: 240,
+    };
+    state.projectiles.push(soleProj);
+
+    let filaments = 0;
+    let hitR = false;
+    let hitL = false;
+    for (let t = 0; t < 120; t += 1) {
+      const evs = stepSim(state, { holdFire: false, aimX: TURRET_X, aimY: 400, throttleTier: 1 });
+      for (const e of evs) {
+        if (e.type === 'filament_spawn') filaments += 1;
+        if (e.type === 'hit' && e.targetId === rightMob.id) hitR = true;
+        if (e.type === 'hit' && e.targetId === leftMob.id) hitL = true;
+      }
+      if (state.projectiles.length === 0 && (em.filamentPendingVolleys?.length ?? 0) === 0) {
+        break;
+      }
+    }
+    expect(hitR, 'sole piercing pellet must hit R first').toBe(true);
+    expect(hitL, 'sole piercing pellet must pierce into L').toBe(true);
+    expect(filaments, 'sole piercing pellet R->L sweep must promote L and spawn 0 filaments').toBe(0);
+    expect(em.filamentLastVolleyId).toBe(2);
+    expect(em.filamentLastHitX).toBeCloseTo(leftMob.x, 1);
+    expect(em.filamentLastHitY).toBeCloseTo(leftMob.y, 1);
+    expect(em.filamentPendingVolleys?.length ?? 0).toBe(0);
+
+    // Part B: Sole surviving piercing pellet hits R with NO L ahead -> must flush R cleanly upon despawn (zero starvation/deadlock)
+    const stateSoloR = makeCorruptedQueueState(71202);
+    const emSolo = stateSoloR.expansionMods!;
+    emSolo.filamentLastVolleyId = 1;
+    emSolo.filamentLastHitX = TURRET_X - 40;
+    emSolo.filamentLastHitY = 600;
+    emSolo.filamentLastHitTick = stateSoloR.tick;
+    emSolo.filamentLastVolleyPenalized = false;
+
+    const onlyR = injectAsher(stateSoloR, {
+      x: TURRET_X + 20,
+      y: 600,
+      hp: 50_000,
+      maxHp: 50_000,
+      armor: 0,
+      speed: 0,
+      vy: 0,
+      radius: 20,
+    });
+    stateSoloR.projectiles.push({
+      id: 9502,
+      weaponId: 'ashlance',
+      x: TURRET_X + 20,
+      y: 630,
+      prevX: TURRET_X + 20,
+      prevY: 630,
+      vx: 0,
+      vy: -1440,
+      radius: 6,
+      damage: 100,
+      baseDamage: 100,
+      isCrit: false,
+      inRedline: false,
+      inLaw3Hot: false,
+      pierceLeft: 3,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      armorShredBonus: 0,
+      hitIds: [],
+      lifeTicks: 1,
+      volleyId: 2,
+      volleyAimAngle: -Math.PI / 2,
+      originX: TURRET_X,
+      originY: TURRET_Y,
+      maxRange: 980,
+      traveledDist: 240,
+    });
+
+    let soloFilaments = 0;
+    let sawPendingMidFlight = false;
+    for (let t = 0; t < 120; t += 1) {
+      const evs = stepSim(stateSoloR, { holdFire: false, aimX: TURRET_X, aimY: 400, throttleTier: 1 });
+      soloFilaments += evs.filter((e) => e.type === 'filament_spawn').length;
+      if ((emSolo.filamentPendingVolleys?.length ?? 0) > 0 && stateSoloR.projectiles.length > 0) {
+        sawPendingMidFlight = true;
+      }
+      if (stateSoloR.projectiles.length === 0 && (emSolo.filamentPendingVolleys?.length ?? 0) === 0) {
+        break;
+      }
+    }
+    expect(sawPendingMidFlight, 'piercing pellet hitting off-center R must defer while still able to sweep forward').toBe(true);
+    expect(soloFilaments, 'sole piercing pellet with no L ahead must flush R on despawn and spawn 1 filament').toBe(1);
+    expect(emSolo.filamentLastVolleyId).toBe(2);
+    expect(emSolo.filamentLastHitX).toBeCloseTo(onlyR.x, 1);
+    expect(emSolo.filamentLastHitY).toBeCloseTo(onlyR.y, 1);
+    expect(emSolo.filamentPendingVolleys?.length ?? 0).toBe(0);
+  });
+
+  it('[R70-4][R5 P2-1a] anchors bestEntryId at lastVolleyId against stale pending entries', () => {
+    // 1. Stale pending entry (entryId <= lastVolleyId) must NEVER shadow committed filamentLastHit or filamentPrevHit
+    const stateAnchor = makeCorruptedQueueState(71301);
+    const emA = stateAnchor.expansionMods!;
+    stateAnchor.tick = 105;
+    emA.filamentLastVolleyId = 5;
+    emA.filamentLastHitX = 270;
+    emA.filamentLastHitY = 500;
+    emA.filamentLastHitTick = 100;
+    emA.filamentPrevHitX = 270;
+    emA.filamentPrevHitY = 500;
+    emA.filamentPrevHitTick = 95;
+    // Hostile stale orphan volley 2 far away at (100, 100)
+    emA.filamentPendingVolleys = [2, 100, 100, 90, 4000];
+
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(stateAnchor, 270, 500, 6, false),
+      'passKey=6 must ignore stale pending entryId=2 <= lastVolleyId=5 and apply 0.80x against committed V5',
+    ).toBeCloseTo(0.8, 4);
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(stateAnchor, 270, 500, 5, false),
+      'passKey=5===lastVolleyId must ignore stale pending entryId=2 and apply 0.80x against filamentPrevHit',
+    ).toBeCloseTo(0.8, 4);
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(stateAnchor, 270, 500, 0, false),
+      'passKey=0 must ignore stale pending entryId=2 <= lastVolleyId=5 and apply 0.80x against committed V5',
+    ).toBeCloseTo(0.8, 4);
+
+    // Valid newer pending entryId=6 > lastVolleyId=5 MUST still supersede committed V5 for passKey=7
+    emA.filamentPendingVolleys = [2, 100, 100, 90, 4000, 6, 150, 500, 104, 4000];
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(stateAnchor, 150, 500, 7, false),
+      'valid pending entryId=6 > lastVolleyId=5 must be selected as reference for passKey=7 (0.80x)',
+    ).toBeCloseTo(0.8, 4);
+    expect(
+      computeTwinBeamSameSpotDamageMultExpansion(stateAnchor, 270, 500, 7, false),
+      'passKey=7 at (270,500) is 120px away from valid pending entryId=6 at (150,500) -> 1.0x',
+    ).toBe(1);
+  });
+
+  it('[R70-4][R5 P2-1b] truncates hostile oversized pending queues unconditionally', () => {
+    // 1. Hostile oversized pending queue (20 blocked volleys = length 100 + 2 trailing garbage = 102)
+    // when passKey=20 is ALREADY queued (alreadyQueued===true): must unconditionally truncate to <= 80 (multiple of 5)
+    const stateOversized = makeCorruptedQueueState(71302);
+    const emO = stateOversized.expansionMods!;
+    stateOversized.tick = 220;
+    const oversizedPending: number[] = [];
+    for (let v = 1; v <= 20; v += 1) {
+      oversizedPending.push(v, 310, 660, 190 + v, 4000);
+      stateOversized.projectiles.push(makeCorruptedBlockerProj(9600 + v, v));
+    }
+    oversizedPending.push(777, 888); // length === 102
+    emO.filamentPendingVolleys = oversizedPending;
+    const target20 = injectAsher(stateOversized, { x: 250, y: 660, hp: 50_000, maxHp: 50_000, radius: 18 });
+    const hitProj20 = makeCorruptedBlockerProj(9699, 20);
+    onMainHitAsherExpansion(
+      stateOversized,
+      target20,
+      false,
+      100,
+      0,
+      true,
+      [],
+      { applyDamage: () => {} },
+      0,
+      false,
+      false,
+      false,
+      false,
+      hitProj20,
+      target20.x,
+      target20.y,
+      100,
+    );
+    expect(
+      emO.filamentPendingVolleys.length,
+      'oversized hostile pending queue must truncate to <= 80 even when passKey is alreadyQueued',
+    ).toBeLessThanOrEqual(80);
+    expect(emO.filamentPendingVolleys.length % 5, 'truncated queue must stay stride-5 aligned').toBe(0);
+    expect(emO.filamentLastVolleyId, 'oldest 4 volleys (1..4) must have force-flushed').toBe(4);
+    expect(emO.filamentPendingVolleys[0], 'oldest remaining queued volley must be 5').toBe(5);
+    expect(emO.filamentPendingVolleys[emO.filamentPendingVolleys.length - 5], 'newest queued volley must remain 20').toBe(20);
+    expect(emO.filamentPendingVolleys[emO.filamentPendingVolleys.length - 4], 'better-ranked hit on volley 20 must update its anchor').toBeCloseTo(250, 1);
+
+    // 3. Hostile oversized queue where alreadyQueued passKey=2 itself gets force-flushed during cap enforcement: must NOT re-insert volley 2
+    const stateEvictSelf = makeCorruptedQueueState(71303);
+    const emE = stateEvictSelf.expansionMods!;
+    stateEvictSelf.tick = 220;
+    const evictPending: number[] = [];
+    for (let v = 1; v <= 20; v += 1) {
+      evictPending.push(v, 310, 660, 190 + v, 4000);
+      stateEvictSelf.projectiles.push(makeCorruptedBlockerProj(9700 + v, v));
+    }
+    emE.filamentPendingVolleys = evictPending;
+    const target2 = injectAsher(stateEvictSelf, { x: 250, y: 660, hp: 50_000, maxHp: 50_000, radius: 18 });
+    const hitProj2 = makeCorruptedBlockerProj(9799, 2);
+    onMainHitAsherExpansion(
+      stateEvictSelf,
+      target2,
+      false,
+      100,
+      0,
+      true,
+      [],
+      { applyDamage: () => {} },
+      0,
+      false,
+      false,
+      false,
+      false,
+      hitProj2,
+      target2.x,
+      target2.y,
+      100,
+    );
+    expect(emE.filamentPendingVolleys.length).toBeLessThanOrEqual(80);
+    expect(emE.filamentPendingVolleys.length % 5).toBe(0);
+    expect(emE.filamentLastVolleyId).toBe(4);
+    expect(emE.filamentPendingVolleys[0], 'evicted passKey=2 must NOT be re-inserted ahead of volley 5').toBe(5);
+
+    // 4. flushTwinBeamPendingVolleyIfReadyExpansion on hostile oversized blocked queue must also cap <= 80
+    const stateFlushCap = makeCorruptedQueueState(71304);
+    const emF = stateFlushCap.expansionMods!;
+    stateFlushCap.tick = 220;
+    const flushPending: number[] = [];
+    for (let v = 1; v <= 20; v += 1) {
+      flushPending.push(v, 310, 660, 190 + v, 4000);
+      stateFlushCap.projectiles.push(makeCorruptedBlockerProj(9800 + v, v));
+    }
+    flushPending.push(999);
+    emF.filamentPendingVolleys = flushPending;
+    flushTwinBeamPendingVolleyIfReadyExpansion(stateFlushCap, []);
+    expect(emF.filamentPendingVolleys.length).toBeLessThanOrEqual(80);
+    expect(emF.filamentPendingVolleys.length % 5).toBe(0);
+    expect(emF.filamentLastVolleyId).toBe(4);
+    expect(emF.filamentPendingVolleys[0]).toBe(5);
+  });
 });
