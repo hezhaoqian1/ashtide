@@ -19442,3 +19442,843 @@ describe('R166 QA-2/3/4 slim teardown & input active-state regressions', () => {
     }
   });
 });
+
+
+describe('R151-3 & R151-4b slim WebGLShader & WebGLPipeline GPU leak fixes', () => {
+  const loadCjsInVm = (absPath: string, reqFn: (id: string) => unknown) => {
+    const mod: { exports: unknown } = { exports: {} };
+    const ctx = createContext({
+      module: mod,
+      exports: mod.exports,
+      console,
+      ArrayBuffer,
+      Uint8Array,
+      Float32Array,
+      Uint32Array,
+      require: (id: string) => {
+        if (id === './phaser-slim-unsupported.cjs') {
+          return loadCjsInVm(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-unsupported.cjs'), () => {
+            throw new Error('Unexpected nested require in phaser-slim-unsupported.cjs');
+          });
+        }
+        return reqFn(id);
+      },
+    });
+    runInContext(readFileSync(absPath, 'utf8'), ctx);
+    return mod.exports;
+  };
+
+  const loadSlimWebGLModules = () => {
+    const realClass = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    });
+    const realGetFast = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/object/GetFastValue.js'), () => {
+      throw new Error('Unexpected GetFastValue require');
+    });
+    const realWebGLConst = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/renderer/webgl/const.js'), () => {
+      throw new Error('Unexpected WEBGL_CONST require');
+    }) as Record<string, unknown>;
+    const realMatrix4 = loadCjsInVm(PHASER_SLIM_MATRIX4, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realClass;
+      throw new Error(`Unexpected Matrix4 require: ${id}`);
+    });
+    const realEventEmitter = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/eventemitter3/index.js'), () => {
+      throw new Error('Unexpected eventemitter3 require');
+    }) as new () => Record<string, unknown>;
+
+    const SlimWebGLShader = loadCjsInVm(PHASER_SLIM_WEBGL_SHADER, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realClass;
+      if (id === 'phaser/src/utils/object/GetFastValue.js') return realGetFast;
+      if (id === 'phaser/src/renderer/webgl/const.js') return realWebGLConst;
+      throw new Error(`Unexpected SlimWebGLShader require: ${id}`);
+    }) as new (
+      pipeline: Record<string, unknown>,
+      name: string,
+      vert: string,
+      frag: string,
+      attribs: unknown,
+    ) => Record<string, unknown>;
+
+    const SlimWebGLPipeline = loadCjsInVm(PHASER_SLIM_WEBGL_PIPELINE, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realClass;
+      if (id === 'phaser/src/events/EventEmitter.js') return realEventEmitter;
+      if (id === 'phaser/src/renderer/webgl/pipelines/events/index.js') {
+        return PHASER_SLIM_EVENT_BARRELS['renderer/webgl/pipelines/events/index.js'];
+      }
+      if (id === 'phaser/src/utils/object/GetFastValue.js') return realGetFast;
+      if (id === 'phaser/src/math/Matrix4.js') return realMatrix4;
+      if (id === 'phaser/src/renderer/events/index.js') {
+        return PHASER_SLIM_EVENT_BARRELS['renderer/events/index.js'];
+      }
+      if (id === 'phaser/src/renderer/webgl/Utils.js') {
+        return { parseFragmentShaderMaxTextures: (s: string) => s };
+      }
+      if (id === 'phaser/src/renderer/webgl/WebGLShader.js') return SlimWebGLShader;
+      throw new Error(`Unexpected SlimWebGLPipeline require: ${id}`);
+    }) as new (cfg: Record<string, unknown>) => Record<string, unknown>;
+
+    return { SlimWebGLShader, SlimWebGLPipeline, realWebGLConst, realEventEmitter };
+  };
+
+  const makeTrackedGpuEnv = (
+    EventEmitterCtor: new () => Record<string, unknown>,
+    opts: {
+      getActiveUniformNames?: (prog: { id: number }) => string[];
+      onGetActiveUniform?: (prog: { id: number }, idx: number) => void;
+      onCreateUniformLocation?: (prog: { id: number }, name: string) => void;
+      onDeleteUniformLocation?: (w: { id: number; name: string }, deleteCount: number) => void;
+      onDeleteProgram?: (p: { id: number }) => void;
+      onCreateProgram?: (vert: string, frag: string) => void;
+      onEnableVertexAttribArray?: (loc: number) => void;
+    } = {},
+  ) => {
+    let nextId = 0;
+    const createdPrograms: Array<{ id: number; webGLProgram: symbol }> = [];
+    const deletedPrograms: Array<{ id: number; webGLProgram: symbol }> = [];
+    const createdUniforms: Array<{ id: number; name: string; webGLUniformLocation: symbol }> = [];
+    const deletedUniforms: Array<{ id: number; name: string; webGLUniformLocation: symbol }> = [];
+    const createdAttribs: Array<{ id: number; name: string; webGLAttribLocation: number }> = [];
+    const deletedAttribs: Array<{ id: number; name: string; webGLAttribLocation: number }> = [];
+    const createdBuffers: Array<{ id: number; webGLBuffer: symbol }> = [];
+    const deletedBuffers: Array<{ id: number; webGLBuffer: symbol }> = [];
+    const livePrograms = new Set<unknown>();
+    const liveUniforms = new Set<unknown>();
+    const liveAttribs = new Set<unknown>();
+    const liveBuffers = new Set<unknown>();
+    const progByHandle = new Map<symbol, { id: number; webGLProgram: symbol }>();
+
+    const ACTIVE_UNIFORMS = 0x8b86;
+    const gl = {
+      ACTIVE_UNIFORMS,
+      TRIANGLES: 4,
+      ARRAY_BUFFER: 0x8892,
+      STATIC_DRAW: 0x88e4,
+      DYNAMIC_DRAW: 0x88e8,
+      FLOAT: 0x1406,
+      getProgramParameter: (handle: symbol, pname: number) => {
+        if (pname !== ACTIVE_UNIFORMS) return 0;
+        const prog = progByHandle.get(handle)!;
+        const names = opts.getActiveUniformNames ? opts.getActiveUniformNames(prog) : ['uA', 'uB'];
+        return names.length;
+      },
+      getActiveUniform: (handle: symbol, idx: number) => {
+        const prog = progByHandle.get(handle)!;
+        opts.onGetActiveUniform?.(prog, idx);
+        const names = opts.getActiveUniformNames ? opts.getActiveUniformNames(prog) : ['uA', 'uB'];
+        return names[idx] !== undefined ? { name: names[idx] } : null;
+      },
+      bindBuffer: () => undefined,
+      enableVertexAttribArray: (loc: number) => {
+        opts.onEnableVertexAttribArray?.(loc);
+      },
+      disableVertexAttribArray: () => undefined,
+      vertexAttribPointer: () => undefined,
+    };
+
+    const renderer = new EventEmitterCtor();
+    Object.assign(renderer, {
+      gl,
+      maxTextures: 1,
+      config: { batchSize: 4 },
+      currentProgram: null as unknown,
+      setProgram: function (prog: unknown) {
+        this.currentProgram = prog;
+      },
+      createProgram: (vert: string, frag: string) => {
+        opts.onCreateProgram?.(vert, frag);
+        const id = ++nextId;
+        const p = { id, webGLProgram: Symbol(`prog:${id}`) };
+        progByHandle.set(p.webGLProgram, p);
+        createdPrograms.push(p);
+        livePrograms.add(p);
+        return p;
+      },
+      deleteProgram: (p: { id: number; webGLProgram: symbol }) => {
+        deletedPrograms.push(p);
+        livePrograms.delete(p);
+        opts.onDeleteProgram?.(p);
+      },
+      createUniformLocation: (prog: { id: number }, name: string) => {
+        opts.onCreateUniformLocation?.(prog, name);
+        const id = ++nextId;
+        const w = { id, name, webGLUniformLocation: Symbol(`uni:${name}:${id}`) };
+        createdUniforms.push(w);
+        liveUniforms.add(w);
+        return w;
+      },
+      deleteUniformLocation: (w: { id: number; name: string; webGLUniformLocation: symbol }) => {
+        deletedUniforms.push(w);
+        liveUniforms.delete(w);
+        opts.onDeleteUniformLocation?.(w, deletedUniforms.length);
+      },
+      createAttribLocation: (_prog: unknown, name: string) => {
+        const id = ++nextId;
+        const w = { id, name, webGLAttribLocation: createdAttribs.length };
+        createdAttribs.push(w);
+        liveAttribs.add(w);
+        return w;
+      },
+      deleteAttribLocation: (w: { id: number; name: string; webGLAttribLocation: number }) => {
+        deletedAttribs.push(w);
+        liveAttribs.delete(w);
+      },
+      createVertexBuffer: () => {
+        const id = ++nextId;
+        const b = { id, webGLBuffer: Symbol(`vbo:${id}`) };
+        createdBuffers.push(b);
+        liveBuffers.add(b);
+        return b;
+      },
+      deleteBuffer: (b: { id: number; webGLBuffer: symbol }) => {
+        deletedBuffers.push(b);
+        liveBuffers.delete(b);
+      },
+    });
+
+    return {
+      gl,
+      renderer,
+      createdPrograms,
+      deletedPrograms,
+      createdUniforms,
+      deletedUniforms,
+      createdAttribs,
+      deletedAttribs,
+      createdBuffers,
+      deletedBuffers,
+      livePrograms,
+      liveUniforms,
+      liveAttribs,
+      liveBuffers,
+    };
+  };
+
+  it('[R151-3a] WebGLShader constructor rolls back program & partial uniforms when createAttributes() or createUniforms() throws', () => {
+    const { SlimWebGLShader, SlimWebGLPipeline, realWebGLConst, realEventEmitter } = loadSlimWebGLModules();
+
+    // (1) createAttributes() throws -> program MUST be deleted (0 live programs)
+    {
+      const env = makeTrackedGpuEnv(realEventEmitter);
+      expect(() => {
+        new SlimWebGLShader(
+          { renderer: env.renderer, currentShader: null, flush: () => undefined },
+          'BadAttribs',
+          'v',
+          'f',
+          [{ name: 'inBad', size: 2, type: null }],
+        );
+      }).toThrow();
+      expect(env.createdPrograms).toHaveLength(1);
+      expect(env.deletedPrograms).toEqual(env.createdPrograms);
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+    }
+
+    // (2) createUniforms() throws on 2nd uniform -> 1st uniform AND program MUST both be deleted (0 leaks, 0 double-deletes)
+    {
+      let throwCleanup = false;
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => ['uFirst', 'uSecond'],
+        onCreateUniformLocation: (_prog, name) => {
+          if (name === 'uSecond') {
+            throw new Error('r151-3a-uniform1-boom');
+          }
+        },
+        onDeleteProgram: () => {
+          if (throwCleanup) {
+            throw new Error('r151-3a-cleanup-secondary');
+          }
+        },
+      });
+      throwCleanup = true;
+      expect(() => {
+        new SlimWebGLShader(
+          { renderer: env.renderer, currentShader: null, flush: () => undefined },
+          'PartialUniforms',
+          'v',
+          'f',
+          [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }],
+        );
+      }).toThrow('r151-3a-uniform1-boom');
+      expect(env.createdPrograms).toHaveLength(1);
+      expect(env.deletedPrograms).toEqual(env.createdPrograms);
+      expect(env.createdUniforms).toHaveLength(1);
+      expect(env.deletedUniforms).toEqual(env.createdUniforms);
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+    }
+
+    // (3) WebGLPipeline.setShadersFromConfig() with shader[1] throwing inside createUniforms() -> BOTH shader[0] and shader[1] GPU resources cleaned up
+    {
+      let progSeen = 0;
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => ['u0', 'u1'],
+        onCreateProgram: () => {
+          progSeen += 1;
+        },
+        onCreateUniformLocation: (_prog, name) => {
+          if (progSeen === 2 && name === 'u1') {
+            throw new Error('r151-3a-pipe-shader2-uniform-boom');
+          }
+        },
+      });
+      const pipe = new SlimWebGLPipeline({
+        game: { canvas: {}, renderer: env.renderer },
+        name: 'R151_3a_Pipe',
+        vertShader: 'void main() {}',
+        attributes: [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }],
+        shaders: [
+          { name: 'ok0', fragShader: 'void main() { /* 0 */ }' },
+          { name: 'fail1', fragShader: 'void main() { /* 1 */ }' },
+        ],
+      });
+      expect(() => (pipe.setShadersFromConfig as (cfg: unknown) => unknown)(pipe.config)).toThrow(
+        'r151-3a-pipe-shader2-uniform-boom',
+      );
+      expect(env.createdPrograms).toHaveLength(2);
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+      expect(env.deletedPrograms.length).toBe(env.createdPrograms.length);
+      expect(new Set(env.deletedPrograms).size).toBe(env.createdPrograms.length);
+      expect(env.deletedUniforms.length).toBe(env.createdUniforms.length);
+      expect(new Set(env.deletedUniforms).size).toBe(env.createdUniforms.length);
+    }
+  });
+
+  it('[R151-3b] WebGLShader.createProgram() isolates old uniform/program deletion throws and preserves zero-leak destroy()', () => {
+    const { SlimWebGLShader, realWebGLConst, realEventEmitter } = loadSlimWebGLModules();
+
+    // (1) First old uniform deletion throws -> remaining old uniforms AND oldProgram STILL deleted, first error rethrown, subsequent destroy() cleans up all new resources
+    {
+      let activeNames = ['uOld0', 'uOld1', 'uOld2'];
+      let throwOnFirstOldUniform = false;
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => activeNames,
+        onDeleteUniformLocation: (_w, count) => {
+          if (throwOnFirstOldUniform && count === 1) {
+            throw new Error('r151-3b-old-u0-boom');
+          }
+        },
+      });
+      const shader = new SlimWebGLShader(
+        { renderer: env.renderer, currentShader: null, flush: () => undefined },
+        'RebuildIsolate',
+        'v1',
+        'f1',
+        [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }],
+      );
+      (shader.rebind as () => unknown)();
+      const oldProgram = shader.program;
+      expect(env.createdUniforms).toHaveLength(3);
+
+      activeNames = ['uNew0', 'uNew1'];
+      throwOnFirstOldUniform = true;
+      expect(() => (shader.createProgram as (v: string, f: string) => unknown)('v2', 'f2')).toThrow(
+        'r151-3b-old-u0-boom',
+      );
+      throwOnFirstOldUniform = false;
+
+      // All 3 old uniforms AND oldProgram MUST already be deleted
+      expect(env.deletedUniforms.map((u) => u.name)).toEqual(['uOld0', 'uOld1', 'uOld2']);
+      expect(env.deletedPrograms).toEqual([oldProgram]);
+      expect(shader.program).not.toBe(oldProgram);
+
+      // Subsequent destroy() cleans up all new resources with 0 leaks & 0 double-deletes
+      (shader.destroy as () => void)();
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+      expect(env.liveAttribs.size).toBe(0);
+      expect(env.deletedPrograms.length).toBe(env.createdPrograms.length);
+      expect(new Set(env.deletedPrograms).size).toBe(env.createdPrograms.length);
+      expect(env.deletedUniforms.length).toBe(env.createdUniforms.length);
+      expect(new Set(env.deletedUniforms).size).toBe(env.createdUniforms.length);
+      expect(env.deletedAttribs.length).toBe(env.createdAttribs.length);
+      expect(new Set(env.deletedAttribs).size).toBe(env.createdAttribs.length);
+    }
+
+    // (2) createProgram() throwing inside renderer.createProgram leaves oldProgram & oldUniforms intact for destroy()
+    {
+      let failCompile = false;
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => ['uKeep'],
+        onCreateProgram: () => {
+          if (failCompile) {
+            throw new Error('r151-3b-compile-boom');
+          }
+        },
+      });
+      const shader = new SlimWebGLShader(
+        { renderer: env.renderer, currentShader: null, flush: () => undefined },
+        'CompileFail',
+        'v1',
+        'f1',
+        [],
+      );
+      const oldProgram = shader.program;
+      failCompile = true;
+      expect(() => (shader.createProgram as (v: string, f: string) => unknown)('v2', 'f2')).toThrow(
+        'r151-3b-compile-boom',
+      );
+      expect(shader.program).toBe(oldProgram);
+      expect(env.deletedPrograms).toHaveLength(0);
+      expect(env.deletedUniforms).toHaveLength(0);
+
+      (shader.destroy as () => void)();
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+    }
+
+    // (3) createProgram() where new program's createUniforms() throws mid-way -> old resources deleted, partial new uniform cleaned on destroy()
+    {
+      let activeNames = ['uOld0', 'uOld1'];
+      let failNewUniform1 = false;
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => activeNames,
+        onCreateUniformLocation: (_p, name) => {
+          if (failNewUniform1 && name === 'uNew1') {
+            throw new Error('r151-3b-new-u1-boom');
+          }
+        },
+      });
+      const shader = new SlimWebGLShader(
+        { renderer: env.renderer, currentShader: null, flush: () => undefined },
+        'NewUniformFail',
+        'v1',
+        'f1',
+        [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }],
+      );
+      const oldProgram = shader.program;
+      activeNames = ['uNew0', 'uNew1'];
+      failNewUniform1 = true;
+      expect(() => (shader.createProgram as (v: string, f: string) => unknown)('v2', 'f2')).toThrow(
+        'r151-3b-new-u1-boom',
+      );
+      expect(env.deletedPrograms).toEqual([oldProgram]);
+      expect(env.deletedUniforms.map((u) => u.name)).toEqual(['uOld0', 'uOld1']);
+
+      (shader.destroy as () => void)();
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+      expect(env.liveAttribs.size).toBe(0);
+      expect(env.deletedUniforms.length).toBe(env.createdUniforms.length);
+      expect(new Set(env.deletedUniforms).size).toBe(env.createdUniforms.length);
+    }
+  });
+
+  it('[R151-3c] WebGLShader.createUniforms() deletes & removes stale keys and isolates deletion throws with zero leaks', () => {
+    const { SlimWebGLShader, realEventEmitter } = loadSlimWebGLModules();
+
+    // (1) Stale keys disappear on re-invocation -> removed from shader.uniforms and deleted via deleteUniformLocation
+    {
+      let activeNames = ['uKeep', 'uStaleA', 'uStaleB'];
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => activeNames,
+      });
+      const shader = new SlimWebGLShader(
+        { renderer: env.renderer, currentShader: null, flush: () => undefined },
+        'StaleCleanup',
+        'v',
+        'f',
+        [],
+      );
+      expect((shader.hasUniform as (k: string) => boolean)('uStaleA')).toBe(true);
+      expect((shader.hasUniform as (k: string) => boolean)('uStaleB')).toBe(true);
+
+      activeNames = ['uKeep', 'uAdded'];
+      (shader.createUniforms as () => unknown)();
+      expect((shader.hasUniform as (k: string) => boolean)('uKeep')).toBe(true);
+      expect((shader.hasUniform as (k: string) => boolean)('uAdded')).toBe(true);
+      expect((shader.hasUniform as (k: string) => boolean)('uStaleA')).toBe(false);
+      expect((shader.hasUniform as (k: string) => boolean)('uStaleB')).toBe(false);
+      expect(env.deletedUniforms.map((u) => u.name).sort()).toEqual(['uKeep', 'uStaleA', 'uStaleB']);
+      expect(env.liveUniforms.size).toBe(2);
+
+      // Re-invoking with 0 active uniforms clears all remaining uniforms
+      activeNames = [];
+      (shader.createUniforms as () => unknown)();
+      expect((shader.hasUniform as (k: string) => boolean)('uKeep')).toBe(false);
+      expect((shader.hasUniform as (k: string) => boolean)('uAdded')).toBe(false);
+      expect(env.liveUniforms.size).toBe(0);
+
+      (shader.destroy as () => void)();
+      expect(env.liveUniforms.size).toBe(0);
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.deletedUniforms.length).toBe(env.createdUniforms.length);
+      expect(new Set(env.deletedUniforms).size).toBe(env.createdUniforms.length);
+    }
+
+    // (2) Deletion throw on first old uniform still deletes all remaining stale/old wrappers and preserves all new wrappers in shader.uniforms
+    {
+      let activeNames = ['uKeep', 'uStale1', 'uStale2'];
+      let throwFirstDel = false;
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => activeNames,
+        onDeleteUniformLocation: (_w, count) => {
+          if (throwFirstDel && count === 1) {
+            throw new Error('r151-3c-del-first-boom');
+          }
+        },
+      });
+      const shader = new SlimWebGLShader(
+        { renderer: env.renderer, currentShader: null, flush: () => undefined },
+        'StaleThrowIsolate',
+        'v',
+        'f',
+        [],
+      );
+      activeNames = ['uKeep', 'uFresh'];
+      throwFirstDel = true;
+      expect(() => (shader.createUniforms as () => unknown)()).toThrow('r151-3c-del-first-boom');
+      throwFirstDel = false;
+
+      // All 3 prior wrappers deleted, stale keys removed, both new wrappers retained in shader.uniforms
+      expect(env.deletedUniforms.map((u) => u.name).sort()).toEqual(['uKeep', 'uStale1', 'uStale2']);
+      expect((shader.hasUniform as (k: string) => boolean)('uStale1')).toBe(false);
+      expect((shader.hasUniform as (k: string) => boolean)('uStale2')).toBe(false);
+      expect((shader.hasUniform as (k: string) => boolean)('uKeep')).toBe(true);
+      expect((shader.hasUniform as (k: string) => boolean)('uFresh')).toBe(true);
+      expect(env.liveUniforms.size).toBe(2);
+
+      (shader.destroy as () => void)();
+      expect(env.liveUniforms.size).toBe(0);
+      expect(env.deletedUniforms.length).toBe(env.createdUniforms.length);
+      expect(new Set(env.deletedUniforms).size).toBe(env.createdUniforms.length);
+    }
+
+    // (3) Mid-loop createUniformLocation throw still deletes all prior uniforms and retains already-created new uniform for destroy()
+    {
+      let activeNames = ['uOldA', 'uOldB'];
+      let failOnNewB = false;
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => activeNames,
+        onCreateUniformLocation: (_p, name) => {
+          if (failOnNewB && name === 'uNewB') {
+            throw new Error('r151-3c-midloop-boom');
+          }
+        },
+      });
+      const shader = new SlimWebGLShader(
+        { renderer: env.renderer, currentShader: null, flush: () => undefined },
+        'MidLoopFail',
+        'v',
+        'f',
+        [],
+      );
+      activeNames = ['uNewA', 'uNewB'];
+      failOnNewB = true;
+      expect(() => (shader.createUniforms as () => unknown)()).toThrow('r151-3c-midloop-boom');
+      expect(env.deletedUniforms.map((u) => u.name).sort()).toEqual(['uOldA', 'uOldB']);
+      expect((shader.hasUniform as (k: string) => boolean)('uNewA')).toBe(true);
+      expect(env.liveUniforms.size).toBe(1);
+
+      (shader.destroy as () => void)();
+      expect(env.liveUniforms.size).toBe(0);
+      expect(env.deletedUniforms.length).toBe(env.createdUniforms.length);
+      expect(new Set(env.deletedUniforms).size).toBe(env.createdUniforms.length);
+    }
+  });
+
+  it('[R151-4b] WebGLPipeline.boot() throwing inside rebind() or listener registration retries with 0 leaked VBOs and 0 duplicate renderer listeners', () => {
+    const { SlimWebGLPipeline, SlimWebGLShader, realWebGLConst, realEventEmitter } = loadSlimWebGLModules();
+    const rendererEvtNames = ['resize', 'prerender', 'render', 'postrender'];
+
+    // (1) First boot() throws inside shader.rebind() (via gl.enableVertexAttribArray), then retry boot() succeeds
+    {
+      let shouldFailRebind = true;
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => ['uProjectionMatrix'],
+        onEnableVertexAttribArray: () => {
+          if (shouldFailRebind) {
+            shouldFailRebind = false;
+            throw new Error('r151-4b-rebind-boom');
+          }
+        },
+      });
+      const pipe = new SlimWebGLPipeline({
+        game: { canvas: {}, renderer: env.renderer },
+        name: 'RetryRebindPipe',
+        vertShader: 'void main() {}',
+        fragShader: 'void main() {}',
+        attributes: [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }],
+        batchSize: 4,
+      });
+
+      expect(() => (pipe.boot as () => void)()).toThrow('r151-4b-rebind-boom');
+      expect(pipe.hasBooted).toBe(false);
+      // Old VBO MUST NOT leak even before retry, and zero renderer listeners should be attached
+      expect(env.createdBuffers).toHaveLength(1);
+      expect(env.liveBuffers.size).toBe(0);
+      expect(env.deletedBuffers).toEqual(env.createdBuffers);
+      for (const evName of rendererEvtNames) {
+        expect((env.renderer.listenerCount as (e: string) => number)(evName)).toBe(0);
+      }
+
+      // Retry boot() succeeds cleanly with liveBuffers === 1 and exactly 1 listener per renderer event
+      expect(() => (pipe.boot as () => void)()).not.toThrow();
+      expect(pipe.hasBooted).toBe(true);
+      expect(env.createdBuffers).toHaveLength(2);
+      expect(env.liveBuffers.size).toBe(1);
+      expect(env.deletedBuffers).toHaveLength(1);
+      expect(env.livePrograms.size).toBe(1);
+      expect(env.liveUniforms.size).toBe(1);
+      expect(env.liveAttribs.size).toBe(1);
+      for (const evName of rendererEvtNames) {
+        expect((env.renderer.listenerCount as (e: string) => number)(evName)).toBe(1);
+      }
+
+      // Destroy cleans up the surviving VBO, shader resources, and all renderer listeners with 0 double-deletes
+      (pipe.destroy as () => unknown)();
+      expect(env.liveBuffers.size).toBe(0);
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+      expect(env.liveAttribs.size).toBe(0);
+      expect(env.deletedBuffers.length).toBe(env.createdBuffers.length);
+      expect(new Set(env.deletedBuffers).size).toBe(env.createdBuffers.length);
+      for (const evName of rendererEvtNames) {
+        expect((env.renderer.listenerCount as (e: string) => number)(evName)).toBe(0);
+      }
+    }
+
+    // (2) If renderer.on throws mid-registration after vertexBuffer creation, retry boot() replaces VBO without leak and deduplicates renderer listeners
+    {
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => ['uProjectionMatrix'],
+      });
+      const origOn = env.renderer.on as (ev: string, fn: unknown, ctx: unknown) => unknown;
+      let failOnPreRender = true;
+      env.renderer.on = function (ev: string, fn: unknown, ctx: unknown) {
+        if (failOnPreRender && ev === 'prerender') {
+          failOnPreRender = false;
+          throw new Error('r151-4b-renderer-on-boom');
+        }
+        return origOn.call(this, ev, fn, ctx);
+      };
+      const pipe = new SlimWebGLPipeline({
+        game: { canvas: {}, renderer: env.renderer },
+        name: 'RetryListenerPipe',
+        vertShader: 'void main() {}',
+        fragShader: 'void main() {}',
+        attributes: [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }],
+        batchSize: 4,
+      });
+
+      expect(() => (pipe.boot as () => void)()).toThrow('r151-4b-renderer-on-boom');
+      expect(pipe.hasBooted).toBe(false);
+      // [R173-F #3] Verify rollback BEFORE retry: VBO and partially registered 'resize' listener MUST already be detached
+      expect(env.liveBuffers.size).toBe(0);
+      expect(env.deletedBuffers).toHaveLength(1);
+      for (const evName of rendererEvtNames) {
+        expect((env.renderer.listenerCount as (e: string) => number)(evName), `leaked listener before retry for ${evName}`).toBe(0);
+      }
+
+      expect(() => (pipe.boot as () => void)()).not.toThrow();
+      expect(pipe.hasBooted).toBe(true);
+      expect(env.liveBuffers.size).toBe(1);
+      expect(env.deletedBuffers).toHaveLength(1);
+      for (const evName of rendererEvtNames) {
+        expect((env.renderer.listenerCount as (e: string) => number)(evName), `duplicate listener for ${evName}`).toBe(1);
+      }
+
+      (pipe.destroy as () => unknown)();
+      expect(env.liveBuffers.size).toBe(0);
+      expect(env.deletedBuffers.length).toBe(env.createdBuffers.length);
+      expect(new Set(env.deletedBuffers).size).toBe(env.createdBuffers.length);
+      for (const evName of rendererEvtNames) {
+        expect((env.renderer.listenerCount as (e: string) => number)(evName)).toBe(0);
+      }
+    }
+
+    // (3) [R173-F #1 Path A] Mid-boot pipe.destroy() inside shaders[i].rebind() -> renderer.setProgram() (BEFORE_FLUSH)
+    // MUST NOT register 4 permanent renderer listeners, resurrect hasBooted=true, call onBoot(), or throw TypeError on 2-shader pipelines
+    for (const shaderCount of [1, 2] as const) {
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => ['uProjectionMatrix'],
+      });
+      let pipeRef: Record<string, unknown> | null = null;
+      let triggered = false;
+      const origSetProgram = env.renderer.setProgram as (p: unknown) => boolean;
+      env.renderer.setProgram = (p: unknown) => {
+        const res = origSetProgram.call(env.renderer, p);
+        if (!triggered && pipeRef && pipeRef.vertexBuffer) {
+          triggered = true;
+          (pipeRef.destroy as () => unknown)();
+        }
+        return res;
+      };
+      const shaderConfigs =
+        shaderCount === 1
+          ? [{ name: 's0', vertShader: 'void main() {}', fragShader: 'void main() {}', attributes: [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }] }]
+          : [
+              { name: 's0', vertShader: 'void main() {}', fragShader: 'void main() {}', attributes: [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }] },
+              { name: 's1', vertShader: 'void main() {}', fragShader: 'void main() {}', attributes: [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }] },
+            ];
+      const pipe = new SlimWebGLPipeline({
+        game: { canvas: {}, renderer: env.renderer },
+        name: `MidBootDestroy${shaderCount}`,
+        shaders: shaderConfigs,
+        batchSize: 4,
+      });
+      pipeRef = pipe;
+      let bootEmits = 0;
+      let onBootCalls = 0;
+      (pipe.on as (e: string, fn: () => void) => void)('pipelineboot', () => {
+        bootEmits += 1;
+      });
+      pipe.onBoot = () => {
+        onBootCalls += 1;
+      };
+
+      expect(() => (pipe.boot as () => void)()).not.toThrow();
+      expect(triggered).toBe(true);
+      expect(pipe._destroyed).toBe(true);
+      expect(pipe._booting).toBe(false);
+      expect(pipe.hasBooted).toBe(false);
+      expect(bootEmits).toBe(0);
+      expect(onBootCalls).toBe(0);
+      expect(env.liveBuffers.size).toBe(0);
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+      for (const evName of rendererEvtNames) {
+        expect((env.renderer.listenerCount as (e: string) => number)(evName), `leaked ${evName} after mid-boot destroy`).toBe(0);
+      }
+    }
+
+    // (4) [R173-F #1 Path B] Re-entrant pipe.boot() inside shaders[i].rebind() -> renderer.setProgram() MUST be blocked by _booting
+    for (const shaderCount of [1, 2] as const) {
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => ['uProjectionMatrix'],
+      });
+      let pipeRef: Record<string, unknown> | null = null;
+      let reentered = false;
+      const origSetProgram = env.renderer.setProgram as (p: unknown) => boolean;
+      env.renderer.setProgram = (p: unknown) => {
+        const res = origSetProgram.call(env.renderer, p);
+        if (!reentered && pipeRef && pipeRef.vertexBuffer) {
+          reentered = true;
+          (pipeRef.boot as () => void)();
+        }
+        return res;
+      };
+      const shaderConfigs =
+        shaderCount === 1
+          ? [{ name: 's0', vertShader: 'void main() {}', fragShader: 'void main() {}', attributes: [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }] }]
+          : [
+              { name: 's0', vertShader: 'void main() {}', fragShader: 'void main() {}', attributes: [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }] },
+              { name: 's1', vertShader: 'void main() {}', fragShader: 'void main() {}', attributes: [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }] },
+            ];
+      const pipe = new SlimWebGLPipeline({
+        game: { canvas: {}, renderer: env.renderer },
+        name: `ReentrantBoot${shaderCount}`,
+        shaders: shaderConfigs,
+        batchSize: 4,
+      });
+      pipeRef = pipe;
+      let bootEmits = 0;
+      let onBootCalls = 0;
+      (pipe.on as (e: string, fn: () => void) => void)('pipelineboot', () => {
+        bootEmits += 1;
+      });
+      pipe.onBoot = () => {
+        onBootCalls += 1;
+      };
+
+      expect(() => (pipe.boot as () => void)()).not.toThrow();
+      expect(reentered).toBe(true);
+      expect(pipe.hasBooted).toBe(true);
+      expect(pipe._booting).toBe(false);
+      expect(bootEmits).toBe(1);
+      expect(onBootCalls).toBe(1);
+      expect(env.liveBuffers.size).toBe(1);
+      expect(env.livePrograms.size).toBe(shaderCount);
+      for (const evName of rendererEvtNames) {
+        expect((env.renderer.listenerCount as (e: string) => number)(evName)).toBe(1);
+      }
+      (pipe.destroy as () => unknown)();
+      expect(env.liveBuffers.size).toBe(0);
+      expect(env.livePrograms.size).toBe(0);
+    }
+
+    // (5) [R173-F #2] WebGLShader.createProgram() where createUniforms() triggers shader.destroy() MUST NOT throw TypeError in rebind(),
+    // and direct rebind() on a destroyed shader is a safe no-op returning this
+    {
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => ['uA'],
+      });
+      const shader = new SlimWebGLShader(
+        { renderer: env.renderer, gl: env.gl },
+        'DestroyDuringCreateUniforms',
+        'void main() {}',
+        'void main() {}',
+        [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }],
+      );
+      const origCreateUniforms = shader.createUniforms as () => unknown;
+      let destroyOnRebuild = true;
+      shader.createUniforms = function () {
+        const res = origCreateUniforms.call(this);
+        if (destroyOnRebuild) {
+          destroyOnRebuild = false;
+          (this.destroy as () => void)();
+        }
+        return res;
+      };
+      expect(() => (shader.createProgram as (v?: string, f?: string) => unknown)('void main() {}', 'void main() {}')).not.toThrow();
+      expect(shader.renderer).toBeNull();
+      expect(shader.program).toBeNull();
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+      // Direct rebind() on destroyed shader returns shader cleanly without TypeError
+      expect((shader.rebind as () => unknown)()).toBe(shader);
+    }
+
+    // (6) [R173-F #3 note] WebGLShader.createUniforms() uMainSampler[0] base-alias + intra-call overwrite (stale) + shared wrapper retention (skip)
+    {
+      let activeNames = ['uMainSampler[0]', 'uMainSampler', 'uDead'];
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => activeNames,
+      });
+      const sharedLoc = { id: 9999, name: 'uShared', webGLUniformLocation: Symbol('uni:uShared:9999') };
+      const origCreateUni = env.renderer.createUniformLocation as (p: { id: number }, n: string) => unknown;
+      env.renderer.createUniformLocation = (p: { id: number }, n: string) => {
+        if (n === 'uShared') {
+          if (!env.createdUniforms.includes(sharedLoc)) {
+            env.createdUniforms.push(sharedLoc);
+          }
+          env.liveUniforms.add(sharedLoc);
+          return sharedLoc;
+        }
+        return origCreateUni(p, n);
+      };
+      activeNames = ['uMainSampler[0]', 'uMainSampler', 'uShared', 'uDead'];
+      const shader = new SlimWebGLShader(
+        { renderer: env.renderer, gl: env.gl },
+        'SamplerAliasShader',
+        'void main() {}',
+        'void main() {}',
+        [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }],
+      );
+      // Pass 1: uMainSampler[0] creates [0] + base alias 'uMainSampler'; explicit 'uMainSampler' overwrites base alias -> 1 stale deleted immediately; 4 live survive
+      expect(env.deletedUniforms).toHaveLength(1);
+      expect(env.liveUniforms.size).toBe(4);
+      expect((shader.hasUniform as (k: string) => boolean)('uMainSampler[0]')).toBe(true);
+      expect((shader.hasUniform as (k: string) => boolean)('uMainSampler')).toBe(true);
+      expect((shader.hasUniform as (k: string) => boolean)('uShared')).toBe(true);
+      expect((shader.hasUniform as (k: string) => boolean)('uDead')).toBe(true);
+
+      // Pass 2: shrink to uMainSampler[0] + uShared -> uDead and old uMainSampler[0]/uMainSampler deleted, sharedLoc retained via skip Set (NOT deleted!)
+      activeNames = ['uMainSampler[0]', 'uShared'];
+      (shader.createUniforms as () => unknown)();
+      expect(env.liveUniforms.has(sharedLoc)).toBe(true);
+      expect(env.deletedUniforms.includes(sharedLoc)).toBe(false);
+      expect(env.liveUniforms.size).toBe(3); // new uMainSampler[0], new uMainSampler alias, retained uShared
+      expect((shader.hasUniform as (k: string) => boolean)('uDead')).toBe(false);
+      expect((shader.hasUniform as (k: string) => boolean)('uMainSampler[0]')).toBe(true);
+      expect((shader.hasUniform as (k: string) => boolean)('uMainSampler')).toBe(true);
+
+      (shader.destroy as () => void)();
+      expect(env.liveUniforms.size).toBe(0);
+      expect(env.deletedUniforms.length).toBe(env.createdUniforms.length);
+      expect(new Set(env.deletedUniforms).size).toBe(env.createdUniforms.length);
+    }
+  });
+});
+

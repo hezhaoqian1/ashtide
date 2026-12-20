@@ -24,18 +24,17 @@ var Class = require('phaser/src/utils/Class.js');
 var GetFastValue = require('phaser/src/utils/object/GetFastValue.js');
 var WEBGL_CONST = require('phaser/src/renderer/webgl/const.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+var hasOwn = Object.hasOwn;
 
-function setUniformEntry (renderer, uniforms, key, location)
+function setUniformEntry (uniforms, key, location, stale)
 {
-    var prevLoc = null;
-
-    if (Object.prototype.hasOwnProperty.call(uniforms, key))
+    if (hasOwn(uniforms, key))
     {
         var existing = uniforms[key];
 
         if (existing && existing.location && existing.location !== location)
         {
-            prevLoc = existing.location;
+            stale.push(existing.location);
             existing.location = null;
         }
     }
@@ -49,10 +48,51 @@ function setUniformEntry (renderer, uniforms, key, location)
         value3: null,
         value4: null
     };
+}
 
-    if (prevLoc)
+function deleteUniformLocations (renderer, oldUniforms, liveUniforms, stale, g)
+{
+    var skip = new Set();
+    var k;
+    var u;
+
+    if (liveUniforms)
     {
-        renderer.deleteUniformLocation(prevLoc);
+        for (k in liveUniforms)
+        {
+            if (hasOwn(liveUniforms, k) && (u = liveUniforms[k]) && u.location)
+            {
+                skip.add(u.location);
+            }
+        }
+    }
+
+    if (oldUniforms)
+    {
+        for (k in oldUniforms)
+        {
+            if (hasOwn(oldUniforms, k) && (u = oldUniforms[k]) && u.location)
+            {
+                if (!stale) { stale = []; }
+
+                stale.push(u.location);
+                u.location = null;
+            }
+        }
+    }
+
+    if (stale)
+    {
+        for (var i = 0; i < stale.length; i++)
+        {
+            var loc = stale[i];
+
+            if (loc && !skip.has(loc))
+            {
+                skip.add(loc);
+                g.run(renderer.deleteUniformLocation, renderer, loc);
+            }
+        }
     }
 }
 
@@ -75,8 +115,24 @@ var WebGLShader = new Class({
         this.uniforms = {};
         this._destroying = false;
 
-        this.createAttributes(attributes);
-        this.createUniforms();
+        try
+        {
+            this.createAttributes(attributes);
+            this.createUniforms();
+        }
+        catch (err)
+        {
+            try
+            {
+                this.destroy();
+            }
+            catch (_e)
+            {
+                // Preserve original constructor error.
+            }
+
+            throw err;
+        }
     },
 
     createAttributes: function (attributes)
@@ -140,6 +196,11 @@ var WebGLShader = new Class({
 
     rebind: function ()
     {
+        if (!this.renderer || !this.program)
+        {
+            return this;
+        }
+
         this.renderer.setProgram(this.program);
 
         this.setAttribPointers(true);
@@ -176,6 +237,8 @@ var WebGLShader = new Class({
             {
                 if (location !== -1)
                 {
+                    element.location = -1;
+                    element.enabled = false;
                     renderer.deleteAttribLocation(location);
                 }
 
@@ -183,11 +246,11 @@ var WebGLShader = new Class({
 
                 if (attribLocation && attribLocation.webGLAttribLocation >= 0)
                 {
+                    element.location = attribLocation;
                     gl.enableVertexAttribArray(attribLocation.webGLAttribLocation);
                     gl.vertexAttribPointer(attribLocation.webGLAttribLocation, size, type, normalized, vertexSize, offset);
 
                     element.enabled = true;
-                    element.location = attribLocation;
                 }
                 else
                 {
@@ -222,13 +285,6 @@ var WebGLShader = new Class({
         var gl = this.gl;
         var renderer = this.renderer;
         var program = this.program;
-        var uniforms = this.uniforms;
-
-        if (!uniforms)
-        {
-            uniforms = {};
-            this.uniforms = uniforms;
-        }
 
         if (!program || !program.webGLProgram || !gl || !renderer)
         {
@@ -236,44 +292,60 @@ var WebGLShader = new Class({
         }
 
         var totalUniforms = gl.getProgramParameter(program.webGLProgram, gl.ACTIVE_UNIFORMS);
-        var seen = Object.create(null);
+        var prevUniforms = this.uniforms;
+        var uniforms = {};
+        var stale = [];
+        var g = slimUnsupported.createGuard();
 
-        for (var i = 0; i < totalUniforms; i++)
+        this.uniforms = uniforms;
+
+        try
         {
-            var info = gl.getActiveUniform(program.webGLProgram, i);
-
-            if (!info)
+            for (var i = 0; i < totalUniforms; i++)
             {
-                continue;
-            }
+                var info = gl.getActiveUniform(program.webGLProgram, i);
 
-            var name = info.name;
-            var location = renderer.createUniformLocation(program, name);
-
-            if (location !== null)
-            {
-                setUniformEntry(renderer, uniforms, name, location);
-                seen[name] = true;
-            }
-
-            var struct = name.indexOf('[');
-
-            if (struct > 0)
-            {
-                var baseName = name.substring(0, struct);
-
-                if (!seen[baseName])
+                if (!info)
                 {
-                    location = renderer.createUniformLocation(program, baseName);
+                    continue;
+                }
 
-                    if (location !== null)
+                var name = info.name;
+                var location = renderer.createUniformLocation(program, name);
+
+                if (location !== null)
+                {
+                    setUniformEntry(uniforms, name, location, stale);
+                }
+
+                var struct = name.indexOf('[');
+
+                if (struct > 0)
+                {
+                    var baseName = name.substring(0, struct);
+
+                    if (!hasOwn(uniforms, baseName))
                     {
-                        setUniformEntry(renderer, uniforms, baseName, location);
-                        seen[baseName] = true;
+                        location = renderer.createUniformLocation(program, baseName);
+
+                        if (location !== null)
+                        {
+                            setUniformEntry(uniforms, baseName, location, stale);
+                        }
                     }
                 }
             }
         }
+        catch (err)
+        {
+            g.capture(err);
+        }
+        finally
+        {
+            deleteUniformLocations(renderer, prevUniforms, uniforms, stale, g);
+        }
+
+        g.rethrow();
 
         return this;
     },
@@ -292,7 +364,7 @@ var WebGLShader = new Class({
 
         for (var name in uniforms)
         {
-            if (Object.prototype.hasOwnProperty.call(uniforms, name))
+            if (hasOwn(uniforms, name))
             {
                 var uniform = uniforms[name];
 
@@ -313,14 +385,14 @@ var WebGLShader = new Class({
 
     hasUniform: function (name)
     {
-        return Boolean(this.uniforms && Object.prototype.hasOwnProperty.call(this.uniforms, name));
+        return Boolean(this.uniforms && hasOwn(this.uniforms, name));
     },
 
     resetUniform: function (name)
     {
         var uniforms = this.uniforms;
 
-        if (uniforms && Object.prototype.hasOwnProperty.call(uniforms, name))
+        if (uniforms && hasOwn(uniforms, name))
         {
             var uniform = uniforms[name];
 
@@ -338,7 +410,7 @@ var WebGLShader = new Class({
     {
         var uniforms = this.uniforms;
 
-        if (!uniforms || !Object.prototype.hasOwnProperty.call(uniforms, name))
+        if (!uniforms || !hasOwn(uniforms, name))
         {
             return this;
         }
@@ -365,7 +437,7 @@ var WebGLShader = new Class({
     {
         var uniforms = this.uniforms;
 
-        if (!uniforms || !Object.prototype.hasOwnProperty.call(uniforms, name))
+        if (!uniforms || !hasOwn(uniforms, name))
         {
             return this;
         }
@@ -424,31 +496,33 @@ var WebGLShader = new Class({
 
         var oldUniforms = this.uniforms;
         var oldProgram = this.program;
+        var g = slimUnsupported.createGuard();
 
         this.vertSrc = vertSrc;
         this.fragSrc = fragSrc;
         this.program = newProgram;
         this.uniforms = {};
 
-        if (oldUniforms)
+        deleteUniformLocations(renderer, oldUniforms, null, null, g);
+
+        if (oldProgram && oldProgram !== newProgram)
         {
-            for (var key in oldUniforms)
-            {
-                if (Object.prototype.hasOwnProperty.call(oldUniforms, key) && oldUniforms[key].location)
-                {
-                    renderer.deleteUniformLocation(oldUniforms[key].location);
-                }
-            }
+            g.run(renderer.deleteProgram, renderer, oldProgram);
         }
 
-        if (oldProgram)
+        if (this.renderer)
         {
-            renderer.deleteProgram(oldProgram);
+            g.run(this.createUniforms, this);
         }
 
-        this.createUniforms();
+        if (this.renderer)
+        {
+            g.run(this.rebind, this);
+        }
 
-        return this.rebind();
+        g.rethrow();
+
+        return this;
     },
 
     destroy: function ()
@@ -466,18 +540,7 @@ var WebGLShader = new Class({
 
         try
         {
-            var uniforms = this.uniforms;
-
-            if (uniforms)
-            {
-                for (var key in uniforms)
-                {
-                    if (Object.prototype.hasOwnProperty.call(uniforms, key) && uniforms[key] && uniforms[key].location)
-                    {
-                        g.run(renderer.deleteUniformLocation, renderer, uniforms[key].location);
-                    }
-                }
-            }
+            deleteUniformLocations(renderer, this.uniforms, null, null, g);
 
             var attributes = this.attributes;
 
