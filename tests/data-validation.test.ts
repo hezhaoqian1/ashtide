@@ -4437,9 +4437,12 @@ describe('Ashtide game data validation', () => {
     expect(validateGameData(d04DeadShrapnel).ok, '[D-04] must reject 29u / 8.5% dead-trap shrapnel').toBe(false);
     const liveShrap = UPGRADE_CARDS.find((c) => c.id === 'ballistics-shrapnel-deathburst')!;
     const liveShrapEff = liveShrap.ruleHook.effects[0] as Extract<CardEffect, { kind: 'corpse_shrapnel_burst' }>;
-    expect(liveShrapEff.radius).toBeGreaterThanOrEqual(40);
-    expect(liveShrapEff.maxHpDamageRatio).toBeGreaterThanOrEqual(0.11);
-    expect(liveShrapEff.healthyTargetDamageMultiplier).toBeLessThan(0.85);
+    // [Commit 6W / R73B-3b] Calibrated to live 2D dual-body-radius reach (30u / 8% / >60% 0.75x) while preserving shield honesty
+    expect(liveShrapEff.radius).toBeGreaterThanOrEqual(30);
+    expect(liveShrapEff.radius).toBeLessThanOrEqual(40);
+    expect(liveShrapEff.maxHpDamageRatio).toBeGreaterThanOrEqual(0.075);
+    expect(liveShrapEff.maxHpDamageRatio).toBeLessThanOrEqual(0.1);
+    expect(liveShrapEff.healthyTargetDamageMultiplier).toBeLessThanOrEqual(0.8);
     expect(liveShrap.ruleHook.ruleChangeSummary).toContain('护盾');
 
     // [D-05] tide_rush_wager combined reward & raw hull-loss allowance cap + cooling-fins 4-tier thermal headroom rescue
@@ -9384,8 +9387,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U–6V] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+7 R70/R71/R72 monitors on 50-card pool)
-    const warnCeiling5M = allExpansion30.length > 30 ? 118 : 66;
+    // 3. [R31A-3 / R35 / Commit 5U–6W] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+4 R73B monitors on 50-card pool)
+    const warnCeiling5M = allExpansion30.length > 30 ? 122 : 70;
     expect(fullLive50.warnings.length).toBeLessThanOrEqual(warnCeiling5M);
     const runaway53 = validateGameData({
       ...cloneBundle(),
@@ -9609,6 +9612,8 @@ describe('Ashtide game data validation', () => {
         !w.includes('[pain_shackle_link]: standalone linked DPH') &&
         !w.includes('[kiln_draft_bellows_tide]: Boss-exempt cycle DPS') &&
         !w.includes('[quench_discharge_cone]: missing tuning-scaling') &&
+        !w.includes('[slag_bleed_heat_band]: burst-vent main-gun duty cycle') &&
+        !w.includes('in-combat solo cap mismatch') &&
         !w.includes('[choke_bore_sabot]: standalone') &&
         !w.includes('tradeoffSummary declares shared cooldown') &&
         !w.includes('cross-card split-prism+terminal-execution:') &&
@@ -9917,8 +9922,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6V] +7 real R70/R71/R72 monitors on 50-card live pool (55 -> 62)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 118 : 66);
+    // [Commit 6W] +4 real R73B-1/2/4 monitors on 50-card live pool (62 -> 66)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 122 : 70);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -10177,8 +10182,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6V] +7 real R70/R71/R72 monitors on 50-card live pool (55 -> 62)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 118 : 66);
+    // [Commit 6W] +4 real R73B-1/2/4 monitors on 50-card live pool (62 -> 66)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 122 : 70);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -15869,6 +15874,10 @@ describe('Ashtide game data validation', () => {
                   'chassis-charge-capacitor',
                   'chassis-alternating-barrels',
                   'survival-kinetic-bulwark-slam',
+                  'chassis-furnace-overpressure',
+                  'ballistics-resonance-crater',
+                  'ballistics-shatter-breach-charge',
+                  'ballistics-slag-mine-stake',
                 ],
               },
             }
@@ -15884,6 +15893,10 @@ describe('Ashtide game data validation', () => {
             'chassis-overheat-blast',
             'chassis-alternating-barrels',
             'survival-kinetic-bulwark-slam',
+            'chassis-furnace-overpressure',
+            'ballistics-resonance-crater',
+            'ballistics-shatter-breach-charge',
+            'ballistics-slag-mine-stake',
           ],
         },
       })),
@@ -16819,8 +16832,12 @@ describe('Ashtide game data validation', () => {
       }) as StagedCard),
     });
     expect(
-      fixed0354.warnings.some((w) => w.includes('cross-card redline-adrenaline+high-barrier:')),
-      '[R68-4] conflicting #54 with #03 must clear redline-adrenaline+high-barrier warning',
+      fixed0354.warnings.some(
+        (w) =>
+          w.includes('cross-card redline-adrenaline+high-barrier:') &&
+          w.includes('survival-thermal-shield-capacitor'),
+      ),
+      '[R68-4] conflicting #54 with #03 must clear #03+#54 redline-adrenaline+high-barrier warning',
     ).toBe(false);
 
     // 5. [R68-5] Hover detailSummary parity for 有效生命 on #03 and #16
@@ -17411,5 +17428,154 @@ describe('Ashtide game data validation', () => {
       badDrAndSym.warnings.some((w) => w.includes('DR=150%') || w.includes('sh=-')),
       '[6V R1 P2-2] shieldDamageReduction >= 1 must be ignored by shielded monitors',
     ).toBe(false);
+  });
+
+  it('[Commit 6W / R73B-1,2,4,5] guards #25 burst-vent duty-cycle domination, #49/#50 solo 24 vs 36 barrier cap mismatch, #03+#59 overdrive erasure, and #11/#30 wiping #24/#38/#40/#57 knockback', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    type StagedCard = (typeof stagedBundle.expansionCards)[number];
+    const patchStagedCard = (id: string, fn: (c: StagedCard) => StagedCard) =>
+      stagedBundle.expansionCards.map((c) => (c.id === id ? fn(c) : c));
+    const baseStaged60 = () => ({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+
+    const live60Res = validateGameData(baseStaged60());
+    expect(live60Res.errors).toEqual([]);
+
+    // 1. [R73B-1] #25 slag_bleed_heat_band burst-vent main-gun duty cycle > 1.02x (strictly more shots + free AoE band)
+    const warn25 = live60Res.warnings.find(
+      (w) => w.includes('chassis-slag-bleed-cooler') && w.includes('[slag_bleed_heat_band]: burst-vent main-gun duty cycle'),
+    );
+    expect(
+      warn25 !== undefined && warn25.includes('ridgebreaker') && warn25.includes('ashrain'),
+      '[R73B-1] live #25 (0.85/1.45/0.25s) increasing burst-vent main-gun duty cycle > 1.02x must warn',
+    ).toBe(true);
+    const tamed25 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('chassis-slag-bleed-cooler', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'slag_bleed_heat_band'
+              ? { ...e, firingCoolMultiplier: 0.72, ventingCoolMultiplier: 1.25, ceaseFireDelaySec: 0.35 }
+              : e,
+          ),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      tamed25.warnings.some((w) => w.includes('[slag_bleed_heat_band]: burst-vent main-gun duty cycle')),
+      '[R73B-1] tightening #25 to 0.72/1.25/0.35s (duty <= 0.97x) must clear duty-cycle domination warning',
+    ).toBe(false);
+
+    // 2. [R73B-2] #49/#50 copy claiming solo cap 24 while minMaxBarrier=36 allows in-combat over-cap to 36 before silent tide-clear truncation
+    expect(
+      live60Res.warnings.some(
+        (w) => w.includes('survival-aegis-discharge') && w.includes('in-combat solo cap mismatch'),
+      ),
+      '[R73B-2] live #49 claiming 单限 24 with minMaxBarrier=36 must warn on in-combat solo cap mismatch',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) => w.includes('survival-kinetic-bulwark-slam') && w.includes('in-combat solo cap mismatch'),
+      ),
+      '[R73B-2] live #50 claiming 单限24 with minMaxBarrier=36 must warn on in-combat solo cap mismatch',
+    ).toBe(true);
+    const honest49 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('survival-aegis-discharge', (c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          ruleChangeSummary: c.ruleHook.ruleChangeSummary.replace('单限 24', '战内上限 36，跨潮单限 24'),
+        },
+      }) as StagedCard),
+    });
+    expect(
+      honest49.warnings.some(
+        (w) => w.includes('survival-aegis-discharge') && w.includes('in-combat solo cap mismatch'),
+      ),
+      '[R73B-2] disclosing 战内上限 36 in #49 copy must clear solo cap mismatch warning',
+    ).toBe(false);
+
+    // 3. [R73B-4] Generalized R68-4 guard catching co-draftable #03 + #59 weld_drone_bay (un-wipeable 24 barrier erasing 41.4%-42.1% of 50%-HP overdrive on ridgebreaker/ashrain)
+    const warn0359 = live60Res.warnings.find(
+      (w) =>
+        w.includes('cross-card redline-adrenaline+high-barrier:') &&
+        w.includes('survival-weld-drone-bay') &&
+        w.includes('ridgebreaker'),
+    );
+    expect(
+      warn0359 !== undefined,
+      '[R73B-4] co-draftable #03 + #59 erasing 41.4%-42.1% of 50%-HP overdrive must warn',
+    ).toBe(true);
+    const fixed0359 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('survival-weld-drone-bay', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'survival-redline-adrenaline'],
+        },
+      }) as StagedCard),
+    });
+    expect(
+      fixed0359.warnings.some(
+        (w) => w.includes('cross-card redline-adrenaline+high-barrier:') && w.includes('survival-weld-drone-bay'),
+      ),
+      '[R73B-4] conflicting #59 with #03 must clear #03+#59 overdrive erasure warning',
+    ).toBe(false);
+
+    // 4. [R73B-5] Extended zero-kb+knockback-payoff catching #24/#38/#40/#57 alongside #04/#08/#09/#50
+    const warnKb11 = live60Res.warnings.find(
+      (w) => w.includes('cross-card zero-kb+knockback-payoff: ballistics-gravity-tether'),
+    );
+    expect(
+      warnKb11 !== undefined &&
+        warnKb11.includes('chassis-furnace-overpressure') &&
+        warnKb11.includes('ballistics-resonance-crater') &&
+        warnKb11.includes('ballistics-shatter-breach-charge') &&
+        warnKb11.includes('ballistics-slag-mine-stake'),
+      '[R73B-5] #11 zero-kb+knockback-payoff must surface #24/#38/#40/#57 expansion knockback wipes',
+    ).toBe(true);
+
+    // 5. [Commit 6W / #10] Reject pre-6W overpowered corpse_shrapnel_burst (40u / 11.5% / >72% / 0.84x) under true live dual-body-radius reach
+    const opShrapnel = {
+      ...baseStaged60(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'ballistics-shrapnel-deathburst'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: [
+                  {
+                    kind: 'corpse_shrapnel_burst' as const,
+                    radius: 40,
+                    maxHpDamageRatio: 0.115,
+                    armorShred: 0.32,
+                    healthyTargetThreshold: 0.72,
+                    healthyTargetDamageMultiplier: 0.84,
+                  },
+                ],
+              },
+            },
+      ),
+    };
+    const opShrapRes = validateGameData(opShrapnel);
+    expect(
+      opShrapRes.ok,
+      '[Commit 6W / #10] must reject pre-6W 40u / 11.5% / >72% / 0.84x overpowered shrapnel under true 2D dual-body-radius reach',
+    ).toBe(false);
+    expect(opShrapRes.errors.some((e) => e.includes('maxHpDamageRatio'))).toBe(true);
+    expect(opShrapRes.errors.some((e) => e.includes('healthyTargetThreshold'))).toBe(true);
+    expect(opShrapRes.errors.some((e) => e.includes('healthyTargetDamageMultiplier'))).toBe(true);
   });
 });
