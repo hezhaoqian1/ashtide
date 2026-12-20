@@ -1305,42 +1305,73 @@ describe('M5-19: 5 Specialized Turrets inDangerZone Barrel Visual Parity', () =>
         `${spec.id} safe redline h=80: does NOT emit critical thermal`,
       ).toBe(false);
 
-      // Case B: Standard redline top edge (h=0.90, max=0.90, inRedlineZone=true) -> inDangerZone=true!
-      const trisEdge90 = renderAt({
+      // Case B: [R160-4 Option A] Standard redline top edge (h=0.90, max=0.90) stays redline (inDangerZone=false);
+      // strictly past 0.90 (h=90.1) switches cleanly to danger shroud & THERMAL_CRITICAL!
+      const trisAt90 = renderAt({
         heat: 90,
         inRedlineZone: true,
         redlineMaxRatio: 0.9,
         overheated: false,
       });
       expect(
+        trisAt90.some((t) => t.color === SHROUD_REDLINE),
+        `${spec.id} h=90 exact boundary stays in redline shroud`,
+      ).toBe(true);
+      expect(
+        trisAt90.some((t) => t.color === SHROUD_DANGER),
+        `${spec.id} h=90 exact boundary does NOT enter danger shroud`,
+      ).toBe(false);
+
+      const trisEdge90 = renderAt({
+        heat: 90.1,
+        inRedlineZone: false,
+        redlineMaxRatio: 0.9,
+        overheated: false,
+      });
+      expect(
         trisEdge90.some((t) => t.color === SHROUD_DANGER),
-        `${spec.id} h=90 edge: switches to danger shroud 0x78413c`,
+        `${spec.id} h=90.1 past edge: switches to danger shroud 0x78413c`,
       ).toBe(true);
       expect(
         trisEdge90.some((t) => t.color === THERMAL_CRITICAL_STEADY && Math.abs(t.alpha - 0.84) < 1e-6),
-        `${spec.id} h=90 edge: switches barrel thermal to THERMAL_CRITICAL 0xfca474`,
+        `${spec.id} h=90.1 past edge: switches barrel thermal to THERMAL_CRITICAL 0xfca474`,
       ).toBe(true);
       if (spec.usesBarrelSteel) {
         expect(
           trisEdge90.some((t) => t.color === BARREL_STEEL_DANGER_0),
-          `${spec.id} h=90 edge: switches barrelSteel to danger 0xbd9685`,
+          `${spec.id} h=90.1 past edge: switches barrelSteel to danger 0xbd9685`,
         ).toBe(true);
       }
 
-      // Case C: Widened redline card/tuning (redlineMaxRatio=0.94, h=0.94, inRedlineZone=true) -> inDangerZone=true!
-      const trisWidened94 = renderAt({
+      // Case C: [R160-4 Option A] Widened redline (redlineMaxRatio=0.94): exact h=94 stays redline; h=94.1 enters danger!
+      const trisWidenedAt94 = renderAt({
         heat: 94,
         inRedlineZone: true,
         redlineMaxRatio: 0.94,
         overheated: false,
       });
       expect(
+        trisWidenedAt94.some((t) => t.color === SHROUD_REDLINE),
+        `${spec.id} widened h=94==max=94 stays in redline shroud`,
+      ).toBe(true);
+      expect(
+        trisWidenedAt94.some((t) => t.color === SHROUD_DANGER),
+        `${spec.id} widened h=94==max=94 does NOT enter danger shroud`,
+      ).toBe(false);
+
+      const trisWidened94 = renderAt({
+        heat: 94.1,
+        inRedlineZone: false,
+        redlineMaxRatio: 0.94,
+        overheated: false,
+      });
+      expect(
         trisWidened94.some((t) => t.color === SHROUD_DANGER),
-        `${spec.id} widened h=94/max=94: switches to danger shroud 0x78413c`,
+        `${spec.id} widened h=94.1>max=94: switches to danger shroud 0x78413c`,
       ).toBe(true);
       expect(
         trisWidened94.some((t) => t.color === THERMAL_CRITICAL_STEADY && Math.abs(t.alpha - 0.84) < 1e-6),
-        `${spec.id} widened h=94/max=94: switches barrel thermal to THERMAL_CRITICAL`,
+        `${spec.id} widened h=94.1>max=94: switches barrel thermal to THERMAL_CRITICAL`,
       ).toBe(true);
 
       // Case D: Widened redline sub-threshold (redlineMaxRatio=0.94, h=0.91 < 0.94, inRedlineZone=true) -> inDangerZone=false!

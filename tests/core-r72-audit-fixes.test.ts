@@ -442,9 +442,9 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
       expect(inLowRedline.turretJitterY).toBe(0);
       expect(inLowRedline.redlineBadgeText).toBe('红线 +45%');
 
-      // Above #26 redlineMaxRatio (0.30) but below imminent-overheat threshold (0.90):
+      // Above #26 redlineMaxRatio (0.30) and up to exact 0.90 (inclusive):
       // MUST NOT trigger critical badge, danger zone, danger pulse, or turret jitter!
-      const atDangerEdge = resolveThrottleRedlineState(
+      const atBoundary90 = resolveThrottleRedlineState(
         {
           heatRatio: DEFAULT_REDLINE_MAX_RATIO,
           overheated: false,
@@ -457,8 +457,21 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
         },
         a11y,
       );
+      const atDangerEdge = resolveThrottleRedlineState(
+        {
+          heatRatio: DEFAULT_REDLINE_MAX_RATIO + 0.001,
+          overheated: false,
+          visualTimeMs: 137,
+          throttleTier: 1,
+          redlineMinRatio: 0.1,
+          redlineMaxRatio: 0.3,
+          shakeEnabled: true,
+          shakeIntensity: 1,
+        },
+        a11y,
+      );
 
-      for (const ratio of [0.35, 0.5, 0.75, 0.89]) {
+      for (const ratio of [0.35, 0.5, 0.75, 0.89, 0.9]) {
         const st = resolveThrottleRedlineState(
           {
             heatRatio: ratio,
@@ -487,9 +500,11 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
         }
       }
 
-      // At >= 0.90 (imminent overheat), danger/critical/jitter MUST engage cleanly
+      // [R160-4 Option A] Exact 0.90 stays non-danger; strictly > 0.90 (0.901) engages danger/critical/jitter cleanly
+      expect(atBoundary90.inDangerZone).toBe(false);
+      expect(Math.hypot(atBoundary90.turretJitterX, atBoundary90.turretJitterY)).toBe(0);
       expect(atDangerEdge.inDangerZone).toBe(true);
-      expect(atDangerEdge.dangerUrgency).toBe(0);
+      expect(atDangerEdge.dangerUrgency).toBeCloseTo(0.01, 4);
       expect(Math.hypot(atDangerEdge.turretJitterX, atDangerEdge.turretJitterY)).toBeGreaterThan(0);
 
       const at95 = resolveThrottleRedlineState(
@@ -609,7 +624,7 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
       expect(Number.isFinite(maxOneAtCap.dangerUrgency)).toBe(true);
       expect(Number.isFinite(maxOneAtCap.barrelGlowAlpha)).toBe(true);
       expect(maxOneAtCap.dangerUrgency).toBe(0);
-      expect(maxOneAtCap.inDangerZone).toBe(true);
+      expect(maxOneAtCap.inDangerZone).toBe(false);
     });
   });
 

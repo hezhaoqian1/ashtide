@@ -73,7 +73,7 @@ export interface TurretMuzzleFlashOptions {
   scale: number;
   delivery: TurretDelivery;
   inRedline: boolean;
-  /** True when the shot fired in the overheat danger zone (`heatRatio >= dangerThreshold`, non-overheated). */
+  /** True when the shot fired in the overheat danger zone (`heatRatio > dangerThreshold`, non-overheated). */
   inDangerZone?: boolean | undefined;
   /** True when accessibility Flash is enabled and flashIntensity > 0. */
   flashVisible: boolean;
@@ -1645,7 +1645,7 @@ function fillTurretThermalPalette(
   const redlineActive = inRedline === true;
   const dangerActive = inDangerZone === true;
 
-  if (overheatedActive || dangerActive || (!redlineActive && h >= 0.9)) {
+  if (overheatedActive || dangerActive || (!redlineActive && h > DEFAULT_REDLINE_MAX_RATIO)) {
     out.color = lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_CRITICAL_FLASH, effFlash);
     out.alpha = lerp(0.84, 0.96, effFlash);
     out.accentColor = lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash);
@@ -2333,6 +2333,7 @@ export function drawDeliveryProjectile(
     const timeSec = sanitizeTurretVisualTimeSec(timeMs);
     const isRedline = Boolean(proj.inRedline);
     const isCrit = Boolean(proj.isCrit);
+    const isHeroCrit = proj.isCrit === true;
     const rawBounced = proj.bouncedCount;
     const isBounced =
       typeof rawBounced === 'number' &&
@@ -2784,15 +2785,15 @@ export function drawDeliveryProjectile(
         // 贯灰: bold cyan/amber-gold magnetic spear with lead stabilization collar & pierce escalation
         const pierced = Math.max(0, Math.trunc(finiteOr(proj.piercedCount, 0)));
         const ramp = clamp01(pierced / 5);
-        const spearLen = 38 + ramp * 22 + (isRedline ? 6 : 0);
+        const spearLen = 38 + ramp * 22 + (isRedline ? 6 : 0) + (isHeroCrit ? 8 : 0);
         const rawClamp = proj.muzzleTailClampDist;
         const tailLen =
           rawClamp !== undefined && Number.isFinite(rawClamp)
             ? clamp(rawClamp, 4, spearLen)
             : spearLen;
         const spineTailLen = Math.min(spearLen * 0.8, tailLen);
-        const sheathW = 5.2 + ramp * 2.6;
-        const coreW = 2.2 + ramp * 1.4;
+        const sheathW = 5.2 + ramp * 2.6 + (isHeroCrit ? 0.8 : 0);
+        const coreW = 2.2 + ramp * 1.4 + (isHeroCrit ? 0.8 : 0);
         // Always render 1 lead magnetic stabilization collar at pierced=0 so the lance reads distinctly over the 6px center dash,
         // escalating to 2..4 electrostatic penetration chevrons as piercedCount climbs, skipping any chevron whose angled backing arm extends past tailLen.
         const chevronCount = Math.min(4, 1 + pierced);
@@ -2854,7 +2855,8 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const colorRamp = isRedline ? 0.35 + ramp * 0.65 : ramp;
+          const baseColorRamp = isRedline ? 0.35 + ramp * 0.65 : ramp;
+          const colorRamp = isHeroCrit && !isDeflected ? Math.min(1, baseColorRamp + 0.25) : baseColorRamp;
           const outerStartSteady = isDeflected ? LANCE_BOUNCED_VIOLET_STEADY : LANCE_CYAN_STEADY;
           const outerStartFlash = isDeflected ? LANCE_BOUNCED_VIOLET_FLASH : LANCE_CYAN_FLASH;
           const outerEndSteady = isDeflected
@@ -2954,7 +2956,8 @@ export function drawDeliveryProjectile(
           progress > MORTAR_TERMINAL_PROGRESS_START
             ? clamp01((progress - MORTAR_TERMINAL_PROGRESS_START) / MORTAR_TERMINAL_PROGRESS_SPAN)
             : 0;
-        const innerRingW = 2.0 + terminalT;
+        const critTerminalT = isHeroCrit ? Math.max(terminalT, 0.45) : terminalT;
+        const innerRingW = 2.0 + terminalT + (isHeroCrit ? 0.6 : 0);
         const blastR = clamp(
           finiteOr(proj.blastRadius, Math.max(radius * 3, 52)),
           12,
@@ -2978,8 +2981,8 @@ export function drawDeliveryProjectile(
             )
           : MORTAR_TERMINAL_STEADY;
         const terminalColor =
-          drawForeground && terminalT > 0
-            ? lerpColorHex(reticleColor, terminalPeakColor, terminalT)
+          drawForeground && critTerminalT > 0
+            ? lerpColorHex(reticleColor, terminalPeakColor, critTerminalT)
             : reticleColor;
 
         // 1. Ground impact blastRadius reticle (precomputed polygon segments, ZERO arc/strokeCircle)
@@ -3028,9 +3031,9 @@ export function drawDeliveryProjectile(
                 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * MORTAR_RETICLE_PULSE_HZ)
                 : 0;
             const reticleAlpha = clamp(0.86 + (0.04 + 0.06 * pulse01) * effFlash, 0.86, 0.96);
-            // [M5-16B] Boost terminal lock-on inner countdown ring alpha (+0.08*terminalT, <=0.98) so it clearly outshines the outer ring right before detonation (100% bit-identical for progress <= 0.70).
+            // [M5-16B][M5-30] Boost terminal lock-on & critical inner countdown ring alpha (+0.08*critTerminalT, <=0.98) so it clearly outshines the outer ring (100% bit-identical when !isHeroCrit && progress <= 0.70).
             const innerReticleAlpha = clamp(
-              0.82 + (0.06 + 0.06 * pulse01) * effFlash + 0.08 * terminalT,
+              0.82 + (0.06 + 0.06 * pulse01) * effFlash + 0.08 * critTerminalT,
               0.82,
               0.98,
             );
@@ -3095,14 +3098,14 @@ export function drawDeliveryProjectile(
           const warheadY = py + dirY * (shellR * 0.28);
           setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
           fillPolyDisk(g, warheadX, warheadY, shellR * 0.66, UNIT_CIRCLE_8);
-          // Glowing incandescent incendiary warhead cap (redline enlarges & overheats strictly inside the 0.66*shellR recessed collar)
+          // Glowing incandescent incendiary warhead cap (crit & redline enlarge/overheat strictly inside the 0.66*shellR recessed collar)
           setPendingFillStyle(
             isRedline ? terminalPeakColor : terminalColor,
             isRedline
               ? clamp(0.9 + 0.1 * effFlash, 0.9, 1.0)
               : clamp(0.84 + 0.14 * effFlash, 0.84, 0.98),
           );
-          fillPolyDisk(g, warheadX, warheadY, shellR * (isRedline ? 0.56 : 0.5), UNIT_CIRCLE_8);
+          fillPolyDisk(g, warheadX, warheadY, shellR * (isHeroCrit ? 0.62 : isRedline ? 0.56 : 0.5), UNIT_CIRCLE_8);
         }
         break;
       }
@@ -3119,7 +3122,7 @@ export function drawDeliveryProjectile(
 
         const bladeR = Math.max(9.5, radius * (isHotPhase ? 1.24 : 1.05));
         const outerRingR = bladeR + (isHotPhase ? 2.8 : 1.4);
-        const outerRingW = isHotPhase ? 3.2 : 2.0;
+        const outerRingW = (isHotPhase ? 3.2 : 2.0) + (isHeroCrit ? 0.6 : 0);
         const toothOuterR = bladeR + (isHotPhase ? 5.2 : 3.8);
         const toothInnerR = bladeR * 0.64;
         // [M5-16C] Moving return-phase blades (1.34x behind-shield cleave) trail a swept 2-Pass molten slipstream wake
@@ -3140,10 +3143,10 @@ export function drawDeliveryProjectile(
         if (hasReturnWake) {
           const wakeBaseDist = outerRingR;
           const wakeTailDist =
-            outerRingR + Math.max(isRedline ? 24 : 20, bladeR * (isRedline ? 2.38 : 1.95));
+            outerRingR + Math.max(isRedline ? 24 : 20, bladeR * (isRedline ? 2.38 : 1.95)) + (isHeroCrit ? 6 : 0);
           const wakeHalfW = Math.max(4.6, bladeR * 0.46);
           const wakeCoreTailDist =
-            outerRingR + Math.max(isRedline ? 16 : 13, bladeR * (isRedline ? 1.62 : 1.3));
+            outerRingR + Math.max(isRedline ? 16 : 13, bladeR * (isRedline ? 1.62 : 1.3)) + (isHeroCrit ? 4 : 0);
           const wakeCoreHalfW = wakeHalfW * 0.46;
           const baseCx = px - dirX * wakeBaseDist;
           const baseCy = py - dirY * wakeBaseDist;
@@ -3229,7 +3232,7 @@ export function drawDeliveryProjectile(
             : isRedline
               ? lerp(0.84, 0.96, effFlash)
               : lerp(0.78, 0.9, effFlash);
-          const hubFill = isHotPhase
+          const baseHubFill = isHotPhase
             ? lerpColorHex(
                 COLOR_CHASSIS_STEEL,
                 isRedline ? BLADE_HOT_REDLINE_STEADY : BLADE_HOT_STEADY,
@@ -3238,6 +3241,9 @@ export function drawDeliveryProjectile(
             : isRedline
               ? lerpColorHex(COLOR_CHASSIS_STEEL, THERMAL_REDLINE_STEADY, 0.3)
               : COLOR_CHASSIS_STEEL;
+          const hubFill = isHeroCrit
+            ? lerpColorHex(baseHubFill, BLADE_HOT_REDLINE_STEADY, isHotPhase ? 0.42 : 0.35)
+            : baseHubFill;
 
           // [R38 #4 P2] Pass 2: Draw full 2-layer return-cleave molten slipstream (outer wake + inner bright core)
           // strictly BEFORE outer cutting-arc ring & 4 sawblade teeth so the wake never paints over the spinning blade.

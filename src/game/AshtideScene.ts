@@ -26204,6 +26204,7 @@ export class AshtideScene extends Phaser.Scene {
             // plus smooth C0 turret-axis plane clearance under trifurcate-prism / spread (0 downrange trig).
             if (fwd > 0 && lat < 42) {
               const isLance = p.delivery === 'escalating_lance';
+              const isLanceHeroCrit = isLance && p.isCrit === true;
               const isSlug = p.delivery === 'pierce_slug';
               const slugPierceTier =
                 isSlug &&
@@ -26222,14 +26223,19 @@ export class AshtideScene extends Phaser.Scene {
                     ((isRedlineShot ? 1.5 : 1.35) + slugPierceTier * 0.08) +
                   1.6
                 : isLance
-                  ? 5.0
+                  ? isLanceHeroCrit
+                    ? 5.4
+                    : 5.0
                   : 5.6;
               // Supremum of handoffFwd & unclamped tail reach over all r & aimDot in [0.50, 1] (0 trig on downrange shots);
-              // [M5-23 / R43 #1] scales with +slugPierceTier * 6 (86/92/98/104) while keeping tier 0 bit-identical to 86.
+              // [M5-23 / R43 #1] scales with +slugPierceTier * 6 (86/92/98/104) while keeping tier 0 bit-identical to 86;
+              // [M5-30 / R52 #1] scales escalating_lance crit (+8px spearLen, +0.8px sheathW) from 68/5.0 to 76/5.4.
               const tailReach = isSlug
                 ? Math.max(86 + slugPierceTier * 6, minRear * 4.2)
                 : isLance
-                  ? 68
+                  ? isLanceHeroCrit
+                    ? 76
+                    : 68
                   : 44;
               const maxFwd =
                 muzzleWallR * 1.65 +
@@ -35189,7 +35195,11 @@ export class AshtideScene extends Phaser.Scene {
       !this.sim.turret.overheated &&
       (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
     ) {
-      this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio);
+      if (redlineState.redlineMaxRatio > 0.9) {
+        this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio, redlineState.redlineMaxRatio);
+      } else {
+        this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio);
+      }
     }
 
     if (!this.isMetaPersistenceDisabled() && !this.onboardingFlow.isDisabled()) {

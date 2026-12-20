@@ -566,7 +566,7 @@ export function resolveThrottleRedlineState(
     typeof input.throttleLabel === 'string' ? input.throttleLabel.trim() : '';
   const tierLabel = trimmedLabel.length > 0 ? trimmedLabel : THROTTLE_TIER_LABELS[tier];
 
-  const heatRatio = typeof input.heatRatio === 'number' ? clamp01(input.heatRatio) : 0;
+  const heatRatio = clamp01(sanitizeFinite(input.heatRatio, 0));
   const overheated = input.overheated === true;
 
   const rawMin = clamp01(sanitizeFinite(input.redlineMinRatio, DEFAULT_REDLINE_MIN_RATIO));
@@ -587,7 +587,7 @@ export function resolveThrottleRedlineState(
       : heatRatio >= redlineMinRatio && heatRatio <= redlineMaxRatio;
   const dangerThreshold = Math.max(redlineMaxRatio, DEFAULT_REDLINE_MAX_RATIO);
   const inCriticalZone = !overheated && !inRedlineZone && heatRatio > dangerThreshold;
-  const inDangerZone = !overheated && heatRatio >= dangerThreshold;
+  const inDangerZone = !overheated && heatRatio > dangerThreshold;
 
   let zone: HeatZoneKind;
   if (overheated) {
@@ -839,7 +839,7 @@ export function resolveThrottleRedlineState(
     if (overheated) {
       steadyGlowAlpha =
         BARREL_GLOW_OVERHEAT_STEADY_BASE + heatRatio * BARREL_GLOW_OVERHEAT_STEADY_SPAN;
-    } else if (heatRatio >= dangerThreshold) {
+    } else if (inDangerZone) {
       const dangerT = clamp01((heatRatio - dangerThreshold) / Math.max(0.01, 1 - dangerThreshold));
       steadyGlowAlpha =
         BARREL_GLOW_DANGER_START_STEADY_ALPHA +

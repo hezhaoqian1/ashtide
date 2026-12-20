@@ -1953,6 +1953,25 @@ describe('M5-27 6/6 Turret playTurretFire (>90% heat) Danger-Zone High-Pressure 
             base092.oscs.length + 1,
           );
         }
+
+        // [Audit R52-R2 #5 P2] playRedlineWarnPulse(heatRatio, redlineMaxRatio?) scales urgency over [max(redlineMaxRatio, 0.9), 1.0]:
+        // with redlineMaxRatio=0.95 at heatRatio=0.951, urgency=(0.951-0.95)/0.05=0.02 (pitch ~1.0084x), NOT hardcoded 0.51 (pitch ~1.214x)!
+        const { ctx: cW1, engine: eW1 } = createUnlockedHarness({ seed: 0x52759f });
+        expect(eW1.playRedlineWarnPulse(0.951, 0.95)).toBe(true);
+        const startHzWidened = cW1.oscillators[0]!.frequency.ops[0]!.value;
+        expect(startHzWidened, 'R52-R2 #5 widened 0.95 @ 0.951 pitch ~1190Hz, not 1433Hz').toBeCloseTo(
+          1180 * (1 + ((0.951 - 0.95) / 0.05) * 0.42),
+          1,
+        );
+        cW1.advanceTime(0.45);
+        expect(eW1.playRedlineWarnPulse(0.951, 0.95), 'R52-R2 #5 throttled at 450ms (< 515ms)').toBe(false);
+        cW1.advanceTime(0.07);
+        expect(eW1.playRedlineWarnPulse(0.951, 0.95), 'R52-R2 #5 resumes at 520ms (>= 515ms)').toBe(true);
+        cW1.advanceTime(0.6);
+        const oscDeg = cW1.oscillators.length;
+        expect(eW1.playRedlineWarnPulse(1.0, 1.0)).toBe(true);
+        expect(cW1.oscillators[oscDeg]!.frequency.ops[0]!.value).toBeCloseTo(1180, 3);
+        eW1.dispose();
       }
     });
   });
