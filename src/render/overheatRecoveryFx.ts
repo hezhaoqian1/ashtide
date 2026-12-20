@@ -1132,7 +1132,14 @@ export class OverheatRecoveryFxController {
   }
 
   public getBrightCooldownRemainingMs(): number {
-    return this.brightCooldownMs;
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS
+    ) {
+      return OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS;
+    }
+    return this.brightCooldownMs === 0 ? 0 : this.brightCooldownMs;
   }
 
   /**
