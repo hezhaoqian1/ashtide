@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -1235,6 +1236,106 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         });
         // Existing regular file is allowed to be overwritten
         expect(() => assertSafeOutputFilePath(nestedFile)).not.toThrow();
+      });
+    });
+
+    it('[R175-3] validates ambientBaseDir and refuses poisoned TMPDIR/TEMP/TMP symlink bypasses', async () => {
+      // ambientBaseDir validation when explicitly provided
+      for (const [badBase, reasonPattern] of [
+        ['', /non-empty/i],
+        ['   ', /non-empty/i],
+        ['/tmp/bad\0dir', /control characters/i],
+        ['/tmp/bad\ndir', /control characters/i],
+        ['/tmp/bad\rdir', /control characters/i],
+        ['/tmp/bad\tdir', /control characters/i],
+        ['/tmp/bad\x7fdir', /control characters/i],
+        ['\\\\?\\C:\\tmp', /device or verbatim/i],
+        ['\\\\.\\pipe\\base', /device or verbatim/i],
+        ['//?/D:/tmp', /device or verbatim/i],
+        ['C:rel\\base', /drive-relative/i],
+        ['D:sub', /drive-relative/i],
+      ] as const) {
+        expect(
+          () => assertSafeOutputFilePath('report.json', badBase),
+          `expected reject for ambientBaseDir=${JSON.stringify(badBase)}`,
+        ).toThrow(reasonPattern);
+      }
+
+      await withTempDirAsync('ashtide-rel-r175-3-bench-', async (sandbox) => {
+        const repoDir = join(sandbox, 'repo');
+        const outsideDir = join(sandbox, 'outside');
+        mkdirSync(repoDir, { recursive: true });
+        mkdirSync(outsideDir, { recursive: true });
+        const linkPath = join(repoDir, 'link-out');
+        symlinkSync(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+
+        // Workspace-local absolute TMPDIR/TEMP/TMP pointing at (or inside) a workspace symlink MUST NOT whitelist it
+        const prevTemp = process.env.TEMP;
+        const prevTmp = process.env.TMP;
+        const prevTmpdir = process.env.TMPDIR;
+        try {
+          for (const poisonedTmp of [linkPath, join(linkPath, 'nested')]) {
+            process.env.TEMP = poisonedTmp;
+            process.env.TMP = poisonedTmp;
+            process.env.TMPDIR = poisonedTmp;
+            expect(
+              () => assertSafeOutputFilePath('link-out/report.json', repoDir),
+              `expected symlink rejection with TEMP=${poisonedTmp}`,
+            ).toThrow(/Invalid --out path.*symbolic link/i);
+            expect(
+              () => writeBenchJsonFileSafe('link-out/report.json', { ok: true }, repoDir),
+              `expected writeBenchJsonFileSafe rejection with TEMP=${poisonedTmp}`,
+            ).toThrow(/Invalid --out path.*symbolic link/i);
+          }
+        } finally {
+          if (prevTemp === undefined) delete process.env.TEMP;
+          else process.env.TEMP = prevTemp;
+          if (prevTmp === undefined) delete process.env.TMP;
+          else process.env.TMP = prevTmp;
+          if (prevTmpdir === undefined) delete process.env.TMPDIR;
+          else process.env.TMPDIR = prevTmpdir;
+        }
+        expect(existsSync(join(outsideDir, 'report.json'))).toBe(false);
+
+        // Relative TMPDIR/TEMP/TMP = 'link-out' in a child process with cwd=repoDir MUST NOT whitelist symlink
+        const childEnv: NodeJS.ProcessEnv = {};
+        for (const [k, v] of Object.entries(process.env)) {
+          if (v === undefined) continue;
+          const upper = k.toUpperCase();
+          if (upper === 'TEMP' || upper === 'TMP' || upper === 'TMPDIR') continue;
+          childEnv[k] = v;
+        }
+        childEnv.TEMP = 'link-out';
+        childEnv.TMP = 'link-out';
+        childEnv.TMPDIR = 'link-out';
+        const benchModPath = resolve(process.cwd(), 'tools', 'release', 'bench-load.ts');
+        const relTmpChild = spawnSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { pathToFileURL } from 'node:url';
+             const mod = await import(pathToFileURL(process.argv[1]).href);
+             mod.assertSafeOutputFilePath(process.argv[2]);`,
+            benchModPath,
+            'link-out/report.json',
+          ],
+          {
+            cwd: repoDir,
+            env: childEnv,
+            encoding: 'utf8',
+            stdio: 'pipe',
+            windowsHide: true,
+            timeout: 15_000,
+          },
+        );
+        expect(relTmpChild.status).not.toBe(0);
+        expect(relTmpChild.stderr).toMatch(/Invalid --out path.*symbolic link/i);
+        expect(existsSync(join(outsideDir, 'report.json'))).toBe(false);
+
+        // Positive regression guard: normal nested output path under repoDir succeeds
+        const okPath = assertSafeOutputFilePath('nested/report.json', repoDir);
+        expect(okPath).toBe(resolve(repoDir, 'nested', 'report.json'));
       });
     });
   });
