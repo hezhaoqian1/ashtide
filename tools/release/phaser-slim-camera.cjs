@@ -45,18 +45,17 @@ var Camera = new Class({
 
         this.lerp = new Vector2(1, 1);
         this.followOffset = new Vector2();
-        this.deadzone = null;
-        this._follow = null;
+        this.deadzone = this._follow = null;
     },
 
-    stopFollow: function ()
+    stopFollow ()
     {
         this._follow = null;
 
         return this;
     },
 
-    preRender: function ()
+    preRender ()
     {
         this.renderList.length = 0;
 
@@ -116,7 +115,7 @@ var Camera = new Class({
         this.shakeEffect.preRender();
     },
 
-    resetFX: function ()
+    resetFX ()
     {
         this.rotateToEffect.reset();
         this.panEffect.reset();
@@ -127,7 +126,7 @@ var Camera = new Class({
         return this;
     },
 
-    update: function (time, delta)
+    update (time, delta)
     {
         if (this.visible)
         {
@@ -140,14 +139,13 @@ var Camera = new Class({
         }
     },
 
-    destroy: function ()
+    destroy ()
     {
         this.resetFX();
 
         BaseCamera.prototype.destroy.call(this);
 
-        this._follow = null;
-        this.deadzone = null;
+        this._follow = this.deadzone = null;
     }
 
 });

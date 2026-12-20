@@ -16,7 +16,7 @@ import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   assertSafeChangelogWritePath,
   classifyCommit,
@@ -4131,5 +4131,157 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       }
       expect(existsSync(sentinelPath)).toBe(false);
     });
+  });
+
+  it('[R183-2] verifyReleaseArtifact, parseVerifyCliArgs, resolveChromeExecutable & runVerifyCli enforce assertSafeBaseDir and chromePath parity', async () => {
+    // 1. verifyReleaseArtifact rejects unsafe baseDir values via shared assertSafeBaseDir
+    for (const badBaseDir of [
+      '',
+      '   ',
+      '/tmp/\nevil',
+      '\\\\?\\C:\\tmp',
+      '\\\\.\\pipe',
+      '\\\\?\\UNC\\server\\share',
+      '//?/D:/tmp',
+      'C:rel',
+      null as unknown as string,
+    ]) {
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: 'dist',
+          baseDir: badBaseDir,
+          skipBrowser: true,
+        }),
+        `verifyReleaseArtifact should reject baseDir=${JSON.stringify(badBaseDir)}`,
+      ).rejects.toThrow(/Invalid baseDir/i);
+    }
+
+    // 2. verifyReleaseArtifact rejects Windows device-prefix, drive-relative, blank, control-char, and non-string chromePath
+    for (const badChrome of [
+      '',
+      '   ',
+      '\n/bin/chrome',
+      'C:chrome.exe',
+      '\\\\?\\C:\\chrome.exe',
+      '\\\\.\\pipe\\chrome',
+      '\\\\?\\UNC\\server\\share\\chrome.exe',
+      '//?/D:/chrome.exe',
+      null as unknown as string,
+    ]) {
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: 'dist',
+          chromePath: badChrome,
+          skipBrowser: true,
+        }),
+        `verifyReleaseArtifact should reject chromePath=${JSON.stringify(badChrome)}`,
+      ).rejects.toThrow(/Invalid chromePath/i);
+    }
+
+    // 3. parseVerifyCliArgs enforces identical --chrome-path validation while allowing valid absolute paths
+    for (const badCliChrome of [
+      'C:chrome.exe',
+      '\\\\?\\C:\\chrome.exe',
+      '\\\\.\\pipe\\chrome',
+      '\\\\?\\UNC\\server\\share\\chrome.exe',
+      '//?/D:/chrome.exe',
+    ]) {
+      expect(
+        () => parseVerifyCliArgs([`--chrome-path=${badCliChrome}`]),
+        `parseVerifyCliArgs should reject --chrome-path=${badCliChrome}`,
+      ).toThrow(/Invalid chromePath/i);
+    }
+    expect(() => parseVerifyCliArgs(['--chrome-path='])).toThrow(/Missing value for flag --chrome-path/i);
+    expect(parseVerifyCliArgs(['--chrome-path= /usr/bin/chrome ']).chromePath).toBe('/usr/bin/chrome');
+    expect(
+      parseVerifyCliArgs(['--chrome-path=C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'])
+        .chromePath,
+    ).toBe('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+
+    // 4. resolveChromeExecutable rejects device-prefix & drive-relative paths in both explicitPath and CHROME_PATH env
+    const origChromeEnv = process.env.CHROME_PATH;
+    try {
+      for (const badChrome of [
+        'C:chrome.exe',
+        '\\\\?\\C:\\chrome.exe',
+        '\\\\.\\pipe\\chrome',
+        '\\\\?\\UNC\\server\\share\\chrome.exe',
+        '//?/D:/chrome.exe',
+      ]) {
+        expect(
+          () => resolveChromeExecutable(badChrome),
+          `resolveChromeExecutable should reject explicit ${badChrome}`,
+        ).toThrow(/Invalid chromePath/i);
+        process.env.CHROME_PATH = badChrome;
+        expect(
+          () => resolveChromeExecutable(),
+          `resolveChromeExecutable should reject CHROME_PATH=${badChrome}`,
+        ).toThrow(/Invalid CHROME_PATH/i);
+      }
+      // Valid absolute Windows path passes validation (fails only on file existence)
+      const validMissingWinPath = 'C:\\Program Files\\AshtideNonExistentBrowser\\chrome.exe';
+      expect(() => resolveChromeExecutable(validMissingWinPath)).toThrow(
+        /Explicit Chrome executable not found or not a file/i,
+      );
+      process.env.CHROME_PATH = validMissingWinPath;
+      expect(() => resolveChromeExecutable()).toThrow(/CHROME_PATH does not exist or is not a file/i);
+    } finally {
+      if (origChromeEnv === undefined) delete process.env.CHROME_PATH;
+      else process.env.CHROME_PATH = origChromeEnv;
+    }
+
+    // 5. runVerifyCli validates projectRoot via assertSafeBaseDir inside try/catch (never bypasses or throws uncaught in --json mode)
+    const logs: string[] = [];
+    const errs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...a) => errs.push(a.join(' ')));
+    try {
+      for (const badRoot of [
+        '',
+        '   ',
+        'C:rel',
+        '\\\\.\\pipe',
+        '\\\\?\\C:\\tmp',
+        '//?/D:/tmp',
+        '/tmp/\nevil',
+        null as unknown as string,
+      ]) {
+        for (const argv of [
+          ['--dir=dist', '--skip-browser', '--json'],
+          ['--skip-browser', '--json'],
+        ]) {
+          logs.length = 0;
+          errs.length = 0;
+          const exitCode = await runVerifyCli(argv, badRoot);
+          expect(
+            exitCode,
+            `runVerifyCli(${JSON.stringify(argv)}, ${JSON.stringify(badRoot)}) should return 1`,
+          ).toBe(1);
+          expect(errs).toHaveLength(0);
+          expect(logs.length).toBeGreaterThan(0);
+          const parsed = JSON.parse(logs[0]!) as { ok: boolean; errors: string[] };
+          expect(parsed.ok).toBe(false);
+          expect(parsed.errors[0]).toMatch(/Invalid baseDir/i);
+        }
+
+        await expect(
+          runVerifyCli(['--dir=dist', '--skip-browser'], badRoot),
+          `runVerifyCli non-json should reject projectRoot=${JSON.stringify(badRoot)}`,
+        ).rejects.toThrow(/Invalid baseDir/i);
+      }
+
+      // Invalid --chrome-path in --json mode also emits structured JSON error and returns 1
+      logs.length = 0;
+      errs.length = 0;
+      const badChromeExit = await runVerifyCli(['--dir=dist', '--chrome-path=C:chrome.exe', '--json']);
+      expect(badChromeExit).toBe(1);
+      expect(errs).toHaveLength(0);
+      const parsedChromeErr = JSON.parse(logs[0]!) as { ok: boolean; errors: string[] };
+      expect(parsedChromeErr.ok).toBe(false);
+      expect(parsedChromeErr.errors[0]).toMatch(/Invalid chromePath/i);
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
   });
 });

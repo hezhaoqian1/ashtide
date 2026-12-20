@@ -347,6 +347,8 @@ export interface Projectile {
   inLaw3Hot?: boolean;
   pierceLeft: number;
   piercedCount: number;
+  /** Monotonic cross-bounce enemy pierces preserved across #28 guardrail wall-bounces (undefined unless > 0 at bounce; conditionally hashed). */
+  totalPiercedCount?: number;
   bouncesLeft: number;
   bouncedCount: number;
   ricochetTargetId?: number;

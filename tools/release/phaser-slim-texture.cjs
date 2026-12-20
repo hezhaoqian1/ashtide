@@ -21,6 +21,7 @@ var Class = require('phaser/src/utils/Class.js');
 var Frame = require('phaser/src/textures/Frame.js');
 var TextureSource = require('phaser/src/textures/TextureSource.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+var hasOwn = Object.hasOwn;
 
 var Texture = new Class({
 
@@ -46,7 +47,7 @@ var Texture = new Class({
         }
     },
 
-    add: function (name, sourceIndex, x, y, width, height)
+    add (name, sourceIndex, x, y, width, height)
     {
         if (this.has(name))
         {
@@ -67,43 +68,37 @@ var Texture = new Class({
         return frame;
     },
 
-    has: function (name)
+    has (name)
     {
-        return Object.prototype.hasOwnProperty.call(this.frames, name);
+        return hasOwn(this.frames, name);
     },
 
-    get: function (name)
+    get (name)
     {
         // null, undefined, or empty string -> firstFrame; preserve numeric 0 frame index!
-        if (name === undefined || name === null || name === '')
+        if (name == null || name === '')
         {
             name = this.firstFrame;
         }
 
-        var frame = Object.prototype.hasOwnProperty.call(this.frames, name)
-            ? this.frames[name]
-            : null;
+        var frame = hasOwn(this.frames, name) ? this.frames[name] : null;
 
         if (!frame)
         {
-            frame = Object.prototype.hasOwnProperty.call(this.frames, this.firstFrame)
-                ? this.frames[this.firstFrame]
-                : undefined;
+            frame = hasOwn(this.frames, this.firstFrame) ? this.frames[this.firstFrame] : undefined;
         }
 
         return frame;
     },
 
-    getSourceImage: function (name)
+    getSourceImage (name)
     {
-        if (name === undefined || name === null || this.frameTotal === 1)
+        if (name == null || this.frameTotal === 1)
         {
             name = '__BASE';
         }
 
-        var frame = Object.prototype.hasOwnProperty.call(this.frames, name)
-            ? this.frames[name]
-            : this.frames['__BASE'];
+        var frame = hasOwn(this.frames, name) ? this.frames[name] : this.frames.__BASE;
 
         if (frame && frame.source)
         {
@@ -113,13 +108,12 @@ var Texture = new Class({
         return this.source[0] ? this.source[0].image : null;
     },
 
-    destroy: function ()
+    destroy ()
     {
         var source = this.source;
         var frames = this.frames;
         var manager = this.manager;
-        var hasErr = false;
-        var firstErr;
+        var g = slimUnsupported.createGuard();
 
         this.source = [];
         this.frames = Object.create(null);
@@ -128,73 +122,26 @@ var Texture = new Class({
 
         if (source)
         {
-            for (var i = 0; i < source.length; i++)
+            for (var src of source)
             {
-                if (source[i])
-                {
-                    try
-                    {
-                        source[i].destroy();
-                    }
-                    catch (err)
-                    {
-                        if (!hasErr)
-                        {
-                            hasErr = true;
-                            firstErr = err;
-                        }
-                    }
-                }
+                if (src) { g.run(src.destroy, src); }
             }
         }
 
         if (frames)
         {
-            for (var frameName in frames)
+            for (var frameName of Object.keys(frames))
             {
-                if (Object.prototype.hasOwnProperty.call(frames, frameName))
-                {
-                    var frame = frames[frameName];
-
-                    if (frame)
-                    {
-                        try
-                        {
-                            frame.destroy();
-                        }
-                        catch (err)
-                        {
-                            if (!hasErr)
-                            {
-                                hasErr = true;
-                                firstErr = err;
-                            }
-                        }
-                    }
-                }
+                if (frames[frameName]) { g.run(frames[frameName].destroy, frames[frameName]); }
             }
         }
 
         if (manager)
         {
-            try
-            {
-                manager.removeKey(this.key);
-            }
-            catch (err)
-            {
-                if (!hasErr)
-                {
-                    hasErr = true;
-                    firstErr = err;
-                }
-            }
+            g.run(manager.removeKey, manager, this.key);
         }
 
-        if (hasErr)
-        {
-            throw firstErr;
-        }
+        g.rethrow();
     }
 
 });

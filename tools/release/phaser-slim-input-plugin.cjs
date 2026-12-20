@@ -52,54 +52,49 @@ var InputPlugin = new Class({
 
     function InputPlugin (scene)
     {
-        EventEmitter.call(this);
+        var s = this;
 
-        this.scene = scene;
-        this.systems = scene.sys;
-        this.settings = scene.sys.settings;
-        this.manager = scene.sys.game.input;
-        this.pluginEvents = new EventEmitter();
-        this.enabled = true;
-        this.displayList = undefined;
-        this.cameras = undefined;
+        EventEmitter.call(s);
+
+        s.scene = scene;
+        s.systems = scene.sys;
+        s.settings = scene.sys.settings;
+        s.manager = scene.sys.game.input;
+        s.pluginEvents = new EventEmitter();
+        s.enabled = s.topOnly = true;
+        s.displayList = s.cameras = undefined;
 
         // Installs registered input sub-plugins such as KeyboardPlugin (`this.keyboard`).
-        InputPluginCache.install(this);
+        InputPluginCache.install(s);
 
-        this.mouse = this.manager.mouse;
-        this.topOnly = true;
-        this.pollRate = -1;
-        this._pollTimer = 0;
+        s.mouse = s.manager.mouse;
+        s.pollRate = -1;
+        s._pollTimer = s.dragDistanceThreshold = s.dragTimeThreshold = 0;
 
         var _eventData = { cancelled: false };
 
-        this._eventContainer = {
-            stopPropagation: function ()
+        s._eventContainer = {
+            stopPropagation ()
             {
                 _eventData.cancelled = true;
             }
         };
 
-        this._eventData = _eventData;
-        this.dragDistanceThreshold = 0;
-        this.dragTimeThreshold = 0;
-        this._temp = [];
-        this._tempZones = [];
-        this._list = [];
-        this._pendingInsertion = [];
-        this._pendingRemoval = [];
-        this._draggable = [];
-        this._dragState = [];
-        this._updatedThisFrame = false;
-        this._shuttingDown = false;
-        this._destroying = false;
-        this._destroyed = false;
+        s._eventData = _eventData;
+        s._temp = [];
+        s._tempZones = [];
+        s._list = [];
+        s._pendingInsertion = [];
+        s._pendingRemoval = [];
+        s._draggable = [];
+        s._dragState = [];
+        s._updatedThisFrame = s._shuttingDown = s._destroying = s._destroyed = false;
 
-        scene.sys.events.once(SceneEvents.BOOT, this.boot, this);
-        scene.sys.events.on(SceneEvents.START, this.start, this);
+        scene.sys.events.once(SceneEvents.BOOT, s.boot, s);
+        scene.sys.events.on(SceneEvents.START, s.start, s);
     },
 
-    boot: function ()
+    boot ()
     {
         if (this._destroyed || this._destroying || !this.systems)
         {
@@ -108,33 +103,32 @@ var InputPlugin = new Class({
 
         this.cameras = this.systems.cameras;
         this.displayList = this.systems.displayList;
-
         this.systems.events.once(SceneEvents.DESTROY, this.destroy, this);
-
         this.pluginEvents.emit(Events.BOOT);
     },
 
-    start: function ()
+    start ()
     {
-        if (this._destroyed || this._destroying || !this.systems || !this.manager)
+        var s = this;
+
+        if (s._destroyed || s._destroying || !s.systems || !s.manager)
         {
             return;
         }
 
-        var eventEmitter = this.systems.events;
+        var eventEmitter = s.systems.events;
 
-        eventEmitter.on(SceneEvents.PRE_UPDATE, this.preUpdate, this);
-        eventEmitter.once(SceneEvents.SHUTDOWN, this.shutdown, this);
+        eventEmitter.on(SceneEvents.PRE_UPDATE, s.preUpdate, s);
+        eventEmitter.once(SceneEvents.SHUTDOWN, s.shutdown, s);
 
-        this.manager.events.on(Events.GAME_OUT, this.onGameOut, this);
-        this.manager.events.on(Events.GAME_OVER, this.onGameOver, this);
+        s.manager.events.on(Events.GAME_OUT, s.onGameOut, s);
+        s.manager.events.on(Events.GAME_OVER, s.onGameOver, s);
 
-        this.enabled = true;
-
-        this.pluginEvents.emit(Events.START);
+        s.enabled = true;
+        s.pluginEvents.emit(Events.START);
     },
 
-    onGameOver: function (event)
+    onGameOver (event)
     {
         if (this.isActive())
         {
@@ -142,7 +136,7 @@ var InputPlugin = new Class({
         }
     },
 
-    onGameOut: function (event)
+    onGameOut (event)
     {
         if (this.isActive())
         {
@@ -150,33 +144,35 @@ var InputPlugin = new Class({
         }
     },
 
-    preUpdate: function ()
+    preUpdate ()
     {
         this.pluginEvents.emit(Events.PRE_UPDATE);
     },
 
-    isActive: function ()
+    isActive ()
     {
+        var s = this;
+
         return Boolean(
-            !this._destroyed &&
-            !this._destroying &&
-            this.manager &&
-            !this.manager._destroyed &&
-            this.manager.game &&
-            this.manager.enabled &&
-            this.enabled &&
-            this.scene &&
-            this.scene.sys &&
-            this.scene.sys.canInput()
+            !s._destroyed &&
+            !s._destroying &&
+            s.manager &&
+            !s.manager._destroyed &&
+            s.manager.game &&
+            s.manager.enabled &&
+            s.enabled &&
+            s.scene &&
+            s.scene.sys &&
+            s.scene.sys.canInput()
         );
     },
 
-    resetCursor: function ()
+    resetCursor ()
     {
         resetManagerCursor(this.manager);
     },
 
-    updatePoll: function (time, delta)
+    updatePoll (time, delta)
     {
         if (!this.isActive())
         {
@@ -207,7 +203,7 @@ var InputPlugin = new Class({
         return false;
     },
 
-    update: function (type, pointers)
+    update (type, pointers)
     {
         if (!this.isActive())
         {
@@ -252,7 +248,7 @@ var InputPlugin = new Class({
         return false;
     },
 
-    processDownEvents: function (pointer)
+    processDownEvents (pointer)
     {
         this._eventData.cancelled = false;
         this._temp.length = 0;
@@ -272,7 +268,7 @@ var InputPlugin = new Class({
         return 0;
     },
 
-    processMoveEvents: function (pointer)
+    processMoveEvents (pointer)
     {
         this._eventData.cancelled = false;
         this._temp.length = 0;
@@ -285,7 +281,7 @@ var InputPlugin = new Class({
         return 0;
     },
 
-    processUpEvents: function (pointer)
+    processUpEvents (pointer)
     {
         this._eventData.cancelled = false;
         this._temp.length = 0;
@@ -305,7 +301,7 @@ var InputPlugin = new Class({
         return 0;
     },
 
-    processWheelEvent: function (pointer)
+    processWheelEvent (pointer)
     {
         this._eventData.cancelled = false;
         this._temp.length = 0;
@@ -318,7 +314,7 @@ var InputPlugin = new Class({
         return 0;
     },
 
-    clear: function (gameObject)
+    clear (gameObject)
     {
         if (gameObject && gameObject.input)
         {
@@ -328,22 +324,22 @@ var InputPlugin = new Class({
         return gameObject;
     },
 
-    getDragState: function ()
+    getDragState ()
     {
         return 0;
     },
 
-    setPollAlways: function ()
+    setPollAlways ()
     {
         return this.setPollRate(0);
     },
 
-    setPollOnMove: function ()
+    setPollOnMove ()
     {
         return this.setPollRate(-1);
     },
 
-    setPollRate: function (value)
+    setPollRate (value)
     {
         this.pollRate = value;
         this._pollTimer = 0;
@@ -351,21 +347,21 @@ var InputPlugin = new Class({
         return this;
     },
 
-    setGlobalTopOnly: function (value)
+    setGlobalTopOnly (value)
     {
         this.manager.globalTopOnly = value;
 
         return this;
     },
 
-    setTopOnly: function (value)
+    setTopOnly (value)
     {
         this.topOnly = value;
 
         return this;
     },
 
-    stopPropagation: function ()
+    stopPropagation ()
     {
         if (this.manager)
         {
@@ -375,157 +371,144 @@ var InputPlugin = new Class({
         return this;
     },
 
-    addPointer: function (quantity)
+    addPointer (quantity)
     {
         return this.manager.addPointer(quantity);
     },
 
-    setDefaultCursor: function (cursor)
+    setDefaultCursor (cursor)
     {
         this.manager.setDefaultCursor(cursor);
 
         return this;
     },
 
-    resetPointers: function ()
+    resetPointers ()
     {
         var pointers = this.manager ? this.manager.pointers : null;
 
-        if (!pointers)
+        if (pointers)
         {
-            return;
-        }
-
-        for (var i = 0; i < pointers.length; i++)
-        {
-            pointers[i].reset();
+            for (var i = 0; i < pointers.length; i++)
+            {
+                pointers[i].reset();
+            }
         }
     },
 
-    transitionIn: function () {},
-    transitionComplete: function () {},
-    transitionOut: function () {},
+    transitionIn () {},
+    transitionComplete () {},
+    transitionOut () {},
 
-    shutdown: function ()
+    shutdown ()
     {
-        if (this._destroyed || this._shuttingDown || !this.systems)
+        var s = this;
+
+        if (s._destroyed || s._shuttingDown || !s.systems)
         {
             return;
         }
 
-        this._shuttingDown = true;
+        s._shuttingDown = true;
 
-        var systems = this.systems;
-        var manager = this.manager;
+        var systems = s.systems;
+        var manager = s.manager;
         var g = slimUnsupported.createGuard();
 
         try
         {
-            g.run(this.pluginEvents.emit, this.pluginEvents, Events.SHUTDOWN);
+            g.run(s.pluginEvents.emit, s.pluginEvents, Events.SHUTDOWN);
         }
         finally
         {
-            this._shuttingDown = false;
-            this._temp.length = 0;
+            s._shuttingDown = false;
+            s._temp.length = 0;
 
-            g.run(this.removeAllListeners, this);
+            g.run(s.removeAllListeners, s);
             g.run(resetManagerCursor, null, manager);
 
             g.off(systems && systems.events, [
-                SceneEvents.PRE_UPDATE, this.preUpdate,
-                SceneEvents.SHUTDOWN, this.shutdown
-            ], this);
+                SceneEvents.PRE_UPDATE, s.preUpdate,
+                SceneEvents.SHUTDOWN, s.shutdown
+            ], s);
 
             g.off(manager && manager.events, [
-                Events.GAME_OUT, this.onGameOut,
-                Events.GAME_OVER, this.onGameOver
-            ], this);
+                Events.GAME_OUT, s.onGameOut,
+                Events.GAME_OVER, s.onGameOver
+            ], s);
         }
 
         g.rethrow();
     },
 
-    destroy: function ()
+    destroy ()
     {
-        if (this._destroyed || this._destroying)
+        var s = this;
+
+        if (s._destroyed || s._destroying)
         {
             return;
         }
 
-        this._destroying = true;
+        s._destroying = true;
 
-        var systems = this.systems;
-        var manager = this.manager;
+        var systems = s.systems;
+        var manager = s.manager;
         var g = slimUnsupported.createGuard();
 
         try
         {
-            g.run(this.shutdown, this);
+            g.run(s.shutdown, s);
 
-            this._destroyed = true;
+            s._destroyed = true;
 
-            g.run(this.pluginEvents.emit, this.pluginEvents, Events.DESTROY);
+            g.run(s.pluginEvents.emit, s.pluginEvents, Events.DESTROY);
         }
         finally
         {
-            this._destroyed = true;
-            this._destroying = false;
+            s._destroyed = true;
+            s._destroying = false;
 
-            g.run(this.pluginEvents.removeAllListeners, this.pluginEvents);
+            g.run(s.pluginEvents.removeAllListeners, s.pluginEvents);
 
             g.off(systems && systems.events, [
-                SceneEvents.BOOT, this.boot,
-                SceneEvents.START, this.start,
-                SceneEvents.PRE_UPDATE, this.preUpdate,
-                SceneEvents.SHUTDOWN, this.shutdown,
-                SceneEvents.DESTROY, this.destroy
-            ], this);
+                SceneEvents.BOOT, s.boot,
+                SceneEvents.START, s.start,
+                SceneEvents.PRE_UPDATE, s.preUpdate,
+                SceneEvents.SHUTDOWN, s.shutdown,
+                SceneEvents.DESTROY, s.destroy
+            ], s);
 
             g.off(manager && manager.events, [
-                Events.GAME_OUT, this.onGameOut,
-                Events.GAME_OVER, this.onGameOver
-            ], this);
+                Events.GAME_OUT, s.onGameOut,
+                Events.GAME_OVER, s.onGameOver
+            ], s);
 
-            this.scene = this.systems = this.settings = this.cameras =
-                this.displayList = this.manager = this.mouse = null;
+            s.scene = s.systems = s.settings = s.cameras =
+                s.displayList = s.manager = s.mouse = null;
         }
 
         g.rethrow();
     },
 
     x: {
-        get: function ()
-        {
-            return this.manager.activePointer.x;
-        }
+        get () { return this.manager.activePointer.x; }
     },
 
     y: {
-        get: function ()
-        {
-            return this.manager.activePointer.y;
-        }
+        get () { return this.manager.activePointer.y; }
     },
 
     isOver: {
-        get: function ()
-        {
-            return this.manager.isOver;
-        }
+        get () { return this.manager.isOver; }
     },
 
     mousePointer: {
-        get: function ()
-        {
-            return this.manager.mousePointer;
-        }
+        get () { return this.manager.mousePointer; }
     },
 
     activePointer: {
-        get: function ()
-        {
-            return this.manager.activePointer;
-        }
+        get () { return this.manager.activePointer; }
     }
 
 });
@@ -536,19 +519,13 @@ slimUnsupported.attachPruned(
     'setCursor disable enable hitTestPointer setDragState forceDownState forceUpState forceOverState forceOutState queueForInsertion queueForRemoval setDraggable makePixelPerfect setHitArea setHitAreaCircle setHitAreaEllipse setHitAreaFromTexture setHitAreaRectangle setHitAreaTriangle enableDebug removeDebug sortGameObjects sortDropZones'
 );
 
-for (var pointerIdx = 1; pointerIdx <= 10; pointerIdx++)
+for (let idx = 1; idx <= 10; idx++)
 {
-    (function (idx)
-    {
-        Object.defineProperty(InputPlugin.prototype, 'pointer' + idx, {
-            get: function ()
-            {
-                return this.manager.pointers[idx];
-            },
-            enumerable: true,
-            configurable: true
-        });
-    })(pointerIdx);
+    Object.defineProperty(InputPlugin.prototype, 'pointer' + idx, {
+        get () { return this.manager.pointers[idx]; },
+        enumerable: true,
+        configurable: true
+    });
 }
 
 PluginCache.register('InputPlugin', InputPlugin, 'input');

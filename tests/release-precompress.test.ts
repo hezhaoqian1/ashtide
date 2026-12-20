@@ -1390,4 +1390,107 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       expect(preSummary.sidecars.length).toBeGreaterThanOrEqual(10);
     });
   }, 60_000);
+
+  it('[R183-1] generatePrecompressedSidecars stays O(N) on deep paths via PathCollisionTrie and preserves exact collision semantics', () => {
+    const bigJs = TEXT_ENCODER.encode(`export const data = "${'A'.repeat(2048)}";\n`);
+
+    // 1. Deep nesting (depth = 8_000): O(total path bytes) fast completion & bounded heap growth
+    const deepPrefix = 'a/'.repeat(8_000);
+    const deepFileA = `${deepPrefix}app.js`;
+    const deepFileB = `${deepPrefix}other.js`;
+
+    const heapBefore = process.memoryUsage().heapUsed;
+    const startedAt = performance.now();
+    const deepRes = generatePrecompressedSidecars([
+      { relativePath: deepFileA, data: bigJs },
+      { relativePath: deepFileB, data: new Uint8Array(0) },
+    ]);
+    const durationMs = performance.now() - startedAt;
+    const heapDelta = process.memoryUsage().heapUsed - heapBefore;
+
+    expect(deepRes.sidecars.map((s) => s.path)).toEqual([`${deepFileA}.br`, `${deepFileA}.gz`]);
+    expect(deepRes.skippedCount).toBe(2);
+    expect(durationMs).toBeLessThan(2_000);
+    expect(heapDelta).toBeLessThan(64 * 1024 * 1024);
+
+    // 2. Exact collision semantics & error messages preserved across every collision kind
+    expect(() =>
+      generatePrecompressedSidecars([
+        { relativePath: 'assets/app.js', data: bigJs },
+        { relativePath: 'assets/app.js', data: bigJs },
+      ]),
+    ).toThrow('Duplicate or colliding input path for precompression: "assets/app.js"');
+
+    expect(() =>
+      generatePrecompressedSidecars([
+        { relativePath: 'assets/app.js', data: bigJs },
+        { relativePath: 'assets/APP.js', data: bigJs },
+      ]),
+    ).toThrow('Duplicate or colliding input path for precompression: "assets/APP.js"');
+
+    expect(() =>
+      generatePrecompressedSidecars([
+        { relativePath: 'assets/app', data: new Uint8Array([1]) },
+        { relativePath: 'assets/app/child.js', data: bigJs },
+      ]),
+    ).toThrow('Input path "assets/app/child.js" collides with file "assets/app"');
+
+    expect(() =>
+      generatePrecompressedSidecars([
+        { relativePath: 'assets/APP', data: new Uint8Array([1]) },
+        { relativePath: 'assets/app/child.js', data: bigJs },
+      ]),
+    ).toThrow('Input path "assets/app/child.js" collides with file "assets/app"');
+
+    expect(() =>
+      generatePrecompressedSidecars([
+        { relativePath: 'assets/app/child.js', data: bigJs },
+        { relativePath: 'assets/app', data: new Uint8Array([1]) },
+      ]),
+    ).toThrow('Duplicate or colliding input path for precompression: "assets/app"');
+
+    expect(() =>
+      generatePrecompressedSidecars([
+        { relativePath: 'assets/sub/a.js', data: bigJs },
+        { relativePath: 'assets/SUB/b.js', data: bigJs },
+      ]),
+    ).toThrow('Case-colliding directory path "assets/SUB" conflicts with "assets/sub" for precompression');
+
+    expect(() =>
+      generatePrecompressedSidecars([
+        { relativePath: 'assets/app.js', data: bigJs },
+        { relativePath: 'assets/app.js.BR', data: new Uint8Array([1]) },
+      ]),
+    ).toThrow('Precompressed sidecar "assets/app.js.br" collides with an existing artifact or directory in dist');
+
+    expect(() =>
+      generatePrecompressedSidecars([
+        { relativePath: 'assets/app.js', data: bigJs },
+        { relativePath: 'assets/app.js.GZ', data: new Uint8Array([1]) },
+      ]),
+    ).toThrow('Precompressed sidecar "assets/app.js.gz" collides with an existing artifact or directory in dist');
+
+    expect(() =>
+      generatePrecompressedSidecars([
+        { relativePath: 'assets/app.js', data: bigJs },
+        { relativePath: 'assets/app.js.br/meta.bin', data: new Uint8Array([1]) },
+      ]),
+    ).toThrow('Precompressed sidecar "assets/app.js.br" collides with an existing artifact or directory in dist');
+
+    expect(() =>
+      generatePrecompressedSidecars([
+        { relativePath: 'assets/app.js', data: bigJs },
+        { relativePath: 'assets/app.js.gz/meta.bin', data: new Uint8Array([1]) },
+      ]),
+    ).toThrow('Precompressed sidecar "assets/app.js.gz" collides with an existing artifact or directory in dist');
+
+    expect(() =>
+      generatePrecompressedSidecars([
+        { relativePath: deepFileA, data: bigJs },
+        { relativePath: `${deepFileA}.br/meta.bin`, data: new Uint8Array([1]) },
+      ]),
+    ).toThrow(
+      `Precompressed sidecar "${deepFileA}.br" collides with an existing artifact or directory in dist`,
+    );
+  });
 });

@@ -29,36 +29,7 @@ var TextureEvents = require('phaser/src/textures/events/index.js');
 var TransformMatrix = require('phaser/src/gameobjects/components/TransformMatrix.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-var BLEND_MODES = [
-    'source-over',
-    'lighter',
-    'multiply',
-    'screen',
-    'overlay',
-    'darken',
-    'lighten',
-    'color-dodge',
-    'color-burn',
-    'hard-light',
-    'soft-light',
-    'difference',
-    'exclusion',
-    'hue',
-    'saturation',
-    'color',
-    'luminosity',
-    'destination-out',
-    'source-in',
-    'source-out',
-    'source-atop',
-    'destination-over',
-    'destination-in',
-    'destination-out',
-    'destination-atop',
-    'lighter',
-    'copy',
-    'xor'
-];
+var BLEND_MODES = 'source-over lighter multiply screen overlay darken lighten color-dodge color-burn hard-light soft-light difference exclusion hue saturation color luminosity destination-out source-in source-out source-atop destination-over destination-in destination-out destination-atop lighter copy xor'.split(' ');
 
 function isDead (r)
 {
@@ -73,11 +44,13 @@ var CanvasRenderer = new Class({
 
     function CanvasRenderer (game)
     {
-        EventEmitter.call(this);
+        var s = this;
+
+        EventEmitter.call(s);
 
         var gameConfig = game.config;
 
-        this.config = {
+        s.config = {
             clearBeforeRender: gameConfig.clearBeforeRender,
             backgroundColor: gameConfig.backgroundColor,
             antialias: gameConfig.antialias,
@@ -85,31 +58,27 @@ var CanvasRenderer = new Class({
             transparent: gameConfig.transparent
         };
 
-        this.game = game;
-        this.type = CONST.CANVAS;
-        this.drawCount = 0;
-        this.width = 0;
-        this.height = 0;
-        this.gameCanvas = game.canvas;
+        s.game = game;
+        s.type = CONST.CANVAS;
+        s.drawCount = s.width = s.height = 0;
+        s.gameCanvas = game.canvas;
 
-        var contextOptions = {
+        s.gameContext = gameConfig.context || s.gameCanvas.getContext('2d', {
             alpha: gameConfig.transparent,
             desynchronized: gameConfig.desynchronized,
             willReadFrequently: false
-        };
+        });
+        s.currentContext = s.gameContext;
+        s.antialias = gameConfig.antialias;
+        s.blendModes = BLEND_MODES.slice();
+        s._tempMatrix1 = new TransformMatrix();
+        s._tempMatrix2 = new TransformMatrix();
+        s.isBooted = s._destroying = s._destroyed = false;
 
-        this.gameContext = gameConfig.context ? gameConfig.context : this.gameCanvas.getContext('2d', contextOptions);
-        this.currentContext = this.gameContext;
-        this.antialias = gameConfig.antialias;
-        this.blendModes = BLEND_MODES.slice();
-        this._tempMatrix1 = new TransformMatrix();
-        this._tempMatrix2 = new TransformMatrix();
-        this.isBooted = this._destroying = this._destroyed = false;
-
-        this.init();
+        s.init();
     },
 
-    init: function ()
+    init ()
     {
         var game = this.game;
 
@@ -117,7 +86,7 @@ var CanvasRenderer = new Class({
         game.textures.once(TextureEvents.READY, this.boot, this);
     },
 
-    onGameBoot: function ()
+    onGameBoot ()
     {
         var config = this.config;
 
@@ -131,7 +100,7 @@ var CanvasRenderer = new Class({
         }
     },
 
-    boot: function ()
+    boot ()
     {
         var game = this.game;
 
@@ -151,7 +120,7 @@ var CanvasRenderer = new Class({
         this.resize(baseSize.width, baseSize.height);
     },
 
-    onResize: function (gameSize, baseSize)
+    onResize (gameSize, baseSize)
     {
         if (!baseSize || isDead(this))
         {
@@ -164,7 +133,7 @@ var CanvasRenderer = new Class({
         }
     },
 
-    resize: function (width, height)
+    resize (width, height)
     {
         this.width = width;
         this.height = height;
@@ -172,33 +141,33 @@ var CanvasRenderer = new Class({
         this.emit(Events.RESIZE, width, height);
     },
 
-    resetTransform: function ()
+    resetTransform ()
     {
         this.currentContext.setTransform(1, 0, 0, 1, 0, 0);
     },
 
-    setBlendMode: function (blendMode)
+    setBlendMode (blendMode)
     {
         this.currentContext.globalCompositeOperation = blendMode;
 
         return this;
     },
 
-    setContext: function (ctx)
+    setContext (ctx)
     {
-        this.currentContext = ctx ? ctx : this.gameContext;
+        this.currentContext = ctx || this.gameContext;
 
         return this;
     },
 
-    setAlpha: function (alpha)
+    setAlpha (alpha)
     {
         this.currentContext.globalAlpha = alpha;
 
         return this;
     },
 
-    preRender: function ()
+    preRender ()
     {
         var ctx = this.gameContext;
 
@@ -235,7 +204,7 @@ var CanvasRenderer = new Class({
         this.emit(Events.PRE_RENDER);
     },
 
-    render: function (scene, children, camera)
+    render (scene, children, camera)
     {
         if (camera.renderToTexture)
         {
@@ -321,7 +290,7 @@ var CanvasRenderer = new Class({
         camera.emit(CameraEvents.POST_RENDER, camera);
     },
 
-    postRender: function ()
+    postRender ()
     {
         var ctx = this.gameContext;
 
@@ -335,7 +304,7 @@ var CanvasRenderer = new Class({
         this.emit(Events.POST_RENDER);
     },
 
-    batchSprite: function (sprite, frame, camera, parentTransformMatrix)
+    batchSprite (sprite, frame, camera, parentTransformMatrix)
     {
         if (sprite.mask)
         {
@@ -485,7 +454,7 @@ var CanvasRenderer = new Class({
         }
     },
 
-    destroy: function ()
+    destroy ()
     {
         var s = this;
 

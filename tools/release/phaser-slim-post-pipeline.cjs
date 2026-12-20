@@ -23,7 +23,7 @@ var PostPipeline = {
     preFX: null,
     postFX: null,
 
-    initPostPipeline: function (preFX)
+    initPostPipeline (preFX)
     {
         this.postPipelines = [];
         this.postPipelineData = {};
@@ -35,7 +35,7 @@ var PostPipeline = {
         }
     },
 
-    setPostPipelineData: function (key, value)
+    setPostPipelineData (key, value)
     {
         if (!this.postPipelineData)
         {
@@ -54,22 +54,19 @@ var PostPipeline = {
         return this;
     },
 
-    getPostPipeline: function ()
-    {
-        return [];
-    },
+    getPostPipeline () { return []; },
 
-    resetPostPipeline: function (resetData)
+    resetPostPipeline (resetData)
     {
         var pipelines = this.postPipelines;
 
         if (Array.isArray(pipelines))
         {
-            for (var i = 0; i < pipelines.length; i++)
+            for (var p of pipelines)
             {
-                if (pipelines[i] && typeof pipelines[i].destroy === 'function')
+                if (p && typeof p.destroy === 'function')
                 {
-                    pipelines[i].destroy();
+                    p.destroy();
                 }
             }
         }
@@ -83,22 +80,12 @@ var PostPipeline = {
         }
     },
 
-    removePostPipeline: function ()
-    {
-        return this;
-    },
+    removePostPipeline () { return this; },
 
-    clearFX: function ()
+    clearFX ()
     {
-        if (this.preFX)
-        {
-            this.preFX.clear();
-        }
-
-        if (this.postFX)
-        {
-            this.postFX.clear();
-        }
+        if (this.preFX) { this.preFX.clear(); }
+        if (this.postFX) { this.postFX.clear(); }
 
         return this;
     }

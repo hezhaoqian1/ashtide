@@ -57,28 +57,27 @@ var KeyboardPlugin = new Class({
 
     function KeyboardPlugin (sceneInputPlugin)
     {
-        EventEmitter.call(this);
+        var s = this;
 
-        this.game = sceneInputPlugin.systems.game;
-        this.scene = sceneInputPlugin.scene;
-        this.settings = this.scene.sys.settings;
-        this.sceneInputPlugin = sceneInputPlugin;
-        this.manager = sceneInputPlugin.manager.keyboard;
-        this.enabled = true;
-        this.keys = [];
-        this.prevCode = null;
-        this.prevTime = 0;
-        this.prevType = null;
-        this._managerEvents = null;
-        this._destroying = false;
-        this._destroyed = false;
+        EventEmitter.call(s);
 
-        sceneInputPlugin.pluginEvents.once(InputEvents.BOOT, this.boot, this);
-        sceneInputPlugin.pluginEvents.on(InputEvents.START, this.start, this);
-        sceneInputPlugin.pluginEvents.once(InputEvents.DESTROY, this.destroy, this);
+        s.game = sceneInputPlugin.systems.game;
+        s.scene = sceneInputPlugin.scene;
+        s.settings = s.scene.sys.settings;
+        s.sceneInputPlugin = sceneInputPlugin;
+        s.manager = sceneInputPlugin.manager.keyboard;
+        s.enabled = true;
+        s.keys = [];
+        s.prevCode = s.prevType = s._managerEvents = null;
+        s.prevTime = 0;
+        s._destroying = s._destroyed = false;
+
+        sceneInputPlugin.pluginEvents.once(InputEvents.BOOT, s.boot, s);
+        sceneInputPlugin.pluginEvents.on(InputEvents.START, s.start, s);
+        sceneInputPlugin.pluginEvents.once(InputEvents.DESTROY, s.destroy, s);
     },
 
-    boot: function ()
+    boot ()
     {
         if (this._destroying || this._destroyed || !this.sceneInputPlugin || this.sceneInputPlugin._destroyed || !this.settings)
         {
@@ -87,7 +86,7 @@ var KeyboardPlugin = new Class({
 
         var inputSettings = this.settings.input;
 
-        if (inputSettings && typeof inputSettings === 'object' && Object.prototype.hasOwnProperty.call(inputSettings, 'keyboard'))
+        if (inputSettings && typeof inputSettings === 'object' && Object.hasOwn(inputSettings, 'keyboard'))
         {
             var kbSetting = inputSettings.keyboard;
 
@@ -107,31 +106,33 @@ var KeyboardPlugin = new Class({
         }
     },
 
-    start: function ()
+    start ()
     {
-        if (this._destroying || this._destroyed || !this.sceneInputPlugin || this.sceneInputPlugin._destroyed || !this.scene || !this.game)
+        var s = this;
+
+        if (s._destroying || s._destroyed || !s.sceneInputPlugin || s.sceneInputPlugin._destroyed || !s.scene || !s.game)
         {
             return;
         }
 
-        if (this.sceneInputPlugin.manager && this.sceneInputPlugin.manager.events)
+        if (s.sceneInputPlugin.manager && s.sceneInputPlugin.manager.events)
         {
-            this._managerEvents = this.sceneInputPlugin.manager.events;
-            this._managerEvents.on(InputEvents.MANAGER_PROCESS, this.update, this);
+            s._managerEvents = s.sceneInputPlugin.manager.events;
+            s._managerEvents.on(InputEvents.MANAGER_PROCESS, s.update, s);
         }
 
-        this.sceneInputPlugin.pluginEvents.once(InputEvents.SHUTDOWN, this.shutdown, this);
-        this.game.events.on(GameEvents.BLUR, this.resetKeys, this);
-        this.scene.sys.events.on(SceneEvents.PAUSE, this.resetKeys, this);
-        this.scene.sys.events.on(SceneEvents.SLEEP, this.resetKeys, this);
+        s.sceneInputPlugin.pluginEvents.once(InputEvents.SHUTDOWN, s.shutdown, s);
+        s.game.events.on(GameEvents.BLUR, s.resetKeys, s);
+        s.scene.sys.events.on(SceneEvents.PAUSE, s.resetKeys, s);
+        s.scene.sys.events.on(SceneEvents.SLEEP, s.resetKeys, s);
     },
 
-    isActive: function ()
+    isActive ()
     {
         return Boolean(this.enabled && this.scene && this.scene.sys && this.scene.sys.canInput());
     },
 
-    addCapture: function (keycode)
+    addCapture (keycode)
     {
         if (this.manager)
         {
@@ -141,7 +142,7 @@ var KeyboardPlugin = new Class({
         return this;
     },
 
-    removeCapture: function (keycode)
+    removeCapture (keycode)
     {
         if (this.manager)
         {
@@ -151,11 +152,8 @@ var KeyboardPlugin = new Class({
         return this;
     },
 
-    addKey: function (key, enableCapture, emitOnRepeat)
+    addKey (key, enableCapture = true, emitOnRepeat = false)
     {
-        if (enableCapture === undefined) { enableCapture = true; }
-        if (emitOnRepeat === undefined) { emitOnRepeat = false; }
-
         if (typeof key === 'string')
         {
             slimUnsupported.unsupported('Input.Keyboard.KeyboardPlugin.addKey(string)');
@@ -167,14 +165,7 @@ var KeyboardPlugin = new Class({
         {
             var idx = keys.indexOf(key);
 
-            if (idx > -1)
-            {
-                keys[idx] = key;
-            }
-            else
-            {
-                keys[key.keyCode] = key;
-            }
+            keys[idx > -1 ? idx : key.keyCode] = key;
 
             if (enableCapture)
             {
@@ -186,7 +177,7 @@ var KeyboardPlugin = new Class({
             return key;
         }
 
-        if (typeof key !== 'number' || !Number.isInteger(key) || key < 0)
+        if (!Number.isInteger(key) || key < 0)
         {
             return null;
         }
@@ -206,11 +197,8 @@ var KeyboardPlugin = new Class({
         return keys[key];
     },
 
-    removeKey: function (key, destroy, removeCapture)
+    removeKey (key, destroy = false, removeCapture = false)
     {
-        if (destroy === undefined) { destroy = false; }
-        if (removeCapture === undefined) { removeCapture = false; }
-
         if (typeof key === 'string')
         {
             slimUnsupported.unsupported('Input.Keyboard.KeyboardPlugin.removeKey(string)');
@@ -229,7 +217,7 @@ var KeyboardPlugin = new Class({
                 keys[idx] = undefined;
             }
         }
-        else if (typeof key === 'number' && Number.isInteger(key) && key >= 0 && keys[key])
+        else if (Number.isInteger(key) && key >= 0 && keys[key])
         {
             ref = keys[key];
             keys[key] = undefined;
@@ -241,15 +229,8 @@ var KeyboardPlugin = new Class({
 
             var g = slimUnsupported.createGuard();
 
-            if (removeCapture)
-            {
-                g.run(this.removeCapture, this, ref.keyCode);
-            }
-
-            if (destroy)
-            {
-                g.run(ref.destroy, ref);
-            }
+            if (removeCapture) { g.run(this.removeCapture, this, ref.keyCode); }
+            if (destroy) { g.run(ref.destroy, ref); }
 
             g.rethrow();
         }
@@ -257,11 +238,8 @@ var KeyboardPlugin = new Class({
         return this;
     },
 
-    removeAllKeys: function (destroy, removeCapture)
+    removeAllKeys (destroy = false, removeCapture = false)
     {
-        if (destroy === undefined) { destroy = false; }
-        if (removeCapture === undefined) { removeCapture = false; }
-
         var keys = this.keys;
         var g = slimUnsupported.createGuard();
 
@@ -274,15 +252,8 @@ var KeyboardPlugin = new Class({
                 keys[i] = undefined;
                 key.plugin = null;
 
-                if (removeCapture)
-                {
-                    g.run(this.removeCapture, this, key.keyCode);
-                }
-
-                if (destroy)
-                {
-                    g.run(key.destroy, key);
-                }
+                if (removeCapture) { g.run(this.removeCapture, this, key.keyCode); }
+                if (destroy) { g.run(key.destroy, key); }
             }
         }
 
@@ -291,14 +262,16 @@ var KeyboardPlugin = new Class({
         return this;
     },
 
-    update: function ()
+    update ()
     {
-        if (!this.isActive() || !this.manager)
+        var s = this;
+
+        if (!s.isActive() || !s.manager)
         {
             return;
         }
 
-        var queue = this.manager.queue;
+        var queue = s.manager.queue;
 
         if (!queue || queue.length === 0)
         {
@@ -309,7 +282,7 @@ var KeyboardPlugin = new Class({
 
         for (var i = 0; i < len && i < queue.length; i++)
         {
-            if (!this.isActive() || !this.manager)
+            if (!s.isActive() || !s.manager)
             {
                 break;
             }
@@ -322,8 +295,8 @@ var KeyboardPlugin = new Class({
             }
 
             var code = event.keyCode;
-            var key = (typeof code === 'number' && Number.isInteger(code) && code >= 0 && Object.prototype.hasOwnProperty.call(this.keys, code))
-                ? this.keys[code]
+            var key = (Number.isInteger(code) && code >= 0 && Object.hasOwn(s.keys, code))
+                ? s.keys[code]
                 : undefined;
             var repeat = false;
 
@@ -337,14 +310,14 @@ var KeyboardPlugin = new Class({
                 continue;
             }
 
-            if (code === this.prevCode && event.timeStamp === this.prevTime && event.type === this.prevType)
+            if (code === s.prevCode && event.timeStamp === s.prevTime && event.type === s.prevType)
             {
                 continue;
             }
 
-            this.prevCode = code;
-            this.prevTime = event.timeStamp;
-            this.prevType = event.type;
+            s.prevCode = code;
+            s.prevTime = event.timeStamp;
+            s.prevType = event.type;
 
             if (event.type === 'keydown')
             {
@@ -354,9 +327,9 @@ var KeyboardPlugin = new Class({
                     key.onDown(event);
                 }
 
-                if (!event.cancelled && this.isActive() && (!key || !repeat))
+                if (!event.cancelled && s.isActive() && (!key || !repeat))
                 {
-                    this.emit(Events.ANY_KEY_DOWN, event);
+                    s.emit(Events.ANY_KEY_DOWN, event);
                 }
             }
             else
@@ -366,9 +339,9 @@ var KeyboardPlugin = new Class({
                     key.onUp(event);
                 }
 
-                if (!event.cancelled && this.isActive())
+                if (!event.cancelled && s.isActive())
                 {
-                    this.emit(Events.ANY_KEY_UP, event);
+                    s.emit(Events.ANY_KEY_UP, event);
                 }
             }
 
@@ -379,7 +352,7 @@ var KeyboardPlugin = new Class({
         }
     },
 
-    resetKeys: function ()
+    resetKeys ()
     {
         var keys = this.keys;
 
@@ -394,88 +367,73 @@ var KeyboardPlugin = new Class({
         return this;
     },
 
-    shutdown: function ()
+    shutdown ()
     {
-        var managerEvents = this._managerEvents;
-        var inputPlugin = this.sceneInputPlugin;
-        var game = this.game;
-        var scene = this.scene;
+        var s = this;
+        var managerEvents = s._managerEvents;
+        var inputPlugin = s.sceneInputPlugin;
+        var game = s.game;
+        var scene = s.scene;
 
         if (!managerEvents && inputPlugin && inputPlugin.manager && inputPlugin.manager.events)
         {
             managerEvents = inputPlugin.manager.events;
         }
 
-        this._managerEvents = null;
+        s._managerEvents = null;
 
         var g = slimUnsupported.createGuard();
 
-        g.run(this.removeAllKeys, this, true);
-        g.run(this.removeAllListeners, this);
-        g.off(managerEvents, InputEvents.MANAGER_PROCESS, this.update, this);
-        g.off(inputPlugin && inputPlugin.pluginEvents, InputEvents.SHUTDOWN, this.shutdown, this);
-        g.off(game && game.events, GameEvents.BLUR, this.resetKeys, this);
+        g.run(s.removeAllKeys, s, true);
+        g.run(s.removeAllListeners, s);
+        g.off(managerEvents, InputEvents.MANAGER_PROCESS, s.update, s);
+        g.off(inputPlugin && inputPlugin.pluginEvents, InputEvents.SHUTDOWN, s.shutdown, s);
+        g.off(game && game.events, GameEvents.BLUR, s.resetKeys, s);
         g.off(scene && scene.sys && scene.sys.events, [
-            SceneEvents.PAUSE, this.resetKeys,
-            SceneEvents.SLEEP, this.resetKeys
-        ], this);
+            SceneEvents.PAUSE, s.resetKeys,
+            SceneEvents.SLEEP, s.resetKeys
+        ], s);
 
         g.rethrow();
     },
 
-    destroy: function ()
+    destroy ()
     {
-        if (this._destroying || this._destroyed)
+        var s = this;
+
+        if (s._destroying || s._destroyed)
         {
             return;
         }
 
-        this._destroying = true;
+        s._destroying = true;
 
         var g = slimUnsupported.createGuard();
 
         try
         {
-            g.off(this.sceneInputPlugin && this.sceneInputPlugin.pluginEvents, [
-                InputEvents.BOOT, this.boot,
-                InputEvents.START, this.start,
-                InputEvents.DESTROY, this.destroy
-            ], this);
+            g.off(s.sceneInputPlugin && s.sceneInputPlugin.pluginEvents, [
+                InputEvents.BOOT, s.boot,
+                InputEvents.START, s.start,
+                InputEvents.DESTROY, s.destroy
+            ], s);
 
-            g.run(this.shutdown, this);
+            g.run(s.shutdown, s);
         }
         finally
         {
-            this._destroyed = true;
-            this._destroying = false;
-            this.keys = [];
-            this._managerEvents = this.game = this.scene = this.settings = this.sceneInputPlugin = this.manager = null;
+            s._destroyed = true;
+            s._destroying = false;
+            s.keys = [];
+            s._managerEvents = s.game = s.scene = s.settings = s.sceneInputPlugin = s.manager = null;
         }
 
         g.rethrow();
     },
 
-    on: function (event, fn, context)
-    {
-        assertSupportedKeyEvent('on', event);
-        return EventEmitter.prototype.on.call(this, event, fn, context);
-    },
-
-    addListener: function (event, fn, context)
-    {
-        assertSupportedKeyEvent('addListener', event);
-        return EventEmitter.prototype.addListener.call(this, event, fn, context);
-    },
-
-    once: function (event, fn, context)
-    {
-        assertSupportedKeyEvent('once', event);
-        return EventEmitter.prototype.once.call(this, event, fn, context);
-    },
-
     time: {
 
-        get: function ()
+        get ()
         {
             return (this.sceneInputPlugin && this.sceneInputPlugin.manager)
                 ? this.sceneInputPlugin.manager.time
@@ -485,6 +443,15 @@ var KeyboardPlugin = new Class({
     }
 
 });
+
+for (let m of [ 'on', 'addListener', 'once' ])
+{
+    KeyboardPlugin.prototype[m] = function (event, fn, context)
+    {
+        assertSupportedKeyEvent(m, event);
+        return EventEmitter.prototype[m].call(this, event, fn, context);
+    };
+}
 
 slimUnsupported.attachPruned(
     KeyboardPlugin.prototype,

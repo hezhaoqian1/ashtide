@@ -25,6 +25,23 @@ export function assertSafeBaseDir(baseDir: string): string {
   return resolve(trimmed);
 }
 
+export function validateChromePath(rawChromePath: string, label = 'chromePath'): string {
+  if (typeof rawChromePath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(rawChromePath)) {
+    throw new Error(`Invalid ${label}: path must not contain ASCII control characters`);
+  }
+  const trimmed = rawChromePath.trim();
+  if (trimmed.length === 0) {
+    throw new Error(`Invalid ${label}: expected a non-empty Chrome executable path`);
+  }
+  if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmed)) {
+    throw new Error(`Invalid ${label}: Windows device prefix path is not allowed ("${trimmed}")`);
+  }
+  if (WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmed)) {
+    throw new Error(`Invalid ${label}: Windows drive-relative path is not allowed ("${trimmed}")`);
+  }
+  return trimmed;
+}
+
 interface PathTrieNode {
   readonly name: string;
   isFile: boolean;
@@ -35,7 +52,7 @@ interface PathTrieNode {
 
 export type PathCollisionResult =
   | { readonly ok: true }
-  | { readonly ok: false; readonly kind: 'file-dir-collision' }
+  | { readonly ok: false; readonly kind: 'file-dir-collision'; readonly collidingFile?: string }
   | {
       readonly ok: false;
       readonly kind: 'dir-case-collision';
@@ -69,7 +86,11 @@ export class PathCollisionTrie {
       let node = level.get(segKey);
       if (node !== undefined) {
         if (node.isFile) {
-          return { ok: false, kind: 'file-dir-collision' };
+          return {
+            ok: false,
+            kind: 'file-dir-collision',
+            collidingFile: segments.slice(0, i + 1).join('/').toLowerCase(),
+          };
         }
         if (node.name !== seg) {
           const incomingDir = segments.slice(0, i + 1).join('/');
@@ -130,28 +151,36 @@ export class PathCollisionTrie {
     return { ok: true };
   }
 
-  hasFile(relativePath: string): boolean {
+  private findNode(relativePath: string): PathTrieNode | undefined {
     if (relativePath.length === 0) {
-      return false;
+      return undefined;
     }
     const segments = relativePath.split('/');
     let level: Map<string, PathTrieNode> | null = this.root;
     let node: PathTrieNode | undefined;
     for (let i = 0; i < segments.length; i += 1) {
       if (level === null) {
-        return false;
+        return undefined;
       }
       const seg = segments[i]!;
       if (seg.length === 0) {
-        return false;
+        return undefined;
       }
       node = level.get(seg.toLowerCase());
       if (node === undefined) {
-        return false;
+        return undefined;
       }
       level = node.children;
     }
-    return node?.isFile === true;
+    return node;
+  }
+
+  hasFile(relativePath: string): boolean {
+    return this.findNode(relativePath)?.isFile === true;
+  }
+
+  hasPath(relativePath: string): boolean {
+    return this.findNode(relativePath) !== undefined;
   }
 }
 

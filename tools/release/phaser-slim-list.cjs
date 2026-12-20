@@ -106,67 +106,53 @@ var List = new Class({
         this.parent = parent;
         this.list = [];
         this.position = 0;
-        this.addCallback = NOOP;
-        this.removeCallback = NOOP;
+        this.addCallback = this.removeCallback = NOOP;
         this._sortKey = '';
     },
 
-    add: function (child, skipCallback)
+    add (child, skipCallback)
     {
         return addUnique(this.list, child, skipCallback ? null : this.addCallback, this);
     },
 
-    getAt: function (index)
+    getAt (index)
     {
         return this.list[index];
     },
 
-    getIndex: function (child)
+    getIndex (child)
     {
         return this.list.indexOf(child);
     },
 
-    sort: function (property, handler)
+    sort (property, handler)
     {
-        if (!property)
+        if (property)
         {
-            return this;
+            StableSort(this.list, handler || ((childA, childB) => childA[property] - childB[property]));
         }
-
-        if (handler === undefined)
-        {
-            handler = function (childA, childB)
-            {
-                return childA[property] - childB[property];
-            };
-        }
-
-        StableSort(this.list, handler);
 
         return this;
     },
 
-    moveAbove: function (child1, child2)
+    moveAbove (child1, child2)
     {
         return ArrayUtils.MoveAbove(this.list, child1, child2);
     },
 
-    moveBelow: function (child1, child2)
+    moveBelow (child1, child2)
     {
         return ArrayUtils.MoveBelow(this.list, child1, child2);
     },
 
-    remove: function (child, skipCallback)
+    remove (child, skipCallback)
     {
-        if (skipCallback)
-        {
-            return ArrayUtils.Remove(this.list, child);
-        }
-
-        return ArrayUtils.Remove(this.list, child, this.removeCallback, this);
+        return skipCallback
+            ? ArrayUtils.Remove(this.list, child)
+            : ArrayUtils.Remove(this.list, child, this.removeCallback, this);
     },
 
-    removeAll: function (skipCallback)
+    removeAll (skipCallback)
     {
         var s = this;
 
@@ -206,29 +192,29 @@ var List = new Class({
         return s;
     },
 
-    bringToTop: function (child)
+    bringToTop (child)
     {
         return ArrayUtils.BringToTop(this.list, child);
     },
 
-    sendToBack: function (child)
+    sendToBack (child)
     {
         return ArrayUtils.SendToBack(this.list, child);
     },
 
-    reverse: function ()
+    reverse ()
     {
         this.list.reverse();
 
         return this;
     },
 
-    exists: function (child)
+    exists (child)
     {
-        return (this.list.indexOf(child) > -1);
+        return this.list.indexOf(child) > -1;
     },
 
-    each: function (callback, context)
+    each (callback, context)
     {
         var args = [ null ];
 
@@ -244,22 +230,22 @@ var List = new Class({
         }
     },
 
-    shutdown: function ()
+    shutdown ()
     {
         teardown(this, false);
     },
 
-    destroy: function ()
+    destroy ()
     {
         teardown(this, true);
     },
 
     length: {
-        get: function () { return this.list.length; }
+        get () { return this.list.length; }
     },
 
     first: {
-        get: function ()
+        get ()
         {
             this.position = 0;
             return this.list.length > 0 ? this.list[0] : null;
@@ -267,7 +253,7 @@ var List = new Class({
     },
 
     last: {
-        get: function ()
+        get ()
         {
             if (this.list.length > 0)
             {
@@ -279,7 +265,7 @@ var List = new Class({
     },
 
     next: {
-        get: function ()
+        get ()
         {
             if (this.position < this.list.length)
             {
@@ -291,7 +277,7 @@ var List = new Class({
     },
 
     previous: {
-        get: function ()
+        get ()
         {
             if (this.position > 0)
             {
