@@ -52,6 +52,7 @@ import {
   hasActiveNegativeStatusExpansion,
   hasSlagContagionFiredForAsherExpansion,
   isBulkheadInvulnerableExpansion,
+  isExpansionCoolingRefundBlocked,
   isShieldBreakSuppressedExpansion,
   notifyExpansionSideKill,
   onAsherKilledExpansion,
@@ -2263,6 +2264,9 @@ function consumeAegisPlateBlock(state: SimState, aegisTicks: number): void {
   // only vent barrel heat while not overheated (never spuriously cancels/shaves overheat lock)
   // and remain a strict zero-side-effect no-op when turret.heat <= 0.
   if (turret.overheated) {
+    return;
+  }
+  if (isExpansionCoolingRefundBlocked(state, refund)) {
     return;
   }
   const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
@@ -22617,7 +22621,11 @@ function triggerHitCounterSalvoBody(
   let unspentHeatRefund = 0;
   let didRefundHeat = false;
 
-  if (wasNotOverheated && heatRefund > 0) {
+  if (
+    wasNotOverheated &&
+    heatRefund > 0 &&
+    !isExpansionCoolingRefundBlocked(state, heatRefund)
+  ) {
     const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
     const nextHeat = Math.max(0, curHeat - heatRefund);
     const appliedRefund = curHeat - nextHeat;
