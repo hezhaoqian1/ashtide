@@ -523,9 +523,22 @@ describe('[Audit R62] Adjacent Audio, Render, & Scene Hardening (A1..A5)', () =>
   });
 
   it('A4 [P2]: spawnImpactRing and case "hit" Redline/Crit/Law3/PierceBlock reject non-finite or >1e6 coords without burning 340ms strobe cooldown or allocating/evicting ring slots', () => {
-    const { scene } = createMinimalScene('ashlance');
+    const { sim, scene } = createMinimalScene('ashlance');
+    const sRaw = scene as unknown as Record<string, unknown>;
+    const resetRingState = () => {
+      for (const r of scene.impactRings) {
+        r.active = false;
+      }
+      scene.hitImpactRingBrightCooldownMs = 0;
+      sRaw.hitImpactRingBrightBurstTick = -1;
+      sRaw.hitImpactRingBrightBurstState = false;
+      sRaw.externalSceneBrightLockMs = 0;
+      sRaw.sparkBrightCooldownMs = 0;
+      sRaw.sparkBrightBurstTick = -1;
+      sRaw.sparkBrightBurstState = false;
+    };
 
-    // Direct spawnImpactRing rejects NaN, ±Infinity, and |coord| > 1e6
+    // 0. Direct spawnImpactRing rejects NaN, ±Infinity, and |coord| > 1e6
     for (const [bx, by] of [
       [Number.NaN, 400],
       [270, Number.NaN],
@@ -537,16 +550,14 @@ describe('[Audit R62] Adjacent Audio, Render, & Scene Hardening (A1..A5)', () =>
     }
     expect(scene.impactRings.filter((r) => r.active).length, 'direct spawnImpactRing rejects all bad coords').toBe(0);
 
-    // Corrupted Redline + Crit hit events MUST NOT burn hitImpactRingBrightCooldownMs or spawn unrenderable NaN/1e308 rings
-    scene.hitImpactRingBrightCooldownMs = 0;
-    const badRedlineCritHit: HitEvent = {
+    const baseHit: HitEvent = {
       type: 'hit',
       tick: 50,
       targetId: 999,
       x: Number.NaN,
       y: 400,
       damage: 80,
-      isCrit: true,
+      isCrit: false,
       shieldDamage: 0,
       hpDamage: 80,
       armorMitigated: 0,
@@ -555,38 +566,157 @@ describe('[Audit R62] Adjacent Audio, Render, & Scene Hardening (A1..A5)', () =>
       angle: -Math.PI / 2,
       flashMs: 0,
     };
-    const badHugeHit: HitEvent = {
-      ...badRedlineCritHit,
-      x: 1e308,
-    };
-    scene.consumeSimEvents([badRedlineCritHit, badHugeHit]);
-    expect(scene.impactRings.filter((r) => r.active).length, 'corrupted hit spawns 0 rings').toBe(0);
-    expect(scene.hitImpactRingBrightCooldownMs, 'corrupted hit does NOT burn 340ms bright cooldown').toBe(0);
 
-    // Also verify PierceBlock + Crit non-Redline corrupted events do not burn cooldown or spawn rings,
-    // and that a subsequent valid Redline hit still receives bright: true
-    const badPierceBlock: HitEvent = {
-      ...badRedlineCritHit,
-      tick: 51,
-      isCrit: false,
-      pierceBlockedByShield: true,
-    } as HitEvent;
-    scene.consumeSimEvents([badPierceBlock]);
-    expect(scene.impactRings.filter((r) => r.active).length, 'corrupted pierce-block spawns 0 rings').toBe(0);
-    expect(scene.hitImpactRingBrightCooldownMs, 'corrupted pierce-block does NOT burn 340ms cooldown').toBe(0);
+    // 1. Redline branch (0xff6b2b): corrupted NaN / 1e308 must NOT spawn rings or burn 340ms bright cooldown
+    resetRingState();
+    sim.turret.inRedlineZone = true;
+    scene.consumeSimEvents([baseHit, { ...baseHit, x: 1e308 }]);
+    expect(scene.impactRings.filter((r) => r.active).length, 'Redline corrupted hit spawns 0 rings').toBe(0);
+    expect(scene.hitImpactRingBrightCooldownMs, 'Redline corrupted hit does NOT burn cooldown').toBe(0);
+    sRaw.externalSceneBrightLockMs = 0;
+    scene.consumeSimEvents([{ ...baseHit, tick: 51, x: 270, y: 420 }]);
+    let activeRings = scene.impactRings.filter((r) => r.active);
+    expect(activeRings.length, 'Redline valid follow-up spawns 1 ring').toBe(1);
+    expect(activeRings[0]!.color, 'Redline valid follow-up color is 0xff6b2b').toBe(0xff6b2b);
+    expect(activeRings[0]!.bright, 'Redline valid follow-up retains bright=true').toBe(true);
+    expect(scene.hitImpactRingBrightCooldownMs, 'Redline valid bright ring arms cooldown').toBeGreaterThan(0);
 
-    const goodRedlineHit: HitEvent = {
-      ...badRedlineCritHit,
-      tick: 52,
+    // 2. Non-Redline Crit branch (0xffe14d): genuinely enter ev.isCrit && !isRedlineHit
+    resetRingState();
+    sim.turret.inRedlineZone = false;
+    const badCritHit: HitEvent = { ...baseHit, tick: 60, isCrit: true, x: Number.NaN };
+    scene.consumeSimEvents([badCritHit, { ...badCritHit, x: 1e308 }]);
+    expect(scene.impactRings.filter((r) => r.active).length, 'Non-Redline Crit corrupted hit spawns 0 rings').toBe(0);
+    expect(scene.hitImpactRingBrightCooldownMs, 'Non-Redline Crit corrupted hit does NOT burn cooldown').toBe(0);
+    sRaw.externalSceneBrightLockMs = 0;
+    scene.consumeSimEvents([{ ...badCritHit, tick: 61, x: 270, y: 420 }]);
+    activeRings = scene.impactRings.filter((r) => r.active);
+    expect(activeRings.length, 'Non-Redline Crit valid follow-up spawns 1 ring').toBe(1);
+    expect(activeRings[0]!.color, 'Non-Redline Crit valid follow-up color is 0xffe14d').toBe(0xffe14d);
+    expect(activeRings[0]!.bright, 'Non-Redline Crit valid follow-up retains bright=true').toBe(true);
+    expect(scene.hitImpactRingBrightCooldownMs, 'Non-Redline Crit valid bright ring arms cooldown').toBeGreaterThan(0);
+
+    // 3. PierceBlock branch (0x7dd3fc): genuinely enter isPierceBlockedHit === true via shieldBlocksPierce + canBePierceBlocked
+    resetRingState();
+    sim.turret.inRedlineZone = false;
+    sim.ashers.push({
+      id: 998,
+      kind: 'ash-warder',
+      name: 'Warder',
+      archetype: 'standard',
       x: 270,
       y: 420,
+      prevX: 270,
+      prevY: 420,
+      vx: 0,
+      vy: 40,
+      radius: 18,
+      hp: 200,
+      maxHp: 200,
+      shield: 50,
+      maxShield: 50,
+      shieldBlocksPierce: true,
+      armor: 0,
+      speed: 40,
+      contactDamage: 10,
+      reward: 10,
+      isBoss: false,
+      formIndex: 0,
+      hardness: 0.25,
+      hitFlashMs: 0,
+      hitFlashTicks: 0,
+      spawnTick: 1,
+      knockbackVelY: 0,
+    } as unknown as (typeof sim.ashers)[number]);
+    const origResolveRedline = sRaw.resolveHitProjectileRedline;
+    const blockSparksSpy = vi.fn(() => false);
+    sRaw.emitShieldPierceBlockSparks = blockSparksSpy;
+    sRaw.resolveHitProjectileRedline = (
+      _tid: number,
+      _x: number,
+      _y: number,
+      _pc: number,
+      allowPierceBlock: boolean,
+    ) => {
+      const scratch = sRaw.hitProjMatchScratch as {
+        inRedline: boolean | null;
+        inLaw3Hot: boolean | null;
+        canBePierceBlocked: boolean;
+      };
+      scratch.inRedline = false;
+      scratch.inLaw3Hot = null;
+      scratch.canBePierceBlocked = allowPierceBlock;
+      return false;
     };
-    (scene as unknown as Record<string, unknown>).externalSceneBrightLockMs = 0;
-    scene.consumeSimEvents([goodRedlineHit]);
-    const activeRings = scene.impactRings.filter((r) => r.active);
-    expect(activeRings.length, 'valid follow-up Redline hit spawns 1 ring').toBe(1);
-    expect(activeRings[0]!.bright, 'valid follow-up Redline hit retains bright=true').toBe(true);
-    expect(scene.hitImpactRingBrightCooldownMs, 'valid bright ring arms 340ms strobe cooldown').toBeGreaterThan(0);
+    const badPierceBlockHit: HitEvent = {
+      ...baseHit,
+      tick: 70,
+      targetId: 998,
+      isCrit: false,
+      damage: 20,
+      shieldDamage: 20,
+      hpDamage: 0,
+      x: Number.NaN,
+    };
+    scene.consumeSimEvents([badPierceBlockHit, { ...badPierceBlockHit, x: 1e308 }]);
+    expect(blockSparksSpy, 'PierceBlock branch was genuinely entered on corrupted hits').toHaveBeenCalledTimes(2);
+    expect(scene.impactRings.filter((r) => r.active).length, 'PierceBlock corrupted hit spawns 0 rings').toBe(0);
+    expect(scene.hitImpactRingBrightCooldownMs, 'PierceBlock corrupted hit does NOT burn cooldown').toBe(0);
+    sRaw.externalSceneBrightLockMs = 0;
+    scene.consumeSimEvents([{ ...badPierceBlockHit, tick: 71, x: 270, y: 420 }]);
+    expect(blockSparksSpy, 'PierceBlock branch entered on valid follow-up').toHaveBeenCalledTimes(3);
+    activeRings = scene.impactRings.filter((r) => r.active);
+    expect(activeRings.length, 'PierceBlock valid follow-up spawns 1 ring').toBe(1);
+    expect(activeRings[0]!.color, 'PierceBlock valid follow-up color is 0x7dd3fc').toBe(0x7dd3fc);
+    expect(activeRings[0]!.bright, 'PierceBlock valid follow-up retains bright=true').toBe(true);
+    expect(scene.hitImpactRingBrightCooldownMs, 'PierceBlock valid bright ring arms cooldown').toBeGreaterThan(0);
+    sRaw.resolveHitProjectileRedline = origResolveRedline;
+
+    // 4. Law3 Boss Counter branch (0xdcb93a): genuinely enter isLaw3BossCounterHit === true
+    resetRingState();
+    sim.turret.inRedlineZone = true;
+    sim.ashers.push({
+      id: 997,
+      kind: 'tidebringer-ashencrown',
+      name: 'Ashencrown',
+      archetype: 'boss',
+      x: 270,
+      y: 360,
+      prevX: 270,
+      prevY: 360,
+      vx: 0,
+      vy: 24,
+      radius: 34,
+      hp: 1000,
+      maxHp: 1000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      speed: 24,
+      contactDamage: 20,
+      reward: 100,
+      isBoss: true,
+      formIndex: 0,
+      hardness: 0.5,
+      hitFlashMs: 0,
+      hitFlashTicks: 0,
+      spawnTick: 1,
+      knockbackVelY: 0,
+    } as unknown as (typeof sim.ashers)[number]);
+    const origResolveLaw = sRaw.resolveActiveRuleOverrideCached;
+    sRaw.resolveActiveRuleOverrideCached = () => ({ kind: 'redline_brinkmanship' });
+    const badLaw3Hit: HitEvent = { ...baseHit, tick: 80, targetId: 997, isCrit: false, x: Number.NaN };
+    scene.consumeSimEvents([badLaw3Hit, { ...badLaw3Hit, x: 1e308 }]);
+    expect(scene.impactRings.filter((r) => r.active).length, 'Law3 Boss corrupted hit spawns 0 rings').toBe(0);
+    expect(scene.hitImpactRingBrightCooldownMs, 'Law3 Boss corrupted hit does NOT burn cooldown').toBe(0);
+    sRaw.externalSceneBrightLockMs = 0;
+    scene.consumeSimEvents([{ ...badLaw3Hit, tick: 81, x: 270, y: 360 }]);
+    activeRings = scene.impactRings.filter((r) => r.active);
+    expect(activeRings.length, 'Law3 Boss valid follow-up spawns 1 ring').toBe(1);
+    expect(activeRings[0]!.color, 'Law3 Boss valid follow-up color is 0xdcb93a').toBe(0xdcb93a);
+    expect(activeRings[0]!.bright, 'Law3 Boss valid follow-up retains bright=true').toBe(true);
+    expect(scene.hitImpactRingBrightCooldownMs, 'Law3 Boss valid bright ring arms cooldown').toBeGreaterThan(0);
+    sRaw.resolveActiveRuleOverrideCached = origResolveLaw;
   });
 
   it('A5 [P3]: coalesceDeployable keeps consistent first-wins pan on equal-kind arc_pylon and weld_drone ties', () => {
