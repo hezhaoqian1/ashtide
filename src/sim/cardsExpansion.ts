@@ -10586,6 +10586,43 @@ export function compareCoupledDotSourcesOnAsher(
   return 0;
 }
 
+/**
+ * Deterministic coupled-DoT total-damage ordering on `asher`: compares total remaining
+ * post-mitigation effective damage (`effDps * ticks`, with 1e-9 epsilon), falling back
+ * to `compareCoupledDotSourcesOnAsher` (effDps -> rawDps -> armorShred -> ticks) on ties.
+ */
+export function compareCoupledDotTotalDamageOnAsher(
+  state: SimState,
+  asher: Asher,
+  dpsA: number,
+  shredA: number,
+  ticksA: number,
+  dpsB: number,
+  shredB: number,
+  ticksB: number,
+): number {
+  const safeTicksA = Math.max(0, Math.trunc(sanitizeFinite(ticksA, 0, 0, 1_000_000)));
+  const safeTicksB = Math.max(0, Math.trunc(sanitizeFinite(ticksB, 0, 0, 1_000_000)));
+  const effA = computeDotEffectiveDpsOnAsher(state, asher, dpsA, shredA);
+  const effB = computeDotEffectiveDpsOnAsher(state, asher, dpsB, shredB);
+  const totalA = effA * safeTicksA;
+  const totalB = effB * safeTicksB;
+  if (totalA > totalB + DOT_EFF_EPS) return 1;
+  if (totalB > totalA + DOT_EFF_EPS) return -1;
+  return compareCoupledDotSourcesOnAsher(
+    state,
+    asher,
+    dpsA,
+    shredA,
+    safeTicksA,
+    dpsB,
+    shredB,
+    safeTicksB,
+  );
+}
+
+const MAX_CONTAGION_BURN_ZONE_TICKS = 120;
+
 function mergeCoupledScorchBurnOnTarget(
   state: SimState,
   target: Asher,
@@ -10621,23 +10658,17 @@ function mergeCoupledScorchBurnOnTarget(
     if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
     return;
   }
-  const effIn = computeDotEffectiveDpsOnAsher(state, target, safeInDps, safeInShred);
-  const effCur = computeDotEffectiveDpsOnAsher(state, target, curDps, curShred);
-  const inTotal = effIn * safeInTicks;
-  const curTotal = effCur * curTicks;
   if (
-    inTotal > curTotal + DOT_EFF_EPS ||
-    (Math.abs(inTotal - curTotal) <= DOT_EFF_EPS &&
-      compareCoupledDotSourcesOnAsher(
-        state,
-        target,
-        safeInDps,
-        safeInShred,
-        safeInTicks,
-        curDps,
-        curShred,
-        curTicks,
-      ) >= 0)
+    compareCoupledDotTotalDamageOnAsher(
+      state,
+      target,
+      safeInDps,
+      safeInShred,
+      safeInTicks,
+      curDps,
+      curShred,
+      curTicks,
+    ) >= 0
   ) {
     target.scorchBurnDps = safeInDps;
     target.scorchBurnArmorShred = safeInShred;
@@ -10670,6 +10701,7 @@ function queryBestActiveBurnZoneAtPosForAsher(
   posY: number,
   posRadius: number,
   evalAsher: Asher,
+  totalDamageCapTicks = 0,
 ): boolean {
   burnZoneQueryDpsScratch = 0; burnZoneQueryShredScratch = 0; burnZoneQueryTicksLeftScratch = 0;
   const zones = state.burnZones;
@@ -10680,6 +10712,7 @@ function queryBestActiveBurnZoneAtPosForAsher(
     0,
     1,
   );
+  const useTotalDamage = totalDamageCapTicks > 0;
   let found = false;
   for (let i = 0; i < zones.length; i += 1) {
     const z = zones[i]!;
@@ -10709,19 +10742,33 @@ function queryBestActiveBurnZoneAtPosForAsher(
         0,
         1,
       );
-      const zTicks = Math.max(0, Math.trunc(sanitizeFinite(z.remainingTicks, 0, 0, 1_000_000)));
+      const rawZTicks = Math.max(0, Math.trunc(sanitizeFinite(z.remainingTicks, 0, 0, 1_000_000)));
+      const zTicks = useTotalDamage
+        ? Math.min(totalDamageCapTicks, rawZTicks > 0 ? rawZTicks : 1)
+        : rawZTicks;
       if (
         !found ||
-        compareCoupledDotSourcesOnAsher(
-          state,
-          evalAsher,
-          z.dps,
-          zShred,
-          zTicks,
-          burnZoneQueryDpsScratch,
-          burnZoneQueryShredScratch,
-          burnZoneQueryTicksLeftScratch,
-        ) > 0
+        (useTotalDamage
+          ? compareCoupledDotTotalDamageOnAsher(
+              state,
+              evalAsher,
+              z.dps,
+              zShred,
+              zTicks,
+              burnZoneQueryDpsScratch,
+              burnZoneQueryShredScratch,
+              burnZoneQueryTicksLeftScratch,
+            )
+          : compareCoupledDotSourcesOnAsher(
+              state,
+              evalAsher,
+              z.dps,
+              zShred,
+              zTicks,
+              burnZoneQueryDpsScratch,
+              burnZoneQueryShredScratch,
+              burnZoneQueryTicksLeftScratch,
+            )) > 0
       ) {
         burnZoneQueryDpsScratch = z.dps; burnZoneQueryShredScratch = zShred; burnZoneQueryTicksLeftScratch = zTicks;
       }
@@ -11170,21 +11217,20 @@ function handleSlagContagionOnKill(
               deadAsher.y,
               deadAsher.radius,
               target,
+              MAX_CONTAGION_BURN_ZONE_TICKS,
             );
           const cZoneDps = targetHasCarrierZone ? burnZoneQueryDpsScratch : 0;
           const cZoneShred = targetHasCarrierZone ? burnZoneQueryShredScratch : 0;
-          const cZoneTicks = targetHasCarrierZone
-            ? burnZoneQueryTicksLeftScratch > 0
-              ? Math.min(120, Math.trunc(burnZoneQueryTicksLeftScratch))
-              : 120
-            : 0;
+          const cZoneTicks = targetHasCarrierZone ? burnZoneQueryTicksLeftScratch : 0;
           let incomingDps = deadScorchDps;
           let incomingShred = deadScorchShred;
           let incomingTicks = deadScorchTicks;
           if (
             cZoneDps > 0 &&
+            cZoneTicks > 0 &&
             (!(incomingDps > 0) ||
-              compareCoupledDotSourcesOnAsher(
+              !(incomingTicks > 0) ||
+              compareCoupledDotTotalDamageOnAsher(
                 state,
                 target,
                 cZoneDps,
