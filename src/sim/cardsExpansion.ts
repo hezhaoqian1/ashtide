@@ -8589,6 +8589,50 @@ export function checkProjectilePylonRelayExpansion(
   return 'none';
 }
 
+export function peekEarliestMortarPylonDistSqExpansion(
+  state: SimState,
+  tx: number,
+  ty: number,
+  blastRadius: number,
+): number {
+  const em = state.expansionMods;
+  if (!((em?.pylonGlobalRelayCooldownTicks ?? 0) <= 0)) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const deployables = state.deployables;
+  if (!Array.isArray(deployables) || deployables.length === 0) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const relayRadiusPx =
+    sanitizeFinite(em?.pylonRelayRadiusRoadUnits, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    if (
+      d.kind !== 'arc_pylon' ||
+      (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) ||
+      !(d.relayCooldownTicks <= 0)
+    ) {
+      continue;
+    }
+    const dx = d.x - tx;
+    const dy = d.y - ty;
+    const distSq = dx * dx + dy * dy;
+    const reach = blastRadius + d.radius;
+    if (
+      Number.isFinite(reach) &&
+      reach >= 0 &&
+      Number.isFinite(distSq) &&
+      distSq <= reach * reach &&
+      distSq < bestDistSq &&
+      hasEngageableAsherInRadius(state, d.x, d.y, relayRadiusPx)
+    ) {
+      bestDistSq = distSq;
+    }
+  }
+  return bestDistSq;
+}
+
 export function checkMortarPylonRelayExpansion(
   state: SimState,
   tx: number,
@@ -8626,6 +8670,9 @@ export function checkMortarPylonRelayExpansion(
     const distSq = dx * dx + dy * dy;
     const reach = blastRadius + d.radius;
     if (
+      Number.isFinite(reach) &&
+      reach >= 0 &&
+      Number.isFinite(distSq) &&
       distSq <= reach * reach &&
       hasEngageableAsherInRadius(state, d.x, d.y, relayRadiusPx) &&
       (distSq < bestDistSq || (distSq === bestDistSq && bestPylon !== null && d.id < bestPylon.id))
@@ -9581,6 +9628,42 @@ export function checkProjectileSlagMineDetonationExpansion(
   return 'consumed';
 }
 
+export function peekEarliestMortarSlagMineDistSqExpansion(
+  state: SimState,
+  tx: number,
+  ty: number,
+  blastRadius: number,
+): number {
+  const deployables = state.deployables;
+  if (
+    state.expansionMods?.hasSlagMineStake !== true ||
+    !Array.isArray(deployables) ||
+    deployables.length === 0
+  ) {
+    return Number.POSITIVE_INFINITY;
+  }
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    if (
+      d.kind !== 'slag_mine_stake' ||
+      !Number.isFinite(d.remainingTicks) ||
+      d.remainingTicks <= 0 ||
+      !(d.actionCooldownTicks <= 0)
+    ) {
+      continue;
+    }
+    const dx = d.x - tx;
+    const dy = d.y - ty;
+    const distSq = dx * dx + dy * dy;
+    const reach = blastRadius + d.radius;
+    if (Number.isFinite(reach) && reach >= 0 && Number.isFinite(distSq) && distSq <= reach * reach && distSq < bestDistSq) {
+      bestDistSq = distSq;
+    }
+  }
+  return bestDistSq;
+}
+
 export function checkMortarSlagMineDetonationExpansion(
   state: SimState, tx: number, ty: number, blastRadius: number, events: SimEvent[], callbacks: ExpansionDamageCallbacks, allowBurnZone = true,
 ): void {
@@ -9589,9 +9672,9 @@ export function checkMortarSlagMineDetonationExpansion(
   let bestIdx = -1; let bestDistSq = Number.POSITIVE_INFINITY;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind !== 'slag_mine_stake' || d.remainingTicks <= 0 || d.actionCooldownTicks > 0) continue;
-    const distSq = (d.x - tx) * (d.x - tx) + (d.y - ty) * (d.y - ty); const reach = blastRadius + d.radius;
-    if (distSq <= reach * reach && (distSq < bestDistSq || (distSq === bestDistSq && bestIdx >= 0 && d.id < deployables[bestIdx]!.id))) { bestDistSq = distSq; bestIdx = i; }
+    if (d.kind !== 'slag_mine_stake' || !Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0 || !(d.actionCooldownTicks <= 0)) continue;
+    const dx = d.x - tx; const dy = d.y - ty; const distSq = dx * dx + dy * dy; const reach = blastRadius + d.radius;
+    if (Number.isFinite(reach) && reach >= 0 && Number.isFinite(distSq) && distSq <= reach * reach && (distSq < bestDistSq || (distSq === bestDistSq && bestIdx >= 0 && d.id < deployables[bestIdx]!.id))) { bestDistSq = distSq; bestIdx = i; }
   }
   triggerEmpoweredStakeDetonation(state, bestIdx, events, callbacks, allowBurnZone);
 }
