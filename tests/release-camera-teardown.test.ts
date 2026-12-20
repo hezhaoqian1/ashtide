@@ -1234,3 +1234,253 @@ describe('[R155-3 P2] BaseCamera & Camera destroy() throw isolation, FX teardown
     expect(sceneManager.customViewports).toBe(0);
   });
 });
+
+describe('[R157-5 P2] CameraManager.start() duplicate-call idempotency, mid-initMain shutdown() epoch guard & listener rollback', () => {
+  it('Defect A: aborts start() without leaking UPDATE/SHUTDOWN listeners or orphan cameras when initMain() synchronously triggers shutdown()', () => {
+    const { SlimCamera, SlimCameraManager } = loadSlimCameraStack();
+    const { scene, events, sceneManager } = makeSceneFixture();
+
+    const mgr = new SlimCameraManager(scene);
+    scene.sys.cameras = mgr;
+    mgr.boot();
+    mgr.shutdown();
+    expect([mgr.main, mgr.cameras.length]).toEqual([undefined, 0]);
+
+    let triggerShutdownOnce = true;
+    const origSetScene = SlimCamera.prototype.setScene as (s: unknown, isScene?: boolean) => unknown;
+    SlimCamera.prototype.setScene = function (
+      this: SlimCameraInstance,
+      sc: unknown,
+      isScene?: boolean,
+    ) {
+      const res = origSetScene.call(this, sc, isScene);
+      if (triggerShutdownOnce) {
+        triggerShutdownOnce = false;
+        this.setViewport(10, 10, 200, 100);
+        mgr.shutdown();
+      }
+      return res;
+    };
+
+    try {
+      expect(() => mgr.start()).not.toThrow();
+    } finally {
+      SlimCamera.prototype.setScene = origSetScene;
+    }
+
+    // shutdown() completed with systems still non-null, so start() MUST NOT leak UPDATE/SHUTDOWN or orphan cameras
+    expect(mgr.systems).toBe(scene.sys);
+    expect(mgr._shuttingDown).toBe(false);
+    expect(mgr._destroyed).toBe(false);
+    expect((mgr as unknown as { _started: boolean })._started).toBe(false);
+    expect(mgr.main).toBeUndefined();
+    expect(mgr.cameras).toEqual([]);
+    expect(events.listenerCount('update')).toBe(0);
+    expect(events.listenerCount('shutdown')).toBe(0);
+    expect(sceneManager.customViewports).toBe(0);
+
+    // Subsequent normal restart MUST succeed cleanly
+    expect(() => mgr.start()).not.toThrow();
+    expect((mgr as unknown as { _started: boolean })._started).toBe(true);
+    expect(mgr.main).toBeDefined();
+    expect(mgr.cameras).toHaveLength(1);
+    expect(events.listenerCount('update')).toBe(1);
+    expect(events.listenerCount('shutdown')).toBe(1);
+
+    mgr.destroy();
+    expect(events.listenerCount('update')).toBe(0);
+    expect(events.listenerCount('shutdown')).toBe(0);
+    expect(sceneManager.customViewports).toBe(0);
+  });
+
+  it('Defect B: makes duplicate and re-entrant start() calls strict no-ops without stacking UPDATE/SHUTDOWN listeners, and supports full boot -> start -> shutdown -> start restart cycles', () => {
+    const { SlimCamera, SlimCameraManager } = loadSlimCameraStack();
+    const { scene, events, scaleEvents, sceneManager } = makeSceneFixture();
+
+    const mgr = new SlimCameraManager(scene);
+    scene.sys.cameras = mgr;
+    events.emit('boot');
+    events.emit('start');
+
+    const cam1 = mgr.main!;
+    expect(cam1).toBeDefined();
+    expect(events.listenerCount('update')).toBe(1);
+    expect(events.listenerCount('shutdown')).toBe(1);
+
+    // Duplicate start() calls (both direct and via SceneEvents.START) MUST NOT stack listeners
+    mgr.start();
+    events.emit('start');
+    expect(events.listenerCount('update')).toBe(1);
+    expect(events.listenerCount('shutdown')).toBe(1);
+    expect(mgr.cameras).toHaveLength(1);
+    expect(mgr.main).toBe(cam1);
+
+    let cam1UpdateCalls = 0;
+    const origUpdate = cam1.update.bind(cam1);
+    cam1.update = (t: number, d: number) => {
+      cam1UpdateCalls += 1;
+      origUpdate(t, d);
+    };
+    events.emit('update', 16, 16);
+    expect(cam1UpdateCalls).toBe(1);
+
+    // Shutdown -> restart cycle with re-entrant start() inside initMain()/setScene()
+    events.emit('shutdown');
+    expect(cam1._destroyed).toBe(true);
+    expect(mgr.main).toBeUndefined();
+    expect(mgr.cameras).toEqual([]);
+    expect(events.listenerCount('update')).toBe(0);
+    expect(events.listenerCount('shutdown')).toBe(0);
+    expect((mgr as unknown as { _started: boolean })._started).toBe(false);
+
+    let reentrantStartAttempted = false;
+    const origSetScene = SlimCamera.prototype.setScene as (s: unknown, isScene?: boolean) => unknown;
+    SlimCamera.prototype.setScene = function (
+      this: SlimCameraInstance,
+      sc: unknown,
+      isScene?: boolean,
+    ) {
+      const res = origSetScene.call(this, sc, isScene);
+      if (!reentrantStartAttempted) {
+        reentrantStartAttempted = true;
+        mgr.start();
+      }
+      return res;
+    };
+
+    try {
+      events.emit('start');
+    } finally {
+      SlimCamera.prototype.setScene = origSetScene;
+    }
+
+    expect(reentrantStartAttempted).toBe(true);
+    expect(mgr.cameras).toHaveLength(1);
+    expect(mgr.main).toBeDefined();
+    expect(mgr.main).not.toBe(cam1);
+    expect(events.listenerCount('update')).toBe(1);
+    expect(events.listenerCount('shutdown')).toBe(1);
+    expect((mgr as unknown as { _started: boolean })._started).toBe(true);
+
+    // Second restart cycle
+    events.emit('shutdown');
+    events.emit('start');
+    expect(mgr.cameras).toHaveLength(1);
+    expect(events.listenerCount('update')).toBe(1);
+    expect(events.listenerCount('shutdown')).toBe(1);
+
+    // Destroy cleans up everything and blocks post-destroy start()
+    mgr.destroy();
+    expect((mgr as unknown as { _started: boolean })._started).toBe(false);
+    expect(events.listenerCount('update')).toBe(0);
+    expect(events.listenerCount('shutdown')).toBe(0);
+    expect(events.listenerCount('start')).toBe(0);
+    expect(scaleEvents.listenerCount('resize')).toBe(0);
+    expect(sceneManager.customViewports).toBe(0);
+
+    expect(() => mgr.start()).not.toThrow();
+    expect(events.listenerCount('update')).toBe(0);
+    expect(events.listenerCount('shutdown')).toBe(0);
+  });
+
+  it('rolls back UPDATE/SHUTDOWN listeners (and newly created restart camera) on throw or re-entrant shutdown()/destroy() during listener registration', () => {
+    // Subcase A: events.once(SHUTDOWN) throws during initial start() -> detaches UPDATE, preserves boot() main, resets _started, allows clean retry
+    {
+      const { SlimCameraManager } = loadSlimCameraStack();
+      const { scene, events } = makeSceneFixture();
+      const mgr = new SlimCameraManager(scene);
+      scene.sys.cameras = mgr;
+      mgr.boot();
+      const bootMain = mgr.main!;
+
+      let failShutdownOnce = true;
+      const origOnce = events.once.bind(events);
+      events.once = (ev: string, fn: (...a: unknown[]) => void, ctx?: unknown) => {
+        if (ev === 'shutdown' && failShutdownOnce) {
+          origOnce(ev, fn, ctx);
+          throw new Error('start-once-shutdown-boom');
+        }
+        return origOnce(ev, fn, ctx);
+      };
+
+      expect(() => mgr.start()).toThrow('start-once-shutdown-boom');
+      expect(events.listenerCount('update')).toBe(0);
+      expect(events.listenerCount('shutdown')).toBe(0);
+      expect((mgr as unknown as { _started: boolean })._started).toBe(false);
+      expect(mgr.main).toBe(bootMain);
+      expect(bootMain._destroyed).toBe(false);
+
+      failShutdownOnce = false;
+      expect(() => mgr.start()).not.toThrow();
+      expect((mgr as unknown as { _started: boolean })._started).toBe(true);
+      expect(events.listenerCount('update')).toBe(1);
+      expect(events.listenerCount('shutdown')).toBe(1);
+      mgr.destroy();
+    }
+
+    // Subcase B: events.once(SHUTDOWN) throws during post-shutdown restart -> destroys freshly created restart camera, detaches UPDATE/SHUTDOWN, allows clean retry
+    {
+      const { SlimCameraManager } = loadSlimCameraStack();
+      const { scene, events, sceneManager } = makeSceneFixture();
+      const mgr = new SlimCameraManager(scene);
+      scene.sys.cameras = mgr;
+      mgr.boot();
+      mgr.shutdown();
+
+      let failShutdownOnce = true;
+      let capturedRestartCam: SlimCameraInstance | undefined;
+      const origOnce = events.once.bind(events);
+      events.once = (ev: string, fn: (...a: unknown[]) => void, ctx?: unknown) => {
+        if (ev === 'shutdown' && failShutdownOnce) {
+          capturedRestartCam = mgr.main;
+          capturedRestartCam?.setViewport(5, 5, 100, 100);
+          throw new Error('restart-once-shutdown-boom');
+        }
+        return origOnce(ev, fn, ctx);
+      };
+
+      expect(() => mgr.start()).toThrow('restart-once-shutdown-boom');
+      expect(capturedRestartCam?._destroyed).toBe(true);
+      expect(sceneManager.customViewports).toBe(0);
+      expect(mgr.main).toBeUndefined();
+      expect(mgr.cameras).toEqual([]);
+      expect(events.listenerCount('update')).toBe(0);
+      expect(events.listenerCount('shutdown')).toBe(0);
+      expect((mgr as unknown as { _started: boolean })._started).toBe(false);
+
+      failShutdownOnce = false;
+      expect(() => mgr.start()).not.toThrow();
+      expect(mgr.main).toBeDefined();
+      expect(mgr.main).not.toBe(capturedRestartCam);
+      expect(events.listenerCount('update')).toBe(1);
+      expect(events.listenerCount('shutdown')).toBe(1);
+      mgr.destroy();
+    }
+
+    // Subcase C: Re-entrant shutdown() inside events.on(UPDATE) before listener attaches -> detaches late-bound UPDATE and skips SHUTDOWN
+    {
+      const { SlimCameraManager } = loadSlimCameraStack();
+      const { scene, events } = makeSceneFixture();
+      const mgr = new SlimCameraManager(scene);
+      scene.sys.cameras = mgr;
+      mgr.boot();
+
+      const origOn = events.on.bind(events);
+      events.on = (ev: string, fn: (...a: unknown[]) => void, ctx?: unknown) => {
+        if (ev === 'update') {
+          mgr.shutdown();
+          return origOn(ev, fn, ctx);
+        }
+        return origOn(ev, fn, ctx);
+      };
+
+      expect(() => mgr.start()).not.toThrow();
+      expect((mgr as unknown as { _started: boolean })._started).toBe(false);
+      expect(mgr.main).toBeUndefined();
+      expect(mgr.cameras).toEqual([]);
+      expect(events.listenerCount('update')).toBe(0);
+      expect(events.listenerCount('shutdown')).toBe(0);
+      mgr.destroy();
+    }
+  });
+});
