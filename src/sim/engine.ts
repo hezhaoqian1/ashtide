@@ -1078,7 +1078,7 @@ function clearFieldRepairEmpowerAll(cm: SimState['cardMods']): void {
 
 function resolveFieldRepairPostHoldMaxVolleys(cm: SimState['cardMods']): number {
   const raw = cm.fieldRepairPostHoldMaxVolleys;
-  if (raw === undefined || !Number.isFinite(raw)) {
+  if (raw === undefined || !Number.isFinite(raw) || raw < 1) {
     return MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS;
   }
   return clamp(Math.floor(raw), 1, MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS);
@@ -2840,10 +2840,10 @@ function applyMutualFragilityKillHeatRefund(
   if (rawRefund === undefined || !Number.isFinite(rawRefund) || rawRefund <= 0) {
     return;
   }
-  // [R85-4] When #02 kill_heat_vent is active, skip duplicate #20 refund without touching
-  // #02's killHeatRefundBudget so #02 + #20 matches solo #02 heat cooling with zero regression.
-  const maxKillVentPerSec = sanitizeFinite(cm.killHeatRefundMaxPerSec, 0, 0, 1_000_000);
-  if (maxKillVentPerSec > 0) {
+  // [R85-4 / AX-R1-1] When #02 kill_heat_vent provides positive non-overheat kill refund, skip duplicate #20 refund
+  // without touching #02's killHeatRefundBudget so #02 + #20 matches solo #02 heat cooling with zero regression.
+  const killVentRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
+  if (killVentRefund > 0) {
     return;
   }
   const turret = state.turret;

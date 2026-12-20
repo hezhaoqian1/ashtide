@@ -1296,4 +1296,105 @@ describe('Core Slice AX — R85-5 [P2]: triple #07 + #14 + #09 odd-shot total sh
     }
     expect(5_000 - tgt.shield).toBeCloseTo(100 * Math.max(2.25, soloColdTotalShieldMult), 3);
   });
+
+  it('R85-R1 [AX-R1-1 & AX-R1-2]: #02 skip checks state.killHeatRefund (not optional maxHeatRefundPerSec) AND fieldRepairPostHoldMaxVolleys=0 preserves hash/runtime parity with undefined', () => {
+    // 1. [AX-R1-1] Synthetic #02 with heatRefund=5.8 & omitted maxHeatRefundPerSec -> #20 MUST skip!
+    const baseKv = CARD_BY_ID['chassis-kill-vent']!;
+    const kvUncapped: UpgradeCardDef = {
+      ...baseKv,
+      id: 'ax-r1-kv-uncapped',
+      ruleHook: {
+        ...baseKv.ruleHook,
+        effects: [
+          {
+            kind: 'kill_heat_vent',
+            heatRefund: 5.8,
+            overheatLockCutSec: 0,
+            passiveCoolMultiplier: 1,
+          },
+        ],
+      },
+    };
+    const kvZeroRefund: UpgradeCardDef = {
+      ...baseKv,
+      id: 'ax-r1-kv-zero',
+      ruleHook: {
+        ...baseKv.ruleHook,
+        effects: [
+          {
+            kind: 'kill_heat_vent',
+            heatRefund: 0,
+            maxHeatRefundPerSec: 9.2,
+            overheatLockCutSec: 0,
+            passiveCoolMultiplier: 1,
+          },
+        ],
+      },
+    };
+    const frag1 = makeFragilityCard('ax-r1-frag', { killHeatRefund: 1.0 });
+    const r1Pool = [...FULL_POOL, kvUncapped, kvZeroRefund, frag1];
+
+    const sUncapped = createArenaState(85601, 'ashlance', [kvUncapped, frag1], {
+      damage: 200,
+      pierce: 2,
+      projectileSpeed: 40_000,
+      maxHeat: 100,
+      heatPerShot: 0,
+      coolRate: 0,
+    });
+    expect(applyUpgradeCard(sUncapped, kvUncapped.id, r1Pool)).toBe(true);
+    expect(applyUpgradeCard(sUncapped, frag1.id, r1Pool)).toBe(true);
+    sUncapped.turret.heat = 60;
+    injectAsher(sUncapped, { x: TURRET_X, y: 450, hp: 5, maxHp: 5 });
+    stepSim(sUncapped, { aimX: TURRET_X, aimY: 450, holdFire: true });
+    expect(sUncapped.turret.heat).toBeCloseTo(54.2, 4);
+    expect(sUncapped.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
+
+    // 2. [AX-R1-1] Synthetic #02 with heatRefund=0 & maxHeatRefundPerSec=9.2 -> #20 MUST NOT skip!
+    const sZeroKv = createArenaState(85602, 'ashlance', [kvZeroRefund, frag1], {
+      damage: 200,
+      pierce: 2,
+      projectileSpeed: 40_000,
+      maxHeat: 100,
+      heatPerShot: 0,
+      coolRate: 0,
+    });
+    expect(applyUpgradeCard(sZeroKv, kvZeroRefund.id, r1Pool)).toBe(true);
+    expect(applyUpgradeCard(sZeroKv, frag1.id, r1Pool)).toBe(true);
+    sZeroKv.turret.heat = 60;
+    injectAsher(sZeroKv, { x: TURRET_X, y: 450, hp: 5, maxHp: 5 });
+    stepSim(sZeroKv, { aimX: TURRET_X, aimY: 450, holdFire: true });
+    expect(sZeroKv.turret.heat).toBeCloseTo(59.0, 4);
+    expect(sZeroKv.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(1.0, 4);
+
+    // 3. [AX-R1-2] fieldRepairPostHoldMaxVolleys = 0 vs undefined MUST have identical hash AND identical runtime!
+    const sUndef = createArenaState(85603, 'ashrain', [emp14], {
+      damage: 100,
+      heatPerShot: 0,
+      coolRate: 0,
+    });
+    const sZero = createArenaState(85603, 'ashrain', [emp14], {
+      damage: 100,
+      heatPerShot: 0,
+      coolRate: 0,
+    });
+    expect(applyUpgradeCard(sUndef, emp14.id, pool)).toBe(true);
+    expect(applyUpgradeCard(sZero, emp14.id, pool)).toBe(true);
+    sUndef.cardMods.fieldRepairPostHoldMaxVolleys = undefined;
+    sZero.cardMods.fieldRepairPostHoldMaxVolleys = 0;
+    sUndef.cardMods.fieldRepairPostHoldEmpowerTicksLeft = 90;
+    sZero.cardMods.fieldRepairPostHoldEmpowerTicksLeft = 90;
+    sUndef.cardMods.fieldRepairPostHoldVolleysLeft = undefined;
+    sZero.cardMods.fieldRepairPostHoldVolleysLeft = undefined;
+    expect(hashSimState(sZero)).toBe(hashSimState(sUndef));
+    stepSim(sUndef, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    stepSim(sZero, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    expect(sZero.cardMods.fieldRepairPostHoldVolleysLeft).toBe(
+      sUndef.cardMods.fieldRepairPostHoldVolleysLeft,
+    );
+    expect(sZero.cardMods.fieldRepairPostHoldEmpowerTicksLeft).toBe(
+      sUndef.cardMods.fieldRepairPostHoldEmpowerTicksLeft,
+    );
+    expect(hashSimState(sZero)).toBe(hashSimState(sUndef));
+  });
 });
