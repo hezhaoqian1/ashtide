@@ -2,13 +2,15 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -1274,6 +1276,160 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
             chromePath: missingChrome,
           }),
         ).rejects.toThrow(/does not contain index\.html/);
+      });
+    });
+
+    it('[QA-5] rejects ASCII control characters in runLoadBenchmark dirPath and zipPath before .trim() or filesystem access', async () => {
+      const dummyMissingChrome = '__nonexistent_qa5_chrome__';
+      for (const badDirPath of ['\ndist\r', 'dist\x00', '\tdist', 'dist\x7f']) {
+        await expect(
+          runLoadBenchmark({ dirPath: badDirPath, chromePath: dummyMissingChrome }),
+          `expected Invalid dirPath for ${JSON.stringify(badDirPath)}`,
+        ).rejects.toThrow(/Invalid dirPath.*control characters/i);
+      }
+      for (const badZipPath of ['\npkg.zip\r', 'pkg\x00.zip', '\tpkg.zip', 'pkg\x7f.zip']) {
+        await expect(
+          runLoadBenchmark({ zipPath: badZipPath, chromePath: dummyMissingChrome }),
+          `expected Invalid zipPath for ${JSON.stringify(badZipPath)}`,
+        ).rejects.toThrow(/Invalid zipPath.*control characters/i);
+      }
+
+      // Even when the trimmed target actually exists on disk, control characters MUST fail before touching the filesystem
+      await withTempDirAsync('ashtide-qa5-bench-ctrl-', async (rootDir) => {
+        const realDistDir = join(rootDir, 'dist');
+        mkdirSync(realDistDir, { recursive: true });
+        writeFileSync(join(realDistDir, 'index.html'), '<!doctype html><title>test</title>', 'utf8');
+
+        const realZipPath = join(rootDir, 'pkg.zip');
+        writeFileSync(
+          realZipPath,
+          createDeterministicZip([
+            { path: 'index.html', data: new TextEncoder().encode('<!doctype html><title>test</title>') },
+          ]),
+        );
+
+        const missingChrome = join(rootDir, 'no-such-chrome-binary');
+        await expect(
+          runLoadBenchmark({ dirPath: `\n${realDistDir}\r`, chromePath: missingChrome }),
+        ).rejects.toThrow(/Invalid dirPath.*control characters/i);
+        await expect(
+          runLoadBenchmark({ zipPath: `\n${realZipPath}\r`, chromePath: missingChrome }),
+        ).rejects.toThrow(/Invalid zipPath.*control characters/i);
+
+        // Control chars / blank chromePath and control-char subpath must fail before ZIP extraction
+        for (const badChrome of ['', '   ', '\t\n', `\n${missingChrome}\r`, '/bad\x00chrome']) {
+          await expect(
+            runLoadBenchmark({ zipPath: realZipPath, chromePath: badChrome }),
+            `expected Invalid chromePath for ${JSON.stringify(badChrome)}`,
+          ).rejects.toThrow(/Invalid chromePath/i);
+        }
+        for (const badSubpath of ['\n/ashtide-playtest/\r', '\t/play/', '/play\x00/']) {
+          await expect(
+            runLoadBenchmark({
+              dirPath: realDistDir,
+              subpath: badSubpath,
+              chromePath: missingChrome,
+            }),
+          ).rejects.toThrow(/control characters/i);
+        }
+        await expect(
+          runLoadBenchmark({
+            dirPath: realDistDir,
+            throttle: '\n4g\r' as '4g',
+            chromePath: missingChrome,
+          }),
+        ).rejects.toThrow(/Invalid throttle.*control characters/i);
+        await expect(
+          runLoadBenchmark({
+            dirPath: realDistDir,
+            device: '\tmobile\n' as 'mobile',
+            chromePath: missingChrome,
+          }),
+        ).rejects.toThrow(/Invalid device.*control characters/i);
+
+        // [QA-1] Caller forwarding under POSIX/colon temp root (on Windows, mocked 'linux' + unrelated cwd drive exposes C:/D: drive colon deterministically)
+        const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+        const origCwd = process.cwd;
+        const origTmpDir = process.env.TMPDIR;
+        let posixColonTmp: string | null = null;
+        try {
+          if (process.platform === 'win32') {
+            const tmpDrive = resolve(tmpdir()).slice(0, 1).toUpperCase();
+            const unrelatedDrive = tmpDrive === 'Z' ? 'Y' : 'Z';
+            Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+            process.cwd = () => `${unrelatedDrive}:\\__ashtide_unrelated_cwd__`;
+          } else {
+            posixColonTmp = join(rootDir, 'job:123', 'aux');
+            mkdirSync(posixColonTmp, { recursive: true });
+            process.env.TMPDIR = posixColonTmp;
+          }
+          await expect(
+            runLoadBenchmark({ zipPath: realZipPath, chromePath: missingChrome }),
+          ).rejects.toThrow(/Explicit Chrome executable not found/i);
+        } finally {
+          process.cwd = origCwd;
+          if (origPlatformDesc !== undefined) {
+            Object.defineProperty(process, 'platform', origPlatformDesc);
+          }
+          if (posixColonTmp !== null) {
+            if (origTmpDir === undefined) delete process.env.TMPDIR;
+            else process.env.TMPDIR = origTmpDir;
+          }
+        }
+
+        // [QA-1] Relative TEMP/TMP/TMPDIR must NOT double-prefix extraction or leak temp directories (kept inside rootDir or gitignored .vite/)
+        const rootRelFromCwd = relative(process.cwd(), rootDir);
+        const useRootDirParent = !isAbsolute(rootRelFromCwd);
+        const viteFallbackDir = join(process.cwd(), '.vite');
+        const viteExistedBefore = existsSync(viteFallbackDir);
+        const relTmpParent = useRootDirParent ? rootDir : viteFallbackDir;
+        let absRelTmp = '';
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          if (!useRootDirParent) {
+            mkdirSync(viteFallbackDir, { recursive: true });
+          }
+          try {
+            absRelTmp = mkdtempSync(join(relTmpParent, 'qa1-bench-rel-'));
+            break;
+          } catch (err) {
+            if (
+              useRootDirParent ||
+              attempt === 2 ||
+              !(err && typeof err === 'object' && 'code' in err && (err as { code?: unknown }).code === 'ENOENT')
+            ) {
+              throw err;
+            }
+          }
+        }
+        const relTmp = relative(process.cwd(), absRelTmp);
+        const savedEnv = {
+          TEMP: process.env.TEMP,
+          TMP: process.env.TMP,
+          TMPDIR: process.env.TMPDIR,
+        };
+        try {
+          expect(isAbsolute(relTmp)).toBe(false);
+          process.env.TEMP = relTmp;
+          process.env.TMP = relTmp;
+          process.env.TMPDIR = relTmp;
+          await expect(
+            runLoadBenchmark({ zipPath: realZipPath, chromePath: missingChrome }),
+          ).rejects.toThrow(/Explicit Chrome executable not found/i);
+          expect(readdirSync(absRelTmp)).toEqual([]);
+        } finally {
+          for (const [k, v] of Object.entries(savedEnv)) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+          }
+          rmSync(absRelTmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+          if (!useRootDirParent && !viteExistedBefore) {
+            try {
+              rmdirSync(viteFallbackDir);
+            } catch {
+              // Atomic empty-dir check: ignore ENOTEMPTY/ENOENT/EBUSY under parallel workers
+            }
+          }
+        }
       });
     });
   });

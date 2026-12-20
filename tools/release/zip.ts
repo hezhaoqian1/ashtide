@@ -61,6 +61,10 @@ export interface ReadZipOptions {
   readonly maxTotalUncompressedBytes?: number;
 }
 
+export interface ExtractZipOptions extends ReadZipOptions {
+  readonly baseDir?: string;
+}
+
 export interface ExtractedZipEntry {
   readonly path: string;
   readonly fullPath: string;
@@ -719,7 +723,7 @@ function isEnoentError(err: unknown): boolean {
 export function extractZipSafe(
   archiveBytes: Uint8Array,
   destDir: string,
-  options: ReadZipOptions = {},
+  options: ExtractZipOptions = {},
 ): readonly ExtractedZipEntry[] {
   if (typeof destDir !== 'string' || /[\x00-\x1f\x7f]/.test(destDir)) {
     throw new Error('Invalid ZIP extract destination: must be a string without control characters');
@@ -731,8 +735,25 @@ export function extractZipSafe(
   if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmedDest) || WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmedDest)) {
     throw new Error(`Invalid ZIP extract destination: unsafe Windows path "${trimmedDest}"`);
   }
-  const resolvedDest = resolve(trimmedDest);
-  const destHazard = inspectPathColonAndReservedDevice(trimmedDest, resolvedDest, process.cwd());
+  let resolvedBaseDir = resolve(process.cwd());
+  if (options.baseDir !== undefined) {
+    if (typeof options.baseDir !== 'string' || /[\x00-\x1f\x7f]/.test(options.baseDir)) {
+      throw new Error('Invalid baseDir: path must not contain ASCII control characters');
+    }
+    const trimmedBaseDir = options.baseDir.trim();
+    if (trimmedBaseDir.length === 0) {
+      throw new Error('Invalid baseDir: expected non-empty path');
+    }
+    if (
+      WINDOWS_DEVICE_PREFIX_REGEX.test(trimmedBaseDir) ||
+      WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmedBaseDir)
+    ) {
+      throw new Error(`Invalid baseDir: unsafe Windows path "${trimmedBaseDir}"`);
+    }
+    resolvedBaseDir = resolve(trimmedBaseDir);
+  }
+  const resolvedDest = resolve(resolvedBaseDir, trimmedDest);
+  const destHazard = inspectPathColonAndReservedDevice(trimmedDest, resolvedDest, resolvedBaseDir);
   if (destHazard !== null) {
     throw new Error(
       `Invalid ZIP extract destination "${trimmedDest}": forbidden colon/ADS or Windows reserved device segment (${destHazard})`,
