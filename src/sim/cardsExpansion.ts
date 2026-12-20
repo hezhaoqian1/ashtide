@@ -6741,48 +6741,50 @@ export function onMainHitAsherExpansion(
 
   // #32 缩膛收束套: Sabot Multi-Pierce Heat Bleed — on a primary projectile's first pierced hit
   // (piercedBeforeHit === 1, non-ricochet, non-wall-bounced, non-deployable, non-counter-salvo),
-  // bleed 8% of that projectile's actual paid shot-heat share while not overheated.
+  // unconditionally consume its shot-heat bleed entitlement once and bleed 8% of that projectile's
+  // actual paid shot-heat share while not overheated.
   if (
     em.hasChokeBoreSabot === true &&
     isLinearOrBlade &&
     !isRicochetShot &&
     sourceProjectile !== undefined &&
     sourceProjectile.hasWallBounced !== true &&
-    piercedBeforeHit === 1 &&
-    !state.turret.overheated
+    piercedBeforeHit === 1
   ) {
     const paidHeatShare = sanitizeFinite(sourceProjectile.shotHeatPerProjectile, 0, 0, 1_000_000);
-    const refundRatio = clamp(
-      sanitizeFinite(
-        em.chokeBoreFirstPierceHeatRefundRatio,
-        CHOKE_BORE_CFG.firstPierceHeatRefundRatio,
+    sourceProjectile.shotHeatPerProjectile = undefined;
+    if (!state.turret.overheated) {
+      const refundRatio = clamp(
+        sanitizeFinite(
+          em.chokeBoreFirstPierceHeatRefundRatio,
+          CHOKE_BORE_CFG.firstPierceHeatRefundRatio,
+          0,
+          0.5,
+        ),
         0,
         0.5,
-      ),
-      0,
-      0.5,
-    );
-    if (paidHeatShare > 0 && refundRatio > 0) {
-      const refund = paidHeatShare * refundRatio;
-      const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
-      if (refund > 0 && curHeat > 0) {
-        sourceProjectile.shotHeatPerProjectile = undefined;
-        state.turret.heat = Math.max(0, round4(curHeat - refund));
-        const maxHeat = sanitizeFinite(
-          state.turret.spec.maxHeat,
-          DEFAULT_TURRET_SPEC.maxHeat,
-          0,
-          1_000_000,
-        );
-        const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, 0.7, 0, 1), 0, 1);
-        const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
-        const suppressRedline =
-          em.hasFurnaceOverpressure === true &&
-          (state.turret.throttleTier === 3 ||
-            (em.furnaceOverpressureArmed === true && (em.furnaceStacks ?? 0) > 0));
-        state.turret.inRedlineZone =
-          !suppressRedline &&
-          isInRedlineZone(state.turret.heat, maxHeat, state.turret.overheated, rMin, rMax);
+      );
+      if (paidHeatShare > 0 && refundRatio > 0) {
+        const refund = paidHeatShare * refundRatio;
+        const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+        if (refund > 0 && curHeat > 0) {
+          state.turret.heat = Math.max(0, round4(curHeat - refund));
+          const maxHeat = sanitizeFinite(
+            state.turret.spec.maxHeat,
+            DEFAULT_TURRET_SPEC.maxHeat,
+            0,
+            1_000_000,
+          );
+          const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, 0.7, 0, 1), 0, 1);
+          const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
+          const suppressRedline =
+            em.hasFurnaceOverpressure === true &&
+            (state.turret.throttleTier === 3 ||
+              (em.furnaceOverpressureArmed === true && (em.furnaceStacks ?? 0) > 0));
+          state.turret.inRedlineZone =
+            !suppressRedline &&
+            isInRedlineZone(state.turret.heat, maxHeat, state.turret.overheated, rMin, rMax);
+        }
       }
     }
   }

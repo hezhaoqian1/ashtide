@@ -6,16 +6,20 @@ import {
   BATCH4B2_EXPANSION_CARDS,
   type AnyUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
+import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
   DEFAULT_ASHER_SPEC,
   DEFENSE_LINE_Y,
+  IRONSPINE_P1_SHIELD_SHATTER_PUSHBACK_ROAD_UNITS,
   ROAD_LEFT,
   ROAD_RIGHT,
+  ROAD_TO_WORLD_SCALE,
   TURRET_X,
   TURRET_Y,
   applyUpgradeCard,
   createSimState,
+  getBossEngageY,
   hashSimState,
   stepDeployablesExpansion,
   stepSim,
@@ -280,20 +284,40 @@ function activateKilnDraftWind(state: SimState, enemySpeedMult: number): void {
   em.kilnDraftBurnDps = 0;
 }
 
+function getAshencrownLaw2SpeedMult(): number {
+  const override = TIDEBRINGER_BY_ID['tidebringer-ashencrown'].phases[1].ruleOverride;
+  return override?.kind === 'swarm_tempo_surge' ? override.enemySpeedMultiplier : 1;
+}
+
+function applyLiveChokeBoreModsForBladeTest(state: SimState): number {
+  const probe = makeSim(154400, 'ashrain', ['chassis-choke-bore-sabot'], 5);
+  const probeEm = probe.expansionMods!;
+  const em = state.expansionMods!;
+  em.hasChokeBoreSabot = true;
+  em.chokeBoreFirstPierceHeatRefundRatio = probeEm.chokeBoreFirstPierceHeatRefundRatio;
+  em.chokeBorePierceDamageBonusPerStack = probeEm.chokeBorePierceDamageBonusPerStack;
+  em.chokeBorePierceDamageMaxStacks = probeEm.chokeBorePierceDamageMaxStacks;
+  return em.chokeBoreFirstPierceHeatRefundRatio!;
+}
+
 describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shoulder Kiln lead intercept, R154-4 Choke Bore Sabot blade refund cap', () => {
   // =========================================================================
   // R154-1 [P1]: Rail Corridor Mutual-DR Cache Invalidation
   // =========================================================================
   describe('R154-1 [P1]: #34 Rail Corridor Mutual-DR cache invalidation', () => {
-    it('(a) invalidates rail-DR cache when Boss charge-interrupt pushback relocates paired left-rail L OUT of 36px Y-band (ashers.length unchanged) -> immediate same-tick hit on R takes 1.00x', () => {
+    it('(a) invalidates rail-DR cache when Boss charge-interrupt pushback relocates paired left-rail L OUT of railCorridorYBandPx (ashers.length unchanged) -> immediate same-tick hit on R takes 1.00x', () => {
       const state = makeSim(154101, 'ridgebreaker', ['tide-rail-corridor-protocol'], 5);
       const nextTick = state.tick + 1;
+      const railDr = state.expansionMods!.railCorridorMutualDr!;
+      const railBandY = state.expansionMods!.railCorridorYBandPx!;
+      const expectedDrDmg = 100 * (1 - railDr);
+      const bossRadius = Math.max(38, Math.ceil(railBandY));
 
       const leftAsher = makeAsher({ id: 1001, x: 175, y: 400, radius: 12, hp: 1000 });
       const rightAsher = makeAsher({ id: 1002, x: 365, y: 400, radius: 12, hp: 1000 });
-      const boss = makeIronspineP3Boss({ id: 1003, x: 175, y: 452.5, radius: 38 });
+      const boss = makeIronspineP3Boss({ id: 1003, x: 175, y: 452.5, radius: bossRadius });
       state.ashers.push(leftAsher, rightAsher, boss);
-      // Block rowY = 400 everywhere except L and R so Boss pushback to y=400 forces L vertically to y=346 (|346-400| = 54 > 36)
+      // Block rowY = 400 everywhere except L and R so Boss pushback to y=400 forces L vertically out of railBandY
       addRowBlockers(state, 400, nextTick, 1100, 150, 200);
       // Also keep R's immediate slot unobstructed (skip around x=365)
       state.ashers = state.ashers.filter((a) => a.id < 1100 || Math.abs(a.x - 365) > 26);
@@ -301,12 +325,12 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       const asherCountBefore = state.ashers.length;
 
       // 3 projectiles processed in order in the SAME tick:
-      // 1) Warmup hit on R (damage 100) -> warms rail-DR cache with {L, R} paired -> must deal 88 (0.88x)
-      // 2) Hit on Boss (damage 100) -> triggers charge-interrupt pushback (y: 452.5 -> 400), relocating L out of 36px Y-band
-      // 3) Immediate follow-up hit on R (damage 100) in the SAME tick -> MUST deal 100 (1.00x), NOT stale 88!
+      // 1) Warmup hit on R (damage 100) -> warms rail-DR cache with {L, R} paired -> deals 100 * (1 - railDr)
+      // 2) Hit on Boss (damage 100) -> triggers charge-interrupt pushback (y: 452.5 -> 400), relocating L out of railBandY
+      // 3) Immediate follow-up hit on R (damage 100) in the SAME tick -> MUST deal 100 (1.00x), NOT stale DR!
       state.projectiles.push(
         makeProj({ id: 9001, x: 365, y: 420, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
-        makeProj({ id: 9002, x: 175, y: 495, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
+        makeProj({ id: 9002, x: 175, y: 452.5 + bossRadius + 4, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
         makeProj({ id: 9003, x: 365, y: 420, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
       );
 
@@ -318,15 +342,15 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
 
       expect(interruptEv).toBeDefined();
       expect(state.ashers.length).toBe(asherCountBefore);
-      expect(Math.abs(leftAsher.y - rightAsher.y)).toBeGreaterThan(36);
+      expect(Math.abs(leftAsher.y - rightAsher.y)).toBeGreaterThan(railBandY);
       expect(hitsOnR.length).toBe(2);
-      // Warmup hit saw live L-R pairing (12% DR)
-      expect(hitsOnR[0]!.damage).toBeCloseTo(88, 3);
-      // Immediate post-relocation hit in the same tick MUST see 0% DR (100), not stale 88
+      // Warmup hit saw live L-R pairing (mutual DR)
+      expect(hitsOnR[0]!.damage).toBeCloseTo(expectedDrDmg, 3);
+      // Immediate post-relocation hit in the same tick MUST see 0% DR (100), not stale DR
       expect(hitsOnR[1]!.damage).toBeCloseTo(100, 3);
     });
 
-    it('(a2) invalidates rail-DR cache when #11 armor-break salvage triggers Boss charge-interrupt pushback relocating L out of 36px Y-band', () => {
+    it('(a2) invalidates rail-DR cache when #11 armor-break salvage triggers Boss charge-interrupt pushback relocating L out of railCorridorYBandPx', () => {
       const state = makeSim(
         154102,
         'ridgebreaker',
@@ -334,6 +358,11 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
         5,
       );
       const nextTick = state.tick + 1;
+      const railDr = state.expansionMods!.railCorridorMutualDr!;
+      const railBandY = state.expansionMods!.railCorridorYBandPx!;
+      const expectedDrDmg = 100 * (1 - railDr);
+      const bossRadius = Math.max(38, Math.ceil(railBandY));
+      const p1ShatterPushbackPx = IRONSPINE_P1_SHIELD_SHATTER_PUSHBACK_ROAD_UNITS * ROAD_TO_WORLD_SCALE;
 
       const leftAsher = makeAsher({ id: 1011, x: 175, y: 400, radius: 12, hp: 1000 });
       const rightAsher = makeAsher({ id: 1012, x: 365, y: 400, radius: 12, hp: 1000 });
@@ -351,8 +380,8 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       const boss = makeIronspineP3Boss({
         id: 1013,
         x: 175,
-        y: 415,
-        radius: 38,
+        y: 400 + p1ShatterPushbackPx,
+        radius: bossRadius,
         formIndex: 1,
         shield: 40,
         maxShield: 100,
@@ -369,9 +398,9 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       state.ashers = state.ashers.filter((a) => a.id < 1200 || Math.abs(a.x - 365) > 26);
       const asherCountBefore = state.ashers.length;
 
-      // 1) Warmup hit on R -> warms cache with {L, R} (88 dmg)
+      // 1) Warmup hit on R -> warms cache with {L, R} (100 * (1 - railDr))
       // 2) Hit breaks shieldCarrier's shield -> triggerArmorBreakSalvage shatters Boss P1 shield -> pushes Boss up to y=400 -> relocates L out of Y-band
-      // 3) Follow-up hit on R in SAME tick -> MUST take 100 (1.00x), NOT stale 88!
+      // 3) Follow-up hit on R in SAME tick -> MUST take 100 (1.00x), NOT stale DR!
       state.projectiles.push(
         makeProj({ id: 9011, x: 365, y: 420, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
         makeProj({ id: 9012, x: 225, y: 460, vx: 0, vy: -1800, damage: 50, baseDamage: 50 }),
@@ -386,66 +415,94 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
 
       expect(interruptEv).toBeDefined();
       expect(state.ashers.length).toBe(asherCountBefore);
-      expect(Math.abs(leftAsher.y - rightAsher.y)).toBeGreaterThan(36);
+      expect(Math.abs(leftAsher.y - rightAsher.y)).toBeGreaterThan(railBandY);
       expect(hitsOnR.length).toBe(2);
-      expect(hitsOnR[0]!.damage).toBeCloseTo(88, 3);
+      expect(hitsOnR[0]!.damage).toBeCloseTo(expectedDrDmg, 3);
       expect(hitsOnR[1]!.damage).toBeCloseTo(100, 3);
     });
 
-    it('(b) invalidates rail-DR cache when Boss charge-interrupt recoil pushes unpaired L INTO 36px Y-band (ashers.length unchanged) -> immediate same-tick hit on R takes 0.88x', () => {
+    it('(b) invalidates rail-DR cache when Boss charge-interrupt recoil pushes unpaired L INTO railCorridorYBandPx (ashers.length unchanged) -> immediate same-tick hit on R takes mutual DR', () => {
       const state = makeSim(154103, 'ridgebreaker', ['tide-rail-corridor-protocol'], 5);
       const nextTick = state.tick + 1;
+      const railDr = state.expansionMods!.railCorridorMutualDr!;
+      const railBandY = state.expansionMods!.railCorridorYBandPx!;
+      const expectedDrDmg = 100 * (1 - railDr);
+      const bossRadius = Math.max(38, Math.ceil(railBandY));
+      const clearY = bossRadius + 12 + 4;
+      const rightY = 400 - clearY;
 
-      // Initially UNPAIRED: |398 - 346| = 52 > 36; leftAsher.y (398) < recoiled boss.y (400) so preferBelow=false pushes L UP to y=346!
+      // Initially UNPAIRED: |398 - rightY| = clearY - 2 > railBandY; leftAsher.y (398) < recoiled boss.y (400) so preferBelow=false pushes L UP to rightY!
       const leftAsher = makeAsher({ id: 1021, x: 175, y: 398, radius: 12, hp: 1000 });
-      const rightAsher = makeAsher({ id: 1022, x: 365, y: 346, radius: 12, hp: 1000 });
-      const boss = makeIronspineP3Boss({ id: 1023, x: 175, y: 452.5, radius: 38 });
+      const rightAsher = makeAsher({ id: 1022, x: 365, y: rightY, radius: 12, hp: 1000 });
+      const boss = makeIronspineP3Boss({ id: 1023, x: 175, y: 452.5, radius: bossRadius });
       state.ashers.push(leftAsher, rightAsher, boss);
       addRowBlockers(state, 398, nextTick, 1300, 150, 200);
       const asherCountBefore = state.ashers.length;
 
       // 1) Warmup hit on R (damage 100) -> warms cache with {} (0% DR -> 100 dmg)
-      // 2) Hit on Boss -> charge-interrupt pushback moves Boss to y=400, pushing L UP to y=346 (|346 - 346| = 0 <= 36 -> NOW PAIRED!)
-      // 3) Immediate follow-up hit on R in SAME tick -> MUST take 88 (0.88x), NOT stale 100!
+      // 2) Hit on Boss -> charge-interrupt pushback moves Boss to y=400, pushing L UP to rightY (|rightY - rightY| = 0 <= railBandY -> NOW PAIRED!)
+      // 3) Immediate follow-up hit on R in SAME tick -> MUST take 100 * (1 - railDr), NOT stale 100!
       state.projectiles.push(
-        makeProj({ id: 9021, x: 365, y: 366, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
-        makeProj({ id: 9022, x: 175, y: 495, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
-        makeProj({ id: 9023, x: 365, y: 366, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
+        makeProj({ id: 9021, x: 365, y: rightY + 20, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
+        makeProj({ id: 9022, x: 175, y: 452.5 + bossRadius + 4, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
+        makeProj({ id: 9023, x: 365, y: rightY + 20, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
       );
 
       const events = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 1 });
       const hitsOnR = events.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === rightAsher.id);
 
       expect(state.ashers.length).toBe(asherCountBefore);
-      expect(Math.abs(leftAsher.y - rightAsher.y)).toBeLessThanOrEqual(36);
+      expect(Math.abs(leftAsher.y - rightAsher.y)).toBeLessThanOrEqual(railBandY);
       expect(hitsOnR.length).toBe(2);
       // Warmup hit before Boss pushback saw unpaired R (0% DR)
       expect(hitsOnR[0]!.damage).toBeCloseTo(100, 3);
-      // Immediate post-pushback hit in same tick MUST see newly formed L-R pair (12% DR -> 88)
-      expect(hitsOnR[1]!.damage).toBeCloseTo(88, 3);
+      // Immediate post-pushback hit in same tick MUST see newly formed L-R pair (mutual DR)
+      expect(hitsOnR[1]!.damage).toBeCloseTo(expectedDrDmg, 3);
     });
 
-    it('(b2) invalidates rail-DR cache when Boss phase-transition recoil (clearOverlappedAshersAfterBossRecoil) pushes unpaired L INTO 36px Y-band -> immediate same-tick hit on R takes 0.88x', () => {
+    it('(b2) invalidates rail-DR cache when Boss phase-transition recoil (clearOverlappedAshersAfterBossRecoil) pushes unpaired L INTO railCorridorYBandPx -> immediate same-tick hit on R takes mutual DR', () => {
       const state = makeSim(154104, 'ridgebreaker', ['tide-rail-corridor-protocol'], 5);
       const nextTick = state.tick + 1;
+      const railDr = state.expansionMods!.railCorridorMutualDr!;
+      const railBandY = state.expansionMods!.railCorridorYBandPx!;
+      const expectedDrDmg = 100 * (1 - railDr);
 
-      // Ironspine P1 -> P2 triggers when hp crosses 0.65 * maxHp (364). P2 stopRange = 440 * 0.75 = 330px ->
-      // safeStandoffY = defenseLineY (800) - 165 = 635.
-      // Place Boss near wall (y=750 > wallClearY = 734) so transitionTidebringerPhase recoils Boss to y=635,
-      // overlapping L at (175, 635) and pushing L UP to y=581 (INTO R's 36px Y-band at y=581!).
-      // Note: Ironspine P2 spawns 3 onEnter ash-mites; place R far enough and verify L's new Y-band pairing!
-      const safeStandoffY = DEFENSE_LINE_Y - 165; // 655
-      const targetBandY = safeStandoffY - (38 + 12 + 4); // 601
+      const ironspineDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
+      const ironspineP2 = ironspineDef.phases[1];
+      const ironspineP3 = ironspineDef.phases[2];
+      const bossRadius = Math.max(ironspineDef.bodyRadius, Math.ceil(railBandY));
+      const stopRangePx = Number((ironspineP2.stopRange * ROAD_TO_WORLD_SCALE).toFixed(4));
+      const safeStandoffY = Math.max(
+        getBossEngageY({
+          isBoss: true,
+          radius: bossRadius,
+          formIndex: 2,
+          tidebringerId: 'tidebringer-ironspine',
+        }),
+        DEFENSE_LINE_Y - Math.max(bossRadius + 28, stopRangePx * 0.5),
+      );
+      const targetBandY = safeStandoffY - (bossRadius + 12 + 4);
+
+      const bossMaxHp = ironspineDef.baseHp;
+      const p2ThresholdHp = Math.ceil(bossMaxHp * ironspineP2.hpThresholdRatio);
+      const p3ThresholdHp = Math.ceil(bossMaxHp * ironspineP3.hpThresholdRatio);
+      const phaseHitDamage = Math.max(10, Math.min(50, Math.floor((p2ThresholdHp - p3ThresholdHp) * 0.5)));
+      const bossStartHp = p2ThresholdHp + Math.max(1, Math.min(6, Math.floor(phaseHitDamage * 0.5)));
+      const bossStartY = DEFENSE_LINE_Y - Math.min(40, bossRadius + 2);
+
+      // Ironspine P1 -> P2 triggers when hp crosses phases[1].hpThresholdRatio * maxHp.
+      // Place Boss near wall (bossStartY > wallClearY) so transitionTidebringerPhase recoils Boss to safeStandoffY,
+      // overlapping L at (175, safeStandoffY - 2) and pushing L UP to targetBandY (INTO R's railBandY!).
       const leftAsher = makeAsher({ id: 1031, x: 175, y: safeStandoffY - 2, radius: 12, hp: 1000 });
       const rightAsher = makeAsher({ id: 1032, x: 365, y: targetBandY, radius: 12, hp: 1000 });
       const boss = makeIronspineP3Boss({
         id: 1033,
         x: 175,
-        y: DEFENSE_LINE_Y - 40,
-        radius: 38,
+        y: bossStartY,
+        radius: bossRadius,
         formIndex: 1,
-        hp: 370,
-        maxHp: 560,
+        hp: bossStartHp,
+        maxHp: bossMaxHp,
         telegraphKind: null,
         telegraphTicksLeft: 0,
       });
@@ -454,7 +511,15 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
 
       state.projectiles.push(
         makeProj({ id: 9031, x: 365, y: targetBandY + 20, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
-        makeProj({ id: 9032, x: 175, y: DEFENSE_LINE_Y - 5, vx: 0, vy: -1800, damage: 50, baseDamage: 50 }),
+        makeProj({
+          id: 9032,
+          x: 175,
+          y: Math.min(DEFENSE_LINE_Y - 5, bossStartY + bossRadius - 3),
+          vx: 0,
+          vy: -1800,
+          damage: phaseHitDamage,
+          baseDamage: phaseHitDamage,
+        }),
         makeProj({ id: 9033, x: 365, y: targetBandY + 20, vx: 0, vy: -1800, damage: 100, baseDamage: 100 }),
       );
 
@@ -463,13 +528,13 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       const hitsOnR = events.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === rightAsher.id);
 
       expect(phaseEv).toBeDefined();
-      expect(Math.abs(leftAsher.y - rightAsher.y)).toBeLessThanOrEqual(36);
+      expect(Math.abs(leftAsher.y - rightAsher.y)).toBeLessThanOrEqual(railBandY);
       expect(hitsOnR.length).toBe(2);
       expect(hitsOnR[0]!.damage).toBeCloseTo(100, 3);
-      expect(hitsOnR[1]!.damage).toBeCloseTo(88, 3);
+      expect(hitsOnR[1]!.damage).toBeCloseTo(expectedDrDmg, 3);
     });
 
-    it('(c) single hit breaking L shield AND killing L triggers #40 onAsherShieldBrokenExpansion damage to R at 1.00x (dead L never grants stale 12% DR)', () => {
+    it('(c) single hit breaking L shield AND killing L triggers #40 onAsherShieldBrokenExpansion damage to R at 1.00x (dead L never grants stale mutual DR)', () => {
       // Sub-case 1: Direct 2-entity #34 + #40 shield-break-on-kill (zero bosses, ashers.length stays 2 during callback)
       const state = makeSim(
         154105,
@@ -477,10 +542,16 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
         ['tide-rail-corridor-protocol', 'ballistics-shatter-breach-charge'],
         5,
       );
+      const railBandY = state.expansionMods!.railCorridorYBandPx!;
+      const shatterRatio = state.expansionMods!.shatterBreachShieldDamageRatio!;
+      const shatterCap = state.expansionMods!.shatterBreachMaxDamageCap ?? Number.POSITIVE_INFINITY;
+      const leftShield = 100;
+      const expectedConeDmg = Number(Math.min(shatterCap, leftShield * shatterRatio).toFixed(2));
       // Widen cone half-angle within valid [5, 90] bounds so L's directional shatter cone hits R directly across rails
-      state.expansionMods!.shatterBreachConeHalfAngleDeg = 70;
+      state.expansionMods!.shatterBreachConeHalfAngleDeg = 85;
 
-      // L (left rail) and R (right rail) start paired: |332 - 266| = 66 >= 60, |470 - 500| = 30 <= 36
+      // L (left rail) and R (right rail) start paired: |332 - 266| = 66 >= 60, |rightY - leftY| <= railBandY
+      const rightOffsetY = Math.min(30, Math.max(1, Math.floor(railBandY * 0.8)));
       const leftAsher = makeAsher({
         id: 1041,
         x: 266,
@@ -488,13 +559,13 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
         radius: 12,
         hp: 10,
         maxHp: 10,
-        shield: 100,
-        maxShield: 100,
+        shield: leftShield,
+        maxShield: leftShield,
       });
       const rightAsher = makeAsher({
         id: 1042,
         x: 332,
-        y: 470,
+        y: 500 - rightOffsetY,
         radius: 12,
         hp: 1000,
         maxHp: 1000,
@@ -503,8 +574,8 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       });
       state.ashers.push(leftAsher, rightAsher);
 
-      // Single 400-dmg hit warms rail-DR cache on L (living L+R pair), breaks L's 100 shield AND kills L (hp -> 0),
-      // immediately firing onAsherShieldBrokenExpansion (coneDmg = 100 * 1.40 = 140) at R in the SAME applyDamageToAsher call!
+      // Single 400-dmg hit warms rail-DR cache on L (living L+R pair), breaks L's shield AND kills L (hp -> 0),
+      // immediately firing onAsherShieldBrokenExpansion (coneDmg = min(cap, shield * shatterRatio)) at R in the SAME applyDamageToAsher call!
       state.projectiles.push(
         makeProj({ id: 9041, x: 266, y: 520, vx: 0, vy: -1800, damage: 400, baseDamage: 400 }),
       );
@@ -516,10 +587,10 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       expect(coneEv).toBeDefined();
       expect(leftAsher.hp).toBeLessThanOrEqual(0);
       expect(hitsOnR.length).toBe(1);
-      // Expected exact 1.00x cone damage (140), NOT stale 0.88x (123.2)!
-      expect(hitsOnR[0]!.damage).toBeCloseTo(140, 3);
+      // Expected exact 1.00x cone damage (expectedConeDmg), NOT stale (1 - railDr) * expectedConeDmg!
+      expect(hitsOnR[0]!.damage).toBeCloseTo(expectedConeDmg, 3);
 
-      // Sub-case 2: 100% unmodified default card values (#34 + #40 + #11 salvage -> Boss shield break -> default 35deg cone into R)
+      // Sub-case 2: 100% unmodified default card values (#34 + #40 + #11 salvage -> Boss shield break -> default cone into R)
       const stateDef = makeSim(
         154106,
         'ridgebreaker',
@@ -530,6 +601,12 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
         ],
         5,
       );
+      const shatterRatioDef = stateDef.expansionMods!.shatterBreachShieldDamageRatio!;
+      const shatterCapDef = stateDef.expansionMods!.shatterBreachMaxDamageCap ?? Number.POSITIVE_INFINITY;
+      const bossMaxShield = 100;
+      const expectedConeDmgDef = Number(Math.min(shatterCapDef, bossMaxShield * shatterRatioDef).toFixed(2));
+      const ashencrownP3Threshold =
+        TIDEBRINGER_BY_ID['tidebringer-ashencrown'].phases[2].chargeInterrupt?.damageThresholdRatio ?? 0.045;
       const lDef = makeAsher({
         id: 1051,
         x: 230,
@@ -548,7 +625,7 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
         hp: 1000,
         maxHp: 1000,
       });
-      // Boss positioned straight below R so Boss's default 35deg away-from-turret cone hits R directly;
+      // Boss positioned straight below R so Boss's default away-from-turret cone hits R directly;
       // salvage pulse from L's shield break strips 20% of Boss shield (50->40), triggering Ashencrown P3 lunge
       // charge-interrupt whose 60% shield backfire zeroes Boss's remaining shield (40->0) and fires Boss's #40 cone at R!
       const bossDef = makeAshencrownP2LawBoss({
@@ -560,12 +637,12 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
         hp: 1500,
         maxHp: 2000,
         shield: 50,
-        maxShield: 100,
+        maxShield: bossMaxShield,
         telegraphKind: 'lunge_surge',
         telegraphTicksLeft: 30,
         telegraphTotalTicks: 60,
-        telegraphDamageTaken: 85,
-        chargeInterruptThresholdRatio: 0.045,
+        telegraphDamageTaken: Math.max(0, 2000 * ashencrownP3Threshold - 5),
+        chargeInterruptThresholdRatio: ashencrownP3Threshold,
         chargeInterruptPushbackPx: 0,
       });
       stateDef.cardMods.salvagePulseRadius = 150;
@@ -580,8 +657,8 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       const hitsOnRDef = evDef.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === rDef.id);
       expect(lDef.hp).toBeLessThanOrEqual(0);
       expect(hitsOnRDef.length).toBe(1);
-      // Boss shatter-breach cone hits R AFTER L died on the same tick -> MUST deal 140 (1.00x), NOT 123.2 (0.88x)!
-      expect(hitsOnRDef[0]!.damage).toBeCloseTo(140, 3);
+      // Boss shatter-breach cone hits R AFTER L died on the same tick -> MUST deal 1.00x expectedConeDmgDef, NOT stale mutual DR!
+      expect(hitsOnRDef[0]!.damage).toBeCloseTo(expectedConeDmgDef, 3);
     });
   });
 
@@ -664,7 +741,8 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       }
     });
 
-    it('computes exact #05 linear ricochet lead intercept and lands cleanly on moving target under #27 Kiln Draft (1.5x, 0.6x, and combined Ashencrown Law-2 1.15x * 3.0x = 3.45x)', () => {
+    it('computes exact #05 linear ricochet lead intercept and lands cleanly on moving target under #27 Kiln Draft (1.5x, 0.6x, and combined Ashencrown Law-2 * Kiln > 2.5x)', () => {
+      const law2SpeedMult = getAshencrownLaw2SpeedMult();
       const scenarios: ReadonlyArray<{
         readonly label: string;
         readonly kilnMult: number;
@@ -690,20 +768,20 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
           expectedEffectiveMult: 0.6,
         },
         {
-          label: 'Ashencrown Law-2 (1.15x) * Kiln 2.5x = 2.875x (> 2.5 upper clamp)',
+          label: `Ashencrown Law-2 (${law2SpeedMult}x) * Kiln 2.5x (> 2.5 upper clamp)`,
           kilnMult: 2.5,
           withLaw2Boss: true,
           targetVy: 110,
           projSpeed: 480,
-          expectedEffectiveMult: 1.15 * 2.5,
+          expectedEffectiveMult: law2SpeedMult * 2.5,
         },
         {
-          label: 'Ashencrown Law-2 (1.15x) * Kiln 3.0x = 3.45x (> 2.5 upper clamp)',
+          label: `Ashencrown Law-2 (${law2SpeedMult}x) * Kiln 3.0x (> 2.5 upper clamp)`,
           kilnMult: 3.0,
           withLaw2Boss: true,
           targetVy: 100,
           projSpeed: 480,
-          expectedEffectiveMult: 1.15 * 3.0,
+          expectedEffectiveMult: law2SpeedMult * 3.0,
         },
       ];
 
@@ -1099,10 +1177,17 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       expect(withInactive27.vy).toBe(without27.vy);
     });
 
-    it('routes #55 shoulder autocannon through resolveEffectiveNonBossSpeedMult in stepSim and hits moving target at 0.5x and Law-2 * Kiln 3.45x (>2.5 old clamp)', () => {
+    it('routes #55 shoulder autocannon through resolveEffectiveNonBossSpeedMult in stepSim and hits moving target at 0.5x and Law-2 * Kiln (>2.5 old clamp)', () => {
+      const law2SpeedMult = getAshencrownLaw2SpeedMult();
       for (const sc of [
         { label: 'Shoulder Kiln 0.5x', kilnMult: 0.5, withLaw2: false, targetVy: 220, expectedMult: 0.5 },
-        { label: 'Shoulder Law-2 (1.15x) * Kiln 3.0x = 3.45x', kilnMult: 3.0, withLaw2: true, targetVy: 110, expectedMult: 1.15 * 3.0 },
+        {
+          label: `Shoulder Law-2 (${law2SpeedMult}x) * Kiln 3.0x`,
+          kilnMult: 3.0,
+          withLaw2: true,
+          targetVy: 110,
+          expectedMult: law2SpeedMult * 3.0,
+        },
       ]) {
         const state = makeSim(154240, 'ridgebreaker', ['chassis-shoulder-autocannon'], 20);
         activateKilnDraftWind(state, sc.kilnMult);
@@ -1164,11 +1249,12 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
   // R154-4 [P2]: #32 Choke Bore Sabot consumes shotHeatPerProjectile
   // =========================================================================
   describe('R154-4 [P2]: #32 Choke Bore Sabot single-consume shotHeatPerProjectile on returning_blade', () => {
-    it('refunds strictly 8% (NOT 16%) across outbound + hover-reset + return passes, clears shotHeatPerProjectile immediately, and preserves mid-flight JSON round-trip determinism', () => {
+    it('refunds strictly 1x chokeBoreFirstPierceHeatRefundRatio (NOT 2x) across outbound + hover-reset + return passes, clears shotHeatPerProjectile immediately, and preserves mid-flight JSON round-trip determinism', () => {
       const state = makeSim(154401, 'tidereel', [], 5);
+      const shotHeat = 10;
       state.turret.spec = {
         ...state.turret.spec,
-        heatPerShot: 10,
+        heatPerShot: shotHeat,
         maxHeat: 100,
         pierce: 4,
         coolRate: 0,
@@ -1180,12 +1266,9 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
         blastRadius: 0, // Straight return along x=TURRET_X so both targets are cleanly pierced outbound AND return
         fuseSec: 0.1,
       };
-      // Enable #32 Choke Bore Sabot modifiers directly on tidereel (returning_blade)
-      const em = state.expansionMods!;
-      em.hasChokeBoreSabot = true;
-      em.chokeBoreFirstPierceHeatRefundRatio = 0.08;
-      em.chokeBorePierceDamageBonusPerStack = 0.15;
-      em.chokeBorePierceDamageMaxStacks = 2;
+      // Enable live #32 Choke Bore Sabot modifiers derived from state.expansionMods! on tidereel (returning_blade)
+      const refundRatio = applyLiveChokeBoreModsForBladeTest(state);
+      const expectedRefund = Number((shotHeat * refundRatio).toFixed(4));
 
       const startHeat = 40;
       state.turret.heat = startHeat;
@@ -1200,8 +1283,8 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       stepSim(state, { aimX: TURRET_X, aimY: 380, holdFire: true, throttleTier: 1 });
       expect(state.projectiles.length).toBe(1);
       expect(state.projectiles[0]!.delivery).toBe('returning_blade');
-      expect(state.projectiles[0]!.shotHeatPerProjectile).toBeCloseTo(10, 6);
-      expect(state.turret.heat).toBeCloseTo(startHeat + 10, 4);
+      expect(state.projectiles[0]!.shotHeatPerProjectile).toBeCloseTo(shotHeat, 6);
+      expect(state.turret.heat).toBeCloseTo(startHeat + shotHeat, 4);
 
       // Step until blade enters 'hover' after piercing BOTH e1 and e2 outbound
       let outboundHits = 0;
@@ -1214,8 +1297,8 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       }
       expect(outboundHits).toBe(2);
       expect(state.projectiles[0]?.bladePhase).toBe('hover');
-      // Immediately after outbound 1st-pierce refund: 8% of 10 = 0.8 refunded
-      expect(state.turret.heat).toBeCloseTo(startHeat + 10 - 0.8, 4);
+      // Immediately after outbound 1st-pierce refund: exactly 1x refundRatio * shotHeat refunded
+      expect(state.turret.heat).toBeCloseTo(startHeat + shotHeat - expectedRefund, 4);
       const shotHeatAfterOutboundFirstPierce = state.projectiles[0]!.shotHeatPerProjectile;
 
       // Mid-flight JSON round-trip clone during hover (before hover -> return reset sets piercedCount = 0!)
@@ -1238,18 +1321,19 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       // Return pass hit BOTH enemies again (piercedCount went 0 -> 1 -> 2 on return)
       expect(returnHitsLive).toBe(2);
       expect(returnHitsClone).toBe(2);
-      // Total heat refunded MUST stay strictly 8% (0.8 -> heat 49.2), NOT 16% (1.6 -> heat 48.4)!
-      expect(state.turret.heat).toBeCloseTo(startHeat + 10 - 0.8, 4);
-      expect(cloned.turret.heat).toBeCloseTo(startHeat + 10 - 0.8, 4);
+      // Total heat refunded MUST stay strictly 1x expectedRefund, NOT 2x!
+      expect(state.turret.heat).toBeCloseTo(startHeat + shotHeat - expectedRefund, 4);
+      expect(cloned.turret.heat).toBeCloseTo(startHeat + shotHeat - expectedRefund, 4);
       expect(shotHeatAfterOutboundFirstPierce).toBeUndefined();
       expect(hashSimState(cloned)).toBe(hashSimState(state));
     });
 
-    it('still allows a returning_blade that hit only 1 enemy outbound to refund 8% ONCE on return pass when it pierces 2 enemies returning', () => {
+    it('still allows a returning_blade that hit only 1 enemy outbound to refund 1x chokeBoreFirstPierceHeatRefundRatio ONCE on return pass when it pierces 2 enemies returning', () => {
       const state = makeSim(154402, 'tidereel', [], 5);
+      const shotHeat = 10;
       state.turret.spec = {
         ...state.turret.spec,
-        heatPerShot: 10,
+        heatPerShot: shotHeat,
         maxHeat: 100,
         pierce: 4,
         coolRate: 0,
@@ -1260,9 +1344,8 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
         heatSpreadRad: 0,
         fuseSec: 0.1,
       };
-      const em = state.expansionMods!;
-      em.hasChokeBoreSabot = true;
-      em.chokeBoreFirstPierceHeatRefundRatio = 0.08;
+      const refundRatio = applyLiveChokeBoreModsForBladeTest(state);
+      const expectedRefund = Number((shotHeat * refundRatio).toFixed(4));
 
       const startHeat = 40;
       state.turret.heat = startHeat;
@@ -1273,7 +1356,7 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
       state.ashers.push(outboundOnly);
 
       stepSim(state, { aimX: TURRET_X, aimY: 380, holdFire: true, throttleTier: 1 });
-      expect(state.projectiles[0]!.shotHeatPerProjectile).toBeCloseTo(10, 6);
+      expect(state.projectiles[0]!.shotHeatPerProjectile).toBeCloseTo(shotHeat, 6);
 
       // Step until hover (outbound hit only 1 target -> piercedBeforeHit === 0 -> NO refund yet, shotHeatPerProjectile preserved)
       let outboundHits = 0;
@@ -1286,8 +1369,8 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
         }
       }
       expect(outboundHits).toBe(1);
-      expect(state.turret.heat).toBeCloseTo(startHeat + 10, 4);
-      expect(state.projectiles[0]!.shotHeatPerProjectile).toBeCloseTo(10, 6);
+      expect(state.turret.heat).toBeCloseTo(startHeat + shotHeat, 4);
+      expect(state.projectiles[0]!.shotHeatPerProjectile).toBeCloseTo(shotHeat, 6);
 
       // Add a 2nd target directly on return line so return pass hits 2 targets (piercedBeforeHit = 0, then 1)
       state.ashers.push(makeAsher({ id: 4012, x: TURRET_X - 18, y: 540, radius: 22, hp: 5000 }));
@@ -1303,8 +1386,161 @@ describe('Core Slice AL: R154-1 Rail-DR cache invalidation, R154-2 Ricochet/Shou
         }
       }
       expect(returnHits).toBe(2);
-      // Refunded 8% ONCE on return pass
-      expect(state.turret.heat).toBeCloseTo(startHeat + 10 - 0.8, 4);
+      // Refunded 1x expectedRefund ONCE on return pass
+      expect(state.turret.heat).toBeCloseTo(startHeat + shotHeat - expectedRefund, 4);
+    });
+
+    it('[AL-R1-1] unconditionally clears shotHeatPerProjectile on outbound piercedBeforeHit === 1 at curHeat === 0 and grants 0 refund on return even after new heat is added', () => {
+      const state = makeSim(154403, 'tidereel', [], 5);
+      const shotHeat = 10;
+      state.turret.spec = {
+        ...state.turret.spec,
+        heatPerShot: shotHeat,
+        maxHeat: 100,
+        pierce: 4,
+        coolRate: 0,
+        overheatCoolRate: 0,
+        critChance: 0,
+        knockback: 0,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+        blastRadius: 0,
+        fuseSec: 0.1,
+      };
+      const refundRatio = applyLiveChokeBoreModsForBladeTest(state);
+      expect(refundRatio).toBeGreaterThan(0);
+
+      state.turret.heat = 0;
+      state.turret.fireCooldown = 0;
+
+      const e1 = makeAsher({ id: 4021, x: TURRET_X, y: 660, radius: 22, hp: 5000 });
+      const e2 = makeAsher({ id: 4022, x: TURRET_X, y: 520, radius: 22, hp: 5000 });
+      state.ashers.push(e1, e2);
+
+      // Fire 1 returning_blade shot (heat becomes shotHeat, shotHeatPerProjectile === shotHeat)
+      stepSim(state, { aimX: TURRET_X, aimY: 380, holdFire: true, throttleTier: 1 });
+      expect(state.projectiles.length).toBe(1);
+      expect(state.projectiles[0]!.piercedCount).toBe(0);
+      expect(state.projectiles[0]!.shotHeatPerProjectile).toBeCloseTo(shotHeat, 6);
+
+      // Flush turret heat to 0 before the outbound piercedBeforeHit === 1 hit lands
+      state.turret.heat = 0;
+
+      let outboundHits = 0;
+      for (let t = 0; t < 40; t += 1) {
+        const evs = stepSim(state, { aimX: TURRET_X, aimY: 380, holdFire: false, throttleTier: 1 });
+        outboundHits += evs.filter((e) => e.type === 'hit').length;
+        if (state.projectiles[0]?.bladePhase === 'hover') {
+          break;
+        }
+      }
+      expect(outboundHits).toBe(2);
+      expect(state.projectiles[0]?.bladePhase).toBe('hover');
+      expect(state.turret.heat).toBe(0);
+      // Entitlement MUST be consumed unconditionally on outbound piercedBeforeHit === 1 even at curHeat === 0
+      expect(state.projectiles[0]!.shotHeatPerProjectile).toBeUndefined();
+
+      // Add fresh heat before return pass & verify mid-flight JSON round-trip parity
+      const addedHeat = 50;
+      state.turret.heat = addedHeat;
+      const cloned = JSON.parse(JSON.stringify(state)) as SimState;
+      expect(hashSimState(cloned)).toBe(hashSimState(state));
+
+      let returnHitsLive = 0;
+      let returnHitsClone = 0;
+      for (let t = 0; t < 80; t += 1) {
+        const evLive = stepSim(state, { aimX: TURRET_X, aimY: 380, holdFire: false, throttleTier: 1 });
+        const evClone = stepSim(cloned, { aimX: TURRET_X, aimY: 380, holdFire: false, throttleTier: 1 });
+        returnHitsLive += evLive.filter((e) => e.type === 'hit').length;
+        returnHitsClone += evClone.filter((e) => e.type === 'hit').length;
+        if (state.projectiles.length === 0 && cloned.projectiles.length === 0) {
+          break;
+        }
+      }
+
+      expect(returnHitsLive).toBe(2);
+      expect(returnHitsClone).toBe(2);
+      // Return pass MUST grant 0 refund (stays at addedHeat, NOT addedHeat - shotHeat * refundRatio)
+      expect(state.turret.heat).toBeCloseTo(addedHeat, 4);
+      expect(cloned.turret.heat).toBeCloseTo(addedHeat, 4);
+      expect(hashSimState(cloned)).toBe(hashSimState(state));
+    });
+
+    it('[AL-R1-1] unconditionally clears shotHeatPerProjectile on outbound piercedBeforeHit === 1 while overheated === true and grants 0 refund on return after overheat clears with heat present', () => {
+      const state = makeSim(154404, 'tidereel', [], 5);
+      const shotHeat = 10;
+      state.turret.spec = {
+        ...state.turret.spec,
+        heatPerShot: shotHeat,
+        maxHeat: 100,
+        pierce: 4,
+        coolRate: 0,
+        overheatCoolRate: 0,
+        critChance: 0,
+        knockback: 0,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+        blastRadius: 0,
+        fuseSec: 0.1,
+      };
+      const refundRatio = applyLiveChokeBoreModsForBladeTest(state);
+      expect(refundRatio).toBeGreaterThan(0);
+
+      // Start at 90 heat so firing this 10-heat shot pushes turret to 100 and naturally enters overheated === true
+      state.turret.heat = 90;
+      state.turret.fireCooldown = 0;
+
+      const e1 = makeAsher({ id: 4031, x: TURRET_X, y: 660, radius: 22, hp: 5000 });
+      const e2 = makeAsher({ id: 4032, x: TURRET_X, y: 520, radius: 22, hp: 5000 });
+      state.ashers.push(e1, e2);
+
+      stepSim(state, { aimX: TURRET_X, aimY: 380, holdFire: true, throttleTier: 1 });
+      expect(state.projectiles.length).toBe(1);
+      expect(state.turret.overheated).toBe(true);
+      expect(state.turret.heat).toBeCloseTo(100, 4);
+      expect(state.projectiles[0]!.shotHeatPerProjectile).toBeCloseTo(shotHeat, 6);
+
+      // Step outbound while turret remains overheated === true (pierces both e1 and e2)
+      let outboundHits = 0;
+      for (let t = 0; t < 40; t += 1) {
+        const evs = stepSim(state, { aimX: TURRET_X, aimY: 380, holdFire: false, throttleTier: 1 });
+        outboundHits += evs.filter((e) => e.type === 'hit').length;
+        if (state.projectiles[0]?.bladePhase === 'hover') {
+          break;
+        }
+      }
+      expect(outboundHits).toBe(2);
+      expect(state.projectiles[0]?.bladePhase).toBe('hover');
+      expect(state.turret.overheated).toBe(true);
+      // No refund while overheated, AND entitlement MUST still be unconditionally consumed!
+      expect(state.turret.heat).toBeCloseTo(100, 4);
+      expect(state.projectiles[0]!.shotHeatPerProjectile).toBeUndefined();
+
+      // Clear overheat and set non-zero heat before return pass, verifying mid-flight JSON round-trip parity
+      const postRecoverHeat = 50;
+      state.turret.overheated = false;
+      state.turret.heat = postRecoverHeat;
+      const cloned = JSON.parse(JSON.stringify(state)) as SimState;
+      expect(hashSimState(cloned)).toBe(hashSimState(state));
+
+      let returnHitsLive = 0;
+      let returnHitsClone = 0;
+      for (let t = 0; t < 80; t += 1) {
+        const evLive = stepSim(state, { aimX: TURRET_X, aimY: 380, holdFire: false, throttleTier: 1 });
+        const evClone = stepSim(cloned, { aimX: TURRET_X, aimY: 380, holdFire: false, throttleTier: 1 });
+        returnHitsLive += evLive.filter((e) => e.type === 'hit').length;
+        returnHitsClone += evClone.filter((e) => e.type === 'hit').length;
+        if (state.projectiles.length === 0 && cloned.projectiles.length === 0) {
+          break;
+        }
+      }
+
+      expect(returnHitsLive).toBe(2);
+      expect(returnHitsClone).toBe(2);
+      // Return pass MUST grant 0 refund (stays at postRecoverHeat)
+      expect(state.turret.heat).toBeCloseTo(postRecoverHeat, 4);
+      expect(cloned.turret.heat).toBeCloseTo(postRecoverHeat, 4);
+      expect(hashSimState(cloned)).toBe(hashSimState(state));
     });
   });
 });
