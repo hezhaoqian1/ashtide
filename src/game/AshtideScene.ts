@@ -26408,6 +26408,7 @@ export class AshtideScene extends Phaser.Scene {
     let armorDeflectsThisTick = 0;
     let critImpactRingsThisTick = 0;
     let hitImpactRingsThisTick = 0;
+    let pierceImpactRingsThisTick = 0;
     let barrierDeflectBurstsThisTick = 0;
     let spitterDropletBurstsThisTick = 0;
     const activeRecoilTier = this.resolveActiveTurretRecoilTier();
@@ -28176,6 +28177,41 @@ export class AshtideScene extends Phaser.Scene {
               lifeMs,
               ringAlpha,
               hitRingBright,
+            );
+          }
+          if (
+            !isPierceBlockedHit &&
+            !isLaw3BossCounterHit &&
+            !isRedlineHit &&
+            !ev.isCrit &&
+            !isSecondaryLawExcluded &&
+            (ev as { readonly isDot?: boolean }).isDot !== true &&
+            Number.isFinite(ev.x) &&
+            Number.isFinite(ev.y) &&
+            Number.isFinite(ev.piercedCount) &&
+            ev.piercedCount >= 2 &&
+            pierceImpactRingsThisTick < 3
+          ) {
+            pierceImpactRingsThisTick += 1;
+            const safePierced = Math.trunc(ev.piercedCount);
+            const tier = Math.min(4, safePierced - 2);
+            const ringColor = safePierced >= 4 ? 0xfde047 : 0x7dd3fc;
+            const startR = 4.5 + tier * 0.5;
+            const endR = 20 + tier * 2.5;
+            const lifeMs = 130 + tier * 10;
+            const ringAlpha = 0.72 + tier * 0.03;
+            const pierceRingBright = this.acquireHitImpactRingBright(ev.tick);
+            this.spawnImpactRing(
+              ev.x,
+              ev.y,
+              startR,
+              endR,
+              ringColor,
+              lifeMs,
+              ringAlpha,
+              pierceRingBright,
+              0,
+              targetAsher?.isBoss === true,
             );
           }
           if (isPierceBlockedHit) {
