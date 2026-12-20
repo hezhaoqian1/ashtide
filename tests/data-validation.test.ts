@@ -9592,6 +9592,7 @@ describe('Ashtide game data validation', () => {
         !w.includes('cross-card weld-drone+blood-surge:') &&
         !w.includes('cardVisualMeta.detailSummary omits active coldShieldDamageMultiplier') &&
         !w.includes('cardVisualMeta.detailSummary omits active oddShieldDamageMultiplier') &&
+        !w.includes('cardVisualMeta.detailSummary omits active farPierceBonus') &&
         !w.includes('[alternating_salvo_polarity]: deep-pierce 2-shot shielded DPS') &&
         !w.includes('[alternating_salvo_polarity]: pooled armor_penetration tuning') &&
         !w.includes('[cold_bore_burst]: Tier-0/cold-hover DPS') &&
@@ -18060,5 +18061,112 @@ describe('Ashtide game data validation', () => {
       ),
       '[R76-5] #52 -> #50 contradictory synergyPartnerIds must warn',
     ).toBe(true);
+  });
+
+  it('[Commit 6Z / #682 Core Slice AI Contract] validates #12 optional farPierceBonus [1,2] integer bounds, enforces ruleChangeSummary copy parity, and monitors detailSummary UI drift', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const mutateSniper = (fn: (card: (typeof UPGRADE_CARDS)[number]) => (typeof UPGRADE_CARDS)[number]) => ({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) => (c.id === 'ballistics-sniper-horizon' ? fn(c) : c)),
+    });
+    const sniperWithFarPierce1 = (summary?: string) =>
+      mutateSniper((c) => ({
+        ...c,
+        ruleHook: {
+          ...c.ruleHook,
+          ruleChangeSummary:
+            summary ??
+            '命中距炮台 650 单位以外的灰者时伤害提升至 116%、暴击率 +14%，且每发非跳弹直线弹首次远距命中（非塔盾阻穿）额外获得 +1 贯穿；但命中 300 单位以内的近身目标时伤害降至 76%（不适用于近距霰炮裂口、燃雷迫炮余烬与回旋投刃折潮）。',
+          effects: c.ruleHook.effects.map((e) =>
+            e.kind === 'long_range_acceleration' ? { ...e, farPierceBonus: 1 } : e,
+          ),
+        },
+      }));
+
+    // 1. Valid active farPierceBonus=1 with honest copy passes with 0 errors
+    const validRes = validateGameData(sniperWithFarPierce1());
+    expect(validRes.ok, `[Commit 6Z] valid farPierceBonus=1 with honest copy must pass: ${validRes.errors.join('; ')}`).toBe(
+      true,
+    );
+
+    // 2. Schema bounds: invalid farPierceBonus (0, -1, 1.5, 3, NaN) must be rejected as hard errors
+    for (const badBonus of [0, -1, 1.5, 3, Number.NaN]) {
+      const badRes = validateGameData(
+        mutateSniper((c) => ({
+          ...c,
+          ruleHook: {
+            ...c.ruleHook,
+            effects: c.ruleHook.effects.map((e) =>
+              e.kind === 'long_range_acceleration' ? { ...e, farPierceBonus: badBonus } : e,
+            ),
+          },
+        })),
+      );
+      expect(
+        badRes.errors.some((e) => e.includes('farPierceBonus')),
+        `[Commit 6Z] invalid farPierceBonus=${String(badBonus)} must produce hard error`,
+      ).toBe(true);
+    }
+
+    // 3. Copy-parity hard error when ruleChangeSummary omits active farPierceBonus wording or uses wrong number (must NOT be fooled by '+14%' crit wording!)
+    for (const badSummary of [
+      '命中距炮台 650 单位以外的灰者时伤害提升至 116% 且暴击率 +14%；但命中 300 单位以内的近身目标时伤害降至 76%。',
+      '命中距炮台 650 单位以外的灰者时伤害提升至 116%、暴击率 +14% 并附带远距贯穿效果；近身降至 76%。',
+      '命中距炮台 650 单位以外的灰者时伤害提升至 116%、暴击率 +14%、远距首击额外 +2 贯穿；近身降至 76%。',
+    ]) {
+      const badCopyRes = validateGameData(sniperWithFarPierce1(badSummary));
+      expect(
+        badCopyRes.errors.some(
+          (e) =>
+            e.includes('ballistics-sniper-horizon') && e.includes('farPierceBonus') && e.includes('ruleChangeSummary'),
+        ),
+        `[Commit 6Z] ruleChangeSummary "${badSummary}" must produce hard error (never fooled by +14%)`,
+      ).toBe(true);
+    }
+
+    // 4. UI hover detailSummary monitor: warns when cardVisualMeta omits +1 贯穿 or uses wrong +2 (never fooled by +14%), clears once synced
+    for (const badDetail of [
+      '远距命中：伤 116%、暴击 +14% · 近身命中：伤降至 76% · 互斥焊修机蜂坞',
+      '远距命中：伤 116%、暴击 +14%、附带贯穿 · 近身命中：伤降至 76% · 互斥焊修机蜂坞',
+      '远距命中：伤 116%、暴击 +14%、贯穿 +2 · 近身命中：伤降至 76% · 互斥焊修机蜂坞',
+    ]) {
+      const unsyncedMetaRes = validateGameData({
+        ...sniperWithFarPierce1(),
+        cardVisualMeta: {
+          ...cardsExpMod.BASE_CARD_VISUAL_META_BY_ID,
+          'ballistics-sniper-horizon': {
+            ...cardsExpMod.BASE_CARD_VISUAL_META_BY_ID['ballistics-sniper-horizon']!,
+            detailSummary: badDetail,
+          },
+        },
+      });
+      expect(
+        unsyncedMetaRes.warnings.some(
+          (w) =>
+            w.includes('ballistics-sniper-horizon') &&
+            w.includes('cardVisualMeta.detailSummary omits active farPierceBonus'),
+        ),
+        `[Commit 6Z] unsynced detailSummary "${badDetail}" must warn on missing/mismatched farPierceBonus`,
+      ).toBe(true);
+    }
+
+    const syncedMetaRes = validateGameData({
+      ...sniperWithFarPierce1(),
+      cardVisualMeta: {
+        ...cardsExpMod.BASE_CARD_VISUAL_META_BY_ID,
+        'ballistics-sniper-horizon': {
+          ...cardsExpMod.BASE_CARD_VISUAL_META_BY_ID['ballistics-sniper-horizon']!,
+          detailSummary: '远距命中：伤 116%、暴击 +14%、贯穿 +1 · 近身命中：伤降至 76% · 互斥焊修机蜂坞',
+        },
+      },
+    });
+    expect(
+      syncedMetaRes.warnings.some(
+        (w) =>
+          w.includes('ballistics-sniper-horizon') &&
+          w.includes('cardVisualMeta.detailSummary omits active farPierceBonus'),
+      ),
+      '[Commit 6Z] synced cardVisualMeta.detailSummary must clear farPierceBonus UI drift warning',
+    ).toBe(false);
   });
 });
