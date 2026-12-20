@@ -476,6 +476,9 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(h, 0x414f5332);
       h = hashFloat64(h, p.oddShieldDamageMult);
     }
+    if (p.farPierceGranted === true) {
+      h = hashInt32(h, 0x4c525032);
+    }
     if (Array.isArray(p.fissionExemptIds) && p.fissionExemptIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x3a92), p.fissionExemptIds.length);
       for (let j = 0; j < p.fissionExemptIds.length; j += 1) {
@@ -669,6 +672,14 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.longRangeFarCritBonus);
   h = hashFloat64(h, cm.longRangeNearThreshold);
   h = hashFloat64(h, cm.longRangeNearDamageMult);
+  if (
+    cm.longRangeFarPierceBonus !== undefined &&
+    Number.isFinite(cm.longRangeFarPierceBonus) &&
+    cm.longRangeFarPierceBonus > 0
+  ) {
+    h = hashInt32(h, 0x4c525031);
+    h = hashInt32(h, cm.longRangeFarPierceBonus);
+  }
   h = hashFloat64(h, cm.spawnWidthMultiplier);
   h = hashFloat64(h, cm.aegisRechargeSec);
   h = hashBool(h, cm.aegisReady);
