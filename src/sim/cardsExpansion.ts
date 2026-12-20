@@ -1210,6 +1210,7 @@ function getUninflatedVolleyBaseDamage(state: SimState): number {
 
 const NATIVE_SCATTER_CLOSE_CAP_MULT = 2.875;
 const NATIVE_SCATTER_PER_EXTRA_PELLET_GAIN = 0.46875;
+const NATIVE_SCATTER_CONVERGENCE_KNEE_RATIO = 0.97;
 
 /**
  * Returns effective projectile travel distance to `(targetX, targetY)`, using the
@@ -1273,13 +1274,68 @@ function getUninflatedScatterTriggerBaseDamage(state: SimState): number {
 }
 
 /**
+ * Evaluates distance-tapered native scatter single-hit compensation at `effectiveDist`
+ * for CD-gated single-pellet triggers (#42, #46, #56).
+ * Fails closed (`return 1`) on any non-finite / non-positive range field on `proj` or
+ * `state.turret.spec` (`optimalRangeMax`, `maxRange`, `range`, `falloffMaxRange`) or
+ * `!(optimalMax < falloffRange)`.
+ * Inside `kneeDist = optimalMax * 0.97` (`213.4px` on mawbore; `334.65px` with #32),
+ * returns `getNativeScatterCloseMult(state)` (`2.875x` on mawbore). Beyond `kneeDist`,
+ * tapers inverse-cubically `clamp(closeMult * (kneeDist / effectiveDist)^3, 1, closeMult)`
+ * down to `1.0x` by `~304px` on mawbore (tracking real 1-pellet fan convergence),
+ * closing mid-range 1-pellet graze humps while staying 100% bit-identical (`1.0x`) on
+ * all 5 single-pellet turrets. Zero-GC at 60Hz.
+ */
+function getNativeScatterSingleHitMultAtDist(
+  state: SimState,
+  proj: Projectile | undefined,
+  effectiveDist: number,
+): number {
+  const closeMult = getNativeScatterCloseMult(state);
+  if (!(closeMult > 1)) {
+    return 1;
+  }
+  if (!Number.isFinite(effectiveDist) || effectiveDist < 0) {
+    return 1;
+  }
+  const spec = state.turret.spec;
+  if (
+    (proj?.falloffMaxRange !== undefined &&
+      !(Number.isFinite(proj.falloffMaxRange) && proj.falloffMaxRange > 0)) ||
+    (proj?.maxRange !== undefined &&
+      !(Number.isFinite(proj.maxRange) && proj.maxRange > 0)) ||
+    (spec.range !== undefined &&
+      !(Number.isFinite(spec.range) && spec.range > 0)) ||
+    (proj?.optimalRangeMax !== undefined &&
+      !(Number.isFinite(proj.optimalRangeMax) && proj.optimalRangeMax > 0)) ||
+    (spec.optimalRangeMax !== undefined &&
+      !(Number.isFinite(spec.optimalRangeMax) && spec.optimalRangeMax > 0))
+  ) {
+    return 1;
+  }
+  const falloffRange = proj?.falloffMaxRange ?? proj?.maxRange ?? spec.range;
+  const optimalMax = proj?.optimalRangeMax ?? spec.optimalRangeMax;
+  if (
+    falloffRange === undefined ||
+    optimalMax === undefined ||
+    !(optimalMax > 0 && falloffRange > 0 && optimalMax < falloffRange)
+  ) {
+    return 1;
+  }
+  const kneeDist = optimalMax * NATIVE_SCATTER_CONVERGENCE_KNEE_RATIO;
+  if (!(kneeDist > 0)) {
+    return 1;
+  }
+  if (!(effectiveDist > kneeDist)) {
+    return closeMult;
+  }
+  const invDist = kneeDist / effectiveDist;
+  return clamp(closeMult * invDist * invDist * invDist, 1, closeMult);
+}
+
+/**
  * Returns distance-tapered native scatter single-hit compensation for CD-gated
- * single-pellet triggers (#42, #46, #56). Inside `optimalRangeMax` (where scatter
- * pellets converge), returns `getNativeScatterCloseMult(state)` (2.875x on mawbore).
- * Beyond `optimalRangeMax`, tapers inversely with linear fan expansion
- * `optimalRangeMax / effectiveDist` down to `1.0x` at far range (e.g. 660px on
- * mawbore -> 1.0x), eliminating far-range 1-pellet graze exploits while staying
- * 100% bit-identical (`1.0x`) on all 5 single-pellet turrets. Zero-GC at 60Hz.
+ * single-pellet triggers (#42, #46, #56) at `(targetX, targetY)`. Zero-GC at 60Hz.
  */
 function getNativeScatterSingleHitMult(
   state: SimState,
@@ -1291,30 +1347,10 @@ function getNativeScatterSingleHitMult(
   if (!(closeMult > 1)) {
     return 1;
   }
-  const spec = state.turret.spec;
-  const falloffRange =
-    proj?.falloffMaxRange !== undefined && proj.falloffMaxRange > 0
-      ? proj.falloffMaxRange
-      : sanitizeFinite(proj?.maxRange ?? spec.range, 0, 0, 100_000);
-  const optimalMax = sanitizeFinite(
-    proj?.optimalRangeMax ?? spec.optimalRangeMax ?? falloffRange,
-    falloffRange,
-    0,
-    100_000,
-  );
-  if (!(optimalMax > 0 && optimalMax < falloffRange)) {
-    return closeMult;
-  }
   const ox = proj?.originX ?? state.turret.x;
   const oy = proj?.originY ?? state.turret.y;
   const effectiveDist = computeProjectileEffectiveDist(proj, ox, oy, targetX, targetY);
-  if (!Number.isFinite(effectiveDist)) {
-    return 1;
-  }
-  if (!(effectiveDist > optimalMax)) {
-    return closeMult;
-  }
-  return clamp(closeMult * (optimalMax / effectiveDist), 1, closeMult);
+  return getNativeScatterSingleHitMultAtDist(state, proj, effectiveDist);
 }
 
 /**
@@ -8050,6 +8086,7 @@ function triggerArcPylonRelay(
   preRelayTriggerDamage: number,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  scatterSourceProj?: Projectile,
 ): boolean {
   const em = state.expansionMods;
   const relayRadiusPx =
@@ -8058,19 +8095,24 @@ function triggerArcPylonRelay(
   const relayCooldown = sanitizeInt(em?.pylonRelayCooldownDurationTicks, 39, 1, 36_000);
   const relayProcNorm = getChargeReleaseCooldownProcNorm(state, relayCooldown);
   const scatterBaseDmg = getUninflatedScatterTriggerBaseDamage(state);
+  const relayRatio = sanitizeFinite(em?.pylonRelayDamageRatio, 0.35, 0, 10);
   const rawPreRelayDmg = Math.max(0, preRelayTriggerDamage);
-  const normalizedPreRelayDmg =
-    relayProcNorm < 1 ? rawPreRelayDmg * relayProcNorm : rawPreRelayDmg;
-  const safePreRelayDmg =
-    scatterBaseDmg > 0
-      ? Math.min(normalizedPreRelayDmg, scatterBaseDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
-      : normalizedPreRelayDmg;
-  const relayDmg =
-    safePreRelayDmg * sanitizeFinite(em?.pylonRelayDamageRatio, 0.35, 0, 10);
-  const relayShred = clamp(sanitizeFinite(em?.pylonRelayArmorShred, 0.45, 0, 1), 0, 1);
-  if (!(relayDmg > 0)) {
+  let relayDmg = 0;
+  if (scatterSourceProj === undefined) {
+    const normalizedPreRelayDmg =
+      relayProcNorm < 1 ? rawPreRelayDmg * relayProcNorm : rawPreRelayDmg;
+    const safePreRelayDmg =
+      scatterBaseDmg > 0
+        ? Math.min(normalizedPreRelayDmg, scatterBaseDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
+        : normalizedPreRelayDmg;
+    relayDmg = safePreRelayDmg * relayRatio;
+    if (!(relayDmg > 0)) {
+      return false;
+    }
+  } else if (!(rawPreRelayDmg > 0 && relayRatio > 0)) {
     return false;
   }
+  const relayShred = clamp(sanitizeFinite(em?.pylonRelayArmorShred, 0.45, 0, 1), 0, 1);
 
   pylonRelayCandidatesScratch.length = 0;
   pylonRelayDistSqScratch.length = 0;
@@ -8097,6 +8139,20 @@ function triggerArcPylonRelay(
     if (em !== undefined) {
       em.pylonGlobalRelayCooldownTicks = relayCooldown;
     }
+    const scatterOriginX =
+      scatterSourceProj !== undefined ? (scatterSourceProj.originX ?? state.turret.x) : 0;
+    const scatterOriginY =
+      scatterSourceProj !== undefined ? (scatterSourceProj.originY ?? state.turret.y) : 0;
+    const distToPylon =
+      scatterSourceProj !== undefined
+        ? computeProjectileEffectiveDist(
+            scatterSourceProj,
+            scatterOriginX,
+            scatterOriginY,
+            pylon.x,
+            pylon.y,
+          )
+        : 0;
     let relayArcsEmitted = 0;
     for (let k = 0; k < pylonRelayCandidatesScratch.length; k += 1) {
       const target = pylonRelayCandidatesScratch[k]!;
@@ -8106,6 +8162,47 @@ function triggerArcPylonRelay(
       const wasAnchored = (target.arcAnchorTicksLeft ?? 0) > 0;
       const hitX = target.x;
       const hitY = target.y;
+      let targetRawPreRelayDmg = rawPreRelayDmg;
+      let targetRelayDmg = relayDmg;
+      if (scatterSourceProj !== undefined) {
+        // [Slice AC R3 P0-1] Native scatter turrets evaluate both scatter taper and range falloff
+        // conservatively at max(distToPylon, distToTarget), closing forward-pylon double-taper bypass
+        // on both #56 relays and #56 -> #42 linkage while keeping all 5 single-pellet turrets bit-identical.
+        const distToTarget = computeProjectileEffectiveDist(
+          scatterSourceProj,
+          scatterOriginX,
+          scatterOriginY,
+          hitX,
+          hitY,
+        );
+        const conservativeDist =
+          Number.isFinite(distToPylon) && Number.isFinite(distToTarget)
+            ? Math.max(distToPylon, distToTarget)
+            : Number.NaN;
+        const nativeScatterMult = getNativeScatterSingleHitMultAtDist(
+          state,
+          scatterSourceProj,
+          conservativeDist,
+        );
+        const falloffMult = computeProjectileRangeFalloffMultAtDist(
+          scatterSourceProj,
+          conservativeDist,
+        );
+        targetRawPreRelayDmg = Math.max(
+          0,
+          rawPreRelayDmg * (nativeScatterMult > 1 ? nativeScatterMult : 1) * falloffMult,
+        );
+        const targetNormPreRelayDmg =
+          relayProcNorm < 1 ? targetRawPreRelayDmg * relayProcNorm : targetRawPreRelayDmg;
+        const targetSafePreRelayDmg =
+          scatterBaseDmg > 0
+            ? Math.min(targetNormPreRelayDmg, scatterBaseDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
+            : targetNormPreRelayDmg;
+        targetRelayDmg = targetSafePreRelayDmg * relayRatio;
+        if (!(targetRelayDmg > 0)) {
+          continue;
+        }
+      }
       const dx = hitX - pylon.x;
       const dy = hitY - pylon.y;
       const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
@@ -8115,7 +8212,7 @@ function triggerArcPylonRelay(
         callbacks,
         state,
         target,
-        relayDmg,
+        targetRelayDmg,
         relayShred,
         hitX,
         hitY,
@@ -8137,7 +8234,7 @@ function triggerArcPylonRelay(
         fromY: pylon.y,
         toX: hitX,
         toY: hitY,
-        damage: relayDmg,
+        damage: targetRelayDmg,
         viaPylon: true,
         arcSource: 'pylon',
       });
@@ -8151,13 +8248,13 @@ function triggerArcPylonRelay(
             pylonRelayAnchoredTargetsScratch.push(target);
             pylonRelayAnchoredXScratch.push(hitX);
             pylonRelayAnchoredYScratch.push(hitY);
-            pylonRelayAnchoredTriggerDmgScratch.push(Math.min(rawPreRelayDmg, clampedApplied));
+            pylonRelayAnchoredTriggerDmgScratch.push(Math.min(targetRawPreRelayDmg, clampedApplied));
           }
         } else {
           pylonRelayAnchoredTargetsScratch.push(target);
           pylonRelayAnchoredXScratch.push(hitX);
           pylonRelayAnchoredYScratch.push(hitY);
-          pylonRelayAnchoredTriggerDmgScratch.push(rawPreRelayDmg);
+          pylonRelayAnchoredTriggerDmgScratch.push(targetRawPreRelayDmg);
         }
       }
     }
@@ -8210,6 +8307,37 @@ function triggerArcPylonRelay(
   }
 }
 
+function computeProjectileRangeFalloffMultAtDist(
+  proj: Projectile,
+  effectiveDist: number,
+): number {
+  const falloffRange =
+    proj.falloffMaxRange !== undefined && proj.falloffMaxRange > 0
+      ? proj.falloffMaxRange
+      : proj.maxRange;
+  if (
+    proj.bouncedCount !== 0 ||
+    proj.farRangeDamageMult === undefined ||
+    !(proj.farRangeDamageMult < 1) ||
+    falloffRange === undefined ||
+    !Number.isFinite(falloffRange) ||
+    proj.optimalRangeMax === undefined ||
+    !Number.isFinite(proj.optimalRangeMax) ||
+    !(proj.optimalRangeMax < falloffRange)
+  ) {
+    return 1;
+  }
+  if (!Number.isFinite(effectiveDist)) {
+    return clamp(proj.farRangeDamageMult, 0, 1);
+  }
+  if (effectiveDist <= proj.optimalRangeMax) {
+    return 1;
+  }
+  const span = falloffRange - proj.optimalRangeMax;
+  const t = span > 0 ? clamp((effectiveDist - proj.optimalRangeMax) / span, 0, 1) : 1;
+  return 1 - t * (1 - proj.farRangeDamageMult);
+}
+
 /**
  * Canonical weapon distance falloff multiplier shared by direct enemy hits (engine.ts)
  * and #56 pylon relays (cardsExpansion.ts), preserving pre-bankshot falloffMaxRange
@@ -8237,12 +8365,7 @@ export function computeProjectileRangeFalloffMult(
     return 1;
   }
   const effectiveDist = computeProjectileEffectiveDist(proj, originX, originY, targetX, targetY);
-  if (effectiveDist <= proj.optimalRangeMax) {
-    return 1;
-  }
-  const span = falloffRange - proj.optimalRangeMax;
-  const t = span > 0 ? clamp((effectiveDist - proj.optimalRangeMax) / span, 0, 1) : 1;
-  return 1 - t * (1 - proj.farRangeDamageMult);
+  return computeProjectileRangeFalloffMultAtDist(proj, effectiveDist);
 }
 
 function computePylonRelayTriggerDamage(
@@ -8250,6 +8373,7 @@ function computePylonRelayTriggerDamage(
   proj: Projectile,
   pylonX: number,
   pylonY: number,
+  deferNativeScatterDist = false,
 ): number {
   const em = state.expansionMods;
   let dmg = sanitizeFinite(proj.damage, 0, 0);
@@ -8269,14 +8393,16 @@ function computePylonRelayTriggerDamage(
     // so an outer split beam never grants full 100% relay on top of 3 free pass-through beams
     dmg *= Math.max(1, prismSplitInv * 0.75);
   }
-  const nativeScatterMult = getNativeScatterSingleHitMult(state, proj, pylonX, pylonY);
-  if (nativeScatterMult > 1) {
-    dmg *= nativeScatterMult;
-  }
+  if (!deferNativeScatterDist) {
+    const nativeScatterMult = getNativeScatterSingleHitMult(state, proj, pylonX, pylonY);
+    if (nativeScatterMult > 1) {
+      dmg *= nativeScatterMult;
+    }
 
-  const ox = proj.originX ?? state.turret.x;
-  const oy = proj.originY ?? state.turret.y;
-  dmg *= computeProjectileRangeFalloffMult(proj, ox, oy, pylonX, pylonY);
+    const ox = proj.originX ?? state.turret.x;
+    const oy = proj.originY ?? state.turret.y;
+    dmg *= computeProjectileRangeFalloffMult(proj, ox, oy, pylonX, pylonY);
+  }
 
   if (
     em !== undefined &&
@@ -8360,8 +8486,24 @@ export function checkProjectilePylonRelayExpansion(
     }
   }
   if (bestPylon !== null) {
-    const triggerDamage = computePylonRelayTriggerDamage(state, proj, bestPylon.x, bestPylon.y);
-    if (triggerArcPylonRelay(state, bestPylon, triggerDamage, events, callbacks)) {
+    const usePerTargetScatterDist = getNativeScatterCloseMult(state) > 1;
+    const triggerDamage = computePylonRelayTriggerDamage(
+      state,
+      proj,
+      bestPylon.x,
+      bestPylon.y,
+      usePerTargetScatterDist,
+    );
+    if (
+      triggerArcPylonRelay(
+        state,
+        bestPylon,
+        triggerDamage,
+        events,
+        callbacks,
+        usePerTargetScatterDist ? proj : undefined,
+      )
+    ) {
       // Pass-through relay does NOT consume projectile pierce (0.40s global cooldown & shared arc budget <= 5 still enforced)
       return 'relayed';
     }

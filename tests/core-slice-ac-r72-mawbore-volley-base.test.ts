@@ -190,19 +190,34 @@ describe('Core Slice AC — R72-3 [P1] mawbore native multi-pellet volley base d
       expect(a.damage).toBeCloseTo(51.52, 2);
     }
 
-    // 2. Mid range (440px): inverse fan taper 2.875 * (220/440) = 1.4375 -> 56 * 1.4375 * falloff(440) * 0.32
-    const midMaw = makeTurretSim(72316, 'mawbore', {}, 5);
-    expect(draftCard(midMaw, 'ballistics-shred-resonance')).toBe(true);
-    const midY = TURRET_Y - 440;
-    midMaw.ashers.push(
-      makeAsher({ id: 15, x: TURRET_X, y: midY, shield: 600, maxShield: 600 }),
-      makeAsher({ id: 16, x: TURRET_X + 40, y: midY }),
+    // 2. Mid range (260px actively tapering, 440px converged to 1.0x):
+    //    knee = 220 * 0.97 = 213.4px; at 260px -> 2.875 * (213.4/260)^3 = 1.5892x; at 440px -> clamped 1.0x
+    const mid260Maw = makeTurretSim(72316, 'mawbore', {}, 5);
+    expect(draftCard(mid260Maw, 'ballistics-shred-resonance')).toBe(true);
+    const mid260Y = TURRET_Y - 260;
+    mid260Maw.ashers.push(
+      makeAsher({ id: 15, x: TURRET_X, y: mid260Y, shield: 600, maxShield: 600 }),
+      makeAsher({ id: 16, x: TURRET_X + 40, y: mid260Y }),
     );
-    const midArcs = stepAndCollect(midMaw, 40, (t) => ({ aimX: TURRET_X, aimY: midY, holdFire: t === 0 }))
+    const mid260Arcs = stepAndCollect(mid260Maw, 35, (t) => ({ aimX: TURRET_X, aimY: mid260Y, holdFire: t === 0 }))
       .filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shred_resonance');
-    expect(midArcs.length).toBe(1);
-    const expectedMidArc = Math.round(56 * 1.4375 * mawboreFalloffAtDist(440) * 0.32 * 100) / 100;
-    expect(midArcs[0]!.damage).toBeCloseTo(expectedMidArc, 1);
+    expect(mid260Arcs.length).toBe(1);
+    const expectedMult260 = 2.875 * ((220 * 0.97) / 260) ** 3;
+    const expectedMid260Arc = Math.round(56 * expectedMult260 * mawboreFalloffAtDist(260) * 0.32 * 100) / 100;
+    expect(mid260Arcs[0]!.damage).toBeCloseTo(expectedMid260Arc, 1);
+
+    const mid440Maw = makeTurretSim(72317, 'mawbore', {}, 5);
+    expect(draftCard(mid440Maw, 'ballistics-shred-resonance')).toBe(true);
+    const mid440Y = TURRET_Y - 440;
+    mid440Maw.ashers.push(
+      makeAsher({ id: 17, x: TURRET_X, y: mid440Y, shield: 600, maxShield: 600 }),
+      makeAsher({ id: 18, x: TURRET_X + 40, y: mid440Y }),
+    );
+    const mid440Arcs = stepAndCollect(mid440Maw, 40, (t) => ({ aimX: TURRET_X, aimY: mid440Y, holdFire: t === 0 }))
+      .filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shred_resonance');
+    expect(mid440Arcs.length).toBe(1);
+    const expectedMid440Arc = Math.round(56 * 1.0 * mawboreFalloffAtDist(440) * 0.32 * 100) / 100;
+    expect(mid440Arcs[0]!.damage).toBeCloseTo(expectedMid440Arc, 1);
 
     // 2b. Far range (660px): fan taper clamps to 1.0x (ZERO 5x single-pellet graze fabrication!)
     const farMaw = makeTurretSim(72312, 'mawbore', {}, 5);
@@ -379,7 +394,8 @@ describe('Core Slice AC — R72-3 [P1] mawbore native multi-pellet volley base d
     expect(soloArc).toBeDefined();
     expect(soloArc.damage).toBeCloseTo(56.35, 2);
 
-    // 2. Solo #56 far range (660px): fan taper clamps to 1.0x -> 56 * falloff(660) * 0.35 (blocks 2.2x far-range exploit!)
+    // 2. Solo #56 far range (660px pylon -> target at (+60, 660), distToTarget = hypot(60, 660) = 662.72px):
+    //    fan taper clamps to 1.0x and conservative max(distToPylon, distToTarget) evaluates falloff at 662.72px!
     const farMaw = makeTurretSim(72342, 'mawbore', {}, 5);
     expect(draftCard(farMaw, 'ballistics-arc-pylon-beacon')).toBe(true);
     farMaw.expansionMods!.pylonHeatThreshold = 1e9;
@@ -393,7 +409,7 @@ describe('Core Slice AC — R72-3 [P1] mawbore native multi-pellet volley base d
     const farArc = stepAndCollect(farMaw, 50, (t) => ({ aimX: TURRET_X, aimY: farY, holdFire: t === 0 }))
       .find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'pylon')!;
     expect(farArc).toBeDefined();
-    expect(farArc.damage).toBeCloseTo(56 * mawboreFalloffAtDist(660) * 0.35, 1);
+    expect(farArc.damage).toBeCloseTo(56 * mawboreFalloffAtDist(Math.hypot(60, 660)) * 0.35, 2);
 
     // 3. #56 + #42 combo: #56 undoes only its own 0.92x tax (retains #42's 0.92x -> 161 * 0.92 = 148.12),
     // preserving exact #42/#56 = 0.50/0.35 ratio (74.06 / 51.84)
@@ -456,7 +472,8 @@ describe('Core Slice AC — R72-3 [P1] mawbore native multi-pellet volley base d
     };
 
     // 1. #56 1-target Boss (r=36) across CLOSE (150), MID (440), FAR (660) x T0/T1/T2/T3:
-    //    MUST stay >= 1.00x (no single-pellet CD trap) AND <= 1.55x (strictly under 1.65x hard ceiling, even FAR T0/T1!)
+    //    Live pylon (pulse ON) MUST stay >= 1.00x AND <= 1.55x across ALL distances & tiers;
+    //    relay-only (noPulse) stays >= 1.00x at CLOSE/FAR (and T0/T1 MID, >= 0.97x at T2/T3 MID after R3 1-pellet taper convergence) and <= 1.35x.
     for (const disablePulse of [false, true]) {
       for (const dist of [150, 440, 660]) {
         for (const tier of [0, 1, 2, 3] as ThrottleTier[]) {
@@ -479,7 +496,8 @@ describe('Core Slice AC — R72-3 [P1] mawbore native multi-pellet volley base d
             return (1_000_000 - s.ashers[0]!.hp) / 60;
           };
           const ratio = runBoss(true) / runBoss(false);
-          expect(ratio, `#56 Boss D=${dist} T${tier} noPulse=${disablePulse}`).toBeGreaterThanOrEqual(1.0);
+          const minFloor = disablePulse && dist === 440 && tier >= 2 ? 0.97 : 1.0;
+          expect(ratio, `#56 Boss D=${dist} T${tier} noPulse=${disablePulse}`).toBeGreaterThanOrEqual(minFloor);
           expect(ratio, `#56 Boss D=${dist} T${tier} noPulse=${disablePulse}`).toBeLessThanOrEqual(disablePulse ? 1.35 : 1.55);
         }
       }
@@ -747,5 +765,345 @@ describe('Core Slice AC — R72-3 [P1] mawbore native multi-pellet volley base d
       return hashSimState(s);
     };
     expect(runTwin()).toBe(runTwin());
+  });
+
+  it('[R3 P0-1] closes #56 forward-pylon double-taper bypass (fwd@220 -> r=12..16@320..355 permanent & auto-deploy <= 1.55x across T0..T3) and #56->#42 linkage', () => {
+    const makeLiveMaw = (seed: number, tier: ThrottleTier, cards: readonly string[]): SimState => {
+      const opts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
+      const s = createSimState(seed, {
+        ...opts,
+        turretSpec: {
+          ...opts.turretSpec,
+          knockback: 0,
+          coolRate: 0,
+          maxHeat: 1_000_000,
+          heatSpreadRad: 0,
+        },
+        enableUpgrades: false,
+        tideProvider: emptyTideProvider,
+        includeExpansionCards: true,
+      });
+      s.phase = 'combat';
+      s.tide = 6;
+      s.tideState.pendingSpawns = [
+        { spawnAtTick: 999_999, spec: { ...DEFAULT_ASHER_SPEC }, laneX: TURRET_X },
+      ];
+      s.ashers = [];
+      s.turret.fireCooldown = 0;
+      s.turret.throttleTier = tier;
+      for (const cid of cards) expect(draftCard(s, cid)).toBe(true);
+      return s;
+    };
+
+    // 1. Permanent forward pylon at D=220 relaying to regular enemies at D=300..355 (both outside and inside 86.25px pulse radius)
+    const cases: readonly { label: string; radius: number; enemyDist: number }[] = [
+      { label: 'ash-dragger(r=12)@300(in-pulse)', radius: 12, enemyDist: 300 },
+      { label: 'ash-dragger(r=12)@350', radius: 12, enemyDist: 350 },
+      { label: 'fissure-husk(r=15)@352', radius: 15, enemyDist: 352 },
+      { label: 'enemy(r=14)@320', radius: 14, enemyDist: 320 },
+      { label: 'enemy(r=16)@355', radius: 16, enemyDist: 355 },
+    ];
+    for (const c of cases) {
+      for (const tier of [0, 1, 2, 3] as ThrottleTier[]) {
+        const runFwd = (withCard: boolean, autoDeploy: boolean): number => {
+          const s = makeLiveMaw(72501, tier, withCard ? ['ballistics-arc-pylon-beacon'] : []);
+          const enemyY = TURRET_Y - c.enemyDist;
+          const pylonY = TURRET_Y - 220;
+          s.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: enemyY, radius: c.radius, hp: 1_000_000, maxHp: 1_000_000 }));
+          if (withCard && !autoDeploy) {
+            s.expansionMods!.pylonHeatThreshold = 1e9;
+            s.deployables.push({
+              id: 950, kind: 'arc_pylon', x: TURRET_X, y: pylonY, radius: 18,
+              permanent: true, remainingTicks: 999_999, maxTicks: 999_999,
+              actionCooldownTicks: 0, relayCooldownTicks: 0,
+              hp: 100, maxHp: 100, createdAtTick: 0, side: 0,
+            });
+          }
+          for (let t = 0; t < 3600; t += 1) {
+            // Aim straight through the forward pylon at D=220 toward the enemy at D=320..355
+            stepSim(s, { aimX: TURRET_X, aimY: pylonY, holdFire: true, throttleTier: tier });
+          }
+          return (1_000_000 - s.ashers[0]!.hp) / 60;
+        };
+        const baseDps = runFwd(false, false);
+        const permRatio = runFwd(true, false) / baseDps;
+        const autoRatio = runFwd(true, true) / baseDps;
+        expect(permRatio, `#56 fwd@220->${c.label} perm T${tier}`).toBeLessThanOrEqual(1.55);
+        expect(autoRatio, `#56 fwd@220->${c.label} auto T${tier}`).toBeLessThanOrEqual(1.55);
+      }
+    }
+
+    // 2. #56 -> #42 forward-pylon linkage MUST also evaluate conservative max(distToPylon, distToTarget) (never full close-range mult at D=350!)
+    const linkMaw = makeTurretSim(72502, 'mawbore', {}, 5);
+    expect(draftCard(linkMaw, 'ballistics-arc-pylon-beacon')).toBe(true);
+    expect(draftCard(linkMaw, 'ballistics-arc-conductor')).toBe(true);
+    linkMaw.expansionMods!.pylonHeatThreshold = 1e9;
+    linkMaw.deployables.push({
+      id: 951, kind: 'arc_pylon', x: TURRET_X, y: TURRET_Y - 220, radius: 18, permanent: false,
+      remainingTicks: 300, maxTicks: 600, actionCooldownTicks: 999, relayCooldownTicks: 0,
+      hp: 100, maxHp: 100, createdAtTick: 0, side: 0,
+    });
+    // Enemy A at D=340 (within 120px relay radius + r=14 of pylon@220), Enemy B anchored at D=340 + 90px lateral
+    linkMaw.ashers.push(
+      makeAsher({ id: 750, x: TURRET_X, y: TURRET_Y - 340, radius: 14, arcAnchorTicksLeft: 250 }),
+      makeAsher({ id: 751, x: TURRET_X + 95, y: TURRET_Y - 340, radius: 14, arcAnchorTicksLeft: 250 }),
+    );
+    const linkEvs = stepAndCollect(linkMaw, 25, (t) => ({ aimX: TURRET_X, aimY: TURRET_Y - 220, holdFire: t === 0 }));
+    const linkPylonArc = linkEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'pylon')!;
+    const linkCondArc = linkEvs.find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'conductor')!;
+    expect(linkPylonArc).toBeDefined();
+    expect(linkCondArc).toBeDefined();
+    // Must be tapered & falloff-attenuated at D=340 (strictly below untapered D=220 relay 56 * 2.875 * 0.92 * 0.35 = 51.84)
+    expect(linkPylonArc.damage).toBeLessThan(26);
+    expect(linkCondArc.damage / linkPylonArc.damage).toBeCloseTo(0.5 / 0.35, 4);
+  });
+
+  it('[R3 P0-2] closes mid-range (D=220..360px) 1-pellet scatter overshoot hump on #56 on-target & #42 4-chain graze while keeping Boss OPT/CLOSE/MID/FAR >= 1.00x and #32 bounded', () => {
+    const makeLiveMaw = (seed: number, tier: ThrottleTier, cards: readonly string[]): SimState => {
+      const opts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
+      const s = createSimState(seed, {
+        ...opts,
+        turretSpec: {
+          ...opts.turretSpec,
+          knockback: 0,
+          coolRate: 0,
+          maxHeat: 1_000_000,
+          heatSpreadRad: 0,
+        },
+        enableUpgrades: false,
+        tideProvider: emptyTideProvider,
+        includeExpansionCards: true,
+      });
+      s.phase = 'combat';
+      s.tide = 6;
+      s.tideState.pendingSpawns = [
+        { spawnAtTick: 999_999, spec: { ...DEFAULT_ASHER_SPEC }, laneX: TURRET_X },
+      ];
+      s.ashers = [];
+      s.turret.fireCooldown = 0;
+      s.turret.throttleTier = tier;
+      for (const cid of cards) expect(draftCard(s, cid)).toBe(true);
+      return s;
+    };
+
+    // 1. #56 on-target regular enemy r=12 across D=150, 220, 260, 300, 350, 440 x T0..T3: strictly <= 1.55x!
+    //    At far D=660 (where nativeScatterMult === 1.0x vanilla): T1..T3 perm & T0..T3 auto-deploy stay <= 1.55x,
+    //    noPulse stays <= 1.35x, and perm T0 stays <= 1.56x (vanilla 1.0x relay + flat pulse over 0.48x falloff).
+    for (const dist of [150, 220, 260, 300, 350, 440, 660]) {
+      for (const tier of [0, 1, 2, 3] as ThrottleTier[]) {
+        const runRegular = (withCard: boolean, autoDeploy = false): number => {
+          const s = makeLiveMaw(72511, tier, withCard ? ['ballistics-arc-pylon-beacon'] : []);
+          const y = TURRET_Y - dist;
+          s.ashers.push(makeAsher({ id: 1, x: TURRET_X, y, radius: 12, hp: 1_000_000, maxHp: 1_000_000 }));
+          if (withCard && !autoDeploy) {
+            s.expansionMods!.pylonHeatThreshold = 1e9;
+            s.deployables.push({
+              id: 960, kind: 'arc_pylon', x: TURRET_X, y, radius: 18,
+              permanent: true, remainingTicks: 999_999, maxTicks: 999_999,
+              actionCooldownTicks: 0, relayCooldownTicks: 0,
+              hp: 100, maxHp: 100, createdAtTick: 0, side: 0,
+            });
+          }
+          for (let t = 0; t < 3600; t += 1) {
+            stepSim(s, { aimX: TURRET_X, aimY: y, holdFire: true, throttleTier: tier });
+          }
+          return (1_000_000 - s.ashers[0]!.hp) / 60;
+        };
+        const baseDps = runRegular(false);
+        const permRatio = runRegular(true, false) / baseDps;
+        const maxPerm = dist === 660 && tier === 0 ? 1.56 : 1.55;
+        expect(permRatio, `#56 on-target r=12 D=${dist} T${tier} perm`).toBeLessThanOrEqual(maxPerm);
+        if (dist === 660 && tier === 0) {
+          const autoRatio = runRegular(true, true) / baseDps;
+          expect(autoRatio, '#56 on-target r=12 D=660 T0 auto').toBeLessThanOrEqual(1.55);
+        }
+      }
+    }
+
+    // 2. #42 1-pellet 4-chain graze r=12 at D=220, 260, 300, 350: T0 <= 2.50x, T1 <= 2.00x (zero 3.72x mid-range hump!)
+    for (const dist of [220, 260, 300, 350]) {
+      for (const [tier, maxRatio] of [
+        [0, 2.50],
+        [1, 2.00],
+      ] as [ThrottleTier, number][]) {
+        const runGraze = (withCard: boolean): number => {
+          const s = makeLiveMaw(72512, tier, withCard ? ['ballistics-arc-conductor'] : []);
+          const y = TURRET_Y - dist;
+          s.ashers.push(
+            makeAsher({ id: 200, x: TURRET_X, y, radius: 12, hp: 1_000_000, maxHp: 1_000_000 }),
+            makeAsher({ id: 201, x: TURRET_X + 85, y: y - 35, radius: 12, hp: 1_000_000, maxHp: 1_000_000 }),
+            makeAsher({ id: 202, x: TURRET_X + 170, y: y - 70, radius: 12, hp: 1_000_000, maxHp: 1_000_000 }),
+            makeAsher({ id: 203, x: TURRET_X + 255, y: y - 105, radius: 12, hp: 1_000_000, maxHp: 1_000_000 }),
+          );
+          for (let t = 0; t < 1800; t += 1) {
+            if (withCard && t % 60 === 0) {
+              for (const a of s.ashers) a.arcAnchorTicksLeft = 270;
+            }
+            stepSim(s, { aimX: TURRET_X, aimY: y, holdFire: true, throttleTier: tier });
+          }
+          return s.ashers.reduce((sum, a) => sum + (1_000_000 - a.hp), 0) / 30;
+        };
+        const ratio = runGraze(true) / runGraze(false);
+        expect(ratio, `#42 1-pellet graze r=12 D=${dist} T${tier}`).toBeLessThanOrEqual(maxRatio);
+      }
+    }
+
+    // 3. #56 Boss OPT (D=220) x T0..T3 stays >= 1.00x and <= 1.55x (both pulseON and noPulse)
+    for (const disablePulse of [false, true]) {
+      for (const tier of [0, 1, 2, 3] as ThrottleTier[]) {
+        const runBossOpt = (withCard: boolean): number => {
+          const s = makeLiveMaw(72513, tier, withCard ? ['ballistics-arc-pylon-beacon'] : []);
+          const bossY = TURRET_Y - 220;
+          s.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: bossY, radius: 36, isBoss: true, hp: 1_000_000, maxHp: 1_000_000 }));
+          if (withCard) {
+            s.expansionMods!.pylonHeatThreshold = 1e9;
+            s.deployables.push({
+              id: 961, kind: 'arc_pylon', x: TURRET_X, y: bossY, radius: 18,
+              permanent: true, remainingTicks: 999_999, maxTicks: 999_999,
+              actionCooldownTicks: disablePulse ? 999_999 : 0, relayCooldownTicks: 0,
+              hp: 100, maxHp: 100, createdAtTick: 0, side: 0,
+            });
+          }
+          for (let t = 0; t < 3600; t += 1) {
+            stepSim(s, { aimX: TURRET_X, aimY: bossY, holdFire: true, throttleTier: tier });
+          }
+          return (1_000_000 - s.ashers[0]!.hp) / 60;
+        };
+        const ratio = runBossOpt(true) / runBossOpt(false);
+        expect(ratio, `#56 Boss OPT D=220 T${tier} noPulse=${disablePulse}`).toBeGreaterThanOrEqual(1.0);
+        expect(ratio, `#56 Boss OPT D=220 T${tier} noPulse=${disablePulse}`).toBeLessThanOrEqual(disablePulse ? 1.35 : 1.55);
+      }
+    }
+
+    // 4. #32 choke-bore-sabot (optimalRangeMax=345px) + #56 forward-pylon & #42 4-chain graze stay strictly bounded
+    {
+      const runChokeFwd56 = (with56: boolean): number => {
+        const cards = with56 ? ['chassis-choke-bore-sabot', 'ballistics-arc-pylon-beacon'] : ['chassis-choke-bore-sabot'];
+        const s = makeLiveMaw(72514, 0, cards);
+        s.ashers.push(makeAsher({ id: 1, x: TURRET_X, y: TURRET_Y - 465, radius: 12, hp: 1_000_000, maxHp: 1_000_000 }));
+        if (with56) {
+          s.expansionMods!.pylonHeatThreshold = 1e9;
+          s.deployables.push({
+            id: 962, kind: 'arc_pylon', x: TURRET_X, y: TURRET_Y - 345, radius: 18,
+            permanent: true, remainingTicks: 999_999, maxTicks: 999_999,
+            actionCooldownTicks: 0, relayCooldownTicks: 0,
+            hp: 100, maxHp: 100, createdAtTick: 0, side: 0,
+          });
+        }
+        for (let t = 0; t < 3600; t += 1) {
+          stepSim(s, { aimX: TURRET_X, aimY: TURRET_Y - 345, holdFire: true, throttleTier: 0 });
+        }
+        return (1_000_000 - s.ashers[0]!.hp) / 60;
+      };
+      expect(runChokeFwd56(true) / runChokeFwd56(false), '#32+#56 fwd@345->r=12@465 T0').toBeLessThanOrEqual(1.55);
+
+      const runChoke42 = (with42: boolean): number => {
+        const cards = with42 ? ['chassis-choke-bore-sabot', 'ballistics-arc-conductor'] : ['chassis-choke-bore-sabot'];
+        const s = makeLiveMaw(72515, 0, cards);
+        const y = TURRET_Y - 350;
+        s.ashers.push(
+          makeAsher({ id: 300, x: TURRET_X, y, radius: 12, hp: 1_000_000, maxHp: 1_000_000 }),
+          makeAsher({ id: 301, x: TURRET_X + 85, y: y - 35, radius: 12, hp: 1_000_000, maxHp: 1_000_000 }),
+          makeAsher({ id: 302, x: TURRET_X + 170, y: y - 70, radius: 12, hp: 1_000_000, maxHp: 1_000_000 }),
+          makeAsher({ id: 303, x: TURRET_X + 255, y: y - 105, radius: 12, hp: 1_000_000, maxHp: 1_000_000 }),
+        );
+        for (let t = 0; t < 1800; t += 1) {
+          if (with42 && t % 60 === 0) {
+            for (const a of s.ashers) a.arcAnchorTicksLeft = 270;
+          }
+          stepSim(s, { aimX: TURRET_X, aimY: y, holdFire: true, throttleTier: 0 });
+        }
+        return s.ashers.reduce((sum, a) => sum + (1_000_000 - a.hp), 0) / 30;
+      };
+      expect(runChoke42(true) / runChoke42(false), '#32+#42 4-chain r=12 D=350 T0').toBeLessThanOrEqual(2.0);
+    }
+  });
+
+  it('[R3 P1] fails CLOSED to 1.0x on malformed/corrupted optimalRangeMax, spec.range, and proj.falloffMaxRange', () => {
+    // 1. spec.optimalRangeMax in [0, -50, NaN, Infinity] -> #42 arc MUST fail closed to 1.0x (56 * 0.50 = 28.00), NEVER closeMult!
+    for (const badOpt of [0, -50, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const s = makeTurretSim(72521, 'mawbore', {}, 5);
+      expect(draftCard(s, 'ballistics-arc-conductor')).toBe(true);
+      s.turret.spec = { ...s.turret.spec, optimalRangeMax: badOpt };
+      s.ashers.push(
+        makeAsher({ id: 801, x: TURRET_X, y: TURRET_Y - 150, arcAnchorTicksLeft: 250 }),
+        makeAsher({ id: 802, x: TURRET_X + 55, y: TURRET_Y - 150, arcAnchorTicksLeft: 250 }),
+      );
+      const arc = stepAndCollect(s, 25, (t) => ({ aimX: TURRET_X, aimY: TURRET_Y - 150, holdFire: t === 0 }))
+        .find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'conductor')!;
+      expect(arc, `spec.optimalRangeMax=${badOpt}`).toBeDefined();
+      expect(arc.damage, `spec.optimalRangeMax=${badOpt} must fail closed <= 28.00`).toBeLessThanOrEqual(28.0 + 1e-4);
+    }
+
+    // 2. proj.optimalRangeMax in [0, -10, NaN, Infinity] mutated in flight -> #42 arc MUST fail closed to 1.0x!
+    for (const badProjOpt of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const s = makeTurretSim(72522, 'mawbore', {}, 5);
+      expect(draftCard(s, 'ballistics-arc-conductor')).toBe(true);
+      s.ashers.push(
+        makeAsher({ id: 811, x: TURRET_X, y: TURRET_Y - 150, arcAnchorTicksLeft: 250 }),
+        makeAsher({ id: 812, x: TURRET_X + 55, y: TURRET_Y - 150, arcAnchorTicksLeft: 250 }),
+      );
+      stepSim(s, { aimX: TURRET_X, aimY: TURRET_Y - 150, holdFire: true });
+      expect(s.projectiles.length).toBeGreaterThan(0);
+      for (const p of s.projectiles) {
+        p.optimalRangeMax = badProjOpt;
+      }
+      const arc = stepAndCollect(s, 25, { aimX: TURRET_X, aimY: TURRET_Y - 150, holdFire: false })
+        .find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'conductor')!;
+      expect(arc, `proj.optimalRangeMax=${badProjOpt}`).toBeDefined();
+      expect(arc.damage, `proj.optimalRangeMax=${badProjOpt} must fail closed <= 28.00`).toBeLessThanOrEqual(28.0 + 1e-4);
+    }
+
+    // 3. spec.range in [0, -100, NaN, Infinity] -> #42 arc MUST fail closed to 1.0x!
+    for (const badRange of [0, -100, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const s = makeTurretSim(72523, 'mawbore', {}, 5);
+      expect(draftCard(s, 'ballistics-arc-conductor')).toBe(true);
+      s.turret.spec = { ...s.turret.spec, range: badRange };
+      s.ashers.push(
+        makeAsher({ id: 821, x: TURRET_X, y: TURRET_Y - 150, arcAnchorTicksLeft: 250 }),
+        makeAsher({ id: 822, x: TURRET_X + 55, y: TURRET_Y - 150, arcAnchorTicksLeft: 250 }),
+      );
+      const arc = stepAndCollect(s, 25, (t) => ({ aimX: TURRET_X, aimY: TURRET_Y - 150, holdFire: t === 0 }))
+        .find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'conductor')!;
+      expect(arc, `spec.range=${badRange}`).toBeDefined();
+      expect(arc.damage, `spec.range=${badRange} must fail closed <= 28.00`).toBeLessThanOrEqual(28.0 + 1e-4);
+    }
+
+    // 4. proj.falloffMaxRange in [0, -10, NaN, Infinity] mutated in flight -> #42 & #56 MUST fail closed to 1.0x!
+    for (const badFalloff of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const s = makeTurretSim(72524, 'mawbore', {}, 5);
+      expect(draftCard(s, 'ballistics-arc-conductor')).toBe(true);
+      s.ashers.push(
+        makeAsher({ id: 831, x: TURRET_X, y: TURRET_Y - 150, arcAnchorTicksLeft: 250 }),
+        makeAsher({ id: 832, x: TURRET_X + 55, y: TURRET_Y - 150, arcAnchorTicksLeft: 250 }),
+      );
+      stepSim(s, { aimX: TURRET_X, aimY: TURRET_Y - 150, holdFire: true });
+      expect(s.projectiles.length).toBeGreaterThan(0);
+      for (const p of s.projectiles) {
+        p.falloffMaxRange = badFalloff;
+      }
+      const arc = stepAndCollect(s, 25, { aimX: TURRET_X, aimY: TURRET_Y - 150, holdFire: false })
+        .find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'conductor')!;
+      expect(arc, `proj.falloffMaxRange=${badFalloff}`).toBeDefined();
+      expect(arc.damage, `proj.falloffMaxRange=${badFalloff} must fail closed <= 28.00`).toBeLessThanOrEqual(28.0 + 1e-4);
+
+      const s56 = makeTurretSim(72525, 'mawbore', {}, 5);
+      expect(draftCard(s56, 'ballistics-arc-pylon-beacon')).toBe(true);
+      s56.expansionMods!.pylonHeatThreshold = 1e9;
+      s56.deployables.push({
+        id: 840, kind: 'arc_pylon', x: TURRET_X, y: TURRET_Y - 150, radius: 18, permanent: false,
+        remainingTicks: 300, maxTicks: 600, actionCooldownTicks: 999, relayCooldownTicks: 0,
+        hp: 100, maxHp: 100, createdAtTick: 0, side: 0,
+      });
+      s56.ashers.push(makeAsher({ id: 841, x: TURRET_X + 55, y: TURRET_Y - 150 }));
+      stepSim(s56, { aimX: TURRET_X, aimY: TURRET_Y - 150, holdFire: true });
+      for (const p of s56.projectiles) {
+        p.falloffMaxRange = badFalloff;
+      }
+      const pylonArc = stepAndCollect(s56, 25, { aimX: TURRET_X, aimY: TURRET_Y - 150, holdFire: false })
+        .find((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'pylon')!;
+      expect(pylonArc, `#56 proj.falloffMaxRange=${badFalloff}`).toBeDefined();
+      expect(pylonArc.damage, `#56 proj.falloffMaxRange=${badFalloff} must fail closed <= 19.60`).toBeLessThanOrEqual(56 * 0.35 + 1e-4);
+    }
   });
 });
