@@ -9518,6 +9518,10 @@ export class AshtideScene extends Phaser.Scene {
   private nonBossSoftAvoidCacheAlpha = Number.NaN;
   private nonBossSoftAvoidCachePartingIntensity = Number.NaN;
   private nonBossSoftAvoidCacheCorridorLaneX = Number.NaN;
+  private nonBossPartingCorridorCacheAshersRef: readonly Asher[] | null = null;
+  private nonBossPartingCorridorCacheTick = -1;
+  private nonBossPartingCorridorCacheActiveCount = -1;
+  private nonBossPartingCorridorCacheActive = false;
   private damageNumberRenderer!: PhaserDamageNumberRenderer;
   private readonly killClusterer = new KillClusterer();
   private readonly clusterA11yScratch: {
@@ -10319,6 +10323,7 @@ export class AshtideScene extends Phaser.Scene {
   private bossFlankCueBrightBurstState = false;
   private expansionBrightCooldownMs = 0;
   private externalExpansionBrightLockMs = 0;
+  private externalExpansionBrightLockJustHealed = false;
   private expansionBrightBurstTick = -1;
   private expansionBrightBurstState = false;
   private expansionBrightOwnerMask = 0;
@@ -13592,6 +13597,7 @@ export class AshtideScene extends Phaser.Scene {
     this.externalExpansionBrightLockMs = preserveCooldown
       ? preserveStrobeCooldown(this.externalExpansionBrightLockMs, EXPANSION_BRIGHT_COOLDOWN_MS)
       : 0;
+    this.externalExpansionBrightLockJustHealed = false;
     this.externalSceneBrightLockMs = preserveCooldown
       ? preserveStrobeCooldown(this.externalSceneBrightLockMs, HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS)
       : 0;
@@ -15237,6 +15243,7 @@ export class AshtideScene extends Phaser.Scene {
       this.externalExpansionBrightLockMs = raiseBrightCooldownMs(
         this.externalExpansionBrightLockMs,
       );
+      this.externalExpansionBrightLockJustHealed = false;
     }
     if (origin === 'horde') {
       const r = this.hitImpactRingBrightCooldownMs;
@@ -17421,6 +17428,98 @@ export class AshtideScene extends Phaser.Scene {
     out.entityBarHalfWidthPx = Math.ceil(barHalfW);
   }
 
+  private invalidateNonBossPartingCorridorCache(): void {
+    this.nonBossPartingCorridorCacheAshersRef = null;
+    this.nonBossPartingCorridorCacheTick = -1;
+    this.nonBossPartingCorridorCacheActiveCount = -1;
+    this.nonBossPartingCorridorCacheActive = false;
+  }
+
+  private isBossCorridorActiveCached(): boolean {
+    const sim = this.sim;
+    if (!sim || !sim.tideState || !Array.isArray(sim.ashers)) {
+      return false;
+    }
+    const tideState = sim.tideState;
+    if (
+      tideState.bossWarningTicksLeft > 0 ||
+      (typeof tideState.bossWarningName === 'string' && tideState.bossWarningName.length > 0)
+    ) {
+      return true;
+    }
+    const ashers = sim.ashers;
+    const activeCount = ashers.length;
+    const tick = sim.tick;
+    if (
+      this.nonBossPartingCorridorCacheAshersRef === ashers &&
+      this.nonBossPartingCorridorCacheTick === tick &&
+      this.nonBossPartingCorridorCacheActiveCount === activeCount
+    ) {
+      return this.nonBossPartingCorridorCacheActive;
+    }
+    const active = isBossCorridorActive(sim);
+    this.nonBossPartingCorridorCacheAshersRef = ashers;
+    this.nonBossPartingCorridorCacheTick = tick;
+    this.nonBossPartingCorridorCacheActiveCount = activeCount;
+    this.nonBossPartingCorridorCacheActive = active;
+    return active;
+  }
+
+  private resolveActiveNonBossPartingVisualOffsetX(
+    rawX: number,
+    rawY: number,
+    radius: number,
+  ): number {
+    if (
+      !Number.isFinite(rawX) ||
+      !Number.isFinite(rawY) ||
+      !Number.isFinite(radius) ||
+      radius <= 0
+    ) {
+      return 0;
+    }
+    const sim = this.sim;
+    if (!sim) {
+      return 0;
+    }
+    const bossState =
+      typeof this.bossPresentation?.getState === 'function'
+        ? this.bossPresentation.getState()
+        : undefined;
+    const bossWarn = bossState?.warning;
+    const tideState = sim.tideState;
+    const maybeParting =
+      bossWarn !== undefined &&
+      bossWarn.warningActive &&
+      Number.isFinite(bossWarn.warningIntensity) &&
+      bossWarn.warningIntensity > 0.01 &&
+      tideState !== undefined &&
+      tideState.bossWarningTicksLeft <= 0 &&
+      !tideState.bossWarningEmitted &&
+      !bossState!.walkIn?.active &&
+      typeof tideState.bossWarningName === 'string' &&
+      tideState.bossWarningName.length === 0;
+    if (!maybeParting || this.isBossCorridorActiveCached()) {
+      return 0;
+    }
+    const world = sim.world;
+    const roadLeft =
+      world !== undefined && Number.isFinite(world.roadLeft) ? world.roadLeft : ROAD_LEFT;
+    const roadRight =
+      world !== undefined && Number.isFinite(world.roadRight) ? world.roadRight : ROAD_RIGHT;
+    const dx = computePartingVisualOffsetX(
+      rawX,
+      rawY,
+      false,
+      bossWarn.corridorLaneX,
+      bossWarn.warningIntensity,
+      roadLeft,
+      roadRight,
+      radius,
+    );
+    return Number.isFinite(dx) ? dx : 0;
+  }
+
   private readonly lookupAsherPosition = (
     targetId: string,
   ): {
@@ -17453,9 +17552,19 @@ export class AshtideScene extends Phaser.Scene {
       this.lookupPosScratch.entityBarHalfWidthPx = undefined;
       return this.lookupPosScratch;
     }
-    this.lookupPosScratch.x = pos.x;
-    this.lookupPosScratch.y = pos.y;
-    this.writeNonBossBarClearances(asher, pos.x, pos.y, this.lookupPosScratch);
+    let renderX = pos.x;
+    const renderY = pos.y;
+    const partingDx = this.resolveActiveNonBossPartingVisualOffsetX(
+      renderX,
+      renderY,
+      asher.radius,
+    );
+    if (partingDx !== 0) {
+      renderX += partingDx;
+    }
+    this.lookupPosScratch.x = renderX;
+    this.lookupPosScratch.y = renderY;
+    this.writeNonBossBarClearances(asher, renderX, renderY, this.lookupPosScratch);
     return this.lookupPosScratch;
   };
 
@@ -21049,6 +21158,7 @@ export class AshtideScene extends Phaser.Scene {
       this.audioPillHoverHintLabel = undefined;
       this.expansionBrightCooldownMs = 0;
       this.externalExpansionBrightLockMs = 0;
+      this.externalExpansionBrightLockJustHealed = false;
       this.expansionBrightBurstTick = -1;
       this.expansionBrightBurstState = false;
       this.expansionBrightOwnerMask = 0;
@@ -22615,6 +22725,7 @@ export class AshtideScene extends Phaser.Scene {
   private createExpansionFxPools(): void {
     this.expansionBrightCooldownMs = 0;
     this.externalExpansionBrightLockMs = 0;
+    this.externalExpansionBrightLockJustHealed = false;
     this.expansionBrightBurstTick = -1;
     this.expansionBrightBurstState = false;
     this.expansionBrightOwnerMask = 0;
@@ -22892,6 +23003,7 @@ export class AshtideScene extends Phaser.Scene {
     this.externalExpansionBrightLockMs = preserveCooldown
       ? preserveStrobeCooldown(this.externalExpansionBrightLockMs, EXPANSION_BRIGHT_COOLDOWN_MS)
       : 0;
+    this.externalExpansionBrightLockJustHealed = false;
     this.expansionBrightBurstTick = -1;
     this.expansionBrightBurstState = false;
     this.expansionBrightOwnerMask =
@@ -28089,18 +28201,25 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
 
+          const dnPartingDx =
+            targetAsher !== undefined && !targetAsher.isBoss
+              ? this.resolveActiveNonBossPartingVisualOffsetX(entityX, entityY, entityRadius)
+              : 0;
+          const hitX = dnPartingDx !== 0 && Number.isFinite(ev.x) ? ev.x + dnPartingDx : ev.x;
+          const hitEntityX =
+            dnPartingDx !== 0 && Number.isFinite(entityX) ? entityX + dnPartingDx : entityX;
           const hitIdx = this.hitBatchView.length;
           let hitSlot = this.hitBatchPool[hitIdx];
           if (hitSlot === undefined) {
             hitSlot = {
-              x: ev.x,
+              x: hitX,
               y: ev.y,
               damage: ev.damage,
               isCrit: ev.isCrit,
               armorMitigated: ev.armorMitigated > 0,
               isRedline: isRedlineHit,
               targetId: targetKey,
-              entityX,
+              entityX: hitEntityX,
               entityY,
               entityRadius,
               entityTopClearancePx: undefined,
@@ -28110,19 +28229,19 @@ export class AshtideScene extends Phaser.Scene {
             };
             this.hitBatchPool.push(hitSlot);
           } else {
-            hitSlot.x = ev.x;
+            hitSlot.x = hitX;
             hitSlot.y = ev.y;
             hitSlot.damage = ev.damage;
             hitSlot.isCrit = ev.isCrit;
             hitSlot.armorMitigated = ev.armorMitigated > 0;
             hitSlot.isRedline = isRedlineHit;
             hitSlot.targetId = targetKey;
-            hitSlot.entityX = entityX;
+            hitSlot.entityX = hitEntityX;
             hitSlot.entityY = entityY;
             hitSlot.entityRadius = entityRadius;
             hitSlot.revealDelayMs = revealDelayMs;
           }
-          this.writeNonBossBarClearances(liveAsher, entityX, entityY, hitSlot);
+          this.writeNonBossBarClearances(liveAsher, hitEntityX, entityY, hitSlot);
           this.hitBatchView.push(hitSlot);
 
           // Armor-mitigated metallic ricochet feedback runs on its own per-tick cap (< 7) + 18-slot bounded
@@ -31250,8 +31369,11 @@ export class AshtideScene extends Phaser.Scene {
     if (extLockCorrupt) {
       this.externalExpansionBrightLockMs = EXPANSION_BRIGHT_COOLDOWN_MS;
       this.sceneBrightBurstTick = -1;
+      this.externalExpansionBrightLockJustHealed =
+        !Number.isFinite(rawExtLock) || rawExtLock < 0;
     } else if (rawExtLock === 0) {
       this.externalExpansionBrightLockMs = 0;
+      this.externalExpansionBrightLockJustHealed = false;
     }
     const rawExpCd = this.expansionBrightCooldownMs;
     const expCdCorrupt = isCorruptOrOverCapCooldown(rawExpCd, EXPANSION_BRIGHT_COOLDOWN_MS);
@@ -31396,8 +31518,11 @@ export class AshtideScene extends Phaser.Scene {
           if (extLockInvalid) {
             this.externalExpansionBrightLockMs = EXPANSION_BRIGHT_COOLDOWN_MS;
             this.sceneBrightBurstTick = -1;
+            this.externalExpansionBrightLockJustHealed =
+              !Number.isFinite(rawExtLock) || rawExtLock < 0;
           } else if (rawExtLock === 0) {
             this.externalExpansionBrightLockMs = 0;
+            this.externalExpansionBrightLockJustHealed = false;
           }
           const rawExpCd = this.expansionBrightCooldownMs;
           const expCdInvalid = isCorruptOrOverCapCooldown(rawExpCd, EXPANSION_BRIGHT_COOLDOWN_MS);
@@ -33714,19 +33839,43 @@ export class AshtideScene extends Phaser.Scene {
         );
       }
     }
-    if (
-      isCorruptOrOverCapCooldown(
+    if (this.externalExpansionBrightLockJustHealed) {
+      if (this.externalExpansionBrightLockMs === EXPANSION_BRIGHT_COOLDOWN_MS) {
+        if (counterplayBreakDecayMs > 0) {
+          this.externalExpansionBrightLockJustHealed = false;
+        }
+        // Hold full 340ms refractory across the first decaying update frame after gate-side corruption heal (core-r76:1112)
+      } else {
+        this.externalExpansionBrightLockJustHealed = false;
+        if (
+          isCorruptOrOverCapCooldown(
+            this.externalExpansionBrightLockMs,
+            EXPANSION_BRIGHT_COOLDOWN_MS,
+          )
+        ) {
+          this.sceneBrightBurstTick = -1;
+        }
+        this.externalExpansionBrightLockMs = decaySceneBrightCooldown(
+          this.externalExpansionBrightLockMs,
+          counterplayBreakDecayMs,
+          EXPANSION_BRIGHT_COOLDOWN_MS,
+        );
+      }
+    } else {
+      if (
+        isCorruptOrOverCapCooldown(
+          this.externalExpansionBrightLockMs,
+          EXPANSION_BRIGHT_COOLDOWN_MS,
+        )
+      ) {
+        this.sceneBrightBurstTick = -1;
+      }
+      this.externalExpansionBrightLockMs = decaySceneBrightCooldown(
         this.externalExpansionBrightLockMs,
+        counterplayBreakDecayMs,
         EXPANSION_BRIGHT_COOLDOWN_MS,
-      )
-    ) {
-      this.sceneBrightBurstTick = -1;
+      );
     }
-    this.externalExpansionBrightLockMs = decaySceneBrightCooldown(
-      this.externalExpansionBrightLockMs,
-      counterplayBreakDecayMs,
-      EXPANSION_BRIGHT_COOLDOWN_MS,
-    );
 
     if (this.bannerTimerMs > 0) {
       this.bannerTimerMs = Math.max(0, this.bannerTimerMs - rawDtMs);
@@ -39492,10 +39641,11 @@ export class AshtideScene extends Phaser.Scene {
 
     // [M5-12] Draw projectiles strictly AFTER drawTurret (muzzle flash & turret rings) so tick-0 emerging
     // projectiles across all 6 canonical turrets always paint cleanly above the muzzle blast halo on fxGfx;
-    // suppress frozen mid-flight projectiles & Cinderlob mortar rings during Tide 20 Climax Victory Outro.
-    const suppressClimaxOutroProjectiles =
-      this.sim.phase === 'victory' && this.climaxVictoryTriggeredThisRun;
-    if (!suppressClimaxOutroProjectiles) {
+    // suppress frozen mid-flight projectiles & Cinderlob mortar rings behind the Upgrade Modal and during Tide 20 Climax Victory Outro.
+    const suppressFrozenOverlayProjectiles =
+      this.sim.phase === 'upgrade' ||
+      (this.sim.phase === 'victory' && this.climaxVictoryTriggeredThisRun);
+    if (!suppressFrozenOverlayProjectiles) {
     const projRedlineState = this.sampleThrottleRedlineState();
     this.syncRedlineProjectiles(projRedlineState.projectileRedlineBoost);
     const projCount = this.sim.projectiles.length;
@@ -42625,6 +42775,7 @@ export class AshtideScene extends Phaser.Scene {
         this.externalExpansionBrightLockMs = raiseBrightCooldownMs(
           this.externalExpansionBrightLockMs,
         );
+        this.externalExpansionBrightLockJustHealed = false;
         this.externalSceneBrightLockMs = raiseBrightCooldownMs(this.externalSceneBrightLockMs);
         this.spitLockMs = 0;
         this.clearSceneBurstCaches();
@@ -57724,6 +57875,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private clearDamageNumberNonBossFlippedBars(): void {
     this.invalidateNonBossFlippedBarCache();
+    this.invalidateNonBossPartingCorridorCache();
     this.nonBossSoftAvoidCacheAshersRef = null;
     this.nonBossSoftAvoidCacheTick = -1;
     this.nonBossSoftAvoidCacheActiveCount = -1;
