@@ -18618,3 +18618,827 @@ describe('R150-3 & R169-B slim WebGLRenderer/AnimationManager/TextureManager tea
   });
 });
 
+
+
+describe('R166 QA-2/3/4 slim teardown & input active-state regressions', () => {
+  interface MiniEmitterInstance {
+    listeners: Map<string, Array<{ fn: (...args: unknown[]) => void; ctx: unknown; once: boolean }>>;
+    on(ev: string, fn: (...args: unknown[]) => void, ctx?: unknown): MiniEmitterInstance;
+    once(ev: string, fn: (...args: unknown[]) => void, ctx?: unknown): MiniEmitterInstance;
+    off(ev: string, fn?: (...args: unknown[]) => void, ctx?: unknown): MiniEmitterInstance;
+    emit(ev: string, ...args: unknown[]): boolean;
+    removeAllListeners(): MiniEmitterInstance;
+  }
+  const MiniEmitter = function (this: MiniEmitterInstance) {
+    this.listeners = new Map();
+  } as unknown as new () => MiniEmitterInstance;
+  MiniEmitter.prototype.on = function (
+    this: MiniEmitterInstance,
+    ev: string,
+    fn: (...args: unknown[]) => void,
+    ctx?: unknown,
+  ) {
+    const list = this.listeners.get(ev) ?? [];
+    list.push({ fn, ctx, once: false });
+    this.listeners.set(ev, list);
+    return this;
+  };
+  MiniEmitter.prototype.once = function (
+    this: MiniEmitterInstance,
+    ev: string,
+    fn: (...args: unknown[]) => void,
+    ctx?: unknown,
+  ) {
+    const list = this.listeners.get(ev) ?? [];
+    list.push({ fn, ctx, once: true });
+    this.listeners.set(ev, list);
+    return this;
+  };
+  MiniEmitter.prototype.off = function (
+    this: MiniEmitterInstance,
+    ev: string,
+    fn?: (...args: unknown[]) => void,
+    ctx?: unknown,
+  ) {
+    if (!fn) {
+      this.listeners.delete(ev);
+      return this;
+    }
+    const list = this.listeners.get(ev);
+    if (!list) return this;
+    this.listeners.set(
+      ev,
+      list.filter((entry) => !(entry.fn === fn && (ctx === undefined || entry.ctx === ctx))),
+    );
+    return this;
+  };
+  MiniEmitter.prototype.emit = function (this: MiniEmitterInstance, ev: string, ...args: unknown[]) {
+    const list = this.listeners.get(ev);
+    if (!list || list.length === 0) return false;
+    const snap = list.slice();
+    for (const entry of snap) {
+      if (entry.once) {
+        this.off(ev, entry.fn, entry.ctx);
+      }
+      entry.fn.apply(entry.ctx, args);
+    }
+    return true;
+  };
+  MiniEmitter.prototype.removeAllListeners = function (this: MiniEmitterInstance) {
+    this.listeners.clear();
+    return this;
+  };
+
+  const PHASER_SLIM_UNSUPPORTED_PATH = resolve(CONFIG_ROOT, 'tools/release/phaser-slim-unsupported.cjs');
+  const REAL_PHASER_CLASS_PATH = resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/Class.js');
+
+  function loadCjsModule(
+    filePath: string,
+    resolver: (id: string, vmCtx: ReturnType<typeof createContext>) => unknown = (id) => {
+      throw new Error(`Unexpected require in ${filePath}: ${id}`);
+    },
+    extraGlobals: Record<string, unknown> = {},
+  ): unknown {
+    const mod: { exports: unknown } = { exports: {} };
+    const vmCtx = createContext({ Error, Object, Array, Boolean, ...extraGlobals });
+    let cachedUnsupported: unknown = null;
+    const unsupportedSrc = readFileSync(PHASER_SLIM_UNSUPPORTED_PATH, 'utf8');
+    const wrappedRequire = (id: string): unknown => {
+      if (id === './phaser-slim-unsupported.cjs') {
+        if (cachedUnsupported === null) {
+          const uMod: { exports: unknown } = { exports: {} };
+          (
+            runInContext(`(function(require, module, exports) {\n${unsupportedSrc}\n})`, vmCtx) as (
+              req: (dep: string) => unknown,
+              m: unknown,
+              e: unknown,
+            ) => void
+          )(
+            (dep) => {
+              throw new Error(`Unexpected require in phaser-slim-unsupported.cjs: ${dep}`);
+            },
+            uMod,
+            uMod.exports,
+          );
+          cachedUnsupported = uMod.exports;
+        }
+        return cachedUnsupported;
+      }
+      if (id === 'phaser/src/utils/Class.js') {
+        const cMod: { exports: unknown } = { exports: {} };
+        const classSrc = readFileSync(REAL_PHASER_CLASS_PATH, 'utf8');
+        (
+          runInContext(`(function(require, module, exports) {\n${classSrc}\n})`, vmCtx) as (
+            req: (dep: string) => unknown,
+            m: unknown,
+            e: unknown,
+          ) => void
+        )(
+          (dep) => {
+            throw new Error(`Unexpected require in Class.js: ${dep}`);
+          },
+          cMod,
+          cMod.exports,
+        );
+        return cMod.exports;
+      }
+      return resolver(id, vmCtx);
+    };
+    const source = readFileSync(filePath, 'utf8');
+    (
+      runInContext(`(function(require, module, exports) {\n${source}\n})`, vmCtx) as (
+        req: (id: string) => unknown,
+        m: unknown,
+        e: unknown,
+      ) => void
+    )(wrappedRequire, mod, mod.exports);
+    return mod.exports;
+  }
+
+  it('[R166 QA-2 P1] SceneManager.destroy() keeps game/scenes/keys/systemScene/isBooted intact during sys.destroy(), guards re-entrancy & mid-teardown mutations, isolates throws, and clears unconditionally in finally', () => {
+    const SCENE_CONST = {
+      PENDING: 0, INIT: 1, START: 2, LOADING: 3, CREATING: 4, RUNNING: 5, PAUSED: 6, SLEEPING: 7, SHUTDOWN: 8, DESTROYED: 9,
+    };
+    const noop = () => {};
+    class FakeScene {
+      sys: Record<string, unknown>;
+      constructor(cfg?: { key?: string; active?: boolean }) {
+        const events = new MiniEmitter();
+        const settings: Record<string, unknown> = {
+          key: cfg?.key ?? '',
+          active: cfg?.active ?? false,
+          visible: true,
+          status: SCENE_CONST.PENDING,
+          data: {},
+        };
+        this.sys = {
+          settings,
+          events,
+          sceneUpdate: noop,
+          init: () => {},
+          start: (data: unknown) => {
+            if (data) settings.data = data;
+            settings.status = SCENE_CONST.START;
+          },
+          shutdown: () => {
+            settings.status = SCENE_CONST.SHUTDOWN;
+          },
+          step: () => {},
+          render: () => {},
+          isActive: () => settings.status === SCENE_CONST.RUNNING,
+          isPaused: () => settings.status === SCENE_CONST.PAUSED,
+          isVisible: () => Boolean(settings.visible),
+          isSleeping: () => settings.status === SCENE_CONST.SLEEPING,
+          destroy: () => {
+            settings.status = SCENE_CONST.DESTROYED;
+          },
+        };
+      }
+    }
+
+    const SlimSceneManager = loadCjsModule(PHASER_SLIM_SCENE_MANAGER, (id) => {
+      if (id === 'phaser/src/scene/const.js') return SCENE_CONST;
+      if (id === 'phaser/src/scene/events/index.js') return { CREATE: 'create' };
+      if (id === 'phaser/src/core/events/index.js') return { READY: 'ready', SYSTEM_READY: 'systemready' };
+      if (id === 'phaser/src/utils/object/GetValue.js') {
+        return (obj: Record<string, unknown>, k: string, def: unknown) => (obj && k in obj ? obj[k] : def);
+      }
+      if (id === 'phaser/src/utils/NOOP.js') return noop;
+      if (id === 'phaser/src/scene/Scene.js') return FakeScene;
+      if (id === 'phaser/src/scene/Systems.js') return function FakeSystems() { return new FakeScene().sys; };
+      throw new Error(`Unexpected SceneManager require: ${id}`);
+    }) as new (game: unknown, sceneConfig: unknown) => Record<string, unknown>;
+
+    // Case 1: Mid-teardown access to game/scenes/keys/getScene/systemScene/isBooted, snapshot iteration, re-entrancy, and blocked mid-teardown add/start
+    const gameEvents = new MiniEmitter();
+    const game = { events: gameEvents, tag: 'qa2-game' };
+    const sm = new SlimSceneManager(game, [
+      { key: 'S0', active: true, create() {} },
+      { key: 'S1', active: true, create() {} },
+    ]);
+    gameEvents.emit('ready');
+
+    const s0 = (sm.getScene as (k: string) => FakeScene)('S0');
+    const s1 = (sm.getScene as (k: string) => FakeScene)('S1');
+    const sysScene = sm.systemScene as FakeScene;
+
+    let s0DestroyCount = 0;
+    let s1DestroyCount = 0;
+    let sysDestroyCount = 0;
+    let zombieCreated = false;
+    let s1RestartedMidDestroy = false;
+    let midStateInS0: Record<string, unknown> | null = null;
+    let midStateInSys: Record<string, unknown> | null = null;
+
+    s1.sys.shutdown = () => {
+      s1RestartedMidDestroy = true;
+    };
+    s0.sys.destroy = () => {
+      s0DestroyCount += 1;
+      midStateInS0 = {
+        gameSame: sm.game === game,
+        isBooted: sm.isBooted,
+        systemSceneSame: sm.systemScene === sysScene,
+        scenesLen: (sm.scenes as unknown[]).length,
+        hasKeyS0: (sm.keys as Record<string, unknown>)['S0'] === s0,
+        getSceneS1: (sm.getScene as (k: string) => unknown)('S1') === s1,
+      };
+      // Mutating live scenes array during destroy must NOT prevent snapshotted S1 from being destroyed
+      (sm.scenes as unknown[]).pop();
+      // Re-entrant destroy() MUST be a safe no-op
+      (sm.destroy as () => void)();
+      // Mid-teardown add()/start() MUST NOT create or restart zombie scenes
+      const zombie = (sm.add as (k: string, c: unknown, a: boolean) => unknown)(
+        'Zombie',
+        { create() { zombieCreated = true; } },
+        true,
+      );
+      expect(zombie).toBeNull();
+      (sm.start as (k: string) => unknown)('S1');
+    };
+    s1.sys.destroy = () => {
+      s1DestroyCount += 1;
+    };
+    sysScene.sys.destroy = () => {
+      sysDestroyCount += 1;
+      midStateInSys = {
+        gameSame: sm.game === game,
+        systemSceneSame: sm.systemScene === sysScene,
+        isBooted: sm.isBooted,
+      };
+    };
+
+    expect(() => (sm.destroy as () => void)()).not.toThrow();
+    expect(midStateInS0).toEqual({
+      gameSame: true,
+      isBooted: true,
+      systemSceneSame: true,
+      scenesLen: 2,
+      hasKeyS0: true,
+      getSceneS1: true,
+    });
+    expect(midStateInSys).toEqual({
+      gameSame: true,
+      systemSceneSame: true,
+      isBooted: true,
+    });
+    expect([s0DestroyCount, s1DestroyCount, sysDestroyCount]).toEqual([1, 1, 1]);
+    expect([zombieCreated, s1RestartedMidDestroy]).toEqual([false, false]);
+    expect([sm.game, sm.systemScene, sm.isBooted, sm.isProcessing, sm.customViewports]).toEqual([
+      null, null, false, false, 0,
+    ]);
+    expect(sm.scenes).toEqual([]);
+    expect(Object.keys(sm.keys as object)).toEqual([]);
+    expect(Object.getPrototypeOf(sm.keys)).toBeNull();
+    expect(sm._pending).toEqual([]);
+    expect(sm._start).toEqual([]);
+    expect(sm._queue).toEqual([]);
+    expect(Object.keys(sm._data as object)).toEqual([]);
+    expect(gameEvents.listeners.get('ready')?.length ?? 0).toBe(0);
+    // Idempotent second destroy()
+    expect(() => (sm.destroy as () => void)()).not.toThrow();
+    expect([s0DestroyCount, s1DestroyCount, sysDestroyCount]).toEqual([1, 1, 1]);
+
+    // Case 2: Throw isolation preserves intact state for remaining scenes, still cleans up unconditionally in finally, and rethrows first error
+    const errEvents = new MiniEmitter();
+    const errGame = { events: errEvents };
+    const errSm = new SlimSceneManager(errGame, [
+      { key: 'E0', active: true, create() {} },
+      { key: 'E1', active: true, create() {} },
+    ]);
+    errEvents.emit('ready');
+    errSm.customViewports = 2;
+
+    const e0 = (errSm.getScene as (k: string) => FakeScene)('E0');
+    const e1 = (errSm.getScene as (k: string) => FakeScene)('E1');
+    const eSys = errSm.systemScene as FakeScene;
+    let e0SawIntact = false;
+    let e1SawIntact = false;
+    let e1Destroyed = 0;
+    let eSysDestroyed = 0;
+
+    e0.sys.destroy = () => {
+      e0SawIntact = errSm.game === errGame && (errSm.getScene as (k: string) => unknown)('E1') === e1;
+      errSm.customViewports = Number(errSm.customViewports) - 1;
+      (errSm.destroy as () => void)();
+      throw new Error('qa2-e0-boom');
+    };
+    e1.sys.destroy = () => {
+      e1Destroyed += 1;
+      e1SawIntact = errSm.game === errGame && errSm.systemScene === eSys;
+      throw new Error('qa2-e1-secondary');
+    };
+    eSys.sys.destroy = () => {
+      eSysDestroyed += 1;
+    };
+
+    expect(() => (errSm.destroy as () => void)()).toThrow('qa2-e0-boom');
+    expect([e0SawIntact, e1SawIntact, e1Destroyed, eSysDestroyed]).toEqual([true, true, 1, 1]);
+    expect([errSm.game, errSm.systemScene, errSm.isBooted, errSm.isProcessing, errSm.customViewports]).toEqual([
+      null, null, false, false, 0,
+    ]);
+    expect(errSm.scenes).toEqual([]);
+    expect(Object.keys(errSm.keys as object)).toEqual([]);
+    expect(() => (errSm.destroy as () => void)()).not.toThrow();
+  });
+
+  it('[R166 QA-3 P1] CameraManager.shutdown() guards missing/partial systems.events via g.off and destroy() keeps scene/systems/default intact during try with re-entrancy guard & unconditional finally cleanup', () => {
+    class MockCam {
+      _x: number; _y: number; _width: number; _height: number;
+      id = 0; name = ''; visible = true; alpha = 1; destroyed = 0;
+      constructor(x: number, y: number, w: number, h: number) {
+        this._x = x; this._y = y; this._width = w; this._height = h;
+      }
+      setName(n: string) { this.name = n; return this; }
+      setScene() { return this; }
+      setRoundPixels() { return this; }
+      setSize(w: number, h: number) { this._width = w; this._height = h; return this; }
+      preRender() {}
+      update() {}
+      destroy() { this.destroyed += 1; }
+    }
+
+    const SlimCameraManager = loadCjsModule(PHASER_SLIM_CAMERA_MANAGER, (id) => {
+      if (id === './phaser-slim-camera.cjs') return MockCam;
+      if (id === 'phaser/src/plugins/PluginCache.js') return { register: () => {} };
+      if (id === 'phaser/src/scale/events/index.js') return { RESIZE: 'resize' };
+      if (id === 'phaser/src/scene/events/index.js') {
+        return { BOOT: 'boot', START: 'start', UPDATE: 'update', SHUTDOWN: 'shutdown', DESTROY: 'destroy' };
+      }
+      throw new Error(`Unexpected CameraManager require: ${id}`);
+    }) as new (scene: unknown) => Record<string, unknown>;
+
+    const makeScene = () => {
+      const events = new MiniEmitter();
+      const scaleEvents = new MiniEmitter();
+      const scene = {
+        tag: 'qa3-scene',
+        sys: {
+          settings: { cameras: null },
+          events,
+          scale: { width: 1280, height: 720 },
+          game: { config: { roundPixels: false }, scale: scaleEvents },
+        },
+      };
+      return { scene, events, scaleEvents };
+    };
+
+    // Case 1: shutdown() with missing systems, partial systems.events (no .off), throwing events.off, and re-entrant shutdown()
+    {
+      const { scene, events } = makeScene();
+      const mgr = new SlimCameraManager(scene);
+      events.emit('boot');
+      events.emit('start');
+      const mainCam = mgr.main as MockCam;
+      // Partial systems.events without .off MUST NOT throw (guarded via g.off)
+      mgr.systems = { events: {} };
+      expect(() => (mgr.shutdown as () => void)()).not.toThrow();
+      expect([mainCam.destroyed, mgr.main]).toEqual([1, undefined]);
+      expect(mgr.cameras).toEqual([]);
+
+      // Null systems MUST NOT throw
+      const c2 = new MockCam(0, 0, 100, 100);
+      mgr.cameras = [c2];
+      mgr.systems = null;
+      expect(() => (mgr.shutdown as () => void)()).not.toThrow();
+      expect([c2.destroyed, mgr.cameras]).toEqual([1, []]);
+
+      // [R151-4a / R172-B #1] Throwing systems.events.off('update') MUST still detach 'shutdown', destroy cameras, reset _shuttingDown, and preserve primary cam.destroy error
+      const c3 = new MockCam(0, 0, 100, 100);
+      mgr.cameras = [c3];
+      mgr.main = c3;
+      const offCalls1: string[] = [];
+      mgr.systems = {
+        events: {
+          off: (ev: string) => {
+            offCalls1.push(ev);
+            if (ev === 'update') {
+              throw new Error('qa3-off-update-boom');
+            }
+          },
+        },
+      };
+      expect(() => (mgr.shutdown as () => void)()).toThrow('qa3-off-update-boom');
+      expect(offCalls1).toEqual(['update', 'shutdown']);
+      expect([c3.destroyed, mgr.main, mgr.cameras, mgr._shuttingDown]).toEqual([1, undefined, [], false]);
+
+      // Primary camera-destroy error E1 MUST NOT be masked by secondary events.off('update') error E2, and 'shutdown' MUST still detach
+      const c4 = new MockCam(0, 0, 100, 100);
+      c4.destroy = () => {
+        c4.destroyed += 1;
+        throw new Error('qa3-primary-cam-err');
+      };
+      mgr.cameras = [c4];
+      mgr.main = c4;
+      const offCalls2: string[] = [];
+      mgr.systems = {
+        events: {
+          off: (ev: string) => {
+            offCalls2.push(ev);
+            if (ev === 'update') {
+              throw new Error('qa3-secondary-off-err');
+            }
+          },
+        },
+      };
+      expect(() => (mgr.shutdown as () => void)()).toThrow('qa3-primary-cam-err');
+      expect(offCalls2).toEqual(['update', 'shutdown']);
+      expect([c4.destroyed, mgr.main, mgr.cameras, mgr._shuttingDown]).toEqual([1, undefined, [], false]);
+
+      // Re-entrant shutdown() from cam0.destroy() MUST NOT double-destroy or recurse
+      const { scene: sRe, events: eRe } = makeScene();
+      const reMgr = new SlimCameraManager(sRe);
+      eRe.emit('boot');
+      eRe.emit('start');
+      const reCam0 = reMgr.main as MockCam;
+      const reCam1 = (reMgr.add as (x: number, y: number, w: number, h: number) => MockCam)(0, 0, 100, 100);
+      reCam0.destroy = () => {
+        reCam0.destroyed += 1;
+        (reMgr.shutdown as () => void)();
+      };
+      expect(() => (reMgr.shutdown as () => void)()).not.toThrow();
+      expect([reCam0.destroyed, reCam1.destroyed]).toEqual([1, 1]);
+      expect(reMgr.cameras).toEqual([]);
+      expect(reMgr.main).toBeUndefined();
+    }
+
+    // Case 2: destroy() keeps scene/systems/default intact during shutdown() & default.destroy(), blocks re-entrancy & mid-teardown start(), and clears in finally
+    {
+      const { scene, events, scaleEvents } = makeScene();
+      const mgr = new SlimCameraManager(scene);
+      events.emit('boot');
+      events.emit('start');
+      const mainCam = mgr.main as MockCam;
+      const extraCam = (mgr.add as (x: number, y: number, w: number, h: number) => MockCam)(0, 0, 320, 180);
+      const defaultCam = mgr.default as MockCam;
+
+      let midMainState: Record<string, unknown> | null = null;
+      let midDefaultState: Record<string, unknown> | null = null;
+
+      mainCam.destroy = () => {
+        mainCam.destroyed += 1;
+        midMainState = {
+          sceneSame: mgr.scene === scene,
+          systemsSame: mgr.systems === scene.sys,
+          defaultSame: mgr.default === defaultCam,
+        };
+        // Re-entrant destroy() and mid-teardown START MUST both be safe no-ops
+        (mgr.destroy as () => void)();
+        events.emit('start');
+      };
+      defaultCam.destroy = () => {
+        defaultCam.destroyed += 1;
+        midDefaultState = {
+          sceneSame: mgr.scene === scene,
+          systemsSame: mgr.systems === scene.sys,
+          defaultSame: mgr.default === defaultCam,
+        };
+        (mgr.destroy as () => void)();
+      };
+
+      expect(() => (mgr.destroy as () => void)()).not.toThrow();
+      expect(midMainState).toEqual({ sceneSame: true, systemsSame: true, defaultSame: true });
+      expect(midDefaultState).toEqual({ sceneSame: true, systemsSame: true, defaultSame: true });
+      expect([mainCam.destroyed, extraCam.destroyed, defaultCam.destroyed]).toEqual([1, 1, 1]);
+      expect([mgr.scene, mgr.systems, mgr.default, mgr.main]).toEqual([null, null, null, undefined]);
+      expect(mgr.cameras).toEqual([]);
+      for (const ev of ['boot', 'start', 'update', 'shutdown', 'destroy']) {
+        expect(events.listeners.get(ev)?.length ?? 0, `expected 0 ${ev} listeners`).toBe(0);
+      }
+      expect(scaleEvents.listeners.get('resize')?.length ?? 0).toBe(0);
+      // Idempotent repeat destroy()
+      expect(() => (mgr.destroy as () => void)()).not.toThrow();
+      expect([mainCam.destroyed, extraCam.destroyed, defaultCam.destroyed]).toEqual([1, 1, 1]);
+    }
+
+    // Case 3: Throwing main/extra/default camera destroy() keeps refs intact during try, isolates throws, cleans up unconditionally in finally, and rethrows first error
+    {
+      const { scene, events, scaleEvents } = makeScene();
+      const mgr = new SlimCameraManager(scene);
+      events.emit('boot');
+      events.emit('start');
+      const mainCam = mgr.main as MockCam;
+      const extraCam = (mgr.add as (x: number, y: number, w: number, h: number) => MockCam)(0, 0, 200, 100);
+      const defaultCam = mgr.default as MockCam;
+
+      let extraSawIntact = false;
+      let defaultSawIntact = false;
+
+      mainCam.destroy = () => {
+        mainCam.destroyed += 1;
+        throw new Error('qa3-cam0-boom');
+      };
+      extraCam.destroy = () => {
+        extraCam.destroyed += 1;
+        extraSawIntact = mgr.scene === scene && mgr.systems === scene.sys && mgr.default === defaultCam;
+        throw new Error('qa3-cam1-secondary');
+      };
+      defaultCam.destroy = () => {
+        defaultCam.destroyed += 1;
+        defaultSawIntact = mgr.scene === scene && mgr.systems === scene.sys && mgr.default === defaultCam;
+        throw new Error('qa3-default-secondary');
+      };
+
+      expect(() => (mgr.destroy as () => void)()).toThrow('qa3-cam0-boom');
+      expect([mainCam.destroyed, extraCam.destroyed, defaultCam.destroyed, extraSawIntact, defaultSawIntact]).toEqual([
+        1, 1, 1, true, true,
+      ]);
+      expect([mgr.scene, mgr.systems, mgr.default, mgr.main]).toEqual([null, null, null, undefined]);
+      expect(mgr.cameras).toEqual([]);
+      for (const ev of ['boot', 'start', 'update', 'shutdown', 'destroy']) {
+        expect(events.listeners.get(ev)?.length ?? 0, `expected 0 ${ev} listeners after throw`).toBe(0);
+      }
+      expect(scaleEvents.listeners.get('resize')?.length ?? 0).toBe(0);
+      expect(() => (mgr.destroy as () => void)()).not.toThrow();
+
+      // Case 3b: Throwing systems.events.off during CameraManager.destroy() MUST still detach ScaleEvents.RESIZE and null all refs
+      const { scene: sOff, events: eOff, scaleEvents: scOff } = makeScene();
+      const mgrOff = new SlimCameraManager(sOff);
+      eOff.emit('boot');
+      eOff.emit('start');
+      const offEvsInDestroy: string[] = [];
+      const origOff = eOff.off.bind(eOff);
+      eOff.off = (ev: string, fn?: (...a: unknown[]) => void) => {
+        offEvsInDestroy.push(ev);
+        const res = origOff(ev, fn);
+        if (ev === 'boot') {
+          throw new Error('qa3-destroy-off-boot-boom');
+        }
+        return res;
+      };
+      expect(() => (mgrOff.destroy as () => void)()).toThrow('qa3-destroy-off-boot-boom');
+      expect(offEvsInDestroy).toEqual(expect.arrayContaining(['boot', 'start', 'update', 'shutdown', 'destroy']));
+      expect(scOff.listeners.get('resize')?.length ?? 0).toBe(0);
+      expect([mgrOff.scene, mgrOff.systems, mgrOff.default, mgrOff.main, mgrOff._destroyed, mgrOff._destroying]).toEqual([
+        null, null, null, undefined, true, false,
+      ]);
+    }
+  });
+
+  it('[R166 QA-4 P2] InputManager sets enabled=false in destroy() finally, stops updateInputPlugins() on mid-loop destroy, and InputPlugin.isActive() returns false mid-/post-InputManager teardown', () => {
+    const INPUT_CONST = {
+      MOUSE_DOWN: 0, MOUSE_MOVE: 1, MOUSE_UP: 2, TOUCH_START: 3, TOUCH_MOVE: 4, TOUCH_END: 5, TOUCH_CANCEL: 7, MOUSE_WHEEL: 9,
+    };
+    const INPUT_EVENTS = {
+      BOOT: 'boot', START: 'start', PRE_UPDATE: 'preupdate', UPDATE: 'update', SHUTDOWN: 'shutdown', DESTROY: 'destroy',
+      MANAGER_BOOT: 'boot', MANAGER_UPDATE: 'update', GAME_OVER: 'gameover', GAME_OUT: 'gameout',
+      POINTERLOCK_CHANGE: 'pointerlockchange',
+      POINTER_DOWN: 'pointerdown', POINTER_DOWN_OUTSIDE: 'pointerdownoutside',
+      POINTER_MOVE: 'pointermove', POINTER_UP: 'pointerup', POINTER_UP_OUTSIDE: 'pointerupoutside',
+      POINTER_WHEEL: 'pointerwheel',
+    };
+    const GAME_EVENTS = { BOOT: 'boot', PRE_RENDER: 'prerender', DESTROY: 'destroy' };
+    const SCENE_EVENTS = { BOOT: 'boot', START: 'start', PRE_UPDATE: 'preupdate', SHUTDOWN: 'shutdown', DESTROY: 'destroy' };
+
+    class MockPointer {
+      manager: unknown;
+      id: number;
+      smoothFactor = 0;
+      active = false;
+      downElement: unknown = null;
+      upElement: unknown = null;
+      deltaX = 0; deltaY = 0; deltaZ = 0;
+      constructor(manager: unknown, id: number) {
+        this.manager = manager;
+        this.id = id;
+      }
+      down(e: { target?: unknown }) { this.downElement = e.target ?? null; }
+      move() {}
+      up(e: { target?: unknown }) { this.upElement = e.target ?? null; }
+      wheel() {}
+      updateMotion() {}
+      reset() {}
+      destroy() { this.manager = null; }
+    }
+
+    const SlimInputManager = loadCjsModule(PHASER_SLIM_INPUT_MANAGER, (id) => {
+      if (id === 'phaser/src/input/const.js') return INPUT_CONST;
+      if (id === 'phaser/src/events/EventEmitter.js') return MiniEmitter;
+      if (id === 'phaser/src/input/events/index.js') return INPUT_EVENTS;
+      if (id === 'phaser/src/core/events/index.js') return GAME_EVENTS;
+      if (id === 'phaser/src/input/keyboard/KeyboardManager.js') return class { destroy() {} };
+      if (id === 'phaser/src/input/mouse/MouseManager.js') return class { locked = false; destroy() {} };
+      if (id === 'phaser/src/input/touch/TouchManager.js') return class { destroy() {} };
+      if (id === 'phaser/src/input/Pointer.js') return MockPointer;
+      throw new Error(`Unexpected InputManager require: ${id}`);
+    }) as new (game: unknown, config: unknown) => Record<string, unknown>;
+
+    const SlimInputPlugin = loadCjsModule(PHASER_SLIM_INPUT_PLUGIN, (id) => {
+      if (id === 'phaser/src/input/const.js') return INPUT_CONST;
+      if (id === 'phaser/src/input/events/index.js') return INPUT_EVENTS;
+      if (id === 'phaser/src/events/EventEmitter.js') return MiniEmitter;
+      if (id === 'phaser/src/input/InputPluginCache.js') return { install: () => {} };
+      if (id === 'phaser/src/plugins/PluginCache.js') return { register: () => {} };
+      if (id === 'phaser/src/scene/events/index.js') return SCENE_EVENTS;
+      throw new Error(`Unexpected InputPlugin require: ${id}`);
+    }) as new (scene: unknown) => Record<string, unknown>;
+
+    // Case 1: InputManager.destroy() sets enabled = false in finally (both normal & throwing teardown)
+    {
+      const ev1 = new MiniEmitter();
+      const canvas = { style: { cursor: '' } };
+      const g1 = { events: ev1, canvas, scale: { transformX: (x: number) => x, transformY: (y: number) => y }, loop: { now: 0, delta: 16 }, scene: { getScenes: () => [] } };
+      const im1 = new SlimInputManager(g1, { inputKeyboard: true, inputMouse: true, inputTouch: false, inputActivePointers: 1, inputSmoothFactor: 0 });
+      ev1.emit('boot');
+      expect(im1.enabled).toBe(true);
+      (im1.destroy as () => void)();
+      expect(im1.enabled).toBe(false);
+      expect(im1.game).toBeNull();
+
+      const ev2 = new MiniEmitter();
+      const g2 = { ...g1, events: ev2 };
+      const im2 = new SlimInputManager(g2, { inputKeyboard: true, inputMouse: true, inputTouch: false, inputActivePointers: 1, inputSmoothFactor: 0 });
+      ev2.emit('boot');
+      im2.keyboard = { destroy: () => { throw new Error('qa4-kb-boom'); } };
+      expect(() => (im2.destroy as () => void)()).toThrow('qa4-kb-boom');
+      expect(im2.enabled).toBe(false);
+      expect(im2.game).toBeNull();
+    }
+
+    // Case 2: updateInputPlugins() aborts remaining scenes when a pointer handler destroys the game/InputManager mid-loop
+    {
+      const ev = new MiniEmitter();
+      const canvas = { style: { cursor: '' } };
+      const scenesList: Array<{ sys: Record<string, unknown> }> = [];
+      const game: Record<string, unknown> = {
+        events: ev,
+        canvas,
+        scale: { transformX: (x: number) => x, transformY: (y: number) => y },
+        loop: { now: 0, delta: 16 },
+        scene: { getScenes: () => scenesList },
+      };
+      const im = new SlimInputManager(game, {
+        inputKeyboard: false, inputMouse: true, inputTouch: false, inputActivePointers: 1, inputSmoothFactor: 0,
+      });
+      game.input = im;
+      ev.emit('boot');
+
+      const makeInputScene = (key: string) => {
+        const sEvents = new MiniEmitter();
+        const s = {
+          sys: {
+            settings: { key },
+            game,
+            events: sEvents,
+            cameras: {},
+            displayList: {},
+            canInput: () => true,
+            input: null as unknown,
+          },
+        };
+        const plugin = new SlimInputPlugin(s);
+        s.sys.input = plugin;
+        sEvents.emit('boot');
+        sEvents.emit('start');
+        return { scene: s, plugin };
+      };
+
+      const top = makeInputScene('TopScene');
+      const bottom = makeInputScene('BottomScene');
+      scenesList.push(top.scene, bottom.scene);
+
+      let topDownCalls = 0;
+      let bottomUpdateCalls = 0;
+      let bottomDownCalls = 0;
+      const origBottomUpdate = bottom.plugin.update as (t: number, p: unknown[]) => boolean;
+      bottom.plugin.update = (t: number, p: unknown[]) => {
+        bottomUpdateCalls += 1;
+        return origBottomUpdate.call(bottom.plugin, t, p);
+      };
+      (top.plugin.on as (e: string, fn: () => void) => void)('pointerdown', () => {
+        topDownCalls += 1;
+        // Simulate game.destroy(true) destroying InputManager mid-dispatch
+        (im.destroy as () => void)();
+      });
+      (bottom.plugin.on as (e: string, fn: () => void) => void)('pointerdown', () => {
+        bottomDownCalls += 1;
+      });
+
+      expect(() => (im.onMouseDown as (e: unknown) => void)({ target: canvas })).not.toThrow();
+      expect([topDownCalls, bottomUpdateCalls, bottomDownCalls]).toEqual([1, 0, 0]);
+      expect(im.enabled).toBe(false);
+      expect(im.game).toBeNull();
+      // Direct post-destroy updateInputPlugins() stays a safe no-op
+      expect(() => (im.updateInputPlugins as (t: number, p: unknown[]) => void)(0, [])).not.toThrow();
+      expect(bottomUpdateCalls).toBe(0);
+
+      // Edge case: getScenes() itself destroys InputManager before loop iteration 0
+      const evPre = new MiniEmitter();
+      let preSceneUpdateCalls = 0;
+      let preIm!: Record<string, unknown>;
+      const preGame: Record<string, unknown> = {
+        events: evPre,
+        canvas,
+        scale: { transformX: (x: number) => x, transformY: (y: number) => y },
+        loop: { now: 0, delta: 16 },
+        scene: {
+          getScenes: () => {
+            (preIm.destroy as () => void)();
+            return [{ sys: { input: { update: () => { preSceneUpdateCalls += 1; return false; } } } }];
+          },
+        },
+      };
+      preIm = new SlimInputManager(preGame, {
+        inputKeyboard: false, inputMouse: true, inputTouch: false, inputActivePointers: 1, inputSmoothFactor: 0,
+      });
+      evPre.emit('boot');
+      expect(() => (preIm.updateInputPlugins as (t: number, p: unknown[]) => void)(0, [])).not.toThrow();
+      expect(preSceneUpdateCalls).toBe(0);
+    }
+
+    // Case 3: InputPlugin.isActive() returns false mid-teardown and post-teardown of InputManager, and when manager/game is null
+    {
+      const ev = new MiniEmitter();
+      const canvas = { style: { cursor: '' } };
+      const game: Record<string, unknown> = {
+        events: ev,
+        canvas,
+        scale: { transformX: (x: number) => x, transformY: (y: number) => y },
+        loop: { now: 0, delta: 16 },
+        scene: { getScenes: () => [] },
+      };
+      const im = new SlimInputManager(game, {
+        inputKeyboard: true, inputMouse: true, inputTouch: false, inputActivePointers: 1, inputSmoothFactor: 0,
+      });
+      game.input = im;
+      ev.emit('boot');
+
+      const sEvents = new MiniEmitter();
+      const plugin = new SlimInputPlugin({
+        sys: { settings: { key: 'ActiveCheck' }, game, events: sEvents, cameras: {}, displayList: {}, canInput: () => true },
+      });
+      sEvents.emit('boot');
+      sEvents.emit('start');
+
+      expect((plugin.isActive as () => boolean)()).toBe(true);
+
+      // Mid-InputManager teardown (inside keyboard.destroy(), before finally clears game/enabled):
+      // im._destroyed is already true while im.game & im.enabled are still truthy!
+      let activeDuringImDestroy: boolean | null = null;
+      let imStillHadGameAndEnabled = false;
+      im.keyboard = {
+        destroy: () => {
+          imStillHadGameAndEnabled = Boolean(im.game) && im.enabled === true;
+          activeDuringImDestroy = (plugin.isActive as () => boolean)();
+        },
+      };
+
+      (im.destroy as () => void)();
+      expect(imStillHadGameAndEnabled).toBe(true);
+      expect(activeDuringImDestroy).toBe(false);
+      // Post-teardown: even though plugin itself hasn't been destroyed yet, isActive() MUST be false
+      expect((plugin.isActive as () => boolean)()).toBe(false);
+
+      // Edge cases on synthetic managers: game=null or _destroyed=true even if enabled=true; and manager=null
+      plugin.manager = { enabled: true, _destroyed: false, game: null };
+      expect((plugin.isActive as () => boolean)()).toBe(false);
+      plugin.manager = { enabled: true, _destroyed: true, game: { canvas } };
+      expect((plugin.isActive as () => boolean)()).toBe(false);
+      plugin.manager = null;
+      expect((plugin.isActive as () => boolean)()).toBe(false);
+
+      // [R172-B #2] Direct InputPlugin.destroy() on an active Scene MUST report isActive() === false during SHUTDOWN & DESTROY listeners (while manager/scene/enabled are still live)
+      const ev2 = new MiniEmitter();
+      const game2: Record<string, unknown> = {
+        events: ev2,
+        canvas,
+        scale: { transformX: (x: number) => x, transformY: (y: number) => y },
+        loop: { now: 0, delta: 16 },
+        scene: { getScenes: () => [] },
+      };
+      const im2 = new SlimInputManager(game2, {
+        inputKeyboard: false, inputMouse: true, inputTouch: false, inputActivePointers: 1, inputSmoothFactor: 0,
+      });
+      game2.input = im2;
+      ev2.emit('boot');
+      const sEv2 = new MiniEmitter();
+      const plugin2 = new SlimInputPlugin({
+        sys: { settings: { key: 'SelfDestroy' }, game: game2, events: sEv2, cameras: {}, displayList: {}, canInput: () => true },
+      });
+      sEv2.emit('boot');
+      sEv2.emit('start');
+      expect((plugin2.isActive as () => boolean)()).toBe(true);
+
+      let activeInShutdown: boolean | null = null;
+      let activeInDestroy: boolean | null = null;
+      let updateEmitInDestroy = 0;
+      const pEvents = plugin2.pluginEvents as InstanceType<typeof MiniEmitter>;
+      pEvents.on(INPUT_EVENTS.UPDATE, () => {
+        updateEmitInDestroy += 1;
+      });
+      pEvents.on(INPUT_EVENTS.SHUTDOWN, () => {
+        activeInShutdown = (plugin2.isActive as () => boolean)();
+      });
+      pEvents.on(INPUT_EVENTS.DESTROY, () => {
+        activeInDestroy = (plugin2.isActive as () => boolean)();
+        (plugin2.updatePoll as (t: number, d: number) => void)(100, 16);
+      });
+      (plugin2.destroy as () => void)();
+      expect(activeInShutdown).toBe(false);
+      expect(activeInDestroy).toBe(false);
+      expect(updateEmitInDestroy).toBe(0);
+      expect((plugin2.isActive as () => boolean)()).toBe(false);
+      (im2.destroy as () => void)();
+    }
+  });
+});

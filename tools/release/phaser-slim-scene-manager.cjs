@@ -27,6 +27,32 @@ var NOOP = require('phaser/src/utils/NOOP.js');
 var Scene = require('phaser/src/scene/Scene.js');
 var Systems = require('phaser/src/scene/Systems.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+var hasOwn = Object.prototype.hasOwnProperty;
+
+function isDead (mgr)
+{
+    return !mgr.game || mgr._destroying || mgr._destroyed;
+}
+
+function createSceneFromConfig (mgr, key, sceneConfig)
+{
+    if (sceneConfig instanceof Scene)
+    {
+        return mgr.createSceneFromInstance(key, sceneConfig);
+    }
+
+    if (sceneConfig !== null && typeof sceneConfig === 'object')
+    {
+        return mgr.createSceneFromObject(key, sceneConfig);
+    }
+
+    if (typeof sceneConfig === 'function')
+    {
+        return mgr.createSceneFromFunction(key, sceneConfig);
+    }
+
+    return null;
+}
 
 function destroyUnattachedScene (scene)
 {
@@ -54,6 +80,8 @@ var SceneManager = new Class({
         this.isBooted = false;
         this.customViewports = 0;
         this.systemScene = undefined;
+        this._destroying = false;
+        this._destroyed = false;
 
         if (sceneConfig)
         {
@@ -78,7 +106,7 @@ var SceneManager = new Class({
 
     bootQueue: function ()
     {
-        if (this.isBooted || !this.game)
+        if (this.isBooted || isDead(this))
         {
             return;
         }
@@ -116,20 +144,7 @@ var SceneManager = new Class({
             key = entry.key;
             sceneConfig = entry.scene;
 
-            var newScene = null;
-
-            if (sceneConfig instanceof Scene)
-            {
-                newScene = this.createSceneFromInstance(key, sceneConfig);
-            }
-            else if (sceneConfig !== null && typeof sceneConfig === 'object')
-            {
-                newScene = this.createSceneFromObject(key, sceneConfig);
-            }
-            else if (typeof sceneConfig === 'function')
-            {
-                newScene = this.createSceneFromFunction(key, sceneConfig);
-            }
+            var newScene = createSceneFromConfig(this, key, sceneConfig);
 
             if (!this.game)
             {
@@ -152,7 +167,7 @@ var SceneManager = new Class({
                 newScene.sys.settings.data = entry.data;
             }
 
-            if (Object.prototype.hasOwnProperty.call(this._data, key))
+            if (hasOwn.call(this._data, key))
             {
                 if (this._data[key].data !== undefined)
                 {
@@ -196,7 +211,7 @@ var SceneManager = new Class({
 
     processQueue: function ()
     {
-        if (!this.game)
+        if (isDead(this))
         {
             return;
         }
@@ -276,7 +291,7 @@ var SceneManager = new Class({
 
     add: function (key, sceneConfig, autoStart, data)
     {
-        if (!this.game)
+        if (isDead(this))
         {
             return null;
         }
@@ -298,20 +313,7 @@ var SceneManager = new Class({
 
         key = this.getKey(key, sceneConfig);
 
-        var newScene = null;
-
-        if (sceneConfig instanceof Scene)
-        {
-            newScene = this.createSceneFromInstance(key, sceneConfig);
-        }
-        else if (sceneConfig !== null && typeof sceneConfig === 'object')
-        {
-            newScene = this.createSceneFromObject(key, sceneConfig);
-        }
-        else if (typeof sceneConfig === 'function')
-        {
-            newScene = this.createSceneFromFunction(key, sceneConfig);
-        }
+        var newScene = createSceneFromConfig(this, key, sceneConfig);
 
         if (!this.game || !newScene)
         {
@@ -376,7 +378,7 @@ var SceneManager = new Class({
     {
         this.processQueue();
 
-        if (!this.game)
+        if (isDead(this))
         {
             return;
         }
@@ -416,6 +418,11 @@ var SceneManager = new Class({
 
     render: function (renderer)
     {
+        if (isDead(this))
+        {
+            return;
+        }
+
         try
         {
             for (var i = 0; i < this.scenes.length; i++)
@@ -486,7 +493,7 @@ var SceneManager = new Class({
                 key = configKey;
             }
 
-            if (Object.prototype.hasOwnProperty.call(this.keys, key))
+            if (hasOwn.call(this.keys, key))
             {
                 throw new Error('Cannot add Scene with duplicate key: ' + key);
             }
@@ -553,18 +560,18 @@ var SceneManager = new Class({
             }
         }
 
-        if (Object.prototype.hasOwnProperty.call(sceneConfig, 'extend'))
+        if (hasOwn.call(sceneConfig, 'extend'))
         {
             for (var propertyKey in sceneConfig.extend)
             {
-                if (!Object.prototype.hasOwnProperty.call(sceneConfig.extend, propertyKey))
+                if (!hasOwn.call(sceneConfig.extend, propertyKey))
                 {
                     continue;
                 }
 
                 var value = sceneConfig.extend[propertyKey];
 
-                if (propertyKey === 'data' && Object.prototype.hasOwnProperty.call(newScene, 'data') && typeof value === 'object')
+                if (propertyKey === 'data' && hasOwn.call(newScene, 'data') && typeof value === 'object')
                 {
                     newScene.data.merge(value);
                 }
@@ -590,12 +597,12 @@ var SceneManager = new Class({
         {
             key = sceneConfig.sys.settings.key;
         }
-        else if (sceneConfig !== null && typeof sceneConfig === 'object' && Object.prototype.hasOwnProperty.call(sceneConfig, 'key'))
+        else if (sceneConfig !== null && typeof sceneConfig === 'object' && hasOwn.call(sceneConfig, 'key'))
         {
             key = sceneConfig.key;
         }
 
-        if (Object.prototype.hasOwnProperty.call(this.keys, key))
+        if (hasOwn.call(this.keys, key))
         {
             throw new Error('Cannot add Scene with duplicate key: ' + key);
         }
@@ -628,7 +635,7 @@ var SceneManager = new Class({
     {
         if (typeof key === 'string')
         {
-            if (Object.prototype.hasOwnProperty.call(this.keys, key))
+            if (hasOwn.call(this.keys, key))
             {
                 return this.keys[key];
             }
@@ -689,7 +696,7 @@ var SceneManager = new Class({
 
     start: function (key, data)
     {
-        if (!this.game)
+        if (isDead(this))
         {
             return this;
         }
@@ -748,48 +755,53 @@ var SceneManager = new Class({
 
     destroy: function ()
     {
-        if (!this.game && !this.systemScene && this.scenes.length === 0)
+        if (this._destroyed || this._destroying)
         {
             return;
         }
 
-        var scenes = this.scenes;
+        this._destroying = true;
+
+        var scenes = this.scenes ? this.scenes.slice() : [];
         var systemScene = this.systemScene;
         var game = this.game;
-
-        this.update = NOOP;
-        this.render = NOOP;
-        this.keys = Object.create(null);
-        this.scenes = [];
-        this._pending = [];
-        this._start = [];
-        this._queue = [];
-        this._data = Object.create(null);
-        this.isProcessing = false;
-        this._flushingPending = false;
-        this.isBooted = false;
-        this.customViewports = 0;
-        this.game = null;
-        this.systemScene = null;
-
         var g = slimUnsupported.createGuard();
 
-        g.off(game && game.events, GameEvents.READY, this.bootQueue, this);
-
-        for (var i = 0; i < scenes.length; i++)
+        try
         {
-            if (scenes[i] && scenes[i].sys)
+            g.off(game && game.events, GameEvents.READY, this.bootQueue, this);
+
+            for (var i = 0; i < scenes.length; i++)
             {
-                g.run(scenes[i].sys.destroy, scenes[i].sys);
+                if (scenes[i] && scenes[i].sys)
+                {
+                    g.run(scenes[i].sys.destroy, scenes[i].sys);
+                }
+            }
+
+            if (systemScene && systemScene.sys)
+            {
+                g.run(systemScene.sys.destroy, systemScene.sys);
             }
         }
-
-        if (systemScene && systemScene.sys)
+        finally
         {
-            g.run(systemScene.sys.destroy, systemScene.sys);
+            this._destroyed = true;
+            this._destroying = false;
+            this.update = NOOP;
+            this.render = NOOP;
+            this.keys = Object.create(null);
+            this.scenes = [];
+            this._pending = [];
+            this._start = [];
+            this._queue = [];
+            this._data = Object.create(null);
+            this.isProcessing = false;
+            this._flushingPending = false;
+            this.isBooted = false;
+            this.customViewports = 0;
+            this.game = this.systemScene = null;
         }
-
-        this.customViewports = 0;
 
         g.rethrow();
     }

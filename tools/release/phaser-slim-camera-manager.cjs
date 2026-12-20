@@ -24,6 +24,25 @@ var ScaleEvents = require('phaser/src/scale/events/index.js');
 var SceneEvents = require('phaser/src/scene/events/index.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+function isDead (cm)
+{
+    return cm._destroyed || cm._destroying;
+}
+
+function initMain (cm, sys)
+{
+    if (sys.settings.cameras)
+    {
+        cm.fromJSON(sys.settings.cameras);
+    }
+    else
+    {
+        cm.add();
+    }
+
+    cm.main = cm.cameras[0];
+}
+
 var CameraManager = new Class({
 
     initialize:
@@ -36,6 +55,9 @@ var CameraManager = new Class({
         this.cameras = [];
         this.main = undefined;
         this.default = undefined;
+        this._shuttingDown = false;
+        this._destroying = false;
+        this._destroyed = false;
 
         scene.sys.events.once(SceneEvents.BOOT, this.boot, this);
         scene.sys.events.on(SceneEvents.START, this.start, this);
@@ -43,23 +65,14 @@ var CameraManager = new Class({
 
     boot: function ()
     {
-        if (!this.systems)
+        if (isDead(this) || !this.systems)
         {
             return;
         }
 
         var sys = this.systems;
 
-        if (sys.settings.cameras)
-        {
-            this.fromJSON(sys.settings.cameras);
-        }
-        else
-        {
-            this.add();
-        }
-
-        this.main = this.cameras[0];
+        initMain(this, sys);
 
         this.default = new Camera(0, 0, sys.scale.width, sys.scale.height).setScene(this.scene);
 
@@ -69,25 +82,14 @@ var CameraManager = new Class({
 
     start: function ()
     {
-        if (!this.systems)
+        if (isDead(this) || !this.systems)
         {
             return;
         }
 
         if (!this.main)
         {
-            var sys = this.systems;
-
-            if (sys.settings.cameras)
-            {
-                this.fromJSON(sys.settings.cameras);
-            }
-            else
-            {
-                this.add();
-            }
-
-            this.main = this.cameras[0];
+            initMain(this, this.systems);
         }
 
         var eventEmitter = this.systems.events;
@@ -242,25 +244,39 @@ var CameraManager = new Class({
 
     shutdown: function ()
     {
-        this.main = undefined;
-
-        var cameras = this.cameras;
-        this.cameras = [];
-
-        if (this.systems && this.systems.events)
+        if (this._shuttingDown)
         {
-            this.systems.events.off(SceneEvents.UPDATE, this.update, this);
-            this.systems.events.off(SceneEvents.SHUTDOWN, this.shutdown, this);
+            return;
         }
 
+        this._shuttingDown = true;
+
+        var sys = this.systems;
+        var cameras = this.cameras ? this.cameras.slice() : [];
         var g = slimUnsupported.createGuard();
 
-        for (var i = 0; i < cameras.length; i++)
+        this.main = undefined;
+
+        try
         {
-            if (cameras[i])
+            for (var i = 0; i < cameras.length; i++)
             {
-                g.run(cameras[i].destroy, cameras[i]);
+                if (cameras[i])
+                {
+                    g.run(cameras[i].destroy, cameras[i]);
+                }
             }
+        }
+        finally
+        {
+            this._shuttingDown = false;
+            this.main = undefined;
+            this.cameras = [];
+
+            g.off(sys && sys.events, [
+                SceneEvents.UPDATE, this.update,
+                SceneEvents.SHUTDOWN, this.shutdown
+            ], this);
         }
 
         g.rethrow();
@@ -268,35 +284,44 @@ var CameraManager = new Class({
 
     destroy: function ()
     {
-        var sys = this.systems;
-
-        if (!sys)
+        if (isDead(this))
         {
             return;
         }
 
+        this._destroying = true;
+
+        var sys = this.systems;
         var defaultCam = this.default;
-
-        this.scene = null;
-        this.systems = null;
-        this.default = null;
-
         var g = slimUnsupported.createGuard();
 
-        g.off(sys.events, [
-            SceneEvents.BOOT, this.boot,
-            SceneEvents.START, this.start,
-            SceneEvents.UPDATE, this.update,
-            SceneEvents.SHUTDOWN, this.shutdown,
-            SceneEvents.DESTROY, this.destroy
-        ], this);
-
-        g.off(sys.game && sys.game.scale, ScaleEvents.RESIZE, this.onResize, this);
-        g.run(this.shutdown, this);
-
-        if (defaultCam)
+        try
         {
-            g.run(defaultCam.destroy, defaultCam);
+            g.run(this.shutdown, this);
+
+            if (defaultCam)
+            {
+                g.run(defaultCam.destroy, defaultCam);
+            }
+        }
+        finally
+        {
+            this._destroyed = true;
+            this._destroying = false;
+
+            g.off(sys && sys.events, [
+                SceneEvents.BOOT, this.boot,
+                SceneEvents.START, this.start,
+                SceneEvents.UPDATE, this.update,
+                SceneEvents.SHUTDOWN, this.shutdown,
+                SceneEvents.DESTROY, this.destroy
+            ], this);
+
+            g.off(sys && sys.game && sys.game.scale, ScaleEvents.RESIZE, this.onResize, this);
+
+            this.main = undefined;
+            this.cameras = [];
+            this.scene = this.systems = this.default = null;
         }
 
         g.rethrow();
