@@ -398,8 +398,7 @@ interface ParticleSlot {
   active: boolean;
   kind?: string;
   priority?: number;
-  isAmbient?: boolean;
-  remainingMs?: number;
+  elapsedMs?: number;
   lifeMs?: number;
 }
 
@@ -563,11 +562,19 @@ function clearRingsSparksAndCooldowns(s: SceneAccess): void {
 }
 
 function saturateP3Particles(s: SceneAccess): void {
+  // First poison slots with steam/expired state to prove real Particle fields (kind='spark', elapsedMs=0) are restored
   for (const p of s.particles) {
     p.active = true;
+    p.kind = 'steam';
+    p.elapsedMs = 999;
+    p.lifeMs = 500;
+    p.priority = 1;
+  }
+  for (const p of s.particles) {
+    p.active = true;
+    p.kind = 'spark';
     p.priority = 3;
-    p.isAmbient = false;
-    p.remainingMs = 500;
+    p.elapsedMs = 0;
     p.lifeMs = 500;
   }
 }
@@ -1122,27 +1129,151 @@ describe('M5-21: Cinderlob Mortar Large-Cluster Detonation Inner Gold Ring & Fin
         );
       }
 
-      // 5B. WCAG 1.4.11 >= 3.05:1 over 2x peak Bulwark aura (185.19ms) over #333845 at Flash 0% and 100%
+      // 5B. WCAG 1.4.11 >= 3.05:1 & 101-step Flash monotonicity over 1x & 2x Bulwark aura at BOTH peak (185.19ms) and trough (555.56ms) over #333845
       const aura = createBulwarkAuraToneScratch();
-      for (const [flashOn, flashVal] of [
-        [false, 0],
-        [true, 1],
+      for (const [auraLabel, auraMs] of [
+        ['peak-185.19ms', 185.19],
+        ['trough-555.56ms', 555.56],
       ] as const) {
-        const st = innerSamples[flashOn ? 100 : 0]!;
-        fillBulwarkAuraVisualTone(aura, flashOn, flashVal, 185.19);
-        const bg1 = packRgb(blendFloat(aura.fillColor, aura.fillAlpha, 0x333845));
-        const bg2 = packRgb(blendFloat(aura.fillColor, aura.fillAlpha, bg1));
-        const crFloat = contrastRatioRgb(blendFloat(st.color, st.alpha, bg2), unpackHex(bg2));
-        const cr8 = contrastRatioRgb(blend8Bit(st.color, st.alpha, bg2), unpackHex(bg2));
-        expect(
-          crFloat,
-          `inner 0xfde047 float CR over #333845 + 2x peak Bulwark (flash=${flashVal}) >= 3.05`,
-        ).toBeGreaterThanOrEqual(3.05);
-        expect(
-          cr8,
-          `inner 0xfde047 8-bit CR over #333845 + 2x peak Bulwark (flash=${flashVal}) >= 3.05`,
-        ).toBeGreaterThanOrEqual(3.05);
+        for (const auraCount of [1, 2] as const) {
+          let prevLumF = -1;
+          let prevLum8 = -1;
+          for (let pct = 0; pct <= 100; pct += 1) {
+            const flashOn = pct > 0;
+            const flashVal = pct / 100;
+            const st = innerSamples[pct]!;
+            fillBulwarkAuraVisualTone(aura, flashOn, flashVal, auraMs);
+            let bg = 0x333845;
+            for (let layer = 0; layer < auraCount; layer += 1) {
+              bg = packRgb(blendFloat(aura.fillColor, aura.fillAlpha, bg));
+            }
+            const rgbF = blendFloat(st.color, st.alpha, bg);
+            const rgb8 = blend8Bit(st.color, st.alpha, bg);
+            const crFloat = contrastRatioRgb(rgbF, unpackHex(bg));
+            const cr8 = contrastRatioRgb(rgb8, unpackHex(bg));
+            expect(
+              crFloat,
+              `inner 0xfde047 float CR over #333845 + ${auraCount}x Bulwark ${auraLabel} @${pct}% >= 3.05`,
+            ).toBeGreaterThanOrEqual(3.05);
+            expect(
+              cr8,
+              `inner 0xfde047 8-bit CR over #333845 + ${auraCount}x Bulwark ${auraLabel} @${pct}% >= 3.05`,
+            ).toBeGreaterThanOrEqual(3.05);
+            const lumF = rgbLum(rgbF);
+            const lum8 = rgbLum(rgb8);
+            expect(
+              lumF,
+              `inner float lum monotonic over ${auraCount}x Bulwark ${auraLabel} @${pct}%`,
+            ).toBeGreaterThanOrEqual(prevLumF - 1e-6);
+            expect(
+              lum8,
+              `inner 8-bit lum monotonic over ${auraCount}x Bulwark ${auraLabel} @${pct}%`,
+            ).toBeGreaterThanOrEqual(prevLum8 - 1e-6);
+            prevLumF = lumF;
+            prevLum8 = lum8;
+          }
+        }
       }
+
+      // 5C. reducedMotion=true forces combatTransientFi=0 -> steady 0xd4a56a @ 0.78 even with flashEnabled=true/1.0
+      s.accessibility = {
+        ...DEFAULT_ACCESSIBILITY,
+        flashEnabled: true,
+        flashIntensity: 1.0,
+        reducedMotion: true,
+      };
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      const rmFg = s.fxGfx.triangles.find((t) => t.color !== 0x0d1015 && t.alpha >= 0.65)!;
+      expect(rmFg, 'reducedMotion=true renders steady inner ring foreground').toBeDefined();
+      expect(rmFg.color, 'reducedMotion=true inner ring uses steady 0xd4a56a').toBe(0xd4a56a);
+      expect(rmFg.alpha, 'reducedMotion=true inner ring uses steady alpha 0.78').toBeCloseTo(0.78, 5);
+
+      s.events.emit('shutdown');
+    });
+
+    it('[Audit R41 M5-21-1/2] clamps extreme ev.radius <= 2048 (0 orphaned inner ring / 0 ghost slot leak) and never self-evicts primary outer ring when 23/24 highPriority slots are occupied', () => {
+      const { s } = createSceneHarness();
+
+      // M5-21-1A: off-road x=-6730 with ev.radius=50000 MUST clamp blastR <= 2048 so inner ring cannot draw orphaned arc in highway while outer drops
+      clearRingsSparksAndCooldowns(s);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+      s.consumeSimEvents([
+        makeMortarDetonate({ tick: 601, x: -6730, y: 400, radius: 50000, hitCount: 4 }),
+      ]);
+      const clampedRings = s.impactRings.filter((r) => r.active);
+      expect(clampedRings.length, 'clamped cluster spawns both paired rings').toBe(2);
+      const clampedOuter = clampedRings.find((r) => r.color === 0xff6b2b)!;
+      const clampedInner = clampedRings.find((r) => r.color === 0xfde047)!;
+      expect(clampedOuter.endRadius, 'outer endRadius clamped <= 2048').toBeLessThanOrEqual(2048);
+      expect(clampedInner.endRadius, 'inner endRadius clamped <= 2048 * 0.62').toBeLessThanOrEqual(
+        2048 * 0.62 + 1e-6,
+      );
+      expect(clampedInner.endRadius).toBeLessThan(clampedOuter.endRadius);
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(
+        s.fxGfx.triangles.filter((t) => t.color === 0xfde047).length,
+        'off-road x=-6730 clamped blast emits 0 orphaned 0xfde047 triangles inside highway',
+      ).toBe(0);
+
+      // M5-21-1B: extreme finite radii (15000, 1e7, 1e308) on-highway render BOTH outer & inner cleanly with endRadius <= 2048
+      for (const bigRadius of [15000, 1e7, 1e308] as const) {
+        clearRingsSparksAndCooldowns(s);
+        s.consumeSimEvents([
+          makeMortarDetonate({ tick: 602, x: 270, y: 400, radius: bigRadius, hitCount: 5 }),
+        ]);
+        const outer = s.impactRings.find((r) => r.active && r.color === 0xff6b2b)!;
+        const inner = s.impactRings.find((r) => r.active && r.color === 0xfde047)!;
+        expect(outer.endRadius, `radius=${bigRadius}: outer endRadius <= 2048`).toBeLessThanOrEqual(2048);
+        expect(inner.endRadius, `radius=${bigRadius}: inner endRadius <= 2048`).toBeLessThanOrEqual(2048);
+        expect(inner.startRadius).toBeLessThan(outer.startRadius);
+        expect(inner.endRadius).toBeLessThan(outer.endRadius);
+      }
+
+      // M5-21-2: 23/24 highPriority slots occupied (only 1 free slot) -> primary 0xff6b2b MUST NOT be self-evicted by secondary 0xfde047
+      clearRingsSparksAndCooldowns(s);
+      expect(s.impactRings.length).toBe(24);
+      for (let i = 0; i < 23; i += 1) {
+        const slot = s.impactRings[i]!;
+        slot.active = true;
+        slot.highPriority = true;
+        slot.bright = true;
+        slot.color = 0x7dd3fc;
+        slot.elapsedMs = 10;
+        slot.lifeMs = 200;
+        slot.startRadius = 6;
+        slot.endRadius = 24;
+      }
+      s.impactRings[23]!.active = false;
+      s.consumeSimEvents([
+        makeMortarDetonate({ tick: 603, x: 270, y: 400, radius: 70, hitCount: 4 }),
+      ]);
+      const outerAt23 = s.impactRings.filter((r) => r.active && r.color === 0xff6b2b);
+      const innerAt23 = s.impactRings.filter((r) => r.active && r.color === 0xfde047);
+      expect(outerAt23.length, '23/24 highPriority full: primary outer 0xff6b2b preserved').toBe(1);
+      expect(innerAt23.length, '23/24 highPriority full: secondary inner 0xfde047 skipped to avoid self-eviction').toBe(0);
+
+      // Contrast: 22/24 highPriority slots occupied (2 slots available) -> BOTH primary & inner coexist
+      clearRingsSparksAndCooldowns(s);
+      for (let i = 0; i < 22; i += 1) {
+        const slot = s.impactRings[i]!;
+        slot.active = true;
+        slot.highPriority = true;
+        slot.bright = true;
+        slot.color = 0x7dd3fc;
+        slot.elapsedMs = 10;
+        slot.lifeMs = 200;
+        slot.startRadius = 6;
+        slot.endRadius = 24;
+      }
+      s.impactRings[22]!.active = false;
+      s.impactRings[23]!.active = false;
+      s.consumeSimEvents([
+        makeMortarDetonate({ tick: 604, x: 270, y: 400, radius: 70, hitCount: 4 }),
+      ]);
+      expect(s.impactRings.filter((r) => r.active && r.color === 0xff6b2b).length).toBe(1);
+      expect(s.impactRings.filter((r) => r.active && r.color === 0xfde047).length).toBe(1);
 
       s.events.emit('shutdown');
     });

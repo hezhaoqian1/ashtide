@@ -27735,7 +27735,7 @@ export class AshtideScene extends Phaser.Scene {
             Math.abs(ev.x) <= 1e6 &&
             Math.abs(ev.y) <= 1e6;
           if (hasValidMortarCoord) {
-            const blastR = Math.max(24, Number.isFinite(ev.radius) ? ev.radius : 70);
+            const blastR = clamp(Number.isFinite(ev.radius) ? ev.radius : 70, 24, 2048);
             const mortarRingBright = this.acquireHitImpactRingBright(ev.tick);
             this.spawnImpactRing(
               ev.x,
@@ -27748,18 +27748,37 @@ export class AshtideScene extends Phaser.Scene {
               mortarRingBright,
             );
             // [M5-21] Large-cluster detonation (hitCount >= 3, unthrottled bright state): append a compact
-            // inner incandescent-gold confirmation ring (0xfde047) strictly inside the primary 0xff6b2b ring.
+            // inner incandescent-gold confirmation ring (0xfde047) strictly inside the primary 0xff6b2b ring,
+            // guarded so secondary ring never self-evicts the primary outer ring when >=23/24 highPriority slots are full.
             if (mortarRingBright && Number.isFinite(ev.hitCount) && ev.hitCount >= 3) {
-              this.spawnImpactRing(
-                ev.x,
-                ev.y,
-                Math.max(8, blastR * 0.14),
-                Math.max(18, blastR * 0.62),
-                0xfde047,
-                200,
-                0.84,
-                true,
-              );
+              let activeHighPriorityRings = 0;
+              const ringPoolLen = this.impactRings.length;
+              for (let ri = 0; ri < ringPoolLen; ri += 1) {
+                const r = this.impactRings[ri]!;
+                if (
+                  r.active &&
+                  r.highPriority === true &&
+                  Number.isFinite(r.lifeMs) &&
+                  r.lifeMs > 0 &&
+                  Number.isFinite(r.elapsedMs) &&
+                  r.elapsedMs >= 0 &&
+                  r.elapsedMs < r.lifeMs
+                ) {
+                  activeHighPriorityRings += 1;
+                }
+              }
+              if (ringPoolLen - activeHighPriorityRings >= 2) {
+                this.spawnImpactRing(
+                  ev.x,
+                  ev.y,
+                  Math.max(8, blastR * 0.14),
+                  Math.max(18, blastR * 0.62),
+                  0xfde047,
+                  200,
+                  0.84,
+                  true,
+                );
+              }
             }
           }
           // Empty-road misses emit 0 camera shake (no launch+miss double wobble); hits scale strictly < 5.0px
@@ -37522,7 +37541,7 @@ export class AshtideScene extends Phaser.Scene {
       prev.blastRadius = effectiveBlast > 0 ? effectiveBlast : (spec.blastRadius ?? 70);
       const redlineState = this.sampleThrottleRedlineState();
       prev.shotsFired = turret.shotsFired;
-      prev.inRedline = turret.inRedlineZone && !turret.overheated;
+      prev.inRedline = redlineState.inRedlineZone;
       prev.overheated = turret.overheated;
       prev.inDangerZone = redlineState.inDangerZone;
       prev.flashVisible = flashVisible;

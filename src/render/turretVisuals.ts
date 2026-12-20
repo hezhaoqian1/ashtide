@@ -1594,9 +1594,11 @@ function fillTurretThermalPalette(
 ): MutableTurretThermalVisualTone {
   const h = clamp01(finiteOr(heatRatio, 0));
   const effFlash = quantizeTurretFlash(effectiveFlash(flashVisible, flashIntensity));
+  const overheatedActive = overheated === true;
+  const redlineActive = inRedline === true;
   const dangerActive = inDangerZone === true;
 
-  if (overheated || dangerActive || (!inRedline && h >= 0.9)) {
+  if (overheatedActive || dangerActive || (!redlineActive && h >= 0.9)) {
     out.color = lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_CRITICAL_FLASH, effFlash);
     out.alpha = lerp(0.84, 0.96, effFlash);
     out.accentColor = lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash);
@@ -1604,7 +1606,7 @@ function fillTurretThermalPalette(
     return out;
   }
 
-  if (inRedline) {
+  if (redlineActive) {
     out.color = lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash);
     out.alpha = lerp(0.8, 0.96, effFlash);
     out.accentColor = lerpColorHex(THERMAL_WARM_STEADY, THERMAL_REDLINE_FLASH, effFlash);
@@ -1832,22 +1834,30 @@ export function drawTurretBarrelProfile(
     const perpX = -sin;
     const perpY = cos;
     const effFlash = effectiveFlash(flashVisible, flashIntensity);
+    const overheatedActive = overheated === true;
+    const redlineActive = inRedline === true;
     const dangerActive = inDangerZone === true;
     const thermal = fillTurretThermalPalette(
       barrelThermalScratch,
       safeHeat,
-      inRedline,
+      redlineActive,
       flashVisible,
       flashIntensity,
-      overheated,
+      overheatedActive,
       dangerActive,
     );
-    const hotTint = overheated ? 0.62 : dangerActive ? 0.58 : inRedline ? 0.52 : safeHeat * 0.45;
+    const hotTint = overheatedActive
+      ? 0.62
+      : dangerActive
+        ? 0.58
+        : redlineActive
+          ? 0.52
+          : safeHeat * 0.45;
     const shroudMetal = lerpColorHex(COLOR_CHASSIS_BASE, 0x993424, hotTint);
     const barrelSteel = lerpColorHex(
       COLOR_CHASSIS_STEEL,
       thermal.color,
-      overheated ? 0.52 : dangerActive ? 0.5 : inRedline ? 0.46 : safeHeat * 0.35,
+      overheatedActive ? 0.52 : dangerActive ? 0.5 : redlineActive ? 0.46 : safeHeat * 0.35,
     );
     const barrelSteelTrim = lerpColorHex(
       TURRET_BARREL_STEEL_TRIM_STEADY_HEX,
