@@ -354,6 +354,8 @@ export interface Projectile {
   armorShredMult?: number;
   /** Optional shield-only damage multiplier stamped by #07 cold_bore_burst when fired inside the cold band (only set when > 1; conditionally hashed). */
   coldBoreShieldDamageMult?: number;
+  /** Optional shield-only damage multiplier stamped by #09 alternating_salvo_polarity on odd volleys (only set when > 1; conditionally hashed). */
+  oddShieldDamageMult?: number;
   hitIds: number[];
   lifeTicks: number;
   delivery?: TurretDelivery;
@@ -563,6 +565,8 @@ export interface CardModifiers {
   incomingDamageMultiplier: number;
   hasAlternatingPolarity: boolean;
   oddDamageMult: number;
+  /** Optional shield-only damage multiplier for #09 alternating_salvo_polarity odd volleys (in [1.0, 1.60], unset/<=1 means disabled). */
+  oddShieldDamageMult?: number;
   oddArmorShredBonus: number;
   oddKnockbackMult: number;
   evenDamageMult: number;

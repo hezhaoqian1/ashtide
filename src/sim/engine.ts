@@ -609,6 +609,7 @@ interface MutableDamageApplication {
   volleyId?: number;
   critMultApplied?: number;
   coldBoreShieldDamageMult?: number;
+  oddShieldDamageMult?: number;
 }
 function makeMutableDamageAppScratch(): MutableDamageApplication {
   return {
@@ -629,6 +630,7 @@ function makeMutableDamageAppScratch(): MutableDamageApplication {
     armorShredMult: undefined,
     volleyId: undefined,
     coldBoreShieldDamageMult: undefined,
+    oddShieldDamageMult: undefined,
   };
 }
 const damageAppScratch: readonly [
@@ -2614,6 +2616,7 @@ interface DamageApplication {
   readonly volleyId?: number;
   readonly critMultApplied?: number;
   readonly coldBoreShieldDamageMult?: number;
+  readonly oddShieldDamageMult?: number;
 }
 
 const expansionImmediateKbPool: MutableKnockbackCandidate[] = [];
@@ -4355,8 +4358,19 @@ function applyDamageToAsher(
       params.coldBoreShieldDamageMult > 1
         ? sanitizeFinite(params.coldBoreShieldDamageMult, 1, 1, 1.6)
         : 1;
-    const shieldEffMult =
-      coldShieldMult > 1 ? baseShieldEffMult * coldShieldMult : baseShieldEffMult;
+    const oddShieldMult =
+      isRegularShieldAttack &&
+      params.oddShieldDamageMult !== undefined &&
+      params.oddShieldDamageMult > 1
+        ? sanitizeFinite(params.oddShieldDamageMult, 1, 1, 1.6)
+        : 1;
+    let shieldEffMult = baseShieldEffMult;
+    if (coldShieldMult > 1) {
+      shieldEffMult *= coldShieldMult;
+    }
+    if (oddShieldMult > 1) {
+      shieldEffMult *= oddShieldMult;
+    }
     if (applyCasingBypass) {
       const baseBypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.48, 0.48, 0, 1), 0, 1);
       const isTowerShield = asher.shieldBlocksPierce === true;
@@ -4797,6 +4811,7 @@ function applyDamageToAsher(
             shrapnelApp.isHighThrottleShot = undefined;
             shrapnelApp.armorShredMult = undefined;
             shrapnelApp.coldBoreShieldDamageMult = undefined;
+            shrapnelApp.oddShieldDamageMult = undefined;
             applyDamageToAsher(state, other, shrapnelApp, events, undefined, killingProjectile);
           }
         } finally {
@@ -7155,6 +7170,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
         app.armorShredMult = undefined;
         app.volleyId = undefined;
         app.coldBoreShieldDamageMult = undefined;
+        app.oddShieldDamageMult = undefined;
         applyDamageToAsher(state, asher, app, events);
         hitCount += 1;
 
@@ -7527,6 +7543,7 @@ function fireTurretVolley(
   let polarityDamageMult = 1;
   let polarityKnockbackMult = 1;
   let projArmorShredMult = 1;
+  let oddShieldDamageMult = 1;
   if (cm.hasAlternatingPolarity) {
     const isOddShot = turret.shotsFired % 2 === 0;
     if (isOddShot) {
@@ -7537,6 +7554,9 @@ function fireTurretVolley(
         0,
         1,
       );
+      if (cm.oddShieldDamageMult !== undefined) {
+        oddShieldDamageMult = sanitizeFinite(cm.oddShieldDamageMult, 1, 1, 1.6);
+      }
     } else {
       polarityDamageMult = sanitizeFinite(cm.evenDamageMult, 1, 0, 100);
       polarityKnockbackMult = sanitizeFinite(cm.evenKnockbackMult, 1, 0, 100);
@@ -7730,6 +7750,7 @@ function fireTurretVolley(
         armorShredBonus: projArmorShredBonus,
         ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
         ...(coldBoreShieldDamageMult > 1 ? { coldBoreShieldDamageMult } : {}),
+        ...(oddShieldDamageMult > 1 ? { oddShieldDamageMult } : {}),
         ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
         ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
         ...(state.expansionMods?.hasCasingBypass === true && turret.throttleTier >= 2
@@ -7884,6 +7905,7 @@ function fireTurretVolley(
         armorShredBonus: projArmorShredBonus,
         ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
         ...(coldBoreShieldDamageMult > 1 ? { coldBoreShieldDamageMult } : {}),
+        ...(oddShieldDamageMult > 1 ? { oddShieldDamageMult } : {}),
         ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
         ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
         ...(state.expansionMods?.hasCasingBypass === true && turret.throttleTier >= 2
@@ -7960,6 +7982,7 @@ function fireTurretVolley(
       armorShredBonus: projArmorShredBonus,
       ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
       ...(coldBoreShieldDamageMult > 1 ? { coldBoreShieldDamageMult } : {}),
+      ...(oddShieldDamageMult > 1 ? { oddShieldDamageMult } : {}),
       ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
       ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
       ...(state.expansionMods?.hasCasingBypass === true && turret.throttleTier >= 2
@@ -9092,6 +9115,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
         app.armorShredMult = undefined;
         app.volleyId = undefined;
         app.coldBoreShieldDamageMult = undefined;
+        app.oddShieldDamageMult = undefined;
         applyDamageToAsher(state, asher, app, events);
         if (asher.hp <= 0) {
           anyAsherKilled = true;
@@ -9348,6 +9372,7 @@ function applyProjectileHitDamage(
   volleyId?: number,
   killingProjectile?: Projectile,
   coldBoreShieldDamageMult?: number,
+  oddShieldDamageMult?: number,
 ): void {
   const app = damageAppScratch[0]!;
   app.rawDamage = projHitOutcomeScratch.rawDamage;
@@ -9375,6 +9400,12 @@ function applyProjectileHitDamage(
     Number.isFinite(coldBoreShieldDamageMult) &&
     coldBoreShieldDamageMult > 1
       ? sanitizeFinite(coldBoreShieldDamageMult, 1, 1, 1.6)
+      : undefined;
+  app.oddShieldDamageMult =
+    oddShieldDamageMult !== undefined &&
+    Number.isFinite(oddShieldDamageMult) &&
+    oddShieldDamageMult > 1
+      ? sanitizeFinite(oddShieldDamageMult, 1, 1, 1.6)
       : undefined;
   projHitAppliedScratch.appliedDamage = 0;
   projHitAppliedScratch.clampedOrBlocked = false;
@@ -10061,6 +10092,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.volleyId,
           undefined,
           proj.coldBoreShieldDamageMult,
+          proj.oddShieldDamageMult,
         );
         onMainHitAsherExpansion(
           state,
@@ -10191,6 +10223,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             Number.isFinite(proj.coldBoreShieldDamageMult) &&
             proj.coldBoreShieldDamageMult > 1
               ? { coldBoreShieldDamageMult: sanitizeFinite(proj.coldBoreShieldDamageMult, 1, 1, 1.6) }
+              : {}),
+            ...(proj.oddShieldDamageMult !== undefined &&
+            Number.isFinite(proj.oddShieldDamageMult) &&
+            proj.oddShieldDamageMult > 1
+              ? { oddShieldDamageMult: sanitizeFinite(proj.oddShieldDamageMult, 1, 1, 1.6) }
               : {}),
             hitIds: [...blastHitIdsScratch],
             lifeTicks: 0,
@@ -10388,6 +10425,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.volleyId,
                 proj,
                 proj.coldBoreShieldDamageMult,
+                proj.oddShieldDamageMult,
               );
               onMainHitAsherExpansion(
                 state,
@@ -10492,6 +10530,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                       ? {
                           coldBoreShieldDamageMult: sanitizeFinite(
                             proj.coldBoreShieldDamageMult,
+                            1,
+                            1,
+                            1.6,
+                          ),
+                        }
+                      : {}),
+                    ...(proj.oddShieldDamageMult !== undefined &&
+                    Number.isFinite(proj.oddShieldDamageMult) &&
+                    proj.oddShieldDamageMult > 1
+                      ? {
+                          oddShieldDamageMult: sanitizeFinite(
+                            proj.oddShieldDamageMult,
                             1,
                             1,
                             1.6,
@@ -10661,6 +10711,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               proj.volleyId,
               proj,
               proj.coldBoreShieldDamageMult,
+              proj.oddShieldDamageMult,
             );
             onMainHitAsherExpansion(
               state,
@@ -10889,6 +10940,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.volleyId,
                 proj,
                 proj.coldBoreShieldDamageMult,
+                proj.oddShieldDamageMult,
               );
               onMainHitAsherExpansion(
                 state,
@@ -10992,6 +11044,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                       ? {
                           coldBoreShieldDamageMult: sanitizeFinite(
                             proj.coldBoreShieldDamageMult,
+                            1,
+                            1,
+                            1.6,
+                          ),
+                        }
+                      : {}),
+                    ...(proj.oddShieldDamageMult !== undefined &&
+                    Number.isFinite(proj.oddShieldDamageMult) &&
+                    proj.oddShieldDamageMult > 1
+                      ? {
+                          oddShieldDamageMult: sanitizeFinite(
+                            proj.oddShieldDamageMult,
                             1,
                             1,
                             1.6,
@@ -11255,6 +11319,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           isDeployableShot ? undefined : proj.volleyId,
           proj,
           isDeployableShot ? undefined : proj.coldBoreShieldDamageMult,
+          isDeployableShot ? undefined : proj.oddShieldDamageMult,
         );
         if (!isDeployableShot) {
           onMainHitAsherExpansion(
@@ -11376,6 +11441,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                   ? {
                       coldBoreShieldDamageMult: sanitizeFinite(
                         proj.coldBoreShieldDamageMult,
+                        1,
+                        1,
+                        1.6,
+                      ),
+                    }
+                  : {}),
+                ...(proj.oddShieldDamageMult !== undefined &&
+                Number.isFinite(proj.oddShieldDamageMult) &&
+                proj.oddShieldDamageMult > 1
+                  ? {
+                      oddShieldDamageMult: sanitizeFinite(
+                        proj.oddShieldDamageMult,
                         1,
                         1,
                         1.6,
@@ -20038,6 +20115,7 @@ function applyCounterSalvoImpact(
   app.armorShredMult = undefined;
   app.volleyId = undefined;
   app.coldBoreShieldDamageMult = undefined;
+  app.oddShieldDamageMult = undefined;
   applyDamageToAsher(state, hitTarget, app, events);
 
   if (
