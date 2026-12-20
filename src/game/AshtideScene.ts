@@ -25811,7 +25811,13 @@ export class AshtideScene extends Phaser.Scene {
     clipToProjectileBounds = false,
   ): void {
     const len = this.impactRings.length;
-    if (len === 0) {
+    if (
+      len === 0 ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      Math.abs(x) > 1e6 ||
+      Math.abs(y) > 1e6
+    ) {
       return;
     }
     let target: ImpactRing | null = null;
@@ -29033,6 +29039,11 @@ export class AshtideScene extends Phaser.Scene {
                       0.5,
                     )));
 
+          const hasValidHitRingCoord =
+            Number.isFinite(ev.x) &&
+            Number.isFinite(ev.y) &&
+            Math.abs(ev.x) <= 1e6 &&
+            Math.abs(ev.y) <= 1e6;
           // Hard-cap total hit-spark emissions per tick (even on 25-crit AoE blasts) so particle pool never floods;
           // cap throttled (!sparkBright) ticks to <= 2 bursts so same-tick stacking stays max 2x (|ΔL| <= 0.045 < 0.09).
           const hitSparkBurstCap = this.canEmitBrightSpark(ev.tick) ? 7 : 2;
@@ -29048,7 +29059,7 @@ export class AshtideScene extends Phaser.Scene {
                 ev.tick,
                 pierceBlockPriority,
               );
-              if (hitImpactRingsThisTick < 5) {
+              if (hasValidHitRingCoord && hitImpactRingsThisTick < 5) {
                 const hitRingBright = this.acquireHitImpactRingBright(ev.tick);
                 this.spawnImpactRing(
                   ev.x,
@@ -29108,6 +29119,7 @@ export class AshtideScene extends Phaser.Scene {
               : 0;
           if (
             !isPierceBlockedHit &&
+            hasValidHitRingCoord &&
             hitImpactRingsThisTick < 5 &&
             (isLaw3BossCounterHit || isRedlineHit)
           ) {
@@ -29145,6 +29157,7 @@ export class AshtideScene extends Phaser.Scene {
           }
           if (
             !isPierceBlockedHit &&
+            hasValidHitRingCoord &&
             ev.isCrit &&
             !isLaw3BossCounterHit &&
             !isRedlineHit &&
@@ -29175,15 +29188,12 @@ export class AshtideScene extends Phaser.Scene {
           }
           if (
             !isPierceBlockedHit &&
+            hasValidHitRingCoord &&
             !isLaw3BossCounterHit &&
             !isRedlineHit &&
             !ev.isCrit &&
             !isSecondaryLawExcluded &&
             (ev as { readonly isDot?: boolean }).isDot !== true &&
-            Number.isFinite(ev.x) &&
-            Number.isFinite(ev.y) &&
-            Math.abs(ev.x) <= 1e6 &&
-            Math.abs(ev.y) <= 1e6 &&
             Number.isFinite(ev.piercedCount) &&
             ev.piercedCount >= 2 &&
             pierceImpactRingsThisTick < 3
@@ -40766,7 +40776,8 @@ export class AshtideScene extends Phaser.Scene {
         }
         const tailX = renderPx - nx * tailLen;
         const tailY = renderPy - ny * tailLen;
-        const tipR = (p.isCrit ? p.radius * 0.9 : p.radius * 0.7) * (isRedlineShot ? 1.25 : 1);
+        const safeRadius = p.radius > 128 ? 128 : p.radius;
+        const tipR = (p.isCrit ? safeRadius * 0.9 : safeRadius * 0.7) * (isRedlineShot ? 1.25 : 1);
         const headX = renderPx + nx * tipR * 1.1;
         const headY = renderPy + ny * tipR * 1.1;
         const outerWidth = isDeployableShot
