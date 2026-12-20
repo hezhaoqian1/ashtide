@@ -53,6 +53,7 @@ var GameObject = new Class({
         this.input = null;
         this.body = null;
         this.ignoreDestroy = false;
+        this._destroying = false;
 
         this.on(Events.ADDED_TO_SCENE, this.addedToScene, this);
         this.on(Events.REMOVED_FROM_SCENE, this.removedFromScene, this);
@@ -130,73 +131,135 @@ var GameObject = new Class({
 
     destroy: function (fromScene)
     {
-        if (!this.scene || this.ignoreDestroy)
+        if (this._destroying || !this.scene || this.ignoreDestroy)
         {
             return;
         }
 
+        this._destroying = true;
+
         if (fromScene === undefined) { fromScene = false; }
 
-        if (this.preDestroy)
+        var hasErr = false;
+        var firstErr;
+
+        try
         {
-            this.preDestroy.call(this);
-        }
-
-        this.emit(Events.DESTROY, this, fromScene);
-
-        this.removeAllListeners();
-
-        if (this.postPipelines)
-        {
-            this.resetPostPipeline(true);
-        }
-
-        this.removeFromDisplayList();
-        this.removeFromUpdateList();
-
-        if (this.input)
-        {
-            if (this.scene.sys && this.scene.sys.input)
+            try
             {
-                this.scene.sys.input.clear(this);
+                if (this.preDestroy)
+                {
+                    this.preDestroy.call(this);
+                }
+
+                this.emit(Events.DESTROY, this, fromScene);
+            }
+            catch (err)
+            {
+                hasErr = true;
+                firstErr = err;
             }
 
-            this.input = undefined;
-        }
+            try
+            {
+                this.removeAllListeners();
+            }
+            catch (err)
+            {
+                if (!hasErr) { hasErr = true; firstErr = err; }
+            }
 
-        if (this.data)
+            if (this.postPipelines)
+            {
+                try
+                {
+                    this.resetPostPipeline(true);
+                }
+                catch (err)
+                {
+                    if (!hasErr) { hasErr = true; firstErr = err; }
+                }
+            }
+
+            try
+            {
+                this.removeFromDisplayList();
+            }
+            catch (err)
+            {
+                if (!hasErr) { hasErr = true; firstErr = err; }
+            }
+
+            try
+            {
+                this.removeFromUpdateList();
+            }
+            catch (err)
+            {
+                if (!hasErr) { hasErr = true; firstErr = err; }
+            }
+
+            if (this.input)
+            {
+                if (this.scene && this.scene.sys && this.scene.sys.input)
+                {
+                    try
+                    {
+                        this.scene.sys.input.clear(this);
+                    }
+                    catch (err)
+                    {
+                        if (!hasErr) { hasErr = true; firstErr = err; }
+                    }
+                }
+
+                this.input = undefined;
+            }
+
+            var sub;
+
+            if ((sub = this.data))
+            {
+                this.data = undefined;
+
+                try { sub.destroy(); } catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
+            }
+
+            if ((sub = this.body))
+            {
+                this.body = undefined;
+
+                try { sub.destroy(); } catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
+            }
+
+            if ((sub = this.preFX))
+            {
+                this.preFX = undefined;
+
+                try { sub.destroy(); } catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
+            }
+
+            if ((sub = this.postFX))
+            {
+                this.postFX = undefined;
+
+                try { sub.destroy(); } catch (err) { if (!hasErr) { hasErr = true; firstErr = err; } }
+            }
+        }
+        finally
         {
-            this.data.destroy();
+            this.active = false;
+            this.visible = false;
 
-            this.data = undefined;
+            this.scene = undefined;
+            this.parentContainer = undefined;
+            this._destroying = false;
         }
 
-        if (this.body)
+        if (hasErr)
         {
-            this.body.destroy();
-
-            this.body = undefined;
+            throw firstErr;
         }
-
-        if (this.preFX)
-        {
-            this.preFX.destroy();
-
-            this.preFX = undefined;
-        }
-
-        if (this.postFX)
-        {
-            this.postFX.destroy();
-
-            this.postFX = undefined;
-        }
-
-        this.active = false;
-        this.visible = false;
-
-        this.scene = undefined;
-        this.parentContainer = undefined;
     }
 
 });
