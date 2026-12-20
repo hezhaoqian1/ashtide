@@ -4786,6 +4786,22 @@ export function stepTurretPostFireExpansion(
 }
 
 /**
+ * Returns a projectile's monotonic cumulative enemy pierce count across #28 guardrail wall-bounces
+ * (falling back cleanly to per-segment `piercedCount` whenever `totalPiercedCount` is unset or non-finite).
+ */
+export function getCumulativePiercedCount(proj: Projectile | undefined): number {
+  if (proj === undefined) {
+    return 0;
+  }
+  const seg = sanitizeInt(proj.piercedCount, 0, 0, 1_000);
+  if (proj.totalPiercedCount === undefined) {
+    return seg;
+  }
+  const total = sanitizeInt(proj.totalPiercedCount, 0, 0, 1_000);
+  return total > seg ? total : seg;
+}
+
+/**
  * Computes combined damage multiplier for #28 Skewer Rupture (merged additively with
  * projectile native pierceDamageRamp and hard-capped at totalPierceRampHardCap = 2.75x)
  * and #29 Guardrail Bankshot (unbanked 0.72x / banked 1.01x).
@@ -4814,12 +4830,19 @@ export function computePierceAndBankshotMult(
     proj.bouncedCount === 0 &&
     proj.isRicochetShot !== true
   ) {
-    if (piercedSoFar === 0) {
+    const safePiercedSoFar = sanitizeInt(piercedSoFar, 0, 0, 1_000);
+    const totalFromProj =
+      proj.totalPiercedCount !== undefined
+        ? sanitizeInt(proj.totalPiercedCount, 0, 0, 1_000)
+        : 0;
+    const cumulativePierced =
+      totalFromProj > safePiercedSoFar ? totalFromProj : safePiercedSoFar;
+    if (cumulativePierced === 0) {
       mult *= sanitizeFinite(em.skewerFirstHitDamageMult, 0.94, 0.05, 10);
     } else {
       const maxStacks = sanitizeInt(em.skewerMaxRampStacks, 4, 1, 50);
       const perPierce = sanitizeFinite(em.skewerPerPierceBonus, 0.18, 0, 10);
-      const cappedN = Math.min(piercedSoFar, maxStacks);
+      const cappedN = Math.min(cumulativePierced, maxStacks);
       const rawHardCap = sanitizeFinite(em.skewerTotalPierceRampHardCap, 2.75, 0, 100);
       const hardCap = rawHardCap > 0 ? rawHardCap : 2.75;
       // Merge additively with ashlance native pierceDamageRamp and clamp <= totalPierceRampHardCap (2.75x)
@@ -5024,8 +5047,18 @@ export function commitGuardrailBounce(
   proj.prevY = proj.y;
   proj.wallBouncesLeft = Math.max(0, sanitizeInt(proj.wallBouncesLeft, 1, 0, 100) - 1);
   proj.hasWallBounced = true;
-  // Preserve proj.hitIds so enemies hit pre-bounce can never suffer a 0.76 + 1.01 double-hit;
-  // reset post-bounce pierce ramp counter so pre-bounce pierces do not carry across wall reflection.
+  // Preserve proj.hitIds so enemies hit pre-bounce can never suffer a 0.72 + 1.01 double-hit;
+  // preserve monotonic totalPiercedCount across wall reflection for #29 skewer / #31 casing bypass
+  // while resetting per-segment piercedCount = 0 so native pierce ramp restarts cleanly post-bounce.
+  const prevTotalPierced = Math.max(
+    sanitizeInt(proj.piercedCount, 0, 0, 1_000),
+    sanitizeInt(proj.totalPiercedCount, 0, 0, 1_000),
+  );
+  if (prevTotalPierced > 0) {
+    proj.totalPiercedCount = prevTotalPierced;
+  } else if (proj.totalPiercedCount !== undefined) {
+    proj.totalPiercedCount = undefined;
+  }
   proj.piercedCount = 0;
   proj.pierceLeft =
     sanitizeInt(proj.pierceLeft, 0, 0, 1_000) +
@@ -6678,6 +6711,7 @@ export function onMainHitAsherExpansion(
   preHitY?: number,
   clampedAppliedDamage?: number,
   hitOutcome?: ExpansionDamageOutcome,
+  skipTwinBeamFilament = false,
 ): void {
   const em = state.expansionMods;
   if (em === undefined) {
@@ -6724,12 +6758,19 @@ export function onMainHitAsherExpansion(
     }
   }
 
-  // #28 贯脊裂隙: mark 2nd+ pierced targets (piercedBeforeHit >= 1; #29 post-bounce restarts at piercedCount = 0) with rupture (+18% incoming all-source damage for 4.0s)
+  // #28/#29 贯脊裂隙: mark 2nd+ cumulatively pierced targets (preserving cross-bounce pierces from #28 guardrail) with rupture (+18% incoming all-source damage for 4.0s)
+  const safePiercedBeforeHit = sanitizeInt(piercedBeforeHit, 0, 0, 1_000);
+  const totalPiercedFromProj =
+    sourceProjectile?.totalPiercedCount !== undefined
+      ? sanitizeInt(sourceProjectile.totalPiercedCount, 0, 0, 1_000)
+      : 0;
+  const cumulativePiercedBeforeHit =
+    totalPiercedFromProj > safePiercedBeforeHit ? totalPiercedFromProj : safePiercedBeforeHit;
   if (
     em.hasSkewerRupture === true &&
     isLinearOrBlade &&
     !isRicochetShot &&
-    piercedBeforeHit >= 1 &&
+    cumulativePiercedBeforeHit >= 1 &&
     isAsherEngageable(asher, state.tick)
   ) {
     asher.ruptureMarkTicksLeft = sanitizeInt(em.skewerRuptureDurationTicks, 240, 1, 36_000);
@@ -6805,7 +6846,7 @@ export function onMainHitAsherExpansion(
       em.hasSkewerRupture === true &&
       isLinearOrBlade &&
       !isRicochetShot &&
-      piercedBeforeHit >= 1 &&
+      cumulativePiercedBeforeHit >= 1 &&
       appliedPositive
     ) {
       asher.ruptureMarkTicksLeft = sanitizeInt(em.skewerRuptureDurationTicks, 240, 1, 36_000);
@@ -7090,8 +7131,9 @@ export function onMainHitAsherExpansion(
       applyKilnDraftBurnOnHit(state, em, asher);
     }
     // #47 跨发弧丝: record first hit per monotonic volley (or aim-closest first-contact hit on multi-pellet volleys)
-    // & stretch electric filament between spaced volleys
+    // anchored strictly at the hit target's pre-hit center (never mortar blast center targetX/targetY)
     if (
+      !skipTwinBeamFilament &&
       em.hasTwinBeamFilament === true &&
       state.phase === 'combat' &&
       (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
@@ -7099,8 +7141,8 @@ export function onMainHitAsherExpansion(
       handleTwinBeamFilamentHit(
         state,
         em,
-        impactX,
-        impactY,
+        hitOriginX,
+        hitOriginY,
         volleyId,
         events,
         sourceProjectile,
@@ -13627,6 +13669,21 @@ export function flushTwinBeamPendingVolleyIfReadyExpansion(
     return;
   }
   drainReadyTwinBeamPendingVolleys(state, em, events, undefined);
+}
+
+export function recordTwinBeamFilamentHitExpansion(
+  state: SimState,
+  hitX: number,
+  hitY: number,
+  volleyId: number,
+  events: SimEvent[],
+  sourceProjectile?: Projectile,
+): void {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasTwinBeamFilament !== true || state.phase !== 'combat') {
+    return;
+  }
+  handleTwinBeamFilamentHit(state, em, hitX, hitY, volleyId, events, sourceProjectile);
 }
 
 function handleTwinBeamFilamentHit(

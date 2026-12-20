@@ -33,6 +33,7 @@ import {
   endRailCorridorDrScope,
   expansionShotModsScratch,
   getCrossTideBarrierRetentionCap,
+  getCumulativePiercedCount,
   getGlobalKnockbackMultExpansion,
   getKilnDraftCritMultBonusExpansion,
   getKilnDraftForcedHeatPerSecExpansion,
@@ -65,6 +66,7 @@ import {
   pruneDeadPainShackles,
   flushDeferredAsherScorchBurnDecayExpansion,
   flushTwinBeamPendingVolleyIfReadyExpansion,
+  recordTwinBeamFilamentHitExpansion,
   releaseAsherEmberCharges,
   resolveThermalShieldOverheatBuyoutExpansion,
   shouldTriggerOverheatExpansion,
@@ -165,6 +167,7 @@ import {
   getActiveTidebringerRuleOverrideFromAshers,
   hasTidebringerRuleOverride,
   isClimaxTidebringer,
+  isTidebringerAtPhaseGateFloor,
   maybeTriggerTidebringerChargeInterrupt,
   notifySummonedEscortKilled,
   notifyTidebringerKilled,
@@ -605,6 +608,7 @@ interface MutableDamageApplication {
   angle: number;
   isCrit: boolean;
   piercedCount: number;
+  cumulativePiercedCount?: number;
   shrapnelDepth?: number;
   fromOverheatBlast?: boolean;
   isDot?: boolean;
@@ -627,6 +631,7 @@ function makeMutableDamageAppScratch(): MutableDamageApplication {
     angle: 0,
     isCrit: false,
     piercedCount: 0,
+    cumulativePiercedCount: undefined,
     shrapnelDepth: undefined,
     fromOverheatBlast: undefined,
     isDot: undefined,
@@ -2728,6 +2733,7 @@ interface DamageApplication {
   readonly angle: number;
   readonly isCrit: boolean;
   readonly piercedCount: number;
+  readonly cumulativePiercedCount?: number;
   readonly shrapnelDepth?: number;
   readonly fromOverheatBlast?: boolean;
   readonly isDot?: boolean;
@@ -4417,7 +4423,9 @@ function applyDamageToAsher(
     em !== undefined &&
     em.hasCasingBypass === true &&
     isNonRicochetMainHit &&
-    (params.isHighThrottleShot === true || params.piercedCount >= 1);
+    (params.isHighThrottleShot === true ||
+      params.piercedCount >= 1 ||
+      (params.cumulativePiercedCount ?? 0) >= 1);
 
   const armorShredMult = clamp(sanitizeFinite(params.armorShredMult ?? 1, 1, 0, 1), 0, 1);
   let armorShred = clamp(sanitizeFinite(params.armorShred, 0, 0, 1), 0, 1);
@@ -4939,6 +4947,7 @@ function applyDamageToAsher(
             shrapnelApp.angle = shrapnelAngle;
             shrapnelApp.isCrit = false;
             shrapnelApp.piercedCount = 0;
+            shrapnelApp.cumulativePiercedCount = undefined;
             shrapnelApp.shrapnelDepth = shrapnelDepth + 1;
             shrapnelApp.fromOverheatBlast = fromOverheatBlast;
             shrapnelApp.isDot = undefined;
@@ -7300,6 +7309,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
         app.angle = blastAngle;
         app.isCrit = false;
         app.piercedCount = 0;
+        app.cumulativePiercedCount = undefined;
         app.shrapnelDepth = undefined;
         app.fromOverheatBlast = true;
         app.isDot = undefined;
@@ -9267,6 +9277,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
         app.angle = -Math.PI / 2;
         app.isCrit = false;
         app.piercedCount = 0;
+        app.cumulativePiercedCount = undefined;
         app.shrapnelDepth = undefined;
         app.fromOverheatBlast = undefined;
         app.isDot = true;
@@ -9365,6 +9376,8 @@ function resolveProjectileImpact(
   isTerminalHit = false,
   gearshiftBonusCrit = 0,
   projCritMultApplied?: number,
+  twinBeamHitX?: number,
+  twinBeamHitY?: number,
 ): void {
   let dmg = baseRawDamage;
   let crit = baseIsCrit;
@@ -9414,10 +9427,14 @@ function resolveProjectileImpact(
       isRicochetShot,
       isReturningBladeReturn,
     );
+  }
+  const filamentCheckX = twinBeamHitX ?? hitX;
+  const filamentCheckY = twinBeamHitY ?? hitY;
+  if (filamentCheckX !== undefined && filamentCheckY !== undefined) {
     dmg *= computeTwinBeamSameSpotDamageMultExpansion(
       state,
-      hitX,
-      hitY,
+      filamentCheckX,
+      filamentCheckY,
       volleyId,
       isRicochetShot,
       isReturningBladeReturn,
@@ -9535,6 +9552,7 @@ function applyProjectileHitDamage(
   killingProjectile?: Projectile,
   coldBoreShieldDamageMult?: number,
   oddShieldDamageMult?: number,
+  cumulativePiercedCount?: number,
 ): void {
   const app = damageAppScratch[0]!;
   app.rawDamage = projHitOutcomeScratch.rawDamage;
@@ -9544,6 +9562,7 @@ function applyProjectileHitDamage(
   app.angle = angle;
   app.isCrit = projHitOutcomeScratch.isCrit;
   app.piercedCount = piercedCount;
+  app.cumulativePiercedCount = cumulativePiercedCount;
   app.shrapnelDepth = damageSource === 'deployable_shot' ? 2 : undefined;
   app.fromOverheatBlast = undefined;
   app.isDot = undefined;
@@ -10495,6 +10514,48 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       let epicenterPreHitX = 0;
       let epicenterPreHitY = 0;
 
+      // [R76-3 / AJ-R1-1] Pre-compute single-source-of-truth primary hit target center (closest to blast center,
+      // tie-broken by lowest id, excluding 0-damage Boss phase-gate floor targets) so #47 twin_beam_filament uses
+      // the exact same pre-blast anchor for both same-spot damage penalty checks and post-blast filament recording.
+      const isMortarRicochetShot = proj.isRicochetShot === true || proj.bouncedCount > 0;
+      const trackMortarFilament =
+        state.expansionMods?.hasTwinBeamFilament === true &&
+        state.phase === 'combat' &&
+        !isMortarRicochetShot;
+      let preBestTarget: Asher | null = null;
+      let mortarTwinBeamCheckX = tx;
+      let mortarTwinBeamCheckY = ty;
+      if (trackMortarFilament && blastTargetsScratch.length > 0) {
+        let preBestDistSq = Number.POSITIVE_INFINITY;
+        for (let m = 0; m < blastTargetsScratch.length; m += 1) {
+          const cand = blastTargetsScratch[m]!;
+          if (
+            cand.hp <= 0 ||
+            isAsherProtectedFromDamage(cand, state.tick) ||
+            isTidebringerAtPhaseGateFloor(cand)
+          ) {
+            continue;
+          }
+          const cdx = cand.x - tx;
+          const cdy = cand.y - ty;
+          const cDistSq = cdx * cdx + cdy * cdy;
+          const cReach = blastR + cand.radius;
+          if (cDistSq > cReach * cReach + 1e-6) {
+            continue;
+          }
+          if (
+            cDistSq < preBestDistSq ||
+            (cDistSq === preBestDistSq && preBestTarget !== null && cand.id < preBestTarget.id)
+          ) {
+            preBestDistSq = cDistSq;
+            preBestTarget = cand;
+            mortarTwinBeamCheckX = cand.x;
+            mortarTwinBeamCheckY = cand.y;
+          }
+        }
+      }
+      let anyPositiveMortarFilamentHit = false;
+
       for (let m = 0; m < blastTargetsScratch.length; m += 1) {
         const asher = blastTargetsScratch[m]!;
         if (asher.hp <= 0 || isAsherProtectedFromDamage(asher, state.tick)) {
@@ -10518,7 +10579,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           epicenterPreHitY = asher.y;
         }
 
-        const isMortarRicochet = proj.isRicochetShot === true || proj.bouncedCount > 0;
+        const isMortarRicochet = isMortarRicochetShot;
         const isMortarHighThrottle = proj.isHighThrottleShot === true;
         resolveProjectileImpact(
           state,
@@ -10537,6 +10598,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           false,
           proj.gearshiftBonusCrit ?? 0,
           proj.critMultApplied,
+          trackMortarFilament ? mortarTwinBeamCheckX : undefined,
+          trackMortarFilament ? mortarTwinBeamCheckY : undefined,
         );
         const blastAngle = distSq > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         const wasAnchoredBeforeHit = (asher.arcAnchorTicksLeft ?? 0) > 0;
@@ -10562,6 +10625,12 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.coldBoreShieldDamageMult,
           proj.oddShieldDamageMult,
         );
+        if (
+          trackMortarFilament &&
+          (!projHitAppliedScratch.clampedOrBlocked || projHitAppliedScratch.appliedDamage > 0)
+        ) {
+          anyPositiveMortarFilamentHit = true;
+        }
         onMainHitAsherExpansion(
           state,
           asher,
@@ -10581,6 +10650,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           preHitY,
           projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
           projHitAppliedScratch,
+          true,
         );
         hitCount += 1;
         blastHitIdsScratch.push(asher.id);
@@ -10603,6 +10673,17 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         projExpPendingCandidateRevalidate = false;
       }
       blastTargetsScratch.length = 0;
+
+      if (trackMortarFilament && anyPositiveMortarFilamentHit && preBestTarget !== null) {
+        recordTwinBeamFilamentHitExpansion(
+          state,
+          mortarTwinBeamCheckX,
+          mortarTwinBeamCheckY,
+          proj.volleyId ?? 0,
+          events,
+          proj,
+        );
+      }
 
       let triggeredFuelAir: boolean;
       if (shouldCheckMortarSlagMineBeforePylon(state, tx, ty, blastR)) {
@@ -11688,6 +11769,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         }
 
         const piercedSoFar = proj.piercedCount;
+        const cumulativePiercedSoFar = getCumulativePiercedCount(proj);
         hitRawDamage *= computePierceAndBankshotMult(state, proj, piercedSoFar, true);
         proj.hitIds.push(asher.id);
 
@@ -11730,7 +11812,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             proj.isCrit,
             proj.bouncedCount === 0,
             1,
-            piercedSoFar,
+            cumulativePiercedSoFar,
             isLinearRicochet,
             isLinearHighThrottle,
             asher.x,
@@ -11784,6 +11866,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj,
           isDeployableShot ? undefined : proj.coldBoreShieldDamageMult,
           isDeployableShot ? undefined : proj.oddShieldDamageMult,
+          cumulativePiercedSoFar,
         );
         if (!isDeployableShot) {
           onMainHitAsherExpansion(
@@ -11939,6 +12022,15 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           }
           proj.pierceLeft -= 1;
           proj.piercedCount += 1;
+          if (proj.totalPiercedCount !== undefined) {
+            proj.totalPiercedCount = Math.min(
+              1_000,
+              Math.max(
+                proj.piercedCount,
+                Math.trunc(sanitizeFinite(proj.totalPiercedCount, 0, 0, 1_000)) + 1,
+              ),
+            );
+          }
         } else if (proj.bouncesLeft > 0) {
           const ricochetVel = resolveRicochetVelocity(
             state,
@@ -11965,6 +12057,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             proj.bouncesLeft -= 1;
             proj.bouncedCount += 1;
             proj.piercedCount = 0;
+            proj.totalPiercedCount = undefined;
             proj.isRicochetShot = true;
             if (proj.hasWallBounced === true) {
               const bankedShredToStrip = clamp(
@@ -20564,6 +20657,7 @@ function applyCounterSalvoImpact(
   app.angle = shotAngle;
   app.isCrit = isCrit;
   app.piercedCount = 0;
+  app.cumulativePiercedCount = undefined;
   app.shrapnelDepth = undefined;
   app.fromOverheatBlast = undefined;
   app.isDot = undefined;
