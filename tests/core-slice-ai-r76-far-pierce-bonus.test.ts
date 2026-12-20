@@ -546,7 +546,7 @@ describe('Core Slice AI — #12 long_range_acceleration optional farPierceBonus 
 
     // 1. ridgebreaker with spec.pierce = 1: #33 applies initialPierceDelta = -1 -> starting pierceLeft === 0!
     // Combined with #12(farPierceBonus=1): hit 1 > 650u evaluates isLinearTerminal FIRST (gets #33 terminal crit!),
-    // THEN grants +1 far pierce once (farPierceGranted = true) to pierce into e2 (follow-through terminal crit), stopping before e3.
+    // THEN grants +1 far pierce once (farPierceGranted = true) to pierce into e2 (normal far follow-through, R79-1 single non-kill terminal budget), stopping before e3.
     const sFar = createArenaState(9840, 'ridgebreaker', [], {
       damage: 100,
       pierce: 1,
@@ -574,11 +574,11 @@ describe('Core Slice AI — #12 long_range_acceleration optional farPierceBonus 
     expect(hit1.isCrit).toBe(true);
     expect(hit1.damage).toBeCloseTo(313.2, 3);
 
-    // Hit 2 on e2: farPierceBonus pierced e1 -> e2 with pierceLeft===0 (farPierceGranted already true) => follow-through #33 terminal crit!
+    // Hit 2 on e2: farPierceBonus pierced e1 -> e2 with normal far follow-through damage (R79-1: no 2nd free non-kill #33 terminal crit!)
     const hit2 = hitsFar.find((h) => h.targetId === e2.id)!;
     expect(hit2).toBeDefined();
-    expect(hit2.isCrit).toBe(true);
-    expect(hit2.damage).toBeCloseTo(313.2, 3);
+    expect(hit2.isCrit).toBe(false);
+    expect(hit2.damage).toBeCloseTo(116, 3);
 
     // e3 remains untouched
     expect(e3.hp).toBe(5_000);
@@ -602,7 +602,7 @@ describe('Core Slice AI — #12 long_range_acceleration optional farPierceBonus 
       (e): e is Extract<SimEvent, { type: 'hit' }> => e.type === 'hit',
     );
     expect(colHits.length).toBe(4);
-    expect(colHits.map((h) => h.isCrit)).toEqual([false, false, true, true]);
+    expect(colHits.map((h) => h.isCrit)).toEqual([false, false, true, false]);
     expect(colTargets[4]!.hp).toBe(5_000);
 
     // 3. Control inside farThreshold (distRoad = 450 <= 650): no far pierce granted -> Hit 1 IS immediately #33 terminal crit and stops!

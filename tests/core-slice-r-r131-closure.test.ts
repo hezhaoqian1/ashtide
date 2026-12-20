@@ -574,7 +574,7 @@ describe('Core Slice R — R131-2 [P1]: #41 volatile_ashfall_blast preserves #15
     expect(volHit?.appliedHeat, 'volatile blast hit event must not inherit breach appliedHeat').toBeUndefined();
   });
 
-  it('2C: #13 Aegis blocks #41 volatile breach completely (0 dmg, 0 breach heat, 0 bypass blast) while a second breaching enemy hits hull & triggers #15 3-heat refund offsetting a scorch-hexer spit', () => {
+  it('2C: #13 Aegis blocks #41 breach contact & heat while separate #41 volatile blast hits hull & triggers #15 3-heat refund offsetting a scorch-hexer spit', () => {
     const state = createArenaState(13123, 'ridgebreaker');
     expect(applyUpgradeCard(state, 'survival-ablative-plates', FULL_CARD_POOL)).toBe(true);
     expect(applyUpgradeCard(state, 'survival-reactive-counterbarrage', FULL_CARD_POOL)).toBe(true);
@@ -583,7 +583,7 @@ describe('Core Slice R — R131-2 [P1]: #41 volatile_ashfall_blast preserves #15
     state.hp = 80;
     state.turret.heat = 0;
 
-    // Enemy 1: #41 Volatile Ashfall with turretHeatOnHit=12 (breach + volatile blast fully blocked by #13 Aegis!)
+    // Enemy 1: #41 Volatile Ashfall with turretHeatOnHit=12 (contact breach + heat blocked by #13 Aegis, separate volatile blast hits hull & triggers #15!)
     const volatileBreacher = injectAsher(state, {
       x: TURRET_X - 20,
       y: DEFENSE_LINE_Y - 1,
@@ -592,16 +592,7 @@ describe('Core Slice R — R131-2 [P1]: #41 volatile_ashfall_blast preserves #15
       turretHeatOnHit: 12,
       isVolatileAshfall: true,
     });
-    // Enemy 2: Second #41 Volatile Ashfall breaching on the same tick after Aegis is consumed -> hits hull & triggers #15!
-    injectAsher(state, {
-      x: TURRET_X + 20,
-      y: DEFENSE_LINE_Y - 1,
-      speed: 200,
-      contactDamage: 10,
-      turretHeatOnHit: 0,
-      isVolatileAshfall: true,
-    });
-    // Enemy 3: Scorch-hexer spitter at mid-field applying 10 turretHeatOnHit on the same tick
+    // Enemy 2: Scorch-hexer spitter at mid-field applying 10 turretHeatOnHit on the same tick
     const spitter = injectAsher(state, {
       kind: 'scorch-hexer',
       x: TURRET_X + 40,
@@ -615,7 +606,7 @@ describe('Core Slice R — R131-2 [P1]: #41 volatile_ashfall_blast preserves #15
       rangedCooldownTicks: 1,
       turretHeatOnHit: 10,
     });
-    // Enemy 4: Closest live target in range so #15 counter-salvo deterministically shoots Enemy 4
+    // Enemy 3: Closest live target in range so #15 counter-salvo deterministically shoots Enemy 3
     const salvoTarget = injectAsher(state, {
       x: TURRET_X,
       y: 420,
@@ -626,8 +617,8 @@ describe('Core Slice R — R131-2 [P1]: #41 volatile_ashfall_blast preserves #15
 
     const events = stepSim(state, IDLE_INPUT);
     expect(salvoTarget.hp).toBeLessThan(500);
-    // Enemy 1 blocked completely by Aegis (0 dmg); Enemy 2 deals 10 contact + 26 volatile = 36; Enemy 3 spit deals 5 -> 80 - 36 - 5 = 39
-    expect(state.hp).toBe(39);
+    // Enemy 1 contact blocked by Aegis (0 dmg, 0 heat) while separate 26 volatile blast lands; Enemy 2 spit deals 5 -> 80 - 26 - 5 = 49
+    expect(state.hp).toBe(49);
 
     const aegisBreachEv = events.find(
       (e): e is TurretHitEvent =>
