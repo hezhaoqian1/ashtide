@@ -4,7 +4,11 @@ import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import type { ChromeFramePace, PhaserBuildMode } from './types.ts';
-import { computePhaserSlimFingerprint, QA_SLIM_HASH_HEADER } from './vite-qa.config.ts';
+import {
+  computePhaserSlimFingerprint,
+  QA_SLIM_HASH_HEADER,
+  type SlimFingerprintFsOps,
+} from './vite-qa.config.ts';
 
 export const DEFAULT_PLAYTEST_PORT = 16786;
 export const DEFAULT_TMP_ROOT = 'D:\\learn-data\\.tmp';
@@ -742,6 +746,7 @@ export type ViteServerSpawn = (
 
 export interface EnsureViteServerOptions {
   readonly spawnProcess?: ViteServerSpawn;
+  readonly slimFingerprintFsOps?: Partial<SlimFingerprintFsOps>;
 }
 
 /**
@@ -759,7 +764,16 @@ export async function ensureViteServer(
     throw createAbortError(signal);
   }
   const normalizedProjectRoot = resolve(projectRoot);
-  const expectedSlimHash = computePhaserSlimFingerprint(normalizedProjectRoot, 'slim');
+  const expectedSlimHash = computePhaserSlimFingerprint(
+    normalizedProjectRoot,
+    'slim',
+    options?.slimFingerprintFsOps,
+  );
+  if (expectedSlimHash === 'error') {
+    throw new Error(
+      `Cannot start or reuse QA Vite server: computePhaserSlimFingerprint(${normalizedProjectRoot}, "slim") returned "error" (fail-closed provenance guard).`,
+    );
+  }
 
   if (port > 0) {
     const baseUrl = `http://127.0.0.1:${port}`;
