@@ -1347,4 +1347,243 @@ describe('Core Slice AN (R155-1): Moving-Boss vs Stationary-Boss separation & tr
       `6-Boss sawtooth X-jitter flips=${JSON.stringify(flips)} exceeded <= 6`,
     ).toBeLessThanOrEqual(6);
   });
+
+  it('Case 11 [AN-R3-1]: transitive lateral chain-pin check prevents multi-Boss deadlocks against wall-backed Boss chains and ranged stationary Bosses', () => {
+    const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+
+    // 11a. Repro 1: 3 moving Bosses A, B, C backed by road wall + variants (S1=245..265, C.x=410..446)
+    const wallChainCases: ReadonlyArray<{
+      label: string;
+      seed: number;
+      s1x: number;
+      ax: number;
+      bx: number;
+      cx: number;
+    }> = [
+      { label: 'exact R3 repro 1', seed: 15590, s1x: 265, ax: 270, bx: 358, cx: 446 },
+      { label: 'S1=245 C=446', seed: 15591, s1x: 245, ax: 270, bx: 358, cx: 446 },
+      { label: 'S1=255 C=430', seed: 15592, s1x: 255, ax: 260, bx: 344, cx: 430 },
+      { label: 'S1=265 C=410 spaced', seed: 15593, s1x: 265, ax: 234, bx: 322, cx: 410 },
+      { label: 'S1=265 C=410 tight', seed: 15594, s1x: 265, ax: 270, bx: 358, cx: 410 },
+      { label: 'left-wall mirror', seed: 15595, s1x: 275, ax: 270, bx: 182, cx: 94 },
+    ];
+
+    for (const tc of wallChainCases) {
+      const state = createBossArenaState(tc.seed);
+      const defenseLineY = state.world.defenseLineY;
+      injectBoss(state, { x: tc.s1x, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const bossA = injectBoss(state, { x: tc.ax, y: 600, vy: 28, speed: 28, radius: bossR });
+      const bossB = injectBoss(state, { x: tc.bx, y: 595, vy: 28, speed: 28, radius: bossR });
+      const bossC = injectBoss(state, { x: tc.cx, y: 590, vy: 28, speed: 28, radius: bossR });
+
+      const initStats = createEmptyBossStats();
+      sampleBossSeparation(state, initStats);
+      const expectedMinRatio = initStats.minRatio >= 0.70 ? 0.70 : initStats.minRatio - 1e-6;
+
+      const stats = createEmptyBossStats();
+      let maxTickDx = 0;
+      for (let t = 0; t < 900; t += 1) {
+        const prevAx = bossA.x;
+        const prevBx = bossB.x;
+        const prevCx = bossC.x;
+        stepSim(state, CEASE_FIRE_INPUT);
+        maxTickDx = Math.max(
+          maxTickDx,
+          Math.abs(bossA.x - prevAx),
+          Math.abs(bossB.x - prevBx),
+          Math.abs(bossC.x - prevCx),
+        );
+        sampleBossSeparation(state, stats);
+      }
+
+      expect(stats.nanCount, tc.label).toBe(0);
+      expect(stats.oobCount, tc.label).toBe(0);
+      expect(maxTickDx, `${tc.label} maxTickDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+      expect(
+        stats.minRatio,
+        `${tc.label} overlap violated: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(expectedMinRatio);
+      expect(
+        bossA.y,
+        `${tc.label}: A deadlocked at (${bossA.x.toFixed(2)}, ${bossA.y.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+      expect(
+        bossB.y,
+        `${tc.label}: B deadlocked at (${bossB.x.toFixed(2)}, ${bossB.y.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+      expect(
+        bossC.y,
+        `${tc.label}: C deadlocked at (${bossC.x.toFixed(2)}, ${bossC.y.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+
+    // 11b. Repro 2: B backed by a ranged stationary Boss S2 on the road rail
+    const rangedBackCases: ReadonlyArray<{
+      label: string;
+      seed: number;
+      s1x: number;
+      s2x: number;
+      s2y: number;
+      s2StopRange: number;
+      ax: number;
+      bx: number;
+      by: number;
+    }> = [
+      {
+        label: 'exact R3 repro 2 (S2 y=750)',
+        seed: 15596,
+        s1x: 250,
+        s2x: 446,
+        s2y: 750,
+        s2StopRange: 70,
+        ax: 260,
+        bx: 350,
+        by: 600,
+      },
+      {
+        label: 'ranged-backed variant (S2 y=760)',
+        seed: 15597,
+        s1x: 260,
+        s2x: 446,
+        s2y: 760,
+        s2StopRange: 60,
+        ax: 270,
+        bx: 360,
+        by: 595,
+      },
+      {
+        label: 'ranged-backed left-wall mirror',
+        seed: 15598,
+        s1x: 290,
+        s2x: 94,
+        s2y: 750,
+        s2StopRange: 70,
+        ax: 280,
+        bx: 190,
+        by: 600,
+      },
+    ];
+
+    for (const tc of rangedBackCases) {
+      const state = createBossArenaState(tc.seed);
+      const defenseLineY = state.world.defenseLineY;
+      injectBoss(state, { x: tc.s1x, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      injectBoss(state, {
+        x: tc.s2x,
+        y: tc.s2y,
+        vy: 0,
+        speed: 28,
+        stopRange: tc.s2StopRange,
+        radius: bossR,
+      });
+      const bossA = injectBoss(state, { x: tc.ax, y: 600, vy: 28, speed: 28, radius: bossR });
+      const bossB = injectBoss(state, { x: tc.bx, y: tc.by, vy: 28, speed: 28, radius: bossR });
+
+      const stats = createEmptyBossStats();
+      let maxTickDx = 0;
+      for (let t = 0; t < 900; t += 1) {
+        const prevAx = bossA.x;
+        const prevBx = bossB.x;
+        stepSim(state, CEASE_FIRE_INPUT);
+        maxTickDx = Math.max(maxTickDx, Math.abs(bossA.x - prevAx), Math.abs(bossB.x - prevBx));
+        sampleBossSeparation(state, stats);
+      }
+
+      expect(stats.nanCount, tc.label).toBe(0);
+      expect(stats.oobCount, tc.label).toBe(0);
+      expect(maxTickDx, `${tc.label} maxTickDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+      expect(
+        stats.minRatio,
+        `${tc.label} overlap violated: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.70);
+      expect(
+        bossA.y,
+        `${tc.label}: A deadlocked at (${bossA.x.toFixed(2)}, ${bossA.y.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+      expect(
+        bossB.y,
+        `${tc.label}: B deadlocked at (${bossB.x.toFixed(2)}, ${bossB.y.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+  });
+
+  it('Case 12 [AN-R3-2]: single stationary Boss narrow-band dead zone never freezes wall-trapped or dead-center approaching Bosses', () => {
+    const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+
+    // 12a. Repro 1: Wall-trapped approaching Boss in narrow-band upper-Y window + right-wall mirror
+    // Note: starting at y=750 above S=(157.3,820) has a geometric non-retreating ceiling of 70/88 = 0.7955;
+    // early lookahead achieves ~0.7750 (and >= 0.85 from above sy - minDist).
+    for (const tc of [
+      { label: 'left-wall narrow band', seed: 15601, sx: 157.3, ax: 94, ay: 750, speed: 36, minFloor: 0.75 },
+      { label: 'right-wall mirror', seed: 15602, sx: 382.7, ax: 446, ay: 750, speed: 36, minFloor: 0.75 },
+      { label: 'upper approach left-wall', seed: 15603, sx: 157.3, ax: 94, ay: 710, speed: 36, minFloor: 0.85 },
+    ] as const) {
+      const state = createBossArenaState(tc.seed);
+      const defenseLineY = state.world.defenseLineY;
+      injectBoss(state, { x: tc.sx, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const bossA = injectBoss(state, {
+        x: tc.ax,
+        y: tc.ay,
+        vy: tc.speed,
+        speed: tc.speed,
+        radius: bossR,
+      });
+
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 480; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+
+      expect(stats.nanCount, tc.label).toBe(0);
+      expect(stats.oobCount, tc.label).toBe(0);
+      expect(
+        stats.minRatio,
+        `${tc.label} overlap violated: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(tc.minFloor);
+      expect(
+        bossA.y,
+        `${tc.label}: A froze at (${bossA.x.toFixed(2)}, ${bossA.y.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+
+    // 12b. Repro 2: Dead-center / near-center above a stationary Boss in the -0.66*sSumR band
+    // Note: y=767.2 starts already overlapped at initR = 52.8/88 = 0.6000; must never worsen initR and must flank to 820.
+    for (const tc of [
+      { label: 'dead-center mid-road', seed: 15604, sx: 270, ax: 269.9995, ay: 767.2, speed: 28 },
+      { label: 'near-center left-wall', seed: 15605, sx: 120, ax: 119, ay: 767.2, speed: 28 },
+      { label: 'dead-center upper approach', seed: 15606, sx: 270, ax: 269.9995, ay: 720, speed: 28 },
+    ] as const) {
+      const state = createBossArenaState(tc.seed);
+      const defenseLineY = state.world.defenseLineY;
+      const bossS = injectBoss(state, { x: tc.sx, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const bossA = injectBoss(state, {
+        x: tc.ax,
+        y: tc.ay,
+        vy: tc.speed,
+        speed: tc.speed,
+        radius: bossR,
+      });
+      const initialRatio =
+        Math.hypot(bossA.x - bossS.x, bossA.y - bossS.y) / (bossA.radius + bossS.radius);
+      const expectedFloor = initialRatio >= 0.85 ? 0.85 : initialRatio - 1e-6;
+
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 480; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+
+      expect(stats.nanCount, tc.label).toBe(0);
+      expect(stats.oobCount, tc.label).toBe(0);
+      expect(
+        stats.minRatio,
+        `${tc.label} overlap violated: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(expectedFloor);
+      expect(
+        bossA.y,
+        `${tc.label}: A froze at (${bossA.x.toFixed(2)}, ${bossA.y.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+  });
 });
