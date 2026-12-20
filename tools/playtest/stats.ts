@@ -153,29 +153,71 @@ export interface ComparableSpreadThresholds {
   readonly p99: number;
 }
 
+function isValidPositiveThresholdRatio(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
 export function resolveComparableSpreadThresholds(
   warnThresholdRatio = DEFAULT_P50_WARN_THRESHOLD_RATIO,
   options?: ComparableMultiRunSpreadOptions,
 ): ComparableSpreadThresholds {
-  const p50 =
-    typeof warnThresholdRatio === 'number' &&
-    Number.isFinite(warnThresholdRatio) &&
-    warnThresholdRatio >= 0
-      ? warnThresholdRatio
-      : DEFAULT_P50_WARN_THRESHOLD_RATIO;
+  const p50 = isValidPositiveThresholdRatio(warnThresholdRatio)
+    ? warnThresholdRatio
+    : DEFAULT_P50_WARN_THRESHOLD_RATIO;
   const defaultP95 = Math.max(p50, DEFAULT_TAIL_P95_WARN_THRESHOLD_RATIO);
   const rawOptP95 = readOwnField(options, 'tailP95WarnThresholdRatio');
-  const p95 =
-    typeof rawOptP95 === 'number' && Number.isFinite(rawOptP95) && rawOptP95 >= 0
-      ? rawOptP95
-      : defaultP95;
+  const p95 = isValidPositiveThresholdRatio(rawOptP95) ? rawOptP95 : defaultP95;
   const defaultP99 = Math.max(p50, p95, DEFAULT_TAIL_P99_WARN_THRESHOLD_RATIO);
   const rawOptP99 = readOwnField(options, 'tailP99WarnThresholdRatio');
-  const p99 =
-    typeof rawOptP99 === 'number' && Number.isFinite(rawOptP99) && rawOptP99 >= 0
-      ? rawOptP99
-      : defaultP99;
+  const p99 = isValidPositiveThresholdRatio(rawOptP99) ? rawOptP99 : defaultP99;
   return { p50, p95, p99 };
+}
+
+function validateComparableSpreadThresholdOverrides(
+  warnThresholdRatio: unknown,
+  options: unknown,
+  resolved: ComparableSpreadThresholds,
+): string[] {
+  const issues: string[] = [];
+  if (!isValidPositiveThresholdRatio(warnThresholdRatio)) {
+    issues.push(
+      `invalid warnThresholdRatio override: expected a positive finite number (got ${formatSafeValue(warnThresholdRatio)})`,
+    );
+  }
+  if (options !== undefined) {
+    if (!isPlainObject(options)) {
+      const kind = options === null ? 'null' : Array.isArray(options) ? 'array' : typeof options;
+      issues.push(`invalid comparable spread options: expected a plain object (got ${kind})`);
+    } else {
+      if (Object.prototype.hasOwnProperty.call(options, 'tailP95WarnThresholdRatio')) {
+        const rawOptP95 = readOwnField(options, 'tailP95WarnThresholdRatio');
+        if (rawOptP95 !== undefined && !isValidPositiveThresholdRatio(rawOptP95)) {
+          issues.push(
+            `invalid options.tailP95WarnThresholdRatio override: expected a positive finite number (got ${formatSafeValue(rawOptP95)})`,
+          );
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(options, 'tailP99WarnThresholdRatio')) {
+        const rawOptP99 = readOwnField(options, 'tailP99WarnThresholdRatio');
+        if (rawOptP99 !== undefined && !isValidPositiveThresholdRatio(rawOptP99)) {
+          issues.push(
+            `invalid options.tailP99WarnThresholdRatio override: expected a positive finite number (got ${formatSafeValue(rawOptP99)})`,
+          );
+        }
+      }
+    }
+  }
+  if (resolved.p95 < resolved.p50) {
+    issues.push(
+      `inverted variance threshold overrides: p95 (${resolved.p95}) < p50 (${resolved.p50})`,
+    );
+  }
+  if (resolved.p99 < resolved.p95) {
+    issues.push(
+      `inverted variance threshold overrides: p99 (${resolved.p99}) < p95 (${resolved.p95})`,
+    );
+  }
+  return issues;
 }
 
 export interface MultiRunSpreadEvaluation {
@@ -193,6 +235,7 @@ export interface ComparableMultiRunSpreadResult {
   readonly spread: MultiRunSpreadEvaluation;
   readonly p50HighVarianceWarning: boolean;
   readonly tailHighVarianceWarning: boolean;
+  readonly thresholds?: ComparableSpreadThresholds;
   readonly simActiveSpread?: MultiRunSpreadEvaluation;
   readonly tailSpread?: {
     readonly p95: MultiRunSpreadEvaluation;
@@ -6196,19 +6239,25 @@ export function evaluateComparableMultiRunSpread(
   reports: readonly PlaytestRunReport[],
   warnThresholdRatio = DEFAULT_P50_WARN_THRESHOLD_RATIO,
   options?: ComparableMultiRunSpreadOptions,
-): ComparableMultiRunSpreadResult {
+): ComparableMultiRunSpreadResult & { readonly thresholds: ComparableSpreadThresholds } {
   const thresholds = resolveComparableSpreadThresholds(warnThresholdRatio, options);
+  const thresholdIssues = validateComparableSpreadThresholdOverrides(
+    warnThresholdRatio,
+    options,
+    thresholds,
+  );
   if (!Array.isArray(reports)) {
     return {
       comparable: false,
-      issues: ['reports must be an array'],
+      issues: ['reports must be an array', ...thresholdIssues],
       spread: evaluateMultiRunSpread([], thresholds.p50),
       p50HighVarianceWarning: false,
       tailHighVarianceWarning: false,
+      thresholds,
     };
   }
 
-  const issues: string[] = [];
+  const issues: string[] = [...thresholdIssues];
   if (reports.length < 2) {
     issues.push(`at least 2 reports are required to evaluate multi-run spread (got ${reports.length})`);
   }
@@ -6937,6 +6986,9 @@ export function evaluateComparableMultiRunSpread(
   const combatFpsSummary: string[] = [];
   const combatRafP50Values: number[] = [];
   const combatRafP50Summary: string[] = [];
+  let hasZeroCombatRafCount = false;
+  let hasPositiveCombatRafCount = false;
+  const combatRafCountSummary: string[] = [];
   for (let i = 0; i < reports.length; i += 1) {
     if (!validOwnReportMask[i]) {
       continue;
@@ -6970,15 +7022,17 @@ export function evaluateComparableMultiRunSpread(
     if (isPlainObject(rawCombatRaf)) {
       const rafCount = readOwnField(rawCombatRaf, 'count');
       const rafP50 = readOwnField(rawCombatRaf, 'p50');
-      if (
-        isValidNonNegativeInt(rafCount) &&
-        rafCount > 0 &&
-        typeof rafP50 === 'number' &&
-        Number.isFinite(rafP50) &&
-        rafP50 > 0
-      ) {
-        combatRafP50Values.push(rafP50);
-        combatRafP50Summary.push(`run[${i}]=${rafP50}ms`);
+      if (isValidNonNegativeInt(rafCount)) {
+        combatRafCountSummary.push(`run[${i}]=${rafCount}`);
+        if (rafCount === 0) {
+          hasZeroCombatRafCount = true;
+        } else {
+          hasPositiveCombatRafCount = true;
+          if (typeof rafP50 === 'number' && Number.isFinite(rafP50) && rafP50 > 0) {
+            combatRafP50Values.push(rafP50);
+            combatRafP50Summary.push(`run[${i}]=${rafP50}ms`);
+          }
+        }
       }
     }
   }
@@ -7035,6 +7089,11 @@ export function evaluateComparableMultiRunSpread(
         `performance.combatEffectiveFps divergence across runs: min=${roundMetric(minFps, 2)}, max=${roundMetric(maxFps, 2)}, mean=${roundMetric(meanFps, 2)} (spread=${roundMetric(fpsSpreadRatio * 100, 1)}% > ${Math.round(MAX_COMPARABLE_COMBAT_FPS_SPREAD_RATIO * 100)}%; ${combatFpsSummary.join(', ')})`,
       );
     }
+  }
+  if (hasZeroCombatRafCount && hasPositiveCombatRafCount) {
+    issues.push(
+      `performance.combatRafDtMs.count mismatch across runs (mixes 0 and >0 samples: ${combatRafCountSummary.join(', ')})`,
+    );
   }
   if (combatRafP50Values.length >= 2) {
     let minRafP50 = combatRafP50Values[0]!;
@@ -7130,6 +7189,7 @@ export function evaluateComparableMultiRunSpread(
     spread: combatSpread,
     p50HighVarianceWarning,
     tailHighVarianceWarning,
+    thresholds,
     simActiveSpread,
     tailSpread: {
       p95: combatP95Spread,

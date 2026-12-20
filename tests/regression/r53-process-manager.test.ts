@@ -19,9 +19,11 @@ import {
   findFreePort,
   isPortListening,
   killProcessTree,
+  launchHeadlessChrome,
   probeAshtideHttp,
   sanitizeTimeoutMs,
   waitForPortClosed,
+  type HeadlessChromeHandle,
   type ViteServerHandle,
 } from '../../tools/playtest/process-manager.ts';
 import {
@@ -485,6 +487,12 @@ function extractFetchRequestUrl(input: unknown): string | null {
  * `createProbeAbortSignalObserver` (passing production's genuine `init.signal` straight to
  * `fetch`) or verify production's pre-refresh `AbortSignal.any([timeoutSignal, callerSignal])`
  * wiring via `expectProductionCompositeProbeSignal`.
+ *
+ * [R101-3] If a production probe timeout ALREADY expired with `TimeoutError` purely due to a
+ * pre-fetch Windows scheduling stall while a live `callerSignal` is NOT aborted, refresh it with
+ * `AbortSignal.any([AbortSignal.timeout(timeoutMs), callerSignal])` so `fetch` still reaches the
+ * test server instead of rejecting pre-fetch. NEVER refresh when `callerSignal?.aborted` is `true`
+ * or when `originalSignal` aborted for a non-`TimeoutError` reason.
  */
 function refreshNonAbortedProbeSignalInit(
   init: RequestInit | undefined,
@@ -492,8 +500,17 @@ function refreshNonAbortedProbeSignalInit(
   timeoutMs = 5_000,
 ): RequestInit | undefined {
   const originalSignal = init?.signal instanceof AbortSignal ? init.signal : null;
-  if (originalSignal === null || originalSignal.aborted) {
+  if (originalSignal === null) {
     return init;
+  }
+  if (originalSignal.aborted) {
+    const canRefreshPreFetchTimeout =
+      callerSignal !== undefined &&
+      !callerSignal.aborted &&
+      isTimeoutErrorReason(originalSignal.reason);
+    if (!canRefreshPreFetchTimeout) {
+      return init;
+    }
   }
   const refreshedTimeout = AbortSignal.timeout(timeoutMs);
   return {
@@ -507,6 +524,7 @@ function refreshNonAbortedProbeSignalInit(
 
 interface ProbeAbortSignalObserver {
   readonly timeoutMsBySignal: ReadonlyMap<AbortSignal, number>;
+  readonly appliedTimeoutMsBySignal: ReadonlyMap<AbortSignal, number>;
   readonly composedSignalsByResult: ReadonlyMap<AbortSignal, readonly AbortSignal[]>;
   readonly observedTimeoutsMs: readonly number[];
   restore(): void;
@@ -529,6 +547,7 @@ function createProbeAbortSignalObserver(options?: {
   const widenPredicate = options?.widenPredicate;
   const widenedTimeoutMs = options?.widenedTimeoutMs ?? 5_000;
   const timeoutMsBySignal = new Map<AbortSignal, number>();
+  const appliedTimeoutMsBySignal = new Map<AbortSignal, number>();
   const composedSignalsByResult = new Map<AbortSignal, readonly AbortSignal[]>();
   const observedTimeoutsMs: number[] = [];
 
@@ -536,8 +555,10 @@ function createProbeAbortSignalObserver(options?: {
     observedTimeoutsMs.push(ms);
     const shouldWiden =
       widenTargets.has(ms) || (widenPredicate !== undefined && widenPredicate(ms));
-    const signal = realAbortTimeout(shouldWiden ? widenedTimeoutMs : ms);
+    const appliedMs = shouldWiden ? widenedTimeoutMs : ms;
+    const signal = realAbortTimeout(appliedMs);
     timeoutMsBySignal.set(signal, ms);
+    appliedTimeoutMsBySignal.set(signal, appliedMs);
     return signal;
   });
 
@@ -552,6 +573,7 @@ function createProbeAbortSignalObserver(options?: {
 
   return {
     timeoutMsBySignal,
+    appliedTimeoutMsBySignal,
     composedSignalsByResult,
     observedTimeoutsMs,
     restore(): void {
@@ -561,14 +583,44 @@ function createProbeAbortSignalObserver(options?: {
   };
 }
 
+/**
+ * [R101-3] Couples live-poll retry timeout widening directly to server-observed Probe #1 arrival
+ * so Probe #1 (and any retry following a pre-arrival Windows timeout) stays un-widened at 1500ms
+ * until the server actually receives Probe #1, while widening Probe #2+ and `stop()`'s 1000ms
+ * ownership probe to prevent Windows scheduling-jitter flakes.
+ */
+function createLivePollRetryWidenPredicate(
+  getLivePollProbeRequests: () => number,
+): (ms: number) => boolean {
+  return (ms) => ms === 1_000 || (ms === 1_500 && getLivePollProbeRequests() >= 1);
+}
+
+function getAppliedTimeoutsForRawMs(
+  observer: ProbeAbortSignalObserver,
+  rawMs: number,
+): number[] {
+  const applied: number[] = [];
+  for (const [signal, observedMs] of observer.timeoutMsBySignal.entries()) {
+    if (observedMs === rawMs) {
+      const appliedMs = observer.appliedTimeoutMsBySignal.get(signal);
+      if (appliedMs !== undefined) {
+        applied.push(appliedMs);
+      }
+    }
+  }
+  return applied;
+}
+
 function expectProductionCompositeProbeSignal(options: {
   readonly observer: ProbeAbortSignalObserver;
   readonly signal: AbortSignal | null;
   readonly callerSignal: AbortSignal;
   readonly expectedTimeoutMs: number | { readonly min: number; readonly max: number };
+  readonly expectedAppliedTimeoutMs?: number | { readonly min: number; readonly max: number };
   readonly label?: string;
 }): void {
-  const { observer, signal, callerSignal, expectedTimeoutMs, label } = options;
+  const { observer, signal, callerSignal, expectedTimeoutMs, expectedAppliedTimeoutMs, label } =
+    options;
   expect(signal, label).not.toBeNull();
   expect(signal, label).not.toBe(callerSignal);
   const composedSignals =
@@ -589,6 +641,19 @@ function expectProductionCompositeProbeSignal(options: {
   } else {
     expect(observedTimeoutMs!, label).toBeGreaterThanOrEqual(expectedTimeoutMs.min);
     expect(observedTimeoutMs!, label).toBeLessThanOrEqual(expectedTimeoutMs.max);
+  }
+  if (expectedAppliedTimeoutMs !== undefined) {
+    const appliedTimeoutMs =
+      timeoutComponent !== undefined
+        ? observer.appliedTimeoutMsBySignal.get(timeoutComponent)
+        : undefined;
+    expect(appliedTimeoutMs, label).toBeDefined();
+    if (typeof expectedAppliedTimeoutMs === 'number') {
+      expect(appliedTimeoutMs, label).toBe(expectedAppliedTimeoutMs);
+    } else {
+      expect(appliedTimeoutMs!, label).toBeGreaterThanOrEqual(expectedAppliedTimeoutMs.min);
+      expect(appliedTimeoutMs!, label).toBeLessThanOrEqual(expectedAppliedTimeoutMs.max);
+    }
   }
 }
 
@@ -2361,11 +2426,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
 
     try {
-      // [R99-2] Widen only live-poll's 1500ms AbortSignal.timeout to 5000ms (passing stop()'s
-      // 1000ms ownership probe and all other values through unchanged) so production constructs
-      // AbortSignal.any([timeoutSignal, signal]) directly without replacing init.signal.
+      // [R99-2][R101-3] Widen live-poll's 1500ms probe and stop()'s 1000ms ownership probe to
+      // 5000ms (passing all other values through unchanged) so production constructs
+      // AbortSignal.any([timeoutSignal, signal]) directly without replacing init.signal while
+      // signalObserver.observedTimeoutsMs still records the exact raw 1500 and 1000 values.
       signalObserver = createProbeAbortSignalObserver({
-        widenTimeoutsMs: [1_500],
+        widenTimeoutsMs: [1_500, 1_000],
         widenedTimeoutMs: 5_000,
       });
       fetchSpy = vi.spyOn(globalThis, 'fetch');
@@ -2529,8 +2595,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         signal: inFlightSignal,
         callerSignal: abortController.signal,
         expectedTimeoutMs: 1_500,
+        expectedAppliedTimeoutMs: 5_000,
       });
       expect(signalObserver.observedTimeoutsMs).toContain(1_000);
+      expect(getAppliedTimeoutsForRawMs(signalObserver, 1_000)).toEqual([5_000]);
       expect(abortedBefore).toBe(false);
       expect(abortedImmediately).toBe(true);
       expect(observedReason).toBe(abortReason);
@@ -2617,26 +2685,21 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
 
     try {
-      let livePollTimeoutCalls = 0;
-      // Leave Probe #1 at production's real 1500ms timeout so it deterministically times out with
-      // TimeoutError and forces ensureViteServer to retry Probe #2; widen Probe #2+'s 1500ms
-      // timeout to 5000ms so Probe #2 stays in-flight for the 50ms caller abort while using
-      // production's genuine AbortSignal.any([timeoutSignal, signal]) without replacing init.signal.
+      let livePollProbeRequests = 0;
+      // [R99-2][R101-3] Couple 1500ms widening directly to server-observed Probe #1 arrival so
+      // Probe #1 (and any retry if a pre-arrival Windows stall expires Probe #1 before HTTP
+      // delivery) stays un-widened at production's real 1500ms timeout and is never stranded in
+      // livePollProbeRequests === 1 for 5000ms. Once the server has received Probe #1, widen
+      // Probe #2+'s 1500ms timeout to 5000ms (matching livePollProbeRequests === 2) and widen
+      // stop()'s 1000ms ownership probe to 5000ms while still recording raw 1500/1000 values.
       signalObserver = createProbeAbortSignalObserver({
-        widenPredicate: (ms) => {
-          if (ms !== 1_500) {
-            return false;
-          }
-          livePollTimeoutCalls += 1;
-          return livePollTimeoutCalls >= 2;
-        },
+        widenPredicate: createLivePollRetryWidenPredicate(() => livePollProbeRequests),
         widenedTimeoutMs: 5_000,
       });
       fetchSpy = vi.spyOn(globalThis, 'fetch');
 
       let fakeRootResolved = '';
       let candidatePort = 0;
-      let livePollProbeRequests = 0;
       let ownershipProbeRequests = 0;
       let abortPhaseSettled = false;
       let probe1Signal: AbortSignal | null = null;
@@ -2808,11 +2871,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(caughtError!.message).toContain('r99-2 live-poll probe2 abort after probe1 timeout');
       expect(livePollProbeRequests).toBe(2);
       expect(ownershipProbeRequests).toBe(1);
+      expect(signalObserver.observedTimeoutsMs).toContain(1_000);
+      expect(getAppliedTimeoutsForRawMs(signalObserver, 1_000)).toEqual([5_000]);
       expectProductionCompositeProbeSignal({
         observer: signalObserver,
         signal: probe1Signal,
         callerSignal: abortController.signal,
         expectedTimeoutMs: 1_500,
+        expectedAppliedTimeoutMs: 1_500,
         label: 'probe1',
       });
       expect(probe1AbortedBeforeProbe2).toBe(true);
@@ -2824,6 +2890,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         signal: probe2Signal,
         callerSignal: abortController.signal,
         expectedTimeoutMs: 1_500,
+        expectedAppliedTimeoutMs: 5_000,
         label: 'probe2',
       });
       expect(probe2Signal).not.toBe(probe1Signal);
@@ -3259,11 +3326,17 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           });
           fetchSpy = vi.spyOn(globalThis, 'fetch');
         } else {
-          // [R99-2] In post-raw-500ms-timeout-stall, keep production's real 500ms timeout un-widened
-          // so it genuinely expires with TimeoutError before caller abort, while spying on BOTH
-          // AbortSignal.timeout and AbortSignal.any to verify production passed BOTH the 500ms
-          // timeout signal AND abortController.signal BEFORE fetchSpy refreshes the expired signal.
-          signalObserver = createProbeAbortSignalObserver();
+          // [R99-2][R101-3] In post-raw-500ms-timeout-stall, widen ONLY Probe #1's 2000ms initial
+          // probe timeout to 5000ms while keeping production's real <=500ms warming probe timeout
+          // un-widened so it genuinely expires with TimeoutError before caller abort. Spy on BOTH
+          // AbortSignal.timeout and AbortSignal.any to verify production passed BOTH the <=500ms
+          // timeout signal AND abortController.signal BEFORE fetchSpy refreshes the signal
+          // (including when a pre-fetch Windows stall already expired Probe #2 with TimeoutError
+          // while abortController.signal is still live).
+          signalObserver = createProbeAbortSignalObserver({
+            widenTimeoutsMs: [2_000],
+            widenedTimeoutMs: 5_000,
+          });
           fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
             if (extractFetchRequestUrl(input) !== targetUrl) {
               return await realFetch(input, init);
@@ -3307,6 +3380,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(slowProbeClosedBeforeAbort, testCase.label).toBe(false);
         expect(probeRequests, testCase.label).toBe(2);
         expect(abortedAt, testCase.label).toBeGreaterThan(0);
+        expect(signalObserver.observedTimeoutsMs, testCase.label).toContain(2_000);
+        expect(getAppliedTimeoutsForRawMs(signalObserver, 2_000), testCase.label).toEqual([5_000]);
         // [R99-2] Verify production probeAshtideHttp itself constructed AbortSignal.any with BOTH
         // the <=500ms warming timeout signal AND the exact abortController.signal (anti-masking).
         expectProductionCompositeProbeSignal({
@@ -3314,6 +3389,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           signal: rawInFlightSignal,
           callerSignal: abortController.signal,
           expectedTimeoutMs: { min: 1, max: 500 },
+          expectedAppliedTimeoutMs: testCase.waitForRawTimeoutFirst
+            ? { min: 1, max: 500 }
+            : 5_000,
           label: testCase.label,
         });
         expect(rawAbortedImmediately, testCase.label).toBe(true);
@@ -10344,7 +10422,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           ].join('\n'),
         );
 
-        handle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(5_000));
+        handle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(8_500));
         const expectedPort = Number(readFileSync(join(fakeRoot, 'bound-port.txt'), 'utf8').trim());
         expect(expectedPort, testCase.label).toBeGreaterThanOrEqual(1_024);
         expect(handle.ownedByUs, testCase.label).toBe(true);
@@ -10508,31 +10586,90 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
     }
 
-    // 2. launchHeadlessChrome: verify concurrent handle.stop() calls await the same in-flight
-    //    teardown promise and do NOT resolve before waitForPortClosed + sleep + profileDir cleanup.
-    const { launchHeadlessChrome, resolveChromePath } = await import(
-      '../../tools/playtest/process-manager.ts'
-    );
+    // 2. launchHeadlessChrome: use a deterministic Node fake-DevTools child + hold server (zero
+    //    real Chromium spawned; works with CHROME_PATH unset/nonexistent) so waitForPortClosed
+    //    deterministically polls while concurrent stop() calls share the same in-flight teardown.
     const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r98-4-chrome-stop-'));
-    let chromeHandle: Awaited<ReturnType<typeof launchHeadlessChrome>> | null = null;
+    const fakeChromePath = join(chromeTmpRoot, 'nonexistent-chrome-binary.exe');
+    let chromeHoldServer: ManagedHttpServer | null = null;
+    let chromeHoldServerClosed = false;
+    let chromeHandle: HeadlessChromeHandle | null = null;
     let chromePid: number | null = null;
 
     try {
+      let chromeStopInitiated = false;
+      let chromePostStopProbeCount = 0;
+      let notifyTwoChromeProbes: (() => void) | null = null;
+      const twoChromeProbesObserved = new Promise<void>((resolveProbes) => {
+        notifyTwoChromeProbes = resolveProbes;
+      });
+
+      chromeHoldServer = createManagedHttpServer((_req, res) => {
+        res.writeHead(200, { Connection: 'close' });
+        res.end('[]');
+      });
+      (chromeHoldServer.server as HttpServerWithConnectionEvents).on?.('connection', () => {
+        if (!chromeStopInitiated) {
+          return;
+        }
+        chromePostStopProbeCount += 1;
+        if (chromePostStopProbeCount >= 2 && notifyTwoChromeProbes !== null) {
+          const resolveProbes = notifyTwoChromeProbes;
+          notifyTwoChromeProbes = null;
+          resolveProbes();
+        }
+      });
+
+      const heldDevToolsPort = await chromeHoldServer.listen(0);
+      const fakeChromeScript = [
+        "const utf8Prefix = Buffer.from('灰潮 ', 'utf8');",
+        'process.stderr.write(utf8Prefix.subarray(0, 2));',
+        'setTimeout(() => {',
+        `  const devToolsLine = Buffer.from('DevTools listening on ws://127.0.0.1:${heldDevToolsPort}/devtools/browser/fake\\n', 'utf8');`,
+        '  process.stderr.write(Buffer.concat([utf8Prefix.subarray(2), devToolsLine]));',
+        '}, 50);',
+        'setTimeout(() => {}, 30000);',
+      ].join('\n');
+
+      let spawnedCommand = '';
+      let spawnedArgs: readonly string[] = [];
+
       chromeHandle = await launchHeadlessChrome({
-        chromePath: resolveChromePath(),
+        chromePath: fakeChromePath,
         tmpRoot: chromeTmpRoot,
         debugPort: 0,
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(8_500),
+        spawnProcess: (command, args, spawnOptions) => {
+          spawnedCommand = command;
+          spawnedArgs = args;
+          const child = nodeChildProcess.spawn(
+            process.execPath,
+            ['-e', fakeChromeScript],
+            spawnOptions,
+          );
+          if (typeof child.pid === 'number') {
+            chromePid = child.pid;
+          }
+          return child;
+        },
       });
+
       chromePid = chromeHandle.pid;
       const profileDir = chromeHandle.profileDir;
       const debugPort = chromeHandle.debugPort;
+      expect(spawnedCommand).toBe(fakeChromePath);
+      expect(spawnedArgs).toContain('--remote-debugging-port=0');
+      expect(spawnedArgs).toContain(`--user-data-dir=${profileDir}`);
+      expect(debugPort).toBe(heldDevToolsPort);
       expect(chromeHandle.isAlive()).toBe(true);
       expect(existsSync(profileDir)).toBe(true);
+      writeFileSync(join(profileDir, 'profile-marker.txt'), 'ok', 'utf8');
 
+      chromeStopInitiated = true;
       let chromeFirstSettled = false;
       let chromeSecondSettled = false;
       let chromeFirstWasSettledWhenSecondSettled: boolean | null = null;
+      let chromePortStillOpenWhenSecondSettled: boolean | null = null;
       let profileDirExistedWhenSecondSettled: boolean | null = null;
 
       const chromeStop1 = chromeHandle.stop().then(() => {
@@ -10541,22 +10678,26 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       const chromeStop2 = chromeHandle.stop().then(() => {
         chromeSecondSettled = true;
         chromeFirstWasSettledWhenSecondSettled = chromeFirstSettled;
+        chromePortStillOpenWhenSecondSettled = !chromeHoldServerClosed;
         profileDirExistedWhenSecondSettled = existsSync(profileDir);
       });
 
       expect(chromeHandle.isAlive()).toBe(false);
-      // Flush microtasks only: stop1 is still pending inside waitForPortClosed + sleep(200) + rmSync
-      await Promise.resolve();
-      await Promise.resolve();
+      const observedChromeProbes = await waitForSignalPromise(twoChromeProbesObserved, 2_500);
+      expect(observedChromeProbes).toBe(true);
+      expect(chromePostStopProbeCount).toBeGreaterThanOrEqual(2);
       expect(chromeFirstSettled).toBe(false);
       expect(chromeSecondSettled).toBe(false);
       expect(existsSync(profileDir)).toBe(true);
 
+      chromeHoldServerClosed = true;
+      await chromeHoldServer.close();
       await Promise.all([chromeStop1, chromeStop2]);
 
       expect(chromeFirstSettled).toBe(true);
       expect(chromeSecondSettled).toBe(true);
       expect(chromeFirstWasSettledWhenSecondSettled).toBe(true);
+      expect(chromePortStillOpenWhenSecondSettled).toBe(false);
       expect(profileDirExistedWhenSecondSettled).toBe(false);
       expect(existsSync(profileDir)).toBe(false);
       expect(await waitForProcessExit(chromePid)).toBe(true);
@@ -10566,6 +10707,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       await chromeHandle.stop();
       chromeHandle = null;
     } finally {
+      if (chromeHoldServer !== null && !chromeHoldServerClosed) {
+        chromeHoldServerClosed = true;
+        await chromeHoldServer.close();
+      }
       if (chromeHandle !== null) {
         await chromeHandle.stop();
         chromeHandle = null;
@@ -10576,4 +10721,775 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   }, 30_000);
+
+  it('[R100-2] launchHeadlessChrome reassembles multi-byte UTF-8 stderr chunks via streaming TextDecoder', async () => {
+    const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r100-2-chrome-utf8-'));
+    const fakeChromePath = join(chromeTmpRoot, 'nonexistent-chrome-binary.exe');
+    const expectedMarker = '灰潮-🚀-UTF8-OK';
+    const rawUtf8Bytes = new TextEncoder().encode(`${expectedMarker}\n`);
+    // Split across BOTH a 3-byte sequence ('灰' = E7 81 B0) and a 4-byte sequence
+    // ('🚀' = F0 9F 9A 80) so non-streaming per-chunk TextDecoder decoding emits U+FFFD.
+    const chunk1Bytes = Array.from(rawUtf8Bytes.subarray(0, 2));
+    const chunk2Bytes = Array.from(rawUtf8Bytes.subarray(2, 9));
+    const chunk3Bytes = Array.from(rawUtf8Bytes.subarray(9));
+    const chunkEnds = [2, 9, rawUtf8Bytes.length] as const;
+
+    let syncServer: ManagedHttpServer | null = null;
+    const childRef: { current: nodeChildProcess.ChildProcess | null } = { current: null };
+    let spawnedPid: number | null = null;
+    let capturedProfileDir: string | null = null;
+    let observerAttached = false;
+    let receivedBytes = 0;
+    let stderrChunkEvents = 0;
+    const pendingStepWaiters = new Map<number, () => void>();
+
+    const flushReadyWaiters = (): void => {
+      for (const [requiredBytes, respond] of pendingStepWaiters.entries()) {
+        if (receivedBytes >= requiredBytes) {
+          pendingStepWaiters.delete(requiredBytes);
+          respond();
+        }
+      }
+    };
+
+    try {
+      syncServer = createManagedHttpServer((req, res) => {
+        const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const step = Number(parsedUrl.searchParams.get('step') ?? '0');
+        const sendOk = (): void => {
+          res.writeHead(200, { Connection: 'close' });
+          res.end('ok');
+        };
+        if (step === 0) {
+          // By the time the child boots and hits step=0, launchHeadlessChrome has already
+          // attached its stderr 'data' listener, so attaching our observer here runs after it.
+          const activeStderr = childRef.current?.stderr ?? null;
+          if (!observerAttached && activeStderr !== null) {
+            observerAttached = true;
+            activeStderr.on('data', (chunk) => {
+              stderrChunkEvents += 1;
+              receivedBytes +=
+                typeof chunk === 'string' ? new TextEncoder().encode(chunk).length : chunk.length;
+              flushReadyWaiters();
+            });
+          }
+          sendOk();
+          return;
+        }
+        const requiredBytes = chunkEnds[step - 1] ?? rawUtf8Bytes.length;
+        if (receivedBytes >= requiredBytes) {
+          sendOk();
+          return;
+        }
+        pendingStepWaiters.set(requiredBytes, sendOk);
+      });
+
+      const syncPort = await syncServer.listen(0);
+      const childScript = [
+        "const http = require('node:http');",
+        `const chunks = [${JSON.stringify(chunk1Bytes)}, ${JSON.stringify(chunk2Bytes)}, ${JSON.stringify(chunk3Bytes)}].map((bytes) => Buffer.from(bytes));`,
+        'function ping(step, next) {',
+        `  http.get('http://127.0.0.1:${syncPort}/?step=' + step, (res) => {`,
+        '    res.resume();',
+        "    res.on('end', next);",
+        '  });',
+        '}',
+        'ping(0, () => {',
+        '  process.stderr.write(chunks[0]);',
+        '  ping(1, () => {',
+        '    process.stderr.write(chunks[1]);',
+        '    ping(2, () => {',
+        '      process.stderr.write(chunks[2]);',
+        '      ping(3, () => {',
+        '        process.exit(1);',
+        '      });',
+        '    });',
+        '  });',
+        '});',
+      ].join('\n');
+
+      let caughtError: unknown = null;
+      try {
+        await launchHeadlessChrome({
+          chromePath: fakeChromePath,
+          tmpRoot: chromeTmpRoot,
+          debugPort: 0,
+          signal: AbortSignal.timeout(8_500),
+          spawnProcess: (_command, args, spawnOptions) => {
+            const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+            if (userDataArg !== undefined) {
+              capturedProfileDir = userDataArg.slice('--user-data-dir='.length);
+            }
+            const child = nodeChildProcess.spawn(
+              process.execPath,
+              ['-e', childScript],
+              spawnOptions,
+            );
+            childRef.current = child;
+            if (typeof child.pid === 'number') {
+              spawnedPid = child.pid;
+            }
+            return child;
+          },
+        });
+      } catch (err) {
+        caughtError = err;
+      }
+
+      expect(caughtError).toBeInstanceOf(Error);
+      const errMessage = caughtError instanceof Error ? caughtError.message : '';
+      expect(stderrChunkEvents).toBeGreaterThanOrEqual(3);
+      expect(errMessage).toContain('Headless Chrome exited immediately on startup (code=1');
+      expect(errMessage).toContain(expectedMarker);
+      expect(errMessage).not.toContain('\uFFFD');
+      expect(capturedProfileDir).not.toBeNull();
+      expect(existsSync(capturedProfileDir!)).toBe(false);
+    } finally {
+      for (const respond of pendingStepWaiters.values()) {
+        respond();
+      }
+      pendingStepWaiters.clear();
+      if (syncServer !== null) {
+        await syncServer.close();
+      }
+      if (spawnedPid !== null && isProcessAlive(spawnedPid)) {
+        killProcessTree(spawnedPid);
+      }
+      rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    }
+  }, 15_000);
+
+  it('[R101-3] probe abort harness shields pre-fetch TimeoutError stalls without masking caller aborts and couples live-poll retry widening to server arrival', async () => {
+    // 1. Pre-fetch expired TimeoutError while callerSignal is still live MUST refresh and keep
+    //    live caller abort propagation intact.
+    const liveCaller = new AbortController();
+    const expiredTimeout = AbortSignal.timeout(1);
+    await new Promise<void>((resolveExpired) => {
+      if (expiredTimeout.aborted) {
+        resolveExpired();
+        return;
+      }
+      expiredTimeout.addEventListener('abort', () => resolveExpired(), { once: true });
+    });
+    const preFetchExpiredComposite = AbortSignal.any([expiredTimeout, liveCaller.signal]);
+    expect(preFetchExpiredComposite.aborted).toBe(true);
+    expect(isTimeoutErrorReason(preFetchExpiredComposite.reason)).toBe(true);
+    expect(liveCaller.signal.aborted).toBe(false);
+
+    const refreshedInit = refreshNonAbortedProbeSignalInit(
+      { signal: preFetchExpiredComposite },
+      liveCaller.signal,
+      5_000,
+    );
+    const refreshedSignal = refreshedInit?.signal instanceof AbortSignal ? refreshedInit.signal : null;
+    expect(refreshedSignal).not.toBeNull();
+    expect(refreshedSignal).not.toBe(preFetchExpiredComposite);
+    expect(refreshedSignal).not.toBe(liveCaller.signal);
+    expect(refreshedSignal!.aborted).toBe(false);
+
+    const liveCancelReason = new Error('r101-3 live caller cancel');
+    liveCaller.abort(liveCancelReason);
+    expect(refreshedSignal!.aborted).toBe(true);
+    expect(refreshedSignal!.reason).toBe(liveCancelReason);
+
+    // 2. Caller already aborted with Error MUST NEVER be refreshed.
+    const abortedCaller = new AbortController();
+    const callerAbortErr = new Error('r101-3 caller already aborted');
+    abortedCaller.abort(callerAbortErr);
+    const callerAbortedComposite = AbortSignal.any([
+      AbortSignal.timeout(500),
+      abortedCaller.signal,
+    ]);
+    const unrefreshedCallerInit: RequestInit = { signal: callerAbortedComposite };
+    expect(
+      refreshNonAbortedProbeSignalInit(unrefreshedCallerInit, abortedCaller.signal, 5_000),
+    ).toBe(unrefreshedCallerInit);
+
+    // 3. Caller already aborted with a DOMException TimeoutError MUST STILL NEVER be refreshed.
+    const timeoutAbortedCaller = new AbortController();
+    timeoutAbortedCaller.abort(new DOMException('caller timeout', 'TimeoutError'));
+    const callerTimeoutComposite = AbortSignal.any([
+      AbortSignal.timeout(500),
+      timeoutAbortedCaller.signal,
+    ]);
+    const unrefreshedCallerTimeoutInit: RequestInit = { signal: callerTimeoutComposite };
+    expect(
+      refreshNonAbortedProbeSignalInit(
+        unrefreshedCallerTimeoutInit,
+        timeoutAbortedCaller.signal,
+        5_000,
+      ),
+    ).toBe(unrefreshedCallerTimeoutInit);
+
+    // 4. Non-TimeoutError abort on originalSignal while callerSignal is live MUST NOT be refreshed.
+    const liveCaller2 = new AbortController();
+    const unrelatedAborter = new AbortController();
+    unrelatedAborter.abort(new Error('r101-3 unrelated abort'));
+    const nonTimeoutComposite = AbortSignal.any([unrelatedAborter.signal, liveCaller2.signal]);
+    const unrefreshedNonTimeoutInit: RequestInit = { signal: nonTimeoutComposite };
+    expect(
+      refreshNonAbortedProbeSignalInit(unrefreshedNonTimeoutInit, liveCaller2.signal, 5_000),
+    ).toBe(unrefreshedNonTimeoutInit);
+
+    // 5. Expired TimeoutError without a live callerSignal MUST NOT be refreshed.
+    const unrefreshedNoCallerInit: RequestInit = { signal: expiredTimeout };
+    expect(refreshNonAbortedProbeSignalInit(unrefreshedNoCallerInit, undefined, 5_000)).toBe(
+      unrefreshedNoCallerInit,
+    );
+
+    // 6. Non-aborted originalSignal when callerSignal is already aborted (e.g. stop() ownership
+    //    probe after caller abort) MUST still refresh to a fresh non-aborted timeout signal.
+    const ownershipRawSignal = AbortSignal.timeout(1_000);
+    const refreshedOwnership = refreshNonAbortedProbeSignalInit(
+      { signal: ownershipRawSignal },
+      abortedCaller.signal,
+      5_000,
+    );
+    expect(refreshedOwnership?.signal).toBeInstanceOf(AbortSignal);
+    expect(refreshedOwnership?.signal).not.toBe(ownershipRawSignal);
+    expect(refreshedOwnership?.signal?.aborted).toBe(false);
+
+    // 7. Server-arrival-coupled live-poll retry widening keeps Probe #1 AND any retry after a
+    //    pre-arrival timeout un-widened at 1500ms until server observes Probe #1 arrival, then
+    //    widens Probe #2+ to 5000ms, while always widening stop()'s 1000ms ownership probe (and
+    //    recording exact raw 1000ms / 1500ms values).
+    let livePollProbeRequests = 0;
+    const retryObserver = createProbeAbortSignalObserver({
+      widenPredicate: createLivePollRetryWidenPredicate(() => livePollProbeRequests),
+      widenedTimeoutMs: 5_000,
+    });
+    try {
+      const attempt1 = AbortSignal.timeout(1_500);
+      expect(retryObserver.timeoutMsBySignal.get(attempt1)).toBe(1_500);
+      expect(retryObserver.appliedTimeoutMsBySignal.get(attempt1)).toBe(1_500);
+
+      // Simulate Attempt #1 expiring pre-arrival (livePollProbeRequests remains 0): Attempt #2
+      // MUST remain un-widened at 1500ms so it is never stranded for 5000ms in probe #1 slot.
+      const attempt2AfterPreArrivalTimeout = AbortSignal.timeout(1_500);
+      expect(retryObserver.timeoutMsBySignal.get(attempt2AfterPreArrivalTimeout)).toBe(1_500);
+      expect(retryObserver.appliedTimeoutMsBySignal.get(attempt2AfterPreArrivalTimeout)).toBe(
+        1_500,
+      );
+
+      // Server receives Probe #1 -> subsequent Probe #2+ MUST be widened to 5000ms.
+      livePollProbeRequests = 1;
+      const attempt3AfterProbe1Arrival = AbortSignal.timeout(1_500);
+      expect(retryObserver.timeoutMsBySignal.get(attempt3AfterProbe1Arrival)).toBe(1_500);
+      expect(retryObserver.appliedTimeoutMsBySignal.get(attempt3AfterProbe1Arrival)).toBe(5_000);
+
+      // stop()'s 1000ms ownership probe MUST be widened to 5000ms while recording raw 1000ms.
+      const ownershipTimeout = AbortSignal.timeout(1_000);
+      expect(retryObserver.timeoutMsBySignal.get(ownershipTimeout)).toBe(1_000);
+      expect(retryObserver.appliedTimeoutMsBySignal.get(ownershipTimeout)).toBe(5_000);
+      expect(retryObserver.observedTimeoutsMs).toContain(1_000);
+
+      // Unrelated timeouts (e.g. 500ms / 2000ms) remain untouched.
+      const warmingTimeout = AbortSignal.timeout(500);
+      expect(retryObserver.appliedTimeoutMsBySignal.get(warmingTimeout)).toBe(500);
+    } finally {
+      retryObserver.restore();
+    }
+
+    // 8. Selective Probe #1 widening (`widenTimeoutsMs: [2_000]`) widens 2000ms initial probe
+    //    while keeping <=500ms warming probes genuinely un-widened.
+    const warmupObserver = createProbeAbortSignalObserver({
+      widenTimeoutsMs: [2_000],
+      widenedTimeoutMs: 5_000,
+    });
+    try {
+      const initialProbeTimeout = AbortSignal.timeout(2_000);
+      const warmingProbeTimeout = AbortSignal.timeout(500);
+      expect(warmupObserver.timeoutMsBySignal.get(initialProbeTimeout)).toBe(2_000);
+      expect(warmupObserver.appliedTimeoutMsBySignal.get(initialProbeTimeout)).toBe(5_000);
+      expect(warmupObserver.timeoutMsBySignal.get(warmingProbeTimeout)).toBe(500);
+      expect(warmupObserver.appliedTimeoutMsBySignal.get(warmingProbeTimeout)).toBe(500);
+    } finally {
+      warmupObserver.restore();
+    }
+  }, 10_000);
+
+  it('[R102-4] launchHeadlessChrome awaits bounded stderr drain after exit before flushing TextDecoder (DI race + stuck-pipe cap)', async () => {
+    interface FakeReadableStream {
+      readableEnded: boolean;
+      destroyed: boolean;
+      on(event: 'data', listener: (chunk: string | Uint8Array) => void): FakeReadableStream;
+      once(event: 'end' | 'close', listener: () => void): FakeReadableStream;
+      off(event: 'end' | 'close', listener: () => void): FakeReadableStream;
+      emitData(chunk: string | Uint8Array): void;
+      emitEnd(): void;
+      emitClose(): void;
+    }
+
+    const createFakeReadableStream = (): FakeReadableStream => {
+      const dataListeners = new Set<(chunk: string | Uint8Array) => void>();
+      const endListeners = new Set<() => void>();
+      const closeListeners = new Set<() => void>();
+      const stream: FakeReadableStream = {
+        readableEnded: false,
+        destroyed: false,
+        on(event, listener) {
+          if (event === 'data') {
+            dataListeners.add(listener);
+          }
+          return stream;
+        },
+        once(event, listener) {
+          if (event === 'end') {
+            endListeners.add(listener);
+          } else {
+            closeListeners.add(listener);
+          }
+          return stream;
+        },
+        off(event, listener) {
+          if (event === 'end') {
+            endListeners.delete(listener);
+          } else {
+            closeListeners.delete(listener);
+          }
+          return stream;
+        },
+        emitData(chunk) {
+          for (const listener of [...dataListeners]) {
+            listener(chunk);
+          }
+        },
+        emitEnd() {
+          stream.readableEnded = true;
+          const snapshot = [...endListeners];
+          endListeners.clear();
+          for (const listener of snapshot) {
+            listener();
+          }
+        },
+        emitClose() {
+          stream.destroyed = true;
+          const snapshot = [...closeListeners];
+          closeListeners.clear();
+          for (const listener of snapshot) {
+            listener();
+          }
+        },
+      };
+      return stream;
+    };
+
+    interface FakeChildProcess extends nodeChildProcess.ChildProcess {
+      readonly fakeStderr: FakeReadableStream;
+      emitExit(code: number | null, signal: string | null): void;
+      emitClose(code: number | null, signal: string | null): void;
+    }
+
+    const createFakeChild = (
+      onExitListenerAttached: (child: FakeChildProcess) => void,
+    ): FakeChildProcess => {
+      const fakeStderr = createFakeReadableStream();
+      const exitListeners = new Set<(code: number | null, signal: string | null) => void>();
+      const errorListeners = new Set<(err: Error) => void>();
+      const closeListeners = new Set<(code: number | null, signal: string | null) => void>();
+      let currentExitCode: number | null = null;
+      let killed = false;
+      const child: FakeChildProcess = {
+        get pid() {
+          return undefined;
+        },
+        get exitCode() {
+          return currentExitCode;
+        },
+        get killed() {
+          return killed;
+        },
+        stdout: null,
+        stderr: fakeStderr,
+        fakeStderr,
+        kill() {
+          killed = true;
+          return true;
+        },
+        on(
+          event: 'exit' | 'error',
+          listener:
+            | ((code: number | null, signal: string | null) => void)
+            | ((err: Error) => void),
+        ) {
+          if (event === 'exit') {
+            exitListeners.add(listener as (code: number | null, signal: string | null) => void);
+          } else {
+            errorListeners.add(listener as (err: Error) => void);
+          }
+          return child;
+        },
+        once(
+          event: 'exit' | 'error' | 'close',
+          listener:
+            | ((code: number | null, signal: string | null) => void)
+            | ((err: Error) => void),
+        ) {
+          if (event === 'exit') {
+            const fn = listener as (code: number | null, signal: string | null) => void;
+            const wrapped = (code: number | null, signal: string | null): void => {
+              exitListeners.delete(wrapped);
+              fn(code, signal);
+            };
+            exitListeners.add(wrapped);
+            onExitListenerAttached(child);
+          } else if (event === 'close') {
+            const fn = listener as (code: number | null, signal: string | null) => void;
+            const wrapped = (code: number | null, signal: string | null): void => {
+              closeListeners.delete(wrapped);
+              fn(code, signal);
+            };
+            closeListeners.add(wrapped);
+          } else {
+            const fn = listener as (err: Error) => void;
+            const wrapped = (err: Error): void => {
+              errorListeners.delete(wrapped);
+              fn(err);
+            };
+            errorListeners.add(wrapped);
+          }
+          return child;
+        },
+        emitExit(code: number | null, signal: string | null): void {
+          currentExitCode = code;
+          for (const listener of [...exitListeners]) {
+            listener(code, signal);
+          }
+        },
+        emitClose(code: number | null, signal: string | null): void {
+          for (const listener of [...closeListeners]) {
+            listener(code, signal);
+          }
+        },
+      } as unknown as FakeChildProcess;
+      return child;
+    };
+
+    const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r102-4-chrome-di-'));
+    const fakeChromePath = join(chromeTmpRoot, 'nonexistent-chrome-binary.exe');
+    let trailingTimer: ReturnType<typeof setTimeout> | null = null;
+
+    try {
+      // 1. Deterministic exit-before-stderr-drain race: chunk 1 carries first 2 bytes of 3-byte
+      //    Chinese char '灰' (E7 81 B0), child emits 'exit' immediately, and chunk 2 + 'end'/'close'
+      //    arrive 15ms later.
+      const expectedMarker = '灰潮-启动失败-STDERR-DRAIN-OK';
+      const rawBytes = new TextEncoder().encode(`${expectedMarker}\n`);
+      const chunk1 = rawBytes.subarray(0, 2);
+      const chunk2 = rawBytes.subarray(2);
+      let capturedProfileDir: string | null = null;
+      let caughtRaceError: unknown = null;
+
+      try {
+        await launchHeadlessChrome({
+          chromePath: fakeChromePath,
+          tmpRoot: chromeTmpRoot,
+          debugPort: 0,
+          signal: AbortSignal.timeout(8_500),
+          spawnProcess: (_command, args) => {
+            const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+            if (userDataArg !== undefined) {
+              capturedProfileDir = userDataArg.slice('--user-data-dir='.length);
+            }
+            return createFakeChild((child) => {
+              child.fakeStderr.emitData(chunk1);
+              child.emitExit(1, null);
+              trailingTimer = setTimeout(() => {
+                child.fakeStderr.emitData(chunk2);
+                child.fakeStderr.emitEnd();
+                child.fakeStderr.emitClose();
+                child.emitClose(1, null);
+              }, 15);
+            });
+          },
+        });
+      } catch (err) {
+        caughtRaceError = err;
+      }
+
+      expect(caughtRaceError).toBeInstanceOf(Error);
+      const raceMessage = caughtRaceError instanceof Error ? caughtRaceError.message : '';
+      expect(raceMessage).toContain('Headless Chrome exited immediately on startup (code=1');
+      expect(raceMessage).toContain(expectedMarker);
+      expect(raceMessage).not.toContain('\uFFFD');
+      expect(capturedProfileDir).not.toBeNull();
+      expect(existsSync(capturedProfileDir!)).toBe(false);
+
+      // 2. Bounded drain cap: if a grandchild keeps stderr open after child 'exit' without ever
+      //    emitting 'end'/'close', launchHeadlessChrome caps the drain cleanly and flushes any
+      //    trailing incomplete UTF-8 sequence once.
+      const stuckBytes = new Uint8Array([
+        ...new TextEncoder().encode('chrome-stuck-pipe:'),
+        0xe7,
+        0x81,
+      ]);
+      let caughtStuckError: unknown = null;
+      let stuckProfileDir: string | null = null;
+
+      try {
+        await launchHeadlessChrome({
+          chromePath: fakeChromePath,
+          tmpRoot: chromeTmpRoot,
+          debugPort: 0,
+          signal: AbortSignal.timeout(8_500),
+          spawnProcess: (_command, args) => {
+            const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+            if (userDataArg !== undefined) {
+              stuckProfileDir = userDataArg.slice('--user-data-dir='.length);
+            }
+            return createFakeChild((child) => {
+              child.fakeStderr.emitData(stuckBytes);
+              child.emitExit(1, null);
+            });
+          },
+        });
+      } catch (err) {
+        caughtStuckError = err;
+      }
+
+      expect(caughtStuckError).toBeInstanceOf(Error);
+      const stuckMessage = caughtStuckError instanceof Error ? caughtStuckError.message : '';
+      expect(stuckMessage).toContain('Headless Chrome exited immediately on startup (code=1');
+      expect(stuckMessage).toContain('chrome-stuck-pipe:\uFFFD');
+      expect(stuckMessage).not.toContain('\uFFFD\uFFFD');
+      expect(stuckProfileDir).not.toBeNull();
+      expect(existsSync(stuckProfileDir!)).toBe(false);
+    } finally {
+      if (trailingTimer !== null) {
+        clearTimeout(trailingTimer);
+      }
+      rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    }
+  }, 15_000);
+
+  it('[R102-4] launchHeadlessChrome real-child fast exit after split UTF-8 stderr writes without sync barrier preserves complete UTF-8 diagnostics', async () => {
+    const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r102-4-chrome-real-'));
+    const fakeChromePath = join(chromeTmpRoot, 'nonexistent-chrome-binary.exe');
+    const expectedMarker = '灰潮-实进程-🚀-EXIT-OK';
+    const rawBytes = new TextEncoder().encode(`${expectedMarker}\n`);
+    // Split directly across 3-byte Chinese chars ('灰', '程') and 4-byte emoji ('🚀') with
+    // immediate process.exit(1) and ZERO post-write HTTP sync barrier.
+    const part1 = Array.from(rawBytes.subarray(0, 2));
+    const part2 = Array.from(rawBytes.subarray(2, 14));
+    const part3 = Array.from(rawBytes.subarray(14, 19));
+    const part4 = Array.from(rawBytes.subarray(19));
+
+    const childScript = [
+      "const fs = require('node:fs');",
+      `const parts = [${JSON.stringify(part1)}, ${JSON.stringify(part2)}, ${JSON.stringify(part3)}, ${JSON.stringify(part4)}].map((b) => Buffer.from(b));`,
+      'for (const part of parts) { fs.writeSync(2, part); }',
+      'process.exit(1);',
+    ].join('\n');
+
+    let spawnedPid: number | null = null;
+    let capturedProfileDir: string | null = null;
+    let caughtError: unknown = null;
+
+    try {
+      try {
+        await launchHeadlessChrome({
+          chromePath: fakeChromePath,
+          tmpRoot: chromeTmpRoot,
+          debugPort: 0,
+          signal: AbortSignal.timeout(8_500),
+          spawnProcess: (_command, args, spawnOptions) => {
+            const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+            if (userDataArg !== undefined) {
+              capturedProfileDir = userDataArg.slice('--user-data-dir='.length);
+            }
+            const child = nodeChildProcess.spawn(
+              process.execPath,
+              ['-e', childScript],
+              spawnOptions,
+            );
+            if (typeof child.pid === 'number') {
+              spawnedPid = child.pid;
+            }
+            return child;
+          },
+        });
+      } catch (err) {
+        caughtError = err;
+      }
+
+      expect(caughtError).toBeInstanceOf(Error);
+      const errMessage = caughtError instanceof Error ? caughtError.message : '';
+      expect(errMessage).toContain('Headless Chrome exited immediately on startup (code=1');
+      expect(errMessage).toContain(expectedMarker);
+      expect(errMessage).not.toContain('\uFFFD');
+      expect(capturedProfileDir).not.toBeNull();
+      expect(existsSync(capturedProfileDir!)).toBe(false);
+    } finally {
+      if (spawnedPid !== null && isProcessAlive(spawnedPid)) {
+        killProcessTree(spawnedPid);
+      }
+      rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    }
+  }, 15_000);
+
+  it('[R102-4] ensureViteServer flushes streaming TextDecoder and drains stdio after early exit', async () => {
+    // 1. Real fast-exiting child with truncated trailing UTF-8 bytes: without final
+    //    TextDecoder.decode() flush, the incomplete multi-byte tail is silently dropped instead
+    //    of being flushed as U+FFFD.
+    let truncatedFakeRoot: string | null = null;
+    let splitFakeRoot: string | null = null;
+    let raceFakeRoot: string | null = null;
+    let delayedChunkTimer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      truncatedFakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "fs.writeSync(2, Buffer.concat([Buffer.from('vite-truncated-tail:', 'utf8'), Buffer.from([0xe7, 0x81])]));",
+          'process.exit(1);',
+        ].join('\n'),
+      );
+
+      let truncatedError: unknown = null;
+      try {
+        await ensureViteServer(truncatedFakeRoot, 0, AbortSignal.timeout(8_500));
+      } catch (err) {
+        truncatedError = err;
+      }
+      expect(truncatedError).toBeInstanceOf(Error);
+      const truncatedMsg = truncatedError instanceof Error ? truncatedError.message : '';
+      expect(truncatedMsg).toContain('Vite exited early with code 1');
+      expect(truncatedMsg).toContain('vite-truncated-tail:\uFFFD');
+      expect(truncatedMsg).not.toContain('\uFFFD\uFFFD');
+
+      // 2. Deterministic exit-before-stderr-drain race on ensureViteServer: spawn a child whose
+      //    stdio stays open momentarily (via a live timer) while we fire synthetic 'exit' right
+      //    after chunk 1 (first 2 bytes of '灰'), then deliver chunk 2 (remaining byte + trailing
+      //    text) + 'end'/'close' 20ms later and kill the child. Because the child has not closed
+      //    stderr yet, ensureViteServer MUST await bounded stderr drain instead of throwing on
+      //    the first poll after 'exit'.
+      const expectedRaceMarker = '灰潮-Vite-STDERR-DRAIN-RACE-OK';
+      const raceBytes = new TextEncoder().encode(`${expectedRaceMarker}\n`);
+      const raceChunk1 = raceBytes.subarray(0, 2);
+      const raceChunk2 = raceBytes.subarray(2);
+
+      interface SpyableStreamLike {
+        emit(event: string | symbol, ...args: unknown[]): boolean;
+      }
+      interface SpyableChildLike extends ChildProcessRuntime {
+        readonly stderr?: SpyableStreamLike | null;
+        readonly stdout?: SpyableStreamLike | null;
+      }
+
+      raceFakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          "process.stdout.write('ready-marker\\n');",
+          'setTimeout(() => {}, 30000);',
+        ].join('\n'),
+      );
+
+      const childProcessProto = getChildProcessPrototype();
+      const origChildEmit = childProcessProto.emit;
+      let interceptedRaceChild = false;
+      let raceChildPid: number | null = null;
+      let raceTargetChild: SpyableChildLike | null = null;
+      const raceEmitSpy = vi.spyOn(childProcessProto, 'emit').mockImplementation(function (
+        this: SpyableChildLike,
+        event: string | symbol,
+        ...args: unknown[]
+      ) {
+        if (event === 'spawn' && !interceptedRaceChild && this.stderr && this.stdout) {
+          interceptedRaceChild = true;
+          raceTargetChild = this;
+          if (typeof this.pid === 'number') {
+            raceChildPid = this.pid;
+          }
+          const spawnResult = origChildEmit.call(this, event, ...args);
+          const stderrStream = this.stderr;
+          const stdoutStream = this.stdout;
+          // Emit 'exit' synchronously right before ensureViteServer's next 150ms poll, and deliver
+          // chunk 2 + 'end'/'close' ~180ms later (i.e. AFTER the poll wakes on exited=true, yet
+          // well within the 250ms bounded stdio drain window).
+          stderrStream.emit('data', raceChunk1);
+          origChildEmit.call(this, 'exit', 1, null);
+          delayedChunkTimer = setTimeout(() => {
+            stderrStream.emit('data', raceChunk2);
+            stderrStream.emit('end');
+            stderrStream.emit('close');
+            stdoutStream.emit('end');
+            stdoutStream.emit('close');
+          }, 180);
+          return spawnResult;
+        }
+        // Suppress any duplicate real 'exit' event after synthetic exit if child dies later.
+        if (event === 'exit' && this === raceTargetChild) {
+          return false;
+        }
+        return origChildEmit.call(this, event, ...args);
+      });
+
+      let raceError: unknown = null;
+      try {
+        await ensureViteServer(raceFakeRoot, 0, AbortSignal.timeout(8_500));
+      } catch (err) {
+        raceError = err;
+      } finally {
+        raceEmitSpy.mockRestore();
+        if (delayedChunkTimer !== null) {
+          clearTimeout(delayedChunkTimer);
+          delayedChunkTimer = null;
+        }
+        if (raceChildPid === null && raceFakeRoot !== null) {
+          raceChildPid = readChildPidMarker(raceFakeRoot);
+        }
+        if (raceChildPid !== null && isProcessAlive(raceChildPid)) {
+          killProcessTree(raceChildPid);
+        }
+      }
+      expect(interceptedRaceChild).toBe(true);
+      expect(raceError).toBeInstanceOf(Error);
+      const raceMsg = raceError instanceof Error ? raceError.message : '';
+      expect(raceMsg).toContain('Vite exited early with code 1');
+      expect(raceMsg).toContain(expectedRaceMarker);
+      expect(raceMsg).not.toContain('\uFFFD');
+
+      // 3. Real fast-exiting child writing split valid multi-byte UTF-8 directly to stderr and
+      //    calling process.exit(1) immediately (no sync barrier).
+      const expectedRealMarker = '灰潮-Vite实进程-🚀-OK';
+      const realBytes = new TextEncoder().encode(`${expectedRealMarker}\n`);
+      const realPart1 = Array.from(realBytes.subarray(0, 2));
+      const realPart2 = Array.from(realBytes.subarray(2, 16));
+      const realPart3 = Array.from(realBytes.subarray(16));
+      splitFakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          `const parts = [${JSON.stringify(realPart1)}, ${JSON.stringify(realPart2)}, ${JSON.stringify(realPart3)}].map((b) => Buffer.from(b));`,
+          'for (const part of parts) { fs.writeSync(2, part); }',
+          'process.exit(1);',
+        ].join('\n'),
+      );
+
+      let splitError: unknown = null;
+      try {
+        await ensureViteServer(splitFakeRoot, 0, AbortSignal.timeout(8_500));
+      } catch (err) {
+        splitError = err;
+      }
+      expect(splitError).toBeInstanceOf(Error);
+      const splitMsg = splitError instanceof Error ? splitError.message : '';
+      expect(splitMsg).toContain('Vite exited early with code 1');
+      expect(splitMsg).toContain(expectedRealMarker);
+      expect(splitMsg).not.toContain('\uFFFD');
+    } finally {
+      if (delayedChunkTimer !== null) {
+        clearTimeout(delayedChunkTimer);
+      }
+      if (truncatedFakeRoot !== null) {
+        rmSync(truncatedFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+      if (raceFakeRoot !== null) {
+        rmSync(raceFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+      if (splitFakeRoot !== null) {
+        rmSync(splitFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  }, 15_000);
 });

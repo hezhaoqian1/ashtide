@@ -6275,7 +6275,28 @@ export class CanvasRenderer implements CanvasStrobeGate {
     }
   }
 
+  private static sanitizeBrightCooldownMs(raw: number): number {
+    if (!Number.isFinite(raw) || raw < 0 || raw > CANVAS_BRIGHT_COOLDOWN_MS) {
+      return CANVAS_BRIGHT_COOLDOWN_MS;
+    }
+    return raw === 0 ? 0 : raw;
+  }
+
+  private static decayBrightCooldownChannel(raw: number, frameDt: number): number {
+    if (!Number.isFinite(raw) || raw < 0) {
+      return CANVAS_BRIGHT_COOLDOWN_MS;
+    }
+    const clamped = raw > CANVAS_BRIGHT_COOLDOWN_MS ? CANVAS_BRIGHT_COOLDOWN_MS : raw;
+    if (frameDt > 0 && clamped > 0) {
+      return Math.max(0, clamped - frameDt);
+    }
+    return clamped === 0 ? 0 : clamped;
+  }
+
   private consumeGlobalBrightBurst(): boolean {
+    this._globalBrightCooldownMs = CanvasRenderer.sanitizeBrightCooldownMs(
+      this._globalBrightCooldownMs,
+    );
     if (this._globalBrightCooldownMs <= 0) {
       this._globalBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
       this._globalBrightBurstOpenedThisFrame = true;
@@ -6292,6 +6313,9 @@ export class CanvasRenderer implements CanvasStrobeGate {
         return this.slashDecisionBright[i] === 1;
       }
     }
+    this._critSlashBrightCooldownMs = CanvasRenderer.sanitizeBrightCooldownMs(
+      this._critSlashBrightCooldownMs,
+    );
     const isBright = this._critSlashBrightCooldownMs <= 0 && this.consumeGlobalBrightBurst();
     if (isBright) {
       this._critSlashBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
@@ -6319,6 +6343,9 @@ export class CanvasRenderer implements CanvasStrobeGate {
         return this.baselineDecisionBright[i] === 1;
       }
     }
+    this._normalBaselineBrightCooldownMs = CanvasRenderer.sanitizeBrightCooldownMs(
+      this._normalBaselineBrightCooldownMs,
+    );
     const isBright = this._normalBaselineBrightCooldownMs <= 0 && this.consumeGlobalBrightBurst();
     if (isBright) {
       this._normalBaselineBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
@@ -6346,6 +6373,9 @@ export class CanvasRenderer implements CanvasStrobeGate {
         return this.particleDecisionBright[i] === 1;
       }
     }
+    this._particleBrightCooldownMs = CanvasRenderer.sanitizeBrightCooldownMs(
+      this._particleBrightCooldownMs,
+    );
     const isBright =
       (this._particleBrightCooldownMs <= 0 || this.particleBurstOpenedThisFrame) &&
       this.consumeGlobalBrightBurst();
@@ -6376,6 +6406,9 @@ export class CanvasRenderer implements CanvasStrobeGate {
         return this.muzzleFlashDecisionBright[i] === 1;
       }
     }
+    this._muzzleFlashBrightCooldownMs = CanvasRenderer.sanitizeBrightCooldownMs(
+      this._muzzleFlashBrightCooldownMs,
+    );
     const isBright = this._muzzleFlashBrightCooldownMs <= 0 && this.consumeGlobalBrightBurst();
     if (isBright) {
       this._muzzleFlashBrightCooldownMs = CANVAS_BRIGHT_COOLDOWN_MS;
@@ -6404,12 +6437,19 @@ export class CanvasRenderer implements CanvasStrobeGate {
     let frameDt = 0;
     const elapsed = snapshot.elapsedMs;
     const hasValidElapsed =
-      Number.isFinite(elapsed) && Math.abs(elapsed) <= MAX_SAFE_VISUAL_TIME_MS;
+      Number.isFinite(elapsed) && elapsed >= 0 && elapsed <= MAX_SAFE_VISUAL_TIME_MS;
+    const hasValidLastElapsed =
+      Number.isFinite(this.lastElapsedMs) &&
+      this.lastElapsedMs >= 0 &&
+      this.lastElapsedMs <= MAX_SAFE_VISUAL_TIME_MS;
+    const hasCorruptedLastElapsed = !hasValidLastElapsed && !Number.isNaN(this.lastElapsedMs);
     if (explicitDtMs !== undefined) {
       // Authoritative explicit dtMs: zero/negative/non-finite/>MAX_SAFE_COOLDOWN_DT_MS fail closed with NO fallthrough.
       frameDt = sanitizeCooldownDtMs(explicitDtMs);
-      if (hasValidElapsed) {
-        if (!Number.isFinite(this.lastElapsedMs)) {
+      if (hasCorruptedLastElapsed) {
+        this.lastElapsedMs = hasValidElapsed ? elapsed : Number.NaN;
+      } else if (hasValidElapsed) {
+        if (!hasValidLastElapsed) {
           this.lastElapsedMs = elapsed;
         } else if (
           elapsed > this.lastElapsedMs &&
@@ -6420,8 +6460,13 @@ export class CanvasRenderer implements CanvasStrobeGate {
       }
     } else {
       let allowAgeFallback = true;
-      if (hasValidElapsed) {
-        if (Number.isFinite(this.lastElapsedMs)) {
+      if (hasCorruptedLastElapsed) {
+        // Externally corrupted lastElapsedMs fails closed on the recovery frame and re-anchors cleanly.
+        this.lastElapsedMs = hasValidElapsed ? elapsed : Number.NaN;
+        frameDt = 0;
+        allowAgeFallback = false;
+      } else if (hasValidElapsed) {
+        if (hasValidLastElapsed) {
           if (elapsed > this.lastElapsedMs) {
             const safeDelta = sanitizeCooldownDtMs(elapsed - this.lastElapsedMs);
             if (safeDelta > 0) {
@@ -6440,8 +6485,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
           this.lastElapsedMs = elapsed;
         }
       } else if (elapsed !== undefined) {
-        // Out-of-range (> MAX_SAFE_VISUAL_TIME_MS), NaN, Infinity, or malformed elapsedMs fails closed
-        // for this frame WITHOUT latching/poisoning this.lastElapsedMs.
+        // Negative, out-of-range (> MAX_SAFE_VISUAL_TIME_MS), NaN, Infinity, or malformed elapsedMs
+        // fails closed for this frame WITHOUT latching/poisoning this.lastElapsedMs.
         frameDt = 0;
         allowAgeFallback = false;
       }
@@ -6484,23 +6529,26 @@ export class CanvasRenderer implements CanvasStrobeGate {
       }
     }
 
-    if (frameDt > 0) {
-      if (this._globalBrightCooldownMs > 0) {
-        this._globalBrightCooldownMs = Math.max(0, this._globalBrightCooldownMs - frameDt);
-      }
-      if (this._critSlashBrightCooldownMs > 0) {
-        this._critSlashBrightCooldownMs = Math.max(0, this._critSlashBrightCooldownMs - frameDt);
-      }
-      if (this._normalBaselineBrightCooldownMs > 0) {
-        this._normalBaselineBrightCooldownMs = Math.max(0, this._normalBaselineBrightCooldownMs - frameDt);
-      }
-      if (this._particleBrightCooldownMs > 0) {
-        this._particleBrightCooldownMs = Math.max(0, this._particleBrightCooldownMs - frameDt);
-      }
-      if (this._muzzleFlashBrightCooldownMs > 0) {
-        this._muzzleFlashBrightCooldownMs = Math.max(0, this._muzzleFlashBrightCooldownMs - frameDt);
-      }
-    }
+    this._globalBrightCooldownMs = CanvasRenderer.decayBrightCooldownChannel(
+      this._globalBrightCooldownMs,
+      frameDt,
+    );
+    this._critSlashBrightCooldownMs = CanvasRenderer.decayBrightCooldownChannel(
+      this._critSlashBrightCooldownMs,
+      frameDt,
+    );
+    this._normalBaselineBrightCooldownMs = CanvasRenderer.decayBrightCooldownChannel(
+      this._normalBaselineBrightCooldownMs,
+      frameDt,
+    );
+    this._particleBrightCooldownMs = CanvasRenderer.decayBrightCooldownChannel(
+      this._particleBrightCooldownMs,
+      frameDt,
+    );
+    this._muzzleFlashBrightCooldownMs = CanvasRenderer.decayBrightCooldownChannel(
+      this._muzzleFlashBrightCooldownMs,
+      frameDt,
+    );
   }
 
   private pruneAndSnapshot(
@@ -6611,12 +6659,18 @@ export class CanvasRenderer implements CanvasStrobeGate {
     if (!isPlainRecord(hitFlash)) {
       return;
     }
+    this._globalBrightCooldownMs = CanvasRenderer.sanitizeBrightCooldownMs(
+      this._globalBrightCooldownMs,
+    );
     const isGlobalBurstLocked = hitFlash.isGlobalBurstLocked === true;
     const coBurstFloorMs = CANVAS_BRIGHT_COOLDOWN_MS - SAME_FRAME_STEP_COBURST_MAX_MS;
-    const ownRemainingMs =
-      typeof hitFlash.ownBrightCooldownRemainingMs === 'number'
+    const rawOwnRemainingMs =
+      typeof hitFlash.ownBrightCooldownRemainingMs === 'number' &&
+      Number.isFinite(hitFlash.ownBrightCooldownRemainingMs)
         ? hitFlash.ownBrightCooldownRemainingMs
         : 0;
+    const ownRemainingMs =
+      rawOwnRemainingMs > 0 ? Math.min(CANVAS_BRIGHT_COOLDOWN_MS, rawOwnRemainingMs) : 0;
     const burstGen =
       typeof hitFlash.brightBurstGeneration === 'number'
         ? hitFlash.brightBurstGeneration
@@ -6643,10 +6697,13 @@ export class CanvasRenderer implements CanvasStrobeGate {
     }
     this.lastHitFlashBrightBurstGen = burstGen;
 
-    const globalRemainingMs =
-      typeof hitFlash.globalBrightCooldownRemainingMs === 'number'
+    const rawGlobalRemainingMs =
+      typeof hitFlash.globalBrightCooldownRemainingMs === 'number' &&
+      Number.isFinite(hitFlash.globalBrightCooldownRemainingMs)
         ? hitFlash.globalBrightCooldownRemainingMs
         : 0;
+    const globalRemainingMs =
+      rawGlobalRemainingMs > 0 ? Math.min(CANVAS_BRIGHT_COOLDOWN_MS, rawGlobalRemainingMs) : 0;
     const globalBurstGen =
       typeof hitFlash.globalBrightBurstGeneration === 'number'
         ? hitFlash.globalBrightBurstGeneration

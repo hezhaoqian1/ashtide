@@ -1057,6 +1057,7 @@ function resolveAppliedCritMult(state: SimState, applied?: number): number {
 const CHARGE_RELEASE_DAMAGE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
 const CHARGE_RELEASE_FIRE_RATE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
 const SPLIT_PROJECTILE_DAMAGE_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
+const SPLIT_PROJECTILE_COUNT_MULT_BY_CARD_ID: Record<string, number> = Object.create(null);
 for (const card of Object.values(CARD_BY_ID)) {
   const effects = card.ruleHook.effects;
   for (let e = 0; e < effects.length; e += 1) {
@@ -1077,6 +1078,11 @@ for (const card of Object.values(CARD_BY_ID)) {
       if (sd > 0 && sd < 1) {
         SPLIT_PROJECTILE_DAMAGE_MULT_BY_CARD_ID[card.id] =
           (SPLIT_PROJECTILE_DAMAGE_MULT_BY_CARD_ID[card.id] ?? 1) * sd;
+      }
+      const sc = sanitizeFinite(eff.countMultiplier, 1, 1, 24);
+      if (sc > 1) {
+        SPLIT_PROJECTILE_COUNT_MULT_BY_CARD_ID[card.id] =
+          (SPLIT_PROJECTILE_COUNT_MULT_BY_CARD_ID[card.id] ?? 1) * sc;
       }
     }
   }
@@ -1132,12 +1138,13 @@ export function getUninflatedTurretBaseDamage(state: SimState): number {
 }
 
 /**
- * Returns volley-level turret base damage with BOTH #08 lump inflation AND
- * #01 split_projectile per-beam division (0.42x) normalized out, so volley-capped
- * proc effects (#38 resonance crater, #44 capacitor strike) do not suffer a -46%..-58%
- * penalty when paired with #01 trifurcate-prism. Zero-GC at 60Hz.
+ * Returns per-pellet turret base damage with BOTH #08 lump inflation AND
+ * #01 split_projectile per-beam division (0.42x) normalized out, WITHOUT
+ * multiplying by native scatter pellet count (e.g. mawbore's 5 pellets).
+ * Used for per-pellet effects (#36 ember detonator) or effects with dedicated
+ * multi-pellet formulas (#35 overkill concussion, #43 pain shackle). Zero-GC at 60Hz.
  */
-function getUninflatedVolleyBaseDamage(state: SimState): number {
+function getUninflatedPelletBaseDamage(state: SimState): number {
   const base = getUninflatedTurretBaseDamage(state);
   if (!(base > 0)) {
     return base;
@@ -1154,6 +1161,215 @@ function getUninflatedVolleyBaseDamage(state: SimState): number {
     }
   }
   return splitMult < 1 ? base / splitMult : base;
+}
+
+/**
+ * Returns native turret pellet count per volley with any #01 split_projectile
+ * countMultiplier divided out (`mawbore` = 5, single-slug turrets = 1 even with #01).
+ * Zero-GC at 60Hz.
+ */
+function getNativeTurretPelletCount(state: SimState): number {
+  const specCount = sanitizeInt(
+    state.turret.spec.projectileCount,
+    DEFAULT_TURRET_SPEC.projectileCount,
+    1,
+    64,
+  );
+  if (specCount <= 1) {
+    return 1;
+  }
+  const applied = state.appliedUpgrades;
+  if (applied.length === 0) {
+    return specCount;
+  }
+  let splitCountMult = 1;
+  for (let i = 0; i < applied.length; i += 1) {
+    const c = SPLIT_PROJECTILE_COUNT_MULT_BY_CARD_ID[applied[i]!];
+    if (c !== undefined && c > 1) {
+      splitCountMult *= c;
+    }
+  }
+  return splitCountMult > 1 ? Math.max(1, Math.round(specCount / splitCountMult)) : specCount;
+}
+
+/**
+ * Returns full volley-level turret base damage with BOTH #08 lump inflation AND
+ * #01 split_projectile per-beam division (0.42x) normalized out, multiplied by
+ * native turret pellet count (`mawbore` 5 * 56 = 280; single-pellet turrets stay
+ * bit-identical). Used by capped/additive volley-gated proc effects (#37 fuel-air cap,
+ * #38 crater, #39 cinderlets, #44 capacitor, #45 contagion). Zero-GC at 60Hz.
+ */
+function getUninflatedVolleyBaseDamage(state: SimState): number {
+  const pelletBase = getUninflatedPelletBaseDamage(state);
+  if (!(pelletBase > 0)) {
+    return pelletBase;
+  }
+  const nativePellets = getNativeTurretPelletCount(state);
+  return nativePellets > 1 ? pelletBase * nativePellets : pelletBase;
+}
+
+const NATIVE_SCATTER_CLOSE_CAP_MULT = 2.875;
+const NATIVE_SCATTER_PER_EXTRA_PELLET_GAIN = 0.46875;
+const NATIVE_SCATTER_CONVERGENCE_KNEE_RATIO = 0.97;
+
+/**
+ * Returns effective projectile travel distance to `(targetX, targetY)`, using the
+ * true bounced path length for #28 wall-banked shots (blocking Euclidean shortcuts).
+ * Zero-GC at 60Hz.
+ */
+function computeProjectileEffectiveDist(
+  proj: Projectile | undefined,
+  originX: number,
+  originY: number,
+  targetX: number,
+  targetY: number,
+): number {
+  let effectiveDist = Math.hypot(targetX - originX, targetY - originY);
+  if (
+    proj !== undefined &&
+    proj.hasWallBounced === true &&
+    proj.traveledDist !== undefined &&
+    Number.isFinite(proj.traveledDist)
+  ) {
+    const segStepDist = Math.hypot(proj.x - proj.prevX, proj.y - proj.prevY);
+    const distAtSegStart = Math.max(0, proj.traveledDist - segStepDist);
+    const bouncedPathDist = distAtSegStart + Math.hypot(targetX - proj.prevX, targetY - proj.prevY);
+    if (bouncedPathDist > effectiveDist) {
+      effectiveDist = bouncedPathDist;
+    }
+  }
+  return effectiveDist;
+}
+
+/**
+ * Returns the close-range sublinear single-pellet trigger multiplier for native
+ * multi-pellet scatter turrets (`nativePellets = 1 -> 1`, `mawbore` 5 pellets -> `2.875`,
+ * capped <= `2.875`). Rescues close-range CD-gated traps on #42/#46/#56 without
+ * unbounded 5x graze fabrication. Zero-GC at 60Hz.
+ */
+function getNativeScatterCloseMult(state: SimState): number {
+  const nativePellets = getNativeTurretPelletCount(state);
+  if (nativePellets <= 1) {
+    return 1;
+  }
+  return Math.min(
+    NATIVE_SCATTER_CLOSE_CAP_MULT,
+    1 + (nativePellets - 1) * NATIVE_SCATTER_PER_EXTRA_PELLET_GAIN,
+  );
+}
+
+/**
+ * Returns uninflated single-hit scatter trigger base damage used as the cap reference
+ * for CD-gated single-pellet hit triggers (#42, #46, #56): `pelletBase * closeMult`
+ * (`mawbore`: 56 * 2.875 = 161; all 5 single-pellet turrets stay bit-identical).
+ * Zero-GC at 60Hz.
+ */
+function getUninflatedScatterTriggerBaseDamage(state: SimState): number {
+  const pelletBase = getUninflatedPelletBaseDamage(state);
+  if (!(pelletBase > 0)) {
+    return pelletBase;
+  }
+  const closeMult = getNativeScatterCloseMult(state);
+  return closeMult > 1 ? pelletBase * closeMult : pelletBase;
+}
+
+/**
+ * Evaluates distance-tapered native scatter single-hit compensation at `effectiveDist`
+ * for CD-gated single-pellet triggers (#42, #46, #56).
+ * Fails closed (`return 1`) on any non-finite / non-positive range field on `proj` or
+ * `state.turret.spec` (`optimalRangeMax`, `maxRange`, `range`, `falloffMaxRange`) or
+ * `!(optimalMax < falloffRange)`.
+ * Inside `kneeDist = optimalMax * 0.97` (`213.4px` on mawbore; `334.65px` with #32),
+ * returns `getNativeScatterCloseMult(state)` (`2.875x` on mawbore). Beyond `kneeDist`,
+ * tapers inverse-cubically `clamp(closeMult * (kneeDist / effectiveDist)^3, 1, closeMult)`
+ * down to `1.0x` by `~304px` on mawbore (tracking real 1-pellet fan convergence),
+ * closing mid-range 1-pellet graze humps while staying 100% bit-identical (`1.0x`) on
+ * all 5 single-pellet turrets. Zero-GC at 60Hz.
+ */
+function getNativeScatterSingleHitMultAtDist(
+  state: SimState,
+  proj: Projectile | undefined,
+  effectiveDist: number,
+): number {
+  const closeMult = getNativeScatterCloseMult(state);
+  if (!(closeMult > 1)) {
+    return 1;
+  }
+  if (!Number.isFinite(effectiveDist) || effectiveDist < 0) {
+    return 1;
+  }
+  const spec = state.turret.spec;
+  if (
+    (proj?.falloffMaxRange !== undefined &&
+      !(Number.isFinite(proj.falloffMaxRange) && proj.falloffMaxRange > 0)) ||
+    (proj?.maxRange !== undefined &&
+      !(Number.isFinite(proj.maxRange) && proj.maxRange > 0)) ||
+    (spec.range !== undefined &&
+      !(Number.isFinite(spec.range) && spec.range > 0)) ||
+    (proj?.optimalRangeMax !== undefined &&
+      !(Number.isFinite(proj.optimalRangeMax) && proj.optimalRangeMax > 0)) ||
+    (spec.optimalRangeMax !== undefined &&
+      !(Number.isFinite(spec.optimalRangeMax) && spec.optimalRangeMax > 0))
+  ) {
+    return 1;
+  }
+  const falloffRange = proj?.falloffMaxRange ?? proj?.maxRange ?? spec.range;
+  const optimalMax = proj?.optimalRangeMax ?? spec.optimalRangeMax;
+  if (
+    falloffRange === undefined ||
+    optimalMax === undefined ||
+    !(optimalMax > 0 && falloffRange > 0 && optimalMax < falloffRange)
+  ) {
+    return 1;
+  }
+  const kneeDist = optimalMax * NATIVE_SCATTER_CONVERGENCE_KNEE_RATIO;
+  if (!(kneeDist > 0)) {
+    return 1;
+  }
+  if (!(effectiveDist > kneeDist)) {
+    return closeMult;
+  }
+  const invDist = kneeDist / effectiveDist;
+  return clamp(closeMult * invDist * invDist * invDist, 1, closeMult);
+}
+
+/**
+ * Returns distance-tapered native scatter single-hit compensation for CD-gated
+ * single-pellet triggers (#42, #46, #56) at `(targetX, targetY)`. Zero-GC at 60Hz.
+ */
+function getNativeScatterSingleHitMult(
+  state: SimState,
+  proj: Projectile | undefined,
+  targetX: number,
+  targetY: number,
+): number {
+  const closeMult = getNativeScatterCloseMult(state);
+  if (!(closeMult > 1)) {
+    return 1;
+  }
+  const ox = proj?.originX ?? state.turret.x;
+  const oy = proj?.originY ?? state.turret.y;
+  const effectiveDist = computeProjectileEffectiveDist(proj, ox, oy, targetX, targetY);
+  return getNativeScatterSingleHitMultAtDist(state, proj, effectiveDist);
+}
+
+/**
+ * Returns single-pellet split/scatter restoration factor for #42/#46:
+ * preserves FULL #01 split_projectile un-scaling (1 / 0.42 = 2.381x) and combines
+ * it cleanly (zero double-counting) with distance-tapered native scatter
+ * compensation (`getNativeScatterSingleHitMult`). Zero-GC at 60Hz.
+ */
+function getScatterSingleHitSplitInv(
+  state: SimState,
+  proj: Projectile | undefined,
+  targetX: number,
+  targetY: number,
+): number {
+  const specDmg = getUninflatedTurretBaseDamage(state);
+  const pelletSpecDmg = getUninflatedPelletBaseDamage(state);
+  const prismSplitInv = specDmg > 0 && pelletSpecDmg > specDmg ? pelletSpecDmg / specDmg : 1;
+  const nativeScatterMult = getNativeScatterSingleHitMult(state, proj, targetX, targetY);
+  return nativeScatterMult > 1 ? prismSplitInv * nativeScatterMult : prismSplitInv;
 }
 
 const CHARGE_PROC_NORM_SAMPLES = 48;
@@ -2592,6 +2808,7 @@ export function applyExpansionCardEffect(
       em.filamentLastHitTick = -999;
       em.filamentLastVolleyId = 0;
       em.filamentLastVolleyPenalized = false;
+      clearTwinBeamPendingVolley(em);
       em.filamentPrevHitX = 0;
       em.filamentPrevHitY = 0;
       em.filamentPrevHitTick = -999;
@@ -4168,7 +4385,7 @@ function detonateEmberAtPosition(
   const overloadMult = isAutoOverload
     ? sanitizeFinite(em.emberAutoOverloadDamageMult, 0.5, 0.05, 10)
     : 1;
-  const specDmg = getUninflatedVolleyBaseDamage(state);
+  const specDmg = getUninflatedPelletBaseDamage(state);
   const blastDamage = safeCharges * (flatDmg + specDmg * scale) * overloadMult;
   const radiusPx =
     sanitizeFinite(em.emberBlastRadiusRoadUnits, 56, 1, 10_000) * ROAD_TO_WORLD_SCALE;
@@ -4905,10 +5122,10 @@ function triggerArcConductorChain(
       : arcCooldownTicks;
   const arcProcNorm = getChargeReleaseCooldownProcNorm(state, normCooldownTicks);
   const normalizedTriggerDmg = arcProcNorm < 1 ? triggerDamage * arcProcNorm : triggerDamage;
-  const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
+  const scatterBaseDmg = getUninflatedScatterTriggerBaseDamage(state);
   const cappedTriggerDmg =
-    volleySpecDmg > 0
-      ? Math.min(normalizedTriggerDmg, volleySpecDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
+    scatterBaseDmg > 0
+      ? Math.min(normalizedTriggerDmg, scatterBaseDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
       : normalizedTriggerDmg;
   const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio, 0.5, 0, 10);
   const arcShred = clamp(sanitizeFinite(em.arcArmorShred, 0.52, 0, 1), 0, 1);
@@ -5874,7 +6091,7 @@ function handlePainShackleMainHit(
       const shackleTaxInv = shackleDirectMult < 1 ? 1 / shackleDirectMult : 1;
       const taxRestoredPreCrit = shackleTaxInv > 1 ? rawPreCrit * shackleTaxInv : rawPreCrit;
       const specDmg = getUninflatedTurretBaseDamage(state);
-      const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
+      const volleySpecDmg = getUninflatedPelletBaseDamage(state);
       const rawSplitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
       let volleyAlreadySplitBoosted = false;
       if (rawSplitInv > 1 && sourceVolleyId > 0 && Array.isArray(em.shackleSplitBoostVolleyIds)) {
@@ -6755,9 +6972,7 @@ export function onMainHitAsherExpansion(
           : rawHitDamage;
         const ownTaxMult = sanitizeFinite(em.arcDirectDamageMult, 0.92, 0.05, 10);
         const unClampedTriggerDmg = ownTaxMult < 1 ? rawPreCrit / ownTaxMult : rawPreCrit;
-        const specDmg = getUninflatedTurretBaseDamage(state);
-        const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
-        const splitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
+        const splitInv = getScatterSingleHitSplitInv(state, sourceProjectile, hitOriginX, hitOriginY);
         const splitRestoredTriggerDmg =
           splitInv > 1 ? unClampedTriggerDmg * splitInv : unClampedTriggerDmg;
         const preCritTriggerDmg =
@@ -6860,7 +7075,7 @@ export function onMainHitAsherExpansion(
     }
     // #46 蚀甲共鸣链: non-ricochet main hit on shielded/hard-shelled target fires shred-scaled resonance arcs
     if (em.hasShredResonance === true && state.phase === 'combat' && (em.shredResonanceCooldownTicks ?? 0) <= 0) {
-      handleShredResonanceHit(state, asher, rawHitDamage, isCrit, hitOriginX, hitOriginY, events, callbacks, clampedAppliedDamage, hitOutcome);
+      handleShredResonanceHit(state, asher, rawHitDamage, isCrit, hitOriginX, hitOriginY, events, callbacks, clampedAppliedDamage, hitOutcome, sourceProjectile);
     }
     // #27 灰窑鼓风潮: during active kiln draft wind, main non-ricochet hit applies max non-stacking 2.0s scorch burn
     if (
@@ -6871,7 +7086,8 @@ export function onMainHitAsherExpansion(
     ) {
       applyKilnDraftBurnOnHit(state, em, asher);
     }
-    // #47 跨发弧丝: record first hit per monotonic volley & stretch electric filament between spaced volleys
+    // #47 跨发弧丝: record first hit per monotonic volley (or aim-closest first-contact hit on multi-pellet volleys)
+    // & stretch electric filament between spaced volleys
     if (
       em.hasTwinBeamFilament === true &&
       state.phase === 'combat' &&
@@ -6884,7 +7100,7 @@ export function onMainHitAsherExpansion(
         impactY,
         volleyId,
         events,
-        sourceProjectile?.bladePhase === 'return',
+        sourceProjectile,
       );
     }
   }
@@ -6997,7 +7213,7 @@ export function onAsherKilledExpansion(
     const transferRatio = sanitizeFinite(em.overkillTransferRatio, 0.55, 0, 10);
     const maxCapMult = sanitizeFinite(em.overkillMaxBaseDamageMult, 0.95, 0.1, 100);
     const specDmg = getUninflatedTurretBaseDamage(state);
-    const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
+    const volleySpecDmg = getUninflatedPelletBaseDamage(state);
     const splitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
     const nativePellets =
       state.turret.spec.delivery === 'breach_scatter'
@@ -7872,6 +8088,7 @@ function triggerArcPylonRelay(
   preRelayTriggerDamage: number,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  scatterSourceProj?: Projectile,
 ): boolean {
   const em = state.expansionMods;
   const relayRadiusPx =
@@ -7879,20 +8096,25 @@ function triggerArcPylonRelay(
   const relayMaxTargets = sanitizeInt(em?.pylonRelayMaxTargets, 3, 1, 50);
   const relayCooldown = sanitizeInt(em?.pylonRelayCooldownDurationTicks, 39, 1, 36_000);
   const relayProcNorm = getChargeReleaseCooldownProcNorm(state, relayCooldown);
-  const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
+  const scatterBaseDmg = getUninflatedScatterTriggerBaseDamage(state);
+  const relayRatio = sanitizeFinite(em?.pylonRelayDamageRatio, 0.35, 0, 10);
   const rawPreRelayDmg = Math.max(0, preRelayTriggerDamage);
-  const normalizedPreRelayDmg =
-    relayProcNorm < 1 ? rawPreRelayDmg * relayProcNorm : rawPreRelayDmg;
-  const safePreRelayDmg =
-    volleySpecDmg > 0
-      ? Math.min(normalizedPreRelayDmg, volleySpecDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
-      : normalizedPreRelayDmg;
-  const relayDmg =
-    safePreRelayDmg * sanitizeFinite(em?.pylonRelayDamageRatio, 0.35, 0, 10);
-  const relayShred = clamp(sanitizeFinite(em?.pylonRelayArmorShred, 0.45, 0, 1), 0, 1);
-  if (!(relayDmg > 0)) {
+  let relayDmg = 0;
+  if (scatterSourceProj === undefined) {
+    const normalizedPreRelayDmg =
+      relayProcNorm < 1 ? rawPreRelayDmg * relayProcNorm : rawPreRelayDmg;
+    const safePreRelayDmg =
+      scatterBaseDmg > 0
+        ? Math.min(normalizedPreRelayDmg, scatterBaseDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
+        : normalizedPreRelayDmg;
+    relayDmg = safePreRelayDmg * relayRatio;
+    if (!(relayDmg > 0)) {
+      return false;
+    }
+  } else if (!(rawPreRelayDmg > 0 && relayRatio > 0)) {
     return false;
   }
+  const relayShred = clamp(sanitizeFinite(em?.pylonRelayArmorShred, 0.45, 0, 1), 0, 1);
 
   pylonRelayCandidatesScratch.length = 0;
   pylonRelayDistSqScratch.length = 0;
@@ -7919,6 +8141,20 @@ function triggerArcPylonRelay(
     if (em !== undefined) {
       em.pylonGlobalRelayCooldownTicks = relayCooldown;
     }
+    const scatterOriginX =
+      scatterSourceProj !== undefined ? (scatterSourceProj.originX ?? state.turret.x) : 0;
+    const scatterOriginY =
+      scatterSourceProj !== undefined ? (scatterSourceProj.originY ?? state.turret.y) : 0;
+    const distToPylon =
+      scatterSourceProj !== undefined
+        ? computeProjectileEffectiveDist(
+            scatterSourceProj,
+            scatterOriginX,
+            scatterOriginY,
+            pylon.x,
+            pylon.y,
+          )
+        : 0;
     let relayArcsEmitted = 0;
     for (let k = 0; k < pylonRelayCandidatesScratch.length; k += 1) {
       const target = pylonRelayCandidatesScratch[k]!;
@@ -7928,6 +8164,47 @@ function triggerArcPylonRelay(
       const wasAnchored = (target.arcAnchorTicksLeft ?? 0) > 0;
       const hitX = target.x;
       const hitY = target.y;
+      let targetRawPreRelayDmg = rawPreRelayDmg;
+      let targetRelayDmg = relayDmg;
+      if (scatterSourceProj !== undefined) {
+        // [Slice AC R3 P0-1] Native scatter turrets evaluate both scatter taper and range falloff
+        // conservatively at max(distToPylon, distToTarget), closing forward-pylon double-taper bypass
+        // on both #56 relays and #56 -> #42 linkage while keeping all 5 single-pellet turrets bit-identical.
+        const distToTarget = computeProjectileEffectiveDist(
+          scatterSourceProj,
+          scatterOriginX,
+          scatterOriginY,
+          hitX,
+          hitY,
+        );
+        const conservativeDist =
+          Number.isFinite(distToPylon) && Number.isFinite(distToTarget)
+            ? Math.max(distToPylon, distToTarget)
+            : Number.NaN;
+        const nativeScatterMult = getNativeScatterSingleHitMultAtDist(
+          state,
+          scatterSourceProj,
+          conservativeDist,
+        );
+        const falloffMult = computeProjectileRangeFalloffMultAtDist(
+          scatterSourceProj,
+          conservativeDist,
+        );
+        targetRawPreRelayDmg = Math.max(
+          0,
+          rawPreRelayDmg * (nativeScatterMult > 1 ? nativeScatterMult : 1) * falloffMult,
+        );
+        const targetNormPreRelayDmg =
+          relayProcNorm < 1 ? targetRawPreRelayDmg * relayProcNorm : targetRawPreRelayDmg;
+        const targetSafePreRelayDmg =
+          scatterBaseDmg > 0
+            ? Math.min(targetNormPreRelayDmg, scatterBaseDmg * ARC_PRECRIT_TRIGGER_CAP_MULT)
+            : targetNormPreRelayDmg;
+        targetRelayDmg = targetSafePreRelayDmg * relayRatio;
+        if (!(targetRelayDmg > 0)) {
+          continue;
+        }
+      }
       const dx = hitX - pylon.x;
       const dy = hitY - pylon.y;
       const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
@@ -7937,7 +8214,7 @@ function triggerArcPylonRelay(
         callbacks,
         state,
         target,
-        relayDmg,
+        targetRelayDmg,
         relayShred,
         hitX,
         hitY,
@@ -7959,7 +8236,7 @@ function triggerArcPylonRelay(
         fromY: pylon.y,
         toX: hitX,
         toY: hitY,
-        damage: relayDmg,
+        damage: targetRelayDmg,
         viaPylon: true,
         arcSource: 'pylon',
       });
@@ -7973,13 +8250,13 @@ function triggerArcPylonRelay(
             pylonRelayAnchoredTargetsScratch.push(target);
             pylonRelayAnchoredXScratch.push(hitX);
             pylonRelayAnchoredYScratch.push(hitY);
-            pylonRelayAnchoredTriggerDmgScratch.push(Math.min(rawPreRelayDmg, clampedApplied));
+            pylonRelayAnchoredTriggerDmgScratch.push(Math.min(targetRawPreRelayDmg, clampedApplied));
           }
         } else {
           pylonRelayAnchoredTargetsScratch.push(target);
           pylonRelayAnchoredXScratch.push(hitX);
           pylonRelayAnchoredYScratch.push(hitY);
-          pylonRelayAnchoredTriggerDmgScratch.push(rawPreRelayDmg);
+          pylonRelayAnchoredTriggerDmgScratch.push(targetRawPreRelayDmg);
         }
       }
     }
@@ -8032,6 +8309,43 @@ function triggerArcPylonRelay(
   }
 }
 
+export function computeProjectileRangeFalloffMultAtDist(
+  proj: Projectile,
+  effectiveDist: number,
+): number {
+  const falloffRange =
+    proj.falloffMaxRange !== undefined && proj.falloffMaxRange > 0
+      ? proj.falloffMaxRange
+      : proj.maxRange;
+  const farMult =
+    proj.farRangeDamageMult !== undefined && Number.isFinite(proj.farRangeDamageMult)
+      ? proj.farRangeDamageMult <= 0
+        ? 0
+        : proj.farRangeDamageMult
+      : 1;
+  if (
+    proj.bouncedCount !== 0 ||
+    !(farMult < 1) ||
+    falloffRange === undefined ||
+    !Number.isFinite(falloffRange) ||
+    proj.optimalRangeMax === undefined ||
+    !Number.isFinite(proj.optimalRangeMax) ||
+    proj.optimalRangeMax < 0 ||
+    !(proj.optimalRangeMax < falloffRange)
+  ) {
+    return 1;
+  }
+  if (!Number.isFinite(effectiveDist)) {
+    return farMult;
+  }
+  if (effectiveDist <= proj.optimalRangeMax) {
+    return 1;
+  }
+  const span = falloffRange - proj.optimalRangeMax;
+  const t = span > 0 ? clamp((effectiveDist - proj.optimalRangeMax) / span, 0, 1) : 1;
+  return clamp(1 - t * (1 - farMult), 0, 1);
+}
+
 /**
  * Canonical weapon distance falloff multiplier shared by direct enemy hits (engine.ts)
  * and #56 pylon relays (cardsExpansion.ts), preserving pre-bankshot falloffMaxRange
@@ -8048,36 +8362,26 @@ export function computeProjectileRangeFalloffMult(
     proj.falloffMaxRange !== undefined && proj.falloffMaxRange > 0
       ? proj.falloffMaxRange
       : proj.maxRange;
+  const farMult =
+    proj.farRangeDamageMult !== undefined && Number.isFinite(proj.farRangeDamageMult)
+      ? proj.farRangeDamageMult <= 0
+        ? 0
+        : proj.farRangeDamageMult
+      : 1;
   if (
     proj.bouncedCount !== 0 ||
-    proj.farRangeDamageMult === undefined ||
-    !(proj.farRangeDamageMult < 1) ||
+    !(farMult < 1) ||
     falloffRange === undefined ||
+    !Number.isFinite(falloffRange) ||
     proj.optimalRangeMax === undefined ||
+    !Number.isFinite(proj.optimalRangeMax) ||
+    proj.optimalRangeMax < 0 ||
     !(proj.optimalRangeMax < falloffRange)
   ) {
     return 1;
   }
-  const directDist = Math.hypot(targetX - originX, targetY - originY);
-  let effectiveDist = directDist;
-  if (
-    proj.hasWallBounced === true &&
-    proj.traveledDist !== undefined &&
-    Number.isFinite(proj.traveledDist)
-  ) {
-    const segStepDist = Math.hypot(proj.x - proj.prevX, proj.y - proj.prevY);
-    const distAtSegStart = Math.max(0, proj.traveledDist - segStepDist);
-    const bouncedPathDist = distAtSegStart + Math.hypot(targetX - proj.prevX, targetY - proj.prevY);
-    if (bouncedPathDist > effectiveDist) {
-      effectiveDist = bouncedPathDist;
-    }
-  }
-  if (effectiveDist <= proj.optimalRangeMax) {
-    return 1;
-  }
-  const span = falloffRange - proj.optimalRangeMax;
-  const t = span > 0 ? clamp((effectiveDist - proj.optimalRangeMax) / span, 0, 1) : 1;
-  return 1 - t * (1 - proj.farRangeDamageMult);
+  const effectiveDist = computeProjectileEffectiveDist(proj, originX, originY, targetX, targetY);
+  return computeProjectileRangeFalloffMultAtDist(proj, effectiveDist);
 }
 
 function computePylonRelayTriggerDamage(
@@ -8085,29 +8389,36 @@ function computePylonRelayTriggerDamage(
   proj: Projectile,
   pylonX: number,
   pylonY: number,
+  deferNativeScatterDist = false,
 ): number {
   const em = state.expansionMods;
   let dmg = sanitizeFinite(proj.damage, 0, 0);
   if (proj.isCrit === true) {
     dmg /= resolveAppliedCritMult(state, proj.critMultApplied);
   }
-  // Undo ONLY #56's own direct tax (never other stacked cards' direct taxes), clamped <= 2.0x volley base damage
+  // Undo ONLY #56's own direct tax (never other stacked cards' direct taxes), clamped <= 2.0x scatter trigger base damage
   const ownTaxMult = sanitizeFinite(em?.pylonDirectDamageMult, 0.92, 0.05, 10);
   if (ownTaxMult < 1) {
     dmg /= ownTaxMult;
   }
   const specDmg = getUninflatedTurretBaseDamage(state);
-  const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
-  const splitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
-  if (splitInv > 1) {
-    // Cap #01 single-beam pylon graze restoration at 0.75x volley base damage
-    // so an outer split beam never grants full 100% volley relay on top of 3 free pass-through beams
-    dmg *= Math.max(1, splitInv * 0.75);
+  const pelletSpecDmg = getUninflatedPelletBaseDamage(state);
+  const prismSplitInv = specDmg > 0 && pelletSpecDmg > specDmg ? pelletSpecDmg / specDmg : 1;
+  if (prismSplitInv > 1) {
+    // Cap #01 single-beam pylon graze restoration at 0.75x base damage
+    // so an outer split beam never grants full 100% relay on top of 3 free pass-through beams
+    dmg *= Math.max(1, prismSplitInv * 0.75);
   }
+  if (!deferNativeScatterDist) {
+    const nativeScatterMult = getNativeScatterSingleHitMult(state, proj, pylonX, pylonY);
+    if (nativeScatterMult > 1) {
+      dmg *= nativeScatterMult;
+    }
 
-  const ox = proj.originX ?? state.turret.x;
-  const oy = proj.originY ?? state.turret.y;
-  dmg *= computeProjectileRangeFalloffMult(proj, ox, oy, pylonX, pylonY);
+    const ox = proj.originX ?? state.turret.x;
+    const oy = proj.originY ?? state.turret.y;
+    dmg *= computeProjectileRangeFalloffMult(proj, ox, oy, pylonX, pylonY);
+  }
 
   if (
     em !== undefined &&
@@ -8191,8 +8502,24 @@ export function checkProjectilePylonRelayExpansion(
     }
   }
   if (bestPylon !== null) {
-    const triggerDamage = computePylonRelayTriggerDamage(state, proj, bestPylon.x, bestPylon.y);
-    if (triggerArcPylonRelay(state, bestPylon, triggerDamage, events, callbacks)) {
+    const usePerTargetScatterDist = getNativeScatterCloseMult(state) > 1;
+    const triggerDamage = computePylonRelayTriggerDamage(
+      state,
+      proj,
+      bestPylon.x,
+      bestPylon.y,
+      usePerTargetScatterDist,
+    );
+    if (
+      triggerArcPylonRelay(
+        state,
+        bestPylon,
+        triggerDamage,
+        events,
+        callbacks,
+        usePerTargetScatterDist ? proj : undefined,
+      )
+    ) {
       // Pass-through relay does NOT consume projectile pierce (0.40s global cooldown & shared arc budget <= 5 still enforced)
       return 'relayed';
     }
@@ -9991,6 +10318,7 @@ export function triggerPostBurnZoneSlagContagionExpansion(
 function handleShredResonanceHit(
   state: SimState, struckAsher: Asher, rawHitDamage: number, isCrit: boolean, originX: number, originY: number,
   events: SimEvent[], callbacks: ExpansionDamageCallbacks, clampedAppliedDamage?: number, hitOutcome?: ExpansionDamageOutcome,
+  sourceProjectile?: Projectile,
 ): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasShredResonance !== true || (em.shredResonanceCooldownTicks ?? 0) > 0) return;
@@ -10012,14 +10340,14 @@ function handleShredResonanceHit(
     const cdTicks = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceCooldownResetTicks, defaultCdTicks, 1, 60 * TICK_RATE)));
     em.shredResonanceCooldownTicks = cdTicks;
     const rawPreCrit = isCrit ? rawHitDamage / resolveAppliedCritMult(state, hitOutcome?.critMultApplied) : rawHitDamage;
-    const specDmg = getUninflatedTurretBaseDamage(state); const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
-    const splitInv = specDmg > 0 && volleySpecDmg > specDmg ? volleySpecDmg / specDmg : 1;
+    const splitInv = getScatterSingleHitSplitInv(state, sourceProjectile, originX, originY);
     let normalizedHit = (splitInv > 1 ? rawPreCrit * splitInv : rawPreCrit) * getChargeReleaseCooldownProcNorm(state, cdTicks);
     if (clampedAppliedDamage !== undefined) normalizedHit = Math.min(normalizedHit, Math.max(0, clampedAppliedDamage));
     const arcRatio = sanitizeFinite(em.shredResonanceArcDamageRatio, SHRED_RES_CFG.arcDamageRatio, 0, 10);
     const capMult = sanitizeFinite(em.shredResonanceMaxBaseCapMult, SHRED_RES_CFG.maxBaseDamageCapMult, 0.1, 100);
     const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
-    const arcDmg = round2(Math.min(normalizedHit * arcRatio, volleySpecDmg > 0 ? volleySpecDmg * capMult * tuningMult : normalizedHit * arcRatio));
+    const scatterBaseDmg = getUninflatedScatterTriggerBaseDamage(state);
+    const arcDmg = round2(Math.min(normalizedHit * arcRatio, scatterBaseDmg > 0 ? scatterBaseDmg * capMult * tuningMult : normalizedHit * arcRatio));
     const defaultDebuffTicks = Math.max(1, Math.round(SHRED_RES_CFG.debuffDurationSec * TICK_RATE));
     const debuffTicks = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceDebuffTicks, defaultDebuffTicks, 1, 120 * TICK_RATE)));
     const debuffRed = clamp(sanitizeFinite(em.shredResonanceMitigationReduction, SHRED_RES_CFG.shieldMitigationReduction, 0, 1), 0, 1);
@@ -11543,6 +11871,7 @@ function resetBatch4ACombatState(
     em.filamentLastHitTick = -999;
     em.filamentLastVolleyId = 0;
     em.filamentLastVolleyPenalized = false;
+    clearTwinBeamPendingVolley(em);
     em.filamentPrevHitX = 0;
     em.filamentPrevHitY = 0;
     em.filamentPrevHitTick = -999;
@@ -12388,6 +12717,128 @@ export function onAsherShieldBrokenExpansion(
   }
 }
 
+const TWIN_BEAM_PENDING_STRIDE = 5; // flat stride-5: [volleyId, x, y, tick, anchorRank]
+const MAX_TWIN_BEAM_PENDING_VOLLEYS = 16;
+const MAX_TWIN_BEAM_PENDING_LEN = MAX_TWIN_BEAM_PENDING_VOLLEYS * TWIN_BEAM_PENDING_STRIDE;
+const TWIN_BEAM_TIER_STRIDE = 100_000;
+const MAX_TWIN_BEAM_ANCHOR_RANK = 1_000_000;
+
+function normalizeTwinBeamPendingVolleys(pending: number[]): void {
+  const rawLen = pending.length;
+  if (rawLen === 0) {
+    return;
+  }
+  const alignedLen = rawLen - (rawLen % TWIN_BEAM_PENDING_STRIDE);
+  let writeIdx = 0;
+  let prevId = 0;
+  let needsSortOrDedup = false;
+
+  for (let i = 0; i < alignedLen; i += TWIN_BEAM_PENDING_STRIDE) {
+    const rawId = pending[i]!;
+    const x = pending[i + 1]!;
+    const y = pending[i + 2]!;
+    const rawTick = pending[i + 3]!;
+    const rawRank = pending[i + 4]!;
+    if (
+      !Number.isFinite(rawId) ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y) ||
+      !Number.isFinite(rawTick)
+    ) {
+      continue;
+    }
+    const id = Math.trunc(rawId);
+    const tick = Math.trunc(rawTick);
+    if (id <= 0 || tick < 0) {
+      continue;
+    }
+    const rank = sanitizeFinite(
+      rawRank,
+      MAX_TWIN_BEAM_ANCHOR_RANK,
+      0,
+      MAX_TWIN_BEAM_ANCHOR_RANK,
+    );
+    if (id <= prevId) {
+      needsSortOrDedup = true;
+    }
+    prevId = id;
+    if (
+      writeIdx !== i ||
+      id !== rawId ||
+      tick !== rawTick ||
+      rank !== rawRank
+    ) {
+      pending[writeIdx] = id;
+      pending[writeIdx + 1] = x;
+      pending[writeIdx + 2] = y;
+      pending[writeIdx + 3] = tick;
+      pending[writeIdx + 4] = rank;
+    }
+    writeIdx += TWIN_BEAM_PENDING_STRIDE;
+  }
+
+  if (writeIdx !== rawLen) {
+    pending.length = writeIdx;
+  }
+
+  if (!needsSortOrDedup || writeIdx <= TWIN_BEAM_PENDING_STRIDE) {
+    return;
+  }
+
+  // In-place stable insertion sort by volleyId ascending (zero-GC, bounded K <= 16)
+  for (let i = TWIN_BEAM_PENDING_STRIDE; i < writeIdx; i += TWIN_BEAM_PENDING_STRIDE) {
+    const tId = pending[i]!;
+    const tX = pending[i + 1]!;
+    const tY = pending[i + 2]!;
+    const tTick = pending[i + 3]!;
+    const tRank = pending[i + 4]!;
+    let j = i - TWIN_BEAM_PENDING_STRIDE;
+    while (j >= 0 && pending[j]! > tId) {
+      pending[j + TWIN_BEAM_PENDING_STRIDE] = pending[j]!;
+      pending[j + TWIN_BEAM_PENDING_STRIDE + 1] = pending[j + 1]!;
+      pending[j + TWIN_BEAM_PENDING_STRIDE + 2] = pending[j + 2]!;
+      pending[j + TWIN_BEAM_PENDING_STRIDE + 3] = pending[j + 3]!;
+      pending[j + TWIN_BEAM_PENDING_STRIDE + 4] = pending[j + 4]!;
+      j -= TWIN_BEAM_PENDING_STRIDE;
+    }
+    const dst = j + TWIN_BEAM_PENDING_STRIDE;
+    if (dst !== i) {
+      pending[dst] = tId;
+      pending[dst + 1] = tX;
+      pending[dst + 2] = tY;
+      pending[dst + 3] = tTick;
+      pending[dst + 4] = tRank;
+    }
+  }
+
+  // In-place deduplication by volleyId, retaining the strictly lowest anchorRank
+  let dedupEnd = TWIN_BEAM_PENDING_STRIDE;
+  for (let i = TWIN_BEAM_PENDING_STRIDE; i < writeIdx; i += TWIN_BEAM_PENDING_STRIDE) {
+    const id = pending[i]!;
+    const lastKeptIdx = dedupEnd - TWIN_BEAM_PENDING_STRIDE;
+    if (id === pending[lastKeptIdx]!) {
+      if (pending[i + 4]! < pending[lastKeptIdx + 4]! - 1e-6) {
+        pending[lastKeptIdx + 1] = pending[i + 1]!;
+        pending[lastKeptIdx + 2] = pending[i + 2]!;
+        pending[lastKeptIdx + 3] = pending[i + 3]!;
+        pending[lastKeptIdx + 4] = pending[i + 4]!;
+      }
+      continue;
+    }
+    if (dedupEnd !== i) {
+      pending[dedupEnd] = id;
+      pending[dedupEnd + 1] = pending[i + 1]!;
+      pending[dedupEnd + 2] = pending[i + 2]!;
+      pending[dedupEnd + 3] = pending[i + 3]!;
+      pending[dedupEnd + 4] = pending[i + 4]!;
+    }
+    dedupEnd += TWIN_BEAM_PENDING_STRIDE;
+  }
+  if (dedupEnd !== writeIdx) {
+    pending.length = dedupEnd;
+  }
+}
+
 export function computeTwinBeamSameSpotDamageMultExpansion(
   state: SimState,
   hitX: number,
@@ -12397,7 +12848,13 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
   _isReturningBladeReturn = false,
 ): number {
   const em = state.expansionMods;
-  if (em === undefined || em.hasTwinBeamFilament !== true || isRicochetShot) {
+  if (
+    em === undefined ||
+    em.hasTwinBeamFilament !== true ||
+    isRicochetShot ||
+    !Number.isFinite(hitX) ||
+    !Number.isFinite(hitY)
+  ) {
     return 1;
   }
   const sameSpotMult = clamp(
@@ -12410,18 +12867,88 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
     0.1,
     2,
   );
-  const passKey = volleyId > 0 ? volleyId : 0;
-  const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
+  const passKey = Number.isFinite(volleyId) && volleyId > 0 ? Math.trunc(volleyId) : 0;
+  const rawLastVolleyId = em.filamentLastVolleyId;
+  const lastVolleyId =
+    rawLastVolleyId !== undefined && Number.isFinite(rawLastVolleyId) && rawLastVolleyId > 0
+      ? Math.trunc(rawLastVolleyId)
+      : 0;
+  const rawLastTick = em.filamentLastHitTick;
+  const lastTick =
+    rawLastTick !== undefined && Number.isFinite(rawLastTick)
+      ? Math.trunc(rawLastTick)
+      : Number.NaN;
   // Out-of-order older volley (e.g. tidereel V1 return arriving after V2 outbound, or delayed far hit):
-  // NEVER penalize an older volley against a newer volley's anchor!
+  // NEVER penalize an older volley against a newer committed volley's anchor!
   if (passKey > 0 && lastVolleyId > 0 && passKey < lastVolleyId) {
     return 1;
   }
-  const usePrevAnchor = passKey !== 0 && passKey === lastVolleyId;
-  const refTick = Math.trunc(
-    usePrevAnchor ? (em.filamentPrevHitTick ?? -999) : (em.filamentLastHitTick ?? -999),
-  );
-  if (refTick < 0) {
+
+  let refX = Number.NaN;
+  let refY = Number.NaN;
+  let refTick = Number.NaN;
+
+  // Evaluate against the highest valid pending entry with volleyId < passKey
+  // (strictly < passKey so V_k's center pellet skips V_k's own pending outer entry and compares to V_{k-1}).
+  const pending = em.filamentPendingVolleys;
+  let pendingRefIdx = -1;
+  let bestEntryId = lastVolleyId;
+  if (Array.isArray(pending) && pending.length > 0) {
+    normalizeTwinBeamPendingVolleys(pending);
+    for (let i = 0; i + TWIN_BEAM_PENDING_STRIDE <= pending.length; i += TWIN_BEAM_PENDING_STRIDE) {
+      const entryId = pending[i]!;
+      const entryX = pending[i + 1]!;
+      const entryY = pending[i + 2]!;
+      const entryTick = pending[i + 3]!;
+      if (
+        !Number.isFinite(entryId) ||
+        entryId <= 0 ||
+        !Number.isFinite(entryTick) ||
+        entryTick < 0 ||
+        !Number.isFinite(entryX) ||
+        !Number.isFinite(entryY)
+      ) {
+        continue;
+      }
+      const intEntryId = Math.trunc(entryId);
+      if (passKey > 0) {
+        if (intEntryId < passKey && intEntryId > bestEntryId) {
+          bestEntryId = intEntryId;
+          pendingRefIdx = i;
+        }
+      } else if (intEntryId > bestEntryId) {
+        bestEntryId = intEntryId;
+        pendingRefIdx = i;
+      }
+    }
+  }
+
+  if (pendingRefIdx >= 0) {
+    refX = pending![pendingRefIdx + 1]!;
+    refY = pending![pendingRefIdx + 2]!;
+    refTick = Math.trunc(pending![pendingRefIdx + 3]!);
+  } else if (
+    (passKey !== 0 && passKey === lastVolleyId) ||
+    (passKey === 0 && Number.isFinite(lastTick) && lastTick === state.tick)
+  ) {
+    refX = em.filamentPrevHitX ?? Number.NaN;
+    refY = em.filamentPrevHitY ?? Number.NaN;
+    const rawPrevTick = em.filamentPrevHitTick;
+    refTick =
+      rawPrevTick !== undefined && Number.isFinite(rawPrevTick)
+        ? Math.trunc(rawPrevTick)
+        : Number.NaN;
+  } else {
+    refX = em.filamentLastHitX ?? Number.NaN;
+    refY = em.filamentLastHitY ?? Number.NaN;
+    refTick = lastTick;
+  }
+  if (
+    !Number.isFinite(refTick) ||
+    refTick < 0 ||
+    !Number.isFinite(refX) ||
+    !Number.isFinite(refY)
+  ) {
     return 1;
   }
   const defaultWinTicks = Math.max(1, Math.round(TWIN_BEAM_CFG.windowSec * TICK_RATE));
@@ -12436,7 +12963,7 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
       ),
     ),
   );
-  if (state.tick - refTick > windowTicks) {
+  if (Math.abs(state.tick - refTick) > windowTicks) {
     return 1;
   }
   const minDistPx =
@@ -12446,31 +12973,142 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
       1,
       5_000,
     ) * ROAD_TO_WORLD_SCALE;
-  const refX = usePrevAnchor ? (em.filamentPrevHitX ?? 0) : (em.filamentLastHitX ?? 0);
-  const refY = usePrevAnchor ? (em.filamentPrevHitY ?? 0) : (em.filamentLastHitY ?? 0);
   const dx = hitX - refX;
   const dy = hitY - refY;
   return dx * dx + dy * dy < minDistPx * minDistPx - 1e-9 ? sameSpotMult : 1;
 }
 
-function handleTwinBeamFilamentHit(
+function clearTwinBeamPendingVolley(em: ExpansionCardModifiers): void {
+  if (em.filamentPendingVolleys !== undefined) {
+    em.filamentPendingVolleys.length = 0;
+  }
+}
+
+function computeProjectileTier(
+  proj: Projectile | undefined,
+): number {
+  let tier = 0;
+  if (proj?.hasWallBounced === true || (proj?.bouncedCount ?? 0) > 0) {
+    tier += 1;
+  }
+  if (
+    proj?.delivery === 'returning_blade' &&
+    (proj.bladePhase === 'hover' ||
+      proj.bladePhase === 'return' ||
+      proj.pierceLeft < 0)
+  ) {
+    tier += 2;
+  }
+  return tier;
+}
+
+function computeTargetAngleAnchorRank(
+  state: SimState,
+  proj: Projectile | undefined,
+  hitX: number,
+  hitY: number,
+  volleyAimAngle: number,
+): number {
+  const originX = sanitizeFinite(state.turret.x, TURRET_X, -100_000, 100_000);
+  const originY = sanitizeFinite(state.turret.y, TURRET_Y, -100_000, 100_000);
+  const resolvedAimAngle = Number.isFinite(volleyAimAngle)
+    ? volleyAimAngle
+    : sanitizeFinite(state.turret.aimAngle, -Math.PI / 2, -Math.PI * 2, Math.PI * 2);
+  const dx = hitX - originX;
+  const dy = hitY - originY;
+  const len = Math.hypot(dx, dy);
+  let absTargetAngle = 0;
+  let signedCross = 0;
+  if (Number.isFinite(len) && len > 1e-6) {
+    const aimCos = Math.cos(resolvedAimAngle);
+    const aimSin = Math.sin(resolvedAimAngle);
+    const invLen = 1 / len;
+    const ux = dx * invLen;
+    const uy = dy * invLen;
+    const dot = clamp(ux * aimCos + uy * aimSin, -1, 1);
+    signedCross = aimCos * uy - aimSin * ux;
+    absTargetAngle = Math.atan2(Math.abs(signedCross), dot);
+  }
+  // Jitter-free quantized target-center angular deviation from volleyAimAngle
+  // (0 = dead-center within 1e-4 rad, 2k = left of aim ray, 2k+1 = right of aim ray).
+  const baseRank =
+    absTargetAngle <= 1e-4
+      ? 0
+      : 2 * Math.round(absTargetAngle * 10_000) + (signedCross > 1e-6 ? 1 : 0);
+  const tier = computeProjectileTier(proj);
+  return tier * TWIN_BEAM_TIER_STRIDE + baseRank;
+}
+
+function hasBetterInFlightVolleyPellet(
+  state: SimState,
+  volleyId: number,
+  currentRank: number,
+  excludeProjectile: Projectile | undefined,
+): boolean {
+  if (volleyId <= 0 || !Number.isFinite(currentRank) || currentRank <= 2) {
+    return false;
+  }
+  const safeRank = Math.max(0, Math.trunc(currentRank));
+  const currentTier = Math.floor(safeRank / TWIN_BEAM_TIER_STRIDE);
+  const currentBaseRank = safeRank % TWIN_BEAM_TIER_STRIDE;
+  const excludeProjId = excludeProjectile?.id;
+  const projectiles = state.projectiles;
+  for (let i = 0; i < projectiles.length; i += 1) {
+    const q = projectiles[i]!;
+    if (
+      q.consumed === true ||
+      q.volleyId !== volleyId ||
+      q.isRicochetShot === true ||
+      q.bouncedCount > 0 ||
+      q.isDeployableShot === true ||
+      (q.delivery === 'returning_blade' &&
+        q.bladePhase === 'return' &&
+        q.pierceLeft < 0)
+    ) {
+      continue;
+    }
+    const isExcludedSelf =
+      q === excludeProjectile ||
+      (excludeProjId !== undefined && q.id === excludeProjId);
+    if (isExcludedSelf && !(q.pierceLeft > 0 && currentBaseRank > 2)) {
+      continue;
+    }
+    const qTier = computeProjectileTier(q);
+    if (qTier < currentTier || (qTier === currentTier && currentBaseRank > 2)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function commitTwinBeamFilamentHit(
   state: SimState,
   em: ExpansionCardModifiers,
   hitX: number,
   hitY: number,
-  volleyId: number,
+  passKey: number,
+  hitTick: number,
   events: SimEvent[],
-  _isReturningBladeReturn = false,
 ): void {
-  const passKey = volleyId > 0 ? volleyId : 0;
-  const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
-  const lastTick = Math.trunc(em.filamentLastHitTick ?? -999);
+  if (!Number.isFinite(hitX) || !Number.isFinite(hitY)) {
+    return;
+  }
+  const rawLastVolleyId = em.filamentLastVolleyId;
+  const lastVolleyId =
+    rawLastVolleyId !== undefined && Number.isFinite(rawLastVolleyId) && rawLastVolleyId > 0
+      ? Math.trunc(rawLastVolleyId)
+      : 0;
+  const rawLastTick = em.filamentLastHitTick;
+  const lastTick =
+    rawLastTick !== undefined && Number.isFinite(rawLastTick)
+      ? Math.trunc(rawLastTick)
+      : -999;
   // Monotonic volley deduplication: ignore same volley AND out-of-order older volleys so tidereel
   // return ping-pong or delayed hits never spawn duplicate filaments or rewind filamentLastVolleyId!
   if (passKey !== 0 && lastVolleyId > 0 && passKey <= lastVolleyId) {
     return;
   }
-  if (passKey === 0 && lastTick === state.tick) {
+  if (passKey === 0 && lastTick === hitTick) {
     return;
   }
   const defaultWinTicks = Math.max(1, Math.round(TWIN_BEAM_CFG.windowSec * TICK_RATE));
@@ -12500,12 +13138,27 @@ function handleTwinBeamFilamentHit(
       10_000,
     ) * ROAD_TO_WORLD_SCALE;
 
+  const rawRefX = em.filamentLastHitX;
+  const rawRefY = em.filamentLastHitY;
+  const hasFiniteRef =
+    rawRefX !== undefined &&
+    rawRefY !== undefined &&
+    Number.isFinite(rawRefX) &&
+    Number.isFinite(rawRefY);
+  const refX = hasFiniteRef ? rawRefX : 0;
+  const refY = hasFiniteRef ? rawRefY : 0;
+  const refTick = lastTick;
+
   let penalized = false;
-  const prevX = em.filamentLastHitX ?? 0;
-  const prevY = em.filamentLastHitY ?? 0;
-  if (lastTick >= 0 && state.tick - lastTick <= windowTicks) {
-    const dx = hitX - prevX;
-    const dy = hitY - prevY;
+  if (
+    hasFiniteRef &&
+    refTick >= 0 &&
+    Number.isFinite(hitX) &&
+    Number.isFinite(hitY) &&
+    Math.abs(hitTick - refTick) <= windowTicks
+  ) {
+    const dx = hitX - refX;
+    const dy = hitY - refY;
     const distSq = dx * dx + dy * dy;
     if (distSq < minDistPx * minDistPx - 1e-9) {
       penalized = true;
@@ -12542,8 +13195,8 @@ function handleTwinBeamFilamentHit(
       );
       const id = state.nextEntityId;
       state.nextEntityId += 1;
-      const x1 = round2(prevX);
-      const y1 = round2(prevY);
+      const x1 = round2(refX);
+      const y1 = round2(refY);
       const x2 = round2(hitX);
       const y2 = round2(hitY);
       filaments.push({
@@ -12570,14 +13223,296 @@ function handleTwinBeamFilamentHit(
     }
   }
 
-  em.filamentPrevHitX = prevX;
-  em.filamentPrevHitY = prevY;
-  em.filamentPrevHitTick = lastTick;
-  em.filamentLastHitX = round2(hitX);
-  em.filamentLastHitY = round2(hitY);
-  em.filamentLastHitTick = state.tick;
-  em.filamentLastVolleyId = passKey;
+  em.filamentPrevHitX = refX;
+  em.filamentPrevHitY = refY;
+  em.filamentPrevHitTick = refTick;
+  em.filamentLastHitX = round2(sanitizeFinite(hitX, 0, -100_000, 100_000));
+  em.filamentLastHitY = round2(sanitizeFinite(hitY, 0, -100_000, 100_000));
+  em.filamentLastHitTick = Math.trunc(sanitizeFinite(hitTick, state.tick, -100_000, 1_000_000_000));
+  if (passKey > 0) {
+    em.filamentLastVolleyId = passKey;
+  }
   em.filamentLastVolleyPenalized = penalized;
+}
+
+function upsertTwinBeamPendingVolley(
+  em: ExpansionCardModifiers,
+  volleyId: number,
+  x: number,
+  y: number,
+  tick: number,
+  anchorRank: number,
+): void {
+  if (!Number.isFinite(volleyId) || Math.trunc(volleyId) <= 0) {
+    return;
+  }
+  const safeId = Math.trunc(volleyId);
+  let pending = em.filamentPendingVolleys;
+  if (!Array.isArray(pending)) {
+    pending = [];
+    em.filamentPendingVolleys = pending;
+  } else if (pending.length > 0) {
+    normalizeTwinBeamPendingVolleys(pending);
+  }
+  const rx = round2(sanitizeFinite(x, 0, -100_000, 100_000));
+  const ry = round2(sanitizeFinite(y, 0, -100_000, 100_000));
+  const rTick = Math.max(0, Math.trunc(sanitizeFinite(tick, 0, 0, 1_000_000_000)));
+  const rRank = sanitizeFinite(
+    anchorRank,
+    MAX_TWIN_BEAM_ANCHOR_RANK,
+    0,
+    MAX_TWIN_BEAM_ANCHOR_RANK,
+  );
+  const alignedEnd = pending.length;
+  let insertIdx = alignedEnd;
+  for (let i = 0; i < alignedEnd; i += TWIN_BEAM_PENDING_STRIDE) {
+    const entryId = pending[i]!;
+    if (entryId === safeId) {
+      const existingRank = sanitizeFinite(
+        pending[i + 4],
+        MAX_TWIN_BEAM_ANCHOR_RANK,
+        0,
+        MAX_TWIN_BEAM_ANCHOR_RANK,
+      );
+      if (rRank < existingRank - 1e-6) {
+        pending[i + 1] = rx;
+        pending[i + 2] = ry;
+        pending[i + 3] = rTick;
+        pending[i + 4] = rRank;
+      }
+      return;
+    }
+    if (entryId > safeId) {
+      insertIdx = i;
+      break;
+    }
+  }
+  if (insertIdx === alignedEnd) {
+    pending.push(safeId, rx, ry, rTick, rRank);
+  } else {
+    pending.length = alignedEnd + TWIN_BEAM_PENDING_STRIDE;
+    for (let j = alignedEnd - 1; j >= insertIdx; j -= 1) {
+      pending[j + TWIN_BEAM_PENDING_STRIDE] = pending[j]!;
+    }
+    pending[insertIdx] = safeId;
+    pending[insertIdx + 1] = rx;
+    pending[insertIdx + 2] = ry;
+    pending[insertIdx + 3] = rTick;
+    pending[insertIdx + 4] = rRank;
+  }
+}
+
+function forceFlushOldestTwinBeamPendingVolley(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  events: SimEvent[],
+): void {
+  const pending = em.filamentPendingVolleys;
+  if (!Array.isArray(pending) || pending.length === 0) {
+    return;
+  }
+  normalizeTwinBeamPendingVolleys(pending);
+  if (pending.length < TWIN_BEAM_PENDING_STRIDE) {
+    pending.length = 0;
+    return;
+  }
+  const headVolleyId = Math.trunc(sanitizeFinite(pending[0], 0, 0, 1_000_000_000));
+  const headX = sanitizeFinite(pending[1], 0, -100_000, 100_000);
+  const headY = sanitizeFinite(pending[2], 0, -100_000, 100_000);
+  const headTick = Math.trunc(sanitizeFinite(pending[3], state.tick, 0, 1_000_000_000));
+  const nextLen = pending.length - TWIN_BEAM_PENDING_STRIDE;
+  for (let i = 0; i < nextLen; i += 1) {
+    pending[i] = pending[i + TWIN_BEAM_PENDING_STRIDE]!;
+  }
+  pending.length = nextLen;
+  if (state.phase !== 'combat') {
+    pending.length = 0;
+    return;
+  }
+  if (headVolleyId <= 0) {
+    return;
+  }
+  commitTwinBeamFilamentHit(state, em, headX, headY, headVolleyId, headTick, events);
+}
+
+function drainReadyTwinBeamPendingVolleys(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  events: SimEvent[],
+  excludeProjectile: Projectile | undefined,
+): void {
+  const pending = em.filamentPendingVolleys;
+  if (!Array.isArray(pending) || pending.length === 0) {
+    return;
+  }
+  if (state.phase !== 'combat') {
+    pending.length = 0;
+    return;
+  }
+  normalizeTwinBeamPendingVolleys(pending);
+  const alignedEnd = pending.length;
+  if (alignedEnd < TWIN_BEAM_PENDING_STRIDE) {
+    pending.length = 0;
+    return;
+  }
+  const rawLastId = em.filamentLastVolleyId;
+  let committedLastId =
+    rawLastId !== undefined && Number.isFinite(rawLastId) && rawLastId > 0
+      ? Math.trunc(rawLastId)
+      : 0;
+  let drainedEnd = 0;
+  while (drainedEnd < alignedEnd) {
+    const headVolleyId = Math.trunc(sanitizeFinite(pending[drainedEnd], 0, 0, 1_000_000_000));
+    if (headVolleyId <= 0 || headVolleyId <= committedLastId) {
+      drainedEnd += TWIN_BEAM_PENDING_STRIDE;
+      continue;
+    }
+    const headRank = sanitizeFinite(
+      pending[drainedEnd + 4],
+      0,
+      0,
+      MAX_TWIN_BEAM_ANCHOR_RANK,
+    );
+    if (hasBetterInFlightVolleyPellet(state, headVolleyId, headRank, excludeProjectile)) {
+      break;
+    }
+    const headX = sanitizeFinite(pending[drainedEnd + 1], 0, -100_000, 100_000);
+    const headY = sanitizeFinite(pending[drainedEnd + 2], 0, -100_000, 100_000);
+    const headTick = Math.trunc(
+      sanitizeFinite(pending[drainedEnd + 3], state.tick, 0, 1_000_000_000),
+    );
+    commitTwinBeamFilamentHit(state, em, headX, headY, headVolleyId, headTick, events);
+    committedLastId = headVolleyId;
+    drainedEnd += TWIN_BEAM_PENDING_STRIDE;
+  }
+  if (drainedEnd > 0) {
+    const remaining = alignedEnd - drainedEnd;
+    for (let i = 0; i < remaining; i += 1) {
+      pending[i] = pending[drainedEnd + i]!;
+    }
+    pending.length = remaining;
+  }
+  while (pending.length > MAX_TWIN_BEAM_PENDING_LEN) {
+    forceFlushOldestTwinBeamPendingVolley(state, em, events);
+  }
+}
+
+export function flushTwinBeamPendingVolleyIfReadyExpansion(
+  state: SimState,
+  events: SimEvent[],
+): void {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasTwinBeamFilament !== true) {
+    return;
+  }
+  const pending = em.filamentPendingVolleys;
+  if (!Array.isArray(pending) || pending.length === 0) {
+    return;
+  }
+  if (state.phase !== 'combat') {
+    clearTwinBeamPendingVolley(em);
+    return;
+  }
+  drainReadyTwinBeamPendingVolleys(state, em, events, undefined);
+}
+
+function handleTwinBeamFilamentHit(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  hitX: number,
+  hitY: number,
+  volleyId: number,
+  events: SimEvent[],
+  sourceProjectile?: Projectile,
+): void {
+  if (!Number.isFinite(hitX) || !Number.isFinite(hitY)) {
+    return;
+  }
+  const passKey = Number.isFinite(volleyId) && volleyId > 0 ? Math.trunc(volleyId) : 0;
+  const rawLastVolleyId = em.filamentLastVolleyId;
+  const lastVolleyId =
+    rawLastVolleyId !== undefined && Number.isFinite(rawLastVolleyId) && rawLastVolleyId > 0
+      ? Math.trunc(rawLastVolleyId)
+      : 0;
+  if (passKey > 0 && lastVolleyId > 0 && passKey <= lastVolleyId) {
+    return;
+  }
+
+  const pending = em.filamentPendingVolleys;
+  if (Array.isArray(pending) && pending.length > 0) {
+    normalizeTwinBeamPendingVolleys(pending);
+  }
+
+  if (passKey === 0) {
+    if (Array.isArray(pending) && pending.length > 0) {
+      while (pending.length >= TWIN_BEAM_PENDING_STRIDE) {
+        forceFlushOldestTwinBeamPendingVolley(state, em, events);
+      }
+      pending.length = 0;
+    }
+    commitTwinBeamFilamentHit(state, em, hitX, hitY, 0, state.tick, events);
+    return;
+  }
+
+  const volleyAimAngle = sourceProjectile?.volleyAimAngle;
+  const isMultiPellet = volleyAimAngle !== undefined && Number.isFinite(volleyAimAngle);
+
+  const anchorRank = isMultiPellet
+    ? computeTargetAngleAnchorRank(
+        state,
+        sourceProjectile,
+        hitX,
+        hitY,
+        volleyAimAngle,
+      )
+    : 0;
+
+  const hasPending = Array.isArray(pending) && pending.length >= TWIN_BEAM_PENDING_STRIDE;
+
+  if (!hasPending) {
+    if (
+      isMultiPellet &&
+      hasBetterInFlightVolleyPellet(state, passKey, anchorRank, sourceProjectile)
+    ) {
+      upsertTwinBeamPendingVolley(em, passKey, hitX, hitY, state.tick, anchorRank);
+      return;
+    }
+    commitTwinBeamFilamentHit(state, em, hitX, hitY, passKey, state.tick, events);
+    return;
+  }
+
+  // Queue is non-empty: keep V_k pending without force-flushing when V_{k+1} arrives;
+  // enforce MAX_TWIN_BEAM_PENDING_LEN unconditionally to bound even hostilely mutated queues.
+  let alreadyQueued = false;
+  for (let i = 0; i + TWIN_BEAM_PENDING_STRIDE <= pending.length; i += TWIN_BEAM_PENDING_STRIDE) {
+    if (pending[i] === passKey) {
+      alreadyQueued = true;
+      break;
+    }
+  }
+  const maxLenBeforeUpsert = alreadyQueued
+    ? MAX_TWIN_BEAM_PENDING_LEN
+    : MAX_TWIN_BEAM_PENDING_LEN - TWIN_BEAM_PENDING_STRIDE;
+  if (pending.length > maxLenBeforeUpsert) {
+    drainReadyTwinBeamPendingVolleys(state, em, events, sourceProjectile);
+    while (pending.length > maxLenBeforeUpsert) {
+      forceFlushOldestTwinBeamPendingVolley(state, em, events);
+    }
+    const postRawLastId = em.filamentLastVolleyId;
+    const postCapLastId =
+      postRawLastId !== undefined && Number.isFinite(postRawLastId) && postRawLastId > 0
+        ? Math.trunc(postRawLastId)
+        : 0;
+    if (postCapLastId > 0 && passKey <= postCapLastId) {
+      return;
+    }
+  }
+
+  upsertTwinBeamPendingVolley(em, passKey, hitX, hitY, state.tick, anchorRank);
+  drainReadyTwinBeamPendingVolleys(state, em, events, sourceProjectile);
+  while (pending.length > MAX_TWIN_BEAM_PENDING_LEN) {
+    forceFlushOldestTwinBeamPendingVolley(state, em, events);
+  }
 }
 
 function pointToSegmentDistSq(

@@ -1708,20 +1708,45 @@ export function spawnAsherFromSpec(
     (avoidCorridorOverride !== undefined ? avoidCorridorOverride : isBossCorridorActive(state));
   const compressSpawn =
     !isBoss && !avoidCorridor && overrideY === undefined && spawnWidthMult < 1;
+  const compressFlanks =
+    !isBoss && avoidCorridor && overrideY === undefined && spawnWidthMult < 1;
   const minX = compressSpawn
     ? clamp(centerX + (rawMinX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
     : rawMinX;
   const maxX = compressSpawn
     ? clamp(centerX + (rawMaxX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
     : rawMaxX;
+  const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - radius);
+  const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + radius);
+  const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
+  const leftFlankMin =
+    compressFlanks && splitFlanks
+      ? clamp(leftFlankMax - (leftFlankMax - rawMinX) * spawnWidthMult, rawMinX, leftFlankMax)
+      : minX;
+  const rightFlankMax =
+    compressFlanks && splitFlanks
+      ? clamp(rightFlankMin + (rawMaxX - rightFlankMin) * spawnWidthMult, rightFlankMin, rawMaxX)
+      : maxX;
   let y = overrideY !== undefined && Number.isFinite(overrideY) ? overrideY : -radius;
 
   let x: number;
   if (laneX !== null && Number.isFinite(laneX)) {
-    const targetLaneX = compressSpawn
-      ? centerX + (laneX - centerX) * spawnWidthMult
-      : laneX;
-    x = clamp(targetLaneX, minX, maxX);
+    if (compressFlanks && splitFlanks) {
+      if (laneX <= centerX) {
+        x = clamp(leftFlankMax + (laneX - leftFlankMax) * spawnWidthMult, leftFlankMin, leftFlankMax);
+      } else {
+        x = clamp(
+          rightFlankMin + (laneX - rightFlankMin) * spawnWidthMult,
+          rightFlankMin,
+          rightFlankMax,
+        );
+      }
+    } else {
+      const targetLaneX = compressSpawn
+        ? centerX + (laneX - centerX) * spawnWidthMult
+        : laneX;
+      x = clamp(targetLaneX, minX, maxX);
+    }
   } else {
     const baseX = nextRange(state, minX, maxX);
     if (forceTimeoutSpread && !isBoss && overrideY === undefined) {
@@ -1738,18 +1763,16 @@ export function spawnAsherFromSpec(
       y = forcedSpawnYScratch;
     } else {
       const span = Math.max(0, maxX - minX);
-      const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - radius);
-      const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + radius);
       spawnCandidatesScratch.length = 0;
       entryBandAshersScratch.length = 0;
 
       try {
-        if (avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX) {
+        if (splitFlanks) {
           const preferLeft = baseX < centerX;
-          const primaryMin = preferLeft ? minX : rightFlankMin;
-          const primaryMax = preferLeft ? leftFlankMax : maxX;
-          const secondaryMin = preferLeft ? rightFlankMin : minX;
-          const secondaryMax = preferLeft ? maxX : leftFlankMax;
+          const primaryMin = preferLeft ? leftFlankMin : rightFlankMin;
+          const primaryMax = preferLeft ? leftFlankMax : rightFlankMax;
+          const secondaryMin = preferLeft ? rightFlankMin : leftFlankMin;
+          const secondaryMax = preferLeft ? rightFlankMax : leftFlankMax;
           const pSpan = Math.max(0, primaryMax - primaryMin);
           const sSpan = Math.max(0, secondaryMax - secondaryMin);
           const baseFrac = span > 1e-6 ? clamp((baseX - minX) / span, 0, 1) : 0.5;
@@ -1851,12 +1874,11 @@ export function spawnAsherFromSpec(
           (bestClearance < fallbackClearanceThreshold ||
             bestMinPairRatio < ON_TIME_FALLBACK_MIN_RATIO)
         ) {
-          const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
           const preferLeft = baseX < centerX;
-          const pMin = preferLeft ? minX : rightFlankMin;
-          const pMax = preferLeft ? leftFlankMax : maxX;
-          const sMin = preferLeft ? rightFlankMin : minX;
-          const sMax = preferLeft ? maxX : leftFlankMax;
+          const pMin = preferLeft ? leftFlankMin : rightFlankMin;
+          const pMax = preferLeft ? leftFlankMax : rightFlankMax;
+          const sMin = preferLeft ? rightFlankMin : leftFlankMin;
+          const sMax = preferLeft ? rightFlankMax : leftFlankMax;
           const flankSlots = 5;
           const totalSlots = splitFlanks ? flankSlots * 2 : 16;
           for (let slot = 0; slot < totalSlots; slot += 1) {
@@ -2211,6 +2233,9 @@ export function beginTide(
   cm.fieldRepairHoldTicks = 0;
   cm.aegisReady = sanitizeFinite(cm.aegisRechargeSec, 0, 0, 1_000) > 0;
   cm.aegisCooldownTicks = 0;
+  if (cm.aegisKillCutUsedTicks !== undefined) {
+    cm.aegisKillCutUsedTicks = undefined;
+  }
   cm.counterSalvoCooldownTicks = 0;
   const maxVentBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
   // Base #16 and expansion #49/#50/#51/#54/#59 preserve cross-tide barrier clamped to ventBarrierMax
@@ -2565,6 +2590,7 @@ function hasEntryLineSpawnClearance(
     1,
   );
   const compressSpawn = !avoidCorridor && spawnWidthMult < 1;
+  const compressFlanks = avoidCorridor && spawnWidthMult < 1;
   const minX = compressSpawn
     ? clamp(centerX + (rawMinX - centerX) * spawnWidthMult, rawMinX, rawMaxX)
     : rawMinX;
@@ -2574,6 +2600,14 @@ function hasEntryLineSpawnClearance(
   const leftFlankMax = Math.max(minX, centerX - BOSS_CORRIDOR_HALF_WIDTH - safeRadius);
   const rightFlankMin = Math.min(maxX, centerX + BOSS_CORRIDOR_HALF_WIDTH + safeRadius);
   const splitFlanks = avoidCorridor && leftFlankMax > minX && rightFlankMin < maxX;
+  const leftFlankMin =
+    compressFlanks && splitFlanks
+      ? clamp(leftFlankMax - (leftFlankMax - rawMinX) * spawnWidthMult, rawMinX, leftFlankMax)
+      : minX;
+  const rightFlankMax =
+    compressFlanks && splitFlanks
+      ? clamp(rightFlankMin + (rawMaxX - rightFlankMin) * spawnWidthMult, rightFlankMin, rawMaxX)
+      : maxX;
   const y = -safeRadius;
   const ashers = state.ashers;
   const asherLen = ashers.length;
@@ -2611,8 +2645,8 @@ function hasEntryLineSpawnClearance(
       let candX: number;
       if (splitFlanks) {
         const isLeft = slot < flankSlots;
-        const fMin = isLeft ? minX : rightFlankMin;
-        const fMax = isLeft ? leftFlankMax : maxX;
+        const fMin = isLeft ? leftFlankMin : rightFlankMin;
+        const fMax = isLeft ? leftFlankMax : rightFlankMax;
         candX = fMin + ((fMax - fMin) * (slot % flankSlots)) / (flankSlots - 1);
       } else {
         candX = minX + ((maxX - minX) * slot) / (totalSlots - 1);

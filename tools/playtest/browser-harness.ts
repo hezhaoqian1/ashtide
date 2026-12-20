@@ -252,7 +252,11 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
         ? feedServo.heatPerShotMultiplier
         : 0.992,
     killVentPassiveCoolMult:
-      killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : 0.71,
+      killVent?.kind === 'kill_heat_vent' &&
+      Number.isFinite(killVent.passiveCoolMultiplier) &&
+      killVent.passiveCoolMultiplier > 0
+        ? killVent.passiveCoolMultiplier
+        : 0.71,
     coolingFinsCoolRateBonus:
       coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.007,
     trifurcateDamageMult:
@@ -424,6 +428,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       kilnDraft.forcedHeatPerSec >= 0
         ? kilnDraft.forcedHeatPerSec
         : 3.5,
+    kilnDraftEnemySpeedMult:
+      kilnDraft?.kind === 'kiln_draft_bellows_tide' &&
+      Number.isFinite(kilnDraft.enemySpeedMultiplier) &&
+      kilnDraft.enemySpeedMultiplier > 0
+        ? Math.min(3, Math.max(0.5, kilnDraft.enemySpeedMultiplier))
+        : 1.05,
     thermalShieldPassiveCoolMult:
       thermalShield?.kind === 'thermal_shield_capacitor' &&
       Number.isFinite(thermalShield.passiveCoolMultiplier) &&
@@ -1633,6 +1643,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     botController.bulwarkCeaseFireTicks = 0;
     botController.emberHoldFireTicks = 0;
     botController.bulwarkPreReloadEmberTicks = 0;
+    botController.lastEmberShotTick = -1000;
+    botController.lastObservedKills = -1;
+    botController.prevCloseDefenseAsherIds = [];
+    botController.prevCloseDefenseAsherYs = [];
     botController.weldDroneBarrierGrantedInTide = 0;
     botController.weldDroneHullRepairedInTide = 0;
     botController.lastLiveTurretHp = -1;
@@ -1756,6 +1770,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         tide: t.tide,
         ticksPerFrame: SAFE_TICKS_PER_FRAME,
         hitstopMs: typeof t.hitstopMs === 'number' ? t.hitstopMs : 0,
+        kills: typeof t.kills === 'number' ? t.kills : undefined,
         hp: typeof t.hp === 'number' ? t.hp : null,
         maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,
         // [R38-2] Do not report engageable while aim holds fire (e.g. mawbore out of shotgun range)
@@ -1806,7 +1821,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           cid === 'chassis-cryo-inversion-core' ||
           cid === 'chassis-gearshift-surge' ||
           cid === 'survival-aegis-discharge' ||
-          cid === 'chassis-slag-bleed-cooler'
+          cid === 'chassis-slag-bleed-cooler' ||
+          cid === 'survival-kinetic-bulwark-slam'
         ) {
           hasSpecialCard = true;
           break;
@@ -2289,7 +2305,17 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
     syncAppliedUpgrades(t);
 
-    if (Array.isArray(t.ashers)) {
+    // [R57-5 / R60-3 / R62-5 / R64-7 / R97-5] Freeze all post-entry settlement linger frames
+    // (wasInEndPhase === true) and exclude warmup (renderedFrames <= cfg.warmupFrames) / end-phase
+    // frames from active coverage & boss telemetry (seenAshlingKinds, offeredCardIds, bossEncounters,
+    // peakConcurrentByTide, observedThrottleChanges, damageOverlapsPeak), while still allowing a
+    // post-warmup end-phase entry frame with measured history to close out tideTimeline, lethal
+    // overheat, and victory Boss encounter defeat confirmation.
+    const isEndPhaseFrame = t.phase === 'victory' || t.phase === 'defeat';
+    const isActiveMeasuredFrame = !isWarmupFrame && !isEndPhaseFrame && !wasInEndPhase;
+    const hasMeasuredHistory = measuredFrames > 0;
+
+    if (isActiveMeasuredFrame && Array.isArray(t.ashers)) {
       for (let i = 0; i < t.ashers.length; i += 1) {
         const a = t.ashers[i];
         if (!a || typeof a.id !== 'number' || !Number.isFinite(a.id)) {
@@ -2307,7 +2333,12 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
 
-    if (t.phase === 'upgrade' && Array.isArray(t.upgradeChoices) && t.upgradeChoices.length > 0) {
+    if (
+      isActiveMeasuredFrame &&
+      t.phase === 'upgrade' &&
+      Array.isArray(t.upgradeChoices) &&
+      t.upgradeChoices.length > 0
+    ) {
       const draftKey = buildUpgradeDraftKey(t);
       if (draftKey !== lastRecordedDraftKey) {
         lastRecordedDraftKey = draftKey;
@@ -2318,7 +2349,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           }
         }
       }
-    } else if (t.phase !== 'upgrade') {
+    } else if (t.phase !== 'upgrade' || !isActiveMeasuredFrame) {
       lastRecordedDraftKey = null;
     }
 
@@ -2338,20 +2369,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       Array.isArray(t.ashers) ? t.ashers.length : 0,
     );
 
-    // [R57-5 / R60-3 / R62-5] Freeze all post-entry settlement linger frames (wasInEndPhase === true)
-    // so warmup defeat/victory settlement rolls crossing warmupFrames never contaminate measured
-    // gameplay/perf metrics (overheatCount, observedThrottleChanges, peakConcurrentByTide,
-    // tideTimeline, damageOverlapsPeak). On a post-warmup lethal entry frame
-    // (isEndPhaseFrame && !wasInEndPhase), still close out tideTimeline (hpEnd/hpLost/kills/overheatsInTide)
-    // and count a fresh false->true lethal overheat, while restricting peakConcurrentByTide
-    // (strictly aligned with combatFrameWorkByTide), observedThrottleChanges, and damageOverlapsPeak
-    // to active measured frames (!isWarmupFrame && !isEndPhaseFrame && !wasInEndPhase).
-    const isEndPhaseFrame = t.phase === 'victory' || t.phase === 'defeat';
-    const isActiveMeasuredFrame = !isWarmupFrame && !isEndPhaseFrame && !wasInEndPhase;
-    // [R64-7] Only close tideTimeline or count a lethal overheat when >=1 measured frame actually
-    // ran; a zero-measured-frame lethal entry (e.g. warmupFrames=0 frame-1 defeat) must leave
-    // tideTimeline=[] and overheatCount=0 cleanly untouched.
-    const hasMeasuredHistory = measuredFrames > 0;
     let countedMeasuredOverheatThisFrame = false;
     if (t.turret && !wasInEndPhase) {
       if (!t.turret.overheated) {
@@ -2431,79 +2448,89 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
     }
 
-    // Track multi-Boss encounter history without overwriting earlier milestone tides
-    let liveBossAsher = null;
-    if (Array.isArray(t.ashers)) {
-      for (let i = 0; i < t.ashers.length; i += 1) {
-        const a = t.ashers[i];
-        if (a && a.isBoss && a.hp > 0) {
-          liveBossAsher = a;
-          break;
-        }
-      }
-    }
-    const hasBossAsher = liveBossAsher !== null;
-    const bossUiActive = Boolean(t.boss && (t.boss.barVisible || t.boss.warningActive));
-    if (bossUiActive || hasBossAsher) {
-      bossEncountered = true;
-      // [R30-3] Never let bossPresentation.reset() generic '执潮者' on defeat overwrite a specific title
-      const specificUiName =
-        bossUiActive && t.boss && isSpecificBossName(t.boss.displayName) ? t.boss.displayName : '';
-      const specificAsherName =
-        liveBossAsher && isSpecificBossName(liveBossAsher.name) ? liveBossAsher.name : '';
-      const fallbackSpecificUiName =
-        t.boss && isSpecificBossName(t.boss.displayName) ? t.boss.displayName : '';
-      const explicitName =
-        specificUiName || specificAsherName || fallbackSpecificUiName;
-      if (explicitName.length > 0) {
-        if (specificUiName.length > 0 || !isSpecificBossName(bossDisplayName)) {
-          bossDisplayName = explicitName;
-        }
-      } else if (bossDisplayName === null) {
-        bossDisplayName = GENERIC_BOSS_TITLE;
-      }
-      if (t.boss && t.boss.barVisible) {
-        bossBarVisibleFrames += 1;
-      }
-      let enc = bossEncounterMap.get(t.tide);
-      if (!enc) {
-        enc = {
-          tide: t.tide,
-          displayName: explicitName.length > 0 ? explicitName : GENERIC_BOSS_TITLE,
-          firstSeenTick: t.tick,
-          defeatedTick: null,
-          defeated: false,
-          minHpRatio: 1,
-          maxFormSeen: 1,
-        };
-        bossEncounterMap.set(t.tide, enc);
-      } else if (explicitName.length > 0 && (specificUiName.length > 0 || !isSpecificBossName(enc.displayName))) {
-        enc.displayName = explicitName;
-      }
-      if (hasBossAsher) {
-        if (liveBossAsher.maxHp > 0) {
-          const ratio = round4(Math.max(0, Math.min(1, liveBossAsher.hp / liveBossAsher.maxHp)));
-          if (ratio < enc.minHpRatio) {
-            enc.minHpRatio = ratio;
+    // [R97-5] Track multi-Boss encounter history strictly on active measured frames (excluding warmup
+    // and end-phase settlement contamination), while closing out already-recorded measured encounters
+    // on active frames or a post-warmup victory entry frame with measured history.
+    if (isActiveMeasuredFrame) {
+      let liveBossAsher = null;
+      if (Array.isArray(t.ashers)) {
+        for (let i = 0; i < t.ashers.length; i += 1) {
+          const a = t.ashers[i];
+          if (a && a.isBoss && a.hp > 0) {
+            liveBossAsher = a;
+            break;
           }
         }
-        if (liveBossAsher.formIndex > enc.maxFormSeen) {
-          enc.maxFormSeen = liveBossAsher.formIndex;
-        }
-      } else if (t.boss && t.boss.barVisible) {
-        if (Number.isFinite(t.boss.hpRatio)) {
-          const ratio = round4(Math.max(0, Math.min(1, t.boss.hpRatio)));
-          if (ratio < enc.minHpRatio) {
-            enc.minHpRatio = ratio;
+      }
+      const hasBossAsher = liveBossAsher !== null;
+      const bossUiActive = Boolean(t.boss && (t.boss.barVisible || t.boss.warningActive));
+      if (bossUiActive || hasBossAsher) {
+        bossEncountered = true;
+        // [R30-3] Never let bossPresentation.reset() generic '执潮者' on defeat overwrite a specific title
+        const specificUiName =
+          bossUiActive && t.boss && isSpecificBossName(t.boss.displayName) ? t.boss.displayName : '';
+        const specificAsherName =
+          liveBossAsher && isSpecificBossName(liveBossAsher.name) ? liveBossAsher.name : '';
+        const fallbackSpecificUiName =
+          t.boss && isSpecificBossName(t.boss.displayName) ? t.boss.displayName : '';
+        const explicitName =
+          specificUiName || specificAsherName || fallbackSpecificUiName;
+        if (explicitName.length > 0) {
+          if (specificUiName.length > 0 || !isSpecificBossName(bossDisplayName)) {
+            bossDisplayName = explicitName;
           }
+        } else if (bossDisplayName === null) {
+          bossDisplayName = GENERIC_BOSS_TITLE;
         }
-        if (Number.isFinite(t.boss.formIndex) && t.boss.formIndex > enc.maxFormSeen) {
-          enc.maxFormSeen = t.boss.formIndex;
+        if (t.boss && t.boss.barVisible) {
+          bossBarVisibleFrames += 1;
+        }
+        let enc = bossEncounterMap.get(t.tide);
+        if (!enc) {
+          enc = {
+            tide: t.tide,
+            displayName: explicitName.length > 0 ? explicitName : GENERIC_BOSS_TITLE,
+            firstSeenTick: t.tick,
+            defeatedTick: null,
+            defeated: false,
+            minHpRatio: 1,
+            maxFormSeen: 1,
+          };
+          bossEncounterMap.set(t.tide, enc);
+        } else if (explicitName.length > 0 && (specificUiName.length > 0 || !isSpecificBossName(enc.displayName))) {
+          enc.displayName = explicitName;
+        }
+        if (hasBossAsher) {
+          if (liveBossAsher.maxHp > 0) {
+            const ratio = round4(Math.max(0, Math.min(1, liveBossAsher.hp / liveBossAsher.maxHp)));
+            if (ratio < enc.minHpRatio) {
+              enc.minHpRatio = ratio;
+            }
+          }
+          if (liveBossAsher.formIndex > enc.maxFormSeen) {
+            enc.maxFormSeen = liveBossAsher.formIndex;
+          }
+        } else if (t.boss && t.boss.barVisible) {
+          if (Number.isFinite(t.boss.hpRatio)) {
+            const ratio = round4(Math.max(0, Math.min(1, t.boss.hpRatio)));
+            if (ratio < enc.minHpRatio) {
+              enc.minHpRatio = ratio;
+            }
+          }
+          if (Number.isFinite(t.boss.formIndex) && t.boss.formIndex > enc.maxFormSeen) {
+            enc.maxFormSeen = t.boss.formIndex;
+          }
         }
       }
     }
 
-    if (t.phase !== 'defeat' && cfg.mode === 'normal') {
+    if (
+      !isWarmupFrame &&
+      !wasInEndPhase &&
+      (!isEndPhaseFrame || hasMeasuredHistory) &&
+      t.phase !== 'defeat' &&
+      cfg.mode === 'normal'
+    ) {
       for (const [encTide, enc] of bossEncounterMap) {
         if (enc.defeated) continue;
         // [C1-5] Never falsely stamp a vanished/breached Boss as defeated=true during combat.

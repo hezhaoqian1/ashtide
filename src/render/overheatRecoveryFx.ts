@@ -977,6 +977,15 @@ export class OverheatRecoveryFxController {
       return false;
     }
 
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS
+    ) {
+      this.brightCooldownMs = OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS;
+    } else if (this.brightCooldownMs === 0) {
+      this.brightCooldownMs = 0;
+    }
     let bright = false;
     if (this.brightCooldownMs <= 0) {
       bright = true;
@@ -1013,10 +1022,19 @@ export class OverheatRecoveryFxController {
    */
   public tickBrightCooldown(rawDtMs: number): void {
     const dt = sanitizeCooldownDtMs(rawDtMs);
-    if (dt <= 0 || this.brightCooldownMs <= 0) {
+    if (!Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs < 0) {
+      this.brightCooldownMs = OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS;
       return;
     }
-    this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+    const clamped =
+      this.brightCooldownMs > OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS
+        ? OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS
+        : this.brightCooldownMs;
+    if (dt <= 0 || clamped <= 0) {
+      this.brightCooldownMs = clamped === 0 ? 0 : clamped;
+      return;
+    }
+    this.brightCooldownMs = Math.max(0, clamped - dt);
   }
 
   /**
@@ -1027,6 +1045,15 @@ export class OverheatRecoveryFxController {
   public notifyExternalBrightBurst(
     cooldownMs = OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS,
   ): void {
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS
+    ) {
+      this.brightCooldownMs = OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS;
+    } else if (this.brightCooldownMs === 0) {
+      this.brightCooldownMs = 0;
+    }
     if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
       return;
     }
@@ -1043,11 +1070,20 @@ export class OverheatRecoveryFxController {
    */
   public update(effDtMs: number, advanceCooldown = true): void {
     const dt = sanitizeCooldownDtMs(effDtMs);
+    if (advanceCooldown === true) {
+      if (!Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs < 0) {
+        this.brightCooldownMs = OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS;
+      } else {
+        const clamped =
+          this.brightCooldownMs > OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS
+            ? OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS
+            : this.brightCooldownMs;
+        this.brightCooldownMs =
+          dt > 0 && clamped > 0 ? Math.max(0, clamped - dt) : clamped === 0 ? 0 : clamped;
+      }
+    }
     if (dt <= 0) {
       return;
-    }
-    if (advanceCooldown === true && this.brightCooldownMs > 0) {
-      this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
     }
     if (!this.slot.active) {
       return;
@@ -1068,12 +1104,19 @@ export class OverheatRecoveryFxController {
     slot.active = false;
     slot.elapsedMs = 0;
     slot.bright = true;
-    this.brightCooldownMs =
-      preserveCooldown === true &&
-      Number.isFinite(this.brightCooldownMs) &&
-      this.brightCooldownMs > 0
-        ? Math.min(this.brightCooldownMs, OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS)
-        : 0;
+    if (preserveCooldown === true) {
+      if (
+        !Number.isFinite(this.brightCooldownMs) ||
+        this.brightCooldownMs < 0 ||
+        this.brightCooldownMs > OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS
+      ) {
+        this.brightCooldownMs = OVERHEAT_RECOVERY_BRIGHT_COOLDOWN_MS;
+      } else if (this.brightCooldownMs === 0) {
+        this.brightCooldownMs = 0;
+      }
+    } else {
+      this.brightCooldownMs = 0;
+    }
   }
 
   public clear(): void {
@@ -1085,7 +1128,7 @@ export class OverheatRecoveryFxController {
   }
 
   public hasActiveBrightCooldown(): boolean {
-    return this.brightCooldownMs > 0;
+    return !Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs !== 0;
   }
 
   public getBrightCooldownRemainingMs(): number {

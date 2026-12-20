@@ -113,6 +113,8 @@ const SHOWCASE_LANE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
 });
 const SHOWCASE_BAR_TROUGH_FRAME_HEX = 0x708096;
 const SHOWCASE_BAR_TROUGH_FRAME_ALPHA = 0.95;
+// Matches TurretShowcaseController's WCAG 2.1 SC 2.3.1 throttled blast-ring alpha cap (0.25 + fp tolerance).
+const SHOWCASE_THROTTLED_RING_ALPHA_CEIL = 0.25 + 1e-6;
 
 function buildUnitCircleTable(segments: number): Float32Array {
   const count = Math.max(3, Math.trunc(segments));
@@ -1099,10 +1101,30 @@ export function drawTurretShowcaseModal(
   // 8. Impact/blast rings (12-gon triangle-strip ring) & sparks (fillRect chips)
   // Preserves R111 0.55 Flash-OFF / reducedMotion scale parity while quantizing the 0%..100% Flash ramp to 12 monotonic steps
   // (0 float & 0 8-bit drops over dark lane surfaces); WCAG 2.1 SC 2.3.1 < 3 Hz gating + 0.25 throttled cap live in turretShowcase.ts.
+  // Normalize overlapping throttled rings by 1 / activeThrottledRingCount so stacked calm rings stay strictly |ΔL| < 0.09 (bit-identical when count <= 1).
   const ringScale = lerp(0.55, 1.0, quantizeStep(transientFlash, 12));
+  const ringCount = state.rings.length;
+  let activeThrottledRingCount = 0;
+  if (ringCount > 1) {
+    for (let i = 0; i < ringCount; i += 1) {
+      const ring = state.rings[i];
+      if (!ring) continue;
+      if (!Number.isFinite(ring.x) || !Number.isFinite(ring.y)) continue;
+      if (ring.x <= LANE_INNER_LEFT || ring.x >= LANE_INNER_RIGHT || ring.y <= LANE_INNER_TOP || ring.y >= LANE_INNER_BOTTOM) continue;
+      const lw = clamp(finiteOr(ring.lineWidth, 2), 1, 8);
+      const maxR = Math.min(ring.x - LANE_INNER_LEFT, LANE_INNER_RIGHT - ring.x, ring.y - LANE_INNER_TOP, LANE_INNER_BOTTOM - ring.y) - lw * 0.5;
+      const rr = Math.min(finiteOr(ring.radius, 0), maxR);
+      if (!(rr > 0.5)) continue;
+      const rawAlpha = clamp01(finiteOr(ring.alpha, 0));
+      if (rawAlpha > 0.01 && rawAlpha <= SHOWCASE_THROTTLED_RING_ALPHA_CEIL) {
+        activeThrottledRingCount += 1;
+      }
+    }
+  }
+  const throttledRingInvCount = activeThrottledRingCount > 1 ? 1 / activeThrottledRingCount : 1;
   let lastFxColor = -1;
   let lastFxAlpha = -1;
-  for (let i = 0; i < state.rings.length; i += 1) {
+  for (let i = 0; i < ringCount; i += 1) {
     const ring = state.rings[i];
     if (!ring) continue;
     if (!Number.isFinite(ring.x) || !Number.isFinite(ring.y)) continue;
@@ -1110,8 +1132,13 @@ export function drawTurretShowcaseModal(
     const lw = clamp(finiteOr(ring.lineWidth, 2), 1, 8);
     const maxR = Math.min(ring.x - LANE_INNER_LEFT, LANE_INNER_RIGHT - ring.x, ring.y - LANE_INNER_TOP, LANE_INNER_BOTTOM - ring.y) - lw * 0.5;
     const rr = Math.min(finiteOr(ring.radius, 0), maxR);
-    const ra = clamp01(finiteOr(ring.alpha, 0)) * ringScale;
-    if (!(rr > 0.5) || !(ra > 0.01)) continue;
+    const rawAlpha = clamp01(finiteOr(ring.alpha, 0));
+    const baseRa = rawAlpha * ringScale;
+    if (!(rr > 0.5) || !(baseRa > 0.01)) continue;
+    const ra =
+      throttledRingInvCount < 1 && rawAlpha <= SHOWCASE_THROTTLED_RING_ALPHA_CEIL
+        ? baseRa * throttledRingInvCount
+        : baseRa;
     const ringColor = sanitizeColor(ring.color, c.modalBorderUnlock);
     if (ringColor !== lastFxColor || ra !== lastFxAlpha) {
       g.fillStyle(ringColor, ra);

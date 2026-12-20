@@ -354,6 +354,8 @@ export interface Projectile {
   armorShredMult?: number;
   /** Optional shield-only damage multiplier stamped by #07 cold_bore_burst when fired inside the cold band (only set when > 1; conditionally hashed). */
   coldBoreShieldDamageMult?: number;
+  /** Optional shield-only damage multiplier stamped by #09 alternating_salvo_polarity on odd volleys (only set when > 1; conditionally hashed). */
+  oddShieldDamageMult?: number;
   hitIds: number[];
   lifeTicks: number;
   delivery?: TurretDelivery;
@@ -394,8 +396,10 @@ export interface Projectile {
   isRicochetShot?: boolean;
   emberPlantsCount?: number;
   emberVolleyId?: number;
-  /** Shot volley identifier (shotsFired+1) stamped while #43/#38/#44 is active for single-volley caps & non-self-transfer. */
+  /** Shot volley identifier (shotsFired+1) stamped while #43/#38/#44/#47 is active for single-volley caps & non-self-transfer. */
   volleyId?: number;
+  /** Central turret aimAngle stamped on multi-pellet (count > 1) volleys while #47 twin_beam_filament is active (conditionally hashed). */
+  volleyAimAngle?: number;
   /** True on non-center #01 split side beams when #43 pain-shackle is active so outer beams never sever existing shackles. */
   isSplitSideBeam?: boolean;
   furnaceBlastStacks?: number;
@@ -563,6 +567,8 @@ export interface CardModifiers {
   incomingDamageMultiplier: number;
   hasAlternatingPolarity: boolean;
   oddDamageMult: number;
+  /** Optional shield-only damage multiplier for #09 alternating_salvo_polarity odd volleys (in [1.0, 1.60], unset/<=1 means disabled). */
+  oddShieldDamageMult?: number;
   oddArmorShredBonus: number;
   oddKnockbackMult: number;
   evenDamageMult: number;
@@ -581,6 +587,14 @@ export interface CardModifiers {
   aegisRechargeSec: number;
   aegisReady: boolean;
   aegisCooldownTicks: number;
+  /** Optional recharge time shaved (sec, clamped to [0, 1.5], unset/<=0 means disabled) on each enemy kill while #13 aegis plate is recharging. */
+  aegisRechargeCutOnKillSec?: number;
+  /** Optional minimum real-time recharge floor (sec, clamped to [1.5, aegisRechargeSec], default 2.0 clamped to <= aegisRechargeSec when kill-cut is active) for #13 aegis plate. */
+  aegisMinRechargeSec?: number;
+  /** Optional turret heat refunded (clamped to [0, 40], unset/<=0 means disabled) when #13 aegis plate actively blocks an incoming attack. */
+  aegisHeatRefundOnBlock?: number;
+  /** Optional total kill-cut ticks already spent during the current #13 aegis recharge cycle (only set when > 0 while kill-cut is active; reset on recharge completion, damage reset, or tide start). */
+  aegisKillCutUsedTicks?: number;
   /** Multiplicative permanent passive cooling penalty accumulated from cards that scale spec.coolRate by < 1 (e.g. #02/#07/#26/#54); undefined means 1. */
   permanentPassiveCoolPenaltyMult?: number;
   maxHpMultiplier: number;
@@ -956,6 +970,8 @@ export interface ExpansionCardModifiers {
   filamentSameSpotDamageMult?: number;
   filamentLastHitX?: number; filamentLastHitY?: number;
   filamentLastHitTick?: number; filamentLastVolleyId?: number; filamentLastVolleyPenalized?: boolean;
+  /** Bounded (<=16 records = 80 numbers) flat stride-5 [volleyId, x, y, tick, anchorRank] FIFO pending queue for #47 (zero-GC). */
+  filamentPendingVolleys?: number[];
   filamentPrevHitX?: number; filamentPrevHitY?: number; filamentPrevHitTick?: number;
   hasSlagPlateConverter?: boolean; slagPlateConversionMult?: number;
   slagPlateBarrierCapRatio?: number; slagPlateMaxBarrierPerTide?: number;

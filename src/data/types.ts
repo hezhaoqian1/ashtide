@@ -320,6 +320,12 @@ export type CardEffect =
       readonly rechargeSec: number;
       /** Permanent max hull HP multiplier (< 1, e.g. 0.70 = -30% max HP). */
       readonly maxHpMultiplier: number;
+      /** Optional recharge time shaved (in seconds, clamped to [0, 1.5], default 0) on each enemy kill while the aegis plate is recharging. */
+      readonly rechargeCutOnKillSec?: number;
+      /** Optional minimum real-time recharge floor (in seconds, clamped to [1.5, rechargeSec], default 2.0 clamped to <= rechargeSec when rechargeCutOnKillSec > 0) so dense kills cannot trigger instant plate loops. */
+      readonly minRechargeSec?: number;
+      /** Optional turret heat refunded (clamped to [0, 40], default 0) when the aegis plate actively blocks an incoming attack (no-op when heat <= 0 or overheated). */
+      readonly heatRefundOnBlock?: number;
     }
   | {
       readonly kind: 'hold_fire_field_repair';

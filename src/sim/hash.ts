@@ -443,6 +443,7 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(h, 0x53484b33);
       h = hashInt32(h, p.volleyId);
     }
+    h = hashOptFloat(h, 0x4a89, p.volleyAimAngle);
     h = hashTaggedInt(h, 0x2b91, p.furnaceBlastStacks ?? 0);
     h = hashTaggedInt(h, 0x2b92, p.furnaceBlastShotSeq ?? 0);
     if (Array.isArray(p.vacuumHitIds) && p.vacuumHitIds.length > 0) {
@@ -466,6 +467,14 @@ export function hashSimState(state: SimState): string {
     ) {
       h = hashInt32(h, 0x43425332);
       h = hashFloat64(h, p.coldBoreShieldDamageMult);
+    }
+    if (
+      p.oddShieldDamageMult !== undefined &&
+      Number.isFinite(p.oddShieldDamageMult) &&
+      p.oddShieldDamageMult > 1
+    ) {
+      h = hashInt32(h, 0x414f5332);
+      h = hashFloat64(h, p.oddShieldDamageMult);
     }
     if (Array.isArray(p.fissionExemptIds) && p.fissionExemptIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x3a92), p.fissionExemptIds.length);
@@ -638,6 +647,14 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.incomingDamageMultiplier);
   h = hashBool(h, cm.hasAlternatingPolarity);
   h = hashFloat64(h, cm.oddDamageMult);
+  if (
+    cm.oddShieldDamageMult !== undefined &&
+    Number.isFinite(cm.oddShieldDamageMult) &&
+    cm.oddShieldDamageMult > 1
+  ) {
+    h = hashInt32(h, 0x414f5331);
+    h = hashFloat64(h, cm.oddShieldDamageMult);
+  }
   h = hashFloat64(h, cm.oddArmorShredBonus);
   h = hashFloat64(h, cm.oddKnockbackMult);
   h = hashFloat64(h, cm.evenDamageMult);
@@ -656,6 +673,38 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.aegisRechargeSec);
   h = hashBool(h, cm.aegisReady);
   h = hashInt32(h, cm.aegisCooldownTicks);
+  if (
+    cm.aegisRechargeCutOnKillSec !== undefined &&
+    Number.isFinite(cm.aegisRechargeCutOnKillSec) &&
+    cm.aegisRechargeCutOnKillSec > 0
+  ) {
+    h = hashInt32(h, 0x41475031);
+    h = hashFloat64(h, cm.aegisRechargeCutOnKillSec);
+  }
+  if (
+    cm.aegisMinRechargeSec !== undefined &&
+    Number.isFinite(cm.aegisMinRechargeSec) &&
+    cm.aegisMinRechargeSec > 0
+  ) {
+    h = hashInt32(h, 0x41475032);
+    h = hashFloat64(h, cm.aegisMinRechargeSec);
+  }
+  if (
+    cm.aegisHeatRefundOnBlock !== undefined &&
+    Number.isFinite(cm.aegisHeatRefundOnBlock) &&
+    cm.aegisHeatRefundOnBlock > 0
+  ) {
+    h = hashInt32(h, 0x41475033);
+    h = hashFloat64(h, cm.aegisHeatRefundOnBlock);
+  }
+  if (
+    cm.aegisKillCutUsedTicks !== undefined &&
+    Number.isFinite(cm.aegisKillCutUsedTicks) &&
+    cm.aegisKillCutUsedTicks > 0
+  ) {
+    h = hashInt32(h, 0x41475034);
+    h = hashInt32(h, cm.aegisKillCutUsedTicks);
+  }
   h = hashFloat64(h, cm.maxHpMultiplier);
   if (
     cm.permanentPassiveCoolPenaltyMult !== undefined &&
@@ -1243,6 +1292,13 @@ export function hashSimState(state: SimState): string {
       h = hashTaggedFloat(h, 0x4a58, em.filamentPrevHitX ?? 0);
       h = hashTaggedFloat(h, 0x4a59, em.filamentPrevHitY ?? 0);
       h = hashTaggedInt(h, 0x4a5a, em.filamentPrevHitTick ?? -999, -999);
+      const pendingVolleys = em.filamentPendingVolleys;
+      if (Array.isArray(pendingVolleys) && pendingVolleys.length > 0) {
+        h = hashInt32(hashInt32(h, 0x4a5b), pendingVolleys.length);
+        for (let i = 0; i < pendingVolleys.length; i += 1) {
+          h = hashFloat64(h, pendingVolleys[i]!);
+        }
+      }
     }
     if (em.hasSlagPlateConverter === true) {
       h = hashTaggedBool(h, 0x4a51, true);

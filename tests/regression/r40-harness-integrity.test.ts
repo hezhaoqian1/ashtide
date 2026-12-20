@@ -14637,7 +14637,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         },
       ) as unknown as ComparableMultiRunSpreadResult;
       expect(formatComparableMultiRunSpreadSummary(protoTailFlag)).toContain(
-        'tailHighVarianceWarning=false',
+        'tailHighVarianceWarning=n/a',
       );
       expect(formatComparableHighVarianceWarning(protoTailFlag)).toBeNull();
 
@@ -16188,7 +16188,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           makeHitstopRun(cfwLowP95, simBase),
           makeHitstopRun(cfwMixedTail, simHighBoth),
         ],
-        undefined,
+        0.1,
         { tailP95WarnThresholdRatio: 0.1, tailP99WarnThresholdRatio: 0.1 },
       );
       expect(mixedTailRes.comparable).toBe(true);
@@ -16196,7 +16196,10 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(mixedTailRes.tailSpread?.p99.highVarianceWarning).toBe(true);
       expect(mixedTailRes.simActiveTailSpread?.p95.highVarianceWarning).toBe(true);
       expect(mixedTailRes.simActiveTailSpread?.p99.highVarianceWarning).toBe(true);
-      const mixedTailWarn = formatComparableHighVarianceWarning(mixedTailRes);
+      const mixedTailWarn = formatComparableHighVarianceWarning(mixedTailRes, 0.15, {
+        tailP95WarnThresholdRatio: 0.25,
+        tailP99WarnThresholdRatio: 0.35,
+      });
       expect(mixedTailWarn).not.toBeNull();
       expect(mixedTailWarn!).toContain('simActive.p95=50.0% (> 25%)');
       expect(mixedTailWarn!).toContain('simActive.p99=50.0% (> 35%)');
@@ -17845,7 +17848,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(mixedP50Res.simActiveSpread?.spreadRatio).toBeCloseTo(0.2, 4);
       expect(mixedP50Res.simActiveSpread?.highVarianceWarning).toBe(true);
       expect(mixedP50Res.p50HighVarianceWarning).toBe(true);
-      const mixedWarn = formatComparableHighVarianceWarning(mixedP50Res);
+      const mixedWarn = formatComparableHighVarianceWarning(mixedP50Res, 0.15);
       expect(mixedWarn).not.toBeNull();
       expect(mixedWarn!).toContain('simActive.p50=20.0% (> 15%)');
       expect(mixedWarn!).toContain('flagged metric(s): p50(spreadRatio=12.0%)');
@@ -28756,14 +28759,26 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           simActiveSpread:
             cfg.simActive !== undefined ? makeMetric(cfg.simActive, 0.15, 1.485) : undefined,
           tailSpread: {
-            p95: makeMetric(cfg.p95, 0.25, 2.55),
-            p99: makeMetric(cfg.p99, 0.35, 3.335),
+            p95: {
+              ...makeMetric(cfg.p95, 0.25, 2.55),
+              highVarianceWarning: cfg.tailHighVarianceWarning && cfg.p95 > 0.25,
+            },
+            p99: {
+              ...makeMetric(cfg.p99, 0.35, 3.335),
+              highVarianceWarning: cfg.tailHighVarianceWarning && cfg.p99 > 0.35,
+            },
           },
           simActiveTailSpread:
             cfg.simActiveP95 !== undefined && cfg.simActiveP99 !== undefined
               ? {
-                  p95: makeMetric(cfg.simActiveP95, 0.25, 2.55),
-                  p99: makeMetric(cfg.simActiveP99, 0.35, 3.335),
+                  p95: {
+                    ...makeMetric(cfg.simActiveP95, 0.25, 2.55),
+                    highVarianceWarning: cfg.tailHighVarianceWarning && cfg.simActiveP95 > 0.25,
+                  },
+                  p99: {
+                    ...makeMetric(cfg.simActiveP99, 0.35, 3.335),
+                    highVarianceWarning: cfg.tailHighVarianceWarning && cfg.simActiveP99 > 0.35,
+                  },
                 }
               : undefined,
           p50HighVarianceWarning: cfg.highVarianceWarning,
@@ -30443,12 +30458,22 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
     });
 
     it('[R83-2 / R78-1b] runner/CLI --verify-determinism rejects paired-invalid & timeout runs before PASS/JSON write, and ensureViteServer stamps verified phaserMode', async () => {
-      // 1. Paired timeout without allowTimeout MUST produce verified=false in CLI finalizer (never PASS / verified:true)
+      // 1. Paired timeout without allowNormalTimeout MUST fail closed in buildDeterminismVerificationReport (R98-3),
+      //    and without allowTimeout MUST produce verified=false in CLI finalizer (never PASS / verified:true)
       const timeoutRep = makeSampleRunReport({
         gameplay: { outcome: 'timeout' },
       });
-      const rawDet = buildDeterminismVerificationReport(
+      const rawDetStrict = buildDeterminismVerificationReport(
         { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        timeoutRep,
+        timeoutRep,
+      );
+      expect(rawDetStrict.verified).toBe(false);
+      expect(rawDetStrict.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+      expect(rawDetStrict.mismatches.some((m) => m.field === 'run2.provenance')).toBe(true);
+
+      const rawDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
         timeoutRep,
         timeoutRep,
       );
