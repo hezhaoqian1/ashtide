@@ -1583,7 +1583,14 @@ export class KnockbackAfterimagePool {
   }
 
   public get brightCooldownRemainingMs(): number {
-    return this.brightCooldownMs;
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS
+    ) {
+      return KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS;
+    }
+    return this.brightCooldownMs === 0 ? 0 : this.brightCooldownMs;
   }
 
   public getActiveSnapshots(): readonly KnockbackAfterimageSnapshot[] {
