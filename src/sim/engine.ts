@@ -19520,7 +19520,8 @@ function clampLookaheadTargetXForMovingBosses(
       continue;
     }
     const ox = mXScratch[j]!;
-    const reqDx = Math.sqrt(Math.max(0, oMinDist * oMinDist - dy * dy));
+    const reqDx =
+      dy >= -1e-6 ? oMinDist + 1e-4 : Math.sqrt(Math.max(0, oMinDist * oMinDist - dy * dy));
     if (dirX > 0 && ox > ax) {
       const limitX = ox - reqDx;
       const safeX = limitX > ax ? limitX : ax;
@@ -19602,6 +19603,7 @@ function clampDirectXForHigherPriorityMovingBosses(
     // - Otherwise cap compression at 0.88 * oSumR so a faster-stepping front Boss paces itself with
     //   sepPass's lateral yield rate instead of compressing a neighboring moving Boss below 0.85.
     let effMinDist = oMinDist;
+    let useFullLaneClearance = false;
     if (ob > selfOrderIdx) {
       if (!(dirX > 0 ? ox > ax : ox < ax)) {
         continue;
@@ -19632,7 +19634,11 @@ function clampDirectXForHigherPriorityMovingBosses(
               }
               const sx = statXScratch[sIdx]!;
               const sDxAlong = dirX > 0 ? sx - ux : ux - sx;
-              if (sDxAlong > 0 && sDxAlong <= sMinDist + sSumR * 0.12) {
+              if (
+                sDxAlong > 0 &&
+                sDxAlong <= sMinDist + sSumR * 0.12 &&
+                (sDy >= 0 || sDxAlong >= sMinDist - 1e-3)
+              ) {
                 pinned = true;
                 break;
               }
@@ -19682,6 +19688,7 @@ function clampDirectXForHigherPriorityMovingBosses(
         if (dy >= oMinDist * 0.45) {
           continue;
         }
+        useFullLaneClearance = true;
       } else {
         effMinDist = oSumR * 0.88;
         if (dy >= effMinDist || dy <= -effMinDist) {
@@ -19689,7 +19696,9 @@ function clampDirectXForHigherPriorityMovingBosses(
         }
       }
     }
-    const reqDx = Math.sqrt(Math.max(0, effMinDist * effMinDist - dy * dy));
+    const reqDx = useFullLaneClearance
+      ? effMinDist + 1e-4
+      : Math.sqrt(Math.max(0, effMinDist * effMinDist - dy * dy));
     if (dirX > 0 && ox > ax) {
       const limitX = ox - reqDx;
       const safeX = limitX > ax ? limitX : ax;
@@ -19790,10 +19799,10 @@ function brakeMovingBossesBehindMovingBosses(): void {
       const minDist = sumR * ASHER_SEPARATION_RATIO;
       const dx = bx - mXScratch[i]!;
       const absDx = dx < 0 ? -dx : dx;
-      // For equal-Y pairs, require a genuine lateral convergence (< 0.95 * minDist) before braking
-      // so side-by-side grazing lanes (e.g. dx = 86.0 vs 86.24) resolve laterally via sepPass
-      // without artificially braking an open-lane Boss behind an adjacent slowed column.
-      if (absDx >= (isEqualY ? minDist * 0.95 : minDist)) {
+      // Require genuine lateral lane overlap (< 0.95 * minDist, i.e. < 0.931 * sumR) before
+      // vertical braking so side-by-side grazing lanes (e.g. dx = 85.5 vs 86.24) resolve laterally
+      // via sepPass instead of locking an open-lane Boss onto a near-vertical circle tangent.
+      if (absDx >= minDist * 0.95) {
         continue;
       }
       const dy = by - ay;

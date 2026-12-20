@@ -1586,4 +1586,190 @@ describe('Core Slice AN (R155-1): Moving-Boss vs Stationary-Boss separation & tr
       ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
     }
   });
+
+  it('Case 13 [AN-R4-1]: full-lane clearance for chain-pinned & lookahead trailing moving Bosses closes mixed-speed tangent-lock deadlocks', () => {
+    const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+    const mixedSpeedCases: ReadonlyArray<{
+      label: string;
+      seed: number;
+      stationary: ReadonlyArray<{ x: number; y?: number; stopRange?: number }>;
+      moving: ReadonlyArray<{ name: string; x: number; y: number; speed: number }>;
+      ticks?: number;
+      minReachedCount?: number;
+    }> = [
+      {
+        label: 'minimal 1-stat (28 vs 22)',
+        seed: 15611,
+        stationary: [{ x: 335 }],
+        moving: [
+          { name: 'A', x: 340, y: 600, speed: 28 },
+          { name: 'B', x: 446, y: 595, speed: 22 },
+        ],
+      },
+      {
+        label: 'minimal 1-stat (32 vs 26)',
+        seed: 15612,
+        stationary: [{ x: 335.2 }],
+        moving: [
+          { name: 'A', x: 340, y: 565, speed: 32 },
+          { name: 'B', x: 428, y: 570, speed: 26 },
+        ],
+      },
+      {
+        label: 'exact R3 Repro 2 mixed-speed (32 vs 26)',
+        seed: 15613,
+        stationary: [{ x: 250 }, { x: 446, y: 750, stopRange: 70 }],
+        moving: [
+          { name: 'A', x: 260, y: 600, speed: 32 },
+          { name: 'B', x: 350, y: 600, speed: 26 },
+        ],
+      },
+      {
+        label: 'exact R3 Repro 2 mixed-speed left mirror (32 vs 26)',
+        seed: 15614,
+        stationary: [{ x: 290 }, { x: 94, y: 750, stopRange: 70 }],
+        moving: [
+          { name: 'A', x: 280, y: 600, speed: 32 },
+          { name: 'B', x: 190, y: 600, speed: 26 },
+        ],
+      },
+      {
+        label: 'Fuzz Trial 4 (32 vs 26)',
+        seed: 15615,
+        stationary: [{ x: 335.2 }, { x: 194.9 }],
+        moving: [
+          { name: 'A', x: 278.3, y: 564.9, speed: 32 },
+          { name: 'B', x: 428, y: 570, speed: 26 },
+        ],
+      },
+      {
+        label: 'Fuzz Trial 13 (27/38/32)',
+        seed: 15616,
+        stationary: [{ x: 133.1 }, { x: 229.9 }],
+        moving: [
+          { name: 'm0', x: 219.2, y: 588.7, speed: 27 },
+          { name: 'm1', x: 112.3, y: 546.4, speed: 38 },
+          { name: 'm2', x: 307, y: 602.2, speed: 32 },
+        ],
+        minReachedCount: 2,
+      },
+      {
+        label: 'Fuzz Trial 24 (32/35/38)',
+        seed: 15617,
+        stationary: [{ x: 132.8 }, { x: 282.2 }],
+        moving: [
+          { name: 'A', x: 242.2, y: 577.4, speed: 32 },
+          { name: 'B', x: 387.4, y: 563.9, speed: 35 },
+          { name: 'C', x: 130.7, y: 573.8, speed: 38 },
+        ],
+        minReachedCount: 1,
+      },
+      {
+        label: 'Fuzz Trial 71 doorway arch-stone (32/23/33)',
+        seed: 15618,
+        stationary: [{ x: 357.6 }, { x: 127.1 }],
+        moving: [
+          { name: 'm0', x: 260.5, y: 632.8, speed: 32 },
+          { name: 'm1', x: 404.7, y: 521.0, speed: 23 },
+          { name: 'm2', x: 141.3, y: 635.0, speed: 33 },
+        ],
+        minReachedCount: 2,
+      },
+      {
+        label: 'Fuzz Trial 229 tight 2-Boss gap (32/23/30)',
+        seed: 15619,
+        stationary: [{ x: 373.3 }],
+        moving: [
+          { name: 'm0', x: 117.44, y: 610.04, speed: 32 },
+          { name: 'm1', x: 200.9, y: 577.3, speed: 23 },
+          { name: 'm2', x: 444.36, y: 540.04, speed: 30 },
+        ],
+        minReachedCount: 2,
+      },
+    ];
+
+    const minDist = bossR * 2 * EXPECTED_SEPARATION_RATIO;
+    for (const tc of mixedSpeedCases) {
+      const state = createBossArenaState(tc.seed);
+      const defenseLineY = state.world.defenseLineY;
+      const minRoadX = state.world.roadLeft + bossR;
+      const maxRoadX = state.world.roadRight - bossR;
+      for (const s of tc.stationary) {
+        injectBoss(state, {
+          x: s.x,
+          y: s.y ?? defenseLineY,
+          vy: 0,
+          speed: 28,
+          stopRange: s.stopRange,
+          radius: bossR,
+        });
+      }
+      const movers = tc.moving.map((m) => ({
+        name: m.name,
+        boss: injectBoss(state, {
+          x: m.x,
+          y: m.y,
+          vy: m.speed,
+          speed: m.speed,
+          radius: bossR,
+        }),
+      }));
+
+      const stats = createEmptyBossStats();
+      let maxTickDx = 0;
+      const ticks = tc.ticks ?? 1500;
+      for (let t = 0; t < ticks; t += 1) {
+        const prevXs = movers.map((m) => m.boss.x);
+        stepSim(state, CEASE_FIRE_INPUT);
+        for (let k = 0; k < movers.length; k += 1) {
+          const dx = Math.abs(movers[k]!.boss.x - prevXs[k]!);
+          if (dx > maxTickDx) {
+            maxTickDx = dx;
+          }
+        }
+        sampleBossSeparation(state, stats);
+      }
+
+      expect(stats.nanCount, tc.label).toBe(0);
+      expect(stats.oobCount, tc.label).toBe(0);
+      expect(maxTickDx, `${tc.label} maxTickDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+      expect(
+        stats.minRatio,
+        `${tc.label} overlap violated: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.65);
+
+      if (tc.minReachedCount === undefined) {
+        for (const m of movers) {
+          expect(
+            m.boss.y,
+            `${tc.label}: ${m.name} deadlocked at (${m.boss.x.toFixed(2)}, ${m.boss.y.toFixed(2)})`,
+          ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+        }
+      } else {
+        const reached = movers.filter((m) => m.boss.y >= defenseLineY - 1e-6);
+        expect(
+          reached.length,
+          `${tc.label}: expected >= ${tc.minReachedCount} movers at defenseLineY, got ${reached.length} (${movers.map((m) => `${m.name}=(${m.boss.x.toFixed(1)},${m.boss.y.toFixed(1)})`).join(', ')})`,
+        ).toBeGreaterThanOrEqual(tc.minReachedCount);
+
+        const atLine = state.ashers
+          .filter((a) => a.hp > 0 && a.isBoss && a.y >= defenseLineY - 1e-6)
+          .map((a) => a.x)
+          .sort((a, b) => a - b);
+        expect(atLine[0]! - minRoadX, `${tc.label}: left open lane left unused`).toBeLessThan(
+          minDist - 1e-3,
+        );
+        expect(
+          maxRoadX - atLine[atLine.length - 1]!,
+          `${tc.label}: right open lane left unused`,
+        ).toBeLessThan(minDist - 1e-3);
+        for (let k = 0; k + 1 < atLine.length; k += 1) {
+          expect(
+            atLine[k + 1]! - atLine[k]!,
+            `${tc.label}: middle open lane between ${atLine[k]!.toFixed(1)} and ${atLine[k + 1]!.toFixed(1)} left unused`,
+          ).toBeLessThan(2 * minDist - 1e-3);
+        }
+      }
+    }
+  });
 });
