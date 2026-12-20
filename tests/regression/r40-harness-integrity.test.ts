@@ -38942,6 +38942,813 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       }
     });
   });
+
+  describe('[Stats Wave S2D-2B] R104-2 same-row comparable/issues contradiction, R104-3 trailing-historical highVarianceWarning=false hijacking, R104-6 past/aspectual harness claims, and R101-4 combatRafDtMs count & sub-50ms p95/p99 stutter guards', () => {
+    const setupS2d2bDocFixture = (prefix: string) => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), prefix));
+      const tmpScreensDir = join(tmpRoot, 'tools', 'playtest', 'screens');
+      const tmpDocDir = join(tmpRoot, 'docs');
+      const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+      const expectedActive = totalCards - META_GATED_CARD_IDS.size;
+      const hash = '9bb4899';
+      const pngNames = [
+        `${hash}-ashrain-t15.png`,
+        `${hash}-ridgebreaker-t20.png`,
+        `${hash}-cinderlob-dumb-t11.png`,
+        `${hash}-cinderlob-t5-boss.png`,
+        `${hash}-stress200-horde.png`,
+        `${hash}-mobile-upgrade.png`,
+        `${hash}-mobile-t20-victory.png`,
+        `${hash}-ashlance-t15.png`,
+      ];
+      mkdirSync(tmpScreensDir, { recursive: true });
+      mkdirSync(tmpDocDir, { recursive: true });
+      for (let i = 0; i < pngNames.length; i += 1) {
+        writeFileSync(join(tmpScreensDir, pngNames[i]!), makeValidSyntheticPng(12_000));
+      }
+      const baseDoc = [
+        `# 灰潮 · 自动试玩基线报告（\`github/main@${hash}\`）`,
+        `> 12/12 全灰者（含 #10 ${EXPANSION_ASHLING_BY_ID['flare-skitter']!.name}、#11 ${EXPANSION_ASHLING_BY_ID['cinder-brood']!.name}、#12 ${EXPANSION_ASHLING_BY_ID['kiln-ram']!.name}）；\`unlockAllCards=false\`（\`${expectedActive}/${totalCards}\` 实时卡池）。`,
+        ...pngNames.map((name, idx) => `![实拍 ${idx + 1}](../tools/playtest/screens/${name})`),
+      ].join('\n\n');
+      const baseDocWithLowSpread = `${baseDoc}\n\n> 3 轮压测 spreadRatio=5.7%。`;
+      const opts: PlaytestDocHonestyOptions = {
+        requireFullExpansionRoster: true,
+        docDir: tmpDocDir,
+        checkScreenshots: false,
+      };
+      return { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts };
+    };
+
+    it('[R104-2] rejects same-table-row comparable=true + comparable=false / issues > 0 contradictions even when the comparable=true cell also contains issues=0', () => {
+      const { tmpRoot, tmpScreensDir, baseDocWithLowSpread, opts } =
+        setupS2d2bDocFixture('ashtide-s2d2b-r104-2-');
+      try {
+        const badRows = [
+          '| Build A | comparable=true, issues=0 | comparable=false | 不可比 |',
+          '| Build A | comparable=true, issues=0 | issues=3 | 不可比 |',
+          '| Build A | comparable=true, issues=0 (存在 issues=1) | spreadRatio=5.7% | 不可比 |',
+        ];
+        const missedRows: string[] = [];
+        for (const row of badRows) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${row}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (
+            res.ok ||
+            !res.errors.some((e) => e.includes('Contradictory comparability declaration'))
+          ) {
+            missedRows.push(`${row} => ok=${res.ok} errors=[${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          missedRows,
+          '[R104-2] must reject same-table-row comparable=true + issues=0 contradictions against another cell',
+        ).toEqual([]);
+
+        // Positive controls: distinct table rows & non-table multi-clause prose with local issues=0 MUST PASS
+        const validDocs = [
+          [
+            '| Build | Comparability | Result |',
+            '| --- | --- | --- |',
+            '| Build A | comparable=true, issues=0 | spreadRatio=5.7% |',
+            '| Build B | comparable=false, issues=3 | 不可比 |',
+          ].join('\n'),
+          '本轮压测（comparable=true, issues=0），另隔离对比批 issues=2（不可比）。',
+        ];
+        for (const snippet of validDocs) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${snippet}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.errors, `[R104-2] positive control must pass: ${snippet}`).toEqual([]);
+          expect(res.ok).toBe(true);
+        }
+
+        // O(n log n) scaling check on large multi-row tables with comparable=true, issues=0
+        const buildLargeTable = (rows: number): string => {
+          const lines = ['| Build | Comparability | Result |', '| --- | --- | --- |'];
+          for (let i = 0; i < rows; i += 1) {
+            lines.push(`| Build ${i} | comparable=true, issues=0 | spreadRatio=5.7% |`);
+          }
+          lines.push('| Bad | comparable=false, issues=1 | 不可比 |');
+          return `${baseDocWithLowSpread}\n\n${lines.join('\n')}`;
+        };
+        const smallTbl = buildLargeTable(200);
+        const largeTbl = buildLargeTable(800);
+        expect(validatePlaytestDocHonesty(smallTbl, tmpScreensDir, opts).ok).toBe(true);
+        const sRuns: number[] = [];
+        const lRuns: number[] = [];
+        for (let iter = 0; iter < 3; iter += 1) {
+          const t0 = performance.now();
+          expect(validatePlaytestDocHonesty(smallTbl, tmpScreensDir, opts).ok).toBe(true);
+          sRuns.push(performance.now() - t0);
+          const t1 = performance.now();
+          expect(validatePlaytestDocHonesty(largeTbl, tmpScreensDir, opts).ok).toBe(true);
+          lRuns.push(performance.now() - t1);
+        }
+        sRuns.sort((a, b) => a - b);
+        lRuns.sort((a, b) => a - b);
+        expect(lRuns[1]!).toBeLessThan(2_000);
+        expect(lRuns[1]! / Math.max(sRuns[1]!, 5)).toBeLessThan(12);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R104-3] rejects cross-subject highVarianceWarning=false hijacking when the historical tag trails spreadRatio while preserving honest current-run and comparative disclosures', () => {
+      const { tmpRoot, tmpScreensDir, baseDocWithLowSpread, opts } =
+        setupS2d2bDocFixture('ashtide-s2d2b-r104-3-');
+      try {
+        const badParas = [
+          '本轮 spreadRatio=35.0%（高方差，须交错 A/B 复测）。spreadRatio=5.0% 仅限历史旧版，本轮 highVarianceWarning=false。',
+          'Current run spreadRatio=35.0% (高方差，须交错 A/B 复测). spreadRatio=5.0% is from legacy build, current run highVarianceWarning=false.',
+          '本轮 spreadRatio=35.0%（高方差，须交错 A/B 复测）。本轮 highVarianceWarning=false，spreadRatio=5.0% 仅限历史旧版。',
+          'Current run spreadRatio=35.0% (高方差，须交错 A/B 复测). Current run highVarianceWarning=false, spreadRatio=5.0% is from legacy build.',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 仅限历史旧版。',
+          'spreadRatio=5.0% is from legacy build while current run highVarianceWarning=false.',
+          'spreadRatio=5.0%，仅限历史旧版，本轮 highVarianceWarning=false。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，仅限历史旧版。',
+          '本轮压测摘要：spreadRatio=5.0% 仅限历史旧版，本轮 highVarianceWarning=false。',
+          'Current run highVarianceWarning=false, from legacy build spreadRatio=5.0%.',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（仅限历史旧版）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（本轮）。',
+          // [R2 / P1(a)] afterDelim sub-clause before current-subject conjunctions
+          'spreadRatio=5.0%, is from legacy build while current run highVarianceWarning=false.',
+          'spreadRatio=5.0%，仅限历史旧版但本轮 highVarianceWarning=false。',
+          'spreadRatio=5.0% — 仅限历史旧版而本轮 highVarianceWarning=false。',
+          // [R2 / P1(b)] nested parentheses inside immediate trailing historical/current paren
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（注(n=3)：仅限历史旧版）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（() 仅限历史旧版）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(n=3) 本轮）。',
+          // [R2 / P1(c)] comma/filler token before immediate trailing historical paren
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，（仅限历史旧版）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测（仅限历史旧版）。',
+          // [R2 / P2] bare "from legacy build" / "is from legacy build" MUST remain strictly blocked
+          'Current run highVarianceWarning=false, spreadRatio=5.0% from legacy build.',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (is from the legacy build).',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (from legacy build).',
+          // [R3 / P1-2(1)] neutral filler before comma/colon/dash delimiter
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测，仅限历史旧版。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测：仅限历史旧版。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% measured, from legacy build.',
+          'spreadRatio=5.0% measured, is from legacy build while current run highVarianceWarning=false.',
+          // [R3 / P1-2(2)] note labels (注：/note:) and repeated delimiters in afterDelim
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，注：仅限历史旧版。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, note: from legacy build.',
+          'spreadRatio=5.0%，注：仅限历史旧版，本轮 highVarianceWarning=false。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，，仅限历史旧版。',
+          // [R3 / P1-2(3)] unattributed sibling metric before pure historical attribution paren
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，p50=1.725ms（仅限历史旧版）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，issues=0（仅限历史旧版）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, p50=1.725ms (from legacy build).',
+          // [R3 / P1-2(4)] hasTrailingCurrentTag parity for comma/filler/paren current tags
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false，本轮。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false，（本轮）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（本轮）。',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false, current run.',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false, (current run).',
+          // [R3 / P2-1] unbalanced inner '(' + CJK sentence stop & unclosed outer '('
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版。）',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮。）',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（仅限历史旧版。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (from legacy build.',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(n=3) 仅限历史旧版。',
+          // [R4 / P1-1] multi-clause paren with leading pure attribution + trailing metric/other-subject
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（仅限历史旧版，p50=1.725ms）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (from legacy build, p50=1.725ms).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（仅限历史旧版，issues=0）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（注(n=3)：仅限历史旧版，p50=1.725ms）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（本轮，p50=1.725ms）。',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false (current run, p50=1.725ms).',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（本轮，issues=0）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（仅限历史旧版，本轮复测中）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (from legacy build; current run pending).',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（本轮，历史旧版抖动）。',
+          // [R4 / P1-2] unbalanced nested inner paren + trailing non-attribution text & meta-paren peeling
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版）本轮无异常。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% ((from legacy build) current run ok.',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版）p50=1.725ms。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮）历史旧版正常。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮）p50=1.725ms。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测（注(n=3)：仅限历史旧版）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测（(n=3) 仅限历史旧版）。',
+          // [R4 / P1-3(1)] contrast hijack bypasses with trailing historical subject after current tag
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 本轮实测稳定而历史旧版抖动。',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false current run passed while legacy build had jitter.',
+          // [R4 / P1-3(2)] unattributed sibling metric before pure current attribution paren
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false，p50=1.725ms（本轮）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false，issues=0（本轮）。',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false, p50=1.725ms (current run).',
+          // [R4 / P1-3(3)] pureCurrentAttribution ZH/EN verb optionality, commit hash/version & meta-paren peeling
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（仅本轮）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（当前版本 9bb4899）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（本提交 9bb4899）。',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false measured (current build 9bb4899).',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false measured (current commit 9bb4899).',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（(n=3) 本轮）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（本轮(n=3)）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（注：(本轮)）。',
+          // [R5 / P1-1] nested note-label meta-paren bypasses
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（注((n=3))：仅限历史旧版，p50=1.725ms）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（注((n=3))：本轮，p50=1.725ms）。',
+          // [R5 / P1-2] unpeeled wrapped inner parens, balanced (attr) rest, and firstCloseAtDepth1 before trailing (n=3)
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版，p50=1.725ms)）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% ((from legacy build, p50=1.725ms)).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版，本轮复测中)）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮，p50=1.725ms)）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮，历史旧版抖动)）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（注：(仅限历史旧版，p50=1.725ms)）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（注：(本轮，p50=1.725ms)）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版）本轮无异常）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% ((from legacy build) current run ok).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版）p50=1.725ms）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮）p50=1.725ms）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮）历史旧版正常）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版）本轮无异常(n=3)。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版）p50=1.725ms(n=3)。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮）历史旧版正常(n=3)。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮）p50=1.725ms(n=3)。',
+          // [R5 / P1-3] current-subject pure attribution clauses carrying commit hashes
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（本轮实测 9bb4899）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（当前 9bb4899）。',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false measured (current 9bb4899).',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false measured (current run data 9bb4899).',
+          // [R5 / P2] peelMetaParensAndNotes bounded by len (no 16-iter or 32-char cliff)
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测（()()()()()()()()()()()()()()()()()仅限历史旧版）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测（(n=3, samples=1000, warmup=120, headless) 仅限历史旧版）。',
+          // [R6 / P2] multiple sibling meta-parens after note label before colon
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（注(n=3)(a=1)：仅限历史旧版，p50=1.725ms）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（注(n=3)(a=1)：本轮，p50=1.725ms）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (note(n=3)(a=1): from legacy build, p50=1.725ms).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测（注(n=3)(a=1)：仅限历史旧版）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（注(n=3)(a=1)：本轮）。',
+        ];
+        const missedParas: string[] = [];
+        for (const para of badParas) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${para}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (
+            res.ok ||
+            !res.errors.some((e) => e.includes('declare "highVarianceWarning=false"'))
+          ) {
+            missedParas.push(`${para} => ok=${res.ok} errors=[${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          missedParas,
+          '[R104-3] must reject all trailing-historical highVarianceWarning=false hijacking bypasses',
+        ).toEqual([]);
+
+        // Positive controls: honest current-run & comparative disclosures MUST PASS
+        const validParas = [
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 本轮实测。',
+          'spreadRatio=5.0% 本轮实测，本轮 highVarianceWarning=false。',
+          '本轮 spreadRatio=5.0%，较历史旧版 099c1c9 下降，本轮 highVarianceWarning=false。',
+          '本轮 spreadRatio=5.0% 较历史旧版 099c1c9 下降，本轮 highVarianceWarning=false。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 较历史旧版 099c1c9 下降。',
+          'Current run spreadRatio=5.0% down from legacy build 099c1c9, current run highVarianceWarning=false.',
+          '历史旧版 highVarianceWarning=false，spreadRatio=5.0% 仅限历史旧版。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，历史旧版 p95SpreadRatio=12.0%。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（较历史旧版 099c1c9 下降）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（本轮实测）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，较历史旧版 099c1c9 下降（此前基线为 1.725ms）。',
+          // [R2 / P2] honest English comparative disclosures (than / optional "the") MUST PASS
+          'Current run spreadRatio=5.0% lower than legacy build 099c1c9, current run highVarianceWarning=false.',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% lower than legacy build 099c1c9.',
+          'Current run spreadRatio=5.0% down from the legacy build 099c1c9, current run highVarianceWarning=false.',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (down from the legacy build 099c1c9).',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (better than previous build).',
+          // [R3 / P1-1] honest current-run disclosures with trailing non-attribution historical commentary MUST PASS
+          'Current run spreadRatio=5.0%, legacy build was noisy, current run highVarianceWarning=false.',
+          '本轮 spreadRatio=5.0%，历史旧版波动偏高，本轮 highVarianceWarning=false。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，历史旧版存在长任务。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, previous build had compositor stutter.',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, passed gate (legacy build 099c1c9 had jitter).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，详见附注（此前基线为 1.725ms）。',
+          // [R3 / P1-2(4)] honest historical disclosure followed by separate non-tag current-run clause MUST PASS
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false，本轮已复测无异常。',
+          // [R4 / P1-3(1)] honest historical disclosure with trailing contrast clause MUST PASS
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false 仅限历史旧版而本轮已复测。',
+          'Legacy build spreadRatio=5.0%, highVarianceWarning=false from legacy build while current run retested.',
+          'Legacy build spreadRatio=5.0%, highVarianceWarning=false is from legacy build whereas current build is pending.',
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false 为历史旧版结果但本轮待验证。',
+          // [R4 / P1-1] honest historical metric paren controls MUST PASS
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（此前基线为 1.725ms）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（历史旧版 p95SpreadRatio=12.0%）。',
+          // [R5 / P1-1] honest colon-labeled parenthetical notes & metrics MUST PASS
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（此前基线：1.725ms）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，详见附注（此前基线：1.725ms）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（历史旧版：p95SpreadRatio=12.0%）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (previous baseline: 1.725ms).',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (legacy build: p95SpreadRatio=12.0%).',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, passed gate (legacy build: 099c1c9 had jitter).',
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false，详见附注（本轮：已复测无异常）。',
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false，详见附注（当前版本：待复测）。',
+          // [R5 / P1-2 & P1-3] honest nested colon-labeled paren and non-current bare phrases MUST PASS
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(此前基线：1.725ms) 本轮已复测）。',
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false，详见附注（this result）。',
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false，详见附注（this warning）。',
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false，详见附注（new data）。',
+          // [R6 / P1] long/wrapped/colon/comparative honest parentheticals with non-leading inner parens MUST PASS
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, passed gate (legacy build (099c1c9) had compositor stutter (p95=28.0ms) while current run stays clean across 1000 stress frames).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，详见附注（此前基线 (n=3) 实测 p50=1.725ms 且旧版存在偶发长任务与合成器抖动 (p95=28.0ms)，本轮经过渲染合批、热路径降分配与对象池复用优化后已连续三轮稳定通过全部 12 灰者全口径回归门禁）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, passed gate (previous baseline (n=3) had p50=1.725ms and compositor stutter (p95=28.0ms), whereas current build passes all 12-ashling regression gates cleanly).',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, passed gate (legacy build (099c1c9) had stutter (p95=28.0ms)\nwhile current run stays clean).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（此前基线 (n=3)：1.725ms，且旧版在 200 灰者压测场景下存在明显长任务与合成器抖动 (p95=28.0ms)，本轮合批与对象池优化后已彻底消除长任务并连续三轮稳定通过全部 12 灰者全口径回归门禁）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (legacy build (099c1c9) compared to current build had far worse compositor tail latency (p95=28.0ms) across 1000 stress frames).',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, passed gate (legacy build (099c1c9) had compositor stutter across all 200-entity stress runs without render batching or object pooling).',
+        ];
+        const falsePositives: string[] = [];
+        for (const para of validParas) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${para}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (!res.ok || res.errors.length > 0) {
+            falsePositives.push(`${para} => [${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          falsePositives,
+          '[R104-3] must preserve honest current-run and comparative disclosures',
+        ).toEqual([]);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R104-6] catches past-tense and aspectual unchanged QA harness claims (remained/kept/still/保持/维持/仍) while preserving negated and prescriptive phrases and O(n) scaling', () => {
+      const { tmpRoot, tmpScreensDir, baseDocWithLowSpread, opts } =
+        setupS2d2bDocFixture('ashtide-s2d2b-r104-6-');
+      try {
+        const badHarnessParas = [
+          '较 099c1c9 对比：qaHarnessTreeHash changed from 1111111 to 2222222, while the QA harness remained unchanged.',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，但测试框架保持一致。',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，但测试框架维持不变。',
+          '较 099c1c9 对比：qaHarnessTreeHash changed from 1111111 to 2222222, while the QA harness has remained unchanged.',
+          '较 099c1c9 对比：qaHarnessTreeHash changed from 1111111 to 2222222, while the QA harness was kept unchanged.',
+          '较 099c1c9 对比：qaHarnessTreeHash changed from 1111111 to 2222222, while the QA harness is still unchanged.',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，但测试框架仍保持完全一致。',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，但测试框架一直维持不变。',
+        ];
+        const missedHarness: string[] = [];
+        for (const para of badHarnessParas) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${para}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (res.ok || !res.errors.some((e) => e.includes('Contradictory methodology'))) {
+            missedHarness.push(`${para} => ok=${res.ok} errors=[${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          missedHarness,
+          '[R104-6] must reject past-tense and aspectual unchanged QA harness claims when harness differs',
+        ).toEqual([]);
+
+        // Negated & prescriptive disclosures MUST PASS
+        const validNegatedParas = [
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，测试框架未保持一致。',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，测试框架未维持相同。',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，测试框架并未保持不变。',
+          '较 099c1c9 对比：qaHarnessTreeHash changed from 1111111 to 2222222; the QA harness did not remain unchanged.',
+          '较 099c1c9 对比：qaHarnessTreeHash changed from 1111111 to 2222222; the QA harness was not kept unchanged.',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，须确保测试框架保持一致后复测。',
+        ];
+        const falsePositives: string[] = [];
+        for (const para of validNegatedParas) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${para}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (!res.ok || res.errors.length > 0) {
+            falsePositives.push(`${para} => [${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          falsePositives,
+          '[R104-6] must preserve negated and prescriptive QA harness phrases',
+        ).toEqual([]);
+
+        // O(n) scaling guard on adversarial aspectual harness payloads
+        const buildAspectPayload = (n: number): string =>
+          `${baseDocWithLowSpread}\n\nqaHarnessTreeHash!=1 ${'测试框架仍保持 '.repeat(n)}未一致 ${'QA harness has remained '.repeat(n)}changed.`;
+        const smallDoc = buildAspectPayload(400);
+        const largeDoc = buildAspectPayload(1600);
+        expect(validatePlaytestDocHonesty(smallDoc, tmpScreensDir, opts).ok).toBe(true);
+        const sRuns: number[] = [];
+        const lRuns: number[] = [];
+        for (let iter = 0; iter < 3; iter += 1) {
+          const t0 = performance.now();
+          expect(validatePlaytestDocHonesty(smallDoc, tmpScreensDir, opts).ok).toBe(true);
+          sRuns.push(performance.now() - t0);
+          const t1 = performance.now();
+          expect(validatePlaytestDocHonesty(largeDoc, tmpScreensDir, opts).ok).toBe(true);
+          lRuns.push(performance.now() - t1);
+        }
+        sRuns.sort((a, b) => a - b);
+        lRuns.sort((a, b) => a - b);
+        expect(lRuns[1]!).toBeLessThan(2_000);
+        expect(lRuns[1]! / Math.max(sRuns[1]!, 5)).toBeLessThan(12);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R101-4] rejects positive combatRafDtMs.count disparity and sub-50ms combatRafDtMs.p95/p99 compositor stutter divergence while allowing normal multi-run variance', () => {
+      const makeR101StressReport = (overrides?: {
+        readonly combatRafDtMs?: PercentileStats;
+        readonly rafDtMs?: PercentileStats;
+        readonly combatEffectiveFps?: number;
+        readonly combatWallDurationMs?: number;
+      }): PlaytestRunReport => {
+        const combatRaf: PercentileStats = overrides?.combatRafDtMs ?? {
+          count: 999,
+          min: 1.0,
+          avg: 1.8,
+          p50: 1.5,
+          p95: 2.5,
+          p99: 3.5,
+          max: 5.0,
+        };
+        const rafDt: PercentileStats = overrides?.rafDtMs ?? combatRaf;
+        const cfw: PercentileStats = {
+          count: 1000,
+          min: 1.0,
+          avg: 1.4,
+          p50: 1.4,
+          p95: 1.9,
+          p99: 2.3,
+          max: 2.8,
+        };
+        const safeAvg = Number.isFinite(combatRaf.avg) && combatRaf.avg > 0 ? combatRaf.avg : 1.8;
+        const combatFps = overrides?.combatEffectiveFps ?? roundMetric(1000 / safeAvg, 2);
+        const wallMs =
+          overrides?.combatWallDurationMs ??
+          Math.max(12_000, Math.ceil(1000 * Math.max(safeAvg, cfw.avg)) + 1_000);
+        return makeSampleRunReport({
+          mode: 'stress',
+          noHitstop: true,
+          environment: { screenshotsEnabled: false },
+          gameplay: {
+            outcome: 'stress_complete',
+            simTurretId: 'autocannon',
+            stressTargetCount: 200,
+            warmupFrames: 120,
+            measuredFrames: 1000,
+            combatFrames: 1000,
+            finalTick: 1120,
+            peakConcurrentByTide: { '1': 200 },
+          },
+          performance: {
+            wallDurationMs: wallMs,
+            combatWallDurationMs: wallMs,
+            warmupFrames: 120,
+            measuredFrames: 1000,
+            hitstopFrozenFrames: 0,
+            screenshotPauseMs: 0,
+            effectiveFps: roundMetric((1000 * 1000) / wallMs, 2),
+            combatEffectiveFps: combatFps,
+            rafDtMs: rafDt,
+            combatRafDtMs: combatRaf,
+            combatFrameWorkMs: cfw,
+            simActiveCombatFrameWorkMs: cfw,
+            combatLongTaskCount: 0,
+            combatMaxLongTaskMs: 0,
+            longTaskCount: 0,
+            maxLongTaskMs: 0,
+          },
+        });
+      };
+
+      const makeR101MultiTideNormalReport = (combatRafCount: number): PlaytestRunReport => {
+        // 25 tides * 4 frames = 100 frames -> maxCombatRafDrops = 3*25 = 75 -> allows count in [25..99] (up to 3.96x)
+        const nTides = 25;
+        const fPerTide = 4;
+        const frames = nTides * fPerTide;
+        const cfw: PercentileStats = {
+          count: frames,
+          min: 1.0,
+          avg: 1.5,
+          p50: 1.5,
+          p95: 2.0,
+          p99: 2.4,
+          max: 2.8,
+        };
+        const rafFull: PercentileStats = {
+          count: frames - 1,
+          min: 1.2,
+          avg: 2.0,
+          p50: 2.0,
+          p95: 2.8,
+          p99: 3.4,
+          max: 4.0,
+        };
+        const combatRaf: PercentileStats = {
+          count: combatRafCount,
+          min: 1.2,
+          avg: 2.0,
+          p50: 2.0,
+          p95: 2.8,
+          p99: 3.4,
+          max: 4.0,
+        };
+        const tideTimeline: Array<PlaytestRunReport['gameplay']['tideTimeline'][number]> = [];
+        const peakConcurrentByTide: Record<string, number> = {};
+        const perfByTide: Record<string, PlaytestRunReport['performance']['perfByTide'][string]> =
+          {};
+        const perTideStats: PercentileStats = {
+          count: fPerTide,
+          min: 1.0,
+          avg: 1.5,
+          p50: 1.5,
+          p95: 2.0,
+          p99: 2.4,
+          max: 2.8,
+        };
+        for (let t = 1; t <= nTides; t += 1) {
+          tideTimeline.push({
+            tide: t,
+            startTick: (t - 1) * fPerTide + 1,
+            endTick: t * fPerTide,
+            hpStart: 120,
+            hpEnd: 120,
+            hpLost: 0,
+            killsInTide: 4,
+            overheatsInTide: 0,
+            peakConcurrent: 10,
+            combatFrames: fPerTide,
+            redlineFrames: 0,
+            overheatedFrames: 0,
+            throttleTierFrames: [0, fPerTide, 0, 0],
+          });
+          peakConcurrentByTide[String(t)] = 10;
+          perfByTide[String(t)] = {
+            combatFrames: fPerTide,
+            simActiveCombatFrames: fPerTide,
+            peakConcurrent: 10,
+            frameWorkMs: perTideStats,
+            simActiveFrameWorkMs: perTideStats,
+          };
+        }
+        const wallMs = 12_000;
+        const gameplay: PlaytestRunReport['gameplay'] = {
+          outcome: 'victory',
+          turretId: 'ashrain',
+          simTurretId: 'ashrain',
+          policy: 'tactical',
+          selectedTurretConfirmed: 'ashrain',
+          unlockedCardCount: 16,
+          metaLoadStatus: 'ok',
+          seed: 20261129,
+          requestedSeed: 20261129,
+          startTide: null,
+          requestedStartTide: null,
+          stressTargetCount: null,
+          finalHp: 120,
+          maxHp: 120,
+          finalTide: nTides,
+          finalTick: frames,
+          renderedFrames: frames,
+          warmupFrames: 0,
+          measuredFrames: frames,
+          combatFrames: frames,
+          kills: nTides * 4,
+          overheatCount: 0,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [0, frames, 0, 0],
+          throttleDownCount: 0,
+          throttleUpCount: 0,
+          observedThrottleChanges: 0,
+          upgradesPickedCount: 0,
+          upgradesPicked: [],
+          appliedUpgrades: [],
+          preAppliedUpgrades: [],
+          bossEncountered: false,
+          bossDisplayName: null,
+          bossEncounters: [],
+          tideTimeline,
+          peakConcurrentByTide,
+          damageOverlapsPeak: 0,
+          consoleErrorCount: 0,
+          seenAshlingKinds: { crawler: nTides * 4 },
+          offeredCardIds: {},
+          unrecognizedAshlingKinds: [],
+          unrecognizedOfferedCardIds: [],
+          lastRunAshEarned: 0,
+          deathContext: null,
+        };
+        const report = makeSampleRunReport({
+          mode: 'normal',
+          policy: 'tactical',
+          noHitstop: false,
+          environment: { screenshotsEnabled: false },
+          gameplay,
+          performance: {
+            wallDurationMs: wallMs,
+            combatWallDurationMs: wallMs,
+            warmupFrames: 0,
+            measuredFrames: frames,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            screenshotPauseMs: 0,
+            effectiveFps: roundMetric((frames * 1000) / wallMs, 2),
+            combatEffectiveFps: 500,
+            rafDtMs: rafFull,
+            combatRafDtMs: combatRaf,
+            combatFrameWorkMs: cfw,
+            simActiveCombatFrameWorkMs: cfw,
+            perfByTide,
+            combatLongTaskCount: 0,
+            combatMaxLongTaskMs: 0,
+            longTaskCount: 0,
+            maxLongTaskMs: 0,
+          },
+        });
+        return {
+          ...report,
+          difficultyGate: evaluateDifficultyGate(gameplay, 'normal'),
+        };
+      };
+
+      // 1. Positive control: normal 10% combatRafDtMs.count variance (99 vs 90 = 1.1x) MUST pass
+      const normCount99 = makeR101MultiTideNormalReport(99);
+      const normCount90 = makeR101MultiTideNormalReport(90);
+      expect(validateRunProvenance(normCount99, 'normCount99')).toEqual([]);
+      expect(validateRunProvenance(normCount90, 'normCount90')).toEqual([]);
+      const normCountOk = evaluateComparableMultiRunSpread([normCount99, normCount90]);
+      expect(normCountOk.issues).toEqual([]);
+      expect(normCountOk.comparable).toBe(true);
+
+      // 2. Positive combatRafDtMs.count disparity: 99 vs 25 (3.96x > 1.5x) — BOTH provenance-clean — MUST fail
+      const normCount25 = makeR101MultiTideNormalReport(25);
+      expect(validateRunProvenance(normCount25, 'normCount25')).toEqual([]);
+      const countDisparityRes = evaluateComparableMultiRunSpread([normCount99, normCount25]);
+      expect(countDisparityRes.comparable).toBe(false);
+      expect(
+        countDisparityRes.issues.some((e) =>
+          e.includes('performance.combatRafDtMs.count divergence'),
+        ),
+        `[R101-4] expected combatRafDtMs.count divergence issue, got: [${countDisparityRes.issues.join(' | ')}]`,
+      ).toBe(true);
+
+      // 3. Direct 1000 vs 240 (4.17x) disparity ALSO emits combatRafDtMs.count divergence issue
+      const count1000 = makeR101StressReport({
+        combatRafDtMs: { count: 999, min: 1.0, avg: 1.8, p50: 1.5, p95: 2.5, p99: 3.5, max: 5.0 },
+      });
+      const count240 = makeR101StressReport({
+        combatRafDtMs: { count: 240, min: 1.0, avg: 1.8, p50: 1.5, p95: 2.5, p99: 3.5, max: 5.0 },
+      });
+      const count4xRes = evaluateComparableMultiRunSpread([count1000, count240]);
+      expect(count4xRes.comparable).toBe(false);
+      expect(
+        count4xRes.issues.some((e) => e.includes('performance.combatRafDtMs.count divergence')),
+      ).toBe(true);
+
+      // 4. Positive control: normal fast-mode p95/p99 jitter (2.5/3.5ms vs 3.5/5.2ms) MUST pass
+      const smoothRun = makeR101StressReport({
+        combatRafDtMs: { count: 999, min: 1.0, avg: 1.8, p50: 1.5, p95: 2.5, p99: 3.5, max: 5.0 },
+      });
+      const mildJitterRun = makeR101StressReport({
+        combatRafDtMs: { count: 999, min: 1.0, avg: 1.95, p50: 1.55, p95: 3.5, p99: 5.2, max: 8.0 },
+      });
+      expect(validateRunProvenance(smoothRun, 'smoothRun')).toEqual([]);
+      expect(validateRunProvenance(mildJitterRun, 'mildJitterRun')).toEqual([]);
+      const mildJitterRes = evaluateComparableMultiRunSpread([smoothRun, mildJitterRun]);
+      expect(mildJitterRes.issues).toEqual([]);
+      expect(mildJitterRes.comparable).toBe(true);
+
+      // 5. Sub-50ms compositor stutter on p95 & p99 (0 long tasks, identical p50=1.5ms, compatible FPS):
+      //    smooth (p95=2.5ms, p99=3.5ms) vs stutter (p95=28.0ms, p99=44.0ms, max=48.0ms) MUST fail BOTH p95 & p99!
+      const sub50StutterRun = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 1.0,
+          avg: 2.2,
+          p50: 1.5,
+          p95: 28.0,
+          p99: 44.0,
+          max: 48.0,
+        },
+      });
+      expect(validateRunProvenance(sub50StutterRun, 'sub50StutterRun')).toEqual([]);
+      const stutterRes = evaluateComparableMultiRunSpread([smoothRun, sub50StutterRun]);
+      expect(stutterRes.comparable).toBe(false);
+      expect(
+        stutterRes.issues.some((e) => e.includes('performance.combatRafDtMs.p95 divergence')),
+        `[R101-4] expected combatRafDtMs.p95 divergence issue, got: [${stutterRes.issues.join(' | ')}]`,
+      ).toBe(true);
+      expect(
+        stutterRes.issues.some((e) => e.includes('performance.combatRafDtMs.p99 divergence')),
+        `[R101-4] expected combatRafDtMs.p99 divergence issue, got: [${stutterRes.issues.join(' | ')}]`,
+      ).toBe(true);
+
+      // 6. Pure p99 sub-50ms compositor stutter (p95=3.5ms clean, p99=32.0ms stutter, 0 long tasks) MUST fail p99!
+      const pureP99StutterRun = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 1.0,
+          avg: 2.0,
+          p50: 1.5,
+          p95: 3.5,
+          p99: 32.0,
+          max: 45.0,
+        },
+      });
+      expect(validateRunProvenance(pureP99StutterRun, 'pureP99StutterRun')).toEqual([]);
+      const p99OnlyRes = evaluateComparableMultiRunSpread([smoothRun, pureP99StutterRun]);
+      expect(p99OnlyRes.comparable).toBe(false);
+      expect(
+        p99OnlyRes.issues.some((e) => e.includes('performance.combatRafDtMs.p99 divergence')),
+      ).toBe(true);
+
+      // 7. 60Hz vsync positive control vs severe sub-50ms stall (p95=17->42.5ms, p99=18->48ms, 0 long tasks)
+      const vsyncSmooth = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 16.0,
+          avg: 16.7,
+          p50: 16.67,
+          p95: 17.0,
+          p99: 18.0,
+          max: 20.0,
+        },
+      });
+      const vsyncMild = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 16.0,
+          avg: 17.2,
+          p50: 16.67,
+          p95: 22.0,
+          p99: 30.0,
+          max: 33.3,
+        },
+      });
+      const vsyncSevereStall = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 16.0,
+          avg: 18.5,
+          p50: 16.67,
+          p95: 42.5,
+          p99: 48.0,
+          max: 49.5,
+        },
+      });
+      expect(validateRunProvenance(vsyncSmooth, 'vsyncSmooth')).toEqual([]);
+      expect(validateRunProvenance(vsyncMild, 'vsyncMild')).toEqual([]);
+      expect(validateRunProvenance(vsyncSevereStall, 'vsyncSevereStall')).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([vsyncSmooth, vsyncMild]).comparable).toBe(true);
+      const vsyncStallRes = evaluateComparableMultiRunSpread([vsyncSmooth, vsyncSevereStall]);
+      expect(vsyncStallRes.comparable).toBe(false);
+      expect(
+        vsyncStallRes.issues.some((e) => e.includes('performance.combatRafDtMs.p95 divergence')),
+      ).toBe(true);
+      expect(
+        vsyncStallRes.issues.some((e) => e.includes('performance.combatRafDtMs.p99 divergence')),
+      ).toBe(true);
+
+      // 8. Non-finite / non-positive combatRafDtMs p95/p99 MUST fail closed
+      const badNanP95Run = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 1.0,
+          avg: 1.8,
+          p50: 1.5,
+          p95: Number.NaN,
+          p99: 3.5,
+          max: 5.0,
+        },
+      });
+      const badZeroP99Run = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 1.0,
+          avg: 1.8,
+          p50: 1.5,
+          p95: 2.5,
+          p99: 0,
+          max: 5.0,
+        },
+      });
+      expect(evaluateComparableMultiRunSpread([smoothRun, badNanP95Run]).comparable).toBe(false);
+      expect(evaluateComparableMultiRunSpread([smoothRun, badZeroP99Run]).comparable).toBe(false);
+    });
+  });
 });
 
 function makeValidSyntheticPng(totalBytes = 12_000): Uint8Array {

@@ -679,6 +679,117 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function hasAnyDifficultyGateTide1To10Entry(timeline: readonly unknown[]): boolean {
+  for (let i = 0; i < timeline.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(timeline, i)) {
+      continue;
+    }
+    const entry: unknown = timeline[i];
+    if (!isStrictPlainRecord(entry)) {
+      continue;
+    }
+    const rawTide = readOwnRecordProp(entry, 'tide');
+    if (
+      typeof rawTide === 'number' &&
+      Number.isSafeInteger(rawTide) &&
+      rawTide >= 1 &&
+      rawTide <= 10
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isMissingTimelineDifficultyGateFailClosed(
+  report: Record<string, unknown>,
+  alarms: readonly unknown[],
+): boolean {
+  if (readOwnRecordProp(report, 'mode') !== 'normal') {
+    return false;
+  }
+  const ownGameplay = readOwnRecordProp(report, 'gameplay');
+  if (!isPlainRecord(ownGameplay)) {
+    return false;
+  }
+  if (readOwnRecordProp(ownGameplay, 'policy') !== 'dumb') {
+    return false;
+  }
+  const isJumpStart = (value: unknown): boolean =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 2 && value <= 20;
+  if (
+    isJumpStart(readOwnRecordProp(ownGameplay, 'startTide')) ||
+    isJumpStart(readOwnRecordProp(ownGameplay, 'requestedStartTide'))
+  ) {
+    return false;
+  }
+  const ownWarmupFrames = readOwnRecordProp(ownGameplay, 'warmupFrames');
+  if (ownWarmupFrames !== 0) {
+    return false;
+  }
+  const ownFinalTide = readOwnRecordProp(ownGameplay, 'finalTide');
+  if (
+    typeof ownFinalTide !== 'number' ||
+    !Number.isSafeInteger(ownFinalTide) ||
+    ownFinalTide < 10
+  ) {
+    return false;
+  }
+  const ownOutcome = readOwnRecordProp(ownGameplay, 'outcome');
+  if (ownOutcome !== 'victory' && ownOutcome !== 'defeat' && ownOutcome !== 'timeout') {
+    return false;
+  }
+  const ownTimeline = readOwnRecordProp(ownGameplay, 'tideTimeline');
+  if (!Array.isArray(ownTimeline) || hasAnyDifficultyGateTide1To10Entry(ownTimeline)) {
+    return false;
+  }
+  const clearedTide10 =
+    ownFinalTide > 10 || (ownFinalTide === 10 && ownOutcome === 'victory');
+  const expectedAlarmCode = clearedTide10
+    ? 'dumb_no_damage_past_t10'
+    : 'dumb_zero_damage_t1_t9';
+  const expectedCodes: string[] = [expectedAlarmCode];
+  if (ownFinalTide >= 16 && ownOutcome !== 'victory') {
+    expectedCodes.push('dumb_cleared_t15');
+  }
+  if (ownOutcome === 'victory') {
+    expectedCodes.push('dumb_cleared_t20');
+  }
+  if (alarms.length !== expectedCodes.length) {
+    return false;
+  }
+  for (let i = 0; i < expectedCodes.length; i += 1) {
+    if (!Object.prototype.hasOwnProperty.call(alarms, i)) {
+      return false;
+    }
+    const alarm: unknown = alarms[i];
+    if (!isStrictPlainRecord(alarm)) {
+      return false;
+    }
+    const code = readOwnRecordProp(alarm, 'code');
+    const notify = readOwnRecordProp(alarm, 'notify');
+    const msg = readOwnRecordProp(alarm, 'message');
+    if (
+      code !== expectedCodes[i] ||
+      notify !== '@tide-sys' ||
+      typeof msg !== 'string' ||
+      msg.trim().length === 0 ||
+      msg !== msg.trim()
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function safeScalarString(value: unknown): string {
   if (value === null) {
     return 'null';
@@ -847,11 +958,17 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
         : safeScalarString(hpLostT10);
     if (rawDiffAlarms.length > 0) {
       diffGateLines = [];
+      const allowMissingTimelineNullHp =
+        hpLostT10 === null &&
+        isMissingTimelineDifficultyGateFailClosed(
+          report as unknown as Record<string, unknown>,
+          rawDiffAlarms,
+        );
       if (evaluated !== true || passed !== false) {
         diffGateLines.push(
           `  difficultyGate: <invalid> (inconsistent: alarms=${rawDiffAlarms.length} with evaluated=${safeScalarString(evaluated)}, passed=${safeScalarString(passed)})`,
         );
-      } else if (!(hasOwnHpLostT10 && isValidHpLostNum)) {
+      } else if (!(hasOwnHpLostT10 && (isValidHpLostNum || allowMissingTimelineNullHp))) {
         diffGateLines.push(
           `  difficultyGate: <invalid> (inconsistent: evaluated=true with invalid hpLostThroughTide10=${hpLostLabel})`,
         );
@@ -1182,10 +1299,15 @@ interface OwnFlagRead {
 interface MetricSpreadInspection {
   readonly validSamples: boolean;
   readonly ratioExceeded: boolean;
+  readonly reportedRatioExceeded: boolean;
+  readonly derivedRatioExceeded: boolean;
   readonly hasNonPositive: boolean;
   readonly hasInvalidRatio: boolean;
+  readonly hasMissingRatio: boolean;
+  readonly hasRatioMismatch: boolean;
   readonly hasInvalidSample: boolean;
   readonly ratio: unknown;
+  readonly derivedRatio: number | null;
   readonly hasOwnMin: boolean;
   readonly min: unknown;
   readonly hasOwnMedian: boolean;
@@ -1375,14 +1497,19 @@ function inspectMetricSpread(
   entry: Record<string, unknown> | null,
   metricThreshold: number,
 ): MetricSpreadInspection {
-  if (!hasValidSpreadSamples(entry)) {
+  if (entry === null) {
     return {
       validSamples: false,
       ratioExceeded: false,
+      reportedRatioExceeded: false,
+      derivedRatioExceeded: false,
       hasNonPositive: false,
       hasInvalidRatio: false,
+      hasMissingRatio: false,
+      hasRatioMismatch: false,
       hasInvalidSample: false,
       ratio: undefined,
+      derivedRatio: null,
       hasOwnMin: false,
       min: undefined,
       hasOwnMedian: false,
@@ -1399,9 +1526,6 @@ function inspectMetricSpread(
   const median = hasOwnMedian ? entry['median'] : undefined;
   const hasOwnMax = Object.prototype.hasOwnProperty.call(entry, 'max');
   const max = hasOwnMax ? entry['max'] : undefined;
-  const ratioExceeded =
-    typeof ratio === 'number' &&
-    (ratio === Number.POSITIVE_INFINITY || (Number.isFinite(ratio) && ratio > metricThreshold));
   const hasNonPositive =
     (hasOwnMin && isNonPositiveMetricSample(min)) ||
     (hasOwnMedian && isNonPositiveMetricSample(median)) ||
@@ -1418,19 +1542,104 @@ function inspectMetricSpread(
     (finiteMin !== null && finiteMedian !== null && finiteMedian < finiteMin) ||
     (finiteMedian !== null && finiteMax !== null && finiteMedian > finiteMax);
   const hasInvalidSample = hasInvalidSampleValue || hasInvertedBounds;
-  const hasInvalidRatio =
+  const hasMalformedOwnRatio =
     hasOwnRatio &&
     (typeof ratio !== 'number' ||
       Number.isNaN(ratio) ||
       ratio === Number.NEGATIVE_INFINITY ||
       (Number.isFinite(ratio) && ratio < 0));
+
+  if (!hasValidSpreadSamples(entry)) {
+    return {
+      validSamples: false,
+      ratioExceeded: false,
+      reportedRatioExceeded: false,
+      derivedRatioExceeded: false,
+      hasNonPositive: false,
+      hasInvalidRatio: hasMalformedOwnRatio,
+      hasMissingRatio: false,
+      hasRatioMismatch: false,
+      hasInvalidSample,
+      ratio,
+      derivedRatio: null,
+      hasOwnMin,
+      min,
+      hasOwnMedian,
+      median,
+      hasOwnMax,
+      max,
+    };
+  }
+
+  const hasAllValidPositiveOrderedBounds =
+    finiteMin !== null &&
+    finiteMedian !== null &&
+    finiteMax !== null &&
+    !hasNonPositive &&
+    !hasInvalidSample;
+
+  let derivedRatio: number | null = null;
+  let minAllowedRatio = 0;
+  let maxAllowedRatio = Number.POSITIVE_INFINITY;
+  let maxPossibleRaw = Number.POSITIVE_INFINITY;
+  if (hasAllValidPositiveOrderedBounds) {
+    const diff = finiteMax - finiteMin;
+    const rawDerived = Number.isFinite(diff)
+      ? diff / finiteMedian
+      : finiteMax / finiteMedian - finiteMin / finiteMedian;
+    derivedRatio = Number.isFinite(rawDerived) ? rawDerived : Number.POSITIVE_INFINITY;
+    const sampleHalfUlp = finiteMedian >= 0.001 ? 0.0005 : 0;
+    const denomMax = Number.isFinite(finiteMedian + sampleHalfUlp)
+      ? finiteMedian + sampleHalfUlp
+      : finiteMedian;
+    const minPossibleRaw = Math.max(0, diff - 2 * sampleHalfUlp) / denomMax;
+    const maxDiff = diff + Math.min(finiteMin, sampleHalfUlp) + sampleHalfUlp;
+    const minDenom = finiteMedian - sampleHalfUlp;
+    maxPossibleRaw =
+      minDenom > 0 && Number.isFinite(maxDiff) ? maxDiff / minDenom : Number.POSITIVE_INFINITY;
+    const RATIO_HALF_ULP = 0.00005;
+    const eps = Math.max(1e-11, (Number.isFinite(derivedRatio) ? derivedRatio : 0) * 1e-12);
+    minAllowedRatio = Math.max(0, minPossibleRaw - RATIO_HALF_ULP - eps);
+    maxAllowedRatio = Number.isFinite(maxPossibleRaw)
+      ? maxPossibleRaw + RATIO_HALF_ULP + eps
+      : Number.POSITIVE_INFINITY;
+  }
+
+  const hasMissingRatio = !hasOwnRatio && hasAllValidPositiveOrderedBounds;
+  const hasRatioMismatch =
+    hasAllValidPositiveOrderedBounds &&
+    hasOwnRatio &&
+    typeof ratio === 'number' &&
+    !hasMalformedOwnRatio &&
+    derivedRatio !== null &&
+    (Number.isFinite(ratio)
+      ? ratio < minAllowedRatio || ratio > maxAllowedRatio
+      : ratio === Number.POSITIVE_INFINITY && Number.isFinite(maxPossibleRaw));
+  const hasInvalidRatio = hasMalformedOwnRatio || hasMissingRatio || hasRatioMismatch;
+
+  const reportedRatioExceeded =
+    typeof ratio === 'number' &&
+    (ratio === Number.POSITIVE_INFINITY || (Number.isFinite(ratio) && ratio > metricThreshold));
+  const derivedRatioExceeded =
+    derivedRatio !== null &&
+    (derivedRatio === Number.POSITIVE_INFINITY ||
+      (Number.isFinite(derivedRatio) &&
+        derivedRatio > metricThreshold &&
+        (hasInvalidRatio || minAllowedRatio > metricThreshold)));
+  const ratioExceeded = reportedRatioExceeded || derivedRatioExceeded;
+
   return {
     validSamples: true,
     ratioExceeded,
+    reportedRatioExceeded,
+    derivedRatioExceeded,
     hasNonPositive,
     hasInvalidRatio,
+    hasMissingRatio,
+    hasRatioMismatch,
     hasInvalidSample,
     ratio,
+    derivedRatio,
     hasOwnMin,
     min,
     hasOwnMedian,
@@ -1438,6 +1647,30 @@ function inspectMetricSpread(
     hasOwnMax,
     max,
   };
+}
+
+function formatFlaggedInvalidRatio(name: string, inspection: MetricSpreadInspection): string {
+  if (inspection.hasMissingRatio) {
+    return `${name}(spreadRatio=<missing>, derived=${formatSpreadRatioPct(inspection.derivedRatio)})`;
+  }
+  if (inspection.hasRatioMismatch) {
+    return `${name}(spreadRatio=${formatSpreadRatioPct(inspection.ratio)} != derived ${formatSpreadRatioPct(inspection.derivedRatio)})`;
+  }
+  return `${name}(spreadRatio=<invalid> (got ${safeScalarString(inspection.ratio)}))`;
+}
+
+function formatUnflaggedInvalidRatio(
+  name: string,
+  inspection: MetricSpreadInspection,
+  flagSuffix: string,
+): string {
+  if (inspection.hasMissingRatio) {
+    return `${name}(spreadRatio=<missing>, derived=${formatSpreadRatioPct(inspection.derivedRatio)}${flagSuffix})`;
+  }
+  if (inspection.hasRatioMismatch) {
+    return `${name}(spreadRatio=${formatSpreadRatioPct(inspection.ratio)} != derived ${formatSpreadRatioPct(inspection.derivedRatio)}${flagSuffix})`;
+  }
+  return `${name}(spreadRatio=<invalid> (got ${safeScalarString(inspection.ratio)})${flagSuffix})`;
 }
 
 function resolveAggregateHighVarianceLabel(
@@ -1499,13 +1732,18 @@ export function formatComparableHighVarianceWarning(
     options,
   );
   const { thresholds } = resolved;
-  const metrics: readonly (readonly [string, Record<string, unknown> | null, number])[] = [
-    ['p50', spread, thresholds.p50],
-    ['p95', tailP95, thresholds.p95],
-    ['p99', tailP99, thresholds.p99],
-    ['simActive.p50', simActiveSpread, thresholds.p50],
-    ['simActive.p95', simTailP95, thresholds.p95],
-    ['simActive.p99', simTailP99, thresholds.p99],
+  const metrics: readonly (readonly [
+    string,
+    Record<string, unknown> | null,
+    number,
+    'p50' | 'tail',
+  ])[] = [
+    ['p50', spread, thresholds.p50, 'p50'],
+    ['p95', tailP95, thresholds.p95, 'tail'],
+    ['p99', tailP99, thresholds.p99, 'tail'],
+    ['simActive.p50', simActiveSpread, thresholds.p50, 'p50'],
+    ['simActive.p95', simTailP95, thresholds.p95, 'tail'],
+    ['simActive.p99', simTailP99, thresholds.p99, 'tail'],
   ];
 
   const topP50Flag = readOwnFlagProp(result, 'p50HighVarianceWarning');
@@ -1539,8 +1777,17 @@ export function formatComparableHighVarianceWarning(
   }
 
   let anyMetricWarning = false;
+  let hasP50Section = false;
+  let hasTailSection = false;
+  const markMetricSection = (group: 'p50' | 'tail'): void => {
+    if (group === 'p50') {
+      hasP50Section = true;
+    } else {
+      hasTailSection = true;
+    }
+  };
   for (let i = 0; i < metrics.length; i += 1) {
-    const [name, entry, metricThreshold] = metrics[i]!;
+    const [name, entry, metricThreshold, group] = metrics[i]!;
     if (entry === null) {
       continue;
     }
@@ -1553,45 +1800,71 @@ export function formatComparableHighVarianceWarning(
     const inspection = inspectMetricSpread(entry, metricThreshold);
     if (inspection.validSamples && inspection.hasInvalidSample) {
       invalidSampleParts.push(formatInvalidSampleMetric(name, inspection));
+      markMetricSection(group);
     }
     if (metricFlag.value === true) {
       anyMetricWarning = true;
       if (!inspection.validSamples) {
+        if (inspection.hasInvalidSample) {
+          invalidSampleParts.push(formatInvalidSampleMetric(name, inspection));
+        }
+        if (inspection.hasInvalidRatio) {
+          invalidRatioParts.push(formatFlaggedInvalidRatio(name, inspection));
+        }
+        flaggedOnlyParts.push(
+          `${name}(count=${safeScalarString(readOwnRecordProp(entry, 'count'))}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`,
+        );
+        markMetricSection(group);
         continue;
       }
-      if (inspection.ratioExceeded) {
+      if (inspection.hasNonPositive) {
+        nonPositiveParts.push(
+          `${name}(${formatNonPositiveBounds(inspection)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`,
+        );
+        markMetricSection(group);
+      }
+      if (inspection.reportedRatioExceeded) {
         const { ratioText, thresholdText } = formatExceededRatioAndThreshold(
           inspection.ratio as number,
           metricThreshold,
         );
         ratioExceededParts.push(`${name}=${ratioText} (> ${thresholdText})`);
-      } else {
-        if (inspection.hasNonPositive) {
-          nonPositiveParts.push(
-            `${name}(${formatNonPositiveBounds(inspection)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`,
-          );
+        markMetricSection(group);
+        if (inspection.hasRatioMismatch) {
+          invalidRatioParts.push(formatFlaggedInvalidRatio(name, inspection));
         }
+      } else if (inspection.derivedRatioExceeded) {
+        const { ratioText, thresholdText } = formatExceededRatioAndThreshold(
+          inspection.derivedRatio as number,
+          metricThreshold,
+        );
+        ratioExceededParts.push(`${name}(derived=${ratioText} > ${thresholdText})`);
+        markMetricSection(group);
         if (inspection.hasInvalidRatio) {
-          invalidRatioParts.push(
-            `${name}(spreadRatio=<invalid> (got ${safeScalarString(inspection.ratio)}))`,
-          );
+          invalidRatioParts.push(formatFlaggedInvalidRatio(name, inspection));
+        }
+      } else {
+        if (inspection.hasInvalidRatio) {
+          invalidRatioParts.push(formatFlaggedInvalidRatio(name, inspection));
+          markMetricSection(group);
         }
         if (
           !inspection.hasNonPositive &&
-          !inspection.hasInvalidRatio &&
           !inspection.hasInvalidSample &&
-          typeof inspection.ratio === 'number' &&
-          Number.isFinite(inspection.ratio) &&
-          inspection.ratio > 0
+          ((typeof inspection.ratio === 'number' &&
+            Number.isFinite(inspection.ratio) &&
+            inspection.ratio >= 0) ||
+            (inspection.ratio === undefined && !inspection.hasInvalidRatio))
         ) {
           flaggedOnlyParts.push(`${name}(spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`);
+          markMetricSection(group);
         }
       }
     } else if (inspection.validSamples) {
       const flagSuffix = metricFlag.present
         ? `, highVarianceWarning=${typeof metricFlag.value === 'boolean' ? String(metricFlag.value) : '<invalid>'}`
         : '';
-      if (inspection.ratioExceeded) {
+      if (inspection.reportedRatioExceeded) {
         const { ratioText, thresholdText } = formatExceededRatioAndThreshold(
           inspection.ratio as number,
           metricThreshold,
@@ -1599,17 +1872,38 @@ export function formatComparableHighVarianceWarning(
         unflaggedMismatchParts.push(
           `${name}(spreadRatio=${ratioText} > ${thresholdText}${flagSuffix})`,
         );
-      } else {
-        if (inspection.hasNonPositive) {
-          unflaggedMismatchParts.push(
-            `${name}(${formatNonPositiveBounds(inspection)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)}${flagSuffix})`,
-          );
+        markMetricSection(group);
+        if (inspection.hasRatioMismatch) {
+          unflaggedMismatchParts.push(formatUnflaggedInvalidRatio(name, inspection, flagSuffix));
         }
-        if (inspection.hasInvalidRatio) {
-          unflaggedMismatchParts.push(
-            `${name}(spreadRatio=<invalid> (got ${safeScalarString(inspection.ratio)})${flagSuffix})`,
-          );
-        }
+      } else if (inspection.derivedRatioExceeded) {
+        const { ratioText: derivedText, thresholdText } = formatExceededRatioAndThreshold(
+          inspection.derivedRatio as number,
+          metricThreshold,
+        );
+        const ratioReason = inspection.hasMissingRatio
+          ? 'spreadRatio=<missing>'
+          : inspection.hasRatioMismatch
+            ? `spreadRatio=${formatSpreadRatioPct(inspection.ratio)} != derived`
+            : `spreadRatio=<invalid> (got ${safeScalarString(inspection.ratio)})`;
+        unflaggedMismatchParts.push(
+          `${name}(derived=${derivedText} > ${thresholdText}, ${ratioReason}${flagSuffix})`,
+        );
+        markMetricSection(group);
+      }
+      if (inspection.hasNonPositive) {
+        unflaggedMismatchParts.push(
+          `${name}(${formatNonPositiveBounds(inspection)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)}${flagSuffix})`,
+        );
+        markMetricSection(group);
+      }
+      if (
+        !inspection.reportedRatioExceeded &&
+        !inspection.derivedRatioExceeded &&
+        inspection.hasInvalidRatio
+      ) {
+        unflaggedMismatchParts.push(formatUnflaggedInvalidRatio(name, inspection, flagSuffix));
+        markMetricSection(group);
       }
     }
   }
@@ -1624,6 +1918,23 @@ export function formatComparableHighVarianceWarning(
     invalidFlagParts.length === 0
   ) {
     return null;
+  }
+
+  const hasAnySectionBeforeTopFallback =
+    ratioExceededParts.length > 0 ||
+    nonPositiveParts.length > 0 ||
+    invalidSampleParts.length > 0 ||
+    invalidRatioParts.length > 0 ||
+    flaggedOnlyParts.length > 0 ||
+    unflaggedMismatchParts.length > 0 ||
+    invalidFlagParts.length > 0;
+  if (hasAnySectionBeforeTopFallback) {
+    if (topP50Warning && !hasP50Section) {
+      flaggedOnlyParts.push('p50HighVarianceWarning=true');
+    }
+    if (topTailWarning && !hasTailSection) {
+      flaggedOnlyParts.push('tailHighVarianceWarning=true');
+    }
   }
 
   const sections: string[] = [];
@@ -1649,6 +1960,32 @@ export function formatComparableHighVarianceWarning(
     sections.push(`invalid flag(s): ${invalidFlagParts.join(', ')}`);
   }
   if (sections.length > 0) {
+    const onlyFlaggedOnly =
+      sections.length === 1 &&
+      flaggedOnlyParts.length > 0 &&
+      ratioExceededParts.length === 0 &&
+      nonPositiveParts.length === 0 &&
+      invalidSampleParts.length === 0 &&
+      invalidRatioParts.length === 0 &&
+      unflaggedMismatchParts.length === 0 &&
+      invalidFlagParts.length === 0;
+    if (onlyFlaggedOnly) {
+      const activeFlags: string[] = [];
+      if (topP50Warning) {
+        activeFlags.push('p50HighVarianceWarning=true');
+      }
+      if (spread !== null && readOwnRecordProp(spread, 'highVarianceWarning') === true) {
+        activeFlags.push('highVarianceWarning=true');
+      }
+      if (topTailWarning) {
+        activeFlags.push('tailHighVarianceWarning=true');
+      }
+      if (activeFlags.length === 0) {
+        activeFlags.push('metricHighVarianceWarning=true');
+      }
+      const thresholdSummary = formatComparableSpreadThresholdSummary(thresholds);
+      return `[MultiRunSpread] HIGH VARIANCE WARNING: flagged metric(s): ${flaggedOnlyParts.join(', ')} (${activeFlags.join(', ')}; thresholds=${thresholdSummary}) — cross-build attribution requires interleaved A/B re-test.`;
+    }
     return `[MultiRunSpread] HIGH VARIANCE WARNING: ${sections.join('; ')} — cross-build attribution requires interleaved A/B re-test.`;
   }
 
@@ -1730,6 +2067,7 @@ export function formatComparableMultiRunSpreadSummary(
       m.validSamples &&
       (m.hasNonPositive ||
         m.ratio === Number.POSITIVE_INFINITY ||
+        m.derivedRatio === Number.POSITIVE_INFINITY ||
         (hasKnownThresholds && m.ratioExceeded)),
   );
   const tailMetricHighVar = tailInspections.some(
@@ -1737,6 +2075,7 @@ export function formatComparableMultiRunSpreadSummary(
       m.validSamples &&
       (m.hasNonPositive ||
         m.ratio === Number.POSITIVE_INFINITY ||
+        m.derivedRatio === Number.POSITIVE_INFINITY ||
         (hasKnownThresholds && m.ratioExceeded)),
   );
   const p50MetricInvalid = p50Inspections.some(
@@ -1797,7 +2136,11 @@ export function formatComparableMultiRunSpreadSummary(
   const isNonDefaultThresholds = isNonDefaultComparableSpreadThresholds(thresholds);
   const thresholdSummary = formatComparableSpreadThresholdSummary(thresholds);
   let thresholdsNote = '';
-  if (resolved.ownThresholdsInvalid) {
+  if (resolved.ownThresholdsInvalid && resolved.callerOverrideInvalid) {
+    thresholdsNote = isNonDefaultThresholds
+      ? ` thresholds=${thresholdSummary} (storedThresholds=<invalid>, override=<invalid>)`
+      : ' thresholds=<invalid:fallback-defaults> (override=<invalid>)';
+  } else if (resolved.ownThresholdsInvalid) {
     thresholdsNote = isNonDefaultThresholds
       ? ` thresholds=${thresholdSummary} (storedThresholds=<invalid>)`
       : ' thresholds=<invalid:fallback-defaults>';
