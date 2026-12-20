@@ -1305,6 +1305,9 @@ describe('vite.config.ts build hardening & determinism', () => {
     ).toBe(expectSlimTarget('tools/release/phaser-slim-unsupported.cjs'));
     expect(
       await invokeResolve('D:/repo/node_modules/phaser/src/core/Game.js', undefined),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-game.cjs'));
+    expect(
+      await invokeResolve('D:/repo/node_modules/phaser/src/geom/rectangle/Contains.js', undefined),
     ).toBeNull();
     // Rollup/Rolldown virtual `\0` helper IDs MUST never be intercepted
     expect(
@@ -17260,7 +17263,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       .filter(([, count]) => count > 1)
       .map(([canonical, count]) => `${canonical} (${count}x)`);
     expect(duplicateModuleIds, 'expected zero duplicate normalized moduleIds in phaser-engine').toEqual([]);
-    expect(normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/core/Game.js'))).toBe(true);
+    expect(normalizedModuleIds.some((id) => id.endsWith('/tools/release/phaser-slim-game.cjs'))).toBe(true);
+    expect(normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/core/Game.js'))).toBe(false);
     expect(
       normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/geom/rectangle/Contains.js')),
     ).toBe(true);
@@ -17644,8 +17648,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('Input.Pointer');
       expect(allDepsBody).toContain('// tools/release/phaser-slim-unsupported.cjs');
       // [Audit R84 P1 #4 & R93 P2-2] Exact Rolldown source-header checks in dev optimizeDeps prove individual files
-      // (including Round-4A/4B/4C/4D/4E/4F/4G/4H pruned modules) are excluded while core/Game.js & rectangle/Contains.js stay
-      expect(allDepsBody).toContain('// node_modules/phaser/src/core/Game.js');
+      // (including Round-4A/4B/4C/4D/4E/4F/4G/4H & W205 slim Game) are intercepted while rectangle/Contains.js stays
+      expect(allDepsBody).toContain('// tools/release/phaser-slim-game.cjs');
+      expect(allDepsBody).not.toContain('// node_modules/phaser/src/core/Game.js');
       expect(allDepsBody).toContain('// node_modules/phaser/src/geom/rectangle/Contains.js');
       // Verify each slim CJS module header appears at most once across dev optimizeDeps chunks (no Windows path duplication)
       const devSlimHeaders = [...allDepsBody.matchAll(/^\/\/ (tools\/release\/phaser-slim-[^.\r\n]+\.cjs)$/gm)].map(
@@ -19028,6 +19033,52 @@ describe('R150-3 & R169-B slim WebGLRenderer/AnimationManager/TextureManager tea
       expect(r.isBooted).toBe(true);
       expect(r._booting).toBe(false);
       (r.destroy as () => void)();
+    }
+  });
+
+  it('[R221-2 P1] WebGLRenderer.init() rolls back game.context, canvas context listeners, GPU tempTextures, and pipelines when a mid-init step throws', () => {
+    const deps = loadCommonDeps();
+
+    // Case 1: PipelineManager constructor throws after setContextHandlers, game.context = gl, and createTemporaryTextures(8)
+    {
+      const pmBoom = new Error('pipeline-manager-init-boom');
+      const SlimRenderer = loadSlimWebGLRenderer(deps, function ThrowingPM() {
+        throw pmBoom;
+      } as unknown as new (r: unknown) => Record<string, unknown>);
+      const glT = createTrackingGl();
+      const env = makeRendererGame(deps, glT.gl, 8);
+
+      expect(() => new SlimRenderer(env.game)).toThrow(pmBoom);
+      expect(env.game.context).toBeNull();
+      expect(env.canvasListeners.get('webglcontextlost')?.length ?? 0).toBe(0);
+      expect(env.canvasListeners.get('webglcontextrestored')?.length ?? 0).toBe(0);
+      expect(glT.created).toHaveLength(8);
+      expect(glT.liveTextures.size).toBe(0);
+    }
+
+    // Case 2: game.textures.once throws after PipelineManager was created -> pipelines.destroy() also runs during rollback
+    {
+      let pmDestroyed = 0;
+      const SlimRenderer = loadSlimWebGLRenderer(deps, function TrackingPM(this: Record<string, unknown>) {
+        this.flush = () => undefined;
+        this.destroy = () => {
+          pmDestroyed += 1;
+        };
+      } as unknown as new (r: unknown) => Record<string, unknown>);
+      const glT = createTrackingGl();
+      const env = makeRendererGame(deps, glT.gl, 4);
+      const texOnceBoom = new Error('textures-once-init-boom');
+      env.textures.once = () => {
+        throw texOnceBoom;
+      };
+
+      expect(() => new SlimRenderer(env.game)).toThrow(texOnceBoom);
+      expect(pmDestroyed).toBe(1);
+      expect(env.game.context).toBeNull();
+      expect(env.canvasListeners.get('webglcontextlost')?.length ?? 0).toBe(0);
+      expect(env.canvasListeners.get('webglcontextrestored')?.length ?? 0).toBe(0);
+      expect(glT.created).toHaveLength(4);
+      expect(glT.liveTextures.size).toBe(0);
     }
   });
 });
@@ -21593,6 +21644,22 @@ describe('R175-4 & R175-6 slim CanvasTexture/CanvasRenderer/List teardown fixes'
       expect(() => (env.textures.emit as (e: string) => void)('ready')).not.toThrow();
       expect(env.getFillRectCalls()).toBe(0);
       expect(cr.isBooted).toBe(false);
+    }
+
+    // (4) [R221-2 P1] Mid-init throw in CanvasRenderer.init() (null game.textures or throwing textures.once) rolls back GameEvents.BOOT listener
+    {
+      const envNullTex = makeCanvasGame();
+      (envNullTex.game as Record<string, unknown>).textures = null;
+      expect(() => new SlimCanvasRenderer(envNullTex.game)).toThrow(/once/i);
+      expect((envNullTex.events.listenerCount as (e: string) => number)('boot')).toBe(0);
+
+      const envThrowOnce = makeCanvasGame();
+      const onceBoom = new Error('canvas-textures-once-boom');
+      (envThrowOnce.textures as Record<string, unknown>).once = () => {
+        throw onceBoom;
+      };
+      expect(() => new SlimCanvasRenderer(envThrowOnce.game)).toThrow(onceBoom);
+      expect((envThrowOnce.events.listenerCount as (e: string) => number)('boot')).toBe(0);
     }
   });
 

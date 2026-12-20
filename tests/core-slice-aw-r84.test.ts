@@ -1030,6 +1030,7 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
     expect(r3Aegis.scorchBurnTicksLeft).toBe(179);
 
     // 3B: Existing-burn merge on contagion target NEVER creates Frankenstein (kilnEff.burnDps, highShred)
+    // [R164-1] Match duration (180t) so high-shred burn genuinely exceeds #27 in total remaining effective damage.
     const mergeState = createCombatState(840306, 'ridgebreaker');
     expect(applyUpgradeCard(mergeState, 'tide-kiln-draft-bellows', FULL_CARD_POOL)).toBe(true);
     expect(applyUpgradeCard(mergeState, 'ballistics-slag-contagion', FULL_CARD_POOL)).toBe(true);
@@ -1052,7 +1053,7 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
       maxShield: slagAegis.shield,
       shieldDamageReduction: aegisDr,
       armor: 0,
-      scorchBurnTicksLeft: 100,
+      scorchBurnTicksLeft: 180,
       scorchBurnDps: highShredZoneDps,
       scorchBurnArmorShred: highShred,
     });
@@ -1078,6 +1079,7 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
       pierce: 4,
       knockback: 0,
     };
+    const kilnHitTicks = Math.round(kilnEff.burnDurationSec * TICK_RATE);
     const shieldedHitTarget = injectAsher(hitState, {
       kind: slagAegis.id,
       x: TURRET_X,
@@ -1088,7 +1090,7 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
       maxShield: slagAegis.shield,
       shieldDamageReduction: aegisDr,
       armor: 0,
-      scorchBurnTicksLeft: 100,
+      scorchBurnTicksLeft: kilnHitTicks,
       scorchBurnDps: highShredZoneDps,
       scorchBurnArmorShred: highShred,
     });
@@ -1100,7 +1102,7 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
       shield: 0,
       maxShield: 0,
       armor: 0,
-      scorchBurnTicksLeft: 100,
+      scorchBurnTicksLeft: kilnHitTicks,
       scorchBurnDps: highShredZoneDps,
       scorchBurnArmorShred: highShred,
     });

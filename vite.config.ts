@@ -378,6 +378,78 @@ export const PHASER_SLIM_TEXTURE_CROP = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-texture-crop.cjs',
 );
+export const PHASER_SLIM_GAME = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-game.cjs',
+);
+export const PHASER_SLIM_CREATE_RENDERER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-create-renderer.cjs',
+);
+export const PHASER_SLIM_MEASURE_TEXT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-measure-text.cjs',
+);
+export const PHASER_SLIM_ALPHA = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-alpha.cjs',
+);
+export const PHASER_SLIM_ORIGIN = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-origin.cjs',
+);
+export const PHASER_SLIM_TINT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-tint.cjs',
+);
+export const PHASER_SLIM_DEPTH = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-depth.cjs',
+);
+export const PHASER_SLIM_GET_TEXT_SIZE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-text-size.cjs',
+);
+export const PHASER_SLIM_WEBGL_BUFFER_WRAPPER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-webgl-buffer-wrapper.cjs',
+);
+export const PHASER_SLIM_WEBGL_UNIFORM_LOCATION_WRAPPER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-webgl-uniform-location-wrapper.cjs',
+);
+export const PHASER_SLIM_WEBGL_ATTRIB_LOCATION_WRAPPER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-webgl-attrib-location-wrapper.cjs',
+);
+export const PHASER_SLIM_MOBILE_PIPELINE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-mobile-pipeline.cjs',
+);
+export const PHASER_SLIM_SIZE_COMPONENT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-size-component.cjs',
+);
+export const PHASER_SLIM_COMPUTED_SIZE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-computed-size.cjs',
+);
+export const PHASER_SLIM_CROP = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-crop.cjs',
+);
+export const PHASER_SLIM_FLIP = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-flip.cjs',
+);
+export const PHASER_SLIM_ALPHA_SINGLE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-alpha-single.cjs',
+);
+export const PHASER_SLIM_BLEND_MODE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-blend-mode.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -693,6 +765,30 @@ export function createPhaserSlimInternalsPlugin(
     'tools/release/phaser-slim-pipeline-component.cjs',
   );
   const slimTextureCrop = resolveSlimTarget('tools/release/phaser-slim-texture-crop.cjs');
+  const slimGame = resolveSlimTarget('tools/release/phaser-slim-game.cjs');
+  const slimCreateRenderer = resolveSlimTarget('tools/release/phaser-slim-create-renderer.cjs');
+  const slimMeasureText = resolveSlimTarget('tools/release/phaser-slim-measure-text.cjs');
+  const slimAlpha = resolveSlimTarget('tools/release/phaser-slim-alpha.cjs');
+  const slimOrigin = resolveSlimTarget('tools/release/phaser-slim-origin.cjs');
+  const slimTint = resolveSlimTarget('tools/release/phaser-slim-tint.cjs');
+  const slimDepth = resolveSlimTarget('tools/release/phaser-slim-depth.cjs');
+  const slimGetTextSize = resolveSlimTarget('tools/release/phaser-slim-get-text-size.cjs');
+  const slimWebGLBufferWrapper = resolveSlimTarget(
+    'tools/release/phaser-slim-webgl-buffer-wrapper.cjs',
+  );
+  const slimWebGLUniformLocationWrapper = resolveSlimTarget(
+    'tools/release/phaser-slim-webgl-uniform-location-wrapper.cjs',
+  );
+  const slimWebGLAttribLocationWrapper = resolveSlimTarget(
+    'tools/release/phaser-slim-webgl-attrib-location-wrapper.cjs',
+  );
+  const slimMobilePipeline = resolveSlimTarget('tools/release/phaser-slim-mobile-pipeline.cjs');
+  const slimSizeComponent = resolveSlimTarget('tools/release/phaser-slim-size-component.cjs');
+  const slimComputedSize = resolveSlimTarget('tools/release/phaser-slim-computed-size.cjs');
+  const slimCrop = resolveSlimTarget('tools/release/phaser-slim-crop.cjs');
+  const slimFlip = resolveSlimTarget('tools/release/phaser-slim-flip.cjs');
+  const slimAlphaSingle = resolveSlimTarget('tools/release/phaser-slim-alpha-single.cjs');
+  const slimBlendMode = resolveSlimTarget('tools/release/phaser-slim-blend-mode.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -789,6 +885,24 @@ export function createPhaserSlimInternalsPlugin(
     ['gameobjects/GameObjectFactory.js', slimGameObjectFactory],
     ['gameobjects/components/Pipeline.js', slimPipelineComponent],
     ['gameobjects/components/TextureCrop.js', slimTextureCrop],
+    ['core/Game.js', slimGame],
+    ['core/CreateRenderer.js', slimCreateRenderer],
+    ['gameobjects/text/MeasureText.js', slimMeasureText],
+    ['gameobjects/components/Alpha.js', slimAlpha],
+    ['gameobjects/components/Origin.js', slimOrigin],
+    ['gameobjects/components/Tint.js', slimTint],
+    ['gameobjects/components/Depth.js', slimDepth],
+    ['gameobjects/text/GetTextSize.js', slimGetTextSize],
+    ['renderer/webgl/wrappers/WebGLBufferWrapper.js', slimWebGLBufferWrapper],
+    ['renderer/webgl/wrappers/WebGLUniformLocationWrapper.js', slimWebGLUniformLocationWrapper],
+    ['renderer/webgl/wrappers/WebGLAttribLocationWrapper.js', slimWebGLAttribLocationWrapper],
+    ['renderer/webgl/pipelines/MobilePipeline.js', slimMobilePipeline],
+    ['gameobjects/components/Size.js', slimSizeComponent],
+    ['gameobjects/components/ComputedSize.js', slimComputedSize],
+    ['gameobjects/components/Crop.js', slimCrop],
+    ['gameobjects/components/Flip.js', slimFlip],
+    ['gameobjects/components/AlphaSingle.js', slimAlphaSingle],
+    ['gameobjects/components/BlendMode.js', slimBlendMode],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),

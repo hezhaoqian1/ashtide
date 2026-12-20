@@ -3760,7 +3760,7 @@ export function shouldTriggerOverheatExpansion(
  * Returns true when #22 chassis-redline-governor is actively locking cooling inside its Redline
  * band (`heatRatio >= redlineMinRatio - 1e-9`), matching `engine.ts` (`applyMutualFragilityKillHeatRefund`).
  */
-function isRedlineGovernorCoolingLocked(state: SimState, preHeat?: number): boolean {
+export function isRedlineGovernorCoolingLocked(state: SimState, preHeat?: number): boolean {
   const em = state.expansionMods;
   if (em === undefined || em.hasRedlineGovernor !== true) {
     return false;
@@ -3787,6 +3787,72 @@ function isRedlineGovernorCoolingLocked(state: SimState, preHeat?: number): bool
     1,
   );
   return heatRatio >= redlineMinRatio - 1e-9;
+}
+
+/**
+ * Returns true when #26 chassis-cryo-inversion-core blocks a heat refund:
+ * either turret heat (or preHeat) is already inside/below Cryo Redline (`<= redlineMaxRatio`),
+ * or subtracting `refundAmount` would pull heat from above Cryo Redline back down into it.
+ * Matches `engine.ts` (`applyMutualFragilityKillHeatRefund` [R85-4]).
+ */
+export function isCryoInversionCoolingBlocked(
+  state: SimState,
+  refundAmount: number,
+  preHeat?: number,
+): boolean {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasCryoInversion !== true) {
+    return false;
+  }
+  const turret = state.turret;
+  const maxHeat = sanitizeFinite(
+    turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  if (!(maxHeat > 0)) {
+    return false;
+  }
+  const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+  const checkHeat =
+    preHeat !== undefined && Number.isFinite(preHeat)
+      ? Math.min(curHeat, Math.max(0, preHeat))
+      : curHeat;
+  const heatRatio = clamp(checkHeat / maxHeat, 0, 1);
+  const cryoMinRatio = clamp(sanitizeFinite(turret.redlineMinRatio, 0.1, 0, 1), 0, 1);
+  const cryoMaxRatio = clamp(
+    sanitizeFinite(turret.redlineMaxRatio, 0.35, cryoMinRatio, 1),
+    cryoMinRatio,
+    1,
+  );
+  if (heatRatio <= cryoMaxRatio + 1e-9) {
+    return true;
+  }
+  const cryoHeatFloor = maxHeat * cryoMaxRatio;
+  const safeRefund = sanitizeFinite(refundAmount, 0, 0, 1_000_000);
+  if (cryoHeatFloor > 0 && safeRefund > 0) {
+    const postHeat = curHeat - safeRefund;
+    if (postHeat <= cryoHeatFloor + 1e-9 || round4(postHeat) <= cryoHeatFloor + 1e-9) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Unified expansion cooling-refund guard covering both #22 Redline Governor cooling lock
+ * and #26 Cryo Inversion Redline cooling block/floor.
+ */
+export function isExpansionCoolingRefundBlocked(
+  state: SimState,
+  refundAmount: number,
+  preHeat?: number,
+): boolean {
+  return (
+    isRedlineGovernorCoolingLocked(state, preHeat) ||
+    isCryoInversionCoolingBlocked(state, refundAmount, preHeat)
+  );
 }
 
 /**
@@ -6882,7 +6948,7 @@ export function onMainHitAsherExpansion(
   ) {
     const paidHeatShare = sanitizeFinite(sourceProjectile.shotHeatPerProjectile, 0, 0, 1_000_000);
     sourceProjectile.shotHeatPerProjectile = undefined;
-    if (!state.turret.overheated && !isRedlineGovernorCoolingLocked(state, preHitHeat)) {
+    if (!state.turret.overheated) {
       const refundRatio = clamp(
         sanitizeFinite(
           em.chokeBoreFirstPierceHeatRefundRatio,
@@ -6896,7 +6962,11 @@ export function onMainHitAsherExpansion(
       if (paidHeatShare > 0 && refundRatio > 0) {
         const refund = paidHeatShare * refundRatio;
         const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
-        if (refund > 0 && curHeat > 0) {
+        if (
+          refund > 0 &&
+          curHeat > 0 &&
+          !isExpansionCoolingRefundBlocked(state, refund, preHitHeat)
+        ) {
           state.turret.heat = Math.max(0, round4(curHeat - refund));
           const maxHeat = sanitizeFinite(
             state.turret.spec.maxHeat,
@@ -10513,9 +10583,12 @@ function mergeCoupledScorchBurnOnTarget(
   incomingShred: number,
   incomingTicks: number,
 ): void {
-  if (!(incomingDps > 0) || !(incomingTicks > 0)) {
+  const safeInDps = sanitizeFinite(incomingDps, 0, 0, 1_000_000);
+  const safeInTicks = sanitizeContagionTicks(incomingTicks);
+  if (!(safeInDps > 0) || !(safeInTicks > 0)) {
     return;
   }
+  const safeInShred = clamp(sanitizeFinite(incomingShred, 0.35, 0, 1), 0, 1);
   const curTicks = sanitizeContagionTicks(target.scorchBurnTicksLeft);
   const curDps =
     curTicks > 0 && Number.isFinite(target.scorchBurnDps) && target.scorchBurnDps! > 0
@@ -10524,38 +10597,41 @@ function mergeCoupledScorchBurnOnTarget(
   const curShred =
     curTicks > 0 ? clamp(sanitizeFinite(target.scorchBurnArmorShred, 0.35, 0, 1), 0, 1) : 0;
   if (curTicks <= 0 || !(curDps > 0)) {
-    target.scorchBurnDps = incomingDps;
-    target.scorchBurnArmorShred = incomingShred;
-    target.scorchBurnTicksLeft = incomingTicks;
+    target.scorchBurnDps = safeInDps;
+    target.scorchBurnArmorShred = safeInShred;
+    target.scorchBurnTicksLeft = safeInTicks;
     if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
     return;
   }
   if (
-    Math.abs(incomingDps - curDps) <= DOT_EFF_EPS &&
-    Math.abs(incomingShred - curShred) <= DOT_EFF_EPS
+    Math.abs(safeInDps - curDps) <= DOT_EFF_EPS &&
+    Math.abs(safeInShred - curShred) <= DOT_EFF_EPS
   ) {
-    target.scorchBurnTicksLeft = Math.max(curTicks, incomingTicks);
+    target.scorchBurnTicksLeft = Math.max(curTicks, safeInTicks);
     if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
     return;
   }
+  const effIn = computeDotEffectiveDpsOnAsher(state, target, safeInDps, safeInShred);
+  const effCur = computeDotEffectiveDpsOnAsher(state, target, curDps, curShred);
+  const inTotal = effIn * safeInTicks;
+  const curTotal = effCur * curTicks;
   if (
-    compareCoupledDotSourcesOnAsher(
-      state,
-      target,
-      incomingDps,
-      incomingShred,
-      incomingTicks,
-      curDps,
-      curShred,
-      curTicks,
-    ) >= 0 &&
-    (incomingTicks >= curTicks ||
-      computeDotEffectiveDpsOnAsher(state, target, incomingDps, incomingShred) * incomingTicks >=
-        computeDotEffectiveDpsOnAsher(state, target, curDps, curShred) * curTicks - DOT_EFF_EPS)
+    inTotal > curTotal + DOT_EFF_EPS ||
+    (Math.abs(inTotal - curTotal) <= DOT_EFF_EPS &&
+      compareCoupledDotSourcesOnAsher(
+        state,
+        target,
+        safeInDps,
+        safeInShred,
+        safeInTicks,
+        curDps,
+        curShred,
+        curTicks,
+      ) >= 0)
   ) {
-    target.scorchBurnDps = incomingDps;
-    target.scorchBurnArmorShred = incomingShred;
-    target.scorchBurnTicksLeft = incomingTicks;
+    target.scorchBurnDps = safeInDps;
+    target.scorchBurnArmorShred = safeInShred;
+    target.scorchBurnTicksLeft = safeInTicks;
     if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
   }
 }
@@ -11755,7 +11831,7 @@ function handleStormPylonSurgeOnKill(
   if (
     heatVent > 0 &&
     !state.turret.overheated &&
-    !isRedlineGovernorCoolingLocked(state, preKillHeat)
+    !isExpansionCoolingRefundBlocked(state, heatVent, preKillHeat)
   ) {
     const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
     if (curHeat > 0) {

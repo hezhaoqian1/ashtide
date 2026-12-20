@@ -12,6 +12,7 @@ import {
   EXPANSION_CARD_BY_ID,
   getAnyKnownCardDef,
 } from '../../src/data/cardsExpansion.ts';
+import { TIDEBRINGER_BY_ID } from '../../src/data/tidebringers.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
 import { TURRET_BY_ID } from '../../src/data/turrets.ts';
 import type { TurretId } from '../../src/data/types.ts';
@@ -153,6 +154,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const turretBaseCoolRate: Record<string, number> = {};
   const turretBaseArmorShred: Record<string, number> = {};
   const turretBasePierceArmorShredRamp: Record<string, number> = {};
+  const turretBaseRange: Record<string, number> = {};
   for (let i = 0; i < turretIdsSorted.length; i += 1) {
     const tid = turretIdsSorted[i] as TurretId | undefined;
     if (!tid) {
@@ -167,6 +169,20 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     turretBaseCoolRate[tid] = turret.stats.coolPerSec;
     turretBaseArmorShred[tid] = turret.stats.armorShred;
     turretBasePierceArmorShredRamp[tid] = turret.stats.pierceArmorShredRamp;
+    turretBaseRange[tid] = turret.stats.range;
+  }
+  const tidebringerIdsSorted = Object.keys(TIDEBRINGER_BY_ID).sort();
+  const tidebringerPhaseHpThresholdRatios: Record<string, readonly number[]> = {};
+  for (let i = 0; i < tidebringerIdsSorted.length; i += 1) {
+    const tbId = tidebringerIdsSorted[i] as keyof typeof TIDEBRINGER_BY_ID | undefined;
+    if (!tbId) {
+      continue;
+    }
+    const def = TIDEBRINGER_BY_ID[tbId];
+    if (!def || !Array.isArray(def.phases)) {
+      continue;
+    }
+    tidebringerPhaseHpThresholdRatios[tbId] = def.phases.map((p) => p.hpThresholdRatio);
   }
   const scorchWakeAffix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
   const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
@@ -404,6 +420,20 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
           terminalExec.maxStartingPierceLeft >= 0
           ? Math.min(10, Math.trunc(terminalExec.maxStartingPierceLeft)) || 0
           : 10
+        : 2,
+    terminalKillPierceRefund:
+      terminalExec?.kind === 'terminal_pierce_execution' &&
+      typeof terminalExec.killPierceRefund === 'number' &&
+      Number.isFinite(terminalExec.killPierceRefund) &&
+      terminalExec.killPierceRefund >= 1
+        ? Math.min(100, Math.trunc(terminalExec.killPierceRefund))
+        : 2,
+    terminalMaxRefundsPerProjectile:
+      terminalExec?.kind === 'terminal_pierce_execution' &&
+      typeof terminalExec.maxRefundsPerProjectile === 'number' &&
+      Number.isFinite(terminalExec.maxRefundsPerProjectile) &&
+      terminalExec.maxRefundsPerProjectile >= 0
+        ? Math.min(100, Math.trunc(terminalExec.maxRefundsPerProjectile)) || 0
         : 2,
     emergencyBulkheadPostTriggerCoolMult:
       bulkhead?.kind === 'emergency_bulkhead_last_stand'
@@ -664,6 +694,8 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     turretBaseCoolRate,
     turretBaseArmorShred,
     turretBasePierceArmorShredRamp,
+    turretBaseRange,
+    tidebringerPhaseHpThresholdRatios,
     cardConflicts: buildCardConflictMap(fullCardCatalog),
     cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };
@@ -860,7 +892,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let rendererType = 'unknown';
   let webglVendor = null;
   let webglRenderer = null;
-  let rendererResolvedFromDisplayCanvas = false;
+  let mountedCanvasRef = null;
   const canvasContextMap = new WeakMap();
   let fallbackRendererInfo = null;
   function getRendererTypeRank(rendererKind) {
@@ -987,31 +1019,49 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   }
 
   function resolveMountedRendererInfo() {
-    const displayCanvas =
-      document.querySelector('#app canvas') || document.querySelector('canvas');
-    if (displayCanvas) {
-      const info = canvasContextMap.get(displayCanvas);
-      if (info) {
-        if (rendererResolvedFromDisplayCanvas) {
+    // [R110-3] Bind cached mounted display provenance strictly to the live '#app canvas' element
+    // reference so an early non-#app probe canvas or a destroyed/recreated '#app canvas' fallback
+    // (e.g. WebGL -> Canvas2D) never hijacks the currently mounted '#app canvas'.
+    const appCanvas = document.querySelector('#app canvas');
+    if (appCanvas) {
+      const appInfo = canvasContextMap.get(appCanvas);
+      if (appInfo) {
+        if (mountedCanvasRef === appCanvas) {
           const merged = mergeRendererInfo(
             { type: rendererType, vendor: webglVendor, renderer: webglRenderer },
-            info,
+            appInfo,
           );
           rendererType = merged.type;
           webglVendor = merged.vendor;
           webglRenderer = merged.renderer;
         } else {
-          rendererType = info.type;
-          webglVendor = info.vendor;
-          webglRenderer = info.renderer;
-          rendererResolvedFromDisplayCanvas = true;
+          mountedCanvasRef = appCanvas;
+          rendererType = appInfo.type;
+          webglVendor = appInfo.vendor;
+          webglRenderer = appInfo.renderer;
         }
         return;
       }
-    }
-    if (rendererResolvedFromDisplayCanvas) {
+      if (mountedCanvasRef !== appCanvas) {
+        mountedCanvasRef = null;
+      }
+    } else if (mountedCanvasRef !== null) {
       return;
     }
+
+    // No '#app canvas' with a tracked context yet: inspect a generic DOM '<canvas>' or
+    // fallbackRendererInfo WITHOUT locking mountedCanvasRef, so a later '#app canvas' wins.
+    const genericCanvas = document.querySelector('canvas');
+    if (genericCanvas) {
+      const genericInfo = canvasContextMap.get(genericCanvas);
+      if (genericInfo) {
+        rendererType = genericInfo.type;
+        webglVendor = genericInfo.vendor;
+        webglRenderer = genericInfo.renderer;
+        return;
+      }
+    }
+
     // [R107-2c] While not resolved from a mounted display canvas, allow rank-aware upgrade or
     // same-rank vendor/renderer backfill so an early frame-0 'canvas2d' latch never blocks WebGL.
     if (fallbackRendererInfo !== null) {
@@ -1289,6 +1339,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     return Math.round(v * 10000) / 10000;
   }
 
+  // [R112-2 Case E] Preserve strictly positive HP ratio in (0, 1] when rawRatio > 0 underflows round4 -> 0
+  function roundPositiveHpRatio(rawRatio) {
+    if (!Number.isFinite(rawRatio)) return 0;
+    const clamped = Math.max(0, Math.min(1, rawRatio));
+    if (clamped <= 0) return 0;
+    return Math.max(0.0001, round4(clamped));
+  }
+
   function overlapsScreenshotPause(startTime, durationMs) {
     const dur = Math.max(0, durationMs);
     const endTime = startTime + dur;
@@ -1499,8 +1557,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   }
 
   function normalizeThrottleTierOrNull(raw) {
-    return typeof raw === 'number' && Number.isFinite(raw)
-      ? Math.max(0, Math.min(3, Math.trunc(raw)))
+    return typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 3
+      ? raw === 0
+        ? 0
+        : raw
       : null;
   }
 
@@ -2437,9 +2497,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           bossAsher.maxHp > 0 &&
           typeof bossAsher.hp === 'number' &&
           Number.isFinite(bossAsher.hp)
-        ? round4(Math.max(0, Math.min(1, bossAsher.hp / bossAsher.maxHp)))
+        ? roundPositiveHpRatio(bossAsher.hp / bossAsher.maxHp)
         : sourceT.boss && sourceT.boss.barVisible && Number.isFinite(sourceT.boss.hpRatio)
-          ? round4(Math.max(0, Math.min(1, sourceT.boss.hpRatio)))
+          ? roundPositiveHpRatio(sourceT.boss.hpRatio)
           : null;
 
     const resolvedDeathBossName = !bossAlive
@@ -2486,11 +2546,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       bossDisplayName: resolvedDeathBossName,
       bossFormIndex: !bossAlive
         ? 0
-        : bossAsher && Number.isFinite(bossAsher.formIndex)
-          ? Math.max(0, Math.trunc(bossAsher.formIndex))
-          : sourceT.boss && Number.isFinite(sourceT.boss.formIndex)
-            ? Math.max(0, Math.trunc(sourceT.boss.formIndex))
-            : 0,
+        : bossAsher && Number.isFinite(bossAsher.formIndex) && Math.trunc(bossAsher.formIndex) >= 1
+          ? Math.trunc(bossAsher.formIndex)
+          : sourceT.boss && Number.isFinite(sourceT.boss.formIndex) && Math.trunc(sourceT.boss.formIndex) >= 1
+            ? Math.trunc(sourceT.boss.formIndex)
+            : defeatEnc && Number.isFinite(defeatEnc.maxFormSeen) && Math.trunc(defeatEnc.maxFormSeen) >= 1
+              ? Math.trunc(defeatEnc.maxFormSeen)
+              : 1,
       bossHpRatio,
     };
   }
@@ -2661,9 +2723,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         const useDefeatFrame = hasMeasuredDefeatAshers || lastPreDefeatTelemetry === null;
         const ctxSource = useDefeatFrame ? t : lastPreDefeatTelemetry;
         deathContext = buildDeathContext(ctxSource, t.tick, t.tide, true, useDefeatFrame);
-        // [R109-1] Defeat-entry frames are excluded from isActiveMeasuredFrame, so a same-tick
-        // Boss hit or form transition captured in deathContext would otherwise violate
-        // validateBossAndDeathContextIntegrity against a frozen bossEncounterMap entry.
+        // [R109-1 / R112-2] Defeat-entry frames are excluded from isActiveMeasuredFrame, so a same-tick
+        // Boss hit, form transition, or simultaneous Boss kill + escort breach captured in deathContext
+        // would otherwise violate validateBossAndDeathContextIntegrity against a frozen bossEncounterMap entry.
         if (deathContext !== null && deathContext.bossAlive === true) {
           bossEncountered = true;
           const dcBossName =
@@ -2694,7 +2756,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
             typeof deathContext.bossHpRatio === 'number' &&
             Number.isFinite(deathContext.bossHpRatio)
           ) {
-            const clampedHp = round4(Math.max(0, Math.min(1, deathContext.bossHpRatio)));
+            const clampedHp = roundPositiveHpRatio(deathContext.bossHpRatio);
             if (clampedHp < enc.minHpRatio) {
               enc.minHpRatio = clampedHp;
             }
@@ -2710,6 +2772,20 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
             bossDisplayName = enc.displayName;
           } else if (bossDisplayName === null) {
             bossDisplayName = enc.displayName;
+          }
+        } else if (deathContext !== null && deathContext.bossAlive === false && useDefeatFrame) {
+          // [R112-2 Case D] On defeat, AshtideScene runs bossPresentation.reset() & resetBossDeathFxState(true),
+          // clearing barVisible/deathFxActive even when the Boss died on the same tick an escort breached.
+          // Only when useDefeatFrame is true and t.ashers has no live Boss, close out the tide encounter.
+          const hasLiveBossInDefeatFrame =
+            Array.isArray(t.ashers) && t.ashers.some((a) => Boolean(a && a.isBoss && a.hp > 0));
+          if (!hasLiveBossInDefeatFrame) {
+            const enc = bossEncounterMap.get(t.tide);
+            if (enc && !enc.defeated) {
+              enc.defeated = true;
+              enc.defeatedTick = t.tick;
+              enc.minHpRatio = 0;
+            }
           }
         }
       }
@@ -2793,9 +2869,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
             overheatedFrames += 1;
             tl.overheatedFrames += 1;
           }
-          const tierIdx = Math.max(0, Math.min(3, Math.trunc(t.turret.throttleTier || 0)));
-          throttleTierFrames[tierIdx] += 1;
-          tl.throttleTierFrames[tierIdx] += 1;
+          const tierIdx = normalizeThrottleTierOrNull(t.turret.throttleTier);
+          if (tierIdx !== null) {
+            throttleTierFrames[tierIdx] += 1;
+            tl.throttleTierFrames[tierIdx] += 1;
+          }
         }
       }
 
@@ -2865,7 +2943,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         }
         if (hasBossAsher) {
           if (liveBossAsher.maxHp > 0) {
-            const ratio = round4(Math.max(0, Math.min(1, liveBossAsher.hp / liveBossAsher.maxHp)));
+            const ratio = roundPositiveHpRatio(liveBossAsher.hp / liveBossAsher.maxHp);
             if (ratio < enc.minHpRatio) {
               enc.minHpRatio = ratio;
             }
@@ -2875,7 +2953,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           }
         } else if (t.boss && t.boss.barVisible) {
           if (Number.isFinite(t.boss.hpRatio)) {
-            const ratio = round4(Math.max(0, Math.min(1, t.boss.hpRatio)));
+            const ratio = roundPositiveHpRatio(t.boss.hpRatio);
             if (ratio < enc.minHpRatio) {
               enc.minHpRatio = ratio;
             }

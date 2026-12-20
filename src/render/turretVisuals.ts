@@ -451,6 +451,15 @@ const BURN_RIM_STEADY = 0xff8e4a;
 const BURN_RIM_FLASH = 0xffae5e;
 const BURN_FLECK_STEADY = 0xf4a644;
 const BURN_FLECK_FLASH = 0xffac5e;
+// [M5-33] Fresh-impact incandescent thermal cooling endpoints (first 30% of crater life, lifeRatio in (0.70, 1.0]).
+// Channel-wise monotonic (STEADY <= FRESH_STEADY <= FRESH_FLASH & FLASH <= FRESH_FLASH), zero 0xffffff blowout,
+// 0 float & 0 8-bit Flash inversions across 101 steps on #181c23..#464b56, and 100% bit-exact at lifeRatio <= 0.70.
+const BURN_FRESH_LIFE_START = 0.7;
+const BURN_FRESH_LIFE_SPAN = 0.3;
+const BURN_RIM_FRESH_STEADY = 0xffba64;
+const BURN_RIM_FRESH_FLASH = 0xffda8c;
+const BURN_FLECK_FRESH_STEADY = 0xfec86a;
+const BURN_FLECK_FRESH_FLASH = 0xffe492;
 
 function buildUnitCircleTable(segs: number): Float32Array {
   const count = Math.max(3, Math.trunc(segs));
@@ -1740,10 +1749,33 @@ function fillBurnZoneVisualTone(
     effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ)
       : 0;
+  const freshT =
+    lifeRatio > BURN_FRESH_LIFE_START
+      ? clamp01((lifeRatio - BURN_FRESH_LIFE_START) / BURN_FRESH_LIFE_SPAN)
+      : 0;
 
-  out.rimColor = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FLASH, effFlash);
-  out.rimAlpha = clamp((0.86 + (0.06 + 0.04 * pulse01) * effFlash) * fade, 0, 0.96);
-  out.fleckColor = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash);
+  if (freshT > 0) {
+    const rimSteady = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FRESH_STEADY, freshT);
+    const rimFlash = lerpColorHex(BURN_RIM_FLASH, BURN_RIM_FRESH_FLASH, freshT);
+    out.rimColor = lerpColorHex(rimSteady, rimFlash, effFlash);
+    out.rimAlpha = clamp(
+      (0.86 + 0.04 * freshT + (0.06 - 0.02 * freshT + (0.04 - 0.02 * freshT) * pulse01) * effFlash) *
+        fade,
+      0,
+      0.96,
+    );
+    if (reducedMotion) {
+      out.fleckColor = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash);
+    } else {
+      const fleckSteady = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FRESH_STEADY, freshT);
+      const fleckFlash = lerpColorHex(BURN_FLECK_FLASH, BURN_FLECK_FRESH_FLASH, freshT);
+      out.fleckColor = lerpColorHex(fleckSteady, fleckFlash, effFlash);
+    }
+  } else {
+    out.rimColor = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FLASH, effFlash);
+    out.rimAlpha = clamp((0.86 + (0.06 + 0.04 * pulse01) * effFlash) * fade, 0, 0.96);
+    out.fleckColor = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash);
+  }
   out.fleckAlpha = clamp((0.78 + 0.18 * effFlash) * fade, 0, 0.96);
   out.fade = fade;
   return out;
@@ -1896,7 +1928,9 @@ export function drawTurretBarrelProfile(
     const effFlash = effectiveFlash(flashVisible, flashIntensity);
     const overheatedActive = overheated === true;
     const redlineActive = inRedline === true;
-    const dangerActive = inDangerZone === true;
+    const dangerActive =
+      inDangerZone === true ||
+      (inDangerZone === undefined && !redlineActive && safeHeat > DEFAULT_REDLINE_MAX_RATIO);
     const thermal = fillTurretThermalPalette(
       barrelThermalScratch,
       safeHeat,
@@ -3610,30 +3644,38 @@ export function drawBurnZone(
 
     // 5. Five tiny orbiting/flickering ember sparks (< 2.0 Hz flicker, Flash-OFF steady, WCAG >= 3.0:1)
     const maxOrbitSparkSize = Math.min(radius * 0.24, innerCraterLimit);
+    const staticOrbitSparkStyle = effFlash === 0 || reducedMotion;
+    if (staticOrbitSparkStyle) {
+      setPendingFillStyle(
+        tone.fleckColor,
+        clamp((0.72 + 0.14 * effFlash) * tone.fade, 0, 0.96),
+      );
+    }
     for (let k = 0; k < BURN_ZONE_ORBIT_SPARK_COUNT; k += 1) {
       const off = k * 5;
       const orbAngle =
         craterRot + BURN_ORBIT_SPARK_TABLE[off]! + timeSec * BURN_ORBIT_SPARK_TABLE[off + 2]!;
       const sparkHz = BURN_ORBIT_SPARK_TABLE[off + 3]!;
-      const sparkFlicker01 =
-        effFlash > 0 && !reducedMotion
-          ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * sparkHz + seedBase * 3.7 + k * 1.9)
-          : 0;
+      const sparkFlicker01 = !staticOrbitSparkStyle
+        ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * sparkHz + seedBase * 3.7 + k * 1.9)
+        : 0;
       const sparkSize = Math.min(
         BURN_ORBIT_SPARK_TABLE[off + 4]! * (0.85 + 0.25 * sparkFlicker01 * effFlash),
         maxOrbitSparkSize,
       );
       const maxOrbR = Math.max(0, innerCraterLimit - sparkSize);
       const orbR = Math.min(radius * BURN_ORBIT_SPARK_TABLE[off + 1]!, maxOrbR);
-      const sparkAlpha = clamp(
-        (0.72 + (0.14 + 0.1 * sparkFlicker01) * effFlash) * tone.fade,
-        0,
-        0.96,
-      );
       const sx = x + Math.cos(orbAngle) * orbR;
       const sy = y + Math.sin(orbAngle) * orbR * 0.88;
 
-      setPendingFillStyle(tone.fleckColor, sparkAlpha);
+      if (!staticOrbitSparkStyle) {
+        const sparkAlpha = clamp(
+          (0.72 + (0.14 + 0.1 * sparkFlicker01) * effFlash) * tone.fade,
+          0,
+          0.96,
+        );
+        setPendingFillStyle(tone.fleckColor, sparkAlpha);
+      }
       fillQuad(
         g,
         sx,

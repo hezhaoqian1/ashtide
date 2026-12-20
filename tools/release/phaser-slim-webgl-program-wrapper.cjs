@@ -139,8 +139,21 @@ proto.createResource = function ()
 
         if (this.gl === gl)
         {
+            var prev = this.webGLProgram;
             this.webGLProgram = program;
             program = null;
+
+            if (prev && prev !== this.webGLProgram && gl.deleteProgram)
+            {
+                try
+                {
+                    if (!isLost(gl) && (!gl.isProgram || gl.isProgram(prev)))
+                    {
+                        gl.deleteProgram(prev);
+                    }
+                }
+                catch (_e) {}
+            }
         }
     }
     finally
