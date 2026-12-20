@@ -94,6 +94,7 @@ import {
 import {
   AIM_Y_MIN_OFFSET,
   ARMOR_MITIGATION_SCALE,
+  ASHER_SEPARATION_RATIO,
   BLADE_MAX_FLANK_ARC,
   BOSS_CORRIDOR_HALF_WIDTH,
   BOSS_ENTRANCE_SPEED_MULT,
@@ -234,7 +235,6 @@ export {
 
 const FIRE_COOLDOWN_EPS = 1e-9;
 const MAX_SHOTS_PER_TICK = 4;
-const ASHER_SEPARATION_RATIO = 0.98;
 const MAX_SEPARATION_X_STEP = 2.6;
 const MAX_SEPARATION_Y_STEP = 1.2;
 const MAX_TICK_LATERAL_STEP = 4.0;
@@ -823,6 +823,23 @@ function resetCounterSalvoKbScratch(): void {
     counterSalvoKbScratch[i]!.asher = null as unknown as Asher;
   }
   counterSalvoKbCount = 0;
+}
+
+function flushCounterSalvoKnockback(state: SimState): void {
+  if (counterSalvoKbCount <= 0) {
+    return;
+  }
+  try {
+    if (state.hp > 0 && state.phase === 'combat') {
+      for (let ki = 0; ki < counterSalvoKbCount; ki += 1) {
+        const entry = counterSalvoKbScratch[ki]!;
+        entry.originalY = entry.asher.y;
+      }
+      applySafeKnockbackBatch(state, counterSalvoKbScratch, false, counterSalvoKbCount);
+    }
+  } finally {
+    resetCounterSalvoKbScratch();
+  }
 }
 
 function ensureReservedRayCapacity(needed: number): void {
@@ -22444,6 +22461,7 @@ function finishDeferredKillVentPhase(state: SimState, events: SimEvent[]): void 
   if (pendingScorchWakeDeathHeat > 0) {
     flushScorchWakeNearDeathHeat(state, events);
   }
+  flushCounterSalvoKnockback(state);
   deferKillVentInAsherStep = false;
   pendingKillVentRemainderScratch = 0;
   pendingHeatRefundRemainderScratch = 0;
@@ -24089,14 +24107,7 @@ function stepAshersAndBreaches(
         }
         steerAshersOutOfBossCorridor(state);
         separateMovingAshers(state, preMoveXScratch, preMoveYScratch);
-        if (counterSalvoKbCount > 0) {
-          for (let ki = 0; ki < counterSalvoKbCount; ki += 1) {
-            const entry = counterSalvoKbScratch[ki]!;
-            entry.originalY = entry.asher.y;
-          }
-          applySafeKnockbackBatch(state, counterSalvoKbScratch, false, counterSalvoKbCount);
-          resetCounterSalvoKbScratch();
-        }
+        flushCounterSalvoKnockback(state);
         const hasRemainingTideThreats =
           ashers.length > 0 || state.tideState.pendingSpawns.length > 0;
         const maxHeatForFlare = sanitizeFinite(
@@ -24160,6 +24171,7 @@ function stepAshersAndBreaches(
           deferKillVentInAsherStep = true;
           flushScorchWakeNearDeathHeat(state, events);
         }
+        flushCounterSalvoKnockback(state);
         deferKillVentInAsherStep = false;
         pendingKillVentRemainderScratch = 0;
         pendingHeatRefundRemainderScratch = 0;
@@ -24859,6 +24871,7 @@ export function stepSim(
       if (pendingScorchWakeDeathHeat > 0) {
         flushScorchWakeNearDeathHeat(state, events);
       }
+      flushCounterSalvoKnockback(state);
       if (state.expansionMods?.hasKilnDraftBellows === true) {
         stepKilnDraftBellowsExpansion(state, events);
       }
@@ -24917,6 +24930,7 @@ export function stepSim(
     splitChildSpecCacheId = '';
     splitChildSpecCacheTide = -1;
     resetSameTickOffspringIds();
+    resetCounterSalvoKbScratch();
     endRailCorridorDrScope();
     endKbTickAnchorScope();
   }

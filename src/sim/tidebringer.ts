@@ -8,6 +8,7 @@ import type {
 } from '../data/types.ts';
 import { clampRangedReentryCooldown } from './ashlings.ts';
 import {
+  ASHER_SEPARATION_RATIO,
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
   BOSS_SURGE_SNARE_FLOOR_MULT,
@@ -1537,6 +1538,54 @@ function clearOverlappedAshersAfterBossRecoil(
   }
 }
 
+export function clampBossPushbackYAgainstBosses(
+  ashers: readonly Asher[],
+  boss: Asher,
+  targetY: number,
+  prevY: number,
+): number {
+  if (
+    !Number.isFinite(targetY) ||
+    !Number.isFinite(prevY) ||
+    !(targetY < prevY) ||
+    !Number.isFinite(boss.x) ||
+    !Number.isFinite(boss.radius)
+  ) {
+    return targetY;
+  }
+  const bossX = boss.x;
+  const bossR = Math.max(0, boss.radius);
+  let clampedY = targetY;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const o = ashers[i]!;
+    if (
+      o === boss ||
+      o.id === boss.id ||
+      !o.isBoss ||
+      !(o.hp > 0) ||
+      !Number.isFinite(o.x) ||
+      !Number.isFinite(o.y) ||
+      !Number.isFinite(o.radius)
+    ) {
+      continue;
+    }
+    if (o.y >= prevY) {
+      continue;
+    }
+    const minDist = (bossR + Math.max(0, o.radius)) * ASHER_SEPARATION_RATIO;
+    const dx = o.x - bossX;
+    if (Math.abs(dx) >= minDist) {
+      continue;
+    }
+    const clearY = o.y + Math.sqrt(Math.max(0, minDist * minDist - dx * dx));
+    const floorY = Math.min(prevY, clearY);
+    if (floorY > clampedY) {
+      clampedY = floorY;
+    }
+  }
+  return clampedY;
+}
+
 export function transitionTidebringerPhase(
   state: SimState,
   asher: Asher,
@@ -1580,8 +1629,17 @@ export function transitionTidebringerPhase(
       state.world.defenseLineY - Math.max(asher.radius + 28, asher.stopRange * 0.5),
     );
     if (asher.y > wallClearY && asher.y > safeStandoffY) {
-      asher.y = safeStandoffY;
-      clearOverlappedAshersAfterBossRecoil(state, asher, helpers);
+      const prevY = asher.y;
+      const clampedY = clampBossPushbackYAgainstBosses(
+        state.ashers,
+        asher,
+        safeStandoffY,
+        prevY,
+      );
+      if (clampedY < prevY) {
+        asher.y = clampedY;
+        clearOverlappedAshersAfterBossRecoil(state, asher, helpers);
+      }
     }
   }
   asher.shieldDamageReduction = clamp(
@@ -1885,11 +1943,13 @@ export function maybeTriggerTidebringerChargeInterrupt(
         );
         const pushPx = IRONSPINE_P1_SHIELD_SHATTER_PUSHBACK_ROAD_UNITS * ROAD_TO_WORLD_SCALE;
         if (pushPx > 0 && Number.isFinite(asher.y)) {
+          const prevY = asher.y;
           const bossHudBottom = hasTidebringerRuleOverride(asher) ? 130 : 108;
           const safeRadius = sanitizeFinite(asher.radius, 0, 0, 500);
           const minBossY = Math.max(BOSS_ENGAGE_Y, bossHudBottom + safeRadius);
-          const floorY = Math.min(asher.y, minBossY);
-          asher.y = Math.max(floorY, asher.y - pushPx);
+          const floorY = Math.min(prevY, minBossY);
+          const rawTargetY = Math.max(floorY, prevY - pushPx);
+          asher.y = clampBossPushbackYAgainstBosses(state.ashers, asher, rawTargetY, prevY);
           onPushback?.(state, asher);
         }
         // R16 C2-2 / D3-3 contract: direct hit already zeroed asher.shield (0 extra backfire shield),
@@ -2179,7 +2239,8 @@ export function maybeTriggerTidebringerChargeInterrupt(
     const minBossY = getBossEngageY(asher);
     const safeY = Number.isFinite(asher.y) ? asher.y : minBossY;
     const floorY = Math.min(safeY, minBossY);
-    asher.y = Math.max(floorY, safeY - pushPx);
+    const rawTargetY = Math.max(floorY, safeY - pushPx);
+    asher.y = clampBossPushbackYAgainstBosses(state.ashers, asher, rawTargetY, safeY);
     onPushback?.(state, asher);
   }
 
@@ -2651,7 +2712,8 @@ export function stepTidebringerAbilities(
                   const safeRadius = sanitizeFinite(asher.radius, 0, 0, 200);
                   const minBossY = Math.max(BOSS_ENGAGE_Y, bossHudBottom + safeRadius);
                   const floorY = Math.min(prevY, minBossY);
-                  asher.y = Math.max(floorY, prevY - pushPx);
+                  const rawTargetY = Math.max(floorY, prevY - pushPx);
+                  asher.y = clampBossPushbackYAgainstBosses(state.ashers, asher, rawTargetY, prevY);
                   if (asher.y < prevY - 1e-6) {
                     clearOverlappedAshersAfterBossRecoil(state, asher, callbacks.summonHelpers);
                   }

@@ -53,6 +53,7 @@ export const BOSS_CORRIDOR_HALF_WIDTH = 95;
 export const BOSS_COLOSSAL_RADIUS_SCALE = 1.54;
 export const BOSS_MIN_COLOSSAL_RADIUS = 44;
 export const MIN_MOVING_ASHER_SPEED = 4;
+export const ASHER_SEPARATION_RATIO = 0.98;
 
 export const BASE_HIT_FLASH_MS = 80;
 export const HIT_FLASH_HARDNESS_FACTOR = 0.55;
