@@ -34,6 +34,7 @@ const SHOWCASE_BRIGHT_SPAN_MS = 1100;
 const SHOWCASE_BRIGHT_SPAN_EPS_MS = 1e-6;
 const SHOWCASE_BRIGHT_ONSET_INIT_MS = -10000;
 const SHOWCASE_MAX_BRIGHT_PER_SPAN = 3;
+const MAX_SAFE_BRIGHT_CLOCK_MS = 1e12;
 const POPUP_TEXT_CACHE_MAX = 512;
 const POPUP_TEXT_NORMAL: readonly string[] = Array.from({ length: POPUP_TEXT_CACHE_MAX + 1 }, (_, i) => `${i}`);
 const POPUP_TEXT_CRIT: readonly string[] = Array.from({ length: POPUP_TEXT_CACHE_MAX + 1 }, (_, i) => `${i}!`);
@@ -482,6 +483,18 @@ function clampRatio01(value: number): number {
 
 function finiteNonNeg(value: number): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function sanitizeShowcaseCooldownMs(cd: number): number {
+  if (!Number.isFinite(cd) || cd < 0 || cd > SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS) {
+    return SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
+  }
+  return cd === 0 ? 0 : cd;
+}
+
+function decayShowcaseCooldownMs(cd: number, clampedDtMs: number): number {
+  const safeCd = sanitizeShowcaseCooldownMs(cd);
+  return safeCd > 0 ? Math.max(0, safeCd - clampedDtMs) : 0;
 }
 
 function sanitizeBonusRatio(value: number | undefined): number {
@@ -969,8 +982,11 @@ export class TurretShowcaseController {
     this.sparkSeed = 1;
     this.nextBladeFlankSign = 1;
     this.spawnSeq = 0;
+    this.muzzleBrightCooldownMs = sanitizeShowcaseCooldownMs(this.muzzleBrightCooldownMs);
+    this.hitBrightCooldownFloorMs = sanitizeShowcaseCooldownMs(this.hitBrightCooldownFloorMs);
+    this.ringBrightCooldownMs = sanitizeShowcaseCooldownMs(this.ringBrightCooldownMs);
     for (let i = 0; i < this.dummies.length; i += 1) {
-      const dummyCooldown = this.dummies[i]!.hitBrightCooldownMs;
+      const dummyCooldown = sanitizeShowcaseCooldownMs(this.dummies[i]!.hitBrightCooldownMs);
       if (dummyCooldown > this.hitBrightCooldownFloorMs) {
         this.hitBrightCooldownFloorMs = dummyCooldown;
       }
@@ -1101,25 +1117,38 @@ export class TurretShowcaseController {
     }
   }
 
-  private decayControllerBrightCooldowns(clampedDtMs: number): void {
-    this.brightClockMs += clampedDtMs;
-    if (this.muzzleBrightCooldownMs > 0) {
-      this.muzzleBrightCooldownMs = Math.max(0, this.muzzleBrightCooldownMs - clampedDtMs);
+  private sanitizeShowcaseBrightClock(): void {
+    const times = this.brightOnsetTimesMs;
+    if (
+      !Number.isFinite(this.brightClockMs) ||
+      this.brightClockMs < 0 ||
+      this.brightClockMs > MAX_SAFE_BRIGHT_CLOCK_MS
+    ) {
+      this.brightClockMs = 0;
+      for (let i = 0; i < times.length; i += 1) {
+        times[i] = 0;
+      }
+      return;
     }
-    if (this.hitBrightCooldownFloorMs > 0) {
-      this.hitBrightCooldownFloorMs = Math.max(0, this.hitBrightCooldownFloorMs - clampedDtMs);
-    }
-    if (!Number.isFinite(this.ringBrightCooldownMs) || this.ringBrightCooldownMs < 0) {
-      this.ringBrightCooldownMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
-    } else if (this.ringBrightCooldownMs > 0) {
-      this.ringBrightCooldownMs = Math.max(
-        0,
-        Math.min(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS, this.ringBrightCooldownMs) - clampedDtMs,
-      );
+    const now = this.brightClockMs;
+    for (let i = 0; i < times.length; i += 1) {
+      const t = times[i]!;
+      if (!Number.isFinite(t) || t > now || t < SHOWCASE_BRIGHT_ONSET_INIT_MS) {
+        times[i] = now;
+      }
     }
   }
 
+  private decayControllerBrightCooldowns(clampedDtMs: number): void {
+    this.sanitizeShowcaseBrightClock();
+    this.brightClockMs += clampedDtMs;
+    this.muzzleBrightCooldownMs = decayShowcaseCooldownMs(this.muzzleBrightCooldownMs, clampedDtMs);
+    this.hitBrightCooldownFloorMs = decayShowcaseCooldownMs(this.hitBrightCooldownFloorMs, clampedDtMs);
+    this.ringBrightCooldownMs = decayShowcaseCooldownMs(this.ringBrightCooldownMs, clampedDtMs);
+  }
+
   private canOpenShowcaseBrightOnset(): boolean {
+    this.sanitizeShowcaseBrightClock();
     const times = this.brightOnsetTimesMs;
     const now = this.brightClockMs;
     const spanMs = SHOWCASE_BRIGHT_SPAN_MS + SHOWCASE_BRIGHT_SPAN_EPS_MS;
@@ -1133,6 +1162,7 @@ export class TurretShowcaseController {
   }
 
   private recordShowcaseBrightOnset(): void {
+    this.sanitizeShowcaseBrightClock();
     const times = this.brightOnsetTimesMs;
     let oldestIdx = 0;
     let oldestTime = times[0]!;
@@ -1428,6 +1458,7 @@ export class TurretShowcaseController {
     const delivery = def.delivery;
     const recoilImpulse = getTurretFeelProfile(delivery).recoilImpulsePx;
     this.recoilPx = Math.min(14, Math.max(this.recoilPx * 0.45, recoilImpulse));
+    this.muzzleBrightCooldownMs = sanitizeShowcaseCooldownMs(this.muzzleBrightCooldownMs);
     if (
       this.muzzleBrightCooldownMs <= 0 &&
       (this.brightOnsetThisStep || this.canOpenShowcaseBrightOnset())
@@ -1541,9 +1572,7 @@ export class TurretShowcaseController {
     for (let i = 0; i < this.dummies.length; i += 1) {
       const dummy = this.dummies[i]!;
       dummy.flashAlpha = Math.max(0, dummy.flashAlpha - dtSec * 4.5);
-      if (dummy.hitBrightCooldownMs > 0) {
-        dummy.hitBrightCooldownMs = Math.max(0, dummy.hitBrightCooldownMs - dtMs);
-      }
+      dummy.hitBrightCooldownMs = decayShowcaseCooldownMs(dummy.hitBrightCooldownMs, dtMs);
       if (!dummy.alive) {
         dummy.respawnMs -= dtMs;
         if (dummy.respawnMs <= 0) {
@@ -1883,6 +1912,8 @@ export class TurretShowcaseController {
       dummy.hp = Math.max(0, dummy.hp - appliedDamage);
     }
 
+    this.hitBrightCooldownFloorMs = sanitizeShowcaseCooldownMs(this.hitBrightCooldownFloorMs);
+    dummy.hitBrightCooldownMs = sanitizeShowcaseCooldownMs(dummy.hitBrightCooldownMs);
     const coalescedWithActiveMuzzle =
       this.muzzleFlashAlpha > SHOWCASE_MUZZLE_COOLDOWN_FLASH_ALPHA;
     const canFlashBright =
@@ -1982,13 +2013,7 @@ export class TurretShowcaseController {
     const safeStartAlpha = clamp01(finiteNonNeg(startAlpha));
     let resolvedAlpha = safeStartAlpha;
     if (safeStartAlpha > SHOWCASE_RING_COOLDOWN_ALPHA) {
-      if (
-        !Number.isFinite(this.ringBrightCooldownMs) ||
-        this.ringBrightCooldownMs < 0 ||
-        this.ringBrightCooldownMs > SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS
-      ) {
-        this.ringBrightCooldownMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
-      }
+      this.ringBrightCooldownMs = sanitizeShowcaseCooldownMs(this.ringBrightCooldownMs);
       if (
         this.ringBrightCooldownMs <= 0 &&
         (this.brightOnsetThisStep || this.canOpenShowcaseBrightOnset())
