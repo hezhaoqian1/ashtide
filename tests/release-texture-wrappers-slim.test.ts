@@ -787,6 +787,44 @@ describe('phaser-slim-webgl-texture-wrapper.cjs (W196)', () => {
 
       base.destroy();
       expect(harness.liveTextures()).toBe(0);
+
+      // [R202-4 P2] Owned wrapper whose update(otherWrapper, ...) mutates pixels (via upload throw OR transient context loss)
+      // MUST STILL delete its owned GPU texture on destroy()
+      let rejectWrapperUpload = false;
+      const ownedHarness = createMockTexGl({
+        hooks: {
+          texImage2D() {
+            if (rejectWrapperUpload) {
+              throw new TypeError('Invalid TexImageSource');
+            }
+          },
+        },
+      });
+      const owned = new SlimWebGLTextureWrapper(
+        ownedHarness.gl, 0, ownedHarness.gl.LINEAR, ownedHarness.gl.LINEAR,
+        ownedHarness.gl.CLAMP_TO_EDGE, ownedHarness.gl.CLAMP_TO_EDGE, ownedHarness.gl.RGBA,
+        null, 4, 4,
+      );
+      const otherWrapper = new SlimWebGLTextureWrapper(
+        ownedHarness.gl, 0, ownedHarness.gl.LINEAR, ownedHarness.gl.LINEAR,
+        ownedHarness.gl.CLAMP_TO_EDGE, ownedHarness.gl.CLAMP_TO_EDGE, ownedHarness.gl.RGBA,
+        null, 4, 4,
+      );
+      expect(ownedHarness.liveTextures()).toBe(2);
+      rejectWrapperUpload = true;
+      expect(() =>
+        owned.update(
+          otherWrapper, 4, 4, false, ownedHarness.gl.CLAMP_TO_EDGE, ownedHarness.gl.CLAMP_TO_EDGE,
+          ownedHarness.gl.LINEAR, ownedHarness.gl.LINEAR, ownedHarness.gl.RGBA,
+        ),
+      ).toThrow('Invalid TexImageSource');
+      expect(owned.pixels).toBe(otherWrapper);
+      expect(owned.webGLTexture).toBe(ownedHarness.created[0]);
+      owned.destroy();
+      expect(ownedHarness.deleted).toEqual([ownedHarness.created[0]]);
+      expect(ownedHarness.liveTextures()).toBe(1);
+      otherWrapper.destroy();
+      expect(ownedHarness.liveTextures()).toBe(0);
     });
   });
 

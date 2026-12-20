@@ -1638,13 +1638,22 @@ function findUpcomingBossPendingSpawn(
   return best;
 }
 
-function computePhaseCalloutAlpha(remainingMs: number): number {
-  if (remainingMs <= 0) {
+function decayBoundedTimerMs(rawMs: number, dtMs: number, maxMs: number): number {
+  if (!Number.isFinite(rawMs) || rawMs <= 0) {
     return 0;
   }
-  const elapsedMs = PHASE_CALLOUT_DURATION_MS - remainingMs;
+  const step = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
+  return Math.max(0, Math.min(rawMs, maxMs) - step);
+}
+
+function computePhaseCalloutAlpha(remainingMs: number): number {
+  const boundedMs = decayBoundedTimerMs(remainingMs, 0, PHASE_CALLOUT_DURATION_MS);
+  if (boundedMs <= 0) {
+    return 0;
+  }
+  const elapsedMs = PHASE_CALLOUT_DURATION_MS - boundedMs;
   const fadeIn = clamp01((elapsedMs + 25) / 80);
-  const fadeOut = clamp01(remainingMs / 300);
+  const fadeOut = clamp01(boundedMs / 300);
   return Math.min(fadeIn, fadeOut);
 }
 
@@ -2076,7 +2085,7 @@ export class BossPresentationController {
       normalizedTo === this.initialBoundFormWithoutReaction;
     if (
       (normalizedTo <= this.lastTriggeredPhaseForm && !isUnfiredInitialBoundForm) ||
-      this.killDrainMsLeft > 0
+      decayBoundedTimerMs(this.killDrainMsLeft, 0, BOSS_BAR_KILL_DRAIN_MS) > 0
     ) {
       return this.barState;
     }
@@ -2546,7 +2555,9 @@ export class BossPresentationController {
 
     // 3. Evaluate Dedicated Top Boss HP Bar, Delayed Damage Trail, and Phase-Switch Reaction.
     const upcomingBossPending =
-      !bossAlive && !this.hadAliveBoss && this.killDrainMsLeft <= 0
+      !bossAlive &&
+      !this.hadAliveBoss &&
+      decayBoundedTimerMs(this.killDrainMsLeft, 0, BOSS_BAR_KILL_DRAIN_MS) <= 0
         ? (incomingPending ?? findUpcomingBossPendingSpawn(input.pendingSpawns, safeTideTick))
         : null;
     this.updateBossBar(
@@ -2653,6 +2664,21 @@ export class BossPresentationController {
   private syncPhaseOutputs(flashEnabled: boolean, flashIntensity: number): void {
     const bar = this.barState;
     const flashVisible = flashEnabled && flashIntensity > 0 && !this.lastReducedMotion;
+    this.phaseFlashRemainingMs = decayBoundedTimerMs(
+      this.phaseFlashRemainingMs,
+      0,
+      PHASE_FLASH_DURATION_MS,
+    );
+    this.phaseCalloutRemainingMs = decayBoundedTimerMs(
+      this.phaseCalloutRemainingMs,
+      0,
+      PHASE_CALLOUT_DURATION_MS,
+    );
+    this.shatteredNotchRemainingMs = decayBoundedTimerMs(
+      this.shatteredNotchRemainingMs,
+      0,
+      SHATTERED_NOTCH_BURST_MS,
+    );
 
     if (this.phaseFlashRemainingMs > 0) {
       const flashRatio = clamp01(this.phaseFlashRemainingMs / PHASE_FLASH_DURATION_MS);
@@ -2799,23 +2825,29 @@ export class BossPresentationController {
         } else if (hpRatio > this.hpTrailRatio) {
           this.hpTrailRatio = hpRatio;
           this.hpTrailHoldMs = 0;
-        } else if (this.hpTrailRatio > hpRatio && dtMs > 0) {
-          if (this.hpTrailHoldMs > 0) {
-            if (dtMs <= this.hpTrailHoldMs) {
-              this.hpTrailHoldMs -= dtMs;
+        } else {
+          const holdMs = decayBoundedTimerMs(this.hpTrailHoldMs, 0, BOSS_HP_TRAIL_HOLD_MS);
+          if (this.hpTrailRatio > hpRatio && dtMs > 0) {
+            if (holdMs > 0) {
+              if (dtMs <= holdMs) {
+                this.hpTrailHoldMs = decayBoundedTimerMs(holdMs, dtMs, BOSS_HP_TRAIL_HOLD_MS);
+              } else {
+                const decayMs = dtMs - holdMs;
+                this.hpTrailHoldMs = 0;
+                this.hpTrailRatio = Math.max(
+                  hpRatio,
+                  this.hpTrailRatio - BOSS_HP_TRAIL_DECAY_PER_SEC * (decayMs * 0.001),
+                );
+              }
             } else {
-              const decayMs = dtMs - this.hpTrailHoldMs;
               this.hpTrailHoldMs = 0;
               this.hpTrailRatio = Math.max(
                 hpRatio,
-                this.hpTrailRatio - BOSS_HP_TRAIL_DECAY_PER_SEC * (decayMs * 0.001),
+                this.hpTrailRatio - BOSS_HP_TRAIL_DECAY_PER_SEC * (dtMs * 0.001),
               );
             }
           } else {
-            this.hpTrailRatio = Math.max(
-              hpRatio,
-              this.hpTrailRatio - BOSS_HP_TRAIL_DECAY_PER_SEC * (dtMs * 0.001),
-            );
+            this.hpTrailHoldMs = decayBoundedTimerMs(holdMs, dtMs, BOSS_HP_TRAIL_HOLD_MS);
           }
         }
         this.prevHpRatio = hpRatio;
@@ -2832,12 +2864,23 @@ export class BossPresentationController {
         }
       }
 
-      // [R26-R4] Preserve frame-0 peak when an explicit onPhaseChange() shift is consumed on this tick
-      if (!shiftedThisTick && !consumeExplicitShift && dtMs > 0) {
-        this.phaseFlashRemainingMs = Math.max(0, this.phaseFlashRemainingMs - dtMs);
-        this.phaseCalloutRemainingMs = Math.max(0, this.phaseCalloutRemainingMs - dtMs);
-        this.shatteredNotchRemainingMs = Math.max(0, this.shatteredNotchRemainingMs - dtMs);
-      }
+      // [R26-R4 / R140-3] Preserve frame-0 peak when a shift happens on this tick (dtMs = 0 still sanitizes & clamps).
+      const phaseDecayDtMs = !shiftedThisTick && !consumeExplicitShift && dtMs > 0 ? dtMs : 0;
+      this.phaseFlashRemainingMs = decayBoundedTimerMs(
+        this.phaseFlashRemainingMs,
+        phaseDecayDtMs,
+        PHASE_FLASH_DURATION_MS,
+      );
+      this.phaseCalloutRemainingMs = decayBoundedTimerMs(
+        this.phaseCalloutRemainingMs,
+        phaseDecayDtMs,
+        PHASE_CALLOUT_DURATION_MS,
+      );
+      this.shatteredNotchRemainingMs = decayBoundedTimerMs(
+        this.shatteredNotchRemainingMs,
+        phaseDecayDtMs,
+        SHATTERED_NOTCH_BURST_MS,
+      );
 
       // [R47-C2-1] While awaiting a lagging snapshot to catch up to an explicitly triggered phase shift,
       // keep HUD form, label, profile, accessibility cache, and law telegraph aligned to that triggered form;
@@ -2925,17 +2968,28 @@ export class BossPresentationController {
       return;
     }
 
-    if (this.killDrainMsLeft > 0) {
-      this.killDrainMsLeft = Math.max(0, this.killDrainMsLeft - dtMs);
+    const prevKillDrainMs = decayBoundedTimerMs(this.killDrainMsLeft, 0, BOSS_BAR_KILL_DRAIN_MS);
+    if (prevKillDrainMs > 0) {
+      this.killDrainMsLeft = decayBoundedTimerMs(prevKillDrainMs, dtMs, BOSS_BAR_KILL_DRAIN_MS);
       this.hpTrailRatio = Math.max(
         0,
         this.hpTrailRatio - BOSS_BAR_KILL_TRAIL_DECAY_PER_SEC * (dtMs * 0.001),
       );
-      if (dtMs > 0) {
-        this.phaseFlashRemainingMs = Math.max(0, this.phaseFlashRemainingMs - dtMs);
-        this.phaseCalloutRemainingMs = Math.max(0, this.phaseCalloutRemainingMs - dtMs);
-        this.shatteredNotchRemainingMs = Math.max(0, this.shatteredNotchRemainingMs - dtMs);
-      }
+      this.phaseFlashRemainingMs = decayBoundedTimerMs(
+        this.phaseFlashRemainingMs,
+        dtMs,
+        PHASE_FLASH_DURATION_MS,
+      );
+      this.phaseCalloutRemainingMs = decayBoundedTimerMs(
+        this.phaseCalloutRemainingMs,
+        dtMs,
+        PHASE_CALLOUT_DURATION_MS,
+      );
+      this.shatteredNotchRemainingMs = decayBoundedTimerMs(
+        this.shatteredNotchRemainingMs,
+        dtMs,
+        SHATTERED_NOTCH_BURST_MS,
+      );
 
       if (this.killDrainMsLeft > 0) {
         bar.visible = true;
@@ -2975,6 +3029,21 @@ export class BossPresentationController {
       return;
     }
 
+    if (this.killDrainMsLeft !== 0) {
+      this.killDrainMsLeft = 0;
+      this.trackedBossId = null;
+      this.walkInCompletedBossId = null;
+      this.lastBossFormIndex = 1;
+      this.lastTriggeredPhaseForm = 1;
+      this.initialBoundFormWithoutReaction = null;
+      this.lastBossTidebringerId = undefined;
+      this.shatteredNotchRatio = null;
+      this.phaseCalloutTextCache = '';
+    }
+    this.hpTrailHoldMs = 0;
+    this.phaseFlashRemainingMs = 0;
+    this.phaseCalloutRemainingMs = 0;
+    this.shatteredNotchRemainingMs = 0;
     this.clearPendingIncomingShift();
     this.resetBarOutputs();
     if (upcomingBossPending !== null) {
