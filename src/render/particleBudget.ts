@@ -89,6 +89,16 @@ function isSafeParticleCoord(value: number): boolean {
   return Number.isFinite(value) && Math.abs(value) <= MAX_SAFE_PARTICLE_COORD_ABS;
 }
 
+function isPoisonedOrExpiredSlot(elapsedMs: number, lifeMs: number): boolean {
+  return (
+    !Number.isFinite(elapsedMs) ||
+    elapsedMs < 0 ||
+    !Number.isFinite(lifeMs) ||
+    lifeMs <= 0 ||
+    elapsedMs >= lifeMs
+  );
+}
+
 function createEmptySlot(): ParticleSlot {
   return {
     active: false,
@@ -499,23 +509,37 @@ export class ParticleBudgetPool {
 
   update(dtMs: number): void {
     const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
-    if (dt === 0 || this.activeCount === 0) {
+    if (this.activeCount === 0) {
       return;
     }
     const dtSec = dt / 1000;
+    let live = 0;
+    let changed = dt > 0;
 
-    for (const slot of this.slots) {
-      if (!slot.active) {
+    for (let i = 0; i < this.slots.length; i += 1) {
+      const slot = this.slots[i];
+      if (!slot || !slot.active) {
         continue;
       }
-      slot.ageMs += dt;
-      if (slot.ageMs >= slot.lifetimeMs) {
+      const prevAge = slot.ageMs;
+      const lifeMs = slot.lifetimeMs;
+      const nextAge = prevAge + dt;
+      if (
+        isPoisonedOrExpiredSlot(prevAge, lifeMs) ||
+        isPoisonedOrExpiredSlot(nextAge, lifeMs)
+      ) {
         slot.active = false;
-        this.activeCount -= 1;
+        slot.ageMs = 0;
+        changed = true;
         continue;
       }
+      live += 1;
+      if (dt === 0) {
+        continue;
+      }
+      slot.ageMs = nextAge;
 
-      const progress = clamp01(slot.ageMs / slot.lifetimeMs);
+      const progress = clamp01(nextAge / lifeMs);
 
       if (slot.vx !== 0 || slot.vy !== 0) {
         slot.x += slot.vx * dtSec;
@@ -541,7 +565,13 @@ export class ParticleBudgetPool {
       }
     }
 
-    this.snapshotDirty = true;
+    if (this.activeCount !== live) {
+      this.activeCount = live;
+      changed = true;
+    }
+    if (changed) {
+      this.snapshotDirty = true;
+    }
   }
 
   getActive(): readonly ParticleItem[] {
