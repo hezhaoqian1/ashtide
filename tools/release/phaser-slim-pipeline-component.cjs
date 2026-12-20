@@ -80,7 +80,7 @@ module.exports = {
         return this;
     },
 
-    resetPipeline (resetData = false)
+    resetPipeline (resetData)
     {
         this.pipeline = this.defaultPipeline;
 

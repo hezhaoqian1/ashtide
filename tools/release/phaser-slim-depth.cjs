@@ -15,24 +15,23 @@ var ArrayUtils = require('./phaser-slim-array-utils.cjs');
 
 function reorder (fn, needTarget)
 {
-    return function (gameObject)
-    {
-        var list = this.getDisplayList?.();
-
-        if (list)
+    return needTarget
+        ? function (gameObject)
         {
-            if (needTarget)
-            {
-                if (gameObject) fn(list, this, gameObject);
-            }
-            else
-            {
-                fn(list, this);
-            }
-        }
+            var list = this.getDisplayList?.();
 
-        return this;
-    };
+            if (list && gameObject) fn(list, this, gameObject);
+
+            return this;
+        }
+        : function ()
+        {
+            var list = this.getDisplayList?.();
+
+            if (list) fn(list, this);
+
+            return this;
+        };
 }
 
 module.exports = {
@@ -54,9 +53,9 @@ module.exports = {
 
     },
 
-    setDepth (value = 0)
+    setDepth (value)
     {
-        this.depth = value;
+        this.depth = value === undefined ? 0 : value;
 
         return this;
     },

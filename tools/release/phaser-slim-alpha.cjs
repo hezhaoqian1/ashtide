@@ -47,8 +47,10 @@ module.exports = {
         return this.setAlpha(1);
     },
 
-    setAlpha (topLeft = 1, topRight, bottomLeft, bottomRight)
+    setAlpha (topLeft, topRight, bottomLeft, bottomRight)
     {
+        if (topLeft === undefined) topLeft = 1;
+
         if (topRight === undefined)
         {
             this.alpha = topLeft;

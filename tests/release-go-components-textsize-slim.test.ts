@@ -1430,5 +1430,32 @@ describe('Vite slim-vs-full wiring and hygiene for Alpha, Origin, Tint, Depth, a
       expect(src).not.toMatch(/require\s*\(\s*['"]eventemitter3['"]\s*\)/);
       expect(src).not.toMatch(localPathPattern);
     }
+
+    // [R225-4 P2] Method arity & GetTextSize function name parity vs stock Phaser 3.90
+    const stockAlpha = loadCjsModule(STOCK_ALPHA) as Record<string, (...a: unknown[]) => unknown>;
+    const slimAlpha = loadCjsModule(PHASER_SLIM_ALPHA) as Record<string, (...a: unknown[]) => unknown>;
+    const stockOrigin = loadCjsModule(STOCK_ORIGIN) as Record<string, (...a: unknown[]) => unknown>;
+    const slimOrigin = loadCjsModule(PHASER_SLIM_ORIGIN) as Record<string, (...a: unknown[]) => unknown>;
+    const stockTint = loadCjsModule(STOCK_TINT) as Record<string, (...a: unknown[]) => unknown>;
+    const slimTint = loadCjsModule(PHASER_SLIM_TINT) as Record<string, (...a: unknown[]) => unknown>;
+    const stockDepth = loadCjsModule(STOCK_DEPTH, STOCK_DEPTH_OPTS) as Record<
+      string,
+      (...a: unknown[]) => unknown
+    >;
+    const slimDepth = loadCjsModule(PHASER_SLIM_DEPTH) as Record<string, (...a: unknown[]) => unknown>;
+    const stockGetTextSize = loadCjsModule(STOCK_GET_TEXT_SIZE) as (...a: unknown[]) => unknown;
+    const slimGetTextSize = loadCjsModule(PHASER_SLIM_GET_TEXT_SIZE) as (...a: unknown[]) => unknown;
+
+    expect(slimAlpha.setAlpha!.length).toBe(stockAlpha.setAlpha!.length);
+    expect(slimOrigin.setOrigin!.length).toBe(stockOrigin.setOrigin!.length);
+    expect(slimOrigin.setDisplayOrigin!.length).toBe(stockOrigin.setDisplayOrigin!.length);
+    expect(slimTint.setTint!.length).toBe(stockTint.setTint!.length);
+    expect(slimDepth.setDepth!.length).toBe(stockDepth.setDepth!.length);
+    expect(slimDepth.setToTop!.length).toBe(stockDepth.setToTop!.length);
+    expect(slimDepth.setToBack!.length).toBe(stockDepth.setToBack!.length);
+    expect(slimDepth.setAbove!.length).toBe(stockDepth.setAbove!.length);
+    expect(slimDepth.setBelow!.length).toBe(stockDepth.setBelow!.length);
+    expect(slimGetTextSize.name).toBe(stockGetTextSize.name);
+    expect(slimGetTextSize.length).toBe(stockGetTextSize.length);
   });
 });
