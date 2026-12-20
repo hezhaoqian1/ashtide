@@ -2000,11 +2000,44 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
   if (options.dirPath === undefined && options.zipPath === undefined) {
     throw new Error('Either dirPath or zipPath must be provided to runLoadBenchmark');
   }
-  if (options.dirPath !== undefined && options.dirPath.trim().length === 0) {
-    throw new Error('Invalid dirPath: expected a non-empty directory path');
+  if (options.dirPath !== undefined) {
+    if (typeof options.dirPath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(options.dirPath)) {
+      throw new Error('Invalid dirPath: path must not contain ASCII control characters');
+    }
+    if (options.dirPath.trim().length === 0) {
+      throw new Error('Invalid dirPath: expected a non-empty directory path');
+    }
   }
-  if (options.zipPath !== undefined && options.zipPath.trim().length === 0) {
-    throw new Error('Invalid zipPath: expected a non-empty ZIP archive path');
+  if (options.zipPath !== undefined) {
+    if (typeof options.zipPath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(options.zipPath)) {
+      throw new Error('Invalid zipPath: path must not contain ASCII control characters');
+    }
+    if (options.zipPath.trim().length === 0) {
+      throw new Error('Invalid zipPath: expected a non-empty ZIP archive path');
+    }
+  }
+  if (options.chromePath !== undefined) {
+    if (
+      typeof options.chromePath !== 'string' ||
+      ASCII_CONTROL_CHAR_REGEX.test(options.chromePath)
+    ) {
+      throw new Error('Invalid chromePath: path must not contain ASCII control characters');
+    }
+    if (options.chromePath.trim().length === 0) {
+      throw new Error('Invalid chromePath: expected a non-empty Chrome executable path');
+    }
+  }
+  if (
+    options.throttle !== undefined &&
+    (typeof options.throttle !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(options.throttle))
+  ) {
+    throw new Error('Invalid throttle: value must not contain ASCII control characters');
+  }
+  if (
+    options.device !== undefined &&
+    (typeof options.device !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(options.device))
+  ) {
+    throw new Error('Invalid device: value must not contain ASCII control characters');
   }
 
   const runs = options.runs ?? DEFAULT_BENCH_RUNS;
@@ -2068,8 +2101,9 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
         throw new Error(`Benchmark ZIP archive not found: ${sourcePath}`);
       }
       const zipData = readFileSync(sourcePath);
-      tempExtractDir = mkdtempSync(join(tmpdir(), 'ashtide-rel-bench-extract-'));
-      extractZipSafe(zipData, tempExtractDir);
+      const extractTempRoot = resolve(tmpdir());
+      tempExtractDir = mkdtempSync(join(extractTempRoot, 'ashtide-rel-bench-extract-'));
+      extractZipSafe(zipData, tempExtractDir, { baseDir: extractTempRoot });
       targetDir = tempExtractDir;
     } else {
       if (!existsSync(sourcePath) || !statSync(sourcePath).isDirectory()) {

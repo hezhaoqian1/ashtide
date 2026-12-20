@@ -319,19 +319,19 @@ const SHRAPNEL_DEATHBURST: UpgradeCardDef = {
     targetRule: 'impact_trigger',
     trigger: 'on_kill',
     ruleChangeSummary:
-      '击杀灰者时在 40 路距基础半径（30px 世界半径并叠加双方体型半径）内引爆碎壳，造成死者最大生命 11.5% 范围伤害（32% 破甲，至多连锁 2 层）；直击血量高于 72% 目标（含护盾未破前）时伤害降至 84%（不含跳弹；不适用于余烬迫炮）。',
+      '击杀灰者时在 30 路距基础半径（22.5px 世界半径并叠加双方体型半径）内引爆碎壳，造成死者最大生命 8% 范围伤害（25% 破甲，至多连锁 2 层）；直击血量高于 60% 目标（含护盾未破前）时伤害降至 75%（不含跳弹；不适用于余烬迫炮）。',
     playstyleShift:
-      '反转常规单点顺序：优先压低并处决挤在敌群中的高血量熔甲重灰或密集前排集群，借其最大生命引爆碎壳连锁收割贴身残血灰潮。',
+      '反转常规单点顺序：优先压低并处决贴身挤成密团的高血量熔甲重灰或前排集群，借其最大生命引爆紧邻碎壳连锁收割残血灰潮。',
     tradeoffSummary:
-      '面对血量高于 72% 的健康目标（含护盾尚未击破时的满血重甲、盾卫与执潮者）时直击固定衰减至 84%，遭遇孤立满血硬目标或独自站桩的烬喉远吐时开局破血明显迟钝。',
+      '面对血量高于 60% 的健康目标（含护盾尚未击破时的满血重甲、盾卫与执潮者）时直击固定衰减至 75%，遭遇孤立满血硬目标或独自站桩的烬喉远吐时开局破血明显迟钝。',
     effects: [
       {
         kind: 'corpse_shrapnel_burst',
-        radius: 40,
-        maxHpDamageRatio: 0.115,
-        armorShred: 0.32,
-        healthyTargetThreshold: 0.72,
-        healthyTargetDamageMultiplier: 0.84,
+        radius: 30,
+        maxHpDamageRatio: 0.08,
+        armorShred: 0.25,
+        healthyTargetThreshold: 0.6,
+        healthyTargetDamageMultiplier: 0.75,
       },
     ],
   },

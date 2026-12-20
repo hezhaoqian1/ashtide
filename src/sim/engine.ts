@@ -60,6 +60,7 @@ import {
   prepareGuardrailWallContact,
   pruneDeadPainShackles,
   flushDeferredAsherScorchBurnDecayExpansion,
+  flushTwinBeamPendingVolleyIfReadyExpansion,
   releaseAsherEmberCharges,
   resolveThermalShieldOverheatBuyoutExpansion,
   shouldTriggerOverheatExpansion,
@@ -7617,6 +7618,12 @@ function fireTurretVolley(
     state.expansionMods?.hasTwinBeamFilament === true
       ? Math.max(1, Math.trunc(turret.shotsFired) + 1)
       : 0;
+  const isTwinBeamMultiPellet =
+    state.expansionMods?.hasTwinBeamFilament === true && count > 1;
+  const shotVolleyAimAngle =
+    isTwinBeamMultiPellet && Number.isFinite(turret.aimAngle)
+      ? Math.round(turret.aimAngle * 10_000) / 10_000
+      : undefined;
   const stampedGearshiftCrit =
     (state.expansionMods?.hasCapacitorStrike === true || state.cardMods.longRangeFarCritBonus > 0) &&
     expansionShotModsScratch.bonusCritChance > 0
@@ -7758,6 +7765,7 @@ function fireTurretVolley(
           : {}),
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+        ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
         ...(state.expansionMods?.hasPainShackle === true &&
         count > 1 &&
         i !== Math.floor(count / 2)
@@ -7913,6 +7921,7 @@ function fireTurretVolley(
           : {}),
         ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
         ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+        ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
         ...(state.expansionMods?.hasPainShackle === true &&
         count > 1 &&
         i !== Math.floor(count / 2)
@@ -7993,6 +8002,7 @@ function fireTurretVolley(
         : {}),
       ...(emberVolleyId > 0 ? { emberVolleyId } : {}),
       ...(shotVolleyId > 0 ? { volleyId: shotVolleyId } : {}),
+      ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
       ...(state.expansionMods?.hasPainShackle === true &&
       count > 1 &&
       i !== Math.floor(count / 2)
@@ -9815,6 +9825,9 @@ function stepProjectilesAndDamage(state: SimState, events: SimEvent[]): void {
   const projectiles = state.projectiles;
   const projLen = projectiles.length;
   if (projLen === 0) {
+    if (state.expansionMods?.hasTwinBeamFilament === true) {
+      flushTwinBeamPendingVolleyIfReadyExpansion(state, events);
+    }
     return;
   }
 
@@ -11611,6 +11624,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
     ) {
       projectiles.push(child);
     }
+  }
+
+  if (state.expansionMods?.hasTwinBeamFilament === true) {
+    flushTwinBeamPendingVolleyIfReadyExpansion(state, events);
   }
 
   projGridActive = false;
