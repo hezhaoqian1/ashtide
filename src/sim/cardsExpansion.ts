@@ -8438,6 +8438,68 @@ function computePylonRelayTriggerDamage(
 
 export type PylonRelayOutcome = 'none' | 'relayed' | 'consumed';
 
+export function peekEarliestProjectilePylonMetricExpansion(
+  state: SimState,
+  proj: Projectile,
+  overrideCircleRadius?: number,
+  maxSegmentT?: number,
+): number {
+  if (
+    proj.isDeployableShot === true ||
+    proj.isRicochetShot === true ||
+    proj.bouncedCount > 0
+  ) {
+    return Number.POSITIVE_INFINITY;
+  }
+  if (proj.delivery === 'returning_blade' && proj.pierceLeft < 0) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const em = state.expansionMods;
+  if (!((em?.pylonGlobalRelayCooldownTicks ?? 0) <= 0)) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const deployables = state.deployables;
+  if (!Array.isArray(deployables) || deployables.length === 0) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const relayRadiusPx =
+    sanitizeFinite(em?.pylonRelayRadiusRoadUnits, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+  const projRadius = overrideCircleRadius ?? proj.radius;
+  let bestMetric = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    if (
+      d.kind !== 'arc_pylon' ||
+      (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) ||
+      !(d.relayCooldownTicks <= 0)
+    ) {
+      continue;
+    }
+    const combinedR = projRadius + d.radius;
+    let hit: boolean;
+    let metric: number;
+    if (overrideCircleRadius !== undefined) {
+      const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
+      hit = distSq <= combinedR * combinedR;
+      metric = distSq;
+    } else {
+      hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
+      if (hit && maxSegmentT !== undefined && segmentCircleScratch.tHit > maxSegmentT + 1e-9) {
+        hit = false;
+      }
+      metric = segmentCircleScratch.tHit;
+    }
+    if (
+      hit &&
+      metric < bestMetric &&
+      hasEngageableAsherInRadius(state, d.x, d.y, relayRadiusPx)
+    ) {
+      bestMetric = metric;
+    }
+  }
+  return bestMetric;
+}
+
 export function checkProjectilePylonRelayExpansion(
   state: SimState,
   proj: Projectile,
@@ -9442,6 +9504,53 @@ function triggerEmpoweredStakeDetonation(state: SimState, bestIdx: number, event
 }
 
 export type SlagMineDetonateOutcome = 'none' | 'detonated' | 'consumed';
+
+export function peekEarliestProjectileSlagMineMetricExpansion(
+  state: SimState,
+  proj: Projectile,
+  overrideCircleRadius?: number,
+  maxSegmentT?: number,
+): number {
+  const deployables = state.deployables;
+  if (
+    proj.hasDetonatedSlagMine === true ||
+    proj.isDeployableShot === true ||
+    proj.isRicochetShot === true ||
+    proj.bouncedCount > 0 ||
+    (proj.delivery === 'returning_blade' && proj.pierceLeft < 0) ||
+    state.expansionMods?.hasSlagMineStake !== true ||
+    !Array.isArray(deployables) ||
+    deployables.length === 0
+  ) {
+    return Number.POSITIVE_INFINITY;
+  }
+  const projRadius = overrideCircleRadius ?? proj.radius;
+  let bestMetric = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    if (d.kind !== 'slag_mine_stake' || d.remainingTicks <= 0 || d.actionCooldownTicks > 0) {
+      continue;
+    }
+    const combinedR = projRadius + d.radius;
+    let hit: boolean;
+    let metric: number;
+    if (overrideCircleRadius !== undefined) {
+      const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
+      hit = distSq <= combinedR * combinedR;
+      metric = distSq;
+    } else {
+      hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
+      if (hit && maxSegmentT !== undefined && segmentCircleScratch.tHit > maxSegmentT + 1e-9) {
+        hit = false;
+      }
+      metric = segmentCircleScratch.tHit;
+    }
+    if (hit && metric < bestMetric) {
+      bestMetric = metric;
+    }
+  }
+  return bestMetric;
+}
 
 export function checkProjectileSlagMineDetonationExpansion(
   state: SimState, proj: Projectile, events: SimEvent[], callbacks: ExpansionDamageCallbacks, overrideCircleRadius?: number, maxSegmentT?: number,
