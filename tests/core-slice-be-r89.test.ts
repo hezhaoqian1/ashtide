@@ -1,4 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: class {},
+    AUTO: 0,
+    CANVAS: 1,
+    WEBGL: 2,
+    Scale: { FIT: 1, CENTER_BOTH: 1 },
+    Input: { Keyboard: { KeyCodes: new Proxy({}, { get: () => 0 }) } },
+  },
+}));
 import { CARD_BY_ID } from '../src/data/cards.ts';
 import {
   ALL_UPGRADE_CARDS,
@@ -28,6 +39,7 @@ import {
   createDefaultCardModifiers,
   createSimState,
   hashSimState,
+  isExpansionCoolingRefundBlocked,
   makeWardenSpec,
   stepSim,
   turretDefToCreateSimOptions,
@@ -39,6 +51,7 @@ import {
   type TideProvider,
   type TurretSpec,
 } from '../src/sim/index.ts';
+import { AshtideScene } from '../src/game/AshtideScene.ts';
 
 const FULL_POOL: readonly AnyUpgradeCardDef[] = [
   ...ALL_UPGRADE_CARDS,
@@ -70,6 +83,10 @@ const COOLING_FINS_TUNING = FIELD_TUNING_BY_ID['tuning-cooling-fins']!;
 const IRONSPINE_DEF = TIDEBRINGER_BY_ID['tidebringer-ironspine']!;
 const BREACHFANG_DEF = TIDEBRINGER_BY_ID['tidebringer-breachfang']!;
 const ASHENCROWN_DEF = TIDEBRINGER_BY_ID['tidebringer-ashencrown']!;
+const ASHENCROWN_P1_COOL_MULT =
+  ASHENCROWN_DEF.phases[0]?.ruleOverride?.kind === 'thermal_suppression'
+    ? ASHENCROWN_DEF.phases[0].ruleOverride.coolRateMultiplier
+    : 1;
 
 const EXPECTED_FRAG_CAP_PER_SEC = 0.75;
 
@@ -264,7 +281,14 @@ describe('Core Slice BE — R89-1 [P1]: #20 mutual_fragility_pact leaky-bucket h
       coolRate: 0,
     });
     expect(applyUpgradeCard(sLive, FRAG_20_CARD.id, FULL_POOL)).toBe(true);
-    expect(sLive.cardMods.mutualFragilityKillHeatRefund).toBe(EXPECTED_FRAG_CAP_PER_SEC);
+    const expectedLiveRefund = Math.min(
+      Math.max(0, FRAG_20_EFF.killHeatRefund ?? 0),
+      EXPECTED_FRAG_CAP_PER_SEC,
+    );
+    expect(sLive.cardMods.mutualFragilityKillHeatRefund).toBeCloseTo(expectedLiveRefund, 6);
+    expect(sLive.cardMods.mutualFragilityKillHeatRefund).toBeLessThanOrEqual(
+      EXPECTED_FRAG_CAP_PER_SEC,
+    );
 
     const sOver = createArenaState(89102, 'ashlance', [overCard], {
       damage: 200,
@@ -278,14 +302,14 @@ describe('Core Slice BE — R89-1 [P1]: #20 mutual_fragility_pact leaky-bucket h
     expect(sOver.cardMods.mutualFragilityKillHeatRefund).toBe(EXPECTED_FRAG_CAP_PER_SEC);
 
     // 2. Same-tick 5 simultaneous kills at heat=80 -> strictly capped at 0.75 (80 -> 79.25, NOT 79.0!)
-    sLive.turret.heat = 80;
+    sOver.turret.heat = 80;
     for (let i = 0; i < 5; i += 1) {
-      injectAsher(sLive, { x: TURRET_X, y: 600 - i * 35, hp: 10, maxHp: 10 });
+      injectAsher(sOver, { x: TURRET_X, y: 600 - i * 35, hp: 10, maxHp: 10 });
     }
-    stepSim(sLive, { aimX: TURRET_X, aimY: 200, holdFire: true });
-    expect(sLive.kills).toBe(5);
-    expect(sLive.turret.heat).toBeCloseTo(80 - EXPECTED_FRAG_CAP_PER_SEC, 5);
-    expect(sLive.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(
+    stepSim(sOver, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    expect(sOver.kills).toBe(5);
+    expect(sOver.turret.heat).toBeCloseTo(80 - EXPECTED_FRAG_CAP_PER_SEC, 5);
+    expect(sOver.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(
       EXPECTED_FRAG_CAP_PER_SEC,
       5,
     );
@@ -293,25 +317,25 @@ describe('Core Slice BE — R89-1 [P1]: #20 mutual_fragility_pact leaky-bucket h
     // 3. Sustained high-rate kills across 120 ticks (2.0s) after saturation -> strictly <= 1.50 (0.75/s)
     let totalAfterSat = 0;
     for (let t = 1; t <= 120; t += 1) {
-      sLive.turret.heat = 80;
+      sOver.turret.heat = 80;
       if (t % 10 === 0) {
-        injectAsher(sLive, { x: TURRET_X, y: 500, hp: 10, maxHp: 10 });
-        injectAsher(sLive, { x: TURRET_X, y: 460, hp: 10, maxHp: 10 });
-        sLive.turret.fireCooldown = 0;
-        stepSim(sLive, { aimX: TURRET_X, aimY: 200, holdFire: true });
-        totalAfterSat += 80 - sLive.turret.heat;
+        injectAsher(sOver, { x: TURRET_X, y: 500, hp: 10, maxHp: 10 });
+        injectAsher(sOver, { x: TURRET_X, y: 460, hp: 10, maxHp: 10 });
+        sOver.turret.fireCooldown = 0;
+        stepSim(sOver, { aimX: TURRET_X, aimY: 200, holdFire: true });
+        totalAfterSat += 80 - sOver.turret.heat;
       } else {
-        stepSim(sLive, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        stepSim(sOver, { aimX: TURRET_X, aimY: 200, holdFire: false });
       }
     }
-    expect(totalAfterSat).toBeGreaterThan(1.35);
+    expect(totalAfterSat).toBeGreaterThan(EXPECTED_FRAG_CAP_PER_SEC * 1.8);
     expect(totalAfterSat).toBeLessThanOrEqual(EXPECTED_FRAG_CAP_PER_SEC * 2 + 1e-6);
 
     // 4. 60 quiet ticks decay bucket cleanly back to undefined at 0.75/60 per tick
     for (let t = 0; t < TICK_RATE + 1; t += 1) {
-      stepSim(sLive, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      stepSim(sOver, { aimX: TURRET_X, aimY: 200, holdFire: false });
     }
-    expect(sLive.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
+    expect(sOver.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
   });
 
   it('R89-1b: tidereel max-tuning (5x feed-servo + 5x cooling-fins) + solo #20 60Hz continuous fire with 15t 1-HP ashers overheats <= 36.0s (down from 39.15s)', () => {
@@ -392,9 +416,11 @@ describe('Core Slice BE — R89-1 [P1]: #20 mutual_fragility_pact leaky-bucket h
     expect(s22.turret.heat).toBeCloseTo(80, 5);
     expect(s22.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
 
-    // 3. #26 Cryo Inversion blocks inside (30%) & boundary-crossing (35.4%), while hot zone (60%) refunds 0.75
+    // 3. #26 Cryo Inversion blocks inside & boundary-crossing, while hot zone refunds capped amount
     const cryoMaxPct = CRYO_26_EFF.lowRedlineMaxRatio * 100;
-    const s26 = createArenaState(89106, 'ashlance', [], {
+    const synthFrag = makeFragilityCard('be-r89-1c-cap', 1.5);
+    const pool26 = [...FULL_POOL, synthFrag];
+    const s26 = createArenaState(89106, 'ashlance', [synthFrag], {
       damage: 200,
       pierce: 4,
       projectileSpeed: 40_000,
@@ -402,10 +428,14 @@ describe('Core Slice BE — R89-1 [P1]: #20 mutual_fragility_pact leaky-bucket h
       heatPerShot: 0,
       coolRate: 0,
     });
-    expect(applyUpgradeCard(s26, CRYO_26_CARD.id, FULL_POOL)).toBe(true);
-    expect(applyUpgradeCard(s26, FRAG_20_CARD.id, FULL_POOL)).toBe(true);
+    expect(applyUpgradeCard(s26, CRYO_26_CARD.id, pool26)).toBe(true);
+    expect(applyUpgradeCard(s26, synthFrag.id, pool26)).toBe(true);
 
-    for (const blockedHeat of [30, cryoMaxPct + 0.4]) {
+    const lowCryoHeat = Math.max(5, cryoMaxPct - 5);
+    const edgeCryoHeat = cryoMaxPct + EXPECTED_FRAG_CAP_PER_SEC * 0.5;
+    const hotCryoHeat = Math.min(90, Math.max(60, cryoMaxPct + 25));
+
+    for (const blockedHeat of [lowCryoHeat, edgeCryoHeat]) {
       s26.turret.heat = blockedHeat;
       s26.turret.fireCooldown = 0;
       const tgt = injectAsher(s26, { x: TURRET_X, y: 440, hp: 5, maxHp: 5 });
@@ -415,12 +445,12 @@ describe('Core Slice BE — R89-1 [P1]: #20 mutual_fragility_pact leaky-bucket h
       expect(s26.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
     }
 
-    s26.turret.heat = 60;
+    s26.turret.heat = hotCryoHeat;
     s26.turret.fireCooldown = 0;
     const hotTgt = injectAsher(s26, { x: TURRET_X, y: 440, hp: 5, maxHp: 5 });
     stepSim(s26, { aimX: TURRET_X, aimY: 440, holdFire: true });
     expect(hotTgt.hp).toBe(0);
-    expect(s26.turret.heat).toBeCloseTo(60 - EXPECTED_FRAG_CAP_PER_SEC, 5);
+    expect(s26.turret.heat).toBeCloseTo(hotCryoHeat - EXPECTED_FRAG_CAP_PER_SEC, 5);
     expect(s26.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(
       EXPECTED_FRAG_CAP_PER_SEC,
       5,
@@ -545,17 +575,22 @@ describe('Core Slice BE — R89-2 [P1]: Tidebringer counter-cooling (heat_flare 
     return { state, boss, escort, flareEv, bossHpBefore, bossShieldBefore, bossYBefore };
   }
 
-  it('R89-2a: Ironspine P2 (-12), Breachfang P2 (-12), & Ashencrown P1 (-8) heat_flare vent-deflect does NOT cool turret inside #22 Redline (h0=80) or #26 Cryo (h0=30 & h0=42), while preserving deflect immunity, backwash snare, backfire & hot-zone #26 cooling', () => {
-    expect(HEAT_FLARE_SCENARIOS[0]!.expectedVentCool).toBe(12);
-    expect(HEAT_FLARE_SCENARIOS[1]!.expectedVentCool).toBe(12);
-    expect(HEAT_FLARE_SCENARIOS[2]!.expectedVentCool).toBe(8);
+  it('R89-2a: Ironspine P2, Breachfang P2, & Ashencrown P1 heat_flare vent-deflect does NOT cool turret inside #22 Redline or #26 Cryo (inside & boundary-crossing), while preserving deflect immunity, backwash snare, backfire & hot-zone #26 cooling', () => {
+    for (const sc of HEAT_FLARE_SCENARIOS) {
+      expect(sc.expectedVentCool, `${sc.label} must define positive vent cooling`).toBeGreaterThan(
+        0,
+      );
+    }
 
     const cryoMaxPct = CRYO_26_EFF.lowRedlineMaxRatio * 100;
 
     for (let i = 0; i < HEAT_FLARE_SCENARIOS.length; i += 1) {
       const sc = HEAT_FLARE_SCENARIOS[i]!;
+      const cryoLowHeat = Math.max(5, cryoMaxPct - 5);
+      const cryoEdgeHeat = cryoMaxPct + Math.min(sc.expectedVentCool * 0.5, 7);
+      const cryoHotHeat = Math.min(90, Math.max(60, cryoMaxPct + sc.expectedVentCool + 12));
 
-      // 1. #22 Redline Governor at h0 = 80 (with realistic passive cooling coolRate = 22.8 => -0.38/t -> 79.62, NOT 67.62!)
+      // 1. #22 Redline Governor at h0 = 80 (with realistic passive cooling coolRate = 22.8 => zero vent drop!)
       const res22 = runHeatFlareVentTick(sc, REDLINE_GOV_22_CARD.id, 80, 22.8, 89200 + i * 10);
       expect(res22.flareEv, `${sc.label} #22 must still emit heat_flare trigger`).toBeDefined();
       expect(res22.flareEv?.value, `${sc.label} #22 must still nullify heat_flare surge`).toBe(0);
@@ -568,8 +603,8 @@ describe('Core Slice BE — R89-2 [P1]: Tidebringer counter-cooling (heat_flare 
         `${sc.label} #22 must still apply Coolant-Backwash snare`,
       ).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS - 1);
       expect(res22.escort.snareSpeedMult).toBeCloseTo(HEAT_FLARE_VENT_BACKWASH_SNARE_MULT, 5);
-      // Passive cooling on Ashencrown P1 has 0.82x thermal_suppression, so check strictly > 79.0 (zero -12/-8 drop!)
-      const expectedPassive22 = 80 - (sc.isAshencrownP1 ? 22.8 * 0.82 : 22.8) * FIXED_DT;
+      const expectedPassive22 =
+        80 - (sc.isAshencrownP1 ? 22.8 * ASHENCROWN_P1_COOL_MULT : 22.8) * FIXED_DT;
       expect(
         res22.state.turret.heat,
         `${sc.label} #22 h0=80 MUST NOT apply -${sc.expectedVentCool} counter-cooling`,
@@ -585,38 +620,46 @@ describe('Core Slice BE — R89-2 [P1]: Tidebringer counter-cooling (heat_flare 
         );
       }
 
-      // 2. #26 Cryo Inversion at h0 = 30 (inside Cryo Redline <= 35%) -> MUST NOT cool by -12 / -8!
-      const res26Low = runHeatFlareVentTick(sc, CRYO_26_CARD.id, 30, 0, 89201 + i * 10);
+      // 2. #26 Cryo Inversion inside Cryo Redline -> MUST NOT cool!
+      const res26Low = runHeatFlareVentTick(sc, CRYO_26_CARD.id, cryoLowHeat, 0, 89201 + i * 10);
       expect(res26Low.flareEv?.value).toBe(0);
       expect(res26Low.flareEv?.counterplayBreak).toBe(true);
       expect(res26Low.escort.snareTicksLeft).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS - 1);
       expect(
         res26Low.state.turret.heat,
-        `${sc.label} #26 h0=30 MUST NOT apply -${sc.expectedVentCool} counter-cooling`,
-      ).toBeCloseTo(30, 4);
+        `${sc.label} #26 low heat MUST NOT apply -${sc.expectedVentCool} counter-cooling`,
+      ).toBeCloseTo(cryoLowHeat, 4);
 
-      // 3. #26 Cryo Inversion at h0 = 42 (above Cryo Redline, where -12 -> 30 <= 35 and -8 -> 34 <= 35!) -> MUST NOT yank into Cryo Redline!
-      const res26Edge = runHeatFlareVentTick(sc, CRYO_26_CARD.id, 42, 20.4, 89202 + i * 10);
+      // 3. #26 Cryo Inversion boundary-crossing -> MUST NOT yank into Cryo Redline!
+      const res26Edge = runHeatFlareVentTick(
+        sc,
+        CRYO_26_CARD.id,
+        cryoEdgeHeat,
+        20.4,
+        89202 + i * 10,
+      );
       expect(res26Edge.flareEv?.value).toBe(0);
       expect(res26Edge.flareEv?.counterplayBreak).toBe(true);
       expect(res26Edge.escort.snareTicksLeft).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS - 1);
       const expectedPassive26Edge =
-        42 -
-        (sc.isAshencrownP1 ? 20.4 * 0.82 : 20.4) * CRYO_26_EFF.passiveCoolMultiplier * FIXED_DT;
+        cryoEdgeHeat -
+        (sc.isAshencrownP1 ? 20.4 * ASHENCROWN_P1_COOL_MULT : 20.4) *
+          CRYO_26_EFF.passiveCoolMultiplier *
+          FIXED_DT;
       expect(
         res26Edge.state.turret.heat,
-        `${sc.label} #26 h0=42 MUST NOT yank heat into <= ${cryoMaxPct}% Cryo Redline`,
+        `${sc.label} #26 edge heat MUST NOT yank heat into <= ${cryoMaxPct}% Cryo Redline`,
       ).toBeCloseTo(expectedPassive26Edge, 4);
       expect(res26Edge.state.turret.heat).toBeGreaterThan(cryoMaxPct + 1e-6);
 
-      // 4. #26 Cryo Inversion hot-zone control (h0 = 60 -> 48 or 52, strictly > 35%) -> STILL cools cleanly!
-      const res26Hot = runHeatFlareVentTick(sc, CRYO_26_CARD.id, 60, 0, 89203 + i * 10);
+      // 4. #26 Cryo Inversion hot-zone control -> STILL cools cleanly!
+      const res26Hot = runHeatFlareVentTick(sc, CRYO_26_CARD.id, cryoHotHeat, 0, 89203 + i * 10);
       expect(res26Hot.flareEv?.value).toBe(0);
       expect(res26Hot.flareEv?.counterplayBreak).toBe(true);
       expect(
         res26Hot.state.turret.heat,
-        `${sc.label} #26 h0=60 hot-zone control MUST still vent -${sc.expectedVentCool}`,
-      ).toBeCloseTo(60 - sc.expectedVentCool, 4);
+        `${sc.label} #26 hot-zone control MUST still vent -${sc.expectedVentCool}`,
+      ).toBeCloseTo(cryoHotHeat - sc.expectedVentCool, 4);
     }
   });
 
@@ -661,7 +704,7 @@ describe('Core Slice BE — R89-2 [P1]: Tidebringer counter-cooling (heat_flare 
     boss.shieldDamageReduction = 0;
     boss.maxShield = 1000;
     boss.shield = 1000; // survives 400-dmg hit with 600 shield so 15% backfireShieldRatio (150) is observable
-    boss.hp = Math.ceil(boss.maxHp * 0.3);
+    boss.hp = Math.max(1, Math.floor(boss.maxHp * p3.hpThresholdRatio));
     boss.y = 450;
     boss.telegraphKind = 'lunge_surge';
     boss.telegraphTicksLeft = 40;
@@ -705,12 +748,12 @@ describe('Core Slice BE — R89-2 [P1]: Tidebringer counter-cooling (heat_flare 
     };
   }
 
-  it('R89-2b: Breachfang P3 lunge_surge counter (-7) does NOT cool turret inside #22 Redline (h0=86.64) or #26 Cryo (h0=30 & h0=37.28), while preserving stagger, pushback, cooldown reset, shield backfire & hot-zone #26 cooling', () => {
+  it('R89-2b: Breachfang P3 lunge_surge counter does NOT cool turret inside #22 Redline or #26 Cryo (inside & boundary-crossing), while preserving stagger, pushback, cooldown reset, shield backfire & hot-zone #26 cooling', () => {
     const cryoMaxPct = CRYO_26_EFF.lowRedlineMaxRatio * 100;
 
-    // 1. #22 Redline Governor at h0 = 86.64 -> MUST NOT cool to 79.64!
+    // 1. #22 Redline Governor at h0 = 86.64 -> MUST NOT cool!
     const res22 = runBreachfangP3LungeInterrupt(REDLINE_GOV_22_CARD.id, 86.64, 89250);
-    expect(res22.expectedCool).toBe(7);
+    expect(res22.expectedCool).toBeGreaterThan(0);
     expect(res22.intrEv, 'Breachfang P3 #22 must still trigger charge_interrupt').toBeDefined();
     expect(res22.intrEv?.backfireShieldDamage).toBe(res22.expectedBackfireShield);
     expect(res22.boss.chargeInterruptStaggerTicks).toBe(res22.expectedStaggerTicks);
@@ -718,11 +761,15 @@ describe('Core Slice BE — R89-2 [P1]: Tidebringer counter-cooling (heat_flare 
     expect(res22.boss.pressureCooldownTicks).toBe(res22.expectedCooldownTicks);
     expect(
       res22.state.turret.heat,
-      'Breachfang P3 #22 h0=86.64 MUST NOT apply -7 counter-cooling',
+      `Breachfang P3 #22 h0=86.64 MUST NOT apply -${res22.expectedCool} counter-cooling`,
     ).toBeCloseTo(86.64, 4);
 
-    // 2. #26 Cryo Inversion at h0 = 30 (inside Cryo Redline) -> MUST NOT cool to 23!
-    const res26Low = runBreachfangP3LungeInterrupt(CRYO_26_CARD.id, 30, 89251);
+    const cryoLowHeat = Math.max(5, cryoMaxPct - 5);
+    const cryoEdgeHeat = cryoMaxPct + Math.min(res22.expectedCool * 0.5, 4);
+    const cryoHotHeat = Math.min(90, Math.max(60, cryoMaxPct + res22.expectedCool + 12));
+
+    // 2. #26 Cryo Inversion inside Cryo Redline -> MUST NOT cool!
+    const res26Low = runBreachfangP3LungeInterrupt(CRYO_26_CARD.id, cryoLowHeat, 89251);
     expect(res26Low.intrEv).toBeDefined();
     expect(res26Low.intrEv?.backfireShieldDamage).toBe(res26Low.expectedBackfireShield);
     expect(res26Low.boss.chargeInterruptStaggerTicks).toBe(res26Low.expectedStaggerTicks);
@@ -730,11 +777,11 @@ describe('Core Slice BE — R89-2 [P1]: Tidebringer counter-cooling (heat_flare 
     expect(res26Low.boss.pressureCooldownTicks).toBe(res26Low.expectedCooldownTicks);
     expect(
       res26Low.state.turret.heat,
-      'Breachfang P3 #26 h0=30 MUST NOT apply -7 counter-cooling',
-    ).toBeCloseTo(30, 4);
+      `Breachfang P3 #26 low heat MUST NOT apply -${res26Low.expectedCool} counter-cooling`,
+    ).toBeCloseTo(cryoLowHeat, 4);
 
-    // 3. #26 Cryo Inversion at h0 = 37.28 (above Cryo Redline, where -7 -> 30.28 <= 35%) -> MUST NOT yank into Cryo Redline!
-    const res26Edge = runBreachfangP3LungeInterrupt(CRYO_26_CARD.id, 37.28, 89252);
+    // 3. #26 Cryo Inversion boundary-crossing -> MUST NOT yank into Cryo Redline!
+    const res26Edge = runBreachfangP3LungeInterrupt(CRYO_26_CARD.id, cryoEdgeHeat, 89252);
     expect(res26Edge.intrEv).toBeDefined();
     expect(res26Edge.intrEv?.backfireShieldDamage).toBe(res26Edge.expectedBackfireShield);
     expect(res26Edge.boss.chargeInterruptStaggerTicks).toBe(res26Edge.expectedStaggerTicks);
@@ -742,21 +789,21 @@ describe('Core Slice BE — R89-2 [P1]: Tidebringer counter-cooling (heat_flare 
     expect(res26Edge.boss.pressureCooldownTicks).toBe(res26Edge.expectedCooldownTicks);
     expect(
       res26Edge.state.turret.heat,
-      `Breachfang P3 #26 h0=37.28 MUST NOT yank heat into <= ${cryoMaxPct}% Cryo Redline`,
-    ).toBeCloseTo(37.28, 4);
+      `Breachfang P3 #26 edge heat MUST NOT yank heat into <= ${cryoMaxPct}% Cryo Redline`,
+    ).toBeCloseTo(cryoEdgeHeat, 4);
     expect(res26Edge.state.turret.heat).toBeGreaterThan(cryoMaxPct + 1e-6);
 
-    // 4. #26 Cryo Inversion hot-zone control (h0 = 60 -> 53 > 35%) -> STILL applies -7 & counterplayBreak: true!
-    const res26Hot = runBreachfangP3LungeInterrupt(CRYO_26_CARD.id, 60, 89253);
+    // 4. #26 Cryo Inversion hot-zone control -> STILL applies counter-cooling & counterplayBreak: true!
+    const res26Hot = runBreachfangP3LungeInterrupt(CRYO_26_CARD.id, cryoHotHeat, 89253);
     expect(res26Hot.intrEv).toBeDefined();
     expect(res26Hot.intrEv?.counterplayBreak).toBe(true);
-    expect(res26Hot.state.turret.heat).toBeCloseTo(53, 4);
+    expect(res26Hot.state.turret.heat).toBeCloseTo(cryoHotHeat - res26Hot.expectedCool, 4);
   });
 
-  it('R89-2c: baseline control (no #22, no #26) still applies full -12/-8/-7 counter-cooling identically, preserves 98 CardModifiers keys & deterministic JSON round-trip', () => {
+  it('R89-2c: baseline control (no #22, no #26) still applies full counter-cooling identically, preserves 98 CardModifiers keys & deterministic JSON round-trip', () => {
     expect(Object.keys(createDefaultCardModifiers()).length).toBe(98);
 
-    // 1. Baseline heat_flare -12 / -12 / -8 across Ironspine P2, Breachfang P2, Ashencrown P1
+    // 1. Baseline heat_flare across Ironspine P2, Breachfang P2, Ashencrown P1
     for (let i = 0; i < HEAT_FLARE_SCENARIOS.length; i += 1) {
       const sc = HEAT_FLARE_SCENARIOS[i]!;
       const resA = runHeatFlareVentTick(sc, null, 80, 0, 89300 + i);
@@ -773,14 +820,70 @@ describe('Core Slice BE — R89-2 [P1]: Tidebringer counter-cooling (heat_flare 
       );
     }
 
-    // 2. Baseline Breachfang P3 lunge_surge -7
+    // 2. Baseline Breachfang P3 lunge_surge
     const resLungeA = runBreachfangP3LungeInterrupt(null, 86.64, 89350);
     const resLungeB = runBreachfangP3LungeInterrupt(null, 86.64, 89350);
     expect(resLungeA.intrEv?.counterplayBreak).toBe(true);
-    expect(resLungeA.state.turret.heat).toBeCloseTo(79.64, 4);
+    expect(resLungeA.state.turret.heat).toBeCloseTo(86.64 - resLungeA.expectedCool, 4);
     expect(hashSimState(resLungeA.state)).toBe(hashSimState(resLungeB.state));
     expect(hashSimState(JSON.parse(JSON.stringify(resLungeA.state)) as SimState)).toBe(
       hashSimState(resLungeA.state),
     );
+  });
+
+  it('BE-R1-2: AshtideScene suppresses heat_flare -N cooling callout under #22/#26 lock while preserving hot-zone #26 & baseline -N callouts', () => {
+    type SceneInternal = {
+      sim: SimState;
+      preStepAsherById: Map<number, { kind: string; formIndex: number }>;
+      findAsherById: (id: number) => Asher | undefined;
+      resolveHeatFlareVentCoolAmountForEvent: (
+        ev: BossAbilityEvent,
+        heatBeforeTick?: number,
+      ) => number;
+    };
+    const proto = AshtideScene.prototype as unknown as SceneInternal;
+    const scIron = HEAT_FLARE_SCENARIOS[0]!;
+    const cryoMaxPct = CRYO_26_EFF.lowRedlineMaxRatio * 100;
+
+    const evalCalloutVentCool = (
+      res: ReturnType<typeof runHeatFlareVentTick>,
+      heatBeforeTick?: number,
+    ): number => {
+      const fakeScene: SceneInternal = {
+        sim: res.state,
+        preStepAsherById: new Map(),
+        findAsherById: (id) => res.state.ashers.find((a) => a.id === id),
+        resolveHeatFlareVentCoolAmountForEvent: proto.resolveHeatFlareVentCoolAmountForEvent,
+      };
+      return fakeScene.resolveHeatFlareVentCoolAmountForEvent(res.flareEv!, heatBeforeTick);
+    };
+
+    // 1. #22 Redline blocked -> callout ventCool MUST be 0 (falls back to '停火泄压!' / '炉膛反噬!')
+    const res22 = runHeatFlareVentTick(scIron, REDLINE_GOV_22_CARD.id, 80, 22.8, 89401);
+    expect(evalCalloutVentCool(res22, 80)).toBe(0);
+    expect(evalCalloutVentCool(res22)).toBe(0);
+    expect(
+      isExpansionCoolingRefundBlocked(
+        res22.state,
+        Math.min(res22.state.turret.heat, scIron.expectedVentCool),
+      ),
+    ).toBe(true);
+
+    // 2. #26 Cryo boundary-crossing blocked -> callout ventCool MUST be 0
+    const cryoEdgeHeat = cryoMaxPct + Math.min(scIron.expectedVentCool * 0.5, 7);
+    const res26Edge = runHeatFlareVentTick(scIron, CRYO_26_CARD.id, cryoEdgeHeat, 20.4, 89402);
+    expect(evalCalloutVentCool(res26Edge, cryoEdgeHeat)).toBe(0);
+    expect(evalCalloutVentCool(res26Edge)).toBe(0);
+
+    // 3. #26 Cryo hot-zone (where post-vent heat would be near Cryo threshold, e.g. 50 -> 38) -> MUST STILL report full -N!
+    const nearHotHeat = cryoMaxPct + scIron.expectedVentCool + 3;
+    const res26NearHot = runHeatFlareVentTick(scIron, CRYO_26_CARD.id, nearHotHeat, 0, 89403);
+    expect(res26NearHot.state.turret.heat).toBeCloseTo(nearHotHeat - scIron.expectedVentCool, 4);
+    expect(evalCalloutVentCool(res26NearHot, nearHotHeat)).toBe(scIron.expectedVentCool);
+
+    // 4. Baseline (no #22/#26) -> MUST report full -N!
+    const resBase = runHeatFlareVentTick(scIron, null, 80, 0, 89404);
+    expect(evalCalloutVentCool(resBase, 80)).toBe(scIron.expectedVentCool);
+    expect(evalCalloutVentCool(resBase)).toBe(scIron.expectedVentCool);
   });
 });

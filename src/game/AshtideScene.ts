@@ -643,6 +643,7 @@ import {
   isBossCorridorActive,
   hasRailCorridorMutualDrActiveExpansion,
   isBossEntering,
+  isExpansionCoolingRefundBlocked,
   isFlareSkitterPounceActive,
   isTurretHeatFlareVentReady,
   mapCardCategory,
@@ -13192,6 +13193,7 @@ export class AshtideScene extends Phaser.Scene {
             events,
             overheatedBeforeTick,
             phaseBeforeTick,
+            heatBeforeTick,
           );
           this.detectKnockbackAfterimages();
           if (throttleDelta !== 0 && this.pendingThrottleDelta === 0) {
@@ -27193,6 +27195,7 @@ export class AshtideScene extends Phaser.Scene {
     events: readonly SimEvent[],
     overheatedBeforeTick?: boolean,
     phaseBeforeTick?: SimPhase,
+    heatBeforeTick?: number,
   ): boolean {
     this.syncTurretHitstopConfig();
     this.bossPhaseChangedCount = 0;
@@ -30645,7 +30648,7 @@ export class AshtideScene extends Phaser.Scene {
                   this.sweepCalloutIsBossPriority &&
                   this.sweepCalloutBossKind === 'interrupt';
                 if (!interruptHolding) {
-                  const ventCool = this.resolveHeatFlareVentCoolAmountForEvent(ev);
+                  const ventCool = this.resolveHeatFlareVentCoolAmountForEvent(ev, heatBeforeTick);
                   const ventCalloutText = hasAshencrownFurnaceBackfire
                     ? ventCool === 8
                       ? '炉膛反噬 -8!'
@@ -34236,6 +34239,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private resolveHeatFlareVentCoolAmountForEvent(
     ev: Extract<SimEvent, { type: 'boss_ability' }>,
+    heatBeforeTick?: number,
   ): number {
     const livingBoss = this.findAsherById(ev.targetId);
     const preStep = this.preStepAsherById.get(ev.targetId);
@@ -34262,21 +34266,47 @@ export class AshtideScene extends Phaser.Scene {
         Math.trunc((livingBoss?.formIndex ?? preStep?.formIndex ?? 1) - 1),
       ),
     );
+    let rawVentCool = 0;
     const activePressure = def.phases[formIdx]?.pressure;
     if (
       activePressure !== undefined &&
       activePressure.kind === 'heat_flare' &&
       Number.isFinite(activePressure.turretHeatAdd)
     ) {
-      return computeHeatFlareVentCoolAmount(activePressure.turretHeatAdd);
-    }
-    for (let i = 0; i < def.phases.length; i += 1) {
-      const p = def.phases[i]?.pressure;
-      if (p !== undefined && p.kind === 'heat_flare' && Number.isFinite(p.turretHeatAdd)) {
-        return computeHeatFlareVentCoolAmount(p.turretHeatAdd);
+      rawVentCool = computeHeatFlareVentCoolAmount(activePressure.turretHeatAdd);
+    } else {
+      for (let i = 0; i < def.phases.length; i += 1) {
+        const p = def.phases[i]?.pressure;
+        if (p !== undefined && p.kind === 'heat_flare' && Number.isFinite(p.turretHeatAdd)) {
+          rawVentCool = computeHeatFlareVentCoolAmount(p.turretHeatAdd);
+          break;
+        }
       }
     }
-    return 0;
+    if (rawVentCool <= 0) {
+      return 0;
+    }
+    const em = this.sim.expansionMods;
+    if (em !== undefined && (em.hasRedlineGovernor === true || em.hasCryoInversion === true)) {
+      if (heatBeforeTick !== undefined && Number.isFinite(heatBeforeTick)) {
+        const safePreHeat = Math.max(0, heatBeforeTick);
+        const clampedRefund = Math.min(safePreHeat, rawVentCool);
+        if (
+          isExpansionCoolingRefundBlocked(this.sim, clampedRefund, safePreHeat) &&
+          safePreHeat - this.sim.turret.heat < clampedRefund - 1e-3
+        ) {
+          return 0;
+        }
+      } else {
+        const curHeat = Number.isFinite(this.sim.turret.heat)
+          ? Math.max(0, this.sim.turret.heat)
+          : 0;
+        if (isExpansionCoolingRefundBlocked(this.sim, Math.min(curHeat, rawVentCool))) {
+          return 0;
+        }
+      }
+    }
+    return rawVentCool;
   }
 
   private showBossCounterplayCallout(
@@ -52765,14 +52795,25 @@ export class AshtideScene extends Phaser.Scene {
       const flareHeatAdd = flareBoss !== null ? this.resolveBossHeatFlareAdd(flareBoss) : 0;
       const maxHeat = Math.max(1, turret.spec.maxHeat);
       if (flareHeatAdd > 0) {
-        const ventCool = computeHeatFlareVentCoolAmount(flareHeatAdd);
-        if (ventCool > 0 && this.resolveDisplayedHeatFlareVentReady(flareBoss, turret, flareHeatAdd)) {
-          const cooledRatio = clamp((turret.heat - ventCool) / maxHeat, 0, heatRatio);
-          if (heatRatio > cooledRatio + 0.001) {
-            hasHeatFlareVentPreview = true;
-            heatFlareCooledRatio = cooledRatio;
-            heatFlareVentA0 = arcStart + arcSpan * cooledRatio;
-            heatFlareVentA1 = arcStart + arcSpan * heatRatio;
+        const rawVentCool = computeHeatFlareVentCoolAmount(flareHeatAdd);
+        if (
+          rawVentCool > 0 &&
+          this.resolveDisplayedHeatFlareVentReady(flareBoss, turret, flareHeatAdd)
+        ) {
+          const ventCool = isExpansionCoolingRefundBlocked(
+            this.sim,
+            Math.min(Math.max(0, turret.heat), rawVentCool),
+          )
+            ? 0
+            : rawVentCool;
+          if (ventCool > 0) {
+            const cooledRatio = clamp((turret.heat - ventCool) / maxHeat, 0, heatRatio);
+            if (heatRatio > cooledRatio + 0.001) {
+              hasHeatFlareVentPreview = true;
+              heatFlareCooledRatio = cooledRatio;
+              heatFlareVentA0 = arcStart + arcSpan * cooledRatio;
+              heatFlareVentA1 = arcStart + arcSpan * heatRatio;
+            }
           }
         } else if (heatRatio < 0.999) {
           const projRatio = clamp((turret.heat + flareHeatAdd) / maxHeat, heatRatio, 1);
@@ -54714,15 +54755,21 @@ export class AshtideScene extends Phaser.Scene {
       const flareHeatAdd = flareBoss !== null ? this.resolveBossHeatFlareAdd(flareBoss) : 0;
       const maxHeat = Math.max(1, this.sim.turret.spec.maxHeat);
       if (flareHeatAdd > 0) {
-        const ventCool = computeHeatFlareVentCoolAmount(flareHeatAdd);
+        const rawVentCool = computeHeatFlareVentCoolAmount(flareHeatAdd);
         if (
-          ventCool > 0 &&
+          rawVentCool > 0 &&
           this.resolveDisplayedHeatFlareVentReady(flareBoss, this.sim.turret, flareHeatAdd)
         ) {
+          const ventCool = isExpansionCoolingRefundBlocked(
+            this.sim,
+            Math.min(Math.max(0, this.sim.turret.heat), rawVentCool),
+          )
+            ? 0
+            : rawVentCool;
           const cooledRatio = clamp((this.sim.turret.heat - ventCool) / maxHeat, 0, heatRatio);
           const ventMaxX = heatBarX + unlockedBarW;
           const ventEndX = Math.min(heatBarX + heatBarW * heatRatio, ventMaxX);
-          if (heatRatio > cooledRatio + 0.001 && ventEndX > heatBarX + 0.5) {
+          if (ventCool > 0 && heatRatio > cooledRatio + 0.001 && ventEndX > heatBarX + 0.5) {
             const surgePulse = uiFlashVisible
               ? 0.5 + 0.5 * Math.sin(this.resolveSafeVisualTimeMs() * OVERHEAT_PULSE_RAD_PER_MS)
               : 0;
