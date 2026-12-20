@@ -769,6 +769,15 @@ function minInwardPolygonDistance(
   return minDist;
 }
 
+function pointInTri(px: number, py: number, t: RecordedTri): boolean {
+  const d1 = (px - t.x1) * (t.y0 - t.y1) - (t.x0 - t.x1) * (py - t.y1);
+  const d2 = (px - t.x2) * (t.y1 - t.y2) - (t.x1 - t.x2) * (py - t.y2);
+  const d3 = (px - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (py - t.y0);
+  const hasNeg = d1 < -1e-6 || d2 < -1e-6 || d3 < -1e-6;
+  const hasPos = d1 > 1e-6 || d2 > 1e-6 || d3 > 1e-6;
+  return !(hasNeg && hasPos);
+}
+
 function minTriangleNormalClearance(backing: RecordedTri, fg: RecordedTri): number {
   const bkVerts: readonly (readonly [number, number])[] = [
     [backing.x0, backing.y0],
@@ -891,6 +900,16 @@ describe('M5-19: 5 Specialized Turrets inDangerZone Barrel Visual Parity', () =>
         bad as unknown as boolean,
       );
       expect(actual, `malformed inDangerZone=${String(bad)} fails closed`).toEqual(baseline);
+    }
+
+    // 1D. [R40 #1 P2] Direct API priority & extreme heat: overheated=true && inDangerZone=true keeps critical tone;
+    // heatRatio=0 or NaN with inDangerZone=true does not downgrade below danger critical palette.
+    const ovBoth0 = resolveTurretThermalPalette(0.94, false, false, 0, true, true);
+    const ovOnly0 = resolveTurretThermalPalette(0.94, false, false, 0, true, false);
+    expect(ovBoth0, 'overheated=true && inDangerZone=true matches overheated palette @0%').toEqual(ovOnly0);
+    for (const edgeHeat of [0, Number.NaN] as const) {
+      const edgeDanger = resolveTurretThermalPalette(edgeHeat, false, false, 0, false, true);
+      expect(edgeDanger, `heatRatio=${String(edgeHeat)} with inDangerZone=true stays critical`).toEqual(d0);
     }
   });
 
@@ -1085,6 +1104,81 @@ describe('M5-19: 5 Specialized Turrets inDangerZone Barrel Visual Parity', () =>
         expect(
           gDanger100.triangles.some((t) => t.color === BARREL_STEEL_DANGER_100),
           `${delivery}: danger@100% barrelSteel`,
+        ).toBe(true);
+      }
+
+      // [R40 #1 P2] Direct API priority lock: overheated=true && inDangerZone=true MUST match overheated=true && inDangerZone=false bit-for-bit
+      const gOverheatedBoth = new WebGLSpyGraphics();
+      drawTurretBarrelProfile(
+        gOverheatedBoth,
+        cx,
+        cy,
+        angle,
+        recoil,
+        delivery,
+        1.0,
+        false,
+        false,
+        0,
+        true,
+        undefined,
+        true,
+      );
+      expect(
+        gOverheatedBoth.triangles,
+        `${delivery}: overheated=true strictly overrides inDangerZone=true (SHROUD_OVERHEATED / BARREL_STEEL_OVERHEATED)`,
+      ).toEqual(gOverheated.triangles);
+      expect(
+        gOverheatedBoth.triangles.some((t) => t.color === SHROUD_DANGER),
+        `${delivery}: overheated=true && inDangerZone=true must NOT regress to SHROUD_DANGER`,
+      ).toBe(false);
+
+      // [R40 #1 P2] drawTurretBarrelProfile malformed non-boolean 13th arg fails closed to false
+      for (const bad of [undefined, null, Number.NaN, 1, 'true', {}] as const) {
+        const gBad = new WebGLSpyGraphics();
+        drawTurretBarrelProfile(
+          gBad,
+          cx,
+          cy,
+          angle,
+          recoil,
+          delivery,
+          0.9,
+          true,
+          false,
+          0,
+          false,
+          undefined,
+          bad as unknown as boolean,
+        );
+        expect(gBad.triangles, `${delivery}: malformed inDangerZone=${String(bad)} fails closed`).toEqual(
+          gFalse.triangles,
+        );
+      }
+
+      // [R40 #1 P2] inDangerZone=true with heatRatio=0 or NaN never downgrades or emits NaN
+      for (const edgeHeat of [0, Number.NaN] as const) {
+        const gEdge = new WebGLSpyGraphics();
+        drawTurretBarrelProfile(
+          gEdge,
+          cx,
+          cy,
+          angle,
+          recoil,
+          delivery,
+          edgeHeat,
+          false,
+          false,
+          0,
+          false,
+          undefined,
+          true,
+        );
+        expect(gEdge.nanCount, `${delivery}: heat=${String(edgeHeat)} danger 0 NaN`).toBe(0);
+        expect(hasColor(gEdge, SHROUD_DANGER), `${delivery}: heat=${String(edgeHeat)} danger shroud`).toBe(true);
+        expect(
+          gEdge.triangles.some((t) => t.color === THERMAL_CRITICAL_STEADY),
+          `${delivery}: heat=${String(edgeHeat)} danger critical emissive`,
         ).toBe(true);
       }
     }
@@ -1383,27 +1477,131 @@ describe('M5-19: 5 Specialized Turrets inDangerZone Barrel Visual Parity', () =>
       'crownLip vs danger shroudMetal CR >= 3.05',
     ).toBeGreaterThanOrEqual(MIN_WCAG_CR);
 
-    // Dark recessed channels (0x11151d, 0x0d1015, 0x0c0f14) under thermal.color & thermal.accentColor >= 4.8:1
-    for (const bgHex of [CHASSIS_DARK_HEX, DARK_BACKING_HEX, OBSIDIAN_CONTOUR_HEX] as const) {
-      const bgRgb = unpackHex(bgHex);
-      const bgLum = rgbLum(bgRgb);
-      const t0 = dangerTones101[0]!.tone;
-      for (const [k, hex, alpha] of [
-        ['color', t0.color, t0.alpha],
-        ['accentColor', t0.accentColor, t0.accentAlpha],
-      ] as const) {
+    // [R40 #2 P2] Verify barrelSteel & SHROUD_DANGER across all 4 barrelSteel-using deliveries across Flash 0/25/50/75/100%
+    for (const delivery of ['rapid_stream', 'pierce_slug', 'breach_scatter', 'returning_blade'] as const) {
+      for (const step of [0, 25, 50, 75, 100] as const) {
+        const gCheck = new WebGLSpyGraphics();
+        drawTurretBarrelProfile(
+          gCheck,
+          270,
+          855,
+          -Math.PI * 0.5,
+          0,
+          delivery,
+          0.94,
+          true,
+          step > 0,
+          step / 100,
+          false,
+          undefined,
+          true,
+        );
         expect(
-          contrastRatio(rgbLum(blendFloat(unpackHex(hex), alpha, bgRgb)), bgLum),
-          `danger ${k} vs 0x${bgHex.toString(16)} float CR >= 4.8`,
-        ).toBeGreaterThanOrEqual(4.8);
+          gCheck.triangles.some((t) => t.color === SHROUD_DANGER),
+          `${delivery}@${step}% emits SHROUD_DANGER`,
+        ).toBe(true);
         expect(
-          contrastRatio(rgbLum(blend8Bit(unpackHex(hex), alpha, bgRgb)), bgLum),
-          `danger ${k} vs 0x${bgHex.toString(16)} 8-bit CR >= 4.8`,
-        ).toBeGreaterThanOrEqual(4.8);
+          gCheck.triangles.some((t) => t.color === barrelSteel101[step]!),
+          `${delivery}@${step}% emits exact barrelSteel 0x${barrelSteel101[step]!.toString(16)}`,
+        ).toBe(true);
       }
     }
 
-    // 4B. R77 2-Pass returning_blade teeth & escalating_lance spearhead backing clearance under inDangerZone=true
+    // [R40 #2 P2] Dark recessed channels (0x11151d, 0x181c24, 0x0d1015, 0x0c0f14) under thermal.color & thermal.accentColor >= 4.8:1 across ALL 101 Flash steps
+    for (const bgHex of [CHASSIS_DARK_HEX, CHASSIS_OUTLINE_HEX, DARK_BACKING_HEX, OBSIDIAN_CONTOUR_HEX] as const) {
+      const bgRgb = unpackHex(bgHex);
+      const bgLum = rgbLum(bgRgb);
+      for (let step = 0; step <= 100; step += 1) {
+        const tone = dangerTones101[step]!.tone;
+        for (const [k, hex, alpha] of [
+          ['color', tone.color, tone.alpha],
+          ['accentColor', tone.accentColor, tone.accentAlpha],
+        ] as const) {
+          expect(
+            contrastRatio(rgbLum(blendFloat(unpackHex(hex), alpha, bgRgb)), bgLum),
+            `danger ${k}@${step}% vs 0x${bgHex.toString(16)} float CR >= 4.8`,
+          ).toBeGreaterThanOrEqual(4.8);
+          expect(
+            contrastRatio(rgbLum(blend8Bit(unpackHex(hex), alpha, bgRgb)), bgLum),
+            `danger ${k}@${step}% vs 0x${bgHex.toString(16)} 8-bit CR >= 4.8`,
+          ).toBeGreaterThanOrEqual(4.8);
+        }
+      }
+    }
+
+    // [R40 #2 P2] Centroid-underlay scan (audit-r21 parity) across ALL 6 deliveries under inDangerZone=true at Flash 0% and 100%:
+    // Every emitted thermal emissive triangle MUST sit over dark recessed channel / backing (CR >= 4.8:1 vs topmost opaque underlay) with 0% later opaque occlusion.
+    for (const delivery of TURRET_DELIVERIES as readonly TurretDelivery[]) {
+      for (const [fLabel, flashOn, flashVal] of [
+        ['0%', false, 0],
+        ['100%', true, 1.0],
+      ] as const) {
+        const gScan = new WebGLSpyGraphics();
+        drawTurretBarrelProfile(
+          gScan,
+          270,
+          840,
+          -Math.PI * 0.5,
+          0,
+          delivery,
+          0.94,
+          true,
+          flashOn,
+          flashVal,
+          false,
+          undefined,
+          true,
+        );
+        const tone = resolveTurretThermalPalette(0.94, true, flashOn, flashVal, false, true);
+        let checkedEmissives = 0;
+        for (let i = 0; i < gScan.triangles.length; i += 1) {
+          const tri = gScan.triangles[i]!;
+          const isColor = tri.color === tone.color && Math.abs(tri.alpha - tone.alpha) < 1e-6;
+          const isAccent = tri.color === tone.accentColor && Math.abs(tri.alpha - tone.accentAlpha) < 1e-6;
+          if (!isColor && !isAccent) continue;
+          const mx = (tri.x0 + tri.x1 + tri.x2) / 3;
+          const my = (tri.y0 + tri.y1 + tri.y2) / 3;
+          let underlayHex: number | null = null;
+          for (let j = i - 1; j >= 0; j -= 1) {
+            const bg = gScan.triangles[j]!;
+            if (bg.alpha >= 0.99 && pointInTri(mx, my, bg)) {
+              underlayHex = bg.color;
+              break;
+            }
+          }
+          expect(
+            underlayHex,
+            `${delivery}@${fLabel} tri #${i} thermal emissive must have dark recessed underlay`,
+          ).not.toBeNull();
+          const bgRgb = unpackHex(underlayHex!);
+          const cr = contrastRatio(rgbLum(blendFloat(unpackHex(tri.color), tri.alpha, bgRgb)), rgbLum(bgRgb));
+          expect(
+            cr,
+            `${delivery}@${fLabel} tri #${i} over actual underlay 0x${underlayHex!.toString(16)} CR >= 4.8`,
+          ).toBeGreaterThanOrEqual(4.8);
+          // 0% occlusion by later opaque structural triangles (except intentional seated disc over mid-cradle rail guides on returning_blade & capacitor rings over spine on escalating_lance)
+          for (let j = i + 1; j < gScan.triangles.length; j += 1) {
+            const over = gScan.triangles[j]!;
+            if (over.alpha >= 0.99 && pointInTri(mx, my, over)) {
+              const isExpectedLanceRing = delivery === 'escalating_lance' && isAccent;
+              const isExpectedSeatedBladeDisc =
+                delivery === 'returning_blade' &&
+                Math.abs(mx - 270) >= 6.0 &&
+                (over.color === CHASSIS_OUTLINE_HEX || over.color === 0x9aa4b2 || over.color === DARK_BACKING_HEX);
+              if (!isExpectedLanceRing && !isExpectedSeatedBladeDisc) {
+                throw new Error(
+                  `${delivery}@${fLabel} thermal emissive tri #${i} occluded by later opaque tri #${j} (0x${over.color.toString(16)})`,
+                );
+              }
+            }
+          }
+          checkedEmissives += 1;
+        }
+        expect(checkedEmissives, `${delivery}@${fLabel} inspected danger thermal emissives`).toBeGreaterThan(0);
+      }
+    }
+
+    // 4B. [R40 #1 P2] R77 2-Pass returning_blade teeth & escalating_lance spearhead backing clearance + R90 2-Pass checks under inDangerZone=true
     const gBlade = new WebGLSpyGraphics();
     drawTurretBarrelProfile(
       gBlade,
@@ -1458,6 +1656,70 @@ describe('M5-19: 5 Specialized Turrets inDangerZone Barrel Visual Parity', () =>
       expect(bestOrder, '2-Pass backing strictly precedes danger tooth').toBeLessThan(fg.order);
       expect(bestClearance, '2-Pass backing clearance >= 1.19px').toBeGreaterThanOrEqual(1.19);
     }
+
+    // R90 returning_blade fork prongs: 0x0c0f14 obsidian contour strictly precedes steelTrim/crownLip & inner glowing guide strips
+    const prongObsidian = gBlade.triangles.filter((t) => t.color === OBSIDIAN_CONTOUR_HEX);
+    const guideTris = gBlade.triangles.filter(
+      (t) =>
+        t.color === THERMAL_CRITICAL_FLASH &&
+        Math.abs(t.alpha - 0.96) < 1e-6 &&
+        Math.abs((t.x0 + t.x1 + t.x2) / 3 - 270) >= 6.0,
+    );
+    expect(prongObsidian.length, 'returning_blade fork prong 0x0c0f14 backings').toBeGreaterThanOrEqual(4);
+    expect(guideTris.length, 'returning_blade inner danger rail guide strips').toBeGreaterThanOrEqual(4);
+    expect(
+      Math.max(...prongObsidian.map((t) => t.order)),
+      'returning_blade fork obsidian contour strictly precedes danger rail guides',
+    ).toBeLessThan(Math.min(...guideTris.map((t) => t.order)));
+
+    // R78 escalating_lance spearhead 2-Pass 0x0d1015 backing >= 1.19px clearance under inDangerZone=true
+    const gLance = new WebGLSpyGraphics();
+    drawTurretBarrelProfile(
+      gLance,
+      270,
+      840,
+      -Math.PI * 0.5,
+      0,
+      'escalating_lance',
+      0.94,
+      true,
+      true,
+      1.0,
+      false,
+      undefined,
+      true,
+    );
+    const spearFg = gLance.triangles[gLance.triangles.length - 1]!;
+    const spearBk = gLance.triangles[gLance.triangles.length - 2]!;
+    expect(spearBk.color, 'escalating_lance spearhead backing is 0x0d1015').toBe(DARK_BACKING_HEX);
+    expect(spearFg.color, 'escalating_lance spearhead fg is THERMAL_CRITICAL_FLASH').toBe(THERMAL_CRITICAL_FLASH);
+    expect(spearBk.order, 'escalating_lance spearhead backing precedes fg').toBeLessThan(spearFg.order);
+    expect(
+      minTriangleNormalClearance(spearBk, spearFg),
+      'escalating_lance spearhead backing clearance >= 1.19px',
+    ).toBeGreaterThanOrEqual(1.19);
+
+    // R90 rapid_stream: 3 ventilated heat louvers + forward tracer rail (8 tris total) sit over 0x11151d with 0% occlusion
+    const gRapid = new WebGLSpyGraphics();
+    drawTurretBarrelProfile(
+      gRapid,
+      270,
+      840,
+      -Math.PI * 0.5,
+      0,
+      'rapid_stream',
+      0.94,
+      true,
+      true,
+      1.0,
+      false,
+      undefined,
+      true,
+    );
+    const rapidThermalTris = gRapid.triangles.filter(
+      (t) => t.color === THERMAL_CRITICAL_FLASH && Math.abs(t.alpha - 0.96) < 1e-6,
+    );
+    expect(rapidThermalTris.length, 'rapid_stream 3 louvers (6 tris) + tracer rail (2 tris) = 8').toBe(8);
   });
 
   it('5. clipBounds + inDangerZone=true, WebGL fast-batch parity, Canvas2D fallback parity, Flash fail-closed hardening & zero-GC allocations across all 6 deliveries', () => {
