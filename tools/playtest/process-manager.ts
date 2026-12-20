@@ -1,5 +1,5 @@
 /// <reference path="./node-env.d.ts" />
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -868,7 +868,13 @@ export async function ensureViteServer(
   }
 }
 
-export async function launchHeadlessChrome(options: {
+export type HeadlessChromeSpawn = (
+  command: string,
+  args: readonly string[],
+  options: SpawnOptions,
+) => ChildProcess;
+
+export interface LaunchHeadlessChromeOptions {
   readonly chromePath: string;
   readonly tmpRoot: string;
   readonly debugPort?: number;
@@ -876,7 +882,12 @@ export async function launchHeadlessChrome(options: {
   readonly viewportWidth?: number;
   readonly viewportHeight?: number;
   readonly signal?: AbortSignal;
-}): Promise<HeadlessChromeHandle> {
+  readonly spawnProcess?: HeadlessChromeSpawn;
+}
+
+export async function launchHeadlessChrome(
+  options: LaunchHeadlessChromeOptions,
+): Promise<HeadlessChromeHandle> {
   if (options.signal?.aborted) {
     throw createAbortError(options.signal);
   }
@@ -922,16 +933,24 @@ export async function launchHeadlessChrome(options: {
   let child: ChildProcess | null = null;
 
   try {
-    child = spawn(options.chromePath, args, {
+    const spawnProcess = options.spawnProcess ?? spawn;
+    child = spawnProcess(options.chromePath, args, {
       stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
     });
 
     const stderrLines: string[] = [];
+    // [R100-2] Reuse a single streaming UTF-8 decoder so multi-byte characters split across
+    // stderr data chunks reassemble intact instead of emitting U+FFFD replacement characters.
+    const stderrDecoder = new TextDecoder('utf-8');
     let resolvedDebugPort: number | null = requestedDebugPort > 0 ? requestedDebugPort : null;
 
     child.stderr?.on('data', (chunk) => {
-      const text = typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk);
+      const text =
+        typeof chunk === 'string' ? chunk : stderrDecoder.decode(chunk, { stream: true });
+      if (text.length === 0) {
+        return;
+      }
       stderrLines.push(text);
       if (stderrLines.length > 40) {
         stderrLines.shift();
@@ -977,7 +996,7 @@ export async function launchHeadlessChrome(options: {
       }
       if (exited || (child.pid === undefined && Date.now() >= minWaitUntil)) {
         throw new Error(
-          `Headless Chrome exited immediately on startup (code=${String(exitCode)}, signal=${String(exitSignal)}).\n${stderrLines.join('')}`,
+          `Headless Chrome exited immediately on startup (code=${String(exitCode)}, signal=${String(exitSignal)}).\n${stderrLines.join('')}${stderrDecoder.decode()}`,
         );
       }
       if (child.pid !== undefined && resolvedDebugPort !== null && Date.now() >= minWaitUntil) {
@@ -985,7 +1004,7 @@ export async function launchHeadlessChrome(options: {
       }
       if (Date.now() >= startupDeadline) {
         throw new Error(
-          `Timed out waiting for Headless Chrome DevTools port on stderr.\n${stderrLines.join('')}`,
+          `Timed out waiting for Headless Chrome DevTools port on stderr.\n${stderrLines.join('')}${stderrDecoder.decode()}`,
         );
       }
       await sleep(25, options.signal);
