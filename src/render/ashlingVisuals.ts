@@ -3990,7 +3990,7 @@ export function computeScorchHexerSightPipGeometry(
   out: MutableScorchHexerSightPipGeometry = SCORCH_HEXER_PIP_SCRATCH,
 ): MutableScorchHexerSightPipGeometry {
   const safeApproach = clamp01(Number.isFinite(approach) ? approach : 0);
-  const safeFlash = clamp01(Number.isFinite(effFlash) ? effFlash : 0);
+  const safeFlash = resolveEffectiveFlash(true, effFlash);
   const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   const approachPulse =
     safeFlash > 0 && !reducedMotion

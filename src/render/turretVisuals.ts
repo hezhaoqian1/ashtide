@@ -5690,7 +5690,7 @@ export function drawFieldRepairEmpowerCue(
   if (isArmed) {
     const safeTimeSec =
       Number.isFinite(timeMs) && Math.abs(timeMs) <= 1e12 ? timeMs * 0.001 : 0;
-    const effFlash = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
+    const effFlash = effectiveFlash(true, flashIntensity);
     const pulse =
       reducedMotion || effFlash <= 0
         ? 0.5
