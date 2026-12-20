@@ -3413,9 +3413,10 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(state.cardMods.fieldRepairHoldTicks).toBe(0);
     expect(state.hp).toBe(60);
 
-    // Fire 1 off-lane shot to engage in Tide 1, then hold fire for exact delayTicks: ZERO early heal on tick delayTicks!
+    // Fire 1 off-lane shot to engage in Tide 1, finish reload cooldown, then hold fire for exact delayTicks: ZERO early heal on tick delayTicks!
     stepSim(state, { aimX: 105, aimY: 400, holdFire: true });
     expect(state.tideState.hasFiredInTide).toBe(true);
+    state.turret.fireCooldown = 0;
     for (let t = 0; t < delayTicks; t += 1) {
       stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
     }

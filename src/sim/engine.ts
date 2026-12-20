@@ -215,6 +215,8 @@ import type {
 
 export const MAX_BURN_ZONES = 16;
 export const MAX_JOINT_CARD_SHIELD_DAMAGE_MULT = 1.7;
+export const MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT = 1.65;
+export const MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS = 0.4;
 export {
   computeFlareSkitterPounceSpeedMult,
   FLARE_SKITTER_POUNCE_BASE_SPEED_MULT,
@@ -496,8 +498,8 @@ const childExcludeIdsScratch: number[] = [];
 const shrapnelTargetsScratch: readonly [Asher[], Asher[]] = [[], []];
 let activeShrapnelDepth = 0;
 const FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP = 1.5;
-const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = 6;
-const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 8;
+const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = 2.5;
+const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 2.5;
 let hoverSortOriginX = 0;
 let hoverSortOriginY = 0;
 const salvageIdxScratch: readonly [number[], number[]] = [[], []];
@@ -2805,7 +2807,7 @@ function applyKillHeatVent(
   syncTurretThrottleDerived(turret, state);
 }
 
-function applyMutualFragilityKillHeatRefund(state: SimState): void {
+function applyMutualFragilityKillHeatRefund(state: SimState, preKillHeat?: number): void {
   const cm = state.cardMods;
   const rawRefund = cm.mutualFragilityKillHeatRefund;
   if (rawRefund === undefined || !Number.isFinite(rawRefund) || rawRefund <= 0) {
@@ -2819,6 +2821,31 @@ function applyMutualFragilityKillHeatRefund(state: SimState): void {
   if (!Number.isFinite(curHeat) || curHeat <= 0) {
     return;
   }
+  // #22 chassis-redline-governor locks cooling strictly to base coolRate inside Redline (>= redlineMinRatio)
+  const em = state.expansionMods;
+  if (em !== undefined && em.hasRedlineGovernor === true) {
+    const maxHeat = sanitizeFinite(
+      turret.spec.maxHeat,
+      DEFAULT_TURRET_SPEC.maxHeat,
+      0,
+      1_000_000,
+    );
+    if (maxHeat > 0) {
+      const checkHeat =
+        preKillHeat !== undefined && Number.isFinite(preKillHeat)
+          ? Math.max(curHeat, preKillHeat)
+          : curHeat;
+      const heatRatio = clamp(checkHeat / maxHeat, 0, 1);
+      const redlineMinRatio = clamp(
+        sanitizeFinite(turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1),
+        0,
+        1,
+      );
+      if (heatRatio >= redlineMinRatio - 1e-9) {
+        return;
+      }
+    }
+  }
   const clampedRefund = Math.min(MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX, rawRefund);
   const rawUsed = cm.mutualFragilityHeatRefundBudgetUsed;
   const used =
@@ -2831,13 +2858,25 @@ function applyMutualFragilityKillHeatRefund(state: SimState): void {
   if (remainingCap <= 1e-9) {
     return;
   }
-  const actualRefund = Math.min(curHeat, clampedRefund, remainingCap);
+  // Share global kill-heat-refund rate budget with #02 kill_heat_vent when #02 is active
+  const maxSharedPerSec = sanitizeFinite(cm.killHeatRefundMaxPerSec, 0, 0, 1_000_000);
+  const sharedBudget =
+    maxSharedPerSec > 0
+      ? sanitizeFinite(cm.killHeatRefundBudget, 0, 0, maxSharedPerSec)
+      : Number.POSITIVE_INFINITY;
+  if (sharedBudget <= 1e-9) {
+    return;
+  }
+  const actualRefund = Math.min(curHeat, clampedRefund, remainingCap, sharedBudget);
   if (actualRefund > 0) {
     turret.heat = Math.max(0, curHeat - actualRefund);
     cm.mutualFragilityHeatRefundBudgetUsed = Math.min(
       MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
       used + actualRefund,
     );
+    if (maxSharedPerSec > 0) {
+      cm.killHeatRefundBudget = Math.max(0, sharedBudget - actualRefund);
+    }
     syncTurretThrottleDerived(turret, state);
   }
 }
@@ -4836,8 +4875,9 @@ function applyDamageToAsher(
     };
     events.push(killEvent);
 
+    const turretHeatBeforeKill = state.turret.heat;
     applyKillHeatVent(state, events, params.fromOverheatBlast === true);
-    applyMutualFragilityKillHeatRefund(state);
+    applyMutualFragilityKillHeatRefund(state, turretHeatBeforeKill);
     applyAegisKillRechargeCut(state);
     if (!asher.isBoss && asher.summonerBossId !== undefined) {
       notifySummonedEscortKilled(state, asher, events, handleBossTetherShieldBroken);
@@ -7783,11 +7823,12 @@ function fireTurretVolley(
       : 1;
 
   let coldBoreDamageMult = 1;
-  let projArmorShredBonus = 0;
+  let coldBoreArmorShredBonus = 0;
   let coldBoreShieldDamageMult = 1;
+  let coldBorePierceBonus = 0;
   if (inColdBoreWindow) {
     coldBoreDamageMult = sanitizeFinite(cm.coldBoreColdDamageMult, 1, 0, 100);
-    projArmorShredBonus = clamp(
+    coldBoreArmorShredBonus = clamp(
       sanitizeFinite(cm.coldBoreColdArmorShredBonus, 0, 0, 1),
       0,
       1,
@@ -7795,18 +7836,19 @@ function fireTurretVolley(
     if (cm.coldBoreColdShieldDamageMult !== undefined) {
       coldBoreShieldDamageMult = sanitizeFinite(cm.coldBoreColdShieldDamageMult, 1, 1, 1.6);
     }
+    if (
+      cm.coldBorePierceBonus !== undefined &&
+      Number.isFinite(cm.coldBorePierceBonus) &&
+      cm.coldBorePierceBonus > 0
+    ) {
+      coldBorePierceBonus = clamp(Math.floor(cm.coldBorePierceBonus), 0, 1);
+    }
   } else if (hotThreshold < 100 && shotHeatPct > hotThreshold + 1e-6) {
     coldBoreDamageMult = sanitizeFinite(cm.coldBoreHotDamageMult, 1, 0, 100);
   }
-  if (expansionShotModsScratch.extraArmorShred > 0) {
-    projArmorShredBonus = clamp(
-      projArmorShredBonus + expansionShotModsScratch.extraArmorShred,
-      0,
-      1,
-    );
-  }
 
   let fieldRepairPostHoldDamageMult = 1;
+  let fieldRepairPostHoldArmorShred = 0;
   if (cm.fieldRepairRepairedDuringCurrentHold === true) {
     clearFieldRepairHoldEmpowerArmed(cm);
     const rawEmpowerSec =
@@ -7863,11 +7905,67 @@ function fireTurretVolley(
           fieldRepairPostHoldDamageMult = safeEmpowerDmgMult;
         }
         if (safeEmpowerShred > 0) {
-          projArmorShredBonus = clamp(projArmorShredBonus + safeEmpowerShred, 0, 1);
+          fieldRepairPostHoldArmorShred = safeEmpowerShred;
         }
       }
     }
   }
+
+  // [R83-3] Joint #07 cold_bore_burst x #14 hold_fire_field_repair empower cap
+  const coldBoreActiveOnShot =
+    inColdBoreWindow &&
+    (coldBoreDamageMult > 1 || coldBoreShieldDamageMult > 1 || coldBoreArmorShredBonus > 0);
+  const postHoldActiveOnShot =
+    fieldRepairPostHoldDamageMult > 1 || fieldRepairPostHoldArmorShred > 0;
+  let combinedColdPostHoldDamageMult = coldBoreDamageMult * fieldRepairPostHoldDamageMult;
+  let combinedColdPostHoldArmorShred = coldBoreArmorShredBonus + fieldRepairPostHoldArmorShred;
+  if (coldBoreActiveOnShot && postHoldActiveOnShot) {
+    if (
+      coldBoreDamageMult > 1 &&
+      fieldRepairPostHoldDamageMult > 1 &&
+      combinedColdPostHoldDamageMult > MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT
+    ) {
+      combinedColdPostHoldDamageMult = Math.max(
+        MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+        coldBoreDamageMult,
+        fieldRepairPostHoldDamageMult,
+      );
+    }
+    if (coldBoreShieldDamageMult > 1) {
+      const soloColdTotalShieldMult = coldBoreDamageMult * coldBoreShieldDamageMult;
+      const jointTotalShieldCap = Math.max(
+        MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+        soloColdTotalShieldMult,
+      );
+      if (
+        combinedColdPostHoldDamageMult > 0 &&
+        combinedColdPostHoldDamageMult * coldBoreShieldDamageMult > jointTotalShieldCap
+      ) {
+        coldBoreShieldDamageMult = clamp(
+          jointTotalShieldCap / combinedColdPostHoldDamageMult,
+          1,
+          1.6,
+        );
+      }
+    }
+    if (
+      coldBoreArmorShredBonus > 0 &&
+      fieldRepairPostHoldArmorShred > 0 &&
+      combinedColdPostHoldArmorShred > MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS
+    ) {
+      combinedColdPostHoldArmorShred = Math.max(
+        MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
+        coldBoreArmorShredBonus,
+        fieldRepairPostHoldArmorShred,
+      );
+    }
+  }
+  let projArmorShredBonus = clamp(
+    combinedColdPostHoldArmorShred +
+      (expansionShotModsScratch.extraArmorShred > 0 ? expansionShotModsScratch.extraArmorShred : 0),
+    0,
+    1,
+  );
 
   const baseSpreadRad = sanitizeFinite(
     spec.spreadRad,
@@ -7999,8 +8097,7 @@ function fireTurretVolley(
     const baseDamage =
       rawBaseDamage *
       activeDamageMult *
-      coldBoreDamageMult *
-      fieldRepairPostHoldDamageMult *
+      combinedColdPostHoldDamageMult *
       redlineDamageMult *
       lawHotDamageMult *
       polarityDamageMult *
@@ -8069,8 +8166,7 @@ function fireTurretVolley(
             splitMods.damageMult *
             tuningDamageMult *
             activeDamageMult *
-            coldBoreDamageMult *
-            fieldRepairPostHoldDamageMult *
+            combinedColdPostHoldDamageMult *
             redlineDamageMult *
             lawHotDamageMult *
             expansionShotModsScratch.burnDpsMult
@@ -8229,9 +8325,10 @@ function fireTurretVolley(
           ? Math.max(
               0,
               Math.min(Math.max(0, specPierce + termDeltaBlade), terminalMaxStartBlade) +
-                (expansionShotModsScratch.extraPierce - termDeltaBlade),
+                (expansionShotModsScratch.extraPierce - termDeltaBlade) +
+                coldBorePierceBonus,
             )
-          : Math.max(0, specPierce + expansionShotModsScratch.extraPierce);
+          : Math.max(0, specPierce + expansionShotModsScratch.extraPierce + coldBorePierceBonus);
 
       state.projectiles.push({
         id: projId,
@@ -8324,9 +8421,15 @@ function fireTurretVolley(
             Math.max(0, specPierce + termDelta),
             Math.max(0, Math.trunc(emTerm.terminalMaxStartingPierceLeft)),
           );
-          return Math.max(0, cappedBase + (expansionShotModsScratch.extraPierce - termDelta));
+          return Math.max(
+            0,
+            cappedBase + (expansionShotModsScratch.extraPierce - termDelta) + coldBorePierceBonus,
+          );
         }
-        return Math.max(0, specPierce + expansionShotModsScratch.extraPierce);
+        return Math.max(
+          0,
+          specPierce + expansionShotModsScratch.extraPierce + coldBorePierceBonus,
+        );
       })(),
       piercedCount: 0,
       bouncesLeft: ricochetBounces,
@@ -8716,7 +8819,9 @@ function stepTurret(
       turret.overheated ||
       !repairEngaged ||
       !hasEngageableAsher;
-    if (holdBrokenByEnvironment || firedThisTick || wantsFire) {
+    const weaponReadyToFire =
+      Number.isFinite(turret.fireCooldown) && turret.fireCooldown <= FIRE_COOLDOWN_EPS;
+    if (holdBrokenByEnvironment || firedThisTick || wantsFire || !weaponReadyToFire) {
       state.cardMods.fieldRepairHoldTicks = 0;
       if (holdBrokenByEnvironment) {
         clearFieldRepairHoldEmpowerArmed(cm);
@@ -8776,30 +8881,18 @@ function stepTurret(
         }
       }
       if (isFieldRepairPostHoldEmpowerEnabled(cm)) {
-        const weaponReadyToFire =
-          Number.isFinite(turret.fireCooldown) && turret.fireCooldown <= FIRE_COOLDOWN_EPS;
-        if (weaponReadyToFire) {
-          const prevReadyTicks =
-            cm.fieldRepairPostHoldReadyTicks !== undefined &&
-            Number.isFinite(cm.fieldRepairPostHoldReadyTicks)
-              ? Math.max(0, Math.trunc(cm.fieldRepairPostHoldReadyTicks))
+        cm.fieldRepairPostHoldReadyTicks = nextTicks;
+        if (healedAmount > 0 && nextTicks / TICK_RATE > holdDelaySec + 1e-9) {
+          const prevRepairedHp =
+            cm.fieldRepairCurrentHoldRepairedHp !== undefined &&
+            Number.isFinite(cm.fieldRepairCurrentHoldRepairedHp)
+              ? Math.max(0, cm.fieldRepairCurrentHoldRepairedHp)
               : 0;
-          const nextReadyTicks = prevReadyTicks + 1;
-          cm.fieldRepairPostHoldReadyTicks = nextReadyTicks;
-          if (healedAmount > 0 && nextReadyTicks / TICK_RATE > holdDelaySec + 1e-9) {
-            const prevRepairedHp =
-              cm.fieldRepairCurrentHoldRepairedHp !== undefined &&
-              Number.isFinite(cm.fieldRepairCurrentHoldRepairedHp)
-                ? Math.max(0, cm.fieldRepairCurrentHoldRepairedHp)
-                : 0;
-            const nextRepairedHp = Math.round((prevRepairedHp + healedAmount) * 100) / 100;
-            cm.fieldRepairCurrentHoldRepairedHp = nextRepairedHp;
-            if (nextRepairedHp >= FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP - 1e-9) {
-              cm.fieldRepairRepairedDuringCurrentHold = true;
-            }
+          const nextRepairedHp = Math.round((prevRepairedHp + healedAmount) * 100) / 100;
+          cm.fieldRepairCurrentHoldRepairedHp = nextRepairedHp;
+          if (nextRepairedHp >= FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP - 1e-9) {
+            cm.fieldRepairRepairedDuringCurrentHold = true;
           }
-        } else {
-          clearFieldRepairHoldEmpowerProgress(cm);
         }
       }
     }
@@ -11493,12 +11586,12 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               peekEarliestProjectilePylonMetricExpansion(state, proj, hoverRadius) <
                 Number.POSITIVE_INFINITY);
           if (hoverTargetsScratch.length > 1) {
-            if (hasShieldPierceBlocker) {
-              hoverTargetsScratch.sort(compareHoverTargetsFrontToBack);
-            } else if (hoverHasInRangeDeployable) {
+            if (hoverHasInRangeDeployable) {
               hoverSortOriginX = proj.x;
               hoverSortOriginY = proj.y;
               hoverTargetsScratch.sort(compareHoverTargetsByDistSq);
+            } else if (hasShieldPierceBlocker) {
+              hoverTargetsScratch.sort(compareHoverTargetsFrontToBack);
             } else {
               hoverTargetsScratch.sort(compareAshersById);
             }
@@ -11609,7 +11702,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 }
                 if (projExpPendingCandidateRevalidate) {
                   projExpPendingCandidateRevalidate = false;
-                  if (!hasShieldPierceBlocker && hoverTargetsScratch.length - m > 1) {
+                  if (hoverTargetsScratch.length - m > 1) {
                     hoverSortOriginX = proj.x;
                     hoverSortOriginY = proj.y;
                     insertionSortHoverTargetsByDistSq(m);
@@ -11731,7 +11824,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             if (
               displaced &&
               hoverHasInRangeDeployable &&
-              !hasShieldPierceBlocker &&
               hoverTargetsScratch.length - (m + 1) > 1
             ) {
               hoverSortOriginX = proj.x;

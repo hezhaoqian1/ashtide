@@ -240,6 +240,8 @@ export type CardEffect =
       readonly coldShieldDamageMultiplier?: number;
       /** Bonus armor shred added when firing below coldThreshold. */
       readonly coldArmorShredBonus: number;
+      /** Optional integer bonus pierce added to non-mortar projectiles fired below coldThreshold (floored/clamped to [0, 1], default 0). */
+      readonly coldPierceBonus?: number;
       /** Heat threshold above which shots suffer the hot-barrel penalty. */
       readonly hotThreshold: number;
       /** Damage multiplier when firing above hotThreshold (< 1). */

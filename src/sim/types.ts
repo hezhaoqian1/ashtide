@@ -559,6 +559,8 @@ export interface CardModifiers {
   /** Optional shield-only damage multiplier for #07 cold_bore_burst when firing below coldThreshold (in [1.0, 1.60], unset/<=1 means disabled). */
   coldBoreColdShieldDamageMult?: number;
   coldBoreColdArmorShredBonus: number;
+  /** Optional integer bonus pierce for #07 cold_bore_burst when firing below coldThreshold (clamped to [0, 1], unset/<=0 means disabled). */
+  coldBorePierceBonus?: number;
   coldBoreHotThreshold: number;
   coldBoreHotDamageMult: number;
   corpseShrapnelRadius: number;
