@@ -963,7 +963,7 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
         prevAlpha = res.barrelGlowAlpha;
       }
 
-      // Exact inDangerZone boundary at redlineMaxRatio (inclusive >= 0.90)
+      // [R160-4 Option A] Exact inDangerZone boundary at redlineMaxRatio (strict > 0.90, unified with sim/critical/flash/audio)
       expect(
         resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.899 }), a11yFull).inDangerZone,
       ).toBe(false);
@@ -971,9 +971,15 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
         makeRedlineInput({ heatRatio: DEFAULT_REDLINE_MAX_RATIO }),
         a11yFull,
       );
-      expect(atBoundary.inDangerZone).toBe(true);
-      expect(atBoundary.dangerBorderAlpha).toBeGreaterThan(0);
-      expect(atBoundary.barrelGlowColor).toBe(0xfb923c);
+      expect(atBoundary.inDangerZone).toBe(false);
+      expect(atBoundary.dangerBorderAlpha).toBe(0);
+      const pastBoundary = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: DEFAULT_REDLINE_MAX_RATIO + 0.001 }),
+        a11yFull,
+      );
+      expect(pastBoundary.inDangerZone).toBe(true);
+      expect(pastBoundary.dangerBorderAlpha).toBeGreaterThan(0);
+      expect(pastBoundary.barrelGlowColor).toBe(0xfb923c);
     });
 
     it('enforces strict luminance monotonicity lum(0%) <= lum(50%) <= lum(100%) and WCAG >= 3.0:1 over #1c212b', () => {
@@ -1057,7 +1063,7 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
           expect(s50.dangerBorderAlpha).toBeGreaterThanOrEqual(sOff.dangerBorderAlpha);
           expect(s100.dangerBorderAlpha).toBeGreaterThanOrEqual(s50.dangerBorderAlpha);
 
-          if (hc.overheated || hc.heatRatio >= DEFAULT_REDLINE_MAX_RATIO) {
+          if (hc.overheated || hc.heatRatio > DEFAULT_REDLINE_MAX_RATIO) {
             expect(sOff.dangerBorderAlpha).toBeGreaterThan(0);
             expect(
               wcagContrastRatio(
@@ -1232,9 +1238,18 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(risingRedline.heatTrendColor).toBe(0xfb923c);
       expect(risingRedline.heatTrendColorCss).toBe('#fb923c');
 
-      // Rising in danger (>= 90%) or critical -> danger red
-      const risingDangerEdge = resolveThrottleRedlineState(
+      // [R160-4 Option A] Exact 0.90 stays redline orange; strictly > 90% enters danger/critical red
+      const risingRedlineTop = resolveThrottleRedlineState(
         makeRedlineInput({ heatRatio: 0.9, heatDeltaPerSec: 2.0 }),
+        a11y,
+      );
+      expect(risingRedlineTop.heatTrend).toBe('rising');
+      expect(risingRedlineTop.heatTrendSymbol).toBe('▲');
+      expect(risingRedlineTop.heatTrendColor).toBe(0xfb923c);
+      expect(risingRedlineTop.heatTrendColorCss).toBe('#fb923c');
+
+      const risingDangerEdge = resolveThrottleRedlineState(
+        makeRedlineInput({ heatRatio: 0.901, heatDeltaPerSec: 2.0 }),
         a11y,
       );
       expect(risingDangerEdge.heatTrend).toBe('rising');
@@ -1393,8 +1408,14 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
           expectedSteady: 0xfbbf24,
         },
         {
-          label: 'danger (90%)',
+          label: 'redline top (90.0%)',
           input: makeRedlineInput({ heatRatio: 0.9 }),
+          expectedFlash: 0xfde047,
+          expectedSteady: 0xfbbf24,
+        },
+        {
+          label: 'danger (90.1%)',
+          input: makeRedlineInput({ heatRatio: 0.901 }),
           expectedFlash: 0xfb923c,
           expectedSteady: 0xe66a2e,
         },
@@ -1979,13 +2000,19 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(d1.turretJitterX).toBe(d2.turretJitterX);
       expect(d1.turretJitterY).toBe(d2.turretJitterY);
 
-      // Strictly bounded <= 2.5px (per-axis and Euclidean), grows with urgency, and scales linearly with shakeIntensity
-      let maxMagAt90 = 0;
+      // Strictly bounded <= 2.5px (per-axis and Euclidean), 0 at exact 0.90 redline, grows with urgency past 0.90, and scales linearly with shakeIntensity
+      let maxMagAt901 = 0;
       let maxMagAt100 = 0;
       const xs = new Set<number>();
       for (let t = 0; t <= 500; t += 7) {
         const s90 = resolveThrottleRedlineState(
           makeRedlineInput({ heatRatio: 0.9, visualTimeMs: t }),
+          a11y,
+        );
+        expect(s90.turretJitterX).toBe(0);
+        expect(s90.turretJitterY).toBe(0);
+        const s901 = resolveThrottleRedlineState(
+          makeRedlineInput({ heatRatio: 0.901, visualTimeMs: t }),
           a11y,
         );
         const s100 = resolveThrottleRedlineState(
@@ -2013,15 +2040,15 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
         expect(sHalf.turretJitterX).toBeCloseTo(s100.turretJitterX * 0.5, 6);
         expect(sHalf.turretJitterY).toBeCloseTo(s100.turretJitterY * 0.5, 6);
 
-        maxMagAt90 = Math.max(maxMagAt90, Math.hypot(s90.turretJitterX, s90.turretJitterY));
+        maxMagAt901 = Math.max(maxMagAt901, Math.hypot(s901.turretJitterX, s901.turretJitterY));
         maxMagAt100 = Math.max(maxMagAt100, Math.hypot(s100.turretJitterX, s100.turretJitterY));
         xs.add(Math.round(s100.turretJitterX * 1000));
       }
 
       expect(xs.size).toBeGreaterThan(20);
-      expect(maxMagAt90).toBeGreaterThan(0.8);
-      expect(maxMagAt90).toBeLessThanOrEqual(1.1 + 1e-6);
-      expect(maxMagAt100).toBeGreaterThan(maxMagAt90);
+      expect(maxMagAt901).toBeGreaterThan(0.8);
+      expect(maxMagAt901).toBeLessThanOrEqual(1.12 + 1e-6);
+      expect(maxMagAt100).toBeGreaterThan(maxMagAt901);
       expect(maxMagAt100).toBeLessThanOrEqual(TURRET_DANGER_MAX_JITTER_PX + 1e-6);
     });
 
@@ -2040,7 +2067,7 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(scratch.turretJitterY).toBe(0);
       expect(scratch.overheatBarrelRetractPx).toBe(0);
 
-      // Step 1: Active redline entry + danger zone shaking
+      // Step 1: Active redline entry (0.90) vs danger zone shaking (0.91)
       const step1 = resolveThrottleRedlineState(
         makeRedlineInput({
           heatRatio: 0.9,
@@ -2056,10 +2083,28 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(step1.redlineEnterFlashAlpha).toBeGreaterThan(0);
       expect(step1.redlineEnterRingScale).toBeGreaterThan(1.0);
       expect(step1.projectileRedlineBoost).toBe(true);
-      expect(step1.barrelHotAuraAlpha).toBeGreaterThan(0.3);
-      expect(step1.dangerUrgentPulseAlpha).toBeGreaterThan(0);
-      expect(Math.hypot(step1.turretJitterX, step1.turretJitterY)).toBeGreaterThan(0);
+      expect(step1.barrelHotAuraAlpha).toBeGreaterThan(0.2);
+      expect(step1.dangerUrgentPulseAlpha).toBe(0);
+      expect(Math.hypot(step1.turretJitterX, step1.turretJitterY)).toBe(0);
       expect(step1.overheatBarrelRetractPx).toBe(0);
+
+      const step1Danger = resolveThrottleRedlineState(
+        makeRedlineInput({
+          heatRatio: 0.91,
+          visualTimeMs: 120,
+          redlineEnterElapsedMs: 40,
+          shakeEnabled: true,
+          shakeIntensity: 1,
+        }),
+        { flashEnabled: true, flashIntensity: 1 },
+        scratch,
+      );
+      expect(step1Danger).toBe(scratch);
+      expect(step1Danger.projectileRedlineBoost).toBe(false);
+      expect(step1Danger.barrelHotAuraAlpha).toBeGreaterThan(0.3);
+      expect(step1Danger.dangerUrgentPulseAlpha).toBeGreaterThan(0);
+      expect(Math.hypot(step1Danger.turretJitterX, step1Danger.turretJitterY)).toBeGreaterThan(0);
+      expect(step1Danger.overheatBarrelRetractPx).toBe(0);
 
       // Step 2: Overheated dead-gun lock
       const step2 = resolveThrottleRedlineState(

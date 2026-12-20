@@ -363,7 +363,7 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
       }
     ).fillDeliveryProjScratch;
 
-    const fakeScene = {
+    const fakeScene = Object.assign(Object.create(AshtideScene.prototype), {
       sim: { turret: { x: 270, y: 820 } },
       deliveryProjScratch: {
         x: 0,
@@ -386,7 +386,7 @@ describe('[#361 Part 5 + M5-8A Wiring + M5-8B] AshtideScene Hot Primitives Fast-
         bladePhase: undefined,
         muzzleTailClampDist: undefined,
       },
-    };
+    });
 
     // (a) Emerging escalating_lance shot at r = 55px straight up -> C0 launch projection clears r = 57.5px spearhead backing
     // (clearStart = 61.5, handoff = 97.5, u = (55 - 34) / 63.5 -> renderFwd = 61.5 + u * 36 = 73.4055, clamp = renderFwd - 57.5)

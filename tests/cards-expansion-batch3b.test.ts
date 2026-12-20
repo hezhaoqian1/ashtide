@@ -785,7 +785,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(s.turret.heat).toBeCloseTo(83 + expectedUpshiftDelta, 3);
     expect(s.turret.fireCooldown).toBeCloseTo(0.1 / 1.55 - 1 / 60, 4);
 
-    // #15 counter-salvo stagger cap must also use capped 2.5x survival mult
+    // [R84-3] #53 emergency rescue + #15 counter-salvo fires cleanly with ZERO fire stagger (no +0.28s tax on emergency window)
     const stagSim = makeSim(360202, { fireRate: 2.0, heatPerShot: 0, coolRate: 0 }, 5, 200);
     expect(applyUpgradeCard(stagSim, 'survival-redline-adrenaline')).toBe(true);
     expect(applyUpgradeCard(stagSim, 'survival-emergency-bulkhead')).toBe(true);
@@ -803,12 +803,25 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       counterEffect && counterEffect.kind === 'hit_triggered_counter_salvo'
         ? counterEffect.fireStaggerSec
         : 0.28;
-    // Step 1: fireCooldown ticks down to ~0.1933, then lethal hit triggers #53 (bulkhead invuln active) + #15 stagger (SSOT 0.28s per #629 Commit 6U)
-    // Capped 2.5x: currentShotInterval = 0.20, staggerCap = 0.20 + staggerSec -> cd = min(max(0.1933, staggerCap), 0.1933 + staggerSec) = 0.1933 + staggerSec
-    // Uncapped 2.865x: currentShotInterval = 0.1745, staggerCap = 0.1745 + staggerSec -> cd truncated below 0.1933 + staggerSec!
-    stepSim(stagSim, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
-    expect(stagSim.turret.fireCooldown).toBeCloseTo(0.21 - 1 / 60 + staggerSec, 3);
-    expect(stagSim.turret.fireCooldown).toBeGreaterThan(1 / (2.0 * 2.865) + staggerSec + 0.01);
+    const bulkStagEvs = stepSim(stagSim, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    expect(bulkStagEvs.some((e) => e.type === 'emergency_bulkhead')).toBe(true);
+    expect(bulkStagEvs.some((e) => e.type === 'hit' && e.isCounterSalvo === true)).toBe(true);
+    expect(stagSim.turret.fireCooldown).toBeCloseTo(0.21 - 1 / 60, 4);
+
+    // Non-lethal #15 counter-salvo stagger cap must still enforce capped 2.5x survival fire-rate mult
+    const nonLethalStagSim = makeSim(360209, { fireRate: 2.0, heatPerShot: 0, coolRate: 0 }, 5, 200);
+    expect(applyUpgradeCard(nonLethalStagSim, 'survival-redline-adrenaline')).toBe(true);
+    expect(applyUpgradeCard(nonLethalStagSim, 'survival-reactive-counterbarrage')).toBe(true);
+    nonLethalStagSim.cardMods.missingHpFireRatePer10Pct = 0.19; // at hp=1/200 (9.95), uncapped 2.8905x -> capped at 2.5x
+    nonLethalStagSim.hp = 20;
+    nonLethalStagSim.turret.fireCooldown = 0.21;
+    nonLethalStagSim.ashers.push(
+      makeAsher({ id: 722, y: DEFENSE_LINE_Y - 1, vy: 120, speed: 120, contactDamage: 19 }),
+      makeAsher({ id: 723, x: TURRET_X, y: 600, hp: 5000, maxHp: 5000 }),
+    );
+    stepSim(nonLethalStagSim, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    expect(nonLethalStagSim.turret.fireCooldown).toBeCloseTo(0.21 - 1 / 60 + staggerSec, 3);
+    expect(nonLethalStagSim.turret.fireCooldown).toBeGreaterThan(1 / (2.0 * 2.865) + staggerSec + 0.01);
   });
 
   it('[Q-AUD-4] sanitizes NaN and Infinity on #45 contagion depth/triggers/targets, #53 bulkhead invuln, and #25 bleed delay', () => {
@@ -1127,11 +1140,11 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
   });
 
   it('[NEW-AUD-4] preserves final-tick #45 scorchBurn strength across same-tick BurnZone kill without clobbering refreshed targets or skipping survivor expiry', () => {
-    // Final-tick high-DPS scorchBurn (scorchBurnTicksLeft=1, dps=240, shred=0.85) overlapping a weaker
-    // BurnZone (dps=120, shred=0.20): scorchBurn tick leaves victim alive (2.5 - (240-120)/60 = 0.5 HP),
-    // then same-tick stepBurnZones kills victim (0.5 - 120/60 <= 0) -> #45 contagion MUST spread 240 DPS / 0.85 shred,
-    // while newly-infected neighbor keeps full 120 ticks, refreshed neighbor keeps full 120 ticks & 240 DPS,
-    // AND surviving untouched scorchBurnTicksLeft=1 asher decays cleanly to 0.
+    // Part A: Final-tick high-DPS scorchBurn (scorchBurnTicksLeft=1, dps=240, shred=0.85) overlapping a weaker
+    // BurnZone (dps=120, shred=0.20, remainingTicks=60): under coupled (dps, shred, ticks) semantics [R84-2/AW-R1-1],
+    // contagion MUST spread victim's coupled (240 DPS, 0.85 shred, 1t) without downgrading to 120 DPS OR grafting
+    // the losing BurnZone's 60 ticks onto the dying 1-tick 240 DPS burn; AND surviving untouched scorchBurnTicksLeft=1
+    // asher MUST decay cleanly to 0 after stepBurnZones.
     const s = makeSim(360401, { heatPerShot: 0 }, 5, 5000);
     expect(applyUpgradeCard(s, 'chassis-quench-discharge')).toBe(true);
     expect(applyUpgradeCard(s, 'ballistics-slag-contagion')).toBe(true);
@@ -1152,16 +1165,6 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       hp: 500,
       maxHp: 500,
     });
-    const refreshedNeighbor = makeAsher({
-      id: 804,
-      x: TURRET_X - 30,
-      y: 420,
-      hp: 500,
-      maxHp: 500,
-      scorchBurnTicksLeft: 1,
-      scorchBurnDps: 50,
-      scorchBurnArmorShred: 0.25,
-    });
     const survivor = makeAsher({
       id: 803,
       x: TURRET_X + 400,
@@ -1172,7 +1175,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       scorchBurnDps: 240,
       scorchBurnArmorShred: 0.85,
     });
-    s.ashers.push(victim, neighbor, refreshedNeighbor, survivor);
+    s.ashers.push(victim, neighbor, survivor);
     s.burnZones.push({
       id: 1,
       x: TURRET_X,
@@ -1185,16 +1188,66 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     });
 
     const evs = stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(evs.some((e) => e.type === 'slag_contagion'), '[NEW-AUD-4] same-tick BurnZone kill must trigger #45 contagion').toBe(true);
+    expect(evs.some((e) => e.type === 'slag_contagion'), '[NEW-AUD-4] same-tick scorch/BurnZone kill must trigger #45 contagion').toBe(true);
     expect(neighbor.scorchBurnDps, '[NEW-AUD-4] contagion must inherit final-tick 240 DPS scorchBurn rather than downgrading to 120 DPS BurnZone').toBe(240);
     expect(neighbor.scorchBurnArmorShred, '[NEW-AUD-4] contagion must inherit final-tick 0.85 shred rather than downgrading to 0.20 BurnZone').toBe(0.85);
-    expect(neighbor.scorchBurnTicksLeft, '[NEW-AUD-4] newly-spread neighbor scorchBurn must inherit remaining 60 ticks from BurnZone').toBe(60);
-    expect(refreshedNeighbor.scorchBurnTicksLeft, '[NEW-AUD-4] contagion-refreshed neighbor must keep inherited 60 ticks without post-BurnZone decay clobbering').toBe(60);
-    expect(refreshedNeighbor.scorchBurnDps).toBe(240);
-    expect(refreshedNeighbor.scorchBurnArmorShred).toBe(0.85);
+    expect(neighbor.scorchBurnTicksLeft, '[NEW-AUD-4 / AW-R1-1] newly-spread neighbor scorchBurn keeps coupled 1t duration without grafting losing BurnZone 60 ticks').toBe(1);
     expect(survivor.scorchBurnTicksLeft, '[NEW-AUD-4] surviving scorchBurnTicksLeft=1 asher must still expire to 0 after stepBurnZones').toBe(0);
     expect(survivor.scorchBurnDps).toBe(0);
     expect(survivor.scorchBurnArmorShred).toBe(0);
+
+    // Part B: Same-tick stepBurnZones kill refreshing a scorchBurnTicksLeft=1 neighbor MUST preserve the full
+    // inherited 60 ticks without post-BurnZone deferred decay clobbering it back to 0.
+    const s2 = makeSim(360402, { heatPerShot: 0 }, 5, 5000);
+    expect(applyUpgradeCard(s2, 'chassis-quench-discharge')).toBe(true);
+    expect(applyUpgradeCard(s2, 'ballistics-slag-contagion')).toBe(true);
+    const zoneVictim = makeAsher({
+      id: 811,
+      x: TURRET_X,
+      y: 420,
+      hp: 0.5,
+      maxHp: 500,
+    });
+    const refreshedNeighbor = makeAsher({
+      id: 814,
+      x: TURRET_X - 30,
+      y: 420,
+      hp: 500,
+      maxHp: 500,
+      scorchBurnTicksLeft: 1,
+      scorchBurnDps: 50,
+      scorchBurnArmorShred: 0.25,
+    });
+    const survivor2 = makeAsher({
+      id: 813,
+      x: TURRET_X + 400,
+      y: 420,
+      hp: 500,
+      maxHp: 500,
+      scorchBurnTicksLeft: 1,
+      scorchBurnDps: 120,
+      scorchBurnArmorShred: 0.2,
+    });
+    s2.ashers.push(zoneVictim, refreshedNeighbor, survivor2);
+    s2.burnZones.push({
+      id: 2,
+      x: TURRET_X,
+      y: 420,
+      radius: 40,
+      dps: 120,
+      armorShred: 0.2,
+      remainingTicks: 60,
+      maxTicks: 60,
+    });
+
+    const evs2 = stepSim(s2, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(evs2.some((e) => e.type === 'slag_contagion'), '[NEW-AUD-4] same-tick BurnZone kill must trigger #45 contagion').toBe(true);
+    expect(refreshedNeighbor.scorchBurnTicksLeft, '[NEW-AUD-4] contagion-refreshed neighbor must keep inherited 60 ticks without post-BurnZone decay clobbering').toBe(60);
+    expect(refreshedNeighbor.scorchBurnDps).toBe(120);
+    expect(refreshedNeighbor.scorchBurnArmorShred).toBe(0.2);
+    expect(survivor2.scorchBurnTicksLeft, '[NEW-AUD-4] surviving scorchBurnTicksLeft=1 asher must still expire to 0 after stepBurnZones').toBe(0);
+    expect(survivor2.scorchBurnDps).toBe(0);
+    expect(survivor2.scorchBurnArmorShred).toBe(0);
   });
 
   it('[B7-AUD-1] rejects negative-radius targets and non-finite radiusPx in collectNearestAshersInRadius via live stepSim', () => {
@@ -1837,14 +1890,9 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     stepSim(upRef, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 3 });
     expect(upCap.turret.heat).toBeCloseTo(upRef.turret.heat, 4);
 
-    // 2. #15 triggerHitCounterSalvo staggerCap parity
+    // 2. [R84-3] #53 emergency rescue suppresses #15 stagger cleanly, while non-lethal #03+#26 hit still enforces 2.50x staggerCap parity
     const stCap = setup53And03(705302, { fireRate: 2.0, heatPerShot: 0 });
     expect(applyUpgradeCard(stCap, 'survival-reactive-counterbarrage')).toBe(true);
-    // Disable bulkhead invuln ONLY for letting hit land, then wait — hit won't land during invuln!
-    // Use #15 hit during active bulkhead invuln? Wait: bulkhead invuln blocks damage, so verify with bulkheadFireRateMult via active invuln = false?
-    // Wait: during bulkheadInvulnTicksLeft > 0, check if #15 still fires or is skipped by invuln; let's verify!
-    // Actually check staggerCap via exact direct computation when bulkheadInvulnTicksLeft > 0:
-    // If invuln skips triggerHitCounterSalvo, we can test with a 1-hp hit that TRIGGERS bulkhead on that very tick (bulkheadInvulnTicksLeft becomes 132 BEFORE triggerHitCounterSalvo runs!).
     stCap.expansionMods!.bulkheadInvulnTicksLeft = 0;
     stCap.expansionMods!.bulkheadUsedThisTide = false;
     stCap.hp = 5;
@@ -1853,22 +1901,22 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       makeAsher({ id: 70531, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }),
       makeAsher({ id: 70532, x: TURRET_X, y: 600, hp: 5000, maxHp: 5000 }),
     ];
-    stepSim(stCap, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
+    const stCapEvs = stepSim(stCap, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });
     expect(stCap.hp).toBe(1);
     expect(stCap.expansionMods!.bulkheadInvulnTicksLeft).toBeGreaterThan(0);
-    // Expected staggerCap = 1 / (2.0 * 2.5) + fireStaggerSec (minus 0 because stagger runs after cooldown tick)
-    const expectedInterval = 1 / (2.0 * 2.5);
-    const expectedStagger = stCap.cardMods.counterSalvoFireStaggerSec;
-    expect(stCap.turret.fireCooldown).toBeCloseTo(Math.min(expectedInterval + expectedStagger, expectedStagger), 4);
-    // Wait: if curCd = 0, min(max(0, interval+stagger), 0+stagger) === stagger! To distinguish staggerCap from curCd + stagger, start with curCd = 0.25 > 0!
-    const stCap2 = setup53And03(705303, { fireRate: 2.0, heatPerShot: 0 });
+    expect(stCapEvs.some((e) => e.type === 'hit' && e.isCounterSalvo === true)).toBe(true);
+    expect(stCap.turret.fireCooldown).toBe(0);
+
+    // Non-lethal #15 hit under #03 + #26 cold redline (> 2.50x uncapped -> capped at 2.50x) verifies exact staggerCap parity
+    const stCap2 = makeSim(705303, { fireRate: 2.0, heatPerShot: 0, maxHeat: 200, coolRate: 0 }, 5, 200);
+    expect(applyUpgradeCard(stCap2, 'survival-redline-adrenaline')).toBe(true);
+    expect(applyUpgradeCard(stCap2, 'chassis-cryo-inversion-core')).toBe(true);
     expect(applyUpgradeCard(stCap2, 'survival-reactive-counterbarrage')).toBe(true);
-    stCap2.expansionMods!.bulkheadInvulnTicksLeft = 0;
-    stCap2.expansionMods!.bulkheadUsedThisTide = false;
-    stCap2.hp = 5;
-    stCap2.turret.fireCooldown = 0.25; // after 1 tick (-1/60 = 0.2333): curCd + stagger (0.2333 + 0.35 = 0.5833) > staggerCap (0.20 + 0.35 = 0.55) vs uncapped (0.175 + 0.35 = 0.525)!
+    stCap2.hp = 20; // after non-lethal 19 dmg -> hp=1/200 (missingTenPct=9.95, 2.2935 * 1.10 = 2.52285 > 2.50 cap!)
+    stCap2.turret.heat = 40; // 20% heat inside #26 cold redline [10%, 35%]
+    stCap2.turret.fireCooldown = 0.25;
     stCap2.ashers = [
-      makeAsher({ id: 70533, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 40 }),
+      makeAsher({ id: 70533, x: TURRET_X, y: DEFENSE_LINE_Y - 1, speed: 120, vy: 120, contactDamage: 19 }),
       makeAsher({ id: 70534, x: TURRET_X, y: 600, hp: 5000, maxHp: 5000 }),
     ];
     stepSim(stCap2, { aimX: TURRET_X, aimY: 100, holdFire: false, throttleTier: 1 });

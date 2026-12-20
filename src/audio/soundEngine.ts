@@ -2156,6 +2156,8 @@ export class ProceduralSoundEngine {
     let tetherLockOverflow = false;
     let hasExplicitCounterplayTetherBreak = false;
     let hasCounterplayHeatFlareVent = false;
+    let hasOverheatBlast = false;
+    let bestOverheatBlastClusterTier = 0;
     let hasMortarDetonate = false;
     let bestMortarClusterTier = 0;
     let bestMortarHitCount = 0;
@@ -2353,10 +2355,20 @@ export class ProceduralSoundEngine {
             this.z();
             this.playOverheat(event.entered);
             break;
-          case 'overheat_blast':
-            this.z();
-            this.playOverheatBlast();
+          case 'overheat_blast': {
+            const rawHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount >= 1
+                ? Math.trunc(event.hitCount)
+                : 0;
+            const overheatClusterTier = rawHitCount >= 3 ? Math.min(6, rawHitCount) : 0;
+            if (!hasOverheatBlast || overheatClusterTier > bestOverheatBlastClusterTier) {
+              hasOverheatBlast = true;
+              bestOverheatBlastClusterTier = overheatClusterTier;
+            }
             break;
+          }
           case 'turret_hit': {
             hasTurretHit = true;
             const hitVariant: TurretHitAudioVariant | undefined =
@@ -2757,6 +2769,10 @@ export class ProceduralSoundEngine {
         this.z();
         this.playBossHeatFlareDeflect();
       }
+      if (hasOverheatBlast) {
+        this.z();
+        this.playOverheatBlast(bestOverheatBlastClusterTier);
+      }
       if (hasMortarDetonate) {
         this.x(bestMortarX);
         this.playMortarDetonate(bestMortarIntensity, bestMortarHitCount);
@@ -2986,10 +3002,14 @@ export class ProceduralSoundEngine {
       case 'autocannon': {
         const base = dbToGain(-11);
         const clampedHeat = clamp01(heatRatio);
+        const redlineUpper =
+          redlineMaxRatio !== undefined && isFiniteNum(redlineMaxRatio)
+            ? clamp01(redlineMaxRatio)
+            : 0.9;
         const inRedline =
           typeof inRedlineOverride === 'boolean'
             ? inRedlineOverride
-            : clampedHeat >= 0.7 && clampedHeat <= 0.9;
+            : clampedHeat >= 0.7 && clampedHeat <= redlineUpper;
         const heatLift = clampedHeat > 0.7 ? 1 + ((clampedHeat - 0.7) / 0.3) * 0.22 : 1;
         const effectivePitch = pitch * heatLift;
         putTone(s, 0, T_TRI, 320, 120, 0.06, 0.001, base * (inRedline ? 0.88 : 0.8), effectivePitch);
@@ -3764,7 +3784,7 @@ export class ProceduralSoundEngine {
     return this.renderVoice(s.t[1], s.n[0], slot);
   }
 
-  playOverheatBlast(): boolean {
+  playOverheatBlast(clusterHitCount = 0): boolean {
     const slot = this.b('overheat_blast', 0, 3, 2);
     if (!slot) {
       return false;
@@ -3774,6 +3794,33 @@ export class ProceduralSoundEngine {
     const s = this.s;
     putTone(s, 0, T_SINE, 110, 34, 0.32, 0.003, base * 0.9);
     putNoise(s, 0, N_WHITE, 0.32, 0.003, base * 0.75, F_LP, 380, 0, 0.9);
+
+    const isClusterHit =
+      typeof clusterHitCount === 'number' &&
+      isFiniteNum(clusterHitCount) &&
+      clusterHitCount >= 3;
+    if (isClusterHit) {
+      const clusterTier = Math.min(3, Math.trunc(clusterHitCount) - 3);
+      // Staggered (+16ms) bandpass-filtered triangle molten thermal-vent shock resonance
+      putFilteredTone(
+        s,
+        1,
+        T_TRI,
+        420 + clusterTier * 48,
+        175 + clusterTier * 22,
+        0.21 + clusterTier * 0.025,
+        0.003,
+        base * (0.34 + clusterTier * 0.055),
+        F_BP,
+        760 + clusterTier * 110,
+        320 + clusterTier * 45,
+        2.8,
+        1,
+        0.016,
+      );
+      return this.renderVoice(s.t[2], s.n[1], slot);
+    }
+
     return this.renderVoice(s.t[1], s.n[1], slot);
   }
 
@@ -4860,14 +4907,21 @@ export class ProceduralSoundEngine {
     return this.renderVoice(s.t[2], s.n[0], slot);
   }
 
-  playRedlineWarnPulse(heatRatio?: number): boolean {
+  playRedlineWarnPulse(heatRatio?: number, redlineMaxRatio?: number): boolean {
     this.z();
     if (!this.canSynthesize()) {
       return false;
     }
 
     const hasHeatRatio = heatRatio !== undefined && isFiniteNum(heatRatio);
-    const urgency = hasHeatRatio ? clamp01((heatRatio - 0.9) / 0.1) : 0;
+    const warnThreshold =
+      redlineMaxRatio !== undefined && isFiniteNum(redlineMaxRatio)
+        ? Math.max(clamp01(redlineMaxRatio), DANGER_HEAT_AUDIO_THRESHOLD)
+        : DANGER_HEAT_AUDIO_THRESHOLD;
+    const urgency =
+      hasHeatRatio && warnThreshold < 1
+        ? clamp01((heatRatio - warnThreshold) / (1 - warnThreshold))
+        : 0;
     const throttleMs = hasHeatRatio
       ? Math.round(520 - urgency * 240)
       : REDLINE_WARN_COOLDOWN_MS;

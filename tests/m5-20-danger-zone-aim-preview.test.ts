@@ -1560,12 +1560,19 @@ describe('M5-20: 6/6 Turret Aim Preview inDangerZone Visual Warning Parity', () 
         `${turret.id} h=80: does NOT emit coral`,
       ).toBe(false);
 
-      // Case 2: Standard danger edge (heat=90, inRedlineZone=true, max=0.90) -> inDangerZone=true -> coral
-      const edge90 = renderScenario({ heat: 90, inRedlineZone: true, redlineMaxRatio: 0.9, overheated: false });
-      expect(edge90.inDangerZone, `${turret.id} h=90: inDangerZone === true`).toBe(true);
+      // Case 2: [R160-4 Option A] Exact 90.0% stays redline (inDangerZone=false); 90.1% enters danger coral!
+      const at90 = renderScenario({ heat: 90, inRedlineZone: true, redlineMaxRatio: 0.9, overheated: false });
+      expect(at90.inDangerZone, `${turret.id} h=90: inDangerZone === false`).toBe(false);
+      expect(
+        at90.previewTris.some((t) => t.color === turret.redlineHex),
+        `${turret.id} h=90: stays redline gold`,
+      ).toBe(true);
+
+      const edge90 = renderScenario({ heat: 90.1, inRedlineZone: false, redlineMaxRatio: 0.9, overheated: false });
+      expect(edge90.inDangerZone, `${turret.id} h=90.1: inDangerZone === true`).toBe(true);
       expect(
         edge90.previewTris.filter((t) => t.color !== AIM_PREVIEW_BACKING_COLOR).every((t) => t.color === COLOR_OVERHEAT_STEADY),
-        `${turret.id} h=90: all foreground coral 0xfca474`,
+        `${turret.id} h=90.1: all foreground coral 0xfca474`,
       ).toBe(true);
 
       // Case 3: Post-redline cliff (heat=95, inRedlineZone=false, max=0.90, overheated=false) -> inDangerZone=true -> coral, NO fallback to cold cyan/blue/steel/warm!
@@ -1591,12 +1598,19 @@ describe('M5-20: 6/6 Turret Aim Preview inDangerZone Visual Warning Parity', () 
         `${turret.id} widened h=90<0.94: stays redline gold`,
       ).toBe(true);
 
-      // Case 5: Widened redline at danger edge (heat=94, inRedlineZone=true, max=0.94) -> switches to coral
-      const widened94 = renderScenario({ heat: 94, inRedlineZone: true, redlineMaxRatio: 0.94, overheated: false });
-      expect(widened94.inDangerZone, `${turret.id} widened h=94==0.94: inDangerZone === true`).toBe(true);
+      // Case 5: [R160-4 Option A] Widened redline exact 94% stays redline; 94.1% switches to coral
+      const widenedAt94 = renderScenario({ heat: 94, inRedlineZone: true, redlineMaxRatio: 0.94, overheated: false });
+      expect(widenedAt94.inDangerZone, `${turret.id} widened h=94==0.94: inDangerZone === false`).toBe(false);
+      expect(
+        widenedAt94.previewTris.some((t) => t.color === turret.redlineHex),
+        `${turret.id} widened h=94==0.94: stays redline gold`,
+      ).toBe(true);
+
+      const widened94 = renderScenario({ heat: 94.1, inRedlineZone: false, redlineMaxRatio: 0.94, overheated: false });
+      expect(widened94.inDangerZone, `${turret.id} widened h=94.1>0.94: inDangerZone === true`).toBe(true);
       expect(
         widened94.previewTris.filter((t) => t.color !== AIM_PREVIEW_BACKING_COLOR).every((t) => t.color === COLOR_OVERHEAT_STEADY),
-        `${turret.id} widened h=94==0.94: emits coral 0xfca474`,
+        `${turret.id} widened h=94.1>0.94: emits coral 0xfca474`,
       ).toBe(true);
 
       // Case 6: Overheated (heat=100, overheated=true) -> expanded overheat geometry distinct from h=95 compact danger geometry

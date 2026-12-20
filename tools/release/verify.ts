@@ -2,14 +2,11 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  closeSync,
   existsSync,
   lstatSync,
   mkdtempSync,
-  openSync,
   readdirSync,
   readFileSync,
-  readSync,
   realpathSync,
   rmSync,
   statSync,
@@ -22,6 +19,7 @@ import {
   brotliCompressSync,
   brotliDecompressSync,
   constants as zlibConstants,
+  gunzipSync,
   gzipSync,
 } from 'node:zlib';
 import {
@@ -700,84 +698,59 @@ export async function startStaticReleaseServer(
     string,
     { readonly raw: Uint8Array; gzip?: Uint8Array; br?: Uint8Array }
   >();
-  const gzipMagicCache = new Map<string, boolean>();
-  const brotliValidCache = new Map<string, boolean>();
+  const sidecarValidCache = new Map<string, boolean>();
 
-  const hasValidBrotliSidecar = (
+  const hasValidPrecompressedSidecar = (
     filePath: string,
     size: number,
     mtimeMs: number,
     expectedSourceSize: number,
+    encoding: PrecompressEncoding,
   ): boolean => {
-    const cacheKey = `${filePath}:${size}:${mtimeMs}:${expectedSourceSize}`;
-    const cachedValid = brotliValidCache.get(cacheKey);
+    const cacheKey = `${encoding}:${filePath}:${size}:${mtimeMs}:${expectedSourceSize}`;
+    const cachedValid = sidecarValidCache.get(cacheKey);
     if (cachedValid !== undefined) {
       return cachedValid;
     }
     let valid = false;
     let readOk = false;
+    let loadedBytes: Uint8Array | null = null;
+    const assetKey = `${filePath}:${size}:${mtimeMs}`;
     try {
-      const assetKey = `${filePath}:${size}:${mtimeMs}`;
-      const bytes = assetCache.get(assetKey)?.raw ?? readFileSync(filePath);
+      const cachedAsset = assetCache.get(assetKey);
+      const bytes = cachedAsset?.raw ?? readFileSync(filePath);
       readOk = true;
-      const decompressed = brotliDecompressSync(bytes, {
-        maxOutputLength: expectedSourceSize + 1,
-        info: true,
-      });
-      valid =
-        decompressed.buffer.byteLength === expectedSourceSize &&
-        decompressed.engine.bytesWritten === bytes.byteLength;
-    } catch {
-      valid = false;
-    }
-    if (readOk) {
-      if (brotliValidCache.size >= MAX_STATIC_CACHE_ENTRIES) {
-        brotliValidCache.clear();
-      }
-      brotliValidCache.set(cacheKey, valid);
-    }
-    return valid;
-  };
-
-  const hasValidGzipMagic = (filePath: string, size: number, mtimeMs: number): boolean => {
-    const cacheKey = `${filePath}:${size}:${mtimeMs}`;
-    const cachedAsset = assetCache.get(cacheKey);
-    if (cachedAsset !== undefined) {
-      return (
-        cachedAsset.raw.byteLength >= 2 &&
-        cachedAsset.raw[0] === 0x1f &&
-        cachedAsset.raw[1] === 0x8b
-      );
-    }
-    const cachedMagic = gzipMagicCache.get(cacheKey);
-    if (cachedMagic !== undefined) {
-      return cachedMagic;
-    }
-    let fd: number | null = null;
-    let valid = false;
-    let readOk = false;
-    try {
-      fd = openSync(filePath, 'r');
-      const header = new Uint8Array(2);
-      const bytesRead = readSync(fd, header, 0, 2, 0);
-      readOk = true;
-      valid = bytesRead === 2 && header[0] === 0x1f && header[1] === 0x8b;
-    } catch {
-      valid = false;
-    } finally {
-      if (fd !== null) {
-        try {
-          closeSync(fd);
-        } catch {
-          // Ignore close errors
+      if (
+        encoding === 'gzip' &&
+        (bytes.byteLength < 20 || bytes[0] !== 0x1f || bytes[1] !== 0x8b)
+      ) {
+        valid = false;
+      } else {
+        const decompressed =
+          encoding === 'gzip'
+            ? gunzipSync(bytes, { maxOutputLength: expectedSourceSize + 1, info: true })
+            : brotliDecompressSync(bytes, { maxOutputLength: expectedSourceSize + 1, info: true });
+        valid =
+          decompressed.buffer.byteLength === expectedSourceSize &&
+          decompressed.engine.bytesWritten === bytes.byteLength;
+        if (valid && cachedAsset === undefined) {
+          loadedBytes = bytes;
         }
       }
+    } catch {
+      valid = false;
+    }
+    if (loadedBytes !== null) {
+      if (assetCache.size >= MAX_STATIC_CACHE_ENTRIES) {
+        assetCache.clear();
+      }
+      assetCache.set(assetKey, { raw: loadedBytes });
     }
     if (readOk) {
-      if (gzipMagicCache.size >= MAX_STATIC_CACHE_ENTRIES) {
-        gzipMagicCache.clear();
+      if (sidecarValidCache.size >= MAX_STATIC_CACHE_ENTRIES) {
+        sidecarValidCache.clear();
       }
-      gzipMagicCache.set(cacheKey, valid);
+      sidecarValidCache.set(cacheKey, valid);
     }
     return valid;
   };
@@ -820,13 +793,7 @@ export async function startStaticReleaseServer(
     if (!isInsideStrict(realRoot, realSidecar)) {
       return null;
     }
-    if (encoding === 'gzip' && !hasValidGzipMagic(realSidecar, lstat.size, lstat.mtimeMs)) {
-      return null;
-    }
-    if (
-      encoding === 'br' &&
-      !hasValidBrotliSidecar(realSidecar, lstat.size, lstat.mtimeMs, sourceSize)
-    ) {
+    if (!hasValidPrecompressedSidecar(realSidecar, lstat.size, lstat.mtimeMs, sourceSize, encoding)) {
       return null;
     }
     return { filePath: realSidecar, size: lstat.size, mtimeMs: lstat.mtimeMs };
