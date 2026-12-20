@@ -2200,6 +2200,16 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         if (nextSec > 0) {
           const prevSec = sanitizeFinite(cm.fieldRepairPostHoldEmpowerSec ?? 0, 0, 0, 2.0);
           cm.fieldRepairPostHoldEmpowerSec = round4(clamp(prevSec + nextSec, 0, 2.0));
+          const nextMaxVolleys =
+            effect.postHoldMaxVolleys !== undefined && Number.isFinite(effect.postHoldMaxVolleys)
+              ? clamp(Math.floor(effect.postHoldMaxVolleys), 1, 6)
+              : 6;
+          const prevMaxVolleys =
+            cm.fieldRepairPostHoldMaxVolleys !== undefined &&
+            Number.isFinite(cm.fieldRepairPostHoldMaxVolleys)
+              ? clamp(Math.floor(cm.fieldRepairPostHoldMaxVolleys), 1, 6)
+              : 0;
+          cm.fieldRepairPostHoldMaxVolleys = clamp(prevMaxVolleys + nextMaxVolleys, 1, 6);
         }
       }
       if (effect.postHoldDamageMultiplier !== undefined) {
@@ -2241,10 +2251,10 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       );
 
       if (effect.killHeatRefund !== undefined) {
-        const nextRefund = sanitizeFinite(effect.killHeatRefund, 0, 0, 2.5);
+        const nextRefund = sanitizeFinite(effect.killHeatRefund, 0, 0, 1.0);
         if (nextRefund > 0) {
-          const prevRefund = sanitizeFinite(cm.mutualFragilityKillHeatRefund ?? 0, 0, 0, 2.5);
-          cm.mutualFragilityKillHeatRefund = round4(clamp(prevRefund + nextRefund, 0, 2.5));
+          const prevRefund = sanitizeFinite(cm.mutualFragilityKillHeatRefund ?? 0, 0, 0, 1.0);
+          cm.mutualFragilityKillHeatRefund = round4(clamp(prevRefund + nextRefund, 0, 1.0));
         }
       }
       break;
