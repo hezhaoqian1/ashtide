@@ -10180,6 +10180,7 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: number;
     timeMs: number;
     reducedMotion: boolean;
+    inDangerZone: boolean;
   } = {
     delivery: 'rapid_stream',
     turretX: TURRET_X,
@@ -10205,6 +10206,7 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: 1,
     timeMs: 0,
     reducedMotion: false,
+    inDangerZone: false,
   };
   private readonly simInputScratch: {
     aimX: number;
@@ -37324,9 +37326,11 @@ export class AshtideScene extends Phaser.Scene {
       prev.optimalRangeMax = spec.optimalRangeMax ?? 270;
       const effectiveBlast = getEffectiveTurretBlastRadius(this.sim);
       prev.blastRadius = effectiveBlast > 0 ? effectiveBlast : (spec.blastRadius ?? 70);
+      const redlineState = this.sampleThrottleRedlineState();
       prev.shotsFired = turret.shotsFired;
       prev.inRedline = turret.inRedlineZone && !turret.overheated;
       prev.overheated = turret.overheated;
+      prev.inDangerZone = redlineState.inDangerZone;
       prev.flashVisible = flashVisible;
       prev.flashIntensity = worldFlashIntensity;
       prev.timeMs = this.visualTimeMs;
