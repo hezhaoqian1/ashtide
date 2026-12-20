@@ -192,6 +192,12 @@ var Frame = new Class({
         clone.y = this.y;
         clone.width = this.width;
         clone.height = this.height;
+        clone.halfWidth = this.halfWidth;
+        clone.halfHeight = this.halfHeight;
+        clone.centerX = this.centerX;
+        clone.centerY = this.centerY;
+        clone.realWidth = this.realWidth;
+        clone.realHeight = this.realHeight;
         clone.customPivot = this.customPivot;
 
         return clone;

@@ -280,7 +280,7 @@ var BaseCamera = new Class({
 
     updateSystem: function ()
     {
-        if (!this.scaleManager || !this.isSceneCamera)
+        if (!this.scaleManager || !this.sceneManager || !this.isSceneCamera)
         {
             return;
         }

@@ -26,57 +26,27 @@ var ValueToColor = require('phaser/src/display/color/ValueToColor.js');
 
 function readProp (obj, key)
 {
-    return (obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined)
-        ? obj[key]
-        : undefined;
+    return (obj && typeof obj === 'object' && Object.hasOwn(obj, key)) ? obj[key] : undefined;
 }
 
 function getOpt (primary, key, fallback, secondary)
 {
     var val = readProp(primary, key);
 
-    if (val !== undefined)
-    {
-        return val;
-    }
-
-    if (secondary !== undefined)
-    {
-        val = readProp(secondary, key);
-
-        if (val !== undefined)
-        {
-            return val;
-        }
-    }
-
-    return fallback;
+    return val !== undefined ? val : (secondary && (val = readProp(secondary, key)) !== undefined) ? val : fallback;
 }
 
-function assignOpts (target, primary, secondary, defaults)
+function assignOpts (target, primary, secondary, defaults, prefix)
 {
-    var keys = Object.keys(defaults);
-
-    for (var i = 0; i < keys.length; i++)
+    for (var k of Object.keys(defaults))
     {
-        var k = keys[i];
-        target[k] = getOpt(primary, k, defaults[k], secondary);
+        target[prefix ? prefix + k[0].toUpperCase() + k.slice(1) : k] = getOpt(primary, k, defaults[k], secondary);
     }
-}
-
-function isPlainObject (obj)
-{
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj))
-    {
-        return false;
-    }
-
-    var proto = Object.getPrototypeOf(obj);
-
-    return proto === null || Object.getPrototypeOf(proto) === null;
 }
 
 var PNG_PREFIX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA';
+var PNG_ADOBE = 'AAAAGXRFWHRTb2Z0d2FyZQBBZG9iZSBJbWFnZVJlYWR5ccllPAAAA';
+var PNG_END = 'AAAABJRU5ErkJggg==';
 
 var Config = new Class({
 
@@ -89,11 +59,12 @@ var Config = new Class({
             config = {};
         }
 
-        // Scale settings (config.scale.* overrides top-level config.*)
+        var s = this;
         var scaleCfg = readProp(config, 'scale');
         var scaleObj = (scaleCfg && typeof scaleCfg === 'object') ? scaleCfg : null;
 
-        assignOpts(this, scaleObj, config, {
+        // Scale settings (config.scale.* overrides top-level config.*)
+        assignOpts(s, scaleObj, config, {
             width: 1024,
             height: 768,
             zoom: 1,
@@ -104,27 +75,21 @@ var Config = new Class({
             resizeInterval: 500
         });
 
-        var scaleMode = scaleObj ? getOpt(scaleObj, 'mode', undefined, config) : undefined;
-        this.scaleMode = (scaleMode !== undefined) ? scaleMode : getOpt(config, 'scaleMode', 0);
+        s.scaleMode = scaleObj ? getOpt(scaleObj, 'mode', 0, config) : getOpt(config, 'scaleMode', 0);
 
-        var scaleMin = readProp(scaleObj, 'min');
-        var cfgMin = readProp(config, 'min');
-        var scaleMax = readProp(scaleObj, 'max');
-        var cfgMax = readProp(config, 'max');
-        var scaleSnap = readProp(scaleObj, 'snap');
-        var cfgSnap = readProp(config, 'snap');
+        for (var dim of [ 'min', 'max', 'snap' ])
+        {
+            var sd = readProp(scaleObj, dim);
+            var cd = readProp(config, dim);
 
-        this.minWidth = getOpt(scaleMin, 'width', 0, cfgMin);
-        this.minHeight = getOpt(scaleMin, 'height', 0, cfgMin);
-        this.maxWidth = getOpt(scaleMax, 'width', 0, cfgMax);
-        this.maxHeight = getOpt(scaleMax, 'height', 0, cfgMax);
-        this.snapWidth = getOpt(scaleSnap, 'width', 0, cfgSnap);
-        this.snapHeight = getOpt(scaleSnap, 'height', 0, cfgSnap);
+            s[dim + 'Width'] = getOpt(sd, 'width', 0, cd);
+            s[dim + 'Height'] = getOpt(sd, 'height', 0, cd);
+        }
 
         // Core & DOM
-        this.renderType = getOpt(config, 'type', CONST.AUTO);
-        this.sceneConfig = getOpt(config, 'scene', null);
-        assignOpts(this, config, undefined, {
+        s.renderType = getOpt(config, 'type', CONST.AUTO);
+        s.sceneConfig = getOpt(config, 'scene', null);
+        assignOpts(s, config, 0, {
             canvas: null,
             context: null,
             canvasStyle: null,
@@ -133,40 +98,41 @@ var Config = new Class({
             disableContextMenu: false,
             fps: null
         });
-        this.domCreateContainer = getOpt(readProp(config, 'dom'), 'createContainer', false);
+        assignOpts(s, readProp(config, 'dom'), 0, { createContainer: false }, 'dom');
 
         // Input
-        var inputCfg = readProp(config, 'input');
-        var inObj = (inputCfg && typeof inputCfg === 'object') ? inputCfg : null;
+        var inObj = readProp(config, 'input');
         var win = (typeof window !== 'undefined') ? window : null;
-
         var kbCfg = readProp(inObj, 'keyboard');
-        this.inputKeyboard = (kbCfg !== undefined) ? kbCfg : true;
-        this.inputKeyboardEventTarget = getOpt(kbCfg, 'target', win);
-        this.inputKeyboardCapture = getOpt(kbCfg, 'capture', []);
-
         var mouseCfg = readProp(inObj, 'mouse');
-        this.inputMouse = (mouseCfg !== undefined) ? mouseCfg : true;
-        this.inputMouseEventTarget = getOpt(mouseCfg, 'target', null);
-        this.inputMousePreventDefaultDown = getOpt(mouseCfg, 'preventDefaultDown', true);
-        this.inputMousePreventDefaultUp = getOpt(mouseCfg, 'preventDefaultUp', true);
-        this.inputMousePreventDefaultMove = getOpt(mouseCfg, 'preventDefaultMove', true);
-        this.inputMousePreventDefaultWheel = getOpt(mouseCfg, 'preventDefaultWheel', true);
-
         var touchCfg = readProp(inObj, 'touch');
-        this.inputTouch = (touchCfg !== undefined) ? touchCfg : Boolean(Device && Device.input && Device.input.touch);
-        this.inputTouchEventTarget = getOpt(touchCfg, 'target', null);
-        this.inputTouchCapture = getOpt(touchCfg, 'capture', true);
 
-        this.inputActivePointers = getOpt(inObj, 'activePointers', 1);
-        this.inputSmoothFactor = getOpt(inObj, 'smoothFactor', 0);
-        this.inputWindowEvents = getOpt(inObj, 'windowEvents', true);
+        for (var row of [
+            [ 'Keyboard', kbCfg, true, win ],
+            [ 'Mouse', mouseCfg, true, null ],
+            [ 'Touch', touchCfg, Boolean(Device && Device.input && Device.input.touch), null ]
+        ])
+        {
+            s['input' + row[0]] = (row[1] !== undefined) ? row[1] : row[2];
+            s['input' + row[0] + 'EventTarget'] = getOpt(row[1], 'target', row[3]);
+        }
+
+        s.inputKeyboardCapture = getOpt(kbCfg, 'capture', []);
+        s.inputTouchCapture = getOpt(touchCfg, 'capture', true);
+
+        for (var ev of [ 'Down', 'Up', 'Move', 'Wheel' ])
+        {
+            s['inputMousePreventDefault' + ev] = getOpt(mouseCfg, 'preventDefault' + ev, true);
+        }
+
+        assignOpts(s, inObj, 0, {
+            activePointers: 1,
+            smoothFactor: 0,
+            windowEvents: true
+        }, 'input');
 
         // Render settings (config.render.* overrides top-level config.*)
-        var renderCfg = readProp(config, 'render');
-        var renderObj = (renderCfg && typeof renderCfg === 'object') ? renderCfg : null;
-
-        assignOpts(this, renderObj, config, {
+        assignOpts(s, readProp(config, 'render'), config, {
             pipeline: null,
             autoMobilePipeline: true,
             defaultPipeline: PIPELINE_CONST.MULTI_PIPELINE,
@@ -175,7 +141,7 @@ var Config = new Class({
             mipmapFilter: '',
             desynchronized: false,
             roundPixels: false,
-            pixelArt: this.zoom !== 1,
+            pixelArt: s.zoom !== 1,
             transparent: false,
             clearBeforeRender: true,
             preserveDrawingBuffer: false,
@@ -187,30 +153,26 @@ var Config = new Class({
             maxLights: 10
         });
 
-        if (this.pixelArt)
+        if (s.pixelArt)
         {
-            this.antialias = false;
-            this.antialiasGL = false;
-            this.roundPixels = true;
+            s.antialias = s.antialiasGL = false;
+            s.roundPixels = true;
         }
 
-        this.backgroundColor = ValueToColor(getOpt(config, 'backgroundColor', 0));
+        s.backgroundColor = ValueToColor(s.transparent ? 0 : getOpt(config, 'backgroundColor', 0));
 
-        if (this.transparent)
+        if (s.transparent)
         {
-            this.backgroundColor = ValueToColor(0x000000);
-            this.backgroundColor.alpha = 0;
+            s.backgroundColor.alpha = 0;
         }
 
         // Lifecycle callbacks & physics check
-        var cbCfg = readProp(config, 'callbacks');
-        this.preBoot = getOpt(cbCfg, 'preBoot', NOOP);
-        this.postBoot = getOpt(cbCfg, 'postBoot', NOOP);
-        this.defaultPhysicsSystem = getOpt(readProp(config, 'physics'), 'default', false);
+        assignOpts(s, readProp(config, 'callbacks'), 0, { preBoot: NOOP, postBoot: NOOP });
+        s.defaultPhysicsSystem = getOpt(readProp(config, 'physics'), 'default', false);
 
         // Plugins
-        this.installGlobalPlugins = [];
-        this.installScenePlugins = [];
+        s.installGlobalPlugins = [];
+        s.installScenePlugins = [];
 
         var plugins = readProp(config, 'plugins');
         var defaultPlugins = DefaultPlugins.DefaultScene;
@@ -221,51 +183,57 @@ var Config = new Class({
             {
                 defaultPlugins = plugins;
             }
-            else if (isPlainObject(plugins))
+            else
             {
-                this.installGlobalPlugins = getOpt(plugins, 'global', []);
-                this.installScenePlugins = getOpt(plugins, 'scene', []);
+                var proto = typeof plugins === 'object' && Object.getPrototypeOf(plugins);
 
-                if (Array.isArray(plugins.default))
+                if (proto === null || (proto && Object.getPrototypeOf(proto) === null))
                 {
-                    defaultPlugins = plugins.default;
-                }
-                else if (Array.isArray(plugins.defaultMerge))
-                {
-                    defaultPlugins = defaultPlugins.concat(plugins.defaultMerge);
+                    s.installGlobalPlugins = getOpt(plugins, 'global', []);
+                    s.installScenePlugins = getOpt(plugins, 'scene', []);
+
+                    if (Array.isArray(plugins.default))
+                    {
+                        defaultPlugins = plugins.default;
+                    }
+                    else if (Array.isArray(plugins.defaultMerge))
+                    {
+                        defaultPlugins = defaultPlugins.concat(plugins.defaultMerge);
+                    }
                 }
             }
         }
 
-        this.defaultPlugins = defaultPlugins;
+        s.defaultPlugins = defaultPlugins;
 
         // Built-in fallback base64 textures
         var imgCfg = readProp(config, 'images');
-        this.defaultImage = getOpt(
+
+        s.defaultImage = getOpt(
             imgCfg,
             'default',
-            PNG_PREFIX + 'ACAAAAAgAQMAAABJtOi3AAAAA1BMVEX///+nxBvIAAAAAXRSTlMAQObYZgAAABVJREFUeF7NwIEAAAAAgKD9qdeocAMAoAABm3DkcAAAAABJRU5ErkJggg=='
+            PNG_PREFIX + 'ACAAAAAgAQMAAABJtOi3AAAAA1BMVEX///+nxBvIAAAAAXRSTlMAQObYZgAAABVJREFUeF7NwIEAAAAAgKD9qdeocAMAoAABm3DkcA' + PNG_END
         );
-        this.missingImage = getOpt(
+        s.missingImage = getOpt(
             imgCfg,
             'missing',
-            PNG_PREFIX + 'ACAAAAAgCAIAAAD8GO2jAAAAGXRFWHRTb2Z0d2FyZQBBZG9iZSBJbWFnZVJlYWR5ccllPAAAAJ9JREFUeNq01ssOwyAMRFG46v//Mt1ESmgh+DFmE2GPOBARKb2NVjo+17PXLD8a1+pl5+A+wSgFygymWYHBb0FtsKhJDdZlncG2IzJ4ayoMDv20wTmSMzClEgbWYNTAkQ0Z+OJ+A/eWnAaR9+oxCF4Os0H8htsMUp+pwcgBBiMNnAwF8GqIgL2hAzaGFFgZauDPKABmowZ4GL369/0rwACp2yA/ttmvsQAAAABJRU5ErkJggg=='
+            PNG_PREFIX + 'ACAAAAAgCAIAAAD8GO2j' + PNG_ADOBE + 'J9JREFUeNq01ssOwyAMRFG46v//Mt1ESmgh+DFmE2GPOBARKb2NVjo+17PXLD8a1+pl5+A+wSgFygymWYHBb0FtsKhJDdZlncG2IzJ4ayoMDv20wTmSMzClEgbWYNTAkQ0Z+OJ+A/eWnAaR9+oxCF4Os0H8htsMUp+pwcgBBiMNnAwF8GqIgL2hAzaGFFgZauDPKABmowZ4GL369/0rwACp2yA/ttmvsQ' + PNG_END
         );
-        this.whiteImage = getOpt(
+        s.whiteImage = getOpt(
             imgCfg,
             'white',
-            PNG_PREFIX + 'AAQAAAAECAIAAAAmkwkpAAAAGXRFWHRTb2Z0d2FyZQBBZG9iZSBJbWFnZVJlYWR5ccllPAAAABdJREFUeNpi/P//PwMMMDEgAdwcgAADAJZuAwXJYZOzAAAAAElFTkSuQmCC'
+            PNG_PREFIX + 'AAQAAAAECAIAAAAmkwkp' + PNG_ADOBE + 'BdJREFUeNpi/P//PwMMMDEgAdwcgAADAJZuAwXJYZOzAAAAAElFTkSuQmCC'
         );
 
         if (win)
         {
             if (win.FORCE_WEBGL)
             {
-                this.renderType = CONST.WEBGL;
+                s.renderType = CONST.WEBGL;
             }
             else if (win.FORCE_CANVAS)
             {
-                this.renderType = CONST.CANVAS;
+                s.renderType = CONST.CANVAS;
             }
         }
     }

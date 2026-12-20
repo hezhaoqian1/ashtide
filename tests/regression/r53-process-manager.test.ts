@@ -487,6 +487,12 @@ function extractFetchRequestUrl(input: unknown): string | null {
  * `createProbeAbortSignalObserver` (passing production's genuine `init.signal` straight to
  * `fetch`) or verify production's pre-refresh `AbortSignal.any([timeoutSignal, callerSignal])`
  * wiring via `expectProductionCompositeProbeSignal`.
+ *
+ * [R101-3] If a production probe timeout ALREADY expired with `TimeoutError` purely due to a
+ * pre-fetch Windows scheduling stall while a live `callerSignal` is NOT aborted, refresh it with
+ * `AbortSignal.any([AbortSignal.timeout(timeoutMs), callerSignal])` so `fetch` still reaches the
+ * test server instead of rejecting pre-fetch. NEVER refresh when `callerSignal?.aborted` is `true`
+ * or when `originalSignal` aborted for a non-`TimeoutError` reason.
  */
 function refreshNonAbortedProbeSignalInit(
   init: RequestInit | undefined,
@@ -494,8 +500,17 @@ function refreshNonAbortedProbeSignalInit(
   timeoutMs = 5_000,
 ): RequestInit | undefined {
   const originalSignal = init?.signal instanceof AbortSignal ? init.signal : null;
-  if (originalSignal === null || originalSignal.aborted) {
+  if (originalSignal === null) {
     return init;
+  }
+  if (originalSignal.aborted) {
+    const canRefreshPreFetchTimeout =
+      callerSignal !== undefined &&
+      !callerSignal.aborted &&
+      isTimeoutErrorReason(originalSignal.reason);
+    if (!canRefreshPreFetchTimeout) {
+      return init;
+    }
   }
   const refreshedTimeout = AbortSignal.timeout(timeoutMs);
   return {
@@ -509,6 +524,7 @@ function refreshNonAbortedProbeSignalInit(
 
 interface ProbeAbortSignalObserver {
   readonly timeoutMsBySignal: ReadonlyMap<AbortSignal, number>;
+  readonly appliedTimeoutMsBySignal: ReadonlyMap<AbortSignal, number>;
   readonly composedSignalsByResult: ReadonlyMap<AbortSignal, readonly AbortSignal[]>;
   readonly observedTimeoutsMs: readonly number[];
   restore(): void;
@@ -531,6 +547,7 @@ function createProbeAbortSignalObserver(options?: {
   const widenPredicate = options?.widenPredicate;
   const widenedTimeoutMs = options?.widenedTimeoutMs ?? 5_000;
   const timeoutMsBySignal = new Map<AbortSignal, number>();
+  const appliedTimeoutMsBySignal = new Map<AbortSignal, number>();
   const composedSignalsByResult = new Map<AbortSignal, readonly AbortSignal[]>();
   const observedTimeoutsMs: number[] = [];
 
@@ -538,8 +555,10 @@ function createProbeAbortSignalObserver(options?: {
     observedTimeoutsMs.push(ms);
     const shouldWiden =
       widenTargets.has(ms) || (widenPredicate !== undefined && widenPredicate(ms));
-    const signal = realAbortTimeout(shouldWiden ? widenedTimeoutMs : ms);
+    const appliedMs = shouldWiden ? widenedTimeoutMs : ms;
+    const signal = realAbortTimeout(appliedMs);
     timeoutMsBySignal.set(signal, ms);
+    appliedTimeoutMsBySignal.set(signal, appliedMs);
     return signal;
   });
 
@@ -554,6 +573,7 @@ function createProbeAbortSignalObserver(options?: {
 
   return {
     timeoutMsBySignal,
+    appliedTimeoutMsBySignal,
     composedSignalsByResult,
     observedTimeoutsMs,
     restore(): void {
@@ -563,14 +583,44 @@ function createProbeAbortSignalObserver(options?: {
   };
 }
 
+/**
+ * [R101-3] Couples live-poll retry timeout widening directly to server-observed Probe #1 arrival
+ * so Probe #1 (and any retry following a pre-arrival Windows timeout) stays un-widened at 1500ms
+ * until the server actually receives Probe #1, while widening Probe #2+ and `stop()`'s 1000ms
+ * ownership probe to prevent Windows scheduling-jitter flakes.
+ */
+function createLivePollRetryWidenPredicate(
+  getLivePollProbeRequests: () => number,
+): (ms: number) => boolean {
+  return (ms) => ms === 1_000 || (ms === 1_500 && getLivePollProbeRequests() >= 1);
+}
+
+function getAppliedTimeoutsForRawMs(
+  observer: ProbeAbortSignalObserver,
+  rawMs: number,
+): number[] {
+  const applied: number[] = [];
+  for (const [signal, observedMs] of observer.timeoutMsBySignal.entries()) {
+    if (observedMs === rawMs) {
+      const appliedMs = observer.appliedTimeoutMsBySignal.get(signal);
+      if (appliedMs !== undefined) {
+        applied.push(appliedMs);
+      }
+    }
+  }
+  return applied;
+}
+
 function expectProductionCompositeProbeSignal(options: {
   readonly observer: ProbeAbortSignalObserver;
   readonly signal: AbortSignal | null;
   readonly callerSignal: AbortSignal;
   readonly expectedTimeoutMs: number | { readonly min: number; readonly max: number };
+  readonly expectedAppliedTimeoutMs?: number | { readonly min: number; readonly max: number };
   readonly label?: string;
 }): void {
-  const { observer, signal, callerSignal, expectedTimeoutMs, label } = options;
+  const { observer, signal, callerSignal, expectedTimeoutMs, expectedAppliedTimeoutMs, label } =
+    options;
   expect(signal, label).not.toBeNull();
   expect(signal, label).not.toBe(callerSignal);
   const composedSignals =
@@ -591,6 +641,19 @@ function expectProductionCompositeProbeSignal(options: {
   } else {
     expect(observedTimeoutMs!, label).toBeGreaterThanOrEqual(expectedTimeoutMs.min);
     expect(observedTimeoutMs!, label).toBeLessThanOrEqual(expectedTimeoutMs.max);
+  }
+  if (expectedAppliedTimeoutMs !== undefined) {
+    const appliedTimeoutMs =
+      timeoutComponent !== undefined
+        ? observer.appliedTimeoutMsBySignal.get(timeoutComponent)
+        : undefined;
+    expect(appliedTimeoutMs, label).toBeDefined();
+    if (typeof expectedAppliedTimeoutMs === 'number') {
+      expect(appliedTimeoutMs, label).toBe(expectedAppliedTimeoutMs);
+    } else {
+      expect(appliedTimeoutMs!, label).toBeGreaterThanOrEqual(expectedAppliedTimeoutMs.min);
+      expect(appliedTimeoutMs!, label).toBeLessThanOrEqual(expectedAppliedTimeoutMs.max);
+    }
   }
 }
 
@@ -2363,11 +2426,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
 
     try {
-      // [R99-2] Widen only live-poll's 1500ms AbortSignal.timeout to 5000ms (passing stop()'s
-      // 1000ms ownership probe and all other values through unchanged) so production constructs
-      // AbortSignal.any([timeoutSignal, signal]) directly without replacing init.signal.
+      // [R99-2][R101-3] Widen live-poll's 1500ms probe and stop()'s 1000ms ownership probe to
+      // 5000ms (passing all other values through unchanged) so production constructs
+      // AbortSignal.any([timeoutSignal, signal]) directly without replacing init.signal while
+      // signalObserver.observedTimeoutsMs still records the exact raw 1500 and 1000 values.
       signalObserver = createProbeAbortSignalObserver({
-        widenTimeoutsMs: [1_500],
+        widenTimeoutsMs: [1_500, 1_000],
         widenedTimeoutMs: 5_000,
       });
       fetchSpy = vi.spyOn(globalThis, 'fetch');
@@ -2531,8 +2595,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         signal: inFlightSignal,
         callerSignal: abortController.signal,
         expectedTimeoutMs: 1_500,
+        expectedAppliedTimeoutMs: 5_000,
       });
       expect(signalObserver.observedTimeoutsMs).toContain(1_000);
+      expect(getAppliedTimeoutsForRawMs(signalObserver, 1_000)).toEqual([5_000]);
       expect(abortedBefore).toBe(false);
       expect(abortedImmediately).toBe(true);
       expect(observedReason).toBe(abortReason);
@@ -2619,26 +2685,21 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     let fetchSpy: ReturnType<typeof vi.spyOn> | null = null;
 
     try {
-      let livePollTimeoutCalls = 0;
-      // Leave Probe #1 at production's real 1500ms timeout so it deterministically times out with
-      // TimeoutError and forces ensureViteServer to retry Probe #2; widen Probe #2+'s 1500ms
-      // timeout to 5000ms so Probe #2 stays in-flight for the 50ms caller abort while using
-      // production's genuine AbortSignal.any([timeoutSignal, signal]) without replacing init.signal.
+      let livePollProbeRequests = 0;
+      // [R99-2][R101-3] Couple 1500ms widening directly to server-observed Probe #1 arrival so
+      // Probe #1 (and any retry if a pre-arrival Windows stall expires Probe #1 before HTTP
+      // delivery) stays un-widened at production's real 1500ms timeout and is never stranded in
+      // livePollProbeRequests === 1 for 5000ms. Once the server has received Probe #1, widen
+      // Probe #2+'s 1500ms timeout to 5000ms (matching livePollProbeRequests === 2) and widen
+      // stop()'s 1000ms ownership probe to 5000ms while still recording raw 1500/1000 values.
       signalObserver = createProbeAbortSignalObserver({
-        widenPredicate: (ms) => {
-          if (ms !== 1_500) {
-            return false;
-          }
-          livePollTimeoutCalls += 1;
-          return livePollTimeoutCalls >= 2;
-        },
+        widenPredicate: createLivePollRetryWidenPredicate(() => livePollProbeRequests),
         widenedTimeoutMs: 5_000,
       });
       fetchSpy = vi.spyOn(globalThis, 'fetch');
 
       let fakeRootResolved = '';
       let candidatePort = 0;
-      let livePollProbeRequests = 0;
       let ownershipProbeRequests = 0;
       let abortPhaseSettled = false;
       let probe1Signal: AbortSignal | null = null;
@@ -2810,11 +2871,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(caughtError!.message).toContain('r99-2 live-poll probe2 abort after probe1 timeout');
       expect(livePollProbeRequests).toBe(2);
       expect(ownershipProbeRequests).toBe(1);
+      expect(signalObserver.observedTimeoutsMs).toContain(1_000);
+      expect(getAppliedTimeoutsForRawMs(signalObserver, 1_000)).toEqual([5_000]);
       expectProductionCompositeProbeSignal({
         observer: signalObserver,
         signal: probe1Signal,
         callerSignal: abortController.signal,
         expectedTimeoutMs: 1_500,
+        expectedAppliedTimeoutMs: 1_500,
         label: 'probe1',
       });
       expect(probe1AbortedBeforeProbe2).toBe(true);
@@ -2826,6 +2890,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         signal: probe2Signal,
         callerSignal: abortController.signal,
         expectedTimeoutMs: 1_500,
+        expectedAppliedTimeoutMs: 5_000,
         label: 'probe2',
       });
       expect(probe2Signal).not.toBe(probe1Signal);
@@ -3261,11 +3326,17 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           });
           fetchSpy = vi.spyOn(globalThis, 'fetch');
         } else {
-          // [R99-2] In post-raw-500ms-timeout-stall, keep production's real 500ms timeout un-widened
-          // so it genuinely expires with TimeoutError before caller abort, while spying on BOTH
-          // AbortSignal.timeout and AbortSignal.any to verify production passed BOTH the 500ms
-          // timeout signal AND abortController.signal BEFORE fetchSpy refreshes the expired signal.
-          signalObserver = createProbeAbortSignalObserver();
+          // [R99-2][R101-3] In post-raw-500ms-timeout-stall, widen ONLY Probe #1's 2000ms initial
+          // probe timeout to 5000ms while keeping production's real <=500ms warming probe timeout
+          // un-widened so it genuinely expires with TimeoutError before caller abort. Spy on BOTH
+          // AbortSignal.timeout and AbortSignal.any to verify production passed BOTH the <=500ms
+          // timeout signal AND abortController.signal BEFORE fetchSpy refreshes the signal
+          // (including when a pre-fetch Windows stall already expired Probe #2 with TimeoutError
+          // while abortController.signal is still live).
+          signalObserver = createProbeAbortSignalObserver({
+            widenTimeoutsMs: [2_000],
+            widenedTimeoutMs: 5_000,
+          });
           fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
             if (extractFetchRequestUrl(input) !== targetUrl) {
               return await realFetch(input, init);
@@ -3309,6 +3380,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(slowProbeClosedBeforeAbort, testCase.label).toBe(false);
         expect(probeRequests, testCase.label).toBe(2);
         expect(abortedAt, testCase.label).toBeGreaterThan(0);
+        expect(signalObserver.observedTimeoutsMs, testCase.label).toContain(2_000);
+        expect(getAppliedTimeoutsForRawMs(signalObserver, 2_000), testCase.label).toEqual([5_000]);
         // [R99-2] Verify production probeAshtideHttp itself constructed AbortSignal.any with BOTH
         // the <=500ms warming timeout signal AND the exact abortController.signal (anti-masking).
         expectProductionCompositeProbeSignal({
@@ -3316,6 +3389,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           signal: rawInFlightSignal,
           callerSignal: abortController.signal,
           expectedTimeoutMs: { min: 1, max: 500 },
+          expectedAppliedTimeoutMs: testCase.waitForRawTimeoutFirst
+            ? { min: 1, max: 500 }
+            : 5_000,
           label: testCase.label,
         });
         expect(rawAbortedImmediately, testCase.label).toBe(true);
@@ -10782,4 +10858,153 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   }, 15_000);
+
+  it('[R101-3] probe abort harness shields pre-fetch TimeoutError stalls without masking caller aborts and couples live-poll retry widening to server arrival', async () => {
+    // 1. Pre-fetch expired TimeoutError while callerSignal is still live MUST refresh and keep
+    //    live caller abort propagation intact.
+    const liveCaller = new AbortController();
+    const expiredTimeout = AbortSignal.timeout(1);
+    await new Promise<void>((resolveExpired) => {
+      if (expiredTimeout.aborted) {
+        resolveExpired();
+        return;
+      }
+      expiredTimeout.addEventListener('abort', () => resolveExpired(), { once: true });
+    });
+    const preFetchExpiredComposite = AbortSignal.any([expiredTimeout, liveCaller.signal]);
+    expect(preFetchExpiredComposite.aborted).toBe(true);
+    expect(isTimeoutErrorReason(preFetchExpiredComposite.reason)).toBe(true);
+    expect(liveCaller.signal.aborted).toBe(false);
+
+    const refreshedInit = refreshNonAbortedProbeSignalInit(
+      { signal: preFetchExpiredComposite },
+      liveCaller.signal,
+      5_000,
+    );
+    const refreshedSignal = refreshedInit?.signal instanceof AbortSignal ? refreshedInit.signal : null;
+    expect(refreshedSignal).not.toBeNull();
+    expect(refreshedSignal).not.toBe(preFetchExpiredComposite);
+    expect(refreshedSignal).not.toBe(liveCaller.signal);
+    expect(refreshedSignal!.aborted).toBe(false);
+
+    const liveCancelReason = new Error('r101-3 live caller cancel');
+    liveCaller.abort(liveCancelReason);
+    expect(refreshedSignal!.aborted).toBe(true);
+    expect(refreshedSignal!.reason).toBe(liveCancelReason);
+
+    // 2. Caller already aborted with Error MUST NEVER be refreshed.
+    const abortedCaller = new AbortController();
+    const callerAbortErr = new Error('r101-3 caller already aborted');
+    abortedCaller.abort(callerAbortErr);
+    const callerAbortedComposite = AbortSignal.any([
+      AbortSignal.timeout(500),
+      abortedCaller.signal,
+    ]);
+    const unrefreshedCallerInit: RequestInit = { signal: callerAbortedComposite };
+    expect(
+      refreshNonAbortedProbeSignalInit(unrefreshedCallerInit, abortedCaller.signal, 5_000),
+    ).toBe(unrefreshedCallerInit);
+
+    // 3. Caller already aborted with a DOMException TimeoutError MUST STILL NEVER be refreshed.
+    const timeoutAbortedCaller = new AbortController();
+    timeoutAbortedCaller.abort(new DOMException('caller timeout', 'TimeoutError'));
+    const callerTimeoutComposite = AbortSignal.any([
+      AbortSignal.timeout(500),
+      timeoutAbortedCaller.signal,
+    ]);
+    const unrefreshedCallerTimeoutInit: RequestInit = { signal: callerTimeoutComposite };
+    expect(
+      refreshNonAbortedProbeSignalInit(
+        unrefreshedCallerTimeoutInit,
+        timeoutAbortedCaller.signal,
+        5_000,
+      ),
+    ).toBe(unrefreshedCallerTimeoutInit);
+
+    // 4. Non-TimeoutError abort on originalSignal while callerSignal is live MUST NOT be refreshed.
+    const liveCaller2 = new AbortController();
+    const unrelatedAborter = new AbortController();
+    unrelatedAborter.abort(new Error('r101-3 unrelated abort'));
+    const nonTimeoutComposite = AbortSignal.any([unrelatedAborter.signal, liveCaller2.signal]);
+    const unrefreshedNonTimeoutInit: RequestInit = { signal: nonTimeoutComposite };
+    expect(
+      refreshNonAbortedProbeSignalInit(unrefreshedNonTimeoutInit, liveCaller2.signal, 5_000),
+    ).toBe(unrefreshedNonTimeoutInit);
+
+    // 5. Expired TimeoutError without a live callerSignal MUST NOT be refreshed.
+    const unrefreshedNoCallerInit: RequestInit = { signal: expiredTimeout };
+    expect(refreshNonAbortedProbeSignalInit(unrefreshedNoCallerInit, undefined, 5_000)).toBe(
+      unrefreshedNoCallerInit,
+    );
+
+    // 6. Non-aborted originalSignal when callerSignal is already aborted (e.g. stop() ownership
+    //    probe after caller abort) MUST still refresh to a fresh non-aborted timeout signal.
+    const ownershipRawSignal = AbortSignal.timeout(1_000);
+    const refreshedOwnership = refreshNonAbortedProbeSignalInit(
+      { signal: ownershipRawSignal },
+      abortedCaller.signal,
+      5_000,
+    );
+    expect(refreshedOwnership?.signal).toBeInstanceOf(AbortSignal);
+    expect(refreshedOwnership?.signal).not.toBe(ownershipRawSignal);
+    expect(refreshedOwnership?.signal?.aborted).toBe(false);
+
+    // 7. Server-arrival-coupled live-poll retry widening keeps Probe #1 AND any retry after a
+    //    pre-arrival timeout un-widened at 1500ms until server observes Probe #1 arrival, then
+    //    widens Probe #2+ to 5000ms, while always widening stop()'s 1000ms ownership probe (and
+    //    recording exact raw 1000ms / 1500ms values).
+    let livePollProbeRequests = 0;
+    const retryObserver = createProbeAbortSignalObserver({
+      widenPredicate: createLivePollRetryWidenPredicate(() => livePollProbeRequests),
+      widenedTimeoutMs: 5_000,
+    });
+    try {
+      const attempt1 = AbortSignal.timeout(1_500);
+      expect(retryObserver.timeoutMsBySignal.get(attempt1)).toBe(1_500);
+      expect(retryObserver.appliedTimeoutMsBySignal.get(attempt1)).toBe(1_500);
+
+      // Simulate Attempt #1 expiring pre-arrival (livePollProbeRequests remains 0): Attempt #2
+      // MUST remain un-widened at 1500ms so it is never stranded for 5000ms in probe #1 slot.
+      const attempt2AfterPreArrivalTimeout = AbortSignal.timeout(1_500);
+      expect(retryObserver.timeoutMsBySignal.get(attempt2AfterPreArrivalTimeout)).toBe(1_500);
+      expect(retryObserver.appliedTimeoutMsBySignal.get(attempt2AfterPreArrivalTimeout)).toBe(
+        1_500,
+      );
+
+      // Server receives Probe #1 -> subsequent Probe #2+ MUST be widened to 5000ms.
+      livePollProbeRequests = 1;
+      const attempt3AfterProbe1Arrival = AbortSignal.timeout(1_500);
+      expect(retryObserver.timeoutMsBySignal.get(attempt3AfterProbe1Arrival)).toBe(1_500);
+      expect(retryObserver.appliedTimeoutMsBySignal.get(attempt3AfterProbe1Arrival)).toBe(5_000);
+
+      // stop()'s 1000ms ownership probe MUST be widened to 5000ms while recording raw 1000ms.
+      const ownershipTimeout = AbortSignal.timeout(1_000);
+      expect(retryObserver.timeoutMsBySignal.get(ownershipTimeout)).toBe(1_000);
+      expect(retryObserver.appliedTimeoutMsBySignal.get(ownershipTimeout)).toBe(5_000);
+      expect(retryObserver.observedTimeoutsMs).toContain(1_000);
+
+      // Unrelated timeouts (e.g. 500ms / 2000ms) remain untouched.
+      const warmingTimeout = AbortSignal.timeout(500);
+      expect(retryObserver.appliedTimeoutMsBySignal.get(warmingTimeout)).toBe(500);
+    } finally {
+      retryObserver.restore();
+    }
+
+    // 8. Selective Probe #1 widening (`widenTimeoutsMs: [2_000]`) widens 2000ms initial probe
+    //    while keeping <=500ms warming probes genuinely un-widened.
+    const warmupObserver = createProbeAbortSignalObserver({
+      widenTimeoutsMs: [2_000],
+      widenedTimeoutMs: 5_000,
+    });
+    try {
+      const initialProbeTimeout = AbortSignal.timeout(2_000);
+      const warmingProbeTimeout = AbortSignal.timeout(500);
+      expect(warmupObserver.timeoutMsBySignal.get(initialProbeTimeout)).toBe(2_000);
+      expect(warmupObserver.appliedTimeoutMsBySignal.get(initialProbeTimeout)).toBe(5_000);
+      expect(warmupObserver.timeoutMsBySignal.get(warmingProbeTimeout)).toBe(500);
+      expect(warmupObserver.appliedTimeoutMsBySignal.get(warmingProbeTimeout)).toBe(500);
+    } finally {
+      warmupObserver.restore();
+    }
+  }, 10_000);
 });
