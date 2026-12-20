@@ -301,3 +301,13 @@ export function isBossLungeSurging(
   const ticks = asher.surgeTicksLeft;
   return asher.isBoss === true && ticks !== undefined && Number.isFinite(ticks) && ticks > 0;
 }
+
+/**
+ * Pop-clears a reusable scratch array while preserving V8's PACKED_ELEMENTS backing capacity
+ * across ticks and immediately releasing every element reference (zero GC retention).
+ */
+export function clearScratchArray<T>(arr: T[]): void {
+  while (arr.length > 0) {
+    arr.pop();
+  }
+}

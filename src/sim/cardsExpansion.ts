@@ -7,6 +7,7 @@ import {
   BOSS_ENGAGE_Y,
   BOSS_SURGE_SNARE_FLOOR_MULT,
   clampThrottleTier,
+  clearScratchArray,
   computeFlareSkitterPounceSpeedMult,
   DEFAULT_AIM_ANGLE,
   DEFAULT_MAX_HP,
@@ -727,7 +728,7 @@ function getSlagContagionFiredTracker(
   }
   if (tracker.tick !== state.tick) {
     tracker.tick = state.tick;
-    tracker.ids.length = 0;
+    clearScratchArray(tracker.ids);
   }
   return tracker;
 }
@@ -783,11 +784,11 @@ interface MutableExpansionDamageParams {
 
 const EXPANSION_DAMAGE_SCRATCH_POOL: readonly MutableExpansionDamageParams[] = [
   {
-    rawDamage: 0,
-    armorShred: 0,
-    hitX: 0,
-    hitY: 0,
-    angle: 0,
+    rawDamage: 0.5,
+    armorShred: 0.5,
+    hitX: 0.5,
+    hitY: 0.5,
+    angle: 0.5,
     isCrit: false,
     piercedCount: 0,
     shrapnelDepth: undefined,
@@ -795,11 +796,11 @@ const EXPANSION_DAMAGE_SCRATCH_POOL: readonly MutableExpansionDamageParams[] = [
     damageSource: 'arc_chain',
   },
   {
-    rawDamage: 0,
-    armorShred: 0,
-    hitX: 0,
-    hitY: 0,
-    angle: 0,
+    rawDamage: 0.5,
+    armorShred: 0.5,
+    hitX: 0.5,
+    hitY: 0.5,
+    angle: 0.5,
     isCrit: false,
     piercedCount: 0,
     shrapnelDepth: undefined,
@@ -807,11 +808,11 @@ const EXPANSION_DAMAGE_SCRATCH_POOL: readonly MutableExpansionDamageParams[] = [
     damageSource: 'arc_chain',
   },
   {
-    rawDamage: 0,
-    armorShred: 0,
-    hitX: 0,
-    hitY: 0,
-    angle: 0,
+    rawDamage: 0.5,
+    armorShred: 0.5,
+    hitX: 0.5,
+    hitY: 0.5,
+    angle: 0.5,
     isCrit: false,
     piercedCount: 0,
     shrapnelDepth: undefined,
@@ -819,11 +820,11 @@ const EXPANSION_DAMAGE_SCRATCH_POOL: readonly MutableExpansionDamageParams[] = [
     damageSource: 'arc_chain',
   },
   {
-    rawDamage: 0,
-    armorShred: 0,
-    hitX: 0,
-    hitY: 0,
-    angle: 0,
+    rawDamage: 0.5,
+    armorShred: 0.5,
+    hitX: 0.5,
+    hitY: 0.5,
+    angle: 0.5,
     isCrit: false,
     piercedCount: 0,
     shrapnelDepth: undefined,
@@ -1008,7 +1009,7 @@ function sanitizeFinite(
   min: number,
   max?: number,
 ): number {
-  const safe = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  const safe = typeof value === 'number' && value - value === 0 ? value : fallback;
   const lowered = safe < min ? min : safe;
   const clamped = max !== undefined && lowered > max ? max : lowered;
   return clamped === 0 ? 0 : clamped;
@@ -3634,7 +3635,7 @@ export function onThrottleChangeExpansion(
         ),
       );
 
-      quenchTargetsScratch.length = 0;
+      clearScratchArray(quenchTargetsScratch);
       const sideKillsBeforeQuench = expansionSideKillSeq;
       let anyKilled = false;
       let hitCount = 0;
@@ -3716,7 +3717,7 @@ export function onThrottleChangeExpansion(
           callbacks.syncGridAdditions?.();
         }
       } finally {
-        quenchTargetsScratch.length = 0;
+        clearScratchArray(quenchTargetsScratch);
       }
 
       if (anyKilled || expansionSideKillSeq !== sideKillsBeforeQuench) {
@@ -4546,7 +4547,7 @@ function detonateEmberAtPosition(
     sanitizeFinite(em.emberBlastRadiusRoadUnits, 56, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const armorShred = clamp(sanitizeFinite(em.emberArmorShred, 0.35, 0, 1), 0, 1);
 
-  emberBlastTargetsScratch.length = 0;
+  clearScratchArray(emberBlastTargetsScratch);
   let anyKilled = false;
   let hitCount = 0;
   const eventsStart = events.length;
@@ -4612,7 +4613,7 @@ function detonateEmberAtPosition(
       callbacks.syncGridAdditions?.();
     }
   } finally {
-    emberBlastTargetsScratch.length = 0;
+    clearScratchArray(emberBlastTargetsScratch);
   }
 
   // Only intentional 0.50s hold-fire detonation leaves a burn zone (capped at <= 4 per detonation burst); 4-stack auto-overload pops early without burn zone
@@ -4794,11 +4795,11 @@ export function stepTurretPostFireExpansion(
       }
       if (nextHold >= requiredTicks && curGlobalEmber > 0) {
         const isOverheatOverload = state.turret.overheated === true;
-        emberMassQueueScratch.length = 0;
-        emberMassXScratch.length = 0;
-        emberMassYScratch.length = 0;
-        emberMassChargesScratch.length = 0;
-        emberMassCarrierIdsScratch.length = 0;
+        clearScratchArray(emberMassQueueScratch);
+        clearScratchArray(emberMassXScratch);
+        clearScratchArray(emberMassYScratch);
+        clearScratchArray(emberMassChargesScratch);
+        clearScratchArray(emberMassCarrierIdsScratch);
         emberTargetBlastCountScratch.clear();
         const sideKillsBeforeEmber = expansionSideKillSeq;
         let anyKilled = false;
@@ -4857,11 +4858,11 @@ export function stepTurretPostFireExpansion(
             }
           }
         } finally {
-          emberMassQueueScratch.length = 0;
-          emberMassXScratch.length = 0;
-          emberMassYScratch.length = 0;
-          emberMassChargesScratch.length = 0;
-          emberMassCarrierIdsScratch.length = 0;
+          clearScratchArray(emberMassQueueScratch);
+          clearScratchArray(emberMassXScratch);
+          clearScratchArray(emberMassYScratch);
+          clearScratchArray(emberMassChargesScratch);
+          clearScratchArray(emberMassCarrierIdsScratch);
           emberTargetBlastCountScratch.clear();
         }
         em.emberHoldFireTicks = 0;
@@ -5319,8 +5320,8 @@ function triggerArcConductorChain(
   const arcDamage = cappedTriggerDmg * sanitizeFinite(em.arcDamageRatio, 0.5, 0, 10);
   const arcShred = clamp(sanitizeFinite(em.arcArmorShred, 0.52, 0, 1), 0, 1);
 
-  arcVisitedAsherIdsScratch.length = 0;
-  arcVisitedPylonIdsScratch.length = 0;
+  clearScratchArray(arcVisitedAsherIdsScratch);
+  clearScratchArray(arcVisitedPylonIdsScratch);
   if (startAsher !== null) {
     arcVisitedAsherIdsScratch.push(startAsher.id);
   }
@@ -5548,8 +5549,8 @@ function triggerArcConductorChain(
       }
     }
   } finally {
-    arcVisitedAsherIdsScratch.length = 0;
-    arcVisitedPylonIdsScratch.length = 0;
+    clearScratchArray(arcVisitedAsherIdsScratch);
+    clearScratchArray(arcVisitedPylonIdsScratch);
   }
 
   // Empty-hop protection: only consume cooldown and start anchor if >= 1 valid hop occurred
@@ -5851,7 +5852,7 @@ function detonateFuelAirBurnZone(
 
   let hitCount = 0;
   const eventsStart = events.length;
-  fuelAirTargetsScratch.length = 0;
+  clearScratchArray(fuelAirTargetsScratch);
   try {
     const ashers = state.ashers;
     for (let i = 0; i < ashers.length; i += 1) {
@@ -5917,7 +5918,7 @@ function detonateFuelAirBurnZone(
       callbacks.syncGridAdditions?.();
     }
   } finally {
-    fuelAirTargetsScratch.length = 0;
+    clearScratchArray(fuelAirTargetsScratch);
   }
 
   events.push({
@@ -6250,8 +6251,8 @@ function handlePainShackleMainHit(
     return;
   }
 
-  shacklePartnerIdsScratch.length = 0;
-  shackleActiveLinksScratch.length = 0;
+  clearScratchArray(shacklePartnerIdsScratch);
+  clearScratchArray(shackleActiveLinksScratch);
   try {
     for (let i = 0; i < shackles.length; i += 1) {
       const link = shackles[i]!;
@@ -6422,8 +6423,8 @@ function handlePainShackleMainHit(
       }
     }
   } finally {
-    shacklePartnerIdsScratch.length = 0;
-    shackleActiveLinksScratch.length = 0;
+    clearScratchArray(shacklePartnerIdsScratch);
+    clearScratchArray(shackleActiveLinksScratch);
   }
 
   pruneDeadPainShackles(state);
@@ -6435,7 +6436,7 @@ function collectBulwarkSemicircleTargets(
   originY: number,
   radiusPx: number,
 ): number {
-  bulwarkTargetsScratch.length = 0;
+  clearScratchArray(bulwarkTargetsScratch);
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
@@ -6508,7 +6509,7 @@ function executeKineticBulwarkSlam(
     1,
   );
 
-  bulwarkKbEntriesScratch.length = 0;
+  clearScratchArray(bulwarkKbEntriesScratch);
   const sideKillsBeforeBulwark = expansionSideKillSeq;
   let hitCount = 0;
   let kbUsedCount = 0;
@@ -6566,8 +6567,8 @@ function executeKineticBulwarkSlam(
       callbacks.applyImmediateCustomKnockback?.(state, bulwarkKbEntriesScratch, true);
     }
   } finally {
-    bulwarkTargetsScratch.length = 0;
-    bulwarkKbEntriesScratch.length = 0;
+    clearScratchArray(bulwarkTargetsScratch);
+    clearScratchArray(bulwarkKbEntriesScratch);
     for (let i = 0; i < kbUsedCount; i += 1) {
       (bulwarkKbEntryPool[i]! as { asher: Asher | null }).asher = null;
     }
@@ -7475,8 +7476,8 @@ export function onAsherKilledExpansion(
         ROAD_TO_WORLD_SCALE *
         snareKbMult;
 
-      overkillTargetsScratch.length = 0;
-      overkillSurvivedScratch.length = 0;
+      clearScratchArray(overkillTargetsScratch);
+      clearScratchArray(overkillSurvivedScratch);
       let hitCount = 0;
       try {
         const ashers = state.ashers;
@@ -7575,8 +7576,8 @@ export function onAsherKilledExpansion(
           callbacks.applyImmediateKnockback(state, overkillSurvivedScratch, kbPx);
         }
       } finally {
-        overkillTargetsScratch.length = 0;
-        overkillSurvivedScratch.length = 0;
+        clearScratchArray(overkillTargetsScratch);
+        clearScratchArray(overkillSurvivedScratch);
       }
 
       events.push({
@@ -7603,8 +7604,8 @@ function collectNearestAshersInRadius(
   outDistSq: number[],
   excludeAsherId?: number,
 ): void {
-  outAshers.length = 0;
-  outDistSq.length = 0;
+  clearScratchArray(outAshers);
+  clearScratchArray(outDistSq);
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
@@ -8050,8 +8051,8 @@ export function stepDeployablesExpansion(
         d.actionCooldownTicks = decrementFiniteTicks(d.actionCooldownTicks);
       }
       if (d.actionCooldownTicks <= 0) {
-        pylonPulseCandidatesScratch.length = 0;
-        pylonPulseDistSqScratch.length = 0;
+        clearScratchArray(pylonPulseCandidatesScratch);
+        clearScratchArray(pylonPulseDistSqScratch);
         let pulsedAny = false;
         try {
           collectNearestAshersInRadius(
@@ -8103,8 +8104,8 @@ export function stepDeployablesExpansion(
             });
           }
         } finally {
-          pylonPulseCandidatesScratch.length = 0;
-          pylonPulseDistSqScratch.length = 0;
+          clearScratchArray(pylonPulseCandidatesScratch);
+          clearScratchArray(pylonPulseDistSqScratch);
         }
         if (pulsedAny) {
           d.actionCooldownTicks = pylonPulseInterval;
@@ -8370,13 +8371,13 @@ function triggerArcPylonRelay(
   }
   const relayShred = clamp(sanitizeFinite(em?.pylonRelayArmorShred, 0.45, 0, 1), 0, 1);
 
-  pylonRelayCandidatesScratch.length = 0;
-  pylonRelayDistSqScratch.length = 0;
-  pylonRelayHitIdsScratch.length = 0;
-  pylonRelayAnchoredTargetsScratch.length = 0;
-  pylonRelayAnchoredXScratch.length = 0;
-  pylonRelayAnchoredYScratch.length = 0;
-  pylonRelayAnchoredTriggerDmgScratch.length = 0;
+  clearScratchArray(pylonRelayCandidatesScratch);
+  clearScratchArray(pylonRelayDistSqScratch);
+  clearScratchArray(pylonRelayHitIdsScratch);
+  clearScratchArray(pylonRelayAnchoredTargetsScratch);
+  clearScratchArray(pylonRelayAnchoredXScratch);
+  clearScratchArray(pylonRelayAnchoredYScratch);
+  clearScratchArray(pylonRelayAnchoredTriggerDmgScratch);
   try {
     collectNearestAshersInRadius(
       state,
@@ -8551,13 +8552,13 @@ function triggerArcPylonRelay(
     }
     return true;
   } finally {
-    pylonRelayCandidatesScratch.length = 0;
-    pylonRelayDistSqScratch.length = 0;
-    pylonRelayHitIdsScratch.length = 0;
-    pylonRelayAnchoredTargetsScratch.length = 0;
-    pylonRelayAnchoredXScratch.length = 0;
-    pylonRelayAnchoredYScratch.length = 0;
-    pylonRelayAnchoredTriggerDmgScratch.length = 0;
+    clearScratchArray(pylonRelayCandidatesScratch);
+    clearScratchArray(pylonRelayDistSqScratch);
+    clearScratchArray(pylonRelayHitIdsScratch);
+    clearScratchArray(pylonRelayAnchoredTargetsScratch);
+    clearScratchArray(pylonRelayAnchoredXScratch);
+    clearScratchArray(pylonRelayAnchoredYScratch);
+    clearScratchArray(pylonRelayAnchoredTriggerDmgScratch);
     pylonRelayOutcomeScratch.appliedDamage = 0;
     pylonRelayOutcomeScratch.clampedOrBlocked = false;
   }
@@ -9052,7 +9053,7 @@ export function applyCircularExpansionBlast(
   ) {
     return ZERO_CIRCULAR_BLAST_RESULT;
   }
-  batch2bBlastTargetsScratch.length = 0; batch2bBlastSurvivedScratch.length = 0;
+  clearScratchArray(batch2bBlastTargetsScratch); clearScratchArray(batch2bBlastSurvivedScratch);
   let hitCount = 0; let anyKilled = false;
   try {
     const ashers = state.ashers;
@@ -9097,7 +9098,7 @@ export function applyCircularExpansionBlast(
     if (batch2bBlastSurvivedScratch.length > 0 && callbacks.applyImmediateKnockback !== undefined && knockbackPx > 0) {
       callbacks.applyImmediateKnockback(state, batch2bBlastSurvivedScratch, knockbackPx);
     }
-  } finally { batch2bBlastTargetsScratch.length = 0; batch2bBlastSurvivedScratch.length = 0; }
+  } finally { clearScratchArray(batch2bBlastTargetsScratch); clearScratchArray(batch2bBlastSurvivedScratch); }
   circularBlastResultScratch.hitCount = hitCount;
   circularBlastResultScratch.anyKilled = anyKilled;
   return circularBlastResultScratch;
@@ -9794,7 +9795,7 @@ function handleCapacitorStrikeHit(
     ) * tuningMult;
   const baseStunTicks = Math.max(1, Math.trunc(em.capacitorStunDurationTicks ?? Math.round(CAPACITOR_CFG.stunDurationSec * TICK_RATE)));
   const stunImmunityTicks = Math.max(1, Math.trunc(em.capacitorStunImmunityTicks ?? Math.round(CAPACITOR_CFG.stunImmunitySec * TICK_RATE)));
-  capacitorVisitedIdsScratch.length = 0;
+  clearScratchArray(capacitorVisitedIdsScratch);
   let hopCount = 0; let stunnedCount = 0; let curX = hitX; let curY = hitY;
   let strikeOriginX = hitX; let strikeOriginY = hitY;
   try {
@@ -9827,7 +9828,7 @@ function handleCapacitorStrikeHit(
       if (best === null) break;
       strikeTarget(best, hopCount === 0);
     }
-  } finally { capacitorVisitedIdsScratch.length = 0; }
+  } finally { clearScratchArray(capacitorVisitedIdsScratch); }
   events.push({ type: 'capacitor_strike', tick: state.tick, x: strikeOriginX, y: strikeOriginY, radiusPx: chainRadiusPx, damage: strikeDmg, hopCount, stunnedCount });
 }
 
@@ -9897,7 +9898,7 @@ function detonateSlagMineStake(
   const empKbRoad = sanitizeFinite(em.slagMineEmpoweredKnockbackRoadUnits, SLAG_MINE_CFG.empoweredKnockbackRoadUnits, 0, 10_000);
   const kbPx = empowered ? empKbRoad * ROAD_TO_WORLD_SCALE * sanitizeFinite(state.cardMods.snareKnockbackMult, 1, 0, 100) * getGlobalKnockbackMultExpansion(state) : 0;
   const trackContagionKills = allowBurnZone && em.hasSlagContagion === true && state.phase === 'combat';
-  if (trackContagionKills) slagMineBlastKilledScratch.length = 0;
+  if (trackContagionKills) clearScratchArray(slagMineBlastKilledScratch);
   const eventsStart = events.length;
   let hitCount = 0;
   let anyKilled = false;
@@ -9942,7 +9943,7 @@ function detonateSlagMineStake(
       }
     }
   } finally {
-    slagMineBlastKilledScratch.length = 0;
+    clearScratchArray(slagMineBlastKilledScratch);
   }
   events.push({ type: 'slag_mine_detonate', tick: state.tick, deployableId: stake.id, x: stake.x, y: stake.y, radiusPx, damage: dmg, empowered, hitCount, eventSpan: events.length - eventsStart });
   return anyKilled;
@@ -10251,8 +10252,8 @@ function stepCinderletsExpansion(state: SimState, events: SimEvent[], callbacks:
   const ashers = state.ashers;
   const sideKillsBeforeCinderlets = expansionSideKillSeq;
   let anyKilled = false; let write = 0;
-  cinderletOverlapIdsScratch.length = 0;
-  cinderletOverlapCountsScratch.length = 0;
+  clearScratchArray(cinderletOverlapIdsScratch);
+  clearScratchArray(cinderletOverlapCountsScratch);
   try {
     for (let i = 0; i < cinderlets.length; i += 1) {
       const mine = cinderlets[i]!;
@@ -10301,8 +10302,8 @@ function stepCinderletsExpansion(state: SimState, events: SimEvent[], callbacks:
       cinderlets[write] = mine; write += 1;
     }
   } finally {
-    cinderletOverlapIdsScratch.length = 0;
-    cinderletOverlapCountsScratch.length = 0;
+    clearScratchArray(cinderletOverlapIdsScratch);
+    clearScratchArray(cinderletOverlapCountsScratch);
   }
   cinderlets.length = write;
   if (anyKilled || expansionSideKillSeq !== sideKillsBeforeCinderlets) { compactDeadAshersInPlace(state); pruneDeadPainShackles(state); }
@@ -10325,13 +10326,19 @@ export function triggerTrenchBaffleSpikesExpansion(state: SimState, events: SimE
   const rawCenterX = attackerX !== undefined && Number.isFinite(attackerX) ? attackerX : state.turret.x;
   const centerX = minCenterX <= maxCenterX ? round2(clamp(rawCenterX, minCenterX, maxCenterX)) : state.turret.x;
   const originY = state.world.defenseLineY; const eventsStart = events.length;
-  let spikeDmg = 0; let hitCount = 0; trenchSpikeTargetsScratch.length = 0;
+  let spikeDmg = 0; let hitCount = 0; clearScratchArray(trenchSpikeTargetsScratch);
   try {
+    let trenchTargetsSorted = true;
+    let prevTrenchId = Number.NEGATIVE_INFINITY;
     for (let i = 0; i < state.ashers.length; i += 1) {
       const a = state.ashers[i]!;
       if (!isAsherEngageable(a, state.tick) || a.y > originY + 1e-9) continue;
       const dx = a.x - centerX; const dy = a.y - originY; const reach = radiusPx + a.radius;
-      if (dx * dx + dy * dy <= reach * reach + 1e-9) trenchSpikeTargetsScratch.push(a);
+      if (dx * dx + dy * dy <= reach * reach + 1e-9) {
+        if (a.id < prevTrenchId) trenchTargetsSorted = false;
+        prevTrenchId = a.id;
+        trenchSpikeTargetsScratch.push(a);
+      }
     }
     if (trenchSpikeTargetsScratch.length === 0) return false;
     const defaultSpikeCdTicks = Math.max(1, Math.round(TRENCH_CFG.spikeCooldownSec * TICK_RATE));
@@ -10341,7 +10348,7 @@ export function triggerTrenchBaffleSpikesExpansion(state: SimState, events: SimE
     );
     spikeDmg = round2(sanitizeFinite(em.trenchSpikeDamage, TRENCH_CFG.spikeDamage, 0, 1_000_000) * (1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100))));
     const shred = clamp(sanitizeFinite(em.trenchSpikeArmorShred, TRENCH_CFG.spikeArmorShred, 0, 1), 0, 1);
-    if (trenchSpikeTargetsScratch.length > 1) trenchSpikeTargetsScratch.sort(compareAshersById);
+    if (trenchSpikeTargetsScratch.length > 1 && !trenchTargetsSorted) trenchSpikeTargetsScratch.sort(compareAshersById);
     for (let i = 0; i < trenchSpikeTargetsScratch.length; i += 1) {
       const target = trenchSpikeTargetsScratch[i]!;
       if (!isAsherEngageable(target, state.tick)) continue;
@@ -10349,7 +10356,7 @@ export function triggerTrenchBaffleSpikesExpansion(state: SimState, events: SimE
       invokeExpansionApplyDamage(callbacks, state, target, spikeDmg, shred, target.x, target.y, dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2, 'trench_spike', events, 2);
       hitCount += 1; if (target.hp <= 0) callbacks.markAsherKilled?.();
     }
-  } finally { trenchSpikeTargetsScratch.length = 0; }
+  } finally { clearScratchArray(trenchSpikeTargetsScratch); }
   pruneDeadPainShackles(state);
   events.push({ type: 'trench_spike', tick: state.tick, x: centerX, y: originY, radiusPx, damage: spikeDmg, hitCount, eventSpan: events.length - eventsStart });
   return true;
@@ -10501,13 +10508,19 @@ function stepSlagBleedHeatBand(
     em.slagBleedActive = true; em.slagBleedHeatRatio = maxHeat > 0 ? round4(clamp(curHeat / maxHeat, 0, 1)) : 0; em.slagBleedCurrentDps = round2(bandDps);
   } else { em.slagBleedActive = false; em.slagBleedHeatRatio = 0; em.slagBleedCurrentDps = 0; }
   if (!(tickDmg > 0) || state.ashers.length === 0) return;
-  slagBleedTargetsScratch.length = 0; const sideKillsBeforeSlagBleed = expansionSideKillSeq; let anyKilled = false;
+  clearScratchArray(slagBleedTargetsScratch); const sideKillsBeforeSlagBleed = expansionSideKillSeq; let anyKilled = false;
   try {
+    let slagBleedSorted = true;
+    let prevSlagBleedId = Number.NEGATIVE_INFINITY;
     for (let i = 0; i < state.ashers.length; i += 1) {
       const a = state.ashers[i]!;
-      if (isAsherEngageable(a, state.tick) && defY - a.y <= bandDepthPx + a.radius + 1e-9 && a.y <= defY + a.radius + 1e-9) slagBleedTargetsScratch.push(a);
+      if (isAsherEngageable(a, state.tick) && defY - a.y <= bandDepthPx + a.radius + 1e-9 && a.y <= defY + a.radius + 1e-9) {
+        if (a.id < prevSlagBleedId) slagBleedSorted = false;
+        prevSlagBleedId = a.id;
+        slagBleedTargetsScratch.push(a);
+      }
     }
-    if (slagBleedTargetsScratch.length > 1) slagBleedTargetsScratch.sort(compareAshersById);
+    if (slagBleedTargetsScratch.length > 1 && !slagBleedSorted) slagBleedTargetsScratch.sort(compareAshersById);
     for (let i = 0; i < slagBleedTargetsScratch.length; i += 1) {
       const target = slagBleedTargetsScratch[i]!;
       if (!isAsherEngageable(target, state.tick)) continue;
@@ -10515,7 +10528,7 @@ function stepSlagBleedHeatBand(
       invokeExpansionApplyDamage(callbacks, state, target, tickDmg, armorShred, target.x, target.y, -Math.PI / 2, 'slag_bleed', events, 2, undefined, true);
       if (target.hp <= 0) { anyKilled = true; callbacks.markAsherKilled?.(); }
     }
-  } finally { slagBleedTargetsScratch.length = 0; }
+  } finally { clearScratchArray(slagBleedTargetsScratch); }
   if (anyKilled || expansionSideKillSeq !== sideKillsBeforeSlagBleed) { compactDeadAshersInPlace(state); pruneDeadPainShackles(state); }
 }
 
@@ -10531,29 +10544,50 @@ export function computeDotEffectiveDpsOnAsher(
   dps: number,
   armorShred: number,
 ): number {
-  const safeDps = sanitizeFinite(dps, 0, 0, 1_000_000);
+  const safeDps = dps - dps === 0 ? (dps < 0 ? 0 : dps > 1_000_000 ? 1_000_000 : dps) : 0;
   if (!(safeDps > 0)) {
     return 0;
   }
-  const safeShred = clamp(sanitizeFinite(armorShred, 0, 0, 1), 0, 1);
-  const effectiveArmor = sanitizeFinite(asher.armor, 0, 0) * (1 - safeShred);
-  const armorMultiplier =
-    ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effectiveArmor);
-  const afterArmorDps = safeDps * armorMultiplier;
+  const safeShred =
+    armorShred - armorShred === 0
+      ? armorShred < 0
+        ? 0
+        : armorShred > 1
+          ? 1
+          : armorShred
+      : 0;
+  const rawArmor = asher.armor;
+  const safeArmor = rawArmor - rawArmor === 0 && rawArmor > 0 ? rawArmor : 0;
+  const effectiveArmor = safeArmor * (1 - safeShred);
+  const afterArmorDps = safeDps * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effectiveArmor));
   if (asher.shield > 0) {
-    const rawShieldDr = clamp(
-      sanitizeFinite(asher.shieldDamageReduction ?? 0, 0, 0, 0.95),
-      0,
-      0.95,
-    );
-    const shredResDebuff =
-      (asher.shredResonanceTicksLeft ?? 0) > 0
-        ? clamp(sanitizeFinite(asher.shredResonanceReduction ?? 0, 0, 0, 1), 0, 1)
+    const rawDr = asher.shieldDamageReduction;
+    const rawShieldDr =
+      typeof rawDr === 'number' && rawDr - rawDr === 0
+        ? rawDr < 0
+          ? 0
+          : rawDr > 0.95
+            ? 0.95
+            : rawDr
         : 0;
+    const rawResTicks = asher.shredResonanceTicksLeft;
+    let shredResDebuff = 0;
+    if (rawResTicks !== undefined && rawResTicks > 0) {
+      const rawRes = asher.shredResonanceReduction;
+      shredResDebuff =
+        typeof rawRes === 'number' && rawRes - rawRes === 0
+          ? rawRes < 0
+            ? 0
+            : rawRes > 1
+              ? 1
+              : rawRes
+          : 0;
+    }
+    const debuffedRaw = shredResDebuff > 0 ? rawShieldDr * (1 - shredResDebuff) : rawShieldDr;
     const debuffedShieldDr =
-      shredResDebuff > 0 ? clamp(rawShieldDr * (1 - shredResDebuff), 0, 0.95) : rawShieldDr;
-    const effectiveShieldDr =
-      debuffedShieldDr > 0 ? clamp(debuffedShieldDr * (1 - safeShred), 0, 0.95) : 0;
+      debuffedRaw < 0 ? 0 : debuffedRaw > 0.95 ? 0.95 : debuffedRaw;
+    const effRaw = debuffedShieldDr > 0 ? debuffedShieldDr * (1 - safeShred) : 0;
+    const effectiveShieldDr = effRaw < 0 ? 0 : effRaw > 0.95 ? 0.95 : effRaw;
     return afterArmorDps * (1 - effectiveShieldDr);
   }
   return afterArmorDps;
@@ -10584,6 +10618,29 @@ export function compareCoupledDotSourcesOnAsher(
   if (ticksA > ticksB) return 1;
   if (ticksB > ticksA) return -1;
   return 0;
+}
+
+export const coupledDotCmpF64Scratch = new Float64Array(6);
+
+/**
+ * Zero-GC Float64Array-ABI wrapper for `compareCoupledDotSourcesOnAsher` on hot BurnZone loops:
+ * reads [dpsA, shredA, ticksA, dpsB, shredB, ticksB] from `coupledDotCmpF64Scratch` and returns
+ * a Smi (-1 | 0 | 1) with zero HeapNumber argument boxing across cross-module call boundaries.
+ */
+export function compareCoupledDotSourcesOnAsherFromScratch(
+  state: SimState,
+  asher: Asher,
+): number {
+  return compareCoupledDotSourcesOnAsher(
+    state,
+    asher,
+    coupledDotCmpF64Scratch[0]!,
+    coupledDotCmpF64Scratch[1]!,
+    coupledDotCmpF64Scratch[2]!,
+    coupledDotCmpF64Scratch[3]!,
+    coupledDotCmpF64Scratch[4]!,
+    coupledDotCmpF64Scratch[5]!,
+  );
 }
 
 /**
@@ -10818,21 +10875,23 @@ export function stepAsherScorchBurnsExpansion(
   callbacks: ExpansionDamageCallbacks,
   deferDecay = false,
 ): void {
-  scorchWonIdsScratch.length = 0;
+  clearScratchArray(scorchWonIdsScratch);
   if (deferDecay) {
-    deferredScorchDecayAshersScratch.length = 0;
-    deferredScorchDecayPriorTicksScratch.length = 0;
+    clearScratchArray(deferredScorchDecayAshersScratch);
+    clearScratchArray(deferredScorchDecayPriorTicksScratch);
   }
   if (
     state.phase !== 'combat' ||
     state.ashers.length === 0 ||
     (state.expansionMods?.hasSlagContagion !== true && state.expansionMods?.hasKilnDraftBellows !== true)
   ) return;
-  scorchBurnTargetsScratch.length = 0;
-  scorchBurnInitialTicksScratch.length = 0;
+  clearScratchArray(scorchBurnTargetsScratch);
+  clearScratchArray(scorchBurnInitialTicksScratch);
   const sideKillsBeforeScorch = expansionSideKillSeq; let anyKilled = false;
   const snareDirectDamageMult = sanitizeFinite(state.cardMods.snareDirectDamageMult, 1, 0, 100);
   try {
+    let scorchTargetsSorted = true;
+    let prevScorchTargetId = Number.NEGATIVE_INFINITY;
     for (let i = 0; i < state.ashers.length; i += 1) {
       const a = state.ashers[i]!;
       if (a.scorchBurnTicksLeft === undefined || a.scorchBurnTicksLeft === 0) continue;
@@ -10845,6 +10904,8 @@ export function stepAsherScorchBurnsExpansion(
         continue;
       }
       if (isAsherEngageable(a, state.tick)) {
+        if (a.id < prevScorchTargetId) scorchTargetsSorted = false;
+        prevScorchTargetId = a.id;
         scorchBurnTargetsScratch.push(a);
       } else {
         // [R48-C2-1] Invulnerable Boss phase transition still expires scorch burn countdown without applying damage
@@ -10853,7 +10914,9 @@ export function stepAsherScorchBurnsExpansion(
         if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; if (a.scorchBurnFromZone !== undefined) a.scorchBurnFromZone = undefined; }
       }
     }
-    if (scorchBurnTargetsScratch.length > 1) scorchBurnTargetsScratch.sort(compareAshersById);
+    if (scorchBurnTargetsScratch.length > 1 && !scorchTargetsSorted) {
+      scorchBurnTargetsScratch.sort(compareAshersById);
+    }
     for (let i = 0; i < scorchBurnTargetsScratch.length; i += 1) {
       scorchBurnInitialTicksScratch.push(scorchBurnTargetsScratch[i]!.scorchBurnTicksLeft ?? 0);
     }
@@ -10877,7 +10940,8 @@ export function stepAsherScorchBurnsExpansion(
       // [R84-2] Mutual-winner coupled (dps, armorShred) dedup against active BurnZones:
       // compare post-mitigation effective DPS on `a`; winner deals full coupled (dps, shred) atomically
       // and records `a.id` so same-tick stepBurnZones skips it (immune to mid-tick shield-break flip).
-      const inZone = queryBestActiveBurnZoneAtAsher(state, a);
+      const inZone =
+        state.burnZones.length > 0 ? queryBestActiveBurnZoneAtAsher(state, a) : false;
       const scorchWins =
         scorchDps > 0 &&
         (!inZone ||
@@ -10928,8 +10992,8 @@ export function stepAsherScorchBurnsExpansion(
       }
     }
   } finally {
-    scorchBurnTargetsScratch.length = 0;
-    scorchBurnInitialTicksScratch.length = 0;
+    clearScratchArray(scorchBurnTargetsScratch);
+    clearScratchArray(scorchBurnInitialTicksScratch);
   }
   if (anyKilled || expansionSideKillSeq !== sideKillsBeforeScorch) { compactDeadAshersInPlace(state); pruneDeadPainShackles(state); }
 }
@@ -10948,9 +11012,9 @@ export function flushDeferredAsherScorchBurnDecayExpansion(): void {
       if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; if (a.scorchBurnFromZone !== undefined) a.scorchBurnFromZone = undefined; }
     }
   } finally {
-    deferredScorchDecayAshersScratch.length = 0;
-    deferredScorchDecayPriorTicksScratch.length = 0;
-    scorchWonIdsScratch.length = 0;
+    clearScratchArray(deferredScorchDecayAshersScratch);
+    clearScratchArray(deferredScorchDecayPriorTicksScratch);
+    clearScratchArray(scorchWonIdsScratch);
   }
 }
 
@@ -11296,7 +11360,7 @@ function handleSlagContagionOnKill(
       });
     }
     return appliedCount > 0;
-  } finally { targets.length = 0; distSqBuf.length = 0; }
+  } finally { clearScratchArray(targets); clearScratchArray(distSqBuf); }
 }
 
 export function triggerPostBurnZoneSlagContagionExpansion(
@@ -11375,7 +11439,7 @@ function handleShredResonanceHit(
       events.push({ type: 'arc_chain', tick: state.tick, fromX: originX, fromY: originY, toX: tx, toY: ty, damage: arcDmg, viaPylon: false, arcSource: 'shred_resonance', shredRatio: effShred });
       callbacks.syncGridAdditions?.();
     }
-  } finally { shredArcTargetsScratch.length = 0; shredArcDistSqScratch.length = 0; }
+  } finally { clearScratchArray(shredArcTargetsScratch); clearScratchArray(shredArcDistSqScratch); }
 }
 
 export function isBulkheadInvulnerableExpansion(state: SimState): boolean {
@@ -11631,8 +11695,8 @@ function handleVolatileAshfallOnKill(
   }
 
   volatileDetonationLoopActive = true;
-  volatileQueueScratch.length = 0;
-  volatileProcessedIdsScratch.length = 0;
+  clearScratchArray(volatileQueueScratch);
+  clearScratchArray(volatileProcessedIdsScratch);
   volatileQueueScratch.push(deadAsher);
   try {
     const safeDistPx =
@@ -11686,7 +11750,7 @@ function handleVolatileAshfallOnKill(
 
       const distFromDefensePx = state.world.defenseLineY - current.y;
       if (distFromDefensePx > safeDistPx + 1e-9) {
-        volatileTargetsScratch.length = 0;
+        clearScratchArray(volatileTargetsScratch);
         const ashers = state.ashers;
         for (let i = 0; i < ashers.length; i += 1) {
           const other = ashers[i]!;
@@ -11739,7 +11803,7 @@ function handleVolatileAshfallOnKill(
           }
           callbacks.syncGridAdditions?.();
         }
-        volatileTargetsScratch.length = 0;
+        clearScratchArray(volatileTargetsScratch);
         events.push({
           type: 'volatile_ashfall_blast',
           tick: state.tick,
@@ -11786,9 +11850,9 @@ function handleVolatileAshfallOnKill(
       }
     }
   } finally {
-    volatileTargetsScratch.length = 0;
-    volatileQueueScratch.length = 0;
-    volatileProcessedIdsScratch.length = 0;
+    clearScratchArray(volatileTargetsScratch);
+    clearScratchArray(volatileQueueScratch);
+    clearScratchArray(volatileProcessedIdsScratch);
     volatileDetonationLoopActive = false;
   }
 }
@@ -11961,7 +12025,7 @@ function handleStormPylonSurgeOnKill(
   }
 
   stormChainLoopActive = true;
-  stormChainVisitedIdsScratch.length = 0;
+  clearScratchArray(stormChainVisitedIdsScratch);
   stormChainVisitedIdsScratch.push(deadAsher.id);
   let curX = deadAsher.x;
   let curY = deadAsher.y;
@@ -12029,7 +12093,7 @@ function handleStormPylonSurgeOnKill(
       curY = ty;
     }
   } finally {
-    stormChainVisitedIdsScratch.length = 0;
+    clearScratchArray(stormChainVisitedIdsScratch);
     stormChainLoopActive = false;
   }
 }
@@ -12438,7 +12502,7 @@ function pulseThermalSinkTowerAura(
   if (!(pulseDmg > 0) || state.ashers.length === 0) {
     return false;
   }
-  thermalSinkTargetsScratch.length = 0;
+  clearScratchArray(thermalSinkTargetsScratch);
   let anyKilled = false;
   try {
     const ashers = state.ashers;
@@ -12485,7 +12549,7 @@ function pulseThermalSinkTowerAura(
       callbacks.syncGridAdditions?.();
     }
   } finally {
-    thermalSinkTargetsScratch.length = 0;
+    clearScratchArray(thermalSinkTargetsScratch);
   }
   return anyKilled;
 }
@@ -13698,8 +13762,8 @@ export function onAsherShieldBrokenExpansion(
   const dirAngle = Math.atan2(coneUy, coneUx);
 
   shatterBreachLoopActive = true;
-  shatterBreachTargetsScratch.length = 0;
-  shatterBreachSurvivedScratch.length = 0;
+  clearScratchArray(shatterBreachTargetsScratch);
+  clearScratchArray(shatterBreachSurvivedScratch);
   let anyKilled = false;
   let hitCount = 0;
   const eventsStart = events.length;
@@ -13756,8 +13820,8 @@ export function onAsherShieldBrokenExpansion(
       callbacks.syncGridAdditions?.();
     }
   } finally {
-    shatterBreachTargetsScratch.length = 0;
-    shatterBreachSurvivedScratch.length = 0;
+    clearScratchArray(shatterBreachTargetsScratch);
+    clearScratchArray(shatterBreachSurvivedScratch);
     shatterBreachLoopActive = false;
   }
 
@@ -14725,9 +14789,11 @@ function stepFilamentsExpansion(
     const nextCd = decrementExpansionCooldownCounter(f.pulseCooldownTicks, 60 * TICK_RATE);
     if (nextCd <= 0) {
       f.pulseCooldownTicks = pulseInterval;
-      filamentTargetsScratch.length = 0;
+      clearScratchArray(filamentTargetsScratch);
       try {
         const ashers = state.ashers;
+        let filamentSorted = true;
+        let prevFilamentId = Number.NEGATIVE_INFINITY;
         for (let j = 0; j < ashers.length; j += 1) {
           const a = ashers[j]!;
           if (!isAsherEngageable(a, state.tick)) {
@@ -14735,10 +14801,12 @@ function stepFilamentsExpansion(
           }
           const reach = a.radius + FILAMENT_HALF_WIDTH_PX;
           if (pointToSegmentDistSq(a.x, a.y, f.x1, f.y1, f.x2, f.y2) <= reach * reach + 1e-9) {
+            if (a.id < prevFilamentId) filamentSorted = false;
+            prevFilamentId = a.id;
             filamentTargetsScratch.push(a);
           }
         }
-        if (filamentTargetsScratch.length > 1) {
+        if (filamentTargetsScratch.length > 1 && !filamentSorted) {
           filamentTargetsScratch.sort(compareAshersById);
         }
         const segAngle = Math.atan2(f.y2 - f.y1, f.x2 - f.x1);
@@ -14784,7 +14852,7 @@ function stepFilamentsExpansion(
           }
         }
       } finally {
-        filamentTargetsScratch.length = 0;
+        clearScratchArray(filamentTargetsScratch);
       }
     } else {
       f.pulseCooldownTicks = nextCd;

@@ -117,15 +117,39 @@ export type HardnessTargetSnapshot = Pick<
 >;
 
 /**
+ * Computes base combat hardness from raw armor & shield without cross-module closure overhead.
+ */
+function computeBaseHardnessInline(armor: number, shield: number): number {
+  const safeArmor = armor > 1_000_000 ? 1_000_000 : armor;
+  const safeShield = shield > 1_000_000_000 ? 1_000_000_000 : shield;
+  const armorHardness =
+    safeArmor > 0 ? safeArmor / (safeArmor + ARMOR_HARDNESS_SCALE) : 0;
+  const shieldHardness = safeShield > 0 ? SHIELD_HARDNESS_BONUS : 0;
+  return clampUnit(1 - (1 - armorHardness) * (1 - shieldHardness));
+}
+
+/**
  * Computes effective combat hardness for hit-flash feel feedback.
  * - Tidebringers keep exact phase hardness.
  * - Shielded-then-broken Ashlings with an explicit unshieldedHardness (e.g. slag-aegis: 0.95 -> 0.15)
  *   drop immediately to their fragile exposed core hardness once shield reaches 0.
  * - All existing Ashlings retain their exact historical hardness behavior.
  */
+export const hardnessScratchF64 = new Float64Array(1);
+
+/**
+ * Zero-GC Float64Array-ABI variant of `computeAshlingEffectiveHardness` for hot damage paths:
+ * writes the effective hardness into `hardnessScratchF64[0]` so callers avoid HeapNumber return boxing.
+ */
+export function computeAshlingEffectiveHardnessIntoScratch(
+  target: HardnessTargetSnapshot,
+): void {
+  hardnessScratchF64[0] = computeAshlingEffectiveHardness(target);
+}
+
 export function computeAshlingEffectiveHardness(
   target: HardnessTargetSnapshot,
-  computeBaseHardness: (armor: number, shield: number) => number,
+  computeBaseHardness?: (armor: number, shield: number) => number,
 ): number {
   if (target.tidebringerId !== undefined) {
     return clampUnit(target.hardness);
@@ -143,10 +167,17 @@ export function computeAshlingEffectiveHardness(
         ? target.unshieldedHardness
         : expansionDef?.unshieldedHardness;
     if (rawUnshielded !== undefined && Number.isFinite(rawUnshielded)) {
-      return Math.max(clampUnit(rawUnshielded), clampUnit(computeBaseHardness(safeArmor, 0)));
+      const baseZeroShield =
+        computeBaseHardness !== undefined
+          ? clampUnit(computeBaseHardness(safeArmor, 0))
+          : computeBaseHardnessInline(safeArmor, 0);
+      return Math.max(clampUnit(rawUnshielded), baseZeroShield);
     }
   }
-  const computed = clampUnit(computeBaseHardness(safeArmor, safeShield));
+  const computed =
+    computeBaseHardness !== undefined
+      ? clampUnit(computeBaseHardness(safeArmor, safeShield))
+      : computeBaseHardnessInline(safeArmor, safeShield);
   if (target.baseHardness !== undefined && Number.isFinite(target.baseHardness)) {
     const base = clampUnit(target.baseHardness);
     const floor = safeShield > 0 ? base : base * 0.75;
