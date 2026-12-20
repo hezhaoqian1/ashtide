@@ -52416,6 +52416,8 @@ export class AshtideScene extends Phaser.Scene {
         flashVisible,
         turretFlashScale,
         turret.overheated,
+        undefined,
+        redlineState.inDangerZone,
       );
     } else {
       const jacketStroke = turret.overheated ? 0x450a0a : 0x111827;
