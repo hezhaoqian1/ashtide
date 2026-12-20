@@ -1497,7 +1497,7 @@ function inspectMetricSpread(
   entry: Record<string, unknown> | null,
   metricThreshold: number,
 ): MetricSpreadInspection {
-  if (!hasValidSpreadSamples(entry)) {
+  if (entry === null) {
     return {
       validSamples: false,
       ratioExceeded: false,
@@ -1542,6 +1542,34 @@ function inspectMetricSpread(
     (finiteMin !== null && finiteMedian !== null && finiteMedian < finiteMin) ||
     (finiteMedian !== null && finiteMax !== null && finiteMedian > finiteMax);
   const hasInvalidSample = hasInvalidSampleValue || hasInvertedBounds;
+  const hasMalformedOwnRatio =
+    hasOwnRatio &&
+    (typeof ratio !== 'number' ||
+      Number.isNaN(ratio) ||
+      ratio === Number.NEGATIVE_INFINITY ||
+      (Number.isFinite(ratio) && ratio < 0));
+
+  if (!hasValidSpreadSamples(entry)) {
+    return {
+      validSamples: false,
+      ratioExceeded: false,
+      reportedRatioExceeded: false,
+      derivedRatioExceeded: false,
+      hasNonPositive: false,
+      hasInvalidRatio: hasMalformedOwnRatio,
+      hasMissingRatio: false,
+      hasRatioMismatch: false,
+      hasInvalidSample,
+      ratio,
+      derivedRatio: null,
+      hasOwnMin,
+      min,
+      hasOwnMedian,
+      median,
+      hasOwnMax,
+      max,
+    };
+  }
 
   const hasAllValidPositiveOrderedBounds =
     finiteMin !== null &&
@@ -1577,12 +1605,6 @@ function inspectMetricSpread(
       : Number.POSITIVE_INFINITY;
   }
 
-  const hasMalformedOwnRatio =
-    hasOwnRatio &&
-    (typeof ratio !== 'number' ||
-      Number.isNaN(ratio) ||
-      ratio === Number.NEGATIVE_INFINITY ||
-      (Number.isFinite(ratio) && ratio < 0));
   const hasMissingRatio = !hasOwnRatio && hasAllValidPositiveOrderedBounds;
   const hasRatioMismatch =
     hasAllValidPositiveOrderedBounds &&
@@ -1710,13 +1732,18 @@ export function formatComparableHighVarianceWarning(
     options,
   );
   const { thresholds } = resolved;
-  const metrics: readonly (readonly [string, Record<string, unknown> | null, number])[] = [
-    ['p50', spread, thresholds.p50],
-    ['p95', tailP95, thresholds.p95],
-    ['p99', tailP99, thresholds.p99],
-    ['simActive.p50', simActiveSpread, thresholds.p50],
-    ['simActive.p95', simTailP95, thresholds.p95],
-    ['simActive.p99', simTailP99, thresholds.p99],
+  const metrics: readonly (readonly [
+    string,
+    Record<string, unknown> | null,
+    number,
+    'p50' | 'tail',
+  ])[] = [
+    ['p50', spread, thresholds.p50, 'p50'],
+    ['p95', tailP95, thresholds.p95, 'tail'],
+    ['p99', tailP99, thresholds.p99, 'tail'],
+    ['simActive.p50', simActiveSpread, thresholds.p50, 'p50'],
+    ['simActive.p95', simTailP95, thresholds.p95, 'tail'],
+    ['simActive.p99', simTailP99, thresholds.p99, 'tail'],
   ];
 
   const topP50Flag = readOwnFlagProp(result, 'p50HighVarianceWarning');
@@ -1750,8 +1777,17 @@ export function formatComparableHighVarianceWarning(
   }
 
   let anyMetricWarning = false;
+  let hasP50Section = false;
+  let hasTailSection = false;
+  const markMetricSection = (group: 'p50' | 'tail'): void => {
+    if (group === 'p50') {
+      hasP50Section = true;
+    } else {
+      hasTailSection = true;
+    }
+  };
   for (let i = 0; i < metrics.length; i += 1) {
-    const [name, entry, metricThreshold] = metrics[i]!;
+    const [name, entry, metricThreshold, group] = metrics[i]!;
     if (entry === null) {
       continue;
     }
@@ -1764,11 +1800,28 @@ export function formatComparableHighVarianceWarning(
     const inspection = inspectMetricSpread(entry, metricThreshold);
     if (inspection.validSamples && inspection.hasInvalidSample) {
       invalidSampleParts.push(formatInvalidSampleMetric(name, inspection));
+      markMetricSection(group);
     }
     if (metricFlag.value === true) {
       anyMetricWarning = true;
       if (!inspection.validSamples) {
+        if (inspection.hasInvalidSample) {
+          invalidSampleParts.push(formatInvalidSampleMetric(name, inspection));
+        }
+        if (inspection.hasInvalidRatio) {
+          invalidRatioParts.push(formatFlaggedInvalidRatio(name, inspection));
+        }
+        flaggedOnlyParts.push(
+          `${name}(count=${safeScalarString(readOwnRecordProp(entry, 'count'))}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`,
+        );
+        markMetricSection(group);
         continue;
+      }
+      if (inspection.hasNonPositive) {
+        nonPositiveParts.push(
+          `${name}(${formatNonPositiveBounds(inspection)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`,
+        );
+        markMetricSection(group);
       }
       if (inspection.reportedRatioExceeded) {
         const { ratioText, thresholdText } = formatExceededRatioAndThreshold(
@@ -1776,6 +1829,7 @@ export function formatComparableHighVarianceWarning(
           metricThreshold,
         );
         ratioExceededParts.push(`${name}=${ratioText} (> ${thresholdText})`);
+        markMetricSection(group);
         if (inspection.hasRatioMismatch) {
           invalidRatioParts.push(formatFlaggedInvalidRatio(name, inspection));
         }
@@ -1785,26 +1839,25 @@ export function formatComparableHighVarianceWarning(
           metricThreshold,
         );
         ratioExceededParts.push(`${name}(derived=${ratioText} > ${thresholdText})`);
+        markMetricSection(group);
         if (inspection.hasInvalidRatio) {
           invalidRatioParts.push(formatFlaggedInvalidRatio(name, inspection));
         }
       } else {
-        if (inspection.hasNonPositive) {
-          nonPositiveParts.push(
-            `${name}(${formatNonPositiveBounds(inspection)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`,
-          );
-        }
         if (inspection.hasInvalidRatio) {
           invalidRatioParts.push(formatFlaggedInvalidRatio(name, inspection));
+          markMetricSection(group);
         }
         if (
           !inspection.hasNonPositive &&
           !inspection.hasInvalidSample &&
-          typeof inspection.ratio === 'number' &&
-          Number.isFinite(inspection.ratio) &&
-          inspection.ratio > 0
+          ((typeof inspection.ratio === 'number' &&
+            Number.isFinite(inspection.ratio) &&
+            inspection.ratio >= 0) ||
+            (inspection.ratio === undefined && !inspection.hasInvalidRatio))
         ) {
           flaggedOnlyParts.push(`${name}(spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`);
+          markMetricSection(group);
         }
       }
     } else if (inspection.validSamples) {
@@ -1819,6 +1872,7 @@ export function formatComparableHighVarianceWarning(
         unflaggedMismatchParts.push(
           `${name}(spreadRatio=${ratioText} > ${thresholdText}${flagSuffix})`,
         );
+        markMetricSection(group);
         if (inspection.hasRatioMismatch) {
           unflaggedMismatchParts.push(formatUnflaggedInvalidRatio(name, inspection, flagSuffix));
         }
@@ -1835,15 +1889,21 @@ export function formatComparableHighVarianceWarning(
         unflaggedMismatchParts.push(
           `${name}(derived=${derivedText} > ${thresholdText}, ${ratioReason}${flagSuffix})`,
         );
-      } else {
-        if (inspection.hasNonPositive) {
-          unflaggedMismatchParts.push(
-            `${name}(${formatNonPositiveBounds(inspection)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)}${flagSuffix})`,
-          );
-        }
-        if (inspection.hasInvalidRatio) {
-          unflaggedMismatchParts.push(formatUnflaggedInvalidRatio(name, inspection, flagSuffix));
-        }
+        markMetricSection(group);
+      }
+      if (inspection.hasNonPositive) {
+        unflaggedMismatchParts.push(
+          `${name}(${formatNonPositiveBounds(inspection)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)}${flagSuffix})`,
+        );
+        markMetricSection(group);
+      }
+      if (
+        !inspection.reportedRatioExceeded &&
+        !inspection.derivedRatioExceeded &&
+        inspection.hasInvalidRatio
+      ) {
+        unflaggedMismatchParts.push(formatUnflaggedInvalidRatio(name, inspection, flagSuffix));
+        markMetricSection(group);
       }
     }
   }
@@ -1858,6 +1918,23 @@ export function formatComparableHighVarianceWarning(
     invalidFlagParts.length === 0
   ) {
     return null;
+  }
+
+  const hasAnySectionBeforeTopFallback =
+    ratioExceededParts.length > 0 ||
+    nonPositiveParts.length > 0 ||
+    invalidSampleParts.length > 0 ||
+    invalidRatioParts.length > 0 ||
+    flaggedOnlyParts.length > 0 ||
+    unflaggedMismatchParts.length > 0 ||
+    invalidFlagParts.length > 0;
+  if (hasAnySectionBeforeTopFallback) {
+    if (topP50Warning && !hasP50Section) {
+      flaggedOnlyParts.push('p50HighVarianceWarning=true');
+    }
+    if (topTailWarning && !hasTailSection) {
+      flaggedOnlyParts.push('tailHighVarianceWarning=true');
+    }
   }
 
   const sections: string[] = [];
@@ -1883,6 +1960,32 @@ export function formatComparableHighVarianceWarning(
     sections.push(`invalid flag(s): ${invalidFlagParts.join(', ')}`);
   }
   if (sections.length > 0) {
+    const onlyFlaggedOnly =
+      sections.length === 1 &&
+      flaggedOnlyParts.length > 0 &&
+      ratioExceededParts.length === 0 &&
+      nonPositiveParts.length === 0 &&
+      invalidSampleParts.length === 0 &&
+      invalidRatioParts.length === 0 &&
+      unflaggedMismatchParts.length === 0 &&
+      invalidFlagParts.length === 0;
+    if (onlyFlaggedOnly) {
+      const activeFlags: string[] = [];
+      if (topP50Warning) {
+        activeFlags.push('p50HighVarianceWarning=true');
+      }
+      if (spread !== null && readOwnRecordProp(spread, 'highVarianceWarning') === true) {
+        activeFlags.push('highVarianceWarning=true');
+      }
+      if (topTailWarning) {
+        activeFlags.push('tailHighVarianceWarning=true');
+      }
+      if (activeFlags.length === 0) {
+        activeFlags.push('metricHighVarianceWarning=true');
+      }
+      const thresholdSummary = formatComparableSpreadThresholdSummary(thresholds);
+      return `[MultiRunSpread] HIGH VARIANCE WARNING: flagged metric(s): ${flaggedOnlyParts.join(', ')} (${activeFlags.join(', ')}; thresholds=${thresholdSummary}) — cross-build attribution requires interleaved A/B re-test.`;
+    }
     return `[MultiRunSpread] HIGH VARIANCE WARNING: ${sections.join('; ')} — cross-build attribution requires interleaved A/B re-test.`;
   }
 
@@ -2033,7 +2136,11 @@ export function formatComparableMultiRunSpreadSummary(
   const isNonDefaultThresholds = isNonDefaultComparableSpreadThresholds(thresholds);
   const thresholdSummary = formatComparableSpreadThresholdSummary(thresholds);
   let thresholdsNote = '';
-  if (resolved.ownThresholdsInvalid) {
+  if (resolved.ownThresholdsInvalid && resolved.callerOverrideInvalid) {
+    thresholdsNote = isNonDefaultThresholds
+      ? ` thresholds=${thresholdSummary} (storedThresholds=<invalid>, override=<invalid>)`
+      : ' thresholds=<invalid:fallback-defaults> (override=<invalid>)';
+  } else if (resolved.ownThresholdsInvalid) {
     thresholdsNote = isNonDefaultThresholds
       ? ` thresholds=${thresholdSummary} (storedThresholds=<invalid>)`
       : ' thresholds=<invalid:fallback-defaults>';
