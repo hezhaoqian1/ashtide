@@ -670,6 +670,7 @@ const damageAppScratch: readonly [
   makeMutableDamageAppScratch(),
   makeMutableDamageAppScratch(),
 ];
+const counterSalvoDamageAppScratch: MutableDamageApplication = makeMutableDamageAppScratch();
 const PROJ_KB_LINEAR_THRESHOLD = 8;
 const projKnockbackMapScratch = new Map<number, ProjKnockbackEntry>();
 let projKnockbackUsingMap = false;
@@ -4829,15 +4830,27 @@ function applyDamageToAsher(
     });
   }
 
+  // Snapshot params fields read across potentially re-entrant hooks (shield-break, kill-vent,
+  // escort tether break, expansion on-kill -> #41 volatile ashfall -> #15 counter-salvo)
+  // so no caller-owned scratch object mutation can ever corrupt outer damage state.
+  const origAngle = params.angle;
+  const origIsCrit = params.isCrit;
+  const origFromOverheatBlast = params.fromOverheatBlast;
+  const origDamageSource = params.damageSource;
+  const origIsRicochetShot = params.isRicochetShot;
+  const origVolleyId = params.volleyId;
+  const origCritMultApplied = params.critMultApplied;
+  const origShrapnelDepth = params.shrapnelDepth;
+
   if (shieldBroken && !isShieldBreakSuppressedExpansion(state)) {
     triggerArmorBreakSalvage(state, asher, events, 0);
     onAsherShieldBrokenExpansion(
       state,
       asher,
-      params.shrapnelDepth ?? 0,
+      origShrapnelDepth ?? 0,
       events,
       activeProjExpansionCallbacks ?? DEFAULT_EXPANSION_CALLBACKS,
-      params.damageSource,
+      origDamageSource,
     );
   }
 
@@ -4920,9 +4933,9 @@ function applyDamageToAsher(
       x: asher.x,
       y: asher.y,
       radius: asher.radius,
-      angle: params.angle,
+      angle: origAngle,
       overkillDamage,
-      isCrit: params.isCrit,
+      isCrit: origIsCrit,
       isBoss: asher.isBoss,
       isSplit: nativeIsSplit,
       reward: earnedReward,
@@ -4931,7 +4944,7 @@ function applyDamageToAsher(
 
     const turretOverheatedBeforeKill = state.turret.overheated;
     const turretHeatBeforeKill = state.turret.heat;
-    applyKillHeatVent(state, events, params.fromOverheatBlast === true);
+    applyKillHeatVent(state, events, origFromOverheatBlast === true);
     applyMutualFragilityKillHeatRefund(state, turretHeatBeforeKill, turretOverheatedBeforeKill);
     applyAegisKillRechargeCut(state);
     if (!asher.isBoss && asher.summonerBossId !== undefined) {
@@ -4998,19 +5011,20 @@ function applyDamageToAsher(
       state,
       asher,
       expansionOverkillDamage,
-      params.damageSource,
-      params.angle,
+      origDamageSource,
+      origAngle,
       events,
       activeProjExpansionCallbacks ?? DEFAULT_EXPANSION_CALLBACKS,
-      params.isCrit,
-      params.isRicochetShot === true,
-      params.volleyId ?? 0,
-      params.critMultApplied,
+      origIsCrit,
+      origIsRicochetShot === true,
+      origVolleyId ?? 0,
+      origCritMultApplied,
+      turretHeatBeforeKill,
     );
 
     const shrapnelDepth = Math.max(
       activeShrapnelDepth,
-      Math.max(0, Math.trunc(params.shrapnelDepth ?? 0)),
+      Math.max(0, Math.trunc(origShrapnelDepth ?? 0)),
     );
     const shrapnelRatio = sanitizeFinite(
       state.cardMods.corpseShrapnelMaxHpRatio,
@@ -5030,8 +5044,8 @@ function applyDamageToAsher(
           1,
         );
         const asherRadius = sanitizeFinite(asher.radius, 0, 0, 10_000);
-        const fallbackAngle = params.angle;
-        const fromOverheatBlast = params.fromOverheatBlast;
+        const fallbackAngle = origAngle;
+        const fromOverheatBlast = origFromOverheatBlast;
         const blastTargets = shrapnelTargetsScratch[shrapnelDepth]!;
         const shrapnelApp = damageAppScratch[shrapnelDepth + 1]!;
         blastTargets.length = 0;
@@ -5175,6 +5189,8 @@ function applyDamageToAsher(
             shrapnelApp.isRicochetShot = undefined;
             shrapnelApp.isHighThrottleShot = undefined;
             shrapnelApp.armorShredMult = undefined;
+            shrapnelApp.volleyId = undefined;
+            shrapnelApp.critMultApplied = undefined;
             shrapnelApp.coldBoreShieldDamageMult = undefined;
             shrapnelApp.oddShieldDamageMult = undefined;
             applyDamageToAsher(state, other, shrapnelApp, events, undefined, killingProjectile);
@@ -7543,6 +7559,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
         app.isHighThrottleShot = undefined;
         app.armorShredMult = undefined;
         app.volleyId = undefined;
+        app.critMultApplied = undefined;
         app.coldBoreShieldDamageMult = undefined;
         app.oddShieldDamageMult = undefined;
         applyDamageToAsher(state, asher, app, events);
@@ -9788,6 +9805,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
         app.isHighThrottleShot = undefined;
         app.armorShredMult = undefined;
         app.volleyId = undefined;
+        app.critMultApplied = undefined;
         app.coldBoreShieldDamageMult = undefined;
         app.oddShieldDamageMult = undefined;
         applyDamageToAsher(state, asher, app, events);
@@ -11507,6 +11525,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
               const preHitX = asher.x;
               const preHitY = asher.y;
+              const preHitHeat = state.turret.heat;
               applyProjectileHitDamage(
                 state,
                 asher,
@@ -11554,6 +11573,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 false,
                 false,
                 canRefundBladeOutKillPierce,
+                preHitHeat,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -11928,6 +11948,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
             const preHitX = asher.x;
             const preHitY = asher.y;
+            const preHitHeat = state.turret.heat;
             applyProjectileHitDamage(
               state,
               asher,
@@ -11975,6 +11996,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               false,
               false,
               canRefundHoverKillPierce,
+              preHitHeat,
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
@@ -12153,6 +12175,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               );
               const preHitX = asher.x;
               const preHitY = asher.y;
+              const preHitHeat = state.turret.heat;
               const shieldBeforeHit = asher.shield;
               applyProjectileHitDamage(
                 state,
@@ -12202,6 +12225,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 false,
                 false,
                 canRefundBladeRetKillPierce,
+                preHitHeat,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -12548,6 +12572,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
 
         const preHitX = asher.x;
         const preHitY = asher.y;
+        const preHitHeat = state.turret.heat;
         applyProjectileHitDamage(
           state,
           asher,
@@ -12609,6 +12634,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             false,
             willGrantTerminalFarPierce,
             canRefundTerminalKillPierce,
+            preHitHeat,
           );
         }
         if (asher.hp <= 0) {
@@ -22071,8 +22097,10 @@ function separateMovingAshers(
     }
   }
 
-  if (movingBossCount >= 2 && statBossCount > 0) {
-    separateMovingBossesFromStationaryBosses(roadLeft, roadRight, midX, true);
+  if (movingBossCount >= 2) {
+    if (statBossCount > 0) {
+      separateMovingBossesFromStationaryBosses(roadLeft, roadRight, midX, true);
+    }
     brakeMovingBossesBehindMovingBosses();
   }
 
@@ -22469,7 +22497,7 @@ function applyCounterSalvoImpact(
     dmg *= critStatsScratch.critMultiplier;
   }
 
-  const app = damageAppScratch[0]!;
+  const app = counterSalvoDamageAppScratch;
   app.rawDamage = dmg;
   app.armorShred = ctx.activeArmorShred;
   app.hitX = hitTarget.x;
@@ -22487,6 +22515,7 @@ function applyCounterSalvoImpact(
   app.isHighThrottleShot = undefined;
   app.armorShredMult = undefined;
   app.volleyId = undefined;
+  app.critMultApplied = undefined;
   app.coldBoreShieldDamageMult = undefined;
   app.oddShieldDamageMult = undefined;
   applyDamageToAsher(state, hitTarget, app, events);
