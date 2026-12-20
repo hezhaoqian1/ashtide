@@ -10,6 +10,7 @@ import {
   ARMOR_MITIGATION_SCALE,
   DEFAULT_ASHER_SPEC,
   DEFENSE_LINE_Y,
+  ROAD_LEFT,
   ROAD_RIGHT,
   TURRET_X,
   applyUpgradeCard,
@@ -346,7 +347,7 @@ describe('Core Slice AJ: R76-3 (#47 mortar anchor bypass) & R76-4 (#28 bankshot 
     expect(directState.expansionMods?.filamentLastHitX).toBeCloseTo(TURRET_X, 1);
   });
 
-  it('[R76-3] cinderlob genuine two-target alternating (both separated & overlapping-blast pairs) still weaves filaments at 1.00x, blocks Boss+escort ping-pong, skips empty misses, and preserves #01 multi-shell parity', () => {
+  it('[R76-3] cinderlob genuine two-target alternating (both separated & overlapping-blast pairs) still weaves filaments at 1.00x, blocks Boss+escort ping-pong, skips empty misses & 0-dmg Boss phase-gate', () => {
     // 1. Overlapping-blast pair 60px apart (A at 240, B at 300; both inside 67+16=83px of either aim!)
     // Even though A.id < B.id, aiming at B on even volleys must anchor at epicenter B (300, 420), NOT A!
     const pairState = createArenaState(76311, 'cinderlob', {
@@ -1003,5 +1004,644 @@ describe('Core Slice AJ: R76-3 (#47 mortar anchor bypass) & R76-4 (#28 bankshot 
     const hTotalNaN = hashSimState(hashState);
     expect(hTotalNaN, 'NaN totalPiercedCount must change hash').not.toBe(hUndefined);
     expect(hTotalNaN).not.toBe(hTotal1);
+  });
+
+  it('[AJ-R1-1] Boss 0-damage phase-gate + escort in same mortar blast keeps #47 same-spot penalty and filament anchor 100% aligned (both directions, no split-brain)', () => {
+    const runPhaseGateEscortCase = (config: {
+      readonly seed: number;
+      readonly bossHp: number;
+      readonly prevAnchorX: number;
+      readonly prevAnchorY: number;
+    }): {
+      readonly escortDamage: number;
+      readonly bossDamage: number;
+      readonly filamentsSpawned: number;
+      readonly lastPenalized: boolean;
+      readonly lastVolleyId: number;
+      readonly lastHitX: number;
+      readonly lastHitY: number;
+    } => {
+      const state = createArenaState(config.seed, 'cinderlob', {
+        damage: 100,
+        heatPerShot: 0,
+        burnDps: 0,
+        burnDurationSec: 0,
+      });
+      expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+      state.expansionMods!.filamentLastHitX = config.prevAnchorX;
+      state.expansionMods!.filamentLastHitY = config.prevAnchorY;
+      state.expansionMods!.filamentLastHitTick = state.tick;
+      state.expansionMods!.filamentLastVolleyId = 1;
+      state.turret.shotsFired = 1;
+
+      const escort = injectAsher(state, {
+        x: 215,
+        y: 420,
+        radius: 16,
+        hp: 50_000,
+        maxHp: 50_000,
+        armor: 0,
+      });
+      const boss = injectAsher(state, {
+        x: TURRET_X,
+        y: 420,
+        radius: 42,
+        hp: config.bossHp,
+        maxHp: 1_000,
+        shield: 0,
+        armor: 0,
+        isBoss: true,
+        formIndex: 1,
+        tidebringerId: 'tidebringer-ironspine',
+        entranceComplete: true,
+      });
+
+      let escortDamage = -1;
+      let bossDamage = -1;
+      let filamentsSpawned = 0;
+      for (let t = 0; t < 45; t += 1) {
+        const evs = stepSim(state, {
+          holdFire: t === 0,
+          aimX: boss.x,
+          aimY: boss.y,
+          throttleTier: 1,
+        });
+        for (const e of evs) {
+          if (e.type === 'filament_spawn') filamentsSpawned += 1;
+          if (e.type === 'hit' && e.targetId === escort.id && escortDamage < 0) {
+            escortDamage = e.damage;
+          }
+          if (e.type === 'hit' && e.targetId === boss.id && bossDamage < 0) {
+            bossDamage = e.damage;
+          }
+        }
+      }
+      return {
+        escortDamage,
+        bossDamage,
+        filamentsSpawned,
+        lastPenalized: state.expansionMods?.filamentLastVolleyPenalized === true,
+        lastVolleyId: state.expansionMods?.filamentLastVolleyId ?? 0,
+        lastHitX: state.expansionMods?.filamentLastHitX ?? 0,
+        lastHitY: state.expansionMods?.filamentLastHitY ?? 0,
+      };
+    };
+
+    // Direction A: Boss at exact 0-damage phase-gate floor (hp=650/1000, shield=0), prev anchor on escort (215, 420)
+    // Both damage penalty AND recorded anchor must resolve to escort (215, 420): 0.80x dmg, 0 filaments, penalized=true.
+    const dirA = runPhaseGateEscortCase({
+      seed: 76501,
+      bossHp: 650,
+      prevAnchorX: 215,
+      prevAnchorY: 420,
+    });
+    expect(dirA.bossDamage).toBe(0);
+    expect(dirA.lastVolleyId).toBe(2);
+    expect(dirA.filamentsSpawned).toBe(0);
+    expect(dirA.lastPenalized).toBe(true);
+    expect(dirA.lastHitX).toBeCloseTo(215, 1);
+    expect(dirA.lastHitY).toBeCloseTo(420, 1);
+    expect(dirA.escortDamage, 'Direction A: escort must pay 0.80x same-spot penalty aligned with recorded anchor').toBeCloseTo(80, 1);
+
+    // Direction B: Boss at exact 0-damage phase-gate floor (hp=650/1000, shield=0), prev anchor on Boss (270, 420)
+    // Pre-scan skips 0-damage Boss -> selects escort (215, 420) (55px away) -> 1.00x dmg, 1 filament, penalized=false.
+    const dirB = runPhaseGateEscortCase({
+      seed: 76502,
+      bossHp: 650,
+      prevAnchorX: TURRET_X,
+      prevAnchorY: 420,
+    });
+    expect(dirB.bossDamage).toBe(0);
+    expect(dirB.lastVolleyId).toBe(2);
+    expect(dirB.filamentsSpawned).toBe(1);
+    expect(dirB.lastPenalized).toBe(false);
+    expect(dirB.lastHitX).toBeCloseTo(215, 1);
+    expect(dirB.lastHitY).toBeCloseTo(420, 1);
+    expect(dirB.escortDamage, 'Direction B: escort must deal full 1.00x aligned with filament spawn').toBeCloseTo(100, 1);
+
+    // Guardrail control: Boss 1 HP ABOVE phase-gate (hp=651, shield=0) takes positive 1 HP damage -> NOT skipped!
+    const aboveGate = runPhaseGateEscortCase({
+      seed: 76503,
+      bossHp: 651,
+      prevAnchorX: TURRET_X,
+      prevAnchorY: 420,
+    });
+    expect(aboveGate.bossDamage).toBeCloseTo(1, 3);
+    expect(aboveGate.lastVolleyId).toBe(2);
+    expect(aboveGate.filamentsSpawned).toBe(0);
+    expect(aboveGate.lastPenalized).toBe(true);
+    expect(aboveGate.lastHitX).toBeCloseTo(TURRET_X, 1);
+    expect(aboveGate.escortDamage).toBeCloseTo(80, 1);
+  });
+
+  it('[AJ-R1-1] mid-blast kill and Boss phase-transition invuln of higher-ID primary target by lower-ID escort keep #47 penalty and filament anchor 100% aligned (no split-brain)', () => {
+    const runMidBlastElimination = (config: {
+      readonly seed: number;
+      readonly mode: 'kill' | 'boss_phase_invuln';
+      readonly prevAnchorX: number;
+      readonly prevAnchorY: number;
+    }): {
+      readonly escortDamage: number;
+      readonly primaryDirectHits: number;
+      readonly primaryEndHp: number;
+      readonly primaryInvuln: boolean;
+      readonly filamentsSpawned: number;
+      readonly lastPenalized: boolean;
+      readonly lastVolleyId: number;
+      readonly lastHitX: number;
+      readonly lastHitY: number;
+    } => {
+      const state = createArenaState(config.seed, 'cinderlob', {
+        damage: 100,
+        heatPerShot: 0,
+        burnDps: 0,
+        burnDurationSec: 0,
+      });
+      expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+      expect(applyUpgradeCard(state, 'tide-storm-pylon-surge', FULL_CARD_POOL)).toBe(true);
+      state.expansionMods!.filamentLastHitX = config.prevAnchorX;
+      state.expansionMods!.filamentLastHitY = config.prevAnchorY;
+      state.expansionMods!.filamentLastHitTick = state.tick;
+      state.expansionMods!.filamentLastVolleyId = 1;
+      state.turret.shotsFired = 1;
+
+      // Lower-ID spitter escort at (215, 420): dies first in blast loop -> triggers storm_pylon_chain (30 dmg)
+      const escort = injectAsher(state, {
+        x: 215,
+        y: 420,
+        radius: 16,
+        hp: 50,
+        maxHp: 50,
+        armor: 0,
+        archetype: 'spitter',
+        kind: 'ash-spitter',
+      });
+      // Higher-ID primary target dead-center at blast aim (270, 420): eliminated or phase-invulned by storm chain BEFORE loop reaches it
+      const primary =
+        config.mode === 'kill'
+          ? injectAsher(state, {
+              x: TURRET_X,
+              y: 420,
+              radius: 16,
+              hp: 20,
+              maxHp: 20,
+              armor: 0,
+            })
+          : injectAsher(state, {
+              x: TURRET_X,
+              y: 420,
+              radius: 42,
+              hp: 660,
+              maxHp: 1_000,
+              shield: 0,
+              armor: 0,
+              isBoss: true,
+              formIndex: 1,
+              tidebringerId: 'tidebringer-ironspine',
+              entranceComplete: true,
+            });
+
+      let escortDamage = -1;
+      let primaryDirectHits = 0;
+      let filamentsSpawned = 0;
+      let primaryInvulnOnDetonation = false;
+      for (let t = 0; t < 45; t += 1) {
+        const evs = stepSim(state, {
+          holdFire: t === 0,
+          aimX: primary.x,
+          aimY: primary.y,
+          throttleTier: 1,
+        });
+        for (const e of evs) {
+          if (e.type === 'filament_spawn') filamentsSpawned += 1;
+          if (e.type === 'hit' && e.targetId === escort.id && escortDamage < 0) {
+            escortDamage = e.damage;
+          }
+          if (e.type === 'hit' && e.targetId === primary.id && e.damage > 50) {
+            primaryDirectHits += 1;
+          }
+          if (e.type === 'mortar_detonate') {
+            primaryInvulnOnDetonation = (primary.phaseTransitionTicks ?? 0) > 0;
+          }
+        }
+      }
+      return {
+        escortDamage,
+        primaryDirectHits,
+        primaryEndHp: primary.hp,
+        primaryInvuln: primaryInvulnOnDetonation,
+        filamentsSpawned,
+        lastPenalized: state.expansionMods?.filamentLastVolleyPenalized === true,
+        lastVolleyId: state.expansionMods?.filamentLastVolleyId ?? 0,
+        lastHitX: state.expansionMods?.filamentLastHitX ?? 0,
+        lastHitY: state.expansionMods?.filamentLastHitY ?? 0,
+      };
+    };
+
+    // A. Mid-blast kill with prev anchor on primary (270, 420): escort paid 0.80x -> anchor MUST commit (270, 420), 0 filaments!
+    const killSameSpot = runMidBlastElimination({
+      seed: 76511,
+      mode: 'kill',
+      prevAnchorX: TURRET_X,
+      prevAnchorY: 420,
+    });
+    expect(killSameSpot.primaryEndHp, 'precondition: primary killed mid-blast by lower-ID escort proc').toBe(0);
+    expect(killSameSpot.primaryDirectHits, 'precondition: mortar loop skipped already-dead primary').toBe(0);
+    expect(killSameSpot.escortDamage).toBeCloseTo(80, 1);
+    expect(killSameSpot.lastVolleyId).toBe(2);
+    expect(killSameSpot.filamentsSpawned, 'mid-blast kill of primary must NOT split-brain spawn a filament from escort').toBe(0);
+    expect(killSameSpot.lastPenalized).toBe(true);
+    expect(killSameSpot.lastHitX).toBeCloseTo(TURRET_X, 1);
+    expect(killSameSpot.lastHitY).toBeCloseTo(420, 1);
+
+    // B. Mid-blast kill with prev anchor on escort (215, 420): escort got 1.00x -> anchor MUST commit (270, 420), 1 filament!
+    const killNewSpot = runMidBlastElimination({
+      seed: 76512,
+      mode: 'kill',
+      prevAnchorX: 215,
+      prevAnchorY: 420,
+    });
+    expect(killNewSpot.primaryEndHp).toBe(0);
+    expect(killNewSpot.primaryDirectHits).toBe(0);
+    expect(killNewSpot.escortDamage).toBeCloseTo(100, 1);
+    expect(killNewSpot.lastVolleyId).toBe(2);
+    expect(killNewSpot.filamentsSpawned, 'mid-blast kill of primary from distant prev anchor must spawn 1 filament').toBe(1);
+    expect(killNewSpot.lastPenalized).toBe(false);
+    expect(killNewSpot.lastHitX).toBeCloseTo(TURRET_X, 1);
+    expect(killNewSpot.lastHitY).toBeCloseTo(420, 1);
+
+    // C. Mid-blast Boss phase-transition invuln with prev anchor on Boss (270, 420): escort paid 0.80x -> 0 filaments, anchor=(270, 420)!
+    const bossInvuln = runMidBlastElimination({
+      seed: 76513,
+      mode: 'boss_phase_invuln',
+      prevAnchorX: TURRET_X,
+      prevAnchorY: 420,
+    });
+    expect(bossInvuln.primaryInvuln, 'precondition: lower-ID escort proc pushed Boss into phase-transition invuln mid-blast').toBe(true);
+    expect(bossInvuln.primaryDirectHits, 'precondition: mortar loop skipped phase-invuln Boss').toBe(0);
+    expect(bossInvuln.escortDamage).toBeCloseTo(80, 1);
+    expect(bossInvuln.lastVolleyId).toBe(2);
+    expect(bossInvuln.filamentsSpawned, 'mid-blast Boss phase-transition invuln must NOT split-brain spawn a filament').toBe(0);
+    expect(bossInvuln.lastPenalized).toBe(true);
+    expect(bossInvuln.lastHitX).toBeCloseTo(TURRET_X, 1);
+    expect(bossInvuln.lastHitY).toBeCloseTo(420, 1);
+  });
+
+  it('[AJ-R1-1] mid-blast immediate knockback of higher-ID primary target by lower-ID shielded escort (shatter-breach) commits pre-blast anchor with zero self-filament and zero split-brain', () => {
+    const state = createArenaState(76521, 'cinderlob', {
+      damage: 100,
+      heatPerShot: 0,
+      burnDps: 0,
+      burnDurationSec: 0,
+      knockback: 0,
+    });
+    expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(state, 'ballistics-shatter-breach-charge', FULL_CARD_POOL)).toBe(true);
+
+    // Prime prev anchor 5px south of primary (270, 425): within 30px same-spot window pre-blast,
+    // but 32px >= 30px after shatter-breach knocks primary 27px north to (270, 393)!
+    state.expansionMods!.filamentLastHitX = TURRET_X;
+    state.expansionMods!.filamentLastHitY = 425;
+    state.expansionMods!.filamentLastHitTick = state.tick;
+    state.expansionMods!.filamentLastVolleyId = 1;
+    state.turret.shotsFired = 1;
+
+    // Lower-ID shielded escort 35px south of aim (between turret y=860 and primary y=420) -> breaks shield first!
+    const shieldedEscort = injectAsher(state, {
+      x: TURRET_X,
+      y: 455,
+      radius: 16,
+      hp: 50_000,
+      maxHp: 50_000,
+      shield: 40,
+      maxShield: 40,
+      armor: 0,
+      kbResist: 1,
+    });
+    // Higher-ID primary target dead-center at aim (270, 420), inside escort's northward 70° shatter-breach cone
+    const primary = injectAsher(state, {
+      x: TURRET_X,
+      y: 420,
+      radius: 16,
+      hp: 50_000,
+      maxHp: 50_000,
+      shield: 0,
+      armor: 0,
+      kbResist: 0,
+    });
+
+    let sawShatterCone = false;
+    let filamentsSpawned = 0;
+    let escortMortarDamage = -1;
+    let primaryMortarDamage = -1;
+    for (let t = 0; t < 45; t += 1) {
+      const evs = stepSim(state, {
+        holdFire: t === 0,
+        aimX: TURRET_X,
+        aimY: 420,
+        throttleTier: 1,
+      });
+      for (const e of evs) {
+        if (e.type === 'shatter_breach_cone') sawShatterCone = true;
+        if (e.type === 'filament_spawn') filamentsSpawned += 1;
+        if (e.type === 'hit' && e.targetId === shieldedEscort.id && escortMortarDamage < 0) {
+          escortMortarDamage = e.damage;
+        }
+        // Cone deals 40 * 1.4 = 56 dmg; direct mortar hit deals 80 dmg (same-spot 0.80x)
+        if (e.type === 'hit' && e.targetId === primary.id && e.damage > 70 && primaryMortarDamage < 0) {
+          primaryMortarDamage = e.damage;
+        }
+      }
+    }
+
+    // Escort shield=40 breaks under 0.80x raw dmg=80 & #40 0.94x shield efficiency:
+    // shieldIncoming = 80 * 0.94 = 75.2 -> overflowFrac = 1 - 40/75.2 -> totalDamage = 40 + 80 * (1 - 40/75.2) = 77.4468
+    const expectedEscortPenalizedDamage = 40 + 80 * (1 - 40 / (80 * 0.94));
+    expect(sawShatterCone, 'precondition: lower-ID shielded escort triggered shatter_breach_cone mid-blast').toBe(true);
+    expect(shieldedEscort.shield).toBe(0);
+    expect(primary.y, 'precondition: higher-ID primary suffered 27px immediate knockback to y=393').toBeCloseTo(393, 1);
+    expect(escortMortarDamage, 'escort direct mortar damage paid 0.80x same-spot penalty').toBeCloseTo(expectedEscortPenalizedDamage, 2);
+    expect(primaryMortarDamage, 'primary direct mortar damage paid 0.80x same-spot penalty').toBeCloseTo(80, 1);
+    expect(state.expansionMods?.filamentLastVolleyId).toBe(2);
+    expect(filamentsSpawned, 'mid-blast immediate knockback must NOT spawn a bogus self-filament').toBe(0);
+    expect(state.expansionMods?.filamentLastVolleyPenalized, 'same-spot penalty flag must align with 0.80x damage').toBe(true);
+    expect(state.expansionMods?.filamentLastHitX).toBeCloseTo(TURRET_X, 1);
+    expect(state.expansionMods?.filamentLastHitY, 'must commit pre-blast primary Y=420, NOT post-knockback Y=393').toBeCloseTo(420, 1);
+  });
+
+  it('[AJ-R1-2] genuine cinderlob + #01 ballistics-trifurcate-prism + #47 multi-shell volley parity (stationary Boss + flank escort vs alternating targets)', () => {
+    const trifurcateBase = FULL_CARD_POOL.find((c) => c.id === 'ballistics-trifurcate-prism')!;
+    const unrestrictedPool: readonly AnyUpgradeCardDef[] = [
+      ...FULL_CARD_POOL.filter((c) => c.id !== 'ballistics-trifurcate-prism'),
+      {
+        ...trifurcateBase,
+        draftPolicy: {
+          ...trifurcateBase.draftPolicy,
+          excludedTurrets: [],
+        },
+      },
+    ];
+
+    // 1. Stationary Boss (270, 220; dist=640px <= 690px range) + flank escort (142, 233) hit by left shell (i=0)
+    //    before center shell (i=1) hits Boss; side shells fan ±11.5° (±128px > 67+42=109px) so only center shell hits Boss.
+    const steadyState = createArenaState(76531, 'cinderlob', {
+      damage: 100,
+      heatPerShot: 0,
+      burnDps: 0,
+      burnDurationSec: 0,
+    });
+    expect(applyUpgradeCard(steadyState, 'ballistics-trifurcate-prism', unrestrictedPool)).toBe(true);
+    expect(applyUpgradeCard(steadyState, 'chassis-twin-beam-filament', unrestrictedPool)).toBe(true);
+    const flankEscort = injectAsher(steadyState, {
+      x: 142,
+      y: 233,
+      radius: 16,
+      hp: 100_000,
+      maxHp: 100_000,
+      armor: 0,
+    });
+    const steadyBoss = injectAsher(steadyState, {
+      x: TURRET_X,
+      y: 220,
+      radius: 42,
+      hp: 100_000,
+      maxHp: 100_000,
+      armor: 0,
+      isBoss: true,
+      entranceComplete: true,
+    });
+
+    let steadyFired = 0;
+    let maxShellsInFlight = 0;
+    let steadyFilaments = 0;
+    const steadyBossHits: number[] = [];
+    for (let t = 0; t < 1200; t += 1) {
+      const shouldFire = steadyFired < 4 && steadyState.turret.fireCooldown <= 0;
+      const shotsBefore = steadyState.turret.shotsFired;
+      const evs = stepSim(steadyState, {
+        holdFire: shouldFire,
+        aimX: steadyBoss.x,
+        aimY: steadyBoss.y,
+        throttleTier: 1,
+      });
+      if (steadyState.turret.shotsFired > shotsBefore) {
+        steadyFired += 1;
+        maxShellsInFlight = Math.max(maxShellsInFlight, steadyState.projectiles.length);
+      }
+      for (const e of evs) {
+        if (e.type === 'filament_spawn') steadyFilaments += 1;
+        if (e.type === 'hit' && e.targetId === steadyBoss.id && e.damage > 20) {
+          steadyBossHits.push(e.damage);
+        }
+      }
+      if (
+        steadyFired >= 4 &&
+        steadyState.projectiles.length === 0 &&
+        (steadyState.expansionMods?.filamentLastVolleyId ?? 0) >= 4
+      ) {
+        break;
+      }
+    }
+
+    expect(maxShellsInFlight, 'precondition: #01 trifurcate-prism spawns 3 mortar shells per volley').toBeGreaterThanOrEqual(3);
+    expect(flankEscort.hp, 'precondition: left side shell hit flank escort').toBeLessThan(100_000);
+    expect(steadyState.expansionMods?.filamentLastVolleyId).toBe(4);
+    expect(steadyFilaments, 'stationary Boss + flank escort with #01+#47 must spawn 0 filaments').toBe(0);
+    expect(steadyState.expansionMods?.filamentLastVolleyPenalized).toBe(true);
+    expect(steadyState.expansionMods?.filamentLastHitX).toBeCloseTo(steadyBoss.x, 1);
+    expect(steadyState.expansionMods?.filamentLastHitY).toBeCloseTo(steadyBoss.y, 1);
+    expect(steadyBossHits.length).toBe(4);
+    expect(steadyBossHits[0]).toBeCloseTo(42, 1);
+    for (let i = 1; i < steadyBossHits.length; i += 1) {
+      expect(steadyBossHits[i], `multi-shell steady Boss volley ${i + 1} must pay 0.80x same-spot penalty`).toBeCloseTo(42 * 0.8, 1);
+    }
+
+    // 2. Alternating targets (Boss at 270, 260 vs Target B at 270, 400; 140px apart in [30px, 165px] filament band) with #01 + #47
+    const altState = createArenaState(76532, 'cinderlob', {
+      damage: 100,
+      heatPerShot: 0,
+      burnDps: 0,
+      burnDurationSec: 0,
+    });
+    expect(applyUpgradeCard(altState, 'ballistics-trifurcate-prism', unrestrictedPool)).toBe(true);
+    expect(applyUpgradeCard(altState, 'chassis-twin-beam-filament', unrestrictedPool)).toBe(true);
+    const targetA = injectAsher(altState, {
+      x: TURRET_X,
+      y: 260,
+      radius: 42,
+      hp: 100_000,
+      maxHp: 100_000,
+      armor: 0,
+      isBoss: true,
+      entranceComplete: true,
+    });
+    const targetB = injectAsher(altState, {
+      x: TURRET_X,
+      y: 400,
+      radius: 16,
+      hp: 100_000,
+      maxHp: 100_000,
+      armor: 0,
+    });
+
+    let altFired = 0;
+    let altFilaments = 0;
+    const altAimedHits: number[] = [];
+    for (let t = 0; t < 1200; t += 1) {
+      const shouldFire = altFired < 4 && altState.turret.fireCooldown <= 0;
+      const aimTarget = altFired % 2 === 0 ? targetA : targetB;
+      const shotsBefore = altState.turret.shotsFired;
+      const evs = stepSim(altState, {
+        holdFire: shouldFire,
+        aimX: aimTarget.x,
+        aimY: aimTarget.y,
+        throttleTier: 1,
+      });
+      if (altState.turret.shotsFired > shotsBefore) altFired += 1;
+      for (const e of evs) {
+        if (e.type === 'filament_spawn') altFilaments += 1;
+        if (e.type === 'hit' && (e.targetId === targetA.id || e.targetId === targetB.id) && e.damage > 20) {
+          altAimedHits.push(e.damage);
+        }
+      }
+      if (
+        altFired >= 4 &&
+        altState.projectiles.length === 0 &&
+        (altState.expansionMods?.filamentLastVolleyId ?? 0) >= 4
+      ) {
+        break;
+      }
+    }
+
+    expect(altState.expansionMods?.filamentLastVolleyId).toBe(4);
+    expect(altFilaments, 'alternating Boss vs targetB with #01+#47 must spawn 3 filaments over 4 volleys').toBe(3);
+    expect(altState.expansionMods?.filamentLastVolleyPenalized).toBe(false);
+    expect(altAimedHits.length).toBeGreaterThanOrEqual(4);
+    for (const d of altAimedHits) {
+      expect(d, 'genuine alternating #01+#47 mortar hits must deal full 42 dmg without false penalty').toBeCloseTo(42, 1);
+    }
+  });
+
+  it('[AJ-R1-2] double #28 guardrail wall-bounce (guardrailMaxWallBounces=2: E1 -> bounce #1 -> E2 -> bounce #2 -> E3) advances totalPiercedCount undefined -> 1 -> 2 while resetting per-segment piercedCount and keeping #29/#31 active', () => {
+    const state = createArenaState(76541, 'ridgebreaker', {
+      damage: 100,
+      pierce: 5,
+      heatPerShot: 0,
+      range: 1_500,
+    });
+    state.cardMods.baseArmorShred = 0.4;
+    expect(applyUpgradeCard(state, 'ballistics-guardrail-bankshot', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(state, 'ballistics-skewer-rupture', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(state, 'ballistics-casing-bypass', FULL_CARD_POOL)).toBe(true);
+    state.expansionMods!.guardrailMaxWallBounces = 2;
+
+    // Aim ray from (270, 860) to right guardrail (490, 750) (slope dy/dx = -0.5):
+    // Seg 1: (270, 860) -> (490, 750) through E1 (380, 805)
+    // Bounce #1 at ROAD_RIGHT (490, 750) -> Seg 2: (490, 750) -> (50, 530) through E2 (270, 640)
+    // Bounce #2 at ROAD_LEFT  (50, 530)  -> Seg 3: (50, 530) -> (490, 310) through E3 (270, 420)
+    const ty = state.turret.y;
+    const e1 = injectAsher(state, {
+      x: 380,
+      y: ty - 55,
+      radius: 18,
+      hp: 5_000,
+      maxHp: 5_000,
+      armor: 0,
+    });
+    const e2 = injectAsher(state, {
+      x: TURRET_X,
+      y: ty - 220,
+      radius: 22,
+      hp: 5_000,
+      maxHp: 5_000,
+      shield: 500,
+      maxShield: 500,
+      armor: 100,
+      archetype: 'armored',
+    });
+    const e3 = injectAsher(state, {
+      x: TURRET_X,
+      y: ty - 440,
+      radius: 22,
+      hp: 5_000,
+      maxHp: 5_000,
+      shield: 500,
+      maxShield: 500,
+      armor: 100,
+      archetype: 'armored',
+    });
+
+    const allEvs: SimEvent[] = [];
+    let preBounce1Total: number | undefined = -1;
+    const bounceSnapshots: Array<{
+      readonly side: 'left' | 'right';
+      readonly segPierced: number;
+      readonly totalPierced: number | undefined;
+    }> = [];
+
+    for (let t = 0; t < 100; t += 1) {
+      const evs = stepSim(state, {
+        aimX: ROAD_RIGHT,
+        aimY: ty - 110,
+        holdFire: t === 0,
+        throttleTier: 1, // Low throttle: #31 relies strictly on cumulative pierced >= 1!
+      });
+      allEvs.push(...evs);
+      const liveProj = state.projectiles[0];
+      if (t === 0 && liveProj) {
+        preBounce1Total = liveProj.totalPiercedCount;
+      }
+      for (const e of evs) {
+        if (e.type === 'guardrail_bounce' && liveProj) {
+          bounceSnapshots.push({
+            side: e.side,
+            segPierced: liveProj.piercedCount,
+            totalPierced: liveProj.totalPiercedCount,
+          });
+        }
+      }
+      if (t > 0 && state.projectiles.length === 0) {
+        break;
+      }
+    }
+
+    expect(ROAD_LEFT).toBe(50);
+    expect(preBounce1Total, 'pre-bounce #1 totalPiercedCount starts undefined').toBeUndefined();
+    expect(bounceSnapshots.length, 'must perform exactly 2 guardrail wall bounces').toBe(2);
+    expect(bounceSnapshots[0]).toEqual({ side: 'right', segPierced: 0, totalPierced: 1 });
+    expect(bounceSnapshots[1]).toEqual({ side: 'left', segPierced: 0, totalPierced: 2 });
+
+    const hitE1 = allEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === e1.id)!;
+    const hitE2 = allEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === e2.id)!;
+    const hitE3 = allEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === e3.id)!;
+    expect(hitE1).toBeDefined();
+    expect(hitE2).toBeDefined();
+    expect(hitE3).toBeDefined();
+
+    // Per-segment piercedCount resets to 0 on every wall bounce
+    expect(hitE1.piercedCount).toBe(0);
+    expect(hitE2.piercedCount).toBe(0);
+    expect(hitE3.piercedCount).toBe(0);
+
+    // E1 (pre-bounce #1, cumulative=0): #29 pays 0.94x, #28 unbanked 0.72x, no Rupture
+    expect(hitE1.damage).toBeCloseTo(100 * 0.94 * 0.72, 2);
+    expect(e1.ruptureMarkTicksLeft ?? 0).toBe(0);
+
+    const armorMultWithCasingShred =
+      ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.65));
+
+    // E2 (post-bounce #1, cumulative=1): #29 1.18x + Rupture, #31 48% shield bypass + +25% shred
+    const expectedE2AfterArmor = 100 * 1.18 * 1.01 * armorMultWithCasingShred;
+    expect(hitE2.bypassedShield).toBe(true);
+    expect(hitE2.hpDamage).toBeCloseTo(expectedE2AfterArmor * 0.48, 2);
+    expect(hitE2.shieldDamage).toBeCloseTo(expectedE2AfterArmor * 0.52, 2);
+    expect(e2.ruptureMarkTicksLeft ?? 0).toBeGreaterThan(180);
+
+    // E3 (post-bounce #2, cumulative=2): #29 1.36x + Rupture, #31 48% shield bypass + +25% shred
+    const expectedE3AfterArmor = 100 * (1 + 2 * 0.18) * 1.01 * armorMultWithCasingShred;
+    expect(hitE3.bypassedShield).toBe(true);
+    expect(hitE3.hpDamage).toBeCloseTo(expectedE3AfterArmor * 0.48, 2);
+    expect(hitE3.shieldDamage).toBeCloseTo(expectedE3AfterArmor * 0.52, 2);
+    expect(e3.ruptureMarkTicksLeft ?? 0).toBeGreaterThan(180);
   });
 });

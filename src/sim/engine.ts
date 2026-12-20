@@ -165,6 +165,7 @@ import {
   getActiveTidebringerRuleOverrideFromAshers,
   hasTidebringerRuleOverride,
   isClimaxTidebringer,
+  isTidebringerAtPhaseGateFloor,
   maybeTriggerTidebringerChargeInterrupt,
   notifySummonedEscortKilled,
   notifyTidebringerKilled,
@@ -10463,21 +10464,26 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       let epicenterPreHitX = 0;
       let epicenterPreHitY = 0;
 
-      // [R76-3] Pre-compute primary hit target center (closest to blast center, tie-broken by lowest id)
-      // so #47 twin_beam_filament anchors & checks same-spot penalty at the hit enemy center instead of mortar aim (tx, ty).
+      // [R76-3 / AJ-R1-1] Pre-compute single-source-of-truth primary hit target center (closest to blast center,
+      // tie-broken by lowest id, excluding 0-damage Boss phase-gate floor targets) so #47 twin_beam_filament uses
+      // the exact same pre-blast anchor for both same-spot damage penalty checks and post-blast filament recording.
       const isMortarRicochetShot = proj.isRicochetShot === true || proj.bouncedCount > 0;
       const trackMortarFilament =
         state.expansionMods?.hasTwinBeamFilament === true &&
         state.phase === 'combat' &&
         !isMortarRicochetShot;
+      let preBestTarget: Asher | null = null;
       let mortarTwinBeamCheckX = tx;
       let mortarTwinBeamCheckY = ty;
       if (trackMortarFilament && blastTargetsScratch.length > 0) {
-        let preBestTarget: Asher | null = null;
         let preBestDistSq = Number.POSITIVE_INFINITY;
         for (let m = 0; m < blastTargetsScratch.length; m += 1) {
           const cand = blastTargetsScratch[m]!;
-          if (cand.hp <= 0 || isAsherProtectedFromDamage(cand, state.tick)) {
+          if (
+            cand.hp <= 0 ||
+            isAsherProtectedFromDamage(cand, state.tick) ||
+            isTidebringerAtPhaseGateFloor(cand)
+          ) {
             continue;
           }
           const cdx = cand.x - tx;
@@ -10498,10 +10504,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           }
         }
       }
-      let filamentEpicenterTarget: Asher | null = null;
-      let filamentEpicenterDistSq = Number.POSITIVE_INFINITY;
-      let filamentEpicenterX = 0;
-      let filamentEpicenterY = 0;
+      let anyPositiveMortarFilamentHit = false;
 
       for (let m = 0; m < blastTargetsScratch.length; m += 1) {
         const asher = blastTargetsScratch[m]!;
@@ -10574,16 +10577,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         );
         if (
           trackMortarFilament &&
-          (!projHitAppliedScratch.clampedOrBlocked || projHitAppliedScratch.appliedDamage > 0) &&
-          (distSq < filamentEpicenterDistSq ||
-            (distSq === filamentEpicenterDistSq &&
-              filamentEpicenterTarget !== null &&
-              asher.id < filamentEpicenterTarget.id))
+          (!projHitAppliedScratch.clampedOrBlocked || projHitAppliedScratch.appliedDamage > 0)
         ) {
-          filamentEpicenterDistSq = distSq;
-          filamentEpicenterTarget = asher;
-          filamentEpicenterX = preHitX;
-          filamentEpicenterY = preHitY;
+          anyPositiveMortarFilamentHit = true;
         }
         onMainHitAsherExpansion(
           state,
@@ -10628,11 +10624,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       }
       blastTargetsScratch.length = 0;
 
-      if (trackMortarFilament && filamentEpicenterTarget !== null) {
+      if (trackMortarFilament && anyPositiveMortarFilamentHit && preBestTarget !== null) {
         recordTwinBeamFilamentHitExpansion(
           state,
-          filamentEpicenterX,
-          filamentEpicenterY,
+          mortarTwinBeamCheckX,
+          mortarTwinBeamCheckY,
           proj.volleyId ?? 0,
           events,
           proj,
