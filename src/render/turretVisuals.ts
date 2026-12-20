@@ -2399,6 +2399,9 @@ export function drawDeliveryProjectile(
         const noseCy = py + dirY * (bodyLen * 0.3) - perpY * halfW;
 
         const spineW = isRedline ? 3.6 : 3.0;
+        // [R39 #2 P1] Keep redline 3.6px spine strictly inside the tapered nosecone (nose halfW >= 1.828px > 1.80px even at r=2..4,
+        // preserving sharp dart tip & >= 1.22px noseBk normal clearance while keeping cold inRedline=false bit-identical at 0.75).
+        const spineTipDist = bodyLen * (isRedline ? 0.62 : 0.75);
         if (drawBacking) {
           // Pass 1: Batched 0x0d1015 dark backing underneath molten wake, nosecone & trailing spine (+1.2px exact edge-normal offset),
           // followed by opaque 0x0d1015 outer dart casing strictly before Pass-2 molten wake & alloy body.
@@ -2409,8 +2412,8 @@ export function drawDeliveryProjectile(
             g,
             px - dirX * spineTailLen,
             py - dirY * spineTailLen,
-            px + dirX * (bodyLen * 0.75),
-            py + dirY * (bodyLen * 0.75),
+            px + dirX * spineTipDist,
+            py + dirY * spineTipDist,
             spineW + GROUND_CUE_BACKING_PAD_PX,
           );
           setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
@@ -2435,7 +2438,7 @@ export function drawDeliveryProjectile(
             isRedline ? PIERCE_WAKE_REDLINE_FLASH : 0xfdce52,
             effFlash,
           );
-          const wakeAlpha = isRedline ? lerp(0.92, 0.99, effFlash) : lerp(0.84, 0.94, effFlash);
+          const wakeAlpha = isRedline ? lerp(0.92, 0.98, effFlash) : lerp(0.84, 0.94, effFlash);
           const coreColor = lerpColorHex(0xf7d88a, 0xfffdf2, effFlash);
           const coreAlpha = lerp(0.92, 1.0, effFlash);
 
@@ -2462,8 +2465,8 @@ export function drawDeliveryProjectile(
             g,
             px - dirX * spineTailLen,
             py - dirY * spineTailLen,
-            px + dirX * (bodyLen * 0.75),
-            py + dirY * (bodyLen * 0.75),
+            px + dirX * spineTipDist,
+            py + dirY * spineTipDist,
             spineW,
           );
         }
@@ -2567,7 +2570,7 @@ export function drawDeliveryProjectile(
             isRedline ? SCATTER_GLOW_REDLINE_FLASH : THERMAL_WARM_FLASH,
             effFlash,
           );
-          const glowAlpha = isRedline ? lerp(0.86, 0.99, effFlash) : lerp(0.78, 0.94, effFlash);
+          const glowAlpha = isRedline ? lerp(0.86, 0.98, effFlash) : lerp(0.78, 0.94, effFlash);
           const coreColor = lerpColorHex(SCATTER_CORE_STEADY, SCATTER_CORE_FLASH, effFlash);
           const coreAlpha = lerp(0.96, 1.0, effFlash);
 
@@ -2689,7 +2692,7 @@ export function drawDeliveryProjectile(
           const outerSteady = lerpColorHex(LANCE_CYAN_STEADY, lanceGoldSteady, colorRamp);
           const outerFlash = lerpColorHex(LANCE_CYAN_FLASH, lanceGoldFlash, colorRamp);
           const outerColor = lerpColorHex(outerSteady, outerFlash, effFlash);
-          const outerAlpha = isRedline ? lerp(0.84, 0.99, effFlash) : lerp(0.78, 0.95, effFlash);
+          const outerAlpha = isRedline ? lerp(0.88, 0.98, effFlash) : lerp(0.78, 0.95, effFlash);
 
           const coreSteady = lerpColorHex(LANCE_CORE_CYAN_STEADY, LANCE_CORE_GOLD_STEADY, colorRamp);
           const coreFlash = lerpColorHex(LANCE_CORE_CYAN_FLASH, LANCE_CORE_GOLD_FLASH, colorRamp);
