@@ -8729,7 +8729,20 @@ function collectReservedPierceIds(
   if (proj.bouncedCount === 0 && proj.maxRange !== undefined && proj.maxRange > 0) {
     const ox = proj.originX ?? state.turret.x;
     const oy = proj.originY ?? state.turret.y;
-    const distAtHit = Math.hypot(candidate.hitX - ox, candidate.hitY - oy);
+    let distAtHit = Math.hypot(candidate.hitX - ox, candidate.hitY - oy);
+    if (
+      proj.hasWallBounced === true &&
+      proj.traveledDist !== undefined &&
+      Number.isFinite(proj.traveledDist)
+    ) {
+      const segStepDist = Math.hypot(proj.x - proj.prevX, proj.y - proj.prevY);
+      const distAtSegStart = Math.max(0, proj.traveledDist - segStepDist);
+      const pathDistAtHit =
+        distAtSegStart + Math.hypot(candidate.hitX - proj.prevX, candidate.hitY - proj.prevY);
+      if (pathDistAtHit > distAtHit) {
+        distAtHit = pathDistAtHit;
+      }
+    }
     maxForwardDist = Math.max(0, proj.maxRange - distAtHit);
     if (maxForwardDist <= 1e-6) {
       return 0;
@@ -9763,6 +9776,10 @@ function collectSweptProjectileCandidates(
   return count;
 }
 
+// Bounded re-check cap for pre-hit deployable triggers (#56 arc_pylon + #57 slag_mine_stake)
+// after mid-sweep candidate revalidation promotes a farther candidate along the same segment.
+const MAX_PRE_HIT_REVALIDATE_PASSES = 8;
+
 // Zero-allocation mid-sweep re-validation & deterministic re-sort when a prior hit triggers
 // charge_interrupt pushback + [P0-1] clearance: compacts out targets now off the sweep segment
 // and re-orders [startIndex .. end] by live (tHit, distSqFromStart, asher.id) so piercing never
@@ -10345,27 +10362,48 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             );
             for (let k = 0; k < candCount; k += 1) {
               let candidate = candidates[k]!;
-              const outboundPylonRes = checkProjectilePylonRelayExpansion(
-                state,
-                proj,
-                events,
-                PROJ_EXPANSION_CALLBACKS,
-                undefined,
-                candidate.tHit,
-              );
-              if (outboundPylonRes === 'consumed') {
-                break;
-              }
-              if (checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS, undefined, candidate.tHit) === 'consumed') {
-                break;
-              }
-              if (projExpPendingCandidateRevalidate) {
+              let stopSweep = false;
+              for (let recheck = 0; recheck < MAX_PRE_HIT_REVALIDATE_PASSES; recheck += 1) {
+                const outboundPylonRes = checkProjectilePylonRelayExpansion(
+                  state,
+                  proj,
+                  events,
+                  PROJ_EXPANSION_CALLBACKS,
+                  undefined,
+                  candidate.tHit,
+                );
+                if (outboundPylonRes === 'consumed') {
+                  projExpPendingCandidateRevalidate = false;
+                  stopSweep = true;
+                  break;
+                }
+                if (
+                  checkProjectileSlagMineDetonationExpansion(
+                    state,
+                    proj,
+                    events,
+                    PROJ_EXPANSION_CALLBACKS,
+                    undefined,
+                    candidate.tHit,
+                  ) === 'consumed'
+                ) {
+                  projExpPendingCandidateRevalidate = false;
+                  stopSweep = true;
+                  break;
+                }
+                if (!projExpPendingCandidateRevalidate) {
+                  break;
+                }
                 projExpPendingCandidateRevalidate = false;
                 candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
                 if (k >= candCount) {
+                  stopSweep = true;
                   break;
                 }
                 candidate = candidates[k]!;
+              }
+              if (stopSweep) {
+                break;
               }
               const asher = candidate.asher;
               if (asher.hp <= 0 || isAsherProtectedFromDamage(asher, state.tick)) {
@@ -10860,27 +10898,48 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             );
             for (let k = 0; k < candCount; k += 1) {
               let candidate = candidates[k]!;
-              const outboundPylonRes = checkProjectilePylonRelayExpansion(
-                state,
-                proj,
-                events,
-                PROJ_EXPANSION_CALLBACKS,
-                undefined,
-                candidate.tHit,
-              );
-              if (outboundPylonRes === 'consumed') {
-                break;
-              }
-              if (checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS, undefined, candidate.tHit) === 'consumed') {
-                break;
-              }
-              if (projExpPendingCandidateRevalidate) {
+              let stopSweep = false;
+              for (let recheck = 0; recheck < MAX_PRE_HIT_REVALIDATE_PASSES; recheck += 1) {
+                const returnPylonRes = checkProjectilePylonRelayExpansion(
+                  state,
+                  proj,
+                  events,
+                  PROJ_EXPANSION_CALLBACKS,
+                  undefined,
+                  candidate.tHit,
+                );
+                if (returnPylonRes === 'consumed') {
+                  projExpPendingCandidateRevalidate = false;
+                  stopSweep = true;
+                  break;
+                }
+                if (
+                  checkProjectileSlagMineDetonationExpansion(
+                    state,
+                    proj,
+                    events,
+                    PROJ_EXPANSION_CALLBACKS,
+                    undefined,
+                    candidate.tHit,
+                  ) === 'consumed'
+                ) {
+                  projExpPendingCandidateRevalidate = false;
+                  stopSweep = true;
+                  break;
+                }
+                if (!projExpPendingCandidateRevalidate) {
+                  break;
+                }
                 projExpPendingCandidateRevalidate = false;
                 candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
                 if (k >= candCount) {
+                  stopSweep = true;
                   break;
                 }
                 candidate = candidates[k]!;
+              }
+              if (stopSweep) {
+                break;
               }
               const asher = candidate.asher;
               if (asher.hp <= 0 || isAsherProtectedFromDamage(asher, state.tick)) {
@@ -11193,33 +11252,54 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       for (let k = 0; k < candCount; k += 1) {
         let candidate = candidates[k]!;
         if (proj.isDeployableShot !== true) {
-          const pylonRes = checkProjectilePylonRelayExpansion(
-            state,
-            proj,
-            events,
-            PROJ_EXPANSION_CALLBACKS,
-            undefined,
-            candidate.tHit,
-          );
-          if (pylonRes === 'consumed') {
-            consumed = true;
-            pylonChecked = true;
-            break;
-          }
-          if (pylonRes === 'relayed') {
-            pylonChecked = true;
-          }
-          if (checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS, undefined, candidate.tHit) === 'consumed') {
-            consumed = true;
-            break;
-          }
-          if (projExpPendingCandidateRevalidate) {
+          let stopSweep = false;
+          for (let recheck = 0; recheck < MAX_PRE_HIT_REVALIDATE_PASSES; recheck += 1) {
+            const pylonRes = checkProjectilePylonRelayExpansion(
+              state,
+              proj,
+              events,
+              PROJ_EXPANSION_CALLBACKS,
+              undefined,
+              candidate.tHit,
+            );
+            if (pylonRes === 'consumed') {
+              projExpPendingCandidateRevalidate = false;
+              consumed = true;
+              pylonChecked = true;
+              stopSweep = true;
+              break;
+            }
+            if (pylonRes === 'relayed') {
+              pylonChecked = true;
+            }
+            if (
+              checkProjectileSlagMineDetonationExpansion(
+                state,
+                proj,
+                events,
+                PROJ_EXPANSION_CALLBACKS,
+                undefined,
+                candidate.tHit,
+              ) === 'consumed'
+            ) {
+              projExpPendingCandidateRevalidate = false;
+              consumed = true;
+              stopSweep = true;
+              break;
+            }
+            if (!projExpPendingCandidateRevalidate) {
+              break;
+            }
             projExpPendingCandidateRevalidate = false;
             candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
             if (k >= candCount) {
+              stopSweep = true;
               break;
             }
             candidate = candidates[k]!;
+          }
+          if (stopSweep) {
+            break;
           }
         }
         const asher = candidate.asher;
