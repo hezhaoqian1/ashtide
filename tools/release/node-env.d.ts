@@ -125,6 +125,7 @@ declare module 'node:fs' {
     position: number | null,
   ): number;
   export function realpathSync(path: string): string;
+  export function rmdirSync(path: string): void;
   export function statSync(path: string): Stats;
   export function symlinkSync(
     target: string,
