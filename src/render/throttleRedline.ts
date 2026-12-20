@@ -587,7 +587,7 @@ export function resolveThrottleRedlineState(
       : heatRatio >= redlineMinRatio && heatRatio <= redlineMaxRatio;
   const dangerThreshold = Math.max(redlineMaxRatio, DEFAULT_REDLINE_MAX_RATIO);
   const inCriticalZone = !overheated && !inRedlineZone && heatRatio > dangerThreshold;
-  const inDangerZone = !overheated && heatRatio >= dangerThreshold;
+  const inDangerZone = !overheated && heatRatio > dangerThreshold;
 
   let zone: HeatZoneKind;
   if (overheated) {

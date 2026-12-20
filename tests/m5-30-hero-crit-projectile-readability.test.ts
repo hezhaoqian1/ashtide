@@ -843,6 +843,9 @@ describe('[M5-30] Critical-Strike Projectile Visual Readability (Hero Turrets: a
           expect(critSpy.triangles.length, `lance p=${pierced} red=${inRedline} ${fLabel} 0 extra tris`).toBe(
             normSpy.triangles.length,
           );
+          expect(critSpy.fillStyles.length, `lance p=${pierced} red=${inRedline} ${fLabel} 0 extra fillStyles`).toBe(
+            normSpy.fillStyles.length,
+          );
           expect(critSpy.strokePathCalls).toBe(0);
 
           const normBk = normSpy.triangles.filter((t) => t.color === DARK_BACKING_HEX);
@@ -953,6 +956,9 @@ describe('[M5-30] Critical-Strike Projectile Visual Readability (Hero Turrets: a
 
           expect(critSpy.triangles.length, `mortar p=${fuseProgress} red=${inRedline} ${fLabel} 0 extra tris`).toBe(
             normSpy.triangles.length,
+          );
+          expect(critSpy.fillStyles.length, `mortar p=${fuseProgress} red=${inRedline} ${fLabel} 0 extra fillStyles`).toBe(
+            normSpy.fillStyles.length,
           );
           expect(critSpy.strokePathCalls).toBe(0);
 
@@ -1081,6 +1087,9 @@ describe('[M5-30] Critical-Strike Projectile Visual Readability (Hero Turrets: a
 
           expect(critSpy.triangles.length, `blade ${phase} red=${inRedline} ${fLabel} 0 extra tris`).toBe(
             normSpy.triangles.length,
+          );
+          expect(critSpy.fillStyles.length, `blade ${phase} red=${inRedline} ${fLabel} 0 extra fillStyles`).toBe(
+            normSpy.fillStyles.length,
           );
           expect(critSpy.strokePathCalls).toBe(0);
 
@@ -1438,6 +1447,54 @@ describe('[M5-30] Critical-Strike Projectile Visual Readability (Hero Turrets: a
             prev2xBkF = m2xBk.lumFloat;
             prev2xBk8 = m2xBk.lum8;
           }
+        }
+      }
+    }
+
+    // 3D. [Audit R52 #2 P2] delayed_mortar crit non-RM pulsing (peak 172.41ms / trough 517.24ms) & progress [0..1] monotonicity
+    for (const inRedline of [false, true] as const) {
+      for (const timeMs of [172.41, 517.24] as const) {
+        let prevLum = -1;
+        for (let step = 0; step <= 10; step += 1) {
+          const fuseProgress = step / 10;
+          const spy = new StrictWebGLSpy();
+          drawDeliveryProjectile(
+            spy,
+            {
+              x: PX,
+              y: PY,
+              vx: 0,
+              vy: -640,
+              radius: 7,
+              delivery: 'delayed_mortar',
+              targetX: PX,
+              targetY: 260,
+              blastRadius: 67,
+              fuseProgress,
+              inRedline,
+              isCrit: true,
+            },
+            true,
+            1,
+            timeMs,
+            undefined,
+            undefined,
+            false,
+            'foreground',
+          );
+          const innerTri = spy.triangles[28]!;
+          expect(innerTri.alpha, `mortar crit non-RM t=${timeMs} p=${fuseProgress} alpha <= 0.98`).toBeLessThanOrEqual(
+            0.98,
+          );
+          const m = compositeMetrics(innerTri.color, innerTri.alpha, 0x333845);
+          expect(m.crFloat, `mortar crit non-RM t=${timeMs} p=${fuseProgress} CR >= 3.05`).toBeGreaterThanOrEqual(3.05);
+          if (prevLum >= 0) {
+            expect(
+              m.lumFloat,
+              `mortar crit non-RM t=${timeMs} red=${inRedline} progress ${fuseProgress} monotonic`,
+            ).toBeGreaterThanOrEqual(prevLum - 1e-12);
+          }
+          prevLum = m.lumFloat;
         }
       }
     }
@@ -1908,6 +1965,143 @@ describe('[M5-30] Critical-Strike Projectile Visual Readability (Hero Turrets: a
         6,
         3,
       );
+    }
+
+    // 5D. [Audit R52 #1 P1 & #2 P2] AshtideScene.fillDeliveryProjScratch escalating_lance crit straddle C0 & barrel-clearance regression:
+    // piercedCount=4,5 + inRedline=true + isCrit=true (max spearLen=74px, halfW=5.3px) MUST NOT snap tail or back-bite <= 57.5px
+    // across fwd=125.49->125.51 or 133.49->133.51 (deg=0° & 15°), and coexisting crit + non-crit bolts MUST have zero scratch.isCrit bleed!
+    {
+      const sim = createSimState(5309, { turretSpec: turretDefToSimSpec(TURRET_BY_ID.ashlance) });
+      sim.phase = 'combat';
+      sim.turret.x = 270;
+      sim.turret.y = 860;
+      sim.turret.aimAngle = -Math.PI / 2;
+      const scene = createScene(sim, false, 0);
+      const tx = sim.turret.x;
+      const ty = sim.turret.y;
+
+      for (const piercedCount of [4, 5] as const) {
+        for (const deg of [0, 15] as const) {
+          const rad = (-90 + deg) * (Math.PI / 180);
+          const dx = Math.cos(rad);
+          const dy = Math.sin(rad);
+          const ax = Math.cos(sim.turret.aimAngle);
+          const ay = Math.sin(sim.turret.aimAngle);
+
+          const measureAtFwd = (fwd: number) => {
+            const p: Projectile = {
+              id: 93000 + piercedCount * 10 + deg,
+              x: tx + dx * fwd,
+              y: ty + dy * fwd,
+              prevX: tx + dx * (fwd - 12),
+              prevY: ty + dy * (fwd - 12),
+              vx: dx * 1150,
+              vy: dy * 1150,
+              radius: 5,
+              damage: 90,
+              baseDamage: 90,
+              isCrit: true,
+              inRedline: true,
+              delivery: 'escalating_lance',
+              weaponId: 'ashlance',
+              pierceLeft: 1,
+              piercedCount,
+              bouncedCount: 0,
+              bouncesLeft: 0,
+              hitIds: [],
+              traveledDist: fwd,
+              maxRange: 980,
+              lifeTicks: 30,
+            };
+            const snap = (
+              scene as unknown as {
+                fillDeliveryProjScratch: (
+                  proj: Projectile,
+                  px: number,
+                  py: number,
+                  isRedline: boolean,
+                ) => DeliveryProjectileSnapshot;
+              }
+            ).fillDeliveryProjScratch(p, p.x, p.y, true);
+            const spy = new StrictWebGLSpy();
+            drawDeliveryProjectile(spy, snap, true, 1, 250);
+            let minTurretFwd = Infinity;
+            let maxRear = -Infinity;
+            for (const t of spy.triangles) {
+              for (const [vxPt, vyPt] of [
+                [t.x0, t.y0],
+                [t.x1, t.y1],
+                [t.x2, t.y2],
+              ] as const) {
+                const tf = (vxPt - tx) * ax + (vyPt - ty) * ay;
+                if (tf < minTurretFwd) minTurretFwd = tf;
+                const rear = -((vxPt - snap.x) * dx + (vyPt - snap.y) * dy);
+                if (rear > maxRear) maxRear = rear;
+              }
+            }
+            return { minTurretFwd, maxRear };
+          };
+
+          for (const [fA, fB] of [
+            [125.49, 125.51],
+            [133.49, 133.51],
+          ] as const) {
+            const mA = measureAtFwd(fA);
+            const mB = measureAtFwd(fB);
+            expect(
+              mA.minTurretFwd,
+              `R52-1 lance crit p=${piercedCount} deg=${deg} fwd=${fA} clears muzzle 57.5px`,
+            ).toBeGreaterThanOrEqual(57.5 - 1e-3);
+            expect(
+              mB.minTurretFwd,
+              `R52-1 lance crit p=${piercedCount} deg=${deg} fwd=${fB} clears muzzle 57.5px (no barrel back-bite)`,
+            ).toBeGreaterThanOrEqual(57.5 - 1e-3);
+            expect(
+              Math.abs(mB.maxRear - mA.maxRear),
+              `R52-1 lance crit p=${piercedCount} deg=${deg} fwd=${fA}->${fB} C0 continuous (|Δtail| <= 0.1px)`,
+            ).toBeLessThanOrEqual(0.1);
+          }
+        }
+      }
+
+      // Coexisting crit + non-crit lances in one renderWorld(1) call: zero scratch.isCrit bleed!
+      const mkLance = (id: number, x: number, isCrit: boolean): Projectile => ({
+        id,
+        x,
+        y: 420,
+        prevX: x,
+        prevY: 440,
+        vx: 0,
+        vy: -1150,
+        radius: 5,
+        damage: 70,
+        baseDamage: 70,
+        isCrit,
+        inRedline: false,
+        delivery: 'escalating_lance',
+        weaponId: 'ashlance',
+        pierceLeft: 2,
+        piercedCount: 0,
+        bouncedCount: 0,
+        bouncesLeft: 0,
+        hitIds: [],
+        traveledDist: 440,
+        maxRange: 980,
+        lifeTicks: 30,
+      });
+      sim.projectiles = [mkLance(93101, 220, true), mkLance(93102, 320, false)];
+      scene.worldGfx = new StrictWebGLSpy();
+      scene.fxGfx = new StrictWebGLSpy();
+      scene.renderWorld(1);
+      const critColor = lerpHex(LANCE_CYAN_STEADY_HEX, LANCE_GOLD_STEADY_HEX, 0.25);
+      expect(
+        scene.fxGfx.triangles.some((t) => t.color === critColor && Math.abs(t.x0 - 220) < 30),
+        'coexisting crit lance at x=220 paints warm crit color',
+      ).toBe(true);
+      expect(
+        scene.fxGfx.triangles.some((t) => t.color === LANCE_CYAN_STEADY_HEX && Math.abs(t.x0 - 320) < 30),
+        'coexisting non-crit lance at x=320 stays pure unshifted cyan (0 scratch.isCrit bleed)',
+      ).toBe(true);
     }
   });
 });

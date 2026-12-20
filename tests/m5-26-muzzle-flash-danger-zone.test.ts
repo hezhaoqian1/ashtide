@@ -13,6 +13,7 @@ import {
   fillBulwarkAuraVisualTone,
   isMuzzleFlashDangerShot,
   resolveMuzzleFlashDangerOuterHex,
+  resolveThrottleRedlineState,
   type AccessibilitySettings,
   type BulwarkAuraTone,
   type MuzzleFlashGraphicsLike,
@@ -1891,13 +1892,41 @@ describe('M5-26: 6/6 Turret drawTurretMuzzleFlash inDangerZone Thermal Parity', 
       expect(subEpsSpy.fillStyleCalls, `${delivery} sub-epsilon backing emits 0 fillStyle calls`).toBe(0);
     }
 
-    // 4I. [Audit R46 P1-2 & P2-2 + R158-3 P2] Direct fail-closed hardening of exported helpers:
-    // isMuzzleFlashDangerShot (strict `>` matching sim isInRedlineZone <=0.90, throttleRedline inCriticalZone >0.90,
-    // and soundEngine M5-27 >0.90 so exact 0.90 never splits visual vs audio!), resolveMuzzleFlashDangerOuterHex,
-    // and applySceneMuzzleFlashForegroundOverrides
+    // 4I. [Audit R46 P1-2 & P2-2 + R158-3 P2 + R160-4 P2] Direct fail-closed hardening of exported helpers:
+    // isMuzzleFlashDangerShot AND throttleRedline.resolveThrottleRedlineState.inDangerZone MUST BOTH use strict `>`
+    // matching sim isInRedlineZone (<= redlineMaxRatio), throttleRedline inCriticalZone (> dangerThreshold),
+    // and soundEngine M5-27 (> dangerThreshold) so exact 0.90 (or widened redlineMaxRatio) never splits HUD/aura/flash/audio!
     expect(isMuzzleFlashDangerShot(false, 0.899, 0.9)).toBe(false);
     expect(isMuzzleFlashDangerShot(false, 0.9, 0.9)).toBe(false);
     expect(isMuzzleFlashDangerShot(false, 0.9001, 0.9)).toBe(true);
+    {
+      const a11yOn = { flashEnabled: true, flashIntensity: 1 };
+      const mkThrottleIn = (heatRatio: number, redlineMaxRatio = 0.9, overheated = false) => ({
+        heatRatio,
+        redlineMinRatio: 0.7,
+        redlineMaxRatio,
+        redlineDamageBonus: 0.45,
+        overheated,
+        throttleTier: 3 as const,
+        visualTimeMs: 250,
+      });
+      for (const [hr, rm, expected] of [
+        [0.899, 0.9, false],
+        [0.9, 0.9, false],
+        [0.9001, 0.9, true],
+        [0.94, 0.94, false],
+        [0.9401, 0.94, true],
+        [0.9, 0.35, false],
+        [0.9001, 0.35, true],
+        [1.0, 1.0, false],
+      ] as const) {
+        const tr = resolveThrottleRedlineState(mkThrottleIn(hr, rm, false), a11yOn);
+        expect(tr.inDangerZone, `R160-4 throttleRedline.inDangerZone(${hr}, max=${rm}) === ${expected}`).toBe(expected);
+        expect(isMuzzleFlashDangerShot(false, hr, rm), `R160-4 isMuzzleFlashDangerShot(${hr}, max=${rm}) === ${expected}`).toBe(expected);
+        expect(tr.inDangerZone, `R160-4 strict parity(${hr}, max=${rm})`).toBe(isMuzzleFlashDangerShot(false, hr, rm));
+      }
+      expect(resolveThrottleRedlineState(mkThrottleIn(0.95, 0.9, true), a11yOn).inDangerZone).toBe(false);
+    }
     expect(isMuzzleFlashDangerShot(false, 0.94, 0.95)).toBe(false);
     expect(isMuzzleFlashDangerShot(false, 0.95, 0.95)).toBe(false);
     expect(isMuzzleFlashDangerShot(false, 0.9501, 0.95)).toBe(true);
