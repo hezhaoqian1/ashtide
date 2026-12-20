@@ -39,6 +39,8 @@ var AnimationManager = new Class({
         this.mixes = new CustomMap();
         this.paused = false;
         this.name = 'AnimationManager';
+        this._booted = false;
+        this._destroyed = false;
 
         if (game && game.events && typeof game.events.once === 'function')
         {
@@ -48,14 +50,19 @@ var AnimationManager = new Class({
 
     boot: function ()
     {
-        if (this.game)
-        {
-            this.textureManager = this.game.textures || null;
+        var s = this;
 
-            if (this.game.events && typeof this.game.events.once === 'function')
-            {
-                this.game.events.once(GameEvents.DESTROY, this.destroy, this);
-            }
+        if (s._destroyed || s._booted || !s.game)
+        {
+            return;
+        }
+
+        s._booted = true;
+        s.textureManager = s.game.textures || null;
+
+        if (s.game.events && typeof s.game.events.once === 'function')
+        {
+            s.game.events.once(GameEvents.DESTROY, s.destroy, s);
         }
     },
 
@@ -113,12 +120,34 @@ var AnimationManager = new Class({
 
     destroy: function ()
     {
-        this.anims.clear();
-        this.mixes.clear();
-        this.removeAllListeners();
+        var s = this;
 
-        this.textureManager = null;
-        this.game = null;
+        if (s._destroyed)
+        {
+            return;
+        }
+
+        s._destroyed = true;
+
+        var g = slimUnsupported.createGuard();
+
+        try
+        {
+            g.off(s.game && s.game.events, [
+                GameEvents.BOOT, s.boot,
+                GameEvents.DESTROY, s.destroy
+            ], s);
+
+            g.run(s.anims && s.anims.clear, s.anims);
+            g.run(s.mixes && s.mixes.clear, s.mixes);
+            g.run(s.removeAllListeners, s);
+        }
+        finally
+        {
+            s.textureManager = s.game = null;
+        }
+
+        g.rethrow();
     }
 
 });

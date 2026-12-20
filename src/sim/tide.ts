@@ -2233,6 +2233,9 @@ export function beginTide(
   cm.fieldRepairHoldTicks = 0;
   cm.aegisReady = sanitizeFinite(cm.aegisRechargeSec, 0, 0, 1_000) > 0;
   cm.aegisCooldownTicks = 0;
+  if (cm.aegisKillCutUsedTicks !== undefined) {
+    cm.aegisKillCutUsedTicks = undefined;
+  }
   cm.counterSalvoCooldownTicks = 0;
   const maxVentBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
   // Base #16 and expansion #49/#50/#51/#54/#59 preserve cross-tide barrier clamped to ventBarrierMax
