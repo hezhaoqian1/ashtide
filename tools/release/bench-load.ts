@@ -2755,7 +2755,7 @@ export function assertSafeOutputFilePath(
     return false;
   };
 
-  let probe = dirname(normalizedOut);
+  let probe = dirnameForPathPlatform(platform, normalizedOut);
   while (true) {
     let st: ReturnType<typeof lstatSync> | null = null;
     try {
@@ -2785,8 +2785,8 @@ export function assertSafeOutputFilePath(
       }
     }
 
-    const parent = dirname(probe);
-    if (hostNormKey(parent) === hostNormKey(probe)) {
+    const parent = dirnameForPathPlatform(platform, probe);
+    if (normKey(parent) === normKey(probe)) {
       break;
     }
     probe = parent;

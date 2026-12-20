@@ -108,7 +108,7 @@ var InputManager = new Class({
         s.mousePointer = config.inputMouse ? s.pointers[0] : null;
         s.activePointer = s.pointers[0];
         s.time = 0;
-        s._tempSkip = s._destroyed = false;
+        s._tempSkip = s._booted = s._booting = s._destroying = s._destroyed = false;
         s.mousePointerContainer = [ s.mousePointer ];
 
         game.events.once(GameEvents.BOOT, s.boot, s);
@@ -116,26 +116,68 @@ var InputManager = new Class({
 
     boot ()
     {
-        if (this._destroyed || !this.game)
+        var s = this;
+
+        if (s._booted || s._booting || s._destroyed || s._destroying || !s.game)
         {
             return;
         }
 
-        var game = this.game;
+        var game = s.game;
         var events = game.events;
 
-        this.canvas = game.canvas;
-        this.scaleManager = game.scale;
-
-        this.events.emit(Events.MANAGER_BOOT);
-
-        if (this._destroyed || !this.game)
+        function rollback ()
         {
-            return;
+            var g = slimUnsupported.createGuard();
+
+            g.off(events, [
+                GameEvents.PRE_RENDER, s.preRender,
+                GameEvents.DESTROY, s.destroy
+            ], s);
         }
 
-        events.on(GameEvents.PRE_RENDER, this.preRender, this);
-        events.once(GameEvents.DESTROY, this.destroy, this);
+        s._booting = true;
+
+        try
+        {
+            s.canvas = game.canvas;
+            s.scaleManager = game.scale;
+
+            s.events.emit(Events.MANAGER_BOOT);
+
+            if (s._destroyed || s._destroying || !s.game)
+            {
+                rollback();
+                return;
+            }
+
+            events.on(GameEvents.PRE_RENDER, s.preRender, s);
+
+            if (s._destroyed || s._destroying || !s.game)
+            {
+                rollback();
+                return;
+            }
+
+            events.once(GameEvents.DESTROY, s.destroy, s);
+
+            if (s._destroyed || s._destroying || !s.game)
+            {
+                rollback();
+                return;
+            }
+
+            s._booted = true;
+        }
+        catch (err)
+        {
+            rollback();
+            throw err;
+        }
+        finally
+        {
+            s._booting = false;
+        }
     },
 
     setCanvasOver (event)
@@ -287,18 +329,33 @@ var InputManager = new Class({
 
     onTouchMove (event)
     {
+        if (this._destroyed || !this.pointers)
+        {
+            return;
+        }
+
         var pointers = this.pointers;
         var changed = [];
 
         for (var c = 0; c < event.changedTouches.length; c++)
         {
+            if (this._destroyed || !this.pointers)
+            {
+                return;
+            }
+
             var changedTouch = event.changedTouches[c];
 
             for (var i = 1; i < pointers.length; i++)
             {
+                if (this._destroyed || !this.pointers)
+                {
+                    return;
+                }
+
                 var pointer = pointers[i];
 
-                if (pointer.active && pointer.identifier === changedTouch.identifier)
+                if (pointer && pointer.active && pointer.identifier === changedTouch.identifier)
                 {
                     var element = (typeof document !== 'undefined' && typeof document.elementFromPoint === 'function')
                         ? document.elementFromPoint(changedTouch.clientX, changedTouch.clientY)
@@ -314,9 +371,20 @@ var InputManager = new Class({
                         this.setCanvasOut(event);
                     }
 
+                    if (this._destroyed || !pointer.manager)
+                    {
+                        return;
+                    }
+
                     if (this.isOver)
                     {
                         pointer.touchmove(changedTouch, event);
+
+                        if (this._destroyed || !pointer.manager)
+                        {
+                            return;
+                        }
+
                         this.activePointer = pointer;
                         changed.push(pointer);
                     }
@@ -324,6 +392,11 @@ var InputManager = new Class({
                     break;
                 }
             }
+        }
+
+        if (this._destroyed)
+        {
+            return;
         }
 
         this.updateInputPlugins(CONST.TOUCH_MOVE, changed);
@@ -404,12 +477,12 @@ var InputManager = new Class({
     {
         var s = this;
 
-        if (s._destroyed)
+        if (s._destroying || s._destroyed)
         {
             return;
         }
 
-        s._destroyed = true;
+        s._destroying = s._destroyed = true;
 
         var game = s.game;
         var subs = [ s.keyboard, s.mouse, s.touch ].concat(s.pointers);
@@ -432,7 +505,7 @@ var InputManager = new Class({
         }
         finally
         {
-            s.enabled = false;
+            s.enabled = s._booted = s._destroying = false;
             s.pointers = [];
             s.mousePointerContainer = [];
             s.mousePointer = s.activePointer = s.keyboard = s.mouse =
