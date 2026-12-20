@@ -20,13 +20,13 @@ import {
 import {
   compareDeterminism,
   evaluateComparableMultiRunSpread,
-  evaluateMultiRunSpread,
   evaluatePolicyPairGate,
   formatInvalidEntityIdListReason,
   isUint32Seed,
   isValidTimerResolutionMs,
   readOwnExactNonBlankString,
   resolveComparableSpreadThresholds,
+  roundMetric,
   validateCoreSingleRunProvenance,
   validateOutcomeHpBounds,
   validateSimActiveCombatFrameWorkMs,
@@ -34,6 +34,7 @@ import {
   type ComparableMultiRunSpreadOptions,
   type ComparableMultiRunSpreadResult,
   type ComparableSpreadThresholds,
+  type MultiRunSpreadEvaluation,
 } from './stats.ts';
 import type {
   BotPolicyName,
@@ -1255,33 +1256,202 @@ export function formatPolicyPairSummary(
   return `[PolicyPairGate] turret=${safeScalarString(g?.turretId ?? 'n/a')} passed=${safeScalarString(evalObj?.['passed'])} tacticalTier0Ratio=${formatDisplayRatioPct(tier0Ratio)} redline=${formatDisplayRatioPct(redlineRatio)} alarms=${alarmCount}`;
 }
 
+function isExoticObjectSafe(value: object): boolean {
+  try {
+    return isExoticObject(value);
+  } catch {
+    return true;
+  }
+}
+
+function isPlainArraySafe(value: unknown[]): boolean {
+  try {
+    return (
+      Object.getPrototypeOf(value) === Array.prototype &&
+      !Object.prototype.hasOwnProperty.call(value, Symbol.toStringTag)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isCanonicalArrayIndexKey(key: string, arrayLen: number): boolean {
+  if (key.length === 0) {
+    return false;
+  }
+  const firstCode = key.charCodeAt(0);
+  if (firstCode < 48 || firstCode > 57) {
+    return false;
+  }
+  const idx = Number(key);
+  return Number.isInteger(idx) && idx >= 0 && idx < arrayLen && String(idx) === key;
+}
+
+function pickMedianFromSortedFloat64(sorted: Float64Array): number {
+  if (sorted.length === 0) {
+    return 0;
+  }
+  const rank = 0.5 * (sorted.length - 1);
+  const lowIndex = Math.floor(rank);
+  const highIndex = Math.ceil(rank);
+  const low = sorted[lowIndex] ?? 0;
+  const high = sorted[highIndex] ?? low;
+  if (lowIndex === highIndex || low === high) {
+    return low;
+  }
+  const weight = rank - lowIndex;
+  const diff = high - low;
+  if (Number.isFinite(diff)) {
+    return low + diff * weight;
+  }
+  const blended = low * (1 - weight) + high * weight;
+  return blended < low ? low : blended > high ? high : blended;
+}
+
+function evaluateFloat64MultiRunSpread(
+  sampleBuf: Float64Array,
+  sampleCount: number,
+  warnThresholdRatio: number,
+): MultiRunSpreadEvaluation {
+  if (sampleCount <= 0) {
+    return {
+      count: 0,
+      min: 0,
+      median: 0,
+      max: 0,
+      spreadRatio: 0,
+      highVarianceWarning: false,
+    };
+  }
+  const sorted = sampleBuf.subarray(0, sampleCount).sort();
+  const minRaw = sorted[0] ?? 0;
+  const maxRaw = sorted[sampleCount - 1] ?? 0;
+  const medianRaw = pickMedianFromSortedFloat64(sorted);
+  const hasNonPositive = minRaw <= 0;
+  let spreadRatio: number;
+  if (medianRaw > 0) {
+    const diff = maxRaw - minRaw;
+    const rawRatio = Number.isFinite(diff)
+      ? diff / medianRaw
+      : maxRaw / medianRaw - minRaw / medianRaw;
+    spreadRatio = Number.isFinite(rawRatio) ? roundMetric(rawRatio, 4) : Number.POSITIVE_INFINITY;
+  } else if (sampleCount >= 2 && maxRaw > minRaw) {
+    spreadRatio = Number.POSITIVE_INFINITY;
+  } else {
+    spreadRatio = 0;
+  }
+  const safeThreshold =
+    Number.isFinite(warnThresholdRatio) && warnThresholdRatio >= 0 ? warnThresholdRatio : 0.15;
+  return {
+    count: sampleCount,
+    min: roundMetric(minRaw, 3),
+    median: roundMetric(medianRaw, 3),
+    max: roundMetric(maxRaw, 3),
+    spreadRatio,
+    highVarianceWarning:
+      sampleCount >= 2 &&
+      (hasNonPositive || !Number.isFinite(spreadRatio) || spreadRatio > safeThreshold),
+  };
+}
+
 export function formatMultiRunSpreadSummary(
   reports: readonly Pick<PlaytestRunReport, 'performance'>[],
   warnThresholdRatio = 0.15,
 ): string {
-  const samples: number[] = [];
-  if (Array.isArray(reports)) {
-    for (let i = 0; i < reports.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(reports, i)) {
-        continue;
-      }
-      const report: unknown = reports[i];
-      if (!isPlainRecord(report)) {
-        continue;
-      }
-      const perf = report['performance'];
-      const cfw = isPlainRecord(perf) ? perf['combatFrameWorkMs'] : undefined;
-      const p50 = isPlainRecord(cfw) ? cfw['p50'] : undefined;
-      if (typeof p50 === 'number' && Number.isFinite(p50)) {
-        samples.push(p50);
-      }
-    }
+  const validThreshold = isValidPositiveThresholdRatio(warnThresholdRatio);
+  const thresholdNote = validThreshold ? '' : ' warnThresholdRatio=<invalid>';
+  const reportsIsArray = safeIsArray(reports);
+  if (!reportsIsArray) {
+    const kind = reports === null ? 'null' : typeof reports;
+    return `[MultiRunSpread] <invalid reports: ${kind}>${thresholdNote}`;
   }
-  const spread = evaluateMultiRunSpread(samples, warnThresholdRatio);
-  const spreadPct = Number.isFinite(spread.spreadRatio)
-    ? `${(spread.spreadRatio * 100).toFixed(1)}%`
-    : 'Infinity';
-  return `[MultiRunSpread] count=${spread.count} metric=combatFrameWorkMs.p50 min=${spread.min}ms median=${spread.median}ms max=${spread.max}ms spreadRatio=${spreadPct} highVarianceWarning=${String(spread.highVarianceWarning)}`;
+  if (isExoticObjectSafe(reports)) {
+    return `[MultiRunSpread] <invalid reports: proxy>${thresholdNote}`;
+  }
+  if (!isPlainArraySafe(reports)) {
+    return `[MultiRunSpread] <invalid reports: non-plain-array>${thresholdNote}`;
+  }
+  const reportsLen = safeArrayLength(reports);
+  if (reportsLen === null) {
+    return `[MultiRunSpread] <invalid reports: non-plain-array>${thresholdNote}`;
+  }
+
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.getOwnPropertyNames(reports);
+  } catch {
+    return `[MultiRunSpread] <invalid reports: non-plain-array>${thresholdNote}`;
+  }
+
+  const initialCap = ownKeys.length > 1024 ? 1024 : ownKeys.length > 8 ? ownKeys.length : 8;
+  let sampleBuf = new Float64Array(initialCap);
+  let sampleCount = 0;
+  let ownIndexCount = 0;
+  let invalidReportCount = 0;
+  const reportsRecord = reports as unknown as Record<string, unknown>;
+
+  for (let k = 0; k < ownKeys.length; k += 1) {
+    if (!Object.prototype.hasOwnProperty.call(ownKeys, k)) {
+      continue;
+    }
+    const key = ownKeys[k];
+    if (typeof key !== 'string' || !isCanonicalArrayIndexKey(key, reportsLen)) {
+      continue;
+    }
+    ownIndexCount += 1;
+    const reportProp = readOwnPropSafe(reportsRecord, key);
+    if (!reportProp.present || reportProp.threw || !isPlainSubRecord(reportProp.value)) {
+      invalidReportCount += 1;
+      continue;
+    }
+    const perfProp = readOwnPropSafe(reportProp.value, 'performance');
+    if (!perfProp.present || perfProp.threw || !isPlainSubRecord(perfProp.value)) {
+      invalidReportCount += 1;
+      continue;
+    }
+    const cfwProp = readOwnPropSafe(perfProp.value, 'combatFrameWorkMs');
+    if (!cfwProp.present || cfwProp.threw || !isPlainSubRecord(cfwProp.value)) {
+      invalidReportCount += 1;
+      continue;
+    }
+    const p50Prop = readOwnPropSafe(cfwProp.value, 'p50');
+    if (
+      !p50Prop.present ||
+      p50Prop.threw ||
+      typeof p50Prop.value !== 'number' ||
+      !Number.isFinite(p50Prop.value) ||
+      p50Prop.value < 0
+    ) {
+      invalidReportCount += 1;
+      continue;
+    }
+    if (sampleCount === sampleBuf.length) {
+      const nextBuf = new Float64Array(sampleBuf.length * 2);
+      nextBuf.set(sampleBuf);
+      sampleBuf = nextBuf;
+    }
+    sampleBuf[sampleCount] = p50Prop.value;
+    sampleCount += 1;
+  }
+
+  if (reportsLen > ownIndexCount) {
+    invalidReportCount += reportsLen - ownIndexCount;
+  }
+
+  if (reportsLen > 0 && sampleCount === 0) {
+    return `[MultiRunSpread] count=0 metric=combatFrameWorkMs.p50 min=<invalid> median=<invalid> max=<invalid> spreadRatio=<invalid> highVarianceWarning=<invalid> invalidReports=${invalidReportCount}${thresholdNote}`;
+  }
+
+  const effectiveThreshold = validThreshold ? warnThresholdRatio : 0.15;
+  const spread = evaluateFloat64MultiRunSpread(sampleBuf, sampleCount, effectiveThreshold);
+  const spreadPct =
+    Number.isFinite(spread.spreadRatio) && Number.isFinite(spread.spreadRatio * 100)
+      ? `${(spread.spreadRatio * 100).toFixed(1)}%`
+      : 'Infinity';
+  const hasInvalid = invalidReportCount > 0 || !validThreshold;
+  const highVarLabel = hasInvalid ? '<invalid>' : String(spread.highVarianceWarning);
+  const invalidNote = invalidReportCount > 0 ? ` invalidReports=${invalidReportCount}` : '';
+  return `[MultiRunSpread] count=${spread.count} metric=combatFrameWorkMs.p50 min=${spread.min}ms median=${spread.median}ms max=${spread.max}ms spreadRatio=${spreadPct} highVarianceWarning=${highVarLabel}${invalidNote}${thresholdNote}`;
 }
 
 function formatSpreadRatioPct(raw: unknown): string {
