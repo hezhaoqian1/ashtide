@@ -1054,4 +1054,65 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       }
     }
   });
+
+  it('[R181-2 & R181-3] rejects Windows device-prefix/drive-relative baseDir and handles invalid runBudgetCli projectRoot inside try/catch', () => {
+    // R181-2: evaluateBundleBudget and readBaselineBuildInfo reject Windows device prefixes & drive-relative baseDir
+    for (const badBaseDir of [
+      '\\\\?\\C:\\tmp',
+      '\\\\.\\pipe',
+      '\\\\?\\UNC\\server\\share',
+      '//?/D:/tmp',
+      'C:rel',
+      null as unknown as string,
+    ]) {
+      expect(
+        () =>
+          evaluateBundleBudget({
+            distDir: 'dist',
+            baseDir: badBaseDir,
+            inventory: makeHealthyInventory(),
+          }),
+        `evaluateBundleBudget should reject baseDir=${JSON.stringify(badBaseDir)}`,
+      ).toThrow(/Invalid baseDir/i);
+      expect(
+        () => readBaselineBuildInfo('base.json', badBaseDir),
+        `readBaselineBuildInfo should reject baseDir=${JSON.stringify(badBaseDir)}`,
+      ).toThrow(/Invalid baseDir/i);
+    }
+
+    // R181-3: runBudgetCli validates projectRoot inside try/catch without premature resolve(projectRoot)
+    const logs: string[] = [];
+    const errs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...a) => errs.push(a.join(' ')));
+    try {
+      for (const badRoot of [
+        '',
+        '   ',
+        'C:rel',
+        '\\\\.\\pipe',
+        '\\\\?\\C:\\tmp',
+        '/tmp/\nevil',
+        null as unknown as string,
+      ]) {
+        logs.length = 0;
+        errs.length = 0;
+        const exitCode = runBudgetCli(['--dir=dist', '--json'], badRoot);
+        expect(exitCode, `runBudgetCli should return 1 for projectRoot=${JSON.stringify(badRoot)}`).toBe(1);
+        expect(errs).toHaveLength(0);
+        expect(logs.length).toBeGreaterThan(0);
+        const parsed = JSON.parse(logs[0]!) as {
+          schemaVersion: number;
+          ok: boolean;
+          violations: string[];
+        };
+        expect(parsed.schemaVersion).toBe(1);
+        expect(parsed.ok).toBe(false);
+        expect(parsed.violations[0]).toMatch(/Invalid baseDir/i);
+      }
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
 });
