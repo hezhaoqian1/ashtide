@@ -221,6 +221,16 @@ export interface BotThrottleInput {
   readonly tick: number;
   readonly tide?: number;
   readonly ticksPerFrame?: number;
+  /**
+   * Input delivery lag in frames for `holdFire` transitions:
+   * - `0`: synchronous same-frame delivery before the frame's sim ticks execute (live Chrome + Phaser 3
+   *   via `browser-harness.ts`, where `mousedown`/`touchstart` emits `'pointerdown'` synchronously
+   *   before `AshtideScene.update()`).
+   * - `1`: deferred 1-frame delivery (synthetic 1-frame-lag `stepSim` harnesses).
+   * Defaults to `1` when omitted for backward compatibility with synthetic 1-frame-lag callers;
+   * `browser-harness.ts` explicitly passes `0`.
+   */
+  readonly holdFireInputLagFrames?: 0 | 1;
   readonly hitstopMs: number;
   readonly kills?: number;
   readonly hp: number | null | undefined;
@@ -5425,6 +5435,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ? clamp(Math.trunc(controller.maxObservedTickDelta), 1, 3)
         : 1;
     const effectiveTpf = explicitTpf > 0 ? explicitTpf : observedTpf;
+    const holdFireInputLagFrames =
+      typeof snapshot.holdFireInputLagFrames === 'number' &&
+      Number.isFinite(snapshot.holdFireInputLagFrames)
+        ? Math.trunc(snapshot.holdFireInputLagFrames) <= 0
+          ? 0
+          : 1
+        : 1;
     const hasGearshiftSurge = hasCard(appliedCardIds, 'chassis-gearshift-surge');
     const hasQuenchDischarge = hasCard(appliedCardIds, 'chassis-quench-discharge');
     const hasAegisDischarge = hasCard(appliedCardIds, 'survival-aegis-discharge');
@@ -6041,6 +6058,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         Math.floor(prevReloadForDetect * 0.85) - (tickDelta > 1 ? tickDelta - 1 : 0),
       );
       const canDetectRisingHoldShot =
+        holdFireInputLagFrames > 0 &&
         prevHoldFire &&
         prevSeenTick >= 0 &&
         controller.holdFireStartTick === prevSeenTick &&
@@ -6842,10 +6860,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.bulwarkCeaseFireTicks > 0
         ? controller.bulwarkCeaseFireTicks
         : 0;
-    // [R96-1 R2 / #80 P2] Mirror src/sim/cardsExpansion.ts:4399-4404 em.emberHoldFireTicks pre-reload accumulation
-    // (increments on holdFire && !firedThisTick && !overheated regardless of fireCooldown), skipping the
-    // 1-frame rising-hold lag frame (holdFireStartTick === prevSeenTick while prevEmberHoldFireTicks === 0)
-    // so tpf=1,2,3 1-frame input lag never inflates preReloadEmberTicks by +tpf.
+    // [R96-1 R2 / #80 P2 / R101-1] Mirror src/sim/cardsExpansion.ts:4619-4624 em.emberHoldFireTicks pre-reload
+    // accumulation (increments on holdFire && !firedThisTick && !overheated regardless of fireCooldown).
+    // Skip the rising-hold lag frame ONLY when holdFireInputLagFrames > 0 (1-frame-lag synthetic harnesses);
+    // under live Chrome + Phaser 3 synchronous 0-frame mousedown/touchstart delivery (holdFireInputLagFrames === 0),
+    // holdFire takes effect on tick 0 so the rising frame already accumulates +tickDelta without -tpf undercount.
     const prevEmberHoldFireTicks =
       typeof controller.emberHoldFireTicks === 'number' &&
       Number.isFinite(controller.emberHoldFireTicks) &&
@@ -6853,6 +6872,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ? controller.emberHoldFireTicks
         : 0;
     const isRisingHoldLagFrame =
+      holdFireInputLagFrames > 0 &&
       prevEmberHoldFireTicks === 0 &&
       prevSeenTick >= 0 &&
       controller.holdFireStartTick === prevSeenTick;
@@ -7890,7 +7910,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
       } else if (!controller.bulwarkSlamCycleActive) {
         const lagShotPenaltyTicks =
-          !prevHoldFire && estChamberRemTicks <= effectiveTpf ? expectedChamberCdTicks : 0;
+          holdFireInputLagFrames > 0 && !prevHoldFire && estChamberRemTicks <= effectiveTpf
+            ? expectedChamberCdTicks
+            : 0;
         const startEmberYieldTicks = hasEmberDetonator
           ? hasPossibleLivingEmbers
             ? prevHoldFire && !detectedBarrelShot
