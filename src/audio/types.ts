@@ -183,6 +183,17 @@ export type RunEndAudioOutcome = 'victory' | 'defeat';
 
 export type MixPreviewCueKind = 'master' | 'music' | 'spatial_left' | 'spatial_right';
 
+export interface FireEventLike {
+  readonly type: 'fire';
+  readonly tick?: number | undefined;
+  readonly weaponId: string;
+  readonly heatRatio: number;
+  readonly inRedline?: boolean | undefined;
+  readonly delivery?: TurretDelivery | undefined;
+  readonly redlineMaxRatio?: number | undefined;
+  readonly [key: string]: unknown;
+}
+
 export interface BossWarningEventLike {
   readonly type: 'boss_warning';
   readonly tick?: number | undefined;

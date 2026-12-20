@@ -115,6 +115,8 @@ export interface DeliveryProjectileSnapshot {
   readonly inRedline?: boolean | undefined;
   readonly piercedCount?: number | undefined;
   readonly bouncedCount?: number | undefined;
+  /** True when a straight-line projectile has wall-banked off a highway guardrail (#28). */
+  readonly hasWallBounced?: boolean | undefined;
   /** Target landing X for delayed_mortar impact reticle. */
   readonly targetX?: number | undefined;
   /** Target landing Y for delayed_mortar impact reticle. */
@@ -372,6 +374,33 @@ const LANCE_CORE_GOLD_STEADY = 0xfae29c;
 const LANCE_CORE_GOLD_FLASH = 0xfffbeb;
 
 const PIERCE_WAKE_REDLINE_FLASH = 0xfff08a;
+// [M5-28] Ricochet (#05) & guardrail bankshot (#28) deflected-bolt electric palettes
+// (strictly channel-wise monotonic steady <= flash, max channel <= 0xfe, alpha <= 0.98,
+// WCAG >= 3.07:1 bare & over 2x Bulwark aura across all 101 Flash steps, dRGB >= 90 vs unbounced):
+const RAPID_BOUNCED_OUTER_STEADY = 0x56c8f2;
+const RAPID_BOUNCED_OUTER_FLASH = 0x7ce0fc;
+const RAPID_BOUNCED_OUTER_REDLINE_STEADY = 0x6ad6fa;
+const RAPID_BOUNCED_OUTER_REDLINE_FLASH = 0x98ecfe;
+const RAPID_BOUNCED_CORE_STEADY = 0xf6e6b8;
+const RAPID_BOUNCED_CORE_FLASH = 0xfef4c8;
+
+const PIERCE_BOUNCED_WAKE_STEADY = 0x54c6f0;
+const PIERCE_BOUNCED_WAKE_TIER3_STEADY = 0x72daf8;
+const PIERCE_BOUNCED_WAKE_FLASH = 0x7ee0fc;
+const PIERCE_BOUNCED_WAKE_TIER3_FLASH = 0x8ce8fe;
+const PIERCE_BOUNCED_WAKE_REDLINE_FLASH = 0x8ee6fe;
+const PIERCE_BOUNCED_WAKE_TIER3_REDLINE_FLASH = 0xa0f0fe;
+
+const LANCE_BOUNCED_VIOLET_STEADY = 0xe8a6fe;
+const LANCE_BOUNCED_VIOLET_FLASH = 0xfeb2fe;
+const LANCE_BOUNCED_ROSE_STEADY = 0xfeacdc;
+const LANCE_BOUNCED_ROSE_FLASH = 0xfebce6;
+const LANCE_BOUNCED_ROSE_REDLINE_STEADY = 0xfeb0f0;
+const LANCE_BOUNCED_ROSE_REDLINE_FLASH = 0xfebcf4;
+const LANCE_BOUNCED_CORE_VIOLET_STEADY = 0xf0d6fe;
+const LANCE_BOUNCED_CORE_VIOLET_FLASH = 0xfaeafe;
+const LANCE_BOUNCED_CORE_ROSE_STEADY = 0xfedaf0;
+const LANCE_BOUNCED_CORE_ROSE_FLASH = 0xfeeef8;
 
 const MORTAR_RETICLE_STEADY = 0xf5a646;
 const MORTAR_RETICLE_FLASH = 0xfde047;
@@ -2304,6 +2333,12 @@ export function drawDeliveryProjectile(
     const timeSec = sanitizeTurretVisualTimeSec(timeMs);
     const isRedline = Boolean(proj.inRedline);
     const isCrit = Boolean(proj.isCrit);
+    const rawBounced = proj.bouncedCount;
+    const isBounced =
+      typeof rawBounced === 'number' &&
+      Number.isFinite(rawBounced) &&
+      Math.trunc(rawBounced) >= 1;
+    const isDeflected = isBounced || proj.hasWallBounced === true;
 
     const speed = Math.hypot(vx, vy);
     let dirX = 0;
@@ -2346,12 +2381,18 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const outerColor = isRedline
-            ? lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash)
-            : lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash);
+          const outerColor = isDeflected
+            ? isRedline
+              ? lerpColorHex(RAPID_BOUNCED_OUTER_REDLINE_STEADY, RAPID_BOUNCED_OUTER_REDLINE_FLASH, effFlash)
+              : lerpColorHex(RAPID_BOUNCED_OUTER_STEADY, RAPID_BOUNCED_OUTER_FLASH, effFlash)
+            : isRedline
+              ? lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash)
+              : lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash);
           const outerAlpha = lerp(0.84, 0.94, effFlash);
-          const coreColor = lerpColorHex(0xf4e3b8, 0xfffbeb, effFlash);
-          const coreAlpha = lerp(0.9, 1.0, effFlash);
+          const coreColor = isDeflected
+            ? lerpColorHex(RAPID_BOUNCED_CORE_STEADY, RAPID_BOUNCED_CORE_FLASH, effFlash)
+            : lerpColorHex(0xf4e3b8, 0xfffbeb, effFlash);
+          const coreAlpha = isDeflected ? lerp(0.9, 0.98, effFlash) : lerp(0.9, 1.0, effFlash);
 
           // Pass 2: Foreground outer bolt + incandescent tracer core
           fillThickLine(
@@ -2475,13 +2516,26 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const baseWakeFlash = isRedline ? PIERCE_WAKE_REDLINE_FLASH : 0xfdce52;
+          const baseWakeSteady = isDeflected ? PIERCE_BOUNCED_WAKE_STEADY : 0xf5a646;
+          const tier3WakeSteady = isDeflected ? PIERCE_BOUNCED_WAKE_TIER3_STEADY : 0xfbc758;
+          const baseWakeFlash = isDeflected
+            ? isRedline
+              ? PIERCE_BOUNCED_WAKE_REDLINE_FLASH
+              : PIERCE_BOUNCED_WAKE_FLASH
+            : isRedline
+              ? PIERCE_WAKE_REDLINE_FLASH
+              : 0xfdce52;
+          const tier3WakeFlash = isDeflected
+            ? isRedline
+              ? PIERCE_BOUNCED_WAKE_TIER3_REDLINE_FLASH
+              : PIERCE_BOUNCED_WAKE_TIER3_FLASH
+            : isRedline
+              ? 0xfff0a0
+              : 0xffe678;
           const wakeSteadyColor =
-            pierceTier > 0 ? lerpColorHex(0xf5a646, 0xfbc758, pierceTier / 3) : 0xf5a646;
+            pierceTier > 0 ? lerpColorHex(baseWakeSteady, tier3WakeSteady, pierceTier / 3) : baseWakeSteady;
           const wakeFlashColor =
-            pierceTier > 0
-              ? lerpColorHex(baseWakeFlash, isRedline ? 0xfff0a0 : 0xffe678, pierceTier / 3)
-              : baseWakeFlash;
+            pierceTier > 0 ? lerpColorHex(baseWakeFlash, tier3WakeFlash, pierceTier / 3) : baseWakeFlash;
           const wakeColor = lerpColorHex(wakeSteadyColor, wakeFlashColor, effFlash);
           const wakeAlpha =
             pierceTier > 0
@@ -2801,17 +2855,41 @@ export function drawDeliveryProjectile(
 
         if (drawForeground) {
           const colorRamp = isRedline ? 0.35 + ramp * 0.65 : ramp;
-          const lanceGoldSteady = isRedline ? LANCE_GOLD_REDLINE_STEADY : LANCE_GOLD_STEADY;
-          const lanceGoldFlash = isRedline ? LANCE_GOLD_REDLINE_FLASH : LANCE_GOLD_FLASH;
-          const outerSteady = lerpColorHex(LANCE_CYAN_STEADY, lanceGoldSteady, colorRamp);
-          const outerFlash = lerpColorHex(LANCE_CYAN_FLASH, lanceGoldFlash, colorRamp);
+          const outerStartSteady = isDeflected ? LANCE_BOUNCED_VIOLET_STEADY : LANCE_CYAN_STEADY;
+          const outerStartFlash = isDeflected ? LANCE_BOUNCED_VIOLET_FLASH : LANCE_CYAN_FLASH;
+          const outerEndSteady = isDeflected
+            ? isRedline
+              ? LANCE_BOUNCED_ROSE_REDLINE_STEADY
+              : LANCE_BOUNCED_ROSE_STEADY
+            : isRedline
+              ? LANCE_GOLD_REDLINE_STEADY
+              : LANCE_GOLD_STEADY;
+          const outerEndFlash = isDeflected
+            ? isRedline
+              ? LANCE_BOUNCED_ROSE_REDLINE_FLASH
+              : LANCE_BOUNCED_ROSE_FLASH
+            : isRedline
+              ? LANCE_GOLD_REDLINE_FLASH
+              : LANCE_GOLD_FLASH;
+          const outerSteady = lerpColorHex(outerStartSteady, outerEndSteady, colorRamp);
+          const outerFlash = lerpColorHex(outerStartFlash, outerEndFlash, colorRamp);
           const outerColor = lerpColorHex(outerSteady, outerFlash, effFlash);
-          const outerAlpha = isRedline ? lerp(0.88, 0.98, effFlash) : lerp(0.78, 0.95, effFlash);
+          const outerAlpha = isDeflected
+            ? isRedline
+              ? lerp(0.9, 0.98, effFlash)
+              : lerp(0.88, 0.98, effFlash)
+            : isRedline
+              ? lerp(0.88, 0.98, effFlash)
+              : lerp(0.78, 0.95, effFlash);
 
-          const coreSteady = lerpColorHex(LANCE_CORE_CYAN_STEADY, LANCE_CORE_GOLD_STEADY, colorRamp);
-          const coreFlash = lerpColorHex(LANCE_CORE_CYAN_FLASH, LANCE_CORE_GOLD_FLASH, colorRamp);
+          const coreSteady = isDeflected
+            ? lerpColorHex(LANCE_BOUNCED_CORE_VIOLET_STEADY, LANCE_BOUNCED_CORE_ROSE_STEADY, colorRamp)
+            : lerpColorHex(LANCE_CORE_CYAN_STEADY, LANCE_CORE_GOLD_STEADY, colorRamp);
+          const coreFlash = isDeflected
+            ? lerpColorHex(LANCE_BOUNCED_CORE_VIOLET_FLASH, LANCE_BOUNCED_CORE_ROSE_FLASH, colorRamp)
+            : lerpColorHex(LANCE_CORE_CYAN_FLASH, LANCE_CORE_GOLD_FLASH, colorRamp);
           const coreColor = lerpColorHex(coreSteady, coreFlash, effFlash);
-          const coreAlpha = lerp(0.92, 1.0, effFlash);
+          const coreAlpha = isDeflected ? lerp(0.92, 0.98, effFlash) : lerp(0.92, 1.0, effFlash);
 
           // Pass 2: Bold magnetic needle sheath (+11 recessed inside spearhead) -> spearhead -> outerColor chevrons -> continuous incandescent coreColor spine
           fillThickLine(

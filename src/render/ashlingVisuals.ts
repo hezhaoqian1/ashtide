@@ -3167,6 +3167,9 @@ export function writeExpansionAshlingHullVerts(
 export function isSlagAegisShieldCracking(
   asher: Pick<AshlingVisualSnapshot, 'shield' | 'maxShield'> & { readonly kind?: string },
 ): boolean {
+  if (!asher || typeof asher !== 'object') {
+    return false;
+  }
   if (asher.kind !== undefined && asher.kind !== 'slag-aegis') {
     return false;
   }
@@ -3767,6 +3770,8 @@ export function drawSlagAegisShieldHitFlash(
 ): boolean {
   if (
     !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
     !isSafeAshlingCoord(cx) ||
     !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
@@ -3813,6 +3818,8 @@ export function drawSlagAegisShieldNonFlashCue(
 ): boolean {
   if (
     !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
     !isSafeAshlingCoord(cx) ||
     !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
@@ -3883,7 +3890,7 @@ export function computeScorchHexerApproachRatio(
   chargeRatio = 0,
   defenseLineY = 820,
 ): number {
-  if (asher.kind !== 'scorch-hexer') {
+  if (!asher || typeof asher !== 'object' || asher.kind !== 'scorch-hexer') {
     return 0;
   }
   if (!Number.isFinite(chargeRatio) || chargeRatio > 0.01) {
@@ -6079,6 +6086,9 @@ export function drawAshWarderBulwarkField(
 export function isAshWarderCriticalAuraUnstable(
   asher: Pick<AshlingVisualSnapshot, 'shield' | 'hp' | 'maxHp'> & { readonly kind?: string },
 ): boolean {
+  if (!asher || typeof asher !== 'object') {
+    return false;
+  }
   if (asher.kind !== undefined && asher.kind !== 'ash-warder') {
     return false;
   }
@@ -6183,13 +6193,15 @@ export function drawAshWarderDetailOverlay(
 ): void {
   if (
     !g ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !asher ||
+    typeof asher !== 'object' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
     r <= 0 ||
-    r > MAX_SAFE_ASHLING_RADIUS ||
-    Math.abs(cx) > MAX_SAFE_ASHLING_COORD_ABS ||
-    Math.abs(cy) > MAX_SAFE_ASHLING_COORD_ABS
+    r > MAX_SAFE_ASHLING_RADIUS
   ) {
     return;
   }
@@ -7626,6 +7638,8 @@ export function computeFlareSkitterApproachRatio(
   prevY?: number,
 ): number {
   if (
+    !asher ||
+    typeof asher !== 'object' ||
     asher.kind !== 'flare-skitter' ||
     asher.isBoss === true ||
     asher.isWarden === true ||
@@ -8597,6 +8611,8 @@ export function isCinderBroodPreSplitActive(
   asher: CinderBroodPreSplitSnapshot,
 ): boolean {
   if (
+    !asher ||
+    typeof asher !== 'object' ||
     asher.kind !== 'cinder-brood' ||
     asher.eliteAffix === 'fission' ||
     asher.isBoss === true ||
@@ -8849,6 +8865,7 @@ export function drawCinderBroodShieldHitFlash(
   if (
     !g ||
     typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
     !isSafeAshlingCoord(cx) ||
     !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
@@ -8896,6 +8913,7 @@ export function drawCinderBroodShieldNonFlashCue(
   if (
     !g ||
     typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
     !isSafeAshlingCoord(cx) ||
     !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
@@ -8965,7 +8983,7 @@ export function drawCinderBroodShieldNonFlashCue(
 export function isKilnRamVisualEnraged(
   asher: Pick<AshlingVisualSnapshot, 'kind' | 'enraged' | 'hp' | 'maxHp'>,
 ): boolean {
-  if (asher.kind !== 'kiln-ram') {
+  if (!asher || typeof asher !== 'object' || asher.kind !== 'kiln-ram') {
     return false;
   }
   return (
@@ -8989,7 +9007,7 @@ export function isKilnRamVisualEnraged(
  * bit-identical rendering for bare visual snapshots).
  */
 export function computeKilnRamPreEnrageRatio(asher: AshlingVisualSnapshot): number {
-  if (asher.kind !== 'kiln-ram' || asher.enraged === true) {
+  if (!asher || typeof asher !== 'object' || asher.kind !== 'kiln-ram' || asher.enraged === true) {
     return 0;
   }
   const hp = asher.hp;
@@ -9609,6 +9627,8 @@ export function isFissionEliteImminentSplit(
   asher: FissionEliteImminentSplitSnapshot,
 ): boolean {
   if (
+    !asher ||
+    typeof asher !== 'object' ||
     asher.eliteAffix !== 'fission' ||
     asher.isBoss === true ||
     asher.isWarden === true ||
@@ -9863,6 +9883,8 @@ export function isBastionEliteShieldCracking(
   asher: BastionEliteShieldCrackSnapshot,
 ): boolean {
   if (
+    !asher ||
+    typeof asher !== 'object' ||
     asher.eliteAffix !== 'bastion' ||
     asher.kind === 'slag-aegis' ||
     asher.isBoss === true ||
@@ -10190,6 +10212,9 @@ export interface SurgeEliteRedZoneRushSnapshot {
 export function computeSurgeEliteEffectiveSlowMult(
   asher: SurgeEliteRedZoneRushSnapshot,
 ): number {
+  if (!asher || typeof asher !== 'object') {
+    return Number.NaN;
+  }
   const rawSnareTicks = asher.snareTicksLeft;
   const rawQuenchTicks = asher.quenchSlowTicksLeft;
   const rawSlagTicks = asher.slagBleedSlowTicksLeft;
@@ -10290,6 +10315,8 @@ export function isSurgeEliteRedZoneRushing(
   prevY?: number,
 ): boolean {
   if (
+    !asher ||
+    typeof asher !== 'object' ||
     asher.eliteAffix !== 'surge' ||
     asher.isBoss === true ||
     asher.isWarden === true ||

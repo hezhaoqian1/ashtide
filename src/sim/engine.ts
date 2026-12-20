@@ -9410,6 +9410,9 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
     0,
     100,
   );
+  const hasScorchBurnMod =
+    state.expansionMods?.hasSlagContagion === true ||
+    state.expansionMods?.hasKilnDraftBellows === true;
 
   // Precompute union bounding box of active burn zones so distant ashers skip O(Z) checks cleanly
   let zMinX = Number.POSITIVE_INFINITY;
@@ -9514,6 +9517,22 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
       }
 
       if (maxDps > 0) {
+        if (
+          hasScorchBurnMod &&
+          asher.scorchBurnTicksLeft !== undefined &&
+          Number.isFinite(asher.scorchBurnTicksLeft) &&
+          asher.scorchBurnTicksLeft > 0
+        ) {
+          const scorchDps = sanitizeFinite(asher.scorchBurnDps ?? 0, 0, 0, 1_000_000);
+          const scorchShred = clamp(
+            sanitizeFinite(asher.scorchBurnArmorShred ?? 0.35, 0.35, 0, 1),
+            0,
+            1,
+          );
+          if (scorchDps > maxDps || (scorchDps === maxDps && scorchShred > bestShred)) {
+            bestShred = scorchShred;
+          }
+        }
         const burnDamage = maxDps * FIXED_DT * snareDirectDamageMult;
         const app = damageAppScratch[0]!;
         app.rawDamage = burnDamage;
@@ -12224,7 +12243,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           recordProjectileTerminalExecution(proj);
         }
         if (
-          !hasTerminalExec &&
           !isDeployableShot &&
           !isLinearRicochet &&
           proj.bouncedCount === 0 &&
@@ -12235,8 +12253,12 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           const distRoad =
             Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y) / ROAD_TO_WORLD_SCALE;
           if (distRoad > projTickModsScratch.longRangeFarThreshold) {
-            proj.pierceLeft += projTickModsScratch.longRangeFarPierceBonus;
-            proj.farPierceGranted = true;
+            if (!hasTerminalExec) {
+              proj.pierceLeft += projTickModsScratch.longRangeFarPierceBonus;
+              proj.farPierceGranted = true;
+            } else {
+              proj.farZoneHitQualified = true;
+            }
           }
         }
         let hitArmorShred: number;
@@ -12312,14 +12334,16 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         );
         const willGrantTerminalFarPierce =
           hasTerminalExec &&
-          isLinearTerminal &&
+          !isDeployableShot &&
+          !isLinearRicochet &&
           !shieldBlockedPierce &&
           proj.bouncedCount === 0 &&
           proj.pierceLeft === 0 &&
           projTickModsScratch.longRangeFarPierceBonus > 0 &&
           proj.farPierceGranted !== true &&
-          Math.hypot(preHitX - state.turret.x, preHitY - state.turret.y) / ROAD_TO_WORLD_SCALE >
-            projTickModsScratch.longRangeFarThreshold;
+          (proj.farZoneHitQualified === true ||
+            Math.hypot(preHitX - state.turret.x, preHitY - state.turret.y) / ROAD_TO_WORLD_SCALE >
+              projTickModsScratch.longRangeFarThreshold);
         const canRefundTerminalKillPierce =
           !shieldBlockedPierce &&
           isLinearTerminal &&
@@ -12540,6 +12564,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               );
             }
             proj.hasWallBounced = false;
+            proj.farZoneHitQualified = undefined;
             proj.fissionExemptIds = undefined;
             proj.fissionExemptUntilTicks = undefined;
             proj.fissionExemptUntilTick = undefined;

@@ -317,6 +317,7 @@ export interface Asher {
   scorchBurnTicksLeft?: number;
   scorchBurnDps?: number;
   scorchBurnArmorShred?: number;
+  /** @deprecated Legacy snapshot field retained for backward compatibility; all scorch burns dedup against BurnZones. */
   scorchBurnFromZone?: boolean;
   shredResonanceTicksLeft?: number;
   shredResonanceReduction?: number;
@@ -360,6 +361,8 @@ export interface Projectile {
   oddShieldDamageMult?: number;
   /** True once #12 long_range_acceleration farPierceBonus has been granted to this projectile (conditionally hashed only when true). */
   farPierceGranted?: boolean;
+  /** True once this projectile has scored a qualifying far-zone hit while #12 + #33 defer farPierceBonus to terminal pierceLeft === 0 (conditionally hashed only when true). */
+  farZoneHitQualified?: boolean;
   hitIds: number[];
   lifeTicks: number;
   delivery?: TurretDelivery;
