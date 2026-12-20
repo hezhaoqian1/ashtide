@@ -14210,7 +14210,7 @@ describe('Headless balance simulator', () => {
                               postHoldEmpowerSec: 1.5,
                               postHoldDamageMultiplier: 1.28,
                               postHoldArmorShredBonus: 0.15,
-                              ...(postHoldMaxVolleys !== undefined ? { postHoldMaxVolleys } : {}),
+                              postHoldMaxVolleys,
                             }
                           : e,
                       ),
@@ -14450,6 +14450,74 @@ describe('Headless balance simulator', () => {
         tripleShieldProbe.telemetry.shotsFired,
         '[Commit 7J / R85-5] 2.25x triple odd-shot shield cap must leave 10 shield intact on 235-shield/180-HP carapace (5 shots vs uncapped 4 shots)',
       ).toBe(5);
+    });
+
+    it('[Commit 7K / LIVE #14 postHoldEmpower] live UPGRADE_CARDS survival-recoil-bulwark activates 1.25s / 1.22x / +15% shred / <=4-volley empower after >=1.5 HP weld', () => {
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const carapaceBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+      const ashrainBase = TURRETS.find((t) => t.id === 'ashrain')!;
+
+      const live14Probe = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id === ashrainBase.id
+              ? {
+                  ...ashrainBase,
+                  stats: {
+                    ...ashrainBase.stats,
+                    damage: 100,
+                    fireRate: 10.0,
+                    pierce: 1,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    critChance: 0,
+                    heatPerShot: 0.5,
+                    coolPerSec: 40,
+                    range: 900,
+                  },
+                }
+              : t,
+          ),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === spitterBase.id
+              ? { ...spitterBase, hp: 600, shield: 0, speed: 250, attackRange: 950, attackCooldownSec: 0.2, contactDamage: 25, knockbackResist: 1 }
+              : a.id === carapaceBase.id
+                ? { ...carapaceBase, hp: 750, shield: 0, armor: 0, speed: 12, attackRange: 0, contactDamage: 0, knockbackResist: 1 }
+                : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·7K现网14号静默校膛4发验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: carapaceBase.id, count: 1, startDelaySec: 1.3, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashrain',
+        seed: 7,
+        profile: 'ace',
+        startingCardIds: ['survival-recoil-bulwark'],
+        enableDraft: false,
+      });
+      // Live #14 on 10-shots/s ashrain: spitter hits turret (25 dmg) & dies in 6 shots, turret welds >=1.5 HP, then fires
+      // exactly 4 empowered shots (4*122=488) + 3 normal shots (300 -> 788>=750) = 13 total shots (vs 14 unempowered)!
+      expect(live14Probe.telemetry.fieldRepairHp).toBeGreaterThanOrEqual(1.5);
+      expect(
+        live14Probe.telemetry.fieldRepairEmpowerShots,
+        '[Commit 7K] live #14 postHoldMaxVolleys=4 must fire exactly 4 empowered volleys on 10-RoF ashrain (not 0 and not >4)',
+      ).toBe(4);
+      expect(
+        live14Probe.telemetry.shotsFired,
+        '[Commit 7K] live #14 4x122% empowered shots save 1 full shot on 750-HP carapace (13 total shots vs 14 unempowered)',
+      ).toBe(13);
     });
   });
 });

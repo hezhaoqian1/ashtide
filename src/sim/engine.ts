@@ -118,6 +118,8 @@ import {
   MIN_BOSS_ENTRANCE_SPEED,
   MIN_MOVING_ASHER_SPEED,
   MIN_OVERHEAT_COOL_RATE,
+  MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+  MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX,
   PROJECTILE_DESPAWN_MARGIN,
   REDLINE_DAMAGE_BONUS,
   REDLINE_MAX_RATIO,
@@ -516,8 +518,6 @@ const childExcludeIdsScratch: number[] = [];
 const shrapnelTargetsScratch: readonly [Asher[], Asher[]] = [[], []];
 let activeShrapnelDepth = 0;
 const FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP = 1.5;
-const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = 1.0;
-const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 1.0;
 let hoverSortOriginX = 0;
 let hoverSortOriginY = 0;
 const salvageIdxScratch: readonly [number[], number[]] = [[], []];
