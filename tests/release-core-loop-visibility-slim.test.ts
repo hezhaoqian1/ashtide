@@ -732,6 +732,76 @@ describe('phaser-slim-raf.cjs (W198: RequestAnimationFrame parity, null-ID fix, 
     expect(cancelThrowRaf.timeOutID).toBeNull();
     expect(cancelThrowRaf._destroyed).toBe(true);
     expect(cancelThrowRaf.callback).not.toBe(myCb);
+
+    // 6. [Audit Q1-A1 P1] stepTimeout uncaught throw MUST cancel the pre-scheduled setTimeout
+    //    and halt cleanly (no infinite crash loop / leaked timer), while preserving intentional restart
+    //    and never masking the original callback error if clearTimeout throws.
+    {
+      const crashWin = createFakeWindow({ startNow: 900 });
+      const CrashRaf = loadCjsInSandbox<RafCtor>(PHASER_SLIM_RAF, { window: crashWin });
+      const crashRaf = new CrashRaf();
+      let calls = 0;
+      crashRaf.start(() => {
+        calls += 1;
+        throw new Error('timeout-cb-boom');
+      }, true, 16);
+      expect(crashWin.activeTimeouts.size).toBe(1);
+      expect(() => crashWin.fireNextTimeout()).toThrow('timeout-cb-boom');
+      expect(calls).toBe(1);
+      expect(crashRaf.isRunning).toBe(false);
+      expect(crashRaf.timeOutID).toBeNull();
+      expect(crashWin.activeTimeouts.size).toBe(0);
+
+      // Recovery: start() succeeds cleanly after uncaught throw in stepTimeout
+      let recovered = 0;
+      crashRaf.start(() => {
+        recovered += 1;
+      }, true, 16);
+      expect(crashRaf.isRunning).toBe(true);
+      expect(crashWin.activeTimeouts.size).toBe(1);
+      crashWin.fireNextTimeout();
+      expect(recovered).toBe(1);
+      crashRaf.destroy();
+      expect(crashWin.activeTimeouts.size).toBe(0);
+    }
+
+    // 6b. If stepTimeout callback restarts the loop (stop + start) and THEN throws, the new loop MUST survive
+    {
+      const restartWin = createFakeWindow({ startNow: 950 });
+      const RestartRaf = loadCjsInSandbox<RafCtor>(PHASER_SLIM_RAF, { window: restartWin });
+      const restartRaf = new RestartRaf();
+      let secondTicks = 0;
+      restartRaf.start(() => {
+        restartRaf.stop();
+        restartRaf.start(() => {
+          secondTicks += 1;
+        }, true, 25);
+        throw new Error('post-restart-boom');
+      }, true, 16);
+      expect(() => restartWin.fireNextTimeout()).toThrow('post-restart-boom');
+      expect(restartRaf.isRunning).toBe(true);
+      expect(restartWin.activeTimeouts.size).toBe(1);
+      restartWin.fireNextTimeout();
+      expect(secondTicks).toBe(1);
+      restartRaf.destroy();
+      expect(restartWin.activeTimeouts.size).toBe(0);
+    }
+
+    // 6c. If clearTimeout throws while unwinding an uncaught stepTimeout error, preserve the original callback error
+    {
+      const maskWin = createFakeWindow({
+        startNow: 980,
+        throwOnClearTimeout: new Error('clear-timeout-secondary-boom'),
+      });
+      const MaskRaf = loadCjsInSandbox<RafCtor>(PHASER_SLIM_RAF, { window: maskWin });
+      const maskRaf = new MaskRaf();
+      maskRaf.start(() => {
+        throw new Error('primary-timeout-boom');
+      }, true, 16);
+      expect(() => maskWin.fireNextTimeout()).toThrow('primary-timeout-boom');
+      expect(maskRaf.isRunning).toBe(false);
+      expect(maskRaf.timeOutID).toBeNull();
+    }
   });
 });
 

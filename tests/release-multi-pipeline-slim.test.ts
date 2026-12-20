@@ -150,6 +150,7 @@ interface MultiPipelineInstance {
   vertexViewU32: Uint32Array | null | undefined;
   vertexCapacity: number;
   vertexCount: number;
+  currentUnit: number;
   topology: number;
   forceZero: boolean;
   hasBooted: boolean;
@@ -1672,6 +1673,21 @@ describe('Slim MultiPipeline (W203): real upstream Phaser 3.90 destroy() bugs pr
     expect(p3._tempMatrix1).toBeNull();
     expect(p3.calcMatrix).toBeNull();
     expect(p3.destroy()).toBe(p3);
+
+    // 4. [Audit Q1-A4 P1] Destroying a pipeline mid-batch (vertexCount > 0) MUST reset
+    //    vertexCount/vertexCapacity/currentUnit to 0 so post-destroy flush()/resize() never throw TypeError
+    const h4 = createMockRendererHarness(4);
+    const p4 = new slimStack.MultiPipeline({ game: h4.game });
+    p4.boot();
+    p4.fillTint = { TL: 0xffffffff, TR: 0xffffffff, BL: 0xffffffff, BR: 0xffffffff };
+    p4.batchFillRect(0, 0, 32, 32, new slimStack.TransformMatrix());
+    expect(p4.vertexCount).toBe(6);
+    expect(p4.destroy()).toBe(p4);
+    expect(p4.vertexCount).toBe(0);
+    expect(p4.vertexCapacity).toBe(0);
+    expect(p4.currentUnit).toBe(0);
+    expect(() => p4.flush()).not.toThrow();
+    expect(() => p4.resize(800, 600)).not.toThrow();
   });
 });
 

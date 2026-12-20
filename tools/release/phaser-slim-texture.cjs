@@ -136,7 +136,7 @@ var Texture = new Class({
             }
         }
 
-        if (manager)
+        if (manager && (!manager.list || (hasOwn(manager.list, this.key) && manager.list[this.key] === this)))
         {
             g.run(manager.removeKey, manager, this.key);
         }

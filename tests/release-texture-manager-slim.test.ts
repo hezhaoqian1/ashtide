@@ -1124,4 +1124,60 @@ describe('[R157-2 P1] TextureManager slim lifecycle, CanvasPool & emit rollback 
     expect(tm.remove('a')).toBe(tm);
     expect(tm.renameTexture('a', 'c')).toBe(false);
   });
+
+  it('[Audit Q1-A5 P1] uncached Texture.destroy() and tm.remove(foreignTex) MUST NOT evict or leak an unrelated live cached texture sharing the same key', () => {
+    const { SlimTextureManager, RealCanvasPool, FakeHTMLCanvasElement } = loadSlimTextureStack();
+    const { game, liveGpuTextures } = makeGameFixture({
+      defaultImage: null,
+      missingImage: null,
+      whiteImage: null,
+    });
+    const tm = new SlimTextureManager(game);
+    tm.silentWarnings = true;
+
+    const live = tm.createCanvas('shared-key', 32, 32) as {
+      key: string;
+      destroy: () => void;
+    };
+    expect(live).toBeTruthy();
+    expect([tm.exists('shared-key'), RealCanvasPool.total(), liveGpuTextures.size]).toEqual([
+      true,
+      1,
+      1,
+    ]);
+
+    const extCanvas = new FakeHTMLCanvasElement();
+    extCanvas.width = 16;
+    extCanvas.height = 16;
+    const uncached = tm.addCanvas('shared-key', extCanvas, true) as {
+      key: string;
+      destroy: () => void;
+    };
+    expect(uncached).toBeTruthy();
+    expect(uncached).not.toBe(live);
+    expect(liveGpuTextures.size).toBe(2);
+
+    let removeEvents = 0;
+    tm.on('removetexture', () => {
+      removeEvents += 1;
+    });
+
+    // 1. tm.remove(uncached) MUST NOT evict or destroy `live` or emit REMOVE for 'shared-key'
+    expect(tm.remove(uncached)).toBe(tm);
+    expect(removeEvents).toBe(0);
+    expect(tm.exists('shared-key')).toBe(true);
+    expect(tm.get('shared-key')).toBe(live);
+    expect(liveGpuTextures.size).toBe(2);
+
+    // 2. uncached.destroy() MUST destroy ONLY `uncached` without calling removeKey on `live`
+    uncached.destroy();
+    expect(tm.exists('shared-key')).toBe(true);
+    expect(tm.get('shared-key')).toBe(live);
+    expect(liveGpuTextures.size).toBe(1);
+    expect(RealCanvasPool.total()).toBe(1);
+
+    // 3. Subsequent tm.destroy() still finds and cleanly frees `live` (0 GPU & CanvasPool leaks!)
+    tm.destroy();
+    expect([tm._destroyed, RealCanvasPool.total(), liveGpuTextures.size]).toEqual([true, 0, 0]);
+  });
 });

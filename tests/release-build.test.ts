@@ -16297,6 +16297,22 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       }
     }
 
+    // [Audit Q1-A3 P1] resolveOutDirSafe MUST validate projectRoot (reject empty/whitespace/control/device/drive-relative)
+    // and MUST NOT probe the host filesystem when validating a foreign target platform (platform !== process.platform)
+    expect(() => resolveOutDirSafe('', 'dist')).toThrow(/non-empty/i);
+    expect(() => resolveOutDirSafe('   ', 'dist')).toThrow(/non-empty/i);
+    expect(() => resolveOutDirSafe('C:\\repo\0evil', 'dist', 'win32')).toThrow(/control characters/i);
+    expect(() => resolveOutDirSafe('\\\\?\\C:\\repo', 'dist', 'win32')).toThrow(/device|verbatim/i);
+    expect(() => resolveOutDirSafe('C:repo', 'dist', 'win32')).toThrow(/drive-relative/i);
+    if (process.platform === 'win32') {
+      // A POSIX path whose drive-stripped suffix happens to match a real file on the current Windows drive
+      // (e.g., /<repo>/package.json) must be validated purely with POSIX lexical semantics when platform='linux'
+      const posixLikeRepo = `/${PROJECT_ROOT.replace(/^[A-Za-z]:[\\/]+/, '').replace(/\\/g, '/')}`;
+      expect(resolveOutDirSafe(posixLikeRepo, 'package.json/dist-sub', 'linux')).toBe(
+        `${posixLikeRepo}/package.json/dist-sub`,
+      );
+    }
+
     withTempDir('ashtide-rel-out-guard-', (dir) => {
       const existingOut = join(dir, 'existing-dist');
       mkdirSync(existingOut, { recursive: true });
