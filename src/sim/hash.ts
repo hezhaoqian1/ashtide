@@ -646,6 +646,41 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.fieldRepairHoldDelaySec);
   h = hashFloat64(h, cm.fieldRepairPerSec);
   h = hashInt32(h, cm.fieldRepairHoldTicks);
+  if (
+    cm.fieldRepairPostHoldEmpowerSec !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldEmpowerSec) &&
+    cm.fieldRepairPostHoldEmpowerSec > 0
+  ) {
+    h = hashInt32(h, 0x46525031);
+    h = hashFloat64(h, cm.fieldRepairPostHoldEmpowerSec);
+  }
+  if (
+    cm.fieldRepairPostHoldDamageMult !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldDamageMult) &&
+    cm.fieldRepairPostHoldDamageMult > 1
+  ) {
+    h = hashInt32(h, 0x46525032);
+    h = hashFloat64(h, cm.fieldRepairPostHoldDamageMult);
+  }
+  if (
+    cm.fieldRepairPostHoldArmorShredBonus !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldArmorShredBonus) &&
+    cm.fieldRepairPostHoldArmorShredBonus > 0
+  ) {
+    h = hashInt32(h, 0x46525033);
+    h = hashFloat64(h, cm.fieldRepairPostHoldArmorShredBonus);
+  }
+  if (cm.fieldRepairRepairedDuringCurrentHold === true) {
+    h = hashInt32(h, 0x46525034);
+  }
+  if (
+    cm.fieldRepairPostHoldEmpowerTicksLeft !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldEmpowerTicksLeft) &&
+    cm.fieldRepairPostHoldEmpowerTicksLeft > 0
+  ) {
+    h = hashInt32(h, 0x46525035);
+    h = hashInt32(h, cm.fieldRepairPostHoldEmpowerTicksLeft);
+  }
   h = hashFloat64(h, cm.enemyHpMultiplier);
   h = hashFloat64(h, cm.incomingDamageMultiplier);
   h = hashBool(h, cm.hasAlternatingPolarity);

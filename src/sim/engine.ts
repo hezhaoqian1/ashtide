@@ -2421,6 +2421,9 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
   turret.overheatCycleInitialLockSec = baseCoolSec + extraLockTicks / TICK_RATE;
   turret.overheatCycleLockCutUsedSec = 0;
   cm.fieldRepairHoldTicks = 0;
+  if (cm.fieldRepairRepairedDuringCurrentHold !== undefined) {
+    cm.fieldRepairRepairedDuringCurrentHold = undefined;
+  }
   cm.ventBarrierArmed = false;
   if (
     cm.hasManualVentBarrier ||
@@ -7650,6 +7653,69 @@ function fireTurretVolley(
     );
   }
 
+  let fieldRepairPostHoldDamageMult = 1;
+  if (cm.fieldRepairRepairedDuringCurrentHold === true) {
+    cm.fieldRepairRepairedDuringCurrentHold = undefined;
+    const rawEmpowerSec =
+      cm.fieldRepairPostHoldEmpowerSec !== undefined &&
+      Number.isFinite(cm.fieldRepairPostHoldEmpowerSec)
+        ? clamp(cm.fieldRepairPostHoldEmpowerSec, 0, 2.0)
+        : 0;
+    const rawEmpowerDmgMult =
+      cm.fieldRepairPostHoldDamageMult !== undefined &&
+      Number.isFinite(cm.fieldRepairPostHoldDamageMult)
+        ? clamp(cm.fieldRepairPostHoldDamageMult, 1, 1.35)
+        : 1;
+    const rawEmpowerShred =
+      cm.fieldRepairPostHoldArmorShredBonus !== undefined &&
+      Number.isFinite(cm.fieldRepairPostHoldArmorShredBonus)
+        ? clamp(cm.fieldRepairPostHoldArmorShredBonus, 0, 0.25)
+        : 0;
+    if (rawEmpowerSec > 0 && (rawEmpowerDmgMult > 1 || rawEmpowerShred > 0)) {
+      const grantTicks = clamp(Math.round(rawEmpowerSec * TICK_RATE), 1, 120);
+      const curEmpowerTicks =
+        cm.fieldRepairPostHoldEmpowerTicksLeft !== undefined &&
+        Number.isFinite(cm.fieldRepairPostHoldEmpowerTicksLeft)
+          ? Math.max(0, Math.trunc(cm.fieldRepairPostHoldEmpowerTicksLeft))
+          : 0;
+      cm.fieldRepairPostHoldEmpowerTicksLeft = Math.min(
+        120,
+        Math.max(curEmpowerTicks, grantTicks),
+      );
+    }
+  }
+  if (cm.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
+    const rawEmpowerTicks = cm.fieldRepairPostHoldEmpowerTicksLeft;
+    if (!Number.isFinite(rawEmpowerTicks) || rawEmpowerTicks <= 0) {
+      cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+    } else {
+      const clampedEmpowerTicks = Math.min(120, Math.trunc(rawEmpowerTicks));
+      if (clampedEmpowerTicks <= 0) {
+        cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+      } else {
+        if (clampedEmpowerTicks !== rawEmpowerTicks) {
+          cm.fieldRepairPostHoldEmpowerTicksLeft = clampedEmpowerTicks;
+        }
+        const safeEmpowerDmgMult =
+          cm.fieldRepairPostHoldDamageMult !== undefined &&
+          Number.isFinite(cm.fieldRepairPostHoldDamageMult)
+            ? clamp(cm.fieldRepairPostHoldDamageMult, 1, 1.35)
+            : 1;
+        const safeEmpowerShred =
+          cm.fieldRepairPostHoldArmorShredBonus !== undefined &&
+          Number.isFinite(cm.fieldRepairPostHoldArmorShredBonus)
+            ? clamp(cm.fieldRepairPostHoldArmorShredBonus, 0, 0.25)
+            : 0;
+        if (safeEmpowerDmgMult > 1) {
+          fieldRepairPostHoldDamageMult = safeEmpowerDmgMult;
+        }
+        if (safeEmpowerShred > 0) {
+          projArmorShredBonus = clamp(projArmorShredBonus + safeEmpowerShred, 0, 1);
+        }
+      }
+    }
+  }
+
   const baseSpreadRad = sanitizeFinite(
     spec.spreadRad,
     DEFAULT_TURRET_SPEC.spreadRad,
@@ -7781,6 +7847,7 @@ function fireTurretVolley(
       rawBaseDamage *
       activeDamageMult *
       coldBoreDamageMult *
+      fieldRepairPostHoldDamageMult *
       redlineDamageMult *
       lawHotDamageMult *
       polarityDamageMult *
@@ -7850,6 +7917,7 @@ function fireTurretVolley(
             tuningDamageMult *
             activeDamageMult *
             coldBoreDamageMult *
+            fieldRepairPostHoldDamageMult *
             redlineDamageMult *
             lawHotDamageMult *
             expansionShotModsScratch.burnDpsMult
@@ -8514,18 +8582,45 @@ function stepTurret(
             ? Math.min(deltaHp, Math.max(0, Math.round((maxPerTide - usedInTide) * 100) / 100))
             : deltaHp;
         if (allowedHeal > 0) {
+          let healedAmount = 0;
           if (slagPlateActive) {
             const consumedRaw = convertHullHealToBarrierExpansion(state, allowedHeal);
-            if (maxPerTide > 0 && consumedRaw > 0) {
-              cm.fieldRepairUsedInTide = Math.round((usedInTide + consumedRaw) * 100) / 100;
+            if (consumedRaw > 0) {
+              healedAmount = consumedRaw;
+              if (maxPerTide > 0) {
+                cm.fieldRepairUsedInTide = Math.round((usedInTide + consumedRaw) * 100) / 100;
+              }
             }
           } else {
             const hpBefore = normalizeHp(state.hp, safeMaxHp);
             const nextHp = normalizeHp(hpBefore + allowedHeal, safeMaxHp);
             const realizedHeal = Math.max(0, Math.round((nextHp - hpBefore) * 100) / 100);
             state.hp = nextHp;
-            if (maxPerTide > 0 && realizedHeal > 0) {
-              cm.fieldRepairUsedInTide = Math.round((usedInTide + realizedHeal) * 100) / 100;
+            if (realizedHeal > 0) {
+              healedAmount = realizedHeal;
+              if (maxPerTide > 0) {
+                cm.fieldRepairUsedInTide = Math.round((usedInTide + realizedHeal) * 100) / 100;
+              }
+            }
+          }
+          if (healedAmount > 0) {
+            const empowerSec =
+              cm.fieldRepairPostHoldEmpowerSec !== undefined &&
+              Number.isFinite(cm.fieldRepairPostHoldEmpowerSec)
+                ? clamp(cm.fieldRepairPostHoldEmpowerSec, 0, 2.0)
+                : 0;
+            const empowerDmgMult =
+              cm.fieldRepairPostHoldDamageMult !== undefined &&
+              Number.isFinite(cm.fieldRepairPostHoldDamageMult)
+                ? clamp(cm.fieldRepairPostHoldDamageMult, 1, 1.35)
+                : 1;
+            const empowerShred =
+              cm.fieldRepairPostHoldArmorShredBonus !== undefined &&
+              Number.isFinite(cm.fieldRepairPostHoldArmorShredBonus)
+                ? clamp(cm.fieldRepairPostHoldArmorShredBonus, 0, 0.25)
+                : 0;
+            if (empowerSec > 0 && (empowerDmgMult > 1 || empowerShred > 0)) {
+              cm.fieldRepairRepairedDuringCurrentHold = true;
             }
           }
         }
@@ -22434,6 +22529,12 @@ export function stepSim(
     state.turret.recoil = 0;
     syncTurretThrottleDerived(state.turret, state);
     state.cardMods.fieldRepairHoldTicks = 0;
+    if (state.cardMods.fieldRepairRepairedDuringCurrentHold !== undefined) {
+      state.cardMods.fieldRepairRepairedDuringCurrentHold = undefined;
+    }
+    if (state.cardMods.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
+      state.cardMods.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+    }
     const sanitizedKillRefundCap = sanitizeFinite(
       state.cardMods.killHeatRefundMaxPerSec,
       0,
@@ -22565,6 +22666,16 @@ export function stepSim(
       const curSalvoCd = Math.trunc(sanitizeFinite(cm.counterSalvoCooldownTicks, 0, 0, 1_000_000));
       if (curSalvoCd > 0) {
         cm.counterSalvoCooldownTicks = curSalvoCd - 1;
+      }
+      if (cm.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
+        const rawEmpowerTicks = cm.fieldRepairPostHoldEmpowerTicksLeft;
+        if (!Number.isFinite(rawEmpowerTicks) || rawEmpowerTicks <= 1) {
+          cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+        } else {
+          const curEmpowerTicks = Math.min(120, Math.trunc(rawEmpowerTicks));
+          cm.fieldRepairPostHoldEmpowerTicksLeft =
+            curEmpowerTicks > 1 ? curEmpowerTicks - 1 : undefined;
+        }
       }
     }
 
@@ -22705,6 +22816,12 @@ export function stepSim(
     if (state.phase !== 'combat' || state.tide !== prevTide) {
       state.burnZones.length = 0;
       onLeaveCombatExpansion(state);
+      if (state.cardMods.fieldRepairRepairedDuringCurrentHold !== undefined) {
+        state.cardMods.fieldRepairRepairedDuringCurrentHold = undefined;
+      }
+      if (state.cardMods.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
+        state.cardMods.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+      }
     }
 
     state.lastEvents = events;

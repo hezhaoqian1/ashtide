@@ -1519,6 +1519,21 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     mutateAndCompare((s) => {
       s.cardMods.longRangeFarPierceBonus = 1;
     });
+    mutateAndCompare((s) => {
+      s.cardMods.fieldRepairPostHoldEmpowerSec = 1.5;
+    });
+    mutateAndCompare((s) => {
+      s.cardMods.fieldRepairPostHoldDamageMult = 1.28;
+    });
+    mutateAndCompare((s) => {
+      s.cardMods.fieldRepairPostHoldArmorShredBonus = 0.15;
+    });
+    mutateAndCompare((s) => {
+      s.cardMods.fieldRepairRepairedDuringCurrentHold = true;
+    });
+    mutateAndCompare((s) => {
+      s.cardMods.fieldRepairPostHoldEmpowerTicksLeft = 90;
+    });
   });
 
   it('orchestrates 5-lane highway formations across tides 1..5+, boss wardens, and non-finite sanitization across all 10 cards', () => {

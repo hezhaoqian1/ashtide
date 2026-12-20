@@ -565,6 +565,16 @@ export interface CardModifiers {
   fieldRepairHoldTicks: number;
   fieldRepairMaxPerTide: number;
   fieldRepairUsedInTide: number;
+  /** Optional post-hold empower duration (sec, clamped to [0, 2.0], unset/<=0 means disabled) for #14 hold_fire_field_repair. */
+  fieldRepairPostHoldEmpowerSec?: number;
+  /** Optional post-hold empower direct damage multiplier (clamped to [1.0, 1.35], unset/<=1 means disabled) for #14 hold_fire_field_repair. */
+  fieldRepairPostHoldDamageMult?: number;
+  /** Optional post-hold empower additive armor shred bonus (clamped to [0, 0.25], unset/<=0 means disabled) for #14 hold_fire_field_repair. */
+  fieldRepairPostHoldArmorShredBonus?: number;
+  /** Transient per-hold flag set true ONLY when #14 hold_fire_field_repair actually restores >0 HP (or barrier via #51) during the current hold pause while empower is enabled (conditionally hashed when true). */
+  fieldRepairRepairedDuringCurrentHold?: boolean;
+  /** Remaining combat ticks of active #14 post-hold empower burst (in [1, 120] while active, cleared to undefined on expiry/tide reset; conditionally hashed when > 0). */
+  fieldRepairPostHoldEmpowerTicksLeft?: number;
   enemyHpMultiplier: number;
   incomingDamageMultiplier: number;
   hasAlternatingPolarity: boolean;
