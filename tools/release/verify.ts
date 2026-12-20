@@ -32,6 +32,10 @@ import {
   type BuildInfoDocument,
 } from './package.ts';
 import {
+  assertSafeBaseDir,
+  validateChromePath,
+} from './path-safety.ts';
+import {
   sidecarSuffixForEncoding,
   verifyPrecompressedSidecarPayload,
   type PrecompressEncoding,
@@ -993,13 +997,7 @@ function isRegularFilePath(filePath: string): boolean {
 
 export function resolveChromeExecutable(explicitPath?: string): string {
   if (explicitPath !== undefined) {
-    if (typeof explicitPath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(explicitPath)) {
-      throw new Error('Invalid chromePath: path must not contain ASCII control characters');
-    }
-    const trimmedExplicit = explicitPath.trim();
-    if (trimmedExplicit.length === 0) {
-      throw new Error('Invalid chromePath: expected a non-empty Chrome executable path');
-    }
+    const trimmedExplicit = validateChromePath(explicitPath);
     const resolved = resolve(trimmedExplicit);
     if (!isRegularFilePath(resolved)) {
       throw new Error(`Explicit Chrome executable not found or not a file: ${resolved}`);
@@ -1014,7 +1012,8 @@ export function resolveChromeExecutable(explicitPath?: string): string {
     }
     const trimmedEnv = envPath.trim();
     if (trimmedEnv.length > 0) {
-      const resolvedEnv = resolve(trimmedEnv);
+      const safeEnv = validateChromePath(trimmedEnv, 'CHROME_PATH');
+      const resolvedEnv = resolve(safeEnv);
       if (!isRegularFilePath(resolvedEnv)) {
         throw new Error(`CHROME_PATH does not exist or is not a file: ${resolvedEnv}`);
       }
@@ -2429,29 +2428,11 @@ export async function verifyReleaseArtifact(
   ) {
     throw new Error('Invalid zipPath: expected a non-empty ZIP archive path without control characters');
   }
-  if (options.chromePath !== undefined) {
-    if (
-      typeof options.chromePath !== 'string' ||
-      ASCII_CONTROL_CHAR_REGEX.test(options.chromePath)
-    ) {
-      throw new Error('Invalid chromePath: path must not contain ASCII control characters');
-    }
-    if (options.chromePath.trim().length === 0) {
-      throw new Error('Invalid chromePath: expected a non-empty Chrome executable path');
-    }
-  }
+  const validatedChromePath =
+    options.chromePath !== undefined ? validateChromePath(options.chromePath) : undefined;
 
-  let resolvedBaseDir = resolve(process.cwd());
-  if (options.baseDir !== undefined) {
-    if (typeof options.baseDir !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(options.baseDir)) {
-      throw new Error('Invalid baseDir: path must not contain ASCII control characters');
-    }
-    const trimmedBaseDir = options.baseDir.trim();
-    if (trimmedBaseDir.length === 0) {
-      throw new Error('Invalid baseDir: expected non-empty path');
-    }
-    resolvedBaseDir = resolve(trimmedBaseDir);
-  }
+  const resolvedBaseDir =
+    options.baseDir !== undefined ? assertSafeBaseDir(options.baseDir) : resolve(process.cwd());
 
   const subpath = normalizeVerifySubpath(options.subpath ?? DEFAULT_VERIFY_SUBPATH);
   const port = options.port ?? DEFAULT_VERIFY_PORT;
@@ -2632,7 +2613,7 @@ export async function verifyReleaseArtifact(
       if (!skipBrowser) {
         let chromeExecutable: string | null = null;
         try {
-          chromeExecutable = resolveChromeExecutable(options.chromePath);
+          chromeExecutable = resolveChromeExecutable(validatedChromePath);
         } catch (err) {
           errors.push(`Browser setup failed: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -2923,7 +2904,7 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
         subpath = normalizeVerifySubpath(consumeValue());
         break;
       case '--chrome-path':
-        chromePath = consumeValue();
+        chromePath = validateChromePath(consumeValue());
         break;
       case '--max-mobile-webgl-programs': {
         const val = consumeValue();
@@ -2991,7 +2972,17 @@ export async function runVerifyCli(
     return 0;
   }
 
-  const resolvedRoot = resolve(projectRoot);
+  let resolvedRoot: string;
+  try {
+    resolvedRoot = assertSafeBaseDir(projectRoot);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (args.json) {
+      console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
+      return 1;
+    }
+    throw err;
+  }
   let resolvedZipPath = args.zipPath;
   if (resolvedZipPath === undefined && args.dirPath === undefined) {
     let discovered: string | null;

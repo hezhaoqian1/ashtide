@@ -27,53 +27,56 @@ var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var _tempPoint = { x: 0, y: 0 };
 
+function resetState (s)
+{
+    s.button = s.buttons = s.angle = s.distance = s.worldX = s.worldY =
+        s.moveTime = s.downX = s.downY = s.downTime = s.upX = s.upY = s.upTime =
+        s.movementX = s.movementY = s.identifier = s.deltaX = s.deltaY = s.deltaZ = 0;
+    s.primaryDown = s.isDown = s.wasTouch = s.wasCanceled = false;
+    s.pointerId = null;
+    s.active = (s.id === 0);
+}
+
+function endTouch (s, touch, event, canceled)
+{
+    s.buttons = 0;
+    s.event = event;
+    s.upElement = touch.target;
+
+    s.manager.transformPointer(s, touch.pageX, touch.pageY, false);
+
+    s.primaryDown = s.isDown = s.active = false;
+    s.upX = s.x;
+    s.upY = s.y;
+    s.upTime = event.timeStamp;
+    s.wasTouch = true;
+    s.wasCanceled = canceled;
+}
+
 var Pointer = new Class({
 
     initialize:
 
     function Pointer (manager, id)
     {
-        this.manager = manager;
-        this.id = id;
-        this.event = undefined;
-        this.downElement = undefined;
-        this.upElement = undefined;
-        this.camera = null;
-        this.button = 0;
-        this.buttons = 0;
-        this.position = new Vector2();
-        this.prevPosition = new Vector2();
-        this.midPoint = new Vector2(-1, -1);
-        this.velocity = new Vector2();
-        this.angle = 0;
-        this.distance = 0;
-        this.smoothFactor = 0;
-        this.motionFactor = 0.2;
-        this.worldX = 0;
-        this.worldY = 0;
-        this.moveTime = 0;
-        this.downX = 0;
-        this.downY = 0;
-        this.downTime = 0;
-        this.upX = 0;
-        this.upY = 0;
-        this.upTime = 0;
-        this.primaryDown = false;
-        this.isDown = false;
-        this.wasTouch = false;
-        this.wasCanceled = false;
-        this.movementX = 0;
-        this.movementY = 0;
-        this.identifier = 0;
-        this.pointerId = null;
-        this.active = (id === 0);
-        this.locked = false;
-        this.deltaX = 0;
-        this.deltaY = 0;
-        this.deltaZ = 0;
+        var s = this;
+
+        s.manager = manager;
+        s.id = id;
+        s.event = s.downElement = s.upElement = undefined;
+        s.camera = null;
+        s.position = new Vector2();
+        s.prevPosition = new Vector2();
+        s.midPoint = new Vector2(-1, -1);
+        s.velocity = new Vector2();
+        s.smoothFactor = 0;
+        s.motionFactor = 0.2;
+        s.locked = false;
+
+        resetState(s);
     },
 
-    updateWorldPoint: function (camera)
+    updateWorldPoint (camera)
     {
         var temp = camera.getWorldPoint(this.x, this.y, _tempPoint);
 
@@ -83,268 +86,209 @@ var Pointer = new Class({
         return this;
     },
 
-    positionToCamera: function (camera, output)
+    positionToCamera (camera, output)
     {
         return camera.getWorldPoint(this.x, this.y, output);
     },
 
-    updateMotion: function () {},
+    updateMotion () {},
 
-    up: function (event)
+    up (event)
     {
-        if ('buttons' in event)
-        {
-            this.buttons = event.buttons;
-        }
+        var s = this;
 
-        this.event = event;
-        this.button = event.button;
-        this.upElement = event.target;
+        if ('buttons' in event) { s.buttons = event.buttons; }
 
-        this.manager.transformPointer(this, event.pageX, event.pageY, false);
+        s.event = event;
+        s.button = event.button;
+        s.upElement = event.target;
+
+        s.manager.transformPointer(s, event.pageX, event.pageY, false);
 
         if (event.button === 0)
         {
-            this.primaryDown = false;
-            this.upX = this.x;
-            this.upY = this.y;
+            s.primaryDown = false;
+            s.upX = s.x;
+            s.upY = s.y;
         }
 
-        if (this.buttons === 0)
+        if (s.buttons === 0)
         {
-            this.isDown = false;
-            this.upTime = event.timeStamp;
-            this.wasTouch = false;
+            s.isDown = s.wasTouch = false;
+            s.upTime = event.timeStamp;
         }
     },
 
-    down: function (event)
+    down (event)
     {
-        if ('buttons' in event)
-        {
-            this.buttons = event.buttons;
-        }
+        var s = this;
 
-        this.event = event;
-        this.button = event.button;
-        this.downElement = event.target;
+        if ('buttons' in event) { s.buttons = event.buttons; }
 
-        this.manager.transformPointer(this, event.pageX, event.pageY, false);
+        s.event = event;
+        s.button = event.button;
+        s.downElement = event.target;
+
+        s.manager.transformPointer(s, event.pageX, event.pageY, false);
 
         if (event.button === 0)
         {
-            this.primaryDown = true;
-            this.downX = this.x;
-            this.downY = this.y;
+            s.primaryDown = true;
+            s.downX = s.x;
+            s.downY = s.y;
         }
 
         if (OS.macOS && event.ctrlKey)
         {
-            this.buttons = 2;
-            this.primaryDown = false;
+            s.buttons = 2;
+            s.primaryDown = false;
         }
 
-        if (!this.isDown)
+        if (!s.isDown)
         {
-            this.isDown = true;
-            this.downTime = event.timeStamp;
+            s.isDown = true;
+            s.downTime = event.timeStamp;
         }
 
-        this.wasTouch = false;
+        s.wasTouch = false;
     },
 
-    move: function (event)
+    move (event)
     {
-        if ('buttons' in event)
+        var s = this;
+
+        if ('buttons' in event) { s.buttons = event.buttons; }
+
+        s.event = event;
+
+        s.manager.transformPointer(s, event.pageX, event.pageY, true);
+
+        if (s.locked)
         {
-            this.buttons = event.buttons;
+            s.movementX = event.movementX || event.mozMovementX || event.webkitMovementX || 0;
+            s.movementY = event.movementY || event.mozMovementY || event.webkitMovementY || 0;
         }
 
-        this.event = event;
-
-        this.manager.transformPointer(this, event.pageX, event.pageY, true);
-
-        if (this.locked)
-        {
-            this.movementX = event.movementX || event.mozMovementX || event.webkitMovementX || 0;
-            this.movementY = event.movementY || event.mozMovementY || event.webkitMovementY || 0;
-        }
-
-        this.moveTime = event.timeStamp;
-        this.wasTouch = false;
+        s.moveTime = event.timeStamp;
+        s.wasTouch = false;
     },
 
-    wheel: function (event)
+    wheel (event)
     {
-        if ('buttons' in event)
-        {
-            this.buttons = event.buttons;
-        }
+        var s = this;
 
-        this.event = event;
+        if ('buttons' in event) { s.buttons = event.buttons; }
 
-        this.manager.transformPointer(this, event.pageX, event.pageY, false);
+        s.event = event;
 
-        this.deltaX = event.deltaX;
-        this.deltaY = event.deltaY;
-        this.deltaZ = event.deltaZ;
-        this.wasTouch = false;
+        s.manager.transformPointer(s, event.pageX, event.pageY, false);
+
+        s.deltaX = event.deltaX;
+        s.deltaY = event.deltaY;
+        s.deltaZ = event.deltaZ;
+        s.wasTouch = false;
     },
 
-    touchstart: function (touch, event)
+    touchstart (touch, event)
     {
-        if (touch['pointerId'])
+        var s = this;
+
+        if (touch.pointerId)
         {
-            this.pointerId = touch.pointerId;
+            s.pointerId = touch.pointerId;
         }
 
-        this.identifier = touch.identifier;
-        this.target = touch.target;
-        this.active = true;
-        this.buttons = 1;
-        this.event = event;
-        this.downElement = touch.target;
+        s.identifier = touch.identifier;
+        s.target = s.downElement = touch.target;
+        s.active = s.primaryDown = s.isDown = s.wasTouch = true;
+        s.wasCanceled = false;
+        s.buttons = 1;
+        s.event = event;
 
-        this.manager.transformPointer(this, touch.pageX, touch.pageY, false);
+        s.manager.transformPointer(s, touch.pageX, touch.pageY, false);
 
-        this.primaryDown = true;
-        this.downX = this.x;
-        this.downY = this.y;
-        this.downTime = event.timeStamp;
-        this.isDown = true;
-        this.wasTouch = true;
-        this.wasCanceled = false;
+        s.downX = s.x;
+        s.downY = s.y;
+        s.downTime = event.timeStamp;
     },
 
-    touchmove: function (touch, event)
+    touchmove (touch, event)
     {
         this.event = event;
-
         this.manager.transformPointer(this, touch.pageX, touch.pageY, true);
-
         this.moveTime = event.timeStamp;
         this.wasTouch = true;
     },
 
-    touchend: function (touch, event)
+    touchend (touch, event)
     {
-        this.buttons = 0;
-        this.event = event;
-        this.upElement = touch.target;
-
-        this.manager.transformPointer(this, touch.pageX, touch.pageY, false);
-
-        this.primaryDown = false;
-        this.upX = this.x;
-        this.upY = this.y;
-        this.upTime = event.timeStamp;
-        this.isDown = false;
-        this.wasTouch = true;
-        this.wasCanceled = false;
-        this.active = false;
+        endTouch(this, touch, event, false);
     },
 
-    touchcancel: function (touch, event)
+    touchcancel (touch, event)
     {
-        this.buttons = 0;
-        this.event = event;
-        this.upElement = touch.target;
-
-        this.manager.transformPointer(this, touch.pageX, touch.pageY, false);
-
-        this.primaryDown = false;
-        this.upX = this.x;
-        this.upY = this.y;
-        this.upTime = event.timeStamp;
-        this.isDown = false;
-        this.wasTouch = true;
-        this.wasCanceled = true;
-        this.active = false;
+        endTouch(this, touch, event, true);
     },
 
-    noButtonDown: function () { return (this.buttons === 0); },
-    leftButtonDown: function () { return (this.buttons & 1) ? true : false; },
-    rightButtonDown: function () { return (this.buttons & 2) ? true : false; },
-    middleButtonDown: function () { return (this.buttons & 4) ? true : false; },
-    backButtonDown: function () { return (this.buttons & 8) ? true : false; },
-    forwardButtonDown: function () { return (this.buttons & 16) ? true : false; },
-
-    leftButtonReleased: function () { return this.buttons === 0 ? (this.button === 0 && !this.isDown) : this.button === 0; },
-    rightButtonReleased: function () { return this.buttons === 0 ? (this.button === 2 && !this.isDown) : this.button === 2; },
-    middleButtonReleased: function () { return this.buttons === 0 ? (this.button === 1 && !this.isDown) : this.button === 1; },
-    backButtonReleased: function () { return this.buttons === 0 ? (this.button === 3 && !this.isDown) : this.button === 3; },
-    forwardButtonReleased: function () { return this.buttons === 0 ? (this.button === 4 && !this.isDown) : this.button === 4; },
-
-    reset: function ()
+    noButtonDown ()
     {
-        this.event = null;
-        this.downElement = null;
-        this.upElement = null;
-        this.target = null;
-
-        this.button = 0;
-        this.buttons = 0;
-
-        if (this.position) { this.position.set(0, 0); }
-        if (this.prevPosition) { this.prevPosition.set(0, 0); }
-        if (this.midPoint) { this.midPoint.set(-1, -1); }
-        if (this.velocity) { this.velocity.set(0, 0); }
-
-        this.angle = 0;
-        this.distance = 0;
-        this.worldX = 0;
-        this.worldY = 0;
-        this.downX = 0;
-        this.downY = 0;
-        this.upX = 0;
-        this.upY = 0;
-        this.moveTime = 0;
-        this.upTime = 0;
-        this.downTime = 0;
-        this.primaryDown = false;
-        this.isDown = false;
-        this.wasTouch = false;
-        this.wasCanceled = false;
-        this.movementX = 0;
-        this.movementY = 0;
-        this.identifier = 0;
-        this.pointerId = null;
-        this.deltaX = 0;
-        this.deltaY = 0;
-        this.deltaZ = 0;
-
-        this.active = (this.id === 0);
+        return this.buttons === 0;
     },
 
-    destroy: function ()
+    reset ()
     {
-        this.camera = null;
-        this.manager = null;
-        this.position = null;
-        this.prevPosition = null;
-        this.midPoint = null;
-        this.velocity = null;
-        this.event = null;
-        this.downElement = null;
-        this.upElement = null;
-        this.target = null;
+        var s = this;
+
+        s.event = s.downElement = s.upElement = s.target = null;
+
+        if (s.position) { s.position.set(0, 0); }
+        if (s.prevPosition) { s.prevPosition.set(0, 0); }
+        if (s.midPoint) { s.midPoint.set(-1, -1); }
+        if (s.velocity) { s.velocity.set(0, 0); }
+
+        resetState(s);
+    },
+
+    destroy ()
+    {
+        this.camera = this.manager = this.position = this.prevPosition = this.midPoint =
+            this.velocity = this.event = this.downElement = this.upElement = this.target = null;
     },
 
     x: {
-        get: function () { return this.position.x; },
-        set: function (value) { this.position.x = value; }
+        get () { return this.position.x; },
+        set (value) { this.position.x = value; }
     },
 
     y: {
-        get: function () { return this.position.y; },
-        set: function (value) { this.position.y = value; }
+        get () { return this.position.y; },
+        set (value) { this.position.y = value; }
     },
 
     time: {
-        get: function () { return (this.event) ? this.event.timeStamp : 0; }
+        get () { return this.event ? this.event.timeStamp : 0; }
     }
 
 });
+
+for (let [ name, mask, code ] of [
+    [ 'left', 1, 0 ],
+    [ 'right', 2, 2 ],
+    [ 'middle', 4, 1 ],
+    [ 'back', 8, 3 ],
+    [ 'forward', 16, 4 ]
+])
+{
+    Pointer.prototype[name + 'ButtonDown'] = function ()
+    {
+        return Boolean(this.buttons & mask);
+    };
+
+    Pointer.prototype[name + 'ButtonReleased'] = function ()
+    {
+        return this.button === code && (this.buttons !== 0 || !this.isDown);
+    };
+}
 
 slimUnsupported.attachPruned(
     Pointer.prototype,

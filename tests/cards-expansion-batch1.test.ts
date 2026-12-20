@@ -5285,9 +5285,10 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     // E1 is the true 1st hit (unbanked 0.72x * skewer first-hit 0.94x = 67.68), no rupture mark
     expect(hitE1.damage).toBeCloseTo(100 * 0.94 * 0.72, 1);
     expect(e1.ruptureMarkTicksLeft ?? 0).toBe(0);
-    // E2 is hit AFTER wall bounce with piercedCount === 0 (8e133531 F-07): cleanly restarts #28 ramp from hit #1 (0.94x * 1.01x = 94.94) with NO premature rupture mark!
-    expect(hitE2.damage).toBeCloseTo(100 * 0.94 * 1.01, 1);
-    expect(e2.ruptureMarkTicksLeft ?? 0).toBe(0);
+    // E2 is hit AFTER wall bounce with cumulative totalPiercedCount === 1 (Core Slice AJ R76-4):
+    // preserves #28/#29 synergy ramp (1.18x * 1.01x = 119.18) and applies +18% Rupture mark instead of re-applying 0.94x tax!
+    expect(hitE2.damage).toBeCloseTo(100 * 1.18 * 1.01, 1);
+    expect(e2.ruptureMarkTicksLeft ?? 0).toBeGreaterThan(0);
   });
 
   it('[P1-5] mid-cooldown upshift heatUpgradeDelta respects #22 redline (0.88x) solo and #21 x #22 clamped at EXPANSION_HEAT_MULT_FLOOR (0.65)', () => {

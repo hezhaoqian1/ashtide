@@ -55,106 +55,74 @@ var Graphics = new Class({
             slimUnsupported.unsupported('GameObjects.Graphics.setDefaultStyles');
         }
 
-        var x = (options && options.x !== undefined) ? options.x : 0;
-        var y = (options && options.y !== undefined) ? options.y : 0;
+        var s = this;
 
-        GameObject.call(this, scene, 'Graphics');
+        GameObject.call(s, scene, 'Graphics');
 
-        this.setPosition(x, y);
-        this.initPipeline();
-        this.initPostPipeline();
+        s.setPosition((options && options.x !== undefined) ? options.x : 0, (options && options.y !== undefined) ? options.y : 0);
+        s.initPipeline();
+        s.initPostPipeline();
 
-        this.displayOriginX = 0;
-        this.displayOriginY = 0;
+        s.displayOriginX = s.displayOriginY = 0;
+        s.commandBuffer = [];
+        s.defaultFillColor = s.defaultStrokeColor = -1;
+        s.defaultFillAlpha = s.defaultStrokeWidth = s.defaultStrokeAlpha = s._lineWidth = 1;
 
-        this.commandBuffer = [];
-
-        this.defaultFillColor = -1;
-        this.defaultFillAlpha = 1;
-
-        this.defaultStrokeWidth = 1;
-        this.defaultStrokeColor = -1;
-        this.defaultStrokeAlpha = 1;
-
-        this._lineWidth = 1;
-
-        this.lineStyle(1, 0, 0);
-        this.fillStyle(0, 0);
+        s.lineStyle(1, 0, 0);
+        s.fillStyle(0, 0);
     },
 
-    lineStyle: function (lineWidth, color, alpha)
+    lineStyle (lineWidth, color, alpha = 1)
     {
-        if (alpha === undefined) { alpha = 1; }
-
-        this.commandBuffer.push(
-            Commands.LINE_STYLE,
-            lineWidth, color, alpha
-        );
-
+        this.commandBuffer.push(Commands.LINE_STYLE, lineWidth, color, alpha);
         this._lineWidth = lineWidth;
 
         return this;
     },
 
-    fillStyle: function (color, alpha)
+    fillStyle (color, alpha = 1)
     {
-        if (alpha === undefined) { alpha = 1; }
-
-        this.commandBuffer.push(
-            Commands.FILL_STYLE,
-            color, alpha
-        );
+        this.commandBuffer.push(Commands.FILL_STYLE, color, alpha);
 
         return this;
     },
 
-    beginPath: function ()
+    beginPath ()
     {
-        this.commandBuffer.push(
-            Commands.BEGIN_PATH
-        );
+        this.commandBuffer.push(Commands.BEGIN_PATH);
 
         return this;
     },
 
-    closePath: function ()
+    closePath ()
     {
-        this.commandBuffer.push(
-            Commands.CLOSE_PATH
-        );
+        this.commandBuffer.push(Commands.CLOSE_PATH);
 
         return this;
     },
 
-    fillPath: function ()
+    fillPath ()
     {
-        this.commandBuffer.push(
-            Commands.FILL_PATH
-        );
+        this.commandBuffer.push(Commands.FILL_PATH);
 
         return this;
     },
 
-    strokePath: function ()
+    strokePath ()
     {
-        this.commandBuffer.push(
-            Commands.STROKE_PATH
-        );
+        this.commandBuffer.push(Commands.STROKE_PATH);
 
         return this;
     },
 
-    fillRect: function (x, y, width, height)
+    fillRect (x, y, width, height)
     {
-        this.commandBuffer.push(
-            Commands.FILL_RECT,
-            x, y, width, height
-        );
+        this.commandBuffer.push(Commands.FILL_RECT, x, y, width, height);
 
         return this;
     },
 
-    strokeRect: function (x, y, width, height)
+    strokeRect (x, y, width, height)
     {
         var lineWidthHalf = this._lineWidth / 2;
         var minx = x - lineWidthHalf;
@@ -183,37 +151,28 @@ var Graphics = new Class({
         return this;
     },
 
-    fillTriangle: function (x0, y0, x1, y1, x2, y2)
+    fillTriangle (x0, y0, x1, y1, x2, y2)
     {
-        this.commandBuffer.push(
-            Commands.FILL_TRIANGLE,
-            x0, y0, x1, y1, x2, y2
-        );
+        this.commandBuffer.push(Commands.FILL_TRIANGLE, x0, y0, x1, y1, x2, y2);
 
         return this;
     },
 
-    lineTo: function (x, y)
+    lineTo (x, y)
     {
-        this.commandBuffer.push(
-            Commands.LINE_TO,
-            x, y
-        );
+        this.commandBuffer.push(Commands.LINE_TO, x, y);
 
         return this;
     },
 
-    moveTo: function (x, y)
+    moveTo (x, y)
     {
-        this.commandBuffer.push(
-            Commands.MOVE_TO,
-            x, y
-        );
+        this.commandBuffer.push(Commands.MOVE_TO, x, y);
 
         return this;
     },
 
-    clear: function ()
+    clear ()
     {
         this.commandBuffer.length = 0;
 
@@ -230,7 +189,7 @@ var Graphics = new Class({
         return this;
     },
 
-    generateTexture: function (key, width, height)
+    generateTexture (key, width, height)
     {
         if (!this.scene || !this.scene.sys)
         {
@@ -256,39 +215,30 @@ var Graphics = new Class({
             cam.scrollX = this.x;
             cam.scrollY = this.y;
 
+            var src = null;
+
             if (typeof key === 'string')
             {
                 if (sys.textures.exists(key))
                 {
                     texture = sys.textures.get(key);
-
-                    var existingSrc = texture ? texture.getSourceImage() : null;
-
-                    if (existingSrc && typeof existingSrc.getContext === 'function')
-                    {
-                        ctx = existingSrc.getContext('2d', willRead);
-                    }
                 }
                 else
                 {
                     texture = sys.textures.createCanvas(key, width, height);
-
-                    if (texture)
-                    {
-                        createdKey = true;
-
-                        var newSrc = texture.getSourceImage();
-
-                        if (newSrc && typeof newSrc.getContext === 'function')
-                        {
-                            ctx = newSrc.getContext('2d', willRead);
-                        }
-                    }
+                    createdKey = Boolean(texture);
                 }
+
+                src = texture ? texture.getSourceImage() : null;
             }
-            else if (key && typeof key.getContext === 'function')
+            else
             {
-                ctx = key.getContext('2d', willRead);
+                src = key;
+            }
+
+            if (src && typeof src.getContext === 'function')
+            {
+                ctx = src.getContext('2d', willRead);
             }
 
             if (ctx)
@@ -320,18 +270,15 @@ var Graphics = new Class({
             {
                 cam.renderList.length = 0;
             }
-            cam._customViewport = false;
-            cam.isSceneCamera = false;
-            cam.scene = null;
-            cam.sceneManager = null;
-            cam.scaleManager = null;
-            cam.cameraManager = null;
+
+            cam._customViewport = cam.isSceneCamera = false;
+            cam.scene = cam.sceneManager = cam.scaleManager = cam.cameraManager = null;
         }
 
         return this;
     },
 
-    preDestroy: function ()
+    preDestroy ()
     {
         this.commandBuffer = [];
     }

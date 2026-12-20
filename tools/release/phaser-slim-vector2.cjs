@@ -20,9 +20,6 @@ var Vector2 = new Class({
 
     function Vector2 (x, y)
     {
-        this.x = 0;
-        this.y = 0;
-
         if (x && typeof x === 'object')
         {
             this.x = x.x || 0;
@@ -37,12 +34,12 @@ var Vector2 = new Class({
         }
     },
 
-    clone: function ()
+    clone ()
     {
         return new Vector2(this.x, this.y);
     },
 
-    copy: function (src)
+    copy (src)
     {
         this.x = src.x || 0;
         this.y = src.y || 0;
@@ -50,7 +47,7 @@ var Vector2 = new Class({
         return this;
     },
 
-    setFromObject: function (obj)
+    setFromObject (obj)
     {
         this.x = obj.x || 0;
         this.y = obj.y || 0;
@@ -58,30 +55,27 @@ var Vector2 = new Class({
         return this;
     },
 
-    set: function (x, y)
+    set (x, y = x)
     {
-        if (y === undefined) { y = x; }
-
         this.x = x;
         this.y = y;
 
         return this;
     },
 
-    setTo: function (x, y)
+    setTo (x, y)
     {
         return this.set(x, y);
     },
 
-    equals: function (v)
+    equals (v)
     {
         return (this.x === v.x && this.y === v.y);
     },
 
-    reset: function ()
+    reset ()
     {
-        this.x = 0;
-        this.y = 0;
+        this.x = this.y = 0;
 
         return this;
     }

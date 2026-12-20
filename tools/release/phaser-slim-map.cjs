@@ -14,7 +14,7 @@
 
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-var hasOwn = Object.prototype.hasOwnProperty;
+var hasOwn = Object.hasOwn;
 
 function SlimMap (elements)
 {
@@ -27,7 +27,7 @@ SlimMap.prototype = {
 
     constructor: SlimMap,
 
-    setAll: function (elements)
+    setAll (elements)
     {
         if (Array.isArray(elements))
         {
@@ -40,7 +40,7 @@ SlimMap.prototype = {
         return this;
     },
 
-    set: function (key, value)
+    set (key, value)
     {
         if (!this.has(key))
         {
@@ -52,7 +52,7 @@ SlimMap.prototype = {
         return this;
     },
 
-    get: function (key)
+    get (key)
     {
         if (this.has(key))
         {
@@ -60,12 +60,12 @@ SlimMap.prototype = {
         }
     },
 
-    has: function (key)
+    has (key)
     {
-        return hasOwn.call(this.entries, key);
+        return hasOwn(this.entries, key);
     },
 
-    delete: function (key)
+    delete (key)
     {
         if (this.has(key))
         {
@@ -76,16 +76,13 @@ SlimMap.prototype = {
         return this;
     },
 
-    clear: function ()
+    clear ()
     {
         var entries = this.entries;
 
-        for (var key in entries)
+        for (var key of Object.keys(entries))
         {
-            if (hasOwn.call(entries, key))
-            {
-                delete entries[key];
-            }
+            delete entries[key];
         }
 
         this.size = 0;
@@ -93,39 +90,28 @@ SlimMap.prototype = {
         return this;
     },
 
-    keys: function ()
+    keys ()
     {
         return Object.keys(this.entries);
     },
 
-    values: function ()
+    values ()
     {
-        var output = [];
-        var entries = this.entries;
-
-        for (var key in entries)
-        {
-            if (hasOwn.call(entries, key))
-            {
-                output.push(entries[key]);
-            }
-        }
-
-        return output;
+        return Object.values(this.entries);
     },
 
-    getArray: function ()
+    getArray ()
     {
         return this.values();
     },
 
-    each: function (callback)
+    each (callback)
     {
         var entries = this.entries;
 
         for (var key in entries)
         {
-            if (hasOwn.call(entries, key) && callback(key, entries[key]) === false)
+            if (hasOwn(entries, key) && callback(key, entries[key]) === false)
             {
                 break;
             }
@@ -134,13 +120,13 @@ SlimMap.prototype = {
         return this;
     },
 
-    contains: function (value)
+    contains (value)
     {
         var entries = this.entries;
 
         for (var key in entries)
         {
-            if (hasOwn.call(entries, key) && entries[key] === value)
+            if (hasOwn(entries, key) && entries[key] === value)
             {
                 return true;
             }
@@ -149,10 +135,8 @@ SlimMap.prototype = {
         return false;
     },
 
-    merge: function (map, override)
+    merge (map, override = false)
     {
-        if (override === undefined) { override = false; }
-
         if (!map || !map.entries)
         {
             return this;
@@ -162,7 +146,7 @@ SlimMap.prototype = {
 
         for (var key in source)
         {
-            if (hasOwn.call(source, key) && (override || !this.has(key)))
+            if (hasOwn(source, key) && (override || !this.has(key)))
             {
                 this.set(key, source[key]);
             }

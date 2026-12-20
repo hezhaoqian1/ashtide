@@ -27,91 +27,18 @@ var GetValue = require('phaser/src/utils/object/GetValue.js');
 var MeasureText = require('phaser/src/gameobjects/text/MeasureText.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-var PROP_KEYS = [
-    'fontFamily',
-    'fontSize',
-    'fontStyle',
-    'backgroundColor',
-    'color',
-    'stroke',
-    'strokeThickness',
-    'shadowOffsetX',
-    'shadowOffsetY',
-    'shadowColor',
-    'shadowBlur',
-    'shadowStroke',
-    'shadowFill',
-    'align',
-    'maxLines',
-    'fixedWidth',
-    'fixedHeight',
-    'resolution',
-    'rtl',
-    'testString',
-    'baselineX',
-    'baselineY',
-    'wordWrapWidth',
-    'wordWrapCallback',
-    'wordWrapCallbackScope',
-    'wordWrapUseAdvanced'
-];
+var PROP_KEYS = 'fontFamily fontSize fontStyle backgroundColor color stroke strokeThickness shadowOffsetX shadowOffsetY shadowColor shadowBlur shadowStroke shadowFill align maxLines fixedWidth fixedHeight resolution rtl testString baselineX baselineY wordWrapWidth wordWrapCallback wordWrapCallbackScope wordWrapUseAdvanced'.split(' ');
 
-var PROP_PATHS = [
-    'fontFamily',
-    'fontSize',
-    'fontStyle',
-    'backgroundColor',
-    'color',
-    'stroke',
-    'strokeThickness',
-    'shadow.offsetX',
-    'shadow.offsetY',
-    'shadow.color',
-    'shadow.blur',
-    'shadow.stroke',
-    'shadow.fill',
-    'align',
-    'maxLines',
-    'fixedWidth',
-    'fixedHeight',
-    'resolution',
-    'rtl',
-    'testString',
-    'baselineX',
-    'baselineY',
-    'wordWrap.width',
-    'wordWrap.callback',
-    'wordWrap.callbackScope',
-    'wordWrap.useAdvancedWrap'
-];
+var PROP_PATHS = PROP_KEYS.map(function (k)
+{
+    return k === 'wordWrapUseAdvanced'
+        ? 'wordWrap.useAdvancedWrap'
+        : k.replace(/^(shadow|wordWrap)([A-Z])/, function (_, p, c) { return p + '.' + c.toLowerCase(); });
+});
 
 var PROP_DEFAULTS = [
-    'Courier',
-    '16px',
-    '',
-    null,
-    '#fff',
-    '#fff',
-    0,
-    0,
-    0,
-    '#000',
-    0,
-    false,
-    false,
-    'left',
-    0,
-    0,
-    0,
-    0,
-    false,
-    '|M\u00c3\u2030qgy',
-    1.2,
-    1.4,
-    null,
-    null,
-    null,
-    false
+    'Courier', '16px', '', null, '#fff', '#fff', 0, 0, 0, '#000', 0, false, false,
+    'left', 0, 0, 0, 0, false, '|M\u00c3\u2030qgy', 1.2, 1.4, null, null, null, false
 ];
 
 var PROP_COUNT = PROP_KEYS.length;
@@ -142,9 +69,7 @@ function getStyleValue (source, key, defaultValue)
     if (
         typeof value === 'function' ||
         Array.isArray(value) ||
-        (typeof value === 'object' &&
-            (Object.prototype.hasOwnProperty.call(value, 'randInt') ||
-                Object.prototype.hasOwnProperty.call(value, 'randFloat')))
+        (typeof value === 'object' && (Object.hasOwn(value, 'randInt') || Object.hasOwn(value, 'randFloat')))
     )
     {
         slimUnsupported.unsupported('GameObjects.TextStyle.GetAdvancedValue(' + key + ')');
@@ -163,14 +88,11 @@ var TextStyle = new Class({
         this.setStyle(style, false, true);
     },
 
-    setStyle: function (style, updateText, setDefaults)
+    setStyle (style, updateText = true, setDefaults = false)
     {
-        if (updateText === undefined) { updateText = true; }
-        if (setDefaults === undefined) { setDefaults = false; }
-
         var font = GetValue(style, 'font', null);
 
-        if (font !== null && font !== undefined)
+        if (font != null)
         {
             this.setFont(font, false);
         }
@@ -205,7 +127,7 @@ var TextStyle = new Class({
                 }
                 else if (i === IDX_FONT_SIZE && style && typeof style.fontSize === 'number')
                 {
-                    nextValues[i] = style.fontSize.toString() + 'px';
+                    nextValues[i] = style.fontSize + 'px';
                 }
                 else
                 {
@@ -244,11 +166,7 @@ var TextStyle = new Class({
         {
             if (ownStaging)
             {
-                for (var k = 0; k < PROP_COUNT; k++)
-                {
-                    STAGING[k] = undefined;
-                }
-
+                STAGING.fill(undefined);
                 STAGING_IN_USE = false;
             }
         }
@@ -270,32 +188,24 @@ var TextStyle = new Class({
             this.metrics = MeasureText(this);
         }
 
-        if (updateText && this.parent)
-        {
-            return this.parent.updateText();
-        }
-
-        return this.parent;
+        return (updateText && this.parent) ? this.parent.updateText() : this.parent;
     },
 
-    syncFont: function (canvas, context)
+    syncFont (canvas, context)
     {
         context.font = this._font;
     },
 
-    syncStyle: function (canvas, context)
+    syncStyle (canvas, context)
     {
         context.textBaseline = 'alphabetic';
-
         context.fillStyle = this.color;
         context.strokeStyle = this.stroke;
-
         context.lineWidth = this.strokeThickness;
-        context.lineCap = 'round';
-        context.lineJoin = 'round';
+        context.lineCap = context.lineJoin = 'round';
     },
 
-    syncShadow: function (context, enabled)
+    syncShadow (context, enabled)
     {
         if (enabled)
         {
@@ -306,64 +216,59 @@ var TextStyle = new Class({
         }
         else
         {
-            context.shadowOffsetX = 0;
-            context.shadowOffsetY = 0;
-            context.shadowColor = 0;
-            context.shadowBlur = 0;
+            context.shadowOffsetX = context.shadowOffsetY = context.shadowColor = context.shadowBlur = 0;
         }
     },
 
-    update: function (recalculateMetrics)
+    update (recalculateMetrics)
     {
         if (recalculateMetrics)
         {
             this._font = [ this.fontStyle, this.fontSize, this.fontFamily ].join(' ').trim();
-
             this.metrics = MeasureText(this);
         }
 
         return this.parent ? this.parent.updateText() : undefined;
     },
 
-    setFontSize: function (size)
+    setFontSize (size)
     {
         if (typeof size === 'number')
         {
-            size = size.toString() + 'px';
+            size += 'px';
         }
 
         if (this.fontSize !== size)
         {
             this.fontSize = size;
-
             this.update(true);
         }
 
         return this.parent;
     },
 
-    setBackgroundColor: function (color)
+    setBackgroundColor (color)
     {
         this.backgroundColor = color;
 
         return this.update(false);
     },
 
-    setColor: function (color)
+    setColor (color)
     {
         this.color = color;
 
         return this.update(false);
     },
 
-    setResolution: function (value)
+    setResolution (value)
     {
-        this.resolution = (typeof value === 'number' && value > 0 && isFinite(value)) ? value : 1;
+        this.resolution = (Number.isFinite(value) && value > 0) ? value : 1;
 
         return this.update(false);
     },
 
-    getTextMetrics: function ()
+    getTextMetrics ()
     {
         var metrics = this.metrics;
 
@@ -374,7 +279,7 @@ var TextStyle = new Class({
         };
     },
 
-    destroy: function ()
+    destroy ()
     {
         this.parent = undefined;
     }

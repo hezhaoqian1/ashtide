@@ -19734,10 +19734,19 @@ export class AshtideScene extends Phaser.Scene {
           this.leftClickBuffered = false;
         } else if (this.sim.turret.overheated) {
           this.fireInputBufferMs = 0;
+          const badCd = isCorruptOrOverCapCooldown(
+            this.overheatMisfireCooldownMs,
+            OVERHEAT_MISFIRE_CADENCE_MS,
+          );
+          this.overheatMisfireCooldownMs = decaySceneBrightCooldown(
+            this.overheatMisfireCooldownMs,
+            0,
+            OVERHEAT_MISFIRE_CADENCE_MS,
+          );
           if (
             !this.hitstopController.isFrozen &&
             !this.frameHitstopFrozen &&
-            this.overheatMisfireCooldownMs <= 0
+            this.overheatMisfireCooldownMs === 0
           ) {
             this.soundEngine.playOverheatMisfireClick();
             this.overheatMisfireCooldownMs = OVERHEAT_MISFIRE_CADENCE_MS;
@@ -19745,7 +19754,7 @@ export class AshtideScene extends Phaser.Scene {
             this.emitOverheatMisfirePuff();
             this.overheatMisfireTapMs = 0;
           } else {
-            this.overheatMisfireTapMs = SHOT_INPUT_BUFFER_MS;
+            this.overheatMisfireTapMs = badCd ? 0 : SHOT_INPUT_BUFFER_MS;
           }
         } else {
           this.overheatMisfireTapMs = 0;
@@ -27996,11 +28005,13 @@ export class AshtideScene extends Phaser.Scene {
           // gated by a 450ms refractory cooldown so high fire-rate builds never cause sustained screen wobble.
           const fireFeel = getTurretFeelProfile(fireDelivery);
           if (fireFeel.cameraShake.heavyImpact && fireFeel.cameraShake.fireTrauma > 0) {
-            if (this.heavyFireShakeLastDelivery !== fireDelivery) {
+            if (isCorruptOrOverCapCooldown(this.heavyFireShakeCooldownMs, 450)) {
+              this.heavyFireShakeCooldownMs = 450;
+            } else if (this.heavyFireShakeLastDelivery !== fireDelivery) {
               this.heavyFireShakeCooldownMs = 0;
-              this.heavyFireShakeLastDelivery = fireDelivery;
             }
-            if (this.heavyFireShakeCooldownMs <= 0) {
+            this.heavyFireShakeLastDelivery = fireDelivery;
+            if (this.heavyFireShakeCooldownMs === 0) {
               const kickPx = clamp(fireFeel.cameraShake.fireTrauma * 5.2, 1.0, 1.25);
               this.considerCustomShake(kickPx, ev.angle + Math.PI, 85);
               this.heavyFireShakeCooldownMs = 450;
@@ -34379,24 +34390,21 @@ export class AshtideScene extends Phaser.Scene {
       poolStrobeDecayMs,
       HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS,
     );
-    if (poolStrobeDecayMs > 0) {
-      if (
-        Number.isFinite(this.aegisDeflectedBoltClockMs) &&
-        this.aegisDeflectedBoltClockMs >= 0 &&
-        this.aegisDeflectedBoltClockMs <= MAX_SAFE_VISUAL_TIME_MS
-      ) {
-        this.aegisDeflectedBoltClockMs =
-          (this.aegisDeflectedBoltClockMs === 0 ? 0 : this.aegisDeflectedBoltClockMs) +
-          poolStrobeDecayMs;
-      }
-      if (this.spitLockMs > 0 && Number.isFinite(this.spitLockMs)) {
-        this.spitLockMs = Math.max(0, this.spitLockMs - poolStrobeDecayMs);
-      }
-      this.overheatRecoveryFx.tickBrightCooldown(poolStrobeDecayMs);
-    }
-    if (!Number.isFinite(this.spitLockMs)) {
+    const aegisClockHealed = this.advanceAegisDeflectedBoltClock(poolStrobeDecayMs);
+    const rawSpitLock = this.spitLockMs;
+    if (!Number.isFinite(rawSpitLock) || rawSpitLock < 0) {
       this.externalSceneBrightLockMs = raiseBrightCooldownMs(this.externalSceneBrightLockMs);
+      this.sceneBrightBurstTick = -1;
       this.spitLockMs = 0;
+    } else {
+      this.spitLockMs = decaySceneBrightCooldown(
+        rawSpitLock,
+        poolStrobeDecayMs,
+        HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS,
+      );
+    }
+    if (poolStrobeDecayMs > 0) {
+      this.overheatRecoveryFx.tickBrightCooldown(poolStrobeDecayMs);
     }
     if (
       isCorruptOrOverCapCooldown(
@@ -34506,21 +34514,24 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingShatterPool.tickBrightCooldown(sceneStrobeDecayMs);
     this.ashlingAuraCollapsePool.tickBrightCooldown(sceneStrobeDecayMs);
     this.armorDeflectFxPool.tickBrightCooldown(sceneStrobeDecayMs);
-    if (this.overheatMisfireCooldownMs > 0 && controllerStrobeDtMs > 0) {
-      this.overheatMisfireCooldownMs = Math.max(
-        0,
-        this.overheatMisfireCooldownMs - controllerStrobeDtMs,
-      );
-    }
-    if (this.heavyFireShakeCooldownMs > 0 && controllerStrobeDtMs > 0) {
-      this.heavyFireShakeCooldownMs = Math.max(
-        0,
-        this.heavyFireShakeCooldownMs - controllerStrobeDtMs,
-      );
-    }
-    if (this.overheatMisfireTwitchMs > 0 && effDtMs > 0) {
-      this.overheatMisfireTwitchMs = Math.max(0, this.overheatMisfireTwitchMs - effDtMs);
-    }
+    this.overheatMisfireCooldownMs = decaySceneBrightCooldown(
+      this.overheatMisfireCooldownMs,
+      controllerStrobeDtMs,
+      OVERHEAT_MISFIRE_CADENCE_MS,
+    );
+    this.heavyFireShakeCooldownMs = decaySceneBrightCooldown(
+      this.heavyFireShakeCooldownMs,
+      controllerStrobeDtMs,
+      450,
+    );
+    const rawTwitch = this.overheatMisfireTwitchMs;
+    this.overheatMisfireTwitchMs =
+      Number.isFinite(rawTwitch) && rawTwitch > 0
+        ? Math.max(
+            0,
+            Math.min(rawTwitch, OVERHEAT_MISFIRE_TWITCH_MS) - (effDtMs > 0 ? effDtMs : 0),
+          )
+        : 0;
     if (this.sim.turret.overheated || this.sim.phase !== 'combat') {
       this.overheatUnlockReticleMs = 0;
       if (this.overheatRecoveryFx.isActive()) {
@@ -34916,13 +34927,20 @@ export class AshtideScene extends Phaser.Scene {
           manualCoolHold || ((this.spaceKey?.isDown ?? false) && !leftHeld);
         // Only emit misfire dry-clicks & recoil twitch on deliberate trigger pulls (LMB), never hands-free auto-fire
         const attemptingFire = !manualPause && leftHeld;
-        if (attemptingFire && this.overheatMisfireCooldownMs <= 0) {
-          this.soundEngine.playOverheatMisfireClick();
-          this.overheatMisfireCooldownMs = OVERHEAT_MISFIRE_CADENCE_MS;
-          this.overheatMisfireTwitchMs = OVERHEAT_MISFIRE_TWITCH_MS;
-          this.emitOverheatMisfirePuff();
-          this.overheatMisfireTapMs = 0;
-          this.leftClickBufferMs = 0;
+        if (attemptingFire) {
+          this.overheatMisfireCooldownMs = decaySceneBrightCooldown(
+            this.overheatMisfireCooldownMs,
+            0,
+            OVERHEAT_MISFIRE_CADENCE_MS,
+          );
+          if (this.overheatMisfireCooldownMs === 0) {
+            this.soundEngine.playOverheatMisfireClick();
+            this.overheatMisfireCooldownMs = OVERHEAT_MISFIRE_CADENCE_MS;
+            this.overheatMisfireTwitchMs = OVERHEAT_MISFIRE_TWITCH_MS;
+            this.emitOverheatMisfirePuff();
+            this.overheatMisfireTapMs = 0;
+            this.leftClickBufferMs = 0;
+          }
         }
       }
     } else {
@@ -35747,16 +35765,7 @@ export class AshtideScene extends Phaser.Scene {
       this.damageNumberRenderer?.decayBrightCooldowns(nonCombatStrobeDecayMs);
     }
     if (this.aegisDeflectedBoltActiveCount > 0 && controllerStrobeDtMs > 0) {
-      this.updateAegisDeflectedBolts(controllerStrobeDtMs, false);
-    }
-    if (
-      !Number.isFinite(this.aegisDeflectedBoltClockMs) ||
-      this.aegisDeflectedBoltClockMs < 0 ||
-      this.aegisDeflectedBoltClockMs > MAX_SAFE_VISUAL_TIME_MS
-    ) {
-      this.sanitizeAegisDeflectedBoltClockOnCorruption();
-    } else if (this.aegisDeflectedBoltClockMs === 0) {
-      this.aegisDeflectedBoltClockMs = 0;
+      this.updateAegisDeflectedBolts(controllerStrobeDtMs, false, aegisClockHealed);
     }
   }
 
@@ -37433,7 +37442,7 @@ export class AshtideScene extends Phaser.Scene {
     const rawRenderAimAngle = this.renderInterp.getTurretAngle(turret.aimAngle, renderAlpha);
     const renderAimAngle = Number.isFinite(rawRenderAimAngle) ? rawRenderAimAngle : -Math.PI * 0.5;
     const rawRenderRecoil = this.renderInterp.getTurretRecoil(turret.recoil, renderAlpha);
-    const renderRecoil = Number.isFinite(rawRenderRecoil) ? rawRenderRecoil : 0;
+    const renderRecoil = Number.isFinite(rawRenderRecoil) ? clamp(rawRenderRecoil, 0, 1) : 0;
 
     // Defense-line world breach cue (full-screen edge frame lives on scrollFactor=0 hudGfx; fail-closed under reducedMotion / Flash-OFF / non-finite flashIntensity, peakScale or bounds)
     if (
@@ -51973,10 +51982,11 @@ export class AshtideScene extends Phaser.Scene {
     const sin = Math.sin(renderAngle);
     const perpX = -sin;
     const perpY = cos;
-    const recoilOffset = renderRecoil * 7.5;
     const safeTurretFlash = this.resolveSafeFlashIntensity();
     const flashVisible = safeTurretFlash > 0;
     const reducedMotion = this.isReducedMotionActive();
+    const recoilOffset =
+      !reducedMotion && Number.isFinite(renderRecoil) ? clamp(renderRecoil, 0, 1) * 7.5 : 0;
     const ohFi = safeTurretFlash;
     const turretFi = !reducedMotion ? ohFi : 0;
     const safeTurretTimeMs =
@@ -52500,14 +52510,11 @@ export class AshtideScene extends Phaser.Scene {
     // Twin-jacketed autocannon barrel retract, delivery & feel profile (precomputed before unified fxGfx Pass-1 so muzzleFlash & #49 share Pass-1 cleanly)
     const safeMisfireShake = this.resolveSafeShakeIntensity();
     const misfireTwitchScale =
-      allowLocalJitter &&
-      safeMisfireShake > 0 &&
-      !this.isReducedMotionActive()
-        ? safeMisfireShake
-        : 0;
+      allowLocalJitter && safeMisfireShake > 0 && !reducedMotion ? safeMisfireShake : 0;
+    const rawMisfireTwitch = this.overheatMisfireTwitchMs;
     const misfireTwitchPx =
-      this.overheatMisfireTwitchMs > 0 && misfireTwitchScale > 0
-        ? Math.sin((this.overheatMisfireTwitchMs / OVERHEAT_MISFIRE_TWITCH_MS) * Math.PI) *
+      Number.isFinite(rawMisfireTwitch) && rawMisfireTwitch > 0 && misfireTwitchScale > 0
+        ? Math.sin(clamp(rawMisfireTwitch / OVERHEAT_MISFIRE_TWITCH_MS, 0, 1) * Math.PI) *
           2.4 *
           misfireTwitchScale
         : 0;
@@ -54996,6 +55003,48 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private failClosedAegisOnsets(nowMs: number): void {
+    this.aegisDeflectedBoltOnsetTimesMs.fill(nowMs);
+    this.aegisDeflectedBoltOnsetCursor = 0;
+    this.aegisDeflectedBoltBrightCooldownMs = raiseBrightCooldownMs(
+      this.aegisDeflectedBoltBrightCooldownMs,
+    );
+  }
+
+  private advanceAegisDeflectedBoltClock(dtMs: number): boolean {
+    const raw = this.aegisDeflectedBoltClockMs;
+    if (!Number.isFinite(raw) || raw < 0 || raw > MAX_SAFE_VISUAL_TIME_MS) {
+      this.sanitizeAegisDeflectedBoltClockOnCorruption();
+      return true;
+    }
+    let clock = raw === 0 ? 0 : raw;
+    if (Number.isFinite(dtMs) && dtMs > 0) {
+      const next = clock + dtMs;
+      if (!Number.isFinite(next) || next > MAX_SAFE_VISUAL_TIME_MS) {
+        this.sanitizeAegisDeflectedBoltClockOnCorruption();
+        return true;
+      }
+      clock = next;
+    }
+    if (clock >= 1e9) {
+      const offset = clock - 1e6;
+      const onsets = this.aegisDeflectedBoltOnsetTimesMs;
+      clock = 1e6;
+      for (let i = 0; i < onsets.length; i += 1) {
+        const t = onsets[i]!;
+        if (t === AEGIS_DEFLECTED_BOLT_ONSET_INIT_MS) continue;
+        if (!Number.isFinite(t) || t < 0 || t > raw) {
+          this.failClosedAegisOnsets(1e6);
+          break;
+        }
+        const shifted = t - offset;
+        onsets[i] = shifted < 0 ? AEGIS_DEFLECTED_BOLT_ONSET_INIT_MS : shifted;
+      }
+    }
+    this.aegisDeflectedBoltClockMs = clock;
+    return false;
+  }
+
   private tryConsumeAegisDeflectedBoltBrightOnset(): boolean {
     const onsets = this.aegisDeflectedBoltOnsetTimesMs;
     const nowMs = this.aegisDeflectedBoltClockMs;
@@ -55007,25 +55056,23 @@ export class AshtideScene extends Phaser.Scene {
     if (nowMs === 0) {
       this.aegisDeflectedBoltClockMs = 0;
     }
-    let hadInvalidSlot = false;
-    for (let i = 0; i < onsets.length; i += 1) {
-      const t = onsets[i]!;
-      if (
-        !Number.isFinite(t) ||
-        t > safeNowMs ||
-        (t < 0 && t !== AEGIS_DEFLECTED_BOLT_ONSET_INIT_MS)
-      ) {
-        onsets[i] = safeNowMs;
-        hadInvalidSlot = true;
+    const cursor = this.aegisDeflectedBoltOnsetCursor;
+    let invalid = !Number.isInteger(cursor) || cursor < 0 || cursor >= onsets.length;
+    if (!invalid) {
+      for (let i = 0; i < onsets.length; i += 1) {
+        const t = onsets[i]!;
+        if (
+          !Number.isFinite(t) ||
+          t > safeNowMs ||
+          (t < 0 && t !== AEGIS_DEFLECTED_BOLT_ONSET_INIT_MS)
+        ) {
+          invalid = true;
+          break;
+        }
       }
     }
-    if (hadInvalidSlot) {
-      return false;
-    }
-    const cursor = this.aegisDeflectedBoltOnsetCursor;
-    if (!Number.isInteger(cursor) || cursor < 0 || cursor >= onsets.length) {
-      this.aegisDeflectedBoltOnsetCursor = 0;
-      onsets.fill(safeNowMs);
+    if (invalid) {
+      this.failClosedAegisOnsets(safeNowMs);
       return false;
     }
     const oldestMs = onsets[cursor]!;
@@ -55145,18 +55192,16 @@ export class AshtideScene extends Phaser.Scene {
     return true;
   }
 
-  private updateAegisDeflectedBolts(dtMs: number, advanceClock = true): void {
+  private updateAegisDeflectedBolts(
+    dtMs: number,
+    advanceClock = true,
+    clockHealed = false,
+  ): void {
+    const healed = advanceClock
+      ? this.advanceAegisDeflectedBoltClock(Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0)
+      : clockHealed;
     if (!Number.isFinite(dtMs) || dtMs <= 0) {
       return;
-    }
-    if (
-      advanceClock &&
-      Number.isFinite(this.aegisDeflectedBoltClockMs) &&
-      this.aegisDeflectedBoltClockMs >= 0 &&
-      this.aegisDeflectedBoltClockMs <= MAX_SAFE_VISUAL_TIME_MS
-    ) {
-      this.aegisDeflectedBoltClockMs =
-        (this.aegisDeflectedBoltClockMs === 0 ? 0 : this.aegisDeflectedBoltClockMs) + dtMs;
     }
     const slots = this.aegisDeflectedBolts;
     let activeCount = 0;
@@ -55199,6 +55244,7 @@ export class AshtideScene extends Phaser.Scene {
             this.bossExternalAegisImpactLockMs = 0;
           }
           const canOpenImpactBright =
+            !healed &&
             !externalLockInvalid &&
             !bossImpactLockInvalid &&
             this.externalAegisDeflectedBoltBrightLockMs === 0 &&
@@ -55213,14 +55259,6 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     this.aegisDeflectedBoltActiveCount = activeCount;
-    if (
-      advanceClock &&
-      (!Number.isFinite(this.aegisDeflectedBoltClockMs) ||
-        this.aegisDeflectedBoltClockMs < 0 ||
-        this.aegisDeflectedBoltClockMs > MAX_SAFE_VISUAL_TIME_MS)
-    ) {
-      this.sanitizeAegisDeflectedBoltClockOnCorruption();
-    }
   }
 
   private drawAegisDeflectedBolts(fx: Phaser.GameObjects.Graphics, flashVisible: boolean): void {

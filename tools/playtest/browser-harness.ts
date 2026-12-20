@@ -21,6 +21,7 @@ import {
   ROAD_RIGHT,
   ROAD_TO_WORLD_SCALE,
 } from '../../src/sim/constants.ts';
+import { MAX_JOINT_CARD_SHIELD_DAMAGE_MULT } from '../../src/sim/engine.ts';
 import {
   buildCardConflictMap,
   buildCardExcludedTurretsMap,
@@ -240,6 +241,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       sniper?.kind === 'long_range_acceleration'
         ? sniper.farThreshold * ROAD_TO_WORLD_SCALE
         : 650 * ROAD_TO_WORLD_SCALE,
+    sniperFarPierceBonus:
+      sniper?.kind === 'long_range_acceleration' &&
+      typeof sniper.farPierceBonus === 'number' &&
+      Number.isFinite(sniper.farPierceBonus)
+        ? Math.min(2, Math.max(0, Math.floor(sniper.farPierceBonus)))
+        : 0,
     quenchCoolFireRateMult:
       quench?.kind === 'quench_discharge_cone' ? quench.coolTierFireRateMultiplier : 0.55,
     quenchCooldownTicks:
@@ -587,6 +594,20 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       alternatingBarrels.evenArmorShredMultiplier >= 0
         ? Math.min(1, Math.max(0, alternatingBarrels.evenArmorShredMultiplier))
         : 0,
+    alternatingOddShieldDamageMult:
+      alternatingBarrels?.kind === 'alternating_salvo_polarity'
+        ? typeof alternatingBarrels.oddShieldDamageMultiplier === 'number' &&
+          Number.isFinite(alternatingBarrels.oddShieldDamageMultiplier) &&
+          alternatingBarrels.oddShieldDamageMultiplier > 0
+          ? Math.min(1.6, Math.max(1, alternatingBarrels.oddShieldDamageMultiplier))
+          : 1
+        : 1.35,
+    maxJointCardShieldDamageMult:
+      typeof MAX_JOINT_CARD_SHIELD_DAMAGE_MULT === 'number' &&
+      Number.isFinite(MAX_JOINT_CARD_SHIELD_DAMAGE_MULT) &&
+      MAX_JOINT_CARD_SHIELD_DAMAGE_MULT >= 1
+        ? Math.min(4, Math.max(1, MAX_JOINT_CARD_SHIELD_DAMAGE_MULT))
+        : 1.7,
     corpseShrapnelRadius:
       shrapnelDeathburst?.kind === 'corpse_shrapnel_burst' &&
       Number.isFinite(shrapnelDeathburst.radius) &&
@@ -815,6 +836,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let rendererResolvedFromDisplayCanvas = false;
   const canvasContextMap = new WeakMap();
   let fallbackRendererInfo = null;
+  function getRendererTypeRank(rendererKind) {
+    if (rendererKind === 'webgl2') return 3;
+    if (rendererKind === 'webgl') return 2;
+    if (rendererKind === 'canvas2d') return 1;
+    return 0;
+  }
+  function normalizeWebglString(value) {
+    if (typeof value !== 'string') {
+      return null;
+    }
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
   try {
     const origGetContext = HTMLCanvasElement.prototype.getContext;
     if (typeof origGetContext === 'function') {
@@ -834,30 +868,54 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
             let renderer = null;
             if (detectedType === 'webgl2' || detectedType === 'webgl') {
               try {
-                const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
+                let dbg = null;
+                try {
+                  dbg =
+                    typeof ctx.getExtension === 'function'
+                      ? ctx.getExtension('WEBGL_debug_renderer_info')
+                      : null;
+                } catch {
+                  dbg = null;
+                }
                 if (dbg) {
-                  const v = ctx.getParameter(dbg.UNMASKED_VENDOR_WEBGL);
-                  const r = ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
-                  vendor = typeof v === 'string' && v.length > 0 ? v : null;
-                  renderer = typeof r === 'string' && r.length > 0 ? r : null;
-                } else {
-                  const v = ctx.getParameter(ctx.VENDOR);
-                  const r = ctx.getParameter(ctx.RENDERER);
-                  vendor = typeof v === 'string' && v.length > 0 ? v : null;
-                  renderer = typeof r === 'string' && r.length > 0 ? r : null;
+                  try {
+                    vendor = normalizeWebglString(ctx.getParameter(dbg.UNMASKED_VENDOR_WEBGL));
+                  } catch {
+                    vendor = null;
+                  }
+                  try {
+                    renderer = normalizeWebglString(ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL));
+                  } catch {
+                    renderer = null;
+                  }
+                }
+                if (vendor === null) {
+                  try {
+                    vendor = normalizeWebglString(ctx.getParameter(ctx.VENDOR));
+                  } catch {
+                    vendor = null;
+                  }
+                }
+                if (renderer === null) {
+                  try {
+                    renderer = normalizeWebglString(ctx.getParameter(ctx.RENDERER));
+                  } catch {
+                    renderer = null;
+                  }
                 }
               } catch {
                 // Ignore WebGL parameter query errors
               }
             }
             const info = { type: detectedType, vendor, renderer };
+            const detectedRank = getRendererTypeRank(detectedType);
             const prev = canvasContextMap.get(this);
-            if (!prev || (prev.type === 'webgl' && detectedType === 'webgl2')) {
+            if (!prev || detectedRank > getRendererTypeRank(prev.type)) {
               canvasContextMap.set(this, info);
             }
             if (
               fallbackRendererInfo === null ||
-              (fallbackRendererInfo.type !== 'webgl2' && detectedType === 'webgl2')
+              detectedRank > getRendererTypeRank(fallbackRendererInfo.type)
             ) {
               fallbackRendererInfo = info;
             }
@@ -999,6 +1057,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let overheatCount = 0;
   let throttleDownCount = 0;
   let throttleUpCount = 0;
+  let pendingThrottleAction = null;
   let observedThrottleChanges = 0;
   let combatFrames = 0;
   let redlineFrames = 0;
@@ -1741,6 +1800,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   }
 
   function applyBotPolicy(t) {
+    pendingThrottleAction = null;
     if (cfg.mode !== 'normal' || !t) {
       return;
     }
@@ -2072,7 +2132,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
             ) &&
             !isWarmupFrame
           ) {
-            throttleDownCount += 1;
+            pendingThrottleAction = 'down';
           }
         } else if (throttleDecision.action === 'up') {
           if (
@@ -2085,7 +2145,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
             ) &&
             !isWarmupFrame
           ) {
-            throttleUpCount += 1;
+            pendingThrottleAction = 'up';
           }
         }
       }
@@ -2118,12 +2178,12 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     if (throttleDecision.action === 'down') {
       dispatchKeyTap('q', 'KeyQ', 81);
       if (!isWarmupFrame) {
-        throttleDownCount += 1;
+        pendingThrottleAction = 'down';
       }
     } else if (throttleDecision.action === 'up') {
       dispatchKeyTap('e', 'KeyE', 69);
       if (!isWarmupFrame) {
-        throttleUpCount += 1;
+        pendingThrottleAction = 'up';
       }
     }
   }
@@ -2444,6 +2504,17 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const isEndPhaseFrame = t.phase === 'victory' || t.phase === 'defeat';
     const isActiveMeasuredFrame = !isWarmupFrame && !isEndPhaseFrame && !wasInEndPhase;
     const hasMeasuredHistory = measuredFrames > 0;
+
+    if (pendingThrottleAction !== null) {
+      if (isActiveMeasuredFrame && t.phase === 'combat') {
+        if (pendingThrottleAction === 'down') {
+          throttleDownCount += 1;
+        } else if (pendingThrottleAction === 'up') {
+          throttleUpCount += 1;
+        }
+      }
+      pendingThrottleAction = null;
+    }
 
     if (isActiveMeasuredFrame && Array.isArray(t.ashers)) {
       for (let i = 0; i < t.ashers.length; i += 1) {
@@ -3057,6 +3128,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     prevRealRafMs = isWarmupFrame ? null : tBefore;
 
     // B1: Bot input runs strictly BEFORE tWorkStart and is skipped completely in stress mode
+    pendingThrottleAction = null;
     if (cfg.mode === 'normal' && lastTelemetry !== null) {
       applyBotPolicy(lastTelemetry);
     }

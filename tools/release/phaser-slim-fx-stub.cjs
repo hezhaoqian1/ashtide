@@ -30,32 +30,26 @@ var FX = new Class({
         this.padding = 0;
     },
 
-    setPadding: function (padding)
+    setPadding (padding = 0)
     {
-        this.padding = (padding === undefined) ? 0 : padding;
+        this.padding = padding;
 
         return this.gameObject;
     },
 
-    onFXCopy: function ()
-    {
-    },
+    onFXCopy () {},
 
-    onFX: function ()
-    {
-    },
+    onFX () {},
 
-    enable: function ()
+    enable ()
     {
-        if (this.isPost)
+        if (!this.isPost)
         {
-            return;
+            slimUnsupported.unsupported('FX.enable');
         }
-
-        slimUnsupported.unsupported('FX.enable');
     },
 
-    clear: function ()
+    clear ()
     {
         if (this.isPost)
         {
@@ -66,13 +60,11 @@ var FX = new Class({
         }
         else
         {
-            var list = this.list;
-
-            for (var i = 0; i < list.length; i++)
+            for (var item of this.list)
             {
-                if (list[i] && typeof list[i].destroy === 'function')
+                if (item && typeof item.destroy === 'function')
                 {
-                    list[i].destroy();
+                    item.destroy();
                 }
             }
 
@@ -84,15 +76,13 @@ var FX = new Class({
         return this.gameObject;
     },
 
-    remove: function ()
+    remove ()
     {
         return this.gameObject;
     },
 
-    disable: function (clear)
+    disable (clear = false)
     {
-        if (clear === undefined) { clear = false; }
-
         if (!this.isPost && this.gameObject && typeof this.gameObject.resetPipeline === 'function')
         {
             this.gameObject.resetPipeline();
@@ -108,7 +98,7 @@ var FX = new Class({
         return this.gameObject;
     },
 
-    destroy: function ()
+    destroy ()
     {
         this.clear();
         this.gameObject = null;

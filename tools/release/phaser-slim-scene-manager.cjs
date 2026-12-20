@@ -27,7 +27,7 @@ var NOOP = require('phaser/src/utils/NOOP.js');
 var Scene = require('phaser/src/scene/Scene.js');
 var Systems = require('phaser/src/scene/Systems.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
-var hasOwn = Object.prototype.hasOwnProperty;
+var hasOwn = Object.hasOwn;
 
 function isDead (mgr)
 {
@@ -68,20 +68,18 @@ var SceneManager = new Class({
 
     function SceneManager (game, sceneConfig)
     {
-        this.game = game;
-        this.keys = Object.create(null);
-        this.scenes = [];
-        this._pending = [];
-        this._start = [];
-        this._queue = [];
-        this._data = Object.create(null);
-        this.isProcessing = false;
-        this._flushingPending = false;
-        this.isBooted = false;
-        this.customViewports = 0;
-        this.systemScene = undefined;
-        this._destroying = false;
-        this._destroyed = false;
+        var s = this;
+
+        s.game = game;
+        s.keys = Object.create(null);
+        s.scenes = [];
+        s._pending = [];
+        s._start = [];
+        s._queue = [];
+        s._data = Object.create(null);
+        s.isProcessing = s._flushingPending = s.isBooted = s._destroying = s._destroyed = false;
+        s.customViewports = 0;
+        s.systemScene = undefined;
 
         if (sceneConfig)
         {
@@ -92,7 +90,7 @@ var SceneManager = new Class({
 
             for (var i = 0; i < sceneConfig.length; i++)
             {
-                this._pending.push({
+                s._pending.push({
                     key: 'default',
                     scene: sceneConfig[i],
                     autoStart: (i === 0),
@@ -101,52 +99,46 @@ var SceneManager = new Class({
             }
         }
 
-        game.events.once(GameEvents.READY, this.bootQueue, this);
+        game.events.once(GameEvents.READY, s.bootQueue, s);
     },
 
-    bootQueue: function ()
+    bootQueue ()
     {
-        if (this.isBooted || isDead(this))
+        var s = this;
+
+        if (s.isBooted || isDead(s))
         {
             return;
         }
 
-        var systemScene = this.createSceneFromInstance('__SYSTEM', new Scene());
+        var systemScene = s.createSceneFromInstance('__SYSTEM', new Scene());
 
-        if (!this.game)
+        if (!s.game)
         {
             destroyUnattachedScene(systemScene);
             return;
         }
 
-        this.systemScene = systemScene;
+        s.systemScene = systemScene;
 
-        this.game.events.emit(GameEvents.SYSTEM_READY, this.systemScene, this);
+        s.game.events.emit(GameEvents.SYSTEM_READY, s.systemScene, s);
 
-        if (!this.game)
+        if (!s.game)
         {
             return;
         }
 
-        var i;
-        var entry;
-        var key;
-        var sceneConfig;
-
-        for (i = 0; i < this._pending.length; i++)
+        for (var i = 0; i < s._pending.length; i++)
         {
-            if (!this.game)
+            if (!s.game)
             {
                 return;
             }
 
-            entry = this._pending[i];
-            key = entry.key;
-            sceneConfig = entry.scene;
+            var entry = s._pending[i];
+            var newScene = createSceneFromConfig(s, entry.key, entry.scene);
 
-            var newScene = createSceneFromConfig(this, key, sceneConfig);
-
-            if (!this.game)
+            if (!s.game)
             {
                 destroyUnattachedScene(newScene);
                 return;
@@ -157,24 +149,24 @@ var SceneManager = new Class({
                 continue;
             }
 
-            key = newScene.sys.settings.key;
+            var key = newScene.sys.settings.key;
 
-            this.keys[key] = newScene;
-            this.scenes.push(newScene);
+            s.keys[key] = newScene;
+            s.scenes.push(newScene);
 
             if (entry.data !== undefined)
             {
                 newScene.sys.settings.data = entry.data;
             }
 
-            if (hasOwn.call(this._data, key))
+            if (hasOwn(s._data, key))
             {
-                if (this._data[key].data !== undefined)
+                if (s._data[key].data !== undefined)
                 {
-                    newScene.sys.settings.data = this._data[key].data;
+                    newScene.sys.settings.data = s._data[key].data;
                 }
 
-                if (this._data[key].autoStart)
+                if (s._data[key].autoStart)
                 {
                     entry.autoStart = true;
                 }
@@ -182,42 +174,44 @@ var SceneManager = new Class({
 
             if (entry.autoStart || newScene.sys.settings.active)
             {
-                this._start.push(key);
+                s._start.push(key);
             }
         }
 
-        if (!this.game)
+        if (!s.game)
         {
             return;
         }
 
-        this._pending.length = 0;
-        this._data = Object.create(null);
-        this.isBooted = true;
+        s._pending.length = 0;
+        s._data = Object.create(null);
+        s.isBooted = true;
 
-        var toStart = this._start;
-        this._start = [];
+        var toStart = s._start;
+        s._start = [];
 
         for (i = 0; i < toStart.length; i++)
         {
-            if (!this.game)
+            if (!s.game)
             {
                 return;
             }
 
-            this.start(toStart[i]);
+            s.start(toStart[i]);
         }
     },
 
-    processQueue: function ()
+    processQueue ()
     {
-        if (isDead(this))
+        var s = this;
+
+        if (isDead(s))
         {
             return;
         }
 
-        var pending = this._pending;
-        var queue = this._queue;
+        var pending = s._pending;
+        var queue = s._queue;
 
         if (pending.length === 0 && queue.length === 0)
         {
@@ -229,95 +223,94 @@ var SceneManager = new Class({
 
         if (pending.length)
         {
-            this._pending = [];
-            this._flushingPending = true;
+            s._pending = [];
+            s._flushingPending = true;
 
             try
             {
                 for (i = 0; i < pending.length; i++)
                 {
-                    if (!this.game)
+                    if (!s.game)
                     {
                         return;
                     }
 
                     entry = pending[i];
 
-                    this.add(entry.key, entry.scene, entry.autoStart, entry.data);
+                    s.add(entry.key, entry.scene, entry.autoStart, entry.data);
                 }
             }
             catch (err)
             {
-                this._start = [];
+                s._start = [];
                 throw err;
             }
             finally
             {
-                this._flushingPending = false;
+                s._flushingPending = false;
             }
 
-            var toStart = this._start;
-            this._start = [];
+            var toStart = s._start;
+            s._start = [];
 
             for (i = 0; i < toStart.length; i++)
             {
-                if (!this.game)
+                if (!s.game)
                 {
                     return;
                 }
 
-                this.start(toStart[i]);
+                s.start(toStart[i]);
             }
         }
 
-        if (this._queue.length && this.game)
+        if (s._queue.length && s.game)
         {
-            var ops = this._queue;
-            this._queue = [];
+            var ops = s._queue;
+            s._queue = [];
 
             for (i = 0; i < ops.length; i++)
             {
-                if (!this.game)
+                if (!s.game)
                 {
                     return;
                 }
 
                 entry = ops[i];
 
-                this[entry.op](entry.keyA, entry.keyB, entry.data);
+                s[entry.op](entry.keyA, entry.keyB, entry.data);
             }
         }
     },
 
-    add: function (key, sceneConfig, autoStart, data)
+    add (key, sceneConfig, autoStart = false, data = {})
     {
-        if (isDead(this))
+        var s = this;
+
+        if (isDead(s))
         {
             return null;
         }
 
-        if (autoStart === undefined) { autoStart = false; }
-        if (data === undefined) { data = {}; }
-
-        if (this.isProcessing || !this.isBooted)
+        if (s.isProcessing || !s.isBooted)
         {
-            this._pending.push({
-                key: key,
+            s._pending.push({
+                key,
                 scene: sceneConfig,
-                autoStart: autoStart,
-                data: data
+                autoStart,
+                data
             });
 
             return null;
         }
 
-        key = this.getKey(key, sceneConfig);
+        key = s.getKey(key, sceneConfig);
 
-        var newScene = createSceneFromConfig(this, key, sceneConfig);
+        var newScene = createSceneFromConfig(s, key, sceneConfig);
 
-        if (!this.game || !newScene)
+        if (!s.game || !newScene)
         {
-            if (!this.game)
+            if (!s.game)
             {
                 destroyUnattachedScene(newScene);
             }
@@ -329,25 +322,25 @@ var SceneManager = new Class({
 
         key = newScene.sys.settings.key;
 
-        this.keys[key] = newScene;
-        this.scenes.push(newScene);
+        s.keys[key] = newScene;
+        s.scenes.push(newScene);
 
         if (autoStart || newScene.sys.settings.active)
         {
-            if (this._pending.length || this._flushingPending)
+            if (s._pending.length || s._flushingPending)
             {
-                this._start.push(key);
+                s._start.push(key);
             }
             else
             {
-                this.start(key);
+                s.start(key);
             }
         }
 
         return newScene;
     },
 
-    bootScene: function (scene)
+    bootScene (scene)
     {
         var sys = scene.sys;
         var settings = sys.settings;
@@ -374,7 +367,7 @@ var SceneManager = new Class({
         this.create(scene);
     },
 
-    update: function (time, delta)
+    update (time, delta)
     {
         this.processQueue();
 
@@ -416,7 +409,7 @@ var SceneManager = new Class({
         }
     },
 
-    render: function (renderer)
+    render (renderer)
     {
         if (isDead(this))
         {
@@ -448,7 +441,7 @@ var SceneManager = new Class({
         }
     },
 
-    create: function (scene)
+    create (scene)
     {
         var sys = scene.sys;
         var settings = sys.settings;
@@ -475,7 +468,7 @@ var SceneManager = new Class({
         sys.events.emit(Events.CREATE, scene);
     },
 
-    createSceneFromFunction: function (key, scene)
+    createSceneFromFunction (key, scene)
     {
         var newScene = new scene();
 
@@ -493,7 +486,7 @@ var SceneManager = new Class({
                 key = configKey;
             }
 
-            if (hasOwn.call(this.keys, key))
+            if (hasOwn(this.keys, key))
             {
                 throw new Error('Cannot add Scene with duplicate key: ' + key);
             }
@@ -508,16 +501,14 @@ var SceneManager = new Class({
         return newScene;
     },
 
-    createSceneFromInstance: function (key, newScene)
+    createSceneFromInstance (key, newScene)
     {
         if (!this.game)
         {
             return null;
         }
 
-        var configKey = newScene.sys.settings.key;
-
-        if (configKey === '')
+        if (newScene.sys.settings.key === '')
         {
             newScene.sys.settings.key = key;
         }
@@ -527,7 +518,7 @@ var SceneManager = new Class({
         return newScene;
     },
 
-    createSceneFromObject: function (key, sceneConfig)
+    createSceneFromObject (key, sceneConfig)
     {
         if (!this.game)
         {
@@ -535,43 +526,35 @@ var SceneManager = new Class({
         }
 
         var newScene = new Scene(sceneConfig);
-        var configKey = newScene.sys.settings.key;
 
-        if (configKey !== '')
-        {
-            key = configKey;
-        }
-        else
+        if (newScene.sys.settings.key === '')
         {
             newScene.sys.settings.key = key;
         }
 
         newScene.sys.init(this.game);
 
-        var defaults = [ 'init', 'preload', 'create', 'update', 'render' ];
-
-        for (var i = 0; i < defaults.length; i++)
+        for (var cbName of [ 'init', 'preload', 'create', 'update', 'render' ])
         {
-            var sceneCallback = GetValue(sceneConfig, defaults[i], null);
+            var sceneCallback = GetValue(sceneConfig, cbName, null);
 
             if (sceneCallback)
             {
-                newScene[defaults[i]] = sceneCallback;
+                newScene[cbName] = sceneCallback;
             }
         }
 
-        if (hasOwn.call(sceneConfig, 'extend'))
+        if (hasOwn(sceneConfig, 'extend'))
         {
-            for (var propertyKey in sceneConfig.extend)
+            var extend = sceneConfig.extend;
+
+            for (var propertyKey in extend)
             {
-                if (!hasOwn.call(sceneConfig.extend, propertyKey))
-                {
-                    continue;
-                }
+                if (!hasOwn(extend, propertyKey)) { continue; }
 
-                var value = sceneConfig.extend[propertyKey];
+                var value = extend[propertyKey];
 
-                if (propertyKey === 'data' && hasOwn.call(newScene, 'data') && typeof value === 'object')
+                if (propertyKey === 'data' && hasOwn(newScene, 'data') && typeof value === 'object')
                 {
                     newScene.data.merge(value);
                 }
@@ -585,7 +568,7 @@ var SceneManager = new Class({
         return newScene;
     },
 
-    getKey: function (key, sceneConfig)
+    getKey (key, sceneConfig)
     {
         if (!key) { key = 'default'; }
 
@@ -597,12 +580,12 @@ var SceneManager = new Class({
         {
             key = sceneConfig.sys.settings.key;
         }
-        else if (sceneConfig !== null && typeof sceneConfig === 'object' && hasOwn.call(sceneConfig, 'key'))
+        else if (sceneConfig !== null && typeof sceneConfig === 'object' && hasOwn(sceneConfig, 'key'))
         {
             key = sceneConfig.key;
         }
 
-        if (hasOwn.call(this.keys, key))
+        if (hasOwn(this.keys, key))
         {
             throw new Error('Cannot add Scene with duplicate key: ' + key);
         }
@@ -610,11 +593,8 @@ var SceneManager = new Class({
         return key;
     },
 
-    getScenes: function (isActive, inReverse)
+    getScenes (isActive = true, inReverse = false)
     {
-        if (isActive === undefined) { isActive = true; }
-        if (inReverse === undefined) { inReverse = false; }
-
         var out = [];
         var scenes = this.scenes;
 
@@ -631,91 +611,50 @@ var SceneManager = new Class({
         return inReverse ? out.reverse() : out;
     },
 
-    getScene: function (key)
+    getScene (key)
     {
         if (typeof key === 'string')
         {
-            if (hasOwn.call(this.keys, key))
-            {
-                return this.keys[key];
-            }
-        }
-        else
-        {
-            for (var i = 0; i < this.scenes.length; i++)
-            {
-                if (key === this.scenes[i])
-                {
-                    return key;
-                }
-            }
+            return hasOwn(this.keys, key) ? this.keys[key] : null;
         }
 
-        return null;
+        return this.scenes.indexOf(key) !== -1 ? key : null;
     },
 
-    isActive: function (key)
-    {
-        var scene = this.getScene(key);
-
-        return scene ? scene.sys.isActive() : null;
-    },
-
-    isPaused: function (key)
-    {
-        var scene = this.getScene(key);
-
-        return scene ? scene.sys.isPaused() : null;
-    },
-
-    isVisible: function (key)
-    {
-        var scene = this.getScene(key);
-
-        return scene ? scene.sys.isVisible() : null;
-    },
-
-    isSleeping: function (key)
-    {
-        var scene = this.getScene(key);
-
-        return scene ? scene.sys.isSleeping() : null;
-    },
-
-    getAt: function (index)
+    getAt (index)
     {
         return this.scenes[index];
     },
 
-    getIndex: function (key)
+    getIndex (key)
     {
-        var scene = this.getScene(key);
-
-        return this.scenes.indexOf(scene);
+        return this.scenes.indexOf(this.getScene(key));
     },
 
-    start: function (key, data)
+    start (key, data)
     {
-        if (isDead(this))
+        var s = this;
+
+        if (isDead(s))
         {
-            return this;
+            return s;
         }
 
-        if (!this.isBooted)
+        if (!s.isBooted)
         {
-            this._data[key] = {
+            s._data[key] = {
                 autoStart: true,
-                data: data
+                data
             };
 
-            return this;
+            return s;
         }
 
-        var scene = this.getScene(key);
+        var scene = s.getScene(key);
 
         if (!scene)
         {
-            return this;
+            return s;
         }
 
         var sys = scene.sys;
@@ -723,53 +662,51 @@ var SceneManager = new Class({
 
         if (status === CONST.DESTROYED || (status >= CONST.START && status <= CONST.CREATING))
         {
-            return this;
+            return s;
         }
-        else if (status >= CONST.RUNNING && status <= CONST.SLEEPING)
+
+        if (status >= CONST.RUNNING && status <= CONST.SLEEPING)
         {
             sys.shutdown();
 
-            if (!this.game || sys.settings.status === CONST.DESTROYED)
+            if (!s.game || sys.settings.status === CONST.DESTROYED)
             {
-                return this;
+                return s;
             }
-
-            sys.sceneUpdate = NOOP;
-            sys.start(data);
         }
-        else
+
+        sys.sceneUpdate = NOOP;
+        sys.start(data);
+
+        if (!s.game || sys.settings.status === CONST.DESTROYED)
         {
-            sys.sceneUpdate = NOOP;
-            sys.start(data);
+            return s;
         }
 
-        if (!this.game || sys.settings.status === CONST.DESTROYED)
-        {
-            return this;
-        }
+        s.bootScene(scene);
 
-        this.bootScene(scene);
-
-        return this;
+        return s;
     },
 
-    destroy: function ()
+    destroy ()
     {
-        if (this._destroyed || this._destroying)
+        var s = this;
+
+        if (s._destroyed || s._destroying)
         {
             return;
         }
 
-        this._destroying = true;
+        s._destroying = true;
 
-        var scenes = this.scenes ? this.scenes.slice() : [];
-        var systemScene = this.systemScene;
-        var game = this.game;
+        var scenes = s.scenes ? s.scenes.slice() : [];
+        var systemScene = s.systemScene;
+        var game = s.game;
         var g = slimUnsupported.createGuard();
 
         try
         {
-            g.off(game && game.events, GameEvents.READY, this.bootQueue, this);
+            g.off(game && game.events, GameEvents.READY, s.bootQueue, s);
 
             for (var i = 0; i < scenes.length; i++)
             {
@@ -786,27 +723,33 @@ var SceneManager = new Class({
         }
         finally
         {
-            this._destroyed = true;
-            this._destroying = false;
-            this.update = NOOP;
-            this.render = NOOP;
-            this.keys = Object.create(null);
-            this.scenes = [];
-            this._pending = [];
-            this._start = [];
-            this._queue = [];
-            this._data = Object.create(null);
-            this.isProcessing = false;
-            this._flushingPending = false;
-            this.isBooted = false;
-            this.customViewports = 0;
-            this.game = this.systemScene = null;
+            s._destroyed = true;
+            s._destroying = s.isProcessing = s._flushingPending = s.isBooted = false;
+            s.update = s.render = NOOP;
+            s.keys = Object.create(null);
+            s._data = Object.create(null);
+            s.scenes = [];
+            s._pending = [];
+            s._start = [];
+            s._queue = [];
+            s.customViewports = 0;
+            s.game = s.systemScene = null;
         }
 
         g.rethrow();
     }
 
 });
+
+for (let method of [ 'isActive', 'isPaused', 'isVisible', 'isSleeping' ])
+{
+    SceneManager.prototype[method] = function (key)
+    {
+        var scene = this.getScene(key);
+
+        return scene ? scene.sys[method]() : null;
+    };
+}
 
 slimUnsupported.attachPruned(
     SceneManager.prototype,

@@ -30,47 +30,60 @@ function DataManager (parent, eventEmitter)
     this.values = {};
     this._frozen = false;
 
-    if (parent && !Object.prototype.hasOwnProperty.call(parent, 'sys') && this.events && typeof this.events.once === 'function')
+    if (parent && !Object.hasOwn(parent, 'sys') && this.events && typeof this.events.once === 'function')
     {
         this.events.once('destroy', this.destroy, this);
     }
 }
 
-DataManager.prototype.get = function (key)
-{
-    if (Array.isArray(key))
-    {
-        var out = [];
+DataManager.prototype = {
 
-        for (var i = 0; i < key.length; i++)
+    constructor: DataManager,
+
+    get (key)
+    {
+        return Array.isArray(key) ? new Array(key.length).fill(undefined) : undefined;
+    },
+
+    getAll () { return {}; },
+
+    query () { return {}; },
+
+    has () { return false; },
+
+    each () { return this; },
+
+    setFreeze (value)
+    {
+        this._frozen = Boolean(value);
+
+        return this;
+    },
+
+    reset ()
+    {
+        this.list = {};
+        this.values = {};
+        this._frozen = false;
+
+        return this;
+    },
+
+    destroy ()
+    {
+        this.reset();
+
+        if (this.events && typeof this.events.off === 'function')
         {
-            out.push(undefined);
+            this.events.off('changedata');
+            this.events.off('setdata');
+            this.events.off('removedata');
+            this.events.off('destroy', this.destroy, this);
         }
 
-        return out;
+        this.parent = null;
     }
 
-    return undefined;
-};
-
-DataManager.prototype.getAll = function ()
-{
-    return {};
-};
-
-DataManager.prototype.query = function ()
-{
-    return {};
-};
-
-DataManager.prototype.has = function ()
-{
-    return false;
-};
-
-DataManager.prototype.each = function ()
-{
-    return this;
 };
 
 slimUnsupported.attachPruned(
@@ -79,52 +92,13 @@ slimUnsupported.attachPruned(
     'set inc toggle merge pop remove'
 );
 
-DataManager.prototype.setFreeze = function (value)
-{
-    this._frozen = Boolean(value);
-
-    return this;
-};
-
-DataManager.prototype.reset = function ()
-{
-    this.list = {};
-    this.values = {};
-    this._frozen = false;
-
-    return this;
-};
-
-DataManager.prototype.destroy = function ()
-{
-    this.reset();
-
-    if (this.events && typeof this.events.off === 'function')
-    {
-        this.events.off('changedata');
-        this.events.off('setdata');
-        this.events.off('removedata');
-        this.events.off('destroy', this.destroy, this);
-    }
-
-    this.parent = null;
-};
-
-Object.defineProperty(DataManager.prototype, 'freeze', {
-    get: function ()
-    {
-        return this._frozen;
+Object.defineProperties(DataManager.prototype, {
+    freeze: {
+        get () { return this._frozen; },
+        set (value) { this._frozen = Boolean(value); }
     },
-    set: function (value)
-    {
-        this._frozen = Boolean(value);
-    }
-});
-
-Object.defineProperty(DataManager.prototype, 'count', {
-    get: function ()
-    {
-        return 0;
+    count: {
+        get () { return 0; }
     }
 });
 
