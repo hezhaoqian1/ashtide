@@ -11,6 +11,7 @@ import {
 } from '../../tools/playtest/browser-harness.ts';
 import type { CdpCloseListener, CdpEventListener } from '../../tools/playtest/cdp.ts';
 import {
+  buildCliDeterminismExpectedOptions,
   buildCliDeterminismRunOptions,
   finalizeCliDeterminismVerification,
   formatComparableHighVarianceWarning,
@@ -24,7 +25,11 @@ import {
   buildDeterminismVerificationReport,
   buildPerfByTide,
   captureEndPhaseHeapSnapshot,
+  collectDeterminismExpectedOptionMismatches,
   handleScreenshotBridgeEvent,
+  resolveEffectiveDeterminismExpectedOptions,
+  type BuildDeterminismVerificationOptions,
+  type DeterminismExpectedOptions,
 } from '../../tools/playtest/runner.ts';
 import {
   computeHeapSummary,
@@ -37,6 +42,7 @@ import {
 import type {
   CdpHeapTimelineSample,
   HarnessResultPayload,
+  PlaytestRunOptions,
   PlaytestRunReport,
   TelemetryAsherSnapshot,
   TelemetrySnapshot,
@@ -12211,5 +12217,1465 @@ describe('[R101-5 R2 / R102-7] Monotonic thresholds, fail-closed corrupted thres
     expect(formatComparableMultiRunSpreadSummary(explicitUndefinedOptionalProps)).toContain(
       'highVarianceWarning=false tailHighVarianceWarning=false',
     );
+  });
+});
+
+describe('[R102-6] Determinism verification rejects zero-combat vacuous timeouts and silent run-option drift across runner & CLI', () => {
+  const zeroStats = { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 };
+
+  const makeR102Report = (overrides?: {
+    readonly turret?: 'ashrain' | 'cinderlob';
+    readonly seed?: number;
+    readonly mode?: 'normal' | 'stress';
+    readonly outcome?: 'victory' | 'defeat' | 'timeout' | 'stress_complete';
+    readonly policy?: 'tactical' | 'dumb';
+    readonly policyVersion?: string;
+    readonly startTide?: number | null;
+    readonly ticksPerFrame?: number;
+    readonly noHitstop?: boolean;
+    readonly unlockAllCards?: boolean;
+    readonly pace?: 'fast' | 'uncapped' | 'vsync';
+    readonly mobile?: boolean;
+    readonly omitViewportMobile?: boolean;
+    readonly viewportWidth?: number;
+    readonly viewportHeight?: number;
+    readonly dpr?: number;
+    readonly warmupFrames?: number;
+    readonly measuredFrames?: number;
+    readonly combatFrames?: number;
+    readonly finalTick?: number;
+    readonly cfwCount?: number;
+    readonly screenshotsEnabled?: boolean;
+  }): PlaytestRunReport => {
+    const turret = overrides?.turret ?? 'ashrain';
+    const seed = overrides?.seed ?? 20261129;
+    const mode = overrides?.mode ?? 'normal';
+    const outcome =
+      overrides?.outcome ?? (mode === 'stress' ? 'stress_complete' : 'victory');
+    const policy = overrides?.policy ?? 'tactical';
+    const policyVersion =
+      overrides?.policyVersion ?? (policy === 'dumb' ? 'dumb-v1' : 'tactical-v2');
+    const startTide = overrides?.startTide !== undefined ? overrides.startTide : null;
+    const ticksPerFrame = overrides?.ticksPerFrame ?? 1;
+    const noHitstop = overrides?.noHitstop ?? (mode === 'stress');
+    const unlockAllCards =
+      overrides?.unlockAllCards ?? (startTide !== null);
+    const pace = overrides?.pace ?? (mode === 'stress' ? 'uncapped' : 'fast');
+    const mobile = overrides?.mobile ?? false;
+    const viewportWidth = overrides?.viewportWidth ?? (mobile ? 390 : 1280);
+    const viewportHeight = overrides?.viewportHeight ?? (mobile ? 844 : 720);
+    const dpr = overrides?.dpr ?? (mobile ? 3 : 1);
+    const warmupFrames = overrides?.warmupFrames ?? 0;
+    const measuredFrames = overrides?.measuredFrames ?? 10;
+    const combatFrames = overrides?.combatFrames ?? measuredFrames;
+    const finalTick = overrides?.finalTick ?? combatFrames;
+    const renderedFrames = warmupFrames + measuredFrames;
+    const effectiveTide = startTide ?? 1;
+    const cfwCount = overrides?.cfwCount ?? combatFrames;
+    const cfw =
+      cfwCount > 0
+        ? { count: cfwCount, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 }
+        : zeroStats;
+    const measuredWork =
+      measuredFrames > 0
+        ? { count: measuredFrames, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 }
+        : zeroStats;
+    const rafDtMs =
+      measuredFrames > 1
+        ? { count: measuredFrames - 1, min: 4.0, avg: 4.0, p50: 4.0, p95: 4.0, p99: 4.0, max: 4.0 }
+        : zeroStats;
+    const combatRafDtMs =
+      combatFrames > 1
+        ? { count: combatFrames - 1, min: 4.0, avg: 4.0, p50: 4.0, p95: 4.0, p99: 4.0, max: 4.0 }
+        : zeroStats;
+    const wallDurationMs = measuredFrames * 4;
+    const combatWallDurationMs = combatFrames > 0 ? combatFrames * 4 : 0;
+    const isDefeat = outcome === 'defeat';
+    const finalHp = isDefeat ? 0 : outcome === 'timeout' ? 100 : 90;
+    const kills = combatFrames > 0 ? 4 : 0;
+    const screenshotsEnabled = overrides?.screenshotsEnabled ?? false;
+
+    const gameplay: PlaytestRunReport['gameplay'] = {
+      outcome,
+      turretId: turret,
+      simTurretId: mode === 'stress' ? 'autocannon' : turret,
+      policy,
+      selectedTurretConfirmed: turret,
+      unlockedCardCount: unlockAllCards ? 52 : 16,
+      metaLoadStatus: 'ok',
+      seed,
+      requestedSeed: seed,
+      startTide,
+      requestedStartTide: startTide,
+      stressTargetCount: mode === 'stress' ? 200 : null,
+      finalHp,
+      maxHp: 100,
+      finalTide: effectiveTide,
+      finalTick,
+      renderedFrames,
+      warmupFrames,
+      measuredFrames,
+      combatFrames,
+      kills,
+      overheatCount: 0,
+      redlineFrames: 0,
+      redlineFrameRatio: 0,
+      overheatedFrames: 0,
+      overheatedFrameRatio: 0,
+      throttleTierFrames: combatFrames > 0 ? [0, combatFrames, 0, 0] : [0, 0, 0, 0],
+      throttleDownCount: 0,
+      throttleUpCount: 0,
+      observedThrottleChanges: 0,
+      upgradesPickedCount: 0,
+      upgradesPicked: [],
+      appliedUpgrades: [],
+      preAppliedUpgrades: [],
+      bossEncountered: false,
+      bossDisplayName: null,
+      bossEncounters: [],
+      tideTimeline:
+        measuredFrames > 0
+          ? [
+              {
+                tide: effectiveTide,
+                startTick: 0,
+                endTick: finalTick,
+                hpStart: 100,
+                hpEnd: finalHp,
+                hpLost: 100 - finalHp,
+                killsInTide: kills,
+                overheatsInTide: 0,
+                peakConcurrent: combatFrames > 0 ? 4 : 0,
+                combatFrames,
+                redlineFrames: 0,
+                overheatedFrames: 0,
+                throttleTierFrames: combatFrames > 0 ? [0, combatFrames, 0, 0] : [0, 0, 0, 0],
+              },
+            ]
+          : [],
+      peakConcurrentByTide: combatFrames > 0 ? { [String(effectiveTide)]: 4 } : {},
+      damageOverlapsPeak: 0,
+      consoleErrorCount: 0,
+      seenAshlingKinds: combatFrames > 0 ? { crawler: 4 } : {},
+      offeredCardIds: {},
+      unrecognizedAshlingKinds: [],
+      unrecognizedOfferedCardIds: [],
+      lastRunAshEarned: 0,
+      deathContext: isDefeat
+        ? {
+            tick: finalTick,
+            tide: effectiveTide,
+            turretOverheated: false,
+            turretHeatRatio: 0.3,
+            throttleTier: 1,
+            activeAsherCount: 2,
+            reserveCount: 0,
+            activeByKind: { crawler: 2 },
+            nearDefenseLineTop5: [],
+            bossAlive: false,
+            bossDisplayName: null,
+            bossFormIndex: 0,
+            bossHpRatio: null,
+          }
+        : null,
+    };
+
+    const viewport: PlaytestRunReport['environment']['viewport'] = overrides?.omitViewportMobile
+      ? {
+          width: viewportWidth,
+          height: viewportHeight,
+          dpr,
+          backingWidth: Math.round(viewportWidth * dpr),
+          backingHeight: Math.round(viewportHeight * dpr),
+          textResolution: dpr,
+        }
+      : {
+          width: viewportWidth,
+          height: viewportHeight,
+          dpr,
+          mobile,
+          backingWidth: Math.round(viewportWidth * dpr),
+          backingHeight: Math.round(viewportHeight * dpr),
+          textResolution: dpr,
+        };
+
+    return {
+      schemaVersion: 1,
+      timestampIso: '2026-12-20T00:00:00.000Z',
+      url: `http://127.0.0.1:4173/?seed=${seed}`,
+      mode,
+      policy,
+      noHitstop,
+      ticksPerFrame,
+      environment: {
+        gitCommit: '01234567',
+        gitDirty: false,
+        gameTreeHash: 'abcdef123456',
+        gameDirty: false,
+        qaHarnessTreeHash: '123456abcdef',
+        qaHarnessDirty: false,
+        phaserMode: 'slim',
+        unlockAllCards,
+        startTide,
+        screenshotsEnabled,
+        pace,
+        policy,
+        policyVersion,
+        chromeFlags: ['--headless=new'],
+        chromeVersion: 'HeadlessChrome/158.0.0.0',
+        rendererType: 'webgl2',
+        webglVendor: 'Google Inc.',
+        webglRenderer: 'ANGLE',
+        crossOriginIsolated: true,
+        timerResolutionMs: 0.005,
+        reducedMotion: false,
+        ...(mobile ? { mobileUserAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile' } : { mobileUserAgent: null }),
+        nodeVersion: 'v22.0.0',
+        platform: 'win32',
+        viewport,
+      },
+      gameplay,
+      difficultyGate: evaluateDifficultyGate(gameplay, mode),
+      performance: {
+        wallDurationMs,
+        combatWallDurationMs,
+        screenshotPauseMs: 0,
+        warmupFrames,
+        measuredFrames,
+        hitstopFrozenFrames: 0,
+        hitstopFrozenFrameRatio: 0,
+        effectiveFps: wallDurationMs > 0 ? 250 : 0,
+        combatEffectiveFps: combatWallDurationMs > 0 ? 250 : 0,
+        rafDtMs,
+        frameWorkMs: measuredWork,
+        combatRafDtMs,
+        combatFrameWorkMs: cfw,
+        simActiveCombatFrameWorkMs: cfw,
+        perfByTide:
+          combatFrames > 0
+            ? {
+                [String(effectiveTide)]: {
+                  combatFrames,
+                  simActiveCombatFrames: combatFrames,
+                  peakConcurrent: 4,
+                  frameWorkMs: cfw,
+                  simActiveFrameWorkMs: cfw,
+                },
+              }
+            : {},
+        longTaskCount: 0,
+        maxLongTaskMs: 0,
+        bootLongTaskCount: 0,
+        bootMaxLongTaskMs: 0,
+        combatLongTaskCount: 0,
+        combatMaxLongTaskMs: 0,
+        combatLongTasks: [],
+        heapSamplesMb: [],
+        heapTimeline: [],
+        heapPeakMb: null,
+        cdpJsHeapUsedMb: 20,
+        cdpJsHeapTotalMb: 32,
+        cdpPostGcStartMb: 18,
+        cdpPostGcStartFrame: warmupFrames,
+        cdpPostGcEndMb: 20,
+        cdpPostGcEndFrame: renderedFrames,
+        cdpRetainedDeltaMb: 2,
+        cdpHeapTimeline: [
+          { frame: warmupFrames, tide: effectiveTide, usedMb: 18 },
+          { frame: renderedFrames, tide: effectiveTide, usedMb: 20 },
+        ],
+        heapSummarySource: 'cdp_timeline',
+        heapSummary: computeHeapSummary([
+          { frame: warmupFrames, usedMb: 18 },
+          { frame: renderedFrames, usedMb: 20 },
+        ]),
+        cdpHeapSummary: computeHeapSummary([
+          { frame: warmupFrames, usedMb: 18 },
+          { frame: renderedFrames, usedMb: 20 },
+        ]),
+      },
+      screenshots: screenshotsEnabled
+        ? [
+            {
+              key: 'final',
+              path: '/tmp/shots/final.png',
+              frame: renderedFrames,
+              tick: finalTick,
+              tide: effectiveTide,
+              phase:
+                outcome === 'victory'
+                  ? 'victory'
+                  : outcome === 'defeat'
+                    ? 'defeat'
+                    : 'combat',
+              bytes: 8192,
+            },
+          ]
+        : [],
+      consoleErrors: [],
+    };
+  };
+
+  const makeTamperedPassVerification = (
+    run1: PlaytestRunReport,
+    run2: PlaytestRunReport,
+  ): ReturnType<typeof buildDeterminismVerificationReport> => ({
+    schemaVersion: 1,
+    timestampIso: '2026-12-20T00:00:00.000Z',
+    verified: true,
+    turret: run1.gameplay.turretId,
+    seed: run1.gameplay.requestedSeed,
+    mode: run1.mode,
+    mismatches: [],
+    run1,
+    run2,
+  });
+
+  it('[Sub-Bug 1] rejects zero-combat vacuous timeout pairs (combatFrames <= 0, finalTick <= 0, cfw.count <= 0, non-finite, proto-polluted) even when allowNormalTimeout/allowTimeout is true', () => {
+    const zeroCombatTimeout = makeR102Report({
+      outcome: 'timeout',
+      measuredFrames: 6,
+      combatFrames: 0,
+      finalTick: 0,
+      cfwCount: 0,
+    });
+    // Single-run validateRunReport retains [R65-2] pre-combat timeout allowance under allowTimeout: true
+    expect(validateRunReport('Run 1', zeroCombatTimeout, { allowTimeout: true }).ok).toBe(true);
+
+    // 1. Both combatFrames=0 and finalTick=0 MUST fail buildDeterminismVerificationReport even with allowNormalTimeout: true
+    const builtZero = buildDeterminismVerificationReport(
+      { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+      zeroCombatTimeout,
+      zeroCombatTimeout,
+    );
+    expect(builtZero.verified).toBe(false);
+    const r1ZeroProv = builtZero.mismatches.find((m) => m.field === 'run1.provenance');
+    const r2ZeroProv = builtZero.mismatches.find((m) => m.field === 'run2.provenance');
+    expect(r1ZeroProv).toBeDefined();
+    expect(r2ZeroProv).toBeDefined();
+    expect(
+      (r1ZeroProv?.run1 as readonly string[]).some((msg) => msg.includes('combatFrames')),
+    ).toBe(true);
+    expect(
+      (r1ZeroProv?.run1 as readonly string[]).some((msg) => msg.includes('finalTick')),
+    ).toBe(true);
+
+    // 2. Tampered { verified: true, mismatches: [] } zero-combat timeout MUST ALSO fail finalizeCliDeterminismVerification with allowTimeout: true
+    const cliTamperedZero = finalizeCliDeterminismVerification(
+      makeTamperedPassVerification(zeroCombatTimeout, zeroCombatTimeout),
+      { allowTimeout: true, enforcePerfByTideSum: true },
+    );
+    expect(cliTamperedZero.report.verified).toBe(false);
+    expect(
+      cliTamperedZero.report.mismatches.some(
+        (m) =>
+          m.field === 'run1.provenance' &&
+          Array.isArray(m.run1) &&
+          m.run1.some((msg) => typeof msg === 'string' && msg.includes('combatFrames')),
+      ),
+    ).toBe(true);
+    expect(
+      cliTamperedZero.report.mismatches.some(
+        (m) =>
+          m.field === 'run2.provenance' &&
+          Array.isArray(m.run2) &&
+          m.run2.some((msg) => typeof msg === 'string' && msg.includes('finalTick')),
+      ),
+    ).toBe(true);
+
+    // 3. Passing builtZero through finalizeCliDeterminismVerification must not duplicate run1.provenance / run2.provenance
+    const cliWrappedZero = finalizeCliDeterminismVerification(builtZero, {
+      allowTimeout: true,
+      enforcePerfByTideSum: true,
+    });
+    expect(cliWrappedZero.report.verified).toBe(false);
+    expect(cliWrappedZero.report.mismatches.filter((m) => m.field === 'run1.provenance')).toHaveLength(1);
+    expect(cliWrappedZero.report.mismatches.filter((m) => m.field === 'run2.provenance')).toHaveLength(1);
+
+    // 4. combatFrames=0 with finalTick>0 MUST fail
+    const zeroCombatPosTick = makeR102Report({
+      outcome: 'timeout',
+      measuredFrames: 6,
+      combatFrames: 0,
+      finalTick: 6,
+      cfwCount: 0,
+    });
+    expect(
+      buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+        zeroCombatPosTick,
+        zeroCombatPosTick,
+      ).verified,
+    ).toBe(false);
+    expect(
+      finalizeCliDeterminismVerification(
+        makeTamperedPassVerification(zeroCombatPosTick, zeroCombatPosTick),
+        { allowTimeout: true },
+      ).report.verified,
+    ).toBe(false);
+
+    // 5. combatFrames>0 with finalTick=0 MUST fail
+    const posCombatZeroTick = makeR102Report({
+      outcome: 'timeout',
+      measuredFrames: 6,
+      combatFrames: 6,
+      finalTick: 0,
+      cfwCount: 6,
+    });
+    expect(
+      buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+        posCombatZeroTick,
+        posCombatZeroTick,
+      ).verified,
+    ).toBe(false);
+    expect(
+      finalizeCliDeterminismVerification(
+        makeTamperedPassVerification(posCombatZeroTick, posCombatZeroTick),
+        { allowTimeout: true },
+      ).report.verified,
+    ).toBe(false);
+
+    // 6. combatFrames>0 & finalTick>0 with combatFrameWorkMs.count=0 MUST fail consistency check
+    const zeroCfwCount = makeR102Report({
+      outcome: 'timeout',
+      measuredFrames: 6,
+      combatFrames: 6,
+      finalTick: 6,
+      cfwCount: 0,
+    });
+    expect(
+      buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+        zeroCfwCount,
+        zeroCfwCount,
+      ).verified,
+    ).toBe(false);
+    expect(
+      finalizeCliDeterminismVerification(
+        makeTamperedPassVerification(zeroCfwCount, zeroCfwCount),
+        { allowTimeout: true },
+      ).report.verified,
+    ).toBe(false);
+
+    // 7. Non-finite / negative combatFrames & finalTick and Object.prototype pollution bypass attempts MUST fail
+    for (const [badLabel, badCombat, badTick] of [
+      ['NaN-combatFrames', Number.NaN, 6],
+      ['Inf-combatFrames', Number.POSITIVE_INFINITY, 6],
+      ['neg-combatFrames', -1, 6],
+      ['NaN-finalTick', 6, Number.NaN],
+      ['Inf-finalTick', 6, Number.POSITIVE_INFINITY],
+      ['neg-finalTick', 6, -1],
+    ] as const) {
+      const badRun = {
+        ...zeroCombatTimeout,
+        gameplay: {
+          ...zeroCombatTimeout.gameplay,
+          combatFrames: badCombat,
+          finalTick: badTick,
+        },
+      } as PlaytestRunReport;
+      expect(
+        buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+          badRun,
+          badRun,
+        ).verified,
+        `runner must reject ${badLabel}`,
+      ).toBe(false);
+      expect(
+        finalizeCliDeterminismVerification(
+          makeTamperedPassVerification(badRun, badRun),
+          { allowTimeout: true },
+        ).report.verified,
+        `CLI finalizer must reject ${badLabel}`,
+      ).toBe(false);
+    }
+
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'combatFrames', { value: 10, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'finalTick', { value: 10, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'count', { value: 10, configurable: true, writable: true });
+    try {
+      const strippedGameplay = { ...zeroCombatTimeout.gameplay } as Record<string, unknown>;
+      delete strippedGameplay['combatFrames'];
+      delete strippedGameplay['finalTick'];
+      const strippedCfw = { ...zeroCombatTimeout.performance.combatFrameWorkMs } as Record<string, unknown>;
+      delete strippedCfw['count'];
+      const protoRun = {
+        ...zeroCombatTimeout,
+        gameplay: strippedGameplay,
+        performance: {
+          ...zeroCombatTimeout.performance,
+          combatFrameWorkMs: strippedCfw,
+        },
+      } as unknown as PlaytestRunReport;
+
+      expect(
+        buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+          protoRun,
+          protoRun,
+        ).verified,
+      ).toBe(false);
+      expect(
+        finalizeCliDeterminismVerification(
+          makeTamperedPassVerification(protoRun, protoRun),
+          { allowTimeout: true },
+        ).report.verified,
+      ).toBe(false);
+    } finally {
+      delete objProto['combatFrames'];
+      delete objProto['finalTick'];
+      delete objProto['count'];
+    }
+
+    // 8. Positive control: matched normal timeout WITH positive combat execution (combatFrames>0 && finalTick>0) still passes under allowNormalTimeout/allowTimeout: true
+    const validCombatTimeout = makeR102Report({
+      outcome: 'timeout',
+      measuredFrames: 6,
+      combatFrames: 6,
+      finalTick: 6,
+      cfwCount: 6,
+    });
+    const validBuilt = buildDeterminismVerificationReport(
+      { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+      validCombatTimeout,
+      validCombatTimeout,
+    );
+    expect(validBuilt.verified).toBe(true);
+    expect(validBuilt.mismatches).toEqual([]);
+    const validCli = finalizeCliDeterminismVerification(validBuilt, {
+      allowTimeout: true,
+      enforcePerfByTideSum: true,
+    });
+    expect(validCli.report.verified).toBe(true);
+    expect(validCli.report.mismatches).toEqual([]);
+  });
+
+  it('[Sub-Bug 1] rejects paired pre-combat hang end-to-end in runDeterminismVerification even with allowNormalTimeout: true', async () => {
+    const createPreCombatHangHarness = (): ManagedMockCdpHarness =>
+      createManagedMockCdpHarness({
+        initialHeapUsedMb: 20,
+        onCollectGarbage: () => 20,
+        setupGame: ({ box, setCurrentFrame }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'intermission',
+              hp: 100,
+              maxHp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(0),
+            }),
+          );
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            box.setTelemetry(
+              makeTelemetrySnapshot({
+                tick: 0,
+                tide: 1,
+                phase: 'intermission',
+                hp: 100,
+                maxHp: 100,
+                turret: makeTurret(1, false),
+                horde: makeHorde(0),
+              }),
+            );
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+    vi.resetModules();
+    const mocks: readonly ManagedMockCdpHarness[] = [
+      createPreCombatHangHarness(),
+      createPreCombatHangHarness(),
+    ];
+    let nextIdx = 0;
+    function PairedHangCdpClient() {
+      const harness = mocks[nextIdx];
+      nextIdx += 1;
+      if (harness === undefined) {
+        throw new Error(`Unexpected CdpClient instantiation #${nextIdx}`);
+      }
+      return new harness.CdpClientClass();
+    }
+    mockRunnerDependencies(
+      PairedHangCdpClient as unknown as ManagedMockCdpHarness['CdpClientClass'],
+    );
+    try {
+      const { runDeterminismVerification } = await import('../../tools/playtest/runner.ts');
+      const report = await runDeterminismVerification({
+        turret: 'ashrain',
+        seed: 20261129,
+        mode: 'normal',
+        policy: 'dumb',
+        warmupFrames: 0,
+        maxFrames: 6,
+        ticksPerFrame: 1,
+        allowNormalTimeout: true,
+      });
+      expect(report.run1.gameplay.outcome).toBe('timeout');
+      expect(report.run1.gameplay.combatFrames).toBe(0);
+      expect(report.run1.gameplay.finalTick).toBe(0);
+      expect(report.verified).toBe(false);
+      expect(report.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+      expect(report.mismatches.some((m) => m.field === 'run2.provenance')).toBe(true);
+      expect(
+        finalizeCliDeterminismVerification(report, {
+          allowTimeout: true,
+          enforcePerfByTideSum: true,
+        }).report.verified,
+      ).toBe(false);
+    } finally {
+      for (const m of mocks) {
+        m.closeActiveClient();
+        await m.waitForSimExit();
+      }
+      vi.doUnmock('../../tools/playtest/process-manager.ts');
+      vi.doUnmock('../../tools/playtest/cdp.ts');
+      vi.doUnmock('node:child_process');
+      vi.resetModules();
+    }
+  });
+
+  it('[Sub-Bug 2] catches paired silent option drift across policy, startTide, ticksPerFrame, noHitstop, unlockAllCards, pace, mobile, viewport, dpr, warmupFrames, maxFrames, and screenshotsEnabled in both runner and CLI finalizer', () => {
+    const customNormalExpected = {
+      turret: 'cinderlob' as const,
+      seed: 424242,
+      mode: 'normal' as const,
+      policy: 'tactical' as const,
+      startTide: 10,
+      ticksPerFrame: 2,
+      noHitstop: false,
+      unlockAllCards: true,
+      pace: 'vsync' as const,
+      mobile: true,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      dpr: 3,
+      warmupFrames: 60,
+      maxFrames: 1000,
+      screenshotsEnabled: false,
+    };
+    const matchingNormalRun = makeR102Report({
+      turret: 'cinderlob',
+      seed: 424242,
+      mode: 'normal',
+      outcome: 'victory',
+      policy: 'tactical',
+      policyVersion: 'tactical-v2',
+      startTide: 10,
+      ticksPerFrame: 2,
+      noHitstop: false,
+      unlockAllCards: true,
+      pace: 'vsync',
+      mobile: true,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      dpr: 3,
+      warmupFrames: 60,
+      measuredFrames: 10,
+      combatFrames: 10,
+      finalTick: 20,
+      screenshotsEnabled: false,
+    });
+
+    // Positive control: full custom normal configuration passes both layers cleanly
+    const builtCustomNormal = buildDeterminismVerificationReport(
+      customNormalExpected,
+      matchingNormalRun,
+      matchingNormalRun,
+    );
+    expect(builtCustomNormal.verified).toBe(true);
+    expect(builtCustomNormal.mismatches).toEqual([]);
+    const cliCustomNormal = finalizeCliDeterminismVerification(
+      builtCustomNormal,
+      { enforcePerfByTideSum: true },
+      customNormalExpected,
+    );
+    expect(cliCustomNormal.report.verified).toBe(true);
+    expect(cliCustomNormal.report.mismatches).toEqual([]);
+    const cliCustomNormalViaOptBag = finalizeCliDeterminismVerification(builtCustomNormal, {
+      enforcePerfByTideSum: true,
+      expectedOptions: customNormalExpected,
+    });
+    expect(cliCustomNormalViaOptBag.report.verified).toBe(true);
+    expect(cliCustomNormalViaOptBag.report.mismatches).toEqual([]);
+
+    // Positive control: full custom stress configuration passes both layers cleanly
+    const customStressExpected = {
+      turret: 'ashrain' as const,
+      seed: 999999,
+      mode: 'stress' as const,
+      policy: 'dumb' as const,
+      startTide: null,
+      ticksPerFrame: 3,
+      noHitstop: true,
+      unlockAllCards: false,
+      pace: 'uncapped' as const,
+      mobile: false,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      dpr: 1,
+      warmupFrames: 120,
+      maxFrames: 20,
+      screenshotsEnabled: false,
+    };
+    const matchingStressRun = makeR102Report({
+      turret: 'ashrain',
+      seed: 999999,
+      mode: 'stress',
+      outcome: 'stress_complete',
+      policy: 'dumb',
+      policyVersion: 'dumb-v1',
+      startTide: null,
+      ticksPerFrame: 3,
+      noHitstop: true,
+      unlockAllCards: false,
+      pace: 'uncapped',
+      mobile: false,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      dpr: 1,
+      warmupFrames: 120,
+      measuredFrames: 20,
+      combatFrames: 20,
+      finalTick: 60,
+      screenshotsEnabled: false,
+    });
+    const builtCustomStress = buildDeterminismVerificationReport(
+      customStressExpected,
+      matchingStressRun,
+      matchingStressRun,
+    );
+    expect(builtCustomStress.verified).toBe(true);
+    expect(builtCustomStress.mismatches).toEqual([]);
+    expect(
+      finalizeCliDeterminismVerification(
+        builtCustomStress,
+        { enforcePerfByTideSum: true },
+        customStressExpected,
+      ).report.verified,
+    ).toBe(true);
+
+    // Paired silent drift matrix: BOTH runs are identical & individually valid, yet drifted from requested options
+    const driftCases: ReadonlyArray<{
+      readonly name: string;
+      readonly expected: BuildDeterminismVerificationOptions;
+      readonly driftedRun: PlaytestRunReport;
+      readonly expectedField: string;
+    }> = [
+      {
+        name: 'policy tactical -> dumb',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, policy: 'dumb', policyVersion: 'dumb-v1', measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.policy',
+      },
+      {
+        name: 'policyVersion tactical-v2 -> tactical-v1 drift',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, policy: 'tactical', policyVersion: 'tactical-v1', measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.policy',
+      },
+      {
+        name: 'startTide 10 -> null',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, startTide: null, unlockAllCards: true, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.startTide',
+      },
+      {
+        name: 'startTide null -> 10',
+        expected: { ...customNormalExpected, startTide: null },
+        driftedRun: makeR102Report({ ...customNormalExpected, startTide: 10, unlockAllCards: true, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.startTide',
+      },
+      {
+        name: 'ticksPerFrame 2 -> 1',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, ticksPerFrame: 1, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.ticksPerFrame',
+      },
+      {
+        name: 'noHitstop true -> false (stress)',
+        expected: { ...customStressExpected },
+        driftedRun: makeR102Report({ ...customStressExpected, outcome: 'stress_complete', noHitstop: false, measuredFrames: 20, combatFrames: 20, finalTick: 60 }),
+        expectedField: 'options.noHitstop',
+      },
+      {
+        name: 'noHitstop false -> true (stress)',
+        expected: { ...customStressExpected, noHitstop: false },
+        driftedRun: makeR102Report({ ...customStressExpected, outcome: 'stress_complete', noHitstop: true, measuredFrames: 20, combatFrames: 20, finalTick: 60 }),
+        expectedField: 'options.noHitstop',
+      },
+      {
+        name: 'unlockAllCards true -> false',
+        expected: { ...customNormalExpected, startTide: null, unlockAllCards: true },
+        driftedRun: makeR102Report({ ...customNormalExpected, startTide: null, unlockAllCards: false, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.unlockAllCards',
+      },
+      {
+        name: 'unlockAllCards false -> true',
+        expected: { ...customNormalExpected, startTide: null, unlockAllCards: false },
+        driftedRun: makeR102Report({ ...customNormalExpected, startTide: null, unlockAllCards: true, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.unlockAllCards',
+      },
+      {
+        name: 'pace vsync -> fast',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, pace: 'fast', measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.pace',
+      },
+      {
+        name: 'mobile true -> false',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, mobile: false, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.mobile',
+      },
+      {
+        name: 'mobile true -> omitted viewport.mobile',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, mobile: false, omitViewportMobile: true, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.mobile',
+      },
+      {
+        name: 'mobile false -> true',
+        expected: { ...customNormalExpected, mobile: false },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.mobile',
+      },
+      {
+        name: 'viewportWidth 390 -> 1280',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, viewportWidth: 1280, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.viewportWidth',
+      },
+      {
+        name: 'viewportHeight 844 -> 720',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, viewportHeight: 720, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.viewportHeight',
+      },
+      {
+        name: 'dpr 3 -> 1',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, dpr: 1, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.dpr',
+      },
+      {
+        name: 'warmupFrames 60 -> 0',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, warmupFrames: 0, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.warmupFrames',
+      },
+      {
+        name: 'maxFrames 100 -> stress measuredFrames 20',
+        expected: { ...customStressExpected, maxFrames: 100 },
+        driftedRun: makeR102Report({ ...customStressExpected, outcome: 'stress_complete', measuredFrames: 20, combatFrames: 20, finalTick: 60 }),
+        expectedField: 'options.maxFrames',
+      },
+      {
+        name: 'maxFrames 5 -> victory measuredFrames 10',
+        expected: { ...customNormalExpected, maxFrames: 5 },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.maxFrames',
+      },
+      {
+        name: 'screenshotsEnabled true -> false',
+        expected: { ...customNormalExpected, screenshotsEnabled: true },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.screenshotsEnabled',
+      },
+      {
+        name: 'screenshotDir set -> screenshotsEnabled false',
+        expected: { ...customNormalExpected, screenshotsEnabled: undefined, screenshotDir: '/tmp/shots' },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.screenshotsEnabled',
+      },
+      {
+        name: 'turret drift (CLI + runner)',
+        expected: { ...customNormalExpected, turret: 'ashrain' },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.turret',
+      },
+      {
+        name: 'seed drift (CLI + runner)',
+        expected: { ...customNormalExpected, seed: 111111 },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.seed',
+      },
+      {
+        name: 'mode drift (CLI + runner)',
+        expected: { ...customNormalExpected, mode: 'stress', startTide: null },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.mode',
+      },
+    ];
+
+    for (const tc of driftCases) {
+      const built = buildDeterminismVerificationReport(
+        tc.expected,
+        tc.driftedRun,
+        tc.driftedRun,
+      );
+      expect(built.verified, `runner drift case "${tc.name}" must fail`).toBe(false);
+      expect(
+        built.mismatches.some((m) => m.field === tc.expectedField),
+        `runner drift case "${tc.name}" must report ${tc.expectedField} (got ${JSON.stringify(built.mismatches)})`,
+      ).toBe(true);
+
+      // Tampered CLI verification payload with verified:true, mismatches:[] MUST ALSO catch drift via 3rd-arg expectedOptions AND 2nd-arg options.expectedOptions
+      const cliTampered = finalizeCliDeterminismVerification(
+        makeTamperedPassVerification(tc.driftedRun, tc.driftedRun),
+        { enforcePerfByTideSum: true },
+        tc.expected,
+      );
+      expect(cliTampered.report.verified, `CLI tampered drift case "${tc.name}" must fail`).toBe(false);
+      expect(
+        cliTampered.report.mismatches.some((m) => m.field === tc.expectedField),
+        `CLI tampered drift case "${tc.name}" must report ${tc.expectedField}`,
+      ).toBe(true);
+
+      const cliTamperedOptBag = finalizeCliDeterminismVerification(
+        makeTamperedPassVerification(tc.driftedRun, tc.driftedRun),
+        { enforcePerfByTideSum: true, expectedOptions: tc.expected },
+      );
+      expect(
+        cliTamperedOptBag.report.verified,
+        `CLI options.expectedOptions drift case "${tc.name}" must fail`,
+      ).toBe(false);
+      expect(
+        cliTamperedOptBag.report.mismatches.some((m) => m.field === tc.expectedField),
+        `CLI options.expectedOptions drift case "${tc.name}" must report ${tc.expectedField}`,
+      ).toBe(true);
+
+      // Wrapping runner output in CLI finalizer with identical expectedOptions MUST NOT duplicate options.* mismatch
+      const cliWrapped = finalizeCliDeterminismVerification(
+        built,
+        { enforcePerfByTideSum: true },
+        tc.expected,
+      );
+      expect(cliWrapped.report.verified).toBe(false);
+      expect(
+        cliWrapped.report.mismatches.filter((m) => m.field === tc.expectedField),
+      ).toHaveLength(1);
+    }
+  });
+
+  it('[Sub-Bug 2] preserves backward compatibility for minimal {turret,seed,mode} callers, resists prototype pollution, and fails closed on invalid options', () => {
+    const customRun = makeR102Report({
+      turret: 'cinderlob',
+      seed: 424242,
+      mode: 'normal',
+      outcome: 'victory',
+      policy: 'dumb',
+      policyVersion: 'dumb-v1',
+      startTide: 10,
+      ticksPerFrame: 2,
+      noHitstop: false,
+      unlockAllCards: true,
+      pace: 'vsync',
+      mobile: true,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      dpr: 3,
+      warmupFrames: 60,
+      measuredFrames: 10,
+      combatFrames: 10,
+      finalTick: 20,
+    });
+
+    // 1. Minimal caller passing ONLY { turret, seed, mode } MUST STILL PASS without falsely failing omitted options
+    const minimalBuilt = buildDeterminismVerificationReport(
+      { turret: 'cinderlob', seed: 424242, mode: 'normal' },
+      customRun,
+      customRun,
+    );
+    expect(minimalBuilt.verified).toBe(true);
+    expect(minimalBuilt.mismatches).toEqual([]);
+    expect(finalizeCliDeterminismVerification(minimalBuilt).report.verified).toBe(true);
+
+    // 2. Global Object.prototype pollution MUST NOT inject spurious option constraints OR satisfy explicit requested options
+    const objProto = Object.prototype as Record<string, unknown>;
+    const pollutedProps: Readonly<Record<string, unknown>> = {
+      policy: 'tactical',
+      startTide: 5,
+      ticksPerFrame: 3,
+      noHitstop: true,
+      unlockAllCards: false,
+      pace: 'fast',
+      mobile: false,
+      width: 1920,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+      dpr: 2,
+      warmupFrames: 120,
+      maxFrames: 1,
+      screenshotsEnabled: true,
+      screenshotDir: '/tmp/polluted',
+      expectedOptions: { policy: 'tactical' },
+    };
+    for (const [key, val] of Object.entries(pollutedProps)) {
+      Object.defineProperty(objProto, key, { value: val, configurable: true, writable: true });
+    }
+    try {
+      // Minimal callers remain unaffected by Object.prototype pollution
+      const minimalUnderPollution = buildDeterminismVerificationReport(
+        { turret: 'cinderlob', seed: 424242, mode: 'normal' },
+        customRun,
+        customRun,
+      );
+      expect(minimalUnderPollution.verified).toBe(true);
+      expect(minimalUnderPollution.mismatches).toEqual([]);
+      const cliMinimalUnderPollution = finalizeCliDeterminismVerification(minimalUnderPollution);
+      expect(cliMinimalUnderPollution.report.verified).toBe(true);
+
+      // Runs inheriting matching option fields from Object.prototype (missing own properties) MUST FAIL explicit requested options
+      const strippedVp = { ...customRun.environment.viewport } as Record<string, unknown>;
+      delete strippedVp['width'];
+      expect(Object.prototype.hasOwnProperty.call(strippedVp, 'width')).toBe(false);
+      expect(strippedVp['width']).toBe(1920);
+      const protoInheritedRun = {
+        ...customRun,
+        environment: {
+          ...customRun.environment,
+          viewport: strippedVp,
+        },
+      } as unknown as PlaytestRunReport;
+      const protoTargetBuilt = buildDeterminismVerificationReport(
+        {
+          turret: 'cinderlob',
+          seed: 424242,
+          mode: 'normal',
+          viewportWidth: 1920,
+        },
+        protoInheritedRun,
+        protoInheritedRun,
+      );
+      expect(protoTargetBuilt.verified).toBe(false);
+      expect(protoTargetBuilt.mismatches.some((m) => m.field === 'options.viewportWidth')).toBe(
+        true,
+      );
+    } finally {
+      for (const key of Object.keys(pollutedProps)) {
+        delete objProto[key];
+      }
+    }
+
+    // 3. Invalid option values and malformed expectedOptions MUST fail closed
+    const invalidOptionCases: ReadonlyArray<{
+      readonly label: string;
+      readonly opts: Record<string, unknown>;
+      readonly field: string;
+    }> = [
+      { label: 'policy=bogus', opts: { policy: 'bogus' }, field: 'options.policy' },
+      { label: 'startTide=1', opts: { startTide: 1 }, field: 'options.startTide' },
+      { label: 'startTide=21', opts: { startTide: 21 }, field: 'options.startTide' },
+      { label: 'stress+startTide=10', opts: { mode: 'stress', startTide: 10 }, field: 'options.startTide' },
+      { label: 'normal+noHitstop=true', opts: { mode: 'normal', noHitstop: true }, field: 'options.noHitstop' },
+      { label: 'ticksPerFrame=4', opts: { ticksPerFrame: 4 }, field: 'options.ticksPerFrame' },
+      { label: 'dpr=99', opts: { dpr: 99 }, field: 'options.dpr' },
+      { label: 'warmupFrames=-1', opts: { warmupFrames: -1 }, field: 'options.warmupFrames' },
+      { label: 'maxFrames=0', opts: { maxFrames: 0 }, field: 'options.maxFrames' },
+      { label: 'screenshotsEnabled="yes"', opts: { screenshotsEnabled: 'yes' }, field: 'options.screenshotsEnabled' },
+      {
+        label: 'contradictory screenshotsEnabled+screenshotDir',
+        opts: { screenshotsEnabled: true, screenshotDir: '' },
+        field: 'options.screenshotsEnabled',
+      },
+    ];
+    for (const ic of invalidOptionCases) {
+      const builtInvalid = buildDeterminismVerificationReport(
+        {
+          turret: 'cinderlob',
+          seed: 424242,
+          mode: 'normal',
+          ...ic.opts,
+        } as unknown as BuildDeterminismVerificationOptions,
+        customRun,
+        customRun,
+      );
+      expect(builtInvalid.verified, `invalid option ${ic.label} must fail runner`).toBe(false);
+      expect(builtInvalid.mismatches.some((m) => m.field === ic.field)).toBe(true);
+
+      const cliInvalid = finalizeCliDeterminismVerification(
+        minimalBuilt,
+        undefined,
+        ic.opts as unknown as DeterminismExpectedOptions,
+      );
+      expect(cliInvalid.report.verified, `invalid option ${ic.label} must fail CLI`).toBe(false);
+      expect(cliInvalid.report.mismatches.some((m) => m.field === ic.field)).toBe(true);
+    }
+
+    for (const malformedExpected of [null, [], 'bad', 123] as unknown[]) {
+      const cliMalformedArg = finalizeCliDeterminismVerification(
+        minimalBuilt,
+        undefined,
+        malformedExpected as DeterminismExpectedOptions,
+      );
+      expect(cliMalformedArg.report.verified).toBe(false);
+      expect(cliMalformedArg.report.mismatches.some((m) => m.field === 'options')).toBe(true);
+
+      const cliMalformedBag = finalizeCliDeterminismVerification(minimalBuilt, {
+        expectedOptions: malformedExpected as DeterminismExpectedOptions,
+      });
+      expect(cliMalformedBag.report.verified).toBe(false);
+      expect(
+        cliMalformedBag.report.mismatches.some((m) => m.field === 'options.expectedOptions'),
+      ).toBe(true);
+    }
+  });
+
+  it('[Sub-Bug 2] wires CLI parseCliArgs -> buildCliDeterminismExpectedOptions -> finalizeCliDeterminismVerification end-to-end and blocks full option drift', () => {
+    const cliArgs = parseCliArgs([
+      '--verify-determinism',
+      '--turret=cinderlob',
+      '--seed=424242',
+      '--policy=tactical',
+      '--start-tide=10',
+      '--ticks-per-frame=2',
+      '--mobile',
+      '--pace=vsync',
+      '--warmup-frames=60',
+    ]);
+    const cliRunOptions = {
+      turret: cliArgs.turret,
+      seed: cliArgs.seed,
+      mode: cliArgs.mode,
+      policy: cliArgs.policy,
+      ...(cliArgs.noHitstop !== undefined ? { noHitstop: cliArgs.noHitstop } : {}),
+      ...(cliArgs.unlockAllCards ? { unlockAllCards: true } : {}),
+      ...(cliArgs.startTide !== undefined ? { startTide: cliArgs.startTide } : {}),
+      ticksPerFrame: cliArgs.ticksPerFrame,
+      viewportWidth: cliArgs.viewportWidth,
+      viewportHeight: cliArgs.viewportHeight,
+      dpr: cliArgs.dpr,
+      mobile: cliArgs.mobile,
+      port: cliArgs.port,
+      tmpRoot: cliArgs.tmpRoot,
+      ...(cliArgs.maxFrames !== undefined ? { maxFrames: cliArgs.maxFrames } : {}),
+      ...(cliArgs.warmupFrames !== undefined ? { warmupFrames: cliArgs.warmupFrames } : {}),
+      ...(cliArgs.pace !== undefined ? { pace: cliArgs.pace } : {}),
+      ...(cliArgs.screenshotDir !== undefined ? { screenshotDir: cliArgs.screenshotDir } : {}),
+      ...(cliArgs.chromePath !== undefined ? { chromePath: cliArgs.chromePath } : {}),
+    };
+    const expectedFromCli = buildCliDeterminismExpectedOptions(cliRunOptions);
+    expect(expectedFromCli).toEqual({
+      turret: 'cinderlob',
+      seed: 424242,
+      mode: 'normal',
+      policy: 'tactical',
+      startTide: 10,
+      ticksPerFrame: 2,
+      noHitstop: false,
+      unlockAllCards: true,
+      pace: 'vsync',
+      mobile: true,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      dpr: 3,
+      warmupFrames: 60,
+      maxFrames: 60_000,
+      screenshotsEnabled: false,
+    });
+
+    // Matching CLI run passes end-to-end
+    const matchingRun = makeR102Report({
+      turret: 'cinderlob',
+      seed: 424242,
+      mode: 'normal',
+      outcome: 'victory',
+      policy: 'tactical',
+      policyVersion: 'tactical-v2',
+      startTide: 10,
+      ticksPerFrame: 2,
+      noHitstop: false,
+      unlockAllCards: true,
+      pace: 'vsync',
+      mobile: true,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      dpr: 3,
+      warmupFrames: 60,
+      measuredFrames: 10,
+      combatFrames: 10,
+      finalTick: 20,
+      screenshotsEnabled: false,
+    });
+    const passCli = finalizeCliDeterminismVerification(
+      makeTamperedPassVerification(matchingRun, matchingRun),
+      { allowTimeout: cliArgs.allowTimeout, enforcePerfByTideSum: true },
+      expectedFromCli,
+    );
+    expect(passCli.report.verified).toBe(true);
+    expect(passCli.report.mismatches).toEqual([]);
+
+    // Paired silent drift back to defaults (policy=dumb, startTide=null, tpf=1, mobile=false, unlockAllCards=false, pace=fast, 1280x720@1, warmup=0) MUST fail with all drifted fields reported
+    const driftedDefaultRun = makeR102Report({
+      turret: 'cinderlob',
+      seed: 424242,
+      mode: 'normal',
+      outcome: 'victory',
+      policy: 'dumb',
+      policyVersion: 'dumb-v1',
+      startTide: null,
+      ticksPerFrame: 1,
+      noHitstop: false,
+      unlockAllCards: false,
+      pace: 'fast',
+      mobile: false,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      dpr: 1,
+      warmupFrames: 0,
+      measuredFrames: 10,
+      combatFrames: 10,
+      finalTick: 20,
+      screenshotsEnabled: false,
+    });
+    const failCli = finalizeCliDeterminismVerification(
+      makeTamperedPassVerification(driftedDefaultRun, driftedDefaultRun),
+      { allowTimeout: cliArgs.allowTimeout, enforcePerfByTideSum: true },
+      expectedFromCli,
+    );
+    expect(failCli.report.verified).toBe(false);
+    const mismatchFields = new Set(failCli.report.mismatches.map((m) => m.field));
+    for (const expectedField of [
+      'options.policy',
+      'options.startTide',
+      'options.ticksPerFrame',
+      'options.unlockAllCards',
+      'options.pace',
+      'options.mobile',
+      'options.viewportWidth',
+      'options.viewportHeight',
+      'options.dpr',
+      'options.warmupFrames',
+    ]) {
+      expect(
+        mismatchFields.has(expectedField),
+        `CLI full-drift check must report ${expectedField} (got ${JSON.stringify([...mismatchFields])})`,
+      ).toBe(true);
+    }
+
+    // Prototype pollution immunity on buildCliDeterminismExpectedOptions
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'startTide', { value: 15, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'unlockAllCards', { value: true, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'screenshotDir', { value: '/tmp/polluted', configurable: true, writable: true });
+    try {
+      const cleanDefaultExpected = buildCliDeterminismExpectedOptions({
+        turret: 'ashrain',
+        seed: 20261129,
+        mode: 'normal',
+      });
+      expect(cleanDefaultExpected.startTide).toBe(null);
+      expect(cleanDefaultExpected.unlockAllCards).toBe(false);
+      expect(cleanDefaultExpected.screenshotsEnabled).toBe(false);
+    } finally {
+      delete objProto['startTide'];
+      delete objProto['unlockAllCards'];
+      delete objProto['screenshotDir'];
+    }
+  });
+
+  it('[P2-1a] guards buildCliDeterminismExpectedOptions(undefined/null) against polluted Object.prototype.startTide/noHitstop/screenshotDir', () => {
+    const objProto = Object.prototype as Record<string, unknown>;
+    const cliPolluted: Readonly<Record<string, unknown>> = {
+      startTide: 15,
+      noHitstop: true,
+      unlockAllCards: true,
+      screenshotDir: '/tmp/polluted',
+    };
+    for (const [k, v] of Object.entries(cliPolluted)) {
+      Object.defineProperty(objProto, k, { value: v, configurable: true, writable: true });
+    }
+    try {
+      for (const nonPlain of [undefined, null] as unknown[]) {
+        const expected = buildCliDeterminismExpectedOptions(
+          nonPlain as Partial<PlaytestRunOptions>,
+        );
+        expect(expected.turret).toBe('ashrain');
+        expect(expected.mode).toBe('normal');
+        expect(expected.startTide).toBe(null);
+        expect(expected.noHitstop).toBe(false);
+        expect(expected.unlockAllCards).toBe(false);
+        expect(expected.screenshotsEnabled).toBe(false);
+      }
+    } finally {
+      for (const k of Object.keys(cliPolluted)) {
+        delete objProto[k];
+      }
+    }
+  });
+
+  it('[P2-1b] guards runDeterminismVerification(undefined/null) against polluted Object.prototype.startTide/noHitstop/screenshotDir/port', async () => {
+    const objProto = Object.prototype as Record<string, unknown>;
+    vi.resetModules();
+    const capturedPorts: number[] = [];
+    vi.doMock('../../tools/playtest/process-manager.ts', () => ({
+      DEFAULT_PLAYTEST_PORT: 4173,
+      DEFAULT_TMP_ROOT: tmpdir(),
+      resolveChromePath: () => 'mock-chrome',
+      ensureViteServer: async (_projectRoot: string, port: number) => {
+        capturedPorts.push(port);
+        throw new Error('SENTINEL_AFTER_NORMALIZE');
+      },
+      launchHeadlessChrome: async () => {
+        throw new Error('Unexpected launchHeadlessChrome call');
+      },
+    }));
+    const runnerPolluted: Readonly<Record<string, unknown>> = {
+      startTide: 15,
+      noHitstop: true,
+      screenshotDir: '/tmp/polluted',
+      port: 59999,
+    };
+    try {
+      const { runDeterminismVerification } = await import('../../tools/playtest/runner.ts');
+      for (const [k, v] of Object.entries(runnerPolluted)) {
+        Object.defineProperty(objProto, k, { value: v, configurable: true, writable: true });
+      }
+      try {
+        await expect(runDeterminismVerification(undefined)).rejects.toThrow(
+          'SENTINEL_AFTER_NORMALIZE',
+        );
+        await expect(
+          runDeterminismVerification(null as unknown as Partial<PlaytestRunOptions>),
+        ).rejects.toThrow('SENTINEL_AFTER_NORMALIZE');
+        expect(capturedPorts).toEqual([4173, 4173]);
+      } finally {
+        for (const k of Object.keys(runnerPolluted)) {
+          delete objProto[k];
+        }
+      }
+    } finally {
+      vi.doUnmock('../../tools/playtest/process-manager.ts');
+      vi.resetModules();
+    }
+  });
+
+  it('[P2-1c] guards resolveEffectiveDeterminismExpectedOptions(null/stripped) against TypeError and Object.prototype pollution', () => {
+    const objProto = Object.prototype as Record<string, unknown>;
+    const resolvePolluted: Readonly<Record<string, unknown>> = {
+      turret: 'cinderlob',
+      seed: 999,
+      mode: 'stress',
+      policy: 'dumb',
+      startTide: 15,
+      ticksPerFrame: 3,
+      noHitstop: true,
+      unlockAllCards: true,
+      pace: 'vsync',
+      mobile: true,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+      dpr: 2,
+      warmupFrames: 120,
+      maxFrames: 1,
+      screenshotDir: '/tmp/polluted',
+    };
+    for (const [k, v] of Object.entries(resolvePolluted)) {
+      Object.defineProperty(objProto, k, { value: v, configurable: true, writable: true });
+    }
+    try {
+      const fromNull = resolveEffectiveDeterminismExpectedOptions(
+        null as unknown as PlaytestRunOptions,
+      );
+      expect(fromNull).toEqual({
+        turret: undefined,
+        seed: undefined,
+        mode: undefined,
+        policy: undefined,
+        startTide: null,
+        ticksPerFrame: undefined,
+        noHitstop: undefined,
+        unlockAllCards: false,
+        pace: undefined,
+        mobile: undefined,
+        viewportWidth: undefined,
+        viewportHeight: undefined,
+        dpr: undefined,
+        warmupFrames: undefined,
+        maxFrames: undefined,
+        screenshotsEnabled: false,
+      });
+
+      const fromStripped = resolveEffectiveDeterminismExpectedOptions({
+        turret: 'ashrain',
+        seed: 20261129,
+        mode: 'normal',
+      } as unknown as PlaytestRunOptions);
+      expect(fromStripped).toEqual({
+        turret: 'ashrain',
+        seed: 20261129,
+        mode: 'normal',
+        policy: undefined,
+        startTide: null,
+        ticksPerFrame: undefined,
+        noHitstop: undefined,
+        unlockAllCards: false,
+        pace: undefined,
+        mobile: undefined,
+        viewportWidth: undefined,
+        viewportHeight: undefined,
+        dpr: undefined,
+        warmupFrames: undefined,
+        maxFrames: undefined,
+        screenshotsEnabled: false,
+      });
+    } finally {
+      for (const k of Object.keys(resolvePolluted)) {
+        delete objProto[k];
+      }
+    }
+  });
+
+  it('[P2-1d] guards collectDeterminismExpectedOptionMismatches(..., {}) against polluted Object.prototype.requireCoreOptions = true', () => {
+    const objProto = Object.prototype as Record<string, unknown>;
+    const cleanRun = makeR102Report({
+      turret: 'ashrain',
+      seed: 20261129,
+      mode: 'normal',
+      outcome: 'victory',
+      policy: 'tactical',
+      policyVersion: 'tactical-v2',
+      measuredFrames: 10,
+      combatFrames: 10,
+      finalTick: 20,
+    });
+    Object.defineProperty(objProto, 'requireCoreOptions', {
+      value: true,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const mismatchesFromEmptyConfig = collectDeterminismExpectedOptionMismatches(
+        { policy: 'tactical' },
+        cleanRun,
+        cleanRun,
+        {},
+      );
+      expect(mismatchesFromEmptyConfig).toEqual([]);
+
+      const mismatchesFromExplicitRequireCore = collectDeterminismExpectedOptionMismatches(
+        { policy: 'tactical' },
+        cleanRun,
+        cleanRun,
+        { requireCoreOptions: true },
+      );
+      const requiredFields = new Set(mismatchesFromExplicitRequireCore.map((m) => m.field));
+      expect(requiredFields.has('options.turret')).toBe(true);
+      expect(requiredFields.has('options.seed')).toBe(true);
+      expect(requiredFields.has('options.mode')).toBe(true);
+    } finally {
+      delete objProto['requireCoreOptions'];
+    }
   });
 });
