@@ -69,6 +69,10 @@ export interface BotControllerState {
   bulwarkCeaseFireTicks: number;
   emberHoldFireTicks: number;
   bulwarkPreReloadEmberTicks: number;
+  lastEmberShotTick: number;
+  lastObservedKills: number;
+  prevCloseDefenseAsherIds: number[];
+  prevCloseDefenseAsherYs: number[];
   weldDroneBarrierGrantedInTide: number;
   weldDroneHullRepairedInTide: number;
   lastLiveTurretHp: number;
@@ -218,6 +222,7 @@ export interface BotThrottleInput {
   readonly tide?: number;
   readonly ticksPerFrame?: number;
   readonly hitstopMs: number;
+  readonly kills?: number;
   readonly hp: number | null | undefined;
   readonly maxHp: number | null | undefined;
   readonly hasEngageable: boolean;
@@ -519,6 +524,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   const BOSS_HUD_BOTTOM_Y = 108;
   const LAW_BOSS_HUD_BOTTOM_Y = 130;
   const ASHENCROWN_DEFAULT_RADIUS = 51;
+  // [R94-2] SSOT src/data/tidebringers.ts:424 (Ashencrown P3 hpThresholdRatio=0.33) &
+  // src/sim/tidebringer.ts:879-891 (P2 minHpFloor = ceil(maxHp*0.33)+1; P3 minHpFloor = 1).
+  const ASHENCROWN_P3_HP_THRESHOLD_RATIO = 0.33;
+  const ASHENCROWN_MIN_EFFECTIVE_BACKLASH_RATIO = 0.025;
   const BOSS_RADIUS_MAX = 200;
   const MAX_AIM_Y = 844;
 
@@ -723,6 +732,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ? Math.min(10_000, Math.max(1, cardConstants.bulwarkSlamRadiusRoadUnits))
       : 225;
   const BULWARK_SLAM_RADIUS_PX = BULWARK_SLAM_RADIUS_ROAD_UNITS * 0.75;
+  // [R99-3 R3] #50 close-defense +2 rebuild zone SSOT (src/sim/cardsExpansion.ts:341,7172):
+  // 160 road units = 120px from defenseLineY (820 - 120 = 700).
+  const BULWARK_REBUILD_RANGE_PX = 160 * 0.75;
+  const BULWARK_REBUILD_MIN_Y = 820 - BULWARK_REBUILD_RANGE_PX;
+  // [R99-3] #36 ballistics-ember-detonator SSOT timing (src/sim/cardsExpansion.ts:1668,1676,4406,5234):
+  // 0.50s (30t) intentional hold-fire detonation (yields ticks 1..29), 6.0s (360t) ember charge duration.
+  const EMBER_DETONATOR_HOLD_TICKS = 30;
+  const EMBER_DETONATOR_YIELD_MAX_TICKS = EMBER_DETONATOR_HOLD_TICKS - 1;
+  const EMBER_DETONATOR_DURATION_TICKS = 360;
   // [R49-1 / Commit Q10D] Batch 3A #26 chassis-cryo-inversion-core SSOT defaults (10%-35% redline +1.10x cold FR, >45% -6%/10% FR, 0.55 floor, 0.90x cool)
   const CRYO_LOW_REDLINE_MIN_RATIO =
     typeof cardConstants?.cryoLowRedlineMinRatio === 'number' &&
@@ -1639,6 +1657,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       bulwarkCeaseFireTicks: 0,
       emberHoldFireTicks: 0,
       bulwarkPreReloadEmberTicks: 0,
+      lastEmberShotTick: -1,
+      lastObservedKills: -1,
+      prevCloseDefenseAsherIds: [],
+      prevCloseDefenseAsherYs: [],
       weldDroneBarrierGrantedInTide: 0,
       weldDroneHullRepairedInTide: 0,
       lastLiveTurretHp: -1,
@@ -2452,10 +2474,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     return flankHusks;
   }
 
-  // [R92-1] T20 Ashencrown P2/P3 escort-kill true-damage backlash (src/sim/tidebringer.ts:845-903):
+  // [R92-1 / R94-2] T20 Ashencrown P2/P3 escort-kill true-damage backlash (src/sim/tidebringer.ts:845-903):
   // P2 ash-warder rebounds 12% maxHp, P2 fissure-husk rebounds 5% maxHp, P3 summoned escorts rebound 7% maxHp.
-  // Only active when an engageable (non-entering, non-transitioning) P2/P3 Ashencrown is on the field
-  // and no urgent non-Boss defense-line threat demands immediate interception.
+  // Backlash drains shield first, then HP strictly down to minHpFloor ONLY (P2: Math.ceil(maxHp * 0.33) + 1;
+  // P3: 1 HP) — it can NEVER push P2 across the P3 phase gate or finish P3 at 1 HP.
+  // Only active when an engageable (non-entering, non-transitioning) P2/P3 Ashencrown has meaningful
+  // realizable shield + HP drain above its floor and no urgent non-Boss defense-line threat demands interception.
   function findAshencrownBacklashEscortMap(
     engageable: readonly TelemetryAsherSnapshot[],
   ): ReadonlyMap<number, number> {
@@ -2484,6 +2508,21 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (ashencrown === null) {
       return EMPTY_NUMBER_MAP;
     }
+    const safeMaxHp =
+      Number.isFinite(ashencrown.maxHp) && ashencrown.maxHp > 0
+        ? ashencrown.maxHp
+        : Math.max(1, ashencrown.hp);
+    const minHpFloor =
+      ashencrown.formIndex === 2
+        ? Math.max(1, Math.ceil(safeMaxHp * ASHENCROWN_P3_HP_THRESHOLD_RATIO) + 1)
+        : 1;
+    const availShield =
+      Number.isFinite(ashencrown.shield) && ashencrown.shield > 0 ? ashencrown.shield : 0;
+    const availHpAboveFloor = Math.max(0, ashencrown.hp - minHpFloor);
+    const availBacklashDrain = availShield + availHpAboveFloor;
+    if (availBacklashDrain <= 1e-6) {
+      return EMPTY_NUMBER_MAP;
+    }
     const map = new Map<number, number>();
     for (let i = 0; i < engageable.length; i += 1) {
       const a = engageable[i]!;
@@ -2493,13 +2532,19 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         Number.isFinite(a.summonerBossId) &&
         a.summonerBossId === ashencrown.id
       ) {
-        const ratio =
+        const rawRatio =
           ashencrown.formIndex === 2
             ? a.kind === 'fissure-husk'
               ? 0.05
               : 0.12
             : 0.07;
-        map.set(a.id, ratio);
+        const rawBudget = Math.round(safeMaxHp * rawRatio);
+        const effectiveDrain = Math.min(rawBudget, availBacklashDrain);
+        const effectiveRatio = effectiveDrain / safeMaxHp;
+        if (effectiveRatio < ASHENCROWN_MIN_EFFECTIVE_BACKLASH_RATIO) {
+          continue;
+        }
+        map.set(a.id, effectiveRatio);
       }
     }
     return map.size > 0 ? map : EMPTY_NUMBER_MAP;
@@ -3081,6 +3126,36 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     return hasCard(appliedCardIds, 'ballistics-slag-mine-stake')
       ? 0.5 + SLAG_MINE_MORTAR_FUSE_ADD_SEC
       : 0.5;
+  }
+
+  // [R99-3 R2] Safe upper bound on single-shot projectile flight ticks (accounting for #39's 0.92x speed
+  // multiplier across src/data/turrets.ts range/speed/hover SSOT) before a fired shot can no longer hit
+  // and plant a fresh #36 ember charge.
+  function resolveEmberMaxFlightTicks(
+    turretId: string,
+    appliedCardIds: readonly string[],
+  ): number {
+    switch (turretId) {
+      case 'tidereel':
+        // Outbound (900px) + 0.45s (27t) hover + return (900px) at #39 0.92x speed = 51+27+51 = 129t (+3t margin)
+        return 132;
+      case 'ashrain':
+        // 860px / (1050 * 0.92) * 60 = 53.4t (+margin)
+        return 56;
+      case 'mawbore':
+        // 760px / (980 * 0.92) * 60 = 50.6t (+margin)
+        return 52;
+      case 'ridgebreaker':
+        // 980px / (1350 * 0.92) * 60 = 47.3t (+margin)
+        return 50;
+      case 'ashlance':
+        // 980px / (1600 * 0.92) * 60 = 40.0t (+margin)
+        return 42;
+      case 'cinderlob':
+        return Math.ceil(resolveCinderlobFuseSec(appliedCardIds) * 60);
+      default:
+        return 56;
+    }
   }
 
   function decideCinderlobAim(
@@ -4535,22 +4610,57 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     // crossing simY >= 700 suppress its own charge_interrupt or tether-break priority.
     let hasImminentNonBossBreach = false;
     let hasCriticalNonBossBreach = false;
+    let hasUrgentNonBossDefenseThreat = false;
     let interruptBoss: TelemetryAsherSnapshot | null = null;
+    let ashencrownFloorTarget: TelemetryAsherSnapshot | null = null;
+    const scorchUrgentYForFloor = SCORCH_WAKE_NEAR_DEATH_MIN_Y - 20;
     for (let i = 0; i < engageable.length; i += 1) {
       const a = engageable[i]!;
       if (!a.isBoss) {
+        if (
+          a.simY >= 640 ||
+          (a.kind === 'flare-skitter' && a.simY >= 480) ||
+          (isKilnRamEnraged(a) && a.simY >= 540) ||
+          (isScorchWakeEliteAsher(a) && a.simY >= scorchUrgentYForFloor)
+        ) {
+          hasUrgentNonBossDefenseThreat = true;
+        }
         if (a.simY >= 700) {
           hasImminentNonBossBreach = true;
           if (a.simY >= 770) {
             hasCriticalNonBossBreach = true;
           }
         }
-      } else if (
-        a.shieldTetherActive !== true &&
-        (a.telegraphKind === 'ranged_barrage' || a.telegraphKind === 'lunge_surge')
-      ) {
-        if (interruptBoss === null || a.simY > interruptBoss.simY) {
-          interruptBoss = a;
+      } else {
+        if (
+          a.shieldTetherActive !== true &&
+          (a.telegraphKind === 'ranged_barrage' || a.telegraphKind === 'lunge_surge')
+        ) {
+          if (interruptBoss === null || a.simY > interruptBoss.simY) {
+            interruptBoss = a;
+          }
+        }
+        if (
+          isAshencrownSnapshot(a) &&
+          a.shieldTetherActive !== true &&
+          !(Number.isFinite(a.shield) && a.shield > 0) &&
+          (a.formIndex === 2 || a.formIndex === 3)
+        ) {
+          const safeMaxHp =
+            Number.isFinite(a.maxHp) && a.maxHp > 0 ? a.maxHp : Math.max(1, a.hp);
+          const minHpFloor =
+            a.formIndex === 2
+              ? Math.max(1, Math.ceil(safeMaxHp * ASHENCROWN_P3_HP_THRESHOLD_RATIO) + 1)
+              : 1;
+          if (a.hp <= minHpFloor + 1e-6) {
+            if (
+              ashencrownFloorTarget === null ||
+              a.formIndex > ashencrownFloorTarget.formIndex ||
+              (a.formIndex === ashencrownFloorTarget.formIndex && a.simY > ashencrownFloorTarget.simY)
+            ) {
+              ashencrownFloorTarget = a;
+            }
+          }
         }
       }
     }
@@ -4620,6 +4730,58 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (turretId !== 'mawbore' || bossDist <= 740) {
         return recordEarlyAim(clampAimResult(interruptBoss.simX, interruptBoss.simY, true, false));
+      }
+    }
+
+    // [R94-2] When T20 Ashencrown has 0 shield and is pinned at its P3 1-HP clamp (1 shot kills climax Boss
+    // and instantly banishes all non-boss adds unless a wall-touching breach >= 770 must be stopped) or P2
+    // minHpFloor (1 shot crosses P2->P3 gate and ends swarm_tempo_surge when no urgent non-Boss threat exists),
+    // focus Ashencrown directly across all 6 turrets instead of chasing zero-backlash escorts/specials.
+    if (
+      ashencrownFloorTarget !== null &&
+      (ashencrownFloorTarget.formIndex === 3
+        ? !hasCriticalNonBossBreach
+        : !hasUrgentNonBossDefenseThreat)
+    ) {
+      const bossDist = Math.hypot(
+        ashencrownFloorTarget.simX - TURRET_X,
+        ashencrownFloorTarget.simY - TURRET_Y,
+      );
+      if (turretId === 'cinderlob') {
+        const leadY = clamp(
+          ashencrownFloorTarget.simY +
+            estimateAsherWorldSpeed(ashencrownFloorTarget, appliedCardIds) *
+              resolveCinderlobFuseSec(appliedCardIds),
+          TOP_ENGAGE_Y,
+          815,
+        );
+        return recordEarlyAim(clampAimResult(ashencrownFloorTarget.simX, leadY, true, false));
+      }
+      if (turretId === 'tidereel') {
+        const rx = ashencrownFloorTarget.simX - TURRET_X;
+        const ry = ashencrownFloorTarget.simY - TURRET_Y;
+        const len = Math.hypot(rx, ry);
+        if (len > 1e-3) {
+          const apexDist = Math.min(820, len + 32);
+          const clamped = clampPointAlongRay(
+            rx / len,
+            ry / len,
+            apexDist,
+            TOP_ENGAGE_Y + 16,
+            MAX_AIM_Y,
+          );
+          return recordEarlyAim({
+            aimX: clamped.x,
+            aimY: clamped.y,
+            hasEngageable: true,
+            holdFire: false,
+          });
+        }
+      }
+      if (turretId !== 'mawbore' || bossDist <= 740) {
+        return recordEarlyAim(
+          clampAimResult(ashencrownFloorTarget.simX, ashencrownFloorTarget.simY, true, false),
+        );
       }
     }
 
@@ -4774,6 +4936,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.bulwarkCeaseFireTicks = 0;
       controller.emberHoldFireTicks = 0;
       controller.bulwarkPreReloadEmberTicks = 0;
+      controller.lastEmberShotTick = -1;
+      controller.lastObservedKills = -1;
+      controller.prevCloseDefenseAsherIds = [];
+      controller.prevCloseDefenseAsherYs = [];
       controller.weldDroneBarrierGrantedInTide = 0;
       controller.weldDroneHullRepairedInTide = 0;
       controller.lastLiveTurretHp = -1;
@@ -4826,6 +4992,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     let hasUrgentCloseSpecial = false;
     let hasCasingBypassTarget = false;
     let hasLiveBoss = false;
+    let livingAsherCount = 0;
     let engageableNonBossCount = 0;
     let hasQuietRangedThreat = false;
     let hasEnemyInSlagBand = false;
@@ -4839,6 +5006,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     let approachingAsherThreat = 0;
     const nextNearScorchWakeIds: number[] = [];
     const nextNearScorchWakeYs: number[] = [];
+    const nextCloseDefenseAsherIds: number[] = [];
+    const nextCloseDefenseAsherYs: number[] = [];
     let maxAsherSimY = 0;
     let maxNonBossSimY = 0;
     let hasEnemyInQuenchCone = false;
@@ -4861,6 +5030,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (!a || !Number.isFinite(a.hp) || !(a.hp > 0)) {
           continue;
         }
+        livingAsherCount += 1;
         if (a.isBoss) {
           hasLiveBoss = true;
         }
@@ -4870,6 +5040,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           }
           if (!a.isBoss && a.simY > maxNonBossSimY) {
             maxNonBossSimY = a.simY;
+          }
+          if (hasKineticBulwarkSlam && a.simY >= BULWARK_REBUILD_MIN_Y - 40) {
+            nextCloseDefenseAsherIds.push(a.id);
+            nextCloseDefenseAsherYs.push(a.simY);
           }
         }
         if (isEngageableAsher(a)) {
@@ -5161,6 +5335,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.hadBreachfangP3LungePrevTick = false;
       controller.prevNearScorchWakeIds = [];
       controller.prevNearScorchWakeYs = [];
+      controller.prevCloseDefenseAsherIds = [];
+      controller.prevCloseDefenseAsherYs = [];
       controller.slagBleedCoolCycleActive = false;
       controller.slagBleedCoolStartTick = -1000;
       controller.bulwarkSlamCycleActive = false;
@@ -5171,6 +5347,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.bulwarkCeaseFireTicks = 0;
       controller.emberHoldFireTicks = 0;
       controller.bulwarkPreReloadEmberTicks = 0;
+      controller.lastEmberShotTick = -1000;
+      controller.lastObservedKills =
+        typeof snapshot.kills === 'number' &&
+        Number.isFinite(snapshot.kills) &&
+        snapshot.kills >= 0
+          ? Math.trunc(snapshot.kills)
+          : -1;
       controller.weldDroneBarrierGrantedInTide = 0;
       controller.weldDroneHullRepairedInTide = 0;
       controller.lastLiveTurretHp = -1;
@@ -5891,7 +6074,72 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
       }
     }
+    const prevObservedKills =
+      typeof controller.lastObservedKills === 'number' &&
+      Number.isFinite(controller.lastObservedKills) &&
+      controller.lastObservedKills >= 0
+        ? Math.trunc(controller.lastObservedKills)
+        : -1;
+    const liveKills =
+      typeof snapshot.kills === 'number' &&
+      Number.isFinite(snapshot.kills) &&
+      snapshot.kills >= 0
+        ? Math.trunc(snapshot.kills)
+        : -1;
+    const observedKillDelta =
+      liveKills >= 0 && prevObservedKills >= 0 ? Math.max(0, liveKills - prevObservedKills) : 0;
+    if (liveKills >= 0) {
+      controller.lastObservedKills = liveKills;
+    }
+    let vanishedCloseDefenseCount = 0;
+    const prevCloseIds = Array.isArray(controller.prevCloseDefenseAsherIds)
+      ? controller.prevCloseDefenseAsherIds
+      : [];
+    const prevCloseYs = Array.isArray(controller.prevCloseDefenseAsherYs)
+      ? controller.prevCloseDefenseAsherYs
+      : [];
+    if (hasKineticBulwarkSlam && prevCloseIds.length > 0 && tickDelta > 0) {
+      const closeDefenseMinReachY =
+        BULWARK_REBUILD_MIN_Y - Math.min(40, Math.max(20, 6 * tickDelta));
+      for (let ci = 0; ci < prevCloseIds.length; ci += 1) {
+        const pid = prevCloseIds[ci]!;
+        const py = prevCloseYs[ci] ?? Number.NaN;
+        if (!Number.isFinite(pid) || !(py >= closeDefenseMinReachY)) {
+          continue;
+        }
+        let stillAlive = false;
+        if (Array.isArray(snapshot.ashers)) {
+          for (let aj = 0; aj < snapshot.ashers.length; aj += 1) {
+            const cur = snapshot.ashers[aj];
+            if (cur && cur.hp > 0 && cur.id === pid) {
+              stillAlive = true;
+              break;
+            }
+          }
+        }
+        if (!stillAlive) {
+          vanishedCloseDefenseCount += 1;
+        }
+      }
+    }
     const detectedBarrelShot = detectedShotsCount > 0;
+    const emberMaxFlightTicks = resolveEmberMaxFlightTicks(turretId, appliedCardIds);
+    if (!hasEmberDetonator) {
+      controller.lastEmberShotTick = -1000;
+    } else if (detectedBarrelShot) {
+      controller.lastEmberShotTick = tick;
+    } else if (
+      livingAsherCount === 0 &&
+      !(
+        typeof controller.lastEmberShotTick === 'number' &&
+        Number.isFinite(controller.lastEmberShotTick) &&
+        controller.lastEmberShotTick >= 0 &&
+        tick >= controller.lastEmberShotTick &&
+        tick - controller.lastEmberShotTick <= emberMaxFlightTicks
+      )
+    ) {
+      controller.lastEmberShotTick = -1000;
+    }
     if (detectedBarrelShot) {
       controller.detectedShotCount += detectedShotsCount;
       controller.lastShotTick = tick;
@@ -6011,6 +6259,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     controller.hadBreachfangP3LungePrevTick = hasBreachfangP3LungeHeat;
     controller.prevNearScorchWakeIds = nextNearScorchWakeIds;
     controller.prevNearScorchWakeYs = nextNearScorchWakeYs;
+    controller.prevCloseDefenseAsherIds = nextCloseDefenseAsherIds;
+    controller.prevCloseDefenseAsherYs = nextCloseDefenseAsherYs;
     controller.lastLiveVentBarrierHp = liveVentBarrierHp !== null ? liveVentBarrierHp : -1;
     controller.prevBulwarkHadSemicircleTarget = hasKineticBulwarkSlam && bulwarkInSemicircleCount > 0;
     // [R87-2b] #59 survival-weld-drone-bay per-tide barrier (24/tide) & hull repair (6/tide) observation ledger:
@@ -6614,6 +6864,70 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     } else {
       controller.emberHoldFireTicks = 0;
     }
+    // [R99-3 / R99-3 R2 / R99-3 R3] Derive observable #36 living-ember possibility strictly from player-observable history:
+    // -1000 = proven 0 living embers (tide change / empty road / #36 detonation cleared past flight + 30t / expired > 360t + flight),
+    // >= 0 = last observed shot tick with #36, -1 = unproven initial mid-combat state (conservative).
+    // Because a prior #36 detonation resets em.emberHoldFireTicks = 0 (src/sim/cardsExpansion.ts:4711), an in-flight shot
+    // landing as late as lastEmberShotTick + emberMaxFlightTicks needs up to EMBER_DETONATOR_HOLD_TICKS (30t) MORE
+    // continuous hold to detonate -> gate #36 clear on postFlightDetonateTicks = emberMaxFlightTicks + 30 across all 6 turrets.
+    const emberMaxDurationTicks = EMBER_DETONATOR_DURATION_TICKS + emberMaxFlightTicks;
+    const postFlightDetonateTicks = emberMaxFlightTicks + EMBER_DETONATOR_HOLD_TICKS;
+    const preDetLastEmberShotTick =
+      typeof controller.lastEmberShotTick === 'number' &&
+      Number.isFinite(controller.lastEmberShotTick)
+        ? controller.lastEmberShotTick
+        : -1;
+    const postFlightDetonateCleared =
+      preDetLastEmberShotTick >= 0
+        ? tick - preDetLastEmberShotTick > postFlightDetonateTicks
+        : preDetLastEmberShotTick === -1000 ||
+          controller.emberHoldFireTicks >= postFlightDetonateTicks;
+    if (
+      hasEmberDetonator &&
+      !turret.overheated &&
+      !detectedBarrelShot &&
+      controller.emberHoldFireTicks >= EMBER_DETONATOR_HOLD_TICKS &&
+      postFlightDetonateCleared
+    ) {
+      controller.lastEmberShotTick = -1000;
+    } else if (
+      hasEmberDetonator &&
+      preDetLastEmberShotTick >= 0 &&
+      tick - preDetLastEmberShotTick > emberMaxDurationTicks
+    ) {
+      controller.lastEmberShotTick = -1000;
+    }
+    const curLastEmberShotTick =
+      typeof controller.lastEmberShotTick === 'number' &&
+      Number.isFinite(controller.lastEmberShotTick)
+        ? controller.lastEmberShotTick
+        : -1;
+    const hasPossibleLivingEmbers =
+      hasEmberDetonator &&
+      livingAsherCount > 0 &&
+      (curLastEmberShotTick === -1 ||
+        (curLastEmberShotTick >= 0 &&
+          tick >= curLastEmberShotTick &&
+          tick - curLastEmberShotTick <= emberMaxDurationTicks));
+    const computePostFlightRemEmberYield = (heldTicks: number): number => {
+      if (!hasEmberDetonator || !hasPossibleLivingEmbers) {
+        return 0;
+      }
+      const safeHeld = Math.max(0, heldTicks);
+      const directRem = Math.max(0, EMBER_DETONATOR_YIELD_MAX_TICKS - safeHeld);
+      if (curLastEmberShotTick >= 0) {
+        const postFlightRem = Math.min(
+          EMBER_DETONATOR_YIELD_MAX_TICKS,
+          Math.max(0, curLastEmberShotTick + postFlightDetonateTicks + 1 - tick),
+        );
+        return Math.max(directRem, postFlightRem);
+      }
+      const unprovenPostFlightRem = Math.min(
+        EMBER_DETONATOR_YIELD_MAX_TICKS,
+        Math.max(0, postFlightDetonateTicks - safeHeld),
+      );
+      return Math.max(directRem, unprovenPostFlightRem);
+    };
     const bulwarkChargeBarrierReady =
       prevLiveVentBarrierHp >= BULWARK_ACTIVE_VENT_MIN_BARRIER - 1e-9 ||
       (prevLiveVentBarrierHp < 0 &&
@@ -6629,8 +6943,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       chamberReadyForCeaseFire &&
       tick >= controller.bulwarkSlamCooldownUntilTick &&
       bulwarkChargeBarrierReady;
-    const bulwarkEmberYieldMarginTicks = hasEmberDetonator ? 29 : 0;
-    const bulwarkTimeoutBaseTicks = BULWARK_ACTIVE_VENT_DELAY_TICKS + bulwarkEmberYieldMarginTicks;
     const bulwarkChargedCeaseFireThisTick =
       bulwarkCanChargeCeaseFire && !bulwarkWasYieldingToManualVent;
     const prevBulwarkPreReloadEmberTicks =
@@ -6642,14 +6954,26 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     let preReloadEmberTicks = prevBulwarkPreReloadEmberTicks;
     if (bulwarkChargedCeaseFireThisTick) {
       if (prevBulwarkCeaseFireTicks === 0) {
-        preReloadEmberTicks = hasEmberDetonator ? prevEmberHoldFireTicks : 0;
+        preReloadEmberTicks = !hasEmberDetonator
+          ? 0
+          : !hasPossibleLivingEmbers
+            ? EMBER_DETONATOR_YIELD_MAX_TICKS
+            : prevEmberHoldFireTicks < EMBER_DETONATOR_YIELD_MAX_TICKS
+              ? prevEmberHoldFireTicks
+              : Math.max(
+                  0,
+                  EMBER_DETONATOR_YIELD_MAX_TICKS -
+                    computePostFlightRemEmberYield(prevEmberHoldFireTicks),
+                );
         controller.bulwarkPreReloadEmberTicks = preReloadEmberTicks;
       }
     } else {
       preReloadEmberTicks = 0;
       controller.bulwarkPreReloadEmberTicks = 0;
     }
-    const remEmberYieldTicks = hasEmberDetonator ? Math.max(0, 29 - preReloadEmberTicks) : 0;
+    const remEmberYieldTicks = hasEmberDetonator
+      ? Math.max(0, EMBER_DETONATOR_YIELD_MAX_TICKS - preReloadEmberTicks)
+      : 0;
     const cycleStrictDelayTicks = BULWARK_ACTIVE_VENT_DELAY_TICKS + remEmberYieldTicks;
     if (bulwarkChargedCeaseFireThisTick) {
       controller.bulwarkCeaseFireTicks =
@@ -6670,15 +6994,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const bulwarkHeldAtStrictDelay =
       controller.bulwarkSlamHoldStartTick >= 0 &&
       bulwarkHeldPostReloadTicks >= cycleStrictDelayTicks - 1;
-    // [R96-1 / R96-1 R2 / #619 Core Slice Z] Under #50+#36, live ember charges hold bulwarkActiveVentTicks=0 until
+    // [R96-1 / R96-1 R2 / R99-3 / #619 Core Slice Z] Under #50+#36, live ember charges hold bulwarkActiveVentTicks=0 until
     // em.emberHoldFireTicks reaches 30 (including pre-reload cease-fire ticks R), leaving remEmberYieldTicks = max(0, 29 - R)
-    // post-reload yield ticks before a fresh 21t grace window -> cycleStrictDelayTicks = 21 + remEmberYieldTicks in [21..50].
+    // post-reload yield ticks before a fresh 21t grace window -> cycleStrictDelayTicks = 21 + remEmberYieldTicks in [21..50],
+    // collapsing cleanly to 0 yield (21t) whenever observable history proves 0 living embers (!hasPossibleLivingEmbers).
     // Keep fuzzy rebuild/mixed/stacked matching & incidental CD lock gated on strict delay (!bulwarkInEmberYieldOrGrace /
-    // bulwarkCeaseFireAtStrictDelay) so a 2-dmg hit (or incidental -10) during yield never triggers a phantom slam, while
-    // allowing an exact -10 active-vent drop inside an active proactive cycle across the full [21..cycleStrictDelayTicks]
-    // window (covering pre-reload accumulation, expiring/killed-carrier embers, and 0-ember tpf=1..3 drift).
+    // bulwarkCeaseFireAtStrictDelay) when remEmberYieldTicks > 0 so a 2-dmg hit during yield never triggers a phantom slam,
+    // while allowing exact -10 (or kill-proven +2k rebuild when kills > prevKills) across [21..cycleStrictDelayTicks].
     const bulwarkInEmberYieldOrGrace =
-      hasEmberDetonator && !bulwarkCeaseFireAtStrictDelay && !bulwarkHeldAtStrictDelay;
+      hasEmberDetonator &&
+      remEmberYieldTicks > 0 &&
+      !bulwarkCeaseFireAtStrictDelay &&
+      !bulwarkHeldAtStrictDelay;
     const bulwarkCeaseFireKnownPreDelay =
       prevBulwarkCeaseFireTicks > 0 && !bulwarkCeaseFireAtDelay;
     const bulwarkProactiveExactWindow =
@@ -6718,6 +7045,30 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
       }
     }
+    const provenCloseDefenseKills = Math.min(observedKillDelta, vanishedCloseDefenseCount);
+    let bulwarkProactiveMidYieldRebuildMatch = false;
+    if (
+      !bulwarkProactiveRebuildMatch &&
+      bulwarkProactiveExactWindow &&
+      provenCloseDefenseKills > 0
+    ) {
+      // [R99-3 R3] Close-defense +2 rebuilds ONLY trigger on non-bulwark kills within y >= 700
+      // (src/sim/cardsExpansion.ts:7167-7189). Bound mid-yield rebuild matching by actual vanished
+      // close-defense enemies (provenCloseDefenseKills) and forbid drop <= 4 (k >= 3: e.g., 2-dmg
+      // ember-spitter / 4-dmg double-spitter hits) during [21..cycleStrictDelayTicks - 1].
+      const maxMidYieldProvenK = Math.min(
+        provenCloseDefenseKills,
+        2,
+        bulwarkMaxRebuildK - 1,
+      );
+      for (let k = 1; k <= maxMidYieldProvenK; k += 1) {
+        const expectedNetDrop = BULWARK_ACTIVE_VENT_BARRIER_COST - 2 * k;
+        if (expectedNetDrop >= 6 - 1e-6 && Math.abs(bulwarkBarrierDrop - expectedNetDrop) <= 1e-6) {
+          bulwarkProactiveMidYieldRebuildMatch = true;
+          break;
+        }
+      }
+    }
     let bulwarkProactiveMixedDrop = false;
     let bulwarkProactiveMixedEnemyAbsorbed = 0;
     if (
@@ -6745,6 +7096,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       bulwarkBarrierDrop > BULWARK_ACTIVE_VENT_BARRIER_COST + 1e-6;
     const bulwarkProactiveDropMatched =
       bulwarkProactiveRebuildMatch ||
+      bulwarkProactiveMidYieldRebuildMatch ||
       bulwarkProactiveMixedDrop ||
       bulwarkProactiveStackedDrop ||
       (bulwarkExactActiveVentDrop &&
@@ -6844,7 +7196,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.bulwarkSlamHoldStartTick >= 0
         ? cycleStrictDelayTicks
         : BULWARK_ACTIVE_VENT_DELAY_TICKS +
-          (hasEmberDetonator ? Math.max(0, 29 - controller.emberHoldFireTicks) : 0);
+          computePostFlightRemEmberYield(controller.emberHoldFireTicks);
     const bulwarkRemSlamTicks =
       controller.bulwarkSlamHoldStartTick >= 0
         ? Math.max(1, cycleStrictDelayTicks - bulwarkHeldPostReloadTicks + effectiveTpf)
@@ -6968,6 +7320,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.bulwarkCeaseFireTicks = 0;
         controller.emberHoldFireTicks = 0;
         controller.bulwarkPreReloadEmberTicks = 0;
+        controller.prevCloseDefenseAsherIds = [];
+        controller.prevCloseDefenseAsherYs = [];
       } else if (policy === 'tactical' && ventBarrierCycleExitedThisTick) {
         controller.ventBarrierCycleActive = false;
         if (ventBarrierCompletedThisTick) {
@@ -7055,6 +7409,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.heatFlareStartTick = -1000;
       controller.prevNearScorchWakeIds = [];
       controller.prevNearScorchWakeYs = [];
+      controller.prevCloseDefenseAsherIds = [];
+      controller.prevCloseDefenseAsherYs = [];
       controller.slagBleedCoolCycleActive = false;
       controller.slagBleedCoolStartTick = -1000;
       controller.bulwarkSlamCycleActive = false;
@@ -7535,10 +7891,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       } else if (!controller.bulwarkSlamCycleActive) {
         const lagShotPenaltyTicks =
           !prevHoldFire && estChamberRemTicks <= effectiveTpf ? expectedChamberCdTicks : 0;
+        const startEmberYieldTicks = hasEmberDetonator
+          ? hasPossibleLivingEmbers
+            ? prevHoldFire && !detectedBarrelShot
+              ? computePostFlightRemEmberYield(controller.emberHoldFireTicks)
+              : EMBER_DETONATOR_YIELD_MAX_TICKS
+            : !prevHoldFire && lagShotPenaltyTicks > 0
+              ? Math.max(0, EMBER_DETONATOR_YIELD_MAX_TICKS - expectedChamberCdTicks)
+              : 0
+          : 0;
         const startRemSlamTicks =
           estChamberRemTicks +
           lagShotPenaltyTicks +
-          bulwarkTimeoutBaseTicks +
+          BULWARK_ACTIVE_VENT_DELAY_TICKS +
+          startEmberYieldTicks +
           effectiveTpf +
           2;
         const safeToStartBulwarkSlam =
@@ -7592,6 +7958,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.prevBulwarkHadSemicircleTarget = false;
       controller.bulwarkCeaseFireTicks = 0;
       controller.bulwarkPreReloadEmberTicks = 0;
+      controller.prevCloseDefenseAsherIds = [];
+      controller.prevCloseDefenseAsherYs = [];
     }
 
     // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3 / R46-5 / R51-2 / R52-11 / Commit 5M / #304 / R69-3]

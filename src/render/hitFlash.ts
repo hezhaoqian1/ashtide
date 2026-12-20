@@ -1,6 +1,7 @@
 import {
   DEFAULT_ACCESSIBILITY,
   DEFAULT_FEEL_CONFIG,
+  MAX_SAFE_VISUAL_TIME_MS,
   clamp01,
   normalizeFeelConfig,
   resolveHitFlashDurationMs,
@@ -49,6 +50,14 @@ const MAX_CONCURRENT_BRIGHT_FLASHES = 8;
 const MAX_ENTRY_POOL_SIZE = 256;
 const BURST_TIME_EPS_MS = 1e-6;
 
+function isCorruptedClockMs(clockMs: number): boolean {
+  return !Number.isFinite(clockMs) || clockMs < 0 || clockMs > MAX_SAFE_VISUAL_TIME_MS;
+}
+
+function isCorruptedBurstTimestamp(ts: number, clockMs: number): boolean {
+  return ts !== Number.NEGATIVE_INFINITY && (!Number.isFinite(ts) || ts > clockMs);
+}
+
 const INACTIVE_FLASH_STATE: HitFlashState = {
   active: false,
   alpha: 0,
@@ -77,6 +86,7 @@ export class HitFlashController {
   private activeUpdateDt = 0;
   private clockMs = 0;
   private pendingRebaseShiftMs = 0;
+  private pruneMaxValidClockMs = 0;
 
   private readonly rebaseLastTrigger = (triggerTime: number, targetId: string): void => {
     this.lastTriggerMs.set(targetId, triggerTime - this.pendingRebaseShiftMs);
@@ -98,20 +108,87 @@ export class HitFlashController {
   };
 
   private readonly pruneLastTrigger = (triggerTime: number, targetId: string): void => {
+    if (!Number.isFinite(triggerTime) || triggerTime > this.pruneMaxValidClockMs) {
+      this.lastTriggerMs.delete(targetId);
+      return;
+    }
     if (this.clockMs - triggerTime >= RAPID_HIT_WINDOW_MS && !this.entries.has(targetId)) {
       this.lastTriggerMs.delete(targetId);
     }
   };
 
   private readonly pruneLastBright = (brightTime: number, targetId: string): void => {
+    if (!Number.isFinite(brightTime) || brightTime > this.pruneMaxValidClockMs) {
+      this.lastBrightFlashMs.set(targetId, this.clockMs);
+      return;
+    }
     if (this.clockMs - brightTime >= RAPID_HIT_WINDOW_MS && !this.entries.has(targetId)) {
       this.lastBrightFlashMs.delete(targetId);
+    }
+  };
+
+  private readonly recountBrightActive = (entry: HitFlashEntry): void => {
+    if (entry.peakScale > 0.5) {
+      this.brightActiveCount += 1;
     }
   };
 
   private readonly recycleEntry = (entry: HitFlashEntry): void => {
     this.releaseEntry(entry);
   };
+
+  private failClosedResetClockAndBursts(): void {
+    this.clockMs = 0;
+    this.pruneMaxValidClockMs = 0;
+    this.lastTriggerMs.clear();
+    this.lastBrightFlashMs.clear();
+    this.lastGlobalBrightBurstMs = 0;
+    this.lastOwnBrightBurstMs = 0;
+    this.externalBurstLockedAtMs = 0;
+    this.currentBurstBrightCount = MAX_CONCURRENT_BRIGHT_FLASHES;
+  }
+
+  private sanitizeClockAndBursts(): boolean {
+    if (isCorruptedClockMs(this.clockMs)) {
+      this.failClosedResetClockAndBursts();
+      if (!Number.isFinite(this.brightActiveCount) || this.brightActiveCount < 0) {
+        this.brightActiveCount = 0;
+        if (this.entries.size > 0) {
+          this.entries.forEach(this.recountBrightActive);
+        }
+      }
+      return true;
+    }
+    if (this.clockMs === 0) {
+      this.clockMs = 0;
+    }
+    let healed = false;
+    const globalCorrupted = isCorruptedBurstTimestamp(this.lastGlobalBrightBurstMs, this.clockMs);
+    const ownCorrupted = isCorruptedBurstTimestamp(this.lastOwnBrightBurstMs, this.clockMs);
+    const extLockCorrupted = isCorruptedBurstTimestamp(this.externalBurstLockedAtMs, this.clockMs);
+    if (globalCorrupted || ownCorrupted || extLockCorrupted) {
+      this.lastTriggerMs.clear();
+      this.lastGlobalBrightBurstMs = this.clockMs;
+      this.externalBurstLockedAtMs = this.clockMs;
+      this.currentBurstBrightCount = MAX_CONCURRENT_BRIGHT_FLASHES;
+      if (ownCorrupted) {
+        this.lastOwnBrightBurstMs = this.clockMs;
+      }
+      healed = true;
+    }
+    if (!Number.isFinite(this.currentBurstBrightCount) || this.currentBurstBrightCount < 0) {
+      this.currentBurstBrightCount = MAX_CONCURRENT_BRIGHT_FLASHES;
+      healed = true;
+    }
+    if (!Number.isFinite(this.brightActiveCount) || this.brightActiveCount < 0) {
+      this.brightActiveCount = 0;
+      if (this.entries.size > 0) {
+        this.entries.forEach(this.recountBrightActive);
+      }
+      healed = true;
+    }
+    return healed;
+  }
 
   constructor(config?: Partial<HitFlashConfig>) {
     this.config = normalizeFeelConfig({ hitFlash: config }, DEFAULT_FEEL_CONFIG).hitFlash;
@@ -131,6 +208,7 @@ export class HitFlashController {
   }
 
   trigger(targetId: string, hardness: number, armorMitigated = false): number {
+    this.sanitizeClockAndBursts();
     if (!targetId) {
       return 0;
     }
@@ -147,12 +225,21 @@ export class HitFlashController {
         ? existing.isHardHit
         : safeArmorMitigated || safeHardness >= 0.6;
     const prevTrigger = this.lastTriggerMs.get(targetId);
-    const isSameFrame = existing !== undefined && prevTrigger === this.clockMs;
+    const isSameFrame =
+      existing !== undefined &&
+      prevTrigger !== undefined &&
+      Number.isFinite(prevTrigger) &&
+      prevTrigger === this.clockMs;
     const prevBright = this.lastBrightFlashMs.get(targetId);
+    const prevBrightCorrupted =
+      prevBright !== undefined && (!Number.isFinite(prevBright) || prevBright > this.clockMs);
+    if (prevBrightCorrupted) {
+      this.lastBrightFlashMs.set(targetId, this.clockMs);
+    }
     const isRapidRepeat =
       !isSameFrame &&
       prevBright !== undefined &&
-      this.clockMs - prevBright < RAPID_HIT_WINDOW_MS;
+      (prevBrightCorrupted || this.clockMs - prevBright < RAPID_HIT_WINDOW_MS);
     let hordeBrightSaturated = false;
     let opensNewGlobalBurst = false;
     if (!isSameFrame && !isRapidRepeat) {
@@ -174,8 +261,14 @@ export class HitFlashController {
         this.clockMs - this.lastGlobalBrightBurstMs < RAPID_HIT_WINDOW_MS
       ) {
         hordeBrightSaturated = true;
-      } else {
+      } else if (
+        this.lastGlobalBrightBurstMs === Number.NEGATIVE_INFINITY ||
+        (Number.isFinite(this.lastGlobalBrightBurstMs) &&
+          this.clockMs - this.lastGlobalBrightBurstMs >= RAPID_HIT_WINDOW_MS)
+      ) {
         opensNewGlobalBurst = true;
+      } else {
+        hordeBrightSaturated = true;
       }
     }
     const suppressBright = isRapidRepeat || hordeBrightSaturated;
@@ -250,20 +343,21 @@ export class HitFlashController {
   }
 
   update(dtMs: number): void {
+    const healedCorruption = this.sanitizeClockAndBursts();
     const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
     if (dt === 0) {
       return;
     }
-    if (!Number.isFinite(this.clockMs + dt)) {
-      this.clockMs = 0;
-      this.lastTriggerMs.clear();
-      this.lastBrightFlashMs.clear();
-      this.lastGlobalBrightBurstMs = Number.NEGATIVE_INFINITY;
-      this.lastOwnBrightBurstMs = Number.NEGATIVE_INFINITY;
-      this.externalBurstLockedAtMs = Number.NEGATIVE_INFINITY;
-      this.currentBurstBrightCount = 0;
-    } else {
-      this.clockMs += dt;
+    this.pruneMaxValidClockMs = this.clockMs;
+    if (!healedCorruption) {
+      if (
+        !Number.isFinite(this.clockMs + dt) ||
+        this.clockMs + dt > MAX_SAFE_VISUAL_TIME_MS
+      ) {
+        this.failClosedResetClockAndBursts();
+      } else {
+        this.clockMs += dt;
+      }
     }
     this.activeUpdateDt = dt;
     if (this.entries.size > 0) {
@@ -380,6 +474,9 @@ export class HitFlashController {
 
   reset(preserveCooldown = false): void {
     const shouldPreserveCooldown = preserveCooldown === true;
+    if (shouldPreserveCooldown) {
+      this.sanitizeClockAndBursts();
+    }
     const savedGlobalRem = shouldPreserveCooldown ? this.globalBrightCooldownRemainingMs : 0;
     const savedOwnRem = shouldPreserveCooldown ? this.ownBrightCooldownRemainingMs : 0;
     if (this.entries.size > 0) {
@@ -396,6 +493,7 @@ export class HitFlashController {
     this._globalBrightBurstGeneration = 0;
     this.currentBurstBrightCount = 0;
     this.clockMs = 0;
+    this.pruneMaxValidClockMs = 0;
     if (savedGlobalRem > 0) {
       const burstMs = -(RAPID_HIT_WINDOW_MS - savedGlobalRem);
       this.lastGlobalBrightBurstMs = burstMs;
@@ -418,22 +516,56 @@ export class HitFlashController {
   }
 
   get globalBrightCooldownRemainingMs(): number {
+    if (
+      isCorruptedClockMs(this.clockMs) ||
+      isCorruptedBurstTimestamp(this.lastGlobalBrightBurstMs, this.clockMs) ||
+      isCorruptedBurstTimestamp(this.lastOwnBrightBurstMs, this.clockMs) ||
+      isCorruptedBurstTimestamp(this.externalBurstLockedAtMs, this.clockMs)
+    ) {
+      return RAPID_HIT_WINDOW_MS;
+    }
+    if (this.lastGlobalBrightBurstMs === Number.NEGATIVE_INFINITY) {
+      return 0;
+    }
     const elapsed = this.clockMs - this.lastGlobalBrightBurstMs;
-    if (!Number.isFinite(elapsed) || elapsed >= RAPID_HIT_WINDOW_MS) {
+    if (!Number.isFinite(elapsed)) {
+      return RAPID_HIT_WINDOW_MS;
+    }
+    if (elapsed >= RAPID_HIT_WINDOW_MS) {
       return 0;
     }
     return elapsed <= 0 ? RAPID_HIT_WINDOW_MS : RAPID_HIT_WINDOW_MS - elapsed;
   }
 
   get ownBrightCooldownRemainingMs(): number {
+    if (
+      isCorruptedClockMs(this.clockMs) ||
+      isCorruptedBurstTimestamp(this.lastOwnBrightBurstMs, this.clockMs)
+    ) {
+      return RAPID_HIT_WINDOW_MS;
+    }
+    if (this.lastOwnBrightBurstMs === Number.NEGATIVE_INFINITY) {
+      return 0;
+    }
     const elapsed = this.clockMs - this.lastOwnBrightBurstMs;
-    if (!Number.isFinite(elapsed) || elapsed >= RAPID_HIT_WINDOW_MS) {
+    if (!Number.isFinite(elapsed)) {
+      return RAPID_HIT_WINDOW_MS;
+    }
+    if (elapsed >= RAPID_HIT_WINDOW_MS) {
       return 0;
     }
     return elapsed <= 0 ? RAPID_HIT_WINDOW_MS : RAPID_HIT_WINDOW_MS - elapsed;
   }
 
   get isBrightBurstActiveThisTick(): boolean {
+    if (
+      isCorruptedClockMs(this.clockMs) ||
+      isCorruptedBurstTimestamp(this.lastGlobalBrightBurstMs, this.clockMs) ||
+      isCorruptedBurstTimestamp(this.lastOwnBrightBurstMs, this.clockMs) ||
+      isCorruptedBurstTimestamp(this.externalBurstLockedAtMs, this.clockMs)
+    ) {
+      return false;
+    }
     return (
       this.clockMs === this.lastGlobalBrightBurstMs &&
       this.externalBurstLockedAtMs !== this.clockMs
@@ -441,6 +573,14 @@ export class HitFlashController {
   }
 
   get isGlobalBurstLocked(): boolean {
+    if (
+      isCorruptedClockMs(this.clockMs) ||
+      isCorruptedBurstTimestamp(this.lastGlobalBrightBurstMs, this.clockMs) ||
+      isCorruptedBurstTimestamp(this.lastOwnBrightBurstMs, this.clockMs) ||
+      isCorruptedBurstTimestamp(this.externalBurstLockedAtMs, this.clockMs)
+    ) {
+      return true;
+    }
     return (
       Number.isFinite(this.lastGlobalBrightBurstMs) &&
       this.externalBurstLockedAtMs === this.lastGlobalBrightBurstMs
@@ -451,6 +591,7 @@ export class HitFlashController {
     cooldownMs = RAPID_HIT_WINDOW_MS,
     allowSameTickCoBurst = false,
   ): void {
+    this.sanitizeClockAndBursts();
     const remaining = Number.isFinite(cooldownMs)
       ? Math.max(0, Math.min(RAPID_HIT_WINDOW_MS, cooldownMs))
       : 0;
