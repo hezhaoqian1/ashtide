@@ -760,6 +760,13 @@ export class ArmorDeflectFxPool {
       }
     }
 
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS
+    ) {
+      this.brightCooldownMs = ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS;
+    }
     let bright = false;
     if (this.brightCooldownMs <= 0) {
       bright = true;
@@ -830,10 +837,19 @@ export class ArmorDeflectFxPool {
    */
   public tickBrightCooldown(rawDtMs: number): void {
     const dt = sanitizeSafeDtMs(rawDtMs);
-    if (dt <= 0 || this.brightCooldownMs <= 0) {
+    if (!Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs < 0) {
+      this.brightCooldownMs = ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS;
       return;
     }
-    this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+    const clamped =
+      this.brightCooldownMs > ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS
+        ? ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS
+        : this.brightCooldownMs;
+    if (dt <= 0 || clamped <= 0) {
+      this.brightCooldownMs = clamped === 0 ? 0 : clamped;
+      return;
+    }
+    this.brightCooldownMs = Math.max(0, clamped - dt);
   }
 
   /**
@@ -842,6 +858,13 @@ export class ArmorDeflectFxPool {
    * pool opens a bright burst so combined flashes remain strictly <= 2.94 Hz (< 3.0 Hz).
    */
   public notifyExternalBrightBurst(cooldownMs = ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS): void {
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS
+    ) {
+      this.brightCooldownMs = ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS;
+    }
     if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
       return;
     }
@@ -853,11 +876,20 @@ export class ArmorDeflectFxPool {
 
   public update(dtMs: number, tickCooldown = true): void {
     const dt = sanitizeSafeDtMs(dtMs);
+    if (tickCooldown) {
+      if (!Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs < 0) {
+        this.brightCooldownMs = ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS;
+      } else {
+        const clamped =
+          this.brightCooldownMs > ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS
+            ? ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS
+            : this.brightCooldownMs;
+        this.brightCooldownMs =
+          dt > 0 && clamped > 0 ? Math.max(0, clamped - dt) : clamped === 0 ? 0 : clamped;
+      }
+    }
     if (dt <= 0) {
       return;
-    }
-    if (tickCooldown && this.brightCooldownMs > 0) {
-      this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
     }
     if (this.count === 0) {
       return;
@@ -886,12 +918,19 @@ export class ArmorDeflectFxPool {
     }
     this.count = 0;
     this.nextSeq = 1;
-    this.brightCooldownMs =
-      preserveBrightCooldown === true &&
-      Number.isFinite(this.brightCooldownMs) &&
-      this.brightCooldownMs > 0
-        ? Math.min(this.brightCooldownMs, ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS)
-        : 0;
+    if (preserveBrightCooldown === true) {
+      if (
+        !Number.isFinite(this.brightCooldownMs) ||
+        this.brightCooldownMs < 0 ||
+        this.brightCooldownMs > ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS
+      ) {
+        this.brightCooldownMs = ARMOR_DEFLECT_BRIGHT_COOLDOWN_MS;
+      } else if (this.brightCooldownMs === 0) {
+        this.brightCooldownMs = 0;
+      }
+    } else {
+      this.brightCooldownMs = 0;
+    }
   }
 
   public clear(): void {
