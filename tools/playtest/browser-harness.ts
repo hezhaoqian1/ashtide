@@ -2661,6 +2661,57 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         const useDefeatFrame = hasMeasuredDefeatAshers || lastPreDefeatTelemetry === null;
         const ctxSource = useDefeatFrame ? t : lastPreDefeatTelemetry;
         deathContext = buildDeathContext(ctxSource, t.tick, t.tide, true, useDefeatFrame);
+        // [R109-1] Defeat-entry frames are excluded from isActiveMeasuredFrame, so a same-tick
+        // Boss hit or form transition captured in deathContext would otherwise violate
+        // validateBossAndDeathContextIntegrity against a frozen bossEncounterMap entry.
+        if (deathContext !== null && deathContext.bossAlive === true) {
+          bossEncountered = true;
+          const dcBossName =
+            typeof deathContext.bossDisplayName === 'string' &&
+            deathContext.bossDisplayName.trim().length > 0
+              ? deathContext.bossDisplayName.trim()
+              : GENERIC_BOSS_TITLE;
+          let enc = bossEncounterMap.get(t.tide);
+          if (!enc) {
+            enc = {
+              tide: t.tide,
+              displayName: dcBossName,
+              firstSeenTick: t.tick,
+              defeatedTick: null,
+              defeated: false,
+              minHpRatio: 1,
+              maxFormSeen: 1,
+            };
+            bossEncounterMap.set(t.tide, enc);
+          } else if (
+            (!isSpecificBossName(enc.displayName) && isSpecificBossName(dcBossName)) ||
+            typeof enc.displayName !== 'string' ||
+            enc.displayName.trim().length === 0
+          ) {
+            enc.displayName = dcBossName;
+          }
+          if (
+            typeof deathContext.bossHpRatio === 'number' &&
+            Number.isFinite(deathContext.bossHpRatio)
+          ) {
+            const clampedHp = round4(Math.max(0, Math.min(1, deathContext.bossHpRatio)));
+            if (clampedHp < enc.minHpRatio) {
+              enc.minHpRatio = clampedHp;
+            }
+          }
+          if (
+            typeof deathContext.bossFormIndex === 'number' &&
+            Number.isFinite(deathContext.bossFormIndex) &&
+            Math.trunc(deathContext.bossFormIndex) > enc.maxFormSeen
+          ) {
+            enc.maxFormSeen = Math.trunc(deathContext.bossFormIndex);
+          }
+          if (isSpecificBossName(enc.displayName) && !isSpecificBossName(bossDisplayName)) {
+            bossDisplayName = enc.displayName;
+          } else if (bossDisplayName === null) {
+            bossDisplayName = enc.displayName;
+          }
+        }
       }
     }
 
@@ -2772,7 +2823,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         }
       }
       const hasBossAsher = liveBossAsher !== null;
-      const bossUiActive = Boolean(t.boss && (t.boss.barVisible || t.boss.warningActive));
+      // [R109-1] Align Boss encounter creation 1:1 with buildDeathContext.bossAlive
+      // (barVisible || liveBossAsher !== null); do not record an undefeated encounter during
+      // warningActive-only lead banners before the Boss entity or bar actually spawns.
+      const bossUiActive = Boolean(t.boss && t.boss.barVisible);
       if (bossUiActive || hasBossAsher) {
         bossEncountered = true;
         // [R30-3] Never let bossPresentation.reset() generic '执潮者' on defeat overwrite a specific title
