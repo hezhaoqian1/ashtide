@@ -1294,6 +1294,7 @@ export class ProceduralSoundEngine {
   private roadR = DEFAULT_SPATIAL_ROAD_RIGHT;
   private nextVoicePan = 0;
   private ovrHits = 0;
+  private fabHits = 0;
 
   private isUnlocked = false;
   private unlTok = 0;
@@ -2169,6 +2170,11 @@ export class ProceduralSoundEngine {
     let bestOverkillRadius = Number.NaN;
     let bestOverkillRadiusRank = -1;
     let bestOverkillX = Number.NaN;
+    let hasFuelAirBlast = false;
+    let bestFuelAirHitCount = 0;
+    let bestFuelAirRadius = Number.NaN;
+    let bestFuelAirRadiusRank = -1;
+    let bestFuelAirX = Number.NaN;
     let bossInterruptVariantRank: 0 | 1 | 2 | 3 = 0;
     let hasBossInterruptBackfireShield = false;
     let maxBossInterruptBackfireShield = 0;
@@ -2616,9 +2622,40 @@ export class ProceduralSoundEngine {
           case 'quench_cone':
             coalesceSlot(sc, 2, event.ventedHeat, event.x);
             break;
-          case 'fuel_air_blast':
-            coalesceSlot(sc, 3, event.radiusPx, event.x);
+          case 'fuel_air_blast': {
+            const fabX = typeof event.x === 'number' ? event.x : Number.NaN;
+            const fabRadius = typeof event.radiusPx === 'number' ? event.radiusPx : Number.NaN;
+            const fabHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount >= 4
+                ? Math.min(7, Math.trunc(event.hitCount))
+                : 0;
+            const fabRadiusRank =
+              isFiniteNum(fabRadius) && fabRadius > 0
+                ? clampFiniteRange(fabRadius, 60, 190, 115)
+                : -1;
+            if (!hasFuelAirBlast) {
+              hasFuelAirBlast = true;
+              bestFuelAirHitCount = fabHitCount;
+              bestFuelAirRadius = fabRadius;
+              bestFuelAirRadiusRank = fabRadiusRank;
+              bestFuelAirX = fabX;
+            } else if (
+              fabHitCount > bestFuelAirHitCount ||
+              (fabHitCount === bestFuelAirHitCount && fabRadiusRank > bestFuelAirRadiusRank)
+            ) {
+              bestFuelAirHitCount = fabHitCount;
+              bestFuelAirRadius = fabRadius;
+              bestFuelAirRadiusRank = fabRadiusRank;
+              if (isFiniteNum(fabX) || !isFiniteNum(bestFuelAirX)) {
+                bestFuelAirX = fabX;
+              }
+            } else if (!isFiniteNum(bestFuelAirX) && isFiniteNum(fabX)) {
+              bestFuelAirX = fabX;
+            }
             break;
+          }
           case 'bulwark_slam':
             coalesceSlot(sc, 4, event.radiusPx, event.x);
             break;
@@ -2784,9 +2821,10 @@ export class ProceduralSoundEngine {
         this.x(bx[2]!);
         this.playQuenchCone(bv[2]!);
       }
-      if (bh[3] !== 0) {
-        this.x(bx[3]!);
-        this.playFuelAirBlast(bv[3]!);
+      if (hasFuelAirBlast) {
+        this.x(bestFuelAirX);
+        this.fabHits = bestFuelAirHitCount;
+        this.playFuelAirBlast(bestFuelAirRadius);
       }
       if (bh[4] !== 0) {
         this.x(bx[4]!);
@@ -2942,6 +2980,7 @@ export class ProceduralSoundEngine {
       }
     } finally {
       this.ovrHits = 0;
+      this.fabHits = 0;
       this.z();
     }
   }
@@ -5608,7 +5647,9 @@ export class ProceduralSoundEngine {
     return this.renderVoice(s.t[3], s.n[1], slot);
   }
 
-  playFuelAirBlast(radiusPx?: number): boolean {
+  playFuelAirBlast(radiusPx?: number, hitCount?: number): boolean {
+    const queuedHits = this.fabHits;
+    this.fabHits = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -5639,6 +5680,33 @@ export class ProceduralSoundEngine {
     putFilteredTone(s, 1, T_SAW, 210 * weightShift, 56 * weightShift, 0.195 * durScale, 0.002, 0.074 * gainScale, F_LP, 620, 140, 1.4, pitch, 0.026);
     // Stage 2c: heavy lowpass thermobaric blast roar (+26ms pink noise, 211-264ms)
     putNoise(s, 1, N_PINK, 0.24 * durScale, 0.003, 0.112 * gainScale, F_LP, 1150 - radNorm * 220, 185 - radNorm * 35, 1.2, pitch, 0.026);
+
+    const resolvedHitCount = hitCount !== undefined ? hitCount : queuedHits;
+    if (
+      typeof resolvedHitCount === 'number' &&
+      isFiniteNum(resolvedHitCount) &&
+      resolvedHitCount >= 4
+    ) {
+      const clusterNorm = Math.min(1, (Math.min(7, Math.trunc(resolvedHitCount)) - 4) / 3);
+      // Stage 2d: staggered (+34ms) thermobaric overpressure ring resonance for large clusters (4..7+)
+      putFilteredTone(
+        s,
+        2,
+        T_TRI,
+        340 + clusterNorm * 95,
+        125 + clusterNorm * 35,
+        (0.16 + clusterNorm * 0.035) * durScale,
+        0.003,
+        (0.068 + clusterNorm * 0.032) * gainScale,
+        F_BP,
+        580 + clusterNorm * 160,
+        230 + clusterNorm * 55,
+        2.6,
+        pitch,
+        0.034,
+      );
+      return this.renderVoice(s.t[3], s.n[2], slot);
+    }
 
     return this.renderVoice(s.t[2], s.n[2], slot);
   }
@@ -6691,6 +6759,7 @@ export class ProceduralSoundEngine {
     this.lastBunkerAlertTier = 0;
     this.nextVoicePan = 0;
     this.ovrHits = 0;
+    this.fabHits = 0;
     this.musicHeavyDuckUntilSec = 0;
     this.dckRaw = 0;
     this.stopAllVoices();
@@ -6707,6 +6776,7 @@ export class ProceduralSoundEngine {
     this.resTok = 0;
     this.lastBunkerAlertTier = 0;
     this.ovrHits = 0;
+    this.fabHits = 0;
     this.clrPrev();
 
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
