@@ -3037,6 +3037,15 @@ interface BanishedAsherPhantom {
   phase: number;
 }
 
+function isValidBanishedPhantom(ph: BanishedAsherPhantom): boolean {
+  return (
+    ph.active &&
+    ph.alpha > 0.02 &&
+    ph.radius > 0 &&
+    Number.isFinite(ph.alpha + ph.x + ph.y + ph.radius)
+  );
+}
+
 interface ActiveBulwarkEmitter {
   id: number;
   simX: number;
@@ -12457,7 +12466,8 @@ export class AshtideScene extends Phaser.Scene {
     const safeBufferDtMs =
       validClockTime && Number.isFinite(delta) && delta > 0 ? wallSafeDt : 0;
     if (!this.armoryOpen) {
-      this.visualTimeMs += wallSafeDt;
+      const vt = this.visualTimeMs;
+      this.visualTimeMs = (vt >= 0 && vt <= 1e12 ? vt : 0) + wallSafeDt;
       this.turretShowcase.decayBrightCooldowns(wallSafeDt);
     }
     const safeShowcaseCooldownDecayMs =
@@ -16828,7 +16838,7 @@ export class AshtideScene extends Phaser.Scene {
         return now;
       }
     }
-    return this.visualTimeMs;
+    return this.resolveSafeVisualTimeMs();
   }
 
   private isTouchPointer(pointer: Phaser.Input.Pointer): boolean {
@@ -21140,7 +21150,7 @@ export class AshtideScene extends Phaser.Scene {
       wheelEvent.preventDefault();
       this.windowBlurred = false;
       this.unlockAudioIfUnmuted();
-      const nowMs = this.visualTimeMs;
+      const nowMs = this.resolveSafeVisualTimeMs();
       if (
         nowMs - this.lastWheelEventMs > 220 ||
         (normDelta > 0 && this.wheelDeltaAccum < 0) ||
@@ -36051,8 +36061,9 @@ export class AshtideScene extends Phaser.Scene {
         this.sim.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement();
 
       // Advance rising golden-ash banished-asher phantoms after 145ms climax hitstop unfreezes
-      if (this.activeBanishedPhantomCount > 0 && effDtMs > 0) {
-        const dtSec = effDtMs * 0.001;
+      const phantomCount = this.activeBanishedPhantomCount;
+      if (!(phantomCount >= 0 && phantomCount < 1e9) || (phantomCount > 0 && effDtMs > 0)) {
+        const dtSec = effDtMs > 0 ? effDtMs * 0.001 : 0;
         const outroAct = this.climaxVictoryOutro.getSnapshot().act;
         const fadeRate = outroAct === 'tide_recede' ? 0.52 : 0.24;
         const reducedMotion = this.isReducedMotionActive();
@@ -36062,23 +36073,33 @@ export class AshtideScene extends Phaser.Scene {
           if (!ph.active) {
             continue;
           }
-          if (!reducedMotion) {
-            ph.phase += dtSec * 3.2;
-            ph.x = clamp(
-              ph.x + (ph.vx + Math.sin(ph.phase) * 18) * dtSec,
-              ROAD_LEFT + 6,
-              ROAD_RIGHT - 6,
-            );
-            ph.y += ph.vy * dtSec;
-            ph.vy -= 18 * dtSec;
+          if (
+            isValidBanishedPhantom(ph) &&
+            (reducedMotion || Number.isFinite(ph.vx + ph.vy + ph.phase))
+          ) {
+            if (ph.alpha > 1) {
+              ph.alpha = 1;
+            }
+            if (dtSec > 0) {
+              if (!reducedMotion) {
+                ph.phase += dtSec * 3.2;
+                ph.x = clamp(
+                  ph.x + (ph.vx + Math.sin(ph.phase) * 18) * dtSec,
+                  ROAD_LEFT + 6,
+                  ROAD_RIGHT - 6,
+                );
+                ph.y += ph.vy * dtSec;
+                ph.vy -= 18 * dtSec;
+              }
+              ph.alpha -= fadeRate * dtSec;
+            }
+            if (ph.alpha > 0.02 && ph.y >= TOP_ENGAGE_Y - 12 && ph.y < 1e9) {
+              alivePhantoms += 1;
+              continue;
+            }
           }
-          ph.alpha -= fadeRate * dtSec;
-          if (ph.alpha <= 0.02 || ph.y < TOP_ENGAGE_Y - 12) {
-            ph.active = false;
-            ph.alpha = 0;
-          } else {
-            alivePhantoms += 1;
-          }
+          ph.active = false;
+          ph.alpha = 0;
         }
         this.activeBanishedPhantomCount = alivePhantoms;
       }
@@ -52524,10 +52545,7 @@ export class AshtideScene extends Phaser.Scene {
       !reducedMotion && Number.isFinite(renderRecoil) ? clamp(renderRecoil, 0, 1) * 7.5 : 0;
     const ohFi = safeTurretFlash;
     const turretFi = !reducedMotion ? ohFi : 0;
-    const safeTurretTimeMs =
-      Number.isFinite(this.visualTimeMs) && Math.abs(this.visualTimeMs) <= 1e12
-        ? this.visualTimeMs
-        : 0;
+    const safeTurretTimeMs = this.resolveSafeVisualTimeMs();
     // WCAG 2.1 SC 2.3.1: cap saturated red overheat pulse strictly below 2.0 Hz (1.83 Hz), scale amplitude by flashIntensity, and freeze under reducedMotion
     const hotPulse =
       turret.overheated && turretFi > 0
@@ -59567,7 +59585,7 @@ export class AshtideScene extends Phaser.Scene {
     const coreAlphaCoeff = 0.44 + 0.28 * flashIntensity;
     for (let i = 0; i < this.banishedAsherPhantoms.length; i += 1) {
       const ph = this.banishedAsherPhantoms[i]!;
-      if (!ph.active || ph.alpha <= 0.02) {
+      if (!isValidBanishedPhantom(ph)) {
         continue;
       }
       const a = clamp(ph.alpha, 0, 0.85);
@@ -60349,6 +60367,7 @@ export class AshtideScene extends Phaser.Scene {
       bar.width > 0
     ) {
       const a = clamp(bar.alpha, 0, 1);
+      const sqrtA = Math.sqrt(a);
       const panelX = 52;
       const panelW = WORLD_WIDTH - 104;
       const panelY = bar.panelY;
@@ -60402,9 +60421,13 @@ export class AshtideScene extends Phaser.Scene {
         // Active form HP fill + crisp top sheen
         if (bar.hpRatio > 0) {
           const fillW = bw * bar.hpRatio;
-          g.fillStyle(fillHex, a);
+          const bossBarFillAlpha = clamp(sqrtA * 1.18, a, 1);
+          g.fillStyle(fillHex, bossBarFillAlpha);
           g.fillRect(bx, by, fillW, bh);
-          g.fillStyle(bar.formIndex === 3 ? 0xfbbf24 : 0xffffff, (bar.formIndex === 3 ? 0.34 : 0.16) * a);
+          g.fillStyle(
+            bar.formIndex === 3 ? 0xfbbf24 : 0xffffff,
+            (bar.formIndex === 3 ? 0.34 : 0.16) * bossBarFillAlpha,
+          );
           g.fillRect(bx, by, fillW, 4);
         }
 
@@ -60871,7 +60894,7 @@ export class AshtideScene extends Phaser.Scene {
                     : '#f4efe6';
         this.setColorIfChanged(this.bossBarHpLabel, hpLabelColor);
       }
-      const bossBarLabelAlpha = clamp(Math.sqrt(a) * 1.12, a, 1);
+      const bossBarLabelAlpha = clamp(sqrtA * 1.12, a, 1);
       this.bossBarNameLabel.setAlpha(bossBarLabelAlpha).setVisible(true);
       this.bossBarFormLabel.setAlpha(bossBarLabelAlpha).setVisible(true);
       this.bossBarHpLabel.setAlpha(bossBarLabelAlpha).setVisible(true);
@@ -61096,7 +61119,7 @@ export class AshtideScene extends Phaser.Scene {
                     : lerpCssHexColor('#e5aeb6', '#ffe4e6', 0xe5aeb6, 0xffe4e6, lawLabelFi);
             this.setTextAndColorIfChanged(this.bossLawBadgeLabel, badgeText, badgeColor);
           }
-          this.bossLawBadgeLabel.setAlpha(a).setVisible(true);
+          this.bossLawBadgeLabel.setAlpha(bossBarLabelAlpha).setVisible(true);
         }
       } else {
         this.clearActiveBossLawSweep();
