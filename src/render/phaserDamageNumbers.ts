@@ -14,6 +14,7 @@ import {
   MAX_DAMAGE_NUMBERS_ACTIVE,
   MAX_SAFE_VISUAL_TIME_MS,
   clamp01,
+  resolveSafeIntensity01,
   sanitizeCooldownDtMs,
 } from './config';
 import type { DamageNumberItem, DamageNumberTier, PendingImpactSlash } from './damageNumbers';
@@ -2281,7 +2282,7 @@ export class PhaserDamageNumberRenderer {
       }
       fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 2.8, COLOR_CRIT_GOLD, slashAlpha * 0.85);
       fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 2.4, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
-      const safeFlash = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
+      const safeFlash = resolveSafeIntensity01(true, flashIntensity);
       if (safeFlash > 0) {
         const coreAlpha = slashAlpha * safeFlash;
         fillThickSegment(
@@ -3354,7 +3355,7 @@ export class PhaserDamageNumberRenderer {
     }
     this.pendingExternalBrightCdMs = 0;
 
-    const safeFlashIntensity = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
+    const safeFlashIntensity = resolveSafeIntensity01(true, flashIntensity);
     if (typeof this.baseGfx?.clear === 'function') {
       this.baseGfx.clear();
     }
