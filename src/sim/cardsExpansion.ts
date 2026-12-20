@@ -681,6 +681,10 @@ let expansionSideKillSeq = 0;
 export function getExpansionSideKillSeq(): number {
   return expansionSideKillSeq;
 }
+
+export function notifyExpansionSideKill(): void {
+  expansionSideKillSeq += 1;
+}
 const filamentTargetsScratch: Asher[] = [];
 const slagBleedTargetsScratch: Asher[] = [];
 const scorchBurnTargetsScratch: Asher[] = [];
@@ -4452,7 +4456,7 @@ function detonateEmberAtPosition(
         angle,
         'ember_detonate',
         events,
-        2,
+        1,
       );
       hitCount += 1;
       if (target.hp <= 0) {
@@ -7392,7 +7396,7 @@ export function onAsherKilledExpansion(
             angle,
             'overkill_blast',
             events,
-            2,
+            1,
           );
           hitCount += 1;
           if (target.hp <= 0) {
@@ -8545,6 +8549,9 @@ export function peekEarliestProjectilePylonMetricExpansion(
     if (overrideCircleRadius !== undefined) {
       const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
       hit = distSq <= combinedR * combinedR;
+      if (hit && maxSegmentT !== undefined && distSq > maxSegmentT + 1e-9) {
+        hit = false;
+      }
       metric = distSq;
     } else {
       hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
@@ -8610,6 +8617,9 @@ export function checkProjectilePylonRelayExpansion(
     if (overrideCircleRadius !== undefined) {
       const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
       hit = distSq <= combinedR * combinedR;
+      if (hit && maxSegmentT !== undefined && distSq > maxSegmentT + 1e-9) {
+        hit = false;
+      }
       metric = distSq;
     } else {
       hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
@@ -9732,6 +9742,9 @@ export function peekEarliestProjectileSlagMineMetricExpansion(
     if (overrideCircleRadius !== undefined) {
       const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
       hit = distSq <= combinedR * combinedR;
+      if (hit && maxSegmentT !== undefined && distSq > maxSegmentT + 1e-9) {
+        hit = false;
+      }
       metric = distSq;
     } else {
       hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
@@ -9761,7 +9774,9 @@ export function checkProjectileSlagMineDetonationExpansion(
     let hit: boolean; let metric: number;
     if (overrideCircleRadius !== undefined) {
       const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
-      hit = distSq <= combinedR * combinedR; metric = distSq;
+      hit = distSq <= combinedR * combinedR;
+      if (hit && maxSegmentT !== undefined && distSq > maxSegmentT + 1e-9) hit = false;
+      metric = distSq;
     } else {
       hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
       if (hit && maxSegmentT !== undefined && segmentCircleScratch.tHit > maxSegmentT + 1e-9) hit = false;

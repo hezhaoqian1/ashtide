@@ -697,8 +697,40 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, 0x46525035);
     h = hashInt32(h, cm.fieldRepairPostHoldEmpowerTicksLeft);
   }
+  if (
+    cm.fieldRepairPostHoldReadyTicks !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldReadyTicks) &&
+    cm.fieldRepairPostHoldReadyTicks > 0
+  ) {
+    h = hashInt32(h, 0x46525036);
+    h = hashInt32(h, cm.fieldRepairPostHoldReadyTicks);
+  }
+  if (
+    cm.fieldRepairCurrentHoldRepairedHp !== undefined &&
+    Number.isFinite(cm.fieldRepairCurrentHoldRepairedHp) &&
+    cm.fieldRepairCurrentHoldRepairedHp > 0
+  ) {
+    h = hashInt32(h, 0x46525037);
+    h = hashFloat64(h, cm.fieldRepairCurrentHoldRepairedHp);
+  }
   h = hashFloat64(h, cm.enemyHpMultiplier);
   h = hashFloat64(h, cm.incomingDamageMultiplier);
+  if (
+    cm.mutualFragilityKillHeatRefund !== undefined &&
+    Number.isFinite(cm.mutualFragilityKillHeatRefund) &&
+    cm.mutualFragilityKillHeatRefund > 0
+  ) {
+    h = hashInt32(h, 0x4d465031);
+    h = hashFloat64(h, cm.mutualFragilityKillHeatRefund);
+  }
+  if (
+    cm.mutualFragilityHeatRefundBudgetUsed !== undefined &&
+    Number.isFinite(cm.mutualFragilityHeatRefundBudgetUsed) &&
+    cm.mutualFragilityHeatRefundBudgetUsed > 0
+  ) {
+    h = hashInt32(h, 0x4d465032);
+    h = hashFloat64(h, cm.mutualFragilityHeatRefundBudgetUsed);
+  }
   h = hashBool(h, cm.hasAlternatingPolarity);
   h = hashFloat64(h, cm.oddDamageMult);
   if (

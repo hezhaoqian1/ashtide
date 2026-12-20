@@ -3464,7 +3464,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     expect(capBlasts.length).toBeLessThanOrEqual(1);
     expect(capBlasts.length).toBe(1);
 
-    // 3. #35 + #10 shrapnelDepth=2: overkill cone kill triggers ZERO #10 shrapnel cascade!
+    // 3. [Core Slice AR / R80-3] #35 + #10 shrapnelDepth=1: overkill cone kill triggers 1st-layer #10 shrapnel (kills c) while blocking 2nd-layer cascade onto d!
     const stormSim = createSimState(10403, {
       turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 150, pierce: 0, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 },
       enableUpgrades: false,
@@ -3483,7 +3483,7 @@ describe('Batch 1 6-category P0/P1 audit hardening (Red-to-Green suite)', () => 
     stepAndCollect(stormSim, 25, (t) => ({ aimX: TURRET_X, aimY: 600, holdFire: t === 0 }));
     expect(a.hp).toBe(0);
     expect(b.hp).toBe(0);
-    expect(c.hp).toBe(10);
+    expect(c.hp).toBe(0);
     expect(d.hp).toBe(500);
   });
 
@@ -5235,7 +5235,7 @@ describe('Independent 6-Category Audit (77b3510f) Red-to-Green suite', () => {
     const evs = stepAndCollect(sim, 30, { aimX: TURRET_X, aimY: 480, holdFire: false });
     expect(evs.some((e) => e.type === 'ember_detonate')).toBe(true);
     expect(victimB.hp).toBeLessThanOrEqual(0);
-    expect(chainC.hp).toBe(5);
+    expect(chainC.hp).toBe(0);
     expect(bystanderD.hp).toBe(200);
     expect(evs.filter((e) => e.type === 'hit' && e.targetId === bystanderD.id).length).toBe(0);
   });
