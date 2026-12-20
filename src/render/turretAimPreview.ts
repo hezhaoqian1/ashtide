@@ -38,6 +38,7 @@ export interface TurretAimPreviewInput {
   readonly flashIntensity: number;
   readonly timeMs: number;
   readonly reducedMotion?: boolean | undefined;
+  readonly inDangerZone?: boolean;
 }
 
 const TWO_PI = Math.PI * 2;
@@ -832,6 +833,7 @@ function drawDelayedMortarPreview(
   blastRadius: number,
   inRedline: boolean,
   overheated: boolean,
+  inDangerZone: boolean,
   effFlash: number,
   pulse01: number,
 ): void {
@@ -858,11 +860,12 @@ function drawDelayedMortarPreview(
   const localClipMaxY = defenseLineY - 6.4;
   const hasClipRect = localClipMinX < localClipMaxX && localClipMinY < localClipMaxY;
 
-  const baseColor = overheated
-    ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
-    : inRedline
-      ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
-      : lerpColorHex(COLOR_MORTAR_STEADY, COLOR_MORTAR_FLASH, effFlash);
+  const baseColor =
+    overheated || inDangerZone
+      ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
+      : inRedline
+        ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
+        : lerpColorHex(COLOR_MORTAR_STEADY, COLOR_MORTAR_FLASH, effFlash);
   const ringAlpha = computePulseAlpha(0.86, 0.06, 0.06, effFlash, pulse01);
   const tickAlpha = computePulseAlpha(0.88, 0.06, 0.04, effFlash, pulse01);
 
@@ -977,6 +980,7 @@ function drawBreachScatterPreview(
   heatSpreadRad: number,
   inRedline: boolean,
   overheated: boolean,
+  inDangerZone: boolean,
   effFlash: number,
   pulse01: number,
 ): void {
@@ -995,12 +999,13 @@ function drawBreachScatterPreview(
     Math.max(60, range),
   );
 
-  const coneColor = overheated
+  const useDangerPalette = overheated || inDangerZone;
+  const coneColor = useDangerPalette
     ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
     : inRedline
       ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
       : lerpColorHex(COLOR_SCATTER_STEADY, COLOR_SCATTER_FLASH, effFlash);
-  const arcColor = overheated
+  const arcColor = useDangerPalette
     ? coneColor
     : lerpColorHex(COLOR_SCATTER_ARC_STEADY, COLOR_SCATTER_ARC_FLASH, effFlash);
 
@@ -1073,6 +1078,7 @@ function drawReturningBladePreview(
   shotsFired: number,
   inRedline: boolean,
   overheated: boolean,
+  inDangerZone: boolean,
   effFlash: number,
   pulse01: number,
 ): void {
@@ -1090,12 +1096,13 @@ function drawReturningBladePreview(
   const apexX = clampedAimX;
   const apexY = clampedAimY;
 
-  const outColor = overheated
+  const useDangerPalette = overheated || inDangerZone;
+  const outColor = useDangerPalette
     ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
     : inRedline
       ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
       : lerpColorHex(COLOR_BLADE_OUT_STEADY, COLOR_BLADE_OUT_FLASH, effFlash);
-  const retColor = overheated
+  const retColor = useDangerPalette
     ? outColor
     : lerpColorHex(COLOR_BLADE_RET_STEADY, COLOR_BLADE_RET_FLASH, effFlash);
 
@@ -1338,6 +1345,7 @@ function drawEscalatingLancePreview(
   spreadRad: number,
   inRedline: boolean,
   overheated: boolean,
+  inDangerZone: boolean,
   effFlash: number,
   pulse01: number,
 ): void {
@@ -1346,12 +1354,13 @@ function drawEscalatingLancePreview(
   const perpX = -sin;
   const perpY = cos;
 
-  const railColor = overheated
+  const useDangerPalette = overheated || inDangerZone;
+  const railColor = useDangerPalette
     ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
     : inRedline
       ? lerpColorHex(COLOR_LANCE_GOLD_STEADY, COLOR_LANCE_GOLD_FLASH, effFlash)
       : lerpColorHex(COLOR_LANCE_COOL_STEADY, COLOR_LANCE_COOL_FLASH, effFlash);
-  const coreColor = overheated
+  const coreColor = useDangerPalette
     ? railColor
     : inRedline
       ? lerpColorHex(COLOR_LANCE_CORE_GOLD_STEADY, COLOR_LANCE_CORE_GOLD_FLASH, effFlash)
@@ -1460,6 +1469,7 @@ function drawPierceSlugPreview(
   spreadRad: number,
   inRedline: boolean,
   overheated: boolean,
+  inDangerZone: boolean,
   effFlash: number,
   pulse01: number,
 ): void {
@@ -1471,12 +1481,13 @@ function drawPierceSlugPreview(
   const perpX = -sin;
   const perpY = cos;
 
-  const bracketColor = overheated
+  const useDangerPalette = overheated || inDangerZone;
+  const bracketColor = useDangerPalette
     ? lerpColorHex(COLOR_OVERHEAT_STEADY, COLOR_OVERHEAT_FLASH, effFlash)
     : inRedline
       ? lerpColorHex(COLOR_REDLINE_STEADY, COLOR_REDLINE_FLASH, effFlash)
       : lerpColorHex(COLOR_SLUG_STEEL_STEADY, COLOR_SLUG_STEEL_FLASH, effFlash);
-  const chevronColor = overheated
+  const chevronColor = useDangerPalette
     ? bracketColor
     : lerpColorHex(COLOR_SLUG_GOLD_STEADY, COLOR_SLUG_GOLD_FLASH, effFlash);
 
@@ -1614,6 +1625,7 @@ function drawRapidStreamPreview(
   heatSpreadRad: number,
   inRedline: boolean,
   overheated: boolean,
+  inDangerZone: boolean,
   effFlash: number,
   pulse01: number,
 ): void {
@@ -1641,7 +1653,7 @@ function drawRapidStreamPreview(
 
   let steadyColor = COLOR_RAPID_COOL_STEADY;
   let flashColor = COLOR_RAPID_COOL_FLASH;
-  if (overheated) {
+  if (overheated || inDangerZone) {
     steadyColor = COLOR_OVERHEAT_STEADY;
     flashColor = COLOR_OVERHEAT_FLASH;
   } else if (inRedline) {
@@ -1759,6 +1771,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
       : 0;
   const inRedline = input.inRedline === true;
   const overheated = input.overheated === true;
+  const inDangerZone = !overheated && input.inDangerZone === true;
 
   const prevClipMinX = clipMinX;
   const prevClipMaxX = clipMaxX;
@@ -1805,6 +1818,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
           input.blastRadius,
           inRedline,
           overheated,
+          inDangerZone,
           effFlash,
           pulse01,
         );
@@ -1829,6 +1843,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
           heatSpreadRad,
           inRedline,
           overheated,
+          inDangerZone,
           effFlash,
           pulse01,
         );
@@ -1850,6 +1865,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
           shotsFired,
           inRedline,
           overheated,
+          inDangerZone,
           effFlash,
           pulse01,
         );
@@ -1871,6 +1887,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
           clampedSpreadRad,
           inRedline,
           overheated,
+          inDangerZone,
           effFlash,
           pulse01,
         );
@@ -1892,6 +1909,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
           clampedSpreadRad,
           inRedline,
           overheated,
+          inDangerZone,
           effFlash,
           pulse01,
         );
@@ -1916,6 +1934,7 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
           heatSpreadRad,
           inRedline,
           overheated,
+          inDangerZone,
           effFlash,
           pulse01,
         );

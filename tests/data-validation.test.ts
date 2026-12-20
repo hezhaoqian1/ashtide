@@ -9591,6 +9591,12 @@ describe('Ashtide game data validation', () => {
         !w.includes('cross-card aegis-discharge+blood-surge:') &&
         !w.includes('cross-card weld-drone+blood-surge:') &&
         !w.includes('cardVisualMeta.detailSummary omits active coldShieldDamageMultiplier') &&
+        !w.includes('cardVisualMeta.detailSummary omits active oddShieldDamageMultiplier') &&
+        !w.includes('[alternating_salvo_polarity]: deep-pierce 2-shot shielded DPS') &&
+        !w.includes('cross-card cold-bore+polarity-shield:') &&
+        !w.includes('cross-card shatter-breach+polarity-shield:') &&
+        !w.includes('cross-card terminal-execution+cinderlets:') &&
+        !w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
         !w.includes('cross-card polarity+shred-resonance:') &&
         !w.includes('cross-card polarity+casing-bypass:') &&
         !w.includes('cross-card deployable-cap:') &&
@@ -14085,9 +14091,33 @@ describe('Ashtide game data validation', () => {
     );
     expect(
       live56TrapWarn,
-      '[R54-3] live #56 on multi-pellet mawbore (0.92 + 0.35/5*0.50 = 0.955x < 1.00x) must emit multi-pellet trap warning',
+      '[#658 Slice AC] live #56 on mawbore now uses 2.875x close-range native scatter (>= 1.00x) and clears the pre-AC single-pellet trap warning',
+    ).toBeUndefined();
+    const nerfed56Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-arc-pylon-beacon'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'arc_pylon_beacon_deploy' ? { ...e, relayDamageRatio: 0.1 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    const nerfed56TrapWarn = nerfed56Res.warnings.find(
+      (w) => w.includes('[arc_pylon_beacon_deploy]:') && w.includes('multi-pellet 1-target relay DPS drops below 1.00x'),
+    );
+    expect(
+      nerfed56TrapWarn,
+      '[R54-3] reduced-relay #56 on multi-pellet mawbore (< 1.00x even with 2.875x scatter) must still emit multi-pellet trap warning',
     ).toBeDefined();
-    expect(live56TrapWarn).toContain('mawbore(');
+    expect(nerfed56TrapWarn).toContain('mawbore(');
 
     // 8. [R54-5] #31 casing_bypass_core optional heatPerShotMultiplier (>1) is wired into #24 & #04 overheat-cycle partner checks
     const heatTax31Res = validateGameData({
@@ -15873,6 +15903,8 @@ describe('Ashtide game data validation', () => {
                   'chassis-overheat-blast',
                   'chassis-charge-capacitor',
                   'chassis-alternating-barrels',
+                  'ballistics-overkill-concussion',
+                  'survival-aegis-discharge',
                   'survival-kinetic-bulwark-slam',
                   'chassis-furnace-overpressure',
                   'ballistics-resonance-crater',
@@ -15892,6 +15924,8 @@ describe('Ashtide game data validation', () => {
             ...(c.draftPolicy.conflictsWithCardIds ?? []),
             'chassis-overheat-blast',
             'chassis-alternating-barrels',
+            'ballistics-overkill-concussion',
+            'survival-aegis-discharge',
             'survival-kinetic-bulwark-slam',
             'chassis-furnace-overpressure',
             'ballistics-resonance-crater',
@@ -17213,15 +17247,8 @@ describe('Ashtide game data validation', () => {
       '[R70-5] #59 weld-drone-bay true eligible-conditioned over-offer ratio on STAGED60 must be <= 1.25x (was 1.53x)',
     ).toBeLessThanOrEqual(1.25);
 
-    // 3. [R71-1] #09 alternating_salvo_polarity shielded 2-shot DPS regression guard + optional oddShieldDamageMultiplier [1.0, 1.60] contract
-    const warn09 = live60Res.warnings.find(
-      (w) => w.includes('chassis-alternating-barrels') && w.includes('[alternating_salvo_polarity]: 2-shot shielded DPS'),
-    );
-    expect(
-      warn09 !== undefined && warn09.includes('cinderlob') && warn09.includes('mawbore') && warn09.includes('tidereel'),
-      '[R71-1] live #09 must warn on negative 2-shot shielded DPS across cinderlob/mawbore/tidereel',
-    ).toBe(true);
-    const rescued09 = validateGameData({
+    // 3. [R71-1 -> Commit 6X] #09 alternating_salvo_polarity shielded 2-shot DPS regression guard + live oddShieldDamageMultiplier=1.35 contract
+    const unboosted09 = validateGameData({
       ...cloneBundle(),
       cards: UPGRADE_CARDS.map((c) =>
         c.id === 'chassis-alternating-barrels'
@@ -17230,17 +17257,23 @@ describe('Ashtide game data validation', () => {
               ruleHook: {
                 ...c.ruleHook,
                 effects: c.ruleHook.effects.map((e) =>
-                  e.kind === 'alternating_salvo_polarity' ? { ...e, oddShieldDamageMultiplier: 1.35 } : e,
+                  e.kind === 'alternating_salvo_polarity' ? { ...e, oddShieldDamageMultiplier: undefined } : e,
                 ),
               },
             }
           : c,
       ),
     });
-    expect(rescued09.errors).toEqual([]);
+    const warn09 = unboosted09.warnings.find(
+      (w) => w.includes('chassis-alternating-barrels') && w.includes('[alternating_salvo_polarity]: 2-shot shielded DPS'),
+    );
     expect(
-      rescued09.warnings.some((w) => w.includes('[alternating_salvo_polarity]: 2-shot shielded DPS')),
-      '[R71-1] enabling oddShieldDamageMultiplier=1.35 on #09 must clear negative shielded-DPS warning',
+      warn09 !== undefined && warn09.includes('cinderlob') && warn09.includes('mawbore') && warn09.includes('tidereel'),
+      '[R71-1] unboosted #09 (oddShieldDamageMultiplier=undefined) must warn on negative 2-shot shielded DPS across cinderlob/mawbore/tidereel',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some((w) => w.includes('[alternating_salvo_polarity]: 2-shot shielded DPS')),
+      '[R71-1 / Commit 6X] live #09 with oddShieldDamageMultiplier=1.35 must clear negative shielded-DPS warning',
     ).toBe(false);
     const badShield09 = validateGameData({
       ...cloneBundle(),
@@ -17287,12 +17320,12 @@ describe('Ashtide game data validation', () => {
       '[R70-3] trimming #38 damageScalePerStack to 0.20 must clear Boss DPH warning',
     ).toBe(false);
 
-    // 5. [R70-4] #47 twin_beam_filament flat DoT 2-target DPS (>1.25x) & breach_scatter index-0 self-sabotage monitor
+    // 5. [R70-4 / #654 Slice AA] #47 twin_beam_filament flat DoT 2-target DPS (>1.25x) monitor (mawbore volley anchor fixed in #654 Slice AA)
     expect(
       live60Res.warnings.some(
-        (w) => w.includes('chassis-twin-beam-filament') && w.includes('[twin_beam_filament]: flat DoT') && w.includes('mawbore'),
+        (w) => w.includes('chassis-twin-beam-filament') && w.includes('[twin_beam_filament]: flat DoT') && w.includes('ridgebreaker'),
       ),
-      '[R70-4] live staged #47 must warn on 2-target flat DoT domination & mawbore multi-pellet volley index-0 self-sabotage',
+      '[R70-4] live staged #47 must warn on 2-target flat DoT domination',
     ).toBe(true);
 
     // 6. [R71-2] #33 terminal_pierce_execution 3-target zero-refund EV domination (>1.18x) monitor
@@ -17577,5 +17610,276 @@ describe('Ashtide game data validation', () => {
     expect(opShrapRes.errors.some((e) => e.includes('maxHpDamageRatio'))).toBe(true);
     expect(opShrapRes.errors.some((e) => e.includes('healthyTargetThreshold'))).toBe(true);
     expect(opShrapRes.errors.some((e) => e.includes('healthyTargetDamageMultiplier'))).toBe(true);
+  });
+
+  it('[Commit 6X / #09 1.35x + R75-1..4 + Slice AA/AC Sync + #13 Contract] activates #09 oddShieldDamageMultiplier=1.35 with copy-parity/deep-pierce/#07+#09/#40+#09 guards, closes R75-2..4, syncs Slice AA/AC, and validates #13 optional active-aegis fields', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    type StagedCard = (typeof stagedBundle.expansionCards)[number];
+    const patchStagedCard = (id: string, fn: (c: StagedCard) => StagedCard) =>
+      stagedBundle.expansionCards.map((c) => (c.id === id ? fn(c) : c));
+    const baseStaged60 = () => ({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+
+    const live60Res = validateGameData(baseStaged60());
+    expect(live60Res.ok, `live 60-card bundle must have 0 errors: ${live60Res.errors.join('; ')}`).toBe(true);
+
+    // 1. Live #09 alternating_salvo_polarity activates oddShieldDamageMultiplier = 1.35 with honest copy & clears pierce=0 shielded regression
+    const card09 = UPGRADE_CARDS.find((c) => c.id === 'chassis-alternating-barrels')!;
+    const eff09 = card09.ruleHook.effects[0]!;
+    expect(eff09.kind).toBe('alternating_salvo_polarity');
+    if (eff09.kind === 'alternating_salvo_polarity') {
+      expect(eff09.oddShieldDamageMultiplier).toBeCloseTo(1.35, 6);
+    }
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('card[chassis-alternating-barrels][alternating_salvo_polarity]: 2-shot shielded DPS') &&
+          (w.includes('cinderlob') || w.includes('mawbore') || w.includes('tidereel')),
+      ),
+      '[Commit 6X / #09] active oddShieldDamageMultiplier=1.35 must clear pierce=0 shielded DPS regression on cinderlob/mawbore/tidereel',
+    ).toBe(false);
+
+    // 1b. [R75-1] Copy-parity hard ERROR when active oddShieldDamageMultiplier > 1 is omitted from ruleChangeSummary
+    const silent09 = {
+      ...baseStaged60(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'chassis-alternating-barrels'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                ruleChangeSummary: '奇数发为破甲膛（88% 伤害、+75% 破甲、击退归零），偶数发为重轰膛（112% 伤害、2.70x 击退、零破甲）。',
+              },
+            },
+      ),
+    };
+    const silent09Res = validateGameData(silent09);
+    expect(
+      silent09Res.ok === false &&
+        silent09Res.errors.some(
+          (e) => e.includes('chassis-alternating-barrels') && e.includes('oddShieldDamageMultiplier'),
+        ),
+      '[R75-1] omitting active oddShieldDamageMultiplier from #09 ruleChangeSummary must hard-error',
+    ).toBe(true);
+
+    // 1c. [R75-1] Live cardVisualMeta.detailSummary omission, #07+#09 uncapped shield stacking, #40+#09 inversion, and ashlance deep-pierce regression
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('card[chassis-alternating-barrels][alternating_salvo_polarity]:') &&
+          w.includes('cardVisualMeta.detailSummary'),
+      ),
+      '[R75-1] live #09 detailSummary omitting active oddShieldDamageMultiplier must warn',
+    ).toBe(true);
+    const { MAX_JOINT_CARD_SHIELD_DAMAGE_MULT } = await import('../src/sim/engine.ts');
+    expect(
+      MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+      '[#665 Slice AG / R75-1] live engine.ts joint #07x#09 shield-damage cap must stay <= 1.75x',
+    ).toBeLessThanOrEqual(1.75);
+    expect(
+      live60Res.warnings.some((w) => w.includes('cross-card cold-bore+polarity-shield:')),
+      '[#665 Slice AG / R75-1] joint #07+#09 capped at 1.70x (<= 1.75x) must clear uncapped shield-stacking warning',
+    ).toBe(false);
+    expect(
+      live60Res.warnings.some(
+        (w) => w.includes('cross-card shatter-breach+polarity-shield:') && w.includes('1.269x'),
+      ),
+      '[R75-1] co-draftable #40 (0.94x) + #09 (1.35x) = 1.269x shield-tax inversion must warn',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('card[chassis-alternating-barrels][alternating_salvo_polarity]:') &&
+          w.includes('deep-pierce') &&
+          w.includes('ashlance'),
+      ),
+      '[R75-1] #09 deep-pierce monitor must catch ashlance pierce=4 shielded regression',
+    ).toBe(true);
+
+    // 2. [R75-2] Co-draftable #33 terminal-execution + #39 cluster-cinderlets mutual-sabotage trap
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card terminal-execution+cinderlets:') &&
+          w.includes('ridgebreaker') &&
+          w.includes('ashlance'),
+      ),
+      '[R75-2] co-draftable #33 + #39 mutual crit-clamp sabotage must warn',
+    ).toBe(true);
+    const fixed3339 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('ballistics-terminal-execution', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'ballistics-cluster-cinderlets'],
+        },
+      }) as StagedCard),
+    });
+    expect(
+      fixed3339.warnings.some((w) => w.includes('cross-card terminal-execution+cinderlets:')),
+      '[R75-2] conflicting #33 with #39 must clear mutual-sabotage warning',
+    ).toBe(false);
+
+    // 3. [R75-3] #11/#30 zero-KB guard covers #35 overkill-concussion and #49 aegis-discharge
+    const warnKb11 = live60Res.warnings.find((w) =>
+      w.includes('cross-card zero-kb+knockback-payoff: ballistics-gravity-tether'),
+    );
+    expect(
+      warnKb11 !== undefined &&
+        warnKb11.includes('ballistics-overkill-concussion') &&
+        warnKb11.includes('survival-aegis-discharge'),
+      '[R75-3] #11 zero-kb+knockback-payoff must surface #35 overkill-concussion and #49 aegis-discharge knockback wipes',
+    ).toBe(true);
+
+    // 4. [R75-4] Generalized synergyPartnerIds trap-recommendation guard catches #07<->#24 and #59/#54->#52
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('chassis-cold-bore-chamber') &&
+          w.includes('chassis-furnace-overpressure'),
+      ),
+      '[R75-4] #07 <-> #24 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('survival-weld-drone-bay') &&
+          w.includes('survival-trench-baffle'),
+      ),
+      '[R75-4] #59 -> #52 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+
+    // 5. [#654 Slice AA + #658 Slice AC Sync] Resolved mawbore warnings cleared on #47 (volley anchor) & #56 (2.875x close scatter)
+    expect(
+      live60Res.warnings.some((w) => w.includes('multi-pellet volley index-0 self-sabotage')),
+      '[#654 Slice AA] #47 resolved volley index-0 self-sabotage warning must be cleared',
+    ).toBe(false);
+    expect(
+      live60Res.warnings.some(
+        (w) => w.includes('[arc_pylon_beacon_deploy]:') && w.includes('multi-pellet 1-target relay DPS drops below 1.00x') && w.includes('mawbore'),
+      ),
+      '[#658 Slice AC] #56 mawbore close-range 2.875x scatter must clear multi-pellet 1-target relay trap warning',
+    ).toBe(false);
+
+    // 6. [#13 Core Slice AF Contract] Validate optional regenerating_aegis_plate rechargeCutOnKillSec / minRechargeSec / heatRefundOnBlock bounds
+    const badAegis13 = {
+      ...baseStaged60(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'survival-ablative-plates'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: [
+                  {
+                    kind: 'regenerating_aegis_plate' as const,
+                    rechargeSec: 7.8,
+                    maxHpMultiplier: 0.9,
+                    rechargeCutOnKillSec: 2.5,
+                    minRechargeSec: 0.5,
+                    heatRefundOnBlock: 60,
+                  },
+                ],
+              },
+            },
+      ),
+    };
+    const badAegis13Res = validateGameData(badAegis13);
+    expect(badAegis13Res.ok).toBe(false);
+    expect(badAegis13Res.errors.some((e) => e.includes('rechargeCutOnKillSec'))).toBe(true);
+    expect(badAegis13Res.errors.some((e) => e.includes('minRechargeSec'))).toBe(true);
+    expect(badAegis13Res.errors.some((e) => e.includes('heatRefundOnBlock'))).toBe(true);
+
+    // Pair-requirement & upper-bound checks: rechargeCutOnKillSec > 0 requires minRechargeSec, and minRechargeSec cannot exceed rechargeSec
+    const missingMinAegis13 = validateGameData({
+      ...baseStaged60(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'survival-ablative-plates'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: [
+                  {
+                    kind: 'regenerating_aegis_plate' as const,
+                    rechargeSec: 7.8,
+                    maxHpMultiplier: 0.9,
+                    rechargeCutOnKillSec: 0.5,
+                  },
+                ],
+              },
+            },
+      ),
+    });
+    expect(
+      missingMinAegis13.ok === false && missingMinAegis13.errors.some((e) => e.includes('minRechargeSec is required')),
+      '[#13 Contract] rechargeCutOnKillSec > 0 without minRechargeSec must hard-error',
+    ).toBe(true);
+    const overMaxMinAegis13 = validateGameData({
+      ...baseStaged60(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'survival-ablative-plates'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: [
+                  {
+                    kind: 'regenerating_aegis_plate' as const,
+                    rechargeSec: 7.8,
+                    maxHpMultiplier: 0.9,
+                    rechargeCutOnKillSec: 0.5,
+                    minRechargeSec: 9.0,
+                  },
+                ],
+              },
+            },
+      ),
+    });
+    expect(
+      overMaxMinAegis13.ok === false && overMaxMinAegis13.errors.some((e) => e.includes('minRechargeSec must be in [1.50, rechargeSec]')),
+      '[#13 Contract] minRechargeSec > rechargeSec must hard-error',
+    ).toBe(true);
+
+    const goodAegis13 = {
+      ...baseStaged60(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'survival-ablative-plates'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: [
+                  {
+                    kind: 'regenerating_aegis_plate' as const,
+                    rechargeSec: 7.8,
+                    maxHpMultiplier: 0.9,
+                    rechargeCutOnKillSec: 0.5,
+                    minRechargeSec: 2.0,
+                    heatRefundOnBlock: 22,
+                  },
+                ],
+              },
+            },
+      ),
+    };
+    expect(
+      validateGameData(goodAegis13).ok,
+      '[#13 Contract] valid optional active-aegis fields (0.50s / 2.0s / 22 heat) must pass validation',
+    ).toBe(true);
   });
 });

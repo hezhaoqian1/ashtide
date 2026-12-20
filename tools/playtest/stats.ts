@@ -11695,13 +11695,41 @@ export function validatePlaytestDocHonesty(
     /(?:历史|旧版|早期|更早|此前|上[一]?版|\bhistorical\b|\bprevious\b|\bprior\b|\blegacy\b|\bold\s+(?:build|version)\b)/i;
   const crossVersionComparePattern =
     /(?:(?<!比)较(?!小|大|低|高|稳|好|差|少|多|长|短|快|慢|轻|重|为)|相比|对比|比起|对照|相较|(?<!可|占|配|噪|宽|高|长|价|百分)比(?!例|率|值|如|分|性|特|较(?:小|大|低|高|稳|好|差|少|多|长|短|快|慢|轻|重|为))|相对(?!较?[小大低高稳好差少多长短快慢轻重])|优于|高于|低于|领先|超越|与\s*(?:(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}\b|上[一]?版|旧版|历史|基线)|\bvs\.?\b|\bversus\b|\bagainst\b|\brelative\s+to\b|\bcompared\s+(?:to|with)\b|\b(?:over|from)\s+(?:(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}\b|baseline\b|previous\b|legacy\b|old\b))/i;
+  const disclaimerOnlyComparePattern =
+    /(?:仅(?:作|供|用于)?(?:趋势)?(?:对比|对照|参考)|(?:for|as)\s+(?:comparison|reference)\s+only)/gi;
+  const stripDisclaimerOnlyCompare = (text: string): string =>
+    text.replace(disclaimerOnlyComparePattern, '');
+  const normalizeSpaceRuns = (text: string): string =>
+    text.replace(/[^\S\n]+/g, ' ').replace(/ ?(?:\n ?)+/g, '\n');
+  const matchWithPrefixGuard = (
+    text: string,
+    pattern: RegExp,
+    isBlockedPrefix: (prefix: string, match: RegExpExecArray) => boolean,
+    prefixWindow = 64,
+  ): boolean => {
+    pattern.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = pattern.exec(text)) !== null) {
+      const start = m.index;
+      const prefix = text.slice(Math.max(0, start - prefixWindow), start);
+      if (!isBlockedPrefix(prefix, m)) {
+        return true;
+      }
+      if (m[0].length === 0) {
+        pattern.lastIndex += 1;
+      }
+    }
+    return false;
+  };
   const pureHistoricalAttributionZhPattern =
-    /^(?:(?:均|都|皆|全|亦|也)?(?:仅|只)?(?:限(?:于)?|针对|指|见于|属于?|为|系|乃|出自|源自|来自|源于|系属|仅属|只属|仅限|只限|仅为|只为|仅系|只系)?\s*)?(?:(?:[0-9a-f]{7,40}|v\d+(?:\.\d+)*)\s+)?(?:历史(?:旧版|版本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|遗留)?|旧版(?:本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|遗留)?|早期(?:旧版|版本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|遗留)?|更早(?:的)?(?:旧版|版本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|遗留)?|此前(?:的)?(?:旧版|版本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|遗留)?|上[一]?版(?:本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|遗留)?)(?:\s*(?:[0-9a-f]{7,40}|v\d+(?:\.\d+)*))?(?:\s*(?:的)?(?:旧版|版本|构建|基线|记录|数据|参考|问题|情况|现象|结果|采样|实测|告警|波动|数值|口径|遗留))?(?:\s*(?:仅此|如此|而已|罢了|存在|所有|特有|遗留|残留|所致|引起|造成|导致|中?出现|中?发生|记录|问题|数据|范围|限定|生效|适用))?$/i;
+    /^(?:(?:该|此|上述|该项|此项|本项)?(?:高方差|告警|波动|数值|旧值|数据|结果|指标|记录|问题|现象)\s?)?(?:(?:(?:(?:均|都|皆|全|亦|也)(?:仅|只)?|(?:仅|只))(?:限(?:于)?|针对|指|见于|属于?|为|系|乃|出自|源自|来自|源于|系属|仅属|只属|仅限|只限|仅为|只为|仅系|只系)?|(?:限(?:于)?|针对|指|见于|属于?|为|系|乃|出自|源自|来自|源于|系属|仅属|只属|仅限|只限|仅为|只为|仅系|只系))\s?)?(?:(?:已过时|过时|已废弃|已失效|已过期)\s?(?:的\s?)?)?(?:(?:[0-9a-f]{7,40}|v\d+(?:\.\d+)*)\s)?(?:历史(?:旧版|旧值|版本|构建|基线|记录|数据|数值|参考|问题|情况|现象|结果|采样|实测|遗留)?|旧版(?:本|旧值|构建|基线|记录|数据|数值|参考|问题|情况|现象|结果|采样|实测|遗留)?|早期(?:旧版|旧值|版本|构建|基线|记录|数据|数值|参考|问题|情况|现象|结果|采样|实测|遗留)?|更早(?:的)?(?:旧版|旧值|版本|构建|基线|记录|数据|数值|参考|问题|情况|现象|结果|采样|实测|遗留)?|此前(?:的)?(?:旧版|旧值|版本|构建|基线|记录|数据|数值|参考|问题|情况|现象|结果|采样|实测|遗留)?|上[一]?版(?:本|旧值|构建|基线|记录|数据|数值|参考|问题|情况|现象|结果|采样|实测|遗留)?)(?:\s?(?:[0-9a-f]{7,40}|v\d+(?:\.\d+)*))?(?:\s?(?:的)?(?:旧版|旧值|版本|构建|基线|记录|数据|数值|参考|问题|情况|现象|结果|采样|实测|告警|波动|口径|遗留))?(?:\s?(?:仅此|如此|而已|罢了|存在|所有|特有|遗留|残留|所致|引起|造成|导致|中?出现|中?发生|记录|问题|数据|范围|限定|生效|适用|已过时|过时|已废弃|已失效|已过期|不代表当前(?:版本)?|不代表本版|非当前(?:版本)?))?$/i;
   const pureHistoricalAttributionEnPattern =
-    /^(?:(?:only|solely|strictly|just|for|from|in|of|is|was|are|were|applies?\s+to|limited\s+to)\s+){0,3}(?:the\s+)?(?:historical|previous|prior|legacy|old)(?:\s+(?:build|version|run|runs|baseline|record|records|data|issue|issues|result|results|commit|only|[0-9a-f]{7,40}|v\d+(?:\.\d+)*)){0,4}(?:\s+only)?$/i;
+    /^(?:(?:(?:this|that|the) (?:warning|variance|value|number|metric|figure|result|data)|this|that|it) )?(?:(?:only|solely|strictly|just|for|from|in|of|is|was|are|were|applies? to|limited to) ){0,3}(?:the )?(?:(?:outdated|obsolete|stale|deprecated) )?(?:historical|previous|prior|legacy|old)(?: (?:build|version|run|runs|baseline|record|records|data|value|values|number|numbers|metric|metrics|figure|figures|warning|warnings|variance|issue|issues|result|results|commit|only|outdated|obsolete|stale|deprecated|[0-9a-f]{7,40}|v\d+(?:\.\d+)*)){0,4}(?: only)?$/i;
+  const historicalMetaTagPattern =
+    /^(?:仅(?:作|供|用于)?(?:趋势)?(?:对比|对照|参考)|不代表当前(?:版本)?|不代表本版|非当前(?:版本)?|已过时|过时|已废弃|已失效|已过期|另?注|备注|说明|见下|见上|详见|n\s?=\s?\d+|(?:for|as) (?:comparison|reference) only|not (?:the )?current(?: (?:build|version))?|outdated|obsolete|stale|deprecated|note|only)$/i;
   const isPureHistoricalAttributionClause = (raw: string): boolean => {
     const s = raw.trim();
-    if (s.length === 0 || !historicalRefPattern.test(s) || crossVersionComparePattern.test(s)) {
+    if (s.length === 0 || !historicalRefPattern.test(s)) {
       return false;
     }
     const len = s.length;
@@ -11802,7 +11830,7 @@ export function validatePlaytestDocHonesty(
           if (openIdx > left) {
             const inner = s.slice(openIdx + 1, right - 1);
             if (
-              !crossVersionComparePattern.test(inner) &&
+              !crossVersionComparePattern.test(stripDisclaimerOnlyCompare(inner)) &&
               !positiveCaveatPattern.test(inner)
             ) {
               right = openIdx;
@@ -11818,7 +11846,10 @@ export function validatePlaytestDocHonesty(
       const ch = s[idx]!;
       if ((ch === '(' || ch === '（') && (matchClose[idx]! === -1 || matchClose[idx]! >= right)) {
         const tail = s.slice(idx + 1, right);
-        if (!crossVersionComparePattern.test(tail) && !positiveCaveatPattern.test(tail)) {
+        if (
+          !crossVersionComparePattern.test(stripDisclaimerOnlyCompare(tail)) &&
+          !positiveCaveatPattern.test(tail)
+        ) {
           right = idx;
           peelBoundaries();
         }
@@ -11828,11 +11859,67 @@ export function validatePlaytestDocHonesty(
     if (left >= right) {
       return false;
     }
-    const normalized = s.slice(left, right);
-    return (
-      pureHistoricalAttributionZhPattern.test(normalized) ||
-      pureHistoricalAttributionEnPattern.test(normalized)
-    );
+    const normalized = s.slice(left, right).replace(/\s+/g, ' ').trim();
+    if (normalized.length === 0) {
+      return false;
+    }
+    if (pureHistoricalAttributionEnPattern.test(normalized)) {
+      return true;
+    }
+    if (/[，,、：:]/.test(normalized)) {
+      const enParts = normalized
+        .split(/[，,、：:]/)
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0);
+      if (enParts.length >= 2) {
+        let hasEnHistoricalPart = false;
+        let allEnPartsClean = true;
+        for (let pi = 0; pi < enParts.length; pi += 1) {
+          const part = enParts[pi]!;
+          if (pureHistoricalAttributionEnPattern.test(part)) {
+            hasEnHistoricalPart = true;
+          } else if (!historicalMetaTagPattern.test(part)) {
+            allEnPartsClean = false;
+            break;
+          }
+        }
+        if (hasEnHistoricalPart && allEnPartsClean) {
+          return true;
+        }
+      }
+    }
+    if (crossVersionComparePattern.test(stripDisclaimerOnlyCompare(s))) {
+      return false;
+    }
+    if (pureHistoricalAttributionZhPattern.test(normalized)) {
+      return true;
+    }
+    if (/[，,、：:]/.test(normalized)) {
+      const parts = normalized
+        .split(/[，,、：:]/)
+        .map((p) => p.trim())
+        .filter((p) => p.length > 0);
+      if (parts.length >= 2) {
+        let hasHistoricalPart = false;
+        let allPartsClean = true;
+        for (let pi = 0; pi < parts.length; pi += 1) {
+          const part = parts[pi]!;
+          if (
+            pureHistoricalAttributionZhPattern.test(part) ||
+            pureHistoricalAttributionEnPattern.test(part)
+          ) {
+            hasHistoricalPart = true;
+          } else if (!historicalMetaTagPattern.test(part)) {
+            allPartsClean = false;
+            break;
+          }
+        }
+        if (hasHistoricalPart && allPartsClean) {
+          return true;
+        }
+      }
+    }
+    return false;
   };
   const extractTopLevelParenText = (text: string): string => {
     const matchClose = buildMatchedParenCloseIndices(text);
@@ -11907,10 +11994,523 @@ export function validatePlaytestDocHonesty(
     /(?<![A-Za-z0-9_.])(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}(?![A-Za-z0-9_])/i;
   const crossVersionScopePattern =
     /(?:跨版本|两版|上一版|上版|旧版|历史版|基线|相对(?!较?[小大低高稳好差少多长短快慢轻重])|(?<!比)较(?!小|大|低|高|稳|好|差|少|多|长|短|快|慢|轻|重|为)|相比|对比|比起|对照|相较|(?<!可|占|配|噪|宽|高|长|价|百分)比(?!例|率|值|如|分|性|特|较(?:小|大|低|高|稳|好|差|少|多|长|短|快|慢|轻|重|为))|与\s*(?:(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}\b|上[一]?版|旧版|历史|基线)|\bvs\.?\b|\bversus\b|\bagainst\b|\brelative\s+to\b|\bprior\b|\bprevious\b|\blegacy\b|\bbaseline\b|\bcompared\s+(?:to|with)\b|\b(?:over|from)\s+(?:(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}\b|baseline\b|previous\b|legacy\b|old\b)|\bbetween\s+(?:builds|versions|commits)\b)/i;
-  const sameMethodologyClaimPattern =
-    /(?:(?<!(?:非|并非|不是|不属(?:于)?|不算|不构成|不|未|无|脱离)\s*(?:(?:严格|完全|同机)\s*(?:的\s*)?)?)(?<!相)(?:(?:严格|完全)\s*(?:的\s*)?)?(?:同样(?:的)?|同一|相同(?:的)?|同)口径|\b(?<!\b(?:not|non|no|different)(?:\s+(?:the|a|an|strictly|truly|fully|exact|exactly)){0,2}[-\s]+)(?<!\/\s*)(?:same|identical|comparable)(?:\s*\/\s*(?:same|identical|comparable))?(?:[-\s]+harness)?[-\s]+methodology\b)/i;
-  const qaHarnessDiffPattern =
-    /(?:(?<!(?:无|没有|未|不存在|零|并无|并非)\s*)(?<!\b(?:no|without|zero)\s+)(?:qaHarnessTreeHash|\bharness\b)\s*(?:(?:hash|版本)\s*)?(?:(?:存在|有)\s*差异|发生\s*(?:变更|变化)|未对齐|(?:并)?(?:不同|不一致|不相同)|变更|有变|变化|相异|差异|!=|≠|!==|differs?\b|mismatch(?:es|ed)?\b|diverges?\b|(?:does|did)(?:\s+not|n't)\s+match\b|(?:(?:is|are|was|were|has|have|had)\s+)?(?:different|divergent|diverged|changed|mismatched|not\s+(?:the\s+same|equal|identical))\b)|(?<!(?:无|没有|未|不存在|零|并无|并非)\s*)(?<!\b(?:no|without|zero)\s+)(?:不同|不一致|不相同|未对齐|变更|变化|相异|\bmismatched|\bdifferent|\bchanged|\bdivergent)\s*(?:的\s*)?(?:qaHarnessTreeHash|\bharness\b))/i;
+  const sameMethodologyZhPattern = /(?:(?<!相)(?:同样(?:的)?|同一|相同(?:的)?|同)口径)/g;
+  const sameMethodologyZhNegPrefixPattern =
+    /(?:非|并非|不是|不属(?:于)?|不算|不构成|不|未|无|脱离)\s?(?:(?:严格|完全|同机)(?:\s?的)?)?\s?(?:(?:严格|完全)(?:\s?的)?)?\s?$/;
+  const sameMethodologyEnPattern =
+    /\b(?:same|identical|comparable)(?:\s?\/\s?(?:same|identical|comparable))?(?:[-\s]harness)?[-\s]methodology\b/gi;
+  const sameMethodologyEnNegPrefixPattern =
+    /(?:\/\s?$|(?:^|[^A-Za-z0-9])(?:not|non|no|different)(?:\s(?:the|a|an|strictly|truly|fully|exact|exactly)){0,2}[-\s]$)/i;
+  const hasSameMethodologyClaimText = (text: string): boolean => {
+    const norm = normalizeSpaceRuns(text);
+    return (
+      matchWithPrefixGuard(norm, sameMethodologyZhPattern, (prefix) =>
+        sameMethodologyZhNegPrefixPattern.test(prefix),
+      ) ||
+      matchWithPrefixGuard(norm, sameMethodologyEnPattern, (prefix) =>
+        sameMethodologyEnNegPrefixPattern.test(prefix),
+      )
+    );
+  };
+  const qaHarnessSubjectSource =
+    '(?:qa[-_]?harness(?:[-_]?tree[-_]?hash)?\\b|(?:(?:qa|playtest)[-\\s_])?(?<![A-Za-z0-9])harness(?![A-Za-z0-9])|(?:qa\\s?)?(?:试玩|测试|评测|压测)\\s?框架|qa\\s?框架)';
+  const qaHarnessDiffForwardPattern = new RegExp(
+    `${qaHarnessSubjectSource}(?:[-\\s_]{1,2}(?:(?:tree[-\\s_]{1,2})?hash|version|code|value|fingerprint|digest|版本|代码|源码|指纹|摘要))?[-\\s_]{0,2}(?:(?:已(?:经)?|曾|均|均已|确已|确实)?\\s?(?:(?:存在|有)\\s?(?:差异|变动|变化|变更|改动|漂移|不同|不一致)|发生(?:了)?\\s?(?:变更|变化|变动|改动|漂移)|未对齐|不匹配|不相等|不统一|(?:并)?(?:不同|不一致|不相同)|(?:并非|不是|非)\\s?(?:同一|相同|一致)|变更|有变|变动|变化|改动|相异|差异|漂移|各异|已改|已变|已更新|已升级|更新|升级)|!=|≠|!==|differs?\\b|mismatch(?:es|ed)?\\b|diverges?\\b|drifts?\\b|drifted\\b|diffs?\\b|(?:does|did)(?:\\snot|n't)\\smatch\\b|(?:(?:is|are|was|were|has|have|had)\\s)?(?:different|divergent|diverged|changed|modified|updated|upgraded|altered|mismatched|unequal|unmatched|non-identical|not\\s(?:the\\ssame|equal|identical|matching))\\b)`,
+    'gi',
+  );
+  const qaHarnessDiffForwardNegPrefixZhPattern =
+    /(?:无|没有|未(?:发生|出现|存在)?|不存在|零|并无|并非)\s?(?:任何\s?)?(?:(?:qa|playtest|试玩|测试|评测|压测)\s?)?$/i;
+  const qaHarnessDiffForwardNegPrefixEnPattern =
+    /(?:^|[^A-Za-z0-9.])(?:no|without(?:\sany)?|zero|0)[-\s_]{1,2}(?:(?:qa|playtest)[-\s_]{1,2})?$/i;
+  const qaHarnessDiffReversePattern = new RegExp(
+    `(?:不同|不一致|不相同|未对齐|不匹配|变更|变动|变化|改动|更新|升级|漂移|相异|\\bmismatched|\\bdifferent|\\bchanged|\\bmodified|\\bupdated|\\bupgraded|\\bdivergent|\\bdrifted|\\baltered|\\bnon-identical|\\bunequal)[-\\s_]{0,2}(?:后)?(?:的\\s?)?${qaHarnessSubjectSource}`,
+    'gi',
+  );
+  const qaHarnessDiffReverseNegPrefixZhPattern =
+    /(?:无|没有|未(?:发生|出现|存在)?|不存在|零|并无|并非|非|不)\s?(?:任何\s?)?$/;
+  const qaHarnessDiffReverseNegPrefixEnPattern =
+    /(?:^|[^A-Za-z0-9.])(?:no|without(?:\sany)?|zero|0|not|never|non)[-\s_]{1,2}$/i;
+  const qaHarnessHashValuePattern =
+    /(?:qa[-_]?harness(?:[-_]?tree[-_]?hash)?)\b\s?[:=：＝]\s?([0-9a-f]{7,64})\b/gi;
+  const qaHarnessHashTransitionPattern = new RegExp(
+    `${qaHarnessSubjectSource}\\s?(?:(?:hash|version|版本)\\s?)?(?:[:=：＝]\\s?)?(?:从\\s?|from\\s)?([0-9a-f]{7,64})\\s?(?:->|→|=>|至|到|变为|变更为|更新为|升级为|升级到|vs\\.?|versus|\\/)\\s?([0-9a-f]{7,64})\\b`,
+    'gi',
+  );
+  const sameHarnessNegPrefixEnPattern =
+    /(?:^|[^A-Za-z0-9])(?:(?:not|non|no|neither|different|never|without)(?:[-\s_]{1,2}(?:the|a|an|strictly|truly|fully|exact|exactly|completely|entirely|necessarily|under|with|in|on|using|use|run|running|share|sharing|have|having)){0,3}|(?:(?:do|does|did|can|could|may|might|will|would|shall|should|is|are|was|were|has|have|had)\snot|(?:don|doesn|didn|couldn|won|wouldn|shouldn|isn|aren|wasn|weren|hasn|haven|hadn)'t|can't|cannot|failed\sto)\s(?:(?:be|been|have|use|used|using|run|ran|running|rerun|re-run|share|shared|sharing|keep|kept|keeping|under|with|in|on|the|a|an|strictly|fully|exact|exactly)\s){0,4})[-\s_]{0,2}$/i;
+  const sameHarnessPrescriptivePrefixEnPattern =
+    /(?:^|[^A-Za-z0-9])(?:must|should|need(?:s)?\sto|require(?:s|d)?(?:\sto)?|ought\sto|please|to\s(?:confirm|verify|validate|attribute|re-?test|re-?run))\s(?:(?:be|re-?test(?:ed|ing)?|re-?run(?:ning)?|re-?measure(?:d|ing)?|re-?benchmark(?:ed|ing)?|re-?verif(?:y(?:ing)?|ied)|verif(?:y(?:ing)?|ied)|(?:re-?)?confirm(?:ed|ing)?|validate(?:d|ing)?|measure(?:d|ing)?|benchmark(?:ed|ing)?|compare(?:d|ing)?|test(?:ed|ing)?|run(?:ning)?|use[ds]?|using|check(?:ed|ing)?|under|with|in|on|via|through|the|a|an)\s){0,5}$/i;
+  const sameHarnessBlockedPrefixZhPattern =
+    /(?:非|并非(?:在|使用|采用|用|于)?|不是(?:在|使用|采用|用|于)?|不属(?:于)?|不算|不构成|(?:不|未|并未|没有|没)(?:在|使用|采用|用|于)?|无|须(?:在|使用|采用|用|于)?|需(?:在|使用|采用|用|于)?|应(?:在|当|该|使用|采用|用|于)(?:在|使用|采用|用|于)?|待在|有待(?:在|于)?|请(?:在|使用|采用|用)?|必须(?:在|使用|采用|用)?|需要(?:在|使用|采用|用)?|建议(?:在|使用|采用|用)?)(?:\s?(?:严格|完全|尽|真正)(?:\s?的)?)?\s?$/;
+  const sameHarnessZeroDiffNegPrefixPattern =
+    /(?:(?:^|[^A-Za-z0-9])(?:not|non)\s$|(?:非|并非|不是)\s?$)/i;
+  const sameHarnessPredNegPrefixPattern =
+    /(?:(?:^|[^A-Za-z0-9])(?:must|should|need(?:s)?\sto|require(?:s|d)?\sto)\s(?:keep|maintain|ensure|preserve)\s(?:the\s)?$|(?:非|并非|不是|须(?:保证|确保|保持|维持)|需(?:保证|确保|保持|维持)|应(?:保证|确保|保持|维持))\s?$)/i;
+  const sameHarnessEnAdjPattern =
+    /(?<![A-Za-z0-9])(?:unchanged|unmodified|identical|same|matching|matched|consistent|aligned|equivalent)[-\s_]{1,2}(?:(?:qa|playtest)[-\s_]{1,2})?(?:(?<![A-Za-z0-9])harness(?![A-Za-z0-9])(?:[-\s_]{1,2}(?:tree[-\s_]{1,2})?hash)?|qa[-_]?harness(?:[-_]?tree[-_]?hash)?\b)/gi;
+  const explicitUnchangedEnAdjPattern =
+    /(?<![A-Za-z0-9])(?:unchanged|unmodified)[-\s_]{1,2}(?:(?:qa|playtest)[-\s_]{1,2})?(?:(?<![A-Za-z0-9])harness(?![A-Za-z0-9])|qa[-_]?harness(?:[-_]?tree[-_]?hash)?\b)/gi;
+  const sameHarnessEnZeroDiffPattern =
+    /(?<![A-Za-z0-9.])(?:zero|no|without(?:\sany)?|0)[-\s_]{1,2}(?:(?:(?:qa|playtest)[-\s_]{1,2})?(?:(?<![A-Za-z0-9])harness(?![A-Za-z0-9])|qa[-_]?harness(?:[-_]?tree[-_]?hash)?\b)[-\s_]{1,2}(?:diffs?|differences?|changes?|drift|deltas?|modifications?|updates?|mismatch(?:es)?|divergence)\b|(?:diffs?|differences?|changes?|drift|deltas?|modifications?)\s(?:in|to|on|for|across|between)\s(?:the\s)?(?:(?:qa|playtest)[-\s_]{1,2})?(?:(?<![A-Za-z0-9])harness(?![A-Za-z0-9])|qa[-_]?harness(?:[-_]?tree[-_]?hash)?\b))/gi;
+  const explicitUnchangedEnZeroDiffPattern =
+    /(?<![A-Za-z0-9.])(?:zero|no|without(?:\sany)?|0)[-\s_]{1,2}(?:(?:qa|playtest)[-\s_]{1,2})?(?:(?<![A-Za-z0-9])harness(?![A-Za-z0-9])|qa[-_]?harness(?:[-_]?tree[-_]?hash)?\b)[-\s_]{1,2}(?:diffs?|differences?|changes?|drift|deltas?|modifications?|updates?)\b/gi;
+  const sameHarnessEnPredPattern = new RegExp(
+    `${qaHarnessSubjectSource}(?:[-\\s_]{1,2}(?:(?:tree[-\\s_]{1,2})?hash|version))?(?:\\s(?:is|are|was|were|remains?|stayed?|stays?))?[-\\s_]{1,2}(?:unchanged|identical|the\\ssame|matched|matches|aligned|consistent|unmodified|intact|zero[-\\s_]{1,2}diff|no[-\\s_]{1,2}diff)\\b`,
+    'gi',
+  );
+  const explicitUnchangedEnPredPattern = new RegExp(
+    `${qaHarnessSubjectSource}(?:[-\\s_]{1,2}(?:(?:tree[-\\s_]{1,2})?hash|version))?(?:\\s(?:is|are|was|were|remains?|stayed?|stays?))?[-\\s_]{1,2}(?:unchanged|unmodified|zero[-\\s_]{1,2}diff|no[-\\s_]{1,2}diff)\\b`,
+    'gi',
+  );
+  const sameHarnessZhAdjPattern = new RegExp(
+    `(?:相同(?:的)?|同一|同样(?:的)?|一致(?:的)?|未变(?:的)?|未变更(?:的)?|未变化(?:的)?|无变化(?:的)?|无差异(?:的)?|(?<!相)同)\\s?${qaHarnessSubjectSource}`,
+    'gi',
+  );
+  const sameHarnessZhZeroDiffPattern =
+    /(?:零|无|没有|未(?:发生|出现|存在)?|并无|不存在)\s?(?:任何\s?)?(?:(?:qa|playtest)\s?)?(?:qa[-_]?harness(?:[-_]?tree[-_]?hash)?\b|(?<![A-Za-z0-9])harness(?![A-Za-z0-9])|(?:试玩|测试|评测|压测)\s?框架|qa\s?框架)\s?(?:差异|变动|变化|变更|改动|漂移|不同|不一致|diff\b)/gi;
+  const explicitUnchangedZhZeroDiffPattern =
+    /(?:零|无|没有|未(?:发生|出现|存在)?|并无|不存在)\s?(?:任何\s?)?(?:(?:qa|playtest)\s?)?(?:qa[-_]?harness(?:[-_]?tree[-_]?hash)?\b|(?<![A-Za-z0-9])harness(?![A-Za-z0-9])|(?:试玩|测试|评测|压测)\s?框架|qa\s?框架)\s?(?:差异|变动|变化|变更|改动|漂移|diff\b)/gi;
+  const sameHarnessZhPredPattern = new RegExp(
+    `${qaHarnessSubjectSource}\\s?(?:(?:hash|版本)\\s?)?(?:完全|严格)?(?:一致|相同|对齐|匹配|未变|不变|未变更|未变化|未改动|未修改|无变化|无变更|无变动|无改动|无差异|没有变化|没有差异|零差异|zero[-\\s_]{1,2}diff|no[-\\s_]{1,2}diff)`,
+    'gi',
+  );
+  const explicitUnchangedZhPredPattern = new RegExp(
+    `${qaHarnessSubjectSource}\\s?(?:(?:hash|版本)\\s?)?(?:未变|不变|未变更|未变化|未改动|未修改|无变化|无变更|无变动|无改动|无差异|没有变化|没有差异|零差异|zero[-\\s_]{1,2}diff|no[-\\s_]{1,2}diff)`,
+    'gi',
+  );
+  const isBlockedSameHarnessAdjPrefix = (prefix: string): boolean =>
+    sameHarnessNegPrefixEnPattern.test(prefix) ||
+    sameHarnessPrescriptivePrefixEnPattern.test(prefix) ||
+    sameHarnessBlockedPrefixZhPattern.test(prefix);
+  const hasSameHarnessClaimText = (text: string): boolean => {
+    const norm = normalizeSpaceRuns(text);
+    return (
+      matchWithPrefixGuard(norm, sameHarnessEnAdjPattern, isBlockedSameHarnessAdjPrefix) ||
+      matchWithPrefixGuard(norm, sameHarnessEnZeroDiffPattern, (prefix) =>
+        sameHarnessZeroDiffNegPrefixPattern.test(prefix),
+      ) ||
+      matchWithPrefixGuard(norm, sameHarnessEnPredPattern, (prefix) =>
+        sameHarnessPredNegPrefixPattern.test(prefix),
+      ) ||
+      matchWithPrefixGuard(norm, sameHarnessZhAdjPattern, (prefix) =>
+        sameHarnessBlockedPrefixZhPattern.test(prefix),
+      ) ||
+      matchWithPrefixGuard(norm, sameHarnessZhZeroDiffPattern, (prefix) =>
+        sameHarnessZeroDiffNegPrefixPattern.test(prefix),
+      ) ||
+      matchWithPrefixGuard(norm, sameHarnessZhPredPattern, (prefix) =>
+        sameHarnessPredNegPrefixPattern.test(prefix),
+      )
+    );
+  };
+  const hasExplicitUnchangedHarnessClaimText = (text: string): boolean => {
+    const norm = normalizeSpaceRuns(text);
+    return (
+      matchWithPrefixGuard(norm, explicitUnchangedEnAdjPattern, isBlockedSameHarnessAdjPrefix) ||
+      matchWithPrefixGuard(norm, explicitUnchangedEnZeroDiffPattern, (prefix) =>
+        sameHarnessZeroDiffNegPrefixPattern.test(prefix),
+      ) ||
+      matchWithPrefixGuard(norm, explicitUnchangedEnPredPattern, (prefix) =>
+        sameHarnessPredNegPrefixPattern.test(prefix),
+      ) ||
+      matchWithPrefixGuard(norm, explicitUnchangedZhZeroDiffPattern, (prefix) =>
+        sameHarnessZeroDiffNegPrefixPattern.test(prefix),
+      ) ||
+      matchWithPrefixGuard(norm, explicitUnchangedZhPredPattern, (prefix) =>
+        sameHarnessPredNegPrefixPattern.test(prefix),
+      )
+    );
+  };
+  const intraRunOnlyScopePattern =
+    /(?:本轮\s*\d+\s*轮|同批\s*\d+\s*轮|\bintra[- ]run\b|\bwithin\s+this\s+(?:run|batch)\b)/i;
+  const hasQaHarnessDiffText = (text: string): boolean => {
+    const norm = normalizeSpaceRuns(text);
+    if (
+      matchWithPrefixGuard(
+        norm,
+        qaHarnessDiffForwardPattern,
+        (prefix) =>
+          qaHarnessDiffForwardNegPrefixZhPattern.test(prefix) ||
+          qaHarnessDiffForwardNegPrefixEnPattern.test(prefix),
+      ) ||
+      matchWithPrefixGuard(
+        norm,
+        qaHarnessDiffReversePattern,
+        (prefix) =>
+          qaHarnessDiffReverseNegPrefixZhPattern.test(prefix) ||
+          qaHarnessDiffReverseNegPrefixEnPattern.test(prefix),
+      )
+    ) {
+      return true;
+    }
+    for (const tm of norm.matchAll(qaHarnessHashTransitionPattern)) {
+      if (tm[1]!.toLowerCase() !== tm[2]!.toLowerCase()) {
+        return true;
+      }
+    }
+    const seenHashes = new Set<string>();
+    for (const hm of norm.matchAll(qaHarnessHashValuePattern)) {
+      seenHashes.add(hm[1]!.toLowerCase());
+      if (seenHashes.size >= 2) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const comparableFlagPattern = /(?<![A-Za-z0-9_])comparable\s*[:=：＝]\s*(true|false)\b/gi;
+  const issuesCountPattern =
+    /(?<![A-Za-z0-9_])issues\s*[:=：＝]\s*([-+]?(?:Infinity|NaN|\d+(?:\.\d+)?(?:e[-+]?\d+)?|\.\d+(?:e[-+]?\d+)?))\b/gi;
+  const healthyPassingZhPattern =
+    /(?:通过(?:了)?[^。；;！？!?\n|]{0,28}?(?:门禁|校验|验收|检查)|全绿|全通过|零告警|0\s?告警|无异常|无问题|低方差可直比|可直接对比|可直比|健康稳定|稳定通过)/g;
+  const healthyPassingZhNegPrefixPattern = /(?:未|不|非|并非|未能|没有|尚未|并未|切勿|勿|不[能可应得]|无法)$/;
+  const healthyPassingEnPattern =
+    /\b(?:passed|passing|all[- ]green|healthy|clean spread|zero issues|no issues)\b/gi;
+  const healthyPassingEnNegPrefixPattern =
+    /(?:^|[^A-Za-z0-9])(?:not|no|never|failed to|un)\s$/i;
+  const healthyPassingPassTokenPattern = /\bPASS\b/gi;
+  const healthyPassingPassTokenNegPrefixPattern =
+    /(?:^|[^A-Za-z0-9])(?:not|non|fail(?:ed)?|un)[-\s]?$/i;
+  const hasHealthyPassingClaimText = (text: string): boolean => {
+    const norm = normalizeSpaceRuns(text);
+    return (
+      matchWithPrefixGuard(norm, healthyPassingZhPattern, (prefix) =>
+        healthyPassingZhNegPrefixPattern.test(prefix),
+      ) ||
+      matchWithPrefixGuard(norm, healthyPassingEnPattern, (prefix) =>
+        healthyPassingEnNegPrefixPattern.test(prefix),
+      ) ||
+      matchWithPrefixGuard(norm, healthyPassingPassTokenPattern, (prefix) =>
+        healthyPassingPassTokenNegPrefixPattern.test(prefix),
+      )
+    );
+  };
+  const incomparableDisclosureZhPattern =
+    /(?:不可比|未通过|不通过|未能通过|门禁失败|门禁拦截|门禁拒收|被(?:门禁)?隔离|不混入|排除|剔除|作废|无效|失败|存在\s?(?:\d+\s?项)?(?:差异|问题|告警|不一致))/g;
+  const incomparableDisclosureZhNegPrefixPattern = /(?:无|未|没有|非|并非)\s?$/;
+  const incomparableDisclosureEnPattern =
+    /\b(?:incomparable|not comparable|failed (?:comparability|gate|check)|excluded|isolated|rejected|invalid)\b/gi;
+  const incomparableDisclosureEnNegPrefixPattern =
+    /(?:^|[^A-Za-z0-9])(?:not|no|never|zero)\s$/i;
+  const hasIncomparableDisclosureText = (text: string): boolean => {
+    const norm = normalizeSpaceRuns(text);
+    return (
+      matchWithPrefixGuard(norm, incomparableDisclosureZhPattern, (prefix) =>
+        incomparableDisclosureZhNegPrefixPattern.test(prefix),
+      ) ||
+      matchWithPrefixGuard(norm, incomparableDisclosureEnPattern, (prefix) =>
+        incomparableDisclosureEnNegPrefixPattern.test(prefix),
+      )
+    );
+  };
+  const hwHistoricalSubjectPattern =
+    /(?:历史|旧版|早期|更早|此前|上[一]?版|基线|\bhistorical\b|\bprevious\b|\bprior\b|\blegacy\b|\bold\s(?:build|version)\b|\bbaseline\b|(?<![A-Za-z0-9_.])(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}(?![A-Za-z0-9_]))/gi;
+  const hwCurrentSubjectPattern =
+    /(?:本轮|本次|当前(?:版本?)?|新版本?|本版本?|本提交|\bcurrent(?:\s(?:run|build|version|commit))?\b|\bthis\s(?:run|build|version|commit)\b|\bnew\s(?:build|version|commit)\b)/gi;
+  const hwCurrentBaselinePrefixPattern =
+    /(?:(?:本轮|本次|当前|本提交|本版本?|新版本?|(?:^|[\s（(，,：:])新)(?:\s?(?:实测|压测|版本|的))?\s?$|(?:^|[^A-Za-z0-9])(?:this|current|new)(?:[-\s](?:run|build|version|commit)(?:'s)?)?\s$)/i;
+  const hwCurrentCommitPrefixPattern =
+    /(?:(?:本提交|当前提交|本次提交|本版本?|当前版本?|新版本?|本轮|本次)(?:\s?(?:提交|版本|构建|基线|commit|build|version|baseline))?(?:\s?[:=：＝@#（(])?\s?$|(?:^|[^A-Za-z0-9])(?:this|current|new)\s(?:commit|build|version|run|rev|revision|baseline)(?:\s?[:=@#(])?\s?$)/i;
+  const hwCurrentNegPrefixPattern =
+    /(?:(?:(?:并)?不代表|非|并非|不是|不等于|不同于|不属(?:于)?|不反映|不对应)\s?$|(?:^|[^A-Za-z0-9])(?:not(?:\s(?:representing|reflecting|for|from|of))?(?:\s(?:the|a|an))?\s|non[-\s])$)/i;
+  const findLastUnblockedMatchEnd = (
+    text: string,
+    pattern: RegExp,
+    isBlockedPrefix: (prefix: string, match: RegExpExecArray) => boolean,
+    prefixWindow = 64,
+  ): number => {
+    pattern.lastIndex = 0;
+    let lastEnd = -1;
+    let m: RegExpExecArray | null;
+    while ((m = pattern.exec(text)) !== null) {
+      const start = m.index;
+      const prefix = text.slice(Math.max(0, start - prefixWindow), start);
+      if (!isBlockedPrefix(prefix, m)) {
+        lastEnd = start + m[0].length;
+      }
+      if (m[0].length === 0) {
+        pattern.lastIndex += 1;
+      }
+    }
+    return lastEnd;
+  };
+  const collectUnblockedMatchEnds = (
+    text: string,
+    pattern: RegExp,
+    isBlockedPrefix: (prefix: string, match: RegExpExecArray) => boolean,
+    prefixWindow = 64,
+  ): number[] => {
+    pattern.lastIndex = 0;
+    const ends: number[] = [];
+    let m: RegExpExecArray | null;
+    while ((m = pattern.exec(text)) !== null) {
+      const start = m.index;
+      const prefix = text.slice(Math.max(0, start - prefixWindow), start);
+      if (!isBlockedPrefix(prefix, m)) {
+        ends.push(start + m[0].length);
+      }
+      if (m[0].length === 0) {
+        pattern.lastIndex += 1;
+      }
+    }
+    return ends;
+  };
+  const upperBoundNumber = (sortedValues: readonly number[], target: number): number => {
+    let lo = 0;
+    let hi = sortedValues.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (sortedValues[mid]! <= target) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  };
+  const findFirstInRange = <T extends { readonly start: number; readonly end: number }>(
+    sortedItems: readonly T[],
+    rangeStart: number,
+    rangeEnd: number,
+  ): T | undefined => {
+    const idx = lowerBoundByStart(sortedItems, rangeStart);
+    if (idx < sortedItems.length) {
+      const item = sortedItems[idx]!;
+      if (item.end <= rangeEnd) {
+        return item;
+      }
+    }
+    return undefined;
+  };
+  const normalizeSpaceRunsWithMap = (
+    text: string,
+  ): { readonly norm: string; readonly origToNorm: Int32Array } => {
+    const len = text.length;
+    const origToNorm = new Int32Array(len + 1);
+    const parts: string[] = [];
+    let normLen = 0;
+    let i = 0;
+    while (i < len) {
+      const ch = text[i]!;
+      if (
+        ch === ' ' ||
+        ch === '\t' ||
+        ch === '\n' ||
+        ch === '\r' ||
+        ch === '\u00a0' ||
+        /\s/.test(ch)
+      ) {
+        const runStart = i;
+        let hasNewline = ch === '\n';
+        i += 1;
+        while (i < len) {
+          const nextCh = text[i]!;
+          if (
+            nextCh === ' ' ||
+            nextCh === '\t' ||
+            nextCh === '\n' ||
+            nextCh === '\r' ||
+            nextCh === '\u00a0' ||
+            /\s/.test(nextCh)
+          ) {
+            if (nextCh === '\n') {
+              hasNewline = true;
+            }
+            i += 1;
+          } else {
+            break;
+          }
+        }
+        for (let k = runStart; k < i; k += 1) {
+          origToNorm[k] = normLen;
+        }
+        parts.push(hasNewline ? '\n' : ' ');
+        normLen += 1;
+      } else {
+        const runStart = i;
+        i += 1;
+        while (i < len) {
+          const nextCh = text[i]!;
+          if (
+            nextCh === ' ' ||
+            nextCh === '\t' ||
+            nextCh === '\n' ||
+            nextCh === '\r' ||
+            nextCh === '\u00a0' ||
+            /\s/.test(nextCh)
+          ) {
+            break;
+          }
+          i += 1;
+        }
+        for (let k = runStart; k < i; k += 1) {
+          origToNorm[k] = normLen + (k - runStart);
+        }
+        parts.push(text.slice(runStart, i));
+        normLen += i - runStart;
+      }
+    }
+    origToNorm[len] = normLen;
+    return { norm: parts.join(''), origToNorm };
+  };
+  const isBlockedHwHistPrefix = (prefix: string, m: RegExpExecArray): boolean => {
+    const matched = m[0];
+    if (matched === '基线' || matched.toLowerCase() === 'baseline') {
+      return hwCurrentBaselinePrefixPattern.test(prefix);
+    }
+    if (/^[0-9a-f]{7,40}$/i.test(matched)) {
+      return hwCurrentCommitPrefixPattern.test(prefix);
+    }
+    return false;
+  };
+  const isBlockedHwCurPrefix = (prefix: string): boolean => hwCurrentNegPrefixPattern.test(prefix);
+  const classifyHwSubject = (text: string): 'historical' | 'current' | null => {
+    const norm = normalizeSpaceRuns(text);
+    const lastHist = findLastUnblockedMatchEnd(
+      norm,
+      hwHistoricalSubjectPattern,
+      isBlockedHwHistPrefix,
+    );
+    const lastCur = findLastUnblockedMatchEnd(
+      norm,
+      hwCurrentSubjectPattern,
+      isBlockedHwCurPrefix,
+    );
+    if (lastHist === -1 && lastCur === -1) {
+      return null;
+    }
+    return lastHist > lastCur ? 'historical' : 'current';
+  };
+  interface PrecomputedHwSubjectIndex {
+    readonly norm: string;
+    readonly origToNorm: Int32Array;
+    readonly histEnds: readonly number[];
+    readonly curEnds: readonly number[];
+  }
+  const buildHwSubjectIndex = (text: string): PrecomputedHwSubjectIndex => {
+    const { norm, origToNorm } = normalizeSpaceRunsWithMap(text);
+    const histEnds = collectUnblockedMatchEnds(
+      norm,
+      hwHistoricalSubjectPattern,
+      isBlockedHwHistPrefix,
+    );
+    const curEnds = collectUnblockedMatchEnds(
+      norm,
+      hwCurrentSubjectPattern,
+      isBlockedHwCurPrefix,
+    );
+    return { norm, origToNorm, histEnds, curEnds };
+  };
+  const classifyHwSubjectPrefix = (
+    index: PrecomputedHwSubjectIndex,
+    origEnd: number,
+  ): 'historical' | 'current' | null => {
+    if (origEnd <= 0) {
+      return null;
+    }
+    const clampedOrigEnd =
+      origEnd >= index.origToNorm.length ? index.origToNorm.length - 1 : origEnd;
+    const normEnd = index.origToNorm[clampedOrigEnd]!;
+    const histIdx = upperBoundNumber(index.histEnds, normEnd);
+    let lastHist = histIdx > 0 ? index.histEnds[histIdx - 1]! : -1;
+    const curIdx = upperBoundNumber(index.curEnds, normEnd);
+    let lastCur = curIdx > 0 ? index.curEnds[curIdx - 1]! : -1;
+    if (normEnd > 0 && normEnd < index.norm.length) {
+      const prevCh = index.norm[normEnd - 1]!;
+      const nextCh = index.norm[normEnd]!;
+      const boundarySensitive =
+        ((prevCh === ' ' || prevCh === '\n') &&
+          /^(?:run|build|version|commit)\b/i.test(index.norm.slice(normEnd, normEnd + 8))) ||
+        ((nextCh === ' ' || nextCh === '\n') &&
+          /^(?:run|build|version|commit)\b/i.test(index.norm.slice(normEnd + 1, normEnd + 9))) ||
+        (/[A-Za-z0-9_]/.test(prevCh) && /[A-Za-z0-9_]/.test(nextCh)) ||
+        ((prevCh === '前' || prevCh === '新' || prevCh === '本' || prevCh === '版') &&
+          (nextCh === '版' || nextCh === '本'));
+      if (boundarySensitive) {
+        const tailStart = Math.max(0, normEnd - 120);
+        const tailSlice = index.norm.slice(tailStart, normEnd);
+        const tailHist = findLastUnblockedMatchEnd(
+          tailSlice,
+          hwHistoricalSubjectPattern,
+          isBlockedHwHistPrefix,
+        );
+        if (tailHist !== -1) {
+          const absHist = tailStart + tailHist;
+          if (absHist >= normEnd - 1 && absHist > lastHist) {
+            lastHist = absHist;
+          }
+        }
+        const tailCur = findLastUnblockedMatchEnd(
+          tailSlice,
+          hwCurrentSubjectPattern,
+          isBlockedHwCurPrefix,
+        );
+        if (tailCur !== -1) {
+          const absCur = tailStart + tailCur;
+          if (absCur >= normEnd - 1 && absCur > lastCur) {
+            lastCur = absCur;
+          }
+        }
+      }
+    }
+    if (lastHist === -1 && lastCur === -1) {
+      return null;
+    }
+    return lastHist > lastCur ? 'historical' : 'current';
+  };
+  const buildTopLevelParenPrefixIndex = (
+    text: string,
+  ): {
+    readonly origToTop: Int32Array;
+    readonly subjectIndex: PrecomputedHwSubjectIndex;
+  } => {
+    const len = text.length;
+    const matchClose = buildMatchedParenCloseIndices(text);
+    const origToTop = new Int32Array(len + 1);
+    const parts: string[] = [];
+    let topLen = 0;
+    let chunkStart = 0;
+    let idx = 0;
+    while (idx < len) {
+      const closeIdx = matchClose[idx]!;
+      if (closeIdx !== -1) {
+        if (idx > chunkStart) {
+          parts.push(text.slice(chunkStart, idx));
+        }
+        for (let k = idx; k <= closeIdx; k += 1) {
+          origToTop[k] = topLen;
+        }
+        parts.push(' ');
+        topLen += 1;
+        idx = closeIdx + 1;
+        chunkStart = idx;
+        continue;
+      }
+      const ch = text[idx]!;
+      if (ch === '(' || ch === '（') {
+        if (idx > chunkStart) {
+          parts.push(text.slice(chunkStart, idx));
+        }
+        for (let k = idx; k <= len; k += 1) {
+          origToTop[k] = topLen;
+        }
+        return {
+          origToTop,
+          subjectIndex: buildHwSubjectIndex(parts.join('')),
+        };
+      }
+      origToTop[idx] = topLen;
+      topLen += 1;
+      idx += 1;
+    }
+    if (len > chunkStart) {
+      parts.push(text.slice(chunkStart, len));
+    }
+    origToTop[len] = topLen;
+    return {
+      origToTop,
+      subjectIndex: buildHwSubjectIndex(parts.join('')),
+    };
+  };
   let enforceMethodologyConsistency = true;
   if (validOptions?.enforceMethodologyConsistency !== undefined) {
     if (typeof validOptions.enforceMethodologyConsistency !== 'boolean') {
@@ -11951,7 +12551,8 @@ export function validatePlaytestDocHonesty(
     const hasPipe = plainPara.includes('|');
     const segments = splitDepthAwareSentenceSegments(plainPara);
 
-    if (enforceMethodologyConsistency && qaHarnessDiffPattern.test(plainPara)) {
+    const paraHasQaHarnessDiff = enforceMethodologyConsistency && hasQaHarnessDiffText(plainPara);
+    if (paraHasQaHarnessDiff) {
       const hasSameRowTableContradiction =
         hasPipe &&
         plainPara
@@ -11959,19 +12560,33 @@ export function validatePlaytestDocHonesty(
           .some(
             (line) =>
               /^\s*\|/.test(line) &&
-              sameMethodologyClaimPattern.test(line) &&
-              qaHarnessDiffPattern.test(line),
+              (hasSameMethodologyClaimText(line) || hasSameHarnessClaimText(line)) &&
+              hasQaHarnessDiffText(line),
           );
       const hasContradictorySameMethodology =
         hasSameRowTableContradiction ||
-        segments.some(
-          (seg) =>
-            sameMethodologyClaimPattern.test(seg.text) &&
-            (qaHarnessDiffPattern.test(seg.text) || crossVersionScopePattern.test(seg.text)),
-        );
+        segments.some((seg) => {
+          const segHasDiff = hasQaHarnessDiffText(seg.text);
+          const segHasCrossScope = crossVersionScopePattern.test(seg.text);
+          if (hasSameMethodologyClaimText(seg.text) && (segHasDiff || segHasCrossScope)) {
+            return true;
+          }
+          if (hasSameHarnessClaimText(seg.text)) {
+            if (segHasDiff || segHasCrossScope) {
+              return true;
+            }
+            if (
+              hasExplicitUnchangedHarnessClaimText(seg.text) &&
+              !intraRunOnlyScopePattern.test(seg.text)
+            ) {
+              return true;
+            }
+          }
+          return false;
+        });
       if (hasContradictorySameMethodology) {
         errors.push(
-          'Contradictory methodology claim: paragraph asserts 同口径 (same methodology) while acknowledging differing qaHarnessTreeHash',
+          'Contradictory methodology claim: paragraph asserts 同口径 / unchanged QA harness while acknowledging differing qaHarnessTreeHash',
         );
       }
     }
@@ -12036,12 +12651,400 @@ export function validatePlaytestDocHonesty(
     }
 
     const hasHighVarCitation = paraCitations.some((c) => c.isHighVariance);
-    if (!hasHighVarCitation) {
-      continue;
+
+    let hwClauseDelims: Array<{ readonly start: number; readonly end: number }> | null = null;
+    const getHwClauseDelims = (): Array<{ readonly start: number; readonly end: number }> => {
+      if (hwClauseDelims === null) {
+        hwClauseDelims = [];
+        for (const dm of plainPara.matchAll(hwClauseDelimPattern)) {
+          const dStart = dm.index ?? 0;
+          hwClauseDelims.push({ start: dStart, end: dStart + dm[0].length });
+        }
+      }
+      return hwClauseDelims;
+    };
+    const getHwClauseBounds = (
+      spanStart: number,
+      spanEnd: number,
+    ): { readonly start: number; readonly end: number } => {
+      const delims = getHwClauseDelims();
+      let cStart = 0;
+      const prevDelimIdx = upperBoundByEnd(delims, spanStart);
+      if (prevDelimIdx > 0 && delims[prevDelimIdx - 1]!.end > cStart) {
+        cStart = delims[prevDelimIdx - 1]!.end;
+      }
+      let cEnd = plainPara.length;
+      const nextDelimIdx = lowerBoundByStart(delims, spanEnd);
+      if (nextDelimIdx < delims.length && delims[nextDelimIdx]!.start < cEnd) {
+        cEnd = delims[nextDelimIdx]!.start;
+      }
+      return { start: cStart, end: cEnd };
+    };
+
+    // [R96-4a] Flag comparable=false, issues > 0, comparable=true + issues > 0 contradictions, and invalid issues counts.
+    const compTrues: Array<{ readonly start: number; readonly end: number; readonly raw: string }> = [];
+    const compFalses: Array<{ readonly start: number; readonly end: number; readonly raw: string }> = [];
+    const issuesZeros: Array<{ readonly start: number; readonly end: number }> = [];
+    const issuesPositives: Array<{ readonly start: number; readonly end: number; readonly raw: string }> =
+      [];
+    for (const cm of plainPara.matchAll(comparableFlagPattern)) {
+      const start = cm.index ?? 0;
+      const entry = { start, end: start + cm[0].length, raw: cm[0] };
+      if (cm[1]!.toLowerCase() === 'true') {
+        compTrues.push(entry);
+      } else {
+        compFalses.push(entry);
+      }
+    }
+    for (const im of plainPara.matchAll(issuesCountPattern)) {
+      const start = im.index ?? 0;
+      const end = start + im[0].length;
+      const raw = im[0];
+      const rawToken = im[1]!;
+      const val = Number(rawToken);
+      const hasDecimalOrNegExp = /(?:\.|[eE]-)/.test(rawToken);
+      if (
+        !Number.isFinite(val) ||
+        val < 0 ||
+        !Number.isSafeInteger(val) ||
+        hasDecimalOrNegExp ||
+        (val === 0 && !/^[+]?(?:0+(?:\.0+)?|0+[eE][+-]?\d+)$/.test(rawToken))
+      ) {
+        errors.push(`Invalid issues count citation in report: "${raw}"`);
+      } else if (val > 0) {
+        issuesPositives.push({ start, end, raw });
+      } else {
+        issuesZeros.push({ start, end });
+      }
+    }
+    let newlineIndices: number[] | null = null;
+    let tableRowByStart: Map<number, boolean> | null = null;
+    const getTableRowSpan = (
+      start: number,
+      end: number,
+    ): { readonly start: number; readonly end: number } | null => {
+      if (!hasPipe) {
+        return null;
+      }
+      if (newlineIndices === null) {
+        newlineIndices = [];
+        let nlPos = plainPara.indexOf('\n');
+        while (nlPos !== -1) {
+          newlineIndices.push(nlPos);
+          nlPos = plainPara.indexOf('\n', nlPos + 1);
+        }
+      }
+      const prevNlPos = upperBoundNumber(newlineIndices, start - 1);
+      const rowStart = prevNlPos > 0 ? newlineIndices[prevNlPos - 1]! + 1 : 0;
+      const nextNlPos = upperBoundNumber(newlineIndices, end - 1);
+      const rowEnd =
+        nextNlPos < newlineIndices.length ? newlineIndices[nextNlPos]! : plainPara.length;
+      if (tableRowByStart === null) {
+        tableRowByStart = new Map<number, boolean>();
+      }
+      let isTableRow = tableRowByStart.get(rowStart);
+      if (isTableRow === undefined) {
+        const lineEnd =
+          prevNlPos < newlineIndices.length ? newlineIndices[prevNlPos]! : plainPara.length;
+        isTableRow = false;
+        for (let idx = rowStart; idx < lineEnd; idx += 1) {
+          const ch = plainPara[idx]!;
+          if (ch === '|') {
+            isTableRow = true;
+            break;
+          }
+          if (ch !== ' ' && ch !== '\t' && ch !== '\u00a0' && !/\s/.test(ch)) {
+            break;
+          }
+        }
+        tableRowByStart.set(rowStart, isTableRow);
+      }
+      return isTableRow ? { start: rowStart, end: rowEnd } : null;
+    };
+    if (compFalses.length > 0 || issuesPositives.length > 0) {
+      const allIncomparableMarkers = [...compFalses, ...issuesPositives];
+      if (compTrues.length > 0) {
+        const compFalseClauses = compFalses.map((cf) => getHwClauseBounds(cf.start, cf.end));
+        const unscopedIssuesPositives: Array<{
+          readonly start: number;
+          readonly end: number;
+          readonly raw: string;
+        }> = [];
+        let cfClauseIdx = -1;
+        for (let ii = 0; ii < issuesPositives.length; ii += 1) {
+          const ip = issuesPositives[ii]!;
+          while (
+            cfClauseIdx + 1 < compFalseClauses.length &&
+            compFalseClauses[cfClauseIdx + 1]!.start <= ip.start
+          ) {
+            cfClauseIdx += 1;
+          }
+          const coveredByCompFalse =
+            cfClauseIdx >= 0 && compFalseClauses[cfClauseIdx]!.end >= ip.end;
+          if (!coveredByCompFalse) {
+            unscopedIssuesPositives.push(ip);
+          }
+        }
+        for (let ti = 0; ti < compTrues.length; ti += 1) {
+          const ct = compTrues[ti]!;
+          const ctClause = getHwClauseBounds(ct.start, ct.end);
+          const sameClauseConflict =
+            findFirstInRange(compFalses, ctClause.start, ctClause.end) ??
+            findFirstInRange(issuesPositives, ctClause.start, ctClause.end);
+          if (sameClauseConflict !== undefined) {
+            errors.push(
+              `Contradictory comparability declaration: cannot declare "${ct.raw}" alongside "${sameClauseConflict.raw}" in the same clause`,
+            );
+            continue;
+          }
+          const hasLocalIssuesZero =
+            findFirstInRange(issuesZeros, ctClause.start, ctClause.end) !== undefined;
+          if (!hasLocalIssuesZero) {
+            const ctRow = getTableRowSpan(ct.start, ct.end);
+            if (ctRow !== null) {
+              const sameRowConflict =
+                findFirstInRange(compFalses, ctRow.start, ctRow.end) ??
+                findFirstInRange(issuesPositives, ctRow.start, ctRow.end);
+              if (sameRowConflict !== undefined) {
+                errors.push(
+                  `Contradictory comparability declaration: cannot declare "${ct.raw}" alongside "${sameRowConflict.raw}" in the same table row`,
+                );
+                continue;
+              }
+            }
+            const segIdx = upperBoundByEnd(segments, ct.start);
+            const ctSeg =
+              segIdx < segments.length && segments[segIdx]!.start <= ct.start
+                ? segments[segIdx]!
+                : null;
+            if (ctSeg !== null) {
+              const sameSegIssue = findFirstInRange(
+                unscopedIssuesPositives,
+                ctSeg.start,
+                ctSeg.end,
+              );
+              if (sameSegIssue !== undefined) {
+                errors.push(
+                  `Contradictory comparability declaration: cannot declare "${ct.raw}" alongside "${sameSegIssue.raw}" in the same sentence`,
+                );
+              }
+            }
+          }
+        }
+      }
+
+      const checkedScopeKeys = new Set<string>();
+      for (let mi = 0; mi < allIncomparableMarkers.length; mi += 1) {
+        const marker = allIncomparableMarkers[mi]!;
+        let scopeKey: string;
+        let scopeText: string | null = null;
+        const markerRow = getTableRowSpan(marker.start, marker.end);
+        if (markerRow !== null) {
+          scopeKey = `row:${markerRow.start}:${markerRow.end}`;
+        } else if (compTrues.length > 0) {
+          const segIdx = upperBoundByEnd(segments, marker.start);
+          const markerSeg =
+            segIdx < segments.length && segments[segIdx]!.start <= marker.start
+              ? segments[segIdx]!
+              : null;
+          if (markerSeg !== null) {
+            scopeKey = `seg:${markerSeg.start}:${markerSeg.end}`;
+            scopeText = markerSeg.text;
+          } else {
+            scopeKey = 'para';
+            scopeText = plainPara;
+          }
+        } else {
+          scopeKey = 'para';
+          scopeText = plainPara;
+        }
+        if (checkedScopeKeys.has(scopeKey)) {
+          continue;
+        }
+        checkedScopeKeys.add(scopeKey);
+        if (scopeText === null && markerRow !== null) {
+          scopeText = plainPara.slice(markerRow.start, markerRow.end);
+        }
+        const resolvedScopeText = scopeText ?? plainPara;
+        if (
+          hasHealthyPassingClaimText(resolvedScopeText) ||
+          hasSameMethodologyClaimText(resolvedScopeText) ||
+          positiveProofClaimPattern.test(normalizeSpaceRuns(resolvedScopeText))
+        ) {
+          errors.push(
+            `Incomparable spread citation (${marker.raw}) cannot appear alongside passing/healthy/same-methodology or affirmative proof claims`,
+          );
+        } else if (!hasIncomparableDisclosureText(resolvedScopeText)) {
+          errors.push(
+            `Incomparable spread citation (${marker.raw}) must explicitly disclose incomparability/gate failure instead of silently passing`,
+          );
+        }
+      }
     }
 
+    // [R96-4b / R95-2] Always validate *HighVarianceWarning=false claims (even in non-high-variance paragraphs)
+    // and prevent cross-subject hijacking of a historical low spreadRatio across comma/colon/em-dash boundaries.
+    interface ClauseCitationBucket {
+      readonly citations: ParsedSpreadCitation[];
+      allLow: boolean;
+    }
+    interface ClauseHwEntry {
+      readonly clauseStart: number;
+      readonly clauseEnd: number;
+      readonly tail: ClauseCitationBucket;
+      readonly p95: ClauseCitationBucket;
+      readonly simactivep95: ClauseCitationBucket;
+      readonly p99: ClauseCitationBucket;
+      readonly simactivep99: ClauseCitationBucket;
+      readonly bare: ClauseCitationBucket;
+      readonly primaryP50: ClauseCitationBucket;
+      readonly simactivep50: ClauseCitationBucket;
+      readonly simactiveOrP50: ClauseCitationBucket;
+      readonly allP50Low: boolean;
+      readonly allP50NonSimActiveLow: boolean;
+      readonly allSimActiveLow: boolean;
+      subjectIndex: PrecomputedHwSubjectIndex | null;
+    }
+    interface SegTopHwEntry {
+      readonly origToTop: Int32Array;
+      readonly subjectIndex: PrecomputedHwSubjectIndex;
+    }
+    let clauseHwCache: Map<string, ClauseHwEntry> | null = null;
+    let segTopHwCache: Map<number, SegTopHwEntry> | null = null;
+    const makeBucket = (): ClauseCitationBucket => ({ citations: [], allLow: true });
+    const pushBucket = (bucket: ClauseCitationBucket, c: ParsedSpreadCitation): void => {
+      bucket.citations.push(c);
+      if (c.isHighVariance) {
+        bucket.allLow = false;
+      }
+    };
+    const getClauseHwEntry = (clauseStart: number, clauseEnd: number): ClauseHwEntry => {
+      if (clauseHwCache === null) {
+        clauseHwCache = new Map<string, ClauseHwEntry>();
+      }
+      const key = `${clauseStart}:${clauseEnd}`;
+      const cached = clauseHwCache.get(key);
+      if (cached !== undefined) {
+        return cached;
+      }
+      const citStartIdx = upperBoundByEnd(paraCitations, clauseStart);
+      const citEndIdx = lowerBoundByStart(paraCitations, clauseEnd, citStartIdx);
+      const tail = makeBucket();
+      const p95 = makeBucket();
+      const simactivep95 = makeBucket();
+      const p99 = makeBucket();
+      const simactivep99 = makeBucket();
+      const bare = makeBucket();
+      const primaryP50 = makeBucket();
+      const simactivep50 = makeBucket();
+      const simactiveOrP50 = makeBucket();
+      let allP50Low = true;
+      let allP50NonSimActiveLow = true;
+      let allSimActiveLow = true;
+      for (let ci = citStartIdx; ci < citEndIdx; ci += 1) {
+        const c = paraCitations[ci]!;
+        if (c.kind === 'p95' || c.kind === 'p99') {
+          pushBucket(tail, c);
+        }
+        if (c.kind === 'p95') {
+          pushBucket(p95, c);
+        }
+        if (c.rawPrefix === 'simactivep95') {
+          pushBucket(simactivep95, c);
+        }
+        if (c.kind === 'p99') {
+          pushBucket(p99, c);
+        }
+        if (c.rawPrefix === 'simactivep99') {
+          pushBucket(simactivep99, c);
+        }
+        if (c.rawPrefix === '') {
+          pushBucket(bare, c);
+        }
+        if (primaryP50SpreadPrefixes.has(c.rawPrefix)) {
+          pushBucket(primaryP50, c);
+        }
+        if (c.rawPrefix === 'simactivep50') {
+          pushBucket(simactivep50, c);
+        }
+        if (c.rawPrefix === 'simactive' || c.rawPrefix === 'simactivep50') {
+          pushBucket(simactiveOrP50, c);
+        }
+        if (c.kind === 'p50' && c.isHighVariance) {
+          allP50Low = false;
+          if (c.rawPrefix !== 'simactive') {
+            allP50NonSimActiveLow = false;
+          }
+        }
+        if (c.rawPrefix === 'simactive' && c.isHighVariance) {
+          allSimActiveLow = false;
+        }
+      }
+      const entry: ClauseHwEntry = {
+        clauseStart,
+        clauseEnd,
+        tail,
+        p95,
+        simactivep95,
+        p99,
+        simactivep99,
+        bare,
+        primaryP50,
+        simactivep50,
+        simactiveOrP50,
+        allP50Low,
+        allP50NonSimActiveLow,
+        allSimActiveLow,
+        subjectIndex: null,
+      };
+      clauseHwCache.set(key, entry);
+      return entry;
+    };
+    const classifyClauseHwSubjectPrefix = (
+      entry: ClauseHwEntry,
+      pos: number,
+    ): 'historical' | 'current' | null => {
+      if (pos <= entry.clauseStart) {
+        return null;
+      }
+      if (entry.subjectIndex === null) {
+        entry.subjectIndex = buildHwSubjectIndex(plainPara.slice(entry.clauseStart, entry.clauseEnd));
+      }
+      return classifyHwSubjectPrefix(entry.subjectIndex, pos - entry.clauseStart);
+    };
+    const getHwSegInfo = (
+      pos: number,
+    ): { readonly key: number; readonly start: number; readonly end: number } => {
+      const segIdx = upperBoundByEnd(segments, pos);
+      if (segIdx < segments.length && segments[segIdx]!.start <= pos) {
+        const seg = segments[segIdx]!;
+        return { key: segIdx, start: seg.start, end: seg.end };
+      }
+      return { key: -1, start: 0, end: plainPara.length };
+    };
+    const classifySegTopHwSubjectPrefix = (
+      segInfo: { readonly key: number; readonly start: number; readonly end: number },
+      pos: number,
+    ): 'historical' | 'current' | null => {
+      if (pos <= segInfo.start) {
+        return null;
+      }
+      if (segTopHwCache === null) {
+        segTopHwCache = new Map<number, SegTopHwEntry>();
+      }
+      let entry = segTopHwCache.get(segInfo.key);
+      if (entry === undefined) {
+        entry = buildTopLevelParenPrefixIndex(plainPara.slice(segInfo.start, segInfo.end));
+        segTopHwCache.set(segInfo.key, entry);
+      }
+      const relPos = pos - segInfo.start;
+      const clampedRelPos =
+        relPos >= entry.origToTop.length ? entry.origToTop.length - 1 : relPos;
+      const topEnd = entry.origToTop[clampedRelPos]!;
+      return classifyHwSubjectPrefix(entry.subjectIndex, topEnd);
+    };
+
     let prevHwEnd = 0;
-    let hwClauseDelims: Array<{ readonly start: number; readonly end: number }> | null = null;
     for (const hwMatch of plainPara.matchAll(highVarFalsePattern)) {
       const token = extractPrecedingMetricToken(
         plainPara,
@@ -12053,94 +13056,120 @@ export function validatePlaytestDocHonesty(
       const hwPrefix = token.prefix.toLowerCase();
       const hwStart = token.start;
       const hwEnd = token.end;
-      if (hwClauseDelims === null) {
-        hwClauseDelims = [];
-        for (const dm of plainPara.matchAll(hwClauseDelimPattern)) {
-          const dStart = dm.index ?? 0;
-          hwClauseDelims.push({ start: dStart, end: dStart + dm[0].length });
-        }
-      }
-      let clauseStart = 0;
-      const prevDelimIdx = upperBoundByEnd(hwClauseDelims, hwStart);
-      if (prevDelimIdx > 0 && hwClauseDelims[prevDelimIdx - 1]!.end > clauseStart) {
-        clauseStart = hwClauseDelims[prevDelimIdx - 1]!.end;
-      }
-      let clauseEnd = plainPara.length;
-      const nextDelimIdx = lowerBoundByStart(hwClauseDelims, hwEnd);
-      if (nextDelimIdx < hwClauseDelims.length && hwClauseDelims[nextDelimIdx]!.start < clauseEnd) {
-        clauseEnd = hwClauseDelims[nextDelimIdx]!.start;
-      }
-      const citStartIdx = upperBoundByEnd(paraCitations, clauseStart);
-      const citEndIdx = lowerBoundByStart(paraCitations, clauseEnd, citStartIdx);
-      const clauseCitations = paraCitations.slice(citStartIdx, citEndIdx);
-      let scopedCitations: ParsedSpreadCitation[];
+      const hwClause = getHwClauseBounds(hwStart, hwEnd);
+      const clauseStart = hwClause.start;
+      const clauseEnd = hwClause.end;
+      const clauseEntry = getClauseHwEntry(clauseStart, clauseEnd);
+      let scopedBucket: ClauseCitationBucket | null;
       let scopeDesc: string;
       let extraScopeOk = true;
       if (hwPrefix === 'tail') {
-        scopedCitations = clauseCitations.filter((c) => c.kind === 'p95' || c.kind === 'p99');
+        scopedBucket = clauseEntry.tail;
         scopeDesc = `<=${p95ThresholdPct}%/${p99ThresholdPct}% tail spreadRatio`;
       } else if (hwPrefix === 'p95') {
-        scopedCitations = clauseCitations.filter((c) => c.kind === 'p95');
+        scopedBucket = clauseEntry.p95;
         scopeDesc = `<=${p95ThresholdPct}% p95 spreadRatio`;
       } else if (hwPrefix === 'simactivep95') {
-        scopedCitations = clauseCitations.filter((c) => c.rawPrefix === 'simactivep95');
+        scopedBucket = clauseEntry.simactivep95;
         scopeDesc = `<=${p95ThresholdPct}% simActiveP95 spreadRatio`;
       } else if (hwPrefix === 'p99') {
-        scopedCitations = clauseCitations.filter((c) => c.kind === 'p99');
+        scopedBucket = clauseEntry.p99;
         scopeDesc = `<=${p99ThresholdPct}% p99 spreadRatio`;
       } else if (hwPrefix === 'simactivep99') {
-        scopedCitations = clauseCitations.filter((c) => c.rawPrefix === 'simactivep99');
+        scopedBucket = clauseEntry.simactivep99;
         scopeDesc = `<=${p99ThresholdPct}% simActiveP99 spreadRatio`;
       } else if (hwPrefix === '') {
-        const bareSpread = clauseCitations.filter((c) => c.rawPrefix === '');
-        if (bareSpread.length > 0) {
-          scopedCitations = bareSpread;
-          extraScopeOk = clauseCitations
-            .filter((c) => c.kind === 'p50' && c.rawPrefix !== 'simactive')
-            .every((c) => !c.isHighVariance);
+        if (clauseEntry.bare.citations.length > 0) {
+          scopedBucket = clauseEntry.bare;
+          extraScopeOk = clauseEntry.allP50NonSimActiveLow;
         } else {
-          scopedCitations = clauseCitations.filter(
-            (c) => c.rawPrefix === 'simactive' || c.rawPrefix === 'simactivep50',
-          );
-          extraScopeOk = clauseCitations
-            .filter((c) => c.kind === 'p50')
-            .every((c) => !c.isHighVariance);
+          scopedBucket = clauseEntry.simactiveOrP50;
+          extraScopeOk = clauseEntry.allP50Low;
         }
         scopeDesc = `<=${p50ThresholdPct}% spreadRatio`;
       } else if (hwPrefix === 'p50') {
-        scopedCitations = clauseCitations.filter((c) => primaryP50SpreadPrefixes.has(c.rawPrefix));
-        extraScopeOk = clauseCitations
-          .filter((c) => c.kind === 'p50')
-          .every((c) => !c.isHighVariance);
+        scopedBucket = clauseEntry.primaryP50;
+        extraScopeOk = clauseEntry.allP50Low;
         scopeDesc = `<=${p50ThresholdPct}% p50/simActive spreadRatio`;
       } else if (hwPrefix === 'simactivep50') {
-        scopedCitations = clauseCitations.filter((c) => c.rawPrefix === 'simactivep50');
-        extraScopeOk = clauseCitations
-          .filter((c) => c.rawPrefix === 'simactive')
-          .every((c) => !c.isHighVariance);
+        scopedBucket = clauseEntry.simactivep50;
+        extraScopeOk = clauseEntry.allSimActiveLow;
         scopeDesc = `<=${p50ThresholdPct}% simActiveP50 spreadRatio`;
       } else if (hwPrefix === 'simactive') {
-        scopedCitations = clauseCitations.filter(
-          (c) => c.rawPrefix === 'simactive' || c.rawPrefix === 'simactivep50',
-        );
+        scopedBucket = clauseEntry.simactiveOrP50;
         scopeDesc = `<=${p50ThresholdPct}% simActive spreadRatio`;
       } else {
-        scopedCitations = [];
+        scopedBucket = null;
         extraScopeOk = false;
         scopeDesc = 'recognized *HighVarianceWarning=false prefix';
       }
-      const pairedWithLocalLowSpread =
+      let pairedWithLocalLowSpread = false;
+      if (
         extraScopeOk &&
-        scopedCitations.length > 0 &&
-        scopedCitations.every((c) => !c.isHighVariance) &&
-        scopedCitations.some(
-          (c) => Math.min(Math.abs(hwStart - c.end), Math.abs(c.start - hwEnd)) <= 80,
-        );
+        scopedBucket !== null &&
+        scopedBucket.citations.length > 0 &&
+        scopedBucket.allLow
+      ) {
+        const scopedCitations = scopedBucket.citations;
+        const winStart = upperBoundByEnd(scopedCitations, hwStart - 81);
+        const winEnd = lowerBoundByStart(scopedCitations, hwEnd + 81, winStart);
+        for (let ci = winStart; ci < winEnd; ci += 1) {
+          const c = scopedCitations[ci]!;
+          const dist = Math.min(Math.abs(hwStart - c.end), Math.abs(c.start - hwEnd));
+          if (dist > 80) {
+            continue;
+          }
+          if (c.end <= hwStart) {
+            const gapText = plainPara.slice(c.end, hwStart);
+            if (classifyHwSubject(gapText) !== 'current') {
+              pairedWithLocalLowSpread = true;
+              break;
+            }
+            let cSubject = classifyClauseHwSubjectPrefix(clauseEntry, c.start);
+            if (cSubject === null) {
+              const segInfo = getHwSegInfo(c.start);
+              if (segInfo.start < clauseStart) {
+                cSubject = classifySegTopHwSubjectPrefix(segInfo, c.start);
+              }
+            }
+            if (cSubject !== 'historical') {
+              pairedWithLocalLowSpread = true;
+              break;
+            }
+          } else {
+            const gapText = plainPara.slice(hwEnd, c.start);
+            if (
+              classifyHwSubject(gapText) !== 'historical' ||
+              crossVersionComparePattern.test(stripDisclaimerOnlyCompare(gapText))
+            ) {
+              pairedWithLocalLowSpread = true;
+              break;
+            }
+            let hwSubject = classifyClauseHwSubjectPrefix(clauseEntry, hwStart);
+            if (hwSubject === null) {
+              const segInfo = getHwSegInfo(hwStart);
+              if (segInfo.start < clauseStart) {
+                hwSubject = classifySegTopHwSubjectPrefix(segInfo, hwStart);
+              }
+            }
+            if (hwSubject === 'historical') {
+              pairedWithLocalLowSpread = true;
+              break;
+            }
+          }
+        }
+      }
       if (!pairedWithLocalLowSpread) {
         errors.push(
-          `High-variance paragraph cannot declare "${token.raw}" outside an explicit local ${scopeDesc} clause`,
+          hasHighVarCitation
+            ? `High-variance paragraph cannot declare "${token.raw}" outside an explicit local ${scopeDesc} clause`
+            : `Cannot declare "${token.raw}" without an explicit local ${scopeDesc} citation in the same clause`,
         );
       }
+    }
+
+    if (!hasHighVarCitation) {
+      continue;
     }
 
     const clusters: SpreadCitationCluster[] = [];
@@ -12173,7 +13202,7 @@ export function validatePlaytestDocHonesty(
         return false;
       }
       const inner = paren.slice(1, -1);
-      if (negatedCaveatPattern.test(inner)) {
+      if (negatedCaveatPattern.test(normalizeSpaceRuns(inner))) {
         return false;
       }
       const topSegs = splitTopLevelParenSegments(inner);
@@ -12227,6 +13256,35 @@ export function validatePlaytestDocHonesty(
     };
 
     const isSubclauseDelimChar = (ch: string): boolean => ch === '，' || ch === ',' || ch === '、';
+
+    const hasPureHistoricalAttributionParen = (parens: readonly string[]): boolean => {
+      for (let pi = 0; pi < parens.length; pi += 1) {
+        const p = parens[pi]!;
+        const innerSegs = splitTopLevelParenSegments(p.slice(1, -1));
+        if (innerSegs.some((seg) => isPureHistoricalAttributionClause(seg))) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const hasSmuggledHistoricalAttributionParen = (text: string): boolean => {
+      if (!text.includes('(') && !text.includes('（')) {
+        return false;
+      }
+      const matchClose = buildMatchedParenCloseIndices(text);
+      for (let i = 0; i < text.length; i += 1) {
+        const closeIdx = matchClose[i]!;
+        if (closeIdx !== -1) {
+          const innerSegs = splitTopLevelParenSegments(text.slice(i + 1, closeIdx));
+          if (innerSegs.some((seg) => isPureHistoricalAttributionClause(seg))) {
+            return true;
+          }
+          i = closeIdx;
+        }
+      }
+      return false;
+    };
 
     const hasValidSingleClusterBeforeCaveat = (beforeText: string): boolean => {
       if (beforeText.length === 0) {
@@ -12302,7 +13360,13 @@ export function validatePlaytestDocHonesty(
         }
       }
       flushSubclause(beforeText.length);
-      if (subclauses.some((sub) => isPureHistoricalAttributionClause(sub.raw))) {
+      if (
+        subclauses.some(
+          (sub) =>
+            isPureHistoricalAttributionClause(sub.raw) ||
+            hasPureHistoricalAttributionParen(sub.parens),
+        )
+      ) {
         return false;
       }
       for (let si = 0; si < subclauses.length; si += 1) {
@@ -12349,7 +13413,13 @@ export function validatePlaytestDocHonesty(
         }
       };
       const anySubclauseValid = (): boolean => {
-        if (subclauses.some((sub) => isPureHistoricalAttributionClause(sub.raw))) {
+        if (
+          subclauses.some(
+            (sub) =>
+              isPureHistoricalAttributionClause(sub.raw) ||
+              hasPureHistoricalAttributionParen(sub.parens),
+          )
+        ) {
           return false;
         }
         for (let si = 0; si < subclauses.length; si += 1) {
@@ -12461,36 +13531,145 @@ export function validatePlaytestDocHonesty(
       if (overlappingIdxs.length === 0) {
         return false;
       }
-      const segStart = segments[overlappingIdxs[0]!]!.start;
+      const firstCurSegIdx = overlappingIdxs[0]!;
+      const segStart = segments[firstCurSegIdx]!.start;
       const lastCurSegIdx = overlappingIdxs[overlappingIdxs.length - 1]!;
       const lastCurSeg = segments[lastCurSegIdx]!;
       const segEnd = Math.min(lastCurSeg.end, boundEnd);
       const beforeText = plainPara.slice(segStart, cluster.start);
       const afterText = plainPara.slice(cluster.end, segEnd);
       const beforeHasUnclosedHistorical = hasUnclosedHistoricalParen(beforeText);
+
+      // [R95-2] Check immediately preceding semicolon segment & immediately following segment
+      // for pure historical attribution so prefix/after caveats cannot be laundered across `;` / `；` or trailing tags.
+      let prevSemiSegIsHistorical = false;
+      if (firstCurSegIdx > 0) {
+        let prevIdx = firstCurSegIdx - 1;
+        while (prevIdx >= 0 && segments[prevIdx]!.text.trim().length === 0) {
+          if (segments[prevIdx]!.endDelim === '|' || segments[prevIdx]!.endDelim === '\n') {
+            prevIdx = -1;
+            break;
+          }
+          prevIdx -= 1;
+        }
+        if (prevIdx >= 0) {
+          const prevSeg = segments[prevIdx]!;
+          if (
+            (prevSeg.endDelim === '；' || prevSeg.endDelim === ';') &&
+            isPureHistoricalAttributionClause(prevSeg.text)
+          ) {
+            prevSemiSegIsHistorical = true;
+          } else if (
+            prevSeg.endDelim === '\n' &&
+            /[：:]\s*$/.test(prevSeg.text) &&
+            isPureHistoricalAttributionClause(prevSeg.text.replace(/[：:]\s*$/, ''))
+          ) {
+            prevSemiSegIsHistorical = true;
+          }
+        }
+      }
+
+      let nextNonEmptySegIdx = -1;
+      if (lastCurSeg.endDelim !== '|') {
+        let probeIdx = lastCurSegIdx + 1;
+        while (
+          probeIdx < segments.length &&
+          segments[probeIdx]!.end <= boundEnd &&
+          segments[probeIdx]!.text.trim().length === 0
+        ) {
+          if (segments[probeIdx]!.endDelim === '|') {
+            probeIdx = segments.length;
+            break;
+          }
+          probeIdx += 1;
+        }
+        if (probeIdx < segments.length && segments[probeIdx]!.end <= boundEnd) {
+          nextNonEmptySegIdx = probeIdx;
+        }
+      }
+      const nextNonEmptySegText =
+        nextNonEmptySegIdx !== -1 ? segments[nextNonEmptySegIdx]!.text : null;
+      const trailingNextSegIsHistorical =
+        nextNonEmptySegText !== null && isPureHistoricalAttributionClause(nextNonEmptySegText);
+
+      const hasSingleClusterTrailingHistorical = (text: string): boolean => {
+        if (trailingNextSegIsHistorical) {
+          return true;
+        }
+        if (text.length === 0) {
+          return false;
+        }
+        const matchClose = buildMatchedParenCloseIndices(text);
+        const subclauses: Array<{ readonly raw: string; readonly parens: readonly string[] }> = [];
+        let parens: string[] = [];
+        let curStart = 0;
+        let inUnclosedParen = false;
+        for (let i = 0; i < text.length; i += 1) {
+          const closeIdx = matchClose[i]!;
+          if (closeIdx !== -1) {
+            parens.push(text.slice(i, closeIdx + 1));
+            i = closeIdx;
+            continue;
+          }
+          const ch = text[i]!;
+          if (ch === '(' || ch === '（') {
+            inUnclosedParen = true;
+            continue;
+          }
+          if (!inUnclosedParen && isSubclauseDelimChar(ch)) {
+            subclauses.push({ raw: text.slice(curStart, i), parens });
+            parens = [];
+            curStart = i + 1;
+          }
+        }
+        subclauses.push({ raw: text.slice(curStart), parens });
+
+        for (let si = 0; si < subclauses.length; si += 1) {
+          const sub = subclauses[si]!;
+          const subIsComparative =
+            si > 0 && crossVersionComparePattern.test(stripDisclaimerOnlyCompare(sub.raw));
+          for (let pi = 0; pi < sub.parens.length; pi += 1) {
+            const p = sub.parens[pi]!;
+            if (
+              !subIsComparative &&
+              historicalRefPattern.test(p) &&
+              !crossVersionComparePattern.test(stripDisclaimerOnlyCompare(p))
+            ) {
+              return true;
+            }
+            const innerSegs = splitTopLevelParenSegments(p.slice(1, -1));
+            if (innerSegs.some((seg) => isPureHistoricalAttributionClause(seg))) {
+              return true;
+            }
+          }
+          if (si === 0) {
+            if (
+              historicalRefPattern.test(sub.raw) &&
+              !crossVersionComparePattern.test(stripDisclaimerOnlyCompare(sub.raw))
+            ) {
+              return true;
+            }
+          } else if (isPureHistoricalAttributionClause(sub.raw)) {
+            return true;
+          }
+        }
+        return false;
+      };
+
       if (
-        hasValidSingleClusterBeforeCaveat(beforeText) ||
-        (!beforeHasUnclosedHistorical && hasValidSingleClusterAfterCaveat(afterText))
+        (!prevSemiSegIsHistorical &&
+          hasValidSingleClusterBeforeCaveat(beforeText) &&
+          !hasSingleClusterTrailingHistorical(afterText)) ||
+        (!beforeHasUnclosedHistorical &&
+          !trailingNextSegIsHistorical &&
+          hasValidSingleClusterAfterCaveat(afterText))
       ) {
         return true;
       }
-      if (lastCurSeg.endDelim === '|') {
+      if (lastCurSeg.endDelim === '|' || nextNonEmptySegIdx === -1) {
         return false;
       }
-      let nextSegIdx = lastCurSegIdx + 1;
-      while (
-        nextSegIdx < segments.length &&
-        segments[nextSegIdx]!.end <= boundEnd &&
-        segments[nextSegIdx]!.text.trim().length === 0
-      ) {
-        if (segments[nextSegIdx]!.endDelim === '|') {
-          return false;
-        }
-        nextSegIdx += 1;
-      }
-      if (nextSegIdx >= segments.length || segments[nextSegIdx]!.end > boundEnd) {
-        return false;
-      }
+      const nextSegIdx = nextNonEmptySegIdx;
       const nextSentence = segments[nextSegIdx]!.text;
       const mentionsHistorical = historicalRefPattern.test(nextSentence);
       const analyzeWrappedTail = (
@@ -12702,9 +13881,23 @@ export function validatePlaytestDocHonesty(
         let sentenceSubStart = minLeadStart;
         const leadSubclauses: string[] = [];
         let openParenDepth = 0;
+        let prevSemiPureHistorical = false;
         for (let idx = minLeadStart; idx < atomStart; idx += 1) {
           const ch = plainPara[idx]!;
-          if (ch === '\n' || ch === '|') {
+          if (ch === '|') {
+            leadStart = idx + 1;
+            sentenceSubStart = idx + 1;
+            leadSubclauses.length = 0;
+            openParenDepth = 0;
+            prevSemiPureHistorical = false;
+            continue;
+          }
+          if (ch === '\n') {
+            const endedLine = plainPara.slice(sentenceSubStart, idx);
+            prevSemiPureHistorical =
+              openParenDepth === 0 &&
+              /[：:]\s*$/.test(endedLine) &&
+              isPureHistoricalAttributionClause(endedLine.replace(/[：:]\s*$/, ''));
             leadStart = idx + 1;
             sentenceSubStart = idx + 1;
             leadSubclauses.length = 0;
@@ -12722,6 +13915,12 @@ export function validatePlaytestDocHonesty(
             continue;
           }
           if (openParenDepth === 0 && isSentenceStopChar(plainPara, idx)) {
+            if (ch === '；' || ch === ';') {
+              const endedSeg = plainPara.slice(sentenceSubStart, idx);
+              prevSemiPureHistorical = isPureHistoricalAttributionClause(endedSeg);
+            } else {
+              prevSemiPureHistorical = false;
+            }
             leadStart = idx + 1;
             sentenceSubStart = idx + 1;
             leadSubclauses.length = 0;
@@ -12731,12 +13930,17 @@ export function validatePlaytestDocHonesty(
             leadSubclauses.push(plainPara.slice(sentenceSubStart, idx));
             leadStart = idx + 1;
             sentenceSubStart = idx + 1;
+            prevSemiPureHistorical = false;
           }
         }
         if (
+          prevSemiPureHistorical ||
           (leadStart < atomStart &&
             historicalRefPattern.test(plainPara.slice(leadStart, cluster.start))) ||
-          leadSubclauses.some((sub) => isPureHistoricalAttributionClause(sub))
+          leadSubclauses.some(
+            (sub) =>
+              isPureHistoricalAttributionClause(sub) || hasSmuggledHistoricalAttributionParen(sub),
+          )
         ) {
           beforeAtomValid = false;
         }
@@ -12787,11 +13991,15 @@ export function validatePlaytestDocHonesty(
         };
 
         const firstScan = scanModifierSegment(trailStart);
-        if (
-          firstScan.end > trailStart &&
-          historicalRefPattern.test(plainPara.slice(trailStart, firstScan.end))
-        ) {
-          return true;
+        if (firstScan.end > trailStart) {
+          const firstText = plainPara.slice(trailStart, firstScan.end);
+          if (
+            (historicalRefPattern.test(firstText) &&
+              !crossVersionComparePattern.test(stripDisclaimerOnlyCompare(firstText))) ||
+            hasSmuggledHistoricalAttributionParen(firstText)
+          ) {
+            return true;
+          }
         }
 
         let cursor = firstScan.end;
@@ -12827,7 +14035,9 @@ export function validatePlaytestDocHonesty(
               afterCh === '|' ||
               isSentenceStopChar(plainPara, afterCloseIdx)
             ) {
-              return false;
+              cursor = afterCloseIdx;
+              stopKind = 'stop';
+              break;
             }
             if (isSubclauseDelimChar(afterCh)) {
               cursor = afterCloseIdx;
@@ -12839,8 +14049,11 @@ export function validatePlaytestDocHonesty(
             if (postScan.end > afterCloseIdx) {
               const postText = plainPara.slice(afterCloseIdx, postScan.end);
               if (
-                (startedAtUnpairedClose && historicalRefPattern.test(postText)) ||
-                isPureHistoricalAttributionClause(postText)
+                (startedAtUnpairedClose &&
+                  historicalRefPattern.test(postText) &&
+                  !crossVersionComparePattern.test(stripDisclaimerOnlyCompare(postText))) ||
+                isPureHistoricalAttributionClause(postText) ||
+                hasSmuggledHistoricalAttributionParen(postText)
               ) {
                 return true;
               }
@@ -12852,20 +14065,76 @@ export function validatePlaytestDocHonesty(
 
           const nextSubStart = cursor + 1;
           const nextScan = scanModifierSegment(nextSubStart);
-          if (
-            nextScan.end > nextSubStart &&
-            isPureHistoricalAttributionClause(plainPara.slice(nextSubStart, nextScan.end))
-          ) {
-            return true;
+          if (nextScan.end > nextSubStart) {
+            const nextSubText = plainPara.slice(nextSubStart, nextScan.end);
+            if (
+              isPureHistoricalAttributionClause(nextSubText) ||
+              hasSmuggledHistoricalAttributionParen(nextSubText)
+            ) {
+              return true;
+            }
           }
           cursor = nextScan.end;
           stopKind = nextScan.stopKind;
         }
+        if (stopKind === 'stop' && cursor < maxTrailEnd) {
+          const stopCh = plainPara[cursor]!;
+          if (
+            stopCh === '；' ||
+            stopCh === ';' ||
+            stopCh === '。' ||
+            (stopCh === '.' && isSentenceDotDelimiter(plainPara, cursor))
+          ) {
+            let nextStart = cursor + 1;
+            while (nextStart < maxTrailEnd && /\s/.test(plainPara[nextStart]!)) {
+              nextStart += 1;
+            }
+            if (nextStart < maxTrailEnd) {
+              let nextDepth = 0;
+              let nextEnd = maxTrailEnd;
+              let endedAtSentenceBoundary =
+                nextCluster === null || nextCluster.start >= boundEnd;
+              for (let idx = nextStart; idx < maxTrailEnd; idx += 1) {
+                const ch = plainPara[idx]!;
+                if (ch === '\n' || ch === '|') {
+                  nextEnd = idx;
+                  endedAtSentenceBoundary = true;
+                  break;
+                }
+                if (ch === '(' || ch === '（') {
+                  nextDepth += 1;
+                  continue;
+                }
+                if (ch === ')' || ch === '）') {
+                  if (nextDepth > 0) {
+                    nextDepth -= 1;
+                  }
+                  continue;
+                }
+                if (nextDepth === 0 && isSentenceStopChar(plainPara, idx)) {
+                  nextEnd = idx;
+                  endedAtSentenceBoundary = true;
+                  break;
+                }
+              }
+              if (
+                endedAtSentenceBoundary &&
+                nextEnd > nextStart &&
+                isPureHistoricalAttributionClause(plainPara.slice(nextStart, nextEnd))
+              ) {
+                return true;
+              }
+            }
+          }
+        }
         return false;
       };
 
+      const rawAfterHasHistorical =
+        historicalRefPattern.test(rawAfterAtom) &&
+        !crossVersionComparePattern.test(stripDisclaimerOnlyCompare(rawAfterAtom));
       if (
-        beforeAtomValid ||
+        (beforeAtomValid && !rawAfterHasHistorical && !hasTrailingHistoricalModifier(atomEnd)) ||
         (isValidPlainCaveatAtom(rawAfterAtom) && !hasTrailingHistoricalModifier(atomEnd))
       ) {
         return true;
@@ -12899,6 +14168,16 @@ export function validatePlaytestDocHonesty(
 
       return false;
     };
+
+    const paraHasNegatedCaveat = negatedCaveatPattern.test(normalizeSpaceRuns(plainPara));
+    let paraHasPositiveProof: boolean | null = null;
+    const lowRecognizedMetricKeys = new Set<string>();
+    for (let li = 0; li < paraCitations.length; li += 1) {
+      const other = paraCitations[li]!;
+      if (!other.isHighVariance && recognizedSpreadPrefixes.has(other.rawPrefix)) {
+        lowRecognizedMetricKeys.add(other.metricKey);
+      }
+    }
 
     for (let idx = 0; idx < paraCitations.length; idx += 1) {
       const c = paraCitations[idx]!;
@@ -12946,15 +14225,16 @@ export function validatePlaytestDocHonesty(
         hasPositiveCaveat = evaluateSingleClusterCaveat(cluster, plainPara.length);
       }
 
-      const hasMixedLowAndHighForCur =
-        recognizedSpreadPrefixes.has(c.rawPrefix) &&
-        paraCitations.some(
-          (other) =>
-            !other.isHighVariance &&
-            recognizedSpreadPrefixes.has(other.rawPrefix) &&
-            other.metricKey === c.metricKey,
+      if (paraHasNegatedCaveat || !hasPositiveCaveat) {
+        errors.push(
+          `High-variance citation (${c.raw} > ${c.thresholdPct}%) must explicitly disclose positive A/B or 高方差 caveat in the same paragraph`,
         );
-      let proofScope = plainPara;
+        continue;
+      }
+
+      const hasMixedLowAndHighForCur =
+        recognizedSpreadPrefixes.has(c.rawPrefix) && lowRecognizedMetricKeys.has(c.metricKey);
+      let hasPositiveProof: boolean;
       if (hasMixedLowAndHighForCur) {
         const includedTexts: string[] = [];
         for (let si = 0; si < segments.length; si += 1) {
@@ -12984,14 +14264,17 @@ export function validatePlaytestDocHonesty(
             includedTexts.push(seg.text);
           }
         }
-        proofScope = includedTexts.join(' ; ');
+        hasPositiveProof = positiveProofClaimPattern.test(
+          normalizeSpaceRuns(includedTexts.join(' ; ')),
+        );
+      } else {
+        if (paraHasPositiveProof === null) {
+          paraHasPositiveProof = positiveProofClaimPattern.test(normalizeSpaceRuns(plainPara));
+        }
+        hasPositiveProof = paraHasPositiveProof;
       }
 
-      if (negatedCaveatPattern.test(plainPara) || !hasPositiveCaveat) {
-        errors.push(
-          `High-variance citation (${c.raw} > ${c.thresholdPct}%) must explicitly disclose positive A/B or 高方差 caveat in the same paragraph`,
-        );
-      } else if (positiveProofClaimPattern.test(proofScope)) {
+      if (hasPositiveProof) {
         errors.push(
           `High-variance citation (${c.raw} > ${c.thresholdPct}%) cannot make an affirmative optimization/regression proof claim even when mentioning 高方差`,
         );

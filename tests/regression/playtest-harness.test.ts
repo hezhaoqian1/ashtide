@@ -123,6 +123,8 @@ import {
   computeHeapSummary,
   evaluateDifficultyGate,
   evaluatePolicyPairGate,
+  validateBossAndDeathContextIntegrity,
+  validateCoreSingleRunProvenance,
 } from '../../tools/playtest/stats.ts';
 import viteQaConfig, { createViteQaConfig } from '../../tools/playtest/vite-qa.config.ts';
 import type {
@@ -55160,6 +55162,1905 @@ describe('Playtest Harness Regression Suite', () => {
         );
         expect(vmCtrl.lastEmberShotTick).toBe(100);
         expect(vmCtrl.bulwarkSlamCycleActive).toBe(false);
+      }
+    });
+  });
+
+  describe('69. Bot Wave B3C-4A: R101-1 Live Chrome 0-Frame Synchronous holdFire & R101-2 Warmup deathContext/upgradesPicked Provenance', () => {
+    const FULL_60_CARDS = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH3A_EXPANSION_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+    ];
+
+    function makeB3C4ATelemetrySnapshot(
+      overrides: Partial<TelemetrySnapshot> = {},
+    ): TelemetrySnapshot {
+      return {
+        seed: 20261220,
+        tick: 0,
+        tide: 1,
+        phase: 'combat',
+        hp: 116,
+        maxHp: 116,
+        kills: 0,
+        hitstopMs: 0,
+        renderAlpha: 1,
+        audioMuted: true,
+        activeDraftKind: null,
+        upgradeChoices: [],
+        appliedUpgrades: [],
+        devStartTide: null,
+        projectilesCount: 0,
+        stressTargetCount: 0,
+        damageNumbers: [],
+        pendingDamageNumbers: 0,
+        turret: {
+          id: 'ashrain',
+          heat: 25,
+          maxHeat: 100,
+          overheated: false,
+          throttleTier: 1,
+          throttleLabel: '常速',
+          inRedlineZone: false,
+          redlineDamageBonus: 0,
+        },
+        horde: {
+          activeCount: 0,
+          reserveCount: 0,
+          horizonPressure: 0,
+          swarmLodCount: 0,
+          eliteCount: 0,
+          lastKillClusterTier: null,
+          lastKillClusterCount: 0,
+          lastAggregatedHits: 0,
+          lastAggregatedSpawns: 0,
+        },
+        ashers: [],
+        boss: {
+          barVisible: false,
+          warningActive: false,
+          fullyInFrame: false,
+          hpRatio: 1,
+          formIndex: 1,
+          formLabel: '',
+          visualRadius: 48,
+          scrapCount: 0,
+          deathFxActive: false,
+          displayName: '',
+        },
+        damageOverlaps: 0,
+        viewport: {
+          backingWidth: 540,
+          backingHeight: 960,
+          zoomX: 1,
+          zoomY: 1,
+          textResolution: 2,
+        },
+        meta: {
+          ash: 0,
+          totalAshEarned: 0,
+          selectedTurretId: 'ashrain',
+          unlockedTurretCount: 6,
+          unlockedCardCount: 6,
+          loadStatus: 'ok',
+          armoryOpen: false,
+          lastRunAshEarned: 0,
+          settlementOpen: false,
+          settlementRollMs: 0,
+          settlementRollComplete: false,
+        },
+        ...overrides,
+      };
+    }
+
+    function createB3C4AHarnessSandbox(configOverrides: Partial<BrowserHarnessConfig> = {}) {
+      const turretId = configOverrides.turretId ?? 'ashrain';
+      const metaSeed = buildPlaytestMetaStoragePayload(turretId);
+      const script = buildBrowserHarnessScript({
+        mode: configOverrides.mode ?? 'normal',
+        turretId,
+        policy: configOverrides.policy ?? 'tactical',
+        maxFrames: configOverrides.maxFrames ?? 100,
+        warmupFrames: configOverrides.warmupFrames ?? 0,
+        ticksPerFrame: configOverrides.ticksPerFrame ?? 1,
+        screenshotsEnabled: configOverrides.screenshotsEnabled ?? false,
+        mobile: configOverrides.mobile === true,
+        metaSeed,
+      });
+
+      let wallMs = 500;
+      let currentTelemetry: TelemetrySnapshot = makeB3C4ATelemetrySnapshot();
+      const notifications: Array<Record<string, unknown>> = [];
+      const keyEvents: Array<{ readonly type: string; readonly key: string; readonly code: string }> = [];
+      const mouseEvents: Array<{
+        readonly type: string;
+        readonly button: number;
+        readonly buttons: number;
+      }> = [];
+      const touchEvents: Array<{
+        readonly type: string;
+        readonly touches: readonly number[];
+        readonly changedTouches: readonly number[];
+      }> = [];
+      let rightMouseHeldState = false;
+      const activeTouchIds = new Set<number>();
+      const nativeRafQueue = new Map<number, () => void>();
+      let nextNativeRafId = 1;
+
+      const extractTouchIds = (list: unknown): number[] => {
+        if (!Array.isArray(list)) return [];
+        const ids: number[] = [];
+        for (let i = 0; i < list.length; i += 1) {
+          const item = list[i] as { readonly identifier?: unknown } | null | undefined;
+          if (item && typeof item.identifier === 'number' && Number.isFinite(item.identifier)) {
+            ids.push(item.identifier);
+          }
+        }
+        return ids;
+      };
+
+      class FakeMouseEvent {
+        public readonly type: string;
+        public readonly button: number;
+        public readonly buttons: number;
+        public readonly clientX: number;
+        public readonly clientY: number;
+
+        public constructor(
+          type: string,
+          init?: { button?: number; buttons?: number; clientX?: number; clientY?: number },
+        ) {
+          this.type = type;
+          this.button = init?.button ?? 0;
+          this.buttons = init?.buttons ?? 0;
+          this.clientX = init?.clientX ?? 0;
+          this.clientY = init?.clientY ?? 0;
+        }
+      }
+
+      class FakeKeyboardEvent {
+        public readonly type: string;
+        public readonly key: string;
+        public readonly code: string;
+
+        public constructor(type: string, init?: { key?: string; code?: string }) {
+          this.type = type;
+          this.key = init?.key ?? '';
+          this.code = init?.code ?? '';
+        }
+      }
+
+      class FakeHTMLCanvasElement {
+        public isConnected = true;
+        public parentElement: { readonly id: string } | null = { id: 'app' };
+
+        public getContext(type: string): unknown {
+          if (type === 'webgl2' || type === 'webgl') {
+            return {
+              VENDOR: 0x1f00,
+              RENDERER: 0x1f01,
+              getExtension: () => null,
+              getParameter: () => 'B3C4AGL',
+            };
+          }
+          return null;
+        }
+
+        public getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+          return { left: 100, top: 0, width: 540, height: 960 };
+        }
+
+        public dispatchEvent(ev: unknown): boolean {
+          if (ev instanceof FakeMouseEvent) {
+            mouseEvents.push({
+              type: ev.type,
+              button: ev.button,
+              buttons: ev.buttons,
+            });
+            if (ev.type === 'mousedown' && ev.button === 2) {
+              rightMouseHeldState = true;
+            } else if (ev.type === 'mouseup' && ev.button === 2) {
+              rightMouseHeldState = false;
+            }
+          } else if (ev && typeof ev === 'object' && 'type' in ev && 'touches' in ev) {
+            const tev = ev as {
+              readonly type: unknown;
+              readonly touches: unknown;
+              readonly changedTouches?: unknown;
+            };
+            if (typeof tev.type === 'string' && tev.type.startsWith('touch')) {
+              const tIds = extractTouchIds(tev.touches);
+              touchEvents.push({
+                type: tev.type,
+                touches: tIds,
+                changedTouches: extractTouchIds(tev.changedTouches),
+              });
+              activeTouchIds.clear();
+              for (let i = 0; i < tIds.length; i += 1) {
+                activeTouchIds.add(tIds[i]!);
+              }
+            }
+          }
+          return true;
+        }
+      }
+
+      class FakePerformanceObserver {
+        public observe(): void {
+          // no-op
+        }
+        public takeRecords(): readonly unknown[] {
+          return [];
+        }
+      }
+
+      class FakeResizeObserver {
+        public observe(): void {
+          // no-op
+        }
+        public disconnect(): void {
+          // no-op
+        }
+      }
+
+      const canvas = new FakeHTMLCanvasElement();
+      const storage = createMemoryStorage();
+
+      interface B3C4AWindow {
+        location: { protocol: string };
+        localStorage: StorageLike;
+        crossOriginIsolated: boolean;
+        performance: {
+          now: () => number;
+          memory: { usedJSHeapSize: number };
+        };
+        requestAnimationFrame: (cb: (now: number) => void) => number;
+        cancelAnimationFrame: (id: number) => void;
+        addEventListener: () => void;
+        dispatchEvent: (ev: unknown) => boolean;
+        __playtestNotify: (raw: string) => void;
+        __ashtideTelemetry?: () => TelemetrySnapshot;
+        __playtestResume?: () => void;
+        __playtestGetResult?: () => HarnessResultPayload;
+      }
+
+      const fakeWindow: B3C4AWindow = {
+        location: { protocol: 'http:' },
+        localStorage: storage,
+        crossOriginIsolated: true,
+        performance: {
+          now: () => {
+            wallMs += 0.005;
+            return wallMs;
+          },
+          memory: { usedJSHeapSize: 40 * 1024 * 1024 },
+        },
+        requestAnimationFrame: (cb: (now: number) => void): number => {
+          const id = nextNativeRafId;
+          nextNativeRafId += 1;
+          nativeRafQueue.set(id, () => cb(wallMs));
+          return id;
+        },
+        cancelAnimationFrame: (id: number): void => {
+          nativeRafQueue.delete(id);
+        },
+        addEventListener: (): void => {
+          // no-op
+        },
+        dispatchEvent: (ev: unknown): boolean => {
+          if (ev instanceof FakeKeyboardEvent) {
+            keyEvents.push({ type: ev.type, key: ev.key, code: ev.code });
+          }
+          return true;
+        },
+        __playtestNotify: (raw: string): void => {
+          notifications.push(JSON.parse(raw) as Record<string, unknown>);
+        },
+      };
+
+      const fakeDocument = {
+        querySelector: (sel: string): FakeHTMLCanvasElement | null =>
+          sel === '#app canvas' || sel === 'canvas' ? canvas : null,
+        dispatchEvent: (ev: unknown): boolean => {
+          if (ev instanceof FakeKeyboardEvent) {
+            keyEvents.push({ type: ev.type, key: ev.key, code: ev.code });
+          }
+          return true;
+        },
+      };
+
+      const runner = new Function(
+        'window',
+        'document',
+        'HTMLCanvasElement',
+        'MouseEvent',
+        'KeyboardEvent',
+        'PerformanceObserver',
+        'ResizeObserver',
+        script,
+      ) as (
+        w: B3C4AWindow,
+        d: typeof fakeDocument,
+        h: typeof FakeHTMLCanvasElement,
+        m: typeof FakeMouseEvent,
+        k: typeof FakeKeyboardEvent,
+        p: typeof FakePerformanceObserver,
+        r: typeof FakeResizeObserver,
+      ) => void;
+
+      runner(
+        fakeWindow,
+        fakeDocument,
+        FakeHTMLCanvasElement,
+        FakeMouseEvent,
+        FakeKeyboardEvent,
+        FakePerformanceObserver,
+        FakeResizeObserver,
+      );
+
+      fakeWindow.__ashtideTelemetry = (): TelemetrySnapshot => currentTelemetry;
+
+      return {
+        notifications,
+        keyEvents,
+        mouseEvents,
+        touchEvents,
+        isRightMouseHeld: () => rightMouseHeldState,
+        isCoolPadHeld: () => activeTouchIds.has(2),
+        setTelemetry: (next: TelemetrySnapshot): void => {
+          currentTelemetry = next;
+        },
+        advanceWallMs: (deltaMs: number): void => {
+          wallMs += deltaMs;
+        },
+        registerGameRaf: (cb: (ts: number) => void): number =>
+          fakeWindow.requestAnimationFrame(cb),
+        pumpOneNativeRaf: (): boolean => {
+          const first = nativeRafQueue.entries().next();
+          if (first.done) return false;
+          const [id, cb] = first.value;
+          nativeRafQueue.delete(id);
+          wallMs += 16.67;
+          cb();
+          return true;
+        },
+        resumeFromPause: (): void => {
+          fakeWindow.__playtestResume?.();
+        },
+        getResult: (): HarnessResultPayload => {
+          if (!fakeWindow.__playtestGetResult) {
+            throw new Error('Harness __playtestGetResult not mounted');
+          }
+          return fakeWindow.__playtestGetResult();
+        },
+      };
+    }
+
+    function buildProvenanceReportFromHarness(
+      res: HarnessResultPayload,
+      opts: {
+        readonly turretId: TurretId;
+        readonly policy?: 'tactical' | 'dumb';
+        readonly ticksPerFrame?: number;
+        readonly startTide?: number | null;
+      },
+    ): PlaytestRunReport {
+      const combatFrames = res.combatFrames;
+      const measuredFrames = res.measuredFrames;
+      const wallDurationMs = measuredFrames > 0 ? Math.max(1, res.wallDurationMs) : 0;
+      const combatWallDurationMs =
+        measuredFrames > 0 && combatFrames > 0 ? Math.max(1, res.combatWallDurationMs) : 0;
+      const effectiveFps =
+        measuredFrames > 0 && wallDurationMs > 0
+          ? Number(((measuredFrames * 1000) / wallDurationMs).toFixed(2))
+          : 0;
+      const combatEffectiveFps =
+        combatFrames > 0 && combatWallDurationMs > 0
+          ? Number(((combatFrames * 1000) / combatWallDurationMs).toFixed(2))
+          : 0;
+      const base = makeSampleRunReport({
+        mode: 'normal',
+        policy: opts.policy ?? 'tactical',
+        ticksPerFrame: opts.ticksPerFrame ?? 1,
+        environment: {
+          startTide: opts.startTide ?? null,
+          unlockAllCards: (opts.startTide ?? null) !== null,
+          screenshotsEnabled: false,
+        },
+        gameplay: {
+          outcome: res.outcome,
+          turretId: opts.turretId,
+          simTurretId: res.simTurretId ?? opts.turretId,
+          policy: opts.policy ?? 'tactical',
+          requestedSeed: res.reportedSeed ?? 20261220,
+          seed: res.reportedSeed ?? 20261220,
+          requestedStartTide: opts.startTide ?? null,
+          startTide: res.reportedStartTide ?? null,
+          finalTide: res.finalTide,
+          finalTick: res.finalTick,
+          renderedFrames: res.renderedFrames,
+          warmupFrames: res.warmupFrames,
+          measuredFrames: res.measuredFrames,
+          kills: res.kills,
+          finalHp: res.finalHp,
+          maxHp: res.maxHp,
+          lastRunAshEarned: res.lastRunAshEarned,
+          overheatCount: res.overheatCount,
+          throttleDownCount: res.throttleDownCount,
+          throttleUpCount: res.throttleUpCount,
+          observedThrottleChanges: res.observedThrottleChanges,
+          combatFrames: res.combatFrames,
+          redlineFrames: res.redlineFrames,
+          redlineFrameRatio:
+            combatFrames > 0 ? Number((res.redlineFrames / combatFrames).toFixed(4)) : 0,
+          overheatedFrames: res.overheatedFrames,
+          overheatedFrameRatio:
+            combatFrames > 0 ? Number((res.overheatedFrames / combatFrames).toFixed(4)) : 0,
+          throttleTierFrames: res.throttleTierFrames,
+          upgradesPickedCount: res.upgradesPicked.length,
+          upgradesPicked: res.upgradesPicked,
+          appliedUpgrades: res.appliedUpgrades,
+          preAppliedUpgrades: res.preAppliedUpgrades,
+          seenAshlingKinds: res.seenAshlingKinds,
+          offeredCardIds: res.offeredCardIds,
+          unrecognizedAshlingKinds: res.unrecognizedAshlingKinds,
+          unrecognizedOfferedCardIds: res.unrecognizedOfferedCardIds,
+          peakConcurrentByTide: res.peakConcurrentByTide,
+          tideTimeline: res.tideTimeline,
+          bossEncountered: res.bossEncountered,
+          bossDisplayName: res.bossDisplayName,
+          bossEncounters: res.bossEncounters,
+          deathContext: res.deathContext,
+          damageOverlapsPeak: res.damageOverlapsPeak,
+          consoleErrorCount: 0,
+          metaLoadStatus: res.metaLoadStatus,
+          selectedTurretConfirmed: res.selectedTurretConfirmed,
+          unlockedCardCount: res.unlockedCardCount,
+        },
+        screenshots: [],
+      });
+      const zeroStats = { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 };
+      const mkStats = (arr: readonly number[]) => {
+        if (arr.length === 0) return zeroStats;
+        const sorted = arr.slice().sort((a, b) => a - b);
+        const sum = sorted.reduce((acc, v) => acc + v, 0);
+        return {
+          count: sorted.length,
+          min: Number(sorted[0]!.toFixed(2)),
+          avg: Number((sum / sorted.length).toFixed(2)),
+          p50: Number(sorted[Math.floor(sorted.length * 0.5)]!.toFixed(2)),
+          p95: Number(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]!.toFixed(2)),
+          p99: Number(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99))]!.toFixed(2)),
+          max: Number(sorted[sorted.length - 1]!.toFixed(2)),
+        };
+      };
+      const combatRafStats = mkStats(res.combatRafDtMs);
+      const derivedCombatEffectiveFps =
+        combatFrames === 0 || measuredFrames === 0
+          ? 0
+          : combatRafStats.count > 0 && combatRafStats.avg > 0
+            ? Number((1000 / combatRafStats.avg).toFixed(2))
+            : combatEffectiveFps;
+      const perfByTide: Record<string, {
+        readonly combatFrames: number;
+        readonly simActiveCombatFrames: number;
+        readonly frameWorkMs: ReturnType<typeof mkStats>;
+        readonly simActiveFrameWorkMs: ReturnType<typeof mkStats>;
+        readonly peakConcurrent: number;
+      }> = {};
+      for (const [k, vals] of Object.entries(res.combatFrameWorkByTide)) {
+        const activeVals = res.simActiveCombatFrameWorkByTide[k] ?? [];
+        perfByTide[k] = {
+          combatFrames: vals.length,
+          simActiveCombatFrames: activeVals.length,
+          frameWorkMs: mkStats(vals),
+          simActiveFrameWorkMs: mkStats(activeVals),
+          peakConcurrent: res.peakConcurrentByTide[k] ?? 0,
+        };
+      }
+      const startFrame = Math.min(res.warmupFrames, res.renderedFrames);
+      const endFrame = Math.max(startFrame, res.renderedFrames);
+      const effectiveStartTide = opts.startTide ?? 1;
+      const effectiveFinalTide = Math.max(effectiveStartTide, res.finalTide);
+      const cdpTimeline =
+        endFrame > startFrame
+          ? [
+              { frame: startFrame, tide: effectiveStartTide, usedMb: 38 },
+              { frame: endFrame, tide: effectiveFinalTide, usedMb: 39 },
+            ]
+          : [{ frame: startFrame, tide: effectiveFinalTide, usedMb: 38 }];
+      const hasPerfHeap = res.heapTimeline.length > 0 && res.heapSamplesMb.length > 0;
+      const perfHeapSummary = computeHeapSummary(res.heapTimeline);
+      const cdpHeapSummary = computeHeapSummary(cdpTimeline);
+      const heapPeakMb =
+        res.heapSamplesMb.length > 0 ? Math.max(...res.heapSamplesMb) : null;
+      return {
+        ...base,
+        performance: {
+          ...base.performance,
+          warmupFrames: res.warmupFrames,
+          measuredFrames: res.measuredFrames,
+          hitstopFrozenFrames: res.hitstopFrozenFrames,
+          hitstopFrozenFrameRatio:
+            combatFrames > 0 ? Number((res.hitstopFrozenFrames / combatFrames).toFixed(4)) : 0,
+          wallDurationMs,
+          combatWallDurationMs,
+          screenshotPauseMs: res.screenshotPauseMs,
+          effectiveFps,
+          combatEffectiveFps: derivedCombatEffectiveFps,
+          rafDtMs: mkStats(res.rafDtMs),
+          combatRafDtMs: combatRafStats,
+          frameWorkMs: mkStats(res.frameWorkMs),
+          combatFrameWorkMs: mkStats(res.combatFrameWorkMs),
+          simActiveCombatFrameWorkMs: mkStats(res.simActiveCombatFrameWorkMs),
+          perfByTide,
+          bootLongTaskCount: 0,
+          bootMaxLongTaskMs: 0,
+          combatLongTaskCount: 0,
+          combatMaxLongTaskMs: 0,
+          longTaskCount: 0,
+          maxLongTaskMs: 0,
+          combatLongTasks: [],
+          heapSamplesMb: res.heapSamplesMb.slice(),
+          heapTimeline: res.heapTimeline.slice(),
+          heapPeakMb,
+          cdpPostGcStartMb: 38,
+          cdpPostGcStartFrame: startFrame,
+          cdpPostGcEndMb: endFrame > startFrame ? 39 : 38,
+          cdpPostGcEndFrame: endFrame,
+          cdpRetainedDeltaMb: endFrame > startFrame ? 1 : 0,
+          cdpHeapTimeline: cdpTimeline,
+          heapSummarySource: hasPerfHeap ? 'performance_memory' : 'cdp_timeline',
+          heapSummary: hasPerfHeap ? perfHeapSummary : cdpHeapSummary,
+          cdpHeapSummary,
+        },
+      };
+    }
+
+    it('[R101-1] live Chrome 0-frame synchronous holdFire eliminates -tpf emberHoldFireTicks undercount across all 6 turrets x tpf=1,2,3, closes stacked-hit post-slam freeze, aligns browser-harness + Desktop/Mobile sync, and preserves 1-frame-lag #80 P2 parity', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const expectedCdTicks = Math.round(liveConsts.bulwarkCooldownSec * 60);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+      const allTurrets: readonly TurretId[] = [
+        'ashrain',
+        'ashlance',
+        'ridgebreaker',
+        'tidereel',
+        'mawbore',
+        'cinderlob',
+      ];
+
+      // (1B) 18/18 real 60Hz 0-frame synchronous holdFire runs (6 turrets x tpf=1,2,3) after a live shot
+      // (mid-reload rising hold edge): ctrl.emberHoldFireTicks MUST match sim.em.emberHoldFireTicks (0 -tpf undercount!)
+      // and complete slam on exact post-slam frame with 0 freeze!
+      let passedSyncCombos = 0;
+      for (const tid of allTurrets) {
+        for (const tpf of [1, 2, 3] as const) {
+          const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[tid]);
+          const sim = createSimState(20261510 + tpf, {
+            ...adapted,
+            enableUpgrades: false,
+            upgradeCards: FULL_60_CARDS,
+          });
+          sim.tide = 8;
+          sim.tideState.pendingSpawns.length = 0;
+          expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+          expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+          sim.cardMods.ventBarrierHp = 0;
+          sim.turret.throttleTier = 1;
+          sim.turret.heat = 15;
+          sim.turret.fireCooldown = 0;
+
+          // Target sits at y=690 inside semicircle; barrier starts at 0 on frame 0 so turret fires 1 live shot
+          // straight at y=690, then barrier grants to 20 on frame 1 so rising holdFire edge occurs mid-reload!
+          const target = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 8), TURRET_X, [], 690);
+          target.hp = 5000;
+          target.maxHp = 5000;
+          target.speed = 0;
+          target.vy = 0;
+          target.kbResist = 1;
+          target.emberChargeCount = 1;
+          target.emberChargeTicksLeft = 360;
+          sim.expansionMods!.globalEmberChargeCount = 1;
+
+          const ctrl = bot.createControllerState();
+          ctrl.lastObservedTide = 8;
+          ctrl.lastLiveVentBarrierHp = 0;
+          ctrl.lastHoldFire = false;
+          let checkedFirstPostReload = false;
+          let detTick = -1;
+          let slamTick = -1;
+          let observeTick = -1;
+
+          const decideNow = () =>
+            bot.decideThrottleAction(
+              'tactical',
+              tid,
+              {
+                tick: sim.tick,
+                tide: 8,
+                ticksPerFrame: tpf,
+                holdFireInputLagFrames: 0,
+                hitstopMs: 0,
+                kills: sim.kills,
+                hp: sim.hp,
+                maxHp: sim.maxHp,
+                hasEngageable: true,
+                ashers: [
+                  makeAsher({
+                    id: target.id,
+                    kind: target.kind,
+                    name: target.name,
+                    simX: target.x,
+                    simY: target.y,
+                    radius: target.radius,
+                    hp: target.hp,
+                    maxHp: target.maxHp,
+                  }),
+                ],
+                turret: {
+                  heat: sim.turret.heat,
+                  maxHeat: sim.turret.spec.maxHeat,
+                  overheated: sim.turret.overheated,
+                  throttleTier: sim.turret.throttleTier,
+                  inRedlineZone: sim.turret.inRedlineZone,
+                  shotsFired: sim.turret.shotsFired,
+                  ventBarrierHp: sim.cardMods.ventBarrierHp,
+                },
+              },
+              ctrl,
+              cards,
+            );
+
+          for (let frame = 0; frame < 160; frame += 1) {
+            target.y = 690;
+            if (frame === 1) {
+              sim.cardMods.ventBarrierHp = 20;
+            }
+            const prevCf = ctrl.bulwarkCeaseFireTicks;
+            const simEmberBefore = sim.expansionMods!.emberHoldFireTicks ?? 0;
+            const dec = decideNow();
+            if (!checkedFirstPostReload && prevCf === 0 && ctrl.bulwarkCeaseFireTicks > 0) {
+              checkedFirstPostReload = true;
+              const label = `[R101-1][1B] ${tid} tpf=${tpf}`;
+              expect(
+                ctrl.emberHoldFireTicks,
+                `${label} 0-frame sync ctrl.emberHoldFireTicks must equal sim.em.emberHoldFireTicks (no -tpf undercount)`,
+              ).toBe(simEmberBefore);
+              expect(
+                ctrl.bulwarkPreReloadEmberTicks,
+                `${label} bulwarkPreReloadEmberTicks must match exact pre-reload sim ticks`,
+              ).toBe(simEmberBefore - ctrl.bulwarkCeaseFireTicks);
+            }
+            // Live Chrome synchronous 0-frame delivery: dec.holdFire applies IMMEDIATELY on this frame's ticks!
+            for (let s = 0; s < tpf; s += 1) {
+              target.y = 690;
+              const evs = stepSim(sim, {
+                aimX: target.x,
+                aimY: target.y,
+                holdFire: !dec.holdFire,
+                throttleTier: 1,
+              });
+              if (evs.some((e) => e.type === 'ember_detonate') && detTick < 0) {
+                detTick = sim.tick;
+              }
+              if (evs.some((e) => e.type === 'bulwark_slam') && slamTick < 0) {
+                slamTick = sim.tick;
+              }
+            }
+            if (slamTick >= 0) {
+              observeTick = sim.tick;
+              const postDec = decideNow();
+              expect(
+                postDec.holdFire,
+                `[R101-1][1B] ${tid} tpf=${tpf} must release holdFire immediately on post-slam frame (0 freeze)`,
+              ).toBe(false);
+              break;
+            }
+          }
+          expect(sim.turret.shotsFired, `[R101-1][1B] ${tid} tpf=${tpf} fired initial live shot`).toBeGreaterThanOrEqual(1);
+          expect(checkedFirstPostReload, `[R101-1][1B] ${tid} tpf=${tpf} observed post-reload transition`).toBe(true);
+          expect(detTick, `[R101-1][1B] ${tid} tpf=${tpf} detonated #36`).toBeGreaterThan(0);
+          expect(slamTick, `[R101-1][1B] ${tid} tpf=${tpf} slammed 20t after #36 detonation`).toBe(detTick + 20);
+          expect(ctrl.bulwarkSlamCycleActive).toBe(false);
+          expect(ctrl.bulwarkSlamCooldownUntilTick).toBe(observeTick + expectedCdTicks);
+          expect(ctrl.bulwarkReactiveAbsorbedAccum).toBe(0);
+          passedSyncCombos += 1;
+        }
+      }
+      expect(passedSyncCombos).toBe(18);
+
+      // (1C) Adversarial live Chrome 0-frame sync tpf=3 stacked-hit slam (ridgebreaker, barrier=30 -> 18 on slam frame):
+      // Under #88's unconditional isRisingHoldLagFrame, -3 undercount inflated cycleStrictDelayTicks by +3 ->
+      // bulwarkInProactiveDueWindow was FALSE on the real slam frame -> missed stacked -12 slam + 12t post-slam freeze!
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+        const sim = createSimState(20261523, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+        sim.cardMods.ventBarrierHp = 30;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 15;
+        sim.turret.fireCooldown = 0;
+
+        const target = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 8), TURRET_X, [], 400);
+        target.hp = 5000;
+        target.maxHp = 5000;
+        target.speed = 0;
+        target.vy = 0;
+        target.kbResist = 1;
+        target.emberChargeCount = 1;
+        target.emberChargeTicksLeft = 360;
+        sim.expansionMods!.globalEmberChargeCount = 1;
+
+        const ctrl = bot.createControllerState();
+        ctrl.lastObservedTide = 8;
+        ctrl.lastLiveVentBarrierHp = 30;
+        ctrl.lastHoldFire = false;
+        let slamTick = -1;
+        let observeTick = -1;
+        let preSlamSpitterBlocked = false;
+
+        const decideNow = () =>
+          bot.decideThrottleAction(
+            'tactical',
+            'ridgebreaker',
+            {
+              tick: sim.tick,
+              tide: 8,
+              ticksPerFrame: 3,
+              holdFireInputLagFrames: 0,
+              hitstopMs: 0,
+              kills: sim.kills,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: target.kind,
+                  name: target.name,
+                  simX: target.x,
+                  simY: target.y,
+                  radius: target.radius,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            ctrl,
+            cards,
+          );
+
+        for (let frame = 0; frame < 60; frame += 1) {
+          target.y = frame === 0 ? 400 : 690;
+          // 1 frame before real slam (when ember already detonated and bulwarkActiveVentTicks is near 18):
+          // inject a 2-dmg spitter hit -> MUST NOT falsely trigger a phantom rebuild slam!
+          if (
+            !preSlamSpitterBlocked &&
+            ctrl.bulwarkSlamCycleActive &&
+            (sim.expansionMods!.bulwarkActiveVentTicks ?? 0) >= 16 &&
+            (sim.expansionMods!.bulwarkActiveVentTicks ?? 0) < 20
+          ) {
+            preSlamSpitterBlocked = true;
+            sim.cardMods.ventBarrierHp = Math.max(0, sim.cardMods.ventBarrierHp - 2);
+            const preDec = decideNow();
+            expect(
+              ctrl.bulwarkSlamCycleActive,
+              '[R101-1][1C] pre-slam 2-dmg spitter hit must NOT trigger phantom rebuild slam',
+            ).toBe(true);
+            expect(preDec.holdFire).toBe(true);
+            // Restore barrier to 30 so stacked -12 slam drop tests exact 30 -> 18 transition cleanly
+            sim.cardMods.ventBarrierHp = 30;
+            ctrl.lastLiveVentBarrierHp = 30;
+            ctrl.bulwarkReactiveAbsorbedAccum = 0;
+          } else {
+            const dec = decideNow();
+            for (let s = 0; s < 3; s += 1) {
+              target.y = frame === 0 ? 400 : 690;
+              const evs = stepSim(sim, {
+                aimX: target.x,
+                aimY: target.y,
+                holdFire: !dec.holdFire,
+                throttleTier: 1,
+              });
+              if (evs.some((e) => e.type === 'bulwark_slam') && slamTick < 0) {
+                slamTick = sim.tick;
+                // Stack a 2-dmg spitter hit on the EXACT slam frame (30 -> 20 -> 18, net drop -12, still >= 10!)
+                sim.cardMods.ventBarrierHp = Math.max(0, sim.cardMods.ventBarrierHp - 2);
+              }
+            }
+            if (slamTick >= 0) {
+              observeTick = sim.tick;
+              const postDec = decideNow();
+              expect(
+                ctrl.bulwarkSlamCycleActive,
+                '[R101-1][1C] stacked -12 slam (30 -> 18) under 0-frame sync must be detected on exact post-slam frame (zero freeze)',
+              ).toBe(false);
+              expect(
+                postDec.holdFire,
+                '[R101-1][1C] must release holdFire immediately on post-slam frame (0 dead-tick freeze)',
+              ).toBe(false);
+              expect(ctrl.bulwarkSlamCooldownUntilTick).toBe(observeTick + expectedCdTicks);
+              expect(ctrl.bulwarkReactiveAbsorbedAccum).toBeCloseTo(2, 6);
+              break;
+            }
+          }
+        }
+        expect(preSlamSpitterBlocked).toBe(true);
+        expect(slamTick).toBeGreaterThan(0);
+      }
+
+      // (1D) Pure #50 (no #36) 0-frame sync across tpf=1,2,3 (fireCooldown=0 -> slam on tick 21)
+      // AND zero-lag start-gate parity (no phantom lagShotPenaltyTicks under holdFireInputLagFrames: 0)
+      for (const tpf of [1, 2, 3] as const) {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+        const sim = createSimState(20261530 + tpf, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        sim.cardMods.ventBarrierHp = 20;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 15;
+        sim.turret.fireCooldown = 0;
+
+        const target = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 8), TURRET_X, [], 690);
+        target.hp = 5000;
+        target.maxHp = 5000;
+        target.speed = 0;
+        target.vy = 0;
+        target.kbResist = 1;
+
+        const ctrl = bot.createControllerState();
+        ctrl.lastObservedTide = 8;
+        ctrl.lastLiveVentBarrierHp = 20;
+        ctrl.lastHoldFire = false;
+        let slamTick = -1;
+        let observeTick = -1;
+
+        const decidePure = () =>
+          bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: sim.tick,
+              tide: 8,
+              ticksPerFrame: tpf,
+              holdFireInputLagFrames: 0,
+              hitstopMs: 0,
+              kills: sim.kills,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: target.kind,
+                  name: target.name,
+                  simX: target.x,
+                  simY: target.y,
+                  radius: target.radius,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            ctrl,
+            ['survival-kinetic-bulwark-slam'],
+          );
+
+        for (let frame = 0; frame < 30; frame += 1) {
+          target.y = 690;
+          const dec = decidePure();
+          for (let s = 0; s < tpf; s += 1) {
+            target.y = 690;
+            const evs = stepSim(sim, {
+              aimX: target.x,
+              aimY: target.y,
+              holdFire: !dec.holdFire,
+              throttleTier: 1,
+            });
+            if (evs.some((e) => e.type === 'bulwark_slam') && slamTick < 0) {
+              slamTick = sim.tick;
+            }
+          }
+          if (slamTick >= 0) {
+            observeTick = sim.tick;
+            const postDec = decidePure();
+            expect(postDec.holdFire, `[R101-1][1D] pure #50 tpf=${tpf} releases holdFire immediately`).toBe(false);
+            break;
+          }
+        }
+        expect(sim.turret.shotsFired, `[R101-1][1D] pure #50 tpf=${tpf} fires 0 lag shots`).toBe(0);
+        expect(slamTick, `[R101-1][1D] pure #50 tpf=${tpf} slams on exact tick 21`).toBe(21);
+        expect(ctrl.bulwarkSlamCycleActive).toBe(false);
+        expect(ctrl.bulwarkSlamCooldownUntilTick).toBe(observeTick + expectedCdTicks);
+      }
+
+      // 0-lag start-gate with 0 living embers: ashrain !prevHoldFire has NO imminent lag shot -> safely starts slam!
+      {
+        const runnerPair = [
+          makeAsher({
+            id: 10101,
+            kind: 'cinder-dart',
+            simX: TURRET_X - 20,
+            simY: 735,
+            radius: 14,
+            hp: 180,
+            maxHp: 180,
+          }),
+          makeAsher({
+            id: 10102,
+            kind: 'slag-carapace',
+            simX: TURRET_X + 20,
+            simY: 690,
+            radius: 20,
+            hp: 500,
+            maxHp: 500,
+          }),
+        ];
+        const syncCtrl = bot.createControllerState();
+        syncCtrl.lastSeenTick = 99;
+        syncCtrl.lastObservedTide = 8;
+        syncCtrl.lastEmberShotTick = -1000;
+        syncCtrl.lastShotTick = 50;
+        syncCtrl.lastHoldFire = false;
+        syncCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 100,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 0,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runnerPair,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          syncCtrl,
+          cards,
+        );
+        expect(
+          syncCtrl.bulwarkSlamCycleActive,
+          '[R101-1][1D] 0-frame sync 0-ember ashrain has 0 lagShotPenaltyTicks and safely starts proactive slam',
+        ).toBe(true);
+      }
+
+      // (1E) Live browser-harness sandbox (Desktop + Mobile, tpf=3) driving real stepSim synchronously
+      for (const mobile of [false, true]) {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+        const sim = createSimState(mobile ? 20261541 : 20261540, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+        sim.cardMods.ventBarrierHp = 30;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 15;
+        sim.turret.fireCooldown = 0;
+
+        const target = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 8), TURRET_X, [], 400);
+        target.hp = 5000;
+        target.maxHp = 5000;
+        target.speed = 0;
+        target.vy = 0;
+        target.kbResist = 1;
+        target.emberChargeCount = 1;
+        target.emberChargeTicksLeft = 360;
+        sim.expansionMods!.globalEmberChargeCount = 1;
+
+        const box = createB3C4AHarnessSandbox({
+          mode: 'normal',
+          turretId: 'ridgebreaker',
+          policy: 'tactical',
+          maxFrames: 60,
+          warmupFrames: 0,
+          ticksPerFrame: 3,
+          screenshotsEnabled: false,
+          mobile,
+        });
+
+        const snapFromSim = (): TelemetrySnapshot =>
+          makeB3C4ATelemetrySnapshot({
+            tick: sim.tick,
+            tide: 8,
+            phase: 'combat',
+            hp: sim.hp,
+            maxHp: sim.maxHp,
+            kills: sim.kills,
+            appliedUpgrades: [...cards],
+            ashers: [
+              makeAsher({
+                id: target.id,
+                kind: target.kind,
+                name: target.name,
+                simX: target.x,
+                simY: target.y,
+                radius: target.radius,
+                hp: target.hp,
+                maxHp: target.maxHp,
+              }),
+            ],
+            turret: {
+              id: 'ridgebreaker',
+              shotsFired: sim.turret.shotsFired,
+              heat: sim.turret.heat,
+              maxHeat: sim.turret.spec.maxHeat,
+              overheated: sim.turret.overheated,
+              throttleTier: sim.turret.throttleTier,
+              throttleLabel: '常速',
+              inRedlineZone: sim.turret.inRedlineZone,
+              redlineDamageBonus: 0,
+              ventBarrierHp: sim.cardMods.ventBarrierHp,
+            },
+          });
+
+        let frameIdx = 0;
+        let slamTick = -1;
+        let postSlamHoldReleased = false;
+        box.setTelemetry(snapFromSim());
+        const loop = (): void => {
+          const isHolding = mobile ? box.isCoolPadHeld() : box.isRightMouseHeld();
+          if (slamTick >= 0 && !isHolding) {
+            postSlamHoldReleased = true;
+          }
+          for (let s = 0; s < 3; s += 1) {
+            target.y = frameIdx === 0 ? 400 : 690;
+            const evs = stepSim(sim, {
+              aimX: target.x,
+              aimY: target.y,
+              holdFire: !isHolding,
+              throttleTier: 1,
+            });
+            if (evs.some((e) => e.type === 'bulwark_slam') && slamTick < 0) {
+              slamTick = sim.tick;
+              sim.cardMods.ventBarrierHp = Math.max(0, sim.cardMods.ventBarrierHp - 2);
+            }
+          }
+          frameIdx += 1;
+          target.y = frameIdx === 0 ? 400 : 690;
+          box.setTelemetry(snapFromSim());
+          box.registerGameRaf(loop);
+        };
+        box.registerGameRaf(loop);
+
+        let cursor = 0;
+        for (let i = 0; i < 65; i += 1) {
+          if (!box.pumpOneNativeRaf()) break;
+          while (cursor < box.notifications.length) {
+            const n = box.notifications[cursor]!;
+            cursor += 1;
+            if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+              box.resumeFromPause();
+            }
+          }
+          if (postSlamHoldReleased) break;
+        }
+        expect(slamTick, `[R101-1][1E] ${mobile ? 'mobile' : 'desktop'} sandbox must complete #50+#36 slam`).toBeGreaterThan(0);
+        expect(
+          postSlamHoldReleased,
+          `[R101-1][1E] ${mobile ? 'mobile' : 'desktop'} sandbox must release holdFire immediately after stacked -12 slam (0 freeze)`,
+        ).toBe(true);
+      }
+
+      // (1F) browser-harness wiring + explicit 1-frame-lag parity & blank-VM zero-closure serialization for holdFireInputLagFrames: 0 | 1
+      {
+        const harnessScript = buildBrowserHarnessScript({
+          mode: 'normal',
+          turretId: 'ridgebreaker',
+          policy: 'tactical',
+          maxFrames: 10,
+          warmupFrames: 0,
+          ticksPerFrame: 3,
+          screenshotsEnabled: false,
+          mobile: false,
+          metaSeed: buildPlaytestMetaStoragePayload('ridgebreaker'),
+        });
+        const throttleCallIdx = harnessScript.indexOf('botPolicy.decideThrottleAction(');
+        expect(throttleCallIdx).toBeGreaterThan(-1);
+        const throttleCallWindow = harnessScript.slice(throttleCallIdx, throttleCallIdx + 800);
+        expect(
+          throttleCallWindow,
+          '[R101-1][1F] browser-harness decideThrottleAction must declare holdFireInputLagFrames: 0 for synchronous Phaser 3 mousedown/touchstart delivery',
+        ).toContain('holdFireInputLagFrames: 0');
+
+        const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInNewContext(
+          Object.create(null),
+        ) as typeof createBotPolicyRuntime;
+        const vmBot = vmFactory(liveConsts);
+        const asher = makeAsher({ id: 77, kind: 'slag-carapace', simX: TURRET_X, simY: 690, hp: 2000, maxHp: 2000 });
+
+        for (const lagFrames of [0, 1] as const) {
+          const ctrl = vmBot.createControllerState();
+          ctrl.lastObservedTide = 8;
+          ctrl.lastLiveVentBarrierHp = 20;
+          ctrl.lastShotTick = 10;
+          ctrl.lastShotTier = 1;
+          const callAt = (tick: number, hitstopMs: number) =>
+            vmBot.decideThrottleAction(
+              'tactical',
+              'ridgebreaker',
+              {
+                tick,
+                tide: 8,
+                ticksPerFrame: 2,
+                holdFireInputLagFrames: lagFrames,
+                hitstopMs,
+                hp: 114,
+                maxHp: 114,
+                hasEngageable: true,
+                ashers: [asher],
+                turret: {
+                  heat: 20,
+                  maxHeat: 100,
+                  overheated: false,
+                  throttleTier: 1,
+                  inRedlineZone: false,
+                  shotsFired: 1,
+                  ventBarrierHp: 20,
+                },
+              },
+              ctrl,
+              cards,
+            );
+          expect(callAt(41, 0).holdFire).toBe(true);
+          expect(ctrl.emberHoldFireTicks).toBe(0);
+          callAt(41, 50);
+          expect(ctrl.emberHoldFireTicks).toBe(0);
+          callAt(43, 0);
+          expect(ctrl.emberHoldFireTicks).toBe(lagFrames === 0 ? 2 : 0);
+          callAt(45, 0);
+          expect(ctrl.emberHoldFireTicks).toBe(lagFrames === 0 ? 4 : 2);
+        }
+      }
+    });
+
+    it('[R101-2A] gates lastPreDefeatTelemetry and deathContext consistently with isActiveMeasuredFrame so warmup Boss/combat defeat reports pass validateCoreSingleRunProvenance', () => {
+      // (2A) Warmup defeat with live Boss (warmupFrames=5, defeat on frame 3, settling past warmup to frame 10):
+      // deathContext MUST be non-null (outcome=defeat), bossAlive MUST be false (bossEncountered=false),
+      // activeByKind/nearDefenseLineTop5 MUST be empty (seenAshlingKinds={}), and provenance validation MUST pass!
+      {
+        const box = createB3C4AHarnessSandbox({
+          mode: 'normal',
+          turretId: 'ashrain',
+          policy: 'tactical',
+          maxFrames: 60,
+          warmupFrames: 5,
+          screenshotsEnabled: false,
+        });
+        const warmupBoss = makeAsher({
+          id: 801,
+          kind: 'tidebringer-ironspine',
+          name: '铁脊执潮者',
+          isBoss: true,
+          simY: 740,
+          hp: 2000,
+          maxHp: 2000,
+        });
+        const warmupDragger = makeAsher({
+          id: 802,
+          kind: 'ash-dragger',
+          simY: 760,
+          hp: 100,
+          maxHp: 100,
+        });
+        let step = 0;
+        const makeSnap = (s: number): TelemetrySnapshot => {
+          const isDefeat = s >= 3;
+          const rollDone = s >= 10;
+          return makeB3C4ATelemetrySnapshot({
+            tick: s * 10,
+            tide: 5,
+            devStartTide: 5,
+            phase: isDefeat ? 'defeat' : 'combat',
+            hp: isDefeat ? 0 : 100,
+            ashers: [warmupBoss, warmupDragger],
+            horde: {
+              activeCount: 2,
+              reserveCount: 4,
+              horizonPressure: 0.4,
+              swarmLodCount: 0,
+              eliteCount: 0,
+              lastKillClusterTier: null,
+              lastKillClusterCount: 0,
+              lastAggregatedHits: 0,
+              lastAggregatedSpawns: 0,
+            },
+            boss: {
+              barVisible: true,
+              warningActive: false,
+              fullyInFrame: true,
+              hpRatio: 0.6,
+              formIndex: 1,
+              formLabel: '一阶',
+              visualRadius: 48,
+              scrapCount: 0,
+              deathFxActive: false,
+              displayName: '执潮者 · 铁脊',
+            },
+            meta: {
+              ash: 20,
+              totalAshEarned: 20,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 20,
+              settlementOpen: isDefeat,
+              settlementRollMs: rollDone ? 900 : 0,
+              settlementRollComplete: rollDone,
+            },
+          });
+        };
+        box.setTelemetry(makeSnap(0));
+        const loop = (): void => {
+          step += 1;
+          box.advanceWallMs(2.0);
+          box.setTelemetry(makeSnap(step));
+          box.registerGameRaf(loop);
+        };
+        box.registerGameRaf(loop);
+        let cursor = 0;
+        for (let i = 0; i < 40; i += 1) {
+          if (!box.pumpOneNativeRaf()) break;
+          while (cursor < box.notifications.length) {
+            const n = box.notifications[cursor]!;
+            cursor += 1;
+            if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+              box.resumeFromPause();
+            }
+          }
+          if (box.notifications.some((n) => n['type'] === 'done')) break;
+        }
+
+        const res = box.getResult();
+        expect(res.outcome).toBe('defeat');
+        expect(res.measuredFrames).toBe(0);
+        expect(res.bossEncountered).toBe(false);
+        expect(res.bossEncounters).toEqual([]);
+        expect(res.seenAshlingKinds).toEqual({});
+        expect(res.deathContext).not.toBeNull();
+        expect(res.deathContext?.bossAlive).toBe(false);
+        expect(res.deathContext?.bossDisplayName).toBeNull();
+        expect(res.deathContext?.bossFormIndex).toBe(0);
+        expect(res.deathContext?.bossHpRatio).toBeNull();
+        expect(res.deathContext?.activeAsherCount).toBe(0);
+        expect(res.deathContext?.activeByKind).toEqual({});
+        expect(res.deathContext?.nearDefenseLineTop5).toEqual([]);
+
+        const report = buildProvenanceReportFromHarness(res, {
+          turretId: 'ashrain',
+          startTide: 5,
+        });
+        expect(
+          validateBossAndDeathContextIntegrity(report, 'r101-2a', {
+            requireDeathContextOnDefeat: true,
+          }),
+        ).toEqual([]);
+        // Warmup defeat has 0 measured combat frames (expected combatFrames=0 benchmark reject ONLY;
+        // ZERO deathContext / bossEncounters / bossAlive / seenAshlingKinds / heap contradictions!)
+        expect(
+          validateCoreSingleRunProvenance(report, 'r101-2a'),
+        ).toEqual(['r101-2a: gameplay.combatFrames=0 (must be > 0 for outcome=defeat)']);
+      }
+
+      // (2B-i) Warmup Boss combat (frames 1..3) -> measured non-combat upgrade (frames 4..5) -> defeat with ashers=[] (frame 6):
+      // stale warmup lastPreDefeatTelemetry MUST NOT leak warmup Boss/ashers into deathContext!
+      {
+        const box = createB3C4AHarnessSandbox({
+          mode: 'normal',
+          turretId: 'ashrain',
+          policy: 'tactical',
+          maxFrames: 60,
+          warmupFrames: 3,
+          screenshotsEnabled: false,
+        });
+        const warmupBoss = makeAsher({
+          id: 811,
+          kind: 'tidebringer-ironspine',
+          name: '铁脊执潮者',
+          isBoss: true,
+          simY: 720,
+          hp: 2500,
+          maxHp: 2500,
+        });
+        let step = 0;
+        const makeSnap = (s: number): TelemetrySnapshot => {
+          if (s <= 3) {
+            return makeB3C4ATelemetrySnapshot({
+              tick: s * 10,
+              tide: 5,
+              devStartTide: 5,
+              phase: 'combat',
+              hp: 100,
+              ashers: [warmupBoss],
+              horde: {
+                activeCount: 1,
+                reserveCount: 0,
+                horizonPressure: 0.2,
+                swarmLodCount: 0,
+                eliteCount: 0,
+                lastKillClusterTier: null,
+                lastKillClusterCount: 0,
+                lastAggregatedHits: 0,
+                lastAggregatedSpawns: 0,
+              },
+              boss: {
+                barVisible: true,
+                warningActive: false,
+                fullyInFrame: true,
+                hpRatio: 0.9,
+                formIndex: 1,
+                formLabel: '一阶',
+                visualRadius: 48,
+                scrapCount: 0,
+                deathFxActive: false,
+                displayName: '执潮者 · 铁脊',
+              },
+            });
+          }
+          if (s <= 5) {
+            return makeB3C4ATelemetrySnapshot({
+              tick: 35,
+              tide: 5,
+              devStartTide: 5,
+              phase: 'intermission',
+              hp: 100,
+              ashers: [],
+            });
+          }
+          const rollDone = s >= 9;
+          return makeB3C4ATelemetrySnapshot({
+            tick: 40 + s,
+            tide: 5,
+            devStartTide: 5,
+            phase: 'defeat',
+            hp: 0,
+            ashers: [],
+            meta: {
+              ash: 20,
+              totalAshEarned: 20,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 20,
+              settlementOpen: true,
+              settlementRollMs: rollDone ? 900 : 0,
+              settlementRollComplete: rollDone,
+            },
+          });
+        };
+        box.setTelemetry(makeSnap(0));
+        const loop = (): void => {
+          step += 1;
+          box.advanceWallMs(2.0);
+          box.setTelemetry(makeSnap(step));
+          box.registerGameRaf(loop);
+        };
+        box.registerGameRaf(loop);
+        let cursor = 0;
+        for (let i = 0; i < 40; i += 1) {
+          if (!box.pumpOneNativeRaf()) break;
+          while (cursor < box.notifications.length) {
+            const n = box.notifications[cursor]!;
+            cursor += 1;
+            if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+              box.resumeFromPause();
+            }
+          }
+          if (box.notifications.some((n) => n['type'] === 'done')) break;
+        }
+        const res = box.getResult();
+        expect(res.measuredFrames).toBe(2);
+        expect(res.bossEncountered).toBe(false);
+        expect(res.deathContext?.bossAlive).toBe(false);
+        expect(res.deathContext?.bossDisplayName).toBeNull();
+        expect(res.deathContext?.activeAsherCount).toBe(0);
+        expect(res.deathContext?.activeByKind).toEqual({});
+        expect(res.deathContext?.nearDefenseLineTop5).toEqual([]);
+        const report = buildProvenanceReportFromHarness(res, {
+          turretId: 'ashrain',
+          startTide: 5,
+        });
+        expect(
+          validateBossAndDeathContextIntegrity(report, 'r101-2b-i', {
+            requireDeathContextOnDefeat: true,
+          }),
+        ).toEqual([]);
+        expect(
+          validateCoreSingleRunProvenance(report, 'r101-2b-i'),
+        ).toEqual(['r101-2b-i: gameplay.combatFrames=0 (must be > 0 for outcome=defeat)']);
+      }
+
+      // (2B-ii) Warmup Boss (frames 1..3) -> measured non-Boss combat (frames 4..6) -> defeat with stray post-end Boss (frame 7):
+      // deathContext MUST use measured pre-defeat ashers (NO stray post-end Boss) and pass validateCoreSingleRunProvenance!
+      {
+        const box = createB3C4AHarnessSandbox({
+          mode: 'normal',
+          turretId: 'ashrain',
+          policy: 'tactical',
+          maxFrames: 60,
+          warmupFrames: 3,
+          screenshotsEnabled: false,
+        });
+        const warmupBoss = makeAsher({
+          id: 821,
+          kind: 'tidebringer-ironspine',
+          name: '铁脊执潮者',
+          isBoss: true,
+          simY: 400,
+          hp: 2500,
+          maxHp: 2500,
+        });
+        const measuredDragger = makeAsher({
+          id: 822,
+          kind: 'ash-dragger',
+          simY: 760,
+          hp: 120,
+          maxHp: 120,
+        });
+        const postEndBoss = makeAsher({
+          id: 823,
+          kind: 'tidebringer-cindermaw',
+          name: '烬潮执潮者',
+          isBoss: true,
+          simY: 500,
+          hp: 4000,
+          maxHp: 4000,
+        });
+        let step = 0;
+        const makeSnap = (s: number): TelemetrySnapshot => {
+          if (s <= 3) {
+            return makeB3C4ATelemetrySnapshot({
+              tick: s * 10,
+              tide: 5,
+              devStartTide: 5,
+              phase: 'combat',
+              hp: 116,
+              ashers: [warmupBoss],
+              boss: {
+                barVisible: true,
+                warningActive: false,
+                fullyInFrame: true,
+                hpRatio: 0.8,
+                formIndex: 1,
+                formLabel: '一阶',
+                visualRadius: 48,
+                scrapCount: 0,
+                deathFxActive: false,
+                displayName: '执潮者 · 铁脊',
+              },
+            });
+          }
+          if (s <= 6) {
+            return makeB3C4ATelemetrySnapshot({
+              tick: s * 10,
+              tide: 6,
+              devStartTide: 5,
+              phase: 'combat',
+              hp: 50,
+              ashers: [measuredDragger],
+              horde: {
+                activeCount: 1,
+                reserveCount: 2,
+                horizonPressure: 0.2,
+                swarmLodCount: 0,
+                eliteCount: 0,
+                lastKillClusterTier: null,
+                lastKillClusterCount: 0,
+                lastAggregatedHits: 0,
+                lastAggregatedSpawns: 0,
+              },
+            });
+          }
+          const rollDone = s >= 10;
+          return makeB3C4ATelemetrySnapshot({
+            tick: 60 + s,
+            tide: 6,
+            devStartTide: 5,
+            phase: 'defeat',
+            hp: 0,
+            ashers: [postEndBoss],
+            boss: {
+              barVisible: true,
+              warningActive: false,
+              fullyInFrame: true,
+              hpRatio: 0.9,
+              formIndex: 2,
+              formLabel: '二阶',
+              visualRadius: 48,
+              scrapCount: 0,
+              deathFxActive: false,
+              displayName: '执潮者 · 烬潮',
+            },
+            meta: {
+              ash: 25,
+              totalAshEarned: 25,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 25,
+              settlementOpen: true,
+              settlementRollMs: rollDone ? 900 : 0,
+              settlementRollComplete: rollDone,
+            },
+          });
+        };
+        box.setTelemetry(makeSnap(0));
+        const loop = (): void => {
+          step += 1;
+          box.advanceWallMs(2.0);
+          box.setTelemetry(makeSnap(step));
+          box.registerGameRaf(loop);
+        };
+        box.registerGameRaf(loop);
+        let cursor = 0;
+        for (let i = 0; i < 40; i += 1) {
+          if (!box.pumpOneNativeRaf()) break;
+          while (cursor < box.notifications.length) {
+            const n = box.notifications[cursor]!;
+            cursor += 1;
+            if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+              box.resumeFromPause();
+            }
+          }
+          if (box.notifications.some((n) => n['type'] === 'done')) break;
+        }
+        const res = box.getResult();
+        expect(res.measuredFrames).toBe(3);
+        expect(res.bossEncountered).toBe(false);
+        expect(res.seenAshlingKinds).toEqual({ 'ash-dragger': 1 });
+        expect(res.deathContext?.bossAlive).toBe(false);
+        expect(res.deathContext?.bossDisplayName).toBeNull();
+        expect(res.deathContext?.activeByKind).toEqual({ 'ash-dragger': 1 });
+        const report = buildProvenanceReportFromHarness(res, {
+          turretId: 'ashrain',
+          startTide: 5,
+        });
+        expect(
+          validateBossAndDeathContextIntegrity(report, 'r101-2b-ii', {
+            requireDeathContextOnDefeat: true,
+          }),
+        ).toEqual([]);
+        expect(
+          validateCoreSingleRunProvenance(report, 'r101-2b-ii'),
+        ).toEqual([]);
+      }
+    });
+
+    it('[R101-2B] gates warmup and post-end upgrade picks consistently with isActiveMeasuredFrame so upgradesPicked, offeredCardIds, unrecognizedOfferedCardIds, and appliedUpgrades pass validateCoreSingleRunProvenance', () => {
+      // (2C-i) Warmup upgrade modal spanning warmupFrames=25 (>= 300ms) into measured frames (Desktop + Mobile):
+      // Bot MUST defer upgrade pick until measured frames so offeredCardIds & unrecognizedOfferedCardIds
+      // record the draft BEFORE the pick executes, keeping upgradesPicked, offeredCardIds, and appliedUpgrades 100% consistent!
+      for (const mobile of [false, true]) {
+        const box = createB3C4AHarnessSandbox({
+          mode: 'normal',
+          turretId: 'ashrain',
+          policy: 'tactical',
+          maxFrames: 30,
+          warmupFrames: 25,
+          screenshotsEnabled: false,
+          mobile,
+        });
+        const draftChoices: readonly TelemetryUpgradeChoice[] = [
+          { id: 'chassis-kill-vent', name: '杀烬急冷', kind: 'rule_card' },
+          { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
+          { id: 'exp-unrecognized-probe', name: '未识别探针', kind: 'rule_card' },
+        ];
+        let phase: TelemetrySnapshot['phase'] = 'upgrade';
+        let tick = 500;
+        const applied: string[] = [];
+        let renderedCount = 0;
+        let pickObservedAtFrame = -1;
+
+        const makeSnap = (): TelemetrySnapshot =>
+          makeB3C4ATelemetrySnapshot({
+            tick,
+            tide: phase === 'upgrade' ? 1 : 2,
+            phase,
+            activeDraftKind: phase === 'upgrade' ? 'rule_card' : null,
+            upgradeChoices: phase === 'upgrade' ? draftChoices : [],
+            appliedUpgrades: [...applied],
+          });
+
+        box.setTelemetry(makeSnap());
+        const loop = (): void => {
+          renderedCount += 1;
+          box.advanceWallMs(2.0);
+          if (phase === 'upgrade') {
+            const pickTriggered = mobile
+              ? box.touchEvents.some((ev) => ev.type === 'touchstart' && ev.changedTouches.includes(3))
+              : box.keyEvents.some((ev) => ev.type === 'keydown' && ev.code.startsWith('Digit'));
+            if (pickTriggered) {
+              pickObservedAtFrame = renderedCount;
+              applied.push('chassis-kill-vent');
+              tick += 1;
+              phase = 'combat';
+            }
+          } else {
+            tick += 1;
+          }
+          box.setTelemetry(makeSnap());
+          box.registerGameRaf(loop);
+        };
+        box.registerGameRaf(loop);
+
+        let cursor = 0;
+        for (let i = 0; i < 80; i += 1) {
+          if (!box.pumpOneNativeRaf()) break;
+          while (cursor < box.notifications.length) {
+            const n = box.notifications[cursor]!;
+            cursor += 1;
+            if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+              box.resumeFromPause();
+            }
+          }
+          if (box.notifications.some((n) => n['type'] === 'done')) break;
+        }
+
+        const res = box.getResult();
+        const modeTag = mobile ? 'mobile' : 'desktop';
+        expect(
+          pickObservedAtFrame,
+          `[R101-2][2C-i][${modeTag}] pick must execute strictly AFTER warmupFrames=25`,
+        ).toBeGreaterThan(25);
+        expect(res.upgradesPicked, `[R101-2][2C-i][${modeTag}] records exactly 1 measured pick`).toHaveLength(1);
+        expect(res.upgradesPicked[0]?.frame).toBeGreaterThanOrEqual(25);
+        const pickedId = res.upgradesPicked[0]!.cardId!;
+        expect(
+          res.offeredCardIds[pickedId],
+          `[R101-2][2C-i][${modeTag}] picked card ${pickedId} MUST be recorded in offeredCardIds`,
+        ).toBe(1);
+        expect(res.unrecognizedOfferedCardIds).toEqual(['exp-unrecognized-probe']);
+        expect(res.appliedUpgrades).toEqual([pickedId]);
+        expect(res.preAppliedUpgrades).toEqual([]);
+
+        const report = buildProvenanceReportFromHarness(res, {
+          turretId: 'ashrain',
+          startTide: null,
+        });
+        expect(
+          validateCoreSingleRunProvenance(report, `r101-2c-i-${modeTag}`, {
+            allowNormalTimeout: true,
+          }),
+        ).toEqual([]);
+      }
+
+      // (2C-ii) Transient warmup-only upgrade modal (frames 1..22 >= 300ms, returns to combat at frame 23 still in warmup):
+      // ZERO warmup pick, ZERO upgradesPicked, ZERO offeredCardIds, ZERO appliedUpgrades!
+      {
+        const box = createB3C4AHarnessSandbox({
+          mode: 'normal',
+          turretId: 'ashrain',
+          policy: 'tactical',
+          maxFrames: 10,
+          warmupFrames: 25,
+          screenshotsEnabled: false,
+        });
+        const warmupChoices: readonly TelemetryUpgradeChoice[] = [
+          { id: 'chassis-kill-vent', name: '杀烬急冷', kind: 'rule_card' },
+          { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
+        ];
+        let step = 0;
+        const makeSnap = (s: number): TelemetrySnapshot =>
+          makeB3C4ATelemetrySnapshot({
+            tick: s <= 22 ? 100 : 100 + (s - 22),
+            tide: 1,
+            phase: s <= 22 ? 'upgrade' : 'combat',
+            activeDraftKind: s <= 22 ? 'rule_card' : null,
+            upgradeChoices: s <= 22 ? warmupChoices : [],
+            appliedUpgrades: [],
+          });
+        box.setTelemetry(makeSnap(0));
+        const loop = (): void => {
+          step += 1;
+          box.advanceWallMs(2.0);
+          box.setTelemetry(makeSnap(step));
+          box.registerGameRaf(loop);
+        };
+        box.registerGameRaf(loop);
+        let cursor = 0;
+        for (let i = 0; i < 60; i += 1) {
+          if (!box.pumpOneNativeRaf()) break;
+          while (cursor < box.notifications.length) {
+            const n = box.notifications[cursor]!;
+            cursor += 1;
+            if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+              box.resumeFromPause();
+            }
+          }
+          if (box.notifications.some((n) => n['type'] === 'done')) break;
+        }
+        const res = box.getResult();
+        expect(box.keyEvents.some((ev) => ev.code.startsWith('Digit'))).toBe(false);
+        expect(res.upgradesPicked).toEqual([]);
+        expect(res.offeredCardIds).toEqual({});
+        expect(res.unrecognizedOfferedCardIds).toEqual([]);
+        expect(res.appliedUpgrades).toEqual([]);
+        const report = buildProvenanceReportFromHarness(res, {
+          turretId: 'ashrain',
+          startTide: null,
+        });
+        expect(
+          validateCoreSingleRunProvenance(report, 'r101-2c-ii', {
+            allowNormalTimeout: true,
+          }),
+        ).toEqual([]);
+      }
+
+      // (2C-iii) Post-end settlement linger stray upgrade modal lasting >= 300ms (inEndPhase === true):
+      // Bot MUST NOT initiate or record stray post-end upgrade picks!
+      {
+        const box = createB3C4AHarnessSandbox({
+          mode: 'normal',
+          turretId: 'ashrain',
+          policy: 'tactical',
+          maxFrames: 60,
+          warmupFrames: 0,
+          screenshotsEnabled: false,
+        });
+        const strayChoices: readonly TelemetryUpgradeChoice[] = [
+          { id: 'chassis-kill-vent', name: '杀烬急冷', kind: 'rule_card' },
+        ];
+        const measuredDragger = makeAsher({ id: 830, kind: 'ash-dragger', simY: 600, hp: 80, maxHp: 80 });
+        let step = 0;
+        const makeSnap = (s: number): TelemetrySnapshot => {
+          if (s <= 3) {
+            return makeB3C4ATelemetrySnapshot({
+              tick: s * 10,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              ashers: [measuredDragger],
+              horde: {
+                activeCount: 1,
+                reserveCount: 0,
+                horizonPressure: 0.1,
+                swarmLodCount: 0,
+                eliteCount: 0,
+                lastKillClusterTier: null,
+                lastKillClusterCount: 0,
+                lastAggregatedHits: 0,
+                lastAggregatedSpawns: 0,
+              },
+            });
+          }
+          if (s === 4) {
+            return makeB3C4ATelemetrySnapshot({
+              tick: 40,
+              tide: 1,
+              phase: 'defeat',
+              hp: 0,
+              ashers: [measuredDragger],
+              meta: {
+                ash: 10,
+                totalAshEarned: 10,
+                selectedTurretId: 'ashrain',
+                unlockedTurretCount: 6,
+                unlockedCardCount: 6,
+                loadStatus: 'ok',
+                armoryOpen: false,
+                lastRunAshEarned: 10,
+                settlementOpen: true,
+                settlementRollMs: 0,
+                settlementRollComplete: false,
+              },
+            });
+          }
+          const inStrayUpgrade = s >= 5 && s <= 26;
+          const rollDone = s >= 30;
+          return makeB3C4ATelemetrySnapshot({
+            tick: 40 + s,
+            tide: 1,
+            phase: inStrayUpgrade ? 'upgrade' : 'defeat',
+            hp: 0,
+            activeDraftKind: inStrayUpgrade ? 'rule_card' : null,
+            upgradeChoices: inStrayUpgrade ? strayChoices : [],
+            meta: {
+              ash: 10,
+              totalAshEarned: 10,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 10,
+              settlementOpen: true,
+              settlementRollMs: rollDone ? 900 : 100,
+              settlementRollComplete: rollDone,
+            },
+          });
+        };
+        box.setTelemetry(makeSnap(0));
+        const loop = (): void => {
+          step += 1;
+          box.advanceWallMs(2.0);
+          box.setTelemetry(makeSnap(step));
+          box.registerGameRaf(loop);
+        };
+        box.registerGameRaf(loop);
+        let cursor = 0;
+        for (let i = 0; i < 60; i += 1) {
+          if (!box.pumpOneNativeRaf()) break;
+          while (cursor < box.notifications.length) {
+            const n = box.notifications[cursor]!;
+            cursor += 1;
+            if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+              box.resumeFromPause();
+            }
+          }
+          if (box.notifications.some((n) => n['type'] === 'done')) break;
+        }
+        const res = box.getResult();
+        expect(res.outcome).toBe('defeat');
+        expect(box.keyEvents.some((ev) => ev.code.startsWith('Digit'))).toBe(false);
+        expect(res.upgradesPicked).toEqual([]);
+        expect(res.offeredCardIds).toEqual({});
+        const report = buildProvenanceReportFromHarness(res, {
+          turretId: 'ashrain',
+          startTide: null,
+        });
+        expect(
+          validateBossAndDeathContextIntegrity(report, 'r101-2c-iii', {
+            requireDeathContextOnDefeat: true,
+          }),
+        ).toEqual([]);
+        expect(
+          validateCoreSingleRunProvenance(report, 'r101-2c-iii'),
+        ).toEqual([]);
       }
     });
   });

@@ -10204,6 +10204,7 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: number;
     timeMs: number;
     reducedMotion: boolean;
+    inDangerZone: boolean;
   } = {
     delivery: 'rapid_stream',
     turretX: TURRET_X,
@@ -10229,6 +10230,7 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: 1,
     timeMs: 0,
     reducedMotion: false,
+    inDangerZone: false,
   };
   private readonly simInputScratch: {
     aimX: number;
@@ -14227,6 +14229,8 @@ export class AshtideScene extends Phaser.Scene {
     // [R38 + Chrome P2] Honor BOTH in-game reducedMotion AND OS prefers-reduced-motion via isReducedMotionActive().
     const emitSparks = !this.isReducedMotionActive();
     const tick = this.sim.tick;
+    let caughtCount = 0;
+    let caughtRedline = false;
     let emitted = 0;
     let activeCombat = -1;
 
@@ -14246,69 +14250,81 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
 
-      // [R38 #1/#2 P1] Acquire anti-strobe bright gate unconditionally (matching all other callers so Flash-OFF
-      // renders backed steady WCAG >= 3.05:1 with zero 0%->1% cliff), pass canonical mapped keys (0xfde047 / 0x7dd3fc),
-      // and clip to WORLD_PROJECTILE_CLIP_BOUNDS so -90deg center-aim catches (catchY=819.8 < 820) never guillotine.
-      const catchBright = this.acquireHitImpactRingBright(tick);
-      const ringColor = snap.inRedline ? 0xfde047 : 0x7dd3fc;
-      this.spawnImpactRing(
-        catchX,
-        catchY,
-        7,
-        26,
-        ringColor,
-        155,
-        0.8,
-        catchBright,
-        0,
-        true,
-        true,
-      );
+      caughtCount += 1;
+      if (snap.inRedline) {
+        caughtRedline = true;
+      }
 
-      if (emitSparks) {
-        if (activeCombat < 0) {
-          activeCombat = this.countActiveCombatParticles();
-        }
-        if (
-          selectCombatParticleSlot(
-            this.particles,
-            this.particleCursor,
-            3,
-            false,
-            activeCombat,
-            COMBAT_PARTICLE_HARD_CAP,
-          ) >= 0
-        ) {
-          const sparkBright = this.acquireSparkBright(tick);
-          for (let s = 0; s < 3; s += 1) {
-            const ang = aimAngle + (s - 1) * 0.55;
-            const spd = 85 + this.nextVisualRand() * 65;
-            const size = 2.6 + this.nextVisualRand() * 1.0;
-            const lifeMs = 115 + this.nextVisualRand() * 50;
-            this.spawnParticle(
-              catchX,
-              catchY,
-              Math.cos(ang) * spd,
-              Math.sin(ang) * spd,
-              size,
-              ringColor,
-              lifeMs,
-              'spark',
-              false,
-              sparkBright,
-              0,
+      if (emitted < 2) {
+        // [R38 #1/#2 P1] Acquire anti-strobe bright gate unconditionally (matching all other callers so Flash-OFF
+        // renders backed steady WCAG >= 3.05:1 with zero 0%->1% cliff), pass canonical mapped keys (0xfde047 / 0x7dd3fc),
+        // and clip to WORLD_PROJECTILE_CLIP_BOUNDS so -90deg center-aim catches (catchY=819.8 < 820) never guillotine.
+        const catchBright = this.acquireHitImpactRingBright(tick);
+        const ringColor = snap.inRedline ? 0xfde047 : 0x7dd3fc;
+        this.spawnImpactRing(
+          catchX,
+          catchY,
+          7,
+          26,
+          ringColor,
+          155,
+          0.8,
+          catchBright,
+          0,
+          true,
+          true,
+        );
+
+        if (emitSparks) {
+          if (activeCombat < 0) {
+            activeCombat = this.countActiveCombatParticles();
+          }
+          if (
+            selectCombatParticleSlot(
+              this.particles,
+              this.particleCursor,
               3,
+              false,
               activeCombat,
-            );
-            activeCombat += this.lastSpawnCombatDelta;
+              COMBAT_PARTICLE_HARD_CAP,
+            ) >= 0
+          ) {
+            const sparkBright = this.acquireSparkBright(tick);
+            for (let s = 0; s < 3; s += 1) {
+              const ang = aimAngle + (s - 1) * 0.55;
+              const spd = 85 + this.nextVisualRand() * 65;
+              const size = 2.6 + this.nextVisualRand() * 1.0;
+              const lifeMs = 115 + this.nextVisualRand() * 50;
+              this.spawnParticle(
+                catchX,
+                catchY,
+                Math.cos(ang) * spd,
+                Math.sin(ang) * spd,
+                size,
+                ringColor,
+                lifeMs,
+                'spark',
+                false,
+                sparkBright,
+                0,
+                3,
+                activeCombat,
+              );
+              activeCombat += this.lastSpawnCombatDelta;
+            }
           }
         }
+
+        emitted += 1;
       }
 
-      emitted += 1;
-      if (emitted >= 2) {
+      if (emitted >= 2 && caughtRedline) {
         break;
       }
+    }
+
+    if (caughtCount > 0) {
+      this.soundEngine.playBladeCatch(caughtRedline);
     }
   }
 
@@ -26633,6 +26649,7 @@ export class AshtideScene extends Phaser.Scene {
     let armorDeflectsThisTick = 0;
     let critImpactRingsThisTick = 0;
     let hitImpactRingsThisTick = 0;
+    let pierceImpactRingsThisTick = 0;
     let barrierDeflectBurstsThisTick = 0;
     let spitterDropletBurstsThisTick = 0;
     const activeRecoilTier = this.resolveActiveTurretRecoilTier();
@@ -28425,6 +28442,43 @@ export class AshtideScene extends Phaser.Scene {
               lifeMs,
               ringAlpha,
               hitRingBright,
+            );
+          }
+          if (
+            !isPierceBlockedHit &&
+            !isLaw3BossCounterHit &&
+            !isRedlineHit &&
+            !ev.isCrit &&
+            !isSecondaryLawExcluded &&
+            (ev as { readonly isDot?: boolean }).isDot !== true &&
+            Number.isFinite(ev.x) &&
+            Number.isFinite(ev.y) &&
+            Math.abs(ev.x) <= 1e6 &&
+            Math.abs(ev.y) <= 1e6 &&
+            Number.isFinite(ev.piercedCount) &&
+            ev.piercedCount >= 2 &&
+            pierceImpactRingsThisTick < 3
+          ) {
+            pierceImpactRingsThisTick += 1;
+            const safePierced = Math.trunc(ev.piercedCount);
+            const tier = Math.min(4, safePierced - 2);
+            const ringColor = safePierced >= 4 ? 0xfde047 : 0x7dd3fc;
+            const startR = 4.5 + tier * 0.5;
+            const endR = 20 + tier * 2.5;
+            const lifeMs = 130 + tier * 10;
+            const ringAlpha = 0.72 + tier * 0.03;
+            const pierceRingBright = this.acquireHitImpactRingBright(ev.tick);
+            this.spawnImpactRing(
+              ev.x,
+              ev.y,
+              startR,
+              endR,
+              ringColor,
+              lifeMs,
+              ringAlpha,
+              pierceRingBright,
+              0,
+              targetAsher?.isBoss === true,
             );
           }
           if (isPierceBlockedHit) {
@@ -37592,9 +37646,11 @@ export class AshtideScene extends Phaser.Scene {
       prev.optimalRangeMax = spec.optimalRangeMax ?? 270;
       const effectiveBlast = getEffectiveTurretBlastRadius(this.sim);
       prev.blastRadius = effectiveBlast > 0 ? effectiveBlast : (spec.blastRadius ?? 70);
+      const redlineState = this.sampleThrottleRedlineState();
       prev.shotsFired = turret.shotsFired;
       prev.inRedline = turret.inRedlineZone && !turret.overheated;
       prev.overheated = turret.overheated;
+      prev.inDangerZone = redlineState.inDangerZone;
       prev.flashVisible = flashVisible;
       prev.flashIntensity = worldFlashIntensity;
       prev.timeMs = this.visualTimeMs;
@@ -52675,6 +52731,8 @@ export class AshtideScene extends Phaser.Scene {
         flashVisible,
         turretFlashScale,
         turret.overheated,
+        undefined,
+        redlineState.inDangerZone,
       );
     } else {
       const jacketStroke = turret.overheated ? 0x450a0a : 0x111827;

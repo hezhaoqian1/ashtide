@@ -12183,5 +12183,390 @@ describe('Headless balance simulator', () => {
         '[R73B-3b] 55u-spaced heavy targets (41.25px < 62.5px = 22.5px + 2*20px body radii) must receive corpse_shrapnel_burst hits',
       ).toBeGreaterThanOrEqual(2);
     });
+
+    it('[Commit 6X / #09 1.35x + #13 Active-Aegis Contract] verifies live #09 1.35x odd-shot shield burst without bare-HP inflation and #13 optional kill-reforge/heat-refund contract with minRechargeSec floor', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashlance')!;
+      const heavyBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+      const dartBase = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
+
+      // 1. Live #09 oddShieldDamageMultiplier=1.35 breaks a 115-shield carapace on odd shot without inflating unshielded bare-HP or spillover kill
+      const probeLance: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          armorShred: 0.25,
+          critChance: 0,
+          fireRate: 0.4,
+          heatPerShot: 5,
+          coolPerSec: 30,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          pierce: 1,
+        },
+      };
+      // Odd shot with #09: dmg = 100 * 0.88 = 88, shred = min(1, 0.25 + 0.75) = 1.0 -> 0% DR!
+      // Without 1.35x: 88 shield dmg (fails to break 115 shield). With 1.35x: 88 * 1.35 = 118.8 shield dmg (breaks 115 shield cleanly in 1 shot, 0 overflow inflation)!
+      const shieldProbe = {
+        ...heavyBase,
+        hp: 1000,
+        shield: 115,
+        shieldDamageReduction: 0.62,
+        speed: 10,
+        contactDamage: 0,
+      };
+      const oneShotBreak = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashlance' ? probeLance : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === heavyBase.id ? shieldProbe : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·6X奇偶双膛1.35x破盾验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: heavyBase.id, count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashlance',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['chassis-alternating-barrels', 'tide-armor-salvage-bounty'],
+        enableDraft: false,
+      });
+      // #17 armor_break_salvage_surge fires a pulse the instant shield breaks!
+      // Check that shield broke cleanly on shot 1 (shotsFired with #09=1.35 breaks shield immediately; verify armorSalvagePulses >= 1 and fewer shots than 1.0x)
+      const baseNoShieldMult = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashlance' ? probeLance : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === heavyBase.id ? shieldProbe : a)),
+          cards: UPGRADE_CARDS.map((c) =>
+            c.id !== 'chassis-alternating-barrels'
+              ? c
+              : {
+                  ...c,
+                  ruleHook: {
+                    ...c.ruleHook,
+                    effects: [
+                      {
+                        ...(c.ruleHook.effects[0] as Extract<(typeof c.ruleHook.effects)[number], { kind: 'alternating_salvo_polarity' }>),
+                        oddShieldDamageMultiplier: 1.0,
+                      },
+                    ],
+                  },
+                },
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·6X奇偶双膛1.0x对照',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: heavyBase.id, count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashlance',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['chassis-alternating-barrels'],
+        enableDraft: false,
+      });
+      const live135Solo = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashlance' ? probeLance : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === heavyBase.id ? shieldProbe : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·6X奇偶双膛1.35x单卡',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: heavyBase.id, count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashlance',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['chassis-alternating-barrels'],
+        enableDraft: false,
+      });
+      expect(oneShotBreak.telemetry.armorSalvagePulses).toBeGreaterThanOrEqual(1);
+      expect(
+        live135Solo.telemetry.shotsFired,
+        '[Commit 6X / #09] live oddShieldDamageMultiplier=1.35 must kill shielded heavy in strictly fewer shots than 1.0x',
+      ).toBeLessThan(baseNoShieldMult.telemetry.shotsFired);
+
+      // 1a. [Commit 6X P2-1] Unshielded bare HP & spillover must NOT be inflated by oddShieldDamageMultiplier=1.35:
+      // Bare HP=100 (shield=0): odd shot deals 88 bare dmg (1.35x would deal 118.8 -> false 1-shot); must require 2 shots.
+      // Spillover probe (shield=115, hp=3): odd shot deals 118.8 shield dmg -> uninflated spillover (118.8-115)/1.35 = 2.815 < 3 (inflated 3.80 >= 3 -> false 1-shot); must require 2 shots.
+      const runBareOrSpillProbe = (shieldAmt: number, hpAmt: number) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ashlance' ? probeLance : t)),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === heavyBase.id
+                ? { ...heavyBase, hp: hpAmt, shield: shieldAmt, shieldDamageReduction: 0.62, speed: 10, contactDamage: 0 }
+                : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·6X奇偶双膛裸血与溢出零膨胀验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: heavyBase.id, count: 1, startDelaySec: 0, intervalSec: 1 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashlance',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: ['chassis-alternating-barrels'],
+          enableDraft: false,
+        });
+      expect(
+        runBareOrSpillProbe(0, 100).telemetry.shotsFired,
+        '[Commit 6X / #09] oddShieldDamageMultiplier=1.35 must NOT inflate unshielded bare-HP kill (88 < 100 -> 2 shots)',
+      ).toBe(2);
+      expect(
+        runBareOrSpillProbe(115, 3).telemetry.shotsFired,
+        '[Commit 6X / #09] shield-break spillover must NOT stay multiplied by 1.35x ((118.8-115)/1.35 = 2.815 < 3 -> 2 shots)',
+      ).toBe(2);
+
+      // 1b. [#665 Core Slice AG Parity] #07 (1.45x) + #09 (1.35x) cold odd shot caps joint shield multiplier at MAX_JOINT_CARD_SHIELD_DAMAGE_MULT (1.70x, not uncapped 1.9575x)
+      const jointProbeTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          fireRate: 2.0,
+          heatPerShot: 5,
+          coolPerSec: 25,
+          armorShred: 1.0,
+          critChance: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          pierce: 1,
+        },
+      };
+      // Cold odd base damage = 100 * 1.49 * 0.88 = 131.12; capped 1.70x = 222.904 shield dmg; uncapped 1.9575x = 256.667
+      const runJointBreakCheck = (shieldAmount: number) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ashlance' ? jointProbeTurret : t)),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === heavyBase.id
+                ? { ...heavyBase, hp: 5, shield: shieldAmount, shieldDamageReduction: 0, speed: 5 }
+                : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·6X联合破盾1.70x封顶验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: heavyBase.id, count: 1, startDelaySec: 0, intervalSec: 1 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashlance',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: ['chassis-cold-bore-chamber', 'chassis-alternating-barrels'],
+          enableDraft: false,
+        });
+      // At shield=210, hp=5: capped 1.70x leaves (222.904-210)/1.70 = 7.59 >= 5 -> 1 shot kill!
+      expect(
+        runJointBreakCheck(210).telemetry.shotsFired,
+        '[#665 Slice AG] #07+#09 capped 1.70x (222.9 shield dmg) must 1-shot 210 shield + 5 HP',
+      ).toBe(1);
+      // At shield=240, hp=5: uncapped 1.9575x deals 256.67 -> spillover (16.67/1.9575)=8.51 >= 5 -> 1 shot! Capped 1.70x deals 222.90 < 240 -> MUST take >= 2 shots!
+      expect(
+        runJointBreakCheck(240).telemetry.shotsFired,
+        '[#665 Slice AG] #07+#09 capped at MAX_JOINT_CARD_SHIELD_DAMAGE_MULT=1.70x must NOT 1-shot 240 shield (uncapped 1.9575x would)',
+      ).toBeGreaterThanOrEqual(2);
+
+      // 2. [#13 Active-Aegis Contract] rechargeCutOnKillSec + minRechargeSec + heatRefundOnBlock speeds up reforge on kills while respecting minRechargeSec floor & venting heat on block
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const activeAegisTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 25,
+          fireRate: 6.0,
+          heatPerShot: 2,
+          coolPerSec: 40,
+          critChance: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          pierce: 1,
+        },
+      };
+      const runAegis = (activeContract: boolean, pokerCooldownSec: number) => {
+        const poker = {
+          ...spitterBase,
+          hp: 4000,
+          speed: 500,
+          attackRange: 740,
+          contactDamage: 12,
+          attackCooldownSec: pokerCooldownSec,
+        };
+        const fodderKill = { ...dartBase, hp: 10, speed: 140, contactDamage: 1 };
+        return simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) => (t.id === 'ashlance' ? activeAegisTurret : t)),
+            ashlings: ASHLINGS.map((a) => (a.id === spitterBase.id ? poker : a.id === dartBase.id ? fodderKill : a)),
+            cards: UPGRADE_CARDS.map((c) =>
+              c.id !== 'survival-ablative-plates'
+                ? c
+                : {
+                    ...c,
+                    ruleHook: {
+                      ...c.ruleHook,
+                      effects: [
+                        {
+                          kind: 'regenerating_aegis_plate' as const,
+                          rechargeSec: 7.8,
+                          maxHpMultiplier: 0.9,
+                          ...(activeContract ? { rechargeCutOnKillSec: 0.5, minRechargeSec: 2.0, heatRefundOnBlock: 22 } : {}),
+                        },
+                      ],
+                    },
+                  },
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·6X剥蚀护板主动契约验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [
+                  { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                  { ashlingId: dartBase.id, count: 48, startDelaySec: 0.2, intervalSec: 0.25 },
+                ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashlance',
+          seed: 3,
+          profile: 'ace',
+          startingCardIds: ['survival-ablative-plates'],
+          enableDraft: false,
+        });
+      };
+      const passive13 = runAegis(false, 3.2);
+      const active13 = runAegis(true, 3.2);
+      expect(
+        active13.telemetry.aegisBlocks,
+        '[#13 Contract] kill-reforge (0.50s/kill, floor 2.0s) must reforge Aegis between 3.2s attacks where passive 7.8s never can',
+      ).toBeGreaterThan(passive13.telemetry.aegisBlocks);
+      expect(
+        active13.telemetry.hullDamageTaken,
+        '[#13 Contract] active kill-reforge Aegis must strictly reduce hullDamageTaken vs passive 7.8s baseline',
+      ).toBeLessThan(passive13.telemetry.hullDamageTaken);
+      // Floor enforcement: even under rapid fodder kills, attacks faster than minRechargeSec (1.5s < 2.0s) cannot be re-blocked
+      const floorCheck13 = runAegis(true, 1.5);
+      expect(
+        floorCheck13.telemetry.aegisBlocks,
+        '[#13 Contract] minRechargeSec=2.0s hit-free floor must prevent Aegis reforging between 1.5s attacks regardless of kill rate',
+      ).toBe(1);
+      // Heat refund on block: heatRefundOnBlock=22 vents heat when Aegis blocks while firing, enabling strictly more total shots across overheat cycles
+      const runHeatRefund13 = (heatRefundOnBlock: number) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) =>
+              t.id === 'ashlance'
+                ? {
+                    ...ashBase,
+                    stats: {
+                      ...ashBase.stats,
+                      damage: 20,
+                      fireRate: 4.0,
+                      heatPerShot: 15,
+                      coolPerSec: 0,
+                      critChance: 0,
+                      spreadDeg: 0,
+                      heatSpreadDeg: 0,
+                      pierce: 1,
+                      range: 760,
+                    },
+                  }
+                : t,
+            ),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === spitterBase.id
+                ? { ...spitterBase, hp: 400, speed: 500, attackRange: 680, contactDamage: 12, attackCooldownSec: 2.0 }
+                : a,
+            ),
+            cards: UPGRADE_CARDS.map((c) =>
+              c.id !== 'survival-ablative-plates'
+                ? c
+                : {
+                    ...c,
+                    ruleHook: {
+                      ...c.ruleHook,
+                      effects: [
+                        {
+                          kind: 'regenerating_aegis_plate' as const,
+                          rechargeSec: 7.8,
+                          maxHpMultiplier: 0.9,
+                          rechargeCutOnKillSec: 0.5,
+                          minRechargeSec: 2.0,
+                          heatRefundOnBlock,
+                        },
+                      ],
+                    },
+                  },
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·6X护板挡伤泄热对照',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [
+                  { ashlingId: spitterBase.id, count: 1, startDelaySec: 0.8, intervalSec: 1 },
+                  { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashlance',
+          seed: 3,
+          profile: 'novice',
+          startingCardIds: ['survival-ablative-plates'],
+          enableDraft: false,
+        });
+      const activeNoHeatRefund13 = runHeatRefund13(0);
+      const activeWithHeatRefund13 = runHeatRefund13(22);
+      expect(
+        activeWithHeatRefund13.telemetry.shotsFired,
+        '[#13 Contract] heatRefundOnBlock=22 must strictly increase shotsFired vs 0-refund control when Aegis blocks under load',
+      ).toBeGreaterThan(activeNoHeatRefund13.telemetry.shotsFired);
+    });
   });
 });
