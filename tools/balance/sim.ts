@@ -77,14 +77,16 @@ import {
 import {
   MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
   MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+  MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS,
   MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+  MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
 } from '../../src/sim/engine.ts';
 import type { ThrottleTier } from '../../src/sim/types.ts';
 
 export const DT = 0.05;
 const FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP = 1.5;
-const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = 2.5;
-const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 2.5;
+const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = 1.0;
+const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 1.0;
 export const CORRIDOR_HALF_WIDTH = 110;
 export const SPAWN_Y_LIMIT = LANE_HALF_WIDTH;
 /** [R26-D2 / R27-P0-2] Mirrors live src/sim/constants.ts world-pixel geometry (40px setback, 220px half-width vs 110u sim corridor). */
@@ -386,6 +388,7 @@ interface CompiledCardMods {
   fieldRepairPostHoldEmpowerSec: number;
   fieldRepairPostHoldDamageMult: number;
   fieldRepairPostHoldArmorShredBonus: number;
+  fieldRepairPostHoldMaxVolleys: number;
 
   hasCounterSalvo: boolean;
   counterSalvoShots: number;
@@ -767,6 +770,7 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
     fieldRepairPostHoldEmpowerSec: 0,
     fieldRepairPostHoldDamageMult: 1,
     fieldRepairPostHoldArmorShredBonus: 0,
+    fieldRepairPostHoldMaxVolleys: 0,
 
     hasCounterSalvo: false,
     counterSalvoShots: 0,
@@ -1045,6 +1049,15 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
               mods.fieldRepairPostHoldEmpowerSec + clamp(effect.postHoldEmpowerSec, 0, 2.0),
               0,
               2.0,
+            );
+            const nextMaxVolleys =
+              effect.postHoldMaxVolleys !== undefined && Number.isFinite(effect.postHoldMaxVolleys)
+                ? clamp(Math.floor(effect.postHoldMaxVolleys), 1, MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS)
+                : MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS;
+            mods.fieldRepairPostHoldMaxVolleys = clamp(
+              mods.fieldRepairPostHoldMaxVolleys + nextMaxVolleys,
+              1,
+              MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS,
             );
           }
           if (
@@ -3539,6 +3552,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     let fieldRepairCurrentHoldRepairedHp = 0;
     let fieldRepairRepairedDuringCurrentHold = false;
     let fieldRepairPostHoldEmpowerSecLeft = 0;
+    let fieldRepairPostHoldVolleysLeft = 0;
     let salvageHullHealUsedInTide = 0;
     let nonFiringNonOverheatSec = 0;
     let salvoShotIndex = 0;
@@ -4470,11 +4484,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
         }
 
-        // [Commit 7I / #751 Core Slice AU R2 Parity] Mirror src/sim/engine.ts:2812-2888,4884-4887:
-        // optional #20 mutual_fragility_pact.killHeatRefund vents non-overheated heat (<=2.5/s leaky bucket,
-        // shared with #02 killHeatRefundBudget when active, never fires on preKillOverheated unlock kills)
+        // [Commit 7J / #766 Core Slice AX R2 Parity] Mirror src/sim/engine.ts:506-507,2840-2936 (closes R85-4 & AX-R1-1):
+        // optional #20 mutual_fragility_pact.killHeatRefund vents non-overheated heat (<=1.0/s leaky bucket);
+        // skipped when #02 kill_heat_vent is active (mods.killHeatRefund > 0) without debiting #02's killVentBudget,
+        // and never fires on preKillOverheated unlock kills.
         if (
           mods.fragilityKillHeatRefund > 0 &&
+          !(mods.killHeatRefund > 0) &&
           overheatLockTimer <= 0 &&
           !wasOverheatedBeforeKill &&
           !shotOverheatedMuzzle &&
@@ -4484,15 +4500,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             0,
             MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC - fragilityHeatRefundBudgetUsed,
           );
-          const sharedBudget = Number.isFinite(killVentBudget)
-            ? killVentBudget
-            : Number.POSITIVE_INFINITY;
-          if (remainingCap > 1e-9 && sharedBudget > 1e-9) {
+          if (remainingCap > 1e-9) {
             const refunded = Math.min(
               heat,
               mods.fragilityKillHeatRefund,
               remainingCap,
-              sharedBudget,
             );
             if (refunded > 0) {
               heat = Math.max(0, heat - refunded);
@@ -4500,9 +4512,6 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
                 fragilityHeatRefundBudgetUsed + refunded,
               );
-              if (Number.isFinite(killVentBudget)) {
-                killVentBudget = Math.max(0, killVentBudget - refunded);
-              }
               telemetry.fragilityHeatRefunded += refunded;
             }
           }
@@ -4787,6 +4796,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       fieldRepairCurrentHoldRepairedHp = 0;
       fieldRepairRepairedDuringCurrentHold = false;
       fieldRepairPostHoldEmpowerSecLeft = 0;
+      fieldRepairPostHoldVolleysLeft = 0;
       telemetry.overheats += 1;
 
       if (mods.hasManualVentBarrier) {
@@ -6615,9 +6625,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               }
             }
 
-            // [Commit 7C / #708 Core Slice AO Parity] Grant & apply post-hold empower strictly after realized >0 field repair (before #09 polarity even-shot zero-shred)
+            // [Commit 7J / #766 Core Slice AX R2 Parity] Mirror src/sim/engine.ts:7926-7998 (closes R85-3b):
+            // grant post-hold empower strictly after realized >=1.5 HP repair, bounded by both postHoldEmpowerSec AND <=6 postHoldMaxVolleys.
             let postHoldEmpowerShotMult = 1;
             let postHoldEmpowerShotShred = 0;
+            const postHoldEmpowerCapVolleys =
+              mods.fieldRepairPostHoldMaxVolleys > 0
+                ? clamp(mods.fieldRepairPostHoldMaxVolleys, 1, MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS)
+                : MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS;
             if (fieldRepairRepairedDuringCurrentHold) {
               fieldRepairRepairedDuringCurrentHold = false;
               if (
@@ -6628,18 +6643,27 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   2.0,
                   Math.max(fieldRepairPostHoldEmpowerSecLeft, mods.fieldRepairPostHoldEmpowerSec),
                 );
+                fieldRepairPostHoldVolleysLeft = postHoldEmpowerCapVolleys;
               }
             }
-            if (fieldRepairPostHoldEmpowerSecLeft > 1e-9) {
+            if (fieldRepairPostHoldEmpowerSecLeft > 1e-9 && fieldRepairPostHoldVolleysLeft > 0) {
               postHoldEmpowerShotMult = mods.fieldRepairPostHoldDamageMult;
               postHoldEmpowerShotShred = mods.fieldRepairPostHoldArmorShredBonus;
               telemetry.fieldRepairEmpowerShots += 1;
+              fieldRepairPostHoldVolleysLeft -= 1;
+              if (fieldRepairPostHoldVolleysLeft <= 0) {
+                fieldRepairPostHoldEmpowerSecLeft = 0;
+                fieldRepairPostHoldVolleysLeft = 0;
+              }
+            } else if (fieldRepairPostHoldEmpowerSecLeft <= 1e-9 && fieldRepairPostHoldVolleysLeft > 0) {
+              fieldRepairPostHoldVolleysLeft = 0;
             }
 
-            // [Commit 7I / #751 Core Slice AU R2 Parity] Mirror src/sim/engine.ts:7921-7969 joint #07 x #14 cap (R83-3)
+            // [Commit 7I / #751 Core Slice AU R2 Parity] Mirror src/sim/engine.ts:8000-8048 joint #07 x #14 cap (R83-3)
+            const rawColdBoreShieldDamageMult = shotShieldDamageMult;
             const coldBoreActiveOnShot =
               inColdBoreWindow &&
-              (coldBoreShotMult > 1 || shotShieldDamageMult > 1 || coldBoreShotShred > 0);
+              (coldBoreShotMult > 1 || rawColdBoreShieldDamageMult > 1 || coldBoreShotShred > 0);
             const postHoldActiveOnShot =
               postHoldEmpowerShotMult > 1 || postHoldEmpowerShotShred > 0;
             let combinedColdPostHoldMult = coldBoreShotMult * postHoldEmpowerShotMult;
@@ -6694,11 +6718,44 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               telemetry.polarityShotsFired += 1;
               if (salvoShotIndex % 2 === 1) {
                 shotDamageMult *= mods.polarityOddDamageMult;
-                // [Commit 6X / #665 Core Slice AG Parity] Mirror live src/sim/engine.ts:207,4485-4488 joint #07x#09 1.70x shield cap
+                // [Commit 6X / #665 Core Slice AG Parity] Mirror live src/sim/engine.ts:219,4717-4720 joint #07x#09 1.70x shield cap
+                const coldShieldPostJoint = shotShieldDamageMult;
                 shotShieldDamageMult = Math.min(
                   MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
-                  shotShieldDamageMult * mods.polarityOddShieldDamageMult,
+                  coldShieldPostJoint * mods.polarityOddShieldDamageMult,
                 );
+                // [Commit 7J / #766 Core Slice AX R2 Parity] Mirror src/sim/engine.ts:8092-8123 triple #07 x #14 x #09 odd-shot <=2.25x cap (R85-5)
+                if (
+                  coldBoreActiveOnShot &&
+                  postHoldActiveOnShot &&
+                  rawColdBoreShieldDamageMult > 1 &&
+                  mods.polarityOddShieldDamageMult > 1
+                ) {
+                  const soloColdTotalShieldMult = coldBoreShotMult * rawColdBoreShieldDamageMult;
+                  const tripleTotalShieldCap = Math.max(
+                    MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
+                    soloColdTotalShieldMult,
+                  );
+                  const effTripleDmgMult = combinedColdPostHoldMult * mods.polarityOddDamageMult;
+                  if (
+                    effTripleDmgMult > 0 &&
+                    effTripleDmgMult * shotShieldDamageMult > tripleTotalShieldCap
+                  ) {
+                    const targetCardShieldMult = tripleTotalShieldCap / effTripleDmgMult;
+                    let cappedColdSh = coldShieldPostJoint;
+                    let cappedOddSh = mods.polarityOddShieldDamageMult;
+                    if (targetCardShieldMult >= cappedOddSh) {
+                      cappedColdSh = clamp(targetCardShieldMult / cappedOddSh, 1, 1.6);
+                    } else {
+                      cappedColdSh = 1;
+                      cappedOddSh = clamp(targetCardShieldMult, 1, 1.6);
+                    }
+                    shotShieldDamageMult = Math.min(
+                      MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+                      cappedColdSh * cappedOddSh,
+                    );
+                  }
+                }
                 shotArmorShred = Math.min(1, shotArmorShred + mods.polarityOddArmorShredBonus);
                 shotKnockback *= mods.polarityOddKnockbackMult;
               } else {
@@ -6889,7 +6946,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     flankOffset: flankSign * Math.min(effectiveBlastRadius * 0.85, BLADE_MAX_FLANK_ARC),
                     sweepRadius,
                     hoverRadius,
-                    pierce: shotPierce,
+                    // [Commit 7J / #766 Core Slice AX R2 Parity] Mirror src/sim/engine.ts:8441-8461 (R85-2):
+                    // #07 coldBorePierceBonus applies OUTBOUND-ONLY; return leg reloads base effectivePierce!
+                    pierce: effectivePierce,
                     outboundBaseDamage: baseProjDamage,
                     returnBaseDamage: baseProjDamage * turret.stats.returnDamageMult,
                     armorShred: shotArmorShred,
@@ -7225,19 +7284,22 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         }
 
         // Field repair strictly requires active hold-fire after genuine engagement (fired or took hull damage this tide; blocks opener AFK healing on all 6 turrets)
-        // [Commit 7I / #751 Core Slice AU R2 Parity] Mirror src/sim/engine.ts:8823-8904 (closes R83-1):
-        // unified weaponReadyToFire (fireCooldown <= 1e-9) gates BOTH field repair hold timer AND >= 1.5 HP realized weld empower;
-        // environmental breaks & counter-salvo clear armed empower.
+        // [Commit 7J / #766 Core Slice AX R2 Parity] Mirror src/sim/engine.ts:8948-8960 (closes R85-3a):
+        // enforce weaponReadyToFire (fireCooldown <= 1e-9) strictly when postHoldEmpower is enabled;
+        // base CORE20 #14 preserves exact canonical holdDelaySec = 0.50s weld timing with zero reload delay.
         const repairEngaged = hasFiredThisTide || breachedThisTide;
         const holdBrokenByEnvironment =
           overheatLockTimer > 0 || !hasTargetInRange || !repairEngaged;
-        const weaponReadyToFire = fireCooldown <= 1e-9;
+        const postHoldEmpowerEnabled =
+          mods.fieldRepairPostHoldEmpowerSec > 0 &&
+          (mods.fieldRepairPostHoldDamageMult > 1 || mods.fieldRepairPostHoldArmorShredBonus > 0);
+        const blockedByCooldown = postHoldEmpowerEnabled && !(fireCooldown <= 1e-9);
         if (
           holdBrokenByEnvironment ||
           firedThisTick ||
           firedCounterSalvoThisTick ||
           !isHoldingFire ||
-          !weaponReadyToFire
+          blockedByCooldown
         ) {
           nonFiringNonOverheatSec = 0;
           fieldRepairPostHoldReadySec = 0;
@@ -7268,10 +7330,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               }
             }
           }
-          if (
-            mods.fieldRepairPostHoldEmpowerSec > 0 &&
-            (mods.fieldRepairPostHoldDamageMult > 1 || mods.fieldRepairPostHoldArmorShredBonus > 0)
-          ) {
+          if (postHoldEmpowerEnabled) {
             fieldRepairPostHoldReadySec += DT;
             if (
               healedThisTick > 0 &&
@@ -7290,6 +7349,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         }
         if (fieldRepairPostHoldEmpowerSecLeft > 0) {
           fieldRepairPostHoldEmpowerSecLeft = Math.max(0, fieldRepairPostHoldEmpowerSecLeft - DT);
+          if (fieldRepairPostHoldEmpowerSecLeft <= 1e-9) {
+            fieldRepairPostHoldEmpowerSecLeft = 0;
+            fieldRepairPostHoldVolleysLeft = 0;
+          }
         }
         // Mirror src/sim/engine.ts:19467 recoil decay (9/s -> settles in ~111ms) & R73-D1 deliberate cease-fire timer (counter-salvo #15 does NOT reset cease-fire)
         if (overheatLockTimer > 0) {
