@@ -1293,6 +1293,7 @@ export class ProceduralSoundEngine {
   private roadL = DEFAULT_SPATIAL_ROAD_LEFT;
   private roadR = DEFAULT_SPATIAL_ROAD_RIGHT;
   private nextVoicePan = 0;
+  private ovrHits = 0;
 
   private isUnlocked = false;
   private unlTok = 0;
@@ -2160,6 +2161,11 @@ export class ProceduralSoundEngine {
     let bestMortarIntensity: number | undefined = undefined;
     let bestMortarIntensityRank = -1;
     let bestMortarX = Number.NaN;
+    let hasOverkillBlast = false;
+    let bestOverkillHitCount = 0;
+    let bestOverkillRadius = Number.NaN;
+    let bestOverkillRadiusRank = -1;
+    let bestOverkillX = Number.NaN;
     let bossInterruptVariantRank: 0 | 1 | 2 | 3 = 0;
     let hasBossInterruptBackfireShield = false;
     let maxBossInterruptBackfireShield = 0;
@@ -2515,9 +2521,40 @@ export class ProceduralSoundEngine {
               guardrailX = event.x;
             }
             break;
-          case 'overkill_blast':
-            coalesceSlot(sc, 0, event.radiusPx, event.x);
+          case 'overkill_blast': {
+            const okX = typeof event.x === 'number' ? event.x : Number.NaN;
+            const okRadius = typeof event.radiusPx === 'number' ? event.radiusPx : Number.NaN;
+            const okHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount >= 1
+                ? Math.trunc(event.hitCount)
+                : 0;
+            const okRadiusRank =
+              isFiniteNum(okRadius) && okRadius > 0
+                ? clampFiniteRange(okRadius, 40, 180, 90)
+                : -1;
+            if (!hasOverkillBlast) {
+              hasOverkillBlast = true;
+              bestOverkillHitCount = okHitCount;
+              bestOverkillRadius = okRadius;
+              bestOverkillRadiusRank = okRadiusRank;
+              bestOverkillX = okX;
+            } else if (
+              okHitCount > bestOverkillHitCount ||
+              (okHitCount === bestOverkillHitCount && okRadiusRank > bestOverkillRadiusRank)
+            ) {
+              bestOverkillHitCount = okHitCount;
+              bestOverkillRadius = okRadius;
+              bestOverkillRadiusRank = okRadiusRank;
+              if (isFiniteNum(okX) || !isFiniteNum(bestOverkillX)) {
+                bestOverkillX = okX;
+              }
+            } else if (!isFiniteNum(bestOverkillX) && isFiniteNum(okX)) {
+              bestOverkillX = okX;
+            }
             break;
+          }
           case 'ember_detonate':
             coalesceSlot(sc, 1, event.charges, event.x);
             break;
@@ -2810,9 +2847,10 @@ export class ProceduralSoundEngine {
         this.x(bx[10]!);
         this.playSlagContagion(bv[10]!, maxSlagContagionChainDepth);
       }
-      if (bh[0] !== 0) {
-        this.x(bx[0]!);
-        this.playOverkillBlast(bv[0]!);
+      if (hasOverkillBlast) {
+        this.x(bestOverkillX);
+        this.ovrHits = bestOverkillHitCount;
+        this.playOverkillBlast(bestOverkillRadius);
       }
       if (hasArcChain) {
         this.x(
@@ -2879,6 +2917,7 @@ export class ProceduralSoundEngine {
         }
       }
     } finally {
+      this.ovrHits = 0;
       this.z();
     }
   }
@@ -5279,7 +5318,9 @@ export class ProceduralSoundEngine {
     return this.renderVoice(s.t[2], s.n[1], slot);
   }
 
-  playOverkillBlast(radiusPx?: number): boolean {
+  playOverkillBlast(radiusPx?: number, hitCount?: number): boolean {
+    const queuedHits = this.ovrHits;
+    this.ovrHits = 0;
     const slot = this.b('card:overkill_blast', OVERKILL_BLAST_THROTTLE_MS, 2);
     if (!slot) {
       return false;
@@ -5299,6 +5340,34 @@ export class ProceduralSoundEngine {
     putFilteredTone(s, 1, T_SAW, 860, 230, 0.068 * durScale, 0.001, 0.092 * gainScale, F_BP, 1650, 520, 1.9, pitch);
     // Crisp pressure crack & directional shrapnel burst (white noise bandpass)
     putNoise(s, 0, N_WHITE, 0.125 * durScale, 0.001, 0.125 * gainScale, F_BP, 2800 - intensity * 500, 640 - intensity * 140, 1.5, pitch);
+
+    const resolvedHitCount = hitCount !== undefined ? hitCount : queuedHits;
+    if (
+      typeof resolvedHitCount === 'number' &&
+      isFiniteNum(resolvedHitCount) &&
+      resolvedHitCount >= 4
+    ) {
+      const clusterNorm = Math.min(1, (Math.min(7, Math.trunc(resolvedHitCount)) - 4) / 3);
+      // Staggered (+14ms) bright industrial steel-shatter harmonic shrapnel resonance
+      putFilteredTone(
+        s,
+        2,
+        T_TRI,
+        620 + clusterNorm * 140,
+        280 + clusterNorm * 60,
+        (0.115 + clusterNorm * 0.03) * durScale,
+        0.002,
+        (0.068 + clusterNorm * 0.032) * gainScale,
+        F_BP,
+        980 + clusterNorm * 240,
+        440 + clusterNorm * 110,
+        3.2,
+        pitch,
+        0.014,
+      );
+      return this.renderVoice(s.t[3], s.n[1], slot);
+    }
+
     return this.renderVoice(s.t[2], s.n[1], slot);
   }
 
@@ -6573,6 +6642,7 @@ export class ProceduralSoundEngine {
     this.unlTok += 1;
     this.resTok = 0;
     this.lastBunkerAlertTier = 0;
+    this.ovrHits = 0;
     this.clrPrev();
 
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
