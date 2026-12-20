@@ -693,6 +693,20 @@ const OVERHEAT_STEAM_LIFE_MS = 760;
 const OVERHEAT_MISFIRE_CADENCE_MS = 340;
 const OVERHEAT_MISFIRE_TWITCH_MS = 110;
 const OVERHEAT_UNLOCK_RETICLE_MS = 180;
+// Overheat cooldown ring geometry: outer backing 16.2 + 2.1 = 18.3px clears even smallest r=11..12 enemy overhead HP bar bottom rim (>= 18.5..19.5px)
+const OVERHEAT_RETICLE_RING_RADIUS = 16.2;
+const OVERHEAT_RETICLE_RING_BACK_WIDTH = 4.2;
+const OVERHEAT_RETICLE_RING_FG_WIDTH = 3.2;
+// Smoked-glass backing pill behind overheat reticle countdown text ('待冷 XX%' / '锁死 Xs'):
+// lifts contrast to >= 10.7:1 AA/AAA even atop Boss carapace + M5-15 bright gold mortar ring (#fde047)
+export const OVERHEAT_LABEL_PILL_BG_HEX = 0x090b10;
+export const OVERHEAT_LABEL_PILL_BG_ALPHA = 0.9;
+export const OVERHEAT_LABEL_PILL_TRIM_HEX = 0xe0665c;
+export const OVERHEAT_LABEL_PILL_TRIM_ALPHA = 0.78;
+export const OVERHEAT_LABEL_PILL_HEIGHT = 18;
+const OVERHEAT_LABEL_PILL_PAD_X = 5;
+const OVERHEAT_LABEL_PILL_MIN_HALF_W = 34;
+const OVERHEAT_LABEL_PILL_GUARDRAIL_PAD_X = 1;
 // WCAG 2.1 SC 2.3.1: clamp overheat unlock reticle confirmation ring to <= 2.94 Hz (< 3 Hz)
 const OVERHEAT_UNLOCK_BRIGHT_COOLDOWN_MS = 340;
 const SHOT_INPUT_BUFFER_MS = 120;
@@ -6446,6 +6460,75 @@ export function computeOverheatReticleLabelX(
   return clamp(safeReticleX, minX, maxX);
 }
 
+export interface MutableOverheatReticleLabelPillRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * Pure, zero-allocation screen-space backing pill layout for `overheatReticleLabel`.
+ * Clamps world-space width strictly inside `[roadLeft + 1, roadRight - 1]` and applies
+ * camera shake `(scrollX, scrollY)` so the `hudGfx` (depth 40) dark smoked-glass pill
+ * tracks the world-space label (depth 47) 1:1 with zero guardrail spillover.
+ */
+const OVERHEAT_LABEL_PILL_MAX_ABS_COORD = 65536;
+
+export function computeOverheatReticleLabelPillRect(
+  labelX: number,
+  labelY: number,
+  labelWidth: number,
+  roadLeft: number,
+  roadRight: number,
+  scrollX: number,
+  scrollY: number,
+  out: MutableOverheatReticleLabelPillRect,
+): boolean {
+  if (!Number.isFinite(labelX) || !Number.isFinite(labelY)) {
+    return false;
+  }
+  const safeRoadLeft = Number.isFinite(roadLeft) ? roadLeft : ROAD_LEFT;
+  const safeRoadRight = Number.isFinite(roadRight) ? roadRight : ROAD_RIGHT;
+  const loRoad = Math.min(safeRoadLeft, safeRoadRight) + OVERHEAT_LABEL_PILL_GUARDRAIL_PAD_X;
+  const hiRoad = Math.max(safeRoadLeft, safeRoadRight) - OVERHEAT_LABEL_PILL_GUARDRAIL_PAD_X;
+  const roadSpan = hiRoad - loRoad;
+  if (!Number.isFinite(roadSpan) || !(roadSpan > 2)) {
+    return false;
+  }
+  const safeWidth = Number.isFinite(labelWidth) && labelWidth > 0 ? Math.ceil(labelWidth) : 72;
+  const halfW = Math.max(OVERHEAT_LABEL_PILL_MIN_HALF_W, Math.ceil(safeWidth * 0.5) + OVERHEAT_LABEL_PILL_PAD_X);
+  if (!Number.isFinite(halfW)) {
+    return false;
+  }
+  const worldLeft = clamp(labelX - halfW, loRoad, hiRoad);
+  const worldRight = clamp(labelX + halfW, loRoad, hiRoad);
+  const pillW = worldRight - worldLeft;
+  if (!Number.isFinite(pillW) || !(pillW > 2)) {
+    return false;
+  }
+  const safeScrollX = Number.isFinite(scrollX) ? scrollX : 0;
+  const safeScrollY = Number.isFinite(scrollY) ? scrollY : 0;
+  const px = worldLeft - safeScrollX;
+  const py = labelY - OVERHEAT_LABEL_PILL_HEIGHT * 0.5 - safeScrollY;
+  if (
+    !Number.isFinite(px) ||
+    !Number.isFinite(py) ||
+    Math.abs(px) > OVERHEAT_LABEL_PILL_MAX_ABS_COORD ||
+    Math.abs(py) > OVERHEAT_LABEL_PILL_MAX_ABS_COORD ||
+    pillW > OVERHEAT_LABEL_PILL_MAX_ABS_COORD ||
+    Math.abs(px + pillW) > OVERHEAT_LABEL_PILL_MAX_ABS_COORD ||
+    Math.abs(py + OVERHEAT_LABEL_PILL_HEIGHT) > OVERHEAT_LABEL_PILL_MAX_ABS_COORD
+  ) {
+    return false;
+  }
+  out.x = px;
+  out.y = py;
+  out.w = pillW;
+  out.h = OVERHEAT_LABEL_PILL_HEIGHT;
+  return true;
+}
+
 /**
  * Pure, zero-allocation vertical layout solver for the overheat reticle countdown label.
  * Preserves top/bottom HUD, Boss Warning, onboarding hint, deferred Step 1 road hint, and
@@ -9521,6 +9604,12 @@ export class AshtideScene extends Phaser.Scene {
   private reticleHitConfirmTotalMs = RETICLE_HIT_CONFIRM_NORMAL_MS;
   private reticleHitConfirmKind: 0 | 1 | 2 | 3 | 4 | 5 = 0;
   private prefersReducedMotion = false;
+  private readonly overheatLabelPillScratch: MutableOverheatReticleLabelPillRect = {
+    x: 0,
+    y: 0,
+    w: 0,
+    h: 0,
+  };
   private readonly overheatLabelLayoutScratch = {
     reticleX: TURRET_X,
     reticleY: 300,
@@ -35269,6 +35358,14 @@ export class AshtideScene extends Phaser.Scene {
       color: '#fecaca',
       stroke: '#090b10',
       strokeThickness: 4,
+      shadow: {
+        offsetX: 0,
+        offsetY: 1,
+        color: '#05070b',
+        blur: 0,
+        stroke: true,
+        fill: true,
+      },
     })
       .setOrigin(0.5, 0.5)
       .setDepth(47)
@@ -41368,7 +41465,16 @@ export class AshtideScene extends Phaser.Scene {
           );
         }
         if (overheatReticleActive) {
-          drawPrecomputedRingFast(fx, reticleX, clampedReticleY, 18, 24, 5, 0x090b10, 0.88);
+          drawPrecomputedRingFast(
+            fx,
+            reticleX,
+            clampedReticleY,
+            OVERHEAT_RETICLE_RING_RADIUS,
+            24,
+            OVERHEAT_RETICLE_RING_BACK_WIDTH,
+            0x090b10,
+            0.88,
+          );
         } else if (overheatUnlockDraw) {
           drawPrecomputedRingFast(
             fx,
@@ -41398,9 +41504,9 @@ export class AshtideScene extends Phaser.Scene {
                 fx,
                 reticleX,
                 clampedReticleY,
-                18,
+                OVERHEAT_RETICLE_RING_RADIUS,
                 24,
-                4,
+                OVERHEAT_RETICLE_RING_FG_WIDTH,
                 overheatArcColor,
                 0.98,
               );
@@ -41409,11 +41515,11 @@ export class AshtideScene extends Phaser.Scene {
                 fx,
                 reticleX,
                 clampedReticleY,
-                18,
+                OVERHEAT_RETICLE_RING_RADIUS,
                 -Math.PI / 2,
                 -Math.PI / 2 + Math.PI * 2 * overheatCoolProgress,
                 16,
-                4,
+                OVERHEAT_RETICLE_RING_FG_WIDTH,
                 overheatArcColor,
                 0.98,
               );
@@ -41459,8 +41565,8 @@ export class AshtideScene extends Phaser.Scene {
         fx.lineTo(reticleX, clampedReticleY + 15.5 + recoilKickPx);
         fx.strokePath();
         if (overheatReticleActive) {
-          fx.lineStyle(5, 0x090b10, 0.88);
-          strokePolyRing(fx, reticleX, clampedReticleY, 18, 24);
+          fx.lineStyle(OVERHEAT_RETICLE_RING_BACK_WIDTH, 0x090b10, 0.88);
+          strokePolyRing(fx, reticleX, clampedReticleY, OVERHEAT_RETICLE_RING_RADIUS, 24);
           fx.lineStyle(4, 0x090b10, 0.92);
           fx.beginPath();
           fx.moveTo(reticleX - 5.5, clampedReticleY - 5.5);
@@ -41517,15 +41623,15 @@ export class AshtideScene extends Phaser.Scene {
         fx.strokePath();
         if (overheatReticleActive) {
           if (overheatCoolProgress > 0.004) {
-            fx.lineStyle(4, overheatArcColor, 0.98);
+            fx.lineStyle(OVERHEAT_RETICLE_RING_FG_WIDTH, overheatArcColor, 0.98);
             if (overheatCoolProgress >= 0.995) {
-              strokePolyRing(fx, reticleX, clampedReticleY, 18, 24);
+              strokePolyRing(fx, reticleX, clampedReticleY, OVERHEAT_RETICLE_RING_RADIUS, 24);
             } else {
               strokePolyArc(
                 fx,
                 reticleX,
                 clampedReticleY,
-                18,
+                OVERHEAT_RETICLE_RING_RADIUS,
                 -Math.PI / 2,
                 -Math.PI / 2 + Math.PI * 2 * overheatCoolProgress,
                 16,
@@ -53597,7 +53703,16 @@ export class AshtideScene extends Phaser.Scene {
               undefined,
               true,
             );
-            drawPrecomputedRingFast(g, hudRx, hudRy, 18, 24, 5, 0x090b10, 0.88);
+            drawPrecomputedRingFast(
+              g,
+              hudRx,
+              hudRy,
+              18,
+              24,
+              5,
+              0x090b10,
+              0.88,
+            );
           }
 
           // Pass-2: bright foregrounds
@@ -53609,7 +53724,16 @@ export class AshtideScene extends Phaser.Scene {
           if (turret.overheated) {
             if (coolProgress > 0.004) {
               if (coolProgress >= 0.995) {
-                drawPrecomputedRingFast(g, hudRx, hudRy, 18, 24, 4, arcColor, 0.98);
+                drawPrecomputedRingFast(
+                  g,
+                  hudRx,
+                  hudRy,
+                  18,
+                  24,
+                  4,
+                  arcColor,
+                  0.98,
+                );
               } else {
                 drawPolyArcFast(
                   g,
@@ -53709,6 +53833,52 @@ export class AshtideScene extends Phaser.Scene {
     this.drawAshlingDebutBanner(g);
     this.drawBannerPlate(g);
     this.renderOnboardingHud(g, hudFastPath);
+    this.drawOverheatReticleLabelPill(g);
+  }
+
+  private drawOverheatReticleLabelPill(g: Phaser.GameObjects.Graphics): void {
+    const label = this.overheatReticleLabel;
+    if (
+      !label ||
+      !label.visible ||
+      !this.sim.turret.overheated ||
+      this.armoryOpen ||
+      this.sim.phase === 'upgrade' ||
+      this.sim.phase === 'victory' ||
+      this.sim.phase === 'defeat' ||
+      typeof g.fillStyle !== 'function' ||
+      typeof g.fillRect !== 'function'
+    ) {
+      return;
+    }
+    const cam = this.cameras?.main;
+    const pill = this.overheatLabelPillScratch;
+    if (
+      !computeOverheatReticleLabelPillRect(
+        label.x,
+        label.y,
+        label.width,
+        this.sim.world.roadLeft,
+        this.sim.world.roadRight,
+        cam?.scrollX ?? 0,
+        cam?.scrollY ?? 0,
+        pill,
+      )
+    ) {
+      return;
+    }
+    g.fillStyle(OVERHEAT_LABEL_PILL_BG_HEX, OVERHEAT_LABEL_PILL_BG_ALPHA);
+    g.fillRect(pill.x, pill.y, pill.w, pill.h);
+    drawRectTrimFast(
+      g,
+      pill.x,
+      pill.y,
+      pill.w,
+      pill.h,
+      1,
+      OVERHEAT_LABEL_PILL_TRIM_HEX,
+      OVERHEAT_LABEL_PILL_TRIM_ALPHA,
+    );
   }
 
   private hideOnboardingCueLabels(): void {
