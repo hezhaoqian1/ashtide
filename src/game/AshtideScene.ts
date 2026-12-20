@@ -404,6 +404,7 @@ import {
   drawBurnZone,
   drawDeliveryProjectile,
   drawTurretBarrelProfile,
+  drawTurretFieldRepairEmpowerCue,
   drawTurretMuzzleFlash,
   fillClippedTriangle,
   getTurretFeelProfile,
@@ -2449,6 +2450,15 @@ function clamp(value: number, min: number, max: number): number {
   return value;
 }
 
+function resolveFadeLabelAlpha(alpha: number): number {
+  const a = clamp(alpha, 0, 1) || 0;
+  return clamp(Math.sqrt(a) * 1.12, a, 1);
+}
+
+const LOCK_SECONDS_LUT: readonly string[] = Array.from({ length: 300 }, (_, i) =>
+  ((i + 1) / 10).toFixed(1),
+);
+
 export function quantizeHudPercent(rawPct: number, minNonZero = 0): number {
   const clamped = clamp(Number.isFinite(rawPct) ? rawPct : 0, 0, 100);
   if (clamped <= 0) {
@@ -2465,8 +2475,16 @@ export function quantizeHudPercent(rawPct: number, minNonZero = 0): number {
 }
 
 export function formatLockSeconds(ticks: number): string {
-  const safeTicks = Number.isFinite(ticks) ? Math.max(0, ticks) : 0;
-  return Math.max(0.1, safeTicks / TICK_RATE).toFixed(1);
+  const v = Math.max(0.1, (Number.isFinite(ticks) && ticks > 0 ? ticks : 0) / TICK_RATE);
+  if (v < 30.1) {
+    const a = v * 16;
+    const b = v * 4;
+    const s = a + b;
+    let i = Math.floor((s + 1) * 0.5);
+    if (s === i * 2 - 1 && b - (s - a) < 0) i -= 1;
+    if (i <= 300) return LOCK_SECONDS_LUT[i - 1]!;
+  }
+  return v.toFixed(1);
 }
 
 export function computeAsherBarLayout(
@@ -9893,6 +9911,11 @@ export class AshtideScene extends Phaser.Scene {
     gfc: SettlementFatalCause | null;
     gfk: string;
     gids: MetaBonusId[];
+    sn: MetaCatalogSnapshot | null;
+    tid: string;
+    sk: number;
+    tx: string[];
+    fs: number;
   } = {
     h: null,
     hr: -1,
@@ -9912,6 +9935,11 @@ export class AshtideScene extends Phaser.Scene {
     gfc: null,
     gfk: '',
     gids: [],
+    sn: null,
+    tid: '',
+    sk: 0,
+    tx: Array<string>(27).fill(''),
+    fs: 1,
   };
   private readonly armoryAffordableBonusIdsScratch: MetaBonusId[] = [];
   private readonly armoryUnlockableCardsScratch: MetaCardCatalogEntry[] = [];
@@ -12881,7 +12909,20 @@ export class AshtideScene extends Phaser.Scene {
           this.hasPreStepLaw3Hot = true;
           this.preStepLaw3HotBeforeTick = law3HotBeforeTick;
           const phaseBeforeTick = this.sim.phase;
-          const killRefundBudgetBefore = this.sim.cardMods.killHeatRefundBudget;
+          const tideBeforeTick = this.sim.tide;
+          const stepCm = this.sim.cardMods;
+          const killRefundBudgetBefore = stepCm.killHeatRefundBudget;
+          const mBeforeRaw = stepCm.mutualFragilityHeatRefundBudgetUsed;
+          const mutualUsedBefore =
+            mBeforeRaw === undefined
+              ? 0
+              : Number.isFinite(mBeforeRaw)
+                ? clamp(mBeforeRaw, 0, 1)
+                : 2;
+          const hadPreStepBurnOrScorch =
+            this.sim.burnZones.length > 0 ||
+            this.sim.expansionMods?.hasSlagContagion === true ||
+            this.sim.expansionMods?.hasKilnDraftBellows === true;
           const simHoldFire = simInput.holdFire;
           const liveProjs = this.sim.projectiles;
           let hadRedlineLive = this.redlineProjectileIds.size > 0;
@@ -13077,12 +13118,38 @@ export class AshtideScene extends Phaser.Scene {
             this.zeroBossVerifiedTick = -1;
             this.zeroBossVerifiedAsherLen = -1;
           }
-          const killVentMaxPerSec = this.sim.cardMods.killHeatRefundMaxPerSec;
+          const killVentMaxPerSec = stepCm.killHeatRefundMaxPerSec;
+          const mRefund = stepCm.mutualFragilityKillHeatRefund ?? 0;
+          const mAfter = stepCm.mutualFragilityHeatRefundBudgetUsed ?? 0;
+          const mutualBudgetGrew =
+            mRefund > 0 &&
+            Number.isFinite(mRefund) &&
+            Number.isFinite(mAfter) &&
+            clamp(mAfter, 0, 1) > Math.max(0, mutualUsedBefore - 1 / TICK_RATE) + 1e-6;
+          const mutualRefundedClearedOrPreDecay =
+            !mutualBudgetGrew &&
+            hadKillEvent &&
+            phaseBeforeTick === 'combat' &&
+            mRefund > 0 &&
+            Number.isFinite(mRefund) &&
+            mAfter === 0 &&
+            this.canMutualFragilityKillRefundApply(
+              heatBeforeTick,
+              this.sim.turret.heat,
+              overheatedBeforeTick,
+              mutualUsedBefore,
+              mRefund,
+              this.sim.phase !== 'combat' || this.sim.tide !== tideBeforeTick,
+              hadPreStepBurnOrScorch,
+              this.sim.turret.shotsFired > shotsBeforeTick,
+            );
           const killVentRefunded =
             hadKillEvent &&
-            (killVentMaxPerSec > 0
-              ? killRefundBudgetBefore > this.sim.cardMods.killHeatRefundBudget + 1e-6
-              : this.sim.killHeatRefund > 0 && heatBeforeTick > 0);
+            ((killVentMaxPerSec > 0
+              ? killRefundBudgetBefore > stepCm.killHeatRefundBudget + 1e-6
+              : this.sim.killHeatRefund > 0 && heatBeforeTick > 0) ||
+              mutualBudgetGrew ||
+              mutualRefundedClearedOrPreDecay);
           this.recordSimHeatStep(
             heatBeforeTick,
             overheatedBeforeTick,
@@ -26342,6 +26409,14 @@ export class AshtideScene extends Phaser.Scene {
                 p.piercedCount >= 1
                   ? Math.min(3, Math.trunc(p.piercedCount))
                   : 0;
+              const rapidPierceTier =
+                !isLance &&
+                !isSlug &&
+                typeof p.piercedCount === 'number' &&
+                Number.isFinite(p.piercedCount) &&
+                p.piercedCount >= 1
+                  ? Math.min(3, Math.trunc(p.piercedCount))
+                  : 0;
               const muzzleWallR = isLance ? 57.5 : isSlug ? 50.0 : 40.0;
               const safeR = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 5;
               const minRear = isSlug
@@ -26353,17 +26428,18 @@ export class AshtideScene extends Phaser.Scene {
                   1.6
                 : isLance
                   ? 7.8 + lancePierced * 0.6
-                  : 5.6;
+                  : 5.6 + rapidPierceTier * 0.2;
               // Supremum of handoffFwd & unclamped tail reach over all r & aimDot in [0.50, 1] (0 trig on downrange shots);
               // [M5-23 / R43 #1] scales with +slugPierceTier * 6 (86/92/98/104) while keeping tier 0 bit-identical to 86;
-              // [M5-30 / R52 #1] scales escalating_lance crit (+8px spearLen, +0.8px sheathW) from 68/5.0 to 76/5.4.
+              // [M5-30 / R52 #1] scales escalating_lance crit (+8px spearLen, +0.8px sheathW) from 68/5.0 to 76/5.4;
+              // [M5-36 / R58 #1] scales rapid_stream pierce (+4px fullTailLen, +0.2px halfW per tier) from 44/5.6 to 56/6.2.
               const tailReach = isSlug
                 ? Math.max(86 + slugPierceTier * 6, minRear * 4.2)
                 : isLance
                   ? isLanceHeroCrit
                     ? 76
                     : 68
-                  : 44;
+                  : 44 + rapidPierceTier * 4;
               const maxFwd =
                 muzzleWallR * 1.65 +
                 lat * 1.3 +
@@ -40460,6 +40536,7 @@ export class AshtideScene extends Phaser.Scene {
         ? lerpColor(0xd9cbb5, 0xffffff, worldFlashIntensity)
         : 0xd9cbb5;
       const coreAlpha = flashVisible ? 0.82 + 0.16 * worldFlashIntensity : 0.82;
+      const rapidPierceEffFlash = flashVisible ? Math.round(worldFlashIntensity * 12) / 12 : 0;
       let rapidCount = 0;
       let nonRapidCount = 0;
       let scatterProjCount = 0;
@@ -40530,21 +40607,31 @@ export class AshtideScene extends Phaser.Scene {
             Number.isFinite(p.bouncedCount) &&
             Math.trunc(p.bouncedCount) >= 1) ||
           p.hasWallBounced === true;
+        // [M5-36] Fail-closed multi-pierce tier (0 for deployables or < 1 / non-finite / non-number)
+        const rawRapidPierce = p.piercedCount;
+        const rapidPierceTier =
+          !isDeployableShot &&
+          typeof rawRapidPierce === 'number' &&
+          Number.isFinite(rawRapidPierce) &&
+          rawRapidPierce >= 1
+            ? Math.min(3, Math.trunc(rawRapidPierce))
+            : 0;
+        const rapidPierceT = rapidPierceTier / 3;
         const fullTailLen = isDeployableShot
           ? 20
-          : isRedlineShot
-            ? p.isCrit
-              ? 42
-              : isBounced
-                ? 36
-                : 34
-            : p.isCrit
-              ? 30
-              : isBounced
-                ? 28
-                : 22;
-        // [M5-9A + R33 #1/#2/#3] Project & clamp emerging main-turret rapid_stream bolts cleanly outside the
-        // r=40.0 rotary muzzle plane (clearing 39.25px backing & angled ±8deg+ Redline+Crit corners from renderAlpha=0).
+          : (isRedlineShot
+              ? p.isCrit
+                ? 42
+                : isBounced
+                  ? 36
+                  : 34
+              : p.isCrit
+                ? 30
+                : isBounced
+                  ? 28
+                  : 22) + rapidPierceTier * 4;
+        // [M5-9A + R33 #1/#2/#3 + M5-36] Project & clamp emerging main-turret rapid_stream bolts cleanly outside the
+        // r=40.0 rotary muzzle plane (clearing 39.25px backing & angled ±8deg+ Redline+Crit+Pierce corners from renderAlpha=0).
         let renderPx = px;
         let renderPy = py;
         let tailLen = fullTailLen;
@@ -40560,7 +40647,7 @@ export class AshtideScene extends Phaser.Scene {
             const fwd = rx * nx + ry * ny;
             const lat = Math.abs(rx * -ny + ry * nx);
             if (fwd > 0 && lat < 42) {
-              const maxFwd = 118 + lat * 1.3;
+              const maxFwd = 118 + rapidPierceTier * 4 + lat * 1.3;
               if (fwd < maxFwd) {
                 const muzzleWallR = 40.0;
                 const clearStartRay = 44.0;
@@ -40572,7 +40659,7 @@ export class AshtideScene extends Phaser.Scene {
                   const aimSin = Math.abs(-ny * ax + nx * ay);
                   if (aimDot > 0.5 && aimSin > 1e-4) {
                     const baseTurretFwd = rx * ax + ry * ay;
-                    const latMargin = 5.6 * aimSin;
+                    const latMargin = (5.6 + rapidPierceTier * 0.2) * aimSin;
                     const rayLag = fwd - baseTurretFwd / aimDot;
                     const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + 4;
                     if (clearStartPlane > clearStartRay) {
@@ -40605,19 +40692,19 @@ export class AshtideScene extends Phaser.Scene {
         const headY = renderPy + ny * tipR * 1.1;
         const outerWidth = isDeployableShot
           ? 4.4
-          : isRedlineShot
-            ? p.isCrit
-              ? 8.6
-              : isBounced
-                ? 7.6
-                : 6.6
-            : isBounced
+          : (isRedlineShot
               ? p.isCrit
-                ? 7
-                : 5.5
-              : p.isCrit
-                ? 6
-                : 4;
+                ? 8.6
+                : isBounced
+                  ? 7.6
+                  : 6.6
+              : isBounced
+                ? p.isCrit
+                  ? 7
+                  : 5.5
+                : p.isCrit
+                  ? 6
+                  : 4) + rapidPierceTier * 0.4;
         const backingAlpha = isRedlineShot ? 0.9 : 0.85;
         fillThickLineBatched(
           fx,
@@ -40642,31 +40729,60 @@ export class AshtideScene extends Phaser.Scene {
         this.rapidProjCoreTailX[idx] = renderPx - nx * coreTailLen;
         this.rapidProjCoreTailY[idx] = renderPy - ny * coreTailLen;
         this.rapidProjOuterW[idx] = outerWidth;
-        this.rapidProjOuterColor[idx] = isDeployableShot
-          ? deployOuterColor
-          : isBounced
+        let rapidOuterColor: number;
+        let rapidOuterAlpha: number;
+        if (isDeployableShot) {
+          rapidOuterColor = deployOuterColor;
+          rapidOuterAlpha = deployOuterAlpha;
+        } else if (rapidPierceTier > 0) {
+          const outerSteady = isBounced
+            ? isRedlineShot
+              ? lerpColor(0x6ad6fa, 0x8ae6fc, rapidPierceT)
+              : lerpColor(0x56c8f2, 0x76dcf8, rapidPierceT)
+            : isRedlineShot
+              ? lerpColor(0xf2a33c, 0xfeca64, rapidPierceT)
+              : lerpColor(0xf2a844, 0xfeca66, rapidPierceT);
+          rapidOuterColor = flashVisible
+            ? lerpColor(
+                outerSteady,
+                isBounced
+                  ? isRedlineShot
+                    ? lerpColor(0x98ecfe, 0xb8f4fe, rapidPierceT)
+                    : lerpColor(0x7ce0fc, 0xa2ecfe, rapidPierceT)
+                  : isRedlineShot
+                    ? lerpColor(0xfde047, 0xfef294, rapidPierceT)
+                    : lerpColor(0xfccf4d, 0xfee68a, rapidPierceT),
+                rapidPierceEffFlash,
+              )
+            : outerSteady;
+          const a0 = 0.84 + rapidPierceT * 0.06;
+          const a1 = 0.94 + rapidPierceT * 0.04;
+          rapidOuterAlpha = a0 + (a1 - a0) * rapidPierceEffFlash;
+        } else {
+          rapidOuterColor = isBounced
             ? bouncedOuterColor
             : isRedlineShot
               ? redlineOuterColor
               : 0xfbbf24;
-        this.rapidProjOuterAlpha[idx] = isDeployableShot
-          ? deployOuterAlpha
-          : isBounced
+          rapidOuterAlpha = isBounced
             ? bouncedOuterAlpha
             : isRedlineShot
               ? 0.86
               : normalOuterAlpha;
+        }
+        this.rapidProjOuterColor[idx] = rapidOuterColor;
+        this.rapidProjOuterAlpha[idx] = rapidOuterAlpha;
         this.rapidProjCoreW[idx] = isDeployableShot
           ? 2.4
-          : isRedlineShot
-            ? p.isCrit
-              ? 4.6
-              : 3.8
-            : p.isCrit
-              ? 3.4
-              : isBounced
-                ? 2.8
-                : 2.4;
+          : (isRedlineShot
+              ? p.isCrit
+                ? 4.6
+                : 3.8
+              : p.isCrit
+                ? 3.4
+                : isBounced
+                  ? 2.8
+                  : 2.4) + rapidPierceTier * 0.25;
         this.rapidProjCoreColor[idx] = isDeployableShot
           ? deployCoreColor
           : isBounced
@@ -53836,6 +53952,19 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
 
+    // #14 hold_fire_field_repair diegetic post-hold empower cue (0-draw early exit when unset/inactive)
+    if (this.sim.phase === 'combat' && !this.armoryOpen && !turret.overheated) {
+      drawTurretFieldRepairEmpowerCue(
+        g,
+        turret.x,
+        turret.y,
+        this.sim.cardMods,
+        safeTurretTimeMs,
+        reducedMotion,
+        WORLD_PROJECTILE_CLIP_BOUNDS,
+      );
+    }
+
     // [M5-3] Overheat recovery pneumatic unlock FX foreground (Plan-A dark backing hoisted to unified Pass-1 / worldGfx end;
     // zero-GC, zero strokePath, strictly clipped to WORLD_PROJECTILE_CLIP_BOUNDS, WebGL + Canvas2D parity)
     if (overheatRecoveryVisible && !deferOverheatRecoveryFx) {
@@ -55331,7 +55460,7 @@ export class AshtideScene extends Phaser.Scene {
       if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
         onboardingBottom = banner.y + banner.h;
       }
-      const bannerOpacity = view.bannerVisible ? 1 : confirmAlpha;
+      const bannerLabelAlpha = resolveFadeLabelAlpha(view.bannerVisible ? 1 : confirmAlpha);
       const targetDepth = this.sim.phase === 'upgrade' ? 66 : 49;
       const bannerCenterY = banner.y + banner.h * 0.5;
       const badgeCenterX = badge.x + badge.w * 0.5;
@@ -55347,7 +55476,7 @@ export class AshtideScene extends Phaser.Scene {
         this.onboardingStepTagLabel.setPosition(badgeCenterX, bannerCenterY);
       }
       this.setTextIfChanged(this.onboardingStepTagLabel, showingConfirm ? '完成' : view.stepTag);
-      this.onboardingStepTagLabel.setAlpha(bannerOpacity);
+      this.onboardingStepTagLabel.setAlpha(bannerLabelAlpha);
       this.onboardingStepTagLabel.setVisible(true);
 
       if (showingConfirm) {
@@ -55362,7 +55491,7 @@ export class AshtideScene extends Phaser.Scene {
           this.onboardingConfirmLabel.setPosition(textX, bannerCenterY);
         }
         this.setTextIfChanged(this.onboardingConfirmLabel, view.confirmText);
-        this.onboardingConfirmLabel.setAlpha(bannerOpacity);
+        this.onboardingConfirmLabel.setAlpha(bannerLabelAlpha);
         this.onboardingConfirmLabel.setVisible(true);
       } else {
         this.onboardingConfirmLabel.setVisible(false);
@@ -55376,7 +55505,7 @@ export class AshtideScene extends Phaser.Scene {
           this.onboardingPromptLabel.setPosition(textX, bannerCenterY);
         }
         this.setTextIfChanged(this.onboardingPromptLabel, view.promptText);
-        this.onboardingPromptLabel.setAlpha(bannerOpacity);
+        this.onboardingPromptLabel.setAlpha(bannerLabelAlpha);
         this.onboardingPromptLabel.setVisible(true);
       }
     } else {
@@ -57031,15 +57160,17 @@ export class AshtideScene extends Phaser.Scene {
 
     // 1. Kill-vent refund cue: fires ONLY when kill-heat-refund actually deducted from leaky bucket / exceeded normal passive cool
     const rawCoolRate = Number.isFinite(turret.spec.coolRate) ? Math.max(0, turret.spec.coolRate) : 0;
-    const rawCoolBonus = Number.isFinite(this.sim.cardMods.tuningCoolRateBonus)
-      ? Math.max(0, this.sim.cardMods.tuningCoolRateBonus)
+    const heatCm = this.sim.cardMods;
+    const rawCoolBonus = Number.isFinite(heatCm.tuningCoolRateBonus)
+      ? Math.max(0, heatCm.tuningCoolRateBonus)
       : 0;
     const passiveCoolPerTick = (rawCoolRate * (1 + rawCoolBonus)) / TICK_RATE;
+    const mFallback = heatCm.mutualFragilityKillHeatRefund ?? 0;
     const actualKillVent =
       killVentRefunded !== undefined
         ? killVentRefunded
         : hadKillEvent &&
-          this.sim.killHeatRefund > 0 &&
+          (this.sim.killHeatRefund > 0 || (mFallback > 0 && Number.isFinite(mFallback))) &&
           heatBefore > 0 &&
           heatBefore - heatAfter > passiveCoolPerTick + 0.05;
 
@@ -57059,6 +57190,56 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     this.wasActivelyCooling = !isHoldingFire && phaseNow === 'combat' && deltaPerSec < -4;
+  }
+
+  private canMutualFragilityKillRefundApply(
+    heatBefore: number,
+    heatAfter: number,
+    overheatedBefore: boolean,
+    mutualUsedBefore: number,
+    rawRefund: number,
+    leftCombatOrTide: boolean,
+    hadPreStepBurnOrScorch: boolean,
+    firedThisTick: boolean,
+  ): boolean {
+    if (
+      this.sim.killHeatRefund > 0 ||
+      overheatedBefore ||
+      this.sim.turret.overheated ||
+      !Number.isFinite(heatBefore) ||
+      heatBefore <= 0 ||
+      mutualUsedBefore >= 1 - 1e-6
+    ) {
+      return false;
+    }
+    const turret = this.sim.turret;
+    const maxHeat = Number.isFinite(turret.spec.maxHeat) && turret.spec.maxHeat > 0 ? turret.spec.maxHeat : 0;
+    const safeAfter = Number.isFinite(heatAfter) ? Math.max(0, heatAfter) : heatBefore;
+    const checkMaxHeat = Math.max(heatBefore, safeAfter);
+    const em = this.sim.expansionMods;
+    if (em?.hasRedlineGovernor === true && maxHeat > 0) {
+      const rMin = Number.isFinite(turret.redlineMinRatio) ? clamp(turret.redlineMinRatio, 0, 1) : 0.7;
+      if (clamp(checkMaxHeat / maxHeat, 0, 1) >= rMin - 1e-9) {
+        return false;
+      }
+    }
+    const plannedRefund = Math.min(heatBefore, Math.min(1, rawRefund), Math.max(0, 1 - mutualUsedBefore));
+    if (!(plannedRefund > 0)) {
+      return false;
+    }
+    if (em?.hasCryoInversion === true && maxHeat > 0) {
+      const cMin = Number.isFinite(turret.redlineMinRatio) ? clamp(turret.redlineMinRatio, 0, 1) : 0.1;
+      const cMax = Number.isFinite(turret.redlineMaxRatio) ? clamp(turret.redlineMaxRatio, cMin, 1) : 0.35;
+      const cryoBase = firedThisTick ? checkMaxHeat : heatBefore;
+      const cryoFloor = maxHeat * cMax;
+      if (clamp(cryoBase / maxHeat, 0, 1) <= cMax + 1e-9 || cryoBase - plannedRefund <= cryoFloor + 1e-9) {
+        return false;
+      }
+    }
+    if (leftCombatOrTide) {
+      return true;
+    }
+    return hadPreStepBurnOrScorch && mutualUsedBefore + plannedRefund <= 1 / TICK_RATE + 1e-6;
   }
 
   private isLaw3RedlineBrinkmanshipHot(heatRatio: number, thresholdRatio: number): boolean {
@@ -60331,12 +60512,13 @@ export class AshtideScene extends Phaser.Scene {
         g.strokeRect(boxX + 1, boxY + 1, boxW - 2, boxH - 2);
       }
 
+      const warnLabelAlpha = resolveFadeLabelAlpha(ba);
       this.setTextIfChanged(this.bossWarningTitleLabel, warning.bannerTitle);
       this.setTextIfChanged(this.bossWarningSubLabel, warning.bannerSubtitle);
       this.bossWarningTitleLabel.setPosition(WORLD_WIDTH / 2, boxY + 26);
       this.bossWarningSubLabel.setPosition(WORLD_WIDTH / 2, boxY + 52);
-      this.bossWarningTitleLabel.setAlpha(ba);
-      this.bossWarningSubLabel.setAlpha(ba);
+      this.bossWarningTitleLabel.setAlpha(warnLabelAlpha);
+      this.bossWarningSubLabel.setAlpha(warnLabelAlpha);
       this.bossWarningTitleLabel.setVisible(true);
       this.bossWarningSubLabel.setVisible(true);
       // Suppress routine tide/card toast while the dramatic Boss Warning Banner owns the top corridor
@@ -60899,7 +61081,7 @@ export class AshtideScene extends Phaser.Scene {
                     : '#f4efe6';
         this.setColorIfChanged(this.bossBarHpLabel, hpLabelColor);
       }
-      const bossBarLabelAlpha = clamp(sqrtA * 1.12, a, 1);
+      const bossBarLabelAlpha = resolveFadeLabelAlpha(a);
       this.bossBarNameLabel.setAlpha(bossBarLabelAlpha).setVisible(true);
       this.bossBarFormLabel.setAlpha(bossBarLabelAlpha).setVisible(true);
       this.bossBarHpLabel.setAlpha(bossBarLabelAlpha).setVisible(true);
@@ -61816,10 +61998,9 @@ export class AshtideScene extends Phaser.Scene {
     this.lastArmoryOverlayFatalCauseKey = -1;
     this.lastArmoryOverlayHadBoss = null;
     const ac = this.ac;
-    ac.h = null;
-    ac.g = null;
-    ac.gfc = null;
+    ac.h = ac.g = ac.gfc = ac.sn = null;
     ac.gids.length = 0;
+    ac.tx.fill('');
   }
 
   private syncMetaSaveResultCache(): void {
@@ -62234,6 +62415,7 @@ export class AshtideScene extends Phaser.Scene {
             this.syncClimaxFlashA11yScratch(flashVisible, uiFi),
           );
           if (outroSnap.banner.visible && outroSnap.banner.alpha > 0.01) {
+            const climaxLabelAlpha = resolveFadeLabelAlpha(outroSnap.banner.alpha);
             if (this.climaxBannerTitleLabel) {
               this.setTextIfChanged(this.climaxBannerTitleLabel, outroSnap.banner.title);
               this.setColorIfChanged(
@@ -62242,7 +62424,7 @@ export class AshtideScene extends Phaser.Scene {
               );
               this.climaxBannerTitleLabel
                 .setPosition(outroSnap.banner.titleX, outroSnap.banner.titleY)
-                .setAlpha(outroSnap.banner.alpha)
+                .setAlpha(climaxLabelAlpha)
                 .setVisible(true);
             }
             if (this.climaxBannerSubLabel) {
@@ -62253,7 +62435,7 @@ export class AshtideScene extends Phaser.Scene {
               );
               this.climaxBannerSubLabel
                 .setPosition(outroSnap.banner.subtitleX, outroSnap.banner.subtitleY)
-                .setAlpha(outroSnap.banner.alpha)
+                .setAlpha(climaxLabelAlpha)
                 .setVisible(true);
             }
           } else {
@@ -66225,17 +66407,17 @@ export class AshtideScene extends Phaser.Scene {
         : snapshot.loadStatus;
     const ac = this.ac;
     const hf = (saveFailed ? 1 : 0) | (futureVersionConflict ? 2 : 0);
-    let headerStatus: ArmoryHeaderStatusView;
-    if (
+    const hHit =
       useDerivedCache &&
       ac.h !== null &&
       ac.hr === this.metaStoreRevision &&
       ac.ha === snapshot.ash &&
       ac.hl === liveHeaderLoadStatus &&
       ac.hf === hf &&
-      ac.hb === this.latchedBootSaveStatus
-    ) {
-      headerStatus = ac.h;
+      ac.hb === this.latchedBootSaveStatus;
+    let headerStatus: ArmoryHeaderStatusView;
+    if (hHit) {
+      headerStatus = ac.h!;
       this.armoryHeaderStatusCacheHits += 1;
     } else {
       const headerOpts = this.armoryHeaderOptsScratch;
@@ -66252,7 +66434,6 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     this.armoryHeaderTitle.setVisible(true);
-    this.setTextIfChanged(this.armoryHeaderAsh, `灰烬 ${snapshot.ash} · ${headerStatus.label}`);
     this.setColorIfChanged(this.armoryHeaderAsh, headerStatus.color);
     this.armoryHeaderAsh.setVisible(true);
     this.bootRecoveryBadgeVisibleInArmorySession =
@@ -66267,6 +66448,14 @@ export class AshtideScene extends Phaser.Scene {
     const devCardsReadOnly = this.isMetaPersistenceDisabled();
     const purchaseReadOnly = devCardsReadOnly || futureVersionConflict;
 
+    const m = snapshot.milestones;
+    const st = snapshot.stats;
+    const sk =
+      (st.runsCompleted * 31 +
+        st.victories * 131 +
+        st.bestTide * 17 +
+        snapshot.totalAshEarned * 7) |
+      0;
     let affordableTurrets = 0;
     for (let i = 0; i < snapshot.turrets.length; i += 1) {
       const entry = snapshot.turrets[i]!;
@@ -66298,8 +66487,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const isDefeatScreen = this.sim?.phase === 'defeat';
-    const nextCheapestUnlock = snapshot.milestones.nextCheapestUnlock;
-    const hasLockedTurret = snapshot.milestones.nextLockedTurret !== null;
+    const nextCheapestUnlock = m.nextCheapestUnlock;
+    const hasLockedTurret = m.nextLockedTurret !== null;
     const lastDefeatCause = isDefeatScreen ? this.lastFatalTurretHit : null;
     const lastDefeatHadBoss =
       isDefeatScreen && this.findSurvivingSettlementBoss() !== null;
@@ -66392,10 +66581,10 @@ export class AshtideScene extends Phaser.Scene {
       !guidance.hasActionableGuidance &&
       guidance.affordableTotal === 0 &&
       snapshot.ash > 0 &&
-      snapshot.milestones.nextCheapestUnlock !== null &&
-      snapshot.milestones.nextCheapestUnlock.cost > 0 &&
-      snapshot.milestones.nextCheapestUnlock.missingAsh > 0;
-    const nextTarget = showNextTargetProgress ? snapshot.milestones.nextCheapestUnlock : null;
+      nextCheapestUnlock !== null &&
+      nextCheapestUnlock.cost > 0 &&
+      nextCheapestUnlock.missingAsh > 0;
+    const nextTarget = showNextTargetProgress ? nextCheapestUnlock : null;
     const nextTargetRatio =
       nextTarget !== null ? clamp(snapshot.ash / nextTarget.cost, 0, 1) : 0;
 
@@ -66448,6 +66637,17 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryPreviewBtnLabel.setVisible(true);
 
     const selectedTurretId = this.getSelectedArmoryTurretId(snapshot.selectedTurretId);
+    const recommendedBonus = guidance.recommendedBonus ?? null;
+    const tx = ac.tx;
+    const txHit =
+      hHit &&
+      gMatch &&
+      ac.sn === snapshot &&
+      ac.tid === selectedTurretId &&
+      ac.sk === sk;
+    const headerAshText = txHit ? tx[24]! : `灰烬 ${snapshot.ash} · ${headerStatus.label}`;
+    if (useDerivedCache && !txHit) tx[24] = headerAshText;
+    this.setTextIfChanged(this.armoryHeaderAsh, headerAshText);
     for (let i = 0; i < this.armoryTurretSlots.length; i += 1) {
       const slot = this.armoryTurretSlots[i]!;
       const entry = snapshot.turrets[i];
@@ -66517,12 +66717,36 @@ export class AshtideScene extends Phaser.Scene {
         drawArmoryLockedTurretPreviewBadge(g, rect);
       }
 
-      this.setTextIfChanged(
-        slot.titleText,
-        isTouchMode
+      let titleStr: string;
+      let subStr: string;
+      if (txHit) {
+        titleStr = tx[i]!;
+        subStr = tx[6 + i]!;
+      } else {
+        titleStr = isTouchMode
           ? `${entry.name} · ${entry.subtitle}`
-          : `[${i + 1}] ${entry.name} · ${entry.subtitle}`,
-      );
+          : `[${i + 1}] ${entry.name} · ${entry.subtitle}`;
+        subStr = isSelected
+          ? '已装配出战'
+          : entry.unlocked
+            ? futureVersionConflict
+              ? '已解锁 · 高版本只读'
+              : isTouchMode
+                ? '已解锁 · 轻点装配'
+                : '已解锁 · 点击装配'
+            : purchaseReadOnly
+              ? `未解锁 · ${entry.cost} 灰烬`
+              : isAffordableLocked
+                ? `可解锁 · ${entry.cost} 灰烬`
+                : isTouchMode
+                  ? `${entry.cost} 灰烬 · 轻点试射`
+                  : `${entry.cost} 灰烬 · 点击试射`;
+        if (useDerivedCache) {
+          tx[i] = titleStr;
+          tx[6 + i] = subStr;
+        }
+      }
+      this.setTextIfChanged(slot.titleText, titleStr);
       this.setColorIfChanged(
         slot.titleText,
         isSelected
@@ -66537,21 +66761,6 @@ export class AshtideScene extends Phaser.Scene {
       );
       slot.titleText.setVisible(true);
 
-      const subStr = isSelected
-        ? '已装配出战'
-        : entry.unlocked
-          ? futureVersionConflict
-            ? '已解锁 · 高版本只读'
-            : isTouchMode
-              ? '已解锁 · 轻点装配'
-              : '已解锁 · 点击装配'
-          : purchaseReadOnly
-            ? `未解锁 · ${entry.cost} 灰烬`
-            : isAffordableLocked
-              ? `可解锁 · ${entry.cost} 灰烬`
-              : isTouchMode
-                ? `${entry.cost} 灰烬 · 轻点试射`
-                : `${entry.cost} 灰烬 · 点击试射`;
       this.setTextIfChanged(slot.subText, subStr);
       this.setColorIfChanged(
         slot.subText,
@@ -66649,13 +66858,19 @@ export class AshtideScene extends Phaser.Scene {
       const excludedTurrets = entry.def.draftPolicy.excludedTurrets;
       const isExcludedForSelected =
         excludedTurrets !== undefined && excludedTurrets.includes(selectedTurretId);
-      cardSubOpts.id = entry.id;
-      cardSubOpts.cost = entry.cost;
-      cardSubOpts.unlocked = entry.unlocked;
-      cardSubOpts.summary = getCardVisualMeta(entry.id)?.cardSummary ?? entry.summary;
-      cardSubOpts.excludedTurrets = excludedTurrets;
-      cardSubOpts.selectedTurretId = selectedTurretId;
-      const subTextStr = formatArmoryCardTileSubtext(cardSubOpts);
+      let subTextStr: string;
+      if (txHit) {
+        subTextStr = tx[12 + i]!;
+      } else {
+        cardSubOpts.id = entry.id;
+        cardSubOpts.cost = entry.cost;
+        cardSubOpts.unlocked = entry.unlocked;
+        cardSubOpts.summary = getCardVisualMeta(entry.id)?.cardSummary ?? entry.summary;
+        cardSubOpts.excludedTurrets = excludedTurrets;
+        cardSubOpts.selectedTurretId = selectedTurretId;
+        subTextStr = formatArmoryCardTileSubtext(cardSubOpts);
+        if (useDerivedCache) tx[12 + i] = subTextStr;
+      }
       const subColor = entry.unlocked
         ? isExcludedForSelected
           ? '#fbbf24'
@@ -66688,7 +66903,6 @@ export class AshtideScene extends Phaser.Scene {
       }
       const rect = this.getArmoryBonusSlotRect(i);
       const isAffordable = !purchaseReadOnly && !entry.isMaxed && entry.canAfford;
-      const recommendedBonus = guidance.recommendedBonus ?? null;
       const isRecommendedBonus =
         isAffordable &&
         recommendedBonus !== null &&
@@ -66759,7 +66973,26 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      this.setTextIfChanged(slot.titleText, `${entry.name}  Lv.${entry.level}/${entry.maxLevel}`);
+      let bonusTitleStr: string;
+      let subStr: string;
+      if (txHit) {
+        bonusTitleStr = tx[16 + i]!;
+        subStr = tx[20 + i]!;
+      } else {
+        bonusTitleStr = `${entry.name}  Lv.${entry.level}/${entry.maxLevel}`;
+        bonusSubOpts.isMaxed = entry.isMaxed;
+        bonusSubOpts.level = entry.level;
+        bonusSubOpts.nextCost = entry.nextCost;
+        bonusSubOpts.perLevelText = this.formatBonusPerLevel(entry);
+        bonusSubOpts.currentValueText = this.formatBonusValue(entry);
+        bonusSubOpts.recommendedReasonTag = isRecommendedBonus ? recommendedBonus.reasonTag : null;
+        subStr = formatArmoryBonusSubtext(bonusSubOpts);
+        if (useDerivedCache) {
+          tx[16 + i] = bonusTitleStr;
+          tx[20 + i] = subStr;
+        }
+      }
+      this.setTextIfChanged(slot.titleText, bonusTitleStr);
       this.setColorIfChanged(
         slot.titleText,
         entry.isMaxed
@@ -66774,13 +67007,6 @@ export class AshtideScene extends Phaser.Scene {
       );
       slot.titleText.setVisible(true);
 
-      bonusSubOpts.isMaxed = entry.isMaxed;
-      bonusSubOpts.level = entry.level;
-      bonusSubOpts.nextCost = entry.nextCost;
-      bonusSubOpts.perLevelText = this.formatBonusPerLevel(entry);
-      bonusSubOpts.currentValueText = this.formatBonusValue(entry);
-      bonusSubOpts.recommendedReasonTag = isRecommendedBonus ? recommendedBonus.reasonTag : null;
-      const subStr = formatArmoryBonusSubtext(bonusSubOpts);
       this.setTextIfChanged(slot.subText, subStr);
       this.setColorIfChanged(
         slot.subText,
@@ -66872,17 +67098,21 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryLaunchLabel.setVisible(true);
 
     // R3.2 Armory Collection Progress Summary at y=766 (symmetric 22px clearance between bonus grid 744 and CTA 788)
-    const m = snapshot.milestones;
-    const progressBase = `武装进度：炮型 ${m.unlockedTurretCount}/${m.totalTurretCount} · 规则卡 ${m.unlockedCardCount}/${m.totalUnlockableCardCount} · 改装 ${m.bonusLevelsEarned}/${m.bonusLevelsTotal}`;
     const showAffordableProgress = !purchaseReadOnly && m.affordableCount > 0;
-    const progressText = showAffordableProgress
-      ? `${progressBase} · 可解锁 ${m.affordableCount} 项`
-      : m.nextCheapestUnlock === null
-        ? `${progressBase} · 全武装满级`
-        : progressBase;
+    const pMaxed = nextCheapestUnlock === null;
+    let progressText = tx[25]!;
+    if (!txHit) {
+      const progressBase = `武装进度：炮型 ${m.unlockedTurretCount}/${m.totalTurretCount} · 规则卡 ${m.unlockedCardCount}/${m.totalUnlockableCardCount} · 改装 ${m.bonusLevelsEarned}/${m.bonusLevelsTotal}`;
+      progressText = showAffordableProgress
+        ? `${progressBase} · 可解锁 ${m.affordableCount} 项`
+        : pMaxed
+          ? `${progressBase} · 全武装满级`
+          : progressBase;
+      if (useDerivedCache) tx[25] = progressText;
+    }
     const progressColor = showAffordableProgress
       ? '#86efac'
-      : m.nextCheapestUnlock === null
+      : pMaxed
         ? '#fde68a'
         : '#cbd5e1';
     this.setTextIfChanged(this.armoryProgressLabel, progressText);
@@ -66917,9 +67147,22 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    const footerText = `战绩：出击 ${snapshot.stats.runsCompleted} · 通关 ${snapshot.stats.victories} · 最高第 ${snapshot.stats.bestTide} 潮 · 累计灰烬 ${snapshot.totalAshEarned}`;
-    const footerEstW = estimateHudLabelWidthPx(footerText, 12);
-    const footerTargetScale = footerEstW > 476 ? clamp(476 / footerEstW, 0.72, 1) : 1;
+    let footerText = tx[26]!;
+    let footerTargetScale = ac.fs;
+    if (!txHit) {
+      footerText = `战绩：出击 ${st.runsCompleted} · 通关 ${st.victories} · 最高第 ${st.bestTide} 潮 · 累计灰烬 ${snapshot.totalAshEarned}`;
+      const footerEstW = estimateHudLabelWidthPx(footerText, 12);
+      footerTargetScale = footerEstW > 476 ? clamp(476 / footerEstW, 0.72, 1) : 1;
+      if (useDerivedCache) {
+        tx[26] = footerText;
+        ac.fs = footerTargetScale;
+        ac.sn = snapshot;
+        ac.tid = selectedTurretId;
+        ac.sk = sk;
+      } else {
+        ac.sn = null;
+      }
+    }
     if (footerTargetScale !== this.lastArmoryStatsFooterScale) {
       this.lastArmoryStatsFooterScale = footerTargetScale;
       this.armoryStatsFooter.setScale?.(footerTargetScale);

@@ -1160,15 +1160,24 @@ describe('Core Slice AF: #13 regenerating_aegis_plate active mechanism contract'
     triggerBreachBreak(sCombo);
     expect(sCombo.cardMods.aegisReady).toBe(false);
     expect(sCombo.cardMods.ventBarrierHp).toBe(prevBarrier);
-    expect(sCombo.turret.heat).toBeCloseTo(60, 6); // 82 - 22
-    expect(sCombo.turret.inRedlineZone).toBe(false); // cleanly re-synced under #22!
+    // [R164-2] #22 Redline Governor locks cooling inside Redline: shield block succeeds, heat refund is suppressed.
+    expect(sCombo.turret.heat).toBeCloseTo(82, 6);
+    expect(sCombo.turret.inRedlineZone).toBe(true);
     // Kill enemy -> triggers BOTH #02 kill_heat_vent AND #13 kill-cut without loop/NaN
     injectAsher(sCombo, { x: TURRET_X, y: 420, hp: 10, maxHp: 20 });
     sCombo.turret.fireCooldown = 0;
     stepSim(sCombo, { aimX: TURRET_X, aimY: 420, holdFire: true });
     expect(sCombo.cardMods.aegisKillCutUsedTicks).toBe(30);
-    expect(sCombo.turret.heat).toBeLessThan(60); // #02 also vented cleanly!
+    expect(sCombo.turret.heat).toBeLessThan(82); // #02 also vented cleanly!
     expect(Number.isFinite(sCombo.turret.heat)).toBe(true);
+    // Below #22 Redline, #13 aegisHeatRefundOnBlock still refunds cleanly!
+    sCombo.cardMods.aegisReady = true;
+    sCombo.cardMods.aegisCooldownTicks = 0;
+    sCombo.turret.heat = 55;
+    sCombo.turret.inRedlineZone = false;
+    triggerBreachBreak(sCombo);
+    expect(sCombo.cardMods.aegisReady).toBe(false);
+    expect(sCombo.turret.heat).toBeCloseTo(33, 6); // 55 - 22 below #22 redline
 
     // Separate combo for #59 thermal-shield-capacitor (conflicts with #49) & #50 kinetic-bulwark-slam
     const sCombo59 = createArenaState(9775, 'ashlance', [activeCard], {

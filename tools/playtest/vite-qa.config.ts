@@ -1,6 +1,6 @@
 /// <reference path="./node-env.d.ts" />
 import { createHash, type Hash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Plugin, UserConfig } from 'vite';
 import {
@@ -67,9 +67,23 @@ const SLIM_RELEASE_EXCLUDED_DIRS = new Set<string>([
 
 const SLIM_RELEASE_SOURCE_EXT_REGEX = /\.(?:[cm]?[jt]s|json)$/i;
 
+export interface SlimFingerprintStat {
+  isDirectory(): boolean;
+  isFile?(): boolean;
+  isSymbolicLink?(): boolean;
+}
+
+export interface SlimFingerprintDirEntry {
+  readonly name: string;
+  isDirectory?(): boolean;
+  isFile?(): boolean;
+  isSymbolicLink?(): boolean;
+}
+
 export interface SlimFingerprintFsOps {
-  readonly statSync: (path: string) => { isDirectory(): boolean };
-  readonly readdirSync: (path: string) => readonly string[];
+  readonly statSync: (path: string) => SlimFingerprintStat;
+  readonly lstatSync?: (path: string) => SlimFingerprintStat;
+  readonly readdirSync: (path: string) => readonly (string | SlimFingerprintDirEntry)[];
   readonly readFileSync: (path: string) => Uint8Array;
 }
 
@@ -95,27 +109,46 @@ function isMissingFsError(err: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR';
 }
 
+function assertNotSymlink(
+  statOrDirent: { isSymbolicLink?(): boolean },
+  relPath: string,
+): void {
+  if (statOrDirent.isSymbolicLink?.() === true) {
+    throw new Error(`symlink refused in slim fingerprint: ${relPath}`);
+  }
+}
+
 function collectReleaseBuildInputs(
   dirAbsPath: string,
   relPrefix: string,
   entries: SlimFingerprintFileEntry[],
   depth: number,
   fs: SlimFingerprintFsOps,
+  inspectStat: (path: string) => SlimFingerprintStat,
 ): void {
   if (depth > MAX_RELEASE_WALK_DEPTH) {
-    return;
+    throw new Error(
+      `Release build input directory exceeded max walk depth (${MAX_RELEASE_WALK_DEPTH}): ${relPrefix}`,
+    );
   }
-  let childNames: string[];
+  let rawChildren: readonly (string | SlimFingerprintDirEntry)[];
   try {
-    childNames = [...fs.readdirSync(dirAbsPath)].sort(compareCodePoint);
+    rawChildren = fs.readdirSync(dirAbsPath);
   } catch (err) {
     if (isMissingFsError(err)) {
       return;
     }
     throw err;
   }
-  for (let i = 0; i < childNames.length; i += 1) {
-    const name = childNames[i]!;
+  const sortedChildren = [...rawChildren].sort((a, b) => {
+    const nameA = typeof a === 'string' ? a : a.name;
+    const nameB = typeof b === 'string' ? b : b.name;
+    return compareCodePoint(nameA, nameB);
+  });
+  for (let i = 0; i < sortedChildren.length; i += 1) {
+    const child = sortedChildren[i]!;
+    const isDirent = typeof child !== 'string';
+    const name = isDirent ? child.name : child;
     if (name.startsWith('.')) {
       continue;
     }
@@ -124,23 +157,30 @@ function collectReleaseBuildInputs(
     }
     const absPath = join(dirAbsPath, name);
     const relPath = `${relPrefix}/${name}`;
-    let isDir = false;
+    if (isDirent) {
+      assertNotSymlink(child, relPath);
+    }
+    let st: SlimFingerprintStat;
     try {
-      isDir = fs.statSync(absPath).isDirectory();
+      st = inspectStat(absPath);
     } catch (err) {
       if (isMissingFsError(err)) {
         continue;
       }
       throw err;
     }
-    if (isDir) {
+    assertNotSymlink(st, relPath);
+    if (st.isDirectory()) {
       if (SLIM_RELEASE_SOURCE_EXT_REGEX.test(name)) {
         throw new Error(`Unexpected directory at release source input path: ${relPath}`);
       }
-      collectReleaseBuildInputs(absPath, relPath, entries, depth + 1, fs);
+      collectReleaseBuildInputs(absPath, relPath, entries, depth + 1, fs, inspectStat);
       continue;
     }
     if (SLIM_RELEASE_SOURCE_EXT_REGEX.test(name)) {
+      if (typeof st.isFile === 'function' && !st.isFile()) {
+        throw new Error(`Unexpected non-regular file at release source input path: ${relPath}`);
+      }
       entries.push({ relPath, absPath });
     }
   }
@@ -163,7 +203,8 @@ function updateHashWithBytes(hash: Hash, bytes: Uint8Array): void {
  * Returns `'full'` in full mode, `'missing'` when the root or all target build inputs are
  * genuinely absent (`ENOENT`/`ENOTDIR`, e.g. minimal temporary test roots), and `'error'`
  * (fail-closed) if any build input encounters a non-missing I/O error (`EACCES`, `EBUSY`,
- * `EISDIR`, `EPERM`, mid-hash read failure, or unexpected directory/file type).
+ * `EISDIR`, `EPERM`, mid-hash read failure, symlink, walk depth > `MAX_RELEASE_WALK_DEPTH`,
+ * or unexpected directory/file type).
  */
 export function computePhaserSlimFingerprint(
   qaRoot: string,
@@ -176,15 +217,20 @@ export function computePhaserSlimFingerprint(
   if (qaRoot.includes('\0')) {
     return 'missing';
   }
+  const inspectStat: (path: string) => SlimFingerprintStat =
+    fsOps?.lstatSync ?? fsOps?.statSync ?? ((targetPath: string) => lstatSync(targetPath));
   const fs: SlimFingerprintFsOps = {
-    statSync: fsOps?.statSync ?? ((targetPath: string) => statSync(targetPath)),
+    statSync: inspectStat,
+    lstatSync: inspectStat,
     readdirSync: fsOps?.readdirSync ?? ((targetPath: string) => readdirSync(targetPath)),
     readFileSync: fsOps?.readFileSync ?? ((targetPath: string) => readFileSync(targetPath)),
   };
   try {
     const normalizedRoot = resolve(qaRoot);
     try {
-      if (!fs.statSync(normalizedRoot).isDirectory()) {
+      const rootStat = inspectStat(normalizedRoot);
+      assertNotSymlink(rootStat, normalizedRoot);
+      if (!rootStat.isDirectory()) {
         return 'missing';
       }
     } catch (err) {
@@ -194,13 +240,30 @@ export function computePhaserSlimFingerprint(
       return 'error';
     }
 
+    for (const intermediateSegments of [['tools'], ['tools', 'playtest']] as const) {
+      const intermediateAbsPath = join(normalizedRoot, ...intermediateSegments);
+      try {
+        const intermediateStat = inspectStat(intermediateAbsPath);
+        assertNotSymlink(intermediateStat, intermediateSegments.join('/'));
+      } catch (err) {
+        if (!isMissingFsError(err)) {
+          return 'error';
+        }
+      }
+    }
+
     const entries: SlimFingerprintFileEntry[] = [];
 
     for (let i = 0; i < SLIM_FINGERPRINT_FIXED_INPUTS.length; i += 1) {
       const input = SLIM_FINGERPRINT_FIXED_INPUTS[i]!;
       const absPath = join(normalizedRoot, ...input.segments);
       try {
-        if (fs.statSync(absPath).isDirectory()) {
+        const inputStat = inspectStat(absPath);
+        assertNotSymlink(inputStat, input.relPath);
+        if (inputStat.isDirectory()) {
+          return 'error';
+        }
+        if (typeof inputStat.isFile === 'function' && !inputStat.isFile()) {
           return 'error';
         }
         entries.push({ relPath: input.relPath, absPath });
@@ -215,7 +278,9 @@ export function computePhaserSlimFingerprint(
     const releaseDir = join(normalizedRoot, 'tools', 'release');
     let hasReleaseDir = false;
     try {
-      if (fs.statSync(releaseDir).isDirectory()) {
+      const releaseStat = inspectStat(releaseDir);
+      assertNotSymlink(releaseStat, 'tools/release');
+      if (releaseStat.isDirectory()) {
         hasReleaseDir = true;
       } else {
         return 'error';
@@ -226,7 +291,7 @@ export function computePhaserSlimFingerprint(
       }
     }
     if (hasReleaseDir) {
-      collectReleaseBuildInputs(releaseDir, 'tools/release', entries, 0, fs);
+      collectReleaseBuildInputs(releaseDir, 'tools/release', entries, 0, fs, inspectStat);
     }
 
     if (entries.length === 0) {

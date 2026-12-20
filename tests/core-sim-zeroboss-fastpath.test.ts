@@ -349,10 +349,13 @@ describe('Core Sim Zero-Boss Fast-Path (R38-5 / R38-7)', () => {
       escortDrBody.includes('stepAuraCandidatesScratch'),
       'computeEscortBulwarkReduction must fast-path when stepRuleBossesScratch & stepAuraCandidatesScratch are empty',
     ).toBe(true);
+    const resetsScratch = (name: string): boolean =>
+      clearCacheBody.includes(`${name}.length = 0`) ||
+      clearCacheBody.includes(`clearScratchArray(${name})`);
     expect(
-      clearCacheBody.includes('stepBossesScratch.length = 0') &&
-        clearCacheBody.includes('stepAuraCandidatesScratch.length = 0') &&
-        clearCacheBody.includes('stepRuleBossesScratch.length = 0') &&
+      resetsScratch('stepBossesScratch') &&
+        resetsScratch('stepAuraCandidatesScratch') &&
+        resetsScratch('stepRuleBossesScratch') &&
         clearCacheBody.includes('stepRuleBossesState = null'),
       'clearStepRuleBossesCache must reset all step-scoped scratch arrays and null stepRuleBossesState',
     ).toBe(true);

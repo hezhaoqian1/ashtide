@@ -1,6 +1,14 @@
 import * as nodeChildProcess from 'node:child_process';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import * as nodeNet from 'node:net';
 import {
@@ -10150,7 +10158,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         ).toBe('error');
 
         let advertisedSlimHash: string | null = null;
+        let serverRequestCount = 0;
         server = createManagedHttpServer((_req, res) => {
+          serverRequestCount += 1;
           res.writeHead(
             200,
             buildSlimQaResponseHeaders({
@@ -10172,28 +10182,26 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         );
         expect(errorHeaderProbe.ok, corruptCase.label).toBe(true);
         expect(errorHeaderProbe.slimHash, corruptCase.label).toBe('error');
+        const requestsBeforeEnsure = serverRequestCount;
 
-        // ensureViteServer MUST fail-closed for null, 'missing', 'error', '  ERROR  ', and 16-hex
-        const advertisedCases: readonly {
-          readonly header: string | null;
-          readonly detailValue: string;
-        }[] = [
-          { header: null, detailValue: 'none' },
-          { header: 'missing', detailValue: 'missing' },
-          { header: 'error', detailValue: 'error' },
-          { header: '  ERROR  ', detailValue: 'error' },
-          { header: '0123456789abcdef', detailValue: '0123456789abcdef' },
+        // [R94-4][R113-4] ensureViteServer MUST fail-fast & fail-closed before any port probe or
+        // spawn whenever expectedSlimHash === 'error', regardless of what header a server advertises.
+        const advertisedHeaders: readonly (string | null)[] = [
+          null,
+          'missing',
+          'error',
+          '  ERROR  ',
+          '0123456789abcdef',
         ];
-        for (const advertisedCase of advertisedCases) {
-          advertisedSlimHash = advertisedCase.header;
+        for (const advertisedHeader of advertisedHeaders) {
+          advertisedSlimHash = advertisedHeader;
           await expect(
             ensureViteServer(corruptRoot, boundPort),
-            `${corruptCase.label} must reject advertised=${String(advertisedCase.header)}`,
+            `${corruptCase.label} must reject advertised=${String(advertisedHeader)}`,
           ).rejects.toThrow(
-            new RegExp(
-              `incompatible Ashtide server.*${QA_SLIM_HASH_HEADER}=${advertisedCase.detailValue}.*expectedSlimHash=error`,
-            ),
+            /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
           );
+          expect(serverRequestCount, corruptCase.label).toBe(requestsBeforeEnsure);
           expect(readChildPidMarker(corruptRoot), corruptCase.label).toBeNull();
         }
       } finally {
@@ -12642,6 +12650,426 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
       if (splitFakeRoot !== null) {
         rmSync(splitFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  }, 15_000);
+
+  it('[R113-4] computePhaserSlimFingerprint fails closed with error on tools/release depth > 8 instead of silently truncating', () => {
+    const makeFsError = (code: string): Error & { readonly code: string } => {
+      const err = new Error(`simulated ${code}`) as Error & { code: string };
+      err.code = code;
+      return err;
+    };
+
+    const buildVirtualDeepFs = (maxDepth: number, leafName: string, leafBody: string) => {
+      const root = resolve(join(tmpdir(), `ashtide-r113-4-depth-${maxDepth}`));
+      const releaseDir = join(root, 'tools', 'release');
+      const dirs = new Map<string, string[]>();
+      const files = new Map<string, Uint8Array>();
+
+      dirs.set(root, ['tools']);
+      dirs.set(join(root, 'tools'), ['release']);
+
+      let curr = releaseDir;
+      if (maxDepth === 0) {
+        dirs.set(curr, [leafName]);
+      } else {
+        dirs.set(curr, ['ok.cjs', 'd1']);
+        files.set(join(curr, 'ok.cjs'), new TextEncoder().encode('module.exports = "ok";\n'));
+        for (let level = 1; level <= maxDepth; level += 1) {
+          curr = join(curr, `d${level}`);
+          if (level < maxDepth) {
+            dirs.set(curr, [`d${level + 1}`]);
+          } else {
+            dirs.set(curr, [leafName]);
+          }
+        }
+      }
+      files.set(join(curr, leafName), new TextEncoder().encode(leafBody));
+
+      const fsOps = {
+        lstatSync: (p: string) => {
+          if (dirs.has(p)) {
+            return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+          }
+          if (files.has(p)) {
+            return { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false };
+          }
+          throw makeFsError('ENOENT');
+        },
+        statSync: (p: string) => {
+          if (dirs.has(p)) {
+            return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+          }
+          if (files.has(p)) {
+            return { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false };
+          }
+          throw makeFsError('ENOENT');
+        },
+        readdirSync: (p: string) => {
+          const children = dirs.get(p);
+          if (children === undefined) {
+            throw makeFsError('ENOENT');
+          }
+          return children;
+        },
+        readFileSync: (p: string) => {
+          const data = files.get(p);
+          if (data === undefined) {
+            throw makeFsError('ENOENT');
+          }
+          return data;
+        },
+      };
+      return { root, fsOps };
+    };
+
+    // Boundary control: depth === 8 succeeds with a deterministic 16-hex fingerprint and reacts to edits
+    const depth8A = buildVirtualDeepFs(8, 'boundary.cjs', 'module.exports = 1;\n');
+    const depth8B = buildVirtualDeepFs(8, 'boundary.cjs', 'module.exports = 2;\n');
+    const fp8A = computePhaserSlimFingerprint(depth8A.root, 'slim', depth8A.fsOps);
+    const fp8B = computePhaserSlimFingerprint(depth8B.root, 'slim', depth8B.fsOps);
+    expect(fp8A).toMatch(/^[0-9a-f]{16}$/);
+    expect(fp8B).toMatch(/^[0-9a-f]{16}$/);
+    expect(fp8B).not.toBe(fp8A);
+
+    // depth === 9 and depth === 10 MUST fail-closed with 'error' (never silently truncate)
+    const depth9 = buildVirtualDeepFs(9, 'too-deep.cjs', 'module.exports = 9;\n');
+    expect(computePhaserSlimFingerprint(depth9.root, 'slim', depth9.fsOps)).toBe('error');
+
+    const depth10 = buildVirtualDeepFs(10, 'deep.cjs', 'module.exports = 10;\n');
+    expect(computePhaserSlimFingerprint(depth10.root, 'slim', depth10.fsOps)).toBe('error');
+
+    // Real filesystem verification for depth=8 (valid 16-hex) vs depth=10 ('error')
+    let realRoot: string | null = null;
+    try {
+      realRoot = mkdtempSync(join(tmpdir(), 'ashtide-r113-4-real-depth-'));
+      const d8Dir = join(realRoot, 'tools', 'release', 'd1', 'd2', 'd3', 'd4', 'd5', 'd6', 'd7', 'd8');
+      mkdirSync(d8Dir, { recursive: true });
+      writeFileSync(join(d8Dir, 'boundary.cjs'), 'module.exports = 8;\n', 'utf8');
+      expect(computePhaserSlimFingerprint(resolve(realRoot), 'slim')).toMatch(/^[0-9a-f]{16}$/);
+
+      const d10Dir = join(d8Dir, 'd9', 'd10');
+      mkdirSync(d10Dir, { recursive: true });
+      writeFileSync(join(d10Dir, 'deep.cjs'), 'module.exports = 10;\n', 'utf8');
+      expect(computePhaserSlimFingerprint(resolve(realRoot), 'slim')).toBe('error');
+    } finally {
+      if (realRoot !== null) {
+        rmSync(realRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
+
+  it('[R113-4] computePhaserSlimFingerprint refuses symlinks via dirent and lstatSync across tools/release and fixed inputs while preserving normal directories and legacy statSync mocks', () => {
+    const makeFsError = (code: string): Error & { readonly code: string } => {
+      const err = new Error(`simulated ${code}`) as Error & { code: string };
+      err.code = code;
+      return err;
+    };
+
+    const virtualRoot = resolve(join(tmpdir(), 'ashtide-r113-4-symlink-virtual'));
+    const toolsDir = join(virtualRoot, 'tools');
+    const playtestDir = join(toolsDir, 'playtest');
+    const releaseDir = join(toolsDir, 'release');
+    const releaseSubDir = join(releaseDir, 'sub');
+    const fixedInputs: readonly { readonly label: string; readonly absPath: string }[] = [
+      { label: 'vite.config.ts', absPath: join(virtualRoot, 'vite.config.ts') },
+      { label: 'package.json', absPath: join(virtualRoot, 'package.json') },
+      { label: 'package-lock.json', absPath: join(virtualRoot, 'package-lock.json') },
+      { label: 'tsconfig.json', absPath: join(virtualRoot, 'tsconfig.json') },
+      { label: 'tools/playtest/vite-qa.config.ts', absPath: join(playtestDir, 'vite-qa.config.ts') },
+      {
+        label: 'node_modules/phaser/package.json',
+        absPath: join(virtualRoot, 'node_modules', 'phaser', 'package.json'),
+      },
+    ];
+    const releaseFile = join(releaseDir, 'phaser-slim.cjs');
+    const releaseNestedFile = join(releaseSubDir, 'helper.cjs');
+
+    const knownDirs = new Set<string>([virtualRoot, toolsDir, playtestDir, releaseDir, releaseSubDir]);
+    const knownFiles = new Map<string, Uint8Array>([
+      [fixedInputs[0]!.absPath, new TextEncoder().encode('export default {};\n')],
+      [fixedInputs[1]!.absPath, new TextEncoder().encode('{"name":"ashtide"}\n')],
+      [fixedInputs[2]!.absPath, new TextEncoder().encode('{"lockfileVersion":3}\n')],
+      [fixedInputs[3]!.absPath, new TextEncoder().encode('{"compilerOptions":{}}\n')],
+      [fixedInputs[4]!.absPath, new TextEncoder().encode('export const qa = 1;\n')],
+      [fixedInputs[5]!.absPath, new TextEncoder().encode('{"version":"3.90.0"}\n')],
+      [releaseFile, new TextEncoder().encode('module.exports = "slim";\n')],
+      [releaseNestedFile, new TextEncoder().encode('module.exports = "helper";\n')],
+    ]);
+
+    const makeBaseFs = (symlinkPaths: ReadonlySet<string>, useDirents = false, direntSymlinkNames?: ReadonlySet<string>) => {
+      const statFollowing = (p: string) => {
+        if (knownDirs.has(p)) {
+          return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+        }
+        if (knownFiles.has(p)) {
+          return { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false };
+        }
+        throw makeFsError('ENOENT');
+      };
+      const lstatNoFollow = (p: string) => {
+        if (symlinkPaths.has(p)) {
+          return { isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true };
+        }
+        return statFollowing(p);
+      };
+      const readdir = (p: string) => {
+        const names =
+          p === releaseDir
+            ? ['phaser-slim.cjs', 'sub']
+            : p === releaseSubDir
+              ? ['helper.cjs']
+              : null;
+        if (names === null) {
+          throw makeFsError('ENOENT');
+        }
+        if (!useDirents) {
+          return names;
+        }
+        return names.map((name) => {
+          const childPath = join(p, name);
+          const isLink = direntSymlinkNames?.has(name) === true;
+          return {
+            name,
+            isDirectory: () => !isLink && knownDirs.has(childPath),
+            isFile: () => !isLink && knownFiles.has(childPath),
+            isSymbolicLink: () => isLink,
+          };
+        });
+      };
+      const readFile = (p: string) => {
+        const bytes = knownFiles.get(p);
+        if (bytes === undefined) {
+          throw makeFsError('ENOENT');
+        }
+        return bytes;
+      };
+      return {
+        statSync: statFollowing,
+        lstatSync: lstatNoFollow,
+        readdirSync: readdir,
+        readFileSync: readFile,
+      };
+    };
+
+    // 1. Positive controls: clean virtual tree with strings, clean virtual tree with dirents,
+    //    legacy statSync-only mock (no lstatSync), and real projectRoot all return valid 16-hex.
+    const cleanStringFp = computePhaserSlimFingerprint(virtualRoot, 'slim', makeBaseFs(new Set()));
+    expect(cleanStringFp).toMatch(/^[0-9a-f]{16}$/);
+
+    const cleanDirentFp = computePhaserSlimFingerprint(
+      virtualRoot,
+      'slim',
+      makeBaseFs(new Set(), true),
+    );
+    expect(cleanDirentFp).toBe(cleanStringFp);
+
+    const legacyBase = makeBaseFs(new Set());
+    const legacyStatOnlyFp = computePhaserSlimFingerprint(virtualRoot, 'slim', {
+      statSync: (p) => ({ isDirectory: () => legacyBase.statSync(p).isDirectory() }),
+      readdirSync: legacyBase.readdirSync,
+      readFileSync: legacyBase.readFileSync,
+    });
+    expect(legacyStatOnlyFp).toBe(cleanStringFp);
+
+    expect(computePhaserSlimFingerprint(getProjectRoot(), 'slim')).toMatch(/^[0-9a-f]{16}$/);
+
+    // 2. dirent.isSymbolicLink() === true MUST fail-closed with 'error' for both file and subdir
+    //    even when lstatSync/statSync would not flag it.
+    expect(
+      computePhaserSlimFingerprint(
+        virtualRoot,
+        'slim',
+        makeBaseFs(new Set(), true, new Set(['phaser-slim.cjs'])),
+      ),
+      'dirent symlink release file',
+    ).toBe('error');
+    expect(
+      computePhaserSlimFingerprint(
+        virtualRoot,
+        'slim',
+        makeBaseFs(new Set(), true, new Set(['sub'])),
+      ),
+      'dirent symlink release subdir',
+    ).toBe('error');
+
+    // 3. lstatSync().isSymbolicLink() === true MUST fail-closed with 'error' (even when statSync
+    //    follows the symlink and reports a normal file/dir) across release files, release subdirs,
+    //    intermediate dirs, root, and every fixed build input.
+    const lstatSymlinkCases: readonly { readonly label: string; readonly target: string }[] = [
+      { label: 'release-file', target: releaseFile },
+      { label: 'release-subdir', target: releaseSubDir },
+      { label: 'release-nested-file', target: releaseNestedFile },
+      { label: 'tools/release-dir', target: releaseDir },
+      { label: 'tools-dir', target: toolsDir },
+      { label: 'tools/playtest-dir', target: playtestDir },
+      { label: 'qa-root', target: virtualRoot },
+      ...fixedInputs.map((input) => ({ label: `fixed:${input.label}`, target: input.absPath })),
+    ];
+    for (const symlinkCase of lstatSymlinkCases) {
+      expect(
+        computePhaserSlimFingerprint(virtualRoot, 'slim', makeBaseFs(new Set([symlinkCase.target]))),
+        `lstatSync symlink at ${symlinkCase.label}`,
+      ).toBe('error');
+    }
+
+    // 4. Legacy statSync-only mock that itself reports isSymbolicLink() === true MUST also return 'error'
+    const fallbackSymlinkBase = makeBaseFs(new Set([fixedInputs[0]!.absPath]));
+    expect(
+      computePhaserSlimFingerprint(virtualRoot, 'slim', {
+        statSync: fallbackSymlinkBase.lstatSync,
+        readdirSync: fallbackSymlinkBase.readdirSync,
+        readFileSync: fallbackSymlinkBase.readFileSync,
+      }),
+      'statSync-only fallback symlink check',
+    ).toBe('error');
+
+    // 5. Real on-disk symlink/junction inside tools/release MUST fail-closed via real node:fs lstatSync
+    let realRoot: string | null = null;
+    let externalTarget: string | null = null;
+    try {
+      realRoot = mkdtempSync(join(tmpdir(), 'ashtide-r113-4-real-symlink-'));
+      externalTarget = mkdtempSync(join(tmpdir(), 'ashtide-r113-4-ext-target-'));
+      writeFileSync(join(realRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      mkdirSync(join(realRoot, 'tools', 'release'), { recursive: true });
+      writeFileSync(join(realRoot, 'tools', 'release', 'clean.cjs'), 'module.exports = 1;\n', 'utf8');
+      expect(computePhaserSlimFingerprint(resolve(realRoot), 'slim')).toMatch(/^[0-9a-f]{16}$/);
+
+      writeFileSync(join(externalTarget, 'escaped.cjs'), 'module.exports = "outside";\n', 'utf8');
+      symlinkSync(
+        externalTarget,
+        join(realRoot, 'tools', 'release', 'linked-sub'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      expect(computePhaserSlimFingerprint(resolve(realRoot), 'slim')).toBe('error');
+    } finally {
+      if (realRoot !== null) {
+        rmSync(realRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+      if (externalTarget !== null) {
+        rmSync(externalTarget, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
+
+  it('[R113-4] ensureViteServer fails fast in <500ms without probing ports or spawning Vite when expectedSlimHash is error', async () => {
+    const markerScript = [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+      'process.exit(1);',
+    ].join('\n');
+
+    let deepCorruptRoot: string | null = null;
+    let cleanRoot: string | null = null;
+    let hangingServer: ManagedHttpServer | null = null;
+    const pendingHangingResponses: ServerResponse[] = [];
+
+    try {
+      // 1. Real corrupt root with depth=10 under tools/release on port=0 -> fail-fast <500ms & 0 spawns
+      deepCorruptRoot = createFakeViteProjectRoot(markerScript);
+      const deepDir = join(
+        deepCorruptRoot,
+        'tools',
+        'release',
+        'd1',
+        'd2',
+        'd3',
+        'd4',
+        'd5',
+        'd6',
+        'd7',
+        'd8',
+        'd9',
+        'd10',
+      );
+      mkdirSync(deepDir, { recursive: true });
+      writeFileSync(join(deepDir, 'deep.cjs'), 'module.exports = 10;\n', 'utf8');
+
+      let spawnCalls = 0;
+      const forbiddenSpawn: NonNullable<EnsureViteServerOptions['spawnProcess']> = () => {
+        spawnCalls += 1;
+        throw new Error('SPAWN_SHOULD_NOT_BE_CALLED');
+      };
+
+      const t0 = Date.now();
+      await expect(
+        ensureViteServer(deepCorruptRoot, 0, AbortSignal.timeout(2_500), {
+          spawnProcess: forbiddenSpawn,
+        }),
+      ).rejects.toThrow(
+        /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
+      );
+      const elapsedDeepMs = Date.now() - t0;
+      expect(elapsedDeepMs).toBeLessThan(500);
+      expect(spawnCalls).toBe(0);
+      expect(readChildPidMarker(deepCorruptRoot)).toBeNull();
+
+      // 2. Preexisting hanging HTTP server on boundPort: ensureViteServer MUST reject in <500ms
+      //    BEFORE any TCP/HTTP probe (0 incoming requests) and BEFORE any spawn!
+      let incomingRequests = 0;
+      hangingServer = createManagedHttpServer((_req, res) => {
+        incomingRequests += 1;
+        pendingHangingResponses.push(res);
+      });
+      const hangingPort = await hangingServer.listen(0);
+
+      const t1 = Date.now();
+      await expect(
+        ensureViteServer(deepCorruptRoot, hangingPort, AbortSignal.timeout(1_200), {
+          spawnProcess: forbiddenSpawn,
+        }),
+      ).rejects.toThrow(
+        /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
+      );
+      const elapsedPortMs = Date.now() - t1;
+      expect(elapsedPortMs).toBeLessThan(500);
+      expect(incomingRequests).toBe(0);
+      expect(spawnCalls).toBe(0);
+
+      // 3. Injected slimFingerprintFsOps symlink refusal on an otherwise clean workspace -> <500ms & 0 spawns
+      cleanRoot = createFakeViteProjectRoot(markerScript);
+      const cleanRootResolved = resolve(cleanRoot);
+      const cleanViteConfig = join(cleanRootResolved, 'vite.config.ts');
+      writeFileSync(cleanViteConfig, 'export default {};\n', 'utf8');
+
+      const t2 = Date.now();
+      await expect(
+        ensureViteServer(cleanRoot, hangingPort, AbortSignal.timeout(1_200), {
+          spawnProcess: forbiddenSpawn,
+          slimFingerprintFsOps: {
+            lstatSync: (p: string) => {
+              if (p === cleanRootResolved) {
+                return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+              }
+              if (p === cleanViteConfig) {
+                return { isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true };
+              }
+              const err = new Error('ENOENT') as Error & { code: string };
+              err.code = 'ENOENT';
+              throw err;
+            },
+          },
+        }),
+      ).rejects.toThrow(
+        /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
+      );
+      const elapsedInjectedMs = Date.now() - t2;
+      expect(elapsedInjectedMs).toBeLessThan(500);
+      expect(incomingRequests).toBe(0);
+      expect(spawnCalls).toBe(0);
+      expect(readChildPidMarker(cleanRoot)).toBeNull();
+    } finally {
+      for (const res of pendingHangingResponses) {
+        res.end('');
+      }
+      await hangingServer?.close();
+      if (deepCorruptRoot !== null) {
+        rmSync(deepCorruptRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+      if (cleanRoot !== null) {
+        rmSync(cleanRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
   }, 15_000);
