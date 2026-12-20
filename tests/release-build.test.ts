@@ -16313,6 +16313,28 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       );
     }
 
+    // [R209-1 P1] Destructive callers (runCleanViteBuild / verifyReproducibleBuild) MUST validate
+    // projectRoot with assertSafeBaseDir BEFORE resolve(), never silently mapping '', '   ', or 'C:repo' to process.cwd()
+    expect(() => runCleanViteBuild('', { outDir: 'src' })).toThrow(/Invalid baseDir.*non-empty/i);
+    expect(() => runCleanViteBuild('   ', { outDir: 'nonexistent-r209-out' })).toThrow(
+      /Invalid baseDir.*non-empty/i,
+    );
+    expect(() =>
+      runCleanViteBuild('C:repo-nonexistent-r209', { outDir: 'nonexistent-r209-out' }),
+    ).toThrow(/Invalid baseDir.*drive-relative/i);
+    expect(() =>
+      verifyReproducibleBuild('', { runs: 1, outDir: 'src' }),
+    ).toThrow(/Invalid baseDir.*non-empty/i);
+    expect(() =>
+      verifyReproducibleBuild('   ', { runs: 1, outDir: 'nonexistent-r209-out' }),
+    ).toThrow(/Invalid baseDir.*non-empty/i);
+    expect(() =>
+      verifyReproducibleBuild('C:repo-nonexistent-r209', {
+        runs: 1,
+        outDir: 'nonexistent-r209-out',
+      }),
+    ).toThrow(/Invalid baseDir.*drive-relative/i);
+
     withTempDir('ashtide-rel-out-guard-', (dir) => {
       const existingOut = join(dir, 'existing-dist');
       mkdirSync(existingOut, { recursive: true });

@@ -1446,7 +1446,7 @@ export function runCleanViteBuild(
   projectRoot: string,
   options: CleanBuildOptions = {},
 ): CleanBuildResult {
-  const resolvedRoot = resolve(projectRoot);
+  const resolvedRoot = assertSafeBaseDir(projectRoot);
   const resolvedOutDir = resolveOutDirSafe(resolvedRoot, options.outDir);
   const runIndex = options.runIndex ?? 1;
 
@@ -1565,7 +1565,7 @@ export function verifyReproducibleBuild(
     throw new Error(`Invalid runs count "${String(runs)}": expected integer >= 1`);
   }
 
-  const resolvedRoot = resolve(projectRoot);
+  const resolvedRoot = assertSafeBaseDir(projectRoot);
   const resolvedOutDir = resolveOutDirSafe(resolvedRoot, options.outDir);
   const effectiveEnv = options.env !== undefined ? mergeProcessEnv(options.env) : undefined;
   // Validate package.json & release env vars BEFORE cleaning resolvedOutDir.

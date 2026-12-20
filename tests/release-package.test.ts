@@ -4848,4 +4848,16 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       }
     }
   });
+
+  it('[R209-1 P1] assembleReleasePackage validates projectRoot with assertSafeBaseDir before resolve()', () => {
+    expect(() => assembleReleasePackage('', { distDir: 'src' })).toThrow(
+      /Invalid baseDir.*non-empty/i,
+    );
+    expect(() =>
+      assembleReleasePackage('   ', { distDir: 'nonexistent-r209-dist' }),
+    ).toThrow(/Invalid baseDir.*non-empty/i);
+    expect(() =>
+      assembleReleasePackage('C:repo-nonexistent-r209', { distDir: 'nonexistent-r209-dist' }),
+    ).toThrow(/Invalid baseDir.*drive-relative/i);
+  });
 });
