@@ -836,6 +836,18 @@ function validateCardEffect(
           `${cardContext}[long_range_acceleration]: nearDamageMultiplier must be in [0.50, 0.85] to enforce trade-off without cliff EV gaming`,
         );
       }
+      if (effect.farPierceBonus !== undefined) {
+        if (
+          !isFiniteNum(effect.farPierceBonus) ||
+          !Number.isInteger(effect.farPierceBonus) ||
+          effect.farPierceBonus < 1 ||
+          effect.farPierceBonus > 2
+        ) {
+          errors.push(
+            `${cardContext}[long_range_acceleration]: optional farPierceBonus must be an integer in [1, 2] matching engine.ts:9562 LONG_RANGE_FAR_PIERCE_BONUS_MAX`,
+          );
+        }
+      }
       return { hasDownside };
     }
 
@@ -2710,6 +2722,44 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         isFiniteNum(eff.farDamageMultiplier) &&
         isFiniteNum(eff.farCritChanceBonus)
       ) {
+        // [Commit 6Z / #682 Core Slice AI] Enforce honest ruleChangeSummary copy and monitor cardVisualMeta UI parity when farPierceBonus is active
+        if (eff.farPierceBonus !== undefined && Number.isInteger(eff.farPierceBonus) && eff.farPierceBonus >= 1) {
+          const summaryText =
+            typeof card.ruleHook.ruleChangeSummary === 'string' ? card.ruleHook.ruleChangeSummary : '';
+          const summaryNumPattern = new RegExp(`(?:\\+\\s*|额外\\s*)${eff.farPierceBonus}(?!\\d|%)`);
+          const summaryHasNum = summaryNumPattern.test(summaryText);
+          const summaryHasPierce = summaryText.includes('贯穿') || summaryText.includes('穿透');
+          if (!summaryHasNum || !summaryHasPierce) {
+            errors.push(
+              `card[${card.id}][long_range_acceleration]: ruleChangeSummary must disclose active farPierceBonus (+${eff.farPierceBonus}) pierce bonus`,
+            );
+          }
+          const visualMeta12 =
+            bundle.cardVisualMeta !== undefined &&
+            bundle.cardVisualMeta !== null &&
+            typeof bundle.cardVisualMeta === 'object' &&
+            !Array.isArray(bundle.cardVisualMeta) &&
+            Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, card.id)
+              ? bundle.cardVisualMeta[card.id]
+              : undefined;
+          if (
+            visualMeta12 !== undefined &&
+            visualMeta12 !== null &&
+            typeof visualMeta12 === 'object' &&
+            !Array.isArray(visualMeta12) &&
+            typeof visualMeta12.detailSummary === 'string'
+          ) {
+            const detailText = visualMeta12.detailSummary;
+            const detailNumPattern = new RegExp(`\\+\\s*${eff.farPierceBonus}(?!\\d|%)`);
+            const detailHasNum = detailNumPattern.test(detailText);
+            const detailHasPierce = detailText.includes('贯穿') || detailText.includes('穿透');
+            if (!detailHasNum || !detailHasPierce) {
+              warnings.push(
+                `card[${card.id}][long_range_acceleration]: cardVisualMeta.detailSummary omits active farPierceBonus (+${eff.farPierceBonus}) pierce wording (UI hover mismatch)`,
+              );
+            }
+          }
+        }
         for (const t of eligibleTurrets) {
           if (
             !isFiniteNum(t.stats.range) ||

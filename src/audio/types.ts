@@ -209,6 +209,7 @@ export interface MortarDetonateEventLike {
   readonly y?: number | undefined;
   readonly radius?: number | undefined;
   readonly intensity?: number | undefined;
+  readonly hitCount?: number | undefined;
   readonly [key: string]: unknown;
 }
 

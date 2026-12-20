@@ -3,6 +3,7 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  assertSafeBaseDir,
   inspectPathColonAndReservedDevice,
   WINDOWS_DEVICE_PREFIX_REGEX,
   WINDOWS_DRIVE_RELATIVE_REGEX,
@@ -63,14 +64,7 @@ function assertSafeBudgetBaseDir(baseDir: string | undefined): string | undefine
   if (baseDir === undefined) {
     return undefined;
   }
-  if (typeof baseDir !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(baseDir)) {
-    throw new Error('Invalid baseDir: path must not contain ASCII control characters');
-  }
-  const trimmed = baseDir.trim();
-  if (trimmed.length === 0) {
-    throw new Error('Invalid baseDir: expected non-empty path');
-  }
-  return resolve(trimmed);
+  return assertSafeBaseDir(baseDir);
 }
 
 export interface BundleBudgetLimits {
@@ -1078,7 +1072,6 @@ export function parseBudgetCliArgs(argv: readonly string[]): ParsedBudgetCliArgs
 
 export function runBudgetCli(argv: readonly string[], projectRoot = process.cwd()): number {
   const wantsJson = argv.includes('--json');
-  const resolvedRoot = resolve(projectRoot);
   try {
     const args = parseBudgetCliArgs(argv);
     if (args.help) {
@@ -1088,7 +1081,7 @@ export function runBudgetCli(argv: readonly string[], projectRoot = process.cwd(
 
     const report = evaluateBundleBudget({
       distDir: args.distDir,
-      baseDir: resolvedRoot,
+      baseDir: projectRoot,
       ...(args.zipPath !== undefined ? { zipPath: args.zipPath } : {}),
       ...(args.baselinePath !== undefined ? { baselinePath: args.baselinePath } : {}),
       limits: {

@@ -3,7 +3,9 @@ import { lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import {
+  assertSafeBaseDir,
   inspectPathColonAndReservedDevice,
+  PathCollisionTrie,
   WINDOWS_DEVICE_PREFIX_REGEX,
   WINDOWS_DRIVE_RELATIVE_REGEX,
 } from './path-safety.ts';
@@ -29,7 +31,8 @@ const MAX_ZIP32_BYTES = 0xfffffffe;
 const MAX_EOCD_COMMENT_BYTES = 65_535;
 const DEFAULT_MAX_EXTRACT_BYTES = 256 * 1024 * 1024;
 const ZIP_WINDOWS_REPARSE_ATTR = 0x0400;
-const WINDOWS_RESERVED_SEGMENT_REGEX = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\s*(?:\.|$))/i;
+const WINDOWS_RESERVED_SEGMENT_REGEX =
+  /^(?:CON|PRN|AUX|NUL|COM[0-9\u00b9\u00b2\u00b3]|LPT[0-9\u00b9\u00b2\u00b3])(?:\s*(?:\.|$))/i;
 const WINDOWS_ILLEGAL_CHARS_REGEX = /[<>:"|?*]/;
 const WINDOWS_DRIVE_PREFIX_REGEX = /^[A-Za-z]:/;
 
@@ -179,46 +182,25 @@ export function normalizeZipEntryPath(rawPath: string): string {
 function registerPathAndCheckCollisions(
   safePath: string,
   isDirectory: boolean,
-  seenFiles: Set<string>,
-  seenDirs: Map<string, string>,
-  seenExplicitDirs?: Set<string>,
+  pathTrie: PathCollisionTrie,
+  trackExplicitDirs = false,
 ): void {
-  const foldKey = safePath.toLowerCase();
-  const segments = safePath.split('/');
-
-  // Register ancestor directories and ensure none collide with an existing file or differing directory casing
-  let prefix = '';
-  const ancestorLimit = isDirectory ? segments.length : segments.length - 1;
-  for (let i = 0; i < ancestorLimit; i += 1) {
-    prefix = i === 0 ? segments[i]! : `${prefix}/${segments[i]!}`;
-    const prefixKey = prefix.toLowerCase();
-    if (seenFiles.has(prefixKey)) {
-      throw new Error(`ZIP path collides between file and directory: "${safePath}"`);
-    }
-    const existingDir = seenDirs.get(prefixKey);
-    if (existingDir !== undefined && existingDir !== prefix) {
-      throw new Error(`Case-colliding ZIP directory path "${prefix}" conflicts with "${existingDir}"`);
-    }
-    seenDirs.set(prefixKey, prefix);
-  }
-
-  if (isDirectory) {
-    if (seenExplicitDirs !== undefined) {
-      if (seenExplicitDirs.has(foldKey)) {
-        throw new Error(`Duplicate or case-colliding ZIP directory entry: "${safePath}/"`);
-      }
-      seenExplicitDirs.add(foldKey);
-    }
+  const result = pathTrie.register(safePath, isDirectory, trackExplicitDirs);
+  if (result.ok) {
     return;
   }
-
-  if (seenFiles.has(foldKey)) {
-    throw new Error(`Duplicate or case-colliding ZIP entry path: "${safePath}"`);
+  switch (result.kind) {
+    case 'file-dir-collision':
+      throw new Error(`ZIP path collides between file and directory: "${safePath}"`);
+    case 'dir-case-collision':
+      throw new Error(
+        `Case-colliding ZIP directory path "${result.incomingDir}" conflicts with "${result.existingDir}"`,
+      );
+    case 'duplicate-explicit-dir':
+      throw new Error(`Duplicate or case-colliding ZIP directory entry: "${safePath}/"`);
+    case 'duplicate-file':
+      throw new Error(`Duplicate or case-colliding ZIP entry path: "${safePath}"`);
   }
-  if (seenDirs.has(foldKey)) {
-    throw new Error(`ZIP path collides between file and directory: "${safePath}"`);
-  }
-  seenFiles.add(foldKey);
 }
 
 interface PreparedZipEntry {
@@ -268,12 +250,11 @@ export function createDeterministicZip(
   const { dosTime, dosDate } = epochSecToDosDateTimeUtc(options.mtimeEpochSec ?? 0);
 
   const normalizedEntries: { readonly path: string; readonly data: Uint8Array }[] = [];
-  const seenFiles = new Set<string>();
-  const seenDirs = new Map<string, string>();
+  const pathTrie = new PathCollisionTrie();
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i]!;
     const safePath = normalizeZipEntryPath(entry.path);
-    registerPathAndCheckCollisions(safePath, false, seenFiles, seenDirs);
+    registerPathAndCheckCollisions(safePath, false, pathTrie);
     normalizedEntries.push({ path: safePath, data: entry.data });
   }
 
@@ -450,9 +431,7 @@ export function readZipEntries(
   }
 
   const parsed: ParsedZipEntry[] = [];
-  const seenFiles = new Set<string>();
-  const seenDirs = new Map<string, string>();
-  const seenExplicitDirs = new Set<string>();
+  const pathTrie = new PathCollisionTrie();
   let totalUncompressed = 0;
   let pos = cdOffset;
   const cdEnd = cdOffset + cdSize;
@@ -579,25 +558,35 @@ export function readZipEntries(
           throw new Error(`Invalid non-empty directory entry inside ZIP archive: "${rawName}"`);
         }
       } else {
+        const compressedSlice = archiveBytes.subarray(dataStart, dataEnd);
         let inflated: Uint8Array;
+        let bytesRead: number;
         try {
-          inflated = inflateRawSync(archiveBytes.subarray(dataStart, dataEnd), {
+          const res = inflateRawSync(compressedSlice, {
             maxOutputLength: 1,
+            info: true,
           });
+          inflated = res.buffer;
+          bytesRead = res.engine.bytesWritten;
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           throw new Error(`Failed to inflate ZIP directory entry "${rawName}": ${message}`);
+        }
+        if (bytesRead !== compressedSlice.byteLength) {
+          throw new Error(
+            `Corrupt ZIP directory entry "${rawName}": DEFLATE payload has ${compressedSlice.byteLength - bytesRead} trailing unconsumed byte(s)`,
+          );
         }
         if (inflated.byteLength !== 0) {
           throw new Error(`Invalid non-empty directory entry inside ZIP archive: "${rawName}"`);
         }
       }
-      registerPathAndCheckCollisions(safeDirPath, true, seenFiles, seenDirs, seenExplicitDirs);
+      registerPathAndCheckCollisions(safeDirPath, true, pathTrie, true);
       continue;
     }
 
     const safePath = normalizeZipEntryPath(rawName);
-    registerPathAndCheckCollisions(safePath, false, seenFiles, seenDirs, seenExplicitDirs);
+    registerPathAndCheckCollisions(safePath, false, pathTrie, true);
 
     if (method !== ZIP_METHOD_STORE && method !== ZIP_METHOD_DEFLATE) {
       throw new Error(`Unsupported ZIP compression method ${method} for "${safePath}"`);
@@ -657,13 +646,23 @@ export function readZipEntries(
       }
       data = new Uint8Array(compressedSlice);
     } else {
+      let bytesRead: number;
       try {
         const inflateCap = Math.max(1, Math.min(remainingBudget, uncompressedSize));
-        const inflated = inflateRawSync(compressedSlice, { maxOutputLength: inflateCap });
+        const { buffer: inflated, engine } = inflateRawSync(compressedSlice, {
+          maxOutputLength: inflateCap,
+          info: true,
+        });
+        bytesRead = engine.bytesWritten;
         data = new Uint8Array(inflated.buffer, inflated.byteOffset, inflated.byteLength);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         throw new Error(`Failed to inflate ZIP entry "${safePath}": ${message}`);
+      }
+      if (bytesRead !== compressedSlice.byteLength) {
+        throw new Error(
+          `Corrupt ZIP entry "${safePath}": DEFLATE payload has ${compressedSlice.byteLength - bytesRead} trailing unconsumed byte(s)`,
+        );
       }
     }
 
@@ -737,20 +736,7 @@ export function extractZipSafe(
   }
   let resolvedBaseDir = resolve(process.cwd());
   if (options.baseDir !== undefined) {
-    if (typeof options.baseDir !== 'string' || /[\x00-\x1f\x7f]/.test(options.baseDir)) {
-      throw new Error('Invalid baseDir: path must not contain ASCII control characters');
-    }
-    const trimmedBaseDir = options.baseDir.trim();
-    if (trimmedBaseDir.length === 0) {
-      throw new Error('Invalid baseDir: expected non-empty path');
-    }
-    if (
-      WINDOWS_DEVICE_PREFIX_REGEX.test(trimmedBaseDir) ||
-      WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmedBaseDir)
-    ) {
-      throw new Error(`Invalid baseDir: unsafe Windows path "${trimmedBaseDir}"`);
-    }
-    resolvedBaseDir = resolve(trimmedBaseDir);
+    resolvedBaseDir = assertSafeBaseDir(options.baseDir);
   }
   const resolvedDest = resolve(resolvedBaseDir, trimmedDest);
   const destHazard = inspectPathColonAndReservedDevice(trimmedDest, resolvedDest, resolvedBaseDir);
