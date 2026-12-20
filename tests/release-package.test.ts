@@ -3597,6 +3597,8 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         }
         const colonReport = await verifyReleaseArtifact({
           zipPath: pkg.zipPath,
+          // Under mocked 'linux' on Windows, pass repoDir so ambient C:\ prefix on pkg.zipPath is stripped while process.cwd() stays on unrelatedDrive
+          baseDir: repoDir,
           skipBrowser: true,
         });
         expect(colonReport.ok, `errors: ${colonReport.errors.join('; ')}`).toBe(true);
@@ -4279,6 +4281,195 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       const parsedChromeErr = JSON.parse(logs[0]!) as { ok: boolean; errors: string[] };
       expect(parsedChromeErr.ok).toBe(false);
       expect(parsedChromeErr.errors[0]).toMatch(/Invalid chromePath/i);
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
+  it('[R188 / R187-1] verifyReleaseArtifact & parseVerifyCliArgs reject unsafe dirPath/zipPath (non-string, device-prefix, drive-relative, ADS, reserved device)', async () => {
+    const unsafeRuntimePaths: readonly unknown[] = [
+      null,
+      123,
+      '',
+      '   ',
+      '\ndist',
+      'dist\x00',
+      '\\\\?\\C:\\tmp',
+      '\\\\.\\pipe\\pkg',
+      '\\\\?\\UNC\\server\\share\\pkg',
+      '//?/D:/tmp',
+      '//./pipe/pkg',
+      'C:rel',
+      'C:',
+      'pkg.zip::$DATA',
+      'CON',
+      'COM\u00b9',
+      'sub/LPT\u00b2/pkg',
+    ];
+
+    for (const badPath of unsafeRuntimePaths) {
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: badPath as string,
+          skipBrowser: false,
+        }),
+        `verifyReleaseArtifact should reject dirPath=${JSON.stringify(badPath)}`,
+      ).rejects.toThrow(/Invalid dirPath/i);
+
+      await expect(
+        verifyReleaseArtifact({
+          zipPath: badPath as string,
+          skipBrowser: false,
+        }),
+        `verifyReleaseArtifact should reject zipPath=${JSON.stringify(badPath)}`,
+      ).rejects.toThrow(/Invalid zipPath/i);
+    }
+
+    // parseVerifyCliArgs fails fast on device-prefix and drive-relative --dir / --zip values
+    for (const badCliPath of [
+      '\\\\?\\C:\\tmp',
+      '\\\\.\\pipe\\pkg',
+      '\\\\?\\UNC\\server\\share\\pkg',
+      '//?/D:/tmp',
+      '//./pipe/pkg',
+      'C:rel',
+      'C:',
+    ]) {
+      expect(
+        () => parseVerifyCliArgs([`--dir=${badCliPath}`]),
+        `parseVerifyCliArgs should reject --dir=${badCliPath}`,
+      ).toThrow(/Invalid dirPath/i);
+      expect(
+        () => parseVerifyCliArgs(['--dir', badCliPath]),
+        `parseVerifyCliArgs should reject --dir ${badCliPath}`,
+      ).toThrow(/Invalid dirPath/i);
+      expect(
+        () => parseVerifyCliArgs([`--zip=${badCliPath}`]),
+        `parseVerifyCliArgs should reject --zip=${badCliPath}`,
+      ).toThrow(/Invalid zipPath/i);
+      expect(
+        () => parseVerifyCliArgs(['--zip', badCliPath]),
+        `parseVerifyCliArgs should reject --zip ${badCliPath}`,
+      ).toThrow(/Invalid zipPath/i);
+    }
+
+    // Preserve existing Missing value errors on empty --dir= / --zip= and allow valid paths
+    expect(() => parseVerifyCliArgs(['--dir='])).toThrow(/Missing value for flag --dir/i);
+    expect(() => parseVerifyCliArgs(['--zip='])).toThrow(/Missing value for flag --zip/i);
+    expect(parseVerifyCliArgs(['--dir=C:\\release\\pkg']).dirPath).toBe('C:\\release\\pkg');
+    expect(parseVerifyCliArgs(['--zip= /tmp/ashtide-playable.zip ']).zipPath).toBe(
+      '/tmp/ashtide-playable.zip',
+    );
+
+    // Verify ambient POSIX colon baseDir does not false-positive on valid relative/in-base zipPath while user ADS/reserved still fail
+    const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      const colonBase = resolve('/builds/org:ashtide');
+      const okMissing = await verifyReleaseArtifact({
+        zipPath: resolve(colonBase, 'rel/missing.zip'),
+        baseDir: colonBase,
+        skipBrowser: true,
+      });
+      expect(okMissing.ok).toBe(false);
+      expect(okMissing.errors[0]).toMatch(/Release ZIP archive not found/i);
+
+      await expect(
+        verifyReleaseArtifact({
+          zipPath: resolve(colonBase, 'rel/pkg.zip::$DATA'),
+          baseDir: colonBase,
+          skipBrowser: true,
+        }),
+      ).rejects.toThrow(/Invalid zipPath/i);
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: resolve(colonBase, 'COM\u00b9'),
+          baseDir: colonBase,
+          skipBrowser: true,
+        }),
+      ).rejects.toThrow(/Invalid dirPath/i);
+    } finally {
+      if (origPlatformDesc !== undefined) {
+        Object.defineProperty(process, 'platform', origPlatformDesc);
+      }
+    }
+
+    // runVerifyCli --json catches ADS / reserved-device dirPath & zipPath cleanly and exits 1
+    const logs: string[] = [];
+    const errs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...a) => errs.push(a.join(' ')));
+    try {
+      for (const [flag, pattern] of [
+        ['--zip=pkg.zip::$DATA', /Invalid zipPath/i],
+        ['--zip=CON', /Invalid zipPath/i],
+        ['--dir=pkg.zip::$DATA', /Invalid dirPath/i],
+        ['--dir=COM\u00b9', /Invalid dirPath/i],
+        ['--dir=C:rel', /Invalid dirPath/i],
+        ['--zip=\\\\?\\C:\\tmp', /Invalid zipPath/i],
+      ] as const) {
+        logs.length = 0;
+        errs.length = 0;
+        const exitCode = await runVerifyCli([flag, '--skip-browser', '--json']);
+        expect(exitCode, `runVerifyCli(${flag}) should return 1`).toBe(1);
+        expect(errs).toHaveLength(0);
+        const parsed = JSON.parse(logs[0]!) as { ok: boolean; errors: string[] };
+        expect(parsed.ok).toBe(false);
+        expect(parsed.errors[0]).toMatch(pattern);
+      }
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
+  it('[R188 / R187-3] runReleaseCli, runReleasePipeline, and discoverReleaseGateTestFiles validate projectRoot via assertSafeBaseDir', async () => {
+    const badRoots: readonly unknown[] = [
+      '',
+      '   ',
+      '\\\\?\\C:\\tmp',
+      '\\\\.\\pipe',
+      '//?/D:/tmp',
+      'C:rel',
+      '/tmp/\nevil',
+      null,
+    ];
+    const parsedArgs = parseReleaseCliArgs(['--skip-checks', '--no-repro']);
+    const logs: string[] = [];
+    const errs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...a) => errs.push(a.join(' ')));
+    try {
+      for (const badRoot of badRoots) {
+        expect(
+          () => discoverReleaseGateTestFiles(badRoot as string),
+          `discoverReleaseGateTestFiles should reject ${JSON.stringify(badRoot)}`,
+        ).toThrow(/Invalid baseDir/i);
+
+        await expect(
+          runReleasePipeline(badRoot as string, parsedArgs),
+          `runReleasePipeline should reject ${JSON.stringify(badRoot)}`,
+        ).rejects.toThrow(/Invalid baseDir/i);
+
+        logs.length = 0;
+        errs.length = 0;
+        const exitCode = await runReleaseCli(['--json'], badRoot as string);
+        expect(
+          exitCode,
+          `runReleaseCli(['--json'], ${JSON.stringify(badRoot)}) should return 1`,
+        ).toBe(1);
+        expect(errs).toHaveLength(0);
+        expect(logs.length).toBeGreaterThan(0);
+        const parsed = JSON.parse(logs[0]!) as { ok: boolean; errors: string[] };
+        expect(parsed.ok).toBe(false);
+        expect(parsed.errors[0]).toMatch(/Invalid baseDir/i);
+
+        await expect(
+          runReleaseCli(['--skip-checks', '--no-repro'], badRoot as string),
+          `runReleaseCli non-json should reject ${JSON.stringify(badRoot)}`,
+        ).rejects.toThrow(/Invalid baseDir/i);
+      }
     } finally {
       logSpy.mockRestore();
       errSpy.mockRestore();
