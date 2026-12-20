@@ -114,6 +114,7 @@ export interface BotCardConstants {
   readonly chargeCapacitorPierceBonus?: number;
   readonly glassBountySpeedMult?: number;
   readonly sniperFarWorldPx?: number;
+  readonly sniperFarPierceBonus?: number;
   readonly quenchCoolFireRateMult?: number;
   readonly quenchCooldownTicks?: number;
   readonly quenchRecoveryTicks?: number;
@@ -200,6 +201,8 @@ export interface BotCardConstants {
   readonly casingBypassHeavyShredBonus?: number;
   readonly alternatingOddArmorShredBonus?: number;
   readonly alternatingEvenArmorShredMult?: number;
+  readonly alternatingOddShieldDamageMult?: number;
+  readonly maxJointCardShieldDamageMult?: number;
   readonly corpseShrapnelRadius?: number;
   readonly corpseShrapnelMaxHpRatio?: number;
   readonly corpseShrapnelHealthyThreshold?: number;
@@ -590,6 +593,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.sniperFarWorldPx)
       ? cardConstants.sniperFarWorldPx
       : 487.5;
+  const SNIPER_FAR_PIERCE_BONUS =
+    typeof cardConstants?.sniperFarPierceBonus === 'number' &&
+    Number.isFinite(cardConstants.sniperFarPierceBonus)
+      ? Math.min(2, Math.max(0, Math.floor(cardConstants.sniperFarPierceBonus)))
+      : 0;
   const QUENCH_COOL_FR_MULT =
     typeof cardConstants?.quenchCoolFireRateMult === 'number' &&
     Number.isFinite(cardConstants.quenchCoolFireRateMult)
@@ -1121,6 +1129,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     cardConstants.alternatingEvenArmorShredMult >= 0
       ? Math.min(1, Math.max(0, cardConstants.alternatingEvenArmorShredMult))
       : 0;
+  const ALTERNATING_ODD_SHIELD_DMG_MULT =
+    typeof cardConstants?.alternatingOddShieldDamageMult === 'number' &&
+    Number.isFinite(cardConstants.alternatingOddShieldDamageMult) &&
+    cardConstants.alternatingOddShieldDamageMult > 0
+      ? Math.min(1.6, Math.max(1, cardConstants.alternatingOddShieldDamageMult))
+      : 1.35;
+  const MAX_JOINT_CARD_SHIELD_DMG_MULT =
+    typeof cardConstants?.maxJointCardShieldDamageMult === 'number' &&
+    Number.isFinite(cardConstants.maxJointCardShieldDamageMult) &&
+    cardConstants.maxJointCardShieldDamageMult >= 1
+      ? Math.min(4, Math.max(1, cardConstants.maxJointCardShieldDamageMult))
+      : 1.7;
   // [R102-1] #10 ballistics-shrapnel-deathburst dynamic SSOT constants (30u / 8% maxHp / >60% 0.75x)
   const CORPSE_SHRAPNEL_RADIUS =
     typeof cardConstants?.corpseShrapnelRadius === 'number' &&
@@ -3134,6 +3154,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     coldBoreShieldBonusRatio = 0,
     ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
     shrapnelWeightCache?: Map<number, number>,
+    alternatingEvenUnshieldedBonus = 0,
   ): BotAimDecision {
     const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
@@ -3274,6 +3295,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (coldBoreShieldBonusRatio > 0 && a.shield > 0) {
         score += 260 * coldBoreShieldBonusRatio;
+      } else if (alternatingEvenUnshieldedBonus > 0 && a.shield <= 0) {
+        score += 180 * alternatingEvenUnshieldedBonus;
       }
       if (isCommittedMutualTarget(a, railPlan)) {
         score += Math.max(115, RAIL_CORRIDOR_MUTUAL_Y_BAND_PX * 1.6);
@@ -3431,6 +3454,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     } = { active: false, committedSide: 0, midX: RAIL_CORRIDOR_MID_X, mutualIds: EMPTY_NUMBER_SET },
     coldBoreShieldBonusRatio = 0,
     ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
+    alternatingEvenUnshieldedBonus = 0,
   ): BotAimDecision {
     // [R33-3 / R39-4 / R82-1] #37 scorch-fuel-air shrinks live SSOT cinderlob mortar blast radius (67 * 0.95 = 63.65px)
     const BLAST_RADIUS = hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')
@@ -3535,6 +3559,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (coldBoreShieldBonusRatio > 0 && a.shield > 0) {
         w += 2.4 * coldBoreShieldBonusRatio;
+      } else if (alternatingEvenUnshieldedBonus > 0 && a.shield <= 0) {
+        w += 1.6 * alternatingEvenUnshieldedBonus;
       }
       if (isCommittedMutualTarget(a, railPlan)) {
         w += 1.15;
@@ -3649,6 +3675,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     coldBoreShieldBonusRatio = 0,
     ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
     shrapnelWeightCache?: Map<number, number>,
+    alternatingEvenUnshieldedBonus = 0,
   ): BotAimDecision {
     const CORRIDOR_HALF_WIDTH = 28;
     const MAX_APEX_DIST = 880;
@@ -3770,6 +3797,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         if (coldBoreShieldBonusRatio > 0 && b.shield > 0) {
           w += 2.4 * coldBoreShieldBonusRatio;
+        } else if (alternatingEvenUnshieldedBonus > 0 && b.shield <= 0) {
+          w += 1.6 * alternatingEvenUnshieldedBonus;
         }
         if (isCommittedMutualTarget(b, railPlan)) {
           w += 1.15;
@@ -3907,6 +3936,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     coldBoreShieldBonusRatio = 0,
     ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
     shrapnelWeightCache?: Map<number, number>,
+    alternatingEvenUnshieldedBonus = 0,
   ): BotAimDecision {
     const isLance = turretId === 'ashlance';
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
@@ -3917,6 +3947,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const hasSlagContagion = hasCard(appliedCardIds, 'ballistics-slag-contagion');
     const hasShredResonance = hasCard(appliedCardIds, 'ballistics-shred-resonance');
     const hasSniperHorizon = hasCard(appliedCardIds, 'ballistics-sniper-horizon');
+    const hasSniperFarPierce =
+      hasSniperHorizon &&
+      !isCardExcludedForTurret('ballistics-sniper-horizon', turretId) &&
+      SNIPER_FAR_PIERCE_BONUS > 0;
     const hasStormPylonSurge = hasCard(appliedCardIds, 'tide-storm-pylon-surge');
     const hasVolatileAshfall = hasCard(appliedCardIds, 'tide-volatile-ashfall');
     const hasShatterBreachCharge = hasCard(appliedCardIds, 'ballistics-shatter-breach-charge');
@@ -3961,12 +3995,29 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       aligned.sort((x, y) => x.along - y.along);
 
       let rayScore = 0;
-      const maxHits = Math.min(
-        maxHitsPerRay + (hasHalfChanceRedlineExtraHit ? 1 : 0),
-        aligned.length,
-      );
-      for (let k = 0; k < maxHits; k += 1) {
+      let effectiveRayHitCap = maxHitsPerRay;
+      let farPierceGranted = false;
+      for (
+        let k = 0;
+        k < Math.min(effectiveRayHitCap + (hasHalfChanceRedlineExtraHit ? 1 : 0), aligned.length);
+        k += 1
+      ) {
         const b = aligned[k]!.asher;
+        const hitBlocksPierce = blocksLinePierce(b);
+        const distToTarget = hasSniperHorizon
+          ? Math.hypot(b.simX - TURRET_X, b.simY - TURRET_Y)
+          : 0;
+        // [R105-3A] #12 ballistics-sniper-horizon farPierceBonus: granted ONCE per linear ray
+        // on the first non-shieldBlocksPierce hit beyond SNIPER_FAR_WORLD_PX BEFORE #33 terminal evaluation.
+        if (
+          hasSniperFarPierce &&
+          !farPierceGranted &&
+          !hitBlocksPierce &&
+          distToTarget > SNIPER_FAR_WORLD_PX
+        ) {
+          farPierceGranted = true;
+          effectiveRayHitCap += SNIPER_FAR_PIERCE_BONUS;
+        }
         const rampMult = isLance
           ? 1 + 0.21 * k
           : hasChokeBore
@@ -4040,6 +4091,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         if (coldBoreShieldBonusRatio > 0 && b.shield > 0) {
           w += 3.0 * coldBoreShieldBonusRatio;
+        } else if (alternatingEvenUnshieldedBonus > 0 && b.shield <= 0) {
+          w += 1.8 * alternatingEvenUnshieldedBonus;
         }
         if (isCommittedMutualTarget(b, railPlan)) {
           w += 1.35;
@@ -4069,23 +4122,21 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         // never discount approaching defense-line targets (simY >= 560, which covers all < 255px near targets),
         // and omit the fixed +1.2 bonus whenever any approaching target exists so a solo top-of-road spawn
         // never outscores a near-wall multi-target piercing column.
-        if (hasSniperHorizon) {
-          const distToTarget = Math.hypot(b.simX - TURRET_X, b.simY - TURRET_Y);
-          if (distToTarget > SNIPER_FAR_WORLD_PX) {
-            w = hasApproachingThreat ? w * 1.2 : w * 1.35 + 0.6;
-          }
+        if (hasSniperHorizon && distToTarget > SNIPER_FAR_WORLD_PX) {
+          w = hasApproachingThreat ? w * 1.2 : w * 1.35 + 0.6;
         }
-        // [R49-3] #33 terminal-execution: guaranteed 135% crit + kill-refund bonus at terminal hit index (maxHitsPerRay - 1)
-        if (hasTerminalExecution && k === maxHitsPerRay - 1) {
+        // [R49-3 / R105-3A] #33 terminal-execution: guaranteed 135% crit + kill-refund bonus at terminal hit index
+        // (effectiveRayHitCap - 1, dynamically shifted if #12 farPierceBonus extended the ray)
+        if (hasTerminalExecution && k === effectiveRayHitCap - 1) {
           w *= 1.55;
           const killThresh = isLance ? 180 : 260;
           if (!b.isBoss && b.hp + b.shield <= killThresh) {
-            w += aligned.length > maxHitsPerRay ? 1.4 : 0.45;
+            w += aligned.length > effectiveRayHitCap ? 1.4 : 0.45;
           }
         }
-        rayScore += hasHalfChanceRedlineExtraHit && k === maxHitsPerRay ? w * 0.5 : w;
+        rayScore += hasHalfChanceRedlineExtraHit && k === effectiveRayHitCap ? w * 0.5 : w;
         // [R29-D1-3] Shielded slag-aegis (shieldBlocksPierce) intercepts linear piercing rays
-        if (blocksLinePierce(b)) {
+        if (hitBlocksPierce) {
           break;
         }
       }
@@ -4140,6 +4191,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     coldBoreShieldBonusRatio = 0,
     ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
     shrapnelWeightCache?: Map<number, number>,
+    alternatingEvenUnshieldedBonus = 0,
   ): BotAimDecision {
     const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
     const hasSlagContagion = hasCard(appliedCardIds, 'ballistics-slag-contagion');
@@ -4272,6 +4324,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           }
           if (coldBoreShieldBonusRatio > 0 && a.shield > 0) {
             s += 260 * coldBoreShieldBonusRatio;
+          } else if (alternatingEvenUnshieldedBonus > 0 && a.shield <= 0) {
+            s += 180 * alternatingEvenUnshieldedBonus;
           }
           if (isCommittedMutualTarget(a, railPlan)) {
             s += 140;
@@ -4378,6 +4432,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (coldBoreShieldBonusRatio > 0 && u.shield > 0) {
         d -= Math.min(180, coldBoreShieldBonusRatio * 240);
+      } else if (alternatingEvenUnshieldedBonus > 0 && u.shield <= 0) {
+        d -= Math.min(100, alternatingEvenUnshieldedBonus * 200);
       }
       if (isCommittedMutualTarget(u, railPlan)) {
         d -= railCreditPx;
@@ -4441,13 +4497,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       hasRedlineGov &&
       inRedline &&
       (!hasValidShotsFired || (Math.trunc(shotsFired) & 1) === 0);
-    if (
-      (!hasChokeBore && !hasChargeCapacitor && !hasRedlinePierceActive) ||
-      engageable.length < 2
-    ) {
+    const hasSniperHorizon = hasCard(appliedCardIds, 'ballistics-sniper-horizon');
+    const hasSniperFarPierceActive =
+      hasSniperHorizon &&
+      !isCardExcludedForTurret('ballistics-sniper-horizon', 'ashrain') &&
+      SNIPER_FAR_PIERCE_BONUS > 0;
+    const hasBasePierceRayEnabler =
+      hasChokeBore || hasChargeCapacitor || hasRedlinePierceActive;
+    if ((!hasBasePierceRayEnabler && !hasSniperFarPierceActive) || engageable.length < 2) {
       return false;
     }
-    const hasSniperHorizon = hasCard(appliedCardIds, 'ballistics-sniper-horizon');
     const scorchUrgentY = SCORCH_WAKE_NEAR_DEATH_MIN_Y - 20;
     const spitterStopBonusPx = resolveSpitterStopBonusPx(appliedCardIds);
     const hexerParkedUrgentY = Math.max(TOP_ENGAGE_Y, 412 - spitterStopBonusPx);
@@ -4486,7 +4545,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
     const maxHitsPerRay = computePiercingRayCap('ashrain', appliedCardIds, inRedline, shotsFired);
     const effectiveMaxHitsPerRay = maxHitsPerRay + (hasHalfChanceRedlineExtraHit ? 1 : 0);
-    if (effectiveMaxHitsPerRay < 2) {
+    if (effectiveMaxHitsPerRay + (hasSniperFarPierceActive ? SNIPER_FAR_PIERCE_BONUS : 0) < 2) {
       return false;
     }
     for (let i = 0; i < engageable.length; i += 1) {
@@ -4520,20 +4579,36 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       aligned.sort((x, y) => x.along - y.along);
       let pierceHits = 0;
       let farPierceHits = 0;
-      const hitCap = Math.min(effectiveMaxHitsPerRay, aligned.length);
-      for (let k = 0; k < hitCap; k += 1) {
+      let rayCap = maxHitsPerRay;
+      let farPierceGrantedOnRay = false;
+      for (
+        let k = 0;
+        k < Math.min(rayCap + (hasHalfChanceRedlineExtraHit ? 1 : 0), aligned.length);
+        k += 1
+      ) {
         const hitAsher = aligned[k]!.asher;
-        const isHalfChanceHit = hasHalfChanceRedlineExtraHit && k === maxHitsPerRay;
-        pierceHits += isHalfChanceHit ? 0.5 : 1;
-        if (
+        const hitBlocksPierce = blocksLinePierce(hitAsher);
+        const isFarHit =
           hasSniperHorizon &&
-          Math.hypot(hitAsher.simX - TURRET_X, hitAsher.simY - TURRET_Y) > SNIPER_FAR_WORLD_PX
-        ) {
+          Math.hypot(hitAsher.simX - TURRET_X, hitAsher.simY - TURRET_Y) > SNIPER_FAR_WORLD_PX;
+        if (hasSniperFarPierceActive && !farPierceGrantedOnRay && !hitBlocksPierce && isFarHit) {
+          farPierceGrantedOnRay = true;
+          rayCap += SNIPER_FAR_PIERCE_BONUS;
+        }
+        const isHalfChanceHit = hasHalfChanceRedlineExtraHit && k === rayCap;
+        pierceHits += isHalfChanceHit ? 0.5 : 1;
+        if (isFarHit) {
           farPierceHits += isHalfChanceHit ? 0.5 : 1;
         }
-        if (blocksLinePierce(hitAsher)) {
+        if (hitBlocksPierce) {
           break;
         }
+      }
+      if (!hasBasePierceRayEnabler) {
+        if (farPierceGrantedOnRay && pierceHits >= 2) {
+          return true;
+        }
+        continue;
       }
       if (
         (pierceHits >= 2 || (hasHalfChanceRedlineExtraHit && pierceHits >= 1.5)) &&
@@ -5089,14 +5164,47 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             controller.lastHeatRatio >= 0
           ? controller.lastHeatRatio
           : null;
-    const coldBoreShieldBonusRatio =
+    const knownShotsFired =
+      liveShotsFired !== undefined
+        ? typeof liveShotsFired === 'number' &&
+          Number.isFinite(liveShotsFired) &&
+          liveShotsFired >= 0
+          ? Math.trunc(liveShotsFired)
+          : undefined
+        : controller !== undefined &&
+            typeof controller.lastShotsFired === 'number' &&
+            Number.isFinite(controller.lastShotsFired) &&
+            controller.lastShotsFired >= 0
+          ? Math.trunc(controller.lastShotsFired)
+          : undefined;
+    const coldBoreActiveForShield =
       hasCard(appliedCardIds, 'chassis-cold-bore-chamber') &&
       !isCardExcludedForTurret('chassis-cold-bore-chamber', turretId) &&
       resolvedAimHeatRatio !== null &&
       resolvedAimHeatRatio <= COLD_BORE_COLD_THRESHOLD / 100 + 1e-6 &&
-      COLD_BORE_COLD_SHIELD_DMG_MULT > 1 + 1e-6
-        ? COLD_BORE_COLD_SHIELD_DMG_MULT - 1
-        : 0;
+      COLD_BORE_COLD_SHIELD_DMG_MULT > 1 + 1e-6;
+    const alternatingActiveForAim =
+      hasCard(appliedCardIds, 'chassis-alternating-barrels') &&
+      !isCardExcludedForTurret('chassis-alternating-barrels', turretId) &&
+      knownShotsFired !== undefined;
+    const isAlternatingOddShot = alternatingActiveForAim && (knownShotsFired & 1) === 0;
+    const isAlternatingEvenShot = alternatingActiveForAim && (knownShotsFired & 1) === 1;
+    const oddShieldActive =
+      isAlternatingOddShot && ALTERNATING_ODD_SHIELD_DMG_MULT > 1 + 1e-6;
+    const combinedShieldMult =
+      coldBoreActiveForShield && oddShieldActive
+        ? Math.min(
+            MAX_JOINT_CARD_SHIELD_DMG_MULT,
+            COLD_BORE_COLD_SHIELD_DMG_MULT * ALTERNATING_ODD_SHIELD_DMG_MULT,
+          )
+        : coldBoreActiveForShield
+          ? COLD_BORE_COLD_SHIELD_DMG_MULT
+          : oddShieldActive
+            ? Math.min(MAX_JOINT_CARD_SHIELD_DMG_MULT, ALTERNATING_ODD_SHIELD_DMG_MULT)
+            : 1;
+    const coldBoreShieldBonusRatio = Math.max(0, combinedShieldMult - 1);
+    const alternatingEvenUnshieldedBonus =
+      isAlternatingEvenShot && coldBoreShieldBonusRatio <= 0 ? 0.25 : 0;
 
     const shrapnelWeightCache =
       turretId !== 'cinderlob' && hasCard(appliedCardIds, 'ballistics-shrapnel-deathburst')
@@ -5115,6 +5223,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           coldBoreShieldBonusRatio,
           ashencrownBacklashMap,
           shrapnelWeightCache,
+          alternatingEvenUnshieldedBonus,
         );
         break;
       case 'cinderlob':
@@ -5125,6 +5234,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           railPlan,
           coldBoreShieldBonusRatio,
           ashencrownBacklashMap,
+          alternatingEvenUnshieldedBonus,
         );
         break;
       case 'tidereel':
@@ -5136,6 +5246,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           coldBoreShieldBonusRatio,
           ashencrownBacklashMap,
           shrapnelWeightCache,
+          alternatingEvenUnshieldedBonus,
         );
         break;
       case 'ridgebreaker':
@@ -5145,26 +5256,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           engageable,
           appliedCardIds,
           Boolean(inRedline),
-          undefined,
+          knownShotsFired,
           railPlan,
           coldBoreShieldBonusRatio,
           ashencrownBacklashMap,
           shrapnelWeightCache,
+          alternatingEvenUnshieldedBonus,
         );
         break;
       case 'ashrain': {
-        const knownShotsFired =
-          liveShotsFired !== undefined
-            ? typeof liveShotsFired === 'number' &&
-              Number.isFinite(liveShotsFired) &&
-              liveShotsFired >= 0
-              ? Math.trunc(liveShotsFired)
-              : undefined
-            : controller !== undefined &&
-                Number.isFinite(controller.lastShotsFired) &&
-                controller.lastShotsFired >= 0
-              ? Math.trunc(controller.lastShotsFired)
-              : undefined;
         baseDecision = shouldUseAshrainPiercingRayAim(
           engageable,
           appliedCardIds,
@@ -5181,6 +5281,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
               coldBoreShieldBonusRatio,
               ashencrownBacklashMap,
               shrapnelWeightCache,
+              alternatingEvenUnshieldedBonus,
             )
           : decideAshrainAim(
               engageable,
@@ -5189,6 +5290,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
               coldBoreShieldBonusRatio,
               ashencrownBacklashMap,
               shrapnelWeightCache,
+              alternatingEvenUnshieldedBonus,
             );
         break;
       }
@@ -5200,6 +5302,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           coldBoreShieldBonusRatio,
           ashencrownBacklashMap,
           shrapnelWeightCache,
+          alternatingEvenUnshieldedBonus,
         );
         break;
     }
@@ -9813,11 +9916,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         // [C1-3] Zero-overheat tactical bot never triggers overheat-only blasts; avoid +4% heat tax
         return 10;
       case 'ballistics-sniper-horizon': {
-        // [R51-2] tidereel excluded via CARD_EXCLUDED_TURRETS above; dead tidereel branch removed
+        // [R51-2 / R105-3A] tidereel excluded via CARD_EXCLUDED_TURRETS above; scale dynamically with SNIPER_FAR_PIERCE_BONUS
+        // (0 extra when farPierceBonus===0, scaled up when farPierceBonus > 0).
         const base = turretId === 'ridgebreaker' || turretId === 'ashlance' ? 90 : 36;
+        const farPierceScoreBonus =
+          SNIPER_FAR_PIERCE_BONUS > 0
+            ? turretId === 'ridgebreaker' || turretId === 'ashlance'
+              ? SNIPER_FAR_PIERCE_BONUS * 4
+              : SNIPER_FAR_PIERCE_BONUS * 14
+            : 0;
         // [R28-D1.4 / R30-4 / R42-3] Wide 23-deg trifurcate fan dilutes long-range single-beam sniper value;
         // also apply directTaxPenalty so close-range 0.66x Boss tax never stacks into 4-tax collapse.
-        return (ownsTrifurcate ? base - 40 : base) - directTaxPenalty;
+        return (ownsTrifurcate ? base - 40 : base) + farPierceScoreBonus - directTaxPenalty;
       }
       case 'chassis-charge-capacitor':
         if (turretId === 'mawbore') {
@@ -9901,9 +10011,28 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         const base = turretId === 'ashrain' || turretId === 'cinderlob' ? 72 : 42;
         return ownsClusterCinderlets ? Math.max(12, base - 30) : base;
       }
-      case 'chassis-alternating-barrels':
-        // [R25-1.3] Without odd/even shot parity targeting, strips 50% shred/knockback on slow heavy cannons
-        return turretId === 'cinderlob' || turretId === 'ashlance' ? 34 : 48;
+      case 'chassis-alternating-barrels': {
+        // [R104-1 / #675 Commit 6X] Dynamic SSOT scoring with oddShieldDamageMultiplier (live 1.35x) +
+        // odd/even parity target switching, respecting #07x#09 MAX_JOINT_CARD_SHIELD_DMG_MULT (1.70x) cap.
+        const base = turretId === 'cinderlob' || turretId === 'ashlance' ? 36 : 40;
+        const effectiveOddShieldMult = Math.min(
+          MAX_JOINT_CARD_SHIELD_DMG_MULT,
+          ALTERNATING_ODD_SHIELD_DMG_MULT,
+        );
+        const marginalShieldGain = ownsColdBore
+          ? Math.max(
+              0,
+              Math.min(
+                MAX_JOINT_CARD_SHIELD_DMG_MULT,
+                COLD_BORE_COLD_SHIELD_DMG_MULT * ALTERNATING_ODD_SHIELD_DMG_MULT,
+              ) /
+                Math.max(1, COLD_BORE_COLD_SHIELD_DMG_MULT) -
+                1,
+            )
+          : Math.max(0, effectiveOddShieldMult - 1);
+        const shieldBreakBonus = Math.round(marginalShieldGain * 32);
+        return Math.max(12, Math.min(72, base + shieldBreakBonus));
+      }
       case 'survival-reactive-counterbarrage':
         if (turretId === 'ashlance') return 18;
         return turretId === 'cinderlob' || turretId === 'ridgebreaker' ? 36 : 46;
@@ -9950,7 +10079,29 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (ownsQuench) {
           return 12;
         }
-        const shieldBreakBonus = Math.round(Math.max(0, COLD_BORE_COLD_SHIELD_DMG_MULT - 1) * 40);
+        const ownsAlternatingBarrels = hasCard(owned, 'chassis-alternating-barrels');
+        const coldOwnMult = Math.min(
+          MAX_JOINT_CARD_SHIELD_DMG_MULT,
+          COLD_BORE_COLD_SHIELD_DMG_MULT,
+        );
+        const coldMarginalShieldGain =
+          ownsAlternatingBarrels && ALTERNATING_ODD_SHIELD_DMG_MULT > 1 + 1e-6
+            ? 0.5 * Math.max(0, coldOwnMult - 1) +
+              0.5 *
+                Math.max(
+                  0,
+                  Math.min(
+                    MAX_JOINT_CARD_SHIELD_DMG_MULT,
+                    COLD_BORE_COLD_SHIELD_DMG_MULT * ALTERNATING_ODD_SHIELD_DMG_MULT,
+                  ) /
+                    Math.max(
+                      1,
+                      Math.min(MAX_JOINT_CARD_SHIELD_DMG_MULT, ALTERNATING_ODD_SHIELD_DMG_MULT),
+                    ) -
+                    1,
+                )
+            : Math.max(0, coldOwnMult - 1);
+        const shieldBreakBonus = Math.round(coldMarginalShieldGain * 40);
         let score = 24 + shieldBreakBonus;
         if (hasCard(owned, 'ballistics-shatter-breach-charge')) {
           score += 14;
@@ -10458,6 +10609,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       chargeCapacitorPierceBonus: CHARGE_CAP_PIERCE_BONUS,
       glassBountySpeedMult: GLASS_BOUNTY_SPEED_MULT,
       sniperFarWorldPx: SNIPER_FAR_WORLD_PX,
+      sniperFarPierceBonus: SNIPER_FAR_PIERCE_BONUS,
       quenchCoolFireRateMult: QUENCH_COOL_FR_MULT,
       quenchCooldownTicks: QUENCH_COOLDOWN_TICKS,
       quenchRecoveryTicks: QUENCH_RECOVERY_TICKS,
@@ -10544,6 +10696,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       casingBypassHeavyShredBonus: CASING_BYPASS_HEAVY_SHRED_BONUS,
       alternatingOddArmorShredBonus: ALTERNATING_ODD_ARMOR_SHRED_BONUS,
       alternatingEvenArmorShredMult: ALTERNATING_EVEN_ARMOR_SHRED_MULT,
+      alternatingOddShieldDamageMult: ALTERNATING_ODD_SHIELD_DMG_MULT,
+      maxJointCardShieldDamageMult: MAX_JOINT_CARD_SHIELD_DMG_MULT,
       corpseShrapnelRadius: CORPSE_SHRAPNEL_RADIUS,
       corpseShrapnelMaxHpRatio: CORPSE_SHRAPNEL_MAX_HP_RATIO,
       corpseShrapnelHealthyThreshold: CORPSE_SHRAPNEL_HEALTHY_THRESHOLD,
