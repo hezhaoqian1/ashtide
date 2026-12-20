@@ -16,7 +16,7 @@ import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   assertSafeChangelogWritePath,
   classifyCommit,
@@ -48,7 +48,14 @@ import {
   verifyDirectoryChecksums,
   verifyDirectoryChecksumsWithInventory,
 } from '../tools/release/package.ts';
-import { hasWindowsReservedDeviceSegment } from '../tools/release/path-safety.ts';
+import {
+  assertSafeBaseDir,
+  hasWindowsReservedDeviceSegment,
+  inspectPathColonAndReservedDevice,
+  resolveForPathPlatform,
+  stripSharedBasePrefix,
+  validateChromePath,
+} from '../tools/release/path-safety.ts';
 import { computeInventoryManifestSha256 } from '../tools/release/repro.ts';
 import { resolveBuildIdentity } from '../tools/release/version.ts';
 import {
@@ -1377,21 +1384,30 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       }
       expect(runChangelogCli(['--mode=release-notes', '--write=CONTEST.md'], repoDir)).toBe(0);
 
-      // [Audit R57 P2-1] POSIX ambientBaseDir containing ':' or 'aux' must NOT break valid relative/in-base writes on non-Windows,
+      // [R193-4 P2] runChangelogCli MUST validate projectRoot via assertSafeBaseDir in BOTH --write and stdout modes
+      for (const badRoot of ['', '   ', 'C:rel', '\\\\?\\C:\\tmp', '/tmp/\nevil'] as const) {
+        expect(
+          () => runChangelogCli(['--mode=release-notes', '--write=NOTES.md'], badRoot),
+          `runChangelogCli --write should reject projectRoot=${JSON.stringify(badRoot)}`,
+        ).toThrow(/Invalid baseDir/i);
+        expect(
+          () => runChangelogCli(['--mode=release-notes'], badRoot),
+          `runChangelogCli stdout should reject projectRoot=${JSON.stringify(badRoot)}`,
+        ).toThrow(/Invalid baseDir/i);
+      }
+
+      // [Audit R57 P2-1 + R193-3 P1] POSIX ambientBaseDir containing ':' or 'aux' must NOT break valid relative/in-base writes on non-Windows
+      // (including genuine POSIX paths passed directly without host resolve() wrapping!),
       // while user-supplied colons/reserved devices are still blocked on all OSes and ambient hazards remain blocked on win32
-      expect(() =>
-        assertSafeChangelogWritePath('NOTES.md', '/builds/org:ashtide', 'linux'),
-      ).not.toThrow();
-      expect(() =>
-        assertSafeChangelogWritePath('NOTES.md', '/tmp/aux/ashtide', 'linux'),
-      ).not.toThrow();
-      expect(() =>
-        assertSafeChangelogWritePath(
-          join(resolve('/builds/org:ashtide'), 'NOTES.md'),
-          '/builds/org:ashtide',
-          'linux',
-        ),
-      ).not.toThrow();
+      expect(assertSafeChangelogWritePath('NOTES.md', '/builds/org:ashtide', 'linux')).toBe(
+        '/builds/org:ashtide/NOTES.md',
+      );
+      expect(assertSafeChangelogWritePath('NOTES.md', '/tmp/aux/ashtide', 'linux')).toBe(
+        '/tmp/aux/ashtide/NOTES.md',
+      );
+      expect(
+        assertSafeChangelogWritePath('/builds/org:ashtide/NOTES.md', '/builds/org:ashtide', 'linux'),
+      ).toBe('/builds/org:ashtide/NOTES.md');
       expect(() =>
         assertSafeChangelogWritePath('plain.txt:ads', '/builds/org:ashtide', 'linux'),
       ).toThrow(/colon|alternate data stream/i);
@@ -1401,23 +1417,46 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(() =>
         assertSafeChangelogWritePath('../NUL', '/tmp/aux/ashtide', 'linux'),
       ).toThrow(/reserved device/i);
-      // [Audit R62] Leaf target filename equal to ambientBaseDir or an ancestor containing ':' / reserved device MUST still be rejected
+      // [Audit R62 + R191-2 + R191-R5-1 + R193-3] Targeting ambientBaseDir itself MUST fail as a directory (not silently succeed),
+      // while strict ancestor or explicit leaf containing ':' / reserved device MUST still be rejected with colon/reserved error
       expect(() =>
-        assertSafeChangelogWritePath(
-          resolve('/builds/org:ashtide'),
-          '/builds/org:ashtide',
-          'linux',
-        ),
+        assertSafeChangelogWritePath('/builds/org:ashtide', '/builds/org:ashtide', 'linux'),
+      ).toThrow(/path must refer to a file, not a directory/i);
+      expect(() =>
+        assertSafeChangelogWritePath('/tmp/aux', '/tmp/aux', 'linux'),
+      ).toThrow(/path must refer to a file, not a directory/i);
+      expect(() =>
+        assertSafeChangelogWritePath('/builds/org:ashtide', '/builds/org:ashtide/ashtide', 'linux'),
       ).toThrow(/colon|alternate data stream/i);
       expect(() =>
-        assertSafeChangelogWritePath(resolve('/tmp/aux'), '/tmp/aux/ashtide', 'linux'),
+        assertSafeChangelogWritePath('/tmp/aux', '/tmp/aux/ashtide', 'linux'),
       ).toThrow(/reserved device/i);
       expect(() =>
         assertSafeChangelogWritePath('NOTES.md', '/builds/org:ashtide', 'win32'),
-      ).toThrow(/colon|alternate data stream/i);
+      ).toThrow(/Invalid baseDir/i);
       expect(() =>
         assertSafeChangelogWritePath('NOTES.md', '/tmp/aux/ashtide', 'win32'),
-      ).toThrow(/reserved device/i);
+      ).toThrow(/Invalid baseDir/i);
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', 'C:\\repo\\CON', 'win32'),
+      ).toThrow(/Invalid baseDir/i);
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', 'C:\\repo\\foo::$DATA', 'win32'),
+      ).toThrow(/Invalid baseDir/i);
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', 'C:\\repo\\COM\u00b9', 'win32'),
+      ).toThrow(/Invalid baseDir/i);
+      expect(() =>
+        assertSafeChangelogWritePath('C:\\repo\\ASHTIDE', 'C:\\repo\\ashtide', 'win32'),
+      ).toThrow(/path must refer to a file, not a directory/i);
+
+      // [R193-R6-1 P2] Relative baseDir under platform='linux' on Windows MUST NOT corrupt via posix.resolve(cwd),
+      // and backslash segments under genuine POSIX base MUST stay POSIX without injecting a Windows drive letter
+      const relBaseOut = assertSafeChangelogWritePath('NOTES.md', 'relative-workspace', 'linux');
+      expect(relBaseOut).toBe(resolve('relative-workspace', 'NOTES.md'));
+      expect(resolveForPathPlatform('linux', '/builds/org:ashtide', 'sub\\NOTES.md')).toBe(
+        '/builds/org:ashtide/sub\\NOTES.md',
+      );
 
       // Unprivileged Windows junction / POSIX dir-symlink parent & leaf tests
       withTempDir('ashtide-rel-chg-outside-', (outsideDir) => {
@@ -3597,6 +3636,8 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         }
         const colonReport = await verifyReleaseArtifact({
           zipPath: pkg.zipPath,
+          // Under mocked 'linux' on Windows, pass repoDir so ambient C:\ prefix on pkg.zipPath is stripped while process.cwd() stays on unrelatedDrive
+          baseDir: repoDir,
           skipBrowser: true,
         });
         expect(colonReport.ok, `errors: ${colonReport.errors.join('; ')}`).toBe(true);
@@ -4131,5 +4172,667 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       }
       expect(existsSync(sentinelPath)).toBe(false);
     });
+  });
+
+  it('[R183-2] verifyReleaseArtifact, parseVerifyCliArgs, resolveChromeExecutable & runVerifyCli enforce assertSafeBaseDir and chromePath parity', async () => {
+    // 1. verifyReleaseArtifact rejects unsafe baseDir values via shared assertSafeBaseDir
+    for (const badBaseDir of [
+      '',
+      '   ',
+      '/tmp/\nevil',
+      '\\\\?\\C:\\tmp',
+      '\\\\.\\pipe',
+      '\\\\?\\UNC\\server\\share',
+      '//?/D:/tmp',
+      'C:rel',
+      null as unknown as string,
+    ]) {
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: 'dist',
+          baseDir: badBaseDir,
+          skipBrowser: true,
+        }),
+        `verifyReleaseArtifact should reject baseDir=${JSON.stringify(badBaseDir)}`,
+      ).rejects.toThrow(/Invalid baseDir/i);
+    }
+
+    // 2. verifyReleaseArtifact rejects Windows device-prefix, drive-relative, blank, control-char, and non-string chromePath
+    for (const badChrome of [
+      '',
+      '   ',
+      '\n/bin/chrome',
+      'C:chrome.exe',
+      '\\\\?\\C:\\chrome.exe',
+      '\\\\.\\pipe\\chrome',
+      '\\\\?\\UNC\\server\\share\\chrome.exe',
+      '//?/D:/chrome.exe',
+      null as unknown as string,
+    ]) {
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: 'dist',
+          chromePath: badChrome,
+          skipBrowser: true,
+        }),
+        `verifyReleaseArtifact should reject chromePath=${JSON.stringify(badChrome)}`,
+      ).rejects.toThrow(/Invalid chromePath/i);
+    }
+
+    // 3. parseVerifyCliArgs enforces identical --chrome-path validation while allowing valid absolute paths
+    for (const badCliChrome of [
+      'C:chrome.exe',
+      '\\\\?\\C:\\chrome.exe',
+      '\\\\.\\pipe\\chrome',
+      '\\\\?\\UNC\\server\\share\\chrome.exe',
+      '//?/D:/chrome.exe',
+    ]) {
+      expect(
+        () => parseVerifyCliArgs([`--chrome-path=${badCliChrome}`]),
+        `parseVerifyCliArgs should reject --chrome-path=${badCliChrome}`,
+      ).toThrow(/Invalid chromePath/i);
+    }
+    expect(() => parseVerifyCliArgs(['--chrome-path='])).toThrow(/Missing value for flag --chrome-path/i);
+    expect(parseVerifyCliArgs(['--chrome-path= /usr/bin/chrome ']).chromePath).toBe('/usr/bin/chrome');
+    if (process.platform === 'win32') {
+      expect(
+        parseVerifyCliArgs(['--chrome-path=C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'])
+          .chromePath,
+      ).toBe('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+    }
+
+    // 4. resolveChromeExecutable rejects device-prefix & drive-relative paths in both explicitPath and CHROME_PATH env
+    const origChromeEnv = process.env.CHROME_PATH;
+    try {
+      for (const badChrome of [
+        'C:chrome.exe',
+        '\\\\?\\C:\\chrome.exe',
+        '\\\\.\\pipe\\chrome',
+        '\\\\?\\UNC\\server\\share\\chrome.exe',
+        '//?/D:/chrome.exe',
+      ]) {
+        expect(
+          () => resolveChromeExecutable(badChrome),
+          `resolveChromeExecutable should reject explicit ${badChrome}`,
+        ).toThrow(/Invalid chromePath/i);
+        process.env.CHROME_PATH = badChrome;
+        expect(
+          () => resolveChromeExecutable(),
+          `resolveChromeExecutable should reject CHROME_PATH=${badChrome}`,
+        ).toThrow(/Invalid CHROME_PATH/i);
+      }
+      // Valid absolute platform path passes validation (fails only on file existence)
+      const validMissingPlatformPath =
+        process.platform === 'win32'
+          ? 'C:\\Program Files\\AshtideNonExistentBrowser\\chrome.exe'
+          : '/usr/local/bin/ashtide-nonexistent-browser';
+      expect(() => resolveChromeExecutable(validMissingPlatformPath)).toThrow(
+        /Explicit Chrome executable not found or not a file/i,
+      );
+      process.env.CHROME_PATH = validMissingPlatformPath;
+      expect(() => resolveChromeExecutable()).toThrow(/CHROME_PATH does not exist or is not a file/i);
+    } finally {
+      if (origChromeEnv === undefined) delete process.env.CHROME_PATH;
+      else process.env.CHROME_PATH = origChromeEnv;
+    }
+
+    // 5. runVerifyCli validates projectRoot via assertSafeBaseDir inside try/catch (never bypasses or throws uncaught in --json mode)
+    const logs: string[] = [];
+    const errs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...a) => errs.push(a.join(' ')));
+    try {
+      for (const badRoot of [
+        '',
+        '   ',
+        'C:rel',
+        '\\\\.\\pipe',
+        '\\\\?\\C:\\tmp',
+        '//?/D:/tmp',
+        '/tmp/\nevil',
+        null as unknown as string,
+      ]) {
+        for (const argv of [
+          ['--dir=dist', '--skip-browser', '--json'],
+          ['--skip-browser', '--json'],
+        ]) {
+          logs.length = 0;
+          errs.length = 0;
+          const exitCode = await runVerifyCli(argv, badRoot);
+          expect(
+            exitCode,
+            `runVerifyCli(${JSON.stringify(argv)}, ${JSON.stringify(badRoot)}) should return 1`,
+          ).toBe(1);
+          expect(errs).toHaveLength(0);
+          expect(logs.length).toBeGreaterThan(0);
+          const parsed = JSON.parse(logs[0]!) as { ok: boolean; errors: string[] };
+          expect(parsed.ok).toBe(false);
+          expect(parsed.errors[0]).toMatch(/Invalid baseDir/i);
+        }
+
+        await expect(
+          runVerifyCli(['--dir=dist', '--skip-browser'], badRoot),
+          `runVerifyCli non-json should reject projectRoot=${JSON.stringify(badRoot)}`,
+        ).rejects.toThrow(/Invalid baseDir/i);
+      }
+
+      // Invalid --chrome-path in --json mode also emits structured JSON error and returns 1
+      logs.length = 0;
+      errs.length = 0;
+      const badChromeExit = await runVerifyCli(['--dir=dist', '--chrome-path=C:chrome.exe', '--json']);
+      expect(badChromeExit).toBe(1);
+      expect(errs).toHaveLength(0);
+      const parsedChromeErr = JSON.parse(logs[0]!) as { ok: boolean; errors: string[] };
+      expect(parsedChromeErr.ok).toBe(false);
+      expect(parsedChromeErr.errors[0]).toMatch(/Invalid chromePath/i);
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
+  it('[R188 / R187-1] verifyReleaseArtifact & parseVerifyCliArgs reject unsafe dirPath/zipPath (non-string, device-prefix, drive-relative, ADS, reserved device)', async () => {
+    const unsafeRuntimePaths: readonly unknown[] = [
+      null,
+      123,
+      '',
+      '   ',
+      '\ndist',
+      'dist\x00',
+      '\\\\?\\C:\\tmp',
+      '\\\\.\\pipe\\pkg',
+      '\\\\?\\UNC\\server\\share\\pkg',
+      '//?/D:/tmp',
+      '//./pipe/pkg',
+      'C:rel',
+      'C:',
+      'pkg.zip::$DATA',
+      'CON',
+      'COM\u00b9',
+      'sub/LPT\u00b2/pkg',
+    ];
+
+    for (const badPath of unsafeRuntimePaths) {
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: badPath as string,
+          skipBrowser: false,
+        }),
+        `verifyReleaseArtifact should reject dirPath=${JSON.stringify(badPath)}`,
+      ).rejects.toThrow(/Invalid dirPath/i);
+
+      await expect(
+        verifyReleaseArtifact({
+          zipPath: badPath as string,
+          skipBrowser: false,
+        }),
+        `verifyReleaseArtifact should reject zipPath=${JSON.stringify(badPath)}`,
+      ).rejects.toThrow(/Invalid zipPath/i);
+    }
+
+    // parseVerifyCliArgs fails fast on device-prefix and drive-relative --dir / --zip values
+    for (const badCliPath of [
+      '\\\\?\\C:\\tmp',
+      '\\\\.\\pipe\\pkg',
+      '\\\\?\\UNC\\server\\share\\pkg',
+      '//?/D:/tmp',
+      '//./pipe/pkg',
+      'C:rel',
+      'C:',
+    ]) {
+      expect(
+        () => parseVerifyCliArgs([`--dir=${badCliPath}`]),
+        `parseVerifyCliArgs should reject --dir=${badCliPath}`,
+      ).toThrow(/Invalid dirPath/i);
+      expect(
+        () => parseVerifyCliArgs(['--dir', badCliPath]),
+        `parseVerifyCliArgs should reject --dir ${badCliPath}`,
+      ).toThrow(/Invalid dirPath/i);
+      expect(
+        () => parseVerifyCliArgs([`--zip=${badCliPath}`]),
+        `parseVerifyCliArgs should reject --zip=${badCliPath}`,
+      ).toThrow(/Invalid zipPath/i);
+      expect(
+        () => parseVerifyCliArgs(['--zip', badCliPath]),
+        `parseVerifyCliArgs should reject --zip ${badCliPath}`,
+      ).toThrow(/Invalid zipPath/i);
+    }
+
+    // Preserve existing Missing value errors on empty --dir= / --zip= and allow valid paths
+    expect(() => parseVerifyCliArgs(['--dir='])).toThrow(/Missing value for flag --dir/i);
+    expect(() => parseVerifyCliArgs(['--zip='])).toThrow(/Missing value for flag --zip/i);
+    expect(parseVerifyCliArgs(['--dir=C:\\release\\pkg']).dirPath).toBe('C:\\release\\pkg');
+    expect(parseVerifyCliArgs(['--zip= /tmp/ashtide-playable.zip ']).zipPath).toBe(
+      '/tmp/ashtide-playable.zip',
+    );
+
+    // Verify ambient POSIX colon baseDir does not false-positive on valid relative/in-base zipPath while user ADS/reserved still fail
+    const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      const colonBase = resolve('/builds/org:ashtide');
+      const okMissing = await verifyReleaseArtifact({
+        zipPath: resolve(colonBase, 'rel/missing.zip'),
+        baseDir: colonBase,
+        skipBrowser: true,
+      });
+      expect(okMissing.ok).toBe(false);
+      expect(okMissing.errors[0]).toMatch(/Release ZIP archive not found/i);
+
+      await expect(
+        verifyReleaseArtifact({
+          zipPath: resolve(colonBase, 'rel/pkg.zip::$DATA'),
+          baseDir: colonBase,
+          skipBrowser: true,
+        }),
+      ).rejects.toThrow(/Invalid zipPath/i);
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: resolve(colonBase, 'COM\u00b9'),
+          baseDir: colonBase,
+          skipBrowser: true,
+        }),
+      ).rejects.toThrow(/Invalid dirPath/i);
+    } finally {
+      if (origPlatformDesc !== undefined) {
+        Object.defineProperty(process, 'platform', origPlatformDesc);
+      }
+    }
+
+    // runVerifyCli --json catches ADS / reserved-device dirPath & zipPath cleanly and exits 1
+    const logs: string[] = [];
+    const errs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...a) => errs.push(a.join(' ')));
+    try {
+      for (const [flag, pattern] of [
+        ['--zip=pkg.zip::$DATA', /Invalid zipPath/i],
+        ['--zip=CON', /Invalid zipPath/i],
+        ['--dir=pkg.zip::$DATA', /Invalid dirPath/i],
+        ['--dir=COM\u00b9', /Invalid dirPath/i],
+        ['--dir=C:rel', /Invalid dirPath/i],
+        ['--zip=\\\\?\\C:\\tmp', /Invalid zipPath/i],
+      ] as const) {
+        logs.length = 0;
+        errs.length = 0;
+        const exitCode = await runVerifyCli([flag, '--skip-browser', '--json']);
+        expect(exitCode, `runVerifyCli(${flag}) should return 1`).toBe(1);
+        expect(errs).toHaveLength(0);
+        const parsed = JSON.parse(logs[0]!) as { ok: boolean; errors: string[] };
+        expect(parsed.ok).toBe(false);
+        expect(parsed.errors[0]).toMatch(pattern);
+      }
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
+  it('[R188 / R187-3] runReleaseCli, runReleasePipeline, and discoverReleaseGateTestFiles validate projectRoot via assertSafeBaseDir', async () => {
+    const badRoots: readonly unknown[] = [
+      '',
+      '   ',
+      '\\\\?\\C:\\tmp',
+      '\\\\.\\pipe',
+      '//?/D:/tmp',
+      'C:rel',
+      '/tmp/\nevil',
+      null,
+    ];
+    const parsedArgs = parseReleaseCliArgs(['--skip-checks', '--no-repro']);
+    const logs: string[] = [];
+    const errs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...a) => errs.push(a.join(' ')));
+    try {
+      for (const badRoot of badRoots) {
+        expect(
+          () => discoverReleaseGateTestFiles(badRoot as string),
+          `discoverReleaseGateTestFiles should reject ${JSON.stringify(badRoot)}`,
+        ).toThrow(/Invalid baseDir/i);
+
+        await expect(
+          runReleasePipeline(badRoot as string, parsedArgs),
+          `runReleasePipeline should reject ${JSON.stringify(badRoot)}`,
+        ).rejects.toThrow(/Invalid baseDir/i);
+
+        logs.length = 0;
+        errs.length = 0;
+        const exitCode = await runReleaseCli(['--json'], badRoot as string);
+        expect(
+          exitCode,
+          `runReleaseCli(['--json'], ${JSON.stringify(badRoot)}) should return 1`,
+        ).toBe(1);
+        expect(errs).toHaveLength(0);
+        expect(logs.length).toBeGreaterThan(0);
+        const parsed = JSON.parse(logs[0]!) as { ok: boolean; errors: string[] };
+        expect(parsed.ok).toBe(false);
+        expect(parsed.errors[0]).toMatch(/Invalid baseDir/i);
+
+        await expect(
+          runReleaseCli(['--skip-checks', '--no-repro'], badRoot as string),
+          `runReleaseCli non-json should reject ${JSON.stringify(badRoot)}`,
+        ).rejects.toThrow(/Invalid baseDir/i);
+      }
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
+
+  it('[R191-2] stripSharedBasePrefix & inspectPathColonAndReservedDevice allow POSIX target === baseDir while still rejecting hazardous leaves', async () => {
+    expect(stripSharedBasePrefix('/builds/org:ashtide', '/builds/org:ashtide')).toBe('');
+    expect(stripSharedBasePrefix('/builds/org:ashtide', '/builds/org:ashtide/')).toBe('');
+    expect(stripSharedBasePrefix('/builds/org:ashtide/', '/builds/org:ashtide')).toBe('');
+    expect(stripSharedBasePrefix('/tmp/aux', '/tmp/aux')).toBe('');
+    expect(stripSharedBasePrefix('/tmp/aux', '/tmp/aux/')).toBe('');
+    expect(stripSharedBasePrefix('/builds/org:ashtide', '/builds/org:ashtide/CON')).toBe('CON');
+    expect(stripSharedBasePrefix('/builds/org:ashtide', '/builds/org:ashtide/a:b')).toBe('a:b');
+
+    expect(
+      inspectPathColonAndReservedDevice(
+        '/builds/org:ashtide',
+        '/builds/org:ashtide',
+        '/builds/org:ashtide',
+        'linux',
+      ),
+    ).toBeNull();
+    expect(
+      inspectPathColonAndReservedDevice(
+        '/builds/org:ashtide/',
+        '/builds/org:ashtide',
+        '/builds/org:ashtide',
+        'linux',
+      ),
+    ).toBeNull();
+    expect(
+      inspectPathColonAndReservedDevice('/tmp/aux', '/tmp/aux', '/tmp/aux', 'linux'),
+    ).toBeNull();
+    expect(
+      inspectPathColonAndReservedDevice('/tmp/aux/', '/tmp/aux', '/tmp/aux', 'linux'),
+    ).toBeNull();
+    expect(
+      inspectPathColonAndReservedDevice(
+        '/builds/org:ashtide/CON',
+        '/builds/org:ashtide/CON',
+        '/builds/org:ashtide',
+        'linux',
+      ),
+    ).toBe('raw-reserved');
+    expect(
+      inspectPathColonAndReservedDevice(
+        '/builds/org:ashtide/a:b',
+        '/builds/org:ashtide/a:b',
+        '/builds/org:ashtide',
+        'linux',
+      ),
+    ).toBe('raw-colon');
+
+    const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      const colonDir = resolve('/builds/org:ashtide');
+      const auxDir = resolve('/tmp/aux');
+
+      const colonRes = await verifyReleaseArtifact({
+        dirPath: colonDir,
+        baseDir: colonDir,
+        skipBrowser: true,
+      });
+      expect(colonRes.ok).toBe(false);
+      expect(colonRes.errors[0]).toMatch(/Release package directory not found/i);
+
+      const auxRes = await verifyReleaseArtifact({
+        dirPath: auxDir,
+        baseDir: auxDir,
+        skipBrowser: true,
+      });
+      expect(auxRes.ok).toBe(false);
+      expect(auxRes.errors[0]).toMatch(/Release package directory not found/i);
+
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: resolve(colonDir, 'CON'),
+          baseDir: colonDir,
+          skipBrowser: true,
+        }),
+      ).rejects.toThrow(/Invalid dirPath/i);
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: resolve(colonDir, 'a:b'),
+          baseDir: colonDir,
+          skipBrowser: true,
+        }),
+      ).rejects.toThrow(/Invalid dirPath/i);
+    } finally {
+      if (origPlatformDesc !== undefined) {
+        Object.defineProperty(process, 'platform', origPlatformDesc);
+      }
+    }
+  });
+
+  it('[R191-8] assertSafeBaseDir blocks win32 NTFS ADS and Windows reserved device segments while allowing POSIX colon/reserved workspaces', () => {
+    for (const badWinBase of [
+      'C:\\repo\\foo::$DATA',
+      'C:\\repo\\bar:ads',
+      'CON',
+      'C:\\repo\\COM\u00b9',
+      'sub/LPT\u00b2/ws',
+      '/builds/org:ashtide',
+      '/tmp/aux',
+    ]) {
+      expect(
+        () => assertSafeBaseDir(badWinBase, 'win32'),
+        `assertSafeBaseDir(${JSON.stringify(badWinBase)}, 'win32') should throw`,
+      ).toThrow(/Invalid baseDir/i);
+    }
+
+    expect(() => assertSafeBaseDir('C:\\repo\\ashtide', 'win32')).not.toThrow();
+    expect(() => assertSafeBaseDir('/builds/org:ashtide', 'linux')).not.toThrow();
+    expect(() => assertSafeBaseDir('/tmp/aux', 'linux')).not.toThrow();
+    expect(() => assertSafeBaseDir('/builds/org:ashtide', 'darwin')).not.toThrow();
+  });
+
+  it('[R191-3] validateChromePath, resolveChromeExecutable, verifyReleaseArtifact, parseVerifyCliArgs & parseReleaseCliArgs reject NTFS ADS and Windows reserved device segments', async () => {
+    const hazardousChromePaths = [
+      'chrome.exe::$DATA',
+      'C:\\chrome.exe::$DATA',
+      'CON',
+      'COM\u00b9',
+      'sub/LPT\u00b2/chrome',
+    ] as const;
+
+    for (const badChrome of hazardousChromePaths) {
+      expect(
+        () => validateChromePath(badChrome, 'chromePath', undefined, 'win32'),
+        `validateChromePath(${badChrome}, win32) should throw`,
+      ).toThrow(/Invalid chromePath/i);
+      expect(
+        () => validateChromePath(badChrome, 'chromePath', undefined, 'linux'),
+        `validateChromePath(${badChrome}, linux) should throw`,
+      ).toThrow(/Invalid chromePath/i);
+      expect(
+        () => parseVerifyCliArgs([`--chrome-path=${badChrome}`]),
+        `parseVerifyCliArgs(${badChrome}) should throw`,
+      ).toThrow(/Invalid chromePath/i);
+      expect(
+        () => parseReleaseCliArgs([`--chrome-path=${badChrome}`]),
+        `parseReleaseCliArgs(${badChrome}) should throw`,
+      ).toThrow(/Invalid chromePath/i);
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: 'dist',
+          chromePath: badChrome,
+          skipBrowser: true,
+        }),
+        `verifyReleaseArtifact(${badChrome}) should reject`,
+      ).rejects.toThrow(/Invalid chromePath/i);
+    }
+
+    // resolveChromeExecutable (explicit & CHROME_PATH)
+    const origChromeEnv = process.env.CHROME_PATH;
+    try {
+      for (const badChrome of hazardousChromePaths) {
+        expect(
+          () => resolveChromeExecutable(badChrome),
+          `resolveChromeExecutable(${badChrome}) should throw`,
+        ).toThrow(/Invalid chromePath/i);
+        process.env.CHROME_PATH = badChrome;
+        expect(
+          () => resolveChromeExecutable(),
+          `resolveChromeExecutable(CHROME_PATH=${badChrome}) should throw`,
+        ).toThrow(/Invalid CHROME_PATH/i);
+      }
+    } finally {
+      if (origChromeEnv === undefined) delete process.env.CHROME_PATH;
+      else process.env.CHROME_PATH = origChromeEnv;
+    }
+
+    // runReleasePipeline rejects hazardous chromePath before running builds
+    await withTempDirAsync('ashtide-r191-3-cli-', async (fixtureRoot) => {
+      const baseArgs = parseReleaseCliArgs(['--skip-checks', '--no-repro', '--smoke']);
+      for (const badChrome of hazardousChromePaths) {
+        await expect(
+          runReleasePipeline(fixtureRoot, { ...baseArgs, chromePath: badChrome }),
+          `runReleasePipeline(${badChrome}) should reject`,
+        ).rejects.toThrow(/Invalid chromePath/i);
+      }
+    });
+
+    // Valid Chrome paths succeed on their respective platforms (and POSIX colon baseDir forwarding works)
+    expect(
+      validateChromePath(
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'chromePath',
+        undefined,
+        'win32',
+      ),
+    ).toBe('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+    expect(validateChromePath('/usr/bin/chromium', 'chromePath', undefined, 'linux')).toBe(
+      '/usr/bin/chromium',
+    );
+    const colonBaseChrome = '/builds/org:ashtide/bin/chromium';
+    expect(
+      validateChromePath(colonBaseChrome, 'chromePath', '/builds/org:ashtide', 'linux'),
+    ).toBe(colonBaseChrome);
+    expect(assertSafeBaseDir('/builds/org:ashtide', 'linux')).toBe('/builds/org:ashtide');
+
+    const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      const colonBase = resolve('/builds/org:ashtide');
+      const okMissing = await verifyReleaseArtifact({
+        dirPath: resolve(colonBase, 'dist'),
+        baseDir: colonBase,
+        chromePath: resolve(colonBase, 'bin/chromium'),
+        skipBrowser: true,
+      });
+      expect(okMissing.ok).toBe(false);
+      expect(okMissing.errors[0]).toMatch(/Release package directory not found/i);
+
+      // [R191-R5-2] Cross-OS win32 resolution under non-win32 host must NOT prepend POSIX cwd to C:\ paths,
+      // and normKey must honor explicit platform='win32' (case-insensitive) even when process.platform==='linux'
+      expect(assertSafeBaseDir('C:\\repo\\ashtide', 'win32')).toBe('C:\\repo\\ashtide');
+      expect(
+        validateChromePath(
+          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+          'chromePath',
+          undefined,
+          'win32',
+        ),
+      ).toBe('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+      expect(
+        validateChromePath(
+          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+          'chromePath',
+          'C:\\repo\\ashtide',
+          'win32',
+        ),
+      ).toBe('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+      expect(() =>
+        assertSafeChangelogWritePath('C:\\repo\\ASHTIDE', 'C:\\repo\\ashtide', 'win32'),
+      ).toThrow(/path must refer to a file, not a directory/i);
+
+      // [R191-R5-4] validateChromePath rejects invalid baseDir via assertSafeBaseDir
+      for (const badBase of ['', '   ', '\\\\?\\C:\\evil', 'C:rel', '/tmp/\nevil', null] as const) {
+        expect(
+          () => validateChromePath('/usr/bin/chromium', 'chromePath', badBase as string, 'linux'),
+          `validateChromePath should reject invalid baseDir=${JSON.stringify(badBase)}`,
+        ).toThrow(/Invalid baseDir/i);
+      }
+      for (const badWinBase of ['C:\\repo\\CON', 'C:\\repo\\foo::$DATA', '/builds/org:ashtide'] as const) {
+        expect(
+          () =>
+            validateChromePath(
+              'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+              'chromePath',
+              badWinBase,
+              'win32',
+            ),
+          `validateChromePath(win32) should reject invalid baseDir=${JSON.stringify(badWinBase)}`,
+        ).toThrow(/Invalid baseDir/i);
+      }
+
+      // [R191-R5-3] runVerifyCli & runReleaseCli forward projectRoot into parse*CliArgs so POSIX
+      // colon workspaces (projectRoot !== process.cwd()) accept in-workspace --chrome-path while blocking hazardous leaves
+      const colonChrome = resolve(colonBase, 'bin/chromium');
+      const badLeafChrome = resolve(colonBase, 'CON');
+      const capturedLogs: string[] = [];
+      const origLog = console.log;
+      console.log = (...a: unknown[]) => {
+        capturedLogs.push(a.map(String).join(' '));
+      };
+      try {
+        capturedLogs.length = 0;
+        const verifyExitOkChrome = await runVerifyCli(
+          ['--dir=dist', `--chrome-path=${colonChrome}`, '--skip-browser', '--json'],
+          colonBase,
+        );
+        expect(verifyExitOkChrome).toBe(1);
+        const verifyPayloadOk = JSON.parse(capturedLogs.join('\n')) as { ok: boolean; errors: string[] };
+        expect(verifyPayloadOk.errors[0]).toMatch(/Release package directory not found/i);
+
+        capturedLogs.length = 0;
+        const verifyExitBadChrome = await runVerifyCli(
+          ['--dir=dist', `--chrome-path=${badLeafChrome}`, '--skip-browser', '--json'],
+          colonBase,
+        );
+        expect(verifyExitBadChrome).toBe(1);
+        const verifyPayloadBad = JSON.parse(capturedLogs.join('\n')) as { ok: boolean; errors: string[] };
+        expect(verifyPayloadBad.errors[0]).toMatch(/Invalid chromePath/i);
+
+        capturedLogs.length = 0;
+        const relExitOkChrome = await runReleaseCli(
+          [
+            '--skip-checks',
+            '--no-repro',
+            '--smoke',
+            '--dist-dir=CON',
+            `--chrome-path=${colonChrome}`,
+            '--json',
+          ],
+          colonBase,
+        );
+        expect(relExitOkChrome).toBe(1);
+        const relPayloadOk = JSON.parse(capturedLogs.join('\n')) as { ok: boolean; errors: string[] };
+        expect(relPayloadOk.errors[0]).not.toMatch(/Invalid chromePath/i);
+        expect(relPayloadOk.errors[0]).toMatch(/Build verification failed|reserved device/i);
+
+        capturedLogs.length = 0;
+        const relExitBadChrome = await runReleaseCli(
+          ['--skip-checks', '--no-repro', '--smoke', `--chrome-path=${badLeafChrome}`, '--json'],
+          colonBase,
+        );
+        expect(relExitBadChrome).toBe(1);
+        const relPayloadBad = JSON.parse(capturedLogs.join('\n')) as { ok: boolean; errors: string[] };
+        expect(relPayloadBad.errors[0]).toMatch(/Invalid chromePath/i);
+      } finally {
+        console.log = origLog;
+      }
+    } finally {
+      if (origPlatformDesc !== undefined) {
+        Object.defineProperty(process, 'platform', origPlatformDesc);
+      }
+    }
   });
 });

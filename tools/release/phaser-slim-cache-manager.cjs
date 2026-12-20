@@ -17,55 +17,47 @@
 
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-var CACHE_KEYS = [
-    'binary',
-    'bitmapFont',
-    'json',
-    'physics',
-    'shader',
-    'audio',
-    'video',
-    'text',
-    'html',
-    'obj',
-    'tilemap',
-    'xml'
-];
+var CACHE_KEYS = 'binary bitmapFont json physics shader audio video text html obj tilemap xml'.split(' ');
+
+function noop () {}
+function returnFalse () { return false; }
+function returnEmpty () { return []; }
+function returnEvents () { return EMPTY_CACHE_EVENTS; }
 
 var EMPTY_ENTRIES_MAP = Object.freeze({
     entries: Object.freeze({}),
     size: 0,
-    has: function () { return false; },
-    get: function () { return undefined; },
-    keys: function () { return []; },
-    values: function () { return []; },
-    clear: function () {}
+    has: returnFalse,
+    get: noop,
+    keys: returnEmpty,
+    values: returnEmpty,
+    clear: noop
 });
 
 var EMPTY_CACHE_EVENTS = Object.freeze({
-    on: function () { return EMPTY_CACHE_EVENTS; },
-    once: function () { return EMPTY_CACHE_EVENTS; },
-    off: function () { return EMPTY_CACHE_EVENTS; },
-    removeAllListeners: function () { return EMPTY_CACHE_EVENTS; }
+    on: returnEvents,
+    once: returnEvents,
+    off: returnEvents,
+    removeAllListeners: returnEvents
 });
 
 var EMPTY_BASE_CACHE = Object.freeze(slimUnsupported.attachPruned({
     entries: EMPTY_ENTRIES_MAP,
     events: EMPTY_CACHE_EVENTS,
-    has: function () { return false; },
-    exists: function () { return false; },
-    get: function () { return undefined; },
-    getKeys: function () { return []; },
-    destroy: function () {}
+    has: returnFalse,
+    exists: returnFalse,
+    get: noop,
+    getKeys: returnEmpty,
+    destroy: noop
 }, 'Cache.BaseCache', 'add remove'));
 
 function CacheManager (game)
 {
     this.game = game;
 
-    for (var i = 0; i < CACHE_KEYS.length; i++)
+    for (var k of CACHE_KEYS)
     {
-        this[CACHE_KEYS[i]] = EMPTY_BASE_CACHE;
+        this[k] = EMPTY_BASE_CACHE;
     }
 
     this.custom = {};
@@ -85,13 +77,12 @@ CacheManager.prototype.destroy = function ()
         this.game.events.off('destroy', this.destroy, this);
     }
 
-    for (var i = 0; i < CACHE_KEYS.length; i++)
+    for (var k of CACHE_KEYS)
     {
-        this[CACHE_KEYS[i]] = null;
+        this[k] = null;
     }
 
-    this.custom = null;
-    this.game = null;
+    this.custom = this.game = null;
 };
 
 module.exports = CacheManager;

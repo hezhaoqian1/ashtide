@@ -60,12 +60,12 @@ const BULKHEAD_BRACE: FieldTuningDef = {
 const SLAG_COATING: FieldTuningDef = {
   id: 'tuning-slag-coating',
   name: '蚀甲涂覆',
-  summary: '削弱敌方护盾减伤，炮弹破甲穿透永久 +8%（上限 100%，单局最多叠加 4 层，第 5 潮起出现且满破甲时自动过滤）。',
+  summary: '削弱敌方护盾减伤，炮弹破甲穿透永久 +6%（上限 100%，单局最多叠加 4 层，第 5 潮起出现且满破甲时自动过滤）。',
   minTide: 5,
   maxStacks: 4,
   effect: {
     kind: 'armor_penetration',
-    armorShredBonus: 0.08,
+    armorShredBonus: 0.06,
   },
 };
 

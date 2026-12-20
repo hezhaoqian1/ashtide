@@ -22,34 +22,37 @@ var ScenePlugin = new Class({
 
     function ScenePlugin (scene)
     {
-        this.scene = scene;
-        this.systems = scene.sys;
-        this.settings = scene.sys.settings;
-        this.key = scene.sys.settings.key;
-        this.manager = scene.sys.game.scene;
-        this.transitionProgress = 0;
-        this._elapsed = 0;
-        this._target = null;
-        this._duration = 0;
-        this._onUpdate = undefined;
-        this._onUpdateScope = undefined;
-        this._willSleep = false;
-        this._willRemove = false;
+        var s = this;
 
-        scene.sys.events.once(Events.BOOT, this.boot, this);
-        scene.sys.events.on(Events.START, this.pluginStart, this);
+        s.scene = scene;
+        s.systems = scene.sys;
+        s.settings = scene.sys.settings;
+        s.key = scene.sys.settings.key;
+        s.manager = scene.sys.game.scene;
+        s.transitionProgress = s._elapsed = s._duration = 0;
+        s._target = null;
+        s._onUpdate = s._onUpdateScope = undefined;
+        s._willSleep = s._willRemove = s._destroying = s._destroyed = false;
+
+        scene.sys.events.once(Events.BOOT, s.boot, s);
+        scene.sys.events.on(Events.START, s.pluginStart, s);
     },
 
-    boot: function ()
+    boot ()
     {
-        if (this.systems && this.systems.events)
+        if (!this._destroyed && !this._destroying && this.systems && this.systems.events)
         {
             this.systems.events.once(Events.DESTROY, this.destroy, this);
         }
     },
 
-    pluginStart: function ()
+    pluginStart ()
     {
+        if (this._destroyed || this._destroying)
+        {
+            return;
+        }
+
         this._target = null;
 
         if (this.systems && this.systems.events)
@@ -58,12 +61,12 @@ var ScenePlugin = new Class({
         }
     },
 
-    get: function (key)
+    get (key)
     {
         return this.manager.getScene(key);
     },
 
-    getStatus: function (key)
+    getStatus (key)
     {
         var scene = this.manager.getScene(key);
 
@@ -73,69 +76,66 @@ var ScenePlugin = new Class({
         }
     },
 
-    getIndex: function (key)
+    shutdown ()
     {
-        if (key === undefined) { key = this.key; }
+        var ev = this.systems && this.systems.events;
 
-        return this.manager.getIndex(key);
-    },
-
-    isSleeping: function (key)
-    {
-        if (key === undefined) { key = this.key; }
-
-        return this.manager.isSleeping(key);
-    },
-
-    isActive: function (key)
-    {
-        if (key === undefined) { key = this.key; }
-
-        return this.manager.isActive(key);
-    },
-
-    isPaused: function (key)
-    {
-        if (key === undefined) { key = this.key; }
-
-        return this.manager.isPaused(key);
-    },
-
-    isVisible: function (key)
-    {
-        if (key === undefined) { key = this.key; }
-
-        return this.manager.isVisible(key);
-    },
-
-    shutdown: function ()
-    {
-        if (this.systems && this.systems.events)
+        if (ev)
         {
-            var eventEmitter = this.systems.events;
-            eventEmitter.off(Events.SHUTDOWN, this.shutdown, this);
-            eventEmitter.off(Events.TRANSITION_OUT);
+            var g = slimUnsupported.createGuard();
+
+            g.off(ev, Events.SHUTDOWN, this.shutdown, this);
+            if (typeof ev.off === 'function')
+            {
+                g.run(ev.off, ev, Events.TRANSITION_OUT);
+            }
+
+            g.rethrow();
         }
     },
 
-    destroy: function ()
+    destroy ()
     {
-        this.shutdown();
+        var s = this;
 
-        if (this.systems && this.systems.events)
+        if (s._destroyed || s._destroying)
         {
-            this.systems.events.off(Events.BOOT, this.boot, this);
-            this.systems.events.off(Events.START, this.pluginStart, this);
-            this.systems.events.off(Events.DESTROY, this.destroy, this);
+            return;
         }
 
-        this.scene = null;
-        this.systems = null;
-        this.settings = null;
-        this.manager = null;
+        s._destroying = true;
+
+        var ev = s.systems && s.systems.events;
+        var g = slimUnsupported.createGuard();
+
+        try
+        {
+            g.run(s.shutdown, s);
+            g.off(ev, [
+                Events.BOOT, s.boot,
+                Events.START, s.pluginStart,
+                Events.DESTROY, s.destroy
+            ], s);
+        }
+        finally
+        {
+            s._destroyed = true;
+            s._destroying = false;
+            s.scene = s.systems = s.settings = s.manager = null;
+        }
+
+        g.rethrow();
     }
 
 });
+
+for (let m of 'getIndex isSleeping isActive isPaused isVisible'.split(' '))
+{
+    ScenePlugin.prototype[m] = function (key = this.key)
+    {
+        return this.manager[m](key);
+    };
+}
 
 slimUnsupported.attachPruned(
     ScenePlugin.prototype,

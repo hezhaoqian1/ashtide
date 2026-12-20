@@ -31,77 +31,47 @@ var Frame = new Class({
 
     function Frame (texture, name, sourceIndex, x, y, width, height)
     {
-        this.texture = texture;
-        this.name = name;
-        this.sourceIndex = sourceIndex;
-        this.source = (texture && texture.source) ? (texture.source[sourceIndex] || null) : null;
+        var s = this;
 
-        this.x = 0;
-        this.y = 0;
+        s.texture = texture;
+        s.name = name;
+        s.sourceIndex = sourceIndex;
+        s.source = (texture && texture.source) ? (texture.source[sourceIndex] || null) : null;
 
-        this.cutX = 0;
-        this.cutY = 0;
-        this.cutWidth = 0;
-        this.cutHeight = 0;
+        s.x = s.y = s.cutX = s.cutY = s.cutWidth = s.cutHeight =
+            s.width = s.height = s.halfWidth = s.halfHeight =
+            s.centerX = s.centerY = s.realWidth = s.realHeight =
+            s.u0 = s.v0 = s.u1 = s.v1 = 0;
 
-        this.width = 0;
-        this.height = 0;
-        this.halfWidth = 0;
-        this.halfHeight = 0;
-        this.centerX = 0;
-        this.centerY = 0;
-        this.realWidth = 0;
-        this.realHeight = 0;
+        s.customPivot = false;
 
-        this.u0 = 0;
-        this.v0 = 0;
-        this.u1 = 0;
-        this.v1 = 0;
+        s.canvasData = { x: 0, y: 0, width: 0, height: 0 };
 
-        this.customPivot = false;
-
-        this.canvasData = {
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0
-        };
-
-        this.setSize(width, height, x, y);
+        s.setSize(width, height, x, y);
     },
 
-    setSize: function (width, height, x, y)
+    setSize (width = 0, height = 0, x = 0, y = 0)
     {
-        if (width === undefined) { width = 0; }
-        if (height === undefined) { height = 0; }
-        if (x === undefined) { x = 0; }
-        if (y === undefined) { y = 0; }
+        var s = this;
 
-        this.cutX = x;
-        this.cutY = y;
-        this.cutWidth = width;
-        this.cutHeight = height;
+        s.cutX = x;
+        s.cutY = y;
+        s.cutWidth = s.width = s.realWidth = width;
+        s.cutHeight = s.height = s.realHeight = height;
+        s.halfWidth = s.centerX = Math.floor(width * 0.5);
+        s.halfHeight = s.centerY = Math.floor(height * 0.5);
 
-        this.width = width;
-        this.height = height;
-        this.halfWidth = Math.floor(width * 0.5);
-        this.halfHeight = Math.floor(height * 0.5);
-        this.centerX = Math.floor(width / 2);
-        this.centerY = Math.floor(height / 2);
-        this.realWidth = width;
-        this.realHeight = height;
-
-        return this.updateUVs();
+        return s.updateUVs();
     },
 
-    updateUVs: function ()
+    updateUVs ()
     {
-        var cx = this.cutX;
-        var cy = this.cutY;
-        var cw = this.cutWidth;
-        var ch = this.cutHeight;
-
-        var cd = this.canvasData;
+        var s = this;
+        var cx = s.cutX;
+        var cy = s.cutY;
+        var cw = s.cutWidth;
+        var ch = s.cutHeight;
+        var cd = s.canvasData;
 
         if (cd)
         {
@@ -111,19 +81,19 @@ var Frame = new Class({
             cd.height = ch;
         }
 
-        var source = this.source;
+        var source = s.source;
         var sw = source ? source.width : 0;
         var sh = source ? source.height : 0;
 
-        this.u0 = sw > 0 ? cx / sw : 0;
-        this.v0 = sh > 0 ? cy / sh : 0;
-        this.u1 = sw > 0 ? (cx + cw) / sw : 0;
-        this.v1 = sh > 0 ? (cy + ch) / sh : 0;
+        s.u0 = sw > 0 ? cx / sw : 0;
+        s.v0 = sh > 0 ? cy / sh : 0;
+        s.u1 = sw > 0 ? (cx + cw) / sw : 0;
+        s.v1 = sh > 0 ? (cy + ch) / sh : 0;
 
-        return this;
+        return s;
     },
 
-    setCropUVs: function (crop, x, y, width, height, flipX, flipY)
+    setCropUVs (crop, x, y, width, height, flipX, flipY)
     {
         var cx = this.cutX;
         var cy = this.cutY;
@@ -138,85 +108,61 @@ var Frame = new Class({
         width = Clamp(width, 0, rw - x);
         height = Clamp(height, 0, rh - y);
 
-        var ox = cx + x;
-        var oy = cy + y;
-        var ow = width;
-        var oh = height;
-
-        if (flipX)
-        {
-            ox = cx + (cw - x - width);
-        }
-
-        if (flipY)
-        {
-            oy = cy + (ch - y - height);
-        }
-
+        var ox = flipX ? cx + (cw - x - width) : cx + x;
+        var oy = flipY ? cy + (ch - y - height) : cy + y;
         var source = this.source;
         var tw = source ? source.width : 0;
         var th = source ? source.height : 0;
 
         crop.u0 = tw > 0 ? Clamp(ox / tw, 0, 1) : 0;
         crop.v0 = th > 0 ? Clamp(oy / th, 0, 1) : 0;
-        crop.u1 = tw > 0 ? Clamp((ox + ow) / tw, 0, 1) : 0;
-        crop.v1 = th > 0 ? Clamp((oy + oh) / th, 0, 1) : 0;
+        crop.u1 = tw > 0 ? Clamp((ox + width) / tw, 0, 1) : 0;
+        crop.v1 = th > 0 ? Clamp((oy + height) / th, 0, 1) : 0;
 
         crop.x = x;
         crop.y = y;
-
         crop.cx = ox;
         crop.cy = oy;
-        crop.cw = ow;
-        crop.ch = oh;
-
-        crop.width = width;
-        crop.height = height;
-
+        crop.cw = crop.width = width;
+        crop.ch = crop.height = height;
         crop.flipX = flipX;
         crop.flipY = flipY;
 
         return crop;
     },
 
-    updateCropUVs: function (crop, flipX, flipY)
+    updateCropUVs (crop, flipX, flipY)
     {
         return this.setCropUVs(crop, crop.x, crop.y, crop.width, crop.height, flipX, flipY);
     },
 
-    clone: function ()
+    clone ()
     {
-        var clone = new Frame(this.texture, this.name, this.sourceIndex, this.cutX, this.cutY, this.cutWidth, this.cutHeight);
+        var s = this;
+        var clone = new Frame(s.texture, s.name, s.sourceIndex, s.cutX, s.cutY, s.cutWidth, s.cutHeight);
 
-        clone.x = this.x;
-        clone.y = this.y;
-        clone.width = this.width;
-        clone.height = this.height;
-        clone.halfWidth = this.halfWidth;
-        clone.halfHeight = this.halfHeight;
-        clone.centerX = this.centerX;
-        clone.centerY = this.centerY;
-        clone.realWidth = this.realWidth;
-        clone.realHeight = this.realHeight;
-        clone.customPivot = this.customPivot;
+        clone.x = s.x;
+        clone.y = s.y;
+        clone.width = s.width;
+        clone.height = s.height;
+        clone.halfWidth = s.halfWidth;
+        clone.halfHeight = s.halfHeight;
+        clone.centerX = s.centerX;
+        clone.centerY = s.centerY;
+        clone.realWidth = s.realWidth;
+        clone.realHeight = s.realHeight;
+        clone.customPivot = s.customPivot;
 
         return clone;
     },
 
-    destroy: function ()
+    destroy ()
     {
-        this.texture = null;
-        this.source = null;
-        this.canvasData = null;
+        this.texture = this.source = this.canvasData = null;
     },
 
     glTexture: {
-
-        get: function ()
-        {
-            return this.source ? this.source.glTexture : null;
-        }
-
+        get () { return this.source ? this.source.glTexture : null; }
     }
 
 });

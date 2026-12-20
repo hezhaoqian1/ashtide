@@ -54,74 +54,234 @@ var CameraManager = new Class({
 
     function CameraManager (scene)
     {
-        this.scene = scene;
-        this.systems = scene.sys;
-        this.roundPixels = scene.sys.game.config.roundPixels;
-        this.cameras = [];
-        this.main = undefined;
-        this.default = undefined;
-        this._shuttingDown = false;
-        this._destroying = false;
-        this._destroyed = false;
+        var s = this;
 
-        scene.sys.events.once(SceneEvents.BOOT, this.boot, this);
-        scene.sys.events.on(SceneEvents.START, this.start, this);
+        s.scene = scene;
+        s.systems = scene.sys;
+        s.roundPixels = scene.sys.game.config.roundPixels;
+        s.cameras = [];
+        s.main = s.default = undefined;
+        s._booted = s._booting = s._started = s._starting = s._shuttingDown = s._destroying = s._destroyed = false;
+        s._shutdownCount = 0;
+
+        scene.sys.events.once(SceneEvents.BOOT, s.boot, s);
+        scene.sys.events.on(SceneEvents.START, s.start, s);
     },
 
-    boot: function ()
+    boot ()
     {
-        if (isTearingDown(this) || !this.systems)
+        var s = this;
+
+        if (s._booted || s._booting || isTearingDown(s) || !s.systems)
         {
             return;
         }
 
-        var sys = this.systems;
+        s._booting = true;
 
-        initMain(this, sys);
+        var sys = s.systems;
+        var scale = sys.game && sys.game.scale;
+        var defaultCam;
+        var g;
 
-        this.default = new Camera(0, 0, sys.scale.width, sys.scale.height).setScene(this.scene);
+        function rollback ()
+        {
+            var rg = slimUnsupported.createGuard();
+            var cameras = s.cameras ? s.cameras.slice() : [];
+            var def = defaultCam || s.default;
 
-        sys.game.scale.on(ScaleEvents.RESIZE, this.onResize, this);
-        sys.events.once(SceneEvents.DESTROY, this.destroy, this);
+            defaultCam = undefined;
+
+            rg.off(scale, ScaleEvents.RESIZE, s.onResize, s);
+            rg.off(sys && sys.events, SceneEvents.DESTROY, s.destroy, s);
+
+            for (var cam of cameras)
+            {
+                if (cam) { rg.run(cam.destroy, cam); }
+            }
+
+            if (def)
+            {
+                rg.run(def.destroy, def);
+            }
+
+            s._booted = false;
+            s.cameras = [];
+            s.main = undefined;
+            s.default = isDead(s) ? null : undefined;
+
+            return rg;
+        }
+
+        try
+        {
+            initMain(s, sys);
+
+            if (!isTearingDown(s))
+            {
+                defaultCam = new Camera(0, 0, sys.scale.width, sys.scale.height);
+                defaultCam.setScene(s.scene);
+            }
+
+            if (!isTearingDown(s))
+            {
+                s.default = defaultCam;
+                defaultCam = undefined;
+                sys.game.scale.on(ScaleEvents.RESIZE, s.onResize, s);
+            }
+
+            if (!isTearingDown(s))
+            {
+                sys.events.once(SceneEvents.DESTROY, s.destroy, s);
+            }
+
+            if (isTearingDown(s))
+            {
+                g = rollback();
+            }
+            else
+            {
+                s._booted = true;
+            }
+        }
+        catch (err)
+        {
+            rollback();
+            throw err;
+        }
+        finally
+        {
+            s._booting = false;
+        }
+
+        if (g)
+        {
+            g.rethrow();
+        }
     },
 
-    start: function ()
+    start ()
     {
-        if (isTearingDown(this) || !this.systems)
+        var s = this;
+
+        if (isTearingDown(s) || !s.systems || !s.systems.events || s._started || s._starting)
         {
             return;
         }
 
-        if (!this.main)
+        s._starting = true;
+
+        var sys = s.systems;
+        var eventEmitter = sys.events;
+        var shutdownEpoch = s._shutdownCount;
+        var createdMain = !s.main;
+        var g;
+
+        function rollback ()
         {
-            initMain(this, this.systems);
+            var rg = slimUnsupported.createGuard();
+
+            s._started = false;
+
+            rg.off(eventEmitter, [
+                SceneEvents.UPDATE, s.update,
+                SceneEvents.SHUTDOWN, s.shutdown
+            ], s);
+
+            if (createdMain && !isDead(s) && s._shutdownCount === shutdownEpoch)
+            {
+                var cameras = s.cameras ? s.cameras.slice() : [];
+
+                s.main = undefined;
+                s.cameras = [];
+
+                for (var cam of cameras)
+                {
+                    if (cam) { rg.run(cam.destroy, cam); }
+                }
+            }
+
+            return rg;
         }
 
-        var eventEmitter = this.systems.events;
+        function aborted ()
+        {
+            return isTearingDown(s) || !s.systems || s._shutdownCount !== shutdownEpoch;
+        }
 
-        eventEmitter.on(SceneEvents.UPDATE, this.update, this);
-        eventEmitter.once(SceneEvents.SHUTDOWN, this.shutdown, this);
+        try
+        {
+            if (createdMain)
+            {
+                initMain(s, sys);
+            }
+
+            if (!aborted())
+            {
+                eventEmitter.on(SceneEvents.UPDATE, s.update, s);
+            }
+
+            if (!aborted())
+            {
+                eventEmitter.once(SceneEvents.SHUTDOWN, s.shutdown, s);
+            }
+
+            if (aborted())
+            {
+                g = rollback();
+            }
+            else
+            {
+                s._started = true;
+            }
+        }
+        catch (err)
+        {
+            rollback();
+            throw err;
+        }
+        finally
+        {
+            s._starting = false;
+        }
+
+        if (g)
+        {
+            g.rethrow();
+        }
     },
 
-    add: function (x, y, width, height, makeMain, name)
+    add (x = 0, y = 0, width, height, makeMain = false, name = '')
     {
         if (isTearingDown(this) || !this.scene || !this.systems)
         {
             return null;
         }
 
-        if (x === undefined) { x = 0; }
-        if (y === undefined) { y = 0; }
         if (width === undefined) { width = this.scene.sys.scale.width; }
         if (height === undefined) { height = this.scene.sys.scale.height; }
-        if (makeMain === undefined) { makeMain = false; }
-        if (name === undefined) { name = ''; }
 
+        var shutdownEpoch = this._shutdownCount;
         var camera = new Camera(x, y, width, height);
 
-        camera.setName(name);
-        camera.setScene(this.scene);
-        camera.setRoundPixels(this.roundPixels);
+        try
+        {
+            camera.setName(name);
+            camera.setScene(this.scene);
+            camera.setRoundPixels(this.roundPixels);
+        }
+        catch (err)
+        {
+            slimUnsupported.createGuard().run(camera.destroy, camera);
+            throw err;
+        }
+
+        if (isTearingDown(this) || this._shutdownCount !== shutdownEpoch)
+        {
+            camera.destroy();
+
+            return null;
+        }
 
         camera.id = this.getNextID();
 
@@ -135,7 +295,7 @@ var CameraManager = new Class({
         return camera;
     },
 
-    getNextID: function ()
+    getNextID ()
     {
         var cameras = this.cameras;
         var testID = 1;
@@ -146,9 +306,7 @@ var CameraManager = new Class({
 
             for (var i = 0; i < cameras.length; i++)
             {
-                var camera = cameras[i];
-
-                if (camera && camera.id === testID)
+                if (cameras[i] && cameras[i].id === testID)
                 {
                     found = true;
                     break;
@@ -157,7 +315,7 @@ var CameraManager = new Class({
 
             if (found)
             {
-                testID = testID << 1;
+                testID <<= 1;
             }
             else
             {
@@ -168,10 +326,8 @@ var CameraManager = new Class({
         return 0;
     },
 
-    getTotal: function (isVisible)
+    getTotal (isVisible = false)
     {
-        if (isVisible === undefined) { isVisible = false; }
-
         var total = 0;
         var cameras = this.cameras;
 
@@ -186,7 +342,7 @@ var CameraManager = new Class({
         return total;
     },
 
-    render: function (renderer, displayList)
+    render (renderer, displayList)
     {
         if (isTearingDown(this))
         {
@@ -211,7 +367,7 @@ var CameraManager = new Class({
         }
     },
 
-    getVisibleChildren: function (children, camera)
+    getVisibleChildren (children, camera)
     {
         var out = [];
 
@@ -228,7 +384,7 @@ var CameraManager = new Class({
         return out;
     },
 
-    update: function (time, delta)
+    update (time, delta)
     {
         if (isTearingDown(this))
         {
@@ -241,7 +397,7 @@ var CameraManager = new Class({
         }
     },
 
-    onResize: function (gameSize, baseSize, displaySize, previousWidth, previousHeight)
+    onResize (gameSize, baseSize, displaySize, previousWidth, previousHeight)
     {
         if (isTearingDown(this))
         {
@@ -259,7 +415,7 @@ var CameraManager = new Class({
         }
     },
 
-    resize: function (width, height)
+    resize (width, height)
     {
         if (isTearingDown(this))
         {
@@ -272,62 +428,66 @@ var CameraManager = new Class({
         }
     },
 
-    shutdown: function ()
+    shutdown ()
     {
-        if (this._shuttingDown || this._destroyed)
+        var s = this;
+
+        if (s._shuttingDown || s._destroyed)
         {
             return;
         }
 
-        this._shuttingDown = true;
+        s._shuttingDown = true;
+        s._shutdownCount++;
+        s._started = false;
 
-        var sys = this.systems;
-        var cameras = this.cameras ? this.cameras.slice() : [];
+        var sys = s.systems;
+        var cameras = s.cameras ? s.cameras.slice() : [];
         var g = slimUnsupported.createGuard();
 
-        this.main = undefined;
+        s.main = undefined;
 
         try
         {
-            for (var i = 0; i < cameras.length; i++)
+            for (var cam of cameras)
             {
-                if (cameras[i])
-                {
-                    g.run(cameras[i].destroy, cameras[i]);
-                }
+                if (cam) { g.run(cam.destroy, cam); }
             }
         }
         finally
         {
-            this._shuttingDown = false;
-            this.main = undefined;
-            this.cameras = [];
+            s._shuttingDown = false;
+            s._started = false;
+            s.main = undefined;
+            s.cameras = [];
 
             g.off(sys && sys.events, [
-                SceneEvents.UPDATE, this.update,
-                SceneEvents.SHUTDOWN, this.shutdown
-            ], this);
+                SceneEvents.UPDATE, s.update,
+                SceneEvents.SHUTDOWN, s.shutdown
+            ], s);
         }
 
         g.rethrow();
     },
 
-    destroy: function ()
+    destroy ()
     {
-        if (isDead(this))
+        var s = this;
+
+        if (isDead(s))
         {
             return;
         }
 
-        this._destroying = true;
+        s._destroying = true;
 
-        var sys = this.systems;
-        var defaultCam = this.default;
+        var sys = s.systems;
+        var defaultCam = s.default;
         var g = slimUnsupported.createGuard();
 
         try
         {
-            g.run(this.shutdown, this);
+            g.run(s.shutdown, s);
 
             if (defaultCam)
             {
@@ -336,22 +496,22 @@ var CameraManager = new Class({
         }
         finally
         {
-            this._destroyed = true;
-            this._destroying = false;
+            s._destroyed = true;
+            s._destroying = s._booted = s._started = false;
 
             g.off(sys && sys.events, [
-                SceneEvents.BOOT, this.boot,
-                SceneEvents.START, this.start,
-                SceneEvents.UPDATE, this.update,
-                SceneEvents.SHUTDOWN, this.shutdown,
-                SceneEvents.DESTROY, this.destroy
-            ], this);
+                SceneEvents.BOOT, s.boot,
+                SceneEvents.START, s.start,
+                SceneEvents.UPDATE, s.update,
+                SceneEvents.SHUTDOWN, s.shutdown,
+                SceneEvents.DESTROY, s.destroy
+            ], s);
 
-            g.off(sys && sys.game && sys.game.scale, ScaleEvents.RESIZE, this.onResize, this);
+            g.off(sys && sys.game && sys.game.scale, ScaleEvents.RESIZE, s.onResize, s);
 
-            this.main = undefined;
-            this.cameras = [];
-            this.scene = this.systems = this.default = null;
+            s.main = undefined;
+            s.cameras = [];
+            s.scene = s.systems = s.default = null;
         }
 
         g.rethrow();

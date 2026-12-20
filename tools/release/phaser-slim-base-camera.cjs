@@ -40,72 +40,48 @@ var BaseCamera = new Class({
 
     initialize:
 
-    function BaseCamera (x, y, width, height)
+    function BaseCamera (x = 0, y = 0, width = 0, height = 0)
     {
-        if (x === undefined) { x = 0; }
-        if (y === undefined) { y = 0; }
-        if (width === undefined) { width = 0; }
-        if (height === undefined) { height = 0; }
+        var s = this;
 
-        EventEmitter.call(this);
+        EventEmitter.call(s);
 
-        this.scene = undefined;
-        this.sceneManager = undefined;
-        this.scaleManager = undefined;
-        this.cameraManager = undefined;
-        this.id = 0;
-        this.name = '';
-        this.roundPixels = false;
-        this.useBounds = false;
-        this.worldView = new Rectangle();
-        this.dirty = true;
-        this._x = x;
-        this._y = y;
-        this._width = width;
-        this._height = height;
-        this._bounds = new Rectangle();
-        this._scrollX = 0;
-        this._scrollY = 0;
-        this._zoomX = 1;
-        this._zoomY = 1;
-        this._rotation = 0;
-        this.matrix = new TransformMatrix();
-        this.transparent = true;
-        this.backgroundColor = ValueToColor('rgba(0,0,0,0)');
-        this.disableCull = false;
-        this.culledObjects = [];
-        this.midPoint = new Vector2(width / 2, height / 2);
-        this.originX = 0.5;
-        this.originY = 0.5;
-        this._customViewport = false;
-        this.mask = null;
-        this._maskCamera = null;
-        this.renderList = [];
-        this.isSceneCamera = true;
-        this.renderRoundPixels = true;
-        this._destroyed = false;
+        s.scene = s.sceneManager = s.scaleManager = s.cameraManager = undefined;
+        s.id = s._scrollX = s._scrollY = s._rotation = 0;
+        s.name = '';
+        s.roundPixels = s.useBounds = s.disableCull = s._customViewport = s._destroying = s._destroyed = false;
+        s.dirty = s.transparent = s.isSceneCamera = s.renderRoundPixels = true;
+        s.worldView = new Rectangle();
+        s._x = x;
+        s._y = y;
+        s._width = width;
+        s._height = height;
+        s._bounds = new Rectangle();
+        s._zoomX = s._zoomY = 1;
+        s.matrix = new TransformMatrix();
+        s.backgroundColor = ValueToColor('rgba(0,0,0,0)');
+        s.culledObjects = [];
+        s.midPoint = new Vector2(width / 2, height / 2);
+        s.originX = s.originY = 0.5;
+        s.mask = s._maskCamera = null;
+        s.renderList = [];
     },
 
-    addToRenderList: function (child)
+    addToRenderList (child)
     {
         this.renderList.push(child);
     },
 
-    setOrigin: function (x, y)
+    setOrigin (x = 0.5, y = x)
     {
-        if (x === undefined) { x = 0.5; }
-        if (y === undefined) { y = x; }
-
         this.originX = x;
         this.originY = y;
 
         return this;
     },
 
-    getWorldPoint: function (x, y, output)
+    getWorldPoint (x, y, output = new Vector2())
     {
-        if (output === undefined) { output = new Vector2(); }
-
         var cameraMatrix = this.matrix.matrix;
         var mva = cameraMatrix[0];
         var mvb = cameraMatrix[1];
@@ -145,98 +121,84 @@ var BaseCamera = new Class({
         return output;
     },
 
-    setAngle: function (value)
+    setAngle (value = 0)
     {
-        if (value === undefined) { value = 0; }
-
         this.rotation = DegToRad(value);
 
         return this;
     },
 
-    setBackgroundColor: function (color)
+    setBackgroundColor (color = 'rgba(0,0,0,0)')
     {
-        if (color === undefined) { color = 'rgba(0,0,0,0)'; }
-
         this.backgroundColor = ValueToColor(color);
         this.transparent = (this.backgroundColor.alpha === 0);
 
         return this;
     },
 
-    setName: function (value)
+    setName (value = '')
     {
-        if (value === undefined) { value = ''; }
-
         this.name = value;
 
         return this;
     },
 
-    setPosition: function (x, y)
+    setPosition (x, y = x)
     {
-        if (y === undefined) { y = x; }
-
         this.x = x;
         this.y = y;
 
         return this;
     },
 
-    setRotation: function (value)
+    setRotation (value = 0)
     {
-        if (value === undefined) { value = 0; }
-
         this.rotation = value;
 
         return this;
     },
 
-    setRoundPixels: function (value)
+    setRoundPixels (value)
     {
         this.roundPixels = value;
 
         return this;
     },
 
-    setScene: function (scene, isSceneCamera)
+    setScene (scene, isSceneCamera = true)
     {
-        if (isSceneCamera === undefined) { isSceneCamera = true; }
+        var s = this;
 
-        if (this.scene && this._customViewport && this.sceneManager)
+        if (s.scene && s._customViewport && s.sceneManager)
         {
-            this.sceneManager.customViewports--;
-            this._customViewport = false;
+            s.sceneManager.customViewports--;
+            s._customViewport = false;
         }
 
-        this.scene = scene;
-        this.isSceneCamera = isSceneCamera;
+        s.scene = scene;
+        s.isSceneCamera = isSceneCamera;
 
         var sys = scene.sys;
 
-        this.sceneManager = sys.game.scene;
-        this.scaleManager = sys.scale;
-        this.cameraManager = sys.cameras;
+        s.sceneManager = sys.game.scene;
+        s.scaleManager = sys.scale;
+        s.cameraManager = sys.cameras;
 
-        this.updateSystem();
+        s.updateSystem();
 
-        return this;
+        return s;
     },
 
-    setScroll: function (x, y)
+    setScroll (x, y = x)
     {
-        if (y === undefined) { y = x; }
-
         this.scrollX = x;
         this.scrollY = y;
 
         return this;
     },
 
-    setSize: function (width, height)
+    setSize (width, height = width)
     {
-        if (height === undefined) { height = width; }
-
         this._width = width;
         this._height = height;
         this.updateSystem();
@@ -244,7 +206,7 @@ var BaseCamera = new Class({
         return this;
     },
 
-    setViewport: function (x, y, width, height)
+    setViewport (x, y, width, height)
     {
         this._x = x;
         this._y = y;
@@ -255,120 +217,116 @@ var BaseCamera = new Class({
         return this;
     },
 
-    setZoom: function (x, y)
+    setZoom (x = 1, y = x)
     {
-        if (x === undefined) { x = 1; }
-        if (y === undefined) { y = x; }
-
-        if (x === 0) { x = 0.001; }
-        if (y === 0) { y = 0.001; }
-
-        this.zoomX = x;
-        this.zoomY = y;
+        this.zoomX = x === 0 ? 0.001 : x;
+        this.zoomY = y === 0 ? 0.001 : y;
 
         return this;
     },
 
-    update: function () {},
+    update () {},
 
-    setIsSceneCamera: function (value)
+    setIsSceneCamera (value)
     {
         this.isSceneCamera = value;
 
         return this;
     },
 
-    updateSystem: function ()
+    updateSystem ()
     {
-        if (!this.scaleManager || !this.sceneManager || !this.isSceneCamera)
+        var s = this;
+
+        if (!s.scaleManager || !s.sceneManager || !s.isSceneCamera)
         {
             return;
         }
 
         var custom = (
-            this._x !== 0 ||
-            this._y !== 0 ||
-            this.scaleManager.width !== this._width ||
-            this.scaleManager.height !== this._height
+            s._x !== 0 ||
+            s._y !== 0 ||
+            s.scaleManager.width !== s._width ||
+            s.scaleManager.height !== s._height
         );
 
-        var sceneManager = this.sceneManager;
-
-        if (custom && !this._customViewport)
+        if (custom !== s._customViewport)
         {
-            sceneManager.customViewports++;
-        }
-        else if (!custom && this._customViewport)
-        {
-            sceneManager.customViewports--;
+            s.sceneManager.customViewports += custom ? 1 : -1;
         }
 
-        this.dirty = true;
-        this._customViewport = custom;
+        s.dirty = true;
+        s._customViewport = custom;
     },
 
-    destroy: function ()
+    destroy ()
     {
-        if (this._destroyed)
+        var s = this;
+
+        if (s._destroyed || s._destroying)
         {
             return;
         }
 
-        this._destroyed = true;
+        s._destroying = true;
+
+        var g = slimUnsupported.createGuard();
 
         try
         {
-            this.emit(Events.DESTROY, this);
+            g.run(s.emit, s, Events.DESTROY, s);
+            g.run(s.removeAllListeners, s);
+
+            if (s.matrix)
+            {
+                g.run(s.matrix.destroy, s.matrix);
+            }
         }
         finally
         {
-            this.removeAllListeners();
-
-            if (this.matrix)
+            if (s._customViewport)
             {
-                this.matrix.destroy();
+                s._customViewport = false;
+
+                if (s.sceneManager)
+                {
+                    s.sceneManager.customViewports--;
+                }
             }
 
-            this.culledObjects = [];
-
-            if (this._customViewport && this.sceneManager)
-            {
-                this.sceneManager.customViewports--;
-                this._customViewport = false;
-            }
-
-            this.renderList = [];
-            this._bounds = null;
-            this.scene = null;
-            this.scaleManager = null;
-            this.sceneManager = null;
-            this.cameraManager = null;
+            s.culledObjects = [];
+            s.renderList = [];
+            s._bounds = s.scene = s.scaleManager = s.sceneManager = s.cameraManager = s.mask = s._maskCamera = null;
+            s._destroyed = true;
+            s._destroying = false;
         }
+
+        g.rethrow();
     },
 
     x: {
-        get: function () { return this._x; },
-        set: function (value) { this._x = value; this.updateSystem(); }
+        get () { return this._x; },
+        set (value) { this._x = value; this.updateSystem(); }
     },
 
     y: {
-        get: function () { return this._y; },
-        set: function (value) { this._y = value; this.updateSystem(); }
+        get () { return this._y; },
+        set (value) { this._y = value; this.updateSystem(); }
     },
 
     width: {
-        get: function () { return this._width; },
-        set: function (value) { this._width = value; this.updateSystem(); }
+        get () { return this._width; },
+        set (value) { this._width = value; this.updateSystem(); }
     },
 
     height: {
-        get: function () { return this._height; },
-        set: function (value) { this._height = value; this.updateSystem(); }
+        get () { return this._height; },
+        set (value) { this._height = value; this.updateSystem(); }
     },
 
     scrollX: {
-        get: function () { return this._scrollX; },
-        set: function (value)
+        get () { return this._scrollX; },
+        set (value)
         {
             if (value !== this._scrollX)
             {
@@ -379,8 +337,8 @@ var BaseCamera = new Class({
     },
 
     scrollY: {
-        get: function () { return this._scrollY; },
-        set: function (value)
+        get () { return this._scrollY; },
+        set (value)
         {
             if (value !== this._scrollY)
             {
@@ -391,18 +349,17 @@ var BaseCamera = new Class({
     },
 
     zoom: {
-        get: function () { return (this._zoomX + this._zoomY) / 2; },
-        set: function (value)
+        get () { return (this._zoomX + this._zoomY) / 2; },
+        set (value)
         {
-            this._zoomX = value;
-            this._zoomY = value;
+            this._zoomX = this._zoomY = value;
             this.dirty = true;
         }
     },
 
     zoomX: {
-        get: function () { return this._zoomX; },
-        set: function (value)
+        get () { return this._zoomX; },
+        set (value)
         {
             this._zoomX = value;
             this.dirty = true;
@@ -410,8 +367,8 @@ var BaseCamera = new Class({
     },
 
     zoomY: {
-        get: function () { return this._zoomY; },
-        set: function (value)
+        get () { return this._zoomY; },
+        set (value)
         {
             this._zoomY = value;
             this.dirty = true;
@@ -419,8 +376,8 @@ var BaseCamera = new Class({
     },
 
     rotation: {
-        get: function () { return this._rotation; },
-        set: function (value)
+        get () { return this._rotation; },
+        set (value)
         {
             this._rotation = value;
             this.dirty = true;
@@ -428,19 +385,19 @@ var BaseCamera = new Class({
     },
 
     centerX: {
-        get: function () { return this.x + (0.5 * this.width); }
+        get () { return this.x + (0.5 * this.width); }
     },
 
     centerY: {
-        get: function () { return this.y + (0.5 * this.height); }
+        get () { return this.y + (0.5 * this.height); }
     },
 
     displayWidth: {
-        get: function () { return this.width / this.zoomX; }
+        get () { return this.width / this.zoomX; }
     },
 
     displayHeight: {
-        get: function () { return this.height / this.zoomY; }
+        get () { return this.height / this.zoomY; }
     }
 
 });

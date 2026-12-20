@@ -339,6 +339,12 @@ export type CardEffect =
       readonly tideRepairMultiplier: number;
       /** Optional maximum HP repaired via active field welding within a single tide (caps close-range baiting sustain). */
       readonly maxRepairPerTide?: number;
+      /** Optional post-hold empower window duration in seconds (clamped to [0, 2.0], default 0 = disabled) granted upon resuming main turret fire after a hold-fire pause that actually healed > 0 HP. */
+      readonly postHoldEmpowerSec?: number;
+      /** Optional direct damage multiplier during the post-hold empower window (clamped to [1.0, 1.35], default 1). */
+      readonly postHoldDamageMultiplier?: number;
+      /** Optional additive armor shred bonus during the post-hold empower window (clamped to [0, 0.25], default 0). */
+      readonly postHoldArmorShredBonus?: number;
     }
   | {
       readonly kind: 'hit_triggered_counter_salvo';
@@ -413,6 +419,8 @@ export type CardEffect =
       readonly incomingDamageMultiplier: number;
       /** Global Ashling movement speed multiplier (> 1 raises pace). */
       readonly enemySpeedMultiplier: number;
+      /** Optional non-overheated turret heat refunded per enemy kill (clamped to [0, 6], default 0 = disabled; capped at <= 8 heat/sec, NEVER unlocks or cuts overheat). */
+      readonly killHeatRefund?: number;
     };
 
 export interface RuleHook {

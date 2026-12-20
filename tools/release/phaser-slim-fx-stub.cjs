@@ -30,69 +30,73 @@ var FX = new Class({
         this.padding = 0;
     },
 
-    setPadding: function (padding)
+    setPadding (padding = 0)
     {
-        this.padding = (padding === undefined) ? 0 : padding;
+        this.padding = padding;
 
         return this.gameObject;
     },
 
-    onFXCopy: function ()
-    {
-    },
+    onFXCopy () {},
 
-    onFX: function ()
-    {
-    },
+    onFX () {},
 
-    enable: function ()
+    enable ()
     {
-        if (this.isPost)
+        if (!this.isPost)
         {
-            return;
+            slimUnsupported.unsupported('FX.enable');
         }
-
-        slimUnsupported.unsupported('FX.enable');
     },
 
-    clear: function ()
+    clear ()
     {
-        if (this.isPost)
-        {
-            if (this.gameObject && typeof this.gameObject.resetPostPipeline === 'function')
-            {
-                this.gameObject.resetPostPipeline(true);
-            }
-        }
-        else
-        {
-            var list = this.list;
+        var g = slimUnsupported.createGuard();
 
-            for (var i = 0; i < list.length; i++)
+        try
+        {
+            if (this.isPost)
             {
-                if (list[i] && typeof list[i].destroy === 'function')
+                if (this.gameObject && typeof this.gameObject.resetPostPipeline === 'function')
                 {
-                    list[i].destroy();
+                    g.run(this.gameObject.resetPostPipeline, this.gameObject, true);
                 }
             }
+            else
+            {
+                var list = Array.isArray(this.list) ? this.list.slice() : null;
 
-            this.list = [];
+                this.list = [];
+
+                if (list)
+                {
+                    for (var item of list)
+                    {
+                        if (item && typeof item.destroy === 'function')
+                        {
+                            g.run(item.destroy, item);
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            this.enabled = false;
         }
 
-        this.enabled = false;
+        g.rethrow();
 
         return this.gameObject;
     },
 
-    remove: function ()
+    remove ()
     {
         return this.gameObject;
     },
 
-    disable: function (clear)
+    disable (clear = false)
     {
-        if (clear === undefined) { clear = false; }
-
         if (!this.isPost && this.gameObject && typeof this.gameObject.resetPipeline === 'function')
         {
             this.gameObject.resetPipeline();
@@ -108,10 +112,17 @@ var FX = new Class({
         return this.gameObject;
     },
 
-    destroy: function ()
+    destroy ()
     {
-        this.clear();
-        this.gameObject = null;
+        try
+        {
+            this.clear();
+        }
+        finally
+        {
+            this.gameObject = null;
+            this.enabled = false;
+        }
     }
 
 });

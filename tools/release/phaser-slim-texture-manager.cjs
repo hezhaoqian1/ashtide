@@ -32,6 +32,193 @@ var Frame = require('phaser/src/textures/Frame.js');
 var GameEvents = require('phaser/src/core/events/index.js');
 var Texture = require('phaser/src/textures/Texture.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+var hasOwn = Object.hasOwn;
+
+function isDead (mgr)
+{
+    return mgr._destroyed || mgr._destroying || !mgr.game;
+}
+
+function removePooledCanvas (canvas)
+{
+    if (canvas && CanvasPool && typeof CanvasPool.remove === 'function')
+    {
+        slimUnsupported.createGuard().run(CanvasPool.remove, CanvasPool, canvas);
+    }
+}
+
+function rollbackTexture (mgr, key, texture, origList)
+{
+    if (!texture)
+    {
+        return;
+    }
+
+    var alreadyDestroyedByMgr = (
+        origList &&
+        mgr.list !== origList &&
+        mgr._destroyed &&
+        hasOwn(origList, key) &&
+        origList[key] === texture
+    );
+
+    var list = mgr.list;
+    var curKey = texture.key;
+    var displaced;
+    var hasDisplaced = false;
+
+    if (list)
+    {
+        if (hasOwn(list, key) && list[key] === texture)
+        {
+            delete list[key];
+        }
+
+        if (typeof curKey === 'string' && hasOwn(list, curKey))
+        {
+            if (list[curKey] === texture)
+            {
+                delete list[curKey];
+            }
+            else
+            {
+                displaced = list[curKey];
+                hasDisplaced = true;
+                delete list[curKey];
+            }
+        }
+    }
+
+    try
+    {
+        if (!alreadyDestroyedByMgr && !texture._destroyed && texture.manager !== null)
+        {
+            slimUnsupported.createGuard().run(texture.destroy, texture);
+        }
+    }
+    finally
+    {
+        if (hasDisplaced && mgr.list === list && !hasOwn(list, curKey))
+        {
+            list[curKey] = displaced;
+        }
+    }
+}
+
+function emitAdd (mgr, key, texture)
+{
+    mgr.emit(Events.ADD, key, texture);
+
+    if (!isDead(mgr))
+    {
+        mgr.emit(Events.ADD_KEY + key, texture);
+    }
+
+    return isDead(mgr) ? null : texture;
+}
+
+function commitBaseTexture (mgr, key, texture, origList, width, height)
+{
+    try
+    {
+        if (width === undefined)
+        {
+            var src = texture.source[0];
+            width = src.width;
+            height = src.height;
+        }
+
+        texture.add('__BASE', 0, 0, 0, width, height);
+
+        return emitAdd(mgr, key, texture);
+    }
+    catch (err)
+    {
+        rollbackTexture(mgr, key, texture, origList);
+        throw err;
+    }
+}
+
+function enqueueBase64 (s, key, data, bootGen, ensureListeners)
+{
+    if (isDead(s) || !s.checkKey(key))
+    {
+        return false;
+    }
+
+    if (bootGen)
+    {
+        if (ensureListeners)
+        {
+            ensureListeners();
+        }
+
+        if (isDead(s))
+        {
+            return false;
+        }
+    }
+
+    var image = new Image();
+
+    function runCallback (fn)
+    {
+        if (isDead(s) || (bootGen && s._bootGen !== bootGen))
+        {
+            return;
+        }
+
+        var prevTok = s._bootSettleTok;
+        var tok = bootGen ? { done: false } : null;
+
+        s._bootSettleTok = tok;
+
+        try
+        {
+            fn();
+        }
+        finally
+        {
+            s._bootSettleTok = prevTok;
+
+            if (tok && !tok.done && s._bootGen === bootGen && !isDead(s))
+            {
+                s.updatePending();
+            }
+        }
+    }
+
+    image.onerror = function ()
+    {
+        runCallback(function ()
+        {
+            s.emit(Events.ERROR, key);
+        });
+    };
+
+    image.onload = function ()
+    {
+        runCallback(function ()
+        {
+            var origList = s.list;
+            var texture = s.create(key, image);
+
+            if (texture && commitBaseTexture(s, key, texture, origList) && !isDead(s))
+            {
+                s.emit(Events.LOAD, key, texture);
+            }
+        });
+    };
+
+    if (bootGen)
+    {
+        s._pending++;
+    }
+
+    image.src = data;
+
+    return true;
+}
 
 var TextureManager = new Class({
 
@@ -41,99 +228,183 @@ var TextureManager = new Class({
 
     function TextureManager (game)
     {
-        EventEmitter.call(this);
+        var s = this;
 
-        this.game = game;
-        this.name = 'TextureManager';
-        this.list = Object.create(null);
-        this._tempCanvas = null;
-        this._tempContext = null;
-        this._pending = 0;
-        this.stamp = null;
-        this.stampCrop = null;
-        this.silentWarnings = false;
-        this._destroyed = false;
+        EventEmitter.call(s);
 
-        game.events.once(GameEvents.BOOT, this.boot, this);
-    },
+        s.game = game;
+        s.name = 'TextureManager';
+        s.list = Object.create(null);
+        s._tempCanvas = s._tempContext = s.stamp = s.stampCrop = s._poolTok = s._bootSettleTok = null;
+        s._pending = s._bootGen = 0;
+        s.silentWarnings = s._booted = s._booting = s._destroying = s._destroyed = false;
 
-    boot: function ()
-    {
-        if (this._destroyed || !this.game)
+        if (game && game.events)
         {
-            return;
-        }
-
-        this.game.events.once(GameEvents.DESTROY, this.destroy, this);
-
-        var config = this.game.config;
-        var pending = 0;
-
-        if (config.defaultImage != null) { pending++; }
-        if (config.missingImage != null) { pending++; }
-        if (config.whiteImage != null) { pending++; }
-
-        this._pending = pending;
-
-        if (pending > 0)
-        {
-            this.on(Events.LOAD, this.updatePending, this);
-            this.on(Events.ERROR, this.updatePending, this);
-
-            if (config.defaultImage != null)
-            {
-                this.addBase64('__DEFAULT', config.defaultImage);
-                if (this._destroyed || !this.game) { return; }
-            }
-
-            if (config.missingImage != null)
-            {
-                this.addBase64('__MISSING', config.missingImage);
-                if (this._destroyed || !this.game) { return; }
-            }
-
-            if (config.whiteImage != null)
-            {
-                this.addBase64('__WHITE', config.whiteImage);
-                if (this._destroyed || !this.game) { return; }
-            }
-        }
-
-        if (this._destroyed || !this.game)
-        {
-            return;
-        }
-
-        if (this.game.renderer && this.game.renderer.gl)
-        {
-            this.addUint8Array('__NORMAL', new Uint8Array([ 127, 127, 255, 255 ]), 1, 1);
-        }
-
-        if (this._destroyed || !this.game)
-        {
-            return;
-        }
-
-        if (pending === 0)
-        {
-            this.emit(Events.READY);
+            game.events.once(GameEvents.BOOT, s.boot, s);
         }
     },
 
-    updatePending: function ()
+    boot ()
     {
+        var s = this;
+
+        if (s._booted || s._booting || isDead(s))
+        {
+            return;
+        }
+
+        s._booting = true;
+
+        var game = s.game;
+        var config = game.config;
+        var bootGen = ++s._bootGen;
+        var pairs = [
+            [ '__DEFAULT', config && config.defaultImage ],
+            [ '__MISSING', config && config.missingImage ],
+            [ '__WHITE', config && config.whiteImage ]
+        ];
+        var preKeys = [ '__DEFAULT', '__MISSING', '__WHITE', '__NORMAL' ];
+        var preExist = [
+            s.exists('__DEFAULT'),
+            s.exists('__MISSING'),
+            s.exists('__WHITE'),
+            s.exists('__NORMAL')
+        ];
+        var shouldFinish = false;
+        var g;
+
+        function rollback ()
+        {
+            var rg = slimUnsupported.createGuard();
+
+            s._bootGen++;
+            s._pending = 0;
+            s._booted = false;
+
+            rg.off(s, [
+                Events.LOAD, s.updatePending,
+                Events.ERROR, s.updatePending
+            ], s);
+            rg.off(game && game.events, GameEvents.DESTROY, s.destroy, s);
+
+            if (!isDead(s) && s.list)
+            {
+                for (var i = 0; i < preKeys.length; i++)
+                {
+                    var k = preKeys[i];
+
+                    if (!preExist[i] && hasOwn(s.list, k))
+                    {
+                        var t = s.list[k];
+                        delete s.list[k];
+                        rg.run(t && t.destroy, t);
+                    }
+                }
+            }
+
+            return rg;
+        }
+
+        try
+        {
+            if (game.events)
+            {
+                game.events.once(GameEvents.DESTROY, s.destroy, s);
+            }
+
+            if (!isDead(s))
+            {
+                s._pending = 1;
+
+                var listening = false;
+                var ensureListeners = function ()
+                {
+                    if (!listening)
+                    {
+                        listening = true;
+                        s.on(Events.LOAD, s.updatePending, s);
+                        s.on(Events.ERROR, s.updatePending, s);
+                    }
+                };
+
+                for (var i = 0; i < pairs.length; i++)
+                {
+                    var pair = pairs[i];
+
+                    if (pair[1] == null)
+                    {
+                        continue;
+                    }
+
+                    enqueueBase64(s, pair[0], pair[1], bootGen, ensureListeners);
+
+                    if (isDead(s))
+                    {
+                        break;
+                    }
+                }
+            }
+
+            if (!isDead(s) && game.renderer && game.renderer.gl)
+            {
+                s.addUint8Array('__NORMAL', new Uint8Array([ 127, 127, 255, 255 ]), 1, 1);
+            }
+
+            if (isDead(s))
+            {
+                g = rollback();
+            }
+            else
+            {
+                s._booted = true;
+                shouldFinish = true;
+            }
+        }
+        catch (err)
+        {
+            rollback();
+            throw err;
+        }
+        finally
+        {
+            s._booting = false;
+        }
+
+        if (g)
+        {
+            g.rethrow();
+        }
+
+        if (shouldFinish && !isDead(s) && s._bootGen === bootGen)
+        {
+            s.updatePending();
+        }
+    },
+
+    updatePending ()
+    {
+        if (isDead(this) || this._pending <= 0)
+        {
+            return;
+        }
+
+        if (this._bootSettleTok)
+        {
+            this._bootSettleTok.done = true;
+        }
+
         this._pending--;
 
         if (this._pending === 0)
         {
             this.off(Events.LOAD, this.updatePending, this);
             this.off(Events.ERROR, this.updatePending, this);
-
             this.emit(Events.READY);
         }
     },
 
-    checkKey: function (key)
+    checkKey (key)
     {
         if (!key || typeof key !== 'string' || key === '__proto__' || this.exists(key))
         {
@@ -149,8 +420,13 @@ var TextureManager = new Class({
         return true;
     },
 
-    remove: function (key)
+    remove (key)
     {
+        if (isDead(this))
+        {
+            return this;
+        }
+
         if (typeof key === 'string')
         {
             if (this.exists(key))
@@ -175,20 +451,27 @@ var TextureManager = new Class({
 
         var textureKey = key.key;
 
-        if (Object.prototype.hasOwnProperty.call(this.list, textureKey))
+        if (hasOwn(this.list, textureKey))
         {
             key.destroy();
 
-            this.emit(Events.REMOVE, textureKey);
-            this.emit(Events.REMOVE_KEY + textureKey);
+            if (!isDead(this))
+            {
+                this.emit(Events.REMOVE, textureKey);
+            }
+
+            if (!isDead(this))
+            {
+                this.emit(Events.REMOVE_KEY + textureKey);
+            }
         }
 
         return this;
     },
 
-    removeKey: function (key)
+    removeKey (key)
     {
-        if (Object.prototype.hasOwnProperty.call(this.list, key))
+        if (this.list && hasOwn(this.list, key))
         {
             delete this.list[key];
         }
@@ -196,220 +479,221 @@ var TextureManager = new Class({
         return this;
     },
 
-    addBase64: function (key, data)
+    addBase64 (key, data)
     {
-        if (this._destroyed)
-        {
-            return this;
-        }
-
-        if (this.checkKey(key))
-        {
-            var _this = this;
-            var image = new Image();
-
-            image.onerror = function ()
-            {
-                if (_this._destroyed)
-                {
-                    return;
-                }
-
-                _this.emit(Events.ERROR, key);
-            };
-
-            image.onload = function ()
-            {
-                if (_this._destroyed)
-                {
-                    return;
-                }
-
-                var texture = _this.create(key, image);
-
-                if (!texture)
-                {
-                    return;
-                }
-
-                var source = texture.source[0];
-                texture.add('__BASE', 0, 0, 0, source.width, source.height);
-
-                _this.emit(Events.ADD, key, texture);
-                _this.emit(Events.ADD_KEY + key, texture);
-                _this.emit(Events.LOAD, key, texture);
-            };
-
-            image.src = data;
-        }
+        enqueueBase64(this, key, data, 0, null);
 
         return this;
     },
 
-    addImage: function (key, source, dataSource)
+    addImage (key, source, dataSource)
     {
-        var texture = null;
-
-        if (this.checkKey(key))
-        {
-            if (dataSource)
-            {
-                slimUnsupported.unsupported('Textures.Texture.setDataSource');
-            }
-
-            texture = this.create(key, source);
-
-            var texSource = texture.source[0];
-            texture.add('__BASE', 0, 0, 0, texSource.width, texSource.height);
-
-            this.emit(Events.ADD, key, texture);
-            this.emit(Events.ADD_KEY + key, texture);
-        }
-
-        return texture;
-    },
-
-    createCanvas: function (key, width, height)
-    {
-        if (width === undefined) { width = 256; }
-        if (height === undefined) { height = 256; }
-
-        if (this.checkKey(key))
-        {
-            var canvas = CanvasPool.create(this, width, height, CONST.CANVAS, true);
-
-            return this.addCanvas(key, canvas);
-        }
-
-        return null;
-    },
-
-    addCanvas: function (key, source, skipCache)
-    {
-        if (!source)
+        if (isDead(this) || !this.checkKey(key))
         {
             return null;
         }
 
-        if (skipCache === undefined) { skipCache = false; }
+        if (dataSource)
+        {
+            slimUnsupported.unsupported('Textures.Texture.setDataSource');
+        }
 
-        var texture = null;
+        var origList = this.list;
+        var texture = this.create(key, source);
+
+        return texture ? commitBaseTexture(this, key, texture, origList) : null;
+    },
+
+    createCanvas (key, width = 256, height = 256)
+    {
+        if (isDead(this) || !this.checkKey(key))
+        {
+            return null;
+        }
+
+        var canvas = CanvasPool.create(this, width, height, CONST.CANVAS, true);
+
+        if (!canvas)
+        {
+            return null;
+        }
+
+        var prevTok = this._poolTok;
+        var tok = { c: canvas, owned: false };
+
+        this._poolTok = tok;
+
+        try
+        {
+            var texture = this.addCanvas(key, canvas);
+
+            if (!texture && !tok.owned)
+            {
+                removePooledCanvas(canvas);
+            }
+
+            return texture;
+        }
+        catch (err)
+        {
+            if (!tok.owned)
+            {
+                removePooledCanvas(canvas);
+            }
+
+            throw err;
+        }
+        finally
+        {
+            this._poolTok = prevTok;
+        }
+    },
+
+    addCanvas (key, source, skipCache = false)
+    {
+        if (isDead(this) || !source)
+        {
+            return null;
+        }
 
         if (skipCache)
         {
-            texture = new CanvasTexture(this, key, source, source.width, source.height);
+            var uncached = new CanvasTexture(this, key, source, source.width, source.height);
+
+            if (this._poolTok && this._poolTok.c === source)
+            {
+                this._poolTok.owned = true;
+            }
+
+            if (isDead(this))
+            {
+                rollbackTexture(this, key, uncached, null);
+
+                return null;
+            }
+
+            return uncached;
         }
-        else if (this.checkKey(key))
-        {
-            texture = new CanvasTexture(this, key, source, source.width, source.height);
 
-            this.list[key] = texture;
-
-            this.emit(Events.ADD, key, texture);
-            this.emit(Events.ADD_KEY + key, texture);
-        }
-
-        return texture;
-    },
-
-    addUint8Array: function (key, data, width, height)
-    {
-        if (!data || typeof data.length !== 'number' || !this.checkKey(key) || data.length / 4 !== width * height)
+        if (!this.checkKey(key))
         {
             return null;
         }
 
-        var texture = this.create(key, data, width, height);
+        var origList = this.list;
+        var texture = new CanvasTexture(this, key, source, source.width, source.height);
 
-        texture.add('__BASE', 0, 0, 0, width, height);
-
-        this.emit(Events.ADD, key, texture);
-        this.emit(Events.ADD_KEY + key, texture);
-
-        return texture;
-    },
-
-    create: function (key, source, width, height)
-    {
-        var texture = null;
-
-        if (this.checkKey(key))
+        if (this._poolTok && this._poolTok.c === source)
         {
-            texture = new Texture(this, key, source, width, height);
-
-            this.list[key] = texture;
+            this._poolTok.owned = true;
         }
 
+        if (isDead(this) || hasOwn(this.list, key))
+        {
+            rollbackTexture(this, key, texture, null);
+
+            return null;
+        }
+
+        this.list[key] = texture;
+
+        try
+        {
+            return emitAdd(this, key, texture);
+        }
+        catch (err)
+        {
+            rollbackTexture(this, key, texture, origList);
+            throw err;
+        }
+    },
+
+    addUint8Array (key, data, width, height)
+    {
+        if (isDead(this) || !data || typeof data.length !== 'number' || !this.checkKey(key) || data.length / 4 !== width * height)
+        {
+            return null;
+        }
+
+        var origList = this.list;
+        var texture = this.create(key, data, width, height);
+
+        return texture ? commitBaseTexture(this, key, texture, origList, width, height) : null;
+    },
+
+    create (key, source, width, height)
+    {
+        if (isDead(this) || !this.checkKey(key))
+        {
+            return null;
+        }
+
+        var texture = new Texture(this, key, source, width, height);
+
+        if (isDead(this) || hasOwn(this.list, key))
+        {
+            rollbackTexture(this, key, texture, null);
+
+            return null;
+        }
+
+        this.list[key] = texture;
+
         return texture;
     },
 
-    exists: function (key)
+    exists (key)
     {
-        return Object.prototype.hasOwnProperty.call(this.list, key);
+        return !!(this.list && hasOwn(this.list, key));
     },
 
-    get: function (key)
+    get (key = '__DEFAULT')
     {
-        if (key === undefined) { key = '__DEFAULT'; }
-
-        if (Object.prototype.hasOwnProperty.call(this.list, key))
+        if (hasOwn(this.list, key))
         {
             return this.list[key];
         }
-        else if (key instanceof Texture)
+
+        if (key instanceof Texture)
         {
             return key;
         }
-        else if (key instanceof Frame)
+
+        if (key instanceof Frame)
         {
             return key.texture;
         }
-        else
-        {
-            return this.list['__MISSING'];
-        }
+
+        return this.list.__MISSING;
     },
 
-    cloneFrame: function (key, frame)
+    cloneFrame (key, frame)
     {
-        if (Object.prototype.hasOwnProperty.call(this.list, key))
+        if (hasOwn(this.list, key))
         {
             return this.list[key].get(frame).clone();
         }
     },
 
-    getFrame: function (key, frame)
+    getFrame (key, frame)
     {
-        if (Object.prototype.hasOwnProperty.call(this.list, key))
+        if (hasOwn(this.list, key))
         {
             return this.list[key].get(frame);
         }
     },
 
-    getTextureKeys: function ()
+    getTextureKeys ()
     {
-        var output = [];
-
-        for (var key in this.list)
+        return Object.keys(this.list).filter(function (k)
         {
-            if (
-                Object.prototype.hasOwnProperty.call(this.list, key) &&
-                key !== '__DEFAULT' &&
-                key !== '__MISSING' &&
-                key !== '__WHITE' &&
-                key !== '__NORMAL'
-            )
-            {
-                output.push(key);
-            }
-        }
-
-        return output;
+            return k !== '__DEFAULT' && k !== '__MISSING' && k !== '__WHITE' && k !== '__NORMAL';
+        });
     },
 
-    setTexture: function (gameObject, key, frame)
+    setTexture (gameObject, key, frame)
     {
-        if (Object.prototype.hasOwnProperty.call(this.list, key))
+        if (hasOwn(this.list, key))
         {
             gameObject.texture = this.list[key];
             gameObject.frame = gameObject.texture.get(frame);
@@ -418,15 +702,16 @@ var TextureManager = new Class({
         return gameObject;
     },
 
-    renameTexture: function (currentKey, newKey)
+    renameTexture (currentKey, newKey)
     {
         if (
+            isDead(this) ||
             typeof newKey !== 'string' ||
             newKey.length === 0 ||
             newKey === '__proto__' ||
             currentKey === newKey ||
             this.exists(newKey) ||
-            !Object.prototype.hasOwnProperty.call(this.list, currentKey)
+            !hasOwn(this.list, currentKey)
         )
         {
             return false;
@@ -446,8 +731,13 @@ var TextureManager = new Class({
         return false;
     },
 
-    each: function (callback, scope)
+    each (callback, scope)
     {
+        if (isDead(this))
+        {
+            return;
+        }
+
         var args = [ null ];
 
         for (var i = 1; i < arguments.length; i++)
@@ -455,48 +745,69 @@ var TextureManager = new Class({
             args.push(arguments[i]);
         }
 
-        for (var texture in this.list)
+        var list = this.list;
+
+        for (var key in list)
         {
-            if (Object.prototype.hasOwnProperty.call(this.list, texture))
+            if (isDead(this))
             {
-                args[0] = this.list[texture];
+                break;
+            }
+
+            if (hasOwn(list, key))
+            {
+                args[0] = list[key];
                 callback.apply(scope, args);
             }
         }
     },
 
-    destroy: function ()
+    destroy ()
     {
-        if (this._destroyed)
+        var s = this;
+
+        if (s._destroyed || s._destroying)
         {
             return;
         }
 
-        this._destroyed = true;
+        s._destroying = true;
 
-        var list = this.list;
-        var game = this.game;
-
-        this.list = Object.create(null);
-        this._pending = 0;
-        this.game = null;
-        this.stamp = null;
-
+        var list = s.list;
+        var game = s.game;
         var g = slimUnsupported.createGuard();
 
-        g.off(game && game.events, [
-            GameEvents.BOOT, this.boot,
-            GameEvents.DESTROY, this.destroy
-        ], this);
-
-        g.run(this.removeAllListeners, this);
-
-        for (var texture in list)
+        try
         {
-            if (Object.prototype.hasOwnProperty.call(list, texture) && list[texture])
+            s.list = Object.create(null);
+            s._pending = 0;
+            s._bootGen++;
+
+            g.off(game && game.events, [
+                GameEvents.BOOT, s.boot,
+                GameEvents.DESTROY, s.destroy
+            ], s);
+
+            g.run(s.removeAllListeners, s);
+
+            if (list)
             {
-                g.run(list[texture].destroy, list[texture]);
+                for (var key of Object.keys(list))
+                {
+                    if (list[key])
+                    {
+                        g.run(list[key].destroy, list[key]);
+                    }
+                }
             }
+        }
+        finally
+        {
+            s._destroyed = true;
+            s._destroying = s._booted = false;
+            s.list = Object.create(null);
+            s._pending = 0;
+            s.game = s.stamp = null;
         }
 
         g.rethrow();

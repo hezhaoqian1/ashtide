@@ -228,6 +228,16 @@ declare module 'node:path' {
   };
   export function relative(from: string, to: string): string;
   export function resolve(...paths: string[]): string;
+  export const posix: {
+    dirname(path: string): string;
+    relative(from: string, to: string): string;
+    resolve(...paths: string[]): string;
+  };
+  export const win32: {
+    dirname(path: string): string;
+    relative(from: string, to: string): string;
+    resolve(...paths: string[]): string;
+  };
 }
 
 declare module 'node:url' {

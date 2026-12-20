@@ -61,8 +61,27 @@ function releaseVertexBuffer (p, renderer)
             p.activeBuffer = null;
         }
 
-        p.vertexBuffer = undefined;
+        p.vertexBuffer = p._destroyed ? null : undefined;
         renderer.deleteBuffer(buf);
+    }
+}
+
+function destroyShaders (p, g)
+{
+    var shaders = p.shaders ? p.shaders.slice() : null;
+
+    p.shaders = p._destroyed ? null : [];
+    p.currentShader = p._destroyed ? null : undefined;
+
+    if (shaders)
+    {
+        for (var i = 0; i < shaders.length; i++)
+        {
+            if (shaders[i])
+            {
+                g.run(shaders[i].destroy, shaders[i]);
+            }
+        }
     }
 }
 
@@ -155,7 +174,7 @@ var WebGLPipeline = new Class({
         setFields(s, UNDEF_KEYS, undefined);
     },
 
-    boot: function ()
+    boot ()
     {
         var s = this;
 
@@ -191,63 +210,87 @@ var WebGLPipeline = new Class({
                 s.projectionMatrix = new Matrix4().identity();
             }
 
-            s.setShadersFromConfig(config);
-
-            if (s._destroying || s._destroyed || !s.renderer)
-            {
-                return;
-            }
-
-            var shaders = s.shaders;
-            var vertexSize = 0;
-
-            for (i = 0; i < shaders.length; i++)
-            {
-                if (shaders[i].vertexSize > vertexSize)
-                {
-                    vertexSize = shaders[i].vertexSize;
-                }
-            }
-
-            s.vertexCapacity = batchSize * 6;
-
-            var configVerts = GetFastValue(config, 'vertices', null);
-            var byteLength = s.vertexCapacity * vertexSize;
-
-            if (configVerts && configVerts.length * 4 > byteLength)
-            {
-                byteLength = configVerts.length * 4;
-            }
-
-            var data = new ArrayBuffer(byteLength);
-
-            s.vertexData = data;
-            s.bytes = new Uint8Array(data);
-            s.vertexViewF32 = new Float32Array(data);
-            s.vertexViewU32 = new Uint32Array(data);
-
-            if (configVerts && s.vertexViewF32.length >= configVerts.length)
-            {
-                s.vertexViewF32.set(configVerts);
-            }
-
-            releaseVertexBuffer(s, renderer);
-
-            s.vertexBuffer = renderer.createVertexBuffer(
-                configVerts ? data : data.byteLength,
-                configVerts ? gl.STATIC_DRAW : gl.DYNAMIC_DRAW
-            );
-
             var ev = rendererEvents(s);
+
+            function rollbackBoot (orphanVbo)
+            {
+                var g = slimUnsupported.createGuard();
+
+                if (orphanVbo && orphanVbo !== s.vertexBuffer)
+                {
+                    g.run(renderer.deleteBuffer, renderer, orphanVbo);
+                }
+
+                g.run(releaseVertexBuffer, null, s, renderer);
+                destroyShaders(s, g);
+                g.off(renderer, ev, s);
+            }
 
             try
             {
+                s.setShadersFromConfig(config);
+
+                if (s._destroying || s._destroyed || !s.renderer)
+                {
+                    rollbackBoot();
+                    return;
+                }
+
+                var shaders = s.shaders;
+                var vertexSize = 0;
+
+                for (i = 0; i < shaders.length; i++)
+                {
+                    if (shaders[i].vertexSize > vertexSize)
+                    {
+                        vertexSize = shaders[i].vertexSize;
+                    }
+                }
+
+                s.vertexCapacity = batchSize * 6;
+
+                var configVerts = GetFastValue(config, 'vertices', null);
+                var byteLength = s.vertexCapacity * vertexSize;
+
+                if (configVerts && configVerts.length * 4 > byteLength)
+                {
+                    byteLength = configVerts.length * 4;
+                }
+
+                var data = new ArrayBuffer(byteLength);
+
+                s.vertexData = data;
+                s.bytes = new Uint8Array(data);
+                s.vertexViewF32 = new Float32Array(data);
+                s.vertexViewU32 = new Uint32Array(data);
+
+                if (configVerts && s.vertexViewF32.length >= configVerts.length)
+                {
+                    s.vertexViewF32.set(configVerts);
+                }
+
+                releaseVertexBuffer(s, renderer);
+
+                var vbo = renderer.createVertexBuffer(
+                    configVerts ? data : data.byteLength,
+                    configVerts ? gl.STATIC_DRAW : gl.DYNAMIC_DRAW
+                );
+
+                if (s._destroying || s._destroyed || !s.renderer)
+                {
+                    rollbackBoot(vbo);
+                    return;
+                }
+
+                s.vertexBuffer = vbo;
+
                 s.setVertexBuffer();
 
                 for (i = shaders.length - 1; i >= 0; i--)
                 {
                     if (s._destroying || s._destroyed || !s.renderer)
                     {
+                        rollbackBoot();
                         return;
                     }
 
@@ -256,6 +299,7 @@ var WebGLPipeline = new Class({
 
                 if (s._destroying || s._destroyed || !s.renderer)
                 {
+                    rollbackBoot();
                     return;
                 }
 
@@ -267,15 +311,17 @@ var WebGLPipeline = new Class({
                     }
 
                     renderer.on(ev[i], ev[i + 1], s);
+
+                    if (s._destroying || s._destroyed || !s.renderer)
+                    {
+                        rollbackBoot();
+                        return;
+                    }
                 }
             }
             catch (err)
             {
-                var g = slimUnsupported.createGuard();
-
-                g.run(releaseVertexBuffer, null, s, renderer);
-                g.off(renderer, ev, s);
-
+                rollbackBoot();
                 throw err;
             }
 
@@ -305,7 +351,7 @@ var WebGLPipeline = new Class({
 
     onResize: noop,
 
-    setShader: function (shader, setAttributes, vertexBuffer)
+    setShader (shader, setAttributes, vertexBuffer)
     {
         var s = this;
 
@@ -326,7 +372,7 @@ var WebGLPipeline = new Class({
         return s;
     },
 
-    getShaderByName: function (name)
+    getShaderByName (name)
     {
         var shaders = this.shaders;
 
@@ -339,13 +385,22 @@ var WebGLPipeline = new Class({
         }
     },
 
-    setShadersFromConfig: function (config)
+    setShadersFromConfig (config)
     {
         var s = this;
+
+        if (s._destroying || s._destroyed || !s.renderer)
+        {
+            return s;
+        }
+
         var i;
         var shaders = s.shaders ? s.shaders.slice() : [];
         var renderer = s.renderer;
         var g = slimUnsupported.createGuard();
+
+        s.shaders = [];
+        s.currentShader = undefined;
 
         try
         {
@@ -359,11 +414,16 @@ var WebGLPipeline = new Class({
         }
         finally
         {
-            s.shaders = [];
-            s.currentShader = undefined;
+            s.shaders = s._destroyed ? null : [];
+            s.currentShader = s._destroyed ? null : undefined;
         }
 
         g.rethrow();
+
+        if (s._destroying || s._destroyed || !s.renderer)
+        {
+            return s;
+        }
 
         var vName = 'vertShader';
         var fName = 'fragShader';
@@ -376,22 +436,55 @@ var WebGLPipeline = new Class({
         var defaultAttribs = GetFastValue(config, aName, null);
         var configShaders = GetFastValue(config, 'shaders', []);
         var len = configShaders.length;
+        var newShaders = [];
 
-        if (len === 0)
+        function cleanupNewShaders ()
         {
-            if (defaultVertShader && defaultFragShader)
+            var cg = slimUnsupported.createGuard();
+
+            for (var j = 0; j < newShaders.length; j++)
             {
-                s.shaders = [ new WebGLShader(s, 'default', defaultVertShader, defaultFragShader, cloneAttributeTree(defaultAttribs)) ];
+                if (newShaders[j])
+                {
+                    cg.run(newShaders[j].destroy, newShaders[j]);
+                }
             }
-        }
-        else
-        {
-            var newShaders = [];
 
-            try
+            newShaders.length = 0;
+
+            return cg;
+        }
+
+        try
+        {
+            if (len === 0)
+            {
+                if (defaultVertShader && defaultFragShader)
+                {
+                    if (s._destroying || s._destroyed || !s.renderer)
+                    {
+                        return s;
+                    }
+
+                    newShaders.push(new WebGLShader(s, 'default', defaultVertShader, defaultFragShader, cloneAttributeTree(defaultAttribs)));
+
+                    if (s._destroying || s._destroyed || !s.renderer)
+                    {
+                        cleanupNewShaders().rethrow();
+                        return s;
+                    }
+                }
+            }
+            else
             {
                 for (i = 0; i < len; i++)
                 {
+                    if (s._destroying || s._destroyed || !s.renderer)
+                    {
+                        cleanupNewShaders().rethrow();
+                        return s;
+                    }
+
                     var shaderEntry = configShaders[i];
                     var name;
                     var vertShader;
@@ -425,30 +518,36 @@ var WebGLPipeline = new Class({
 
                     if (vertShader && fragShader)
                     {
+                        if (s._destroying || s._destroyed || !s.renderer)
+                        {
+                            cleanupNewShaders().rethrow();
+                            return s;
+                        }
+
                         newShaders.push(new WebGLShader(s, name, vertShader, fragShader, cloneAttributeTree(attributes)));
+
+                        if (s._destroying || s._destroyed || !s.renderer)
+                        {
+                            cleanupNewShaders().rethrow();
+                            return s;
+                        }
                     }
                 }
             }
-            catch (err)
-            {
-                for (var j = 0; j < newShaders.length; j++)
-                {
-                    try
-                    {
-                        newShaders[j].destroy();
-                    }
-                    catch (_cleanupErr)
-                    {
-                        // Preserve original shader creation error.
-                    }
-                }
-
-                throw err;
-            }
-
-            s.shaders = newShaders;
+        }
+        catch (err)
+        {
+            cleanupNewShaders();
+            throw err;
         }
 
+        if (s._destroying || s._destroyed || !s.renderer)
+        {
+            cleanupNewShaders().rethrow();
+            return s;
+        }
+
+        s.shaders = newShaders;
         s.currentShader = s.shaders[0];
 
         if (!s.currentShader)
@@ -459,7 +558,7 @@ var WebGLPipeline = new Class({
         return s;
     },
 
-    createBatch: function (texture)
+    createBatch (texture)
     {
         var s = this;
 
@@ -479,7 +578,7 @@ var WebGLPipeline = new Class({
         return 0;
     },
 
-    pushBatch: function (texture)
+    pushBatch (texture)
     {
         var s = this;
 
@@ -514,10 +613,8 @@ var WebGLPipeline = new Class({
         return idx;
     },
 
-    setGameObject: function (gameObject, frame)
+    setGameObject (gameObject, frame = gameObject.frame)
     {
-        if (frame === undefined) { frame = gameObject.frame; }
-
         return this.pushBatch(frame.source.glTexture);
     },
 
@@ -528,12 +625,12 @@ var WebGLPipeline = new Class({
         return (this.vertexCount + amount > this.vertexCapacity);
     },
 
-    vertexAvailable: function ()
+    vertexAvailable ()
     {
         return this.vertexCapacity - this.vertexCount;
     },
 
-    resize: function (width, height)
+    resize (width, height)
     {
         var s = this;
 
@@ -559,7 +656,7 @@ var WebGLPipeline = new Class({
         return s;
     },
 
-    setProjectionMatrix: function (width, height)
+    setProjectionMatrix (width, height)
     {
         var s = this;
         var projectionMatrix = s.projectionMatrix;
@@ -591,7 +688,7 @@ var WebGLPipeline = new Class({
         return s;
     },
 
-    updateProjectionMatrix: function ()
+    updateProjectionMatrix ()
     {
         var s = this;
 
@@ -608,11 +705,9 @@ var WebGLPipeline = new Class({
         }
     },
 
-    bind: function (currentShader)
+    bind (currentShader = this.currentShader)
     {
         var s = this;
-
-        if (currentShader === undefined) { currentShader = s.currentShader; }
 
         if (s.glReset)
         {
@@ -649,7 +744,7 @@ var WebGLPipeline = new Class({
         return s;
     },
 
-    rebind: function (currentShader)
+    rebind (currentShader)
     {
         var s = this;
 
@@ -689,7 +784,7 @@ var WebGLPipeline = new Class({
         return s;
     },
 
-    restoreContext: function ()
+    restoreContext ()
     {
         var s = this;
         var shaders = s.shaders;
@@ -716,11 +811,9 @@ var WebGLPipeline = new Class({
         }
     },
 
-    setVertexBuffer: function (buffer)
+    setVertexBuffer (buffer = this.vertexBuffer)
     {
         var s = this;
-
-        if (buffer === undefined) { buffer = s.vertexBuffer; }
 
         if (buffer && buffer !== s.activeBuffer)
         {
@@ -736,14 +829,14 @@ var WebGLPipeline = new Class({
         return false;
     },
 
-    preBatch: function (gameObject)
+    preBatch (gameObject)
     {
         this.onPreBatch(gameObject);
 
         return this;
     },
 
-    postBatch: function (gameObject)
+    postBatch (gameObject)
     {
         this.onDraw(this.currentRenderTarget);
         this.onPostBatch(gameObject);
@@ -753,15 +846,13 @@ var WebGLPipeline = new Class({
 
     onDraw: noop,
 
-    unbind: function ()
+    unbind ()
     {
         this.activeBuffer = null;
     },
 
-    flush: function (isPostFlush)
+    flush (isPostFlush = false)
     {
-        if (isPostFlush === undefined) { isPostFlush = false; }
-
         if (this.vertexCount > 0)
         {
             this.emit(Events.BEFORE_FLUSH, this, isPostFlush);
@@ -873,7 +964,7 @@ var WebGLPipeline = new Class({
 
     onAfterFlush: noop,
 
-    batchVert: function (x, y, u, v, unit, tintEffect, tint)
+    batchVert (x, y, u, v, unit, tintEffect, tint)
     {
         var vertexViewF32 = this.vertexViewF32;
         var vertexViewU32 = this.vertexViewU32;
@@ -892,10 +983,8 @@ var WebGLPipeline = new Class({
         this.currentBatch.count = (this.vertexCount - this.currentBatch.start);
     },
 
-    batchQuad: function (gameObject, x0, y0, x1, y1, x2, y2, x3, y3, u0, v0, u1, v1, tintTL, tintTR, tintBL, tintBR, tintEffect, texture, unit)
+    batchQuad (gameObject, x0, y0, x1, y1, x2, y2, x3, y3, u0, v0, u1, v1, tintTL, tintTR, tintBL, tintBR, tintEffect, texture, unit = this.currentUnit)
     {
-        if (unit === undefined) { unit = this.currentUnit; }
-
         var hasFlushed = false;
 
         if (this.shouldFlush(6))
@@ -971,10 +1060,8 @@ var WebGLPipeline = new Class({
         return hasFlushed;
     },
 
-    batchTri: function (gameObject, x0, y0, x1, y1, x2, y2, u0, v0, u1, v1, tintTL, tintTR, tintBL, tintEffect, texture, unit)
+    batchTri (gameObject, x0, y0, x1, y1, x2, y2, u0, v0, u1, v1, tintTL, tintTR, tintBL, tintEffect, texture, unit = this.currentUnit)
     {
-        if (unit === undefined) { unit = this.currentUnit; }
-
         var hasFlushed = false;
 
         if (this.shouldFlush(3))
@@ -1026,13 +1113,10 @@ var WebGLPipeline = new Class({
         return hasFlushed;
     },
 
-    drawFillRect: function (x, y, width, height, color, alpha, texture, flipUV)
+    drawFillRect (x, y, width, height, color, alpha, texture = this.renderer.whiteTexture, flipUV = true)
     {
         var s = this;
         var fl = Math.floor;
-
-        if (texture === undefined) { texture = s.renderer.whiteTexture; }
-        if (flipUV === undefined) { flipUV = true; }
 
         x = fl(x);
         y = fl(y);
@@ -1045,17 +1129,13 @@ var WebGLPipeline = new Class({
         s.batchQuad(null, x, y, x, yh, xw, yh, xw, y, 0, flipUV ? 1 : 0, 1, flipUV ? 0 : 1, tint, tint, tint, tint, 0, texture, unit);
     },
 
-    setTexture2D: function (texture)
+    setTexture2D (texture = this.renderer.whiteTexture)
     {
-        if (texture === undefined) { texture = this.renderer.whiteTexture; }
-
         return this.pushBatch(texture);
     },
 
-    bindTexture: function (texture, unit)
+    bindTexture (texture, unit = 0)
     {
-        if (unit === undefined) { unit = 0; }
-
         var gl = this.gl;
 
         gl.activeTexture(gl.TEXTURE0 + unit);
@@ -1077,7 +1157,7 @@ var WebGLPipeline = new Class({
 
     setMatrix4fv: makeUniform('setMatrix4fv', 1),
 
-    destroy: function ()
+    destroy ()
     {
         var s = this;
         var renderer = s.renderer;

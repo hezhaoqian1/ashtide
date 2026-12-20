@@ -2231,6 +2231,21 @@ export function beginTide(
   const cm = state.cardMods;
   cm.pendingDraftChoicesCount = 3;
   cm.fieldRepairHoldTicks = 0;
+  if (cm.fieldRepairRepairedDuringCurrentHold !== undefined) {
+    cm.fieldRepairRepairedDuringCurrentHold = undefined;
+  }
+  if (cm.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
+    cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+  }
+  if (cm.fieldRepairPostHoldReadyTicks !== undefined) {
+    cm.fieldRepairPostHoldReadyTicks = undefined;
+  }
+  if (cm.fieldRepairCurrentHoldRepairedHp !== undefined) {
+    cm.fieldRepairCurrentHoldRepairedHp = undefined;
+  }
+  if (cm.mutualFragilityHeatRefundBudgetUsed !== undefined) {
+    cm.mutualFragilityHeatRefundBudgetUsed = undefined;
+  }
   cm.aegisReady = sanitizeFinite(cm.aegisRechargeSec, 0, 0, 1_000) > 0;
   cm.aegisCooldownTicks = 0;
   if (cm.aegisKillCutUsedTicks !== undefined) {

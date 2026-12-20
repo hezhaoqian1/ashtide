@@ -37,10 +37,8 @@ var AnimationManager = new Class({
         this.globalTimeScale = 1;
         this.anims = new CustomMap();
         this.mixes = new CustomMap();
-        this.paused = false;
+        this.paused = this._booted = this._destroyed = false;
         this.name = 'AnimationManager';
-        this._booted = false;
-        this._destroyed = false;
 
         if (game && game.events && typeof game.events.once === 'function')
         {
@@ -48,7 +46,7 @@ var AnimationManager = new Class({
         }
     },
 
-    boot: function ()
+    boot ()
     {
         var s = this;
 
@@ -66,51 +64,33 @@ var AnimationManager = new Class({
         }
     },
 
-    exists: function ()
-    {
-        return false;
-    },
+    exists () { return false; },
 
-    get: function ()
-    {
-        return undefined;
-    },
+    get () { return undefined; },
 
-    getMix: function ()
-    {
-        return 0;
-    },
+    getMix () { return 0; },
 
-    getAnimsFromTexture: function ()
-    {
-        return [];
-    },
+    getAnimsFromTexture () { return []; },
 
-    remove: function ()
-    {
-        return undefined;
-    },
+    remove () { return undefined; },
 
-    removeMix: function ()
-    {
-        return this;
-    },
+    removeMix () { return this; },
 
-    pauseAll: function ()
+    pauseAll ()
     {
         this.paused = true;
 
         return this;
     },
 
-    resumeAll: function ()
+    resumeAll ()
     {
         this.paused = false;
 
         return this;
     },
 
-    toJSON: function ()
+    toJSON ()
     {
         return {
             anims: [],
@@ -118,7 +98,7 @@ var AnimationManager = new Class({
         };
     },
 
-    destroy: function ()
+    destroy ()
     {
         var s = this;
 

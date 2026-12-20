@@ -21,6 +21,7 @@ var EventEmitter = require('phaser/src/events/EventEmitter.js');
 var PluginCache = require('phaser/src/plugins/PluginCache.js');
 var CONST = require('phaser/src/const.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+var hasOwn = Object.hasOwn;
 
 var PluginManager = new Class({
 
@@ -49,7 +50,7 @@ var PluginManager = new Class({
         }
     },
 
-    boot: function ()
+    boot ()
     {
         if (this._destroyed || !this.game)
         {
@@ -57,16 +58,13 @@ var PluginManager = new Class({
         }
 
         var config = this.game.config;
-        var globalList = (config.installGlobalPlugins || []).concat(this._pendingGlobal);
 
-        if (globalList.length > 0)
+        if ((config.installGlobalPlugins || []).concat(this._pendingGlobal).length > 0)
         {
             slimUnsupported.unsupported('Plugins.PluginManager.install');
         }
 
-        var sceneList = (config.installScenePlugins || []).concat(this._pendingScene);
-
-        if (sceneList.length > 0)
+        if ((config.installScenePlugins || []).concat(this._pendingScene).length > 0)
         {
             slimUnsupported.unsupported('Plugins.PluginManager.installScenePlugin');
         }
@@ -77,49 +75,40 @@ var PluginManager = new Class({
         this.game.events.once(GameEvents.DESTROY, this.destroy, this);
     },
 
-    addToScene: function (sys, globalPlugins, scenePlugins)
+    addToScene (sys, globalPlugins, scenePlugins)
     {
-        var i;
-        var pluginKey;
-        var pluginList;
         var game = this.game;
         var scene = sys.scene;
         var map = sys.settings.map;
         var isBooted = sys.settings.isBooted;
 
-        for (i = 0; i < globalPlugins.length; i++)
+        for (var pluginKey of globalPlugins)
         {
-            pluginKey = globalPlugins[i];
-
             if (game[pluginKey])
             {
                 sys[pluginKey] = game[pluginKey];
 
-                if (Object.prototype.hasOwnProperty.call(map, pluginKey))
+                if (hasOwn(map, pluginKey))
                 {
                     scene[map[pluginKey]] = sys[pluginKey];
                 }
             }
-            else if (pluginKey === 'game' && Object.prototype.hasOwnProperty.call(map, pluginKey))
+            else if (pluginKey === 'game' && hasOwn(map, pluginKey))
             {
                 scene[map[pluginKey]] = game;
             }
         }
 
-        for (var s = 0; s < scenePlugins.length; s++)
+        for (var pluginList of scenePlugins)
         {
-            pluginList = scenePlugins[s];
-
-            for (i = 0; i < pluginList.length; i++)
+            for (var coreKey of pluginList)
             {
-                pluginKey = pluginList[i];
-
-                if (!PluginCache.hasCore(pluginKey))
+                if (!PluginCache.hasCore(coreKey))
                 {
                     continue;
                 }
 
-                var source = PluginCache.getCore(pluginKey);
+                var source = PluginCache.getCore(coreKey);
                 var mapKey = source.mapping;
                 var plugin = new source.plugin(scene, this, mapKey);
 
@@ -129,7 +118,7 @@ var PluginManager = new Class({
                 {
                     scene[mapKey] = plugin;
                 }
-                else if (Object.prototype.hasOwnProperty.call(map, mapKey))
+                else if (hasOwn(map, mapKey))
                 {
                     scene[map[mapKey]] = plugin;
                 }
@@ -141,12 +130,8 @@ var PluginManager = new Class({
             }
         }
 
-        pluginList = this.plugins;
-
-        for (i = 0; i < pluginList.length; i++)
+        for (var entry of this.plugins)
         {
-            var entry = pluginList[i];
-
             if (entry.mapping)
             {
                 scene[entry.mapping] = entry.plugin;
@@ -154,36 +139,35 @@ var PluginManager = new Class({
         }
     },
 
-    getDefaultScenePlugins: function ()
+    getDefaultScenePlugins ()
     {
         return this.game.config.defaultPlugins.concat(this.scenePlugins);
     },
 
-    destroy: function ()
+    destroy ()
     {
-        var game = this.game;
+        var s = this;
+        var game = s.game;
 
-        if (this._destroyed || !game)
+        if (s._destroyed || !game)
         {
             return;
         }
 
-        this._destroyed = true;
+        s._destroyed = true;
 
-        var plugins = this.plugins ? this.plugins.slice() : [];
+        var plugins = s.plugins ? s.plugins.slice() : [];
         var g = slimUnsupported.createGuard();
 
         try
         {
             g.off(game.events, [
-                GameEvents.BOOT, this.boot,
-                GameEvents.DESTROY, this.destroy
-            ], this);
+                GameEvents.BOOT, s.boot,
+                GameEvents.DESTROY, s.destroy
+            ], s);
 
-            for (var i = 0; i < plugins.length; i++)
+            for (var entry of plugins)
             {
-                var entry = plugins[i];
-
                 if (entry && entry.plugin)
                 {
                     g.run(entry.plugin.destroy, entry.plugin);
@@ -197,15 +181,15 @@ var PluginManager = new Class({
                 g.run(PluginCache.destroyCorePlugins, PluginCache);
             }
 
-            g.run(this.removeAllListeners, this);
+            g.run(s.removeAllListeners, s);
         }
         finally
         {
-            this.game = null;
-            this.plugins = [];
-            this.scenePlugins = [];
-            this._pendingGlobal = [];
-            this._pendingScene = [];
+            s.game = null;
+            s.plugins = [];
+            s.scenePlugins = [];
+            s._pendingGlobal = [];
+            s._pendingScene = [];
         }
 
         g.rethrow();

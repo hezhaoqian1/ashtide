@@ -36,19 +36,40 @@ var CanvasTexture = new Class({
     {
         Texture.call(this, manager, key, source, width, height);
 
-        this.add('__BASE', 0, 0, 0, width, height);
+        try
+        {
+            this.add('__BASE', 0, 0, 0, width, height);
 
-        this._source = this.frames['__BASE'].source;
-        this.canvas = this._source.image;
-        this.context = this.canvas ? this.canvas.getContext('2d') : null;
-        this.width = width;
-        this.height = height;
+            this._source = this.frames['__BASE'].source;
+            this.canvas = this._source.image;
+            this.context = this.canvas ? this.canvas.getContext('2d') : null;
+            this.width = width;
+            this.height = height;
 
-        this.imageData = this.data = this.pixels = this.buffer = null;
-        this._destroyed = false;
+            this.imageData = this.data = this.pixels = this.buffer = null;
+            this._destroyed = false;
+        }
+        catch (err)
+        {
+            this._destroyed = true;
+            this.manager = null;
+
+            try
+            {
+                Texture.prototype.destroy.call(this);
+            }
+            catch (_cleanupErr)
+            {
+                // Preserve original constructor error.
+            }
+
+            this._source = this.canvas = this.context = this.imageData = this.data = this.pixels = this.buffer = null;
+
+            throw err;
+        }
     },
 
-    refresh: function ()
+    refresh ()
     {
         if (!this._destroyed && this._source)
         {
@@ -58,28 +79,22 @@ var CanvasTexture = new Class({
         return this;
     },
 
-    getCanvas: function ()
+    getCanvas ()
     {
         return this.canvas;
     },
 
-    getContext: function ()
+    getContext ()
     {
         return this.context;
     },
 
-    clear: function (x, y, width, height, update)
+    clear (x = 0, y = 0, width = this.width, height = this.height, update = true)
     {
         if (this._destroyed)
         {
             return this;
         }
-
-        if (x === undefined) { x = 0; }
-        if (y === undefined) { y = 0; }
-        if (width === undefined) { width = this.width; }
-        if (height === undefined) { height = this.height; }
-        if (update === undefined) { update = true; }
 
         if (this.context)
         {
@@ -94,10 +109,8 @@ var CanvasTexture = new Class({
         return this;
     },
 
-    setSize: function (width, height)
+    setSize (width, height = width)
     {
-        if (height === undefined) { height = width; }
-
         if (this._destroyed || !this.canvas || !this._source || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
         {
             return this;
@@ -105,17 +118,11 @@ var CanvasTexture = new Class({
 
         if (width !== this.width || height !== this.height)
         {
-            this.canvas.width = width;
-            this.canvas.height = height;
-
-            this._source.width = width;
-            this._source.height = height;
+            this.canvas.width = this._source.width = this.width = width;
+            this.canvas.height = this._source.height = this.height = height;
             this._source.isPowerOf2 = IsSizePowerOfTwo(width, height);
 
-            this.frames['__BASE'].setSize(width, height, 0, 0);
-
-            this.width = width;
-            this.height = height;
+            this.frames.__BASE.setSize(width, height, 0, 0);
 
             this.refresh();
         }
@@ -123,7 +130,7 @@ var CanvasTexture = new Class({
         return this;
     },
 
-    destroy: function ()
+    destroy ()
     {
         if (this._destroyed)
         {

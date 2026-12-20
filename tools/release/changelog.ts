@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  assertSafeBaseDir,
+  dirnameForPathPlatform,
   inspectPathColonAndReservedDevice,
+  resolveForPathPlatform,
   WINDOWS_DEVICE_PREFIX_REGEX,
   WINDOWS_DRIVE_RELATIVE_REGEX,
 } from './path-safety.ts';
@@ -619,30 +622,11 @@ export function assertSafeChangelogWritePath(
     );
   }
 
-  let resolvedBase = resolve(process.cwd());
-  if (ambientBaseDir !== undefined) {
-    if (typeof ambientBaseDir !== 'string' || /[\x00-\x1f\x7f]/.test(ambientBaseDir)) {
-      throw new Error(
-        `Invalid baseDir "${String(ambientBaseDir)}": path must not contain NUL or control characters`,
-      );
-    }
-    const trimmedBase = ambientBaseDir.trim();
-    if (trimmedBase.length === 0) {
-      throw new Error('Invalid baseDir: expected a non-empty directory path');
-    }
-    if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmedBase)) {
-      throw new Error(
-        `Invalid baseDir "${ambientBaseDir}": Windows device or verbatim path prefixes are not allowed`,
-      );
-    }
-    if (WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmedBase)) {
-      throw new Error(
-        `Invalid baseDir "${ambientBaseDir}": Windows drive-relative paths are not allowed`,
-      );
-    }
-    resolvedBase = resolve(trimmedBase);
-  }
-  const normalizedOut = resolve(resolvedBase, trimmed);
+  const resolvedBase =
+    ambientBaseDir !== undefined
+      ? assertSafeBaseDir(ambientBaseDir, platform)
+      : resolveForPathPlatform(platform, process.cwd());
+  const normalizedOut = resolveForPathPlatform(platform, resolvedBase, trimmed);
   const hazard = inspectPathColonAndReservedDevice(trimmed, normalizedOut, resolvedBase, platform);
   if (hazard === 'raw-colon') {
     throw new Error(
@@ -664,10 +648,15 @@ export function assertSafeChangelogWritePath(
       `Invalid --write path "${rawWritePath}": resolved path contains a Windows reserved device name`,
     );
   }
-  const normKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
-  if (normKey(dirname(normalizedOut)) === normKey(normalizedOut)) {
+  const normKey = (p: string): string => (platform === 'win32' ? p.toLowerCase() : p);
+  if (normKey(dirnameForPathPlatform(platform, normalizedOut)) === normKey(normalizedOut)) {
     throw new Error(
       `Invalid --write path "${rawWritePath}": path must refer to a file, not a filesystem root`,
+    );
+  }
+  if (normKey(normalizedOut) === normKey(resolvedBase)) {
+    throw new Error(
+      `Invalid --write path "${rawWritePath}": path must refer to a file, not a directory`,
     );
   }
 
@@ -717,9 +706,10 @@ export function assertSafeChangelogWritePath(
   }
   const darwinSystemLinks =
     process.platform === 'darwin' ? new Set(['/tmp', '/var', '/etc']) : null;
+  const hostNormKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
   const isStrictDescendantOf = (base: string, candidate: string): boolean => {
-    const b = normKey(resolve(base));
-    const c = normKey(resolve(candidate));
+    const b = hostNormKey(resolve(base));
+    const c = hostNormKey(resolve(candidate));
     return b !== c && isSameOrAncestorPath(base, candidate);
   };
   const isAmbientSystemPrefix = (p: string): boolean => {
@@ -747,7 +737,7 @@ export function assertSafeChangelogWritePath(
     return false;
   };
 
-  let probe = dirname(normalizedOut);
+  let probe = dirnameForPathPlatform(platform, normalizedOut);
   while (true) {
     let st: ReturnType<typeof lstatSync> | null = null;
     try {
@@ -777,7 +767,7 @@ export function assertSafeChangelogWritePath(
       }
     }
 
-    const parent = dirname(probe);
+    const parent = dirnameForPathPlatform(platform, probe);
     if (normKey(parent) === normKey(probe)) {
       break;
     }
@@ -794,7 +784,7 @@ export function runChangelogCli(argv: readonly string[], projectRoot = process.c
     return 0;
   }
 
-  const resolvedRoot = resolve(projectRoot);
+  const resolvedRoot = assertSafeBaseDir(projectRoot);
   const validatedOutPath =
     args.writePath !== undefined
       ? assertSafeChangelogWritePath(args.writePath, resolvedRoot)

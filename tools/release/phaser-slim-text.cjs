@@ -55,81 +55,74 @@ var Text = new Class({
 
     initialize:
 
-    function Text (scene, x, y, text, style)
+    function Text (scene, x = 0, y = 0, text, style)
     {
-        if (x === undefined) { x = 0; }
-        if (y === undefined) { y = 0; }
+        var s = this;
 
-        GameObject.call(this, scene, 'Text');
+        GameObject.call(s, scene, 'Text');
 
-        this.renderer = scene.sys.renderer;
+        s.renderer = scene.sys.renderer;
 
-        this.setPosition(x, y);
-        this.setOrigin(0, 0);
-        this.initPipeline();
-        this.initPostPipeline(true);
+        s.setPosition(x, y);
+        s.setOrigin(0, 0);
+        s.initPipeline();
+        s.initPostPipeline(true);
 
-        this.canvas = null;
-        this.context = null;
-        this.texture = null;
-        this.frame = null;
-        this.style = new TextStyle(this, style);
+        s.canvas = s.context = s.texture = s.frame = null;
+        s.style = new TextStyle(s, style);
 
-        this.autoRound = true;
-        this.splitRegExp = /(?:\r\n|\r|\n)/;
-        this._text = undefined;
-        this.padding = { left: 0, right: 0, top: 0, bottom: 0 };
-        this.width = 1;
-        this.height = 1;
-        this.lineSpacing = 0;
-        this.letterSpacing = 0;
+        s.autoRound = true;
+        s.splitRegExp = /(?:\r\n|\r|\n)/;
+        s._text = undefined;
+        s.padding = { left: 0, right: 0, top: 0, bottom: 0 };
+        s.width = s.height = 1;
+        s.lineSpacing = s.letterSpacing = 0;
 
-        if (!(this.style.resolution > 0) || !isFinite(this.style.resolution))
+        if (!(s.style.resolution > 0 && isFinite(s.style.resolution)))
         {
-            this.style.resolution = 1;
+            s.style.resolution = 1;
         }
 
-        this._crop = this.resetCropObject();
-        this._textureKey = UUID();
+        s._crop = s.resetCropObject();
+        s._textureKey = UUID();
 
         try
         {
-            this.canvas = CanvasPool.create(this);
-            this.texture = scene.sys.textures.addCanvas(this._textureKey, this.canvas);
-            this.context = this.texture.context;
-            this.frame = this.texture.get();
-            this.frame.source.resolution = this.style.resolution;
+            s.canvas = CanvasPool.create(s);
+            s.texture = scene.sys.textures.addCanvas(s._textureKey, s.canvas);
+            s.context = s.texture.context;
+            s.frame = s.texture.get();
+            s.frame.source.resolution = s.style.resolution;
 
-            if (this.renderer && this.renderer.gl)
+            if (s.renderer && s.renderer.gl)
             {
-                if (this.frame.source.glTexture)
+                if (s.frame.source.glTexture)
                 {
-                    this.renderer.deleteTexture(this.frame.source.glTexture);
+                    s.renderer.deleteTexture(s.frame.source.glTexture);
                 }
 
-                this.frame.source.glTexture = null;
+                s.frame.source.glTexture = null;
             }
 
-            this.canvas.dir = 'ltr';
-            this.context.direction = 'ltr';
+            s.canvas.dir = s.context.direction = 'ltr';
 
             if (style && style.padding)
             {
-                this._applyPadding(style.padding);
+                s._applyPadding(style.padding);
             }
 
             if (style && style.lineSpacing)
             {
-                this.lineSpacing = style.lineSpacing;
+                s.lineSpacing = style.lineSpacing;
             }
 
-            this.setText(text);
+            s.setText(text);
         }
         catch (err)
         {
             try
             {
-                this.preDestroy();
+                s.preDestroy();
             }
             catch (_cleanupErr)
             {
@@ -140,7 +133,7 @@ var Text = new Class({
         }
     },
 
-    runWordWrap: function (text)
+    runWordWrap (text)
     {
         var style = this.style;
 
@@ -148,12 +141,7 @@ var Text = new Class({
         {
             var wrappedLines = style.wordWrapCallback.call(style.wordWrapCallbackScope, text, this);
 
-            if (Array.isArray(wrappedLines))
-            {
-                wrappedLines = wrappedLines.join('\n');
-            }
-
-            return wrappedLines;
+            return Array.isArray(wrappedLines) ? wrappedLines.join('\n') : wrappedLines;
         }
 
         if (style.wordWrapWidth)
@@ -164,7 +152,7 @@ var Text = new Class({
         return text;
     },
 
-    setText: function (value)
+    setText (value)
     {
         if (!value && value !== 0)
         {
@@ -186,68 +174,25 @@ var Text = new Class({
         return this;
     },
 
-    setStyle: function (style)
-    {
-        return this.style.setStyle(style);
-    },
-
-    setFontSize: function (size)
-    {
-        return this.style.setFontSize(size);
-    },
-
-    setBackgroundColor: function (color)
-    {
-        return this.style.setBackgroundColor(color);
-    },
-
-    setColor: function (color)
-    {
-        return this.style.setColor(color);
-    },
-
-    setResolution: function (value)
-    {
-        return this.style.setResolution(value);
-    },
-
-    setLineSpacing: function (value)
+    setLineSpacing (value)
     {
         this.lineSpacing = value;
 
         return this.updateText();
     },
 
-    _applyPadding: function (left, top, right, bottom)
+    _applyPadding (left, top, right, bottom)
     {
         if (typeof left === 'object')
         {
             var config = left;
             var x = GetValue(config, 'x', null);
-
-            if (x !== null)
-            {
-                left = x;
-                right = x;
-            }
-            else
-            {
-                left = GetValue(config, 'left', 0);
-                right = GetValue(config, 'right', left);
-            }
-
             var y = GetValue(config, 'y', null);
 
-            if (y !== null)
-            {
-                top = y;
-                bottom = y;
-            }
-            else
-            {
-                top = GetValue(config, 'top', 0);
-                bottom = GetValue(config, 'bottom', top);
-            }
+            left = x !== null ? x : GetValue(config, 'left', 0);
+            right = x !== null ? x : GetValue(config, 'right', left);
+            top = y !== null ? y : GetValue(config, 'top', 0);
+            bottom = y !== null ? y : GetValue(config, 'bottom', top);
         }
         else
         {
@@ -257,30 +202,32 @@ var Text = new Class({
             if (bottom === undefined) { bottom = top; }
         }
 
-        this.padding.left = (typeof left === 'number' && isFinite(left)) ? left : 0;
-        this.padding.top = (typeof top === 'number' && isFinite(top)) ? top : 0;
-        this.padding.right = (typeof right === 'number' && isFinite(right)) ? right : 0;
-        this.padding.bottom = (typeof bottom === 'number' && isFinite(bottom)) ? bottom : 0;
+        var p = this.padding;
+        p.left = Number.isFinite(left) ? left : 0;
+        p.top = Number.isFinite(top) ? top : 0;
+        p.right = Number.isFinite(right) ? right : 0;
+        p.bottom = Number.isFinite(bottom) ? bottom : 0;
     },
 
-    setPadding: function (left, top, right, bottom)
+    setPadding (left, top, right, bottom)
     {
         this._applyPadding(left, top, right, bottom);
 
         return this.updateText();
     },
 
-    updateText: function ()
+    updateText ()
     {
-        var canvas = this.canvas;
-        var context = this.context;
+        var s = this;
+        var canvas = s.canvas;
+        var context = s.context;
 
         if (!canvas || !context)
         {
-            return this;
+            return s;
         }
 
-        var style = this.style;
+        var style = s.style;
 
         if (style.rtl)
         {
@@ -292,89 +239,63 @@ var Text = new Class({
             slimUnsupported.unsupported('GameObjects.Text.align:justify');
         }
 
-        if (this.letterSpacing !== 0)
+        if (s.letterSpacing !== 0)
         {
             slimUnsupported.unsupported('GameObjects.Text.letterSpacing');
         }
 
         var resolution = style.resolution;
 
-        if (!(resolution > 0) || !isFinite(resolution))
+        if (!(resolution > 0 && isFinite(resolution)))
         {
-            resolution = 1;
-            style.resolution = 1;
+            resolution = style.resolution = 1;
         }
 
-        if (this.frame && this.frame.source)
+        if (s.frame && s.frame.source)
         {
-            this.frame.source.resolution = resolution;
+            s.frame.source.resolution = resolution;
         }
 
         var size = style.metrics;
 
         style.syncFont(canvas, context);
 
-        var outputText = this._text;
+        var outputText = (style.wordWrapWidth || style.wordWrapCallback)
+            ? s.runWordWrap(s._text)
+            : s._text;
 
-        if (style.wordWrapWidth || style.wordWrapCallback)
-        {
-            outputText = this.runWordWrap(this._text);
-        }
-
-        var lines = outputText.split(this.splitRegExp);
-        var textSize = GetTextSize(this, size, lines);
-        var padding = this.padding;
+        var lines = outputText.split(s.splitRegExp);
+        var textSize = GetTextSize(s, size, lines);
+        var padding = s.padding;
         var textWidth;
 
         if (style.fixedWidth === 0)
         {
-            this.width = textSize.width + padding.left + padding.right;
+            s.width = textSize.width + padding.left + padding.right;
             textWidth = textSize.width;
         }
         else
         {
-            this.width = style.fixedWidth;
-            textWidth = this.width - padding.left - padding.right;
-
-            if (textWidth < textSize.width)
-            {
-                textWidth = textSize.width;
-            }
+            s.width = style.fixedWidth;
+            textWidth = Math.max(s.width - padding.left - padding.right, textSize.width);
         }
 
-        if (style.fixedHeight === 0)
-        {
-            this.height = textSize.height + padding.top + padding.bottom;
-        }
-        else
-        {
-            this.height = style.fixedHeight;
-        }
+        s.height = style.fixedHeight === 0 ? textSize.height + padding.top + padding.bottom : style.fixedHeight;
 
-        var w = this.width;
-        var h = this.height;
+        s.updateDisplayOrigin();
 
-        this.updateDisplayOrigin();
+        var w = Math.ceil(s.width * resolution);
+        var h = Math.ceil(s.height * resolution);
 
-        w = Math.ceil(w * resolution);
-        h = Math.ceil(h * resolution);
-
-        if (!(w >= 1) || !isFinite(w))
-        {
-            w = 1;
-        }
-
-        if (!(h >= 1) || !isFinite(h))
-        {
-            h = 1;
-        }
+        if (!(w >= 1 && isFinite(w))) { w = 1; }
+        if (!(h >= 1 && isFinite(h))) { h = 1; }
 
         if (canvas.width !== w || canvas.height !== h)
         {
             canvas.width = w;
             canvas.height = h;
 
-            this.frame.setSize(w, h);
+            s.frame.setSize(w, h);
 
             style.syncFont(canvas, context);
         }
@@ -384,7 +305,6 @@ var Text = new Class({
         }
 
         context.save();
-
         context.scale(resolution, resolution);
 
         if (style.backgroundColor)
@@ -397,13 +317,10 @@ var Text = new Class({
 
         context.translate(padding.left, padding.top);
 
-        var linePositionX;
-        var linePositionY;
-
         for (var i = 0; i < textSize.lines; i++)
         {
-            linePositionX = style.strokeThickness / 2;
-            linePositionY = (style.strokeThickness / 2 + i * textSize.lineHeight) + size.ascent;
+            var linePositionX = style.strokeThickness / 2;
+            var linePositionY = (style.strokeThickness / 2 + i * textSize.lineHeight) + size.ascent;
 
             if (i > 0)
             {
@@ -419,7 +336,7 @@ var Text = new Class({
                 linePositionX += (textWidth - textSize.lineWidths[i]) / 2;
             }
 
-            if (this.autoRound)
+            if (s.autoRound)
             {
                 linePositionX = Math.round(linePositionX);
                 linePositionY = Math.round(linePositionY);
@@ -428,63 +345,53 @@ var Text = new Class({
             if (style.strokeThickness)
             {
                 style.syncShadow(context, style.shadowStroke);
-
                 context.strokeText(lines[i], linePositionX, linePositionY);
             }
 
             if (style.color)
             {
                 style.syncShadow(context, style.shadowFill);
-
                 context.fillText(lines[i], linePositionX, linePositionY);
             }
         }
 
         context.restore();
 
-        if (this.renderer && this.renderer.gl)
+        if (s.renderer && s.renderer.gl)
         {
-            this.frame.source.glTexture = this.renderer.canvasToTexture(canvas, this.frame.source.glTexture, true);
+            s.frame.source.glTexture = s.renderer.canvasToTexture(canvas, s.frame.source.glTexture, true);
         }
 
-        var input = this.input;
+        var input = s.input;
 
         if (input && !input.customHitArea && input.hitArea)
         {
-            input.hitArea.width = this.width;
-            input.hitArea.height = this.height;
+            input.hitArea.width = s.width;
+            input.hitArea.height = s.height;
         }
 
-        return this;
-    },
-
-    getTextMetrics: function ()
-    {
-        return this.style.getTextMetrics();
+        return s;
     },
 
     text: {
 
-        get: function ()
+        get ()
         {
             return this._text;
         },
 
-        set: function (value)
+        set (value)
         {
             this.setText(value);
         }
 
     },
 
-    preDestroy: function ()
+    preDestroy ()
     {
         var canvas = this.canvas;
-        this.canvas = null;
-        this.context = null;
-
         var texture = this.texture;
-        this.texture = null;
+        this.canvas = this.context = this.texture = null;
 
         try
         {
@@ -510,9 +417,22 @@ var Text = new Class({
                 }
             }
         }
+    },
+
+    getTextMetrics ()
+    {
+        return this.style.getTextMetrics();
     }
 
 });
+
+for (let m of 'setStyle setFontSize setBackgroundColor setColor setResolution'.split(' '))
+{
+    Text.prototype[m] = function (v)
+    {
+        return this.style[m](v);
+    };
+}
 
 slimUnsupported.attachPruned(
     Text.prototype,

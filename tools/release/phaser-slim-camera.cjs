@@ -18,6 +18,8 @@ var Effects = require('./phaser-slim-camera-effects.cjs');
 var Vector2 = require('./phaser-slim-vector2.cjs');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+var EFFECT_KEYS = 'rotateToEffect panEffect zoomEffect shakeEffect flashEffect fadeEffect'.split(' ');
+
 var Camera = new Class({
 
     Extends: BaseCamera,
@@ -45,19 +47,23 @@ var Camera = new Class({
 
         this.lerp = new Vector2(1, 1);
         this.followOffset = new Vector2();
-        this.deadzone = null;
-        this._follow = null;
+        this.deadzone = this._follow = null;
     },
 
-    stopFollow: function ()
+    stopFollow ()
     {
         this._follow = null;
 
         return this;
     },
 
-    preRender: function ()
+    preRender ()
     {
+        if (this._destroyed || this._destroying)
+        {
+            return;
+        }
+
         this.renderList.length = 0;
 
         var width = this.width;
@@ -113,23 +119,25 @@ var Camera = new Class({
 
         matrix.translate(-originX, -originY);
 
-        this.shakeEffect.preRender();
+        if (this.shakeEffect)
+        {
+            this.shakeEffect.preRender();
+        }
     },
 
-    resetFX: function ()
+    resetFX ()
     {
-        this.rotateToEffect.reset();
-        this.panEffect.reset();
-        this.shakeEffect.reset();
-        this.flashEffect.reset();
-        this.fadeEffect.reset();
+        for (var k of EFFECT_KEYS)
+        {
+            if (this[k]) { this[k].reset(); }
+        }
 
         return this;
     },
 
-    update: function (time, delta)
+    update (time, delta)
     {
-        if (this.visible)
+        if (this.visible && !this._destroyed && !this._destroying)
         {
             this.rotateToEffect.update(time, delta);
             this.panEffect.update(time, delta);
@@ -140,14 +148,69 @@ var Camera = new Class({
         }
     },
 
-    destroy: function ()
+    destroy ()
     {
-        this.resetFX();
+        var s = this;
 
-        BaseCamera.prototype.destroy.call(this);
+        if (s._destroyed || s._destroying)
+        {
+            return;
+        }
 
-        this._follow = null;
-        this.deadzone = null;
+        var g = slimUnsupported.createGuard();
+
+        try
+        {
+            s._destroying = true;
+
+            for (var k0 of EFFECT_KEYS)
+            {
+                var fx0 = s[k0];
+
+                if (fx0) { g.run(fx0.reset, fx0); }
+            }
+
+            s._destroying = false;
+            g.run(BaseCamera.prototype.destroy, s);
+
+            s._destroyed = false;
+            s._destroying = true;
+
+            for (var k of EFFECT_KEYS)
+            {
+                var fx = s[k];
+
+                if (fx) { g.run(fx.destroy, fx); }
+            }
+
+            if (s.postFX)
+            {
+                g.run(s.postFX.destroy, s.postFX);
+            }
+
+            if (s.postPipelines)
+            {
+                g.run(s.resetPostPipeline, s, true);
+            }
+
+            if (s.preFX)
+            {
+                g.run(s.preFX.destroy, s.preFX);
+            }
+        }
+        finally
+        {
+            for (var k2 of EFFECT_KEYS)
+            {
+                s[k2] = null;
+            }
+
+            s.postFX = s.preFX = s._follow = s.deadzone = null;
+            s._destroyed = true;
+            s._destroying = false;
+        }
+
+        g.rethrow();
     }
 
 });

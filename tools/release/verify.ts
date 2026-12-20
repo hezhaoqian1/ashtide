@@ -32,6 +32,13 @@ import {
   type BuildInfoDocument,
 } from './package.ts';
 import {
+  assertSafeBaseDir,
+  inspectPathColonAndReservedDevice,
+  validateChromePath,
+  WINDOWS_DEVICE_PREFIX_REGEX,
+  WINDOWS_DRIVE_RELATIVE_REGEX,
+} from './path-safety.ts';
+import {
   sidecarSuffixForEncoding,
   verifyPrecompressedSidecarPayload,
   type PrecompressEncoding,
@@ -991,16 +998,12 @@ function isRegularFilePath(filePath: string): boolean {
   }
 }
 
-export function resolveChromeExecutable(explicitPath?: string): string {
+export function resolveChromeExecutable(explicitPath?: string, baseDir?: string): string {
+  const resolvedBase = baseDir !== undefined ? assertSafeBaseDir(baseDir) : undefined;
   if (explicitPath !== undefined) {
-    if (typeof explicitPath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(explicitPath)) {
-      throw new Error('Invalid chromePath: path must not contain ASCII control characters');
-    }
-    const trimmedExplicit = explicitPath.trim();
-    if (trimmedExplicit.length === 0) {
-      throw new Error('Invalid chromePath: expected a non-empty Chrome executable path');
-    }
-    const resolved = resolve(trimmedExplicit);
+    const trimmedExplicit = validateChromePath(explicitPath, 'chromePath', resolvedBase);
+    const resolved =
+      resolvedBase !== undefined ? resolve(resolvedBase, trimmedExplicit) : resolve(trimmedExplicit);
     if (!isRegularFilePath(resolved)) {
       throw new Error(`Explicit Chrome executable not found or not a file: ${resolved}`);
     }
@@ -1014,7 +1017,9 @@ export function resolveChromeExecutable(explicitPath?: string): string {
     }
     const trimmedEnv = envPath.trim();
     if (trimmedEnv.length > 0) {
-      const resolvedEnv = resolve(trimmedEnv);
+      const safeEnv = validateChromePath(trimmedEnv, 'CHROME_PATH', resolvedBase);
+      const resolvedEnv =
+        resolvedBase !== undefined ? resolve(resolvedBase, safeEnv) : resolve(safeEnv);
       if (!isRegularFilePath(resolvedEnv)) {
         throw new Error(`CHROME_PATH does not exist or is not a file: ${resolvedEnv}`);
       }
@@ -2408,6 +2413,28 @@ export function statOptionalZipSidecar(
   }
 }
 
+function validateVerifyTargetPathSyntax(
+  rawPath: string,
+  label: 'dirPath' | 'zipPath',
+): string {
+  if (typeof rawPath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(rawPath)) {
+    throw new Error(`Invalid ${label}: path must not contain ASCII control characters`);
+  }
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) {
+    throw new Error(
+      `Invalid ${label}: expected a non-empty ${label === 'dirPath' ? 'directory' : 'ZIP archive'} path`,
+    );
+  }
+  if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmed)) {
+    throw new Error(`Invalid ${label}: Windows device prefix path is not allowed ("${trimmed}")`);
+  }
+  if (WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmed)) {
+    throw new Error(`Invalid ${label}: Windows drive-relative path is not allowed ("${trimmed}")`);
+  }
+  return trimmed;
+}
+
 export async function verifyReleaseArtifact(
   options: VerifyReleaseArtifactOptions,
 ): Promise<ReleaseVerificationReport> {
@@ -2417,40 +2444,34 @@ export async function verifyReleaseArtifact(
   if (options.zipPath !== undefined && options.dirPath !== undefined) {
     throw new Error('Cannot specify both zipPath and dirPath');
   }
-  if (
-    options.dirPath !== undefined &&
-    (ASCII_CONTROL_CHAR_REGEX.test(options.dirPath) || options.dirPath.trim().length === 0)
-  ) {
-    throw new Error('Invalid dirPath: expected a non-empty directory path without control characters');
-  }
-  if (
-    options.zipPath !== undefined &&
-    (ASCII_CONTROL_CHAR_REGEX.test(options.zipPath) || options.zipPath.trim().length === 0)
-  ) {
-    throw new Error('Invalid zipPath: expected a non-empty ZIP archive path without control characters');
-  }
-  if (options.chromePath !== undefined) {
-    if (
-      typeof options.chromePath !== 'string' ||
-      ASCII_CONTROL_CHAR_REGEX.test(options.chromePath)
-    ) {
-      throw new Error('Invalid chromePath: path must not contain ASCII control characters');
-    }
-    if (options.chromePath.trim().length === 0) {
-      throw new Error('Invalid chromePath: expected a non-empty Chrome executable path');
-    }
-  }
+  const validatedDirPath =
+    options.dirPath !== undefined
+      ? validateVerifyTargetPathSyntax(options.dirPath, 'dirPath')
+      : undefined;
+  const validatedZipPath =
+    options.zipPath !== undefined
+      ? validateVerifyTargetPathSyntax(options.zipPath, 'zipPath')
+      : undefined;
+  const resolvedBaseDir =
+    options.baseDir !== undefined ? assertSafeBaseDir(options.baseDir) : resolve(process.cwd());
+  const validatedChromePath =
+    options.chromePath !== undefined
+      ? validateChromePath(options.chromePath, 'chromePath', resolvedBaseDir)
+      : undefined;
 
-  let resolvedBaseDir = resolve(process.cwd());
-  if (options.baseDir !== undefined) {
-    if (typeof options.baseDir !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(options.baseDir)) {
-      throw new Error('Invalid baseDir: path must not contain ASCII control characters');
-    }
-    const trimmedBaseDir = options.baseDir.trim();
-    if (trimmedBaseDir.length === 0) {
-      throw new Error('Invalid baseDir: expected non-empty path');
-    }
-    resolvedBaseDir = resolve(trimmedBaseDir);
+  const sourceKind: 'zip' | 'dir' = validatedZipPath !== undefined ? 'zip' : 'dir';
+  const sourceLabel: 'zipPath' | 'dirPath' = sourceKind === 'zip' ? 'zipPath' : 'dirPath';
+  const rawSourcePath = validatedZipPath ?? validatedDirPath!;
+  const sourcePath = resolve(resolvedBaseDir, rawSourcePath);
+  const sourceHazard = inspectPathColonAndReservedDevice(
+    rawSourcePath,
+    sourcePath,
+    resolvedBaseDir,
+  );
+  if (sourceHazard !== null) {
+    throw new Error(
+      `Invalid ${sourceLabel}: contains forbidden colon/ADS or Windows reserved device segment (${sourceHazard})`,
+    );
   }
 
   const subpath = normalizeVerifySubpath(options.subpath ?? DEFAULT_VERIFY_SUBPATH);
@@ -2486,9 +2507,6 @@ export async function verifyReleaseArtifact(
     throw new Error(`Invalid browserTimeoutMs=${String(timeoutMs)}: expected positive number`);
   }
 
-  const sourceKind: 'zip' | 'dir' = options.zipPath !== undefined ? 'zip' : 'dir';
-  const rawSourcePath = (options.zipPath ?? options.dirPath!).trim();
-  const sourcePath = resolve(resolvedBaseDir, rawSourcePath);
   const errors: string[] = [];
   let zipSha256Verified: boolean | null = null;
   let tempExtractDir: string | null = null;
@@ -2582,7 +2600,7 @@ export async function verifyReleaseArtifact(
     }
 
     if (targetDir !== null) {
-      const checksumTargetDir = tempExtractDir !== null ? targetDir : options.dirPath!;
+      const checksumTargetDir = tempExtractDir !== null ? targetDir : validatedDirPath!;
       const checksumBaseDir = resolveVerifyChecksumBaseDir(
         tempExtractDir,
         resolvedBaseDir,
@@ -2632,7 +2650,7 @@ export async function verifyReleaseArtifact(
       if (!skipBrowser) {
         let chromeExecutable: string | null = null;
         try {
-          chromeExecutable = resolveChromeExecutable(options.chromePath);
+          chromeExecutable = resolveChromeExecutable(validatedChromePath, resolvedBaseDir);
         } catch (err) {
           errors.push(`Browser setup failed: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -2843,7 +2861,10 @@ export function formatVerifyCliUsage(): string {
   ].join('\n');
 }
 
-export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs {
+export function parseVerifyCliArgs(
+  argv: readonly string[],
+  baseDir?: string,
+): ParsedVerifyCliArgs {
   let help = false;
   let json = false;
   let skipBrowser = false;
@@ -2902,10 +2923,10 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
 
     switch (flag) {
       case '--zip':
-        zipPath = consumeValue();
+        zipPath = validateVerifyTargetPathSyntax(consumeValue(), 'zipPath');
         break;
       case '--dir':
-        dirPath = consumeValue();
+        dirPath = validateVerifyTargetPathSyntax(consumeValue(), 'dirPath');
         break;
       case '--port': {
         const val = consumeValue();
@@ -2923,7 +2944,7 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
         subpath = normalizeVerifySubpath(consumeValue());
         break;
       case '--chrome-path':
-        chromePath = consumeValue();
+        chromePath = validateChromePath(consumeValue(), 'chromePath', baseDir);
         break;
       case '--max-mobile-webgl-programs': {
         const val = consumeValue();
@@ -2975,9 +2996,15 @@ export async function runVerifyCli(
   projectRoot = process.cwd(),
 ): Promise<number> {
   const wantsJson = argv.includes('--json');
+  let parseBaseDir: string | undefined;
+  try {
+    parseBaseDir = assertSafeBaseDir(projectRoot);
+  } catch {
+    parseBaseDir = undefined;
+  }
   let args: ParsedVerifyCliArgs;
   try {
-    args = parseVerifyCliArgs(argv);
+    args = parseVerifyCliArgs(argv, parseBaseDir);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (wantsJson) {
@@ -2991,7 +3018,17 @@ export async function runVerifyCli(
     return 0;
   }
 
-  const resolvedRoot = resolve(projectRoot);
+  let resolvedRoot: string;
+  try {
+    resolvedRoot = assertSafeBaseDir(projectRoot);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (args.json) {
+      console.log(JSON.stringify({ ok: false, errors: [message] }, null, 2));
+      return 1;
+    }
+    throw err;
+  }
   let resolvedZipPath = args.zipPath;
   if (resolvedZipPath === undefined && args.dirPath === undefined) {
     let discovered: string | null;

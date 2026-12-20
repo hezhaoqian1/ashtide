@@ -479,6 +479,22 @@ export function hashSimState(state: SimState): string {
     if (p.farPierceGranted === true) {
       h = hashInt32(h, 0x4c525032);
     }
+    if (
+      p.terminalExecutionsUsed !== undefined &&
+      (!Number.isFinite(p.terminalExecutionsUsed) || p.terminalExecutionsUsed > 0)
+    ) {
+      h = hashInt32(h, 0x54455831);
+      h = hashInt32(h, p.terminalExecutionsUsed);
+    }
+    if (
+      p.totalPiercedCount !== undefined &&
+      (!Number.isFinite(p.totalPiercedCount) ||
+        (p.totalPiercedCount > 0 &&
+          (!Number.isFinite(p.piercedCount) || p.totalPiercedCount > p.piercedCount)))
+    ) {
+      h = hashInt32(h, 0x54504331);
+      h = hashInt32(h, p.totalPiercedCount);
+    }
     if (Array.isArray(p.fissionExemptIds) && p.fissionExemptIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x3a92), p.fissionExemptIds.length);
       for (let j = 0; j < p.fissionExemptIds.length; j += 1) {
@@ -646,8 +662,75 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.fieldRepairHoldDelaySec);
   h = hashFloat64(h, cm.fieldRepairPerSec);
   h = hashInt32(h, cm.fieldRepairHoldTicks);
+  if (
+    cm.fieldRepairPostHoldEmpowerSec !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldEmpowerSec) &&
+    cm.fieldRepairPostHoldEmpowerSec > 0
+  ) {
+    h = hashInt32(h, 0x46525031);
+    h = hashFloat64(h, cm.fieldRepairPostHoldEmpowerSec);
+  }
+  if (
+    cm.fieldRepairPostHoldDamageMult !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldDamageMult) &&
+    cm.fieldRepairPostHoldDamageMult > 1
+  ) {
+    h = hashInt32(h, 0x46525032);
+    h = hashFloat64(h, cm.fieldRepairPostHoldDamageMult);
+  }
+  if (
+    cm.fieldRepairPostHoldArmorShredBonus !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldArmorShredBonus) &&
+    cm.fieldRepairPostHoldArmorShredBonus > 0
+  ) {
+    h = hashInt32(h, 0x46525033);
+    h = hashFloat64(h, cm.fieldRepairPostHoldArmorShredBonus);
+  }
+  if (cm.fieldRepairRepairedDuringCurrentHold === true) {
+    h = hashInt32(h, 0x46525034);
+  }
+  if (
+    cm.fieldRepairPostHoldEmpowerTicksLeft !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldEmpowerTicksLeft) &&
+    cm.fieldRepairPostHoldEmpowerTicksLeft > 0
+  ) {
+    h = hashInt32(h, 0x46525035);
+    h = hashInt32(h, cm.fieldRepairPostHoldEmpowerTicksLeft);
+  }
+  if (
+    cm.fieldRepairPostHoldReadyTicks !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldReadyTicks) &&
+    cm.fieldRepairPostHoldReadyTicks > 0
+  ) {
+    h = hashInt32(h, 0x46525036);
+    h = hashInt32(h, cm.fieldRepairPostHoldReadyTicks);
+  }
+  if (
+    cm.fieldRepairCurrentHoldRepairedHp !== undefined &&
+    Number.isFinite(cm.fieldRepairCurrentHoldRepairedHp) &&
+    cm.fieldRepairCurrentHoldRepairedHp > 0
+  ) {
+    h = hashInt32(h, 0x46525037);
+    h = hashFloat64(h, cm.fieldRepairCurrentHoldRepairedHp);
+  }
   h = hashFloat64(h, cm.enemyHpMultiplier);
   h = hashFloat64(h, cm.incomingDamageMultiplier);
+  if (
+    cm.mutualFragilityKillHeatRefund !== undefined &&
+    Number.isFinite(cm.mutualFragilityKillHeatRefund) &&
+    cm.mutualFragilityKillHeatRefund > 0
+  ) {
+    h = hashInt32(h, 0x4d465031);
+    h = hashFloat64(h, cm.mutualFragilityKillHeatRefund);
+  }
+  if (
+    cm.mutualFragilityHeatRefundBudgetUsed !== undefined &&
+    Number.isFinite(cm.mutualFragilityHeatRefundBudgetUsed) &&
+    cm.mutualFragilityHeatRefundBudgetUsed > 0
+  ) {
+    h = hashInt32(h, 0x4d465032);
+    h = hashFloat64(h, cm.mutualFragilityHeatRefundBudgetUsed);
+  }
   h = hashBool(h, cm.hasAlternatingPolarity);
   h = hashFloat64(h, cm.oddDamageMult);
   if (

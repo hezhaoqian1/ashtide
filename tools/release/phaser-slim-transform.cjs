@@ -39,15 +39,14 @@ var Transform = {
 
     scale: {
 
-        get: function ()
+        get ()
         {
             return (this._scaleX + this._scaleY) / 2;
         },
 
-        set: function (value)
+        set (value)
         {
-            this._scaleX = value;
-            this._scaleY = value;
+            this._scaleX = this._scaleY = value;
 
             if (value === 0)
             {
@@ -63,12 +62,12 @@ var Transform = {
 
     scaleX: {
 
-        get: function ()
+        get ()
         {
             return this._scaleX;
         },
 
-        set: function (value)
+        set (value)
         {
             this._scaleX = value;
 
@@ -86,12 +85,12 @@ var Transform = {
 
     scaleY: {
 
-        get: function ()
+        get ()
         {
             return this._scaleY;
         },
 
-        set: function (value)
+        set (value)
         {
             this._scaleY = value;
 
@@ -109,12 +108,12 @@ var Transform = {
 
     angle: {
 
-        get: function ()
+        get ()
         {
             return WrapAngleDegrees(this._rotation * MATH_CONST.RAD_TO_DEG);
         },
 
-        set: function (value)
+        set (value)
         {
             this.rotation = WrapAngleDegrees(value) * MATH_CONST.DEG_TO_RAD;
         }
@@ -123,25 +122,20 @@ var Transform = {
 
     rotation: {
 
-        get: function ()
+        get ()
         {
             return this._rotation;
         },
 
-        set: function (value)
+        set (value)
         {
             this._rotation = WrapAngle(value);
         }
 
     },
 
-    setPosition: function (x, y, z, w)
+    setPosition (x = 0, y = x, z = 0, w = 0)
     {
-        if (x === undefined) { x = 0; }
-        if (y === undefined) { y = x; }
-        if (z === undefined) { z = 0; }
-        if (w === undefined) { w = 0; }
-
         this.x = x;
         this.y = y;
         this.z = z;
@@ -150,20 +144,15 @@ var Transform = {
         return this;
     },
 
-    setRotation: function (radians)
+    setRotation (radians = 0)
     {
-        if (radians === undefined) { radians = 0; }
-
         this.rotation = radians;
 
         return this;
     },
 
-    setScale: function (x, y)
+    setScale (x = 1, y = x)
     {
-        if (x === undefined) { x = 1; }
-        if (y === undefined) { y = x; }
-
         this.scaleX = x;
         this.scaleY = y;
 

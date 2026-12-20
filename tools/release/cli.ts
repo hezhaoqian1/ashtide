@@ -14,8 +14,8 @@ import {
 import { validateGitRef } from './changelog.ts';
 import { assembleReleasePackage, type ReleasePackageResult } from './package.ts';
 import {
-  WINDOWS_DEVICE_PREFIX_REGEX,
-  WINDOWS_DRIVE_RELATIVE_REGEX,
+  assertSafeBaseDir,
+  validateChromePath,
 } from './path-safety.ts';
 import { isPrecompressiblePath } from './precompress.ts';
 import {
@@ -37,23 +37,6 @@ import {
 
 const MAX_SPAWN_BUFFER_BYTES = 16 * 1024 * 1024;
 const ASCII_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
-
-function validateChromePath(rawChromePath: string): string {
-  if (typeof rawChromePath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(rawChromePath)) {
-    throw new Error('Invalid chromePath: path must not contain ASCII control characters');
-  }
-  const trimmed = rawChromePath.trim();
-  if (trimmed.length === 0) {
-    throw new Error('Invalid chromePath: expected a non-empty Chrome executable path');
-  }
-  if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmed)) {
-    throw new Error(`Invalid chromePath: Windows device prefix path is not allowed ("${trimmed}")`);
-  }
-  if (WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmed)) {
-    throw new Error(`Invalid chromePath: Windows drive-relative path is not allowed ("${trimmed}")`);
-  }
-  return trimmed;
-}
 
 export interface ParsedReleaseCliArgs {
   readonly help: boolean;
@@ -97,7 +80,7 @@ export interface ReleasePipelineReport {
 }
 
 export function discoverReleaseGateTestFiles(projectRoot: string): readonly string[] {
-  const resolvedRoot = resolve(projectRoot);
+  const resolvedRoot = assertSafeBaseDir(projectRoot);
   const testsDir = join(resolvedRoot, 'tests');
   const candidates: string[] = [];
 
@@ -169,7 +152,7 @@ export async function runReleasePipeline(
   projectRoot: string,
   args: ParsedReleaseCliArgs,
 ): Promise<ReleasePipelineReport> {
-  const resolvedRoot = resolve(projectRoot);
+  const resolvedRoot = assertSafeBaseDir(projectRoot);
   const gates: GateStepReport[] = [];
   const errors: string[] = [];
 
@@ -196,7 +179,9 @@ export async function runReleasePipeline(
     throw new Error('Cannot use --skip-mobile without --smoke');
   }
   const validatedChromePath =
-    args.chromePath !== undefined ? validateChromePath(args.chromePath) : undefined;
+    args.chromePath !== undefined
+      ? validateChromePath(args.chromePath, 'chromePath', resolvedRoot)
+      : undefined;
   const maxMobileWebglPrograms =
     rawMaxMobileWebglPrograms === undefined
       ? undefined
@@ -624,7 +609,10 @@ export function formatReleasePipelineUsage(): string {
   ].join('\n');
 }
 
-export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliArgs {
+export function parseReleaseCliArgs(
+  argv: readonly string[],
+  baseDir?: string,
+): ParsedReleaseCliArgs {
   let help = false;
   let json = false;
   let skipChecks = false;
@@ -759,7 +747,7 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
         subpath = normalizeVerifySubpath(consumeValue());
         break;
       case '--chrome-path':
-        chromePath = validateChromePath(consumeValue());
+        chromePath = validateChromePath(consumeValue(), 'chromePath', baseDir);
         break;
       case '--max-mobile-webgl-programs': {
         const val = consumeValue();
@@ -854,9 +842,15 @@ export async function runReleaseCli(
   projectRoot = process.cwd(),
 ): Promise<number> {
   const wantsJson = argv.includes('--json');
+  let parseBaseDir: string | undefined;
+  try {
+    parseBaseDir = assertSafeBaseDir(projectRoot);
+  } catch {
+    parseBaseDir = undefined;
+  }
   let args: ParsedReleaseCliArgs;
   try {
-    args = parseReleaseCliArgs(argv);
+    args = parseReleaseCliArgs(argv, parseBaseDir);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (wantsJson) {

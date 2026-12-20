@@ -23,7 +23,7 @@ var PostPipeline = {
     preFX: null,
     postFX: null,
 
-    initPostPipeline: function (preFX)
+    initPostPipeline (preFX)
     {
         this.postPipelines = [];
         this.postPipelineData = {};
@@ -35,7 +35,7 @@ var PostPipeline = {
         }
     },
 
-    setPostPipelineData: function (key, value)
+    setPostPipelineData (key, value)
     {
         if (!this.postPipelineData)
         {
@@ -54,25 +54,12 @@ var PostPipeline = {
         return this;
     },
 
-    getPostPipeline: function ()
-    {
-        return [];
-    },
+    getPostPipeline () { return []; },
 
-    resetPostPipeline: function (resetData)
+    resetPostPipeline (resetData)
     {
-        var pipelines = this.postPipelines;
-
-        if (Array.isArray(pipelines))
-        {
-            for (var i = 0; i < pipelines.length; i++)
-            {
-                if (pipelines[i] && typeof pipelines[i].destroy === 'function')
-                {
-                    pipelines[i].destroy();
-                }
-            }
-        }
+        var pipelines = Array.isArray(this.postPipelines) ? this.postPipelines.slice() : null;
+        var g = slimUnsupported.createGuard();
 
         this.postPipelines = [];
         this.hasPostPipeline = false;
@@ -81,24 +68,31 @@ var PostPipeline = {
         {
             this.postPipelineData = {};
         }
-    },
 
-    removePostPipeline: function ()
-    {
-        return this;
-    },
-
-    clearFX: function ()
-    {
-        if (this.preFX)
+        if (pipelines)
         {
-            this.preFX.clear();
+            for (var p of pipelines)
+            {
+                if (p && typeof p.destroy === 'function')
+                {
+                    g.run(p.destroy, p);
+                }
+            }
         }
 
-        if (this.postFX)
-        {
-            this.postFX.clear();
-        }
+        g.rethrow();
+    },
+
+    removePostPipeline () { return this; },
+
+    clearFX ()
+    {
+        var g = slimUnsupported.createGuard();
+
+        if (this.preFX) { g.run(this.preFX.clear, this.preFX); }
+        if (this.postFX) { g.run(this.postFX.clear, this.postFX); }
+
+        g.rethrow();
 
         return this;
     }

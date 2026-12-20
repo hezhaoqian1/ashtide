@@ -1,5 +1,8 @@
 import type { RecoilTier, TurretDelivery } from '../data/types.ts';
 import {
+  DEFAULT_REDLINE_MAX_RATIO,
+} from './throttleRedline';
+import {
   fillPolyCanvas2DInterleaved,
   fillTriangleCanvas2D,
   hasCanvas2DPolyMethods,
@@ -70,6 +73,8 @@ export interface TurretMuzzleFlashOptions {
   scale: number;
   delivery: TurretDelivery;
   inRedline: boolean;
+  /** True when the shot fired in the overheat danger zone (`heatRatio >= dangerThreshold`, non-overheated). */
+  inDangerZone?: boolean | undefined;
   /** True when accessibility Flash is enabled and flashIntensity > 0. */
   flashVisible: boolean;
   /** Accessibility flash intensity in [0, 1]. */
@@ -136,6 +141,14 @@ export interface DeliveryProjectileSnapshot {
   readonly isReturning?: boolean | undefined;
   /** Optional rear-tail clearance clamp in px for escalating_lance, pierce_slug, rapid_stream, and breach_scatter so freshly fired shots stay clear of the muzzle tip. */
   readonly muzzleTailClampDist?: number | undefined;
+  /** Optional cumulative projectile travel distance in px for breach_scatter range-falloff visual taper. */
+  readonly traveledDist?: number | undefined;
+  /** Optional optimal full-damage range limit in px (e.g. 220px for mawbore, 345px with choke bore). */
+  readonly optimalRangeMax?: number | undefined;
+  /** Optional far attenuation range ceiling in px (e.g. 760px for mawbore). */
+  readonly falloffMaxRange?: number | undefined;
+  /** Optional far-range damage multiplier (< 1 enables falloff; >= 1 or non-finite disables falloff matching sim). */
+  readonly farRangeDamageMult?: number | undefined;
 }
 
 export interface BurnZoneSnapshot {
@@ -382,6 +395,11 @@ const BLADE_HOT_REDLINE_FLASH = 0xfff8b8;
 
 const SCATTER_GLOW_STEADY = 0xf2ab44;
 const SCATTER_GLOW_REDLINE_FLASH = 0xffe65c;
+// [M5-24] Cooled smoky-copper far-range falloff ember ramp (channel-wise monotonic steady <= flash,
+// WCAG >= 3.13:1 bare across all 5 surfaces & >= 3.25:1 over #333845+2x Bulwark aura, >= 5.41:1 Pass-1 backed over #464b56+2x):
+const SCATTER_GLOW_FAR_STEADY = 0xe0a674;
+const SCATTER_GLOW_FAR_FLASH = 0xf0c088;
+const SCATTER_GLOW_FAR_REDLINE_FLASH = 0xf6cc8c;
 // [M5-13B] Forged tungsten-steel cyan buckshot diamond core (channel-wise monotonic 0x2e8fc6 -> 0x3497d0 @ 0.96 -> 1.00):
 // WCAG >= 3.14:1 & dRGB >= 229 directly vs normal white blast core, >= 2.40:1 & dRGB >= 253 vs redline yellow core,
 // >= 3.35:1 vs obsidian 0x0d1015@0.85 rim over blast core, >= 3.13:1 bare over #333845, and CVD-safe vs warm amber petals.
@@ -2517,70 +2535,111 @@ export function drawDeliveryProjectile(
         const diamFront = shardR * SCATTER_DIAMOND_FRONT_RATIO;
         const diamBack = shardR * SCATTER_DIAMOND_BACK_RATIO;
         const diamHalfW = shardR * SCATTER_DIAMOND_HALF_W_RATIO;
-        const diamBkHalfW = diamHalfW + SCATTER_DIAMOND_SIDE_LATERAL_EXTEND_PX;
-        const fanFront = shardR * 1.2;
-        const fullFanHalfW = shardR * 1.25;
 
-        let fanRear = SCATTER_FAN_REAR_PX;
-        let fanHalfW = fullFanHalfW;
-        let showS1 = true;
-        let showS2 = true;
-        const rawClamp = proj.muzzleTailClampDist;
-        if (rawClamp !== undefined && Number.isFinite(rawClamp)) {
-          const diamBackLimit = diamBack + SCATTER_DIAMOND_BACK_EXTEND_PX;
-          const effectiveClamp = Math.max(diamBackLimit, rawClamp);
-          // Short-circuit large finite clamps (incl. >= 17.5, 1e155, 1e308) and large-radius diamonds that already clear full fan + splinters
-          if (effectiveClamp < SCATTER_FAN_REAR_BACKING_PX) {
-            fanRear = Math.max(0, effectiveClamp - BACKING_TRIANGLE_PAD_PX);
-            // Keep exact fan cone opening angle (W / H = const) so Pass-1 base-corner miter backing never spikes laterally
-            fanHalfW = fullFanHalfW * ((fanFront + fanRear) / (fanFront + SCATTER_FAN_REAR_PX));
-            showS1 = effectiveClamp >= SCATTER_S1_REAR_BACKING_PX;
-            showS2 = effectiveClamp >= SCATTER_S2_REAR_BACKING_PX;
-          }
-        }
-
-        const fanAx = px - dirX * fanRear + perpX * fanHalfW;
-        const fanAy = py - dirY * fanRear + perpY * fanHalfW;
-        const fanBx = px + dirX * fanFront;
-        const fanBy = py + dirY * fanFront;
-        const fanCx = px - dirX * fanRear - perpX * fanHalfW;
-        const fanCy = py - dirY * fanRear - perpY * fanHalfW;
-
+        let falloffT = 0;
+        let showS1 = false;
+        let showS2 = false;
+        let fanAx = 0;
+        let fanAy = 0;
+        let fanBx = 0;
+        let fanBy = 0;
+        let fanCx = 0;
+        let fanCy = 0;
         let s1Ax = 0;
         let s1Ay = 0;
         let s1Bx = 0;
         let s1By = 0;
         let s1Cx = 0;
         let s1Cy = 0;
-        if (showS1) {
-          const s1x = px - dirX * 8.5 + perpX * (shardR * 0.95);
-          const s1y = py - dirY * 8.5 + perpY * (shardR * 0.95);
-          s1Ax = s1x + dirX * 3.8;
-          s1Ay = s1y + dirY * 3.8;
-          s1Bx = s1x - dirX * 3.0 + perpX * 2.2;
-          s1By = s1y - dirY * 3.0 + perpY * 2.2;
-          s1Cx = s1x - dirX * 3.0 - perpX * 2.2;
-          s1Cy = s1y - dirY * 3.0 - perpY * 2.2;
-        }
         let s2Ax = 0;
         let s2Ay = 0;
         let s2Bx = 0;
         let s2By = 0;
         let s2Cx = 0;
         let s2Cy = 0;
-        if (showS2) {
-          const s2x = px - dirX * 11.5 - perpX * (shardR * 0.9);
-          const s2y = py - dirY * 11.5 - perpY * (shardR * 0.9);
-          s2Ax = s2x + dirX * 3.5;
-          s2Ay = s2y + dirY * 3.5;
-          s2Bx = s2x - dirX * 2.8 + perpX * 2.0;
-          s2By = s2y - dirY * 2.8 + perpY * 2.0;
-          s2Cx = s2x - dirX * 2.8 - perpX * 2.0;
-          s2Cy = s2y - dirY * 2.8 - perpY * 2.0;
+
+        if (drawBacking || drawScatterGlow) {
+          const fanFront = shardR * 1.2;
+          const fullFanHalfW = shardR * 1.25;
+          const rawTraveled = proj.traveledDist;
+          const rawOpt = proj.optimalRangeMax;
+          const rawFalloffMax = proj.falloffMaxRange;
+          const rawFarMult = proj.farRangeDamageMult;
+          if (
+            (proj.bouncedCount === undefined || proj.bouncedCount === 0) &&
+            (rawFarMult === undefined ||
+              (typeof rawFarMult === 'number' && Number.isFinite(rawFarMult) && rawFarMult < 1)) &&
+            typeof rawTraveled === 'number' &&
+            typeof rawOpt === 'number' &&
+            typeof rawFalloffMax === 'number' &&
+            Number.isFinite(rawTraveled) &&
+            Number.isFinite(rawOpt) &&
+            Number.isFinite(rawFalloffMax) &&
+            rawOpt >= 0 &&
+            rawFalloffMax > rawOpt &&
+            rawTraveled > rawOpt
+          ) {
+            falloffT = clamp01((rawTraveled - rawOpt) / (rawFalloffMax - rawOpt));
+          }
+
+          const targetFanRear =
+            falloffT > 0 ? SCATTER_FAN_REAR_PX * (1 - 0.38 * falloffT) : SCATTER_FAN_REAR_PX;
+          let fanRear = targetFanRear;
+          let fanHalfW =
+            falloffT > 0
+              ? fullFanHalfW * ((fanFront + targetFanRear) / (fanFront + SCATTER_FAN_REAR_PX))
+              : fullFanHalfW;
+          showS1 = true;
+          showS2 = true;
+          const rawClamp = proj.muzzleTailClampDist;
+          if (rawClamp !== undefined && Number.isFinite(rawClamp)) {
+            const diamBackLimit = diamBack + SCATTER_DIAMOND_BACK_EXTEND_PX;
+            const effectiveClamp = Math.max(diamBackLimit, rawClamp);
+            // Short-circuit large finite clamps (incl. >= 17.5, 1e155, 1e308) and large-radius diamonds that already clear full fan + splinters
+            if (effectiveClamp < SCATTER_FAN_REAR_BACKING_PX) {
+              const clampedFanRear = Math.max(0, effectiveClamp - BACKING_TRIANGLE_PAD_PX);
+              if (clampedFanRear < fanRear) {
+                fanRear = clampedFanRear;
+                // Keep exact fan cone opening angle (W / H = const) so Pass-1 base-corner miter backing never spikes laterally
+                fanHalfW = fullFanHalfW * ((fanFront + fanRear) / (fanFront + SCATTER_FAN_REAR_PX));
+              }
+              showS1 = effectiveClamp >= SCATTER_S1_REAR_BACKING_PX;
+              showS2 = effectiveClamp >= SCATTER_S2_REAR_BACKING_PX;
+            }
+          }
+
+          fanAx = px - dirX * fanRear + perpX * fanHalfW;
+          fanAy = py - dirY * fanRear + perpY * fanHalfW;
+          fanBx = px + dirX * fanFront;
+          fanBy = py + dirY * fanFront;
+          fanCx = px - dirX * fanRear - perpX * fanHalfW;
+          fanCy = py - dirY * fanRear - perpY * fanHalfW;
+
+          if (showS1) {
+            const s1x = px - dirX * 8.5 + perpX * (shardR * 0.95);
+            const s1y = py - dirY * 8.5 + perpY * (shardR * 0.95);
+            s1Ax = s1x + dirX * 3.8;
+            s1Ay = s1y + dirY * 3.8;
+            s1Bx = s1x - dirX * 3.0 + perpX * 2.2;
+            s1By = s1y - dirY * 3.0 + perpY * 2.2;
+            s1Cx = s1x - dirX * 3.0 - perpX * 2.2;
+            s1Cy = s1y - dirY * 3.0 - perpY * 2.2;
+          }
+          if (showS2) {
+            const s2x = px - dirX * 11.5 - perpX * (shardR * 0.9);
+            const s2y = py - dirY * 11.5 - perpY * (shardR * 0.9);
+            s2Ax = s2x + dirX * 3.5;
+            s2Ay = s2y + dirY * 3.5;
+            s2Bx = s2x - dirX * 2.8 + perpX * 2.0;
+            s2By = s2y - dirY * 2.8 + perpY * 2.0;
+            s2Cx = s2x - dirX * 2.8 - perpX * 2.0;
+            s2Cy = s2y - dirY * 2.8 - perpY * 2.0;
+          }
         }
 
         if (drawBacking) {
           // Pass 1: Batched 0x0d1015 dark backing underneath buckshot fan, primary diamond & splinters (exact +1.2px edge-normal offset)
+          const diamBkHalfW = diamHalfW + SCATTER_DIAMOND_SIDE_LATERAL_EXTEND_PX;
           setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
           emitOffsetBackingTriangle(g, fanAx, fanAy, fanBx, fanBy, fanCx, fanCy, BACKING_TRIANGLE_PAD_PX);
           fillQuad(
@@ -2603,22 +2662,37 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const glowColor = lerpColorHex(
-            SCATTER_GLOW_STEADY,
-            isRedline ? SCATTER_GLOW_REDLINE_FLASH : THERMAL_WARM_FLASH,
-            effFlash,
-          );
-          const glowAlpha = isRedline ? lerp(0.86, 0.98, effFlash) : lerp(0.78, 0.94, effFlash);
-          const coreColor = lerpColorHex(SCATTER_CORE_STEADY, SCATTER_CORE_FLASH, effFlash);
-          const coreAlpha = lerp(0.96, 1.0, effFlash);
-
+          let glowColor = 0;
+          let glowAlpha = 0;
           // Preserve exact single-call triangle order [fan, diamond, splinters] when scatterForegroundSubpass === 'all',
           // while allowing multi-pellet callers to emit all 'glow' (fan+splinters) strictly before all 'core' (cyan diamonds).
           if (drawScatterGlow) {
+            const baseGlowFlash = isRedline ? SCATTER_GLOW_REDLINE_FLASH : THERMAL_WARM_FLASH;
+            const glowSteadyColor =
+              falloffT > 0 ? lerpColorHex(SCATTER_GLOW_STEADY, SCATTER_GLOW_FAR_STEADY, falloffT) : SCATTER_GLOW_STEADY;
+            const glowFlashColor =
+              falloffT > 0
+                ? lerpColorHex(
+                    baseGlowFlash,
+                    isRedline ? SCATTER_GLOW_FAR_REDLINE_FLASH : SCATTER_GLOW_FAR_FLASH,
+                    falloffT,
+                  )
+                : baseGlowFlash;
+            glowColor = lerpColorHex(glowSteadyColor, glowFlashColor, effFlash);
+            glowAlpha =
+              falloffT > 0
+                ? isRedline
+                  ? lerp(0.86 - 0.04 * falloffT, 0.98 - 0.06 * falloffT, effFlash)
+                  : lerp(0.78, 0.94 - 0.06 * falloffT, effFlash)
+                : isRedline
+                  ? lerp(0.86, 0.98, effFlash)
+                  : lerp(0.78, 0.94, effFlash);
             setPendingFillStyle(glowColor, glowAlpha);
             emitTriangle(g, fanAx, fanAy, fanBx, fanBy, fanCx, fanCy);
           }
           if (drawScatterCore) {
+            const coreColor = lerpColorHex(SCATTER_CORE_STEADY, SCATTER_CORE_FLASH, effFlash);
+            const coreAlpha = lerp(0.96, 1.0, effFlash);
             // Jagged primary tungsten-cyan diamond shard (exact -0.32px edge-normal inset inside unchanged Pass-1 backing)
             const fgDiamFront = diamFront - SCATTER_DIAMOND_FG_FRONT_INSET_PX;
             const fgDiamBack = diamBack - SCATTER_DIAMOND_FG_BACK_INSET_PX;
@@ -2638,7 +2712,9 @@ export function drawDeliveryProjectile(
           }
           // Two staggered trailing hot slag splinters (gated identically to Pass-1 backing)
           if (drawScatterGlow && (showS1 || showS2)) {
-            setPendingFillStyle(glowColor, glowAlpha);
+            if (drawScatterCore) {
+              setPendingFillStyle(glowColor, glowAlpha);
+            }
             if (showS1) {
               emitTriangle(g, s1Ax, s1Ay, s1Bx, s1By, s1Cx, s1Cy);
             }
@@ -3479,6 +3555,105 @@ const MUZZLE_CORE_NORMAL_HEX = 0xffffff;
 const MUZZLE_CORE_REDLINE_HEX = 0xfde047;
 const MUZZLE_EMBER_NORMAL_HEX = 0xd99226;
 const MUZZLE_EMBER_REDLINE_HEX = 0xe87a38;
+/** Scorching coral-crimson-orange danger-zone muzzle flash ramp (`heat >= 90%`, non-overheated; pureWhite255 = 0, WCAG >= 3.08:1 bare & >= 7.85:1 backed). */
+export const MUZZLE_EMBER_DANGER_HEX = 0xfea88c;
+export const MUZZLE_OUTER_DANGER_HEX = 0xfec0a4;
+export const MUZZLE_CORE_DANGER_HEX = 0xfee2cc;
+
+/**
+ * Resolves the danger-zone outer plume hex monotonically from Flash-OFF (`0xfea88c`)
+ * to Flash-ON (`0xfec0a4`) across `[0, 1]` with zero float or 8-bit inversions.
+ */
+export function resolveMuzzleFlashDangerOuterHex(flashIntensity: number): number {
+  if (
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_TURRET_INTENSITY
+  ) {
+    return MUZZLE_EMBER_DANGER_HEX;
+  }
+  if (flashIntensity >= 1) {
+    return MUZZLE_OUTER_DANGER_HEX;
+  }
+  return lerpColorHex(MUZZLE_EMBER_DANGER_HEX, MUZZLE_OUTER_DANGER_HEX, flashIntensity);
+}
+
+/**
+ * Canonical danger-zone shot classifier unified across `sim` (`isInRedlineZone <= redlineMaxRatio`),
+ * `throttleRedline.ts` (`inCriticalZone > dangerThreshold`), and `soundEngine.ts` (`M5-27 > 0.90`):
+ * returns true iff `!overheated`, `heatRatio` is finite, and `clamp01(heatRatio) > max(clamp01(redlineMaxRatio), 0.90)`.
+ */
+export function isMuzzleFlashDangerShot(
+  overheated: boolean,
+  heatRatio: number,
+  redlineMaxRatio: number,
+): boolean {
+  if (overheated === true || !Number.isFinite(heatRatio)) {
+    return false;
+  }
+  const safeMax = Number.isFinite(redlineMaxRatio) ? clamp01(redlineMaxRatio) : DEFAULT_REDLINE_MAX_RATIO;
+  return clamp01(heatRatio) > Math.max(safeMax, DEFAULT_REDLINE_MAX_RATIO);
+}
+
+/**
+ * Populates Pass-2 foreground color & alpha overrides on `mf` in-place (zero GC) so
+ * danger-zone / redline / normal shots share exact 101-step Flash monotonicity & `!bright` 0.14*t cap.
+ */
+export function applySceneMuzzleFlashForegroundOverrides(
+  mf: TurretMuzzleFlashOptions,
+  inDangerZone: boolean,
+  inRedline: boolean,
+  bright: boolean,
+  muzzleFi: number,
+  muzzleMonoT: number,
+  muzzleT: number,
+  normalColorOn: number,
+): void {
+  if (!mf || typeof mf !== 'object') {
+    return;
+  }
+  const isDanger = inDangerZone === true;
+  const isRedline = inRedline === true;
+  const isBright = bright === true;
+  const safeFi = effectiveFlash(true, muzzleFi);
+  const safeMonoT =
+    Number.isFinite(muzzleMonoT) &&
+    muzzleMonoT > 0 &&
+    muzzleMonoT <= MAX_SAFE_TURRET_INTENSITY
+      ? clamp01(muzzleMonoT)
+      : 0;
+  const safeT = Number.isFinite(muzzleT) && muzzleT > 0 ? clamp01(muzzleT) : 0;
+  const safeNormalOn = Number.isFinite(normalColorOn)
+    ? normalColorOn
+    : MUZZLE_EMBER_NORMAL_HEX;
+
+  if (isBright) {
+    mf.outerColorOverride = isDanger
+      ? resolveMuzzleFlashDangerOuterHex(safeFi)
+      : isRedline
+        ? safeFi > 0
+          ? lerpColorHex(MUZZLE_EMBER_REDLINE_HEX, 0xff8c3a, safeFi)
+          : MUZZLE_EMBER_REDLINE_HEX
+        : safeFi > 0
+          ? safeNormalOn
+          : MUZZLE_EMBER_NORMAL_HEX;
+    mf.outerAlphaOverride =
+      (isDanger
+        ? 0.9 + 0.06 * safeFi
+        : isRedline
+          ? 0.82 + 0.14 * safeFi
+          : 0.76 + 0.2 * safeMonoT) * safeT;
+    mf.coreAlphaOverride = safeFi > 0 ? 0.96 * safeFi * safeT : 0;
+  } else {
+    mf.outerColorOverride = isDanger
+      ? MUZZLE_EMBER_DANGER_HEX
+      : isRedline
+        ? MUZZLE_EMBER_REDLINE_HEX
+        : MUZZLE_EMBER_NORMAL_HEX;
+    mf.outerAlphaOverride = 0.14 * safeT;
+    mf.coreAlphaOverride = 0;
+  }
+}
 
 /**
  * Returns the axial distance (px from turret pivot) to each canonical turret's rendered barrel tip,
@@ -3525,6 +3700,7 @@ export function createTurretMuzzleFlashScratch(): TurretMuzzleFlashOptions {
     scale: 1,
     delivery: 'rapid_stream',
     inRedline: false,
+    inDangerZone: false,
     flashVisible: false,
     flashIntensity: 0,
     bright: true,
@@ -4102,7 +4278,7 @@ function emitMuzzleFlashSilhouette(
   emitCore: boolean,
   coreAlpha: number,
   intensity: number,
-  inRedline: boolean,
+  coreColor: number,
   resolvedBackColor: number,
   resolvedBackAlpha: number,
   checkClipPerDisk: boolean,
@@ -4188,10 +4364,7 @@ function emitMuzzleFlashSilhouette(
       );
 
       if (emitCore && coreAlpha > 0) {
-        setPendingFillStyle(
-          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          coreAlpha,
-        );
+        setPendingFillStyle(coreColor, coreAlpha);
         emitMuzzleLocalQuad(
           fx,
           useFastTri,
@@ -4337,10 +4510,7 @@ function emitMuzzleFlashSilhouette(
         // [M5-13B] Anchor inner white/yellow breech core tighter to muzzle throat (0.44x center / 0.40x side)
         // so tick-0 scatter pellets emerge promptly into the warm amber outer petals while preserving >= 6 core tris
         // and 100% Pass-1 dark backing enclosure across all scales and Flash tiers.
-        setPendingFillStyle(
-          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          coreAlpha,
-        );
+        setPendingFillStyle(coreColor, coreAlpha);
         emitMuzzleLocalQuad(
           fx,
           useFastTri,
@@ -4467,10 +4637,7 @@ function emitMuzzleFlashSilhouette(
       );
 
       if (emitCore && coreAlpha > 0) {
-        setPendingFillStyle(
-          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          coreAlpha,
-        );
+        setPendingFillStyle(coreColor, coreAlpha);
         emitMuzzleLocalQuad(
           fx,
           useFastTri,
@@ -4554,10 +4721,7 @@ function emitMuzzleFlashSilhouette(
       }
 
       if (emitCore && coreAlpha > 0) {
-        setPendingFillStyle(
-          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          coreAlpha,
-        );
+        setPendingFillStyle(coreColor, coreAlpha);
         emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_CRESCENT_CORE_LUT);
         emitMuzzleDisk(fx, useFastTri, mx + cos * 3.2 * sm, my + sin * 3.2 * sm, 3.8 * sm, UNIT_CIRCLE_10);
       }
@@ -4575,10 +4739,7 @@ function emitMuzzleFlashSilhouette(
       emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, bPerpX, bPerpY, sm, BLADE_SECONDARY_OUTER_LUT, pad);
 
       if (emitCore && coreAlpha > 0) {
-        setPendingFillStyle(
-          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          coreAlpha,
-        );
+        setPendingFillStyle(coreColor, coreAlpha);
         emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, bPerpX, bPerpY, sm, BLADE_PRIMARY_CORE_LUT);
         emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, bPerpX, bPerpY, sm, BLADE_SECONDARY_CORE_LUT);
       }
@@ -4627,10 +4788,7 @@ function emitMuzzleFlashSilhouette(
       );
 
       if (emitCore && coreAlpha > 0) {
-        setPendingFillStyle(
-          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          coreAlpha,
-        );
+        setPendingFillStyle(coreColor, coreAlpha);
         emitMuzzleDisk(
           fx,
           useFastTri,
@@ -4707,6 +4865,12 @@ export function drawTurretMuzzleFlash(
   const t = rawProgress > 1 ? 1 : rawProgress;
   const intensity = bright ? effectiveFlash(flashVisible, rawIntensity) : 0;
   const inRedline = options.inRedline === true;
+  const inDangerZone = options.inDangerZone === true;
+  const coreColor = inDangerZone
+    ? MUZZLE_CORE_DANGER_HEX
+    : inRedline
+      ? MUZZLE_CORE_REDLINE_HEX
+      : MUZZLE_CORE_NORMAL_HEX;
   const isBrightFlash = flashVisible && intensity > 0 && bright;
   const rawShotSeq = options.shotSeq;
   const shotParity =
@@ -4748,7 +4912,7 @@ export function drawTurretMuzzleFlash(
           ? clamp01(options.coreAlphaOverride)
           : 0;
     } else {
-      coreAlpha = (0.52 + 0.44 * intensity) * t;
+      coreAlpha = (inDangerZone ? 0.96 * intensity : 0.52 + 0.44 * intensity) * t;
     }
   }
 
@@ -4845,6 +5009,10 @@ export function drawTurretMuzzleFlash(
         return;
       }
       outerColor = options.outerColorOverride;
+    } else if (inDangerZone) {
+      outerColor = isBrightFlash
+        ? resolveMuzzleFlashDangerOuterHex(intensity)
+        : MUZZLE_EMBER_DANGER_HEX;
     } else if (isBrightFlash) {
       outerColor = inRedline ? MUZZLE_OUTER_REDLINE_HEX : MUZZLE_OUTER_NORMAL_HEX;
     } else {
@@ -4855,6 +5023,8 @@ export function drawTurretMuzzleFlash(
         return;
       }
       outerAlpha = clamp01(options.outerAlphaOverride);
+    } else if (inDangerZone) {
+      outerAlpha = (isBrightFlash ? 0.9 + 0.06 * intensity : bright ? 0.9 : 0.24) * t;
     } else if (isBrightFlash) {
       outerAlpha = (inRedline ? 0.88 + 0.08 * intensity : 0.72 + 0.24 * intensity) * t;
     } else {
@@ -4902,7 +5072,7 @@ export function drawTurretMuzzleFlash(
       backingCoreEnabled,
       backingCoreEnabled ? 1 : 0,
       intensity,
-      inRedline,
+      coreColor,
       resolvedBackColor,
       resolvedBackAlpha,
       false,
@@ -4945,7 +5115,7 @@ export function drawTurretMuzzleFlash(
     emitCore,
     coreAlpha,
     intensity,
-    inRedline,
+    coreColor,
     resolvedBackColor,
     resolvedBackAlpha,
     isBackingPass && useClip && !fullyInsideClip,
