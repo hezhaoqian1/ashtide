@@ -5,24 +5,32 @@
  * TextureManager.createCanvas, and Phaser's internal base64 Image bootstrap (__DEFAULT /
  * __MISSING / __WHITE). Stock `textures/parsers/index.js` statically requires 8 external
  * atlas/GPU texture parsers (AtlasXML, JSONArray, JSONHash, KTXParser, PVRParser,
- * SpriteSheet, SpriteSheetFromAtlas, UnityYAML) that are never invoked.
+ * SpriteSheet, SpriteSheetFromAtlas, UnityYAML) that are never invoked, plus two
+ * identical single-frame base parsers (`Canvas.js` and `Image.js`).
  *
- * This module retains stock `Image` and `Canvas` parsers while failing loudly if any
- * pruned parser is ever called in slim mode.
+ * This module consolidates `Canvas` and `Image` onto a shared `addBaseFrame` helper with
+ * exact stock parity while failing loudly if any pruned parser is ever called in slim mode.
  *
  * Escape hatch: build with ASHTIDE_PHASER_MODE=full to bundle stock Phaser 3.90 untouched.
  */
 
 'use strict';
 
-var CanvasParser = require('phaser/src/textures/parsers/Canvas.js');
-var ImageParser = require('phaser/src/textures/parsers/Image.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
+
+function addBaseFrame (texture, sourceIndex)
+{
+    var source = texture.source[sourceIndex];
+
+    texture.add('__BASE', sourceIndex, 0, 0, source.width, source.height);
+
+    return texture;
+}
 
 module.exports = slimUnsupported.attachPruned(
     {
-        Canvas: CanvasParser,
-        Image: ImageParser
+        Canvas: addBaseFrame,
+        Image: addBaseFrame
     },
     'Textures.Parsers',
     'AtlasXML JSONArray JSONHash KTXParser PVRParser SpriteSheet SpriteSheetFromAtlas UnityYAML'
