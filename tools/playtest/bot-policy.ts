@@ -168,6 +168,7 @@ export interface BotCardConstants {
   readonly gravityTetherSlowMult?: number;
   readonly armorSalvageMaxHealPerTide?: number;
   readonly kilnDraftForcedHeatPerSec?: number;
+  readonly kilnDraftEnemySpeedMult?: number;
   readonly thermalShieldPassiveCoolMult?: number;
   readonly slagPlateShieldedCoolMult?: number;
   readonly thermalSinkDeployThresholdRatio?: number;
@@ -607,8 +608,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       : 0.992;
   const KILL_VENT_COOL_MULT =
     typeof cardConstants?.killVentPassiveCoolMult === 'number' &&
-    Number.isFinite(cardConstants.killVentPassiveCoolMult)
-      ? cardConstants.killVentPassiveCoolMult
+    Number.isFinite(cardConstants.killVentPassiveCoolMult) &&
+    cardConstants.killVentPassiveCoolMult > 0
+      ? Math.min(2, Math.max(0.05, cardConstants.killVentPassiveCoolMult))
       : 0.71;
   const COOLING_FINS_COOL_BONUS =
     typeof cardConstants?.coolingFinsCoolRateBonus === 'number' &&
@@ -898,6 +900,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     cardConstants.kilnDraftForcedHeatPerSec >= 0
       ? Math.min(100, cardConstants.kilnDraftForcedHeatPerSec)
       : 3.5;
+  const KILN_DRAFT_ENEMY_SPEED_MULT =
+    typeof cardConstants?.kilnDraftEnemySpeedMult === 'number' &&
+    Number.isFinite(cardConstants.kilnDraftEnemySpeedMult) &&
+    cardConstants.kilnDraftEnemySpeedMult > 0
+      ? Math.min(3, Math.max(0.5, cardConstants.kilnDraftEnemySpeedMult))
+      : 1.05;
   const THERMAL_SHIELD_PASSIVE_COOL_MULT =
     typeof cardConstants?.thermalShieldPassiveCoolMult === 'number' &&
     Number.isFinite(cardConstants.thermalShieldPassiveCoolMult) &&
@@ -2048,6 +2056,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         if (hasCard(appliedCardIds, 'tide-glass-bounty')) {
           speed *= GLASS_BOUNTY_SPEED_MULT;
+        }
+        if (hasCard(appliedCardIds, 'tide-kiln-draft-bellows')) {
+          speed *= KILN_DRAFT_ENEMY_SPEED_MULT;
         }
       }
       if (ashencrownForm === 2) {
@@ -6581,17 +6592,23 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.bulwarkCeaseFireTicks > 0
         ? controller.bulwarkCeaseFireTicks
         : 0;
-    // [R96-1 R2] Mirror src/sim/cardsExpansion.ts:4399-4404 em.emberHoldFireTicks pre-reload accumulation
-    // (increments on holdFire && !firedThisTick && !overheated regardless of fireCooldown).
+    // [R96-1 R2 / #80 P2] Mirror src/sim/cardsExpansion.ts:4399-4404 em.emberHoldFireTicks pre-reload accumulation
+    // (increments on holdFire && !firedThisTick && !overheated regardless of fireCooldown), skipping the
+    // 1-frame rising-hold lag frame (holdFireStartTick === prevSeenTick while prevEmberHoldFireTicks === 0)
+    // so tpf=1,2,3 1-frame input lag never inflates preReloadEmberTicks by +tpf.
     const prevEmberHoldFireTicks =
       typeof controller.emberHoldFireTicks === 'number' &&
       Number.isFinite(controller.emberHoldFireTicks) &&
       controller.emberHoldFireTicks > 0
         ? controller.emberHoldFireTicks
         : 0;
+    const isRisingHoldLagFrame =
+      prevEmberHoldFireTicks === 0 &&
+      prevSeenTick >= 0 &&
+      controller.holdFireStartTick === prevSeenTick;
     if (hasEmberDetonator && !turret.overheated && prevHoldFire && !detectedBarrelShot) {
       controller.emberHoldFireTicks =
-        tickDelta > 0
+        tickDelta > 0 && !isRisingHoldLagFrame
           ? Math.min(1_000_000, prevEmberHoldFireTicks + tickDelta)
           : prevEmberHoldFireTicks;
     } else {
@@ -8374,17 +8391,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       : baseClimbThreshold;
     if (heatRatio < climbThreshold && snapshot.hasEngageable) {
       const heavyCannon = nextShot1 >= 0.08;
-      // [R52-1 / Commit 5L] With buffed #02 chassis-kill-vent (5.8 heat/kill, 10.5/s cap), heavy cannons
-      // running #22 redline-governor can stall below 67% in Tier 1 while slaying fodder; allow a safe
+      // [R52-1 / Commit 5L / R98-1] With buffed #02 chassis-kill-vent (0.71x passive cool, 5.8 heat/kill, 10.5/s cap),
+      // heavy cannons running #22 redline-governor can stall below 67% in Tier 1 while slaying fodder, and light
+      // rapid-fire cannons (ashrain) can stall in [65%, 70%) under parked hexer/flare margin; allow a safe
       // Tier-2 climb pulse (only once already firing in Tier 1 so T0->T1->T2 never chains on reload dips)
       // to jump cleanly back inside [70%, 90%] Redline without risking overheat.
       const killVentRedlineClimb =
         hasRedlineGov &&
         hasCard(appliedCardIds, 'chassis-kill-vent') &&
-        heavyCannon &&
         currentTier === 1 &&
         controller.lastShotTier === 1 &&
-        heatRatio < 0.67;
+        heatRatio < (heavyCannon ? 0.67 : 0.695);
       let desiredTier = 1;
       if (
         heatRatio < 0.52 &&
@@ -9583,6 +9600,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       gravityTetherSlowMult: GRAVITY_TETHER_SLOW_MULT,
       armorSalvageMaxHealPerTide: ARMOR_SALVAGE_MAX_HEAL_PER_TIDE,
       kilnDraftForcedHeatPerSec: KILN_DRAFT_FORCED_HEAT_PER_SEC,
+      kilnDraftEnemySpeedMult: KILN_DRAFT_ENEMY_SPEED_MULT,
       thermalShieldPassiveCoolMult: THERMAL_SHIELD_PASSIVE_COOL_MULT,
       slagPlateShieldedCoolMult: SLAG_PLATE_SHIELDED_COOL_MULT,
       thermalSinkDeployThresholdRatio: THERMAL_SINK_DEPLOY_THRESHOLD_RATIO,
