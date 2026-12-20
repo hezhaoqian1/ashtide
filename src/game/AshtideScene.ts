@@ -603,6 +603,8 @@ import {
   HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS,
   IMPLEMENTED_UPGRADE_CARDS,
   IRONSPINE_P1_SHIELD_SHATTER_STAGGER_TICKS,
+  MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+  MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX,
   REDLINE_MAX_RATIO,
   ROAD_LEFT,
   ROAD_RIGHT,
@@ -12917,8 +12919,8 @@ export class AshtideScene extends Phaser.Scene {
             mBeforeRaw === undefined
               ? 0
               : Number.isFinite(mBeforeRaw)
-                ? clamp(mBeforeRaw, 0, 1)
-                : 2;
+                ? clamp(mBeforeRaw, 0, MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC)
+                : MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC + 1;
           const hadPreStepBurnOrScorch =
             this.sim.burnZones.length > 0 ||
             this.sim.expansionMods?.hasSlagContagion === true ||
@@ -13125,7 +13127,12 @@ export class AshtideScene extends Phaser.Scene {
             mRefund > 0 &&
             Number.isFinite(mRefund) &&
             Number.isFinite(mAfter) &&
-            clamp(mAfter, 0, 1) > Math.max(0, mutualUsedBefore - 1 / TICK_RATE) + 1e-6;
+            clamp(mAfter, 0, MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC) >
+              Math.max(
+                0,
+                mutualUsedBefore - MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC / TICK_RATE,
+              ) +
+                1e-6;
           const mutualRefundedClearedOrPreDecay =
             !mutualBudgetGrew &&
             hadKillEvent &&
@@ -57208,7 +57215,7 @@ export class AshtideScene extends Phaser.Scene {
       this.sim.turret.overheated ||
       !Number.isFinite(heatBefore) ||
       heatBefore <= 0 ||
-      mutualUsedBefore >= 1 - 1e-6
+      mutualUsedBefore >= MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC - 1e-6
     ) {
       return false;
     }
@@ -57223,7 +57230,11 @@ export class AshtideScene extends Phaser.Scene {
         return false;
       }
     }
-    const plannedRefund = Math.min(heatBefore, Math.min(1, rawRefund), Math.max(0, 1 - mutualUsedBefore));
+    const plannedRefund = Math.min(
+      heatBefore,
+      Math.min(MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX, rawRefund),
+      Math.max(0, MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC - mutualUsedBefore),
+    );
     if (!(plannedRefund > 0)) {
       return false;
     }
@@ -57239,7 +57250,10 @@ export class AshtideScene extends Phaser.Scene {
     if (leftCombatOrTide) {
       return true;
     }
-    return hadPreStepBurnOrScorch && mutualUsedBefore + plannedRefund <= 1 / TICK_RATE + 1e-6;
+    return (
+      hadPreStepBurnOrScorch &&
+      mutualUsedBefore + plannedRefund <= MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC / TICK_RATE + 1e-6
+    );
   }
 
   private isLaw3RedlineBrinkmanshipHot(heatRatio: number, thresholdRatio: number): boolean {

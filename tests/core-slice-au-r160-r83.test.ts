@@ -13,6 +13,7 @@ import {
   ARMOR_MITIGATION_SCALE,
   DEFAULT_ASHER_SPEC,
   MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+  MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
   TURRET_X,
@@ -775,9 +776,11 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2/R85-4 [P1] #20 mutual_fragi
     const overCard = makeFragilityCard('au-frag-over', { killHeatRefund: 6 });
     const sOver = createArenaState(83201, 'tidereel', [overCard]);
     expect(applyUpgradeCard(sOver, overCard.id, [...FULL_POOL, overCard])).toBe(true);
-    expect(sOver.cardMods.mutualFragilityKillHeatRefund).toBe(1.0);
+    expect(sOver.cardMods.mutualFragilityKillHeatRefund).toBe(
+      MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+    );
 
-    // Commutative additive stacking clamped to 1.0
+    // Commutative additive stacking clamped to MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC
     const cA = makeFragilityCard('au-frag-a', { killHeatRefund: 0.6 });
     const cB = makeFragilityCard('au-frag-b', { killHeatRefund: 0.7 });
     const sAB = createArenaState(83202, 'ashrain', [cA, cB]);
@@ -786,10 +789,14 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2/R85-4 [P1] #20 mutual_fragi
     expect(applyUpgradeCard(sAB, cB.id, [...FULL_POOL, cA, cB])).toBe(true);
     expect(applyUpgradeCard(sBA, cB.id, [...FULL_POOL, cA, cB])).toBe(true);
     expect(applyUpgradeCard(sBA, cA.id, [...FULL_POOL, cA, cB])).toBe(true);
-    expect(sAB.cardMods.mutualFragilityKillHeatRefund).toBe(1.0);
-    expect(sBA.cardMods.mutualFragilityKillHeatRefund).toBe(1.0);
+    expect(sAB.cardMods.mutualFragilityKillHeatRefund).toBe(
+      MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+    );
+    expect(sBA.cardMods.mutualFragilityKillHeatRefund).toBe(
+      MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+    );
 
-    // Same-tick 5 kills at 80 heat -> capped strictly at 1.0 total refund (80 -> 79.0)!
+    // Same-tick 5 kills at 80 heat -> capped strictly at MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC!
     const capCard = makeFragilityCard('au-frag-cap', { killHeatRefund: 1.0 });
     const sCap = createArenaState(
       83203,
@@ -804,10 +811,13 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2/R85-4 [P1] #20 mutual_fragi
     }
     stepSim(sCap, { aimX: TURRET_X, aimY: 200, holdFire: true });
     expect(sCap.kills).toBe(5);
-    expect(sCap.turret.heat).toBeCloseTo(79.0, 4);
-    expect(sCap.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(1.0, 4);
+    expect(sCap.turret.heat).toBeCloseTo(80 - MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC, 4);
+    expect(sCap.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(
+      MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+      4,
+    );
 
-    // Sustained kills across 120 ticks (2.0s) after saturation -> strictly <= 2.0 (1.0/s)!
+    // Sustained kills across 120 ticks (2.0s) after saturation -> strictly <= 2 * cap!
     let totalAfterSat = 0;
     for (let t = 1; t <= 120; t += 1) {
       sCap.turret.heat = 80;
@@ -821,8 +831,10 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2/R85-4 [P1] #20 mutual_fragi
         stepSim(sCap, { aimX: TURRET_X, aimY: 200, holdFire: false });
       }
     }
-    expect(totalAfterSat).toBeGreaterThan(1.8);
-    expect(totalAfterSat).toBeLessThanOrEqual(2.0 + 1e-6);
+    expect(totalAfterSat).toBeGreaterThan(MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC * 1.8);
+    expect(totalAfterSat).toBeLessThanOrEqual(
+      MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC * 2 + 1e-6,
+    );
 
     // Coldest legal turret (tidereel) in Tier 1 with #20 (killHeatRefund=1.0) at 4 kills/sec MUST overheat <= 38s!
     const sReel = createArenaState(83204, 'tidereel', [capCard]);
@@ -931,7 +943,10 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2/R85-4 [P1] #20 mutual_fragi
     const tOut = injectAsher(s, { x: TURRET_X, y: 450, hp: 10, maxHp: 10 });
     stepSim(s, { aimX: TURRET_X, aimY: 450, holdFire: true });
     expect(tOut.hp).toBe(0);
-    expect(s.turret.heat, 'below Redline #20 killHeatRefund works normally').toBeCloseTo(49.0, 4);
+    expect(s.turret.heat, 'below Redline #20 killHeatRefund works normally').toBeCloseTo(
+      50 - MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+      4,
+    );
 
     // 3. Real tidereel + #22 + #20 starting inside Redline (heat=72) firing Tier-1 at 3 kills/sec MUST overheat at forcedOverheatRatio!
     const sGov = createArenaState(83207, 'tidereel', [fragCard]);

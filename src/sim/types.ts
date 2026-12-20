@@ -594,9 +594,9 @@ export interface CardModifiers {
   fieldRepairCurrentHoldRepairedHp?: number;
   enemyHpMultiplier: number;
   incomingDamageMultiplier: number;
-  /** Optional non-overheated turret heat refunded per kill for #20 mutual_fragility_pact (clamped to [0, 1.0], unset/<=0 means disabled; capped at <= 1.0 heat/sec, never unlocks overheat, skipped when #02 is active, blocked in #22/#26 Redline; conditionally hashed when > 0). */
+  /** Optional non-overheated turret heat refunded per kill for #20 mutual_fragility_pact (clamped to [0, 0.75], unset/<=0 means disabled; capped at <= 0.75 heat/sec, never unlocks overheat, skipped when #02 is active, blocked in #22/#26 Redline; conditionally hashed when > 0). */
   mutualFragilityKillHeatRefund?: number;
-  /** Sliding token-bucket heat refund used by #20 mutual_fragility_pact (decays by 1.0/60 per tick, cleared to undefined when <= 0 or on tide/phase reset; conditionally hashed when > 0). */
+  /** Sliding token-bucket heat refund used by #20 mutual_fragility_pact (decays by 0.75/60 per tick, cleared to undefined when <= 0 or on tide/phase reset; conditionally hashed when > 0). */
   mutualFragilityHeatRefundBudgetUsed?: number;
   hasAlternatingPolarity: boolean;
   oddDamageMult: number;
