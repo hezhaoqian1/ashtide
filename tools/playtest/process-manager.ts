@@ -41,6 +41,13 @@ export interface HeadlessChromeHandle {
 
 const STDIO_DRAIN_BOUND_MS = 250;
 
+type StreamDataListener = (chunk: string | Uint8Array) => void;
+
+interface StreamDataLifecycleLike {
+  off?(event: 'data', listener: StreamDataListener): unknown;
+  removeListener?(event: 'data', listener: StreamDataListener): unknown;
+}
+
 interface StreamLifecycleLike {
   readonly readableEnded?: boolean;
   readonly destroyed?: boolean;
@@ -53,6 +60,23 @@ interface ChildCloseLifecycleLike {
   once?(event: 'close', listener: () => void): unknown;
   off?(event: 'close', listener: () => void): unknown;
   removeListener?(event: 'close', listener: () => void): unknown;
+}
+
+interface StreamDrainHandle {
+  readonly promise: Promise<void>;
+  dispose(): void;
+}
+
+function detachStreamDataListener(rawStream: unknown, listener: StreamDataListener): void {
+  if (rawStream === null || typeof rawStream !== 'object') {
+    return;
+  }
+  const stream = rawStream as StreamDataLifecycleLike;
+  if (typeof stream.off === 'function') {
+    stream.off('data', listener);
+  } else if (typeof stream.removeListener === 'function') {
+    stream.removeListener('data', listener);
+  }
 }
 
 function detachStreamLifecycleListener(
@@ -79,46 +103,95 @@ function createStreamDrainPromise(
   rawStream: unknown,
   rawChild: unknown,
   onSettled?: () => void,
-): Promise<void> {
+): StreamDrainHandle {
   const stream =
     rawStream !== null && typeof rawStream === 'object'
       ? (rawStream as StreamLifecycleLike)
       : null;
   if (stream === null || stream.readableEnded === true || stream.destroyed === true) {
     onSettled?.();
-    return Promise.resolve();
+    return {
+      promise: Promise.resolve(),
+      dispose: () => {
+        // Already settled without attaching lifecycle listeners
+      },
+    };
   }
   const child =
     rawChild !== null && typeof rawChild === 'object'
       ? (rawChild as ChildCloseLifecycleLike)
       : null;
   if (typeof stream.once !== 'function' && typeof child?.once !== 'function') {
-    onSettled?.();
-    return Promise.resolve();
+    return {
+      promise: Promise.resolve(),
+      dispose: () => {
+        // No lifecycle listeners attached
+      },
+    };
   }
-  return new Promise<void>((resolveDrain) => {
-    let settled = false;
+  let settled = false;
+  let detachListeners: (() => void) | null = null;
+  let resolvePromise: (() => void) | null = null;
+
+  const promise = new Promise<void>((resolveDrain) => {
+    resolvePromise = resolveDrain;
+    let attachedStreamEnd = false;
+    let attachedStreamClose = false;
+    let attachedChildClose = false;
+    let detached = false;
+
     const finish = (): void => {
       if (settled) {
         return;
       }
       settled = true;
-      detachStreamLifecycleListener(stream, 'end', finish);
-      detachStreamLifecycleListener(stream, 'close', finish);
-      if (child !== null) {
-        detachChildCloseListener(child, finish);
-      }
+      detachListeners?.();
       onSettled?.();
       resolveDrain();
     };
+
+    detachListeners = (): void => {
+      if (detached) {
+        return;
+      }
+      detached = true;
+      if (attachedStreamEnd) {
+        detachStreamLifecycleListener(stream, 'end', finish);
+      }
+      if (attachedStreamClose) {
+        detachStreamLifecycleListener(stream, 'close', finish);
+      }
+      if (attachedChildClose && child !== null) {
+        detachChildCloseListener(child, finish);
+      }
+    };
+
     if (typeof stream.once === 'function') {
+      attachedStreamEnd = true;
       stream.once('end', finish);
-      stream.once('close', finish);
+      if (!settled) {
+        attachedStreamClose = true;
+        stream.once('close', finish);
+      }
     }
-    if (typeof child?.once === 'function') {
+    if (!settled && child !== null && typeof child.once === 'function') {
+      attachedChildClose = true;
       child.once('close', finish);
     }
   });
+
+  // [R107-5] Idempotent post-cap / abort cleanup so stuck pipes never retain stream 'end'/'close'
+  // or child 'close' listeners after awaitBoundedDrain returns or the caller aborts/fails.
+  const dispose = (): void => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    detachListeners?.();
+    resolvePromise?.();
+  };
+
+  return { promise, dispose };
 }
 
 async function awaitBoundedDrain(
@@ -816,19 +889,55 @@ export async function ensureViteServer(
   };
   const stdoutHandler = createStreamLogHandler();
   const stderrHandler = createStreamLogHandler();
+  let stdoutDataDetached = false;
+  let stderrDataDetached = false;
+  const detachStdoutData = (): void => {
+    if (stdoutDataDetached) {
+      return;
+    }
+    stdoutDataDetached = true;
+    detachStreamDataListener(child.stdout, stdoutHandler.onData);
+  };
+  const detachStderrData = (): void => {
+    if (stderrDataDetached) {
+      return;
+    }
+    stderrDataDetached = true;
+    detachStreamDataListener(child.stderr, stderrHandler.onData);
+  };
   child.stdout?.on('data', stdoutHandler.onData);
   child.stderr?.on('data', stderrHandler.onData);
-  // [R102-4] Track stdout/stderr stream drain independently from child 'exit' so fast-exiting
-  // children never truncate unread pipe bytes or drop streaming TextDecoder trailing bytes.
-  const stdoutDrained = createStreamDrainPromise(child.stdout, child, stdoutHandler.flush);
-  const stderrDrained = createStreamDrainPromise(child.stderr, child, stderrHandler.flush);
-  const stdioDrained = Promise.all([stdoutDrained, stderrDrained]).then(() => undefined);
+  // [R102-4][R107-5] Track stdout/stderr stream drain independently from child 'exit' so
+  // fast-exiting children never truncate unread pipe bytes or drop streaming TextDecoder trailing
+  // bytes, while detaching stream 'data'/'end'/'close' and child 'close' listeners cleanly on
+  // normal drain, bounded drain-cap timeout, abort, error, or stop().
+  const stdoutDrained = createStreamDrainPromise(child.stdout, child, () => {
+    detachStdoutData();
+    stdoutHandler.flush();
+  });
+  const stderrDrained = createStreamDrainPromise(child.stderr, child, () => {
+    detachStderrData();
+    stderrHandler.flush();
+  });
+  const stdioDrained = Promise.all([stdoutDrained.promise, stderrDrained.promise]).then(
+    () => undefined,
+  );
+  const cleanupStdioListeners = (): void => {
+    stdoutDrained.dispose();
+    stderrDrained.dispose();
+    detachStdoutData();
+    detachStderrData();
+  };
   const flushAllLogs = (): void => {
     stdoutHandler.flush();
     stderrHandler.flush();
   };
   const drainAndFlushLogs = async (): Promise<void> => {
-    await awaitBoundedDrain(stdioDrained, STDIO_DRAIN_BOUND_MS, signal);
+    try {
+      await awaitBoundedDrain(stdioDrained, STDIO_DRAIN_BOUND_MS, signal);
+    } finally {
+      cleanupStdioListeners();
+    }
     flushAllLogs();
   };
 
@@ -852,24 +961,28 @@ export async function ensureViteServer(
       return stopPromise;
     }
     stopPromise = (async (): Promise<void> => {
-      // [R84-D2] If aborted/failed after our child bound resolvedPort but before the readiness poll
-      // confirmed ownership, run a quick probe before killing pid so waitForPortClosed runs only
-      // when our own instance owns the port (preserving zero 5s stall on sibling/foreign servers).
-      if (!boundByUs && !siblingConfirmed && resolvedPort > 0 && pid !== null && !exited) {
-        const ownershipProbe = await probeAshtideHttp(
-          `http://127.0.0.1:${resolvedPort}`,
-          1_000,
-          normalizedProjectRoot,
-        );
-        if (ownershipProbe.instanceId === instanceId) {
-          boundByUs = true;
+      try {
+        // [R84-D2] If aborted/failed after our child bound resolvedPort but before the readiness poll
+        // confirmed ownership, run a quick probe before killing pid so waitForPortClosed runs only
+        // when our own instance owns the port (preserving zero 5s stall on sibling/foreign servers).
+        if (!boundByUs && !siblingConfirmed && resolvedPort > 0 && pid !== null && !exited) {
+          const ownershipProbe = await probeAshtideHttp(
+            `http://127.0.0.1:${resolvedPort}`,
+            1_000,
+            normalizedProjectRoot,
+          );
+          if (ownershipProbe.instanceId === instanceId) {
+            boundByUs = true;
+          }
         }
-      }
-      if (pid !== null && !exited) {
-        killProcessTree(pid);
-      }
-      if (boundByUs && resolvedPort > 0) {
-        await waitForPortClosed(resolvedPort, 5_000);
+        if (pid !== null && !exited) {
+          killProcessTree(pid);
+        }
+        if (boundByUs && resolvedPort > 0) {
+          await waitForPortClosed(resolvedPort, 5_000);
+        }
+      } finally {
+        cleanupStdioListeners();
       }
     })();
     return stopPromise;
@@ -977,6 +1090,8 @@ export async function ensureViteServer(
         if (isMatchingQaServerProbe(probe, undefined, expectedSlimHash)) {
           if (probe.instanceId === instanceId) {
             boundByUs = true;
+            stdoutDrained.dispose();
+            stderrDrained.dispose();
             return {
               port: resolvedPort,
               baseUrl: candidateBaseUrl,
@@ -1029,11 +1144,13 @@ export async function ensureViteServer(
       }
       await sleep(150, signal);
     }
+    cleanupStdioListeners();
     flushAllLogs();
     throw new Error(
       `Timed out waiting for Vite on 127.0.0.1:${resolvedPort || port}.\n${logs.join('')}`,
     );
   } catch (err) {
+    cleanupStdioListeners();
     await stop();
     throw err;
   }
@@ -1102,6 +1219,7 @@ export async function launchHeadlessChrome(
   ];
 
   let child: ChildProcess | null = null;
+  let cleanupStdioListeners: (() => void) | null = null;
 
   try {
     const spawnProcess = options.spawnProcess ?? spawn;
@@ -1111,9 +1229,10 @@ export async function launchHeadlessChrome(
     });
 
     const stderrLines: string[] = [];
-    // [R100-2][R102-4] Reuse a single streaming UTF-8 decoder so multi-byte characters split across
-    // stderr data chunks reassemble intact, and wait for bounded stderr pipe drain after child
-    // 'exit' before performing a single idempotent final flush.
+    // [R100-2][R102-4][R107-5] Reuse a single streaming UTF-8 decoder so multi-byte characters
+    // split across stderr data chunks reassemble intact, wait for bounded stderr pipe drain after
+    // child 'exit' before performing a single idempotent final flush, and detach stderr/child
+    // listeners cleanly on normal drain, drain-cap timeout, abort, error, or stop().
     const stderrDecoder = new TextDecoder('utf-8');
     let stderrFlushed = false;
     let resolvedDebugPort: number | null = requestedDebugPort > 0 ? requestedDebugPort : null;
@@ -1142,12 +1261,28 @@ export async function launchHeadlessChrome(
       appendStderrText(stderrDecoder.decode());
     };
 
-    child.stderr?.on('data', (chunk) => {
+    const onStderrData: StreamDataListener = (chunk): void => {
       const text =
         typeof chunk === 'string' ? chunk : stderrDecoder.decode(chunk, { stream: true });
       appendStderrText(text);
+    };
+    let stderrDataDetached = false;
+    const detachStderrData = (): void => {
+      if (stderrDataDetached) {
+        return;
+      }
+      stderrDataDetached = true;
+      detachStreamDataListener(child?.stderr, onStderrData);
+    };
+    child.stderr?.on('data', onStderrData);
+    const stderrDrained = createStreamDrainPromise(child.stderr, child, () => {
+      detachStderrData();
+      flushStderrDecoder();
     });
-    const stderrDrained = createStreamDrainPromise(child.stderr, child, flushStderrDecoder);
+    cleanupStdioListeners = (): void => {
+      stderrDrained.dispose();
+      detachStderrData();
+    };
 
     let spawnError: Error | null = null;
     let exited = false;
@@ -1181,7 +1316,11 @@ export async function launchHeadlessChrome(
         throw spawnError;
       }
       if (exited || (child.pid === undefined && Date.now() >= minWaitUntil)) {
-        await awaitBoundedDrain(stderrDrained, STDIO_DRAIN_BOUND_MS, options.signal);
+        try {
+          await awaitBoundedDrain(stderrDrained.promise, STDIO_DRAIN_BOUND_MS, options.signal);
+        } finally {
+          cleanupStdioListeners();
+        }
         flushStderrDecoder();
         throw new Error(
           `Headless Chrome exited immediately on startup (code=${String(exitCode)}, signal=${String(exitSignal)}).\n${stderrLines.join('')}`,
@@ -1191,6 +1330,7 @@ export async function launchHeadlessChrome(
         break;
       }
       if (Date.now() >= startupDeadline) {
+        cleanupStdioListeners();
         flushStderrDecoder();
         throw new Error(
           `Timed out waiting for Headless Chrome DevTools port on stderr.\n${stderrLines.join('')}`,
@@ -1199,6 +1339,7 @@ export async function launchHeadlessChrome(
       await sleep(25, options.signal);
     }
 
+    stderrDrained.dispose();
     const pid = child.pid;
     const debugPort = resolvedDebugPort;
     let stopped = false;
@@ -1227,14 +1368,18 @@ export async function launchHeadlessChrome(
       }
       stopped = true;
       stopPromise = (async (): Promise<void> => {
-        exitListeners.clear();
-        killProcessTree(pid);
-        await waitForPortClosed(debugPort, 3_000);
-        await sleep(200);
         try {
-          rmSync(profileDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
-        } catch {
-          // Best-effort cleanup; Chrome profile locks on Windows can lag briefly
+          exitListeners.clear();
+          killProcessTree(pid);
+          await waitForPortClosed(debugPort, 3_000);
+          await sleep(200);
+          try {
+            rmSync(profileDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
+          } catch {
+            // Best-effort cleanup; Chrome profile locks on Windows can lag briefly
+          }
+        } finally {
+          cleanupStdioListeners?.();
         }
       })();
       return stopPromise;
@@ -1250,6 +1395,7 @@ export async function launchHeadlessChrome(
       stop,
     };
   } catch (startupErr) {
+    cleanupStdioListeners?.();
     try {
       killProcessTree(child?.pid);
     } catch {

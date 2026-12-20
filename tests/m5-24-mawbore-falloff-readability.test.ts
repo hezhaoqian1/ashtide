@@ -1738,6 +1738,81 @@ describe('[M5-24] Mawbore (breach_scatter) Live Distance-Falloff Thermal Taper R
       }
       expect(prevFanRear).toBeGreaterThan(0);
     }
+
+    // 6H. [Audit R48-3 P2] Multi-pellet breach_scatter (15 pellets: 5 birth-clamped + 10 clear near/far, splitScatterForeground)
+    // MUST resolve getProjectilePos & fillDeliveryProjScratch ONCE per pellet per frame (15 calls, NOT 45 = 3x across
+    // backing/glow/core), with exact triangle-count & painter's-order parity vs uncached direct drawDeliveryProjectile!
+    {
+      const birthPellets: Projectile[] = [];
+      for (let i = 0; i < 15; i += 1) {
+        const ang = -Math.PI / 2 + (((i - 7) * 2.4) * Math.PI) / 180;
+        const fwd = i < 5 ? 36 + i * 2 : 160 + (i - 5) * 35;
+        const px = tx + Math.cos(ang) * fwd;
+        const py = ty + Math.sin(ang) * fwd;
+        birthPellets.push(
+          makeLivePellet({
+            id: 9500 + i,
+            x: px,
+            y: py,
+            prevX: tx + Math.cos(ang) * (fwd - 4),
+            prevY: ty + Math.sin(ang) * (fwd - 4),
+            vx: Math.cos(ang) * 980,
+            vy: Math.sin(ang) * 980,
+            traveledDist: i < 8 ? fwd : 760,
+            optimalRangeMax: 220,
+            maxRange: 760,
+            farRangeDamageMult: 0.36,
+            inRedline: (i & 1) === 1,
+          }),
+        );
+      }
+      scene.accessibility = {
+        flashEnabled: false,
+        flashIntensity: 0,
+        shakeEnabled: false,
+        shakeIntensity: 0,
+        reducedMotion: false,
+      };
+      sim.projectiles = birthPellets;
+      // Compute exact uncached reference triangle counts directly via fillDeliveryProjScratch + drawDeliveryProjectile
+      const refGfx = new StrictWebGLSpy();
+      for (const p of birthPellets) {
+        const snap = scene.fillDeliveryProjScratch(p, p.x, p.y, p.inRedline === true);
+        drawDeliveryProjectile(refGfx, snap, false, 0, 250, CLIP_BOUNDS, undefined, false, 'foreground', 'glow');
+      }
+      const refNearGlowCount = refGfx.triangles.filter((t) => t.color === SCATTER_GLOW_STEADY_HEX).length;
+      const refFarGlowCount = refGfx.triangles.filter((t) => t.color === SCATTER_GLOW_FAR_STEADY_HEX).length;
+      expect(refNearGlowCount, 'reference 8 near pellets emit >= 8 near glow tris (incl. birth-clamped)').toBeGreaterThanOrEqual(8);
+      expect(refFarGlowCount, 'reference 7 far pellets emit exact 21 far cooled glow tris').toBe(21);
+
+      scene.worldGfx = new StrictWebGLSpy();
+      scene.fxGfx = new StrictWebGLSpy();
+      const fillSpy = vi.spyOn(
+        scene as unknown as { fillDeliveryProjScratch: (...args: unknown[]) => unknown },
+        'fillDeliveryProjScratch',
+      );
+      const posSpy = vi.spyOn(
+        (scene as unknown as { renderInterp: { getProjectilePos: (...args: unknown[]) => unknown } }).renderInterp,
+        'getProjectilePos',
+      );
+      scene.renderWorld(1);
+      expect(fillSpy.mock.calls.length, '15 scatter pellets call fillDeliveryProjScratch once per pellet (not 45x)').toBe(15);
+      expect(posSpy.mock.calls.length, '15 scatter pellets call getProjectilePos once per pellet (not 45x)').toBe(15);
+      expect(scene.fxGfx.strokePathCalls).toBe(0);
+      // All 15 pellets match exact uncached near/far glow counts & emit 30 cyan diamond cores strictly after all glows
+      const cores = scene.fxGfx.triangles.filter((t) => t.color === SCATTER_CORE_STEADY_HEX);
+      const nearGlows = scene.fxGfx.triangles.filter((t) => t.color === SCATTER_GLOW_STEADY_HEX);
+      const farGlows = scene.fxGfx.triangles.filter((t) => t.color === SCATTER_GLOW_FAR_STEADY_HEX);
+      expect(cores.length, '15 scatter pellets emit 30 cyan diamond core tris').toBe(30);
+      expect(nearGlows.length, 'near glow tris match uncached reference exactly (incl. muzzleTailClampDist)').toBe(refNearGlowCount);
+      expect(farGlows.length, 'far glow tris match uncached reference exactly').toBe(refFarGlowCount);
+      expect(
+        Math.max(...nearGlows.map((t) => t.order), ...farGlows.map((t) => t.order)),
+        'all scatter glow tris paint strictly before all 30 cyan core tris',
+      ).toBeLessThan(Math.min(...cores.map((t) => t.order)));
+      fillSpy.mockRestore();
+      posSpy.mockRestore();
+    }
   });
 
   it('7. [Audit R44 M5-24-1 P2] real stepSim mawbore end-to-end (baseline optimalRangeMax=220 and #32 choke-bore-sabot optimalRangeMax=345) transitions smoothly from molten to cooled & tapered on fxGfx', () => {

@@ -81,6 +81,7 @@ import {
   triggerPostBurnZoneSlagContagionExpansion,
   stepVacuumSlipstreamPullExpansion,
   triggerTrenchBaffleSpikesExpansion,
+  canRefundTerminalPierceExpansion,
   tryRefundTerminalPierceExpansion,
   tryTriggerEmergencyBulkheadExpansion,
   updateSlagBleedCeaseStateExpansion,
@@ -9844,7 +9845,7 @@ function applyProjectileHitDamage(
 
 const LONG_RANGE_FAR_PIERCE_BONUS_MAX = 2;
 
-function canReturningBladeTriggerTerminal(proj: Projectile): boolean {
+function canProjectileTriggerTerminalExecution(proj: Projectile): boolean {
   const execsUsed = Math.max(
     0,
     Math.trunc(sanitizeFinite(proj.terminalExecutionsUsed ?? 0, 0, 0, 100)),
@@ -9856,7 +9857,7 @@ function canReturningBladeTriggerTerminal(proj: Projectile): boolean {
   return execsUsed < 1 + refundsUsed;
 }
 
-function recordReturningBladeTerminalExecution(proj: Projectile): void {
+function recordProjectileTerminalExecution(proj: Projectile): void {
   const execsUsed = Math.max(
     0,
     Math.trunc(sanitizeFinite(proj.terminalExecutionsUsed ?? 0, 0, 0, 100)),
@@ -11225,9 +11226,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 state.expansionMods?.hasTerminalExecution === true &&
                 !isBladeRicochet &&
                 proj.pierceLeft === 0 &&
-                canReturningBladeTriggerTerminal(proj);
+                canProjectileTriggerTerminalExecution(proj);
               if (isBladeOutTerminal) {
-                recordReturningBladeTerminalExecution(proj);
+                recordProjectileTerminalExecution(proj);
               }
               resolveProjectileImpact(
                 state,
@@ -11248,6 +11249,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.critMultApplied,
               );
               const shieldBeforeHit = asher.shield;
+              const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
               const preHitX = asher.x;
               const preHitY = asher.y;
               applyProjectileHitDamage(
@@ -11268,6 +11270,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.coldBoreShieldDamageMult,
                 proj.oddShieldDamageMult,
               );
+              const canRefundBladeOutKillPierce =
+                !shieldBlockedPierce &&
+                isBladeOutTerminal &&
+                canRefundTerminalPierceExpansion(state, proj);
               onMainHitAsherExpansion(
                 state,
                 asher,
@@ -11287,6 +11293,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 preHitY,
                 projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
                 projHitAppliedScratch,
+                false,
+                false,
+                canRefundBladeOutKillPierce,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -11306,7 +11315,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
               }
 
-              const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
               if (shieldBlockedPierce) {
                 proj.pierceLeft = 0;
               }
@@ -11638,9 +11646,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               state.expansionMods?.hasTerminalExecution === true &&
               !isHoverRicochet &&
               proj.pierceLeft === 0 &&
-              canReturningBladeTriggerTerminal(proj);
+              canProjectileTriggerTerminalExecution(proj);
             if (isHoverTerminal) {
-              recordReturningBladeTerminalExecution(proj);
+              recordProjectileTerminalExecution(proj);
             }
             resolveProjectileImpact(
               state,
@@ -11662,6 +11670,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             );
             const sliceAngle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
             const shieldBeforeHit = asher.shield;
+            const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
             const preHitX = asher.x;
             const preHitY = asher.y;
             applyProjectileHitDamage(
@@ -11682,6 +11691,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               proj.coldBoreShieldDamageMult,
               proj.oddShieldDamageMult,
             );
+            const canRefundHoverKillPierce =
+              !shieldBlockedPierce &&
+              isHoverTerminal &&
+              canRefundTerminalPierceExpansion(state, proj);
             onMainHitAsherExpansion(
               state,
               asher,
@@ -11701,6 +11714,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               preHitY,
               projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
               projHitAppliedScratch,
+              false,
+              false,
+              canRefundHoverKillPierce,
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
@@ -11722,7 +11738,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               hoverSortOriginY = proj.y;
               insertionSortHoverTargetsByDistSq(m + 1);
             }
-            const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
             if (shieldBlockedPierce) {
               proj.pierceLeft = 0;
             }
@@ -11860,9 +11875,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 state.expansionMods?.hasTerminalExecution === true &&
                 !isBladeRicochet &&
                 proj.pierceLeft === 0 &&
-                canReturningBladeTriggerTerminal(proj);
+                canProjectileTriggerTerminalExecution(proj);
               if (isBladeRetTerminal) {
-                recordReturningBladeTerminalExecution(proj);
+                recordProjectileTerminalExecution(proj);
               }
               resolveProjectileImpact(
                 state,
@@ -11903,6 +11918,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.coldBoreShieldDamageMult,
                 proj.oddShieldDamageMult,
               );
+              // Preserve canonical tidereel behind-shield return-leg flanking pierce (do NOT zero proj.pierceLeft),
+              // blocking #33+#31 extra pierce refund ONLY when the tower shield remains unbroken (asher.shield > 0).
+              const unbrokenTowerShield =
+                shouldShieldBlockPierce(asher, shieldBeforeHit) && asher.shield > 0;
+              const canRefundBladeRetKillPierce =
+                !unbrokenTowerShield &&
+                isBladeRetTerminal &&
+                canRefundTerminalPierceExpansion(state, proj);
               onMainHitAsherExpansion(
                 state,
                 asher,
@@ -11922,6 +11945,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 preHitY,
                 projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
                 projHitAppliedScratch,
+                false,
+                false,
+                canRefundBladeRetKillPierce,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -11940,10 +11966,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               if (displaced) {
                 candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
               }
-              // Preserve canonical tidereel behind-shield return-leg flanking pierce (do NOT zero proj.pierceLeft),
-              // blocking #33+#31 extra pierce refund ONLY when the tower shield remains unbroken (asher.shield > 0).
-              const unbrokenTowerShield =
-                shouldShieldBlockPierce(asher, shieldBeforeHit) && asher.shield > 0;
               if (!unbrokenTowerShield && isBladeRetTerminal && asher.hp <= 0) {
                 tryRefundTerminalPierceExpansion(state, proj);
               }
@@ -12196,7 +12218,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           hasTerminalExec &&
           !isDeployableShot &&
           !isLinearRicochet &&
-          proj.pierceLeft === 0;
+          proj.pierceLeft === 0 &&
+          canProjectileTriggerTerminalExecution(proj);
+        if (isLinearTerminal) {
+          recordProjectileTerminalExecution(proj);
+        }
         if (
           !hasTerminalExec &&
           !isDeployableShot &&
@@ -12294,6 +12320,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.farPierceGranted !== true &&
           Math.hypot(preHitX - state.turret.x, preHitY - state.turret.y) / ROAD_TO_WORLD_SCALE >
             projTickModsScratch.longRangeFarThreshold;
+        const canRefundTerminalKillPierce =
+          !shieldBlockedPierce &&
+          isLinearTerminal &&
+          canRefundTerminalPierceExpansion(state, proj);
         if (!isDeployableShot) {
           onMainHitAsherExpansion(
             state,
@@ -12316,6 +12346,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             projHitAppliedScratch,
             false,
             willGrantTerminalFarPierce,
+            canRefundTerminalKillPierce,
           );
         }
         if (asher.hp <= 0) {
@@ -22334,11 +22365,12 @@ function stepAshersAndBreaches(
               cardPoolOverride,
             );
             const attackBlockedByAegis = attackResult.blockedByAegis;
+            const attackBlockedByInvuln = attackResult.blockedByInvuln;
             const attackCountedBreach = attackResult.countedBreach;
             const attackEmittedHitEvent = attackResult.emittedHitEvent;
             const attackUnspentHeatRefund = attackResult.unspentHeatRefund;
             if (
-              !attackBlockedByAegis &&
+              !attackBlockedByInvuln &&
               !isBulkheadInvulnerableExpansion(state) &&
               scaledVolatileDmg > 0 &&
               state.hp > 0

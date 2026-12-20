@@ -3579,8 +3579,9 @@ export function resolveMuzzleFlashDangerOuterHex(flashIntensity: number): number
 }
 
 /**
- * Canonical danger-zone shot classifier shared with `throttleRedline.ts`:
- * returns true iff `!overheated`, `heatRatio` is finite, and `clamp01(heatRatio) >= max(clamp01(redlineMaxRatio), 0.90)`.
+ * Canonical danger-zone shot classifier unified across `sim` (`isInRedlineZone <= redlineMaxRatio`),
+ * `throttleRedline.ts` (`inCriticalZone > dangerThreshold`), and `soundEngine.ts` (`M5-27 > 0.90`):
+ * returns true iff `!overheated`, `heatRatio` is finite, and `clamp01(heatRatio) > max(clamp01(redlineMaxRatio), 0.90)`.
  */
 export function isMuzzleFlashDangerShot(
   overheated: boolean,
@@ -3591,7 +3592,7 @@ export function isMuzzleFlashDangerShot(
     return false;
   }
   const safeMax = Number.isFinite(redlineMaxRatio) ? clamp01(redlineMaxRatio) : DEFAULT_REDLINE_MAX_RATIO;
-  return clamp01(heatRatio) >= Math.max(safeMax, DEFAULT_REDLINE_MAX_RATIO);
+  return clamp01(heatRatio) > Math.max(safeMax, DEFAULT_REDLINE_MAX_RATIO);
 }
 
 /**

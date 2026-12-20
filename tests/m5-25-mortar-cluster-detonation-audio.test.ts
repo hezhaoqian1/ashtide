@@ -1215,8 +1215,9 @@ describe('M5-25 Cinderlob large-cluster mortar detonation harmonic resonance aud
         h.engine.dispose();
       }
       {
-        // E6: real multi-shell stepSim (cinderlob projectileCount=3 sharing fuseTicks): outer left shell misses (hitCount=0),
-        // center shell hits 4-asher cluster in the exact same tick -> coalesced consumeSimEvents MUST emit 3-osc cluster blast!
+        // E6: [Audit R48-4 P2 tightened] real multi-shell stepSim (cinderlob projectileCount=3 sharing fuseTicks):
+        // outer left shell misses (hitCount=0), center shell hits 4-asher cluster in same tick -> spy directly on
+        // playMortarDetonate to prove coalesced args [blastR, 4] and exact 3-osc +18ms bandpass triangle resonance slice!
         const opts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
         const state = createSimState(7529, {
           ...opts,
@@ -1248,31 +1249,133 @@ describe('M5-25 Cinderlob large-cluster mortar detonation harmonic resonance aud
           state.ashers[i]!.y = positions[i]![1];
         }
         const { ctx, engine } = createUnlockedHarness({ seed: 0x525415 });
+        const origPlayMortar = engine.playMortarDetonate.bind(engine);
+        const mortarCalls: Array<{
+          readonly args: readonly [number | undefined, number | undefined];
+          readonly snap: VoiceSnapshot;
+        }> = [];
+        vi.spyOn(engine, 'playMortarDetonate').mockImplementation(
+          (intensityOrRadius?: number, clusterHitCount?: number) => {
+            const oscStart = ctx.oscillators.length;
+            const bufStart = ctx.bufferSources.length;
+            const panStart = ctx.panners.length;
+            const played = origPlayMortar(intensityOrRadius, clusterHitCount);
+            mortarCalls.push({
+              args: [intensityOrRadius, clusterHitCount],
+              snap: sliceVoiceSnapshot(ctx, played, oscStart, bufStart, panStart),
+            });
+            return played;
+          },
+        );
         const fuseTicks = Math.round(TURRET_BY_ID.cinderlob.stats.fuseSec * TICK_RATE);
         let batchDets: MortarDetonateEvent[] = [];
-        let detOscCount = 0;
         for (let step = 0; step < fuseTicks + 8; step += 1) {
           ctx.advanceTime(FIXED_DT_MS / 1000);
           const evs = stepSim(state, { aimX: TURRET_X, aimY: 380, holdFire: step === 0 });
           const dets = evs.filter((e): e is MortarDetonateEvent => e.type === 'mortar_detonate');
-          const oscStart = ctx.oscillators.length;
           engine.consumeSimEvents(evs);
           if (dets.length > 0) {
             batchDets = dets;
-            detOscCount = ctx.oscillators.length - oscStart;
             break;
           }
         }
         expect(batchDets.length, 'multi-shell cinderlob emits >=2 same-tick mortar_detonate events').toBeGreaterThanOrEqual(2);
         expect(batchDets[0]!.hitCount, 'outer left shell detonates first with hitCount < 3').toBeLessThan(3);
-        expect(Math.max(...batchDets.map((d) => d.hitCount)), 'center shell hits all 4 ashers in same tick').toBe(4);
-        // At least 3 oscillators from the coalesced cluster mortar detonation (plus any hit layers in same tick)
-        expect(
-          ctx.oscillators.some((o) => o.type === 'triangle' && o.frequency.value >= 500),
-          'real multi-shell stepSim emits 3rd triangle harmonic resonance despite outer miss shell firing first',
-        ).toBe(true);
-        expect(detOscCount).toBeGreaterThanOrEqual(3);
+        const bestDet = batchDets.reduce((best, cur) => (cur.hitCount > best.hitCount ? cur : best));
+        expect(bestDet.hitCount, 'center shell hits all 4 ashers in same tick').toBe(4);
+        expect(mortarCalls.length, 'coalesced batch invokes playMortarDetonate exactly once').toBe(1);
+        expect(mortarCalls[0]!.args, 'coalesced call receives [blastR, 4]').toEqual([bestDet.radius, 4]);
+        const detSnap = mortarCalls[0]!.snap;
+        expect(detSnap.played).toBe(true);
+        expect(detSnap.oscs.length, 'exact 3-osc cluster mortar detonation slice').toBe(3);
+        expect(detSnap.oscs[2]!.type).toBe('triangle');
+        expect(detSnap.oscs[2]!.startedAt! - detSnap.oscs[0]!.startedAt!).toBeCloseTo(0.018, 6);
         engine.dispose();
+      }
+      {
+        // E7: [Audit R48-2 P2] Non-finite/non-positive intensity MUST fall back cleanly to valid radius
+        // (tested both with radius=45 where gain differs measurably from 1.0, AND tie-breaking against radius=50!)
+        for (const badIntensity of [Number.NaN, Number.POSITIVE_INFINITY, 0, -2] as const) {
+          const h = createUnlockedHarness({ seed: 0x525420 });
+          h.engine.consumeSimEvents([
+            { type: 'mortar_detonate', x: 270, y: 380, intensity: badIntensity, radius: 45, hitCount: 4 },
+          ]);
+          const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+          const direct = captureIsolated((e) => {
+            e.setNextVoicePanFromX(270);
+            return e.playMortarDetonate(45, 4);
+          }, 0x525420);
+          expect(
+            await sha256Json(snap),
+            `intensity=${String(badIntensity)} falls back cleanly to radius=45 (not default 1.0)`,
+          ).toBe(await sha256Json(direct.snap));
+          h.engine.dispose();
+
+          const hTie = createUnlockedHarness({ seed: 0x525424 });
+          hTie.engine.consumeSimEvents([
+            { type: 'mortar_detonate', x: 120, y: 380, intensity: badIntensity, radius: 95, hitCount: 4 },
+            { type: 'mortar_detonate', x: 420, y: 380, radius: 50, hitCount: 4 },
+          ]);
+          const snapTie = sliceVoiceSnapshot(hTie.ctx, true, 0, 0, 0);
+          const directTie = captureIsolated((e) => {
+            e.setNextVoicePanFromX(120);
+            return e.playMortarDetonate(95, 4);
+          }, 0x525424);
+          expect(
+            await sha256Json(snapTie),
+            `intensity=${String(badIntensity)} + radius=95 preserves rank 1.2 over radius=50`,
+          ).toBe(await sha256Json(directTie.snap));
+          hTie.engine.dispose();
+        }
+      }
+      {
+        // E8: [Audit R48-2 P2] Fractional hitCount truncates to integer tier (matching playMortarDetonate Math.trunc)
+        const h1 = createUnlockedHarness({ seed: 0x525421 });
+        h1.engine.consumeSimEvents([
+          { type: 'mortar_detonate', x: 120, y: 380, radius: 55, hitCount: 3.9 },
+          { type: 'mortar_detonate', x: 420, y: 380, radius: 95, hitCount: 3.1 },
+        ]);
+        const snap1 = sliceVoiceSnapshot(h1.ctx, true, 0, 0, 0);
+        const direct1 = captureIsolated((e) => {
+          e.setNextVoicePanFromX(420);
+          return e.playMortarDetonate(95, 3);
+        }, 0x525421);
+        expect(await sha256Json(snap1), '3.9 vs 3.1 tie at tier 3 -> radius=95 at x=420 wins').toBe(
+          await sha256Json(direct1.snap),
+        );
+        h1.engine.dispose();
+
+        const h2 = createUnlockedHarness({ seed: 0x525422 });
+        h2.engine.consumeSimEvents([
+          { type: 'mortar_detonate', x: 120, y: 380, radius: 55, hitCount: 0.5 },
+          { type: 'mortar_detonate', x: 420, y: 380, radius: 95, hitCount: 0 },
+        ]);
+        const snap2 = sliceVoiceSnapshot(h2.ctx, true, 0, 0, 0);
+        const direct2 = captureIsolated((e) => {
+          e.setNextVoicePanFromX(420);
+          return e.playMortarDetonate(95, 0);
+        }, 0x525422);
+        expect(await sha256Json(snap2), '0.5 vs 0 tie at 0 -> radius=95 at x=420 wins').toBe(
+          await sha256Json(direct2.snap),
+        );
+        h2.engine.dispose();
+      }
+      {
+        // E9: [Audit R48-2 P2] Mixed radius vs intensity tie-break uses normalized scale (intensity=1.2 beats radius=50 -> 0.714)
+        const h = createUnlockedHarness({ seed: 0x525423 });
+        h.engine.consumeSimEvents([
+          { type: 'mortar_detonate', x: 120, y: 380, radius: 50, hitCount: 4 },
+          { type: 'mortar_detonate', x: 420, y: 380, intensity: 1.2, hitCount: 4 },
+        ]);
+        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+        const direct = captureIsolated((e) => {
+          e.setNextVoicePanFromX(420);
+          return e.playMortarDetonate(1.2, 4);
+        }, 0x525423);
+        expect(await sha256Json(snap), 'intensity=1.2 (scale 1.2) beats radius=50 (scale 0.714)').toBe(
+          await sha256Json(direct.snap),
+        );
+        h.engine.dispose();
       }
     });
 

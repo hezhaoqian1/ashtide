@@ -1181,21 +1181,18 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         }
         expect(() => assertSafeOutputFilePath(join(rootDir, 'console.json'), rootDir)).not.toThrow();
 
-        // [Audit R57 P2-1] POSIX ambientBaseDir containing ':' or 'aux' must NOT break valid relative/in-base writes on non-Windows,
+        // [Audit R57 P2-1 + R193-3 P1] POSIX ambientBaseDir containing ':' or 'aux' must NOT break valid relative/in-base writes on non-Windows
+        // (including genuine POSIX paths passed directly without host resolve() wrapping!),
         // while user-supplied colons/reserved devices are still blocked on all OSes and ambient hazards remain blocked on win32
-        expect(() =>
-          assertSafeOutputFilePath('bench.json', '/builds/org:ashtide', 'linux'),
-        ).not.toThrow();
-        expect(() =>
-          assertSafeOutputFilePath('bench.json', '/tmp/aux/ashtide', 'linux'),
-        ).not.toThrow();
-        expect(() =>
-          assertSafeOutputFilePath(
-            join(resolve('/builds/org:ashtide'), 'bench.json'),
-            '/builds/org:ashtide',
-            'linux',
-          ),
-        ).not.toThrow();
+        expect(assertSafeOutputFilePath('bench.json', '/builds/org:ashtide', 'linux')).toBe(
+          '/builds/org:ashtide/bench.json',
+        );
+        expect(assertSafeOutputFilePath('bench.json', '/tmp/aux/ashtide', 'linux')).toBe(
+          '/tmp/aux/ashtide/bench.json',
+        );
+        expect(
+          assertSafeOutputFilePath('/builds/org:ashtide/report.json', '/builds/org:ashtide', 'linux'),
+        ).toBe('/builds/org:ashtide/report.json');
         expect(() =>
           assertSafeOutputFilePath('plain.txt:ads', '/builds/org:ashtide', 'linux'),
         ).toThrow(/colon|alternate data stream/i);
@@ -1205,23 +1202,15 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         expect(() =>
           assertSafeOutputFilePath('../NUL', '/tmp/aux/ashtide', 'linux'),
         ).toThrow(/reserved device/i);
-        // [Audit R62 + R191-2] Targeting ambientBaseDir itself fails as a directory, while targeting a strict ancestor containing ':' / reserved device fails with colon/reserved error
+        // [Audit R62 + R191-2 + R193-3] Targeting ambientBaseDir itself fails as a directory, while targeting a strict ancestor containing ':' / reserved device fails with colon/reserved error
         expect(() =>
-          assertSafeOutputFilePath(
-            resolve('/builds/org:ashtide'),
-            '/builds/org:ashtide',
-            'linux',
-          ),
+          assertSafeOutputFilePath('/builds/org:ashtide', '/builds/org:ashtide', 'linux'),
         ).toThrow(/path must refer to a file, not a directory/i);
         expect(() =>
-          assertSafeOutputFilePath(
-            resolve('/builds/org:ashtide'),
-            '/builds/org:ashtide/ashtide',
-            'linux',
-          ),
+          assertSafeOutputFilePath('/builds/org:ashtide', '/builds/org:ashtide/ashtide', 'linux'),
         ).toThrow(/colon|alternate data stream/i);
         expect(() =>
-          assertSafeOutputFilePath(resolve('/tmp/aux'), '/tmp/aux/ashtide', 'linux'),
+          assertSafeOutputFilePath('/tmp/aux', '/tmp/aux/ashtide', 'linux'),
         ).toThrow(/reserved device/i);
         expect(() =>
           assertSafeOutputFilePath('bench.json', '/builds/org:ashtide', 'win32'),

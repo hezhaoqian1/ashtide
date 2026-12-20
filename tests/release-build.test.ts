@@ -20903,6 +20903,157 @@ describe('R151-3 & R151-4b slim WebGLShader & WebGLPipeline GPU leak fixes', () 
       expect([env.liveBuffers.size, env.livePrograms.size, env.liveUniforms.size]).toEqual([0, 0, 0]);
     }
   });
+
+  it('[R193-1 P1] WebGLPipeline.setShadersFromConfig() guards post-destroy & re-entrant destroy during teardown/single-shader/multi-shader creation with 0 GPU leaks', () => {
+    const { SlimWebGLPipeline, realWebGLConst, realEventEmitter } = loadSlimWebGLModules();
+    const rendererEvtNames = ['resize', 'prerender', 'render', 'postrender'];
+    const baseAttribs = [{ name: 'inPosition', size: 2, type: realWebGLConst.FLOAT }];
+
+    // (a) Post-destroy setShadersFromConfig() MUST be a no-op keeping null invariants (no crash, 0 live programs)
+    {
+      const env = makeTrackedGpuEnv(realEventEmitter, { getActiveUniformNames: () => ['uProjectionMatrix'] });
+      const pipe = new SlimWebGLPipeline({
+        game: { canvas: {}, renderer: env.renderer },
+        name: 'PostDestroySetShadersPipe',
+        vertShader: 'void main() {}',
+        fragShader: 'void main() {}',
+        attributes: baseAttribs,
+        batchSize: 4,
+      });
+      (pipe.boot as () => void)();
+      (pipe.destroy as () => unknown)();
+      expect(pipe.shaders).toBeNull();
+      expect(pipe.currentShader).toBeNull();
+      const programsBefore = env.createdPrograms.length;
+
+      expect(() =>
+        (pipe.setShadersFromConfig as (cfg: Record<string, unknown>) => unknown)({
+          vertShader: 'void main() {}',
+          fragShader: 'void main() {}',
+          attributes: baseAttribs,
+        }),
+      ).not.toThrow();
+      expect(pipe.shaders).toBeNull();
+      expect(pipe.currentShader).toBeNull();
+      expect(env.createdPrograms.length).toBe(programsBefore);
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+    }
+
+    // (b) Re-entrant destroy() during old shader teardown inside setShadersFromConfig() MUST abort before building new shaders and keep null invariants
+    {
+      const env = makeTrackedGpuEnv(realEventEmitter, { getActiveUniformNames: () => ['uProjectionMatrix'] });
+      const pipe = new SlimWebGLPipeline({
+        game: { canvas: {}, renderer: env.renderer },
+        name: 'OldTeardownReentrantDestroyPipe',
+        vertShader: 'void main() {}',
+        fragShader: 'void main() {}',
+        attributes: baseAttribs,
+        batchSize: 4,
+      });
+      (pipe.boot as () => void)();
+      const oldShader = (pipe.shaders as Array<Record<string, unknown>>)[0]!;
+      const origShaderDestroy = oldShader.destroy as () => void;
+      oldShader.destroy = function (this: Record<string, unknown>) {
+        origShaderDestroy.call(this);
+        (pipe.destroy as () => unknown)();
+      };
+      const programsBefore = env.createdPrograms.length;
+
+      expect(() =>
+        (pipe.setShadersFromConfig as (cfg: Record<string, unknown>) => unknown)({
+          vertShader: 'void main() {}',
+          fragShader: 'void main() {}',
+          attributes: baseAttribs,
+        }),
+      ).not.toThrow();
+      expect(pipe._destroyed).toBe(true);
+      expect(pipe.shaders).toBeNull();
+      expect(pipe.currentShader).toBeNull();
+      expect(env.createdPrograms.length).toBe(programsBefore);
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+    }
+
+    // (c) Multi-shader boot() where shader 0's createProgram triggers pipeline.destroy() -> 0 crash, 0 live programs/shaders/buffers/listeners
+    {
+      let pipeRef: Record<string, unknown> | null = null;
+      let createProgCalls = 0;
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => ['uProjectionMatrix'],
+        onCreateProgram: () => {
+          createProgCalls += 1;
+          if (createProgCalls === 1 && pipeRef) {
+            (pipeRef.destroy as () => unknown)();
+          }
+        },
+      });
+      const pipe = new SlimWebGLPipeline({
+        game: { canvas: {}, renderer: env.renderer },
+        name: 'MultiShaderMidCreateDestroyPipe',
+        vertShader: 'void main() {}',
+        fragShader: 'void main() {}',
+        attributes: baseAttribs,
+        shaders: [
+          { name: 'shader0', vertShader: 'void main() {}', fragShader: 'void main() {}' },
+          { name: 'shader1', vertShader: 'void main() {}', fragShader: 'void main() {}' },
+        ],
+        batchSize: 4,
+      });
+      pipeRef = pipe;
+
+      expect(() => (pipe.boot as () => void)()).not.toThrow();
+      expect(createProgCalls).toBe(1);
+      expect(pipe._destroyed).toBe(true);
+      expect(pipe.hasBooted).toBe(false);
+      expect(pipe.shaders).toBeNull();
+      expect(pipe.currentShader).toBeNull();
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+      expect(env.liveBuffers.size).toBe(0);
+      for (const evName of rendererEvtNames) {
+        expect((env.renderer.listenerCount as (e: string) => number)(evName), `leaked ${evName}`).toBe(0);
+      }
+    }
+
+    // (d) Single-shader direct setShadersFromConfig() where createProgram triggers pipeline.destroy() -> 0 leaked shaders, pipeline.shaders === null
+    {
+      let pipeRef: Record<string, unknown> | null = null;
+      let createProgCalls = 0;
+      const env = makeTrackedGpuEnv(realEventEmitter, {
+        getActiveUniformNames: () => ['uProjectionMatrix'],
+        onCreateProgram: () => {
+          createProgCalls += 1;
+          if (createProgCalls === 1 && pipeRef) {
+            (pipeRef.destroy as () => unknown)();
+          }
+        },
+      });
+      const pipe = new SlimWebGLPipeline({
+        game: { canvas: {}, renderer: env.renderer },
+        name: 'SingleShaderMidCreateDestroyPipe',
+        vertShader: 'void main() {}',
+        fragShader: 'void main() {}',
+        attributes: baseAttribs,
+        batchSize: 4,
+      });
+      pipeRef = pipe;
+
+      expect(() =>
+        (pipe.setShadersFromConfig as (cfg: Record<string, unknown>) => unknown)({
+          vertShader: 'void main() {}',
+          fragShader: 'void main() {}',
+          attributes: baseAttribs,
+        }),
+      ).not.toThrow();
+      expect(createProgCalls).toBe(1);
+      expect(pipe._destroyed).toBe(true);
+      expect(pipe.shaders).toBeNull();
+      expect(pipe.currentShader).toBeNull();
+      expect(env.livePrograms.size).toBe(0);
+      expect(env.liveUniforms.size).toBe(0);
+    }
+  });
 });
 
 
@@ -21121,6 +21272,48 @@ describe('R175-4 & R175-6 slim CanvasTexture/CanvasRenderer/List teardown fixes'
       expect(tex._source).toBeNull();
       expect(tex.canvas).toBeNull();
       expect(tex.context).toBeNull();
+    }
+
+    // (4) [R193 Bonus] CanvasTexture constructor cleans up newly allocated TextureSource if getContext('2d') throws,
+    //     without masking the original error or calling manager.removeKey() on any unrelated entry
+    {
+      let removeKeyCalls = 0;
+      const manager = {
+        game: { config: { renderType: realConst.WEBGL } },
+        removeKey: () => {
+          removeKeyCalls += 1;
+        },
+      };
+      const throwingCanvas = {
+        width: 64,
+        height: 32,
+        getContext: () => {
+          throw new Error('ctx2d-init-boom');
+        },
+      };
+      const beforeDestroySources = sourceDestroyCalls;
+
+      expect(() => new SlimCanvasTexture(manager, 'existing-badge', throwingCanvas, 64, 32)).toThrow(
+        'ctx2d-init-boom',
+      );
+      expect(sourceDestroyCalls).toBe(beforeDestroySources + 1);
+      expect(removeKeyCalls).toBe(0);
+
+      // Even if TextureSource.destroy() also throws during constructor rollback, original getContext error is preserved
+      const origSrcDestroy = RealisticTextureSource.prototype.destroy;
+      RealisticTextureSource.prototype.destroy = function (this: RealisticTextureSource) {
+        origSrcDestroy.call(this);
+        throw new Error('rollback-destroy-secondary');
+      };
+      try {
+        expect(() => new SlimCanvasTexture(manager, 'existing-badge', throwingCanvas, 64, 32)).toThrow(
+          'ctx2d-init-boom',
+        );
+        expect(sourceDestroyCalls).toBe(beforeDestroySources + 2);
+        expect(removeKeyCalls).toBe(0);
+      } finally {
+        RealisticTextureSource.prototype.destroy = origSrcDestroy;
+      }
     }
   });
 
@@ -22077,6 +22270,48 @@ describe('R184 & R154-3 slim regressions & teardown isolation', () => {
         expect(inst[check.overrideProp]).toBe(77);
       }).not.toThrow();
     }
+  });
+
+  it('[R193-6 P2] PostPipeline.clearFX() isolates preFX.clear() throws so postFX.clear() still destroys postPipelines and disables postFX', () => {
+    const realClass = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    });
+    const SlimFX = loadCjs(PHASER_SLIM_FX_STUB, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realClass;
+      throw new Error(`Unexpected FX require: ${id}`);
+    });
+    const slimPostPipeline = loadCjs(PHASER_SLIM_POST_PIPELINE, (id) => {
+      if (id === './phaser-slim-fx-stub.cjs') return SlimFX;
+      throw new Error(`Unexpected PostPipeline require: ${id}`);
+    }) as Record<string, unknown>;
+
+    const hostGo: Record<string, unknown> = Object.assign({}, slimPostPipeline);
+    (hostGo.initPostPipeline as (pre?: boolean) => void)(true);
+
+    const preFX = hostGo.preFX as { enabled: boolean; list: Array<{ destroy: () => void }> };
+    const postFX = hostGo.postFX as { enabled: boolean };
+    preFX.enabled = true;
+    postFX.enabled = true;
+    preFX.list.push({
+      destroy: () => {
+        throw new Error('prefx-clear-boom');
+      },
+    });
+
+    let postPipeDestroyed = false;
+    (hostGo.postPipelines as unknown[]).push({
+      destroy: () => {
+        postPipeDestroyed = true;
+      },
+    });
+    hostGo.hasPostPipeline = true;
+
+    expect(() => (hostGo.clearFX as () => unknown)()).toThrow('prefx-clear-boom');
+    expect(postPipeDestroyed).toBe(true);
+    expect(hostGo.postPipelines).toEqual([]);
+    expect(hostGo.hasPostPipeline).toBe(false);
+    expect(preFX.enabled).toBe(false);
+    expect(postFX.enabled).toBe(false);
   });
 });
 

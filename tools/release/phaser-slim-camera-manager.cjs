@@ -61,7 +61,8 @@ var CameraManager = new Class({
         s.roundPixels = scene.sys.game.config.roundPixels;
         s.cameras = [];
         s.main = s.default = undefined;
-        s._booted = s._booting = s._shuttingDown = s._destroying = s._destroyed = false;
+        s._booted = s._booting = s._started = s._starting = s._shuttingDown = s._destroying = s._destroyed = false;
+        s._shutdownCount = 0;
 
         scene.sys.events.once(SceneEvents.BOOT, s.boot, s);
         scene.sys.events.on(SceneEvents.START, s.start, s);
@@ -161,25 +162,93 @@ var CameraManager = new Class({
 
     start ()
     {
-        if (isTearingDown(this) || !this.systems)
+        var s = this;
+
+        if (isTearingDown(s) || !s.systems || !s.systems.events || s._started || s._starting)
         {
             return;
         }
 
-        if (!this.main)
+        s._starting = true;
+
+        var sys = s.systems;
+        var eventEmitter = sys.events;
+        var shutdownEpoch = s._shutdownCount;
+        var createdMain = !s.main;
+        var g;
+
+        function rollback ()
         {
-            initMain(this, this.systems);
+            var rg = slimUnsupported.createGuard();
+
+            s._started = false;
+
+            rg.off(eventEmitter, [
+                SceneEvents.UPDATE, s.update,
+                SceneEvents.SHUTDOWN, s.shutdown
+            ], s);
+
+            if (createdMain && !isDead(s) && s._shutdownCount === shutdownEpoch)
+            {
+                var cameras = s.cameras ? s.cameras.slice() : [];
+
+                s.main = undefined;
+                s.cameras = [];
+
+                for (var cam of cameras)
+                {
+                    if (cam) { rg.run(cam.destroy, cam); }
+                }
+            }
+
+            return rg;
         }
 
-        if (isTearingDown(this) || !this.systems)
+        function aborted ()
         {
-            return;
+            return isTearingDown(s) || !s.systems || s._shutdownCount !== shutdownEpoch;
         }
 
-        var eventEmitter = this.systems.events;
+        try
+        {
+            if (createdMain)
+            {
+                initMain(s, sys);
+            }
 
-        eventEmitter.on(SceneEvents.UPDATE, this.update, this);
-        eventEmitter.once(SceneEvents.SHUTDOWN, this.shutdown, this);
+            if (!aborted())
+            {
+                eventEmitter.on(SceneEvents.UPDATE, s.update, s);
+            }
+
+            if (!aborted())
+            {
+                eventEmitter.once(SceneEvents.SHUTDOWN, s.shutdown, s);
+            }
+
+            if (aborted())
+            {
+                g = rollback();
+            }
+            else
+            {
+                s._started = true;
+            }
+        }
+        catch (err)
+        {
+            rollback();
+            throw err;
+        }
+        finally
+        {
+            s._starting = false;
+        }
+
+        if (g)
+        {
+            g.rethrow();
+        }
     },
 
     add (x = 0, y = 0, width, height, makeMain = false, name = '')
@@ -192,6 +261,7 @@ var CameraManager = new Class({
         if (width === undefined) { width = this.scene.sys.scale.width; }
         if (height === undefined) { height = this.scene.sys.scale.height; }
 
+        var shutdownEpoch = this._shutdownCount;
         var camera = new Camera(x, y, width, height);
 
         try
@@ -206,7 +276,7 @@ var CameraManager = new Class({
             throw err;
         }
 
-        if (isTearingDown(this))
+        if (isTearingDown(this) || this._shutdownCount !== shutdownEpoch)
         {
             camera.destroy();
 
@@ -368,6 +438,8 @@ var CameraManager = new Class({
         }
 
         s._shuttingDown = true;
+        s._shutdownCount++;
+        s._started = false;
 
         var sys = s.systems;
         var cameras = s.cameras ? s.cameras.slice() : [];
@@ -385,6 +457,7 @@ var CameraManager = new Class({
         finally
         {
             s._shuttingDown = false;
+            s._started = false;
             s.main = undefined;
             s.cameras = [];
 
@@ -424,7 +497,7 @@ var CameraManager = new Class({
         finally
         {
             s._destroyed = true;
-            s._destroying = s._booted = false;
+            s._destroying = s._booted = s._started = false;
 
             g.off(sys && sys.events, [
                 SceneEvents.BOOT, s.boot,
