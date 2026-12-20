@@ -795,6 +795,16 @@ describe('M5-22: Tidereel Returning-Blade Apex Saw-Lock Snap Visual Burst (outbo
       ringBrightSpy.mockRestore();
       sparkBrightSpy.mockRestore();
 
+      // [Audit R42 P2] Synthetic/corrupted return -> hover reversal MUST NOT emit apex ring/sparks or arm 340ms lock
+      clearRingsSparksAndCooldowns(s);
+      coldBlade.bladePhase = 'hover';
+      s.sim.tick = 83;
+      s.syncRedlineProjectiles(false, true, false);
+      expect(s.impactRings.filter((r) => r.active).length, 'return -> hover emits 0 rings').toBe(0);
+      expect(activeSparks(s).length, 'return -> hover emits 0 sparks').toBe(0);
+      expect(s.hitImpactRingBrightCooldownMs, 'return -> hover does NOT lock 340ms ring cooldown').toBe(0);
+      expect(s.sparkBrightCooldownMs, 'return -> hover does NOT lock 340ms spark cooldown').toBe(0);
+
       // Case B: Redline blade (explicit inRedline: true) outbound -> hover -> 0xfde047
       clearRingsSparksAndCooldowns(s);
       const redlineBlade = makeReturningBlade({ id: 5002, x: 280, y: 390, inRedline: true, bladePhase: 'outbound' });

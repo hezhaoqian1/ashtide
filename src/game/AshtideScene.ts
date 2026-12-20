@@ -26048,6 +26048,7 @@ export class AshtideScene extends Phaser.Scene {
             // on short throws (< ~395px), since tidereel's 450ms hover duration guarantees cooldown recovery.
             if (
               canEmitApexFx &&
+              prevPhase === 'outbound' &&
               proj.bladePhase === 'hover' &&
               emittedApexLockRings < 2 &&
               Number.isFinite(proj.x) &&
