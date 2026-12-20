@@ -11,10 +11,13 @@ export function resolveForPathPlatform(platform: string, ...paths: string[]): st
   if (platform === 'win32') {
     return win32Path.resolve(...paths);
   }
-  const base = paths[0] ?? '';
-  return base.startsWith('/') && !isWinHostPath(base)
-    ? posixPath.resolve(...paths)
-    : resolve(...paths);
+  for (let i = paths.length - 1; i >= 0; i -= 1) {
+    const seg = paths[i]!;
+    if (seg.startsWith('/') && !isWinHostPath(seg)) {
+      return posixPath.resolve(...paths.slice(i));
+    }
+  }
+  return resolve(...paths);
 }
 
 export function dirnameForPathPlatform(platform: string, pathValue: string): string {
@@ -30,12 +33,15 @@ export function relativeForPathPlatform(platform: string, from: string, to: stri
   if (platform === 'win32') {
     return win32Path.relative(from, to);
   }
-  return from.startsWith('/') &&
-    to.startsWith('/') &&
-    !isWinHostPath(from) &&
-    !isWinHostPath(to)
-    ? posixPath.relative(from, to)
-    : relative(from, to);
+  if (to.startsWith('/') && !isWinHostPath(to)) {
+    if (from.startsWith('/') && !isWinHostPath(from)) {
+      return posixPath.relative(from, to);
+    }
+    if (isWinHostPath(from)) {
+      return posixPath.resolve(to);
+    }
+  }
+  return relative(from, to);
 }
 
 export const WINDOWS_DEVICE_PREFIX_REGEX = /^[\\/]{2}[?.][\\/]/;
