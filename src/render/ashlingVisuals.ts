@@ -5048,6 +5048,16 @@ function createEmptyShatterSlot(): MutableShieldShatterSlot {
   };
 }
 
+function isPoisonedOrExpiredSlot(elapsedMs: number, lifeMs: number): boolean {
+  return (
+    !Number.isFinite(elapsedMs) ||
+    elapsedMs < 0 ||
+    !Number.isFinite(lifeMs) ||
+    lifeMs <= 0 ||
+    elapsedMs >= lifeMs
+  );
+}
+
 /**
  * Fixed-capacity (8 slots x 4 flying arc-shield shards) zero-allocation shield-shatter FX pool
  * with 340ms (`<= 2.94 Hz < 3 Hz`) WCAG 2.3.1 anti-strobe bright cooldown gating.
@@ -5194,7 +5204,7 @@ export class AshlingShieldShatterPool {
           dt > 0 && clamped > 0 ? Math.max(0, clamped - dt) : clamped === 0 ? 0 : clamped;
       }
     }
-    if (this.activeCount <= 0) {
+    if (this.activeCount === 0) {
       return;
     }
     let live = 0;
@@ -5204,12 +5214,18 @@ export class AshlingShieldShatterPool {
       if (!slot.active) {
         continue;
       }
-      slot.elapsedMs += dt;
-      if (slot.elapsedMs >= SHIELD_SHATTER_LIFE_MS) {
+      const prevElapsed = slot.elapsedMs;
+      const nextElapsed = prevElapsed + dt;
+      if (
+        isPoisonedOrExpiredSlot(prevElapsed, SHIELD_SHATTER_LIFE_MS) ||
+        isPoisonedOrExpiredSlot(nextElapsed, SHIELD_SHATTER_LIFE_MS)
+      ) {
         slot.active = false;
         slot.bright = false;
+        slot.elapsedMs = 0;
         continue;
       }
+      slot.elapsedMs = nextElapsed;
       this.syncSlotKinematics(slot);
       live += 1;
     }
@@ -6749,7 +6765,7 @@ export class AshlingAuraCollapsePool {
           dt > 0 && clamped > 0 ? Math.max(0, clamped - dt) : clamped === 0 ? 0 : clamped;
       }
     }
-    if (this.activeCount <= 0) {
+    if (this.activeCount === 0) {
       return;
     }
     let live = 0;
@@ -6758,12 +6774,18 @@ export class AshlingAuraCollapsePool {
       if (!slot.active) {
         continue;
       }
-      slot.elapsedMs += dt;
-      if (slot.elapsedMs >= AURA_COLLAPSE_LIFE_MS) {
+      const prevElapsed = slot.elapsedMs;
+      const nextElapsed = prevElapsed + dt;
+      if (
+        isPoisonedOrExpiredSlot(prevElapsed, AURA_COLLAPSE_LIFE_MS) ||
+        isPoisonedOrExpiredSlot(nextElapsed, AURA_COLLAPSE_LIFE_MS)
+      ) {
         slot.active = false;
         slot.bright = false;
+        slot.elapsedMs = 0;
         continue;
       }
+      slot.elapsedMs = nextElapsed;
       this.syncSlotKinematics(slot);
       live += 1;
     }

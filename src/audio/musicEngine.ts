@@ -1470,7 +1470,11 @@ export class ProceduralMusicEngine {
         this.stepIndex = 0;
         this.barIndex = 0;
       }
-      if (this.nextStepTime < safeNow || this.nextStepTime > safeNow + MUSIC_LOOKAHEAD_SEC + 0.1) {
+      if (
+        !Number.isFinite(this.nextStepTime) ||
+        this.nextStepTime < safeNow ||
+        this.nextStepTime > safeNow + MUSIC_LOOKAHEAD_SEC + 0.1
+      ) {
         this.nextStepTime = safeNow + REANCHOR_LEAD_SEC;
       }
     }
@@ -1479,7 +1483,7 @@ export class ProceduralMusicEngine {
     const stepDurationSec = 60 / safeBpm / 4;
     const lookaheadHorizon = safeNow + MUSIC_LOOKAHEAD_SEC;
 
-    if (this.nextStepTime < 0) {
+    if (!Number.isFinite(this.nextStepTime) || this.nextStepTime < 0) {
       this.nextStepTime = safeNow + REANCHOR_LEAD_SEC;
     } else if (safeNow - this.nextStepTime > MUSIC_CATCHUP_CLAMP_SEC) {
       // Catchup clamp: prevent note storms after tab stalls or frame hitches.
@@ -1487,6 +1491,19 @@ export class ProceduralMusicEngine {
     } else if (this.nextStepTime > safeNow + MUSIC_LOOKAHEAD_SEC + stepDurationSec + 0.1) {
       // Tight backwards-clock guard relative to active lookahead and step spacing.
       this.nextStepTime = safeNow + REANCHOR_LEAD_SEC;
+    }
+
+    if (
+      !Number.isFinite(this.lastOverheatRecoverySec) &&
+      this.lastOverheatRecoverySec !== Number.NEGATIVE_INFINITY
+    ) {
+      this.lastOverheatRecoverySec = Number.NEGATIVE_INFINITY;
+    }
+    if (
+      !Number.isFinite(this.lastTideClearCadenceSec) &&
+      this.lastTideClearCadenceSec !== Number.NEGATIVE_INFINITY
+    ) {
+      this.lastTideClearCadenceSec = Number.NEGATIVE_INFINITY;
     }
 
     if (
@@ -1529,6 +1546,21 @@ export class ProceduralMusicEngine {
       this.triggerTideClearResolutionCadence(safeNow);
     }
 
+    const rawStep = this.stepIndex;
+    if (!Number.isFinite(rawStep) || rawStep < 0 || rawStep >= 16) {
+      this.stepIndex = 0;
+    } else {
+      const flooredStep = Math.floor(rawStep);
+      this.stepIndex = flooredStep >= 16 ? 0 : flooredStep === 0 ? 0 : flooredStep;
+    }
+    const rawBar = this.barIndex;
+    if (!Number.isFinite(rawBar) || rawBar < 0 || rawBar > Number.MAX_SAFE_INTEGER) {
+      this.barIndex = 0;
+    } else {
+      const flooredBar = Math.floor(rawBar);
+      this.barIndex = flooredBar === 0 ? 0 : flooredBar;
+    }
+
     const stepBossId = mode === 'boss_warning' ? bossId : resolvedBossId;
     const stepTide = mode === 'boss_warning' || mode === 'combat' ? sanitizedTide : clampedTide;
     let stepsScheduled = 0;
@@ -1558,7 +1590,7 @@ export class ProceduralMusicEngine {
       this.stepIndex += 1;
       if (this.stepIndex >= 16) {
         this.stepIndex = 0;
-        this.barIndex += 1;
+        this.barIndex = this.barIndex >= Number.MAX_SAFE_INTEGER ? 0 : this.barIndex + 1;
       }
       stepsScheduled += 1;
     }
@@ -1719,15 +1751,35 @@ export class ProceduralMusicEngine {
   }
 
   private sampleBusGain(nowSec: number): number {
+    const startGain = clamp01(this.busRampStartGain);
+    const endGain = clamp01(this.busRampEndGain);
+    if (startGain !== this.busRampStartGain) {
+      this.busRampStartGain = startGain;
+    }
+    if (endGain !== this.busRampEndGain) {
+      this.busRampEndGain = endGain;
+    }
+    if (!Number.isFinite(this.busRampStartTime) || !Number.isFinite(this.busRampEndTime)) {
+      const anchor = Number.isFinite(nowSec) && nowSec >= 0 ? nowSec : 0;
+      this.busRampStartTime = anchor;
+      this.busRampEndTime = anchor;
+      return endGain;
+    }
+    if (!Number.isFinite(nowSec)) {
+      return endGain;
+    }
     if (nowSec <= this.busRampStartTime) {
-      return this.busRampStartGain;
+      return startGain;
     }
     if (nowSec >= this.busRampEndTime || this.busRampEndTime <= this.busRampStartTime) {
-      return this.busRampEndGain;
+      return endGain;
     }
-    const ratio =
-      (nowSec - this.busRampStartTime) / (this.busRampEndTime - this.busRampStartTime);
-    return clamp01(this.busRampStartGain + (this.busRampEndGain - this.busRampStartGain) * ratio);
+    const span = this.busRampEndTime - this.busRampStartTime;
+    if (!Number.isFinite(span) || span <= 0) {
+      return endGain;
+    }
+    const ratio = clamp01((nowSec - this.busRampStartTime) / span);
+    return clamp01(startGain + (endGain - startGain) * ratio);
   }
 
   private snapBusGainZero(nowSec: number): void {
@@ -1779,34 +1831,67 @@ export class ProceduralMusicEngine {
   }
 
   private sampleFilterHz(nowSec: number, maxHz: number): number {
+    const startHz = safeFreqHz(this.filterRampStartHz, maxHz);
+    const endHz = safeFreqHz(this.filterRampEndHz, maxHz);
+    if (startHz !== this.filterRampStartHz) {
+      this.filterRampStartHz = startHz;
+    }
+    if (endHz !== this.filterRampEndHz) {
+      this.filterRampEndHz = endHz;
+    }
+    if (!Number.isFinite(this.filterRampStartTime) || !Number.isFinite(this.filterRampEndTime)) {
+      const anchor = Number.isFinite(nowSec) && nowSec >= 0 ? nowSec : 0;
+      this.filterRampStartTime = anchor;
+      this.filterRampEndTime = anchor;
+      return endHz;
+    }
+    if (!Number.isFinite(nowSec)) {
+      return endHz;
+    }
     if (nowSec <= this.filterRampStartTime) {
-      return safeFreqHz(this.filterRampStartHz, maxHz);
+      return startHz;
     }
     if (nowSec >= this.filterRampEndTime || this.filterRampEndTime <= this.filterRampStartTime) {
-      return safeFreqHz(this.filterRampEndHz, maxHz);
+      return endHz;
     }
-    const ratio =
-      (nowSec - this.filterRampStartTime) / (this.filterRampEndTime - this.filterRampStartTime);
-    return safeFreqHz(
-      this.filterRampStartHz + (this.filterRampEndHz - this.filterRampStartHz) * ratio,
-      maxHz,
-    );
+    const span = this.filterRampEndTime - this.filterRampStartTime;
+    if (!Number.isFinite(span) || span <= 0) {
+      return endHz;
+    }
+    const ratio = clamp01((nowSec - this.filterRampStartTime) / span);
+    return safeFreqHz(startHz + (endHz - startHz) * ratio, maxHz);
   }
 
   private sampleFilterQ(nowSec: number): number {
+    const startVal = clampFinite(this.qRampStartVal, 0.5, 8, 1.0);
+    const endVal = clampFinite(this.qRampEndVal, 0.5, 8, 1.0);
+    if (startVal !== this.qRampStartVal) {
+      this.qRampStartVal = startVal;
+    }
+    if (endVal !== this.qRampEndVal) {
+      this.qRampEndVal = endVal;
+    }
+    if (!Number.isFinite(this.qRampStartTime) || !Number.isFinite(this.qRampEndTime)) {
+      const anchor = Number.isFinite(nowSec) && nowSec >= 0 ? nowSec : 0;
+      this.qRampStartTime = anchor;
+      this.qRampEndTime = anchor;
+      return endVal;
+    }
+    if (!Number.isFinite(nowSec)) {
+      return endVal;
+    }
     if (nowSec <= this.qRampStartTime) {
-      return this.qRampStartVal;
+      return startVal;
     }
     if (nowSec >= this.qRampEndTime || this.qRampEndTime <= this.qRampStartTime) {
-      return this.qRampEndVal;
+      return endVal;
     }
-    const ratio = (nowSec - this.qRampStartTime) / (this.qRampEndTime - this.qRampStartTime);
-    return clampFinite(
-      this.qRampStartVal + (this.qRampEndVal - this.qRampStartVal) * ratio,
-      0.5,
-      8,
-      1.0,
-    );
+    const span = this.qRampEndTime - this.qRampStartTime;
+    if (!Number.isFinite(span) || span <= 0) {
+      return endVal;
+    }
+    const ratio = clamp01((nowSec - this.qRampStartTime) / span);
+    return clampFinite(startVal + (endVal - startVal) * ratio, 0.5, 8, 1.0);
   }
 
   private rampFilter(
@@ -1864,21 +1949,48 @@ export class ProceduralMusicEngine {
   }
 
   private sampleDuckGain(nowSec: number): number {
+    const startGain = clampFinite(this.duckStartGain, 0, 1, 1.0);
+    const targetGain = clampFinite(this.duckTargetGain, 0, 1, 1.0);
+    if (startGain !== this.duckStartGain) {
+      this.duckStartGain = startGain;
+    }
+    if (targetGain !== this.duckTargetGain) {
+      this.duckTargetGain = targetGain;
+    }
+    if (
+      !Number.isFinite(this.duckStartTime) ||
+      !Number.isFinite(this.duckAttackEndTime) ||
+      !Number.isFinite(this.duckHoldEndTime) ||
+      !Number.isFinite(this.duckReleaseEndTime)
+    ) {
+      const anchor = Number.isFinite(nowSec) && nowSec >= 0 ? nowSec : 0;
+      this.resetDuckTracker(anchor);
+      return 1.0;
+    }
+    if (!Number.isFinite(nowSec)) {
+      return 1.0;
+    }
     if (nowSec <= this.duckStartTime) {
-      return this.duckStartGain;
+      return startGain;
     }
     if (nowSec < this.duckAttackEndTime && this.duckAttackEndTime > this.duckStartTime) {
-      const progress =
-        (nowSec - this.duckStartTime) / (this.duckAttackEndTime - this.duckStartTime);
-      return clamp01(this.duckStartGain + (this.duckTargetGain - this.duckStartGain) * progress);
+      const attackSpan = this.duckAttackEndTime - this.duckStartTime;
+      if (!Number.isFinite(attackSpan) || attackSpan <= 0) {
+        return targetGain;
+      }
+      const progress = clamp01((nowSec - this.duckStartTime) / attackSpan);
+      return clampFinite(startGain + (targetGain - startGain) * progress, 0, 1, 1.0);
     }
     if (nowSec <= this.duckHoldEndTime) {
-      return this.duckTargetGain;
+      return targetGain;
     }
     if (nowSec < this.duckReleaseEndTime && this.duckReleaseEndTime > this.duckHoldEndTime) {
-      const progress =
-        (nowSec - this.duckHoldEndTime) / (this.duckReleaseEndTime - this.duckHoldEndTime);
-      return clamp01(this.duckTargetGain + (1.0 - this.duckTargetGain) * progress);
+      const releaseSpan = this.duckReleaseEndTime - this.duckHoldEndTime;
+      if (!Number.isFinite(releaseSpan) || releaseSpan <= 0) {
+        return 1.0;
+      }
+      const progress = clamp01((nowSec - this.duckHoldEndTime) / releaseSpan);
+      return clampFinite(targetGain + (1.0 - targetGain) * progress, 0, 1, 1.0);
     }
     return 1.0;
   }
@@ -4179,17 +4291,33 @@ export class ProceduralMusicEngine {
   }
 
   private observeTimeline(safeNow: number, ctx?: AudioContextLike | null): void {
-    const prevNow = this.lastUpdateNowSec;
-    if (safeNow > this.highWaterNowSec) {
-      this.highWaterNowSec = safeNow;
+    const cleanNow =
+      Number.isFinite(safeNow) && safeNow >= 0 ? Math.min(safeNow, MAX_SAFE_INPUT_TIME_SEC) : 0;
+    if (
+      !Number.isFinite(this.lastUpdateNowSec) ||
+      this.lastUpdateNowSec < 0 ||
+      this.lastUpdateNowSec > MAX_SAFE_INPUT_TIME_SEC
+    ) {
+      this.lastUpdateNowSec = cleanNow;
     }
     if (
-      safeNow < prevNow - BACKWARDS_CLOCK_THRESHOLD_SEC ||
-      safeNow < this.highWaterNowSec - BACKWARDS_CLOCK_THRESHOLD_SEC
+      !Number.isFinite(this.highWaterNowSec) ||
+      this.highWaterNowSec < 0 ||
+      this.highWaterNowSec > MAX_SAFE_INPUT_TIME_SEC
     ) {
-      this.handleBackwardsClockJump(safeNow, Math.max(prevNow, this.highWaterNowSec));
+      this.highWaterNowSec = Math.max(this.lastUpdateNowSec, cleanNow);
+    }
+    const prevNow = this.lastUpdateNowSec;
+    if (cleanNow > this.highWaterNowSec) {
+      this.highWaterNowSec = cleanNow;
+    }
+    if (
+      cleanNow < prevNow - BACKWARDS_CLOCK_THRESHOLD_SEC ||
+      cleanNow < this.highWaterNowSec - BACKWARDS_CLOCK_THRESHOLD_SEC
+    ) {
+      this.handleBackwardsClockJump(cleanNow, Math.max(prevNow, this.highWaterNowSec));
     } else {
-      this.lastUpdateNowSec = safeNow;
+      this.lastUpdateNowSec = cleanNow;
     }
     const targetCtx = ctx ?? this.ctx;
     if (
@@ -4200,7 +4328,12 @@ export class ProceduralMusicEngine {
     ) {
       const clampedTargetCtx = Math.min(targetCtx.currentTime, MAX_SAFE_INPUT_TIME_SEC);
       this.lastCtxTime = clampedTargetCtx;
-      if (clampedTargetCtx > this.highWaterCtxTime) {
+      if (
+        !Number.isFinite(this.highWaterCtxTime) ||
+        this.highWaterCtxTime < 0 ||
+        this.highWaterCtxTime > MAX_SAFE_INPUT_TIME_SEC ||
+        clampedTargetCtx > this.highWaterCtxTime
+      ) {
         this.highWaterCtxTime = clampedTargetCtx;
       }
     }
@@ -4298,18 +4431,50 @@ export class ProceduralMusicEngine {
     if (Number.isFinite(ctx.currentTime) && ctx.currentTime >= 0) {
       return Math.min(ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC);
     }
-    return this.lastUpdateNowSec;
+    return Number.isFinite(this.lastUpdateNowSec) && this.lastUpdateNowSec >= 0
+      ? Math.min(this.lastUpdateNowSec, MAX_SAFE_INPUT_TIME_SEC)
+      : 0;
   }
 
   private resolveNowSec(): number {
     const ctx = this.ctx;
-    if (
+    const hasValidCtxTime =
       ctx !== null &&
       ctx.state !== 'closed' &&
       Number.isFinite(ctx.currentTime) &&
-      ctx.currentTime >= 0
+      ctx.currentTime >= 0;
+    const clampedCtxTime = hasValidCtxTime
+      ? Math.min(ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC)
+      : 0;
+    if (
+      !Number.isFinite(this.lastUpdateNowSec) ||
+      this.lastUpdateNowSec < 0 ||
+      this.lastUpdateNowSec > MAX_SAFE_INPUT_TIME_SEC
     ) {
-      const clampedCtxTime = Math.min(ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC);
+      this.lastUpdateNowSec = clampedCtxTime;
+    }
+    if (
+      !Number.isFinite(this.highWaterNowSec) ||
+      this.highWaterNowSec < 0 ||
+      this.highWaterNowSec > MAX_SAFE_INPUT_TIME_SEC
+    ) {
+      this.highWaterNowSec = Math.max(this.lastUpdateNowSec, clampedCtxTime);
+    }
+    if (
+      !Number.isFinite(this.lastCtxTime) ||
+      this.lastCtxTime < 0 ||
+      this.lastCtxTime > MAX_SAFE_INPUT_TIME_SEC
+    ) {
+      this.lastCtxTime = clampedCtxTime;
+    }
+    if (
+      !Number.isFinite(this.highWaterCtxTime) ||
+      this.highWaterCtxTime < 0 ||
+      this.highWaterCtxTime > MAX_SAFE_INPUT_TIME_SEC
+    ) {
+      this.highWaterCtxTime = Math.max(this.lastCtxTime, clampedCtxTime);
+    }
+    if (hasValidCtxTime) {
       const highRef = Math.max(this.lastUpdateNowSec, this.highWaterNowSec);
       const highCtxRef = Math.max(this.lastCtxTime, this.highWaterCtxTime);
       const clockRegressed = clampedCtxTime < highCtxRef - BACKWARDS_CLOCK_THRESHOLD_SEC;

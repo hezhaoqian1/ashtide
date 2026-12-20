@@ -40,6 +40,16 @@ const MAX_SAFE_CLIP_VERTEX_ABS = 2e6;
 /** 12-step rounded macro-quantization (`q(1%)=0`, `q(5%)=1/12>0`) guaranteeing 0% < 5% and 0 float & 0 8-bit inversions across all built-in/custom rims & fade levels. */
 const KNOCKBACK_FLASH_MACRO_STEPS = 12;
 
+function isPoisonedOrExpiredSlot(elapsedMs: number, lifeMs: number): boolean {
+  return (
+    !Number.isFinite(elapsedMs) ||
+    elapsedMs < 0 ||
+    !Number.isFinite(lifeMs) ||
+    lifeMs <= 0 ||
+    elapsedMs >= lifeMs
+  );
+}
+
 export const KNOCKBACK_NORMAL_RIM_STEADY_HEX = 0x94a3b8;
 export const KNOCKBACK_NORMAL_RIM_FLASH_HEX = 0xe2e8f0;
 export const KNOCKBACK_CRIT_RIM_STEADY_HEX = 0xd99226;
@@ -1166,24 +1176,31 @@ export class KnockbackAfterimagePool {
       this.brightBurstTick = -1;
       this.brightBurstState = false;
     }
-    if (dt <= 0) {
-      return;
-    }
     if (this.count === 0) {
       return;
     }
+    let live = 0;
     for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
       const slot = this.slots[i]!;
       if (!slot.active) {
         continue;
       }
-      slot.elapsedMs += dt;
-      if (slot.elapsedMs >= slot.lifeMs) {
+      const prevElapsed = slot.elapsedMs;
+      const lifeMs = slot.lifeMs;
+      const nextElapsed = prevElapsed + dt;
+      if (
+        isPoisonedOrExpiredSlot(prevElapsed, lifeMs) ||
+        isPoisonedOrExpiredSlot(nextElapsed, lifeMs)
+      ) {
         slot.active = false;
         slot.elapsedMs = 0;
-        this.count -= 1;
+        slot.lifeMs = KNOCKBACK_AFTERIMAGE_MIN_LIFE_MS;
+        continue;
       }
+      slot.elapsedMs = nextElapsed;
+      live += 1;
     }
+    this.count = live;
   }
 
   public render(
@@ -1879,12 +1896,17 @@ export class HitRecoilController {
 
   public update(dtMs: number): void {
     const dt = sanitizeCooldownDtMs(dtMs);
-    if (dt <= 0 || this.count === 0) {
+    if (this.count <= 0) {
       return;
     }
     for (let i = this.count - 1; i >= 0; i -= 1) {
-      const nextElapsed = this.elapsedMss[i]! + dt;
-      if (nextElapsed >= this.durationMss[i]!) {
+      const prevElapsed = this.elapsedMss[i]!;
+      const durationMs = this.durationMss[i]!;
+      const nextElapsed = prevElapsed + dt;
+      if (
+        isPoisonedOrExpiredSlot(prevElapsed, durationMs) ||
+        isPoisonedOrExpiredSlot(nextElapsed, durationMs)
+      ) {
         this.removeDenseAt(i);
       } else {
         this.elapsedMss[i] = nextElapsed;

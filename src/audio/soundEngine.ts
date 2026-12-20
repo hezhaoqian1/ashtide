@@ -7276,22 +7276,44 @@ export class ProceduralSoundEngine {
   }
 
   private sampleCurrentMasterGain(now: number): number {
-    if (now <= this.rmpT0) {
-      return this.rmpG0;
-    }
+    const fallback = clamp01(this.effGain());
     if (
-      now >= this.rmpT1 ||
-      this.rmpT1 <= this.rmpT0
+      !isFiniteNum(this.rmpG0) ||
+      !isFiniteNum(this.rmpG1) ||
+      !isFiniteNum(this.rmpT0) ||
+      !isFiniteNum(this.rmpT1)
     ) {
-      return this.rmpG1;
+      const anchor = sanitizeAudioTimeSec(now, MAX_SAFE_AUDIO_TIME_SEC);
+      this.rmpT0 = anchor;
+      this.rmpT1 = anchor;
+      this.rmpG0 = fallback;
+      this.rmpG1 = fallback;
+      return fallback;
     }
-    const progress =
-      (now - this.rmpT0) /
-      (this.rmpT1 - this.rmpT0);
-    return clamp01(
-      this.rmpG0 +
-        (this.rmpG1 - this.rmpG0) * progress,
-    );
+    const g0 = clamp01(this.rmpG0);
+    const g1 = clamp01(this.rmpG1);
+    if (g0 !== this.rmpG0) {
+      this.rmpG0 = g0;
+    }
+    if (g1 !== this.rmpG1) {
+      this.rmpG1 = g1;
+    }
+    if (!isFiniteNum(now)) {
+      return fallback;
+    }
+    if (now <= this.rmpT0) {
+      return g0;
+    }
+    if (now >= this.rmpT1 || this.rmpT1 <= this.rmpT0) {
+      return g1;
+    }
+    const span = this.rmpT1 - this.rmpT0;
+    if (!isFiniteNum(span) || span <= 0) {
+      return fallback;
+    }
+    const progress = (now - this.rmpT0) / span;
+    const interpolated = g0 + (g1 - g0) * progress;
+    return isFiniteNum(interpolated) ? clamp01(interpolated) : fallback;
   }
 
   private applyMasterGainRamp(): void {
@@ -7300,7 +7322,7 @@ export class ProceduralSoundEngine {
     }
     const now = this.safeNow();
     this.syncAudioClock(now, false);
-    const target = this.effGain();
+    const target = clamp01(this.effGain());
 
     if (this.ctx.state !== 'running') {
       try {
@@ -7965,29 +7987,40 @@ export class ProceduralSoundEngine {
   }
 
   private syncAudioClock(nowSec: number, reanchorMasterGain = true): void {
-    if (nowSec < this.lastObservedTimeSec) {
-      this.lastObservedTimeSec = nowSec;
+    const safeNow = sanitizeAudioTimeSec(nowSec, MAX_SAFE_AUDIO_TIME_SEC);
+    if (
+      !isFiniteNum(this.lastObservedTimeSec) ||
+      this.lastObservedTimeSec < 0 ||
+      this.lastObservedTimeSec > MAX_SAFE_AUDIO_TIME_SEC
+    ) {
+      this.lastObservedTimeSec = safeNow;
+      return;
+    }
+    if (safeNow < this.lastObservedTimeSec) {
+      this.lastObservedTimeSec = safeNow;
       this.lastPlayedMs.clear();
       this.lastBunkerAlertTier = 0;
       this.musicHeavyDuckUntilSec = 0;
       this.dckRaw = 0;
-      this.rmpT0 = nowSec;
-      this.rmpT1 = nowSec;
+      this.rmpT0 = safeNow;
+      this.rmpT1 = safeNow;
       if (reanchorMasterGain) {
-        const settledGain = this.effGain();
+        const settledGain = clamp01(this.effGain());
         this.rmpG0 = settledGain;
         this.rmpG1 = settledGain;
         if (this.masterGain !== null && this.ctx !== null && this.ctx.state !== 'closed') {
           try {
-            this.masterGain.gain.cancelScheduledValues(nowSec);
-            this.masterGain.gain.setValueAtTime(settledGain, nowSec);
+            this.masterGain.gain.cancelScheduledValues(safeNow);
+            this.masterGain.gain.setValueAtTime(settledGain, safeNow);
             this.masterGain.gain.value = settledGain;
           } catch {
             // Ignore scheduling errors on closed or invalid audio context state.
           }
         }
       } else {
-        this.rmpG0 = this.rmpG1;
+        const safeG1 = isFiniteNum(this.rmpG1) ? clamp01(this.rmpG1) : clamp01(this.effGain());
+        this.rmpG0 = safeG1;
+        this.rmpG1 = safeG1;
       }
       const fading = this.fadingVoiceHandles;
       for (let i = fading.length - 1; i >= 0; i -= 1) {
@@ -7997,10 +8030,10 @@ export class ProceduralSoundEngine {
         }
       }
       fading.length = 0;
-      this.pruneExpiredVoices(nowSec);
+      this.pruneExpiredVoices(safeNow);
       return;
     }
-    this.lastObservedTimeSec = nowSec;
+    this.lastObservedTimeSec = safeNow;
   }
 
   private addPan(
@@ -8688,7 +8721,12 @@ export class ProceduralSoundEngine {
     if (throttleMs > 0) {
       this.lastPlayedMs.set(throttleKey, nowMs);
     }
-    if (nowSec < this.lastObservedTimeSec) {
+    if (
+      !isFiniteNum(this.lastObservedTimeSec) ||
+      this.lastObservedTimeSec < 0 ||
+      this.lastObservedTimeSec > MAX_SAFE_AUDIO_TIME_SEC ||
+      nowSec < this.lastObservedTimeSec
+    ) {
       this.lastObservedTimeSec = nowSec;
     }
 
@@ -8718,11 +8756,27 @@ export class ProceduralSoundEngine {
             this.musicEngine.triggerDuck(0.3, 0.015, 0.22, 0.5, duckNowSec);
             this.musicHeavyDuckUntilSec = duckNowSec + 0.015 + 0.22 + 0.23;
             this.dckRaw = nowSec + 0.015 + 0.22 + 0.23;
-          } else if (
-            nowSec >= this.dckRaw &&
-            (nowSec > MAX_SAFE_MUSIC_TIME_SEC || duckNowSec >= this.musicHeavyDuckUntilSec)
-          ) {
-            this.musicEngine.triggerDuck(0.62, 0.015, 0.08, 0.26, duckNowSec);
+          } else {
+            if (
+              !isFiniteNum(this.dckRaw) ||
+              this.dckRaw < 0 ||
+              this.dckRaw > MAX_SAFE_SCHEDULE_TIME_SEC
+            ) {
+              this.dckRaw = 0;
+            }
+            if (
+              !isFiniteNum(this.musicHeavyDuckUntilSec) ||
+              this.musicHeavyDuckUntilSec < 0 ||
+              this.musicHeavyDuckUntilSec > MAX_SAFE_SCHEDULE_TIME_SEC
+            ) {
+              this.musicHeavyDuckUntilSec = 0;
+            }
+            if (
+              nowSec >= this.dckRaw &&
+              (nowSec > MAX_SAFE_MUSIC_TIME_SEC || duckNowSec >= this.musicHeavyDuckUntilSec)
+            ) {
+              this.musicEngine.triggerDuck(0.62, 0.015, 0.08, 0.26, duckNowSec);
+            }
           }
         }
       } catch {

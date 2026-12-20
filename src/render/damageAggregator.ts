@@ -1070,6 +1070,20 @@ export class DenseDamageAggregator {
   flush(dtMs: number, activePopupCount = 0): readonly AggregatedDamageSpawn[] {
     const dt = sanitizeDtMs(dtMs);
     const safeActive = sanitizeActiveCount(activePopupCount);
+    if (
+      !Number.isFinite(this.elapsedWindowMs) ||
+      this.elapsedWindowMs < 0 ||
+      this.elapsedWindowMs === 0
+    ) {
+      this.elapsedWindowMs = 0;
+    }
+    if (
+      !Number.isFinite(this.recentCritLoad) ||
+      this.recentCritLoad < 0 ||
+      this.recentCritLoad === 0
+    ) {
+      this.recentCritLoad = 0;
+    }
     if (safeActive === 0) {
       this.recentCritLoad = 0;
     } else if (dt > 0 && this.recentCritLoad > 0) {
@@ -1122,6 +1136,20 @@ export class DenseDamageAggregator {
   }
 
   flushNow(activePopupCount = 0): readonly AggregatedDamageSpawn[] {
+    if (
+      !Number.isFinite(this.elapsedWindowMs) ||
+      this.elapsedWindowMs < 0 ||
+      this.elapsedWindowMs === 0
+    ) {
+      this.elapsedWindowMs = 0;
+    }
+    if (
+      !Number.isFinite(this.recentCritLoad) ||
+      this.recentCritLoad < 0 ||
+      this.recentCritLoad === 0
+    ) {
+      this.recentCritLoad = 0;
+    }
     if (this.pendingHitCount === 0) {
       this.elapsedWindowMs = 0;
       return EMPTY_AGGREGATED_OUTPUT;
