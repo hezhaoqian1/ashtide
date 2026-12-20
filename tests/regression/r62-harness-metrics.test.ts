@@ -13679,3 +13679,516 @@ describe('[R102-6] Determinism verification rejects zero-combat vacuous timeouts
     }
   });
 });
+
+describe('[R104-4 / R104-5] inspectMetricSpread sample-bound integrity and formatRunSummary alarm-branch hpLostThroughTide10 validation', () => {
+  type SpreadInput = Parameters<typeof formatComparableHighVarianceWarning>[0];
+
+  const makeCleanMetric = (
+    overrides?: Readonly<Record<string, unknown>>,
+  ): Record<string, unknown> => ({
+    count: 3,
+    min: 1.5,
+    median: 1.6,
+    max: 1.7,
+    spreadRatio: 0.05,
+    highVarianceWarning: false,
+    ...overrides,
+  });
+
+  const makeR104SummaryReport = (difficultyGate: Record<string, unknown>): PlaytestRunReport => ({
+    schemaVersion: 1,
+    timestampIso: '2026-12-20T00:00:00.000Z',
+    url: 'http://127.0.0.1:4173/?seed=20261129',
+    mode: 'normal',
+    policy: 'dumb',
+    noHitstop: false,
+    ticksPerFrame: 1,
+    environment: {
+      gitCommit: '01234567',
+      gitDirty: false,
+      gameTreeHash: 'abcdef123456',
+      gameDirty: false,
+      qaHarnessTreeHash: '123456abcdef',
+      qaHarnessDirty: false,
+      phaserMode: 'slim',
+      unlockAllCards: false,
+      startTide: null,
+      screenshotsEnabled: false,
+      pace: 'fast',
+      policy: 'dumb',
+      policyVersion: 'dumb-v1',
+      chromeFlags: ['--headless=new'],
+      chromeVersion: 'HeadlessChrome/158.0.0.0',
+      rendererType: 'webgl2',
+      webglVendor: 'Google Inc.',
+      webglRenderer: 'ANGLE',
+      crossOriginIsolated: true,
+      timerResolutionMs: 0.005,
+      reducedMotion: false,
+      nodeVersion: 'v22.0.0',
+      platform: 'win32',
+      viewport: {
+        width: 540,
+        height: 960,
+        dpr: 1,
+        mobile: false,
+        backingWidth: 540,
+        backingHeight: 960,
+        textResolution: 1,
+      },
+    },
+    gameplay: {
+      outcome: 'victory',
+      turretId: 'ashrain',
+      simTurretId: 'ashrain',
+      policy: 'dumb',
+      selectedTurretConfirmed: 'ashrain',
+      unlockedCardCount: 16,
+      metaLoadStatus: 'ok',
+      seed: 20261129,
+      requestedSeed: 20261129,
+      startTide: null,
+      requestedStartTide: null,
+      stressTargetCount: null,
+      finalHp: 100,
+      maxHp: 100,
+      finalTide: 10,
+      finalTick: 100,
+      renderedFrames: 10,
+      warmupFrames: 0,
+      measuredFrames: 10,
+      combatFrames: 10,
+      kills: 20,
+      overheatCount: 0,
+      redlineFrames: 0,
+      redlineFrameRatio: 0,
+      overheatedFrames: 0,
+      overheatedFrameRatio: 0,
+      throttleTierFrames: [0, 10, 0, 0],
+      throttleDownCount: 0,
+      throttleUpCount: 0,
+      observedThrottleChanges: 0,
+      upgradesPickedCount: 0,
+      upgradesPicked: [],
+      appliedUpgrades: [],
+      preAppliedUpgrades: [],
+      bossEncountered: false,
+      bossDisplayName: null,
+      bossEncounters: [],
+      tideTimeline: [
+        {
+          tide: 1,
+          startTick: 0,
+          endTick: 100,
+          hpStart: 100,
+          hpEnd: 100,
+          hpLost: 0,
+          killsInTide: 20,
+          overheatsInTide: 0,
+          peakConcurrent: 4,
+          combatFrames: 10,
+          redlineFrames: 0,
+          overheatedFrames: 0,
+          throttleTierFrames: [0, 10, 0, 0],
+        },
+      ],
+      peakConcurrentByTide: { '1': 4 },
+      damageOverlapsPeak: 0,
+      consoleErrorCount: 0,
+      seenAshlingKinds: { crawler: 20 },
+      offeredCardIds: {},
+      unrecognizedAshlingKinds: [],
+      unrecognizedOfferedCardIds: [],
+      lastRunAshEarned: 0,
+      deathContext: null,
+    },
+    difficultyGate: difficultyGate as unknown as PlaytestRunReport['difficultyGate'],
+    performance: {
+      wallDurationMs: 40,
+      combatWallDurationMs: 40,
+      screenshotPauseMs: 0,
+      warmupFrames: 0,
+      measuredFrames: 10,
+      hitstopFrozenFrames: 0,
+      hitstopFrozenFrameRatio: 0,
+      effectiveFps: 250,
+      combatEffectiveFps: 250,
+      rafDtMs: { count: 9, min: 4, avg: 4, p50: 4, p95: 4, p99: 4, max: 4 },
+      frameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+      combatRafDtMs: { count: 9, min: 4, avg: 4, p50: 4, p95: 4, p99: 4, max: 4 },
+      combatFrameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+      simActiveCombatFrameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+      perfByTide: {
+        '1': {
+          combatFrames: 10,
+          simActiveCombatFrames: 10,
+          peakConcurrent: 4,
+          frameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+          simActiveFrameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+        },
+      },
+      longTaskCount: 0,
+      maxLongTaskMs: 0,
+      bootLongTaskCount: 0,
+      bootMaxLongTaskMs: 0,
+      combatLongTaskCount: 0,
+      combatMaxLongTaskMs: 0,
+      combatLongTasks: [],
+      heapSamplesMb: [20],
+      heapTimeline: [{ frame: 10, usedMb: 20 }],
+      heapPeakMb: 20,
+      cdpJsHeapUsedMb: 20,
+      cdpJsHeapTotalMb: 32,
+      cdpPostGcStartMb: 18,
+      cdpPostGcStartFrame: 0,
+      cdpPostGcEndMb: 20,
+      cdpPostGcEndFrame: 10,
+      cdpRetainedDeltaMb: 2,
+      cdpHeapTimeline: [
+        { frame: 0, tide: 1, usedMb: 18 },
+        { frame: 10, tide: 1, usedMb: 20 },
+      ],
+      heapSummarySource: 'cdp_timeline',
+      heapSummary: { startMb: 18, peakMb: 20, endMb: 20, slopeMbPer1kFrames: 200 },
+      cdpHeapSummary: { startMb: 18, peakMb: 20, endMb: 20, slopeMbPer1kFrames: 200 },
+    },
+    screenshots: [],
+    consoleErrors: [],
+  });
+
+  it('[R104-4] rejects own NaN/non-finite/non-number, non-positive median/max, and inverted min/median/max across warning and summary formatters while preserving omitted-field prototype parity', () => {
+    // 1. Exact audit repro: min=NaN, median=0, max=NaN with highVarianceWarning=false MUST NOT return null or print highVarianceWarning=false
+    const nanZeroRepro = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: {
+        count: 3,
+        min: Number.NaN,
+        median: 0,
+        max: Number.NaN,
+        spreadRatio: 0.05,
+        highVarianceWarning: false,
+      },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const nanZeroWarn = formatComparableHighVarianceWarning(nanZeroRepro);
+    expect(nanZeroWarn).not.toBeNull();
+    expect(nanZeroWarn!).toContain('HIGH VARIANCE WARNING:');
+    expect(nanZeroWarn!).toContain('invalid sample(s): p50(min=NaNms, median=0ms, max=NaNms)');
+    expect(nanZeroWarn!).toContain('median=0ms <= 0ms');
+    const nanZeroSummary = formatComparableMultiRunSpreadSummary(nanZeroRepro);
+    expect(nanZeroSummary).not.toContain('highVarianceWarning=false');
+    expect(nanZeroSummary).toContain('highVarianceWarning=true');
+
+    // 2. Corrupted own min/median/max (NaN, +Infinity, string, null, own undefined, null-proto obj) with positive finite peers -> warning + <invalid>
+    const invalidSampleCases: readonly [string, Record<string, unknown>, string][] = [
+      ['min-NaN', makeCleanMetric({ min: Number.NaN }), 'p50(min=NaNms, median=1.6ms, max=1.7ms)'],
+      ['median-NaN', makeCleanMetric({ median: Number.NaN }), 'p50(min=1.5ms, median=NaNms, max=1.7ms)'],
+      ['max-NaN', makeCleanMetric({ max: Number.NaN }), 'p50(min=1.5ms, median=1.6ms, max=NaNms)'],
+      ['min-posInf', makeCleanMetric({ min: Number.POSITIVE_INFINITY }), 'p50(min=Infinityms, median=1.6ms, max=1.7ms)'],
+      ['max-posInf', makeCleanMetric({ max: Number.POSITIVE_INFINITY }), 'p50(min=1.5ms, median=1.6ms, max=Infinityms)'],
+      ['min-string', makeCleanMetric({ min: 'bad' }), 'p50(min=badms, median=1.6ms, max=1.7ms)'],
+      ['median-null', makeCleanMetric({ median: null }), 'p50(min=1.5ms, median=nullms, max=1.7ms)'],
+      ['max-own-undefined', makeCleanMetric({ max: undefined }), 'p50(min=1.5ms, median=1.6ms, max=undefinedms)'],
+      ['min-null-proto', makeCleanMetric({ min: Object.create(null) }), 'p50(min=[object]ms, median=1.6ms, max=1.7ms)'],
+      // Inverted positive finite bounds
+      ['max-lt-min', makeCleanMetric({ min: 5, median: 3, max: 1 }), 'p50(min=5ms, median=3ms, max=1ms)'],
+      ['median-gt-max', makeCleanMetric({ min: 1, median: 10, max: 2 }), 'p50(min=1ms, median=10ms, max=2ms)'],
+      ['median-lt-min', makeCleanMetric({ min: 5, median: 2, max: 10 }), 'p50(min=5ms, median=2ms, max=10ms)'],
+      [
+        'sparse-max-lt-min',
+        { count: 3, min: 5, max: 1, spreadRatio: 0.05, highVarianceWarning: false },
+        'p50(min=5ms, max=1ms)',
+      ],
+      [
+        'sparse-median-gt-max',
+        { count: 3, median: 10, max: 2, spreadRatio: 0.05, highVarianceWarning: false },
+        'p50(median=10ms, max=2ms)',
+      ],
+    ];
+    for (const [label, badSpread, expectedFragment] of invalidSampleCases) {
+      const res = {
+        comparable: true,
+        issues: [],
+        thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+        spread: badSpread,
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const warn = formatComparableHighVarianceWarning(res);
+      expect(warn, `case=${label} warning must not be null`).not.toBeNull();
+      expect(warn!, `case=${label} warning must include invalid sample section`).toContain(
+        `invalid sample(s): ${expectedFragment}`,
+      );
+      const summary = formatComparableMultiRunSpreadSummary(res);
+      expect(summary, `case=${label} summary must not print highVarianceWarning=false`).not.toContain(
+        'highVarianceWarning=false',
+      );
+      expect(summary, `case=${label} summary must print highVarianceWarning=<invalid>`).toContain(
+        'highVarianceWarning=<invalid>',
+      );
+    }
+
+    // 3. Non-positive own median / max (with positive min or omitted min) MUST fail closed without blaming min
+    const nonPosMedianMaxCases: readonly [string, Record<string, unknown>, string][] = [
+      ['median-neg', makeCleanMetric({ min: 1.5, median: -5, max: 2 }), 'median=-5ms <= 0ms'],
+      ['median-zero', makeCleanMetric({ min: 1.5, median: 0, max: 2 }), 'median=0ms <= 0ms'],
+      ['max-zero', makeCleanMetric({ min: 1.5, median: 1.5, max: 0 }), 'max=0ms <= 0ms'],
+      ['max-negInf', makeCleanMetric({ min: 1.5, median: 1.5, max: Number.NEGATIVE_INFINITY }), 'max=-Infinityms <= 0ms'],
+      [
+        'omitted-min-median-zero',
+        { count: 3, median: 0, max: 2, spreadRatio: 0.05, highVarianceWarning: false },
+        'median=0ms <= 0ms',
+      ],
+    ];
+    for (const [label, nonPosSpread, expectedNonPos] of nonPosMedianMaxCases) {
+      const res = {
+        comparable: true,
+        issues: [],
+        thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+        spread: nonPosSpread,
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const warn = formatComparableHighVarianceWarning(res);
+      expect(warn, `case=${label} warning must not be null`).not.toBeNull();
+      expect(warn!, `case=${label} must report accurate non-positive bound`).toContain(expectedNonPos);
+      expect(warn!, `case=${label} must not falsely report min <= 0ms`).not.toContain('min=1.5ms <= 0ms');
+      const summary = formatComparableMultiRunSpreadSummary(res);
+      expect(summary, `case=${label} summary must print highVarianceWarning=true`).toContain(
+        'highVarianceWarning=true',
+      );
+    }
+
+    // 4. Tail and simActive metrics propagate invalid sample bounds to warning and aggregate labels
+    const badTailAndSim = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: makeCleanMetric(),
+      simActiveSpread: makeCleanMetric({ min: 5, median: 3, max: 1 }),
+      tailSpread: {
+        p95: makeCleanMetric(),
+        p99: makeCleanMetric({ median: Number.NaN }),
+      },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const badTailAndSimWarn = formatComparableHighVarianceWarning(badTailAndSim);
+    expect(badTailAndSimWarn).not.toBeNull();
+    expect(badTailAndSimWarn!).toContain('simActive.p50(min=5ms, median=3ms, max=1ms)');
+    expect(badTailAndSimWarn!).toContain('p99(min=1.5ms, median=NaNms, max=1.7ms)');
+    const badTailAndSimSummary = formatComparableMultiRunSpreadSummary(badTailAndSim);
+    expect(badTailAndSimSummary).toContain(
+      'highVarianceWarning=<invalid> tailHighVarianceWarning=<invalid>',
+    );
+
+    // 4b. Flagged metric (highVarianceWarning=true) with corrupted sample bounds still emits invalid sample(s) and keeps highVarianceWarning=true
+    const flaggedInvalidSample = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: makeCleanMetric({ min: Number.NaN, highVarianceWarning: true }),
+      p50HighVarianceWarning: true,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const flaggedInvalidWarn = formatComparableHighVarianceWarning(flaggedInvalidSample);
+    expect(flaggedInvalidWarn).not.toBeNull();
+    expect(flaggedInvalidWarn!).toContain('invalid sample(s): p50(min=NaNms, median=1.6ms, max=1.7ms)');
+    expect(formatComparableMultiRunSpreadSummary(flaggedInvalidSample)).toContain(
+      'highVarianceWarning=true tailHighVarianceWarning=false',
+    );
+
+    // 5. Prototype-pollution guard & omitted-field legacy parity (including Object.prototype)
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'min', { value: Number.NaN, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'median', { value: -5, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'max', { value: 'bad', configurable: true, writable: true });
+    try {
+      const sparseOwnClean = {
+        comparable: true,
+        issues: [],
+        spread: { count: 3, median: 2, max: 2, spreadRatio: 0.05, highVarianceWarning: false },
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      expect(formatComparableHighVarianceWarning(sparseOwnClean)).toBeNull();
+      expect(formatComparableMultiRunSpreadSummary(sparseOwnClean)).toContain(
+        'highVarianceWarning=false tailHighVarianceWarning=false',
+      );
+    } finally {
+      delete objProto['min'];
+      delete objProto['median'];
+      delete objProto['max'];
+    }
+  });
+
+  it('[R104-5] validates hpLostThroughTide10 integrity in formatRunSummary when difficultyGate.alarms.length > 0 without regressing valid alarms', () => {
+    const alarmMsg = '[DIFFICULTY ALARM] dumb survived T10 with 0 damage';
+    const invalidAlarmHpCases: readonly [string, Record<string, unknown>, string][] = [
+      [
+        'negative',
+        {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: -999,
+          alarms: [{ message: alarmMsg }],
+        },
+        'invalid hpLostThroughTide10=-999',
+      ],
+      [
+        'NaN',
+        {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: Number.NaN,
+          alarms: [{ message: alarmMsg }],
+        },
+        'invalid hpLostThroughTide10=NaN',
+      ],
+      [
+        'Infinity',
+        {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: Number.POSITIVE_INFINITY,
+          alarms: [{ message: alarmMsg }],
+        },
+        'invalid hpLostThroughTide10=Infinity',
+      ],
+      [
+        'null',
+        {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: null,
+          alarms: [{ message: alarmMsg }],
+        },
+        'invalid hpLostThroughTide10=n/a',
+      ],
+      [
+        'own-undefined',
+        {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: undefined,
+          alarms: [{ message: alarmMsg }],
+        },
+        'invalid hpLostThroughTide10=n/a',
+      ],
+      [
+        'omitted',
+        {
+          evaluated: true,
+          passed: false,
+          alarms: [{ message: alarmMsg }],
+        },
+        'invalid hpLostThroughTide10=n/a',
+      ],
+      [
+        'string',
+        {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: '10',
+          alarms: [{ message: alarmMsg }],
+        },
+        'invalid hpLostThroughTide10=10',
+      ],
+      [
+        'null-proto-obj',
+        {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: Object.create(null),
+          alarms: [{ message: alarmMsg }],
+        },
+        'invalid hpLostThroughTide10=[object]',
+      ],
+      [
+        'inherited-proto',
+        Object.assign(Object.create({ hpLostThroughTide10: 0 }) as Record<string, unknown>, {
+          evaluated: true,
+          passed: false,
+          alarms: [{ message: alarmMsg }],
+        }),
+        'invalid hpLostThroughTide10=n/a',
+      ],
+    ];
+
+    for (const [label, gate, expectedReason] of invalidAlarmHpCases) {
+      const out = formatRunSummary(`R104-5-${label}`, makeR104SummaryReport(gate));
+      const lines = out.split('\n');
+      const invalidIdx = lines.findIndex(
+        (l) =>
+          l.includes('difficultyGate: <invalid>') &&
+          l.includes(`inconsistent: evaluated=true with ${expectedReason}`),
+      );
+      const alarmIdx = lines.indexOf(`  ${alarmMsg}`);
+      expect(invalidIdx, `case=${label} must prepend invalid hpLostThroughTide10 diagnostic`).toBeGreaterThan(-1);
+      expect(alarmIdx, `case=${label} must still render alarm line after diagnostic`).toBeGreaterThan(invalidIdx);
+    }
+
+    // Global Object.prototype.hpLostThroughTide10 pollution MUST NOT bypass alarm-branch validation
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'hpLostThroughTide10', {
+      value: 0,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const protoPollutedOut = formatRunSummary(
+        'R104-5-GlobalProto',
+        makeR104SummaryReport({
+          evaluated: true,
+          passed: false,
+          alarms: [{ message: alarmMsg }],
+        }),
+      );
+      expect(protoPollutedOut).toContain(
+        'difficultyGate: <invalid> (inconsistent: evaluated=true with invalid hpLostThroughTide10=n/a)',
+      );
+      expect(protoPollutedOut).toContain(`  ${alarmMsg}`);
+    } finally {
+      delete objProto['hpLostThroughTide10'];
+    }
+
+    // Multiple alarms + malformed alarm with invalid hpLostThroughTide10 keeps every alarm line after the diagnostic
+    const multiAlarmInvalidHp = formatRunSummary(
+      'R104-5-MultiAlarm',
+      makeR104SummaryReport({
+        evaluated: true,
+        passed: false,
+        hpLostThroughTide10: -5,
+        alarms: [{ message: alarmMsg }, { message: '   ' }, { message: '[DIFFICULTY ALARM] second alarm' }],
+      }),
+    );
+    const multiLines = multiAlarmInvalidHp.split('\n');
+    const multiInvalidIdx = multiLines.indexOf(
+      '  difficultyGate: <invalid> (inconsistent: evaluated=true with invalid hpLostThroughTide10=-5)',
+    );
+    expect(multiInvalidIdx).toBeGreaterThan(-1);
+    expect(multiLines.slice(multiInvalidIdx + 1, multiInvalidIdx + 4)).toEqual([
+      `  ${alarmMsg}`,
+      '  <invalid>',
+      '  [DIFFICULTY ALARM] second alarm',
+    ]);
+
+    // Positive controls: valid hpLostThroughTide10 (0 or positive finite) prints alarm cleanly without <invalid>
+    for (const validHp of [0, 12.5]) {
+      const validOut = formatRunSummary(
+        `R104-5-Valid-${validHp}`,
+        makeR104SummaryReport({
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: validHp,
+          alarms: [{ message: alarmMsg }],
+        }),
+      );
+      expect(validOut).toContain(`  ${alarmMsg}`);
+      expect(validOut).not.toContain('difficultyGate: <invalid>');
+    }
+  });
+});
