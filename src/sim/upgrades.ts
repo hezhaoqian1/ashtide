@@ -2181,6 +2181,32 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
           cm.fieldRepairMaxPerTide = round2(prevCap + cap);
         }
       }
+      if (effect.postHoldEmpowerSec !== undefined) {
+        const nextSec = sanitizeFinite(effect.postHoldEmpowerSec, 0, 0, 2.0);
+        if (nextSec > 0) {
+          const prevSec = sanitizeFinite(cm.fieldRepairPostHoldEmpowerSec ?? 0, 0, 0, 2.0);
+          cm.fieldRepairPostHoldEmpowerSec = round4(clamp(prevSec + nextSec, 0, 2.0));
+        }
+      }
+      if (effect.postHoldDamageMultiplier !== undefined) {
+        const nextDmgMult = sanitizeFinite(effect.postHoldDamageMultiplier, 1, 1, 1.35);
+        if (nextDmgMult > 1) {
+          const prevDmgMult = sanitizeFinite(cm.fieldRepairPostHoldDamageMult ?? 1, 1, 1, 1.35);
+          cm.fieldRepairPostHoldDamageMult = round4(clamp(prevDmgMult * nextDmgMult, 1, 1.35));
+        }
+      }
+      if (effect.postHoldArmorShredBonus !== undefined) {
+        const nextShred = sanitizeFinite(effect.postHoldArmorShredBonus, 0, 0, 0.25);
+        if (nextShred > 0) {
+          const prevShred = sanitizeFinite(
+            cm.fieldRepairPostHoldArmorShredBonus ?? 0,
+            0,
+            0,
+            0.25,
+          );
+          cm.fieldRepairPostHoldArmorShredBonus = round4(clamp(prevShred + nextShred, 0, 0.25));
+        }
+      }
       break;
     }
 
