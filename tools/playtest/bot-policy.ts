@@ -647,8 +647,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       : 1.05;
   const FUEL_AIR_BLAST_MULT =
     typeof cardConstants?.fuelAirBlastRadiusMult === 'number' &&
-    Number.isFinite(cardConstants.fuelAirBlastRadiusMult)
-      ? cardConstants.fuelAirBlastRadiusMult
+    Number.isFinite(cardConstants.fuelAirBlastRadiusMult) &&
+    cardConstants.fuelAirBlastRadiusMult > 0
+      ? Math.min(10, Math.max(0.1, cardConstants.fuelAirBlastRadiusMult))
       : 0.95;
   const FEED_SERVO_FR_BONUS =
     typeof cardConstants?.feedServoFireRateBonus === 'number' &&
@@ -2358,6 +2359,39 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     return speed;
   }
 
+  function resolveAsherStopY(
+    a: TelemetryAsherSnapshot,
+    appliedCardIds?: readonly string[],
+  ): number {
+    if (a.isBoss) {
+      return resolveBossStopY(a);
+    }
+    if (a.kind === 'ember-spitter') {
+      return Math.max(TOP_ENGAGE_Y + 12, 325 - resolveSpitterStopBonusPx(appliedCardIds));
+    }
+    if (a.kind === 'scorch-hexer') {
+      return Math.max(TOP_ENGAGE_Y + 12, 415 - resolveSpitterStopBonusPx(appliedCardIds));
+    }
+    return 820;
+  }
+
+  function predictAsherWorldY(
+    a: TelemetryAsherSnapshot,
+    fuseSec: number,
+    appliedCardIds?: readonly string[],
+    ashencrownForm = 0,
+  ): number {
+    const simY = Number.isFinite(a.simY) ? a.simY : TOP_ENGAGE_Y;
+    const speed = estimateAsherWorldSpeed(a, appliedCardIds, ashencrownForm);
+    const stopY = resolveAsherStopY(a, appliedCardIds);
+    // [R108-1 R2] Align mortar lead/anchor prediction with src/sim/engine.ts:22170-22277
+    // (standoff stopY clamping) and engine.ts:9024 (never clamp backwards above simY).
+    const stopCapY = Math.min(820, Math.max(simY, stopY));
+    return Number.isFinite(speed) && speed > 0 && Number.isFinite(fuseSec) && fuseSec > 0
+      ? Math.min(stopCapY, simY + speed * fuseSec)
+      : simY;
+  }
+
   function countCard(appliedCardIds: readonly string[], cardId: string): number {
     let count = 0;
     for (let i = 0; i < appliedCardIds.length; i += 1) {
@@ -3504,6 +3538,31 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       : 0.5;
   }
 
+  // [R33-3 / R39-4 / R82-1 / R108-1] Effective delayed_mortar blast radius with positive finite SSOT guards
+  // (live SSOT cinderlob blastRadius=67, #37 scorch-fuel-air 0.95x shrink, optional #22 redline 1.15x).
+  function resolveCinderlobBlastRadius(
+    appliedCardIds: readonly string[],
+    inRedline = false,
+  ): number {
+    const baseRadius =
+      Number.isFinite(CINDERLOB_BLAST_RADIUS) && CINDERLOB_BLAST_RADIUS > 0
+        ? CINDERLOB_BLAST_RADIUS
+        : 67;
+    let mult = 1;
+    if (hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')) {
+      const fuelAirMult =
+        Number.isFinite(FUEL_AIR_BLAST_MULT) && FUEL_AIR_BLAST_MULT > 0
+          ? FUEL_AIR_BLAST_MULT
+          : 0.95;
+      mult *= fuelAirMult;
+    }
+    if (inRedline && hasCard(appliedCardIds, 'chassis-redline-governor')) {
+      mult *= 1.15;
+    }
+    const radius = baseRadius * mult;
+    return Number.isFinite(radius) && radius > 0 ? radius : 67;
+  }
+
   // [R99-3 R2] Safe upper bound on single-shot projectile flight ticks (accounting for #39's 0.92x speed
   // multiplier across src/data/turrets.ts range/speed/hover SSOT) before a fired shot can no longer hit
   // and plant a fresh #36 ember charge.
@@ -3547,11 +3606,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     coldBoreShieldBonusRatio = 0,
     ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
     alternatingEvenUnshieldedBonus = 0,
+    inRedline = false,
   ): BotAimDecision {
-    // [R33-3 / R39-4 / R82-1] #37 scorch-fuel-air shrinks live SSOT cinderlob mortar blast radius (67 * 0.95 = 63.65px)
-    const BLAST_RADIUS = hasCard(appliedCardIds, 'ballistics-scorch-fuel-air')
-      ? CINDERLOB_BLAST_RADIUS * FUEL_AIR_BLAST_MULT
-      : CINDERLOB_BLAST_RADIUS;
+    // [R33-3 / R39-4 / R82-1 / R108-1 R2] Align mortar blast radius with live SSOT (#37 0.95x shrink & #22 redline 1.15x expansion)
+    const BLAST_RADIUS = resolveCinderlobBlastRadius(appliedCardIds, inRedline);
     const FUSE_SEC = resolveCinderlobFuseSec(appliedCardIds);
     const activeAshencrownForm =
       ashencrownForm > 0 ? ashencrownForm : detectActiveAshencrownForm(engageable);
@@ -3571,7 +3629,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const a = engageable[i]!;
       const px = clamp(a.simX, ROAD_LEFT, ROAD_RIGHT);
       const py = clamp(
-        a.simY + estimateAsherWorldSpeed(a, appliedCardIds, activeAshencrownForm) * FUSE_SEC,
+        predictAsherWorldY(a, FUSE_SEC, appliedCardIds, activeAshencrownForm),
         TOP_ENGAGE_Y,
         815,
       );
@@ -4090,25 +4148,30 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         let rayScore = 0;
         let effectiveRayHitCap = baseCap;
         let farPierceGranted = false;
+        let farZoneHitQualified = false;
         for (let k = 0; k < Math.min(effectiveRayHitCap, aligned.length); k += 1) {
           const b = aligned[k]!.asher;
           const hitBlocksPierce = blocksLinePierce(b);
           const distToTarget = hasSniperHorizon
             ? Math.hypot(b.simX - TURRET_X, b.simY - TURRET_Y)
             : 0;
-          // [R105-3A / #706 Core Slice AM R2] #12 ballistics-sniper-horizon farPierceBonus:
+          // [R105-3A / R109-2 / #730 Core Slice AQ R2 / R79-1 / #741 Core Slice AS R159-1] #12 ballistics-sniper-horizon farPierceBonus:
           // - Without #33: granted ONCE per linear ray on the first non-shieldBlocksPierce far hit.
-          // - With #33 (R77-1 positive synergy): deferred until the pre-bonus #33 terminal hit below
-          //   so BOTH the original terminal hit AND the extended follow-through final hit get #33 credit.
+          // - With #33 (R77-1 / R79-1 / R159-1): deferred until the primary #33 terminal hit (baseCap - 1) below
+          //   while tracking farZoneHitQualified across earlier unblocked far hits so far-to-mid trajectories
+          //   preserve +farPierceBonus (single non-kill #33 terminal crit per projectile).
           if (
             hasSniperFarPierce &&
-            !hasTerminalExecution &&
             !farPierceGranted &&
             !hitBlocksPierce &&
             distToTarget > SNIPER_FAR_WORLD_PX
           ) {
-            farPierceGranted = true;
-            effectiveRayHitCap += SNIPER_FAR_PIERCE_BONUS;
+            if (!hasTerminalExecution) {
+              farPierceGranted = true;
+              effectiveRayHitCap += SNIPER_FAR_PIERCE_BONUS;
+            } else {
+              farZoneHitQualified = true;
+            }
           }
           const rampMult = isLance
             ? 1 + 0.21 * k
@@ -4217,21 +4280,24 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           if (hasSniperHorizon && distToTarget > SNIPER_FAR_WORLD_PX) {
             w = hasApproachingThreat ? w * 1.2 : w * 1.35 + 0.6;
           }
-          // [R49-3 / R105-3A / #706 Core Slice AM R2] #33 terminal-execution: guaranteed 135% crit + kill-refund bonus
-          // at terminal hit index (effectiveRayHitCap - 1). Under #12 farPierceBonus > 0, #706 grants the extra pierce
-          // AFTER firing #33 on the pre-bonus terminal hit (when far & unblocked), so both pre-bonus and follow-through
-          // final hits earn #33 terminal credit (double-terminal positive synergy).
-          if (hasTerminalExecution && k === effectiveRayHitCap - 1) {
+          // [R49-3 / R105-3A / R109-2 / #730 Core Slice AQ R2 / R79-1 / #741 Core Slice AS R159-1] #33 terminal-execution:
+          // guaranteed 135% crit + kill-refund bonus (blocked by tower-shield !hitBlocksPierce per engine.ts:12373)
+          // strictly ONCE per non-kill projectile at the primary terminal hit index (baseCap - 1).
+          // Under #12 farPierceBonus > 0, extra pierce is granted AFTER firing #33 on the primary terminal hit
+          // when unblocked and either an earlier unblocked hit qualified in the far zone (farZoneHitQualified) or
+          // this terminal hit is far, while subsequent #12 follow-through hits (k >= baseCap) deal normal far-range
+          // damage with NO 2nd free non-kill #33 terminal crit (engine.ts canProjectileTriggerTerminalExecution).
+          if (hasTerminalExecution && k === baseCap - 1) {
             w *= 1.55;
             const killThresh = isLance ? 180 : 260;
-            if (!b.isBoss && b.hp + b.shield <= killThresh) {
-              w += aligned.length > effectiveRayHitCap ? 1.4 : 0.45;
+            if (!hitBlocksPierce && !b.isBoss && b.hp + b.shield <= killThresh) {
+              w += aligned.length > baseCap ? 1.4 : 0.45;
             }
             if (
               hasSniperFarPierce &&
               !farPierceGranted &&
               !hitBlocksPierce &&
-              distToTarget > SNIPER_FAR_WORLD_PX
+              (farZoneHitQualified || distToTarget > SNIPER_FAR_WORLD_PX)
             ) {
               farPierceGranted = true;
               effectiveRayHitCap += SNIPER_FAR_PIERCE_BONUS;
@@ -4246,9 +4312,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return rayScore;
       };
 
-      // [R107-4] When ashrain+#22 shot parity is unknown, evaluate odd (maxHitsPerRay) and even
+      // [R107-4 / R109-2] When ashrain+#22 shot parity is unknown, evaluate odd (maxHitsPerRay) and even
       // (maxHitsPerRay + 1) branches separately so #12 farPierceBonus mutations never distort 50% EV
-      // weights or #33 terminal-hit placement (preserving #706 double-terminal synergy on both branches).
+      // weights or primary #33 terminal-hit placement on either branch.
       return hasHalfChanceRedlineExtraHit
         ? 0.5 * scoreAlignedWithBaseCap(maxHitsPerRay) +
             0.5 * scoreAlignedWithBaseCap(maxHitsPerRay + 1)
@@ -4701,6 +4767,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         let farHits = 0;
         let rayCap = baseCap;
         let farPierceGrantedOnBranch = false;
+        let farZoneHitQualified = false;
         for (let k = 0; k < Math.min(rayCap, aligned.length); k += 1) {
           const hitAsher = aligned[k]!.asher;
           const hitBlocksPierce = blocksLinePierce(hitAsher);
@@ -4709,10 +4776,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             Math.hypot(hitAsher.simX - TURRET_X, hitAsher.simY - TURRET_Y) > SNIPER_FAR_WORLD_PX;
           if (
             hasSniperFarPierceActive &&
+            hasTerminalExecution &&
             !farPierceGrantedOnBranch &&
             !hitBlocksPierce &&
-            isFarHit &&
-            (!hasTerminalExecution || k === rayCap - 1)
+            isFarHit
+          ) {
+            farZoneHitQualified = true;
+          }
+          if (
+            hasSniperFarPierceActive &&
+            !farPierceGrantedOnBranch &&
+            !hitBlocksPierce &&
+            (hasTerminalExecution
+              ? k === baseCap - 1 && (farZoneHitQualified || isFarHit)
+              : isFarHit)
           ) {
             farPierceGrantedOnBranch = true;
             rayCap += SNIPER_FAR_PIERCE_BONUS;
@@ -4767,9 +4844,69 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     engageable: readonly TelemetryAsherSnapshot[],
     appliedCardIds: readonly string[] = [],
     inRedline = false,
+    ashencrownForm = 0,
   ): { readonly x: number; readonly y: number; readonly asher: TelemetryAsherSnapshot | null } {
-    if (turretId === 'cinderlob' || engageable.length === 0) {
+    if (engageable.length === 0 || !Number.isFinite(aimX) || !Number.isFinite(aimY)) {
       return { x: aimX, y: aimY, asher: null };
+    }
+    if (turretId === 'cinderlob') {
+      // [R108-1 / #705 Core Slice AJ] Delayed mortar #47 twin-beam-filament anchors on the pre-hit center
+      // of the closest engageable enemy inside the effective blast circle (blastR + enemy radius, tie-broken
+      // by lowest id, matching src/sim/engine.ts:10790-10822), falling back to (aimX, aimY) when no enemy
+      // falls inside the blast.
+      const blastR = resolveCinderlobBlastRadius(appliedCardIds, inRedline);
+      const fuseSec = resolveCinderlobFuseSec(appliedCardIds);
+      const activeAshencrownForm =
+        ashencrownForm > 0 ? ashencrownForm : detectActiveAshencrownForm(engageable);
+      const tx = clamp(aimX, ROAD_LEFT, ROAD_RIGHT);
+      const ty = clamp(aimY, TOP_ENGAGE_Y, 808);
+      let bestTarget: TelemetryAsherSnapshot | null = null;
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      let bestId = Number.POSITIVE_INFINITY;
+      let bestX = aimX;
+      let bestY = aimY;
+      for (let i = 0; i < engageable.length; i += 1) {
+        const b = engageable[i]!;
+        if (
+          !Number.isFinite(b.simX) ||
+          !Number.isFinite(b.simY) ||
+          !Number.isFinite(b.hp) ||
+          !(b.hp > 0) ||
+          b.invulnerable === true
+        ) {
+          continue;
+        }
+        const bx = b.simX;
+        const by = predictAsherWorldY(b, fuseSec, appliedCardIds, activeAshencrownForm);
+        const safeRadius =
+          typeof b.radius === 'number' && Number.isFinite(b.radius)
+            ? clamp(b.radius, 0, 200)
+            : 16;
+        if (by + safeRadius <= TOP_ENGAGE_Y) {
+          continue;
+        }
+        const cdx = bx - tx;
+        const cdy = by - ty;
+        const cDistSq = cdx * cdx + cdy * cdy;
+        const cReach = blastR + safeRadius;
+        if (cDistSq > cReach * cReach + 1e-6) {
+          continue;
+        }
+        const cId = Number.isFinite(b.id) ? b.id : Number.POSITIVE_INFINITY;
+        if (
+          cDistSq < bestDistSq - 1e-9 ||
+          (Math.abs(cDistSq - bestDistSq) <= 1e-9 && cId < bestId)
+        ) {
+          bestDistSq = cDistSq;
+          bestId = cId;
+          bestTarget = b;
+          bestX = bx;
+          bestY = by;
+        }
+      }
+      return bestTarget !== null
+        ? { x: bestX, y: bestY, asher: bestTarget }
+        : { x: aimX, y: aimY, asher: null };
     }
     const rx = aimX - TURRET_X;
     const ry = aimY - TURRET_Y;
@@ -4925,9 +5062,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   ): BotAimDecision | null {
     if (turretId === 'cinderlob') {
       const leadY = clamp(
-        target.simY +
-          estimateAsherWorldSpeed(target, appliedCardIds, ashencrownForm) *
-            resolveCinderlobFuseSec(appliedCardIds),
+        predictAsherWorldY(
+          target,
+          resolveCinderlobFuseSec(appliedCardIds),
+          appliedCardIds,
+          ashencrownForm,
+        ),
         TOP_ENGAGE_Y,
         815,
       );
@@ -4999,6 +5139,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       engageable,
       appliedCardIds,
       inRedline,
+      rawAshencrownForm,
     );
     const recordAndReturn = (
       dec: BotAimDecision,
@@ -5112,6 +5253,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         engageable,
         appliedCardIds,
         inRedline,
+        rawAshencrownForm,
       );
       if (
         hasVolatileAshfall &&
@@ -5296,9 +5438,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         const anchorDist = Math.hypot(anchor.simX - TURRET_X, anchor.simY - TURRET_Y);
         if (turretId === 'cinderlob') {
           const leadY = clamp(
-            anchor.simY +
-              estimateAsherWorldSpeed(anchor, appliedCardIds) *
-                resolveCinderlobFuseSec(appliedCardIds),
+            predictAsherWorldY(anchor, resolveCinderlobFuseSec(appliedCardIds), appliedCardIds),
             TOP_ENGAGE_Y,
             815,
           );
@@ -5323,9 +5463,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const bossDist = Math.hypot(interruptBoss.simX - TURRET_X, interruptBoss.simY - TURRET_Y);
       if (turretId === 'cinderlob') {
         const leadY = clamp(
-          interruptBoss.simY +
-            estimateAsherWorldSpeed(interruptBoss, appliedCardIds) *
-              resolveCinderlobFuseSec(appliedCardIds),
+          predictAsherWorldY(interruptBoss, resolveCinderlobFuseSec(appliedCardIds), appliedCardIds),
           TOP_ENGAGE_Y,
           815,
         );
@@ -5373,9 +5511,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       );
       if (turretId === 'cinderlob') {
         const leadY = clamp(
-          ashencrownFloorTarget.simY +
-            estimateAsherWorldSpeed(ashencrownFloorTarget, appliedCardIds) *
-              resolveCinderlobFuseSec(appliedCardIds),
+          predictAsherWorldY(
+            ashencrownFloorTarget,
+            resolveCinderlobFuseSec(appliedCardIds),
+            appliedCardIds,
+          ),
           TOP_ENGAGE_Y,
           815,
         );
@@ -5497,6 +5637,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           coldBoreShieldBonusRatio,
           ashencrownBacklashMap,
           alternatingEvenUnshieldedBonus,
+          Boolean(inRedline),
         );
         break;
       case 'tidereel':
@@ -10593,8 +10734,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         // [C1-3] Zero-overheat tactical bot never triggers overheat-only blasts; avoid +4% heat tax
         return 10;
       case 'ballistics-sniper-horizon': {
-        // [R51-2 / R105-3A] tidereel excluded via CARD_EXCLUDED_TURRETS above; scale dynamically with SNIPER_FAR_PIERCE_BONUS
-        // (0 extra when farPierceBonus===0, scaled up when farPierceBonus > 0).
+        // [R51-2 / R105-3A / R109-2 / #730 Core Slice AQ R2] tidereel excluded via CARD_EXCLUDED_TURRETS above;
+        // scale dynamically with SNIPER_FAR_PIERCE_BONUS (0 extra when farPierceBonus===0, scaled up when > 0;
+        // under #33, R79-1 keeps primary #33 terminal crit unshifted and adds normal far follow-through pierce,
+        // retaining modest positive synergy without double-terminal crit inflation).
         const base = turretId === 'ridgebreaker' || turretId === 'ashlance' ? 90 : 36;
         const farPierceScoreBonus =
           SNIPER_FAR_PIERCE_BONUS > 0
@@ -10951,8 +11094,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return ownsKillVent || ownsGearshiftSurge ? base + 4 : base;
       }
       case 'ballistics-terminal-execution': {
-        // [R54-2] Exclusions (ashrain/cinderlob/mawbore) & conflicts (#44/#59) enforced via CARD_EXCLUDED_TURRETS / CARD_CONFLICTS above;
-        // Commit Q7 R2 preserves 50% non-terminal crit chance (no longer 0%), so #39 crit-mult cap clash is moderated (-8 vs old -16).
+        // [R54-2 / R109-2 / #730 Core Slice AQ R2] Exclusions (ashrain/cinderlob/mawbore) & conflicts (#44/#59)
+        // enforced via CARD_EXCLUDED_TURRETS / CARD_CONFLICTS above; Commit Q7 R2 preserves 50% non-terminal crit
+        // chance (no longer 0%), so #39 crit-mult cap clash is moderated (-8 vs old -16). Under #730 R79-1,
+        // #12 farPierceBonus preserves the primary #33 terminal crit and adds normal far follow-through pierce
+        // (single non-kill terminal crit), keeping a modest positive synergy (+4, not double-terminal inflated).
         if (ownsCapacitorStrike || ownsWeldDroneBay) {
           return 10;
         }

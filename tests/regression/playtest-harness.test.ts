@@ -59816,10 +59816,10 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('[R105-3A] wires #12 ballistics-sniper-horizon farPierceBonus [0, 2] SSOT, verifies real sim #12x#33 double-terminal positive synergy (#706), enables ashrain ray mode, models dual-terminal ray aim, and scales draft score', () => {
+    it('[R105-3A] wires #12 ballistics-sniper-horizon farPierceBonus [0, 2] SSOT, verifies real sim #12x#33 single non-kill terminal + far follow-through (#730 Core Slice AQ R2), enables ashrain ray mode, and scales draft score', () => {
       // (2A) Real createSimState / stepSim proof of #12 farPierceBonus (clamped [0, 2], granted once beyond 650u=487.5px
-      //      on non-shieldBlocksPierce hits; under #706 Core Slice AM R2, defers grant until #33 terminal hit so both
-      //      original terminal idx 2 and follow-through final idx 3 fire #33 terminal crits)
+      //      on non-shieldBlocksPierce hits; under #730 Core Slice AQ R2 / R79-1, defers grant until primary #33
+      //      terminal hit idx 2 so idx 2 fires #33 terminal crit and follow-through idx 3 deals normal far damage)
       const baseSniperCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!;
       const makeSyntheticSniperPool = (farPierceBonus: number): readonly AnyUpgradeCardDef[] => {
         const patched: UpgradeCardDef = {
@@ -59846,16 +59846,16 @@ describe('Playtest Harness Regression Suite', () => {
         expect(simClamp.cardMods.longRangeFarPierceBonus).toBe(2);
       }
 
-      // Live sim far-hit + #33 terminal-execution double-terminal synergy (#706 Core Slice AM R2) on ridgebreaker:
-      // Base #33 caps ridgebreaker starting pierceLeft at 2 (3 hits: idx 0, 1, 2 where idx 2 is terminal).
+      // Live sim far-hit + #33 terminal-execution single non-kill terminal (#730 Core Slice AQ R2 / R79-1) on ridgebreaker:
+      // Base #33 caps ridgebreaker starting pierceLeft at 2 (3 hits: idx 0, 1, 2 where idx 2 is primary terminal).
       // With #12 farPierceBonus=1, hitting beyond 650u=487.5px fires #33 terminal crit on idx 2 AND then grants +1
-      // pierce once -> hits 4 targets (idx 0..3) and idx 3 ALSO fires #33 follow-through terminal crit!
+      // pierce once -> hits 4 targets (idx 0..3) while follow-through idx 3 deals normal far-range damage (crits[3]===false)!
       const runRidgebreakerSniperTermSim = (opts: {
         readonly farPierceBonus: number;
         readonly ys: readonly [number, number, number, number];
         readonly frontKind?: 'ash-dragger' | 'slag-aegis';
         readonly frontShield?: number;
-      }): { readonly hits: boolean[]; readonly crits: boolean[] } => {
+      }): { readonly hits: boolean[]; readonly crits: boolean[]; readonly damages: number[] } => {
         const pool = makeSyntheticSniperPool(opts.farPierceBonus);
         const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
         const sim = createSimState(20261611, {
@@ -59889,6 +59889,7 @@ describe('Playtest Harness Regression Suite', () => {
 
         const hits = [false, false, false, false];
         const crits = [false, false, false, false];
+        const damages = [0, 0, 0, 0];
         for (let t = 0; t < 60; t += 1) {
           const evs = stepSim(sim, { aimX: TURRET_X, aimY: opts.ys[3], holdFire: t === 0, throttleTier: 1 });
           for (const ev of evs) {
@@ -59896,12 +59897,13 @@ describe('Playtest Harness Regression Suite', () => {
               const idx = targets.findIndex((a) => a.id === ev.targetId);
               if (idx >= 0) {
                 hits[idx] = true;
+                damages[idx] = ev.damage;
                 if (ev.isCrit) crits[idx] = true;
               }
             }
           }
         }
-        return { hits, crits };
+        return { hits, crits, damages };
       };
 
       // Far targets (y=350, 310, 270, 230 -> dists 510..630px > 487.5px):
@@ -59912,13 +59914,24 @@ describe('Playtest Harness Regression Suite', () => {
         true,
         true,
       ]);
-      expect(farSim.crits[0], '[R105-3A sim / #706] non-terminal idx 0 is not #33 terminal crit').toBe(false);
-      expect(farSim.crits[1], '[R105-3A sim / #706] non-terminal idx 1 is not #33 terminal crit').toBe(false);
+      expect(farSim.crits[0], '[R105-3A sim / #730] non-terminal idx 0 is not #33 terminal crit').toBe(false);
+      expect(farSim.crits[1], '[R105-3A sim / #730] non-terminal idx 1 is not #33 terminal crit').toBe(false);
       expect(
         farSim.crits[2],
-        '[R105-3A sim / #706] idx 2 fires #33 terminal crit before farPierceBonus extends pierce',
+        '[R105-3A sim / #730] idx 2 fires primary #33 terminal crit before farPierceBonus extends pierce',
       ).toBe(true);
-      expect(farSim.crits[3], '[R105-3A sim / #706] idx 3 ALSO fires follow-through #33 terminal crit').toBe(true);
+      expect(
+        farSim.crits[3],
+        '[R105-3A sim / #730 R79-1] follow-through idx 3 is normal far hit (NOT 2nd free #33 terminal crit)',
+      ).toBe(false);
+      expect(
+        farSim.damages[3],
+        '[R105-3A sim / #730 R79-1] follow-through idx 3 deals normal far damage matching idx 0',
+      ).toBeCloseTo(farSim.damages[0]!, 4);
+      expect(
+        farSim.damages[2],
+        '[R105-3A sim / #730 R79-1] primary terminal idx 2 deals >2x follow-through idx 3 damage',
+      ).toBeGreaterThan(farSim.damages[3]! * 2.0);
 
       // Near targets (y=600, 550, 500, 450 -> dists 260..410px <= 487.5px): NO farPierceBonus -> stops at idx 2!
       const nearSim = runRidgebreakerSniperTermSim({ farPierceBonus: 1, ys: [600, 550, 500, 450] });
@@ -60106,9 +60119,9 @@ describe('Playtest Harness Regression Suite', () => {
       const rDx = 110 / rightLen;
       const rDy = -560 / rightLen;
 
-      // Left column (3 far targets, terminal k=2 is spitter) vs Right column (4 far targets, k=3 is spitter):
-      // Under farPierceBonus=0 (cap=3): Left hits [dragger, dragger, spitter(terminal*1.55)] > Right [dragger, dragger, dragger] -> picks Left!
-      // Under farPierceBonus=1 (cap=3+1=4): Right hits [dragger, dragger, dragger, spitter(terminal*1.55)] > Left [dragger, dragger, spitter(non-terminal)] -> flips Right!
+      // Left column (3 far targets, primary terminal k=2 is cinder-brood) vs Right column (4 far targets, k=3 is spitter):
+      // Under farPierceBonus=0 (cap=3): Left [dragger, dragger, brood(term)] (9.852) > Right [dragger, dragger, dragger(term)] (6.9225) -> Left!
+      // Under farPierceBonus=1 (cap=3+1=4): Right adds normal far follow-through spitter@k=3 (6.9225 + 5.19 = 12.1125 > 9.852) -> flips Right!
       const l0 = mkRayPoint(lDx, lDy, 510);
       const l1 = mkRayPoint(lDx, lDy, 570);
       const l2 = mkRayPoint(lDx, lDy, 630);
@@ -60119,7 +60132,7 @@ describe('Playtest Harness Regression Suite', () => {
       const shiftScene = [
         makeAsher({ id: 105311, kind: 'ash-dragger', simX: l0.x, simY: l0.y, hp: 300, maxHp: 300 }),
         makeAsher({ id: 105312, kind: 'ash-dragger', simX: l1.x, simY: l1.y, hp: 300, maxHp: 300 }),
-        makeAsher({ id: 105313, kind: 'ember-spitter', simX: l2.x, simY: l2.y, hp: 100, maxHp: 100 }),
+        makeAsher({ id: 105313, kind: 'cinder-brood', simX: l2.x, simY: l2.y, hp: 300, maxHp: 300 }),
         makeAsher({ id: 105314, kind: 'ash-dragger', simX: r0.x, simY: r0.y, hp: 300, maxHp: 300 }),
         makeAsher({ id: 105315, kind: 'ash-dragger', simX: r1.x, simY: r1.y, hp: 300, maxHp: 300 }),
         makeAsher({ id: 105316, kind: 'ash-dragger', simX: r2.x, simY: r2.y, hp: 300, maxHp: 300 }),
@@ -60128,16 +60141,16 @@ describe('Playtest Harness Regression Suite', () => {
       const sniperTermCards = ['ballistics-sniper-horizon', 'ballistics-terminal-execution'] as const;
       expect(
         bot0.decideAim('tactical', 'ridgebreaker', shiftScene, sniperTermCards).aimX,
-        '[R105-3A] ridgebreaker farPierceBonus=0 (cap=3) must pick left column with k=2 terminal spitter',
+        '[R105-3A] ridgebreaker farPierceBonus=0 (cap=3) must pick left column with k=2 primary terminal brood',
       ).toBeLessThan(240);
       expect(
         bot1.decideAim('tactical', 'ridgebreaker', shiftScene, sniperTermCards).aimX,
-        '[R105-3A] ridgebreaker farPierceBonus=1 (cap=4) must extend cap once and shift #33 terminal hit to k=3 right column',
+        '[R105-3A] ridgebreaker farPierceBonus=1 (cap=4) must extend cap once for k=3 normal far follow-through spitter on right',
       ).toBeGreaterThan(300);
 
       // Once-per-ray cap check: 4-enemy left (k=3 spitter) vs 5-enemy right (k=4 spitter):
       // Under farPierceBonus=1 (cap=3+1=4, granted ONCE despite 4 far hits!): k=4 is NOT reached -> left wins!
-      // Under farPierceBonus=2 (cap=3+2=5): k=4 IS reached & terminal -> right wins!
+      // Under farPierceBonus=2 (cap=3+2=5): k=4 IS reached as normal far follow-through -> right wins!
       const l3 = mkRayPoint(lDx, lDy, 690);
       const r4 = mkRayPoint(rDx, rDy, 750);
       const oncePerRayScene = [
@@ -60157,14 +60170,14 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBeLessThan(240);
       expect(
         bot2.decideAim('tactical', 'ridgebreaker', oncePerRayScene, sniperTermCards).aimX,
-        '[R105-3A] farPierceBonus=2 grants +2 once per ray (cap=5) so k=4 terminal spitter on right wins',
+        '[R105-3A] farPierceBonus=2 grants +2 once per ray (cap=5) so k=4 follow-through spitter on right wins',
       ).toBeGreaterThan(300);
 
-      // #706 Core Slice AM R2 double-terminal positive synergy check in decidePiercingRayAim:
+      // #730 Core Slice AQ R2 primary-terminal preservation check in decidePiercingRayAim:
       // 3-target far left column [dragger, dragger, backline boss(k=2)] vs 4-target far right column
-      // [dragger, dragger, dragger, slag-carapace(k=3)]. Under #706, k=2 boss KEEPS #33 terminal crit
-      // (12.363 > 11.619), whereas pre-#706 shift stripped k=2 terminal crit (9.36 < 10.5465) and mis-aimed right!
-      const dualTerminalBossScene = [
+      // [dragger, dragger, dragger, slag-carapace(k=3)]. Under #730, k=2 boss KEEPS primary #33 terminal crit
+      // (12.363 > 9.9525), whereas stripping k=2 terminal crit would mis-aim right!
+      const primaryTerminalBossScene = [
         makeAsher({ id: 105331, kind: 'ash-dragger', simX: l0.x, simY: l0.y, hp: 300, maxHp: 300 }),
         makeAsher({ id: 105332, kind: 'ash-dragger', simX: l1.x, simY: l1.y, hp: 300, maxHp: 300 }),
         makeAsher({
@@ -60182,8 +60195,8 @@ describe('Playtest Harness Regression Suite', () => {
         makeAsher({ id: 105337, kind: 'slag-carapace', simX: r3.x, simY: r3.y, hp: 300, maxHp: 300 }),
       ];
       expect(
-        bot1.decideAim('tactical', 'ridgebreaker', dualTerminalBossScene, sniperTermCards).aimX,
-        '[R105-3A / #706] backline boss at k=2 keeps #33 terminal crit under farPierceBonus=1 and beats 4-target right column',
+        bot1.decideAim('tactical', 'ridgebreaker', primaryTerminalBossScene, sniperTermCards).aimX,
+        '[R105-3A / #730] backline boss at k=2 keeps primary #33 terminal crit under farPierceBonus=1 and beats 4-target right column',
       ).toBeLessThan(240);
 
       // (2E) Draft score scaling with sniperFarPierceBonus: 0 extra at 0, strictly higher at 1 and 2
@@ -63685,7 +63698,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(mountedDisplay2dProtected.webglVendor).toBeNull();
     });
 
-    it('[R107-4] computes exact odd/even parity EV for ashrain #12 farPierceBonus + #22 redline (bonus=1, bonus=2, and with #33 double-terminal synergy)', () => {
+    it('[R107-4] computes exact odd/even parity EV for ashrain #12 farPierceBonus + #22 redline (bonus=1, bonus=2, and with #33 single non-kill terminal #730)', () => {
       const liveConsts = readLiveBotCardConstants();
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
         createContext(Object.create(null)),
@@ -63768,15 +63781,16 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBeGreaterThan(300);
 
       // (4C) ashrain + #12 (farPierceBonus=1 & 2) + #22 + #33 (redline, unknown shotsFired):
-      //      Exact parity branches preserve #706 double-terminal positive synergy on BOTH odd and even branches!
+      //      Exact parity branches apply #730 R79-1 single non-kill #33 terminal crit on primary index (baseCap - 1)
+      //      and normal far follow-through on extended hits on BOTH odd and even branches!
       //      Bonus=1 (odd baseCap=1, even baseCap=2):
       //      Left [FarBrood(0), FarDragger(1)]:
-      //        odd (k=0 term -> +1 -> k=1 term): 5.952 + 3.0225 = 8.9745
-      //        even (k=0 norm, k=1 term): 3.84 + 3.0225 = 6.8625 -> true EV = 7.9185! (Buggy: 8.9745)
+      //        odd (k=0 term -> +1 -> k=1 normal far): 5.952 + 1.95 = 7.902
+      //        even (k=0 norm, k=1 term): 3.84 + 3.0225 = 6.8625 -> true EV = 7.38225
       //      Right [FarDragger(0), FarDragger(1), FarWarder(2)]:
-      //        odd (k=0 term -> +1 -> k=1 term): 3.0225 + 3.0225 = 6.045
-      //        even (k=0 norm, k=1 term -> +1 -> k=2 follow-through term!): 1.95 + 3.0225 + 8.0445 = 13.017
-      //        -> true EV = 9.531 > 7.9185! (Buggy missed k=2 #33 terminal -> 8.64 < 8.9745!)
+      //        odd (k=0 term -> +1 -> k=1 normal far): 3.0225 + 1.95 = 4.9725
+      //        even (k=0 norm, k=1 term -> +1 -> k=2 normal far follow-through): 1.95 + 3.0225 + 5.19 = 10.1625
+      //        -> true EV = 7.5675 > 7.38225!
       const lf0 = mkRayPoint(lDx, lDy, 510);
       const lf1 = mkRayPoint(lDx, lDy, 580);
       const rf2 = mkRayPoint(rDx, rDy, 650);
@@ -63795,20 +63809,20 @@ describe('Playtest Harness Regression Suite', () => {
       expect(
         bot1.decideAim('tactical', 'ashrain', sceneTermBonus1, cards12And22And33, true, undefined, undefined, undefined)
           .aimX,
-        '[R107-4 #33 bonus=1] exact parity EV preserves #706 double-terminal on even k=2: Right(9.531) > Left(7.9185)',
+        '[R107-4 #33 bonus=1] exact parity EV (#730 single non-kill terminal): Right(7.5675) > Left(7.38225)',
       ).toBeGreaterThan(300);
-      // Known parity controls verify #706 double-terminal on BOTH odd & even branches!
+      // Known parity controls verify #730 single non-kill terminal on BOTH odd & even branches!
       expect(
         bot1.decideAim('tactical', 'ashrain', sceneTermBonus1, cards12And22And33, true, undefined, undefined, 1).aimX,
-        '[R107-4 #33 bonus=1] odd shotsFired=1 control -> Left(8.9745 > 6.045)',
+        '[R107-4 #33 bonus=1] odd shotsFired=1 control -> Left(7.902 > 4.9725)',
       ).toBeLessThan(240);
       expect(
         bot1.decideAim('tactical', 'ashrain', sceneTermBonus1, cards12And22And33, true, undefined, undefined, 0).aimX,
-        '[R107-4 #33 bonus=1] even shotsFired=0 control -> Right(13.017 > 6.8625)',
+        '[R107-4 #33 bonus=1] even shotsFired=0 control -> Right(10.1625 > 6.8625)',
       ).toBeGreaterThan(300);
 
-      // Bonus=2 with #33: Left [FarBrood(0), FarDragger(1), FarDragger(2)] (EV=9.8685, buggy=10.9245)
-      // vs Right [FarDragger(0), FarDragger(1), FarDragger(2), FarWarder(3)] (EV=11.481, buggy=10.59) -> Right!
+      // Bonus=2 with #33: Left [FarBrood(0), FarDragger(1), FarDragger(2)] (EV=9.33225)
+      // vs Right [FarDragger(0), FarDragger(1), FarDragger(2), FarWarder(3)] (EV=9.5175) -> Right!
       const lf2b = mkRayPoint(lDx, lDy, 650);
       const rf3 = mkRayPoint(rDx, rDy, 720);
       const sceneTermBonus2 = [
@@ -63823,19 +63837,18 @@ describe('Playtest Harness Regression Suite', () => {
       expect(
         bot2.decideAim('tactical', 'ashrain', sceneTermBonus2, cards12And22And33, true, undefined, undefined, undefined)
           .aimX,
-        '[R107-4 #33 bonus=2] exact parity EV: Right(11.481) > Left(9.8685) -> must aim Right',
+        '[R107-4 #33 bonus=2] exact parity EV (#730): Right(9.5175) > Left(9.33225) -> must aim Right',
       ).toBeGreaterThan(300);
 
       // (4D) Even-shot-only #33+#12 terminal grant with #08+#12(bonus=1)+#22+#33 (odd baseCap=2, even baseCap=3):
       //      Left [NearDragger(0), FarBrood(1), FarDragger(2)]:
-      //        odd (baseCap=2): Near(0)=1, FarBrood(1) term=5.952 (+1 -> cap=3), FarDragger(2) term=3.0225 -> 9.9745
+      //        odd (baseCap=2): Near(0)=1, FarBrood(1) term=5.952 (+1 -> cap=3), FarDragger(2) normal=1.95 -> 8.902
       //        even (baseCap=3): Near(0)=1, FarBrood(1) norm=3.84, FarDragger(2) term=3.0225 -> 7.8625
-      //        -> true EV = 8.9185 (buggy single loop: 9.9745!)
+      //        -> true EV = 8.38225
       //      Right [NearDragger(0), NearDragger(1), FarWarder(2), FarWarder(3)]:
       //        odd (baseCap=2): Near(0)=1, Near(1) term=1.55 (NOT far -> NO grant!) -> 2.55
-      //        even (baseCap=3): Near(0)=1, Near(1)=1, FarWarder(2) term=8.0445 (+1 -> cap=4), FarWarder(3) term=8.0445 -> 18.089
-      //        -> true EV = 0.5*2.55 + 0.5*18.089 = 10.3195 > 8.9185 -> MUST aim Right!
-      //        (Buggy single loop on Right: k=0(1), k=1(term 1.55), k=2(half-chance non-term 2.595), misses k=3 completely -> 5.145!)
+      //        even (baseCap=3): Near(0)=1, Near(1)=1, FarWarder(2) term=8.0445 (+1 -> cap=4), FarWarder(3) normal=5.19 -> 15.2345
+      //        -> true EV = 0.5*2.55 + 0.5*15.2345 = 8.89225 > 8.38225 -> MUST aim Right!
       const rn1 = mkRayPoint(rDx, rDy, 410);
       const rf2c = mkRayPoint(rDx, rDy, 520);
       const rf3c = mkRayPoint(rDx, rDy, 590);
@@ -63865,7 +63878,7 @@ describe('Playtest Harness Regression Suite', () => {
           undefined,
           undefined,
         ).aimX,
-        '[R107-4 #08+#12+#22+#33] even-shot k=2 far terminal grants k=3 follow-through terminal: Right(10.3195) > Left(8.9185)',
+        '[R107-4 #08+#12+#22+#33] even-shot k=2 far terminal grants k=3 normal far follow-through: Right(8.89225) > Left(8.38225)',
       ).toBeGreaterThan(300);
 
       // (4E) shouldUseAshrainPiercingRayAim exact parity gating under #12+#22+#33:
@@ -63907,6 +63920,963 @@ describe('Playtest Harness Regression Suite', () => {
         ).aimX,
         '[R107-4 ray gate] [Near0, Far1, Far2] right column enables ray aim via even-branch #33+#12 follow-through -> aims Right',
       ).toBeGreaterThan(300);
+    });
+  });
+
+  describe('74. Bot Wave B3C-8: R109-2 (#730 Core Slice AQ R2 #12+#33 Single Non-Kill Terminal) & R108-1 (#47 Cinderlob Mortar Blast Anchor Alignment)', () => {
+    const FULL_60_CARDS = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH3A_EXPANSION_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+    ] as const;
+
+    it('[R109-2] syncs #730 Core Slice AQ R2 (R79-1 single non-kill #33 terminal): proves ashlance stepSim 145.93 vs 70.90 and steers Ray B (BOSS@k=2) over Ray A (BOSS@k=3)', () => {
+      // (1) Real stepSim proof on ashlance + #12 (live farPierceBonus=1) + #33:
+      //     Ray A: [dragger@k=0, dragger@k=1, dragger@k=2, BOSS@k=3] -> Boss gets normal far follow-through (~70.90, isCrit=false)
+      //     Ray B: [dragger@k=0, dragger@k=1, BOSS@k=2, dragger@k=3] -> Boss gets #33 primary terminal crit (~145.93, isCrit=true)
+      const runAshlanceRay = (
+        bossIdx: 2 | 3,
+      ): { readonly bossDamage: number; readonly bossCrit: boolean; readonly k2Crit: boolean; readonly k3Crit: boolean; readonly k3Damage: number } => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+        const sim = createSimState(20261902, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'ballistics-sniper-horizon', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-terminal-execution', FULL_60_CARDS)).toBe(true);
+        expect(sim.cardMods.longRangeFarPierceBonus).toBe(1);
+        sim.cardMods.longRangeFarCritBonus = 0;
+        sim.turret.spec = { ...sim.turret.spec, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+        sim.turret.heat = 0;
+        sim.turret.throttleTier = 1;
+
+        const ys = [350, 310, 270, 230] as const; // dists 510..630px > 487.5px
+        const targets = ys.map((y, idx) => {
+          const a = spawnAsherFromSpec(sim, makeDataAsherSpec('ash-dragger', 8), TURRET_X, [], y);
+          a.hp = 50_000;
+          a.maxHp = 50_000;
+          a.shield = 0;
+          a.maxShield = 0;
+          a.armor = 0;
+          a.hardness = 0;
+          a.speed = 0;
+          a.vy = 0;
+          a.kbResist = 1;
+          if (idx === bossIdx) {
+            a.isBoss = true;
+            a.entranceComplete = true;
+          }
+          return a;
+        });
+
+        const damages = [0, 0, 0, 0];
+        const crits = [false, false, false, false];
+        for (let t = 0; t < 60; t += 1) {
+          const evs = stepSim(sim, { aimX: TURRET_X, aimY: ys[3], holdFire: t === 0, throttleTier: 1 });
+          for (const ev of evs) {
+            if (ev.type === 'hit') {
+              const idx = targets.findIndex((a) => a.id === ev.targetId);
+              if (idx >= 0) {
+                damages[idx] = ev.damage;
+                if (ev.isCrit) crits[idx] = true;
+              }
+            }
+          }
+        }
+        return {
+          bossDamage: damages[bossIdx]!,
+          bossCrit: crits[bossIdx]!,
+          k2Crit: crits[2]!,
+          k3Crit: crits[3]!,
+          k3Damage: damages[3]!,
+        };
+      };
+
+      const simRayA = runAshlanceRay(3);
+      const simRayB = runAshlanceRay(2);
+      expect(simRayA.k2Crit, '[R109-2 sim Ray A] k=2 dragger consumes single non-kill #33 terminal crit').toBe(true);
+      expect(simRayA.bossCrit, '[R109-2 sim Ray A] k=3 BOSS is normal far follow-through (NOT #33 crit)').toBe(false);
+      expect(simRayA.bossDamage, '[R109-2 sim Ray A] k=3 BOSS takes ~70.90 normal far damage').toBeCloseTo(70.905, 1);
+      expect(simRayB.bossCrit, '[R109-2 sim Ray B] k=2 BOSS receives #33 primary terminal crit').toBe(true);
+      expect(simRayB.bossDamage, '[R109-2 sim Ray B] k=2 BOSS takes ~145.93 #33 terminal crit damage').toBeCloseTo(
+        145.93,
+        1,
+      );
+      expect(simRayB.k3Crit, '[R109-2 sim Ray B] k=3 dragger is normal far follow-through (NOT #33 crit)').toBe(false);
+      expect(simRayB.k3Damage, '[R109-2 sim Ray B] k=3 dragger takes ~70.90 normal far damage').toBeCloseTo(70.905, 1);
+      expect(simRayB.bossDamage).toBeGreaterThan(simRayA.bossDamage * 2.0);
+
+      // (2) Blank-VM bot-policy decidePiercingRayAim: symmetric Ray A (left, BOSS@k=3) vs Ray B (right, BOSS@k=2)
+      const liveConsts = readLiveBotCardConstants();
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext(Object.create(null)),
+      ) as typeof createBotPolicyRuntime;
+      const bot1 = vmFactory({ ...liveConsts, sniperFarPierceBonus: 1 });
+      const bot2 = vmFactory({ ...liveConsts, sniperFarPierceBonus: 2 });
+
+      const mkRayPoint = (dirX: number, dirY: number, dist: number): { readonly x: number; readonly y: number } => ({
+        x: TURRET_X + dirX * dist,
+        y: TURRET_Y + dirY * dist,
+      });
+      const leftLen = Math.hypot(-110, -560);
+      const lDx = -110 / leftLen;
+      const lDy = -560 / leftLen;
+      const rightLen = Math.hypot(110, -560);
+      const rDx = 110 / rightLen;
+      const rDy = -560 / rightLen;
+
+      const lPts = [510, 560, 610, 660, 710].map((d) => mkRayPoint(lDx, lDy, d));
+      const rPts = [510, 560, 610, 660, 710].map((d) => mkRayPoint(rDx, rDy, d));
+      const sniperTermCards = ['ballistics-sniper-horizon', 'ballistics-terminal-execution'] as const;
+
+      for (const draggerHp of [120, 500] as const) {
+        const rayA = [
+          makeAsher({ id: 109201, kind: 'ash-dragger', simX: lPts[0]!.x, simY: lPts[0]!.y, hp: draggerHp, maxHp: draggerHp }),
+          makeAsher({ id: 109202, kind: 'ash-dragger', simX: lPts[1]!.x, simY: lPts[1]!.y, hp: draggerHp, maxHp: draggerHp }),
+          makeAsher({ id: 109203, kind: 'ash-dragger', simX: lPts[2]!.x, simY: lPts[2]!.y, hp: draggerHp, maxHp: draggerHp }),
+          makeAsher({ id: 109204, kind: 'ash-dragger', isBoss: true, simX: lPts[3]!.x, simY: lPts[3]!.y, hp: 5000, maxHp: 5000 }),
+        ];
+        const rayB = [
+          makeAsher({ id: 109205, kind: 'ash-dragger', simX: rPts[0]!.x, simY: rPts[0]!.y, hp: draggerHp, maxHp: draggerHp }),
+          makeAsher({ id: 109206, kind: 'ash-dragger', simX: rPts[1]!.x, simY: rPts[1]!.y, hp: draggerHp, maxHp: draggerHp }),
+          makeAsher({ id: 109207, kind: 'ash-dragger', isBoss: true, simX: rPts[2]!.x, simY: rPts[2]!.y, hp: 5000, maxHp: 5000 }),
+          makeAsher({ id: 109208, kind: 'ash-dragger', simX: rPts[3]!.x, simY: rPts[3]!.y, hp: draggerHp, maxHp: draggerHp }),
+        ];
+        // Both insertion orders & both ashlance and ridgebreaker must decisively pick Ray B (BOSS@k=2)!
+        for (const turretId of ['ashlance', 'ridgebreaker'] as const) {
+          expect(
+            bot1.decideAim('tactical', turretId, [...rayA, ...rayB], sniperTermCards).aimX,
+            `[R109-2 ${turretId} hp=${draggerHp} A-first] must pick Ray B (BOSS@k=2 terminal) over Ray A (BOSS@k=3 non-terminal)`,
+          ).toBeGreaterThan(300);
+          expect(
+            bot1.decideAim('tactical', turretId, [...rayB, ...rayA], sniperTermCards).aimX,
+            `[R109-2 ${turretId} hp=${draggerHp} B-first] must pick Ray B (BOSS@k=2 terminal) over Ray A (BOSS@k=3 non-terminal)`,
+          ).toBeGreaterThan(300);
+        }
+      }
+
+      // Bonus=2 symmetry check (5 targets per ray): BOSS@k=2 (Ray B) beats BOSS@k=4 (Ray A)
+      const rayABonus2 = [
+        makeAsher({ id: 109211, kind: 'ash-dragger', simX: lPts[0]!.x, simY: lPts[0]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 109212, kind: 'ash-dragger', simX: lPts[1]!.x, simY: lPts[1]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 109213, kind: 'ash-dragger', simX: lPts[2]!.x, simY: lPts[2]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 109214, kind: 'ash-dragger', simX: lPts[3]!.x, simY: lPts[3]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 109215, kind: 'ash-dragger', isBoss: true, simX: lPts[4]!.x, simY: lPts[4]!.y, hp: 5000, maxHp: 5000 }),
+      ];
+      const rayBBonus2 = [
+        makeAsher({ id: 109216, kind: 'ash-dragger', simX: rPts[0]!.x, simY: rPts[0]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 109217, kind: 'ash-dragger', simX: rPts[1]!.x, simY: rPts[1]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 109218, kind: 'ash-dragger', isBoss: true, simX: rPts[2]!.x, simY: rPts[2]!.y, hp: 5000, maxHp: 5000 }),
+        makeAsher({ id: 109219, kind: 'ash-dragger', simX: rPts[3]!.x, simY: rPts[3]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 109220, kind: 'ash-dragger', simX: rPts[4]!.x, simY: rPts[4]!.y, hp: 120, maxHp: 120 }),
+      ];
+      expect(
+        bot2.decideAim('tactical', 'ashlance', [...rayABonus2, ...rayBBonus2], sniperTermCards).aimX,
+        '[R109-2 bonus=2] ashlance must pick Ray B (BOSS@k=2 terminal) over Ray A (BOSS@k=4 non-terminal)',
+      ).toBeGreaterThan(300);
+
+      // (3) scoreUpgradeChoice #12 <-> #33 keeps reasonable positive synergy without double-terminal inflation
+      const termChoice: TelemetryUpgradeChoice = { id: 'ballistics-terminal-execution', name: '末穿处决', kind: 'rule_card' };
+      const benchmark86: TelemetryUpgradeChoice = { id: 'ballistics-gravity-tether', name: '重压牵引', kind: 'rule_card' };
+      // On ashlance: #11 gravity-tether scores 88; #33 clean scores 84 (< 88), #33 with #12 owned scores 88 (ties/keeps modest +4 synergy, NOT inflated > 94)
+      expect(
+        bot1.selectUpgradeChoiceIndex('tactical', 'ashlance', [benchmark86, termChoice], {
+          hp: 120,
+          maxHp: 120,
+          tide: 6,
+          appliedCardIds: [],
+        }),
+      ).toBe(0);
+      expect(
+        bot1.selectUpgradeChoiceIndex('tactical', 'ashlance', [termChoice, benchmark86], {
+          hp: 120,
+          maxHp: 120,
+          tide: 6,
+          appliedCardIds: ['ballistics-sniper-horizon'],
+        }),
+      ).toBe(0);
+
+      // (4) [B3C-8 R2 tightening #1] #33 terminal kill-refund bonus must be gated by !hitBlocksPierce
+      //     (matching src/sim/engine.ts:12373: shielded slag-aegis kill at k === baseCap - 1 does NOT refund pierce).
+      //     Left ray k=2: low-HP shielded slag-aegis (kind=+1.2, hp+shield=100 <= 180, hitBlocksPierce=true -> NO +1.4 refund).
+      //     Right ray k=2: low-HP unshielded slag-carapace (kind=+0.8, hp=100 <= 180, hitBlocksPierce=false -> +1.4 refund).
+      const termOnlyCards = ['ballistics-terminal-execution'] as const;
+      const rayShieldBlockKill = [
+        makeAsher({ id: 109231, kind: 'ash-dragger', simX: lPts[0]!.x, simY: lPts[0]!.y, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 109232, kind: 'ash-dragger', simX: lPts[1]!.x, simY: lPts[1]!.y, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 109233, kind: 'slag-aegis', simX: lPts[2]!.x, simY: lPts[2]!.y, hp: 50, maxHp: 200, shield: 50 }),
+        makeAsher({ id: 109234, kind: 'ash-dragger', simX: lPts[3]!.x, simY: lPts[3]!.y, hp: 500, maxHp: 500 }),
+      ];
+      const rayUnblockedKill = [
+        makeAsher({ id: 109235, kind: 'ash-dragger', simX: rPts[0]!.x, simY: rPts[0]!.y, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 109236, kind: 'ash-dragger', simX: rPts[1]!.x, simY: rPts[1]!.y, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 109237, kind: 'slag-carapace', simX: rPts[2]!.x, simY: rPts[2]!.y, hp: 100, maxHp: 200, shield: 0 }),
+        makeAsher({ id: 109238, kind: 'ash-dragger', simX: rPts[3]!.x, simY: rPts[3]!.y, hp: 500, maxHp: 500 }),
+      ];
+      expect(
+        bot1.decideAim('tactical', 'ashlance', [...rayShieldBlockKill, ...rayUnblockedKill], termOnlyCards).aimX,
+        '[R109-2 #33 !hitBlocksPierce] shielded slag-aegis kill does not refund pierce -> must pick unblocked slag-carapace ray',
+      ).toBeGreaterThan(300);
+      expect(
+        bot1.decideAim('tactical', 'ashlance', [...rayUnblockedKill, ...rayShieldBlockKill], termOnlyCards).aimX,
+        '[R109-2 #33 !hitBlocksPierce reverse] shielded slag-aegis kill does not refund pierce -> must pick unblocked slag-carapace ray',
+      ).toBeGreaterThan(300);
+    });
+
+    it('[R159-1] syncs #741 Core Slice AS farZoneHitQualified across real stepSim, decidePiercingRayAim, and shouldUseAshrainPiercingRayAim', () => {
+      // Geometry: laterally offset large-radius k=0 at along=486, perp=38.6 -> dist=487.5305 > 487.5 (FAR),
+      // centerline k=1 at along=486.5, perp=0 -> dist=486.5 <= 487.5 (MID),
+      // back-row high-value k=2 at along=560, perp=0 -> only reachable if k=0 FAR qualifies +farPierceBonus at k=1!
+      const farAlong = 486;
+      const farPerp = 38.6;
+      const midAlong = 486.5;
+      const backAlong = 560;
+      const farDist = Math.hypot(farAlong, farPerp);
+      expect(farDist, '[R159-1 precondition] k=0 dist strictly > 487.5 (~487.53)').toBeGreaterThan(487.5);
+      expect(farDist).toBeCloseTo(487.53, 2);
+      expect(midAlong, '[R159-1 precondition] k=1 dist strictly <= 487.5 (486.5)').toBeLessThanOrEqual(487.5);
+      expect(farAlong, '[R159-1 precondition] k=0 strictly before k=1 along ray').toBeLessThan(midAlong);
+
+      // (1) Real 60Hz stepSim on ridgebreaker + #12 + #33 (with spec.pierce=2 -> starting pierceLeft=1, baseCap=2;
+      //     AND default live spec.pierce=6 -> #33 caps starting pierceLeft=2, baseCap=3):
+      const runFarToMidSim = (
+        k0ShieldedAegis: boolean,
+        pierceSpec: 2 | 6 = 2,
+      ): { readonly hitIds: number[]; readonly crits: boolean[]; readonly backHp: number; readonly extraHp: number } => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+        const sim = createSimState(20261591, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'ballistics-sniper-horizon', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-terminal-execution', FULL_60_CARDS)).toBe(true);
+        expect(sim.cardMods.longRangeFarPierceBonus).toBe(1);
+        sim.cardMods.longRangeFarCritBonus = 0;
+        sim.turret.spec = {
+          ...sim.turret.spec,
+          pierce: pierceSpec,
+          critChance: 0,
+          spreadRad: 0,
+          heatSpreadRad: 0,
+          knockback: 0,
+        };
+        sim.turret.heat = 0;
+        sim.turret.throttleTier = 1;
+
+        const mkStatic = (kind: 'ash-dragger' | 'slag-aegis', x: number, y: number, radius: number, shield = 0) => {
+          const a = spawnAsherFromSpec(sim, makeDataAsherSpec(kind, 8), x, [], y);
+          a.hp = 50_000;
+          a.maxHp = 50_000;
+          a.shield = shield;
+          a.maxShield = shield;
+          a.armor = 0;
+          a.hardness = 0;
+          a.speed = 0;
+          a.vy = 0;
+          a.kbResist = 1;
+          a.radius = radius;
+          return a;
+        };
+        mkStatic(
+          k0ShieldedAegis ? 'slag-aegis' : 'ash-dragger',
+          TURRET_X + farPerp,
+          TURRET_Y - farAlong,
+          44,
+          k0ShieldedAegis ? 5_000 : 0,
+        );
+        if (pierceSpec === 6) {
+          mkStatic('ash-dragger', TURRET_X, TURRET_Y - 486.2, 12);
+        }
+        mkStatic('ash-dragger', TURRET_X, TURRET_Y - midAlong, 12);
+        const eBack = mkStatic('ash-dragger', TURRET_X, TURRET_Y - backAlong, 16);
+        eBack.isBoss = true;
+        eBack.entranceComplete = true;
+        const eExtra = mkStatic('ash-dragger', TURRET_X, TURRET_Y - 625, 16);
+
+        const hitIds: number[] = [];
+        const crits: boolean[] = [];
+        for (let t = 0; t < 60; t += 1) {
+          const evs = stepSim(sim, { aimX: TURRET_X, aimY: TURRET_Y - backAlong, holdFire: t === 0, throttleTier: 1 });
+          for (const ev of evs) {
+            if (ev.type === 'hit') {
+              hitIds.push(ev.targetId);
+              crits.push(ev.isCrit);
+            }
+          }
+        }
+        return { hitIds, crits, backHp: eBack.hp, extraHp: eExtra.hp };
+      };
+
+      const simFarToMid = runFarToMidSim(false, 2);
+      expect(simFarToMid.hitIds.length, '[R159-1 stepSim cap=2] far-to-mid must hit k=0 FAR, k=1 MID terminal, AND k=2 back-row BOSS').toBe(3);
+      expect(simFarToMid.crits, '[R159-1 stepSim cap=2] k=0 normal far, k=1 #33 terminal crit, k=2 normal follow-through').toEqual([
+        false,
+        true,
+        false,
+      ]);
+      expect(simFarToMid.backHp, '[R159-1 stepSim cap=2] k=2 BOSS took damage via farZoneHitQualified +farPierceBonus').toBeLessThan(50_000);
+      expect(simFarToMid.extraHp, '[R159-1 stepSim cap=2] k=3 beyond single +farPierceBonus remains untouched').toBe(50_000);
+
+      const simFarToMidLive = runFarToMidSim(false, 6);
+      expect(simFarToMidLive.hitIds.length, '[R159-1 stepSim live cap=3] far-to-mid must hit k=0..2 AND k=3 back-row BOSS').toBe(4);
+      expect(simFarToMidLive.crits, '[R159-1 stepSim live cap=3] single #33 terminal crit at k=2, normal follow-through at k=3').toEqual([
+        false,
+        false,
+        true,
+        false,
+      ]);
+      expect(simFarToMidLive.backHp).toBeLessThan(50_000);
+      expect(simFarToMidLive.extraHp).toBe(50_000);
+
+      const simBlocked = runFarToMidSim(true, 2);
+      expect(simBlocked.hitIds.length, '[R159-1 stepSim shieldBlock] shielded slag-aegis at k=0 blocks pierce & farZoneHitQualified').toBe(1);
+      expect(simBlocked.backHp).toBe(50_000);
+
+      // (2) Blank-VM decidePiercingRayAim (ashrain + #12 + #33 + #09, baseCap=2; and ashlance/ridgebreaker + #12 + #33, baseCap=3)
+      const liveConsts = readLiveBotCardConstants();
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext(Object.create(null)),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory({ ...liveConsts, sniperFarPierceBonus: 1 });
+
+      const rightLen = Math.hypot(110, -560);
+      const rDx = 110 / rightLen;
+      const rDy = -560 / rightLen;
+      const rPerpX = -rDy;
+      const rPerpY = rDx;
+      const leftLen = Math.hypot(-110, -560);
+      const lDx = -110 / leftLen;
+      const lDy = -560 / leftLen;
+      const rayPt = (dx: number, dy: number, along: number, perp = 0, px = 0, py = 0) => ({
+        x: TURRET_X + dx * along + px * perp,
+        y: TURRET_Y + dy * along + py * perp,
+      });
+
+      const r0Pt = rayPt(rDx, rDy, farAlong, farPerp, rPerpX, rPerpY);
+      const r1Pt = rayPt(rDx, rDy, midAlong);
+      const r2Pt = rayPt(rDx, rDy, backAlong);
+      expect(Math.hypot(r0Pt.x - TURRET_X, r0Pt.y - TURRET_Y)).toBeCloseTo(487.53, 2);
+      expect(Math.hypot(r1Pt.x - TURRET_X, r1Pt.y - TURRET_Y)).toBeCloseTo(486.5, 2);
+
+      // Competing 2-target ray on left: dragger@k=0 (MID) + cinder-brood@k=1 (FAR, along=500) -> score ~6.95 (and keeps
+      // shouldUseAshrainPiercingRayAim=true via farHits=1), beating right's 2 draggers (~3.50) unless right ray grants
+      // +farPierceBonus via farZoneHitQualified to include k=2 BOSS (~8.96)!
+      const l0Pt = rayPt(lDx, lDy, 460);
+      const l1Pt = rayPt(lDx, lDy, 500);
+      const competingLeft2 = [
+        makeAsher({ id: 159101, kind: 'ash-dragger', simX: l0Pt.x, simY: l0Pt.y, hp: 500, maxHp: 500, radius: 14 }),
+        makeAsher({ id: 159102, kind: 'cinder-brood', simX: l1Pt.x, simY: l1Pt.y, hp: 500, maxHp: 500, radius: 14 }),
+      ];
+      const farToMidRight2 = [
+        makeAsher({ id: 159103, kind: 'ash-dragger', simX: r0Pt.x, simY: r0Pt.y, hp: 500, maxHp: 500, radius: 44 }),
+        makeAsher({ id: 159104, kind: 'ash-dragger', simX: r1Pt.x, simY: r1Pt.y, hp: 500, maxHp: 500, radius: 12 }),
+        makeAsher({ id: 159105, kind: 'ash-dragger', isBoss: true, simX: r2Pt.x, simY: r2Pt.y, hp: 5000, maxHp: 5000, radius: 16 }),
+      ];
+      const ashrainCap2Cards = [
+        'ballistics-sniper-horizon',
+        'ballistics-terminal-execution',
+        'chassis-charge-capacitor',
+      ] as const;
+      expect(
+        vmBot.decideAim('tactical', 'ashrain', [...competingLeft2, ...farToMidRight2], ashrainCap2Cards).aimX,
+        '[R159-1 decidePiercingRayAim ashrain cap=2 L-first] must qualify farPierceBonus and score k=2 BOSS on right ray',
+      ).toBeGreaterThan(300);
+      expect(
+        vmBot.decideAim('tactical', 'ashrain', [...farToMidRight2, ...competingLeft2], ashrainCap2Cards).aimX,
+        '[R159-1 decidePiercingRayAim ashrain cap=2 R-first] must qualify farPierceBonus and score k=2 BOSS on right ray',
+      ).toBeGreaterThan(300);
+
+      // Shield-block controls: shielded slag-aegis at k=0 OR at terminal k=1 blocks pierce & never grants +farPierceBonus
+      const blockedK0Right2 = [
+        makeAsher({ id: 159106, kind: 'slag-aegis', simX: r0Pt.x, simY: r0Pt.y, hp: 500, maxHp: 500, shield: 400, radius: 44 }),
+        farToMidRight2[1]!,
+        farToMidRight2[2]!,
+      ];
+      expect(
+        vmBot.decideAim('tactical', 'ashrain', [...competingLeft2, ...blockedK0Right2], ashrainCap2Cards).aimX,
+        '[R159-1 decidePiercingRayAim shieldBlock k=0] shielded slag-aegis at k=0 must NOT qualify farZoneHitQualified',
+      ).toBeLessThan(300);
+      const blockedK1Right2 = [
+        farToMidRight2[0]!,
+        makeAsher({ id: 159107, kind: 'slag-aegis', simX: r1Pt.x, simY: r1Pt.y, hp: 500, maxHp: 500, shield: 400, radius: 12 }),
+        farToMidRight2[2]!,
+      ];
+      expect(
+        vmBot.decideAim('tactical', 'ashrain', [...competingLeft2, ...blockedK1Right2], ashrainCap2Cards).aimX,
+        '[R159-1 decidePiercingRayAim shieldBlock k=1] shielded slag-aegis at terminal k=1 blocks +farPierceBonus even with farZoneHitQualified',
+      ).toBeLessThan(300);
+
+      // Also verify baseCap=3 (ashlance & ridgebreaker + #12 + #33): k=0 FAR (487.53) -> k=1 MID (486.2) -> k=2 MID (486.5) -> k=3 BOSS (560)
+      const rMid1Pt = rayPt(rDx, rDy, 486.2);
+      const lMid2Pt = rayPt(lDx, lDy, 484);
+      const competingLeft3 = [
+        makeAsher({ id: 159111, kind: 'ash-dragger', simX: l0Pt.x, simY: l0Pt.y, hp: 500, maxHp: 500, radius: 14 }),
+        makeAsher({ id: 159112, kind: 'ash-dragger', simX: l1Pt.x, simY: l1Pt.y, hp: 500, maxHp: 500, radius: 14 }),
+        makeAsher({ id: 159113, kind: 'ember-spitter', simX: lMid2Pt.x, simY: lMid2Pt.y, hp: 500, maxHp: 500, radius: 14 }),
+      ];
+      const farToMidRight3 = [
+        makeAsher({ id: 159114, kind: 'ash-dragger', simX: r0Pt.x, simY: r0Pt.y, hp: 500, maxHp: 500, radius: 44 }),
+        makeAsher({ id: 159115, kind: 'ash-dragger', simX: rMid1Pt.x, simY: rMid1Pt.y, hp: 500, maxHp: 500, radius: 12 }),
+        makeAsher({ id: 159116, kind: 'ash-dragger', simX: r1Pt.x, simY: r1Pt.y, hp: 500, maxHp: 500, radius: 12 }),
+        makeAsher({ id: 159117, kind: 'ash-dragger', isBoss: true, simX: r2Pt.x, simY: r2Pt.y, hp: 5000, maxHp: 5000, radius: 16 }),
+      ];
+      const sniperTermCards = ['ballistics-sniper-horizon', 'ballistics-terminal-execution'] as const;
+      for (const turretId of ['ashlance', 'ridgebreaker'] as const) {
+        expect(
+          vmBot.decideAim('tactical', turretId, [...competingLeft3, ...farToMidRight3], sniperTermCards).aimX,
+          `[R159-1 decidePiercingRayAim ${turretId} cap=3] must qualify farPierceBonus across k=0 FAR -> k=2 MID and score k=3 BOSS`,
+        ).toBeGreaterThan(300);
+      }
+
+      // (3) Direct blank-VM proof of shouldUseAshrainPiercingRayAim -> traceRayBranch:
+      //     With terminalInitialPierceDelta=0 and NO #08/#09/#22 (!hasBasePierceRayEnabler, baseCap=2),
+      //     shouldUseAshrainPiercingRayAim gates strictly on `farPierceGrantedOnRay && pierceHits >= 2`.
+      //     - If traceRayBranch misses farZoneHitQualified -> returns false -> decideAshrainAim picks solo left FAR spitter (y=320 > right k=2 y=310.5).
+      //     - With farZoneHitQualified -> returns true -> decidePiercingRayAim picks right 3-target far-to-mid ray!
+      const vmAshGate = vmFactory({ ...liveConsts, sniperFarPierceBonus: 1, terminalInitialPierceDelta: 0 });
+      const soloLeftFarSpitter = makeAsher({
+        id: 159121,
+        kind: 'ember-spitter',
+        simX: 160,
+        simY: 320,
+        hp: 500,
+        maxHp: 500,
+        radius: 16,
+      });
+      const rightRayForGate = [
+        makeAsher({ id: 159122, kind: 'ash-dragger', simX: r0Pt.x, simY: r0Pt.y, hp: 500, maxHp: 500, radius: 44 }),
+        makeAsher({ id: 159123, kind: 'ash-dragger', simX: r1Pt.x, simY: r1Pt.y, hp: 500, maxHp: 500, radius: 12 }),
+        makeAsher({ id: 159124, kind: 'ember-spitter', simX: r2Pt.x, simY: r2Pt.y, hp: 500, maxHp: 500, radius: 16 }),
+      ];
+      expect(r2Pt.y, '[R159-1 gate precondition] right k=2 spitter higher up (smaller y) than solo left spitter').toBeLessThan(320);
+      expect(
+        vmAshGate.decideAim('tactical', 'ashrain', [soloLeftFarSpitter, ...rightRayForGate], sniperTermCards).aimX,
+        '[R159-1 shouldUseAshrainPiercingRayAim] farZoneHitQualified must enable piercing-ray mode and steer to right 3-target ray',
+      ).toBeGreaterThan(300);
+      // Shield-block control on traceRayBranch: shielded slag-aegis at k=0 must keep shouldUseAshrainPiercingRayAim === false
+      const blockedRightRayForGate = [
+        makeAsher({ id: 159125, kind: 'slag-aegis', simX: r0Pt.x, simY: r0Pt.y, hp: 500, maxHp: 500, shield: 400, radius: 44 }),
+        rightRayForGate[1]!,
+        rightRayForGate[2]!,
+      ];
+      expect(
+        vmAshGate.decideAim('tactical', 'ashrain', [soloLeftFarSpitter, ...blockedRightRayForGate], sniperTermCards).aimX,
+        '[R159-1 shouldUseAshrainPiercingRayAim shieldBlock] shielded slag-aegis at k=0 must NOT enable piercing-ray mode',
+      ).toBeLessThan(300);
+    });
+
+    it('[R108-1] aligns cinderlob #47 mortar blast anchor to #705 Core Slice AJ ground truth (real 60Hz stepSim avoids 0.80x same-spot tax & spawns filament, #37 shrink, blank-VM bounds, zero non-#47 drift)', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext(Object.create(null)),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(liveConsts);
+
+      // (1) Real 60Hz stepSim proof (Case A: pair E1@(200,360) + E2@(280,360), midpoint=(240,360)):
+      //     Shot 1 detonates at midpoint (240,360) -> #705 Core Slice AJ locks E1 (200,360) by lowest id.
+      //     Pre-fix short-circuit recorded bogus anchor (240,360), so Shot 2 picked E1 (200,360) thinking it was 40px away
+      //     -> landed 0px from real Shot 1 anchor (200,360), eating 0.80x same-spot tax (72 vs 90) and spawning 0 filaments!
+      //     Post-fix projects (240,360) -> E1 (200,360), so Shot 2 shifts cleanly to E2 (280,360) -> 1.00x damage (90) & filament_spawn!
+      const runCinderlobFilamentSim = (opts: {
+        readonly extraCards?: readonly string[];
+        readonly enemies: ReadonlyArray<{ readonly x: number; readonly y: number; readonly radius?: number }>;
+        readonly ticks?: number;
+        readonly naturalMovement?: boolean;
+      }): {
+        readonly detonationDamages: number[];
+        readonly detonationHitCounts: number[];
+        readonly penalizedAfterVolley: boolean[];
+        readonly filamentSpawns: number;
+        readonly shots: number;
+        readonly shotAimPoints: Array<{ readonly aimX: number; readonly aimY: number; readonly pendingHitY: number }>;
+      } => {
+        const cards = ['chassis-twin-beam-filament', ...(opts.extraCards ?? [])];
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
+        const sim = createSimState(20261801, {
+          ...adapted,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 20,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        for (const cid of cards) {
+          expect(applyUpgradeCard(sim, cid, FULL_60_CARDS)).toBe(true);
+        }
+        sim.turret.spec = {
+          ...sim.turret.spec,
+          spreadRad: 0,
+          heatSpreadRad: 0,
+          critChance: 0,
+          knockback: 0,
+        };
+        sim.turret.heat = 0;
+        sim.turret.throttleTier = 1;
+
+        const spawned = opts.enemies.map((spec) => {
+          const a = spawnAsherFromSpec(sim, makeDataAsherSpec('ember-spitter', 8), spec.x, [], spec.y);
+          a.hp = 500_000;
+          a.maxHp = 500_000;
+          a.shield = 0;
+          a.maxShield = 0;
+          a.armor = 0;
+          a.hardness = 0;
+          if (!opts.naturalMovement) {
+            a.speed = 0;
+            a.vy = 0;
+          }
+          a.kbResist = 1;
+          if (spec.radius !== undefined) {
+            a.radius = spec.radius;
+          }
+          return a;
+        });
+
+        const ctrl = vmBot.createControllerState();
+        const detonationDamages: number[] = [];
+        const detonationHitCounts: number[] = [];
+        const penalizedAfterVolley: boolean[] = [];
+        const shotAimPoints: Array<{ readonly aimX: number; readonly aimY: number; readonly pendingHitY: number }> = [];
+        let filamentSpawns = 0;
+        let shots = 0;
+        const maxTicks = opts.ticks ?? 150;
+
+        for (let t = 0; t < maxTicks; t += 1) {
+          sim.turret.heat = Math.min(sim.turret.heat, 30);
+          sim.turret.overheated = false;
+          for (let i = 0; i < spawned.length; i += 1) {
+            if (!opts.naturalMovement) {
+              spawned[i]!.x = opts.enemies[i]!.x;
+              spawned[i]!.y = opts.enemies[i]!.y;
+            }
+            spawned[i]!.hp = 500_000;
+          }
+          const snaps: TelemetryAsherSnapshot[] = spawned.map((a) =>
+            makeAsher({
+              id: a.id,
+              kind: 'ember-spitter',
+              simX: a.x,
+              simY: a.y,
+              hp: a.hp,
+              maxHp: a.maxHp,
+              radius: a.radius,
+            }),
+          );
+          const idleTicksSinceShot =
+            ctrl.lastShotTick >= 0 && sim.tick >= ctrl.lastShotTick ? sim.tick - ctrl.lastShotTick : sim.tick;
+          const aim = vmBot.decideAim(
+            'tactical',
+            'cinderlob',
+            snaps,
+            cards,
+            sim.turret.inRedlineZone,
+            idleTicksSinceShot,
+            ctrl,
+            sim.turret.shotsFired,
+            sim.turret.heat / sim.turret.spec.maxHeat,
+          );
+          const pendingYBeforeStep = ctrl.pendingAimHitY;
+          vmBot.decideThrottleAction(
+            'tactical',
+            'cinderlob',
+            {
+              tick: sim.tick,
+              tide: 8,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: aim.hasEngageable,
+              aimHoldFire: aim.holdFire,
+              aimX: aim.aimX,
+              aimY: aim.aimY,
+              ashers: snaps,
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            ctrl,
+            cards,
+          );
+          const evs = stepSim(sim, {
+            aimX: aim.aimX,
+            aimY: aim.aimY,
+            holdFire: true,
+            throttleTier: 1,
+          });
+          let tickMortarDmg = 0;
+          let tickDirectMortarHits = 0;
+          for (const ev of evs) {
+            if (ev.type === 'fire') {
+              shots += 1;
+              shotAimPoints.push({ aimX: aim.aimX, aimY: aim.aimY, pendingHitY: pendingYBeforeStep });
+            }
+            if (ev.type === 'filament_spawn') filamentSpawns += 1;
+            if (ev.type === 'hit' && (Math.abs(ev.damage - 90) < 0.05 || Math.abs(ev.damage - 72) < 0.05)) {
+              tickMortarDmg = Math.max(tickMortarDmg, ev.damage);
+              tickDirectMortarHits += 1;
+            }
+          }
+          if (tickMortarDmg > 0) {
+            detonationDamages.push(tickMortarDmg);
+            detonationHitCounts.push(tickDirectMortarHits);
+            penalizedAfterVolley.push(sim.expansionMods?.filamentLastVolleyPenalized === true);
+          }
+        }
+        return { detonationDamages, detonationHitCounts, penalizedAfterVolley, filamentSpawns, shots, shotAimPoints };
+      };
+
+      // Case A: 2 parked spitters at (200,360) and (280,360)
+      const simPair = runCinderlobFilamentSim({
+        enemies: [
+          { x: 200, y: 360 },
+          { x: 280, y: 360 },
+        ],
+        ticks: 155,
+      });
+      expect(simPair.detonationDamages.length, '[R108-1 sim A] >= 2 mortar detonations observed').toBeGreaterThanOrEqual(
+        2,
+      );
+      expect(simPair.penalizedAfterVolley[1], '[R108-1 sim A] Shot 2 MUST avoid 0.80x same-spot tax').toBe(false);
+      expect(
+        simPair.detonationDamages[1],
+        '[R108-1 sim A] Shot 2 deals full 1.00x mortar damage (90), NOT 0.80x taxed (72)',
+      ).toBeCloseTo(simPair.detonationDamages[0]!, 2);
+      expect(simPair.filamentSpawns, '[R108-1 sim A] Shot 2 MUST spawn >= 1 twin-beam filament').toBeGreaterThanOrEqual(
+        1,
+      );
+
+      // Case B: Old-anchor cluster with nearby blocker E_near@(220,360) (20px inside 30px same-spot tax zone!)
+      //         and E_far@(290,360): single-target E_near@(220) cannot reach E_far@(290) (70>67), so
+      //         baseDecision picks midpoint=(245,360) (45px>=34px away from old anchor (200,360)!).
+      //         Closest blasted enemy to (245,360) is E_near@(220,360) (25px < 45px) -> only 20px from old anchor!
+      const simNearBlocker = runCinderlobFilamentSim({
+        enemies: [
+          { x: 200, y: 360 },
+          { x: 220, y: 360 },
+          { x: 290, y: 360 },
+        ],
+        ticks: 155,
+      });
+      expect(simNearBlocker.detonationDamages.length).toBeGreaterThanOrEqual(2);
+      expect(
+        simNearBlocker.penalizedAfterVolley[1],
+        '[R108-1 sim B] nearby blocker inside 30px zone must not trap Shot 2 in 0.80x same-spot tax',
+      ).toBe(false);
+      expect(simNearBlocker.detonationDamages[1]).toBeCloseTo(simNearBlocker.detonationDamages[0]!, 2);
+      expect(simNearBlocker.filamentSpawns).toBeGreaterThanOrEqual(1);
+
+      // Case C: Real 60Hz stepSim with #37 scorch-fuel-air (0.95x mortar blast radius shrink) + #47
+      //         Critical spacing dist=81.5px lies strictly inside 63.65 + 16 (=79.65) < dist <= 67 + 16 (=83):
+      //         - Shot 1 hits midpoint (240.75, 360) -> 2 hits, anchors E1@(200,360).
+      //         - Shot 2 diverts to E2@(281.5, 360) -> WITH #37, E1 is outside 79.65px reach (1 hit only);
+      //           WITHOUT #37, E1 is inside 83px reach (2 hits)!
+      const criticalPair = [
+        { x: 200, y: 360, radius: 16 },
+        { x: 281.5, y: 360, radius: 16 },
+      ] as const;
+      const simFuelAir = runCinderlobFilamentSim({
+        extraCards: ['ballistics-scorch-fuel-air'],
+        enemies: criticalPair,
+        ticks: 155,
+      });
+      const simBaseCritical = runCinderlobFilamentSim({
+        enemies: criticalPair,
+        ticks: 155,
+      });
+      expect(simFuelAir.detonationDamages.length).toBeGreaterThanOrEqual(2);
+      expect(simFuelAir.penalizedAfterVolley[1], '[R108-1 sim C #37+#47] avoids 0.80x same-spot tax').toBe(false);
+      expect(simFuelAir.filamentSpawns, '[R108-1 sim C #37+#47] spawns filament').toBeGreaterThanOrEqual(1);
+      expect(
+        simFuelAir.detonationHitCounts[1],
+        '[R108-1 sim C #37+#47] Shot 2 at dist=81.5 > 63.65+16=79.65 hits ONLY E2 (1 target)',
+      ).toBe(1);
+      expect(
+        simBaseCritical.detonationHitCounts[1],
+        '[R108-1 sim C base+#47 control] Shot 2 at dist=81.5 <= 67+16=83 hits BOTH E1 & E2 (2 targets)',
+      ).toBe(2);
+
+      // Case D: Real 60Hz stepSim with naturally moving ember-spitters approaching stopY=325 (NO coordinate pinning!):
+      //         D1: E1@(200, 300) + E2@(290, 300) both move naturally at 127.5px/s and park at stopY=325.
+      //             Pre-fix overshot Shot 1 anchor to 300+63.75=363.75 (38.75px drift past 325) so Shot 2 re-anchored on E1@(200,325)
+      //             at 0px distance -> ate full 0.80x same-spot tax (72 vs 90) and spawned 0 filaments!
+      //             Post-fix clamps Shot 1 anchor to 325 -> Shot 2 switches to E2@(290,325), avoids 0.80x tax (90) & spawns filament!
+      //         D2: E1@(200, 300) approaching stopY=325 + E2@(290, 360) already past stopY=325 (verifies non-backward stopCapY).
+      const simMovingPairTax = runCinderlobFilamentSim({
+        enemies: [
+          { x: 200, y: 300 },
+          { x: 290, y: 300 },
+        ],
+        naturalMovement: true,
+        ticks: 100,
+      });
+      expect(simMovingPairTax.detonationDamages.length, '[R108-1 sim D1 moving stopY] 2 detonations observed').toBeGreaterThanOrEqual(2);
+      expect(
+        simMovingPairTax.penalizedAfterVolley[1],
+        '[R108-1 sim D1 moving stopY] Shot 2 MUST avoid 0.80x same-spot tax',
+      ).toBe(false);
+      expect(
+        simMovingPairTax.detonationDamages[1],
+        '[R108-1 sim D1 moving stopY] Shot 2 deals full 1.00x mortar damage (90), NOT 0.80x taxed (72)',
+      ).toBeCloseTo(simMovingPairTax.detonationDamages[0]!, 2);
+      expect(
+        simMovingPairTax.filamentSpawns,
+        '[R108-1 sim D1 moving stopY] Shot 2 MUST spawn >= 1 twin-beam filament',
+      ).toBeGreaterThanOrEqual(1);
+      expect(
+        simMovingPairTax.shotAimPoints[0]!.pendingHitY,
+        '[R108-1 sim D1 moving stopY] Shot 1 anchor clamps cleanly to stopY=325 (not 363.75)',
+      ).toBeCloseTo(325, 1);
+      expect(
+        simMovingPairTax.shotAimPoints[1]!.aimX,
+        '[R108-1 sim D1 moving stopY] Shot 2 diverts cleanly to E2@(290,325)',
+      ).toBeCloseTo(290, 1);
+
+      const simMovingStopY = runCinderlobFilamentSim({
+        enemies: [
+          { x: 200, y: 300 },
+          { x: 290, y: 360 },
+        ],
+        naturalMovement: true,
+        ticks: 155,
+      });
+      expect(simMovingStopY.detonationDamages.length, '[R108-1 sim D2 moving+past stopY] >= 2 detonations').toBeGreaterThanOrEqual(2);
+      expect(
+        simMovingStopY.shotAimPoints[0]!.pendingHitY,
+        '[R108-1 sim D2 moving+past stopY] Shot 1 anchor clamps to ember-spitter stopY=325 (NOT overshoot to 363.75)',
+      ).toBeCloseTo(325, 1);
+      expect(
+        simMovingStopY.shotAimPoints[1]!.aimX,
+        '[R108-1 sim D2 moving+past stopY] Shot 2 diverts cleanly to E2@(290,360)',
+      ).toBeCloseTo(290, 1);
+      expect(simMovingStopY.penalizedAfterVolley[1], '[R108-1 sim D2 moving+past stopY] Shot 2 avoids 0.80x same-spot tax').toBe(false);
+      expect(simMovingStopY.detonationDamages[1]).toBeCloseTo(simMovingStopY.detonationDamages[0]!, 2);
+      expect(simMovingStopY.filamentSpawns, '[R108-1 sim D2 moving+past stopY] spawns >= 1 filament').toBeGreaterThanOrEqual(1);
+
+      // Unit check: #22 redline governor + inRedline=true expands cinderlob blast radius from 67px to 77.05px
+      // consistently across BOTH decideCinderlobAim (midpoint search) and resolveProjectedFirstHitPoint!
+      const eRed1 = makeAsher({ id: 108121, kind: 'ember-spitter', simX: 200, simY: 360, radius: 16, hp: 500, maxHp: 500 });
+      const eRed2 = makeAsher({ id: 108122, kind: 'ember-spitter', simX: 344, simY: 360, radius: 16, hp: 500, maxHp: 500 });
+      const redlineCards = ['chassis-redline-governor', 'chassis-twin-beam-filament'] as const;
+      const ctrlRedOn = vmBot.createControllerState();
+      const redOnAim = vmBot.decideAim('tactical', 'cinderlob', [eRed1, eRed2], redlineCards, true, 0, ctrlRedOn);
+      expect(
+        redOnAim.aimX,
+        '[R108-1 #22 inRedline=true] 144px pair fits inside 2*77.05=154.1px -> must aim at dual-hit midpoint 272',
+      ).toBeCloseTo(272, 1);
+      expect(
+        ctrlRedOn.pendingAimHitX,
+        '[R108-1 #22 inRedline=true] resolveProjectedFirstHitPoint uses same 77.05px blast -> locks E1@(200,360)',
+      ).toBeCloseTo(200, 1);
+      const ctrlRedOff = vmBot.createControllerState();
+      const redOffAim = vmBot.decideAim('tactical', 'cinderlob', [eRed1, eRed2], redlineCards, false, 0, ctrlRedOff);
+      expect(
+        Math.abs(redOffAim.aimX - 272),
+        '[R108-1 #22 inRedline=false control] 144px pair exceeds 2*67=134px -> does NOT aim at midpoint 272',
+      ).toBeGreaterThan(30);
+
+      // Unit check: stopY prediction clamping across ember-spitter, scorch-hexer (+#41), Boss, and displaced-past-stopY
+      const eMoveSpitter = makeAsher({ id: 108131, kind: 'ember-spitter', simX: 200, simY: 300, radius: 16, hp: 500, maxHp: 500 });
+      const ctrlSpitterStop = vmBot.createControllerState();
+      const spitterAim = vmBot.decideAim('tactical', 'cinderlob', [eMoveSpitter], ['chassis-twin-beam-filament'], false, 0, ctrlSpitterStop);
+      expect(spitterAim.aimY, '[R108-1 stopY ember-spitter] decideCinderlobAim clamps leadY to 325').toBeCloseTo(325, 1);
+      expect(ctrlSpitterStop.pendingAimHitY, '[R108-1 stopY ember-spitter] anchor projection clamps to 325').toBeCloseTo(325, 1);
+
+      const eMoveHexer = makeAsher({ id: 108132, kind: 'scorch-hexer', simX: 200, simY: 390, radius: 16, hp: 500, maxHp: 500 });
+      const ctrlHexerStop = vmBot.createControllerState();
+      const hexerAim = vmBot.decideAim('tactical', 'cinderlob', [eMoveHexer], ['chassis-twin-beam-filament'], false, 0, ctrlHexerStop);
+      expect(hexerAim.aimY, '[R108-1 stopY scorch-hexer] clamps leadY to 415 (not 390+43.125=433.125)').toBeCloseTo(415, 1);
+      expect(ctrlHexerStop.pendingAimHitY).toBeCloseTo(415, 1);
+
+      // #41 tide-storm-pylon-surge shifts ember-spitter stopY to 295 (325 - 30) and scorch-hexer stopY to 385 (415 - 30)
+      const eMoveSpitterPylon = makeAsher({ id: 108135, kind: 'ember-spitter', simX: 200, simY: 270, radius: 16, hp: 500, maxHp: 500 });
+      const ctrlPylonStop = vmBot.createControllerState();
+      const pylonSpitterAim = vmBot.decideAim(
+        'tactical',
+        'cinderlob',
+        [eMoveSpitterPylon],
+        ['chassis-twin-beam-filament', 'tide-storm-pylon-surge'],
+        false,
+        0,
+        ctrlPylonStop,
+      );
+      expect(pylonSpitterAim.aimY, '[R108-1 stopY #41 ember-spitter] clamps leadY to 295 (325-30)').toBeCloseTo(295, 1);
+      expect(ctrlPylonStop.pendingAimHitY).toBeCloseTo(295, 1);
+
+      // buildAimForFilamentCandidate diversion onto a moving ember-spitter also clamps leadY to 325
+      const eOldParked = makeAsher({ id: 108136, kind: 'ember-spitter', simX: 200, simY: 360, radius: 16, hp: 500, maxHp: 500 });
+      const eDivertMoving = makeAsher({ id: 108137, kind: 'ember-spitter', simX: 350, simY: 300, radius: 16, hp: 500, maxHp: 500 });
+      const ctrlDivertMove = vmBot.createControllerState();
+      ctrlDivertMove.filamentAnchorX = 200;
+      ctrlDivertMove.filamentAnchorY = 360;
+      ctrlDivertMove.filamentAnchorTick = 10;
+      ctrlDivertMove.lastSeenTick = 40;
+      const divertMoveAim = vmBot.decideAim(
+        'tactical',
+        'cinderlob',
+        [eOldParked, eDivertMoving],
+        ['chassis-twin-beam-filament'],
+        false,
+        30,
+        ctrlDivertMove,
+      );
+      expect(divertMoveAim.aimX, '[R108-1 buildAimForFilamentCandidate stopY] diverts to moving E2').toBeCloseTo(350, 1);
+      expect(divertMoveAim.aimY, '[R108-1 buildAimForFilamentCandidate stopY] clamps diverted leadY to 325').toBeCloseTo(325, 1);
+      expect(ctrlDivertMove.pendingAimHitY).toBeCloseTo(325, 1);
+
+      // Displaced past stopY never clamps backwards above simY
+      const eDisplacedBoss = makeAsher({
+        id: 108133,
+        kind: 'tidebringer-ironspine',
+        isBoss: true,
+        formIndex: 2,
+        simX: 200,
+        simY: 485,
+        radius: 26,
+        hp: 5000,
+        maxHp: 5000,
+      });
+      const ctrlBossStop = vmBot.createControllerState();
+      const bossStopAim = vmBot.decideAim('tactical', 'cinderlob', [eDisplacedBoss], ['chassis-twin-beam-filament'], false, 0, ctrlBossStop);
+      expect(bossStopAim.aimY, '[R108-1 stopY Boss form=2] clamps leadY to 490 (not 485+14=499)').toBeCloseTo(490, 1);
+      expect(ctrlBossStop.pendingAimHitY).toBeCloseTo(490, 1);
+
+      const ePastStopSpitter = makeAsher({ id: 108134, kind: 'ember-spitter', simX: 200, simY: 360, radius: 16, hp: 500, maxHp: 500 });
+      const ctrlPastStop = vmBot.createControllerState();
+      const pastStopAim = vmBot.decideAim('tactical', 'cinderlob', [ePastStopSpitter], ['chassis-twin-beam-filament'], false, 0, ctrlPastStop);
+      expect(pastStopAim.aimY, '[R108-1 stopY past-stopY] never clamps backwards above simY=360').toBeCloseTo(360, 1);
+      expect(ctrlPastStop.pendingAimHitY).toBeCloseTo(360, 1);
+
+      // (2) Direct unit proof of #47 mortar blast anchor projection, #37 shrink, & empty-blast fallback
+      const eOld = makeAsher({ id: 108101, kind: 'ember-spitter', simX: 200, simY: 360, radius: 16, hp: 500, maxHp: 500 });
+      const eNear = makeAsher({ id: 108102, kind: 'ember-spitter', simX: 220, simY: 360, radius: 16, hp: 500, maxHp: 500 });
+      const eFar = makeAsher({ id: 108103, kind: 'ember-spitter', simX: 290, simY: 360, radius: 16, hp: 500, maxHp: 500 });
+      const ctrlUnit = vmBot.createControllerState();
+      ctrlUnit.filamentAnchorX = 200;
+      ctrlUnit.filamentAnchorY = 360;
+      ctrlUnit.filamentAnchorTick = 10;
+      ctrlUnit.lastSeenTick = 40;
+      const diverted = vmBot.decideAim(
+        'tactical',
+        'cinderlob',
+        [eOld, eNear, eFar],
+        ['chassis-twin-beam-filament'],
+        false,
+        30,
+        ctrlUnit,
+      );
+      expect(
+        diverted.aimX,
+        '[R108-1 unit] midpoint (245,360) looks 45px>=34px away but locks eNear (220,360) at 20px -> must divert to eFar (290,360)',
+      ).toBeCloseTo(290, 1);
+      expect(ctrlUnit.pendingAimHitX).toBeCloseTo(290, 1);
+      expect(ctrlUnit.pendingAimHitY).toBeCloseTo(360, 1);
+
+      // #37 shrink + enemy-radius reach + empty-blast fallback triple check inside resolveProjectedFirstHitPoint:
+      // Wall-pinned Boss at (200, 820) vs clamped mortar detonation ty=808 (dist=12px) with blastR=10:
+      // - radius=1 -> cReach=11 < 12 -> empty-blast fallback to (aimX, aimY) = (200, 815)
+      // - radius=3 -> cReach=13 >= 12 -> enemy enters blast via enemy radius -> locks Boss center (200, 820)
+      // - radius=3 + #37 (0.85x -> blastR=8.5) -> cReach=11.5 < 12 -> #37 shrink drops Boss back out -> fallback (200, 815)
+      const narrowBot = vmFactory({ ...liveConsts, cinderlobBlastRadius: 10, fuelAirBlastRadiusMult: 0.85 });
+      const mkPinnedBoss = (radius: number): TelemetryAsherSnapshot =>
+        makeAsher({
+          id: 108109,
+          kind: 'tidebringer-maw',
+          isBoss: true,
+          simX: 200,
+          simY: 820,
+          radius,
+          hp: 5000,
+          maxHp: 5000,
+        });
+      const ctrlMiss = narrowBot.createControllerState();
+      narrowBot.decideAim('tactical', 'cinderlob', [mkPinnedBoss(1)], ['chassis-twin-beam-filament'], false, 0, ctrlMiss);
+      expect(ctrlMiss.pendingAimHitY, '[R108-1 empty-blast fallback] dist=12 > 10+1 -> falls back to aimY=815').toBeCloseTo(
+        815,
+        1,
+      );
+      const ctrlReach = narrowBot.createControllerState();
+      narrowBot.decideAim('tactical', 'cinderlob', [mkPinnedBoss(3)], ['chassis-twin-beam-filament'], false, 0, ctrlReach);
+      expect(ctrlReach.pendingAimHitY, '[R108-1 enemy-radius reach] dist=12 <= 10+3 -> locks Boss center y=820').toBeCloseTo(
+        820,
+        1,
+      );
+      const ctrlShrink = narrowBot.createControllerState();
+      narrowBot.decideAim(
+        'tactical',
+        'cinderlob',
+        [mkPinnedBoss(3)],
+        ['chassis-twin-beam-filament', 'ballistics-scorch-fuel-air'],
+        false,
+        0,
+        ctrlShrink,
+      );
+      expect(
+        ctrlShrink.pendingAimHitY,
+        '[R108-1 #37 shrink] dist=12 > 10*0.85+3=11.5 -> falls back to aimY=815',
+      ).toBeCloseTo(815, 1);
+
+      // Plus hostile/non-positive SSOT boundary sanitization in blank VM:
+      for (const badMult of [0, -0.5, Number.NaN, Number.POSITIVE_INFINITY] as const) {
+        expect(
+          vmFactory({ ...liveConsts, fuelAirBlastRadiusMult: badMult }).CARD_CONSTANTS.fuelAirBlastRadiusMult,
+          `[R108-1 bounds] fuelAirBlastRadiusMult=${String(badMult)} falls back to positive SSOT 0.95`,
+        ).toBe(0.95);
+      }
+      expect(vmFactory({ ...liveConsts, fuelAirBlastRadiusMult: 0.01 }).CARD_CONSTANTS.fuelAirBlastRadiusMult).toBe(0.1);
+      expect(vmFactory({ ...liveConsts, fuelAirBlastRadiusMult: 50 }).CARD_CONSTANTS.fuelAirBlastRadiusMult).toBe(10);
+      for (const badRadius of [0, -25, Number.NaN, Number.POSITIVE_INFINITY] as const) {
+        expect(
+          vmFactory({ ...liveConsts, cinderlobBlastRadius: badRadius }).CARD_CONSTANTS.cinderlobBlastRadius,
+          `[R108-1 bounds] cinderlobBlastRadius=${String(badRadius)} falls back to positive SSOT 67`,
+        ).toBe(67);
+      }
+      // Hostile negative / NaN / Infinity enemy radius must never produce NaN aim or pendingAimHit
+      const hostileRadiusScene = [
+        makeAsher({ id: 108111, kind: 'ember-spitter', simX: 200, simY: 360, radius: -40, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 108112, kind: 'ember-spitter', simX: 280, simY: 360, radius: Number.NaN, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 108113, kind: 'ember-spitter', simX: 340, simY: 360, radius: Number.POSITIVE_INFINITY, hp: 500, maxHp: 500 }),
+      ];
+      const ctrlHostile = vmBot.createControllerState();
+      ctrlHostile.filamentAnchorX = 200;
+      ctrlHostile.filamentAnchorY = 360;
+      ctrlHostile.filamentAnchorTick = 10;
+      ctrlHostile.lastSeenTick = 40;
+      const hostileAim = vmBot.decideAim(
+        'tactical',
+        'cinderlob',
+        hostileRadiusScene,
+        ['chassis-twin-beam-filament', 'ballistics-scorch-fuel-air'],
+        false,
+        30,
+        ctrlHostile,
+      );
+      expect(Number.isFinite(hostileAim.aimX)).toBe(true);
+      expect(Number.isFinite(hostileAim.aimY)).toBe(true);
+      expect(Number.isFinite(ctrlHostile.pendingAimHitX)).toBe(true);
+      expect(Number.isFinite(ctrlHostile.pendingAimHitY)).toBe(true);
+
+      // (3) Zero behavior drift when #47 is NOT owned:
+      const ctrlNo47 = vmBot.createControllerState();
+      const no47Aim = vmBot.decideAim('tactical', 'cinderlob', [eOld, eNear, eFar], [], false, 30, ctrlNo47);
+      expect(no47Aim.aimX, '[R108-1 no-#47 zero drift] stays on cluster midpoint (245,360)').toBeCloseTo(245, 1);
+      expect(no47Aim.aimY).toBeCloseTo(360, 1);
+      expect(ctrlNo47.pendingAimHitX).toBe(-1);
+      expect(ctrlNo47.pendingAimHitY).toBe(-1);
     });
   });
 });
