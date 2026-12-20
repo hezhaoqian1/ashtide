@@ -8512,6 +8512,19 @@ export class AshtideScene extends Phaser.Scene {
   private sameTickBarrageBossId = -1;
   private sameTickBarrageCount = 0;
   private readonly hordeSpecialFx = new HordeSpecialFxController();
+  private readonly hordeFxA11yScratch: {
+    shakeEnabled: boolean;
+    shakeIntensity: number;
+    flashEnabled: boolean;
+    flashIntensity: number;
+    reducedMotion: boolean;
+  } = {
+    shakeEnabled: false,
+    shakeIntensity: 0,
+    flashEnabled: false,
+    flashIntensity: 0,
+    reducedMotion: false,
+  };
   private readonly bossWalkInScratch: MutableBossWalkInLayout = {
     renderY: 0,
     entryProgress: 0,
@@ -11918,6 +11931,7 @@ export class AshtideScene extends Phaser.Scene {
               this.ashlingDebutBanner.setReducedMotion(rm);
               this.bossPresentation?.syncAccessibility(this.syncBossA11yScratch());
               this.syncActiveBossDeathFxAccessibility();
+              this.hordeSpecialFx?.syncAccessibility(this.getSafeAccessibility());
               if (rm) {
                 this.cameraShake.reset();
                 this.hitRecoilController.reset();
@@ -14928,7 +14942,7 @@ export class AshtideScene extends Phaser.Scene {
       if (a.enraged === true) {
         const preSnap = this.preStepAsherById.get(a.id);
         if (preSnap !== undefined && !preSnap.enraged) {
-          this.hordeSpecialFx.triggerEnrageIgnition(a.x, a.y, a.radius, this.accessibility);
+          this.hordeSpecialFx.triggerEnrageIgnition(a.x, a.y, a.radius, this.getSafeAccessibility());
           const enrages = this.hordeSpecialFx.getActiveEnrageIgnitionsView();
           for (let ei = 0; ei < enrages.length; ei += 1) {
             const en = enrages[ei];
@@ -16145,7 +16159,7 @@ export class AshtideScene extends Phaser.Scene {
     const safeSplitCount: 2 | 3 =
       Number.isFinite(splitCount) && Math.round(splitCount) <= 2 ? 2 : 3;
 
-    this.hordeSpecialFx.triggerSplitterRupture(x, y, radius, this.accessibility, safeSplitCount);
+    this.hordeSpecialFx.triggerSplitterRupture(x, y, radius, this.getSafeAccessibility(), safeSplitCount);
     const chosen = this.hordeSpecialFx.getLastTriggeredSplitBurst();
     if (chosen === null) {
       return;
@@ -23774,17 +23788,13 @@ export class AshtideScene extends Phaser.Scene {
       return false;
     }
 
-    const fi =
-      flashVisible &&
-      Number.isFinite(flashIntensity) &&
-      flashIntensity > 0 &&
-      flashIntensity <= 1e6
-        ? clamp(flashIntensity, 0, 1)
-        : 0;
+    const reducedMotion =
+      typeof this.isReducedMotionActive === 'function' && this.isReducedMotionActive();
+    const fi = resolveSafeIntensity01(flashVisible === true && !reducedMotion, flashIntensity);
     const boltColor = fi > 0 ? lerpColor(0xd99226, 0xfbbf24, fi) : 0xd99226;
     const boltBaseAlpha = 0.84 + 0.14 * fi;
     const boltClip = this.getBossHudClipBounds();
-    const drawBrightCore = flashVisible && fi > 0.005;
+    const drawBrightCore = fi > 0.005;
     const batch = this.fillStyleBatchScratch;
     resetFillStyleBatch(batch);
 
@@ -24038,10 +24048,9 @@ export class AshtideScene extends Phaser.Scene {
     flashVisible: boolean,
     flashIntensity: number,
   ): boolean {
-    const fi =
-      flashVisible && Number.isFinite(flashIntensity) && flashIntensity > 0
-        ? clamp(flashIntensity, 0, 1)
-        : 0;
+    const reducedMotion =
+      typeof this.isReducedMotionActive === 'function' && this.isReducedMotionActive();
+    const fi = resolveSafeIntensity01(flashVisible === true && !reducedMotion, flashIntensity);
     const warderBrightColor = fi > 0 ? lerpColor(0x7be0f2, 0xcffafe, fi) : 0x7be0f2;
     const skitterBrightColor = fi > 0 ? lerpColor(0xf5b342, 0xfde047, fi) : 0xf5b342;
     const tetherBrightColor = fi > 0 ? lerpColor(0x7dd3fc, 0xe0f2fe, fi) : 0x7dd3fc;
@@ -29478,7 +29487,7 @@ export class AshtideScene extends Phaser.Scene {
                 ev.x,
                 ev.y,
                 ev.radius,
-                this.accessibility,
+                this.getSafeAccessibility(),
                 ev.nearDeathHeat,
               );
               const volatiles = this.hordeSpecialFx.getActiveVolatileDetonationsView();
@@ -29862,7 +29871,7 @@ export class AshtideScene extends Phaser.Scene {
                 ev.sourceX,
                 ev.sourceY,
                 preSnap.radius,
-                this.accessibility,
+                this.getSafeAccessibility(),
                 detonateHeat,
               );
               const volatiles = this.hordeSpecialFx.getActiveVolatileDetonationsView();
@@ -30043,7 +30052,7 @@ export class AshtideScene extends Phaser.Scene {
                 ev.sourceY,
                 hitX,
                 hitY,
-                this.accessibility,
+                this.getSafeAccessibility(),
                 isHeatHex ? 'heat' : 'acid',
               );
               const spits = this.hordeSpecialFx.getActiveSpitsView();
@@ -36475,7 +36484,12 @@ export class AshtideScene extends Phaser.Scene {
     if (nonCombatStrobeDecayMs > 0 && effDtMs <= 0 && this.frameDamageNumberStrobeDtMs <= 0) {
       this.damageNumberRenderer?.decayBrightCooldowns(nonCombatStrobeDecayMs);
     }
-    if (this.aegisDeflectedBoltActiveCount > 0 && controllerStrobeDtMs > 0) {
+    const rawAegisBoltCount = this.aegisDeflectedBoltActiveCount;
+    const aegisBoltCountCorrupt =
+      !Number.isInteger(rawAegisBoltCount) ||
+      rawAegisBoltCount < 0 ||
+      rawAegisBoltCount > this.aegisDeflectedBolts.length;
+    if (aegisBoltCountCorrupt || (rawAegisBoltCount > 0 && controllerStrobeDtMs > 0)) {
       this.updateAegisDeflectedBolts(controllerStrobeDtMs, false, aegisClockHealed);
     }
   }
@@ -42208,19 +42222,23 @@ export class AshtideScene extends Phaser.Scene {
     // Draw ranged ember-spitter acid bolts, Boss ranged_barrage energy bolts & fissure-husk split bursts
     if (this.hordeSpecialFx.isActive()) {
       hasPriorWorldFxOverlay = true;
-      this.drawHordeSpecialFx(fx, flashVisible);
+      this.drawHordeSpecialFx(fx, combatTransientFlashVisible);
     }
     if (!this.armoryOpen) {
-      if (this.drawBarrageBolts(fx, flashVisible, worldFlashIntensity)) {
+      if (this.drawBarrageBolts(fx, combatTransientFlashVisible, combatTransientFi)) {
         hasPriorWorldFxOverlay = true;
       }
-      if (this.drawBossFlankCues(fx, flashVisible, worldFlashIntensity)) {
+      if (this.drawBossFlankCues(fx, combatTransientFlashVisible, combatTransientFi)) {
         hasPriorWorldFxOverlay = true;
       }
     }
-    if (this.aegisDeflectedBoltActiveCount > 0) {
+    if (
+      this.aegisDeflectedBoltActiveCount > 0 ||
+      !Number.isInteger(this.aegisDeflectedBoltActiveCount) ||
+      this.aegisDeflectedBoltActiveCount < 0
+    ) {
       hasPriorWorldFxOverlay = true;
-      this.drawAegisDeflectedBolts(fx, flashVisible);
+      this.drawAegisDeflectedBolts(fx, combatTransientFlashVisible);
     }
 
     // Pre-count active renderable sparks, throttled sparks & shards, and detect active bright sparks in one zero-GC scalar loop
@@ -44028,10 +44046,7 @@ export class AshtideScene extends Phaser.Scene {
         )
       : clamp(defY - eased * (defY - topTargetY), topClipY, defY);
 
-    const fi =
-      flashVisible && !reducedMotion && Number.isFinite(flashIntensity)
-        ? clamp(flashIntensity, 0, 1)
-        : 0;
+    const fi = resolveSafeIntensity01(flashVisible === true && !reducedMotion, flashIntensity);
     const crestColor =
       bright && fi > 0
         ? lerpColor(
@@ -55929,7 +55944,9 @@ export class AshtideScene extends Phaser.Scene {
       !Number.isFinite(startX) ||
       !Number.isFinite(startY) ||
       !Number.isFinite(targetX) ||
-      !Number.isFinite(targetY)
+      !Number.isFinite(targetY) ||
+      !Number.isFinite(targetX - startX) ||
+      !Number.isFinite(targetY - startY)
     ) {
       return false;
     }
@@ -56009,10 +56026,14 @@ export class AshtideScene extends Phaser.Scene {
       this.aegisDeflectedBoltCursor = (slotIdx + 1) % slots.length;
     }
     const slot = slots[slotIdx]!;
-    if (!slot.active) {
-      this.aegisDeflectedBoltActiveCount += 1;
-    }
     slot.active = true;
+    let activeCount = 0;
+    for (let i = 0; i < slots.length; i += 1) {
+      if (slots[i]!.active) {
+        activeCount += 1;
+      }
+    }
+    this.aegisDeflectedBoltActiveCount = activeCount;
     slot.startX = startX;
     slot.startY = startY;
     slot.targetX = targetX;
@@ -56032,12 +56053,10 @@ export class AshtideScene extends Phaser.Scene {
     advanceClock = true,
     clockHealed = false,
   ): void {
+    const validDtMs = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
     const healed = advanceClock
-      ? this.advanceAegisDeflectedBoltClock(Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0)
+      ? this.advanceAegisDeflectedBoltClock(validDtMs)
       : clockHealed;
-    if (!Number.isFinite(dtMs) || dtMs <= 0) {
-      return;
-    }
     const slots = this.aegisDeflectedBolts;
     let activeCount = 0;
     for (let i = 0; i < slots.length; i += 1) {
@@ -56045,14 +56064,40 @@ export class AshtideScene extends Phaser.Scene {
       if (!slot.active) {
         continue;
       }
-      slot.elapsedMs += dtMs;
-      if (slot.elapsedMs >= slot.durationMs) {
+      if (
+        !Number.isFinite(slot.durationMs) ||
+        !(slot.durationMs > 0) ||
+        !Number.isFinite(slot.elapsedMs) ||
+        !(slot.elapsedMs >= 0) ||
+        slot.elapsedMs >= slot.durationMs ||
+        !Number.isFinite(slot.startX) ||
+        !Number.isFinite(slot.startY) ||
+        !Number.isFinite(slot.targetX) ||
+        !Number.isFinite(slot.targetY) ||
+        !Number.isFinite(slot.targetX - slot.startX) ||
+        !Number.isFinite(slot.targetY - slot.startY)
+      ) {
+        slot.active = false;
+        slot.elapsedMs = 0;
+        slot.impactBrightEvaluated = false;
+        slot.impactBright = false;
+        continue;
+      }
+      if (validDtMs > 0) {
+        slot.elapsedMs += validDtMs;
+      }
+      if (
+        !Number.isFinite(slot.elapsedMs) ||
+        !(slot.elapsedMs >= 0) ||
+        slot.elapsedMs >= slot.durationMs
+      ) {
         slot.active = false;
         slot.elapsedMs = 0;
         slot.impactBrightEvaluated = false;
         slot.impactBright = false;
       } else {
         if (
+          validDtMs > 0 &&
           slot.bright &&
           !slot.impactBrightEvaluated &&
           slot.elapsedMs >= AEGIS_DEFLECTED_BOLT_IMPACT_START_MS
@@ -56104,7 +56149,10 @@ export class AshtideScene extends Phaser.Scene {
     projHudClip.minY = ashlingHudClip.minY;
     projHudClip.maxY = WORLD_PROJECTILE_CLIP_BOUNDS.maxY;
     const slots = this.aegisDeflectedBolts;
-    const effFlash = flashVisible ? this.resolveSafeFlashIntensity() : 0;
+    const reducedMotion =
+      typeof this.isReducedMotionActive === 'function' && this.isReducedMotionActive();
+    const effFlash =
+      flashVisible === true && !reducedMotion ? this.resolveSafeFlashIntensity() : 0;
     const envelopeExp = effFlash > 0 ? 1.15 : 1.35;
     const boltColor = effFlash > 0 ? lerpColor(0xd99226, 0xfb923c, effFlash) : 0xd99226;
     const aegisRingColor = effFlash > 0 ? lerpColor(0x67b8de, 0x7dd3fc, effFlash) : 0x67b8de;
@@ -56119,7 +56167,20 @@ export class AshtideScene extends Phaser.Scene {
     let mutedImpactCount = 0;
     for (let i = 0; i < slots.length; i += 1) {
       const bolt = slots[i]!;
-      if (!bolt.active) {
+      if (
+        !bolt.active ||
+        !Number.isFinite(bolt.durationMs) ||
+        !(bolt.durationMs > 0) ||
+        !Number.isFinite(bolt.elapsedMs) ||
+        bolt.elapsedMs < 0 ||
+        bolt.elapsedMs >= bolt.durationMs ||
+        !Number.isFinite(bolt.startX) ||
+        !Number.isFinite(bolt.startY) ||
+        !Number.isFinite(bolt.targetX) ||
+        !Number.isFinite(bolt.targetY) ||
+        !Number.isFinite(bolt.targetX - bolt.startX) ||
+        !Number.isFinite(bolt.targetY - bolt.startY)
+      ) {
         continue;
       }
       const boltBright = bolt.bright !== false;
@@ -56287,7 +56348,20 @@ export class AshtideScene extends Phaser.Scene {
     // Pass 2: emit all glowing foregrounds (and calm unbacked !bright muted trails/rings normalized by 1/K)
     for (let i = 0; i < slots.length; i += 1) {
       const bolt = slots[i]!;
-      if (!bolt.active) {
+      if (
+        !bolt.active ||
+        !Number.isFinite(bolt.durationMs) ||
+        !(bolt.durationMs > 0) ||
+        !Number.isFinite(bolt.elapsedMs) ||
+        bolt.elapsedMs < 0 ||
+        bolt.elapsedMs >= bolt.durationMs ||
+        !Number.isFinite(bolt.startX) ||
+        !Number.isFinite(bolt.startY) ||
+        !Number.isFinite(bolt.targetX) ||
+        !Number.isFinite(bolt.targetY) ||
+        !Number.isFinite(bolt.targetX - bolt.startX) ||
+        !Number.isFinite(bolt.targetY - bolt.startY)
+      ) {
         continue;
       }
       const boltBright = bolt.bright !== false;
@@ -56484,7 +56558,19 @@ export class AshtideScene extends Phaser.Scene {
     projHudClip.maxX = WORLD_PROJECTILE_CLIP_BOUNDS.maxX;
     projHudClip.minY = ashlingHudClip.minY;
     projHudClip.maxY = WORLD_PROJECTILE_CLIP_BOUNDS.maxY;
-    const effFlash = flashVisible ? this.resolveSafeFlashIntensity() : 0;
+    const reducedMotion =
+      typeof this.isReducedMotionActive === 'function' && this.isReducedMotionActive();
+    const effFlash =
+      flashVisible === true && !reducedMotion ? this.resolveSafeFlashIntensity() : 0;
+    if (typeof this.hordeSpecialFx?.syncAccessibility === 'function' && this.hordeFxA11yScratch) {
+      const a11yScratch = this.hordeFxA11yScratch;
+      a11yScratch.shakeEnabled = false;
+      a11yScratch.shakeIntensity = 0;
+      a11yScratch.flashEnabled = effFlash > 0;
+      a11yScratch.flashIntensity = effFlash;
+      a11yScratch.reducedMotion = reducedMotion;
+      this.hordeSpecialFx.syncAccessibility(a11yScratch);
+    }
     // Unified cross-pool WCAG 2.1 SC 2.3.1 !bright anti-strobe budget across all 4 horde FX pools
     // (spits, splits, volatile detonations, enrage ignitions) so any 1..48-slot same- or cross-pool
     // overlap remains strictly below |ΔL| <= 0.085 < 0.10 across all 11 surfaces & 6 flash levels.
@@ -60971,11 +61057,7 @@ export class AshtideScene extends Phaser.Scene {
           Math.abs(bar.shatteredNotchRatio - ratio) < 0.01 &&
           bar.shatteredNotchAlpha > 0.02
         ) {
-          const notchFlashVisible = flashVisible && !reducedMotion;
-          const notchFi =
-            notchFlashVisible && Number.isFinite(flashIntensity) && flashIntensity > 0
-              ? clamp(flashIntensity, 0, 1)
-              : 0;
+          const notchFi = resolveSafeIntensity01(flashVisible && !reducedMotion, flashIntensity);
           const notchAlphaT = resolveMonotonicAlphaT(0xd99226, 0xfef08a, notchFi);
           const sa = bar.shatteredNotchAlpha * a * (0.72 + 0.28 * notchAlphaT);
           g.fillStyle(lerpColorMonotonic(0xd99226, 0xfef08a, notchFi), sa);
