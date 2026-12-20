@@ -1643,6 +1643,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     botController.bulwarkCeaseFireTicks = 0;
     botController.emberHoldFireTicks = 0;
     botController.bulwarkPreReloadEmberTicks = 0;
+    botController.lastEmberShotTick = -1000;
+    botController.lastObservedKills = -1;
+    botController.prevCloseDefenseAsherIds = [];
+    botController.prevCloseDefenseAsherYs = [];
     botController.weldDroneBarrierGrantedInTide = 0;
     botController.weldDroneHullRepairedInTide = 0;
     botController.lastLiveTurretHp = -1;
@@ -1766,6 +1770,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         tide: t.tide,
         ticksPerFrame: SAFE_TICKS_PER_FRAME,
         hitstopMs: typeof t.hitstopMs === 'number' ? t.hitstopMs : 0,
+        kills: typeof t.kills === 'number' ? t.kills : undefined,
         hp: typeof t.hp === 'number' ? t.hp : null,
         maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,
         // [R38-2] Do not report engageable while aim holds fire (e.g. mawbore out of shotgun range)

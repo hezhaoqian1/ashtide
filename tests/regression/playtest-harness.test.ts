@@ -52033,4 +52033,3134 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
   });
+
+  describe('68. Bot Wave B3C-3 (R99-3 & R94-2): #50+#36 Zero-Ember / Pre-Accumulated Start-Gate Parity & Ashencrown P2 minHpFloor / P3 1-HP Clamp', () => {
+    const FULL_60_CARDS = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH3A_EXPANSION_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+    ];
+    const ALL_SIX_TURRETS: readonly TurretId[] = [
+      'ashrain',
+      'ashlance',
+      'ridgebreaker',
+      'tidereel',
+      'mawbore',
+      'cinderlob',
+    ];
+
+    it('[R99-3 Sub-bug 1] recognizes 0-ember tick-21 proactive #50+#36 rebuild (-8) & stacked enemy hit (-12) plus mid-yield kill-proven rebuild (-8) without holdFire freeze or reactive-accum pollution', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const expectedCdTicks = Math.round(liveConsts.bulwarkCooldownSec * 60);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+
+      // (1a) Sub-bug 1a: Proactive #50+#36 with observable 0 living embers (tide 7 -> 8 transition)
+      //      + same-tick +2 close-defense rebuild at tick 21 (barrierHp: 18 -> 10, net -8) in real 60Hz stepSim.
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+        const sim = createSimState(20261401, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+        sim.cardMods.ventBarrierHp = 18;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 15;
+        sim.turret.fireCooldown = 0;
+
+        const target = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('slag-carapace', 8),
+          TURRET_X,
+          [],
+          690,
+        );
+        target.hp = 5000;
+        target.maxHp = 5000;
+        target.speed = 0;
+        target.vy = 0;
+        target.kbResist = 1;
+        target.emberChargeCount = 0;
+        target.emberChargeTicksLeft = 0;
+        sim.expansionMods!.globalEmberChargeCount = 0;
+
+        const simCtrl = bot.createControllerState();
+        // Establish observable tide transition 7 -> 8 (0 living embers on wave start)
+        simCtrl.lastObservedTide = 7;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 0,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: sim.hp,
+            maxHp: sim.maxHp,
+            hasEngageable: false,
+            ashers: [],
+            turret: {
+              heat: sim.turret.heat,
+              maxHeat: sim.turret.spec.maxHeat,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 0,
+              ventBarrierHp: 18,
+            },
+          },
+          simCtrl,
+          cards,
+        );
+        simCtrl.lastHoldFire = true;
+        simCtrl.lastLiveVentBarrierHp = 18;
+        let pendingHoldFire = true;
+        let slamTick = -1;
+        let postSlamHoldFire = true;
+
+        const stepDecision = () =>
+          bot.decideThrottleAction(
+            'tactical',
+            'ashlance',
+            {
+              tick: sim.tick,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: target.kind,
+                  name: target.name,
+                  simX: target.x,
+                  simY: target.y,
+                  radius: target.radius,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            simCtrl,
+            cards,
+          );
+
+        for (let frame = 0; frame < 35; frame += 1) {
+          target.y = 690;
+          const dec = stepDecision();
+          const appliedHold = pendingHoldFire;
+          pendingHoldFire = dec.holdFire;
+          const evs = stepSim(sim, {
+            aimX: target.x,
+            aimY: target.y,
+            holdFire: !appliedHold,
+            throttleTier: 1,
+          });
+          if (evs.some((e) => e.type === 'bulwark_slam')) {
+            slamTick = sim.tick;
+            // Same-tick +2 close-defense kill rebuild (barrierHp: 18 - 10 + 2 = 10, net -8)
+            sim.cardMods.ventBarrierHp = Math.min(24, sim.cardMods.ventBarrierHp + 2);
+            const postDec = stepDecision();
+            postSlamHoldFire = postDec.holdFire;
+            break;
+          }
+        }
+        expect(slamTick, '[R99-3][1a] 0-ember #50+#36 sim must slam on exact tick 21').toBe(21);
+        expect(
+          postSlamHoldFire,
+          '[R99-3][1a] 0-ember tick-21 slam + +2 close-defense rebuild (net -8) must release holdFire immediately (zero freeze)',
+        ).toBe(false);
+        expect(
+          simCtrl.bulwarkSlamCycleActive,
+          '[R99-3][1a] bulwarkSlamCycleActive must clear on tick-21 net -8 rebuild slam',
+        ).toBe(false);
+        expect(
+          simCtrl.bulwarkSlamCooldownUntilTick,
+          '[R99-3][1a] bulwarkSlamCooldownUntilTick must lock exact 168t sim cooldown',
+        ).toBe(21 + expectedCdTicks);
+        expect(
+          simCtrl.bulwarkReactiveAbsorbedAccum,
+          '[R99-3][1a] tick-21 net -8 rebuild slam must NOT pollute bulwarkReactiveAbsorbedAccum',
+        ).toBe(0);
+      }
+
+      // (1b) Sub-bug 1b: Proactive #50+#36 with observable 0 living embers (empty road -> spawn)
+      //      + same-tick 2-dmg enemy barrier hit at tick 21 (barrierHp: 18 -> 6, net -12) in real 60Hz stepSim.
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+        const sim = createSimState(20261402, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+        sim.cardMods.ventBarrierHp = 18;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 15;
+        sim.turret.fireCooldown = 0;
+
+        const target = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('slag-carapace', 8),
+          TURRET_X,
+          [],
+          690,
+        );
+        target.hp = 5000;
+        target.maxHp = 5000;
+        target.speed = 0;
+        target.vy = 0;
+        target.kbResist = 1;
+        target.emberChargeCount = 0;
+        target.emberChargeTicksLeft = 0;
+        sim.expansionMods!.globalEmberChargeCount = 0;
+
+        const simCtrl = bot.createControllerState();
+        // Observable empty road at wave start (0 living embers)
+        bot.decideThrottleAction(
+          'tactical',
+          'ridgebreaker',
+          {
+            tick: 0,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: sim.hp,
+            maxHp: sim.maxHp,
+            hasEngageable: false,
+            ashers: [],
+            turret: {
+              heat: sim.turret.heat,
+              maxHeat: sim.turret.spec.maxHeat,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 0,
+              ventBarrierHp: 18,
+            },
+          },
+          simCtrl,
+          cards,
+        );
+        simCtrl.lastHoldFire = true;
+        simCtrl.lastLiveVentBarrierHp = 18;
+        let pendingHoldFire = true;
+        let slamTick = -1;
+        let postSlamHoldFire = true;
+
+        const stepDecision = () =>
+          bot.decideThrottleAction(
+            'tactical',
+            'ridgebreaker',
+            {
+              tick: sim.tick,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: target.kind,
+                  name: target.name,
+                  simX: target.x,
+                  simY: target.y,
+                  radius: target.radius,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            simCtrl,
+            cards,
+          );
+
+        for (let frame = 0; frame < 35; frame += 1) {
+          target.y = 690;
+          const dec = stepDecision();
+          const appliedHold = pendingHoldFire;
+          pendingHoldFire = dec.holdFire;
+          const evs = stepSim(sim, {
+            aimX: target.x,
+            aimY: target.y,
+            holdFire: !appliedHold,
+            throttleTier: 1,
+          });
+          if (evs.some((e) => e.type === 'bulwark_slam')) {
+            slamTick = sim.tick;
+            // Same-tick 2-dmg enemy barrier hit stacked with -10 slam (18 -> 6, net -12)
+            sim.cardMods.ventBarrierHp = Math.max(0, sim.cardMods.ventBarrierHp - 2);
+            const postDec = stepDecision();
+            postSlamHoldFire = postDec.holdFire;
+            break;
+          }
+        }
+        expect(slamTick, '[R99-3][1b] 0-ember #50+#36 sim must slam on exact tick 21').toBe(21);
+        expect(
+          postSlamHoldFire,
+          '[R99-3][1b] 0-ember tick-21 stacked -12 drop must release holdFire immediately',
+        ).toBe(false);
+        expect(simCtrl.bulwarkSlamCycleActive).toBe(false);
+        expect(simCtrl.bulwarkSlamCooldownUntilTick).toBe(21 + expectedCdTicks);
+        expect(
+          simCtrl.bulwarkReactiveAbsorbedAccum,
+          '[R99-3][1b] tick-21 stacked -12 drop must record exact +2 enemy absorption (not 12)',
+        ).toBe(2);
+      }
+
+      // (1c) Sub-bug 1c: Mid-yield early slam (when embers were planted but expired early before tick 30)
+      //      with same-tick close-defense kill proven by vanished close-defense asher (y>=700) + kills > prevKills (18 -> 10, net -8) at tick 25.
+      {
+        const targetSnap = makeAsher({
+          id: 9931,
+          kind: 'slag-carapace',
+          simX: TURRET_X,
+          simY: 690,
+          radius: 20,
+          hp: 1200,
+          maxHp: 1200,
+        });
+        const dyingCloseSnap = makeAsher({
+          id: 9939,
+          kind: 'ash-dragger',
+          simX: TURRET_X + 30,
+          simY: 720,
+          radius: 12,
+          hp: 10,
+          maxHp: 10,
+        });
+        const ctrl = bot.createControllerState();
+        // Establish shot-planted embers at tick 100 and kills=10
+        ctrl.lastSeenTick = 99;
+        ctrl.lastObservedTide = 8;
+        ctrl.lastShotsFired = 0;
+        ctrl.lastHeatRatio = 0.15;
+        ctrl.lastLiveVentBarrierHp = 18;
+        ctrl.lastHoldFire = false;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 100,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            kills: 10,
+            hasEngageable: true,
+            ashers: [targetSnap, dyingCloseSnap],
+            turret: {
+              heat: 27,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 18,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        // Tick 124: dying close-defense enemy (y=720 >= 700) is still alive before tick-125 kill
+        ctrl.lastSeenTick = 123;
+        ctrl.lastHoldFire = true;
+        ctrl.bulwarkSlamCycleActive = true;
+        ctrl.bulwarkSlamHoldStartTick = 100;
+        ctrl.bulwarkCeaseFireTicks = 23;
+        ctrl.prevBulwarkHadSemicircleTarget = true;
+        ctrl.lastLiveVentBarrierHp = 18;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 124,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            kills: 10,
+            hasEngageable: true,
+            ashers: [targetSnap, dyingCloseSnap],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 18,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        // Simulate tick 125 (25 ticks of active proactive cease-fire, mid-yield < 50): dyingCloseSnap dies at y=720
+        // (kills 10 -> 11) & barrier drops 18 -> 10 (net -8 = -10 slam + 2 close-defense rebuild)
+        ctrl.lastHoldFire = true;
+        const postDec = bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 125,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            kills: 11,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 10,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(
+          postDec.holdFire,
+          '[R99-3][1c] mid-yield net -8 with close-defense kill (y=720) & kills 10->11 must recognize +2 rebuild slam & release holdFire',
+        ).toBe(false);
+        expect(ctrl.bulwarkSlamCycleActive).toBe(false);
+        expect(ctrl.bulwarkSlamCooldownUntilTick).toBe(125 + expectedCdTicks);
+        expect(ctrl.bulwarkReactiveAbsorbedAccum).toBe(0);
+      }
+    });
+
+    it('[R99-3 Sub-bug 2] recognizes incidental #50+#36 active-vent slam at tick 21 when observable history proves 0 living embers (locks 168t CD & keeps reactive accum at 0)', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const expectedCdTicks = Math.round(liveConsts.bulwarkCooldownSec * 60);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+
+      // (2) Sub-bug 2: Incidental #50+#36 active-vent slam at tick 21 (outside proactive cycle:
+      //     heat_flare blocks proactive #50 entry while high-heat overheat-guard holds fire continuously)
+      //     with observable 0 living embers in real 60Hz stepSim -> must lock 168t CD & NOT pollute reactive accum!
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+        const sim = createSimState(20261403, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+        sim.cardMods.ventBarrierHp = 20;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 95;
+        sim.turret.fireCooldown = 0;
+        sim.turret.shotsFired = 12;
+
+        const target = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('slag-carapace', 8),
+          TURRET_X,
+          [],
+          690,
+        );
+        target.hp = 5000;
+        target.maxHp = 5000;
+        target.speed = 0;
+        target.vy = 0;
+        target.kbResist = 1;
+        target.emberChargeCount = 0;
+        target.emberChargeTicksLeft = 0;
+        sim.expansionMods!.globalEmberChargeCount = 0;
+
+        const incCtrl = bot.createControllerState();
+        // Tide transition 7 -> 8 establishes observable 0 living embers
+        incCtrl.lastObservedTide = 7;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 0,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: sim.hp,
+            maxHp: sim.maxHp,
+            hasEngageable: false,
+            ashers: [],
+            turret: {
+              heat: sim.turret.heat,
+              maxHeat: sim.turret.spec.maxHeat,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: sim.turret.shotsFired,
+              ventBarrierHp: 20,
+            },
+          },
+          incCtrl,
+          cards,
+        );
+        // Active heat_flare telegraph suppresses proactive #50 cycle entry while high heat holds fire incidentally
+        const flareBoss = makeAsher({
+          id: 9932,
+          kind: 'tidebringer-ashencrown',
+          name: '终烬执潮者',
+          isBoss: true,
+          formIndex: 1,
+          simX: TURRET_X,
+          simY: 420,
+          hp: 4000,
+          maxHp: 4500,
+          radius: 44,
+          telegraphKind: 'heat_flare',
+          telegraphTicksLeft: 40,
+        });
+        incCtrl.lastHoldFire = true;
+        incCtrl.lastLiveVentBarrierHp = 20;
+        let slamTick = -1;
+
+        for (let t = 0; t < 30; t += 1) {
+          target.y = 690;
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            'ashlance',
+            {
+              tick: sim.tick,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: target.id,
+                  kind: target.kind,
+                  name: target.name,
+                  simX: target.x,
+                  simY: target.y,
+                  radius: target.radius,
+                  hp: target.hp,
+                  maxHp: target.maxHp,
+                }),
+                flareBoss,
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            incCtrl,
+            cards,
+          );
+          expect(incCtrl.bulwarkSlamCycleActive).toBe(false);
+          expect(dec.holdFire, `[R99-3][2] heat_flare overheat-guard must hold fire incidentally on tick ${sim.tick}`).toBe(true);
+          const evs = stepSim(sim, {
+            aimX: target.x,
+            aimY: target.y,
+            holdFire: false,
+            throttleTier: 1,
+          });
+          if (evs.some((e) => e.type === 'bulwark_slam')) {
+            slamTick = sim.tick;
+            bot.decideThrottleAction(
+              'tactical',
+              'ashlance',
+              {
+                tick: sim.tick,
+                tide: 8,
+                ticksPerFrame: 1,
+                hitstopMs: 0,
+                hp: sim.hp,
+                maxHp: sim.maxHp,
+                hasEngageable: true,
+                ashers: [
+                  makeAsher({
+                    id: target.id,
+                    kind: target.kind,
+                    name: target.name,
+                    simX: target.x,
+                    simY: target.y,
+                    radius: target.radius,
+                    hp: target.hp,
+                    maxHp: target.maxHp,
+                  }),
+                  flareBoss,
+                ],
+                turret: {
+                  heat: sim.turret.heat,
+                  maxHeat: sim.turret.spec.maxHeat,
+                  overheated: sim.turret.overheated,
+                  throttleTier: sim.turret.throttleTier,
+                  inRedlineZone: sim.turret.inRedlineZone,
+                  shotsFired: sim.turret.shotsFired,
+                  ventBarrierHp: sim.cardMods.ventBarrierHp,
+                },
+              },
+              incCtrl,
+              cards,
+            );
+            break;
+          }
+        }
+        expect(slamTick, '[R99-3][2] 0-ember incidental #50+#36 slam fires on exact tick 21').toBe(21);
+        expect(
+          incCtrl.bulwarkSlamCooldownUntilTick,
+          '[R99-3][2] 0-ember incidental tick-21 slam must lock exact 168t cooldown',
+        ).toBe(21 + expectedCdTicks);
+        expect(
+          incCtrl.bulwarkReactiveAbsorbedAccum,
+          '[R99-3][2] 0-ember incidental tick-21 slam must NOT pollute bulwarkReactiveAbsorbedAccum',
+        ).toBe(0);
+      }
+    });
+
+    it('[R99-3 Sub-bug 3] aligns start-gate startRemSlamTicks with pre-accumulated emberHoldFireTicks and 0-ember / expired-ember history while preserving 50t budget after fresh shots', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+
+      // (3) Sub-bug 3: Start-gate startRemSlamTicks respects BOTH pre-accumulated emberHoldFireTicks
+      //     (when prevHoldFire && hasEmberDetonator) AND 0-ember observable history (wave start / expired embers),
+      //     while STILL blocking with 50t budget when fresh embers were just planted!
+      {
+        const approachingPair = [
+          makeAsher({
+            id: 9935,
+            kind: 'cinder-dart',
+            simX: TURRET_X - 20,
+            simY: 745,
+            radius: 14,
+            hp: 180,
+            maxHp: 180,
+          }),
+          makeAsher({
+            id: 9936,
+            kind: 'slag-carapace',
+            simX: TURRET_X + 20,
+            simY: 690,
+            radius: 20,
+            hp: 500,
+            maxHp: 500,
+          }),
+        ];
+
+        // (3a) Pre-accumulated emberHoldFireTicks while holding fire AFTER last shot cleared postFlightDetonateTicks
+        //      (lastEmberShotTick=100, tick=200 => dt=100 > 72 for ashlance, e.g., right after #36 detonation / #16 vent):
+        //      (i) emberHoldFireTicks=29->30 -> remaining yield = 0 -> budgets 21t -> safely enters proactive slam (~38t runner);
+        //      (ii) emberHoldFireTicks=24->25 (embers still alive, post-flight clear) -> remaining yield = 4 -> budgets 25t -> enters slam!
+        const postDetCtrl = bot.createControllerState();
+        postDetCtrl.lastSeenTick = 199;
+        postDetCtrl.lastObservedTide = 8;
+        postDetCtrl.lastEmberShotTick = 100;
+        postDetCtrl.lastHoldFire = true;
+        postDetCtrl.emberHoldFireTicks = 29;
+        postDetCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 200,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: approachingPair,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          postDetCtrl,
+          cards,
+        );
+        expect(
+          postDetCtrl.bulwarkSlamCycleActive,
+          '[R99-3][3a] post-flight pre-accumulated emberHoldFireTicks>=29 must budget 21t and allow safe proactive start (~38t runner)',
+        ).toBe(true);
+
+        const partialPostFlightCtrl = bot.createControllerState();
+        partialPostFlightCtrl.lastSeenTick = 199;
+        partialPostFlightCtrl.lastObservedTide = 8;
+        partialPostFlightCtrl.lastEmberShotTick = 100;
+        partialPostFlightCtrl.lastHoldFire = true;
+        partialPostFlightCtrl.emberHoldFireTicks = 24; // becomes 25 -> remYield = 4 -> startRemSlamTicks = 28 <= 37
+        partialPostFlightCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 200,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: approachingPair,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          partialPostFlightCtrl,
+          cards,
+        );
+        expect(
+          partialPostFlightCtrl.lastEmberShotTick,
+          '[R99-3][3a-ii] embers still pending detonation at emberHoldFireTicks=25',
+        ).toBe(100);
+        expect(
+          partialPostFlightCtrl.bulwarkSlamCycleActive,
+          '[R99-3][3a-ii] post-flight pre-accumulated emberHoldFireTicks=25 must budget 25t and allow safe proactive start (~38t runner)',
+        ).toBe(true);
+
+        // (3b) Observable 0 living embers after tide transition (7 -> 8) -> budgets 21t even with emberHoldFireTicks=0!
+        const waveStartCtrl = bot.createControllerState();
+        waveStartCtrl.lastObservedTide = 7;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 99,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: false,
+            ashers: [],
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          waveStartCtrl,
+          cards,
+        );
+        waveStartCtrl.lastHoldFire = true;
+        waveStartCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 100,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: approachingPair,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          waveStartCtrl,
+          cards,
+        );
+        expect(
+          waveStartCtrl.bulwarkSlamCycleActive,
+          '[R99-3][3b] observable 0-ember wave start must budget 21t and allow safe proactive start (~38t runner)',
+        ).toBe(true);
+
+        // (3c) Observable expired embers (> 360t + flight after last shot) -> budgets 21t and allows safe proactive start!
+        const expiredCtrl = bot.createControllerState();
+        expiredCtrl.lastSeenTick = 99;
+        expiredCtrl.lastObservedTide = 8;
+        expiredCtrl.lastShotsFired = 0;
+        expiredCtrl.lastHeatRatio = 0.15;
+        expiredCtrl.lastLiveVentBarrierHp = 20;
+        // Fire shot at tick 100 (plants embers)
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 100,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: approachingPair,
+            turret: {
+              heat: 27,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          expiredCtrl,
+          cards,
+        );
+        expect(expiredCtrl.lastEmberShotTick).toBe(100);
+        // Freshly planted embers at tick 101 must STILL budget 50t and block proactive start (~38t runner)!
+        expiredCtrl.lastHoldFire = true;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 101,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: approachingPair,
+            turret: {
+              heat: 25,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          expiredCtrl,
+          cards,
+        );
+        expect(
+          expiredCtrl.bulwarkSlamCycleActive,
+          '[R99-3][3c] negative control: freshly planted embers must keep 50t budget and block ~38t runner',
+        ).toBe(false);
+        // After > 400 ticks with no new shots, embers have expired -> 21t budget allows safe proactive start!
+        expiredCtrl.lastSeenTick = 519;
+        expiredCtrl.lastHoldFire = true;
+        expiredCtrl.emberHoldFireTicks = 0;
+        expiredCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 520,
+            tide: 8,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: approachingPair,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          expiredCtrl,
+          cards,
+        );
+        expect(
+          expiredCtrl.bulwarkSlamCycleActive,
+          '[R99-3][3c] expired #36 embers (>360t + flight) must drop to 21t budget and allow safe proactive start',
+        ).toBe(true);
+      }
+    });
+
+    it('[R94-2] stops chasing zero/clamped backlash escorts when Ashencrown is pinned at P2 minHpFloor or P3 1-HP clamp across all 6 turrets and real 60Hz stepSim', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const ashenDef = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+      const p3Ratio = ashenDef.phases[2].hpThresholdRatio;
+      const p2Floor4500 = Math.max(1, Math.ceil(4500 * p3Ratio) + 1); // 1486
+
+      const ashenP2Floor = makeAsher({
+        id: 9401,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        isBoss: true,
+        formIndex: 2,
+        simX: 270,
+        simY: 540,
+        hp: p2Floor4500,
+        maxHp: 4500,
+        shield: 0,
+        radius: 44,
+      });
+      const ashenP2Sliver = makeAsher({
+        ...ashenP2Floor,
+        hp: p2Floor4500 + 24, // < 2.5% maxHp realizable backlash -> direct hit crosses gate faster
+      });
+      const ashenP2FloorWithShield = makeAsher({
+        ...ashenP2Floor,
+        shield: 400, // Backlash drains shield BEFORE minHpFloor -> still high value!
+      });
+      const p2Husk = makeAsher({
+        id: 9402,
+        kind: 'fissure-husk',
+        simX: 160,
+        simY: 360,
+        hp: 240,
+        maxHp: 240,
+        summonerBossId: 9401,
+      });
+      const p2Warder = makeAsher({
+        id: 9403,
+        kind: 'ash-warder',
+        simX: 380,
+        simY: 360,
+        hp: 320,
+        maxHp: 320,
+        summonerBossId: 9401,
+      });
+      const breachDragger = makeAsher({
+        id: 9404,
+        kind: 'ash-dragger',
+        simX: 380,
+        simY: 650,
+        hp: 120,
+        maxHp: 120,
+      });
+
+      const ashenP3OneHp = makeAsher({
+        id: 9411,
+        kind: 'tidebringer-ashencrown',
+        name: '终烬执潮者',
+        isBoss: true,
+        formIndex: 3,
+        simX: 270,
+        simY: 560,
+        hp: 1,
+        maxHp: 4500,
+        shield: 0,
+        radius: 44,
+      });
+      const ashenP3Sliver = makeAsher({
+        ...ashenP3OneHp,
+        hp: 40, // < 2.5% maxHp realizable backlash -> direct hit kills & banishes all adds
+      });
+      const ashenP3OneHpWithShield = makeAsher({
+        ...ashenP3OneHp,
+        shield: 400, // Backlash still drains 400 shield before 1-HP clamp!
+      });
+      const p3Dart = makeAsher({
+        id: 9412,
+        kind: 'cinder-dart',
+        simX: 160,
+        simY: 360,
+        hp: 140,
+        maxHp: 140,
+        summonerBossId: 9411,
+      });
+      const p3Skitter = makeAsher({
+        id: 9413,
+        kind: 'flare-skitter',
+        simX: 160,
+        simY: 360,
+        hp: 180,
+        maxHp: 180,
+        summonerBossId: 9411,
+      });
+      const criticalWallBreach = makeAsher({
+        id: 9414,
+        kind: 'ash-dragger',
+        simX: 380,
+        simY: 780,
+        hp: 120,
+        maxHp: 120,
+      });
+
+      // Part A & B: All 6 turrets verify P2 minHpFloor, P2 sliver, P3 1-HP clamp, P3 sliver,
+      // plus shield-drain and urgent-breach positive controls!
+      for (const tid of ALL_SIX_TURRETS) {
+        expect(
+          Math.abs(bot.decideAim('tactical', tid, [ashenP2Floor, p2Husk], []).aimX - 270),
+          `[R94-2] ${tid} must focus P2 minHpFloor Ashencrown directly instead of 0-backlash fissure-husk`,
+        ).toBeLessThanOrEqual(15);
+        expect(
+          Math.abs(bot.decideAim('tactical', tid, [ashenP2Floor, p2Warder], []).aimX - 270),
+          `[R94-2] ${tid} must focus P2 minHpFloor Ashencrown directly instead of 0-backlash ash-warder`,
+        ).toBeLessThanOrEqual(15);
+        expect(
+          Math.abs(bot.decideAim('tactical', tid, [ashenP2Sliver, p2Husk], []).aimX - 270),
+          `[R94-2] ${tid} must focus near-floor P2 Ashencrown sliver (+24 HP) instead of fissure-husk`,
+        ).toBeLessThanOrEqual(15);
+        expect(
+          bot.decideAim('tactical', tid, [ashenP2FloorWithShield, p2Warder], []).aimX,
+          `[R94-2] ${tid} positive control: P2 minHpFloor WITH 400 shield still drains shield via backlash warder`,
+        ).toBeGreaterThan(330);
+        expect(
+          bot.decideAim('tactical', tid, [ashenP2Floor, p2Husk, breachDragger], []).aimX,
+          `[R94-2] ${tid} safety: breaching non-Boss (simY=650) still beats P2 minHpFloor Boss`,
+        ).toBeGreaterThan(330);
+
+        expect(
+          Math.abs(bot.decideAim('tactical', tid, [ashenP3OneHp, p3Dart], []).aimX - 270),
+          `[R94-2] ${tid} must focus 1-HP P3 Ashencrown directly instead of 0-backlash cinder-dart`,
+        ).toBeLessThanOrEqual(15);
+        expect(
+          Math.abs(bot.decideAim('tactical', tid, [ashenP3OneHp, p3Skitter], []).aimX - 270),
+          `[R94-2] ${tid} must focus 1-HP P3 Ashencrown directly instead of 0-backlash flare-skitter`,
+        ).toBeLessThanOrEqual(15);
+        expect(
+          Math.abs(bot.decideAim('tactical', tid, [ashenP3Sliver, p3Dart], []).aimX - 270),
+          `[R94-2] ${tid} must focus near-death P3 Ashencrown sliver (40 HP) instead of cinder-dart`,
+        ).toBeLessThanOrEqual(15);
+        expect(
+          bot.decideAim('tactical', tid, [ashenP3OneHpWithShield, p3Skitter], []).aimX,
+          `[R94-2] ${tid} positive control: 1-HP P3 WITH 400 shield still drains shield via backlash escort`,
+        ).toBeLessThan(210);
+        expect(
+          bot.decideAim('tactical', tid, [ashenP3OneHp, criticalWallBreach], []).aimX,
+          `[R94-2] ${tid} safety: critical wall-touching breach (simY=780) still overrides 1-HP Boss snap`,
+        ).toBeGreaterThan(330);
+      }
+
+      // Part C: Real 60Hz stepSim proof — P2 minHpFloor transition + P3 1-HP kill-banish
+      const makeRealAshencrownSim = (formIndex: 2 | 3, hp: number, escortKind: 'fissure-husk' | 'cinder-dart') => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+        const sim = createSimState(20261420 + formIndex, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 20;
+        sim.totalTides = 20;
+        sim.tideState.pendingSpawns.length = 0;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 10;
+        sim.turret.fireCooldown = 0;
+
+        const boss = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('slag-carapace', 20),
+          TURRET_X,
+          [],
+          540,
+        );
+        boss.kind = 'tidebringer-ashencrown';
+        boss.tidebringerId = 'tidebringer-ashencrown';
+        boss.name = '终烬执潮者';
+        boss.isBoss = true;
+        boss.formIndex = formIndex;
+        boss.radius = 44;
+        boss.maxHp = 4500;
+        boss.hp = hp;
+        boss.shield = 0;
+        boss.maxShield = 540;
+        boss.speed = 0;
+        boss.vy = 0;
+        boss.kbResist = 1;
+        boss.stopRange = 340;
+        boss.phaseTransitionTicks = 0;
+        boss.telegraphKind = null;
+        boss.telegraphTicksLeft = 0;
+        boss.pressureCooldownTicks = 9999;
+        boss.summonCooldownTicks = 9999;
+
+        const escort = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec(escortKind, 20),
+          160,
+          [],
+          360,
+        );
+        escort.summonerBossId = boss.id;
+        escort.hp = 240;
+        escort.maxHp = 240;
+        escort.speed = 0;
+        escort.vy = 0;
+
+        return { sim, boss, escort };
+      };
+
+      // (c1) P2 minHpFloor real stepSim: bot shoots Ashencrown directly -> crosses P2->P3 phase gate while escort untouched!
+      {
+        const { sim, boss, escort } = makeRealAshencrownSim(2, p2Floor4500, 'fissure-husk');
+        let transitionedToP3 = false;
+        for (let t = 0; t < 40; t += 1) {
+          const snaps = sim.ashers
+            .filter((a) => a.hp > 0)
+            .map((a) =>
+              makeAsher({
+                id: a.id,
+                kind: a.kind,
+                name: a.name,
+                isBoss: a.isBoss,
+                formIndex: a.formIndex,
+                simX: a.x,
+                simY: a.y,
+                radius: a.radius,
+                hp: a.hp,
+                maxHp: a.maxHp,
+                shield: a.shield,
+                invulnerable: (a.phaseTransitionTicks ?? 0) > 0,
+                summonerBossId: a.summonerBossId ?? null,
+              }),
+            );
+          const aim = bot.decideAim('tactical', 'ashlance', snaps, []);
+          stepSim(sim, {
+            aimX: aim.aimX,
+            aimY: aim.aimY,
+            holdFire: !aim.holdFire,
+            throttleTier: 1,
+          });
+          if (boss.formIndex === 3) {
+            transitionedToP3 = true;
+            break;
+          }
+        }
+        expect(
+          transitionedToP3,
+          '[R94-2][c1] real 60Hz stepSim: bot must directly push minHpFloor P2 Ashencrown into P3',
+        ).toBe(true);
+        expect(
+          escort.hp,
+          '[R94-2][c1] real 60Hz stepSim: zero-backlash P2 escort must remain untouched while pushing phase gate',
+        ).toBe(240);
+      }
+
+      // (c2) P3 1-HP clamp real stepSim: bot shoots 1-HP Ashencrown directly -> Boss dies & banishes P3 escort!
+      {
+        const { sim, boss, escort } = makeRealAshencrownSim(3, 1, 'cinder-dart');
+        let bossKilled = false;
+        for (let t = 0; t < 40; t += 1) {
+          const snaps = sim.ashers
+            .filter((a) => a.hp > 0)
+            .map((a) =>
+              makeAsher({
+                id: a.id,
+                kind: a.kind,
+                name: a.name,
+                isBoss: a.isBoss,
+                formIndex: a.formIndex,
+                simX: a.x,
+                simY: a.y,
+                radius: a.radius,
+                hp: a.hp,
+                maxHp: a.maxHp,
+                shield: a.shield,
+                invulnerable: (a.phaseTransitionTicks ?? 0) > 0,
+                summonerBossId: a.summonerBossId ?? null,
+              }),
+            );
+          const aim = bot.decideAim('tactical', 'ashlance', snaps, []);
+          stepSim(sim, {
+            aimX: aim.aimX,
+            aimY: aim.aimY,
+            holdFire: !aim.holdFire,
+            throttleTier: 1,
+          });
+          if (boss.hp <= 0) {
+            bossKilled = true;
+            break;
+          }
+        }
+        expect(
+          bossKilled,
+          '[R94-2][c2] real 60Hz stepSim: bot must finish 1-HP clamped P3 Ashencrown directly',
+        ).toBe(true);
+        expect(
+          escort.hp,
+          '[R94-2][c2] real 60Hz stepSim: T20 climax Boss collapse must instantly banish remaining P3 escort',
+        ).toBe(0);
+      }
+    });
+
+    it('[R99-3 R2 Blocker 1] mid-streak ember expiry does NOT collapse cycleStrictDelayTicks 50->21 (no premature timeout at tick 501, no phantom rebuild slam at tick 495, waits cleanly for tick 510 slam)', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const expectedCdTicks = Math.round(liveConsts.bulwarkCooldownSec * 60);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+      const targetSnap = makeAsher({
+        id: 9941,
+        kind: 'slag-carapace',
+        simX: TURRET_X,
+        simY: 690,
+        radius: 20,
+        hp: 2500,
+        maxHp: 2500,
+      });
+
+      const runSetupThroughTick = (endTick: number) => {
+        const ctrl = bot.createControllerState();
+        // Establish cinderlob shot at tick 100 (mortar fuse 30t + ember 360t => expires ~490)
+        ctrl.lastSeenTick = 99;
+        ctrl.lastObservedTide = 8;
+        ctrl.lastShotsFired = 0;
+        ctrl.lastHeatRatio = 0.15;
+        ctrl.lastLiveVentBarrierHp = 20;
+        ctrl.lastHoldFire = false;
+        bot.decideThrottleAction(
+          'tactical',
+          'cinderlob',
+          {
+            tick: 100,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            kills: 5,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 38,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(ctrl.lastEmberShotTick).toBe(100);
+
+        // Hold starts at tick 475 while ember is still alive (475 - 100 = 375 <= 390)
+        ctrl.lastSeenTick = 474;
+        ctrl.lastHoldFire = true;
+        ctrl.holdFireStartTick = 474;
+        ctrl.emberHoldFireTicks = 0;
+        ctrl.bulwarkCeaseFireTicks = 0;
+        ctrl.bulwarkPreReloadEmberTicks = 0;
+        ctrl.bulwarkSlamCycleActive = true;
+        ctrl.bulwarkSlamHoldStartTick = 475;
+        ctrl.prevBulwarkHadSemicircleTarget = true;
+        ctrl.lastLiveVentBarrierHp = 20;
+
+        let lastDec = bot.decideThrottleAction(
+          'tactical',
+          'cinderlob',
+          {
+            tick: 475,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            kills: 5,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          ctrl,
+          cards,
+        );
+
+        for (let t = 476; t <= endTick; t += 1) {
+          ctrl.lastHoldFire = lastDec.holdFire;
+          lastDec = bot.decideThrottleAction(
+            'tactical',
+            'cinderlob',
+            {
+              tick: t,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              kills: 5,
+              hp: 120,
+              maxHp: 120,
+              hasEngageable: true,
+              ashers: [targetSnap],
+              turret: {
+                heat: 15,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                shotsFired: 1,
+                ventBarrierHp: 20,
+              },
+            },
+            ctrl,
+            cards,
+          );
+        }
+        return { ctrl, lastDec };
+      };
+
+      // (1A) Embers expire at tick 490/491 mid-streak: MUST NOT prematurely time out at tick 501;
+      //      MUST hold cleanly through tick 509 and complete real tick-510 (-10) slam!
+      {
+        const { ctrl, lastDec: dec501 } = runSetupThroughTick(501);
+        expect(
+          ctrl.bulwarkPreReloadEmberTicks,
+          '[R99-3 R2][B1-A] mid-streak ember expiry must NOT overwrite bulwarkPreReloadEmberTicks to 29',
+        ).toBe(0);
+        expect(
+          ctrl.bulwarkSlamCycleActive,
+          '[R99-3 R2][B1-A] proactive cycle must NOT prematurely time out at tick 501',
+        ).toBe(true);
+        expect(
+          dec501.holdFire,
+          '[R99-3 R2][B1-A] holdFire must stay engaged at tick 501 awaiting real tick-510 slam',
+        ).toBe(true);
+
+        let dec = dec501;
+        for (let t = 502; t <= 509; t += 1) {
+          ctrl.lastHoldFire = dec.holdFire;
+          dec = bot.decideThrottleAction(
+            'tactical',
+            'cinderlob',
+            {
+              tick: t,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              kills: 5,
+              hp: 120,
+              maxHp: 120,
+              hasEngageable: true,
+              ashers: [targetSnap],
+              turret: {
+                heat: 15,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                shotsFired: 1,
+                ventBarrierHp: 20,
+              },
+            },
+            ctrl,
+            cards,
+          );
+          expect(ctrl.bulwarkSlamCycleActive, `[R99-3 R2][B1-A] cycle must remain active at tick ${t}`).toBe(true);
+          expect(dec.holdFire, `[R99-3 R2][B1-A] holdFire must stay true at tick ${t}`).toBe(true);
+        }
+
+        // Tick 510: real sim active-vent slam fires (barrier 20 -> 10, exact -10)
+        ctrl.lastHoldFire = dec.holdFire;
+        const dec510 = bot.decideThrottleAction(
+          'tactical',
+          'cinderlob',
+          {
+            tick: 510,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            kills: 5,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 10,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(dec510.holdFire, '[R99-3 R2][B1-A] real tick-510 slam must release holdFire immediately').toBe(false);
+        expect(ctrl.bulwarkSlamCycleActive).toBe(false);
+        expect(ctrl.bulwarkSlamCooldownUntilTick).toBe(510 + expectedCdTicks);
+        expect(ctrl.bulwarkReactiveAbsorbedAccum).toBe(0);
+      }
+
+      // (1B) At tick 495 (bulwarkCeaseFireTicks=21, mid-streak after ember expiry at 490),
+      //      an 8-dmg enemy barrier hit (20 -> 12, net -8 with 0 kills) MUST NOT trigger phantom rebuild slam!
+      {
+        const { ctrl, lastDec: dec494 } = runSetupThroughTick(494);
+        ctrl.lastHoldFire = dec494.holdFire;
+        const dec495 = bot.decideThrottleAction(
+          'tactical',
+          'cinderlob',
+          {
+            tick: 495,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            kills: 5,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 12,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(
+          ctrl.bulwarkSlamCooldownUntilTick,
+          '[R99-3 R2][B1-B] tick-495 8-dmg enemy hit (0 kills) must NOT stamp phantom slam CD',
+        ).toBe(-1000);
+        expect(
+          ctrl.bulwarkReactiveAbsorbedAccum,
+          '[R99-3 R2][B1-B] tick-495 8-dmg enemy hit must be recorded as reactive absorption',
+        ).toBe(8);
+        expect(
+          ctrl.bulwarkSlamCycleActive,
+          '[R99-3 R2][B1-B] barrier=12>=10 must keep proactive slam cycle alive toward tick 510',
+        ).toBe(true);
+        expect(dec495.holdFire).toBe(true);
+      }
+    });
+
+    it('[R99-3 R2 Blocker 2] turret-specific emberMaxFlightTicks blocks premature #36 detonation clear while tidereel blade is still in flight (100..229) and extends emberMaxDurationTicks beyond 390t', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+      const targetSnap = makeAsher({
+        id: 9942,
+        kind: 'slag-carapace',
+        simX: TURRET_X,
+        simY: 690,
+        radius: 20,
+        hp: 2500,
+        maxHp: 2500,
+      });
+
+      // (2A) tidereel fires at tick 100 and holds fire continuously 101..233:
+      //      MUST NOT falsely clear lastEmberShotTick = -1000 at tick 131 (emberHoldFireTicks=30)
+      //      or tick 229 while blade is still returning and able to plant fresh embers;
+      //      clears cleanly once flight window completes (> 132t => tick 233).
+      {
+        const ctrl = bot.createControllerState();
+        ctrl.lastSeenTick = 99;
+        ctrl.lastObservedTide = 8;
+        ctrl.lastShotsFired = 0;
+        ctrl.lastHeatRatio = 0.15;
+        ctrl.lastLiveVentBarrierHp = 20;
+        ctrl.lastHoldFire = false;
+        bot.decideThrottleAction(
+          'tactical',
+          'tidereel',
+          {
+            tick: 100,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 29,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(ctrl.lastEmberShotTick).toBe(100);
+
+        ctrl.holdFireStartTick = 100;
+        for (let t = 101; t <= 229; t += 1) {
+          ctrl.lastHoldFire = true;
+          bot.decideThrottleAction(
+            'tactical',
+            'tidereel',
+            {
+              tick: t,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              hp: 120,
+              maxHp: 120,
+              hasEngageable: true,
+              ashers: [targetSnap],
+              turret: {
+                heat: 15,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                shotsFired: 1,
+                ventBarrierHp: 20,
+              },
+            },
+            ctrl,
+            cards,
+          );
+          if (t === 131 || t === 229) {
+            expect(
+              ctrl.emberHoldFireTicks,
+              `[R99-3 R2][B2-A] emberHoldFireTicks should be >= 30 at tick ${t}`,
+            ).toBeGreaterThanOrEqual(30);
+            expect(
+              ctrl.lastEmberShotTick,
+              `[R99-3 R2][B2-A] tidereel must NOT clear lastEmberShotTick while blade is still in flight at tick ${t}`,
+            ).toBe(100);
+          }
+        }
+
+        // Advance through tick 263 (263 - 100 = 163 > 132 flight + 30 post-detonation hold = 162):
+        // MUST stay 100 at tick 233 (in-flight post-detonation ember still needs up to 30t to detonate!)
+        // and clear cleanly at tick 263 under continuous hold.
+        for (let t = 230; t <= 263; t += 1) {
+          ctrl.lastHoldFire = true;
+          bot.decideThrottleAction(
+            'tactical',
+            'tidereel',
+            {
+              tick: t,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              hp: 120,
+              maxHp: 120,
+              hasEngageable: true,
+              ashers: [targetSnap],
+              turret: {
+                heat: 15,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                shotsFired: 1,
+                ventBarrierHp: 20,
+              },
+            },
+            ctrl,
+            cards,
+          );
+          if (t === 233 || t === 262) {
+            expect(
+              ctrl.lastEmberShotTick,
+              `[R99-3 R2][B2-A] tidereel must NOT clear lastEmberShotTick before postFlightDetonateTicks (>162t) at tick ${t}`,
+            ).toBe(100);
+          }
+        }
+        expect(
+          ctrl.lastEmberShotTick,
+          '[R99-3 R2][B2-A] tidereel must clear lastEmberShotTick=-1000 after blade flight + 30t detonation completes (>162t) under continuous hold',
+        ).toBe(-1000);
+      }
+
+      // (2B) Unproven initial mid-combat state (lastEmberShotTick = -1) on tidereel:
+      //      30t hold MUST NOT clear to -1000 before max(30, 132)=132t flight bound!
+      {
+        const unprovenCtrl = bot.createControllerState();
+        unprovenCtrl.lastSeenTick = 129;
+        unprovenCtrl.lastObservedTide = 8;
+        unprovenCtrl.lastHoldFire = true;
+        unprovenCtrl.emberHoldFireTicks = 29;
+        unprovenCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'tidereel',
+          {
+            tick: 130,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          unprovenCtrl,
+          cards,
+        );
+        expect(
+          unprovenCtrl.lastEmberShotTick,
+          '[R99-3 R2][B2-B] unproven tidereel state (-1) must NOT clear to -1000 at emberHoldFireTicks=30 (< 132t)',
+        ).toBe(-1);
+      }
+
+      // (2C) emberMaxDurationTicks covers tidereel full return flight (360 + 132 = 492t > 390t)
+      //      and ashrain #39 0.92x flight (360 + 56 = 416t > 390t)!
+      {
+        const durCtrl = bot.createControllerState();
+        durCtrl.lastSeenTick = 99;
+        durCtrl.lastObservedTide = 8;
+        durCtrl.lastShotsFired = 0;
+        durCtrl.lastHeatRatio = 0.15;
+        durCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'tidereel',
+          {
+            tick: 100,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 29,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          durCtrl,
+          cards,
+        );
+        expect(durCtrl.lastEmberShotTick).toBe(100);
+
+        // At tick 550 (dt=450 > 390, still <= 492), tidereel return-pass embers can still be alive!
+        durCtrl.lastSeenTick = 549;
+        durCtrl.lastHoldFire = false;
+        bot.decideThrottleAction(
+          'tactical',
+          'tidereel',
+          {
+            tick: 550,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          durCtrl,
+          cards,
+        );
+        expect(
+          durCtrl.lastEmberShotTick,
+          '[R99-3 R2][B2-C] tidereel emberMaxDurationTicks must cover return flight (dt=450 <= 492)',
+        ).toBe(100);
+
+        // At tick 593 (dt=493 > 492), tidereel embers are guaranteed expired -> clears to -1000
+        durCtrl.lastSeenTick = 592;
+        durCtrl.lastHoldFire = false;
+        bot.decideThrottleAction(
+          'tactical',
+          'tidereel',
+          {
+            tick: 593,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          durCtrl,
+          cards,
+        );
+        expect(
+          durCtrl.lastEmberShotTick,
+          '[R99-3 R2][B2-C] tidereel embers expire cleanly at dt=493 > 492',
+        ).toBe(-1000);
+
+        // Also check ashrain with #39 0.92x flight (360 + 56 = 416t): alive at dt=410, expired at dt=417
+        const rainCtrl = bot.createControllerState();
+        rainCtrl.lastSeenTick = 509;
+        rainCtrl.lastObservedTide = 8;
+        rainCtrl.lastEmberShotTick = 100;
+        rainCtrl.lastShotsFired = 1;
+        rainCtrl.lastHoldFire = false;
+        rainCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 510,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          rainCtrl,
+          cards,
+        );
+        expect(
+          rainCtrl.lastEmberShotTick,
+          '[R99-3 R2][B2-C] ashrain emberMaxDurationTicks must cover #39 0.92x flight (dt=410 <= 416)',
+        ).toBe(100);
+      }
+    });
+
+    it('[R99-3 R2 Blocker 3] browser-harness wires kills into decideThrottleAction, resets lastEmberShotTick/lastObservedKills only on non-combat releaseCombatControls, and preserves mid-combat overheat ember tracking', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const harnessScript = buildBrowserHarnessScript({
+        mode: 'normal',
+        turretId: 'ashlance',
+        policy: 'tactical',
+        maxFrames: 120,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+        metaSeed: {
+          primaryKey: 'ashtide_meta_v2',
+          backupKey: 'ashtide_meta_v2_backup',
+          serializedEnvelope: '{}',
+          selectedTurretId: 'ashlance',
+          checksum: 'r99-3-r2-checksum',
+        },
+      });
+      expect(() => new Script(harnessScript)).not.toThrow();
+
+      // (3A) decideThrottleAction call site passes telemetry kills so bulwarkProactiveMidYieldRebuildMatch runs live
+      const throttleCallIdx = harnessScript.indexOf('botPolicy.decideThrottleAction(');
+      expect(throttleCallIdx).toBeGreaterThan(-1);
+      const throttleCallBlock = harnessScript.slice(throttleCallIdx, throttleCallIdx + 700);
+      expect(
+        throttleCallBlock,
+        '[R99-3 R2][B3-A] browser-harness decideThrottleAction snapshot must pass kills from telemetry',
+      ).toContain("kills: typeof t.kills === 'number' ? t.kills : undefined,");
+
+      // (3B) releaseCombatControls resets lastEmberShotTick=-1000 & lastObservedKills=-1
+      //      AND is strictly called only on non-combat transitions (never mid-combat overheat!)
+      const relFnIdx = harnessScript.indexOf('function releaseCombatControls(canvas)');
+      expect(relFnIdx).toBeGreaterThan(-1);
+      const relFnBlock = harnessScript.slice(relFnIdx, relFnIdx + 1200);
+      expect(relFnBlock).toContain('botController.lastEmberShotTick = -1000;');
+      expect(relFnBlock).toContain('botController.lastObservedKills = -1;');
+      expect(relFnBlock).toContain('botController.prevCloseDefenseAsherIds = [];');
+      expect(relFnBlock).toContain('botController.prevCloseDefenseAsherYs = [];');
+      const relCalls = harnessScript.match(/releaseCombatControls\(/g) ?? [];
+      // 1 definition + 3 non-combat callers (upgrade, phase !== 'combat', reachedEnd)
+      expect(relCalls.length).toBe(4);
+
+      // (3C) Mid-combat overheat in decideThrottleAction MUST NOT clear lastEmberShotTick to -1000
+      const bot = createBotPolicyRuntime(liveConsts);
+      const ohCtrl = bot.createControllerState();
+      ohCtrl.lastSeenTick = 120;
+      ohCtrl.lastObservedTide = 8;
+      ohCtrl.lastEmberShotTick = 100;
+      ohCtrl.lastObservedKills = 9;
+      ohCtrl.lastLiveVentBarrierHp = 20;
+      bot.decideThrottleAction(
+        'tactical',
+        'tidereel',
+        {
+          tick: 121,
+          tide: 8,
+          ticksPerFrame: 1,
+          hitstopMs: 0,
+          kills: 9,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [
+            makeAsher({
+              id: 9943,
+              kind: 'slag-carapace',
+              simX: TURRET_X,
+              simY: 690,
+              radius: 20,
+              hp: 1000,
+              maxHp: 1000,
+            }),
+          ],
+          turret: {
+            heat: 100,
+            maxHeat: 100,
+            overheated: true,
+            throttleTier: 1,
+            inRedlineZone: false,
+            ventBarrierHp: 20,
+          },
+        },
+        ohCtrl,
+        ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'],
+      );
+      expect(
+        ohCtrl.lastEmberShotTick,
+        '[R99-3 R2][B3-C] mid-combat overheat must preserve lastEmberShotTick (never falsely clear to -1000)',
+      ).toBe(100);
+
+      // (3D) Blank-VM serialization check for embedded createBotPolicyRuntime (includes resolveEmberMaxFlightTicks)
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInNewContext(
+        Object.create(null),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(liveConsts);
+      const vmCtrl = vmBot.createControllerState();
+      vmCtrl.lastObservedTide = 8;
+      vmCtrl.lastSeenTick = 130;
+      vmCtrl.lastEmberShotTick = 100;
+      vmCtrl.lastHoldFire = true;
+      vmCtrl.emberHoldFireTicks = 29;
+      vmBot.decideThrottleAction(
+        'tactical',
+        'tidereel',
+        {
+          tick: 131,
+          tide: 8,
+          ticksPerFrame: 1,
+          hitstopMs: 0,
+          kills: 3,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [
+            makeAsher({
+              id: 9944,
+              kind: 'slag-carapace',
+              simX: TURRET_X,
+              simY: 690,
+              radius: 20,
+              hp: 1000,
+              maxHp: 1000,
+            }),
+          ],
+          turret: {
+            heat: 15,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            ventBarrierHp: 20,
+          },
+        },
+        vmCtrl,
+        ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'],
+      );
+      expect(vmCtrl.lastEmberShotTick).toBe(100);
+      expect(vmCtrl.lastObservedKills).toBe(3);
+    });
+
+    it('[R99-3 R2 Minor 1] !turret early-return resets lastEmberShotTick to conservative -1 (never -1000) so a malformed frame mid-combat preserves 50t budget', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+
+      // (M1) Malformed !turret frame mid-combat resets lastEmberShotTick to -1 (unproven conservative),
+      //      NEVER -1000 (0 living embers), so next valid frame keeps conservative 50t budget!
+      const m1Ctrl = bot.createControllerState();
+      m1Ctrl.lastSeenTick = 120;
+      m1Ctrl.lastObservedTide = 8;
+      m1Ctrl.lastEmberShotTick = 100;
+      m1Ctrl.lastObservedKills = 7;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 121,
+          tide: 8,
+          ticksPerFrame: 1,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [],
+          turret: null,
+        },
+        m1Ctrl,
+        cards,
+      );
+      expect(
+        m1Ctrl.lastEmberShotTick,
+        '[R99-3 R2][M1] !turret early-return must reset lastEmberShotTick to conservative -1 (not -1000)',
+      ).toBe(-1);
+      expect(m1Ctrl.lastObservedKills).toBe(-1);
+
+      // Next valid combat frame with living enemies must treat embers conservatively (block ~38t runner!)
+      m1Ctrl.lastSeenTick = 121;
+      m1Ctrl.lastHoldFire = true;
+      m1Ctrl.emberHoldFireTicks = 0;
+      m1Ctrl.lastLiveVentBarrierHp = 20;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashlance',
+        {
+          tick: 122,
+          tide: 8,
+          ticksPerFrame: 1,
+          hitstopMs: 0,
+          hp: 120,
+          maxHp: 120,
+          hasEngageable: true,
+          ashers: [
+            makeAsher({
+              id: 9947,
+              kind: 'cinder-dart',
+              simX: TURRET_X - 20,
+              simY: 745,
+              radius: 14,
+              hp: 180,
+              maxHp: 180,
+            }),
+            makeAsher({
+              id: 9948,
+              kind: 'slag-carapace',
+              simX: TURRET_X + 20,
+              simY: 690,
+              radius: 20,
+              hp: 500,
+              maxHp: 500,
+            }),
+          ],
+          turret: {
+            heat: 20,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            ventBarrierHp: 20,
+          },
+        },
+        m1Ctrl,
+        cards,
+      );
+      expect(
+        m1Ctrl.bulwarkSlamCycleActive,
+        '[R99-3 R2][M1] post-malformed-frame conservative -1 must keep 50t budget and block ~38t runner',
+      ).toBe(false);
+    });
+
+    it('[R99-3 R2 Minor 2] 0-ember start-gate with imminent !prevHoldFire lag shot adds post-reload ember yield max(0, 29 - expectedChamberCdTicks)', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+
+      // (M2) 0-ember start-gate with !prevHoldFire && imminent lag shot (ashrain T1 expectedChamberCdTicks=7):
+      //      imminent lag shot plants a fresh ember -> must budget max(0, 29 - 7) = 22 post-reload yield ticks
+      //      (total startRemSlamTicks = 0 + 7 + 21 + 22 + 1 + 2 = 53t), blocking ~44t runner that would breach!
+      {
+        const runnerPair = [
+          makeAsher({
+            id: 9945,
+            kind: 'cinder-dart',
+            simX: TURRET_X - 20,
+            simY: 735, // ~44t from wall: passes 31t under-budget, safely blocked by 53t lag-shot yield budget
+            radius: 14,
+            hp: 180,
+            maxHp: 180,
+          }),
+          makeAsher({
+            id: 9946,
+            kind: 'slag-carapace',
+            simX: TURRET_X + 20,
+            simY: 690,
+            radius: 20,
+            hp: 500,
+            maxHp: 500,
+          }),
+        ];
+
+        const lagCtrl = bot.createControllerState();
+        lagCtrl.lastSeenTick = 99;
+        lagCtrl.lastObservedTide = 8;
+        lagCtrl.lastEmberShotTick = -1000; // Proven 0 living embers BEFORE imminent lag shot
+        lagCtrl.lastShotTick = 50; // Chamber ready (estChamberRemTicks = 0 <= 1 -> lagShotPenaltyTicks = 7)
+        lagCtrl.lastHoldFire = false; // !prevHoldFire -> lag shot WILL fire next frame!
+        lagCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 100,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runnerPair,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          lagCtrl,
+          cards,
+        );
+        expect(
+          lagCtrl.bulwarkSlamCycleActive,
+          '[R99-3 R2][M2] !prevHoldFire imminent lag-shot on ashrain must add max(0, 29-7)=22 yield ticks and block ~44t runner',
+        ).toBe(false);
+
+        // Positive control: same 0-ember ashrain state WITH prevHoldFire=true (no lag shot -> 0 yield) safely starts!
+        const cleanHoldCtrl = bot.createControllerState();
+        cleanHoldCtrl.lastSeenTick = 99;
+        cleanHoldCtrl.lastObservedTide = 8;
+        cleanHoldCtrl.lastEmberShotTick = -1000;
+        cleanHoldCtrl.lastShotTick = 50;
+        cleanHoldCtrl.lastHoldFire = true;
+        cleanHoldCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 100,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runnerPair,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          cleanHoldCtrl,
+          cards,
+        );
+        expect(
+          cleanHoldCtrl.bulwarkSlamCycleActive,
+          '[R99-3 R2][M2] positive control: 0-ember ashrain with prevHoldFire=true (no lag shot) safely starts proactive slam',
+        ).toBe(true);
+      }
+    });
+
+    it('[R99-3 R3 Blocker 1] mid-road #36 detonation kills (y=350 < 700) + 2-dmg spitter hit on tick 30 (and cap-36 close kills + 2-dmg hit) MUST NOT trigger phantom bulwarkProactiveMidYieldRebuildMatch slam', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const expectedCdTicks = Math.round(liveConsts.bulwarkCooldownSec * 60);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+
+      // (1A) Real 60Hz stepSim: 4 mid-road ash-draggers at y=350 (< 700 -> 0 #50 rebuild) carrying #36 embers
+      //      detonate and die on tick 30 (kills 0 -> 4) on the exact tick a 2-dmg ember-spitter hits barrier (20 -> 18, drop=2=10-2*4).
+      //      MUST NOT abort proactive slam 20t early or stamp phantom 168t cooldown; MUST complete real slam on tick 50!
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+        const sim = createSimState(20261501, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+        sim.cardMods.ventBarrierHp = 20;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 15;
+        sim.turret.fireCooldown = 0;
+
+        const frontline = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('slag-carapace', 8),
+          TURRET_X,
+          [],
+          690,
+        );
+        frontline.hp = 5000;
+        frontline.maxHp = 5000;
+        frontline.speed = 0;
+        frontline.vy = 0;
+        frontline.kbResist = 1;
+        frontline.emberChargeCount = 0;
+        frontline.emberChargeTicksLeft = 0;
+
+        const midRoadEmbers = [0, 1, 2, 3].map((idx) => {
+          const a = spawnAsherFromSpec(
+            sim,
+            makeDataAsherSpec('ash-dragger', 8),
+            180 + idx * 60,
+            [],
+            350,
+          );
+          a.hp = 10;
+          a.maxHp = 10;
+          a.speed = 0;
+          a.vy = 0;
+          a.emberChargeCount = 2;
+          a.emberChargeTicksLeft = 360;
+          return a;
+        });
+        sim.expansionMods!.globalEmberChargeCount = 8;
+
+        const ctrl = bot.createControllerState();
+        ctrl.lastObservedTide = 8;
+        ctrl.lastEmberShotTick = 0;
+        ctrl.lastHoldFire = true;
+        ctrl.lastLiveVentBarrierHp = 20;
+        ctrl.lastObservedKills = 0;
+        let pendingHoldFire = true;
+        let detTick = -1;
+        let slamTick = -1;
+        let tick30Checked = false;
+
+        const stepDecision = () =>
+          bot.decideThrottleAction(
+            'tactical',
+            'ashlance',
+            {
+              tick: sim.tick,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              kills: sim.kills,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: sim.ashers
+                .filter((a) => a.hp > 0)
+                .map((a) =>
+                  makeAsher({
+                    id: a.id,
+                    kind: a.kind,
+                    name: a.name,
+                    simX: a.x,
+                    simY: a.y,
+                    radius: a.radius,
+                    hp: a.hp,
+                    maxHp: a.maxHp,
+                  }),
+                ),
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            ctrl,
+            cards,
+          );
+
+        for (let frame = 0; frame < 60; frame += 1) {
+          frontline.y = 690;
+          for (const m of midRoadEmbers) {
+            if (m.hp > 0) m.y = 350;
+          }
+          const dec = stepDecision();
+          const appliedHold = pendingHoldFire;
+          pendingHoldFire = dec.holdFire;
+          const evs = stepSim(sim, {
+            aimX: frontline.x,
+            aimY: frontline.y,
+            holdFire: !appliedHold,
+            throttleTier: 1,
+          });
+          if (evs.some((e) => e.type === 'ember_detonate') && detTick < 0) {
+            detTick = sim.tick;
+            expect(sim.kills, '[R99-3 R3][B1-1A] #36 mass detonation kills 4 mid-road enemies').toBe(4);
+            expect(
+              sim.cardMods.ventBarrierHp,
+              '[R99-3 R3][B1-1A] mid-road kills at y=350 must grant 0 #50 close-defense rebuild',
+            ).toBe(20);
+            // Inject same-tick 2-dmg ember-spitter barrier hit (20 -> 18, drop = 2 = 10 - 2*4!)
+            sim.cardMods.ventBarrierHp = 18;
+            const detDec = stepDecision();
+            tick30Checked = true;
+            expect(
+              ctrl.bulwarkSlamCycleActive,
+              '[R99-3 R3][B1-1A] tick-30 mid-road 4 kills + 2-dmg spitter hit must NOT trigger phantom slam',
+            ).toBe(true);
+            expect(
+              detDec.holdFire,
+              '[R99-3 R3][B1-1A] holdFire must stay engaged on tick 30 awaiting real tick-50 slam',
+            ).toBe(true);
+            expect(
+              ctrl.bulwarkSlamCooldownUntilTick,
+              '[R99-3 R3][B1-1A] must NOT stamp phantom 168t cooldown on tick 30',
+            ).toBeLessThanOrEqual(detTick);
+            expect(
+              ctrl.bulwarkReactiveAbsorbedAccum,
+              '[R99-3 R3][B1-1A] must record real +2 spitter barrier damage absorbed',
+            ).toBe(2);
+            pendingHoldFire = detDec.holdFire;
+          }
+          if (evs.some((e) => e.type === 'bulwark_slam')) {
+            slamTick = sim.tick;
+            const postSlamDec = stepDecision();
+            expect(
+              postSlamDec.holdFire,
+              '[R99-3 R3][B1-1A] real tick-50 slam must release holdFire immediately',
+            ).toBe(false);
+            break;
+          }
+        }
+        expect(detTick).toBe(30);
+        expect(tick30Checked).toBe(true);
+        expect(slamTick, '[R99-3 R3][B1-1A] real bulwark slam must fire 20t after tick-30 detonation').toBe(50);
+        expect(sim.cardMods.ventBarrierHp).toBe(8);
+        expect(ctrl.bulwarkSlamCycleActive).toBe(false);
+        expect(ctrl.bulwarkSlamCooldownUntilTick).toBe(50 + expectedCdTicks);
+        expect(ctrl.bulwarkReactiveAbsorbedAccum).toBe(2);
+      }
+
+      // (1B) Mid-yield adversarial guards:
+      //      (i) 1 mid-road kill (y=350) + 8-dmg hit (drop=8) -> NO phantom slam;
+      //      (ii) 4 close-defense kills (y=740) at barrier cap 36 + 2-dmg spitter hit (36->34, drop=2) -> NO phantom slam (drop <= 4 disallowed mid-yield).
+      {
+        const frontline = makeAsher({
+          id: 9951,
+          kind: 'slag-carapace',
+          simX: TURRET_X,
+          simY: 690,
+          radius: 20,
+          hp: 2500,
+          maxHp: 2500,
+        });
+        const midRoadVictim = makeAsher({
+          id: 9952,
+          kind: 'ash-dragger',
+          simX: 200,
+          simY: 350,
+          radius: 12,
+          hp: 10,
+          maxHp: 10,
+        });
+        const ctrl1 = bot.createControllerState();
+        ctrl1.lastSeenTick = 128;
+        ctrl1.lastObservedTide = 8;
+        ctrl1.lastEmberShotTick = 100;
+        ctrl1.lastShotsFired = 1;
+        ctrl1.lastHoldFire = true;
+        ctrl1.bulwarkSlamCycleActive = true;
+        ctrl1.bulwarkSlamHoldStartTick = 100;
+        ctrl1.bulwarkCeaseFireTicks = 28;
+        ctrl1.prevBulwarkHadSemicircleTarget = true;
+        ctrl1.lastLiveVentBarrierHp = 20;
+        ctrl1.lastObservedKills = 10;
+        // Tick 129: observe mid-road victim alive at y=350
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 129,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            kills: 10,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [frontline, midRoadVictim],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          ctrl1,
+          cards,
+        );
+        // Tick 130: mid-road victim dies (kills 10->11) + 8-dmg hit (20->12, drop=8) -> NO phantom slam!
+        const dec1 = bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 130,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            kills: 11,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [frontline],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 12,
+            },
+          },
+          ctrl1,
+          cards,
+        );
+        expect(
+          ctrl1.bulwarkSlamCycleActive,
+          '[R99-3 R3][B1-1B-i] mid-road kill (y=350) + 8-dmg hit must NOT trigger phantom rebuild slam',
+        ).toBe(true);
+        expect(dec1.holdFire).toBe(true);
+        expect(ctrl1.bulwarkReactiveAbsorbedAccum).toBe(8);
+
+        // (ii) 4 close-defense kills at y=740 while barrier is at cap 36 + 2-dmg spitter hit (36->34, drop=2)
+        const closeVictims = [0, 1, 2, 3].map((idx) =>
+          makeAsher({
+            id: 9960 + idx,
+            kind: 'ash-dragger',
+            simX: 210 + idx * 40,
+            simY: 740,
+            radius: 12,
+            hp: 10,
+            maxHp: 10,
+          }),
+        );
+        const ctrl2 = bot.createControllerState();
+        ctrl2.lastSeenTick = 128;
+        ctrl2.lastObservedTide = 8;
+        ctrl2.lastEmberShotTick = 100;
+        ctrl2.lastShotsFired = 1;
+        ctrl2.lastHoldFire = true;
+        ctrl2.bulwarkSlamCycleActive = true;
+        ctrl2.bulwarkSlamHoldStartTick = 100;
+        ctrl2.bulwarkCeaseFireTicks = 28;
+        ctrl2.prevBulwarkHadSemicircleTarget = true;
+        ctrl2.lastLiveVentBarrierHp = 36;
+        ctrl2.lastObservedKills = 10;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 129,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            kills: 10,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [frontline, ...closeVictims],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 36,
+            },
+          },
+          ctrl2,
+          cards,
+        );
+        const dec2 = bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 130,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            kills: 14,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [frontline],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 34,
+            },
+          },
+          ctrl2,
+          cards,
+        );
+        expect(
+          ctrl2.bulwarkSlamCycleActive,
+          '[R99-3 R3][B1-1B-ii] 4 close-defense kills at cap 36 + 2-dmg spitter hit (drop=2 <= 4) must NOT trigger phantom mid-yield slam',
+        ).toBe(true);
+        expect(dec2.holdFire).toBe(true);
+        expect(ctrl2.bulwarkReactiveAbsorbedAccum).toBe(2);
+
+        // (iii) Positive control: 2 genuine close-defense kills at y=720 + net -6 drop (18 -> 12 = -10 + 4) on mid-yield tick 25
+        //       DOES recognize rebuild slam, releases holdFire, locks 168t CD, and keeps reactive accum at 0!
+        const twoCloseVictims = [0, 1].map((idx) =>
+          makeAsher({
+            id: 9966 + idx,
+            kind: 'ash-dragger',
+            simX: 240 + idx * 60,
+            simY: 720,
+            radius: 12,
+            hp: 10,
+            maxHp: 10,
+          }),
+        );
+        const ctrl3 = bot.createControllerState();
+        ctrl3.lastSeenTick = 123;
+        ctrl3.lastObservedTide = 8;
+        ctrl3.lastEmberShotTick = 100;
+        ctrl3.lastShotsFired = 1;
+        ctrl3.lastHoldFire = true;
+        ctrl3.bulwarkSlamCycleActive = true;
+        ctrl3.bulwarkSlamHoldStartTick = 100;
+        ctrl3.bulwarkCeaseFireTicks = 23;
+        ctrl3.prevBulwarkHadSemicircleTarget = true;
+        ctrl3.lastLiveVentBarrierHp = 18;
+        ctrl3.lastObservedKills = 10;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 124,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            kills: 10,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [frontline, ...twoCloseVictims],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 18,
+            },
+          },
+          ctrl3,
+          cards,
+        );
+        const dec3 = bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 125,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            kills: 12,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: [frontline],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 12,
+            },
+          },
+          ctrl3,
+          cards,
+        );
+        expect(
+          dec3.holdFire,
+          '[R99-3 R3][B1-1B-iii] positive control: 2 close-defense kills (y=720) + net -6 must recognize +4 rebuild slam',
+        ).toBe(false);
+        expect(ctrl3.bulwarkSlamCycleActive).toBe(false);
+        expect(ctrl3.bulwarkSlamCooldownUntilTick).toBe(125 + expectedCdTicks);
+        expect(ctrl3.bulwarkReactiveAbsorbedAccum).toBe(0);
+      }
+    });
+
+    it('[R99-3 R3 Blocker 2] postFlightDetonateTicks (flight + 30t) blocks premature lastEmberShotTick=-1000 clear at tidereel tick 233 & ashlance tick 143 and prevents premature 0-yield start-gate/preReload credit', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+      const targetSnap = makeAsher({
+        id: 9971,
+        kind: 'slag-carapace',
+        simX: TURRET_X,
+        simY: 690,
+        radius: 20,
+        hp: 2500,
+        maxHp: 2500,
+      });
+      const runnerPair = [
+        makeAsher({
+          id: 9972,
+          kind: 'cinder-dart',
+          simX: TURRET_X - 20,
+          simY: 745, // ~38t to wall: passes 21t budget, blocked by safe post-flight yield budget!
+          radius: 14,
+          hp: 180,
+          maxHp: 180,
+        }),
+        targetSnap,
+      ];
+
+      // (2A) tidereel (flight=132t, postFlightDetonate=162t): fires at tick 100, holds continuously 101..263
+      //      -> MUST stay 100 at tick 233 (dt=133 <= 162) AND tick 262 (dt=162); clears cleanly at tick 263 (dt=163 > 162)!
+      {
+        const ctrl = bot.createControllerState();
+        ctrl.lastSeenTick = 99;
+        ctrl.lastObservedTide = 8;
+        ctrl.lastShotsFired = 0;
+        ctrl.lastHeatRatio = 0.15;
+        ctrl.lastLiveVentBarrierHp = 20;
+        ctrl.lastHoldFire = false;
+        bot.decideThrottleAction(
+          'tactical',
+          'tidereel',
+          {
+            tick: 100,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 29,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(ctrl.lastEmberShotTick).toBe(100);
+        ctrl.holdFireStartTick = 100;
+        for (let t = 101; t <= 263; t += 1) {
+          ctrl.lastHoldFire = true;
+          bot.decideThrottleAction(
+            'tactical',
+            'tidereel',
+            {
+              tick: t,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              hp: 120,
+              maxHp: 120,
+              hasEngageable: true,
+              ashers: [targetSnap],
+              turret: {
+                heat: 15,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                shotsFired: 1,
+                ventBarrierHp: 20,
+              },
+            },
+            ctrl,
+            cards,
+          );
+          if (t === 233 || t === 262) {
+            expect(
+              ctrl.lastEmberShotTick,
+              `[R99-3 R3][B2-2A] tidereel must NOT prematurely clear lastEmberShotTick at tick ${t} (dt=${t - 100} <= 162)`,
+            ).toBe(100);
+          }
+        }
+        expect(
+          ctrl.lastEmberShotTick,
+          '[R99-3 R3][B2-2A] tidereel clears cleanly to -1000 at tick 263 (dt=163 > 162)',
+        ).toBe(-1000);
+      }
+
+      // (2B) ashlance (flight=42t, postFlightDetonate=72t): fires at tick 100, holds continuously 101..173
+      //      -> MUST stay 100 at tick 143 (dt=43 <= 72) AND MUST NOT credit emberHoldFireTicks>=29 as 0 yield
+      //      in start-gate (blocks ~38t runner!) or preReloadEmberTicks; clears cleanly at tick 173 (dt=73 > 72)!
+      {
+        const ctrl = bot.createControllerState();
+        ctrl.lastSeenTick = 99;
+        ctrl.lastObservedTide = 8;
+        ctrl.lastShotsFired = 0;
+        ctrl.lastHeatRatio = 0.15;
+        ctrl.lastLiveVentBarrierHp = 20;
+        ctrl.lastHoldFire = false;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 100,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 27,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(ctrl.lastEmberShotTick).toBe(100);
+
+        // Jump to tick 143 under continuous hold (emberHoldFireTicks 41 -> 42 >= 30, dt=43 > 42 flight, <= 72 postFlightDetonate)
+        ctrl.lastSeenTick = 142;
+        ctrl.lastHoldFire = true;
+        ctrl.holdFireStartTick = 100;
+        ctrl.emberHoldFireTicks = 41;
+        ctrl.bulwarkSlamCycleActive = false;
+        ctrl.bulwarkCeaseFireTicks = 0;
+        ctrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 143,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runnerPair,
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(
+          ctrl.lastEmberShotTick,
+          '[R99-3 R3][B2-2B] ashlance must NOT prematurely clear lastEmberShotTick at tick 143 (dt=43 <= 72)',
+        ).toBe(100);
+        expect(
+          ctrl.bulwarkSlamCycleActive,
+          '[R99-3 R3][B2-2B] ashlance at tick 143 must NOT blindly credit emberHoldFireTicks>=29 as 0 yield (must block ~38t runner)',
+        ).toBe(false);
+        expect(
+          ctrl.bulwarkPreReloadEmberTicks,
+          '[R99-3 R3][B2-2B] ashlance at tick 143 must keep full 29t remaining post-flight yield (preReloadEmberTicks=0)',
+        ).toBe(0);
+
+        // At tick 172 (dt=72 <= 72): still not cleared to -1000
+        ctrl.lastSeenTick = 171;
+        ctrl.lastHoldFire = true;
+        ctrl.emberHoldFireTicks = 70;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 172,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(ctrl.lastEmberShotTick).toBe(100);
+
+        // At tick 173 (dt=73 > 72): clears cleanly to -1000!
+        ctrl.lastHoldFire = true;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 173,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [targetSnap],
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(
+          ctrl.lastEmberShotTick,
+          '[R99-3 R3][B2-2B] ashlance clears cleanly to -1000 at tick 173 (dt=73 > 72)',
+        ).toBe(-1000);
+      }
+
+      // (2C) Unproven mid-combat (lastEmberShotTick=-1) on tidereel & ashlance:
+      //      MUST NOT clear or blindly credit 0 yield before postFlightDetonateTicks (162t / 72t)!
+      {
+        const unprovenTidereel = bot.createControllerState();
+        unprovenTidereel.lastSeenTick = 231;
+        unprovenTidereel.lastObservedTide = 8;
+        unprovenTidereel.lastHoldFire = true;
+        unprovenTidereel.emberHoldFireTicks = 131; // becomes 132 (< 162)
+        unprovenTidereel.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'tidereel',
+          {
+            tick: 232,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runnerPair,
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          unprovenTidereel,
+          cards,
+        );
+        expect(
+          unprovenTidereel.lastEmberShotTick,
+          '[R99-3 R3][B2-2C] unproven tidereel (-1) must NOT clear at emberHoldFireTicks=132 (< 162)',
+        ).toBe(-1);
+        expect(
+          unprovenTidereel.bulwarkSlamCycleActive,
+          '[R99-3 R3][B2-2C] unproven tidereel (-1) at emberHoldFireTicks=132 must NOT credit 0 yield (must block ~38t runner)',
+        ).toBe(false);
+
+        // At emberHoldFireTicks=162 (>= postFlightDetonateTicks=162): clears to -1000 cleanly!
+        unprovenTidereel.lastSeenTick = 261;
+        unprovenTidereel.lastHoldFire = true;
+        unprovenTidereel.emberHoldFireTicks = 161;
+        bot.decideThrottleAction(
+          'tactical',
+          'tidereel',
+          {
+            tick: 262,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runnerPair,
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          unprovenTidereel,
+          cards,
+        );
+        expect(unprovenTidereel.lastEmberShotTick).toBe(-1000);
+        expect(unprovenTidereel.bulwarkSlamCycleActive).toBe(true);
+      }
+
+      // (2D) Verify postFlightDetonateTicks = emberMaxFlightTicks + 30 across ALL 6 turrets
+      //      (tidereel=162, ashrain=86, mawbore=82, ridgebreaker=80, ashlance=72, cinderlob=60)
+      {
+        const expectedBounds: ReadonlyArray<readonly [TurretId, number]> = [
+          ['tidereel', 162],
+          ['ashrain', 86],
+          ['mawbore', 82],
+          ['ridgebreaker', 80],
+          ['ashlance', 72],
+          ['cinderlob', 60],
+        ];
+        for (const [tid, bound] of expectedBounds) {
+          const c = bot.createControllerState();
+          c.lastObservedTide = 8;
+          c.lastEmberShotTick = 100;
+          c.lastSeenTick = 100 + bound - 1;
+          c.lastHoldFire = true;
+          c.emberHoldFireTicks = bound - 1;
+          c.lastLiveVentBarrierHp = 20;
+          bot.decideThrottleAction(
+            'tactical',
+            tid,
+            {
+              tick: 100 + bound,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              hp: 120,
+              maxHp: 120,
+              hasEngageable: true,
+              ashers: [targetSnap],
+              turret: {
+                heat: 15,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                ventBarrierHp: 20,
+              },
+            },
+            c,
+            cards,
+          );
+          expect(
+            c.lastEmberShotTick,
+            `[R99-3 R3][B2-2D] ${tid} must keep lastEmberShotTick=100 at exact boundary dt=${bound}`,
+          ).toBe(100);
+
+          c.lastHoldFire = true;
+          bot.decideThrottleAction(
+            'tactical',
+            tid,
+            {
+              tick: 100 + bound + 1,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              hp: 120,
+              maxHp: 120,
+              hasEngageable: true,
+              ashers: [targetSnap],
+              turret: {
+                heat: 15,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                ventBarrierHp: 20,
+              },
+            },
+            c,
+            cards,
+          );
+          expect(
+            c.lastEmberShotTick,
+            `[R99-3 R3][B2-2D] ${tid} must clear lastEmberShotTick=-1000 at dt=${bound + 1} > ${bound}`,
+          ).toBe(-1000);
+        }
+      }
+
+      // (2E) Real 60Hz stepSim proof: tidereel fires blade at tick 1 while earlier ember detonates on tick 31
+      //      (resetting em.emberHoldFireTicks = 0); returning blade plants a fresh ember AFTER tick 31 that stays
+      //      alive and yields Bulwark until a second detonation -> ctrl.lastEmberShotTick MUST NOT clear early!
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+        const sim = createSimState(20261502, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+        sim.cardMods.ventBarrierHp = 20;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 10;
+        sim.turret.fireCooldown = 0;
+
+        // Earlier ember carrier off-axis so blade doesn't touch it; distant enemy straight ahead for return-pass plant
+        const offAxisCarrier = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('slag-carapace', 8),
+          140,
+          [],
+          690,
+        );
+        offAxisCarrier.hp = 5000;
+        offAxisCarrier.maxHp = 5000;
+        offAxisCarrier.speed = 0;
+        offAxisCarrier.vy = 0;
+        offAxisCarrier.kbResist = 1;
+        offAxisCarrier.emberChargeCount = 1;
+        offAxisCarrier.emberChargeTicksLeft = 360;
+        sim.expansionMods!.globalEmberChargeCount = 1;
+
+        const returnTarget = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('slag-carapace', 8),
+          TURRET_X,
+          [],
+          260,
+        );
+        returnTarget.hp = 5000;
+        returnTarget.maxHp = 5000;
+        returnTarget.speed = 0;
+        returnTarget.vy = 0;
+        returnTarget.kbResist = 1;
+        returnTarget.emberChargeCount = 0;
+        returnTarget.emberChargeTicksLeft = 0;
+
+        const simCtrl = bot.createControllerState();
+        simCtrl.lastObservedTide = 8;
+        simCtrl.lastSeenTick = 0;
+        simCtrl.lastShotsFired = 0;
+        simCtrl.lastHeatRatio = 0.1;
+        simCtrl.lastLiveVentBarrierHp = 20;
+        simCtrl.lastHoldFire = false;
+        let firstDetTick = -1;
+        let secondDetTick = -1;
+        let postFirstDetLiveEmberObserved = false;
+
+        for (let t = 0; t < 170; t += 1) {
+          offAxisCarrier.y = 690;
+          returnTarget.y = 260;
+          // Fire 1 blade aimed far past returnTarget on tick 0, then hold fire continuously!
+          const fireNow = sim.tick === 0;
+          const evs = stepSim(sim, {
+            aimX: TURRET_X,
+            aimY: 90,
+            holdFire: fireNow,
+            throttleTier: 1,
+          });
+          if (evs.some((e) => e.type === 'ember_detonate')) {
+            if (firstDetTick < 0) {
+              firstDetTick = sim.tick;
+            } else if (secondDetTick < 0) {
+              secondDetTick = sim.tick;
+            }
+          }
+          if (firstDetTick > 0 && secondDetTick < 0 && (sim.expansionMods!.globalEmberChargeCount ?? 0) > 0) {
+            postFirstDetLiveEmberObserved = true;
+          }
+          simCtrl.lastHoldFire = !fireNow && sim.tick > 1;
+          bot.decideThrottleAction(
+            'tactical',
+            'tidereel',
+            {
+              tick: sim.tick,
+              tide: 8,
+              ticksPerFrame: 1,
+              hitstopMs: 0,
+              kills: sim.kills,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: offAxisCarrier.id,
+                  kind: offAxisCarrier.kind,
+                  name: offAxisCarrier.name,
+                  simX: offAxisCarrier.x,
+                  simY: offAxisCarrier.y,
+                  radius: offAxisCarrier.radius,
+                  hp: offAxisCarrier.hp,
+                  maxHp: offAxisCarrier.maxHp,
+                }),
+                makeAsher({
+                  id: returnTarget.id,
+                  kind: returnTarget.kind,
+                  name: returnTarget.name,
+                  simX: returnTarget.x,
+                  simY: returnTarget.y,
+                  radius: returnTarget.radius,
+                  hp: returnTarget.hp,
+                  maxHp: returnTarget.maxHp,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            simCtrl,
+            cards,
+          );
+          if (postFirstDetLiveEmberObserved && secondDetTick < 0) {
+            expect(
+              simCtrl.lastEmberShotTick,
+              `[R99-3 R3][B2-2E] real 60Hz tidereel must keep lastEmberShotTick while post-detonation return ember is alive at tick ${sim.tick}`,
+            ).toBeGreaterThanOrEqual(0);
+          }
+        }
+        expect(firstDetTick, '[R99-3 R3][B2-2E] first #36 detonation fires on tick 31').toBe(31);
+        expect(
+          postFirstDetLiveEmberObserved,
+          '[R99-3 R3][B2-2E] returning tidereel blade must plant fresh ember AFTER first detonation resets emberHoldFireTicks=0',
+        ).toBe(true);
+        expect(
+          secondDetTick,
+          '[R99-3 R3][B2-2E] post-detonation fresh ember requires a second #36 detonation >= 30t later',
+        ).toBeGreaterThanOrEqual(firstDetTick + 30);
+      }
+
+      // (2F) Blank-VM serialization check for R3 bot-policy additions (prevCloseDefenseAsherIds + computePostFlightRemEmberYield)
+      {
+        const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInNewContext(
+          Object.create(null),
+        ) as typeof createBotPolicyRuntime;
+        const vmBot = vmFactory(liveConsts);
+        const vmCtrl = vmBot.createControllerState();
+        expect(Array.isArray(vmCtrl.prevCloseDefenseAsherIds)).toBe(true);
+        expect(Array.isArray(vmCtrl.prevCloseDefenseAsherYs)).toBe(true);
+        vmCtrl.lastObservedTide = 8;
+        vmCtrl.lastSeenTick = 142;
+        vmCtrl.lastEmberShotTick = 100;
+        vmCtrl.lastHoldFire = true;
+        vmCtrl.emberHoldFireTicks = 41;
+        vmCtrl.lastLiveVentBarrierHp = 20;
+        vmBot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 143,
+            tide: 8,
+            ticksPerFrame: 1,
+            hitstopMs: 0,
+            kills: 5,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runnerPair,
+            turret: {
+              heat: 15,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          vmCtrl,
+          cards,
+        );
+        expect(vmCtrl.lastEmberShotTick).toBe(100);
+        expect(vmCtrl.bulwarkSlamCycleActive).toBe(false);
+      }
+    });
+  });
 });

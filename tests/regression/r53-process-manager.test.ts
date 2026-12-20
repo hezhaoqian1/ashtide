@@ -11007,4 +11007,489 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       warmupObserver.restore();
     }
   }, 10_000);
+
+  it('[R102-4] launchHeadlessChrome awaits bounded stderr drain after exit before flushing TextDecoder (DI race + stuck-pipe cap)', async () => {
+    interface FakeReadableStream {
+      readableEnded: boolean;
+      destroyed: boolean;
+      on(event: 'data', listener: (chunk: string | Uint8Array) => void): FakeReadableStream;
+      once(event: 'end' | 'close', listener: () => void): FakeReadableStream;
+      off(event: 'end' | 'close', listener: () => void): FakeReadableStream;
+      emitData(chunk: string | Uint8Array): void;
+      emitEnd(): void;
+      emitClose(): void;
+    }
+
+    const createFakeReadableStream = (): FakeReadableStream => {
+      const dataListeners = new Set<(chunk: string | Uint8Array) => void>();
+      const endListeners = new Set<() => void>();
+      const closeListeners = new Set<() => void>();
+      const stream: FakeReadableStream = {
+        readableEnded: false,
+        destroyed: false,
+        on(event, listener) {
+          if (event === 'data') {
+            dataListeners.add(listener);
+          }
+          return stream;
+        },
+        once(event, listener) {
+          if (event === 'end') {
+            endListeners.add(listener);
+          } else {
+            closeListeners.add(listener);
+          }
+          return stream;
+        },
+        off(event, listener) {
+          if (event === 'end') {
+            endListeners.delete(listener);
+          } else {
+            closeListeners.delete(listener);
+          }
+          return stream;
+        },
+        emitData(chunk) {
+          for (const listener of [...dataListeners]) {
+            listener(chunk);
+          }
+        },
+        emitEnd() {
+          stream.readableEnded = true;
+          const snapshot = [...endListeners];
+          endListeners.clear();
+          for (const listener of snapshot) {
+            listener();
+          }
+        },
+        emitClose() {
+          stream.destroyed = true;
+          const snapshot = [...closeListeners];
+          closeListeners.clear();
+          for (const listener of snapshot) {
+            listener();
+          }
+        },
+      };
+      return stream;
+    };
+
+    interface FakeChildProcess extends nodeChildProcess.ChildProcess {
+      readonly fakeStderr: FakeReadableStream;
+      emitExit(code: number | null, signal: string | null): void;
+      emitClose(code: number | null, signal: string | null): void;
+    }
+
+    const createFakeChild = (
+      onExitListenerAttached: (child: FakeChildProcess) => void,
+    ): FakeChildProcess => {
+      const fakeStderr = createFakeReadableStream();
+      const exitListeners = new Set<(code: number | null, signal: string | null) => void>();
+      const errorListeners = new Set<(err: Error) => void>();
+      const closeListeners = new Set<(code: number | null, signal: string | null) => void>();
+      let currentExitCode: number | null = null;
+      let killed = false;
+      const child: FakeChildProcess = {
+        get pid() {
+          return undefined;
+        },
+        get exitCode() {
+          return currentExitCode;
+        },
+        get killed() {
+          return killed;
+        },
+        stdout: null,
+        stderr: fakeStderr,
+        fakeStderr,
+        kill() {
+          killed = true;
+          return true;
+        },
+        on(
+          event: 'exit' | 'error',
+          listener:
+            | ((code: number | null, signal: string | null) => void)
+            | ((err: Error) => void),
+        ) {
+          if (event === 'exit') {
+            exitListeners.add(listener as (code: number | null, signal: string | null) => void);
+          } else {
+            errorListeners.add(listener as (err: Error) => void);
+          }
+          return child;
+        },
+        once(
+          event: 'exit' | 'error' | 'close',
+          listener:
+            | ((code: number | null, signal: string | null) => void)
+            | ((err: Error) => void),
+        ) {
+          if (event === 'exit') {
+            const fn = listener as (code: number | null, signal: string | null) => void;
+            const wrapped = (code: number | null, signal: string | null): void => {
+              exitListeners.delete(wrapped);
+              fn(code, signal);
+            };
+            exitListeners.add(wrapped);
+            onExitListenerAttached(child);
+          } else if (event === 'close') {
+            const fn = listener as (code: number | null, signal: string | null) => void;
+            const wrapped = (code: number | null, signal: string | null): void => {
+              closeListeners.delete(wrapped);
+              fn(code, signal);
+            };
+            closeListeners.add(wrapped);
+          } else {
+            const fn = listener as (err: Error) => void;
+            const wrapped = (err: Error): void => {
+              errorListeners.delete(wrapped);
+              fn(err);
+            };
+            errorListeners.add(wrapped);
+          }
+          return child;
+        },
+        emitExit(code: number | null, signal: string | null): void {
+          currentExitCode = code;
+          for (const listener of [...exitListeners]) {
+            listener(code, signal);
+          }
+        },
+        emitClose(code: number | null, signal: string | null): void {
+          for (const listener of [...closeListeners]) {
+            listener(code, signal);
+          }
+        },
+      } as unknown as FakeChildProcess;
+      return child;
+    };
+
+    const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r102-4-chrome-di-'));
+    const fakeChromePath = join(chromeTmpRoot, 'nonexistent-chrome-binary.exe');
+    let trailingTimer: ReturnType<typeof setTimeout> | null = null;
+
+    try {
+      // 1. Deterministic exit-before-stderr-drain race: chunk 1 carries first 2 bytes of 3-byte
+      //    Chinese char '灰' (E7 81 B0), child emits 'exit' immediately, and chunk 2 + 'end'/'close'
+      //    arrive 15ms later.
+      const expectedMarker = '灰潮-启动失败-STDERR-DRAIN-OK';
+      const rawBytes = new TextEncoder().encode(`${expectedMarker}\n`);
+      const chunk1 = rawBytes.subarray(0, 2);
+      const chunk2 = rawBytes.subarray(2);
+      let capturedProfileDir: string | null = null;
+      let caughtRaceError: unknown = null;
+
+      try {
+        await launchHeadlessChrome({
+          chromePath: fakeChromePath,
+          tmpRoot: chromeTmpRoot,
+          debugPort: 0,
+          signal: AbortSignal.timeout(8_500),
+          spawnProcess: (_command, args) => {
+            const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+            if (userDataArg !== undefined) {
+              capturedProfileDir = userDataArg.slice('--user-data-dir='.length);
+            }
+            return createFakeChild((child) => {
+              child.fakeStderr.emitData(chunk1);
+              child.emitExit(1, null);
+              trailingTimer = setTimeout(() => {
+                child.fakeStderr.emitData(chunk2);
+                child.fakeStderr.emitEnd();
+                child.fakeStderr.emitClose();
+                child.emitClose(1, null);
+              }, 15);
+            });
+          },
+        });
+      } catch (err) {
+        caughtRaceError = err;
+      }
+
+      expect(caughtRaceError).toBeInstanceOf(Error);
+      const raceMessage = caughtRaceError instanceof Error ? caughtRaceError.message : '';
+      expect(raceMessage).toContain('Headless Chrome exited immediately on startup (code=1');
+      expect(raceMessage).toContain(expectedMarker);
+      expect(raceMessage).not.toContain('\uFFFD');
+      expect(capturedProfileDir).not.toBeNull();
+      expect(existsSync(capturedProfileDir!)).toBe(false);
+
+      // 2. Bounded drain cap: if a grandchild keeps stderr open after child 'exit' without ever
+      //    emitting 'end'/'close', launchHeadlessChrome caps the drain cleanly and flushes any
+      //    trailing incomplete UTF-8 sequence once.
+      const stuckBytes = new Uint8Array([
+        ...new TextEncoder().encode('chrome-stuck-pipe:'),
+        0xe7,
+        0x81,
+      ]);
+      let caughtStuckError: unknown = null;
+      let stuckProfileDir: string | null = null;
+
+      try {
+        await launchHeadlessChrome({
+          chromePath: fakeChromePath,
+          tmpRoot: chromeTmpRoot,
+          debugPort: 0,
+          signal: AbortSignal.timeout(8_500),
+          spawnProcess: (_command, args) => {
+            const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+            if (userDataArg !== undefined) {
+              stuckProfileDir = userDataArg.slice('--user-data-dir='.length);
+            }
+            return createFakeChild((child) => {
+              child.fakeStderr.emitData(stuckBytes);
+              child.emitExit(1, null);
+            });
+          },
+        });
+      } catch (err) {
+        caughtStuckError = err;
+      }
+
+      expect(caughtStuckError).toBeInstanceOf(Error);
+      const stuckMessage = caughtStuckError instanceof Error ? caughtStuckError.message : '';
+      expect(stuckMessage).toContain('Headless Chrome exited immediately on startup (code=1');
+      expect(stuckMessage).toContain('chrome-stuck-pipe:\uFFFD');
+      expect(stuckMessage).not.toContain('\uFFFD\uFFFD');
+      expect(stuckProfileDir).not.toBeNull();
+      expect(existsSync(stuckProfileDir!)).toBe(false);
+    } finally {
+      if (trailingTimer !== null) {
+        clearTimeout(trailingTimer);
+      }
+      rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    }
+  }, 15_000);
+
+  it('[R102-4] launchHeadlessChrome real-child fast exit after split UTF-8 stderr writes without sync barrier preserves complete UTF-8 diagnostics', async () => {
+    const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r102-4-chrome-real-'));
+    const fakeChromePath = join(chromeTmpRoot, 'nonexistent-chrome-binary.exe');
+    const expectedMarker = '灰潮-实进程-🚀-EXIT-OK';
+    const rawBytes = new TextEncoder().encode(`${expectedMarker}\n`);
+    // Split directly across 3-byte Chinese chars ('灰', '程') and 4-byte emoji ('🚀') with
+    // immediate process.exit(1) and ZERO post-write HTTP sync barrier.
+    const part1 = Array.from(rawBytes.subarray(0, 2));
+    const part2 = Array.from(rawBytes.subarray(2, 14));
+    const part3 = Array.from(rawBytes.subarray(14, 19));
+    const part4 = Array.from(rawBytes.subarray(19));
+
+    const childScript = [
+      "const fs = require('node:fs');",
+      `const parts = [${JSON.stringify(part1)}, ${JSON.stringify(part2)}, ${JSON.stringify(part3)}, ${JSON.stringify(part4)}].map((b) => Buffer.from(b));`,
+      'for (const part of parts) { fs.writeSync(2, part); }',
+      'process.exit(1);',
+    ].join('\n');
+
+    let spawnedPid: number | null = null;
+    let capturedProfileDir: string | null = null;
+    let caughtError: unknown = null;
+
+    try {
+      try {
+        await launchHeadlessChrome({
+          chromePath: fakeChromePath,
+          tmpRoot: chromeTmpRoot,
+          debugPort: 0,
+          signal: AbortSignal.timeout(8_500),
+          spawnProcess: (_command, args, spawnOptions) => {
+            const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+            if (userDataArg !== undefined) {
+              capturedProfileDir = userDataArg.slice('--user-data-dir='.length);
+            }
+            const child = nodeChildProcess.spawn(
+              process.execPath,
+              ['-e', childScript],
+              spawnOptions,
+            );
+            if (typeof child.pid === 'number') {
+              spawnedPid = child.pid;
+            }
+            return child;
+          },
+        });
+      } catch (err) {
+        caughtError = err;
+      }
+
+      expect(caughtError).toBeInstanceOf(Error);
+      const errMessage = caughtError instanceof Error ? caughtError.message : '';
+      expect(errMessage).toContain('Headless Chrome exited immediately on startup (code=1');
+      expect(errMessage).toContain(expectedMarker);
+      expect(errMessage).not.toContain('\uFFFD');
+      expect(capturedProfileDir).not.toBeNull();
+      expect(existsSync(capturedProfileDir!)).toBe(false);
+    } finally {
+      if (spawnedPid !== null && isProcessAlive(spawnedPid)) {
+        killProcessTree(spawnedPid);
+      }
+      rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    }
+  }, 15_000);
+
+  it('[R102-4] ensureViteServer flushes streaming TextDecoder and drains stdio after early exit', async () => {
+    // 1. Real fast-exiting child with truncated trailing UTF-8 bytes: without final
+    //    TextDecoder.decode() flush, the incomplete multi-byte tail is silently dropped instead
+    //    of being flushed as U+FFFD.
+    let truncatedFakeRoot: string | null = null;
+    let splitFakeRoot: string | null = null;
+    let raceFakeRoot: string | null = null;
+    let delayedChunkTimer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      truncatedFakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "fs.writeSync(2, Buffer.concat([Buffer.from('vite-truncated-tail:', 'utf8'), Buffer.from([0xe7, 0x81])]));",
+          'process.exit(1);',
+        ].join('\n'),
+      );
+
+      let truncatedError: unknown = null;
+      try {
+        await ensureViteServer(truncatedFakeRoot, 0, AbortSignal.timeout(8_500));
+      } catch (err) {
+        truncatedError = err;
+      }
+      expect(truncatedError).toBeInstanceOf(Error);
+      const truncatedMsg = truncatedError instanceof Error ? truncatedError.message : '';
+      expect(truncatedMsg).toContain('Vite exited early with code 1');
+      expect(truncatedMsg).toContain('vite-truncated-tail:\uFFFD');
+      expect(truncatedMsg).not.toContain('\uFFFD\uFFFD');
+
+      // 2. Deterministic exit-before-stderr-drain race on ensureViteServer: spawn a child whose
+      //    stdio stays open momentarily (via a live timer) while we fire synthetic 'exit' right
+      //    after chunk 1 (first 2 bytes of '灰'), then deliver chunk 2 (remaining byte + trailing
+      //    text) + 'end'/'close' 20ms later and kill the child. Because the child has not closed
+      //    stderr yet, ensureViteServer MUST await bounded stderr drain instead of throwing on
+      //    the first poll after 'exit'.
+      const expectedRaceMarker = '灰潮-Vite-STDERR-DRAIN-RACE-OK';
+      const raceBytes = new TextEncoder().encode(`${expectedRaceMarker}\n`);
+      const raceChunk1 = raceBytes.subarray(0, 2);
+      const raceChunk2 = raceBytes.subarray(2);
+
+      interface SpyableStreamLike {
+        emit(event: string | symbol, ...args: unknown[]): boolean;
+      }
+      interface SpyableChildLike extends ChildProcessRuntime {
+        readonly stderr?: SpyableStreamLike | null;
+        readonly stdout?: SpyableStreamLike | null;
+      }
+
+      raceFakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          "process.stdout.write('ready-marker\\n');",
+          'setTimeout(() => {}, 30000);',
+        ].join('\n'),
+      );
+
+      const childProcessProto = getChildProcessPrototype();
+      const origChildEmit = childProcessProto.emit;
+      let interceptedRaceChild = false;
+      let raceChildPid: number | null = null;
+      let raceTargetChild: SpyableChildLike | null = null;
+      const raceEmitSpy = vi.spyOn(childProcessProto, 'emit').mockImplementation(function (
+        this: SpyableChildLike,
+        event: string | symbol,
+        ...args: unknown[]
+      ) {
+        if (event === 'spawn' && !interceptedRaceChild && this.stderr && this.stdout) {
+          interceptedRaceChild = true;
+          raceTargetChild = this;
+          if (typeof this.pid === 'number') {
+            raceChildPid = this.pid;
+          }
+          const spawnResult = origChildEmit.call(this, event, ...args);
+          const stderrStream = this.stderr;
+          const stdoutStream = this.stdout;
+          // Emit 'exit' synchronously right before ensureViteServer's next 150ms poll, and deliver
+          // chunk 2 + 'end'/'close' ~180ms later (i.e. AFTER the poll wakes on exited=true, yet
+          // well within the 250ms bounded stdio drain window).
+          stderrStream.emit('data', raceChunk1);
+          origChildEmit.call(this, 'exit', 1, null);
+          delayedChunkTimer = setTimeout(() => {
+            stderrStream.emit('data', raceChunk2);
+            stderrStream.emit('end');
+            stderrStream.emit('close');
+            stdoutStream.emit('end');
+            stdoutStream.emit('close');
+          }, 180);
+          return spawnResult;
+        }
+        // Suppress any duplicate real 'exit' event after synthetic exit if child dies later.
+        if (event === 'exit' && this === raceTargetChild) {
+          return false;
+        }
+        return origChildEmit.call(this, event, ...args);
+      });
+
+      let raceError: unknown = null;
+      try {
+        await ensureViteServer(raceFakeRoot, 0, AbortSignal.timeout(8_500));
+      } catch (err) {
+        raceError = err;
+      } finally {
+        raceEmitSpy.mockRestore();
+        if (delayedChunkTimer !== null) {
+          clearTimeout(delayedChunkTimer);
+          delayedChunkTimer = null;
+        }
+        if (raceChildPid === null && raceFakeRoot !== null) {
+          raceChildPid = readChildPidMarker(raceFakeRoot);
+        }
+        if (raceChildPid !== null && isProcessAlive(raceChildPid)) {
+          killProcessTree(raceChildPid);
+        }
+      }
+      expect(interceptedRaceChild).toBe(true);
+      expect(raceError).toBeInstanceOf(Error);
+      const raceMsg = raceError instanceof Error ? raceError.message : '';
+      expect(raceMsg).toContain('Vite exited early with code 1');
+      expect(raceMsg).toContain(expectedRaceMarker);
+      expect(raceMsg).not.toContain('\uFFFD');
+
+      // 3. Real fast-exiting child writing split valid multi-byte UTF-8 directly to stderr and
+      //    calling process.exit(1) immediately (no sync barrier).
+      const expectedRealMarker = '灰潮-Vite实进程-🚀-OK';
+      const realBytes = new TextEncoder().encode(`${expectedRealMarker}\n`);
+      const realPart1 = Array.from(realBytes.subarray(0, 2));
+      const realPart2 = Array.from(realBytes.subarray(2, 16));
+      const realPart3 = Array.from(realBytes.subarray(16));
+      splitFakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          `const parts = [${JSON.stringify(realPart1)}, ${JSON.stringify(realPart2)}, ${JSON.stringify(realPart3)}].map((b) => Buffer.from(b));`,
+          'for (const part of parts) { fs.writeSync(2, part); }',
+          'process.exit(1);',
+        ].join('\n'),
+      );
+
+      let splitError: unknown = null;
+      try {
+        await ensureViteServer(splitFakeRoot, 0, AbortSignal.timeout(8_500));
+      } catch (err) {
+        splitError = err;
+      }
+      expect(splitError).toBeInstanceOf(Error);
+      const splitMsg = splitError instanceof Error ? splitError.message : '';
+      expect(splitMsg).toContain('Vite exited early with code 1');
+      expect(splitMsg).toContain(expectedRealMarker);
+      expect(splitMsg).not.toContain('\uFFFD');
+    } finally {
+      if (delayedChunkTimer !== null) {
+        clearTimeout(delayedChunkTimer);
+      }
+      if (truncatedFakeRoot !== null) {
+        rmSync(truncatedFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+      if (raceFakeRoot !== null) {
+        rmSync(raceFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+      if (splitFakeRoot !== null) {
+        rmSync(splitFakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  }, 15_000);
 });
