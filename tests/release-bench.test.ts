@@ -2699,6 +2699,10 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         expect(() =>
           assertSafeOutputFilePath('C:\\repo\\ASHTIDE', 'C:\\repo\\ashtide', 'win32'),
         ).toThrow(/path must refer to a file, not a directory/i);
+        // [R211-1 & R211-4] Positive cross-OS win32 output path under mocked Linux must succeed without host FS probe
+        expect(
+          assertSafeOutputFilePath('C:\\repo\\ashtide\\bench.json', 'C:\\repo\\ashtide', 'win32'),
+        ).toBe('C:\\repo\\ashtide\\bench.json');
 
         // [R191-R5-3] runBenchCli forwards projectRoot into parseBenchCliArgs so POSIX colon workspaces accept in-workspace --chrome-path
         const benchLogs: string[] = [];
@@ -2799,6 +2803,66 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
       } finally {
         logSpy.mockRestore();
         errSpy.mockRestore();
+      }
+    });
+  });
+
+  it('[R211-1, R211-2 & R211-4] assertSafeOutputFilePath skips host FS on foreign platform and runLoadBenchmark refuses symlinked dirs, ZIPs, and index.html', async () => {
+    // 1. [R211-1] Positive foreign-platform POSIX path containing ':' AND a POSIX path overlapping a real host file
+    //    on Windows host MUST succeed purely via POSIX lexical semantics without touching the host FS
+    expect(
+      assertSafeOutputFilePath('/builds/org:ashtide/bench.json', '/builds/org:ashtide', 'linux'),
+    ).toBe('/builds/org:ashtide/bench.json');
+    if (process.platform === 'win32') {
+      const posixLikeRepo = `/${process.cwd().replace(/^[A-Za-z]:[\\/]+/, '').replace(/\\/g, '/')}`;
+      expect(
+        assertSafeOutputFilePath(`${posixLikeRepo}/package.json/bench.json`, posixLikeRepo, 'linux'),
+      ).toBe(`${posixLikeRepo}/package.json/bench.json`);
+    }
+
+    await withTempDirAsync('ashtide-r211-2-bench-symlink-', async (tmpDir) => {
+      const realDir = join(tmpDir, 'real-dist');
+      mkdirSync(realDir, { recursive: true });
+      const realIndex = join(realDir, 'index.html');
+      writeFileSync(realIndex, '<!doctype html><html><body>ok</body></html>', 'utf8');
+
+      // 2. [R211-2] Symlinked/junctioned benchmark target directory MUST be refused immediately
+      const linkDir = join(tmpDir, 'linked-dist');
+      symlinkSync(realDir, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+      await expect(
+        runLoadBenchmark({ dirPath: linkDir, runs: 1 }),
+      ).rejects.toThrow(/symbolic link/i);
+
+      // 3. [R211-2] Symlinked index.html and symlinked ZIP MUST be refused immediately (when OS permits file symlinks)
+      const dirWithLinkIndex = join(tmpDir, 'dir-link-index');
+      mkdirSync(dirWithLinkIndex, { recursive: true });
+      let createdIndexLink = false;
+      try {
+        symlinkSync(realIndex, join(dirWithLinkIndex, 'index.html'), 'file');
+        createdIndexLink = true;
+      } catch {
+        createdIndexLink = false;
+      }
+      if (createdIndexLink) {
+        await expect(
+          runLoadBenchmark({ dirPath: dirWithLinkIndex, runs: 1 }),
+        ).rejects.toThrow(/symbolic link/i);
+      }
+
+      const realZip = join(tmpDir, 'real-playable.zip');
+      writeFileSync(realZip, new Uint8Array([0x50, 0x4b, 0x05, 0x06, ...new Array(18).fill(0)]));
+      const linkZip = join(tmpDir, 'link-playable.zip');
+      let createdZipLink = false;
+      try {
+        symlinkSync(realZip, linkZip, 'file');
+        createdZipLink = true;
+      } catch {
+        createdZipLink = false;
+      }
+      if (createdZipLink) {
+        await expect(
+          runLoadBenchmark({ zipPath: linkZip, runs: 1 }),
+        ).rejects.toThrow(/symbolic link/i);
       }
     });
   });

@@ -2,7 +2,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  existsSync,
   lstatSync,
   mkdtempSync,
   readdirSync,
@@ -700,105 +699,6 @@ export async function startStaticReleaseServer(
   >();
   const sidecarValidCache = new Map<string, boolean>();
 
-  const hasValidPrecompressedSidecar = (
-    filePath: string,
-    size: number,
-    mtimeMs: number,
-    expectedSourceSize: number,
-    encoding: PrecompressEncoding,
-  ): boolean => {
-    const cacheKey = `${encoding}:${filePath}:${size}:${mtimeMs}:${expectedSourceSize}`;
-    const cachedValid = sidecarValidCache.get(cacheKey);
-    if (cachedValid !== undefined) {
-      return cachedValid;
-    }
-    let valid = false;
-    let readOk = false;
-    let loadedBytes: Uint8Array | null = null;
-    const assetKey = `${filePath}:${size}:${mtimeMs}`;
-    try {
-      const cachedAsset = assetCache.get(assetKey);
-      const bytes = cachedAsset?.raw ?? readFileSync(filePath);
-      readOk = true;
-      if (
-        encoding === 'gzip' &&
-        (bytes.byteLength < 20 || bytes[0] !== 0x1f || bytes[1] !== 0x8b)
-      ) {
-        valid = false;
-      } else {
-        const decompressed =
-          encoding === 'gzip'
-            ? gunzipSync(bytes, { maxOutputLength: expectedSourceSize + 1, info: true })
-            : brotliDecompressSync(bytes, { maxOutputLength: expectedSourceSize + 1, info: true });
-        valid =
-          decompressed.buffer.byteLength === expectedSourceSize &&
-          decompressed.engine.bytesWritten === bytes.byteLength;
-        if (valid && cachedAsset === undefined) {
-          loadedBytes = bytes;
-        }
-      }
-    } catch {
-      valid = false;
-    }
-    if (loadedBytes !== null) {
-      if (assetCache.size >= MAX_STATIC_CACHE_ENTRIES) {
-        assetCache.clear();
-      }
-      assetCache.set(assetKey, { raw: loadedBytes });
-    }
-    if (readOk) {
-      if (sidecarValidCache.size >= MAX_STATIC_CACHE_ENTRIES) {
-        sidecarValidCache.clear();
-      }
-      sidecarValidCache.set(cacheKey, valid);
-    }
-    return valid;
-  };
-
-  const tryResolveSafeSidecar = (
-    sourceFilePath: string,
-    sourceSize: number,
-    sourceMtimeMs: number,
-    encoding: PrecompressEncoding,
-  ): { readonly filePath: string; readonly size: number; readonly mtimeMs: number } | null => {
-    if (sourceSize <= 0) {
-      return null;
-    }
-    const candidate = `${sourceFilePath}${sidecarSuffixForEncoding(encoding)}`;
-    let lstat: ReturnType<typeof lstatSync>;
-    try {
-      lstat = lstatSync(candidate);
-    } catch {
-      return null;
-    }
-    if (lstat.isSymbolicLink() || !lstat.isFile()) {
-      return null;
-    }
-    // Reject stale (older than source), empty, truncated (<20B RFC 1952 gzip), or non-shrinking sidecars
-    // so stale or corrupted sidecars fall back safely to on-the-fly compression instead of serving stale bytes or ERR_CONTENT_DECODING_FAILED.
-    if (
-      lstat.mtimeMs < sourceMtimeMs ||
-      lstat.size <= 0 ||
-      lstat.size >= sourceSize ||
-      (encoding === 'gzip' && lstat.size < 20)
-    ) {
-      return null;
-    }
-    let realSidecar: string;
-    try {
-      realSidecar = realpathSync(candidate);
-    } catch {
-      return null;
-    }
-    if (!isInsideStrict(realRoot, realSidecar)) {
-      return null;
-    }
-    if (!hasValidPrecompressedSidecar(realSidecar, lstat.size, lstat.mtimeMs, sourceSize, encoding)) {
-      return null;
-    }
-    return { filePath: realSidecar, size: lstat.size, mtimeMs: lstat.mtimeMs };
-  };
-
   const loadCachedAsset = (
     filePath: string,
     size: number,
@@ -838,6 +738,151 @@ export async function startStaticReleaseServer(
       });
     }
     return entry.br;
+  };
+
+  const hasValidPrecompressedSidecar = (
+    filePath: string,
+    size: number,
+    mtimeMs: number,
+    sourceFilePath: string,
+    expectedSourceSize: number,
+    sourceMtimeMs: number,
+    encoding: PrecompressEncoding,
+    ext: string,
+  ): boolean => {
+    const cacheKey = `${encoding}:${filePath}:${size}:${mtimeMs}:${sourceFilePath}:${expectedSourceSize}:${sourceMtimeMs}`;
+    const cachedValid = sidecarValidCache.get(cacheKey);
+    if (cachedValid !== undefined) {
+      return cachedValid;
+    }
+    let valid = false;
+    let cacheVerdict = false;
+    let loadedBytes: Uint8Array | null = null;
+    const assetKey = `${filePath}:${size}:${mtimeMs}`;
+    let cachedAsset: { readonly raw: Uint8Array; gzip?: Uint8Array; br?: Uint8Array } | undefined;
+    let bytes: Uint8Array;
+    try {
+      cachedAsset = assetCache.get(assetKey);
+      bytes = cachedAsset?.raw ?? readFileSync(filePath);
+    } catch {
+      return false;
+    }
+    let decompressed: {
+      readonly buffer: Uint8Array;
+      readonly engine: { readonly bytesWritten: number };
+    } | null = null;
+    if (
+      encoding !== 'gzip' ||
+      (bytes.byteLength >= 20 && bytes[0] === 0x1f && bytes[1] === 0x8b)
+    ) {
+      try {
+        decompressed =
+          encoding === 'gzip'
+            ? gunzipSync(bytes, { maxOutputLength: expectedSourceSize + 1, info: true })
+            : brotliDecompressSync(bytes, { maxOutputLength: expectedSourceSize + 1, info: true });
+      } catch {
+        decompressed = null;
+      }
+    }
+    if (
+      decompressed !== null &&
+      decompressed.buffer.byteLength === expectedSourceSize &&
+      decompressed.engine.bytesWritten === bytes.byteLength
+    ) {
+      try {
+        const sourceBytes = loadCachedAsset(
+          sourceFilePath,
+          expectedSourceSize,
+          sourceMtimeMs,
+          null,
+          ext,
+        );
+        let match = decompressed.buffer.byteLength === sourceBytes.byteLength;
+        for (let i = 0; match && i < sourceBytes.byteLength; i += 1) {
+          if (decompressed.buffer[i] !== sourceBytes[i]) {
+            match = false;
+          }
+        }
+        valid = match;
+        cacheVerdict = true;
+        if (valid && cachedAsset === undefined) {
+          loadedBytes = bytes;
+        }
+      } catch {
+        return false;
+      }
+    } else {
+      cacheVerdict = true;
+    }
+    if (loadedBytes !== null) {
+      if (assetCache.size >= MAX_STATIC_CACHE_ENTRIES) {
+        assetCache.clear();
+      }
+      assetCache.set(assetKey, { raw: loadedBytes });
+    }
+    if (cacheVerdict) {
+      if (sidecarValidCache.size >= MAX_STATIC_CACHE_ENTRIES) {
+        sidecarValidCache.clear();
+      }
+      sidecarValidCache.set(cacheKey, valid);
+    }
+    return valid;
+  };
+
+  const tryResolveSafeSidecar = (
+    sourceFilePath: string,
+    sourceSize: number,
+    sourceMtimeMs: number,
+    encoding: PrecompressEncoding,
+    ext: string,
+  ): { readonly filePath: string; readonly size: number; readonly mtimeMs: number } | null => {
+    if (sourceSize <= 0) {
+      return null;
+    }
+    const candidate = `${sourceFilePath}${sidecarSuffixForEncoding(encoding)}`;
+    let lstat: ReturnType<typeof lstatSync>;
+    try {
+      lstat = lstatSync(candidate);
+    } catch {
+      return null;
+    }
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      return null;
+    }
+    // Reject stale (older than source), empty, truncated (<20B RFC 1952 gzip), or non-shrinking sidecars
+    // so stale or corrupted sidecars fall back safely to on-the-fly compression instead of serving stale bytes or ERR_CONTENT_DECODING_FAILED.
+    if (
+      lstat.mtimeMs < sourceMtimeMs ||
+      lstat.size <= 0 ||
+      lstat.size >= sourceSize ||
+      (encoding === 'gzip' && lstat.size < 20)
+    ) {
+      return null;
+    }
+    let realSidecar: string;
+    try {
+      realSidecar = realpathSync(candidate);
+    } catch {
+      return null;
+    }
+    if (!isInsideStrict(realRoot, realSidecar)) {
+      return null;
+    }
+    if (
+      !hasValidPrecompressedSidecar(
+        realSidecar,
+        lstat.size,
+        lstat.mtimeMs,
+        sourceFilePath,
+        sourceSize,
+        sourceMtimeMs,
+        encoding,
+        ext,
+      )
+    ) {
+      return null;
+    }
+    return { filePath: realSidecar, size: lstat.size, mtimeMs: lstat.mtimeMs };
   };
 
   const server: HttpServer = createServer((req, res) => {
@@ -896,6 +941,7 @@ export async function startStaticReleaseServer(
           resolved.size,
           resolved.mtimeMs,
           selectedEncoding,
+          ext,
         );
         if (precompressedSidecar !== null) {
           if (method === 'HEAD') {
@@ -2531,7 +2577,17 @@ export async function verifyReleaseArtifact(
   try {
     let targetDir: string | null = null;
     if (sourceKind === 'zip') {
-      if (!existsSync(sourcePath) || !statSync(sourcePath).isFile()) {
+      let zipStat: ReturnType<typeof lstatSync> | null = null;
+      try {
+        zipStat = lstatSync(sourcePath);
+      } catch {
+        zipStat = null;
+      }
+      if (zipStat === null) {
+        errors.push(`Release ZIP archive not found: ${sourcePath}`);
+      } else if (zipStat.isSymbolicLink()) {
+        errors.push(`Refusing symbolic link as release ZIP archive: ${sourcePath}`);
+      } else if (!zipStat.isFile()) {
         errors.push(`Release ZIP archive not found: ${sourcePath}`);
       } else {
         let zipData: Uint8Array | null = null;
@@ -2603,7 +2659,17 @@ export async function verifyReleaseArtifact(
         }
       }
     } else {
-      if (!existsSync(sourcePath) || !statSync(sourcePath).isDirectory()) {
+      let dirStat: ReturnType<typeof lstatSync> | null = null;
+      try {
+        dirStat = lstatSync(sourcePath);
+      } catch {
+        dirStat = null;
+      }
+      if (dirStat === null) {
+        errors.push(`Release package directory not found: ${sourcePath}`);
+      } else if (dirStat.isSymbolicLink()) {
+        errors.push(`Refusing symbolic link as release package directory: ${sourcePath}`);
+      } else if (!dirStat.isDirectory()) {
         errors.push(`Release package directory not found: ${sourcePath}`);
       } else {
         targetDir = sourcePath;
@@ -2786,9 +2852,9 @@ export async function verifyReleaseArtifact(
 
 export function findLatestReleaseZip(releaseDir: string): string | null {
   const resolved = resolve(releaseDir);
-  let dirStat: ReturnType<typeof statSync>;
+  let dirStat: ReturnType<typeof lstatSync>;
   try {
-    dirStat = statSync(resolved);
+    dirStat = lstatSync(resolved);
   } catch (err) {
     const code = (err as { readonly code?: unknown } | null)?.code;
     if (code === 'ENOENT' || code === 'ENOTDIR') {
@@ -2796,7 +2862,7 @@ export function findLatestReleaseZip(releaseDir: string): string | null {
     }
     throw err;
   }
-  if (!dirStat.isDirectory()) {
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     return null;
   }
   const zips = readdirSync(resolved)

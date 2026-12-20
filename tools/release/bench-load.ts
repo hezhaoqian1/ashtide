@@ -1,14 +1,12 @@
 /// <reference path="./node-env.d.ts" />
 import { spawn, spawnSync } from 'node:child_process';
 import {
-  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2126,7 +2124,16 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
   try {
     let targetDir: string;
     if (sourceKind === 'zip') {
-      if (!existsSync(sourcePath) || !statSync(sourcePath).isFile()) {
+      let sourceStat: ReturnType<typeof lstatSync>;
+      try {
+        sourceStat = lstatSync(sourcePath);
+      } catch {
+        throw new Error(`Benchmark ZIP archive not found: ${sourcePath}`);
+      }
+      if (sourceStat.isSymbolicLink()) {
+        throw new Error(`Refusing symbolic link as benchmark ZIP archive: ${sourcePath}`);
+      }
+      if (!sourceStat.isFile()) {
         throw new Error(`Benchmark ZIP archive not found: ${sourcePath}`);
       }
       const zipData = readFileSync(sourcePath);
@@ -2135,14 +2142,32 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
       extractZipSafe(zipData, tempExtractDir, { baseDir: extractTempRoot });
       targetDir = tempExtractDir;
     } else {
-      if (!existsSync(sourcePath) || !statSync(sourcePath).isDirectory()) {
+      let sourceStat: ReturnType<typeof lstatSync>;
+      try {
+        sourceStat = lstatSync(sourcePath);
+      } catch {
+        throw new Error(`Benchmark target directory not found: ${sourcePath}`);
+      }
+      if (sourceStat.isSymbolicLink()) {
+        throw new Error(`Refusing symbolic link as benchmark target directory: ${sourcePath}`);
+      }
+      if (!sourceStat.isDirectory()) {
         throw new Error(`Benchmark target directory not found: ${sourcePath}`);
       }
       targetDir = sourcePath;
     }
 
     const indexHtmlPath = join(targetDir, 'index.html');
-    if (!existsSync(indexHtmlPath) || !statSync(indexHtmlPath).isFile()) {
+    let indexStat: ReturnType<typeof lstatSync>;
+    try {
+      indexStat = lstatSync(indexHtmlPath);
+    } catch {
+      throw new Error(`Benchmark target does not contain index.html: ${targetDir}`);
+    }
+    if (indexStat.isSymbolicLink()) {
+      throw new Error(`Refusing symbolic link as benchmark index.html: ${indexHtmlPath}`);
+    }
+    if (!indexStat.isFile()) {
       throw new Error(`Benchmark target does not contain index.html: ${targetDir}`);
     }
 
@@ -2677,6 +2702,9 @@ export function assertSafeOutputFilePath(
     throw new Error(
       `Invalid --out path "${rawOutPath}": path must refer to a file, not a directory`,
     );
+  }
+  if (platform !== process.platform) {
+    return normalizedOut;
   }
   try {
     const st = lstatSync(normalizedOut);
