@@ -67,6 +67,12 @@ const COUNTER_15_EFF = getEffect(
   'hit_triggered_counter_salvo',
 );
 const GLASS_20_EFF = getEffect(findCard('tide-glass-bounty'), 'mutual_fragility_pact');
+const FURNACE_26_EFF = getEffect(
+  findCard('chassis-furnace-overpressure'),
+  'furnace_overpressure_chamber',
+);
+const CAPACITOR_30_CARD = findCard('ballistics-capacitor-strike');
+const CAPACITOR_30_EFF = getEffect(CAPACITOR_30_CARD, 'capacitor_five_hit_strike');
 const TERMINAL_33_EFF = getEffect(
   findCard('ballistics-terminal-execution'),
   'terminal_pierce_execution',
@@ -781,6 +787,424 @@ describe('Core Slice AQ (R156-1 [P1]) — #33 kill-pierce refund preserved in #3
     expect(deadCenterTarget.hp).toBeLessThan(20_000);
     expect(em.filamentLastHitX).toBeCloseTo(deadCenterTarget.x, 2);
     expect(em.filamentLastHitY).toBeCloseTo(deadCenterTarget.y, 2);
+  });
+
+  it('AQ-R1-1a: vanilla tidereel (NO #33) grazing off-anchor blocker B=(230,510) with anchor A=(368,480) and target E=(311,480) preserves anchor and detonates 3-stack crater at full damage', () => {
+    const tidereelDef = TURRET_BY_ID.tidereel!;
+    const tidereelBaseDmg = tidereelDef.stats.damage;
+    const s = createArenaState(15609, 'tidereel', {
+      critChance: 0,
+      knockback: 0,
+    });
+    s.cardMods.baseArmorShred = 0;
+    expect(applyUpgradeCard(s, 'ballistics-resonance-crater', FULL_POOL)).toBe(true);
+
+    const em = s.expansionMods!;
+    // Pre-seed reqStacks - 1 stacks on anchor A=(368, 480) with target E=(311, 480) inside anchorRadius
+    // (shotsFired=0 => straight-up aim has flankSign=+1, return arc curves left away from A,
+    // so ONLY the outbound trajectory segment can reach A).
+    const targetE = injectAsher(s, {
+      x: 311,
+      y: 480,
+      radius: 28,
+      hp: 50_000,
+      maxHp: 50_000,
+      isBoss: true,
+      entranceComplete: true,
+    });
+    const blockerB = injectAsher(s, {
+      x: 230,
+      y: 510,
+      radius: 28,
+      hp: 50_000,
+      maxHp: 50_000,
+    });
+
+    const anchorX = 368;
+    const anchorY = 480;
+    const anchorRPx = anchorRadiusRoad * ROAD_TO_WORLD_SCALE;
+    expect(Math.hypot(targetE.x - anchorX, targetE.y - anchorY)).toBeLessThanOrEqual(anchorRPx);
+    expect(Math.hypot(blockerB.x - anchorX, blockerB.y - anchorY)).toBeGreaterThan(anchorRPx);
+
+    em.resonanceAnchorX = anchorX;
+    em.resonanceAnchorY = anchorY;
+    em.resonanceAnchorStacks = reqStacks - 1;
+    em.resonanceAnchorExpireTick = s.tick + 600;
+    em.resonanceMatchedVolleyId = 0;
+
+    s.turret.heat = 0;
+    s.turret.overheated = false;
+    s.turret.fireCooldown = 0;
+    const evs: SimEvent[] = [];
+    evs.push(...stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 1 }));
+    const volleyId = s.projectiles[0]?.volleyId ?? 0;
+
+    let observedPostBlockerPreservation = false;
+    for (let t = 0; t < 160 && s.projectiles.length > 0; t += 1) {
+      evs.push(...stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 1 }));
+      const hitB = evs.some((e) => e.type === 'hit' && e.targetId === blockerB.id);
+      const hitE = evs.some((e) => e.type === 'hit' && e.targetId === targetE.id);
+      if (!observedPostBlockerPreservation && hitB && !hitE) {
+        expect(
+          em.resonanceAnchorStacks,
+          'grazing B=(230,510) must NOT wipe anchor A=(368,480)',
+        ).toBe(reqStacks - 1);
+        expect(em.resonanceAnchorX).toBe(anchorX);
+        expect(em.resonanceAnchorY).toBe(anchorY);
+        expect(em.resonanceMatchedVolleyIds ?? []).not.toContain(-volleyId);
+        observedPostBlockerPreservation = true;
+      }
+    }
+
+    const hits = getHits(evs);
+    const hitB = hits.find((h) => h.targetId === blockerB.id);
+    const hitE = hits.find((h) => h.targetId === targetE.id);
+    const craters = evs.filter((e) => e.type === 'resonance_crater');
+
+    expect(hitB, 'blade grazes off-anchor blocker B').toBeDefined();
+    expect(hitE, 'blade continues to anchored target E').toBeDefined();
+    expect(hitE!.damage, 'target E takes full unpenalized tidereel damage').toBeCloseTo(
+      tidereelBaseDmg,
+      2,
+    );
+    expect(hitE!.damage).toBeGreaterThan(tidereelBaseDmg * offAnchorMult + 1);
+    expect(craters.length, 'detonates 3-stack resonance_crater on A').toBe(1);
+    expect(craters[0]!.x).toBe(anchorX);
+    expect(craters[0]!.y).toBe(anchorY);
+  });
+
+  it('AQ-R1-1b-out: returning_blade outbound projects curHit onto sweep segment — rejects false positive A=(408,510), B=(310,510)', () => {
+    // Outbound false-positive rejection: A=(408,510) unreachable from x=270 trajectory even when grazing B=(310,510)
+    const sOut = createArenaState(15610, 'tidereel', {
+      critChance: 0,
+      knockback: 0,
+    });
+    expect(applyUpgradeCard(sOut, 'ballistics-resonance-crater', FULL_POOL)).toBe(true);
+    const emOut = sOut.expansionMods!;
+
+    injectAsher(sOut, { x: 408, y: 510, radius: 28, hp: 50_000, maxHp: 50_000 });
+    const blockerOut = injectAsher(sOut, { x: 310, y: 510, radius: 28, hp: 50_000, maxHp: 50_000 });
+
+    emOut.resonanceAnchorX = 408;
+    emOut.resonanceAnchorY = 510;
+    emOut.resonanceAnchorStacks = reqStacks - 1;
+    emOut.resonanceAnchorExpireTick = sOut.tick + 600;
+    emOut.resonanceMatchedVolleyId = 0;
+
+    sOut.turret.fireCooldown = 0;
+    const outEvs: SimEvent[] = [];
+    outEvs.push(...stepSim(sOut, { aimX: TURRET_X, aimY: 200, holdFire: true, throttleTier: 1 }));
+    let hitOutBlocker = false;
+    for (let t = 0; t < 60 && sOut.projectiles.length > 0; t += 1) {
+      outEvs.push(...stepSim(sOut, { aimX: TURRET_X, aimY: 200, holdFire: false, throttleTier: 1 }));
+      if (outEvs.some((e) => e.type === 'hit' && e.targetId === blockerOut.id)) {
+        hitOutBlocker = true;
+        expect(
+          emOut.resonancePendingVolleyId ?? 0,
+          'outbound: unreachable A=(408,510) must NOT set pendingVolleyId',
+        ).toBe(0);
+        expect(emOut.resonanceAnchorX, 'outbound: anchor resets immediately to B=(310,510)').toBe(
+          blockerOut.x,
+        );
+        expect(emOut.resonanceAnchorY).toBe(blockerOut.y);
+        expect(emOut.resonanceAnchorStacks).toBe(1);
+        break;
+      }
+    }
+    expect(hitOutBlocker, 'outbound blade grazed B=(310,510)').toBe(true);
+  });
+
+  it('AQ-R1-1b-ret: returning_blade return projects curHit onto sweep segment — rejects false positive A=(pn.x-135,pn.y), B=(pn.x-40,pn.y)', () => {
+    // Return false-positive rejection: A=(pn.x-135, pn.y) unreachable from return arc even when grazing B=(pn.x-40, pn.y)
+    const sRet = createArenaState(15611, 'tidereel', {
+      critChance: 0,
+      knockback: 0,
+    });
+    expect(applyUpgradeCard(sRet, 'ballistics-resonance-crater', FULL_POOL)).toBe(true);
+    const emRet = sRet.expansionMods!;
+    // Keep combat open and force shotsFired=1 so straight-up aim uses flankSign=-1 (return arc curves RIGHT, away from pn.x-135)
+    injectAsher(sRet, { x: 80, y: 120, hp: 50_000, maxHp: 50_000 });
+    sRet.turret.shotsFired = 1;
+    sRet.turret.fireCooldown = 0;
+    stepSim(sRet, { aimX: TURRET_X, aimY: 240, holdFire: true, throttleTier: 1 });
+    stepBladeToReturnPhase(sRet, TURRET_X, 240);
+    const retBlade = sRet.projectiles[0]!;
+    expect(retBlade.bladePhase).toBe('return');
+    expect(retBlade.pierceLeft).toBeGreaterThan(0);
+
+    // Trace future return arc point pn
+    const traceRet = JSON.parse(JSON.stringify(sRet)) as SimState;
+    const retPts: Array<{ x: number; y: number }> = [];
+    for (let t = 0; t < 60 && traceRet.projectiles.length > 0; t += 1) {
+      stepSim(traceRet, { aimX: TURRET_X, aimY: 240, holdFire: false, throttleTier: 1 });
+      const p = traceRet.projectiles[0];
+      if (p) retPts.push({ x: p.x, y: p.y });
+    }
+    expect(retPts.length).toBeGreaterThanOrEqual(8);
+    const pn = retPts[4]!;
+
+    const anchorRetX = pn.x - 135;
+    const anchorRetY = pn.y;
+    injectAsher(sRet, { x: anchorRetX, y: anchorRetY, radius: 28, hp: 50_000, maxHp: 50_000 });
+    const blockerRet = injectAsher(sRet, {
+      x: pn.x - 40,
+      y: pn.y,
+      radius: 28,
+      hp: 50_000,
+      maxHp: 50_000,
+    });
+
+    emRet.resonanceAnchorX = anchorRetX;
+    emRet.resonanceAnchorY = anchorRetY;
+    emRet.resonanceAnchorStacks = reqStacks - 1;
+    emRet.resonanceAnchorExpireTick = sRet.tick + 600;
+    emRet.resonanceMatchedVolleyId = Math.max(0, (retBlade.volleyId ?? 1) - 1);
+
+    const retEvs: SimEvent[] = [];
+    let hitRetBlocker = false;
+    for (let t = 0; t < 60 && sRet.projectiles.length > 0; t += 1) {
+      retEvs.push(...stepSim(sRet, { aimX: TURRET_X, aimY: 240, holdFire: false, throttleTier: 1 }));
+      if (retEvs.some((e) => e.type === 'hit' && e.targetId === blockerRet.id)) {
+        hitRetBlocker = true;
+        expect(
+          emRet.resonancePendingVolleyId ?? 0,
+          'return: unreachable A=(pn.x-135, pn.y) must NOT set pendingVolleyId',
+        ).toBe(0);
+        expect(emRet.resonanceAnchorX, 'return: anchor resets immediately to B=(pn.x-40, pn.y)').toBeCloseTo(
+          blockerRet.x,
+          4,
+        );
+        expect(emRet.resonanceAnchorY).toBeCloseTo(blockerRet.y, 4);
+        expect(emRet.resonanceAnchorStacks).toBe(1);
+        break;
+      }
+    }
+    expect(hitRetBlocker, 'return blade grazed B=(pn.x-40, pn.y)').toBe(true);
+  });
+
+  it('AQ-R1-2a: #33 + #34 + #26 Furnace Overpressure proc kill on off-anchor blocker preserves Boss anchor and detonates 3-stack crater at full damage', () => {
+    const baseDmg = 100;
+    const critMult = 2.0;
+    const termMult = TERMINAL_33_EFF.terminalDamageMultiplier;
+    const furnaceBlastRadiusRoad = FURNACE_26_EFF.blastRadiusRoadUnits;
+
+    const s = createArenaState(15612, 'ridgebreaker', {
+      damage: baseDmg,
+      pierce: 1, // #33 initialPierceDelta=-1 => starting pierceLeft=0 (1st hit is terminal!)
+      critChance: 0,
+      critMultiplier: critMult,
+      pierceDamageRamp: 0,
+      projectileSpeed: 900,
+      range: 1_200,
+    });
+    s.cardMods.baseArmorShred = 0;
+    expect(applyUpgradeCard(s, 'ballistics-terminal-execution', FULL_POOL)).toBe(true);
+    expect(applyUpgradeCard(s, 'ballistics-resonance-crater', FULL_POOL)).toBe(true);
+    expect(applyUpgradeCard(s, 'chassis-furnace-overpressure', FULL_POOL)).toBe(true);
+
+    const em = s.expansionMods!;
+    const blockerDist = 360;
+    const bossDist = Math.max(
+      700,
+      blockerDist + Math.ceil(Math.max(anchorRadiusRoad, furnaceBlastRadiusRoad)) + 80,
+    );
+    const boss = injectAsher(s, {
+      x: TURRET_X,
+      y: roadDistToY(bossDist),
+      hp: 50_000,
+      maxHp: 50_000,
+      isBoss: true,
+      entranceComplete: true,
+    });
+
+    for (let shot = 0; shot < reqStacks - 1; shot += 1) {
+      s.turret.heat = 0;
+      s.turret.overheated = false;
+      fireAndDrain(s, TURRET_X, 80, 120);
+    }
+    expect(em.resonanceAnchorStacks).toBe(reqStacks - 1);
+
+    // Arm #26 Furnace Overpressure with 3 stacks
+    const furnaceStacks = Math.min(3, FURNACE_26_EFF.maxStacks);
+    em.furnaceStacks = furnaceStacks;
+    em.furnaceOverpressureArmed = true;
+
+    const directBonusMult = 1 + furnaceStacks * FURNACE_26_EFF.directDamageBonusPerStack;
+    const expectedBlockerDirect = baseDmg * directBonusMult * offAnchorMult * termMult * critMult;
+    const expectedFurnaceBlast = Math.min(
+      FURNACE_26_EFF.blastDamageCap,
+      furnaceStacks * FURNACE_26_EFF.blastDamagePerStack,
+    );
+    // Blocker SURVIVES direct hit, then DIES to #26 Furnace Overpressure blast inside onMainHitAsherExpansion!
+    const blockerHp = Math.ceil(expectedBlockerDirect) + Math.max(10, Math.floor(expectedFurnaceBlast * 0.25));
+    expect(blockerHp).toBeGreaterThan(expectedBlockerDirect);
+    expect(blockerHp).toBeLessThan(expectedBlockerDirect + expectedFurnaceBlast - 1);
+
+    const blocker = injectAsher(s, {
+      x: TURRET_X,
+      y: roadDistToY(blockerDist),
+      hp: blockerHp,
+      maxHp: blockerHp,
+    });
+
+    s.turret.heat = 0;
+    s.turret.overheated = false;
+    s.turret.fireCooldown = 0;
+    const evs: SimEvent[] = [];
+    evs.push(...stepSim(s, { aimX: TURRET_X, aimY: 80, holdFire: true, throttleTier: 1 }));
+    const volleyId = s.projectiles[0]?.volleyId ?? 0;
+    let checkedMidFlight = false;
+    for (let t = 0; t < 120 && s.projectiles.length > 0; t += 1) {
+      evs.push(...stepSim(s, { aimX: TURRET_X, aimY: 80, holdFire: false, throttleTier: 1 }));
+      if (!checkedMidFlight && blocker.hp <= 0) {
+        const hitBossYet = evs.some((e) => e.type === 'hit' && e.targetId === boss.id);
+        if (!hitBossYet) {
+          expect(
+            em.resonanceAnchorStacks,
+            '#26 proc kill must preserve Boss anchor stacks mid-flight',
+          ).toBe(reqStacks - 1);
+          expect(em.resonanceMatchedVolleyIds ?? []).not.toContain(-volleyId);
+          checkedMidFlight = true;
+        }
+      }
+    }
+
+    const hits = getHits(evs);
+    const blockerDirectHit = hits.find((h) => h.targetId === blocker.id);
+    const bossDirectHit = hits.find((h) => h.targetId === boss.id);
+    const furnaceBlasts = evs.filter((e) => e.type === 'furnace_blast');
+    const craters = evs.filter((e) => e.type === 'resonance_crater');
+
+    expect(checkedMidFlight, '#26 killed blocker before reaching Boss').toBe(true);
+    expect(blocker.hp).toBe(0);
+    expect(blockerDirectHit).toBeDefined();
+    expect(blockerDirectHit!.damage, 'direct hit alone did NOT kill blocker').toBeLessThan(blockerHp);
+    expect(furnaceBlasts.length, '#26 furnace_blast fired').toBe(1);
+    expect(bossDirectHit, '#33 refunded shot reaches Boss').toBeDefined();
+    expect(bossDirectHit!.damage, 'Boss takes full anchored furnace-boosted damage (no off-anchor penalty)').toBeCloseTo(
+      baseDmg * directBonusMult,
+      2,
+    );
+    expect(bossDirectHit!.damage).toBeGreaterThan(baseDmg * directBonusMult * offAnchorMult + 1);
+    expect(craters.length, 'detonates 3-stack resonance_crater on Boss').toBe(1);
+    expect(craters[0]!.x).toBe(boss.x);
+    expect(craters[0]!.y).toBe(boss.y);
+  });
+
+  it('AQ-R1-2b: #33 + #34 + #30 Capacitor Strike proc kill on off-anchor blocker preserves Boss anchor and detonates 3-stack crater at full damage', () => {
+    const baseDmg = 100;
+    const critMult = 2.0;
+    const termMult = TERMINAL_33_EFF.terminalDamageMultiplier;
+    const capChainRadiusRoad = CAPACITOR_30_EFF.chainRadiusRoadUnits;
+
+    const capNoConflict: AnyUpgradeCardDef = {
+      ...CAPACITOR_30_CARD,
+      id: 'test-aq-capacitor-no-conflict',
+      draftPolicy: {
+        ...CAPACITOR_30_CARD.draftPolicy,
+        conflictsWithCardIds: [],
+      },
+    };
+    const pool = [...FULL_POOL, capNoConflict];
+    const s = createArenaState(15613, 'ridgebreaker', {
+      damage: baseDmg,
+      pierce: 1, // #33 initialPierceDelta=-1 => starting pierceLeft=0 (1st hit is terminal!)
+      critChance: 0,
+      critMultiplier: critMult,
+      pierceDamageRamp: 0,
+      projectileSpeed: 900,
+      range: 1_200,
+    });
+    s.cardMods.baseArmorShred = 0;
+    expect(applyUpgradeCard(s, 'ballistics-terminal-execution', pool)).toBe(true);
+    expect(applyUpgradeCard(s, 'ballistics-resonance-crater', pool)).toBe(true);
+    expect(applyUpgradeCard(s, capNoConflict.id, pool)).toBe(true);
+
+    const em = s.expansionMods!;
+    const blockerDist = 360;
+    const bossDist = Math.max(
+      680,
+      blockerDist + Math.ceil(Math.max(anchorRadiusRoad, capChainRadiusRoad)) + 80,
+    );
+    const boss = injectAsher(s, {
+      x: TURRET_X,
+      y: roadDistToY(bossDist),
+      hp: 50_000,
+      maxHp: 50_000,
+      isBoss: true,
+      entranceComplete: true,
+    });
+
+    for (let shot = 0; shot < reqStacks - 1; shot += 1) {
+      s.turret.heat = 0;
+      s.turret.overheated = false;
+      fireAndDrain(s, TURRET_X, 80, 120);
+    }
+    expect(em.resonanceAnchorStacks).toBe(reqStacks - 1);
+
+    // Arm #30 Capacitor Strike at hitsRequired - 1 so hitting blocker triggers the sky strike on blocker
+    em.capacitorChargeCount = Math.max(0, CAPACITOR_30_EFF.hitsRequired - 1);
+    em.capacitorCooldownTicks = 0;
+
+    // With #30 active, normal & terminal guaranteed crits are zeroed => direct terminal hit = baseDmg * offAnchorMult * termMult
+    const expectedBlockerDirect = baseDmg * offAnchorMult * termMult;
+    const expectedCapStrike = Math.min(
+      CAPACITOR_30_EFF.damageCap,
+      CAPACITOR_30_EFF.baseDamage + CAPACITOR_30_EFF.baseDamageScale * baseDmg,
+    );
+    const blockerHp = Math.ceil(expectedBlockerDirect) + Math.max(5, Math.floor(expectedCapStrike * 0.35));
+    expect(blockerHp).toBeGreaterThan(expectedBlockerDirect);
+    expect(blockerHp).toBeLessThan(expectedBlockerDirect + expectedCapStrike - 1);
+
+    const blocker = injectAsher(s, {
+      x: TURRET_X,
+      y: roadDistToY(blockerDist),
+      hp: blockerHp,
+      maxHp: blockerHp,
+    });
+
+    s.turret.heat = 0;
+    s.turret.overheated = false;
+    s.turret.fireCooldown = 0;
+    const evs: SimEvent[] = [];
+    evs.push(...stepSim(s, { aimX: TURRET_X, aimY: 80, holdFire: true, throttleTier: 1 }));
+    const volleyId = s.projectiles[0]?.volleyId ?? 0;
+    let checkedMidFlight = false;
+    for (let t = 0; t < 120 && s.projectiles.length > 0; t += 1) {
+      evs.push(...stepSim(s, { aimX: TURRET_X, aimY: 80, holdFire: false, throttleTier: 1 }));
+      if (!checkedMidFlight && blocker.hp <= 0) {
+        const hitBossYet = evs.some((e) => e.type === 'hit' && e.targetId === boss.id);
+        if (!hitBossYet) {
+          expect(
+            em.resonanceAnchorStacks,
+            '#30 proc kill must preserve Boss anchor stacks mid-flight',
+          ).toBe(reqStacks - 1);
+          expect(em.resonanceMatchedVolleyIds ?? []).not.toContain(-volleyId);
+          checkedMidFlight = true;
+        }
+      }
+    }
+
+    const hits = getHits(evs);
+    const blockerDirectHit = hits.find((h) => h.targetId === blocker.id);
+    const bossDirectHit = hits.find((h) => h.targetId === boss.id);
+    const capStrikes = evs.filter((e) => e.type === 'capacitor_strike');
+    const craters = evs.filter((e) => e.type === 'resonance_crater');
+
+    expect(checkedMidFlight, '#30 killed blocker before reaching Boss').toBe(true);
+    expect(blocker.hp).toBe(0);
+    expect(blockerDirectHit).toBeDefined();
+    expect(blockerDirectHit!.damage, 'direct hit alone did NOT kill blocker').toBeLessThan(blockerHp);
+    expect(capStrikes.length, '#30 capacitor_strike fired').toBe(1);
+    expect(bossDirectHit, '#33 refunded shot reaches Boss').toBeDefined();
+    expect(bossDirectHit!.damage, 'Boss takes full anchored damage (no off-anchor penalty)').toBeCloseTo(
+      baseDmg,
+      2,
+    );
+    expect(bossDirectHit!.damage).toBeGreaterThan(baseDmg * offAnchorMult + 1);
+    expect(craters.length, 'detonates 3-stack resonance_crater on Boss').toBe(1);
+    expect(craters[0]!.x).toBe(boss.x);
+    expect(craters[0]!.y).toBe(boss.y);
   });
 });
 

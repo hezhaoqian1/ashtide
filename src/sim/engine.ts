@@ -11123,10 +11123,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.coldBoreShieldDamageMult,
                 proj.oddShieldDamageMult,
               );
-              const willRefundBladeOutKillPierce =
+              const canRefundBladeOutKillPierce =
                 !shieldBlockedPierce &&
                 isBladeOutTerminal &&
-                asher.hp <= 0 &&
                 canRefundTerminalPierceExpansion(state, proj);
               onMainHitAsherExpansion(
                 state,
@@ -11148,7 +11147,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
                 projHitAppliedScratch,
                 false,
-                willRefundBladeOutKillPierce,
+                false,
+                canRefundBladeOutKillPierce,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -11419,10 +11419,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               proj.coldBoreShieldDamageMult,
               proj.oddShieldDamageMult,
             );
-            const willRefundHoverKillPierce =
+            const canRefundHoverKillPierce =
               !shieldBlockedPierce &&
               isHoverTerminal &&
-              asher.hp <= 0 &&
               canRefundTerminalPierceExpansion(state, proj);
             onMainHitAsherExpansion(
               state,
@@ -11444,7 +11443,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
               projHitAppliedScratch,
               false,
-              willRefundHoverKillPierce,
+              false,
+              canRefundHoverKillPierce,
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
@@ -11638,10 +11638,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               // blocking #33+#31 extra pierce refund ONLY when the tower shield remains unbroken (asher.shield > 0).
               const unbrokenTowerShield =
                 shouldShieldBlockPierce(asher, shieldBeforeHit) && asher.shield > 0;
-              const willRefundBladeRetKillPierce =
+              const canRefundBladeRetKillPierce =
                 !unbrokenTowerShield &&
                 isBladeRetTerminal &&
-                asher.hp <= 0 &&
                 canRefundTerminalPierceExpansion(state, proj);
               onMainHitAsherExpansion(
                 state,
@@ -11663,7 +11662,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
                 projHitAppliedScratch,
                 false,
-                willRefundBladeRetKillPierce,
+                false,
+                canRefundBladeRetKillPierce,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -12036,10 +12036,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.farPierceGranted !== true &&
           Math.hypot(preHitX - state.turret.x, preHitY - state.turret.y) / ROAD_TO_WORLD_SCALE >
             projTickModsScratch.longRangeFarThreshold;
-        const willRefundTerminalKillPierce =
+        const canRefundTerminalKillPierce =
           !shieldBlockedPierce &&
           isLinearTerminal &&
-          asher.hp <= 0 &&
           canRefundTerminalPierceExpansion(state, proj);
         if (!isDeployableShot) {
           onMainHitAsherExpansion(
@@ -12062,7 +12061,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
             projHitAppliedScratch,
             false,
-            willGrantTerminalFarPierce || willRefundTerminalKillPierce,
+            willGrantTerminalFarPierce,
+            canRefundTerminalKillPierce,
           );
         }
         if (asher.hp <= 0) {

@@ -6720,6 +6720,7 @@ export function onMainHitAsherExpansion(
   hitOutcome?: ExpansionDamageOutcome,
   skipTwinBeamFilament = false,
   sourceProjWillContinuePierce = false,
+  canRefundTerminalOnKill = false,
 ): void {
   const em = state.expansionMods;
   if (em === undefined) {
@@ -7101,7 +7102,6 @@ export function onMainHitAsherExpansion(
     const bossInvulnPostHit = asher.hp > 0 && asher.isBoss && !isAsherEngageable(asher, state.tick);
     if (!bossInvulnPostHit) {
       if (em.hasVacuumSlipstream === true && isLinearOrBlade && sourceProjectile !== undefined) handleVacuumSlipstreamHit(state, sourceProjectile, asher.id, asher.isBoss, impactX, impactY);
-      if (em.hasResonanceCrater === true) handleResonanceCraterHit(state, asher, sourceProjectile, impactX, impactY, volleyId, events, callbacks, sourceProjWillContinuePierce);
       if (em.hasCapacitorStrike === true) handleCapacitorStrikeHit(state, asher, sourceProjectile, impactX, impactY, volleyId, piercedBeforeHit, events, callbacks);
     }
     // #39 集束裂渣子雷: non-ricochet main-gun crit spawns delayed cinderlet mines (cooldown 0.40s; breach_scatter applies distance falloff; skipped on 0-damage Boss phase-gate invuln hits)
@@ -7138,6 +7138,13 @@ export function onMainHitAsherExpansion(
     ) {
       applyKilnDraftBurnOnHit(state, em, asher);
     }
+    // #34 同点共振坑: evaluate after all damage-dealing on-hit procs (#36/#42/#37/#43/#26/#30/#46) so
+    // `canRefundTerminalOnKill && asher.hp <= 0` matches post-call `tryRefundTerminalPierceExpansion` 1:1.
+    if (!bossInvulnPostHit && em.hasResonanceCrater === true) {
+      const projWillContinueForResonance =
+        sourceProjWillContinuePierce || (canRefundTerminalOnKill && asher.hp <= 0);
+      handleResonanceCraterHit(state, asher, sourceProjectile, impactX, impactY, volleyId, events, callbacks, projWillContinueForResonance);
+    }
     // #47 跨发弧丝: record first hit per monotonic volley (or aim-closest first-contact hit on multi-pellet volleys)
     // anchored strictly at the hit target's pre-hit center (never mortar blast center targetX/targetY)
     if (
@@ -7146,6 +7153,8 @@ export function onMainHitAsherExpansion(
       state.phase === 'combat' &&
       (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
     ) {
+      const projWillContinueForFilament =
+        sourceProjWillContinuePierce || (canRefundTerminalOnKill && asher.hp <= 0);
       handleTwinBeamFilamentHit(
         state,
         em,
@@ -7154,7 +7163,7 @@ export function onMainHitAsherExpansion(
         volleyId,
         events,
         sourceProjectile,
-        sourceProjWillContinuePierce,
+        projWillContinueForFilament,
       );
     }
   }
@@ -9124,10 +9133,30 @@ function canProjectileReachResonanceAnchor(
     const canHitPreReturn = isCurrentHittingProj
       ? p.pierceLeft > 0 || currentProjWillContinuePierce
       : p.pierceLeft >= 0;
+    let bladeSweepStartX = p.x;
+    let bladeSweepStartY = p.y;
+    let hasBladeSameTickSweep = false;
+    if (hasCurHit && Number.isFinite(p.prevX) && Number.isFinite(p.prevY)) {
+      const stepX = p.x - p.prevX;
+      const stepY = p.y - p.prevY;
+      const stepLenSq = stepX * stepX + stepY * stepY;
+      if (stepLenSq > 1e-9) {
+        const uHit = clamp(
+          ((curHitX! - p.prevX) * stepX + (curHitY! - p.prevY) * stepY) / stepLenSq,
+          0,
+          1,
+        );
+        bladeSweepStartX = p.prevX + stepX * uHit;
+        bladeSweepStartY = p.prevY + stepY * uHit;
+        hasBladeSameTickSweep = uHit < 1 - 1e-9;
+      }
+    }
     if (phase === 'outbound' && canHitPreReturn) {
-      const segStartX = hasCurHit ? curHitX! : p.x;
-      const segStartY = hasCurHit ? curHitY! : p.y;
-      if (distSqPointToSegment(ax, ay, segStartX, segStartY, apexX, apexY) <= reachSq) {
+      if (
+        distSqPointToSegment(ax, ay, p.x, p.y, apexX, apexY) <= reachSq ||
+        (hasBladeSameTickSweep &&
+          distSqPointToSegment(ax, ay, bladeSweepStartX, bladeSweepStartY, p.x, p.y) <= reachSq)
+      ) {
         return true;
       }
     }
@@ -9154,8 +9183,10 @@ function canProjectileReachResonanceAnchor(
     const maxClampedX = state.world.roadRight - pRadius;
     const arcReach = reach + 0.5;
     const arcReachSq = arcReach * arcReach;
-    if (phase === 'return' && hasCurHit) {
-      if (distSqPointToSegment(ax, ay, curHitX!, curHitY!, p.x, p.y) <= arcReachSq) {
+    if (phase === 'return' && hasBladeSameTickSweep) {
+      if (
+        distSqPointToSegment(ax, ay, bladeSweepStartX, bladeSweepStartY, p.x, p.y) <= arcReachSq
+      ) {
         return true;
       }
     }
