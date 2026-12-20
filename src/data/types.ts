@@ -313,6 +313,8 @@ export type CardEffect =
       readonly nearThreshold: number;
       /** Damage multiplier inside nearThreshold (< 1). */
       readonly nearDamageMultiplier: number;
+      /** Optional integer bonus pierce granted once per non-ricochet linear projectile on a hit beyond farThreshold (floored/clamped to [0, 2], default 0). */
+      readonly farPierceBonus?: number;
     }
   | {
       readonly kind: 'regenerating_aegis_plate';
