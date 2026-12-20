@@ -13160,5 +13160,191 @@ describe('Headless balance simulator', () => {
       expect(liveFar12And05.telemetry.pierceBonusHits).toBe(2);
       expect(liveFar12And05.telemetry.ricochetHits).toBe(0);
     });
+
+    it('[Commit 7C / #708 Core Slice AO #14 Post-Hold Empower sim.ts parity] synthetic active #14 empowers shots & armor shred for 1.5s ONLY after genuine >0 repair, never on full HP, and never arms during overheat lock', () => {
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const carapaceBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+      const makeActive14Cards = (withEmpower: boolean) =>
+        withEmpower
+          ? UPGRADE_CARDS.map((c) =>
+              c.id !== 'survival-recoil-bulwark'
+                ? c
+                : {
+                    ...c,
+                    ruleHook: {
+                      ...c.ruleHook,
+                      effects: c.ruleHook.effects.map((e) =>
+                        e.kind === 'hold_fire_field_repair'
+                          ? {
+                              ...e,
+                              postHoldEmpowerSec: 1.5,
+                              postHoldDamageMultiplier: 1.28,
+                              postHoldArmorShredBonus: 0.15,
+                            }
+                          : e,
+                      ),
+                    },
+                  },
+            )
+          : UPGRADE_CARDS;
+      const makeEmpowerProbe = (withBite: boolean, withEmpower: boolean) => {
+        const cards = makeActive14Cards(withEmpower);
+        return simulateRun({
+          data: {
+            ...DATA,
+            cards,
+            turrets: TURRETS.map((t) =>
+              t.id === ridgeBase.id
+                ? {
+                    ...ridgeBase,
+                    stats: {
+                      ...ridgeBase.stats,
+                      damage: 60,
+                      fireRate: 2.0,
+                      critChance: 0,
+                      heatPerShot: 10,
+                      coolPerSec: 30,
+                      armorShred: 0.4,
+                      range: 900,
+                    },
+                  }
+                : t,
+            ),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === spitterBase.id
+                ? {
+                    ...spitterBase,
+                    hp: 100,
+                    shield: 0,
+                    speed: 250,
+                    attackRange: 950,
+                    attackCooldownSec: 0.05,
+                    contactDamage: withBite ? 25 : 0,
+                    knockbackResist: 1,
+                  }
+                : a.id === carapaceBase.id
+                  ? {
+                      ...carapaceBase,
+                      hp: 160,
+                      shield: 180,
+                      shieldDamageReduction: 0.62,
+                      speed: 12,
+                      attackRange: 0,
+                      contactDamage: 0,
+                      knockbackResist: 1,
+                    }
+                  : a.id === draggerBase.id
+                    ? { ...draggerBase, hp: 50, speed: 12, attackRange: 0, contactDamage: 0 }
+                    : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7C静默校膛验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [
+                  { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                  { ashlingId: carapaceBase.id, count: 1, startDelaySec: 1.5, intervalSec: 1 },
+                ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ridgebreaker',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: ['survival-recoil-bulwark'],
+          enableDraft: false,
+        });
+      };
+
+      // Damaged turret heals >0 HP on straggler weld -> post-hold empower triggers and kills carapace in strictly fewer shots!
+      const damagedNoEmp = makeEmpowerProbe(true, false);
+      const damagedWithEmp = makeEmpowerProbe(true, true);
+      expect(damagedWithEmp.telemetry.fieldRepairHp, '[Commit 7C] damaged probe must actually weld >0 HP').toBeGreaterThan(0);
+      expect(
+        damagedWithEmp.telemetry.fieldRepairEmpowerShots,
+        '[Commit 7C] post-hold empower must fire >= 1 empowered shot after real >0 weld',
+      ).toBeGreaterThan(0);
+      expect(
+        damagedWithEmp.telemetry.shotsFired,
+        '[Commit 7C] empowered 1.28x/+15% shred must kill shielded carapace in strictly fewer shots than unempowered',
+      ).toBeLessThan(damagedNoEmp.telemetry.shotsFired);
+
+      // Full-HP turret (no bite) heals 0 HP -> NEVER grants free empower shots!
+      const fullHpWithEmp = makeEmpowerProbe(false, true);
+      expect(fullHpWithEmp.telemetry.fieldRepairHp).toBe(0);
+      expect(
+        fullHpWithEmp.telemetry.fieldRepairEmpowerShots,
+        '[Commit 7C] full-HP turret (0 realized heal) must get 0 free empower shots',
+      ).toBe(0);
+
+      // Overheat lock does NOT count as deliberate cease-fire hold -> 0 repair & 0 empower shots even when damaged!
+      const overheatLocked = simulateRun({
+        data: {
+          ...DATA,
+          cards: makeActive14Cards(true),
+          turrets: TURRETS.map((t) =>
+            t.id === ridgeBase.id
+              ? {
+                  ...ridgeBase,
+                  stats: {
+                    ...ridgeBase.stats,
+                    damage: 120,
+                    fireRate: 2.0,
+                    critChance: 0,
+                    heatPerShot: 105,
+                    coolPerSec: 10,
+                    overheatLockSec: 2.0,
+                    range: 900,
+                  },
+                }
+              : t,
+          ),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === spitterBase.id
+              ? {
+                  ...spitterBase,
+                  hp: 100,
+                  shield: 0,
+                  speed: 250,
+                  attackRange: 950,
+                  attackCooldownSec: 0.05,
+                  contactDamage: 25,
+                  knockbackResist: 1,
+                }
+              : a.id === draggerBase.id
+                ? { ...draggerBase, hp: 50, speed: 12, attackRange: 0, contactDamage: 0 }
+                : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·7C过热禁修验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: draggerBase.id, count: 1, startDelaySec: 0.2, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'novice',
+        startingCardIds: ['survival-recoil-bulwark'],
+        enableDraft: false,
+      });
+      expect(overheatLocked.telemetry.overheats, '[Commit 7C] novice 105-heat probe must trigger overheat').toBeGreaterThan(0);
+      expect(overheatLocked.telemetry.fieldRepairHp, '[Commit 7C] overheat lock must not weld hull').toBe(0);
+      expect(overheatLocked.telemetry.fieldRepairEmpowerShots, '[Commit 7C] overheat lock must grant 0 empower shots').toBe(0);
+    });
   });
 });

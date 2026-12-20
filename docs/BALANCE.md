@@ -1833,3 +1833,36 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 >    - `novice`: **`18.6%`**（`0181236c`，`avgTide 15.38`，稳居 DESIGN.md `10%–22%` 区间；`cinderlob avgTide 13.22 >= 10.0`）；
 >    - `tactical`: **`58.6%`**（`ea1020ac`，`avgTide 19.15`，最高挑率 **`73.2% <= 74%`** [`tide-split-harvest`]，**`#12 远界惯性` 选中胜率 `36.3% → 56.6% (+20.3pp)`、`ridgebreaker 25.0% → 50.0% (+25.0pp)`、`ashrain 53.3% → 61.7% (+8.4pp)`、`ashlance 51.7% → 56.7% (+5.0pp)`**）；
 >    - `ace`: **`85.0%`**（`95c170a4`，`avgTide 19.89`，最高挑率 **`73.0% <= 74%`** [`tide-blood-surge`]，全 6 炮单炮挑率 `<= 81.7% <= 82%`，**全 6 炮 Ace 极差由 `13.3pp` 进一步收窄至历史最佳 `10.0pp`** [`ridgebreaker 85.0% (19.93) / ashrain 81.7% (20.00) / cinderlob 88.3% (19.53) / mawbore 88.3% (19.97) / ashlance 88.3% (20.00) / tidereel 78.3% (19.93)`]，**`#12 远界惯性` 选中胜率 `75.4% → 82.5% (+7.1pp)`**，挑率 `71.2%` 保持健康非必选）。
+
+---
+
+## 六十二、Commit 7C（同步 `#708 Core Slice AO` `#14 静默自修`「静默校膛」契约与 `sim.ts` 对齐 + 闭环独立只读 `R79-1..5` 全 5 项守卫；实机激活暂候 `@tide-core` `Core Slice AR` 闭环 `R80-1/R80-2/R157-3`）
+
+> **背景**：`@tide-core` 已在 **`#708 Core Slice AO@985909cd`**（首轮红队零缺陷 `APPROVE`）合主实现系统组提案的 **`#14 静默自修`（`hold_fire_field_repair`）可选「静默校膛」三字段**（`postHoldEmpowerSec ∈ [0, 2.0]` / `postHoldDamageMultiplier ∈ [1.0, 1.35]` / `postHoldArmorShredBonus ∈ [0, 0.25]`）。独立只读严审 **`R79`**（`3fe56933`，20 分钟交卷，零重叠现存告警与 `R76–R78`）实证 4 项全新 `[P1]` + 1 项 `[P2]` 真缺陷；同时独立只读严审 **`R80`**（`63e76518`）在 `#14` 实机启用前及时截获 60Hz `src/sim/engine.ts:8572-8652` 装填冷却内点放白嫖（`R80-1`：5/6 炮台零掉射速享 `1.39×–1.44×` 破盾 DPS）与 `enterTurretOverheat` 未清 `fieldRepairPostHoldEmpowerTicksLeft`（`R80-2`，叠加 `@tide-core` 自报 `R157-3`）。本提交沿用 `Commit 6Z → Commit 7B` 零带病上线铁律，严格先红后绿同步完整 `#708 AO` 契约/校验/模拟器对齐并闭环全 5 项 `R79-1..5` 守卫，`src/data/cards.ts` 保持零改动静默待 `Core Slice AR` 合主即实机放行：
+> 1. **同步 `#708 Core Slice AO`「静默校膛」双引擎契约与防漂移守卫（`tools/balance/validate.ts:928-953,2742-2815`, `tools/balance/sim.ts:151-152,373-380,607-608,751-757,1004-1049,3362-3363,3498-3500,4702-4704,6512-6533,6588-6589,7094-7106`, `tests/data-validation.test.ts:18603-18695`, `tests/balance-sim.test.ts:13164-13349`）**：
+>    - `validate.ts` 新增三字段区间与交叉一致性硬报错、启用态 `ruleChangeSummary` 诚实文案硬守卫以及 `cardVisualMeta.detailSummary` UI 悬停漂移监测；
+>    - `sim.ts` 1:1 接线 `fieldRepairPostHoldEmpower`（含迫炮焦区 `burnDpsScaled` 同步放大、严守 `#09` 偶发破甲归零、对齐 `engine.ts:2428-2431,22662-22666,22800-22808` 过热仅打断待发/跨潮清空，单测以合成激活 `#14` 实证受损焊修后击杀带盾重甲所需发数严格减少、满血与过热锁死均 `0` 强化弹）；
+>    - 实盘 `src/data/cards.ts` 保持未改动（`CORE20` `3bff820e` 与 360 局 CLI 基准 `novice 18.6% [0181236c] < tactical 58.6% [ea1020ac] < ace 85.0% [95c170a4]` 比特不变），待 `Core Slice AR` 闭环 `R80-1/R80-2/R157-3` 后零漏洞实机激活。
+> 2. **全量闭环 `R79-1..5` 校验守卫（`tools/balance/validate.ts:4629-4637,5546-5608,12672-12820`, `tests/data-validation.test.ts:18696-18809`）**：
+>    - **`R79-1`（`validate.ts:12672-12728`）**：`cross-card sniper-far-pierce+terminal-double-crit:` 监测实盘 `#12 farPierceBonus=1` 共抽 `#33` 在 `engine.ts:11875-12024` 零击杀触发双发 `135%` 末穿必暴；
+>    - **`R79-2`（`validate.ts:12730-12775`）**：`cross-card barricade+rail-corridor-dr-collapse:` 监测 `#60+#34` 存活路障拉拢双轨 `<60px`（`dx=31.4px`）直接清零 `#34` 12% 互护减伤；
+>    - **`R79-3`（`validate.ts:4629-4637`）**：监测 `#29` 文案仍写「重置贯穿递增计数」与 `#705 Core Slice AJ` 保留 `#28` 递增/重置 `ashlance` 原生递增的实机分歧；
+>    - **`R79-4`（`validate.ts:12777-12820`）**：`cross-card volatile-ashfall+aegis-double-hit:` 监测 `#41` 触线双段扣血（`contactDamage+26 = 44–55` vs 文案 `26`）与单块 `#13` 护板双吞为 `0`（`engine.ts:21973-22051`）；
+>    - **`R79-5`（`validate.ts:5546-5608`）**：离散整数 STK 监测 `#31` 遗物对原生重甲持盾目标在 `2/5` 炮型零省枪（`ridgebreaker(4->4)`, `mawbore(2->2)`）且加 `+6%` 产热（`engine.ts:4516-4547`，零泄漏灰者 ID 与非跨卡大写 `EHP`）；
+>    - **60 卡全量 CLI：`0 errors / 151 warnings`**（`16` 核心侧 [`13 card + 1 core + 2 core cardVisualMeta`] + `135` 扩编/跨卡 [`77 cross-card + 54 expansionCard + 1 expansion + 3 exp cardVisualMeta`]，较 `Commit 7B` 146 条精准净增 `+5` 条 `R79-1..5`，非 `cross-card` 大写 `EHP` 子串 `0` 条）。
+
+---
+
+## 六十三、Commit 7D（同步 `#714 Core Slice AP@670c43b2` 清退已闭环 `R78-1/R78-3(tidereel)/R78-4` 过期告警 + 补齐独立只读 `R80-1..4` 全 4 项守卫）
+
+> **背景**：`@tide-core` 已在 **`#714 Core Slice AP@670c43b2`** 零冲突合入主线，一次性闭环 `R78-1`（`#40` 改按 `damageSource === 'shatter_breach_cone'` 防重入）、`R78-3` 折潮单刃双末穿（`canReturningBladeTriggerTerminal`）与 `R78-4`（`#51` `syncSlagPlateBarrierCapExpansion` 恢复抽卡交换律）。同时独立只读 60Hz 严审 **`R80`**（`63e76518`）实证 4 项全新 `[P1]` 缺陷（含上线前提前截获 `#14` 静默校膛装填冷却点放白嫖）。本提交严格先红后绿（`RED_7D_DV_EXIT=1` → `data-validation 101/101 PASS` + `core-slice-ap-r78 15/15 PASS` + `ashlings-expansion validateGameData 12/12 PASS`），零改动 `src/data/`（`CORE20 3bff820e` 与 360 局 CLI 比特不变）：
+> 1. **同步 `#714 Core Slice AP@670c43b2` 清退 4 条过期监测（`tools/balance/validate.ts:12468-12471,12531-12586,12911-12933`, `tests/data-validation.test.ts:18431-18435,18504-18508,18781-18820`）**：
+>    - 正式清退已由 `cardsExpansion.ts:12825` 闭环的 `cross-card shatter-breach-shrapnel-depth:`（`-1`）及 `#40 → #46/#35` 两条悬停反协同监测（`-2`）；
+>    - 更新 `R78-3` `#33+#28` 监测文案移除已由 `engine.ts:9700-9718,11081,11369,11579` 闭环的 `tidereel double terminal crit` 子句（保留 `n=3` vs `n=6` 双区分裂监测）；
+>    - 正式清退已由 `cardsExpansion.ts:2637,2833,12152,13989-14043,14059` 与 `upgrades.ts:2470,2854` 闭环的 `cross-card slag-plate-maxhp-order-desync:`（`-1`）。
+> 2. **全量补齐 `R80-1..4` 四项守卫（`tools/balance/validate.ts:2814-2838,12737-12909,12927-12928`, `tests/data-validation.test.ts:18821-19015`）**：
+>    - **`R80-1`（`validate.ts:2814-2838`）**：启用态 `#14` 监测任意合法炮台 `T0/T1` 装填间隔 `> holdDelaySec` 的装填期点放白嫖漏洞（5/6 炮台 `cinderlob/ridgebreaker/mawbore/tidereel/ashlance` 在 `holdDelaySec=0.50s` 触发，`engine.ts:8575-8657`）；
+>    - **`R80-2`（`validate.ts:12737-12794`）**：`cross-card hold-fire-empower+overheat-lock-cut:` 监测启用态 `#14` 共抽缩锁卡（`#02/#24/#54`）在 `enterTurretOverheat`（`engine.ts:2429-2432`）后强化跨过热留存；
+>    - **`R80-3`（`validate.ts:12796-12844,12927-12928`）**：`cross-card shrapnel-depth-swallow:`（`+1`）与 `#10 → #35/#36` 两条悬停反协同监测（`+2`），捕获 `#35/#36/#55` 传 `shrapnelDepth=2`（`cardsExpansion.ts:4444-4456,7375-7387` / `engine.ts:9664`）被 `engine.ts:4812` 100% 吞没 `#10` 碎壳殉爆；
+>    - **`R80-4`（`validate.ts:12846-12909`）**：`cross-card sniper-far-pierce+linear-pierce-amp:`（`+1`）监测实机 `#12 farPierceBonus=1` 共抽 `#32/#28/#30` 远距直线 5–7 目标乘法放大（`ashrain #32+#12 = 3.02×`，`ashlance #28+#12 = 2.37× / #30+#12 = 1.93×`）；
+>    - **60 卡全量 CLI：`0 errors / 151 warnings`**（`18` 核心侧 [`15 card + 1 core + 2 core cardVisualMeta`] + `133` 扩编/跨卡 [`77 cross-card + 52 expansionCard + 1 expansion + 3 exp cardVisualMeta`]，清退 `#714 AP` 4 条 + 新增 `R80-3/4` 4 条 = 总数持平 `151`，非 `cross-card` 大写 `EHP` 子串 `0` 条，灰者 ID 零泄漏）。

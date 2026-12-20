@@ -325,8 +325,9 @@ describe('Core Slice AM (R77-1 [P1]) — #12 farPierceBonus x #33 Terminal Execu
         hCtrlBoss.damage,
         4,
       );
-      // Escort behind Boss is pierced and also receives follow-through terminal crit!
-      expect(hEscort.isCrit, `${turretId} behind escort hit 4 is terminal crit`).toBe(true);
+      // Escort behind Boss is pierced with normal far-range follow-through damage (R79-1: single non-kill #33 terminal crit!)
+      expect(hEscort.isCrit, `${turretId} behind escort hit 4 is normal non-terminal follow-through`).toBe(false);
+      expect(hEscort.damage).toBeCloseTo(116, 4);
       expect(escort.hp).toBeLessThan(20_000);
       expect(cEscort.hp).toBe(20_000);
       expect(untouched.hp).toBe(20_000);
@@ -426,14 +427,15 @@ describe('Core Slice AM (R77-1 [P1]) — #12 farPierceBonus x #33 Terminal Execu
       // Hit 3 MUST be terminal guaranteed crit (respecting #33 "at latest hit 3")!
       expect(h3.isCrit, `${turretId} hit 3 in far column is terminal crit`).toBe(true);
       expect(h3.damage).toBeCloseTo(hc3.damage, 4);
-      // Hit 4 gets follow-through pierce + terminal crit; hit 5 untouched!
-      expect(h4.isCrit, `${turretId} hit 4 follow-through is terminal crit`).toBe(true);
+      // Hit 4 gets normal far-range follow-through pierce (R79-1: no 2nd free non-kill #33 terminal crit); hit 5 untouched!
+      expect(h4.isCrit, `${turretId} hit 4 follow-through is normal non-terminal`).toBe(false);
+      expect(h4.damage).toBeCloseTo(116, 4);
       expect(t5.hp).toBe(20_000);
       // First 3 targets take IDENTICAL total damage to control (0% regression on 3-target column!)
       expect(t1.hp + t2.hp + t3.hp).toBeCloseTo(c1.hp + c2.hp + c3.hp, 4);
     }
 
-    // 2b. Stacked farPierceBonus = 2 with #33: hit 3 is terminal (+2 pierce -> 2 -> 1), hit 4 non-terminal (1->0), hit 5 terminal (0->stop), hit 6 untouched
+    // 2b. Stacked farPierceBonus = 2 with #33: hit 3 is terminal (+2 pierce -> 2 -> 1), hits 4 & 5 normal follow-through (R79-1), hit 6 untouched
     const sBonus2 = createArenaState(77202, 'ridgebreaker', [lrBonus2], {
       damage: 100,
       pierce: 6,
@@ -449,14 +451,14 @@ describe('Core Slice AM (R77-1 [P1]) — #12 farPierceBonus x #33 Terminal Execu
     );
     const b2Hits = getHitEvents(fireSingleVolleyAndDrain(sBonus2));
     expect(b2Hits.length).toBe(5);
-    expect(b2Hits.map((h) => h.isCrit)).toEqual([false, false, true, false, true]);
+    expect(b2Hits.map((h) => h.isCrit)).toEqual([false, false, true, false, false]);
     expect(b2Targets[5]!.hp).toBe(20_000);
 
     // 2c. #33 terminal kill-refund (killPierceRefund=2, maxRefundsPerProjectile=2) + #12 farPierceBonus
     //     compose cleanly without disrupting #33's refunded terminal cadence or losing either bonus pierce!
     // Scenario A: Kill happens ON the far terminal hit (>650u): #33 refunds +2 (0->2->1) while #12 holds its
     //             farPierceGranted charge so hit 3 STILL triggers #33 terminal crit (zero 3-target regression!),
-    //             then #12 grants +1 on hit 3 (0->1->0) to pierce into hit 4 (terminal crit), stopping before hit 5!
+    //             then #12 grants +1 on hit 3 (0->1->0) to pierce into hit 4 (normal follow-through, R79-1), stopping before hit 5!
     const sKillFar = createArenaState(77203, 'ridgebreaker', [lrBonus1], {
       damage: 100,
       pierce: 1, // #33 initialPierceDelta=-1 => starting pierceLeft = 0
@@ -470,12 +472,12 @@ describe('Core Slice AM (R77-1 [P1]) — #12 farPierceBonus x #33 Terminal Execu
     const kf1 = injectAsher(sKillFar, { y: roadDistToY(680), hp: 50 }); // dies on hit 1 terminal crit -> #33 refunds +2
     const kf2 = injectAsher(sKillFar, { y: roadDistToY(740), hp: 20_000 });
     const kf3 = injectAsher(sKillFar, { y: roadDistToY(800), hp: 20_000 }); // hit 3 terminal crit -> #12 grants +1
-    const kf4 = injectAsher(sKillFar, { y: roadDistToY(860), hp: 20_000 }); // hit 4 follow-through terminal crit
+    const kf4 = injectAsher(sKillFar, { y: roadDistToY(860), hp: 20_000 }); // hit 4 normal far follow-through (R79-1)
     const kf5 = injectAsher(sKillFar, { y: roadDistToY(920), hp: 20_000 });
     const kfHits = getHitEvents(fireSingleVolleyAndDrain(sKillFar));
     expect(kf1.hp).toBe(0);
     expect(kfHits.length).toBe(4); // 1 base + 2 (#33 refund) + 1 (#12 far pierce) = 4 hits
-    expect(kfHits.map((h) => h.isCrit)).toEqual([true, false, true, true]);
+    expect(kfHits.map((h) => h.isCrit)).toEqual([true, false, true, false]);
     expect(kf2.hp).toBeLessThan(20_000);
     expect(kf3.hp).toBeLessThan(20_000);
     expect(kf4.hp).toBeLessThan(20_000);
@@ -496,12 +498,12 @@ describe('Core Slice AM (R77-1 [P1]) — #12 farPierceBonus x #33 Terminal Execu
     const km1 = injectAsher(sKillMidThenFar, { y: roadDistToY(450), hp: 50 }); // <=650u terminal kill -> #33 refund (+2)
     const km2 = injectAsher(sKillMidThenFar, { y: roadDistToY(700), hp: 20_000 }); // non-terminal (pierceLeft 1->0)
     const km3 = injectAsher(sKillMidThenFar, { y: roadDistToY(760), hp: 20_000 }); // >650u terminal hit -> #12 grant (+1)
-    const km4 = injectAsher(sKillMidThenFar, { y: roadDistToY(820), hp: 20_000 }); // follow-through terminal hit -> stops
+    const km4 = injectAsher(sKillMidThenFar, { y: roadDistToY(820), hp: 20_000 }); // normal far follow-through -> stops
     const km5 = injectAsher(sKillMidThenFar, { y: roadDistToY(880), hp: 20_000 });
     const kmHits = getHitEvents(fireSingleVolleyAndDrain(sKillMidThenFar));
     expect(km1.hp).toBe(0);
     expect(kmHits.length).toBe(4);
-    expect(kmHits.map((h) => h.isCrit)).toEqual([true, false, true, true]);
+    expect(kmHits.map((h) => h.isCrit)).toEqual([true, false, true, false]);
     expect(km2.hp).toBeLessThan(20_000);
     expect(km3.hp).toBeLessThan(20_000);
     expect(km4.hp).toBeLessThan(20_000);
@@ -524,21 +526,21 @@ describe('Core Slice AM (R77-1 [P1]) — #12 farPierceBonus x #33 Terminal Execu
     const mc3 = injectAsher(sMaxRefundChain, { y: roadDistToY(740), hp: 50 }); // terminal kill -> #33 refund #2 (+2)
     const mc4 = injectAsher(sMaxRefundChain, { y: roadDistToY(780), hp: 20_000 }); // non-terminal
     const mc5 = injectAsher(sMaxRefundChain, { y: roadDistToY(820), hp: 50 }); // terminal kill (refunds exhausted) -> #12 grant (+1)
-    const mc6 = injectAsher(sMaxRefundChain, { y: roadDistToY(860), hp: 20_000 }); // follow-through terminal hit -> stops
+    const mc6 = injectAsher(sMaxRefundChain, { y: roadDistToY(860), hp: 20_000 }); // normal far follow-through -> stops
     const mc7 = injectAsher(sMaxRefundChain, { y: roadDistToY(900), hp: 20_000 });
     const mcHits = getHitEvents(fireSingleVolleyAndDrain(sMaxRefundChain));
     expect(mc1.hp).toBe(0);
     expect(mc3.hp).toBe(0);
     expect(mc5.hp).toBe(0);
     expect(mcHits.length).toBe(6); // 1 base + 4 (#33 x2 refunds) + 1 (#12 far pierce) = 6 hits!
-    expect(mcHits.map((h) => h.isCrit)).toEqual([true, false, true, false, true, true]);
+    expect(mcHits.map((h) => h.isCrit)).toEqual([true, false, true, false, true, false]);
     expect(mc2.hp).toBeLessThan(20_000);
     expect(mc4.hp).toBeLessThan(20_000);
     expect(mc6.hp).toBeLessThan(20_000);
     expect(mc7.hp).toBe(20_000);
 
     // 2d. Exact boundary (distRoad === 650) with #33: strict > 650 required -> Hit 1 is terminal crit and stops (no farPierceBonus);
-    //     at distRoad === 651 -> Hit 1 is terminal crit AND grants +1 to pierce into Hit 2!
+    //     at distRoad === 651 -> Hit 1 is terminal crit AND grants +1 to pierce into Hit 2 (normal follow-through, R79-1)!
     const sExact650 = createArenaState(77206, 'ridgebreaker', [lrBonus1], {
       damage: 100,
       pierce: 1, // starting pierceLeft = 0
@@ -572,12 +574,12 @@ describe('Core Slice AM (R77-1 [P1]) — #12 farPierceBonus x #33 Terminal Execu
     const b651Third = injectAsher(sOver651, { y: roadDistToY(790), hp: 20_000 });
     const hits651 = getHitEvents(fireSingleVolleyAndDrain(sOver651));
     expect(hits651.length).toBe(2);
-    expect(hits651.map((h) => h.isCrit)).toEqual([true, true]);
+    expect(hits651.map((h) => h.isCrit)).toEqual([true, false]);
     expect(b651.hp).toBeLessThan(20_000);
     expect(b651Behind.hp).toBeLessThan(20_000);
     expect(b651Third.hp).toBe(20_000);
 
-    // 2e. Single-tick swept multi-hit (projectileSpeed: 50_000) with #33 + #12: identical [false, false, true, true] across 4 hits, 5th untouched!
+    // 2e. Single-tick swept multi-hit (projectileSpeed: 50_000) with #33 + #12: identical [false, false, true, false] across 4 hits, 5th untouched!
     const sSweep = createArenaState(77208, 'ridgebreaker', [lrBonus1], {
       damage: 100,
       pierce: 6,
@@ -594,7 +596,7 @@ describe('Core Slice AM (R77-1 [P1]) — #12 farPierceBonus x #33 Terminal Execu
     );
     const sweepHits = getHitEvents(fireSingleVolleyAndDrain(sSweep));
     expect(sweepHits.length).toBe(4);
-    expect(sweepHits.map((h) => h.isCrit)).toEqual([false, false, true, true]);
+    expect(sweepHits.map((h) => h.isCrit)).toEqual([false, false, true, false]);
     expect(sweepTargets[4]!.hp).toBe(20_000);
   });
 
@@ -818,7 +820,8 @@ describe('Core Slice AM (R77-1 [P1]) — #12 farPierceBonus x #33 Terminal Execu
     expect(hB, 'eB pierced by parent').toBeDefined();
     expect(hC, 'eC hit by ricochet child').toBeDefined();
     expect(hA.isCrit, 'eA gets #33 terminal crit').toBe(true);
-    expect(hB.isCrit, 'eB gets #33 follow-through terminal crit').toBe(true);
+    expect(hB.isCrit, 'eB gets normal far follow-through pierce (R79-1: no 2nd free non-kill terminal crit)').toBe(false);
+    expect(hB.damage).toBeCloseTo(116 * sRico.cardMods.ricochetDirectDamageMult, 4);
     expect(hC.isCrit, 'ricochet child does not get #33 terminal crit').toBe(false);
     expect(eD.hp, 'ricochet child does not gain farPierceBonus into eD').toBe(20_000);
   });
@@ -1058,12 +1061,13 @@ describe('Core Slice AM (R77-1 [P1]) — #12 farPierceBonus x #33 Terminal Execu
       expect(b2Hit).toBeDefined();
       expect(b3Hit?.isCrit).toBe(true);
       expect(bossDirectHit, `${turretId} follow-through Hit 4 reaches Boss`).toBeDefined();
-      expect(bossDirectHit!.isCrit, `${turretId} follow-through Hit 4 is terminal crit`).toBe(true);
-      // Boss Hit 4 MUST NOT suffer off-anchor penalty — matches direct control hit damage!
+      expect(bossDirectHit!.isCrit, `${turretId} follow-through Hit 4 is normal non-terminal (R79-1)`).toBe(false);
+      // Boss Hit 4 MUST NOT suffer off-anchor penalty — matches full anchored normal far damage (100 * 1.16 = 116, NOT 116 * offAnchorMult)!
+      const termMult = em.terminalDamageMult!;
       expect(
         bossDirectHit!.damage,
         `${turretId} Boss Hit 4 has full anchored damage (not ${offAnchorMult}x off-anchor)`,
-      ).toBeCloseTo(ctrlBossDirectHit!.damage, 4);
+      ).toBeCloseTo(ctrlBossDirectHit!.damage / (termMult * 2.0), 4);
       // Follow-through Hit 4 triggers the 3-stack resonance_crater detonation on Boss!
       expect(craterEvents.length, `${turretId} triggers resonance_crater detonation`).toBe(1);
       expect(craterEvents[0]!.x).toBe(boss.x);

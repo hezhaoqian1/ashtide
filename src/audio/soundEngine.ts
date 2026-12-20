@@ -892,6 +892,49 @@ function clamp01(value: number): number {
   return value;
 }
 
+const DANGER_HEAT_AUDIO_THRESHOLD = 0.9;
+
+function normalizeMortarScale(intensityOrRadius: number | undefined): number {
+  if (intensityOrRadius !== undefined && isFiniteNum(intensityOrRadius) && intensityOrRadius > 0) {
+    return intensityOrRadius > 2
+      ? Math.min(1.2, Math.max(0.55, intensityOrRadius / 70))
+      : Math.min(1.2, Math.max(0.4, intensityOrRadius));
+  }
+  return 1;
+}
+
+function appendDangerStrainTone(
+  s: ScratchPools,
+  baseToneCount: 1 | 2,
+  base: number,
+  pitch: number,
+  clampedHeat: number,
+): readonly ToneLayerSpec[] {
+  if (clampedHeat <= DANGER_HEAT_AUDIO_THRESHOLD) {
+    return s.t[baseToneCount];
+  }
+  const dangerT = clamp01(
+    (clampedHeat - DANGER_HEAT_AUDIO_THRESHOLD) / (1 - DANGER_HEAT_AUDIO_THRESHOLD),
+  );
+  putFilteredTone(
+    s,
+    baseToneCount,
+    T_TRI,
+    1080 + dangerT * 260,
+    1480 + dangerT * 340,
+    0.055 + dangerT * 0.02,
+    0.001,
+    base * (0.18 + dangerT * 0.08),
+    F_BP,
+    1650 + dangerT * 380,
+    2250 + dangerT * 420,
+    4.4,
+    pitch,
+    0.008,
+  );
+  return baseToneCount === 1 ? s.t[2] : s.t[3];
+}
+
 function clampFiniteRange(
   value: number | undefined,
   min: number,
@@ -2134,21 +2177,27 @@ export class ProceduralSoundEngine {
               'x' in event && typeof (event as { readonly x?: unknown }).x === 'number'
                 ? (event as { readonly x: number }).x
                 : Number.NaN;
-            const detIntensity =
-              'intensity' in event && typeof event.intensity === 'number'
-                ? event.intensity
-                : typeof event.radius === 'number'
-                  ? event.radius
-                  : undefined;
+            const hasValidIntensity =
+              'intensity' in event &&
+              typeof event.intensity === 'number' &&
+              isFiniteNum(event.intensity) &&
+              event.intensity > 0;
+            const hasValidRadius =
+              typeof event.radius === 'number' &&
+              isFiniteNum(event.radius) &&
+              event.radius > 0;
+            const detIntensity = hasValidIntensity
+              ? event.intensity
+              : hasValidRadius
+                ? event.radius
+                : undefined;
             const detIntensityRank =
-              detIntensity !== undefined && isFiniteNum(detIntensity) && detIntensity > 0
-                ? detIntensity
-                : -1;
+              detIntensity !== undefined ? normalizeMortarScale(detIntensity) : -1;
             const rawHitCount =
               typeof event.hitCount === 'number' &&
               isFiniteNum(event.hitCount) &&
-              event.hitCount > 0
-                ? event.hitCount
+              event.hitCount >= 1
+                ? Math.trunc(event.hitCount)
                 : 0;
             if (!hasMortarDetonate) {
               hasMortarDetonate = true;
@@ -2946,7 +2995,7 @@ export class ProceduralSoundEngine {
         }
         putNoise(s, 0, N_WHITE, 0.06, 0.001, base * (redlineActive ? 0.66 : 0.55), F_HP, redlineActive ? 2350 : 1800, 0, redlineActive ? 1.3 : 0.9, effectivePitch);
         return this.renderVoice(
-          redlineActive ? s.t[2] : s.t[1],
+          appendDangerStrainTone(s, redlineActive ? 2 : 1, base, pitch, clampedHeat),
           s.n[1],
           slot,
         );
@@ -2958,7 +3007,7 @@ export class ProceduralSoundEngine {
         putTone(s, 0, T_SINE, 110, 42, 0.24, 0.002, base * (redlineActive ? 0.86 : 0.8), pitch);
         putFilteredTone(s, 1, T_TRI, 1950, 740, 0.042, 0.001, base * (redlineActive ? 0.42 : 0.34), F_BP, 2400, 1150, 4.8, pitch);
         putNoise(s, 0, N_WHITE, 0.095, 0.001, base * 0.46, F_BP, 1650, 520, 3.2, pitch);
-        return this.renderVoice(s.t[2], s.n[1], slot);
+        return this.renderVoice(appendDangerStrainTone(s, 2, base, pitch, clampedHeat), s.n[1], slot);
       }
 
       case 'breach_scatter': {
@@ -2967,7 +3016,7 @@ export class ProceduralSoundEngine {
         putTone(s, 0, T_SINE, 140, 38, 0.19, 0.002, base * (redlineActive ? 0.82 : 0.76), pitch);
         putNoise(s, 0, N_WHITE, 0.175, 0.002, base * (redlineActive ? 0.68 : 0.62), F_BP, 1250, 340, 0.55, pitch);
         putNoise(s, 1, N_PINK, 0.15, 0.002, base * 0.34, F_LP, 580, 160, 0.8, pitch);
-        return this.renderVoice(s.t[1], s.n[2], slot);
+        return this.renderVoice(appendDangerStrainTone(s, 1, base, pitch, clampedHeat), s.n[2], slot);
       }
 
       case 'escalating_lance': {
@@ -2976,7 +3025,7 @@ export class ProceduralSoundEngine {
         putFilteredTone(s, 0, T_SAW, 1400, 420, 0.115, 0.001, base * (redlineActive ? 0.72 : 0.65), F_BP, 2100, 680, 2.6, pitch);
         putFilteredTone(s, 1, T_SQR, 2800, 920, 0.075, 0.001, base * (redlineActive ? 0.38 : 0.32), F_HP, 1400, 0, 1.5, pitch);
         putNoise(s, 0, N_WHITE, 0.045, 0.001, base * 0.42, F_HP, 3400 * pitch, 0, 1.8);
-        return this.renderVoice(s.t[2], s.n[1], slot);
+        return this.renderVoice(appendDangerStrainTone(s, 2, base, pitch, clampedHeat), s.n[1], slot);
       }
 
       case 'delayed_mortar': {
@@ -2985,7 +3034,7 @@ export class ProceduralSoundEngine {
         putTone(s, 0, T_SINE, 190, 68, 0.155, 0.002, base * (redlineActive ? 0.86 : 0.8), pitch);
         putFilteredTone(s, 1, T_TRI, 380, 165, 0.085, 0.002, base * 0.34, F_BP, 460, 0, 3.4, pitch);
         putNoise(s, 0, N_PINK, 0.095, 0.002, base * 0.38, F_BP, 950, 320, 1.6, pitch);
-        return this.renderVoice(s.t[2], s.n[1], slot);
+        return this.renderVoice(appendDangerStrainTone(s, 2, base, pitch, clampedHeat), s.n[1], slot);
       }
 
       case 'returning_blade': {
@@ -2994,7 +3043,7 @@ export class ProceduralSoundEngine {
         putFilteredTone(s, 0, T_TRI, 760, 440, 0.185, 0.006, base * (redlineActive ? 0.56 : 0.48), F_BP, 1100, 620, 2.4, pitch);
         putTone(s, 1, T_SINE, 1880, 1240, 0.11, 0.003, base * (redlineActive ? 0.32 : 0.24), pitch);
         putNoise(s, 0, N_PINK, 0.195, 0.01, base * 0.72, F_BP, 420, 480, 3.0, pitch, 0, 0, 1280, 0.42);
-        return this.renderVoice(s.t[2], s.n[1], slot);
+        return this.renderVoice(appendDangerStrainTone(s, 2, base, pitch, clampedHeat), s.n[1], slot);
       }
     }
   }
@@ -3006,13 +3055,7 @@ export class ProceduralSoundEngine {
     }
 
     const pitch = this.p();
-    let normalizedScale = 1;
-    if (isFiniteNum(intensityOrRadius) && intensityOrRadius > 0) {
-      normalizedScale =
-        intensityOrRadius > 2
-          ? Math.min(1.2, Math.max(0.55, intensityOrRadius / 70))
-          : Math.min(1.2, Math.max(0.4, intensityOrRadius));
-    }
+    const normalizedScale = normalizeMortarScale(intensityOrRadius);
     const base = dbToGain(-5.5) * Math.min(1.0, 0.75 + 0.25 * normalizedScale);
 
     // Deep resonant sub-bass blast drop (96Hz -> 30Hz)

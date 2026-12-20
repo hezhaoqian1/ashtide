@@ -242,11 +242,11 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
         ? sniper.farThreshold * ROAD_TO_WORLD_SCALE
         : 650 * ROAD_TO_WORLD_SCALE,
     sniperFarPierceBonus:
-      sniper?.kind === 'long_range_acceleration' &&
-      typeof sniper.farPierceBonus === 'number' &&
-      Number.isFinite(sniper.farPierceBonus)
-        ? Math.min(2, Math.max(0, Math.floor(sniper.farPierceBonus)))
-        : 0,
+      sniper?.kind === 'long_range_acceleration'
+        ? typeof sniper.farPierceBonus === 'number' && Number.isFinite(sniper.farPierceBonus)
+          ? Math.min(2, Math.max(0, Math.floor(sniper.farPierceBonus)))
+          : 0
+        : 1,
     quenchCoolFireRateMult:
       quench?.kind === 'quench_discharge_cone' ? quench.coolTierFireRateMultiplier : 0.55,
     quenchCooldownTicks:
@@ -337,6 +337,15 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       bulwarkSlam.slamRadiusRoadUnits > 0
         ? bulwarkSlam.slamRadiusRoadUnits
         : 225,
+    bulwarkMinMaxBarrier:
+      bulwarkSlam?.kind === 'kinetic_bulwark_slam' &&
+      typeof bulwarkSlam.minMaxBarrier === 'number' &&
+      Number.isFinite(bulwarkSlam.minMaxBarrier) &&
+      bulwarkSlam.minMaxBarrier > 0
+        ? bulwarkSlam.minMaxBarrier
+        : 36,
+    // Matches BULWARK_MAX_REBUILD_PER_TIDE = 8 in src/sim/cardsExpansion.ts
+    bulwarkMaxRebuildPerTide: 8,
     cryoLowRedlineMinRatio:
       cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMinRatio : 0.1,
     cryoLowRedlineMaxRatio:
@@ -452,6 +461,18 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       kilnDraft.enemySpeedMultiplier > 0
         ? Math.min(3, Math.max(0.5, kilnDraft.enemySpeedMultiplier))
         : 1.05,
+    kilnDraftIntervalSec:
+      kilnDraft?.kind === 'kiln_draft_bellows_tide' &&
+      Number.isFinite(kilnDraft.intervalSec) &&
+      kilnDraft.intervalSec > 0
+        ? Math.min(300, Math.max(0.25, kilnDraft.intervalSec))
+        : 9.0,
+    kilnDraftDurationSec:
+      kilnDraft?.kind === 'kiln_draft_bellows_tide' &&
+      Number.isFinite(kilnDraft.durationSec) &&
+      kilnDraft.durationSec > 0
+        ? Math.min(120, Math.max(0.25, kilnDraft.durationSec))
+        : 5.5,
     thermalShieldPassiveCoolMult:
       thermalShield?.kind === 'thermal_shield_capacitor' &&
       Number.isFinite(thermalShield.passiveCoolMultiplier) &&
@@ -495,6 +516,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       TURRET_BY_ID.cinderlob.stats.blastRadius > 0
         ? TURRET_BY_ID.cinderlob.stats.blastRadius
         : 67,
+    mawboreOptimalRangeMax:
+      typeof TURRET_BY_ID.mawbore?.stats.optimalRangeMax === 'number' &&
+      Number.isFinite(TURRET_BY_ID.mawbore.stats.optimalRangeMax) &&
+      TURRET_BY_ID.mawbore.stats.optimalRangeMax > 0
+        ? Math.min(2000, Math.max(1, TURRET_BY_ID.mawbore.stats.optimalRangeMax))
+        : 220,
     shoulderAutocannonFireRateMult:
       shoulderAutocannon?.kind === 'shoulder_autocannon_pair' &&
       Number.isFinite(shoulderAutocannon.mainTurretFireRateMultiplier) &&
