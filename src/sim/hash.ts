@@ -673,6 +673,38 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.aegisRechargeSec);
   h = hashBool(h, cm.aegisReady);
   h = hashInt32(h, cm.aegisCooldownTicks);
+  if (
+    cm.aegisRechargeCutOnKillSec !== undefined &&
+    Number.isFinite(cm.aegisRechargeCutOnKillSec) &&
+    cm.aegisRechargeCutOnKillSec > 0
+  ) {
+    h = hashInt32(h, 0x41475031);
+    h = hashFloat64(h, cm.aegisRechargeCutOnKillSec);
+  }
+  if (
+    cm.aegisMinRechargeSec !== undefined &&
+    Number.isFinite(cm.aegisMinRechargeSec) &&
+    cm.aegisMinRechargeSec > 0
+  ) {
+    h = hashInt32(h, 0x41475032);
+    h = hashFloat64(h, cm.aegisMinRechargeSec);
+  }
+  if (
+    cm.aegisHeatRefundOnBlock !== undefined &&
+    Number.isFinite(cm.aegisHeatRefundOnBlock) &&
+    cm.aegisHeatRefundOnBlock > 0
+  ) {
+    h = hashInt32(h, 0x41475033);
+    h = hashFloat64(h, cm.aegisHeatRefundOnBlock);
+  }
+  if (
+    cm.aegisKillCutUsedTicks !== undefined &&
+    Number.isFinite(cm.aegisKillCutUsedTicks) &&
+    cm.aegisKillCutUsedTicks > 0
+  ) {
+    h = hashInt32(h, 0x41475034);
+    h = hashInt32(h, cm.aegisKillCutUsedTicks);
+  }
   h = hashFloat64(h, cm.maxHpMultiplier);
   if (
     cm.permanentPassiveCoolPenaltyMult !== undefined &&

@@ -5934,9 +5934,12 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect([nullReadyCount, spawnedImages.length]).toEqual([1, nullImgBefore]);
 
     // addImage, createCanvas, addCanvas (cached & skipCache), addUint8Array, get/exists/cloneFrame/getFrame/getTextureKeys/setTexture/renameTexture/each/remove
-    const addedImg = (texMgr.addImage as (k: string, s: unknown, ds?: unknown) => MockTexture)('hero', { width: 64, height: 64 }, { ds: 1 });
+    expect(() =>
+      (texMgr.addImage as (k: string, s: unknown, ds?: unknown) => MockTexture)('hero', { width: 64, height: 64 }, { ds: 1 }),
+    ).toThrow(/Textures\.Texture\.setDataSource[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect((texMgr.exists as (k: string) => boolean)('hero')).toBe(false);
+    const addedImg = (texMgr.addImage as (k: string, s: unknown) => MockTexture)('hero', { width: 64, height: 64 });
     expect(addedImg).toBeInstanceOf(MockTexture);
-    expect(addedImg.dataSource).toEqual({ ds: 1 });
     expect((texMgr.addImage as (k: string, s: unknown) => unknown)('hero', { width: 8, height: 8 })).toBeNull();
     const createdCanvas = (texMgr.createCanvas as (k: string, w?: number, h?: number) => MockCanvasTexture)('proc');
     expect([tmPoolCreateCalls, createdCanvas.source[0]!.width, createdCanvas.source[0]!.height]).toEqual([1, 256, 256]);
@@ -17715,3 +17718,903 @@ describe('R168-C phaser-slim Config / WebGLPipeline / WebGLRenderer differential
     expect(probeMipmap({ toString: () => 'LINEAR' })).toBeNull();
   });
 });
+
+describe('R150-3 & R169-B slim WebGLRenderer/AnimationManager/TextureManager teardown & leak fixes', () => {
+  function loadVmModule(absPath: string, reqMap: (id: string) => unknown): unknown {
+    const mod: { exports: unknown } = { exports: {} };
+    const ctx = createContext({
+      module: mod,
+      exports: mod.exports,
+      console,
+      Uint8Array,
+      require: (id: string) => {
+        if (id === './phaser-slim-unsupported.cjs') {
+          return loadVmModule(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-unsupported.cjs'), () => {
+            throw new Error('unexpected nested require in phaser-slim-unsupported.cjs');
+          });
+        }
+        return reqMap(id);
+      },
+    });
+    runInContext(readFileSync(absPath, 'utf8'), ctx);
+    return mod.exports;
+  }
+
+  function loadCommonDeps() {
+    const RealClass = loadVmModule(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('unexpected require in Class.js');
+    });
+    const RealEE = loadVmModule(resolve(PROJECT_ROOT, 'node_modules/eventemitter3/index.js'), () => {
+      throw new Error('unexpected require in eventemitter3');
+    }) as new () => {
+      on: (ev: string, fn: (...a: unknown[]) => void, ctx?: unknown) => unknown;
+      once: (ev: string, fn: (...a: unknown[]) => void, ctx?: unknown) => unknown;
+      off: (ev: string, fn?: (...a: unknown[]) => void, ctx?: unknown) => unknown;
+      emit: (ev: string, ...a: unknown[]) => boolean;
+      listenerCount: (ev: string) => number;
+      removeAllListeners: (ev?: string) => unknown;
+    };
+    const RealNoop = loadVmModule(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/NOOP.js'), () => {
+      throw new Error('unexpected require in NOOP.js');
+    });
+    const RealArrayRemove = (arr: unknown[], item: unknown) => {
+      const idx = arr.indexOf(item);
+      if (idx >= 0) arr.splice(idx, 1);
+      return item;
+    };
+    const RealIsSizePOT = loadVmModule(resolve(PROJECT_ROOT, 'node_modules/phaser/src/math/pow2/IsSizePowerOfTwo.js'), () => {
+      throw new Error('unexpected require in IsSizePowerOfTwo.js');
+    });
+    return { RealClass, RealEE, RealNoop, RealArrayRemove, RealIsSizePOT };
+  }
+
+  interface MockGlTracker {
+    gl: Record<string, unknown>;
+    liveTextures: Set<object>;
+    created: object[];
+    deleted: object[];
+    deleteCalls: number;
+    setLost: (lost: boolean) => void;
+    throwOnDelete: (tex: object, err: Error) => void;
+    clearDeleteThrows: () => void;
+  }
+
+  function createTrackingGl(): MockGlTracker {
+    const liveTextures = new Set<object>();
+    const created: object[] = [];
+    const deleted: object[] = [];
+    const throwMap = new Map<object, Error>();
+    let lost = false;
+    let seq = 0;
+
+    const tracker: MockGlTracker = {
+      liveTextures,
+      created,
+      deleted,
+      deleteCalls: 0,
+      setLost: (v: boolean) => {
+        lost = v;
+      },
+      throwOnDelete: (tex: object, err: Error) => {
+        throwMap.set(tex, err);
+      },
+      clearDeleteThrows: () => {
+        throwMap.clear();
+      },
+      gl: {
+        ONE: 1,
+        ZERO: 0,
+        ONE_MINUS_SRC_ALPHA: 771,
+        DST_ALPHA: 772,
+        DST_COLOR: 774,
+        ONE_MINUS_SRC_COLOR: 769,
+        FUNC_ADD: 32774,
+        FUNC_REVERSE_SUBTRACT: 32779,
+        DEPTH_TEST: 2929,
+        CULL_FACE: 2884,
+        BLEND: 3042,
+        SCISSOR_TEST: 3089,
+        COLOR_BUFFER_BIT: 16384,
+        FRAMEBUFFER: 36160,
+        MAX_TEXTURE_IMAGE_UNITS: 34930,
+        MAX_TEXTURE_SIZE: 3379,
+        TEXTURE0: 33984,
+        TEXTURE_2D: 3553,
+        RGBA: 6408,
+        UNSIGNED_BYTE: 5121,
+        NEAREST: 9728,
+        LINEAR: 9729,
+        REPEAT: 10497,
+        CLAMP_TO_EDGE: 33071,
+        drawingBufferHeight: 600,
+        isContextLost: () => lost,
+        getSupportedExtensions: () => [],
+        getParameter: (p: number) => (p === 34930 ? 16 : 4096),
+        disable: () => undefined,
+        enable: () => undefined,
+        clearColor: () => undefined,
+        clear: () => undefined,
+        bindFramebuffer: () => undefined,
+        viewport: () => undefined,
+        scissor: () => undefined,
+        blendEquation: () => undefined,
+        blendFunc: () => undefined,
+        activeTexture: () => undefined,
+        bindTexture: () => undefined,
+        texImage2D: () => undefined,
+        useProgram: () => undefined,
+        createTexture: () => {
+          seq += 1;
+          const tex = { id: `tex-${seq}` };
+          liveTextures.add(tex);
+          created.push(tex);
+          return tex;
+        },
+        deleteTexture: (tex: object) => {
+          tracker.deleteCalls += 1;
+          const err = throwMap.get(tex);
+          if (err) {
+            throw err;
+          }
+          liveTextures.delete(tex);
+          deleted.push(tex);
+        },
+      },
+    };
+    return tracker;
+  }
+
+  function loadSlimWebGLRenderer(
+    deps: ReturnType<typeof loadCommonDeps>,
+    PipelineManagerCtor: new (renderer: unknown) => Record<string, unknown>,
+  ) {
+    return loadVmModule(PHASER_SLIM_WEBGL_RENDERER, (id) => {
+      if (id === 'phaser/src/utils/array/Remove.js') return deps.RealArrayRemove;
+      if (id === 'phaser/src/cameras/2d/events/index.js') return PHASER_SLIM_EVENT_BARRELS['cameras/2d/events/index.js'];
+      if (id === 'phaser/src/utils/Class.js') return deps.RealClass;
+      if (id === 'phaser/src/const.js') return { WEBGL: 2, BlendModes: { NORMAL: 0, SKIP_CHECK: -1 }, ScaleModes: { LINEAR: 0 } };
+      if (id === 'phaser/src/events/EventEmitter.js') return deps.RealEE;
+      if (id === 'phaser/src/renderer/events/index.js') return PHASER_SLIM_EVENT_BARRELS['renderer/events/index.js'];
+      if (id === 'phaser/src/math/pow2/IsSizePowerOfTwo.js') return deps.RealIsSizePOT;
+      if (id === 'phaser/src/math/Matrix4.js') return function () { return { identity: () => ({ ortho: () => undefined }) }; };
+      if (id === 'phaser/src/utils/NOOP.js') return deps.RealNoop;
+      if (id === 'phaser/src/renderer/webgl/PipelineManager.js') return PipelineManagerCtor;
+      if (id === 'phaser/src/scale/events/index.js') return PHASER_SLIM_EVENT_BARRELS['scale/events/index.js'];
+      if (id === 'phaser/src/textures/events/index.js') return PHASER_SLIM_EVENT_BARRELS['textures/events/index.js'];
+      if (id === 'phaser/src/renderer/webgl/Utils.js') return { checkShaderMax: (_gl: unknown, m: number) => m };
+      if (id.startsWith('phaser/src/renderer/webgl/wrappers/')) {
+        return function MockWrapper(this: Record<string, unknown>) {
+          this.destroyed = 0;
+          this.recreated = 0;
+          this.createResource = () => {
+            this.recreated = (this.recreated as number) + 1;
+          };
+          this.destroy = () => {
+            this.destroyed = (this.destroyed as number) + 1;
+          };
+        };
+      }
+      throw new Error(`Unexpected WebGLRenderer require: ${id}`);
+    }) as new (game: Record<string, unknown>) => Record<string, unknown>;
+  }
+
+  function makeRendererGame(
+    deps: ReturnType<typeof loadCommonDeps>,
+    gl: Record<string, unknown>,
+    maxTextures: number,
+    removeEventListenerImpl?: (ev: string, fn: unknown, opt?: unknown) => void,
+  ) {
+    const canvasListeners = new Map<string, unknown[]>();
+    const canvas = {
+      addEventListener: (ev: string, fn: unknown) => {
+        const list = canvasListeners.get(ev) ?? [];
+        list.push(fn);
+        canvasListeners.set(ev, list);
+      },
+      removeEventListener: (ev: string, fn: unknown, opt?: unknown) => {
+        if (removeEventListenerImpl) {
+          removeEventListenerImpl(ev, fn, opt);
+        }
+        const list = canvasListeners.get(ev);
+        if (list) {
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        }
+      },
+    };
+    const textures = Object.assign(new deps.RealEE(), {
+      getFrame: () => ({ glTexture: { id: 'frame-tex' } }),
+    });
+    const scale = Object.assign(new deps.RealEE(), {
+      baseSize: { width: 800, height: 600 },
+    });
+    const game = {
+      canvas,
+      context: null as unknown,
+      textures,
+      scale,
+      scene: { customViewports: false },
+      config: {
+        context: gl,
+        backgroundColor: { redGL: 0, greenGL: 0, blueGL: 0, alphaGL: 1 },
+        maxTextures,
+        maxTextureSize: 4096,
+        antialias: true,
+        clearBeforeRender: true,
+        pipeline: {},
+        defaultPipeline: 'MultiPipeline',
+        autoMobilePipeline: false,
+      },
+    };
+    return { game, canvas, canvasListeners, textures, scale };
+  }
+
+  it('R150-3a: tracks temporary textures (16 -> 16 on context restore -> 0 on destroy), skips deleteTexture when context lost, and isolates throwing deleteTexture', () => {
+    const deps = loadCommonDeps();
+    class StubPipelineManager {
+      restoreContext() { return undefined; }
+      boot() { return undefined; }
+      flush() { return undefined; }
+      destroy() { return undefined; }
+    }
+    const SlimRenderer = loadSlimWebGLRenderer(deps, StubPipelineManager as unknown as new (r: unknown) => Record<string, unknown>);
+
+    // 1. Normal lifecycle: 16 on init -> 16 on context restore -> 16 on direct rebuild -> 0 on destroy
+    const gl1 = createTrackingGl();
+    const env1 = makeRendererGame(deps, gl1.gl, 16);
+    const r1 = new SlimRenderer(env1.game);
+    expect(gl1.liveTextures.size).toBe(16);
+    expect(gl1.created).toHaveLength(16);
+    expect(gl1.deleteCalls).toBe(0);
+    expect(Array.isArray(r1.tempTextures)).toBe(true);
+    expect((r1.tempTextures as object[]).length).toBe(16);
+    const initial16 = [...(r1.tempTextures as object[])];
+
+    // Context lost -> restored must delete prior 16 handles and recreate 16 (liveTex stays 16, NOT 32!)
+    gl1.setLost(true);
+    (r1.dispatchContextLost as () => void)();
+    gl1.setLost(false);
+    (r1.dispatchContextRestored as () => void)();
+    expect(gl1.liveTextures.size).toBe(16);
+    expect(gl1.created).toHaveLength(32);
+    expect(gl1.deleteCalls).toBe(16);
+    expect(gl1.deleted).toEqual(initial16);
+    expect((r1.tempTextures as object[]).length).toBe(16);
+    expect((r1.textureIndexes as number[]).length).toBe(16);
+
+    // Direct repeated createTemporaryTextures() also deletes prior 16 before creating 16
+    (r1.createTemporaryTextures as () => void)();
+    expect(gl1.liveTextures.size).toBe(16);
+    expect(gl1.created).toHaveLength(48);
+    expect(gl1.deleteCalls).toBe(32);
+
+    // destroy() deletes all 16 live tempTextures (liveTex -> 0) even though this.contextLost becomes true early
+    (r1.destroy as () => void)();
+    expect(gl1.liveTextures.size).toBe(0);
+    expect(gl1.deleteCalls).toBe(48);
+    expect((r1.tempTextures as object[]).length).toBe(0);
+    expect(r1.gl).toBeNull();
+
+    // Idempotent second destroy does not call deleteTexture again
+    (r1.destroy as () => void)();
+    expect(gl1.deleteCalls).toBe(48);
+
+    // 2. Context-lost destroy() skips gl.deleteTexture while still clearing tempTextures
+    const gl2 = createTrackingGl();
+    const env2 = makeRendererGame(deps, gl2.gl, 16);
+    const r2 = new SlimRenderer(env2.game);
+    expect(gl2.liveTextures.size).toBe(16);
+    gl2.setLost(true);
+    (r2.destroy as () => void)();
+    expect(gl2.deleteCalls).toBe(0);
+    expect((r2.tempTextures as object[]).length).toBe(0);
+    expect(r2.gl).toBeNull();
+
+    // 3. Throwing gl.deleteTexture isolation on rebuild (best-effort) AND on destroy (continues all remaining + finally + rethrows first error)
+    const gl3 = createTrackingGl();
+    const env3 = makeRendererGame(deps, gl3.gl, 4);
+    const r3 = new SlimRenderer(env3.game);
+    const batch1 = [...(r3.tempTextures as object[])];
+    gl3.throwOnDelete(batch1[1]!, new Error('temp-tex-rebuild-boom'));
+    expect(() => (r3.createTemporaryTextures as () => void)()).not.toThrow();
+    expect(gl3.deleteCalls).toBe(4);
+    // 3 non-throwing from batch1 deleted + 4 fresh from batch2 live = 1 stuck + 4 fresh = 5 in set, 4 tracked
+    expect(gl3.deleted).toEqual([batch1[0], batch1[2], batch1[3]]);
+    const batch2 = [...(r3.tempTextures as object[])];
+    expect(batch2).toHaveLength(4);
+
+    gl3.clearDeleteThrows();
+    gl3.throwOnDelete(batch2[0]!, new Error('temp-tex-destroy-boom'));
+    let listenerCalls = 0;
+    (r3.on as (ev: string, fn: () => void) => void)('resize', () => { listenerCalls += 1; });
+    expect(() => (r3.destroy as () => void)()).toThrow('temp-tex-destroy-boom');
+    expect(gl3.deleteCalls).toBe(8);
+    expect(gl3.deleted.slice(3)).toEqual([batch2[1], batch2[2], batch2[3]]);
+    expect((r3.tempTextures as object[]).length).toBe(0);
+    expect(r3.gl).toBeNull();
+    expect(r3.game).toBeNull();
+    expect(r3.canvas).toBeNull();
+    expect(r3._destroyed).toBe(true);
+    expect(r3._destroying).toBe(false);
+    (r3.emit as (ev: string) => void)('resize');
+    expect(listenerCalls).toBe(0);
+  });
+
+  it('R169-B #1: guards re-entrant WebGLRenderer.destroy() from PipelineEvents.DESTROY and isolates throwing canvas.removeEventListener inside try/finally', () => {
+    const deps = loadCommonDeps();
+    const pipelineDestroyEvent = PHASER_SLIM_EVENT_BARRELS['renderer/webgl/pipelines/events/index.js']?.DESTROY;
+    expect(pipelineDestroyEvent).toBe('pipelinedestroy');
+    const destroyEvt = pipelineDestroyEvent!;
+
+    // 1. Re-entrant renderer.destroy() invoked from PipelineEvents.DESTROY must NOT destroy wrappers or null gl/pipelines/game/canvas under outer PipelineManager.destroy()
+    const observations: Record<string, unknown> = {};
+    let wrapperDestroyCount = 0;
+    let pipeBDestroyCount = 0;
+    let reentrantCalled = false;
+
+    class ReentrantPipelineManager {
+      renderer: Record<string, unknown>;
+      pipeA: InstanceType<typeof deps.RealEE>;
+      pipeB: InstanceType<typeof deps.RealEE>;
+      constructor(renderer: Record<string, unknown>) {
+        this.renderer = renderer;
+        this.pipeA = new deps.RealEE();
+        this.pipeB = new deps.RealEE();
+      }
+      boot() { return undefined; }
+      flush() { return undefined; }
+      destroy() {
+        const r = this.renderer;
+        this.pipeA.on(destroyEvt, () => {
+          reentrantCalled = true;
+          observations.duringCallbackDestroying = r._destroying;
+          observations.duringCallbackDestroyed = r._destroyed;
+          (r.destroy as () => void)();
+          observations.afterInnerGlNonNull = r.gl !== null;
+          observations.afterInnerPipelinesNonNull = r.pipelines !== null;
+          observations.afterInnerGameNonNull = r.game !== null;
+          observations.afterInnerCanvasNonNull = r.canvas !== null;
+          observations.afterInnerWrapperDestroyCount = wrapperDestroyCount;
+        });
+        this.pipeA.emit(destroyEvt, this.pipeA);
+        // Simulate PipelineManager continuing to destroy second pipeline
+        pipeBDestroyCount += 1;
+        observations.pipeBGlNonNull = r.gl !== null;
+        observations.pipeBPipelinesNonNull = r.pipelines !== null;
+        observations.pipeBGameNonNull = r.game !== null;
+        observations.pipeBCanvasNonNull = r.canvas !== null;
+        observations.pipeBWrapperDestroyCount = wrapperDestroyCount;
+      }
+    }
+
+    const SlimRenderer1 = loadSlimWebGLRenderer(
+      deps,
+      ReentrantPipelineManager as unknown as new (r: unknown) => Record<string, unknown>,
+    );
+    const gl1 = createTrackingGl();
+    const env1 = makeRendererGame(deps, gl1.gl, 4);
+    const r1 = new SlimRenderer1(env1.game);
+    (r1.boot as () => void)();
+    (r1.glBufferWrappers as unknown[]).push({
+      destroy: () => {
+        wrapperDestroyCount += 1;
+      },
+    });
+    expect(r1._destroying).toBe(false);
+    expect(r1._destroyed).toBe(false);
+
+    (r1.destroy as () => void)();
+
+    expect(reentrantCalled).toBe(true);
+    expect(pipeBDestroyCount).toBe(1);
+    expect(observations).toEqual({
+      duringCallbackDestroying: true,
+      duringCallbackDestroyed: false,
+      afterInnerGlNonNull: true,
+      afterInnerPipelinesNonNull: true,
+      afterInnerGameNonNull: true,
+      afterInnerCanvasNonNull: true,
+      afterInnerWrapperDestroyCount: 0,
+      pipeBGlNonNull: true,
+      pipeBPipelinesNonNull: true,
+      pipeBGameNonNull: true,
+      pipeBCanvasNonNull: true,
+      pipeBWrapperDestroyCount: 0,
+    });
+    expect(wrapperDestroyCount).toBe(1);
+    expect(gl1.liveTextures.size).toBe(0);
+    expect(r1._destroyed).toBe(true);
+    expect(r1._destroying).toBe(false);
+    expect(r1.gl).toBeNull();
+    expect(r1.pipelines).toBeNull();
+    expect(r1.game).toBeNull();
+    expect(r1.canvas).toBeNull();
+    expect(r1.isBooted).toBe(false);
+
+    // 2. Throwing canvas.removeEventListener('webglcontextlost') MUST still detach 'webglcontextrestored',
+    //    run pipelines.destroy(), destroy wrappers, delete tempTextures, run finally, and rethrow the error
+    let pipelinesDestroyed = 0;
+    class CountingPipelineManager {
+      boot() { return undefined; }
+      flush() { return undefined; }
+      destroy() {
+        pipelinesDestroyed += 1;
+      }
+    }
+    const SlimRenderer2 = loadSlimWebGLRenderer(
+      deps,
+      CountingPipelineManager as unknown as new (r: unknown) => Record<string, unknown>,
+    );
+    const gl2 = createTrackingGl();
+    const removedEvents: string[] = [];
+    const env2 = makeRendererGame(deps, gl2.gl, 4, (ev: string) => {
+      removedEvents.push(ev);
+      if (ev === 'webglcontextlost') {
+        throw new Error('remove-context-lost-boom');
+      }
+    });
+    const r2 = new SlimRenderer2(env2.game);
+    (r2.boot as () => void)();
+    let r2WrapperDestroyed = 0;
+    (r2.glTextureWrappers as unknown[]).push({
+      destroy: () => {
+        r2WrapperDestroyed += 1;
+      },
+    });
+    let r2ResizeCalls = 0;
+    (r2.on as (ev: string, fn: () => void) => void)('resize', () => { r2ResizeCalls += 1; });
+    expect(env2.scale.listenerCount('resize')).toBe(1);
+
+    expect(() => (r2.destroy as () => void)()).toThrow('remove-context-lost-boom');
+    expect(removedEvents).toEqual(['webglcontextlost', 'webglcontextrestored']);
+    expect(env2.scale.listenerCount('resize')).toBe(0);
+    expect(env2.textures.listenerCount('ready')).toBe(0);
+    expect(pipelinesDestroyed).toBe(1);
+    expect(r2WrapperDestroyed).toBe(1);
+    expect(gl2.liveTextures.size).toBe(0);
+    expect(r2.gl).toBeNull();
+    expect(r2.pipelines).toBeNull();
+    expect(r2.game).toBeNull();
+    expect(r2.canvas).toBeNull();
+    expect(r2.isBooted).toBe(false);
+    expect(r2._destroyed).toBe(true);
+    expect(r2._destroying).toBe(false);
+    (r2.emit as (ev: string) => void)('resize');
+    expect(r2ResizeCalls).toBe(0);
+    // Repeat destroy after failed destroy is an idempotent no-op
+    expect(() => (r2.destroy as () => void)()).not.toThrow();
+    expect(pipelinesDestroyed).toBe(1);
+
+    // 3. [R151-2] Throwing game.textures.off AND throwing renderer.removeAllListeners MUST STILL detach scale/canvas listeners,
+    //    run pipelines.destroy(), wrappers.destroy(), deleteTemporaryTextures(), and all finally nullings
+    let r3PipelinesDestroyed = 0;
+    class R3PipelineManager {
+      boot() { return undefined; }
+      flush() { return undefined; }
+      destroy() { r3PipelinesDestroyed += 1; }
+    }
+    const SlimRenderer3 = loadSlimWebGLRenderer(
+      deps,
+      R3PipelineManager as unknown as new (r: unknown) => Record<string, unknown>,
+    );
+    const gl3 = createTrackingGl();
+    const env3 = makeRendererGame(deps, gl3.gl, 4);
+    const r3 = new SlimRenderer3(env3.game);
+    (r3.boot as () => void)();
+    let r3WrapperDestroyed = 0;
+    (r3.glTextureWrappers as unknown[]).push({
+      destroy: () => { r3WrapperDestroyed += 1; },
+    });
+    let r3RemoveAllCalls = 0;
+    (env3.textures as unknown as Record<string, unknown>).off = () => {
+      throw new Error('textures-off-boom');
+    };
+    r3.removeAllListeners = () => {
+      r3RemoveAllCalls += 1;
+      throw new Error('remove-all-listeners-boom');
+    };
+    expect(env3.scale.listenerCount('resize')).toBe(1);
+    expect(env3.canvasListeners.get('webglcontextlost')?.length).toBe(1);
+    expect(env3.canvasListeners.get('webglcontextrestored')?.length).toBe(1);
+
+    expect(() => (r3.destroy as () => void)()).toThrow('textures-off-boom');
+    expect(env3.scale.listenerCount('resize')).toBe(0);
+    expect(env3.canvasListeners.get('webglcontextlost')?.length ?? 0).toBe(0);
+    expect(env3.canvasListeners.get('webglcontextrestored')?.length ?? 0).toBe(0);
+    expect(r3PipelinesDestroyed).toBe(1);
+    expect(r3WrapperDestroyed).toBe(1);
+    expect(gl3.liveTextures.size).toBe(0);
+    expect(r3RemoveAllCalls).toBe(1);
+    expect(r3.gl).toBeNull();
+    expect(r3.pipelines).toBeNull();
+    expect(r3.game).toBeNull();
+    expect(r3.canvas).toBeNull();
+    expect((r3.tempTextures as unknown[]).length).toBe(0);
+    expect(r3.isBooted).toBe(false);
+    expect(r3._destroyed).toBe(true);
+    expect(r3._destroying).toBe(false);
+
+    // 4. [R151-2] Standalone throwing renderer.removeAllListeners MUST STILL complete finally nullings and rethrow
+    const gl4 = createTrackingGl();
+    const env4 = makeRendererGame(deps, gl4.gl, 4);
+    const r4 = new SlimRenderer3(env4.game);
+    (r4.boot as () => void)();
+    r4.removeAllListeners = () => {
+      throw new Error('standalone-remove-all-boom');
+    };
+    expect(() => (r4.destroy as () => void)()).toThrow('standalone-remove-all-boom');
+    expect(gl4.liveTextures.size).toBe(0);
+    expect(r4.gl).toBeNull();
+    expect(r4.pipelines).toBeNull();
+    expect(r4.game).toBeNull();
+    expect(r4.canvas).toBeNull();
+    expect(r4.isBooted).toBe(false);
+    expect(r4._destroyed).toBe(true);
+    expect(r4._destroying).toBe(false);
+  });
+
+  it('R150-3b: AnimationManager pre-boot & post-boot destroy() detach game.events listeners, guard double boot(), and isolate re-entrant/throwing destroy()', () => {
+    const deps = loadCommonDeps();
+    const SlimMap = loadVmModule(PHASER_SLIM_MAP, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return deps.RealClass;
+      throw new Error(`Unexpected Map require: ${id}`);
+    });
+    const SlimAnimationManager = loadVmModule(PHASER_SLIM_ANIMATION_MANAGER, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return deps.RealClass;
+      if (id === './phaser-slim-map.cjs') return SlimMap;
+      if (id === 'phaser/src/events/EventEmitter.js') return deps.RealEE;
+      if (id === 'phaser/src/core/events/index.js') return { BOOT: 'boot', DESTROY: 'destroy' };
+      throw new Error(`Unexpected AnimationManager require: ${id}`);
+    }) as new (game: Record<string, unknown>) => Record<string, unknown>;
+
+    // 1. Pre-boot destroy() MUST detach GameEvents.BOOT (boot=0) and prevent subsequent boot()
+    const ge1 = new deps.RealEE();
+    const tex1 = { id: 'tm-1' };
+    const am1 = new SlimAnimationManager({ events: ge1, textures: tex1 });
+    expect(am1._booted).toBe(false);
+    expect(am1._destroyed).toBe(false);
+    expect(ge1.listenerCount('boot')).toBe(1);
+    expect(ge1.listenerCount('destroy')).toBe(0);
+
+    (am1.destroy as () => void)();
+    expect(ge1.listenerCount('boot')).toBe(0);
+    expect(ge1.listenerCount('destroy')).toBe(0);
+    expect(am1._destroyed).toBe(true);
+    expect(am1.game).toBeNull();
+    expect(am1.textureManager).toBeNull();
+
+    ge1.emit('boot');
+    (am1.boot as () => void)();
+    expect(am1._booted).toBe(false);
+    expect(am1.textureManager).toBeNull();
+    expect(ge1.listenerCount('destroy')).toBe(0);
+
+    // 2. Post-boot destroy() MUST detach GameEvents.DESTROY (destroy=0)
+    const ge2 = new deps.RealEE();
+    const tex2 = { id: 'tm-2' };
+    const am2 = new SlimAnimationManager({ events: ge2, textures: tex2 });
+    ge2.emit('boot');
+    expect(am2._booted).toBe(true);
+    expect(am2.textureManager).toBe(tex2);
+    expect(ge2.listenerCount('boot')).toBe(0);
+    expect(ge2.listenerCount('destroy')).toBe(1);
+
+    let customCalls = 0;
+    (am2.on as (ev: string, fn: () => void) => void)('custom', () => { customCalls += 1; });
+    (am2.destroy as () => void)();
+    expect(ge2.listenerCount('destroy')).toBe(0);
+    expect(ge2.listenerCount('boot')).toBe(0);
+    expect(am2._destroyed).toBe(true);
+    expect(am2.game).toBeNull();
+    expect(am2.textureManager).toBeNull();
+    (am2.emit as (ev: string) => void)('custom');
+    expect(customCalls).toBe(0);
+
+    // 3. Double boot() MUST NOT register duplicate DESTROY listeners
+    const ge3 = new deps.RealEE();
+    const tex3 = { id: 'tm-3' };
+    const am3 = new SlimAnimationManager({ events: ge3, textures: tex3 });
+    (am3.boot as () => void)();
+    (am3.boot as () => void)();
+    ge3.emit('boot');
+    expect(ge3.listenerCount('destroy')).toBe(1);
+    (am3.destroy as () => void)();
+    expect(ge3.listenerCount('destroy')).toBe(0);
+    expect(ge3.listenerCount('boot')).toBe(0);
+
+    // 4. Re-entrant & throwing destroy() isolates throws, runs mixes.clear & removeAllListeners & finally, and rethrows
+    const ge4 = new deps.RealEE();
+    const am4 = new SlimAnimationManager({ events: ge4, textures: { id: 'tm-4' } });
+    ge4.emit('boot');
+    let animsClearCalls = 0;
+    let mixesClearCalls = 0;
+    let am4EventCalls = 0;
+    (am4.on as (ev: string, fn: () => void) => void)('ev', () => { am4EventCalls += 1; });
+    (am4.anims as Record<string, unknown>).clear = () => {
+      animsClearCalls += 1;
+      (am4.destroy as () => void)(); // re-entrant call must be a no-op
+      throw new Error('anims-clear-boom');
+    };
+    const origMixClear = (am4.mixes as { clear: () => void }).clear.bind(am4.mixes);
+    (am4.mixes as Record<string, unknown>).clear = () => {
+      mixesClearCalls += 1;
+      origMixClear();
+    };
+    expect(() => (am4.destroy as () => void)()).toThrow('anims-clear-boom');
+    expect(animsClearCalls).toBe(1);
+    expect(mixesClearCalls).toBe(1);
+    expect(ge4.listenerCount('destroy')).toBe(0);
+    expect(am4.game).toBeNull();
+    expect(am4.textureManager).toBeNull();
+    expect(am4._destroyed).toBe(true);
+    (am4.emit as (ev: string) => void)('ev');
+    expect(am4EventCalls).toBe(0);
+    // Subsequent destroy() is an idempotent no-op
+    expect(() => (am4.destroy as () => void)()).not.toThrow();
+    expect(animsClearCalls).toBe(1);
+  });
+
+  it('R169-B #2: TextureManager.addImage(key, img, dataSource) fails loud before create() with 0 list/GPU leak, allows retry without dataSource, and returns null for duplicate keys even with dataSource', () => {
+    const deps = loadCommonDeps();
+    const SlimFrame = loadVmModule(PHASER_SLIM_FRAME, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return deps.RealClass;
+      if (id === 'phaser/src/math/Clamp.js') {
+        return (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+      }
+      throw new Error(`Unexpected Frame require: ${id}`);
+    });
+
+    let gpuTextureCreates = 0;
+    let liveGpuTextures = 0;
+
+    class TrackingTextureSource {
+      texture: unknown;
+      image: unknown;
+      width: number;
+      height: number;
+      glTexture: { id: number } | null = null;
+      constructor(texture: { manager: { game: { renderer?: { createTextureFromSource?: () => { id: number } } } } }, source: { width?: number; height?: number }, width?: number, height?: number) {
+        this.texture = texture;
+        this.image = source;
+        this.width = width ?? source?.width ?? 16;
+        this.height = height ?? source?.height ?? 16;
+        const renderer = texture.manager.game.renderer;
+        if (renderer && typeof renderer.createTextureFromSource === 'function') {
+          this.glTexture = renderer.createTextureFromSource();
+        }
+      }
+      destroy() {
+        if (this.glTexture) {
+          liveGpuTextures -= 1;
+          this.glTexture = null;
+        }
+      }
+    }
+
+    const SlimTexture = loadVmModule(PHASER_SLIM_TEXTURE, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return deps.RealClass;
+      if (id === 'phaser/src/textures/Frame.js') return SlimFrame;
+      if (id === 'phaser/src/textures/TextureSource.js') return TrackingTextureSource;
+      throw new Error(`Unexpected Texture require: ${id}`);
+    });
+
+    const SlimTextureManager = loadVmModule(PHASER_SLIM_TEXTURE_MANAGER, (id) => {
+      if (id === 'phaser/src/display/canvas/CanvasPool.js') return { create: () => ({ width: 1, height: 1 }) };
+      if (id === 'phaser/src/textures/CanvasTexture.js') return SlimTexture;
+      if (id === 'phaser/src/utils/Class.js') return deps.RealClass;
+      if (id === 'phaser/src/const.js') return { CANVAS: 1 };
+      if (id === 'phaser/src/events/EventEmitter.js') return deps.RealEE;
+      if (id === 'phaser/src/textures/events/index.js') return PHASER_SLIM_EVENT_BARRELS['textures/events/index.js'];
+      if (id === 'phaser/src/textures/Frame.js') return SlimFrame;
+      if (id === 'phaser/src/core/events/index.js') return { BOOT: 'boot', DESTROY: 'destroy' };
+      if (id === 'phaser/src/textures/Texture.js') return SlimTexture;
+      throw new Error(`Unexpected TextureManager require: ${id}`);
+    }) as new (game: Record<string, unknown>) => Record<string, unknown>;
+
+    const gameEvents = new deps.RealEE();
+    const tm = new SlimTextureManager({
+      events: gameEvents,
+      renderer: {
+        createTextureFromSource: () => {
+          gpuTextureCreates += 1;
+          liveGpuTextures += 1;
+          return { id: gpuTextureCreates };
+        },
+      },
+      config: { defaultImage: null, missingImage: null, whiteImage: null },
+    });
+    tm.silentWarnings = true;
+
+    const addEvents: string[] = [];
+    const addKeyEvents: string[] = [];
+    (tm.on as (ev: string, fn: (k: string) => void) => void)('addtexture', (k: string) => addEvents.push(k));
+    (tm.on as (ev: string, fn: () => void) => void)('addtexture-hero', () => addKeyEvents.push('hero'));
+
+    // 1. Fresh key with truthy dataSource MUST throw BEFORE create(): 0 list[key] entry, 0 GPU textures, 0 events
+    expect(() =>
+      (tm.addImage as (k: string, s: unknown, ds?: unknown) => unknown)(
+        'hero',
+        { width: 64, height: 64 },
+        { width: 64, height: 64 },
+      ),
+    ).toThrow(/\[Ashtide Phaser Slim\] Textures\.Texture\.setDataSource is pruned in ASHTIDE_PHASER_MODE=slim[\s\S]*ASHTIDE_PHASER_MODE=full/);
+
+    expect((tm.exists as (k: string) => boolean)('hero')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(tm.list, 'hero')).toBe(false);
+    expect(gpuTextureCreates).toBe(0);
+    expect(liveGpuTextures).toBe(0);
+    expect(addEvents).toEqual([]);
+    expect(addKeyEvents).toEqual([]);
+
+    // 2. Subsequent addImage('hero', img) without dataSource succeeds cleanly
+    const heroTex = (tm.addImage as (k: string, s: unknown) => Record<string, unknown>)(
+      'hero',
+      { width: 64, height: 64 },
+    );
+    expect(heroTex).toBeTruthy();
+    expect((tm.exists as (k: string) => boolean)('hero')).toBe(true);
+    expect(gpuTextureCreates).toBe(1);
+    expect(liveGpuTextures).toBe(1);
+    expect(addEvents).toEqual(['hero']);
+    expect(addKeyEvents).toEqual(['hero']);
+
+    // 3. Duplicate key with truthy dataSource returns null WITHOUT throwing (matches stock Phaser 3.90 checkKey order)
+    const dupResult = (tm.addImage as (k: string, s: unknown, ds?: unknown) => unknown)(
+      'hero',
+      { width: 32, height: 32 },
+      { width: 32, height: 32 },
+    );
+    expect(dupResult).toBeNull();
+    expect(gpuTextureCreates).toBe(1);
+    expect(liveGpuTextures).toBe(1);
+    expect((tm.get as (k: string) => unknown)('hero')).toBe(heroTex);
+
+    // Invalid keys with dataSource also return null without throwing
+    expect((tm.addImage as (k: string, s: unknown, ds?: unknown) => unknown)('', { width: 8, height: 8 }, { width: 8, height: 8 })).toBeNull();
+    expect((tm.addImage as (k: string, s: unknown, ds?: unknown) => unknown)('__proto__', { width: 8, height: 8 }, { width: 8, height: 8 })).toBeNull();
+    expect(gpuTextureCreates).toBe(1);
+
+    // Falsy dataSource (null/undefined) succeeds normally
+    const otherTex = (tm.addImage as (k: string, s: unknown, ds?: unknown) => unknown)('other', { width: 16, height: 16 }, null);
+    expect(otherTex).toBeTruthy();
+    expect(gpuTextureCreates).toBe(2);
+
+    (tm.destroy as () => void)();
+    expect(liveGpuTextures).toBe(0);
+  });
+
+  it('R171-D #1: WebGLRenderer.boot() blocks re-entry via _booting, guards mid-boot destroy() in pipelines.boot()/RESIZE, and preserves failed-boot retry', () => {
+    const deps = loadCommonDeps();
+    const makeCanvas = () => ({
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    });
+    const makeGame = (gl: Record<string, unknown>) => {
+      const textures = new deps.RealEE() as unknown as Record<string, unknown>;
+      textures.getFrame = (key: string) => ({ glTexture: { key } });
+      const scale = new deps.RealEE() as unknown as Record<string, unknown>;
+      scale.baseSize = { width: 800, height: 600 };
+      return {
+        canvas: makeCanvas(),
+        config: {
+          context: gl,
+          backgroundColor: { redGL: 0, greenGL: 0, blueGL: 0, alphaGL: 1 },
+          maxTextures: 16,
+          maxTextureSize: 4096,
+          batchSize: 4096,
+          maxLights: 10,
+        },
+        textures,
+        scale,
+      };
+    };
+
+    // Case 1: Events.RESIZE listener observes isBooted === true (stock parity), calling boot() re-entrantly is a no-op,
+    // and calling destroy() inside Events.RESIZE MUST NOT be overwritten back to isBooted = true
+    {
+      let pipelineBootCalls = 0;
+      const SlimRenderer = loadSlimWebGLRenderer(deps, function MockPM(this: Record<string, unknown>) {
+        this.flush = () => undefined;
+        this.boot = () => {
+          pipelineBootCalls += 1;
+        };
+        this.destroy = () => undefined;
+      } as unknown as new (r: unknown) => Record<string, unknown>);
+      const glT = createTrackingGl();
+      const game = makeGame(glT.gl);
+      const r = new SlimRenderer(game);
+      let sawIsBootedInResize = false;
+      (r.on as (ev: string, fn: () => void) => void)('resize', () => {
+        sawIsBootedInResize = Boolean(r.isBooted);
+        (r.boot as () => void)(); // re-entrant boot must be ignored
+        (r.destroy as () => void)();
+      });
+      expect(() => (r.boot as () => void)()).not.toThrow();
+      expect(sawIsBootedInResize).toBe(true);
+      expect(pipelineBootCalls).toBe(1);
+      expect(r._destroyed).toBe(true);
+      expect(r.isBooted).toBe(false);
+      expect(r._booting).toBe(false);
+      expect(glT.liveTextures.size).toBe(0);
+    }
+
+    // Case 2: Re-entrant boot() inside pipelines.boot() MUST NOT recurse or double-register ScaleEvents.RESIZE
+    {
+      let pipelineBootCalls = 0;
+      let rendererRef: Record<string, unknown> | null = null;
+      const SlimRenderer = loadSlimWebGLRenderer(deps, function MockPM(this: Record<string, unknown>) {
+        this.flush = () => undefined;
+        this.boot = () => {
+          pipelineBootCalls += 1;
+          if (pipelineBootCalls === 1 && rendererRef) {
+            (rendererRef.boot as () => void)();
+          }
+        };
+        this.destroy = () => undefined;
+      } as unknown as new (r: unknown) => Record<string, unknown>);
+      const glT = createTrackingGl();
+      const game = makeGame(glT.gl);
+      const r = new SlimRenderer(game);
+      rendererRef = r;
+      expect(() => (r.boot as () => void)()).not.toThrow();
+      expect(pipelineBootCalls).toBe(1);
+      expect((game.scale.listenerCount as (ev: string) => number)('resize')).toBe(1);
+      expect(r.isBooted).toBe(true);
+      expect(r._booting).toBe(false);
+      (r.destroy as () => void)();
+    }
+
+    // Case 3: Mid-boot destroy() inside pipelines.boot() MUST NOT crash on null gl.bindFramebuffer or repopulate textures
+    {
+      let rendererRef: Record<string, unknown> | null = null;
+      const SlimRenderer = loadSlimWebGLRenderer(deps, function MockPM(this: Record<string, unknown>) {
+        this.flush = () => undefined;
+        this.boot = () => {
+          if (rendererRef) {
+            (rendererRef.destroy as () => void)();
+          }
+        };
+        this.destroy = () => undefined;
+      } as unknown as new (r: unknown) => Record<string, unknown>);
+      const glT = createTrackingGl();
+      const game = makeGame(glT.gl);
+      const r = new SlimRenderer(game);
+      rendererRef = r;
+      expect(() => (r.boot as () => void)()).not.toThrow();
+      expect(r._destroyed).toBe(true);
+      expect(r.isBooted).toBe(false);
+      expect(r._booting).toBe(false);
+      expect(r.gl).toBeNull();
+      expect(r.blankTexture).toBeNull();
+      expect(r.whiteTexture).toBeNull();
+      expect((game.scale.listenerCount as (ev: string) => number)('resize')).toBe(0);
+    }
+
+    // Case 4: Failed pipelines.boot() throw MUST reset _booting = false and keep isBooted = false so retry boot() succeeds (R143 #5 parity)
+    {
+      let attempts = 0;
+      const SlimRenderer = loadSlimWebGLRenderer(deps, function MockPM(this: Record<string, unknown>) {
+        this.flush = () => undefined;
+        this.boot = () => {
+          attempts += 1;
+          if (attempts === 1) {
+            throw new Error('pm-boot-transient-boom');
+          }
+        };
+        this.destroy = () => undefined;
+      } as unknown as new (r: unknown) => Record<string, unknown>);
+      const glT = createTrackingGl();
+      const game = makeGame(glT.gl);
+      const r = new SlimRenderer(game);
+      expect(() => (r.boot as () => void)()).toThrow('pm-boot-transient-boom');
+      expect(r._booting).toBe(false);
+      expect(r.isBooted).toBe(false);
+      expect(() => (r.boot as () => void)()).not.toThrow();
+      expect(attempts).toBe(2);
+      expect(r.isBooted).toBe(true);
+      expect(r._booting).toBe(false);
+      (r.destroy as () => void)();
+    }
+  });
+});
+

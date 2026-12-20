@@ -2374,11 +2374,50 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
     case 'regenerating_aegis_plate': {
       const prevRecharge = sanitizeFinite(cm.aegisRechargeSec, 0, 0, 1_000);
       const nextRecharge = sanitizeFinite(effect.rechargeSec, 1.8, 0.05, 1_000);
-      cm.aegisRechargeSec = round4(
+      const effRecharge = round4(
         prevRecharge > 0 ? Math.min(prevRecharge, nextRecharge) : nextRecharge,
       );
+      cm.aegisRechargeSec = effRecharge;
       cm.aegisReady = true;
       cm.aegisCooldownTicks = 0;
+      if (cm.aegisKillCutUsedTicks !== undefined) {
+        cm.aegisKillCutUsedTicks = undefined;
+      }
+
+      if (effect.rechargeCutOnKillSec !== undefined) {
+        const nextCut = sanitizeFinite(effect.rechargeCutOnKillSec, 0, 0, 1.5);
+        if (nextCut > 0) {
+          const baseCut = sanitizeFinite(cm.aegisRechargeCutOnKillSec ?? 0, 0, 0, 1.5);
+          cm.aegisRechargeCutOnKillSec = round4(clamp(baseCut + nextCut, 0, 1.5));
+        }
+      }
+      const effKillCut = sanitizeFinite(cm.aegisRechargeCutOnKillSec ?? 0, 0, 0, 1.5);
+      if (effKillCut > 0) {
+        const minLower = Math.min(effRecharge, 1.5);
+        const defaultMin = Math.min(effRecharge, 2.0);
+        const hasPrevMin =
+          cm.aegisMinRechargeSec !== undefined &&
+          Number.isFinite(cm.aegisMinRechargeSec) &&
+          cm.aegisMinRechargeSec > 0;
+        const prevMin = hasPrevMin
+          ? clamp(cm.aegisMinRechargeSec!, minLower, effRecharge)
+          : undefined;
+        if (effect.minRechargeSec !== undefined) {
+          const nextMin = sanitizeFinite(effect.minRechargeSec, defaultMin, minLower, effRecharge);
+          cm.aegisMinRechargeSec = round4(
+            prevMin !== undefined ? Math.min(prevMin, nextMin) : nextMin,
+          );
+        } else {
+          cm.aegisMinRechargeSec = round4(prevMin !== undefined ? prevMin : defaultMin);
+        }
+      }
+      if (effect.heatRefundOnBlock !== undefined) {
+        const nextRefund = sanitizeFinite(effect.heatRefundOnBlock, 0, 0, 40);
+        if (nextRefund > 0) {
+          const baseRefund = sanitizeFinite(cm.aegisHeatRefundOnBlock ?? 0, 0, 0, 40);
+          cm.aegisHeatRefundOnBlock = round2(clamp(baseRefund + nextRefund, 0, 40));
+        }
+      }
 
       const hpMult = sanitizeFinite(effect.maxHpMultiplier, 1, 0.05, 100);
       cm.maxHpMultiplier = round4(sanitizeFinite(cm.maxHpMultiplier, 1, 0.05, 100) * hpMult);

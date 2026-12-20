@@ -252,15 +252,15 @@ var TextureManager = new Class({
 
         if (this.checkKey(key))
         {
+            if (dataSource)
+            {
+                slimUnsupported.unsupported('Textures.Texture.setDataSource');
+            }
+
             texture = this.create(key, source);
 
             var texSource = texture.source[0];
             texture.add('__BASE', 0, 0, 0, texSource.width, texSource.height);
-
-            if (dataSource)
-            {
-                texture.setDataSource(dataSource);
-            }
 
             this.emit(Events.ADD, key, texture);
             this.emit(Events.ADD_KEY + key, texture);
