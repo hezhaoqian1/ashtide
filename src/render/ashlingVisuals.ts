@@ -5804,15 +5804,22 @@ export class AshlingShieldShatterPool {
   }
 
   public hasActiveBrightCooldown(): boolean {
-    return this.brightCooldownMs > 0;
+    return !Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs !== 0;
   }
 
   public getBrightCooldownMs(): number {
-    return this.brightCooldownMs;
+    return this.getBrightCooldownRemainingMs();
   }
 
   public getBrightCooldownRemainingMs(): number {
-    return this.brightCooldownMs;
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS
+    ) {
+      return ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS;
+    }
+    return this.brightCooldownMs === 0 ? 0 : this.brightCooldownMs;
   }
 
   public isActive(): boolean {
@@ -7041,15 +7048,22 @@ export class AshlingAuraCollapsePool {
   }
 
   public hasActiveBrightCooldown(): boolean {
-    return this.brightCooldownMs > 0;
+    return !Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs !== 0;
   }
 
   public getBrightCooldownMs(): number {
-    return this.brightCooldownMs;
+    return this.getBrightCooldownRemainingMs();
   }
 
   public getBrightCooldownRemainingMs(): number {
-    return this.brightCooldownMs;
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS
+    ) {
+      return ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
+    }
+    return this.brightCooldownMs === 0 ? 0 : this.brightCooldownMs;
   }
 
   public isActive(): boolean {

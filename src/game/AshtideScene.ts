@@ -25999,6 +25999,12 @@ export class AshtideScene extends Phaser.Scene {
     let hasLiveRedline = false;
     let hasLiveLaw3Hot = false;
     let liveBladeCount = 0;
+    let emittedApexLockRings = 0;
+    let activeCombatParticles = -1;
+    const canEmitApexFx =
+      emitBladeAudio === true && this.sim.phase === 'combat' && !this.armoryOpen;
+    const emitApexSparks = canEmitApexFx && !this.isReducedMotionActive();
+    const phaseTick = Number.isFinite(this.sim.tick) ? Math.trunc(this.sim.tick) : -1;
     for (let i = 0; i < projs.length; i += 1) {
       const proj = projs[i]!;
       const id = proj.id;
@@ -26031,12 +26037,90 @@ export class AshtideScene extends Phaser.Scene {
         if (prevPhase !== proj.bladePhase) {
           this.bladePhaseByProjId.set(id, proj.bladePhase);
           if (
-            emitBladeAudio &&
+            emitBladeAudio === true &&
             prevPhase !== undefined &&
             (proj.bladePhase === 'hover' || proj.bladePhase === 'return')
           ) {
             this.setSpatialPanAtX(proj.x);
             this.soundEngine.playBladeHoverOrReturn(proj.bladePhase);
+            // [M5-22] Apex saw-lock snap FX strictly on transition into 'hover' (outbound -> hover).
+            // Scoped away from 'return' so the 340ms bright token is never stolen from M5-16A fork-catch
+            // on short throws (< ~395px), since tidereel's 450ms hover duration guarantees cooldown recovery.
+            if (
+              canEmitApexFx &&
+              prevPhase === 'outbound' &&
+              proj.bladePhase === 'hover' &&
+              emittedApexLockRings < 2 &&
+              Number.isFinite(proj.x) &&
+              Number.isFinite(proj.y) &&
+              Math.abs(proj.x) <= 1e6 &&
+              Math.abs(proj.y) <= 1e6
+            ) {
+              const isBladeRedline =
+                typeof proj.inRedline === 'boolean'
+                  ? proj.inRedline
+                  : this.redlineProjectileIds.has(id);
+              const apexColor = isBladeRedline ? 0xfde047 : 0xfbbf24;
+              const phaseRingBright = this.acquireHitImpactRingBright(phaseTick);
+              this.spawnImpactRing(
+                proj.x,
+                proj.y,
+                6,
+                22,
+                apexColor,
+                135,
+                0.78,
+                phaseRingBright,
+                0,
+                false,
+                false,
+              );
+              if (emitApexSparks) {
+                if (activeCombatParticles < 0) {
+                  activeCombatParticles = this.countActiveCombatParticles();
+                }
+                if (
+                  selectCombatParticleSlot(
+                    this.particles,
+                    this.particleCursor,
+                    2,
+                    false,
+                    activeCombatParticles,
+                    COMBAT_PARTICLE_HARD_CAP,
+                  ) >= 0
+                ) {
+                  const sparkBright = this.acquireSparkBright(phaseTick);
+                  const clipToHighway = proj.y < DEFENSE_LINE_Y;
+                  const baseAngle = this.nextVisualRand() * Math.PI * 2;
+                  for (let s = 0; s < 3; s += 1) {
+                    const ang =
+                      baseAngle +
+                      s * ((Math.PI * 2) / 3) +
+                      (this.nextVisualRand() - 0.5) * 0.28;
+                    const spd = 72 + this.nextVisualRand() * 58;
+                    const size = 2.4 + this.nextVisualRand() * 0.9;
+                    const lifeMs = 105 + this.nextVisualRand() * 45;
+                    this.spawnParticle(
+                      proj.x,
+                      proj.y,
+                      Math.cos(ang) * spd,
+                      Math.sin(ang) * spd,
+                      size,
+                      apexColor,
+                      lifeMs,
+                      'spark',
+                      clipToHighway,
+                      sparkBright,
+                      0,
+                      2,
+                      activeCombatParticles,
+                    );
+                    activeCombatParticles += this.lastSpawnCombatDelta;
+                  }
+                }
+              }
+              emittedApexLockRings += 1;
+            }
           }
         }
       }

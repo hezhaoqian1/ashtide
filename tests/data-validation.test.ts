@@ -9593,9 +9593,13 @@ describe('Ashtide game data validation', () => {
         !w.includes('cardVisualMeta.detailSummary omits active coldShieldDamageMultiplier') &&
         !w.includes('cardVisualMeta.detailSummary omits active oddShieldDamageMultiplier') &&
         !w.includes('[alternating_salvo_polarity]: deep-pierce 2-shot shielded DPS') &&
+        !w.includes('[alternating_salvo_polarity]: pooled armor_penetration tuning') &&
+        !w.includes('[cold_bore_burst]: Tier-0/cold-hover DPS') &&
         !w.includes('cross-card cold-bore+polarity-shield:') &&
+        !w.includes('cross-card cold-bore+polarity-shield-regression:') &&
         !w.includes('cross-card shatter-breach+polarity-shield:') &&
         !w.includes('cross-card terminal-execution+cinderlets:') &&
+        !w.includes('cross-card bankshot-pierce-reset:') &&
         !w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
         !w.includes('cross-card polarity+shred-resonance:') &&
         !w.includes('cross-card polarity+casing-bypass:') &&
@@ -15965,6 +15969,7 @@ describe('Ashtide game data validation', () => {
             'survival-slag-plate-converter',
             'survival-thermal-shield-capacitor',
             'survival-weld-drone-bay',
+            'survival-kinetic-bulwark-slam',
           ],
         },
       })),
@@ -17880,6 +17885,180 @@ describe('Ashtide game data validation', () => {
     expect(
       validateGameData(goodAegis13).ok,
       '[#13 Contract] valid optional active-aegis fields (0.50s / 2.0s / 22 heat) must pass validation',
+    ).toBe(true);
+  });
+
+  it('[Commit 6Y / R76-1..5] guards #07 T0/cold-hover vs Redline hover, #07+#09 & 4x slag-coating+#09 shielded regressions, #47 mortar solo-Boss bypass, #28 pierce-reset sabotaging #29/#31, and #52->#50 barrier trap', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    type StagedCard = (typeof stagedBundle.expansionCards)[number];
+    const patchStagedCard = (id: string, fn: (c: StagedCard) => StagedCard) =>
+      stagedBundle.expansionCards.map((c) => (c.id === id ? fn(c) : c));
+    const baseStaged60 = () => ({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+
+    const live60Res = validateGameData(baseStaged60());
+    expect(live60Res.ok, `live 60-card bundle must have 0 errors: ${live60Res.errors.join('; ')}`).toBe(true);
+
+    // 1. [R76-1] #07 cold_bore_burst Tier-0 continuous & Cold-Hover vs optimal zero-overheat Redline hover domination monitor
+    const warn07Hover = live60Res.warnings.find(
+      (w) =>
+        w.includes('card[chassis-cold-bore-chamber][cold_bore_burst]:') &&
+        w.includes('Tier-0/cold-hover DPS'),
+    );
+    expect(
+      warn07Hover !== undefined && warn07Hover.includes('mawbore') && warn07Hover.includes('ashlance'),
+      '[R76-1] live #07 must warn on Tier-0/cold-hover domination vs optimal zero-overheat Redline hover (incl. mawbore & ashlance)',
+    ).toBe(true);
+    const tamed07Res = validateGameData({
+      ...baseStaged60(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'chassis-cold-bore-chamber'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'cold_bore_burst'
+                    ? { ...e, coldDamageMultiplier: 1.15, coldShieldDamageMultiplier: 1.0, coldArmorShredBonus: 0.1 }
+                    : e,
+                ),
+              },
+            },
+      ),
+    });
+    expect(
+      tamed07Res.warnings.some(
+        (w) => w.includes('[cold_bore_burst]:') && w.includes('Tier-0/cold-hover DPS'),
+      ),
+      '[R76-1] trimming #07 cold multipliers must clear Tier-0/cold-hover domination warning',
+    ).toBe(false);
+
+    // 2. [R76-2] Post-#665 Slice AG (1.70x cap) #07+#09 & pooled 4x slag-coating+#09 2-shot shielded DPS regression monitors
+    const warn0709Reg = live60Res.warnings.find(
+      (w) =>
+        w.includes('cross-card cold-bore+polarity-shield-regression:') &&
+        w.includes('mawbore') &&
+        w.includes('tidereel') &&
+        w.includes('ashlance'),
+    );
+    expect(
+      warn0709Reg,
+      '[R76-2] #07 + #09 under 1.70x cap must warn on 2-shot shielded DPS regression across mawbore/tidereel/ashlance',
+    ).toBeDefined();
+    const warnSlag09Reg = live60Res.warnings.find(
+      (w) =>
+        w.includes('card[chassis-alternating-barrels][alternating_salvo_polarity]:') &&
+        w.includes('pooled armor_penetration tuning') &&
+        w.includes('cinderlob') &&
+        w.includes('mawbore'),
+    );
+    expect(
+      warnSlag09Reg,
+      '[R76-2] 4x tuning-slag-coating + #09 must warn on 2-shot shielded DPS regression across all 4 eligible turrets',
+    ).toBeDefined();
+    const preservedShred09Res = validateGameData({
+      ...baseStaged60(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'chassis-alternating-barrels'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'alternating_salvo_polarity' ? { ...e, evenArmorShredMultiplier: 0.65 } : e,
+                ),
+              },
+            },
+      ),
+    });
+    expect(
+      preservedShred09Res.warnings.some(
+        (w) =>
+          w.includes('cross-card cold-bore+polarity-shield-regression:') ||
+          w.includes('pooled armor_penetration tuning'),
+      ),
+      '[R76-2] retaining even-shot shred (>=0.65x) on #09 must clear both shielded regression warnings',
+    ).toBe(false);
+
+    // 3. [R76-3] #47 twin_beam_filament mortar blastRadius solo-target/Boss bypass monitor on cinderlob
+    const warn47Mortar = live60Res.warnings.find(
+      (w) =>
+        w.includes('chassis-twin-beam-filament') &&
+        w.includes('[twin_beam_filament]: mortar blastRadius') &&
+        w.includes('cinderlob'),
+    );
+    expect(
+      warn47Mortar,
+      '[R76-3] live #47 eligible on delayed_mortar cinderlob (67px > 30px minDistance) must emit solo-target bypass warning',
+    ).toBeDefined();
+    const excl47Cinder = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchStagedCard('chassis-twin-beam-filament', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          excludedTurrets: [...(c.draftPolicy.excludedTurrets ?? []), 'cinderlob'],
+        },
+      }) as StagedCard),
+    });
+    expect(
+      excl47Cinder.warnings.some((w) => w.includes('[twin_beam_filament]: mortar blastRadius')),
+      '[R76-3] excluding cinderlob from #47 must clear mortar solo-target bypass warning',
+    ).toBe(false);
+
+    // 4. [R76-4] #28 guardrail_bankshot_ricochet proj.piercedCount=0 reset sabotaging co-draftable & recommended #29 and #31
+    const warn28Reset = live60Res.warnings.find(
+      (w) =>
+        w.includes('cross-card bankshot-pierce-reset:') &&
+        w.includes('ballistics-guardrail-bankshot') &&
+        w.includes('ballistics-skewer-rupture') &&
+        w.includes('ballistics-casing-bypass'),
+    );
+    expect(
+      warn28Reset,
+      '[R76-4] live #28 proj.piercedCount=0 reset must warn on sabotaging co-draftable #29 and #31',
+    ).toBeDefined();
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('ballistics-guardrail-bankshot') &&
+          w.includes('ballistics-skewer-rupture'),
+      ),
+      '[R76-4] #28 <-> #29 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('ballistics-guardrail-bankshot') &&
+          w.includes('ballistics-casing-bypass'),
+      ),
+      '[R76-4] #28 <-> #31 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+
+    // 5. [R76-5] #52 trench_baffle_thorns barrier-asymmetry & synergyPartnerIds trap guard covers #50 kinetic_bulwark_slam
+    const warn52Barrier = live60Res.warnings.find((w) => w.includes('cross-card trench-baffle+barrier:'));
+    expect(
+      warn52Barrier !== undefined && warn52Barrier.includes('survival-kinetic-bulwark-slam'),
+      '[R76-5] #52 trench-baffle+barrier warning must include co-draftable #50 survival-kinetic-bulwark-slam',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('survival-trench-baffle') &&
+          w.includes('survival-kinetic-bulwark-slam'),
+      ),
+      '[R76-5] #52 -> #50 contradictory synergyPartnerIds must warn',
     ).toBe(true);
   });
 });
