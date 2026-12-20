@@ -284,6 +284,7 @@ import {
   DEFAULT_ACCESSIBILITY,
   MAX_SAFE_VISUAL_TIME_MS,
   computeDamageNumberHandoffMs,
+  resolveSafeIntensity01,
   sanitizeCooldownDtMs,
   type AccessibilitySettings,
 } from '../render/config.ts';
@@ -6069,10 +6070,7 @@ export function computeBossInterruptRecoilTrailAlpha(
   if (fade <= 0) {
     return 0;
   }
-  const fi =
-    flashVisible && Number.isFinite(flashIntensity) && flashIntensity > 0
-      ? clamp(flashIntensity, 0, 1)
-      : 0;
+  const fi = resolveSafeIntensity01(flashVisible, flashIntensity);
   const baseAlpha = 0.78 + 0.16 * fi;
   return baseAlpha * fade;
 }
@@ -22234,20 +22232,22 @@ export class AshtideScene extends Phaser.Scene {
     return this.bossDeathFx.isActive() || this.bossDeathFxSecondary.isActive();
   }
 
-  /** Builds zero-GC effective accessibility settings for Boss death FX, suppressing flash & shake under reducedMotion (R121b-4). */
+  /** Builds zero-GC effective accessibility settings for Boss death FX, suppressing flash & shake under reducedMotion (R121b-4) and failing closed on >1e6 intensities via resolveSafeIntensity01 (R149-3). */
   private syncBossDeathFxA11yScratch(source: AccessibilitySettings): AccessibilitySettings {
-    const rm = this.isReducedMotionActive();
+    const rm = this.isReducedMotionActive() || source.reducedMotion === true;
     const out = this.bossDeathA11yScratch;
-    out.shakeEnabled = !rm && source.shakeEnabled;
-    out.shakeIntensity =
-      !rm && source.shakeEnabled && Number.isFinite(source.shakeIntensity)
-        ? clamp(source.shakeIntensity, 0, 1)
-        : 0;
-    out.flashEnabled = !rm && source.flashEnabled;
-    out.flashIntensity =
-      !rm && source.flashEnabled && Number.isFinite(source.flashIntensity)
-        ? clamp(source.flashIntensity, 0, 1)
-        : 0;
+    const shakeIntensity = resolveSafeIntensity01(
+      !rm && source.shakeEnabled === true,
+      source.shakeIntensity,
+    );
+    const flashIntensity = resolveSafeIntensity01(
+      !rm && source.flashEnabled === true,
+      source.flashIntensity,
+    );
+    out.shakeEnabled = shakeIntensity > 0;
+    out.shakeIntensity = shakeIntensity;
+    out.flashEnabled = flashIntensity > 0;
+    out.flashIntensity = flashIntensity;
     return out;
   }
 
@@ -24276,10 +24276,7 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const effFlashVisible = flashVisible && !this.isReducedMotionActive();
-    const fi =
-      effFlashVisible && Number.isFinite(flashIntensity) && flashIntensity > 0
-        ? clamp(flashIntensity, 0, 1)
-        : 0;
+    const fi = resolveSafeIntensity01(effFlashVisible, flashIntensity);
     const clip = this.getBossHudClipBounds(assumeBossBar);
     const echoStartA = Math.PI * 0.12;
     const echoEndA = Math.PI * 0.88;
@@ -29377,7 +29374,7 @@ export class AshtideScene extends Phaser.Scene {
             this.bossDeathRoadBoundsScratch.right = this.sim.world.roadRight;
             this.bossDeathRoadBoundsScratch.top = TOP_ENGAGE_Y;
             this.bossDeathRoadBoundsScratch.bottom = this.sim.world.defenseLineY;
-            const effectiveDeathA11y = this.syncBossDeathFxA11yScratch(this.accessibility);
+            const effectiveDeathA11y = this.syncBossDeathFxA11yScratch(safeConsumeA11y);
             const wasBossDeathBrightReady = !targetDeathSlot.hasActiveBrightCooldown();
             targetDeathSlot.triggerBossDeath(
               ev.x,
