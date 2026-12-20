@@ -417,6 +417,8 @@ export interface Projectile {
   hasDetonatedSlagMine?: boolean;
   /** Count of #33 terminal-pierce kill refunds already used by this projectile (conditionally hashed when > 0). */
   terminalRefundsUsed?: number;
+  /** Count of #33 terminal-pierce executions already triggered by this returning_blade projectile (conditionally hashed when > 0). */
+  terminalExecutionsUsed?: number;
   /** Actual shot heat share paid per projectile when #32 choke_bore_sabot is active (conditionally hashed when > 0). */
   shotHeatPerProjectile?: number;
   /** Effective crit multiplier baked into `damage` at fire time when #27 kiln_draft_bellows is active (conditionally hashed when > 0). */
