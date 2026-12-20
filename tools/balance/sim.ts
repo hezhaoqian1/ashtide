@@ -964,9 +964,10 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
               0,
               1.5,
             );
+            const minLower = Math.min(mods.aegisRechargeSec, 1.5);
             const floorCandidate =
               effect.minRechargeSec !== undefined && Number.isFinite(effect.minRechargeSec)
-                ? clamp(effect.minRechargeSec, 1.5, mods.aegisRechargeSec)
+                ? clamp(effect.minRechargeSec, minLower, mods.aegisRechargeSec)
                 : Math.min(mods.aegisRechargeSec, 2.0);
             mods.aegisMinRechargeSec = Math.min(mods.aegisMinRechargeSec, floorCandidate);
           }
@@ -3886,13 +3887,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               targetShieldBackfire,
               accumulatedShieldDmg + actualBackfireShieldDamage,
             );
-            const rampStart = Math.max(accumulatedShieldDmg, damageThreshold * 0.5);
+            // [Commit 6Y / Gap 4 Parity] Mirror live src/sim/tidebringer.ts:1987-1990: decouple rampStart from accumulatedShieldDmg
+            const rampStart = damageThreshold * 0.5;
             const effortScale = meaningfulShieldBreak
-              ? damageThreshold > rampStart
-                ? clamp((accumulatedDmg - rampStart) / (damageThreshold - rampStart), 0, 1)
-                : accumulatedDmg >= damageThreshold
-                  ? 1
-                  : 0
+              ? clamp((accumulatedDmg - rampStart) / Math.max(1, damageThreshold - rampStart), 0, 1)
               : 1;
             const leftoverFrac =
               (targetShieldBackfire > 0 ? clamp(1 - shieldUsed / targetShieldBackfire, 0, 1) : 1) *
@@ -3959,13 +3957,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               targetShieldBackfire,
               accumulatedShieldDmg + actualBackfireShieldDamage,
             );
-            const rampStart = Math.max(accumulatedShieldDmg, damageThreshold * 0.5);
+            // [Commit 6Y / Gap 4 Parity] Mirror live src/sim/tidebringer.ts:2070-2073: decouple rampStart from accumulatedShieldDmg
+            const rampStart = damageThreshold * 0.5;
             const effortScale = meaningfulShieldBreak
-              ? damageThreshold > rampStart
-                ? clamp((accumulatedDmg - rampStart) / (damageThreshold - rampStart), 0, 1)
-                : accumulatedDmg >= damageThreshold
-                  ? 1
-                  : 0
+              ? clamp((accumulatedDmg - rampStart) / Math.max(1, damageThreshold - rampStart), 0, 1)
               : 1;
             const leftoverFrac =
               (targetShieldBackfire > 0 ? clamp(1 - shieldUsed / targetShieldBackfire, 0, 1) : 1) *
@@ -4389,8 +4384,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
         // [Commit 6X / #13 Core Slice AF Contract] Optional kill-reforge shaves active Aegis recharge timer while respecting minRechargeSec hit-free floor
         if (mods.hasAegisPlate && !aegisReady && mods.aegisRechargeCutOnKillSec > 0) {
+          const minLower = Math.min(mods.aegisRechargeSec, 1.5);
           const minFloor = Number.isFinite(mods.aegisMinRechargeSec)
-            ? Math.min(mods.aegisRechargeSec, Math.max(1.5, mods.aegisMinRechargeSec))
+            ? Math.min(mods.aegisRechargeSec, Math.max(minLower, mods.aegisMinRechargeSec))
             : mods.aegisRechargeSec;
           const maxCycleCut = Math.max(0, mods.aegisRechargeSec - minFloor);
           const remainingCut = Math.max(0, maxCycleCut - aegisKillCutUsedThisCycle);
@@ -6063,8 +6059,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               isColdBoreCooling = false;
             }
 
-            // [Commit 6J] Split #14 hold_fire_field_repair AI into end-of-tide straggler weld (time-to-wall >= 2.2s)
-            // and safe mid-wave rescue weld; never pause against active Tidebringers, out-of-range targets, or while #03 wants low HP
+            // [Commit 6J -> Commit 6Y] Split #14 hold_fire_field_repair AI into end-of-tide straggler weld (accounting for fuse + reload)
+            // and safe mid-wave rescue weld; never pause delayed_mortar mid-wave (prevents -10pp cinderlob stall deaths)
             const fieldRepairBaseOk =
               mods.hasFieldRepair &&
               fieldRepairThisTide < mods.fieldRepairMaxPerTide - 1e-6 &&
@@ -6077,14 +6073,21 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             const allSpawnsFinished =
               nextSpawnIdx >= spawnQueue.length &&
               (tidebringerDef === undefined || tidebringerSpawned);
+            const stragglerTimeBufferSec =
+              2.2 +
+              turret.stats.fuseSec +
+              (turret.delivery === 'delayed_mortar'
+                ? 1 / Math.max(0.5, turret.stats.fireRate * tuningMods.fireRateMult)
+                : 0);
             const safeStragglerWeld =
               allSpawnsFinished &&
               livingCount >= 1 &&
               livingCount <= 3 &&
               hp < effectiveMaxHp - 2 &&
               nearestX > 220 &&
-              nearestX / Math.max(1, maxLivingSpeed) >= 2.2;
+              nearestX / Math.max(1, maxLivingSpeed) >= stragglerTimeBufferSec;
             const safeMidWaveWeld =
+              turret.delivery !== 'delayed_mortar' &&
               hp < effectiveMaxHp * 0.72 &&
               livingCount >= 1 &&
               livingCount <= 4 &&

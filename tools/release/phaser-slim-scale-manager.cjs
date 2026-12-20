@@ -129,24 +129,32 @@ var ScaleManager = new Class({
 
                 this.refresh();
             }
+
+            if (this.game)
+            {
+                game.events.on(GameEvents.PRE_STEP, this.step, this);
+                game.events.once(GameEvents.READY, this.refresh, this);
+                game.events.once(GameEvents.DESTROY, this.destroy, this);
+
+                this.startListeners();
+            }
         }
         catch (err)
         {
             this._booted = false;
 
+            var g = slimUnsupported.createGuard();
+
+            g.off(game && game.events, [
+                GameEvents.PRE_STEP, this.step,
+                GameEvents.READY, this.refresh,
+                GameEvents.DESTROY, this.destroy
+            ], this);
+
+            g.run(this.stopListeners, this);
+
             throw err;
         }
-
-        if (!this.game)
-        {
-            return;
-        }
-
-        game.events.on(GameEvents.PRE_STEP, this.step, this);
-        game.events.once(GameEvents.READY, this.refresh, this);
-        game.events.once(GameEvents.DESTROY, this.destroy, this);
-
-        this.startListeners();
     },
 
     parseConfig: function (config)
@@ -652,7 +660,7 @@ var ScaleManager = new Class({
         var _this = this;
         var listeners = this.domlisteners;
 
-        listeners.orientationChange = function ()
+        var onOrientationChange = function ()
         {
             _this.getParentBounds();
             _this._checkOrientation = true;
@@ -660,7 +668,7 @@ var ScaleManager = new Class({
             _this.refresh();
         };
 
-        listeners.windowResize = function ()
+        var onWindowResize = function ()
         {
             _this.updateBounds();
             _this.dirty = true;
@@ -669,20 +677,39 @@ var ScaleManager = new Class({
         var ori = typeof screen !== 'undefined' && screen.orientation;
         var win = typeof window !== 'undefined' ? window : null;
 
-        if (ori && ori.addEventListener && ori.removeEventListener)
+        try
         {
-            this._orientationTarget = ori;
-            ori.addEventListener('change', listeners.orientationChange, false);
-        }
-        else if (win && win.addEventListener)
-        {
-            this._orientationTarget = win;
-            win.addEventListener('orientationchange', listeners.orientationChange, false);
-        }
+            if (ori && ori.addEventListener && ori.removeEventListener)
+            {
+                ori.addEventListener('change', onOrientationChange, false);
+                listeners.orientationChange = onOrientationChange;
+                this._orientationTarget = ori;
+            }
+            else if (win && win.addEventListener)
+            {
+                win.addEventListener('orientationchange', onOrientationChange, false);
+                listeners.orientationChange = onOrientationChange;
+                this._orientationTarget = win;
+            }
 
-        if (win && win.addEventListener)
+            if (win && win.addEventListener)
+            {
+                win.addEventListener('resize', onWindowResize, false);
+                listeners.windowResize = onWindowResize;
+            }
+        }
+        catch (err)
         {
-            win.addEventListener('resize', listeners.windowResize, false);
+            try
+            {
+                this.stopListeners();
+            }
+            catch (_e)
+            {
+                // Preserve original addEventListener error.
+            }
+
+            throw err;
         }
     },
 
@@ -712,20 +739,28 @@ var ScaleManager = new Class({
         var listeners = this.domlisteners;
         var target = this._orientationTarget;
         var win = typeof window !== 'undefined' ? window : null;
+        var g = slimUnsupported.createGuard();
 
-        if (target && listeners.orientationChange !== NOOP && target.removeEventListener)
+        try
         {
-            target.removeEventListener(target === win ? 'orientationchange' : 'change', listeners.orientationChange, false);
+            if (target && listeners.orientationChange !== NOOP && target.removeEventListener)
+            {
+                g.run(target.removeEventListener, target, target === win ? 'orientationchange' : 'change', listeners.orientationChange, false);
+            }
+
+            if (listeners.windowResize !== NOOP && win && win.removeEventListener)
+            {
+                g.run(win.removeEventListener, win, 'resize', listeners.windowResize, false);
+            }
+        }
+        finally
+        {
+            listeners.orientationChange = NOOP;
+            listeners.windowResize = NOOP;
+            this._orientationTarget = null;
         }
 
-        if (listeners.windowResize !== NOOP && win && win.removeEventListener)
-        {
-            win.removeEventListener('resize', listeners.windowResize, false);
-        }
-
-        listeners.orientationChange = NOOP;
-        listeners.windowResize = NOOP;
-        this._orientationTarget = null;
+        g.rethrow();
     },
 
     destroy: function ()

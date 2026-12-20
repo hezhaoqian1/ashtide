@@ -5506,6 +5506,107 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(resizeThrowMgr._booted).toBe(true);
       expect(resizeThrowEvents.listeners.get('prestep')?.length ?? 0).toBe(1);
       (resizeThrowMgr.destroy as () => void)();
+
+      // [R179-3 P2] ScaleManager.boot() throwing during startListeners() or game.events registration MUST roll back _booted=false,
+      // detach partial game.events & screen.orientation listeners, allow clean retry, and stopListeners() MUST isolate removeEventListener throws
+      {
+        dynScreen.orientation = oriA;
+        let failWinResizeOnce = true;
+        const origOriWinAdd = oriWin.addEventListener;
+        oriWin.addEventListener = (ev: string, fn: () => void) => {
+          if (ev === 'resize' && failWinResizeOnce) {
+            failWinResizeOnce = false;
+            throw new Error('scale-boot-win-resize-boom');
+          }
+          origOriWinAdd(ev, fn);
+        };
+        try {
+          const domThrowEvents = new TinyEmitter();
+          const domThrowMgr = new OriSlimScaleManager({
+            ...scaleGame,
+            events: domThrowEvents,
+            config: { ...scaleGame.config, scaleMode: SCALE_CONST.SCALE_MODE.NONE },
+          });
+          (domThrowMgr.preBoot as () => void)();
+          expect(() => (domThrowMgr.boot as () => void)()).toThrow('scale-boot-win-resize-boom');
+          expect(domThrowMgr._booted).toBe(false);
+          expect(domThrowEvents.listeners.get('prestep')?.length ?? 0).toBe(0);
+          expect(domThrowEvents.listeners.get('ready')?.length ?? 0).toBe(0);
+          expect(domThrowEvents.listeners.get('destroy')?.length ?? 0).toBe(0);
+          expect(oriAListeners.size).toBe(0);
+          expect(oriWinMap.get('resize')?.size ?? 0).toBe(0);
+          expect(domThrowMgr._orientationTarget).toBeNull();
+          expect((domThrowMgr.domlisteners as Record<string, unknown>).orientationChange).toBe(smNoop);
+          expect((domThrowMgr.domlisteners as Record<string, unknown>).windowResize).toBe(smNoop);
+          // Retry boot() after clearing fault MUST succeed with exactly 1 listener per target
+          expect(() => (domThrowMgr.boot as () => void)()).not.toThrow();
+          expect(domThrowMgr._booted).toBe(true);
+          expect(domThrowEvents.listeners.get('prestep')?.length ?? 0).toBe(1);
+          expect(domThrowEvents.listeners.get('ready')?.length ?? 0).toBe(1);
+          expect(domThrowEvents.listeners.get('destroy')?.length ?? 0).toBe(1);
+          expect(oriAListeners.size).toBe(1);
+          expect(oriWinMap.get('resize')?.size ?? 0).toBe(1);
+          (domThrowMgr.destroy as () => void)();
+          expect(oriAListeners.size).toBe(0);
+          expect(oriWinMap.get('resize')?.size ?? 0).toBe(0);
+        } finally {
+          oriWin.addEventListener = origOriWinAdd;
+        }
+
+        // Throwing game.events.once('ready', ...) during boot() MUST roll back _booted=false & detach already-bound 'prestep'
+        const evThrowEvents = new TinyEmitter();
+        let failReadyOnce = true;
+        const origOnce = evThrowEvents.once.bind(evThrowEvents);
+        evThrowEvents.once = (ev: string, fn: (...a: unknown[]) => void, ctx?: unknown) => {
+          if (ev === 'ready' && failReadyOnce) {
+            failReadyOnce = false;
+            throw new Error('scale-boot-ready-once-boom');
+          }
+          return origOnce(ev, fn, ctx);
+        };
+        const evThrowMgr = new OriSlimScaleManager({
+          ...scaleGame,
+          events: evThrowEvents,
+          config: { ...scaleGame.config, scaleMode: SCALE_CONST.SCALE_MODE.NONE },
+        });
+        (evThrowMgr.preBoot as () => void)();
+        expect(() => (evThrowMgr.boot as () => void)()).toThrow('scale-boot-ready-once-boom');
+        expect(evThrowMgr._booted).toBe(false);
+        expect(evThrowEvents.listeners.get('prestep')?.length ?? 0).toBe(0);
+        expect(evThrowEvents.listeners.get('ready')?.length ?? 0).toBe(0);
+        expect(evThrowEvents.listeners.get('destroy')?.length ?? 0).toBe(0);
+        expect(oriAListeners.size).toBe(0);
+        expect(oriWinMap.get('resize')?.size ?? 0).toBe(0);
+        expect(() => (evThrowMgr.boot as () => void)()).not.toThrow();
+        expect(evThrowMgr._booted).toBe(true);
+        expect(evThrowEvents.listeners.get('prestep')?.length ?? 0).toBe(1);
+        expect(oriAListeners.size).toBe(1);
+        expect(oriWinMap.get('resize')?.size ?? 0).toBe(1);
+        (evThrowMgr.destroy as () => void)();
+        expect(oriAListeners.size).toBe(0);
+        expect(oriWinMap.get('resize')?.size ?? 0).toBe(0);
+
+        // Throwing screen.orientation.removeEventListener in stopListeners() MUST still detach window resize & reset domlisteners/_orientationTarget
+        const stopIsoMgr = new OriSlimScaleManager({ ...scaleGame, events: new TinyEmitter() });
+        (stopIsoMgr.startListeners as () => void)();
+        expect(oriAListeners.size).toBe(1);
+        expect(oriWinMap.get('resize')?.size ?? 0).toBe(1);
+        const origOriARemove = oriA.removeEventListener;
+        oriA.removeEventListener = (ev: string, fn: () => void) => {
+          origOriARemove(ev, fn);
+          throw new Error('scale-stop-ori-remove-boom');
+        };
+        try {
+          expect(() => (stopIsoMgr.stopListeners as () => void)()).toThrow('scale-stop-ori-remove-boom');
+          expect(oriWinMap.get('resize')?.size ?? 0).toBe(0);
+          expect(stopIsoMgr._orientationTarget).toBeNull();
+          expect((stopIsoMgr.domlisteners as Record<string, unknown>).orientationChange).toBe(smNoop);
+          expect((stopIsoMgr.domlisteners as Record<string, unknown>).windowResize).toBe(smNoop);
+        } finally {
+          oriA.removeEventListener = origOriARemove;
+          (stopIsoMgr.destroy as () => void)();
+        }
+      }
     }
 
     // 11c. phaser-slim-camera-manager.cjs
@@ -12819,6 +12920,61 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(bodyDestroyedAfterInputThrow).toBe(true);
       expect(inputThrowGo.scene).toBeUndefined();
       expect(inputThrowGo._destroying).toBe(false);
+
+      // Case 4d [R179-2 P2]: Throwing preDestroy() MUST STILL emit Events.DESTROY before removeAllListeners() & complete full teardown
+      const preThrowEnv = makeGoScene();
+      const preThrowGo = new SlimGameObject(preThrowEnv.scene, 'Graphics');
+      preThrowGo.displayList = preThrowEnv.scene.sys.displayList;
+      preThrowEnv.displayItems.push(preThrowGo);
+      const preThrowLog: string[] = [];
+      const preDestroyEmitArgs: unknown[][] = [];
+      preThrowGo.preUpdate = () => undefined;
+      preThrowGo.postPipelines = [{}];
+      preThrowGo.resetPostPipeline = (d: boolean) => preThrowLog.push(`resetPost:${d}`);
+      preThrowGo.input = {};
+      preThrowGo.data = { destroy: () => preThrowLog.push('data') };
+      preThrowGo.body = { destroy: () => preThrowLog.push('body') };
+      preThrowGo.preFX = { destroy: () => preThrowLog.push('preFX') };
+      preThrowGo.postFX = { destroy: () => preThrowLog.push('postFX') };
+      preThrowGo.preDestroy = () => {
+        throw new Error('go-pre-destroy-boom');
+      };
+      (preThrowGo.on as (e: string, cb: (...a: unknown[]) => void) => void)(goEventsBarrel.DESTROY, (...args: unknown[]) => {
+        preDestroyEmitArgs.push(args);
+      });
+      expect(() => (preThrowGo.destroy as () => void)()).toThrow('go-pre-destroy-boom');
+      expect(preDestroyEmitArgs).toHaveLength(1);
+      expect(preDestroyEmitArgs[0]).toEqual([preThrowGo, false]);
+      expect(preThrowEnv.displayItems).toHaveLength(0);
+      expect(preThrowEnv.updateRemoved).toEqual([preThrowGo]);
+      expect(preThrowEnv.getInputCleared()).toBe(1);
+      expect(preThrowLog).toEqual(['resetPost:true', 'data', 'body', 'preFX', 'postFX']);
+      expect((preThrowGo.listeners as Map<string, unknown[]>).get(goEventsBarrel.DESTROY)?.length ?? 0).toBe(0);
+      expect(preThrowGo.scene).toBeUndefined();
+      expect(preThrowGo.active).toBe(false);
+      expect(preThrowGo.visible).toBe(false);
+      expect(preThrowGo._destroying).toBe(false);
+
+      // Case 4e [R179-2 P2]: Both preDestroy() (err1) and Events.DESTROY (err2) throw -> DESTROY still fires, err1 preserved, full teardown completes
+      const dualPreEnv = makeGoScene();
+      const dualPreGo = new SlimGameObject(dualPreEnv.scene, 'Image');
+      dualPreGo.displayList = dualPreEnv.scene.sys.displayList;
+      dualPreEnv.displayItems.push(dualPreGo);
+      let dualDestroyFired = 0;
+      let dualDataDestroyed = 0;
+      dualPreGo.data = { destroy: () => { dualDataDestroyed += 1; } };
+      dualPreGo.preDestroy = () => {
+        throw new Error('go-pre-destroy-err1');
+      };
+      (dualPreGo.on as (e: string, cb: () => void) => void)(goEventsBarrel.DESTROY, () => {
+        dualDestroyFired += 1;
+        throw new Error('go-destroy-emit-err2');
+      });
+      expect(() => (dualPreGo.destroy as () => void)()).toThrow('go-pre-destroy-err1');
+      expect([dualDestroyFired, dualDataDestroyed]).toEqual([1, 1]);
+      expect(dualPreEnv.displayItems).toHaveLength(0);
+      expect(dualPreGo.scene).toBeUndefined();
+      expect(dualPreGo._destroying).toBe(false);
     }
 
     // All 15 pruned GameObject methods fail loudly
@@ -19361,6 +19517,179 @@ describe('R166 QA-2/3/4 slim teardown & input active-state regressions', () => {
       expect([mgrOff.scene, mgrOff.systems, mgrOff.default, mgrOff.main, mgrOff._destroyed, mgrOff._destroying]).toEqual([
         null, null, null, undefined, true, false,
       ]);
+    }
+  });
+
+  it('[R179-1 P1] CameraManager guards add/render/update/onResize/resize/start/boot during shutdown() and destroy() against zombie customViewports scissor leaks and destroyed-camera matrix crashes', () => {
+    const RealClamp = loadCjsModule(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/Clamp.js'));
+    const RealAlphaSingle = loadCjsModule(resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/components/AlphaSingle.js'), (id) => {
+      if (id === '../../math/Clamp') return RealClamp;
+      throw new Error(`Unexpected R179-1 AlphaSingle require: ${id}`);
+    });
+    const RealVisible = loadCjsModule(resolve(CONFIG_ROOT, 'node_modules/phaser/src/gameobjects/components/Visible.js'));
+    const RealMathConst = loadCjsModule(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/const.js'));
+    const RealDegToRad = loadCjsModule(resolve(CONFIG_ROOT, 'node_modules/phaser/src/math/DegToRad.js'), (id) => {
+      if (id === './const') return RealMathConst;
+      throw new Error(`Unexpected R179-1 DegToRad require: ${id}`);
+    });
+    const SlimTransformMatrix = loadCjsModule(PHASER_SLIM_TRANSFORM_MATRIX, undefined, { Float32Array });
+    const SlimVector2 = loadCjsModule(PHASER_SLIM_VECTOR2);
+    const RealRectContains = loadCjsModule(resolve(CONFIG_ROOT, 'node_modules/phaser/src/geom/rectangle/Contains.js'));
+    const RealGeomConst = loadCjsModule(resolve(CONFIG_ROOT, 'node_modules/phaser/src/geom/const.js'));
+    const SlimRect = loadCjsModule(PHASER_SLIM_GEOM_RECTANGLE, (id) => {
+      if (id === 'phaser/src/geom/rectangle/Contains.js') return RealRectContains;
+      if (id === 'phaser/src/geom/const.js') return RealGeomConst;
+      throw new Error(`Unexpected R179-1 Rect require: ${id}`);
+    });
+    const SlimEffects = loadCjsModule(PHASER_SLIM_CAMERA_EFFECTS);
+    const SlimFxStub = loadCjsModule(PHASER_SLIM_FX_STUB);
+    const SlimPostPipeline = loadCjsModule(PHASER_SLIM_POST_PIPELINE, (id) => {
+      if (id === './phaser-slim-fx-stub.cjs') return SlimFxStub;
+      throw new Error(`Unexpected R179-1 PostPipeline require: ${id}`);
+    });
+
+    const SlimBaseCamera = loadCjsModule(PHASER_SLIM_BASE_CAMERA, (id) => {
+      if (id === './phaser-slim-components-index.cjs') return { AlphaSingle: RealAlphaSingle, Visible: RealVisible };
+      if (id === 'phaser/src/math/DegToRad.js') return RealDegToRad;
+      if (id === 'phaser/src/events/EventEmitter.js') return MiniEmitter;
+      if (id === 'phaser/src/cameras/2d/events/index.js') return { DESTROY: 'cameradestroy' };
+      if (id === './phaser-slim-geom-rectangle.cjs') return SlimRect;
+      if (id === 'phaser/src/gameobjects/components/TransformMatrix.js') return SlimTransformMatrix;
+      if (id === './phaser-slim-value-to-color.cjs') {
+        return (v: unknown) => ({ alpha: v === 'rgba(0,0,0,0)' ? 0 : 255, rgba: String(v) });
+      }
+      if (id === './phaser-slim-vector2.cjs') return SlimVector2;
+      throw new Error(`Unexpected R179-1 BaseCamera require: ${id}`);
+    });
+
+    const SlimCamera = loadCjsModule(PHASER_SLIM_CAMERA, (id) => {
+      if (id === 'phaser/src/cameras/2d/BaseCamera.js') return SlimBaseCamera;
+      if (id === './phaser-slim-components-index.cjs') return { PostPipeline: SlimPostPipeline };
+      if (id === './phaser-slim-camera-effects.cjs') return SlimEffects;
+      if (id === './phaser-slim-vector2.cjs') return SlimVector2;
+      throw new Error(`Unexpected R179-1 Camera require: ${id}`);
+    });
+
+    const SlimCameraManager = loadCjsModule(PHASER_SLIM_CAMERA_MANAGER, (id) => {
+      if (id === './phaser-slim-camera.cjs') return SlimCamera;
+      if (id === 'phaser/src/plugins/PluginCache.js') return { register: () => {} };
+      if (id === 'phaser/src/scale/events/index.js') return { RESIZE: 'resize' };
+      if (id === 'phaser/src/scene/events/index.js') {
+        return { BOOT: 'boot', START: 'start', UPDATE: 'update', SHUTDOWN: 'shutdown', DESTROY: 'destroy' };
+      }
+      throw new Error(`Unexpected R179-1 CameraManager require: ${id}`);
+    }) as new (scene: unknown) => Record<string, unknown>;
+
+    const makeRealScene = () => {
+      const events = new MiniEmitter();
+      const scaleEvents = new MiniEmitter();
+      const sceneManager = { customViewports: 0 };
+      const scene = {
+        sys: {
+          settings: { cameras: null },
+          events,
+          scale: { width: 1280, height: 720, on: scaleEvents.on.bind(scaleEvents), off: scaleEvents.off.bind(scaleEvents) },
+          game: { config: { roundPixels: false }, scale: scaleEvents, scene: sceneManager },
+        },
+      };
+      return { scene, events, scaleEvents, sceneManager };
+    };
+
+    // Subtest A: Mid-shutdown() callbacks (after cam0.matrix.destroy() sets cam0.matrix.matrix = null) MUST NOT leak customViewports or crash in render()/update()/onResize()/resize()/start()
+    {
+      const { scene, events, scaleEvents, sceneManager } = makeRealScene();
+      const mgr = new SlimCameraManager(scene);
+      events.emit('boot');
+      events.emit('start');
+      const cam0 = mgr.main as Record<string, unknown>;
+      const cam1 = (mgr.add as (x: number, y: number, w: number, h: number) => Record<string, unknown>)(0, 0, 1280, 720);
+      expect(sceneManager.customViewports).toBe(0);
+
+      let midAddResult: unknown = 'unset';
+      let renderCalls = 0;
+      let cam0UpdateCalls = 0;
+      let cam0SetSizeCalls = 0;
+      const origCam0Update = cam0.update as (t: number, d: number) => void;
+      const origCam0SetSize = cam0.setSize as (w: number, h: number) => unknown;
+      cam0.update = (t: number, d: number) => { cam0UpdateCalls += 1; origCam0Update.call(cam0, t, d); };
+      cam0.setSize = (w: number, h: number) => { cam0SetSizeCalls += 1; return origCam0SetSize.call(cam0, w, h); };
+
+      const mockRenderer = { render: () => { renderCalls += 1; } };
+      const mockDisplayList = { getChildren: () => [] };
+
+      (cam1.on as (ev: string, fn: () => void) => void)('cameradestroy', () => {
+        // cam0 is already destroyed here (cam0.matrix.matrix === null), while cam0.visible === true && cam0.alpha === 1!
+        expect((cam0.matrix as { matrix: unknown }).matrix).toBeNull();
+        midAddResult = (mgr.add as (x: number, y: number, w: number, h: number) => unknown)(10, 10, 200, 100);
+        (mgr.render as (r: unknown, d: unknown) => void)(mockRenderer, mockDisplayList);
+        events.emit('update', 16, 16);
+        scaleEvents.emit('resize', { width: 800, height: 600 }, { width: 800, height: 600 }, { width: 800, height: 600 }, 1280, 720);
+        (mgr.resize as (w: number, h: number) => void)(640, 360);
+        events.emit('start');
+      });
+
+      expect(() => (mgr.shutdown as () => void)()).not.toThrow();
+      expect(midAddResult).toBeNull();
+      expect([renderCalls, cam0UpdateCalls, cam0SetSizeCalls]).toEqual([0, 0, 0]);
+      expect(sceneManager.customViewports).toBe(0);
+      expect(mgr.cameras).toEqual([]);
+      expect(mgr.main).toBeUndefined();
+
+      // Post-shutdown() scene restart MUST still work cleanly
+      events.emit('start');
+      expect((mgr.cameras as unknown[]).length).toBe(1);
+      expect(mgr.main).toBeDefined();
+      const restartedSubCam = (mgr.add as (x: number, y: number, w: number, h: number) => Record<string, unknown>)(10, 10, 200, 100);
+      expect(restartedSubCam).not.toBeNull();
+      expect(sceneManager.customViewports).toBe(1);
+      (mgr.render as (r: unknown, d: unknown) => void)(mockRenderer, mockDisplayList);
+      expect(renderCalls).toBe(2);
+      (mgr.destroy as () => void)();
+      expect(sceneManager.customViewports).toBe(0);
+    }
+
+    // Subtest B: Mid-destroy() (both during cam1.destroy() and default.destroy()) and post-destroy() guards
+    {
+      const { scene, events, scaleEvents, sceneManager } = makeRealScene();
+      const mgr = new SlimCameraManager(scene);
+      events.emit('boot');
+      events.emit('start');
+      const cam0 = mgr.main as Record<string, unknown>;
+      const cam1 = (mgr.add as (x: number, y: number, w: number, h: number) => Record<string, unknown>)(0, 0, 1280, 720);
+      const defaultCam = mgr.default as Record<string, unknown>;
+
+      let midCamAdd: unknown = 'unset';
+      let midDefaultAdd: unknown = 'unset';
+      let renderCalls = 0;
+      const mockRenderer = { render: () => { renderCalls += 1; } };
+      const mockDisplayList = { getChildren: () => [] };
+
+      (cam1.on as (ev: string, fn: () => void) => void)('cameradestroy', () => {
+        expect((cam0.matrix as { matrix: unknown }).matrix).toBeNull();
+        midCamAdd = (mgr.add as (x: number, y: number, w: number, h: number) => unknown)(10, 10, 200, 100);
+        (mgr.render as (r: unknown, d: unknown) => void)(mockRenderer, mockDisplayList);
+        (mgr.update as (t: number, d: number) => void)(16, 16);
+        scaleEvents.emit('resize', { width: 800, height: 600 }, { width: 800, height: 600 }, { width: 800, height: 600 }, 1280, 720);
+        (mgr.resize as (w: number, h: number) => void)(640, 360);
+      });
+      (defaultCam.on as (ev: string, fn: () => void) => void)('cameradestroy', () => {
+        // shutdown() has already finished (_shuttingDown === false), but _destroying === true!
+        midDefaultAdd = (mgr.add as (x: number, y: number, w: number, h: number) => unknown)(10, 10, 200, 100);
+        (mgr.render as (r: unknown, d: unknown) => void)(mockRenderer, mockDisplayList);
+        (mgr.boot as () => void)();
+        (mgr.start as () => void)();
+      });
+
+      expect(() => (mgr.destroy as () => void)()).not.toThrow();
+      expect([midCamAdd, midDefaultAdd, renderCalls, sceneManager.customViewports]).toEqual([null, null, 0, 0]);
+      // Post-destroy() calls MUST all safely no-op / return null
+      expect((mgr.add as (x: number, y: number, w: number, h: number) => unknown)(10, 10, 200, 100)).toBeNull();
+      expect(() => (mgr.render as (r: unknown, d: unknown) => void)(mockRenderer, mockDisplayList)).not.toThrow();
+      expect(() => (mgr.update as (t: number, d: number) => void)(16, 16)).not.toThrow();
+      expect(() => (mgr.onResize as (...a: unknown[]) => void)({}, { width: 800, height: 600 }, {}, 1280, 720)).not.toThrow();
+      expect(() => (mgr.resize as (w: number, h: number) => void)(640, 360)).not.toThrow();
+      expect(() => (mgr.shutdown as () => void)()).not.toThrow();
+      expect([renderCalls, sceneManager.customViewports]).toEqual([0, 0]);
     }
   });
 
