@@ -40,7 +40,11 @@ import {
   isImplementedExpansionEffect,
   syncSlagPlateBarrierCapExpansion,
 } from './cardsExpansion.ts';
-import { DEFAULT_MAX_HP, DEFAULT_TURRET_SPEC } from './constants.ts';
+import {
+  DEFAULT_MAX_HP,
+  DEFAULT_TURRET_SPEC,
+  MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX,
+} from './constants.ts';
 import { nextFloat } from './rng.ts';
 import type {
   CardModifiers,
@@ -2251,10 +2255,22 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       );
 
       if (effect.killHeatRefund !== undefined) {
-        const nextRefund = sanitizeFinite(effect.killHeatRefund, 0, 0, 1.0);
+        const nextRefund = sanitizeFinite(
+          effect.killHeatRefund,
+          0,
+          0,
+          MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX,
+        );
         if (nextRefund > 0) {
-          const prevRefund = sanitizeFinite(cm.mutualFragilityKillHeatRefund ?? 0, 0, 0, 1.0);
-          cm.mutualFragilityKillHeatRefund = round4(clamp(prevRefund + nextRefund, 0, 1.0));
+          const prevRefund = sanitizeFinite(
+            cm.mutualFragilityKillHeatRefund ?? 0,
+            0,
+            0,
+            MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX,
+          );
+          cm.mutualFragilityKillHeatRefund = round4(
+            clamp(prevRefund + nextRefund, 0, MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX),
+          );
         }
       }
       break;
