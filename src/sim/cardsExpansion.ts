@@ -3757,6 +3757,39 @@ export function shouldTriggerOverheatExpansion(
 }
 
 /**
+ * Returns true when #22 chassis-redline-governor is actively locking cooling inside its Redline
+ * band (`heatRatio >= redlineMinRatio - 1e-9`), matching `engine.ts` (`applyMutualFragilityKillHeatRefund`).
+ */
+function isRedlineGovernorCoolingLocked(state: SimState, preHeat?: number): boolean {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasRedlineGovernor !== true) {
+    return false;
+  }
+  const turret = state.turret;
+  const maxHeat = sanitizeFinite(
+    turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  if (!(maxHeat > 0)) {
+    return false;
+  }
+  const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+  const checkHeat =
+    preHeat !== undefined && Number.isFinite(preHeat)
+      ? Math.max(curHeat, preHeat)
+      : curHeat;
+  const heatRatio = clamp(checkHeat / maxHeat, 0, 1);
+  const redlineMinRatio = clamp(
+    sanitizeFinite(turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1),
+    0,
+    1,
+  );
+  return heatRatio >= redlineMinRatio - 1e-9;
+}
+
+/**
  * Computes expansion passive cooling multiplier: while #22 红线稳压阀 is inside its live
  * Redline band [redlineMinRatio, forcedOverheatRatio), regulates passive cooling back to base
  * coolRate by neutralizing tuningCoolRateBonus (1 / (1 + tuningCoolRateBonus)).
@@ -6766,6 +6799,7 @@ export function onMainHitAsherExpansion(
   skipTwinBeamFilament = false,
   sourceProjWillContinuePierce = false,
   canRefundTerminalOnKill = false,
+  preHitHeat?: number,
 ): void {
   const em = state.expansionMods;
   if (em === undefined) {
@@ -6848,7 +6882,7 @@ export function onMainHitAsherExpansion(
   ) {
     const paidHeatShare = sanitizeFinite(sourceProjectile.shotHeatPerProjectile, 0, 0, 1_000_000);
     sourceProjectile.shotHeatPerProjectile = undefined;
-    if (!state.turret.overheated) {
+    if (!state.turret.overheated && !isRedlineGovernorCoolingLocked(state, preHitHeat)) {
       const refundRatio = clamp(
         sanitizeFinite(
           em.chokeBoreFirstPierceHeatRefundRatio,
@@ -7242,6 +7276,7 @@ export function onAsherKilledExpansion(
   isRicochetShot = false,
   volleyId = 0,
   critMultApplied?: number,
+  preKillHeat?: number,
 ): void {
   // Snapshot ember/arc statuses BEFORE releaseAsherEmberCharges clears them so #45 contagion sees them
   const deadEmberCount = Math.max(0, Math.trunc(deadAsher.emberChargeCount ?? 0));
@@ -7269,7 +7304,7 @@ export function onAsherKilledExpansion(
 
   // #48 雷暴压境潮: spitter or boss-escort kill triggers 6-hop highway storm chain + 12 heat vent
   if (em.hasStormPylonSurge === true && state.phase === 'combat') {
-    handleStormPylonSurgeOnKill(state, deadAsher, damageSource, events, callbacks);
+    handleStormPylonSurgeOnKill(state, deadAsher, damageSource, events, callbacks, preKillHeat);
   }
 
   // #50 破罩反震壁: close-defense kill (excluding #50's own bulwark_slam) within 160 road units (120px) of defenseLineY rebuilds +2 barrier (capped at 8/tide)
@@ -8920,6 +8955,7 @@ function resetBatch2BCombatState(em: ExpansionCardModifiers, resetCooldowns: boo
 }
 
 const ZERO_CIRCULAR_BLAST_RESULT = { hitCount: 0, anyKilled: false } as const;
+const circularBlastResultScratch = { hitCount: 0, anyKilled: false };
 
 export function applyCircularExpansionBlast(
   state: SimState, cx: number, cy: number, radiusPx: number, rawDamage: number, armorShred: number,
@@ -8982,7 +9018,9 @@ export function applyCircularExpansionBlast(
       callbacks.applyImmediateKnockback(state, batch2bBlastSurvivedScratch, knockbackPx);
     }
   } finally { batch2bBlastTargetsScratch.length = 0; batch2bBlastSurvivedScratch.length = 0; }
-  return { hitCount, anyKilled };
+  circularBlastResultScratch.hitCount = hitCount;
+  circularBlastResultScratch.anyKilled = anyKilled;
+  return circularBlastResultScratch;
 }
 
 function detonateFurnaceOverpressureBlast(
@@ -11684,6 +11722,7 @@ function handleStormPylonSurgeOnKill(
   damageSource: ExpansionDamageSource | undefined,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  preKillHeat?: number,
 ): void {
   const em = state.expansionMods;
   if (
@@ -11713,7 +11752,11 @@ function handleStormPylonSurgeOnKill(
     0,
     1_000,
   );
-  if (heatVent > 0 && !state.turret.overheated) {
+  if (
+    heatVent > 0 &&
+    !state.turret.overheated &&
+    !isRedlineGovernorCoolingLocked(state, preKillHeat)
+  ) {
     const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
     if (curHeat > 0) {
       state.turret.heat = Math.max(0, round4(curHeat - heatVent));
