@@ -202,8 +202,8 @@ describe('[Audit R39] M5-17A 3-Defect Closure (2x P1 + 1x P2)', () => {
         `${tc.label} Flash 100% outer translucent glow alpha (${outer.alpha}) must stay strictly < 0.99 (<= 0.98)`,
       ).toBeLessThanOrEqual(0.98);
 
-      // Replicate audit-r22.test.ts:780-810 opaque-underlay CR >= 3.0 check across EVERY foreground tri
-      const structuralSkip = new Set([0x11151d, 0x181c24, 0x5d6775, 0x7e8896, 0x9aa4b2, 0xb6c0ce, 0xd9cbb5]);
+      // Replicate exact audit-r22.test.ts:793 opaque-underlay CR >= 3.0 check (strictly NOT skipping 0xb6c0ce dart alloy!)
+      const structuralSkip = new Set([0x11151d, 0x181c24, 0x5d6775, 0x7e8896, 0x9aa4b2, 0xd9cbb5]);
       for (let i = 0; i < spy.triangles.length; i += 1) {
         const tri = spy.triangles[i]!;
         if (tri.color === DARK_BACKING_HEX || structuralSkip.has(tri.color)) continue;
@@ -304,14 +304,16 @@ describe('[Audit R39] M5-17A 3-Defect Closure (2x P1 + 1x P2)', () => {
   });
 
   it('3. [R39 #3 P2] verifies 2x Bulwark aura + #464b56 contrast across escalating_lance p=0..5, delayed_mortar 0.70 boundary & 0.56*shellR collar containment, returning_blade redline hover/stationary 0 wake, and cold baseline locks', () => {
-    // 3a. 2x Bulwark aura + #464b56 contrast & 101-step monotonicity across escalating_lance p=0..5
-    // Uses matched Flash tier for Bulwark aura (matching audit-r40 contract) plus bare #333845 / #464b56
+    // 3a. 2x Bulwark aura (exact 1.35Hz peak 185.19ms & trough 555.56ms) + #464b56 contrast & 101-step monotonicity
+    // across escalating_lance p=0..5 AND all 4 other specialized redline deliveries (checking BOTH bare AND 2x-stacked monotonicity)
     const auraScratch = createBulwarkAuraToneScratch();
     for (const piercedCount of [0, 1, 2, 3, 4, 5] as const) {
       for (const baseSurf of [0x333845, 0x464b56] as const) {
-        for (const timeMs of [0, 286, 571] as const) {
-          let prevF = -1;
-          let prev8 = -1;
+        for (const timeMs of [0, 185.19, 555.56] as const) {
+          let prevBareF = -1;
+          let prevBare8 = -1;
+          let prev2xF = -1;
+          let prev2x8 = -1;
           for (let step = 0; step <= 100; step += 1) {
             const flashOn = step > 0;
             const flashVal = step / 100;
@@ -344,19 +346,96 @@ describe('[Audit R39] M5-17A 3-Defect Closure (2x P1 + 1x P2)', () => {
             const m2x = compositeMetrics(sheath.color, sheath.alpha, over2x);
             expect(
               m2x.crFloat,
-              `lance p=${piercedCount} @${step}% vs 0x${baseSurf.toString(16)}+2x(0x${over2x.toString(16)}) CR >= 3.05`,
+              `lance p=${piercedCount} @${step}% t=${timeMs} vs 0x${baseSurf.toString(16)}+2x(0x${over2x.toString(16)}) CR >= 3.05`,
             ).toBeGreaterThanOrEqual(3.05);
             expect(
               m2x.cr8,
-              `lance p=${piercedCount} @${step}% vs 0x${baseSurf.toString(16)}+2x 8-bit CR >= 3.05`,
+              `lance p=${piercedCount} @${step}% t=${timeMs} vs 0x${baseSurf.toString(16)}+2x 8-bit CR >= 3.05`,
             ).toBeGreaterThanOrEqual(3.05);
-            if (prevF >= 0) {
-              expect(mBare.lumFloat).toBeGreaterThanOrEqual(prevF - 1e-12);
-              expect(mBare.lum8).toBeGreaterThanOrEqual(prev8 - 1e-12);
+            if (prevBareF >= 0) {
+              expect(mBare.lumFloat).toBeGreaterThanOrEqual(prevBareF - 1e-12);
+              expect(mBare.lum8).toBeGreaterThanOrEqual(prevBare8 - 1e-12);
+              expect(m2x.lumFloat, `lance p=${piercedCount} 2x float mono @${step}%`).toBeGreaterThanOrEqual(
+                prev2xF - 1e-12,
+              );
+              expect(m2x.lum8, `lance p=${piercedCount} 2x 8-bit mono @${step}%`).toBeGreaterThanOrEqual(
+                prev2x8 - 1e-12,
+              );
             }
-            prevF = mBare.lumFloat;
-            prev8 = mBare.lum8;
+            prevBareF = mBare.lumFloat;
+            prevBare8 = mBare.lum8;
+            prev2xF = m2x.lumFloat;
+            prev2x8 = m2x.lum8;
           }
+        }
+      }
+    }
+
+    // Also verify all 4 other specialized redline deliveries at exact Bulwark peak (185.19ms) over #333845+2x & #464b56+2x
+    const otherDeliveries: ReadonlyArray<{
+      readonly label: string;
+      readonly proj: DeliveryProjectileSnapshot;
+      readonly pickTri: (fg: readonly RecordedTri[]) => RecordedTri;
+    }> = [
+      {
+        label: 'pierce_slug:wake',
+        proj: { x: 270, y: 440, vx: 0, vy: -940, radius: 6, delivery: 'pierce_slug', inRedline: true },
+        pickTri: (fg) => fg[0]!,
+      },
+      {
+        label: 'breach_scatter:fan',
+        proj: { x: 270, y: 440, vx: 0, vy: -860, radius: 5, delivery: 'breach_scatter', inRedline: true },
+        pickTri: (fg) => fg[0]!,
+      },
+      {
+        label: 'delayed_mortar:reticle',
+        proj: {
+          x: 270,
+          y: 440,
+          vx: 0,
+          vy: -420,
+          radius: 7,
+          delivery: 'delayed_mortar',
+          targetX: 270,
+          targetY: 260,
+          blastRadius: 68,
+          fuseProgress: 0.94,
+          inRedline: true,
+        },
+        pickTri: (fg) => fg[0]!,
+      },
+      {
+        label: 'returning_blade:return_rim',
+        proj: { x: 270, y: 440, vx: 0, vy: 880, radius: 9, delivery: 'returning_blade', bladePhase: 'return', inRedline: true },
+        pickTri: (fg) => fg[2]!,
+      },
+    ];
+    for (const d of otherDeliveries) {
+      for (const baseSurf of [0x333845, 0x464b56] as const) {
+        let prev2xF = -1;
+        let prev2x8 = -1;
+        for (let step = 0; step <= 100; step += 1) {
+          const flashOn = step > 0;
+          const flashVal = step / 100;
+          fillBulwarkAuraVisualTone(auraScratch, flashOn, flashVal, 185.19);
+          const over1x = compositeHexOver(auraScratch.fillColor, auraScratch.fillAlpha, baseSurf);
+          const over2x = compositeHexOver(auraScratch.fillColor, auraScratch.fillAlpha, over1x);
+          const spy = new AuditSpyWebGL();
+          drawDeliveryProjectile(spy, d.proj, flashOn, flashVal, 125, undefined, undefined, true, 'foreground');
+          const tri = d.pickTri(spy.triangles);
+          const m2x = compositeMetrics(tri.color, tri.alpha, over2x);
+          expect(m2x.crFloat, `${d.label} @${step}% vs 0x${baseSurf.toString(16)}+2x peak CR >= 3.05`).toBeGreaterThanOrEqual(
+            3.05,
+          );
+          expect(m2x.cr8, `${d.label} @${step}% vs 0x${baseSurf.toString(16)}+2x peak 8-bit CR >= 3.05`).toBeGreaterThanOrEqual(
+            3.05,
+          );
+          if (prev2xF >= 0) {
+            expect(m2x.lumFloat).toBeGreaterThanOrEqual(prev2xF - 1e-12);
+            expect(m2x.lum8).toBeGreaterThanOrEqual(prev2x8 - 1e-12);
+          }
+          prev2xF = m2x.lumFloat;
+          prev2x8 = m2x.lum8;
         }
       }
     }
@@ -398,8 +477,8 @@ describe('[Audit R39] M5-17A 3-Defect Closure (2x P1 + 1x P2)', () => {
         at90.triangles[0]!.color,
       );
 
-      // reducedMotion=false pulse trough & peak 101-step monotonicity on redline terminal inner ring
-      for (const timeMs of [0, 140, 280] as const) {
+      // reducedMotion=false exact 1.45Hz pulse peak (172.41ms) & trough (517.24ms) 101-step monotonicity on redline terminal inner ring
+      for (const timeMs of [0, 172.41, 517.24] as const) {
         let prevF = -1;
         let prev8 = -1;
         for (let step = 0; step <= 100; step += 1) {

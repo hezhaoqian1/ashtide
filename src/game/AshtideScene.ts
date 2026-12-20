@@ -28188,6 +28188,8 @@ export class AshtideScene extends Phaser.Scene {
             (ev as { readonly isDot?: boolean }).isDot !== true &&
             Number.isFinite(ev.x) &&
             Number.isFinite(ev.y) &&
+            Math.abs(ev.x) <= 1e6 &&
+            Math.abs(ev.y) <= 1e6 &&
             Number.isFinite(ev.piercedCount) &&
             ev.piercedCount >= 2 &&
             pierceImpactRingsThisTick < 3

@@ -1,8 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
-import { DEFAULT_ACCESSIBILITY } from '../src/render/index.ts';
+import {
+  createBulwarkAuraToneScratch,
+  DEFAULT_ACCESSIBILITY,
+  fillBulwarkAuraVisualTone,
+} from '../src/render/index.ts';
 import {
   DEFENSE_LINE_Y,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  stepSim,
+  TOP_ENGAGE_Y,
+  TURRET_X,
   turretDefToSimSpec,
   type Asher,
   type HitEvent,
@@ -636,6 +645,8 @@ describe('M5-18: Deep-Pierce Impact Ring Visual Feedback (ev.piercedCount >= 2)'
         { piercedCount: 6, expectedColor: 0xfde047, startRadius: 6.5, endRadius: 30, lifeMs: 170, alpha: 0.84 },
         { piercedCount: 99, expectedColor: 0xfde047, startRadius: 6.5, endRadius: 30, lifeMs: 170, alpha: 0.84 },
         { piercedCount: 1e9, expectedColor: 0xfde047, startRadius: 6.5, endRadius: 30, lifeMs: 170, alpha: 0.84 },
+        { piercedCount: 1e308, expectedColor: 0xfde047, startRadius: 6.5, endRadius: 30, lifeMs: 170, alpha: 0.84 },
+        { piercedCount: Number.MAX_VALUE, expectedColor: 0xfde047, startRadius: 6.5, endRadius: 30, lifeMs: 170, alpha: 0.84 },
       ];
 
       for (let i = 0; i < cases.length; i += 1) {
@@ -1295,6 +1306,199 @@ describe('M5-18: Deep-Pierce Impact Ring Visual Feedback (ev.piercedCount >= 2)'
         expect(tri.y1).toBeLessThanOrEqual(DEFENSE_LINE_Y + 0.01);
         expect(tri.y2).toBeLessThanOrEqual(DEFENSE_LINE_Y + 0.01);
       }
+
+      s.events.emit('shutdown');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 7. [Audit R39-R2 #1 P1 & #3 P2] Out-of-range finite coords (|x/y|>1e6), non-vacuous
+  //    340ms cooldown lock, real stepSim end-to-end column pierce, 2x Bulwark WCAG, 4-edge clip
+  // -------------------------------------------------------------------------
+  describe('[Audit R39-R2] magnitude guard (<= 1e6), non-vacuous cooldown, stepSim e2e, 2x Bulwark & 4-edge clip', () => {
+    it('rejects |ev.x| > 1e6 and |ev.y| > 1e6 (incl. +-2e6 & 1e308) with 0 ghost rings, 0 per-tick budget burn, and 0 340ms cooldown lock', () => {
+      const { s } = createSceneHarness();
+      const saturateP3Particles = () => {
+        for (const p of s.particles) {
+          p.active = true;
+          (p as unknown as { priority: number }).priority = 3;
+          (p as unknown as { isAmbient: boolean }).isAmbient = false;
+          (p as unknown as { remainingMs: number }).remainingMs = 500;
+          (p as unknown as { lifeMs: number }).lifeMs = 500;
+        }
+      };
+      clearRingsAndCooldowns(s);
+      saturateP3Particles();
+
+      // Baseline proof: non-pierced hit with full P3 particle pool leaves hitImpactRingBrightCooldownMs === 0 (emitHitSparks skipped acquireSparkBright)
+      s.consumeSimEvents([makeHitEvent({ tick: 400, x: 270, y: 420, piercedCount: 0, flashMs: 0 })]);
+      expect(s.hitImpactRingBrightCooldownMs, 'emitHitSparks skipped cleanly with full P3 pool').toBe(0);
+
+      // [R39-R2 #1 P1] Out-of-range finite coords MUST NOT spawn ghost rings, burn per-tick cap, or lock hitImpactRingBrightCooldownMs
+      clearRingsAndCooldowns(s);
+      saturateP3Particles();
+      const outOfRangeEvents: SimEvent[] = [
+        makeHitEvent({ tick: 401, targetId: 1, x: 2e6, y: 420, piercedCount: 4, flashMs: 0 }),
+        makeHitEvent({ tick: 401, targetId: 2, x: -2e6, y: 420, piercedCount: 4, flashMs: 0 }),
+        makeHitEvent({ tick: 401, targetId: 3, x: 270, y: 1e308, piercedCount: 5, flashMs: 0 }),
+        makeHitEvent({ tick: 401, targetId: 4, x: 270, y: -1e308, piercedCount: 5, flashMs: 0 }),
+      ];
+      s.consumeSimEvents(outOfRangeEvents);
+      expect(s.impactRings.filter((r) => r.active).length, '0 ghost rings for |x/y|>1e6').toBe(0);
+      expect(s.hitImpactRingBrightCooldownMs, '0 340ms ring cooldown lock for |x/y|>1e6').toBe(0);
+
+      // Same tick: 3 out-of-range events followed by 3 valid in-bounds events MUST emit all 3 valid bright rings (0 budget starvation)
+      clearRingsAndCooldowns(s);
+      saturateP3Particles();
+      s.consumeSimEvents([
+        makeHitEvent({ tick: 402, targetId: 10, x: 2e6, y: 420, piercedCount: 4, flashMs: 0 }),
+        makeHitEvent({ tick: 402, targetId: 11, x: -2e6, y: 420, piercedCount: 4, flashMs: 0 }),
+        makeHitEvent({ tick: 402, targetId: 12, x: 270, y: 2e6, piercedCount: 4, flashMs: 0 }),
+        makeHitEvent({ tick: 402, targetId: 13, x: 240, y: 420, piercedCount: 2, flashMs: 0 }),
+        makeHitEvent({ tick: 402, targetId: 14, x: 270, y: 420, piercedCount: 3, flashMs: 0 }),
+        makeHitEvent({ tick: 402, targetId: 15, x: 300, y: 420, piercedCount: 4, flashMs: 0 }),
+      ]);
+      const validRings = s.impactRings.filter((r) => r.active);
+      expect(validRings.length, '3 valid pierced hits emit all 3 rings after 3 out-of-range hits').toBe(3);
+      expect(validRings.every((r) => Math.abs(r.x) <= 1e6 && Math.abs(r.y) <= 1e6 && r.bright)).toBe(true);
+      // Non-vacuous cooldown proof: particle pool was full so emitHitSparks exited before acquireSparkBright — M5-18 itself locked 340ms!
+      expect(s.hitImpactRingBrightCooldownMs, 'M5-18 independently locks 340ms cooldown when sparks skipped').toBe(340);
+
+      s.events.emit('shutdown');
+    });
+
+    it('triggers real cyan (p=2..3) & gold (p>=4) pierce rings end-to-end via real stepSim ashlance column penetration', () => {
+      const { s } = createSceneHarness();
+      clearRingsAndCooldowns(s);
+      s.sim.turret.spec = turretDefToSimSpec(TURRET_BY_ID.ashlance);
+      s.sim.turret.heat = 0;
+      s.sim.turret.inRedlineZone = false;
+      s.sim.turret.overheated = false;
+      s.sim.turret.fireCooldown = 0;
+      s.sim.turret.aimAngle = -Math.PI / 2;
+      s.sim.ashers.length = 0;
+
+      // Line up 5 non-shielded ashers straight ahead of TURRET_X so 1 ashlance rail spear pierces all 5 (piercedCount = 0..4)
+      for (let i = 0; i < 5; i += 1) {
+        s.sim.ashers.push({
+          id: 900 + i,
+          kind: 'ash-runner',
+          archetype: 'fast',
+          x: TURRET_X,
+          y: 660 - i * 48,
+          vx: 0,
+          vy: 0,
+          radius: 16,
+          hp: 5000,
+          maxHp: 5000,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          speed: 0,
+          contactDamage: 1,
+          threatWeight: 1,
+          isBoss: false,
+          hitFlashMs: 0,
+          burnTicks: 0,
+          burnDps: 0,
+          slowTicks: 0,
+          slowFactor: 1,
+        } as unknown as Asher);
+      }
+
+      const seenPierceColors = new Set<number>();
+      for (let step = 0; step < 30; step += 1) {
+        const evs = stepSim(s.sim, { aimX: TURRET_X, aimY: 200, holdFire: step === 0 });
+        // Force deterministic non-crit hits so M5-18 deep-pierce path exercises (independent of RNG crit roll)
+        const deterministicEvs = evs.map((ev) =>
+          ev.type === 'hit' ? { ...ev, isCrit: false } : ev,
+        );
+        s.consumeSimEvents(deterministicEvs);
+        for (const r of s.impactRings) {
+          if (r.active && (r.color === 0x7dd3fc || r.color === 0xfde047)) {
+            seenPierceColors.add(r.color);
+          }
+        }
+      }
+      expect(seenPierceColors.has(0x7dd3fc), 'real stepSim column pierce emits cyan (p=2..3) ring').toBe(true);
+      expect(seenPierceColors.has(0xfde047), 'real stepSim column pierce emits gold (p>=4) ring').toBe(true);
+      s.events.emit('shutdown');
+    });
+
+    it('clears WCAG >= 3.05:1 over 2x peak Bulwark aura and clips cleanly on all 4 highway edges plus below-defense-line WORLD_PROJECTILE_CLIP_BOUNDS', () => {
+      const { s } = createSceneHarness();
+      const aura = createBulwarkAuraToneScratch();
+      const packRgb = (rgb: readonly [number, number, number]) =>
+        ((Math.round(rgb[0]) & 0xff) << 16) | ((Math.round(rgb[1]) & 0xff) << 8) | (Math.round(rgb[2]) & 0xff);
+
+      // 2x peak (185.19ms) Bulwark aura over #333845 at Flash 0% and 100% for both cyan (p=2) and gold (p=4)
+      for (const [piercedCount, expectedFull] of [
+        [2, 0x7dd3fc],
+        [4, 0xfde047],
+      ] as const) {
+        for (const [flashOn, flashVal] of [
+          [false, 0],
+          [true, 1],
+        ] as const) {
+          clearRingsAndCooldowns(s);
+          s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: flashOn, flashIntensity: flashVal };
+          s.consumeSimEvents([makeHitEvent({ tick: 500, x: 270, y: 400, piercedCount })]);
+          for (const p of s.particles) p.active = false;
+          s.fxGfx.clear();
+          s.renderWorld(1);
+          const fgTri = s.fxGfx.triangles.find((t) => t.color !== 0x0d1015 && t.alpha >= 0.65)!;
+          expect(fgTri).toBeDefined();
+          if (flashOn) expect(fgTri.color).toBe(expectedFull);
+          fillBulwarkAuraVisualTone(aura, flashOn, flashVal, 185.19);
+          const bg1 = packRgb(blendFloat(aura.fillColor, aura.fillAlpha, 0x333845));
+          const bg2 = packRgb(blendFloat(aura.fillColor, aura.fillAlpha, bg1));
+          const cr = contrastRatioRgb(blendFloat(fgTri.color, fgTri.alpha, bg2), unpackHex(bg2));
+          expect(cr, `p=${piercedCount} flash=${flashVal} CR over #333845+2x peak Bulwark >= 3.05`).toBeGreaterThanOrEqual(
+            3.05,
+          );
+        }
+      }
+
+      // 4-edge highway clip (left ROAD_LEFT=50, right ROAD_RIGHT=490, top TOP_ENGAGE_Y=74) + below-defense-line y>=820 (<=906)
+      const edgeCases: ReadonlyArray<{
+        readonly label: string;
+        readonly x: number;
+        readonly y: number;
+        readonly maxY: number;
+      }> = [
+        { label: 'left-rail', x: ROAD_LEFT + 3, y: 400, maxY: DEFENSE_LINE_Y },
+        { label: 'right-rail', x: ROAD_RIGHT - 3, y: 400, maxY: DEFENSE_LINE_Y },
+        { label: 'top-engage', x: 270, y: TOP_ENGAGE_Y + 3, maxY: DEFENSE_LINE_Y },
+        { label: 'below-defense-line', x: 270, y: DEFENSE_LINE_Y + 8, maxY: 906 },
+      ];
+      for (const ec of edgeCases) {
+        clearRingsAndCooldowns(s);
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+        s.consumeSimEvents([makeHitEvent({ tick: 520, x: ec.x, y: ec.y, piercedCount: 4 })]);
+        for (const p of s.particles) p.active = false;
+        const ring = s.impactRings.find((r) => r.active && r.color === 0xfde047)!;
+        expect(ring, `${ec.label}: ring spawned`).toBeDefined();
+        ring.elapsedMs = ring.lifeMs * 0.5;
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        const tris = s.fxGfx.triangles.filter((t) => t.color === 0xfde047 || t.color === 0x0d1015);
+        expect(tris.length, `${ec.label}: emits clipped ring tris`).toBeGreaterThan(0);
+        for (const t of tris) {
+          for (const vx of [t.x0, t.x1, t.x2]) {
+            expect(vx, `${ec.label} x >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 0.01);
+            expect(vx, `${ec.label} x <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 0.01);
+          }
+          for (const vy of [t.y0, t.y1, t.y2]) {
+            expect(vy, `${ec.label} y >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 0.01);
+            expect(vy, `${ec.label} y <= ${ec.maxY}`).toBeLessThanOrEqual(ec.maxY + 0.01);
+          }
+        }
+      }
+      // Also confirm below-defense-line ring actually extends past DEFENSE_LINE_Y (switching to WORLD_PROJECTILE_CLIP_BOUNDS)
+      const belowMaxY = Math.max(...s.fxGfx.triangles.flatMap((t) => [t.y0, t.y1, t.y2]));
+      expect(belowMaxY, 'below-defense-line ring renders below DEFENSE_LINE_Y within <=906').toBeGreaterThan(
+        DEFENSE_LINE_Y + 5,
+      );
 
       s.events.emit('shutdown');
     });
