@@ -727,8 +727,8 @@ function coalesceDeployable(
     s.dk[k] = kind;
     s.dx[k] = x;
   } else if (
-    kind === 'arc_pylon' ||
-    (kind === 'weld_drone' && s.dk[k] !== 'arc_pylon') ||
+    (kind === 'arc_pylon' && s.dk[k] !== 'arc_pylon') ||
+    (kind === 'weld_drone' && s.dk[k] !== 'arc_pylon' && s.dk[k] !== 'weld_drone') ||
     (s.dk[k] === undefined && kind !== undefined)
   ) {
     s.dk[k] = kind;
@@ -738,6 +738,10 @@ function coalesceDeployable(
   } else if (!isFiniteNum(s.dx[k]!) && isFiniteNum(x)) {
     s.dx[k] = x;
   }
+}
+
+function updateSpatialMean(prevMean: number, nextCount: number, x: number): number {
+  return nextCount === 1 ? x : prevMean + (x / nextCount - prevMean / nextCount);
 }
 
 function isBossTargetSuppressed(
@@ -2117,16 +2121,17 @@ export class ProceduralSoundEngine {
     let guardrailX = Number.NaN;
     let hasArcChain = false;
     let arcChainViaPylon = false;
-    let arcChainXSum = 0;
+    let arcChainXMean = 0;
     let arcChainXCount = 0;
     let hasPainShackle = false;
-    let painShackleXSum = 0;
+    let painShackleXMean = 0;
     let painShackleXCount = 0;
     let hasShieldDischarge = false;
     let maxShieldSpent = 0;
     let hasSlagMineDetonate = false;
     let slagMineEmpowered = false;
     let slagMineX = Number.NaN;
+    let slagMineEmpoweredX = Number.NaN;
     let hasEmergencyBulkhead = false;
     let maxEmergencyBulkheadInvulnTicks = 0;
     let maxSlagContagionChainDepth = 0;
@@ -2139,14 +2144,14 @@ export class ProceduralSoundEngine {
     let filamentSpawnXSum = 0;
     let filamentSpawnXCount = 0;
     let piercedHitCount = 0;
-    let piercedHitXSum = 0;
+    let piercedHitXMean = 0;
     let piercedHitXCount = 0;
     let maxPiercedCount = 0;
     let maxPiercedHardness: number | undefined = undefined;
     let maxPiercedDamage: number | undefined = undefined;
     let maxPiercedDamageAtMaxCount: number | undefined = undefined;
     let normalKillCount = 0;
-    let normalKillXSum = 0;
+    let normalKillXMean = 0;
     let normalKillXCount = 0;
     let firstNormalKillKind: string | undefined = undefined;
     let hasCritNormalKill = false;
@@ -2315,8 +2320,8 @@ export class ProceduralSoundEngine {
               const pc = sanitizePiercedCount(event.piercedCount);
               if (pc >= 1) {
                 if (isFiniteNum(event.x)) {
-                  piercedHitXSum += event.x;
                   piercedHitXCount += 1;
+                  piercedHitXMean = updateSpatialMean(piercedHitXMean, piercedHitXCount, event.x);
                 }
                 if (piercedHitCount === 0 || pc > maxPiercedCount) {
                   maxPiercedCount = pc;
@@ -2367,8 +2372,8 @@ export class ProceduralSoundEngine {
             } else {
               normalKillCount += 1;
               if (isFiniteNum(event.x)) {
-                normalKillXSum += event.x;
                 normalKillXCount += 1;
+                normalKillXMean = updateSpatialMean(normalKillXMean, normalKillXCount, event.x);
               }
               if (normalKillCount === 1) {
                 firstNormalKillKind = event.kind;
@@ -2612,21 +2617,21 @@ export class ProceduralSoundEngine {
           case 'arc_chain': {
             const midX =
               isFiniteNum(event.fromX) && isFiniteNum(event.toX)
-                ? (event.fromX + event.toX) * 0.5
+                ? event.fromX * 0.5 + event.toX * 0.5
                 : isFiniteNum(event.toX)
                   ? event.toX
                   : event.fromX;
             if (event.arcSource === 'shackle') {
               hasPainShackle = true;
               if (isFiniteNum(midX)) {
-                painShackleXSum += midX;
                 painShackleXCount += 1;
+                painShackleXMean = updateSpatialMean(painShackleXMean, painShackleXCount, midX);
               }
             } else if (event.arcSource !== 'capacitor') {
               hasArcChain = true;
               if (isFiniteNum(midX)) {
-                arcChainXSum += midX;
                 arcChainXCount += 1;
+                arcChainXMean = updateSpatialMean(arcChainXMean, arcChainXCount, midX);
               }
               if (event.viaPylon || event.arcSource === 'pylon') {
                 arcChainViaPylon = true;
@@ -2796,14 +2801,14 @@ export class ProceduralSoundEngine {
             if (!hasSlagMineDetonate) {
               hasSlagMineDetonate = true;
               slagMineX = event.x;
-            } else if (
-              isFiniteNum(event.x) &&
-              ((event.empowered === true && !slagMineEmpowered) || !isFiniteNum(slagMineX))
-            ) {
+            } else if (!isFiniteNum(slagMineX) && isFiniteNum(event.x)) {
               slagMineX = event.x;
             }
             if (event.empowered === true) {
               slagMineEmpowered = true;
+              if (!isFiniteNum(slagMineEmpoweredX) && isFiniteNum(event.x)) {
+                slagMineEmpoweredX = event.x;
+              }
             }
             break;
           case 'cinderlet_detonate':
@@ -3038,7 +3043,7 @@ export class ProceduralSoundEngine {
         this.playEmberDetonate(bv[1]!);
       }
       if (hasSlagMineDetonate) {
-        this.x(slagMineX);
+        this.x(isFiniteNum(slagMineEmpoweredX) ? slagMineEmpoweredX : slagMineX);
         this.playSlagMineDetonate(slagMineEmpowered);
       }
       if (bh[8] !== 0) {
@@ -3046,7 +3051,7 @@ export class ProceduralSoundEngine {
         this.playCinderletDetonate(bv[8]!);
       }
       if (normalKillCount > 0 && this.canSynthesize()) {
-        const killAvgX = normalKillXCount > 0 ? normalKillXSum / normalKillXCount : Number.NaN;
+        const killAvgX = normalKillXCount > 0 ? normalKillXMean : Number.NaN;
         if (normalKillCount >= 3) {
           this.x(killAvgX);
           const playedSweep = this.playMultiKillSweep(
@@ -3076,9 +3081,7 @@ export class ProceduralSoundEngine {
         this.playOverkillBlast(bestOverkillRadius);
       }
       if (hasArcChain) {
-        this.x(
-          arcChainXCount > 0 ? arcChainXSum / arcChainXCount : Number.NaN,
-        );
+        this.x(arcChainXCount > 0 ? arcChainXMean : Number.NaN);
         this.playArcChain(arcChainViaPylon);
       }
       if (bh[7] !== 0) {
@@ -3086,9 +3089,7 @@ export class ProceduralSoundEngine {
         this.playCapacitorStrike(bv[7]!);
       }
       if (hasPainShackle) {
-        this.x(
-          painShackleXCount > 0 ? painShackleXSum / painShackleXCount : Number.NaN,
-        );
+        this.x(painShackleXCount > 0 ? painShackleXMean : Number.NaN);
         this.playPainShackleLink();
       }
       if (hasKilnDraftWind) {
@@ -3116,9 +3117,7 @@ export class ProceduralSoundEngine {
         this.playDeployableFire(sc.dk[1]);
       }
       if (piercedHitCount > 0 && this.canSynthesize()) {
-        this.x(
-          piercedHitXCount > 0 ? piercedHitXSum / piercedHitXCount : Number.NaN,
-        );
+        this.x(piercedHitXCount > 0 ? piercedHitXMean : Number.NaN);
         const hitOpts = this.hitOptsScratch;
         hitOpts.isCrit = false;
         hitOpts.armorMitigated = false;
