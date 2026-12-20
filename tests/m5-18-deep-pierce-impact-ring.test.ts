@@ -1319,11 +1319,19 @@ describe('M5-18: Deep-Pierce Impact Ring Visual Feedback (ev.piercedCount >= 2)'
     it('rejects |ev.x| > 1e6 and |ev.y| > 1e6 (incl. +-2e6 & 1e308) with 0 ghost rings, 0 per-tick budget burn, and 0 340ms cooldown lock', () => {
       const { s } = createSceneHarness();
       const saturateP3Particles = () => {
+        // Poison with steam & expired elapsedMs first to verify real Particle fields (kind='spark', elapsedMs=0) are restored
         for (const p of s.particles) {
           p.active = true;
+          (p as unknown as { kind: string }).kind = 'steam';
+          (p as unknown as { priority: number }).priority = 1;
+          (p as unknown as { elapsedMs: number }).elapsedMs = 999;
+          (p as unknown as { lifeMs: number }).lifeMs = 500;
+        }
+        for (const p of s.particles) {
+          p.active = true;
+          (p as unknown as { kind: string }).kind = 'spark';
           (p as unknown as { priority: number }).priority = 3;
-          (p as unknown as { isAmbient: boolean }).isAmbient = false;
-          (p as unknown as { remainingMs: number }).remainingMs = 500;
+          (p as unknown as { elapsedMs: number }).elapsedMs = 0;
           (p as unknown as { lifeMs: number }).lifeMs = 500;
         }
       };
@@ -1367,25 +1375,14 @@ describe('M5-18: Deep-Pierce Impact Ring Visual Feedback (ev.piercedCount >= 2)'
       s.events.emit('shutdown');
     });
 
-    it('triggers real cyan (p=2..3) & gold (p>=4) pierce rings end-to-end via real stepSim ashlance column penetration', () => {
-      const { s } = createSceneHarness();
-      clearRingsAndCooldowns(s);
-      s.sim.turret.spec = turretDefToSimSpec(TURRET_BY_ID.ashlance);
-      s.sim.turret.heat = 0;
-      s.sim.turret.inRedlineZone = false;
-      s.sim.turret.overheated = false;
-      s.sim.turret.fireCooldown = 0;
-      s.sim.turret.aimAngle = -Math.PI / 2;
-      s.sim.ashers.length = 0;
-
-      // Line up 5 non-shielded ashers straight ahead of TURRET_X so 1 ashlance rail spear pierces all 5 (piercedCount = 0..4)
-      for (let i = 0; i < 5; i += 1) {
-        s.sim.ashers.push({
-          id: 900 + i,
+    it('triggers real bright cyan (p=2..3) & bright gold (p>=4) pierce rings rendered onto fxGfx end-to-end via real stepSim + updateVisualEffects ashlance column penetration', () => {
+      const makeColumnAsher = (id: number, y: number) =>
+        ({
+          id,
           kind: 'ash-runner',
           archetype: 'fast',
           x: TURRET_X,
-          y: 660 - i * 48,
+          y,
           vx: 0,
           vy: 0,
           radius: 16,
@@ -1403,26 +1400,67 @@ describe('M5-18: Deep-Pierce Impact Ring Visual Feedback (ev.piercedCount >= 2)'
           burnDps: 0,
           slowTicks: 0,
           slowFactor: 1,
-        } as unknown as Asher);
-      }
+        }) as unknown as Asher;
 
-      const seenPierceColors = new Set<number>();
-      for (let step = 0; step < 30; step += 1) {
-        const evs = stepSim(s.sim, { aimX: TURRET_X, aimY: 200, holdFire: step === 0 });
-        // Force deterministic non-crit hits so M5-18 deep-pierce path exercises (independent of RNG crit roll)
-        const deterministicEvs = evs.map((ev) =>
-          ev.type === 'hit' ? { ...ev, isCrit: false } : ev,
-        );
-        s.consumeSimEvents(deterministicEvs);
-        for (const r of s.impactRings) {
-          if (r.active && (r.color === 0x7dd3fc || r.color === 0xfde047)) {
-            seenPierceColors.add(r.color);
+      const runColumn = (ys: readonly number[]) => {
+        const { s } = createSceneHarness();
+        clearRingsAndCooldowns(s);
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+        s.sim.turret.spec = turretDefToSimSpec(TURRET_BY_ID.ashlance);
+        s.sim.turret.heat = 0;
+        s.sim.turret.inRedlineZone = false;
+        s.sim.turret.overheated = false;
+        s.sim.turret.fireCooldown = 0;
+        s.sim.turret.aimAngle = -Math.PI / 2;
+        s.sim.ashers.length = 0;
+        for (let i = 0; i < ys.length; i += 1) {
+          s.sim.ashers.push(makeColumnAsher(900 + i, ys[i]!));
+        }
+
+        const brightSlotColors = new Set<number>();
+        const renderedFgColors = new Set<number>();
+        let sawThrottledRing = false;
+        for (let step = 0; step < 45; step += 1) {
+          s.updateVisualEffects(1000 / 60, 1000 / 60, 0);
+          const evs = stepSim(s.sim, { aimX: TURRET_X, aimY: 100, holdFire: step === 0 });
+          const deterministicEvs = evs.map((ev) =>
+            ev.type === 'hit' ? { ...ev, isCrit: false } : ev,
+          );
+          s.consumeSimEvents(deterministicEvs);
+          let hasNewPierceRing = false;
+          for (const r of s.impactRings) {
+            if (!r.active || (r.color !== 0x7dd3fc && r.color !== 0xfde047)) continue;
+            if (r.bright) {
+              brightSlotColors.add(r.color);
+              hasNewPierceRing = true;
+            } else {
+              sawThrottledRing = true;
+            }
+          }
+          if (hasNewPierceRing) {
+            s.fxGfx.clear();
+            s.renderWorld(1);
+            for (const tri of s.fxGfx.triangles) {
+              if (tri.color === 0x7dd3fc || tri.color === 0xfde047) {
+                renderedFgColors.add(tri.color);
+              }
+            }
           }
         }
-      }
-      expect(seenPierceColors.has(0x7dd3fc), 'real stepSim column pierce emits cyan (p=2..3) ring').toBe(true);
-      expect(seenPierceColors.has(0xfde047), 'real stepSim column pierce emits gold (p>=4) ring').toBe(true);
-      s.events.emit('shutdown');
+        s.events.emit('shutdown');
+        return { brightSlotColors, renderedFgColors, sawThrottledRing };
+      };
+
+      // Column A: y=320, 270, 220, 170, 120 -> ashlance (1600 px/s) crosses p=2 at y=220 after >= 340ms muzzle lock expires naturally -> bright cyan 0x7dd3fc!
+      const colCyan = runColumn([320, 270, 220, 170, 120]);
+      expect(colCyan.brightSlotColors.has(0x7dd3fc), 'real stepSim+updateVisualEffects emits bright=true cyan (p=2) ring').toBe(true);
+      expect(colCyan.renderedFgColors.has(0x7dd3fc), 'renderWorld(1) paints actual cyan 0x7dd3fc triangles onto fxGfx').toBe(true);
+
+      // Column B: y=500, 460, 420, 380, 220 -> p=2,3 hit inside 340ms muzzle lock (throttled), p=4 arrives after 340ms naturally -> bright gold 0xfde047!
+      const colGold = runColumn([500, 460, 420, 380, 220]);
+      expect(colGold.sawThrottledRing, 'early p=2/3 hits inside 340ms muzzle lock stay throttled').toBe(true);
+      expect(colGold.brightSlotColors.has(0xfde047), 'real stepSim+updateVisualEffects emits bright=true gold (p=4) ring').toBe(true);
+      expect(colGold.renderedFgColors.has(0xfde047), 'renderWorld(1) paints actual gold 0xfde047 triangles onto fxGfx').toBe(true);
     });
 
     it('clears WCAG >= 3.05:1 over 2x peak Bulwark aura and clips cleanly on all 4 highway edges plus below-defense-line WORLD_PROJECTILE_CLIP_BOUNDS', () => {
