@@ -486,6 +486,30 @@ export const PHASER_SLIM_GET_INNER_HEIGHT = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-get-inner-height.cjs',
 );
+export const PHASER_SLIM_SCENE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-scene.cjs',
+);
+export const PHASER_SLIM_ARRAY_REMOVE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-array-remove.cjs',
+);
+export const PHASER_SLIM_ARRAY_EACH = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-array-each.cjs',
+);
+export const PHASER_SLIM_VISIBLE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-visible.cjs',
+);
+export const PHASER_SLIM_SCROLL_FACTOR = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-scroll-factor.cjs',
+);
+export const PHASER_SLIM_GET_TARGET = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-target.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -838,6 +862,12 @@ export function createPhaserSlimInternalsPlugin(
   const slimGetValue = resolveSlimTarget('tools/release/phaser-slim-get-value.cjs');
   const slimExtend = resolveSlimTarget('tools/release/phaser-slim-extend.cjs');
   const slimGetInnerHeight = resolveSlimTarget('tools/release/phaser-slim-get-inner-height.cjs');
+  const slimScene = resolveSlimTarget('tools/release/phaser-slim-scene.cjs');
+  const slimArrayRemove = resolveSlimTarget('tools/release/phaser-slim-array-remove.cjs');
+  const slimArrayEach = resolveSlimTarget('tools/release/phaser-slim-array-each.cjs');
+  const slimVisible = resolveSlimTarget('tools/release/phaser-slim-visible.cjs');
+  const slimScrollFactor = resolveSlimTarget('tools/release/phaser-slim-scroll-factor.cjs');
+  const slimGetTarget = resolveSlimTarget('tools/release/phaser-slim-get-target.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -961,6 +991,12 @@ export function createPhaserSlimInternalsPlugin(
     ['utils/object/GetValue.js', slimGetValue],
     ['utils/object/Extend.js', slimExtend],
     ['dom/GetInnerHeight.js', slimGetInnerHeight],
+    ['scene/Scene.js', slimScene],
+    ['utils/array/Remove.js', slimArrayRemove],
+    ['utils/array/Each.js', slimArrayEach],
+    ['gameobjects/components/Visible.js', slimVisible],
+    ['gameobjects/components/ScrollFactor.js', slimScrollFactor],
+    ['dom/GetTarget.js', slimGetTarget],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
