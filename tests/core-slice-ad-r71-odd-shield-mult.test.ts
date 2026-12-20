@@ -11,6 +11,7 @@ import type { TurretId, UpgradeCardDef } from '../src/data/types.ts';
 import {
   ARMOR_MITIGATION_SCALE,
   DEFAULT_ASHER_SPEC,
+  MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
   ROAD_LEFT,
   ROAD_RIGHT,
   TURRET_X,
@@ -799,7 +800,7 @@ describe('Core Slice AD: #09 alternating_salvo_polarity optional oddShieldDamage
     });
 
     // 1. Simultaneous #07 cold_bore_burst (1.45x) + #09 alternating_salvo_polarity (1.35x)
-    //    - Odd cold shot: 1.45 * 1.35 = 1.9575x shield damage (matches tools/balance/sim.ts!)
+    //    - Odd cold shot: min(MAX_JOINT_CARD_SHIELD_DAMAGE_MULT=1.70, 1.45 * 1.35) = 1.70x shield damage (Core Slice AG / R75-1 cap)
     //    - Even cold shot: 1.45x only (oddShieldDamageMult absent!)
     //    - Odd hot shot: 1.35x only (coldBoreShieldDamageMult absent!)
     {
@@ -826,16 +827,15 @@ describe('Core Slice AD: #09 alternating_salvo_polarity optional oddShieldDamage
       const tBase = injectAsher(sBase, { x: TURRET_X, y: 440, hp: 5000, maxHp: 5000, shield: 5000, maxShield: 5000, shieldDamageReduction: 0.5 });
       const tBoost = injectAsher(sBoost, { x: TURRET_X, y: 440, hp: 5000, maxHp: 5000, shield: 5000, maxShield: 5000, shieldDamageReduction: 0.5 });
 
-      // Shot 1: Odd + Cold -> exact 1.35x over (#07 + base #09), which is 1.45 * 1.35 = 1.9575x!
+      // Shot 1: Odd + Cold -> capped at MAX_JOINT_CARD_SHIELD_DAMAGE_MULT (1.70x) instead of uncapped 1.45 * 1.35 = 1.9575x!
       fireSingleVolleyAndStep(sBase, TURRET_X, 440, 2);
       fireSingleVolleyAndStep(sBoost, TURRET_X, 440, 2);
       const oddColdBase = 5000 - tBase.shield;
       const oddColdBoost = 5000 - tBoost.shield;
       expect(oddColdBase).toBeGreaterThan(0);
-      expect(oddColdBoost).toBeCloseTo(oddColdBase * 1.35, 5);
-      // Verify exact 1.45 * 1.35 = 1.9575x (NOT clamped to 1.60!)
+      expect(oddColdBoost).toBeCloseTo(oddColdBase * (MAX_JOINT_CARD_SHIELD_DAMAGE_MULT / 1.45), 5);
       const expectedOddColdRaw = 100 * 1.49 * 0.88; // #07 1.49x * #09 0.88x, total shred 0.35 + 0.75 -> 1.0 -> 0 DR
-      expect(oddColdBoost).toBeCloseTo(expectedOddColdRaw * 1.45 * 1.35, 4);
+      expect(oddColdBoost).toBeCloseTo(expectedOddColdRaw * MAX_JOINT_CARD_SHIELD_DAMAGE_MULT, 4);
 
       // Shot 2: Even + Cold -> exact 1.0x delta (only #07 1.45x applies)
       sBase.turret.heat = 0;
