@@ -10,6 +10,7 @@ import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import * as cardsExpansion from '../src/sim/cardsExpansion.ts';
 import {
   DEFAULT_ASHER_SPEC,
+  ROAD_TO_WORLD_SCALE,
   TURRET_X,
   applyUpgradeCard,
   createSimState,
@@ -19,6 +20,7 @@ import {
   type ArcChainEvent,
   type Asher,
   type DeployableEntity,
+  type ExpansionDamageCallbacks,
   type FuelAirBlastEvent,
   type MortarDetonateEvent,
   type SimEvent,
@@ -226,7 +228,7 @@ const BOTH_WITH_FUEL_AIR = [
 
 describe('Core Slice AK — R153-4 delayed_mortar #56 arc_pylon vs #57 slag_mine_stake radial distSq spatial ordering', () => {
   describe('1. Armed #57 closer to mortar (tx, ty) than #56', () => {
-    it('fires #57 BEFORE #56, clearing the lone fragile target and preserving #56 39-tick cooldown (empty-pylon protection)', () => {
+    it('fires #57 BEFORE #56, clearing the lone fragile target and preserving #56 relay cooldown (empty-pylon protection)', () => {
       const aimX = TURRET_X;
       const aimY = 400;
       const probe = probeSingleMortarDetonation(15301, BOTH_CARDS, aimX, aimY);
@@ -269,7 +271,7 @@ describe('Core Slice AK — R153-4 delayed_mortar #56 arc_pylon vs #57 slag_mine
       expect(pylon.relayCooldownTicks, 'empty-pylon protection keeps local cooldown at 0').toBe(0);
       expect(
         s.expansionMods!.pylonGlobalRelayCooldownTicks,
-        'empty-pylon protection keeps global 39-tick cooldown at 0',
+        'empty-pylon protection keeps global relay cooldown at 0',
       ).toBe(0);
     });
 
@@ -391,7 +393,7 @@ describe('Core Slice AK — R153-4 delayed_mortar #56 arc_pylon vs #57 slag_mine
       expect(detIdx).toBeGreaterThanOrEqual(0);
       expect(arcIdx, 'closer #56 MUST fire before farther #57').toBeLessThan(detIdx);
 
-      // B. Lone 15 HP target -> closer #56 claims kill and enters 39-tick cooldown; #57 still detonates
+      // B. Lone 15 HP target -> closer #56 claims kill and enters relay cooldown; #57 still detonates
       const sFragile = makeMortarSim(15304, BOTH_CARDS);
       const pylonB = makePylon(933, probe.tx, probe.ty);
       const mineB = makeSlagMine(934, probe.tx + 60, probe.ty, probe.detTick);
@@ -404,8 +406,10 @@ describe('Core Slice AK — R153-4 delayed_mortar #56 arc_pylon vs #57 slag_mine
         (e): e is SlagMineDetonateEvent => e.type === 'slag_mine_detonate',
       );
       expect(evFragile.filter((e) => e.type === 'arc_chain' && e.viaPylon === true).length).toBe(1);
-      expect(pylonB.relayCooldownTicks).toBe(39);
-      expect(sFragile.expansionMods!.pylonGlobalRelayCooldownTicks).toBe(39);
+      const expectedPylonCd = sFragile.expansionMods!.pylonRelayCooldownDurationTicks!;
+      expect(expectedPylonCd).toBeGreaterThan(0);
+      expect(pylonB.relayCooldownTicks).toBe(expectedPylonCd);
+      expect(sFragile.expansionMods!.pylonGlobalRelayCooldownTicks).toBe(expectedPylonCd);
       expect(detB).toBeDefined();
       expect(detB!.hitCount).toBe(0);
     });
@@ -526,7 +530,7 @@ describe('Core Slice AK — R153-4 delayed_mortar #56 arc_pylon vs #57 slag_mine
       expect(s.burnZones.length).toBe(2);
     });
 
-    it('when #36 kills lone fragile enemy on pre-existing burn zone, #57 respects !triggeredFuelAir and farther #56 preserves 39-tick cooldown', () => {
+    it('when #36 kills lone fragile enemy on pre-existing burn zone, #57 respects !triggeredFuelAir and farther #56 preserves relay cooldown', () => {
       const aimX = TURRET_X;
       const aimY = 400;
       const probe = probeSingleMortarDetonation(15308, BOTH_WITH_FUEL_AIR, aimX, aimY);
@@ -670,9 +674,22 @@ describe('Core Slice AK — R153-4 delayed_mortar #56 arc_pylon vs #57 slag_mine
       const mineA = makeSlagMine(974, probe.tx + 25, probe.ty, probe.detTick);
       const occupiedPylonA = makePylon(975, probe.tx + 55, probe.ty);
       const fragile = makeAsher({ id: 602, x: probe.tx + 120, y: probe.ty, hp: 15, maxHp: 15 });
-      expect(Math.hypot(fragile.x - emptyPylonA.x, fragile.y - emptyPylonA.y)).toBeGreaterThan(132);
-      expect(Math.hypot(fragile.x - mineA.x, fragile.y - mineA.y)).toBeLessThanOrEqual(98.25);
-      expect(Math.hypot(fragile.x - occupiedPylonA.x, fragile.y - occupiedPylonA.y)).toBeLessThanOrEqual(132);
+      const pylonRelayReachPx =
+        sKill.expansionMods!.pylonRelayRadiusRoadUnits * ROAD_TO_WORLD_SCALE + fragile.radius;
+      const mineEmpoweredBlastReachPx =
+        sKill.expansionMods!.slagMineEmpoweredBlastRoadUnits! * ROAD_TO_WORLD_SCALE +
+        fragile.radius;
+      expect(pylonRelayReachPx).toBeGreaterThan(fragile.radius);
+      expect(mineEmpoweredBlastReachPx).toBeGreaterThan(fragile.radius);
+      expect(Math.hypot(fragile.x - emptyPylonA.x, fragile.y - emptyPylonA.y)).toBeGreaterThan(
+        pylonRelayReachPx,
+      );
+      expect(Math.hypot(fragile.x - mineA.x, fragile.y - mineA.y)).toBeLessThanOrEqual(
+        mineEmpoweredBlastReachPx,
+      );
+      expect(
+        Math.hypot(fragile.x - occupiedPylonA.x, fragile.y - occupiedPylonA.y),
+      ).toBeLessThanOrEqual(pylonRelayReachPx);
       sKill.ashers.push(fragile);
       sKill.deployables.push(emptyPylonA, occupiedPylonA, mineA);
 
@@ -873,9 +890,12 @@ describe('Core Slice AK — R153-4 delayed_mortar #56 arc_pylon vs #57 slag_mine
         Number.POSITIVE_INFINITY,
       );
 
-      // NaN / Infinity / negative blastRadius / NaN cooldowns fail closed
+      // NaN / Infinity / negative blastRadius / negative or non-finite d.radius fail closed on BOTH peek* and checkMortar*
       mine.x = tx;
       pylon.x = tx;
+      const applyDamageSpy = vi.fn();
+      const checkCallbacks: ExpansionDamageCallbacks = { applyDamage: applyDamageSpy };
+      const checkEvents: SimEvent[] = [];
       for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
         expect(cardsExpansion.peekEarliestMortarSlagMineDistSqExpansion(s, badVal, ty, blastR)).toBe(
           Number.POSITIVE_INFINITY,
@@ -889,13 +909,167 @@ describe('Core Slice AK — R153-4 delayed_mortar #56 arc_pylon vs #57 slag_mine
         expect(cardsExpansion.peekEarliestMortarPylonDistSqExpansion(s, tx, ty, badVal)).toBe(
           Number.POSITIVE_INFINITY,
         );
+
+        cardsExpansion.checkMortarSlagMineDetonationExpansion(
+          s,
+          badVal,
+          ty,
+          blastR,
+          checkEvents,
+          checkCallbacks,
+        );
+        cardsExpansion.checkMortarSlagMineDetonationExpansion(
+          s,
+          tx,
+          badVal,
+          blastR,
+          checkEvents,
+          checkCallbacks,
+        );
+        cardsExpansion.checkMortarSlagMineDetonationExpansion(
+          s,
+          tx,
+          ty,
+          badVal,
+          checkEvents,
+          checkCallbacks,
+        );
+        cardsExpansion.checkMortarPylonRelayExpansion(
+          s,
+          badVal,
+          ty,
+          blastR,
+          100,
+          checkEvents,
+          checkCallbacks,
+        );
+        cardsExpansion.checkMortarPylonRelayExpansion(
+          s,
+          tx,
+          badVal,
+          blastR,
+          100,
+          checkEvents,
+          checkCallbacks,
+        );
+        cardsExpansion.checkMortarPylonRelayExpansion(
+          s,
+          tx,
+          ty,
+          badVal,
+          100,
+          checkEvents,
+          checkCallbacks,
+        );
       }
-      expect(cardsExpansion.peekEarliestMortarSlagMineDistSqExpansion(s, tx, ty, -20)).toBe(
+
+      for (const negBlastR of [-1, -10, -15, -20]) {
+        expect(
+          cardsExpansion.peekEarliestMortarSlagMineDistSqExpansion(s, tx, ty, negBlastR),
+          `peekSlagMine blastRadius=${negBlastR} must fail closed`,
+        ).toBe(Number.POSITIVE_INFINITY);
+        expect(
+          cardsExpansion.peekEarliestMortarPylonDistSqExpansion(s, tx, ty, negBlastR),
+          `peekPylon blastRadius=${negBlastR} must fail closed`,
+        ).toBe(Number.POSITIVE_INFINITY);
+        cardsExpansion.checkMortarSlagMineDetonationExpansion(
+          s,
+          tx,
+          ty,
+          negBlastR,
+          checkEvents,
+          checkCallbacks,
+        );
+        cardsExpansion.checkMortarPylonRelayExpansion(
+          s,
+          tx,
+          ty,
+          negBlastR,
+          100,
+          checkEvents,
+          checkCallbacks,
+        );
+      }
+      expect(checkEvents.length, 'negative/non-finite inputs must emit 0 events').toBe(0);
+      expect(applyDamageSpy, 'negative/non-finite inputs must not deal damage').not.toHaveBeenCalled();
+      expect(pylon.relayCooldownTicks).toBe(0);
+      expect(s.expansionMods!.pylonGlobalRelayCooldownTicks).toBe(0);
+      expect(mine.remainingTicks).toBeGreaterThan(0);
+      expect(s.deployables.includes(mine)).toBe(true);
+
+      // Negative and non-finite deployable d.radius fail closed on BOTH peek* and checkMortar*
+      const origMineRadius = mine.radius;
+      const origPylonRadius = pylon.radius;
+      for (const badRadius of [
+        -1,
+        -10,
+        -15,
+        -20,
+        Number.NaN,
+        Number.NEGATIVE_INFINITY,
         Number.POSITIVE_INFINITY,
-      );
-      expect(cardsExpansion.peekEarliestMortarPylonDistSqExpansion(s, tx, ty, -20)).toBe(
-        Number.POSITIVE_INFINITY,
-      );
+      ]) {
+        mine.radius = badRadius;
+        pylon.radius = badRadius;
+        expect(
+          cardsExpansion.peekEarliestMortarSlagMineDistSqExpansion(s, tx, ty, blastR),
+          `peekSlagMine d.radius=${badRadius} must fail closed`,
+        ).toBe(Number.POSITIVE_INFINITY);
+        expect(
+          cardsExpansion.peekEarliestMortarPylonDistSqExpansion(s, tx, ty, blastR),
+          `peekPylon d.radius=${badRadius} must fail closed`,
+        ).toBe(Number.POSITIVE_INFINITY);
+        cardsExpansion.checkMortarSlagMineDetonationExpansion(
+          s,
+          tx,
+          ty,
+          blastR,
+          checkEvents,
+          checkCallbacks,
+        );
+        cardsExpansion.checkMortarPylonRelayExpansion(
+          s,
+          tx,
+          ty,
+          blastR,
+          100,
+          checkEvents,
+          checkCallbacks,
+        );
+      }
+      expect(checkEvents.length, 'bad d.radius must emit 0 events').toBe(0);
+      expect(applyDamageSpy, 'bad d.radius must not deal damage').not.toHaveBeenCalled();
+      expect(pylon.relayCooldownTicks).toBe(0);
+      expect(s.expansionMods!.pylonGlobalRelayCooldownTicks).toBe(0);
+      expect(mine.remainingTicks).toBeGreaterThan(0);
+      expect(s.deployables.includes(mine)).toBe(true);
+
+      // Zero-radius boundary (blastRadius=0, d.radius=0 at exact epicenter) remains eligible
+      mine.radius = 0;
+      pylon.radius = 0;
+      expect(cardsExpansion.peekEarliestMortarSlagMineDistSqExpansion(s, tx, ty, 0)).toBe(0);
+      expect(cardsExpansion.peekEarliestMortarPylonDistSqExpansion(s, tx, ty, 0)).toBe(0);
+      mine.radius = origMineRadius;
+      pylon.radius = origPylonRadius;
+
+      // Non-vacuity check: restored valid state still resolves distSq = 0
+      expect(cardsExpansion.peekEarliestMortarSlagMineDistSqExpansion(s, tx, ty, blastR)).toBe(0);
+      expect(cardsExpansion.peekEarliestMortarPylonDistSqExpansion(s, tx, ty, blastR)).toBe(0);
+
+      // Corrupt closer deployable with d.radius = -1 is skipped without poisoning valid farther deployable
+      const badMine = makeSlagMine(997, tx, ty, 0);
+      badMine.radius = -1;
+      const badPylon = makePylon(998, tx, ty);
+      badPylon.radius = -1;
+      mine.x = tx + 20;
+      pylon.x = tx + 25;
+      s.deployables.push(badMine, badPylon);
+      expect(cardsExpansion.peekEarliestMortarSlagMineDistSqExpansion(s, tx, ty, blastR)).toBe(400);
+      expect(cardsExpansion.peekEarliestMortarPylonDistSqExpansion(s, tx, ty, blastR)).toBe(625);
+      s.deployables.pop();
+      s.deployables.pop();
+      mine.x = tx;
+      pylon.x = tx;
 
       // NaN / expired stake counters fail closed
       mine.actionCooldownTicks = Number.NaN;

@@ -8595,6 +8595,9 @@ export function peekEarliestMortarPylonDistSqExpansion(
   ty: number,
   blastRadius: number,
 ): number {
+  if (!Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(blastRadius) || blastRadius < 0) {
+    return Number.POSITIVE_INFINITY;
+  }
   const em = state.expansionMods;
   if (!((em?.pylonGlobalRelayCooldownTicks ?? 0) <= 0)) {
     return Number.POSITIVE_INFINITY;
@@ -8611,7 +8614,8 @@ export function peekEarliestMortarPylonDistSqExpansion(
     if (
       d.kind !== 'arc_pylon' ||
       (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) ||
-      !(d.relayCooldownTicks <= 0)
+      !(d.relayCooldownTicks <= 0) ||
+      !(d.radius >= 0)
     ) {
       continue;
     }
@@ -8644,6 +8648,9 @@ export function checkMortarPylonRelayExpansion(
   isCrit = false,
   critMultApplied?: number,
 ): void {
+  if (!Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(blastRadius) || blastRadius < 0) {
+    return;
+  }
   const em = state.expansionMods;
   if (!((em?.pylonGlobalRelayCooldownTicks ?? 0) <= 0)) {
     return;
@@ -8661,7 +8668,8 @@ export function checkMortarPylonRelayExpansion(
     if (
       d.kind !== 'arc_pylon' ||
       (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) ||
-      !(d.relayCooldownTicks <= 0)
+      !(d.relayCooldownTicks <= 0) ||
+      !(d.radius >= 0)
     ) {
       continue;
     }
@@ -9634,6 +9642,9 @@ export function peekEarliestMortarSlagMineDistSqExpansion(
   ty: number,
   blastRadius: number,
 ): number {
+  if (!Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(blastRadius) || blastRadius < 0) {
+    return Number.POSITIVE_INFINITY;
+  }
   const deployables = state.deployables;
   if (
     state.expansionMods?.hasSlagMineStake !== true ||
@@ -9649,7 +9660,8 @@ export function peekEarliestMortarSlagMineDistSqExpansion(
       d.kind !== 'slag_mine_stake' ||
       !Number.isFinite(d.remainingTicks) ||
       d.remainingTicks <= 0 ||
-      !(d.actionCooldownTicks <= 0)
+      !(d.actionCooldownTicks <= 0) ||
+      !(d.radius >= 0)
     ) {
       continue;
     }
@@ -9667,12 +9679,13 @@ export function peekEarliestMortarSlagMineDistSqExpansion(
 export function checkMortarSlagMineDetonationExpansion(
   state: SimState, tx: number, ty: number, blastRadius: number, events: SimEvent[], callbacks: ExpansionDamageCallbacks, allowBurnZone = true,
 ): void {
+  if (!Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(blastRadius) || blastRadius < 0) return;
   const deployables = state.deployables;
   if (state.expansionMods?.hasSlagMineStake !== true || !Array.isArray(deployables) || deployables.length === 0) return;
   let bestIdx = -1; let bestDistSq = Number.POSITIVE_INFINITY;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind !== 'slag_mine_stake' || !Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0 || !(d.actionCooldownTicks <= 0)) continue;
+    if (d.kind !== 'slag_mine_stake' || !Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0 || !(d.actionCooldownTicks <= 0) || !(d.radius >= 0)) continue;
     const dx = d.x - tx; const dy = d.y - ty; const distSq = dx * dx + dy * dy; const reach = blastRadius + d.radius;
     if (Number.isFinite(reach) && reach >= 0 && Number.isFinite(distSq) && distSq <= reach * reach && (distSq < bestDistSq || (distSq === bestDistSq && bestIdx >= 0 && d.id < deployables[bestIdx]!.id))) { bestDistSq = distSq; bestIdx = i; }
   }
