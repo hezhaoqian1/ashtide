@@ -896,6 +896,9 @@ function decaySceneBrightCooldown(ms: number, dtMs: number, capMs = 340): number
 const MUZZLE_FLASH_DURATION_MS = 52;
 const BREACH_FLASH_DURATION_MS = 260;
 const BANNER_MAX_DURATION_MS = 2200;
+const BANNER_FADE_MS = 350;
+const BANNER_FADE_HIDE_CUTOFF = 0.02;
+const BANNER_VISIBLE_MIN_MS = BANNER_FADE_MS * BANNER_FADE_HIDE_CUTOFF;
 const SWEEP_CALLOUT_MAX_DURATION_MS = 1200;
 const END_COOLDOWN_MAX_MS = 400;
 
@@ -34793,7 +34796,7 @@ export class AshtideScene extends Phaser.Scene {
     );
     if (this.bannerTimerMs > 0) {
       const wasVis = this.bannerLabel?.visible;
-      const a = applyFadeLabel(this.bannerLabel, this.bannerTimerMs, 350);
+      const a = applyFadeLabel(this.bannerLabel, this.bannerTimerMs, BANNER_FADE_MS);
       if (a <= 0) {
         this.bossPhaseSubLabel?.setVisible(false);
         if (wasVis) {
@@ -35577,8 +35580,8 @@ export class AshtideScene extends Phaser.Scene {
         if (debutEndedThisFrame) {
           this.hideAshlingDebutLabels();
           if (this.bannerSuppressedByDebut) {
-            if (this.bannerTimerMs > 0 && !bossWarningActive) {
-              this.bannerLabel?.setVisible(true);
+            if (!bossWarningActive && this.isRoutineBannerAboveCutoff()) {
+              this.bannerLabel.setVisible(true);
             }
             this.bannerSuppressedByDebut = false;
           }
@@ -35590,11 +35593,14 @@ export class AshtideScene extends Phaser.Scene {
         }
       } else {
         if (this.bannerSuppressedByDebut) {
-          if (this.bannerTimerMs > 0 && !bossWarningActive) {
-            this.bannerLabel?.setVisible(true);
+          const restored = !bossWarningActive && this.isRoutineBannerAboveCutoff();
+          if (restored) {
+            this.bannerLabel.setVisible(true);
           }
           this.bannerSuppressedByDebut = false;
-          this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
+          if (restored) {
+            this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
+          }
         }
         this.syncOnboardingThermalRescueState();
         if (this.bannerTimerMs <= 0) {
@@ -55691,10 +55697,20 @@ export class AshtideScene extends Phaser.Scene {
     return this.bossLawBadgeVisible ? 153 : this.bossBarBoundsApplied ? 132 : 96;
   }
 
+  private isRoutineBannerAboveCutoff(): boolean {
+    return (
+      Number.isFinite(this.bannerTimerMs) &&
+      this.bannerTimerMs > BANNER_VISIBLE_MIN_MS &&
+      this.bannerLabel !== undefined &&
+      this.bannerLabel !== null &&
+      clamp(this.bannerLabel.alpha, 0, 1) > BANNER_FADE_HIDE_CUTOFF
+    );
+  }
+
   private getBannerPlateBottomY(): number {
     const hasSub = this.bannerSubtitleText.length > 0 && this.bossPhaseSubLabel !== undefined;
     const routineBottom =
-      !(this.bannerTimerMs > 7) || !this.bannerLabel?.visible || this.bannerLabel.alpha <= 0.02
+      !this.isRoutineBannerAboveCutoff() || !this.bannerLabel.visible
         ? 0
         : this.getBannerCenterY() + (hasSub ? 37 : 17);
     return Math.max(routineBottom, this.getAshlingDebutPlateBottomY());
@@ -55726,8 +55742,16 @@ export class AshtideScene extends Phaser.Scene {
       this.bossPhaseSubLabel?.setVisible(false);
       return;
     }
-    const plateAlpha = this.bannerTimerMs < 350 ? clamp(this.bannerTimerMs / 350, 0, 1) : 1;
-    if (plateAlpha <= 0.02 || clamp(this.bannerLabel.alpha, 0, 1) <= 0.02) {
+    const plateAlpha =
+      Number.isFinite(this.bannerTimerMs) && this.bannerTimerMs < BANNER_FADE_MS
+        ? clamp(this.bannerTimerMs / BANNER_FADE_MS, 0, 1)
+        : Number.isFinite(this.bannerTimerMs)
+          ? 1
+          : 0;
+    if (
+      plateAlpha <= BANNER_FADE_HIDE_CUTOFF ||
+      clamp(this.bannerLabel.alpha, 0, 1) <= BANNER_FADE_HIDE_CUTOFF
+    ) {
       if (this.bannerLabel.visible) {
         this.bannerLabel.setVisible(false);
         this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
@@ -58725,8 +58749,8 @@ export class AshtideScene extends Phaser.Scene {
           this.bannerSuppressedByDebut = false;
         } else if (!this.armoryOpen) {
           // Combat/intermission with Boss HP bar only (no warning banner): restore routine banner cleanly.
-          if (this.bannerTimerMs > 0) {
-            this.bannerLabel?.setVisible(true);
+          if (this.isRoutineBannerAboveCutoff()) {
+            this.bannerLabel.setVisible(true);
             this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
           }
           this.bannerSuppressedByDebut = false;
@@ -58750,8 +58774,8 @@ export class AshtideScene extends Phaser.Scene {
     if (!viewRenderable) {
       this.hideAshlingDebutLabels();
       if (this.bannerSuppressedByDebut) {
-        if (this.bannerTimerMs > 0) {
-          this.bannerLabel?.setVisible(true);
+        if (this.isRoutineBannerAboveCutoff()) {
+          this.bannerLabel.setVisible(true);
           this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
         }
         this.bannerSuppressedByDebut = false;
@@ -58761,7 +58785,9 @@ export class AshtideScene extends Phaser.Scene {
 
     // Suppress routine tide toast while the dedicated Ashling debut banner owns y=[74..120]
     if (this.bannerTimerMs > 0 && this.bannerLabel?.visible) {
-      this.bannerSuppressedByDebut = true;
+      if (this.isRoutineBannerAboveCutoff()) {
+        this.bannerSuppressedByDebut = true;
+      }
       this.bannerLabel.setVisible(false);
       this.bossPhaseSubLabel?.setVisible(false);
     }

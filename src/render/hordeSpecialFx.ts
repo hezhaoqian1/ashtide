@@ -64,6 +64,16 @@ export const ENRAGED_PULSE_HZ = 1.75;
 
 const TWO_PI = Math.PI * 2;
 
+function isPoisonedOrExpiredSlot(elapsedMs: number, lifeMs: number): boolean {
+  return (
+    !Number.isFinite(elapsedMs) ||
+    elapsedMs < 0 ||
+    !Number.isFinite(lifeMs) ||
+    lifeMs <= 0 ||
+    elapsedMs >= lifeMs
+  );
+}
+
 const ACID_SPIT_TAIL_LAG = 0.36;
 const ACID_SPIT_IMPACT_TRIGGER_PROGRESS = 0.9;
 const ACID_SPIT_IMPACT_START_MS = ACID_SPIT_TRAVEL_MS * ACID_SPIT_IMPACT_TRIGGER_PROGRESS;
@@ -1660,9 +1670,14 @@ export class HordeSpecialFxController {
         if (!meta || !slot || !meta.active) {
           continue;
         }
-        meta.elapsedMs += dt;
-        if (meta.elapsedMs >= ACID_SPIT_LIFE_MS) {
+        const prevElapsed = meta.elapsedMs;
+        const nextElapsed = prevElapsed + dt;
+        if (
+          isPoisonedOrExpiredSlot(prevElapsed, ACID_SPIT_LIFE_MS) ||
+          isPoisonedOrExpiredSlot(nextElapsed, ACID_SPIT_LIFE_MS)
+        ) {
           meta.active = false;
+          meta.elapsedMs = 0;
           meta.bright = false;
           meta.impactBrightEvaluated = false;
           meta.impactBright = false;
@@ -1674,6 +1689,7 @@ export class HordeSpecialFxController {
           slot.impactAlpha = 0;
           continue;
         }
+        meta.elapsedMs = nextElapsed;
         if (
           meta.bright &&
           !meta.impactBrightEvaluated &&
@@ -1711,9 +1727,14 @@ export class HordeSpecialFxController {
         if (!meta || !slot || !meta.active) {
           continue;
         }
-        meta.elapsedMs += dt;
-        if (meta.elapsedMs >= SPLIT_POD_LIFE_MS) {
+        const prevElapsed = meta.elapsedMs;
+        const nextElapsed = prevElapsed + dt;
+        if (
+          isPoisonedOrExpiredSlot(prevElapsed, SPLIT_POD_LIFE_MS) ||
+          isPoisonedOrExpiredSlot(nextElapsed, SPLIT_POD_LIFE_MS)
+        ) {
           meta.active = false;
+          meta.elapsedMs = 0;
           meta.bright = false;
           slot.bright = false;
           slot.alpha = 0;
@@ -1723,6 +1744,7 @@ export class HordeSpecialFxController {
           }
           continue;
         }
+        meta.elapsedMs = nextElapsed;
         this.syncSplitSlot(slot, meta.elapsedMs, flashVisible, flashIntensity);
       }
       this.rebuildSplitView();
@@ -1735,9 +1757,14 @@ export class HordeSpecialFxController {
         if (!meta || !slot || !meta.active) {
           continue;
         }
-        meta.elapsedMs += dt;
-        if (meta.elapsedMs >= VOLATILE_DETONATE_LIFE_MS) {
+        const prevElapsed = meta.elapsedMs;
+        const nextElapsed = prevElapsed + dt;
+        if (
+          isPoisonedOrExpiredSlot(prevElapsed, VOLATILE_DETONATE_LIFE_MS) ||
+          isPoisonedOrExpiredSlot(nextElapsed, VOLATILE_DETONATE_LIFE_MS)
+        ) {
           meta.active = false;
+          meta.elapsedMs = 0;
           meta.bright = false;
           slot.bright = false;
           slot.alpha = 0;
@@ -1745,6 +1772,7 @@ export class HordeSpecialFxController {
           slot.heatAlpha = 0;
           continue;
         }
+        meta.elapsedMs = nextElapsed;
         this.syncVolatileSlot(slot, meta.elapsedMs, flashVisible, flashIntensity);
       }
       this.rebuildVolatileView();
@@ -1757,15 +1785,21 @@ export class HordeSpecialFxController {
         if (!meta || !slot || !meta.active) {
           continue;
         }
-        meta.elapsedMs += dt;
-        if (meta.elapsedMs >= ENRAGE_IGNITION_LIFE_MS) {
+        const prevElapsed = meta.elapsedMs;
+        const nextElapsed = prevElapsed + dt;
+        if (
+          isPoisonedOrExpiredSlot(prevElapsed, ENRAGE_IGNITION_LIFE_MS) ||
+          isPoisonedOrExpiredSlot(nextElapsed, ENRAGE_IGNITION_LIFE_MS)
+        ) {
           meta.active = false;
+          meta.elapsedMs = 0;
           meta.bright = false;
           slot.bright = false;
           slot.alpha = 0;
           slot.coreAlpha = 0;
           continue;
         }
+        meta.elapsedMs = nextElapsed;
         this.syncEnrageSlot(slot, meta.elapsedMs, flashVisible, flashIntensity);
       }
       this.rebuildEnrageView();

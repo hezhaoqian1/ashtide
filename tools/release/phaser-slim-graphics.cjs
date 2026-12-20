@@ -10,9 +10,12 @@
  * Compared to stock Phaser 3.90 `gameobjects/graphics/Graphics.js` (~45 kB source), this:
  * 1. Drops the `Ellipse` dependency (allowing `phaser-slim-geom-ellipse.cjs` to tree-shake
  *    completely out of `phaser-engine`), plus `GetFastValue`, `GetValue`, and `MATH_CONST`.
- * 2. Preserves all 10 stock mixins, initial `lineStyle(1, 0, 0)` + `fillStyle(0, 0)` command
- *    buffer state (required by `src/render/fastGraphicsBatch.ts`), all 14 live methods with
- *    exact `Commands.*` opcodes and arguments, idempotent `preDestroy`, and `Graphics.TargetCamera`.
+ * 2. Preserves all 9 stock component mixins plus exact `renderWebGL` / `renderCanvas` prototype
+ *    methods by requiring `GraphicsWebGLRenderer.js` and `GraphicsCanvasRenderer.js` directly
+ *    (tree-shaking the `GraphicsRender.js` wrapper out of `phaser-engine`), initial
+ *    `lineStyle(1, 0, 0)` + `fillStyle(0, 0)` command buffer state (required by
+ *    `src/render/fastGraphicsBatch.ts`), all 14 live methods with exact `Commands.*` opcodes
+ *    and arguments, idempotent `preDestroy`, and `Graphics.TargetCamera`.
  * 3. Fails loudly on all 33 pruned methods and on `options.fillStyle` / `options.lineStyle`
  *    passed to the constructor before mutating Scene state.
  *
@@ -26,7 +29,8 @@ var Class = require('phaser/src/utils/Class.js');
 var Commands = require('phaser/src/gameobjects/graphics/Commands.js');
 var Components = require('phaser/src/gameobjects/components/index.js');
 var GameObject = require('phaser/src/gameobjects/GameObject.js');
-var Render = require('phaser/src/gameobjects/graphics/GraphicsRender.js');
+var GraphicsCanvasRenderer = require('phaser/src/gameobjects/graphics/GraphicsCanvasRenderer.js');
+var GraphicsWebGLRenderer = require('phaser/src/gameobjects/graphics/GraphicsWebGLRenderer.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var Graphics = new Class({
@@ -42,8 +46,7 @@ var Graphics = new Class({
         Components.PostPipeline,
         Components.Transform,
         Components.Visible,
-        Components.ScrollFactor,
-        Render
+        Components.ScrollFactor
     ],
 
     initialize:
@@ -281,7 +284,11 @@ var Graphics = new Class({
     preDestroy ()
     {
         this.commandBuffer = [];
-    }
+    },
+
+    renderWebGL: GraphicsWebGLRenderer,
+
+    renderCanvas: GraphicsCanvasRenderer
 
 });
 

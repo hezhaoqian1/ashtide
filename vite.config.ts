@@ -538,6 +538,22 @@ export const PHASER_SLIM_IS_SIZE_POWER_OF_TWO = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-is-size-power-of-two.cjs',
 );
+export const PHASER_SLIM_GET_SCREEN_ORIENTATION = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-screen-orientation.cjs',
+);
+export const PHASER_SLIM_DEVICE_INPUT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-device-input.cjs',
+);
+export const PHASER_SLIM_MULTI_FRAG = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-multi-frag.cjs',
+);
+export const PHASER_SLIM_MULTI_VERT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-multi-vert.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -905,6 +921,12 @@ export function createPhaserSlimInternalsPlugin(
   const slimIsSizePowerOfTwo = resolveSlimTarget(
     'tools/release/phaser-slim-is-size-power-of-two.cjs',
   );
+  const slimGetScreenOrientation = resolveSlimTarget(
+    'tools/release/phaser-slim-get-screen-orientation.cjs',
+  );
+  const slimDeviceInput = resolveSlimTarget('tools/release/phaser-slim-device-input.cjs');
+  const slimMultiFrag = resolveSlimTarget('tools/release/phaser-slim-multi-frag.cjs');
+  const slimMultiVert = resolveSlimTarget('tools/release/phaser-slim-multi-vert.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -1041,6 +1063,10 @@ export function createPhaserSlimInternalsPlugin(
     ['utils/object/GetFastValue.js', slimGetFastValue],
     ['utils/string/UUID.js', slimUuid],
     ['math/pow2/IsSizePowerOfTwo.js', slimIsSizePowerOfTwo],
+    ['dom/GetScreenOrientation.js', slimGetScreenOrientation],
+    ['device/Input.js', slimDeviceInput],
+    ['renderer/webgl/shaders/Multi-frag.js', slimMultiFrag],
+    ['renderer/webgl/shaders/Multi-vert.js', slimMultiVert],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
