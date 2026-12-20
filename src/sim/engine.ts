@@ -16,6 +16,7 @@ import {
   checkProjectilePylonRelayExpansion,
   checkProjectileSlagMineDetonationExpansion,
   commitGuardrailBounce,
+  compareCoupledDotSourcesOnAsher,
   computeCombinedCardFireRateMultExpansion,
   computeEffectiveMissingTenPctForAdrenaline,
   computeExpansionPassiveCoolMult,
@@ -30,6 +31,7 @@ import {
   computeTwinBeamSameSpotDamageMultExpansion,
   computeVacuumBossDamageMult,
   convertHullHealToBarrierExpansion,
+  didScorchWinBurnDedupThisTickExpansion,
   endRailCorridorDrScope,
   expansionShotModsScratch,
   getCrossTideBarrierRetentionCap,
@@ -9541,6 +9543,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
     if (zone.y + zone.radius > zMaxY) zMaxY = zone.y + zone.radius;
   }
 
+  const AABB_ULP_PAD = 1e-6;
   const ashers = state.ashers;
   burnZoneTargetsScratch.length = 0;
   if (hasActiveZone) {
@@ -9550,10 +9553,10 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
         a.hp > 0 &&
         !isAsherProtectedFromDamage(a, state.tick) &&
         a.y + a.radius > TOP_ENGAGE_Y &&
-        a.x + a.radius >= zMinX &&
-        a.x - a.radius <= zMaxX &&
-        a.y + a.radius >= zMinY &&
-        a.y - a.radius <= zMaxY
+        a.x + a.radius + AABB_ULP_PAD >= zMinX &&
+        a.x - a.radius - AABB_ULP_PAD <= zMaxX &&
+        a.y + a.radius + AABB_ULP_PAD >= zMinY &&
+        a.y - a.radius - AABB_ULP_PAD <= zMaxY
       ) {
         burnZoneTargetsScratch.push(a);
       }
@@ -9577,9 +9580,13 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
       ) {
         continue;
       }
+      if (hasScorchBurnMod && didScorchWinBurnDedupThisTickExpansion(asher.id)) {
+        continue;
+      }
 
       let maxDps = 0;
       let bestShred = activeArmorShred;
+      let bestTicks = 0;
       for (let z = 0; z < burnZones.length; z += 1) {
         const zone = burnZones[z]!;
         if (
@@ -9598,6 +9605,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
         const dy = asher.y - zone.y;
         const reach = zone.radius + asher.radius;
         if (
+          reach >= 0 &&
           dx >= -reach &&
           dx <= reach &&
           dy >= -reach &&
@@ -9609,30 +9617,31 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
             0,
             1,
           );
-          if (zone.dps > maxDps || (zone.dps === maxDps && zoneShred > bestShred)) {
+          const zoneTicks = Math.max(
+            0,
+            Math.trunc(sanitizeFinite(zone.remainingTicks, 0, 0, 1_000_000)),
+          );
+          if (
+            !(maxDps > 0) ||
+            compareCoupledDotSourcesOnAsher(
+              state,
+              asher,
+              zone.dps,
+              zoneShred,
+              zoneTicks,
+              maxDps,
+              bestShred,
+              bestTicks,
+            ) > 0
+          ) {
             maxDps = zone.dps;
             bestShred = zoneShred;
+            bestTicks = zoneTicks;
           }
         }
       }
 
       if (maxDps > 0) {
-        if (
-          hasScorchBurnMod &&
-          asher.scorchBurnTicksLeft !== undefined &&
-          Number.isFinite(asher.scorchBurnTicksLeft) &&
-          asher.scorchBurnTicksLeft > 0
-        ) {
-          const scorchDps = sanitizeFinite(asher.scorchBurnDps ?? 0, 0, 0, 1_000_000);
-          const scorchShred = clamp(
-            sanitizeFinite(asher.scorchBurnArmorShred ?? 0.35, 0.35, 0, 1),
-            0,
-            1,
-          );
-          if (scorchDps > maxDps || (scorchDps === maxDps && scorchShred > bestShred)) {
-            bestShred = scorchShred;
-          }
-        }
         const burnDamage = maxDps * FIXED_DT * snareDirectDamageMult;
         const app = damageAppScratch[0]!;
         app.rawDamage = burnDamage;
@@ -22399,6 +22408,7 @@ function triggerHitCounterSalvo(
   isMeleeBreach: boolean,
   events: SimEvent[],
   cardPoolOverride?: readonly AnyUpgradeCardDef[],
+  suppressFireStagger = false,
 ): number {
   if (inHitCounterSalvo || state.hp <= 0 || state.phase === 'defeat') {
     return 0;
@@ -22411,6 +22421,7 @@ function triggerHitCounterSalvo(
       isMeleeBreach,
       events,
       cardPoolOverride,
+      suppressFireStagger,
     );
   } finally {
     inHitCounterSalvo = false;
@@ -22423,11 +22434,14 @@ function triggerHitCounterSalvoBody(
   isMeleeBreach: boolean,
   events: SimEvent[],
   cardPoolOverride?: readonly AnyUpgradeCardDef[],
+  suppressFireStagger = false,
 ): number {
   const cm = state.cardMods;
   const counterShots = Math.trunc(sanitizeFinite(cm.counterSalvoShots, 0, 0, 20));
   const heatRefund = sanitizeFinite(cm.counterSalvoHeatRefund, 0, 0, 1_000_000);
-  const fireStaggerSec = sanitizeFinite(cm.counterSalvoFireStaggerSec, 0, 0, 60);
+  const fireStaggerSec = suppressFireStagger
+    ? 0
+    : sanitizeFinite(cm.counterSalvoFireStaggerSec, 0, 0, 60);
   if (counterShots <= 0 && heatRefund <= 0 && fireStaggerSec <= 0) {
     return 0;
   }
@@ -23006,6 +23020,7 @@ function resolveEnemyAttackOnTurret(
       isMeleeBreach,
       events,
       cardPoolOverride,
+      bulkheadSavedHit,
     );
   }
 
