@@ -1,5 +1,8 @@
 import type { RecoilTier, TurretDelivery } from '../data/types.ts';
 import {
+  DEFAULT_REDLINE_MAX_RATIO,
+} from './throttleRedline';
+import {
   fillPolyCanvas2DInterleaved,
   fillTriangleCanvas2D,
   hasCanvas2DPolyMethods,
@@ -70,6 +73,8 @@ export interface TurretMuzzleFlashOptions {
   scale: number;
   delivery: TurretDelivery;
   inRedline: boolean;
+  /** True when the shot fired in the overheat danger zone (`heatRatio >= dangerThreshold`, non-overheated). */
+  inDangerZone?: boolean | undefined;
   /** True when accessibility Flash is enabled and flashIntensity > 0. */
   flashVisible: boolean;
   /** Accessibility flash intensity in [0, 1]. */
@@ -3550,6 +3555,82 @@ const MUZZLE_CORE_NORMAL_HEX = 0xffffff;
 const MUZZLE_CORE_REDLINE_HEX = 0xfde047;
 const MUZZLE_EMBER_NORMAL_HEX = 0xd99226;
 const MUZZLE_EMBER_REDLINE_HEX = 0xe87a38;
+/** Scorching coral-crimson-orange danger-zone muzzle flash ramp (`heat >= 90%`, non-overheated; pureWhite255 = 0, WCAG >= 3.08:1 bare & >= 7.85:1 backed). */
+export const MUZZLE_EMBER_DANGER_HEX = 0xfea88c;
+export const MUZZLE_OUTER_DANGER_HEX = 0xfec0a4;
+export const MUZZLE_CORE_DANGER_HEX = 0xfee2cc;
+
+/**
+ * Resolves the danger-zone outer plume hex monotonically from Flash-OFF (`0xfea88c`)
+ * to Flash-ON (`0xfec0a4`) across `[0, 1]` with zero float or 8-bit inversions.
+ */
+export function resolveMuzzleFlashDangerOuterHex(flashIntensity: number): number {
+  if (!Number.isFinite(flashIntensity) || flashIntensity <= 0) {
+    return MUZZLE_EMBER_DANGER_HEX;
+  }
+  if (flashIntensity >= 1) {
+    return MUZZLE_OUTER_DANGER_HEX;
+  }
+  return lerpColorHex(MUZZLE_EMBER_DANGER_HEX, MUZZLE_OUTER_DANGER_HEX, flashIntensity);
+}
+
+/**
+ * Canonical danger-zone shot classifier shared with `throttleRedline.ts`:
+ * returns true iff `!overheated`, `heatRatio` is finite, and `clamp01(heatRatio) >= max(clamp01(redlineMaxRatio), 0.90)`.
+ */
+export function isMuzzleFlashDangerShot(
+  overheated: boolean,
+  heatRatio: number,
+  redlineMaxRatio: number,
+): boolean {
+  if (overheated === true || !Number.isFinite(heatRatio)) {
+    return false;
+  }
+  const safeMax = Number.isFinite(redlineMaxRatio) ? clamp01(redlineMaxRatio) : DEFAULT_REDLINE_MAX_RATIO;
+  return clamp01(heatRatio) >= Math.max(safeMax, DEFAULT_REDLINE_MAX_RATIO);
+}
+
+/**
+ * Populates Pass-2 foreground color & alpha overrides on `mf` in-place (zero GC) so
+ * danger-zone / redline / normal shots share exact 101-step Flash monotonicity & `!bright` 0.14*t cap.
+ */
+export function applySceneMuzzleFlashForegroundOverrides(
+  mf: TurretMuzzleFlashOptions,
+  inDangerZone: boolean,
+  inRedline: boolean,
+  bright: boolean,
+  muzzleFi: number,
+  muzzleMonoT: number,
+  muzzleT: number,
+  normalColorOn: number,
+): void {
+  if (bright) {
+    mf.outerColorOverride = inDangerZone
+      ? resolveMuzzleFlashDangerOuterHex(muzzleFi)
+      : inRedline
+        ? muzzleFi > 0
+          ? lerpColorHex(MUZZLE_EMBER_REDLINE_HEX, 0xff8c3a, muzzleFi)
+          : MUZZLE_EMBER_REDLINE_HEX
+        : muzzleFi > 0
+          ? normalColorOn
+          : MUZZLE_EMBER_NORMAL_HEX;
+    mf.outerAlphaOverride =
+      (inDangerZone
+        ? 0.9 + 0.06 * muzzleFi
+        : inRedline
+          ? 0.82 + 0.14 * muzzleFi
+          : 0.76 + 0.2 * muzzleMonoT) * muzzleT;
+    mf.coreAlphaOverride = muzzleFi > 0 ? 0.96 * muzzleFi * muzzleT : 0;
+  } else {
+    mf.outerColorOverride = inDangerZone
+      ? MUZZLE_EMBER_DANGER_HEX
+      : inRedline
+        ? MUZZLE_EMBER_REDLINE_HEX
+        : MUZZLE_EMBER_NORMAL_HEX;
+    mf.outerAlphaOverride = 0.14 * muzzleT;
+    mf.coreAlphaOverride = 0;
+  }
+}
 
 /**
  * Returns the axial distance (px from turret pivot) to each canonical turret's rendered barrel tip,
@@ -3596,6 +3677,7 @@ export function createTurretMuzzleFlashScratch(): TurretMuzzleFlashOptions {
     scale: 1,
     delivery: 'rapid_stream',
     inRedline: false,
+    inDangerZone: false,
     flashVisible: false,
     flashIntensity: 0,
     bright: true,
@@ -4173,7 +4255,7 @@ function emitMuzzleFlashSilhouette(
   emitCore: boolean,
   coreAlpha: number,
   intensity: number,
-  inRedline: boolean,
+  coreColor: number,
   resolvedBackColor: number,
   resolvedBackAlpha: number,
   checkClipPerDisk: boolean,
@@ -4259,10 +4341,7 @@ function emitMuzzleFlashSilhouette(
       );
 
       if (emitCore && coreAlpha > 0) {
-        setPendingFillStyle(
-          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          coreAlpha,
-        );
+        setPendingFillStyle(coreColor, coreAlpha);
         emitMuzzleLocalQuad(
           fx,
           useFastTri,
@@ -4408,10 +4487,7 @@ function emitMuzzleFlashSilhouette(
         // [M5-13B] Anchor inner white/yellow breech core tighter to muzzle throat (0.44x center / 0.40x side)
         // so tick-0 scatter pellets emerge promptly into the warm amber outer petals while preserving >= 6 core tris
         // and 100% Pass-1 dark backing enclosure across all scales and Flash tiers.
-        setPendingFillStyle(
-          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          coreAlpha,
-        );
+        setPendingFillStyle(coreColor, coreAlpha);
         emitMuzzleLocalQuad(
           fx,
           useFastTri,
@@ -4538,10 +4614,7 @@ function emitMuzzleFlashSilhouette(
       );
 
       if (emitCore && coreAlpha > 0) {
-        setPendingFillStyle(
-          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          coreAlpha,
-        );
+        setPendingFillStyle(coreColor, coreAlpha);
         emitMuzzleLocalQuad(
           fx,
           useFastTri,
@@ -4625,10 +4698,7 @@ function emitMuzzleFlashSilhouette(
       }
 
       if (emitCore && coreAlpha > 0) {
-        setPendingFillStyle(
-          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          coreAlpha,
-        );
+        setPendingFillStyle(coreColor, coreAlpha);
         emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, perpX, perpY, sm, MORTAR_CRESCENT_CORE_LUT);
         emitMuzzleDisk(fx, useFastTri, mx + cos * 3.2 * sm, my + sin * 3.2 * sm, 3.8 * sm, UNIT_CIRCLE_10);
       }
@@ -4646,10 +4716,7 @@ function emitMuzzleFlashSilhouette(
       emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, bPerpX, bPerpY, sm, BLADE_SECONDARY_OUTER_LUT, pad);
 
       if (emitCore && coreAlpha > 0) {
-        setPendingFillStyle(
-          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          coreAlpha,
-        );
+        setPendingFillStyle(coreColor, coreAlpha);
         emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, bPerpX, bPerpY, sm, BLADE_PRIMARY_CORE_LUT);
         emitMuzzleArcStrip(fx, useFastTri, cx, cy, cos, sin, bPerpX, bPerpY, sm, BLADE_SECONDARY_CORE_LUT);
       }
@@ -4698,10 +4765,7 @@ function emitMuzzleFlashSilhouette(
       );
 
       if (emitCore && coreAlpha > 0) {
-        setPendingFillStyle(
-          inRedline ? MUZZLE_CORE_REDLINE_HEX : MUZZLE_CORE_NORMAL_HEX,
-          coreAlpha,
-        );
+        setPendingFillStyle(coreColor, coreAlpha);
         emitMuzzleDisk(
           fx,
           useFastTri,
@@ -4778,6 +4842,12 @@ export function drawTurretMuzzleFlash(
   const t = rawProgress > 1 ? 1 : rawProgress;
   const intensity = bright ? effectiveFlash(flashVisible, rawIntensity) : 0;
   const inRedline = options.inRedline === true;
+  const inDangerZone = options.inDangerZone === true;
+  const coreColor = inDangerZone
+    ? MUZZLE_CORE_DANGER_HEX
+    : inRedline
+      ? MUZZLE_CORE_REDLINE_HEX
+      : MUZZLE_CORE_NORMAL_HEX;
   const isBrightFlash = flashVisible && intensity > 0 && bright;
   const rawShotSeq = options.shotSeq;
   const shotParity =
@@ -4916,6 +4986,10 @@ export function drawTurretMuzzleFlash(
         return;
       }
       outerColor = options.outerColorOverride;
+    } else if (inDangerZone) {
+      outerColor = isBrightFlash
+        ? resolveMuzzleFlashDangerOuterHex(intensity)
+        : MUZZLE_EMBER_DANGER_HEX;
     } else if (isBrightFlash) {
       outerColor = inRedline ? MUZZLE_OUTER_REDLINE_HEX : MUZZLE_OUTER_NORMAL_HEX;
     } else {
@@ -4926,6 +5000,8 @@ export function drawTurretMuzzleFlash(
         return;
       }
       outerAlpha = clamp01(options.outerAlphaOverride);
+    } else if (inDangerZone) {
+      outerAlpha = (isBrightFlash ? 0.9 + 0.06 * intensity : bright ? 0.9 : 0.35) * t;
     } else if (isBrightFlash) {
       outerAlpha = (inRedline ? 0.88 + 0.08 * intensity : 0.72 + 0.24 * intensity) * t;
     } else {
@@ -4973,7 +5049,7 @@ export function drawTurretMuzzleFlash(
       backingCoreEnabled,
       backingCoreEnabled ? 1 : 0,
       intensity,
-      inRedline,
+      coreColor,
       resolvedBackColor,
       resolvedBackAlpha,
       false,
@@ -5016,7 +5092,7 @@ export function drawTurretMuzzleFlash(
     emitCore,
     coreAlpha,
     intensity,
-    inRedline,
+    coreColor,
     resolvedBackColor,
     resolvedBackAlpha,
     isBackingPass && useClip && !fullyInsideClip,

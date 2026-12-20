@@ -394,6 +394,7 @@ import {
   TURRET_BARREL_MORTAR_LIP_STEADY_HEX,
   TURRET_BARREL_STEEL_TRIM_FLASH_HEX,
   TURRET_BARREL_STEEL_TRIM_STEADY_HEX,
+  applySceneMuzzleFlashForegroundOverrides,
   createTurretMuzzleFlashScratch,
   drawBurnZone,
   drawDeliveryProjectile,
@@ -402,6 +403,7 @@ import {
   fillClippedTriangle,
   getTurretFeelProfile,
   getTurretMuzzleTipAxial,
+  isMuzzleFlashDangerShot,
   resolveTurretHitstopTimings,
   type DeliveryProjectileSnapshot,
   type MutableTurretHitstopTimings,
@@ -2375,6 +2377,7 @@ interface MuzzleFlash {
   remainingMs: number;
   totalMs: number;
   inRedline: boolean;
+  inDangerZone: boolean;
   bright: boolean;
 }
 
@@ -9443,6 +9446,7 @@ export class AshtideScene extends Phaser.Scene {
     remainingMs: 0,
     totalMs: 55,
     inRedline: false,
+    inDangerZone: false,
     bright: true,
   };
   private muzzleFlashShotSeq = 0;
@@ -13462,6 +13466,7 @@ export class AshtideScene extends Phaser.Scene {
     );
     this.muzzleFlash.remainingMs = 0;
     this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.inDangerZone = false;
     this.muzzleFlash.bright = true;
     this.muzzleFlashShotSeq = 0;
     this.frameDamageNumberStrobeDtMs = 0;
@@ -13788,6 +13793,7 @@ export class AshtideScene extends Phaser.Scene {
     );
     this.muzzleFlash.remainingMs = 0;
     this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.inDangerZone = false;
     this.muzzleFlash.bright = true;
     this.muzzleFlashShotSeq = 0;
     this.frameDamageNumberStrobeDtMs = 0;
@@ -14068,6 +14074,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearCoolantBackwashSweep();
     this.muzzleFlash.remainingMs = 0;
     this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.inDangerZone = false;
     this.muzzleFlash.bright = true;
     this.overheatUnlockReticleMs = 0;
     this.overheatRecoveryFx.reset(true);
@@ -21359,6 +21366,7 @@ export class AshtideScene extends Phaser.Scene {
       this.muzzleFlashBrightCooldownMs = 0;
       this.muzzleFlash.remainingMs = 0;
       this.muzzleFlash.inRedline = false;
+      this.muzzleFlash.inDangerZone = false;
       this.muzzleFlash.bright = true;
       this.muzzleFlashShotSeq = 0;
       this.prevHeatRatioForRedline = 0;
@@ -22411,6 +22419,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetHudThrottleCache();
     this.muzzleFlash.remainingMs = 0;
     this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.inDangerZone = false;
     this.muzzleFlash.bright = true;
     this.clearHpTrailMap();
     this.resetAsherByIdIndex(true);
@@ -27960,6 +27969,11 @@ export class AshtideScene extends Phaser.Scene {
               : !turret.overheated &&
                 ev.heatRatio >= turret.redlineMinRatio &&
                 ev.heatRatio <= turret.redlineMaxRatio;
+          this.muzzleFlash.inDangerZone = isMuzzleFlashDangerShot(
+            turret.overheated,
+            ev.heatRatio,
+            turret.redlineMaxRatio,
+          );
           const fireSafeTick = Number.isFinite(ev.tick) ? Math.trunc(ev.tick) : -1;
           const rawMuzzleLock = this.externalSceneBrightLockMs;
           const muzzleLockCorrupt = isCorruptOrOverCapCooldown(
@@ -52586,11 +52600,13 @@ export class AshtideScene extends Phaser.Scene {
     const muzzleY = this.muzzleFlash.y;
     const muzzleTierScale =
       turretFeel.recoilTier === 'heavy' ? 1.24 : turretFeel.recoilTier === 'medium' ? 1.08 : 1;
-    const muzzleRlScale = (this.muzzleFlash.inRedline ? 1.32 : 1) * muzzleTierScale;
+    const muzzleInDanger = this.muzzleFlash.inDangerZone === true;
+    const muzzleRlScale =
+      (muzzleInDanger || this.muzzleFlash.inRedline ? 1.32 : 1) * muzzleTierScale;
     const muzzleFlashVisible = turretFi > 0;
     const muzzleFi = turretFi;
     const muzzleMonoT = hasBrightMuzzleFlash
-      ? this.muzzleFlash.inRedline
+      ? muzzleInDanger || this.muzzleFlash.inRedline
         ? muzzleFi
         : resolveMonotonicAlphaT(0xd99226, 0xf59e0b, muzzleFi)
       : 0;
@@ -52667,6 +52683,7 @@ export class AshtideScene extends Phaser.Scene {
       mf.scale = muzzleRlScale;
       mf.delivery = turretDelivery;
       mf.inRedline = this.muzzleFlash.inRedline;
+      mf.inDangerZone = muzzleInDanger;
       mf.flashVisible = muzzleFlashVisible;
       mf.flashIntensity = muzzleFi;
       mf.bright = true;
@@ -53301,6 +53318,7 @@ export class AshtideScene extends Phaser.Scene {
       mf.scale = muzzleRlScale;
       mf.delivery = turretDelivery;
       mf.inRedline = this.muzzleFlash.inRedline;
+      mf.inDangerZone = muzzleInDanger;
       mf.flashVisible = muzzleFlashVisible;
       mf.flashIntensity = muzzleFi;
       mf.bright = hasBrightMuzzleFlash;
@@ -53311,24 +53329,18 @@ export class AshtideScene extends Phaser.Scene {
       mf.backingAlpha = undefined;
       mf.smoothMorph = true;
       mf.shotSeq = this.muzzleFlashShotSeq;
-      if (hasBrightMuzzleFlash) {
-        // Smooth outer plume from 0% ember (0xd99226@0.76 / redline 0xe87a38@0.82) -> 100% flash (0xf59e0b@0.96 / 0xff8c3a@0.96)
-        mf.outerColorOverride = this.muzzleFlash.inRedline
-          ? muzzleFi > 0
-            ? lerpColor(0xe87a38, 0xff8c3a, muzzleFi)
-            : 0xe87a38
-          : muzzleFi > 0
-            ? lerpColorMonotonic(0xd99226, 0xf59e0b, muzzleFi)
-            : 0xd99226;
-        mf.outerAlphaOverride =
-          (this.muzzleFlash.inRedline ? 0.82 + 0.14 * muzzleFi : 0.76 + 0.2 * muzzleMonoT) * muzzleT;
-        mf.coreAlphaOverride = muzzleFi > 0 ? 0.96 * muzzleFi * muzzleT : 0;
-      } else {
-        // Cooldown-throttled rapid repeat (!bright): strictly unbacked, disjoint bespoke silhouette capped at 0.14
-        mf.outerColorOverride = this.muzzleFlash.inRedline ? 0xe87a38 : 0xd99226;
-        mf.outerAlphaOverride = 0.14 * muzzleT;
-        mf.coreAlphaOverride = 0;
-      }
+      applySceneMuzzleFlashForegroundOverrides(
+        mf,
+        muzzleInDanger,
+        this.muzzleFlash.inRedline,
+        hasBrightMuzzleFlash,
+        muzzleFi,
+        muzzleMonoT,
+        muzzleT,
+        hasBrightMuzzleFlash && !muzzleInDanger && !this.muzzleFlash.inRedline && muzzleFi > 0
+          ? lerpColorMonotonic(0xd99226, 0xf59e0b, muzzleFi)
+          : 0xd99226,
+      );
       drawTurretMuzzleFlash(fx, mf);
     }
 
@@ -63539,6 +63551,7 @@ export class AshtideScene extends Phaser.Scene {
     this.leftClickBuffered = false;
     this.muzzleFlash.remainingMs = 0;
     this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.inDangerZone = false;
     this.muzzleFlash.bright = true;
     this.overheatUnlockReticleMs = 0;
     this.overheatRecoveryFx.reset(true);
@@ -64012,6 +64025,7 @@ export class AshtideScene extends Phaser.Scene {
     this.leftClickBuffered = false;
     this.muzzleFlash.remainingMs = 0;
     this.muzzleFlash.inRedline = false;
+    this.muzzleFlash.inDangerZone = false;
     this.muzzleFlash.bright = true;
     this.overheatUnlockReticleMs = 0;
     this.overheatRecoveryFx.reset(true);
