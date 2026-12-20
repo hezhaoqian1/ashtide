@@ -6766,6 +6766,7 @@ export function onMainHitAsherExpansion(
       const refund = paidHeatShare * refundRatio;
       const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
       if (refund > 0 && curHeat > 0) {
+        sourceProjectile.shotHeatPerProjectile = undefined;
         state.turret.heat = Math.max(0, round4(curHeat - refund));
         const maxHeat = sanitizeFinite(
           state.turret.spec.maxHeat,
@@ -7515,7 +7516,7 @@ function computeShoulderLeadIntercept(
     const effectiveMoveMult = isBossTarget
       ? snareMult
       : snareMult *
-        clamp(sanitizeFinite(lawNonBossSpeedMult, 1, 1, 2.5), 1, 2.5) *
+        clamp(sanitizeFinite(lawNonBossSpeedMult, 1, 0.5, 7.5), 0.5, 7.5) *
         computeFlareSkitterPounceSpeedMult(target, world.defenseLineY);
     tvy = sanitizeFinite(target.vy, 0, -5_000, 5_000) * effectiveMoveMult;
   }
@@ -8866,7 +8867,12 @@ export function stepVacuumSlipstreamPullExpansion(state: SimState): void {
     if (!(maxPullPx > 0)) continue;
     const stepX = Math.abs(bestDx) <= maxPullPx ? bestDx : bestDx > 0 ? maxPullPx : -maxPullPx;
     const minX = world.roadLeft + a.radius; const maxX = world.roadRight - a.radius;
-    a.x = minX > maxX ? (world.roadLeft + world.roadRight) * 0.5 : clamp(a.x + stepX, minX, maxX);
+    const nextX =
+      minX > maxX ? (world.roadLeft + world.roadRight) * 0.5 : clamp(a.x + stepX, minX, maxX);
+    if (nextX !== a.x) {
+      a.x = nextX;
+      invalidateRailCorridorDrCache();
+    }
   }
 }
 
