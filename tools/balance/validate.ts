@@ -2854,6 +2854,203 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           }
         }
       }
+      // [Commit 7A / R77-2] mutual_fragility_pact discrete integer STK overkill monitor & continuous EHP inversion monitor
+      if (
+        eff.kind === 'mutual_fragility_pact' &&
+        isFiniteNum(eff.enemyHpMultiplier) &&
+        eff.enemyHpMultiplier > 0 &&
+        eff.enemyHpMultiplier < 1 &&
+        isFiniteNum(eff.enemySpeedMultiplier) &&
+        eff.enemySpeedMultiplier > 0 &&
+        isFiniteNum(eff.incomingDamageMultiplier) &&
+        eff.incomingDamageMultiplier > 0
+      ) {
+        const sampleTides = bundle.tides.filter(
+          (td) =>
+            td !== null &&
+            td !== undefined &&
+            isFiniteNum(td.hpScale) &&
+            td.hpScale > 0 &&
+            (td.tideNumber === 1 ||
+              td.tideNumber === 5 ||
+              td.tideNumber === 10 ||
+              td.tideNumber === 15 ||
+              td.tideNumber === 20),
+        );
+        if (sampleTides.length > 0 && bundle.ashlings.length > 0) {
+          const overkillTurrets: string[] = [];
+          for (const t of eligibleTurrets) {
+            if (
+              !isFiniteNum(t.stats.damage) ||
+              t.stats.damage <= 0 ||
+              !isFiniteNum(t.stats.projectileCount) ||
+              t.stats.projectileCount <= 0
+            ) {
+              continue;
+            }
+            const volleyDmg =
+              t.stats.damage *
+              (t.delivery === 'breach_scatter'
+                ? Math.min(3, t.stats.projectileCount)
+                : t.stats.projectileCount);
+            const shred = isFiniteNum(t.stats.armorShred) ? Math.min(1, Math.max(0, t.stats.armorShred)) : 0;
+            let zeroSavings = 0;
+            let totalPairs = 0;
+            for (const td of sampleTides) {
+              for (const a of bundle.ashlings) {
+                if (a === null || a === undefined || !isFiniteNum(a.hp) || a.hp <= 0) continue;
+                const sh = isFiniteNum(a.shield) && a.shield > 0 ? a.shield : 0;
+                const dr =
+                  sh > 0 && isFiniteNum(a.shieldDamageReduction) && a.shieldDamageReduction > 0 && a.shieldDamageReduction < 1
+                    ? a.shieldDamageReduction
+                    : 0;
+                const shMult = Math.max(0.05, 1 - dr * (1 - shred));
+                const effHp0 = a.hp * td.hpScale + (sh * td.hpScale) / shMult;
+                const effHp1 = effHp0 * eff.enemyHpMultiplier;
+                const stk0 = Math.ceil(effHp0 / volleyDmg);
+                const stk1 = Math.ceil(effHp1 / volleyDmg);
+                totalPairs += 1;
+                if (stk1 >= stk0) {
+                  zeroSavings += 1;
+                }
+              }
+            }
+            const zeroFrac = totalPairs > 0 ? zeroSavings / totalPairs : 0;
+            if (zeroFrac >= 0.7 - 1e-9) {
+              overkillTurrets.push(`${t.id}(${(zeroFrac * 100).toFixed(1)}%=${zeroSavings}/${totalPairs})`);
+            }
+          }
+          if (overkillTurrets.length > 0) {
+            warnings.push(
+              `card[${card.id}][mutual_fragility_pact]: discrete STK saves 0 shots on >=70% of T1/5/10/15/20 pairings for [${overkillTurrets.join(', ')}] (overkill trap awaiting kill-payoff hook)`,
+            );
+          }
+        }
+        const contPressure = eff.enemyHpMultiplier * eff.enemySpeedMultiplier;
+        const ehpFrac = 1 / eff.incomingDamageMultiplier;
+        if (contPressure > ehpFrac + 1e-9) {
+          warnings.push(
+            `card[${card.id}][mutual_fragility_pact]: continuous pressure (${contPressure.toFixed(4)}x = -${((1 - contPressure) * 100).toFixed(1)}%) saves less than incomingDamageMultiplier effective-hull cut (${ehpFrac.toFixed(4)}x = -${((1 - ehpFrac) * 100).toFixed(1)}%) without kill payoff`,
+          );
+        }
+      }
+      // [Commit 7A / R77-3] hit_triggered_counter_salvo live 60Hz non-overheat stagger-vs-single-pellet DPS monitor (engine.ts:20725-20736,20803-20835)
+      if (
+        eff.kind === 'hit_triggered_counter_salvo' &&
+        isFiniteNum(eff.counterShots) &&
+        eff.counterShots > 0 &&
+        isFiniteNum(eff.fireStaggerSec) &&
+        eff.fireStaggerSec > 0
+      ) {
+        const counterDmgMult =
+          eff.counterDamageMultiplier !== undefined && isFiniteNum(eff.counterDamageMultiplier)
+            ? eff.counterDamageMultiplier
+            : 1;
+        const procCadenceSec = Math.max(
+          eff.counterCooldownSec !== undefined && isFiniteNum(eff.counterCooldownSec) ? eff.counterCooldownSec : 0.7,
+          1.2,
+        );
+        const trappedCounterTurrets: string[] = [];
+        for (const t of eligibleTurrets) {
+          if (
+            !isFiniteNum(t.stats.damage) ||
+            t.stats.damage <= 0 ||
+            !isFiniteNum(t.stats.fireRate) ||
+            t.stats.fireRate <= 0 ||
+            !isFiniteNum(t.stats.projectileCount) ||
+            t.stats.projectileCount <= 0
+          ) {
+            continue;
+          }
+          const baseVolleyDps = t.stats.damage * t.stats.projectileCount * t.stats.fireRate;
+          // Live engine.ts:20725-20735 fires 1 single pellet (spec.damage * counterDmgMult * counterShots) regardless of projectileCount
+          const counterPayload = t.stats.damage * counterDmgMult * eff.counterShots;
+          const staggerLoss = eff.fireStaggerSec * baseVolleyDps;
+          const nonOhRatio = (baseVolleyDps * procCadenceSec + counterPayload - staggerLoss) / (baseVolleyDps * procCadenceSec);
+          if (nonOhRatio < 0.985) {
+            trappedCounterTurrets.push(
+              `${t.id}(${(nonOhRatio * 100).toFixed(1)}%${t.stats.projectileCount > 1 ? ',1-pellet' : ''})`,
+            );
+          }
+        }
+        if (trappedCounterTurrets.length > 0) {
+          warnings.push(
+            `card[${card.id}][hit_triggered_counter_salvo]: non-overheat 60Hz stagger (${eff.fireStaggerSec.toFixed(2)}s) vs single-pellet counter-shot regresses net DPS on [${trappedCounterTurrets.join(', ')}] (engine.ts:20725-20736,20803-20835)`,
+          );
+        }
+      }
+      // [Commit 7A / R77-5] regenerating_aegis_plate active Core Slice AF copy-parity hard error & cardVisualMeta.detailSummary UI drift monitor
+      if (eff.kind === 'regenerating_aegis_plate') {
+        const activeKillCut =
+          eff.rechargeCutOnKillSec !== undefined && isFiniteNum(eff.rechargeCutOnKillSec) && eff.rechargeCutOnKillSec > 0
+            ? eff.rechargeCutOnKillSec
+            : 0;
+        const activeHeatRefund =
+          eff.heatRefundOnBlock !== undefined && isFiniteNum(eff.heatRefundOnBlock) && eff.heatRefundOnBlock > 0
+            ? eff.heatRefundOnBlock
+            : 0;
+        if (activeKillCut > 0 || activeHeatRefund > 0) {
+          const summaryText =
+            typeof card.ruleHook.ruleChangeSummary === 'string' ? card.ruleHook.ruleChangeSummary : '';
+          const fmtNumRe = (n: number): RegExp => {
+            const rawVariants = [n.toFixed(2), String(Number(n.toFixed(2)))];
+            if (Math.abs(n * 10 - Math.round(n * 10)) < 1e-6) {
+              rawVariants.push(n.toFixed(1));
+            }
+            const variants = Array.from(new Set(rawVariants)).map((s) => s.replace('.', '\\.'));
+            const body = variants.length === 1 ? variants[0]! : `(?:${variants.join('|')})`;
+            return new RegExp(`(?<![\\d.])${body}(?![\\d.%])`);
+          };
+          const missingSummaryParts: string[] = [];
+          if (activeKillCut > 0 && (!summaryText.includes('击杀') || !fmtNumRe(activeKillCut).test(summaryText))) {
+            missingSummaryParts.push(`rechargeCutOnKillSec=${activeKillCut}`);
+          }
+          if (
+            activeHeatRefund > 0 &&
+            (!(summaryText.includes('排热') || summaryText.includes('热量') || summaryText.includes('散热')) ||
+              !fmtNumRe(activeHeatRefund).test(summaryText))
+          ) {
+            missingSummaryParts.push(`heatRefundOnBlock=${activeHeatRefund}`);
+          }
+          if (missingSummaryParts.length > 0) {
+            errors.push(
+              `card[${card.id}][regenerating_aegis_plate]: ruleChangeSummary must disclose active Core Slice AF fields [${missingSummaryParts.join(', ')}]`,
+            );
+          }
+          const visualMeta13 =
+            bundle.cardVisualMeta !== undefined &&
+            bundle.cardVisualMeta !== null &&
+            typeof bundle.cardVisualMeta === 'object' &&
+            !Array.isArray(bundle.cardVisualMeta) &&
+            Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, card.id)
+              ? bundle.cardVisualMeta[card.id]
+              : undefined;
+          if (
+            visualMeta13 !== undefined &&
+            visualMeta13 !== null &&
+            typeof visualMeta13 === 'object' &&
+            !Array.isArray(visualMeta13) &&
+            typeof visualMeta13.detailSummary === 'string'
+          ) {
+            const detailText = visualMeta13.detailSummary;
+            const missingDetailParts: string[] = [];
+            if (activeKillCut > 0 && (!detailText.includes('击杀') || !fmtNumRe(activeKillCut).test(detailText))) {
+              missingDetailParts.push(`rechargeCutOnKillSec=${activeKillCut}`);
+            }
+            if (
+              activeHeatRefund > 0 &&
+              (!(detailText.includes('排热') || detailText.includes('热')) || !fmtNumRe(activeHeatRefund).test(detailText))
+            ) {
+              missingDetailParts.push(`heatRefundOnBlock=${activeHeatRefund}`);
+            }
+            if (missingDetailParts.length > 0) {
+              warnings.push(
+                `card[${card.id}][regenerating_aegis_plate]: cardVisualMeta.detailSummary omits active Slice AF fields [${missingDetailParts.join(', ')}] (UI hover mismatch)`,
+              );
+            }
+          }
+        }
+      }
     }
   }
 
@@ -3369,6 +3566,44 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           errors.push(
             `tuning[${tuning.id}][armor_penetration]: best-turret (${bestTurretId}) T5-T20 weighted DPS gain (+${(bestGain * 100).toFixed(2)}%) falls below 70% barrel_damage floor (+${(minRoiFloor * 100).toFixed(2)}%), creating a dead tuning option`,
           );
+        }
+        // [Commit 7A / R77-4] Single-stack shielded bottleneck dominance hard cap (<= 5.0x barrel_damage on native shielded enemies)
+        let maxCoreShieldDr = 0;
+        for (const a of bundle.ashlings) {
+          if (
+            a !== null &&
+            a !== undefined &&
+            isFiniteNum(a.shield) &&
+            a.shield > 0 &&
+            isFiniteNum(a.shieldDamageReduction) &&
+            a.shieldDamageReduction > maxCoreShieldDr &&
+            a.shieldDamageReduction < 1
+          ) {
+            maxCoreShieldDr = a.shieldDamageReduction;
+          }
+        }
+        if (maxCoreShieldDr > 0) {
+          let maxBottleneckRatio = 0;
+          let maxBottleneckTurret = '';
+          for (const t of bundle.turrets) {
+            if (!isFiniteNum(t.stats.armorShred)) continue;
+            const s = Math.min(1, Math.max(0, t.stats.armorShred));
+            const m0 = 1 - maxCoreShieldDr * (1 - s);
+            const m1 = 1 - maxCoreShieldDr * (1 - Math.min(1, s + shredDelta));
+            if (m0 > 1e-9) {
+              const singleStackGain = m1 / m0 - 1;
+              const ratio = singleStackGain / minBarrelDmgPerStack;
+              if (ratio > maxBottleneckRatio) {
+                maxBottleneckRatio = ratio;
+                maxBottleneckTurret = t.id;
+              }
+            }
+          }
+          if (maxBottleneckRatio > 5.0 + 1e-9) {
+            errors.push(
+              `tuning[${tuning.id}][armor_penetration]: single-stack shielded bottleneck gain on ${maxBottleneckTurret} (${maxBottleneckRatio.toFixed(2)}x barrel_damage vs ${(maxCoreShieldDr * 100).toFixed(0)}% shieldDR) exceeds 5.0x auto-pick ceiling`,
+            );
+          }
         }
       }
     }
@@ -12094,7 +12329,63 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         );
       }
     }
-    // [Commit 6X / R75-4 -> Commit 6Y / R76-4,5] Generalized cardVisualMeta.synergyPartnerIds anti-synergy trap recommendation guard
+    // [Commit 7A / R77-1] Cross-card #12 active farPierceBonus >= 1 running BEFORE #33 isLinearTerminal (engine.ts:11608-11627)
+    for (const lrCard of combinedCards) {
+      if (
+        lrCard === null ||
+        typeof lrCard !== 'object' ||
+        lrCard.draftPolicy === null ||
+        typeof lrCard.draftPolicy !== 'object' ||
+        !Array.isArray(lrCard.ruleHook?.effects)
+      ) {
+        continue;
+      }
+      let farPierceBonus = 0;
+      for (const e of lrCard.ruleHook.effects) {
+        if (
+          e !== null &&
+          typeof e === 'object' &&
+          (e as unknown as Record<string, unknown>).kind === 'long_range_acceleration'
+        ) {
+          const rawBonus = (e as unknown as Record<string, unknown>).farPierceBonus;
+          if (typeof rawBonus === 'number' && Number.isFinite(rawBonus) && Math.floor(rawBonus) >= 1) {
+            farPierceBonus += Math.floor(rawBonus);
+          }
+        }
+      }
+      if (farPierceBonus < 1) continue;
+      const lrExcl = new Set<string>(
+        Array.isArray(lrCard.draftPolicy.excludedTurrets) ? lrCard.draftPolicy.excludedTurrets : [],
+      );
+      for (const termCard of combinedCards) {
+        if (
+          termCard === null ||
+          typeof termCard !== 'object' ||
+          termCard.id === lrCard.id ||
+          termCard.draftPolicy === null ||
+          typeof termCard.draftPolicy !== 'object' ||
+          !Array.isArray(termCard.ruleHook?.effects) ||
+          !canCoDraft(lrCard, termCard) ||
+          !termCard.ruleHook.effects.some(
+            (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'terminal_pierce_execution',
+          )
+        ) {
+          continue;
+        }
+        const termExcl = new Set<string>(
+          Array.isArray(termCard.draftPolicy.excludedTurrets) ? termCard.draftPolicy.excludedTurrets : [],
+        );
+        const sharedTurrets = bundle.turrets
+          .filter((t) => !lrExcl.has(t.id) && !termExcl.has(t.id))
+          .map((t) => t.id);
+        if (sharedTurrets.length > 0) {
+          warnings.push(
+            `cross-card sniper-far-pierce+terminal-execution: ${lrCard.id} farPierceBonus (+${farPierceBonus}) runs BEFORE ${termCard.id} isLinearTerminal (engine.ts:11608-11627), cancelling far backline terminal crit & breaking 3-hit maxStartingPierceLeft on [${sharedTurrets.join(', ')}]`,
+          );
+        }
+      }
+    }
+    // [Commit 6X / R75-4 -> Commit 6Y / R76-4,5 -> Commit 7A / R77-3] Generalized cardVisualMeta.synergyPartnerIds anti-synergy trap recommendation guard
     if (
       bundle.cardVisualMeta !== undefined &&
       bundle.cardVisualMeta !== null &&
@@ -12110,6 +12401,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ['terminal_pierce_execution', 'cluster_cinderlets_on_crit', 'guaranteed terminal crit clamped to 1.28x while halving non-terminal crit'],
         ['guardrail_bankshot_ricochet', 'skewer_rupture_ramp', 'wall-bounce proj.piercedCount=0 re-applies 0.94x first-hit tax & skips Rupture mark'],
         ['guardrail_bankshot_ricochet', 'casing_bypass_core', 'wall-bounce proj.piercedCount=0 erases T0/T1 pierce-gated 48% shield bypass'],
+        ['hit_triggered_counter_salvo', 'missing_hp_overdrive', 'fixed fireStaggerSec punishes high-RoF missing-HP overdrive volleys'],
+        ['hit_triggered_counter_salvo', 'ricochet_on_hit', '0.64x direct tax cuts isolated single-pellet counter-shots with no bounce target'],
       ];
       const cardByIdCombined = new Map<string, DraftableCardDef>();
       for (const c of combinedCards) {
