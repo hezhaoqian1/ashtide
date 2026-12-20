@@ -128,6 +128,7 @@ import {
   evaluatePolicyPairGate,
   validateBossAndDeathContextIntegrity,
   validateCoreSingleRunProvenance,
+  validateThrottleAndRedlineConsistency,
 } from '../../tools/playtest/stats.ts';
 import viteQaConfig, { createViteQaConfig } from '../../tools/playtest/vite-qa.config.ts';
 import type {
@@ -60746,12 +60747,18 @@ describe('Playtest Harness Regression Suite', () => {
           staleTierGuard.throttleUpCount + staleTierGuard.throttleDownCount,
         );
 
-        // (3F) [R107-1 R2] Transient malformed throttleTier (null / undefined / NaN) on a combat frame
-        //      followed by recovery back to tier 1 must NEVER increment observedThrottleChanges!
+        // (3F) [R107-1 R2 / R110-4] Transient malformed throttleTier (null / undefined / NaN / Infinity / -Infinity / -1 / 4 / 1.5)
+        //      on a combat frame followed by recovery back to tier 1 must NEVER increment observedThrottleChanges
+        //      AND must NEVER forge ghost T0/T1/T3 frames in throttleTierFrames or tideTimeline[].throttleTierFrames!
         for (const [badLabel, badTier] of [
           ['null', null],
           ['undefined', undefined],
           ['NaN', Number.NaN],
+          ['Infinity', Number.POSITIVE_INFINITY],
+          ['-Infinity', Number.NEGATIVE_INFINITY],
+          ['-1', -1],
+          ['4', 4],
+          ['1.5', 1.5],
         ] as const) {
           const transientMalformed = runHarnessScenario({
             mobile,
@@ -60828,6 +60835,36 @@ describe('Playtest Harness Regression Suite', () => {
             transientMalformed.observedThrottleChanges,
             `[R107-1][${tag}] transient combat throttleTier=${badLabel} -> recover 1 must keep observedThrottleChanges===0`,
           ).toBe(0);
+          expect(
+            transientMalformed.throttleTierFrames,
+            `[R110-4][${tag}] transient combat throttleTier=${badLabel} must NOT forge ghost T0/T1/T3 frames`,
+          ).toEqual([0, 1, 0, 0]);
+          expect(
+            transientMalformed.tideTimeline[0]?.throttleTierFrames,
+            `[R110-4][${tag}] tideTimeline[0].throttleTierFrames for throttleTier=${badLabel} must NOT forge ghost frames`,
+          ).toEqual([0, 1, 0, 0]);
+          const parityIssues = validateThrottleAndRedlineConsistency(
+            makeSampleRunReport({
+              gameplay: {
+                combatFrames: transientMalformed.combatFrames,
+                redlineFrames: transientMalformed.redlineFrames,
+                redlineFrameRatio: Number(
+                  (transientMalformed.redlineFrames / transientMalformed.combatFrames).toFixed(4),
+                ),
+                overheatedFrames: transientMalformed.overheatedFrames,
+                overheatedFrameRatio: Number(
+                  (transientMalformed.overheatedFrames / transientMalformed.combatFrames).toFixed(4),
+                ),
+                overheatCount: transientMalformed.overheatCount,
+                throttleTierFrames: transientMalformed.throttleTierFrames,
+              },
+            }),
+            `r110-4-${tag}-${badLabel}`,
+          );
+          expect(
+            parityIssues,
+            `[R110-4][${tag}] stats.ts validateThrottleAndRedlineConsistency must accept 1 transient dirty ${badLabel} frame`,
+          ).toEqual([]);
         }
 
         // (3G) [R107-1 R2] bootTelemetry missing throttleTier + warmup undefined -> first measured combat frame 1
@@ -63715,6 +63752,279 @@ describe('Playtest Harness Regression Suite', () => {
       expect(mountedDisplay2dProtected.webglVendor).toBeNull();
     });
 
+    it('[R110-3] binds mounted renderer cache to #app canvas reference so early non-#app WebGL probes and destroyed #app WebGL canvases never hijack a mounted #app canvas2d fallback', () => {
+      interface R110GlSpec {
+        readonly unmaskedVendor?: string | null;
+        readonly unmaskedRenderer?: string | null;
+        readonly vendor?: string | null;
+        readonly renderer?: string | null;
+      }
+
+      const runR110CanvasMountScenario = (opts: {
+        readonly runBeforeFrame0: (api: {
+          createCanvas: (contextType: '2d' | 'webgl' | 'webgl2', glSpec?: R110GlSpec) => object;
+          setAppCanvas: (el: object | null) => void;
+          setGenericCanvas: (el: object | null) => void;
+        }) => void;
+        readonly runAfterFrame0: (api: {
+          createCanvas: (contextType: '2d' | 'webgl' | 'webgl2', glSpec?: R110GlSpec) => object;
+          setAppCanvas: (el: object | null) => void;
+          setGenericCanvas: (el: object | null) => void;
+        }) => void;
+      }): {
+        readonly rendererType: string;
+        readonly webglVendor: string | null;
+        readonly webglRenderer: string | null;
+      } => {
+        const script = buildBrowserHarnessScript({
+          mode: 'stress',
+          turretId: 'ridgebreaker',
+          policy: 'tactical',
+          maxFrames: 2,
+          warmupFrames: 0,
+          ticksPerFrame: 1,
+          screenshotsEnabled: false,
+          metaSeed: buildPlaytestMetaStoragePayload('ridgebreaker'),
+        });
+
+        let wallMs = 1000;
+        const nativeRafQueue = new Map<number, () => void>();
+        let nextNativeRafId = 1;
+
+        class DynamicProbeCanvas {
+          public nextSpec: R110GlSpec = {};
+          public getContext(type: string): unknown {
+            if (type === '2d') {
+              return { kind: '2d' };
+            }
+            if (type === 'webgl2' || type === 'webgl') {
+              const spec = this.nextSpec;
+              return {
+                VENDOR: 0x1f00,
+                RENDERER: 0x1f01,
+                isContextLost: () => false,
+                getExtension: (name: string) =>
+                  name === 'WEBGL_debug_renderer_info'
+                    ? { UNMASKED_VENDOR_WEBGL: 0x9245, UNMASKED_RENDERER_WEBGL: 0x9246 }
+                    : null,
+                getParameter: (pname: number) => {
+                  if (pname === 0x9245) return spec.unmaskedVendor ?? null;
+                  if (pname === 0x9246) return spec.unmaskedRenderer ?? null;
+                  if (pname === 0x1f00) return spec.vendor ?? null;
+                  if (pname === 0x1f01) return spec.renderer ?? null;
+                  return null;
+                },
+              };
+            }
+            return null;
+          }
+          public getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+            return { left: 0, top: 0, width: 540, height: 960 };
+          }
+          public dispatchEvent(): boolean {
+            return true;
+          }
+        }
+
+        class DummyEvent {
+          public readonly type: string;
+          public constructor(type: string) {
+            this.type = type;
+          }
+        }
+        class DummyObserver {
+          public observe(): void {}
+          public disconnect(): void {}
+          public takeRecords(): readonly unknown[] {
+            return [];
+          }
+        }
+
+        let mountedAppCanvas: object | null = null;
+        let mountedGenericCanvas: object | null = null;
+
+        const fakeWindow: {
+          location: { protocol: string };
+          localStorage: StorageLike;
+          crossOriginIsolated: boolean;
+          performance: { now: () => number };
+          requestAnimationFrame: (cb: (now: number) => void) => number;
+          cancelAnimationFrame: (id: number) => void;
+          addEventListener: () => void;
+          dispatchEvent: () => boolean;
+          __playtestNotify: (raw: string) => void;
+          __ashtideTelemetry?: () => TelemetrySnapshot;
+          __playtestGetResult?: () => HarnessResultPayload;
+        } = {
+          location: { protocol: 'http:' },
+          localStorage: createMemoryStorage(),
+          crossOriginIsolated: true,
+          performance: {
+            now: () => {
+              wallMs += 0.01;
+              return wallMs;
+            },
+          },
+          requestAnimationFrame: (cb) => {
+            const id = nextNativeRafId;
+            nextNativeRafId += 1;
+            nativeRafQueue.set(id, () => cb(wallMs));
+            return id;
+          },
+          cancelAnimationFrame: (id) => {
+            nativeRafQueue.delete(id);
+          },
+          addEventListener: () => {},
+          dispatchEvent: () => true,
+          __playtestNotify: () => {},
+        };
+
+        const fakeDocument = {
+          querySelector: (sel: string): object | null => {
+            if (sel === '#app canvas') return mountedAppCanvas;
+            if (sel === 'canvas') return mountedAppCanvas ?? mountedGenericCanvas;
+            return null;
+          },
+          dispatchEvent: () => true,
+        };
+
+        const runner = new Function(
+          'window',
+          'document',
+          'HTMLCanvasElement',
+          'MouseEvent',
+          'KeyboardEvent',
+          'PerformanceObserver',
+          'ResizeObserver',
+          script,
+        ) as (
+          w: typeof fakeWindow,
+          d: typeof fakeDocument,
+          h: typeof DynamicProbeCanvas,
+          m: typeof DummyEvent,
+          k: typeof DummyEvent,
+          p: typeof DummyObserver,
+          r: typeof DummyObserver,
+        ) => void;
+
+        runner(
+          fakeWindow,
+          fakeDocument,
+          DynamicProbeCanvas,
+          DummyEvent,
+          DummyEvent,
+          DummyObserver,
+          DummyObserver,
+        );
+
+        const api = {
+          createCanvas: (contextType: '2d' | 'webgl' | 'webgl2', glSpec?: R110GlSpec): object => {
+            const el = new DynamicProbeCanvas();
+            el.nextSpec = glSpec ?? {};
+            el.getContext(contextType);
+            return el;
+          },
+          setAppCanvas: (el: object | null): void => {
+            mountedAppCanvas = el;
+          },
+          setGenericCanvas: (el: object | null): void => {
+            mountedGenericCanvas = el;
+          },
+        };
+
+        opts.runBeforeFrame0(api);
+
+        // Trigger frame 0 -> first resolveMountedRendererInfo()
+        fakeWindow.__ashtideTelemetry = () => makeB3C7TelemetrySnapshot({ tick: 1, tide: 1, phase: 'combat' });
+        fakeWindow.requestAnimationFrame(() => {});
+        const first = nativeRafQueue.entries().next();
+        if (!first.done) {
+          nativeRafQueue.delete(first.value[0]);
+          first.value[1]();
+        }
+
+        opts.runAfterFrame0(api);
+
+        const res = fakeWindow.__playtestGetResult!();
+        return {
+          rendererType: res.rendererType,
+          webglVendor: res.webglVendor,
+          webglRenderer: res.webglRenderer,
+        };
+      };
+
+      // Scenario 1A: Early non-#app DOM <canvas> WebGL2 probe observed at frame 0 (while #app has no canvas),
+      // followed by #app mounting a Canvas2D display canvas -> MUST report 'canvas2d' (NOT hijacked by WebGL probe).
+      const nonAppDomProbeThenApp2d = runR110CanvasMountScenario({
+        runBeforeFrame0: ({ createCanvas, setGenericCanvas }) => {
+          const probe = createCanvas('webgl2', {
+            unmaskedVendor: 'ProbeVendor',
+            unmaskedRenderer: 'ProbeWebGL2',
+          });
+          setGenericCanvas(probe);
+        },
+        runAfterFrame0: ({ createCanvas, setAppCanvas }) => {
+          const app2d = createCanvas('2d');
+          setAppCanvas(app2d);
+        },
+      });
+      expect(
+        nonAppDomProbeThenApp2d.rendererType,
+        '[R110-3 Scenario 1A] early non-#app DOM WebGL2 probe must NOT hijack later mounted #app canvas2d',
+      ).toBe('canvas2d');
+      expect(nonAppDomProbeThenApp2d.webglVendor).toBeNull();
+      expect(nonAppDomProbeThenApp2d.webglRenderer).toBeNull();
+
+      // Scenario 1B: Early offscreen/detached non-#app WebGL probe before #app mounts Canvas2D -> MUST report 'canvas2d'.
+      const offscreenProbeThenApp2d = runR110CanvasMountScenario({
+        runBeforeFrame0: ({ createCanvas }) => {
+          createCanvas('webgl', {
+            unmaskedVendor: 'OffscreenVendor',
+            unmaskedRenderer: 'OffscreenWebGL',
+          });
+        },
+        runAfterFrame0: ({ createCanvas, setAppCanvas }) => {
+          const app2d = createCanvas('2d');
+          setAppCanvas(app2d);
+        },
+      });
+      expect(
+        offscreenProbeThenApp2d.rendererType,
+        '[R110-3 Scenario 1B] early detached WebGL probe must NOT hijack later mounted #app canvas2d',
+      ).toBe('canvas2d');
+      expect(offscreenProbeThenApp2d.webglVendor).toBeNull();
+      expect(offscreenProbeThenApp2d.webglRenderer).toBeNull();
+
+      // Scenario 2: #app initially mounts WebGL (and WebGL2) canvas at frame 0, then destroys and replaces it
+      // with a new fallback Canvas2D canvas inside #app -> MUST re-resolve to 'canvas2d' (not stale WebGL lock).
+      for (const initialGl of ['webgl', 'webgl2'] as const) {
+        const appGlReplacedByApp2d = runR110CanvasMountScenario({
+          runBeforeFrame0: ({ createCanvas, setAppCanvas }) => {
+            const initialAppGl = createCanvas(initialGl, {
+              unmaskedVendor: 'OldGlVendor',
+              unmaskedRenderer: `Old-${initialGl}`,
+            });
+            setAppCanvas(initialAppGl);
+          },
+          runAfterFrame0: ({ createCanvas, setAppCanvas }) => {
+            const fallbackApp2d = createCanvas('2d');
+            setAppCanvas(fallbackApp2d);
+            // Even a subsequent offscreen WebGL2 probe must NOT override the newly bound #app canvas2d!
+            createCanvas('webgl2', {
+              unmaskedVendor: 'LateProbeVendor',
+              unmaskedRenderer: 'LateProbeWebGL2',
+            });
+          },
+        });
+        expect(
+          appGlReplacedByApp2d.rendererType,
+          `[R110-3 Scenario 2 (${initialGl}->canvas2d)] destroyed #app ${initialGl} canvas replaced by #app canvas2d must report canvas2d`,
+        ).toBe('canvas2d');
+        expect(appGlReplacedByApp2d.webglVendor).toBeNull();
+        expect(appGlReplacedByApp2d.webglRenderer).toBeNull();
+      }
+    });
+
     it('[R107-4] computes exact odd/even parity EV for ashrain #12 farPierceBonus + #22 redline (bonus=1, bonus=2, and with #33 single non-kill terminal #730)', () => {
       const liveConsts = readLiveBotCardConstants();
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
@@ -65388,8 +65698,22 @@ describe('Playtest Harness Regression Suite', () => {
       return { res, issues };
     }
 
-    it('[R109-1] syncs defeat-entry Boss HP drop / form transition into bossEncounters and delays warning-only banner recording so validateBossAndDeathContextIntegrity returns [] across Cases 1A/1B/1C', () => {
-      // Case 1A: Defeat entry frame where Boss takes a simultaneous hit (0.26 -> 0.24)
+    it('[R109-1 / R112-2] syncs defeat-entry Boss HP drop / form transition, same-frame Boss kill defeat (Case D), and low-HP underflow (Case E) under real bossPresentation.reset() so validateBossAndDeathContextIntegrity returns [] across Cases 1A/1B/1C/D/E', () => {
+      const makeResetBossPresentation = (): TelemetrySnapshot['boss'] => ({
+        warningActive: false,
+        barVisible: false,
+        displayName: '执潮者',
+        formIndex: 0,
+        formLabel: '',
+        hpRatio: 0,
+        visualRadius: 0,
+        fullyInFrame: false,
+        scrapCount: 0,
+        deathFxActive: false,
+      });
+
+      // Case 1A: Defeat entry frame where Boss takes a simultaneous hit (0.26 -> 0.24) and
+      // AshtideScene invokes bossPresentation.reset() (barVisible=false, displayName='执潮者', formIndex=0, hpRatio=0, deathFxActive=false)
       {
         const { res, issues } = driveSandboxToCompletion((s) => {
           const isDefeat = s >= 3;
@@ -65414,18 +65738,20 @@ describe('Playtest Harness Regression Suite', () => {
                 maxHp: 1000,
               }),
             ],
-            boss: {
-              warningActive: false,
-              barVisible: true,
-              displayName: '终烬执潮者',
-              formIndex: 3,
-              formLabel: '三阶',
-              hpRatio: bossRatio,
-              visualRadius: 48,
-              fullyInFrame: true,
-              scrapCount: 0,
-              deathFxActive: false,
-            },
+            boss: isDefeat
+              ? makeResetBossPresentation()
+              : {
+                  warningActive: false,
+                  barVisible: true,
+                  displayName: '终烬执潮者',
+                  formIndex: 3,
+                  formLabel: '三阶',
+                  hpRatio: bossRatio,
+                  visualRadius: 48,
+                  fullyInFrame: true,
+                  scrapCount: 0,
+                  deathFxActive: false,
+                },
             meta: {
               ash: 100,
               totalAshEarned: 100,
@@ -65443,13 +65769,16 @@ describe('Playtest Harness Regression Suite', () => {
         }, 20);
         expect(res.outcome).toBe('defeat');
         expect(res.deathContext?.bossAlive).toBe(true);
+        expect(res.deathContext?.bossDisplayName).toBe('终烬执潮者');
+        expect(res.deathContext?.bossFormIndex).toBe(3);
         expect(res.deathContext?.bossHpRatio).toBeCloseTo(0.24, 4);
         expect(res.bossEncounters).toHaveLength(1);
         expect(res.bossEncounters[0]?.minHpRatio).toBeCloseTo(0.24, 4);
-        expect(issues, '[R109-1 Case 1A] defeat-entry Boss HP drop 0.26->0.24 must pass integrity check').toEqual([]);
+        expect(issues, '[R109-1/R112-2 Case 1A] defeat-entry Boss HP drop 0.26->0.24 under real bossPresentation.reset() must pass integrity check').toEqual([]);
       }
 
       // Case 1B: Defeat entry frame where Boss simultaneously transitions form 1 -> 2 and drops HP 0.51 -> 0.49
+      // under real bossPresentation.reset()
       {
         const { res, issues } = driveSandboxToCompletion((s) => {
           const isDefeat = s >= 3;
@@ -65475,18 +65804,20 @@ describe('Playtest Harness Regression Suite', () => {
                 maxHp: 1000,
               }),
             ],
-            boss: {
-              warningActive: false,
-              barVisible: true,
-              displayName: '蚀壁冲潮者',
-              formIndex,
-              formLabel: formIndex === 2 ? '二阶' : '一阶',
-              hpRatio: bossRatio,
-              visualRadius: 44,
-              fullyInFrame: true,
-              scrapCount: 0,
-              deathFxActive: false,
-            },
+            boss: isDefeat
+              ? makeResetBossPresentation()
+              : {
+                  warningActive: false,
+                  barVisible: true,
+                  displayName: '蚀壁冲潮者',
+                  formIndex,
+                  formLabel: formIndex === 2 ? '二阶' : '一阶',
+                  hpRatio: bossRatio,
+                  visualRadius: 44,
+                  fullyInFrame: true,
+                  scrapCount: 0,
+                  deathFxActive: false,
+                },
             meta: {
               ash: 100,
               totalAshEarned: 100,
@@ -65504,6 +65835,7 @@ describe('Playtest Harness Regression Suite', () => {
         }, 15);
         expect(res.outcome).toBe('defeat');
         expect(res.deathContext?.bossAlive).toBe(true);
+        expect(res.deathContext?.bossDisplayName).toBe('蚀壁冲潮者');
         expect(res.deathContext?.bossFormIndex).toBe(2);
         expect(res.deathContext?.bossHpRatio).toBeCloseTo(0.49, 4);
         expect(res.bossEncounters).toHaveLength(1);
@@ -65511,7 +65843,7 @@ describe('Playtest Harness Regression Suite', () => {
         expect(res.bossEncounters[0]?.minHpRatio).toBeCloseTo(0.49, 4);
         expect(
           issues,
-          '[R109-1 Case 1B] defeat-entry Boss form 1->2 & HP 0.51->0.49 must pass integrity check',
+          '[R109-1/R112-2 Case 1B] defeat-entry Boss form 1->2 & HP 0.51->0.49 under real bossPresentation.reset() must pass integrity check',
         ).toEqual([]);
       }
 
@@ -65571,6 +65903,224 @@ describe('Playtest Harness Regression Suite', () => {
         expect(
           issues,
           '[R109-1 Case 1C] warning-only banner defeat by trash mob must NOT create conflicting undefeated bossEncounter',
+        ).toEqual([]);
+      }
+
+      // Case D [R112-2]: Same-frame Boss kill + surviving escort breach defeat under real bossPresentation.reset()
+      // (t.boss reset to barVisible=false & deathFxActive=false, Boss removed from t.ashers, escort still alive)
+      {
+        const { res, issues } = driveSandboxToCompletion((s) => {
+          const isDefeat = s >= 3;
+          const escort = makeAsher({
+            id: 109105,
+            kind: 'cinder-dart',
+            isBoss: false,
+            simX: TURRET_X,
+            simY: 825,
+            hp: 30,
+            maxHp: 30,
+          });
+          return makeR109TelemetrySnapshot({
+            tick: 400 + s * 2,
+            tide: 15,
+            devStartTide: 15,
+            phase: isDefeat ? 'defeat' : 'combat',
+            hp: isDefeat ? 0 : 8,
+            ashers: isDefeat
+              ? [escort]
+              : [
+                  makeAsher({
+                    id: 109104,
+                    kind: 'tidebringer-breachfang',
+                    name: '蚀壁冲潮者',
+                    isBoss: true,
+                    formIndex: 2,
+                    simX: TURRET_X,
+                    simY: 780,
+                    hp: 40,
+                    maxHp: 1000,
+                  }),
+                  escort,
+                ],
+            boss: isDefeat
+              ? makeResetBossPresentation()
+              : {
+                  warningActive: false,
+                  barVisible: true,
+                  displayName: '蚀壁冲潮者',
+                  formIndex: 2,
+                  formLabel: '二阶',
+                  hpRatio: 0.04,
+                  visualRadius: 44,
+                  fullyInFrame: true,
+                  scrapCount: 0,
+                  deathFxActive: false,
+                },
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: isDefeat,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        }, 15);
+        expect(res.outcome).toBe('defeat');
+        expect(res.deathContext?.bossAlive).toBe(false);
+        expect(res.deathContext?.bossDisplayName).toBeNull();
+        expect(res.deathContext?.bossFormIndex).toBe(0);
+        expect(res.deathContext?.bossHpRatio).toBeNull();
+        expect(res.bossEncounters).toHaveLength(1);
+        expect(res.bossEncounters[0]).toMatchObject({
+          tide: 15,
+          displayName: '蚀壁冲潮者',
+          defeated: true,
+          defeatedTick: 406,
+          minHpRatio: 0,
+          maxFormSeen: 2,
+        });
+        expect(
+          issues,
+          '[R112-2 Case D] same-frame Boss kill + surviving escort defeat must close bossEncounter and pass integrity check',
+        ).toEqual([]);
+      }
+
+      // Case D guard [R112-2]: Defeat frame with empty t.ashers + reset bossPresentation falls back to
+      // lastPreDefeatTelemetry (useDefeatFrame === false) where Boss is STILL ALIVE -> MUST NOT stamp defeated=true!
+      {
+        const { res, issues } = driveSandboxToCompletion((s) => {
+          const isDefeat = s >= 3;
+          return makeR109TelemetrySnapshot({
+            tick: 450 + s * 2,
+            tide: 15,
+            devStartTide: 15,
+            phase: isDefeat ? 'defeat' : 'combat',
+            hp: isDefeat ? 0 : 12,
+            ashers: isDefeat
+              ? []
+              : [
+                  makeAsher({
+                    id: 109106,
+                    kind: 'tidebringer-breachfang',
+                    name: '蚀壁冲潮者',
+                    isBoss: true,
+                    formIndex: 2,
+                    simX: TURRET_X,
+                    simY: 820,
+                    hp: 300,
+                    maxHp: 1000,
+                  }),
+                ],
+            boss: isDefeat
+              ? makeResetBossPresentation()
+              : {
+                  warningActive: false,
+                  barVisible: true,
+                  displayName: '蚀壁冲潮者',
+                  formIndex: 2,
+                  formLabel: '二阶',
+                  hpRatio: 0.3,
+                  visualRadius: 44,
+                  fullyInFrame: true,
+                  scrapCount: 0,
+                  deathFxActive: false,
+                },
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: isDefeat,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        }, 15);
+        expect(res.outcome).toBe('defeat');
+        expect(res.deathContext?.bossAlive).toBe(true);
+        expect(res.deathContext?.bossHpRatio).toBeCloseTo(0.3, 4);
+        expect(res.bossEncounters).toHaveLength(1);
+        expect(res.bossEncounters[0]?.defeated).toBe(false);
+        expect(res.bossEncounters[0]?.minHpRatio).toBeCloseTo(0.3, 4);
+        expect(
+          issues,
+          '[R112-2 Case D guard] empty-ashers fallback to lastPreDefeatTelemetry must keep live Boss undefeated',
+        ).toEqual([]);
+      }
+
+      // Case E [R112-2]: Low-HP living Boss underflow (hp=0.3 / maxHp=7180 = 0.0000418, round4 -> 0)
+      // under real bossPresentation.reset() must clamp bossHpRatio to >= 0.0001 in (0, 1]!
+      {
+        const { res, issues } = driveSandboxToCompletion((s) => {
+          const isDefeat = s >= 3;
+          const bossHp = isDefeat ? 0.3 : 50;
+          return makeR109TelemetrySnapshot({
+            tick: 500 + s * 2,
+            tide: 20,
+            devStartTide: 20,
+            phase: isDefeat ? 'defeat' : 'combat',
+            hp: isDefeat ? 0 : 6,
+            ashers: [
+              makeAsher({
+                id: 109107,
+                kind: 'tidebringer-ashencrown',
+                name: '终烬执潮者',
+                isBoss: true,
+                formIndex: 3,
+                simX: TURRET_X,
+                simY: 820,
+                hp: bossHp,
+                maxHp: 7180,
+              }),
+            ],
+            boss: isDefeat
+              ? makeResetBossPresentation()
+              : {
+                  warningActive: false,
+                  barVisible: true,
+                  displayName: '终烬执潮者',
+                  formIndex: 3,
+                  formLabel: '三阶',
+                  hpRatio: bossHp / 7180,
+                  visualRadius: 48,
+                  fullyInFrame: true,
+                  scrapCount: 0,
+                  deathFxActive: false,
+                },
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: isDefeat,
+              settlementRollMs: s >= 5 ? 900 : 0,
+              settlementRollComplete: s >= 5,
+            },
+          });
+        }, 20);
+        expect(res.outcome).toBe('defeat');
+        expect(res.deathContext?.bossAlive).toBe(true);
+        expect(res.deathContext?.bossHpRatio).toBe(0.0001);
+        expect(res.bossEncounters).toHaveLength(1);
+        expect(res.bossEncounters[0]?.defeated).toBe(false);
+        expect(res.bossEncounters[0]?.minHpRatio).toBe(0.0001);
+        expect(
+          issues,
+          '[R112-2 Case E] hp=0.3/7180 living Boss defeat must clamp bossHpRatio to 0.0001 and pass integrity check',
         ).toEqual([]);
       }
     });
