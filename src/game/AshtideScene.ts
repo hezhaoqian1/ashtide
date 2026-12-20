@@ -53977,6 +53977,7 @@ export class AshtideScene extends Phaser.Scene {
         safeTurretTimeMs,
         reducedMotion,
         WORLD_PROJECTILE_CLIP_BOUNDS,
+        turretFi,
       );
     }
 
@@ -58616,8 +58617,7 @@ export class AshtideScene extends Phaser.Scene {
     const cueLabel = this.ashlingDebutCueLabel;
     const hasLabels = titleLabel !== null && titleLabel !== undefined && cueLabel !== null && cueLabel !== undefined;
     if (hasLabels) {
-      const clampedAlpha = clamp(view.alpha, 0, 1);
-      const labelAlpha = clampedAlpha * (1 - ASHLING_DEBUT_TEXT_DUCK_ATTENUATION * duck);
+      const labelAlpha = resolveFadeLabelAlpha(view.alpha) * (1 - ASHLING_DEBUT_TEXT_DUCK_ATTENUATION * duck);
       this.setTextIfChanged(titleLabel, view.title);
       this.setTextIfChanged(cueLabel, view.cue);
       titleLabel.setPosition(70, boxY + 14);

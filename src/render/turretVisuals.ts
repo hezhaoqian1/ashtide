@@ -5475,6 +5475,7 @@ export function drawFieldRepairEmpowerCue(
   timeMs: number,
   reducedMotion: boolean,
   clipBounds?: TurretClipBounds,
+  flashIntensity = 1,
 ): 0 | 1 | 2 | 3 {
   if (
     empowerSec === undefined ||
@@ -5619,9 +5620,11 @@ export function drawFieldRepairEmpowerCue(
   if (isArmed) {
     const safeTimeSec =
       Number.isFinite(timeMs) && Math.abs(timeMs) <= 1e12 ? timeMs * 0.001 : 0;
-    const pulse = reducedMotion
-      ? 0.5
-      : 0.5 + 0.5 * Math.sin(safeTimeSec * FIELD_REPAIR_EMPOWER_PULSE_HZ * FIELD_REPAIR_EMPOWER_TWO_PI);
+    const effFlash = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
+    const pulse =
+      reducedMotion || effFlash <= 0
+        ? 0.5
+        : 0.5 + 0.5 * Math.sin(safeTimeSec * FIELD_REPAIR_EMPOWER_PULSE_HZ * FIELD_REPAIR_EMPOWER_TWO_PI) * effFlash;
     const cyanAlpha = 0.84 + 0.16 * pulse;
     const goldAlpha = 0.86 + 0.14 * pulse;
     const pipY = podY + 4.0;
@@ -5795,6 +5798,7 @@ export function drawTurretFieldRepairEmpowerCue(
   timeMs: number,
   reducedMotion: boolean,
   clipBounds?: TurretClipBounds,
+  flashIntensity = 1,
 ): 0 | 1 | 2 | 3 {
   if (!cardMods) {
     return 0;
@@ -5816,5 +5820,6 @@ export function drawTurretFieldRepairEmpowerCue(
     timeMs,
     reducedMotion,
     clipBounds,
+    flashIntensity,
   );
 }
