@@ -25632,7 +25632,12 @@ export class AshtideScene extends Phaser.Scene {
     scratch.bladePhase = p.bladePhase;
     scratch.traveledDist = p.traveledDist;
     scratch.optimalRangeMax = p.optimalRangeMax;
-    scratch.falloffMaxRange = p.falloffMaxRange ?? p.maxRange;
+    scratch.falloffMaxRange =
+      typeof p.falloffMaxRange === 'number' &&
+      Number.isFinite(p.falloffMaxRange) &&
+      p.falloffMaxRange > 0
+        ? p.falloffMaxRange
+        : p.maxRange;
     // [M5-8A + M5-9A + M5-10 + M5-11 + R142-1 + R33] Smooth C0 axial launch projection (+ rear-tail clamp
     // for tailed deliveries) across all 6 canonical turrets (escalating_lance r=57.5, pierce_slug r=50.0, rapid_stream r=40.0,
     // breach_scatter r=38.5, delayed_mortar r=37.5, outbound returning_blade r=40.8) so tick-0 birth frames clear barrels
@@ -25931,7 +25936,9 @@ export class AshtideScene extends Phaser.Scene {
                 ? Math.max(16, safeR * 2.4) * 0.55 + 1.2
                 : 4;
               const rawLatHalf = isSlug
-                ? Math.max(3.6, safeR * 0.72) * (1.35 + slugPierceTier * 0.08) + 1.6
+                ? Math.max(3.6, safeR * 0.72) *
+                    ((isRedlineShot ? 1.5 : 1.35) + slugPierceTier * 0.08) +
+                  1.6
                 : isLance
                   ? 5.0
                   : 5.6;

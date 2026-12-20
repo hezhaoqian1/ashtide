@@ -14,9 +14,10 @@ import {
   getFastWebGLGraphicsBatchStats,
   installFastWebGLGraphicsBatch,
 } from '../src/render/fastGraphicsBatch.ts';
+import { ALL_UPGRADE_CARDS } from '../src/data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
-import { createSimState, turretDefToSimSpec } from '../src/sim/index.ts';
-import type { Projectile, SimState } from '../src/sim/types.ts';
+import { applyUpgradeCard, createSimState, stepSim, turretDefToSimSpec } from '../src/sim/index.ts';
+import type { Asher, Projectile, SimState } from '../src/sim/types.ts';
 
 vi.mock('phaser', () => {
   class MockScene {
@@ -1069,8 +1070,8 @@ describe('[M5-24] Mawbore (breach_scatter) Live Distance-Falloff Thermal Taper R
           }
         }
 
-        // 4b. 1x & 2x Bulwark aura at exact peak (185.19ms) and trough (555.56ms) over #333845 and #464b56
-        for (const baseSurf of [0x333845, 0x464b56] as const) {
+        // 4b. 1x & 2x Bulwark aura at exact peak (185.19ms) and trough (555.56ms) over #25282f, #333845 and #464b56
+        for (const baseSurf of [0x25282f, 0x333845, 0x464b56] as const) {
           for (const timeMs of [185.19, 555.56] as const) {
             let prev1xF = -1;
             let prev1x8 = -1;
@@ -1097,12 +1098,12 @@ describe('[M5-24] Mawbore (breach_scatter) Live Distance-Falloff Thermal Taper R
               const m1xBk = compositeMetrics(fan.color, fan.alpha, over1xBacked);
               const m2xBk = compositeMetrics(fan.color, fan.alpha, over2xBacked);
 
-              if (baseSurf === 0x333845) {
-                // Bare fg over #333845 + 1x/2x Bulwark aura strictly >= 3.15:1 (>= 3.05:1)
-                expect(m1x.crFloat, `ft=${ft} red=${inRedline} @${step}% t=${timeMs} vs #333845+1x float CR >= 3.05`).toBeGreaterThanOrEqual(3.05);
-                expect(m1x.cr8, `ft=${ft} red=${inRedline} @${step}% t=${timeMs} vs #333845+1x 8-bit CR >= 3.05`).toBeGreaterThanOrEqual(3.05);
-                expect(m2x.crFloat, `ft=${ft} red=${inRedline} @${step}% t=${timeMs} vs #333845+2x float CR >= 3.15`).toBeGreaterThanOrEqual(3.15);
-                expect(m2x.cr8, `ft=${ft} red=${inRedline} @${step}% t=${timeMs} vs #333845+2x 8-bit CR >= 3.15`).toBeGreaterThanOrEqual(3.15);
+              if (baseSurf === 0x25282f || baseSurf === 0x333845) {
+                // Bare fg over #25282f & #333845 + 1x/2x Bulwark aura strictly >= 3.05:1
+                expect(m1x.crFloat, `ft=${ft} red=${inRedline} @${step}% t=${timeMs} vs 0x${baseSurf.toString(16)}+1x float CR >= 3.05`).toBeGreaterThanOrEqual(3.05);
+                expect(m1x.cr8, `ft=${ft} red=${inRedline} @${step}% t=${timeMs} vs 0x${baseSurf.toString(16)}+1x 8-bit CR >= 3.05`).toBeGreaterThanOrEqual(3.05);
+                expect(m2x.crFloat, `ft=${ft} red=${inRedline} @${step}% t=${timeMs} vs 0x${baseSurf.toString(16)}+2x float CR >= 3.15`).toBeGreaterThanOrEqual(3.15);
+                expect(m2x.cr8, `ft=${ft} red=${inRedline} @${step}% t=${timeMs} vs 0x${baseSurf.toString(16)}+2x 8-bit CR >= 3.15`).toBeGreaterThanOrEqual(3.15);
               }
               // Rendered Pass-1 dark-backed fg strictly >= 3.05:1 over BOTH #333845 & #464b56 + 1x/2x Bulwark aura
               expect(m1xBk.crFloat, `ft=${ft} red=${inRedline} @${step}% t=${timeMs} vs 0x${baseSurf.toString(16)}+1x+Pass1 float CR >= 3.05`).toBeGreaterThanOrEqual(3.05);
@@ -1514,5 +1515,359 @@ describe('[M5-24] Mawbore (breach_scatter) Live Distance-Falloff Thermal Taper R
     const maxGlowOrder = Math.max(...multiCloseGlow.map((t) => t.order), ...multiFarGlow.map((t) => t.order));
     const minCoreOrder = Math.min(...multiCores.map((t) => t.order));
     expect(maxGlowOrder).toBeLessThan(minCoreOrder);
+
+    // 6E. [Audit R44 M5-24-2 P2] falloffMaxRange <= 0 or non-finite MUST fall back to p.maxRange matching sim (cardsExpansion.ts:8316-8319)
+    for (const badFalloffMax of [0, -10, Number.NaN, Number.POSITIVE_INFINITY] as const) {
+      const fallbackSnap = scene.fillDeliveryProjScratch(
+        makeLivePellet({
+          id: 9430,
+          x: tx,
+          y: ty - 650,
+          traveledDist: 650,
+          optimalRangeMax: 220,
+          falloffMaxRange: badFalloffMax,
+          maxRange: 760,
+        }),
+        tx,
+        ty - 650,
+        false,
+      );
+      expect(
+        fallbackSnap.falloffMaxRange,
+        `fillDeliveryProjScratch falloffMaxRange=${String(badFalloffMax)} falls back to maxRange=760`,
+      ).toBe(760);
+      const fallbackSpy = new StrictWebGLSpy();
+      drawDeliveryProjectile(fallbackSpy, fallbackSnap, false, 0, 250);
+      const fallbackGlow = fallbackSpy.triangles.find(
+        (t) => t.color !== DARK_BACKING_HEX && t.color !== SCATTER_CORE_STEADY_HEX,
+      );
+      expect(fallbackGlow, `falloffMaxRange=${String(badFalloffMax)} draws cooled far glow`).toBeDefined();
+      expect(
+        fallbackGlow!.color,
+        `falloffMaxRange=${String(badFalloffMax)} does not stay falsely stuck at molten 0xf2ab44`,
+      ).not.toBe(SCATTER_GLOW_STEADY_HEX);
+    }
+
+    // 6F. [Audit R44] Simultaneous muzzleTailClampDist + falloffT > 0 via fillDeliveryProjScratch (optimalRangeMax=20, fwd=34..60)
+    for (const inRedline of [false, true] as const) {
+      let prevFanRear = -1;
+      for (const fwd of [34, 38, 44, 52, 60] as const) {
+        const py = ty - fwd;
+        const simClampSnap = scene.fillDeliveryProjScratch(
+          makeLivePellet({
+            id: 9440,
+            x: tx,
+            y: py,
+            traveledDist: fwd,
+            optimalRangeMax: 20,
+            maxRange: 760,
+            inRedline,
+          }),
+          tx,
+          py,
+          inRedline,
+        );
+        expect(simClampSnap.muzzleTailClampDist, `fwd=${fwd} red=${inRedline} has muzzleTailClampDist`).toBeDefined();
+        const spy = new StrictWebGLSpy();
+        drawDeliveryProjectile(spy, simClampSnap, true, 1.0, 250);
+        const pass1 = spy.triangles.filter((t) => t.color === DARK_BACKING_HEX);
+        let worstTurretFwd = Infinity;
+        for (const t of pass1) {
+          for (const [, vyPt] of [
+            [t.x0, t.y0],
+            [t.x1, t.y1],
+            [t.x2, t.y2],
+          ] as const) {
+            const tf = ty - vyPt;
+            if (tf < worstTurretFwd) worstTurretFwd = tf;
+          }
+        }
+        expect(
+          worstTurretFwd,
+          `simultaneous clamp+falloff fwd=${fwd} red=${inRedline}: clears r=38.5 barrel`,
+        ).toBeGreaterThanOrEqual(38.5 - 1e-3);
+        const fgFan = spy.triangles.filter((t) => t.color !== DARK_BACKING_HEX)[0]!;
+        const fanRear = -minAxialOfTris([fgFan], simClampSnap.x, simClampSnap.y, 0, -1);
+        const expectedFt = (fwd - 20) / (760 - 20);
+        const expectedTargetRear = SCATTER_FAN_REAR_PX * (1 - 0.38 * expectedFt);
+        const expectedClampedRear = Math.max(0, simClampSnap.muzzleTailClampDist! - 1.2);
+        expect(
+          fanRear,
+          `fwd=${fwd} red=${inRedline} matches exact min(targetFanRear, clampedFanRear)`,
+        ).toBeCloseTo(Math.min(expectedTargetRear, expectedClampedRear), 3);
+        // C0 continuity across 0.02px perturbation under simultaneous clamp + falloff
+        const pyPlus = ty - (fwd + 0.02);
+        const snapPlus = scene.fillDeliveryProjScratch(
+          makeLivePellet({
+            id: 9440,
+            x: tx,
+            y: pyPlus,
+            traveledDist: fwd + 0.02,
+            optimalRangeMax: 20,
+            maxRange: 760,
+            inRedline,
+          }),
+          tx,
+          pyPlus,
+          inRedline,
+        );
+        const spyPlus = new StrictWebGLSpy();
+        drawDeliveryProjectile(spyPlus, snapPlus, true, 1.0, 250);
+        const fgFanPlus = spyPlus.triangles.filter((t) => t.color !== DARK_BACKING_HEX)[0]!;
+        const fanRearPlus = -minAxialOfTris([fgFanPlus], snapPlus.x, snapPlus.y, 0, -1);
+        expect(
+          Math.abs(fanRearPlus - fanRear),
+          `fwd=${fwd}->${fwd + 0.02} red=${inRedline} C0 smooth under simultaneous clamp+falloff`,
+        ).toBeLessThanOrEqual(0.05);
+        prevFanRear = fanRear;
+      }
+      expect(prevFanRear).toBeGreaterThan(0);
+    }
+  });
+
+  it('7. [Audit R44 M5-24-1 P2] real stepSim mawbore end-to-end (baseline optimalRangeMax=220 and #32 choke-bore-sabot optimalRangeMax=345) transitions smoothly from molten to cooled & tapered on fxGfx', () => {
+    const makeLabel = () => ({
+      visible: false,
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      setVisible(v: boolean) {
+        this.visible = v;
+        return this;
+      },
+      setPosition(x: number, y: number) {
+        this.x = x;
+        this.y = y;
+        return this;
+      },
+      setText() {
+        return this;
+      },
+      setColor() {
+        return this;
+      },
+      setAlpha() {
+        return this;
+      },
+    });
+    const makeDecoyAsher = (id: number, x: number, y: number): Asher =>
+      ({
+        id,
+        kind: 'ash-runner',
+        archetype: 'fast',
+        x,
+        y,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: 50000,
+        maxHp: 50000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        speed: 0,
+        contactDamage: 1,
+        threatWeight: 1,
+        isBoss: false,
+        hitFlashMs: 0,
+        burnTicks: 0,
+        burnDps: 0,
+        slowTicks: 0,
+        slowFactor: 1,
+      }) as unknown as Asher;
+
+    const runRealMawboreVolley = (withChokeBore: boolean) => {
+      const scene = new AshtideScene() as unknown as {
+        sim: SimState;
+        fxGfx: StrictWebGLSpy;
+        worldGfx: StrictWebGLSpy;
+        hudGfx: StrictWebGLSpy;
+        overlayGfx: StrictWebGLSpy;
+        accessibility: {
+          flashEnabled: boolean;
+          flashIntensity: number;
+          shakeEnabled: boolean;
+          shakeIntensity: number;
+          reducedMotion?: boolean;
+        };
+        damageNumberPool: DamageNumberPool;
+        damageNumberRenderer: { render: () => void };
+        overheatReticleLabel: ReturnType<typeof makeLabel>;
+        sweepCalloutLabel: ReturnType<typeof makeLabel>;
+        onboardingHintLabel: ReturnType<typeof makeLabel>;
+        renderWorld: (alpha: number) => void;
+      };
+
+      const sim = createSimState(withChokeBore ? 5243 : 5242, {
+        turretSpec: turretDefToSimSpec(TURRET_BY_ID.mawbore),
+      });
+      if (withChokeBore) {
+        expect(
+          applyUpgradeCard(sim, 'chassis-choke-bore-sabot', ALL_UPGRADE_CARDS),
+          'applyUpgradeCard(#32 chassis-choke-bore-sabot) succeeds',
+        ).toBe(true);
+      }
+      sim.phase = 'combat';
+      sim.turret.x = 270;
+      sim.turret.y = 860;
+      sim.turret.aimAngle = -Math.PI / 2;
+      sim.turret.heat = 0;
+      sim.turret.inRedlineZone = false;
+      sim.turret.overheated = false;
+      sim.turret.fireCooldown = 0;
+      sim.ashers.length = 0;
+      // Keep 1 off-axis stationary decoy so combat stays active while pellets fly downrange unobstructed
+      sim.ashers.push(makeDecoyAsher(9500, 520, 120));
+
+      scene.sim = sim;
+      scene.worldGfx = new StrictWebGLSpy();
+      scene.fxGfx = new StrictWebGLSpy();
+      scene.hudGfx = new StrictWebGLSpy();
+      scene.overlayGfx = new StrictWebGLSpy();
+      scene.damageNumberPool = new DamageNumberPool();
+      scene.damageNumberRenderer = { render: () => {} };
+      scene.overheatReticleLabel = makeLabel();
+      scene.sweepCalloutLabel = makeLabel();
+      scene.onboardingHintLabel = makeLabel();
+      scene.accessibility = {
+        flashEnabled: false,
+        flashIntensity: 0,
+        shakeEnabled: false,
+        shakeIntensity: 0,
+        reducedMotion: false,
+      };
+
+      const expectedOpt = withChokeBore ? 345 : 220;
+      expect(sim.turret.spec.optimalRangeMax, `withChokeBore=${withChokeBore} spec.optimalRangeMax`).toBe(expectedOpt);
+
+      let sawCloseWindow = false;
+      let sawMidWindow = false;
+      let sawFarWindow = false;
+      let closeMoltenCount = 0;
+      let closeCooledCount = 0;
+      let midMoltenCount = 0;
+      let midCooledCount = 0;
+      let farMoltenCount = 0;
+      let farCooledCount = 0;
+      let farMaxRearLen = 0;
+
+      for (let step = 0; step < 60; step += 1) {
+        stepSim(sim, { aimX: 270, aimY: 100, holdFire: step === 0 });
+        const pellets = sim.projectiles.filter((p) => p.delivery === 'breach_scatter');
+        if (pellets.length === 0) {
+          if (sawFarWindow) break;
+          continue;
+        }
+        expect(pellets[0]!.optimalRangeMax, `step=${step} live projectile optimalRangeMax`).toBe(expectedOpt);
+        expect(pellets[0]!.maxRange, `step=${step} live projectile maxRange`).toBe(760);
+
+        const dist = pellets[0]!.traveledDist ?? 0;
+        const isClose = !sawCloseWindow && dist >= 100 && dist <= 180;
+        const isMid = !sawMidWindow && dist >= 285 && dist <= 330;
+        const isFar = !sawFarWindow && dist >= 640 && dist <= 755;
+        if (!isClose && !isMid && !isFar) continue;
+
+        scene.worldGfx = new StrictWebGLSpy();
+        scene.fxGfx = new StrictWebGLSpy();
+        scene.renderWorld(1);
+        expect(scene.fxGfx.strokePathCalls, `withChokeBore=${withChokeBore} step=${step} 0 strokePath`).toBe(0);
+        expect(
+          scene.fxGfx.triangles.every(
+            (t) =>
+              Number.isFinite(t.x0) &&
+              Number.isFinite(t.y0) &&
+              Number.isFinite(t.x1) &&
+              Number.isFinite(t.y1) &&
+              Number.isFinite(t.x2) &&
+              Number.isFinite(t.y2),
+          ),
+          `withChokeBore=${withChokeBore} step=${step} all vertices finite`,
+        ).toBe(true);
+
+        const pelletTris = scene.fxGfx.triangles.filter((t) => {
+          const cx = (t.x0 + t.x1 + t.x2) / 3;
+          const cy = (t.y0 + t.y1 + t.y2) / 3;
+          return pellets.some((p) => Math.hypot(cx - p.x, cy - p.y) < 30);
+        });
+        const glowTris = pelletTris.filter(
+          (t) => t.color !== DARK_BACKING_HEX && t.color !== SCATTER_CORE_STEADY_HEX && t.alpha >= 0.65,
+        );
+        const moltenTris = glowTris.filter((t) => t.color === SCATTER_GLOW_STEADY_HEX);
+        const cooledTris = glowTris.filter((t) => t.color !== SCATTER_GLOW_STEADY_HEX);
+
+        if (isClose) {
+          sawCloseWindow = true;
+          closeMoltenCount = moltenTris.length;
+          closeCooledCount = cooledTris.length;
+        } else if (isMid) {
+          sawMidWindow = true;
+          midMoltenCount = moltenTris.length;
+          midCooledCount = cooledTris.length;
+        } else if (isFar) {
+          sawFarWindow = true;
+          farMoltenCount = moltenTris.length;
+          farCooledCount = cooledTris.length;
+          // Measure fan rear length of the center pellet from its rendered cooled glow tris
+          const centerPellet = pellets.reduce((best, p) =>
+            Math.abs(p.x - 270) < Math.abs(best.x - 270) ? p : best,
+          );
+          const spd = Math.hypot(centerPellet.vx, centerPellet.vy);
+          const dx = centerPellet.vx / spd;
+          const dy = centerPellet.vy / spd;
+          // splitScatterForeground emits exact 3 glow tris [fan, s1, s2] per pellet in sim.projectiles order
+          expect(cooledTris.length, `withChokeBore=${withChokeBore} far volley emits 5x3=15 glow tris`).toBe(
+            pellets.length * 3,
+          );
+          const centerIdx = pellets.indexOf(centerPellet);
+          const centerFanTri = cooledTris[centerIdx * 3]!;
+          const centerDist = centerPellet.traveledDist ?? 0;
+          const expectedFarFt = Math.min(1, Math.max(0, (centerDist - expectedOpt) / (760 - expectedOpt)));
+          farMaxRearLen = -minAxialOfTris([centerFanTri], centerPellet.x, centerPellet.y, dx, dy);
+          expect(
+            farMaxRearLen,
+            `withChokeBore=${withChokeBore} far center fan matches exact SCATTER_FAN_REAR_PX*(1-0.38*falloffT)`,
+          ).toBeCloseTo(SCATTER_FAN_REAR_PX * (1 - 0.38 * expectedFarFt), 3);
+        }
+      }
+
+      return {
+        sawCloseWindow,
+        sawMidWindow,
+        sawFarWindow,
+        closeMoltenCount,
+        closeCooledCount,
+        midMoltenCount,
+        midCooledCount,
+        farMoltenCount,
+        farCooledCount,
+        farMaxRearLen,
+      };
+    };
+
+    // Baseline mawbore (optimalRangeMax=220): molten at <=180, ALREADY cooled at 285..330, strongly cooled+tapered at >=640
+    const base = runRealMawboreVolley(false);
+    expect(base.sawCloseWindow && base.sawMidWindow && base.sawFarWindow, 'baseline stepped through close/mid/far windows').toBe(true);
+    expect(base.closeMoltenCount, 'baseline close (<=180px): all 5x3=15 glow tris exact molten 0xf2ab44').toBe(15);
+    expect(base.closeCooledCount, 'baseline close (<=180px): 0 cooled glow tris').toBe(0);
+    expect(base.midMoltenCount, 'baseline mid (285..330px > 220): 0 molten tris').toBe(0);
+    expect(base.midCooledCount, 'baseline mid (285..330px > 220): all 15 glow tris cooled').toBe(15);
+    expect(base.farMoltenCount, 'baseline far (>=640px): 0 molten tris').toBe(0);
+    expect(base.farCooledCount, 'baseline far (>=640px): all 15 glow tris cooled').toBe(15);
+    expect(base.farMaxRearLen, 'baseline far (>=640px): rear fan visibly tapered (< 0.78x)').toBeLessThan(
+      SCATTER_FAN_REAR_PX * 0.78,
+    );
+
+    // #32 chassis-choke-bore-sabot (optimalRangeMax=345): stays FULL molten at 285..330px, cools & tapers cleanly by >=640px!
+    const choke = runRealMawboreVolley(true);
+    expect(choke.sawCloseWindow && choke.sawMidWindow && choke.sawFarWindow, '#32 choke-bore stepped through close/mid/far windows').toBe(true);
+    expect(choke.closeMoltenCount, '#32 close (<=180px): all 15 glow tris exact molten 0xf2ab44').toBe(15);
+    expect(choke.midMoltenCount, '#32 mid (285..330px <= 345): stays FULL molten 0xf2ab44').toBe(15);
+    expect(choke.midCooledCount, '#32 mid (285..330px <= 345): 0 cooled tris').toBe(0);
+    expect(choke.farMoltenCount, '#32 far (>=640px > 345): 0 molten tris').toBe(0);
+    expect(choke.farCooledCount, '#32 far (>=640px > 345): all 15 glow tris cooled').toBe(15);
+    expect(choke.farMaxRearLen, '#32 far (>=640px): rear fan visibly tapered (< 0.80x)').toBeLessThan(
+      SCATTER_FAN_REAR_PX * 0.8,
+    );
   });
 });
