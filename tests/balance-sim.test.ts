@@ -12568,5 +12568,279 @@ describe('Headless balance simulator', () => {
         '[#13 Contract] heatRefundOnBlock=22 must strictly increase shotsFired vs 0-refund control when Aegis blocks under load',
       ).toBeGreaterThan(activeNoHeatRefund13.telemetry.shotsFired);
     });
+
+    it('[Commit 6Y / Gap 4 Tidebringer rampStart + #14 AI] aligns bare-core interrupt effortScale with tidebringer.ts:1987,2070 and prevents cinderlob #14 mid-wave suicide hold', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const cinderBase = TURRETS.find((t) => t.id === 'cinderlob')!;
+      const ashencrown = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+
+      // 1a. Gap 4 (ranged_barrage): Ashencrown P2 baseHp=2000, shieldGrantRatio=0.20 (phaseMaxShield=400, targetShieldBackfire=120, damageThreshold=60).
+      // Opening lead is 0.35 * intervalSec (18.6 * 0.35 = 6.51s): 7 shots of 50 (t=0..6) chip shield 400->50; Shot 8 (t=7, during telegraph 6.51..7.76) breaks remaining 50 shield.
+      // Live tidebringer.ts:1987-1990 rampStart=30 -> effortScale=(50-30)/30=0.667 -> bareCoreBackfires >= 1 (stale rampStart=max(50,30)=50 collapsed to 0!).
+      const barrageBoss: TidebringerDef = {
+        ...ashencrown,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 2000,
+        contactDamage: 0,
+        phases: [
+          {
+            ...ashencrown.phases[1]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            stopRange: 340,
+            shieldGrantRatio: 0.2,
+            shieldDamageReduction: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: {
+              kind: 'ranged_barrage',
+              intervalSec: 18.6,
+              telegraphSec: 1.25,
+              range: 1000,
+              projectileCount: 1,
+              damagePerHit: 0,
+            },
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 2,
+            hpThresholdRatio: 0.9,
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 3,
+            hpThresholdRatio: 0.05,
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+        ],
+      };
+      const barrageRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id === 'ridgebreaker'
+              ? {
+                  ...ridgeBase,
+                  stats: {
+                    ...ridgeBase.stats,
+                    damage: 50,
+                    fireRate: 1.0,
+                    heatPerShot: 0,
+                    coolPerSec: 30,
+                    critChance: 0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    range: 1200,
+                  },
+                }
+              : t,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·6Y执潮者齐射rampStart对齐',
+              phase: 'endgame' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [barrageBoss],
+        },
+        turretId: 'ridgebreaker',
+        seed: 11,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(
+        barrageRes.telemetry.bareCoreBackfires,
+        '[Commit 6Y / Gap 4] Ashencrown P2 ranged_barrage break at accumulatedDmg=50 (0.5*60 < 50 < 60) must fire bare-core overload via live rampStart=30',
+      ).toBeGreaterThanOrEqual(1);
+
+      // 1b. Gap 4 (lunge_surge): Ashencrown P3 baseHp=2000, shieldGrantRatio=0.12 (phaseMaxShield=240, targetShieldBackfire=144, damageThreshold=120).
+      // Opening lead is 0.35 * intervalSec (4.4 * 0.35 = 1.54s): 2 shots of 80 (t=0,1) chip shield 240->80; Shot 3 (t=2, during telegraph 1.54..2.74) breaks remaining 80 shield.
+      // Live tidebringer.ts:2070-2073 rampStart=60 -> effortScale=(80-60)/60=0.333 -> bareCoreBackfires >= 1 (stale rampStart=80 collapsed to 0!).
+      const lungeBoss: TidebringerDef = {
+        ...ashencrown,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 2000,
+        contactDamage: 0,
+        phases: [
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1,
+            transitionStaggerSec: 0,
+            stopRange: 400,
+            shieldGrantRatio: 0.12,
+            shieldDamageReduction: 0,
+            armorHardness: 0,
+            summon: undefined,
+            ruleOverride: undefined,
+            pressure: {
+              kind: 'lunge_surge',
+              intervalSec: 4.4,
+              telegraphSec: 1.2,
+              durationSec: 1.0,
+              speedMultiplier: 3.0,
+              surgeKnockbackResist: 0.96,
+            },
+            chargeInterrupt: {
+              damageThresholdRatio: 0.06,
+              staggerSec: 1.0,
+              pushbackRoadUnits: 85,
+            },
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 2,
+            hpThresholdRatio: 0.9,
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 3,
+            hpThresholdRatio: 0.05,
+            shieldGrantRatio: 0,
+            armorHardness: 0,
+            summon: undefined,
+            pressure: undefined,
+            ruleOverride: undefined,
+          },
+        ],
+      };
+      const lungeRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id === 'ridgebreaker'
+              ? {
+                  ...ridgeBase,
+                  stats: {
+                    ...ridgeBase.stats,
+                    damage: 80,
+                    fireRate: 1.0,
+                    heatPerShot: 0,
+                    coolPerSec: 30,
+                    critChance: 0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    range: 1200,
+                  },
+                }
+              : t,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·6Y执潮者冲锋rampStart对齐',
+              phase: 'endgame' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [lungeBoss],
+        },
+        turretId: 'ridgebreaker',
+        seed: 11,
+        profile: 'novice',
+        enableDraft: false,
+      });
+      expect(
+        lungeRes.telemetry.bareCoreBackfires,
+        '[Commit 6Y / Gap 4] Ashencrown P3 lunge_surge break at accumulatedDmg=80 (0.5*120 < 80 < 120) must fire bare-core overload via live rampStart=60',
+      ).toBeGreaterThanOrEqual(1);
+
+      // 2. [#14 cinderlob AI mid-wave suicide hold fix] Damaged cinderlob with active mid-wave spawns must keep firing mortars instead of stalling to weld,
+      // while still welding safely during an end-of-tide slow straggler window once all spawns have finished.
+      const dartBase = ASHLINGS.find((a) => a.id === 'cinder-dart')!;
+      const chunkPoker = { ...spitterBase, hp: 10, speed: 500, attackRange: 800, contactDamage: 45, attackCooldownSec: 0.2 };
+      const slowMid = { ...draggerBase, hp: 200, speed: 40, contactDamage: 12 };
+      const fastTail = { ...dartBase, hp: 10, speed: 300, contactDamage: 1 };
+      const cinderMidData = {
+        ...DATA,
+        turrets: TURRETS.map((t) => (t.id === 'cinderlob' ? { ...cinderBase } : t)),
+        ashlings: ASHLINGS.map((a) =>
+          a.id === spitterBase.id ? chunkPoker : a.id === draggerBase.id ? slowMid : a.id === dartBase.id ? fastTail : a,
+        ),
+      };
+      const cinder14MidRes = simulateRun({
+        data: {
+          ...cinderMidData,
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·6Y余烬停火自修中波防断火验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: draggerBase.id, count: 1, startDelaySec: 1.5, intervalSec: 1 },
+                { ashlingId: dartBase.id, count: 4, startDelaySec: 9.0, intervalSec: 0.5 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'cinderlob',
+        seed: 5,
+        profile: 'ace',
+        startingCardIds: ['survival-recoil-bulwark'],
+        enableDraft: false,
+      });
+      expect(
+        cinder14MidRes.telemetry.fieldRepairHp,
+        '[Commit 6Y / #14 AI] delayed_mortar cinderlob must NOT trigger suicidal mid-wave weld hold while spawns are still queued (was 14.62 HP before 6Y)',
+      ).toBe(0);
+
+      const cinder14StragglerRes = simulateRun({
+        data: {
+          ...cinderMidData,
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·6Y余烬潮尾安全残怪焊修验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: draggerBase.id, count: 1, startDelaySec: 1.5, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'cinderlob',
+        seed: 5,
+        profile: 'ace',
+        startingCardIds: ['survival-recoil-bulwark'],
+        enableDraft: false,
+      });
+      expect(
+        cinder14StragglerRes.telemetry.fieldRepairHp,
+        '[Commit 6Y / #14 AI] damaged cinderlob still heals cleanly during a safe end-of-tide slow straggler window',
+      ).toBeGreaterThanOrEqual(10);
+    });
   });
 });

@@ -2277,6 +2277,73 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
           }
         }
+        // [Commit 6Y / R76-1] Monitor #07 cold_bore_burst Tier-0 infinite zero-heat full-auto & <=coldThreshold cold-hover vs optimal zero-overheat Redline hover
+        if (
+          isFiniteNum(eff.coldDamageMultiplier) &&
+          isFiniteNum(eff.coldArmorShredBonus) &&
+          isFiniteNum(eff.passiveCoolMultiplier) &&
+          eff.passiveCoolMultiplier > 0
+        ) {
+          const coldShieldMult =
+            eff.coldShieldDamageMultiplier !== undefined &&
+            isFiniteNum(eff.coldShieldDamageMultiplier) &&
+            eff.coldShieldDamageMultiplier > 1
+              ? Math.min(1.6, eff.coldShieldDamageMultiplier)
+              : 1;
+          let maxBaseShieldDr = 0;
+          for (const a of bundle.ashlings) {
+            if (
+              a !== null &&
+              typeof a === 'object' &&
+              isFiniteNum(a.shield) &&
+              a.shield > 0 &&
+              isFiniteNum(a.shieldDamageReduction) &&
+              a.shieldDamageReduction > maxBaseShieldDr
+            ) {
+              maxBaseShieldDr = a.shieldDamageReduction;
+            }
+          }
+          const t0Fr = THROTTLE_TIERS[0].fireRateMult;
+          const t0Heat = THROTTLE_TIERS[0].heatPerShotMult;
+          const domTurrets07: string[] = [];
+          for (const t of eligibleTurrets) {
+            if (
+              !isFiniteNum(t.stats.fireRate) ||
+              t.stats.fireRate <= 0 ||
+              !isFiniteNum(t.stats.heatPerShot) ||
+              t.stats.heatPerShot <= 0 ||
+              !isFiniteNum(t.stats.coolPerSec) ||
+              t.stats.coolPerSec <= 0 ||
+              !isFiniteNum(t.stats.armorShred)
+            ) {
+              continue;
+            }
+            const baseGross = t.stats.fireRate * t.stats.heatPerShot;
+            const coldCool = t.stats.coolPerSec * eff.passiveCoolMultiplier;
+            const t0NetCold = baseGross * t0Fr * t0Heat - coldCool;
+            if (t0NetCold > 1e-9) continue; // Tier-0 actually heats up
+            const optRedlineFr = calc4TierSustainedFr(baseGross, t.stats.coolPerSec, 1, 1);
+            const optColdHoverFr = calc4TierSustainedFr(baseGross, coldCool, 1, 1);
+            if (!(optRedlineFr > 1e-9)) continue;
+            const s = Math.min(1, Math.max(0, t.stats.armorShred));
+            const sCold = Math.min(1, Math.max(0, s + eff.coldArmorShredBonus));
+            const shBasePass = maxBaseShieldDr > 0 ? 1 - maxBaseShieldDr * (1 - s) : 1;
+            const shColdPass = maxBaseShieldDr > 0 ? 1 - maxBaseShieldDr * (1 - sCold) : 1;
+            const baseRedlineSh = optRedlineFr * 1.45 * shBasePass;
+            const t0ColdSh = t0Fr * eff.coldDamageMultiplier * coldShieldMult * shColdPass;
+            const hoverColdSh = optColdHoverFr * eff.coldDamageMultiplier * coldShieldMult * shColdPass;
+            const t0ShRatio = t0ColdSh / baseRedlineSh;
+            const hoverShRatio = hoverColdSh / baseRedlineSh;
+            if (t0ShRatio > 1.25 + 1e-9 || hoverShRatio > 1.5 + 1e-9) {
+              domTurrets07.push(`${t.id}(T0sh=${t0ShRatio.toFixed(2)}x,hovSh=${hoverShRatio.toFixed(2)}x)`);
+            }
+          }
+          if (domTurrets07.length > 0) {
+            warnings.push(
+              `card[${card.id}][cold_bore_burst]: Tier-0/cold-hover DPS exceeds optimal Redline hover on shields (zero-heat T0 + Law-3 bypass) on [${domTurrets07.join(', ')}]`,
+            );
+          }
+        }
       }
       // [Commit 6N / R63-1] Enforce 1:1 copy parity for #18 corridor_chokepoint_compression width & enemy HP percentages
       if (
@@ -2396,6 +2463,22 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               : 1;
           const degradedShieldTurrets: string[] = [];
           const degradedDeepPierceTurrets: string[] = [];
+          const degradedPooledTuningTurrets: string[] = [];
+          let maxPooledArmorPenBonus = 0;
+          for (const tuning of bundle.tunings ?? []) {
+            if (
+              tuning !== null &&
+              typeof tuning === 'object' &&
+              tuning.effect?.kind === 'armor_penetration' &&
+              isFiniteNum(tuning.effect.armorShredBonus) &&
+              tuning.effect.armorShredBonus > 0 &&
+              isFiniteNum(tuning.maxStacks) &&
+              tuning.maxStacks > 0
+            ) {
+              maxPooledArmorPenBonus += tuning.effect.armorShredBonus * tuning.maxStacks;
+            }
+          }
+          maxPooledArmorPenBonus = Math.min(1, maxPooledArmorPenBonus);
           for (const t of eligibleTurrets) {
             if (!isFiniteNum(t.stats.armorShred)) continue;
             const s = Math.min(1, Math.max(0, t.stats.armorShred));
@@ -2408,6 +2491,21 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const ratio = (oddEff + evenEff) / (2 * baseMult);
             if (ratio < 0.995 - 1e-9) {
               degradedShieldTurrets.push(`${t.id}(${ratio.toFixed(3)}x)`);
+            }
+            // [Commit 6Y / R76-2] Check pooled armor_penetration tuning (e.g. 4x tuning-slag-coating=+32%) wiped on even shots (engine.ts:7683,11627-11637)
+            if (maxPooledArmorPenBonus > 1e-9) {
+              const sPooled = Math.min(1, s + maxPooledArmorPenBonus);
+              const pooledBaseMult = 1 - maxShieldDr * (1 - sPooled);
+              if (pooledBaseMult > 1e-9) {
+                const pooledOddShred = Math.min(1, sPooled + eff.oddArmorShredBonus);
+                const pooledEvenShred = Math.min(1, sPooled * eff.evenArmorShredMultiplier);
+                const pooledOddEff = eff.oddDamageMultiplier * oddShieldMult * (1 - maxShieldDr * (1 - pooledOddShred));
+                const pooledEvenEff = eff.evenDamageMultiplier * (1 - maxShieldDr * (1 - pooledEvenShred));
+                const pooledRatio = (pooledOddEff + pooledEvenEff) / (2 * pooledBaseMult);
+                if (pooledRatio < 0.995 - 1e-9) {
+                  degradedPooledTuningTurrets.push(`${t.id}(${pooledRatio.toFixed(3)}x)`);
+                }
+              }
             }
             // [Commit 6X / R75-1] Also check deep-pierce ramp turrets (e.g. ashlance pierce=4) where even-shot zeroing wipes pierceArmorShredRamp (engine.ts:11519-11535)
             if (
@@ -2442,6 +2540,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (degradedDeepPierceTurrets.length > 0) {
             warnings.push(
               `card[${card.id}][alternating_salvo_polarity]: deep-pierce 2-shot shielded DPS (DR=${(maxShieldDr * 100).toFixed(0)}%, oddShieldMult=${oddShieldMult.toFixed(2)}x) regresses via even-shot shredRamp wipe on [${degradedDeepPierceTurrets.join(', ')}]`,
+            );
+          }
+          if (degradedPooledTuningTurrets.length > 0) {
+            warnings.push(
+              `card[${card.id}][alternating_salvo_polarity]: pooled armor_penetration tuning (+${Math.round(maxPooledArmorPenBonus * 100)}% shred) 2-shot shielded DPS regresses via even-shot full shred wipe on [${degradedPooledTuningTurrets.join(', ')}]`,
             );
           }
         }
@@ -7821,6 +7924,23 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             );
           }
         }
+        // [Commit 6Y / R76-3] Monitor #47 mortar detonation-center anchoring (engine.ts:10457-10469) bypassing -20% same-spot tax on solo targets/Bosses
+        if (isFiniteNum(effect.minDistanceRoadUnits) && effect.minDistanceRoadUnits > 0) {
+          const minDistWorldPx = effect.minDistanceRoadUnits * ROAD_TO_WORLD_SCALE;
+          const mortarBypassTurrets: string[] = [];
+          for (const t of bundle.turrets) {
+            if (excludedSet.has(t.id) || t.delivery !== 'delayed_mortar') continue;
+            const blastPx = isFiniteNum(t.stats.blastRadius) ? t.stats.blastRadius : 0;
+            if (blastPx > minDistWorldPx + 1e-9) {
+              mortarBypassTurrets.push(`${t.id}(blast=${blastPx.toFixed(0)}px>minDist=${minDistWorldPx.toFixed(0)}px)`);
+            }
+          }
+          if (mortarBypassTurrets.length > 0) {
+            warnings.push(
+              `${cardContext}[twin_beam_filament]: mortar blastRadius exceeds minDistanceRoadUnits (${minDistWorldPx.toFixed(0)}px), letting aim-weaving bypass sameSpotDamageMultiplier on solo targets/Bosses on [${mortarBypassTurrets.join(', ')}] (engine.ts:10457-10469)`,
+            );
+          }
+        }
         return { hasDownside: validSameSpot };
       }
 
@@ -10558,7 +10678,13 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         isFiniteNum(eff.meleeDamageTakenMultiplier) &&
         eff.meleeDamageTakenMultiplier < 1 - 1e-9
       ) {
-        const shieldEngineKinds = new Set(['slag_plate_converter', 'thermal_shield_capacitor', 'weld_drone_bay']);
+        // [Commit 6Y / R76-5] Include #50 kinetic_bulwark_slam alongside #51/#54/#59 (all suffer +45% pre-barrier ranged drain with 0% melee DR on barrier)
+        const shieldEngineKinds = new Set([
+          'slag_plate_converter',
+          'thermal_shield_capacitor',
+          'weld_drone_bay',
+          'kinetic_bulwark_slam',
+        ]);
         const shieldPartners: string[] = [];
         for (const other of allCardsWithEffects) {
           if (other.id === expCard.id || !canCoDraft(expCard, other)) continue;
@@ -11813,20 +11939,112 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         const osm = Math.min(1.6, Number(altEff.oddShieldDamageMultiplier));
         // [Commit 6X / #665 Core Slice AG Sync] Live engine.ts:207,4485-4488 caps coldShieldMult * oddShieldMult at MAX_JOINT_CARD_SHIELD_DAMAGE_MULT (1.70x)
         const combinedShieldMult = Math.min(MAX_JOINT_CARD_SHIELD_DAMAGE_MULT, csm * osm);
+        const altExcl = new Set<string>(altCard.draftPolicy.excludedTurrets ?? []);
+        const sharedTurretDefs = bundle.turrets.filter((t) => !coldExcl.has(t.id) && !altExcl.has(t.id));
+        const sharedTurrets = sharedTurretDefs.map((t) => t.id);
         if (combinedShieldMult > 1.75 + 1e-9) {
-          const altExcl = new Set<string>(altCard.draftPolicy.excludedTurrets ?? []);
-          const sharedTurrets = bundle.turrets
-            .filter((t) => !coldExcl.has(t.id) && !altExcl.has(t.id))
-            .map((t) => t.id);
           if (sharedTurrets.length > 0) {
             warnings.push(
               `cross-card cold-bore+polarity-shield: co-draftable ${coldCard.id} (${csm.toFixed(2)}x) + ${altCard.id} (${osm.toFixed(2)}x) stack to ${combinedShieldMult.toFixed(3)}x effective shield damage (cap=${MAX_JOINT_CARD_SHIELD_DAMAGE_MULT.toFixed(2)}x, engine.ts:4485-4488) on [${sharedTurrets.join(', ')}]`,
             );
           }
         }
+        // [Commit 6Y / R76-2] Post-#665 Slice AG (1.70x cap): monitor #07 + #09 2-shot shielded DPS regression via even-shot full shred wipe (engine.ts:7683,11627-11637)
+        if (
+          sharedTurretDefs.length > 0 &&
+          isFiniteNum(coldEff.coldArmorShredBonus) &&
+          isFiniteNum(altEff.oddDamageMultiplier) &&
+          isFiniteNum(altEff.oddArmorShredBonus) &&
+          isFiniteNum(altEff.evenDamageMultiplier) &&
+          isFiniteNum(altEff.evenArmorShredMultiplier)
+        ) {
+          let maxShieldDr0709 = 0;
+          for (const a of bundle.ashlings) {
+            if (
+              a !== null &&
+              typeof a === 'object' &&
+              isFiniteNum(a.shield) &&
+              a.shield > 0 &&
+              isFiniteNum(a.shieldDamageReduction) &&
+              a.shieldDamageReduction > maxShieldDr0709
+            ) {
+              maxShieldDr0709 = a.shieldDamageReduction;
+            }
+          }
+          if (maxShieldDr0709 > 0) {
+            const coldShred07 = Number(coldEff.coldArmorShredBonus);
+            const oddDmg09 = Number(altEff.oddDamageMultiplier);
+            const oddShred09 = Number(altEff.oddArmorShredBonus);
+            const evenDmg09 = Number(altEff.evenDamageMultiplier);
+            const evenShredMult09 = Number(altEff.evenArmorShredMultiplier);
+            const regressed0709: string[] = [];
+            for (const t of sharedTurretDefs) {
+              if (!isFiniteNum(t.stats.armorShred)) continue;
+              const sCold = Math.min(1, Math.max(0, t.stats.armorShred + coldShred07));
+              const soloColdHit = csm * (1 - maxShieldDr0709 * (1 - sCold));
+              if (!(soloColdHit > 1e-9)) continue;
+              const jointOdd = oddDmg09 * combinedShieldMult * (1 - maxShieldDr0709 * (1 - Math.min(1, sCold + oddShred09)));
+              const jointEven = evenDmg09 * csm * (1 - maxShieldDr0709 * (1 - Math.min(1, sCold * evenShredMult09)));
+              const jointRatio = (jointOdd + jointEven) / (2 * soloColdHit);
+              if (jointRatio < 0.995 - 1e-9) {
+                regressed0709.push(`${t.id}(${jointRatio.toFixed(3)}x)`);
+              }
+            }
+            if (regressed0709.length > 0) {
+              warnings.push(
+                `cross-card cold-bore+polarity-shield-regression: co-draftable ${coldCard.id} + ${altCard.id} under ${MAX_JOINT_CARD_SHIELD_DAMAGE_MULT.toFixed(2)}x cap regresses 2-shot shielded DPS vs ${coldCard.id} solo via even-shot shred wipe on [${regressed0709.join(', ')}]`,
+              );
+            }
+          }
+        }
       }
     }
-    // [Commit 6X / R75-4] Generalized cardVisualMeta.synergyPartnerIds anti-synergy trap recommendation guard
+    // [Commit 6Y / R76-4] Cross-card #28 guardrail_bankshot_ricochet proj.piercedCount=0 reset (cardsExpansion.ts:5029) sabotaging co-draftable #29 & #31
+    for (const bankCard of combinedCards) {
+      if (
+        bankCard === null ||
+        typeof bankCard !== 'object' ||
+        bankCard.draftPolicy === null ||
+        typeof bankCard.draftPolicy !== 'object' ||
+        !Array.isArray(bankCard.ruleHook?.effects) ||
+        !bankCard.ruleHook.effects.some(
+          (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'guardrail_bankshot_ricochet',
+        )
+      ) {
+        continue;
+      }
+      const bankExcl = new Set<string>(bankCard.draftPolicy.excludedTurrets ?? []);
+      const sabotagedPartners: string[] = [];
+      for (const other of combinedCards) {
+        if (
+          other === null ||
+          typeof other !== 'object' ||
+          other.id === bankCard.id ||
+          other.draftPolicy === null ||
+          typeof other.draftPolicy !== 'object' ||
+          !Array.isArray(other.ruleHook?.effects) ||
+          !canCoDraft(bankCard, other)
+        ) {
+          continue;
+        }
+        const hitsPierceCountPartner = other.ruleHook.effects.some((e) => {
+          if (e === null || typeof e !== 'object') return false;
+          const k = (e as unknown as Record<string, unknown>).kind;
+          return k === 'skewer_rupture_ramp' || k === 'casing_bypass_core';
+        });
+        if (!hitsPierceCountPartner) continue;
+        const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
+        if (bundle.turrets.some((t) => !bankExcl.has(t.id) && !otherExcl.has(t.id))) {
+          sabotagedPartners.push(other.id);
+        }
+      }
+      if (sabotagedPartners.length > 0) {
+        warnings.push(
+          `cross-card bankshot-pierce-reset: ${bankCard.id} resets proj.piercedCount=0 on wall bounce (cardsExpansion.ts:5029), breaking post-bounce pierce triggers on co-draftable [${sabotagedPartners.join(', ')}]`,
+        );
+      }
+    }
+    // [Commit 6X / R75-4 -> Commit 6Y / R76-4,5] Generalized cardVisualMeta.synergyPartnerIds anti-synergy trap recommendation guard
     if (
       bundle.cardVisualMeta !== undefined &&
       bundle.cardVisualMeta !== null &&
@@ -11838,7 +12056,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ['weld_drone_bay', 'trench_baffle_thorns', 'barrier build vs pre-barrier 1.45x ranged / post-barrier 0.72x melee'],
         ['thermal_shield_capacitor', 'trench_baffle_thorns', 'barrier build vs pre-barrier 1.45x ranged / post-barrier 0.72x melee'],
         ['slag_plate_converter', 'trench_baffle_thorns', 'barrier build vs pre-barrier 1.45x ranged / post-barrier 0.72x melee'],
+        ['kinetic_bulwark_slam', 'trench_baffle_thorns', 'barrier build vs pre-barrier 1.45x ranged / post-barrier 0.72x melee'],
         ['terminal_pierce_execution', 'cluster_cinderlets_on_crit', 'guaranteed terminal crit clamped to 1.28x while halving non-terminal crit'],
+        ['guardrail_bankshot_ricochet', 'skewer_rupture_ramp', 'wall-bounce proj.piercedCount=0 re-applies 0.94x first-hit tax & skips Rupture mark'],
+        ['guardrail_bankshot_ricochet', 'casing_bypass_core', 'wall-bounce proj.piercedCount=0 erases T0/T1 pierce-gated 48% shield bypass'],
       ];
       const cardByIdCombined = new Map<string, DraftableCardDef>();
       for (const c of combinedCards) {
