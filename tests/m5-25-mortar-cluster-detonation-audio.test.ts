@@ -1135,6 +1135,145 @@ describe('M5-25 Cinderlob large-cluster mortar detonation harmonic resonance aud
         expect(h.ctx.panners[0]!.pan.value).toBeGreaterThan(0);
         h.engine.dispose();
       }
+
+      // E. [Audit R45-2 P1] Same-batch mortar_detonate coalescing: highest hitCount wins (never throttled by earlier edge/miss shell)
+      {
+        // E1: low-hit outer shell first, high-hit cluster shell second -> selects hitCount=5 (tier 2, 610->910Hz, centered x=270, 0 throttled)
+        const h = createUnlockedHarness({ seed: 0x525410 });
+        h.engine.consumeSimEvents([
+          { type: 'mortar_detonate', x: 120, y: 380, radius: 67, hitCount: 1 },
+          { type: 'mortar_detonate', x: 270, y: 380, radius: 67, hitCount: 5 },
+        ]);
+        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+        expect(snap.oscs.length, 'coalesced [hitCount:1, hitCount:5] emits 3-osc cluster blast').toBe(3);
+        expect(snap.oscs[2]!.type).toBe('triangle');
+        expect(snap.pans.length, 'center x=270 has 0 panners (did not latch x=120 miss shell)').toBe(0);
+        expect(h.engine.getTelemetry().throttledCount, 'coalesced batch burns 0 throttles').toBe(0);
+
+        const direct = captureIsolated((e) => {
+          e.setNextVoicePanFromX(270);
+          return e.playMortarDetonate(67, 5);
+        }, 0x525410);
+        expect(await sha256Json(snap)).toBe(await sha256Json(direct.snap));
+        h.engine.dispose();
+      }
+      {
+        // E2: tier-0 (hitCount=3) first, tier-3 (hitCount=6) second -> selects tier-3 (hitCount=6, right pan x=420)
+        const h = createUnlockedHarness({ seed: 0x525411 });
+        h.engine.consumeSimEvents([
+          { type: 'mortar_detonate', x: 120, y: 380, radius: 67, hitCount: 3 },
+          { type: 'mortar_detonate', x: 420, y: 380, radius: 67, hitCount: 6 },
+        ]);
+        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+        expect(snap.oscs.length).toBe(3);
+        expect(snap.pans.length).toBe(1);
+        expect(snap.pans[0]!).toBeCloseTo(computeSpatialPan(420), 6);
+        const direct = captureIsolated((e) => {
+          e.setNextVoicePanFromX(420);
+          return e.playMortarDetonate(67, 6);
+        }, 0x525411);
+        expect(await sha256Json(snap)).toBe(await sha256Json(direct.snap));
+        h.engine.dispose();
+      }
+      {
+        // E3: highest hitCount first, lower hitCount second -> keeps first winner (hitCount=5, left pan x=120)
+        const h = createUnlockedHarness({ seed: 0x525412 });
+        h.engine.consumeSimEvents([
+          { type: 'mortar_detonate', x: 120, y: 380, radius: 67, hitCount: 5 },
+          { type: 'mortar_detonate', x: 420, y: 380, radius: 67, hitCount: 1 },
+        ]);
+        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+        expect(snap.oscs.length).toBe(3);
+        expect(snap.pans.length).toBe(1);
+        expect(snap.pans[0]!).toBeCloseTo(computeSpatialPan(120), 6);
+        h.engine.dispose();
+      }
+      {
+        // E4: equal hitCount tie-breaks by larger finite radius, then finite x over NaN
+        const h = createUnlockedHarness({ seed: 0x525413 });
+        h.engine.consumeSimEvents([
+          { type: 'mortar_detonate', x: Number.NaN, y: 380, radius: 55, hitCount: 4 },
+          { type: 'mortar_detonate', x: 420, y: 380, radius: 85, hitCount: 4 },
+        ]);
+        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+        const direct = captureIsolated((e) => {
+          e.setNextVoicePanFromX(420);
+          return e.playMortarDetonate(85, 4);
+        }, 0x525413);
+        expect(await sha256Json(snap)).toBe(await sha256Json(direct.snap));
+        h.engine.dispose();
+      }
+      {
+        // E5: equal hitCount & radius with x=NaN first, finite x=180 second -> prefers finite x=180
+        const h = createUnlockedHarness({ seed: 0x525414 });
+        h.engine.consumeSimEvents([
+          { type: 'mortar_detonate', x: Number.NaN, y: 380, radius: 67, hitCount: 4 },
+          { type: 'mortar_detonate', x: 180, y: 380, radius: 67, hitCount: 4 },
+        ]);
+        expect(h.ctx.panners.length).toBe(1);
+        expect(h.ctx.panners[0]!.pan.value).toBeCloseTo(computeSpatialPan(180), 6);
+        h.engine.dispose();
+      }
+      {
+        // E6: real multi-shell stepSim (cinderlob projectileCount=3 sharing fuseTicks): outer left shell misses (hitCount=0),
+        // center shell hits 4-asher cluster in the exact same tick -> coalesced consumeSimEvents MUST emit 3-osc cluster blast!
+        const opts = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
+        const state = createSimState(7529, {
+          ...opts,
+          turretSpec: {
+            ...opts.turretSpec,
+            projectileCount: 3,
+            spreadRad: 0.45,
+            heatSpreadRad: 0,
+            critChance: 0,
+          },
+          enableUpgrades: false,
+          totalTides: 2,
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 5000, speed: 0, radius: 16, kbResist: 1 },
+            4,
+          ),
+        });
+        for (let i = 0; i < 4; i += 1) {
+          stepSim(state, { aimX: TURRET_X, aimY: 380, holdFire: false });
+        }
+        const positions: ReadonlyArray<readonly [number, number]> = [
+          [TURRET_X - 18, 380 - 12],
+          [TURRET_X + 18, 380 - 12],
+          [TURRET_X - 18, 380 + 12],
+          [TURRET_X + 18, 380 + 12],
+        ];
+        for (let i = 0; i < 4; i += 1) {
+          state.ashers[i]!.x = positions[i]![0];
+          state.ashers[i]!.y = positions[i]![1];
+        }
+        const { ctx, engine } = createUnlockedHarness({ seed: 0x525415 });
+        const fuseTicks = Math.round(TURRET_BY_ID.cinderlob.stats.fuseSec * TICK_RATE);
+        let batchDets: MortarDetonateEvent[] = [];
+        let detOscCount = 0;
+        for (let step = 0; step < fuseTicks + 8; step += 1) {
+          ctx.advanceTime(FIXED_DT_MS / 1000);
+          const evs = stepSim(state, { aimX: TURRET_X, aimY: 380, holdFire: step === 0 });
+          const dets = evs.filter((e): e is MortarDetonateEvent => e.type === 'mortar_detonate');
+          const oscStart = ctx.oscillators.length;
+          engine.consumeSimEvents(evs);
+          if (dets.length > 0) {
+            batchDets = dets;
+            detOscCount = ctx.oscillators.length - oscStart;
+            break;
+          }
+        }
+        expect(batchDets.length, 'multi-shell cinderlob emits >=2 same-tick mortar_detonate events').toBeGreaterThanOrEqual(2);
+        expect(batchDets[0]!.hitCount, 'outer left shell detonates first with hitCount < 3').toBeLessThan(3);
+        expect(Math.max(...batchDets.map((d) => d.hitCount)), 'center shell hits all 4 ashers in same tick').toBe(4);
+        // At least 3 oscillators from the coalesced cluster mortar detonation (plus any hit layers in same tick)
+        expect(
+          ctx.oscillators.some((o) => o.type === 'triangle' && o.frequency.value >= 500),
+          'real multi-shell stepSim emits 3rd triangle harmonic resonance despite outer miss shell firing first',
+        ).toBe(true);
+        expect(detOscCount).toBeGreaterThanOrEqual(3);
+        engine.dispose();
+      }
     });
 
     it('synthesizes 3-osc cluster blast on real stepSim cinderlob 4-asher cluster vs 2-osc baseline blast on 2-asher hit', () => {
