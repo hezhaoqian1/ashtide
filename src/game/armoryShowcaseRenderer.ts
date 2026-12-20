@@ -1097,7 +1097,9 @@ export function drawTurretShowcaseModal(
   }
 
   // 8. Impact/blast rings (12-gon triangle-strip ring) & sparks (fillRect chips)
-  const ringScale = lerp(0.55, 1.0, transientFlash);
+  // Preserves R111 0.55 Flash-OFF / reducedMotion scale parity while quantizing the 0%..100% Flash ramp to 12 monotonic steps
+  // (0 float & 0 8-bit drops over dark lane surfaces); WCAG 2.1 SC 2.3.1 < 3 Hz gating + 0.25 throttled cap live in turretShowcase.ts.
+  const ringScale = lerp(0.55, 1.0, quantizeStep(transientFlash, 12));
   let lastFxColor = -1;
   let lastFxAlpha = -1;
   for (let i = 0; i < state.rings.length; i += 1) {

@@ -44,6 +44,7 @@ import {
   PLAYABLE_README_FILENAME,
   RELEASE_NOTES_FILENAME,
   verifyDirectoryChecksums,
+  verifyDirectoryChecksumsWithInventory,
 } from '../tools/release/package.ts';
 import { computeInventoryManifestSha256 } from '../tools/release/repro.ts';
 import { resolveBuildIdentity } from '../tools/release/version.ts';
@@ -63,6 +64,7 @@ import {
   parseVerifyCliArgs,
   resolveChromeExecutable,
   resolveStaticRequestFile,
+  resolveVerifyChecksumBaseDir,
   runVerifyCli,
   startStaticReleaseServer,
   statOptionalZipSidecar,
@@ -3058,6 +3060,213 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         }),
       ).toThrow(/Invalid ZIP mtime epoch seconds/);
       expect(existsSync(sentinel)).toBe(true);
+    });
+  });
+
+  it('[R162 B-6b] parseReleaseCliArgs and parseVerifyCliArgs reject ASCII control chars before .trim()', () => {
+    for (const badReleaseArgv of [
+      ['--dist-dir=\ndist\r'],
+      ['--out-dir', '\trelease\n'],
+      ['--baseline=\nprev/build-info.json\r'],
+      ['--tag', '\tv0.1.0\n'],
+      ['--from=\nHEAD~1\r'],
+      ['--to', '\tHEAD\n'],
+      ['--max-commits=\n10\r'],
+      ['--port', '16819\n'],
+      ['--subpath=\t/play/\n'],
+      ['--chrome-path', '/usr/bin/chrome\x00'],
+      ['--smoke', '--max-mobile-webgl-programs=\n1\r'],
+      ['--dist-dir=dist\x7f'],
+    ]) {
+      expect(
+        () => parseReleaseCliArgs(badReleaseArgv),
+        `expected parseReleaseCliArgs control-char reject for ${JSON.stringify(badReleaseArgv)}`,
+      ).toThrow(/control character/i);
+    }
+    expect(parseReleaseCliArgs(['--dist-dir= dist ', '--out-dir', ' release '])).toMatchObject({
+      distDir: 'dist',
+      releaseDir: 'release',
+    });
+
+    for (const badVerifyArgv of [
+      ['--dir=\ndist\r'],
+      ['--zip', '\tpkg.zip\n'],
+      ['--port=\n16819\r'],
+      ['--subpath', '\t/play/\n'],
+      ['--chrome-path=/usr/bin/chrome\x00'],
+      ['--max-mobile-webgl-programs=\n1\r'],
+      ['--dir=dist\x7f'],
+    ]) {
+      expect(
+        () => parseVerifyCliArgs(badVerifyArgv),
+        `expected parseVerifyCliArgs control-char reject for ${JSON.stringify(badVerifyArgv)}`,
+      ).toThrow(/control character/i);
+    }
+    expect(parseVerifyCliArgs(['--dir= dist ', '--subpath', ' /play/ '])).toMatchObject({
+      dirPath: 'dist',
+      subpath: '/play/',
+    });
+  });
+
+  it('[R162 B-6a] supports baseDir in verifyDirectoryChecksumsWithInventory and verifyReleaseArtifact (including POSIX colon roots & tmpdir)', async () => {
+    // B-6a (POSIX colon/reserved baseDir & tmpdir stripping under mocked linux platform)
+    const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      const colonRoot = resolve('/builds/org:ashtide/aux/workspace');
+      const colonTmpDir = resolve('/tmp/job:123/aux');
+      const directColonRoot = resolve('/builds/org:ashtide');
+
+      // 1. Passing colonRoot as baseDir strips ambient POSIX colons/reserved ancestors cleanly
+      const underColonRoot = verifyDirectoryChecksumsWithInventory(
+        resolve(colonRoot, 'pkg'),
+        CHECKSUMS_FILENAME,
+        {},
+        colonRoot,
+      );
+      expect(underColonRoot.result.ok).toBe(false);
+      expect(underColonRoot.result.errors[0]).toContain(
+        'Package directory does not exist or is not a directory',
+      );
+      expect(underColonRoot.result.errors[0]).not.toMatch(/raw-colon|resolved-colon|raw-reserved|resolved-reserved/i);
+
+      // 2. Passing colonTmpDir as baseDir strips ambient POSIX TMPDIR colons/reserved names for ZIP-extracted dirs
+      const underColonTmp = verifyDirectoryChecksums(
+        resolve(colonTmpDir, 'ashtide-rel-extract-abc'),
+        CHECKSUMS_FILENAME,
+        colonTmpDir,
+      );
+      expect(underColonTmp.ok).toBe(false);
+      expect(underColonTmp.errors[0]).toContain(
+        'Package directory does not exist or is not a directory',
+      );
+      expect(underColonTmp.errors[0]).not.toMatch(/raw-colon|resolved-colon|raw-reserved|resolved-reserved/i);
+
+      // 3. Relative '.' inside directly colon-named root passes path-safety guard cleanly
+      const dotUnderDirectColon = verifyDirectoryChecksumsWithInventory(
+        '.',
+        CHECKSUMS_FILENAME,
+        {},
+        directColonRoot,
+      );
+      expect(dotUnderDirectColon.result.ok).toBe(false);
+      expect(dotUnderDirectColon.result.errors[0]).toContain(
+        'Package directory does not exist or is not a directory',
+      );
+      expect(dotUnderDirectColon.result.errors[0]).not.toMatch(
+        /raw-colon|resolved-colon|raw-reserved|resolved-reserved/i,
+      );
+
+      // 4. User-supplied colon/ADS or Windows reserved device segment MUST STILL be rejected even under colonRoot
+      const userColon = verifyDirectoryChecksumsWithInventory(
+        resolve(colonRoot, 'pkg:ads'),
+        CHECKSUMS_FILENAME,
+        {},
+        colonRoot,
+      );
+      expect(userColon.result.ok).toBe(false);
+      expect(userColon.result.errors[0]).toMatch(/raw-colon/i);
+
+      const userReserved = verifyDirectoryChecksumsWithInventory(
+        resolve(colonRoot, 'AUX'),
+        CHECKSUMS_FILENAME,
+        {},
+        colonRoot,
+      );
+      expect(userReserved.result.ok).toBe(false);
+      expect(userReserved.result.errors[0]).toMatch(/raw-reserved/i);
+
+      const userReservedTraversal = verifyDirectoryChecksumsWithInventory(
+        'aux/../pkg',
+        CHECKSUMS_FILENAME,
+        {},
+        colonRoot,
+      );
+      expect(userReservedTraversal.result.ok).toBe(false);
+      expect(userReservedTraversal.result.errors[0]).toMatch(/raw-reserved/i);
+
+      // 5. Invalid baseDir values fail cleanly with Invalid baseDir
+      for (const badBaseDir of ['', '   ', '/tmp/\nevil']) {
+        const badRes = verifyDirectoryChecksumsWithInventory('pkg', CHECKSUMS_FILENAME, {}, badBaseDir);
+        expect(badRes.result.ok).toBe(false);
+        expect(badRes.result.errors[0]).toMatch(/Invalid baseDir/i);
+      }
+
+      // 6. verify.ts selects tmpdir for ZIP-extracted temp directories and baseDir for --dir
+      expect(
+        resolveVerifyChecksumBaseDir(
+          resolve(colonTmpDir, 'ashtide-rel-extract-abc'),
+          colonRoot,
+          colonTmpDir,
+        ),
+      ).toBe(colonTmpDir);
+      expect(resolveVerifyChecksumBaseDir(null, colonRoot, colonTmpDir)).toBe(colonRoot);
+    } finally {
+      if (origPlatformDesc !== undefined) {
+        Object.defineProperty(process, 'platform', origPlatformDesc);
+      }
+    }
+
+    // B-6a: Real filesystem end-to-end check of verifyReleaseArtifact baseDir resolution & validation
+    await withTempDirAsync('ashtide-rel-b6a-', async (repoDir) => {
+      writeFileSync(
+        join(repoDir, 'package.json'),
+        JSON.stringify({ name: 'ashtide', version: '0.1.0' }),
+        'utf8',
+      );
+      const identity = resolveBuildIdentity(repoDir, {
+        env: { SOURCE_DATE_EPOCH: '1740000000', ASHTIDE_RELEASE_TAG: 'v0.1.0-b6a' },
+      });
+      const distDir = join(repoDir, 'dist');
+      makeFakeDist(distDir, identity.versionTag, identity.git.shortSha, identity.buildDateIso);
+      const pkg = assembleReleasePackage(repoDir, {
+        distDir,
+        releaseDir: join(repoDir, 'rel'),
+        identity,
+      });
+
+      // Relative dirPath resolves against explicit baseDir instead of process.cwd()
+      const relStageVerify = await verifyReleaseArtifact({
+        dirPath: `rel/${identity.artifactSlug}`,
+        baseDir: repoDir,
+        skipBrowser: true,
+      });
+      expect(relStageVerify.ok).toBe(true);
+      expect(relStageVerify.checksumsOk).toBe(true);
+
+      // Relative zipPath resolves against explicit baseDir and verifies ZIP-extracted temp dir cleanly
+      const relZipVerify = await verifyReleaseArtifact({
+        zipPath: `rel/${pkg.zipFileName}`,
+        baseDir: repoDir,
+        skipBrowser: true,
+      });
+      expect(relZipVerify.ok).toBe(true);
+      expect(relZipVerify.checksumsOk).toBe(true);
+
+      // Invalid baseDir / control-char dirPath / control-char zipPath reject fail-closed
+      for (const badBaseDir of ['', '   ', '/tmp/\nevil']) {
+        await expect(
+          verifyReleaseArtifact({
+            dirPath: `rel/${identity.artifactSlug}`,
+            baseDir: badBaseDir,
+            skipBrowser: true,
+          }),
+        ).rejects.toThrow(/Invalid baseDir/i);
+      }
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: `\nrel/${identity.artifactSlug}\r`,
+          baseDir: repoDir,
+          skipBrowser: true,
+        }),
+      ).rejects.toThrow(/Invalid dirPath/i);
+      await expect(
+        verifyReleaseArtifact({
+          zipPath: `\nrel/${pkg.zipFileName}\r`,
+          baseDir: repoDir,
+          skipBrowser: true,
+        }),
+      ).rejects.toThrow(/Invalid zipPath/i);
     });
   });
 });

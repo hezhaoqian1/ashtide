@@ -90,7 +90,9 @@ import {
   roundMetric,
   type ComparableMultiRunSpreadOptions,
   upperBoundByEnd,
+  validateBossAndDeathContextIntegrity,
   validateCoreSingleRunProvenance,
+  validateDifficultyGateIntegrity,
   validateFrameWorkStats,
   validateOutcomeHpBounds,
   validatePlaytestDocHonesty,
@@ -14635,7 +14637,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         },
       ) as unknown as ComparableMultiRunSpreadResult;
       expect(formatComparableMultiRunSpreadSummary(protoTailFlag)).toContain(
-        'tailHighVarianceWarning=false',
+        'tailHighVarianceWarning=n/a',
       );
       expect(formatComparableHighVarianceWarning(protoTailFlag)).toBeNull();
 
@@ -16186,7 +16188,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           makeHitstopRun(cfwLowP95, simBase),
           makeHitstopRun(cfwMixedTail, simHighBoth),
         ],
-        undefined,
+        0.1,
         { tailP95WarnThresholdRatio: 0.1, tailP99WarnThresholdRatio: 0.1 },
       );
       expect(mixedTailRes.comparable).toBe(true);
@@ -16194,7 +16196,10 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(mixedTailRes.tailSpread?.p99.highVarianceWarning).toBe(true);
       expect(mixedTailRes.simActiveTailSpread?.p95.highVarianceWarning).toBe(true);
       expect(mixedTailRes.simActiveTailSpread?.p99.highVarianceWarning).toBe(true);
-      const mixedTailWarn = formatComparableHighVarianceWarning(mixedTailRes);
+      const mixedTailWarn = formatComparableHighVarianceWarning(mixedTailRes, 0.15, {
+        tailP95WarnThresholdRatio: 0.25,
+        tailP99WarnThresholdRatio: 0.35,
+      });
       expect(mixedTailWarn).not.toBeNull();
       expect(mixedTailWarn!).toContain('simActive.p95=50.0% (> 25%)');
       expect(mixedTailWarn!).toContain('simActive.p99=50.0% (> 35%)');
@@ -17843,7 +17848,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(mixedP50Res.simActiveSpread?.spreadRatio).toBeCloseTo(0.2, 4);
       expect(mixedP50Res.simActiveSpread?.highVarianceWarning).toBe(true);
       expect(mixedP50Res.p50HighVarianceWarning).toBe(true);
-      const mixedWarn = formatComparableHighVarianceWarning(mixedP50Res);
+      const mixedWarn = formatComparableHighVarianceWarning(mixedP50Res, 0.15);
       expect(mixedWarn).not.toBeNull();
       expect(mixedWarn!).toContain('simActive.p50=20.0% (> 15%)');
       expect(mixedWarn!).toContain('flagged metric(s): p50(spreadRatio=12.0%)');
@@ -28754,14 +28759,26 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           simActiveSpread:
             cfg.simActive !== undefined ? makeMetric(cfg.simActive, 0.15, 1.485) : undefined,
           tailSpread: {
-            p95: makeMetric(cfg.p95, 0.25, 2.55),
-            p99: makeMetric(cfg.p99, 0.35, 3.335),
+            p95: {
+              ...makeMetric(cfg.p95, 0.25, 2.55),
+              highVarianceWarning: cfg.tailHighVarianceWarning && cfg.p95 > 0.25,
+            },
+            p99: {
+              ...makeMetric(cfg.p99, 0.35, 3.335),
+              highVarianceWarning: cfg.tailHighVarianceWarning && cfg.p99 > 0.35,
+            },
           },
           simActiveTailSpread:
             cfg.simActiveP95 !== undefined && cfg.simActiveP99 !== undefined
               ? {
-                  p95: makeMetric(cfg.simActiveP95, 0.25, 2.55),
-                  p99: makeMetric(cfg.simActiveP99, 0.35, 3.335),
+                  p95: {
+                    ...makeMetric(cfg.simActiveP95, 0.25, 2.55),
+                    highVarianceWarning: cfg.tailHighVarianceWarning && cfg.simActiveP95 > 0.25,
+                  },
+                  p99: {
+                    ...makeMetric(cfg.simActiveP99, 0.35, 3.335),
+                    highVarianceWarning: cfg.tailHighVarianceWarning && cfg.simActiveP99 > 0.35,
+                  },
                 }
               : undefined,
           p50HighVarianceWarning: cfg.highVarianceWarning,
@@ -35479,6 +35496,1274 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       const rafP50DriftRes = evaluateComparableMultiRunSpread([rafP50Low, rafP50High]);
       expect(rafP50DriftRes.comparable).toBe(false);
       expect(rafP50DriftRes.issues.some((e) => e.includes('combatRafDtMs.p50'))).toBe(true);
+    });
+  });
+
+  describe('[Stats Wave S2C-2] R94-6 Boss/DeathContext Integrity & Strict Comparators, R86-4 Provenance/DifficultyGate/Warmup, and R87-5 Core Single-Run Fields', () => {
+    const validBossEnc: PlaytestRunReport['gameplay']['bossEncounters'][number] = {
+      tide: 5,
+      displayName: '执潮者 · 铁脊',
+      firstSeenTick: 4900,
+      defeatedTick: 7060,
+      defeated: true,
+      minHpRatio: 0,
+      maxFormSeen: 3,
+    };
+
+    const validDefeatCtx: NonNullable<PlaytestRunReport['gameplay']['deathContext']> = {
+      tick: 9822,
+      tide: 7,
+      turretOverheated: false,
+      turretHeatRatio: 0.42,
+      throttleTier: 1,
+      activeAsherCount: 12,
+      reserveCount: 3,
+      activeByKind: { 'ash-dragger': 8, 'cinder-dart': 4 },
+      nearDefenseLineTop5: [
+        { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+        { kind: 'cinder-dart', simX: 290, simY: 760, hp: 15, shield: 5 },
+      ],
+      bossAlive: false,
+      bossDisplayName: null,
+      bossFormIndex: 0,
+      bossHpRatio: null,
+    };
+
+    const makeS2c2DefeatReport = (overrides?: {
+      readonly gameplay?: Partial<PlaytestRunReport['gameplay']>;
+      readonly environment?: Parameters<typeof makeSampleRunReport>[0] extends infer O
+        ? O extends { readonly environment?: infer E }
+          ? E
+          : never
+        : never;
+      readonly performance?: Partial<PlaytestRunReport['performance']>;
+      readonly difficultyGate?: PlaytestRunReport['difficultyGate'];
+      readonly consoleErrors?: PlaytestRunReport['consoleErrors'];
+    }): PlaytestRunReport => {
+      const base = makeSampleRunReport({
+        policy: 'dumb',
+        environment: overrides?.environment,
+        performance: overrides?.performance,
+        consoleErrors: overrides?.consoleErrors,
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 7,
+          finalTick: 9822,
+          finalHp: 0,
+          maxHp: 120,
+          bossEncountered: true,
+          bossDisplayName: '执潮者 · 铁脊',
+          bossEncounters: [validBossEnc],
+          deathContext: validDefeatCtx,
+          ...overrides?.gameplay,
+        },
+      });
+      return overrides?.difficultyGate !== undefined
+        ? { ...base, difficultyGate: overrides.difficultyGate }
+        : base;
+    };
+
+    it('[R94-6] validates bossEncounters & deathContext invariants in single-run provenance/report validators and upgrades compareBossEncounters/compareTideTimeline to strict plain objects', () => {
+      // 1. Positive controls: authentic normal defeat, boss-alive defeat, normal victory, and stress warden boss
+      const cleanDefeat = makeS2c2DefeatReport();
+      expect(validateBossAndDeathContextIntegrity(cleanDefeat, 'CleanDefeat', { requireDeathContextOnDefeat: true })).toEqual([]);
+      expect(validateDifficultyGateIntegrity(cleanDefeat, 'CleanDefeat')).toEqual([]);
+      expect(validateCoreSingleRunProvenance(cleanDefeat, 'CleanDefeat')).toEqual([]);
+      expect(validateRunProvenance(cleanDefeat, 'CleanDefeat')).toEqual([]);
+      expect(validateRunReport('CleanDefeat', cleanDefeat).ok).toBe(true);
+      expect(compareDeterminism(cleanDefeat, cleanDefeat)).toEqual([]);
+
+      const bossAliveDefeat = makeS2c2DefeatReport({
+        gameplay: {
+          finalTide: 10,
+          finalTick: 15000,
+          bossEncountered: true,
+          bossDisplayName: '执潮者 · 灰幕',
+          bossEncounters: [
+            validBossEnc,
+            {
+              tide: 10,
+              displayName: '执潮者 · 灰幕',
+              firstSeenTick: 13800,
+              defeatedTick: null,
+              defeated: false,
+              minHpRatio: 0.45,
+              maxFormSeen: 2,
+            },
+          ],
+          deathContext: {
+            ...validDefeatCtx,
+            tick: 15000,
+            tide: 10,
+            bossAlive: true,
+            bossDisplayName: '执潮者 · 灰幕',
+            bossFormIndex: 2,
+            bossHpRatio: 0.45,
+          },
+        },
+      });
+      expect(validateCoreSingleRunProvenance(bossAliveDefeat, 'BossAliveDefeat')).toEqual([]);
+      expect(validateRunReport('BossAliveDefeat', bossAliveDefeat).ok).toBe(true);
+      expect(compareDeterminism(bossAliveDefeat, bossAliveDefeat)).toEqual([]);
+
+      const stressWarden = makeSampleRunReport({
+        mode: 'stress',
+        noHitstop: true,
+        environment: { screenshotsEnabled: false },
+        gameplay: {
+          outcome: 'stress_complete',
+          simTurretId: 'autocannon',
+          stressTargetCount: 200,
+          finalTide: 1,
+          finalTick: 300,
+          warmupFrames: 120,
+          measuredFrames: 180,
+          renderedFrames: 300,
+          combatFrames: 180,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          overheatCount: 0,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [0, 180, 0, 0],
+          bossEncountered: true,
+          bossDisplayName: '执潮者 · 重甲',
+          bossEncounters: [
+            {
+              tide: 1,
+              displayName: '执潮者 · 重甲',
+              firstSeenTick: 1,
+              defeatedTick: null,
+              defeated: false,
+              minHpRatio: 0,
+              maxFormSeen: 1,
+            },
+          ],
+          deathContext: null,
+        },
+        performance: {
+          warmupFrames: 120,
+          measuredFrames: 180,
+          hitstopFrozenFrames: 0,
+          screenshotPauseMs: 0,
+        },
+      });
+      expect(validateCoreSingleRunProvenance(stressWarden, 'StressWarden')).toEqual([]);
+      expect(validateRunReport('StressWarden', stressWarden).ok).toBe(true);
+      expect(compareDeterminism(stressWarden, stressWarden)).toEqual([]);
+
+      // 2. Single-run negative controls on deathContext & bossEncounters (MUST fail core, provenance, AND validateRunReport!)
+      class NonPlainDeathCtx {
+        public tick = 9822;
+        public tide = 7;
+        public turretOverheated = false;
+        public turretHeatRatio = 0.42;
+        public throttleTier = 1;
+        public activeAsherCount = 12;
+        public reserveCount = 0;
+        public activeByKind = { 'ash-dragger': 12 };
+        public nearDefenseLineTop5 = [{ kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 }];
+        public bossAlive = false;
+        public bossDisplayName = null;
+        public bossFormIndex = 0;
+        public bossHpRatio = null;
+      }
+      class NonPlainBossEnc {
+        public tide = 5;
+        public displayName = '执潮者 · 铁脊';
+        public firstSeenTick = 4900;
+        public defeatedTick = 7060;
+        public defeated = true;
+        public minHpRatio = 0;
+        public maxFormSeen = 3;
+      }
+      class NonPlainTop5Entry {
+        public kind = 'ash-dragger';
+        public simX = 250;
+        public simY = 780;
+        public hp = 20;
+        public shield = 0;
+      }
+
+      const singleRunBadCases: readonly [string, PlaytestRunReport, string][] = [
+        [
+          'victory-with-deathContext',
+          makeSampleRunReport({
+            gameplay: { outcome: 'victory', deathContext: validDefeatCtx },
+          }),
+          'deathContext',
+        ],
+        [
+          'non-plain-deathContext',
+          makeS2c2DefeatReport({
+            gameplay: {
+              deathContext: new NonPlainDeathCtx() as unknown as PlaytestRunReport['gameplay']['deathContext'],
+            },
+          }),
+          'deathContext',
+        ],
+        [
+          'deathContext-tick-exceeds-finalTick',
+          makeS2c2DefeatReport({
+            gameplay: { deathContext: { ...validDefeatCtx, tick: 9999 } },
+          }),
+          'deathContext.tick',
+        ],
+        [
+          'deathContext-tide-exceeds-finalTide',
+          makeS2c2DefeatReport({
+            gameplay: { deathContext: { ...validDefeatCtx, tide: 8 } },
+          }),
+          'deathContext.tide',
+        ],
+        [
+          'deathContext-bossAlive-without-bossEncountered',
+          makeS2c2DefeatReport({
+            gameplay: {
+              bossEncountered: false,
+              bossDisplayName: null,
+              bossEncounters: [],
+              deathContext: {
+                ...validDefeatCtx,
+                bossAlive: true,
+                bossDisplayName: '执潮者 · 铁脊',
+                bossFormIndex: 1,
+                bossHpRatio: 0.5,
+              },
+            },
+          }),
+          'deathContext.bossAlive',
+        ],
+        [
+          'deathContext-bossDead-nonzero-formIndex',
+          makeS2c2DefeatReport({
+            gameplay: {
+              deathContext: { ...validDefeatCtx, bossAlive: false, bossFormIndex: 2 },
+            },
+          }),
+          'deathContext.bossFormIndex',
+        ],
+        [
+          'deathContext-activeByKind-sum-exceeds-activeAsherCount',
+          makeS2c2DefeatReport({
+            gameplay: {
+              deathContext: {
+                ...validDefeatCtx,
+                activeAsherCount: 5,
+                activeByKind: { 'ash-dragger': 4, 'cinder-dart': 3 },
+              },
+            },
+          }),
+          'deathContext.activeByKind',
+        ],
+        [
+          'deathContext-top5-exceeds-5',
+          makeS2c2DefeatReport({
+            gameplay: {
+              deathContext: {
+                ...validDefeatCtx,
+                activeAsherCount: 12,
+                nearDefenseLineTop5: Array.from({ length: 6 }, (_, idx) => ({
+                  kind: 'ash-dragger',
+                  simX: 250 + idx,
+                  simY: 780,
+                  hp: 20,
+                  shield: 0,
+                })),
+              },
+            },
+          }),
+          'deathContext.nearDefenseLineTop5',
+        ],
+        [
+          'deathContext-top5-live-exceeds-activeAsherCount',
+          makeS2c2DefeatReport({
+            gameplay: {
+              deathContext: {
+                ...validDefeatCtx,
+                activeAsherCount: 1,
+                activeByKind: { 'ash-dragger': 1 },
+                nearDefenseLineTop5: [
+                  { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+                  { kind: 'cinder-dart', simX: 260, simY: 770, hp: 15, shield: 0 },
+                ],
+              },
+            },
+          }),
+          'deathContext.nearDefenseLineTop5',
+        ],
+        [
+          'deathContext-top5-non-plain-entry',
+          makeS2c2DefeatReport({
+            gameplay: {
+              deathContext: {
+                ...validDefeatCtx,
+                nearDefenseLineTop5: [
+                  new NonPlainTop5Entry() as unknown as NonNullable<
+                    PlaytestRunReport['gameplay']['deathContext']
+                  >['nearDefenseLineTop5'][number],
+                ],
+              },
+            },
+          }),
+          'deathContext.nearDefenseLineTop5[0]',
+        ],
+        [
+          'bossEncountered-true-empty-encounters',
+          makeS2c2DefeatReport({
+            gameplay: { bossEncountered: true, bossDisplayName: '执潮者 · 铁脊', bossEncounters: [] },
+          }),
+          'bossEncountered',
+        ],
+        [
+          'bossDisplayName-nonnull-when-not-encountered',
+          makeS2c2DefeatReport({
+            gameplay: { bossEncountered: false, bossDisplayName: '执潮者 · 铁脊', bossEncounters: [] },
+          }),
+          'bossDisplayName',
+        ],
+        [
+          'bossEncounters-non-plain-entry',
+          makeS2c2DefeatReport({
+            gameplay: {
+              bossEncounters: [
+                new NonPlainBossEnc() as unknown as PlaytestRunReport['gameplay']['bossEncounters'][number],
+              ],
+            },
+          }),
+          'bossEncounters[0]',
+        ],
+        [
+          'bossEncounters-defeated-null-tick',
+          makeS2c2DefeatReport({
+            gameplay: {
+              bossEncounters: [{ ...validBossEnc, defeated: true, defeatedTick: null }],
+            },
+          }),
+          'bossEncounters[0].defeatedTick',
+        ],
+        [
+          'bossEncounters-not-defeated-nonnull-tick',
+          makeS2c2DefeatReport({
+            gameplay: {
+              bossEncounters: [{ ...validBossEnc, defeated: false, defeatedTick: 7060 }],
+            },
+          }),
+          'bossEncounters[0].defeatedTick',
+        ],
+        [
+          'bossEncounters-defeatedTick-before-firstSeenTick',
+          makeS2c2DefeatReport({
+            gameplay: {
+              bossEncounters: [{ ...validBossEnc, firstSeenTick: 7100, defeatedTick: 7060 }],
+            },
+          }),
+          'bossEncounters[0].defeatedTick',
+        ],
+        [
+          'bossEncounters-tide-exceeds-finalTide',
+          makeS2c2DefeatReport({
+            gameplay: {
+              bossEncounters: [{ ...validBossEnc, tide: 10 }],
+            },
+          }),
+          'bossEncounters[0].tide',
+        ],
+        [
+          'bossEncounters-minHpRatio-out-of-range',
+          makeS2c2DefeatReport({
+            gameplay: {
+              bossEncounters: [{ ...validBossEnc, minHpRatio: 1.5 }],
+            },
+          }),
+          'bossEncounters[0].minHpRatio',
+        ],
+        [
+          'bossEncounters-maxFormSeen-zero',
+          makeS2c2DefeatReport({
+            gameplay: {
+              bossEncounters: [{ ...validBossEnc, maxFormSeen: 0 }],
+            },
+          }),
+          'bossEncounters[0].maxFormSeen',
+        ],
+      ];
+
+      for (const [label, badRep, expectedFragment] of singleRunBadCases) {
+        const coreIssues = validateCoreSingleRunProvenance(badRep, label);
+        expect(
+          coreIssues.some((e) => e.includes(expectedFragment)),
+          `[R94-6] validateCoreSingleRunProvenance(${label}) must cite ${expectedFragment} (got: ${coreIssues.join(' | ')})`,
+        ).toBe(true);
+        const provIssues = validateRunProvenance(badRep, label);
+        expect(
+          provIssues.some((e) => e.includes(expectedFragment)),
+          `[R94-6] validateRunProvenance(${label}) must cite ${expectedFragment}`,
+        ).toBe(true);
+        const reportRes = validateRunReport(label, badRep);
+        expect(reportRes.ok, `[R94-6] validateRunReport(${label}) must reject`).toBe(false);
+        expect(
+          reportRes.errors.some((e) => e.includes(expectedFragment)),
+          `[R94-6] validateRunReport(${label}) must cite ${expectedFragment}`,
+        ).toBe(true);
+      }
+
+      // 3. Paired compareDeterminism: strict plain objects & domain validation in compareBossEncounters, compareTideTimeline, and compareDeathContext
+      class NonPlainTideEntry {
+        public tide = 7;
+        public startTick = 1;
+        public endTick = 1200;
+        public hpStart = 120;
+        public hpEnd = 0;
+        public hpLost = 120;
+        public killsInTide = 2600;
+        public overheatsInTide = 0;
+        public peakConcurrent = 12;
+        public combatFrames = 28000;
+        public redlineFrames = 20000;
+        public overheatedFrames = 0;
+        public throttleTierFrames: readonly [number, number, number, number] = [4000, 18000, 5000, 1000];
+      }
+
+      const detBadBossNonPlain = makeS2c2DefeatReport({
+        gameplay: {
+          bossEncounters: [
+            new NonPlainBossEnc() as unknown as PlaytestRunReport['gameplay']['bossEncounters'][number],
+          ],
+        },
+      });
+      expect(
+        compareDeterminism(detBadBossNonPlain, detBadBossNonPlain).some((m) =>
+          m.field.startsWith('bossEncounters[0]'),
+        ),
+      ).toBe(true);
+
+      const detBadBossDomain = makeS2c2DefeatReport({
+        gameplay: {
+          bossEncounters: [{ ...validBossEnc, minHpRatio: 1.5, maxFormSeen: 0, defeatedTick: null }],
+        },
+      });
+      const bossDomainDiffs = compareDeterminism(detBadBossDomain, detBadBossDomain);
+      expect(bossDomainDiffs.some((m) => m.field === 'bossEncounters[0].minHpRatio')).toBe(true);
+      expect(bossDomainDiffs.some((m) => m.field === 'bossEncounters[0].maxFormSeen')).toBe(true);
+      expect(bossDomainDiffs.some((m) => m.field === 'bossEncounters[0].defeatedTick')).toBe(true);
+
+      const detBadTideNonPlain = makeS2c2DefeatReport({
+        gameplay: {
+          tideTimeline: [
+            new NonPlainTideEntry() as unknown as PlaytestRunReport['gameplay']['tideTimeline'][number],
+          ],
+        },
+      });
+      expect(
+        compareDeterminism(detBadTideNonPlain, detBadTideNonPlain).some((m) =>
+          m.field.startsWith('tideTimeline[0]'),
+        ),
+      ).toBe(true);
+
+      const detBadTideDomain = makeS2c2DefeatReport({
+        gameplay: {
+          tideTimeline: [
+            {
+              ...cleanDefeat.gameplay.tideTimeline[0]!,
+              startTick: 500,
+              endTick: 100,
+              hpLost: -5,
+            },
+          ],
+        },
+      });
+      const tideDomainDiffs = compareDeterminism(detBadTideDomain, detBadTideDomain);
+      expect(tideDomainDiffs.some((m) => m.field === 'tideTimeline[0].endTick')).toBe(true);
+      expect(tideDomainDiffs.some((m) => m.field === 'tideTimeline[0].hpLost')).toBe(true);
+
+      const detBadDeathCross = makeS2c2DefeatReport({
+        gameplay: {
+          deathContext: {
+            ...validDefeatCtx,
+            tick: 9999,
+            activeAsherCount: 3,
+            activeByKind: { 'ash-dragger': 8 },
+          },
+        },
+      });
+      const deathCrossDiffs = compareDeterminism(detBadDeathCross, detBadDeathCross);
+      expect(deathCrossDiffs.some((m) => m.field.includes('deathContext'))).toBe(true);
+
+      // 4. Object.prototype pollution resistance on bossEncounters / deathContext
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        objProto['bossDisplayName'] = '执潮者 · 铁脊';
+        objProto['displayName'] = '执潮者 · 铁脊';
+        objProto['bossAlive'] = false;
+        const missingBossName = makeS2c2DefeatReport({
+          gameplay: {
+            bossEncounters: [
+              (() => {
+                const copy: Record<string, unknown> = { ...validBossEnc };
+                delete copy['displayName'];
+                return copy as unknown as PlaytestRunReport['gameplay']['bossEncounters'][number];
+              })(),
+            ],
+          },
+        });
+        expect(
+          validateCoreSingleRunProvenance(missingBossName, 'ProtoBoss').some((e) =>
+            e.includes('bossEncounters[0].displayName'),
+          ),
+        ).toBe(true);
+        expect(
+          compareDeterminism(missingBossName, missingBossName).some(
+            (m) => m.field === 'bossEncounters[0].displayName',
+          ),
+        ).toBe(true);
+      } finally {
+        delete objProto['bossDisplayName'];
+        delete objProto['displayName'];
+        delete objProto['bossAlive'];
+      }
+    });
+
+    it('[R86-4] enforces validateRunReport environment provenance, recomputed difficultyGate truth, and warmupFrames > 0 protection', () => {
+      // 1. Environment provenance fields previously skipped by validateRunReport MUST now fail closed
+      const badEnvCases: readonly [string, Record<string, unknown>, string, RunValidationOptions?][] = [
+        ['blank-gameTreeHash', { gameTreeHash: '   ' }, 'gameTreeHash'],
+        ['blank-qaHarnessTreeHash', { qaHarnessTreeHash: '' }, 'qaHarnessTreeHash'],
+        ['invalid-pace', { pace: 'turbo' }, 'environment.pace'],
+        ['blank-policyVersion', { policyVersion: '  ' }, 'policyVersion'],
+        ['non-boolean-unlockAllCards', { unlockAllCards: 'false' }, 'unlockAllCards'],
+        ['blank-webglVendor', { webglVendor: '   ' }, 'webglVendor'],
+        ['blank-chromeVersion', { chromeVersion: '' }, 'chromeVersion'],
+        ['blank-platform', { platform: '   ' }, 'platform'],
+        ['blank-gitCommit', { gitCommit: '   ' }, 'gitCommit'],
+        ['non-boolean-gitDirty', { gitDirty: 'no' }, 'gitDirty'],
+        [
+          'non-boolean-gameDirty-with-allowDirty',
+          { gameDirty: 'false' },
+          'gameDirty',
+          { allowDirty: true },
+        ],
+        [
+          'non-boolean-qaHarnessDirty-with-allowDirty',
+          { qaHarnessDirty: null },
+          'qaHarnessDirty',
+          { allowDirty: true },
+        ],
+      ];
+
+      for (const [label, envPatch, expectedFragment, opts] of badEnvCases) {
+        const rep = makeSampleRunReport({
+          environment: envPatch as NonNullable<
+            Parameters<typeof makeSampleRunReport>[0]
+          >['environment'],
+        });
+        const vr = validateRunReport(label, rep, opts);
+        expect(vr.ok, `[R86-4] validateRunReport(${label}) must reject`).toBe(false);
+        expect(
+          vr.errors.some((e) => e.includes(expectedFragment)),
+          `[R86-4] validateRunReport(${label}) must cite ${expectedFragment} (got: ${vr.errors.join(' | ')})`,
+        ).toBe(true);
+      }
+
+      // 2. difficultyGate truth: honest alarming report PASSES validation; forged passed:true / evaluated:false / hpLost MUST FAIL!
+      const zeroDmgTimeline: PlaytestRunReport['gameplay']['tideTimeline'] = Array.from(
+        { length: 11 },
+        (_, idx) => ({
+          tide: idx + 1,
+          startTick: idx * 100 + 1,
+          endTick: (idx + 1) * 100,
+          hpStart: 120,
+          hpEnd: 120,
+          hpLost: 0,
+          killsInTide: idx === 0 ? 100 : 0,
+          overheatsInTide: 0,
+          peakConcurrent: idx === 0 ? 12 : 0,
+          combatFrames: idx === 0 ? 1000 : 0,
+          redlineFrames: 0,
+          overheatedFrames: 0,
+          throttleTierFrames: idx === 0 ? ([0, 1000, 0, 0] as const) : ([0, 0, 0, 0] as const),
+        }),
+      );
+      const honestAlarmingDumb = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 11,
+          finalTick: 1100,
+          finalHp: 120,
+          maxHp: 120,
+          kills: 100,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [0, 1000, 0, 0],
+          peakConcurrentByTide: { '1': 12 },
+          tideTimeline: zeroDmgTimeline,
+        },
+        performance: {
+          measuredFrames: 1000,
+          perfByTide: {
+            '1': {
+              combatFrames: 1000,
+              frameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+              simActiveCombatFrames: 1000,
+              simActiveFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+              peakConcurrent: 12,
+            },
+          },
+        },
+      });
+      // Sanity check: honest difficultyGate failed with dumb_no_damage_past_t10 + dumb_cleared_t20, and report ITSELF is truthful!
+      expect(honestAlarmingDumb.difficultyGate.evaluated).toBe(true);
+      expect(honestAlarmingDumb.difficultyGate.passed).toBe(false);
+      expect(validateCoreSingleRunProvenance(honestAlarmingDumb, 'HonestAlarm')).toEqual([]);
+      expect(validateRunReport('HonestAlarm', honestAlarmingDumb).ok).toBe(true);
+
+      const forgedPassedTrue: PlaytestRunReport = {
+        ...honestAlarmingDumb,
+        difficultyGate: {
+          ...honestAlarmingDumb.difficultyGate,
+          passed: true,
+          alarms: [],
+        },
+      };
+      expect(
+        validateCoreSingleRunProvenance(forgedPassedTrue, 'ForgedPass').some((e) =>
+          e.includes('difficultyGate'),
+        ),
+      ).toBe(true);
+      expect(validateRunReport('ForgedPass', forgedPassedTrue).ok).toBe(false);
+      expect(
+        compareDeterminism(forgedPassedTrue, forgedPassedTrue).some((m) =>
+          m.field.includes('difficultyGate'),
+        ),
+      ).toBe(true);
+
+      const forgedEvaluatedFalse: PlaytestRunReport = {
+        ...honestAlarmingDumb,
+        difficultyGate: {
+          evaluated: false,
+          passed: true,
+          alarms: [],
+          hpLostThroughTide9: 0,
+          hpLostThroughTide10: 0,
+          hpByTide: honestAlarmingDumb.difficultyGate.hpByTide,
+        },
+      };
+      expect(validateRunReport('ForgedNotEval', forgedEvaluatedFalse).ok).toBe(false);
+      expect(
+        validateCoreSingleRunProvenance(forgedEvaluatedFalse, 'ForgedNotEval').some((e) =>
+          e.includes('difficultyGate.evaluated'),
+        ),
+      ).toBe(true);
+
+      const forgedHpLost10: PlaytestRunReport = {
+        ...honestAlarmingDumb,
+        difficultyGate: {
+          ...honestAlarmingDumb.difficultyGate,
+          hpLostThroughTide10: 42,
+        },
+      };
+      expect(
+        validateCoreSingleRunProvenance(forgedHpLost10, 'ForgedHp10').some((e) =>
+          e.includes('difficultyGate.hpLostThroughTide10'),
+        ),
+      ).toBe(true);
+
+      // 3. warmupFrames > 0 protection: evaluateDifficultyGate skips normal warmupFrames > 0, and warmupFrames > renderedFrames / unsafe-int fail closed
+      const warmupDumbReport = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 11,
+          finalTick: 1100,
+          finalHp: 120,
+          maxHp: 120,
+          kills: 100,
+          warmupFrames: 120,
+          measuredFrames: 1000,
+          renderedFrames: 1120,
+          combatFrames: 1000,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [0, 1000, 0, 0],
+          peakConcurrentByTide: { '1': 12 },
+          tideTimeline: zeroDmgTimeline,
+        },
+        performance: {
+          warmupFrames: 120,
+          measuredFrames: 1000,
+          perfByTide: {
+            '1': {
+              combatFrames: 1000,
+              frameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+              simActiveCombatFrames: 1000,
+              simActiveFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+              peakConcurrent: 12,
+            },
+          },
+        },
+      });
+      expect(warmupDumbReport.difficultyGate.evaluated).toBe(false);
+      expect(warmupDumbReport.difficultyGate.passed).toBe(true);
+      expect(warmupDumbReport.difficultyGate.alarms).toEqual([]);
+      expect(validateRunReport('WarmupNormalOk', warmupDumbReport).ok).toBe(true);
+
+      // Forged evaluated:true on warmupFrames > 0 normal run MUST fail closed!
+      const forgedWarmupEvaluated: PlaytestRunReport = {
+        ...warmupDumbReport,
+        difficultyGate: {
+          ...warmupDumbReport.difficultyGate,
+          evaluated: true,
+          passed: true,
+          alarms: [],
+        },
+      };
+      expect(validateRunReport('ForgedWarmupEval', forgedWarmupEvaluated).ok).toBe(false);
+      expect(
+        validateCoreSingleRunProvenance(forgedWarmupEvaluated, 'ForgedWarmupEval').some((e) =>
+          e.includes('difficultyGate.evaluated'),
+        ),
+      ).toBe(true);
+
+      // warmupFrames > renderedFrames MUST fail even when measuredFrames is invalid (NaN)
+      const warmupExceedsRenderedBadMeasured = makeSampleRunReport({
+        gameplay: {
+          warmupFrames: 500,
+          renderedFrames: 300,
+          measuredFrames: Number.NaN,
+        },
+        performance: {
+          warmupFrames: 500,
+          measuredFrames: Number.NaN,
+        },
+      });
+      const warmExceedsIssues = validateCoreSingleRunProvenance(
+        warmupExceedsRenderedBadMeasured,
+        'WarmupGtRendered',
+      );
+      expect(
+        warmExceedsIssues.some((e) => e.includes('warmupFrames') && e.includes('renderedFrames')),
+        `[R86-4] warmupFrames > renderedFrames must be flagged even when measuredFrames is NaN (got: ${warmExceedsIssues.join(' | ')})`,
+      ).toBe(true);
+    });
+
+    it('[R87-5] enforces all remaining core single-run gameplay/report fields directly in validateCoreSingleRunProvenance with prototype-pollution resistance', () => {
+      const badCoreCases: readonly [string, PlaytestRunReport, string][] = [
+        [
+          'seed-mismatch',
+          makeSampleRunReport({ gameplay: { requestedSeed: 123, seed: 456 } }),
+          'gameplay.seed',
+        ],
+        [
+          'seed-overflow',
+          makeSampleRunReport({ gameplay: { requestedSeed: 4294967296, seed: 4294967296 } }),
+          'gameplay.seed',
+        ],
+        [
+          'metaLoadStatus-corrupt',
+          makeSampleRunReport({ gameplay: { metaLoadStatus: 'repaired_corrupt' } }),
+          'gameplay.metaLoadStatus',
+        ],
+        [
+          'victory-zero-finalHp',
+          makeSampleRunReport({ gameplay: { outcome: 'victory', finalHp: 0, maxHp: 120 } }),
+          'gameplay.finalHp',
+        ],
+        [
+          'defeat-nonzero-finalHp',
+          makeSampleRunReport({ gameplay: { outcome: 'defeat', finalHp: 12, maxHp: 120 } }),
+          'gameplay.finalHp',
+        ],
+        [
+          'damageOverlapsPeak-negative',
+          makeSampleRunReport({ gameplay: { damageOverlapsPeak: -1 } }),
+          'gameplay.damageOverlapsPeak',
+        ],
+        [
+          'unlockedCardCount-negative',
+          makeSampleRunReport({ gameplay: { unlockedCardCount: -2 } }),
+          'gameplay.unlockedCardCount',
+        ],
+        [
+          'lastRunAshEarned-negative',
+          makeSampleRunReport({ gameplay: { lastRunAshEarned: -5 } }),
+          'gameplay.lastRunAshEarned',
+        ],
+        [
+          'throttleDownCount-negative',
+          makeSampleRunReport({ gameplay: { throttleDownCount: -1 } }),
+          'gameplay.throttleDownCount',
+        ],
+        [
+          'throttleUpCount-float',
+          makeSampleRunReport({ gameplay: { throttleUpCount: 1.5 } }),
+          'gameplay.throttleUpCount',
+        ],
+        [
+          'observedThrottleChanges-nan',
+          makeSampleRunReport({ gameplay: { observedThrottleChanges: Number.NaN } }),
+          'gameplay.observedThrottleChanges',
+        ],
+        [
+          'seenAshlingKinds-negative-count',
+          makeSampleRunReport({ gameplay: { seenAshlingKinds: { 'ash-dragger': -1 } } }),
+          'gameplay.seenAshlingKinds',
+        ],
+        [
+          'offeredCardIds-blank-key',
+          makeSampleRunReport({ gameplay: { offeredCardIds: { '   ': 2 } } }),
+          'gameplay.offeredCardIds',
+        ],
+        [
+          'consoleErrorCount-nonzero',
+          makeSampleRunReport({ gameplay: { consoleErrorCount: 1 } }),
+          'gameplay.consoleErrorCount',
+        ],
+        [
+          'consoleErrors-nonempty',
+          makeSampleRunReport({
+            consoleErrors: [{ source: 'console', text: 'boom' }],
+          }),
+          'consoleErrors',
+        ],
+        [
+          'timerResolutionMs-invalid-coi',
+          makeSampleRunReport({
+            environment: { crossOriginIsolated: true, timerResolutionMs: 0.1 },
+          }),
+          'timerResolutionMs',
+        ],
+        [
+          'redline-ratio-mismatch-in-core',
+          makeSampleRunReport({
+            gameplay: { redlineFrameRatio: 0.99 },
+          }),
+          'redlineFrameRatio',
+        ],
+        [
+          'unrecognizedAshlingKinds-non-array',
+          makeSampleRunReport({
+            gameplay: {
+              unrecognizedAshlingKinds: 'bad' as unknown as readonly string[],
+            },
+          }),
+          'unrecognizedAshlingKinds',
+        ],
+        [
+          'unrecognizedOfferedCardIds-blank-entry',
+          makeSampleRunReport({
+            gameplay: { unrecognizedOfferedCardIds: ['  '] },
+          }),
+          'unrecognizedOfferedCardIds',
+        ],
+        [
+          'stress-selectedTurretConfirmed-blank',
+          makeSampleRunReport({
+            mode: 'stress',
+            noHitstop: true,
+            environment: { screenshotsEnabled: false },
+            gameplay: {
+              outcome: 'stress_complete',
+              simTurretId: 'autocannon',
+              stressTargetCount: 200,
+              selectedTurretConfirmed: '   ',
+            },
+          }),
+          'selectedTurretConfirmed',
+        ],
+        [
+          'timestampIso-blank',
+          { ...makeSampleRunReport(), timestampIso: '   ' },
+          'timestampIso',
+        ],
+        [
+          'url-blank',
+          { ...makeSampleRunReport(), url: '' },
+          'url',
+        ],
+      ];
+
+      for (const [label, badRep, expectedFragment] of badCoreCases) {
+        const issues = validateCoreSingleRunProvenance(badRep, label);
+        expect(
+          issues.some((e) => e.includes(expectedFragment)),
+          `[R87-5] validateCoreSingleRunProvenance(${label}) must cite ${expectedFragment} (got: ${issues.join(' | ')})`,
+        ).toBe(true);
+      }
+
+      // Positive control: validateRunReport(..., { allowUnrecognizedEntities: true }) still permits valid non-empty unrecognized IDs!
+      const withUnrec = makeSampleRunReport({
+        gameplay: {
+          unrecognizedAshlingKinds: ['future-ashling'],
+          unrecognizedOfferedCardIds: ['future-card'],
+        },
+      });
+      expect(validateRunReport('AllowUnrec', withUnrec, { allowUnrecognizedEntities: true }).ok).toBe(
+        true,
+      );
+      expect(validateRunReport('DenyUnrec', withUnrec).ok).toBe(false);
+
+      // Prototype pollution resistance on hoisted core fields
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        objProto['seed'] = 20261129;
+        objProto['metaLoadStatus'] = 'ok';
+        objProto['damageOverlapsPeak'] = 0;
+        objProto['gameTreeHash'] = 'ba63dddd7bc6-de76233a';
+        const base = makeSampleRunReport();
+        const strippedGameplay: Record<string, unknown> = {
+          ...(base.gameplay as unknown as Record<string, unknown>),
+        };
+        delete strippedGameplay['seed'];
+        delete strippedGameplay['metaLoadStatus'];
+        delete strippedGameplay['damageOverlapsPeak'];
+        const strippedEnv: Record<string, unknown> = {
+          ...(base.environment as unknown as Record<string, unknown>),
+        };
+        delete strippedEnv['gameTreeHash'];
+        const protoRep: PlaytestRunReport = {
+          ...base,
+          environment: strippedEnv as unknown as PlaytestRunReport['environment'],
+          gameplay: strippedGameplay as unknown as PlaytestRunReport['gameplay'],
+        };
+        const protoIssues = validateCoreSingleRunProvenance(protoRep, 'ProtoCore');
+        expect(protoIssues.some((e) => e.includes('gameplay.seed'))).toBe(true);
+        expect(protoIssues.some((e) => e.includes('gameplay.metaLoadStatus'))).toBe(true);
+        expect(protoIssues.some((e) => e.includes('gameplay.damageOverlapsPeak'))).toBe(true);
+        expect(protoIssues.some((e) => e.includes('gameTreeHash'))).toBe(true);
+      } finally {
+        delete objProto['seed'];
+        delete objProto['metaLoadStatus'];
+        delete objProto['damageOverlapsPeak'];
+        delete objProto['gameTreeHash'];
+      }
+    });
+
+    it('[S2C-2 R2] closes 1e20 warmup/measured fail-open, standalone validateDifficultyGateIntegrity warmup checks, and effectiveStartTide boss/deathContext bounds', () => {
+      // 1. Blocker #1: 1e20 warmupFrames / measuredFrames and fractional 0.5 warmupFrames must never fail open
+      const zeroDmgTimeline: PlaytestRunReport['gameplay']['tideTimeline'] = Array.from(
+        { length: 11 },
+        (_, idx) => ({
+          tide: idx + 1,
+          startTick: idx * 100 + 1,
+          endTick: (idx + 1) * 100,
+          hpStart: 120,
+          hpEnd: 120,
+          hpLost: 0,
+          killsInTide: idx === 0 ? 100 : 0,
+          overheatsInTide: 0,
+          peakConcurrent: idx === 0 ? 12 : 0,
+          combatFrames: idx === 0 ? 1000 : 0,
+          redlineFrames: 0,
+          overheatedFrames: 0,
+          throttleTierFrames: idx === 0 ? ([0, 1000, 0, 0] as const) : ([0, 0, 0, 0] as const),
+        }),
+      );
+      const alarmingBase = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 11,
+          finalTick: 1100,
+          finalHp: 120,
+          maxHp: 120,
+          kills: 100,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [0, 1000, 0, 0],
+          peakConcurrentByTide: { '1': 12 },
+          tideTimeline: zeroDmgTimeline,
+        },
+        performance: {
+          measuredFrames: 1000,
+          perfByTide: {
+            '1': {
+              combatFrames: 1000,
+              frameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+              simActiveCombatFrames: 1000,
+              simActiveFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+              peakConcurrent: 12,
+            },
+          },
+        },
+      });
+
+      // evaluateDifficultyGate must NOT skip evaluation for fractional (0.5) or unsafe-int (1e20) warmupFrames
+      for (const badWarmup of [0.5, 1e20]) {
+        const evalRes = evaluateDifficultyGate(
+          { ...alarmingBase.gameplay, warmupFrames: badWarmup },
+          'normal',
+        );
+        expect(evalRes.evaluated, `evaluateDifficultyGate must not skip for warmupFrames=${badWarmup}`).toBe(true);
+        expect(evalRes.passed).toBe(false);
+        expect(evalRes.alarms.length).toBeGreaterThan(0);
+      }
+
+      // compareDeterminism(r, r) must reject warmupFrames = 1e20 (closing the fail-open difficultyGate bypass)
+      const warmup1e20Bypass: PlaytestRunReport = {
+        ...alarmingBase,
+        gameplay: {
+          ...alarmingBase.gameplay,
+          warmupFrames: 1e20,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+        },
+        performance: {
+          ...alarmingBase.performance,
+          warmupFrames: 1e20,
+          measuredFrames: 1000,
+        },
+        difficultyGate: {
+          evaluated: false,
+          passed: true,
+          alarms: [],
+          hpLostThroughTide9: 0,
+          hpLostThroughTide10: 0,
+          hpByTide: alarmingBase.difficultyGate.hpByTide,
+        },
+      };
+      const detWarmup1e20 = compareDeterminism(warmup1e20Bypass, warmup1e20Bypass);
+      expect(detWarmup1e20.some((m) => m.field === 'warmupFrames')).toBe(true);
+      expect(detWarmup1e20.some((m) => m.field === 'renderedFrames')).toBe(true);
+      expect(detWarmup1e20.some((m) => m.field === 'difficultyGate')).toBe(true);
+
+      const coreWarmup1e20 = validateCoreSingleRunProvenance(warmup1e20Bypass, 'Warmup1e20');
+      const warmupRangeMsgs = coreWarmup1e20.filter((e) =>
+        e.includes(`gameplay.warmupFrames=${String(1e20)} exceeds safe integer range`),
+      );
+      expect(warmupRangeMsgs).toHaveLength(1);
+      expect(coreWarmup1e20.some((e) => e.includes('difficultyGate.evaluated'))).toBe(true);
+
+      // compareDeterminism(r, r) and validateCoreSingleRunProvenance must reject measuredFrames = 1e20
+      const measured1e20Rep: PlaytestRunReport = {
+        ...alarmingBase,
+        gameplay: {
+          ...alarmingBase.gameplay,
+          warmupFrames: 0,
+          measuredFrames: 1e20,
+          renderedFrames: 1000,
+        },
+        performance: {
+          ...alarmingBase.performance,
+          warmupFrames: 0,
+          measuredFrames: 1e20,
+        },
+      };
+      const detMeasured1e20 = compareDeterminism(measured1e20Rep, measured1e20Rep);
+      expect(detMeasured1e20.some((m) => m.field === 'measuredFrames')).toBe(true);
+      expect(detMeasured1e20.some((m) => m.field === 'renderedFrames')).toBe(true);
+
+      const coreMeasured1e20 = validateCoreSingleRunProvenance(measured1e20Rep, 'Measured1e20');
+      expect(
+        coreMeasured1e20.some((e) =>
+          e.includes(`gameplay.measuredFrames=${String(1e20)} exceeds safe integer range`),
+        ),
+      ).toBe(true);
+      expect(
+        coreMeasured1e20.some((e) => e.includes(`performance.measuredFrames=${String(1e20)}`)),
+      ).toBe(true);
+
+      // 2. Blocker #2: standalone validateDifficultyGateIntegrity rejects all invalid/missing/oversized warmupFrames
+      const cleanDgRep = makeSampleRunReport();
+      expect(validateDifficultyGateIntegrity(cleanDgRep, 'CleanDg')).toEqual([]);
+
+      for (const badWarmup of [-1, 0.5, Number.NaN, 1e20]) {
+        const badWarmupRep: PlaytestRunReport = {
+          ...cleanDgRep,
+          gameplay: {
+            ...cleanDgRep.gameplay,
+            warmupFrames: badWarmup,
+          },
+        };
+        const dgIssues = validateDifficultyGateIntegrity(badWarmupRep, `DgBadWarmup-${String(badWarmup)}`);
+        expect(
+          dgIssues.some((e) => e.includes('gameplay.warmupFrames')),
+          `Standalone validateDifficultyGateIntegrity must reject warmupFrames=${String(badWarmup)} (got: ${dgIssues.join(' | ')})`,
+        ).toBe(true);
+      }
+
+      // Missing own gameplay.warmupFrames (even under Object.prototype.warmupFrames = 0 pollution)
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        objProto['warmupFrames'] = 0;
+        const strippedGameplay: Record<string, unknown> = {
+          ...(cleanDgRep.gameplay as unknown as Record<string, unknown>),
+        };
+        delete strippedGameplay['warmupFrames'];
+        const missingWarmupRep: PlaytestRunReport = {
+          ...cleanDgRep,
+          gameplay: strippedGameplay as unknown as PlaytestRunReport['gameplay'],
+        };
+        const missingIssues = validateDifficultyGateIntegrity(missingWarmupRep, 'DgMissingWarmup');
+        expect(
+          missingIssues.some((e) => e.includes('gameplay.warmupFrames=<missing>')),
+          `Standalone validateDifficultyGateIntegrity must reject omitted warmupFrames (got: ${missingIssues.join(' | ')})`,
+        ).toBe(true);
+      } finally {
+        delete objProto['warmupFrames'];
+      }
+
+      // warmupFrames > renderedFrames rejected standalone even when difficultyGate matches evaluateDifficultyGate
+      const oversizedWarmupGameplay: PlaytestRunReport['gameplay'] = {
+        ...cleanDgRep.gameplay,
+        warmupFrames: 500,
+        renderedFrames: 300,
+      };
+      const oversizedWarmupRep: PlaytestRunReport = {
+        ...cleanDgRep,
+        gameplay: oversizedWarmupGameplay,
+        performance: {
+          ...cleanDgRep.performance,
+          warmupFrames: 500,
+        },
+        difficultyGate: evaluateDifficultyGate(oversizedWarmupGameplay, cleanDgRep.mode),
+      };
+      const oversizedDgIssues = validateDifficultyGateIntegrity(oversizedWarmupRep, 'DgWarmupGtRendered');
+      expect(
+        oversizedDgIssues.some(
+          (e) => e.includes('gameplay.warmupFrames=500 exceeds gameplay.renderedFrames=300'),
+        ),
+        `Standalone validateDifficultyGateIntegrity must reject warmupFrames > renderedFrames (got: ${oversizedDgIssues.join(' | ')})`,
+      ).toBe(true);
+      // Verify no duplicate warmupFrames > renderedFrames error when called through validateCoreSingleRunProvenance
+      const coreOversizedIssues = validateCoreSingleRunProvenance(oversizedWarmupRep, 'CoreWarmupGtRendered');
+      expect(
+        coreOversizedIssues.filter((e) =>
+          e.includes('gameplay.warmupFrames=500 exceeds gameplay.renderedFrames=300'),
+        ),
+      ).toHaveLength(1);
+
+      // 3. Item #3: validateBossAndDeathContextIntegrity enforces effectiveStartTide lower bound on --start-tide=10 runs
+      const validStartTide10 = makeS2c2DefeatReport({
+        environment: { startTide: 10, unlockAllCards: true },
+        gameplay: {
+          startTide: 10,
+          requestedStartTide: 10,
+          finalTide: 12,
+          finalTick: 15000,
+          bossEncountered: true,
+          bossDisplayName: '执潮者 · 灰幕',
+          bossEncounters: [
+            {
+              ...validBossEnc,
+              tide: 10,
+              displayName: '执潮者 · 灰幕',
+              firstSeenTick: 1200,
+              defeatedTick: 4800,
+            },
+          ],
+          deathContext: {
+            ...validDefeatCtx,
+            tick: 15000,
+            tide: 12,
+          },
+        },
+      });
+      expect(
+        validateBossAndDeathContextIntegrity(validStartTide10, 'StartTide10Ok', {
+          requireDeathContextOnDefeat: true,
+        }),
+      ).toEqual([]);
+
+      const bossBelowStartTide = makeS2c2DefeatReport({
+        environment: { startTide: 10, unlockAllCards: true },
+        gameplay: {
+          startTide: 10,
+          requestedStartTide: 10,
+          finalTide: 12,
+          finalTick: 15000,
+          bossEncountered: true,
+          bossDisplayName: '执潮者 · 铁脊',
+          bossEncounters: [
+            {
+              ...validBossEnc,
+              tide: 5,
+            },
+          ],
+          deathContext: {
+            ...validDefeatCtx,
+            tick: 15000,
+            tide: 12,
+          },
+        },
+      });
+      const bossBelowIssues = validateBossAndDeathContextIntegrity(bossBelowStartTide, 'StartTide10BossLow');
+      expect(
+        bossBelowIssues.some(
+          (e) => e.includes('gameplay.bossEncounters[0].tide=5 is below effective startTide=10'),
+        ),
+        `Expected bossEncounters[0].tide < effectiveStartTide rejection (got: ${bossBelowIssues.join(' | ')})`,
+      ).toBe(true);
+      expect(
+        compareDeterminism(bossBelowStartTide, bossBelowStartTide).some(
+          (m) => m.field === 'bossEncounters.integrity',
+        ),
+      ).toBe(true);
+
+      const deathBelowStartTide = makeS2c2DefeatReport({
+        environment: { startTide: 10, unlockAllCards: true },
+        gameplay: {
+          startTide: 10,
+          requestedStartTide: 10,
+          finalTide: 12,
+          finalTick: 15000,
+          bossEncountered: true,
+          bossDisplayName: '执潮者 · 灰幕',
+          bossEncounters: [
+            {
+              ...validBossEnc,
+              tide: 10,
+              displayName: '执潮者 · 灰幕',
+            },
+          ],
+          deathContext: {
+            ...validDefeatCtx,
+            tick: 15000,
+            tide: 9,
+          },
+        },
+      });
+      const deathBelowIssues = validateBossAndDeathContextIntegrity(deathBelowStartTide, 'StartTide10DeathLow');
+      expect(
+        deathBelowIssues.some(
+          (e) => e.includes('gameplay.deathContext.tide=9 is below effective startTide=10'),
+        ),
+        `Expected deathContext.tide < effectiveStartTide rejection (got: ${deathBelowIssues.join(' | ')})`,
+      ).toBe(true);
+      expect(
+        compareDeterminism(deathBelowStartTide, deathBelowStartTide).some(
+          (m) => m.field === 'deathContext.integrity',
+        ),
+      ).toBe(true);
+
+      // requestedStartTide fallback when startTide is null still enforces lower bound
+      const reqStartTideFallback: PlaytestRunReport = {
+        ...validStartTide10,
+        gameplay: {
+          ...validStartTide10.gameplay,
+          startTide: null,
+          requestedStartTide: 10,
+          bossEncounters: [{ ...validBossEnc, tide: 5 }],
+          deathContext: { ...validDefeatCtx, tick: 15000, tide: 9 },
+        },
+      };
+      const reqFallbackIssues = validateBossAndDeathContextIntegrity(reqStartTideFallback, 'ReqStartTide10Low');
+      expect(
+        reqFallbackIssues.some((e) =>
+          e.includes('gameplay.bossEncounters[0].tide=5 is below effective startTide=10'),
+        ),
+      ).toBe(true);
+      expect(
+        reqFallbackIssues.some((e) =>
+          e.includes('gameplay.deathContext.tide=9 is below effective startTide=10'),
+        ),
+      ).toBe(true);
     });
   });
 });

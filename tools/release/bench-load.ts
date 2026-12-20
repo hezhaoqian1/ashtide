@@ -60,6 +60,7 @@ const DEVTOOLS_ENDPOINT_REGEX =
 export const MAX_CHROME_STDERR_CHARS = 16_384;
 export const DEVTOOLS_SCAN_WINDOW_CHARS = 2_048;
 const BENCH_SEED_QUERY = '?seed=20261207';
+const ASCII_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 
 export interface BenchDevToolsEndpoint {
   readonly host: string;
@@ -476,6 +477,7 @@ export function summarizeBenchRuns(runs: readonly BenchRunResult[]): BenchSummar
   const decodedBodyBytesValues: number[] = [];
   const webglShaderValues: number[] = [];
   const webglProgramValues: number[] = [];
+  const hasWebglSample = sample.some((r) => r.rendererKind === 'webgl');
 
   for (let i = 0; i < sample.length; i += 1) {
     const run = sample[i]!;
@@ -494,11 +496,13 @@ export function summarizeBenchRuns(runs: readonly BenchRunResult[]): BenchSummar
     transferBytesValues.push(run.transferBytes);
     encodedBodyBytesValues.push(run.encodedBodyBytes);
     decodedBodyBytesValues.push(run.decodedBodyBytes);
-    if (typeof run.webglShaders === 'number' && Number.isFinite(run.webglShaders)) {
-      webglShaderValues.push(run.webglShaders);
-    }
-    if (typeof run.webglPrograms === 'number' && Number.isFinite(run.webglPrograms)) {
-      webglProgramValues.push(run.webglPrograms);
+    if (!hasWebglSample || run.rendererKind === 'webgl') {
+      if (typeof run.webglShaders === 'number' && Number.isFinite(run.webglShaders)) {
+        webglShaderValues.push(run.webglShaders);
+      }
+      if (typeof run.webglPrograms === 'number' && Number.isFinite(run.webglPrograms)) {
+        webglProgramValues.push(run.webglPrograms);
+      }
     }
   }
 
@@ -897,6 +901,46 @@ interface FinalMetricsSnapshot {
   readonly transferBytes: number;
   readonly encodedBodyBytes: number;
   readonly decodedBodyBytes: number;
+}
+
+export function evaluateBenchRunRenderer(params: {
+  readonly runIndex: number;
+  readonly renderer: BenchRendererMode;
+  readonly rendererKind: BenchRendererKind;
+}): string | null {
+  if (params.renderer === 'canvas') {
+    if (params.rendererKind !== 'canvas') {
+      return `run #${params.runIndex}: expected Canvas2D fallback renderer ("canvas"), got "${params.rendererKind}"`;
+    }
+    return null;
+  }
+  if (params.rendererKind === 'unknown') {
+    return `run #${params.runIndex}: unable to detect active renderer ("unknown")`;
+  }
+  return null;
+}
+
+export function evaluateAutoRendererConsistency(
+  renderer: BenchRendererMode,
+  runs: readonly Pick<BenchRunResult, 'runIndex' | 'ok' | 'rendererKind'>[],
+): string | null {
+  if (renderer !== 'auto') {
+    return null;
+  }
+  const webglRunIndices: number[] = [];
+  const canvasRunIndices: number[] = [];
+  for (let i = 0; i < runs.length; i += 1) {
+    const run = runs[i]!;
+    if (run.rendererKind === 'webgl') {
+      webglRunIndices.push(run.runIndex);
+    } else if (run.rendererKind === 'canvas') {
+      canvasRunIndices.push(run.runIndex);
+    }
+  }
+  if (webglRunIndices.length > 0 && canvasRunIndices.length > 0) {
+    return `inconsistent renderers across --renderer=auto runs: mixed WebGL (${webglRunIndices.length}: #${webglRunIndices.join(', #')}) and Canvas2D (${canvasRunIndices.length}: #${canvasRunIndices.join(', #')}); benchmark runs must use a single consistent renderer`;
+  }
+  return null;
 }
 
 export function evaluateWebglProgramBudget(params: {
@@ -1847,10 +1891,13 @@ async function runSingleBenchRun(params: {
     if (jsRequestCount <= 0) {
       runErrors.push(`run #${params.runIndex}: no JS bundle request observed`);
     }
-    if (params.renderer === 'canvas' && rendererKind !== 'canvas') {
-      runErrors.push(
-        `run #${params.runIndex}: expected Canvas2D fallback renderer ("canvas"), got "${rendererKind}"`,
-      );
+    const rendererError = evaluateBenchRunRenderer({
+      runIndex: params.runIndex,
+      renderer: params.renderer,
+      rendererKind,
+    });
+    if (rendererError !== null) {
+      runErrors.push(rendererError);
     }
     const webglBudgetError = evaluateWebglProgramBudget({
       runIndex: params.runIndex,
@@ -2070,6 +2117,11 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
         for (let e = 0; e < result.errors.length; e += 1) {
           allErrors.push(result.errors[e]!);
         }
+      }
+
+      const rendererConsistencyError = evaluateAutoRendererConsistency(renderer, runResults);
+      if (rendererConsistencyError !== null) {
+        allErrors.push(rendererConsistencyError);
       }
 
       const summary = summarizeBenchRuns(runResults);
@@ -2313,7 +2365,15 @@ export function parseBenchCliArgs(argv: readonly string[]): ParsedBenchCliArgs {
     const rawValue = eqIdx >= 0 ? arg.slice(eqIdx + 1) : argv[i + 1];
 
     const consumeValue = (): string => {
-      const trimmed = rawValue?.trim() ?? '';
+      if (rawValue === undefined) {
+        throw new Error(`Missing value for flag ${flag}`);
+      }
+      if (ASCII_CONTROL_CHAR_REGEX.test(rawValue)) {
+        throw new Error(
+          `Invalid value for flag ${flag}: must not contain ASCII control characters`,
+        );
+      }
+      const trimmed = rawValue.trim();
       if (trimmed.length === 0) {
         throw new Error(`Missing value for flag ${flag}`);
       }

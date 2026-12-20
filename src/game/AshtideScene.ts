@@ -2205,6 +2205,8 @@ interface ImpactRing {
   lifeMs: number;
   spawnSeq: number;
   renderColorHint?: number;
+  /** When true (turret-mounted rings such as returning-blade fork catches), clip to WORLD_PROJECTILE_CLIP_BOUNDS (maxY=906) even when y < DEFENSE_LINE_Y. */
+  clipToProjectileBounds?: boolean;
 }
 
 interface BlastBandEffect {
@@ -2910,6 +2912,7 @@ interface PreStepProjectileSnap {
   hadWallBounce?: boolean;
   preBladePhase?: 'outbound' | 'hover' | 'return';
   preHoverTicksLeft?: number;
+  preReturnWillComplete?: boolean;
   preStepIndex?: number;
   isMortar?: boolean;
   isTerminalEligible?: boolean;
@@ -9714,6 +9717,7 @@ export class AshtideScene extends Phaser.Scene {
   private readonly preStepProjectiles: PreStepProjectileSnap[] = [];
   private readonly preStepProjById = new Map<number, PreStepProjectileSnap>();
   private preStepProjectileCount = 0;
+  private preStepReturningBladeCatchCount = 0;
   private preStepProjIndexDirty = false;
   private aliveProjIdScratchValid = false;
   private readonly preStepAsherPool: PreStepAsherSnap[] = [];
@@ -12553,6 +12557,7 @@ export class AshtideScene extends Phaser.Scene {
           const liveProjs = this.sim.projectiles;
           let hadRedlineLive = this.redlineProjectileIds.size > 0;
           this.preStepProjectileCount = liveProjs.length;
+          this.preStepReturningBladeCatchCount = 0;
           this.preStepProjIndexDirty = liveProjs.length > 0;
           this.aliveProjIdScratchValid = false;
           if (liveProjs.length === 0 && this.preStepProjById.size > 0) {
@@ -12598,6 +12603,42 @@ export class AshtideScene extends Phaser.Scene {
             const snapY = isMortar ? (p.targetY ?? p.y) : p.y;
             const snapVx = isMortar ? 0 : p.vx;
             const snapVy = isMortar ? 0 : p.vy;
+            let preReturnWillComplete = false;
+            if (isBlade && preBladePhase === 'return') {
+              const totalTicks = Math.max(
+                1,
+                Math.trunc(
+                  Number.isFinite(p.returnTotalTicks)
+                    ? Math.max(1, Math.min(3600, p.returnTotalTicks!))
+                    : 1,
+                ),
+              );
+              const prevProg = Number.isFinite(p.returnProgress)
+                ? Math.max(0, Math.min(1, p.returnProgress!))
+                : 0;
+              const willComplete = prevProg + 1 / totalTicks >= 1 - 1e-9;
+              if (willComplete) {
+                const tx = this.sim.turret.x;
+                const ty = this.sim.turret.y;
+                if (
+                  Number.isFinite(snapX) &&
+                  Number.isFinite(snapY) &&
+                  Number.isFinite(tx) &&
+                  Number.isFinite(ty) &&
+                  Math.abs(snapX) <= 1e6 &&
+                  Math.abs(snapY) <= 1e6 &&
+                  Math.abs(tx) <= 1e6 &&
+                  Math.abs(ty) <= 1e6
+                ) {
+                  const dx = snapX - tx;
+                  const dy = snapY - ty;
+                  if (dx * dx + dy * dy <= 120 * 120) {
+                    preReturnWillComplete = true;
+                    this.preStepReturningBladeCatchCount += 1;
+                  }
+                }
+              }
+            }
             const matchRadius = isMortar
               ? Math.max(52, (p.blastRadius ?? 70) + 48)
               : isBlade
@@ -12623,6 +12664,7 @@ export class AshtideScene extends Phaser.Scene {
                 hadWallBounce: snapHadWallBounce,
                 preBladePhase,
                 preHoverTicksLeft,
+                preReturnWillComplete,
                 preStepIndex: i,
                 isMortar,
                 isTerminalEligible: snapTerminalEligible,
@@ -12650,6 +12692,7 @@ export class AshtideScene extends Phaser.Scene {
               snap.hadWallBounce = snapHadWallBounce;
               snap.preBladePhase = preBladePhase;
               snap.preHoverTicksLeft = preHoverTicksLeft;
+              snap.preReturnWillComplete = preReturnWillComplete;
               snap.preStepIndex = i;
               snap.isMortar = isMortar;
               snap.isTerminalEligible = snapTerminalEligible;
@@ -12933,6 +12976,7 @@ export class AshtideScene extends Phaser.Scene {
         this.damageNumberPool.getPendingCount() > 0
       ) {
         this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
+        this.syncDamageNumberNonBossBodyAvoidance(this.currentRenderAlpha);
       }
       this.damageNumberPool.syncTargetPositions(this.lookupAsherPosition);
     } else if (phaseNow === 'upgrade' || phaseNow === 'defeat' || (phaseNow === 'victory' && !holdingClimaxOutroNow)) {
@@ -13390,9 +13434,14 @@ export class AshtideScene extends Phaser.Scene {
     this.sameTickFireRayCount = 0;
     this.preStepAsherById.releaseReferences();
     this.preStepAsherCount = 0;
-    if (this.preStepProjectileCount > 0 || this.preStepProjById.size > 0) {
+    if (
+      this.preStepProjectileCount > 0 ||
+      this.preStepReturningBladeCatchCount > 0 ||
+      this.preStepProjById.size > 0
+    ) {
       this.clearPreStepProjectiles(true);
     } else {
+      this.preStepReturningBladeCatchCount = 0;
       this.preStepProjIndexDirty = false;
       this.aliveProjIdScratchValid = false;
     }
@@ -13941,6 +13990,7 @@ export class AshtideScene extends Phaser.Scene {
         snap.preHitIdsRef = null;
         snap.preBladePhase = undefined;
         snap.preHoverTicksLeft = 0;
+        snap.preReturnWillComplete = false;
         snap.preStepIndex = -1;
         snap.isMortar = false;
         snap.isTerminalEligible = false;
@@ -13954,6 +14004,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hitProjMatchScratch.matchedDeployableRay = false;
     this.hitProjMatchScratch.matchedTurretRayIdx = -1;
     this.preStepProjectileCount = 0;
+    this.preStepReturningBladeCatchCount = 0;
     this.preStepProjIndexDirty = false;
     this.aliveProjIdScratchValid = false;
     if (this.preStepProjById.size > 0) {
@@ -14028,6 +14079,129 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (postEntering < preCount) {
       this.bossHudNeedsPostStepResync = true;
+    }
+  }
+
+  private detectReturningBladeCatches(): void {
+    const candidateCount = this.preStepReturningBladeCatchCount;
+    if (candidateCount === 0) {
+      return;
+    }
+    this.preStepReturningBladeCatchCount = 0;
+    if (this.sim.phase !== 'combat') {
+      return;
+    }
+    const turret = this.sim.turret;
+    const tx = turret.x;
+    const ty = turret.y;
+    const aimAngle = turret.aimAngle;
+    if (
+      !Number.isFinite(tx) ||
+      !Number.isFinite(ty) ||
+      !Number.isFinite(aimAngle) ||
+      Math.abs(tx) > 1e6 ||
+      Math.abs(ty) > 1e6 ||
+      Math.abs(aimAngle) > 1e6
+    ) {
+      return;
+    }
+    const snapLimit = Math.min(this.preStepProjectileCount, this.preStepProjectiles.length);
+    if (snapLimit <= 0) {
+      return;
+    }
+    const tipAx = getTurretMuzzleTipAxial('returning_blade', 0);
+    const catchX = tx + Math.cos(aimAngle) * tipAx;
+    const catchY = ty + Math.sin(aimAngle) * tipAx;
+    if (!Number.isFinite(catchX) || !Number.isFinite(catchY)) {
+      return;
+    }
+    const liveProjs = this.sim.projectiles;
+    const liveLen = liveProjs.length;
+    // [R38 + Chrome P2] Honor BOTH in-game reducedMotion AND OS prefers-reduced-motion via isReducedMotionActive().
+    const emitSparks = !this.isReducedMotionActive();
+    const tick = this.sim.tick;
+    let emitted = 0;
+    let activeCombat = -1;
+
+    for (let i = 0; i < snapLimit; i += 1) {
+      const snap = this.preStepProjectiles[i];
+      if (snap === undefined || snap.preReturnWillComplete !== true) {
+        continue;
+      }
+      let stillLive = false;
+      for (let j = 0; j < liveLen; j += 1) {
+        if (liveProjs[j]!.id === snap.id) {
+          stillLive = true;
+          break;
+        }
+      }
+      if (stillLive) {
+        continue;
+      }
+
+      // [R38 #1/#2 P1] Acquire anti-strobe bright gate unconditionally (matching all other callers so Flash-OFF
+      // renders backed steady WCAG >= 3.05:1 with zero 0%->1% cliff), pass canonical mapped keys (0xfde047 / 0x7dd3fc),
+      // and clip to WORLD_PROJECTILE_CLIP_BOUNDS so -90deg center-aim catches (catchY=819.8 < 820) never guillotine.
+      const catchBright = this.acquireHitImpactRingBright(tick);
+      const ringColor = snap.inRedline ? 0xfde047 : 0x7dd3fc;
+      this.spawnImpactRing(
+        catchX,
+        catchY,
+        7,
+        26,
+        ringColor,
+        155,
+        0.8,
+        catchBright,
+        0,
+        true,
+        true,
+      );
+
+      if (emitSparks) {
+        if (activeCombat < 0) {
+          activeCombat = this.countActiveCombatParticles();
+        }
+        if (
+          selectCombatParticleSlot(
+            this.particles,
+            this.particleCursor,
+            3,
+            false,
+            activeCombat,
+            COMBAT_PARTICLE_HARD_CAP,
+          ) >= 0
+        ) {
+          const sparkBright = this.acquireSparkBright(tick);
+          for (let s = 0; s < 3; s += 1) {
+            const ang = aimAngle + (s - 1) * 0.55;
+            const spd = 85 + this.nextVisualRand() * 65;
+            const size = 2.6 + this.nextVisualRand() * 1.0;
+            const lifeMs = 115 + this.nextVisualRand() * 50;
+            this.spawnParticle(
+              catchX,
+              catchY,
+              Math.cos(ang) * spd,
+              Math.sin(ang) * spd,
+              size,
+              ringColor,
+              lifeMs,
+              'spark',
+              false,
+              sparkBright,
+              0,
+              3,
+              activeCombat,
+            );
+            activeCombat += this.lastSpawnCombatDelta;
+          }
+        }
+      }
+
+      emitted += 1;
+      if (emitted >= 2) {
+        break;
+      }
     }
   }
 
@@ -24888,6 +25062,7 @@ export class AshtideScene extends Phaser.Scene {
     bright = true,
     renderColorHint = 0,
     highPriority = false,
+    clipToProjectileBounds = false,
   ): void {
     const len = this.impactRings.length;
     if (len === 0) {
@@ -25049,6 +25224,7 @@ export class AshtideScene extends Phaser.Scene {
     this.throttledFxSpawnSeq += 1;
     target.spawnSeq = this.throttledFxSpawnSeq;
     target.renderColorHint = renderColorHint;
+    target.clipToProjectileBounds = clipToProjectileBounds;
   }
 
   private lastSpawnCombatDelta = 0;
@@ -26159,6 +26335,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hitSparkRemainingBudget = MAX_HIT_SPARKS_PER_TICK;
     this.hitSparkBurstTick = Number.NaN;
     if (events.length === 0) {
+      this.detectReturningBladeCatches();
       this.tickBypassedShieldTargetCount = 0;
       this.clearPreStepProjectiles(false);
       this.sameTickFireRayCount = 0;
@@ -30862,6 +31039,9 @@ export class AshtideScene extends Phaser.Scene {
         this.soundEngine.playBunkerCriticalAlert?.(hpRatio);
       }
     }
+    // [R38 #3 P1] Detect returning-blade catches AFTER primary sim events (fire/hit/kill/overheat_exit) have
+    // claimed cross-pool bright priority (and only while this.sim === settledSim), right before clearing pre-step snaps.
+    this.detectReturningBladeCatches();
     this.clearPreStepProjectiles(false);
     if (this.freshHpTrailIdsScratch.size > 0) {
       this.freshHpTrailIdsScratch.clear();
@@ -34141,6 +34321,11 @@ export class AshtideScene extends Phaser.Scene {
     // Synchronized "停 → 亮 → 数字" handoff: pending reveal counts down during hitstop freeze,
     // while hit-flash decay pauses during freeze so short 32-36ms armored flashes stay intact.
     if (frozenDtMs > 0) {
+      if (effDtMs <= 0 && this.damageNumberPool.getPendingCount() > 0) {
+        this.syncDamageNumberBossSilhouette(this.currentRenderAlpha);
+        this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
+        this.syncDamageNumberNonBossBodyAvoidance(this.currentRenderAlpha);
+      }
       this.damageNumberPool.advancePendingReveals(frozenDtMs);
     }
 
@@ -34202,6 +34387,7 @@ export class AshtideScene extends Phaser.Scene {
         this.damageNumberPool.getActiveCount() > 0 ||
         this.damageNumberPool.getPendingCount() > 0
       ) {
+        this.syncDamageNumberBossSilhouette(this.currentRenderAlpha);
         this.syncDamageNumberNonBossFlippedBars(this.currentRenderAlpha);
         this.syncDamageNumberNonBossBodyAvoidance(this.currentRenderAlpha);
       }
@@ -39489,7 +39675,9 @@ export class AshtideScene extends Phaser.Scene {
             ? baseRingWidth
             : resolveTransientFxStrokeWidth(baseRingWidth, fxCongestion.strokeWidthScale);
         const ringClip =
-          ring.y < DEFENSE_LINE_Y ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS;
+          ring.clipToProjectileBounds !== true && ring.y < DEFENSE_LINE_Y
+            ? WORLD_HIGHWAY_CLIP_BOUNDS
+            : WORLD_PROJECTILE_CLIP_BOUNDS;
         drawPrecomputedRingFast(
           ringBackGfx,
           ring.x,
@@ -39589,7 +39777,9 @@ export class AshtideScene extends Phaser.Scene {
             ? baseRingWidth
             : resolveTransientFxStrokeWidth(baseRingWidth, fxCongestion.strokeWidthScale);
         const ringClip =
-          ring.y < DEFENSE_LINE_Y ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS;
+          ring.clipToProjectileBounds !== true && ring.y < DEFENSE_LINE_Y
+            ? WORLD_HIGHWAY_CLIP_BOUNDS
+            : WORLD_PROJECTILE_CLIP_BOUNDS;
         drawPrecomputedRingFast(
           fx,
           ring.x,
@@ -57142,6 +57332,22 @@ export class AshtideScene extends Phaser.Scene {
 
   private syncDamageNumberNonBossBodyAvoidance(renderAlpha: number): void {
     if (!this.damageNumberPool || !this.sim) {
+      return;
+    }
+    const phase = this.sim.phase;
+    const holdingClimaxOutro =
+      phase === 'victory' && (this.climaxVictoryOutro?.isHoldingSettlement() ?? false);
+    if (
+      phase === 'upgrade' ||
+      phase === 'defeat' ||
+      (phase === 'victory' && !holdingClimaxOutro)
+    ) {
+      this.nonBossSoftAvoidCacheAshersRef = null;
+      this.nonBossSoftAvoidCacheTick = -1;
+      this.nonBossSoftAvoidCacheActiveCount = -1;
+      this.nonBossSoftAvoidCacheAlpha = Number.NaN;
+      this.nonBossSoftAvoidTargetIdScratch.fill(null);
+      this.damageNumberPool.setNonBossBodyAvoidance?.(null, 0, null);
       return;
     }
     const ashers = this.sim.ashers;

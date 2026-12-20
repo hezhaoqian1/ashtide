@@ -13,6 +13,7 @@ import type { CdpCloseListener, CdpEventListener } from '../../tools/playtest/cd
 import {
   formatComparableHighVarianceWarning,
   formatComparableMultiRunSpreadSummary,
+  formatRunSummary,
   validateRunReport,
 } from '../../tools/playtest/cli.ts';
 import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
@@ -24,6 +25,8 @@ import {
 import {
   computeHeapSummary,
   computePercentiles,
+  evaluateComparableMultiRunSpread,
+  evaluateDifficultyGate,
   validateCoreSingleRunProvenance,
   validateRunProvenance,
 } from '../../tools/playtest/stats.ts';
@@ -4884,14 +4887,8 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
           startTide: number,
           finalTide: number,
           rafCount: number,
-        ): PlaytestRunReport => ({
-          ...reportT1,
-          environment: {
-            ...reportT1.environment,
-            startTide,
-            unlockAllCards: true,
-          },
-          gameplay: {
+        ): PlaytestRunReport => {
+          const nextGameplay: PlaytestRunReport['gameplay'] = {
             ...reportT1.gameplay,
             startTide,
             requestedStartTide: startTide,
@@ -4901,21 +4898,39 @@ describe('[R68-1] Post-hydration steady-state CDP heap baseline (cold lazy hydra
               ...entry,
               tide: finalTide,
             })),
-          },
-          performance: {
-            ...reportT1.performance,
-            rafDtMs: { ...reportT1.performance.rafDtMs, count: rafCount },
-            combatRafDtMs: {
-              ...reportT1.performance.combatRafDtMs,
-              count: Math.min(reportT1.performance.combatRafDtMs.count, rafCount),
-            },
-            perfByTide: { [String(finalTide)]: tide1PerfSlice },
-            cdpHeapTimeline: (reportT1.performance.cdpHeapTimeline ?? []).map((pt, idx) => ({
-              ...pt,
-              tide: idx === 0 ? startTide : finalTide,
+            bossEncounters: reportT1.gameplay.bossEncounters.map((enc) => ({
+              ...enc,
+              tide: Math.max(startTide, Math.min(finalTide, enc.tide)),
             })),
-          },
-        });
+            deathContext:
+              reportT1.gameplay.deathContext !== null
+                ? { ...reportT1.gameplay.deathContext, tide: finalTide }
+                : null,
+          };
+          return {
+            ...reportT1,
+            environment: {
+              ...reportT1.environment,
+              startTide,
+              unlockAllCards: true,
+            },
+            gameplay: nextGameplay,
+            difficultyGate: evaluateDifficultyGate(nextGameplay, reportT1.mode),
+            performance: {
+              ...reportT1.performance,
+              rafDtMs: { ...reportT1.performance.rafDtMs, count: rafCount },
+              combatRafDtMs: {
+                ...reportT1.performance.combatRafDtMs,
+                count: Math.min(reportT1.performance.combatRafDtMs.count, rafCount),
+              },
+              perfByTide: { [String(finalTide)]: tide1PerfSlice },
+              cdpHeapTimeline: (reportT1.performance.cdpHeapTimeline ?? []).map((pt, idx) => ({
+                ...pt,
+                tide: idx === 0 ? startTide : finalTide,
+              })),
+            },
+          };
+        };
 
         // --start-tide=10 Tide-10 defeat & --start-tide=20 Tide-20 ending pass at measuredFrames - 1 and reject measuredFrames - 2
         for (const sameTide of [10, 20]) {
@@ -9559,7 +9574,7 @@ describe('[R97-1] formatComparableMultiRunSpreadSummary reflects aggregate p50Hi
       },
     } as unknown as SpreadSummaryInput;
     expect(formatComparableMultiRunSpreadSummary(legacyClean)).toContain(
-      'highVarianceWarning=false tailHighVarianceWarning=false',
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
     );
 
     const malformedNonBoolAggregate = {
@@ -9636,6 +9651,787 @@ describe('[R97-1] formatComparableMultiRunSpreadSummary reflects aggregate p50Hi
       'highVarianceWarning=n/a tailHighVarianceWarning=false',
     );
     expect(formatComparableHighVarianceWarning(protoPollutedSubFlag)).toBeNull();
+  });
+});
+
+describe('[R99-1] Fail-closed OR aggregation for highVarianceWarning/tailHighVarianceWarning and formatRunSummary difficultyGate hardening', () => {
+  type SpreadSummaryInput = Parameters<typeof formatComparableMultiRunSpreadSummary>[0];
+
+  const makeSpreadMetric = (
+    spreadRatio: number,
+    highVarianceWarning: boolean,
+  ) => ({
+    count: 3,
+    min: 1.5,
+    median: 1.5,
+    max: Number((1.5 * (1 + spreadRatio)).toFixed(3)),
+    spreadRatio,
+    highVarianceWarning,
+  });
+
+  it('forces highVarianceWarning=true and tailHighVarianceWarning=true on contradictory false or malformed top-level flags when an own sub-metric is true', () => {
+    const contradictoryP50: SpreadSummaryInput = {
+      comparable: true,
+      issues: [],
+      spread: makeSpreadMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      simActiveSpread: makeSpreadMetric(0.22, true),
+    };
+    const p50Summary = formatComparableMultiRunSpreadSummary(contradictoryP50);
+    expect(p50Summary).toContain('highVarianceWarning=true tailHighVarianceWarning=false');
+    expect(formatComparableHighVarianceWarning(contradictoryP50)).not.toBeNull();
+
+    const contradictorySpreadP50: SpreadSummaryInput = {
+      comparable: true,
+      issues: [],
+      spread: makeSpreadMetric(0.22, true),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    };
+    expect(formatComparableMultiRunSpreadSummary(contradictorySpreadP50)).toContain(
+      'highVarianceWarning=true tailHighVarianceWarning=false',
+    );
+
+    const contradictoryTailP99: SpreadSummaryInput = {
+      comparable: true,
+      issues: [],
+      spread: makeSpreadMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeSpreadMetric(0.1, false),
+        p99: makeSpreadMetric(0.45, true),
+      },
+    };
+    const tailSummary = formatComparableMultiRunSpreadSummary(contradictoryTailP99);
+    expect(tailSummary).toContain('highVarianceWarning=false tailHighVarianceWarning=true');
+    expect(formatComparableHighVarianceWarning(contradictoryTailP99)).not.toBeNull();
+
+    const contradictorySimTailP95: SpreadSummaryInput = {
+      comparable: true,
+      issues: [],
+      spread: makeSpreadMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      simActiveTailSpread: {
+        p95: makeSpreadMetric(0.32, true),
+        p99: makeSpreadMetric(0.1, false),
+      },
+    };
+    expect(formatComparableMultiRunSpreadSummary(contradictorySimTailP95)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=true',
+    );
+
+    const malformedTailTopWithTrueSub = {
+      comparable: true,
+      issues: [],
+      spread: makeSpreadMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: Object.create(null),
+      tailSpread: {
+        p95: makeSpreadMetric(0.1, false),
+        p99: makeSpreadMetric(0.42, true),
+      },
+    } as unknown as SpreadSummaryInput;
+    const malformedTailSummary = formatComparableMultiRunSpreadSummary(malformedTailTopWithTrueSub);
+    expect(malformedTailSummary).toContain('highVarianceWarning=false tailHighVarianceWarning=true');
+    expect(malformedTailSummary).not.toContain('tailHighVarianceWarning=[object]');
+  });
+
+  it('prints tailHighVarianceWarning=n/a (never un-evidenced false) when top-level is omitted and tail sub-records are absent, null, or prototype-polluted', () => {
+    const absentTail = {
+      comparable: true,
+      issues: [],
+      spread: makeSpreadMetric(0.04, false),
+      p50HighVarianceWarning: false,
+    } as unknown as SpreadSummaryInput;
+    expect(formatComparableMultiRunSpreadSummary(absentTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    const nullTail = {
+      comparable: true,
+      issues: [],
+      spread: makeSpreadMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: null,
+      simActiveTailSpread: null,
+    } as unknown as SpreadSummaryInput;
+    expect(formatComparableMultiRunSpreadSummary(nullTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    const protoPollutedTailSubRecords = Object.assign(
+      Object.create({
+        tailHighVarianceWarning: true,
+        tailSpread: {
+          p95: makeSpreadMetric(0.4, true),
+          p99: makeSpreadMetric(0.5, true),
+        },
+        simActiveTailSpread: {
+          p95: makeSpreadMetric(0.4, true),
+          p99: makeSpreadMetric(0.5, true),
+        },
+      }) as Record<string, unknown>,
+      {
+        comparable: true,
+        issues: [],
+        spread: makeSpreadMetric(0.04, false),
+        p50HighVarianceWarning: false,
+      },
+    ) as unknown as SpreadSummaryInput;
+    const protoTailSummary = formatComparableMultiRunSpreadSummary(protoPollutedTailSubRecords);
+    expect(protoTailSummary).toContain('highVarianceWarning=false tailHighVarianceWarning=n/a');
+    expect(formatComparableHighVarianceWarning(protoPollutedTailSubRecords)).toBeNull();
+
+    const protoPollutedTailSubFlags = {
+      comparable: true,
+      issues: [],
+      spread: makeSpreadMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: Object.assign(Object.create({ highVarianceWarning: true }) as Record<string, unknown>, {
+          count: 3,
+          min: 2,
+          median: 2,
+          max: 2,
+          spreadRatio: 0,
+        }),
+        p99: Object.assign(Object.create({ highVarianceWarning: false }) as Record<string, unknown>, {
+          count: 3,
+          min: 3,
+          median: 3,
+          max: 3,
+          spreadRatio: 0,
+        }),
+      },
+    } as unknown as SpreadSummaryInput;
+    expect(formatComparableMultiRunSpreadSummary(protoPollutedTailSubFlags)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    const cleanOwnTailSubFlags = {
+      comparable: true,
+      issues: [],
+      spread: makeSpreadMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeSpreadMetric(0.1, false),
+        p99: makeSpreadMetric(0.1, false),
+      },
+    } as unknown as SpreadSummaryInput;
+    expect(formatComparableMultiRunSpreadSummary(cleanOwnTailSubFlags)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+  });
+
+  it('hardens formatRunSummary difficultyGate so evaluated=true with passed=false and 0 alarms never prints PASS', () => {
+    const makeSummaryReport = (
+      difficultyGate: Record<string, unknown>,
+    ): PlaytestRunReport => ({
+      schemaVersion: 1,
+      timestampIso: '2026-12-14T00:00:00.000Z',
+      url: 'http://127.0.0.1:4173/?seed=20261129',
+      mode: 'normal',
+      policy: 'dumb',
+      noHitstop: false,
+      ticksPerFrame: 1,
+      environment: {
+        gitCommit: '01234567',
+        gitDirty: false,
+        gameTreeHash: 'abcdef123456',
+        gameDirty: false,
+        qaHarnessTreeHash: '123456abcdef',
+        qaHarnessDirty: false,
+        phaserMode: 'slim',
+        unlockAllCards: false,
+        startTide: null,
+        screenshotsEnabled: false,
+        pace: 'fast',
+        policy: 'dumb',
+        policyVersion: 'dumb-v1',
+        chromeFlags: ['--headless=new'],
+        chromeVersion: 'HeadlessChrome/158.0.0.0',
+        rendererType: 'webgl2',
+        webglVendor: 'Google Inc.',
+        webglRenderer: 'ANGLE',
+        crossOriginIsolated: true,
+        timerResolutionMs: 0.005,
+        reducedMotion: false,
+        nodeVersion: 'v22.0.0',
+        platform: 'win32',
+        viewport: {
+          width: 540,
+          height: 960,
+          dpr: 1,
+          mobile: false,
+          backingWidth: 540,
+          backingHeight: 960,
+          textResolution: 1,
+        },
+      },
+      gameplay: {
+        outcome: 'defeat',
+        turretId: 'ashrain',
+        simTurretId: 'ashrain',
+        policy: 'dumb',
+        selectedTurretConfirmed: 'ashrain',
+        unlockedCardCount: 16,
+        metaLoadStatus: 'ok',
+        seed: 20261129,
+        requestedSeed: 20261129,
+        startTide: null,
+        requestedStartTide: null,
+        stressTargetCount: null,
+        finalHp: 0,
+        maxHp: 100,
+        finalTide: 1,
+        finalTick: 10,
+        renderedFrames: 10,
+        warmupFrames: 0,
+        measuredFrames: 10,
+        combatFrames: 10,
+        kills: 5,
+        overheatCount: 0,
+        redlineFrames: 0,
+        redlineFrameRatio: 0,
+        overheatedFrames: 0,
+        overheatedFrameRatio: 0,
+        throttleTierFrames: [0, 10, 0, 0],
+        throttleDownCount: 0,
+        throttleUpCount: 0,
+        observedThrottleChanges: 0,
+        upgradesPickedCount: 0,
+        upgradesPicked: [],
+        appliedUpgrades: [],
+        preAppliedUpgrades: [],
+        bossEncountered: false,
+        bossDisplayName: null,
+        bossEncounters: [],
+        tideTimeline: [
+          {
+            tide: 1,
+            startTick: 0,
+            endTick: 10,
+            hpStart: 100,
+            hpEnd: 0,
+            hpLost: 100,
+            killsInTide: 5,
+            overheatsInTide: 0,
+            peakConcurrent: 4,
+            combatFrames: 10,
+            redlineFrames: 0,
+            overheatedFrames: 0,
+            throttleTierFrames: [0, 10, 0, 0],
+          },
+        ],
+        peakConcurrentByTide: { '1': 4 },
+        damageOverlapsPeak: 0,
+        consoleErrorCount: 0,
+        seenAshlingKinds: { crawler: 5 },
+        offeredCardIds: {},
+        unrecognizedAshlingKinds: [],
+        unrecognizedOfferedCardIds: [],
+        lastRunAshEarned: 0,
+        deathContext: null,
+      },
+      difficultyGate: difficultyGate as unknown as PlaytestRunReport['difficultyGate'],
+      performance: {
+        wallDurationMs: 40,
+        combatWallDurationMs: 40,
+        screenshotPauseMs: 0,
+        warmupFrames: 0,
+        measuredFrames: 10,
+        hitstopFrozenFrames: 0,
+        hitstopFrozenFrameRatio: 0,
+        effectiveFps: 250,
+        combatEffectiveFps: 250,
+        rafDtMs: { count: 9, min: 4, avg: 4, p50: 4, p95: 4, p99: 4, max: 4 },
+        frameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+        combatRafDtMs: { count: 9, min: 4, avg: 4, p50: 4, p95: 4, p99: 4, max: 4 },
+        combatFrameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+        simActiveCombatFrameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+        perfByTide: {
+          '1': {
+            combatFrames: 10,
+            simActiveCombatFrames: 10,
+            peakConcurrent: 4,
+            frameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+            simActiveFrameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+          },
+        },
+        longTaskCount: 0,
+        maxLongTaskMs: 0,
+        bootLongTaskCount: 0,
+        bootMaxLongTaskMs: 0,
+        combatLongTaskCount: 0,
+        combatMaxLongTaskMs: 0,
+        combatLongTasks: [],
+        heapSamplesMb: [20],
+        heapTimeline: [{ frame: 10, usedMb: 20 }],
+        heapPeakMb: 20,
+        cdpJsHeapUsedMb: 20,
+        cdpJsHeapTotalMb: 32,
+        cdpPostGcStartMb: 18,
+        cdpPostGcStartFrame: 0,
+        cdpPostGcEndMb: 20,
+        cdpPostGcEndFrame: 10,
+        cdpRetainedDeltaMb: 2,
+        cdpHeapTimeline: [
+          { frame: 0, tide: 1, usedMb: 18 },
+          { frame: 10, tide: 1, usedMb: 20 },
+        ],
+        heapSummarySource: 'cdp_timeline',
+        heapSummary: { startMb: 18, peakMb: 20, endMb: 20, slopeMbPer1kFrames: 200 },
+        cdpHeapSummary: { startMb: 18, peakMb: 20, endMb: 20, slopeMbPer1kFrames: 200 },
+      },
+      screenshots: [],
+      consoleErrors: [],
+    });
+
+    const inconsistentFail = formatRunSummary(
+      'InconsistentGate',
+      makeSummaryReport({
+        evaluated: true,
+        passed: false,
+        alarms: [],
+        hpLostThroughTide9: 10,
+        hpLostThroughTide10: 10,
+        hpByTide: { '1': 90 },
+      }),
+    );
+    expect(inconsistentFail).not.toContain('difficultyGate: PASS');
+    expect(inconsistentFail).toContain('difficultyGate: FAIL');
+
+    const legitimatePass = formatRunSummary(
+      'LegitPass',
+      makeSummaryReport({
+        evaluated: true,
+        passed: true,
+        alarms: [],
+        hpLostThroughTide9: 10,
+        hpLostThroughTide10: 10,
+        hpByTide: { '1': 90 },
+      }),
+    );
+    expect(legitimatePass).toContain('difficultyGate: PASS');
+
+    const notEvaluated = formatRunSummary(
+      'NotEvaluated',
+      makeSummaryReport({
+        evaluated: false,
+        passed: true,
+        alarms: [],
+        hpLostThroughTide9: null,
+        hpLostThroughTide10: null,
+        hpByTide: {},
+      }),
+    );
+    expect(notEvaluated).toContain('difficultyGate: N/A');
+
+    const missingPassed = formatRunSummary(
+      'MissingPassed',
+      makeSummaryReport({
+        evaluated: true,
+        alarms: [],
+        hpLostThroughTide9: 10,
+        hpLostThroughTide10: 10,
+        hpByTide: { '1': 90 },
+      }),
+    );
+    expect(missingPassed).not.toContain('difficultyGate: PASS');
+    expect(missingPassed).toContain('difficultyGate: <invalid>');
+  });
+});
+
+describe('[R99-4] combatRafDtMs.count zero/positive asymmetry, resolved spread thresholds provenance/validation, and warning formatter reuse', () => {
+  const makeCleanNormalReport = (overrides?: {
+    readonly combatFrames?: number;
+    readonly combatRafDtMs?: PlaytestRunReport['performance']['combatRafDtMs'];
+    readonly combatFrameWorkMs?: PlaytestRunReport['performance']['combatFrameWorkMs'];
+    readonly simActiveCombatFrameWorkMs?: PlaytestRunReport['performance']['simActiveCombatFrameWorkMs'];
+  }): PlaytestRunReport => {
+    const frames = overrides?.combatFrames ?? 3;
+    const cfw = overrides?.combatFrameWorkMs ?? {
+      count: frames,
+      min: 1.0,
+      avg: 1.0,
+      p50: 1.0,
+      p95: 1.0,
+      p99: 1.0,
+      max: 1.0,
+    };
+    const simCfw = overrides?.simActiveCombatFrameWorkMs ?? cfw;
+    const rafDtMs = {
+      count: Math.max(0, frames - 1),
+      min: 4.0,
+      avg: 4.0,
+      p50: 4.0,
+      p95: 4.0,
+      p99: 4.0,
+      max: 4.0,
+    };
+    const combatRafDtMs = overrides?.combatRafDtMs ?? rafDtMs;
+    const wallDurationMs = frames * 4;
+    const gameplay: PlaytestRunReport['gameplay'] = {
+      outcome: 'defeat',
+      turretId: 'ashrain',
+      simTurretId: 'ashrain',
+      policy: 'dumb',
+      selectedTurretConfirmed: 'ashrain',
+      unlockedCardCount: 16,
+      metaLoadStatus: 'ok',
+      seed: 20261129,
+      requestedSeed: 20261129,
+      startTide: null,
+      requestedStartTide: null,
+      stressTargetCount: null,
+      finalHp: 0,
+      maxHp: 100,
+      finalTide: 1,
+      finalTick: frames,
+      renderedFrames: frames,
+      warmupFrames: 0,
+      measuredFrames: frames,
+      combatFrames: frames,
+      kills: 2,
+      overheatCount: 0,
+      redlineFrames: 0,
+      redlineFrameRatio: 0,
+      overheatedFrames: 0,
+      overheatedFrameRatio: 0,
+      throttleTierFrames: [0, frames, 0, 0],
+      throttleDownCount: 0,
+      throttleUpCount: 0,
+      observedThrottleChanges: 0,
+      upgradesPickedCount: 0,
+      upgradesPicked: [],
+      appliedUpgrades: [],
+      preAppliedUpgrades: [],
+      bossEncountered: false,
+      bossDisplayName: null,
+      bossEncounters: [],
+      tideTimeline: [
+        {
+          tide: 1,
+          startTick: 0,
+          endTick: frames,
+          hpStart: 100,
+          hpEnd: 0,
+          hpLost: 100,
+          killsInTide: 2,
+          overheatsInTide: 0,
+          peakConcurrent: 4,
+          combatFrames: frames,
+          redlineFrames: 0,
+          overheatedFrames: 0,
+          throttleTierFrames: [0, frames, 0, 0],
+        },
+      ],
+      peakConcurrentByTide: { '1': 4 },
+      damageOverlapsPeak: 0,
+      consoleErrorCount: 0,
+      seenAshlingKinds: { crawler: 2 },
+      offeredCardIds: {},
+      unrecognizedAshlingKinds: [],
+      unrecognizedOfferedCardIds: [],
+      lastRunAshEarned: 0,
+      deathContext: {
+        tick: frames,
+        tide: 1,
+        turretOverheated: false,
+        turretHeatRatio: 0.3,
+        throttleTier: 1,
+        activeAsherCount: 2,
+        reserveCount: 0,
+        activeByKind: { crawler: 2 },
+        nearDefenseLineTop5: [],
+        bossAlive: false,
+        bossDisplayName: null,
+        bossFormIndex: 0,
+        bossHpRatio: null,
+      },
+    };
+    return {
+      schemaVersion: 1,
+      timestampIso: '2026-12-14T00:00:00.000Z',
+      url: 'http://127.0.0.1:4173/?seed=20261129',
+      mode: 'normal',
+      policy: 'dumb',
+      noHitstop: false,
+      ticksPerFrame: 1,
+      environment: {
+        gitCommit: '01234567',
+        gitDirty: false,
+        gameTreeHash: 'abcdef123456',
+        gameDirty: false,
+        qaHarnessTreeHash: '123456abcdef',
+        qaHarnessDirty: false,
+        phaserMode: 'slim',
+        unlockAllCards: false,
+        startTide: null,
+        screenshotsEnabled: false,
+        pace: 'fast',
+        policy: 'dumb',
+        policyVersion: 'dumb-v1',
+        chromeFlags: ['--headless=new'],
+        chromeVersion: 'HeadlessChrome/158.0.0.0',
+        rendererType: 'webgl2',
+        webglVendor: 'Google Inc.',
+        webglRenderer: 'ANGLE',
+        crossOriginIsolated: true,
+        timerResolutionMs: 0.005,
+        reducedMotion: false,
+        nodeVersion: 'v22.0.0',
+        platform: 'win32',
+        viewport: {
+          width: 540,
+          height: 960,
+          dpr: 1,
+          mobile: false,
+          backingWidth: 540,
+          backingHeight: 960,
+          textResolution: 1,
+        },
+      },
+      gameplay,
+      difficultyGate: evaluateDifficultyGate(gameplay, 'normal'),
+      performance: {
+        wallDurationMs,
+        combatWallDurationMs: wallDurationMs,
+        screenshotPauseMs: 0,
+        warmupFrames: 0,
+        measuredFrames: frames,
+        hitstopFrozenFrames: 0,
+        hitstopFrozenFrameRatio: 0,
+        effectiveFps: 250,
+        combatEffectiveFps: 250,
+        rafDtMs,
+        frameWorkMs: cfw,
+        combatRafDtMs,
+        combatFrameWorkMs: cfw,
+        simActiveCombatFrameWorkMs: simCfw,
+        perfByTide: {
+          '1': {
+            combatFrames: frames,
+            simActiveCombatFrames: frames,
+            peakConcurrent: 4,
+            frameWorkMs: cfw,
+            simActiveFrameWorkMs: simCfw,
+          },
+        },
+        longTaskCount: 0,
+        maxLongTaskMs: 0,
+        bootLongTaskCount: 0,
+        bootMaxLongTaskMs: 0,
+        combatLongTaskCount: 0,
+        combatMaxLongTaskMs: 0,
+        combatLongTasks: [],
+        heapSamplesMb: [],
+        heapTimeline: [],
+        heapPeakMb: null,
+        cdpJsHeapUsedMb: 20,
+        cdpJsHeapTotalMb: 32,
+        cdpPostGcStartMb: 18,
+        cdpPostGcStartFrame: 0,
+        cdpPostGcEndMb: 20,
+        cdpPostGcEndFrame: frames,
+        cdpRetainedDeltaMb: 2,
+        cdpHeapTimeline: [
+          { frame: 0, tide: 1, usedMb: 18 },
+          { frame: frames, tide: 1, usedMb: 20 },
+        ],
+        heapSummarySource: 'cdp_timeline',
+        heapSummary: computeHeapSummary([
+          { frame: 0, usedMb: 18 },
+          { frame: frames, usedMb: 20 },
+        ]),
+        cdpHeapSummary: computeHeapSummary([
+          { frame: 0, usedMb: 18 },
+          { frame: frames, usedMb: 20 },
+        ]),
+      },
+      screenshots: [],
+      consoleErrors: [],
+    };
+  };
+
+  it('rejects series mixing combatRafDtMs.count === 0 and > 0 as incomparable even when each run passes single-run provenance', () => {
+    const runWithZeroCombatRaf = makeCleanNormalReport({
+      combatFrames: 3,
+      combatRafDtMs: { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 },
+    });
+    const runWithPositiveCombatRaf = makeCleanNormalReport({
+      combatFrames: 3,
+      combatRafDtMs: { count: 2, min: 4.0, avg: 4.0, p50: 4.0, p95: 4.0, p99: 4.0, max: 4.0 },
+    });
+
+    // Both single runs are provenance-clean on their own
+    expect(validateRunProvenance(runWithZeroCombatRaf, 'run0')).toEqual([]);
+    expect(validateRunProvenance(runWithPositiveCombatRaf, 'run1')).toEqual([]);
+
+    // Positive controls: all-positive and all-zero remain comparable
+    expect(
+      evaluateComparableMultiRunSpread([runWithPositiveCombatRaf, runWithPositiveCombatRaf])
+        .comparable,
+    ).toBe(true);
+    expect(
+      evaluateComparableMultiRunSpread([runWithZeroCombatRaf, runWithZeroCombatRaf]).comparable,
+    ).toBe(true);
+
+    // Mixed 0 vs >0 MUST fail comparability with explicit combatRafDtMs.count issue
+    const mixedRes = evaluateComparableMultiRunSpread([
+      runWithZeroCombatRaf,
+      runWithPositiveCombatRaf,
+    ]);
+    expect(mixedRes.comparable).toBe(false);
+    expect(
+      mixedRes.issues.some(
+        (issue) =>
+          issue.includes('performance.combatRafDtMs.count') && issue.includes('0') && issue.includes('>0'),
+      ),
+    ).toBe(true);
+  });
+
+  it('records resolved thresholds on all return paths and reuses result.thresholds in formatComparableHighVarianceWarning without repeating options', () => {
+    const rLow = makeCleanNormalReport({
+      combatFrames: 10,
+      combatFrameWorkMs: { count: 10, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 },
+    });
+    const rHigh = makeCleanNormalReport({
+      combatFrames: 10,
+      combatFrameWorkMs: { count: 10, min: 1.0, avg: 1.62, p50: 1.62, p95: 2.24, p99: 2.95, max: 3.5 },
+    });
+
+    // Custom tight thresholds 0.05 / 0.10 / 0.15: spreads are p50=8%, p95=12%, p99=18%
+    const customRes = evaluateComparableMultiRunSpread([rLow, rLow, rHigh], 0.05, {
+      tailP95WarnThresholdRatio: 0.1,
+      tailP99WarnThresholdRatio: 0.15,
+    });
+    expect(customRes.comparable).toBe(true);
+    expect(customRes.thresholds).toEqual({
+      p50: 0.05,
+      p95: 0.1,
+      p99: 0.15,
+    });
+
+    // Calling formatComparableHighVarianceWarning(customRes) WITHOUT repeating threshold args MUST use customRes.thresholds
+    const warning = formatComparableHighVarianceWarning(customRes);
+    expect(warning).not.toBeNull();
+    expect(warning!).toContain('p50=8.0% (> 5%)');
+    expect(warning!).toContain('p95=12.0% (> 10%)');
+    expect(warning!).toContain('p99=18.0% (> 15%)');
+    expect(warning!).not.toContain('flagged metric(s)');
+
+    // Explicit caller threshold override still takes precedence over result.thresholds
+    const overriddenWarn = formatComparableHighVarianceWarning(customRes, 0.15, {
+      tailP95WarnThresholdRatio: 0.25,
+      tailP99WarnThresholdRatio: 0.35,
+    });
+    expect(overriddenWarn).not.toBeNull();
+    expect(overriddenWarn!).toContain('flagged metric(s): p50(spreadRatio=8.0%)');
+
+    // Non-array early return path ALSO records resolved thresholds
+    const nonArrayRes = evaluateComparableMultiRunSpread(
+      null as unknown as readonly PlaytestRunReport[],
+      0.05,
+      { tailP95WarnThresholdRatio: 0.1, tailP99WarnThresholdRatio: 0.15 },
+    );
+    expect(nonArrayRes.comparable).toBe(false);
+    expect(nonArrayRes.thresholds).toEqual({
+      p50: 0.05,
+      p95: 0.1,
+      p99: 0.15,
+    });
+
+    // Prototype-inherited or invalid result.thresholds in formatComparableHighVarianceWarning falls back safely to defaults
+    const protoThresholdsResult = Object.assign(
+      Object.create({ thresholds: { p50: 0.01, p95: 0.01, p99: 0.01 } }) as Record<string, unknown>,
+      {
+        comparable: true,
+        issues: [],
+        spread: { count: 3, min: 1.5, median: 1.5, max: 1.8, spreadRatio: 0.2, highVarianceWarning: true },
+        p50HighVarianceWarning: true,
+        tailHighVarianceWarning: false,
+      },
+    ) as unknown as Parameters<typeof formatComparableHighVarianceWarning>[0];
+    expect(formatComparableHighVarianceWarning(protoThresholdsResult)).toContain('p50=20.0% (> 15%)');
+
+    const badThresholdsResult = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0, p95: Number.NaN, p99: -0.1 },
+      spread: { count: 3, min: 1.5, median: 1.5, max: 1.8, spreadRatio: 0.2, highVarianceWarning: true },
+      p50HighVarianceWarning: true,
+      tailHighVarianceWarning: false,
+    } as unknown as Parameters<typeof formatComparableHighVarianceWarning>[0];
+    expect(formatComparableHighVarianceWarning(badThresholdsResult)).toContain('p50=20.0% (> 15%)');
+  });
+
+  it('flags invalid (NaN, Infinity, <= 0, non-object options) and inverted (p95 < p50 or p99 < p95) caller threshold overrides as comparable=false', () => {
+    const r1 = makeCleanNormalReport({ combatFrames: 10 });
+    const r2 = makeCleanNormalReport({ combatFrames: 10 });
+
+    // Default omitted overrides stay comparable with 0.15 / 0.25 / 0.35
+    const defaultRes = evaluateComparableMultiRunSpread([r1, r2]);
+    expect(defaultRes.comparable).toBe(true);
+    expect(defaultRes.issues).toEqual([]);
+    expect(defaultRes.thresholds).toEqual({
+      p50: 0.15,
+      p95: 0.25,
+      p99: 0.35,
+    });
+
+    // Non-object options overrides MUST flag incomparable
+    for (const badOpts of [null, [], 'invalid', 123] as unknown[]) {
+      const badOptsRes = evaluateComparableMultiRunSpread(
+        [r1, r2],
+        0.15,
+        badOpts as Parameters<typeof evaluateComparableMultiRunSpread>[2],
+      );
+      expect(badOptsRes.comparable).toBe(false);
+      expect(badOptsRes.issues.some((e) => e.includes('comparable spread options'))).toBe(true);
+    }
+
+    // Invalid warnThresholdRatio overrides: NaN, Infinity, 0, negative
+    for (const badP50 of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -0.05]) {
+      const res = evaluateComparableMultiRunSpread([r1, r2], badP50);
+      expect(res.comparable, `expected comparable=false for warnThresholdRatio=${String(badP50)}`).toBe(
+        false,
+      );
+      expect(res.issues.some((e) => e.includes('warnThresholdRatio'))).toBe(true);
+    }
+
+    // Invalid tail threshold overrides: NaN, Infinity, 0, negative
+    for (const badTail of [Number.NaN, Number.POSITIVE_INFINITY, 0, -0.1]) {
+      const res95 = evaluateComparableMultiRunSpread([r1, r2], 0.15, {
+        tailP95WarnThresholdRatio: badTail,
+      });
+      expect(res95.comparable, `expected comparable=false for tailP95=${String(badTail)}`).toBe(false);
+      expect(res95.issues.some((e) => e.includes('tailP95WarnThresholdRatio'))).toBe(true);
+
+      const res99 = evaluateComparableMultiRunSpread([r1, r2], 0.15, {
+        tailP99WarnThresholdRatio: badTail,
+      });
+      expect(res99.comparable, `expected comparable=false for tailP99=${String(badTail)}`).toBe(false);
+      expect(res99.issues.some((e) => e.includes('tailP99WarnThresholdRatio'))).toBe(true);
+    }
+
+    // Inverted overrides: p95 < p50
+    const invertedP95 = evaluateComparableMultiRunSpread([r1, r2], 0.2, {
+      tailP95WarnThresholdRatio: 0.1,
+    });
+    expect(invertedP95.comparable).toBe(false);
+    expect(invertedP95.issues.some((e) => e.includes('p95') && e.includes('p50'))).toBe(true);
+
+    // Inverted overrides: p99 < p95
+    const invertedP99 = evaluateComparableMultiRunSpread([r1, r2], 0.15, {
+      tailP95WarnThresholdRatio: 0.3,
+      tailP99WarnThresholdRatio: 0.2,
+    });
+    expect(invertedP99.comparable).toBe(false);
+    expect(invertedP99.issues.some((e) => e.includes('p99') && e.includes('p95'))).toBe(true);
   });
 });
 

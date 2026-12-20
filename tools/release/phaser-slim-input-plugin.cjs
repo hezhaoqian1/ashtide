@@ -408,38 +408,18 @@ var InputPlugin = new Class({
 
         var systems = this.systems;
         var manager = this.manager;
-        var hasErr = false;
-        var firstErr;
-        var capture = function (err)
-        {
-            if (!hasErr)
-            {
-                hasErr = true;
-                firstErr = err;
-            }
-        };
+        var g = slimUnsupported.createGuard();
 
         try
         {
-            this.pluginEvents.emit(Events.SHUTDOWN);
-        }
-        catch (err)
-        {
-            capture(err);
+            g.run(this.pluginEvents.emit, this.pluginEvents, Events.SHUTDOWN);
         }
         finally
         {
             this._shuttingDown = false;
             this._temp.length = 0;
 
-            try
-            {
-                this.removeAllListeners();
-            }
-            catch (err)
-            {
-                capture(err);
-            }
+            g.run(this.removeAllListeners, this);
 
             if (manager)
             {
@@ -456,41 +436,22 @@ var InputPlugin = new Class({
                 }
                 catch (err)
                 {
-                    capture(err);
+                    g.capture(err);
                 }
             }
 
-            if (systems && systems.events)
-            {
-                try
-                {
-                    systems.events.off(SceneEvents.PRE_UPDATE, this.preUpdate, this);
-                    systems.events.off(SceneEvents.SHUTDOWN, this.shutdown, this);
-                }
-                catch (err)
-                {
-                    capture(err);
-                }
-            }
+            g.off(systems && systems.events, [
+                SceneEvents.PRE_UPDATE, this.preUpdate,
+                SceneEvents.SHUTDOWN, this.shutdown
+            ], this);
 
-            if (manager && manager.events)
-            {
-                try
-                {
-                    manager.events.off(Events.GAME_OUT, this.onGameOut, this);
-                    manager.events.off(Events.GAME_OVER, this.onGameOver, this);
-                }
-                catch (err)
-                {
-                    capture(err);
-                }
-            }
+            g.off(manager && manager.events, [
+                Events.GAME_OUT, this.onGameOut,
+                Events.GAME_OVER, this.onGameOver
+            ], this);
         }
 
-        if (hasErr)
-        {
-            throw firstErr;
-        }
+        g.rethrow();
     },
 
     destroy: function ()
@@ -504,95 +465,41 @@ var InputPlugin = new Class({
 
         var systems = this.systems;
         var manager = this.manager;
-        var hasErr = false;
-        var firstErr;
-        var capture = function (err)
-        {
-            if (!hasErr)
-            {
-                hasErr = true;
-                firstErr = err;
-            }
-        };
+        var g = slimUnsupported.createGuard();
 
         try
         {
-            try
-            {
-                this.shutdown();
-            }
-            catch (err)
-            {
-                capture(err);
-            }
+            g.run(this.shutdown, this);
 
             this._destroyed = true;
 
-            try
-            {
-                this.pluginEvents.emit(Events.DESTROY);
-            }
-            catch (err)
-            {
-                capture(err);
-            }
+            g.run(this.pluginEvents.emit, this.pluginEvents, Events.DESTROY);
         }
         finally
         {
             this._destroyed = true;
             this._destroying = false;
 
-            try
-            {
-                this.pluginEvents.removeAllListeners();
-            }
-            catch (err)
-            {
-                capture(err);
-            }
+            g.run(this.pluginEvents.removeAllListeners, this.pluginEvents);
 
-            if (systems && systems.events)
-            {
-                try
-                {
-                    systems.events.off(SceneEvents.BOOT, this.boot, this);
-                    systems.events.off(SceneEvents.START, this.start, this);
-                    systems.events.off(SceneEvents.PRE_UPDATE, this.preUpdate, this);
-                    systems.events.off(SceneEvents.SHUTDOWN, this.shutdown, this);
-                    systems.events.off(SceneEvents.DESTROY, this.destroy, this);
-                }
-                catch (err)
-                {
-                    capture(err);
-                }
-            }
+            g.off(systems && systems.events, [
+                SceneEvents.BOOT, this.boot,
+                SceneEvents.START, this.start,
+                SceneEvents.PRE_UPDATE, this.preUpdate,
+                SceneEvents.SHUTDOWN, this.shutdown,
+                SceneEvents.DESTROY, this.destroy
+            ], this);
 
-            if (manager && manager.events)
-            {
-                try
-                {
-                    manager.events.off(Events.GAME_OUT, this.onGameOut, this);
-                    manager.events.off(Events.GAME_OVER, this.onGameOver, this);
-                }
-                catch (err)
-                {
-                    capture(err);
-                }
-            }
+            g.off(manager && manager.events, [
+                Events.GAME_OUT, this.onGameOut,
+                Events.GAME_OVER, this.onGameOver
+            ], this);
 
-            this.scene = null;
-            this.systems = null;
-            this.settings = null;
-            this.cameras = null;
-            this.displayList = null;
-            this.manager = null;
-            this.mouse = null;
+            this.scene = this.systems = this.settings = this.cameras =
+                this.displayList = this.manager = this.mouse = null;
         }
 
-        if (hasErr)
-        {
-            throw firstErr;
-        }
+        g.rethrow();
     },
 
     x: {

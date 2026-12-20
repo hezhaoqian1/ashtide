@@ -32,6 +32,7 @@ import {
 } from './verify.ts';
 
 const MAX_SPAWN_BUFFER_BYTES = 16 * 1024 * 1024;
+const ASCII_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 
 export interface ParsedReleaseCliArgs {
   readonly help: boolean;
@@ -500,6 +501,7 @@ export async function runReleasePipeline(
     try {
       smokeReport = await verifyReleaseArtifact({
         zipPath: packageResult.zipPath,
+        baseDir: resolvedRoot,
         port: args.port,
         subpath: args.subpath,
         skipBrowser: false,
@@ -660,7 +662,15 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
     const rawValue = eqIdx >= 0 ? arg.slice(eqIdx + 1) : argv[i + 1];
 
     const consumeValue = (): string => {
-      const trimmed = rawValue?.trim() ?? '';
+      if (rawValue === undefined) {
+        throw new Error(`Missing value for flag ${flag}`);
+      }
+      if (ASCII_CONTROL_CHAR_REGEX.test(rawValue)) {
+        throw new Error(
+          `Invalid value for flag ${flag}: must not contain ASCII control characters`,
+        );
+      }
+      const trimmed = rawValue.trim();
       if (trimmed.length === 0) {
         throw new Error(`Missing value for flag ${flag}`);
       }

@@ -13,7 +13,6 @@ import {
   runPlaytest,
 } from './runner.ts';
 import {
-  DEFAULT_P50_WARN_THRESHOLD_RATIO,
   compareDeterminism,
   evaluateComparableMultiRunSpread,
   evaluateMultiRunSpread,
@@ -29,6 +28,7 @@ import {
   validateThrottleAndRedlineConsistency,
   type ComparableMultiRunSpreadOptions,
   type ComparableMultiRunSpreadResult,
+  type ComparableSpreadThresholds,
 } from './stats.ts';
 import type {
   BotPolicyName,
@@ -813,27 +813,46 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
   }
 
   let diffGateLines: string[];
-  if (!isPlainRecord(report.difficultyGate) || !Array.isArray(report.difficultyGate['alarms'])) {
+  const rawDiffGate = readOwnRecordProp(
+    report as unknown as Record<string, unknown>,
+    'difficultyGate',
+  );
+  const rawDiffAlarms = isPlainRecord(rawDiffGate)
+    ? readOwnRecordProp(rawDiffGate, 'alarms')
+    : undefined;
+  if (!isPlainRecord(rawDiffGate) || !Array.isArray(rawDiffAlarms)) {
     diffGateLines = ['  difficultyGate: <invalid>'];
   } else {
-    const rawAlarms = report.difficultyGate['alarms'];
-    if (rawAlarms.length > 0) {
+    if (rawDiffAlarms.length > 0) {
       diffGateLines = [];
-      for (let i = 0; i < rawAlarms.length; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(rawAlarms, i)) {
+      for (let i = 0; i < rawDiffAlarms.length; i += 1) {
+        if (!Object.prototype.hasOwnProperty.call(rawDiffAlarms, i)) {
           diffGateLines.push('  <invalid>');
           continue;
         }
-        const alarm: unknown = rawAlarms[i];
+        const alarm: unknown = rawDiffAlarms[i];
         diffGateLines.push(
           isPlainRecord(alarm) ? `  ${safeScalarString(alarm['message'])}` : '  <invalid>',
         );
       }
     } else {
-      const evaluated = report.difficultyGate['evaluated'];
-      const hpLostT10 = report.difficultyGate['hpLostThroughTide10'];
+      const evaluated = readOwnRecordProp(rawDiffGate, 'evaluated');
+      const passed = readOwnRecordProp(rawDiffGate, 'passed');
+      const hpLostT10 = readOwnRecordProp(rawDiffGate, 'hpLostThroughTide10');
+      const gateStatus =
+        evaluated === true
+          ? passed === true
+            ? 'PASS'
+            : passed === false
+              ? 'FAIL (inconsistent: passed=false with 0 alarms)'
+              : '<invalid>'
+          : evaluated === false
+            ? passed === false
+              ? 'FAIL (inconsistent: evaluated=false, passed=false)'
+              : 'N/A'
+            : '<invalid>';
       diffGateLines = [
-        `  difficultyGate: ${evaluated ? 'PASS' : 'N/A'} (T1-T10 hpLost=${safeScalarString(hpLostT10 ?? 'n/a')})`,
+        `  difficultyGate: ${gateStatus} (T1-T10 hpLost=${safeScalarString(hpLostT10 ?? 'n/a')})`,
       ];
     }
   }
@@ -1114,9 +1133,65 @@ function formatExceededRatioAndThreshold(
   };
 }
 
+function isValidPositiveThresholdRatio(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+}
+
+function readValidComparableSpreadThresholds(
+  result: Record<string, unknown>,
+): ComparableSpreadThresholds | null {
+  const raw = readOwnSubRecord(result, 'thresholds');
+  if (raw === null) {
+    return null;
+  }
+  const p50 = readOwnRecordProp(raw, 'p50');
+  const p95 = readOwnRecordProp(raw, 'p95');
+  const p99 = readOwnRecordProp(raw, 'p99');
+  if (
+    !isValidPositiveThresholdRatio(p50) ||
+    !isValidPositiveThresholdRatio(p95) ||
+    !isValidPositiveThresholdRatio(p99)
+  ) {
+    return null;
+  }
+  return { p50, p95, p99 };
+}
+
+function resolveAggregateHighVarianceLabel(
+  topLevel: unknown,
+  subFlags: readonly unknown[],
+): string {
+  if (topLevel === true) {
+    return 'true';
+  }
+  for (let i = 0; i < subFlags.length; i += 1) {
+    if (subFlags[i] === true) {
+      return 'true';
+    }
+  }
+  if (topLevel !== undefined && typeof topLevel !== 'boolean') {
+    return safeScalarString(topLevel);
+  }
+  for (let i = 0; i < subFlags.length; i += 1) {
+    const flag = subFlags[i];
+    if (flag !== undefined && typeof flag !== 'boolean') {
+      return safeScalarString(flag);
+    }
+  }
+  if (topLevel === false) {
+    return 'false';
+  }
+  for (let i = 0; i < subFlags.length; i += 1) {
+    if (subFlags[i] === false) {
+      return 'false';
+    }
+  }
+  return 'n/a';
+}
+
 export function formatComparableHighVarianceWarning(
   result: ComparableMultiRunSpreadResult,
-  warnThresholdRatio = DEFAULT_P50_WARN_THRESHOLD_RATIO,
+  warnThresholdRatio?: number,
   options?: ComparableMultiRunSpreadOptions,
 ): string | null {
   if (!isPlainRecord(result)) {
@@ -1131,7 +1206,10 @@ export function formatComparableHighVarianceWarning(
   const simTailP95 = readOwnSubRecord(simTailSpread, 'p95');
   const simTailP99 = readOwnSubRecord(simTailSpread, 'p99');
 
-  const thresholds = resolveComparableSpreadThresholds(warnThresholdRatio, options);
+  const hasExplicitThresholdOverride = warnThresholdRatio !== undefined || options !== undefined;
+  const thresholds =
+    (!hasExplicitThresholdOverride ? readValidComparableSpreadThresholds(result) : null) ??
+    resolveComparableSpreadThresholds(warnThresholdRatio, options);
   const metrics: readonly (readonly [string, Record<string, unknown> | null, number])[] = [
     ['p50', spread, thresholds.p50],
     ['p95', tailP95, thresholds.p95],
@@ -1265,32 +1343,25 @@ export function formatComparableMultiRunSpreadSummary(
     simActiveSpread !== null
       ? readOwnRecordProp(simActiveSpread, 'highVarianceWarning')
       : undefined;
-  const highVarLabel =
-    typeof rawP50HighVar === 'boolean'
-      ? String(rawP50HighVar)
-      : rawSpreadHighVar === true || rawSimActiveHighVar === true
-        ? 'true'
-        : rawSpreadHighVar === false || rawSimActiveHighVar === false
-          ? 'false'
-          : rawP50HighVar !== undefined
-            ? safeScalarString(rawP50HighVar)
-            : rawSpreadHighVar !== undefined
-              ? safeScalarString(rawSpreadHighVar)
-              : rawSimActiveHighVar !== undefined
-                ? safeScalarString(rawSimActiveHighVar)
-                : 'n/a';
+  const highVarLabel = resolveAggregateHighVarianceLabel(rawP50HighVar, [
+    rawSpreadHighVar,
+    rawSimActiveHighVar,
+  ]);
   const rawTailHighVar = readOwnRecordProp(result, 'tailHighVarianceWarning');
-  const derivedTailHighVar =
-    (tailP95 !== null && readOwnRecordProp(tailP95, 'highVarianceWarning') === true) ||
-    (tailP99 !== null && readOwnRecordProp(tailP99, 'highVarianceWarning') === true) ||
-    (simTailP95 !== null && readOwnRecordProp(simTailP95, 'highVarianceWarning') === true) ||
-    (simTailP99 !== null && readOwnRecordProp(simTailP99, 'highVarianceWarning') === true);
-  const tailHighVarLabel =
-    rawTailHighVar === undefined
-      ? String(derivedTailHighVar)
-      : typeof rawTailHighVar === 'boolean'
-        ? String(rawTailHighVar)
-        : safeScalarString(rawTailHighVar);
+  const rawTailP95HighVar =
+    tailP95 !== null ? readOwnRecordProp(tailP95, 'highVarianceWarning') : undefined;
+  const rawTailP99HighVar =
+    tailP99 !== null ? readOwnRecordProp(tailP99, 'highVarianceWarning') : undefined;
+  const rawSimTailP95HighVar =
+    simTailP95 !== null ? readOwnRecordProp(simTailP95, 'highVarianceWarning') : undefined;
+  const rawSimTailP99HighVar =
+    simTailP99 !== null ? readOwnRecordProp(simTailP99, 'highVarianceWarning') : undefined;
+  const tailHighVarLabel = resolveAggregateHighVarianceLabel(rawTailHighVar, [
+    rawTailP95HighVar,
+    rawTailP99HighVar,
+    rawSimTailP95HighVar,
+    rawSimTailP99HighVar,
+  ]);
   const simActiveNote = hasValidSpreadSamples(simActiveSpread)
     ? ` simActiveSpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(simActiveSpread, 'spreadRatio'))}`
     : '';

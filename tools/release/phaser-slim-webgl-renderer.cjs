@@ -78,7 +78,7 @@ function unsupported (suffix)
     slimUnsupported.unsupported(RENDERER_NAME + '.' + suffix);
 }
 
-function runWrappers (renderer, method, clear, errState)
+function runWrappers (renderer, method, clear, guard)
 {
     var len = WRAPPER_KEYS.length;
 
@@ -100,20 +100,9 @@ function runWrappers (renderer, method, clear, errState)
                 continue;
             }
 
-            if (errState)
+            if (guard)
             {
-                try
-                {
-                    item[method]();
-                }
-                catch (err)
-                {
-                    if (!errState.has)
-                    {
-                        errState.has = true;
-                        errState.err = err;
-                    }
-                }
+                guard.run(item[method], item);
             }
             else
             {
@@ -147,8 +136,13 @@ function makeDeleter (idx)
 {
     return function (item)
     {
-        if (item)
+        if (item && typeof item.destroy === 'function')
         {
+            if (idx === 2 && this.currentProgram === item)
+            {
+                this.currentProgram = null;
+            }
+
             ArrayRemove(this[WRAPPER_KEYS[idx]], item);
             item.destroy();
         }
@@ -1198,24 +1192,16 @@ var WebGLRenderer = new Class({
 
         this.contextLost = true;
 
-        var errState = { has: false, err: null };
+        var g = slimUnsupported.createGuard();
 
         try
         {
             if (this.pipelines)
             {
-                try
-                {
-                    this.pipelines.destroy();
-                }
-                catch (err)
-                {
-                    errState.has = true;
-                    errState.err = err;
-                }
+                g.run(this.pipelines.destroy, this.pipelines);
             }
 
-            runWrappers(this, 'destroy', true, errState);
+            runWrappers(this, 'destroy', true, g);
         }
         finally
         {
@@ -1235,10 +1221,7 @@ var WebGLRenderer = new Class({
             this.isBooted = false;
         }
 
-        if (errState.has)
-        {
-            throw errState.err;
-        }
+        g.rethrow();
     }
 
 });

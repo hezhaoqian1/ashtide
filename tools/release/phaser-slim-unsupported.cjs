@@ -79,9 +79,80 @@ function attachPrunedAccessors (target, prefix, names, enumerable)
     return target;
 }
 
+function createGuard ()
+{
+    var hasErr = false;
+    var firstErr;
+
+    function capture (err)
+    {
+        if (!hasErr)
+        {
+            hasErr = true;
+            firstErr = err;
+        }
+    }
+
+    function run (fn, ctx, a, b, c)
+    {
+        if (typeof fn !== 'function')
+        {
+            return;
+        }
+
+        try
+        {
+            var n = arguments.length;
+
+            if (n <= 2) { fn.call(ctx); }
+            else if (n === 3) { fn.call(ctx, a); }
+            else if (n === 4) { fn.call(ctx, a, b); }
+            else { fn.call(ctx, a, b, c); }
+        }
+        catch (err)
+        {
+            capture(err);
+        }
+    }
+
+    function off (emitter, ev, fn, ctx)
+    {
+        if (!emitter || typeof emitter.off !== 'function')
+        {
+            return;
+        }
+
+        if (Array.isArray(ev))
+        {
+            for (var i = 0; i < ev.length; i += 2)
+            {
+                run(emitter.off, emitter, ev[i], ev[i + 1], fn);
+            }
+
+            return;
+        }
+
+        run(emitter.off, emitter, ev, fn, ctx);
+    }
+
+    return {
+        capture: capture,
+        run: run,
+        off: off,
+        rethrow: function ()
+        {
+            if (hasErr)
+            {
+                throw firstErr;
+            }
+        }
+    };
+}
+
 module.exports = {
     unsupported: unsupported,
     makePruned: makePruned,
     attachPruned: attachPruned,
-    attachPrunedAccessors: attachPrunedAccessors
+    attachPrunedAccessors: attachPrunedAccessors,
+    createGuard: createGuard
 };
