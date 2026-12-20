@@ -1200,6 +1200,58 @@ describe('phaser-slim-time-step.cjs (W198: TimeStep math parity, zero-GC hot pat
       expect(raf.timeOutID).toBeNull();
       expect(win.activeTimeouts.size).toBe(0);
     }
+    {
+      // [R202-3 P1 Bug 1] Re-entrant stop()+start(cb2, true, 16) inside requestAnimationFrame MUST cancel stale id1,
+      // preserve active id2 (setTimeout), and leave 0 leaked timers on stop()/destroy()
+      const win = createFakeWindow({ firstRafId: 1, firstTimeoutId: 2 });
+      const SlimRaf = loadCjsInSandbox<RafCtor>(PHASER_SLIM_RAF, { window: win });
+      const raf = new SlimRaf();
+      const origRaf = win.requestAnimationFrame.bind(win);
+      let switched = false;
+      let cb2Calls = 0;
+      win.requestAnimationFrame = (fn) => {
+        const id1 = origRaf(fn);
+        if (!switched) {
+          switched = true;
+          raf.stop();
+          raf.start(() => {
+            cb2Calls += 1;
+          }, true, 16);
+        }
+        return id1;
+      };
+      raf.start(() => {}, false, 0);
+      expect(switched).toBe(true);
+      expect(raf.isRunning).toBe(true);
+      expect(raf.timeOutID).toBe(2);
+      expect(win.activeRafs.size).toBe(0);
+      expect(win.activeTimeouts.size).toBe(1);
+      win.fireNextTimeout();
+      expect(cb2Calls).toBe(1);
+      raf.destroy();
+      expect(win.activeRafs.size).toBe(0);
+      expect(win.activeTimeouts.size).toBe(0);
+    }
+    {
+      // [R202-3 P1 Bug 2] Uncaught throw inside step() callback MUST NOT wedge isRunning===true with timeOutID===null
+      const win = createFakeWindow({ firstRafId: 1 });
+      const SlimRaf = loadCjsInSandbox<RafCtor>(PHASER_SLIM_RAF, { window: win });
+      const raf = new SlimRaf();
+      raf.start(() => {
+        throw new Error('step-cb-boom');
+      }, false, 0);
+      expect(() => win.fireNextRaf(16)).toThrow('step-cb-boom');
+      expect(raf.isRunning).toBe(false);
+      expect(raf.timeOutID).toBeNull();
+      let recovered = 0;
+      raf.start(() => {
+        recovered += 1;
+      }, false, 0);
+      expect(raf.isRunning).toBe(true);
+      win.fireNextRaf(32);
+      expect(recovered).toBe(1);
+      raf.destroy();
+    }
 
     // 3. [R199-R2-3 P2] TimeStep.wake() re-entrant destroy() & stop() inside raf.start()
     {

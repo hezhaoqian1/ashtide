@@ -36,23 +36,28 @@ function cancelId (isSetTimeOut, id)
 function schedule (raf, fn, delay)
 {
     var isTo = raf.isSetTimeOut;
+    var gen = raf._gen;
 
     try
     {
         var id = isTo ? window.setTimeout(fn, delay) : window.requestAnimationFrame(fn);
 
-        if (!raf.isRunning || raf._destroyed)
+        if (raf._gen !== gen || !raf.isRunning || raf._destroyed)
         {
             if (id != null) cancelId(isTo, id);
             return null;
         }
 
+        raf.timeOutID = id;
         return id;
     }
     catch (err)
     {
-        raf.isRunning = false;
-        raf.timeOutID = null;
+        if (raf._gen === gen)
+        {
+            raf.isRunning = false;
+            raf.timeOutID = null;
+        }
         throw err;
     }
 }
@@ -69,29 +74,38 @@ var RequestAnimationFrame = new Class({
         this.timeOutID = null;
         this.delay = 0;
         this._destroyed = false;
+        this._gen = 0;
 
         var _this = this;
 
         this.step = function step (time)
         {
             if (!_this.isRunning || _this._destroyed) return;
+            var gen = _this._gen;
             _this.timeOutID = null;
-            _this.callback(time);
 
-            if (_this.isRunning && !_this._destroyed && _this.timeOutID === null)
+            try { _this.callback(time); }
+            catch (err)
             {
-                _this.timeOutID = schedule(_this, step);
+                if (_this._gen === gen && _this.timeOutID === null) _this.isRunning = false;
+                throw err;
+            }
+
+            if (_this._gen === gen && _this.isRunning && !_this._destroyed && _this.timeOutID === null)
+            {
+                schedule(_this, step);
             }
         };
 
         this.stepTimeout = function stepTimeout ()
         {
             if (!_this.isRunning || _this._destroyed) return;
-            var id = _this.timeOutID = schedule(_this, stepTimeout, _this.delay);
-            if (!_this.isRunning || _this._destroyed) return;
+            var gen = _this._gen;
+            var id = schedule(_this, stepTimeout, _this.delay);
+            if (_this._gen !== gen || !_this.isRunning || _this._destroyed) return;
 
             try { _this.callback(window.performance.now()); }
-            finally { if ((!_this.isRunning || _this._destroyed) && _this.timeOutID === id) _this.stop(); }
+            finally { if (_this._gen === gen && (!_this.isRunning || _this._destroyed) && _this.timeOutID === id) _this.stop(); }
         };
     },
 
@@ -99,15 +113,17 @@ var RequestAnimationFrame = new Class({
     {
         if (this.isRunning || this._destroyed) return;
 
+        this._gen++;
         this.callback = callback;
         this.isSetTimeOut = !!forceSetTimeOut;
         this.delay = delay;
         this.isRunning = true;
-        this.timeOutID = schedule(this, this.isSetTimeOut ? this.stepTimeout : this.step, 0);
+        schedule(this, this.isSetTimeOut ? this.stepTimeout : this.step, 0);
     },
 
     stop: function ()
     {
+        this._gen++;
         this.isRunning = false;
         var id = this.timeOutID;
 
@@ -120,6 +136,7 @@ var RequestAnimationFrame = new Class({
 
     destroy: function ()
     {
+        this._gen++;
         this._destroyed = true;
 
         try { this.stop(); }
