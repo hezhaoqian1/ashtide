@@ -73,6 +73,30 @@ function addUnique (array, item, callback, context)
     return item;
 }
 
+function teardown (self, isDestroy)
+{
+    try
+    {
+        self.removeAll();
+    }
+    finally
+    {
+        if (self.list)
+        {
+            self.list.length = 0;
+        }
+
+        if (isDestroy)
+        {
+            self.parent = self.addCallback = self.removeCallback = null;
+        }
+        else
+        {
+            self.list = [];
+        }
+    }
+}
+
 var List = new Class({
 
     initialize:
@@ -144,14 +168,42 @@ var List = new Class({
 
     removeAll: function (skipCallback)
     {
-        var i = this.list.length;
+        var s = this;
+
+        if (!s.list)
+        {
+            return s;
+        }
+
+        var hasErr = false;
+        var firstErr;
+        var i = s.list.length;
 
         while (i--)
         {
-            this.remove(this.list[i], skipCallback);
+            if (s.list && i < s.list.length)
+            {
+                try
+                {
+                    s.remove(s.list[i], skipCallback);
+                }
+                catch (err)
+                {
+                    if (!hasErr)
+                    {
+                        hasErr = true;
+                        firstErr = err;
+                    }
+                }
+            }
         }
 
-        return this;
+        if (hasErr)
+        {
+            throw firstErr;
+        }
+
+        return s;
     },
 
     bringToTop: function (child)
@@ -194,16 +246,12 @@ var List = new Class({
 
     shutdown: function ()
     {
-        this.removeAll();
-        this.list = [];
+        teardown(this, false);
     },
 
     destroy: function ()
     {
-        this.removeAll();
-        this.parent = null;
-        this.addCallback = null;
-        this.removeCallback = null;
+        teardown(this, true);
     },
 
     length: {

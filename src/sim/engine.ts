@@ -565,6 +565,7 @@ const projTickModsScratch = {
   longRangeFarThreshold: 0,
   longRangeFarDamageMult: 1,
   longRangeFarCritBonus: 0,
+  longRangeFarPierceBonus: 0,
   longRangeNearThreshold: 0,
   longRangeNearDamageMult: 1,
 };
@@ -9558,6 +9559,19 @@ function applyProjectileHitDamage(
   applyDamageToAsher(state, asher, app, events, projHitAppliedScratch, killingProjectile);
 }
 
+const LONG_RANGE_FAR_PIERCE_BONUS_MAX = 2;
+
+function sanitizeFarPierceBonus(raw: number | undefined): number {
+  if (raw === undefined || !Number.isFinite(raw)) {
+    return 0;
+  }
+  const floored = Math.floor(raw);
+  if (floored <= 0) {
+    return 0;
+  }
+  return floored > LONG_RANGE_FAR_PIERCE_BONUS_MAX ? LONG_RANGE_FAR_PIERCE_BONUS_MAX : floored;
+}
+
 function populateProjectileTickMods(state: SimState): void {
   const cm = state.cardMods;
   const snareSlowSpeedMult = clamp(sanitizeFinite(cm.snareSlowSpeedMult, 1, 0.01, 1), 0.01, 1);
@@ -9567,6 +9581,7 @@ function populateProjectileTickMods(state: SimState): void {
   );
   const longRangeFarDamageMult = sanitizeFinite(cm.longRangeFarDamageMult, 1, 0, 100);
   const longRangeFarCritBonus = clamp(sanitizeFinite(cm.longRangeFarCritBonus, 0, 0, 1), 0, 1);
+  const longRangeFarPierceBonus = sanitizeFarPierceBonus(cm.longRangeFarPierceBonus);
   const longRangeNearDamageMult = sanitizeFinite(cm.longRangeNearDamageMult, 1, 0, 100);
 
   projTickModsScratch.snareDirectDamageMult = sanitizeFinite(cm.snareDirectDamageMult, 1, 0, 100);
@@ -9589,6 +9604,7 @@ function populateProjectileTickMods(state: SimState): void {
   );
   projTickModsScratch.longRangeFarDamageMult = longRangeFarDamageMult;
   projTickModsScratch.longRangeFarCritBonus = longRangeFarCritBonus;
+  projTickModsScratch.longRangeFarPierceBonus = longRangeFarPierceBonus;
   projTickModsScratch.longRangeNearThreshold = sanitizeFinite(
     cm.longRangeNearThreshold,
     0,
@@ -11587,6 +11603,23 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
 
         const isLinearRicochet = proj.isRicochetShot === true || proj.bouncedCount > 0;
         const isLinearHighThrottle = proj.isHighThrottleShot === true;
+        const shieldBeforeHit = asher.shield;
+        const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
+        if (
+          !isDeployableShot &&
+          !isLinearRicochet &&
+          proj.bouncedCount === 0 &&
+          !shieldBlockedPierce &&
+          projTickModsScratch.longRangeFarPierceBonus > 0 &&
+          proj.farPierceGranted !== true
+        ) {
+          const distRoad =
+            Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y) / ROAD_TO_WORLD_SCALE;
+          if (distRoad > projTickModsScratch.longRangeFarThreshold) {
+            proj.pierceLeft += projTickModsScratch.longRangeFarPierceBonus;
+            proj.farPierceGranted = true;
+          }
+        }
         const isLinearTerminal =
           state.expansionMods?.hasTerminalExecution === true &&
           !isDeployableShot &&
@@ -11642,7 +11675,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           ? Math.max(0, Math.trunc(asher.emberChargeCount ?? 0))
           : 0;
 
-        const shieldBeforeHit = asher.shield;
         const preHitX = asher.x;
         const preHitY = asher.y;
         applyProjectileHitDamage(
@@ -11698,7 +11730,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
         }
 
-        const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
         if (shieldBlockedPierce) {
           proj.pierceLeft = 0;
         }

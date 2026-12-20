@@ -1516,6 +1516,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     mutateAndCompare((s) => {
       s.cardMods.aegisKillCutUsedTicks = 30;
     });
+    mutateAndCompare((s) => {
+      s.cardMods.longRangeFarPierceBonus = 1;
+    });
   });
 
   it('orchestrates 5-lane highway formations across tides 1..5+, boss wardens, and non-finite sanitization across all 10 cards', () => {

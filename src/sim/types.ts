@@ -356,6 +356,8 @@ export interface Projectile {
   coldBoreShieldDamageMult?: number;
   /** Optional shield-only damage multiplier stamped by #09 alternating_salvo_polarity on odd volleys (only set when > 1; conditionally hashed). */
   oddShieldDamageMult?: number;
+  /** True once #12 long_range_acceleration farPierceBonus has been granted to this projectile (conditionally hashed only when true). */
+  farPierceGranted?: boolean;
   hitIds: number[];
   lifeTicks: number;
   delivery?: TurretDelivery;
@@ -583,6 +585,8 @@ export interface CardModifiers {
   longRangeFarCritBonus: number;
   longRangeNearThreshold: number;
   longRangeNearDamageMult: number;
+  /** Optional integer bonus pierce granted once per non-ricochet linear projectile on a hit beyond longRangeFarThreshold (in [0, 2], unset/<=0 means disabled). */
+  longRangeFarPierceBonus?: number;
   spawnWidthMultiplier: number;
   aegisRechargeSec: number;
   aegisReady: boolean;

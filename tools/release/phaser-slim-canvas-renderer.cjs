@@ -60,6 +60,11 @@ var BLEND_MODES = [
     'xor'
 ];
 
+function isDead (r)
+{
+    return r._destroying || r._destroyed;
+}
+
 var CanvasRenderer = new Class({
 
     Extends: EventEmitter,
@@ -99,7 +104,7 @@ var CanvasRenderer = new Class({
         this.blendModes = BLEND_MODES.slice();
         this._tempMatrix1 = new TransformMatrix();
         this._tempMatrix2 = new TransformMatrix();
-        this.isBooted = false;
+        this.isBooted = this._destroying = this._destroyed = false;
 
         this.init();
     },
@@ -116,7 +121,7 @@ var CanvasRenderer = new Class({
     {
         var config = this.config;
 
-        if (!config.transparent && this.gameContext && this.gameCanvas)
+        if (!isDead(this) && !config.transparent && this.gameContext && this.gameCanvas)
         {
             var ctx = this.gameContext;
             var gameCanvas = this.gameCanvas;
@@ -130,7 +135,7 @@ var CanvasRenderer = new Class({
     {
         var game = this.game;
 
-        if (this.isBooted || !game || !game.scale)
+        if (this.isBooted || isDead(this) || !game || !game.scale)
         {
             return;
         }
@@ -148,7 +153,7 @@ var CanvasRenderer = new Class({
 
     onResize: function (gameSize, baseSize)
     {
-        if (!baseSize)
+        if (!baseSize || isDead(this))
         {
             return;
         }
@@ -482,33 +487,37 @@ var CanvasRenderer = new Class({
 
     destroy: function ()
     {
-        var game = this.game;
+        var s = this;
 
-        if (game)
+        if (isDead(s))
         {
-            if (game.events)
-            {
-                game.events.off(GameEvents.BOOT, this.onGameBoot, this);
-            }
-
-            if (game.textures)
-            {
-                game.textures.off(TextureEvents.READY, this.boot, this);
-            }
-
-            if (game.scale)
-            {
-                game.scale.off(ScaleEvents.RESIZE, this.onResize, this);
-            }
+            return;
         }
 
-        this.removeAllListeners();
+        s._destroying = true;
 
-        this.isBooted = false;
-        this.game = null;
-        this.gameCanvas = null;
-        this.gameContext = null;
-        this.currentContext = null;
+        var game = s.game;
+        var g = slimUnsupported.createGuard();
+
+        try
+        {
+            if (game)
+            {
+                g.off(game.events, GameEvents.BOOT, s.onGameBoot, s);
+                g.off(game.textures, TextureEvents.READY, s.boot, s);
+                g.off(game.scale, ScaleEvents.RESIZE, s.onResize, s);
+            }
+        }
+        finally
+        {
+            g.run(s.removeAllListeners, s);
+
+            s._destroying = s.isBooted = false;
+            s._destroyed = true;
+            s.game = s.gameCanvas = s.gameContext = s.currentContext = null;
+        }
+
+        g.rethrow();
     }
 
 });
