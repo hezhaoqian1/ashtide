@@ -8607,7 +8607,7 @@ function fireTurretVolley(
           ? Math.max(0, Math.trunc(state.expansionMods.terminalMaxStartingPierceLeft))
           : undefined;
       // [R85-2] bladeMaxPierce stores base (non-cold-bore) pierce reloaded on the return leg;
-      // [R85-1] outbound pierceLeft applies coldBorePierceBonus BEFORE #33 terminalMaxStartBlade cap.
+      // [R85-1] outbound pierceLeft applies center-pellet coldBorePierceBonus BEFORE #33 terminalMaxStartBlade cap.
       const bladeMaxPierce =
         terminalMaxStartBlade !== undefined
           ? Math.max(

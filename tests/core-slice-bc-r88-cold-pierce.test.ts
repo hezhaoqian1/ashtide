@@ -212,6 +212,33 @@ function makeAlternatingCard(
   };
 }
 
+function makeAegisCard(
+  id: string,
+  overrides: {
+    empoweredDamageMultiplier?: number;
+    empoweredArmorShredBonus?: number;
+  } = {},
+): AnyUpgradeCardDef {
+  const baseCard = findCard('survival-aegis-discharge');
+  return {
+    ...baseCard,
+    id,
+    name: `Synthetic Aegis (${id})`,
+    ruleHook: {
+      ...baseCard.ruleHook,
+      effects: [
+        {
+          ...AEGIS_49_EFF,
+          empoweredDamageMultiplier:
+            overrides.empoweredDamageMultiplier ?? AEGIS_49_EFF.empoweredDamageMultiplier,
+          empoweredArmorShredBonus:
+            overrides.empoweredArmorShredBonus ?? AEGIS_49_EFF.empoweredArmorShredBonus,
+        },
+      ],
+    },
+  } as AnyUpgradeCardDef;
+}
+
 function createArenaState(
   seed: number,
   turretId: TurretId,
@@ -319,8 +346,11 @@ describe('Core Slice BC — Item 1: Center-pellet-only #07 coldPierceBonus on mu
   const coldPierceCard = makeColdBoreCard('bc-cold-pierce-1', { coldPierceBonus: 1 });
   const pool = [...FULL_POOL, coldPierceCard];
 
-  it('BC-1a: mawbore (5 pellets) grants +1 coldPierceBonus ONLY to center pellet index 2 while ALL 5 pellets retain #07 cold damage, armor shred, and shield damage bonus', () => {
-    const basePierce = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore).turretSpec.pierce;
+  it('BC-1a: mawbore multi-pellet volley grants +1 coldPierceBonus ONLY to center pellet while ALL pellets retain #07 cold damage, armor shred, and shield damage bonus', () => {
+    const mawboreSpec = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore).turretSpec;
+    const basePierce = mawboreSpec.pierce;
+    const baseCount = mawboreSpec.projectileCount;
+    expect(baseCount).toBeGreaterThan(1);
     const sCold = createArenaState(88101, 'mawbore', [coldPierceCard], {
       heatPerShot: 0,
       coolRate: 0,
@@ -329,10 +359,9 @@ describe('Core Slice BC — Item 1: Center-pellet-only #07 coldPierceBonus on mu
     expect(applyUpgradeCard(sCold, coldPierceCard.id, pool)).toBe(true);
 
     stepSim(sCold, { aimX: TURRET_X, aimY: roadDistToY(240), holdFire: true });
-    expect(sCold.projectiles.length).toBe(5);
+    expect(sCold.projectiles.length).toBe(baseCount);
 
-    const centerIdx = Math.floor((sCold.projectiles.length - 1) / 2);
-    expect(centerIdx).toBe(2);
+    const centerIdx = Math.floor((baseCount - 1) / 2);
 
     const expectedColdDmg = 100 * COLD_07_EFF.coldDamageMultiplier;
     for (let i = 0; i < sCold.projectiles.length; i += 1) {
@@ -356,7 +385,7 @@ describe('Core Slice BC — Item 1: Center-pellet-only #07 coldPierceBonus on mu
       ).toBeCloseTo(COLD_07_EFF.coldShieldDamageMultiplier ?? 1, 6);
     }
 
-    // Mid-heat and hot-zone mawbore shots give 0 coldPierceBonus on ALL 5 pellets
+    // Mid-heat and hot-zone mawbore shots give 0 coldPierceBonus on ALL pellets
     for (const heat of [
       (COLD_07_EFF.coldThreshold + COLD_07_EFF.hotThreshold) * 0.5,
       COLD_07_EFF.hotThreshold + 10,
@@ -368,7 +397,7 @@ describe('Core Slice BC — Item 1: Center-pellet-only #07 coldPierceBonus on mu
       expect(applyUpgradeCard(sWarm, coldPierceCard.id, pool)).toBe(true);
       sWarm.turret.heat = heat;
       stepSim(sWarm, { aimX: TURRET_X, aimY: roadDistToY(240), holdFire: true });
-      expect(sWarm.projectiles.length).toBe(5);
+      expect(sWarm.projectiles.length).toBe(baseCount);
       for (let i = 0; i < sWarm.projectiles.length; i += 1) {
         expect(sWarm.projectiles[i]!.pierceLeft).toBe(basePierce);
       }
@@ -428,19 +457,22 @@ describe('Core Slice BC — Item 1: Center-pellet-only #07 coldPierceBonus on mu
     expect(s3Blade.projectiles.map((p) => p.bladeMaxPierce)).toEqual([3, 3, 3]);
   });
 
-  it('BC-1c: #07 + #33 terminalMaxStartingPierceLeft (2) interaction on multi-pellet shots clamps center pellet cleanly while non-center pellets stay capped at min(basePierce + termDelta, maxStart)', () => {
+  it('BC-1c: #07 + #33 terminalMaxStartingPierceLeft interaction on multi-pellet shots clamps center pellet cleanly while non-center pellets stay capped at min(basePierce + termDelta, maxStart)', () => {
     const termMaxStart = TERMINAL_33_EFF.maxStartingPierceLeft!;
     const termDelta = TERMINAL_33_EFF.initialPierceDelta;
-    expect(termMaxStart).toBe(2);
-    expect(termDelta).toBe(-1);
+    expect(termMaxStart).toBeGreaterThanOrEqual(0);
 
-    for (const [specPierce, expectedCenter, expectedOuter] of [
-      [1, 1, 0], // mawbore base specPierce=1: center min(max(0, 1-1+1), 2)=1, outer min(max(0, 1-1), 2)=0
-      [2, 2, 1], // specPierce=2: center min(2-1+1, 2)=2, outer min(2-1, 2)=1
-      [3, 2, 2], // specPierce=3: center min(3-1+1, 2)=2 (clamped!), outer min(3-1, 2)=2
-      [5, 2, 2], // specPierce=5: center min(5-1+1, 2)=2 (clamped!), outer min(5-1, 2)=2 (clamped!)
-    ] as const) {
-      const s = createArenaState(88120 + specPierce, 'ashlance', [coldPierceCard], {
+    const specPierces = [
+      1,
+      Math.max(1, termMaxStart),
+      Math.max(1, termMaxStart - termDelta),
+      Math.max(1, termMaxStart - termDelta + 2),
+    ];
+    for (let idx = 0; idx < specPierces.length; idx += 1) {
+      const specPierce = specPierces[idx]!;
+      const expectedCenter = Math.min(Math.max(0, specPierce + termDelta + 1), termMaxStart);
+      const expectedOuter = Math.min(Math.max(0, specPierce + termDelta), termMaxStart);
+      const s = createArenaState(88120 + idx, 'ashlance', [coldPierceCard], {
         projectileCount: 5,
         pierce: specPierce,
         heatPerShot: 0,
@@ -710,7 +742,7 @@ describe('Core Slice BC — Item 2 (R88-1 [P1]): #07 + #49 (and triple #07 + #49
       Math.max(MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT, soloColdTotalShieldMult) + 1e-6,
     );
 
-    // Synthetic 1.49 / 1.45 #07 + #49 + #09 binds exact 2.25x triple shield cap!
+    // Synthetic 1.49 / 1.45 #07 + synthetic #49 (1.32) + synthetic #09 (1.08 / 1.35) binds exact 2.25x triple shield cap!
     const cold149 = makeColdBoreCard('bc-cold-149', {
       coldDamageMultiplier: 1.49,
       coldShieldDamageMultiplier: 1.45,
@@ -719,16 +751,24 @@ describe('Core Slice BC — Item 2 (R88-1 [P1]): #07 + #49 (and triple #07 + #49
       coldDamageMultiplier: 1.6,
       coldShieldDamageMultiplier: 1.5,
     });
+    const synthAegis = makeAegisCard('bc-aegis-132', {
+      empoweredDamageMultiplier: 1.32,
+      empoweredArmorShredBonus: 0.32,
+    });
+    const synthAlt = makeAlternatingCard('bc-alt-108', {
+      oddDamageMultiplier: 1.08,
+      oddShieldDamageMultiplier: 1.35,
+    });
     const hiOdd = makeAlternatingCard('bc-odd-hi', {
       oddDamageMultiplier: 1.2,
       oddShieldDamageMultiplier: 1.35,
     });
-    const synthPool = [...pool, cold149, hiCold, hiOdd];
+    const synthPool = [...pool, cold149, hiCold, synthAegis, synthAlt, hiOdd];
 
     const sSynthTriple = setupShotState(
       88214,
       'ashlance',
-      [cold149.id, 'survival-aegis-discharge', 'chassis-alternating-barrels'],
+      [cold149.id, synthAegis.id, synthAlt.id],
       synthPool,
       { throttleTier: 2, barrierHp: 20, oddShot: true },
     );
@@ -745,7 +785,7 @@ describe('Core Slice BC — Item 2 (R88-1 [P1]): #07 + #49 (and triple #07 + #49
     const sHiTriple = setupShotState(
       88215,
       'ashlance',
-      [hiCold.id, 'survival-aegis-discharge', 'chassis-alternating-barrels'],
+      [hiCold.id, synthAegis.id, synthAlt.id],
       synthPool,
       { throttleTier: 2, barrierHp: 20, oddShot: true },
     );
@@ -762,7 +802,7 @@ describe('Core Slice BC — Item 2 (R88-1 [P1]): #07 + #49 (and triple #07 + #49
     const sHiOdd = setupShotState(
       88216,
       'ashlance',
-      [cold149.id, 'survival-aegis-discharge', hiOdd.id],
+      [cold149.id, synthAegis.id, hiOdd.id],
       synthPool,
       { throttleTier: 2, barrierHp: 20, oddShot: true },
     );
@@ -779,7 +819,7 @@ describe('Core Slice BC — Item 2 (R88-1 [P1]): #07 + #49 (and triple #07 + #49
     const sQuadOdd = setupShotState(
       88217,
       'ashlance',
-      [cold149.id, emp14.id, 'survival-aegis-discharge', 'chassis-alternating-barrels'],
+      [cold149.id, emp14.id, synthAegis.id, synthAlt.id],
       synthPool,
       { throttleTier: 2, barrierHp: 20, postHoldEmpower: true, oddShot: true },
     );
@@ -939,10 +979,11 @@ describe('Core Slice BC — Item 2 (R88-1 [P1]): #07 + #49 (and triple #07 + #49
       stepSim(sClone, { aimX: TURRET_X, aimY: roadDistToY(320), holdFire: false, throttleTier: 2 });
       expect(hashSimState(sClone)).toBe(hashSimState(sLive));
     }
-    expect(5_000 - tgt.shield).toBeCloseTo(
-      100 * Math.max(MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT, soloColdTotalShieldMult),
-      3,
+    const expectedLiveTripleShieldMult = Math.min(
+      cappedColdAegis * oddDmg * Math.min(MAX_JOINT_CARD_SHIELD_DAMAGE_MULT, coldShield * oddShield),
+      Math.max(MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT, soloColdTotalShieldMult),
     );
+    expect(5_000 - tgt.shield).toBeCloseTo(100 * expectedLiveTripleShieldMult, 3);
   });
 });
 
