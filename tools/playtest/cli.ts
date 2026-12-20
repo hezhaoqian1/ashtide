@@ -490,12 +490,21 @@ export function validateRunReport(
 ): RunValidationResult {
   const safeLabel = safeScalarString(label);
   if (!isPlainRecord(report)) {
-    const kind = report === null ? 'null' : Array.isArray(report) ? 'array' : typeof report;
+    const kind = report === null ? 'null' : safeIsArray(report) ? 'array' : typeof report;
     return {
       ok: false,
       errors: [`[${safeLabel}] Invalid report object (got ${kind})`],
     };
   }
+  const optRec = isPlainRecord(options) ? options : null;
+  const allowTimeout = optRec !== null && readOwnRecordProp(optRec, 'allowTimeout') === true;
+  const allowDirty = optRec !== null && readOwnRecordProp(optRec, 'allowDirty') === true;
+  const allowUnrecognizedEntities =
+    optRec !== null && readOwnRecordProp(optRec, 'allowUnrecognizedEntities') === true;
+  const rawEnforcePerfByTideSum =
+    optRec !== null ? readOwnRecordProp(optRec, 'enforcePerfByTideSum') : undefined;
+  const enforcePerfByTideSum =
+    typeof rawEnforcePerfByTideSum === 'boolean' ? rawEnforcePerfByTideSum : true;
   const missingSections: string[] = [];
   if (!isPlainRecord(readOwnRecordProp(report, 'gameplay'))) {
     missingSections.push('gameplay');
@@ -545,51 +554,62 @@ export function validateRunReport(
       `[${safeLabel}] Selected turret mismatch: requested "${safeScalarString(rawTurret)}", confirmed "${safeScalarString(rawSelected)}"`,
     );
   }
+  const collectSafeDelegatedIssues = (
+    validatorName: string,
+    run: () => readonly string[],
+  ): void => {
+    try {
+      const delegated = run();
+      for (let i = 0; i < delegated.length; i += 1) {
+        pushUniqueError(`[${safeLabel}] ${delegated[i]!}`);
+      }
+    } catch {
+      pushUniqueError(
+        `[${safeLabel}] ${validatorName}: unreadable/corrupted report field (threw during validation)`,
+      );
+    }
+  };
   // [R55-3 / R65-7] Enforce perfByTide sum parity & full screenshot evidence chain via shared core validator
-  const coreProvenanceIssues = validateCoreSingleRunProvenance(report, safeLabel, {
-    allowNormalTimeout: options?.allowTimeout === true,
-    verboseTimeoutMessage: true,
-    allowDirty: options?.allowDirty === true,
-    enforcePerfByTideSum: options?.enforcePerfByTideSum ?? true,
-  });
-  for (let i = 0; i < coreProvenanceIssues.length; i += 1) {
-    pushUniqueError(`[${safeLabel}] ${coreProvenanceIssues[i]!}`);
-  }
-  const hpBoundIssues = validateOutcomeHpBounds(report, safeLabel, {
-    enforceDefeatZeroHp: true,
-  });
-  for (let i = 0; i < hpBoundIssues.length; i += 1) {
-    pushUniqueError(`[${safeLabel}] ${hpBoundIssues[i]!}`);
-  }
-  const simActiveIssues = validateSimActiveCombatFrameWorkMs(report, safeLabel);
-  for (let i = 0; i < simActiveIssues.length; i += 1) {
-    pushUniqueError(`[${safeLabel}] ${simActiveIssues[i]!}`);
-  }
-  const consistencyIssues = validateThrottleAndRedlineConsistency(report, safeLabel);
-  for (let i = 0; i < consistencyIssues.length; i += 1) {
-    pushUniqueError(`[${safeLabel}] ${consistencyIssues[i]!}`);
-  }
+  collectSafeDelegatedIssues('validateCoreSingleRunProvenance', () =>
+    validateCoreSingleRunProvenance(report, safeLabel, {
+      allowNormalTimeout: allowTimeout,
+      verboseTimeoutMessage: true,
+      allowDirty,
+      enforcePerfByTideSum,
+    }),
+  );
+  collectSafeDelegatedIssues('validateOutcomeHpBounds', () =>
+    validateOutcomeHpBounds(report, safeLabel, {
+      enforceDefeatZeroHp: true,
+    }),
+  );
+  collectSafeDelegatedIssues('validateSimActiveCombatFrameWorkMs', () =>
+    validateSimActiveCombatFrameWorkMs(report, safeLabel),
+  );
+  collectSafeDelegatedIssues('validateThrottleAndRedlineConsistency', () =>
+    validateThrottleAndRedlineConsistency(report, safeLabel),
+  );
   const ownUnrecognizedAshlings = readOwnRecordProp(gRecord, 'unrecognizedAshlingKinds');
-  const badAshlingReason = formatInvalidEntityIdListReason(ownUnrecognizedAshlings);
+  const badAshlingReason = safeFormatInvalidEntityIdListReason(ownUnrecognizedAshlings);
   if (badAshlingReason !== null) {
     errors.push(`[${safeLabel}] Invalid gameplay.unrecognizedAshlingKinds: ${badAshlingReason}`);
   } else if (
-    Array.isArray(ownUnrecognizedAshlings) &&
-    ownUnrecognizedAshlings.length > 0 &&
-    options?.allowUnrecognizedEntities !== true
+    safeIsArray(ownUnrecognizedAshlings) &&
+    (safeArrayLength(ownUnrecognizedAshlings) ?? 0) > 0 &&
+    !allowUnrecognizedEntities
   ) {
     errors.push(
       `[${safeLabel}] Unrecognized ashling kind(s): [${Array.prototype.join.call(ownUnrecognizedAshlings, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
     );
   }
   const ownUnrecognizedCards = readOwnRecordProp(gRecord, 'unrecognizedOfferedCardIds');
-  const badCardReason = formatInvalidEntityIdListReason(ownUnrecognizedCards);
+  const badCardReason = safeFormatInvalidEntityIdListReason(ownUnrecognizedCards);
   if (badCardReason !== null) {
     errors.push(`[${safeLabel}] Invalid gameplay.unrecognizedOfferedCardIds: ${badCardReason}`);
   } else if (
-    Array.isArray(ownUnrecognizedCards) &&
-    ownUnrecognizedCards.length > 0 &&
-    options?.allowUnrecognizedEntities !== true
+    safeIsArray(ownUnrecognizedCards) &&
+    (safeArrayLength(ownUnrecognizedCards) ?? 0) > 0 &&
+    !allowUnrecognizedEntities
   ) {
     errors.push(
       `[${safeLabel}] Unrecognized offered card/tuning ID(s): [${Array.prototype.join.call(ownUnrecognizedCards, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
@@ -613,10 +633,15 @@ export function validateRunReport(
       `[${safeLabel}] Seed mismatch: requested ${safeScalarString(ownRequestedSeed)}, reported ${safeScalarString(ownSeed)} (must be uint32 integer in [0, 4294967295])`,
     );
   }
-  const hasOwnRequestedStartTide = Object.prototype.hasOwnProperty.call(gRecord, 'requestedStartTide');
-  const hasOwnStartTide = Object.prototype.hasOwnProperty.call(gRecord, 'startTide');
-  const ownRequestedStartTide = readOwnRecordProp(gRecord, 'requestedStartTide');
-  const ownStartTide = readOwnRecordProp(gRecord, 'startTide');
+  const ownRequestedStartTideProp = readOwnPropSafe(gRecord, 'requestedStartTide');
+  const ownStartTideProp = readOwnPropSafe(gRecord, 'startTide');
+  const hasOwnRequestedStartTide =
+    ownRequestedStartTideProp.present && !ownRequestedStartTideProp.threw;
+  const hasOwnStartTide = ownStartTideProp.present && !ownStartTideProp.threw;
+  const ownRequestedStartTide = hasOwnRequestedStartTide
+    ? ownRequestedStartTideProp.value
+    : undefined;
+  const ownStartTide = hasOwnStartTide ? ownStartTideProp.value : undefined;
   if (
     !hasOwnRequestedStartTide ||
     !hasOwnStartTide ||
@@ -627,19 +652,25 @@ export function validateRunReport(
     );
   }
   const ownConsoleErrors = readOwnRecordProp(reportRecord, 'consoleErrors');
-  const consoleErrorsIsArray = Array.isArray(ownConsoleErrors);
+  const ownConsoleErrorsLen = safeArrayLength(ownConsoleErrors);
+  const consoleErrorsIsArray = safeIsArray(ownConsoleErrors) && ownConsoleErrorsLen !== null;
   if (!consoleErrorsIsArray) {
-    const kind = ownConsoleErrors === null ? 'null' : typeof ownConsoleErrors;
+    const kind =
+      ownConsoleErrors === null
+        ? 'null'
+        : safeIsArray(ownConsoleErrors)
+          ? 'array'
+          : typeof ownConsoleErrors;
     errors.push(`[${safeLabel}] Invalid consoleErrors: expected array (got ${kind})`);
   } else {
-    for (let i = 0; i < ownConsoleErrors.length; i += 1) {
+    for (let i = 0; i < ownConsoleErrorsLen; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(ownConsoleErrors, i)) {
         errors.push(`[${safeLabel}] Invalid consoleErrors[${i}]: sparse hole`);
         continue;
       }
       const entry: unknown = ownConsoleErrors[i];
       if (!isPlainRecord(entry)) {
-        const kind = entry === null ? 'null' : Array.isArray(entry) ? 'array' : typeof entry;
+        const kind = entry === null ? 'null' : safeIsArray(entry) ? 'array' : typeof entry;
         errors.push(`[${safeLabel}] Invalid consoleErrors[${i}]: expected object (got ${kind})`);
         continue;
       }
@@ -653,7 +684,7 @@ export function validateRunReport(
       }
     }
   }
-  const consoleErrorsLen = consoleErrorsIsArray ? ownConsoleErrors.length : 0;
+  const consoleErrorsLen = consoleErrorsIsArray ? ownConsoleErrorsLen : 0;
   const ownConsoleErrorCount = readOwnRecordProp(gRecord, 'consoleErrorCount');
   if (
     typeof ownConsoleErrorCount !== 'number' ||
@@ -696,6 +727,21 @@ function safeArrayLength(value: unknown): number | null {
   }
 }
 
+function safeFormatInvalidEntityIdListReason(value: unknown): string | null {
+  if (!safeIsArray(value)) {
+    const kind = value === null ? 'null' : typeof value;
+    return `expected array of non-empty strings (got ${kind})`;
+  }
+  if (safeArrayLength(value) === null) {
+    return 'expected array of non-empty strings (got invalid-array)';
+  }
+  try {
+    return formatInvalidEntityIdListReason(value);
+  } catch {
+    return 'expected array of non-empty strings (got <thrown>)';
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || value === undefined || typeof value !== 'object') {
     return false;
@@ -720,7 +766,11 @@ function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function hasAnyDifficultyGateTide1To10Entry(timeline: readonly unknown[]): boolean {
-  for (let i = 0; i < timeline.length; i += 1) {
+  const len = safeArrayLength(timeline);
+  if (len === null) {
+    return false;
+  }
+  for (let i = 0; i < len; i += 1) {
     if (!Object.prototype.hasOwnProperty.call(timeline, i)) {
       continue;
     }
@@ -808,7 +858,12 @@ function isValidMissingTimelineDifficultyGateNull(
     return false;
   }
   const ownTimeline = readOwnRecordProp(ownGameplay, 'tideTimeline');
-  if (!Array.isArray(ownTimeline) || hasAnyDifficultyGateTide1To10Entry(ownTimeline)) {
+  const ownTimelineLen = safeArrayLength(ownTimeline);
+  if (
+    !safeIsArray(ownTimeline) ||
+    ownTimelineLen === null ||
+    hasAnyDifficultyGateTide1To10Entry(ownTimeline)
+  ) {
     return false;
   }
   const expectedCodes: string[] = [];
@@ -833,7 +888,8 @@ function isValidMissingTimelineDifficultyGateNull(
   if (readOwnRecordProp(gate, 'passed') !== expectedPassed) {
     return false;
   }
-  if (alarms.length !== expectedCodes.length) {
+  const alarmsLen = safeArrayLength(alarms);
+  if (alarmsLen === null || alarmsLen !== expectedCodes.length) {
     return false;
   }
   for (let i = 0; i < expectedCodes.length; i += 1) {
@@ -882,35 +938,49 @@ function safeScalarString(value: unknown): string {
 }
 
 function printConsoleErrors(label: string, report: PlaytestRunReport): void {
-  const errorsArr = Array.isArray(report.consoleErrors) ? report.consoleErrors : null;
-  const errLen = errorsArr !== null ? errorsArr.length : 0;
-  const rawCount = report.gameplay.consoleErrorCount;
+  const safeLabel = safeScalarString(label);
+  if (!isPlainRecord(report)) {
+    return;
+  }
+  const rawConsoleErrors = readOwnRecordProp(report, 'consoleErrors');
+  const errLenRaw = safeArrayLength(rawConsoleErrors);
+  const errorsArr = safeIsArray(rawConsoleErrors) && errLenRaw !== null ? rawConsoleErrors : null;
+  const errLen = errLenRaw ?? 0;
+  const rawGameplay = readOwnRecordProp(report, 'gameplay');
+  const rawCount = isPlainRecord(rawGameplay)
+    ? readOwnRecordProp(rawGameplay, 'consoleErrorCount')
+    : undefined;
   const validCount = typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0;
   if (errorsArr !== null && errLen === 0 && rawCount === 0) {
     return;
   }
   const countLabel = validCount ? String(Math.max(rawCount, errLen)) : safeScalarString(rawCount);
   if (errorsArr === null) {
-    const kind = report.consoleErrors === null ? 'null' : typeof report.consoleErrors;
+    const kind =
+      rawConsoleErrors === null
+        ? 'null'
+        : safeIsArray(rawConsoleErrors)
+          ? 'array'
+          : typeof rawConsoleErrors;
     console.error(
-      `[${label}] [Console Errors] ${countLabel} error(s) captured (invalid consoleErrors: ${kind})`,
+      `[${safeLabel}] [Console Errors] ${countLabel} error(s) captured (invalid consoleErrors: ${kind})`,
     );
     return;
   }
-  console.error(`[${label}] [Console Errors] ${countLabel} error(s) captured:`);
-  for (let i = 0; i < errorsArr.length; i += 1) {
+  console.error(`[${safeLabel}] [Console Errors] ${countLabel} error(s) captured:`);
+  for (let i = 0; i < errLen; i += 1) {
     if (!Object.prototype.hasOwnProperty.call(errorsArr, i)) {
-      console.error(`  - [${label}] <invalid: sparse hole at index ${i}>`);
+      console.error(`  - [${safeLabel}] <invalid: sparse hole at index ${i}>`);
       continue;
     }
     const err: unknown = errorsArr[i];
     if (!isPlainRecord(err)) {
-      const kind = err === null ? 'null' : Array.isArray(err) ? 'array' : typeof err;
-      console.error(`  - [${label}] <invalid: expected object at index ${i} (got ${kind})>`);
+      const kind = err === null ? 'null' : safeIsArray(err) ? 'array' : typeof err;
+      console.error(`  - [${safeLabel}] <invalid: expected object at index ${i} (got ${kind})>`);
       continue;
     }
     console.error(
-      `  - [${label}] [${safeScalarString(err['source'])}] ${safeScalarString(err['text'])}`,
+      `  - [${safeLabel}] [${safeScalarString(readOwnRecordProp(err, 'source'))}] ${safeScalarString(readOwnRecordProp(err, 'text'))}`,
     );
   }
 }
@@ -941,17 +1011,21 @@ function formatDisplayRatioPct(ratio: number | null): string {
 export function formatRunSummary(label: string, report: PlaytestRunReport): string {
   const safeLabel = safeScalarString(label);
   if (!isPlainRecord(report)) {
-    const kind = report === null ? 'null' : Array.isArray(report) ? 'array' : typeof report;
+    const kind = report === null ? 'null' : safeIsArray(report) ? 'array' : typeof report;
     return `[${safeLabel}] <invalid report: ${kind}>`;
   }
-  const g = isPlainRecord(report['gameplay'])
-    ? (report['gameplay'] as unknown as PlaytestRunReport['gameplay'])
+  const reportRecord = report as unknown as Record<string, unknown>;
+  const rawGameplay = readOwnRecordProp(reportRecord, 'gameplay');
+  const g = isPlainRecord(rawGameplay)
+    ? (rawGameplay as unknown as PlaytestRunReport['gameplay'])
     : null;
-  const p = isPlainRecord(report['performance'])
-    ? (report['performance'] as unknown as PlaytestRunReport['performance'])
+  const rawPerformance = readOwnRecordProp(reportRecord, 'performance');
+  const p = isPlainRecord(rawPerformance)
+    ? (rawPerformance as unknown as PlaytestRunReport['performance'])
     : null;
-  const env = isPlainRecord(report['environment'])
-    ? (report['environment'] as unknown as PlaytestRunReport['environment'])
+  const rawEnvironment = readOwnRecordProp(reportRecord, 'environment');
+  const env = isPlainRecord(rawEnvironment)
+    ? (rawEnvironment as unknown as PlaytestRunReport['environment'])
     : null;
   if (g === null) {
     const missing: string[] = ['gameplay'];
@@ -959,12 +1033,20 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
     if (env === null) missing.push('environment');
     return `[${safeLabel}] <invalid report: missing/malformed ${missing.join(', ')}>`;
   }
-  const peaks = isPlainRecord(g.peakConcurrentByTide)
-    ? Object.entries(g.peakConcurrentByTide)
-        .sort((a, b) => Number(a[0]) - Number(b[0]))
-        .map(([tide, count]) => `T${tide}:${safeScalarString(count)}`)
-        .join(', ') || 'none'
-    : '<invalid>';
+  let peaks: string;
+  if (isPlainRecord(g.peakConcurrentByTide)) {
+    try {
+      peaks =
+        Object.entries(g.peakConcurrentByTide)
+          .sort((a, b) => Number(a[0]) - Number(b[0]))
+          .map(([tide, count]) => `T${tide}:${safeScalarString(count)}`)
+          .join(', ') || 'none';
+    } catch {
+      peaks = '<invalid>';
+    }
+  } else {
+    peaks = '<invalid>';
+  }
   const pauseNote =
     typeof p?.screenshotPauseMs === 'number' &&
     Number.isFinite(p.screenshotPauseMs) &&
@@ -977,13 +1059,14 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
       : '';
 
   let hpCurve: string;
-  if (!Array.isArray(g.tideTimeline)) {
+  const tideTimelineLen = safeArrayLength(g.tideTimeline);
+  if (!safeIsArray(g.tideTimeline) || tideTimelineLen === null) {
     hpCurve = '<invalid>';
-  } else if (g.tideTimeline.length === 0) {
+  } else if (tideTimelineLen === 0) {
     hpCurve = 'none';
   } else {
     const timelineParts: string[] = [];
-    for (let i = 0; i < g.tideTimeline.length; i += 1) {
+    for (let i = 0; i < tideTimelineLen; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(g.tideTimeline, i)) {
         timelineParts.push('<invalid>');
         continue;
@@ -993,10 +1076,10 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
         timelineParts.push('<invalid>');
         continue;
       }
-      const hpEnd = entry['hpEnd'];
+      const hpEnd = readOwnRecordProp(entry, 'hpEnd');
       const hpEndLabel = hpEnd === null || hpEnd === undefined ? 'n/a' : safeScalarString(hpEnd);
       timelineParts.push(
-        `T${safeScalarString(entry['tide'])}:${hpEndLabel}(-${safeScalarString(entry['hpLost'])})`,
+        `T${safeScalarString(readOwnRecordProp(entry, 'tide'))}:${hpEndLabel}(-${safeScalarString(readOwnRecordProp(entry, 'hpLost'))})`,
       );
     }
     hpCurve = timelineParts.join(', ');
@@ -1010,7 +1093,8 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
   const rawDiffAlarms = isPlainRecord(rawDiffGate)
     ? readOwnRecordProp(rawDiffGate, 'alarms')
     : undefined;
-  if (!isPlainRecord(rawDiffGate) || !Array.isArray(rawDiffAlarms)) {
+  const rawDiffAlarmsLen = safeArrayLength(rawDiffAlarms);
+  if (!isPlainRecord(rawDiffGate) || !safeIsArray(rawDiffAlarms) || rawDiffAlarmsLen === null) {
     diffGateLines = ['  difficultyGate: <invalid>'];
   } else {
     const evaluated = readOwnRecordProp(rawDiffGate, 'evaluated');
@@ -1026,7 +1110,7 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
       !hasOwnHpLostT10 || hpLostT10 === null || hpLostT10 === undefined
         ? 'n/a'
         : safeScalarString(hpLostT10);
-    if (rawDiffAlarms.length > 0) {
+    if (rawDiffAlarmsLen > 0) {
       diffGateLines = [];
       const allowMissingTimelineNullHp =
         hpLostT10 === null &&
@@ -1037,14 +1121,14 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
         );
       if (evaluated !== true || passed !== false) {
         diffGateLines.push(
-          `  difficultyGate: <invalid> (inconsistent: alarms=${rawDiffAlarms.length} with evaluated=${safeScalarString(evaluated)}, passed=${safeScalarString(passed)})`,
+          `  difficultyGate: <invalid> (inconsistent: alarms=${rawDiffAlarmsLen} with evaluated=${safeScalarString(evaluated)}, passed=${safeScalarString(passed)})`,
         );
       } else if (!(hasOwnHpLostT10 && (isValidHpLostNum || allowMissingTimelineNullHp))) {
         diffGateLines.push(
           `  difficultyGate: <invalid> (inconsistent: evaluated=true with invalid hpLostThroughTide10=${hpLostLabel})`,
         );
       }
-      for (let i = 0; i < rawDiffAlarms.length; i += 1) {
+      for (let i = 0; i < rawDiffAlarmsLen; i += 1) {
         if (!Object.prototype.hasOwnProperty.call(rawDiffAlarms, i)) {
           diffGateLines.push('  <invalid>');
           continue;
@@ -1095,19 +1179,27 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
 
   const startTideNote =
     (g.startTide ?? null) !== null ? ` startTide=T${safeScalarString(g.startTide)}` : '';
-  const preAppliedCount = Array.isArray(g.preAppliedUpgrades) ? g.preAppliedUpgrades.length : 0;
+  const preAppliedCount = safeArrayLength(g.preAppliedUpgrades) ?? 0;
   const preAppliedNote = preAppliedCount > 0 ? `(pre=${preAppliedCount})` : '';
-  const seenKindsStr = isPlainRecord(g.seenAshlingKinds)
-    ? Object.entries(g.seenAshlingKinds)
-        .map(([kind, count]) => `${kind}:${safeScalarString(count)}`)
-        .join(', ') || 'none'
-    : '<invalid>';
+  let seenKindsStr: string;
+  if (isPlainRecord(g.seenAshlingKinds)) {
+    try {
+      seenKindsStr =
+        Object.entries(g.seenAshlingKinds)
+          .map(([kind, count]) => `${kind}:${safeScalarString(count)}`)
+          .join(', ') || 'none';
+    } catch {
+      seenKindsStr = '<invalid>';
+    }
+  } else {
+    seenKindsStr = '<invalid>';
+  }
   const coverageWarnings: string[] = [];
   const appendEntityCoverageWarning = (labelKey: string, value: unknown): void => {
-    const badReason = formatInvalidEntityIdListReason(value);
+    const badReason = safeFormatInvalidEntityIdListReason(value);
     if (badReason !== null) {
       coverageWarnings.push(`${labelKey}=<invalid: ${badReason}>`);
-    } else if (Array.isArray(value) && value.length > 0) {
+    } else if (safeIsArray(value) && (safeArrayLength(value) ?? 0) > 0) {
       coverageWarnings.push(`${labelKey}=[${Array.prototype.join.call(value, ', ')}]`);
     }
   };
@@ -1128,8 +1220,8 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
   );
   let tier0Ratio: number | null = null;
   if (
-    Array.isArray(g.throttleTierFrames) &&
-    g.throttleTierFrames.length === 4 &&
+    safeIsArray(g.throttleTierFrames) &&
+    safeArrayLength(g.throttleTierFrames) === 4 &&
     typeof g.combatFrames === 'number' &&
     Number.isInteger(g.combatFrames) &&
     g.combatFrames > 0
@@ -1159,13 +1251,14 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
   );
 
   let bossStr: string;
-  if (!Array.isArray(g.bossEncounters)) {
+  const bossLen = safeArrayLength(g.bossEncounters);
+  if (!safeIsArray(g.bossEncounters) || bossLen === null) {
     bossStr = '<invalid>';
-  } else if (g.bossEncounters.length === 0) {
+  } else if (bossLen === 0) {
     bossStr = 'no';
   } else {
     const bossParts: string[] = [];
-    for (let i = 0; i < g.bossEncounters.length; i += 1) {
+    for (let i = 0; i < bossLen; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(g.bossEncounters, i)) {
         bossParts.push('<invalid>');
         continue;
@@ -1175,19 +1268,22 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
         bossParts.push('<invalid>');
         continue;
       }
-      bossParts.push(`T${safeScalarString(b['tide'])}:${b['defeated'] ? 'defeated' : 'alive'}`);
+      bossParts.push(
+        `T${safeScalarString(readOwnRecordProp(b, 'tide'))}:${readOwnRecordProp(b, 'defeated') ? 'defeated' : 'alive'}`,
+      );
     }
     bossStr = bossParts.join(',');
   }
 
   let screenshotsLine: string;
-  if (!Array.isArray(report.screenshots)) {
+  const screenshotsLen = safeArrayLength(report.screenshots);
+  if (!safeIsArray(report.screenshots) || screenshotsLen === null) {
     screenshotsLine = '  screenshots (<invalid>): <invalid>';
-  } else if (report.screenshots.length === 0) {
+  } else if (screenshotsLen === 0) {
     screenshotsLine = '  screenshots (0): none';
   } else {
     const shotParts: string[] = [];
-    for (let i = 0; i < report.screenshots.length; i += 1) {
+    for (let i = 0; i < screenshotsLen; i += 1) {
       if (!Object.prototype.hasOwnProperty.call(report.screenshots, i)) {
         shotParts.push('<invalid>');
         continue;
@@ -1198,10 +1294,10 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
         continue;
       }
       shotParts.push(
-        `${safeScalarString(s['key'])}=${safeScalarString(s['path'])}(${safeScalarString(s['bytes'])}B)`,
+        `${safeScalarString(readOwnRecordProp(s, 'key'))}=${safeScalarString(readOwnRecordProp(s, 'path'))}(${safeScalarString(readOwnRecordProp(s, 'bytes'))}B)`,
       );
     }
-    screenshotsLine = `  screenshots (${report.screenshots.length}): ${shotParts.join(' | ')}`;
+    screenshotsLine = `  screenshots (${screenshotsLen}): ${shotParts.join(' | ')}`;
   }
 
   const wallSecLabel =
@@ -1209,14 +1305,53 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
       ? `${(p.wallDurationMs / 1000).toFixed(2)}s`
       : 'n/a';
   const pRecord = p as unknown as Record<string, unknown> | null;
-  const rawOwnEnv = readOwnRecordProp(report, 'environment');
-  const ownPhaserMode = isPlainRecord(rawOwnEnv)
-    ? readOwnRecordProp(rawOwnEnv, 'phaserMode')
-    : undefined;
+  const envRecord = env as unknown as Record<string, unknown> | null;
+  const rawViewport = envRecord !== null ? readOwnRecordProp(envRecord, 'viewport') : undefined;
+  const viewport = isPlainRecord(rawViewport) ? rawViewport : null;
+  const vpWidth = viewport !== null ? readOwnRecordProp(viewport, 'width') : undefined;
+  const vpHeight = viewport !== null ? readOwnRecordProp(viewport, 'height') : undefined;
+  const vpDpr = viewport !== null ? readOwnRecordProp(viewport, 'dpr') : undefined;
+  const vpMobileNote =
+    viewport !== null && readOwnRecordProp(viewport, 'mobile') === true ? '(mobile)' : '';
+  const rawRafDtMs = pRecord !== null ? readOwnRecordProp(pRecord, 'rafDtMs') : undefined;
+  const rafDtMs = isPlainRecord(rawRafDtMs) ? rawRafDtMs : null;
+  const rafDtP50 = rafDtMs !== null ? readOwnRecordProp(rafDtMs, 'p50') : undefined;
+  const rafDtP95 = rafDtMs !== null ? readOwnRecordProp(rafDtMs, 'p95') : undefined;
+  const rafDtP99 = rafDtMs !== null ? readOwnRecordProp(rafDtMs, 'p99') : undefined;
+  const rawCombatFrameWorkMs =
+    pRecord !== null ? readOwnRecordProp(pRecord, 'combatFrameWorkMs') : undefined;
+  const combatFrameWorkMs = isPlainRecord(rawCombatFrameWorkMs) ? rawCombatFrameWorkMs : null;
+  const combatWorkP50 =
+    combatFrameWorkMs !== null ? readOwnRecordProp(combatFrameWorkMs, 'p50') : undefined;
+  const combatWorkP95 =
+    combatFrameWorkMs !== null ? readOwnRecordProp(combatFrameWorkMs, 'p95') : undefined;
+  const combatWorkP99 =
+    combatFrameWorkMs !== null ? readOwnRecordProp(combatFrameWorkMs, 'p99') : undefined;
+  const rawSimActiveCombatFrameWorkMs =
+    pRecord !== null ? readOwnRecordProp(pRecord, 'simActiveCombatFrameWorkMs') : undefined;
+  const simActiveCombatFrameWorkMs = isPlainRecord(rawSimActiveCombatFrameWorkMs)
+    ? rawSimActiveCombatFrameWorkMs
+    : null;
+  const simActiveWorkP50 =
+    simActiveCombatFrameWorkMs !== null
+      ? readOwnRecordProp(simActiveCombatFrameWorkMs, 'p50')
+      : undefined;
+  const simActiveWorkP95 =
+    simActiveCombatFrameWorkMs !== null
+      ? readOwnRecordProp(simActiveCombatFrameWorkMs, 'p95')
+      : undefined;
+  const simActiveWorkP99 =
+    simActiveCombatFrameWorkMs !== null
+      ? readOwnRecordProp(simActiveCombatFrameWorkMs, 'p99')
+      : undefined;
+  const rawHeapSummary = pRecord !== null ? readOwnRecordProp(pRecord, 'heapSummary') : undefined;
+  const heapSummary = isPlainRecord(rawHeapSummary) ? rawHeapSummary : null;
+  const heapSlope =
+    heapSummary !== null ? readOwnRecordProp(heapSummary, 'slopeMbPer1kFrames') : undefined;
+  const ownPhaserMode = envRecord !== null ? readOwnRecordProp(envRecord, 'phaserMode') : undefined;
   const phaserModeStr = safeScalarString(ownPhaserMode ?? 'n/a');
-  const ownReducedMotion = isPlainRecord(rawOwnEnv)
-    ? readOwnRecordProp(rawOwnEnv, 'reducedMotion')
-    : undefined;
+  const ownReducedMotion =
+    envRecord !== null ? readOwnRecordProp(envRecord, 'reducedMotion') : undefined;
   const reducedMotionNote = ownReducedMotion === true ? ' WARN(reducedMotion=true)' : '';
   const ownSteadyStartMb =
     pRecord !== null ? readOwnRecordProp(pRecord, 'cdpPostGcSteadyStartMb') : undefined;
@@ -1226,13 +1361,13 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
       : '';
 
   return [
-    `[${safeLabel}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(env?.viewport?.width)}x${safeScalarString(env?.viewport?.height)}@${safeScalarString(env?.viewport?.dpr)}x${env?.viewport?.mobile === true ? '(mobile)' : ''} pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr} qa=${qaHashStr} phaser=${phaserModeStr}${stressTargetsNote}${reducedMotionNote}`,
+    `[${safeLabel}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(vpWidth)}x${safeScalarString(vpHeight)}@${safeScalarString(vpDpr)}x${vpMobileNote} pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr} qa=${qaHashStr} phaser=${phaserModeStr}${stressTargetsNote}${reducedMotionNote}`,
     `  gameplay: tide=${safeScalarString(g.finalTide)} tick=${safeScalarString(g.finalTick)} frames=${safeScalarString(g.renderedFrames)}(measured=${safeScalarString(g.measuredFrames)}${warmupNote}) kills=${safeScalarString(g.kills)} redline=${formatDisplayRatioPct(redlineRatio)} overheated=${formatDisplayRatioPct(overheatedRatio)} t0=${formatDisplayRatioPct(tier0Ratio)} overheats=${safeScalarString(g.overheatCount)} throttleDown=${safeScalarString(g.throttleDownCount)} throttleUp=${safeScalarString(g.throttleUpCount)}(obs=${safeScalarString(g.observedThrottleChanges)}) upgrades=${safeScalarString(g.upgradesPickedCount)}${preAppliedNote} boss=${bossStr} damageOverlapsPeak=${safeScalarString(g.damageOverlapsPeak)} consoleErrors=${safeScalarString(g.consoleErrorCount)}`,
     `  hpByTide: ${hpCurve}`,
     ...diffGateLines,
     `  peaksByTide: ${peaks}`,
     coverageLine,
-    `  perf: wall=${wallSecLabel}${pauseNote} combatFps=${safeScalarString(p?.combatEffectiveFps)} allFps=${safeScalarString(p?.effectiveFps)} rafDt(p50/p95/p99)=${safeScalarString(p?.rafDtMs?.p50)}/${safeScalarString(p?.rafDtMs?.p95)}/${safeScalarString(p?.rafDtMs?.p99)}ms combatWork(p50/p95/p99)=${safeScalarString(p?.combatFrameWorkMs?.p50)}/${safeScalarString(p?.combatFrameWorkMs?.p95)}/${safeScalarString(p?.combatFrameWorkMs?.p99)}ms simActive=${safeScalarString(p?.simActiveCombatFrameWorkMs?.p50)}/${safeScalarString(p?.simActiveCombatFrameWorkMs?.p95)}/${safeScalarString(p?.simActiveCombatFrameWorkMs?.p99)}ms frz=${formatDisplayRatioPct(hitstopFrozenRatio)} longTasks(boot=${safeScalarString(p?.bootLongTaskCount)}/combat=${safeScalarString(p?.combatLongTaskCount)}, combatMax=${safeScalarString(p?.combatMaxLongTaskMs)}ms) heapSlope=${safeScalarString(p?.heapSummary?.slopeMbPer1kFrames ?? 'n/a')}MB/1kf gcDelta=${safeScalarString(p?.cdpRetainedDeltaMb ?? 'n/a')}MB${steadyHeapNote} cdpHeap=${safeScalarString(p?.cdpJsHeapUsedMb ?? 'n/a')}MB coi=${safeScalarString(env?.crossOriginIsolated)} timerRes=${safeScalarString(env?.timerResolutionMs)}ms renderer=${safeScalarString(env?.rendererType)}`,
+    `  perf: wall=${wallSecLabel}${pauseNote} combatFps=${safeScalarString(p?.combatEffectiveFps)} allFps=${safeScalarString(p?.effectiveFps)} rafDt(p50/p95/p99)=${safeScalarString(rafDtP50)}/${safeScalarString(rafDtP95)}/${safeScalarString(rafDtP99)}ms combatWork(p50/p95/p99)=${safeScalarString(combatWorkP50)}/${safeScalarString(combatWorkP95)}/${safeScalarString(combatWorkP99)}ms simActive=${safeScalarString(simActiveWorkP50)}/${safeScalarString(simActiveWorkP95)}/${safeScalarString(simActiveWorkP99)}ms frz=${formatDisplayRatioPct(hitstopFrozenRatio)} longTasks(boot=${safeScalarString(p?.bootLongTaskCount)}/combat=${safeScalarString(p?.combatLongTaskCount)}, combatMax=${safeScalarString(p?.combatMaxLongTaskMs)}ms) heapSlope=${safeScalarString(heapSlope ?? 'n/a')}MB/1kf gcDelta=${safeScalarString(p?.cdpRetainedDeltaMb ?? 'n/a')}MB${steadyHeapNote} cdpHeap=${safeScalarString(p?.cdpJsHeapUsedMb ?? 'n/a')}MB coi=${safeScalarString(env?.crossOriginIsolated)} timerRes=${safeScalarString(env?.timerResolutionMs)}ms renderer=${safeScalarString(env?.rendererType)}`,
     screenshotsLine,
   ].join('\n');
 }
@@ -1252,13 +1387,14 @@ export function formatPolicyPairSummary(
   const tier0Ratio =
     typeof rawTier0 === 'number' && Number.isFinite(rawTier0) ? rawTier0 : null;
   const rawAlarms = evalObj?.['alarms'];
-  const alarmCount = Array.isArray(rawAlarms) ? String(rawAlarms.length) : 'n/a';
+  const alarmLen = safeArrayLength(rawAlarms);
+  const alarmCount = alarmLen !== null ? String(alarmLen) : 'n/a';
   return `[PolicyPairGate] turret=${safeScalarString(g?.turretId ?? 'n/a')} passed=${safeScalarString(evalObj?.['passed'])} tacticalTier0Ratio=${formatDisplayRatioPct(tier0Ratio)} redline=${formatDisplayRatioPct(redlineRatio)} alarms=${alarmCount}`;
 }
 
-function isExoticObjectSafe(value: object): boolean {
+function isNodeUtilExoticObjectSafe(value: object): boolean {
   try {
-    return isExoticObject(value);
+    return isNodeUtilExoticObject(value);
   } catch {
     return true;
   }
@@ -1365,7 +1501,7 @@ export function formatMultiRunSpreadSummary(
     const kind = reports === null ? 'null' : typeof reports;
     return `[MultiRunSpread] <invalid reports: ${kind}>${thresholdNote}`;
   }
-  if (isExoticObjectSafe(reports)) {
+  if (isNodeUtilExoticObjectSafe(reports)) {
     return `[MultiRunSpread] <invalid reports: proxy>${thresholdNote}`;
   }
   if (!isPlainArraySafe(reports)) {
@@ -1491,24 +1627,37 @@ function readOwnRecordProp(obj: Record<string, unknown>, key: string): unknown {
 
 type ExoticObjectPredicate = (value: unknown) => boolean;
 
-function loadNodeUtilExoticPredicates(): readonly ExoticObjectPredicate[] {
+const REFLECT_APPLY = Reflect.apply;
+const FINALIZATION_UNREGISTER_DUMMY_TOKEN: Readonly<Record<string, never>> = Object.freeze({});
+const EMPTY_PROBE_ARGS: readonly unknown[] = Object.freeze([]);
+const HEADER_PROBE_ARGS: readonly unknown[] = Object.freeze(['x']);
+const UNREGISTER_PROBE_ARGS: readonly unknown[] = Object.freeze([
+  FINALIZATION_UNREGISTER_DUMMY_TOKEN,
+]);
+
+function loadNodeUtilExoticInfo(): {
+  readonly predicates: readonly ExoticObjectPredicate[];
+  readonly isProxy: ExoticObjectPredicate | null;
+} {
   try {
     const loader: unknown =
       typeof process === 'object' && process !== null
         ? Reflect.get(process, 'getBuiltinModule')
         : undefined;
     if (typeof loader !== 'function') {
-      return [];
+      return { predicates: [], isProxy: null };
     }
     const utilMod: unknown = (loader as (id: string) => unknown).call(process, 'node:util');
     if (typeof utilMod !== 'object' || utilMod === null) {
-      return [];
+      return { predicates: [], isProxy: null };
     }
     const typesObj: unknown = Reflect.get(utilMod, 'types');
     if (typeof typesObj !== 'object' || typesObj === null) {
-      return [];
+      return { predicates: [], isProxy: null };
     }
+    // Place isProxy FIRST so Proxies are caught in V8 C++ before any JS brand probe can run.
     const predicateNames: readonly string[] = [
+      'isProxy',
       'isArgumentsObject',
       'isDate',
       'isRegExp',
@@ -1529,26 +1678,217 @@ function loadNodeUtilExoticPredicates(): readonly ExoticObjectPredicate[] {
       'isExternal',
       'isCryptoKey',
       'isKeyObject',
-      'isProxy',
     ];
     const predicates: ExoticObjectPredicate[] = [];
+    let isProxy: ExoticObjectPredicate | null = null;
     for (let i = 0; i < predicateNames.length; i += 1) {
-      const fn: unknown = Reflect.get(typesObj, predicateNames[i]!);
+      const name = predicateNames[i]!;
+      const fn: unknown = Reflect.get(typesObj, name);
       if (typeof fn === 'function') {
-        predicates.push(fn as ExoticObjectPredicate);
+        const pred = fn as ExoticObjectPredicate;
+        predicates.push(pred);
+        if (name === 'isProxy') {
+          isProxy = pred;
+        }
       }
     }
-    return predicates;
+    return { predicates, isProxy };
   } catch {
-    return [];
+    return { predicates: [], isProxy: null };
   }
 }
 
-const EXOTIC_OBJECT_PREDICATES: readonly ExoticObjectPredicate[] = loadNodeUtilExoticPredicates();
+function readGlobalConstructor(root: object, path: readonly string[]): object | null {
+  let curr: unknown = root;
+  for (let i = 0; i < path.length; i += 1) {
+    if ((typeof curr !== 'object' && typeof curr !== 'function') || curr === null) {
+      return null;
+    }
+    curr = Reflect.get(curr, path[i]!);
+  }
+  return (typeof curr === 'object' || typeof curr === 'function') && curr !== null
+    ? (curr as object)
+    : null;
+}
 
-function isExoticObject(value: object): boolean {
+function readPrototypeObject(ctor: object | null): object | null {
+  if (ctor === null) {
+    return null;
+  }
+  const proto: unknown = Reflect.get(ctor, 'prototype');
+  return typeof proto === 'object' && proto !== null ? proto : null;
+}
+
+function makeBrandProbe(
+  fn: unknown,
+  args: readonly unknown[] = EMPTY_PROBE_ARGS,
+): ExoticObjectPredicate | null {
+  if (typeof fn !== 'function') {
+    return null;
+  }
+  const probeFn = fn as (...probeArgs: readonly unknown[]) => unknown;
+  return (value: unknown): boolean => {
+    try {
+      REFLECT_APPLY(probeFn, value, args);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+function makeGetterBrandProbe(
+  root: object,
+  ctorPath: readonly string[],
+  propName: string,
+): ExoticObjectPredicate | null {
+  try {
+    const proto = readPrototypeObject(readGlobalConstructor(root, ctorPath));
+    if (proto === null) {
+      return null;
+    }
+    const desc = Object.getOwnPropertyDescriptor(proto, propName);
+    return makeBrandProbe(desc?.get);
+  } catch {
+    return null;
+  }
+}
+
+function makeMethodBrandProbe(
+  root: object,
+  ctorPath: readonly string[],
+  methodName: string,
+  args: readonly unknown[] = EMPTY_PROBE_ARGS,
+): ExoticObjectPredicate | null {
+  try {
+    const proto = readPrototypeObject(readGlobalConstructor(root, ctorPath));
+    if (proto === null) {
+      return null;
+    }
+    const desc = Object.getOwnPropertyDescriptor(proto, methodName);
+    return makeBrandProbe(desc?.value, args);
+  } catch {
+    return null;
+  }
+}
+
+function makeEventTargetBrandProbe(root: object): ExoticObjectPredicate | null {
+  try {
+    const ctor = readGlobalConstructor(root, ['EventTarget']);
+    if (typeof ctor !== 'function') {
+      return null;
+    }
+    const sample: unknown = Reflect.construct(ctor as new () => object, []);
+    if (typeof sample !== 'object' || sample === null) {
+      return null;
+    }
+    const kEventsSym = Object.getOwnPropertySymbols(sample).find(
+      (sym) => sym.description === 'kEvents',
+    );
+    if (kEventsSym === undefined) {
+      return null;
+    }
+    return (value: unknown): boolean =>
+      typeof value === 'object' &&
+      value !== null &&
+      Object.prototype.hasOwnProperty.call(value, kEventsSym);
+  } catch {
+    return null;
+  }
+}
+
+function loadNativeBrandProbes(): readonly ExoticObjectPredicate[] {
+  const root: object = globalThis;
+  const candidates: readonly (ExoticObjectPredicate | null)[] = [
+    makeGetterBrandProbe(root, ['URL'], 'href'),
+    makeGetterBrandProbe(root, ['URLSearchParams'], 'size'),
+    makeMethodBrandProbe(root, ['WeakRef'], 'deref'),
+    makeMethodBrandProbe(root, ['FinalizationRegistry'], 'unregister', UNREGISTER_PROBE_ARGS),
+    makeGetterBrandProbe(root, ['TextEncoder'], 'encoding'),
+    makeGetterBrandProbe(root, ['TextDecoder'], 'encoding'),
+    makeGetterBrandProbe(root, ['AbortController'], 'signal'),
+    makeGetterBrandProbe(root, ['AbortSignal'], 'aborted'),
+    makeEventTargetBrandProbe(root),
+    makeGetterBrandProbe(root, ['Event'], 'type'),
+    makeMethodBrandProbe(root, ['Headers'], 'has', HEADER_PROBE_ARGS),
+    makeGetterBrandProbe(root, ['Request'], 'url'),
+    makeGetterBrandProbe(root, ['Response'], 'status'),
+    makeMethodBrandProbe(root, ['FormData'], 'has', HEADER_PROBE_ARGS),
+    makeGetterBrandProbe(root, ['Blob'], 'size'),
+    makeGetterBrandProbe(root, ['MessagePort'], 'onmessage'),
+    makeGetterBrandProbe(root, ['BroadcastChannel'], 'name'),
+    makeGetterBrandProbe(root, ['ReadableStream'], 'locked'),
+    makeGetterBrandProbe(root, ['WritableStream'], 'locked'),
+    makeGetterBrandProbe(root, ['TransformStream'], 'readable'),
+    makeGetterBrandProbe(root, ['DOMException'], 'code'),
+    makeGetterBrandProbe(root, ['TextEncoderStream'], 'encoding'),
+    makeGetterBrandProbe(root, ['TextDecoderStream'], 'encoding'),
+    makeGetterBrandProbe(root, ['CompressionStream'], 'readable'),
+    makeGetterBrandProbe(root, ['DecompressionStream'], 'readable'),
+    makeGetterBrandProbe(root, ['Crypto'], 'subtle'),
+    makeMethodBrandProbe(root, ['Intl', 'DateTimeFormat'], 'resolvedOptions'),
+    makeMethodBrandProbe(root, ['Intl', 'NumberFormat'], 'resolvedOptions'),
+    makeMethodBrandProbe(root, ['Intl', 'Collator'], 'resolvedOptions'),
+    makeMethodBrandProbe(root, ['Intl', 'PluralRules'], 'resolvedOptions'),
+    makeMethodBrandProbe(root, ['Intl', 'RelativeTimeFormat'], 'resolvedOptions'),
+    makeMethodBrandProbe(root, ['Intl', 'ListFormat'], 'resolvedOptions'),
+    makeMethodBrandProbe(root, ['Intl', 'Segmenter'], 'resolvedOptions'),
+    makeMethodBrandProbe(root, ['Intl', 'DisplayNames'], 'resolvedOptions'),
+    makeGetterBrandProbe(root, ['Intl', 'Locale'], 'baseName'),
+    makeMethodBrandProbe(root, ['Intl', 'DurationFormat'], 'resolvedOptions'),
+  ];
+  const probes: ExoticObjectPredicate[] = [];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const probe = candidates[i];
+    if (probe !== null && probe !== undefined) {
+      probes.push(probe);
+    }
+  }
+  return probes;
+}
+
+const NODE_UTIL_EXOTIC_INFO = loadNodeUtilExoticInfo();
+const NODE_UTIL_IS_PROXY: ExoticObjectPredicate | null = NODE_UTIL_EXOTIC_INFO.isProxy;
+const EXOTIC_OBJECT_PREDICATES: readonly ExoticObjectPredicate[] = NODE_UTIL_EXOTIC_INFO.predicates;
+const NATIVE_BRAND_PROBES: readonly ExoticObjectPredicate[] = loadNativeBrandProbes();
+
+function isProxyObjectSafe(value: unknown): boolean {
+  if (NODE_UTIL_IS_PROXY === null) {
+    return false;
+  }
+  try {
+    return NODE_UTIL_IS_PROXY(value);
+  } catch {
+    return false;
+  }
+}
+
+function isLiveProxyObjectSafe(value: unknown): boolean {
+  if (!isProxyObjectSafe(value)) {
+    return false;
+  }
+  try {
+    // ES IsArray inspects [[ProxyHandler]] / [[ProxyTarget]] internal slots directly
+    // (0 handler traps) and throws TypeError on revoked Proxies.
+    Array.isArray(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isNodeUtilExoticObject(value: object): boolean {
   for (let i = 0; i < EXOTIC_OBJECT_PREDICATES.length; i += 1) {
     if (EXOTIC_OBJECT_PREDICATES[i]!(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchesNativeBrandProbe(value: object): boolean {
+  for (let i = 0; i < NATIVE_BRAND_PROBES.length; i += 1) {
+    if (NATIVE_BRAND_PROBES[i]!(value)) {
       return true;
     }
   }
@@ -1560,26 +1900,48 @@ function isPlainSubRecord(value: unknown): value is Record<string, unknown> {
     return false;
   }
   try {
+    // Phase 1 (pure V8 C++ internal slots & own-property checks; 0 Proxy traps):
+    // Reject value or any prototype-chain node that is a Proxy / V8 exotic object,
+    // defines constructor / Symbol.toStringTag, or exceeds depth 16 BEFORE running
+    // any JS brand probe that could walk up to a prototype Proxy.
     if (
-      isExoticObject(value) ||
+      isNodeUtilExoticObject(value) ||
       Object.prototype.hasOwnProperty.call(value, Symbol.toStringTag)
     ) {
       return false;
     }
     let proto: unknown = Object.getPrototypeOf(value);
     let depth = 0;
+    let chainProtos: object[] | null = null;
     while (proto !== null && proto !== Object.prototype) {
       depth += 1;
       if (
         depth > 16 ||
         typeof proto !== 'object' ||
-        isExoticObject(proto) ||
+        isNodeUtilExoticObject(proto) ||
         Object.prototype.hasOwnProperty.call(proto, 'constructor') ||
         Object.prototype.hasOwnProperty.call(proto, Symbol.toStringTag)
       ) {
         return false;
       }
+      if (chainProtos === null) {
+        chainProtos = [proto];
+      } else {
+        chainProtos.push(proto);
+      }
       proto = Object.getPrototypeOf(proto);
+    }
+    // Phase 2 (JS native brand probes): safe once value and its entire prototype
+    // chain are verified free of Proxies and V8 exotic objects.
+    if (matchesNativeBrandProbe(value)) {
+      return false;
+    }
+    if (chainProtos !== null) {
+      for (let i = 0; i < chainProtos.length; i += 1) {
+        if (matchesNativeBrandProbe(chainProtos[i]!)) {
+          return false;
+        }
+      }
     }
   } catch {
     return false;
@@ -2334,8 +2696,15 @@ export function formatComparableHighVarianceWarning(
   warnThresholdRatio?: number,
   options?: ComparableMultiRunSpreadOptions,
 ): string | null {
+  if (isLiveProxyObjectSafe(result)) {
+    return '[MultiRunSpread] HIGH VARIANCE WARNING: invalid result (<invalid result: proxy>) — cross-build attribution requires interleaved A/B re-test.';
+  }
   if (!isPlainRecord(result)) {
     return null;
+  }
+  if (!isPlainSubRecord(result)) {
+    const kind = isProxyObjectSafe(result) ? 'proxy' : 'non-plain-object';
+    return `[MultiRunSpread] HIGH VARIANCE WARNING: invalid result (<invalid result: ${kind}>) — cross-build attribution requires interleaved A/B re-test.`;
   }
   const spreadRead = readOwnSubRecordChecked(result, 'spread');
   const simActiveSpreadRead = readOwnSubRecordChecked(result, 'simActiveSpread');
@@ -2683,8 +3052,15 @@ export function formatComparableMultiRunSpreadSummary(
   warnThresholdRatio?: number,
   options?: ComparableMultiRunSpreadOptions,
 ): string {
+  if (isLiveProxyObjectSafe(result)) {
+    return '[MultiRunSpread] <invalid result: proxy>';
+  }
   if (!isPlainRecord(result)) {
     const kind = result === null ? 'null' : safeIsArray(result) ? 'array' : typeof result;
+    return `[MultiRunSpread] <invalid result: ${kind}>`;
+  }
+  if (!isPlainSubRecord(result)) {
+    const kind = isProxyObjectSafe(result) ? 'proxy' : 'non-plain-object';
     return `[MultiRunSpread] <invalid result: ${kind}>`;
   }
   const spreadRead = readOwnSubRecordChecked(result, 'spread');
@@ -2864,7 +3240,7 @@ function canonicalizeMismatchValue(
     }
     seen.add(value);
     try {
-      const isArr = Array.isArray(value);
+      const isArr = safeIsArray(value);
       const proto: unknown = Object.getPrototypeOf(value);
       if (isArr) {
         if (proto !== Array.prototype) {
@@ -2976,7 +3352,7 @@ export function finalizeCliDeterminismVerification(
 
   if (!isPlainRecord(verification)) {
     const kind =
-      verification === null ? 'null' : Array.isArray(verification) ? 'array' : typeof verification;
+      verification === null ? 'null' : safeIsArray(verification) ? 'array' : typeof verification;
     const missingRun = undefined as unknown as PlaytestRunReport;
     const run1Validation = validateRunReport('Run 1', missingRun, validationOptions);
     const run2Validation = validateRunReport('Run 2', missingRun, validationOptions);
@@ -3049,16 +3425,18 @@ export function finalizeCliDeterminismVerification(
 
   let rawMismatchesValid = true;
   const rawMismatches = readOwnRecordProp(verification, 'mismatches');
-  if (!Array.isArray(rawMismatches)) {
+  const rawMismatchesLen = safeArrayLength(rawMismatches);
+  if (!safeIsArray(rawMismatches) || rawMismatchesLen === null) {
     rawMismatchesValid = false;
-    const kind = rawMismatches === null ? 'null' : typeof rawMismatches;
+    const kind =
+      rawMismatches === null ? 'null' : safeIsArray(rawMismatches) ? 'array' : typeof rawMismatches;
     pushUniqueMismatch({
       field: 'verification.mismatches',
       run1: `<invalid:${kind}>`,
       run2: null,
     });
   } else {
-    for (let i = 0; i < rawMismatches.length; i += 1) {
+    for (let i = 0; i < rawMismatchesLen; i += 1) {
       try {
         if (!Object.prototype.hasOwnProperty.call(rawMismatches, i)) {
           rawMismatchesValid = false;
@@ -3223,16 +3601,24 @@ export function finalizeCliDeterminismVerification(
   // [R90-7] Independently re-run compareDeterminism whenever both runs have gameplay & environment sections
   // so tampered `{ verified: true, mismatches: [] }` payloads can never hide cross-run divergence or paired invalidity.
   if (g1Rec !== null && g2Rec !== null && e1Rec !== null && e2Rec !== null) {
-    const recomputedMismatches = compareDeterminism(
-      rawRun1 as PlaytestRunReport,
-      rawRun2 as PlaytestRunReport,
-      {
-        allowDirty: validationOptions.allowDirty === true,
-        allowUnrecognizedEntities: validationOptions.allowUnrecognizedEntities === true,
-      },
-    );
-    for (let i = 0; i < recomputedMismatches.length; i += 1) {
-      pushUniqueMismatch(recomputedMismatches[i]!);
+    try {
+      const recomputedMismatches = compareDeterminism(
+        rawRun1 as PlaytestRunReport,
+        rawRun2 as PlaytestRunReport,
+        {
+          allowDirty: validationOptions.allowDirty === true,
+          allowUnrecognizedEntities: validationOptions.allowUnrecognizedEntities === true,
+        },
+      );
+      for (let i = 0; i < recomputedMismatches.length; i += 1) {
+        pushUniqueMismatch(recomputedMismatches[i]!);
+      }
+    } catch {
+      pushUniqueMismatch({
+        field: 'determinism.compare',
+        run1: '<thrown>',
+        run2: '<thrown>',
+      });
     }
   }
 
@@ -3253,10 +3639,18 @@ export function finalizeCliDeterminismVerification(
         continue;
       }
       const list = side === 'run1' ? entry.run1 : entry.run2;
-      if (Array.isArray(list)) {
-        for (let j = 0; j < list.length; j += 1) {
-          if (Object.prototype.hasOwnProperty.call(list, j) && typeof list[j] === 'string') {
-            existingMessages.add(list[j]!);
+      const listLen = safeArrayLength(list);
+      if (safeIsArray(list) && listLen !== null) {
+        for (let j = 0; j < listLen; j += 1) {
+          try {
+            if (Object.prototype.hasOwnProperty.call(list, j)) {
+              const item: unknown = list[j];
+              if (typeof item === 'string') {
+                existingMessages.add(item);
+              }
+            }
+          } catch {
+            // Ignore unreadable entries from hostile arrays/proxies
           }
         }
       }
@@ -3276,22 +3670,36 @@ export function finalizeCliDeterminismVerification(
       );
     }
   };
-  appendUncoveredProvenanceIssues(
-    'run1.provenance',
-    'run1',
-    validateDeterminismObservedCombatExecution(rawRun1 as PlaytestRunReport, 'run1'),
-  );
-  appendUncoveredProvenanceIssues(
-    'run2.provenance',
-    'run2',
-    validateDeterminismObservedCombatExecution(rawRun2 as PlaytestRunReport, 'run2'),
-  );
+  if (r1Rec !== null) {
+    let run1ObservedIssues: readonly string[];
+    try {
+      run1ObservedIssues = validateDeterminismObservedCombatExecution(
+        rawRun1 as PlaytestRunReport,
+        'run1',
+      );
+    } catch {
+      run1ObservedIssues = ['run1: unreadable/corrupted report field during observed combat check'];
+    }
+    appendUncoveredProvenanceIssues('run1.provenance', 'run1', run1ObservedIssues);
+  }
+  if (r2Rec !== null) {
+    let run2ObservedIssues: readonly string[];
+    try {
+      run2ObservedIssues = validateDeterminismObservedCombatExecution(
+        rawRun2 as PlaytestRunReport,
+        'run2',
+      );
+    } catch {
+      run2ObservedIssues = ['run2: unreadable/corrupted report field during observed combat check'];
+    }
+    appendUncoveredProvenanceIssues('run2.provenance', 'run2', run2ObservedIssues);
+  }
 
   // [R102-6] Enforce optional caller-supplied expected run options (via 3rd arg and/or own options.expectedOptions)
   const enforceExpectedOptionsSource = (sourceField: string, rawExpected: unknown): void => {
     if (!isPlainRecord(rawExpected)) {
       const kind =
-        rawExpected === null ? 'null' : Array.isArray(rawExpected) ? 'array' : typeof rawExpected;
+        rawExpected === null ? 'null' : safeIsArray(rawExpected) ? 'array' : typeof rawExpected;
       pushUniqueMismatch({
         field: sourceField,
         run1: `<invalid:${kind}>`,
@@ -3299,25 +3707,36 @@ export function finalizeCliDeterminismVerification(
       });
       return;
     }
-    const optionMismatches = collectDeterminismExpectedOptionMismatches(
-      rawExpected,
-      rawRun1 as PlaytestRunReport,
-      rawRun2 as PlaytestRunReport,
-      { requireCoreOptions: false },
-    );
-    for (let i = 0; i < optionMismatches.length; i += 1) {
-      pushUniqueMismatch(optionMismatches[i]!);
+    try {
+      const optionMismatches = collectDeterminismExpectedOptionMismatches(
+        rawExpected,
+        rawRun1 as PlaytestRunReport,
+        rawRun2 as PlaytestRunReport,
+        { requireCoreOptions: false },
+      );
+      for (let i = 0; i < optionMismatches.length; i += 1) {
+        pushUniqueMismatch(optionMismatches[i]!);
+      }
+    } catch {
+      pushUniqueMismatch({
+        field: sourceField,
+        run1: '<invalid:<thrown>>',
+        run2: null,
+      });
     }
   };
   if (expectedOptions !== undefined) {
     enforceExpectedOptionsSource('options', expectedOptions);
   }
-  if (
-    optRec !== null &&
-    Object.prototype.hasOwnProperty.call(optRec, 'expectedOptions') &&
-    optRec['expectedOptions'] !== undefined
-  ) {
-    enforceExpectedOptionsSource('options.expectedOptions', optRec['expectedOptions']);
+  const ownExpectedProp = readOwnPropSafe(optRec, 'expectedOptions');
+  if (ownExpectedProp.threw) {
+    pushUniqueMismatch({
+      field: 'options.expectedOptions',
+      run1: '<invalid:<thrown>>',
+      run2: null,
+    });
+  } else if (ownExpectedProp.present && ownExpectedProp.value !== undefined) {
+    enforceExpectedOptionsSource('options.expectedOptions', ownExpectedProp.value);
   }
 
   if (!run1Validation.ok) {
@@ -3441,8 +3860,10 @@ async function main(): Promise<void> {
     const result = evaluateComparableMultiRunSpread(reports);
     console.log(formatComparableMultiRunSpreadSummary(result));
     if (result.comparable !== true) {
-      const issues = Array.isArray(result.issues) ? result.issues : [];
-      for (let i = 0; i < issues.length; i += 1) {
+      const issuesLen = safeArrayLength(result.issues);
+      const issues = safeIsArray(result.issues) && issuesLen !== null ? result.issues : [];
+      const safeIssuesLen = issuesLen ?? 0;
+      for (let i = 0; i < safeIssuesLen; i += 1) {
         console.error(`  [INCOMPARABLE] ${issues[i]!}`);
       }
       process.exitCode = 1;

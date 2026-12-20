@@ -17,6 +17,7 @@ import {
   formatComparableHighVarianceWarning,
   formatComparableMultiRunSpreadSummary,
   formatMultiRunSpreadSummary,
+  formatPolicyPairSummary,
   formatRunSummary,
   parseCliArgs,
   validateRunReport,
@@ -19703,6 +19704,8 @@ describe('[R110-5] Fail-closed guard for negative !validSamples bounds and non-p
     expect(fieldSummary).toContain('highVarianceWarning=<invalid>');
 
     // Proxy with throwing getOwnPropertyDescriptor trap on top-level result & on spread
+    // ([R113-2] top-level Proxy is now fail-closed immediately via isPlainSubRecord as <invalid result: proxy>
+    // without invoking any Proxy trap; spread-slot Proxy is rejected as entry=<invalid>.)
     const throwingOwnDescProxy = new Proxy(
       {},
       {
@@ -19712,10 +19715,25 @@ describe('[R110-5] Fail-closed guard for negative !validSamples bounds and non-p
       },
     ) as unknown as SpreadInput;
     expect(formatComparableHighVarianceWarning(throwingOwnDescProxy)).toContain(
-      'p50(entry=<invalid>, got <thrown>)',
+      '<invalid result: proxy>',
     );
-    expect(formatComparableMultiRunSpreadSummary(throwingOwnDescProxy)).toContain(
-      'highVarianceWarning=<invalid> tailHighVarianceWarning=<invalid>',
+    expect(formatComparableMultiRunSpreadSummary(throwingOwnDescProxy)).toBe(
+      '[MultiRunSpread] <invalid result: proxy>',
+    );
+    const throwingOwnDescSpread = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: throwingOwnDescProxy,
+      tailSpread: { p95: cleanP95, p99: cleanP99 },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(throwingOwnDescSpread)).toContain(
+      'p50(entry=<invalid>, got [object])',
+    );
+    expect(formatComparableMultiRunSpreadSummary(throwingOwnDescSpread)).toContain(
+      'highVarianceWarning=<invalid>',
     );
   });
 
@@ -21322,5 +21340,1009 @@ describe('[R111-4B R2] formatMultiRunSpreadSummary sparse-array DoS, non-plain-a
       );
       expect(actualLine, `1:1 parity with evaluateMultiRunSpread for ${label}`).toBe(expectedLine);
     }
+  });
+});
+
+describe('[R113-2] Revoked-Proxy API safety, top-level exotic result hardening, and reparented non-util.types built-in brand probes', () => {
+  type SpreadInput = Parameters<typeof formatComparableHighVarianceWarning>[0];
+  type SpreadOptionsInput = Parameters<typeof formatComparableHighVarianceWarning>[2];
+  type MultiRunReportInput = Parameters<typeof formatMultiRunSpreadSummary>[0];
+  type DeterminismVerifInput = Parameters<typeof finalizeCliDeterminismVerification>[0];
+  type DeterminismOptsInput = Parameters<typeof finalizeCliDeterminismVerification>[1];
+  type DeterminismExpectedInput = Parameters<typeof finalizeCliDeterminismVerification>[2];
+  type PolicyPairEvalInput = Parameters<typeof formatPolicyPairSummary>[1];
+
+  const cleanP50 = evaluateMultiRunSpread([1.5, 1.55, 1.6], 0.15);
+  const cleanP95 = evaluateMultiRunSpread([2.0, 2.1, 2.2], 0.25);
+  const cleanP99 = evaluateMultiRunSpread([3.0, 3.1, 3.2], 0.35);
+  const highVarP50 = evaluateMultiRunSpread([1.0, 2.0, 3.0], 0.15);
+
+  const makeCleanResult = (): Record<string, unknown> => ({
+    comparable: true,
+    issues: [],
+    thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+    spread: { ...cleanP50 },
+    simActiveSpread: { ...cleanP50 },
+    tailSpread: { p95: { ...cleanP95 }, p99: { ...cleanP99 } },
+    simActiveTailSpread: { p95: { ...cleanP95 }, p99: { ...cleanP99 } },
+    p50HighVarianceWarning: false,
+    tailHighVarianceWarning: false,
+  });
+
+  const makeRevokedObjectProxy = (): unknown => {
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    return proxy;
+  };
+  const makeRevokedArrayProxy = (): unknown => {
+    const { proxy, revoke } = Proxy.revocable<unknown[]>([], {});
+    revoke();
+    return proxy;
+  };
+  const makeRevokedFunctionProxy = (): unknown => {
+    const { proxy, revoke } = Proxy.revocable((): number => 1, {});
+    revoke();
+    return proxy;
+  };
+
+  const makeMinimalRunReport = (): PlaytestRunReport => {
+    const stats10 = { count: 10, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 };
+    const dt9 = { count: 9, min: 4.0, avg: 4.0, p50: 4.0, p95: 4.0, p99: 4.0, max: 4.0 };
+    const gameplay: PlaytestRunReport['gameplay'] = {
+      outcome: 'victory',
+      turretId: 'ashrain',
+      simTurretId: 'ashrain',
+      policy: 'tactical',
+      selectedTurretConfirmed: 'ashrain',
+      unlockedCardCount: 16,
+      metaLoadStatus: 'ok',
+      seed: 20261220,
+      requestedSeed: 20261220,
+      startTide: null,
+      requestedStartTide: null,
+      stressTargetCount: null,
+      finalHp: 90,
+      maxHp: 100,
+      finalTide: 1,
+      finalTick: 10,
+      renderedFrames: 10,
+      warmupFrames: 0,
+      measuredFrames: 10,
+      combatFrames: 10,
+      kills: 4,
+      overheatCount: 0,
+      redlineFrames: 0,
+      redlineFrameRatio: 0,
+      overheatedFrames: 0,
+      overheatedFrameRatio: 0,
+      throttleTierFrames: [0, 10, 0, 0],
+      throttleDownCount: 0,
+      throttleUpCount: 0,
+      observedThrottleChanges: 0,
+      upgradesPickedCount: 0,
+      upgradesPicked: [],
+      appliedUpgrades: [],
+      preAppliedUpgrades: [],
+      bossEncountered: false,
+      bossDisplayName: null,
+      bossEncounters: [],
+      tideTimeline: [
+        {
+          tide: 1,
+          startTick: 0,
+          endTick: 10,
+          hpStart: 100,
+          hpEnd: 90,
+          hpLost: 10,
+          killsInTide: 4,
+          overheatsInTide: 0,
+          peakConcurrent: 4,
+          combatFrames: 10,
+          redlineFrames: 0,
+          overheatedFrames: 0,
+          throttleTierFrames: [0, 10, 0, 0],
+        },
+      ],
+      peakConcurrentByTide: { '1': 4 },
+      damageOverlapsPeak: 0,
+      consoleErrorCount: 0,
+      seenAshlingKinds: { crawler: 4 },
+      offeredCardIds: {},
+      unrecognizedAshlingKinds: [],
+      unrecognizedOfferedCardIds: [],
+      lastRunAshEarned: 0,
+      deathContext: null,
+    };
+    return {
+      schemaVersion: 1,
+      timestampIso: '2026-12-20T00:00:00.000Z',
+      url: 'http://127.0.0.1:4173/?seed=20261220',
+      mode: 'normal',
+      policy: 'tactical',
+      noHitstop: false,
+      ticksPerFrame: 1,
+      environment: {
+        gitCommit: '01234567',
+        gitDirty: false,
+        gameTreeHash: 'abcdef123456',
+        gameDirty: false,
+        qaHarnessTreeHash: '123456abcdef',
+        qaHarnessDirty: false,
+        phaserMode: 'slim',
+        unlockAllCards: false,
+        startTide: null,
+        screenshotsEnabled: false,
+        pace: 'fast',
+        policy: 'tactical',
+        policyVersion: 'tactical-v2',
+        chromeFlags: ['--headless=new'],
+        chromeVersion: 'HeadlessChrome/158.0.0.0',
+        rendererType: 'webgl2',
+        webglVendor: 'Google Inc.',
+        webglRenderer: 'ANGLE',
+        crossOriginIsolated: true,
+        timerResolutionMs: 0.005,
+        reducedMotion: false,
+        mobileUserAgent: null,
+        nodeVersion: 'v26.0.0',
+        platform: 'win32',
+        viewport: {
+          width: 1280,
+          height: 720,
+          dpr: 1,
+          mobile: false,
+          backingWidth: 1280,
+          backingHeight: 720,
+          textResolution: 1,
+        },
+      },
+      gameplay,
+      difficultyGate: evaluateDifficultyGate(gameplay, 'normal'),
+      performance: {
+        wallDurationMs: 40,
+        combatWallDurationMs: 40,
+        screenshotPauseMs: 0,
+        warmupFrames: 0,
+        measuredFrames: 10,
+        hitstopFrozenFrames: 0,
+        hitstopFrozenFrameRatio: 0,
+        effectiveFps: 250,
+        combatEffectiveFps: 250,
+        rafDtMs: dt9,
+        frameWorkMs: stats10,
+        combatRafDtMs: dt9,
+        combatFrameWorkMs: stats10,
+        simActiveCombatFrameWorkMs: stats10,
+        perfByTide: {
+          '1': {
+            combatFrames: 10,
+            simActiveCombatFrames: 10,
+            peakConcurrent: 4,
+            frameWorkMs: stats10,
+            simActiveFrameWorkMs: stats10,
+          },
+        },
+        longTaskCount: 0,
+        maxLongTaskMs: 0,
+        bootLongTaskCount: 0,
+        bootMaxLongTaskMs: 0,
+        combatLongTaskCount: 0,
+        combatMaxLongTaskMs: 0,
+        combatLongTasks: [],
+        heapSamplesMb: [],
+        heapTimeline: [],
+        heapPeakMb: null,
+        cdpJsHeapUsedMb: 20,
+        cdpJsHeapTotalMb: 32,
+        cdpPostGcStartMb: 18,
+        cdpPostGcStartFrame: 0,
+        cdpPostGcEndMb: 20,
+        cdpPostGcEndFrame: 10,
+        cdpRetainedDeltaMb: 2,
+        cdpHeapTimeline: [
+          { frame: 0, tide: 1, usedMb: 18 },
+          { frame: 10, tide: 1, usedMb: 20 },
+        ],
+        heapSummarySource: 'cdp_timeline',
+        heapSummary: computeHeapSummary([
+          { frame: 0, usedMb: 18 },
+          { frame: 10, usedMb: 20 },
+        ]),
+        cdpHeapSummary: computeHeapSummary([
+          { frame: 0, usedMb: 18 },
+          { frame: 10, usedMb: 20 },
+        ]),
+      },
+      consoleErrors: [],
+      screenshots: [],
+    };
+  };
+
+  it('[R113-2.1] handles revoked Proxies without throwing across validateRunReport, formatRunSummary, finalizeCliDeterminismVerification, and formatPolicyPairSummary', () => {
+    const cleanRep = makeMinimalRunReport();
+    expect(validateRunReport('clean', cleanRep).ok).toBe(true);
+
+    const revokedTargets: readonly [string, () => unknown, string][] = [
+      ['revoked-object', makeRevokedObjectProxy, 'object'],
+      ['revoked-array', makeRevokedArrayProxy, 'object'],
+      ['revoked-function', makeRevokedFunctionProxy, 'function'],
+    ];
+
+    for (const [label, makeRevoked, expectedKind] of revokedTargets) {
+      // 1. validateRunReport top-level revoked Proxy
+      let vr: ReturnType<typeof validateRunReport> | undefined;
+      expect(() => {
+        vr = validateRunReport('run1', makeRevoked() as unknown as PlaytestRunReport);
+      }, `validateRunReport top-level ${label}`).not.toThrow();
+      expect(vr?.ok).toBe(false);
+      expect(vr?.errors.join(' | ')).toContain(`Invalid report object (got ${expectedKind})`);
+
+      // 2. validateRunReport consoleErrors: [revoked] and consoleErrors: revoked
+      let vrEntry: ReturnType<typeof validateRunReport> | undefined;
+      expect(() => {
+        vrEntry = validateRunReport('run1', {
+          ...cleanRep,
+          consoleErrors: [makeRevoked()] as unknown as PlaytestRunReport['consoleErrors'],
+        });
+      }, `validateRunReport consoleErrors[0] ${label}`).not.toThrow();
+      expect(vrEntry?.ok).toBe(false);
+      expect(vrEntry?.errors.join(' | ')).toContain(
+        `Invalid consoleErrors[0]: expected object (got ${expectedKind})`,
+      );
+
+      let vrArr: ReturnType<typeof validateRunReport> | undefined;
+      expect(() => {
+        vrArr = validateRunReport('run1', {
+          ...cleanRep,
+          consoleErrors: makeRevoked() as unknown as PlaytestRunReport['consoleErrors'],
+        });
+      }, `validateRunReport consoleErrors root ${label}`).not.toThrow();
+      expect(vrArr?.ok).toBe(false);
+      expect(vrArr?.errors.join(' | ')).toContain(
+        `Invalid consoleErrors: expected array (got ${expectedKind})`,
+      );
+
+      // 3. formatRunSummary top-level revoked Proxy
+      let summary = '';
+      expect(() => {
+        summary = formatRunSummary('run1', makeRevoked() as unknown as PlaytestRunReport);
+      }, `formatRunSummary top-level ${label}`).not.toThrow();
+      expect(summary).toBe(`[run1] <invalid report: ${expectedKind}>`);
+
+      // 4. finalizeCliDeterminismVerification top-level revoked Proxy
+      let detRes: ReturnType<typeof finalizeCliDeterminismVerification> | undefined;
+      expect(() => {
+        detRes = finalizeCliDeterminismVerification(makeRevoked() as unknown as DeterminismVerifInput);
+      }, `finalizeCliDeterminismVerification top-level ${label}`).not.toThrow();
+      expect(detRes?.report.verified).toBe(false);
+      expect(detRes?.run1Validation.ok).toBe(false);
+      expect(detRes?.run2Validation.ok).toBe(false);
+      expect(detRes?.report.mismatches).toEqual(
+        expect.arrayContaining([
+          { field: 'verification', run1: `<invalid:${expectedKind}>`, run2: null },
+        ]),
+      );
+
+      // 5. finalizeCliDeterminismVerification expectedOptions & options.expectedOptions revoked Proxy
+      const cleanVerif = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261220, mode: 'normal' },
+        cleanRep,
+        makeMinimalRunReport(),
+      );
+      expect(finalizeCliDeterminismVerification(cleanVerif).report.verified).toBe(true);
+      let detExpected3rd: ReturnType<typeof finalizeCliDeterminismVerification> | undefined;
+      expect(() => {
+        detExpected3rd = finalizeCliDeterminismVerification(
+          cleanVerif,
+          undefined,
+          makeRevoked() as unknown as DeterminismExpectedInput,
+        );
+      }, `finalizeCliDeterminismVerification 3rd-arg expectedOptions ${label}`).not.toThrow();
+      expect(detExpected3rd?.report.verified).toBe(false);
+      expect(detExpected3rd?.report.mismatches).toEqual(
+        expect.arrayContaining([
+          { field: 'options', run1: `<invalid:${expectedKind}>`, run2: null },
+        ]),
+      );
+
+      let detExpectedProp: ReturnType<typeof finalizeCliDeterminismVerification> | undefined;
+      expect(() => {
+        detExpectedProp = finalizeCliDeterminismVerification(cleanVerif, {
+          expectedOptions: makeRevoked() as unknown as DeterminismExpectedInput,
+        });
+      }, `finalizeCliDeterminismVerification options.expectedOptions ${label}`).not.toThrow();
+      expect(detExpectedProp?.report.verified).toBe(false);
+      expect(detExpectedProp?.report.mismatches).toEqual(
+        expect.arrayContaining([
+          { field: 'options.expectedOptions', run1: `<invalid:${expectedKind}>`, run2: null },
+        ]),
+      );
+    }
+
+    // Additional nested revoked Proxy array/field slots across all 4 APIs
+    const nestedRevokedRep = {
+      ...cleanRep,
+      screenshots: makeRevokedArrayProxy(),
+      difficultyGate: {
+        evaluated: true,
+        passed: true,
+        hpLostThroughTide10: 0,
+        alarms: makeRevokedArrayProxy(),
+      },
+      gameplay: {
+        ...cleanRep.gameplay,
+        tideTimeline: makeRevokedArrayProxy(),
+        bossEncounters: makeRevokedArrayProxy(),
+        throttleTierFrames: makeRevokedArrayProxy(),
+        preAppliedUpgrades: makeRevokedArrayProxy(),
+        unrecognizedAshlingKinds: makeRevokedArrayProxy(),
+        unrecognizedOfferedCardIds: makeRevokedObjectProxy(),
+      },
+    } as unknown as PlaytestRunReport;
+
+    let nestedSummary = '';
+    expect(() => {
+      nestedSummary = formatRunSummary('nested', nestedRevokedRep);
+    }).not.toThrow();
+    expect(nestedSummary).toContain('hpByTide: <invalid>');
+    expect(nestedSummary).toContain('difficultyGate: <invalid>');
+    expect(nestedSummary).toContain('boss=<invalid>');
+    expect(nestedSummary).toContain('screenshots (<invalid>): <invalid>');
+
+    expect(() => {
+      const vr = validateRunReport(
+        'nested-opts',
+        {
+          ...cleanRep,
+          gameplay: {
+            ...cleanRep.gameplay,
+            unrecognizedAshlingKinds: makeRevokedArrayProxy() as unknown as string[],
+            unrecognizedOfferedCardIds: makeRevokedObjectProxy() as unknown as string[],
+          },
+        },
+        makeRevokedObjectProxy() as unknown as Parameters<typeof validateRunReport>[2],
+      );
+      expect(vr.ok).toBe(false);
+    }).not.toThrow();
+
+    const cleanVerif = buildDeterminismVerificationReport(
+      { turret: 'ashrain', seed: 20261220, mode: 'normal' },
+      cleanRep,
+      makeMinimalRunReport(),
+    );
+    expect(() => {
+      const res = finalizeCliDeterminismVerification(
+        {
+          ...cleanVerif,
+          mismatches: makeRevokedArrayProxy() as unknown as DeterminismVerifInput['mismatches'],
+        },
+        makeRevokedObjectProxy() as unknown as DeterminismOptsInput,
+      );
+      expect(res.report.verified).toBe(false);
+      expect(res.report.mismatches).toEqual(
+        expect.arrayContaining([
+          { field: 'verification.mismatches', run1: '<invalid:object>', run2: null },
+        ]),
+      );
+    }).not.toThrow();
+
+    expect(() => {
+      const res = finalizeCliDeterminismVerification({
+        ...cleanVerif,
+        mismatches: [
+          makeRevokedObjectProxy(),
+          { field: 'run1.provenance', run1: makeRevokedArrayProxy(), run2: null },
+        ] as unknown as DeterminismVerifInput['mismatches'],
+        run1: makeRevokedObjectProxy() as unknown as PlaytestRunReport,
+        run2: makeRevokedArrayProxy() as unknown as PlaytestRunReport,
+      });
+      expect(res.report.verified).toBe(false);
+    }).not.toThrow();
+
+    expect(() => {
+      const pairLine = formatPolicyPairSummary(cleanRep, {
+        passed: true,
+        tacticalTier0Ratio: 0.9,
+        alarms: makeRevokedArrayProxy(),
+      } as unknown as PolicyPairEvalInput);
+      expect(pairLine).toContain('alarms=n/a');
+    }).not.toThrow();
+  });
+
+  it('[R113-2.2] rejects exotic, class-instance, and live-Proxy top-level result via isPlainSubRecord while preserving non-object and plain-prototype contracts', () => {
+    class CustomResult {
+      readonly comparable = true;
+      readonly issues: readonly string[] = [];
+      readonly thresholds = { p50: 0.15, p95: 0.25, p99: 0.35 };
+      readonly spread = { ...cleanP50 };
+      readonly tailSpread = { p95: { ...cleanP95 }, p99: { ...cleanP99 } };
+      readonly p50HighVarianceWarning = false;
+      readonly tailHighVarianceWarning = false;
+    }
+
+    const cleanResult = makeCleanResult();
+    expect(formatComparableHighVarianceWarning(cleanResult as unknown as SpreadInput)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(cleanResult as unknown as SpreadInput)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+
+    const exoticTopCases: readonly [string, unknown, 'non-plain-object' | 'proxy'][] = [
+      ['Date+cleanResult', Object.assign(new Date('2026-01-01T00:00:00.000Z'), cleanResult), 'non-plain-object'],
+      ['Map+cleanResult', Object.assign(new Map<string, number>(), cleanResult), 'non-plain-object'],
+      ['Set+cleanResult', Object.assign(new Set<number>(), cleanResult), 'non-plain-object'],
+      ['CustomClass', new CustomResult(), 'non-plain-object'],
+      [
+        'reparented-URL+cleanResult',
+        Object.assign(
+          Object.setPrototypeOf(new URL('https://example.com'), Object.prototype) as Record<string, unknown>,
+          cleanResult,
+        ),
+        'non-plain-object',
+      ],
+      [
+        'own-Symbol.toStringTag+cleanResult',
+        Object.assign({}, cleanResult, { [Symbol.toStringTag]: 'ForgedResult' }),
+        'non-plain-object',
+      ],
+      ['live-Proxy(cleanResult)', new Proxy(cleanResult, {}), 'proxy'],
+    ];
+
+    for (const [label, payload, expectedKind] of exoticTopCases) {
+      const typed = payload as unknown as SpreadInput;
+      const summary = formatComparableMultiRunSpreadSummary(typed);
+      expect(summary, `${label} summary must fail closed`).toBe(
+        `[MultiRunSpread] <invalid result: ${expectedKind}>`,
+      );
+      const warn = formatComparableHighVarianceWarning(typed);
+      expect(warn, `${label} warning must fail closed (non-null)`).not.toBeNull();
+      expect(warn!, `${label} warning must disclose <invalid result: ${expectedKind}>`).toContain(
+        `<invalid result: ${expectedKind}>`,
+      );
+    }
+
+    // Live Array Proxy top-level summary reports proxy, plain array reports array
+    expect(
+      formatComparableMultiRunSpreadSummary(new Proxy([], {}) as unknown as SpreadInput),
+    ).toBe('[MultiRunSpread] <invalid result: proxy>');
+    expect(formatComparableMultiRunSpreadSummary([] as unknown as SpreadInput)).toBe(
+      '[MultiRunSpread] <invalid result: array>',
+    );
+
+    // Exotic top-level carrying high-variance fields MUST stay non-null (never silently drop warning)
+    const highVarDate = Object.assign(new Date('2026-01-01T00:00:00.000Z'), {
+      ...cleanResult,
+      spread: { ...highVarP50 },
+      p50HighVarianceWarning: true,
+    }) as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(highVarDate)).toContain(
+      '<invalid result: non-plain-object>',
+    );
+    expect(formatComparableMultiRunSpreadSummary(highVarDate)).toBe(
+      '[MultiRunSpread] <invalid result: non-plain-object>',
+    );
+
+    // Existing contract preserved for null / undefined / primitives / array
+    for (const [val, expectedKind] of [
+      [null, 'null'],
+      [undefined, 'undefined'],
+      ['bad', 'string'],
+      [123, 'number'],
+      [true, 'boolean'],
+      [[], 'array'],
+    ] as const) {
+      expect(
+        formatComparableHighVarianceWarning(val as unknown as SpreadInput),
+        `warning(${expectedKind})`,
+      ).toBeNull();
+      expect(
+        formatComparableMultiRunSpreadSummary(val as unknown as SpreadInput),
+        `summary(${expectedKind})`,
+      ).toBe(`[MultiRunSpread] <invalid result: ${expectedKind}>`);
+    }
+
+    // Legitimate Object.create(null) and plain-prototype Object.create({ ... }) top-level results still pass
+    const nullProtoTop = Object.assign(
+      Object.create(null) as Record<string, unknown>,
+      cleanResult,
+    ) as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(nullProtoTop)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(nullProtoTop)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+
+    const plainProtoTop = Object.assign(
+      Object.create({ p50HighVarianceWarning: true }) as Record<string, unknown>,
+      cleanResult,
+    ) as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(plainProtoTop)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(plainProtoTop)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+  });
+
+  it('[R113-2.3] blocks reparented non-util.types built-ins via zero-side-effect brand probes without false positives under throwing Symbol.toStringTag', () => {
+    const cleanResult = makeCleanResult() as unknown as SpreadInput;
+    const validOptsObj = { tailP95WarnThresholdRatio: 0.25, tailP99WarnThresholdRatio: 0.35 };
+
+    // Verify FinalizationRegistry probe causes zero side effects on registered tokens
+    const trackedToken = { id: 'keep-me' };
+    const trackedTarget = {};
+    const trackedFr = new FinalizationRegistry(() => {});
+    trackedFr.register(trackedTarget, 'held', trackedToken);
+    const reparentedTrackedFr = Object.assign(
+      Object.setPrototypeOf(trackedFr, Object.prototype) as Record<string, unknown>,
+      cleanP50,
+    );
+    const frRes = { ...makeCleanResult(), spread: reparentedTrackedFr } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(frRes)).toContain(
+      'invalid sample(s): p50(entry=<invalid>, got [object])',
+    );
+    expect(formatComparableMultiRunSpreadSummary(frRes)).toContain('highVarianceWarning=<invalid>');
+    expect(
+      FinalizationRegistry.prototype.unregister.call(trackedFr, trackedToken),
+      'FinalizationRegistry brand probe must not unregister user tokens',
+    ).toBe(true);
+
+    const makeReparentedBuiltins = (
+      targetProto: object | null,
+    ): readonly [string, object][] => {
+      const reparent = <T extends object>(inst: T): T =>
+        Object.setPrototypeOf(inst, targetProto) as T;
+      const mc = new MessageChannel();
+      mc.port1.close();
+      mc.port2.close();
+      const bc = new BroadcastChannel('r113-2-probe');
+      bc.close();
+      return [
+        ['URL', reparent(new URL('https://example.com'))],
+        ['URLSearchParams', reparent(new URLSearchParams('a=1'))],
+        ['WeakRef', reparent(new WeakRef({}))],
+        ['FinalizationRegistry', reparent(new FinalizationRegistry(() => {}))],
+        ['TextEncoder', reparent(new TextEncoder())],
+        ['TextDecoder', reparent(new TextDecoder())],
+        ['AbortController', reparent(new AbortController())],
+        ['AbortSignal', reparent(new AbortController().signal)],
+        ['EventTarget', reparent(new EventTarget())],
+        ['Event', reparent(new Event('r113'))],
+        ['Headers', reparent(new Headers({ 'x-test': '1' }))],
+        ['Request', reparent(new Request('https://example.com'))],
+        ['Response', reparent(new Response('ok'))],
+        ['FormData', reparent(new FormData())],
+        ['Blob', reparent(new Blob(['abc']))],
+        ['MessagePort', reparent(mc.port1)],
+        ['BroadcastChannel', reparent(bc)],
+        ['Intl.DateTimeFormat', reparent(new Intl.DateTimeFormat('en'))],
+        ['Intl.NumberFormat', reparent(new Intl.NumberFormat('en'))],
+        ['Intl.Collator', reparent(new Intl.Collator('en'))],
+        ['Intl.PluralRules', reparent(new Intl.PluralRules('en'))],
+        ['Intl.RelativeTimeFormat', reparent(new Intl.RelativeTimeFormat('en'))],
+        ['Intl.ListFormat', reparent(new Intl.ListFormat('en'))],
+        ['Intl.Segmenter', reparent(new Intl.Segmenter('en'))],
+        ['Intl.DisplayNames', reparent(new Intl.DisplayNames('en', { type: 'region' }))],
+      ];
+    };
+
+    for (const [protoLabel, targetProto] of [
+      ['Object.prototype', Object.prototype],
+      ['null', null],
+    ] as const) {
+      for (const [name, inst] of makeReparentedBuiltins(targetProto)) {
+        const tag = `${name}@${protoLabel}`;
+
+        // 1. Sub-record slot: spread (carrying valid cleanP50 own props)
+        const payloadSpread = Object.assign(inst, cleanP50);
+        const spreadRes = {
+          ...makeCleanResult(),
+          spread: payloadSpread,
+        } as unknown as SpreadInput;
+        expect(
+          formatComparableHighVarianceWarning(spreadRes),
+          `${tag} in spread slot warning`,
+        ).toContain('invalid sample(s): p50(entry=<invalid>, got [object])');
+        expect(
+          formatComparableMultiRunSpreadSummary(spreadRes),
+          `${tag} in spread slot summary`,
+        ).toContain('highVarianceWarning=<invalid>');
+
+        // 2. Options slot (carrying valid threshold override own props)
+        const payloadOpt = Object.assign(inst, validOptsObj) as unknown as SpreadOptionsInput;
+        expect(
+          formatComparableHighVarianceWarning(cleanResult, undefined, payloadOpt),
+          `${tag} in options warning`,
+        ).toContain('override=<invalid>');
+        expect(
+          formatComparableMultiRunSpreadSummary(cleanResult, undefined, payloadOpt),
+          `${tag} in options summary`,
+        ).toContain('thresholds=<invalid:fallback-defaults>');
+      }
+    }
+
+    // 3. Reparented built-in hidden on prototype chain & in formatMultiRunSpreadSummary
+    const protoHiddenUrl = Object.assign(
+      Object.create(Object.setPrototypeOf(new URL('https://example.com'), null)) as Record<
+        string,
+        unknown
+      >,
+      cleanP50,
+    );
+    expect(
+      formatComparableHighVarianceWarning({
+        ...makeCleanResult(),
+        tailSpread: { p95: protoHiddenUrl, p99: { ...cleanP99 } },
+      } as unknown as SpreadInput),
+    ).toContain('invalid sample(s): p95(entry=<invalid>, got [object])');
+
+    const reparentedWeakRefPerf = Object.assign(
+      Object.setPrototypeOf(new WeakRef({}), Object.prototype) as Record<string, unknown>,
+      { p50: 2.0 },
+    );
+    expect(
+      formatMultiRunSpreadSummary([
+        { performance: { combatFrameWorkMs: { p50: 2.0 } } },
+        { performance: { combatFrameWorkMs: reparentedWeakRefPerf } },
+      ] as unknown as MultiRunReportInput),
+    ).toContain('highVarianceWarning=<invalid> invalidReports=1');
+
+    // 4. Throwing Object.prototype[Symbol.toStringTag] getter: 0 invocations, 0 false positives on plain objects, 100% rejection on reparented built-ins
+    const objProto = Object.prototype as Record<PropertyKey, unknown>;
+    const hadOwnTag = Object.prototype.hasOwnProperty.call(objProto, Symbol.toStringTag);
+    const prevDescriptor = hadOwnTag
+      ? Object.getOwnPropertyDescriptor(objProto, Symbol.toStringTag)
+      : undefined;
+    let tagGetterCalls = 0;
+
+    // Plain object carrying same-named own props as brand getters MUST NOT false-positive
+    const plainWithLookalikeProps = {
+      ...cleanP50,
+      href: 'https://example.com/',
+      size: 1,
+      encoding: 'utf-8',
+      signal: {},
+      aborted: false,
+      type: 'click',
+      url: 'https://example.com/',
+      status: 200,
+      name: 'chan',
+    };
+    const cleanUnderThrowingTag = {
+      ...makeCleanResult(),
+      spread: plainWithLookalikeProps,
+      simActiveSpread: Object.assign(Object.create(null) as Record<string, unknown>, plainWithLookalikeProps),
+      tailSpread: {
+        p95: Object.assign(
+          Object.create({ inheritedFlag: true }) as Record<string, unknown>,
+          cleanP95,
+        ),
+        p99: { ...cleanP99 },
+      },
+    } as unknown as SpreadInput;
+
+    const reparentedUnderTag: readonly [string, unknown][] = [
+      ['URL', Object.assign(Object.setPrototypeOf(new URL('https://example.com'), Object.prototype), cleanP50)],
+      ['URLSearchParams', Object.assign(Object.setPrototypeOf(new URLSearchParams('k=v'), Object.prototype), cleanP50)],
+      ['WeakRef', Object.assign(Object.setPrototypeOf(new WeakRef({}), Object.prototype), cleanP50)],
+      ['FinalizationRegistry', Object.assign(Object.setPrototypeOf(new FinalizationRegistry(() => {}), Object.prototype), cleanP50)],
+      ['TextEncoder', Object.assign(Object.setPrototypeOf(new TextEncoder(), Object.prototype), cleanP50)],
+      ['AbortController', Object.assign(Object.setPrototypeOf(new AbortController(), Object.prototype), cleanP50)],
+      ['Intl.DateTimeFormat', Object.assign(Object.setPrototypeOf(new Intl.DateTimeFormat('en'), Object.prototype), cleanP50)],
+    ];
+
+    Object.defineProperty(objProto, Symbol.toStringTag, {
+      configurable: true,
+      get() {
+        tagGetterCalls += 1;
+        throw new Error('boom-r113-2-toStringTag');
+      },
+    });
+    try {
+      expect(formatComparableHighVarianceWarning(cleanUnderThrowingTag)).toBeNull();
+      expect(formatComparableMultiRunSpreadSummary(cleanUnderThrowingTag)).toContain(
+        'highVarianceWarning=false tailHighVarianceWarning=false',
+      );
+      for (const [label, payload] of reparentedUnderTag) {
+        const res = { ...makeCleanResult(), spread: payload } as unknown as SpreadInput;
+        expect(formatComparableHighVarianceWarning(res), `${label} under throwing tag`).toContain(
+          'invalid sample(s): p50(entry=<invalid>, got [object])',
+        );
+        expect(
+          formatComparableMultiRunSpreadSummary(res),
+          `${label} summary under throwing tag`,
+        ).toContain('highVarianceWarning=<invalid>');
+      }
+      expect(tagGetterCalls, 'brand probes must never invoke Object.prototype[Symbol.toStringTag]').toBe(0);
+    } finally {
+      if (hadOwnTag && prevDescriptor !== undefined) {
+        Object.defineProperty(objProto, Symbol.toStringTag, prevDescriptor);
+      } else {
+        delete objProto[Symbol.toStringTag];
+      }
+    }
+  });
+
+  it('[R113-2 R2.1] formatRunSummary handles revoked Proxies in all 5 nested sub-object slots and nested collection/record slots without throwing', () => {
+    const cleanRep = makeMinimalRunReport();
+    const revokedPayloads: readonly [string, () => unknown][] = [
+      ['revoked-object', makeRevokedObjectProxy],
+      ['revoked-array', makeRevokedArrayProxy],
+      ['revoked-function', makeRevokedFunctionProxy],
+    ];
+
+    const fiveNestedSlotCases: readonly [
+      string,
+      (payload: unknown) => PlaytestRunReport,
+      string,
+    ][] = [
+      [
+        'environment.viewport',
+        (payload) =>
+          ({
+            ...cleanRep,
+            environment: { ...cleanRep.environment, viewport: payload },
+          }) as unknown as PlaytestRunReport,
+        'vp=undefinedxundefined@undefinedx',
+      ],
+      [
+        'performance.rafDtMs',
+        (payload) =>
+          ({
+            ...cleanRep,
+            performance: { ...cleanRep.performance, rafDtMs: payload },
+          }) as unknown as PlaytestRunReport,
+        'rafDt(p50/p95/p99)=undefined/undefined/undefinedms',
+      ],
+      [
+        'performance.combatFrameWorkMs',
+        (payload) =>
+          ({
+            ...cleanRep,
+            performance: { ...cleanRep.performance, combatFrameWorkMs: payload },
+          }) as unknown as PlaytestRunReport,
+        'combatWork(p50/p95/p99)=undefined/undefined/undefinedms',
+      ],
+      [
+        'performance.simActiveCombatFrameWorkMs',
+        (payload) =>
+          ({
+            ...cleanRep,
+            performance: { ...cleanRep.performance, simActiveCombatFrameWorkMs: payload },
+          }) as unknown as PlaytestRunReport,
+        'simActive=undefined/undefined/undefinedms',
+      ],
+      [
+        'performance.heapSummary',
+        (payload) =>
+          ({
+            ...cleanRep,
+            performance: { ...cleanRep.performance, heapSummary: payload },
+          }) as unknown as PlaytestRunReport,
+        'heapSlope=n/aMB/1kf',
+      ],
+    ];
+
+    for (const [slotName, buildReport, expectedFragment] of fiveNestedSlotCases) {
+      for (const [payloadLabel, makePayload] of revokedPayloads) {
+        let out = '';
+        expect(() => {
+          out = formatRunSummary('r2-nested', buildReport(makePayload()));
+        }, `formatRunSummary ${slotName} (${payloadLabel}) must not throw`).not.toThrow();
+        expect(out, `formatRunSummary ${slotName} (${payloadLabel})`).toContain(expectedFragment);
+      }
+    }
+
+    // Also verify revoked Proxies in other nested record/element slots never throw
+    for (const [payloadLabel, makePayload] of revokedPayloads) {
+      const otherNestedRep = {
+        ...cleanRep,
+        environment: makePayload(),
+        performance: makePayload(),
+        gameplay: {
+          ...cleanRep.gameplay,
+          peakConcurrentByTide: makePayload(),
+          seenAshlingKinds: makePayload(),
+          tideTimeline: [makePayload()],
+          bossEncounters: [makePayload()],
+        },
+        screenshots: [makePayload()],
+      } as unknown as PlaytestRunReport;
+      let out = '';
+      expect(() => {
+        out = formatRunSummary('r2-other', otherNestedRep);
+      }, `formatRunSummary other nested (${payloadLabel}) must not throw`).not.toThrow();
+      expect(out).toContain('peaksByTide: <invalid>');
+      expect(out).toContain('hpByTide: <invalid>');
+      expect(out).toContain('seenKinds=<invalid>');
+      expect(out).toContain('boss=<invalid>');
+      expect(out).toContain('screenshots (1): <invalid>');
+    }
+  });
+
+  it('[R113-2 R2.2] top-level live Array/Function/Object Proxies fail closed consistently as <invalid result: proxy> in both Warning and Summary with 0 traps while preserving revoked Proxy and plain contracts', () => {
+    const cleanResult = makeCleanResult();
+    const expectedWarning =
+      '[MultiRunSpread] HIGH VARIANCE WARNING: invalid result (<invalid result: proxy>) — cross-build attribution requires interleaved A/B re-test.';
+    const expectedSummary = '[MultiRunSpread] <invalid result: proxy>';
+
+    const makeSpyHandler = (
+      traps: string[],
+    ): ProxyHandler<object> =>
+      new Proxy<ProxyHandler<object>>(
+        {},
+        {
+          get(_target, trapName) {
+            traps.push(String(trapName));
+            return (...args: unknown[]) => {
+              const reflectFn: unknown = Reflect.get(Reflect, trapName);
+              if (typeof reflectFn === 'function') {
+                return Reflect.apply(
+                  reflectFn as (...fnArgs: readonly unknown[]) => unknown,
+                  Reflect,
+                  args,
+                );
+              }
+              return undefined;
+            };
+          },
+        },
+      );
+
+    const liveProxyCases: readonly [string, () => object][] = [
+      ['live-array-proxy', () => []],
+      ['live-function-proxy', () => () => {}],
+      ['live-object-proxy', () => ({ ...cleanResult })],
+    ];
+
+    for (const [label, makeTarget] of liveProxyCases) {
+      const traps: string[] = [];
+      const proxyInput = new Proxy(makeTarget(), makeSpyHandler(traps)) as unknown as SpreadInput;
+      expect(
+        formatComparableHighVarianceWarning(proxyInput),
+        `${label} Warning must fail closed as <invalid result: proxy>`,
+      ).toBe(expectedWarning);
+      expect(
+        formatComparableMultiRunSpreadSummary(proxyInput),
+        `${label} Summary must fail closed as <invalid result: proxy>`,
+      ).toBe(expectedSummary);
+      expect(traps, `${label} must trigger 0 Proxy handler traps`).toEqual([]);
+    }
+
+    // Preserve [R110-5 R2] revoked top-level Proxy contract
+    for (const [label, makeRevoked, expectedKind] of [
+      ['revoked-object', makeRevokedObjectProxy, 'object'],
+      ['revoked-array', makeRevokedArrayProxy, 'object'],
+      ['revoked-function', makeRevokedFunctionProxy, 'function'],
+    ] as const) {
+      const revoked = makeRevoked() as unknown as SpreadInput;
+      expect(formatComparableHighVarianceWarning(revoked), `${label} Warning`).toBeNull();
+      expect(formatComparableMultiRunSpreadSummary(revoked), `${label} Summary`).toBe(
+        `[MultiRunSpread] <invalid result: ${expectedKind}>`,
+      );
+    }
+
+    // Preserve plain array & plain function contracts
+    expect(formatComparableHighVarianceWarning([] as unknown as SpreadInput)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary([] as unknown as SpreadInput)).toBe(
+      '[MultiRunSpread] <invalid result: array>',
+    );
+    expect(formatComparableHighVarianceWarning((() => {}) as unknown as SpreadInput)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary((() => {}) as unknown as SpreadInput)).toBe(
+      '[MultiRunSpread] <invalid result: function>',
+    );
+  });
+
+  it('[R113-2 R2.3] isPlainSubRecord rejects Proxy on prototype chain before running native brand probes with 0 traps and 0 internal Symbol leaks', () => {
+    const cleanResult = makeCleanResult();
+    const validOptsObj = { tailP95WarnThresholdRatio: 0.25, tailP99WarnThresholdRatio: 0.35 };
+
+    const makeSpyProtoProxy = (): {
+      readonly proxy: object;
+      readonly traps: string[];
+      readonly leakedSymbols: symbol[];
+    } => {
+      const traps: string[] = [];
+      const leakedSymbols: symbol[] = [];
+      const handler: ProxyHandler<object> = new Proxy<ProxyHandler<object>>(
+        {},
+        {
+          get(_target, trapName) {
+            return (...args: unknown[]) => {
+              traps.push(String(trapName));
+              if (trapName === 'get' && typeof args[1] === 'symbol') {
+                leakedSymbols.push(args[1]);
+              }
+              const reflectFn: unknown = Reflect.get(Reflect, trapName);
+              if (typeof reflectFn === 'function') {
+                return Reflect.apply(
+                  reflectFn as (...fnArgs: readonly unknown[]) => unknown,
+                  Reflect,
+                  args,
+                );
+              }
+              return undefined;
+            };
+          },
+        },
+      );
+      return { proxy: new Proxy({}, handler), traps, leakedSymbols };
+    };
+
+    // 1. Direct prototype is spyProxy in sub-record slot (`spread`)
+    const direct = makeSpyProtoProxy();
+    const directPayload = Object.assign(
+      Object.create(direct.proxy) as Record<string, unknown>,
+      cleanP50,
+    );
+    direct.traps.length = 0;
+    direct.leakedSymbols.length = 0;
+    const directRes = { ...cleanResult, spread: directPayload } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(directRes)).toContain(
+      'invalid sample(s): p50(entry=<invalid>, got [object])',
+    );
+    expect(formatComparableMultiRunSpreadSummary(directRes)).toContain(
+      'highVarianceWarning=<invalid>',
+    );
+    expect(direct.traps, 'Object.create(spyProxy) must trigger 0 traps').toEqual([]);
+    expect(direct.leakedSymbols, 'Object.create(spyProxy) must leak 0 Symbols').toEqual([]);
+
+    // 2. Depth-2 prototype chain contains spyProxy
+    const deep = makeSpyProtoProxy();
+    const deepPayload = Object.assign(
+      Object.create(Object.create(deep.proxy) as object) as Record<string, unknown>,
+      cleanP50,
+    );
+    deep.traps.length = 0;
+    deep.leakedSymbols.length = 0;
+    const deepRes = { ...cleanResult, spread: deepPayload } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(deepRes)).toContain(
+      'invalid sample(s): p50(entry=<invalid>, got [object])',
+    );
+    expect(formatComparableMultiRunSpreadSummary(deepRes)).toContain(
+      'highVarianceWarning=<invalid>',
+    );
+    expect(deep.traps, 'Object.create(Object.create(spyProxy)) must trigger 0 traps').toEqual([]);
+    expect(deep.leakedSymbols, 'depth-2 spyProxy must leak 0 Symbols').toEqual([]);
+
+    // 3. Top-level result and options with spyProxy on prototype chain
+    const topSpy = makeSpyProtoProxy();
+    const topPayload = Object.assign(
+      Object.create(topSpy.proxy) as Record<string, unknown>,
+      cleanResult,
+    ) as unknown as SpreadInput;
+    topSpy.traps.length = 0;
+    topSpy.leakedSymbols.length = 0;
+    expect(formatComparableHighVarianceWarning(topPayload)).toContain(
+      '<invalid result: non-plain-object>',
+    );
+    expect(formatComparableMultiRunSpreadSummary(topPayload)).toBe(
+      '[MultiRunSpread] <invalid result: non-plain-object>',
+    );
+    expect(topSpy.traps, 'top-level Object.create(spyProxy) must trigger 0 traps').toEqual([]);
+    expect(topSpy.leakedSymbols).toEqual([]);
+
+    const optSpy = makeSpyProtoProxy();
+    const optPayload = Object.assign(
+      Object.create(optSpy.proxy) as Record<string, unknown>,
+      validOptsObj,
+    ) as unknown as SpreadOptionsInput;
+    optSpy.traps.length = 0;
+    optSpy.leakedSymbols.length = 0;
+    expect(
+      formatComparableHighVarianceWarning(cleanResult as unknown as SpreadInput, undefined, optPayload),
+    ).toContain('override=<invalid>');
+    expect(
+      formatComparableMultiRunSpreadSummary(cleanResult as unknown as SpreadInput, undefined, optPayload),
+    ).toContain('thresholds=<invalid:fallback-defaults>');
+    expect(optSpy.traps, 'options Object.create(spyProxy) must trigger 0 traps').toEqual([]);
+    expect(optSpy.leakedSymbols).toEqual([]);
+
+    // 4. formatMultiRunSpreadSummary with reparented array pointing to spyProxy
+    const arrSpy = makeSpyProtoProxy();
+    const arrPayload = Object.setPrototypeOf([], arrSpy.proxy) as unknown as MultiRunReportInput;
+    arrSpy.traps.length = 0;
+    arrSpy.leakedSymbols.length = 0;
+    expect(formatMultiRunSpreadSummary(arrPayload)).toBe(
+      '[MultiRunSpread] <invalid reports: non-plain-array>',
+    );
+    expect(arrSpy.traps, 'reparented Array -> spyProxy must trigger 0 traps').toEqual([]);
+    expect(arrSpy.leakedSymbols).toEqual([]);
   });
 });

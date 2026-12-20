@@ -1332,7 +1332,7 @@ export class DamageNumberPool {
                 if (
                   !isLargeBoss &&
                   this.bossSilhouetteActive &&
-                  this.overlapsBossSilhouetteStrict(candX, candY, halfW, halfH)
+                  this.overlapsPaddedBossSilhouette(candX, candY, halfW, halfH)
                 ) {
                   continue;
                 }
@@ -1429,7 +1429,7 @@ export class DamageNumberPool {
                     !(
                       !isLargeBoss &&
                       this.bossSilhouetteActive &&
-                      this.overlapsBossSilhouetteStrict(projX, projY, halfW, halfH)
+                      this.overlapsPaddedBossSilhouette(projX, projY, halfW, halfH)
                     ) &&
                     !this.overlapsNonBossFlippedBar(projX, projY, halfW, halfH) &&
                     !this.overlapsOtherRevealed(
@@ -1479,7 +1479,7 @@ export class DamageNumberPool {
                     !(
                       !isLargeBoss &&
                       this.bossSilhouetteActive &&
-                      this.overlapsBossSilhouetteStrict(projX, fallbackY, halfW, halfH)
+                      this.overlapsPaddedBossSilhouette(projX, fallbackY, halfW, halfH)
                     ) &&
                     !this.overlapsNonBossFlippedBar(projX, fallbackY, halfW, halfH) &&
                     !this.overlapsOtherRevealed(
@@ -1534,7 +1534,7 @@ export class DamageNumberPool {
                         if (
                           !isLargeBoss &&
                           this.bossSilhouetteActive &&
-                          this.overlapsBossSilhouetteStrict(sx, sy, halfW, halfH)
+                          this.overlapsPaddedBossSilhouette(sx, sy, halfW, halfH)
                         ) {
                           continue;
                         }
@@ -2757,8 +2757,8 @@ export class DamageNumberPool {
     }
     if (
       this.bossSilhouetteActive &&
-      (this.overlapsBossSilhouetteStrict(apexXAlt, apexY, halfW, halfH) ||
-        this.overlapsBossSilhouetteStrict(apexXAlt, slot.y, halfW, halfH))
+      (this.overlapsPaddedBossSilhouette(apexXAlt, apexY, halfW, halfH) ||
+        this.overlapsPaddedBossSilhouette(apexXAlt, slot.y, halfW, halfH))
     ) {
       return;
     }
@@ -8512,7 +8512,7 @@ export class DamageNumberPool {
         ) {
           continue;
         }
-        if (avoidBossSil && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+        if (avoidBossSil && this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)) {
           continue;
         }
         if (
@@ -8732,7 +8732,7 @@ export class DamageNumberPool {
             ownBarHalfW,
           )
         ) &&
-        !(avoidBossSil && this.overlapsBossSilhouetteStrict(primEdge, clampedOrigY, halfW, halfH))
+        !(avoidBossSil && this.overlapsPaddedBossSilhouette(primEdge, clampedOrigY, halfW, halfH))
       ) {
         primFastTested = true;
         if (
@@ -8908,7 +8908,7 @@ export class DamageNumberPool {
         ) {
           continue;
         }
-        if (avoidBossSil && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+        if (avoidBossSil && this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)) {
           continue;
         }
         if (
@@ -9115,7 +9115,7 @@ export class DamageNumberPool {
       if (avoidCorr && this.overlapsCorridor(tx, ty, halfW, halfH)) {
         continue;
       }
-      if (this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+      if (this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)) {
         continue;
       }
       const ddx = tx - origX;
@@ -9220,7 +9220,7 @@ export class DamageNumberPool {
             if (avoidCorr && this.overlapsCorridor(tx, ty, halfW, halfH)) {
               continue;
             }
-            if (this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+            if (this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)) {
               continue;
             }
             const hitsOwnBody =
@@ -9301,7 +9301,7 @@ export class DamageNumberPool {
             if (avoidCorr && this.overlapsCorridor(tx, ty, halfW, halfH)) {
               continue;
             }
-            if (this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+            if (this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)) {
               continue;
             }
             if (
@@ -9567,7 +9567,7 @@ export class DamageNumberPool {
       if (avoidCorr && this.overlapsCorridor(tx, ty, halfW, halfH)) {
         continue;
       }
-      if (avoidBossSil && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+      if (avoidBossSil && this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)) {
         continue;
       }
       if (this.overlapsNonBossFlippedBar(tx, ty, halfW, halfH)) {
@@ -9648,7 +9648,7 @@ export class DamageNumberPool {
             if (avoidCorr && this.overlapsCorridor(tx, ty, halfW, halfH)) {
               continue;
             }
-            if (avoidBossSil && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+            if (avoidBossSil && this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)) {
               continue;
             }
             if (this.overlapsNonBossFlippedBar(tx, ty, halfW, halfH)) {
@@ -10407,7 +10407,7 @@ export class DamageNumberPool {
       (candX !== slot.x || candY !== slot.y) &&
       primDx * primDx + primDy * primDy <= MAX_STD_FRAME_DISP_SQ &&
       !primCrossesCorridor &&
-      !(this.bossSilhouetteActive && this.overlapsBossSilhouetteStrict(candX, candY, halfW, halfH))
+      !(this.bossSilhouetteActive && this.overlapsPaddedBossSilhouette(candX, candY, halfW, halfH))
     ) {
       slot.x = candX;
       slot.y = candY;
@@ -10475,7 +10475,7 @@ export class DamageNumberPool {
         if (wasInCorridor && !this.overlapsCorridor(cx, cy, halfW, halfH)) {
           continue;
         }
-        if (this.bossSilhouetteActive && this.overlapsBossSilhouetteStrict(cx, cy, halfW, halfH)) {
+        if (this.bossSilhouetteActive && this.overlapsPaddedBossSilhouette(cx, cy, halfW, halfH)) {
           continue;
         }
         const jdx = cx - originX;
@@ -10728,9 +10728,10 @@ export class DamageNumberPool {
 
     const prevDxBoss = prevX - prevBossX;
     const overlapsPrevBoss =
-      (prevDxBoss < 0 ? -prevDxBoss : prevDxBoss) < prevHalfXTotal &&
-      prevY > prevBossTopY &&
-      prevY < prevBossBotY;
+      (prevDxBoss < 0 ? -prevDxBoss : prevDxBoss) <
+        prevHalfXTotal + BOSS_CROWN_CLAMP_PAD_PX - 1e-9 &&
+      prevY + halfH > prevBossY - prevBossTopExtent - BOSS_CROWN_CLAMP_PAD_PX + 1e-9 &&
+      prevY - halfH < prevBossY + prevBossBottomExtent + BOSS_CROWN_CLAMP_PAD_PX - 1e-9;
     const bossChanged =
       prevBossX !== bx ||
       prevBossY !== by ||
@@ -10746,7 +10747,7 @@ export class DamageNumberPool {
       allowEscape &&
       (bossChanged || slotMovedBeforeHold) &&
       !overlapsPrevBoss &&
-      this.overlapsBossSilhouetteStrict(slot.x, slot.y, halfW, halfH)
+      this.overlapsPaddedBossSilhouette(slot.x, slot.y, halfW, halfH)
     ) {
       const avoidCorr =
         this.corridorActive &&
@@ -10788,7 +10789,7 @@ export class DamageNumberPool {
             cx = rect ? clamp(paddedRightX, rect.minX, rect.maxX) : paddedRightX;
             break;
         }
-        if (this.overlapsBossSilhouetteStrict(cx, cy, halfW, halfH)) {
+        if (this.overlapsPaddedBossSilhouette(cx, cy, halfW, halfH)) {
           continue;
         }
         if (avoidCorr && this.overlapsCorridor(cx, cy, halfW, halfH)) {
@@ -10964,7 +10965,7 @@ export class DamageNumberPool {
       ) {
         continue;
       }
-      if (avoidBossSil && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+      if (avoidBossSil && this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)) {
         continue;
       }
       if (avoidFlippedBars && this.overlapsNonBossFlippedBar(tx, ty, halfW, halfH)) {
@@ -11092,7 +11093,7 @@ export class DamageNumberPool {
             ) {
               continue;
             }
-            if (avoidBossSil && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+            if (avoidBossSil && this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)) {
               continue;
             }
             if (avoidFlippedBars && this.overlapsNonBossFlippedBar(tx, ty, halfW, halfH)) {
@@ -11200,7 +11201,7 @@ export class DamageNumberPool {
         ) {
           continue;
         }
-        if (avoidBossSil && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+        if (avoidBossSil && this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)) {
           continue;
         }
         if (avoidFlippedBars && this.overlapsNonBossFlippedBar(tx, ty, halfW, halfH)) {
@@ -11307,7 +11308,7 @@ export class DamageNumberPool {
             ) {
               continue;
             }
-            if (avoidBossSil && this.overlapsBossSilhouetteStrict(oppX, ty, halfW, halfH)) {
+            if (avoidBossSil && this.overlapsPaddedBossSilhouette(oppX, ty, halfW, halfH)) {
               continue;
             }
             if (avoidFlippedBars && this.overlapsNonBossFlippedBar(oppX, ty, halfW, halfH)) {
