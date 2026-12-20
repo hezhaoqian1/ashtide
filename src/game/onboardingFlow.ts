@@ -472,6 +472,36 @@ export class OnboardingFlowController {
       this.clearThermalRescueState();
       this.clearTurretTip();
     }
+    const maxConfirmMs =
+      Number.isFinite(this.confirmDurationMs) &&
+      this.confirmDurationMs > 0 &&
+      this.confirmDurationMs <= ONBOARDING_CONFIRM_DONE_MS
+        ? this.confirmDurationMs
+        : ONBOARDING_CONFIRM_DONE_MS;
+    if (!Number.isFinite(this.confirmRemainingMs) || this.confirmRemainingMs < 0) {
+      this.clearConfirmToast();
+    } else if (this.confirmRemainingMs > maxConfirmMs) {
+      this.confirmRemainingMs = maxConfirmMs;
+    }
+
+    if (!Number.isFinite(this.thermalRescueRemainingMs) || this.thermalRescueRemainingMs < 0) {
+      this.thermalRescueMode = 'none';
+      this.thermalRescueRemainingMs = 0;
+      this.manualCoolHoldMs = 0;
+    } else if (this.thermalRescueRemainingMs > ONBOARDING_THERMAL_RESCUE_DURATION_MS) {
+      this.thermalRescueRemainingMs = ONBOARDING_THERMAL_RESCUE_DURATION_MS;
+    }
+
+    if (!Number.isFinite(this.turretTipRemainingMs) || this.turretTipRemainingMs < 0) {
+      this.clearTurretTip();
+    } else if (this.turretTipRemainingMs > ONBOARDING_NEW_TURRET_TIP_DURATION_MS) {
+      this.turretTipRemainingMs = ONBOARDING_NEW_TURRET_TIP_DURATION_MS;
+    }
+
+    if (!Number.isFinite(this.stepElapsedMs) || this.stepElapsedMs < 0) {
+      this.stepElapsedMs = 0;
+    }
+
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
     if (safeDt <= 0 || bannerDeferred === true || phase === 'boss_intro') {
       return false;
@@ -481,8 +511,7 @@ export class OnboardingFlowController {
     if (hadConfirmBefore) {
       this.confirmRemainingMs -= safeDt;
       if (this.confirmRemainingMs <= 0) {
-        this.confirmRemainingMs = 0;
-        this.confirmText = '';
+        this.clearConfirmToast();
       }
     }
 
@@ -557,6 +586,9 @@ export class OnboardingFlowController {
     const dy = aimY - this.lastAimY;
     this.lastAimX = aimX;
     this.lastAimY = aimY;
+    if (!Number.isFinite(this.aimMoveAccumPx) || this.aimMoveAccumPx < 0) {
+      this.aimMoveAccumPx = 0;
+    }
     this.aimMoveAccumPx += Math.hypot(dx, dy);
 
     if (this.aimMoveAccumPx >= ONBOARDING_AIM_MOVE_THRESHOLD_PX && this.hasLandedHit) {
@@ -573,6 +605,9 @@ export class OnboardingFlowController {
       return null;
     }
     this.hasLandedHit = true;
+    if (!Number.isFinite(this.aimMoveAccumPx) || this.aimMoveAccumPx < 0) {
+      this.aimMoveAccumPx = 0;
+    }
     if (this.currentStep === 'aim' && this.aimMoveAccumPx >= ONBOARDING_AIM_MOVE_THRESHOLD_PX) {
       return buildPatchFromMask(this.completeAimStepInternal());
     }
@@ -645,7 +680,9 @@ export class OnboardingFlowController {
 
     const tier = throttleTier === 0 ? 0 : throttleTier;
     const deferredByBanner = bannerDeferred === true;
-    const deferredByHud = deferredByBanner || this.confirmRemainingMs > 0;
+    const hasConfirmToast =
+      Number.isFinite(this.confirmRemainingMs) && this.confirmRemainingMs > 0;
+    const deferredByHud = deferredByBanner || hasConfirmToast;
 
     if (this.thermalRescueMode !== 'none') {
       if (tier <= 0) {
@@ -680,7 +717,7 @@ export class OnboardingFlowController {
         this.thermalRescueMode === 'near_overheat' &&
         !deferredByHud &&
         !overheated &&
-        this.manualCoolHoldMs <= 0 &&
+        (!Number.isFinite(this.manualCoolHoldMs) || this.manualCoolHoldMs <= 0) &&
         heatRatio < THERMAL_RESCUE_EARLY_DISMISS_RATIO
       ) {
         this.thermalRescueMode = 'none';
@@ -730,7 +767,7 @@ export class OnboardingFlowController {
       return false;
     }
 
-    if (this.confirmRemainingMs > 0) {
+    if (Number.isFinite(this.confirmRemainingMs) && this.confirmRemainingMs > 0) {
       // Preempt stale '✓ 上手完成' celebration toast immediately if the turret enters active overheat lockout.
       if (
         desired === 'overheat_lock' &&
@@ -774,6 +811,7 @@ export class OnboardingFlowController {
     if (this.cooldownMastered) {
       if (
         tier === 0 &&
+        Number.isFinite(this.confirmRemainingMs) &&
         this.confirmRemainingMs > 0 &&
         this.confirmText === CONFIRM_THERMAL_DOWNSHIFT_STEP_TEXT
       ) {
@@ -822,6 +860,9 @@ export class OnboardingFlowController {
       this.manualCoolHoldMs = 0;
       return false;
     }
+    if (!Number.isFinite(this.manualCoolHoldMs) || this.manualCoolHoldMs < 0) {
+      this.manualCoolHoldMs = 0;
+    }
     if (safeDt <= 0) {
       return false;
     }
@@ -856,6 +897,7 @@ export class OnboardingFlowController {
       this.startedAsNewPlayer &&
       !this.cooldownMastered &&
       this.thermalRescueMode !== 'none' &&
+      Number.isFinite(this.thermalRescueRemainingMs) &&
       this.thermalRescueRemainingMs > 0
     );
   }
@@ -884,6 +926,7 @@ export class OnboardingFlowController {
       !this.disabled &&
       this.completed &&
       this.activeTurretTipId !== null &&
+      Number.isFinite(this.turretTipRemainingMs) &&
       this.turretTipRemainingMs > 0
     );
   }
@@ -1107,6 +1150,7 @@ export class OnboardingFlowController {
       this.startedAsNewPlayer &&
       !this.cooldownMastered &&
       this.thermalRescueMode !== 'none' &&
+      Number.isFinite(this.thermalRescueRemainingMs) &&
       this.thermalRescueRemainingMs > 0
     ) {
       bannerVisible = true;
@@ -1128,6 +1172,7 @@ export class OnboardingFlowController {
       input.phase === 'combat' &&
       this.completed &&
       this.activeTurretTipId !== null &&
+      Number.isFinite(this.turretTipRemainingMs) &&
       this.turretTipRemainingMs > 0
     ) {
       const tip = getNewTurretTip(this.activeTurretTipId);
@@ -1184,13 +1229,25 @@ export class OnboardingFlowController {
   }
 
   private computeConfirmAlpha(): number {
-    if (this.confirmRemainingMs <= 0 || this.confirmDurationMs <= 0 || this.confirmText.length === 0) {
+    if (
+      !Number.isFinite(this.confirmRemainingMs) ||
+      this.confirmRemainingMs <= 0 ||
+      !Number.isFinite(this.confirmDurationMs) ||
+      this.confirmDurationMs <= 0 ||
+      this.confirmText.length === 0
+    ) {
       return 0;
     }
-    const fadeWindow = this.confirmDurationMs * CONFIRM_FADE_TAIL_RATIO;
-    if (fadeWindow <= 0 || this.confirmRemainingMs >= fadeWindow) {
+    const clampedDuration =
+      this.confirmDurationMs > ONBOARDING_CONFIRM_DONE_MS
+        ? ONBOARDING_CONFIRM_DONE_MS
+        : this.confirmDurationMs;
+    const clampedRemaining =
+      this.confirmRemainingMs > clampedDuration ? clampedDuration : this.confirmRemainingMs;
+    const fadeWindow = clampedDuration * CONFIRM_FADE_TAIL_RATIO;
+    if (fadeWindow <= 0 || clampedRemaining >= fadeWindow) {
       return 1;
     }
-    return clamp01(this.confirmRemainingMs / fadeWindow);
+    return clamp01(clampedRemaining / fadeWindow);
   }
 }
