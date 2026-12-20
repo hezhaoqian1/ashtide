@@ -11697,6 +11697,16 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           isDeployableShot ? undefined : proj.coldBoreShieldDamageMult,
           isDeployableShot ? undefined : proj.oddShieldDamageMult,
         );
+        const willGrantTerminalFarPierce =
+          hasTerminalExec &&
+          isLinearTerminal &&
+          !shieldBlockedPierce &&
+          proj.bouncedCount === 0 &&
+          proj.pierceLeft === 0 &&
+          projTickModsScratch.longRangeFarPierceBonus > 0 &&
+          proj.farPierceGranted !== true &&
+          Math.hypot(preHitX - state.turret.x, preHitY - state.turret.y) / ROAD_TO_WORLD_SCALE >
+            projTickModsScratch.longRangeFarThreshold;
         if (!isDeployableShot) {
           onMainHitAsherExpansion(
             state,
@@ -11717,6 +11727,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             preHitY,
             projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
             projHitAppliedScratch,
+            willGrantTerminalFarPierce,
           );
         }
         if (asher.hp <= 0) {
@@ -11738,21 +11749,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         if (!shieldBlockedPierce && isLinearTerminal && asher.hp <= 0) {
           tryRefundTerminalPierceExpansion(state, proj);
         }
-        if (
-          hasTerminalExec &&
-          isLinearTerminal &&
-          !shieldBlockedPierce &&
-          proj.bouncedCount === 0 &&
-          proj.pierceLeft === 0 &&
-          projTickModsScratch.longRangeFarPierceBonus > 0 &&
-          proj.farPierceGranted !== true
-        ) {
-          const distRoad =
-            Math.hypot(preHitX - state.turret.x, preHitY - state.turret.y) / ROAD_TO_WORLD_SCALE;
-          if (distRoad > projTickModsScratch.longRangeFarThreshold) {
-            proj.pierceLeft += projTickModsScratch.longRangeFarPierceBonus;
-            proj.farPierceGranted = true;
-          }
+        if (willGrantTerminalFarPierce && proj.pierceLeft === 0) {
+          proj.pierceLeft += projTickModsScratch.longRangeFarPierceBonus;
+          proj.farPierceGranted = true;
         }
 
         if (proj.pierceLeft > 0) {

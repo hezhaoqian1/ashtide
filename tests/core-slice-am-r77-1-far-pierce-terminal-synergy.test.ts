@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { UPGRADE_CARDS } from '../src/data/cards.ts';
 import {
   ALL_UPGRADE_CARDS,
+  BATCH4A1_EXPANSION_CARDS,
   BATCH4B1_EXPANSION_CARDS,
   BATCH4B2_EXPANSION_CARDS,
   type AnyUpgradeCardDef,
@@ -92,6 +93,7 @@ function makeLongRangeCard(
 function getFullCardPool(extra: readonly UpgradeCardDef[] = []): AnyUpgradeCardDef[] {
   return [
     ...ALL_UPGRADE_CARDS,
+    ...BATCH4A1_EXPANSION_CARDS,
     ...BATCH4B1_EXPANSION_CARDS,
     ...BATCH4B2_EXPANSION_CARDS,
     ...extra,
@@ -915,5 +917,341 @@ describe('Core Slice AM (R77-1 [P1]) — #12 farPierceBonus x #33 Terminal Execu
     expect(restoredAfterHit3).not.toBeNull();
     expect(runA.targets[3]!.hp).toBeLessThan(20_000);
     expect(runA.targets[4]!.hp).toBe(20_000);
+  });
+
+  it('Case 7A ([AM-R1-1 | P1] Resonance Crater): terminal hit 3 on off-anchor blocker >650u does NOT wipe Boss anchor or mark -volleyId, so follow-through hit 4 detonates 3-stack crater without off-anchor penalty', () => {
+    const lrBonus1 = makeLongRangeCard('test-am-res-1', { farPierceBonus: 1 });
+    const pool = getFullCardPool([lrBonus1]);
+
+    for (const turretId of ['ridgebreaker', 'ashlance'] as const) {
+      // Main scenario: 2 front blockers + off-anchor blocker at 700u (Hit 3, pierceLeft=0) + 2-stack anchored Boss behind
+      const s = createArenaState(77701, turretId, [lrBonus1], {
+        damage: 100,
+        pierce: 6, // #33 caps starting pierceLeft to 2 (Hits 1 & 2 non-terminal; Hit 3 terminal at pierceLeft=0)
+        critChance: 0,
+        critMultiplier: 2.0,
+        pierceDamageRamp: 0,
+        projectileSpeed: 900,
+      });
+      // Control scenario: identical 2-stack Boss anchor + only 2 front blockers so Hit 3 lands directly on Boss (no off-anchor reset)
+      const sCtrl = createArenaState(77701, turretId, [lrBonus1], {
+        damage: 100,
+        pierce: 6,
+        critChance: 0,
+        critMultiplier: 2.0,
+        pierceDamageRamp: 0,
+        projectileSpeed: 900,
+      });
+      s.cardMods.baseArmorShred = 0;
+      sCtrl.cardMods.baseArmorShred = 0;
+
+      expect(applyUpgradeCard(s, 'ballistics-terminal-execution', pool)).toBe(true);
+      expect(applyUpgradeCard(s, lrBonus1.id, pool)).toBe(true);
+      expect(applyUpgradeCard(s, 'ballistics-resonance-crater', pool)).toBe(true);
+
+      expect(applyUpgradeCard(sCtrl, 'ballistics-terminal-execution', pool)).toBe(true);
+      expect(applyUpgradeCard(sCtrl, lrBonus1.id, pool)).toBe(true);
+      expect(applyUpgradeCard(sCtrl, 'ballistics-resonance-crater', pool)).toBe(true);
+
+      const em = s.expansionMods!;
+      const anchorRadiusRoad = em.resonanceAnchorRadiusRoadUnits!;
+      const reqStacks = em.resonanceRequiredStacks!;
+      const offAnchorMult = em.resonanceOffAnchorDamageMult!;
+      expect(anchorRadiusRoad).toBeGreaterThan(0);
+      expect(reqStacks).toBeGreaterThanOrEqual(2);
+      expect(offAnchorMult).toBeGreaterThan(0);
+      expect(offAnchorMult).toBeLessThan(1);
+
+      const blocker3Dist = 700;
+      const bossDist = Math.max(820, blocker3Dist + Math.ceil(anchorRadiusRoad) + 40);
+
+      const boss = injectAsher(s, {
+        x: TURRET_X,
+        y: roadDistToY(bossDist),
+        hp: 50_000,
+        isBoss: true,
+        entranceComplete: true,
+      });
+      const cBoss = injectAsher(sCtrl, {
+        x: TURRET_X,
+        y: roadDistToY(bossDist),
+        hp: 50_000,
+        isBoss: true,
+        entranceComplete: true,
+      });
+
+      // Establish (reqStacks - 1) stacks of Resonance Anchor cleanly on the backline Boss
+      for (let shot = 0; shot < reqStacks - 1; shot += 1) {
+        s.turret.heat = 0;
+        s.turret.overheated = false;
+        sCtrl.turret.heat = 0;
+        sCtrl.turret.overheated = false;
+        fireSingleVolleyAndDrain(s);
+        fireSingleVolleyAndDrain(sCtrl);
+      }
+      expect(em.resonanceAnchorStacks, `${turretId} pre-built Boss anchor stacks`).toBe(
+        reqStacks - 1,
+      );
+      expect(em.resonanceAnchorX).toBe(boss.x);
+      expect(em.resonanceAnchorY).toBe(boss.y);
+
+      // Inject 2 close blockers + off-anchor blocker at 700u ahead of anchored Boss
+      const b1 = injectAsher(s, { x: TURRET_X, y: roadDistToY(380), hp: 20_000 });
+      const b2 = injectAsher(s, { x: TURRET_X, y: roadDistToY(460), hp: 20_000 });
+      const b3 = injectAsher(s, { x: TURRET_X, y: roadDistToY(blocker3Dist), hp: 20_000 });
+      injectAsher(sCtrl, { x: TURRET_X, y: roadDistToY(380), hp: 20_000 });
+      injectAsher(sCtrl, { x: TURRET_X, y: roadDistToY(460), hp: 20_000 });
+
+      s.turret.heat = 0;
+      s.turret.overheated = false;
+      s.turret.fireCooldown = 0;
+      const volleyEvents: SimEvent[] = [];
+      volleyEvents.push(...stepSim(s, { aimX: TURRET_X, aimY: 80, holdFire: true }));
+      const volleyId = s.projectiles[0]!.volleyId ?? 0;
+      expect(volleyId).toBeGreaterThan(0);
+
+      let checkedAfterHit3 = false;
+      for (let t = 0; t < 120 && s.projectiles.length > 0; t += 1) {
+        volleyEvents.push(...stepSim(s, { aimX: TURRET_X, aimY: 80, holdFire: false }));
+        if (!checkedAfterHit3 && b3.hp < 20_000) {
+          const bossHitYet = volleyEvents.some(
+            (e) => e.type === 'hit' && e.targetId === boss.id,
+          );
+          if (!bossHitYet) {
+            // Mid-flight after Hit 3 on off-anchor blocker: Boss anchor MUST NOT be wiped or marked -volleyId!
+            expect(
+              em.resonanceAnchorStacks,
+              `${turretId} Boss anchor stacks preserved after Hit 3`,
+            ).toBe(reqStacks - 1);
+            expect(
+              em.resonanceAnchorY,
+              `${turretId} Boss anchor Y preserved after Hit 3`,
+            ).toBe(boss.y);
+            expect(
+              em.resonanceMatchedVolleyIds ?? [],
+              `${turretId} volleyId NOT marked reset (-volleyId) after Hit 3`,
+            ).not.toContain(-volleyId);
+            checkedAfterHit3 = true;
+          }
+        }
+      }
+      expect(checkedAfterHit3, `${turretId} observed mid-flight state after Hit 3`).toBe(true);
+
+      sCtrl.turret.heat = 0;
+      sCtrl.turret.overheated = false;
+      const ctrlEvents = fireSingleVolleyAndDrain(sCtrl);
+
+      const hits = getHitEvents(volleyEvents);
+      const ctrlHits = getHitEvents(ctrlEvents);
+      const b1Hit = hits.find((h) => h.targetId === b1.id);
+      const b2Hit = hits.find((h) => h.targetId === b2.id);
+      const b3Hit = hits.find((h) => h.targetId === b3.id);
+      const bossDirectHit = hits.find(
+        (h) => h.targetId === boss.id && h.piercedCount === 3,
+      );
+      const ctrlBossDirectHit = ctrlHits.find(
+        (h) => h.targetId === cBoss.id && h.piercedCount === 2,
+      );
+      const craterEvents = volleyEvents.filter((e) => e.type === 'resonance_crater');
+
+      expect(b1Hit).toBeDefined();
+      expect(b2Hit).toBeDefined();
+      expect(b3Hit?.isCrit).toBe(true);
+      expect(bossDirectHit, `${turretId} follow-through Hit 4 reaches Boss`).toBeDefined();
+      expect(bossDirectHit!.isCrit, `${turretId} follow-through Hit 4 is terminal crit`).toBe(true);
+      // Boss Hit 4 MUST NOT suffer off-anchor penalty — matches direct control hit damage!
+      expect(
+        bossDirectHit!.damage,
+        `${turretId} Boss Hit 4 has full anchored damage (not ${offAnchorMult}x off-anchor)`,
+      ).toBeCloseTo(ctrlBossDirectHit!.damage, 4);
+      // Follow-through Hit 4 triggers the 3-stack resonance_crater detonation on Boss!
+      expect(craterEvents.length, `${turretId} triggers resonance_crater detonation`).toBe(1);
+      expect(craterEvents[0]!.x).toBe(boss.x);
+      expect(craterEvents[0]!.y).toBe(boss.y);
+      expect(craterEvents[0]!.hitCount).toBeGreaterThanOrEqual(1);
+    }
+
+    // Direct non-pending branch (pierce: 1 -> starting pierceLeft=0, Hit 1 off-anchor at 700u -> Hit 2 on Boss)
+    const sDirect = createArenaState(77702, 'ridgebreaker', [lrBonus1], {
+      damage: 100,
+      pierce: 1, // #33 initialPierceDelta=-1 => starting pierceLeft = 0
+      critChance: 0,
+      critMultiplier: 2.0,
+      pierceDamageRamp: 0,
+      projectileSpeed: 900,
+    });
+    sDirect.cardMods.baseArmorShred = 0;
+    expect(applyUpgradeCard(sDirect, 'ballistics-terminal-execution', pool)).toBe(true);
+    expect(applyUpgradeCard(sDirect, lrBonus1.id, pool)).toBe(true);
+    expect(applyUpgradeCard(sDirect, 'ballistics-resonance-crater', pool)).toBe(true);
+
+    const emDirect = sDirect.expansionMods!;
+    const reqDirect = emDirect.resonanceRequiredStacks!;
+    const bossDistDirect = Math.max(820, 700 + Math.ceil(emDirect.resonanceAnchorRadiusRoadUnits!) + 40);
+    const directBoss = injectAsher(sDirect, {
+      x: TURRET_X,
+      y: roadDistToY(bossDistDirect),
+      hp: 50_000,
+      isBoss: true,
+      entranceComplete: true,
+    });
+    for (let shot = 0; shot < reqDirect - 1; shot += 1) {
+      sDirect.turret.heat = 0;
+      sDirect.turret.overheated = false;
+      fireSingleVolleyAndDrain(sDirect);
+    }
+    expect(emDirect.resonanceAnchorStacks).toBe(reqDirect - 1);
+    injectAsher(sDirect, { x: TURRET_X, y: roadDistToY(700), hp: 20_000 });
+    sDirect.turret.heat = 0;
+    sDirect.turret.overheated = false;
+    const directEvents = fireSingleVolleyAndDrain(sDirect);
+    expect(directEvents.filter((e) => e.type === 'resonance_crater').length).toBe(1);
+    expect(directBoss.hp).toBeLessThan(50_000);
+  });
+
+  it('Case 7B ([AM-R1-2 | P2] #47 Twin Beam Filament multi-pellet): last pellet hitting off-axis blocker >650u at pierceLeft=0 defers to pending so follow-through dead-center target wins filament anchor', () => {
+    const lrBonus1 = makeLongRangeCard('test-am-twin-1', { farPierceBonus: 1 });
+    const pool = getFullCardPool([lrBonus1]);
+
+    const runTwinBeamScenario = (mode: 'organic_pending' | 'empty_pending'): void => {
+      const s = createArenaState(mode === 'organic_pending' ? 77711 : 77712, 'ridgebreaker', [lrBonus1], {
+        damage: 100,
+        pierce: 1, // #01 min pierce 1 + #33 initialPierceDelta -1 => starting pierceLeft = 0 per pellet
+        critChance: 0,
+        critMultiplier: 2.0,
+        pierceDamageRamp: 0,
+        projectileSpeed: 900,
+      });
+      s.cardMods.baseArmorShred = 0;
+
+      expect(applyUpgradeCard(s, 'ballistics-trifurcate-prism', pool)).toBe(true);
+      expect(applyUpgradeCard(s, 'ballistics-terminal-execution', pool)).toBe(true);
+      expect(applyUpgradeCard(s, lrBonus1.id, pool)).toBe(true);
+      expect(applyUpgradeCard(s, 'chassis-twin-beam-filament', pool)).toBe(true);
+
+      const em = s.expansionMods!;
+      const minDistRoad = em.filamentMinDistRoadUnits!;
+      const maxDistRoad = em.filamentMaxDistRoadUnits!;
+      expect(minDistRoad).toBeGreaterThan(0);
+      expect(maxDistRoad).toBeGreaterThan(minDistRoad);
+
+      // Place dead-center target BEFORE tick 0 so combat phase stays active (never transitions to intermission)
+      const yBlocker = roadDistToY(700);
+      const yDeadCenter = roadDistToY(820);
+      const deadCenterTarget = injectAsher(s, {
+        x: TURRET_X,
+        y: yDeadCenter,
+        radius: 32,
+        hp: 20_000,
+      });
+
+      // Fire tick 0 to inspect exact multi-pellet launch rays
+      s.turret.fireCooldown = 0;
+      stepSim(s, { aimX: TURRET_X, aimY: 80, holdFire: true });
+      expect(s.phase).toBe('combat');
+      expect(s.projectiles.length).toBe(3);
+      expect(s.projectiles.every((p) => p.pierceLeft === 0)).toBe(true);
+      expect(s.projectiles.every((p) => p.volleyAimAngle !== undefined)).toBe(true);
+
+      const sortedByVx = [...s.projectiles].sort((a, b) => a.vx - b.vx);
+      const leftPellet = sortedByVx[0]!;
+      const centerPellet = sortedByVx[1]!;
+      const rightPellet = sortedByVx[2]!;
+
+      if (mode === 'organic_pending') {
+        // Consume left & right pellets early (~240u, well below 650u) on flank dummies so only center pellet reaches >650u
+        for (const sidePellet of [leftPellet, rightPellet]) {
+          const spd = Math.hypot(sidePellet.vx, sidePellet.vy);
+          const flankDistPx = 180;
+          injectAsher(s, {
+            x: sidePellet.x + (sidePellet.vx / spd) * flankDistPx,
+            y: sidePellet.y + (sidePellet.vy / spd) * flankDistPx,
+            radius: 18,
+            hp: 20_000,
+          });
+        }
+      } else {
+        // Empty-pending (!hasPending) branch: side pellets already despawned without hitting
+        s.projectiles = [centerPellet];
+      }
+
+      // Compute exact intersection of center pellet ray with y=700u and y=820u
+      const tBlocker = (yBlocker - centerPellet.y) / centerPellet.vy;
+      const tDeadCenter = (yDeadCenter - centerPellet.y) / centerPellet.vy;
+      const xRayAtBlocker = centerPellet.x + centerPellet.vx * tBlocker;
+      const xRayAtDeadCenter = centerPellet.x + centerPellet.vx * tDeadCenter;
+      deadCenterTarget.radius = Math.max(
+        deadCenterTarget.radius,
+        Math.ceil(Math.abs(xRayAtDeadCenter - TURRET_X)) + 10,
+      );
+
+      // Off-axis blocker at >650u (clipped by center pellet, target center offset so currentBaseRank > 2)
+      const offSign = xRayAtBlocker >= TURRET_X ? 1 : -1;
+      const blockerX = xRayAtBlocker + offSign * 18;
+      expect(Math.abs(blockerX - TURRET_X)).toBeGreaterThanOrEqual(18);
+      const offAxisBlocker = injectAsher(s, {
+        x: blockerX,
+        y: yBlocker,
+        radius: 24,
+        hp: 20_000,
+      });
+
+      let observedDeferralAfterBlocker = false;
+      for (let t = 0; t < 120 && s.projectiles.length > 0; t += 1) {
+        stepSim(s, { aimX: TURRET_X, aimY: 80, holdFire: false });
+        if (
+          !observedDeferralAfterBlocker &&
+          offAxisBlocker.hp < 20_000 &&
+          deadCenterTarget.hp === 20_000
+        ) {
+          // Only center pellet remains in flight, and off-axis hit MUST be deferred in pending (NOT committed!)
+          expect(s.projectiles.length, `${mode}: center pellet survived via farPierceBonus`).toBe(1);
+          expect(
+            em.filamentLastVolleyId ?? 0,
+            `${mode}: off-axis blocker NOT prematurely committed`,
+          ).toBe(0);
+          expect(
+            (em.filamentPendingVolleys?.length ?? 0),
+            `${mode}: volley deferred in filamentPendingVolleys`,
+          ).toBeGreaterThan(0);
+          observedDeferralAfterBlocker = true;
+        }
+      }
+
+      expect(observedDeferralAfterBlocker, `${mode}: observed pending deferral mid-flight`).toBe(true);
+      expect(offAxisBlocker.hp).toBeLessThan(20_000);
+      expect(deadCenterTarget.hp).toBeLessThan(20_000);
+      // Dead-center target (currentBaseRank === 0) MUST win the filament anchor!
+      expect(em.filamentLastHitX, `${mode}: filament anchor X = dead-center target`).toBeCloseTo(
+        deadCenterTarget.x,
+        2,
+      );
+      expect(em.filamentLastHitY, `${mode}: filament anchor Y = dead-center target`).toBeCloseTo(
+        deadCenterTarget.y,
+        2,
+      );
+
+      // Verify second spaced volley stretches filament from the dead-center anchor
+      if (mode === 'organic_pending') {
+        s.ashers = [];
+        const spacedOffsetRoad = (minDistRoad + maxDistRoad) * 0.5;
+        const spacedTarget = injectAsher(s, {
+          x: TURRET_X + spacedOffsetRoad * ROAD_TO_WORLD_SCALE,
+          y: yDeadCenter,
+          radius: 26,
+          hp: 20_000,
+        });
+        s.turret.heat = 0;
+        s.turret.overheated = false;
+        const volley2Events = fireSingleVolleyAndDrain(s, spacedTarget.x, spacedTarget.y);
+        const spawns = volley2Events.filter((e) => e.type === 'filament_spawn');
+        expect(spawns.length).toBe(1);
+        expect(spawns[0]!.x1).toBeCloseTo(deadCenterTarget.x, 2);
+        expect(spawns[0]!.y1).toBeCloseTo(deadCenterTarget.y, 2);
+      }
+    };
+
+    runTwinBeamScenario('organic_pending');
+    runTwinBeamScenario('empty_pending');
   });
 });
