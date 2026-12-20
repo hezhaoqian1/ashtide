@@ -925,6 +925,32 @@ function validateCardEffect(
       if (!isFiniteNum(effect.maxRepairPerTide) || effect.maxRepairPerTide <= 0 || effect.maxRepairPerTide > 24 + 1e-9) {
         errors.push(`${cardContext}[hold_fire_field_repair]: maxRepairPerTide is required and must be in (0, 24]`);
       }
+      // [Commit 7C / #708 Core Slice AO] Optional post-hold empower contract bounds & cross-field consistency
+      const rawEmpSec = effect.postHoldEmpowerSec;
+      const rawEmpDmg = effect.postHoldDamageMultiplier;
+      const rawEmpShred = effect.postHoldArmorShredBonus;
+      if (rawEmpSec !== undefined && (!isFiniteNum(rawEmpSec) || rawEmpSec < 0 || rawEmpSec > 2.0 + 1e-9)) {
+        errors.push(`${cardContext}[hold_fire_field_repair]: postHoldEmpowerSec must be in [0, 2.0] when specified`);
+      }
+      if (rawEmpDmg !== undefined && (!isFiniteNum(rawEmpDmg) || rawEmpDmg < 1.0 - 1e-9 || rawEmpDmg > 1.35 + 1e-9)) {
+        errors.push(`${cardContext}[hold_fire_field_repair]: postHoldDamageMultiplier must be in [1.0, 1.35] when specified`);
+      }
+      if (rawEmpShred !== undefined && (!isFiniteNum(rawEmpShred) || rawEmpShred < 0 || rawEmpShred > 0.25 + 1e-9)) {
+        errors.push(`${cardContext}[hold_fire_field_repair]: postHoldArmorShredBonus must be in [0, 0.25] when specified`);
+      }
+      const empSecVal = rawEmpSec !== undefined && isFiniteNum(rawEmpSec) ? rawEmpSec : 0;
+      const empDmgVal = rawEmpDmg !== undefined && isFiniteNum(rawEmpDmg) ? rawEmpDmg : 1;
+      const empShredVal = rawEmpShred !== undefined && isFiniteNum(rawEmpShred) ? rawEmpShred : 0;
+      if (empSecVal > 0 && empDmgVal <= 1 + 1e-9 && empShredVal <= 1e-9) {
+        errors.push(
+          `${cardContext}[hold_fire_field_repair]: postHoldEmpowerSec > 0 requires postHoldDamageMultiplier > 1 or postHoldArmorShredBonus > 0`,
+        );
+      }
+      if (empSecVal <= 0 && (empDmgVal > 1 + 1e-9 || empShredVal > 1e-9)) {
+        errors.push(
+          `${cardContext}[hold_fire_field_repair]: postHoldDamageMultiplier > 1 or postHoldArmorShredBonus > 0 requires postHoldEmpowerSec > 0`,
+        );
+      }
       return { hasDownside };
     }
 
@@ -2712,6 +2738,79 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           errors.push(
             `card[${card.id}][hold_fire_field_repair]: maxRepairPerTide (${eff.maxRepairPerTide}) must be <= 35% of min eligible turret maxHp (${(minTurretMaxHp * 0.35).toFixed(2)})`,
           );
+        }
+        // [Commit 7C / #708 Core Slice AO] Active post-hold empower copy-parity hard error & cardVisualMeta.detailSummary UI drift monitor
+        const empSec14 =
+          eff.postHoldEmpowerSec !== undefined && isFiniteNum(eff.postHoldEmpowerSec) ? eff.postHoldEmpowerSec : 0;
+        const empDmg14 =
+          eff.postHoldDamageMultiplier !== undefined && isFiniteNum(eff.postHoldDamageMultiplier)
+            ? eff.postHoldDamageMultiplier
+            : 1;
+        const empShred14 =
+          eff.postHoldArmorShredBonus !== undefined && isFiniteNum(eff.postHoldArmorShredBonus)
+            ? eff.postHoldArmorShredBonus
+            : 0;
+        if (empSec14 > 0 && (empDmg14 > 1 + 1e-9 || empShred14 > 1e-9)) {
+          const summary14 =
+            typeof card.ruleHook.ruleChangeSummary === 'string' ? card.ruleHook.ruleChangeSummary : '';
+          const fmtEmpowerNumRe = (n: number): RegExp => {
+            const rawVars = [n.toFixed(2), String(Number(n.toFixed(2)))];
+            if (Math.abs(n * 10 - Math.round(n * 10)) < 1e-6) rawVars.push(n.toFixed(1));
+            const vars = Array.from(new Set(rawVars)).map((s) => s.replace('.', '\\.'));
+            return new RegExp(`(?<![\\d.])${vars.length === 1 ? vars[0]! : `(?:${vars.join('|')})`}(?![\\d.%])`);
+          };
+          const dmgPctFull = Math.round(empDmg14 * 100);
+          const dmgPctDelta = Math.round((empDmg14 - 1) * 100);
+          const shredPct = Math.round(empShred14 * 100);
+          const dmgPctRe = new RegExp(`(?<!\\d)(?:${dmgPctFull}%|\\+\\s*${dmgPctDelta}%)`);
+          const shredPctRe = new RegExp(`(?<!\\d)\\+?\\s*${shredPct}%`);
+          const missing14Summary: string[] = [];
+          if (!fmtEmpowerNumRe(empSec14).test(summary14)) {
+            missing14Summary.push(`postHoldEmpowerSec=${empSec14}`);
+          }
+          if (empDmg14 > 1 + 1e-9 && !dmgPctRe.test(summary14)) {
+            missing14Summary.push(`postHoldDamageMultiplier=${empDmg14}`);
+          }
+          if (empShred14 > 1e-9 && (!summary14.includes('破甲') || !shredPctRe.test(summary14))) {
+            missing14Summary.push(`postHoldArmorShredBonus=${empShred14}`);
+          }
+          if (missing14Summary.length > 0) {
+            errors.push(
+              `card[${card.id}][hold_fire_field_repair]: ruleChangeSummary must disclose active post-hold empower fields [${missing14Summary.join(', ')}]`,
+            );
+          }
+          const visualMeta14 =
+            bundle.cardVisualMeta !== undefined &&
+            bundle.cardVisualMeta !== null &&
+            typeof bundle.cardVisualMeta === 'object' &&
+            !Array.isArray(bundle.cardVisualMeta) &&
+            Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, card.id)
+              ? bundle.cardVisualMeta[card.id]
+              : undefined;
+          if (
+            visualMeta14 !== undefined &&
+            visualMeta14 !== null &&
+            typeof visualMeta14 === 'object' &&
+            !Array.isArray(visualMeta14) &&
+            typeof visualMeta14.detailSummary === 'string'
+          ) {
+            const detail14 = visualMeta14.detailSummary;
+            const missing14Detail: string[] = [];
+            if (!fmtEmpowerNumRe(empSec14).test(detail14)) {
+              missing14Detail.push(`postHoldEmpowerSec=${empSec14}`);
+            }
+            if (empDmg14 > 1 + 1e-9 && !dmgPctRe.test(detail14)) {
+              missing14Detail.push(`postHoldDamageMultiplier=${empDmg14}`);
+            }
+            if (empShred14 > 1e-9 && (!detail14.includes('破甲') || !shredPctRe.test(detail14))) {
+              missing14Detail.push(`postHoldArmorShredBonus=${empShred14}`);
+            }
+            if (missing14Detail.length > 0) {
+              warnings.push(
+                `card[${card.id}][hold_fire_field_repair]: cardVisualMeta.detailSummary omits active post-hold empower fields [${missing14Detail.join(', ')}] (UI hover mismatch)`,
+              );
+            }
+          }
         }
       }
       if (
@@ -4527,6 +4626,15 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             );
           }
         }
+        // [Commit 7C / R79-3] Monitor stale pierce-reset copy post-#705 Core Slice AJ (cardsExpansion.ts:4833-4850,5050-5062,6763-6778 preserves #28 ramp via totalPiercedCount while resetting native ramp)
+        const bankCardObj = (bundle.expansionCards ?? []).find((c) => c !== null && typeof c === 'object' && c.id === cardId);
+        const bankSummary =
+          typeof bankCardObj?.ruleHook?.ruleChangeSummary === 'string' ? bankCardObj.ruleHook.ruleChangeSummary : '';
+        if (bankSummary.includes('重置贯穿递增计数')) {
+          warnings.push(
+            `${cardContext}[guardrail_bankshot_ricochet]: stale pierce-reset copy ("重置贯穿递增计数") diverges from post-#705 Core Slice AJ totalPiercedCount preservation for #28 vs native ashlance ramp reset (cardsExpansion.ts:4833-4850,5050-5062,6763-6778)`,
+          );
+        }
         return { hasDownside };
       }
 
@@ -5432,6 +5540,67 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             if (cardEhp > 0 && baseEhp / cardEhp > 2.5 + 1e-9) {
               warnings.push(
                 `${cardContext}[casing_bypass_core]: ${(baseEhp / cardEhp).toFixed(2)}x TTK collapse vs shielded unit "${unit.id}" (shieldBypassRatio=${effect.shieldBypassRatio})`,
+              );
+            }
+          }
+          // [Commit 7C / R79-5] Discrete integer STK zero-shot-saved trap monitor vs native slag-carapace (engine.ts:4516-4547)
+          const carapaceUnit = bundle.ashlings.find((a) => a !== null && a !== undefined && a.id === 'slag-carapace');
+          if (
+            carapaceUnit !== undefined &&
+            isFiniteNum(carapaceUnit.hp) &&
+            carapaceUnit.hp > 0 &&
+            isFiniteNum(carapaceUnit.shield) &&
+            carapaceUnit.shield > 0 &&
+            isFiniteNum(carapaceUnit.shieldDamageReduction)
+          ) {
+            const cDr = carapaceUnit.shieldDamageReduction;
+            const simDiscreteShots = (rawShot: number, baseShred: number, withCard: boolean): number => {
+              let remHp = carapaceUnit.hp;
+              let remSh = carapaceUnit.shield;
+              const s = Math.min(1, Math.max(0, baseShred + (withCard ? heavyBonus : 0)));
+              const effDr = Math.min(0.95, Math.max(0, cDr * (1 - s)));
+              const bp = withCard ? effect.shieldBypassRatio : 0;
+              let shots = 0;
+              while (remHp > 1e-6 && shots < 200) {
+                shots += 1;
+                if (remSh > 1e-6) {
+                  const hpPart = rawShot * bp;
+                  const shPart = rawShot * (1 - bp) * Math.max(0.05, 1 - effDr);
+                  if (shPart >= remSh - 1e-9) {
+                    const remainFrac = shPart > 1e-9 ? Math.max(0, 1 - remSh / shPart) : 0;
+                    remSh = 0;
+                    remHp -= hpPart + rawShot * (1 - bp) * remainFrac;
+                  } else {
+                    remSh -= shPart;
+                    remHp -= hpPart;
+                  }
+                } else {
+                  remHp -= rawShot;
+                }
+              }
+              return shots;
+            };
+            const zeroSavedTurrets: string[] = [];
+            for (const t of eligibleTurrets) {
+              if (
+                !isFiniteNum(t.stats.damage) ||
+                t.stats.damage <= 0 ||
+                !isFiniteNum(t.stats.projectileCount) ||
+                t.stats.projectileCount <= 0
+              ) {
+                continue;
+              }
+              const rawVolley = t.stats.damage * t.stats.projectileCount;
+              const baseS = isFiniteNum(t.stats.armorShred) ? t.stats.armorShred : 0;
+              const baseShots = simDiscreteShots(rawVolley, baseS, false);
+              const cardShots = simDiscreteShots(rawVolley, baseS, true);
+              if (cardShots >= baseShots) {
+                zeroSavedTurrets.push(`${t.id}(${baseShots}->${cardShots})`);
+              }
+            }
+            if (zeroSavedTurrets.length >= 2) {
+              warnings.push(
+                `${cardContext}[casing_bypass_core]: discrete STK saves 0 shots on shielded heavy-shell target (${zeroSavedTurrets.length}/${eligibleTurrets.length} turrets: [${zeroSavedTurrets.join(', ')}]) while taxing heat/unshielded damage (engine.ts:4516-4547)`,
               );
             }
           }
@@ -12497,6 +12666,155 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         warnings.push(
           `cross-card slag-plate-maxhp-order-desync: drafting ${slagCard.id} before maxHp-shrinking [${shrinkPartners.join(', ')}] freezes cm.ventBarrierMax at pre-shrink cap (+${worstOvershootPct.toFixed(1)}% max phantom HUD cap, cardsExpansion.ts:2827-2829,14027-14031)`,
         );
+      }
+    }
+
+    // [Commit 7C / R79-1] Cross-card #12 active farPierceBonus >= 1 + #33 terminal_pierce_execution non-kill double terminal crit (engine.ts:11875-12024)
+    for (const lrCard of combinedCards) {
+      if (
+        lrCard === null ||
+        typeof lrCard !== 'object' ||
+        lrCard.draftPolicy === null ||
+        typeof lrCard.draftPolicy !== 'object' ||
+        !Array.isArray(lrCard.ruleHook?.effects)
+      ) {
+        continue;
+      }
+      let farBonus791 = 0;
+      for (const e of lrCard.ruleHook.effects) {
+        if (e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'long_range_acceleration') {
+          const rb = (e as unknown as Record<string, unknown>).farPierceBonus;
+          if (typeof rb === 'number' && Number.isFinite(rb) && Math.floor(rb) >= 1) {
+            farBonus791 += Math.floor(rb);
+          }
+        }
+      }
+      if (farBonus791 < 1) continue;
+      const lrExcl791 = new Set<string>(
+        Array.isArray(lrCard.draftPolicy.excludedTurrets) ? lrCard.draftPolicy.excludedTurrets : [],
+      );
+      for (const termCard of combinedCards) {
+        if (
+          termCard === null ||
+          typeof termCard !== 'object' ||
+          termCard.id === lrCard.id ||
+          termCard.draftPolicy === null ||
+          typeof termCard.draftPolicy !== 'object' ||
+          !Array.isArray(termCard.ruleHook?.effects) ||
+          !canCoDraft(lrCard, termCard)
+        ) {
+          continue;
+        }
+        const hasGuaranteedTerm = termCard.ruleHook.effects.some(
+          (e) =>
+            e !== null &&
+            typeof e === 'object' &&
+            (e as unknown as Record<string, unknown>).kind === 'terminal_pierce_execution' &&
+            (e as unknown as Record<string, unknown>).terminalGuaranteedCrit === true,
+        );
+        if (!hasGuaranteedTerm) continue;
+        const termExcl791 = new Set<string>(
+          Array.isArray(termCard.draftPolicy.excludedTurrets) ? termCard.draftPolicy.excludedTurrets : [],
+        );
+        const sharedTurrets791 = bundle.turrets
+          .filter((t) => !lrExcl791.has(t.id) && !termExcl791.has(t.id))
+          .map((t) => t.id);
+        if (sharedTurrets791.length > 0) {
+          warnings.push(
+            `cross-card sniper-far-pierce+terminal-double-crit: ${lrCard.id} farPierceBonus (+${farBonus791}) + ${termCard.id} triggers 2x non-kill 135% guaranteed terminal crits on one shot via engine.ts:11875-12024 on [${sharedTurrets791.join(', ')}]`,
+          );
+        }
+      }
+    }
+
+    // [Commit 7C / R79-2] Cross-card #60 gravity_barricade_rig + #34 rail_corridor_protocol_tide collapsing both rails <60px and shutting off 12% mutual DR while barricades stay alive
+    for (const barCard of combinedCards) {
+      if (
+        barCard === null ||
+        typeof barCard !== 'object' ||
+        barCard.draftPolicy === null ||
+        typeof barCard.draftPolicy !== 'object' ||
+        !Array.isArray(barCard.ruleHook?.effects) ||
+        !barCard.ruleHook.effects.some(
+          (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'gravity_barricade_rig',
+        )
+      ) {
+        continue;
+      }
+      const barExcl = new Set<string>(
+        Array.isArray(barCard.draftPolicy.excludedTurrets) ? barCard.draftPolicy.excludedTurrets : [],
+      );
+      for (const railCard of combinedCards) {
+        if (
+          railCard === null ||
+          typeof railCard !== 'object' ||
+          railCard.id === barCard.id ||
+          railCard.draftPolicy === null ||
+          typeof railCard.draftPolicy !== 'object' ||
+          !Array.isArray(railCard.ruleHook?.effects) ||
+          !canCoDraft(barCard, railCard)
+        ) {
+          continue;
+        }
+        const railEff = railCard.ruleHook.effects.find(
+          (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'rail_corridor_protocol_tide',
+        ) as unknown as Record<string, unknown> | undefined;
+        if (!railEff || !isFiniteNum(railEff.mutualDamageReduction) || railEff.mutualDamageReduction <= 0) continue;
+        const railExcl = new Set<string>(
+          Array.isArray(railCard.draftPolicy.excludedTurrets) ? railCard.draftPolicy.excludedTurrets : [],
+        );
+        const sharedTurrets792 = bundle.turrets
+          .filter((t) => !barExcl.has(t.id) && !railExcl.has(t.id))
+          .map((t) => t.id);
+        if (sharedTurrets792.length > 0) {
+          warnings.push(
+            `cross-card barricade+rail-corridor-dr-collapse: co-draftable ${barCard.id} pulls living wing enemies past barricades into centerX=270 (dx=31.4px < 60px), shutting off ${railCard.id} ${(railEff.mutualDamageReduction * 100).toFixed(0)}% mutual DR on [${sharedTurrets792.join(', ')}] (cardsExpansion.ts:12055-12068,12650,12786)`,
+          );
+        }
+      }
+    }
+
+    // [Commit 7C / R79-4] Cross-card #41 volatile_ashfall_tide + #13 regenerating_aegis_plate breach double-hit (contact+26) vs single-Aegis 0-damage swallow (engine.ts:21973-22051)
+    for (const volCard of combinedCards) {
+      if (
+        volCard === null ||
+        typeof volCard !== 'object' ||
+        volCard.draftPolicy === null ||
+        typeof volCard.draftPolicy !== 'object' ||
+        !Array.isArray(volCard.ruleHook?.effects)
+      ) {
+        continue;
+      }
+      const volEff = volCard.ruleHook.effects.find(
+        (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'volatile_ashfall_tide',
+      ) as unknown as Record<string, unknown> | undefined;
+      if (!volEff || !isFiniteNum(volEff.nearBlastTurretDamage) || volEff.nearBlastTurretDamage <= 0) continue;
+      const volExcl = new Set<string>(
+        Array.isArray(volCard.draftPolicy.excludedTurrets) ? volCard.draftPolicy.excludedTurrets : [],
+      );
+      for (const aegisCard of combinedCards) {
+        if (
+          aegisCard === null ||
+          typeof aegisCard !== 'object' ||
+          aegisCard.id === volCard.id ||
+          aegisCard.draftPolicy === null ||
+          typeof aegisCard.draftPolicy !== 'object' ||
+          !Array.isArray(aegisCard.ruleHook?.effects) ||
+          !canCoDraft(volCard, aegisCard) ||
+          !aegisCard.ruleHook.effects.some(
+            (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'regenerating_aegis_plate',
+          )
+        ) {
+          continue;
+        }
+        const aegisExcl = new Set<string>(
+          Array.isArray(aegisCard.draftPolicy.excludedTurrets) ? aegisCard.draftPolicy.excludedTurrets : [],
+        );
+        if (bundle.turrets.some((t) => !volExcl.has(t.id) && !aegisExcl.has(t.id))) {
+          warnings.push(
+            `cross-card volatile-ashfall+aegis-double-hit: ${volCard.id} breach double-hits turret (contactDamage+${volEff.nearBlastTurretDamage}=44-55 vs copy ${volEff.nearBlastTurretDamage}) while single ${aegisCard.id} plate swallows both hits for 0 (engine.ts:21973-22051)`,
+          );
+        }
       }
     }
 
