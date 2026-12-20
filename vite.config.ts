@@ -358,6 +358,26 @@ export const PHASER_SLIM_CANVAS_POOL = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-canvas-pool.cjs',
 );
+export const PHASER_SLIM_KEY = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-key.cjs',
+);
+export const PHASER_SLIM_WEBGL_UTILS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-webgl-utils.cjs',
+);
+export const PHASER_SLIM_GAME_OBJECT_FACTORY = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-game-object-factory.cjs',
+);
+export const PHASER_SLIM_PIPELINE_COMPONENT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-pipeline-component.cjs',
+);
+export const PHASER_SLIM_TEXTURE_CROP = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-texture-crop.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -664,6 +684,15 @@ export function createPhaserSlimInternalsPlugin(
     'tools/release/phaser-slim-game-object-creator.cjs',
   );
   const slimCanvasPool = resolveSlimTarget('tools/release/phaser-slim-canvas-pool.cjs');
+  const slimKey = resolveSlimTarget('tools/release/phaser-slim-key.cjs');
+  const slimWebGLUtils = resolveSlimTarget('tools/release/phaser-slim-webgl-utils.cjs');
+  const slimGameObjectFactory = resolveSlimTarget(
+    'tools/release/phaser-slim-game-object-factory.cjs',
+  );
+  const slimPipelineComponent = resolveSlimTarget(
+    'tools/release/phaser-slim-pipeline-component.cjs',
+  );
+  const slimTextureCrop = resolveSlimTarget('tools/release/phaser-slim-texture-crop.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -755,6 +784,11 @@ export function createPhaserSlimInternalsPlugin(
     ['gameobjects/DisplayList.js', slimDisplayList],
     ['gameobjects/GameObjectCreator.js', slimGameObjectCreator],
     ['display/canvas/CanvasPool.js', slimCanvasPool],
+    ['input/keyboard/keys/Key.js', slimKey],
+    ['renderer/webgl/Utils.js', slimWebGLUtils],
+    ['gameobjects/GameObjectFactory.js', slimGameObjectFactory],
+    ['gameobjects/components/Pipeline.js', slimPipelineComponent],
+    ['gameobjects/components/TextureCrop.js', slimTextureCrop],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
