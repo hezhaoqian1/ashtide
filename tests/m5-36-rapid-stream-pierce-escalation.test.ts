@@ -2005,6 +2005,29 @@ describe('[M5-36] rapid_stream (ashrain) Live Multi-Pierce (piercedCount 1..3+) 
       }
     }
 
+    // [Audit R64 #5 P2] Extreme coordinates (|px| > 1e6 or |py| > 1e6) fail closed with 0 triangles (parity with drawDeliveryProjectile)
+    for (const [bx, by] of [
+      [1e308, 520],
+      [2e6, 520],
+      [270, -1e6 - 1],
+    ] as const) {
+      const tris = renderSceneProjTris(scene, [
+        makeSceneRapidProj({
+          x: bx,
+          y: by,
+          prevX: bx,
+          prevY: by,
+          vx: 0,
+          vy: -1050,
+          radius: 5,
+          piercedCount: 2,
+          inRedline: true,
+          isCrit: true,
+        }),
+      ]);
+      expect(tris.length, `R64-5 rapid_stream fast-batch rejects extreme coord (${bx}, ${by})`).toBe(0);
+    }
+
     // 6B. [Audit R60 #4 + R62 #2 P2] drawDeliveryProjectile gates Flash color blends on effFlash > 0 across ALL 6/6 deliveries (incl. delayed_mortar & unused terminalPeakColor)
     const tvSrc = readFileSync(resolve(process.cwd(), 'src/render/turretVisuals.ts'), 'utf8');
     const fnStart = tvSrc.indexOf('export function drawDeliveryProjectile(');

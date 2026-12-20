@@ -709,6 +709,7 @@ interface ScratchPools {
   readonly dh: number[];
   readonly dk: (DeployableKind | undefined)[];
   readonly dx: number[];
+  readonly dxr: number[];
 }
 
 function coalesceSlot(s: ScratchPools, k: number, val: number, x: number): void {
@@ -791,21 +792,23 @@ function coalesceDeployable(
   kind: DeployableKind | undefined,
   x: number,
 ): void {
+  const rank =
+    kind === 'arc_pylon' ? 3 : kind === 'weld_drone' ? 2 : kind !== undefined ? 1 : 0;
   if (s.dh[k] === 0) {
     s.dh[k] = 1;
     s.dk[k] = kind;
     s.dx[k] = x;
-  } else if (
-    (kind === 'arc_pylon' && s.dk[k] !== 'arc_pylon') ||
-    (kind === 'weld_drone' && s.dk[k] !== 'arc_pylon' && s.dk[k] !== 'weld_drone') ||
-    (s.dk[k] === undefined && kind !== undefined)
-  ) {
+    s.dxr[k] = isFiniteNum(x) ? rank : -1;
+    return;
+  }
+  const curRank =
+    s.dk[k] === 'arc_pylon' ? 3 : s.dk[k] === 'weld_drone' ? 2 : s.dk[k] !== undefined ? 1 : 0;
+  if (rank > curRank) {
     s.dk[k] = kind;
-    if (isFiniteNum(x) || !isFiniteNum(s.dx[k]!)) {
-      s.dx[k] = x;
-    }
-  } else if (!isFiniteNum(s.dx[k]!) && isFiniteNum(x)) {
+  }
+  if (isFiniteNum(x) && (!isFiniteNum(s.dx[k]!) || rank > s.dxr[k]!)) {
     s.dx[k] = x;
+    s.dxr[k] = rank;
   }
 }
 
@@ -1632,6 +1635,7 @@ export class ProceduralSoundEngine {
     dh: [0, 0],
     dk: [undefined, undefined],
     dx: [Number.NaN, Number.NaN],
+    dxr: [-1, -1],
   };
 
   constructor(options: ProceduralSoundEngineOptions = {}) {

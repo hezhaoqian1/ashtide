@@ -190,8 +190,6 @@ function createMinimalScene(turretId: keyof typeof TURRET_BY_ID = 'ashlance') {
   scene.maybeTriggerTerminalExecutionFx = () => {};
   scene.spawnDamageNumberForHit = () => {};
   scene.spawnArmorDeflectForHit = () => {};
-  scene.emitHitSparks = () => false;
-  scene.emitShieldPierceBlockSparks = () => false;
   scene.considerCustomShake = () => {};
   scene.setSpatialPanAtX = () => {};
   scene.releaseHpTrailEntry = () => {};
@@ -205,6 +203,7 @@ function createMinimalScene(turretId: keyof typeof TURRET_BY_ID = 'ashlance') {
   scene.externalSceneBrightLockMs = 0;
   scene.visualTimeMs = 1000;
   (scene.createImpactRingPool as () => void)();
+  (scene.createParticlePool as () => void)();
   return {
     sim,
     scene: scene as unknown as {
@@ -215,7 +214,13 @@ function createMinimalScene(turretId: keyof typeof TURRET_BY_ID = 'ashlance') {
         color: number;
         bright: boolean;
       }>;
+      particles: Array<{
+        active: boolean;
+        x: number;
+        y: number;
+      }>;
       hitImpactRingBrightCooldownMs: number;
+      sparkBrightCooldownMs: number;
       spawnImpactRing: (
         x: number,
         y: number,
@@ -529,6 +534,9 @@ describe('[Audit R62] Adjacent Audio, Render, & Scene Hardening (A1..A5)', () =>
       for (const r of scene.impactRings) {
         r.active = false;
       }
+      for (const p of scene.particles) {
+        p.active = false;
+      }
       scene.hitImpactRingBrightCooldownMs = 0;
       sRaw.hitImpactRingBrightBurstTick = -1;
       sRaw.hitImpactRingBrightBurstState = false;
@@ -629,8 +637,10 @@ describe('[Audit R62] Adjacent Audio, Render, & Scene Hardening (A1..A5)', () =>
       knockbackVelY: 0,
     } as unknown as (typeof sim.ashers)[number]);
     const origResolveRedline = sRaw.resolveHitProjectileRedline;
-    const blockSparksSpy = vi.fn(() => false);
-    sRaw.emitShieldPierceBlockSparks = blockSparksSpy;
+    const blockSparksSpy = vi.spyOn(
+      scene as unknown as { emitShieldPierceBlockSparks: (...args: unknown[]) => boolean },
+      'emitShieldPierceBlockSparks',
+    );
     sRaw.resolveHitProjectileRedline = (
       _tid: number,
       _x: number,
@@ -659,17 +669,20 @@ describe('[Audit R62] Adjacent Audio, Render, & Scene Hardening (A1..A5)', () =>
       x: Number.NaN,
     };
     scene.consumeSimEvents([badPierceBlockHit, { ...badPierceBlockHit, x: 1e308 }]);
-    expect(blockSparksSpy, 'PierceBlock branch was genuinely entered on corrupted hits').toHaveBeenCalledTimes(2);
     expect(scene.impactRings.filter((r) => r.active).length, 'PierceBlock corrupted hit spawns 0 rings').toBe(0);
+    expect(scene.particles.filter((p) => p.active).length, 'PierceBlock corrupted hit spawns 0 particles').toBe(0);
     expect(scene.hitImpactRingBrightCooldownMs, 'PierceBlock corrupted hit does NOT burn cooldown').toBe(0);
+    expect(scene.sparkBrightCooldownMs, 'PierceBlock corrupted hit does NOT burn spark cooldown').toBe(0);
     sRaw.externalSceneBrightLockMs = 0;
     scene.consumeSimEvents([{ ...badPierceBlockHit, tick: 71, x: 270, y: 420 }]);
-    expect(blockSparksSpy, 'PierceBlock branch entered on valid follow-up').toHaveBeenCalledTimes(3);
+    expect(blockSparksSpy, 'real unstubbed PierceBlock sparks invoked on valid follow-up').toHaveBeenCalledTimes(1);
+    expect(scene.particles.filter((p) => p.active).length, 'real PierceBlock sparks spawned').toBeGreaterThan(0);
     activeRings = scene.impactRings.filter((r) => r.active);
     expect(activeRings.length, 'PierceBlock valid follow-up spawns 1 ring').toBe(1);
     expect(activeRings[0]!.color, 'PierceBlock valid follow-up color is 0x7dd3fc').toBe(0x7dd3fc);
     expect(activeRings[0]!.bright, 'PierceBlock valid follow-up retains bright=true').toBe(true);
     expect(scene.hitImpactRingBrightCooldownMs, 'PierceBlock valid bright ring arms cooldown').toBeGreaterThan(0);
+    blockSparksSpy.mockRestore();
     sRaw.resolveHitProjectileRedline = origResolveRedline;
 
     // 4. Law3 Boss Counter branch (0xdcb93a): genuinely enter isLaw3BossCounterHit === true
