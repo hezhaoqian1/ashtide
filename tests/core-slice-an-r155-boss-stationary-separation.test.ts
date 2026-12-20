@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BOSS_MIN_COLOSSAL_RADIUS,
+  TOP_ENGAGE_Y,
   TURRET_X,
   createDefaultCardModifiers,
   createSimState,
@@ -362,7 +363,7 @@ describe('Core Slice AN (R155-1): Moving-Boss vs Stationary-Boss separation & tr
         speed: 28,
         radius: bossR,
       });
-      injectBoss(state, {
+      const approachingBoss = injectBoss(state, {
         x: midX,
         y: defenseLineY - 120,
         vy: 28,
@@ -370,13 +371,17 @@ describe('Core Slice AN (R155-1): Moving-Boss vs Stationary-Boss separation & tr
         radius: bossR,
       });
       const stats = createEmptyBossStats();
-      for (let t = 0; t < 300; t += 1) {
+      for (let t = 0; t < 360; t += 1) {
         stepSim(state, CEASE_FIRE_INPUT);
         sampleBossSeparation(state, stats);
       }
       expect(stats.nanCount).toBe(0);
       expect(stats.oobCount).toBe(0);
       expect(stats.minRatio, `2-stationary V-pocket: ${stats.worstDetail}`).toBeGreaterThanOrEqual(0.85);
+      expect(
+        approachingBoss.y,
+        `2-stationary V-pocket: approaching Boss deadlocked at (${approachingBoss.x.toFixed(2)}, ${approachingBoss.y.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
     }
 
     // 5. Mid-road ranged stationary Boss (stopRange > 0) bypassed cleanly by approaching melee Boss
@@ -588,5 +593,488 @@ describe('Core Slice AN (R155-1): Moving-Boss vs Stationary-Boss separation & tr
     const singleRT = runSingleBossReplay(120);
     expect(singleA).toBe(singleB);
     expect(singleRT).toBe(singleA);
+  });
+
+  it('Case 5 [AN-R1-1]: post-sepPass Call 2 does not freeze flanking Boss and moving-Boss Y-brake prevents superposition across all 5 multi-Boss corridor scenarios', () => {
+    const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+
+    // 5a. Right-wall 3-Boss convergence: S=(355,820), A=(370,720), B=(446,660)
+    {
+      const state = createBossArenaState(15521);
+      const defenseLineY = state.world.defenseLineY;
+      const maxRoadX = state.world.roadRight - bossR;
+      injectBoss(state, { x: 355, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const bossA = injectBoss(state, {
+        x: 370,
+        y: defenseLineY - 100,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+      const bossB = injectBoss(state, {
+        x: maxRoadX,
+        y: defenseLineY - 160,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+
+      const stats = createEmptyBossStats();
+      let maxTickDx = 0;
+      for (let t = 0; t < 540; t += 1) {
+        const prevAx = bossA.x;
+        const prevBx = bossB.x;
+        stepSim(state, CEASE_FIRE_INPUT);
+        maxTickDx = Math.max(maxTickDx, Math.abs(bossA.x - prevAx), Math.abs(bossB.x - prevBx));
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount).toBe(0);
+      expect(stats.oobCount).toBe(0);
+      expect(maxTickDx).toBeLessThanOrEqual(4.0 + 1e-6);
+      expect(stats.minRatio, `Right-wall 3-Boss: ${stats.worstDetail}`).toBeGreaterThanOrEqual(0.65);
+      expect(bossA.y, 'Right-wall 3-Boss: A froze instead of reaching defenseLineY').toBeGreaterThanOrEqual(
+        defenseLineY - 1e-6,
+      );
+      expect(bossB.y, 'Right-wall 3-Boss: B failed to reach defenseLineY').toBeGreaterThanOrEqual(
+        defenseLineY - 1e-6,
+      );
+    }
+
+    // 5b. Left-wall mirror 3-Boss convergence: S=(185,820), A=(170,720), B=(94,660)
+    {
+      const state = createBossArenaState(15522);
+      const defenseLineY = state.world.defenseLineY;
+      const minRoadX = state.world.roadLeft + bossR;
+      injectBoss(state, { x: 185, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const bossA = injectBoss(state, {
+        x: 170,
+        y: defenseLineY - 100,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+      const bossB = injectBoss(state, {
+        x: minRoadX,
+        y: defenseLineY - 160,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+
+      const stats = createEmptyBossStats();
+      let maxTickDx = 0;
+      for (let t = 0; t < 540; t += 1) {
+        const prevAx = bossA.x;
+        const prevBx = bossB.x;
+        stepSim(state, CEASE_FIRE_INPUT);
+        maxTickDx = Math.max(maxTickDx, Math.abs(bossA.x - prevAx), Math.abs(bossB.x - prevBx));
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount).toBe(0);
+      expect(stats.oobCount).toBe(0);
+      expect(maxTickDx).toBeLessThanOrEqual(4.0 + 1e-6);
+      expect(stats.minRatio, `Left-wall 3-Boss: ${stats.worstDetail}`).toBeGreaterThanOrEqual(0.65);
+      expect(bossA.y, 'Left-wall 3-Boss: A froze instead of reaching defenseLineY').toBeGreaterThanOrEqual(
+        defenseLineY - 1e-6,
+      );
+      expect(bossB.y, 'Left-wall 3-Boss: B failed to reach defenseLineY').toBeGreaterThanOrEqual(
+        defenseLineY - 1e-6,
+      );
+    }
+
+    // 5c. Equal-speed tighter stagger: S=(335/345/355,820), A=(sX+15,720), B=(446,680)
+    for (const sX of [335, 345, 355] as const) {
+      const state = createBossArenaState(15523 + sX);
+      const defenseLineY = state.world.defenseLineY;
+      const maxRoadX = state.world.roadRight - bossR;
+      injectBoss(state, { x: sX, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const bossA = injectBoss(state, {
+        x: sX + 15,
+        y: defenseLineY - 100,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+      const bossB = injectBoss(state, {
+        x: maxRoadX,
+        y: defenseLineY - 140,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 540; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount, `tighter stagger sX=${sX}`).toBe(0);
+      expect(stats.oobCount, `tighter stagger sX=${sX}`).toBe(0);
+      expect(
+        stats.minRatio,
+        `Equal-speed tighter stagger sX=${sX}: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.65);
+      expect(bossA.y, `tighter stagger sX=${sX}: A froze`).toBeGreaterThanOrEqual(
+        defenseLineY - 1e-6,
+      );
+      expect(bossB.y, `tighter stagger sX=${sX}: B stuck`).toBeGreaterThanOrEqual(
+        defenseLineY - 1e-6,
+      );
+    }
+
+    // 5d. Snared overtake: S=(345,820), A=(432,780, snare 0.25x), B=(446,680)
+    {
+      const state = createBossArenaState(15527);
+      const defenseLineY = state.world.defenseLineY;
+      const maxRoadX = state.world.roadRight - bossR;
+      injectBoss(state, { x: 345, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const bossA = injectBoss(state, {
+        x: 432,
+        y: defenseLineY - 40,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+        snareTicksLeft: 600,
+        snareSpeedMult: 0.25,
+      });
+      const bossB = injectBoss(state, {
+        x: maxRoadX,
+        y: defenseLineY - 140,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 660; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount).toBe(0);
+      expect(stats.oobCount).toBe(0);
+      expect(stats.minRatio, `Snared overtake: ${stats.worstDetail}`).toBeGreaterThanOrEqual(0.65);
+      expect(bossA.y, 'Snared overtake: A failed to reach defenseLineY').toBeGreaterThanOrEqual(
+        defenseLineY - 1e-6,
+      );
+      expect(bossB.y, 'Snared overtake: B failed to reach defenseLineY').toBeGreaterThanOrEqual(
+        defenseLineY - 1e-6,
+      );
+    }
+
+    // 5e. Mid-road 4-Boss convergence: S=(270,820), A=(285,720), B=(360,660), C=(446,660)
+    {
+      const state = createBossArenaState(15528);
+      const midX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+      const defenseLineY = state.world.defenseLineY;
+      const maxRoadX = state.world.roadRight - bossR;
+      injectBoss(state, { x: midX, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const bossA = injectBoss(state, {
+        x: midX + 15,
+        y: defenseLineY - 100,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+      const bossB = injectBoss(state, {
+        x: 360,
+        y: defenseLineY - 160,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+      const bossC = injectBoss(state, {
+        x: maxRoadX,
+        y: defenseLineY - 160,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 660; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount).toBe(0);
+      expect(stats.oobCount).toBe(0);
+      expect(stats.minRatio, `Mid-road 4-Boss: ${stats.worstDetail}`).toBeGreaterThanOrEqual(0.65);
+      expect(bossA.y, 'Mid-road 4-Boss: A stuck').toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+      expect(bossB.y, 'Mid-road 4-Boss: B stuck').toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+      expect(bossC.y, 'Mid-road 4-Boss: C stuck').toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+  });
+
+  it('Case 6 [AN-R1-2]: engageFloorY guard never un-engages an engageable Boss back above TOP_ENGAGE_Y across all 3 braking paths', () => {
+    const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+    const engageThresholdY = TOP_ENGAGE_Y - bossR;
+    // Both sub-margin crossing (post-move y in (threshold, threshold+0.5)) and exact +0.5 boundary
+    const startOffsets = [-0.2, 0.5 - 28 / 60] as const;
+
+    for (const offset of startOffsets) {
+      const startY = engageThresholdY + offset;
+
+      // Path 1: 1 stationary Boss
+      {
+        const state = createBossArenaState(15531);
+        const midX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+        injectBoss(state, {
+          x: midX,
+          y: engageThresholdY + 85,
+          vy: 0,
+          speed: 28,
+          radius: bossR,
+          phaseTransitionTicks: 60,
+        });
+        const bossA = injectBoss(state, {
+          x: midX,
+          y: startY,
+          vy: 28,
+          speed: 28,
+          radius: bossR,
+        });
+        for (let t = 0; t < 10; t += 1) {
+          stepSim(state, CEASE_FIRE_INPUT);
+          expect(
+            bossA.y + bossA.radius,
+            `Path 1 (1 stat Boss, offset=${offset.toFixed(4)}) un-engaged at tick=${state.tick}`,
+          ).toBeGreaterThan(TOP_ENGAGE_Y);
+        }
+      }
+
+      // Path 2: 2 stationary Bosses (multi-Boss cluster + final verify brake)
+      {
+        const state = createBossArenaState(15532);
+        const midX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+        injectBoss(state, {
+          x: midX - 40,
+          y: engageThresholdY + 75,
+          vy: 0,
+          speed: 28,
+          radius: bossR,
+          phaseTransitionTicks: 60,
+        });
+        injectBoss(state, {
+          x: midX + 40,
+          y: engageThresholdY + 75,
+          vy: 0,
+          speed: 28,
+          radius: bossR,
+          phaseTransitionTicks: 60,
+        });
+        const bossA = injectBoss(state, {
+          x: midX,
+          y: startY,
+          vy: 28,
+          speed: 28,
+          radius: bossR,
+        });
+        for (let t = 0; t < 10; t += 1) {
+          stepSim(state, CEASE_FIRE_INPUT);
+          expect(
+            bossA.y + bossA.radius,
+            `Path 2 (2 stat Bosses, offset=${offset.toFixed(4)}) un-engaged at tick=${state.tick}`,
+          ).toBeGreaterThan(TOP_ENGAGE_Y);
+        }
+      }
+
+      // Path 3a: 2 moving Bosses + 1 stationary Boss (Call 2 stationary brake)
+      {
+        const state = createBossArenaState(15533);
+        const midX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+        injectBoss(state, {
+          x: midX,
+          y: engageThresholdY + 85,
+          vy: 0,
+          speed: 28,
+          radius: bossR,
+          phaseTransitionTicks: 60,
+        });
+        const bossA = injectBoss(state, {
+          x: midX,
+          y: startY,
+          vy: 28,
+          speed: 28,
+          radius: bossR,
+        });
+        injectBoss(state, {
+          x: midX + 76,
+          y: engageThresholdY + 5,
+          vy: 28,
+          speed: 28,
+          radius: bossR,
+        });
+        for (let t = 0; t < 10; t += 1) {
+          stepSim(state, CEASE_FIRE_INPUT);
+          expect(
+            bossA.y + bossA.radius,
+            `Path 3a (Call 2 stat brake, offset=${offset.toFixed(4)}) un-engaged at tick=${state.tick}`,
+          ).toBeGreaterThan(TOP_ENGAGE_Y);
+        }
+      }
+
+      // Path 3b: 2 moving Bosses + 1 stationary Boss (moving-Boss vs moving-Boss Y-brake)
+      {
+        const state = createBossArenaState(15534);
+        const midX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+        injectBoss(state, {
+          x: midX,
+          y: engageThresholdY + 165,
+          vy: 0,
+          speed: 28,
+          radius: bossR,
+          phaseTransitionTicks: 60,
+        });
+        injectBoss(state, {
+          x: midX,
+          y: engageThresholdY + 83,
+          vy: 28,
+          speed: 28,
+          radius: bossR,
+        });
+        const bossB = injectBoss(state, {
+          x: midX,
+          y: startY,
+          vy: 28,
+          speed: 28,
+          radius: bossR,
+        });
+        for (let t = 0; t < 10; t += 1) {
+          stepSim(state, CEASE_FIRE_INPUT);
+          expect(
+            bossB.y + bossB.radius,
+            `Path 3b (moving-vs-moving brake, offset=${offset.toFixed(4)}) un-engaged at tick=${state.tick}`,
+          ).toBeGreaterThan(TOP_ENGAGE_Y);
+        }
+      }
+    }
+  });
+
+  it('Case 7 [AN-R1-3]: approaching Boss bypasses connected 2-Boss V-pockets without deadlock across natural, left-wall, and ranged layouts', () => {
+    const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+
+    // 7a. Natural Case 1 end-state: S1=(270,820), S2=(356.24,820), A=(275..350, 680)
+    for (const startX of [275, 313, 350] as const) {
+      const state = createBossArenaState(15540 + startX);
+      const midX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+      const defenseLineY = state.world.defenseLineY;
+      const minDist = bossR * 2 * EXPECTED_SEPARATION_RATIO;
+      injectBoss(state, { x: midX, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      injectBoss(state, {
+        x: midX + minDist,
+        y: defenseLineY,
+        vy: 0,
+        speed: 28,
+        radius: bossR,
+      });
+      const bossA = injectBoss(state, {
+        x: startX,
+        y: defenseLineY - 140,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 460; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount, `Natural V-pocket startX=${startX}`).toBe(0);
+      expect(stats.oobCount, `Natural V-pocket startX=${startX}`).toBe(0);
+      expect(
+        stats.minRatio,
+        `Natural V-pocket startX=${startX}: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.65);
+      expect(
+        bossA.y,
+        `Natural V-pocket startX=${startX}: A deadlocked at (${bossA.x.toFixed(2)}, ${bossA.y.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+
+    // 7b. Asymmetric left-wall V-pocket: S1=(130,820), S2=(220,820), A=(130,680)
+    {
+      const state = createBossArenaState(15545);
+      const defenseLineY = state.world.defenseLineY;
+      injectBoss(state, { x: 130, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const bossS2 = injectBoss(state, {
+        x: 220,
+        y: defenseLineY,
+        vy: 0,
+        speed: 28,
+        radius: bossR,
+      });
+      const bossA = injectBoss(state, {
+        x: 130,
+        y: defenseLineY - 140,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 460; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount).toBe(0);
+      expect(stats.oobCount).toBe(0);
+      expect(stats.minRatio, `Left-wall V-pocket: ${stats.worstDetail}`).toBeGreaterThanOrEqual(0.65);
+      expect(bossA.x, 'Left-wall V-pocket: A must clear to open right flank').toBeGreaterThan(
+        bossS2.x,
+      );
+      expect(
+        bossA.y,
+        `Left-wall V-pocket: A deadlocked at (${bossA.x.toFixed(2)}, ${bossA.y.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+
+    // 7c. Mid-road ranged V-pocket: S1=(221.6,600), S2=(318.4,600), A=(270,480)
+    {
+      const state = createBossArenaState(15546);
+      const midX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+      const defenseLineY = state.world.defenseLineY;
+      const stopRange = 220;
+      const rangedY = defenseLineY - stopRange;
+      const halfSpan = bossR * 1.1;
+      injectBoss(state, {
+        x: midX - halfSpan,
+        y: rangedY,
+        vy: 0,
+        speed: 28,
+        stopRange,
+        radius: bossR,
+      });
+      injectBoss(state, {
+        x: midX + halfSpan,
+        y: rangedY,
+        vy: 0,
+        speed: 28,
+        stopRange,
+        radius: bossR,
+      });
+      const bossA = injectBoss(state, {
+        x: midX,
+        y: rangedY - 120,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 820; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount).toBe(0);
+      expect(stats.oobCount).toBe(0);
+      expect(
+        stats.minRatio,
+        `Mid-road ranged V-pocket: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.65);
+      expect(
+        bossA.y,
+        `Mid-road ranged V-pocket: A deadlocked at (${bossA.x.toFixed(2)}, ${bossA.y.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
   });
 });

@@ -19491,17 +19491,148 @@ function runPostPassTrafficBrakeSweep(
   }
 }
 
+function clampLookaheadTargetXForMovingBosses(
+  selfIdx: number,
+  ax: number,
+  ay: number,
+  ar: number,
+  dirX: number,
+  candX: number,
+): number {
+  if (movingBossCount < 2) {
+    return candX;
+  }
+  let clamped = candX;
+  for (let bi = 0; bi < movingBossCount; bi += 1) {
+    const j = movingBossIndicesScratch[bi]!;
+    if (j === selfIdx) {
+      continue;
+    }
+    const oSumR = ar + mRScratch[j]!;
+    if (oSumR <= 0) {
+      continue;
+    }
+    const oMinDist = oSumR * ASHER_SEPARATION_RATIO;
+    const dy = ay - mYScratch[j]!;
+    if (dy >= oMinDist || dy <= -oMinDist) {
+      continue;
+    }
+    const ox = mXScratch[j]!;
+    const reqDx = Math.sqrt(Math.max(0, oMinDist * oMinDist - dy * dy));
+    if (dirX > 0 && ox > ax) {
+      const limitX = ox - reqDx;
+      const safeX = limitX > ax ? limitX : ax;
+      if (clamped > safeX) {
+        clamped = safeX;
+      }
+    } else if (dirX < 0 && ox < ax) {
+      const limitX = ox + reqDx;
+      const safeX = limitX < ax ? limitX : ax;
+      if (clamped < safeX) {
+        clamped = safeX;
+      }
+    }
+  }
+  return clamped;
+}
+
+function brakeMovingBossesBehindMovingBosses(): void {
+  // Insertion-sort movingBossIndicesScratch[0..movingBossCount-1] front-to-back
+  // (descending mYScratch, tie-break ascending mIdScratch) — zero-GC, tiny N (typically 2-6).
+  for (let oi = 1; oi < movingBossCount; oi += 1) {
+    const keyIdx = movingBossIndicesScratch[oi]!;
+    const keyY = mYScratch[keyIdx]!;
+    const keyId = mIdScratch[keyIdx]!;
+    let k = oi - 1;
+    while (k >= 0) {
+      const prevIdx = movingBossIndicesScratch[k]!;
+      const prevY = mYScratch[prevIdx]!;
+      if (prevY < keyY || (prevY === keyY && mIdScratch[prevIdx]! > keyId)) {
+        movingBossIndicesScratch[k + 1] = prevIdx;
+        k -= 1;
+      } else {
+        break;
+      }
+    }
+    movingBossIndicesScratch[k + 1] = keyIdx;
+  }
+
+  for (let oj = 1; oj < movingBossCount; oj += 1) {
+    const j = movingBossIndicesScratch[oj]!;
+    let by = mYScratch[j]!;
+    const origBY = by;
+    const bx = mXScratch[j]!;
+    const br = mRScratch[j]!;
+    const preYB = movingPreYScratch[j]!;
+    const bWasEngageable = origBY + br > TOP_ENGAGE_Y;
+    const engageFloorY = bWasEngageable
+      ? Math.min(origBY, Math.max(0.01, TOP_ENGAGE_Y - br + 0.5))
+      : Number.NEGATIVE_INFINITY;
+    const baseFloorY = preYB < 0 && origBY >= 0 ? 0 : preYB < origBY ? preYB : origBY;
+    let brakeFloorY = baseFloorY;
+    if (engageFloorY > brakeFloorY && engageFloorY <= origBY) {
+      brakeFloorY = engageFloorY;
+    }
+
+    for (let oi = 0; oi < oj; oi += 1) {
+      const i = movingBossIndicesScratch[oi]!;
+      const ay = mYScratch[i]!;
+      if (by >= ay) {
+        continue;
+      }
+      const sumR = mRScratch[i]! + br;
+      if (sumR <= 0) {
+        continue;
+      }
+      const minDist = sumR * ASHER_SEPARATION_RATIO;
+      const dx = bx - mXScratch[i]!;
+      const absDx = dx < 0 ? -dx : dx;
+      if (absDx >= minDist) {
+        continue;
+      }
+      const dy = by - ay;
+      const minDistSq = minDist * minDist;
+      if (dx * dx + dy * dy < minDistSq) {
+        const maxY = ay - Math.sqrt(Math.max(0, minDistSq - dx * dx));
+        if (maxY < by) {
+          by = maxY > brakeFloorY ? maxY : brakeFloorY;
+        }
+      }
+    }
+
+    mYScratch[j] = by;
+  }
+}
+
 function separateMovingBossesFromStationaryBosses(
   roadLeft: number,
   roadRight: number,
   midX: number,
-  statBossCount: number,
+  isPostSepPass: boolean,
 ): void {
   const lookaheadPad = 40;
+  // [minXA, maxXA] already enforces preX +/- MAX_TICK_LATERAL_STEP and road bounds;
+  // in post-sepPass Call 2, allow up to 2 * MAX_TICK_LATERAL_STEP from sepPass-mutated ax
+  // so a boss pushed to minXA can still advance cleanly within [minXA, maxXA] (bounded in OOB fallback too).
+  const maxStep = isPostSepPass ? MAX_TICK_LATERAL_STEP * 2 : MAX_TICK_LATERAL_STEP;
+
+  let sbLen = 0;
+  for (let ii = 0; ii < immovStatCount; ii += 1) {
+    const sIdx = immovStatIndicesScratch[ii]!;
+    if (stationaryScratch[sIdx]!.isBoss) {
+      statChainScratch[sbLen] = sIdx;
+      sbLen += 1;
+    }
+  }
+  if (sbLen === 0) {
+    return;
+  }
+
   for (let bi = 0; bi < movingBossCount; bi += 1) {
     const i = movingBossIndicesScratch[bi]!;
     let ax = mXScratch[i]!;
     let ay = mYScratch[i]!;
+    const origAY = ay;
     const ar = mRScratch[i]!;
     const aId = mIdScratch[i]!;
     const preYA = movingPreYScratch[i]!;
@@ -19509,128 +19640,397 @@ function separateMovingBossesFromStationaryBosses(
     const maxXA = mClampMaxXScratch[i]!;
     const minRoadX = roadLeft + ar;
     const maxRoadX = roadRight - ar;
-    const aWasEngageable = ay + ar > TOP_ENGAGE_Y;
+    const aWasEngageable = origAY + ar > TOP_ENGAGE_Y;
     const engageFloorY = aWasEngageable
-      ? Math.max(0.01, TOP_ENGAGE_Y - ar + 0.5)
+      ? Math.min(origAY, Math.max(0.01, TOP_ENGAGE_Y - ar + 0.5))
       : Number.NEGATIVE_INFINITY;
+    const baseFloorY = preYA < 0 && origAY >= 0 ? 0 : preYA < origAY ? preYA : origAY;
+    let brakeFloorY = baseFloorY;
+    if (engageFloorY > brakeFloorY && engageFloorY <= origAY) {
+      brakeFloorY = engageFloorY;
+    }
 
-    for (let ii = 0; ii < immovStatCount; ii += 1) {
-      const sIdx = immovStatIndicesScratch[ii]!;
-      if (!stationaryScratch[sIdx]!.isBoss) {
-        continue;
-      }
+    if (sbLen === 1) {
+      const sIdx = statChainScratch[0]!;
       const sx = statXScratch[sIdx]!;
       const sy = statYScratch[sIdx]!;
       const sr = statRScratch[sIdx]!;
       const sumR = ar + sr;
-      if (sumR <= 0) {
-        continue;
-      }
-      const minDist = sumR * ASHER_SEPARATION_RATIO;
-      const minDistSq = minDist * minDist;
-      let dx = ax - sx;
-      const dy = ay - sy;
-      const distSq = dx * dx + dy * dy;
+      if (sumR > 0) {
+        const minDist = sumR * ASHER_SEPARATION_RATIO;
+        const minDistSq = minDist * minDist;
+        let dx = ax - sx;
+        const dy = ay - sy;
+        const distSq = dx * dx + dy * dy;
 
-      const leftGap = sx - minRoadX;
-      const rightGap = maxRoadX - sx;
-      const canPassLeftFull = leftGap >= minDist - 1e-3;
-      const canPassRightFull = rightGap >= minDist - 1e-3;
+        const leftGap = sx - minRoadX;
+        const rightGap = maxRoadX - sx;
+        const canPassLeftFull = leftGap >= minDist - 1e-3;
+        const canPassRightFull = rightGap >= minDist - 1e-3;
 
-      const inWallAvoidLookahead =
-        distSq >= minDistSq &&
-        ay <= sy - minDist &&
-        ay >= sy - minDist - lookaheadPad &&
-        ((!canPassLeftFull && canPassRightFull && dx < minDist) ||
-          (!canPassRightFull && canPassLeftFull && dx > -minDist));
+        const inWallAvoidLookahead =
+          !isPostSepPass &&
+          distSq >= minDistSq &&
+          ay <= sy - minDist &&
+          ay >= sy - minDist - lookaheadPad &&
+          ((!canPassLeftFull && canPassRightFull && dx < minDist) ||
+            (!canPassRightFull && canPassLeftFull && dx > -minDist));
 
-      if (distSq >= minDistSq && !inWallAvoidLookahead) {
-        continue;
-      }
-
-      if (inWallAvoidLookahead) {
-        const dirX = !canPassLeftFull && canPassRightFull ? 1 : -1;
-        const neededDx = dirX > 0 ? minDist - dx : minDist + dx;
-        if (neededDx > 1e-6) {
-          const stepX =
-            neededDx < MAX_TICK_LATERAL_STEP ? neededDx : MAX_TICK_LATERAL_STEP;
-          const candX = ax + dirX * stepX;
-          ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
-        }
-        continue;
-      }
-
-      const narrowSafeFloor = sumR * 0.72;
-      const committedNarrowLeft =
-        !canPassLeftFull &&
-        dx < -1e-3 &&
-        leftGap >= narrowSafeFloor &&
-        (dy >= 0 || -dy < leftGap);
-      const committedNarrowRight =
-        !canPassRightFull &&
-        dx > 1e-3 &&
-        rightGap >= narrowSafeFloor &&
-        (dy >= 0 || -dy < rightGap);
-      const canPassLeft = canPassLeftFull || committedNarrowLeft;
-      const canPassRight = canPassRightFull || committedNarrowRight;
-
-      const targetAbsDx = Math.sqrt(Math.max(0, minDistSq - dy * dy));
-      let dirX: number;
-      let neededDx: number;
-      if (!canPassLeft && canPassRight) {
-        dirX = 1;
-        neededDx = Math.max(0, targetAbsDx - dx);
-      } else if (canPassLeft && !canPassRight) {
-        dirX = -1;
-        neededDx = Math.max(0, targetAbsDx + dx);
-      } else {
-        if (Math.abs(dx) > 1e-3) {
-          dirX = dx > 0 ? 1 : -1;
-        } else if (Math.abs(rightGap - leftGap) > 1e-3) {
-          dirX = rightGap > leftGap ? 1 : -1;
-        } else if (Math.abs(sx - midX) > 1e-3) {
-          dirX = sx < midX ? 1 : -1;
-        } else {
-          dirX = aId % 2 === 0 ? 1 : -1;
-        }
-        neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
-      }
-
-      if (neededDx > 1e-6) {
-        const stepX =
-          neededDx < MAX_TICK_LATERAL_STEP ? neededDx : MAX_TICK_LATERAL_STEP;
-        const candX = ax + dirX * stepX;
-        ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
-      }
-
-      dx = ax - sx;
-      const absDx = dx < 0 ? -dx : dx;
-      const skipNarrowCommittedBrake =
-        (committedNarrowLeft && dx < 0 && absDx >= narrowSafeFloor - 1e-3) ||
-        (committedNarrowRight && dx > 0 && absDx >= narrowSafeFloor - 1e-3);
-      if (
-        !skipNarrowCommittedBrake &&
-        ay < sy &&
-        absDx < minDist &&
-        dx * dx + dy * dy < minDistSq
-      ) {
-        const maxY = sy - Math.sqrt(Math.max(0, minDistSq - dx * dx));
-        if (maxY < ay) {
-          let brakeFloorY = preYA < ay ? preYA : ay;
-          if (engageFloorY > brakeFloorY && engageFloorY < ay) {
-            brakeFloorY = engageFloorY;
+        if (inWallAvoidLookahead) {
+          const dirX = !canPassLeftFull && canPassRightFull ? 1 : -1;
+          const neededDx = dirX > 0 ? minDist - dx : minDist + dx;
+          if (neededDx > 1e-6) {
+            const stepX = neededDx < maxStep ? neededDx : maxStep;
+            const rawCandX = ax + dirX * stepX;
+            const candX = clampLookaheadTargetXForMovingBosses(i, ax, ay, ar, dirX, rawCandX);
+            ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
           }
-          ay = maxY > brakeFloorY ? maxY : brakeFloorY;
+        } else if (distSq < minDistSq) {
+          const narrowSafeFloor = sumR * 0.72;
+          const committedNarrowLeft =
+            !canPassLeftFull &&
+            dx < -1e-3 &&
+            leftGap >= narrowSafeFloor &&
+            (dy >= 0 || -dy < leftGap);
+          const committedNarrowRight =
+            !canPassRightFull &&
+            dx > 1e-3 &&
+            rightGap >= narrowSafeFloor &&
+            (dy >= 0 || -dy < rightGap);
+          const canPassLeft = canPassLeftFull || committedNarrowLeft;
+          const canPassRight = canPassRightFull || committedNarrowRight;
+
+          const targetAbsDx = Math.sqrt(Math.max(0, minDistSq - dy * dy));
+          let dirX: number;
+          let neededDx: number;
+          if (!canPassLeft && canPassRight) {
+            dirX = 1;
+            neededDx = Math.max(0, targetAbsDx - dx);
+          } else if (canPassLeft && !canPassRight) {
+            dirX = -1;
+            neededDx = Math.max(0, targetAbsDx + dx);
+          } else {
+            if (Math.abs(dx) > 1e-3) {
+              dirX = dx > 0 ? 1 : -1;
+            } else if (Math.abs(rightGap - leftGap) > 1e-3) {
+              dirX = rightGap > leftGap ? 1 : -1;
+            } else if (Math.abs(sx - midX) > 1e-3) {
+              dirX = sx < midX ? 1 : -1;
+            } else {
+              dirX = aId % 2 === 0 ? 1 : -1;
+            }
+            neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
+          }
+
+          if (neededDx > 1e-6) {
+            const stepX = neededDx < maxStep ? neededDx : maxStep;
+            const candX = ax + dirX * stepX;
+            ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
+          }
+
+          dx = ax - sx;
+          const absDx = dx < 0 ? -dx : dx;
+          const skipNarrowCommittedBrake =
+            (committedNarrowLeft && dx < 0 && absDx >= narrowSafeFloor - 1e-3) ||
+            (committedNarrowRight && dx > 0 && absDx >= narrowSafeFloor - 1e-3);
+          if (
+            !skipNarrowCommittedBrake &&
+            ay < sy &&
+            absDx < minDist &&
+            dx * dx + dy * dy < minDistSq
+          ) {
+            const maxY = sy - Math.sqrt(Math.max(0, minDistSq - dx * dx));
+            if (maxY < ay) {
+              ay = maxY > brakeFloorY ? maxY : brakeFloorY;
+            }
+          }
         }
       }
-    }
+    } else {
+      // sbLen >= 2: Decompose active stationary Bosses into connected blocking components (zero-GC BFS)
+      // so approaching Bosses steer consistently around multi-Boss V-pockets instead of ping-ponging.
+      for (let k = 0; k < sbLen; k += 1) {
+        statVisitedScratch[k] = 0;
+      }
 
-    if (statBossCount >= 2) {
-      for (let ii = 0; ii < immovStatCount; ii += 1) {
-        const sIdx = immovStatIndicesScratch[ii]!;
-        if (!stationaryScratch[sIdx]!.isBoss) {
+      for (let seed = 0; seed < sbLen; seed += 1) {
+        if (statVisitedScratch[seed] !== 0) {
           continue;
         }
+        const seedSIdx = statChainScratch[seed]!;
+        const seedSr = statRScratch[seedSIdx]!;
+        const seedSumR = ar + seedSr;
+        if (seedSumR <= 0) {
+          statVisitedScratch[seed] = 1;
+          continue;
+        }
+        const seedSy = statYScratch[seedSIdx]!;
+        const seedMinDist = seedSumR * ASHER_SEPARATION_RATIO;
+        if (ay >= seedSy + seedMinDist) {
+          statVisitedScratch[seed] = 1;
+          continue;
+        }
+
+        statVisitedScratch[seed] = 1;
+        statClusterScratch[0] = seed;
+        let cLen = 1;
+        let head = 0;
+        while (head < cLen) {
+          const u = statClusterScratch[head]!;
+          head += 1;
+          const uSIdx = statChainScratch[u]!;
+          const ux = statXScratch[uSIdx]!;
+          const uy = statYScratch[uSIdx]!;
+          const uMinDist = (ar + statRScratch[uSIdx]!) * ASHER_SEPARATION_RATIO;
+          for (let v = 0; v < sbLen; v += 1) {
+            if (statVisitedScratch[v] !== 0) {
+              continue;
+            }
+            const vSIdx = statChainScratch[v]!;
+            const vSumR = ar + statRScratch[vSIdx]!;
+            if (vSumR <= 0) {
+              statVisitedScratch[v] = 1;
+              continue;
+            }
+            const vy = statYScratch[vSIdx]!;
+            const vMinDist = vSumR * ASHER_SEPARATION_RATIO;
+            if (ay >= vy + vMinDist) {
+              statVisitedScratch[v] = 1;
+              continue;
+            }
+            const vx = statXScratch[vSIdx]!;
+            const linkDist = uMinDist + vMinDist - 1e-3;
+            const ldx = ux - vx;
+            const ldy = uy - vy;
+            if (ldx * ldx + ldy * ldy < linkDist * linkDist) {
+              statVisitedScratch[v] = 1;
+              statClusterScratch[cLen] = v;
+              cLen += 1;
+            }
+          }
+        }
+
+        if (cLen === 1) {
+          const sIdx = seedSIdx;
+          const sx = statXScratch[sIdx]!;
+          const sy = seedSy;
+          const sumR = seedSumR;
+          const minDist = seedMinDist;
+          const minDistSq = minDist * minDist;
+          const dx = ax - sx;
+          const dy = ay - sy;
+          const distSq = dx * dx + dy * dy;
+
+          const leftGap = sx - minRoadX;
+          const rightGap = maxRoadX - sx;
+          const canPassLeftFull = leftGap >= minDist - 1e-3;
+          const canPassRightFull = rightGap >= minDist - 1e-3;
+
+          const inWallAvoidLookahead =
+            !isPostSepPass &&
+            distSq >= minDistSq &&
+            ay <= sy - minDist &&
+            ay >= sy - minDist - lookaheadPad &&
+            ((!canPassLeftFull && canPassRightFull && dx < minDist) ||
+              (!canPassRightFull && canPassLeftFull && dx > -minDist));
+
+          if (inWallAvoidLookahead) {
+            const dirX = !canPassLeftFull && canPassRightFull ? 1 : -1;
+            const neededDx = dirX > 0 ? minDist - dx : minDist + dx;
+            if (neededDx > 1e-6) {
+              const stepX = neededDx < maxStep ? neededDx : maxStep;
+              const rawCandX = ax + dirX * stepX;
+              const candX = clampLookaheadTargetXForMovingBosses(i, ax, ay, ar, dirX, rawCandX);
+              ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
+            }
+          } else if (distSq < minDistSq) {
+            const narrowSafeFloor = sumR * 0.72;
+            const committedNarrowLeft =
+              !canPassLeftFull &&
+              dx < -1e-3 &&
+              leftGap >= narrowSafeFloor &&
+              (dy >= 0 || -dy < leftGap);
+            const committedNarrowRight =
+              !canPassRightFull &&
+              dx > 1e-3 &&
+              rightGap >= narrowSafeFloor &&
+              (dy >= 0 || -dy < rightGap);
+            const canPassLeft = canPassLeftFull || committedNarrowLeft;
+            const canPassRight = canPassRightFull || committedNarrowRight;
+
+            const targetAbsDx = Math.sqrt(Math.max(0, minDistSq - dy * dy));
+            let dirX: number;
+            let neededDx: number;
+            if (!canPassLeft && canPassRight) {
+              dirX = 1;
+              neededDx = Math.max(0, targetAbsDx - dx);
+            } else if (canPassLeft && !canPassRight) {
+              dirX = -1;
+              neededDx = Math.max(0, targetAbsDx + dx);
+            } else {
+              if (Math.abs(dx) > 1e-3) {
+                dirX = dx > 0 ? 1 : -1;
+              } else if (Math.abs(rightGap - leftGap) > 1e-3) {
+                dirX = rightGap > leftGap ? 1 : -1;
+              } else if (Math.abs(sx - midX) > 1e-3) {
+                dirX = sx < midX ? 1 : -1;
+              } else {
+                dirX = aId % 2 === 0 ? 1 : -1;
+              }
+              neededDx = Math.max(0, targetAbsDx - Math.abs(dx));
+            }
+
+            if (neededDx > 1e-6) {
+              const stepX = neededDx < maxStep ? neededDx : maxStep;
+              const candX = ax + dirX * stepX;
+              ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
+            }
+          }
+        } else {
+          let clusterLeft = Number.POSITIVE_INFINITY;
+          let clusterRight = Number.NEGATIVE_INFINITY;
+          let clusterMinCrownY = Number.POSITIVE_INFINITY;
+          let clusterMaxSy = Number.NEGATIVE_INFINITY;
+          let leftBossSIdx = -1;
+          let rightBossSIdx = -1;
+          let anyOverlap = false;
+          for (let ci = 0; ci < cLen; ci += 1) {
+            const sIdx = statChainScratch[statClusterScratch[ci]!]!;
+            const sx = statXScratch[sIdx]!;
+            const sy = statYScratch[sIdx]!;
+            const minDist = (ar + statRScratch[sIdx]!) * ASHER_SEPARATION_RATIO;
+            const leftEdge = sx - minDist;
+            const rightEdge = sx + minDist;
+            if (leftEdge < clusterLeft) {
+              clusterLeft = leftEdge;
+              leftBossSIdx = sIdx;
+            }
+            if (rightEdge > clusterRight) {
+              clusterRight = rightEdge;
+              rightBossSIdx = sIdx;
+            }
+            const crownY = sy - minDist;
+            if (crownY < clusterMinCrownY) {
+              clusterMinCrownY = crownY;
+            }
+            if (sy > clusterMaxSy) {
+              clusterMaxSy = sy;
+            }
+            const dx = ax - sx;
+            const dy = ay - sy;
+            if (dx * dx + dy * dy < minDist * minDist) {
+              anyOverlap = true;
+            }
+          }
+
+          const inClusterSpanX = ax > clusterLeft + 1e-3 && ax < clusterRight - 1e-3;
+          const inClusterLookahead =
+            !isPostSepPass &&
+            !anyOverlap &&
+            inClusterSpanX &&
+            ay <= clusterMaxSy &&
+            ay >= clusterMinCrownY - lookaheadPad;
+          if (!anyOverlap && !inClusterLookahead) {
+            continue;
+          }
+
+          const canPassLeftFull = clusterLeft >= minRoadX - 1e-3;
+          const canPassRightFull = clusterRight <= maxRoadX + 1e-3;
+
+          const lSx = statXScratch[leftBossSIdx]!;
+          const lSy = statYScratch[leftBossSIdx]!;
+          const lLeftGap = lSx - minRoadX;
+          const lNarrowFloor = (ar + statRScratch[leftBossSIdx]!) * 0.72;
+          const committedNarrowLeft =
+            !canPassLeftFull &&
+            ax < lSx - 1e-3 &&
+            lLeftGap >= lNarrowFloor &&
+            (ay >= lSy || lSy - ay < lLeftGap);
+
+          const rSx = statXScratch[rightBossSIdx]!;
+          const rSy = statYScratch[rightBossSIdx]!;
+          const rRightGap = maxRoadX - rSx;
+          const rNarrowFloor = (ar + statRScratch[rightBossSIdx]!) * 0.72;
+          const committedNarrowRight =
+            !canPassRightFull &&
+            ax > rSx + 1e-3 &&
+            rRightGap >= rNarrowFloor &&
+            (ay >= rSy || rSy - ay < rRightGap);
+
+          const canPassLeft = canPassLeftFull || committedNarrowLeft;
+          const canPassRight = canPassRightFull || committedNarrowRight;
+          if (!canPassLeft && !canPassRight) {
+            continue;
+          }
+
+          let dirX: number;
+          if (!canPassLeft && canPassRight) {
+            dirX = 1;
+          } else if (canPassLeft && !canPassRight) {
+            dirX = -1;
+          } else {
+            const distLeft = ax - clusterLeft;
+            const distRight = clusterRight - ax;
+            if (Math.abs(distLeft - distRight) > 1e-3) {
+              dirX = distLeft < distRight ? -1 : 1;
+            } else {
+              const leftMargin = clusterLeft - minRoadX;
+              const rightMargin = maxRoadX - clusterRight;
+              if (Math.abs(leftMargin - rightMargin) > 1e-3) {
+                dirX = rightMargin > leftMargin ? 1 : -1;
+              } else {
+                const clusterMidX = (clusterLeft + clusterRight) * 0.5;
+                if (Math.abs(clusterMidX - midX) > 1e-3) {
+                  dirX = clusterMidX < midX ? 1 : -1;
+                } else {
+                  dirX = aId % 2 === 0 ? 1 : -1;
+                }
+              }
+            }
+          }
+
+          const targetX =
+            dirX > 0
+              ? committedNarrowRight && !canPassRightFull
+                ? maxRoadX
+                : clusterRight
+              : committedNarrowLeft && !canPassLeftFull
+                ? minRoadX
+                : clusterLeft;
+          const neededDx = dirX > 0 ? Math.max(0, targetX - ax) : Math.max(0, ax - targetX);
+          if (neededDx > 1e-6) {
+            const stepX = neededDx < maxStep ? neededDx : maxStep;
+            const rawCandX = ax + dirX * stepX;
+            const candX = inClusterLookahead
+              ? clampLookaheadTargetXForMovingBosses(i, ax, ay, ar, dirX, rawCandX)
+              : rawCandX;
+            ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
+          }
+
+          // Crown-brake above any cluster member still horizontally ahead along dirX
+          // so the approaching Boss never dips into the V-pocket while crossing the cluster.
+          for (let ci = 0; ci < cLen; ci += 1) {
+            const sIdx = statChainScratch[statClusterScratch[ci]!]!;
+            const sx = statXScratch[sIdx]!;
+            const sy = statYScratch[sIdx]!;
+            if (ay >= sy) {
+              continue;
+            }
+            if (dirX > 0 ? ax >= sx - 1e-3 : ax <= sx + 1e-3) {
+              continue;
+            }
+            const minDist = (ar + statRScratch[sIdx]!) * ASHER_SEPARATION_RATIO;
+            const crownY = sy - minDist;
+            if (crownY < ay) {
+              ay = crownY > brakeFloorY ? crownY : brakeFloorY;
+            }
+          }
+        }
+      }
+
+      // Final circular brake-verify pass against all stationary Bosses so flanking never overlaps.
+      for (let k = 0; k < sbLen; k += 1) {
+        const sIdx = statChainScratch[k]!;
         const sx = statXScratch[sIdx]!;
         const sy = statYScratch[sIdx]!;
         if (ay >= sy) {
@@ -19671,10 +20071,6 @@ function separateMovingBossesFromStationaryBosses(
         }
         const maxY = sy - Math.sqrt(Math.max(0, minDistSq - dx * dx));
         if (maxY < ay) {
-          let brakeFloorY = preYA < ay ? preYA : ay;
-          if (engageFloorY > brakeFloorY && engageFloorY < ay) {
-            brakeFloorY = engageFloorY;
-          }
           ay = maxY > brakeFloorY ? maxY : brakeFloorY;
         }
       }
@@ -20147,7 +20543,7 @@ function separateMovingAshers(
       statMaxR,
     );
     if (movingBossCount > 0 && statBossCount > 0) {
-      separateMovingBossesFromStationaryBosses(roadLeft, roadRight, midX, statBossCount);
+      separateMovingBossesFromStationaryBosses(roadLeft, roadRight, midX, false);
     }
   }
 
@@ -20347,7 +20743,8 @@ function separateMovingAshers(
   }
 
   if (movingBossCount >= 2 && statBossCount > 0) {
-    separateMovingBossesFromStationaryBosses(roadLeft, roadRight, midX, statBossCount);
+    separateMovingBossesFromStationaryBosses(roadLeft, roadRight, midX, true);
+    brakeMovingBossesBehindMovingBosses();
   }
 
   // Step 3: Single post-pass front-to-back (descending y, tie-break ascending id) traffic brake sweep.
