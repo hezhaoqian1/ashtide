@@ -709,18 +709,46 @@ function hasAnyDifficultyGateTide1To10Entry(timeline: readonly unknown[]): boole
   return false;
 }
 
-function isMissingTimelineDifficultyGateFailClosed(
+function isValidMissingTimelineDifficultyGateNull(
   report: Record<string, unknown>,
+  gate: Record<string, unknown>,
   alarms: readonly unknown[],
 ): boolean {
   if (readOwnRecordProp(report, 'mode') !== 'normal') {
     return false;
   }
+  if (readOwnRecordProp(gate, 'evaluated') !== true) {
+    return false;
+  }
+  if (
+    !Object.prototype.hasOwnProperty.call(gate, 'hpLostThroughTide10') ||
+    gate['hpLostThroughTide10'] !== null
+  ) {
+    return false;
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(gate, 'hpLostThroughTide9') &&
+    gate['hpLostThroughTide9'] !== null
+  ) {
+    return false;
+  }
+  if (Object.prototype.hasOwnProperty.call(gate, 'hpByTide')) {
+    const ownHpByTide = gate['hpByTide'];
+    if (!isStrictPlainRecord(ownHpByTide)) {
+      return false;
+    }
+    for (let t = 1; t <= 10; t += 1) {
+      if (Object.prototype.hasOwnProperty.call(ownHpByTide, String(t))) {
+        return false;
+      }
+    }
+  }
   const ownGameplay = readOwnRecordProp(report, 'gameplay');
   if (!isPlainRecord(ownGameplay)) {
     return false;
   }
-  if (readOwnRecordProp(ownGameplay, 'policy') !== 'dumb') {
+  const ownPolicy = readOwnRecordProp(ownGameplay, 'policy');
+  if (ownPolicy !== 'dumb' && ownPolicy !== 'tactical') {
     return false;
   }
   const isJumpStart = (value: unknown): boolean =>
@@ -739,7 +767,7 @@ function isMissingTimelineDifficultyGateFailClosed(
   if (
     typeof ownFinalTide !== 'number' ||
     !Number.isSafeInteger(ownFinalTide) ||
-    ownFinalTide < 10
+    ownFinalTide < 1
   ) {
     return false;
   }
@@ -751,17 +779,27 @@ function isMissingTimelineDifficultyGateFailClosed(
   if (!Array.isArray(ownTimeline) || hasAnyDifficultyGateTide1To10Entry(ownTimeline)) {
     return false;
   }
-  const clearedTide10 =
-    ownFinalTide > 10 || (ownFinalTide === 10 && ownOutcome === 'victory');
-  const expectedAlarmCode = clearedTide10
-    ? 'dumb_no_damage_past_t10'
-    : 'dumb_zero_damage_t1_t9';
-  const expectedCodes: string[] = [expectedAlarmCode];
-  if (ownFinalTide >= 16 && ownOutcome !== 'victory') {
-    expectedCodes.push('dumb_cleared_t15');
+  const expectedCodes: string[] = [];
+  if (ownPolicy === 'dumb') {
+    if (ownFinalTide >= 10) {
+      const clearedTide10 =
+        ownFinalTide > 10 || (ownFinalTide === 10 && ownOutcome === 'victory');
+      expectedCodes.push(
+        clearedTide10 ? 'dumb_no_damage_past_t10' : 'dumb_zero_damage_t1_t9',
+      );
+    }
+    if (ownFinalTide >= 16 && ownOutcome !== 'victory') {
+      expectedCodes.push('dumb_cleared_t15');
+    }
+    if (ownOutcome === 'victory') {
+      expectedCodes.push('dumb_cleared_t20');
+    }
+  } else if (ownOutcome === 'defeat' && ownFinalTide < 8) {
+    expectedCodes.push('tactical_died_before_t8');
   }
-  if (ownOutcome === 'victory') {
-    expectedCodes.push('dumb_cleared_t20');
+  const expectedPassed = expectedCodes.length === 0;
+  if (readOwnRecordProp(gate, 'passed') !== expectedPassed) {
+    return false;
   }
   if (alarms.length !== expectedCodes.length) {
     return false;
@@ -960,8 +998,9 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
       diffGateLines = [];
       const allowMissingTimelineNullHp =
         hpLostT10 === null &&
-        isMissingTimelineDifficultyGateFailClosed(
+        isValidMissingTimelineDifficultyGateNull(
           report as unknown as Record<string, unknown>,
+          rawDiffGate,
           rawDiffAlarms,
         );
       if (evaluated !== true || passed !== false) {
@@ -988,8 +1027,15 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
       let gateStatus: string;
       if (evaluated === true) {
         if (passed === true) {
+          const allowMissingTimelineNullHp =
+            hpLostT10 === null &&
+            isValidMissingTimelineDifficultyGateNull(
+              report as unknown as Record<string, unknown>,
+              rawDiffGate,
+              rawDiffAlarms,
+            );
           gateStatus =
-            hasOwnHpLostT10 && isValidHpLostNum
+            hasOwnHpLostT10 && (isValidHpLostNum || allowMissingTimelineNullHp)
               ? 'PASS'
               : '<invalid> (inconsistent: evaluated=true with invalid hpLostThroughTide10)';
         } else if (passed === false) {
@@ -1306,8 +1352,13 @@ interface MetricSpreadInspection {
   readonly hasMissingRatio: boolean;
   readonly hasRatioMismatch: boolean;
   readonly hasInvalidSample: boolean;
+  readonly hasInvalidSampleValue: boolean;
+  readonly hasInvertedBounds: boolean;
   readonly ratio: unknown;
   readonly derivedRatio: number | null;
+  readonly derivedMaxRatio: number | null;
+  readonly isDerivedLowerBound: boolean;
+  readonly ratioExceedsDerivedMax: boolean;
   readonly hasOwnMin: boolean;
   readonly min: unknown;
   readonly hasOwnMedian: boolean;
@@ -1481,14 +1532,21 @@ function formatNonPositiveBounds(inspection: MetricSpreadInspection): string {
 
 function formatInvalidSampleMetric(name: string, inspection: MetricSpreadInspection): string {
   const fields: string[] = [];
+  const includeMissing = !inspection.hasInvalidSampleValue && !inspection.hasInvertedBounds;
   if (inspection.hasOwnMin) {
     fields.push(`min=${safeScalarString(inspection.min)}ms`);
+  } else if (includeMissing) {
+    fields.push('min=<missing>');
   }
   if (inspection.hasOwnMedian) {
     fields.push(`median=${safeScalarString(inspection.median)}ms`);
+  } else if (includeMissing) {
+    fields.push('median=<missing>');
   }
   if (inspection.hasOwnMax) {
     fields.push(`max=${safeScalarString(inspection.max)}ms`);
+  } else if (includeMissing) {
+    fields.push('max=<missing>');
   }
   return `${name}(${fields.join(', ')})`;
 }
@@ -1496,6 +1554,7 @@ function formatInvalidSampleMetric(name: string, inspection: MetricSpreadInspect
 function inspectMetricSpread(
   entry: Record<string, unknown> | null,
   metricThreshold: number,
+  topGroupFlagPresent = false,
 ): MetricSpreadInspection {
   if (entry === null) {
     return {
@@ -1508,8 +1567,13 @@ function inspectMetricSpread(
       hasMissingRatio: false,
       hasRatioMismatch: false,
       hasInvalidSample: false,
+      hasInvalidSampleValue: false,
+      hasInvertedBounds: false,
       ratio: undefined,
       derivedRatio: null,
+      derivedMaxRatio: null,
+      isDerivedLowerBound: false,
+      ratioExceedsDerivedMax: false,
       hasOwnMin: false,
       min: undefined,
       hasOwnMedian: false,
@@ -1520,6 +1584,7 @@ function inspectMetricSpread(
   }
   const hasOwnRatio = Object.prototype.hasOwnProperty.call(entry, 'spreadRatio');
   const ratio = hasOwnRatio ? entry['spreadRatio'] : undefined;
+  const hasOwnMetricFlag = Object.prototype.hasOwnProperty.call(entry, 'highVarianceWarning');
   const hasOwnMin = Object.prototype.hasOwnProperty.call(entry, 'min');
   const min = hasOwnMin ? entry['min'] : undefined;
   const hasOwnMedian = Object.prototype.hasOwnProperty.call(entry, 'median');
@@ -1541,7 +1606,7 @@ function inspectMetricSpread(
     (finiteMin !== null && finiteMax !== null && finiteMax < finiteMin) ||
     (finiteMin !== null && finiteMedian !== null && finiteMedian < finiteMin) ||
     (finiteMedian !== null && finiteMax !== null && finiteMedian > finiteMax);
-  const hasInvalidSample = hasInvalidSampleValue || hasInvertedBounds;
+  const hasBaseInvalidSample = hasInvalidSampleValue || hasInvertedBounds;
   const hasMalformedOwnRatio =
     hasOwnRatio &&
     (typeof ratio !== 'number' ||
@@ -1559,9 +1624,14 @@ function inspectMetricSpread(
       hasInvalidRatio: hasMalformedOwnRatio,
       hasMissingRatio: false,
       hasRatioMismatch: false,
-      hasInvalidSample,
+      hasInvalidSample: hasBaseInvalidSample,
+      hasInvalidSampleValue,
+      hasInvertedBounds,
       ratio,
       derivedRatio: null,
+      derivedMaxRatio: null,
+      isDerivedLowerBound: false,
+      ratioExceedsDerivedMax: false,
       hasOwnMin,
       min,
       hasOwnMedian,
@@ -1571,17 +1641,40 @@ function inspectMetricSpread(
     };
   }
 
+  const hasAllOwnBounds = hasOwnMin && hasOwnMedian && hasOwnMax;
   const hasAllValidPositiveOrderedBounds =
     finiteMin !== null &&
     finiteMedian !== null &&
     finiteMax !== null &&
     !hasNonPositive &&
-    !hasInvalidSample;
+    !hasBaseInvalidSample;
+  const hasMinMaxOnlyBounds =
+    finiteMin !== null &&
+    finiteMedian === null &&
+    finiteMax !== null &&
+    !hasNonPositive &&
+    !hasBaseInvalidSample;
+  const hasMedianMaxOnlyBounds =
+    finiteMin === null &&
+    finiteMedian !== null &&
+    finiteMax !== null &&
+    !hasNonPositive &&
+    !hasBaseInvalidSample;
+  const hasMinMedianOnlyBounds =
+    finiteMin !== null &&
+    finiteMedian !== null &&
+    finiteMax === null &&
+    !hasNonPositive &&
+    !hasBaseInvalidSample;
 
   let derivedRatio: number | null = null;
+  let derivedMaxRatio: number | null = null;
+  let isDerivedLowerBound = false;
   let minAllowedRatio = 0;
   let maxAllowedRatio = Number.POSITIVE_INFINITY;
   let maxPossibleRaw = Number.POSITIVE_INFINITY;
+  const RATIO_HALF_ULP = 0.00005;
+
   if (hasAllValidPositiveOrderedBounds) {
     const diff = finiteMax - finiteMin;
     const rawDerived = Number.isFinite(diff)
@@ -1597,25 +1690,94 @@ function inspectMetricSpread(
     const minDenom = finiteMedian - sampleHalfUlp;
     maxPossibleRaw =
       minDenom > 0 && Number.isFinite(maxDiff) ? maxDiff / minDenom : Number.POSITIVE_INFINITY;
-    const RATIO_HALF_ULP = 0.00005;
     const eps = Math.max(1e-11, (Number.isFinite(derivedRatio) ? derivedRatio : 0) * 1e-12);
-    minAllowedRatio = Math.max(0, minPossibleRaw - RATIO_HALF_ULP - eps);
+    minAllowedRatio = Number.isFinite(minPossibleRaw)
+      ? Math.max(0, minPossibleRaw - RATIO_HALF_ULP - eps)
+      : Number.POSITIVE_INFINITY;
     maxAllowedRatio = Number.isFinite(maxPossibleRaw)
       ? maxPossibleRaw + RATIO_HALF_ULP + eps
       : Number.POSITIVE_INFINITY;
+  } else if (hasMinMaxOnlyBounds) {
+    isDerivedLowerBound = true;
+    const diff = finiteMax - finiteMin;
+    const rawLower = diff / finiteMax;
+    derivedRatio = Number.isFinite(rawLower) ? rawLower : Number.POSITIVE_INFINITY;
+    const rawUpper = diff / finiteMin;
+    derivedMaxRatio = Number.isFinite(rawUpper) ? rawUpper : Number.POSITIVE_INFINITY;
+    const uMin = finiteMin >= 0.001 ? 0.0005 : 0;
+    const uMax = finiteMax >= 0.001 ? 0.0005 : 0;
+    const minDenomMax = finiteMax - uMax;
+    const minPossibleRaw = minDenomMax > 0 ? Math.max(0, diff - uMax - uMin) / minDenomMax : 0;
+    const maxDiff = diff + uMax + Math.min(finiteMin, uMin);
+    const minDenomMin = finiteMin - uMin;
+    maxPossibleRaw =
+      minDenomMin > 0 && Number.isFinite(maxDiff)
+        ? maxDiff / minDenomMin
+        : Number.POSITIVE_INFINITY;
+    const epsLower = Math.max(1e-11, (Number.isFinite(derivedRatio) ? derivedRatio : 0) * 1e-12);
+    const epsUpper = Math.max(
+      1e-11,
+      (Number.isFinite(derivedMaxRatio) ? derivedMaxRatio : 0) * 1e-12,
+    );
+    minAllowedRatio = Number.isFinite(minPossibleRaw)
+      ? Math.max(0, minPossibleRaw - RATIO_HALF_ULP - epsLower)
+      : Number.POSITIVE_INFINITY;
+    maxAllowedRatio = Number.isFinite(maxPossibleRaw)
+      ? maxPossibleRaw + RATIO_HALF_ULP + epsUpper
+      : Number.POSITIVE_INFINITY;
+  } else if (hasMedianMaxOnlyBounds) {
+    isDerivedLowerBound = true;
+    const diff = finiteMax - finiteMedian;
+    const rawLower = diff / finiteMedian;
+    derivedRatio = Number.isFinite(rawLower) ? rawLower : Number.POSITIVE_INFINITY;
+    const uMed = finiteMedian >= 0.001 ? 0.0005 : 0;
+    const uMax = finiteMax >= 0.001 ? 0.0005 : 0;
+    const denomMax = Number.isFinite(finiteMedian + uMed) ? finiteMedian + uMed : finiteMedian;
+    const minPossibleRaw = Math.max(0, diff - uMax - uMed) / denomMax;
+    const eps = Math.max(1e-11, (Number.isFinite(derivedRatio) ? derivedRatio : 0) * 1e-12);
+    minAllowedRatio = Number.isFinite(minPossibleRaw)
+      ? Math.max(0, minPossibleRaw - RATIO_HALF_ULP - eps)
+      : Number.POSITIVE_INFINITY;
+  } else if (hasMinMedianOnlyBounds) {
+    isDerivedLowerBound = true;
+    const diff = finiteMedian - finiteMin;
+    const rawLower = diff / finiteMedian;
+    derivedRatio = Number.isFinite(rawLower) ? rawLower : Number.POSITIVE_INFINITY;
+    const uMin = finiteMin >= 0.001 ? 0.0005 : 0;
+    const uMed = finiteMedian >= 0.001 ? 0.0005 : 0;
+    const minDenomMed = finiteMedian - uMed;
+    const minPossibleRaw = minDenomMed > 0 ? Math.max(0, diff - uMed - uMin) / minDenomMed : 0;
+    const eps = Math.max(1e-11, (Number.isFinite(derivedRatio) ? derivedRatio : 0) * 1e-12);
+    minAllowedRatio = Number.isFinite(minPossibleRaw)
+      ? Math.max(0, minPossibleRaw - RATIO_HALF_ULP - eps)
+      : Number.POSITIVE_INFINITY;
   }
 
-  const hasMissingRatio = !hasOwnRatio && hasAllValidPositiveOrderedBounds;
+  const hasDerivableInterval =
+    hasAllValidPositiveOrderedBounds ||
+    hasMinMaxOnlyBounds ||
+    hasMedianMaxOnlyBounds ||
+    hasMinMedianOnlyBounds;
+  const ratioExceedsDerivedMax =
+    hasDerivableInterval &&
+    hasOwnRatio &&
+    typeof ratio === 'number' &&
+    !hasMalformedOwnRatio &&
+    ((Number.isFinite(ratio) && ratio > maxAllowedRatio) ||
+      (ratio === Number.POSITIVE_INFINITY && Number.isFinite(maxPossibleRaw)));
   const hasRatioMismatch =
-    hasAllValidPositiveOrderedBounds &&
+    hasDerivableInterval &&
     hasOwnRatio &&
     typeof ratio === 'number' &&
     !hasMalformedOwnRatio &&
     derivedRatio !== null &&
-    (Number.isFinite(ratio)
-      ? ratio < minAllowedRatio || ratio > maxAllowedRatio
-      : ratio === Number.POSITIVE_INFINITY && Number.isFinite(maxPossibleRaw));
-  const hasInvalidRatio = hasMalformedOwnRatio || hasMissingRatio || hasRatioMismatch;
+    (ratioExceedsDerivedMax || (Number.isFinite(ratio) && ratio < minAllowedRatio));
+
+  const requireCompleteEvidence = hasOwnRatio || hasOwnMetricFlag || topGroupFlagPresent;
+  const preliminaryMissingRatio =
+    !hasOwnRatio && (hasAllValidPositiveOrderedBounds || requireCompleteEvidence);
+  const preliminaryInvalidRatio =
+    hasMalformedOwnRatio || preliminaryMissingRatio || hasRatioMismatch;
 
   const reportedRatioExceeded =
     typeof ratio === 'number' &&
@@ -1625,7 +1787,13 @@ function inspectMetricSpread(
     (derivedRatio === Number.POSITIVE_INFINITY ||
       (Number.isFinite(derivedRatio) &&
         derivedRatio > metricThreshold &&
-        (hasInvalidRatio || minAllowedRatio > metricThreshold)));
+        (preliminaryInvalidRatio || minAllowedRatio > metricThreshold)));
+
+  const effectiveRequireComplete = requireCompleteEvidence || derivedRatioExceeded;
+  const hasMissingRatio =
+    !hasOwnRatio && (hasAllValidPositiveOrderedBounds || effectiveRequireComplete);
+  const hasInvalidRatio = hasMalformedOwnRatio || hasMissingRatio || hasRatioMismatch;
+  const hasInvalidSample = hasBaseInvalidSample || (effectiveRequireComplete && !hasAllOwnBounds);
   const ratioExceeded = reportedRatioExceeded || derivedRatioExceeded;
 
   return {
@@ -1638,8 +1806,13 @@ function inspectMetricSpread(
     hasMissingRatio,
     hasRatioMismatch,
     hasInvalidSample,
+    hasInvalidSampleValue,
+    hasInvertedBounds,
     ratio,
     derivedRatio,
+    derivedMaxRatio,
+    isDerivedLowerBound,
+    ratioExceedsDerivedMax,
     hasOwnMin,
     min,
     hasOwnMedian,
@@ -1649,12 +1822,26 @@ function inspectMetricSpread(
   };
 }
 
+function formatDerivedMismatchTarget(inspection: MetricSpreadInspection): string {
+  if (inspection.isDerivedLowerBound) {
+    if (inspection.ratioExceedsDerivedMax && inspection.derivedMaxRatio !== null) {
+      return `<=${formatSpreadRatioPct(inspection.derivedMaxRatio)}`;
+    }
+    return `>=${formatSpreadRatioPct(inspection.derivedRatio)}`;
+  }
+  return formatSpreadRatioPct(inspection.derivedRatio);
+}
+
 function formatFlaggedInvalidRatio(name: string, inspection: MetricSpreadInspection): string {
   if (inspection.hasMissingRatio) {
-    return `${name}(spreadRatio=<missing>, derived=${formatSpreadRatioPct(inspection.derivedRatio)})`;
+    if (inspection.derivedRatio === null) {
+      return `${name}(spreadRatio=<missing>)`;
+    }
+    const op = inspection.isDerivedLowerBound ? '>=' : '=';
+    return `${name}(spreadRatio=<missing>, derived${op}${formatSpreadRatioPct(inspection.derivedRatio)})`;
   }
   if (inspection.hasRatioMismatch) {
-    return `${name}(spreadRatio=${formatSpreadRatioPct(inspection.ratio)} != derived ${formatSpreadRatioPct(inspection.derivedRatio)})`;
+    return `${name}(spreadRatio=${formatSpreadRatioPct(inspection.ratio)} != derived ${formatDerivedMismatchTarget(inspection)})`;
   }
   return `${name}(spreadRatio=<invalid> (got ${safeScalarString(inspection.ratio)}))`;
 }
@@ -1665,10 +1852,14 @@ function formatUnflaggedInvalidRatio(
   flagSuffix: string,
 ): string {
   if (inspection.hasMissingRatio) {
-    return `${name}(spreadRatio=<missing>, derived=${formatSpreadRatioPct(inspection.derivedRatio)}${flagSuffix})`;
+    if (inspection.derivedRatio === null) {
+      return `${name}(spreadRatio=<missing>${flagSuffix})`;
+    }
+    const op = inspection.isDerivedLowerBound ? '>=' : '=';
+    return `${name}(spreadRatio=<missing>, derived${op}${formatSpreadRatioPct(inspection.derivedRatio)}${flagSuffix})`;
   }
   if (inspection.hasRatioMismatch) {
-    return `${name}(spreadRatio=${formatSpreadRatioPct(inspection.ratio)} != derived ${formatSpreadRatioPct(inspection.derivedRatio)}${flagSuffix})`;
+    return `${name}(spreadRatio=${formatSpreadRatioPct(inspection.ratio)} != derived ${formatDerivedMismatchTarget(inspection)}${flagSuffix})`;
   }
   return `${name}(spreadRatio=<invalid> (got ${safeScalarString(inspection.ratio)})${flagSuffix})`;
 }
@@ -1797,7 +1988,11 @@ export function formatComparableHighVarianceWarning(
         `${name}.highVarianceWarning=<invalid> (got ${safeScalarString(metricFlag.value)})`,
       );
     }
-    const inspection = inspectMetricSpread(entry, metricThreshold);
+    const inspection = inspectMetricSpread(
+      entry,
+      metricThreshold,
+      group === 'p50' ? topP50Flag.present : topTailFlag.present,
+    );
     if (inspection.validSamples && inspection.hasInvalidSample) {
       invalidSampleParts.push(formatInvalidSampleMetric(name, inspection));
       markMetricSection(group);
@@ -1838,7 +2033,9 @@ export function formatComparableHighVarianceWarning(
           inspection.derivedRatio as number,
           metricThreshold,
         );
-        ratioExceededParts.push(`${name}(derived=${ratioText} > ${thresholdText})`);
+        ratioExceededParts.push(
+          `${name}(derived${inspection.isDerivedLowerBound ? '>=' : '='}${ratioText} > ${thresholdText})`,
+        );
         markMetricSection(group);
         if (inspection.hasInvalidRatio) {
           invalidRatioParts.push(formatFlaggedInvalidRatio(name, inspection));
@@ -1887,7 +2084,7 @@ export function formatComparableHighVarianceWarning(
             ? `spreadRatio=${formatSpreadRatioPct(inspection.ratio)} != derived`
             : `spreadRatio=<invalid> (got ${safeScalarString(inspection.ratio)})`;
         unflaggedMismatchParts.push(
-          `${name}(derived=${derivedText} > ${thresholdText}, ${ratioReason}${flagSuffix})`,
+          `${name}(derived${inspection.isDerivedLowerBound ? '>=' : '='}${derivedText} > ${thresholdText}, ${ratioReason}${flagSuffix})`,
         );
         markMetricSection(group);
       }
@@ -2052,15 +2249,17 @@ export function formatComparableMultiRunSpreadSummary(
   const resolved = resolveEffectiveComparableSpreadThresholds(result, warnThresholdRatio, options);
   const { thresholds } = resolved;
   const hasKnownThresholds = resolved.ownThresholdsPresent || resolved.callerOverridePresent;
+  const topP50Flag = readOwnFlagProp(result, 'p50HighVarianceWarning');
+  const topTailFlag = readOwnFlagProp(result, 'tailHighVarianceWarning');
   const p50Inspections = [
-    inspectMetricSpread(spread, thresholds.p50),
-    inspectMetricSpread(simActiveSpread, thresholds.p50),
+    inspectMetricSpread(spread, thresholds.p50, topP50Flag.present),
+    inspectMetricSpread(simActiveSpread, thresholds.p50, topP50Flag.present),
   ];
   const tailInspections = [
-    inspectMetricSpread(tailP95, thresholds.p95),
-    inspectMetricSpread(tailP99, thresholds.p99),
-    inspectMetricSpread(simTailP95, thresholds.p95),
-    inspectMetricSpread(simTailP99, thresholds.p99),
+    inspectMetricSpread(tailP95, thresholds.p95, topTailFlag.present),
+    inspectMetricSpread(tailP99, thresholds.p99, topTailFlag.present),
+    inspectMetricSpread(simTailP95, thresholds.p95, topTailFlag.present),
+    inspectMetricSpread(simTailP99, thresholds.p99, topTailFlag.present),
   ];
   const p50MetricHighVar = p50Inspections.some(
     (m) =>
@@ -2099,7 +2298,7 @@ export function formatComparableMultiRunSpreadSummary(
   const spreadFlag = readOwnFlagProp(spread, 'highVarianceWarning');
   const simActiveFlag = readOwnFlagProp(simActiveSpread, 'highVarianceWarning');
   const highVarLabel = resolveAggregateHighVarianceLabel(
-    readOwnFlagProp(result, 'p50HighVarianceWarning'),
+    topP50Flag,
     [spreadFlag, simActiveFlag],
     hasOwnSimActiveSpread ? [spreadFlag, simActiveFlag] : [spreadFlag],
     p50MetricHighVar,
@@ -2110,7 +2309,7 @@ export function formatComparableMultiRunSpreadSummary(
   const simTailP95Flag = readOwnFlagProp(simTailP95, 'highVarianceWarning');
   const simTailP99Flag = readOwnFlagProp(simTailP99, 'highVarianceWarning');
   const tailHighVarLabel = resolveAggregateHighVarianceLabel(
-    readOwnFlagProp(result, 'tailHighVarianceWarning'),
+    topTailFlag,
     [tailP95Flag, tailP99Flag, simTailP95Flag, simTailP99Flag],
     hasOwnSimTailSpread
       ? [tailP95Flag, tailP99Flag, simTailP95Flag, simTailP99Flag]

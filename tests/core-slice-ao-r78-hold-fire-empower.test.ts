@@ -297,10 +297,10 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
       expect(sEmp.hp).toBe(70);
       expect(sEmp.cardMods.fieldRepairRepairedDuringCurrentHold).toBeUndefined();
 
-      // Hold 1 more tick (tick 31 -> first positive heal tick) -> arms flag!
-      holdFireForTicks(sBase, 1);
-      holdFireForTicks(sEmp, 1);
-      expect(sEmp.hp).toBeGreaterThan(70);
+      // Hold 14 more ticks (ticks 31..44 -> >= 1.5 HP genuine ready-to-fire repair) -> arms flag!
+      holdFireForTicks(sBase, 14);
+      holdFireForTicks(sEmp, 14);
+      expect(sEmp.hp).toBeGreaterThanOrEqual(71.5);
       expect(sBase.cardMods.fieldRepairRepairedDuringCurrentHold).toBeUndefined();
       expect(sEmp.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
       expect(sEmp.cardMods.fieldRepairPostHoldEmpowerTicksLeft).toBeUndefined();
@@ -365,9 +365,9 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
       hardness: 0.5,
     });
 
-    // Hold 32 ticks to trigger repair -> arm empower
-    holdFireForTicks(sMortarBase, 32);
-    holdFireForTicks(sMortarEmp, 32);
+    // Hold 45 ticks to trigger >= 1.5 HP repair -> arm empower
+    holdFireForTicks(sMortarBase, 45);
+    holdFireForTicks(sMortarEmp, 45);
     expect(sMortarEmp.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
 
     // Fire mortar at distant dummy point first to start window, wait 89 ticks so only 1 tick left,
@@ -425,8 +425,8 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
       armor: 50,
       hardness: 0.5,
     });
-    holdFireForTicks(sM2Base, 32);
-    holdFireForTicks(sM2Emp, 32);
+    holdFireForTicks(sM2Base, 45);
+    holdFireForTicks(sM2Emp, 45);
     // Start empower window on off-target shot
     sM2Base.turret.fireCooldown = 0;
     sM2Emp.turret.fireCooldown = 0;
@@ -501,8 +501,8 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
       armor: 50,
       hardness: 0.5,
     });
-    holdFireForTicks(sBladeBase, 32);
-    holdFireForTicks(sBladeEmp, 32);
+    holdFireForTicks(sBladeBase, 45);
+    holdFireForTicks(sBladeEmp, 45);
     expect(sBladeEmp.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
     fireSingleVolleyAndDrain(sBladeBase, TURRET_X, roadDistToY(520), 220);
     fireSingleVolleyAndDrain(sBladeEmp, TURRET_X, roadDistToY(520), 220);
@@ -626,7 +626,7 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
     );
     expect(applyUpgradeCard(sOvClear, empowerCard.id, pool)).toBe(true);
     injectAsher(sOvClear, { x: TURRET_X, y: roadDistToY(320), hp: 2_000, maxHp: 2_000 });
-    holdFireForTicks(sOvClear, 32);
+    holdFireForTicks(sOvClear, 45);
     expect(sOvClear.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
     // If fireCooldown > 0 when player presses holdFire=true, turret doesn't fire yet -> empower window starts on actual volley!
     sOvClear.turret.fireCooldown = 5 / TICK_RATE;
@@ -654,7 +654,7 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
     expect(applyUpgradeCard(sSlag, 'survival-slag-plate-converter', pool)).toBe(true);
     injectAsher(sSlag, { x: TURRET_X, y: roadDistToY(320), hp: 2_000, maxHp: 2_000 });
     const barBefore = sSlag.cardMods.ventBarrierHp;
-    holdFireForTicks(sSlag, 32);
+    holdFireForTicks(sSlag, 45);
     expect(sSlag.cardMods.ventBarrierHp).toBeGreaterThan(barBefore);
     expect(sSlag.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
 
@@ -685,7 +685,7 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
     );
     expect(applyUpgradeCard(sOvWipe, empowerCard.id, pool)).toBe(true);
     injectAsher(sOvWipe, { x: TURRET_X, y: roadDistToY(320), hp: 2_000, maxHp: 2_000 });
-    holdFireForTicks(sOvWipe, 32);
+    holdFireForTicks(sOvWipe, 45);
     expect(sOvWipe.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
     // Fire shot that triggers overheat -> consumes armed for that volley and does not leave armed=true
     sOvWipe.turret.heat = 95;
@@ -694,9 +694,9 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
     expect(sOvWipe.turret.overheated).toBe(true);
     expect(sOvWipe.cardMods.fieldRepairRepairedDuringCurrentHold).toBeUndefined();
 
-    // 9. Armed flag persists when #15 counter salvo triggers during hold-fire pause?
-    //    Wait: counter salvo resets fieldRepairHoldTicks=0, does NOT consume fieldRepairRepairedDuringCurrentHold,
-    //    and counter salvo itself does NOT receive the empower multiplier or shred!
+    // 9. [Core Slice AR / R157-3] When #15 counter salvo interrupts a hold-fire pause and resets
+    //    fieldRepairHoldTicks=0, it ALSO clears fieldRepairRepairedDuringCurrentHold (no banking armed empower
+    //    across interrupted holds), and counter salvo itself still does NOT empower or start the main window!
     const sCounterArmed = createArenaState(
       9919,
       'ridgebreaker',
@@ -715,17 +715,17 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
       hardness: 0.5,
       contactDamage: 10,
       stopRange: 500,
-      rangedCooldownTicks: 33, // bites on tick 33, right after repair armed on tick 31!
+      rangedCooldownTicks: 46, // bites on tick 46, right after genuine >=1.5 HP repair armed on tick 44!
       rangedAttackIntervalTicks: 120,
     });
-    holdFireForTicks(sCounterArmed, 32);
+    holdFireForTicks(sCounterArmed, 45);
     expect(sCounterArmed.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
     const hpBeforeBite = sCounterArmed.hp;
     stepSim(sCounterArmed, { aimX: TURRET_X, aimY: roadDistToY(400), holdFire: false });
     expect(sCounterArmed.hp).toBeLessThan(hpBeforeBite);
     expect(spitter.hp).toBeLessThan(2_000); // counter shot landed!
-    // Counter shot must NOT have consumed armed flag or started main empower window!
-    expect(sCounterArmed.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
+    // Counter shot breaks the hold-fire pause -> clears armed flag and must NOT start main empower window!
+    expect(sCounterArmed.cardMods.fieldRepairRepairedDuringCurrentHold).toBeUndefined();
     expect(sCounterArmed.cardMods.fieldRepairPostHoldEmpowerTicksLeft).toBeUndefined();
   });
 
@@ -758,7 +758,7 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
       armor: 50,
       hardness: 0.5,
     });
-    holdFireForTicks(s, 32);
+    holdFireForTicks(s, 45);
     expect(s.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
 
     // Tick 0: fire first shot -> ticksLeft === 90, deals 128 * 50 / 92.5
@@ -801,7 +801,7 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
     expect(applyUpgradeCard(sClear, empowerCard.id, pool)).toBe(true);
     sClear.tideState.pendingSpawns = [];
     injectAsher(sClear, { x: TURRET_X, y: roadDistToY(320), hp: 50, maxHp: 50 });
-    holdFireForTicks(sClear, 32);
+    holdFireForTicks(sClear, 45);
     expect(sClear.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
     sClear.turret.fireCooldown = 0;
     stepSim(sClear, { aimX: TURRET_X, aimY: roadDistToY(320), holdFire: true });
@@ -1076,7 +1076,7 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
       armor: 0.5,
       hardness: 0.5,
     });
-    holdFireForTicks(sLive, 32);
+    holdFireForTicks(sLive, 45);
     expect(sLive.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
     sLive.turret.fireCooldown = 0;
     stepSim(sLive, { aimX: TURRET_X, aimY: roadDistToY(360), holdFire: true });

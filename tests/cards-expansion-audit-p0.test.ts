@@ -802,7 +802,7 @@ describe('Cross-Team Audit (cf1facd6) P0/P1 & 6f8812f Red-to-Green Suite', () =>
     expect(hashSimState(simRowClone)).not.toBe(hRow1);
   });
 
-  it('[P0-3] #10 shrapnel: secondary expansion AoE/proc kills (#23/#35/#36/#37/#42/#43/#50/#55/#56) pass shrapnelDepth=2 (0 cascade) while primary kill still triggers #10', () => {
+  it('[P0-3 / R80-3] #10 shrapnel: #35/#36/#55 trigger 1st-layer #10 shrapnel (shrapnelDepth=1, blocking 2nd-layer cascade) while other secondary AoEs (#23/#37/#42/#43/#50/#56) stay at shrapnelDepth=2 (0 cascade)', () => {
     const makeBase10 = (seed: number, dmg = 100) => {
       const s = createSimState(seed, {
         turretSpec: { ...DEFAULT_TURRET_SPEC, damage: dmg, fireRate: 60, pierce: 0, projectileSpeed: 16000, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 10_000 },
@@ -835,28 +835,32 @@ describe('Cross-Team Audit (cf1facd6) P0/P1 & 6f8812f Red-to-Green Suite', () =>
     expect(qA.hp).toBe(0);
     expect(qB.hp).toBe(200);
 
-    // #35 overkill_blast kill -> 0 shrapnel (oB 65px behind oA inside 80u=74px cone; oC 40px behind oB outside oA's cone!)
+    // #35 overkill_blast kill -> [R80-3] 1st-layer #10 shrapnel hits oC (shrapnelDepth=1), blocks 2nd-layer onto oD
     const s35 = makeBase10(9602, 160);
     expect(applyUpgradeCard(s35, 'ballistics-overkill-concussion')).toBe(true);
     const oA = makeTestAsher({ id: 9621, x: TURRET_X, y: 600, hp: 10, maxHp: 10 });
     const oB = makeTestAsher({ id: 9622, x: TURRET_X, y: 535, hp: 10, maxHp: 400 });
-    const oC = makeTestAsher({ id: 9623, x: TURRET_X, y: 495, hp: 200, maxHp: 200 });
-    s35.ashers.push(oA, oB, oC);
+    const oC = makeTestAsher({ id: 9623, x: TURRET_X, y: 495, hp: 5, maxHp: 400 });
+    const oD = makeTestAsher({ id: 9624, x: TURRET_X, y: 455, hp: 200, maxHp: 200 });
+    s35.ashers.push(oA, oB, oC, oD);
     stepAndCollect(s35, 10, (t) => ({ aimX: oA.x, aimY: oA.y, holdFire: t === 0 }));
     expect(oB.hp).toBe(0);
-    expect(oC.hp).toBe(200);
+    expect(oC.hp).toBe(0);
+    expect(oD.hp).toBe(200);
 
-    // #36 ember_detonate kill -> 0 shrapnel
+    // #36 ember_detonate kill -> [R80-3] 1st-layer #10 shrapnel hits eC (shrapnelDepth=1), blocks 2nd-layer onto eD
     const s36 = makeBase10(9603);
     expect(applyUpgradeCard(s36, 'ballistics-ember-detonator')).toBe(true);
     const eA = makeTestAsher({ id: 9631, x: TURRET_X, y: 480, hp: 500, maxHp: 500, emberChargeCount: 2, emberChargeTicksLeft: 300 });
     const eB = makeTestAsher({ id: 9632, x: TURRET_X + 45, y: 480, hp: 5, maxHp: 200 });
-    const eC = makeTestAsher({ id: 9633, x: TURRET_X + 93, y: 480, hp: 200, maxHp: 200 });
-    s36.ashers.push(eA, eB, eC);
+    const eC = makeTestAsher({ id: 9633, x: TURRET_X + 93, y: 480, hp: 5, maxHp: 200 });
+    const eD = makeTestAsher({ id: 9634, x: TURRET_X + 141, y: 480, hp: 200, maxHp: 200 });
+    s36.ashers.push(eA, eB, eC, eD);
     s36.expansionMods!.globalEmberChargeCount = 2;
     stepAndCollect(s36, 30, { aimX: TURRET_X, aimY: 480, holdFire: false });
     expect(eB.hp).toBe(0);
-    expect(eC.hp).toBe(200);
+    expect(eC.hp).toBe(0);
+    expect(eD.hp).toBe(200);
 
     // #37 fuel_air_blast kill -> 0 shrapnel
     const s37 = makeBase10(9604, 100);
@@ -912,11 +916,13 @@ describe('Cross-Team Audit (cf1facd6) P0/P1 & 6f8812f Red-to-Green Suite', () =>
     expect(applyUpgradeCard(s55, 'chassis-shoulder-autocannon')).toBe(true);
     s55.expansionMods!.shoulderAmmoCharges = 1;
     const b55 = makeTestAsher({ id: 9681, x: 90, y: 740, hp: 5, maxHp: 200 });
-    const c55 = makeTestAsher({ id: 9682, x: 135, y: 740, hp: 200, maxHp: 200 });
-    s55.ashers.push(b55, c55);
+    const c55 = makeTestAsher({ id: 9682, x: 135, y: 740, hp: 5, maxHp: 200 });
+    const d55 = makeTestAsher({ id: 9683, x: 180, y: 740, hp: 200, maxHp: 200 });
+    s55.ashers.push(b55, c55, d55);
     stepAndCollect(s55, 25, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(b55.hp).toBe(0);
-    expect(c55.hp).toBe(200);
+    expect(c55.hp).toBe(0);
+    expect(d55.hp).toBe(200);
 
     const s56 = makeBase10(9609);
     expect(applyUpgradeCard(s56, 'ballistics-arc-pylon-beacon')).toBe(true);
