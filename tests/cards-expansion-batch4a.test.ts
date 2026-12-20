@@ -613,9 +613,12 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     expect(behindBoss.hp).toBeLessThan(500);
   });
 
-  it('[a21ba25e #3 P1] #27 scorch burn ticks independently inside a BurnZone and stays synchronized on the final wind tick', () => {
+  it('[a21ba25e #3 P1 / R82-1] #27 scorch burn stays synchronized on the final wind tick and deduplicates with BurnZones to Math.max(zoneDps, scorchDps)', () => {
     const state = createCombatState(4104, 'ridgebreaker');
     expect(applyUpgradeCard(state, 'tide-kiln-draft-bellows', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    const kilnEff = BATCH4A1_CARD_BY_ID['tide-kiln-draft-bellows']!.ruleHook.effects[0]!;
+    expect(kilnEff.kind).toBe('kiln_draft_bellows_tide');
+    const kilnBurnDps = kilnEff.kind === 'kiln_draft_bellows_tide' ? kilnEff.burnDps : 0;
     // Activate kiln wind with 1 tick left to verify final-tick fire + impact sync
     state.expansionMods!.kilnDraftCooldownTicks = 0;
     state.expansionMods!.kilnDraftActiveTicks = 1;
@@ -624,12 +627,14 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     // Fire on final wind tick (instant hit projectile): MUST apply #27 scorch burn on impact!
     stepSim(state, { holdFire: true, aimX: mob.x, aimY: mob.y, throttleTier: 1 });
     expect(mob.scorchBurnTicksLeft ?? 0).toBeGreaterThan(100);
+    expect(mob.scorchBurnFromZone).toBeUndefined();
 
-    // Place a 30 DPS BurnZone right on mob: BOTH BurnZone (30 DPS) AND #27 scorch burn (22 DPS) must tick (~52 dmg over 60t)!
-    state.burnZones.push({ id: 9992, x: mob.x, y: mob.y, radius: 60, dps: 30, armorShred: 0, remainingTicks: 60, maxTicks: 60, createdAtTick: state.tick });
+    // Place a 30 DPS BurnZone right on mob: total burn DPS MUST deduplicate to Math.max(30, kilnBurnDps), NOT stack additively!
+    const zoneDps = 30;
+    state.burnZones.push({ id: 9992, x: mob.x, y: mob.y, radius: 60, dps: zoneDps, armorShred: 0, remainingTicks: 60, maxTicks: 60, createdAtTick: state.tick });
     const hpBefore = mob.hp;
     stepMany(state, 60);
-    expect(hpBefore - mob.hp).toBeGreaterThan(48);
+    expect(hpBefore - mob.hp).toBeCloseTo(Math.max(zoneDps, kilnBurnDps), 3);
   });
 
   it('[a21ba25e #4 P1] #47 evaluates same-spot penalty per hit against previous volley anchor (no multi-pellet leak), links tidereel return pass, and #45 contagion spreads filament slow', () => {

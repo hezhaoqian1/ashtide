@@ -317,6 +317,7 @@ export interface Asher {
   scorchBurnTicksLeft?: number;
   scorchBurnDps?: number;
   scorchBurnArmorShred?: number;
+  /** @deprecated Legacy snapshot field retained for backward compatibility; all scorch burns dedup against BurnZones. */
   scorchBurnFromZone?: boolean;
   shredResonanceTicksLeft?: number;
   shredResonanceReduction?: number;
