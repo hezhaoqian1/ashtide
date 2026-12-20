@@ -8398,6 +8398,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bossDeathFx,
     this.bossDeathFxSecondary,
   ];
+  private bdDefer = 0;
   private readonly bossDeathRoadBoundsScratch = {
     left: ROAD_LEFT,
     right: ROAD_RIGHT,
@@ -13443,7 +13444,7 @@ export class AshtideScene extends Phaser.Scene {
       this.resetBossHudCache(true);
     }
     if (endPhase === 'defeat') {
-      this.resetBossDeathFxState();
+      this.resetBossDeathFxState(true);
       this.resetClimaxVictoryOutroState();
     }
     if (this.sceneBrightOpenedThisFrame) {
@@ -13747,7 +13748,7 @@ export class AshtideScene extends Phaser.Scene {
     this.damageAggregator.clear();
     this.killClusterer.reset();
     this.bossPresentation.reset();
-    this.resetBossDeathFxState();
+    this.resetBossDeathFxState(true);
     this.clearBossTrackingScratch();
     this.resetBossHudCache(true);
     if (this.sceneBrightOpenedThisFrame) {
@@ -13855,7 +13856,6 @@ export class AshtideScene extends Phaser.Scene {
     this.soundEngine.pruneExpired?.();
     this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.clearPendingTouchModalTaps();
-    this.resetBossDeathFxState();
     this.clearBanishedAsherPhantoms();
     this.coolPadLabel?.setVisible(false);
     this.hideOnboardingCueLabels();
@@ -14064,7 +14064,7 @@ export class AshtideScene extends Phaser.Scene {
     this.discardPendingThrottleDelta();
     this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.clearPendingTouchModalTaps();
-    this.resetBossDeathFxState();
+    this.resetBossDeathFxState(true);
     this.clearBanishedAsherPhantoms();
     this.clearBossFlankCues(true);
     this.clearBarrageBolts();
@@ -15127,6 +15127,7 @@ export class AshtideScene extends Phaser.Scene {
       | 'boss_flank'
       | 'boss_backwash'
       | 'boss_law'
+      | 'boss_death'
       | 'aegis'
       | 'hitflash'
       | 'scene_fx'
@@ -15190,6 +15191,13 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (origin !== 'knockback') {
       this.knockbackAfterimages.notifyExternalBrightBurst(340);
+    }
+    if (origin !== 'boss_death') {
+      if (this.bdDefer) {
+        this.bdDefer = 2;
+      } else {
+        this.lockBd();
+      }
     }
     if (origin !== 'boss' && origin !== 'boss_flank') {
       const bfBefore = this.bossFlankCueBrightCooldownMs;
@@ -21331,6 +21339,7 @@ export class AshtideScene extends Phaser.Scene {
       this.bossPresentation.reset();
       this.bossPresentation.syncAccessibility(this.syncBossA11yScratch());
       this.resetBossDeathFxState();
+      this.bdDefer = 0;
       this.hordeSpecialFx.reset();
       this.ashlingShatterPool.reset();
       this.ashlingAuraCollapsePool.reset();
@@ -21895,30 +21904,36 @@ export class AshtideScene extends Phaser.Scene {
     recordSecondaryShake: boolean,
   ): void {
     const effectiveA11y = this.syncBossDeathFxA11yScratch(a11y);
-    if (this.bossDeathFx.isActive()) {
-      const fb0 = this.bossDeathFx.update(dtMs, effectiveA11y);
-      this.lastBossDeathFeedback = fb0;
-      if (recordSecondaryShake && fb0.secondaryBlastTriggered && fb0.shakeMagnitude > 0) {
-        this.recordFrameShake(fb0.shakeMagnitude, Math.PI / 2, 180, true);
+    for (let i = 0; i < 2; i += 1) {
+      const slot = this.bossDeathFxSlots[i]!;
+      let fb: BossDeathStepFeedback | null = null;
+      if (slot.isActive()) {
+        fb = slot.update(dtMs, effectiveA11y);
+        if (recordSecondaryShake && fb.secondaryBlastTriggered && fb.shakeMagnitude > 0) {
+          this.recordFrameShake(fb.shakeMagnitude, Math.PI / 2, 180, true);
+        }
+      } else {
+        slot.tickBrightCooldown(dtMs);
       }
-    } else {
-      this.lastBossDeathFeedback = null;
+      if (i === 0) {
+        this.lastBossDeathFeedback = fb;
+      } else {
+        this.lastBossDeathFeedbackSecondary = fb;
+      }
     }
-    if (this.bossDeathFxSecondary.isActive()) {
-      const fb1 = this.bossDeathFxSecondary.update(dtMs, effectiveA11y);
-      this.lastBossDeathFeedbackSecondary = fb1;
-      if (recordSecondaryShake && fb1.secondaryBlastTriggered && fb1.shakeMagnitude > 0) {
-        this.recordFrameShake(fb1.shakeMagnitude, Math.PI / 2, 180, true);
-      }
-    } else {
-      this.lastBossDeathFeedbackSecondary = null;
+  }
+
+  private lockBd(): void {
+    for (let i = 0; i < 2; i += 1) {
+      this.bossDeathFxSlots[i]!.notifyExternalBrightBurst(340);
     }
   }
 
   /** Resets Boss death FX pools, cached feedback, and per-frame composite flash accumulator in lockstep. */
-  private resetBossDeathFxState(): void {
-    this.bossDeathFx.reset();
-    this.bossDeathFxSecondary.reset();
+  private resetBossDeathFxState(preserveCooldown = false): void {
+    for (let i = 0; i < 2; i += 1) {
+      this.bossDeathFxSlots[i]!.reset(preserveCooldown);
+    }
     this.lastBossDeathFeedback = null;
     this.lastBossDeathFeedbackSecondary = null;
     this.bossDeathCompositeFlashAlpha = 0;
@@ -22433,7 +22448,7 @@ export class AshtideScene extends Phaser.Scene {
     this.killClusterer.reset();
     this.damageAggregator.clear();
     this.bossPresentation.reset();
-    this.resetBossDeathFxState();
+    this.resetBossDeathFxState(true);
     this.resetClimaxVictoryOutroState();
     this.resetMusicStateScratch();
     this.soundEngine?.setSpatialBounds?.(this.sim.world.roadLeft, this.sim.world.roadRight);
@@ -27783,12 +27798,16 @@ export class AshtideScene extends Phaser.Scene {
     const activeAsherCount = this.sim.ashers.length + sameTickKillCount;
     this.sameTickBarrageBossId = -1;
     this.sameTickBarrageCount = 0;
+    let hasBossKillInBatch = false;
     for (let i = 0; i < events.length; i += 1) {
       const ev = events[i];
       if (!ev) {
         continue;
       }
       if (ev.type === 'kill') {
+        if (ev.isBoss) {
+          hasBossKillInBatch = true;
+        }
         let killRec = this.killedEntityPool[killedEntityIdx];
         if (killRec === undefined) {
           killRec = { x: ev.x, y: ev.y, radius: ev.radius, isBoss: ev.isBoss };
@@ -27935,7 +27954,10 @@ export class AshtideScene extends Phaser.Scene {
     let pendingBatchShatterHordeTargetId = -1;
     let ashencrownEscortBacklashBossId = -1;
     let ashencrownEscortBacklashBossId2 = -1;
-    for (let i = 0; i < events.length; i += 1) {
+    let bossDeathBrightOpenedThisBatch = false;
+    this.bdDefer = hasBossKillInBatch ? 1 : 0;
+    try {
+      for (let i = 0; i < events.length; i += 1) {
       const ev = events[i]!;
       switch (ev.type) {
         case 'fire': {
@@ -28875,6 +28897,7 @@ export class AshtideScene extends Phaser.Scene {
             this.bossDeathRoadBoundsScratch.top = TOP_ENGAGE_Y;
             this.bossDeathRoadBoundsScratch.bottom = this.sim.world.defenseLineY;
             const effectiveDeathA11y = this.syncBossDeathFxA11yScratch(this.accessibility);
+            const wasBossDeathBrightReady = !targetDeathSlot.hasActiveBrightCooldown();
             targetDeathSlot.triggerBossDeath(
               ev.x,
               ev.y,
@@ -28884,6 +28907,10 @@ export class AshtideScene extends Phaser.Scene {
               effectiveDeathA11y,
               deathProfile,
             );
+            if (wasBossDeathBrightReady) {
+              bossDeathBrightOpenedThisBatch = true;
+              this.notifyCrossPoolBrightBurstOpened('boss_death', false, false, ev.tick);
+            }
             const syncedDeathFb = targetDeathSlot.syncAccessibility(effectiveDeathA11y);
             if (targetDeathSlotIdx === 0) {
               this.lastBossDeathFeedback = syncedDeathFb;
@@ -29655,7 +29682,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pendingEarlyDebutFallbackMask = 0;
           if (ev.tide > 1) {
             this.climaxVictoryTriggeredThisRun = false;
-            this.resetBossDeathFxState();
+            this.resetBossDeathFxState(true);
             this.clearBossFlankCues(true);
             this.clearBarrageBolts();
             this.clearBossInterruptRecoilTrails();
@@ -31121,7 +31148,7 @@ export class AshtideScene extends Phaser.Scene {
             this.resetBossHudCache(true);
           }
           if (ev.outcome === 'defeat') {
-            this.resetBossDeathFxState();
+            this.resetBossDeathFxState(true);
           }
           this.sweepCalloutTimerMs = 0;
           this.sweepCalloutIsBossPriority = false;
@@ -31387,6 +31414,12 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
       }
+      }
+    } finally {
+      if (bossDeathBrightOpenedThisBatch || this.bdDefer === 2) {
+        this.lockBd();
+      }
+      this.bdDefer = 0;
     }
     if (pendingBatchShatterHordeTargetId >= 0) {
       this.hordeSpecialFx.notifyExternalBrightBurst(340);
@@ -35004,6 +35037,7 @@ export class AshtideScene extends Phaser.Scene {
       this.clearCoolantBackwashSweep();
     }
 
+    let bossDeathUpdated = false;
     if (effDtMs > 0) {
       const hitFlashStepDtMs = isNonCombatPhase
         ? Math.min(effDtMs, nonCombatStrobeDecayMs)
@@ -35587,6 +35621,9 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       // Advance Boss death multi-stage explosion & scattered metallic scrap debris field across all active slots
+      const bossDeathStepDtMs = isNonCombatPhase
+        ? Math.min(effDtMs, nonCombatStrobeDecayMs)
+        : controllerStrobeDtMs;
       if (
         (this.sim.phase === 'combat' ||
           this.sim.phase === 'intermission' ||
@@ -35600,7 +35637,8 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
         this.clusterA11yScratch.flashIntensity = safeA11y.flashIntensity;
         this.clusterA11yScratch.reducedMotion = safeA11y.reducedMotion === true;
-        this.updateActiveBossDeathFx(controllerStrobeDtMs, this.clusterA11yScratch, true);
+        bossDeathUpdated = true;
+        this.updateActiveBossDeathFx(bossDeathStepDtMs, this.clusterA11yScratch, true);
       } else if (
         this.sim.phase === 'victory' &&
         this.hasActiveBossDeathFx()
@@ -35612,7 +35650,8 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
         this.clusterA11yScratch.flashIntensity = safeA11y.flashIntensity;
         this.clusterA11yScratch.reducedMotion = safeA11y.reducedMotion === true;
-        this.updateActiveBossDeathFx(controllerStrobeDtMs, this.clusterA11yScratch, false);
+        bossDeathUpdated = true;
+        this.updateActiveBossDeathFx(bossDeathStepDtMs, this.clusterA11yScratch, false);
       } else {
         this.lastBossDeathFeedback = null;
         this.lastBossDeathFeedbackSecondary = null;
@@ -35654,14 +35693,20 @@ export class AshtideScene extends Phaser.Scene {
         this.clusterA11yScratch.flashEnabled = safeA11y.flashEnabled;
         this.clusterA11yScratch.flashIntensity = safeA11y.flashIntensity;
         this.clusterA11yScratch.reducedMotion = safeA11y.reducedMotion === true;
+        bossDeathUpdated = true;
         this.updateActiveBossDeathFx(
-          Math.min(rawDtMs, safeStrobeDtMs),
+          Math.min(rawDtMs, sceneStrobeDecayMs),
           this.clusterA11yScratch,
           false,
         );
       } else {
         this.lastBossDeathFeedback = null;
         this.lastBossDeathFeedbackSecondary = null;
+      }
+    }
+    if (!bossDeathUpdated) {
+      for (let i = 0; i < 2; i += 1) {
+        this.bossDeathFxSlots[i]!.tickBrightCooldown(sceneStrobeDecayMs);
       }
     }
 
@@ -43011,6 +43056,7 @@ export class AshtideScene extends Phaser.Scene {
         this.overheatRecoveryFx.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
         this.armorDeflectFxPool.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
         this.knockbackAfterimages.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+        this.lockBd();
         this.hitFlashController.notifyExternalBrightBurst(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS, false);
         this.externalExpansionBrightLockMs = raiseBrightCooldownMs(
           this.externalExpansionBrightLockMs,
@@ -63974,7 +64020,7 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.clearPendingTouchModalTaps();
-    this.resetBossDeathFxState();
+    this.resetBossDeathFxState(true);
     this.clearBossFlankCues(true);
     this.clearBarrageBolts();
     this.clearBossInterruptRecoilTrails();
