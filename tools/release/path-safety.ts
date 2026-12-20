@@ -11,9 +11,10 @@ export function resolveForPathPlatform(platform: string, ...paths: string[]): st
   if (platform === 'win32') {
     return win32Path.resolve(...paths);
   }
-  const hasPosixRoot = paths.some((p) => p.startsWith('/'));
-  const hasWinHost = paths.some(isWinHostPath);
-  return hasPosixRoot && !hasWinHost ? posixPath.resolve(...paths) : resolve(...paths);
+  const base = paths[0] ?? '';
+  return base.startsWith('/') && !isWinHostPath(base)
+    ? posixPath.resolve(...paths)
+    : resolve(...paths);
 }
 
 export function dirnameForPathPlatform(platform: string, pathValue: string): string {

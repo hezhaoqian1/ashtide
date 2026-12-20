@@ -1493,4 +1493,34 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       `Precompressed sidecar "${deepFileA}.br" collides with an existing artifact or directory in dist`,
     );
   });
+
+  it('[R202-5 P2] startStaticReleaseServer rejects corrupted .br sidecars and falls back cleanly to on-the-fly Brotli compression', async () => {
+    await withTempDirAsync('ashtide-r202-5-br-fallback-', async (dir) => {
+      mkdirSync(join(dir, 'assets'), { recursive: true });
+      const originalJs = `export const payload = "${'ashtide-brotli-fallback-'.repeat(120)}";\n`;
+      const jsPath = join(dir, 'assets', 'index-test1234.js');
+      writeFileSync(jsPath, originalJs, 'utf8');
+      // Overwrite .br sidecar with 4 corrupted bytes (non-empty, smaller than source, mtime >= source)
+      writeFileSync(`${jsPath}.br`, new Uint8Array([0x58, 0x58, 0x58, 0x58]));
+
+      const server = await startStaticReleaseServer(dir, 0, '/ashtide-playtest/', {
+        enableBrotli: true,
+        enableGzip: true,
+        servePrecompressed: true,
+      });
+      try {
+        const res = await rawHttpRequest({
+          port: server.port,
+          path: '/assets/index-test1234.js',
+          headers: { 'accept-encoding': 'br, gzip' },
+        });
+        expect(res.statusCode).toBe(200);
+        expect(res.headers['content-encoding']).toBe('br');
+        // Must NOT serve raw 'XXXX' — must decompress cleanly to originalJs!
+        expect(new TextDecoder().decode(brotliDecompressSync(res.body))).toBe(originalJs);
+      } finally {
+        await server.close();
+      }
+    });
+  });
 });
