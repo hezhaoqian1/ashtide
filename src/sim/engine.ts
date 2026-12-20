@@ -2807,14 +2807,18 @@ function applyKillHeatVent(
   syncTurretThrottleDerived(turret, state);
 }
 
-function applyMutualFragilityKillHeatRefund(state: SimState, preKillHeat?: number): void {
+function applyMutualFragilityKillHeatRefund(
+  state: SimState,
+  preKillHeat?: number,
+  preKillOverheated?: boolean,
+): void {
   const cm = state.cardMods;
   const rawRefund = cm.mutualFragilityKillHeatRefund;
   if (rawRefund === undefined || !Number.isFinite(rawRefund) || rawRefund <= 0) {
     return;
   }
   const turret = state.turret;
-  if (turret.overheated) {
+  if (turret.overheated || preKillOverheated === true) {
     return;
   }
   const curHeat = turret.heat;
@@ -4875,9 +4879,10 @@ function applyDamageToAsher(
     };
     events.push(killEvent);
 
+    const turretOverheatedBeforeKill = state.turret.overheated;
     const turretHeatBeforeKill = state.turret.heat;
     applyKillHeatVent(state, events, params.fromOverheatBlast === true);
-    applyMutualFragilityKillHeatRefund(state, turretHeatBeforeKill);
+    applyMutualFragilityKillHeatRefund(state, turretHeatBeforeKill, turretOverheatedBeforeKill);
     applyAegisKillRechargeCut(state);
     if (!asher.isBoss && asher.summonerBossId !== undefined) {
       notifySummonedEscortKilled(state, asher, events, handleBossTetherShieldBroken);

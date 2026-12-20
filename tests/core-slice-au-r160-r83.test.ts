@@ -940,6 +940,59 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2 [P1] #20 mutual_fragility_p
     beginTide(sRt, 6, [], makeEmptyTideProvider());
     expect(sRt.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
   });
+
+  it('R83-2d [AU-R1-1]: #02 + #20 overheat-unlock kill MUST NOT double-dip #20 refund or drain #02 decoupled budget', () => {
+    const kvCap = KILL_VENT_LIVE_EFF.maxHeatRefundPerSec!;
+    const fragCard = makeFragilityCard('au-frag-oh-unlock', { killHeatRefund: 2.5 });
+    const s = createArenaState(
+      83210,
+      'ashlance',
+      [fragCard],
+      {
+        damage: 200,
+        pierce: 2,
+        projectileSpeed: 2000,
+        maxHeat: 100,
+        overheatUnlockRatio: 0.25,
+        overheatCoolRate: 10,
+        coolRate: 0,
+        heatPerShot: 0,
+      },
+    );
+    expect(applyUpgradeCard(s, 'chassis-kill-vent', [...FULL_POOL, fragCard])).toBe(true);
+    expect(applyUpgradeCard(s, fragCard.id, [...FULL_POOL, fragCard])).toBe(true);
+
+    // Fire an in-flight projectile before overheat so the kill occurs while turret is overheated
+    stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: true });
+    expect(s.projectiles.length).toBe(1);
+
+    const unlockHeat = s.turret.spec.maxHeat * s.turret.spec.overheatUnlockRatio;
+    s.turret.overheated = true;
+    s.turret.overheatExtraLockTicks = 0;
+    s.turret.heat = unlockHeat + 0.5;
+    s.cardMods.killHeatRefundBudget = kvCap;
+
+    // Place a lethal target directly ahead of the in-flight projectile on the next tick
+    const proj = s.projectiles[0]!;
+    const target = injectAsher(s, { x: proj.x, y: proj.y - 12, hp: 10, maxHp: 10 });
+    const events = stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+    expect(target.hp).toBe(0);
+    expect(s.turret.overheated, '#02 kill-vent should unlock overheat on this kill').toBe(false);
+    expect(events.some((e) => e.type === 'overheat' && e.entered === false)).toBe(true);
+    expect(
+      s.turret.heat,
+      '#20 MUST NOT double-dip -2.5 heat after #02 unlocks overheat on an overheated kill',
+    ).toBeCloseTo(unlockHeat, 4);
+    expect(
+      s.cardMods.mutualFragilityHeatRefundBudgetUsed,
+      '#20 MUST NOT consume its refund budget on an overheated unlock kill',
+    ).toBeUndefined();
+    expect(
+      s.cardMods.killHeatRefundBudget,
+      '#20 MUST NOT drain #02 decoupled non-overheat killHeatRefundBudget on an overheated unlock kill',
+    ).toBeCloseTo(kvCap, 4);
+  });
 });
 
 describe('Core Slice AU — Suite 4: @tide-sys R83-3 [P1] #07 x #14 joint burst cap + optional #07 coldPierceBonus contract', () => {
