@@ -114,9 +114,9 @@ slimUnsupported.attachPruned(
 );
 
 var colorProps = {
-    color: { get () { return this._color; } },
-    color32: { get () { return this._color32; } },
-    rgba: { get () { return this._rgba; } }
+    color: { get () { return this._color; }, enumerable: true, configurable: true },
+    color32: { get () { return this._color32; }, enumerable: true, configurable: true },
+    rgba: { get () { return this._rgba; }, enumerable: true, configurable: true }
 };
 
 'red green blue alpha'.split(' ').forEach(function (name, i)
@@ -124,6 +124,8 @@ var colorProps = {
     var ch = name[0];
 
     colorProps[name + 'GL'] = {
+        enumerable: true,
+        configurable: true,
         get () { return this.gl[i]; },
         set (value)
         {
@@ -134,6 +136,8 @@ var colorProps = {
     };
 
     colorProps[name] = {
+        enumerable: true,
+        configurable: true,
         get () { return this[ch]; },
         set (value)
         {
