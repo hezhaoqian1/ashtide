@@ -36,7 +36,9 @@ import {
   computePercentiles,
   evaluateComparableMultiRunSpread,
   evaluateDifficultyGate,
+  evaluateMultiRunSpread,
   validateCoreSingleRunProvenance,
+  validateDifficultyGateIntegrity,
   validateRunProvenance,
 } from '../../tools/playtest/stats.ts';
 import type {
@@ -11999,7 +12001,7 @@ describe('[R101-5 R2 / R102-7] Monotonic thresholds, fail-closed corrupted thres
           count: 3,
           min: 2,
           median: 2,
-          max: 2,
+          max: 2.2,
           spreadRatio: 0.1,
         }),
       },
@@ -13696,7 +13698,7 @@ describe('[R104-4 / R104-5] inspectMetricSpread sample-bound integrity and forma
     min: 1.5,
     median: 1.6,
     max: 1.7,
-    spreadRatio: 0.05,
+    spreadRatio: 0.125,
     highVarianceWarning: false,
     ...overrides,
   });
@@ -14204,15 +14206,27 @@ describe('[R105-5] Threshold invalidity warning parity, symmetric flagged invali
 
   const makeCleanMetric = (
     overrides?: Readonly<Record<string, unknown>>,
-  ): Record<string, unknown> => ({
-    count: 3,
-    min: 1.5,
-    median: 1.6,
-    max: 1.7,
-    spreadRatio: 0.05,
-    highVarianceWarning: false,
-    ...overrides,
-  });
+  ): Record<string, unknown> => {
+    const hasExplicitBounds =
+      overrides !== undefined &&
+      ('min' in overrides || 'median' in overrides || 'max' in overrides);
+    const rawRatio =
+      overrides !== undefined && 'spreadRatio' in overrides ? overrides['spreadRatio'] : 0.05;
+    const consistentBounds =
+      !hasExplicitBounds &&
+      typeof rawRatio === 'number' &&
+      Number.isFinite(rawRatio) &&
+      rawRatio >= 0
+        ? { min: 1.5, median: 1.5, max: Number((1.5 * (1 + rawRatio)).toFixed(4)) }
+        : { min: 1.5, median: 1.6, max: 1.7 };
+    return {
+      count: 3,
+      ...consistentBounds,
+      spreadRatio: 0.05,
+      highVarianceWarning: false,
+      ...overrides,
+    };
+  };
 
   const makeComparableReport = (
     p50: number,
@@ -14612,8 +14626,31 @@ describe('[R105-5] Threshold invalidity warning parity, symmetric flagged invali
     expect(unflaggedWarn!).toContain('min=0ms <= 0ms');
     expect(unflaggedWarn!).toContain('p50(spreadRatio=<invalid> (got -0.5), highVarianceWarning=false)');
 
-    // Prototype-inherited invalid spreadRatio on a flagged metric (no own spreadRatio) MUST NOT falsely emit invalid ratio(s)
-    const protoBadRatio = {
+    // Prototype-inherited invalid spreadRatio on a sparse legacy flagged metric (no own min/spreadRatio) MUST NOT falsely emit invalid ratio(s)
+    const protoBadRatioSparse = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: Object.assign(
+        Object.create({ spreadRatio: Number.NaN }) as Record<string, unknown>,
+        { count: 3, median: 1.6, max: 1.7, highVarianceWarning: true },
+      ),
+      p50HighVarianceWarning: true,
+      tailHighVarianceWarning: true,
+      tailSpread: {
+        p95: makeCleanMetric({ spreadRatio: 0.35, highVarianceWarning: true }),
+        p99: makeCleanMetric({ spreadRatio: 0.05, highVarianceWarning: false }),
+      },
+    } as unknown as SpreadInput;
+    const protoBadRatioSparseWarn = formatComparableHighVarianceWarning(protoBadRatioSparse);
+    expect(protoBadRatioSparseWarn).not.toBeNull();
+    expect(protoBadRatioSparseWarn!).toContain('p95=35.0% (> 25%)');
+    expect(protoBadRatioSparseWarn!).not.toContain('invalid ratio(s)');
+    expect(protoBadRatioSparseWarn!).not.toContain('got NaN');
+
+    // When all three own bounds (min/median/max) ARE present and own spreadRatio is omitted (with inherited NaN on prototype),
+    // report missing own spreadRatio without leaking inherited NaN from prototype
+    const protoBadRatioFullBounds = {
       comparable: true,
       issues: [],
       thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
@@ -14628,10 +14665,13 @@ describe('[R105-5] Threshold invalidity warning parity, symmetric flagged invali
         p99: makeCleanMetric({ spreadRatio: 0.05, highVarianceWarning: false }),
       },
     } as unknown as SpreadInput;
-    const protoBadRatioWarn = formatComparableHighVarianceWarning(protoBadRatio);
-    expect(protoBadRatioWarn).not.toBeNull();
-    expect(protoBadRatioWarn!).toContain('p95=35.0% (> 25%)');
-    expect(protoBadRatioWarn!).not.toContain('invalid ratio(s)');
+    const protoBadRatioFullWarn = formatComparableHighVarianceWarning(protoBadRatioFullBounds);
+    expect(protoBadRatioFullWarn).not.toBeNull();
+    expect(protoBadRatioFullWarn!).toContain('p95=35.0% (> 25%)');
+    expect(protoBadRatioFullWarn!).toContain(
+      'invalid ratio(s): p50(spreadRatio=<missing>, derived=12.5%)',
+    );
+    expect(protoBadRatioFullWarn!).not.toContain('got NaN');
   });
 
   it('[R105-5.3] auto-lifts omitted p95/p99 caller overrides against stored result.thresholds identically to resolveComparableSpreadThresholds while rejecting explicitly inverted overrides', () => {
@@ -14837,5 +14877,1433 @@ describe('[R105-5] Threshold invalidity warning parity, symmetric flagged invali
       delete objProto['tailP95WarnThresholdRatio'];
       delete objProto['tailP99WarnThresholdRatio'];
     }
+  });
+});
+
+describe('[R106-2 / R106-3] formatRunSummary #99 missing-timeline difficultyGate parity and inspectMetricSpread (max-min)/median contradiction & missing spreadRatio closure', () => {
+  type SpreadInput = Parameters<typeof formatComparableHighVarianceWarning>[0];
+
+  const makeTideEntry = (
+    tide: number,
+    hpStart: number,
+    hpEnd: number,
+    hpLost: number,
+  ): PlaytestRunReport['gameplay']['tideTimeline'][number] => ({
+    tide,
+    startTick: (tide - 1) * 100 + 1,
+    endTick: tide * 100,
+    hpStart,
+    hpEnd,
+    hpLost,
+    killsInTide: 10,
+    overheatsInTide: 0,
+    peakConcurrent: 4,
+    combatFrames: 10,
+    redlineFrames: 0,
+    overheatedFrames: 0,
+    throttleTierFrames: [0, 10, 0, 0] as const,
+  });
+
+  const makeR106RunReport = (overrides?: {
+    readonly mode?: PlaytestRunReport['mode'];
+    readonly gameplay?: Partial<PlaytestRunReport['gameplay']>;
+    readonly difficultyGate?: Record<string, unknown>;
+    readonly p50?: number;
+    readonly p95?: number;
+    readonly p99?: number;
+  }): PlaytestRunReport => {
+    const mode = overrides?.mode ?? 'normal';
+    const gameplay: PlaytestRunReport['gameplay'] = {
+      outcome: 'defeat',
+      turretId: 'ashrain',
+      simTurretId: 'ashrain',
+      policy: 'dumb',
+      selectedTurretConfirmed: 'ashrain',
+      unlockedCardCount: 16,
+      metaLoadStatus: 'ok',
+      seed: 20261129,
+      requestedSeed: 20261129,
+      startTide: null,
+      requestedStartTide: null,
+      stressTargetCount: null,
+      finalHp: 0,
+      maxHp: 120,
+      finalTide: 12,
+      finalTick: 1200,
+      renderedFrames: 100,
+      warmupFrames: 0,
+      measuredFrames: 100,
+      combatFrames: 100,
+      kills: 200,
+      overheatCount: 0,
+      redlineFrames: 0,
+      redlineFrameRatio: 0,
+      overheatedFrames: 0,
+      overheatedFrameRatio: 0,
+      throttleTierFrames: [0, 100, 0, 0],
+      throttleDownCount: 0,
+      throttleUpCount: 0,
+      observedThrottleChanges: 0,
+      upgradesPickedCount: 0,
+      upgradesPicked: [],
+      appliedUpgrades: [],
+      preAppliedUpgrades: [],
+      bossEncountered: false,
+      bossDisplayName: null,
+      bossEncounters: [],
+      tideTimeline: [],
+      peakConcurrentByTide: { '1': 4 },
+      damageOverlapsPeak: 0,
+      consoleErrorCount: 0,
+      seenAshlingKinds: { crawler: 200 },
+      offeredCardIds: {},
+      unrecognizedAshlingKinds: [],
+      unrecognizedOfferedCardIds: [],
+      lastRunAshEarned: 0,
+      deathContext: null,
+      ...overrides?.gameplay,
+    };
+    const p50 = overrides?.p50 ?? 1.5;
+    const p95 = overrides?.p95 ?? 2.5;
+    const p99 = overrides?.p99 ?? 3.5;
+    const cfw = { count: 100, min: 1.0, avg: p50, p50, p95, p99, max: p99 + 0.5 };
+    const computedGate = evaluateDifficultyGate(gameplay, mode);
+    return {
+      schemaVersion: 1,
+      timestampIso: '2026-12-20T00:00:00.000Z',
+      url: 'http://127.0.0.1:4173/?seed=20261129',
+      mode,
+      policy: gameplay.policy,
+      noHitstop: false,
+      ticksPerFrame: 1,
+      environment: {
+        gitCommit: '01234567',
+        gitDirty: false,
+        gameTreeHash: 'abcdef123456',
+        gameDirty: false,
+        qaHarnessTreeHash: '123456abcdef',
+        qaHarnessDirty: false,
+        phaserMode: 'slim',
+        unlockAllCards: false,
+        startTide: gameplay.startTide,
+        screenshotsEnabled: false,
+        pace: 'fast',
+        policy: gameplay.policy,
+        policyVersion: gameplay.policy === 'dumb' ? 'dumb-v1' : 'tactical-v1',
+        chromeFlags: ['--headless=new'],
+        chromeVersion: 'HeadlessChrome/158.0.0.0',
+        rendererType: 'webgl2',
+        webglVendor: 'Google Inc.',
+        webglRenderer: 'ANGLE',
+        crossOriginIsolated: true,
+        timerResolutionMs: 0.005,
+        reducedMotion: false,
+        nodeVersion: 'v22.0.0',
+        platform: 'win32',
+        viewport: {
+          width: 540,
+          height: 960,
+          dpr: 1,
+          mobile: false,
+          backingWidth: 540,
+          backingHeight: 960,
+          textResolution: 1,
+        },
+      },
+      gameplay,
+      difficultyGate: (overrides?.difficultyGate ??
+        computedGate) as unknown as PlaytestRunReport['difficultyGate'],
+      performance: {
+        wallDurationMs: 400,
+        combatWallDurationMs: 400,
+        screenshotPauseMs: 0,
+        warmupFrames: gameplay.warmupFrames,
+        measuredFrames: gameplay.measuredFrames,
+        hitstopFrozenFrames: 0,
+        hitstopFrozenFrameRatio: 0,
+        effectiveFps: 250,
+        combatEffectiveFps: 250,
+        rafDtMs: { count: 99, min: 4, avg: 4, p50: 4, p95: 4, p99: 4, max: 4 },
+        frameWorkMs: cfw,
+        combatRafDtMs: { count: 99, min: 4, avg: 4, p50: 4, p95: 4, p99: 4, max: 4 },
+        combatFrameWorkMs: cfw,
+        simActiveCombatFrameWorkMs: cfw,
+        perfByTide: {
+          '1': {
+            combatFrames: 100,
+            simActiveCombatFrames: 100,
+            peakConcurrent: 4,
+            frameWorkMs: cfw,
+            simActiveFrameWorkMs: cfw,
+          },
+        },
+        longTaskCount: 0,
+        maxLongTaskMs: 0,
+        bootLongTaskCount: 0,
+        bootMaxLongTaskMs: 0,
+        combatLongTaskCount: 0,
+        combatMaxLongTaskMs: 0,
+        combatLongTasks: [],
+        heapSamplesMb: [],
+        heapTimeline: [],
+        heapPeakMb: null,
+        cdpJsHeapUsedMb: 20,
+        cdpJsHeapTotalMb: 32,
+        cdpPostGcStartMb: 18,
+        cdpPostGcStartFrame: 0,
+        cdpPostGcEndMb: 20,
+        cdpPostGcEndFrame: 100,
+        cdpRetainedDeltaMb: 2,
+        cdpHeapTimeline: [
+          { frame: 0, tide: 1, usedMb: 18 },
+          { frame: 100, tide: 1, usedMb: 20 },
+        ],
+        heapSummarySource: 'cdp_timeline',
+        heapSummary: computeHeapSummary([
+          { frame: 0, usedMb: 18 },
+          { frame: 100, usedMb: 20 },
+        ]),
+        cdpHeapSummary: computeHeapSummary([
+          { frame: 0, usedMb: 18 },
+          { frame: 100, usedMb: 20 },
+        ]),
+      },
+      screenshots: [],
+      consoleErrors: [],
+    };
+  };
+
+  const makeConsistentMetric = (
+    min: number,
+    median: number,
+    max: number,
+    highVarianceWarning = false,
+  ): Record<string, unknown> => ({
+    count: 3,
+    min,
+    median,
+    max,
+    spreadRatio: Number(((max - min) / median).toFixed(4)),
+    highVarianceWarning,
+  });
+
+  it('[R106-2] accepts genuine #99 missing-T1..T10 evaluateDifficultyGate null hpLostThroughTide10 cleanly in formatRunSummary while still failing closed on forged null with T1..T10 entries or mismatched context', () => {
+    // 1. Round-trip evaluateDifficultyGate -> validateDifficultyGateIntegrity -> formatRunSummary on genuine #99 missing T1..T10 cases
+    const genuineMissingTimelineCases: readonly [
+      string,
+      Partial<PlaytestRunReport['gameplay']>,
+      readonly string[],
+    ][] = [
+      ['empty-timeline-t12-defeat', { finalTide: 12, outcome: 'defeat', tideTimeline: [] }, ['dumb_no_damage_past_t10']],
+      [
+        't11-t12-only-timeline',
+        {
+          finalTide: 12,
+          outcome: 'defeat',
+          tideTimeline: [makeTideEntry(11, 120, 60, 60), makeTideEntry(12, 60, 0, 60)],
+        },
+        ['dumb_no_damage_past_t10'],
+      ],
+      [
+        'empty-timeline-t10-victory',
+        { finalTide: 10, outcome: 'victory', finalHp: 120, tideTimeline: [] },
+        ['dumb_no_damage_past_t10', 'dumb_cleared_t20'],
+      ],
+      ['empty-timeline-t10-defeat', { finalTide: 10, outcome: 'defeat', tideTimeline: [] }, ['dumb_zero_damage_t1_t9']],
+      [
+        'empty-timeline-t16-defeat',
+        { finalTide: 16, outcome: 'defeat', tideTimeline: [] },
+        ['dumb_no_damage_past_t10', 'dumb_cleared_t15'],
+      ],
+      [
+        'empty-timeline-t20-victory',
+        { finalTide: 20, outcome: 'victory', finalHp: 120, tideTimeline: [] },
+        ['dumb_no_damage_past_t10', 'dumb_cleared_t20'],
+      ],
+      [
+        't11-only-plus-corrupt-non-plain-entry',
+        {
+          finalTide: 12,
+          outcome: 'defeat',
+          tideTimeline: [
+            makeTideEntry(11, 120, 60, 60),
+            new Date() as unknown as PlaytestRunReport['gameplay']['tideTimeline'][number],
+          ],
+        },
+        ['dumb_no_damage_past_t10'],
+      ],
+    ];
+
+    for (const [label, gameplayOverride, expectedCodes] of genuineMissingTimelineCases) {
+      const report = makeR106RunReport({ gameplay: gameplayOverride });
+      expect(report.difficultyGate.evaluated, `${label} must be evaluated=true`).toBe(true);
+      expect(report.difficultyGate.passed, `${label} must fail closed`).toBe(false);
+      expect(report.difficultyGate.hpLostThroughTide10, `${label} must have hpLostThroughTide10=null`).toBeNull();
+      expect(
+        report.difficultyGate.alarms.map((a) => a.code),
+        `${label} must match exact alarm codes`,
+      ).toEqual([...expectedCodes]);
+      expect(
+        validateDifficultyGateIntegrity(report, `R106-2-${label}`),
+        `${label} must pass validateDifficultyGateIntegrity`,
+      ).toEqual([]);
+
+      const out = formatRunSummary(`R106-2-${label}`, report);
+      expect(out, `${label} MUST NOT emit difficultyGate: <invalid>`).not.toContain(
+        'difficultyGate: <invalid>',
+      );
+      for (const alarm of report.difficultyGate.alarms) {
+        expect(out, `${label} must print alarm cleanly`).toContain(`  ${alarm.message}`);
+      }
+    }
+
+    // 2. Forged hpLostThroughTide10: null when ANY T1..T10 timeline entry IS present MUST STILL emit <invalid>
+    const alarmMsg = '[DIFFICULTY ALARM] dumb missing T1..T10 evidence';
+    const withT1EntryReport = makeR106RunReport({
+      gameplay: {
+        finalTide: 12,
+        outcome: 'defeat',
+        tideTimeline: [makeTideEntry(1, 120, 120, 0)],
+      },
+      difficultyGate: {
+        evaluated: true,
+        passed: false,
+        hpLostThroughTide9: null,
+        hpLostThroughTide10: null,
+        hpByTide: { '1': 120 },
+        alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+      },
+    });
+    const withT1Out = formatRunSummary('R106-2-WithT1Null', withT1EntryReport);
+    expect(withT1Out).toContain(
+      'difficultyGate: <invalid> (inconsistent: evaluated=true with invalid hpLostThroughTide10=n/a)',
+    );
+    expect(withT1Out).toContain(`  ${alarmMsg}`);
+
+    // Even a T3 entry with corrupted hpStart/hpLost counts as sawAnyTideUpTo10=true in evaluateDifficultyGate (hpLostThroughTide10=0, NOT null)
+    const withCorruptedT3Report = makeR106RunReport({
+      gameplay: {
+        finalTide: 12,
+        outcome: 'defeat',
+        tideTimeline: [
+          {
+            ...makeTideEntry(3, 120, 120, 0),
+            hpStart: null,
+            hpEnd: null,
+            hpLost: Number.NaN,
+          },
+        ],
+      },
+      difficultyGate: {
+        evaluated: true,
+        passed: false,
+        hpLostThroughTide9: null,
+        hpLostThroughTide10: null,
+        hpByTide: { '3': null },
+        alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+      },
+    });
+    expect(formatRunSummary('R106-2-CorruptT3Null', withCorruptedT3Report)).toContain(
+      'difficultyGate: <invalid> (inconsistent: evaluated=true with invalid hpLostThroughTide10=n/a)',
+    );
+
+    // 3. Even with empty tideTimeline: [], non-null invalid values (undefined/omitted/negative/NaN/Infinity/inherited null) MUST STILL fail closed
+    const badValuesOnEmptyTimeline: readonly [string, Record<string, unknown>][] = [
+      [
+        'own-undefined',
+        {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: undefined,
+          alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+        },
+      ],
+      [
+        'omitted',
+        {
+          evaluated: true,
+          passed: false,
+          alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+        },
+      ],
+      [
+        'negative',
+        {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: -1,
+          alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+        },
+      ],
+      [
+        'NaN',
+        {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: Number.NaN,
+          alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+        },
+      ],
+      [
+        'Infinity',
+        {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: Number.POSITIVE_INFINITY,
+          alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+        },
+      ],
+      [
+        'inherited-null',
+        Object.assign(Object.create({ hpLostThroughTide10: null }) as Record<string, unknown>, {
+          evaluated: true,
+          passed: false,
+          alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+        }),
+      ],
+    ];
+    for (const [label, gate] of badValuesOnEmptyTimeline) {
+      const out = formatRunSummary(
+        `R106-2-EmptyBad-${label}`,
+        makeR106RunReport({ gameplay: { finalTide: 12, tideTimeline: [] }, difficultyGate: gate }),
+      );
+      expect(out, `empty timeline + ${label} must still emit <invalid>`).toContain(
+        'difficultyGate: <invalid>',
+      );
+    }
+
+    // 4. Spoofed null hpLostThroughTide10 on wrong mode/policy/finalTide/startTide/warmup/alarm-code/0-alarm-pass MUST STILL emit <invalid>
+    const spoofedNullContexts: readonly [string, PlaytestRunReport][] = [
+      [
+        'stress-mode',
+        makeR106RunReport({
+          mode: 'stress',
+          gameplay: { finalTide: 12, tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'tactical-policy',
+        makeR106RunReport({
+          gameplay: { policy: 'tactical', finalTide: 5, outcome: 'defeat', tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'tactical_died_before_t8', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'finalTide-9',
+        makeR106RunReport({
+          gameplay: { finalTide: 9, outcome: 'defeat', tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'jump-startTide-5',
+        makeR106RunReport({
+          gameplay: { startTide: 5, finalTide: 12, tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'warmup-truncated',
+        makeR106RunReport({
+          gameplay: { warmupFrames: 30, finalTide: 12, tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'non-array-timeline',
+        makeR106RunReport({
+          gameplay: {
+            finalTide: 12,
+            tideTimeline: null as unknown as PlaytestRunReport['gameplay']['tideTimeline'],
+          },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'wrong-alarm-code-missing',
+        makeR106RunReport({
+          gameplay: { finalTide: 12, tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'wrong-alarm-code-t10-defeat-with-t10-cleared-code',
+        makeR106RunReport({
+          gameplay: { finalTide: 10, outcome: 'defeat', tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'passed-true-zero-alarms-null-hp',
+        makeR106RunReport({
+          gameplay: { finalTide: 12, tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: true,
+            hpLostThroughTide10: null,
+            alarms: [],
+          },
+        }),
+      ],
+      [
+        'warmup-omitted',
+        (() => {
+          const r = makeR106RunReport({
+            gameplay: { finalTide: 12, tideTimeline: [] },
+            difficultyGate: {
+              evaluated: true,
+              passed: false,
+              hpLostThroughTide10: null,
+              alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+            },
+          });
+          delete (r.gameplay as unknown as Record<string, unknown>)['warmupFrames'];
+          return r;
+        })(),
+      ],
+      [
+        'warmup-negative',
+        makeR106RunReport({
+          gameplay: { warmupFrames: -1, finalTide: 12, tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'warmup-NaN',
+        makeR106RunReport({
+          gameplay: { warmupFrames: Number.NaN, finalTide: 12, tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'warmup-string-30',
+        makeR106RunReport({
+          gameplay: {
+            warmupFrames: '30' as unknown as number,
+            finalTide: 12,
+            tideTimeline: [],
+          },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'warmup-unsafe-int',
+        makeR106RunReport({
+          gameplay: { warmupFrames: 9007199254740992, finalTide: 12, tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        't16-defeat-missing-dumb_cleared_t15',
+        makeR106RunReport({
+          gameplay: { finalTide: 16, outcome: 'defeat', tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        't20-victory-missing-dumb_cleared_t20',
+        makeR106RunReport({
+          gameplay: { finalTide: 20, outcome: 'victory', finalHp: 120, tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        't16-defeat-swapped-alarm-order',
+        makeR106RunReport({
+          gameplay: { finalTide: 16, outcome: 'defeat', tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [
+              { code: 'dumb_cleared_t15', notify: '@tide-sys', message: alarmMsg },
+              { code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg },
+            ],
+          },
+        }),
+      ],
+      [
+        't12-extra-bogus-alarm',
+        makeR106RunReport({
+          gameplay: { finalTide: 12, outcome: 'defeat', tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [
+              { code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg },
+              { code: 'bogus_extra', notify: '@tide-sys', message: 'extra' },
+            ],
+          },
+        }),
+      ],
+      [
+        't16-sparse-hole-in-alarms',
+        (() => {
+          const sparseAlarms = new Array<unknown>(2);
+          sparseAlarms[0] = {
+            code: 'dumb_no_damage_past_t10',
+            notify: '@tide-sys',
+            message: alarmMsg,
+          };
+          return makeR106RunReport({
+            gameplay: { finalTide: 16, outcome: 'defeat', tideTimeline: [] },
+            difficultyGate: {
+              evaluated: true,
+              passed: false,
+              hpLostThroughTide10: null,
+              alarms: sparseAlarms,
+            },
+          });
+        })(),
+      ],
+      [
+        'alarm-bad-notify',
+        makeR106RunReport({
+          gameplay: { finalTide: 12, outcome: 'defeat', tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@other', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'alarm-missing-notify',
+        makeR106RunReport({
+          gameplay: { finalTide: 12, outcome: 'defeat', tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', message: alarmMsg }],
+          },
+        }),
+      ],
+      [
+        'alarm-untrimmed-message',
+        makeR106RunReport({
+          gameplay: { finalTide: 12, outcome: 'defeat', tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: ` ${alarmMsg} ` }],
+          },
+        }),
+      ],
+      [
+        'alarm-non-strict-plain-date-instance',
+        makeR106RunReport({
+          gameplay: { finalTide: 12, outcome: 'defeat', tideTimeline: [] },
+          difficultyGate: {
+            evaluated: true,
+            passed: false,
+            hpLostThroughTide10: null,
+            alarms: [
+              Object.assign(new Date(), {
+                code: 'dumb_no_damage_past_t10',
+                notify: '@tide-sys',
+                message: alarmMsg,
+              }),
+            ],
+          },
+        }),
+      ],
+    ];
+
+    for (const [label, report] of spoofedNullContexts) {
+      const out = formatRunSummary(`R106-2-Spoof-${label}`, report);
+      expect(out, `spoofed null context=${label} must emit <invalid>`).toContain(
+        'difficultyGate: <invalid>',
+      );
+    }
+
+    // 5. Prototype pollution on Object.prototype MUST NOT trick missing-timeline null allowance
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'hpLostThroughTide10', {
+      value: null,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(objProto, 'code', {
+      value: 'dumb_no_damage_past_t10',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(objProto, 'notify', {
+      value: '@tide-sys',
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(objProto, 'warmupFrames', {
+      value: 0,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const protoOmittedHp = makeR106RunReport({
+        gameplay: { finalTide: 12, tideTimeline: [] },
+        difficultyGate: {
+          evaluated: true,
+          passed: false,
+          alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+        },
+      });
+      expect(formatRunSummary('R106-2-ProtoHpNull', protoOmittedHp)).toContain(
+        'difficultyGate: <invalid>',
+      );
+      const protoOmittedCode = makeR106RunReport({
+        gameplay: { finalTide: 12, tideTimeline: [] },
+        difficultyGate: {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: null,
+          alarms: [{ notify: '@tide-sys', message: alarmMsg }],
+        },
+      });
+      expect(formatRunSummary('R106-2-ProtoAlarmCode', protoOmittedCode)).toContain(
+        'difficultyGate: <invalid>',
+      );
+      const protoOmittedNotify = makeR106RunReport({
+        gameplay: { finalTide: 12, tideTimeline: [] },
+        difficultyGate: {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: null,
+          alarms: [{ code: 'dumb_no_damage_past_t10', message: alarmMsg }],
+        },
+      });
+      expect(formatRunSummary('R106-2-ProtoAlarmNotify', protoOmittedNotify)).toContain(
+        'difficultyGate: <invalid>',
+      );
+      const protoOmittedWarmup = makeR106RunReport({
+        gameplay: { finalTide: 12, tideTimeline: [] },
+        difficultyGate: {
+          evaluated: true,
+          passed: false,
+          hpLostThroughTide10: null,
+          alarms: [{ code: 'dumb_no_damage_past_t10', notify: '@tide-sys', message: alarmMsg }],
+        },
+      });
+      delete (protoOmittedWarmup.gameplay as unknown as Record<string, unknown>)['warmupFrames'];
+      expect(formatRunSummary('R106-2-ProtoWarmup', protoOmittedWarmup)).toContain(
+        'difficultyGate: <invalid>',
+      );
+    } finally {
+      delete objProto['hpLostThroughTide10'];
+      delete objProto['code'];
+      delete objProto['notify'];
+      delete objProto['warmupFrames'];
+    }
+  });
+
+  it('[R106-3] catches forged low spreadRatio and omitted spreadRatio against (max-min)/median across all 6 metrics while preserving honest rounding tolerance and sparse legacy parity', () => {
+    const cleanP50 = makeConsistentMetric(1.5, 1.55, 1.6, false); // derived=0.0645 <= 0.15
+    const cleanP95 = makeConsistentMetric(2.0, 2.1, 2.2, false); // derived=0.0952 <= 0.25
+    const cleanP99 = makeConsistentMetric(3.0, 3.1, 3.2, false); // derived=0.0645 <= 0.35
+
+    // 1. Exact audit repro #1: forged low spreadRatio: 0.05 on { count: 3, min: 10, median: 12, max: 20 } (derivedRatio = 83.3% > 15%)
+    const forgedLowP50 = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: { count: 3, min: 10, median: 12, max: 20, spreadRatio: 0.05, highVarianceWarning: false },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const forgedLowWarn = formatComparableHighVarianceWarning(forgedLowP50);
+    expect(forgedLowWarn).not.toBeNull();
+    expect(forgedLowWarn!).toContain('HIGH VARIANCE WARNING:');
+    expect(forgedLowWarn!).toContain('p50(derived=83.3% > 15%, spreadRatio=5.0% != derived, highVarianceWarning=false)');
+    expect(forgedLowWarn!).not.toContain('spreadRatio=5.0% > 15%');
+    const forgedLowSummary = formatComparableMultiRunSpreadSummary(forgedLowP50);
+    expect(forgedLowSummary).not.toContain('highVarianceWarning=false');
+    expect(forgedLowSummary).toContain('highVarianceWarning=true');
+
+    // Same forged low spreadRatio WITHOUT thresholds field -> warning non-null & summary prints <invalid> (NEVER false)
+    const forgedLowNoThresholds = {
+      comparable: true,
+      issues: [],
+      spread: { count: 3, min: 10, median: 12, max: 20, spreadRatio: 0.05, highVarianceWarning: false },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(forgedLowNoThresholds)).not.toBeNull();
+    const forgedLowNoThrSummary = formatComparableMultiRunSpreadSummary(forgedLowNoThresholds);
+    expect(forgedLowNoThrSummary).not.toContain('highVarianceWarning=false');
+    expect(forgedLowNoThrSummary).toContain('highVarianceWarning=<invalid>');
+
+    // 2. Exact audit repro #2: omitted own spreadRatio on { count: 3, min: 10, median: 12, max: 20, highVarianceWarning: false }
+    const omittedRatioHigh = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: { count: 3, min: 10, median: 12, max: 20, highVarianceWarning: false },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const omittedHighWarn = formatComparableHighVarianceWarning(omittedRatioHigh);
+    expect(omittedHighWarn).not.toBeNull();
+    expect(omittedHighWarn!).toContain('p50(derived=83.3% > 15%, spreadRatio=<missing>, highVarianceWarning=false)');
+    expect(omittedHighWarn!).not.toContain('spreadRatio=n/a > 15%');
+    const omittedHighSummary = formatComparableMultiRunSpreadSummary(omittedRatioHigh);
+    expect(omittedHighSummary).not.toContain('highVarianceWarning=false');
+    expect(omittedHighSummary).toContain('highVarianceWarning=true');
+
+    // Omitted own spreadRatio with sub-threshold bounds { min: 10, median: 10.5, max: 11 } (derived=9.5% <= 15%) STILL fails closed
+    const omittedRatioSub = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: { count: 3, min: 10, median: 10.5, max: 11, highVarianceWarning: false },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const omittedSubWarn = formatComparableHighVarianceWarning(omittedRatioSub);
+    expect(omittedSubWarn).not.toBeNull();
+    expect(omittedSubWarn!).toContain('p50(spreadRatio=<missing>, derived=9.5%, highVarianceWarning=false)');
+    expect(formatComparableMultiRunSpreadSummary(omittedRatioSub)).toContain('highVarianceWarning=<invalid>');
+
+    // Sub-threshold forged mismatch (derived=10.9% vs forged 1.0%) -> warning non-null & summary prints <invalid>
+    const subThresholdMismatch = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: { count: 3, min: 10, median: 11, max: 11.2, spreadRatio: 0.01, highVarianceWarning: false },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const subMismatchWarn = formatComparableHighVarianceWarning(subThresholdMismatch);
+    expect(subMismatchWarn).not.toBeNull();
+    expect(subMismatchWarn!).toContain('p50(spreadRatio=1.0% != derived 10.9%, highVarianceWarning=false)');
+    expect(formatComparableMultiRunSpreadSummary(subThresholdMismatch)).toContain('highVarianceWarning=<invalid>');
+
+    // Forged-flat bounds (derived=0.0% vs reported 10.0%) and malformed negative ratio with high derived spread (83.3% > 15%)
+    const forgedFlatBounds = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: { count: 3, min: 10, median: 10, max: 10, spreadRatio: 0.1, highVarianceWarning: false },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const flatBoundsWarn = formatComparableHighVarianceWarning(forgedFlatBounds);
+    expect(flatBoundsWarn).not.toBeNull();
+    expect(flatBoundsWarn!).toContain('p50(spreadRatio=10.0% != derived 0.0%, highVarianceWarning=false)');
+    expect(formatComparableMultiRunSpreadSummary(forgedFlatBounds)).toContain('highVarianceWarning=<invalid>');
+
+    const malformedRatioHighDerived = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: { count: 3, min: 10, median: 12, max: 20, spreadRatio: -0.5, highVarianceWarning: false },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const malformedHighWarn = formatComparableHighVarianceWarning(malformedRatioHighDerived);
+    expect(malformedHighWarn).not.toBeNull();
+    expect(malformedHighWarn!).toContain(
+      'p50(derived=83.3% > 15%, spreadRatio=<invalid> (got -0.5), highVarianceWarning=false)',
+    );
+    expect(malformedHighWarn!).not.toContain('spreadRatio=-50.0% > 15%');
+    expect(formatComparableMultiRunSpreadSummary(malformedRatioHighDerived)).toContain(
+      'highVarianceWarning=true',
+    );
+
+    const understatedAboveThreshold = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: { count: 3, min: 10, median: 12, max: 20, spreadRatio: 0.2, highVarianceWarning: false },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const understatedAboveWarn = formatComparableHighVarianceWarning(understatedAboveThreshold);
+    expect(understatedAboveWarn).not.toBeNull();
+    expect(understatedAboveWarn!).toContain('p50(spreadRatio=20.0% > 15%, highVarianceWarning=false)');
+    expect(understatedAboveWarn!).toContain('p50(spreadRatio=20.0% != derived 83.3%, highVarianceWarning=false)');
+
+    // Flagged metric (highVarianceWarning=true) with forged low or omitted spreadRatio reports derived exceedance without printing 5.0% > 15%
+    const flaggedForgedLow = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: { count: 3, min: 10, median: 12, max: 20, spreadRatio: 0.05, highVarianceWarning: true },
+      p50HighVarianceWarning: true,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const flaggedForgedWarn = formatComparableHighVarianceWarning(flaggedForgedLow);
+    expect(flaggedForgedWarn).not.toBeNull();
+    expect(flaggedForgedWarn!).toContain('p50(derived=83.3% > 15%)');
+    expect(flaggedForgedWarn!).toContain('invalid ratio(s): p50(spreadRatio=5.0% != derived 83.3%)');
+    expect(flaggedForgedWarn!).not.toContain('p50=5.0%');
+
+    // Blocker 3: Always surface hasRatioMismatch even when reportedRatioExceeded=true & derivedRatioExceeded=false (flagged, unflagged, and forged +Infinity)
+    const overstatedFlagged = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: { count: 3, min: 10, median: 10, max: 10, spreadRatio: 0.5, highVarianceWarning: true },
+      p50HighVarianceWarning: true,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const overstatedFlaggedWarn = formatComparableHighVarianceWarning(overstatedFlagged);
+    expect(overstatedFlaggedWarn).not.toBeNull();
+    expect(overstatedFlaggedWarn!).toContain('p50=50.0% (> 15%)');
+    expect(overstatedFlaggedWarn!).toContain('invalid ratio(s): p50(spreadRatio=50.0% != derived 0.0%)');
+
+    const overstatedUnflagged = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: { count: 3, min: 10, median: 10, max: 10, spreadRatio: 0.5, highVarianceWarning: false },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const overstatedUnflaggedWarn = formatComparableHighVarianceWarning(overstatedUnflagged);
+    expect(overstatedUnflaggedWarn).not.toBeNull();
+    expect(overstatedUnflaggedWarn!).toContain('p50(spreadRatio=50.0% > 15%, highVarianceWarning=false)');
+    expect(overstatedUnflaggedWarn!).toContain('p50(spreadRatio=50.0% != derived 0.0%, highVarianceWarning=false)');
+
+    const forgedInfFlagged = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: {
+        count: 3,
+        min: 10,
+        median: 10,
+        max: 10,
+        spreadRatio: Number.POSITIVE_INFINITY,
+        highVarianceWarning: true,
+      },
+      p50HighVarianceWarning: true,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const forgedInfFlaggedWarn = formatComparableHighVarianceWarning(forgedInfFlagged);
+    expect(forgedInfFlaggedWarn).not.toBeNull();
+    expect(forgedInfFlaggedWarn!).toContain('p50=Infinity (> 15%)');
+    expect(forgedInfFlaggedWarn!).toContain('invalid ratio(s): p50(spreadRatio=Infinity != derived 0.0%)');
+
+    const forgedInfUnflagged = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: {
+        count: 3,
+        min: 10,
+        median: 10,
+        max: 10,
+        spreadRatio: Number.POSITIVE_INFINITY,
+        highVarianceWarning: false,
+      },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const forgedInfUnflaggedWarn = formatComparableHighVarianceWarning(forgedInfUnflagged);
+    expect(forgedInfUnflaggedWarn).not.toBeNull();
+    expect(forgedInfUnflaggedWarn!).toContain('p50(spreadRatio=Infinity > 15%, highVarianceWarning=false)');
+    expect(forgedInfUnflaggedWarn!).toContain('p50(spreadRatio=Infinity != derived 0.0%, highVarianceWarning=false)');
+
+    // Genuine overflow +Infinity (unbounded ratio from finite extremes) does NOT falsely flag != derived
+    const genuineInfFlagged = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: {
+        count: 3,
+        min: 1e-10,
+        median: 1e-10,
+        max: 1e308,
+        spreadRatio: Number.POSITIVE_INFINITY,
+        highVarianceWarning: true,
+      },
+      p50HighVarianceWarning: true,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const genuineInfWarn = formatComparableHighVarianceWarning(genuineInfFlagged);
+    expect(genuineInfWarn).not.toBeNull();
+    expect(genuineInfWarn!).toContain('p50=Infinity (> 15%)');
+    expect(genuineInfWarn!).not.toContain('!= derived');
+
+    // Blocker 1: Exact 3-decimal/4-decimal rounding interval arithmetic closes sub-0.005 smuggling, tight thresholds, and tiny unrounded values
+    const smugglingRepros: readonly [string, SpreadInput, string][] = [
+      [
+        'p50-10-10-11.54-0.149',
+        {
+          comparable: true,
+          issues: [],
+          thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+          spread: { count: 3, min: 10, median: 10, max: 11.54, spreadRatio: 0.149, highVarianceWarning: false },
+          p50HighVarianceWarning: false,
+          tailHighVarianceWarning: false,
+        } as unknown as SpreadInput,
+        'highVarianceWarning=true',
+      ],
+      [
+        'p50-10-10-11.549-0.15',
+        {
+          comparable: true,
+          issues: [],
+          thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+          spread: { count: 3, min: 10, median: 10, max: 11.549, spreadRatio: 0.15, highVarianceWarning: false },
+          p50HighVarianceWarning: false,
+          tailHighVarianceWarning: false,
+        } as unknown as SpreadInput,
+        'highVarianceWarning=true',
+      ],
+      [
+        'p50-2-2-2.309-0.1499',
+        {
+          comparable: true,
+          issues: [],
+          thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+          spread: { count: 3, min: 2, median: 2, max: 2.309, spreadRatio: 0.1499, highVarianceWarning: false },
+          p50HighVarianceWarning: false,
+          tailHighVarianceWarning: false,
+        } as unknown as SpreadInput,
+        'highVarianceWarning=true',
+      ],
+      [
+        'p95-10-10-12.549-0.25',
+        {
+          comparable: true,
+          issues: [],
+          thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+          spread: cleanP50,
+          tailSpread: {
+            p95: { count: 3, min: 10, median: 10, max: 12.549, spreadRatio: 0.25, highVarianceWarning: false },
+            p99: cleanP99,
+          },
+          p50HighVarianceWarning: false,
+          tailHighVarianceWarning: false,
+        } as unknown as SpreadInput,
+        'tailHighVarianceWarning=true',
+      ],
+      [
+        'p99-10-10-13.549-0.35',
+        {
+          comparable: true,
+          issues: [],
+          thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+          spread: cleanP50,
+          tailSpread: {
+            p95: cleanP95,
+            p99: { count: 3, min: 10, median: 10, max: 13.549, spreadRatio: 0.35, highVarianceWarning: false },
+          },
+          p50HighVarianceWarning: false,
+          tailHighVarianceWarning: false,
+        } as unknown as SpreadInput,
+        'tailHighVarianceWarning=true',
+      ],
+      [
+        'tight-threshold-0.004',
+        {
+          comparable: true,
+          issues: [],
+          thresholds: { p50: 0.004, p95: 0.01, p99: 0.02 },
+          spread: { count: 3, min: 10, median: 10, max: 10.09, spreadRatio: 0.004, highVarianceWarning: false },
+          p50HighVarianceWarning: false,
+          tailHighVarianceWarning: false,
+        } as unknown as SpreadInput,
+        'highVarianceWarning=true',
+      ],
+      [
+        'tiny-unrounded-forged-ratio',
+        {
+          comparable: true,
+          issues: [],
+          thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+          spread: {
+            count: 3,
+            min: 1e-308,
+            median: 1e-308,
+            max: 1e-300,
+            spreadRatio: 0.05,
+            highVarianceWarning: false,
+          },
+          p50HighVarianceWarning: false,
+          tailHighVarianceWarning: false,
+        } as unknown as SpreadInput,
+        'highVarianceWarning=true',
+      ],
+    ];
+    for (const [label, input, expectedSummaryToken] of smugglingRepros) {
+      const warn = formatComparableHighVarianceWarning(input);
+      expect(warn, `smuggling repro ${label} must emit warning`).not.toBeNull();
+      expect(warn!, `smuggling repro ${label} must cite != derived`).toContain('!= derived');
+      const summary = formatComparableMultiRunSpreadSummary(input);
+      expect(summary, `smuggling repro ${label} summary must flag`).toContain(expectedSummaryToken);
+      const noThresholdInput = { ...(input as unknown as Record<string, unknown>) };
+      delete noThresholdInput['thresholds'];
+      const noThrSummary = formatComparableMultiRunSpreadSummary(
+        noThresholdInput as unknown as SpreadInput,
+      );
+      expect(noThrSummary, `smuggling repro ${label} without thresholds must flag <invalid>`).toContain(
+        expectedSummaryToken.replace('=true', '=<invalid>'),
+      );
+    }
+
+    // Prototype-inherited spreadRatio MUST NOT satisfy own spreadRatio requirement when min/median/max are all own
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'spreadRatio', {
+      value: 0.0952,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const protoRatioBypass = {
+        comparable: true,
+        issues: [],
+        thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+        spread: { count: 3, min: 10, median: 10.5, max: 11, highVarianceWarning: false },
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const protoBypassWarn = formatComparableHighVarianceWarning(protoRatioBypass);
+      expect(protoBypassWarn).not.toBeNull();
+      expect(protoBypassWarn!).toContain('spreadRatio=<missing>');
+      expect(formatComparableMultiRunSpreadSummary(protoRatioBypass)).toContain(
+        'highVarianceWarning=<invalid>',
+      );
+    } finally {
+      delete objProto['spreadRatio'];
+    }
+
+    // 3. All 6 metrics coverage: spread, simActiveSpread, tailSpread.{p95,p99}, simActiveTailSpread.{p95,p99}
+    const forgedBad = { count: 3, min: 10, median: 12, max: 20, spreadRatio: 0.05, highVarianceWarning: false };
+    const omittedBad = { count: 3, min: 10, median: 12, max: 20, highVarianceWarning: false };
+    const metricSlots: readonly [
+      string,
+      string,
+      string,
+      (badMetric: Record<string, unknown>) => SpreadInput,
+    ][] = [
+      [
+        'p50',
+        '15%',
+        'highVarianceWarning=true',
+        (bad) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: bad,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActive.p50',
+        '15%',
+        'highVarianceWarning=true',
+        (bad) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: bad,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'p95',
+        '25%',
+        'tailHighVarianceWarning=true',
+        (bad) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: bad, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'p99',
+        '35%',
+        'tailHighVarianceWarning=true',
+        (bad) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: bad },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActive.p95',
+        '25%',
+        'tailHighVarianceWarning=true',
+        (bad) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: bad, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActive.p99',
+        '35%',
+        'tailHighVarianceWarning=true',
+        (bad) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: bad },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+    ];
+
+    for (const [metricName, thresholdPct, expectedSummaryFlag, buildInput] of metricSlots) {
+      const forgedRes = buildInput(forgedBad);
+      const forgedW = formatComparableHighVarianceWarning(forgedRes);
+      expect(forgedW, `${metricName} forged-low warning must not be null`).not.toBeNull();
+      expect(forgedW!).toContain(`${metricName}(derived=83.3% > ${thresholdPct}, spreadRatio=5.0% != derived`);
+      expect(formatComparableMultiRunSpreadSummary(forgedRes)).toContain(expectedSummaryFlag);
+
+      const omittedRes = buildInput(omittedBad);
+      const omittedW = formatComparableHighVarianceWarning(omittedRes);
+      expect(omittedW, `${metricName} omitted-ratio warning must not be null`).not.toBeNull();
+      expect(omittedW!).toContain(`${metricName}(derived=83.3% > ${thresholdPct}, spreadRatio=<missing>`);
+      expect(formatComparableMultiRunSpreadSummary(omittedRes)).toContain(expectedSummaryFlag);
+    }
+
+    // 4. Honest 3-decimal/4-decimal rounded interval positive controls (including small-median & boundary 0.15 outputs from evaluateMultiRunSpread)
+    const genuineRoundedEvals: readonly [string, ReturnType<typeof evaluateMultiRunSpread>][] = [
+      ['small-0.008-0.009', evaluateMultiRunSpread([0.008, 0.009], 0.15)],
+      ['small-0.05049-0.05151', evaluateMultiRunSpread([0.05049, 0.05049, 0.05151], 0.15)],
+      ['small-0.14949-0.15051', evaluateMultiRunSpread([0.14949, 0.14951, 0.15051], 0.15)],
+      ['boundary-1.49949-1.72451', evaluateMultiRunSpread([1.49949, 1.50049, 1.72451], 0.15)],
+    ];
+    expect(genuineRoundedEvals[0]![1]).toMatchObject({
+      min: 0.008,
+      median: 0.009,
+      max: 0.009,
+      spreadRatio: 0.1176,
+      highVarianceWarning: false,
+    });
+    expect(genuineRoundedEvals[1]![1]).toMatchObject({
+      min: 0.05,
+      median: 0.05,
+      max: 0.052,
+      spreadRatio: 0.0202,
+      highVarianceWarning: false,
+    });
+    expect(genuineRoundedEvals[2]![1]).toMatchObject({
+      min: 0.149,
+      median: 0.15,
+      max: 0.151,
+      spreadRatio: 0.0068,
+      highVarianceWarning: false,
+    });
+    expect(genuineRoundedEvals[3]![1]).toMatchObject({
+      spreadRatio: 0.15,
+      highVarianceWarning: false,
+    });
+    for (const [label, metricEval] of genuineRoundedEvals) {
+      const genuineInput = {
+        comparable: true,
+        issues: [],
+        thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+        spread: metricEval,
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      expect(
+        formatComparableHighVarianceWarning(genuineInput),
+        `genuine evaluateMultiRunSpread ${label} must pass with null warning`,
+      ).toBeNull();
+      expect(
+        formatComparableMultiRunSpreadSummary(genuineInput),
+        `genuine evaluateMultiRunSpread ${label} summary must stay highVarianceWarning=false`,
+      ).toContain('highVarianceWarning=false');
+    }
+
+    const honestBoundaryEval = genuineRoundedEvals[3]![1];
+    const honestRoundedInput = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: honestBoundaryEval,
+      simActiveSpread: evaluateMultiRunSpread([1.483, 1.5, 1.517], 0.15),
+      tailSpread: {
+        p95: evaluateMultiRunSpread([2.123, 2.345, 2.567], 0.25),
+        p99: { count: 3, min: 1.5, median: 2.0, max: 2.2, spreadRatio: 0.35, highVarianceWarning: false },
+      },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(honestRoundedInput)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(honestRoundedInput)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+
+    // End-to-end evaluateComparableMultiRunSpread clean 3-run control
+    const cleanDeathCtx: NonNullable<PlaytestRunReport['gameplay']['deathContext']> = {
+      tick: 100,
+      tide: 1,
+      turretOverheated: false,
+      turretHeatRatio: 0.3,
+      throttleTier: 1,
+      activeAsherCount: 2,
+      reserveCount: 0,
+      activeByKind: { crawler: 2 },
+      nearDefenseLineTop5: [],
+      bossAlive: false,
+      bossDisplayName: null,
+      bossFormIndex: 0,
+      bossHpRatio: null,
+    };
+    const e2eTide1Entry: PlaytestRunReport['gameplay']['tideTimeline'][number] = {
+      ...makeTideEntry(1, 120, 0, 120),
+      killsInTide: 200,
+      combatFrames: 100,
+      throttleTierFrames: [0, 100, 0, 0] as const,
+    };
+    const rA = makeR106RunReport({
+      gameplay: {
+        finalTide: 1,
+        finalTick: 100,
+        tideTimeline: [e2eTide1Entry],
+        deathContext: cleanDeathCtx,
+      },
+      p50: 1.512,
+      p95: 2.413,
+      p99: 3.314,
+    });
+    const rB = makeR106RunReport({
+      gameplay: {
+        finalTide: 1,
+        finalTick: 100,
+        tideTimeline: [e2eTide1Entry],
+        deathContext: cleanDeathCtx,
+      },
+      p50: 1.588,
+      p95: 2.617,
+      p99: 3.719,
+    });
+    const e2eSpread = evaluateComparableMultiRunSpread([rA, rA, rB]);
+    expect(e2eSpread.issues).toEqual([]);
+    expect(e2eSpread.comparable).toBe(true);
+    expect(formatComparableHighVarianceWarning(e2eSpread)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(e2eSpread)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+
+    // Sparse legacy metric omitting min preserves backwards compatibility
+    const sparseLegacy = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: { count: 3, median: 2, max: 2, spreadRatio: 0.05, highVarianceWarning: false },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(sparseLegacy)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(sparseLegacy)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
   });
 });
