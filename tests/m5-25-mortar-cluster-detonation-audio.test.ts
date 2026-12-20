@@ -1377,6 +1377,66 @@ describe('M5-25 Cinderlob large-cluster mortar detonation harmonic resonance aud
         );
         h.engine.dispose();
       }
+      {
+        // E10: [Audit R51-2 P2] Winning mortar_detonate with x=NaN MUST preserve finite pan x from other same-batch event (both orders)
+        for (const [label, batch] of [
+          [
+            'finite-first',
+            [
+              { type: 'mortar_detonate' as const, x: 60, y: 380, radius: 67, hitCount: 1 },
+              { type: 'mortar_detonate' as const, x: Number.NaN, y: 380, radius: 67, hitCount: 5 },
+            ],
+          ],
+          [
+            'nan-first',
+            [
+              { type: 'mortar_detonate' as const, x: Number.NaN, y: 380, radius: 67, hitCount: 5 },
+              { type: 'mortar_detonate' as const, x: 60, y: 380, radius: 67, hitCount: 1 },
+            ],
+          ],
+        ] as const) {
+          const h = createUnlockedHarness({ seed: 0x525425 });
+          h.engine.consumeSimEvents(batch);
+          const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+          expect(snap.oscs.length, `R51-2 E10 (${label}) keeps 3-osc cluster resonance`).toBe(3);
+          expect(snap.pans.length, `R51-2 E10 (${label}) preserves finite pan x=60`).toBe(1);
+          expect(snap.pans[0]!).toBeCloseTo(computeSpatialPan(60), 6);
+          h.engine.dispose();
+        }
+      }
+      {
+        // E11: [Audit R51-2 P2] Effective acoustic cluster tier (0 for <3, 3..6 capped at 6):
+        // sub-threshold (<3) and plateaued (>=6) hitCount NEVER downgrade a larger mortar blast scale!
+        const hSub = createUnlockedHarness({ seed: 0x525426 });
+        hSub.engine.consumeSimEvents([
+          { type: 'mortar_detonate', x: 120, y: 380, radius: 95, hitCount: 0 },
+          { type: 'mortar_detonate', x: 420, y: 380, radius: 40, hitCount: 2 },
+        ]);
+        const snapSub = sliceVoiceSnapshot(hSub.ctx, true, 0, 0, 0);
+        const directSub = captureIsolated((e) => {
+          e.setNextVoicePanFromX(120);
+          return e.playMortarDetonate(95, 0);
+        }, 0x525426);
+        expect(await sha256Json(snapSub), 'R51-2 E11 [radius=95/h=0] beats [radius=40/h=2]').toBe(
+          await sha256Json(directSub.snap),
+        );
+        hSub.engine.dispose();
+
+        const hPlat = createUnlockedHarness({ seed: 0x525427 });
+        hPlat.engine.consumeSimEvents([
+          { type: 'mortar_detonate', x: 120, y: 380, radius: 95, hitCount: 6 },
+          { type: 'mortar_detonate', x: 420, y: 380, radius: 40, hitCount: 9 },
+        ]);
+        const snapPlat = sliceVoiceSnapshot(hPlat.ctx, true, 0, 0, 0);
+        const directPlat = captureIsolated((e) => {
+          e.setNextVoicePanFromX(120);
+          return e.playMortarDetonate(95, 6);
+        }, 0x525427);
+        expect(await sha256Json(snapPlat), 'R51-2 E11 [radius=95/h=6] beats [radius=40/h=9]').toBe(
+          await sha256Json(directPlat.snap),
+        );
+        hPlat.engine.dispose();
+      }
     });
 
     it('synthesizes 3-osc cluster blast on real stepSim cinderlob 4-asher cluster vs 2-osc baseline blast on 2-asher hit', () => {
