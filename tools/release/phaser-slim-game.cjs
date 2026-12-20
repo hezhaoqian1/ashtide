@@ -352,6 +352,7 @@ Object.assign(Game.prototype, {
             {
                 if (m?.game && m.destroy) kill(m);
             }
+            kill(s.registry);
             kill(s.renderer);
 
             if (s.removeCanvas && s.canvas)

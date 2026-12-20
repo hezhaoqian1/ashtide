@@ -1180,22 +1180,34 @@ var WebGLRenderer = new Class({
     setTextureFilter (texture, filter)
     {
         var gl = this.gl;
+
+        if (this._destroying || this._destroyed || !gl || gl.isContextLost?.() || !texture || !texture.webGLTexture)
+        {
+            return this;
+        }
+
         var glFilter = (filter === 0) ? gl.LINEAR : gl.NEAREST;
 
         gl.activeTexture(gl.TEXTURE0);
 
         var currentTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
 
-        gl.bindTexture(gl.TEXTURE_2D, texture.webGLTexture);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, glFilter);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, glFilter);
-
-        texture.minFilter = glFilter;
-        texture.magFilter = glFilter;
-
-        if (currentTexture)
+        try
         {
-            gl.bindTexture(gl.TEXTURE_2D, currentTexture);
+            gl.bindTexture(gl.TEXTURE_2D, texture.webGLTexture);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, glFilter);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, glFilter);
+
+            texture.minFilter = glFilter;
+            texture.magFilter = glFilter;
+        }
+        finally
+        {
+            try
+            {
+                gl.bindTexture(gl.TEXTURE_2D, currentTexture || null);
+            }
+            catch (_e) {}
         }
 
         return this;

@@ -71,17 +71,18 @@ DataManager.prototype = {
 
     destroy ()
     {
+        var ev = this.events;
+
+        this.parent = this.events = null;
         this.reset();
 
-        if (this.events && typeof this.events.off === 'function')
+        if (ev && typeof ev.off === 'function')
         {
-            this.events.off('changedata');
-            this.events.off('setdata');
-            this.events.off('removedata');
-            this.events.off('destroy', this.destroy, this);
+            ev.off('changedata');
+            ev.off('setdata');
+            ev.off('removedata');
+            ev.off('destroy', this.destroy, this);
         }
-
-        this.parent = null;
     }
 
 };

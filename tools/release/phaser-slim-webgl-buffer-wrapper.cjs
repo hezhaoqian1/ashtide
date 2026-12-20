@@ -25,7 +25,7 @@ function drop (gl, buf)
 {
     try
     {
-        if (buf && gl && !gl.isContextLost?.()) gl.deleteBuffer?.(buf);
+        if (buf && gl && !gl.isContextLost?.() && (!gl.isBuffer || gl.isBuffer(buf))) gl.deleteBuffer?.(buf);
     }
     catch (_e) {}
 }
@@ -120,7 +120,7 @@ var WebGLBufferWrapper = new Class({
         s._destroyed = true;
         s.webGLBuffer = s.initialDataOrSize = s.gl = null;
 
-        if (buf && gl && !gl.isContextLost?.()) gl.deleteBuffer?.(buf);
+        if (buf && gl && !gl.isContextLost?.() && (!gl.isBuffer || gl.isBuffer(buf))) gl.deleteBuffer?.(buf);
     }
 
 });
