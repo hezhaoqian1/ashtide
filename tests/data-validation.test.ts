@@ -9387,8 +9387,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U–6W] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+4 R73B monitors on 50-card pool)
-    const warnCeiling5M = allExpansion30.length > 30 ? 122 : 70;
+    // 3. [R31A-3 / R35 / Commit 5U–7A] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+3 R77-2/3 core monitors)
+    const warnCeiling5M = allExpansion30.length > 30 ? 125 : 73;
     expect(fullLive50.warnings.length).toBeLessThanOrEqual(warnCeiling5M);
     const runaway53 = validateGameData({
       ...cloneBundle(),
@@ -9593,6 +9593,11 @@ describe('Ashtide game data validation', () => {
         !w.includes('cardVisualMeta.detailSummary omits active coldShieldDamageMultiplier') &&
         !w.includes('cardVisualMeta.detailSummary omits active oddShieldDamageMultiplier') &&
         !w.includes('cardVisualMeta.detailSummary omits active farPierceBonus') &&
+        !w.includes('cardVisualMeta.detailSummary omits active Slice AF') &&
+        !w.includes('[mutual_fragility_pact]: continuous pressure') &&
+        !w.includes('[mutual_fragility_pact]: discrete STK') &&
+        !w.includes('[hit_triggered_counter_salvo]: non-overheat 60Hz stagger') &&
+        !w.includes('cross-card sniper-far-pierce+terminal-execution:') &&
         !w.includes('[alternating_salvo_polarity]: deep-pierce 2-shot shielded DPS') &&
         !w.includes('[alternating_salvo_polarity]: pooled armor_penetration tuning') &&
         !w.includes('[cold_bore_burst]: Tier-0/cold-hover DPS') &&
@@ -9933,8 +9938,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6W] +4 real R73B-1/2/4 monitors on 50-card live pool (62 -> 66)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 122 : 70);
+    // [Commit 6W -> 7A] +3 real R77-2/3 core monitors on 50-card live pool (70 -> 73)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 125 : 73);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -10193,8 +10198,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6W] +4 real R73B-1/2/4 monitors on 50-card live pool (62 -> 66)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 122 : 70);
+    // [Commit 6W -> 7A] +3 real R77-2/3 core monitors on 50-card live pool (70 -> 73)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 125 : 73);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -17162,15 +17167,15 @@ describe('Ashtide game data validation', () => {
     const live60Res = validateGameData(baseStaged60());
     expect(live60Res.errors).toEqual([]);
 
-    // 1. [R70-2] tuning-slag-coating calibrated to armorShredBonus=0.08, maxStacks=4 (pooled 0.32, +1.30% ashrain T5-T20 weighted DPS) with anti-shield copy; regressing to 0.05 fails T5-T20 weighted DPS ROI hard guard
+    // 1. [R70-2 -> Commit 7A R77-4] tuning-slag-coating calibrated to armorShredBonus=0.06, maxStacks=4 (pooled 0.24, +0.99% ashrain T5-T20 weighted DPS >= 0.98% floor & 4.32x <= 5.0x carapace cap) with anti-shield copy; regressing to 0.05 fails T5-T20 weighted DPS ROI hard guard
     const slagTuning = FIELD_TUNINGS.find((t) => t.id === 'tuning-slag-coating')!;
     expect(slagTuning.maxStacks).toBe(4);
     expect(slagTuning.effect.kind).toBe('armor_penetration');
     if (slagTuning.effect.kind === 'armor_penetration') {
-      expect(slagTuning.effect.armorShredBonus).toBeCloseTo(0.08, 6);
+      expect(slagTuning.effect.armorShredBonus).toBeCloseTo(0.06, 6);
     }
     expect(slagTuning.summary).toContain('护盾');
-    expect(slagTuning.summary).toContain('+8%');
+    expect(slagTuning.summary).toContain('+6%');
     expect(slagTuning.summary).toContain('4 层');
 
     const regressedSlag = validateGameData({
@@ -17869,6 +17874,8 @@ describe('Ashtide game data validation', () => {
               ...c,
               ruleHook: {
                 ...c.ruleHook,
+                ruleChangeSummary:
+                  '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；击杀缩短 0.50 秒再生冷却（保底 2.0 秒），格挡排热 22 点；最大耐久降至 90%。',
                 effects: [
                   {
                     kind: 'regenerating_aegis_plate' as const,
@@ -18167,6 +18174,260 @@ describe('Ashtide game data validation', () => {
           w.includes('cardVisualMeta.detailSummary omits active farPierceBonus'),
       ),
       '[Commit 6Z] synced cardVisualMeta.detailSummary must clear farPierceBonus UI drift warning',
+    ).toBe(false);
+  });
+
+  it('[Commit 7A / R77-1..5] guards #12 farPierce+#33 terminal clash, #20 discrete-STK & EHP monitors, #15 non-overheat & anti-synergy guards, tames tuning-slag-coating (0.06 + <=5.0x bottleneck cap), and monitors #13 Slice AF detailSummary drift', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    const baseStaged60 = () => ({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+
+    const live60Res = validateGameData(baseStaged60());
+    expect(live60Res.ok, `[Commit 7A] live 60-card bundle must have 0 errors: ${live60Res.errors.join('; ')}`).toBe(true);
+
+    // 1. [R77-1] #12 active farPierceBonus >= 1 + co-draftable #33 terminal_pierce_execution warns (silent when undefined)
+    expect(
+      live60Res.warnings.some((w) => w.includes('cross-card sniper-far-pierce+terminal-execution:')),
+      '[R77-1] live #12 (farPierceBonus undefined) must not emit false-positive #12+#33 warning',
+    ).toBe(false);
+    const activeFar12Res = validateGameData({
+      ...baseStaged60(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'ballistics-sniper-horizon'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                ruleChangeSummary:
+                  '命中距炮台 650 单位以外的灰者时伤害提升至 116%、暴击率 +14%，且每发非跳弹直线弹首次远距命中额外获得 +1 贯穿；近身降至 76%。',
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'long_range_acceleration' ? { ...e, farPierceBonus: 1 } : e,
+                ),
+              },
+            },
+      ),
+    });
+    const warn1233 = activeFar12Res.warnings.find((w) =>
+      w.includes('cross-card sniper-far-pierce+terminal-execution:'),
+    );
+    expect(
+      warn1233 !== undefined &&
+        warn1233.includes('ballistics-terminal-execution') &&
+        warn1233.includes('ridgebreaker') &&
+        warn1233.includes('ashlance'),
+      '[R77-1] enabling #12 farPierceBonus=1 while co-draftable with #33 must warn on ridgebreaker & ashlance',
+    ).toBe(true);
+
+    // 2. [R77-2] #20 tide-glass-bounty keeps live 1.10x (preserving CORE20 3bff820e & 97/97 balance-sim), monitors >=70% discrete-STK overkill traps (cinderlob/mawbore) & continuous EHP inversion (0.8580x > 0.8000x)
+    const glassCard = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!;
+    expect(glassCard.draftPolicy.excludedTurrets).toEqual(['ridgebreaker']);
+    const glassEff = glassCard.ruleHook.effects[0]!;
+    expect(glassEff.kind).toBe('mutual_fragility_pact');
+    if (glassEff.kind === 'mutual_fragility_pact') {
+      expect(glassEff.enemySpeedMultiplier).toBeCloseTo(1.1, 6);
+    }
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('card[tide-glass-bounty][mutual_fragility_pact]:') &&
+          w.includes('discrete STK') &&
+          w.includes('cinderlob') &&
+          w.includes('mawbore'),
+      ),
+      '[R77-2] live #20 must warn on >=70% discrete-STK zero-savings traps for cinderlob & mawbore',
+    ).toBe(true);
+    const exclGlass20 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'tide-glass-bounty'
+          ? c
+          : { ...c, draftPolicy: { ...c.draftPolicy, excludedTurrets: ['ridgebreaker', 'cinderlob', 'mawbore'] } },
+      ),
+    });
+    expect(
+      exclGlass20.warnings.some((w) => w.includes('tide-glass-bounty') && w.includes('discrete STK')),
+      '[R77-2] excluding cinderlob & mawbore clears the discrete-STK overkill warning',
+    ).toBe(false);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('card[tide-glass-bounty][mutual_fragility_pact]:') &&
+          w.includes('0.8580x') &&
+          w.includes('effective-hull'),
+      ),
+      '[R77-2] live #20 (0.8580 pressure > 0.8000 effective-hull) must emit continuous effective-hull-vs-pressure monitoring warning',
+    ).toBe(true);
+
+    // 3. [R77-3] #15 survival-reactive-counterbarrage monitors live 0.28s non-overheat DPS traps (mawbore + ashlance) & #15->#03/#05 anti-synergy recommendations
+    const counter15 = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
+    const eff15 = counter15.ruleHook.effects[0]!;
+    expect(eff15.kind).toBe('hit_triggered_counter_salvo');
+    if (eff15.kind === 'hit_triggered_counter_salvo') {
+      expect(eff15.fireStaggerSec).toBeCloseTo(0.28, 6);
+      expect(eff15.heatRefundOnHit).toBeCloseTo(3.0, 6);
+      expect(eff15.counterCooldownSec).toBeCloseTo(0.7, 6);
+      expect(eff15.counterDamageMultiplier).toBeCloseTo(0.68, 6);
+    }
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('card[survival-reactive-counterbarrage][hit_triggered_counter_salvo]:') &&
+          w.includes('mawbore(83.8%,1-pellet)') &&
+          w.includes('non-overheat'),
+      ),
+      '[R77-3] live #15 (0.28s) must warn on mawbore single-pellet / non-overheat stagger DPS trap (83.8%)',
+    ).toBe(true);
+    const highStagger15 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'survival-reactive-counterbarrage'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'hit_triggered_counter_salvo' ? { ...e, fireStaggerSec: 0.4 } : e,
+                ),
+              },
+            },
+      ),
+    });
+    expect(
+      highStagger15.warnings.some(
+        (w) =>
+          w.includes('card[survival-reactive-counterbarrage][hit_triggered_counter_salvo]:') &&
+          w.includes('ashlance'),
+      ),
+      '[R77-3] raising #15 stagger to 0.40s must also catch ashlance single-shot stagger regression',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('survival-reactive-counterbarrage') &&
+          w.includes('survival-redline-adrenaline'),
+      ),
+      '[R77-3] #15 -> #03 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('survival-reactive-counterbarrage') &&
+          w.includes('ballistics-ricochet-edge'),
+      ),
+      '[R77-3] #15 -> #05 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+
+    // 4. [R77-4] tuning-slag-coating calibrated to armorShredBonus=0.06 (4x=0.24, +0.99% >= +0.98% R70-2 floor, 4.32x <= 5.0x carapace cap); regressing to 0.08 hard-errors
+    const slagTuning = FIELD_TUNINGS.find((t) => t.id === 'tuning-slag-coating')!;
+    expect(slagTuning.effect.kind).toBe('armor_penetration');
+    if (slagTuning.effect.kind === 'armor_penetration') {
+      expect(slagTuning.effect.armorShredBonus).toBeCloseTo(0.06, 6);
+    }
+    expect(slagTuning.summary).toContain('+6%');
+    const overDomSlag = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.id === 'tuning-slag-coating'
+          ? { ...t, effect: { kind: 'armor_penetration' as const, armorShredBonus: 0.08 } }
+          : t,
+      ),
+    });
+    expect(
+      overDomSlag.errors.some(
+        (e) => e.includes('tuning-slag-coating') && e.includes('shielded bottleneck') && e.includes('5.0'),
+      ),
+      '[R77-4] regressing tuning-slag-coating to 0.08 (5.76x > 5.0x barrel_damage on carapace) must hard-error',
+    ).toBe(true);
+
+    // 5. [R77-5] #13 active Core Slice AF fields (rechargeCutOnKillSec / heatRefundOnBlock) enforce ruleChangeSummary copy parity & monitor cardVisualMeta.detailSummary drift
+    const makeActiveAegis13 = (summary?: string) => ({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'survival-ablative-plates'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                ruleChangeSummary:
+                  summary ??
+                  '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；每次击杀缩短 0.50 秒再生冷却（保底 2.0 秒），护板格挡同步排热 22 点；最大耐久降至 90%。',
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'regenerating_aegis_plate'
+                    ? { ...e, rechargeCutOnKillSec: 0.5, minRechargeSec: 2.0, heatRefundOnBlock: 22 }
+                    : e,
+                ),
+              },
+            },
+      ),
+    });
+    expect(validateGameData(makeActiveAegis13()).ok, '[R77-5] active #13 with honest copy must pass').toBe(true);
+    expect(
+      validateGameData(
+        makeActiveAegis13(
+          '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；每次击杀缩短 0.5 秒再生冷却（保底 2.0 秒），护板格挡同步排热 22.0 点；最大耐久降至 90%。',
+        ),
+      ).ok,
+      '[R77-5] active #13 with single-decimal integer formatting ("0.5" / "22.0") must pass',
+    ).toBe(true);
+    for (const badSummary13 of [
+      '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；最大耐久降至 90%。',
+      '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；击杀缩短 0.50 秒再生冷却（保底 2.0 秒），最大耐久降至 90%。',
+      '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；格挡排热 22 点，最大耐久降至 90%。',
+      '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；击杀缩短 0.50 秒再生冷却，护板格挡同步排热 220 点；最大耐久降至 90%。',
+    ]) {
+      const bad13Res = validateGameData(makeActiveAegis13(badSummary13));
+      expect(
+        bad13Res.errors.some((e) => e.includes('survival-ablative-plates') && e.includes('ruleChangeSummary')),
+        `[R77-5] active #13 ruleChangeSummary "${badSummary13}" omitting kill-cut or heat-refund must hard-error`,
+      ).toBe(true);
+    }
+    const unsynced13Meta = validateGameData({
+      ...makeActiveAegis13(),
+      cardVisualMeta: {
+        ...cardsExpMod.BASE_CARD_VISUAL_META_BY_ID,
+        'survival-ablative-plates': {
+          ...cardsExpMod.BASE_CARD_VISUAL_META_BY_ID['survival-ablative-plates']!,
+          detailSummary: '完全抵消 1 次灰者攻击（不挡过热自灼）· 7.8 秒未受击再生 · 最大耐久降至 90%',
+        },
+      },
+    });
+    expect(
+      unsynced13Meta.warnings.some(
+        (w) =>
+          w.includes('survival-ablative-plates') &&
+          w.includes('cardVisualMeta.detailSummary omits active Slice AF'),
+      ),
+      '[R77-5] unsynced #13 cardVisualMeta.detailSummary must warn on missing kill-cut/heat-refund wording',
+    ).toBe(true);
+    const synced13Meta = validateGameData({
+      ...makeActiveAegis13(),
+      cardVisualMeta: {
+        ...cardsExpMod.BASE_CARD_VISUAL_META_BY_ID,
+        'survival-ablative-plates': {
+          ...cardsExpMod.BASE_CARD_VISUAL_META_BY_ID['survival-ablative-plates']!,
+          detailSummary:
+            '完全抵消 1 次灰者攻击（格挡排热 22）· 7.8 秒再生（击杀缩 0.5 秒、底 2 秒）· 最大耐久降至 90%',
+        },
+      },
+    });
+    expect(
+      synced13Meta.warnings.some(
+        (w) =>
+          w.includes('survival-ablative-plates') &&
+          w.includes('cardVisualMeta.detailSummary omits active Slice AF'),
+      ),
+      '[R77-5] synced #13 cardVisualMeta.detailSummary must clear UI drift warning',
     ).toBe(false);
   });
 });
