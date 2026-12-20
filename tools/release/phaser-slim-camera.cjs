@@ -161,8 +161,19 @@ var Camera = new Class({
 
         try
         {
+            s._destroying = true;
+
+            for (var k0 of EFFECT_KEYS)
+            {
+                var fx0 = s[k0];
+
+                if (fx0) { g.run(fx0.reset, fx0); }
+            }
+
+            s._destroying = false;
             g.run(BaseCamera.prototype.destroy, s);
 
+            s._destroyed = false;
             s._destroying = true;
 
             for (var k of EFFECT_KEYS)

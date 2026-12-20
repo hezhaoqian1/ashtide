@@ -58,18 +58,8 @@ var PostPipeline = {
 
     resetPostPipeline (resetData)
     {
-        var pipelines = this.postPipelines;
-
-        if (Array.isArray(pipelines))
-        {
-            for (var p of pipelines)
-            {
-                if (p && typeof p.destroy === 'function')
-                {
-                    p.destroy();
-                }
-            }
-        }
+        var pipelines = Array.isArray(this.postPipelines) ? this.postPipelines.slice() : null;
+        var g = slimUnsupported.createGuard();
 
         this.postPipelines = [];
         this.hasPostPipeline = false;
@@ -78,6 +68,19 @@ var PostPipeline = {
         {
             this.postPipelineData = {};
         }
+
+        if (pipelines)
+        {
+            for (var p of pipelines)
+            {
+                if (p && typeof p.destroy === 'function')
+                {
+                    g.run(p.destroy, p);
+                }
+            }
+        }
+
+        g.rethrow();
     },
 
     removePostPipeline () { return this; },
