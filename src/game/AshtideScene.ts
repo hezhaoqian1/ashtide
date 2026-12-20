@@ -26204,6 +26204,7 @@ export class AshtideScene extends Phaser.Scene {
             // plus smooth C0 turret-axis plane clearance under trifurcate-prism / spread (0 downrange trig).
             if (fwd > 0 && lat < 42) {
               const isLance = p.delivery === 'escalating_lance';
+              const isLanceHeroCrit = isLance && p.isCrit === true;
               const isSlug = p.delivery === 'pierce_slug';
               const slugPierceTier =
                 isSlug &&
@@ -26222,14 +26223,19 @@ export class AshtideScene extends Phaser.Scene {
                     ((isRedlineShot ? 1.5 : 1.35) + slugPierceTier * 0.08) +
                   1.6
                 : isLance
-                  ? 5.0
+                  ? isLanceHeroCrit
+                    ? 5.4
+                    : 5.0
                   : 5.6;
               // Supremum of handoffFwd & unclamped tail reach over all r & aimDot in [0.50, 1] (0 trig on downrange shots);
-              // [M5-23 / R43 #1] scales with +slugPierceTier * 6 (86/92/98/104) while keeping tier 0 bit-identical to 86.
+              // [M5-23 / R43 #1] scales with +slugPierceTier * 6 (86/92/98/104) while keeping tier 0 bit-identical to 86;
+              // [M5-30 / R52 #1] scales escalating_lance crit (+8px spearLen, +0.8px sheathW) from 68/5.0 to 76/5.4.
               const tailReach = isSlug
                 ? Math.max(86 + slugPierceTier * 6, minRear * 4.2)
                 : isLance
-                  ? 68
+                  ? isLanceHeroCrit
+                    ? 76
+                    : 68
                   : 44;
               const maxFwd =
                 muzzleWallR * 1.65 +
@@ -35189,7 +35195,11 @@ export class AshtideScene extends Phaser.Scene {
       !this.sim.turret.overheated &&
       (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
     ) {
-      this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio);
+      if (redlineState.redlineMaxRatio > 0.9) {
+        this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio, redlineState.redlineMaxRatio);
+      } else {
+        this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio);
+      }
     }
 
     if (!this.isMetaPersistenceDisabled() && !this.onboardingFlow.isDisabled()) {
@@ -35923,20 +35933,23 @@ export class AshtideScene extends Phaser.Scene {
         const dtSec = effDtMs * 0.001;
         const outroAct = this.climaxVictoryOutro.getSnapshot().act;
         const fadeRate = outroAct === 'tide_recede' ? 0.52 : 0.24;
+        const reducedMotion = this.isReducedMotionActive();
         let alivePhantoms = 0;
         for (let i = 0; i < this.banishedAsherPhantoms.length; i += 1) {
           const ph = this.banishedAsherPhantoms[i]!;
           if (!ph.active) {
             continue;
           }
-          ph.phase += dtSec * 3.2;
-          ph.x = clamp(
-            ph.x + (ph.vx + Math.sin(ph.phase) * 18) * dtSec,
-            ROAD_LEFT + 6,
-            ROAD_RIGHT - 6,
-          );
-          ph.y += ph.vy * dtSec;
-          ph.vy -= 18 * dtSec;
+          if (!reducedMotion) {
+            ph.phase += dtSec * 3.2;
+            ph.x = clamp(
+              ph.x + (ph.vx + Math.sin(ph.phase) * 18) * dtSec,
+              ROAD_LEFT + 6,
+              ROAD_RIGHT - 6,
+            );
+            ph.y += ph.vy * dtSec;
+            ph.vy -= 18 * dtSec;
+          }
           ph.alpha -= fadeRate * dtSec;
           if (ph.alpha <= 0.02 || ph.y < TOP_ENGAGE_Y - 12) {
             ph.active = false;
@@ -44255,7 +44268,7 @@ export class AshtideScene extends Phaser.Scene {
     const r = asher.radius;
     const flashIntensity = flashVisible ? this.resolveSafeFlashIntensity() : 0;
     const reducedMotion = this.isReducedMotionActive();
-    const safeDrawTimeMs = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0;
+    const safeDrawTimeMs = this.resolveSafeVisualTimeMs();
     const pulseArg = safeDrawTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id;
     const pulse =
       flashIntensity > 0 && !reducedMotion && Number.isFinite(pulseArg)
@@ -44379,7 +44392,7 @@ export class AshtideScene extends Phaser.Scene {
     const drawCore = passMode === 'core';
     const r = computeBossVisualRadius(asher.radius);
     const reducedMotion = this.isReducedMotionActive();
-    const safeDrawTimeMs = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0;
+    const safeDrawTimeMs = this.resolveSafeVisualTimeMs();
     const strideArg = safeDrawTimeMs * 0.011 + asher.id * 1.7;
     const stride =
       reducedMotion ||
@@ -46023,7 +46036,7 @@ export class AshtideScene extends Phaser.Scene {
                   ? 0.5 +
                     0.5 *
                       Math.sin(
-                        (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
+                        this.resolveSafeVisualTimeMs() *
                           0.001 *
                           Math.PI *
                           2 *
@@ -46373,7 +46386,7 @@ export class AshtideScene extends Phaser.Scene {
                   ? 0.5 +
                     0.5 *
                       Math.sin(
-                        (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
+                        this.resolveSafeVisualTimeMs() *
                           0.001 *
                           Math.PI *
                           2 *
@@ -46579,7 +46592,7 @@ export class AshtideScene extends Phaser.Scene {
                 ? 0.5 +
                   0.5 *
                     Math.sin(
-                      (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
+                      this.resolveSafeVisualTimeMs() *
                         0.001 *
                         Math.PI *
                         2 *
@@ -47595,7 +47608,7 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
-    const safeDrawTimeMs = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0;
+    const safeDrawTimeMs = this.resolveSafeVisualTimeMs();
     const strideArg = safeDrawTimeMs * 0.011 + asher.id * 1.7;
     const stride =
       this.isReducedMotionActive() ||
@@ -61891,7 +61904,7 @@ export class AshtideScene extends Phaser.Scene {
       // Quantize relic breathing sheen to ~12Hz ONLY when Flash is ON and reducedMotion is OFF; strictly 0 redraws otherwise.
       const relicSheenTick =
         hasRelicChoice && flashVisible && !upgradeReducedMotion
-          ? Math.floor(this.visualTimeMs / 83)
+          ? Math.floor(this.resolveSafeVisualTimeMs() / 83)
           : 0;
       const appliedCount = this.sim.appliedUpgrades.length;
       const appliedHash = computeStringListFnv1aHash(this.sim.appliedUpgrades);

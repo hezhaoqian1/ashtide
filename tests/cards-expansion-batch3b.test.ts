@@ -22,7 +22,7 @@ import {
 } from '../src/sim/cardsExpansion.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS, DEFAULT_ASHER_SPEC, DEFAULT_TURRET_SPEC, DEFENSE_LINE_Y,
-  EXPANSION_IMPLEMENTED_CARDS, TURRET_X, applyEliteAffixToSpec, applyExpansionCardEffect, applyFieldTuning, applyUpgradeCard, beginTide, canDraftCard,
+  EXPANSION_IMPLEMENTED_CARDS, TICK_RATE, TURRET_X, applyEliteAffixToSpec, applyExpansionCardEffect, applyFieldTuning, applyUpgradeCard, beginTide, canDraftCard,
   computeSurvivalFireRateMult, countEligibleUpgrades, createSimState, hasBuildStatusSource, hashSimState, rollUpgradeChoices, stepSim,
   turretDefToCreateSimOptions,
   type ArcChainEvent, type Asher, type EmergencyBulkheadEvent, type HitEvent, type KillEvent,
@@ -3260,10 +3260,10 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(applyUpgradeCard(s, 'survival-recoil-bulwark', ALL_UPGRADE_CARDS)).toBe(true);
     s.ashers.push(makeAsher({ id: 9951, x: TURRET_X, y: 300, hp: 5000, maxHp: 5000, speed: 0, vy: 0 }));
     s.turret.throttleTier = 0;
-    // Fire 1 tick so weldLastFireTick is stamped
+    // Fire 1 tick so weldLastFireTick is stamped, then wait reload + 35 ticks so #14 ready-to-fire holdDelay (30 ticks) activates
     stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: true });
-    // Cease fire for 35 ticks so #14 holdDelay (30 ticks) activates
-    for (let t = 0; t < 35; t += 1) {
+    const warmupTicks = Math.ceil(s.turret.fireCooldown * TICK_RATE) + 35;
+    for (let t = 0; t < warmupTicks; t += 1) {
       stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: false });
     }
     const timerWhenRepairStarts = s.expansionMods!.weldTimerTicks ?? 0;
@@ -3407,9 +3407,10 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(quotaSim.cardMods.fieldRepairHoldTicks).toBeGreaterThan(30);
     expect(quotaSim.expansionMods?.weldTimerTicks ?? 0).toBeGreaterThan(timerAfterShotQuota + 100);
 
-    // 3. Damaged (80/120) with active #14 quota (used=0): #59 MUST STILL pause once #14 actively heals (> 30t)
+    // 3. Damaged (80/120) with active #14 quota (used=0): #59 MUST STILL pause once #14 actively heals (> 30t ready hold)
     const activeHealSim = setupPair(110103, 80, 0);
-    for (let t = 0; t < 35; t += 1) {
+    const activeWarmup = Math.ceil(activeHealSim.turret.fireCooldown * TICK_RATE) + 35;
+    for (let t = 0; t < activeWarmup; t += 1) {
       stepSim(activeHealSim, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 0 });
     }
     const timerAtPause = activeHealSim.expansionMods?.weldTimerTicks ?? 0;

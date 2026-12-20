@@ -1221,7 +1221,7 @@ describe('Core Slice AR — Suite 3: R157-4 (returning_blade hover phase #56/#57
 
 describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optional killHeatRefund contract', () => {
   it('Fragility-a: refunds non-overheated heat on kill, syncs inRedlineZone, clamps >= 0, and wastes 0 budget at 0 heat', () => {
-    const card = makeFragilityCard('ar-frag-basic', { killHeatRefund: 4 });
+    const card = makeFragilityCard('ar-frag-basic', { killHeatRefund: 2.5 });
     const s = createArenaState(
       80601,
       'ashrain',
@@ -1236,17 +1236,17 @@ describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optiona
       },
     );
     expect(applyUpgradeCard(s, card.id, [...FULL_POOL, card])).toBe(true);
-    expect(s.cardMods.mutualFragilityKillHeatRefund).toBe(4);
+    expect(s.cardMods.mutualFragilityKillHeatRefund).toBe(2.5);
 
-    // 1. Kill at 72 heat (inside redline >= 70) refunds 4 -> 68 heat and exits redline!
+    // 1. Kill at 72 heat (inside redline >= 70) refunds 2.5 -> 69.5 heat and exits redline!
     s.turret.heat = 72;
     s.turret.inRedlineZone = true;
     const t1 = injectAsher(s, { x: TURRET_X, y: roadDistToY(240), hp: 10, maxHp: 10 });
     stepSim(s, { aimX: t1.x, aimY: t1.y, holdFire: true });
     expect(t1.hp).toBe(0);
-    expect(s.turret.heat).toBeCloseTo(68, 4);
+    expect(s.turret.heat).toBeCloseTo(69.5, 4);
     expect(s.turret.inRedlineZone).toBe(false);
-    expect(s.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(4, 4);
+    expect(s.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(2.5, 4);
 
     // 2. Kill at 1.5 heat clamps heat at 0 and only consumes 1.5 of budget
     s.cardMods.mutualFragilityHeatRefundBudgetUsed = undefined;
@@ -1270,7 +1270,7 @@ describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optiona
   });
 
   it('Fragility-b: strictly NEVER refunds heat, unlocks overheat, or shaves overheatExtraLockTicks when overheated', () => {
-    const card = makeFragilityCard('ar-frag-overheat', { killHeatRefund: 6 });
+    const card = makeFragilityCard('ar-frag-overheat', { killHeatRefund: 2.5 });
     const s = createArenaState(
       80602,
       'ashrain',
@@ -1302,8 +1302,8 @@ describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optiona
     expect(s.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
   });
 
-  it('Fragility-c: sliding token bucket enforces <= 8 heat/sec cap (no same-tick burst > 8, no tick-59/60 double-dipping), decays cleanly to undefined, and resets on beginTide', () => {
-    const card = makeFragilityCard('ar-frag-cap', { killHeatRefund: 5 });
+  it('Fragility-c: sliding token bucket enforces <= 2.5 heat/sec cap (no same-tick burst > 2.5, no tick-59/60 double-dipping), decays cleanly to undefined, and resets on beginTide', () => {
+    const card = makeFragilityCard('ar-frag-cap', { killHeatRefund: 2.5 });
     const s = createArenaState(
       80603,
       'ridgebreaker',
@@ -1319,18 +1319,18 @@ describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optiona
     );
     expect(applyUpgradeCard(s, card.id, [...FULL_POOL, card])).toBe(true);
 
-    // 1. 5 simultaneous same-tick kills at 80 heat -> capped strictly at 8 total refund (80 -> 72)!
+    // 1. 5 simultaneous same-tick kills at 80 heat -> capped strictly at 2.5 total refund (80 -> 77.5)!
     s.turret.heat = 80;
     for (let i = 0; i < 5; i += 1) {
       injectAsher(s, { x: TURRET_X, y: 600 - i * 35, hp: 10, maxHp: 10 });
     }
     stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: true });
     expect(s.kills).toBe(5);
-    expect(s.turret.heat).toBeCloseTo(72, 4);
-    expect(s.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(8, 4);
+    expect(s.turret.heat).toBeCloseTo(77.5, 4);
+    expect(s.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(2.5, 4);
 
     // 2. Sustained kills every 10 ticks across 120 ticks (2.0s) after saturation:
-    //    total refunded over those 120 ticks MUST be <= 16.0 (strictly <= 8/s, no boundary double-dipping!)
+    //    total refunded over those 120 ticks MUST be <= 5.0 (strictly <= 2.5/s, no boundary double-dipping!)
     let totalRefundedAfterSat = 0;
     for (let t = 1; t <= 120; t += 1) {
       s.turret.heat = 80;
@@ -1344,8 +1344,8 @@ describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optiona
         stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
       }
     }
-    expect(totalRefundedAfterSat).toBeGreaterThan(15);
-    expect(totalRefundedAfterSat).toBeLessThanOrEqual(16 + 1e-6);
+    expect(totalRefundedAfterSat).toBeGreaterThan(4.5);
+    expect(totalRefundedAfterSat).toBeLessThanOrEqual(5 + 1e-6);
 
     // 3. 60 quiet ticks decay bucket cleanly back to undefined
     for (let t = 0; t < 61; t += 1) {
@@ -1354,17 +1354,17 @@ describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optiona
     expect(s.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
 
     // 4. beginTide resets active budgetUsed to undefined
-    s.cardMods.mutualFragilityHeatRefundBudgetUsed = 6.5;
+    s.cardMods.mutualFragilityHeatRefundBudgetUsed = 2.0;
     beginTide(s, 6, [], makeEmptyTideProvider());
     expect(s.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
   });
 
-  it('Fragility-d: sanitizes/clamps [0, 6], stacks additively clamped to 6 (pick-order commutative), fails closed on NaN/Inf/negative, and coexists independently with #02 kill_vent', () => {
-    // 1. Over-cap clamped to 6
+  it('Fragility-d: sanitizes/clamps [0, 2.5], stacks additively clamped to 2.5 (pick-order commutative), fails closed on NaN/Inf/negative, and shares global rate budget with #02 kill_vent', () => {
+    // 1. Over-cap clamped to 2.5
     const over = makeFragilityCard('ar-frag-over', { killHeatRefund: 25 });
     const sOver = createArenaState(80604, 'ashrain', [over]);
     expect(applyUpgradeCard(sOver, over.id, [...FULL_POOL, over])).toBe(true);
-    expect(sOver.cardMods.mutualFragilityKillHeatRefund).toBe(6);
+    expect(sOver.cardMods.mutualFragilityKillHeatRefund).toBe(2.5);
 
     // 2. NaN / +-Inf / negative / 0 leave field undefined
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -3, 0]) {
@@ -1374,9 +1374,9 @@ describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optiona
       expect(s.cardMods.mutualFragilityKillHeatRefund).toBeUndefined();
     }
 
-    // 3. Additive stacking clamped to 6 & pick-order commutative
-    const cA = makeFragilityCard('ar-frag-stack-a', { killHeatRefund: 3.5 });
-    const cB = makeFragilityCard('ar-frag-stack-b', { killHeatRefund: 4.0 });
+    // 3. Additive stacking clamped to 2.5 & pick-order commutative
+    const cA = makeFragilityCard('ar-frag-stack-a', { killHeatRefund: 1.5 });
+    const cB = makeFragilityCard('ar-frag-stack-b', { killHeatRefund: 1.8 });
     const sp = [...FULL_POOL, cA, cB];
     const sAB = createArenaState(80606, 'ashrain', [cA, cB]);
     const sBA = createArenaState(80606, 'ashrain', [cA, cB]);
@@ -1384,8 +1384,8 @@ describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optiona
     expect(applyUpgradeCard(sAB, cB.id, sp)).toBe(true);
     expect(applyUpgradeCard(sBA, cB.id, sp)).toBe(true);
     expect(applyUpgradeCard(sBA, cA.id, sp)).toBe(true);
-    expect(sAB.cardMods.mutualFragilityKillHeatRefund).toBe(6);
-    expect(sBA.cardMods.mutualFragilityKillHeatRefund).toBe(6);
+    expect(sAB.cardMods.mutualFragilityKillHeatRefund).toBe(2.5);
+    expect(sBA.cardMods.mutualFragilityKillHeatRefund).toBe(2.5);
 
     // 4. Runtime corruption fails closed with 0 NaN heat
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -10]) {
@@ -1404,8 +1404,8 @@ describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optiona
       expect(sCorrupt.turret.heat).toBe(50);
     }
 
-    // 5. Coexistence with #02 chassis-kill-vent (independent budgets)
-    const cCo = makeFragilityCard('ar-frag-coexist', { killHeatRefund: 3 });
+    // 5. Coexistence with #02 chassis-kill-vent (shared global kill-heat-refund rate budget)
+    const cCo = makeFragilityCard('ar-frag-coexist', { killHeatRefund: 2.5 });
     const sCo = createArenaState(
       80608,
       'ashrain',
@@ -1415,13 +1415,20 @@ describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optiona
     expect(applyUpgradeCard(sCo, 'chassis-kill-vent', [...FULL_POOL, cCo])).toBe(true);
     expect(applyUpgradeCard(sCo, cCo.id, [...FULL_POOL, cCo])).toBe(true);
     const kvRefund = sCo.killHeatRefund;
+    const kvCap = sCo.cardMods.killHeatRefundMaxPerSec;
     expect(kvRefund).toBeGreaterThan(0);
+    expect(kvCap).toBeGreaterThan(kvRefund);
     sCo.turret.heat = 60;
     const tgtCo = injectAsher(sCo, { x: TURRET_X, y: roadDistToY(240), hp: 10, maxHp: 10 });
     stepSim(sCo, { aimX: tgtCo.x, aimY: tgtCo.y, holdFire: true });
     expect(tgtCo.hp).toBe(0);
-    expect(sCo.turret.heat).toBeCloseTo(60 - kvRefund - 3, 4);
-    expect(sCo.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(3, 4);
+    const expectedCombined = Math.min(kvCap, kvRefund + 2.5);
+    expect(sCo.turret.heat).toBeCloseTo(60 - expectedCombined, 4);
+    expect(sCo.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(
+      expectedCombined - kvRefund,
+      4,
+    );
+    expect(sCo.cardMods.killHeatRefundBudget).toBeCloseTo(kvCap - expectedCombined, 4);
   });
 
   it('Fragility-e: preserves 98 base CardModifiers keys, omitted vs killHeatRefund=0 bit-identical hash parity, conditional hash sensitivity, and JSON round-trip determinism', () => {
@@ -1441,15 +1448,15 @@ describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optiona
     probe.cardMods.mutualFragilityKillHeatRefund = 0;
     probe.cardMods.mutualFragilityHeatRefundBudgetUsed = 0;
     expect(hashSimState(probe)).toBe(h0);
-    probe.cardMods.mutualFragilityKillHeatRefund = 4;
+    probe.cardMods.mutualFragilityKillHeatRefund = 2.5;
     const h1 = hashSimState(probe);
     expect(h1).not.toBe(h0);
-    probe.cardMods.mutualFragilityHeatRefundBudgetUsed = 4;
+    probe.cardMods.mutualFragilityHeatRefundBudgetUsed = 2.5;
     const h2 = hashSimState(probe);
     expect(h2).not.toBe(h1);
 
     // Mid-budget JSON round-trip determinism
-    const card = makeFragilityCard('ar-frag-rt', { killHeatRefund: 4 });
+    const card = makeFragilityCard('ar-frag-rt', { killHeatRefund: 2.5 });
     const sLive = createArenaState(
       80611,
       'ashrain',
@@ -1460,7 +1467,7 @@ describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optiona
     sLive.turret.heat = 60;
     injectAsher(sLive, { x: TURRET_X, y: roadDistToY(240), hp: 10, maxHp: 10 });
     stepSim(sLive, { aimX: TURRET_X, aimY: roadDistToY(240), holdFire: true });
-    expect(sLive.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(4, 4);
+    expect(sLive.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(2.5, 4);
 
     const sClone = JSON.parse(JSON.stringify(sLive)) as SimState;
     expect(hashSimState(sClone)).toBe(hashSimState(sLive));

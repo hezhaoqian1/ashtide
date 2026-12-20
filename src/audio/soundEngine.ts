@@ -2986,10 +2986,14 @@ export class ProceduralSoundEngine {
       case 'autocannon': {
         const base = dbToGain(-11);
         const clampedHeat = clamp01(heatRatio);
+        const redlineUpper =
+          redlineMaxRatio !== undefined && isFiniteNum(redlineMaxRatio)
+            ? clamp01(redlineMaxRatio)
+            : 0.9;
         const inRedline =
           typeof inRedlineOverride === 'boolean'
             ? inRedlineOverride
-            : clampedHeat >= 0.7 && clampedHeat <= 0.9;
+            : clampedHeat >= 0.7 && clampedHeat <= redlineUpper;
         const heatLift = clampedHeat > 0.7 ? 1 + ((clampedHeat - 0.7) / 0.3) * 0.22 : 1;
         const effectivePitch = pitch * heatLift;
         putTone(s, 0, T_TRI, 320, 120, 0.06, 0.001, base * (inRedline ? 0.88 : 0.8), effectivePitch);
@@ -4860,14 +4864,21 @@ export class ProceduralSoundEngine {
     return this.renderVoice(s.t[2], s.n[0], slot);
   }
 
-  playRedlineWarnPulse(heatRatio?: number): boolean {
+  playRedlineWarnPulse(heatRatio?: number, redlineMaxRatio?: number): boolean {
     this.z();
     if (!this.canSynthesize()) {
       return false;
     }
 
     const hasHeatRatio = heatRatio !== undefined && isFiniteNum(heatRatio);
-    const urgency = hasHeatRatio ? clamp01((heatRatio - 0.9) / 0.1) : 0;
+    const warnThreshold =
+      redlineMaxRatio !== undefined && isFiniteNum(redlineMaxRatio)
+        ? Math.max(clamp01(redlineMaxRatio), DANGER_HEAT_AUDIO_THRESHOLD)
+        : DANGER_HEAT_AUDIO_THRESHOLD;
+    const urgency =
+      hasHeatRatio && warnThreshold < 1
+        ? clamp01((heatRatio - warnThreshold) / (1 - warnThreshold))
+        : 0;
     const throttleMs = hasHeatRatio
       ? Math.round(520 - urgency * 240)
       : REDLINE_WARN_COOLDOWN_MS;

@@ -655,6 +655,14 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, cm.coldBoreColdShieldDamageMult);
   }
   h = hashFloat64(h, cm.coldBoreColdArmorShredBonus);
+  if (
+    cm.coldBorePierceBonus !== undefined &&
+    Number.isFinite(cm.coldBorePierceBonus) &&
+    cm.coldBorePierceBonus > 0
+  ) {
+    h = hashInt32(h, 0x43425031);
+    h = hashInt32(h, cm.coldBorePierceBonus);
+  }
   h = hashFloat64(h, cm.coldBoreHotThreshold);
   h = hashFloat64(h, cm.coldBoreHotDamageMult);
   h = hashFloat64(h, cm.corpseShrapnelRadius);
