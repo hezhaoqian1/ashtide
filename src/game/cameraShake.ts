@@ -23,6 +23,12 @@ const POST_BUDGET_SATURATION_MIN_ACTIVE_MS = 80;
 const MAX_CONTINUOUS_LIGHT_ACTIVE_MS = 380;
 const MAX_CONTINUOUS_ESCALATION_ACTIVE_MS = 260;
 const CALM_RESET_MS = 150;
+const MAX_SATURATION_COOLDOWN_MS = MAX_PULSE_DURATION_MS + 165;
+const MAX_HEAVY_COOLDOWN_MS = MAX_PULSE_DURATION_MS + 165;
+const HEAL_BUDGET = 1;
+const HEAL_SATURATION = 2;
+const HEAL_HEAVY = 4;
+const HEAL_REFRACTORY = 8;
 
 export type ShakeImpulseKind =
   | 'crit'
@@ -72,6 +78,27 @@ interface DampedPulseSlot {
   axisY: number;
   elapsedMs: number;
   durationMs: number;
+}
+
+function isValidPulseSlot(slot: DampedPulseSlot): boolean {
+  if (
+    !Number.isFinite(slot.amplitude) ||
+    slot.amplitude <= 0 ||
+    slot.amplitude > MAX_SHAKE_PX ||
+    !Number.isFinite(slot.axisX) ||
+    !Number.isFinite(slot.axisY) ||
+    Math.abs(slot.axisX) > 2 ||
+    Math.abs(slot.axisY) > 2 ||
+    !Number.isFinite(slot.elapsedMs) ||
+    slot.elapsedMs < 0 ||
+    !Number.isFinite(slot.durationMs) ||
+    slot.durationMs <= 0 ||
+    slot.durationMs > MAX_PULSE_DURATION_MS ||
+    slot.elapsedMs >= slot.durationMs
+  ) {
+    return false;
+  }
+  return Math.hypot(slot.axisX, slot.axisY) > 1e-6;
 }
 
 function clampValue(value: number, min: number, max: number): number {
@@ -137,6 +164,7 @@ export class CameraShakeController {
     dirAngleRad = DEFAULT_VERTICAL_ANGLE,
     durationMs = 150,
   ): number {
+    this.sanitizeState();
     if (!Number.isFinite(rawMagnitude) || rawMagnitude <= 0) {
       return 0;
     }
@@ -240,11 +268,12 @@ export class CameraShakeController {
   }
 
   public sample(dtMs: number, suspended = false, out?: MutableShakeOffset): ShakeOffset {
+    const healMask = this.sanitizeState();
     const safeDt = sanitizeCooldownDtMs(dtMs);
 
     // Trauma budget continues refilling during hitstop freeze (Audit Defect #5.3a),
     // while refractory cooldowns pause alongside frozen pulses so hitstop cannot eat calm rest windows (R25-1).
-    if (this.traumaBudgetUsed > 0 && safeDt > 0) {
+    if ((healMask & HEAL_BUDGET) === 0 && this.traumaBudgetUsed > 0 && safeDt > 0) {
       this.traumaBudgetUsed = Math.max(
         0,
         this.traumaBudgetUsed - (MAX_TRAUMA_PER_SEC * safeDt) / 1000,
@@ -269,7 +298,7 @@ export class CameraShakeController {
           anyActive = true;
         }
         if (!anyActive && this.continuousRefractoryMs <= 0) {
-          this.calmStreakMs += safeDt;
+          this.calmStreakMs = Math.min(CALM_RESET_MS, this.calmStreakMs + safeDt);
           if (this.calmStreakMs >= CALM_RESET_MS) {
             this.continuousActiveMs = 0;
           }
@@ -278,17 +307,17 @@ export class CameraShakeController {
       return this.writeZeroOffset(out);
     }
 
-    if (this.saturationCooldownMs > 0 && safeDt > 0) {
+    if ((healMask & HEAL_SATURATION) === 0 && this.saturationCooldownMs > 0 && safeDt > 0) {
       this.saturationCooldownMs = Math.max(0, this.saturationCooldownMs - safeDt);
     }
-    if (this.heavyCooldownMs > 0 && safeDt > 0) {
+    if ((healMask & HEAL_HEAVY) === 0 && this.heavyCooldownMs > 0 && safeDt > 0) {
       this.heavyCooldownMs = Math.max(0, this.heavyCooldownMs - safeDt);
       if (this.heavyCooldownMs === 0) {
         this.lastHeavyMag = 0;
       }
     }
     if (this.continuousRefractoryMs > 0) {
-      if (safeDt > 0) {
+      if ((healMask & HEAL_REFRACTORY) === 0 && safeDt > 0) {
         this.continuousRefractoryMs = Math.max(0, this.continuousRefractoryMs - safeDt);
       }
       return this.writeZeroOffset(out);
@@ -371,7 +400,7 @@ export class CameraShakeController {
           return this.writeZeroOffset(out);
         }
         if (calmStepMs > 0) {
-          this.calmStreakMs = calmStepMs;
+          this.calmStreakMs = Math.min(CALM_RESET_MS, calmStepMs);
           if (this.calmStreakMs >= CALM_RESET_MS) {
             this.continuousActiveMs = 0;
           }
@@ -379,7 +408,7 @@ export class CameraShakeController {
           this.calmStreakMs = 0;
         }
       } else {
-        this.calmStreakMs += safeDt;
+        this.calmStreakMs = Math.min(CALM_RESET_MS, this.calmStreakMs + safeDt);
         if (this.calmStreakMs >= CALM_RESET_MS) {
           this.continuousActiveMs = 0;
         }
@@ -409,7 +438,7 @@ export class CameraShakeController {
     const sumY = domAxisY * totalScalar;
 
     const mag = Math.hypot(sumX, sumY);
-    if (mag < ZERO_SNAP_EPSILON) {
+    if (!Number.isFinite(mag) || mag < ZERO_SNAP_EPSILON) {
       return this.writeZeroOffset(out);
     }
     let rx = sumX;
@@ -419,12 +448,17 @@ export class CameraShakeController {
       rx = sumX * scale;
       ry = sumY * scale;
     }
+    if (!Number.isFinite(rx) || !Number.isFinite(ry)) {
+      return this.writeZeroOffset(out);
+    }
+    const cleanX = rx === 0 ? 0 : rx;
+    const cleanY = ry === 0 ? 0 : ry;
     if (out !== undefined) {
-      out.x = rx;
-      out.y = ry;
+      out.x = cleanX;
+      out.y = cleanY;
       return out;
     }
-    return { x: rx, y: ry };
+    return { x: cleanX, y: cleanY };
   }
 
   public reset(): void {
@@ -440,9 +474,18 @@ export class CameraShakeController {
   }
 
   public getActivePulseCount(): number {
+    if (
+      !Number.isFinite(this.continuousRefractoryMs) ||
+      this.continuousRefractoryMs !== 0 ||
+      !Number.isFinite(this.continuousActiveMs) ||
+      this.continuousActiveMs < 0
+    ) {
+      return 0;
+    }
     let count = 0;
     for (let i = 0; i < this.pulses.length; i += 1) {
-      if (this.pulses[i]!.active) {
+      const slot = this.pulses[i]!;
+      if (slot.active && isValidPulseSlot(slot)) {
         count += 1;
       }
     }
@@ -450,15 +493,141 @@ export class CameraShakeController {
   }
 
   public getTraumaBudgetUsed(): number {
-    return this.traumaBudgetUsed;
+    if (
+      !Number.isFinite(this.traumaBudgetUsed) ||
+      this.traumaBudgetUsed < 0 ||
+      this.traumaBudgetUsed > MAX_TRAUMA_PER_SEC
+    ) {
+      return MAX_TRAUMA_PER_SEC;
+    }
+    return this.traumaBudgetUsed === 0 ? 0 : this.traumaBudgetUsed;
   }
 
   public getContinuousActiveMs(): number {
-    return this.continuousActiveMs;
+    if (
+      !Number.isFinite(this.continuousRefractoryMs) ||
+      this.continuousRefractoryMs < 0 ||
+      this.continuousRefractoryMs > SHAKE_REFRACTORY_MS ||
+      !Number.isFinite(this.continuousActiveMs) ||
+      this.continuousActiveMs <= 0
+    ) {
+      return 0;
+    }
+    return this.continuousActiveMs > MAX_CONTINUOUS_ACTIVE_MS
+      ? MAX_CONTINUOUS_ACTIVE_MS
+      : this.continuousActiveMs;
   }
 
   public getRefractoryRemainingMs(): number {
-    return this.continuousRefractoryMs;
+    if (
+      !Number.isFinite(this.continuousRefractoryMs) ||
+      this.continuousRefractoryMs < 0 ||
+      this.continuousRefractoryMs > SHAKE_REFRACTORY_MS ||
+      !Number.isFinite(this.continuousActiveMs) ||
+      this.continuousActiveMs < 0
+    ) {
+      return SHAKE_REFRACTORY_MS;
+    }
+    return this.continuousRefractoryMs === 0 ? 0 : this.continuousRefractoryMs;
+  }
+
+  private sanitizeState(): number {
+    let healMask = 0;
+
+    if (!Number.isFinite(this.traumaBudgetUsed) || this.traumaBudgetUsed < 0) {
+      this.traumaBudgetUsed = MAX_TRAUMA_PER_SEC;
+      healMask |= HEAL_BUDGET;
+    } else if (this.traumaBudgetUsed > MAX_TRAUMA_PER_SEC) {
+      this.traumaBudgetUsed = MAX_TRAUMA_PER_SEC;
+    } else if (this.traumaBudgetUsed === 0) {
+      this.traumaBudgetUsed = 0;
+    }
+
+    if (this.orthoSign !== 1 && this.orthoSign !== -1) {
+      this.orthoSign = 1;
+    }
+
+    if (!Number.isFinite(this.saturationCooldownMs) || this.saturationCooldownMs < 0) {
+      this.saturationCooldownMs = MAX_SATURATION_COOLDOWN_MS;
+      healMask |= HEAL_SATURATION;
+    } else if (this.saturationCooldownMs > MAX_SATURATION_COOLDOWN_MS) {
+      this.saturationCooldownMs = MAX_SATURATION_COOLDOWN_MS;
+    } else if (this.saturationCooldownMs === 0) {
+      this.saturationCooldownMs = 0;
+    }
+
+    if (!Number.isFinite(this.heavyCooldownMs) || this.heavyCooldownMs < 0) {
+      this.heavyCooldownMs = MAX_HEAVY_COOLDOWN_MS;
+      this.lastHeavyMag = MAX_SHAKE_PX;
+      healMask |= HEAL_HEAVY;
+    } else if (this.heavyCooldownMs > MAX_HEAVY_COOLDOWN_MS) {
+      this.heavyCooldownMs = MAX_HEAVY_COOLDOWN_MS;
+      this.lastHeavyMag = MAX_SHAKE_PX;
+    } else if (this.heavyCooldownMs === 0) {
+      this.heavyCooldownMs = 0;
+    }
+
+    if (
+      !Number.isFinite(this.lastHeavyMag) ||
+      this.lastHeavyMag < 0 ||
+      this.lastHeavyMag > MAX_SHAKE_PX
+    ) {
+      this.lastHeavyMag = this.heavyCooldownMs > 0 ? MAX_SHAKE_PX : 0;
+    } else if (this.lastHeavyMag === 0) {
+      this.lastHeavyMag = 0;
+    }
+
+    if (
+      !Number.isFinite(this.calmStreakMs) ||
+      this.calmStreakMs <= 0 ||
+      this.calmStreakMs > CALM_RESET_MS
+    ) {
+      this.calmStreakMs = 0;
+    }
+
+    const badContinuousActive =
+      !Number.isFinite(this.continuousActiveMs) || this.continuousActiveMs < 0;
+    if (!Number.isFinite(this.continuousRefractoryMs) || this.continuousRefractoryMs < 0) {
+      this.clearActivePulses();
+      this.continuousActiveMs = 0;
+      this.calmStreakMs = 0;
+      this.continuousRefractoryMs = SHAKE_REFRACTORY_MS;
+      healMask |= HEAL_REFRACTORY;
+    } else if (this.continuousRefractoryMs > SHAKE_REFRACTORY_MS) {
+      this.clearActivePulses();
+      this.continuousActiveMs = 0;
+      this.calmStreakMs = 0;
+      this.continuousRefractoryMs = SHAKE_REFRACTORY_MS;
+    } else if (this.continuousRefractoryMs === 0) {
+      this.continuousRefractoryMs = 0;
+    }
+
+    if (badContinuousActive) {
+      this.clearActivePulses();
+      this.continuousActiveMs = 0;
+      this.calmStreakMs = 0;
+      this.continuousRefractoryMs = SHAKE_REFRACTORY_MS;
+      healMask |= HEAL_REFRACTORY;
+    } else if (this.continuousActiveMs > MAX_CONTINUOUS_ACTIVE_MS) {
+      this.continuousActiveMs = MAX_CONTINUOUS_ACTIVE_MS;
+    } else if (this.continuousActiveMs === 0) {
+      this.continuousActiveMs = 0;
+    }
+
+    for (let i = 0; i < this.pulses.length; i += 1) {
+      const slot = this.pulses[i]!;
+      if (!slot.active) {
+        continue;
+      }
+      if (!isValidPulseSlot(slot)) {
+        slot.active = false;
+        slot.sampledOnce = false;
+      } else if (slot.elapsedMs === 0) {
+        slot.elapsedMs = 0;
+      }
+    }
+
+    return healMask;
   }
 
   private writeZeroOffset(out?: MutableShakeOffset): ShakeOffset {

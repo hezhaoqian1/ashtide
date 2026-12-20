@@ -11023,3 +11023,1193 @@ describe('[R98-3] buildDeterminismVerificationReport & runDeterminismVerificatio
     expect(allowedReport.mismatches).toEqual([]);
   });
 });
+
+describe('[R101-5] Fail-closed difficultyGate formatting, partial threshold override preservation, and summary-vs-warning variance parity', () => {
+  type SpreadInput = Parameters<typeof formatComparableHighVarianceWarning>[0];
+
+  const makeSummaryFixture = (difficultyGate: unknown): PlaytestRunReport => ({
+    schemaVersion: 1,
+    timestampIso: '2026-12-20T00:00:00.000Z',
+    url: 'http://127.0.0.1:4173/?seed=20261129',
+    mode: 'normal',
+    policy: 'dumb',
+    noHitstop: false,
+    ticksPerFrame: 1,
+    environment: {
+      gitCommit: '01234567',
+      gitDirty: false,
+      gameTreeHash: 'abcdef123456',
+      gameDirty: false,
+      qaHarnessTreeHash: '123456abcdef',
+      qaHarnessDirty: false,
+      phaserMode: 'slim',
+      unlockAllCards: false,
+      startTide: null,
+      screenshotsEnabled: false,
+      pace: 'fast',
+      policy: 'dumb',
+      policyVersion: 'dumb-v1',
+      chromeFlags: ['--headless=new'],
+      chromeVersion: 'HeadlessChrome/158.0.0.0',
+      rendererType: 'webgl2',
+      webglVendor: 'Google Inc.',
+      webglRenderer: 'ANGLE',
+      crossOriginIsolated: true,
+      timerResolutionMs: 0.005,
+      reducedMotion: false,
+      nodeVersion: 'v22.0.0',
+      platform: 'win32',
+      viewport: {
+        width: 540,
+        height: 960,
+        dpr: 1,
+        mobile: false,
+        backingWidth: 540,
+        backingHeight: 960,
+        textResolution: 1,
+      },
+    },
+    gameplay: {
+      outcome: 'defeat',
+      turretId: 'ashrain',
+      simTurretId: 'ashrain',
+      policy: 'dumb',
+      selectedTurretConfirmed: 'ashrain',
+      unlockedCardCount: 16,
+      metaLoadStatus: 'ok',
+      seed: 20261129,
+      requestedSeed: 20261129,
+      startTide: null,
+      requestedStartTide: null,
+      stressTargetCount: null,
+      finalHp: 0,
+      maxHp: 100,
+      finalTide: 1,
+      finalTick: 10,
+      renderedFrames: 10,
+      warmupFrames: 0,
+      measuredFrames: 10,
+      combatFrames: 10,
+      kills: 5,
+      overheatCount: 0,
+      redlineFrames: 0,
+      redlineFrameRatio: 0,
+      overheatedFrames: 0,
+      overheatedFrameRatio: 0,
+      throttleTierFrames: [0, 10, 0, 0],
+      throttleDownCount: 0,
+      throttleUpCount: 0,
+      observedThrottleChanges: 0,
+      upgradesPickedCount: 0,
+      upgradesPicked: [],
+      appliedUpgrades: [],
+      preAppliedUpgrades: [],
+      bossEncountered: false,
+      bossDisplayName: null,
+      bossEncounters: [],
+      tideTimeline: [
+        {
+          tide: 1,
+          startTick: 0,
+          endTick: 10,
+          hpStart: 100,
+          hpEnd: 0,
+          hpLost: 100,
+          killsInTide: 5,
+          overheatsInTide: 0,
+          peakConcurrent: 4,
+          combatFrames: 10,
+          redlineFrames: 0,
+          overheatedFrames: 0,
+          throttleTierFrames: [0, 10, 0, 0],
+        },
+      ],
+      peakConcurrentByTide: { '1': 4 },
+      damageOverlapsPeak: 0,
+      consoleErrorCount: 0,
+      seenAshlingKinds: { crawler: 5 },
+      offeredCardIds: {},
+      unrecognizedAshlingKinds: [],
+      unrecognizedOfferedCardIds: [],
+      lastRunAshEarned: 0,
+      deathContext: null,
+    },
+    difficultyGate: difficultyGate as PlaytestRunReport['difficultyGate'],
+    performance: {
+      wallDurationMs: 40,
+      combatWallDurationMs: 40,
+      screenshotPauseMs: 0,
+      warmupFrames: 0,
+      measuredFrames: 10,
+      hitstopFrozenFrames: 0,
+      hitstopFrozenFrameRatio: 0,
+      effectiveFps: 250,
+      combatEffectiveFps: 250,
+      rafDtMs: { count: 9, min: 4, avg: 4, p50: 4, p95: 4, p99: 4, max: 4 },
+      frameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+      combatRafDtMs: { count: 9, min: 4, avg: 4, p50: 4, p95: 4, p99: 4, max: 4 },
+      combatFrameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+      simActiveCombatFrameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+      perfByTide: {
+        '1': {
+          combatFrames: 10,
+          simActiveCombatFrames: 10,
+          peakConcurrent: 4,
+          frameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+          simActiveFrameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+        },
+      },
+      longTaskCount: 0,
+      maxLongTaskMs: 0,
+      bootLongTaskCount: 0,
+      bootMaxLongTaskMs: 0,
+      combatLongTaskCount: 0,
+      combatMaxLongTaskMs: 0,
+      combatLongTasks: [],
+      heapSamplesMb: [20],
+      heapTimeline: [{ frame: 10, usedMb: 20 }],
+      heapPeakMb: 20,
+      cdpJsHeapUsedMb: 20,
+      cdpJsHeapTotalMb: 32,
+      cdpPostGcStartMb: 18,
+      cdpPostGcStartFrame: 0,
+      cdpPostGcEndMb: 20,
+      cdpPostGcEndFrame: 10,
+      cdpRetainedDeltaMb: 2,
+      cdpHeapTimeline: [
+        { frame: 0, tide: 1, usedMb: 18 },
+        { frame: 10, tide: 1, usedMb: 20 },
+      ],
+      heapSummarySource: 'cdp_timeline',
+      heapSummary: { startMb: 18, peakMb: 20, endMb: 20, slopeMbPer1kFrames: 200 },
+      cdpHeapSummary: { startMb: 18, peakMb: 20, endMb: 20, slopeMbPer1kFrames: 200 },
+    },
+    screenshots: [],
+    consoleErrors: [],
+  });
+
+  const makeMetric = (
+    spreadRatio: number,
+    highVarianceWarning: unknown,
+    overrides?: { readonly count?: number; readonly min?: number; readonly median?: number; readonly max?: number },
+  ) => {
+    const min = overrides?.min ?? 1.5;
+    const median = overrides?.median ?? 1.5;
+    const max = overrides?.max ?? Number((min + median * (Number.isFinite(spreadRatio) ? spreadRatio : 0)).toFixed(4));
+    return {
+      count: overrides?.count ?? 3,
+      min,
+      median,
+      max,
+      spreadRatio,
+      highVarianceWarning,
+    };
+  };
+
+  it('[Hole 1A] fails closed on non-boolean passed when evaluated=false and invalid hpLostThroughTide10 when evaluated=true', () => {
+    // 1. evaluated=false with non-boolean or inherited passed MUST render <invalid>, NEVER N/A
+    for (const badPassed of ['corrupt', undefined, null, 0, 1, {}] as unknown[]) {
+      const out = formatRunSummary(
+        'BadPassedNotEval',
+        makeSummaryFixture({
+          evaluated: false,
+          passed: badPassed,
+          alarms: [],
+          hpLostThroughTide9: null,
+          hpLostThroughTide10: null,
+          hpByTide: {},
+        }),
+      );
+      expect(out, `passed=${String(badPassed)} must not print N/A`).not.toContain('difficultyGate: N/A');
+      expect(out, `passed=${String(badPassed)} must print <invalid>`).toContain('difficultyGate: <invalid>');
+    }
+
+    const inheritedPassedGate = Object.assign(
+      Object.create({ passed: true }) as Record<string, unknown>,
+      {
+        evaluated: false,
+        alarms: [],
+        hpLostThroughTide9: 0,
+        hpLostThroughTide10: 0,
+        hpByTide: {},
+      },
+    );
+    const inheritedPassedOut = formatRunSummary('ProtoPassed', makeSummaryFixture(inheritedPassedGate));
+    expect(inheritedPassedOut).not.toContain('difficultyGate: N/A');
+    expect(inheritedPassedOut).toContain('difficultyGate: <invalid>');
+
+    // 2. evaluated=true, passed=true, alarms=[] with missing/null/non-finite/negative/inherited hpLostThroughTide10 MUST NOT print PASS
+    const badHpLostCases: readonly [string, Record<string, unknown>][] = [
+      ['missing', { evaluated: true, passed: true, alarms: [], hpByTide: {} }],
+      ['null', { evaluated: true, passed: true, alarms: [], hpLostThroughTide10: null, hpByTide: {} }],
+      ['undefined', { evaluated: true, passed: true, alarms: [], hpLostThroughTide10: undefined, hpByTide: {} }],
+      ['NaN', { evaluated: true, passed: true, alarms: [], hpLostThroughTide10: Number.NaN, hpByTide: {} }],
+      ['Infinity', { evaluated: true, passed: true, alarms: [], hpLostThroughTide10: Number.POSITIVE_INFINITY, hpByTide: {} }],
+      ['negative', { evaluated: true, passed: true, alarms: [], hpLostThroughTide10: -1, hpByTide: {} }],
+      ['string', { evaluated: true, passed: true, alarms: [], hpLostThroughTide10: '10', hpByTide: {} }],
+      [
+        'inherited',
+        Object.assign(Object.create({ hpLostThroughTide10: 10 }) as Record<string, unknown>, {
+          evaluated: true,
+          passed: true,
+          alarms: [],
+          hpByTide: {},
+        }),
+      ],
+    ];
+    for (const [label, gate] of badHpLostCases) {
+      const out = formatRunSummary(`EvalBadHp-${label}`, makeSummaryFixture(gate));
+      expect(out, `case=${label} must not print PASS`).not.toContain('difficultyGate: PASS');
+      expect(out, `case=${label} must print <invalid>`).toContain('difficultyGate: <invalid>');
+    }
+
+    // 3. evaluated=false, passed=true with invalid hpLostThroughTide10 (-5, NaN, missing) MUST NOT print N/A
+    for (const badNotEvalHp of [-5, Number.NaN, Number.POSITIVE_INFINITY, 'bad'] as unknown[]) {
+      const out = formatRunSummary(
+        'NotEvalBadHp',
+        makeSummaryFixture({
+          evaluated: false,
+          passed: true,
+          alarms: [],
+          hpLostThroughTide10: badNotEvalHp,
+          hpByTide: {},
+        }),
+      );
+      expect(out).not.toContain('difficultyGate: N/A');
+      expect(out).toContain('difficultyGate: <invalid>');
+    }
+
+    // 4. Positive controls: valid evaluated=true PASS and valid evaluated=false N/A (0 or null)
+    const validPass = formatRunSummary(
+      'ValidPassZero',
+      makeSummaryFixture({
+        evaluated: true,
+        passed: true,
+        alarms: [],
+        hpLostThroughTide9: 0,
+        hpLostThroughTide10: 0,
+        hpByTide: { '1': 100 },
+      }),
+    );
+    expect(validPass).toContain('difficultyGate: PASS (T1-T10 hpLost=0)');
+
+    const validNotEvalZero = formatRunSummary(
+      'ValidNotEvalZero',
+      makeSummaryFixture({
+        evaluated: false,
+        passed: true,
+        alarms: [],
+        hpLostThroughTide9: 0,
+        hpLostThroughTide10: 0,
+        hpByTide: {},
+      }),
+    );
+    expect(validNotEvalZero).toContain('difficultyGate: N/A (T1-T10 hpLost=0)');
+
+    const validNotEvalNull = formatRunSummary(
+      'ValidNotEvalNull',
+      makeSummaryFixture({
+        evaluated: false,
+        passed: true,
+        alarms: [],
+        hpLostThroughTide9: null,
+        hpLostThroughTide10: null,
+        hpByTide: {},
+      }),
+    );
+    expect(validNotEvalNull).toContain('difficultyGate: N/A (T1-T10 hpLost=n/a)');
+  });
+
+  it('[Hole 1B] fails closed on malformed alarm entries and flags contradictory evaluated/passed state when alarms.length > 0', () => {
+    // 1. Malformed alarm entries (including sparse hole) MUST render '  <invalid>' (never '  undefined', '  123', blank, or inherited message)
+    const malformedAlarms: unknown[] = [
+      {},
+      { message: '' },
+      { message: '   ' },
+      { message: 123 },
+      Object.create({ message: 'inherited-alarm-msg' }),
+      null,
+    ];
+    malformedAlarms.length = 7; // index 6 is a sparse hole
+    const malformedSummary = formatRunSummary(
+      'MalformedAlarms',
+      makeSummaryFixture({
+        evaluated: true,
+        passed: false,
+        alarms: malformedAlarms,
+        hpLostThroughTide9: 0,
+        hpLostThroughTide10: 0,
+        hpByTide: { '1': 100 },
+      }),
+    );
+    const alarmLines = malformedSummary
+      .split('\n')
+      .filter((line) => line.startsWith('  ') && !/^  (?:gameplay|hpByTide|peaksByTide|coverage|perf|screenshots)/.test(line));
+    expect(alarmLines).toEqual([
+      '  <invalid>',
+      '  <invalid>',
+      '  <invalid>',
+      '  <invalid>',
+      '  <invalid>',
+      '  <invalid>',
+      '  <invalid>',
+    ]);
+    expect(malformedSummary).not.toContain('  undefined');
+    expect(malformedSummary).not.toContain('  123');
+    expect(malformedSummary).not.toContain('inherited-alarm-msg');
+
+    // 2. Contradictory evaluated/passed with alarms.length > 0 MUST prepend fail-closed difficultyGate: <invalid> line AND keep printing alarms
+    const contradictoryCases: readonly [string, Record<string, unknown>, string][] = [
+      [
+        'eval-false-pass-true',
+        {
+          evaluated: false,
+          passed: true,
+          alarms: [{ message: '[DIFFICULTY ALARM] contradiction A' }],
+        },
+        '  [DIFFICULTY ALARM] contradiction A',
+      ],
+      [
+        'eval-true-pass-true',
+        {
+          evaluated: true,
+          passed: true,
+          alarms: [{ message: '[DIFFICULTY ALARM] contradiction B' }],
+        },
+        '  [DIFFICULTY ALARM] contradiction B',
+      ],
+      [
+        'eval-true-pass-corrupt-bad-msg',
+        {
+          evaluated: true,
+          passed: 'corrupt',
+          alarms: [{ message: '   ' }],
+        },
+        '  <invalid>',
+      ],
+      [
+        'inherited-eval-pass',
+        Object.assign(Object.create({ evaluated: true, passed: false }) as Record<string, unknown>, {
+          alarms: [{ message: '[DIFFICULTY ALARM] contradiction C' }],
+        }),
+        '  [DIFFICULTY ALARM] contradiction C',
+      ],
+    ];
+    for (const [label, gate, expectedAlarmLine] of contradictoryCases) {
+      const out = formatRunSummary(`Contra-${label}`, makeSummaryFixture(gate));
+      const lines = out.split('\n');
+      const invalidIdx = lines.findIndex(
+        (l) => l.includes('difficultyGate: <invalid>') && l.includes('inconsistent: alarms=1'),
+      );
+      const alarmIdx = lines.indexOf(expectedAlarmLine);
+      expect(invalidIdx, `${label} must prepend invalid inconsistency line`).toBeGreaterThan(-1);
+      expect(alarmIdx, `${label} must still render alarm line`).toBeGreaterThan(invalidIdx);
+    }
+
+    // 3. Positive control: honest evaluated=true, passed=false with valid alarm prints alarm cleanly without <invalid>
+    const validAlarmOut = formatRunSummary(
+      'ValidAlarm',
+      makeSummaryFixture({
+        evaluated: true,
+        passed: false,
+        alarms: [{ message: '[DIFFICULTY ALARM] honest alarm' }],
+        hpLostThroughTide9: 0,
+        hpLostThroughTide10: 0,
+        hpByTide: { '1': 100 },
+      }),
+    );
+    expect(validAlarmOut).toContain('  [DIFFICULTY ALARM] honest alarm');
+    expect(validAlarmOut).not.toContain('difficultyGate: <invalid>');
+  });
+
+  it('[Sub-Bug 2] preserves un-overridden result.thresholds fields on empty {} or partial overrides in both warning and summary formatters', () => {
+    const customFlaggedRes = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.05, p95: 0.1, p99: 0.15 },
+      spread: makeMetric(0.08, true),
+      p50HighVarianceWarning: true,
+      tailHighVarianceWarning: true,
+      tailSpread: {
+        p95: makeMetric(0.12, true),
+        p99: makeMetric(0.18, true),
+      },
+    } as unknown as SpreadInput;
+
+    // 1. Empty options {} MUST NOT discard result.thresholds
+    const emptyOptsWarn = formatComparableHighVarianceWarning(customFlaggedRes, undefined, {});
+    expect(emptyOptsWarn).not.toBeNull();
+    expect(emptyOptsWarn!).toContain('p50=8.0% (> 5%)');
+    expect(emptyOptsWarn!).toContain('p95=12.0% (> 10%)');
+    expect(emptyOptsWarn!).toContain('p99=18.0% (> 15%)');
+    expect(emptyOptsWarn!).not.toContain('flagged metric(s)');
+
+    // 2. Partial monotonic p95 override MUST preserve result.thresholds.p50 (5%) and result.thresholds.p99 (15%)
+    const partialP95Warn = formatComparableHighVarianceWarning(customFlaggedRes, undefined, {
+      tailP95WarnThresholdRatio: 0.14,
+    });
+    expect(partialP95Warn).not.toBeNull();
+    expect(partialP95Warn!).toContain('p50=8.0% (> 5%)');
+    expect(partialP95Warn!).toContain('p99=18.0% (> 15%)');
+    expect(partialP95Warn!).toContain('flagged metric(s): p95(spreadRatio=12.0%)');
+
+    // 3. Partial monotonic p50 override MUST preserve result.thresholds.p95 (10%) and result.thresholds.p99 (15%)
+    const partialP50Warn = formatComparableHighVarianceWarning(customFlaggedRes, 0.1);
+    expect(partialP50Warn).not.toBeNull();
+    expect(partialP50Warn!).toContain('p95=12.0% (> 10%)');
+    expect(partialP50Warn!).toContain('p99=18.0% (> 15%)');
+    expect(partialP50Warn!).toContain('flagged metric(s): p50(spreadRatio=8.0%)');
+
+    // 4. Partial p99 override MUST preserve result.thresholds.p50 (5%) and result.thresholds.p95 (10%)
+    const partialP99Warn = formatComparableHighVarianceWarning(customFlaggedRes, undefined, {
+      tailP99WarnThresholdRatio: 0.5,
+    });
+    expect(partialP99Warn).not.toBeNull();
+    expect(partialP99Warn!).toContain('p50=8.0% (> 5%)');
+    expect(partialP99Warn!).toContain('p95=12.0% (> 10%)');
+    expect(partialP99Warn!).toContain('flagged metric(s): p99(spreadRatio=18.0%)');
+
+    // 5. Prototype-polluted options (including global Object.prototype) MUST NOT override result.thresholds
+    const protoOpts = Object.create({
+      tailP95WarnThresholdRatio: 0.9,
+      tailP99WarnThresholdRatio: 0.9,
+    }) as Parameters<typeof formatComparableHighVarianceWarning>[2];
+    const protoOptsWarn = formatComparableHighVarianceWarning(customFlaggedRes, undefined, protoOpts);
+    expect(protoOptsWarn).not.toBeNull();
+    expect(protoOptsWarn!).toContain('p50=8.0% (> 5%)');
+    expect(protoOptsWarn!).toContain('p95=12.0% (> 10%)');
+    expect(protoOptsWarn!).toContain('p99=18.0% (> 15%)');
+
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'tailP95WarnThresholdRatio', {
+      value: 0.9,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const globalProtoWarn = formatComparableHighVarianceWarning(customFlaggedRes, undefined, {});
+      expect(globalProtoWarn).not.toBeNull();
+      expect(globalProtoWarn!).toContain('p50=8.0% (> 5%)');
+      expect(globalProtoWarn!).toContain('p95=12.0% (> 10%)');
+      expect(globalProtoWarn!).toContain('p99=18.0% (> 15%)');
+    } finally {
+      delete objProto['tailP95WarnThresholdRatio'];
+    }
+
+    // 6. formatComparableMultiRunSpreadSummary shares identical threshold merge logic on tampered false flags
+    const tamperedCustomRes = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.05, p95: 0.1, p99: 0.15 },
+      spread: makeMetric(0.08, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.12, false),
+        p99: makeMetric(0.05, false),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(tamperedCustomRes)).toContain(
+      'highVarianceWarning=true tailHighVarianceWarning=true',
+    );
+    expect(formatComparableMultiRunSpreadSummary(tamperedCustomRes, undefined, {})).toContain(
+      'highVarianceWarning=true tailHighVarianceWarning=true',
+    );
+    expect(
+      formatComparableMultiRunSpreadSummary(tamperedCustomRes, undefined, {
+        tailP95WarnThresholdRatio: 0.15,
+      }),
+    ).toContain('highVarianceWarning=true tailHighVarianceWarning=false');
+  });
+
+  it('[Sub-Bug 3] never returns null on non-boolean highVarianceWarning flags or tampered false flags with exceeded spreadRatio / Infinity / min <= 0', () => {
+    // 1. Non-boolean own p50HighVarianceWarning / tailHighVarianceWarning / metric highVarianceWarning MUST emit <invalid> warning (never null)
+    const badFlagCases: readonly [string, unknown][] = [
+      ['string-true', 'true'],
+      ['string-false', 'false'],
+      ['null', null],
+      ['own-undefined', undefined],
+      ['number-1', 1],
+      ['null-proto-obj', Object.create(null)],
+    ];
+    for (const [label, badFlag] of badFlagCases) {
+      const badTopP50 = {
+        comparable: true,
+        issues: [],
+        spread: makeMetric(0.02, false),
+        p50HighVarianceWarning: badFlag,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const w1 = formatComparableHighVarianceWarning(badTopP50);
+      expect(w1, `bad p50HighVarianceWarning=${label} must not return null`).not.toBeNull();
+      expect(w1!).toContain('HIGH VARIANCE WARNING:');
+      expect(w1!).toContain('<invalid>');
+      expect(formatComparableMultiRunSpreadSummary(badTopP50)).toContain('highVarianceWarning=<invalid>');
+
+      const badTopTail = {
+        comparable: true,
+        issues: [],
+        spread: makeMetric(0.02, false),
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: badFlag,
+      } as unknown as SpreadInput;
+      const w2 = formatComparableHighVarianceWarning(badTopTail);
+      expect(w2, `bad tailHighVarianceWarning=${label} must not return null`).not.toBeNull();
+      expect(w2!).toContain('HIGH VARIANCE WARNING:');
+      expect(w2!).toContain('<invalid>');
+      expect(formatComparableMultiRunSpreadSummary(badTopTail)).toContain('tailHighVarianceWarning=<invalid>');
+
+      const badMetricFlag = {
+        comparable: true,
+        issues: [],
+        spread: makeMetric(0.02, false),
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+        tailSpread: {
+          p95: makeMetric(0.05, badFlag),
+          p99: makeMetric(0.05, false),
+        },
+      } as unknown as SpreadInput;
+      const w3 = formatComparableHighVarianceWarning(badMetricFlag);
+      expect(w3, `bad p95.highVarianceWarning=${label} must not return null`).not.toBeNull();
+      expect(w3!).toContain('HIGH VARIANCE WARNING:');
+      expect(w3!).toContain('<invalid>');
+      expect(formatComparableMultiRunSpreadSummary(badMetricFlag)).toContain('tailHighVarianceWarning=<invalid>');
+    }
+
+    // 2. Tampered highVarianceWarning: false with spreadRatio > metricThreshold MUST emit warning (both with and without result.thresholds)
+    const tamperedDefaultP50 = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.25, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const tamperedDefaultWarn = formatComparableHighVarianceWarning(tamperedDefaultP50);
+    expect(tamperedDefaultWarn).not.toBeNull();
+    expect(tamperedDefaultWarn!).toContain('HIGH VARIANCE WARNING:');
+    expect(tamperedDefaultWarn!).toContain('p50');
+    expect(tamperedDefaultWarn!).toContain('25.0% > 15%');
+    expect(tamperedDefaultWarn!).toContain('highVarianceWarning=false');
+
+    const tamperedCustomTail = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.05, p95: 0.1, p99: 0.15 },
+      spread: makeMetric(0.02, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      simActiveTailSpread: {
+        p95: makeMetric(0.04, false),
+        p99: makeMetric(0.2, false),
+      },
+    } as unknown as SpreadInput;
+    const tamperedTailWarn = formatComparableHighVarianceWarning(tamperedCustomTail);
+    expect(tamperedTailWarn).not.toBeNull();
+    expect(tamperedTailWarn!).toContain('simActive.p99');
+    expect(tamperedTailWarn!).toContain('20.0% > 15%');
+    expect(tamperedTailWarn!).toContain('highVarianceWarning=false');
+    expect(formatComparableMultiRunSpreadSummary(tamperedCustomTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=true',
+    );
+
+    // 3. Tampered highVarianceWarning: false with Infinity spreadRatio or min <= 0 MUST emit warning (never null)
+    const tamperedInf = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(Number.POSITIVE_INFINITY, false, { min: 0, median: 0, max: 1.5 }),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const infWarn = formatComparableHighVarianceWarning(tamperedInf);
+    expect(infWarn).not.toBeNull();
+    expect(infWarn!).toContain('HIGH VARIANCE WARNING:');
+    expect(infWarn!).toContain('Infinity > 15%');
+    expect(formatComparableMultiRunSpreadSummary(tamperedInf)).toContain('highVarianceWarning=true');
+
+    const tamperedZeroMin = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0, false, { min: 0, median: 0, max: 0 }),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const zeroMinWarn = formatComparableHighVarianceWarning(tamperedZeroMin);
+    expect(zeroMinWarn).not.toBeNull();
+    expect(zeroMinWarn!).toContain('HIGH VARIANCE WARNING:');
+    expect(zeroMinWarn!).toContain('min=0ms <= 0ms');
+    expect(formatComparableMultiRunSpreadSummary(tamperedZeroMin)).toContain('highVarianceWarning=true');
+
+    // 4. Clean comparable=false with count=0 (incomparable early return) still returns null, while comparable=false with count>=2 & exceeded/invalid fails closed
+    const incomparableClean = {
+      comparable: false,
+      issues: ['viewport mismatch'],
+      spread: makeMetric(0, false, { count: 0, min: 0, median: 0, max: 0 }),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(incomparableClean)).toBeNull();
+
+    const incomparableBadFlag = {
+      comparable: false,
+      issues: ['viewport mismatch'],
+      spread: makeMetric(0.02, 'corrupt'),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const incomparableBadWarn = formatComparableHighVarianceWarning(incomparableBadFlag);
+    expect(incomparableBadWarn).not.toBeNull();
+    expect(incomparableBadWarn!).toContain('<invalid>');
+  });
+});
+
+describe('[R101-5 R2 / R102-7] Monotonic thresholds, fail-closed corrupted thresholds, -Infinity min, partial-tail guard, and threshold provenance visibility', () => {
+  type SpreadInput = Parameters<typeof formatComparableHighVarianceWarning>[0];
+
+  const makeMetric = (
+    spreadRatio: number,
+    highVarianceWarning: unknown,
+    overrides?: { readonly count?: number; readonly min?: number; readonly median?: number; readonly max?: number },
+  ) => {
+    const min = overrides?.min ?? 1.5;
+    const median = overrides?.median ?? 1.5;
+    const max =
+      overrides?.max ??
+      Number((min + median * (Number.isFinite(spreadRatio) ? spreadRatio : 0)).toFixed(4));
+    return {
+      count: overrides?.count ?? 3,
+      min,
+      median,
+      max,
+      spreadRatio,
+      highVarianceWarning,
+    };
+  };
+
+  it('[Item 1 / P1] rejects inverted result.thresholds (p95 < p50 || p99 < p95) and prevents inverted or invalid partial overrides from bypassing monotonic thresholds', () => {
+    // 1. Inverted result.thresholds ({0.5, 0.2, 0.1}) with spreadRatio=0.30 tampered false MUST fall back to defaults (15%/25%/35%)
+    const invertedAll = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.5, p95: 0.2, p99: 0.1 },
+      spread: makeMetric(0.3, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const invertedAllWarn = formatComparableHighVarianceWarning(invertedAll);
+    expect(invertedAllWarn).not.toBeNull();
+    expect(invertedAllWarn!).toContain('30.0% > 15%');
+    const invertedAllSummary = formatComparableMultiRunSpreadSummary(invertedAll);
+    expect(invertedAllSummary).toContain('highVarianceWarning=true');
+    expect(invertedAllSummary).toContain('thresholds=<invalid:fallback-defaults>');
+
+    // 2. Inverted result.thresholds with ONLY p99 < p95 ({0.15, 0.5, 0.25}) MUST also be rejected
+    const invertedTail = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.5, p99: 0.25 },
+      spread: makeMetric(0.05, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.35, false),
+        p99: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    const invertedTailWarn = formatComparableHighVarianceWarning(invertedTail);
+    expect(invertedTailWarn).not.toBeNull();
+    expect(invertedTailWarn!).toContain('p95(spreadRatio=35.0% > 25%');
+    const invertedTailSummary = formatComparableMultiRunSpreadSummary(invertedTail);
+    expect(invertedTailSummary).toContain('tailHighVarianceWarning=true');
+    expect(invertedTailSummary).toContain('thresholds=<invalid:fallback-defaults>');
+
+    // 3. Partial caller override producing inverted tuple against stored {0.15, 0.25, 0.35}:
+    //    (a) explicit { tailP95WarnThresholdRatio: 0.10 } (p95 < stored p50) MUST NOT produce inverted thresholds
+    const defaultStored = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: makeMetric(0.05, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.12, false),
+        p99: makeMetric(0.12, false),
+      },
+    } as unknown as SpreadInput;
+    expect(
+      formatComparableHighVarianceWarning(defaultStored, undefined, {
+        tailP95WarnThresholdRatio: 0.1,
+      }),
+    ).toBeNull();
+    expect(
+      formatComparableMultiRunSpreadSummary(defaultStored, undefined, {
+        tailP95WarnThresholdRatio: 0.1,
+      }),
+    ).toContain('thresholds=<invalid:fallback-defaults>');
+
+    //    (b) explicit warnThresholdRatio=0.50 without tail options vs stored {0.15, 0.25, 0.35} MUST NOT bypass p50=30%
+    const tamperedDefaultStored = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: makeMetric(0.3, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const invertedPartialP50Warn = formatComparableHighVarianceWarning(tamperedDefaultStored, 0.5);
+    expect(invertedPartialP50Warn).not.toBeNull();
+    expect(invertedPartialP50Warn!).toContain('30.0% > 15%');
+    const invertedPartialP50Summary = formatComparableMultiRunSpreadSummary(
+      tamperedDefaultStored,
+      0.5,
+    );
+    expect(invertedPartialP50Summary).toContain('highVarianceWarning=true');
+    expect(invertedPartialP50Summary).toContain('thresholds=<invalid:fallback-defaults>');
+
+    // 4. Inverted caller override WITHOUT stored result.thresholds MUST fail closed to monotonic defaults (15%/25%/35%)
+    const noStoredHighP50 = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.3, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.35, false),
+        p99: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    const invertedCallerP50Warn = formatComparableHighVarianceWarning(noStoredHighP50, 0.5, {
+      tailP95WarnThresholdRatio: 0.1,
+    });
+    expect(invertedCallerP50Warn).not.toBeNull();
+    expect(invertedCallerP50Warn!).toContain('30.0% > 15%');
+    expect(
+      formatComparableMultiRunSpreadSummary(noStoredHighP50, 0.5, {
+        tailP95WarnThresholdRatio: 0.1,
+      }),
+    ).toContain('highVarianceWarning=true tailHighVarianceWarning=true');
+
+    const invertedCallerTailWarn = formatComparableHighVarianceWarning(noStoredHighP50, 0.15, {
+      tailP95WarnThresholdRatio: 0.45,
+      tailP99WarnThresholdRatio: 0.4,
+    });
+    expect(invertedCallerTailWarn).not.toBeNull();
+    expect(invertedCallerTailWarn!).toContain('p95(spreadRatio=35.0% > 25%');
+
+    // 5. Invalid caller override against relaxed stored {0.5, 0.8, 1.0} fails closed to defaults, while against tight {0.05, 0.1, 0.15} preserves tight thresholds
+    const relaxedStoredTampered = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.5, p95: 0.8, p99: 1.0 },
+      spread: makeMetric(0.3, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const relaxedBadOverrideWarn = formatComparableHighVarianceWarning(
+      relaxedStoredTampered,
+      Number.NaN,
+    );
+    expect(relaxedBadOverrideWarn).not.toBeNull();
+    expect(relaxedBadOverrideWarn!).toContain('30.0% > 15%');
+    const relaxedBadOverrideSummary = formatComparableMultiRunSpreadSummary(
+      relaxedStoredTampered,
+      Number.NaN,
+    );
+    expect(relaxedBadOverrideSummary).toContain('highVarianceWarning=true');
+    expect(relaxedBadOverrideSummary).toContain('thresholds=<invalid:fallback-defaults>');
+
+    const tightStoredTampered = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.05, p95: 0.1, p99: 0.15 },
+      spread: makeMetric(0.08, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const tightBadOverrideWarn = formatComparableHighVarianceWarning(
+      tightStoredTampered,
+      Number.NaN,
+    );
+    expect(tightBadOverrideWarn).not.toBeNull();
+    expect(tightBadOverrideWarn!).toContain('8.0% > 5%');
+    const tightBadOverrideSummary = formatComparableMultiRunSpreadSummary(
+      tightStoredTampered,
+      Number.NaN,
+    );
+    expect(tightBadOverrideSummary).toContain('highVarianceWarning=true');
+    expect(tightBadOverrideSummary).toContain('thresholds=p50:5%/p95:10%/p99:15% (override=<invalid>)');
+  });
+
+  it('[Item 2 / P1] closes corrupted-own-thresholds and empty/invalid-override fail-open downgrade in formatComparableMultiRunSpreadSummary while keeping omitted-threshold legacy parity', () => {
+    const corruptedThresholdCases: readonly [string, unknown][] = [
+      ['null', null],
+      ['own-undefined', undefined],
+      ['empty-obj', {}],
+      ['NaN-p50', { p50: Number.NaN, p95: 0.25, p99: 0.35 }],
+      ['negative-p50', { p50: -1, p95: 0.25, p99: 0.35 }],
+      ['inverted', { p50: 0.5, p95: 0.2, p99: 0.1 }],
+    ];
+    for (const [label, badThresholds] of corruptedThresholdCases) {
+      const res = {
+        comparable: true,
+        issues: [],
+        thresholds: badThresholds,
+        spread: makeMetric(0.5, false),
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const summary = formatComparableMultiRunSpreadSummary(res);
+      expect(summary, `corrupted own thresholds=${label} must force highVarianceWarning=true`).toContain(
+        'highVarianceWarning=true',
+      );
+      expect(summary, `corrupted own thresholds=${label} must disclose invalid fallback`).toContain(
+        'thresholds=<invalid:fallback-defaults>',
+      );
+      const warn = formatComparableHighVarianceWarning(res);
+      expect(warn, `corrupted own thresholds=${label} warning must enforce 15% default`).not.toBeNull();
+      expect(warn!).toContain('50.0% > 15%');
+    }
+
+    // Omitted own thresholds + empty {} or invalid caller override MUST NOT fail open to highVarianceWarning=false
+    const noOwnThresholdsHighSpread = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.5, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+
+    const emptyOptsSummary = formatComparableMultiRunSpreadSummary(
+      noOwnThresholdsHighSpread,
+      undefined,
+      {},
+    );
+    expect(emptyOptsSummary).toContain('highVarianceWarning=true');
+    expect(emptyOptsSummary).not.toContain('thresholds=');
+
+    for (const badWarn of [Number.NaN, -1, 0, Number.POSITIVE_INFINITY]) {
+      const badArgSummary = formatComparableMultiRunSpreadSummary(
+        noOwnThresholdsHighSpread,
+        badWarn,
+      );
+      expect(badArgSummary, `bad warnThresholdRatio=${String(badWarn)} must fail closed`).toContain(
+        'highVarianceWarning=true',
+      );
+      expect(badArgSummary).toContain('thresholds=<invalid:fallback-defaults>');
+    }
+    const badOptsSummary = formatComparableMultiRunSpreadSummary(
+      noOwnThresholdsHighSpread,
+      undefined,
+      { tailP95WarnThresholdRatio: -0.1 },
+    );
+    expect(badOptsSummary).toContain('highVarianceWarning=true');
+    expect(badOptsSummary).toContain('thresholds=<invalid:fallback-defaults>');
+
+    // Legacy omitted-thresholds AND omitted-args control (preserves r40 L28835/28871/28904/29087 parity)
+    const legacyOmittedSummary = formatComparableMultiRunSpreadSummary(noOwnThresholdsHighSpread);
+    expect(legacyOmittedSummary).toContain('highVarianceWarning=false');
+    expect(legacyOmittedSummary).not.toContain('thresholds=');
+  });
+
+  it('[Item 3 / P2] catches min === Number.NEGATIVE_INFINITY in inspectMetricSpread across warning and summary formatters', () => {
+    const negInfMinP50 = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0, false, { min: Number.NEGATIVE_INFINITY, median: 1.5, max: 1.5 }),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const negInfP50Warn = formatComparableHighVarianceWarning(negInfMinP50);
+    expect(negInfP50Warn).not.toBeNull();
+    expect(negInfP50Warn!).toContain('min=-Infinityms <= 0ms');
+    const negInfP50Summary = formatComparableMultiRunSpreadSummary(negInfMinP50);
+    expect(negInfP50Summary).toContain('highVarianceWarning=true');
+    expect(negInfP50Summary).not.toContain('highVarianceWarning=false');
+
+    const negInfMinTail = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.02, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0, false, { min: Number.NEGATIVE_INFINITY, median: 2.0, max: 2.0 }),
+        p99: makeMetric(0.02, false),
+      },
+    } as unknown as SpreadInput;
+    const negInfTailWarn = formatComparableHighVarianceWarning(negInfMinTail);
+    expect(negInfTailWarn).not.toBeNull();
+    expect(negInfTailWarn!).toContain('p95(min=-Infinityms <= 0ms');
+    expect(formatComparableMultiRunSpreadSummary(negInfMinTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=true',
+    );
+  });
+
+  it('[Item 4 / P2] refuses tailHighVarianceWarning=false when top-level is omitted and only a subset of mandatory tail sub-metrics is present', () => {
+    // 1. Only tailSpread.p95=false (p99 missing) -> tailHighVarianceWarning=n/a
+    const p95OnlyFalse = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(p95OnlyFalse)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    // 2. Only tailSpread.p99=false (p95 missing) -> tailHighVarianceWarning=n/a
+    const p99OnlyFalse = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p99: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(p99OnlyFalse)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    // 3. tailSpread.p95=false with prototype-inherited tailSpread.p99.highVarianceWarning=false -> n/a
+    const protoP99False = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.1, false),
+        p99: Object.assign(Object.create({ highVarianceWarning: false }) as Record<string, unknown>, {
+          count: 3,
+          min: 2,
+          median: 2,
+          max: 2,
+          spreadRatio: 0.1,
+        }),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(protoP99False)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    // 4. tailSpread present & clean, but simActiveTailSpread only provides p95=false (missing simActive p99) -> n/a
+    const partialSimTail = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.1, false),
+        p99: makeMetric(0.1, false),
+      },
+      simActiveTailSpread: {
+        p95: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(partialSimTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    // 5. Partial tail with ANY true STILL returns true, and ANY non-boolean STILL returns <invalid>
+    const partialTailTrue = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.3, true),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(partialTailTrue)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=true',
+    );
+
+    const partialTailInvalid = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.1, 'corrupt'),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(partialTailInvalid)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=<invalid>',
+    );
+
+    // 6. Positive controls: complete tailSpread (both p95 & p99 false, no simActiveTailSpread) and complete 4-metric tail return false
+    const completeTail = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.1, false),
+        p99: makeMetric(0.1, false),
+      },
+      simActiveTailSpread: {
+        p95: makeMetric(0.1, false),
+        p99: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(completeTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+
+    // 7. Omitted p50HighVarianceWarning with only simActiveSpread=false (spread missing own flag) -> highVarianceWarning=n/a
+    const simActiveOnlyP50False = {
+      comparable: true,
+      issues: [],
+      spread: { count: 3, min: 1.5, median: 1.5, max: 1.56, spreadRatio: 0.04 },
+      simActiveSpread: makeMetric(0.04, false),
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(simActiveOnlyP50False)).toContain(
+      'highVarianceWarning=n/a tailHighVarianceWarning=false',
+    );
+  });
+
+  it('[Item 5 / P2] discloses non-default and invalid-fallback thresholds in formatComparableMultiRunSpreadSummary while preserving default-threshold formatting parity', () => {
+    // 1. Default thresholds (explicit 0.15/0.25/0.35 or omitted) MUST NOT append thresholds=
+    const explicitDefaults = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: makeMetric(0.05, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(explicitDefaults)).not.toContain('thresholds=');
+
+    // 2. Relaxed custom thresholds (50%/80%/100%) MUST NEVER be hidden in summary even when warnings are false
+    const relaxedCustom = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.5, p95: 0.8, p99: 1.0 },
+      spread: makeMetric(0.4, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.6, false),
+        p99: makeMetric(0.9, false),
+      },
+    } as unknown as SpreadInput;
+    const relaxedSummary = formatComparableMultiRunSpreadSummary(relaxedCustom);
+    expect(relaxedSummary).toContain('highVarianceWarning=false tailHighVarianceWarning=false');
+    expect(relaxedSummary).toContain('thresholds=p50:50%/p95:80%/p99:100%');
+
+    // 3. Tight custom thresholds (5%/10%/15%) MUST also be disclosed
+    const tightCustom = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.05, p95: 0.1, p99: 0.15 },
+      spread: makeMetric(0.02, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(tightCustom)).toContain(
+      'thresholds=p50:5%/p95:10%/p99:15%',
+    );
+
+    // 4. Caller-supplied non-default override (0.45 -> 45%/45%/45%) MUST be disclosed
+    const omittedThresholds = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.4, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(omittedThresholds, 0.45)).toContain(
+      'thresholds=p50:45%/p95:45%/p99:45%',
+    );
+
+    // 5. Invalid own thresholds MUST disclose thresholds=<invalid:fallback-defaults>
+    const corruptedOwn = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: Number.NaN, p95: 0.25, p99: 0.35 },
+      spread: makeMetric(0.05, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(corruptedOwn)).toContain(
+      'thresholds=<invalid:fallback-defaults>',
+    );
+  });
+
+  it('[R101-5 R3] treats explicit non-undefined malformed simActiveSpread / simActiveTailSpread (null, primitives, arrays) as n/a when top-level flags are omitted while preserving omitted and explicit undefined parity', () => {
+    const malformedOptionalCases: readonly [string, unknown][] = [
+      ['null', null],
+      ['string', 'corrupt'],
+      ['number', 123],
+      ['boolean', false],
+      ['array', []],
+    ];
+
+    for (const [label, malformedValue] of malformedOptionalCases) {
+      const malformedSimActiveP50 = {
+        comparable: true,
+        issues: [],
+        spread: makeMetric(0.04, false),
+        simActiveSpread: malformedValue,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const p50Summary = formatComparableMultiRunSpreadSummary(malformedSimActiveP50);
+      expect(
+        p50Summary,
+        `simActiveSpread=${label} with omitted p50HighVarianceWarning must emit n/a (not false)`,
+      ).toContain('highVarianceWarning=n/a tailHighVarianceWarning=false');
+
+      const malformedSimActiveTail = {
+        comparable: true,
+        issues: [],
+        spread: makeMetric(0.04, false),
+        p50HighVarianceWarning: false,
+        tailSpread: {
+          p95: makeMetric(0.1, false),
+          p99: makeMetric(0.1, false),
+        },
+        simActiveTailSpread: malformedValue,
+      } as unknown as SpreadInput;
+      const tailSummary = formatComparableMultiRunSpreadSummary(malformedSimActiveTail);
+      expect(
+        tailSummary,
+        `simActiveTailSpread=${label} with omitted tailHighVarianceWarning must emit n/a (not false)`,
+      ).toContain('highVarianceWarning=false tailHighVarianceWarning=n/a');
+    }
+
+    // Positive controls: omitted optional simActiveSpread / simActiveTailSpread STILL emit false cleanly
+    const omittedOptionalProps = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      tailSpread: {
+        p95: makeMetric(0.1, false),
+        p99: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(omittedOptionalProps)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+
+    // Positive controls: explicit undefined optional simActiveSpread / simActiveTailSpread STILL emit false cleanly (r40:28761 / r62:9766 parity)
+    const explicitUndefinedOptionalProps = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      simActiveSpread: undefined,
+      tailSpread: {
+        p95: makeMetric(0.1, false),
+        p99: makeMetric(0.1, false),
+      },
+      simActiveTailSpread: undefined,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(explicitUndefinedOptionalProps)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+  });
+});

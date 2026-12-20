@@ -1,5 +1,6 @@
 import {
   DEFAULT_ACCESSIBILITY,
+  MAX_SAFE_VISUAL_TIME_MS,
   clamp,
   clamp01,
   lerp,
@@ -113,6 +114,7 @@ const HEAT_SPIT_THROTTLED_IMPACT_PEAK = 0.12;
 const BRIGHT_WINDOW_MS = 1000;
 const BRIGHT_WINDOW_EPS_MS = 1e-6;
 const BRIGHT_ONSET_INIT_MS = -10000;
+const HORDE_CLOCK_REBASE_MS = 1e9;
 
 const BULWARK_RIM_STEADY_COLOR = 0x64d4ec;
 const BULWARK_RIM_FLASH_COLOR = 0x67e8f9;
@@ -707,6 +709,25 @@ function isHordeBrightCooldownActiveOrCorrupt(cd: number): boolean {
   return !Number.isFinite(cd) || cd !== 0;
 }
 
+function isCorruptedHordeClockMs(clockMs: number): boolean {
+  return !Number.isFinite(clockMs) || clockMs < 0 || clockMs > MAX_SAFE_VISUAL_TIME_MS;
+}
+
+function isCorruptedHordeOnsetTime(t: number, clockMs: number): boolean {
+  return !Number.isFinite(t) || t > clockMs || t < BRIGHT_ONSET_INIT_MS;
+}
+
+function isCorruptedHordeLastOnsetClockMs(v: number, clockMs: number): boolean {
+  return (
+    v !== Number.NEGATIVE_INFINITY &&
+    (!Number.isFinite(v) || v > clockMs || v < BRIGHT_ONSET_INIT_MS)
+  );
+}
+
+function isCorruptedHordeBurstClockMs(v: number, clockMs: number): boolean {
+  return v !== Number.NEGATIVE_INFINITY && (!Number.isFinite(v) || v < 0 || v > clockMs);
+}
+
 function resolveFlashIntensity(accessibility: AccessibilitySettings | null | undefined): number {
   if (
     !accessibility ||
@@ -1271,6 +1292,54 @@ export class HordeSpecialFxController {
     this.lastRecordedOnsetClockMs = this.clockMs;
   }
 
+  private failClosedResetClockAndOnsets(): void {
+    this.clockMs = 0;
+    this.globalBrightCooldownMs = HORDE_BRIGHT_COOLDOWN_MS;
+    this.externalBrightCooldownMs = HORDE_BRIGHT_COOLDOWN_MS;
+    this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+    this.lastRecordedOnsetClockMs = 0;
+    this.brightOnsetTimesMs.fill(0);
+  }
+
+  private sanitizeClockAndOnsets(): boolean {
+    if (isCorruptedHordeClockMs(this.clockMs)) {
+      this.failClosedResetClockAndOnsets();
+      return true;
+    }
+    if (this.clockMs === 0) {
+      this.clockMs = 0;
+    }
+    let healed = false;
+    const times = this.brightOnsetTimesMs;
+    for (let i = 0; i < times.length; i += 1) {
+      const t = times[i]!;
+      if (isCorruptedHordeOnsetTime(t, this.clockMs)) {
+        times[i] = this.clockMs;
+        healed = true;
+      } else if (t === 0) {
+        times[i] = 0;
+      }
+    }
+    if (isCorruptedHordeLastOnsetClockMs(this.lastRecordedOnsetClockMs, this.clockMs)) {
+      this.lastRecordedOnsetClockMs = Number.NEGATIVE_INFINITY;
+      healed = true;
+    } else if (this.lastRecordedOnsetClockMs === 0) {
+      this.lastRecordedOnsetClockMs = 0;
+    }
+    if (isCorruptedHordeBurstClockMs(this.globalBrightBurstClockMs, this.clockMs)) {
+      this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+      healed = true;
+    } else if (this.globalBrightBurstClockMs === 0) {
+      this.globalBrightBurstClockMs = 0;
+    }
+    if (healed) {
+      this.globalBrightCooldownMs = HORDE_BRIGHT_COOLDOWN_MS;
+      this.externalBrightCooldownMs = HORDE_BRIGHT_COOLDOWN_MS;
+      this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+    }
+    return healed;
+  }
+
   private healGlobalAndExternalCooldowns(): void {
     if (
       !Number.isFinite(this.globalBrightCooldownMs) ||
@@ -1296,6 +1365,7 @@ export class HordeSpecialFxController {
   }
 
   private consumeBrightBurst(poolCooldownMs: number): boolean {
+    this.sanitizeClockAndOnsets();
     this.healGlobalAndExternalCooldowns();
     if (poolCooldownMs > 0 || this.externalBrightCooldownMs > 0) {
       return false;
@@ -1511,6 +1581,7 @@ export class HordeSpecialFxController {
    * so cooldowns keep draining even when pools are empty or during hitstop freeze (zero GC).
    */
   tickBrightCooldowns(dtMs: number): void {
+    const healedClockOrOnsets = this.sanitizeClockAndOnsets();
     const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
     if (
       !Number.isFinite(this.globalBrightCooldownMs) ||
@@ -1522,14 +1593,37 @@ export class HordeSpecialFxController {
     ) {
       this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
     }
+    if (healedClockOrOnsets) {
+      this.spitBrightCdMs = healHordeBrightCooldown(this.spitBrightCdMs);
+      this.splitBrightCdMs = healHordeBrightCooldown(this.splitBrightCdMs);
+      this.volatileBrightCdMs = healHordeBrightCooldown(this.volatileBrightCdMs);
+      this.enrageBrightCdMs = healHordeBrightCooldown(this.enrageBrightCdMs);
+      return;
+    }
     if (dt > 0) {
-      if (!Number.isFinite(this.clockMs + dt)) {
+      this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+      if (!Number.isFinite(this.clockMs + dt) || this.clockMs + dt > MAX_SAFE_VISUAL_TIME_MS) {
+        this.failClosedResetClockAndOnsets();
+        this.spitBrightCdMs = healHordeBrightCooldown(this.spitBrightCdMs);
+        this.splitBrightCdMs = healHordeBrightCooldown(this.splitBrightCdMs);
+        this.volatileBrightCdMs = healHordeBrightCooldown(this.volatileBrightCdMs);
+        this.enrageBrightCdMs = healHordeBrightCooldown(this.enrageBrightCdMs);
+        return;
+      }
+      this.clockMs += dt;
+      if (this.clockMs >= HORDE_CLOCK_REBASE_MS) {
+        const shift = this.clockMs;
         this.clockMs = 0;
-        this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
-        this.lastRecordedOnsetClockMs = Number.NEGATIVE_INFINITY;
-        this.brightOnsetTimesMs.fill(BRIGHT_ONSET_INIT_MS);
-      } else {
-        this.clockMs += dt;
+        const times = this.brightOnsetTimesMs;
+        for (let i = 0; i < times.length; i += 1) {
+          const shifted = times[i]! - shift;
+          times[i] = shifted < BRIGHT_ONSET_INIT_MS ? BRIGHT_ONSET_INIT_MS : shifted;
+        }
+        if (Number.isFinite(this.lastRecordedOnsetClockMs)) {
+          const shiftedLast = this.lastRecordedOnsetClockMs - shift;
+          this.lastRecordedOnsetClockMs =
+            shiftedLast < BRIGHT_ONSET_INIT_MS ? Number.NEGATIVE_INFINITY : shiftedLast;
+        }
       }
     }
     this.globalBrightCooldownMs = tickHordeBrightCooldown(this.globalBrightCooldownMs, dt);
@@ -1548,6 +1642,8 @@ export class HordeSpecialFxController {
     const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
     if (tickCooldowns === true) {
       this.tickBrightCooldowns(dt);
+    } else if (dt > 0) {
+      this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
     }
 
     if (!this.isActive()) {
@@ -1584,6 +1680,7 @@ export class HordeSpecialFxController {
           clamp01(meta.elapsedMs / ACID_SPIT_TRAVEL_MS) >= ACID_SPIT_IMPACT_TRIGGER_PROGRESS
         ) {
           meta.impactBrightEvaluated = true;
+          this.sanitizeClockAndOnsets();
           this.healGlobalAndExternalCooldowns();
           this.spitBrightCdMs = healHordeBrightCooldown(this.spitBrightCdMs);
           if (
@@ -1762,6 +1859,19 @@ export class HordeSpecialFxController {
   }
 
   hasActiveBrightCooldown(): boolean {
+    if (
+      isCorruptedHordeClockMs(this.clockMs) ||
+      isCorruptedHordeLastOnsetClockMs(this.lastRecordedOnsetClockMs, this.clockMs) ||
+      isCorruptedHordeBurstClockMs(this.globalBrightBurstClockMs, this.clockMs)
+    ) {
+      return true;
+    }
+    const times = this.brightOnsetTimesMs;
+    for (let i = 0; i < times.length; i += 1) {
+      if (isCorruptedHordeOnsetTime(times[i]!, this.clockMs)) {
+        return true;
+      }
+    }
     return (
       isHordeBrightCooldownActiveOrCorrupt(this.globalBrightCooldownMs) ||
       isHordeBrightCooldownActiveOrCorrupt(this.externalBrightCooldownMs) ||
@@ -1781,6 +1891,7 @@ export class HordeSpecialFxController {
    * zero heap allocations).
    */
   notifyExternalBrightBurst(cooldownMs = HORDE_BRIGHT_COOLDOWN_MS): void {
+    this.sanitizeClockAndOnsets();
     this.healGlobalAndExternalCooldowns();
     this.spitBrightCdMs = healHordeBrightCooldown(this.spitBrightCdMs);
     this.splitBrightCdMs = healHordeBrightCooldown(this.splitBrightCdMs);
@@ -1894,6 +2005,7 @@ export class HordeSpecialFxController {
     this.activeEnragesView.length = 0;
     this.nextEnrageSeq = 0;
     if (preserve) {
+      this.sanitizeClockAndOnsets();
       this.enrageBrightCdMs = healHordeBrightCooldown(this.enrageBrightCdMs);
       this.globalBrightCooldownMs = healHordeBrightCooldown(this.globalBrightCooldownMs);
       this.externalBrightCooldownMs = healHordeBrightCooldown(this.externalBrightCooldownMs);

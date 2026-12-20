@@ -1677,9 +1677,18 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return;
     }
     const { canvas, rect } = getCachedCanvasAndRect();
+    const isWarmupFrame = renderedFrames < cfg.warmupFrames;
 
     if (t.phase === 'upgrade') {
       releaseCombatControls(canvas);
+      // [R101-2] Never initiate or record upgrade picks during unmeasured warmup or post-end
+      // settlement linger frames; reset upgradePhaseElapsedMs so active measured frames always
+      // observe and record offeredCardIds/unrecognizedOfferedCardIds before a pick executes.
+      if (isWarmupFrame || inEndPhase) {
+        upgradePhaseElapsedMs = 0;
+        pendingUpgradePick = null;
+        return;
+      }
       upgradePhaseElapsedMs += VIRTUAL_STEP_MS;
 
       if (upgradePhaseElapsedMs >= 300 && pendingUpgradePick === null) {
@@ -1769,6 +1778,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         tick: t.tick,
         tide: t.tide,
         ticksPerFrame: SAFE_TICKS_PER_FRAME,
+        // [R101-1] browser-harness dispatches mousedown/touchstart synchronously BEFORE
+        // Phaser runs AshtideScene.update() in the same rAF frame (0-frame holdFire lag).
+        holdFireInputLagFrames: 0,
         hitstopMs: typeof t.hitstopMs === 'number' ? t.hitstopMs : 0,
         kills: typeof t.kills === 'number' ? t.kills : undefined,
         hp: typeof t.hp === 'number' ? t.hp : null,
@@ -1786,7 +1798,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     );
 
     const wantHoldFire = Boolean(aimDecision.holdFire || throttleDecision.holdFire);
-    const isWarmupFrame = renderedFrames < cfg.warmupFrames;
 
     // [R74-7 / R77-1 / R83-1 / R85-4] Shared Desktop + Mobile empty-road cooling posture:
     // AshtideScene.computeHoldFire() auto-halts firing on an empty road via hasEngageableAsher()
@@ -2143,17 +2154,36 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     return typeof name === 'string' && name.length > 0 && name !== GENERIC_BOSS_TITLE;
   }
 
-  function buildDeathContext(sourceT, defeatTick, defeatTide) {
-    const ashers = Array.isArray(sourceT.ashers) ? sourceT.ashers : [];
+  function buildDeathContext(
+    sourceT,
+    defeatTick,
+    defeatTide,
+    allowMeasuredEntities,
+    filterToSeenAshers,
+  ) {
+    const defeatEnc = bossEncounterMap.get(defeatTide);
+    const allowBossForDefeat =
+      allowMeasuredEntities && bossEncountered && Boolean(defeatEnc && !defeatEnc.defeated);
+    const ashers = allowMeasuredEntities && Array.isArray(sourceT.ashers) ? sourceT.ashers : [];
     const alive = [];
     const activeByKind = Object.create(null);
     let bossAsher = null;
+    let rawAliveCount = 0;
 
     for (let i = 0; i < ashers.length; i += 1) {
       const a = ashers[i];
       if (!a || !(a.hp > 0)) continue;
+      rawAliveCount += 1;
+      if (filterToSeenAshers) {
+        if (typeof a.id !== 'number' || !Number.isFinite(a.id) || !seenAsherIds.has(a.id)) {
+          continue;
+        }
+      }
+      if (a.isBoss && !allowBossForDefeat) {
+        continue;
+      }
       alive.push(a);
-      const kindKey = typeof a.kind === 'string' ? a.kind : 'unknown';
+      const kindKey = typeof a.kind === 'string' && a.kind.length > 0 ? a.kind : 'unknown';
       activeByKind[kindKey] = (activeByKind[kindKey] ?? 0) + 1;
       if (a.isBoss && bossAsher === null) {
         bossAsher = a;
@@ -2170,7 +2200,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     for (let i = 0; i < limit; i += 1) {
       const a = alive[i];
       nearDefenseLineTop5.push({
-        kind: typeof a.kind === 'string' ? a.kind : 'unknown',
+        kind: typeof a.kind === 'string' && a.kind.length > 0 ? a.kind : 'unknown',
         simX: round1(a.simX),
         simY: round1(a.simY),
         hp: round1(a.hp),
@@ -2180,16 +2210,30 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
 
     const turret = sourceT.turret;
     const heatRatio =
-      turret && turret.maxHeat > 0 ? round4(Math.max(0, turret.heat / turret.maxHeat)) : 0;
-    const bossAlive = bossAsher !== null || Boolean(sourceT.boss && sourceT.boss.barVisible);
-    const bossHpRatio =
-      bossAsher && bossAsher.maxHp > 0
+      turret &&
+      typeof turret.maxHeat === 'number' &&
+      Number.isFinite(turret.maxHeat) &&
+      turret.maxHeat > 0 &&
+      typeof turret.heat === 'number' &&
+      Number.isFinite(turret.heat)
+        ? round4(Math.max(0, turret.heat / turret.maxHeat))
+        : 0;
+    const bossAlive =
+      allowBossForDefeat &&
+      (bossAsher !== null || Boolean(sourceT.boss && sourceT.boss.barVisible));
+    const bossHpRatio = !bossAlive
+      ? null
+      : bossAsher &&
+          typeof bossAsher.maxHp === 'number' &&
+          Number.isFinite(bossAsher.maxHp) &&
+          bossAsher.maxHp > 0 &&
+          typeof bossAsher.hp === 'number' &&
+          Number.isFinite(bossAsher.hp)
         ? round4(Math.max(0, Math.min(1, bossAsher.hp / bossAsher.maxHp)))
         : sourceT.boss && sourceT.boss.barVisible && Number.isFinite(sourceT.boss.hpRatio)
           ? round4(Math.max(0, Math.min(1, sourceT.boss.hpRatio)))
           : null;
 
-    const defeatEnc = bossEncounterMap.get(defeatTide);
     const resolvedDeathBossName = !bossAlive
       ? null
       : isSpecificBossName(defeatEnc && defeatEnc.displayName)
@@ -2202,29 +2246,43 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
               ? bossDisplayName
               : GENERIC_BOSS_TITLE;
 
+    const hordeActiveCount =
+      allowMeasuredEntities &&
+      (!filterToSeenAshers || (alive.length > 0 && alive.length === rawAliveCount)) &&
+      sourceT.horde &&
+      Number.isFinite(sourceT.horde.activeCount)
+        ? Math.max(0, Math.trunc(sourceT.horde.activeCount))
+        : 0;
+    const reserveCount =
+      allowMeasuredEntities &&
+      (!filterToSeenAshers || alive.length > 0 || rawAliveCount === 0) &&
+      sourceT.horde &&
+      Number.isFinite(sourceT.horde.reserveCount)
+        ? Math.max(0, Math.trunc(sourceT.horde.reserveCount))
+        : 0;
+
     return {
       tick: defeatTick,
       tide: defeatTide,
       turretOverheated: Boolean(turret && turret.overheated),
       turretHeatRatio: heatRatio,
-      throttleTier: turret && Number.isFinite(turret.throttleTier) ? turret.throttleTier : 1,
-      activeAsherCount: Math.max(
-        alive.length,
-        sourceT.horde && Number.isFinite(sourceT.horde.activeCount) ? sourceT.horde.activeCount : 0,
-      ),
-      reserveCount:
-        sourceT.horde && Number.isFinite(sourceT.horde.reserveCount)
-          ? sourceT.horde.reserveCount
-          : 0,
+      throttleTier:
+        turret && typeof turret.throttleTier === 'number' && Number.isFinite(turret.throttleTier)
+          ? Math.max(0, Math.min(3, Math.trunc(turret.throttleTier)))
+          : 1,
+      activeAsherCount: Math.max(alive.length, hordeActiveCount),
+      reserveCount,
       activeByKind: { ...activeByKind },
       nearDefenseLineTop5,
       bossAlive,
       bossDisplayName: resolvedDeathBossName,
-      bossFormIndex: bossAsher
-        ? bossAsher.formIndex
-        : bossAlive && sourceT.boss && Number.isFinite(sourceT.boss.formIndex)
-          ? sourceT.boss.formIndex
-          : 0,
+      bossFormIndex: !bossAlive
+        ? 0
+        : bossAsher && Number.isFinite(bossAsher.formIndex)
+          ? Math.max(0, Math.trunc(bossAsher.formIndex))
+          : sourceT.boss && Number.isFinite(sourceT.boss.formIndex)
+            ? Math.max(0, Math.trunc(sourceT.boss.formIndex))
+            : 0,
       bossHpRatio,
     };
   }
@@ -2272,35 +2330,39 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     if (pendingUpgradePick !== null) {
-      const currentDraftKey = t.phase === 'upgrade' ? buildUpgradeDraftKey(t) : null;
-      const consumed =
-        t.phase !== 'upgrade' ||
-        t.tick !== pendingUpgradePick.tick ||
-        currentDraftKey !== pendingUpgradePick.draftKey ||
-        (Array.isArray(t.appliedUpgrades) &&
-          t.appliedUpgrades.length > pendingUpgradePick.appliedCount);
-      if (consumed) {
-        upgradesPicked.push({
-          frame: pendingUpgradePick.frame,
-          tick: pendingUpgradePick.tick,
-          tide: pendingUpgradePick.tide,
-          slotIndex: pendingUpgradePick.slotIndex,
-          draftKind: pendingUpgradePick.draftKind,
-          cardId: pendingUpgradePick.cardId,
-          cardName: pendingUpgradePick.cardName,
-        });
-        if (typeof pendingUpgradePick.cardId === 'string' && pendingUpgradePick.cardId.length > 0) {
-          appliedCardIds.push(pendingUpgradePick.cardId);
-        }
-        if (t.phase === 'upgrade') {
-          upgradePhaseElapsedMs = 0;
-          lastRecordedDraftKey = null;
-        }
+      if (isWarmupFrame || wasInEndPhase) {
+        pendingUpgradePick = null;
       } else {
-        // Input lock still active; retry after ~60ms virtual time
-        upgradePhaseElapsedMs = 240;
+        const currentDraftKey = t.phase === 'upgrade' ? buildUpgradeDraftKey(t) : null;
+        const consumed =
+          t.phase !== 'upgrade' ||
+          t.tick !== pendingUpgradePick.tick ||
+          currentDraftKey !== pendingUpgradePick.draftKey ||
+          (Array.isArray(t.appliedUpgrades) &&
+            t.appliedUpgrades.length > pendingUpgradePick.appliedCount);
+        if (consumed) {
+          upgradesPicked.push({
+            frame: pendingUpgradePick.frame,
+            tick: pendingUpgradePick.tick,
+            tide: pendingUpgradePick.tide,
+            slotIndex: pendingUpgradePick.slotIndex,
+            draftKind: pendingUpgradePick.draftKind,
+            cardId: pendingUpgradePick.cardId,
+            cardName: pendingUpgradePick.cardName,
+          });
+          if (typeof pendingUpgradePick.cardId === 'string' && pendingUpgradePick.cardId.length > 0) {
+            appliedCardIds.push(pendingUpgradePick.cardId);
+          }
+          if (t.phase === 'upgrade') {
+            upgradePhaseElapsedMs = 0;
+            lastRecordedDraftKey = null;
+          }
+        } else {
+          // Input lock still active; retry after ~60ms virtual time
+          upgradePhaseElapsedMs = 240;
+        }
+        pendingUpgradePick = null;
       }
-      pendingUpgradePick = null;
     }
 
     syncAppliedUpgrades(t);
@@ -2354,14 +2416,33 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     const finiteHp = typeof t.hp === 'number' && Number.isFinite(t.hp) ? t.hp : null;
-    if (t.phase === 'combat' && finiteHp !== null && finiteHp > 0) {
+    if (isActiveMeasuredFrame && t.phase === 'combat' && finiteHp !== null && finiteHp > 0) {
       lastPreDefeatTelemetry = t;
     }
-    if (t.phase === 'defeat' && deathContext === null) {
-      const hasDefeatAshers =
-        Array.isArray(t.ashers) && t.ashers.some((a) => Boolean(a && a.hp > 0));
-      const ctxSource = hasDefeatAshers || lastPreDefeatTelemetry === null ? t : lastPreDefeatTelemetry;
-      deathContext = buildDeathContext(ctxSource, t.tick, t.tide);
+    if (!wasInEndPhase && t.phase === 'defeat' && deathContext === null) {
+      if (isWarmupFrame || !hasMeasuredHistory) {
+        // [R101-2] Warmup or zero-measured-frame defeat: keep deathContext non-null for
+        // outcome==='defeat' while excluding unmeasured warmup enemies/Bosses so bossAlive,
+        // bossEncountered, bossEncounters, and seenAshlingKinds stay 100% consistent.
+        deathContext = buildDeathContext(t, t.tick, t.tide, false, false);
+      } else {
+        const defeatEncForSource = bossEncounterMap.get(t.tide);
+        const allowBossForDefeat =
+          bossEncountered && Boolean(defeatEncForSource && !defeatEncForSource.defeated);
+        const hasMeasuredDefeatAshers =
+          Array.isArray(t.ashers) &&
+          t.ashers.some(
+            (a) =>
+              Boolean(a && a.hp > 0) &&
+              typeof a.id === 'number' &&
+              Number.isFinite(a.id) &&
+              seenAsherIds.has(a.id) &&
+              (!a.isBoss || allowBossForDefeat),
+          );
+        const useDefeatFrame = hasMeasuredDefeatAshers || lastPreDefeatTelemetry === null;
+        const ctxSource = useDefeatFrame ? t : lastPreDefeatTelemetry;
+        deathContext = buildDeathContext(ctxSource, t.tick, t.tide, true, useDefeatFrame);
+      }
     }
 
     const activeNow = Math.max(
