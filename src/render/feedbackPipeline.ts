@@ -64,6 +64,9 @@ const MAX_NORMAL_TRAUMA_PER_SEC = 1.45;
 const MAX_HEAVY_TRAUMA_PER_SEC = 1.2;
 // WCAG 2.1 SC 2.3.1: minimum 340ms refractory spacing between bright muzzle flash emissions (<= 2.94 Hz < 3.0 Hz)
 const MUZZLE_FLASH_COOLDOWN_MS = 340;
+const HEAL_MUZZLE_COOLDOWN = 1;
+const HEAL_NORMAL_BUDGET = 2;
+const HEAL_HEAVY_BUDGET = 4;
 const ZERO_SHAKE: ShakeSample = {
   offsetX: 0,
   offsetY: 0,
@@ -207,6 +210,13 @@ export class FeedbackPipeline {
   }
 
   get recoilOffset(): number {
+    if (
+      !Number.isFinite(this.currentRecoilOffset) ||
+      this.currentRecoilOffset <= 0 ||
+      this.currentRecoilOffset > MAX_RECOIL_OFFSET_PX
+    ) {
+      return 0;
+    }
     return this.currentRecoilOffset;
   }
 
@@ -279,7 +289,49 @@ export class FeedbackPipeline {
     this.particles.setConfig(this.currentFeelConfig.particles);
   }
 
+  private sanitizeState(): number {
+    let healMask = 0;
+
+    if (!Number.isFinite(this.muzzleFlashCooldownMs) || this.muzzleFlashCooldownMs < 0) {
+      this.muzzleFlashCooldownMs = MUZZLE_FLASH_COOLDOWN_MS;
+      healMask |= HEAL_MUZZLE_COOLDOWN;
+    } else if (this.muzzleFlashCooldownMs > MUZZLE_FLASH_COOLDOWN_MS) {
+      this.muzzleFlashCooldownMs = MUZZLE_FLASH_COOLDOWN_MS;
+    } else if (this.muzzleFlashCooldownMs === 0) {
+      this.muzzleFlashCooldownMs = 0;
+    }
+
+    if (!Number.isFinite(this.normalTraumaBudgetUsed) || this.normalTraumaBudgetUsed < 0) {
+      this.normalTraumaBudgetUsed = MAX_NORMAL_TRAUMA_PER_SEC;
+      healMask |= HEAL_NORMAL_BUDGET;
+    } else if (this.normalTraumaBudgetUsed > MAX_NORMAL_TRAUMA_PER_SEC) {
+      this.normalTraumaBudgetUsed = MAX_NORMAL_TRAUMA_PER_SEC;
+    } else if (this.normalTraumaBudgetUsed === 0) {
+      this.normalTraumaBudgetUsed = 0;
+    }
+
+    if (!Number.isFinite(this.heavyTraumaBudgetUsed) || this.heavyTraumaBudgetUsed < 0) {
+      this.heavyTraumaBudgetUsed = MAX_HEAVY_TRAUMA_PER_SEC;
+      healMask |= HEAL_HEAVY_BUDGET;
+    } else if (this.heavyTraumaBudgetUsed > MAX_HEAVY_TRAUMA_PER_SEC) {
+      this.heavyTraumaBudgetUsed = MAX_HEAVY_TRAUMA_PER_SEC;
+    } else if (this.heavyTraumaBudgetUsed === 0) {
+      this.heavyTraumaBudgetUsed = 0;
+    }
+
+    if (
+      !Number.isFinite(this.currentRecoilOffset) ||
+      this.currentRecoilOffset <= 0 ||
+      this.currentRecoilOffset > MAX_RECOIL_OFFSET_PX
+    ) {
+      this.currentRecoilOffset = 0;
+    }
+
+    return healMask;
+  }
+
   private pushNormalTrauma(amount: number, dirX: number, dirY: number): void {
+    this.sanitizeState();
     if (
       !this.currentAccessibility.shakeEnabled ||
       this.currentAccessibility.reducedMotion === true ||
@@ -289,6 +341,12 @@ export class FeedbackPipeline {
       amount <= 0
     ) {
       return;
+    }
+    if (!Number.isFinite(this.batchNormalTraumaAdded) || this.batchNormalTraumaAdded < 0) {
+      this.batchNormalTraumaAdded = 0.48;
+    }
+    if (!Number.isFinite(this.batchNormalEventCount) || this.batchNormalEventCount < 0) {
+      this.batchNormalEventCount = 0;
     }
     this.batchNormalEventCount += 1;
     const remainingSecBudget = Math.max(
@@ -310,6 +368,7 @@ export class FeedbackPipeline {
   }
 
   private pushHeavyTrauma(amount: number, dirX: number, dirY: number): void {
+    this.sanitizeState();
     if (
       !this.currentAccessibility.shakeEnabled ||
       this.currentAccessibility.reducedMotion === true ||
@@ -319,6 +378,12 @@ export class FeedbackPipeline {
       amount <= 0
     ) {
       return;
+    }
+    if (!Number.isFinite(this.batchHeavyTraumaAdded) || this.batchHeavyTraumaAdded < 0) {
+      this.batchHeavyTraumaAdded = 0.85;
+    }
+    if (!Number.isFinite(this.batchHeavyEventCount) || this.batchHeavyEventCount < 0) {
+      this.batchHeavyEventCount = 0;
     }
     this.batchHeavyEventCount += 1;
     const remainingSecBudget = Math.max(
@@ -340,6 +405,7 @@ export class FeedbackPipeline {
   }
 
   ingest(events: readonly RenderSimEvent[]): void {
+    this.sanitizeState();
     if (events.length === 0) {
       return;
     }
@@ -574,6 +640,7 @@ export class FeedbackPipeline {
    * Zero-GC variant of `step(dtMs)` that writes step outputs into a caller-owned scratch record.
    */
   stepInto(dtMs: number, out: MutableFeedbackStepResult): FeedbackStepResult {
+    const healMask = this.sanitizeState();
     const dt = sanitizeCooldownDtMs(dtMs);
     const hitstopStep = this.hitstop.advanceInto(dt, this.hitstopStepScratch);
     const effDt = hitstopStep.effectiveDtMs;
@@ -586,16 +653,16 @@ export class FeedbackPipeline {
     // muzzle-flash gate, trauma limiters, hitstop freeze, or prematurely reveal pending numbers.
     if (dt > 0) {
       this.hitFlash.update(dt);
-      if (this.muzzleFlashCooldownMs > 0) {
+      if ((healMask & HEAL_MUZZLE_COOLDOWN) === 0 && this.muzzleFlashCooldownMs > 0) {
         this.muzzleFlashCooldownMs = Math.max(0, this.muzzleFlashCooldownMs - dt);
       }
-      if (this.normalTraumaBudgetUsed > 0) {
+      if ((healMask & HEAL_NORMAL_BUDGET) === 0 && this.normalTraumaBudgetUsed > 0) {
         this.normalTraumaBudgetUsed = Math.max(
           0,
           this.normalTraumaBudgetUsed - (MAX_NORMAL_TRAUMA_PER_SEC * dt) / 1000,
         );
       }
-      if (this.heavyTraumaBudgetUsed > 0) {
+      if ((healMask & HEAL_HEAVY_BUDGET) === 0 && this.heavyTraumaBudgetUsed > 0) {
         this.heavyTraumaBudgetUsed = Math.max(
           0,
           this.heavyTraumaBudgetUsed - (MAX_HEAVY_TRAUMA_PER_SEC * dt) / 1000,
