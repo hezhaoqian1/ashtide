@@ -1181,6 +1181,82 @@ describe('M5-19: 5 Specialized Turrets inDangerZone Barrel Visual Parity', () =>
           `${delivery}: heat=${String(edgeHeat)} danger critical emissive`,
         ).toBe(true);
       }
+
+      // [Audit R41 RECENT-3 P2] Non-boolean truthy overheated & inRedline strictly fail closed (=== true)
+      const gDangerClean = new WebGLSpyGraphics();
+      drawTurretBarrelProfile(gDangerClean, cx, cy, angle, recoil, delivery, 0.94, false, false, 0, false, undefined, true);
+      const gColdClean = new WebGLSpyGraphics();
+      drawTurretBarrelProfile(gColdClean, cx, cy, angle, recoil, delivery, 0.2, false, false, 0, false, undefined, false);
+      for (const badBool of [1, 'true', {}] as const) {
+        const gBadOver = new WebGLSpyGraphics();
+        drawTurretBarrelProfile(
+          gBadOver,
+          cx,
+          cy,
+          angle,
+          recoil,
+          delivery,
+          0.94,
+          false,
+          false,
+          0,
+          badBool as unknown as boolean,
+          undefined,
+          true,
+        );
+        expect(
+          gBadOver.triangles,
+          `${delivery}: malformed overheated=${String(badBool)} fails closed to inDangerZone=true`,
+        ).toEqual(gDangerClean.triangles);
+
+        const gBadRed = new WebGLSpyGraphics();
+        drawTurretBarrelProfile(
+          gBadRed,
+          cx,
+          cy,
+          angle,
+          recoil,
+          delivery,
+          0.2,
+          badBool as unknown as boolean,
+          false,
+          0,
+          false,
+          undefined,
+          false,
+        );
+        expect(
+          gBadRed.triangles,
+          `${delivery}: malformed inRedline=${String(badBool)} fails closed to cold`,
+        ).toEqual(gColdClean.triangles);
+
+        const palBadRed = resolveTurretThermalPalette(
+          0.2,
+          badBool as unknown as boolean,
+          false,
+          0,
+          false,
+          false,
+        );
+        const palCold = resolveTurretThermalPalette(0.2, false, false, 0, false, false);
+        expect(
+          palBadRed,
+          `${delivery}: resolveTurretThermalPalette malformed inRedline=${String(badBool)} fails closed`,
+        ).toEqual(palCold);
+
+        const palBadOver = resolveTurretThermalPalette(
+          0.2,
+          false,
+          false,
+          0,
+          badBool as unknown as boolean,
+          false,
+        );
+        expect(
+          palBadOver,
+          `${delivery}: resolveTurretThermalPalette malformed overheated=${String(badBool)} fails closed`,
+        ).toEqual(palCold);
+      }
     }
   });
 

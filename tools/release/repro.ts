@@ -10,6 +10,7 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
@@ -133,6 +134,23 @@ function isPathInsideDir(parentDir: string, candidatePath: string): boolean {
     return false;
   }
   return true;
+}
+
+function isSameOrAncestorPath(ancestor: string, target: string): boolean {
+  const norm = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const a = norm(resolve(ancestor));
+  const t = norm(resolve(target));
+  if (a === t) {
+    return true;
+  }
+  const rel = relative(a, t);
+  return (
+    rel.length > 0 &&
+    rel !== '..' &&
+    !rel.startsWith('../') &&
+    !rel.startsWith('..\\') &&
+    !isAbsolute(rel)
+  );
 }
 
 function mergeProcessEnv(
@@ -1265,6 +1283,79 @@ export function resolveOutDirSafe(
   const isInsideAnyRoot = (candidate: string): boolean =>
     isPathInsideDir(resolvedRoot, candidate) || isPathInsideDir(realRoot, candidate);
 
+  const cwdPath = resolve(process.cwd());
+  let realCwd = cwdPath;
+  try {
+    realCwd = realpathSync(cwdPath);
+  } catch {
+    realCwd = cwdPath;
+  }
+  const rawTmp = tmpdir();
+  const sysTmp =
+    isAbsolute(rawTmp) &&
+    !WINDOWS_DEVICE_PREFIX_REGEX.test(rawTmp) &&
+    !WINDOWS_DRIVE_RELATIVE_REGEX.test(rawTmp)
+      ? resolve(rawTmp)
+      : null;
+  const darwinSystemLinks =
+    process.platform === 'darwin' ? new Set(['/tmp', '/var', '/etc']) : null;
+  const isStrictDescendantOf = (base: string, candidate: string): boolean => {
+    const b = normalizeKey(resolve(base));
+    const c = normalizeKey(resolve(candidate));
+    return b !== c && isSameOrAncestorPath(base, candidate);
+  };
+  const isAmbientSystemPrefix = (candidate: string): boolean => {
+    if (darwinSystemLinks !== null && darwinSystemLinks.has(candidate)) {
+      return true;
+    }
+    if (
+      isSameOrAncestorPath(candidate, resolvedRoot) ||
+      isSameOrAncestorPath(candidate, realRoot) ||
+      isSameOrAncestorPath(candidate, cwdPath) ||
+      isSameOrAncestorPath(candidate, realCwd)
+    ) {
+      return true;
+    }
+    if (
+      sysTmp !== null &&
+      isSameOrAncestorPath(candidate, sysTmp) &&
+      !isStrictDescendantOf(resolvedRoot, candidate) &&
+      !isStrictDescendantOf(realRoot, candidate) &&
+      !isStrictDescendantOf(cwdPath, candidate) &&
+      !isStrictDescendantOf(realCwd, candidate)
+    ) {
+      return true;
+    }
+    return false;
+  };
+  const assertNoSymlinkAncestors = (startDir: string): void => {
+    let cur = startDir;
+    while (true) {
+      if (isAmbientSystemPrefix(cur)) {
+        break;
+      }
+      const curStat = lstatSync(cur);
+      if (curStat.isSymbolicLink()) {
+        if (isInsideAnyRoot(cur)) {
+          throw new Error(
+            `Refusing outDir traversing symbolic link inside projectRoot: ${resolvedOutDir}`,
+          );
+        }
+        throw new Error(
+          `Refusing outDir traversing symbolic link "${cur}": ${resolvedOutDir}`,
+        );
+      }
+      if (!curStat.isDirectory()) {
+        throw new Error(`Refusing outDir under non-directory path: ${resolvedOutDir}`);
+      }
+      const parent = dirname(cur);
+      if (normalizeKey(parent) === normalizeKey(cur)) {
+        break;
+      }
+      cur = parent;
+    }
+  };
+
   if (existingStat !== null) {
     if (existingStat.isSymbolicLink()) {
       throw new Error(`Refusing to clean symbolic link as outDir: ${resolvedOutDir}`);
@@ -1273,23 +1364,8 @@ export function resolveOutDirSafe(
       throw new Error(`Refusing to clean non-directory file as outDir: ${resolvedOutDir}`);
     }
 
-    // Reject if any intermediate path component inside projectRoot is a symlink
-    if (isInsideAnyRoot(resolvedOutDir)) {
-      let cur = dirname(resolvedOutDir);
-      while (isInsideAnyRoot(cur)) {
-        const curStat = lstatSync(cur);
-        if (curStat.isSymbolicLink()) {
-          throw new Error(`Refusing outDir traversing symbolic link inside projectRoot: ${resolvedOutDir}`);
-        }
-        const parent = dirname(cur);
-        if (normalizeKey(parent) === normalizeKey(cur)) {
-          break;
-        }
-        cur = parent;
-      }
-    }
-
     assertCanonicalSafe(realpathSync(resolvedOutDir));
+    assertNoSymlinkAncestors(dirname(resolvedOutDir));
   } else {
     // Walk up to nearest existing ancestor to catch symlinks/junctions & protected paths under non-existent leaf
     const tailSegments: string[] = [];
@@ -1314,27 +1390,8 @@ export function resolveOutDirSafe(
     }
 
     if (ancestorStat !== null) {
-      if (ancestorStat.isSymbolicLink()) {
-        if (isInsideAnyRoot(probePath)) {
-          throw new Error(`Refusing outDir traversing symbolic link inside projectRoot: ${resolvedOutDir}`);
-        }
-      } else if (!ancestorStat.isDirectory()) {
+      if (!ancestorStat.isSymbolicLink() && !ancestorStat.isDirectory()) {
         throw new Error(`Refusing outDir under non-directory path: ${resolvedOutDir}`);
-      }
-
-      if (isInsideAnyRoot(probePath)) {
-        let cur = probePath;
-        while (isInsideAnyRoot(cur)) {
-          const curStat = lstatSync(cur);
-          if (curStat.isSymbolicLink()) {
-            throw new Error(`Refusing outDir traversing symbolic link inside projectRoot: ${resolvedOutDir}`);
-          }
-          const parent = dirname(cur);
-          if (normalizeKey(parent) === normalizeKey(cur)) {
-            break;
-          }
-          cur = parent;
-        }
       }
 
       let realAncestor: string;
@@ -1352,6 +1409,7 @@ export function resolveOutDirSafe(
       }
       const canonicalOutDir = resolve(realAncestor, ...tailSegments.reverse());
       assertCanonicalSafe(canonicalOutDir);
+      assertNoSymlinkAncestors(probePath);
     }
   }
 
@@ -1415,12 +1473,34 @@ export function runCleanViteBuild(
   let htmlAuditErrors: readonly string[] = [];
 
   if (exitCode === 0) {
-    if (existsSync(resolvedOutDir) && statSync(resolvedOutDir).isDirectory()) {
+    let outDirStat: ReturnType<typeof lstatSync> | null = null;
+    try {
+      outDirStat = lstatSync(resolvedOutDir);
+    } catch {
+      outDirStat = null;
+    }
+    if (outDirStat !== null && outDirStat.isSymbolicLink()) {
+      throw new Error(
+        `Refusing build output directory that is a symbolic link: ${resolvedOutDir}`,
+      );
+    }
+    if (outDirStat !== null && outDirStat.isDirectory()) {
+      // Re-validate newly created intermediate ancestors & canonical safety post-build
+      resolveOutDirSafe(resolvedRoot, options.outDir);
+      const unsupportedEntries: string[] = [];
       inventory = collectDirectoryInventory(resolvedOutDir, {
         computeGzip: true,
         ...(options.reuseGzipFrom !== undefined ? { reuseGzipFrom: options.reuseGzipFrom } : {}),
         ...(options.onGzipBuffer !== undefined ? { onGzipBuffer: options.onGzipBuffer } : {}),
+        onUnsupportedEntry: (relativePath, kind) => {
+          unsupportedEntries.push(`${kind}: ${relativePath}`);
+        },
       });
+      if (unsupportedEntries.length > 0) {
+        throw new Error(
+          `Refusing build output containing symlinks or special files: ${unsupportedEntries.join(', ')}`,
+        );
+      }
       htmlAuditErrors = auditBuiltHtml(resolvedOutDir);
     } else {
       htmlAuditErrors = [`Build exited 0 but outDir was not created: ${resolvedOutDir}`];

@@ -2326,12 +2326,17 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
     case 'long_range_acceleration': {
       const prevFar = sanitizeFinite(cm.longRangeFarThreshold, 0, 0, 10_000);
       const prevNear = sanitizeFinite(cm.longRangeNearThreshold, 0, 0, 10_000);
+      const prevFarPierceBonus =
+        cm.longRangeFarPierceBonus !== undefined && Number.isFinite(cm.longRangeFarPierceBonus)
+          ? clamp(Math.floor(cm.longRangeFarPierceBonus), 0, 2)
+          : 0;
       const alreadyActive =
         prevFar > 0 ||
         prevNear > 0 ||
         cm.longRangeFarDamageMult !== 1 ||
         cm.longRangeNearDamageMult !== 1 ||
-        cm.longRangeFarCritBonus > 0;
+        cm.longRangeFarCritBonus > 0 ||
+        prevFarPierceBonus > 0;
       const nextFar = sanitizeFinite(effect.farThreshold, 0, 0, 10_000);
       const nextNear = sanitizeFinite(effect.nearThreshold, 0, 0, 10_000);
       cm.longRangeFarThreshold = round2(alreadyActive ? Math.min(prevFar, nextFar) : nextFar);
@@ -2352,6 +2357,14 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         sanitizeFinite(cm.longRangeNearDamageMult, 1, 0, 100) *
           sanitizeFinite(effect.nearDamageMultiplier, 1, 0, 100),
       );
+      if (effect.farPierceBonus !== undefined) {
+        const nextFarPierceBonus = Number.isFinite(effect.farPierceBonus)
+          ? clamp(Math.floor(effect.farPierceBonus), 0, 2)
+          : 0;
+        if (nextFarPierceBonus > 0) {
+          cm.longRangeFarPierceBonus = Math.min(2, prevFarPierceBonus + nextFarPierceBonus);
+        }
+      }
       break;
     }
 

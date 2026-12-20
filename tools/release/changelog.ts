@@ -1,5 +1,5 @@
 /// <reference path="./node-env.d.ts" />
-import { lstatSync, mkdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,7 @@ import {
   type BuildIdentity,
 } from './version.ts';
 
-const SAFE_GIT_REF_REGEX = /^[A-Za-z0-9._/+@^~-]+$/;
+const SAFE_GIT_REF_REGEX = /^[A-Za-z0-9_@][A-Za-z0-9._/+@^~-]*$/;
 const CONVENTIONAL_HEADER_REGEX = /^([a-zA-Z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/;
 const DEFAULT_MAX_COMMITS = 60;
 
@@ -98,13 +98,21 @@ function isSafeGitRef(ref: string): boolean {
   return (
     ref.length > 0 &&
     !ref.startsWith('-') &&
+    !ref.endsWith('.') &&
+    !ref.endsWith('/') &&
     !ref.includes('..') &&
+    !ref.includes('//') &&
     !ref.includes('@{') &&
     SAFE_GIT_REF_REGEX.test(ref)
   );
 }
 
 export function validateGitRef(ref: string, label: string): string {
+  if (/[\x00-\x1f\x7f]/.test(ref)) {
+    throw new Error(
+      `Invalid git ${label} ref "${ref}": must not contain NUL or control characters`,
+    );
+  }
   const trimmed = ref.trim();
   if (!isSafeGitRef(trimmed)) {
     throw new Error(`Invalid git ${label} ref "${ref}"`);
@@ -611,10 +619,29 @@ export function assertSafeChangelogWritePath(
     );
   }
 
-  const resolvedBase =
-    ambientBaseDir !== undefined && ambientBaseDir.trim().length > 0
-      ? resolve(ambientBaseDir)
-      : resolve(process.cwd());
+  let resolvedBase = resolve(process.cwd());
+  if (ambientBaseDir !== undefined) {
+    if (typeof ambientBaseDir !== 'string' || /[\x00-\x1f\x7f]/.test(ambientBaseDir)) {
+      throw new Error(
+        `Invalid baseDir "${String(ambientBaseDir)}": path must not contain NUL or control characters`,
+      );
+    }
+    const trimmedBase = ambientBaseDir.trim();
+    if (trimmedBase.length === 0) {
+      throw new Error('Invalid baseDir: expected a non-empty directory path');
+    }
+    if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmedBase)) {
+      throw new Error(
+        `Invalid baseDir "${ambientBaseDir}": Windows device or verbatim path prefixes are not allowed`,
+      );
+    }
+    if (WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmedBase)) {
+      throw new Error(
+        `Invalid baseDir "${ambientBaseDir}": Windows drive-relative paths are not allowed`,
+      );
+    }
+    resolvedBase = resolve(trimmedBase);
+  }
   const normalizedOut = resolve(resolvedBase, trimmed);
   const hazard = inspectPathColonAndReservedDevice(trimmed, normalizedOut, resolvedBase, platform);
   if (hazard === 'raw-colon') {
@@ -668,19 +695,56 @@ export function assertSafeChangelogWritePath(
   }
 
   // Walk upward through existing ancestors to block symlink/junction traversal and file-as-parent on Windows & POSIX
-  const sysTmp = resolve(tmpdir());
+  const rawTmp = tmpdir();
+  const sysTmp =
+    isAbsolute(rawTmp) &&
+    !WINDOWS_DEVICE_PREFIX_REGEX.test(rawTmp) &&
+    !WINDOWS_DRIVE_RELATIVE_REGEX.test(rawTmp)
+      ? resolve(rawTmp)
+      : null;
   const cwdPath = resolve(process.cwd());
+  let realCwd = cwdPath;
+  try {
+    realCwd = realpathSync(cwdPath);
+  } catch {
+    realCwd = cwdPath;
+  }
+  let realBase = resolvedBase;
+  try {
+    realBase = realpathSync(resolvedBase);
+  } catch {
+    realBase = resolvedBase;
+  }
   const darwinSystemLinks =
     process.platform === 'darwin' ? new Set(['/tmp', '/var', '/etc']) : null;
+  const isStrictDescendantOf = (base: string, candidate: string): boolean => {
+    const b = normKey(resolve(base));
+    const c = normKey(resolve(candidate));
+    return b !== c && isSameOrAncestorPath(base, candidate);
+  };
   const isAmbientSystemPrefix = (p: string): boolean => {
     if (darwinSystemLinks !== null && darwinSystemLinks.has(p)) {
       return true;
     }
-    return (
-      isSameOrAncestorPath(p, sysTmp) ||
+    if (
       isSameOrAncestorPath(p, cwdPath) ||
-      isSameOrAncestorPath(p, resolvedBase)
-    );
+      isSameOrAncestorPath(p, realCwd) ||
+      isSameOrAncestorPath(p, resolvedBase) ||
+      isSameOrAncestorPath(p, realBase)
+    ) {
+      return true;
+    }
+    if (
+      sysTmp !== null &&
+      isSameOrAncestorPath(p, sysTmp) &&
+      !isStrictDescendantOf(cwdPath, p) &&
+      !isStrictDescendantOf(realCwd, p) &&
+      !isStrictDescendantOf(resolvedBase, p) &&
+      !isStrictDescendantOf(realBase, p)
+    ) {
+      return true;
+    }
+    return false;
   };
 
   let probe = dirname(normalizedOut);

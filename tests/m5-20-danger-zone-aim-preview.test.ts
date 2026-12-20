@@ -1609,6 +1609,50 @@ describe('M5-20: 6/6 Turret Aim Preview inDangerZone Visual Warning Parity', () 
           `${turret.id}: live renderWorld() h=95 danger compact geometry strictly distinct from h=100 overheated expanded geometry`,
         ).not.toEqual(extractVertices(overheated100.previewTris));
       }
+
+      // Case 7 [Audit R41 RECENT-4 P2]: Fallback throttleTier=undefined keeps aimPreviewScratch.inRedline unified with sampleThrottleRedlineState().inRedlineZone
+      const savedTier = s.sim.turret.throttleTier;
+      (s.sim.turret as unknown as { throttleTier: number | undefined }).throttleTier = undefined;
+      s.sim.turret.heat = 80;
+      s.sim.turret.inRedlineZone = false;
+      s.sim.turret.redlineMaxRatio = 0.9;
+      s.sim.turret.overheated = false;
+      s.visualTimeMs += 16;
+      s.renderWorld(1);
+      expect(
+        s.aimPreviewScratch.inRedline,
+        `${turret.id}: throttleTier=undefined fallback keeps aimPreviewScratch.inRedline === true matching drawTurret redlineState`,
+      ).toBe(true);
+      s.sim.turret.throttleTier = savedTier;
+
+      // Case 8 [Audit R41 RECENT-4 P2]: Live renderWorld() Flash-ON (1.0) & reducedMotion=true wiring parity
+      s.accessibility = {
+        ...s.accessibility,
+        flashEnabled: true,
+        flashIntensity: 1.0,
+        reducedMotion: false,
+      };
+      const cliffFlashOn = renderScenario({ heat: 95, inRedlineZone: false, redlineMaxRatio: 0.9, overheated: false });
+      const cliffFlashOnFg = cliffFlashOn.previewTris.filter((t) => t.color !== AIM_PREVIEW_BACKING_COLOR);
+      expect(cliffFlashOnFg.length).toBeGreaterThan(0);
+      expect(
+        cliffFlashOnFg.every((t) => t.color === COLOR_OVERHEAT_FLASH),
+        `${turret.id} live renderWorld Flash-ON 100%: all foreground coral 0xffb48a`,
+      ).toBe(true);
+
+      s.accessibility = {
+        ...s.accessibility,
+        flashEnabled: true,
+        flashIntensity: 1.0,
+        reducedMotion: true,
+      };
+      const cliffRmA = renderScenario({ heat: 95, inRedlineZone: false, redlineMaxRatio: 0.9, overheated: false });
+      s.visualTimeMs += 317;
+      const cliffRmB = renderScenario({ heat: 95, inRedlineZone: false, redlineMaxRatio: 0.9, overheated: false });
+      expect(
+        cliffRmB.previewTris,
+        `${turret.id} live renderWorld reducedMotion=true: time-invariant steady coral`,
+      ).toEqual(cliffRmA.previewTris);
     }
   });
 });

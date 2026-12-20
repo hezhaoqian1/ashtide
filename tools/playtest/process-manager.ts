@@ -661,6 +661,16 @@ export function buildQaViteChildEnv(
   return childEnv;
 }
 
+export type ViteServerSpawn = (
+  command: string,
+  args: readonly string[],
+  options: SpawnOptions,
+) => ChildProcess;
+
+export interface EnsureViteServerOptions {
+  readonly spawnProcess?: ViteServerSpawn;
+}
+
 /**
  * Ensures Vite is serving Ashtide on `127.0.0.1:${port}` (or an ephemeral port when `port === 0`).
  * Launches Vite with `tools/playtest/vite-qa.config.ts` so COOP/COEP headers enable high-res timers
@@ -670,6 +680,7 @@ export async function ensureViteServer(
   projectRoot: string,
   port = DEFAULT_PLAYTEST_PORT,
   signal?: AbortSignal,
+  options?: EnsureViteServerOptions,
 ): Promise<ViteServerHandle> {
   if (signal?.aborted) {
     throw createAbortError(signal);
@@ -753,7 +764,8 @@ export async function ensureViteServer(
     qaRoot: normalizedProjectRoot,
     instanceId,
   });
-  const child: ChildProcess = spawn(process.execPath, viteArgs, {
+  const spawnProcess = options?.spawnProcess ?? spawn;
+  const child: ChildProcess = spawnProcess(process.execPath, viteArgs, {
     cwd: projectRoot,
     env: childEnv,
     stdio: ['ignore', 'pipe', 'pipe'],

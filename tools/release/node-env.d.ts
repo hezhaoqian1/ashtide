@@ -256,8 +256,22 @@ declare module 'node:zlib' {
   };
 
   export function brotliCompressSync(buf: Uint8Array | string, options?: BrotliOptions): Uint8Array;
+  export function brotliDecompressSync(
+    buf: Uint8Array,
+    options: BrotliOptions & { readonly info: true },
+  ): {
+    readonly buffer: Uint8Array;
+    readonly engine: { readonly bytesWritten: number };
+  };
   export function brotliDecompressSync(buf: Uint8Array, options?: BrotliOptions): Uint8Array;
   export function deflateRawSync(buf: Uint8Array | string, options?: ZlibOptions): Uint8Array;
+  export function gunzipSync(
+    buf: Uint8Array,
+    options: ZlibOptions & { readonly info: true },
+  ): {
+    readonly buffer: Uint8Array;
+    readonly engine: { readonly bytesWritten: number };
+  };
   export function gunzipSync(buf: Uint8Array, options?: ZlibOptions): Uint8Array;
   export function gzipSync(buf: Uint8Array | string, options?: ZlibOptions): Uint8Array;
   export function inflateRawSync(

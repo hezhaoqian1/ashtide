@@ -11,6 +11,7 @@ import {
 } from '../../tools/playtest/browser-harness.ts';
 import type { CdpCloseListener, CdpEventListener } from '../../tools/playtest/cdp.ts';
 import {
+  buildCliDeterminismExpectedOptions,
   buildCliDeterminismRunOptions,
   finalizeCliDeterminismVerification,
   formatComparableHighVarianceWarning,
@@ -24,7 +25,11 @@ import {
   buildDeterminismVerificationReport,
   buildPerfByTide,
   captureEndPhaseHeapSnapshot,
+  collectDeterminismExpectedOptionMismatches,
   handleScreenshotBridgeEvent,
+  resolveEffectiveDeterminismExpectedOptions,
+  type BuildDeterminismVerificationOptions,
+  type DeterminismExpectedOptions,
 } from '../../tools/playtest/runner.ts';
 import {
   computeHeapSummary,
@@ -37,6 +42,7 @@ import {
 import type {
   CdpHeapTimelineSample,
   HarnessResultPayload,
+  PlaytestRunOptions,
   PlaytestRunReport,
   TelemetryAsherSnapshot,
   TelemetrySnapshot,
@@ -11021,5 +11027,2655 @@ describe('[R98-3] buildDeterminismVerificationReport & runDeterminismVerificatio
     expect(allowedReport.run2.gameplay.outcome).toBe('timeout');
     expect(allowedReport.verified).toBe(true);
     expect(allowedReport.mismatches).toEqual([]);
+  });
+});
+
+describe('[R101-5] Fail-closed difficultyGate formatting, partial threshold override preservation, and summary-vs-warning variance parity', () => {
+  type SpreadInput = Parameters<typeof formatComparableHighVarianceWarning>[0];
+
+  const makeSummaryFixture = (difficultyGate: unknown): PlaytestRunReport => ({
+    schemaVersion: 1,
+    timestampIso: '2026-12-20T00:00:00.000Z',
+    url: 'http://127.0.0.1:4173/?seed=20261129',
+    mode: 'normal',
+    policy: 'dumb',
+    noHitstop: false,
+    ticksPerFrame: 1,
+    environment: {
+      gitCommit: '01234567',
+      gitDirty: false,
+      gameTreeHash: 'abcdef123456',
+      gameDirty: false,
+      qaHarnessTreeHash: '123456abcdef',
+      qaHarnessDirty: false,
+      phaserMode: 'slim',
+      unlockAllCards: false,
+      startTide: null,
+      screenshotsEnabled: false,
+      pace: 'fast',
+      policy: 'dumb',
+      policyVersion: 'dumb-v1',
+      chromeFlags: ['--headless=new'],
+      chromeVersion: 'HeadlessChrome/158.0.0.0',
+      rendererType: 'webgl2',
+      webglVendor: 'Google Inc.',
+      webglRenderer: 'ANGLE',
+      crossOriginIsolated: true,
+      timerResolutionMs: 0.005,
+      reducedMotion: false,
+      nodeVersion: 'v22.0.0',
+      platform: 'win32',
+      viewport: {
+        width: 540,
+        height: 960,
+        dpr: 1,
+        mobile: false,
+        backingWidth: 540,
+        backingHeight: 960,
+        textResolution: 1,
+      },
+    },
+    gameplay: {
+      outcome: 'defeat',
+      turretId: 'ashrain',
+      simTurretId: 'ashrain',
+      policy: 'dumb',
+      selectedTurretConfirmed: 'ashrain',
+      unlockedCardCount: 16,
+      metaLoadStatus: 'ok',
+      seed: 20261129,
+      requestedSeed: 20261129,
+      startTide: null,
+      requestedStartTide: null,
+      stressTargetCount: null,
+      finalHp: 0,
+      maxHp: 100,
+      finalTide: 1,
+      finalTick: 10,
+      renderedFrames: 10,
+      warmupFrames: 0,
+      measuredFrames: 10,
+      combatFrames: 10,
+      kills: 5,
+      overheatCount: 0,
+      redlineFrames: 0,
+      redlineFrameRatio: 0,
+      overheatedFrames: 0,
+      overheatedFrameRatio: 0,
+      throttleTierFrames: [0, 10, 0, 0],
+      throttleDownCount: 0,
+      throttleUpCount: 0,
+      observedThrottleChanges: 0,
+      upgradesPickedCount: 0,
+      upgradesPicked: [],
+      appliedUpgrades: [],
+      preAppliedUpgrades: [],
+      bossEncountered: false,
+      bossDisplayName: null,
+      bossEncounters: [],
+      tideTimeline: [
+        {
+          tide: 1,
+          startTick: 0,
+          endTick: 10,
+          hpStart: 100,
+          hpEnd: 0,
+          hpLost: 100,
+          killsInTide: 5,
+          overheatsInTide: 0,
+          peakConcurrent: 4,
+          combatFrames: 10,
+          redlineFrames: 0,
+          overheatedFrames: 0,
+          throttleTierFrames: [0, 10, 0, 0],
+        },
+      ],
+      peakConcurrentByTide: { '1': 4 },
+      damageOverlapsPeak: 0,
+      consoleErrorCount: 0,
+      seenAshlingKinds: { crawler: 5 },
+      offeredCardIds: {},
+      unrecognizedAshlingKinds: [],
+      unrecognizedOfferedCardIds: [],
+      lastRunAshEarned: 0,
+      deathContext: null,
+    },
+    difficultyGate: difficultyGate as PlaytestRunReport['difficultyGate'],
+    performance: {
+      wallDurationMs: 40,
+      combatWallDurationMs: 40,
+      screenshotPauseMs: 0,
+      warmupFrames: 0,
+      measuredFrames: 10,
+      hitstopFrozenFrames: 0,
+      hitstopFrozenFrameRatio: 0,
+      effectiveFps: 250,
+      combatEffectiveFps: 250,
+      rafDtMs: { count: 9, min: 4, avg: 4, p50: 4, p95: 4, p99: 4, max: 4 },
+      frameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+      combatRafDtMs: { count: 9, min: 4, avg: 4, p50: 4, p95: 4, p99: 4, max: 4 },
+      combatFrameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+      simActiveCombatFrameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+      perfByTide: {
+        '1': {
+          combatFrames: 10,
+          simActiveCombatFrames: 10,
+          peakConcurrent: 4,
+          frameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+          simActiveFrameWorkMs: { count: 10, min: 1, avg: 1, p50: 1, p95: 1, p99: 1, max: 1 },
+        },
+      },
+      longTaskCount: 0,
+      maxLongTaskMs: 0,
+      bootLongTaskCount: 0,
+      bootMaxLongTaskMs: 0,
+      combatLongTaskCount: 0,
+      combatMaxLongTaskMs: 0,
+      combatLongTasks: [],
+      heapSamplesMb: [20],
+      heapTimeline: [{ frame: 10, usedMb: 20 }],
+      heapPeakMb: 20,
+      cdpJsHeapUsedMb: 20,
+      cdpJsHeapTotalMb: 32,
+      cdpPostGcStartMb: 18,
+      cdpPostGcStartFrame: 0,
+      cdpPostGcEndMb: 20,
+      cdpPostGcEndFrame: 10,
+      cdpRetainedDeltaMb: 2,
+      cdpHeapTimeline: [
+        { frame: 0, tide: 1, usedMb: 18 },
+        { frame: 10, tide: 1, usedMb: 20 },
+      ],
+      heapSummarySource: 'cdp_timeline',
+      heapSummary: { startMb: 18, peakMb: 20, endMb: 20, slopeMbPer1kFrames: 200 },
+      cdpHeapSummary: { startMb: 18, peakMb: 20, endMb: 20, slopeMbPer1kFrames: 200 },
+    },
+    screenshots: [],
+    consoleErrors: [],
+  });
+
+  const makeMetric = (
+    spreadRatio: number,
+    highVarianceWarning: unknown,
+    overrides?: { readonly count?: number; readonly min?: number; readonly median?: number; readonly max?: number },
+  ) => {
+    const min = overrides?.min ?? 1.5;
+    const median = overrides?.median ?? 1.5;
+    const max = overrides?.max ?? Number((min + median * (Number.isFinite(spreadRatio) ? spreadRatio : 0)).toFixed(4));
+    return {
+      count: overrides?.count ?? 3,
+      min,
+      median,
+      max,
+      spreadRatio,
+      highVarianceWarning,
+    };
+  };
+
+  it('[Hole 1A] fails closed on non-boolean passed when evaluated=false and invalid hpLostThroughTide10 when evaluated=true', () => {
+    // 1. evaluated=false with non-boolean or inherited passed MUST render <invalid>, NEVER N/A
+    for (const badPassed of ['corrupt', undefined, null, 0, 1, {}] as unknown[]) {
+      const out = formatRunSummary(
+        'BadPassedNotEval',
+        makeSummaryFixture({
+          evaluated: false,
+          passed: badPassed,
+          alarms: [],
+          hpLostThroughTide9: null,
+          hpLostThroughTide10: null,
+          hpByTide: {},
+        }),
+      );
+      expect(out, `passed=${String(badPassed)} must not print N/A`).not.toContain('difficultyGate: N/A');
+      expect(out, `passed=${String(badPassed)} must print <invalid>`).toContain('difficultyGate: <invalid>');
+    }
+
+    const inheritedPassedGate = Object.assign(
+      Object.create({ passed: true }) as Record<string, unknown>,
+      {
+        evaluated: false,
+        alarms: [],
+        hpLostThroughTide9: 0,
+        hpLostThroughTide10: 0,
+        hpByTide: {},
+      },
+    );
+    const inheritedPassedOut = formatRunSummary('ProtoPassed', makeSummaryFixture(inheritedPassedGate));
+    expect(inheritedPassedOut).not.toContain('difficultyGate: N/A');
+    expect(inheritedPassedOut).toContain('difficultyGate: <invalid>');
+
+    // 2. evaluated=true, passed=true, alarms=[] with missing/null/non-finite/negative/inherited hpLostThroughTide10 MUST NOT print PASS
+    const badHpLostCases: readonly [string, Record<string, unknown>][] = [
+      ['missing', { evaluated: true, passed: true, alarms: [], hpByTide: {} }],
+      ['null', { evaluated: true, passed: true, alarms: [], hpLostThroughTide10: null, hpByTide: {} }],
+      ['undefined', { evaluated: true, passed: true, alarms: [], hpLostThroughTide10: undefined, hpByTide: {} }],
+      ['NaN', { evaluated: true, passed: true, alarms: [], hpLostThroughTide10: Number.NaN, hpByTide: {} }],
+      ['Infinity', { evaluated: true, passed: true, alarms: [], hpLostThroughTide10: Number.POSITIVE_INFINITY, hpByTide: {} }],
+      ['negative', { evaluated: true, passed: true, alarms: [], hpLostThroughTide10: -1, hpByTide: {} }],
+      ['string', { evaluated: true, passed: true, alarms: [], hpLostThroughTide10: '10', hpByTide: {} }],
+      [
+        'inherited',
+        Object.assign(Object.create({ hpLostThroughTide10: 10 }) as Record<string, unknown>, {
+          evaluated: true,
+          passed: true,
+          alarms: [],
+          hpByTide: {},
+        }),
+      ],
+    ];
+    for (const [label, gate] of badHpLostCases) {
+      const out = formatRunSummary(`EvalBadHp-${label}`, makeSummaryFixture(gate));
+      expect(out, `case=${label} must not print PASS`).not.toContain('difficultyGate: PASS');
+      expect(out, `case=${label} must print <invalid>`).toContain('difficultyGate: <invalid>');
+    }
+
+    // 3. evaluated=false, passed=true with invalid hpLostThroughTide10 (-5, NaN, missing) MUST NOT print N/A
+    for (const badNotEvalHp of [-5, Number.NaN, Number.POSITIVE_INFINITY, 'bad'] as unknown[]) {
+      const out = formatRunSummary(
+        'NotEvalBadHp',
+        makeSummaryFixture({
+          evaluated: false,
+          passed: true,
+          alarms: [],
+          hpLostThroughTide10: badNotEvalHp,
+          hpByTide: {},
+        }),
+      );
+      expect(out).not.toContain('difficultyGate: N/A');
+      expect(out).toContain('difficultyGate: <invalid>');
+    }
+
+    // 4. Positive controls: valid evaluated=true PASS and valid evaluated=false N/A (0 or null)
+    const validPass = formatRunSummary(
+      'ValidPassZero',
+      makeSummaryFixture({
+        evaluated: true,
+        passed: true,
+        alarms: [],
+        hpLostThroughTide9: 0,
+        hpLostThroughTide10: 0,
+        hpByTide: { '1': 100 },
+      }),
+    );
+    expect(validPass).toContain('difficultyGate: PASS (T1-T10 hpLost=0)');
+
+    const validNotEvalZero = formatRunSummary(
+      'ValidNotEvalZero',
+      makeSummaryFixture({
+        evaluated: false,
+        passed: true,
+        alarms: [],
+        hpLostThroughTide9: 0,
+        hpLostThroughTide10: 0,
+        hpByTide: {},
+      }),
+    );
+    expect(validNotEvalZero).toContain('difficultyGate: N/A (T1-T10 hpLost=0)');
+
+    const validNotEvalNull = formatRunSummary(
+      'ValidNotEvalNull',
+      makeSummaryFixture({
+        evaluated: false,
+        passed: true,
+        alarms: [],
+        hpLostThroughTide9: null,
+        hpLostThroughTide10: null,
+        hpByTide: {},
+      }),
+    );
+    expect(validNotEvalNull).toContain('difficultyGate: N/A (T1-T10 hpLost=n/a)');
+  });
+
+  it('[Hole 1B] fails closed on malformed alarm entries and flags contradictory evaluated/passed state when alarms.length > 0', () => {
+    // 1. Malformed alarm entries (including sparse hole) MUST render '  <invalid>' (never '  undefined', '  123', blank, or inherited message)
+    const malformedAlarms: unknown[] = [
+      {},
+      { message: '' },
+      { message: '   ' },
+      { message: 123 },
+      Object.create({ message: 'inherited-alarm-msg' }),
+      null,
+    ];
+    malformedAlarms.length = 7; // index 6 is a sparse hole
+    const malformedSummary = formatRunSummary(
+      'MalformedAlarms',
+      makeSummaryFixture({
+        evaluated: true,
+        passed: false,
+        alarms: malformedAlarms,
+        hpLostThroughTide9: 0,
+        hpLostThroughTide10: 0,
+        hpByTide: { '1': 100 },
+      }),
+    );
+    const alarmLines = malformedSummary
+      .split('\n')
+      .filter((line) => line.startsWith('  ') && !/^  (?:gameplay|hpByTide|peaksByTide|coverage|perf|screenshots)/.test(line));
+    expect(alarmLines).toEqual([
+      '  <invalid>',
+      '  <invalid>',
+      '  <invalid>',
+      '  <invalid>',
+      '  <invalid>',
+      '  <invalid>',
+      '  <invalid>',
+    ]);
+    expect(malformedSummary).not.toContain('  undefined');
+    expect(malformedSummary).not.toContain('  123');
+    expect(malformedSummary).not.toContain('inherited-alarm-msg');
+
+    // 2. Contradictory evaluated/passed with alarms.length > 0 MUST prepend fail-closed difficultyGate: <invalid> line AND keep printing alarms
+    const contradictoryCases: readonly [string, Record<string, unknown>, string][] = [
+      [
+        'eval-false-pass-true',
+        {
+          evaluated: false,
+          passed: true,
+          alarms: [{ message: '[DIFFICULTY ALARM] contradiction A' }],
+        },
+        '  [DIFFICULTY ALARM] contradiction A',
+      ],
+      [
+        'eval-true-pass-true',
+        {
+          evaluated: true,
+          passed: true,
+          alarms: [{ message: '[DIFFICULTY ALARM] contradiction B' }],
+        },
+        '  [DIFFICULTY ALARM] contradiction B',
+      ],
+      [
+        'eval-true-pass-corrupt-bad-msg',
+        {
+          evaluated: true,
+          passed: 'corrupt',
+          alarms: [{ message: '   ' }],
+        },
+        '  <invalid>',
+      ],
+      [
+        'inherited-eval-pass',
+        Object.assign(Object.create({ evaluated: true, passed: false }) as Record<string, unknown>, {
+          alarms: [{ message: '[DIFFICULTY ALARM] contradiction C' }],
+        }),
+        '  [DIFFICULTY ALARM] contradiction C',
+      ],
+    ];
+    for (const [label, gate, expectedAlarmLine] of contradictoryCases) {
+      const out = formatRunSummary(`Contra-${label}`, makeSummaryFixture(gate));
+      const lines = out.split('\n');
+      const invalidIdx = lines.findIndex(
+        (l) => l.includes('difficultyGate: <invalid>') && l.includes('inconsistent: alarms=1'),
+      );
+      const alarmIdx = lines.indexOf(expectedAlarmLine);
+      expect(invalidIdx, `${label} must prepend invalid inconsistency line`).toBeGreaterThan(-1);
+      expect(alarmIdx, `${label} must still render alarm line`).toBeGreaterThan(invalidIdx);
+    }
+
+    // 3. Positive control: honest evaluated=true, passed=false with valid alarm prints alarm cleanly without <invalid>
+    const validAlarmOut = formatRunSummary(
+      'ValidAlarm',
+      makeSummaryFixture({
+        evaluated: true,
+        passed: false,
+        alarms: [{ message: '[DIFFICULTY ALARM] honest alarm' }],
+        hpLostThroughTide9: 0,
+        hpLostThroughTide10: 0,
+        hpByTide: { '1': 100 },
+      }),
+    );
+    expect(validAlarmOut).toContain('  [DIFFICULTY ALARM] honest alarm');
+    expect(validAlarmOut).not.toContain('difficultyGate: <invalid>');
+  });
+
+  it('[Sub-Bug 2] preserves un-overridden result.thresholds fields on empty {} or partial overrides in both warning and summary formatters', () => {
+    const customFlaggedRes = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.05, p95: 0.1, p99: 0.15 },
+      spread: makeMetric(0.08, true),
+      p50HighVarianceWarning: true,
+      tailHighVarianceWarning: true,
+      tailSpread: {
+        p95: makeMetric(0.12, true),
+        p99: makeMetric(0.18, true),
+      },
+    } as unknown as SpreadInput;
+
+    // 1. Empty options {} MUST NOT discard result.thresholds
+    const emptyOptsWarn = formatComparableHighVarianceWarning(customFlaggedRes, undefined, {});
+    expect(emptyOptsWarn).not.toBeNull();
+    expect(emptyOptsWarn!).toContain('p50=8.0% (> 5%)');
+    expect(emptyOptsWarn!).toContain('p95=12.0% (> 10%)');
+    expect(emptyOptsWarn!).toContain('p99=18.0% (> 15%)');
+    expect(emptyOptsWarn!).not.toContain('flagged metric(s)');
+
+    // 2. Partial monotonic p95 override MUST preserve result.thresholds.p50 (5%) and result.thresholds.p99 (15%)
+    const partialP95Warn = formatComparableHighVarianceWarning(customFlaggedRes, undefined, {
+      tailP95WarnThresholdRatio: 0.14,
+    });
+    expect(partialP95Warn).not.toBeNull();
+    expect(partialP95Warn!).toContain('p50=8.0% (> 5%)');
+    expect(partialP95Warn!).toContain('p99=18.0% (> 15%)');
+    expect(partialP95Warn!).toContain('flagged metric(s): p95(spreadRatio=12.0%)');
+
+    // 3. Partial monotonic p50 override MUST preserve result.thresholds.p95 (10%) and result.thresholds.p99 (15%)
+    const partialP50Warn = formatComparableHighVarianceWarning(customFlaggedRes, 0.1);
+    expect(partialP50Warn).not.toBeNull();
+    expect(partialP50Warn!).toContain('p95=12.0% (> 10%)');
+    expect(partialP50Warn!).toContain('p99=18.0% (> 15%)');
+    expect(partialP50Warn!).toContain('flagged metric(s): p50(spreadRatio=8.0%)');
+
+    // 4. Partial p99 override MUST preserve result.thresholds.p50 (5%) and result.thresholds.p95 (10%)
+    const partialP99Warn = formatComparableHighVarianceWarning(customFlaggedRes, undefined, {
+      tailP99WarnThresholdRatio: 0.5,
+    });
+    expect(partialP99Warn).not.toBeNull();
+    expect(partialP99Warn!).toContain('p50=8.0% (> 5%)');
+    expect(partialP99Warn!).toContain('p95=12.0% (> 10%)');
+    expect(partialP99Warn!).toContain('flagged metric(s): p99(spreadRatio=18.0%)');
+
+    // 5. Prototype-polluted options (including global Object.prototype) MUST NOT override result.thresholds
+    const protoOpts = Object.create({
+      tailP95WarnThresholdRatio: 0.9,
+      tailP99WarnThresholdRatio: 0.9,
+    }) as Parameters<typeof formatComparableHighVarianceWarning>[2];
+    const protoOptsWarn = formatComparableHighVarianceWarning(customFlaggedRes, undefined, protoOpts);
+    expect(protoOptsWarn).not.toBeNull();
+    expect(protoOptsWarn!).toContain('p50=8.0% (> 5%)');
+    expect(protoOptsWarn!).toContain('p95=12.0% (> 10%)');
+    expect(protoOptsWarn!).toContain('p99=18.0% (> 15%)');
+
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'tailP95WarnThresholdRatio', {
+      value: 0.9,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const globalProtoWarn = formatComparableHighVarianceWarning(customFlaggedRes, undefined, {});
+      expect(globalProtoWarn).not.toBeNull();
+      expect(globalProtoWarn!).toContain('p50=8.0% (> 5%)');
+      expect(globalProtoWarn!).toContain('p95=12.0% (> 10%)');
+      expect(globalProtoWarn!).toContain('p99=18.0% (> 15%)');
+    } finally {
+      delete objProto['tailP95WarnThresholdRatio'];
+    }
+
+    // 6. formatComparableMultiRunSpreadSummary shares identical threshold merge logic on tampered false flags
+    const tamperedCustomRes = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.05, p95: 0.1, p99: 0.15 },
+      spread: makeMetric(0.08, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.12, false),
+        p99: makeMetric(0.05, false),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(tamperedCustomRes)).toContain(
+      'highVarianceWarning=true tailHighVarianceWarning=true',
+    );
+    expect(formatComparableMultiRunSpreadSummary(tamperedCustomRes, undefined, {})).toContain(
+      'highVarianceWarning=true tailHighVarianceWarning=true',
+    );
+    expect(
+      formatComparableMultiRunSpreadSummary(tamperedCustomRes, undefined, {
+        tailP95WarnThresholdRatio: 0.15,
+      }),
+    ).toContain('highVarianceWarning=true tailHighVarianceWarning=false');
+  });
+
+  it('[Sub-Bug 3] never returns null on non-boolean highVarianceWarning flags or tampered false flags with exceeded spreadRatio / Infinity / min <= 0', () => {
+    // 1. Non-boolean own p50HighVarianceWarning / tailHighVarianceWarning / metric highVarianceWarning MUST emit <invalid> warning (never null)
+    const badFlagCases: readonly [string, unknown][] = [
+      ['string-true', 'true'],
+      ['string-false', 'false'],
+      ['null', null],
+      ['own-undefined', undefined],
+      ['number-1', 1],
+      ['null-proto-obj', Object.create(null)],
+    ];
+    for (const [label, badFlag] of badFlagCases) {
+      const badTopP50 = {
+        comparable: true,
+        issues: [],
+        spread: makeMetric(0.02, false),
+        p50HighVarianceWarning: badFlag,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const w1 = formatComparableHighVarianceWarning(badTopP50);
+      expect(w1, `bad p50HighVarianceWarning=${label} must not return null`).not.toBeNull();
+      expect(w1!).toContain('HIGH VARIANCE WARNING:');
+      expect(w1!).toContain('<invalid>');
+      expect(formatComparableMultiRunSpreadSummary(badTopP50)).toContain('highVarianceWarning=<invalid>');
+
+      const badTopTail = {
+        comparable: true,
+        issues: [],
+        spread: makeMetric(0.02, false),
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: badFlag,
+      } as unknown as SpreadInput;
+      const w2 = formatComparableHighVarianceWarning(badTopTail);
+      expect(w2, `bad tailHighVarianceWarning=${label} must not return null`).not.toBeNull();
+      expect(w2!).toContain('HIGH VARIANCE WARNING:');
+      expect(w2!).toContain('<invalid>');
+      expect(formatComparableMultiRunSpreadSummary(badTopTail)).toContain('tailHighVarianceWarning=<invalid>');
+
+      const badMetricFlag = {
+        comparable: true,
+        issues: [],
+        spread: makeMetric(0.02, false),
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+        tailSpread: {
+          p95: makeMetric(0.05, badFlag),
+          p99: makeMetric(0.05, false),
+        },
+      } as unknown as SpreadInput;
+      const w3 = formatComparableHighVarianceWarning(badMetricFlag);
+      expect(w3, `bad p95.highVarianceWarning=${label} must not return null`).not.toBeNull();
+      expect(w3!).toContain('HIGH VARIANCE WARNING:');
+      expect(w3!).toContain('<invalid>');
+      expect(formatComparableMultiRunSpreadSummary(badMetricFlag)).toContain('tailHighVarianceWarning=<invalid>');
+    }
+
+    // 2. Tampered highVarianceWarning: false with spreadRatio > metricThreshold MUST emit warning (both with and without result.thresholds)
+    const tamperedDefaultP50 = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.25, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const tamperedDefaultWarn = formatComparableHighVarianceWarning(tamperedDefaultP50);
+    expect(tamperedDefaultWarn).not.toBeNull();
+    expect(tamperedDefaultWarn!).toContain('HIGH VARIANCE WARNING:');
+    expect(tamperedDefaultWarn!).toContain('p50');
+    expect(tamperedDefaultWarn!).toContain('25.0% > 15%');
+    expect(tamperedDefaultWarn!).toContain('highVarianceWarning=false');
+
+    const tamperedCustomTail = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.05, p95: 0.1, p99: 0.15 },
+      spread: makeMetric(0.02, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      simActiveTailSpread: {
+        p95: makeMetric(0.04, false),
+        p99: makeMetric(0.2, false),
+      },
+    } as unknown as SpreadInput;
+    const tamperedTailWarn = formatComparableHighVarianceWarning(tamperedCustomTail);
+    expect(tamperedTailWarn).not.toBeNull();
+    expect(tamperedTailWarn!).toContain('simActive.p99');
+    expect(tamperedTailWarn!).toContain('20.0% > 15%');
+    expect(tamperedTailWarn!).toContain('highVarianceWarning=false');
+    expect(formatComparableMultiRunSpreadSummary(tamperedCustomTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=true',
+    );
+
+    // 3. Tampered highVarianceWarning: false with Infinity spreadRatio or min <= 0 MUST emit warning (never null)
+    const tamperedInf = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(Number.POSITIVE_INFINITY, false, { min: 0, median: 0, max: 1.5 }),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const infWarn = formatComparableHighVarianceWarning(tamperedInf);
+    expect(infWarn).not.toBeNull();
+    expect(infWarn!).toContain('HIGH VARIANCE WARNING:');
+    expect(infWarn!).toContain('Infinity > 15%');
+    expect(formatComparableMultiRunSpreadSummary(tamperedInf)).toContain('highVarianceWarning=true');
+
+    const tamperedZeroMin = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0, false, { min: 0, median: 0, max: 0 }),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const zeroMinWarn = formatComparableHighVarianceWarning(tamperedZeroMin);
+    expect(zeroMinWarn).not.toBeNull();
+    expect(zeroMinWarn!).toContain('HIGH VARIANCE WARNING:');
+    expect(zeroMinWarn!).toContain('min=0ms <= 0ms');
+    expect(formatComparableMultiRunSpreadSummary(tamperedZeroMin)).toContain('highVarianceWarning=true');
+
+    // 4. Clean comparable=false with count=0 (incomparable early return) still returns null, while comparable=false with count>=2 & exceeded/invalid fails closed
+    const incomparableClean = {
+      comparable: false,
+      issues: ['viewport mismatch'],
+      spread: makeMetric(0, false, { count: 0, min: 0, median: 0, max: 0 }),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(incomparableClean)).toBeNull();
+
+    const incomparableBadFlag = {
+      comparable: false,
+      issues: ['viewport mismatch'],
+      spread: makeMetric(0.02, 'corrupt'),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const incomparableBadWarn = formatComparableHighVarianceWarning(incomparableBadFlag);
+    expect(incomparableBadWarn).not.toBeNull();
+    expect(incomparableBadWarn!).toContain('<invalid>');
+  });
+});
+
+describe('[R101-5 R2 / R102-7] Monotonic thresholds, fail-closed corrupted thresholds, -Infinity min, partial-tail guard, and threshold provenance visibility', () => {
+  type SpreadInput = Parameters<typeof formatComparableHighVarianceWarning>[0];
+
+  const makeMetric = (
+    spreadRatio: number,
+    highVarianceWarning: unknown,
+    overrides?: { readonly count?: number; readonly min?: number; readonly median?: number; readonly max?: number },
+  ) => {
+    const min = overrides?.min ?? 1.5;
+    const median = overrides?.median ?? 1.5;
+    const max =
+      overrides?.max ??
+      Number((min + median * (Number.isFinite(spreadRatio) ? spreadRatio : 0)).toFixed(4));
+    return {
+      count: overrides?.count ?? 3,
+      min,
+      median,
+      max,
+      spreadRatio,
+      highVarianceWarning,
+    };
+  };
+
+  it('[Item 1 / P1] rejects inverted result.thresholds (p95 < p50 || p99 < p95) and prevents inverted or invalid partial overrides from bypassing monotonic thresholds', () => {
+    // 1. Inverted result.thresholds ({0.5, 0.2, 0.1}) with spreadRatio=0.30 tampered false MUST fall back to defaults (15%/25%/35%)
+    const invertedAll = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.5, p95: 0.2, p99: 0.1 },
+      spread: makeMetric(0.3, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const invertedAllWarn = formatComparableHighVarianceWarning(invertedAll);
+    expect(invertedAllWarn).not.toBeNull();
+    expect(invertedAllWarn!).toContain('30.0% > 15%');
+    const invertedAllSummary = formatComparableMultiRunSpreadSummary(invertedAll);
+    expect(invertedAllSummary).toContain('highVarianceWarning=true');
+    expect(invertedAllSummary).toContain('thresholds=<invalid:fallback-defaults>');
+
+    // 2. Inverted result.thresholds with ONLY p99 < p95 ({0.15, 0.5, 0.25}) MUST also be rejected
+    const invertedTail = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.5, p99: 0.25 },
+      spread: makeMetric(0.05, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.35, false),
+        p99: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    const invertedTailWarn = formatComparableHighVarianceWarning(invertedTail);
+    expect(invertedTailWarn).not.toBeNull();
+    expect(invertedTailWarn!).toContain('p95(spreadRatio=35.0% > 25%');
+    const invertedTailSummary = formatComparableMultiRunSpreadSummary(invertedTail);
+    expect(invertedTailSummary).toContain('tailHighVarianceWarning=true');
+    expect(invertedTailSummary).toContain('thresholds=<invalid:fallback-defaults>');
+
+    // 3. Partial caller override producing inverted tuple against stored {0.15, 0.25, 0.35}:
+    //    (a) explicit { tailP95WarnThresholdRatio: 0.10 } (p95 < stored p50) MUST NOT produce inverted thresholds
+    const defaultStored = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: makeMetric(0.05, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.12, false),
+        p99: makeMetric(0.12, false),
+      },
+    } as unknown as SpreadInput;
+    expect(
+      formatComparableHighVarianceWarning(defaultStored, undefined, {
+        tailP95WarnThresholdRatio: 0.1,
+      }),
+    ).toBeNull();
+    expect(
+      formatComparableMultiRunSpreadSummary(defaultStored, undefined, {
+        tailP95WarnThresholdRatio: 0.1,
+      }),
+    ).toContain('thresholds=<invalid:fallback-defaults>');
+
+    //    (b) explicit warnThresholdRatio=0.50 without tail options vs stored {0.15, 0.25, 0.35} MUST NOT bypass p50=30%
+    const tamperedDefaultStored = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: makeMetric(0.3, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const invertedPartialP50Warn = formatComparableHighVarianceWarning(tamperedDefaultStored, 0.5);
+    expect(invertedPartialP50Warn).not.toBeNull();
+    expect(invertedPartialP50Warn!).toContain('30.0% > 15%');
+    const invertedPartialP50Summary = formatComparableMultiRunSpreadSummary(
+      tamperedDefaultStored,
+      0.5,
+    );
+    expect(invertedPartialP50Summary).toContain('highVarianceWarning=true');
+    expect(invertedPartialP50Summary).toContain('thresholds=<invalid:fallback-defaults>');
+
+    // 4. Inverted caller override WITHOUT stored result.thresholds MUST fail closed to monotonic defaults (15%/25%/35%)
+    const noStoredHighP50 = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.3, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.35, false),
+        p99: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    const invertedCallerP50Warn = formatComparableHighVarianceWarning(noStoredHighP50, 0.5, {
+      tailP95WarnThresholdRatio: 0.1,
+    });
+    expect(invertedCallerP50Warn).not.toBeNull();
+    expect(invertedCallerP50Warn!).toContain('30.0% > 15%');
+    expect(
+      formatComparableMultiRunSpreadSummary(noStoredHighP50, 0.5, {
+        tailP95WarnThresholdRatio: 0.1,
+      }),
+    ).toContain('highVarianceWarning=true tailHighVarianceWarning=true');
+
+    const invertedCallerTailWarn = formatComparableHighVarianceWarning(noStoredHighP50, 0.15, {
+      tailP95WarnThresholdRatio: 0.45,
+      tailP99WarnThresholdRatio: 0.4,
+    });
+    expect(invertedCallerTailWarn).not.toBeNull();
+    expect(invertedCallerTailWarn!).toContain('p95(spreadRatio=35.0% > 25%');
+
+    // 5. Invalid caller override against relaxed stored {0.5, 0.8, 1.0} fails closed to defaults, while against tight {0.05, 0.1, 0.15} preserves tight thresholds
+    const relaxedStoredTampered = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.5, p95: 0.8, p99: 1.0 },
+      spread: makeMetric(0.3, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const relaxedBadOverrideWarn = formatComparableHighVarianceWarning(
+      relaxedStoredTampered,
+      Number.NaN,
+    );
+    expect(relaxedBadOverrideWarn).not.toBeNull();
+    expect(relaxedBadOverrideWarn!).toContain('30.0% > 15%');
+    const relaxedBadOverrideSummary = formatComparableMultiRunSpreadSummary(
+      relaxedStoredTampered,
+      Number.NaN,
+    );
+    expect(relaxedBadOverrideSummary).toContain('highVarianceWarning=true');
+    expect(relaxedBadOverrideSummary).toContain('thresholds=<invalid:fallback-defaults>');
+
+    const tightStoredTampered = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.05, p95: 0.1, p99: 0.15 },
+      spread: makeMetric(0.08, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const tightBadOverrideWarn = formatComparableHighVarianceWarning(
+      tightStoredTampered,
+      Number.NaN,
+    );
+    expect(tightBadOverrideWarn).not.toBeNull();
+    expect(tightBadOverrideWarn!).toContain('8.0% > 5%');
+    const tightBadOverrideSummary = formatComparableMultiRunSpreadSummary(
+      tightStoredTampered,
+      Number.NaN,
+    );
+    expect(tightBadOverrideSummary).toContain('highVarianceWarning=true');
+    expect(tightBadOverrideSummary).toContain('thresholds=p50:5%/p95:10%/p99:15% (override=<invalid>)');
+  });
+
+  it('[Item 2 / P1] closes corrupted-own-thresholds and empty/invalid-override fail-open downgrade in formatComparableMultiRunSpreadSummary while keeping omitted-threshold legacy parity', () => {
+    const corruptedThresholdCases: readonly [string, unknown][] = [
+      ['null', null],
+      ['own-undefined', undefined],
+      ['empty-obj', {}],
+      ['NaN-p50', { p50: Number.NaN, p95: 0.25, p99: 0.35 }],
+      ['negative-p50', { p50: -1, p95: 0.25, p99: 0.35 }],
+      ['inverted', { p50: 0.5, p95: 0.2, p99: 0.1 }],
+    ];
+    for (const [label, badThresholds] of corruptedThresholdCases) {
+      const res = {
+        comparable: true,
+        issues: [],
+        thresholds: badThresholds,
+        spread: makeMetric(0.5, false),
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const summary = formatComparableMultiRunSpreadSummary(res);
+      expect(summary, `corrupted own thresholds=${label} must force highVarianceWarning=true`).toContain(
+        'highVarianceWarning=true',
+      );
+      expect(summary, `corrupted own thresholds=${label} must disclose invalid fallback`).toContain(
+        'thresholds=<invalid:fallback-defaults>',
+      );
+      const warn = formatComparableHighVarianceWarning(res);
+      expect(warn, `corrupted own thresholds=${label} warning must enforce 15% default`).not.toBeNull();
+      expect(warn!).toContain('50.0% > 15%');
+    }
+
+    // Omitted own thresholds + empty {} or invalid caller override MUST NOT fail open to highVarianceWarning=false
+    const noOwnThresholdsHighSpread = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.5, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+
+    const emptyOptsSummary = formatComparableMultiRunSpreadSummary(
+      noOwnThresholdsHighSpread,
+      undefined,
+      {},
+    );
+    expect(emptyOptsSummary).toContain('highVarianceWarning=true');
+    expect(emptyOptsSummary).not.toContain('thresholds=');
+
+    for (const badWarn of [Number.NaN, -1, 0, Number.POSITIVE_INFINITY]) {
+      const badArgSummary = formatComparableMultiRunSpreadSummary(
+        noOwnThresholdsHighSpread,
+        badWarn,
+      );
+      expect(badArgSummary, `bad warnThresholdRatio=${String(badWarn)} must fail closed`).toContain(
+        'highVarianceWarning=true',
+      );
+      expect(badArgSummary).toContain('thresholds=<invalid:fallback-defaults>');
+    }
+    const badOptsSummary = formatComparableMultiRunSpreadSummary(
+      noOwnThresholdsHighSpread,
+      undefined,
+      { tailP95WarnThresholdRatio: -0.1 },
+    );
+    expect(badOptsSummary).toContain('highVarianceWarning=true');
+    expect(badOptsSummary).toContain('thresholds=<invalid:fallback-defaults>');
+
+    // Legacy omitted-thresholds AND omitted-args control (preserves r40 L28835/28871/28904/29087 parity)
+    const legacyOmittedSummary = formatComparableMultiRunSpreadSummary(noOwnThresholdsHighSpread);
+    expect(legacyOmittedSummary).toContain('highVarianceWarning=false');
+    expect(legacyOmittedSummary).not.toContain('thresholds=');
+  });
+
+  it('[Item 3 / P2] catches min === Number.NEGATIVE_INFINITY in inspectMetricSpread across warning and summary formatters', () => {
+    const negInfMinP50 = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0, false, { min: Number.NEGATIVE_INFINITY, median: 1.5, max: 1.5 }),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const negInfP50Warn = formatComparableHighVarianceWarning(negInfMinP50);
+    expect(negInfP50Warn).not.toBeNull();
+    expect(negInfP50Warn!).toContain('min=-Infinityms <= 0ms');
+    const negInfP50Summary = formatComparableMultiRunSpreadSummary(negInfMinP50);
+    expect(negInfP50Summary).toContain('highVarianceWarning=true');
+    expect(negInfP50Summary).not.toContain('highVarianceWarning=false');
+
+    const negInfMinTail = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.02, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0, false, { min: Number.NEGATIVE_INFINITY, median: 2.0, max: 2.0 }),
+        p99: makeMetric(0.02, false),
+      },
+    } as unknown as SpreadInput;
+    const negInfTailWarn = formatComparableHighVarianceWarning(negInfMinTail);
+    expect(negInfTailWarn).not.toBeNull();
+    expect(negInfTailWarn!).toContain('p95(min=-Infinityms <= 0ms');
+    expect(formatComparableMultiRunSpreadSummary(negInfMinTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=true',
+    );
+  });
+
+  it('[Item 4 / P2] refuses tailHighVarianceWarning=false when top-level is omitted and only a subset of mandatory tail sub-metrics is present', () => {
+    // 1. Only tailSpread.p95=false (p99 missing) -> tailHighVarianceWarning=n/a
+    const p95OnlyFalse = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(p95OnlyFalse)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    // 2. Only tailSpread.p99=false (p95 missing) -> tailHighVarianceWarning=n/a
+    const p99OnlyFalse = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p99: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(p99OnlyFalse)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    // 3. tailSpread.p95=false with prototype-inherited tailSpread.p99.highVarianceWarning=false -> n/a
+    const protoP99False = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.1, false),
+        p99: Object.assign(Object.create({ highVarianceWarning: false }) as Record<string, unknown>, {
+          count: 3,
+          min: 2,
+          median: 2,
+          max: 2,
+          spreadRatio: 0.1,
+        }),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(protoP99False)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    // 4. tailSpread present & clean, but simActiveTailSpread only provides p95=false (missing simActive p99) -> n/a
+    const partialSimTail = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.1, false),
+        p99: makeMetric(0.1, false),
+      },
+      simActiveTailSpread: {
+        p95: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(partialSimTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    // 5. Partial tail with ANY true STILL returns true, and ANY non-boolean STILL returns <invalid>
+    const partialTailTrue = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.3, true),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(partialTailTrue)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=true',
+    );
+
+    const partialTailInvalid = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.1, 'corrupt'),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(partialTailInvalid)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=<invalid>',
+    );
+
+    // 6. Positive controls: complete tailSpread (both p95 & p99 false, no simActiveTailSpread) and complete 4-metric tail return false
+    const completeTail = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      p50HighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.1, false),
+        p99: makeMetric(0.1, false),
+      },
+      simActiveTailSpread: {
+        p95: makeMetric(0.1, false),
+        p99: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(completeTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+
+    // 7. Omitted p50HighVarianceWarning with only simActiveSpread=false (spread missing own flag) -> highVarianceWarning=n/a
+    const simActiveOnlyP50False = {
+      comparable: true,
+      issues: [],
+      spread: { count: 3, min: 1.5, median: 1.5, max: 1.56, spreadRatio: 0.04 },
+      simActiveSpread: makeMetric(0.04, false),
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(simActiveOnlyP50False)).toContain(
+      'highVarianceWarning=n/a tailHighVarianceWarning=false',
+    );
+  });
+
+  it('[Item 5 / P2] discloses non-default and invalid-fallback thresholds in formatComparableMultiRunSpreadSummary while preserving default-threshold formatting parity', () => {
+    // 1. Default thresholds (explicit 0.15/0.25/0.35 or omitted) MUST NOT append thresholds=
+    const explicitDefaults = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: makeMetric(0.05, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(explicitDefaults)).not.toContain('thresholds=');
+
+    // 2. Relaxed custom thresholds (50%/80%/100%) MUST NEVER be hidden in summary even when warnings are false
+    const relaxedCustom = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.5, p95: 0.8, p99: 1.0 },
+      spread: makeMetric(0.4, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+      tailSpread: {
+        p95: makeMetric(0.6, false),
+        p99: makeMetric(0.9, false),
+      },
+    } as unknown as SpreadInput;
+    const relaxedSummary = formatComparableMultiRunSpreadSummary(relaxedCustom);
+    expect(relaxedSummary).toContain('highVarianceWarning=false tailHighVarianceWarning=false');
+    expect(relaxedSummary).toContain('thresholds=p50:50%/p95:80%/p99:100%');
+
+    // 3. Tight custom thresholds (5%/10%/15%) MUST also be disclosed
+    const tightCustom = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.05, p95: 0.1, p99: 0.15 },
+      spread: makeMetric(0.02, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(tightCustom)).toContain(
+      'thresholds=p50:5%/p95:10%/p99:15%',
+    );
+
+    // 4. Caller-supplied non-default override (0.45 -> 45%/45%/45%) MUST be disclosed
+    const omittedThresholds = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.4, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(omittedThresholds, 0.45)).toContain(
+      'thresholds=p50:45%/p95:45%/p99:45%',
+    );
+
+    // 5. Invalid own thresholds MUST disclose thresholds=<invalid:fallback-defaults>
+    const corruptedOwn = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: Number.NaN, p95: 0.25, p99: 0.35 },
+      spread: makeMetric(0.05, false),
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(corruptedOwn)).toContain(
+      'thresholds=<invalid:fallback-defaults>',
+    );
+  });
+
+  it('[R101-5 R3] treats explicit non-undefined malformed simActiveSpread / simActiveTailSpread (null, primitives, arrays) as n/a when top-level flags are omitted while preserving omitted and explicit undefined parity', () => {
+    const malformedOptionalCases: readonly [string, unknown][] = [
+      ['null', null],
+      ['string', 'corrupt'],
+      ['number', 123],
+      ['boolean', false],
+      ['array', []],
+    ];
+
+    for (const [label, malformedValue] of malformedOptionalCases) {
+      const malformedSimActiveP50 = {
+        comparable: true,
+        issues: [],
+        spread: makeMetric(0.04, false),
+        simActiveSpread: malformedValue,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const p50Summary = formatComparableMultiRunSpreadSummary(malformedSimActiveP50);
+      expect(
+        p50Summary,
+        `simActiveSpread=${label} with omitted p50HighVarianceWarning must emit n/a (not false)`,
+      ).toContain('highVarianceWarning=n/a tailHighVarianceWarning=false');
+
+      const malformedSimActiveTail = {
+        comparable: true,
+        issues: [],
+        spread: makeMetric(0.04, false),
+        p50HighVarianceWarning: false,
+        tailSpread: {
+          p95: makeMetric(0.1, false),
+          p99: makeMetric(0.1, false),
+        },
+        simActiveTailSpread: malformedValue,
+      } as unknown as SpreadInput;
+      const tailSummary = formatComparableMultiRunSpreadSummary(malformedSimActiveTail);
+      expect(
+        tailSummary,
+        `simActiveTailSpread=${label} with omitted tailHighVarianceWarning must emit n/a (not false)`,
+      ).toContain('highVarianceWarning=false tailHighVarianceWarning=n/a');
+    }
+
+    // Positive controls: omitted optional simActiveSpread / simActiveTailSpread STILL emit false cleanly
+    const omittedOptionalProps = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      tailSpread: {
+        p95: makeMetric(0.1, false),
+        p99: makeMetric(0.1, false),
+      },
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(omittedOptionalProps)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+
+    // Positive controls: explicit undefined optional simActiveSpread / simActiveTailSpread STILL emit false cleanly (r40:28761 / r62:9766 parity)
+    const explicitUndefinedOptionalProps = {
+      comparable: true,
+      issues: [],
+      spread: makeMetric(0.04, false),
+      simActiveSpread: undefined,
+      tailSpread: {
+        p95: makeMetric(0.1, false),
+        p99: makeMetric(0.1, false),
+      },
+      simActiveTailSpread: undefined,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(explicitUndefinedOptionalProps)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+  });
+});
+
+describe('[R102-6] Determinism verification rejects zero-combat vacuous timeouts and silent run-option drift across runner & CLI', () => {
+  const zeroStats = { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 };
+
+  const makeR102Report = (overrides?: {
+    readonly turret?: 'ashrain' | 'cinderlob';
+    readonly seed?: number;
+    readonly mode?: 'normal' | 'stress';
+    readonly outcome?: 'victory' | 'defeat' | 'timeout' | 'stress_complete';
+    readonly policy?: 'tactical' | 'dumb';
+    readonly policyVersion?: string;
+    readonly startTide?: number | null;
+    readonly ticksPerFrame?: number;
+    readonly noHitstop?: boolean;
+    readonly unlockAllCards?: boolean;
+    readonly pace?: 'fast' | 'uncapped' | 'vsync';
+    readonly mobile?: boolean;
+    readonly omitViewportMobile?: boolean;
+    readonly viewportWidth?: number;
+    readonly viewportHeight?: number;
+    readonly dpr?: number;
+    readonly warmupFrames?: number;
+    readonly measuredFrames?: number;
+    readonly combatFrames?: number;
+    readonly finalTick?: number;
+    readonly cfwCount?: number;
+    readonly screenshotsEnabled?: boolean;
+  }): PlaytestRunReport => {
+    const turret = overrides?.turret ?? 'ashrain';
+    const seed = overrides?.seed ?? 20261129;
+    const mode = overrides?.mode ?? 'normal';
+    const outcome =
+      overrides?.outcome ?? (mode === 'stress' ? 'stress_complete' : 'victory');
+    const policy = overrides?.policy ?? 'tactical';
+    const policyVersion =
+      overrides?.policyVersion ?? (policy === 'dumb' ? 'dumb-v1' : 'tactical-v2');
+    const startTide = overrides?.startTide !== undefined ? overrides.startTide : null;
+    const ticksPerFrame = overrides?.ticksPerFrame ?? 1;
+    const noHitstop = overrides?.noHitstop ?? (mode === 'stress');
+    const unlockAllCards =
+      overrides?.unlockAllCards ?? (startTide !== null);
+    const pace = overrides?.pace ?? (mode === 'stress' ? 'uncapped' : 'fast');
+    const mobile = overrides?.mobile ?? false;
+    const viewportWidth = overrides?.viewportWidth ?? (mobile ? 390 : 1280);
+    const viewportHeight = overrides?.viewportHeight ?? (mobile ? 844 : 720);
+    const dpr = overrides?.dpr ?? (mobile ? 3 : 1);
+    const warmupFrames = overrides?.warmupFrames ?? 0;
+    const measuredFrames = overrides?.measuredFrames ?? 10;
+    const combatFrames = overrides?.combatFrames ?? measuredFrames;
+    const finalTick = overrides?.finalTick ?? combatFrames;
+    const renderedFrames = warmupFrames + measuredFrames;
+    const effectiveTide = startTide ?? 1;
+    const cfwCount = overrides?.cfwCount ?? combatFrames;
+    const cfw =
+      cfwCount > 0
+        ? { count: cfwCount, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 }
+        : zeroStats;
+    const measuredWork =
+      measuredFrames > 0
+        ? { count: measuredFrames, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 }
+        : zeroStats;
+    const rafDtMs =
+      measuredFrames > 1
+        ? { count: measuredFrames - 1, min: 4.0, avg: 4.0, p50: 4.0, p95: 4.0, p99: 4.0, max: 4.0 }
+        : zeroStats;
+    const combatRafDtMs =
+      combatFrames > 1
+        ? { count: combatFrames - 1, min: 4.0, avg: 4.0, p50: 4.0, p95: 4.0, p99: 4.0, max: 4.0 }
+        : zeroStats;
+    const wallDurationMs = measuredFrames * 4;
+    const combatWallDurationMs = combatFrames > 0 ? combatFrames * 4 : 0;
+    const isDefeat = outcome === 'defeat';
+    const finalHp = isDefeat ? 0 : outcome === 'timeout' ? 100 : 90;
+    const kills = combatFrames > 0 ? 4 : 0;
+    const screenshotsEnabled = overrides?.screenshotsEnabled ?? false;
+
+    const gameplay: PlaytestRunReport['gameplay'] = {
+      outcome,
+      turretId: turret,
+      simTurretId: mode === 'stress' ? 'autocannon' : turret,
+      policy,
+      selectedTurretConfirmed: turret,
+      unlockedCardCount: unlockAllCards ? 52 : 16,
+      metaLoadStatus: 'ok',
+      seed,
+      requestedSeed: seed,
+      startTide,
+      requestedStartTide: startTide,
+      stressTargetCount: mode === 'stress' ? 200 : null,
+      finalHp,
+      maxHp: 100,
+      finalTide: effectiveTide,
+      finalTick,
+      renderedFrames,
+      warmupFrames,
+      measuredFrames,
+      combatFrames,
+      kills,
+      overheatCount: 0,
+      redlineFrames: 0,
+      redlineFrameRatio: 0,
+      overheatedFrames: 0,
+      overheatedFrameRatio: 0,
+      throttleTierFrames: combatFrames > 0 ? [0, combatFrames, 0, 0] : [0, 0, 0, 0],
+      throttleDownCount: 0,
+      throttleUpCount: 0,
+      observedThrottleChanges: 0,
+      upgradesPickedCount: 0,
+      upgradesPicked: [],
+      appliedUpgrades: [],
+      preAppliedUpgrades: [],
+      bossEncountered: false,
+      bossDisplayName: null,
+      bossEncounters: [],
+      tideTimeline:
+        measuredFrames > 0
+          ? [
+              {
+                tide: effectiveTide,
+                startTick: 0,
+                endTick: finalTick,
+                hpStart: 100,
+                hpEnd: finalHp,
+                hpLost: 100 - finalHp,
+                killsInTide: kills,
+                overheatsInTide: 0,
+                peakConcurrent: combatFrames > 0 ? 4 : 0,
+                combatFrames,
+                redlineFrames: 0,
+                overheatedFrames: 0,
+                throttleTierFrames: combatFrames > 0 ? [0, combatFrames, 0, 0] : [0, 0, 0, 0],
+              },
+            ]
+          : [],
+      peakConcurrentByTide: combatFrames > 0 ? { [String(effectiveTide)]: 4 } : {},
+      damageOverlapsPeak: 0,
+      consoleErrorCount: 0,
+      seenAshlingKinds: combatFrames > 0 ? { crawler: 4 } : {},
+      offeredCardIds: {},
+      unrecognizedAshlingKinds: [],
+      unrecognizedOfferedCardIds: [],
+      lastRunAshEarned: 0,
+      deathContext: isDefeat
+        ? {
+            tick: finalTick,
+            tide: effectiveTide,
+            turretOverheated: false,
+            turretHeatRatio: 0.3,
+            throttleTier: 1,
+            activeAsherCount: 2,
+            reserveCount: 0,
+            activeByKind: { crawler: 2 },
+            nearDefenseLineTop5: [],
+            bossAlive: false,
+            bossDisplayName: null,
+            bossFormIndex: 0,
+            bossHpRatio: null,
+          }
+        : null,
+    };
+
+    const viewport: PlaytestRunReport['environment']['viewport'] = overrides?.omitViewportMobile
+      ? {
+          width: viewportWidth,
+          height: viewportHeight,
+          dpr,
+          backingWidth: Math.round(viewportWidth * dpr),
+          backingHeight: Math.round(viewportHeight * dpr),
+          textResolution: dpr,
+        }
+      : {
+          width: viewportWidth,
+          height: viewportHeight,
+          dpr,
+          mobile,
+          backingWidth: Math.round(viewportWidth * dpr),
+          backingHeight: Math.round(viewportHeight * dpr),
+          textResolution: dpr,
+        };
+
+    return {
+      schemaVersion: 1,
+      timestampIso: '2026-12-20T00:00:00.000Z',
+      url: `http://127.0.0.1:4173/?seed=${seed}`,
+      mode,
+      policy,
+      noHitstop,
+      ticksPerFrame,
+      environment: {
+        gitCommit: '01234567',
+        gitDirty: false,
+        gameTreeHash: 'abcdef123456',
+        gameDirty: false,
+        qaHarnessTreeHash: '123456abcdef',
+        qaHarnessDirty: false,
+        phaserMode: 'slim',
+        unlockAllCards,
+        startTide,
+        screenshotsEnabled,
+        pace,
+        policy,
+        policyVersion,
+        chromeFlags: ['--headless=new'],
+        chromeVersion: 'HeadlessChrome/158.0.0.0',
+        rendererType: 'webgl2',
+        webglVendor: 'Google Inc.',
+        webglRenderer: 'ANGLE',
+        crossOriginIsolated: true,
+        timerResolutionMs: 0.005,
+        reducedMotion: false,
+        ...(mobile ? { mobileUserAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile' } : { mobileUserAgent: null }),
+        nodeVersion: 'v22.0.0',
+        platform: 'win32',
+        viewport,
+      },
+      gameplay,
+      difficultyGate: evaluateDifficultyGate(gameplay, mode),
+      performance: {
+        wallDurationMs,
+        combatWallDurationMs,
+        screenshotPauseMs: 0,
+        warmupFrames,
+        measuredFrames,
+        hitstopFrozenFrames: 0,
+        hitstopFrozenFrameRatio: 0,
+        effectiveFps: wallDurationMs > 0 ? 250 : 0,
+        combatEffectiveFps: combatWallDurationMs > 0 ? 250 : 0,
+        rafDtMs,
+        frameWorkMs: measuredWork,
+        combatRafDtMs,
+        combatFrameWorkMs: cfw,
+        simActiveCombatFrameWorkMs: cfw,
+        perfByTide:
+          combatFrames > 0
+            ? {
+                [String(effectiveTide)]: {
+                  combatFrames,
+                  simActiveCombatFrames: combatFrames,
+                  peakConcurrent: 4,
+                  frameWorkMs: cfw,
+                  simActiveFrameWorkMs: cfw,
+                },
+              }
+            : {},
+        longTaskCount: 0,
+        maxLongTaskMs: 0,
+        bootLongTaskCount: 0,
+        bootMaxLongTaskMs: 0,
+        combatLongTaskCount: 0,
+        combatMaxLongTaskMs: 0,
+        combatLongTasks: [],
+        heapSamplesMb: [],
+        heapTimeline: [],
+        heapPeakMb: null,
+        cdpJsHeapUsedMb: 20,
+        cdpJsHeapTotalMb: 32,
+        cdpPostGcStartMb: 18,
+        cdpPostGcStartFrame: warmupFrames,
+        cdpPostGcEndMb: 20,
+        cdpPostGcEndFrame: renderedFrames,
+        cdpRetainedDeltaMb: 2,
+        cdpHeapTimeline: [
+          { frame: warmupFrames, tide: effectiveTide, usedMb: 18 },
+          { frame: renderedFrames, tide: effectiveTide, usedMb: 20 },
+        ],
+        heapSummarySource: 'cdp_timeline',
+        heapSummary: computeHeapSummary([
+          { frame: warmupFrames, usedMb: 18 },
+          { frame: renderedFrames, usedMb: 20 },
+        ]),
+        cdpHeapSummary: computeHeapSummary([
+          { frame: warmupFrames, usedMb: 18 },
+          { frame: renderedFrames, usedMb: 20 },
+        ]),
+      },
+      screenshots: screenshotsEnabled
+        ? [
+            {
+              key: 'final',
+              path: '/tmp/shots/final.png',
+              frame: renderedFrames,
+              tick: finalTick,
+              tide: effectiveTide,
+              phase:
+                outcome === 'victory'
+                  ? 'victory'
+                  : outcome === 'defeat'
+                    ? 'defeat'
+                    : 'combat',
+              bytes: 8192,
+            },
+          ]
+        : [],
+      consoleErrors: [],
+    };
+  };
+
+  const makeTamperedPassVerification = (
+    run1: PlaytestRunReport,
+    run2: PlaytestRunReport,
+  ): ReturnType<typeof buildDeterminismVerificationReport> => ({
+    schemaVersion: 1,
+    timestampIso: '2026-12-20T00:00:00.000Z',
+    verified: true,
+    turret: run1.gameplay.turretId,
+    seed: run1.gameplay.requestedSeed,
+    mode: run1.mode,
+    mismatches: [],
+    run1,
+    run2,
+  });
+
+  it('[Sub-Bug 1] rejects zero-combat vacuous timeout pairs (combatFrames <= 0, finalTick <= 0, cfw.count <= 0, non-finite, proto-polluted) even when allowNormalTimeout/allowTimeout is true', () => {
+    const zeroCombatTimeout = makeR102Report({
+      outcome: 'timeout',
+      measuredFrames: 6,
+      combatFrames: 0,
+      finalTick: 0,
+      cfwCount: 0,
+    });
+    // Single-run validateRunReport retains [R65-2] pre-combat timeout allowance under allowTimeout: true
+    expect(validateRunReport('Run 1', zeroCombatTimeout, { allowTimeout: true }).ok).toBe(true);
+
+    // 1. Both combatFrames=0 and finalTick=0 MUST fail buildDeterminismVerificationReport even with allowNormalTimeout: true
+    const builtZero = buildDeterminismVerificationReport(
+      { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+      zeroCombatTimeout,
+      zeroCombatTimeout,
+    );
+    expect(builtZero.verified).toBe(false);
+    const r1ZeroProv = builtZero.mismatches.find((m) => m.field === 'run1.provenance');
+    const r2ZeroProv = builtZero.mismatches.find((m) => m.field === 'run2.provenance');
+    expect(r1ZeroProv).toBeDefined();
+    expect(r2ZeroProv).toBeDefined();
+    expect(
+      (r1ZeroProv?.run1 as readonly string[]).some((msg) => msg.includes('combatFrames')),
+    ).toBe(true);
+    expect(
+      (r1ZeroProv?.run1 as readonly string[]).some((msg) => msg.includes('finalTick')),
+    ).toBe(true);
+
+    // 2. Tampered { verified: true, mismatches: [] } zero-combat timeout MUST ALSO fail finalizeCliDeterminismVerification with allowTimeout: true
+    const cliTamperedZero = finalizeCliDeterminismVerification(
+      makeTamperedPassVerification(zeroCombatTimeout, zeroCombatTimeout),
+      { allowTimeout: true, enforcePerfByTideSum: true },
+    );
+    expect(cliTamperedZero.report.verified).toBe(false);
+    expect(
+      cliTamperedZero.report.mismatches.some(
+        (m) =>
+          m.field === 'run1.provenance' &&
+          Array.isArray(m.run1) &&
+          m.run1.some((msg) => typeof msg === 'string' && msg.includes('combatFrames')),
+      ),
+    ).toBe(true);
+    expect(
+      cliTamperedZero.report.mismatches.some(
+        (m) =>
+          m.field === 'run2.provenance' &&
+          Array.isArray(m.run2) &&
+          m.run2.some((msg) => typeof msg === 'string' && msg.includes('finalTick')),
+      ),
+    ).toBe(true);
+
+    // 3. Passing builtZero through finalizeCliDeterminismVerification must not duplicate run1.provenance / run2.provenance
+    const cliWrappedZero = finalizeCliDeterminismVerification(builtZero, {
+      allowTimeout: true,
+      enforcePerfByTideSum: true,
+    });
+    expect(cliWrappedZero.report.verified).toBe(false);
+    expect(cliWrappedZero.report.mismatches.filter((m) => m.field === 'run1.provenance')).toHaveLength(1);
+    expect(cliWrappedZero.report.mismatches.filter((m) => m.field === 'run2.provenance')).toHaveLength(1);
+
+    // 4. combatFrames=0 with finalTick>0 MUST fail
+    const zeroCombatPosTick = makeR102Report({
+      outcome: 'timeout',
+      measuredFrames: 6,
+      combatFrames: 0,
+      finalTick: 6,
+      cfwCount: 0,
+    });
+    expect(
+      buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+        zeroCombatPosTick,
+        zeroCombatPosTick,
+      ).verified,
+    ).toBe(false);
+    expect(
+      finalizeCliDeterminismVerification(
+        makeTamperedPassVerification(zeroCombatPosTick, zeroCombatPosTick),
+        { allowTimeout: true },
+      ).report.verified,
+    ).toBe(false);
+
+    // 5. combatFrames>0 with finalTick=0 MUST fail
+    const posCombatZeroTick = makeR102Report({
+      outcome: 'timeout',
+      measuredFrames: 6,
+      combatFrames: 6,
+      finalTick: 0,
+      cfwCount: 6,
+    });
+    expect(
+      buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+        posCombatZeroTick,
+        posCombatZeroTick,
+      ).verified,
+    ).toBe(false);
+    expect(
+      finalizeCliDeterminismVerification(
+        makeTamperedPassVerification(posCombatZeroTick, posCombatZeroTick),
+        { allowTimeout: true },
+      ).report.verified,
+    ).toBe(false);
+
+    // 6. combatFrames>0 & finalTick>0 with combatFrameWorkMs.count=0 MUST fail consistency check
+    const zeroCfwCount = makeR102Report({
+      outcome: 'timeout',
+      measuredFrames: 6,
+      combatFrames: 6,
+      finalTick: 6,
+      cfwCount: 0,
+    });
+    expect(
+      buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+        zeroCfwCount,
+        zeroCfwCount,
+      ).verified,
+    ).toBe(false);
+    expect(
+      finalizeCliDeterminismVerification(
+        makeTamperedPassVerification(zeroCfwCount, zeroCfwCount),
+        { allowTimeout: true },
+      ).report.verified,
+    ).toBe(false);
+
+    // 7. Non-finite / negative combatFrames & finalTick and Object.prototype pollution bypass attempts MUST fail
+    for (const [badLabel, badCombat, badTick] of [
+      ['NaN-combatFrames', Number.NaN, 6],
+      ['Inf-combatFrames', Number.POSITIVE_INFINITY, 6],
+      ['neg-combatFrames', -1, 6],
+      ['NaN-finalTick', 6, Number.NaN],
+      ['Inf-finalTick', 6, Number.POSITIVE_INFINITY],
+      ['neg-finalTick', 6, -1],
+    ] as const) {
+      const badRun = {
+        ...zeroCombatTimeout,
+        gameplay: {
+          ...zeroCombatTimeout.gameplay,
+          combatFrames: badCombat,
+          finalTick: badTick,
+        },
+      } as PlaytestRunReport;
+      expect(
+        buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+          badRun,
+          badRun,
+        ).verified,
+        `runner must reject ${badLabel}`,
+      ).toBe(false);
+      expect(
+        finalizeCliDeterminismVerification(
+          makeTamperedPassVerification(badRun, badRun),
+          { allowTimeout: true },
+        ).report.verified,
+        `CLI finalizer must reject ${badLabel}`,
+      ).toBe(false);
+    }
+
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'combatFrames', { value: 10, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'finalTick', { value: 10, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'count', { value: 10, configurable: true, writable: true });
+    try {
+      const strippedGameplay = { ...zeroCombatTimeout.gameplay } as Record<string, unknown>;
+      delete strippedGameplay['combatFrames'];
+      delete strippedGameplay['finalTick'];
+      const strippedCfw = { ...zeroCombatTimeout.performance.combatFrameWorkMs } as Record<string, unknown>;
+      delete strippedCfw['count'];
+      const protoRun = {
+        ...zeroCombatTimeout,
+        gameplay: strippedGameplay,
+        performance: {
+          ...zeroCombatTimeout.performance,
+          combatFrameWorkMs: strippedCfw,
+        },
+      } as unknown as PlaytestRunReport;
+
+      expect(
+        buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+          protoRun,
+          protoRun,
+        ).verified,
+      ).toBe(false);
+      expect(
+        finalizeCliDeterminismVerification(
+          makeTamperedPassVerification(protoRun, protoRun),
+          { allowTimeout: true },
+        ).report.verified,
+      ).toBe(false);
+    } finally {
+      delete objProto['combatFrames'];
+      delete objProto['finalTick'];
+      delete objProto['count'];
+    }
+
+    // 8. Positive control: matched normal timeout WITH positive combat execution (combatFrames>0 && finalTick>0) still passes under allowNormalTimeout/allowTimeout: true
+    const validCombatTimeout = makeR102Report({
+      outcome: 'timeout',
+      measuredFrames: 6,
+      combatFrames: 6,
+      finalTick: 6,
+      cfwCount: 6,
+    });
+    const validBuilt = buildDeterminismVerificationReport(
+      { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
+      validCombatTimeout,
+      validCombatTimeout,
+    );
+    expect(validBuilt.verified).toBe(true);
+    expect(validBuilt.mismatches).toEqual([]);
+    const validCli = finalizeCliDeterminismVerification(validBuilt, {
+      allowTimeout: true,
+      enforcePerfByTideSum: true,
+    });
+    expect(validCli.report.verified).toBe(true);
+    expect(validCli.report.mismatches).toEqual([]);
+  });
+
+  it('[Sub-Bug 1] rejects paired pre-combat hang end-to-end in runDeterminismVerification even with allowNormalTimeout: true', async () => {
+    const createPreCombatHangHarness = (): ManagedMockCdpHarness =>
+      createManagedMockCdpHarness({
+        initialHeapUsedMb: 20,
+        onCollectGarbage: () => 20,
+        setupGame: ({ box, setCurrentFrame }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'intermission',
+              hp: 100,
+              maxHp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(0),
+            }),
+          );
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            box.setTelemetry(
+              makeTelemetrySnapshot({
+                tick: 0,
+                tide: 1,
+                phase: 'intermission',
+                hp: 100,
+                maxHp: 100,
+                turret: makeTurret(1, false),
+                horde: makeHorde(0),
+              }),
+            );
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+    vi.resetModules();
+    const mocks: readonly ManagedMockCdpHarness[] = [
+      createPreCombatHangHarness(),
+      createPreCombatHangHarness(),
+    ];
+    let nextIdx = 0;
+    function PairedHangCdpClient() {
+      const harness = mocks[nextIdx];
+      nextIdx += 1;
+      if (harness === undefined) {
+        throw new Error(`Unexpected CdpClient instantiation #${nextIdx}`);
+      }
+      return new harness.CdpClientClass();
+    }
+    mockRunnerDependencies(
+      PairedHangCdpClient as unknown as ManagedMockCdpHarness['CdpClientClass'],
+    );
+    try {
+      const { runDeterminismVerification } = await import('../../tools/playtest/runner.ts');
+      const report = await runDeterminismVerification({
+        turret: 'ashrain',
+        seed: 20261129,
+        mode: 'normal',
+        policy: 'dumb',
+        warmupFrames: 0,
+        maxFrames: 6,
+        ticksPerFrame: 1,
+        allowNormalTimeout: true,
+      });
+      expect(report.run1.gameplay.outcome).toBe('timeout');
+      expect(report.run1.gameplay.combatFrames).toBe(0);
+      expect(report.run1.gameplay.finalTick).toBe(0);
+      expect(report.verified).toBe(false);
+      expect(report.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+      expect(report.mismatches.some((m) => m.field === 'run2.provenance')).toBe(true);
+      expect(
+        finalizeCliDeterminismVerification(report, {
+          allowTimeout: true,
+          enforcePerfByTideSum: true,
+        }).report.verified,
+      ).toBe(false);
+    } finally {
+      for (const m of mocks) {
+        m.closeActiveClient();
+        await m.waitForSimExit();
+      }
+      vi.doUnmock('../../tools/playtest/process-manager.ts');
+      vi.doUnmock('../../tools/playtest/cdp.ts');
+      vi.doUnmock('node:child_process');
+      vi.resetModules();
+    }
+  });
+
+  it('[Sub-Bug 2] catches paired silent option drift across policy, startTide, ticksPerFrame, noHitstop, unlockAllCards, pace, mobile, viewport, dpr, warmupFrames, maxFrames, and screenshotsEnabled in both runner and CLI finalizer', () => {
+    const customNormalExpected = {
+      turret: 'cinderlob' as const,
+      seed: 424242,
+      mode: 'normal' as const,
+      policy: 'tactical' as const,
+      startTide: 10,
+      ticksPerFrame: 2,
+      noHitstop: false,
+      unlockAllCards: true,
+      pace: 'vsync' as const,
+      mobile: true,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      dpr: 3,
+      warmupFrames: 60,
+      maxFrames: 1000,
+      screenshotsEnabled: false,
+    };
+    const matchingNormalRun = makeR102Report({
+      turret: 'cinderlob',
+      seed: 424242,
+      mode: 'normal',
+      outcome: 'victory',
+      policy: 'tactical',
+      policyVersion: 'tactical-v2',
+      startTide: 10,
+      ticksPerFrame: 2,
+      noHitstop: false,
+      unlockAllCards: true,
+      pace: 'vsync',
+      mobile: true,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      dpr: 3,
+      warmupFrames: 60,
+      measuredFrames: 10,
+      combatFrames: 10,
+      finalTick: 20,
+      screenshotsEnabled: false,
+    });
+
+    // Positive control: full custom normal configuration passes both layers cleanly
+    const builtCustomNormal = buildDeterminismVerificationReport(
+      customNormalExpected,
+      matchingNormalRun,
+      matchingNormalRun,
+    );
+    expect(builtCustomNormal.verified).toBe(true);
+    expect(builtCustomNormal.mismatches).toEqual([]);
+    const cliCustomNormal = finalizeCliDeterminismVerification(
+      builtCustomNormal,
+      { enforcePerfByTideSum: true },
+      customNormalExpected,
+    );
+    expect(cliCustomNormal.report.verified).toBe(true);
+    expect(cliCustomNormal.report.mismatches).toEqual([]);
+    const cliCustomNormalViaOptBag = finalizeCliDeterminismVerification(builtCustomNormal, {
+      enforcePerfByTideSum: true,
+      expectedOptions: customNormalExpected,
+    });
+    expect(cliCustomNormalViaOptBag.report.verified).toBe(true);
+    expect(cliCustomNormalViaOptBag.report.mismatches).toEqual([]);
+
+    // Positive control: full custom stress configuration passes both layers cleanly
+    const customStressExpected = {
+      turret: 'ashrain' as const,
+      seed: 999999,
+      mode: 'stress' as const,
+      policy: 'dumb' as const,
+      startTide: null,
+      ticksPerFrame: 3,
+      noHitstop: true,
+      unlockAllCards: false,
+      pace: 'uncapped' as const,
+      mobile: false,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      dpr: 1,
+      warmupFrames: 120,
+      maxFrames: 20,
+      screenshotsEnabled: false,
+    };
+    const matchingStressRun = makeR102Report({
+      turret: 'ashrain',
+      seed: 999999,
+      mode: 'stress',
+      outcome: 'stress_complete',
+      policy: 'dumb',
+      policyVersion: 'dumb-v1',
+      startTide: null,
+      ticksPerFrame: 3,
+      noHitstop: true,
+      unlockAllCards: false,
+      pace: 'uncapped',
+      mobile: false,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      dpr: 1,
+      warmupFrames: 120,
+      measuredFrames: 20,
+      combatFrames: 20,
+      finalTick: 60,
+      screenshotsEnabled: false,
+    });
+    const builtCustomStress = buildDeterminismVerificationReport(
+      customStressExpected,
+      matchingStressRun,
+      matchingStressRun,
+    );
+    expect(builtCustomStress.verified).toBe(true);
+    expect(builtCustomStress.mismatches).toEqual([]);
+    expect(
+      finalizeCliDeterminismVerification(
+        builtCustomStress,
+        { enforcePerfByTideSum: true },
+        customStressExpected,
+      ).report.verified,
+    ).toBe(true);
+
+    // Paired silent drift matrix: BOTH runs are identical & individually valid, yet drifted from requested options
+    const driftCases: ReadonlyArray<{
+      readonly name: string;
+      readonly expected: BuildDeterminismVerificationOptions;
+      readonly driftedRun: PlaytestRunReport;
+      readonly expectedField: string;
+    }> = [
+      {
+        name: 'policy tactical -> dumb',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, policy: 'dumb', policyVersion: 'dumb-v1', measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.policy',
+      },
+      {
+        name: 'policyVersion tactical-v2 -> tactical-v1 drift',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, policy: 'tactical', policyVersion: 'tactical-v1', measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.policy',
+      },
+      {
+        name: 'startTide 10 -> null',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, startTide: null, unlockAllCards: true, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.startTide',
+      },
+      {
+        name: 'startTide null -> 10',
+        expected: { ...customNormalExpected, startTide: null },
+        driftedRun: makeR102Report({ ...customNormalExpected, startTide: 10, unlockAllCards: true, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.startTide',
+      },
+      {
+        name: 'ticksPerFrame 2 -> 1',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, ticksPerFrame: 1, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.ticksPerFrame',
+      },
+      {
+        name: 'noHitstop true -> false (stress)',
+        expected: { ...customStressExpected },
+        driftedRun: makeR102Report({ ...customStressExpected, outcome: 'stress_complete', noHitstop: false, measuredFrames: 20, combatFrames: 20, finalTick: 60 }),
+        expectedField: 'options.noHitstop',
+      },
+      {
+        name: 'noHitstop false -> true (stress)',
+        expected: { ...customStressExpected, noHitstop: false },
+        driftedRun: makeR102Report({ ...customStressExpected, outcome: 'stress_complete', noHitstop: true, measuredFrames: 20, combatFrames: 20, finalTick: 60 }),
+        expectedField: 'options.noHitstop',
+      },
+      {
+        name: 'unlockAllCards true -> false',
+        expected: { ...customNormalExpected, startTide: null, unlockAllCards: true },
+        driftedRun: makeR102Report({ ...customNormalExpected, startTide: null, unlockAllCards: false, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.unlockAllCards',
+      },
+      {
+        name: 'unlockAllCards false -> true',
+        expected: { ...customNormalExpected, startTide: null, unlockAllCards: false },
+        driftedRun: makeR102Report({ ...customNormalExpected, startTide: null, unlockAllCards: true, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.unlockAllCards',
+      },
+      {
+        name: 'pace vsync -> fast',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, pace: 'fast', measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.pace',
+      },
+      {
+        name: 'mobile true -> false',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, mobile: false, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.mobile',
+      },
+      {
+        name: 'mobile true -> omitted viewport.mobile',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, mobile: false, omitViewportMobile: true, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.mobile',
+      },
+      {
+        name: 'mobile false -> true',
+        expected: { ...customNormalExpected, mobile: false },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.mobile',
+      },
+      {
+        name: 'viewportWidth 390 -> 1280',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, viewportWidth: 1280, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.viewportWidth',
+      },
+      {
+        name: 'viewportHeight 844 -> 720',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, viewportHeight: 720, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.viewportHeight',
+      },
+      {
+        name: 'dpr 3 -> 1',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, dpr: 1, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.dpr',
+      },
+      {
+        name: 'warmupFrames 60 -> 0',
+        expected: { ...customNormalExpected },
+        driftedRun: makeR102Report({ ...customNormalExpected, warmupFrames: 0, measuredFrames: 10, combatFrames: 10, finalTick: 20 }),
+        expectedField: 'options.warmupFrames',
+      },
+      {
+        name: 'maxFrames 100 -> stress measuredFrames 20',
+        expected: { ...customStressExpected, maxFrames: 100 },
+        driftedRun: makeR102Report({ ...customStressExpected, outcome: 'stress_complete', measuredFrames: 20, combatFrames: 20, finalTick: 60 }),
+        expectedField: 'options.maxFrames',
+      },
+      {
+        name: 'maxFrames 5 -> victory measuredFrames 10',
+        expected: { ...customNormalExpected, maxFrames: 5 },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.maxFrames',
+      },
+      {
+        name: 'screenshotsEnabled true -> false',
+        expected: { ...customNormalExpected, screenshotsEnabled: true },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.screenshotsEnabled',
+      },
+      {
+        name: 'screenshotDir set -> screenshotsEnabled false',
+        expected: { ...customNormalExpected, screenshotsEnabled: undefined, screenshotDir: '/tmp/shots' },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.screenshotsEnabled',
+      },
+      {
+        name: 'turret drift (CLI + runner)',
+        expected: { ...customNormalExpected, turret: 'ashrain' },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.turret',
+      },
+      {
+        name: 'seed drift (CLI + runner)',
+        expected: { ...customNormalExpected, seed: 111111 },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.seed',
+      },
+      {
+        name: 'mode drift (CLI + runner)',
+        expected: { ...customNormalExpected, mode: 'stress', startTide: null },
+        driftedRun: matchingNormalRun,
+        expectedField: 'options.mode',
+      },
+    ];
+
+    for (const tc of driftCases) {
+      const built = buildDeterminismVerificationReport(
+        tc.expected,
+        tc.driftedRun,
+        tc.driftedRun,
+      );
+      expect(built.verified, `runner drift case "${tc.name}" must fail`).toBe(false);
+      expect(
+        built.mismatches.some((m) => m.field === tc.expectedField),
+        `runner drift case "${tc.name}" must report ${tc.expectedField} (got ${JSON.stringify(built.mismatches)})`,
+      ).toBe(true);
+
+      // Tampered CLI verification payload with verified:true, mismatches:[] MUST ALSO catch drift via 3rd-arg expectedOptions AND 2nd-arg options.expectedOptions
+      const cliTampered = finalizeCliDeterminismVerification(
+        makeTamperedPassVerification(tc.driftedRun, tc.driftedRun),
+        { enforcePerfByTideSum: true },
+        tc.expected,
+      );
+      expect(cliTampered.report.verified, `CLI tampered drift case "${tc.name}" must fail`).toBe(false);
+      expect(
+        cliTampered.report.mismatches.some((m) => m.field === tc.expectedField),
+        `CLI tampered drift case "${tc.name}" must report ${tc.expectedField}`,
+      ).toBe(true);
+
+      const cliTamperedOptBag = finalizeCliDeterminismVerification(
+        makeTamperedPassVerification(tc.driftedRun, tc.driftedRun),
+        { enforcePerfByTideSum: true, expectedOptions: tc.expected },
+      );
+      expect(
+        cliTamperedOptBag.report.verified,
+        `CLI options.expectedOptions drift case "${tc.name}" must fail`,
+      ).toBe(false);
+      expect(
+        cliTamperedOptBag.report.mismatches.some((m) => m.field === tc.expectedField),
+        `CLI options.expectedOptions drift case "${tc.name}" must report ${tc.expectedField}`,
+      ).toBe(true);
+
+      // Wrapping runner output in CLI finalizer with identical expectedOptions MUST NOT duplicate options.* mismatch
+      const cliWrapped = finalizeCliDeterminismVerification(
+        built,
+        { enforcePerfByTideSum: true },
+        tc.expected,
+      );
+      expect(cliWrapped.report.verified).toBe(false);
+      expect(
+        cliWrapped.report.mismatches.filter((m) => m.field === tc.expectedField),
+      ).toHaveLength(1);
+    }
+  });
+
+  it('[Sub-Bug 2] preserves backward compatibility for minimal {turret,seed,mode} callers, resists prototype pollution, and fails closed on invalid options', () => {
+    const customRun = makeR102Report({
+      turret: 'cinderlob',
+      seed: 424242,
+      mode: 'normal',
+      outcome: 'victory',
+      policy: 'dumb',
+      policyVersion: 'dumb-v1',
+      startTide: 10,
+      ticksPerFrame: 2,
+      noHitstop: false,
+      unlockAllCards: true,
+      pace: 'vsync',
+      mobile: true,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      dpr: 3,
+      warmupFrames: 60,
+      measuredFrames: 10,
+      combatFrames: 10,
+      finalTick: 20,
+    });
+
+    // 1. Minimal caller passing ONLY { turret, seed, mode } MUST STILL PASS without falsely failing omitted options
+    const minimalBuilt = buildDeterminismVerificationReport(
+      { turret: 'cinderlob', seed: 424242, mode: 'normal' },
+      customRun,
+      customRun,
+    );
+    expect(minimalBuilt.verified).toBe(true);
+    expect(minimalBuilt.mismatches).toEqual([]);
+    expect(finalizeCliDeterminismVerification(minimalBuilt).report.verified).toBe(true);
+
+    // 2. Global Object.prototype pollution MUST NOT inject spurious option constraints OR satisfy explicit requested options
+    const objProto = Object.prototype as Record<string, unknown>;
+    const pollutedProps: Readonly<Record<string, unknown>> = {
+      policy: 'tactical',
+      startTide: 5,
+      ticksPerFrame: 3,
+      noHitstop: true,
+      unlockAllCards: false,
+      pace: 'fast',
+      mobile: false,
+      width: 1920,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+      dpr: 2,
+      warmupFrames: 120,
+      maxFrames: 1,
+      screenshotsEnabled: true,
+      screenshotDir: '/tmp/polluted',
+      expectedOptions: { policy: 'tactical' },
+    };
+    for (const [key, val] of Object.entries(pollutedProps)) {
+      Object.defineProperty(objProto, key, { value: val, configurable: true, writable: true });
+    }
+    try {
+      // Minimal callers remain unaffected by Object.prototype pollution
+      const minimalUnderPollution = buildDeterminismVerificationReport(
+        { turret: 'cinderlob', seed: 424242, mode: 'normal' },
+        customRun,
+        customRun,
+      );
+      expect(minimalUnderPollution.verified).toBe(true);
+      expect(minimalUnderPollution.mismatches).toEqual([]);
+      const cliMinimalUnderPollution = finalizeCliDeterminismVerification(minimalUnderPollution);
+      expect(cliMinimalUnderPollution.report.verified).toBe(true);
+
+      // Runs inheriting matching option fields from Object.prototype (missing own properties) MUST FAIL explicit requested options
+      const strippedVp = { ...customRun.environment.viewport } as Record<string, unknown>;
+      delete strippedVp['width'];
+      expect(Object.prototype.hasOwnProperty.call(strippedVp, 'width')).toBe(false);
+      expect(strippedVp['width']).toBe(1920);
+      const protoInheritedRun = {
+        ...customRun,
+        environment: {
+          ...customRun.environment,
+          viewport: strippedVp,
+        },
+      } as unknown as PlaytestRunReport;
+      const protoTargetBuilt = buildDeterminismVerificationReport(
+        {
+          turret: 'cinderlob',
+          seed: 424242,
+          mode: 'normal',
+          viewportWidth: 1920,
+        },
+        protoInheritedRun,
+        protoInheritedRun,
+      );
+      expect(protoTargetBuilt.verified).toBe(false);
+      expect(protoTargetBuilt.mismatches.some((m) => m.field === 'options.viewportWidth')).toBe(
+        true,
+      );
+    } finally {
+      for (const key of Object.keys(pollutedProps)) {
+        delete objProto[key];
+      }
+    }
+
+    // 3. Invalid option values and malformed expectedOptions MUST fail closed
+    const invalidOptionCases: ReadonlyArray<{
+      readonly label: string;
+      readonly opts: Record<string, unknown>;
+      readonly field: string;
+    }> = [
+      { label: 'policy=bogus', opts: { policy: 'bogus' }, field: 'options.policy' },
+      { label: 'startTide=1', opts: { startTide: 1 }, field: 'options.startTide' },
+      { label: 'startTide=21', opts: { startTide: 21 }, field: 'options.startTide' },
+      { label: 'stress+startTide=10', opts: { mode: 'stress', startTide: 10 }, field: 'options.startTide' },
+      { label: 'normal+noHitstop=true', opts: { mode: 'normal', noHitstop: true }, field: 'options.noHitstop' },
+      { label: 'ticksPerFrame=4', opts: { ticksPerFrame: 4 }, field: 'options.ticksPerFrame' },
+      { label: 'dpr=99', opts: { dpr: 99 }, field: 'options.dpr' },
+      { label: 'warmupFrames=-1', opts: { warmupFrames: -1 }, field: 'options.warmupFrames' },
+      { label: 'maxFrames=0', opts: { maxFrames: 0 }, field: 'options.maxFrames' },
+      { label: 'screenshotsEnabled="yes"', opts: { screenshotsEnabled: 'yes' }, field: 'options.screenshotsEnabled' },
+      {
+        label: 'contradictory screenshotsEnabled+screenshotDir',
+        opts: { screenshotsEnabled: true, screenshotDir: '' },
+        field: 'options.screenshotsEnabled',
+      },
+    ];
+    for (const ic of invalidOptionCases) {
+      const builtInvalid = buildDeterminismVerificationReport(
+        {
+          turret: 'cinderlob',
+          seed: 424242,
+          mode: 'normal',
+          ...ic.opts,
+        } as unknown as BuildDeterminismVerificationOptions,
+        customRun,
+        customRun,
+      );
+      expect(builtInvalid.verified, `invalid option ${ic.label} must fail runner`).toBe(false);
+      expect(builtInvalid.mismatches.some((m) => m.field === ic.field)).toBe(true);
+
+      const cliInvalid = finalizeCliDeterminismVerification(
+        minimalBuilt,
+        undefined,
+        ic.opts as unknown as DeterminismExpectedOptions,
+      );
+      expect(cliInvalid.report.verified, `invalid option ${ic.label} must fail CLI`).toBe(false);
+      expect(cliInvalid.report.mismatches.some((m) => m.field === ic.field)).toBe(true);
+    }
+
+    for (const malformedExpected of [null, [], 'bad', 123] as unknown[]) {
+      const cliMalformedArg = finalizeCliDeterminismVerification(
+        minimalBuilt,
+        undefined,
+        malformedExpected as DeterminismExpectedOptions,
+      );
+      expect(cliMalformedArg.report.verified).toBe(false);
+      expect(cliMalformedArg.report.mismatches.some((m) => m.field === 'options')).toBe(true);
+
+      const cliMalformedBag = finalizeCliDeterminismVerification(minimalBuilt, {
+        expectedOptions: malformedExpected as DeterminismExpectedOptions,
+      });
+      expect(cliMalformedBag.report.verified).toBe(false);
+      expect(
+        cliMalformedBag.report.mismatches.some((m) => m.field === 'options.expectedOptions'),
+      ).toBe(true);
+    }
+  });
+
+  it('[Sub-Bug 2] wires CLI parseCliArgs -> buildCliDeterminismExpectedOptions -> finalizeCliDeterminismVerification end-to-end and blocks full option drift', () => {
+    const cliArgs = parseCliArgs([
+      '--verify-determinism',
+      '--turret=cinderlob',
+      '--seed=424242',
+      '--policy=tactical',
+      '--start-tide=10',
+      '--ticks-per-frame=2',
+      '--mobile',
+      '--pace=vsync',
+      '--warmup-frames=60',
+    ]);
+    const cliRunOptions = {
+      turret: cliArgs.turret,
+      seed: cliArgs.seed,
+      mode: cliArgs.mode,
+      policy: cliArgs.policy,
+      ...(cliArgs.noHitstop !== undefined ? { noHitstop: cliArgs.noHitstop } : {}),
+      ...(cliArgs.unlockAllCards ? { unlockAllCards: true } : {}),
+      ...(cliArgs.startTide !== undefined ? { startTide: cliArgs.startTide } : {}),
+      ticksPerFrame: cliArgs.ticksPerFrame,
+      viewportWidth: cliArgs.viewportWidth,
+      viewportHeight: cliArgs.viewportHeight,
+      dpr: cliArgs.dpr,
+      mobile: cliArgs.mobile,
+      port: cliArgs.port,
+      tmpRoot: cliArgs.tmpRoot,
+      ...(cliArgs.maxFrames !== undefined ? { maxFrames: cliArgs.maxFrames } : {}),
+      ...(cliArgs.warmupFrames !== undefined ? { warmupFrames: cliArgs.warmupFrames } : {}),
+      ...(cliArgs.pace !== undefined ? { pace: cliArgs.pace } : {}),
+      ...(cliArgs.screenshotDir !== undefined ? { screenshotDir: cliArgs.screenshotDir } : {}),
+      ...(cliArgs.chromePath !== undefined ? { chromePath: cliArgs.chromePath } : {}),
+    };
+    const expectedFromCli = buildCliDeterminismExpectedOptions(cliRunOptions);
+    expect(expectedFromCli).toEqual({
+      turret: 'cinderlob',
+      seed: 424242,
+      mode: 'normal',
+      policy: 'tactical',
+      startTide: 10,
+      ticksPerFrame: 2,
+      noHitstop: false,
+      unlockAllCards: true,
+      pace: 'vsync',
+      mobile: true,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      dpr: 3,
+      warmupFrames: 60,
+      maxFrames: 60_000,
+      screenshotsEnabled: false,
+    });
+
+    // Matching CLI run passes end-to-end
+    const matchingRun = makeR102Report({
+      turret: 'cinderlob',
+      seed: 424242,
+      mode: 'normal',
+      outcome: 'victory',
+      policy: 'tactical',
+      policyVersion: 'tactical-v2',
+      startTide: 10,
+      ticksPerFrame: 2,
+      noHitstop: false,
+      unlockAllCards: true,
+      pace: 'vsync',
+      mobile: true,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      dpr: 3,
+      warmupFrames: 60,
+      measuredFrames: 10,
+      combatFrames: 10,
+      finalTick: 20,
+      screenshotsEnabled: false,
+    });
+    const passCli = finalizeCliDeterminismVerification(
+      makeTamperedPassVerification(matchingRun, matchingRun),
+      { allowTimeout: cliArgs.allowTimeout, enforcePerfByTideSum: true },
+      expectedFromCli,
+    );
+    expect(passCli.report.verified).toBe(true);
+    expect(passCli.report.mismatches).toEqual([]);
+
+    // Paired silent drift back to defaults (policy=dumb, startTide=null, tpf=1, mobile=false, unlockAllCards=false, pace=fast, 1280x720@1, warmup=0) MUST fail with all drifted fields reported
+    const driftedDefaultRun = makeR102Report({
+      turret: 'cinderlob',
+      seed: 424242,
+      mode: 'normal',
+      outcome: 'victory',
+      policy: 'dumb',
+      policyVersion: 'dumb-v1',
+      startTide: null,
+      ticksPerFrame: 1,
+      noHitstop: false,
+      unlockAllCards: false,
+      pace: 'fast',
+      mobile: false,
+      viewportWidth: 1280,
+      viewportHeight: 720,
+      dpr: 1,
+      warmupFrames: 0,
+      measuredFrames: 10,
+      combatFrames: 10,
+      finalTick: 20,
+      screenshotsEnabled: false,
+    });
+    const failCli = finalizeCliDeterminismVerification(
+      makeTamperedPassVerification(driftedDefaultRun, driftedDefaultRun),
+      { allowTimeout: cliArgs.allowTimeout, enforcePerfByTideSum: true },
+      expectedFromCli,
+    );
+    expect(failCli.report.verified).toBe(false);
+    const mismatchFields = new Set(failCli.report.mismatches.map((m) => m.field));
+    for (const expectedField of [
+      'options.policy',
+      'options.startTide',
+      'options.ticksPerFrame',
+      'options.unlockAllCards',
+      'options.pace',
+      'options.mobile',
+      'options.viewportWidth',
+      'options.viewportHeight',
+      'options.dpr',
+      'options.warmupFrames',
+    ]) {
+      expect(
+        mismatchFields.has(expectedField),
+        `CLI full-drift check must report ${expectedField} (got ${JSON.stringify([...mismatchFields])})`,
+      ).toBe(true);
+    }
+
+    // Prototype pollution immunity on buildCliDeterminismExpectedOptions
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'startTide', { value: 15, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'unlockAllCards', { value: true, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'screenshotDir', { value: '/tmp/polluted', configurable: true, writable: true });
+    try {
+      const cleanDefaultExpected = buildCliDeterminismExpectedOptions({
+        turret: 'ashrain',
+        seed: 20261129,
+        mode: 'normal',
+      });
+      expect(cleanDefaultExpected.startTide).toBe(null);
+      expect(cleanDefaultExpected.unlockAllCards).toBe(false);
+      expect(cleanDefaultExpected.screenshotsEnabled).toBe(false);
+    } finally {
+      delete objProto['startTide'];
+      delete objProto['unlockAllCards'];
+      delete objProto['screenshotDir'];
+    }
+  });
+
+  it('[P2-1a] guards buildCliDeterminismExpectedOptions(undefined/null) against polluted Object.prototype.startTide/noHitstop/screenshotDir', () => {
+    const objProto = Object.prototype as Record<string, unknown>;
+    const cliPolluted: Readonly<Record<string, unknown>> = {
+      startTide: 15,
+      noHitstop: true,
+      unlockAllCards: true,
+      screenshotDir: '/tmp/polluted',
+    };
+    for (const [k, v] of Object.entries(cliPolluted)) {
+      Object.defineProperty(objProto, k, { value: v, configurable: true, writable: true });
+    }
+    try {
+      for (const nonPlain of [undefined, null] as unknown[]) {
+        const expected = buildCliDeterminismExpectedOptions(
+          nonPlain as Partial<PlaytestRunOptions>,
+        );
+        expect(expected.turret).toBe('ashrain');
+        expect(expected.mode).toBe('normal');
+        expect(expected.startTide).toBe(null);
+        expect(expected.noHitstop).toBe(false);
+        expect(expected.unlockAllCards).toBe(false);
+        expect(expected.screenshotsEnabled).toBe(false);
+      }
+    } finally {
+      for (const k of Object.keys(cliPolluted)) {
+        delete objProto[k];
+      }
+    }
+  });
+
+  it('[P2-1b] guards runDeterminismVerification(undefined/null) against polluted Object.prototype.startTide/noHitstop/screenshotDir/port', async () => {
+    const objProto = Object.prototype as Record<string, unknown>;
+    vi.resetModules();
+    const capturedPorts: number[] = [];
+    vi.doMock('../../tools/playtest/process-manager.ts', () => ({
+      DEFAULT_PLAYTEST_PORT: 4173,
+      DEFAULT_TMP_ROOT: tmpdir(),
+      resolveChromePath: () => 'mock-chrome',
+      ensureViteServer: async (_projectRoot: string, port: number) => {
+        capturedPorts.push(port);
+        throw new Error('SENTINEL_AFTER_NORMALIZE');
+      },
+      launchHeadlessChrome: async () => {
+        throw new Error('Unexpected launchHeadlessChrome call');
+      },
+    }));
+    const runnerPolluted: Readonly<Record<string, unknown>> = {
+      startTide: 15,
+      noHitstop: true,
+      screenshotDir: '/tmp/polluted',
+      port: 59999,
+    };
+    try {
+      const { runDeterminismVerification } = await import('../../tools/playtest/runner.ts');
+      for (const [k, v] of Object.entries(runnerPolluted)) {
+        Object.defineProperty(objProto, k, { value: v, configurable: true, writable: true });
+      }
+      try {
+        await expect(runDeterminismVerification(undefined)).rejects.toThrow(
+          'SENTINEL_AFTER_NORMALIZE',
+        );
+        await expect(
+          runDeterminismVerification(null as unknown as Partial<PlaytestRunOptions>),
+        ).rejects.toThrow('SENTINEL_AFTER_NORMALIZE');
+        expect(capturedPorts).toEqual([4173, 4173]);
+      } finally {
+        for (const k of Object.keys(runnerPolluted)) {
+          delete objProto[k];
+        }
+      }
+    } finally {
+      vi.doUnmock('../../tools/playtest/process-manager.ts');
+      vi.resetModules();
+    }
+  });
+
+  it('[P2-1c] guards resolveEffectiveDeterminismExpectedOptions(null/stripped) against TypeError and Object.prototype pollution', () => {
+    const objProto = Object.prototype as Record<string, unknown>;
+    const resolvePolluted: Readonly<Record<string, unknown>> = {
+      turret: 'cinderlob',
+      seed: 999,
+      mode: 'stress',
+      policy: 'dumb',
+      startTide: 15,
+      ticksPerFrame: 3,
+      noHitstop: true,
+      unlockAllCards: true,
+      pace: 'vsync',
+      mobile: true,
+      viewportWidth: 1920,
+      viewportHeight: 1080,
+      dpr: 2,
+      warmupFrames: 120,
+      maxFrames: 1,
+      screenshotDir: '/tmp/polluted',
+    };
+    for (const [k, v] of Object.entries(resolvePolluted)) {
+      Object.defineProperty(objProto, k, { value: v, configurable: true, writable: true });
+    }
+    try {
+      const fromNull = resolveEffectiveDeterminismExpectedOptions(
+        null as unknown as PlaytestRunOptions,
+      );
+      expect(fromNull).toEqual({
+        turret: undefined,
+        seed: undefined,
+        mode: undefined,
+        policy: undefined,
+        startTide: null,
+        ticksPerFrame: undefined,
+        noHitstop: undefined,
+        unlockAllCards: false,
+        pace: undefined,
+        mobile: undefined,
+        viewportWidth: undefined,
+        viewportHeight: undefined,
+        dpr: undefined,
+        warmupFrames: undefined,
+        maxFrames: undefined,
+        screenshotsEnabled: false,
+      });
+
+      const fromStripped = resolveEffectiveDeterminismExpectedOptions({
+        turret: 'ashrain',
+        seed: 20261129,
+        mode: 'normal',
+      } as unknown as PlaytestRunOptions);
+      expect(fromStripped).toEqual({
+        turret: 'ashrain',
+        seed: 20261129,
+        mode: 'normal',
+        policy: undefined,
+        startTide: null,
+        ticksPerFrame: undefined,
+        noHitstop: undefined,
+        unlockAllCards: false,
+        pace: undefined,
+        mobile: undefined,
+        viewportWidth: undefined,
+        viewportHeight: undefined,
+        dpr: undefined,
+        warmupFrames: undefined,
+        maxFrames: undefined,
+        screenshotsEnabled: false,
+      });
+    } finally {
+      for (const k of Object.keys(resolvePolluted)) {
+        delete objProto[k];
+      }
+    }
+  });
+
+  it('[P2-1d] guards collectDeterminismExpectedOptionMismatches(..., {}) against polluted Object.prototype.requireCoreOptions = true', () => {
+    const objProto = Object.prototype as Record<string, unknown>;
+    const cleanRun = makeR102Report({
+      turret: 'ashrain',
+      seed: 20261129,
+      mode: 'normal',
+      outcome: 'victory',
+      policy: 'tactical',
+      policyVersion: 'tactical-v2',
+      measuredFrames: 10,
+      combatFrames: 10,
+      finalTick: 20,
+    });
+    Object.defineProperty(objProto, 'requireCoreOptions', {
+      value: true,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const mismatchesFromEmptyConfig = collectDeterminismExpectedOptionMismatches(
+        { policy: 'tactical' },
+        cleanRun,
+        cleanRun,
+        {},
+      );
+      expect(mismatchesFromEmptyConfig).toEqual([]);
+
+      const mismatchesFromExplicitRequireCore = collectDeterminismExpectedOptionMismatches(
+        { policy: 'tactical' },
+        cleanRun,
+        cleanRun,
+        { requireCoreOptions: true },
+      );
+      const requiredFields = new Set(mismatchesFromExplicitRequireCore.map((m) => m.field));
+      expect(requiredFields.has('options.turret')).toBe(true);
+      expect(requiredFields.has('options.seed')).toBe(true);
+      expect(requiredFields.has('options.mode')).toBe(true);
+    } finally {
+      delete objProto['requireCoreOptions'];
+    }
   });
 });
