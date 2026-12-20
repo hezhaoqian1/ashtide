@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createBulwarkAuraToneScratch,
+  DamageNumberPool,
   drawDeliveryProjectile,
   fillBulwarkAuraVisualTone,
   type DeliveryProjectileSnapshot,
@@ -13,6 +14,38 @@ import {
   getFastWebGLGraphicsBatchStats,
   installFastWebGLGraphicsBatch,
 } from '../src/render/fastGraphicsBatch.ts';
+import { createSimState } from '../src/sim/engine.ts';
+import { DEFAULT_TURRET_SPEC } from '../src/sim/constants.ts';
+import type { Projectile, SimState } from '../src/sim/types.ts';
+
+vi.mock('phaser', () => {
+  class MockScene {
+    public constructor(_cfg?: unknown) {}
+  }
+  return {
+    default: {
+      Scene: MockScene,
+      Scale: { Events: { RESIZE: 'resize' } },
+      Input: {
+        Events: { GAME_OUT: 'gameout' },
+        Keyboard: {
+          KeyCodes: {
+            SPACE: 32, R: 82, M: 77, V: 86, B: 66, Q: 81, E: 69,
+            ONE: 49, TWO: 50, THREE: 51, FOUR: 52,
+            NUMPAD_ONE: 97, NUMPAD_TWO: 98, NUMPAD_THREE: 99, NUMPAD_FOUR: 100,
+          },
+        },
+      },
+      Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+    },
+  };
+});
+
+import { AshtideScene } from '../src/game/AshtideScene.ts';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 interface RecordedTri {
   readonly order: number;
@@ -91,6 +124,15 @@ class StrictWebGLSpy implements GraphicsLike {
   strokePath(): this {
     this.strokePathCalls += 1;
     this.forbiddenCalls.push('strokePath');
+    return this;
+  }
+
+  clear(): this {
+    this.triangles.length = 0;
+    this.fillStyles.length = 0;
+    this.forbiddenCalls.length = 0;
+    this.strokePathCalls = 0;
+    this.seq = 0;
     return this;
   }
 }
@@ -498,8 +540,10 @@ describe('[M5-23] Ridgebreaker (pierce_slug) Mid-Flight Penetration Superheat Wa
       undefined,
       0,
       0.9,
+      0.9999999,
       -1,
       -99,
+      -1e308,
       Number.NaN,
       Number.POSITIVE_INFINITY,
       Number.NEGATIVE_INFINITY,
@@ -769,71 +813,93 @@ describe('[M5-23] Ridgebreaker (pierce_slug) Mid-Flight Penetration Superheat Wa
     expect(Number.isFinite(sink.lastSum)).toBe(true);
   });
 
-  it('3. preserves sharp dart nosecone containment (0 lateral spine poke-out), >= 1.22px noseBk clearance & >= 1.19px wakeBk/noseBk edge-normal clearance across r=2,4,6,8,12, cold/redline, and pierceTier=0..3', () => {
+  it('3. preserves sharp dart nosecone containment (0 lateral spine poke-out), >= 1.22px noseBk clearance & >= 1.19px wakeBk/noseBk edge-normal clearance across r=2,4,6,8,12,20, cold/redline, crit false/true, vertical/oblique, and pierceTier=0..3', () => {
     const headings: ReadonlyArray<readonly [string, number, number]> = [
       ['vertical', 0, -940],
       ['oblique', 360, -480],
     ];
 
     for (const [hLabel, vx, vy] of headings) {
-      for (const radius of [2, 4, 6, 8, 12] as const) {
+      const spd = Math.hypot(vx, vy);
+      const dirX = vx / spd;
+      const dirY = vy / spd;
+      const perpX = -dirY;
+      const perpY = dirX;
+      for (const radius of [2, 4, 6, 8, 12, 20] as const) {
         for (const inRedline of [false, true] as const) {
-          for (const tier of [0, 1, 2, 3] as const) {
-            const spy = new StrictWebGLSpy();
-            drawDeliveryProjectile(
-              spy,
-              makeSlug({ vx, vy, radius, inRedline, isCrit: tier === 3, piercedCount: tier }),
-              true,
-              1.0,
-              250,
-            );
+          for (const isCrit of [false, true] as const) {
+            for (const tier of [0, 1, 2, 3] as const) {
+              const spy = new StrictWebGLSpy();
+              drawDeliveryProjectile(
+                spy,
+                makeSlug({ vx, vy, radius, inRedline, isCrit, piercedCount: tier }),
+                true,
+                1.0,
+                250,
+              );
 
-            // Pass 1: [0]=wakeBk, [1]=noseBk, [2..3]=spineBk, [4..5]=dartCasingBk
-            const pass1 = spy.triangles.filter((t) => t.color === DARK_BACKING_HEX);
-            const fg = spy.triangles.filter((t) => t.color !== DARK_BACKING_HEX);
-            expect(pass1.length).toBe(6);
-            expect(fg.length).toBe(8);
+              // Pass 1: [0]=wakeBk, [1]=noseBk, [2..3]=spineBk, [4..5]=dartCasingBk
+              const pass1 = spy.triangles.filter((t) => t.color === DARK_BACKING_HEX);
+              const fg = spy.triangles.filter((t) => t.color !== DARK_BACKING_HEX);
+              expect(pass1.length).toBe(6);
+              expect(fg.length).toBe(8);
 
-            const wakeBk = pass1[0]!;
-            const noseBk = pass1[1]!;
-            const fgWake = fg[0]!;
-            const fgNose = fg[5]!;
-            const fgSpine = fg.slice(6, 8);
+              const wakeBk = pass1[0]!;
+              const noseBk = pass1[1]!;
+              const fgWake = fg[0]!;
+              const fgNose = fg[5]!;
+              const fgSpine = fg.slice(6, 8);
 
-            // Exact +1.2px (>= 1.19px) edge-normal backing clearance for BOTH molten wake AND sharp dart nosecone
-            const wakeClearance = minTriangleNormalClearance(wakeBk, fgWake);
-            const noseClearance = minTriangleNormalClearance(noseBk, fgNose);
-            expect(
-              wakeClearance,
-              `${hLabel} r=${radius} red=${inRedline} tier=${tier} wakeBk clearance (${wakeClearance.toFixed(4)}px) >= 1.19px`,
-            ).toBeGreaterThanOrEqual(1.19);
-            expect(
-              noseClearance,
-              `${hLabel} r=${radius} red=${inRedline} tier=${tier} noseBk clearance (${noseClearance.toFixed(4)}px) >= 1.19px`,
-            ).toBeGreaterThanOrEqual(1.19);
+              // Exact +1.2px (>= 1.19px) edge-normal backing clearance for BOTH molten wake AND sharp dart nosecone
+              const wakeClearance = minTriangleNormalClearance(wakeBk, fgWake);
+              const noseClearance = minTriangleNormalClearance(noseBk, fgNose);
+              expect(
+                wakeClearance,
+                `${hLabel} r=${radius} red=${inRedline} crit=${isCrit} tier=${tier} wakeBk clearance (${wakeClearance.toFixed(4)}px) >= 1.19px`,
+              ).toBeGreaterThanOrEqual(1.19);
+              expect(
+                noseClearance,
+                `${hLabel} r=${radius} red=${inRedline} crit=${isCrit} tier=${tier} noseBk clearance (${noseClearance.toFixed(4)}px) >= 1.19px`,
+              ).toBeGreaterThanOrEqual(1.19);
 
-            // For all escalated tiers (pierceTier=1..3, cold & redline) AND redline tier 0, spineW <= 3.6 & spineTipDist = 0.62*bodyLen:
-            // BOTH forward corners of the tungsten spine MUST stay strictly inside the tapered nosecone (0 poke-out)
-            // AND maintain >= 1.22px (>= 1.0px) inward normal clearance to noseBk!
-            if (hLabel === 'vertical' && (tier >= 1 || inRedline)) {
-              const spineMinX = Math.min(...fgSpine.flatMap((t) => [t.x0, t.x1, t.x2]));
-              const spineMaxX = Math.max(...fgSpine.flatMap((t) => [t.x0, t.x1, t.x2]));
-              const spineFrontY = Math.min(...fgSpine.flatMap((t) => [t.y0, t.y1, t.y2]));
-              for (const [cornerLabel, cx, cy] of [
-                ['front-left', spineMinX, spineFrontY],
-                ['front-right', spineMaxX, spineFrontY],
-              ] as const) {
-                const noseMargin = minInwardEdgeDistance(cx, cy, fgNose);
-                expect(
-                  noseMargin,
-                  `r=${radius} red=${inRedline} tier=${tier} ${cornerLabel} inside nosecone (${noseMargin.toFixed(4)}px >= 0)`,
-                ).toBeGreaterThanOrEqual(-1e-4);
+              // For all escalated tiers (pierceTier=1..3, cold & redline) AND redline tier 0, spineW <= 3.6 & spineTipDist = 0.62*bodyLen:
+              // BOTH forward corners of the tungsten spine MUST stay strictly inside the tapered nosecone (0 poke-out)
+              // AND maintain >= 1.22px (>= 1.0px) inward normal clearance to noseBk for BOTH vertical AND oblique headings!
+              if (tier >= 1 || inRedline) {
+                const spineVerts: Array<readonly [number, number]> = [];
+                for (const st of fgSpine) {
+                  spineVerts.push([st.x0, st.y0], [st.x1, st.y1], [st.x2, st.y2]);
+                }
+                let maxAx = -Infinity;
+                let minLat = Infinity;
+                let maxLat = -Infinity;
+                for (const [sx, sy] of spineVerts) {
+                  const ax = (sx - PX) * dirX + (sy - PY) * dirY;
+                  const lat = (sx - PX) * perpX + (sy - PY) * perpY;
+                  if (ax > maxAx) maxAx = ax;
+                  if (lat < minLat) minLat = lat;
+                  if (lat > maxLat) maxLat = lat;
+                }
+                const flx = PX + dirX * maxAx + perpX * minLat;
+                const fly = PY + dirY * maxAx + perpY * minLat;
+                const frx = PX + dirX * maxAx + perpX * maxLat;
+                const fry = PY + dirY * maxAx + perpY * maxLat;
+                for (const [cornerLabel, cx, cy] of [
+                  ['front-left', flx, fly],
+                  ['front-right', frx, fry],
+                ] as const) {
+                  const noseMargin = minInwardEdgeDistance(cx, cy, fgNose);
+                  expect(
+                    noseMargin,
+                    `${hLabel} r=${radius} red=${inRedline} crit=${isCrit} tier=${tier} ${cornerLabel} inside nosecone (${noseMargin.toFixed(4)}px >= 0)`,
+                  ).toBeGreaterThanOrEqual(-1e-4);
 
-                const bkMargin = minInwardEdgeDistance(cx, cy, noseBk);
-                expect(
-                  bkMargin,
-                  `r=${radius} red=${inRedline} tier=${tier} ${cornerLabel} noseBk inward clearance (${bkMargin.toFixed(4)}px) >= 1.22px`,
-                ).toBeGreaterThanOrEqual(1.22);
+                  const bkMargin = minInwardEdgeDistance(cx, cy, noseBk);
+                  expect(
+                    bkMargin,
+                    `${hLabel} r=${radius} red=${inRedline} crit=${isCrit} tier=${tier} ${cornerLabel} noseBk inward clearance (${bkMargin.toFixed(4)}px) >= 1.22px`,
+                  ).toBeGreaterThanOrEqual(1.22);
+                }
               }
             }
           }
@@ -921,8 +987,8 @@ describe('[M5-23] Ridgebreaker (pierce_slug) Mid-Flight Penetration Superheat Wa
           expect(prevWakeRear).toBeCloseTo(fullWakeLen, 4);
         }
 
-        // Coarse full-range clamp sweep (4..108) proves exact 0.00px Pass-1 & Pass-2 rear overhang & <= unclampedMaxLat + 0.5
-        for (let clampDist = 4; clampDist <= 108; clampDist += 4) {
+        // Coarse full-range clamp sweep (incl. -5, 0, 4..108) proves exact 0.00px Pass-1 & Pass-2 rear overhang & <= unclampedMaxLat + 0.5
+        for (const clampDist of [-5, 0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 68, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108] as const) {
           const spy = new StrictWebGLSpy();
           drawDeliveryProjectile(spy, { ...baseProj, muzzleTailClampDist: clampDist }, true, 0.5, 250);
           const pass1 = spy.triangles.filter((t) => t.color === DARK_BACKING_HEX);
@@ -933,12 +999,12 @@ describe('[M5-23] Ridgebreaker (pierce_slug) Mid-Flight Penetration Superheat Wa
           expect(maxLateralOfTris(pass1, PX, PY, 0, -1)).toBeLessThanOrEqual(unclampedMaxLat + 0.5);
         }
 
-        // Large valid radii (1092, 2048) within MAX_DELIVERY_VISUAL_RADIUS keep all 14 triangles finite
-        for (const bigR of [1092, 2048] as const) {
+        // Extreme valid radii (0, 1092, 2048) keep all 14 triangles finite; out-of-range/invalid radii fail closed with 0 triangles
+        for (const edgeR of [0, 1092, 2048] as const) {
           const spy = new StrictWebGLSpy();
           drawDeliveryProjectile(
             spy,
-            { ...baseProj, radius: bigR, muzzleTailClampDist: 4 },
+            { ...baseProj, radius: edgeR, muzzleTailClampDist: 4 },
             true,
             0.5,
             250,
@@ -954,6 +1020,17 @@ describe('[M5-23] Ridgebreaker (pierce_slug) Mid-Flight Penetration Superheat Wa
                 Number.isFinite(t.y2),
             ).toBe(true);
           }
+        }
+        for (const badR of [-1, Number.NaN, Number.POSITIVE_INFINITY, 1e308] as const) {
+          const spy = new StrictWebGLSpy();
+          drawDeliveryProjectile(
+            spy,
+            { ...baseProj, radius: badR, muzzleTailClampDist: 4 },
+            true,
+            0.5,
+            250,
+          );
+          expect(spy.triangles.length, `tier=${tier} red=${inRedline} badR=${String(badR)} fails closed`).toBe(0);
         }
       }
     }
@@ -1009,6 +1086,7 @@ describe('[M5-23] Ridgebreaker (pierce_slug) Mid-Flight Penetration Superheat Wa
           expect(wake.alpha).toBeLessThan(0.99);
 
           // Exact audit-r22 opaque-underlay CR >= 3.0 check (NOT skipping 0xb6c0ce dart alloy)
+          let checkedUnderlay = 0;
           for (let i = 0; i < gBoth.triangles.length; i += 1) {
             const tri = gBoth.triangles[i]!;
             if (tri.color === DARK_BACKING_HEX || structuralSkip.has(tri.color)) continue;
@@ -1024,6 +1102,7 @@ describe('[M5-23] Ridgebreaker (pierce_slug) Mid-Flight Penetration Superheat Wa
               }
             }
             if (underlyingBg !== null) {
+              checkedUnderlay += 1;
               const m = compositeMetrics(tri.color, tri.alpha, underlyingBg);
               expect(
                 m.crFloat,
@@ -1031,6 +1110,7 @@ describe('[M5-23] Ridgebreaker (pierce_slug) Mid-Flight Penetration Superheat Wa
               ).toBeGreaterThanOrEqual(3.0);
             }
           }
+          expect(checkedUnderlay, `tier=${tier} red=${inRedline} ${fLabel} checkedUnderlay > 0`).toBeGreaterThan(0);
         }
       }
     }
@@ -1186,7 +1266,7 @@ describe('[M5-23] Ridgebreaker (pierce_slug) Mid-Flight Penetration Superheat Wa
         drawDeliveryProjectile(webglRef, sample, true, 0.75, 250);
         drawDeliveryProjectile(c2d as unknown as GraphicsLike, sample, true, 0.75, 250);
         expect(c2d.strokePathCalls).toBe(0);
-        expect(c2d.polys.length).toBeGreaterThanOrEqual(8);
+        expect(c2d.polys.length).toBe(14);
         const webglWake = webglRef.triangles.filter((t) => t.color !== DARK_BACKING_HEX)[0]!;
         const c2dWake = c2d.polys.filter((p) => p.color !== DARK_BACKING_HEX)[0]!;
         expect(c2dWake.color).toBe(webglWake.color);
@@ -1274,5 +1354,216 @@ describe('[M5-23] Ridgebreaker (pierce_slug) Mid-Flight Penetration Superheat Wa
         expect(rmB.triangles).toEqual(rmA.triangles);
       }
     }
+  });
+
+  it('8. [Audit R43 #1/#2 P1] AshtideScene.fillDeliveryProjScratch & renderWorld(1) keep 0px barrel back-bite and 0px C0 wake snap across fwd=34..180 (on-axis & +-12.88deg) and forward piercedCount=0..3 to fxGfx', () => {
+    const makeLabel = () => ({
+      visible: false,
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      setVisible(v: boolean) {
+        this.visible = v;
+        return this;
+      },
+      setPosition(x: number, y: number) {
+        this.x = x;
+        this.y = y;
+        return this;
+      },
+      setText() {
+        return this;
+      },
+      setColor() {
+        return this;
+      },
+      setAlpha() {
+        return this;
+      },
+    });
+    const scene = new AshtideScene() as unknown as {
+      sim: SimState;
+      fxGfx: StrictWebGLSpy;
+      worldGfx: StrictWebGLSpy;
+      hudGfx: StrictWebGLSpy;
+      overlayGfx: StrictWebGLSpy;
+      accessibility: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        shakeEnabled: boolean;
+        shakeIntensity: number;
+        reducedMotion?: boolean;
+      };
+      damageNumberPool: DamageNumberPool;
+      damageNumberRenderer: { render: () => void };
+      overheatReticleLabel: ReturnType<typeof makeLabel>;
+      sweepCalloutLabel: ReturnType<typeof makeLabel>;
+      onboardingHintLabel: ReturnType<typeof makeLabel>;
+      fillDeliveryProjScratch: (
+        p: Projectile,
+        px: number,
+        py: number,
+        isRedline: boolean,
+      ) => DeliveryProjectileSnapshot;
+      renderWorld: (alpha: number) => void;
+    };
+
+    const sim = createSimState(5231, { turretSpec: DEFAULT_TURRET_SPEC });
+    sim.phase = 'combat';
+    sim.turret.x = 270;
+    sim.turret.y = 860;
+    sim.turret.aimAngle = -Math.PI / 2;
+    sim.ashers.length = 0;
+    scene.sim = sim;
+    scene.worldGfx = new StrictWebGLSpy();
+    scene.fxGfx = new StrictWebGLSpy();
+    scene.hudGfx = new StrictWebGLSpy();
+    scene.overlayGfx = new StrictWebGLSpy();
+    scene.damageNumberPool = new DamageNumberPool();
+    scene.damageNumberRenderer = { render: () => {} };
+    scene.overheatReticleLabel = makeLabel();
+    scene.sweepCalloutLabel = makeLabel();
+    scene.onboardingHintLabel = makeLabel();
+
+    const tx = sim.turret.x;
+    const ty = sim.turret.y;
+    const makeLiveSlug = (overrides: Partial<Projectile> = {}): Projectile => ({
+      id: 9001,
+      weaponId: 'ridgebreaker',
+      x: tx,
+      y: ty - 136,
+      prevX: tx,
+      prevY: ty - 114,
+      vx: 0,
+      vy: -1350,
+      damage: 40,
+      baseDamage: 40,
+      radius: 6,
+      pierceLeft: 6,
+      piercedCount: 3,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      lifeTicks: 60,
+      traveledDist: 136,
+      maxRange: 980,
+      hitIds: [],
+      isCrit: true,
+      inRedline: true,
+      delivery: 'pierce_slug',
+      ...overrides,
+    });
+
+    // 8A. Exact Audit R43 #1 repro: fwd=135.99 -> 136.01 MUST have 0px barrel back-bite (< 50.0) and <= 0.1px C0 delta
+    for (const radius of [5, 6, 8, 12] as const) {
+      for (const tier of [0, 1, 2, 3] as const) {
+        for (const inRedline of [false, true] as const) {
+          for (const isCrit of [false, true] as const) {
+            for (const spreadDeg of [0, 12.88, -12.88] as const) {
+              const rad = -Math.PI / 2 + (spreadDeg * Math.PI) / 180;
+              const dx = Math.cos(rad);
+              const dy = Math.sin(rad);
+              const ax = 0;
+              const ay = -1;
+              let prevWakeLen = -1;
+              let prevFwd = -1000;
+              const probeFwds = [37, 60, 100, 135.99, 136.01, 141.99, 142.01, 147.99, 148.01, 153.99, 154.01, 160, 180];
+              for (const fwd of probeFwds) {
+                const px = tx + dx * fwd;
+                const py = ty + dy * fwd;
+                const proj = makeLiveSlug({
+                  x: px,
+                  y: py,
+                  vx: dx * 1350,
+                  vy: dy * 1350,
+                  radius,
+                  piercedCount: tier,
+                  inRedline,
+                  isCrit,
+                  traveledDist: fwd,
+                });
+                const snap = scene.fillDeliveryProjScratch(proj, px, py, inRedline);
+                const spy = new StrictWebGLSpy();
+                drawDeliveryProjectile(spy, snap, true, 1.0, 250);
+                const pass1 = spy.triangles.filter((t) => t.color === DARK_BACKING_HEX);
+                // Every Pass-1 vertex MUST stay strictly ahead of the r=49.500px flared muzzle brake (and >= 50.0 - 1e-3 on-axis)
+                let worstTurretFwd = Infinity;
+                for (const t of pass1) {
+                  for (const [vxPt, vyPt] of [
+                    [t.x0, t.y0],
+                    [t.x1, t.y1],
+                    [t.x2, t.y2],
+                  ] as const) {
+                    const tf = (vxPt - tx) * ax + (vyPt - ty) * ay;
+                    if (tf < worstTurretFwd) worstTurretFwd = tf;
+                  }
+                }
+                const minAllowed = spreadDeg === 0 ? 50.0 - 1e-3 : 49.5 - 1e-3;
+                expect(
+                  worstTurretFwd,
+                  `r=${radius} tier=${tier} red=${inRedline} crit=${isCrit} deg=${spreadDeg} fwd=${fwd}: zero barrel back-bite (${worstTurretFwd.toFixed(3)} >= ${minAllowed.toFixed(3)})`,
+                ).toBeGreaterThanOrEqual(minAllowed);
+
+                const fgWake = spy.triangles.filter((t) => t.color !== DARK_BACKING_HEX)[0]!;
+                const wakeLen = -minAxialOfTris([fgWake], snap.x, snap.y, dx, dy);
+                if (prevWakeLen >= 0 && Math.abs(fwd - prevFwd) < 0.05) {
+                  // Across every 0.02px boundary straddle (135.99->136.01, 141.99->142.01, 147.99->148.01, 153.99->154.01),
+                  // wakeLen MUST be C0 continuous (<= 0.1px delta, zero +10.16px/+12.36px pop)
+                  expect(
+                    Math.abs(wakeLen - prevWakeLen),
+                    `r=${radius} tier=${tier} red=${inRedline} crit=${isCrit} deg=${spreadDeg} straddle fwd=${prevFwd}->${fwd}: C0 wakeLen delta <= 0.1px`,
+                  ).toBeLessThanOrEqual(0.1);
+                }
+                prevWakeLen = wakeLen;
+                prevFwd = fwd;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Preserve m5-9a:727 baseline parity: tier-0 slug at fwd=140 keeps muzzleTailClampDist === undefined
+    const tier0Far = makeLiveSlug({ y: ty - 140, piercedCount: 0, traveledDist: 140 });
+    expect(scene.fillDeliveryProjScratch(tier0Far, tx, ty - 140, true).muzzleTailClampDist).toBeUndefined();
+
+    // 8B. Live AshtideScene.renderWorld(1) end-to-end wiring: forwards p.piercedCount=0..3 to fxGfx with exact escalated wake colors & lengths
+    const expectedOffWakeHex = [0xf5a646, 0xf7b14c, 0xf9bc52, 0xfbc758] as const;
+    const renderedWakeLens: number[] = [];
+    for (let tier = 0; tier <= 3; tier += 1) {
+      scene.accessibility = {
+        flashEnabled: false,
+        flashIntensity: 0,
+        shakeEnabled: false,
+        shakeIntensity: 0,
+        reducedMotion: false,
+      };
+      scene.worldGfx = new StrictWebGLSpy();
+      scene.fxGfx = new StrictWebGLSpy();
+      const midSlug = makeLiveSlug({
+        id: 9100 + tier,
+        x: tx,
+        y: 420,
+        prevX: tx,
+        prevY: 440,
+        piercedCount: tier,
+        inRedline: false,
+        isCrit: false,
+        traveledDist: 440,
+      });
+      sim.projectiles = [midSlug];
+      scene.renderWorld(1);
+      expect(scene.fxGfx.strokePathCalls, `renderWorld tier=${tier}: 0 strokePath`).toBe(0);
+      const wakeTri = scene.fxGfx.triangles.find((t) => t.color === expectedOffWakeHex[tier]!);
+      expect(
+        wakeTri,
+        `renderWorld(1) tier=${tier}: paints exact Flash-OFF escalated wake 0x${expectedOffWakeHex[tier]!.toString(16)}`,
+      ).toBeDefined();
+      renderedWakeLens.push(-minAxialOfTris([wakeTri!], tx, 420, 0, -1));
+    }
+    expect(renderedWakeLens[0]!).toBeCloseTo(46, 4);
+    expect(renderedWakeLens[1]!).toBeCloseTo(52, 4);
+    expect(renderedWakeLens[2]!).toBeCloseTo(58, 4);
+    expect(renderedWakeLens[3]!).toBeCloseTo(64, 4);
   });
 });
