@@ -17050,11 +17050,18 @@ function partPocketPinchedSpitters(
     const mIdx = nonBossMovingIdxScratch[k]!;
     const ay = mYScratch[mIdx]!;
     const ar = mRScratch[mIdx]!;
+    const ax = mXScratch[mIdx]!;
     const maxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.72;
-    if (ay + maxDy <= statMinY || ay >= statMaxY) {
+    const nearWallReach = (ar + statMaxR) * 1.6;
+    const nearLeftWall = ax - (roadLeft + ar) < nearWallReach;
+    const nearRightWall = roadRight - ar - ax < nearWallReach;
+    const nearWallCheck = nearLeftWall || nearRightWall;
+    const effectiveMaxDy = nearWallCheck
+      ? (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.88
+      : maxDy;
+    if (ay + effectiveMaxDy <= statMinY || ay >= statMaxY) {
       continue;
     }
-    const ax = mXScratch[mIdx]!;
     let hitL = -1;
     let hitR = -1;
     let hitLX = -Infinity;
@@ -17063,14 +17070,19 @@ function partPocketPinchedSpitters(
     let nearR = -1;
     let nearLX = -Infinity;
     let nearRX = Infinity;
+    let wallHitL = -1;
+    let wallHitR = -1;
+    let wallHitLX = -Infinity;
+    let wallHitRX = Infinity;
     const bMin = yBandIdx(ay - 1e-9);
-    const bMax = yBandIdx(ay + maxDy + 1e-9);
+    const bMax = yBandIdx(ay + effectiveMaxDy + 1e-9);
     for (let b = bMin; b <= bMax; b += 1) {
       let sIdx = statYBandHead[b]!;
       while (sIdx !== -1) {
         const dy = ay - statYScratch[sIdx]!;
         if (dy < 0) {
-          const uMin = (ar + statRScratch[sIdx]!) * ASHER_SEPARATION_RATIO;
+          const statR = statRScratch[sIdx]!;
+          const uMin = (ar + statR) * ASHER_SEPARATION_RATIO;
           if (-dy < uMin * 0.72) {
             const ux = statXScratch[sIdx]!;
             const dx = ax - ux;
@@ -17095,95 +17107,116 @@ function partPocketPinchedSpitters(
               }
             }
           }
-        }
-        sIdx = statYBandNext[sIdx]!;
-      }
-    }
-    if (hitL < 0 && hitR < 0) continue;
-    const leftIdx = hitL >= 0 ? hitL : nearL;
-    const rightIdx = hitR >= 0 ? hitR : nearR;
-    let handledLowerPocket = false;
-    if (leftIdx < 0 || rightIdx < 0) {
-      const wIdx = leftIdx < 0 ? hitR : hitL;
-      if (wIdx >= 0) {
-        const pushDir = leftIdx < 0 ? 1 : -1;
-        const prevWX = statXScratch[wIdx]!;
-        const wR = statRScratch[wIdx]!;
-        const gap = leftIdx < 0 ? prevWX - (roadLeft + ar) : roadRight - ar - prevWX;
-        const deficit = 0.725 * (ar + wR) - gap;
-        if (deficit > 1e-3) {
-          handledLowerPocket = true;
-          if (statCanSepScratch[wIdx] !== 0) {
-            const bDir = bossPartDirScratch[wIdx]!;
-            if (bDir !== -pushDir && bDir !== 2) {
-              const baseWX = kbRowXScratch[wIdx]!;
-              const nextWX = clampMoverX(
-                clamp(
-                  prevWX + pushDir * Math.min(maxStep, deficit),
-                  baseWX - maxStep,
-                  baseWX + maxStep,
-                ),
-                wR,
-                preXs[wIdx]!,
-                roadLeft,
-                roadRight,
-              );
-              if (Math.abs(nextWX - prevWX) > 1e-6) {
-                statXScratch[wIdx] = nextWX;
-                shiftedAny = true;
+          if (nearWallCheck && -dy >= uMin * 0.665 && -dy < uMin * 0.88) {
+            const ux = statXScratch[sIdx]!;
+            const dx = ax - ux;
+            if (dx * dx + dy * dy < uMin * uMin) {
+              const wallGapThreshold = 0.725 * (ar + statR) - 1e-3;
+              if (nearLeftWall && ux - (roadLeft + ar) < wallGapThreshold) {
+                if (ux > wallHitLX || (ux === wallHitLX && sIdx < wallHitL)) {
+                  wallHitLX = ux;
+                  wallHitL = sIdx;
+                }
+              }
+              if (nearRightWall && roadRight - ar - ux < wallGapThreshold) {
+                if (ux < wallHitRX || (ux === wallHitRX && sIdx < wallHitR)) {
+                  wallHitRX = ux;
+                  wallHitR = sIdx;
+                }
               }
             }
           }
         }
+        sIdx = statYBandNext[sIdx]!;
       }
-    } else {
-      const prevLX = statXScratch[leftIdx]!;
-      const prevRX = statXScratch[rightIdx]!;
-      const leftR = statRScratch[leftIdx]!;
-      const rightR = statRScratch[rightIdx]!;
-      const deficit = 0.705 * (ar * 2 + leftR + rightR) - (prevRX - prevLX);
-      const bDirL = bossPartDirScratch[leftIdx]!;
-      const bDirR = bossPartDirScratch[rightIdx]!;
-      const canL = statCanSepScratch[leftIdx] !== 0 && bDirL !== 1 && bDirL !== 2;
-      const canR = statCanSepScratch[rightIdx] !== 0 && bDirR !== -1 && bDirR !== 2;
-      if (deficit > 1e-3) {
-        handledLowerPocket = true;
-        if (canL || canR) {
-          const baseLX = kbRowXScratch[leftIdx]!;
-          const baseRX = kbRowXScratch[rightIdx]!;
-          let nextLX = prevLX;
-          if (canL) {
-            nextLX = clampMoverX(
-              clamp(
-                prevLX -
-                  Math.min(
-                    maxStep,
-                    canR && roadRight - rightR - prevRX > 0.5 ? deficit * 0.5 : deficit,
+    }
+    if (hitL < 0 && hitR < 0 && wallHitL < 0 && wallHitR < 0) continue;
+    let handledLowerPocket = false;
+    if (hitL >= 0 || hitR >= 0) {
+      const leftIdx = hitL >= 0 ? hitL : nearL;
+      const rightIdx = hitR >= 0 ? hitR : nearR;
+      if (leftIdx < 0 || rightIdx < 0) {
+        const wIdx = leftIdx < 0 ? hitR : hitL;
+        if (wIdx >= 0) {
+          const pushDir = leftIdx < 0 ? 1 : -1;
+          const prevWX = statXScratch[wIdx]!;
+          const wR = statRScratch[wIdx]!;
+          const gap = leftIdx < 0 ? prevWX - (roadLeft + ar) : roadRight - ar - prevWX;
+          const deficit = 0.725 * (ar + wR) - gap;
+          if (deficit > 1e-3) {
+            handledLowerPocket = true;
+            if (statCanSepScratch[wIdx] !== 0) {
+              const bDir = bossPartDirScratch[wIdx]!;
+              if (bDir !== -pushDir && bDir !== 2) {
+                const baseWX = kbRowXScratch[wIdx]!;
+                const nextWX = clampMoverX(
+                  clamp(
+                    prevWX + pushDir * Math.min(maxStep, deficit),
+                    baseWX - maxStep,
+                    baseWX + maxStep,
                   ),
-                baseLX - maxStep,
-                baseLX + maxStep,
-              ),
-              leftR,
-              preXs[leftIdx]!,
-              roadLeft,
-              roadRight,
-            );
-            statXScratch[leftIdx] = nextLX;
+                  wR,
+                  preXs[wIdx]!,
+                  roadLeft,
+                  roadRight,
+                );
+                if (Math.abs(nextWX - prevWX) > 1e-6) {
+                  statXScratch[wIdx] = nextWX;
+                  shiftedAny = true;
+                }
+              }
+            }
           }
-          const remR = deficit - (prevLX - nextLX);
-          let nextRX = prevRX;
-          if (canR && remR > 1e-3) {
-            nextRX = clampMoverX(
-              clamp(prevRX + Math.min(maxStep, remR), baseRX - maxStep, baseRX + maxStep),
-              rightR,
-              preXs[rightIdx]!,
-              roadLeft,
-              roadRight,
-            );
-            statXScratch[rightIdx] = nextRX;
-          }
-          if (Math.abs(nextLX - prevLX) > 1e-6 || Math.abs(nextRX - prevRX) > 1e-6) {
-            shiftedAny = true;
+        }
+      } else {
+        const prevLX = statXScratch[leftIdx]!;
+        const prevRX = statXScratch[rightIdx]!;
+        const leftR = statRScratch[leftIdx]!;
+        const rightR = statRScratch[rightIdx]!;
+        const deficit = 0.705 * (ar * 2 + leftR + rightR) - (prevRX - prevLX);
+        const bDirL = bossPartDirScratch[leftIdx]!;
+        const bDirR = bossPartDirScratch[rightIdx]!;
+        const canL = statCanSepScratch[leftIdx] !== 0 && bDirL !== 1 && bDirL !== 2;
+        const canR = statCanSepScratch[rightIdx] !== 0 && bDirR !== -1 && bDirR !== 2;
+        if (deficit > 1e-3) {
+          handledLowerPocket = true;
+          if (canL || canR) {
+            const baseLX = kbRowXScratch[leftIdx]!;
+            const baseRX = kbRowXScratch[rightIdx]!;
+            let nextLX = prevLX;
+            if (canL) {
+              nextLX = clampMoverX(
+                clamp(
+                  prevLX -
+                    Math.min(
+                      maxStep,
+                      canR && roadRight - rightR - prevRX > 0.5 ? deficit * 0.5 : deficit,
+                    ),
+                  baseLX - maxStep,
+                  baseLX + maxStep,
+                ),
+                leftR,
+                preXs[leftIdx]!,
+                roadLeft,
+                roadRight,
+              );
+              statXScratch[leftIdx] = nextLX;
+            }
+            const remR = deficit - (prevLX - nextLX);
+            let nextRX = prevRX;
+            if (canR && remR > 1e-3) {
+              nextRX = clampMoverX(
+                clamp(prevRX + Math.min(maxStep, remR), baseRX - maxStep, baseRX + maxStep),
+                rightR,
+                preXs[rightIdx]!,
+                roadLeft,
+                roadRight,
+              );
+              statXScratch[rightIdx] = nextRX;
+            }
+            if (Math.abs(nextLX - prevLX) > 1e-6 || Math.abs(nextRX - prevRX) > 1e-6) {
+              shiftedAny = true;
+            }
           }
         }
       }
@@ -17192,12 +17225,28 @@ function partPocketPinchedSpitters(
       continue;
     }
     // R167-7: Near-wall staggered pocket — mover is blocked below by a single wall-side spitter wIdx
-    // (cannot pass between wIdx and that road boundary) AND pinched on its inward flank by an
-    // upper-staggered separable spitter (0 <= dy < uMin * 0.68). Shift the upper-staggered inward
-    // spitter away from the wall (-wallDir), respecting road bounds, Boss parting, and other
-    // stationary spitters, so the pocketed mover cleanly escapes inward and clears wIdx.
-    const wallWIdx = hitR >= 0 ? hitR : hitL;
-    const wallDir = hitR >= 0 ? 1 : -1;
+    // (cannot pass between wIdx and that road boundary, across co-planar hit or [0.665..0.88)*uMin
+    // near-wall fallback) AND pinched on its inward flank by an upper-staggered separable spitter
+    // (0 <= dy < uMin * 0.68). Shift the upper-staggered inward spitter away from the wall (-wallDir),
+    // respecting road bounds, Boss parting, and other stationary spitters, so the pocketed mover
+    // cleanly escapes inward and clears wIdx.
+    let wallWIdx = -1;
+    let wallDir = 0;
+    if (hitR >= 0) {
+      wallWIdx = hitR;
+      wallDir = 1;
+    } else if (hitL >= 0) {
+      wallWIdx = hitL;
+      wallDir = -1;
+    } else if (wallHitR >= 0 && wallHitL < 0) {
+      wallWIdx = wallHitR;
+      wallDir = 1;
+    } else if (wallHitL >= 0 && wallHitR < 0) {
+      wallWIdx = wallHitL;
+      wallDir = -1;
+    } else {
+      continue;
+    }
     const wallWX = statXScratch[wallWIdx]!;
     const wallWR = statRScratch[wallWIdx]!;
     const sameWallGap = wallDir > 0 ? roadRight - ar - wallWX : wallWX - (roadLeft + ar);
@@ -17244,7 +17293,7 @@ function partPocketPinchedSpitters(
     const prevPX = statXScratch[pinchIdx]!;
     const pR = statRScratch[pinchIdx]!;
     const pinchSpan = (wallWX - prevPX) * wallDir;
-    const pinchDeficit = 0.705 * (ar * 2 + pR + wallWR) - pinchSpan;
+    const pinchDeficit = 0.78 * (ar * 2 + pR + wallWR) - pinchSpan;
     if (pinchDeficit <= 1e-3) {
       continue;
     }

@@ -513,6 +513,52 @@ describe('Core Slice BG (R167-7 & R167-8): wall-pocket deadlock & Boss-wall spit
     expect(nLower.y).toBeCloseTo(357.0, 9);
   });
 
+  it('BG-1c [BG-R1-1 & BG-R1-2]: clean zero-overlap start & shifted-Y (0.665..0.88 uMin) staggered wall pockets never deadlock on either wall', () => {
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly lowerX: number;
+      readonly upperX: number;
+      readonly crawlerX: number;
+      readonly crawlerY: number;
+      readonly ticks: number;
+    }> = [
+      // BG-R1-1 Repro 1: clean zero-overlap start right & left walls
+      { label: 'clean-start-right (upper=442)', lowerX: 476.0, upperX: 442.0, crawlerX: 470.0, crawlerY: 280.0, ticks: 260 },
+      { label: 'clean-start-left (upper=98)', lowerX: 64.0, upperX: 98.0, crawlerX: 75.0, crawlerY: 280.0, ticks: 260 },
+      // BG-R1-1 Repro 2: shifted-Y (dyL=22.0 in [0.665..0.88)*uMin) right & left walls
+      { label: 'shifted-y-right (y=335)', lowerX: 476.0, upperX: 462.2, crawlerX: 470.01, crawlerY: 335.0, ticks: 220 },
+      { label: 'shifted-y-left (y=335)', lowerX: 64.0, upperX: 77.8, crawlerX: mirrorX(470.01), crawlerY: 335.0, ticks: 220 },
+      // BG-R1-2 Repro: diagonal staggered pocket span > 0.705 (needs 0.78 target span) left & right walls
+      { label: 'diag-span-left (upper=102)', lowerX: 64.0, upperX: 102.0, crawlerX: 75.0, crawlerY: 280.0, ticks: 260 },
+      { label: 'diag-span-right (upper=438)', lowerX: 476.0, upperX: 438.0, crawlerX: 465.0, crawlerY: 280.0, ticks: 260 },
+    ];
+
+    for (let ci = 0; ci < cases.length; ci += 1) {
+      const c = cases[ci]!;
+      const state = createArenaState(16720 + ci);
+      const upper = injectSpitter(state, c.upperX, 325.0, { id: 1012, radius: 14 });
+      const lower = injectSpitter(state, c.lowerX, 357.0, { id: 1013, radius: 14 });
+      const crawler = injectCrawler(state, c.crawlerX, c.crawlerY, {
+        id: 1073,
+        radius: 17,
+        speed: 65,
+        vy: 65,
+      });
+      for (let t = 1; t <= c.ticks; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        const { oobCount, nanCount } = assertInBoundsAndFinite(state);
+        expect(oobCount, `${c.label} t=${t} OOB`).toBe(0);
+        expect(nanCount, `${c.label} t=${t} NaN`).toBe(0);
+      }
+      expect(
+        crawler.y,
+        `${c.label}: crawler deadlocked at (${crawler.x.toFixed(2)}, ${crawler.y.toFixed(2)}), upper.x=${upper.x.toFixed(2)}, lower.x=${lower.x.toFixed(2)}`,
+      ).toBeGreaterThan(420);
+      expect(lower.y).toBeCloseTo(357.0, 9);
+      expect(upper.y).toBeCloseTo(325.0, 9);
+    }
+  });
+
   it('BG-2a [R167-8]: right-wall approaching Boss parts wall-side spitter LEFT into interior with dist/sumR >= 0.75 (never 0.451)', () => {
     // Subcase (i): Clean non-overlapping Boss + upper spitter + lower wall-pinned spitter
     {
