@@ -338,6 +338,22 @@ export const PHASER_SLIM_TRANSFORM = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-transform.cjs',
 );
+export const PHASER_SLIM_SYSTEMS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-systems.cjs',
+);
+export const PHASER_SLIM_DISPLAY_LIST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-display-list.cjs',
+);
+export const PHASER_SLIM_GAME_OBJECT_CREATOR = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-game-object-creator.cjs',
+);
+export const PHASER_SLIM_CANVAS_POOL = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-canvas-pool.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -637,6 +653,12 @@ export function createPhaserSlimInternalsPlugin(
   const slimSize = resolveSlimTarget('tools/release/phaser-slim-size.cjs');
   const slimTransformMatrix = resolveSlimTarget('tools/release/phaser-slim-transform-matrix.cjs');
   const slimTransform = resolveSlimTarget('tools/release/phaser-slim-transform.cjs');
+  const slimSystems = resolveSlimTarget('tools/release/phaser-slim-systems.cjs');
+  const slimDisplayList = resolveSlimTarget('tools/release/phaser-slim-display-list.cjs');
+  const slimGameObjectCreator = resolveSlimTarget(
+    'tools/release/phaser-slim-game-object-creator.cjs',
+  );
+  const slimCanvasPool = resolveSlimTarget('tools/release/phaser-slim-canvas-pool.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -723,6 +745,10 @@ export function createPhaserSlimInternalsPlugin(
     ['structs/Size.js', slimSize],
     ['gameobjects/components/TransformMatrix.js', slimTransformMatrix],
     ['gameobjects/components/Transform.js', slimTransform],
+    ['scene/Systems.js', slimSystems],
+    ['gameobjects/DisplayList.js', slimDisplayList],
+    ['gameobjects/GameObjectCreator.js', slimGameObjectCreator],
+    ['display/canvas/CanvasPool.js', slimCanvasPool],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
