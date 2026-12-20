@@ -12224,7 +12224,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           recordProjectileTerminalExecution(proj);
         }
         if (
-          !hasTerminalExec &&
           !isDeployableShot &&
           !isLinearRicochet &&
           proj.bouncedCount === 0 &&
@@ -12235,8 +12234,12 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           const distRoad =
             Math.hypot(asher.x - state.turret.x, asher.y - state.turret.y) / ROAD_TO_WORLD_SCALE;
           if (distRoad > projTickModsScratch.longRangeFarThreshold) {
-            proj.pierceLeft += projTickModsScratch.longRangeFarPierceBonus;
-            proj.farPierceGranted = true;
+            if (!hasTerminalExec) {
+              proj.pierceLeft += projTickModsScratch.longRangeFarPierceBonus;
+              proj.farPierceGranted = true;
+            } else {
+              proj.farZoneHitQualified = true;
+            }
           }
         }
         let hitArmorShred: number;
@@ -12312,14 +12315,16 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         );
         const willGrantTerminalFarPierce =
           hasTerminalExec &&
-          isLinearTerminal &&
+          !isDeployableShot &&
+          !isLinearRicochet &&
           !shieldBlockedPierce &&
           proj.bouncedCount === 0 &&
           proj.pierceLeft === 0 &&
           projTickModsScratch.longRangeFarPierceBonus > 0 &&
           proj.farPierceGranted !== true &&
-          Math.hypot(preHitX - state.turret.x, preHitY - state.turret.y) / ROAD_TO_WORLD_SCALE >
-            projTickModsScratch.longRangeFarThreshold;
+          (proj.farZoneHitQualified === true ||
+            Math.hypot(preHitX - state.turret.x, preHitY - state.turret.y) / ROAD_TO_WORLD_SCALE >
+              projTickModsScratch.longRangeFarThreshold);
         const canRefundTerminalKillPierce =
           !shieldBlockedPierce &&
           isLinearTerminal &&
@@ -12540,6 +12545,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               );
             }
             proj.hasWallBounced = false;
+            proj.farZoneHitQualified = undefined;
             proj.fissionExemptIds = undefined;
             proj.fissionExemptUntilTicks = undefined;
             proj.fissionExemptUntilTick = undefined;

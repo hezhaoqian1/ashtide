@@ -2351,6 +2351,7 @@ describe('Core Slice AA: R70-1 (#18 choke corridor flank compression) & R70-4 (#
     emA.filamentPrevHitX = 270;
     emA.filamentPrevHitY = 500;
     emA.filamentPrevHitTick = 95;
+    emA.filamentLastVolleyPenalized = true;
     // Hostile stale orphan volley 2 far away at (100, 100)
     emA.filamentPendingVolleys = [2, 100, 100, 90, 4000];
 
@@ -2360,7 +2361,7 @@ describe('Core Slice AA: R70-1 (#18 choke corridor flank compression) & R70-4 (#
     ).toBeCloseTo(0.8, 4);
     expect(
       computeTwinBeamSameSpotDamageMultExpansion(stateAnchor, 270, 500, 5, false),
-      'passKey=5===lastVolleyId must ignore stale pending entryId=2 and apply 0.80x against filamentPrevHit',
+      'passKey=5===lastVolleyId must ignore stale pending entryId=2 and reuse committed filamentLastVolleyPenalized verdict (0.80x)',
     ).toBeCloseTo(0.8, 4);
     expect(
       computeTwinBeamSameSpotDamageMultExpansion(stateAnchor, 270, 500, 0, false),
