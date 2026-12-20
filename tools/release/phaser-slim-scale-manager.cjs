@@ -69,6 +69,8 @@ var ScaleManager = new Class({
         this.resizeInterval = 500;
         this._lastCheck = 0;
         this._checkOrientation = false;
+        this._booted = false;
+        this._orientationTarget = null;
         this.domlisteners = {
             orientationChange: NOOP,
             windowResize: NOOP,
@@ -86,15 +88,10 @@ var ScaleManager = new Class({
 
     boot: function ()
     {
-        if (!this.game)
+        if (this._booted || !this.game)
         {
             return;
         }
-
-        var game = this.game;
-
-        this.canvas = game.canvas;
-        this.fullscreen = game.device.fullscreen;
 
         var scaleMode = this.scaleMode;
 
@@ -103,25 +100,46 @@ var ScaleManager = new Class({
             slimUnsupported.unsupported('Scale.ScaleManager.EXPAND');
         }
 
-        if (scaleMode !== CONST.SCALE_MODE.RESIZE)
-        {
-            this.displaySize.setAspectMode(scaleMode);
-        }
+        this._booted = true;
 
-        if (scaleMode === CONST.SCALE_MODE.NONE)
-        {
-            this.resize(this.width, this.height);
-        }
-        else
-        {
-            this.getParentBounds();
+        var game = this.game;
 
-            if (this.parentSize.width > 0 && this.parentSize.height > 0)
+        try
+        {
+            this.canvas = game.canvas;
+            this.fullscreen = game.device.fullscreen;
+
+            if (scaleMode !== CONST.SCALE_MODE.RESIZE)
             {
-                this.displaySize.setParent(this.parentSize);
+                this.displaySize.setAspectMode(scaleMode);
             }
 
-            this.refresh();
+            if (scaleMode === CONST.SCALE_MODE.NONE)
+            {
+                this.resize(this.width, this.height);
+            }
+            else
+            {
+                this.getParentBounds();
+
+                if (this.parentSize.width > 0 && this.parentSize.height > 0)
+                {
+                    this.displaySize.setParent(this.parentSize);
+                }
+
+                this.refresh();
+            }
+        }
+        catch (err)
+        {
+            this._booted = false;
+
+            throw err;
+        }
+
+        if (!this.game)
+        {
+            return;
         }
 
         game.events.on(GameEvents.PRE_STEP, this.step, this);
@@ -439,6 +457,11 @@ var ScaleManager = new Class({
         this.updateBounds();
         this.updateOrientation();
 
+        if (!this.game || !this.canvasBounds || !this.displayScale)
+        {
+            return this;
+        }
+
         var scaleX = (this.canvasBounds.width > 0) ? (this.baseSize.width / this.canvasBounds.width) : 1;
         var scaleY = (this.canvasBounds.height > 0) ? (this.baseSize.height / this.canvasBounds.height) : 1;
 
@@ -619,6 +642,13 @@ var ScaleManager = new Class({
 
     startListeners: function ()
     {
+        if (!this.game)
+        {
+            return;
+        }
+
+        this.stopListeners();
+
         var _this = this;
         var listeners = this.domlisteners;
 
@@ -636,18 +666,23 @@ var ScaleManager = new Class({
             _this.dirty = true;
         };
 
-        if (typeof screen !== 'undefined' && screen.orientation && screen.orientation.addEventListener)
+        var ori = typeof screen !== 'undefined' && screen.orientation;
+        var win = typeof window !== 'undefined' ? window : null;
+
+        if (ori && ori.addEventListener && ori.removeEventListener)
         {
-            screen.orientation.addEventListener('change', listeners.orientationChange, false);
+            this._orientationTarget = ori;
+            ori.addEventListener('change', listeners.orientationChange, false);
         }
-        else if (typeof window !== 'undefined' && window.addEventListener)
+        else if (win && win.addEventListener)
         {
-            window.addEventListener('orientationchange', listeners.orientationChange, false);
+            this._orientationTarget = win;
+            win.addEventListener('orientationchange', listeners.orientationChange, false);
         }
 
-        if (typeof window !== 'undefined' && window.addEventListener)
+        if (win && win.addEventListener)
         {
-            window.addEventListener('resize', listeners.windowResize, false);
+            win.addEventListener('resize', listeners.windowResize, false);
         }
     },
 
@@ -675,20 +710,22 @@ var ScaleManager = new Class({
     stopListeners: function ()
     {
         var listeners = this.domlisteners;
+        var target = this._orientationTarget;
+        var win = typeof window !== 'undefined' ? window : null;
 
-        if (typeof screen !== 'undefined' && screen.orientation && screen.orientation.removeEventListener)
+        if (target && listeners.orientationChange !== NOOP && target.removeEventListener)
         {
-            screen.orientation.removeEventListener('change', listeners.orientationChange, false);
-        }
-        else if (typeof window !== 'undefined' && window.removeEventListener)
-        {
-            window.removeEventListener('orientationchange', listeners.orientationChange, false);
+            target.removeEventListener(target === win ? 'orientationchange' : 'change', listeners.orientationChange, false);
         }
 
-        if (typeof window !== 'undefined' && window.removeEventListener)
+        if (listeners.windowResize !== NOOP && win && win.removeEventListener)
         {
-            window.removeEventListener('resize', listeners.windowResize, false);
+            win.removeEventListener('resize', listeners.windowResize, false);
         }
+
+        listeners.orientationChange = NOOP;
+        listeners.windowResize = NOOP;
+        this._orientationTarget = null;
     },
 
     destroy: function ()
@@ -709,6 +746,7 @@ var ScaleManager = new Class({
             this.game.events.off(GameEvents.DESTROY, this.destroy, this);
         }
 
+        this._booted = false;
         this.game = null;
         this.canvas = null;
         this.canvasBounds = null;

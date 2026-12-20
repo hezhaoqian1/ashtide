@@ -251,7 +251,7 @@ var Graphics = new Class({
 
         try
         {
-            cam.setScene(this.scene);
+            cam.setScene(this.scene, false);
             cam.setViewport(0, 0, width, height);
             cam.scrollX = this.x;
             cam.scrollY = this.y;
@@ -320,6 +320,8 @@ var Graphics = new Class({
             {
                 cam.renderList.length = 0;
             }
+            cam._customViewport = false;
+            cam.isSceneCamera = false;
             cam.scene = null;
             cam.sceneManager = null;
             cam.scaleManager = null;
@@ -343,5 +345,6 @@ slimUnsupported.attachPruned(
 );
 
 Graphics.TargetCamera = new BaseCamera(0, 0, 0, 0);
+Graphics.TargetCamera.isSceneCamera = false;
 
 module.exports = Graphics;
