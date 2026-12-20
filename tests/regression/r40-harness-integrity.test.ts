@@ -1041,9 +1041,9 @@ function makeSampleRunReport(overrides?: {
     maxHp: 120,
     lastRunAshEarned: 280,
     overheatCount: 0,
-    throttleDownCount: 100,
-    throttleUpCount: 100,
-    observedThrottleChanges: 200,
+    throttleDownCount: effectiveCombatFrames === 0 ? 0 : 100,
+    throttleUpCount: effectiveCombatFrames === 0 ? 0 : 100,
+    observedThrottleChanges: effectiveCombatFrames === 0 ? 0 : 200,
     combatFrames: effectiveCombatFrames,
     redlineFrames: defaultRedlineFrames,
     redlineFrameRatio: defaultRedlineRatio,
@@ -1286,6 +1286,16 @@ function makeSampleRunReport(overrides?: {
           },
         ]
       : [];
+  const defaultGameDirty = Object.prototype.hasOwnProperty.call(envRest, 'gameDirty')
+    ? envRest.gameDirty
+    : false;
+  const defaultQaHarnessDirty = Object.prototype.hasOwnProperty.call(envRest, 'qaHarnessDirty')
+    ? envRest.qaHarnessDirty
+    : false;
+  const defaultGitDirty =
+    typeof defaultGameDirty === 'boolean' && typeof defaultQaHarnessDirty === 'boolean'
+      ? Boolean(defaultGameDirty || defaultQaHarnessDirty)
+      : false;
   return {
     schemaVersion: 1,
     timestampIso: '2026-12-02T00:00:00.000Z',
@@ -1296,7 +1306,7 @@ function makeSampleRunReport(overrides?: {
     ticksPerFrame: overrides?.ticksPerFrame ?? 1,
     environment: {
       gitCommit: 'a61f4f8',
-      gitDirty: false,
+      gitDirty: defaultGitDirty,
       gameTreeHash: 'ba63dddd7bc6-de76233a',
       gameDirty: false,
       qaHarnessTreeHash: 'a2741b805e53',
@@ -34704,6 +34714,35 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           },
         },
       });
+      const defeatBossAliveForm1WithRatio = makeR90Report({
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 5,
+          finalHp: 0,
+          maxHp: 120,
+          seenAshlingKinds: { 'ash-dragger': 12, 'cinder-dart': 6 },
+          bossEncountered: true,
+          bossDisplayName: '执潮者',
+          bossEncounters: [
+            {
+              ...validBossEncounter,
+              tide: 5,
+              displayName: '执潮者',
+              defeated: false,
+              defeatedTick: null,
+              minHpRatio: 0.5,
+            },
+          ],
+          deathContext: {
+            ...validDeathCtx,
+            tide: 5,
+            bossAlive: true,
+            bossDisplayName: '执潮者',
+            bossFormIndex: 1,
+            bossHpRatio: 0.5,
+          },
+        },
+      });
       const defeatBossAliveNullRatio = makeR90Report({
         gameplay: {
           outcome: 'defeat',
@@ -34737,7 +34776,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       for (const [label, rep] of [
         ['defeat-boss-dead-overheat', defeatBossDeadOverheat],
         ['defeat-boss-alive-ratio-0.65', defeatBossAliveWithRatio],
-        ['defeat-boss-alive-ratio-null', defeatBossAliveNullRatio],
+        ['defeat-boss-alive-form1-ratio-0.5', defeatBossAliveForm1WithRatio],
       ] as const) {
         expect(compareDeterminism(rep, rep), `[R90-8a R2] compareDeterminism(${label})`).toEqual([]);
         const built = buildDeterminismVerificationReport(
@@ -34748,6 +34787,19 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         expect(built.verified, `[R90-8a R2] buildDeterminismVerificationReport(${label})`).toBe(true);
         expect(finalizeCliDeterminismVerification(built).report.verified, `[R90-8a R2] CLI(${label})`).toBe(true);
       }
+      // [R106-4] bossAlive:true with bossHpRatio:null MUST now fail closed across all 3 determinism gates
+      expect(
+        compareDeterminism(defeatBossAliveNullRatio, defeatBossAliveNullRatio).some(
+          (m) => m.field === 'deathContext.bossHpRatio',
+        ),
+      ).toBe(true);
+      expect(
+        buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+          defeatBossAliveNullRatio,
+          defeatBossAliveNullRatio,
+        ).verified,
+      ).toBe(false);
 
       // Negative controls: paired wrong-typed / out-of-domain deathContext fields MUST fail all 3 determinism gates
       const makeBadDefeat = (
@@ -35527,25 +35579,30 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         viteReusePath: 'early-exit',
       });
 
-      // Positive controls: all valid phaserSlimHash & viteReusePath values pass
+      // Positive controls: mode-consistent phaserSlimHash & viteReusePath values pass ([R106-5] couples 'full' <-> phaserMode:'full' and 16-hex <-> phaserMode:'slim')
       const hashA = '0123456789abcdef';
       const hashB = 'fedcba9876543210';
-      for (const validHash of [hashA, 'missing', 'full', null] as const) {
+      for (const [phaserMode, validHash] of [
+        ['slim', hashA],
+        ['full', 'full'],
+        ['slim', null],
+        ['full', null],
+      ] as const) {
         const repSpawned = makeS2cStressReport({
-          environment: { phaserSlimHash: validHash, viteReusePath: 'spawned' },
+          environment: { phaserMode, phaserSlimHash: validHash, viteReusePath: 'spawned' },
         });
         const repPreexisting = makeS2cStressReport({
-          environment: { phaserSlimHash: validHash, viteReusePath: 'preexisting' },
+          environment: { phaserMode, phaserSlimHash: validHash, viteReusePath: 'preexisting' },
         });
         const repLivePoll = makeS2cStressReport({
-          environment: { phaserSlimHash: validHash, viteReusePath: 'live-poll' },
+          environment: { phaserMode, phaserSlimHash: validHash, viteReusePath: 'live-poll' },
         });
         const repEarlyExit = makeS2cStressReport({
-          environment: { phaserSlimHash: validHash, viteReusePath: 'early-exit' },
+          environment: { phaserMode, phaserSlimHash: validHash, viteReusePath: 'early-exit' },
         });
         for (const rep of [repSpawned, repPreexisting, repLivePoll, repEarlyExit]) {
-          expect(validateCoreSingleRunProvenance(rep, `valid-${String(validHash)}`)).toEqual([]);
-          expect(validateRunReport(`valid-${String(validHash)}`, rep).ok).toBe(true);
+          expect(validateCoreSingleRunProvenance(rep, `valid-${phaserMode}-${String(validHash)}`)).toEqual([]);
+          expect(validateRunReport(`valid-${phaserMode}-${String(validHash)}`, rep).ok).toBe(true);
         }
         // Legitimate cross-run viteReusePath difference ('spawned' vs 'preexisting' / 'live-poll' / 'early-exit') MUST NOT fail spread or determinism
         expect(evaluateComparableMultiRunSpread([repSpawned, repPreexisting]).comparable).toBe(true);
@@ -35558,6 +35615,32 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
             repSpawned,
             repPreexisting,
           ).verified,
+        ).toBe(true);
+      }
+
+      // [R106-5] Cross-mode mismatches ('full' on slim, 16-hex/'missing' on full, 'missing' on slim with valid gameTreeHash) MUST fail closed
+      for (const [label, phaserMode, badModeHash] of [
+        ['slim-with-full', 'slim', 'full'],
+        ['slim-with-missing', 'slim', 'missing'],
+        ['full-with-hex', 'full', hashA],
+        ['full-with-missing', 'full', 'missing'],
+      ] as const) {
+        const mismatchRep = makeS2cStressReport({
+          environment: { phaserMode, phaserSlimHash: badModeHash, viteReusePath: 'spawned' },
+        });
+        expect(
+          validateCoreSingleRunProvenance(mismatchRep, label).some((e) =>
+            e.includes('phaserSlimHash'),
+          ),
+          `[R106-5] core(${label}) must fail closed`,
+        ).toBe(true);
+        expect(validateRunReport(label, mismatchRep).ok).toBe(false);
+        expect(evaluateComparableMultiRunSpread([mismatchRep, mismatchRep]).comparable).toBe(false);
+        expect(
+          compareDeterminism(mismatchRep, mismatchRep).some(
+            (m) => m.field === 'environment.phaserSlimHash',
+          ),
+          `[R106-5] compareDeterminism(${label}) must fail closed`,
         ).toBe(true);
       }
 
@@ -39747,6 +39830,734 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       });
       expect(evaluateComparableMultiRunSpread([smoothRun, badNanP95Run]).comparable).toBe(false);
       expect(evaluateComparableMultiRunSpread([smoothRun, badZeroP99Run]).comparable).toBe(false);
+    });
+  });
+
+  describe('[Stats Wave S2D-3A] Renderer/GPU provenance (R105-2B), zero-combat throttle counts (R105-3B), boss/deathContext contradictions (R106-4), phaserSlimHash/gitDirty coupling (R106-5), and determinism zero-combat timeout guard (R106-6)', () => {
+    const zeroStats: PercentileStats = {
+      count: 0,
+      min: 0,
+      avg: 0,
+      p50: 0,
+      p95: 0,
+      p99: 0,
+      max: 0,
+    };
+
+    const makePair = (
+      envPatch?: Partial<PlaytestRunReport['environment']>,
+      tactGameplayPatch?: Partial<PlaytestRunReport['gameplay']>,
+    ): { readonly dumb: PlaytestRunReport; readonly tactical: PlaytestRunReport } => {
+      const dumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { ...envPatch },
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 8,
+          finalHp: 0,
+          kills: 500,
+        },
+      });
+      const tactical = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { ...envPatch },
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 90,
+          kills: 2400,
+          ...tactGameplayPatch,
+        },
+      });
+      return { dumb, tactical };
+    };
+
+    it('[R105-2B] enforces canvas2d webglVendor===null and trimmed webglVendor/webglRenderer/chromeFlags across all 5 gates while preserving webgl/webgl2 webglVendor:null', () => {
+      // Positive controls: webgl2/webgl with webglVendor:null & canvas2d with both null pass all 5 gates
+      for (const validEnv of [
+        { rendererType: 'webgl2' as const, webglVendor: null, webglRenderer: 'ANGLE' },
+        { rendererType: 'webgl' as const, webglVendor: null, webglRenderer: 'ANGLE' },
+        { rendererType: 'canvas2d' as const, webglVendor: null, webglRenderer: null },
+      ]) {
+        const { dumb, tactical } = makePair(validEnv);
+        expect(validateCoreSingleRunProvenance(tactical, `pos-${validEnv.rendererType}`)).toEqual([]);
+        expect(validateRunProvenance(tactical, `pos-${validEnv.rendererType}`)).toEqual([]);
+        expect(validateRunReport(`pos-${validEnv.rendererType}`, tactical).ok).toBe(true);
+        expect(evaluateComparableMultiRunSpread([tactical, tactical]).comparable).toBe(true);
+        expect(compareDeterminism(tactical, tactical)).toEqual([]);
+        expect(evaluatePolicyPairGate(dumb, tactical).passed).toBe(true);
+      }
+
+      // Negative cases: canvas2d non-null webglVendor & leading/trailing whitespace in webglVendor/webglRenderer/chromeFlags
+      const badCases: readonly [string, Partial<PlaytestRunReport['environment']>, string, string][] = [
+        [
+          'canvas2d-non-null-webglVendor',
+          { rendererType: 'canvas2d', webglVendor: 'Google Inc.', webglRenderer: null },
+          'webglVendor',
+          'environment.webglVendor',
+        ],
+        [
+          'untrimmed-leading-webglVendor',
+          { rendererType: 'webgl2', webglVendor: ' Google Inc.', webglRenderer: 'ANGLE' },
+          'webglVendor',
+          'environment.webglVendor',
+        ],
+        [
+          'untrimmed-trailing-webglVendor',
+          { rendererType: 'webgl', webglVendor: 'Google Inc.\t', webglRenderer: 'ANGLE' },
+          'webglVendor',
+          'environment.webglVendor',
+        ],
+        [
+          'untrimmed-leading-webglRenderer',
+          { rendererType: 'webgl2', webglVendor: 'Google Inc.', webglRenderer: ' ANGLE' },
+          'webglRenderer',
+          'environment.webglRenderer',
+        ],
+        [
+          'untrimmed-trailing-webglRenderer',
+          { rendererType: 'webgl', webglVendor: null, webglRenderer: 'ANGLE ' },
+          'webglRenderer',
+          'environment.webglRenderer',
+        ],
+        [
+          'untrimmed-leading-chromeFlag',
+          { chromeFlags: ['--headless=new', ' --disable-gpu'] },
+          'chromeFlags',
+          'environment.chromeFlags',
+        ],
+        [
+          'untrimmed-trailing-chromeFlag',
+          { chromeFlags: ['--headless=new '] },
+          'chromeFlags',
+          'environment.chromeFlags',
+        ],
+      ];
+
+      for (const [caseName, envPatch, issueToken, detField] of badCases) {
+        const { dumb, tactical } = makePair(envPatch);
+
+        const coreIssues = validateCoreSingleRunProvenance(tactical, caseName);
+        expect(
+          coreIssues.some((e) => e.includes(issueToken)),
+          `[R105-2B] validateCoreSingleRunProvenance(${caseName}) must cite ${issueToken} (got: ${coreIssues.join(' | ')})`,
+        ).toBe(true);
+
+        const provIssues = validateRunProvenance(tactical, caseName);
+        expect(
+          provIssues.some((e) => e.includes(issueToken)),
+          `[R105-2B] validateRunProvenance(${caseName}) must cite ${issueToken} (got: ${provIssues.join(' | ')})`,
+        ).toBe(true);
+
+        expect(
+          validateRunReport(caseName, tactical).ok,
+          `[R105-2B] validateRunReport(${caseName}) must reject`,
+        ).toBe(false);
+
+        const spreadRes = evaluateComparableMultiRunSpread([tactical, tactical]);
+        expect(spreadRes.comparable, `[R105-2B] spread(${caseName}) must fail`).toBe(false);
+        expect(
+          spreadRes.issues.some((e) => e.includes(issueToken)),
+          `[R105-2B] spread(${caseName}) must cite ${issueToken}`,
+        ).toBe(true);
+
+        const detDiffs = compareDeterminism(tactical, tactical);
+        expect(
+          detDiffs.some((m) => m.field === detField),
+          `[R105-2B] compareDeterminism(${caseName}) must flag ${detField} (got: ${JSON.stringify(detDiffs)})`,
+        ).toBe(true);
+
+        const pairRes = evaluatePolicyPairGate(dumb, tactical);
+        expect(pairRes.passed, `[R105-2B] evaluatePolicyPairGate(${caseName}) must fail`).toBe(
+          false,
+        );
+        expect(
+          pairRes.alarms.some(
+            (a) => a.code === 'pair_provenance_mismatch' && a.message.includes(issueToken),
+          ),
+          `[R105-2B] pairGate(${caseName}) must cite ${issueToken}`,
+        ).toBe(true);
+      }
+    });
+
+    it('[R105-3B(stats)] rejects non-zero throttleDownCount/throttleUpCount/observedThrottleChanges when combatFrames === 0', () => {
+      const makeZeroCombatRun = (
+        counters: Partial<
+          Pick<
+            PlaytestRunReport['gameplay'],
+            'throttleDownCount' | 'throttleUpCount' | 'observedThrottleChanges'
+          >
+        >,
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          environment: { screenshotsEnabled: false },
+          gameplay: {
+            outcome: 'timeout',
+            finalTide: 1,
+            finalTick: 0,
+            finalHp: 120,
+            maxHp: 120,
+            kills: 0,
+            overheatCount: 0,
+            warmupFrames: 0,
+            measuredFrames: 10,
+            renderedFrames: 10,
+            combatFrames: 0,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            overheatedFrames: 0,
+            overheatedFrameRatio: 0,
+            throttleTierFrames: [0, 0, 0, 0],
+            throttleDownCount: counters.throttleDownCount ?? 0,
+            throttleUpCount: counters.throttleUpCount ?? 0,
+            observedThrottleChanges: counters.observedThrottleChanges ?? 0,
+            peakConcurrentByTide: {},
+            tideTimeline: [
+              {
+                tide: 1,
+                startTick: 0,
+                endTick: 0,
+                hpStart: 120,
+                hpEnd: 120,
+                hpLost: 0,
+                killsInTide: 0,
+                overheatsInTide: 0,
+                peakConcurrent: 0,
+                combatFrames: 0,
+                redlineFrames: 0,
+                overheatedFrames: 0,
+                throttleTierFrames: [0, 0, 0, 0],
+              },
+            ],
+          },
+          performance: {
+            warmupFrames: 0,
+            measuredFrames: 10,
+            wallDurationMs: 166.67,
+            combatWallDurationMs: 0,
+            effectiveFps: 60,
+            combatEffectiveFps: 0,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            rafDtMs: { count: 9, min: 15, avg: 16.6, p50: 16.6, p95: 17, p99: 18, max: 18 },
+            frameWorkMs: { count: 10, min: 0.5, avg: 1, p50: 1, p95: 1.5, p99: 2, max: 2 },
+            combatRafDtMs: zeroStats,
+            combatFrameWorkMs: zeroStats,
+            simActiveCombatFrameWorkMs: zeroStats,
+            perfByTide: {},
+          },
+          screenshots: [],
+        });
+
+      const cleanZero = makeZeroCombatRun({
+        throttleDownCount: 0,
+        throttleUpCount: 0,
+        observedThrottleChanges: 0,
+      });
+      expect(validateThrottleAndRedlineConsistency(cleanZero, 'cleanZero')).toEqual([]);
+
+      const badThrottleCases: readonly [
+        string,
+        Partial<
+          Pick<
+            PlaytestRunReport['gameplay'],
+            'throttleDownCount' | 'throttleUpCount' | 'observedThrottleChanges'
+          >
+        >,
+        string,
+      ][] = [
+        ['nonzero-throttleDownCount', { throttleDownCount: 1 }, 'throttleDownCount'],
+        ['nonzero-throttleUpCount', { throttleUpCount: 2 }, 'throttleUpCount'],
+        ['nonzero-observedThrottleChanges', { observedThrottleChanges: 3 }, 'observedThrottleChanges'],
+      ];
+
+      for (const [label, counters, token] of badThrottleCases) {
+        const rep = makeZeroCombatRun(counters);
+        const throttleIssues = validateThrottleAndRedlineConsistency(rep, label);
+        expect(
+          throttleIssues.some((e) => e.includes(token)),
+          `[R105-3B] validateThrottleAndRedlineConsistency(${label}) must cite ${token} (got: ${throttleIssues.join(' | ')})`,
+        ).toBe(true);
+        const coreIssues = validateCoreSingleRunProvenance(rep, label, {
+          allowNormalTimeout: true,
+        });
+        expect(
+          coreIssues.some((e) => e.includes(token)),
+          `[R105-3B] validateCoreSingleRunProvenance(${label}) must cite ${token}`,
+        ).toBe(true);
+        const detDiffs = compareDeterminism(rep, rep);
+        expect(
+          detDiffs.some((m) => m.field === 'throttleAndRedlineConsistency'),
+          `[R105-3B] compareDeterminism(${label}) must flag throttleAndRedlineConsistency`,
+        ).toBe(true);
+      }
+    });
+
+    it('[R106-4] closes all 4 boss/deathContext contradictions in validateBossAndDeathContextIntegrity and compareDeterminism/compareDeathContext', () => {
+      const t5Defeated: PlaytestRunReport['gameplay']['bossEncounters'][number] = {
+        tide: 5,
+        displayName: '执潮者 · 铁脊',
+        firstSeenTick: 6000,
+        defeatedTick: 7200,
+        defeated: true,
+        minHpRatio: 0,
+        maxFormSeen: 2,
+      };
+      const t10Undefeated: PlaytestRunReport['gameplay']['bossEncounters'][number] = {
+        tide: 10,
+        displayName: '执潮者 · 灰幕',
+        firstSeenTick: 13800,
+        defeatedTick: null,
+        defeated: false,
+        minHpRatio: 0.45,
+        maxFormSeen: 2,
+      };
+      const validBossAliveCtx: NonNullable<PlaytestRunReport['gameplay']['deathContext']> = {
+        tick: 15000,
+        tide: 10,
+        turretOverheated: false,
+        turretHeatRatio: 0.55,
+        throttleTier: 1,
+        activeAsherCount: 5,
+        reserveCount: 2,
+        activeByKind: { 'ash-dragger': 4, 'tidebringer-ashveil': 1 },
+        nearDefenseLineTop5: [
+          { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+        ],
+        bossAlive: true,
+        bossDisplayName: '执潮者 · 灰幕',
+        bossFormIndex: 2,
+        bossHpRatio: 0.45,
+      };
+      const makeBossDefeat = (
+        gameplayOverrides?: Partial<PlaytestRunReport['gameplay']>,
+        ctxOverrides?: Partial<NonNullable<PlaytestRunReport['gameplay']['deathContext']>>,
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          policy: 'dumb',
+          gameplay: {
+            outcome: 'defeat',
+            finalTide: 10,
+            finalTick: 15000,
+            finalHp: 0,
+            maxHp: 120,
+            seenAshlingKinds: { 'ash-dragger': 20, 'tidebringer-ashveil': 1 },
+            bossEncountered: true,
+            bossDisplayName: '执潮者 · 灰幕',
+            bossEncounters: [t5Defeated, t10Undefeated],
+            deathContext: {
+              ...validBossAliveCtx,
+              ...ctxOverrides,
+            },
+            ...gameplayOverrides,
+          },
+        });
+
+      // Positive controls: exact match & within 1e-4 rounding tolerance pass all gates
+      const cleanAlive = makeBossDefeat();
+      const withinRoundingTol = makeBossDefeat(undefined, { bossHpRatio: 0.44995 });
+      const deadBossDefeatedAtFinal = makeBossDefeat(
+        {
+          finalTide: 5,
+          finalTick: 7500,
+          bossDisplayName: '执潮者 · 铁脊',
+          bossEncounters: [t5Defeated],
+        },
+        {
+          tick: 7500,
+          tide: 5,
+          activeAsherCount: 4,
+          activeByKind: { 'ash-dragger': 4 },
+          bossAlive: false,
+          bossDisplayName: null,
+          bossFormIndex: 0,
+          bossHpRatio: null,
+        },
+      );
+      for (const [label, rep] of [
+        ['clean-boss-alive', cleanAlive],
+        ['within-1e-4-tol', withinRoundingTol],
+        ['defeated-boss-then-ashling-kill', deadBossDefeatedAtFinal],
+      ] as const) {
+        expect(validateBossAndDeathContextIntegrity(rep, label)).toEqual([]);
+        expect(validateCoreSingleRunProvenance(rep, label)).toEqual([]);
+        expect(validateRunProvenance(rep, label)).toEqual([]);
+        expect(validateRunReport(label, rep).ok).toBe(true);
+        expect(compareDeterminism(rep, rep)).toEqual([]);
+      }
+
+      // 4 Contradictions (6 concrete test vectors)
+      const contradictionCases: readonly [string, PlaytestRunReport, string][] = [
+        [
+          'C1a-bossAlive-null-hpRatio',
+          makeBossDefeat(undefined, { bossHpRatio: null }),
+          'bossHpRatio',
+        ],
+        [
+          'C1b-bossAlive-zero-hpRatio',
+          makeBossDefeat(undefined, { bossHpRatio: 0 }),
+          'bossHpRatio',
+        ],
+        [
+          'C2a-bossAlive-zero-activeAsherCount',
+          makeBossDefeat(undefined, {
+            activeAsherCount: 0,
+            activeByKind: {},
+            nearDefenseLineTop5: [],
+          }),
+          'activeAsherCount',
+        ],
+        [
+          'C2b-bossAlive-empty-activeByKind',
+          makeBossDefeat(undefined, {
+            activeAsherCount: 3,
+            activeByKind: {},
+            nearDefenseLineTop5: [],
+          }),
+          'activeByKind',
+        ],
+        [
+          'C3a-bossAlive-formIndex-exceeds-maxFormSeen',
+          makeBossDefeat(undefined, { bossFormIndex: 3 }),
+          'maxFormSeen',
+        ],
+        [
+          'C3b-bossAlive-hpRatio-below-minHpRatio',
+          makeBossDefeat(undefined, { bossHpRatio: 0.4 }),
+          'minHpRatio',
+        ],
+        [
+          'C4-defeat-bossAliveFalse-with-undefeated-boss-at-finalTide',
+          makeBossDefeat(undefined, {
+            bossAlive: false,
+            bossDisplayName: null,
+            bossFormIndex: 0,
+            bossHpRatio: null,
+          }),
+          'bossAlive=false',
+        ],
+      ];
+
+      for (const [label, rep, token] of contradictionCases) {
+        const bdIssues = validateBossAndDeathContextIntegrity(rep, label);
+        expect(
+          bdIssues.some((e) => e.includes(token)),
+          `[R106-4] validateBossAndDeathContextIntegrity(${label}) must cite ${token} (got: ${bdIssues.join(' | ')})`,
+        ).toBe(true);
+        expect(
+          validateCoreSingleRunProvenance(rep, label).some((e) => e.includes(token)),
+          `[R106-4] validateCoreSingleRunProvenance(${label}) must cite ${token}`,
+        ).toBe(true);
+        expect(
+          validateRunProvenance(rep, label).some((e) => e.includes(token)),
+          `[R106-4] validateRunProvenance(${label}) must cite ${token}`,
+        ).toBe(true);
+        expect(
+          validateRunReport(label, rep).ok,
+          `[R106-4] validateRunReport(${label}) must reject`,
+        ).toBe(false);
+        expect(
+          evaluateComparableMultiRunSpread([rep, rep]).comparable,
+          `[R106-4] spread(${label}) must reject`,
+        ).toBe(false);
+        const detDiffs = compareDeterminism(rep, rep);
+        expect(
+          detDiffs.length,
+          `[R106-4] compareDeterminism(${label}) must reject paired contradiction`,
+        ).toBeGreaterThan(0);
+      }
+    });
+
+    it('[R106-5] couples phaserSlimHash <-> phaserMode and gitDirty <-> Boolean(gameDirty || qaHarnessDirty) across all 5 gates', () => {
+      const validHex = '0123456789abcdef';
+
+      // Positive controls for phaserSlimHash <-> phaserMode
+      for (const [tag, envPatch] of [
+        ['full-mode-full-hash', { phaserMode: 'full' as const, phaserSlimHash: 'full' }],
+        ['full-mode-null-hash', { phaserMode: 'full' as const, phaserSlimHash: null }],
+        ['slim-mode-hex-hash', { phaserMode: 'slim' as const, phaserSlimHash: validHex }],
+        ['slim-mode-null-hash', { phaserMode: 'slim' as const, phaserSlimHash: null }],
+        ['gitDirty-null-unavailable', { gitDirty: null, gameDirty: false, qaHarnessDirty: false }],
+      ] as const) {
+        const { dumb, tactical } = makePair(envPatch);
+        expect(validateCoreSingleRunProvenance(tactical, tag)).toEqual([]);
+        expect(validateRunProvenance(tactical, tag)).toEqual([]);
+        expect(validateRunReport(tag, tactical).ok).toBe(true);
+        expect(evaluateComparableMultiRunSpread([tactical, tactical]).comparable).toBe(true);
+        expect(compareDeterminism(tactical, tactical)).toEqual([]);
+        expect(evaluatePolicyPairGate(dumb, tactical).passed).toBe(true);
+      }
+
+      // Negative cases for phaserSlimHash <-> phaserMode coupling across ALL 5 gates
+      for (const [tag, envPatch] of [
+        ['full-mode-hex-hash', { phaserMode: 'full' as const, phaserSlimHash: validHex }],
+        ['full-mode-missing-hash', { phaserMode: 'full' as const, phaserSlimHash: 'missing' }],
+        ['slim-mode-full-hash', { phaserMode: 'slim' as const, phaserSlimHash: 'full' }],
+        ['slim-mode-missing-with-gameTreeHash', { phaserMode: 'slim' as const, phaserSlimHash: 'missing' }],
+      ] as const) {
+        const { dumb, tactical } = makePair(envPatch);
+        expect(
+          validateCoreSingleRunProvenance(tactical, tag).some((e) => e.includes('phaserSlimHash')),
+          `[R106-5] core(${tag}) must cite phaserSlimHash`,
+        ).toBe(true);
+        expect(
+          validateRunProvenance(tactical, tag).some((e) => e.includes('phaserSlimHash')),
+          `[R106-5] prov(${tag}) must cite phaserSlimHash`,
+        ).toBe(true);
+        expect(validateRunReport(tag, tactical).ok, `[R106-5] cli(${tag}) must reject`).toBe(false);
+        expect(
+          evaluateComparableMultiRunSpread([tactical, tactical]).comparable,
+          `[R106-5] spread(${tag}) must reject`,
+        ).toBe(false);
+        expect(
+          compareDeterminism(tactical, tactical).some((m) => m.field === 'environment.phaserSlimHash'),
+          `[R106-5] compareDeterminism(${tag}) must flag environment.phaserSlimHash`,
+        ).toBe(true);
+        const pairRes = evaluatePolicyPairGate(dumb, tactical);
+        expect(pairRes.passed, `[R106-5] pairGate(${tag}) must reject`).toBe(false);
+        expect(
+          pairRes.alarms.some(
+            (a) => a.code === 'pair_provenance_mismatch' && a.message.includes('phaserSlimHash'),
+          ),
+        ).toBe(true);
+      }
+
+      // Negative cases for gitDirty <-> Boolean(gameDirty || qaHarnessDirty)
+      // 1. Clean gameDirty/qaHarnessDirty with gitDirty: true fails ALL 5 gates
+      {
+        const { dumb, tactical } = makePair({
+          gameDirty: false,
+          qaHarnessDirty: false,
+          gitDirty: true,
+        });
+        expect(
+          validateCoreSingleRunProvenance(tactical, 'gitDirty-true-on-clean').some((e) =>
+            e.includes('gitDirty'),
+          ),
+        ).toBe(true);
+        expect(
+          validateCoreSingleRunProvenance(tactical, 'gitDirty-true-on-clean-allowDirty', {
+            allowDirty: true,
+          }).some((e) => e.includes('gitDirty')),
+        ).toBe(true);
+        expect(
+          validateRunProvenance(tactical, 'gitDirty-true-on-clean').some((e) =>
+            e.includes('gitDirty'),
+          ),
+        ).toBe(true);
+        expect(validateRunReport('gitDirty-true-on-clean', tactical).ok).toBe(false);
+        expect(
+          validateRunReport('gitDirty-true-on-clean-allowDirty', tactical, { allowDirty: true }).ok,
+        ).toBe(false);
+        expect(evaluateComparableMultiRunSpread([tactical, tactical]).comparable).toBe(false);
+        expect(
+          compareDeterminism(tactical, tactical).some((m) => m.field === 'environment.gitDirty'),
+        ).toBe(true);
+        expect(
+          compareDeterminism(tactical, tactical, { allowDirty: true }).some(
+            (m) => m.field === 'environment.gitDirty',
+          ),
+        ).toBe(true);
+        const pairRes = evaluatePolicyPairGate(dumb, tactical);
+        expect(pairRes.passed).toBe(false);
+        expect(
+          pairRes.alarms.some(
+            (a) => a.code === 'pair_provenance_mismatch' && a.message.includes('gitDirty'),
+          ),
+        ).toBe(true);
+      }
+
+      // 2. Dirty gameDirty or qaHarnessDirty with gitDirty: false fails even with allowDirty: true
+      for (const [tag, envPatch] of [
+        ['gameDirty-true-gitDirty-false', { gameDirty: true, qaHarnessDirty: false, gitDirty: false }],
+        ['qaDirty-true-gitDirty-false', { gameDirty: false, qaHarnessDirty: true, gitDirty: false }],
+      ] as const) {
+        const rep = makeSampleRunReport({ environment: envPatch });
+        expect(
+          validateCoreSingleRunProvenance(rep, tag, { allowDirty: true }).some((e) =>
+            e.includes('gitDirty'),
+          ),
+          `[R106-5] core(${tag}, allowDirty:true) must cite gitDirty`,
+        ).toBe(true);
+        expect(validateRunReport(tag, rep, { allowDirty: true }).ok).toBe(false);
+        expect(
+          compareDeterminism(rep, rep, { allowDirty: true }).some(
+            (m) => m.field === 'environment.gitDirty',
+          ),
+          `[R106-5] compareDeterminism(${tag}, allowDirty:true) must flag environment.gitDirty`,
+        ).toBe(true);
+      }
+
+      // 3. Consistent dirty flags (gameDirty: true, qaHarnessDirty: false, gitDirty: true) pass under allowDirty: true
+      const consistentDirty = makeSampleRunReport({
+        environment: { gameDirty: true, qaHarnessDirty: false, gitDirty: true },
+      });
+      expect(
+        validateCoreSingleRunProvenance(consistentDirty, 'consistent-dirty', { allowDirty: true }),
+      ).toEqual([]);
+      expect(validateRunReport('consistent-dirty', consistentDirty, { allowDirty: true }).ok).toBe(
+        true,
+      );
+      expect(compareDeterminism(consistentDirty, consistentDirty, { allowDirty: true })).toEqual(
+        [],
+      );
+    });
+
+    it('[R106-6] rejects zero-combat normal-mode timeout runs directly in compareDeterminism', () => {
+      const makeNormalTimeout = (opts: {
+        readonly combatFrames: number;
+        readonly finalTick: number;
+        readonly cfwCount: number;
+      }): PlaytestRunReport => {
+        const cfwStats: PercentileStats =
+          opts.cfwCount > 0
+            ? { count: opts.cfwCount, min: 0.5, avg: 1, p50: 1, p95: 1.5, p99: 2, max: 2 }
+            : zeroStats;
+        return makeSampleRunReport({
+          mode: 'normal',
+          policy: 'tactical',
+          environment: { screenshotsEnabled: false },
+          gameplay: {
+            outcome: 'timeout',
+            finalTide: 1,
+            finalTick: opts.finalTick,
+            finalHp: 120,
+            maxHp: 120,
+            kills: 0,
+            overheatCount: 0,
+            warmupFrames: 0,
+            measuredFrames: 10,
+            renderedFrames: 10,
+            combatFrames: opts.combatFrames,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            overheatedFrames: 0,
+            overheatedFrameRatio: 0,
+            throttleTierFrames: [0, opts.combatFrames, 0, 0],
+            throttleDownCount: 0,
+            throttleUpCount: 0,
+            observedThrottleChanges: 0,
+            peakConcurrentByTide: opts.combatFrames > 0 ? { '1': 3 } : {},
+            tideTimeline: [
+              {
+                tide: 1,
+                startTick: 0,
+                endTick: opts.finalTick,
+                hpStart: 120,
+                hpEnd: 120,
+                hpLost: 0,
+                killsInTide: 0,
+                overheatsInTide: 0,
+                peakConcurrent: opts.combatFrames > 0 ? 3 : 0,
+                combatFrames: opts.combatFrames,
+                redlineFrames: 0,
+                overheatedFrames: 0,
+                throttleTierFrames: [0, opts.combatFrames, 0, 0],
+              },
+            ],
+          },
+          performance: {
+            warmupFrames: 0,
+            measuredFrames: 10,
+            wallDurationMs: 166.67,
+            combatWallDurationMs: opts.combatFrames > 0 ? 100 : 0,
+            effectiveFps: 60,
+            combatEffectiveFps: opts.combatFrames > 0 ? 60 : 0,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            rafDtMs: { count: 9, min: 15, avg: 16.6, p50: 16.6, p95: 17, p99: 18, max: 18 },
+            frameWorkMs: { count: 10, min: 0.5, avg: 1, p50: 1, p95: 1.5, p99: 2, max: 2 },
+            combatRafDtMs:
+              opts.combatFrames > 1
+                ? {
+                    count: opts.combatFrames - 1,
+                    min: 15,
+                    avg: 16.6,
+                    p50: 16.6,
+                    p95: 17,
+                    p99: 18,
+                    max: 18,
+                  }
+                : zeroStats,
+            combatFrameWorkMs: cfwStats,
+            simActiveCombatFrameWorkMs: cfwStats,
+            perfByTide:
+              opts.combatFrames > 0
+                ? {
+                    '1': {
+                      combatFrames: opts.combatFrames,
+                      frameWorkMs: cfwStats,
+                      simActiveCombatFrames: opts.combatFrames,
+                      simActiveFrameWorkMs: cfwStats,
+                      peakConcurrent: 3,
+                    },
+                  }
+                : {},
+          },
+          screenshots: [],
+        });
+      };
+
+      // Positive control: normal timeout WITH observed combat execution passes compareDeterminism and strict requireObservedCombatOnTimeout
+      const observedTimeout = makeNormalTimeout({ combatFrames: 6, finalTick: 6, cfwCount: 6 });
+      expect(compareDeterminism(observedTimeout, observedTimeout)).toEqual([]);
+      expect(
+        validateCoreSingleRunProvenance(observedTimeout, 'observed-timeout', {
+          allowNormalTimeout: true,
+          requireObservedCombatOnTimeout: true,
+        }),
+      ).toEqual([]);
+
+      // Negative cases: direct compareDeterminism(rZct, rZct) MUST NEVER return [],
+      // and validateCoreSingleRunProvenance with requireObservedCombatOnTimeout: true MUST reject while default false preserves [R65-2]
+      const zctAllZero = makeNormalTimeout({ combatFrames: 0, finalTick: 0, cfwCount: 0 });
+      const zctZeroCombatPosTick = makeNormalTimeout({ combatFrames: 0, finalTick: 6, cfwCount: 0 });
+      const zctPosCombatZeroTick = makeNormalTimeout({ combatFrames: 6, finalTick: 0, cfwCount: 6 });
+      const zctZeroCfw = makeNormalTimeout({ combatFrames: 6, finalTick: 6, cfwCount: 0 });
+
+      expect(
+        validateCoreSingleRunProvenance(zctAllZero, 'r65-2-default-ok', {
+          allowNormalTimeout: true,
+        }),
+      ).toEqual([]);
+      expect(
+        validateCoreSingleRunProvenance(zctAllZero, 'r65-2-explicit-false', {
+          allowNormalTimeout: true,
+          requireObservedCombatOnTimeout: false,
+        }),
+      ).toEqual([]);
+
+      for (const [label, rep, expectedToken] of [
+        ['zero-combat-zero-tick', zctAllZero, 'combatFrames'],
+        ['zero-combat-pos-tick', zctZeroCombatPosTick, 'combatFrames'],
+        ['pos-combat-zero-tick', zctPosCombatZeroTick, 'finalTick'],
+        ['pos-combat-zero-cfwCount', zctZeroCfw, 'combatFrameWorkMs.count'],
+      ] as const) {
+        const diffs = compareDeterminism(rep, rep);
+        expect(
+          diffs.length,
+          `[R106-6] compareDeterminism(${label}) must reject vacuous zero-combat timeout`,
+        ).toBeGreaterThan(0);
+
+        const strictCoreIssues = validateCoreSingleRunProvenance(rep, label, {
+          allowNormalTimeout: true,
+          requireObservedCombatOnTimeout: true,
+        });
+        expect(
+          strictCoreIssues.some((e) => e.includes(expectedToken)),
+          `[R106-6] validateCoreSingleRunProvenance(${label}, requireObservedCombatOnTimeout:true) must cite ${expectedToken} (got: ${strictCoreIssues.join(' | ')})`,
+        ).toBe(true);
+      }
+
+      // Prototype-polluted requireObservedCombatOnTimeout MUST NOT override own default false
+      const protoOpts = Object.create({ requireObservedCombatOnTimeout: true }) as {
+        allowNormalTimeout?: boolean;
+        requireObservedCombatOnTimeout?: boolean;
+      };
+      protoOpts.allowNormalTimeout = true;
+      expect(validateCoreSingleRunProvenance(zctAllZero, 'proto-opt-ignored', protoOpts)).toEqual(
+        [],
+      );
     });
   });
 });
