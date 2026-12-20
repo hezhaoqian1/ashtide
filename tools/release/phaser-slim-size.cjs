@@ -26,12 +26,7 @@ var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 function snapFloor (value, gap)
 {
-    if (!gap)
-    {
-        return value;
-    }
-
-    return gap * Math.floor(value / gap);
+    return gap ? gap * Math.floor(value / gap) : value;
 }
 
 function setSnapPair (x, y)
@@ -42,43 +37,43 @@ function setSnapPair (x, y)
     return this;
 }
 
+function clampDim (value, min, max, parent, prop, checkParent)
+{
+    value = Clamp(value, min, max);
+
+    if (checkParent && parent && value > parent[prop])
+    {
+        value = Math.max(min, parent[prop]);
+    }
+
+    return value;
+}
+
 var Size = new Class({
 
     initialize:
 
-    function Size (width, height, aspectMode, parent)
+    function Size (width = 0, height = width, aspectMode = 0, parent = null)
     {
-        if (width === undefined) { width = 0; }
-        if (height === undefined) { height = width; }
-        if (aspectMode === undefined) { aspectMode = 0; }
-        if (parent === undefined) { parent = null; }
-
         this._width = width;
         this._height = height;
         this._parent = parent;
         this.aspectMode = aspectMode;
         this.aspectRatio = (height === 0) ? 1 : width / height;
-        this.minWidth = 0;
-        this.minHeight = 0;
-        this.maxWidth = Number.MAX_VALUE;
-        this.maxHeight = Number.MAX_VALUE;
+        this.minWidth = this.minHeight = 0;
+        this.maxWidth = this.maxHeight = Number.MAX_VALUE;
         this.snapTo = { x: 0, y: 0, set: setSnapPair };
     },
 
-    setAspectMode: function (value)
+    setAspectMode (value = 0)
     {
-        if (value === undefined) { value = 0; }
-
         this.aspectMode = value;
 
         return this.setSize(this._width, this._height);
     },
 
-    setSnap: function (snapWidth, snapHeight)
+    setSnap (snapWidth = 0, snapHeight = snapWidth)
     {
-        if (snapWidth === undefined) { snapWidth = 0; }
-        if (snapHeight === undefined) { snapHeight = snapWidth; }
-
         if (this.snapTo)
         {
             this.snapTo.set(snapWidth, snapHeight);
@@ -87,40 +82,31 @@ var Size = new Class({
         return this.setSize(this._width, this._height);
     },
 
-    setParent: function (parent)
+    setParent (parent)
     {
         this._parent = parent;
 
         return this.setSize(this._width, this._height);
     },
 
-    setMin: function (width, height)
+    setMin (width = 0, height = width)
     {
-        if (width === undefined) { width = 0; }
-        if (height === undefined) { height = width; }
-
         this.minWidth = Clamp(width, 0, this.maxWidth);
         this.minHeight = Clamp(height, 0, this.maxHeight);
 
         return this.setSize(this._width, this._height);
     },
 
-    setMax: function (width, height)
+    setMax (width = Number.MAX_VALUE, height = width)
     {
-        if (width === undefined) { width = Number.MAX_VALUE; }
-        if (height === undefined) { height = width; }
-
         this.maxWidth = Clamp(width, this.minWidth, Number.MAX_VALUE);
         this.maxHeight = Clamp(height, this.minHeight, Number.MAX_VALUE);
 
         return this.setSize(this._width, this._height);
     },
 
-    setSize: function (width, height)
+    setSize (width = 0, height = width)
     {
-        if (width === undefined) { width = 0; }
-        if (height === undefined) { height = width; }
-
         var snap = this.snapTo;
         var sx = snap ? snap.x : 0;
         var sy = snap ? snap.y : 0;
@@ -128,10 +114,7 @@ var Size = new Class({
         switch (this.aspectMode)
         {
             case Size.NONE:
-                this._width = this.getNewWidth(snapFloor(width, sx));
-                this._height = this.getNewHeight(snapFloor(height, sy));
-                this.aspectRatio = (this._height === 0) ? 1 : this._width / this._height;
-                break;
+                return this.resize(width, height);
 
             case Size.WIDTH_CONTROLS_HEIGHT:
                 this._width = this.getNewWidth(snapFloor(width, sx));
@@ -155,14 +138,14 @@ var Size = new Class({
         return this;
     },
 
-    setAspectRatio: function (ratio)
+    setAspectRatio (ratio)
     {
         this.aspectRatio = ratio;
 
         return this.setSize(this._width, this._height);
     },
 
-    resize: function (width, height)
+    resize (width, height)
     {
         var snap = this.snapTo;
         var sx = snap ? snap.x : 0;
@@ -175,40 +158,18 @@ var Size = new Class({
         return this;
     },
 
-    getNewWidth: function (value, checkParent)
+    getNewWidth (value, checkParent = true)
     {
-        if (checkParent === undefined) { checkParent = true; }
-
-        value = Clamp(value, this.minWidth, this.maxWidth);
-
-        if (checkParent && this._parent && value > this._parent.width)
-        {
-            value = Math.max(this.minWidth, this._parent.width);
-        }
-
-        return value;
+        return clampDim(value, this.minWidth, this.maxWidth, this._parent, 'width', checkParent);
     },
 
-    getNewHeight: function (value, checkParent)
+    getNewHeight (value, checkParent = true)
     {
-        if (checkParent === undefined) { checkParent = true; }
-
-        value = Clamp(value, this.minHeight, this.maxHeight);
-
-        if (checkParent && this._parent && value > this._parent.height)
-        {
-            value = Math.max(this.minHeight, this._parent.height);
-        }
-
-        return value;
+        return clampDim(value, this.minHeight, this.maxHeight, this._parent, 'height', checkParent);
     },
 
-    constrain: function (width, height, fit)
+    constrain (width = 0, height = width, fit = true)
     {
-        if (width === undefined) { width = 0; }
-        if (height === undefined) { height = width; }
-        if (fit === undefined) { fit = true; }
-
         width = this.getNewWidth(width);
         height = this.getNewHeight(height);
 
@@ -220,26 +181,22 @@ var Size = new Class({
         if ((fit && this.aspectRatio > newRatio) || (!fit && this.aspectRatio < newRatio))
         {
             width = snapFloor(width, sx);
-
             height = width / this.aspectRatio;
 
             if (sy > 0)
             {
                 height = snapFloor(height, sy);
-
                 width = height * this.aspectRatio;
             }
         }
         else if ((fit && this.aspectRatio < newRatio) || (!fit && this.aspectRatio > newRatio))
         {
             height = snapFloor(height, sy);
-
             width = height * this.aspectRatio;
 
             if (sx > 0)
             {
                 width = snapFloor(width, sx);
-
                 height = width * (1 / this.aspectRatio);
             }
         }
@@ -250,38 +207,19 @@ var Size = new Class({
         return this;
     },
 
-    destroy: function ()
+    destroy ()
     {
-        this._parent = null;
-        this.snapTo = null;
+        this._parent = this.snapTo = null;
     },
 
     width: {
-
-        get: function ()
-        {
-            return this._width;
-        },
-
-        set: function (value)
-        {
-            this.setSize(value, this._height);
-        }
-
+        get () { return this._width; },
+        set (value) { this.setSize(value, this._height); }
     },
 
     height: {
-
-        get: function ()
-        {
-            return this._height;
-        },
-
-        set: function (value)
-        {
-            this.setSize(this._width, value);
-        }
-
+        get () { return this._height; },
+        set (value) { this.setSize(this._width, value); }
     }
 
 });

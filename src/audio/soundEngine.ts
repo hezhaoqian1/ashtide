@@ -2134,7 +2134,9 @@ export class ProceduralSoundEngine {
               'intensity' in event && typeof event.intensity === 'number'
                 ? event.intensity
                 : event.radius;
-            this.playMortarDetonate(detIntensity);
+            const mortarHitCount =
+              typeof event.hitCount === 'number' ? event.hitCount : 0;
+            this.playMortarDetonate(detIntensity, mortarHitCount);
             break;
           }
           case 'blade_phase': {
@@ -2961,7 +2963,7 @@ export class ProceduralSoundEngine {
     }
   }
 
-  playMortarDetonate(intensityOrRadius = 1): boolean {
+  playMortarDetonate(intensityOrRadius = 1, clusterHitCount = 0): boolean {
     const slot = this.b('mortar_detonate', MORTAR_DETONATE_COOLDOWN_MS, 2);
     if (!slot) {
       return false;
@@ -2989,6 +2991,32 @@ export class ProceduralSoundEngine {
     putNoise(s, 1, N_WHITE, 0.28, 0.006, base * 0.28, F_BP, 3400, 1550, 3.2, pitch, 0.075);
     // Secondary cinder ember crackle snap (+170ms)
     putNoise(s, 2, N_WHITE, 0.14, 0.002, base * 0.2, F_HP, 2600 * pitch, 0, 2.0, 1, 0.17);
+
+    const isClusterHit =
+      typeof clusterHitCount === 'number' &&
+      isFiniteNum(clusterHitCount) &&
+      clusterHitCount >= 3;
+    if (isClusterHit) {
+      const clusterTier = Math.min(3, Math.trunc(clusterHitCount) - 3);
+      // Incandescent bronze-gold harmonic confirmation resonance (+18ms)
+      putFilteredTone(
+        s,
+        2,
+        T_TRI,
+        520 + clusterTier * 45,
+        780 + clusterTier * 65,
+        0.14,
+        0.002,
+        base * (0.2 + clusterTier * 0.02),
+        F_BP,
+        1180 + clusterTier * 90,
+        1680 + clusterTier * 110,
+        3.2,
+        pitch,
+        0.018,
+      );
+      return this.renderVoice(s.t[3], s.n[3], slot);
+    }
 
     return this.renderVoice(s.t[2], s.n[3], slot);
   }

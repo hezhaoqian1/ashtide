@@ -60,6 +60,7 @@ export interface TidebringerSummonHelpers {
     cutoff?: number,
   ) => number;
   readonly registerAuraEmitter?: (asher: Asher) => void;
+  readonly onAsherRelocated?: () => void;
 }
 
 export interface TidebringerAbilityCallbacks {
@@ -1276,6 +1277,23 @@ export function spawnTidebringerSummons(
   return count;
 }
 
+export function isTidebringerAtPhaseGateFloor(
+  asher: Pick<Asher, 'tidebringerId' | 'formIndex' | 'maxHp' | 'hp' | 'shield'>,
+): boolean {
+  if (asher.shield > 0 || asher.tidebringerId === undefined) {
+    return false;
+  }
+  const def = resolveTidebringerDef(asher.tidebringerId);
+  if (def !== undefined && asher.formIndex >= 1 && asher.formIndex < def.phases.length) {
+    const nextPhase = def.phases[asher.formIndex];
+    if (nextPhase !== undefined) {
+      const thresholdHp = Math.ceil(asher.maxHp * nextPhase.hpThresholdRatio);
+      return asher.hp <= thresholdHp;
+    }
+  }
+  return false;
+}
+
 export function resolveTidebringerPhaseGate(
   asher: Pick<Asher, 'tidebringerId' | 'formIndex' | 'maxHp'>,
   hpBefore: number,
@@ -1485,6 +1503,9 @@ function clearOverlappedAshersAfterBossRecoil(
 
       other.x = placedX;
       other.y = placedY;
+      if (placedX !== origX || placedY !== origY) {
+        helpers.onAsherRelocated?.();
+      }
       if (
         isHeatRanged &&
         (placedY < stopY - 1e-6 ||

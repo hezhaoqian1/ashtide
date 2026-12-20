@@ -21,165 +21,72 @@ var TransformMatrix = new Class({
 
     initialize:
 
-    function TransformMatrix (a, b, c, d, tx, ty)
+    function TransformMatrix (a = 1, b = 0, c = 0, d = 1, tx = 0, ty = 0)
     {
-        if (a === undefined) { a = 1; }
-        if (b === undefined) { b = 0; }
-        if (c === undefined) { c = 0; }
-        if (d === undefined) { d = 1; }
-        if (tx === undefined) { tx = 0; }
-        if (ty === undefined) { ty = 0; }
-
         this.matrix = new Float32Array([ a, b, c, d, tx, ty, 0, 0, 1 ]);
         this.quad = new Float32Array(8);
     },
 
     a: {
-
-        get: function ()
-        {
-            return this.matrix[0];
-        },
-
-        set: function (value)
-        {
-            this.matrix[0] = value;
-        }
-
+        get () { return this.matrix[0]; },
+        set (value) { this.matrix[0] = value; }
     },
 
     b: {
-
-        get: function ()
-        {
-            return this.matrix[1];
-        },
-
-        set: function (value)
-        {
-            this.matrix[1] = value;
-        }
-
+        get () { return this.matrix[1]; },
+        set (value) { this.matrix[1] = value; }
     },
 
     c: {
-
-        get: function ()
-        {
-            return this.matrix[2];
-        },
-
-        set: function (value)
-        {
-            this.matrix[2] = value;
-        }
-
+        get () { return this.matrix[2]; },
+        set (value) { this.matrix[2] = value; }
     },
 
     d: {
-
-        get: function ()
-        {
-            return this.matrix[3];
-        },
-
-        set: function (value)
-        {
-            this.matrix[3] = value;
-        }
-
+        get () { return this.matrix[3]; },
+        set (value) { this.matrix[3] = value; }
     },
 
     e: {
-
-        get: function ()
-        {
-            return this.matrix[4];
-        },
-
-        set: function (value)
-        {
-            this.matrix[4] = value;
-        }
-
+        get () { return this.matrix[4]; },
+        set (value) { this.matrix[4] = value; }
     },
 
     f: {
-
-        get: function ()
-        {
-            return this.matrix[5];
-        },
-
-        set: function (value)
-        {
-            this.matrix[5] = value;
-        }
-
+        get () { return this.matrix[5]; },
+        set (value) { this.matrix[5] = value; }
     },
 
     tx: {
-
-        get: function ()
-        {
-            return this.matrix[4];
-        },
-
-        set: function (value)
-        {
-            this.matrix[4] = value;
-        }
-
+        get () { return this.matrix[4]; },
+        set (value) { this.matrix[4] = value; }
     },
 
     ty: {
-
-        get: function ()
-        {
-            return this.matrix[5];
-        },
-
-        set: function (value)
-        {
-            this.matrix[5] = value;
-        }
-
+        get () { return this.matrix[5]; },
+        set (value) { this.matrix[5] = value; }
     },
 
     rotation: {
-
-        get: function ()
+        get ()
         {
             return Math.acos(this.a / this.scaleX) * ((Math.atan(-this.c / this.a) < 0) ? -1 : 1);
         }
-
     },
 
     rotationNormalized: {
-
         get: slimUnsupported.makePruned('GameObjects.Components.TransformMatrix.rotationNormalized')
-
     },
 
     scaleX: {
-
-        get: function ()
-        {
-            return Math.sqrt((this.a * this.a) + (this.b * this.b));
-        }
-
+        get () { return Math.sqrt((this.a * this.a) + (this.b * this.b)); }
     },
 
     scaleY: {
-
-        get: function ()
-        {
-            return Math.sqrt((this.c * this.c) + (this.d * this.d));
-        }
-
+        get () { return Math.sqrt((this.c * this.c) + (this.d * this.d)); }
     },
 
-    loadIdentity: function ()
+    loadIdentity ()
     {
         var matrix = this.matrix;
 
@@ -193,7 +100,7 @@ var TransformMatrix = new Class({
         return this;
     },
 
-    translate: function (x, y)
+    translate (x, y)
     {
         var matrix = this.matrix;
 
@@ -203,7 +110,7 @@ var TransformMatrix = new Class({
         return this;
     },
 
-    scale: function (x, y)
+    scale (x, y)
     {
         var matrix = this.matrix;
 
@@ -215,7 +122,7 @@ var TransformMatrix = new Class({
         return this;
     },
 
-    multiply: function (rhs, out)
+    multiply (rhs, out)
     {
         var matrix = this.matrix;
         var source = rhs.matrix;
@@ -246,7 +153,7 @@ var TransformMatrix = new Class({
         return destinationMatrix;
     },
 
-    multiplyWithOffset: function (src, offsetX, offsetY)
+    multiplyWithOffset (src, offsetX, offsetY)
     {
         var matrix = this.matrix;
         var otherMatrix = src.matrix;
@@ -278,7 +185,7 @@ var TransformMatrix = new Class({
         return this;
     },
 
-    copyFrom: function (src)
+    copyFrom (src)
     {
         var matrix = this.matrix;
 
@@ -292,7 +199,7 @@ var TransformMatrix = new Class({
         return this;
     },
 
-    copyToContext: function (ctx)
+    copyToContext (ctx)
     {
         var matrix = this.matrix;
 
@@ -301,14 +208,14 @@ var TransformMatrix = new Class({
         return ctx;
     },
 
-    setToContext: function (ctx)
+    setToContext (ctx)
     {
         ctx.setTransform(this.a, this.b, this.c, this.d, this.e, this.f);
 
         return ctx;
     },
 
-    setTransform: function (a, b, c, d, tx, ty)
+    setTransform (a, b, c, d, tx, ty)
     {
         var matrix = this.matrix;
 
@@ -322,7 +229,7 @@ var TransformMatrix = new Class({
         return this;
     },
 
-    applyITRS: function (x, y, rotation, scaleX, scaleY)
+    applyITRS (x, y, rotation, scaleX, scaleY)
     {
         var matrix = this.matrix;
 
@@ -340,11 +247,8 @@ var TransformMatrix = new Class({
         return this;
     },
 
-    setQuad: function (x, y, xw, yh, roundPixels, quad)
+    setQuad (x, y, xw, yh, roundPixels = false, quad = this.quad)
     {
-        if (roundPixels === undefined) { roundPixels = false; }
-        if (quad === undefined) { quad = this.quad; }
-
         var matrix = this.matrix;
 
         var a = matrix[0];
@@ -404,20 +308,19 @@ var TransformMatrix = new Class({
         return quad;
     },
 
-    getX: function (x, y)
+    getX (x, y)
     {
         return x * this.a + y * this.c + this.e;
     },
 
-    getY: function (x, y)
+    getY (x, y)
     {
         return x * this.b + y * this.d + this.f;
     },
 
-    destroy: function ()
+    destroy ()
     {
-        this.matrix = null;
-        this.quad = null;
+        this.matrix = this.quad = null;
     }
 
 });

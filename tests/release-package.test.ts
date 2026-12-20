@@ -16,7 +16,7 @@ import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   assertSafeChangelogWritePath,
   classifyCommit,
@@ -48,6 +48,7 @@ import {
   verifyDirectoryChecksums,
   verifyDirectoryChecksumsWithInventory,
 } from '../tools/release/package.ts';
+import { hasWindowsReservedDeviceSegment } from '../tools/release/path-safety.ts';
 import { computeInventoryManifestSha256 } from '../tools/release/repro.ts';
 import { resolveBuildIdentity } from '../tools/release/version.ts';
 import {
@@ -3725,5 +3726,562 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         ).rejects.toThrow(/Invalid chromePath/i);
       }
     });
+  });
+
+  it('[R181-1] ZIP and checksum path-collision trackers stay O(N) on deep paths and preserve exact collision semantics', () => {
+    const buildRawZip = (
+      specs: readonly {
+        name: string;
+        data?: Uint8Array;
+        method?: number;
+        uncompressedSize?: number;
+        crcOverride?: number;
+        externalAttrs?: number;
+      }[],
+    ): Uint8Array => {
+      const lfhChunks: Uint8Array[] = [];
+      const cdChunks: Uint8Array[] = [];
+      let localOffset = 0;
+      for (const spec of specs) {
+        const nameBytes = TEXT_ENCODER.encode(spec.name);
+        const payload = spec.data ?? new Uint8Array(0);
+        const method = spec.method ?? 0;
+        const uncompSize = spec.uncompressedSize ?? payload.byteLength;
+        const entryCrc = spec.crcOverride ?? crc32(payload);
+        const lfh = new Uint8Array(30 + nameBytes.byteLength + payload.byteLength);
+        const lv = new DataView(lfh.buffer);
+        lv.setUint32(0, 0x04034b50, true);
+        lv.setUint16(4, 20, true);
+        lv.setUint16(6, 0x0800, true);
+        lv.setUint16(8, method, true);
+        lv.setUint32(14, entryCrc, true);
+        lv.setUint32(18, payload.byteLength, true);
+        lv.setUint32(22, uncompSize, true);
+        lv.setUint16(26, nameBytes.byteLength, true);
+        lfh.set(nameBytes, 30);
+        lfh.set(payload, 30 + nameBytes.byteLength);
+        lfhChunks.push(lfh);
+
+        const cd = new Uint8Array(46 + nameBytes.byteLength);
+        const cv = new DataView(cd.buffer);
+        cv.setUint32(0, 0x02014b50, true);
+        cv.setUint16(4, (3 << 8) | 20, true);
+        cv.setUint16(6, 20, true);
+        cv.setUint16(8, 0x0800, true);
+        cv.setUint16(10, method, true);
+        cv.setUint32(16, entryCrc, true);
+        cv.setUint32(20, payload.byteLength, true);
+        cv.setUint32(24, uncompSize, true);
+        cv.setUint16(28, nameBytes.byteLength, true);
+        cv.setUint32(38, spec.externalAttrs ?? 0, true);
+        cv.setUint32(42, localOffset, true);
+        cd.set(nameBytes, 46);
+        cdChunks.push(cd);
+
+        localOffset += lfh.byteLength;
+      }
+      const cdSize = cdChunks.reduce((s, c) => s + c.byteLength, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);
+      ev.setUint16(8, specs.length, true);
+      ev.setUint16(10, specs.length, true);
+      ev.setUint32(12, cdSize, true);
+      ev.setUint32(16, localOffset, true);
+
+      const out = new Uint8Array(localOffset + cdSize + 22);
+      let pos = 0;
+      for (const c of [...lfhChunks, ...cdChunks, eocd]) {
+        out.set(c, pos);
+        pos += c.byteLength;
+      }
+      return out;
+    };
+
+    // 1. Deep nesting (depth = 8_000): O(total path bytes) fast completion & bounded heap growth
+    const deepPrefix = 'a/'.repeat(8_000);
+    const deepFileA = `${deepPrefix}x`;
+    const deepFileB = `${deepPrefix}y`;
+    const deepZip = buildRawZip([
+      { name: deepFileA, data: new Uint8Array(0) },
+      { name: deepFileB, data: new Uint8Array(0) },
+    ]);
+
+    const zipHeapBefore = process.memoryUsage().heapUsed;
+    const zipStart = performance.now();
+    const deepParsedZip = readZipEntries(deepZip);
+    const zipDurationMs = performance.now() - zipStart;
+    const zipHeapDelta = process.memoryUsage().heapUsed - zipHeapBefore;
+
+    expect(deepParsedZip.map((e) => e.path)).toEqual([deepFileA, deepFileB]);
+    expect(zipDurationMs).toBeLessThan(2_000);
+    expect(zipHeapDelta).toBeLessThan(64 * 1024 * 1024);
+
+    const hashA = 'a'.repeat(64);
+    const hashB = 'b'.repeat(64);
+    const deepChecksumsText = `${hashA}  ${deepFileA}\n${hashB}  ${deepFileB}\n`;
+
+    const chkHeapBefore = process.memoryUsage().heapUsed;
+    const chkStart = performance.now();
+    const deepParsedChecksums = parseChecksumsFile(deepChecksumsText);
+    const chkDurationMs = performance.now() - chkStart;
+    const chkHeapDelta = process.memoryUsage().heapUsed - chkHeapBefore;
+
+    expect(deepParsedChecksums.map((e) => e.relativePath)).toEqual([deepFileA, deepFileB]);
+    expect(chkDurationMs).toBeLessThan(2_000);
+    expect(chkHeapDelta).toBeLessThan(64 * 1024 * 1024);
+
+    // createDeterministicZip & formatChecksumsFile also handle depth = 8_000 cleanly
+    const deepCreatedZip = createDeterministicZip([{ path: deepFileA, data: new Uint8Array(0) }]);
+    expect(readZipEntries(deepCreatedZip).map((e) => e.path)).toEqual([deepFileA]);
+    expect(formatChecksumsFile([{ relativePath: deepFileA, sha256: hashA }])).toBe(
+      `${hashA}  ${deepFileA}\n`,
+    );
+
+    // 2. Every collision case still throws identical error messages across ZIP & CHECKSUMS
+    // Exact duplicate file
+    expect(() =>
+      readZipEntries(buildRawZip([{ name: 'assets/app.js' }, { name: 'assets/app.js' }])),
+    ).toThrow('Duplicate or case-colliding ZIP entry path: "assets/app.js"');
+    expect(() =>
+      parseChecksumsFile(`${hashA}  assets/app.js\n${hashB}  assets/app.js\n`),
+    ).toThrow('Duplicate or case-colliding path in CHECKSUMS.sha256: "assets/app.js"');
+
+    // Case collision in ancestor directory
+    expect(() =>
+      readZipEntries(buildRawZip([{ name: 'assets/sub/a.js' }, { name: 'assets/SUB/b.js' }])),
+    ).toThrow('Case-colliding ZIP directory path "assets/SUB" conflicts with "assets/sub"');
+    expect(() =>
+      parseChecksumsFile(`${hashA}  assets/sub/a.js\n${hashB}  assets/SUB/b.js\n`),
+    ).toThrow('Case-colliding directory path "assets/SUB" conflicts with "assets/sub" in CHECKSUMS.sha256');
+
+    // Case collision in leaf filename
+    expect(() =>
+      readZipEntries(buildRawZip([{ name: 'assets/app.js' }, { name: 'assets/APP.js' }])),
+    ).toThrow('Duplicate or case-colliding ZIP entry path: "assets/APP.js"');
+    expect(() =>
+      parseChecksumsFile(`${hashA}  assets/app.js\n${hashB}  assets/APP.js\n`),
+    ).toThrow('Duplicate or case-colliding path in CHECKSUMS.sha256: "assets/APP.js"');
+
+    // File-under-file collision (file then nested path under it)
+    expect(() =>
+      readZipEntries(buildRawZip([{ name: 'assets/app' }, { name: 'assets/app/child.js' }])),
+    ).toThrow('ZIP path collides between file and directory: "assets/app/child.js"');
+    expect(() =>
+      parseChecksumsFile(`${hashA}  assets/app\n${hashB}  assets/app/child.js\n`),
+    ).toThrow('Path collides between file and directory in CHECKSUMS.sha256: "assets/app/child.js"');
+
+    // File-over-implicit-directory collision (nested path then file at directory path)
+    expect(() =>
+      readZipEntries(buildRawZip([{ name: 'assets/app/child.js' }, { name: 'assets/app' }])),
+    ).toThrow('ZIP path collides between file and directory: "assets/app"');
+    expect(() =>
+      parseChecksumsFile(`${hashA}  assets/app/child.js\n${hashB}  assets/app\n`),
+    ).toThrow('Path collides between file and directory in CHECKSUMS.sha256: "assets/app"');
+
+    // Dir-over-file & file-over-explicit-dir & explicit dir vs implicit dir
+    const dirAttrs = (0o040755 << 16) >>> 0;
+    expect(() =>
+      readZipEntries(
+        buildRawZip([
+          { name: 'assets/app' },
+          { name: 'assets/app/', externalAttrs: dirAttrs },
+        ]),
+      ),
+    ).toThrow('ZIP path collides between file and directory: "assets/app"');
+    expect(() =>
+      readZipEntries(
+        buildRawZip([
+          { name: 'assets/app/', externalAttrs: dirAttrs },
+          { name: 'assets/app' },
+        ]),
+      ),
+    ).toThrow('ZIP path collides between file and directory: "assets/app"');
+    expect(() =>
+      readZipEntries(
+        buildRawZip([
+          { name: 'assets/', externalAttrs: dirAttrs },
+          { name: 'assets/', externalAttrs: dirAttrs },
+        ]),
+      ),
+    ).toThrow('Duplicate or case-colliding ZIP directory entry: "assets/"');
+    expect(() =>
+      readZipEntries(
+        buildRawZip([
+          { name: 'assets/', externalAttrs: dirAttrs },
+          { name: 'ASSETS/', externalAttrs: dirAttrs },
+        ]),
+      ),
+    ).toThrow('Case-colliding ZIP directory path "ASSETS" conflicts with "assets"');
+
+    // Implicit directory followed by same-cased explicit directory succeeds once, then rejects duplicate
+    expect(
+      readZipEntries(
+        buildRawZip([
+          { name: 'assets/app.js' },
+          { name: 'assets/', externalAttrs: dirAttrs },
+        ]),
+      ).map((e) => e.path),
+    ).toEqual(['assets/app.js']);
+    expect(() =>
+      readZipEntries(
+        buildRawZip([
+          { name: 'assets/app.js' },
+          { name: 'assets/', externalAttrs: dirAttrs },
+          { name: 'assets/', externalAttrs: dirAttrs },
+        ]),
+      ),
+    ).toThrow('Duplicate or case-colliding ZIP directory entry: "assets/"');
+  });
+
+  it('[R181-2] verifyDirectoryChecksumsWithInventory rejects Windows device-prefix and drive-relative baseDir', () => {
+    for (const badBaseDir of [
+      '\\\\?\\C:\\tmp',
+      '\\\\.\\pipe',
+      '\\\\?\\UNC\\server\\share',
+      '//?/D:/tmp',
+      'C:rel',
+      null as unknown as string,
+    ]) {
+      const res = verifyDirectoryChecksumsWithInventory('pkg', CHECKSUMS_FILENAME, {}, badBaseDir);
+      expect(res.result.ok, `expected rejection for baseDir=${JSON.stringify(badBaseDir)}`).toBe(false);
+      expect(res.result.errors[0]).toMatch(/Invalid baseDir/i);
+    }
+  });
+
+  it('[R181-4] readZipEntries rejects trailing unconsumed bytes inside DEFLATE file and directory payloads', () => {
+    const buildSingleDeflateZip = (params: {
+      name: string;
+      compressedPayload: Uint8Array;
+      uncompressedSize: number;
+      crcValue: number;
+      externalAttrs: number;
+    }): Uint8Array => {
+      const nameBytes = TEXT_ENCODER.encode(params.name);
+      const comp = params.compressedPayload;
+      const lfhLen = 30 + nameBytes.byteLength + comp.byteLength;
+      const cdLen = 46 + nameBytes.byteLength;
+      const out = new Uint8Array(lfhLen + cdLen + 22);
+      const dv = new DataView(out.buffer);
+
+      // LFH
+      dv.setUint32(0, 0x04034b50, true);
+      dv.setUint16(4, 20, true);
+      dv.setUint16(6, 0x0800, true);
+      dv.setUint16(8, 8, true); // DEFLATE
+      dv.setUint32(14, params.crcValue, true);
+      dv.setUint32(18, comp.byteLength, true);
+      dv.setUint32(22, params.uncompressedSize, true);
+      dv.setUint16(26, nameBytes.byteLength, true);
+      out.set(nameBytes, 30);
+      out.set(comp, 30 + nameBytes.byteLength);
+
+      // CD
+      const cdOffset = lfhLen;
+      dv.setUint32(cdOffset, 0x02014b50, true);
+      dv.setUint16(cdOffset + 4, (3 << 8) | 20, true);
+      dv.setUint16(cdOffset + 6, 20, true);
+      dv.setUint16(cdOffset + 8, 0x0800, true);
+      dv.setUint16(cdOffset + 10, 8, true); // DEFLATE
+      dv.setUint32(cdOffset + 16, params.crcValue, true);
+      dv.setUint32(cdOffset + 20, comp.byteLength, true);
+      dv.setUint32(cdOffset + 24, params.uncompressedSize, true);
+      dv.setUint16(cdOffset + 28, nameBytes.byteLength, true);
+      dv.setUint32(cdOffset + 38, params.externalAttrs, true);
+      dv.setUint32(cdOffset + 42, 0, true);
+      out.set(nameBytes, cdOffset + 46);
+
+      // EOCD
+      const eocdOffset = cdOffset + cdLen;
+      dv.setUint32(eocdOffset, 0x06054b50, true);
+      dv.setUint16(eocdOffset + 8, 1, true);
+      dv.setUint16(eocdOffset + 10, 1, true);
+      dv.setUint32(eocdOffset + 12, cdLen, true);
+      dv.setUint32(eocdOffset + 16, cdOffset, true);
+      return out;
+    };
+
+    // 1. DEFLATE file entry with trailing unconsumed bytes inside compressedSize (and valid CRC-32 of inflated data)
+    const rawFileData = TEXT_ENCODER.encode('Ashtide DEFLATE trailing-byte payload check!\n'.repeat(8));
+    const cleanDeflatedFile = deflateRawSync(rawFileData);
+    const trailingDeflatedFile = new Uint8Array(cleanDeflatedFile.byteLength + 4);
+    trailingDeflatedFile.set(cleanDeflatedFile, 0);
+    trailingDeflatedFile.set([0xde, 0xad, 0xbe, 0xef], cleanDeflatedFile.byteLength);
+
+    const cleanFileZip = buildSingleDeflateZip({
+      name: 'hello.txt',
+      compressedPayload: cleanDeflatedFile,
+      uncompressedSize: rawFileData.byteLength,
+      crcValue: crc32(rawFileData),
+      externalAttrs: (0o100644 << 16) >>> 0,
+    });
+    expect(readZipEntries(cleanFileZip)[0]?.data).toEqual(rawFileData);
+
+    const trailingFileZip = buildSingleDeflateZip({
+      name: 'hello.txt',
+      compressedPayload: trailingDeflatedFile,
+      uncompressedSize: rawFileData.byteLength,
+      crcValue: crc32(rawFileData),
+      externalAttrs: (0o100644 << 16) >>> 0,
+    });
+    expect(() => readZipEntries(trailingFileZip)).toThrow(/trailing unconsumed/i);
+
+    // 2. Explicit DEFLATE directory entry with trailing unconsumed bytes inside compressedSize
+    const cleanDirPayload = new Uint8Array([0x03, 0x00]); // valid empty raw DEFLATE stream
+    const trailingDirPayload = new Uint8Array([0x03, 0x00, 0xca, 0xfe]);
+
+    const cleanDirZip = buildSingleDeflateZip({
+      name: 'assets/',
+      compressedPayload: cleanDirPayload,
+      uncompressedSize: 0,
+      crcValue: 0,
+      externalAttrs: (0o040755 << 16) >>> 0,
+    });
+    expect(readZipEntries(cleanDirZip)).toEqual([]);
+
+    const trailingDirZip = buildSingleDeflateZip({
+      name: 'assets/',
+      compressedPayload: trailingDirPayload,
+      uncompressedSize: 0,
+      crcValue: 0,
+      externalAttrs: (0o040755 << 16) >>> 0,
+    });
+    expect(() => readZipEntries(trailingDirZip)).toThrow(/trailing unconsumed/i);
+  });
+
+  it('[R181-5] blocks Windows superscript DOS device names (COM¹/²/³, LPT¹/²/³) while allowing normal filenames', () => {
+    const superscriptDevices = [
+      'COM\u00b9',
+      'COM\u00b2.txt',
+      'COM\u00b3 .js',
+      'LPT\u00b9',
+      'LPT\u00b2.txt',
+      'LPT\u00b3',
+      'assets/com\u00b9.js',
+      'assets/lpt\u00b2 .txt',
+    ];
+    for (const bad of superscriptDevices) {
+      expect(
+        hasWindowsReservedDeviceSegment(bad),
+        `hasWindowsReservedDeviceSegment should flag ${JSON.stringify(bad)}`,
+      ).toBe(true);
+      expect(
+        () => normalizeZipEntryPath(bad),
+        `normalizeZipEntryPath should reject ${JSON.stringify(bad)}`,
+      ).toThrow(/Windows-reserved/i);
+    }
+
+    for (const ok of ['COM40.js', 'LPT00.txt', 'assets/COM10.js', 'assets/LPT99.txt']) {
+      expect(hasWindowsReservedDeviceSegment(ok)).toBe(false);
+      expect(normalizeZipEntryPath(ok)).toBe(ok);
+    }
+  });
+
+  it('[R181-6] runReleasePipeline and parseReleaseCliArgs reject invalid chromePath up-front before running builds', async () => {
+    // CLI flag validation rejects Windows device prefix and drive-relative --chrome-path values
+    for (const badCliChrome of [
+      'C:chrome.exe',
+      '\\\\?\\C:\\chrome.exe',
+      '\\\\.\\pipe\\chrome',
+      '//?/D:/chrome.exe',
+    ]) {
+      expect(
+        () => parseReleaseCliArgs([`--chrome-path=${badCliChrome}`]),
+        `parseReleaseCliArgs should reject --chrome-path=${badCliChrome}`,
+      ).toThrow(/Invalid chromePath/i);
+    }
+    expect(() => parseReleaseCliArgs(['--chrome-path='])).toThrow(/Missing value for flag --chrome-path/i);
+    expect(parseReleaseCliArgs(['--chrome-path= /usr/bin/chrome ']).chromePath).toBe('/usr/bin/chrome');
+
+    await withTempDirAsync('ashtide-r181-6-chrome-', async (fixtureRoot) => {
+      // Seed a fake vite binary that writes build-ran.txt if Gate #3 ever executes
+      writeFileSync(
+        join(fixtureRoot, 'package.json'),
+        JSON.stringify({ name: 'ashtide-r181-6-fixture', version: '0.1.0', type: 'module' }),
+        'utf8',
+      );
+      const fakeViteDir = join(fixtureRoot, 'node_modules', 'vite', 'bin');
+      mkdirSync(fakeViteDir, { recursive: true });
+      writeFileSync(
+        join(fixtureRoot, 'node_modules', 'vite', 'package.json'),
+        JSON.stringify({ name: 'vite', version: '8.4.0' }),
+        'utf8',
+      );
+      const sentinelPath = join(fixtureRoot, 'build-ran.txt');
+      writeFileSync(
+        join(fakeViteDir, 'vite.js'),
+        `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(sentinelPath)}, 'RAN', 'utf8');\n`,
+        'utf8',
+      );
+
+      const baseArgs = parseReleaseCliArgs(['--skip-checks', '--no-repro', '--smoke']);
+      for (const badChrome of [
+        '',
+        '   ',
+        '\n/bin/chrome',
+        'C:chrome.exe',
+        '\\\\?\\C:\\chrome.exe',
+        '\\\\.\\pipe\\chrome',
+        null as unknown as string,
+      ]) {
+        await expect(
+          runReleasePipeline(fixtureRoot, { ...baseArgs, chromePath: badChrome }),
+          `runReleasePipeline should reject chromePath=${JSON.stringify(badChrome)}`,
+        ).rejects.toThrow(/Invalid chromePath/i);
+      }
+      expect(existsSync(sentinelPath)).toBe(false);
+    });
+  });
+
+  it('[R183-2] verifyReleaseArtifact, parseVerifyCliArgs, resolveChromeExecutable & runVerifyCli enforce assertSafeBaseDir and chromePath parity', async () => {
+    // 1. verifyReleaseArtifact rejects unsafe baseDir values via shared assertSafeBaseDir
+    for (const badBaseDir of [
+      '',
+      '   ',
+      '/tmp/\nevil',
+      '\\\\?\\C:\\tmp',
+      '\\\\.\\pipe',
+      '\\\\?\\UNC\\server\\share',
+      '//?/D:/tmp',
+      'C:rel',
+      null as unknown as string,
+    ]) {
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: 'dist',
+          baseDir: badBaseDir,
+          skipBrowser: true,
+        }),
+        `verifyReleaseArtifact should reject baseDir=${JSON.stringify(badBaseDir)}`,
+      ).rejects.toThrow(/Invalid baseDir/i);
+    }
+
+    // 2. verifyReleaseArtifact rejects Windows device-prefix, drive-relative, blank, control-char, and non-string chromePath
+    for (const badChrome of [
+      '',
+      '   ',
+      '\n/bin/chrome',
+      'C:chrome.exe',
+      '\\\\?\\C:\\chrome.exe',
+      '\\\\.\\pipe\\chrome',
+      '\\\\?\\UNC\\server\\share\\chrome.exe',
+      '//?/D:/chrome.exe',
+      null as unknown as string,
+    ]) {
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: 'dist',
+          chromePath: badChrome,
+          skipBrowser: true,
+        }),
+        `verifyReleaseArtifact should reject chromePath=${JSON.stringify(badChrome)}`,
+      ).rejects.toThrow(/Invalid chromePath/i);
+    }
+
+    // 3. parseVerifyCliArgs enforces identical --chrome-path validation while allowing valid absolute paths
+    for (const badCliChrome of [
+      'C:chrome.exe',
+      '\\\\?\\C:\\chrome.exe',
+      '\\\\.\\pipe\\chrome',
+      '\\\\?\\UNC\\server\\share\\chrome.exe',
+      '//?/D:/chrome.exe',
+    ]) {
+      expect(
+        () => parseVerifyCliArgs([`--chrome-path=${badCliChrome}`]),
+        `parseVerifyCliArgs should reject --chrome-path=${badCliChrome}`,
+      ).toThrow(/Invalid chromePath/i);
+    }
+    expect(() => parseVerifyCliArgs(['--chrome-path='])).toThrow(/Missing value for flag --chrome-path/i);
+    expect(parseVerifyCliArgs(['--chrome-path= /usr/bin/chrome ']).chromePath).toBe('/usr/bin/chrome');
+    expect(
+      parseVerifyCliArgs(['--chrome-path=C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'])
+        .chromePath,
+    ).toBe('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+
+    // 4. resolveChromeExecutable rejects device-prefix & drive-relative paths in both explicitPath and CHROME_PATH env
+    const origChromeEnv = process.env.CHROME_PATH;
+    try {
+      for (const badChrome of [
+        'C:chrome.exe',
+        '\\\\?\\C:\\chrome.exe',
+        '\\\\.\\pipe\\chrome',
+        '\\\\?\\UNC\\server\\share\\chrome.exe',
+        '//?/D:/chrome.exe',
+      ]) {
+        expect(
+          () => resolveChromeExecutable(badChrome),
+          `resolveChromeExecutable should reject explicit ${badChrome}`,
+        ).toThrow(/Invalid chromePath/i);
+        process.env.CHROME_PATH = badChrome;
+        expect(
+          () => resolveChromeExecutable(),
+          `resolveChromeExecutable should reject CHROME_PATH=${badChrome}`,
+        ).toThrow(/Invalid CHROME_PATH/i);
+      }
+      // Valid absolute Windows path passes validation (fails only on file existence)
+      const validMissingWinPath = 'C:\\Program Files\\AshtideNonExistentBrowser\\chrome.exe';
+      expect(() => resolveChromeExecutable(validMissingWinPath)).toThrow(
+        /Explicit Chrome executable not found or not a file/i,
+      );
+      process.env.CHROME_PATH = validMissingWinPath;
+      expect(() => resolveChromeExecutable()).toThrow(/CHROME_PATH does not exist or is not a file/i);
+    } finally {
+      if (origChromeEnv === undefined) delete process.env.CHROME_PATH;
+      else process.env.CHROME_PATH = origChromeEnv;
+    }
+
+    // 5. runVerifyCli validates projectRoot via assertSafeBaseDir inside try/catch (never bypasses or throws uncaught in --json mode)
+    const logs: string[] = [];
+    const errs: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...a) => errs.push(a.join(' ')));
+    try {
+      for (const badRoot of [
+        '',
+        '   ',
+        'C:rel',
+        '\\\\.\\pipe',
+        '\\\\?\\C:\\tmp',
+        '//?/D:/tmp',
+        '/tmp/\nevil',
+        null as unknown as string,
+      ]) {
+        for (const argv of [
+          ['--dir=dist', '--skip-browser', '--json'],
+          ['--skip-browser', '--json'],
+        ]) {
+          logs.length = 0;
+          errs.length = 0;
+          const exitCode = await runVerifyCli(argv, badRoot);
+          expect(
+            exitCode,
+            `runVerifyCli(${JSON.stringify(argv)}, ${JSON.stringify(badRoot)}) should return 1`,
+          ).toBe(1);
+          expect(errs).toHaveLength(0);
+          expect(logs.length).toBeGreaterThan(0);
+          const parsed = JSON.parse(logs[0]!) as { ok: boolean; errors: string[] };
+          expect(parsed.ok).toBe(false);
+          expect(parsed.errors[0]).toMatch(/Invalid baseDir/i);
+        }
+
+        await expect(
+          runVerifyCli(['--dir=dist', '--skip-browser'], badRoot),
+          `runVerifyCli non-json should reject projectRoot=${JSON.stringify(badRoot)}`,
+        ).rejects.toThrow(/Invalid baseDir/i);
+      }
+
+      // Invalid --chrome-path in --json mode also emits structured JSON error and returns 1
+      logs.length = 0;
+      errs.length = 0;
+      const badChromeExit = await runVerifyCli(['--dir=dist', '--chrome-path=C:chrome.exe', '--json']);
+      expect(badChromeExit).toBe(1);
+      expect(errs).toHaveLength(0);
+      const parsedChromeErr = JSON.parse(logs[0]!) as { ok: boolean; errors: string[] };
+      expect(parsedChromeErr.ok).toBe(false);
+      expect(parsedChromeErr.errors[0]).toMatch(/Invalid chromePath/i);
+    } finally {
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
   });
 });

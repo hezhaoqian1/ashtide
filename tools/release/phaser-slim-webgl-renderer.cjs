@@ -390,7 +390,7 @@ var WebGLRenderer = new Class({
         s.init(s.config);
     },
 
-    init: function (config)
+    init (config)
     {
         var s = this;
         var gl;
@@ -473,7 +473,7 @@ var WebGLRenderer = new Class({
         return s;
     },
 
-    boot: function ()
+    boot ()
     {
         var s = this;
 
@@ -525,7 +525,7 @@ var WebGLRenderer = new Class({
         }
     },
 
-    setExtensions: function ()
+    setExtensions ()
     {
         var gl = this.gl;
         var exts = gl.getSupportedExtensions() || [];
@@ -537,7 +537,7 @@ var WebGLRenderer = new Class({
         this.vaoExtension = (exts.indexOf(vaoString) > -1) ? gl.getExtension(vaoString) : null;
     },
 
-    setContextHandlers: function (contextLost, contextRestored)
+    setContextHandlers (contextLost, contextRestored)
     {
         var s = this;
         var canvas = s.canvas;
@@ -561,7 +561,7 @@ var WebGLRenderer = new Class({
         s.contextRestoredHandler = s.previousContextRestoredHandler = restored;
     },
 
-    dispatchContextLost: function (event)
+    dispatchContextLost (event)
     {
         this.contextLost = true;
 
@@ -575,7 +575,7 @@ var WebGLRenderer = new Class({
         preventDefault(event);
     },
 
-    dispatchContextRestored: function (event)
+    dispatchContextRestored (event)
     {
         var s = this;
         var gl = s.gl;
@@ -627,7 +627,7 @@ var WebGLRenderer = new Class({
         preventDefault(event);
     },
 
-    createTemporaryTextures: function ()
+    createTemporaryTextures ()
     {
         deleteTemporaryTextures(this);
 
@@ -653,7 +653,7 @@ var WebGLRenderer = new Class({
         }
     },
 
-    onResize: function (gameSize, baseSize)
+    onResize (gameSize, baseSize)
     {
         if (!baseSize)
         {
@@ -666,7 +666,7 @@ var WebGLRenderer = new Class({
         }
     },
 
-    resize: function (width, height)
+    resize (width, height)
     {
         var gl = this.gl;
 
@@ -689,7 +689,7 @@ var WebGLRenderer = new Class({
         return this;
     },
 
-    setProjectionMatrix: function (width, height)
+    setProjectionMatrix (width, height)
     {
         if (width !== this.projectionWidth || height !== this.projectionHeight)
         {
@@ -702,12 +702,12 @@ var WebGLRenderer = new Class({
         return this;
     },
 
-    resetProjectionMatrix: function ()
+    resetProjectionMatrix ()
     {
         return this.setProjectionMatrix(this.width, this.height);
     },
 
-    flush: function ()
+    flush ()
     {
         if (!this.contextLost && this.pipelines)
         {
@@ -715,10 +715,8 @@ var WebGLRenderer = new Class({
         }
     },
 
-    pushScissor: function (x, y, width, height, drawingBufferHeight)
+    pushScissor (x, y, width, height, drawingBufferHeight = this.drawingBufferHeight)
     {
-        if (drawingBufferHeight === undefined) { drawingBufferHeight = this.drawingBufferHeight; }
-
         var scissor = [ x, y, width, height ];
 
         this.scissorStack.push(scissor);
@@ -730,10 +728,8 @@ var WebGLRenderer = new Class({
         return scissor;
     },
 
-    setScissor: function (x, y, width, height, drawingBufferHeight)
+    setScissor (x, y, width, height, drawingBufferHeight = this.drawingBufferHeight)
     {
-        if (drawingBufferHeight === undefined) { drawingBufferHeight = this.drawingBufferHeight; }
-
         var gl = this.gl;
         var current = this.currentScissor;
         var setScissor = (width > 0 && height > 0);
@@ -751,7 +747,7 @@ var WebGLRenderer = new Class({
         }
     },
 
-    resetScissor: function ()
+    resetScissor ()
     {
         var gl = this.gl;
 
@@ -771,7 +767,7 @@ var WebGLRenderer = new Class({
         }
     },
 
-    popScissor: function ()
+    popScissor ()
     {
         var scissorStack = this.scissorStack;
 
@@ -787,12 +783,12 @@ var WebGLRenderer = new Class({
         this.currentScissor = scissor;
     },
 
-    hasActiveStencilMask: function ()
+    hasActiveStencilMask ()
     {
         return false;
     },
 
-    resetViewport: function ()
+    resetViewport ()
     {
         var gl = this.gl;
 
@@ -801,10 +797,8 @@ var WebGLRenderer = new Class({
         this.drawingBufferHeight = gl.drawingBufferHeight;
     },
 
-    setBlendMode: function (blendModeId, force)
+    setBlendMode (blendModeId, force = false)
     {
-        if (force === undefined) { force = false; }
-
         var gl = this.gl;
         var blendMode = this.blendModes[blendModeId];
 
@@ -837,7 +831,7 @@ var WebGLRenderer = new Class({
         return false;
     },
 
-    setProgram: function (program)
+    setProgram (program)
     {
         var nextProgram = program || null;
 
@@ -855,7 +849,7 @@ var WebGLRenderer = new Class({
         return false;
     },
 
-    createTextureFromSource: function (source, width, height, scaleMode, forceClamp)
+    createTextureFromSource (source, width, height, scaleMode, forceClamp)
     {
         if (source && source.compressed)
         {
@@ -876,7 +870,7 @@ var WebGLRenderer = new Class({
         );
     },
 
-    createTexture2D: function (mipLevel, minFilter, magFilter, wrapT, wrapS, format, pixels, width, height, pma, forceSize, flipY)
+    createTexture2D (mipLevel, minFilter, magFilter, wrapT, wrapS, format, pixels, width, height, pma, forceSize, flipY)
     {
         if (typeof width !== 'number') { width = pixels ? pixels.width : 1; }
         if (typeof height !== 'number') { height = pixels ? pixels.height : 1; }
@@ -884,14 +878,14 @@ var WebGLRenderer = new Class({
         return trackWrapper(this, 0, new WebGLTextureWrapper(this.gl, mipLevel, minFilter, magFilter, wrapT, wrapS, format, pixels, width, height, pma, forceSize, flipY));
     },
 
-    createVertexBuffer: function (initialDataOrSize, bufferUsage)
+    createVertexBuffer (initialDataOrSize, bufferUsage)
     {
         var gl = this.gl;
 
         return trackWrapper(this, 1, new WebGLBufferWrapper(gl, initialDataOrSize, gl.ARRAY_BUFFER, bufferUsage));
     },
 
-    preRenderCamera: function (camera)
+    preRenderCamera (camera)
     {
         if (camera.mask)
         {
@@ -934,7 +928,7 @@ var WebGLRenderer = new Class({
         }
     },
 
-    postRenderCamera: function (camera)
+    postRenderCamera (camera)
     {
         try
         {
@@ -991,7 +985,7 @@ var WebGLRenderer = new Class({
         camera.emit(CameraEvents.POST_RENDER, camera);
     },
 
-    preRender: function ()
+    preRender ()
     {
         if (this.contextLost)
         {
@@ -1033,7 +1027,7 @@ var WebGLRenderer = new Class({
         this.emit(Events.PRE_RENDER);
     },
 
-    render: function (scene, children, camera)
+    render (scene, children, camera)
     {
         if (this.contextLost)
         {
@@ -1096,7 +1090,7 @@ var WebGLRenderer = new Class({
         this.postRenderCamera(camera);
     },
 
-    postRender: function ()
+    postRender ()
     {
         if (this.contextLost)
         {
@@ -1108,10 +1102,8 @@ var WebGLRenderer = new Class({
         this.emit(Events.POST_RENDER);
     },
 
-    canvasToTexture: function (srcCanvas, dstTexture, noRepeat, flipY)
+    canvasToTexture (srcCanvas, dstTexture, noRepeat, flipY = false)
     {
-        if (flipY === undefined) { flipY = false; }
-
         var width = srcCanvas.width;
         var height = srcCanvas.height;
         var p = resolveTexParams(this, width, height, noRepeat, true);
@@ -1129,17 +1121,17 @@ var WebGLRenderer = new Class({
         return dstTexture;
     },
 
-    createCanvasTexture: function (srcCanvas, noRepeat, flipY)
+    createCanvasTexture (srcCanvas, noRepeat, flipY)
     {
         return this.canvasToTexture(srcCanvas, null, noRepeat, flipY);
     },
 
-    updateCanvasTexture: function (srcCanvas, dstTexture, flipY, noRepeat)
+    updateCanvasTexture (srcCanvas, dstTexture, flipY, noRepeat)
     {
         return this.canvasToTexture(srcCanvas, dstTexture, noRepeat, flipY);
     },
 
-    createUint8ArrayTexture: function (data, width, height)
+    createUint8ArrayTexture (data, width, height)
     {
         var gl = this.gl;
         var wrap = IsSizePowerOfTwo(width, height) ? gl.REPEAT : gl.CLAMP_TO_EDGE;
@@ -1147,7 +1139,7 @@ var WebGLRenderer = new Class({
         return this.createTexture2D(0, gl.NEAREST, gl.NEAREST, wrap, wrap, gl.RGBA, data, width, height);
     },
 
-    setTextureFilter: function (texture, filter)
+    setTextureFilter (texture, filter)
     {
         var gl = this.gl;
         var glFilter = (filter === 0) ? gl.LINEAR : gl.NEAREST;
@@ -1171,12 +1163,12 @@ var WebGLRenderer = new Class({
         return this;
     },
 
-    getMaxTextureSize: function ()
+    getMaxTextureSize ()
     {
         return this.config.maxTextureSize;
     },
 
-    destroy: function ()
+    destroy ()
     {
         var s = this;
 

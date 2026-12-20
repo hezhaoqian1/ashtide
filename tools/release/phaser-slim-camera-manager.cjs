@@ -29,6 +29,11 @@ function isDead (cm)
     return cm._destroyed || cm._destroying;
 }
 
+function isTearingDown (cm)
+{
+    return cm._destroyed || cm._destroying || cm._shuttingDown;
+}
+
 function initMain (cm, sys)
 {
     if (sys.settings.cameras)
@@ -49,23 +54,22 @@ var CameraManager = new Class({
 
     function CameraManager (scene)
     {
-        this.scene = scene;
-        this.systems = scene.sys;
-        this.roundPixels = scene.sys.game.config.roundPixels;
-        this.cameras = [];
-        this.main = undefined;
-        this.default = undefined;
-        this._shuttingDown = false;
-        this._destroying = false;
-        this._destroyed = false;
+        var s = this;
 
-        scene.sys.events.once(SceneEvents.BOOT, this.boot, this);
-        scene.sys.events.on(SceneEvents.START, this.start, this);
+        s.scene = scene;
+        s.systems = scene.sys;
+        s.roundPixels = scene.sys.game.config.roundPixels;
+        s.cameras = [];
+        s.main = s.default = undefined;
+        s._shuttingDown = s._destroying = s._destroyed = false;
+
+        scene.sys.events.once(SceneEvents.BOOT, s.boot, s);
+        scene.sys.events.on(SceneEvents.START, s.start, s);
     },
 
-    boot: function ()
+    boot ()
     {
-        if (isDead(this) || !this.systems)
+        if (isTearingDown(this) || !this.systems)
         {
             return;
         }
@@ -80,9 +84,9 @@ var CameraManager = new Class({
         sys.events.once(SceneEvents.DESTROY, this.destroy, this);
     },
 
-    start: function ()
+    start ()
     {
-        if (isDead(this) || !this.systems)
+        if (isTearingDown(this) || !this.systems)
         {
             return;
         }
@@ -98,14 +102,15 @@ var CameraManager = new Class({
         eventEmitter.once(SceneEvents.SHUTDOWN, this.shutdown, this);
     },
 
-    add: function (x, y, width, height, makeMain, name)
+    add (x = 0, y = 0, width, height, makeMain = false, name = '')
     {
-        if (x === undefined) { x = 0; }
-        if (y === undefined) { y = 0; }
+        if (isTearingDown(this) || !this.scene || !this.systems)
+        {
+            return null;
+        }
+
         if (width === undefined) { width = this.scene.sys.scale.width; }
         if (height === undefined) { height = this.scene.sys.scale.height; }
-        if (makeMain === undefined) { makeMain = false; }
-        if (name === undefined) { name = ''; }
 
         var camera = new Camera(x, y, width, height);
 
@@ -125,7 +130,7 @@ var CameraManager = new Class({
         return camera;
     },
 
-    getNextID: function ()
+    getNextID ()
     {
         var cameras = this.cameras;
         var testID = 1;
@@ -136,9 +141,7 @@ var CameraManager = new Class({
 
             for (var i = 0; i < cameras.length; i++)
             {
-                var camera = cameras[i];
-
-                if (camera && camera.id === testID)
+                if (cameras[i] && cameras[i].id === testID)
                 {
                     found = true;
                     break;
@@ -147,7 +150,7 @@ var CameraManager = new Class({
 
             if (found)
             {
-                testID = testID << 1;
+                testID <<= 1;
             }
             else
             {
@@ -158,10 +161,8 @@ var CameraManager = new Class({
         return 0;
     },
 
-    getTotal: function (isVisible)
+    getTotal (isVisible = false)
     {
-        if (isVisible === undefined) { isVisible = false; }
-
         var total = 0;
         var cameras = this.cameras;
 
@@ -176,8 +177,13 @@ var CameraManager = new Class({
         return total;
     },
 
-    render: function (renderer, displayList)
+    render (renderer, displayList)
     {
+        if (isTearingDown(this))
+        {
+            return;
+        }
+
         var scene = this.scene;
         var cameras = this.cameras;
 
@@ -196,7 +202,7 @@ var CameraManager = new Class({
         }
     },
 
-    getVisibleChildren: function (children, camera)
+    getVisibleChildren (children, camera)
     {
         var out = [];
 
@@ -213,16 +219,26 @@ var CameraManager = new Class({
         return out;
     },
 
-    update: function (time, delta)
+    update (time, delta)
     {
+        if (isTearingDown(this))
+        {
+            return;
+        }
+
         for (var i = 0; i < this.cameras.length; i++)
         {
             this.cameras[i].update(time, delta);
         }
     },
 
-    onResize: function (gameSize, baseSize, displaySize, previousWidth, previousHeight)
+    onResize (gameSize, baseSize, displaySize, previousWidth, previousHeight)
     {
+        if (isTearingDown(this))
+        {
+            return;
+        }
+
         for (var i = 0; i < this.cameras.length; i++)
         {
             var cam = this.cameras[i];
@@ -234,70 +250,76 @@ var CameraManager = new Class({
         }
     },
 
-    resize: function (width, height)
+    resize (width, height)
     {
+        if (isTearingDown(this))
+        {
+            return;
+        }
+
         for (var i = 0; i < this.cameras.length; i++)
         {
             this.cameras[i].setSize(width, height);
         }
     },
 
-    shutdown: function ()
+    shutdown ()
     {
-        if (this._shuttingDown)
+        var s = this;
+
+        if (s._shuttingDown || s._destroyed)
         {
             return;
         }
 
-        this._shuttingDown = true;
+        s._shuttingDown = true;
 
-        var sys = this.systems;
-        var cameras = this.cameras ? this.cameras.slice() : [];
+        var sys = s.systems;
+        var cameras = s.cameras ? s.cameras.slice() : [];
         var g = slimUnsupported.createGuard();
 
-        this.main = undefined;
+        s.main = undefined;
 
         try
         {
-            for (var i = 0; i < cameras.length; i++)
+            for (var cam of cameras)
             {
-                if (cameras[i])
-                {
-                    g.run(cameras[i].destroy, cameras[i]);
-                }
+                if (cam) { g.run(cam.destroy, cam); }
             }
         }
         finally
         {
-            this._shuttingDown = false;
-            this.main = undefined;
-            this.cameras = [];
+            s._shuttingDown = false;
+            s.main = undefined;
+            s.cameras = [];
 
             g.off(sys && sys.events, [
-                SceneEvents.UPDATE, this.update,
-                SceneEvents.SHUTDOWN, this.shutdown
-            ], this);
+                SceneEvents.UPDATE, s.update,
+                SceneEvents.SHUTDOWN, s.shutdown
+            ], s);
         }
 
         g.rethrow();
     },
 
-    destroy: function ()
+    destroy ()
     {
-        if (isDead(this))
+        var s = this;
+
+        if (isDead(s))
         {
             return;
         }
 
-        this._destroying = true;
+        s._destroying = true;
 
-        var sys = this.systems;
-        var defaultCam = this.default;
+        var sys = s.systems;
+        var defaultCam = s.default;
         var g = slimUnsupported.createGuard();
 
         try
         {
-            g.run(this.shutdown, this);
+            g.run(s.shutdown, s);
 
             if (defaultCam)
             {
@@ -306,22 +328,22 @@ var CameraManager = new Class({
         }
         finally
         {
-            this._destroyed = true;
-            this._destroying = false;
+            s._destroyed = true;
+            s._destroying = false;
 
             g.off(sys && sys.events, [
-                SceneEvents.BOOT, this.boot,
-                SceneEvents.START, this.start,
-                SceneEvents.UPDATE, this.update,
-                SceneEvents.SHUTDOWN, this.shutdown,
-                SceneEvents.DESTROY, this.destroy
-            ], this);
+                SceneEvents.BOOT, s.boot,
+                SceneEvents.START, s.start,
+                SceneEvents.UPDATE, s.update,
+                SceneEvents.SHUTDOWN, s.shutdown,
+                SceneEvents.DESTROY, s.destroy
+            ], s);
 
-            g.off(sys && sys.game && sys.game.scale, ScaleEvents.RESIZE, this.onResize, this);
+            g.off(sys && sys.game && sys.game.scale, ScaleEvents.RESIZE, s.onResize, s);
 
-            this.main = undefined;
-            this.cameras = [];
-            this.scene = this.systems = this.default = null;
+            s.main = undefined;
+            s.cameras = [];
+            s.scene = s.systems = s.default = null;
         }
 
         g.rethrow();

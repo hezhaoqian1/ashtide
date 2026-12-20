@@ -533,8 +533,8 @@ describe('Core Slice AI — #12 long_range_acceleration optional farPierceBonus 
     expect(behindBroken.hp).toBeLessThan(5_000);
   });
 
-  it('grants farPierceBonus strictly BEFORE #33 Terminal Execution so hit 1 is non-terminal and the true final hit triggers #33 terminal crit', () => {
-    const farPierce1 = makeLongRangeCard('test-lr-before-33', {
+  it('aligns farPierceBonus with #33 Terminal Execution (R77-1): evaluates #33 terminal hit first and grants farPierceBonus once on a far terminal hit without swallowing terminal crit or inflating starting pierce cap', () => {
+    const farPierce1 = makeLongRangeCard('test-lr-with-33', {
       farThreshold: 650,
       farDamageMultiplier: 1.16,
       farCritChanceBonus: 0,
@@ -544,8 +544,9 @@ describe('Core Slice AI — #12 long_range_acceleration optional farPierceBonus 
     });
     const pool = getFullCardPool([farPierce1]);
 
-    // ridgebreaker with spec.pierce = 1: #33 applies initialPierceDelta = -1 -> starting pierceLeft === 0!
-    // Combined with #12(farPierceBonus=1): hit 1 > 650u gains +1 pierce BEFORE #33 => NOT terminal!
+    // 1. ridgebreaker with spec.pierce = 1: #33 applies initialPierceDelta = -1 -> starting pierceLeft === 0!
+    // Combined with #12(farPierceBonus=1): hit 1 > 650u evaluates isLinearTerminal FIRST (gets #33 terminal crit!),
+    // THEN grants +1 far pierce once (farPierceGranted = true) to pierce into e2 (follow-through terminal crit), stopping before e3.
     const sFar = createArenaState(9840, 'ridgebreaker', [], {
       damage: 100,
       pierce: 1,
@@ -567,22 +568,44 @@ describe('Core Slice AI — #12 long_range_acceleration optional farPierceBonus 
     );
     expect(hitsFar.length).toBe(2);
 
-    // Hit 1 on e1: farPierceBonus incremented pierceLeft 0->1 BEFORE #33 => NOT terminal, NOT crit!
+    // Hit 1 on e1: isLinearTerminal evaluated FIRST => #33 terminal guaranteed crit (100 * 1.16 * 1.35 * 2.0 = 313.2)!
     const hit1 = hitsFar.find((h) => h.targetId === e1.id)!;
     expect(hit1).toBeDefined();
-    expect(hit1.isCrit).toBe(false);
-    expect(hit1.damage).toBeCloseTo(116, 4); // 100 * 1.16, no #33 1.35x, no 2.0x crit
+    expect(hit1.isCrit).toBe(true);
+    expect(hit1.damage).toBeCloseTo(313.2, 3);
 
-    // Hit 2 on e2: farPierceGranted already true => pierceLeft===0 => TRUE final pierce => #33 terminal crit!
+    // Hit 2 on e2: farPierceBonus pierced e1 -> e2 with pierceLeft===0 (farPierceGranted already true) => follow-through #33 terminal crit!
     const hit2 = hitsFar.find((h) => h.targetId === e2.id)!;
     expect(hit2).toBeDefined();
     expect(hit2.isCrit).toBe(true);
-    expect(hit2.damage).toBeGreaterThan(hit1.damage * 2.0); // 100 * 1.16 * 1.35 * 2.0 (strictly > 2x non-terminal)
+    expect(hit2.damage).toBeCloseTo(313.2, 3);
 
     // e3 remains untouched
     expect(e3.hp).toBe(5_000);
 
-    // Control inside farThreshold (distRoad = 450 <= 650): no far pierce granted -> Hit 1 IS immediately #33 terminal crit!
+    // 2. 3-target long-range column (680/740/800 + 860) with pierce=6 (#33 caps starting pierceLeft=2):
+    // Hits 1-2 do NOT inflate pierceLeft 2->3; Hit 3 strictly triggers #33 terminal crit and grants +1 into Hit 4!
+    const sCol = createArenaState(9842, 'ridgebreaker', [], {
+      damage: 100,
+      pierce: 6,
+      critChance: 0,
+      critMultiplier: 2.0,
+      pierceDamageRamp: 0,
+    });
+    sCol.cardMods.baseArmorShred = 0;
+    expect(applyUpgradeCard(sCol, 'ballistics-terminal-execution', pool)).toBe(true);
+    expect(applyUpgradeCard(sCol, farPierce1.id, pool)).toBe(true);
+    const colTargets = [680, 740, 800, 860, 920].map((d) =>
+      injectAsher(sCol, { x: TURRET_X, y: roadDistToY(d), hp: 5_000 }),
+    );
+    const colHits = fireSingleVolleyAndDrain(sCol).filter(
+      (e): e is Extract<SimEvent, { type: 'hit' }> => e.type === 'hit',
+    );
+    expect(colHits.length).toBe(4);
+    expect(colHits.map((h) => h.isCrit)).toEqual([false, false, true, true]);
+    expect(colTargets[4]!.hp).toBe(5_000);
+
+    // 3. Control inside farThreshold (distRoad = 450 <= 650): no far pierce granted -> Hit 1 IS immediately #33 terminal crit and stops!
     const sMid = createArenaState(9841, 'ridgebreaker', [], {
       damage: 100,
       pierce: 1,

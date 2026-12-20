@@ -18,13 +18,8 @@ var Contains = require('phaser/src/geom/rectangle/Contains.js');
 var GEOM_CONST = require('phaser/src/geom/const.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-function Rectangle (x, y, width, height)
+function Rectangle (x = 0, y = 0, width = 0, height = 0)
 {
-    if (x === undefined) { x = 0; }
-    if (y === undefined) { y = 0; }
-    if (width === undefined) { width = 0; }
-    if (height === undefined) { height = 0; }
-
     this.type = GEOM_CONST.RECTANGLE;
     this.x = x;
     this.y = y;
@@ -36,12 +31,12 @@ Rectangle.prototype = {
 
     constructor: Rectangle,
 
-    contains: function (x, y)
+    contains (x, y)
     {
         return Contains(this, x, y);
     },
 
-    setTo: function (x, y, width, height)
+    setTo (x, y, width, height)
     {
         this.x = x;
         this.y = y;
@@ -51,32 +46,28 @@ Rectangle.prototype = {
         return this;
     },
 
-    setEmpty: function ()
+    setEmpty ()
     {
         return this.setTo(0, 0, 0, 0);
     },
 
-    setPosition: function (x, y)
+    setPosition (x, y = x)
     {
-        if (y === undefined) { y = x; }
-
         this.x = x;
         this.y = y;
 
         return this;
     },
 
-    setSize: function (width, height)
+    setSize (width, height = width)
     {
-        if (height === undefined) { height = width; }
-
         this.width = width;
         this.height = height;
 
         return this;
     },
 
-    isEmpty: function ()
+    isEmpty ()
     {
         return (this.width <= 0 || this.height <= 0);
     }
@@ -92,8 +83,8 @@ slimUnsupported.attachPruned(
 Object.defineProperties(Rectangle.prototype, {
 
     left: {
-        get: function () { return this.x; },
-        set: function (value)
+        get () { return this.x; },
+        set (value)
         {
             this.width = (value >= this.right) ? 0 : (this.right - value);
             this.x = value;
@@ -101,16 +92,13 @@ Object.defineProperties(Rectangle.prototype, {
     },
 
     right: {
-        get: function () { return this.x + this.width; },
-        set: function (value)
-        {
-            this.width = (value <= this.x) ? 0 : (value - this.x);
-        }
+        get () { return this.x + this.width; },
+        set (value) { this.width = (value <= this.x) ? 0 : (value - this.x); }
     },
 
     top: {
-        get: function () { return this.y; },
-        set: function (value)
+        get () { return this.y; },
+        set (value)
         {
             this.height = (value >= this.bottom) ? 0 : (this.bottom - value);
             this.y = value;
@@ -118,21 +106,18 @@ Object.defineProperties(Rectangle.prototype, {
     },
 
     bottom: {
-        get: function () { return this.y + this.height; },
-        set: function (value)
-        {
-            this.height = (value <= this.y) ? 0 : (value - this.y);
-        }
+        get () { return this.y + this.height; },
+        set (value) { this.height = (value <= this.y) ? 0 : (value - this.y); }
     },
 
     centerX: {
-        get: function () { return this.x + (this.width / 2); },
-        set: function (value) { this.x = value - (this.width / 2); }
+        get () { return this.x + (this.width / 2); },
+        set (value) { this.x = value - (this.width / 2); }
     },
 
     centerY: {
-        get: function () { return this.y + (this.height / 2); },
-        set: function (value) { this.y = value - (this.height / 2); }
+        get () { return this.y + (this.height / 2); },
+        set (value) { this.y = value - (this.height / 2); }
     }
 
 });

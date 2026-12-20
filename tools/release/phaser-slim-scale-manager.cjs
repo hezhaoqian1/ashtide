@@ -36,6 +36,46 @@ var Size = require('phaser/src/structs/Size.js');
 var Vector2 = require('./phaser-slim-vector2.cjs');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+function parseDim (val, parentDim, winProp)
+{
+    if (typeof val !== 'string')
+    {
+        return val;
+    }
+
+    var n = parseInt(val, 10);
+
+    return val.slice(-1) !== '%' ? n : Math.floor((parentDim || window[winProp]) * (n / 100));
+}
+
+function floorBase (s)
+{
+    if (s.autoRound)
+    {
+        s.baseSize.width = Math.floor(s.baseSize.width);
+        s.baseSize.height = Math.floor(s.baseSize.height);
+    }
+}
+
+function readCanvasBounds (canvas, bounds, checkOnly)
+{
+    var rect = canvas.getBoundingClientRect();
+    var win = typeof window !== 'undefined' && window;
+    var docEl = typeof document !== 'undefined' && document.documentElement;
+    var x = rect.left + (win && win.pageXOffset || 0) - (docEl && docEl.clientLeft || 0);
+    var y = rect.top + (win && win.pageYOffset || 0) - (docEl && docEl.clientTop || 0);
+
+    if (checkOnly)
+    {
+        return x !== bounds.x || y !== bounds.y;
+    }
+
+    bounds.x = x;
+    bounds.y = y;
+    bounds.width = rect.width;
+    bounds.height = rect.height;
+}
+
 var ScaleManager = new Class({
 
     Extends: EventEmitter,
@@ -46,32 +86,25 @@ var ScaleManager = new Class({
     {
         EventEmitter.call(this);
 
-        this.game = game;
-        this.canvas = undefined;
-        this.canvasBounds = new Rectangle();
-        this.parent = null;
-        this.parentIsWindow = false;
-        this.parentSize = new Size();
-        this.gameSize = new Size();
-        this.baseSize = new Size();
-        this.displaySize = new Size();
-        this.scaleMode = CONST.SCALE_MODE.NONE;
-        this.zoom = 1;
-        this._resetZoom = false;
-        this.displayScale = new Vector2(1, 1);
-        this.autoRound = false;
-        this.autoCenter = CONST.CENTER.NO_CENTER;
-        this.orientation = CONST.ORIENTATION.LANDSCAPE;
-        this.fullscreen = undefined;
-        this.fullscreenTarget = null;
-        this._createdFullscreenTarget = false;
-        this.dirty = false;
-        this.resizeInterval = 500;
-        this._lastCheck = 0;
-        this._checkOrientation = false;
-        this._booted = false;
-        this._orientationTarget = null;
-        this.domlisteners = {
+        var s = this;
+
+        s.game = game;
+        s.canvas = s.fullscreen = undefined;
+        s.canvasBounds = new Rectangle();
+        s.parent = s.fullscreenTarget = s._orientationTarget = null;
+        s.parentSize = new Size();
+        s.gameSize = new Size();
+        s.baseSize = new Size();
+        s.displaySize = new Size();
+        s.scaleMode = CONST.SCALE_MODE.NONE;
+        s.zoom = 1;
+        s.displayScale = new Vector2(1, 1);
+        s.autoCenter = CONST.CENTER.NO_CENTER;
+        s.orientation = CONST.ORIENTATION.LANDSCAPE;
+        s.resizeInterval = 500;
+        s._lastCheck = 0;
+        s.parentIsWindow = s._resetZoom = s.autoRound = s._createdFullscreenTarget = s.dirty = s._checkOrientation = s._booted = s._destroying = s._destroyed = false;
+        s.domlisteners = {
             orientationChange: NOOP,
             windowResize: NOOP,
             fullScreenChange: NOOP,
@@ -79,83 +112,92 @@ var ScaleManager = new Class({
         };
     },
 
-    preBoot: function ()
+    preBoot ()
     {
         this.parseConfig(this.game.config);
-
         this.game.events.once(GameEvents.BOOT, this.boot, this);
     },
 
-    boot: function ()
+    boot ()
     {
-        if (this._booted || !this.game)
+        var s = this;
+
+        if (s._booted || s._destroyed || s._destroying || !s.game)
         {
             return;
         }
 
-        var scaleMode = this.scaleMode;
+        var scaleMode = s.scaleMode;
 
         if (scaleMode === CONST.SCALE_MODE.EXPAND)
         {
             slimUnsupported.unsupported('Scale.ScaleManager.EXPAND');
         }
 
-        this._booted = true;
+        s._booted = true;
 
-        var game = this.game;
+        var game = s.game;
 
         try
         {
-            this.canvas = game.canvas;
-            this.fullscreen = game.device.fullscreen;
+            s.canvas = game.canvas;
+            s.fullscreen = game.device.fullscreen;
 
             if (scaleMode !== CONST.SCALE_MODE.RESIZE)
             {
-                this.displaySize.setAspectMode(scaleMode);
+                s.displaySize.setAspectMode(scaleMode);
             }
 
             if (scaleMode === CONST.SCALE_MODE.NONE)
             {
-                this.resize(this.width, this.height);
+                s.resize(s.width, s.height);
             }
             else
             {
-                this.getParentBounds();
+                s.getParentBounds();
 
-                if (this.parentSize.width > 0 && this.parentSize.height > 0)
+                if (s.parentSize.width > 0 && s.parentSize.height > 0)
                 {
-                    this.displaySize.setParent(this.parentSize);
+                    s.displaySize.setParent(s.parentSize);
                 }
 
-                this.refresh();
+                s.refresh();
+            }
+
+            if (s.game)
+            {
+                game.events.on(GameEvents.PRE_STEP, s.step, s);
+                game.events.once(GameEvents.READY, s.refresh, s);
+                game.events.once(GameEvents.DESTROY, s.destroy, s);
+
+                s.startListeners();
             }
         }
         catch (err)
         {
-            this._booted = false;
+            s._booted = false;
+
+            var g = slimUnsupported.createGuard();
+
+            g.off(game && game.events, [
+                GameEvents.PRE_STEP, s.step,
+                GameEvents.READY, s.refresh,
+                GameEvents.DESTROY, s.destroy
+            ], s);
+
+            g.run(s.stopListeners, s);
 
             throw err;
         }
-
-        if (!this.game)
-        {
-            return;
-        }
-
-        game.events.on(GameEvents.PRE_STEP, this.step, this);
-        game.events.once(GameEvents.READY, this.refresh, this);
-        game.events.once(GameEvents.DESTROY, this.destroy, this);
-
-        this.startListeners();
     },
 
-    parseConfig: function (config)
+    parseConfig (config)
     {
-        this.getParent(config);
-        this.getParentBounds();
+        var s = this;
 
-        var width = config.width;
-        var height = config.height;
+        s.getParent(config);
+        s.getParentBounds();
+
         var scaleMode = config.scaleMode;
         var zoom = config.zoom;
         var autoRound = config.autoRound;
@@ -165,36 +207,13 @@ var ScaleManager = new Class({
             slimUnsupported.unsupported('Scale.ScaleManager.EXPAND');
         }
 
-        if (typeof width === 'string')
-        {
-            if (width.slice(-1) !== '%')
-            {
-                width = parseInt(width, 10);
-            }
-            else
-            {
-                var parentWidth = this.parentSize.width || window.innerWidth;
-                width = Math.floor(parentWidth * (parseInt(width, 10) / 100));
-            }
-        }
+        var width = parseDim(config.width, s.parentSize.width, 'innerWidth');
+        var height = parseDim(config.height, s.parentSize.height, 'innerHeight');
 
-        if (typeof height === 'string')
-        {
-            if (height.slice(-1) !== '%')
-            {
-                height = parseInt(height, 10);
-            }
-            else
-            {
-                var parentHeight = this.parentSize.height || window.innerHeight;
-                height = Math.floor(parentHeight * (parseInt(height, 10) / 100));
-            }
-        }
-
-        this.scaleMode = scaleMode;
-        this.autoRound = autoRound;
-        this.autoCenter = config.autoCenter;
-        this.resizeInterval = config.resizeInterval;
+        s.scaleMode = scaleMode;
+        s.autoRound = autoRound;
+        s.autoCenter = config.autoCenter;
+        s.resizeInterval = config.resizeInterval;
 
         if (autoRound)
         {
@@ -202,49 +221,44 @@ var ScaleManager = new Class({
             height = Math.floor(height);
         }
 
-        this.gameSize.setSize(width, height);
+        s.gameSize.setSize(width, height);
 
         if (zoom === CONST.ZOOM.MAX_ZOOM)
         {
             slimUnsupported.unsupported('Scale.ScaleManager.getMaxZoom');
         }
 
-        this.zoom = zoom;
+        s.zoom = zoom;
 
         if (zoom !== 1)
         {
-            this._resetZoom = true;
+            s._resetZoom = true;
         }
 
-        this.baseSize.setSize(width, height);
-
-        if (autoRound)
-        {
-            this.baseSize.width = Math.floor(this.baseSize.width);
-            this.baseSize.height = Math.floor(this.baseSize.height);
-        }
+        s.baseSize.setSize(width, height);
+        floorBase(s);
 
         if (config.minWidth > 0)
         {
-            this.displaySize.setMin(config.minWidth * zoom, config.minHeight * zoom);
+            s.displaySize.setMin(config.minWidth * zoom, config.minHeight * zoom);
         }
 
         if (config.maxWidth > 0)
         {
-            this.displaySize.setMax(config.maxWidth * zoom, config.maxHeight * zoom);
+            s.displaySize.setMax(config.maxWidth * zoom, config.maxHeight * zoom);
         }
 
-        this.displaySize.setSize(width, height);
+        s.displaySize.setSize(width, height);
 
         if (config.snapWidth > 0 || config.snapHeight > 0)
         {
-            this.displaySize.setSnap(config.snapWidth, config.snapHeight);
+            s.displaySize.setSnap(config.snapWidth, config.snapHeight);
         }
 
-        this.orientation = GetScreenOrientation(width, height);
+        s.orientation = GetScreenOrientation(width, height);
     },
 
-    getParent: function (config)
+    getParent (config)
     {
         var parent = config.parent;
 
@@ -262,22 +276,21 @@ var ScaleManager = new Class({
 
             if (this.parentIsWindow || DOMRect.height === 0)
             {
-                document.documentElement.style.height = '100%';
-                document.body.style.height = '100%';
+                document.documentElement.style.height = document.body.style.height = '100%';
 
                 DOMRect = this.parent.getBoundingClientRect();
 
                 if (!this.parentIsWindow && DOMRect.height === 0)
                 {
-                    this.parent.style.overflow = 'hidden';
-                    this.parent.style.width = '100%';
-                    this.parent.style.height = '100%';
+                    var st = this.parent.style;
+                    st.overflow = 'hidden';
+                    st.width = st.height = '100%';
                 }
             }
         }
     },
 
-    getParentBounds: function ()
+    getParentBounds ()
     {
         if (!this.parent)
         {
@@ -299,86 +312,64 @@ var ScaleManager = new Class({
         }
         else if (this.canvas && this.canvasBounds)
         {
-            var canvasBounds = this.canvasBounds;
-            var canvasRect = this.canvas.getBoundingClientRect();
-            var scrollX = (typeof window !== 'undefined' && window.pageXOffset) ? window.pageXOffset : 0;
-            var scrollY = (typeof window !== 'undefined' && window.pageYOffset) ? window.pageYOffset : 0;
-            var docEl = (typeof document !== 'undefined') ? document.documentElement : null;
-            var clientLeft = (docEl && docEl.clientLeft) ? docEl.clientLeft : 0;
-            var clientTop = (docEl && docEl.clientTop) ? docEl.clientTop : 0;
-            var rectX = canvasRect.left + scrollX - clientLeft;
-            var rectY = canvasRect.top + scrollY - clientTop;
-
-            if (rectX !== canvasBounds.x || rectY !== canvasBounds.y)
-            {
-                return true;
-            }
+            return readCanvasBounds(this.canvas, this.canvasBounds, true);
         }
 
         return false;
     },
 
-    setParentSize: function (width, height)
+    setParentSize (width, height)
     {
         this.parentSize.setSize(width, height);
 
         return this.refresh();
     },
 
-    setGameSize: function (width, height)
+    setGameSize (width, height)
     {
+        var s = this;
+
         if (!Number.isFinite(width) || !Number.isFinite(height))
         {
-            return this;
+            return s;
         }
 
-        var autoRound = this.autoRound;
-
-        if (autoRound)
+        if (s.autoRound)
         {
             width = Math.floor(width);
             height = Math.floor(height);
-        }
-
-        if (width <= 0 || height <= 0)
-        {
-            return this;
         }
 
         var aspectRatio = width / height;
 
-        if (!Number.isFinite(aspectRatio) || aspectRatio <= 0)
+        if (width <= 0 || height <= 0 || !Number.isFinite(aspectRatio) || aspectRatio <= 0)
         {
-            return this;
+            return s;
         }
 
-        var previousWidth = this.width;
-        var previousHeight = this.height;
+        var previousWidth = s.width;
+        var previousHeight = s.height;
 
-        this.gameSize.resize(width, height);
-        this.baseSize.resize(width, height);
+        s.gameSize.resize(width, height);
+        s.baseSize.resize(width, height);
+        floorBase(s);
 
-        if (autoRound)
+        s.displaySize.setAspectRatio(aspectRatio);
+
+        if (s.canvas)
         {
-            this.baseSize.width = Math.floor(this.baseSize.width);
-            this.baseSize.height = Math.floor(this.baseSize.height);
+            s.canvas.width = s.baseSize.width;
+            s.canvas.height = s.baseSize.height;
         }
 
-        this.displaySize.setAspectRatio(aspectRatio);
-
-        if (this.canvas)
-        {
-            this.canvas.width = this.baseSize.width;
-            this.canvas.height = this.baseSize.height;
-        }
-
-        return this.refresh(previousWidth, previousHeight);
+        return s.refresh(previousWidth, previousHeight);
     },
 
-    resize: function (width, height)
+    resize (width, height)
     {
-        var zoom = this.zoom;
-        var autoRound = this.autoRound;
+        var s = this;
+        var zoom = s.zoom;
+        var autoRound = s.autoRound;
 
         if (autoRound)
         {
@@ -386,24 +377,19 @@ var ScaleManager = new Class({
             height = Math.floor(height);
         }
 
-        var previousWidth = this.width;
-        var previousHeight = this.height;
+        var previousWidth = s.width;
+        var previousHeight = s.height;
 
-        this.gameSize.resize(width, height);
-        this.baseSize.resize(width, height);
+        s.gameSize.resize(width, height);
+        s.baseSize.resize(width, height);
+        floorBase(s);
 
-        if (autoRound)
+        s.displaySize.setSize(width * zoom, height * zoom);
+
+        if (s.canvas)
         {
-            this.baseSize.width = Math.floor(this.baseSize.width);
-            this.baseSize.height = Math.floor(this.baseSize.height);
-        }
-
-        this.displaySize.setSize(width * zoom, height * zoom);
-
-        if (this.canvas)
-        {
-            this.canvas.width = this.baseSize.width;
-            this.canvas.height = this.baseSize.height;
+            s.canvas.width = s.baseSize.width;
+            s.canvas.height = s.baseSize.height;
 
             var styleWidth = width * zoom;
             var styleHeight = height * zoom;
@@ -416,16 +402,16 @@ var ScaleManager = new Class({
 
             if (styleWidth !== width || styleHeight !== height)
             {
-                var style = this.canvas.style;
+                var style = s.canvas.style;
                 style.width = styleWidth + 'px';
                 style.height = styleHeight + 'px';
             }
         }
 
-        return this.refresh(previousWidth, previousHeight);
+        return s.refresh(previousWidth, previousHeight);
     },
 
-    setZoom: function (value)
+    setZoom (value)
     {
         this.zoom = value;
         this._resetZoom = true;
@@ -433,46 +419,42 @@ var ScaleManager = new Class({
         return this.refresh();
     },
 
-    setSnap: function (snapWidth, snapHeight)
+    setSnap (snapWidth = 0, snapHeight = snapWidth)
     {
-        if (snapWidth === undefined) { snapWidth = 0; }
-        if (snapHeight === undefined) { snapHeight = snapWidth; }
-
         this.displaySize.setSnap(snapWidth, snapHeight);
 
         return this.refresh();
     },
 
-    refresh: function (previousWidth, previousHeight)
+    refresh (previousWidth = this.width, previousHeight = this.height)
     {
-        if (previousWidth === undefined) { previousWidth = this.width; }
-        if (previousHeight === undefined) { previousHeight = this.height; }
+        var s = this;
 
-        if (!this.canvasBounds || !this.displayScale)
+        if (!s.canvasBounds || !s.displayScale)
         {
-            return this;
+            return s;
         }
 
-        this.updateScale();
-        this.updateBounds();
-        this.updateOrientation();
+        s.updateScale();
+        s.updateBounds();
+        s.updateOrientation();
 
-        if (!this.game || !this.canvasBounds || !this.displayScale)
+        if (!s.game || !s.canvasBounds || !s.displayScale)
         {
-            return this;
+            return s;
         }
 
-        var scaleX = (this.canvasBounds.width > 0) ? (this.baseSize.width / this.canvasBounds.width) : 1;
-        var scaleY = (this.canvasBounds.height > 0) ? (this.baseSize.height / this.canvasBounds.height) : 1;
+        s.displayScale.set(
+            s.canvasBounds.width > 0 ? s.baseSize.width / s.canvasBounds.width : 1,
+            s.canvasBounds.height > 0 ? s.baseSize.height / s.canvasBounds.height : 1
+        );
 
-        this.displayScale.set(scaleX, scaleY);
+        s.emit(Events.RESIZE, s.gameSize, s.baseSize, s.displaySize, previousWidth, previousHeight);
 
-        this.emit(Events.RESIZE, this.gameSize, this.baseSize, this.displaySize, previousWidth, previousHeight);
-
-        return this;
+        return s;
     },
 
-    updateOrientation: function ()
+    updateOrientation ()
     {
         if (this._checkOrientation)
         {
@@ -483,95 +465,74 @@ var ScaleManager = new Class({
             if (newOrientation !== this.orientation)
             {
                 this.orientation = newOrientation;
-
                 this.emit(Events.ORIENTATION_CHANGE, newOrientation);
             }
         }
     },
 
-    updateScale: function ()
+    updateScale ()
     {
-        var style = this.canvas ? this.canvas.style : null;
-        var width = this.gameSize.width;
-        var height = this.gameSize.height;
-        var styleWidth;
-        var styleHeight;
-        var zoom = this.zoom;
-        var autoRound = this.autoRound;
+        var s = this;
+        var mode = s.scaleMode;
+        var style = s.canvas ? s.canvas.style : null;
+        var ds = s.displaySize;
 
-        if (this.scaleMode === CONST.SCALE_MODE.NONE)
-        {
-            this.displaySize.setSize(width * zoom, height * zoom);
-
-            styleWidth = this.displaySize.width;
-            styleHeight = this.displaySize.height;
-
-            if (autoRound)
-            {
-                styleWidth = Math.floor(styleWidth);
-                styleHeight = Math.floor(styleHeight);
-            }
-
-            if (this._resetZoom)
-            {
-                if (style)
-                {
-                    style.width = styleWidth + 'px';
-                    style.height = styleHeight + 'px';
-                }
-                this._resetZoom = false;
-            }
-        }
-        else if (this.scaleMode === CONST.SCALE_MODE.RESIZE)
-        {
-            this.displaySize.setSize(this.parentSize.width, this.parentSize.height);
-            this.gameSize.setSize(this.displaySize.width, this.displaySize.height);
-            this.baseSize.setSize(this.displaySize.width, this.displaySize.height);
-
-            styleWidth = this.displaySize.width;
-            styleHeight = this.displaySize.height;
-
-            if (autoRound)
-            {
-                styleWidth = Math.floor(styleWidth);
-                styleHeight = Math.floor(styleHeight);
-            }
-
-            if (this.canvas)
-            {
-                this.canvas.width = styleWidth;
-                this.canvas.height = styleHeight;
-            }
-        }
-        else if (this.scaleMode === CONST.SCALE_MODE.EXPAND)
+        if (mode === CONST.SCALE_MODE.EXPAND)
         {
             slimUnsupported.unsupported('Scale.ScaleManager.EXPAND');
         }
+
+        if (mode === CONST.SCALE_MODE.NONE)
+        {
+            ds.setSize(s.gameSize.width * s.zoom, s.gameSize.height * s.zoom);
+        }
         else
         {
-            this.displaySize.setSize(this.parentSize.width, this.parentSize.height);
+            ds.setSize(s.parentSize.width, s.parentSize.height);
 
-            styleWidth = this.displaySize.width;
-            styleHeight = this.displaySize.height;
-
-            if (autoRound)
+            if (mode === CONST.SCALE_MODE.RESIZE)
             {
-                styleWidth = Math.floor(styleWidth);
-                styleHeight = Math.floor(styleHeight);
+                s.gameSize.setSize(ds.width, ds.height);
+                s.baseSize.setSize(ds.width, ds.height);
             }
+        }
 
+        var styleWidth = ds.width;
+        var styleHeight = ds.height;
+
+        if (s.autoRound)
+        {
+            styleWidth = Math.floor(styleWidth);
+            styleHeight = Math.floor(styleHeight);
+        }
+
+        if (mode === CONST.SCALE_MODE.RESIZE)
+        {
+            if (s.canvas)
+            {
+                s.canvas.width = styleWidth;
+                s.canvas.height = styleHeight;
+            }
+        }
+        else if (mode !== CONST.SCALE_MODE.NONE || s._resetZoom)
+        {
             if (style)
             {
                 style.width = styleWidth + 'px';
                 style.height = styleHeight + 'px';
             }
+
+            if (mode === CONST.SCALE_MODE.NONE)
+            {
+                s._resetZoom = false;
+            }
         }
 
-        this.getParentBounds();
-        this.updateCenter();
+        s.getParentBounds();
+        s.updateCenter();
     },
 
-    updateCenter: function ()
+    updateCenter ()
     {
         var autoCenter = this.autoCenter;
 
@@ -583,110 +544,97 @@ var ScaleManager = new Class({
         var canvas = this.canvas;
         var style = canvas.style;
         var bounds = canvas.getBoundingClientRect();
-        var offsetX = Math.floor((this.parentSize.width - bounds.width) / 2);
-        var offsetY = Math.floor((this.parentSize.height - bounds.height) / 2);
-
-        if (autoCenter === CONST.CENTER.CENTER_HORIZONTALLY)
-        {
-            offsetY = 0;
-        }
-        else if (autoCenter === CONST.CENTER.CENTER_VERTICALLY)
-        {
-            offsetX = 0;
-        }
+        var offsetX = autoCenter === CONST.CENTER.CENTER_VERTICALLY ? 0 : Math.floor((this.parentSize.width - bounds.width) / 2);
+        var offsetY = autoCenter === CONST.CENTER.CENTER_HORIZONTALLY ? 0 : Math.floor((this.parentSize.height - bounds.height) / 2);
 
         style.marginLeft = offsetX + 'px';
         style.marginTop = offsetY + 'px';
     },
 
-    updateBounds: function ()
+    updateBounds ()
     {
-        if (!this.canvas || !this.canvasBounds)
+        if (this.canvas && this.canvasBounds)
+        {
+            readCanvasBounds(this.canvas, this.canvasBounds, false);
+        }
+    },
+
+    transformX (pageX)
+    {
+        return (this.canvasBounds && this.displayScale) ? (pageX - this.canvasBounds.left) * this.displayScale.x : 0;
+    },
+
+    transformY (pageY)
+    {
+        return (this.canvasBounds && this.displayScale) ? (pageY - this.canvasBounds.top) * this.displayScale.y : 0;
+    },
+
+    startListeners ()
+    {
+        var s = this;
+
+        if (!s.game || s._destroyed || s._destroying)
         {
             return;
         }
 
-        var bounds = this.canvasBounds;
-        var clientRect = this.canvas.getBoundingClientRect();
-        var scrollX = (typeof window !== 'undefined' && window.pageXOffset) ? window.pageXOffset : 0;
-        var scrollY = (typeof window !== 'undefined' && window.pageYOffset) ? window.pageYOffset : 0;
-        var docEl = (typeof document !== 'undefined') ? document.documentElement : null;
-        var clientLeft = (docEl && docEl.clientLeft) ? docEl.clientLeft : 0;
-        var clientTop = (docEl && docEl.clientTop) ? docEl.clientTop : 0;
+        s.stopListeners();
 
-        bounds.x = clientRect.left + scrollX - clientLeft;
-        bounds.y = clientRect.top + scrollY - clientTop;
-        bounds.width = clientRect.width;
-        bounds.height = clientRect.height;
-    },
+        var listeners = s.domlisteners;
 
-    transformX: function (pageX)
-    {
-        if (!this.canvasBounds || !this.displayScale)
+        var onOrientationChange = function ()
         {
-            return 0;
-        }
-
-        return (pageX - this.canvasBounds.left) * this.displayScale.x;
-    },
-
-    transformY: function (pageY)
-    {
-        if (!this.canvasBounds || !this.displayScale)
-        {
-            return 0;
-        }
-
-        return (pageY - this.canvasBounds.top) * this.displayScale.y;
-    },
-
-    startListeners: function ()
-    {
-        if (!this.game)
-        {
-            return;
-        }
-
-        this.stopListeners();
-
-        var _this = this;
-        var listeners = this.domlisteners;
-
-        listeners.orientationChange = function ()
-        {
-            _this.getParentBounds();
-            _this._checkOrientation = true;
-            _this.dirty = true;
-            _this.refresh();
+            s.getParentBounds();
+            s._checkOrientation = s.dirty = true;
+            s.refresh();
         };
 
-        listeners.windowResize = function ()
+        var onWindowResize = function ()
         {
-            _this.updateBounds();
-            _this.dirty = true;
+            s.updateBounds();
+            s.dirty = true;
         };
 
         var ori = typeof screen !== 'undefined' && screen.orientation;
         var win = typeof window !== 'undefined' ? window : null;
 
-        if (ori && ori.addEventListener && ori.removeEventListener)
+        try
         {
-            this._orientationTarget = ori;
-            ori.addEventListener('change', listeners.orientationChange, false);
-        }
-        else if (win && win.addEventListener)
-        {
-            this._orientationTarget = win;
-            win.addEventListener('orientationchange', listeners.orientationChange, false);
-        }
+            if (ori && ori.addEventListener && ori.removeEventListener)
+            {
+                ori.addEventListener('change', onOrientationChange, false);
+                listeners.orientationChange = onOrientationChange;
+                s._orientationTarget = ori;
+            }
+            else if (win && win.addEventListener)
+            {
+                win.addEventListener('orientationchange', onOrientationChange, false);
+                listeners.orientationChange = onOrientationChange;
+                s._orientationTarget = win;
+            }
 
-        if (win && win.addEventListener)
+            if (win && win.addEventListener)
+            {
+                win.addEventListener('resize', onWindowResize, false);
+                listeners.windowResize = onWindowResize;
+            }
+        }
+        catch (err)
         {
-            win.addEventListener('resize', listeners.windowResize, false);
+            try
+            {
+                s.stopListeners();
+            }
+            catch (_e)
+            {
+                // Preserve original addEventListener error.
+            }
+
+            throw err;
         }
     },
 
-    step: function (time, delta)
+    step (time, delta)
     {
         if (!this.parent)
         {
@@ -707,105 +655,102 @@ var ScaleManager = new Class({
         }
     },
 
-    stopListeners: function ()
+    stopListeners ()
     {
         var listeners = this.domlisteners;
         var target = this._orientationTarget;
         var win = typeof window !== 'undefined' ? window : null;
+        var g = slimUnsupported.createGuard();
 
-        if (target && listeners.orientationChange !== NOOP && target.removeEventListener)
+        try
         {
-            target.removeEventListener(target === win ? 'orientationchange' : 'change', listeners.orientationChange, false);
+            if (target && listeners.orientationChange !== NOOP && target.removeEventListener)
+            {
+                g.run(target.removeEventListener, target, target === win ? 'orientationchange' : 'change', listeners.orientationChange, false);
+            }
+
+            if (listeners.windowResize !== NOOP && win && win.removeEventListener)
+            {
+                g.run(win.removeEventListener, win, 'resize', listeners.windowResize, false);
+            }
+        }
+        finally
+        {
+            listeners.orientationChange = listeners.windowResize = NOOP;
+            this._orientationTarget = null;
         }
 
-        if (listeners.windowResize !== NOOP && win && win.removeEventListener)
-        {
-            win.removeEventListener('resize', listeners.windowResize, false);
-        }
-
-        listeners.orientationChange = NOOP;
-        listeners.windowResize = NOOP;
-        this._orientationTarget = null;
+        g.rethrow();
     },
 
-    destroy: function ()
+    destroy ()
     {
-        if (!this.game)
+        var s = this;
+
+        if (s._destroyed || s._destroying || !s.game)
         {
             return;
         }
 
-        this.removeAllListeners();
-        this.stopListeners();
+        s._destroying = true;
 
-        if (this.game.events)
+        var game = s.game;
+        var ev = game.events;
+        var g = slimUnsupported.createGuard();
+
+        try
         {
-            this.game.events.off(GameEvents.BOOT, this.boot, this);
-            this.game.events.off(GameEvents.PRE_STEP, this.step, this);
-            this.game.events.off(GameEvents.READY, this.refresh, this);
-            this.game.events.off(GameEvents.DESTROY, this.destroy, this);
+            g.run(s.removeAllListeners, s);
+            g.run(s.stopListeners, s);
+            g.off(ev, [
+                GameEvents.BOOT, s.boot,
+                GameEvents.PRE_STEP, s.step,
+                GameEvents.READY, s.refresh,
+                GameEvents.DESTROY, s.destroy
+            ], s);
+
+            for (var size of [ s.parentSize, s.gameSize, s.baseSize, s.displaySize ])
+            {
+                if (size) { g.run(size.destroy, size); }
+            }
+        }
+        finally
+        {
+            s._destroyed = true;
+            s._destroying = false;
+            s._booted = false;
+            s.game = s.canvas = s.canvasBounds = s.parent = s.fullscreenTarget = null;
         }
 
-        this._booted = false;
-        this.game = null;
-        this.canvas = null;
-        this.canvasBounds = null;
-        this.parent = null;
-        this.fullscreenTarget = null;
-
-        this.parentSize.destroy();
-        this.gameSize.destroy();
-        this.baseSize.destroy();
-        this.displaySize.destroy();
+        g.rethrow();
     },
 
     isFullscreen: {
-        get: function ()
-        {
-            return Boolean(this.fullscreen && this.fullscreen.active);
-        }
+        get () { return Boolean(this.fullscreen && this.fullscreen.active); }
     },
 
     width: {
-        get: function ()
-        {
-            return this.gameSize.width;
-        }
+        get () { return this.gameSize.width; }
     },
 
     height: {
-        get: function ()
-        {
-            return this.gameSize.height;
-        }
+        get () { return this.gameSize.height; }
     },
 
     isPortrait: {
-        get: function ()
-        {
-            return this.orientation === CONST.ORIENTATION.PORTRAIT;
-        }
+        get () { return this.orientation === CONST.ORIENTATION.PORTRAIT; }
     },
 
     isLandscape: {
-        get: function ()
-        {
-            return this.orientation === CONST.ORIENTATION.LANDSCAPE;
-        }
+        get () { return this.orientation === CONST.ORIENTATION.LANDSCAPE; }
     },
 
     isGamePortrait: {
-        get: function ()
-        {
-            return this.height > this.width;
-        }
+        get () { return this.height > this.width; }
     },
 
     isGameLandscape: {
-        get: function ()
-        {
-            return this.width > this.height;
-        }
+        get () { return this.width > this.height; }
     }
 
 });

@@ -10,6 +10,7 @@ import {
   gzipSync,
   inflateRawSync,
 } from 'node:zlib';
+import { PathCollisionTrie } from './path-safety.ts';
 import { buildGzipCacheKey, compareCodePoint } from './repro.ts';
 import { crc32, normalizeZipEntryPath } from './zip.ts';
 
@@ -214,8 +215,7 @@ export function generatePrecompressedSidecars(
     throw new Error(`Invalid brotli quality=${String(brotliQuality)}: expected integer in [0, 11]`);
   }
 
-  const existingLower = new Set<string>();
-  const existingDirs = new Map<string, string>();
+  const pathTrie = new PathCollisionTrie();
   const normalizedInputs: PrecompressInputEntry[] = [];
   for (let i = 0; i < entries.length; i += 1) {
     const item = entries[i]!;
@@ -226,26 +226,23 @@ export function generatePrecompressedSidecars(
       const detail = err instanceof Error ? err.message : String(err);
       throw new Error(`Unsafe input path for precompression: "${item.relativePath}" (${detail})`);
     }
-    const segments = relPath.split('/');
-    const foldKey = relPath.toLowerCase();
-    if (existingLower.has(foldKey) || existingDirs.has(foldKey)) {
-      throw new Error(`Duplicate or colliding input path for precompression: "${relPath}"`);
-    }
-    for (let s = 1; s < segments.length; s += 1) {
-      const dirPrefix = segments.slice(0, s).join('/');
-      const dirKey = dirPrefix.toLowerCase();
-      if (existingLower.has(dirKey)) {
-        throw new Error(`Input path "${relPath}" collides with file "${dirKey}"`);
+    const collision = pathTrie.register(relPath, false, false);
+    if (!collision.ok) {
+      switch (collision.kind) {
+        case 'file-dir-collision':
+          if (collision.collidingFile !== undefined) {
+            throw new Error(`Input path "${relPath}" collides with file "${collision.collidingFile}"`);
+          }
+          throw new Error(`Duplicate or colliding input path for precompression: "${relPath}"`);
+        case 'dir-case-collision':
+          throw new Error(
+            `Case-colliding directory path "${collision.incomingDir}" conflicts with "${collision.existingDir}" for precompression`,
+          );
+        case 'duplicate-file':
+        case 'duplicate-explicit-dir':
+          throw new Error(`Duplicate or colliding input path for precompression: "${relPath}"`);
       }
-      const prevDir = existingDirs.get(dirKey);
-      if (prevDir !== undefined && prevDir !== dirPrefix) {
-        throw new Error(
-          `Case-colliding directory path "${dirPrefix}" conflicts with "${prevDir}" for precompression`,
-        );
-      }
-      existingDirs.set(dirKey, dirPrefix);
     }
-    existingLower.add(foldKey);
     normalizedInputs.push({
       relativePath: relPath,
       data: item.data,
@@ -276,20 +273,12 @@ export function generatePrecompressedSidecars(
     const brPath = `${item.relativePath}.br`;
     const gzFold = gzPath.toLowerCase();
     const brFold = brPath.toLowerCase();
-    if (
-      existingLower.has(gzFold) ||
-      existingDirs.has(gzFold) ||
-      emittedLower.has(gzFold)
-    ) {
+    if (pathTrie.hasPath(gzPath) || emittedLower.has(gzFold)) {
       throw new Error(
         `Precompressed sidecar "${gzPath}" collides with an existing artifact or directory in dist`,
       );
     }
-    if (
-      existingLower.has(brFold) ||
-      existingDirs.has(brFold) ||
-      emittedLower.has(brFold)
-    ) {
+    if (pathTrie.hasPath(brPath) || emittedLower.has(brFold)) {
       throw new Error(
         `Precompressed sidecar "${brPath}" collides with an existing artifact or directory in dist`,
       );

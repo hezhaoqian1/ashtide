@@ -6140,23 +6140,23 @@ export class CanvasRenderer implements CanvasStrobeGate {
   private trackedParticleCount = 0;
 
   get globalBrightCooldownMs(): number {
-    return this._globalBrightCooldownMs;
+    return CanvasRenderer.sanitizeBrightCooldownMs(this._globalBrightCooldownMs);
   }
 
   get critSlashBrightCooldownMs(): number {
-    return this._critSlashBrightCooldownMs;
+    return CanvasRenderer.sanitizeBrightCooldownMs(this._critSlashBrightCooldownMs);
   }
 
   get normalBaselineBrightCooldownMs(): number {
-    return this._normalBaselineBrightCooldownMs;
+    return CanvasRenderer.sanitizeBrightCooldownMs(this._normalBaselineBrightCooldownMs);
   }
 
   get particleBrightCooldownMs(): number {
-    return this._particleBrightCooldownMs;
+    return CanvasRenderer.sanitizeBrightCooldownMs(this._particleBrightCooldownMs);
   }
 
   get muzzleFlashBrightCooldownMs(): number {
-    return this._muzzleFlashBrightCooldownMs;
+    return CanvasRenderer.sanitizeBrightCooldownMs(this._muzzleFlashBrightCooldownMs);
   }
 
   get throttledCategoryInv(): number {
