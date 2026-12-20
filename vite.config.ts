@@ -238,6 +238,18 @@ export const PHASER_SLIM_CONFIG = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-config.cjs',
 );
+export const PHASER_SLIM_VISIBILITY_HANDLER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-visibility-handler.cjs',
+);
+export const PHASER_SLIM_TIME_STEP = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-time-step.cjs',
+);
+export const PHASER_SLIM_RAF = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-raf.cjs',
+);
 export const PHASER_SLIM_KEYBOARD_PLUGIN = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-keyboard-plugin.cjs',
@@ -590,6 +602,11 @@ export function createPhaserSlimInternalsPlugin(
   const slimKeyboardManager = resolveSlimTarget('tools/release/phaser-slim-keyboard-manager.cjs');
   const slimPointer = resolveSlimTarget('tools/release/phaser-slim-pointer.cjs');
   const slimConfig = resolveSlimTarget('tools/release/phaser-slim-config.cjs');
+  const slimVisibilityHandler = resolveSlimTarget(
+    'tools/release/phaser-slim-visibility-handler.cjs',
+  );
+  const slimTimeStep = resolveSlimTarget('tools/release/phaser-slim-time-step.cjs');
+  const slimRaf = resolveSlimTarget('tools/release/phaser-slim-raf.cjs');
   const slimKeyboardPlugin = resolveSlimTarget('tools/release/phaser-slim-keyboard-plugin.cjs');
   const slimText = resolveSlimTarget('tools/release/phaser-slim-text.cjs');
   const slimTextStyle = resolveSlimTarget('tools/release/phaser-slim-text-style.cjs');
@@ -681,6 +698,9 @@ export function createPhaserSlimInternalsPlugin(
     ['input/keyboard/KeyboardManager.js', slimKeyboardManager],
     ['input/Pointer.js', slimPointer],
     ['core/Config.js', slimConfig],
+    ['core/VisibilityHandler.js', slimVisibilityHandler],
+    ['core/TimeStep.js', slimTimeStep],
+    ['dom/RequestAnimationFrame.js', slimRaf],
     ['input/keyboard/KeyboardPlugin.js', slimKeyboardPlugin],
     ['gameobjects/text/Text.js', slimText],
     ['gameobjects/text/TextStyle.js', slimTextStyle],
