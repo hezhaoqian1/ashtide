@@ -5871,12 +5871,39 @@ function drawDamageNumbers(
   ctx.restore();
 }
 
+interface MinimalHudTextCache {
+  tide: number;
+  totalTides: number;
+  wide: boolean;
+  tideText: string;
+  kills: number;
+  killsText: string;
+  hitstopMs: number;
+  hitstopText: string;
+}
+
+function createMinimalHudTextCache(): MinimalHudTextCache {
+  return {
+    tide: -1,
+    totalTides: -1,
+    wide: false,
+    tideText: '',
+    kills: -1,
+    killsText: '',
+    hitstopMs: -1,
+    hitstopText: '',
+  };
+}
+
+const DEFAULT_MINIMAL_HUD_TEXT_CACHE: MinimalHudTextCache = createMinimalHudTextCache();
+
 function drawMinimalHud(
   ctx: CanvasRenderingContext2D,
   snapshot: RenderWorldSnapshot,
   road: RenderRoadBounds,
   width: number,
   pipeline: FeedbackPipeline,
+  textCache: MinimalHudTextCache = DEFAULT_MINIMAL_HUD_TEXT_CACHE,
 ): void {
   const pad = 16;
   const minReadablePanelW = 96;
@@ -6004,6 +6031,23 @@ function drawMinimalHud(
         ? Math.round(hitstop.remainingMs)
         : 0;
 
+    if (
+      textCache.tide !== safeTide ||
+      textCache.totalTides !== safeTotalTides ||
+      textCache.wide !== isWideRight
+    ) {
+      textCache.tide = safeTide;
+      textCache.totalTides = safeTotalTides;
+      textCache.wide = isWideRight;
+      textCache.tideText = isWideRight
+        ? `第 ${safeTide} / ${safeTotalTides} 潮`
+        : `第 ${safeTide}/${safeTotalTides} 潮`;
+    }
+    if (textCache.kills !== safeKills) {
+      textCache.kills = safeKills;
+      textCache.killsText = `击破 ${safeKills}`;
+    }
+
     let progX: number;
     let progY: number;
     let progW: number;
@@ -6012,7 +6056,7 @@ function drawMinimalHud(
       const tideMaxW = inlineRow1Hitstop ? Math.max(48, rightW - 90) : rightW - 24;
       ctx.fillStyle = PALETTE.hud.textPrimary;
       ctx.font = '800 16px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText(`第 ${safeTide} / ${safeTotalTides} 潮`, rx + 12, pad + 10, tideMaxW);
+      ctx.fillText(textCache.tideText, rx + 12, pad + 10, tideMaxW);
 
       const progOffset = Math.min(104, Math.max(90, Math.floor(rightW * 0.48)));
       progX = rx + progOffset;
@@ -6021,16 +6065,16 @@ function drawMinimalHud(
 
       ctx.fillStyle = PALETTE.hud.textMuted;
       ctx.font = '700 12px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText(`击破 ${safeKills}`, rx + 12, pad + 38, progOffset - 18);
+      ctx.fillText(textCache.killsText, rx + 12, pad + 38, progOffset - 18);
     } else {
       const compactMaxW = Math.max(16, rightW - 20);
       ctx.fillStyle = PALETTE.hud.textPrimary;
       ctx.font = '800 13px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText(`第 ${safeTide}/${safeTotalTides} 潮`, rx + 10, pad + 8, compactMaxW);
+      ctx.fillText(textCache.tideText, rx + 10, pad + 8, compactMaxW);
 
       ctx.fillStyle = PALETTE.hud.textMuted;
       ctx.font = '700 11px "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText(`击破 ${safeKills}`, rx + 10, pad + 27, compactMaxW);
+      ctx.fillText(textCache.killsText, rx + 10, pad + 27, compactMaxW);
 
       progX = rx + 10;
       progY = inlineHitstop ? pad + 42 : pad + 47;
@@ -6046,18 +6090,22 @@ function drawMinimalHud(
     strokeRectPath(ctx, progX, progY, progW, 7);
 
     if (hitstopFrozen) {
+      if (textCache.hitstopMs !== safeHitstopMs) {
+        textCache.hitstopMs = safeHitstopMs;
+        textCache.hitstopText = `顿帧 ${safeHitstopMs}ms`;
+      }
       ctx.fillStyle = PALETTE.damageNumber.crit;
       ctx.textAlign = 'right';
       if (hitstopFitsBelow) {
         ctx.font = '700 12px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-        ctx.fillText(`顿帧 ${safeHitstopMs}ms`, width - pad, pad + 74, rightW);
+        ctx.fillText(textCache.hitstopText, width - pad, pad + 74, rightW);
       } else if (inlineRow1Hitstop) {
         ctx.font = '700 11px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-        ctx.fillText(`顿帧 ${safeHitstopMs}ms`, rx + rightW - 10, pad + 12, 64);
+        ctx.fillText(textCache.hitstopText, rx + rightW - 10, pad + 12, 64);
       } else {
         ctx.font = '700 10px "Bahnschrift", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
         ctx.fillText(
-          `顿帧 ${safeHitstopMs}ms`,
+          textCache.hitstopText,
           rx + rightW - 10,
           pad + 53,
           Math.max(16, rightW - 20),
@@ -6138,6 +6186,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
   private readonly trackedParticleIds = new Int32Array(PARTICLE_DECISION_RING_CAPACITY).fill(-1);
   private readonly trackedParticleAges = new Float64Array(PARTICLE_DECISION_RING_CAPACITY);
   private trackedParticleCount = 0;
+  private readonly minimalHudTextCache: MinimalHudTextCache = createMinimalHudTextCache();
 
   get globalBrightCooldownMs(): number {
     return CanvasRenderer.sanitizeBrightCooldownMs(this._globalBrightCooldownMs);
@@ -6258,6 +6307,14 @@ export class CanvasRenderer implements CanvasStrobeGate {
     this.trackedItemIds.fill(-1);
     this.trackedParticleCount = 0;
     this.trackedParticleIds.fill(-1);
+    this.minimalHudTextCache.tide = -1;
+    this.minimalHudTextCache.totalTides = -1;
+    this.minimalHudTextCache.wide = false;
+    this.minimalHudTextCache.tideText = '';
+    this.minimalHudTextCache.kills = -1;
+    this.minimalHudTextCache.killsText = '';
+    this.minimalHudTextCache.hitstopMs = -1;
+    this.minimalHudTextCache.hitstopText = '';
   }
 
   private markDecisionSeen(
@@ -7245,7 +7302,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
     ctx.restore();
 
     if (showMinimalHud) {
-      drawMinimalHud(ctx, snapshot, road, width, pipeline);
+      drawMinimalHud(ctx, snapshot, road, width, pipeline, this.minimalHudTextCache);
     }
 
     ctx.restore();
