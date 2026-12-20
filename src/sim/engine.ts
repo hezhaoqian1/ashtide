@@ -11393,6 +11393,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 !shieldBlockedPierce &&
                 isBladeOutTerminal &&
                 canRefundTerminalPierceExpansion(state, proj);
+              if (shieldBlockedPierce) {
+                proj.pierceLeft = 0;
+              }
               onMainHitAsherExpansion(
                 state,
                 asher,
@@ -11434,9 +11437,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
               }
 
-              if (shieldBlockedPierce) {
-                proj.pierceLeft = 0;
-              }
               if (!shieldBlockedPierce && isBladeOutTerminal && asher.hp <= 0) {
                 tryRefundTerminalPierceExpansion(state, proj);
               }
@@ -11814,6 +11814,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               !shieldBlockedPierce &&
               isHoverTerminal &&
               canRefundTerminalPierceExpansion(state, proj);
+            if (shieldBlockedPierce) {
+              proj.pierceLeft = 0;
+            }
             onMainHitAsherExpansion(
               state,
               asher,
@@ -11855,9 +11858,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               hoverSortOriginX = proj.x;
               hoverSortOriginY = proj.y;
               insertionSortHoverTargetsByDistSq(m + 1);
-            }
-            if (shieldBlockedPierce) {
-              proj.pierceLeft = 0;
             }
             if (!shieldBlockedPierce && isHoverTerminal && asher.hp <= 0) {
               tryRefundTerminalPierceExpansion(state, proj);
@@ -12447,6 +12447,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           !shieldBlockedPierce &&
           isLinearTerminal &&
           canRefundTerminalPierceExpansion(state, proj);
+        if (shieldBlockedPierce) {
+          proj.pierceLeft = 0;
+        }
         if (!isDeployableShot) {
           onMainHitAsherExpansion(
             state,
@@ -12485,9 +12488,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           candCount = revalidateRemainingSweptCandidates(proj, k + 1, state.tick);
         }
 
-        if (shieldBlockedPierce) {
-          proj.pierceLeft = 0;
-        }
         if (!shieldBlockedPierce && isLinearTerminal && asher.hp <= 0) {
           tryRefundTerminalPierceExpansion(state, proj);
         }

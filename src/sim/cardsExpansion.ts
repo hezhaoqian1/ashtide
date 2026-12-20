@@ -7889,7 +7889,7 @@ export function stepDeployablesExpansion(
         if (!Number.isFinite(d.actionCooldownTicks)) {
           d.actionCooldownTicks = 0;
         }
-        if (!d.permanent && !Number.isFinite(d.remainingTicks)) {
+        if (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) {
           d.remainingTicks = 0;
           continue;
         }
@@ -8013,19 +8013,33 @@ export function stepDeployablesExpansion(
 
     if (d.kind === 'thermal_sink_tower') {
       if (d.createdAtTick === state.tick) {
+        if (!Number.isFinite(d.actionCooldownTicks)) {
+          d.actionCooldownTicks = 0;
+        }
+        if (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0) {
+          d.remainingTicks = 0;
+          continue;
+        }
         deployables[write] = d;
         write += 1;
         continue;
       }
-      if (d.remainingTicks <= 0) {
+      if (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0) {
+        d.remainingTicks = 0;
         continue;
       }
-      d.remainingTicks = Math.max(0, Math.trunc(d.remainingTicks) - 1);
-      if (d.actionCooldownTicks > 0) {
-        d.actionCooldownTicks = Math.max(0, Math.trunc(d.actionCooldownTicks) - 1);
+      d.remainingTicks = decrementFiniteTicks(d.remainingTicks);
+      if (d.actionCooldownTicks !== 0) {
+        d.actionCooldownTicks = decrementFiniteTicks(d.actionCooldownTicks);
       }
       if (d.actionCooldownTicks <= 0) {
-        if (pulseThermalSinkTowerAura(state, em, d, events, callbacks)) {
+        if (
+          Number.isFinite(d.x) &&
+          Number.isFinite(d.y) &&
+          Number.isFinite(d.radius) &&
+          d.radius >= 0 &&
+          pulseThermalSinkTowerAura(state, em, d, events, callbacks)
+        ) {
           anyAsherKilled = true;
         }
         d.actionCooldownTicks = THERMAL_SINK_PULSE_INTERVAL_TICKS;
@@ -8880,11 +8894,23 @@ function resetBatch2BCombatState(em: ExpansionCardModifiers, resetCooldowns: boo
   }
 }
 
-function applyCircularExpansionBlast(
+const ZERO_CIRCULAR_BLAST_RESULT = { hitCount: 0, anyKilled: false } as const;
+
+export function applyCircularExpansionBlast(
   state: SimState, cx: number, cy: number, radiusPx: number, rawDamage: number, armorShred: number,
   knockbackPx: number, damageSource: ExpansionDamageSource, events: SimEvent[], callbacks: ExpansionDamageCallbacks,
   overlapIds?: number[], overlapCounts?: number[], killedOut?: Asher[],
 ): { readonly hitCount: number; readonly anyKilled: boolean } {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(radiusPx) ||
+    radiusPx < 0 ||
+    !Number.isFinite(rawDamage) ||
+    rawDamage < 0
+  ) {
+    return ZERO_CIRCULAR_BLAST_RESULT;
+  }
   batch2bBlastTargetsScratch.length = 0; batch2bBlastSurvivedScratch.length = 0;
   let hitCount = 0; let anyKilled = false;
   try {
@@ -8893,7 +8919,7 @@ function applyCircularExpansionBlast(
       const a = ashers[i]!;
       if (!isAsherEngageable(a, state.tick)) continue;
       const dx = a.x - cx; const dy = a.y - cy; const reach = radiusPx + a.radius;
-      if (dx * dx + dy * dy <= reach * reach) batch2bBlastTargetsScratch.push(a);
+      if (reach >= 0 && dx * dx + dy * dy <= reach * reach) batch2bBlastTargetsScratch.push(a);
     }
     if (batch2bBlastTargetsScratch.length > 1) batch2bBlastTargetsScratch.sort(compareAshersById);
     for (let i = 0; i < batch2bBlastTargetsScratch.length; i += 1) {
@@ -10087,10 +10113,20 @@ function stepCinderletsExpansion(state: SimState, events: SimEvent[], callbacks:
   try {
     for (let i = 0; i < cinderlets.length; i += 1) {
       const mine = cinderlets[i]!;
+      if (!Number.isFinite(mine.fuseTicksLeft)) {
+        mine.fuseTicksLeft = 0;
+        continue;
+      }
+      const hasValidMineGeo =
+        Number.isFinite(mine.x) &&
+        Number.isFinite(mine.y) &&
+        Number.isFinite(mine.blastRadiusPx) &&
+        mine.blastRadiusPx >= 0;
+      const hasValidMineDmg = Number.isFinite(mine.damage) && mine.damage >= 0;
       const ticked = mine.createdAtTick !== state.tick;
-      if (ticked) mine.fuseTicksLeft = Math.max(0, Math.trunc(mine.fuseTicksLeft) - 1);
+      if (ticked) mine.fuseTicksLeft = decrementFiniteTicks(mine.fuseTicksLeft);
       let triggeredByProx = false;
-      if (mine.fuseTicksLeft > 0 && ticked) {
+      if (mine.fuseTicksLeft > 0 && ticked && hasValidMineGeo) {
         const maxFuse = Number.isFinite(mine.maxFuseTicks) && mine.maxFuseTicks > 0 ? Math.trunc(mine.maxFuseTicks) : mine.fuseTicksLeft;
         const elapsed = maxFuse - mine.fuseTicksLeft;
         if (elapsed >= armingTicks) {
@@ -10100,7 +10136,7 @@ function stepCinderletsExpansion(state: SimState, events: SimEvent[], callbacks:
             const dx = a.x - mine.x;
             const dy = a.y - mine.y;
             const reach = mine.blastRadiusPx + a.radius;
-            if (dx * dx + dy * dy <= reach * reach + 1e-9) {
+            if (reach >= 0 && dx * dx + dy * dy <= reach * reach + 1e-9) {
               triggeredByProx = true;
               break;
             }
@@ -10108,13 +10144,15 @@ function stepCinderletsExpansion(state: SimState, events: SimEvent[], callbacks:
         }
       }
       if (mine.fuseTicksLeft <= 0 || triggeredByProx) {
-        const eventsStart = events.length;
-        const res = applyCircularExpansionBlast(
-          state, mine.x, mine.y, mine.blastRadiusPx, mine.damage, mine.armorShred, 0, 'cinderlet_blast', events, callbacks,
-          cinderletOverlapIdsScratch, cinderletOverlapCountsScratch,
-        );
-        if (res.anyKilled) anyKilled = true;
-        events.push({ type: 'cinderlet_detonate', tick: state.tick, mineId: mine.id, x: mine.x, y: mine.y, radiusPx: mine.blastRadiusPx, damage: mine.damage, hitCount: res.hitCount, eventSpan: events.length - eventsStart });
+        if (hasValidMineGeo && hasValidMineDmg) {
+          const eventsStart = events.length;
+          const res = applyCircularExpansionBlast(
+            state, mine.x, mine.y, mine.blastRadiusPx, mine.damage, mine.armorShred, 0, 'cinderlet_blast', events, callbacks,
+            cinderletOverlapIdsScratch, cinderletOverlapCountsScratch,
+          );
+          if (res.anyKilled) anyKilled = true;
+          events.push({ type: 'cinderlet_detonate', tick: state.tick, mineId: mine.id, x: mine.x, y: mine.y, radiusPx: mine.blastRadiusPx, damage: mine.damage, hitCount: res.hitCount, eventSpan: events.length - eventsStart });
+        }
         continue;
       }
       cinderlets[write] = mine; write += 1;
@@ -11862,7 +11900,15 @@ export function getThermalSinkBonusCoolRateExpansion(state: SimState): number {
   let activeCount = 0;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind === 'thermal_sink_tower' && d.remainingTicks > 0) {
+    if (
+      d.kind === 'thermal_sink_tower' &&
+      Number.isFinite(d.remainingTicks) &&
+      d.remainingTicks > 0 &&
+      Number.isFinite(d.x) &&
+      Number.isFinite(d.y) &&
+      Number.isFinite(d.radius) &&
+      d.radius >= 0
+    ) {
       activeCount += 1;
     }
   }
@@ -11879,6 +11925,14 @@ function pulseThermalSinkTowerAura(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
 ): boolean {
+  if (
+    !Number.isFinite(tower.x) ||
+    !Number.isFinite(tower.y) ||
+    !Number.isFinite(tower.radius) ||
+    tower.radius < 0
+  ) {
+    return false;
+  }
   const auraRadiusPx =
     sanitizeFinite(
       em?.thermalSinkAuraRadiusRoadUnits,
@@ -12085,6 +12139,14 @@ function applyGravityBarricadeFieldSlow(
   em: ExpansionCardModifiers | undefined,
   barricade: DeployableEntity,
 ): void {
+  if (
+    !Number.isFinite(barricade.x) ||
+    !Number.isFinite(barricade.y) ||
+    !Number.isFinite(barricade.radius) ||
+    barricade.radius < 0
+  ) {
+    return;
+  }
   const slowRadiusPx =
     sanitizeFinite(
       em?.gravityBarricadeSlowRadiusRoadUnits,
@@ -12130,6 +12192,14 @@ function computeGravityBarricadeChewDamage(
   state: SimState,
   barricade: DeployableEntity,
 ): number {
+  if (
+    !Number.isFinite(barricade.x) ||
+    !Number.isFinite(barricade.y) ||
+    !Number.isFinite(barricade.radius) ||
+    barricade.radius < 0
+  ) {
+    return 0;
+  }
   let totalChew = 0;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
@@ -12161,57 +12231,66 @@ function detonateGravityBarricade(
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
 ): boolean {
-  const blastRadiusPx =
-    sanitizeFinite(
-      em?.gravityBarricadeBlastRadiusRoadUnits,
-      GRAVITY_BARRICADE_CFG.blastRadiusRoadUnits,
-      1,
-      10_000,
-    ) * ROAD_TO_WORLD_SCALE;
-  const baseDmg = sanitizeFinite(
-    em?.gravityBarricadeBlastDamage,
-    GRAVITY_BARRICADE_CFG.blastDamage,
-    0,
-    1_000_000,
-  );
-  const shred = clamp(
-    sanitizeFinite(
-      em?.gravityBarricadeBlastArmorShred,
-      GRAVITY_BARRICADE_CFG.blastArmorShred,
+  const slotSide: -1 | 1 = barricade.side === -1 ? -1 : 1;
+  let anyKilled = false;
+  if (
+    Number.isFinite(barricade.x) &&
+    Number.isFinite(barricade.y) &&
+    Number.isFinite(barricade.radius) &&
+    barricade.radius >= 0
+  ) {
+    const blastRadiusPx =
+      sanitizeFinite(
+        em?.gravityBarricadeBlastRadiusRoadUnits,
+        GRAVITY_BARRICADE_CFG.blastRadiusRoadUnits,
+        1,
+        10_000,
+      ) * ROAD_TO_WORLD_SCALE;
+    const baseDmg = sanitizeFinite(
+      em?.gravityBarricadeBlastDamage,
+      GRAVITY_BARRICADE_CFG.blastDamage,
+      0,
+      1_000_000,
+    );
+    const shred = clamp(
+      sanitizeFinite(
+        em?.gravityBarricadeBlastArmorShred,
+        GRAVITY_BARRICADE_CFG.blastArmorShred,
+        0,
+        1,
+      ),
       0,
       1,
-    ),
-    0,
-    1,
-  );
-  const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
-  const blastDmg = round2(baseDmg * tuningMult);
-  const eventsStart = events.length;
-  const res = applyCircularExpansionBlast(
-    state,
-    barricade.x,
-    barricade.y,
-    blastRadiusPx,
-    blastDmg,
-    shred,
-    0,
-    'gravity_barricade_blast',
-    events,
-    callbacks,
-  );
-  const slotSide: -1 | 1 = barricade.side === -1 ? -1 : 1;
-  events.push({
-    type: 'gravity_barricade_blast',
-    tick: state.tick,
-    deployableId: barricade.id,
-    side: slotSide,
-    x: barricade.x,
-    y: barricade.y,
-    radiusPx: blastRadiusPx,
-    damage: blastDmg,
-    hitCount: res.hitCount,
-    eventSpan: events.length - eventsStart,
-  });
+    );
+    const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
+    const blastDmg = round2(baseDmg * tuningMult);
+    const eventsStart = events.length;
+    const res = applyCircularExpansionBlast(
+      state,
+      barricade.x,
+      barricade.y,
+      blastRadiusPx,
+      blastDmg,
+      shred,
+      0,
+      'gravity_barricade_blast',
+      events,
+      callbacks,
+    );
+    anyKilled = res.anyKilled;
+    events.push({
+      type: 'gravity_barricade_blast',
+      tick: state.tick,
+      deployableId: barricade.id,
+      side: slotSide,
+      x: barricade.x,
+      y: barricade.y,
+      radiusPx: blastRadiusPx,
+      damage: blastDmg,
+      hitCount: res.hitCount,
+      eventSpan: events.length - eventsStart,
+    });
+  }
   if (em !== undefined && em.hasGravityBarricadeRig === true) {
     const defaultRebuildTicks = Math.max(1, Math.round(GRAVITY_BARRICADE_CFG.rebuildSec * TICK_RATE));
     const rebuildTicks = Math.max(
@@ -12231,7 +12310,7 @@ function detonateGravityBarricade(
       em.gravityBarricadeRightRebuildTicks = rebuildTicks;
     }
   }
-  return res.anyKilled;
+  return anyKilled;
 }
 
 export function stepGravityBarricadePullExpansion(state: SimState): void {
@@ -12249,7 +12328,15 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
   let hasActiveBarricade = false;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind === 'gravity_barricade' && d.hp > 0) {
+    if (
+      d.kind === 'gravity_barricade' &&
+      Number.isFinite(d.hp) &&
+      d.hp > 0 &&
+      Number.isFinite(d.x) &&
+      Number.isFinite(d.y) &&
+      Number.isFinite(d.radius) &&
+      d.radius >= 0
+    ) {
       hasActiveBarricade = true;
       break;
     }
@@ -12292,7 +12379,15 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
     let targetPullX = centerX;
     for (let j = 0; j < deployables.length; j += 1) {
       const d = deployables[j]!;
-      if (d.kind !== 'gravity_barricade' || !Number.isFinite(d.hp) || d.hp <= 0) {
+      if (
+        d.kind !== 'gravity_barricade' ||
+        !Number.isFinite(d.hp) ||
+        d.hp <= 0 ||
+        !Number.isFinite(d.x) ||
+        !Number.isFinite(d.y) ||
+        !Number.isFinite(d.radius) ||
+        d.radius < 0
+      ) {
         continue;
       }
       const dx = a.x - d.x;
