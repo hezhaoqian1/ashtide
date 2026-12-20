@@ -284,16 +284,17 @@ const ALTERNATING_BARRELS: UpgradeCardDef = {
     targetRule: 'fire_cadence',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '奇数发为破甲膛（88% 伤害、+75% 破甲、击退归零），偶数发为重轰膛（112% 伤害、击退倍率 2.70x、全层破甲归零），两膛严格交替击发（第 5 潮解禁；不适用于高频骤雨与重轨断脊，不影响燃雷留地焦区）。',
+      '奇数发为破甲膛（88% 伤害、+75% 破甲、对护盾额外 135% [1.35×] 破盾伤且击穿溢出不放大裸血、击退归零），偶数发为重轰膛（112% 伤害、击退倍率 2.70x、全层破甲归零），两膛严格交替击发（第 5 潮解禁；不适用于高频骤雨与重轨断脊，不影响燃雷留地焦区）。',
     playstyleShift:
-      '强制建立「奇破甲、偶重轰」的双拍切靶节奏：奇数发高破甲掀开带盾熔甲重灰护壳，下一拍立刻把 112% 高伤与 2.70x 重击退的偶数发甩向无甲高危目标或贴脸疾足。',
+      '强制建立「奇破盾甲、偶重轰」的双拍切靶节奏：奇数发借 +75% 破甲与 1.35× 专项破盾撕开熔甲重灰、炉盾前卫与执潮者护壳，下一拍立刻把 112% 高伤与 2.70x 重击退的偶数发甩向无甲高危目标或贴脸疾足。',
     tradeoffSummary:
-      '若盲目站桩硬盯单目标，两发均伤无额外增益且奇数发零击退、偶数发零破甲（贯灰递进破甲同步归零），节奏错位攻防俱亏。',
+      '对无盾目标站桩硬盯单目标时两发均伤无额外增益，且奇数发零击退、偶数发零破甲（贯灰递进破甲同步归零），节奏错位攻防俱亏。',
     effects: [
       {
         kind: 'alternating_salvo_polarity',
         oddDamageMultiplier: 0.88,
         oddArmorShredBonus: 0.75,
+        oddShieldDamageMultiplier: 1.35,
         oddKnockbackMultiplier: 0,
         evenDamageMultiplier: 1.12,
         evenKnockbackMultiplier: 2.7,

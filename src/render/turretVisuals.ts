@@ -353,22 +353,35 @@ const LANCE_CORE_CYAN_STEADY = 0xc2e9ff;
 const LANCE_CORE_CYAN_FLASH = 0xf0f9ff;
 const LANCE_GOLD_STEADY = 0xf2a63d;
 const LANCE_GOLD_FLASH = 0xfde047;
+const LANCE_GOLD_REDLINE_STEADY = 0xffc652;
+const LANCE_GOLD_REDLINE_FLASH = 0xfff282;
 const LANCE_CORE_GOLD_STEADY = 0xfae29c;
 const LANCE_CORE_GOLD_FLASH = 0xfffbeb;
 
+const PIERCE_WAKE_REDLINE_FLASH = 0xfff08a;
+
 const MORTAR_RETICLE_STEADY = 0xf5a646;
 const MORTAR_RETICLE_FLASH = 0xfde047;
+const MORTAR_RETICLE_REDLINE_STEADY = 0xffbe4f;
+const MORTAR_RETICLE_REDLINE_FLASH = 0xfff078;
 // [M5-15] Incandescent lock-on terminal gold-white ramp (progress in (0.70, 1.0]):
 // Strictly channel-wise monotonic vs MORTAR_RETICLE_* and steady <= flash (0 float & 0 8-bit inversions across 101 Flash steps).
 const MORTAR_TERMINAL_STEADY = 0xffcf5c;
 const MORTAR_TERMINAL_FLASH = 0xfff099;
+const MORTAR_TERMINAL_REDLINE_STEADY = 0xffe07d;
+const MORTAR_TERMINAL_REDLINE_FLASH = 0xfff9c2;
 
 const BLADE_OUTBOUND_STEADY = 0x82bedc;
 const BLADE_OUTBOUND_FLASH = 0xbae6fd;
+const BLADE_OUTBOUND_REDLINE_STEADY = 0x8fd0ee;
+const BLADE_OUTBOUND_REDLINE_FLASH = 0xd0f0ff;
 const BLADE_HOT_STEADY = 0xf5a646;
 const BLADE_HOT_FLASH = 0xfef08a;
+const BLADE_HOT_REDLINE_STEADY = 0xffca5a;
+const BLADE_HOT_REDLINE_FLASH = 0xfff8b8;
 
 const SCATTER_GLOW_STEADY = 0xf2ab44;
+const SCATTER_GLOW_REDLINE_FLASH = 0xffe65c;
 // [M5-13B] Forged tungsten-steel cyan buckshot diamond core (channel-wise monotonic 0x2e8fc6 -> 0x3497d0 @ 0.96 -> 1.00):
 // WCAG >= 3.14:1 & dRGB >= 229 directly vs normal white blast core, >= 2.40:1 & dRGB >= 253 vs redline yellow core,
 // >= 3.35:1 vs obsidian 0x0d1015@0.85 rim over blast core, >= 3.13:1 bare over #333845, and CVD-safe vs warm amber petals.
@@ -1577,11 +1590,13 @@ function fillTurretThermalPalette(
   flashVisible: boolean,
   flashIntensity: number,
   overheated = false,
+  inDangerZone = false,
 ): MutableTurretThermalVisualTone {
   const h = clamp01(finiteOr(heatRatio, 0));
   const effFlash = quantizeTurretFlash(effectiveFlash(flashVisible, flashIntensity));
+  const dangerActive = inDangerZone === true;
 
-  if (overheated || (!inRedline && h >= 0.9)) {
+  if (overheated || dangerActive || (!inRedline && h >= 0.9)) {
     out.color = lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_CRITICAL_FLASH, effFlash);
     out.alpha = lerp(0.84, 0.96, effFlash);
     out.accentColor = lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash);
@@ -1622,6 +1637,7 @@ export function resolveTurretThermalPalette(
   flashVisible: boolean,
   flashIntensity: number,
   overheated = false,
+  inDangerZone = false,
 ): TurretThermalVisualTone {
   return fillTurretThermalPalette(
     { color: 0, alpha: 0, accentColor: 0, accentAlpha: 0 },
@@ -1630,6 +1646,7 @@ export function resolveTurretThermalPalette(
     flashVisible,
     flashIntensity,
     overheated,
+    inDangerZone,
   );
 }
 
@@ -1763,6 +1780,7 @@ export function drawTurretBarrelProfile(
   flashIntensity: number,
   overheated = false,
   clipBounds?: TurretClipBounds,
+  inDangerZone = false,
 ): void {
   if (
     !isUsableTurretGraphics(g) ||
@@ -1814,6 +1832,7 @@ export function drawTurretBarrelProfile(
     const perpX = -sin;
     const perpY = cos;
     const effFlash = effectiveFlash(flashVisible, flashIntensity);
+    const dangerActive = inDangerZone === true;
     const thermal = fillTurretThermalPalette(
       barrelThermalScratch,
       safeHeat,
@@ -1821,13 +1840,14 @@ export function drawTurretBarrelProfile(
       flashVisible,
       flashIntensity,
       overheated,
+      dangerActive,
     );
-    const hotTint = overheated ? 0.62 : inRedline ? 0.52 : safeHeat * 0.45;
+    const hotTint = overheated ? 0.62 : dangerActive ? 0.58 : inRedline ? 0.52 : safeHeat * 0.45;
     const shroudMetal = lerpColorHex(COLOR_CHASSIS_BASE, 0x993424, hotTint);
     const barrelSteel = lerpColorHex(
       COLOR_CHASSIS_STEEL,
       thermal.color,
-      overheated ? 0.52 : inRedline ? 0.46 : safeHeat * 0.35,
+      overheated ? 0.52 : dangerActive ? 0.5 : inRedline ? 0.46 : safeHeat * 0.35,
     );
     const barrelSteelTrim = lerpColorHex(
       TURRET_BARREL_STEEL_TRIM_STEADY_HEX,
@@ -2336,7 +2356,7 @@ export function drawDeliveryProjectile(
         const bodyLen = Math.max(16, radius * 2.4);
         const halfW = Math.max(3.6, radius * 0.72);
         const bodyRear = bodyLen * 0.55;
-        const fullWakeHalfW = halfW * 1.35;
+        const fullWakeHalfW = halfW * (isRedline ? 1.5 : 1.35);
         let wakeHalfW = fullWakeHalfW;
         const rawClamp = proj.muzzleTailClampDist;
         let wakeLen = fullWakeLen;
@@ -2385,6 +2405,10 @@ export function drawDeliveryProjectile(
         const noseCx = px + dirX * (bodyLen * 0.3) - perpX * halfW;
         const noseCy = py + dirY * (bodyLen * 0.3) - perpY * halfW;
 
+        const spineW = isRedline ? 3.6 : 3.0;
+        // [R39 #2 P1] Keep redline 3.6px spine strictly inside the tapered nosecone (nose halfW >= 1.828px > 1.80px even at r=2..4,
+        // preserving sharp dart tip & >= 1.22px noseBk normal clearance while keeping cold inRedline=false bit-identical at 0.75).
+        const spineTipDist = bodyLen * (isRedline ? 0.62 : 0.75);
         if (drawBacking) {
           // Pass 1: Batched 0x0d1015 dark backing underneath molten wake, nosecone & trailing spine (+1.2px exact edge-normal offset),
           // followed by opaque 0x0d1015 outer dart casing strictly before Pass-2 molten wake & alloy body.
@@ -2395,9 +2419,9 @@ export function drawDeliveryProjectile(
             g,
             px - dirX * spineTailLen,
             py - dirY * spineTailLen,
-            px + dirX * (bodyLen * 0.75),
-            py + dirY * (bodyLen * 0.75),
-            3.0 + GROUND_CUE_BACKING_PAD_PX,
+            px + dirX * spineTipDist,
+            py + dirY * spineTipDist,
+            spineW + GROUND_CUE_BACKING_PAD_PX,
           );
           setPendingFillStyle(COLOR_PROJECTILE_CASING_DARK, 1);
           fillRotatedTrapezoid(
@@ -2416,8 +2440,12 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const wakeColor = lerpColorHex(0xf5a646, 0xfdce52, effFlash);
-          const wakeAlpha = lerp(0.84, 0.94, effFlash);
+          const wakeColor = lerpColorHex(
+            0xf5a646,
+            isRedline ? PIERCE_WAKE_REDLINE_FLASH : 0xfdce52,
+            effFlash,
+          );
+          const wakeAlpha = isRedline ? lerp(0.92, 0.98, effFlash) : lerp(0.84, 0.94, effFlash);
           const coreColor = lerpColorHex(0xf7d88a, 0xfffdf2, effFlash);
           const coreAlpha = lerp(0.92, 1.0, effFlash);
 
@@ -2444,9 +2472,9 @@ export function drawDeliveryProjectile(
             g,
             px - dirX * spineTailLen,
             py - dirY * spineTailLen,
-            px + dirX * (bodyLen * 0.75),
-            py + dirY * (bodyLen * 0.75),
-            3.0,
+            px + dirX * spineTipDist,
+            py + dirY * spineTipDist,
+            spineW,
           );
         }
         break;
@@ -2544,8 +2572,12 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const glowColor = lerpColorHex(SCATTER_GLOW_STEADY, THERMAL_WARM_FLASH, effFlash);
-          const glowAlpha = lerp(0.78, 0.94, effFlash);
+          const glowColor = lerpColorHex(
+            SCATTER_GLOW_STEADY,
+            isRedline ? SCATTER_GLOW_REDLINE_FLASH : THERMAL_WARM_FLASH,
+            effFlash,
+          );
+          const glowAlpha = isRedline ? lerp(0.86, 0.98, effFlash) : lerp(0.78, 0.94, effFlash);
           const coreColor = lerpColorHex(SCATTER_CORE_STEADY, SCATTER_CORE_FLASH, effFlash);
           const coreAlpha = lerp(0.96, 1.0, effFlash);
 
@@ -2661,13 +2693,16 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const outerSteady = lerpColorHex(LANCE_CYAN_STEADY, LANCE_GOLD_STEADY, ramp);
-          const outerFlash = lerpColorHex(LANCE_CYAN_FLASH, LANCE_GOLD_FLASH, ramp);
+          const colorRamp = isRedline ? 0.35 + ramp * 0.65 : ramp;
+          const lanceGoldSteady = isRedline ? LANCE_GOLD_REDLINE_STEADY : LANCE_GOLD_STEADY;
+          const lanceGoldFlash = isRedline ? LANCE_GOLD_REDLINE_FLASH : LANCE_GOLD_FLASH;
+          const outerSteady = lerpColorHex(LANCE_CYAN_STEADY, lanceGoldSteady, colorRamp);
+          const outerFlash = lerpColorHex(LANCE_CYAN_FLASH, lanceGoldFlash, colorRamp);
           const outerColor = lerpColorHex(outerSteady, outerFlash, effFlash);
-          const outerAlpha = lerp(0.78, 0.95, effFlash);
+          const outerAlpha = isRedline ? lerp(0.88, 0.98, effFlash) : lerp(0.78, 0.95, effFlash);
 
-          const coreSteady = lerpColorHex(LANCE_CORE_CYAN_STEADY, LANCE_CORE_GOLD_STEADY, ramp);
-          const coreFlash = lerpColorHex(LANCE_CORE_CYAN_FLASH, LANCE_CORE_GOLD_FLASH, ramp);
+          const coreSteady = lerpColorHex(LANCE_CORE_CYAN_STEADY, LANCE_CORE_GOLD_STEADY, colorRamp);
+          const coreFlash = lerpColorHex(LANCE_CORE_CYAN_FLASH, LANCE_CORE_GOLD_FLASH, colorRamp);
           const coreColor = lerpColorHex(coreSteady, coreFlash, effFlash);
           const coreAlpha = lerp(0.92, 1.0, effFlash);
 
@@ -2744,15 +2779,22 @@ export function drawDeliveryProjectile(
         const targetY = finiteOr(proj.targetY, py);
 
         const reticleColor = drawForeground
-          ? lerpColorHex(MORTAR_RETICLE_STEADY, MORTAR_RETICLE_FLASH, effFlash)
+          ? lerpColorHex(
+              isRedline ? MORTAR_RETICLE_REDLINE_STEADY : MORTAR_RETICLE_STEADY,
+              isRedline ? MORTAR_RETICLE_REDLINE_FLASH : MORTAR_RETICLE_FLASH,
+              effFlash,
+            )
           : MORTAR_RETICLE_STEADY;
+        const terminalPeakColor = drawForeground
+          ? lerpColorHex(
+              isRedline ? MORTAR_TERMINAL_REDLINE_STEADY : MORTAR_TERMINAL_STEADY,
+              isRedline ? MORTAR_TERMINAL_REDLINE_FLASH : MORTAR_TERMINAL_FLASH,
+              effFlash,
+            )
+          : MORTAR_TERMINAL_STEADY;
         const terminalColor =
           drawForeground && terminalT > 0
-            ? lerpColorHex(
-                reticleColor,
-                lerpColorHex(MORTAR_TERMINAL_STEADY, MORTAR_TERMINAL_FLASH, effFlash),
-                terminalT,
-              )
+            ? lerpColorHex(reticleColor, terminalPeakColor, terminalT)
             : reticleColor;
 
         // 1. Ground impact blastRadius reticle (precomputed polygon segments, ZERO arc/strokeCircle)
@@ -2868,9 +2910,14 @@ export function drawDeliveryProjectile(
           const warheadY = py + dirY * (shellR * 0.28);
           setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
           fillPolyDisk(g, warheadX, warheadY, shellR * 0.66, UNIT_CIRCLE_8);
-          // Glowing incandescent incendiary warhead cap
-          setPendingFillStyle(terminalColor, clamp(0.84 + 0.14 * effFlash, 0.84, 0.98));
-          fillPolyDisk(g, warheadX, warheadY, shellR * 0.5, UNIT_CIRCLE_8);
+          // Glowing incandescent incendiary warhead cap (redline enlarges & overheats strictly inside the 0.66*shellR recessed collar)
+          setPendingFillStyle(
+            isRedline ? terminalPeakColor : terminalColor,
+            isRedline
+              ? clamp(0.9 + 0.1 * effFlash, 0.9, 1.0)
+              : clamp(0.84 + 0.14 * effFlash, 0.84, 0.98),
+          );
+          fillPolyDisk(g, warheadX, warheadY, shellR * (isRedline ? 0.56 : 0.5), UNIT_CIRCLE_8);
         }
         break;
       }
@@ -2907,9 +2954,11 @@ export function drawDeliveryProjectile(
         let wakeCoreRY = 0;
         if (hasReturnWake) {
           const wakeBaseDist = outerRingR;
-          const wakeTailDist = outerRingR + Math.max(20, bladeR * 1.95);
+          const wakeTailDist =
+            outerRingR + Math.max(isRedline ? 24 : 20, bladeR * (isRedline ? 2.38 : 1.95));
           const wakeHalfW = Math.max(4.6, bladeR * 0.46);
-          const wakeCoreTailDist = outerRingR + Math.max(13, bladeR * 1.3);
+          const wakeCoreTailDist =
+            outerRingR + Math.max(isRedline ? 16 : 13, bladeR * (isRedline ? 1.62 : 1.3));
           const wakeCoreHalfW = wakeHalfW * 0.46;
           const baseCx = px - dirX * wakeBaseDist;
           const baseCy = py - dirY * wakeBaseDist;
@@ -2978,14 +3027,32 @@ export function drawDeliveryProjectile(
 
         if (drawForeground) {
           const rimColor = isHotPhase
-            ? lerpColorHex(BLADE_HOT_STEADY, BLADE_HOT_FLASH, effFlash)
-            : lerpColorHex(BLADE_OUTBOUND_STEADY, BLADE_OUTBOUND_FLASH, effFlash);
+            ? lerpColorHex(
+                isRedline ? BLADE_HOT_REDLINE_STEADY : BLADE_HOT_STEADY,
+                isRedline ? BLADE_HOT_REDLINE_FLASH : BLADE_HOT_FLASH,
+                effFlash,
+              )
+            : lerpColorHex(
+                isRedline ? BLADE_OUTBOUND_REDLINE_STEADY : BLADE_OUTBOUND_STEADY,
+                isRedline ? BLADE_OUTBOUND_REDLINE_FLASH : BLADE_OUTBOUND_FLASH,
+                effFlash,
+              );
           const rimAlpha = isHotPhase
-            ? lerp(0.84, 0.98, effFlash)
-            : lerp(0.78, 0.9, effFlash);
+            ? isRedline
+              ? lerp(0.88, 0.98, effFlash)
+              : lerp(0.84, 0.98, effFlash)
+            : isRedline
+              ? lerp(0.84, 0.96, effFlash)
+              : lerp(0.78, 0.9, effFlash);
           const hubFill = isHotPhase
-            ? lerpColorHex(COLOR_CHASSIS_STEEL, BLADE_HOT_STEADY, 0.45)
-            : COLOR_CHASSIS_STEEL;
+            ? lerpColorHex(
+                COLOR_CHASSIS_STEEL,
+                isRedline ? BLADE_HOT_REDLINE_STEADY : BLADE_HOT_STEADY,
+                isRedline ? 0.58 : 0.45,
+              )
+            : isRedline
+              ? lerpColorHex(COLOR_CHASSIS_STEEL, THERMAL_REDLINE_STEADY, 0.3)
+              : COLOR_CHASSIS_STEEL;
 
           // [R38 #4 P2] Pass 2: Draw full 2-layer return-cleave molten slipstream (outer wake + inner bright core)
           // strictly BEFORE outer cutting-arc ring & 4 sawblade teeth so the wake never paints over the spinning blade.
@@ -2993,8 +3060,10 @@ export function drawDeliveryProjectile(
             setPendingFillStyle(rimColor, rimAlpha);
             emitTriangle(g, wakeTailX, wakeTailY, wakeBaseLX, wakeBaseLY, wakeBaseRX, wakeBaseRY);
             setPendingFillStyle(
-              lerpColorHex(0xfde68a, 0xfffbeb, effFlash),
-              lerp(0.86, 0.98, effFlash),
+              isRedline
+                ? lerpColorHex(0xfff0a4, 0xfffef0, effFlash)
+                : lerpColorHex(0xfde68a, 0xfffbeb, effFlash),
+              isRedline ? lerp(0.9, 0.98, effFlash) : lerp(0.86, 0.98, effFlash),
             );
             emitTriangle(
               g,
