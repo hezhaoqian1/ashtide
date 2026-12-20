@@ -3281,11 +3281,14 @@ export class PhaserDamageNumberRenderer {
       Number.isFinite(this.lastSceneTimeNow) &&
       this.lastSceneTimeNow >= 0 &&
       this.lastSceneTimeNow <= MAX_SAFE_VISUAL_TIME_MS;
+    const hasCorruptedLastSceneTime = !hasLastSceneTime && !Number.isNaN(this.lastSceneTimeNow);
     const isBackwardsSceneClock =
       hasFiniteSceneTime && hasLastSceneTime && sceneTimeNow < this.lastSceneTimeNow;
     let isInvalidSceneJump = sceneTimeNow !== undefined && !hasFiniteSceneTime;
     let sceneDt = 0;
-    if (hasFiniteSceneTime) {
+    if (hasCorruptedLastSceneTime) {
+      this.lastSceneTimeNow = hasFiniteSceneTime ? sceneTimeNow : Number.NaN;
+    } else if (hasFiniteSceneTime) {
       if (hasLastSceneTime) {
         if (sceneTimeNow > this.lastSceneTimeNow) {
           const safeDelta = sanitizeCooldownDtMs(sceneTimeNow - this.lastSceneTimeNow);
@@ -3307,7 +3310,12 @@ export class PhaserDamageNumberRenderer {
       frameDt = sanitizeCooldownDtMs(dtMs);
     } else if (sceneDt > 0) {
       frameDt = sceneDt;
-    } else if (!isBackwardsSceneClock && !isInvalidSceneJump && this.mainSlotById.size > 0) {
+    } else if (
+      !hasCorruptedLastSceneTime &&
+      !isBackwardsSceneClock &&
+      !isInvalidSceneJump &&
+      this.mainSlotById.size > 0
+    ) {
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         if (!item) {

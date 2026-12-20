@@ -83,6 +83,8 @@ slimUnsupported.attachPruned(
 Object.defineProperties(Rectangle.prototype, {
 
     left: {
+        enumerable: true,
+        configurable: true,
         get () { return this.x; },
         set (value)
         {
@@ -92,11 +94,15 @@ Object.defineProperties(Rectangle.prototype, {
     },
 
     right: {
+        enumerable: true,
+        configurable: true,
         get () { return this.x + this.width; },
         set (value) { this.width = (value <= this.x) ? 0 : (value - this.x); }
     },
 
     top: {
+        enumerable: true,
+        configurable: true,
         get () { return this.y; },
         set (value)
         {
@@ -106,16 +112,22 @@ Object.defineProperties(Rectangle.prototype, {
     },
 
     bottom: {
+        enumerable: true,
+        configurable: true,
         get () { return this.y + this.height; },
         set (value) { this.height = (value <= this.y) ? 0 : (value - this.y); }
     },
 
     centerX: {
+        enumerable: true,
+        configurable: true,
         get () { return this.x + (this.width / 2); },
         set (value) { this.x = value - (this.width / 2); }
     },
 
     centerY: {
+        enumerable: true,
+        configurable: true,
         get () { return this.y + (this.height / 2); },
         set (value) { this.y = value - (this.height / 2); }
     }

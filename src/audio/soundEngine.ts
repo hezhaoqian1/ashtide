@@ -2104,6 +2104,11 @@ export class ProceduralSoundEngine {
     let tetherLockOverflow = false;
     let hasExplicitCounterplayTetherBreak = false;
     let hasCounterplayHeatFlareVent = false;
+    let hasMortarDetonate = false;
+    let bestMortarHitCount = 0;
+    let bestMortarIntensity: number | undefined = undefined;
+    let bestMortarIntensityRank = -1;
+    let bestMortarX = Number.NaN;
     let bossInterruptVariantRank: 0 | 1 | 2 | 3 = 0;
     let hasBossInterruptBackfireShield = false;
     let maxBossInterruptBackfireShield = 0;
@@ -2129,14 +2134,41 @@ export class ProceduralSoundEngine {
               'x' in event && typeof (event as { readonly x?: unknown }).x === 'number'
                 ? (event as { readonly x: number }).x
                 : Number.NaN;
-            this.x(mortarX);
             const detIntensity =
               'intensity' in event && typeof event.intensity === 'number'
                 ? event.intensity
-                : event.radius;
-            const mortarHitCount =
-              typeof event.hitCount === 'number' ? event.hitCount : 0;
-            this.playMortarDetonate(detIntensity, mortarHitCount);
+                : typeof event.radius === 'number'
+                  ? event.radius
+                  : undefined;
+            const detIntensityRank =
+              detIntensity !== undefined && isFiniteNum(detIntensity) && detIntensity > 0
+                ? detIntensity
+                : -1;
+            const rawHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount > 0
+                ? event.hitCount
+                : 0;
+            if (!hasMortarDetonate) {
+              hasMortarDetonate = true;
+              bestMortarHitCount = rawHitCount;
+              bestMortarIntensity = detIntensity;
+              bestMortarIntensityRank = detIntensityRank;
+              bestMortarX = mortarX;
+            } else if (
+              rawHitCount > bestMortarHitCount ||
+              (rawHitCount === bestMortarHitCount &&
+                (detIntensityRank > bestMortarIntensityRank ||
+                  (detIntensityRank === bestMortarIntensityRank &&
+                    !isFiniteNum(bestMortarX) &&
+                    isFiniteNum(mortarX))))
+            ) {
+              bestMortarHitCount = rawHitCount;
+              bestMortarIntensity = detIntensity;
+              bestMortarIntensityRank = detIntensityRank;
+              bestMortarX = mortarX;
+            }
             break;
           }
           case 'blade_phase': {
@@ -2607,6 +2639,10 @@ export class ProceduralSoundEngine {
       if (hasCounterplayHeatFlareVent) {
         this.z();
         this.playBossHeatFlareDeflect();
+      }
+      if (hasMortarDetonate) {
+        this.x(bestMortarX);
+        this.playMortarDetonate(bestMortarIntensity, bestMortarHitCount);
       }
       const bh = sc.bh;
       const bv = sc.bv;

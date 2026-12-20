@@ -49,7 +49,7 @@ var BaseCamera = new Class({
         s.scene = s.sceneManager = s.scaleManager = s.cameraManager = undefined;
         s.id = s._scrollX = s._scrollY = s._rotation = 0;
         s.name = '';
-        s.roundPixels = s.useBounds = s.disableCull = s._customViewport = s._destroyed = false;
+        s.roundPixels = s.useBounds = s.disableCull = s._customViewport = s._destroying = s._destroyed = false;
         s.dirty = s.transparent = s.isSceneCamera = s.renderRoundPixels = true;
         s.worldView = new Rectangle();
         s._x = x;
@@ -263,37 +263,45 @@ var BaseCamera = new Class({
     {
         var s = this;
 
-        if (s._destroyed)
+        if (s._destroyed || s._destroying)
         {
             return;
         }
 
-        s._destroyed = true;
+        s._destroying = true;
+
+        var g = slimUnsupported.createGuard();
 
         try
         {
-            s.emit(Events.DESTROY, s);
-        }
-        finally
-        {
-            s.removeAllListeners();
+            g.run(s.emit, s, Events.DESTROY, s);
+            g.run(s.removeAllListeners, s);
 
             if (s.matrix)
             {
-                s.matrix.destroy();
+                g.run(s.matrix.destroy, s.matrix);
+            }
+        }
+        finally
+        {
+            if (s._customViewport)
+            {
+                s._customViewport = false;
+
+                if (s.sceneManager)
+                {
+                    s.sceneManager.customViewports--;
+                }
             }
 
             s.culledObjects = [];
-
-            if (s._customViewport && s.sceneManager)
-            {
-                s.sceneManager.customViewports--;
-                s._customViewport = false;
-            }
-
             s.renderList = [];
-            s._bounds = s.scene = s.scaleManager = s.sceneManager = s.cameraManager = null;
+            s._bounds = s.scene = s.scaleManager = s.sceneManager = s.cameraManager = s.mask = s._maskCamera = null;
+            s._destroyed = true;
+            s._destroying = false;
         }
+
+        g.rethrow();
     },
 
     x: {

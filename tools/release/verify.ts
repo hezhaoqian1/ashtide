@@ -33,7 +33,10 @@ import {
 } from './package.ts';
 import {
   assertSafeBaseDir,
+  inspectPathColonAndReservedDevice,
   validateChromePath,
+  WINDOWS_DEVICE_PREFIX_REGEX,
+  WINDOWS_DRIVE_RELATIVE_REGEX,
 } from './path-safety.ts';
 import {
   sidecarSuffixForEncoding,
@@ -2407,6 +2410,28 @@ export function statOptionalZipSidecar(
   }
 }
 
+function validateVerifyTargetPathSyntax(
+  rawPath: string,
+  label: 'dirPath' | 'zipPath',
+): string {
+  if (typeof rawPath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(rawPath)) {
+    throw new Error(`Invalid ${label}: path must not contain ASCII control characters`);
+  }
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) {
+    throw new Error(
+      `Invalid ${label}: expected a non-empty ${label === 'dirPath' ? 'directory' : 'ZIP archive'} path`,
+    );
+  }
+  if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmed)) {
+    throw new Error(`Invalid ${label}: Windows device prefix path is not allowed ("${trimmed}")`);
+  }
+  if (WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmed)) {
+    throw new Error(`Invalid ${label}: Windows drive-relative path is not allowed ("${trimmed}")`);
+  }
+  return trimmed;
+}
+
 export async function verifyReleaseArtifact(
   options: VerifyReleaseArtifactOptions,
 ): Promise<ReleaseVerificationReport> {
@@ -2416,23 +2441,34 @@ export async function verifyReleaseArtifact(
   if (options.zipPath !== undefined && options.dirPath !== undefined) {
     throw new Error('Cannot specify both zipPath and dirPath');
   }
-  if (
-    options.dirPath !== undefined &&
-    (ASCII_CONTROL_CHAR_REGEX.test(options.dirPath) || options.dirPath.trim().length === 0)
-  ) {
-    throw new Error('Invalid dirPath: expected a non-empty directory path without control characters');
-  }
-  if (
-    options.zipPath !== undefined &&
-    (ASCII_CONTROL_CHAR_REGEX.test(options.zipPath) || options.zipPath.trim().length === 0)
-  ) {
-    throw new Error('Invalid zipPath: expected a non-empty ZIP archive path without control characters');
-  }
+  const validatedDirPath =
+    options.dirPath !== undefined
+      ? validateVerifyTargetPathSyntax(options.dirPath, 'dirPath')
+      : undefined;
+  const validatedZipPath =
+    options.zipPath !== undefined
+      ? validateVerifyTargetPathSyntax(options.zipPath, 'zipPath')
+      : undefined;
   const validatedChromePath =
     options.chromePath !== undefined ? validateChromePath(options.chromePath) : undefined;
 
   const resolvedBaseDir =
     options.baseDir !== undefined ? assertSafeBaseDir(options.baseDir) : resolve(process.cwd());
+
+  const sourceKind: 'zip' | 'dir' = validatedZipPath !== undefined ? 'zip' : 'dir';
+  const sourceLabel: 'zipPath' | 'dirPath' = sourceKind === 'zip' ? 'zipPath' : 'dirPath';
+  const rawSourcePath = validatedZipPath ?? validatedDirPath!;
+  const sourcePath = resolve(resolvedBaseDir, rawSourcePath);
+  const sourceHazard = inspectPathColonAndReservedDevice(
+    rawSourcePath,
+    sourcePath,
+    resolvedBaseDir,
+  );
+  if (sourceHazard !== null) {
+    throw new Error(
+      `Invalid ${sourceLabel}: contains forbidden colon/ADS or Windows reserved device segment (${sourceHazard})`,
+    );
+  }
 
   const subpath = normalizeVerifySubpath(options.subpath ?? DEFAULT_VERIFY_SUBPATH);
   const port = options.port ?? DEFAULT_VERIFY_PORT;
@@ -2467,9 +2503,6 @@ export async function verifyReleaseArtifact(
     throw new Error(`Invalid browserTimeoutMs=${String(timeoutMs)}: expected positive number`);
   }
 
-  const sourceKind: 'zip' | 'dir' = options.zipPath !== undefined ? 'zip' : 'dir';
-  const rawSourcePath = (options.zipPath ?? options.dirPath!).trim();
-  const sourcePath = resolve(resolvedBaseDir, rawSourcePath);
   const errors: string[] = [];
   let zipSha256Verified: boolean | null = null;
   let tempExtractDir: string | null = null;
@@ -2563,7 +2596,7 @@ export async function verifyReleaseArtifact(
     }
 
     if (targetDir !== null) {
-      const checksumTargetDir = tempExtractDir !== null ? targetDir : options.dirPath!;
+      const checksumTargetDir = tempExtractDir !== null ? targetDir : validatedDirPath!;
       const checksumBaseDir = resolveVerifyChecksumBaseDir(
         tempExtractDir,
         resolvedBaseDir,
@@ -2883,10 +2916,10 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
 
     switch (flag) {
       case '--zip':
-        zipPath = consumeValue();
+        zipPath = validateVerifyTargetPathSyntax(consumeValue(), 'zipPath');
         break;
       case '--dir':
-        dirPath = consumeValue();
+        dirPath = validateVerifyTargetPathSyntax(consumeValue(), 'dirPath');
         break;
       case '--port': {
         const val = consumeValue();

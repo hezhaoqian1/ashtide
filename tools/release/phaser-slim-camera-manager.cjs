@@ -61,7 +61,7 @@ var CameraManager = new Class({
         s.roundPixels = scene.sys.game.config.roundPixels;
         s.cameras = [];
         s.main = s.default = undefined;
-        s._shuttingDown = s._destroying = s._destroyed = false;
+        s._booted = s._booting = s._shuttingDown = s._destroying = s._destroyed = false;
 
         scene.sys.events.once(SceneEvents.BOOT, s.boot, s);
         scene.sys.events.on(SceneEvents.START, s.start, s);
@@ -69,19 +69,94 @@ var CameraManager = new Class({
 
     boot ()
     {
-        if (isTearingDown(this) || !this.systems)
+        var s = this;
+
+        if (s._booted || s._booting || isTearingDown(s) || !s.systems)
         {
             return;
         }
 
-        var sys = this.systems;
+        s._booting = true;
 
-        initMain(this, sys);
+        var sys = s.systems;
+        var scale = sys.game && sys.game.scale;
+        var defaultCam;
+        var g;
 
-        this.default = new Camera(0, 0, sys.scale.width, sys.scale.height).setScene(this.scene);
+        function rollback ()
+        {
+            var rg = slimUnsupported.createGuard();
+            var cameras = s.cameras ? s.cameras.slice() : [];
+            var def = defaultCam || s.default;
 
-        sys.game.scale.on(ScaleEvents.RESIZE, this.onResize, this);
-        sys.events.once(SceneEvents.DESTROY, this.destroy, this);
+            defaultCam = undefined;
+
+            rg.off(scale, ScaleEvents.RESIZE, s.onResize, s);
+            rg.off(sys && sys.events, SceneEvents.DESTROY, s.destroy, s);
+
+            for (var cam of cameras)
+            {
+                if (cam) { rg.run(cam.destroy, cam); }
+            }
+
+            if (def)
+            {
+                rg.run(def.destroy, def);
+            }
+
+            s._booted = false;
+            s.cameras = [];
+            s.main = undefined;
+            s.default = isDead(s) ? null : undefined;
+
+            return rg;
+        }
+
+        try
+        {
+            initMain(s, sys);
+
+            if (!isTearingDown(s))
+            {
+                defaultCam = new Camera(0, 0, sys.scale.width, sys.scale.height);
+                defaultCam.setScene(s.scene);
+            }
+
+            if (!isTearingDown(s))
+            {
+                s.default = defaultCam;
+                defaultCam = undefined;
+                sys.game.scale.on(ScaleEvents.RESIZE, s.onResize, s);
+            }
+
+            if (!isTearingDown(s))
+            {
+                sys.events.once(SceneEvents.DESTROY, s.destroy, s);
+            }
+
+            if (isTearingDown(s))
+            {
+                g = rollback();
+            }
+            else
+            {
+                s._booted = true;
+            }
+        }
+        catch (err)
+        {
+            rollback();
+            throw err;
+        }
+        finally
+        {
+            s._booting = false;
+        }
+
+        if (g)
+        {
+            g.rethrow();
+        }
     },
 
     start ()
@@ -114,9 +189,24 @@ var CameraManager = new Class({
 
         var camera = new Camera(x, y, width, height);
 
-        camera.setName(name);
-        camera.setScene(this.scene);
-        camera.setRoundPixels(this.roundPixels);
+        try
+        {
+            camera.setName(name);
+            camera.setScene(this.scene);
+            camera.setRoundPixels(this.roundPixels);
+        }
+        catch (err)
+        {
+            slimUnsupported.createGuard().run(camera.destroy, camera);
+            throw err;
+        }
+
+        if (isTearingDown(this))
+        {
+            camera.destroy();
+
+            return null;
+        }
 
         camera.id = this.getNextID();
 
@@ -329,7 +419,7 @@ var CameraManager = new Class({
         finally
         {
             s._destroyed = true;
-            s._destroying = false;
+            s._destroying = s._booted = false;
 
             g.off(sys && sys.events, [
                 SceneEvents.BOOT, s.boot,
