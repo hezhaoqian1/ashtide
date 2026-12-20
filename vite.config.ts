@@ -218,6 +218,18 @@ export const PHASER_SLIM_INPUT_MANAGER = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-input-manager.cjs',
 );
+export const PHASER_SLIM_MOUSE_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-mouse-manager.cjs',
+);
+export const PHASER_SLIM_TOUCH_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-touch-manager.cjs',
+);
+export const PHASER_SLIM_KEYBOARD_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-keyboard-manager.cjs',
+);
 export const PHASER_SLIM_POINTER = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-pointer.cjs',
@@ -565,6 +577,9 @@ export function createPhaserSlimInternalsPlugin(
   const slimTextureManager = resolveSlimTarget('tools/release/phaser-slim-texture-manager.cjs');
   const slimCanvasTexture = resolveSlimTarget('tools/release/phaser-slim-canvas-texture.cjs');
   const slimInputManager = resolveSlimTarget('tools/release/phaser-slim-input-manager.cjs');
+  const slimMouseManager = resolveSlimTarget('tools/release/phaser-slim-mouse-manager.cjs');
+  const slimTouchManager = resolveSlimTarget('tools/release/phaser-slim-touch-manager.cjs');
+  const slimKeyboardManager = resolveSlimTarget('tools/release/phaser-slim-keyboard-manager.cjs');
   const slimPointer = resolveSlimTarget('tools/release/phaser-slim-pointer.cjs');
   const slimConfig = resolveSlimTarget('tools/release/phaser-slim-config.cjs');
   const slimKeyboardPlugin = resolveSlimTarget('tools/release/phaser-slim-keyboard-plugin.cjs');
@@ -649,6 +664,9 @@ export function createPhaserSlimInternalsPlugin(
     ['textures/TextureManager.js', slimTextureManager],
     ['textures/CanvasTexture.js', slimCanvasTexture],
     ['input/InputManager.js', slimInputManager],
+    ['input/mouse/MouseManager.js', slimMouseManager],
+    ['input/touch/TouchManager.js', slimTouchManager],
+    ['input/keyboard/KeyboardManager.js', slimKeyboardManager],
     ['input/Pointer.js', slimPointer],
     ['core/Config.js', slimConfig],
     ['input/keyboard/KeyboardPlugin.js', slimKeyboardPlugin],
