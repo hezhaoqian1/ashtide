@@ -105,6 +105,11 @@ var RequestAnimationFrame = new Class({
             if (_this._gen !== gen || !_this.isRunning || _this._destroyed) return;
 
             try { _this.callback(window.performance.now()); }
+            catch (err)
+            {
+                if (_this._gen === gen && _this.timeOutID === id) { try { _this.stop(); } catch (_e) {} }
+                throw err;
+            }
             finally { if (_this._gen === gen && (!_this.isRunning || _this._destroyed) && _this.timeOutID === id) _this.stop(); }
         };
     },

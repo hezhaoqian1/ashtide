@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { decodeBasicHtmlEntities, isAsciiWhitespace, scanHtmlDocument } from './html-scanner.ts';
 import {
+  assertSafeBaseDir,
   dirnameForPathPlatform,
   inspectPathColonAndReservedDevice,
   relativeForPathPlatform,
@@ -1238,7 +1239,7 @@ export function resolveOutDirSafe(
   outDirOption?: string,
   platform: string = process.platform,
 ): string {
-  const resolvedRoot = resolveForPathPlatform(platform, projectRoot);
+  const resolvedRoot = assertSafeBaseDir(projectRoot, platform);
   if (outDirOption !== undefined && /[\x00-\x1f\x7f]/.test(outDirOption)) {
     throw new Error('Refusing outDir containing NUL or control characters');
   }
@@ -1275,6 +1276,12 @@ export function resolveOutDirSafe(
     throw new Error(`Refusing to clean filesystem root as outDir: ${resolvedOutDir}`);
   }
   assertNotProtectedRepoPath(resolvedRoot, resolvedOutDir, platform);
+
+  // Only probe the host filesystem when validating paths for the current host OS;
+  // foreign-platform callers (platform !== process.platform) perform pure lexical validation.
+  if (platform !== process.platform) {
+    return resolvedOutDir;
+  }
 
   const realRoot = existsSync(resolvedRoot) ? realpathSync(resolvedRoot) : resolvedRoot;
   const assertCanonicalSafe = (candidatePath: string): void => {
@@ -1439,7 +1446,7 @@ export function runCleanViteBuild(
   projectRoot: string,
   options: CleanBuildOptions = {},
 ): CleanBuildResult {
-  const resolvedRoot = resolve(projectRoot);
+  const resolvedRoot = assertSafeBaseDir(projectRoot);
   const resolvedOutDir = resolveOutDirSafe(resolvedRoot, options.outDir);
   const runIndex = options.runIndex ?? 1;
 
@@ -1558,7 +1565,7 @@ export function verifyReproducibleBuild(
     throw new Error(`Invalid runs count "${String(runs)}": expected integer >= 1`);
   }
 
-  const resolvedRoot = resolve(projectRoot);
+  const resolvedRoot = assertSafeBaseDir(projectRoot);
   const resolvedOutDir = resolveOutDirSafe(resolvedRoot, options.outDir);
   const effectiveEnv = options.env !== undefined ? mergeProcessEnv(options.env) : undefined;
   // Validate package.json & release env vars BEFORE cleaning resolvedOutDir.

@@ -634,6 +634,11 @@ var WebGLPipeline = new Class({
     {
         var s = this;
 
+        if (s._destroyed)
+        {
+            return s;
+        }
+
         if (width !== s.width || height !== s.height)
         {
             s.flush();
@@ -853,7 +858,7 @@ var WebGLPipeline = new Class({
 
     flush (isPostFlush = false)
     {
-        if (this.vertexCount > 0)
+        if (this.vertexCount > 0 && !this._destroyed && this.currentShader && this.gl)
         {
             this.emit(Events.BEFORE_FLUSH, this, isPostFlush);
 
@@ -1201,6 +1206,7 @@ var WebGLPipeline = new Class({
         {
             s._destroyed = true;
             s._destroying = s._booting = s.hasBooted = false;
+            s.vertexCount = s.vertexCapacity = s.currentUnit = 0;
             setFields(s, UNDEF_KEYS, null);
             setFields(s, 'game renderer gl view shaders renderTargets activeTextures batch currentBatch currentTexture config', null);
         }

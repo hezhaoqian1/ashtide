@@ -1523,4 +1523,91 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       }
     });
   });
+
+  it('[Audit Q1-A2 P1] startStaticReleaseServer validates .gz sidecars end-to-end (corrupt magic+body, wrong uncompressed size, trailing bytes) and falls back cleanly', async () => {
+    await withTempDirAsync('ashtide-q1-a2-gz-fallback-', async (dir) => {
+      mkdirSync(join(dir, 'assets'), { recursive: true });
+      const originalJs = `export const payload = "${'ashtide-gzip-integrity-check-'.repeat(120)}";\n`;
+      const originalBytes = TEXT_ENCODER.encode(originalJs);
+
+      // 1. Valid 2-byte gzip magic (0x1f 0x8b) + >=20B corrupt DEFLATE body (passes 2-byte magic check!)
+      const corruptBodyPath = join(dir, 'assets', 'corrupt-body.js');
+      writeFileSync(corruptBodyPath, originalBytes);
+      const corruptGz = new Uint8Array(40);
+      corruptGz.set([0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0x02, 0xff], 0);
+      corruptGz.fill(0xaa, 10);
+      writeFileSync(`${corruptBodyPath}.gz`, corruptGz);
+
+      // 2. Valid RFC 1952 gzip of a DIFFERENT smaller payload (wrong decompressed size!)
+      const wrongSizePath = join(dir, 'assets', 'wrong-size.js');
+      writeFileSync(wrongSizePath, originalBytes);
+      writeFileSync(
+        `${wrongSizePath}.gz`,
+        compressDeterministicGzip(TEXT_ENCODER.encode('export const stale = true;\n')),
+      );
+
+      // 3. Valid gzip of originalJs + 1 trailing garbage byte (unconsumed trailer!)
+      const trailingPath = join(dir, 'assets', 'trailing-byte.js');
+      writeFileSync(trailingPath, originalBytes);
+      const validGz = compressDeterministicGzip(originalBytes);
+      const gzWithTrailing = new Uint8Array(validGz.byteLength + 1);
+      gzWithTrailing.set(validGz, 0);
+      gzWithTrailing[validGz.byteLength] = 0x00;
+      writeFileSync(`${trailingPath}.gz`, gzWithTrailing);
+
+      // 4. Genuine valid .gz and .br sidecars must still be served directly with exact bytes
+      const validPath = join(dir, 'assets', 'valid.js');
+      const validBr = compressDeterministicBrotli(originalBytes, 'assets/valid.js');
+      writeFileSync(validPath, originalBytes);
+      writeFileSync(`${validPath}.gz`, validGz);
+      writeFileSync(`${validPath}.br`, validBr);
+
+      const server = await startStaticReleaseServer(dir, 0, '/ashtide-playtest/', {
+        enableBrotli: true,
+        enableGzip: true,
+        servePrecompressed: true,
+      });
+      try {
+        for (const rel of ['corrupt-body.js', 'wrong-size.js', 'trailing-byte.js']) {
+          const res = await rawHttpRequest({
+            port: server.port,
+            path: `/assets/${rel}`,
+            headers: { 'accept-encoding': 'gzip' },
+          });
+          expect(res.statusCode).toBe(200);
+          expect(res.headers['content-encoding']).toBe('gzip');
+          expect(new TextDecoder().decode(gunzipSync(res.body))).toBe(originalJs);
+
+          const head = await rawHttpRequest({
+            port: server.port,
+            path: `/assets/${rel}`,
+            method: 'HEAD',
+            headers: { 'accept-encoding': 'gzip' },
+          });
+          expect(head.statusCode).toBe(200);
+          expect(Number(head.headers['content-length'])).toBe(res.body.byteLength);
+        }
+
+        const validGzRes = await rawHttpRequest({
+          port: server.port,
+          path: '/assets/valid.js',
+          headers: { 'accept-encoding': 'gzip' },
+        });
+        expect(validGzRes.statusCode).toBe(200);
+        expect(validGzRes.headers['content-encoding']).toBe('gzip');
+        expect(bytesEqual(validGzRes.body, validGz)).toBe(true);
+
+        const validBrRes = await rawHttpRequest({
+          port: server.port,
+          path: '/assets/valid.js',
+          headers: { 'accept-encoding': 'br' },
+        });
+        expect(validBrRes.statusCode).toBe(200);
+        expect(validBrRes.headers['content-encoding']).toBe('br');
+        expect(bytesEqual(validBrRes.body, validBr)).toBe(true);
+      } finally {
+        await server.close();
+      }
+    });
+  });
 });

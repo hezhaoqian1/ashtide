@@ -451,7 +451,7 @@ var TextureManager = new Class({
 
         var textureKey = key.key;
 
-        if (hasOwn(this.list, textureKey))
+        if (hasOwn(this.list, textureKey) && this.list[textureKey] === key)
         {
             key.destroy();
 
