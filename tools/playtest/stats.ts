@@ -324,7 +324,7 @@ function hasValidChromeFlags(
       return false;
     }
     const flag: unknown = flags[i];
-    if (typeof flag !== 'string' || flag.trim().length === 0) {
+    if (typeof flag !== 'string' || flag.trim().length === 0 || flag !== flag.trim()) {
       return false;
     }
   }
@@ -384,7 +384,9 @@ function isValidOwnNullableNonBlankString(obj: unknown, key: string): boolean {
     return false;
   }
   const val = (obj as Record<string, unknown>)[key];
-  return val === null || (typeof val === 'string' && val.trim().length > 0);
+  return (
+    val === null || (typeof val === 'string' && val.trim().length > 0 && val === val.trim())
+  );
 }
 
 function isValidOwnStartTide(obj: unknown, key: string): boolean {
@@ -439,6 +441,37 @@ function readOwnPhaserSlimHash(env: unknown): {
     return { present: true, valid: true, value: raw, raw };
   }
   return { present: true, valid: false, value: undefined, raw };
+}
+
+function validatePhaserSlimHashModeCoupling(
+  phaserMode: unknown,
+  phaserSlimHashMeta: ReturnType<typeof readOwnPhaserSlimHash>,
+  hasValidGameTreeHash: boolean,
+): string | null {
+  if (
+    !phaserSlimHashMeta.present ||
+    !phaserSlimHashMeta.valid ||
+    phaserSlimHashMeta.value === null ||
+    phaserSlimHashMeta.value === undefined
+  ) {
+    return null;
+  }
+  const hashVal = phaserSlimHashMeta.value;
+  if (phaserMode === 'full') {
+    if (hashVal !== 'full') {
+      return `environment.phaserSlimHash=${formatSafeValue(hashVal)} (must be "full" when environment.phaserMode=full)`;
+    }
+    return null;
+  }
+  if (phaserMode === 'slim') {
+    if (hashVal === 'full') {
+      return 'environment.phaserSlimHash="full" is invalid when environment.phaserMode=slim';
+    }
+    if (hasValidGameTreeHash && !PHASER_SLIM_HASH_HEX_REGEX.test(hashVal)) {
+      return `environment.phaserSlimHash=${formatSafeValue(hashVal)} (must be 16-hex /^[0-9a-f]{16}$/ when environment.phaserMode=slim and environment.gameTreeHash is present)`;
+    }
+  }
+  return null;
 }
 
 function isValidViteReusePath(
@@ -1523,6 +1556,30 @@ export function validateThrottleAndRedlineConsistency(
     );
   }
 
+  if (validCombatFrames && ownCombatFrames === 0) {
+    const ownThrottleDownCount = readOwnField(g, 'throttleDownCount');
+    if (!isValidSafeNonNegativeInt(ownThrottleDownCount) || ownThrottleDownCount !== 0) {
+      issues.push(
+        `${label}: throttleDownCount=${formatSafeValue(ownThrottleDownCount)} must be 0 when combatFrames=0`,
+      );
+    }
+    const ownThrottleUpCount = readOwnField(g, 'throttleUpCount');
+    if (!isValidSafeNonNegativeInt(ownThrottleUpCount) || ownThrottleUpCount !== 0) {
+      issues.push(
+        `${label}: throttleUpCount=${formatSafeValue(ownThrottleUpCount)} must be 0 when combatFrames=0`,
+      );
+    }
+    const ownObservedThrottleChanges = readOwnField(g, 'observedThrottleChanges');
+    if (
+      !isValidSafeNonNegativeInt(ownObservedThrottleChanges) ||
+      ownObservedThrottleChanges !== 0
+    ) {
+      issues.push(
+        `${label}: observedThrottleChanges=${formatSafeValue(ownObservedThrottleChanges)} must be 0 when combatFrames=0`,
+      );
+    }
+  }
+
   return issues;
 }
 
@@ -1682,6 +1739,7 @@ export function validateBossAndDeathContextIntegrity(
     readonly displayName: string;
     readonly defeated: boolean;
     readonly maxFormSeen: number;
+    readonly minHpRatio: number | null;
   }> = [];
   const validEncounterDisplayNames: string[] = [];
   let allEncounterNamesValid = true;
@@ -1958,6 +2016,7 @@ export function validateBossAndDeathContextIntegrity(
           displayName: encName,
           defeated: encDefeated,
           maxFormSeen: encMaxForm,
+          minHpRatio: validMinHp ? encMinHp : null,
         });
       }
 
@@ -2104,6 +2163,11 @@ export function validateBossAndDeathContextIntegrity(
       `${label}: gameplay.deathContext.bossAlive=true contradicts gameplay.bossEncountered=false`,
     );
   }
+  if (dcBossAlive === true && validActiveCount && dcActiveCount < 1) {
+    issues.push(
+      `${label}: gameplay.deathContext.activeAsherCount=${dcActiveCount} (must be >= 1 when bossAlive=true)`,
+    );
+  }
 
   const hasOwnDcBossName = hasOwnField(ownDeathCtx, 'bossDisplayName');
   const dcBossName = readOwnField(ownDeathCtx, 'bossDisplayName');
@@ -2142,24 +2206,6 @@ export function validateBossAndDeathContextIntegrity(
     );
   }
 
-  if (dcBossAlive === true && Array.isArray(ownBossEncounters) && validFinalTide && ownBossEncountered !== false) {
-    const undefeatedAtFinalTide = validEncounters.filter(
-      (e) => e.tide === ownFinalTide && e.defeated === false,
-    );
-    if (undefeatedAtFinalTide.length === 0) {
-      issues.push(
-        `${label}: gameplay.deathContext.bossAlive=true requires an undefeated gameplay.bossEncounters entry at finalTide=${ownFinalTide}`,
-      );
-    } else if (
-      isValidExactTrimmedNonEmptyString(dcBossName) &&
-      !undefeatedAtFinalTide.some((e) => e.displayName === dcBossName)
-    ) {
-      issues.push(
-        `${label}: gameplay.deathContext.bossDisplayName=${formatSafeValue(dcBossName)} does not match any undefeated gameplay.bossEncounters entry at finalTide=${ownFinalTide}`,
-      );
-    }
-  }
-
   const hasOwnDcBossHp = hasOwnField(ownDeathCtx, 'bossHpRatio');
   const dcBossHp = readOwnField(ownDeathCtx, 'bossHpRatio');
   if (!hasOwnDcBossHp) {
@@ -2170,6 +2216,17 @@ export function validateBossAndDeathContextIntegrity(
         `${label}: gameplay.deathContext.bossHpRatio=${formatSafeValue(dcBossHp)} (must be null when bossAlive=false)`,
       );
     }
+  } else if (dcBossAlive === true) {
+    if (
+      typeof dcBossHp !== 'number' ||
+      !Number.isFinite(dcBossHp) ||
+      dcBossHp <= 0 ||
+      dcBossHp > 1
+    ) {
+      issues.push(
+        `${label}: gameplay.deathContext.bossHpRatio=${formatSafeValue(dcBossHp)} (must be finite number in (0, 1] when bossAlive=true)`,
+      );
+    }
   } else if (
     dcBossHp !== null &&
     (typeof dcBossHp !== 'number' || !Number.isFinite(dcBossHp) || dcBossHp < 0 || dcBossHp > 1)
@@ -2177,6 +2234,65 @@ export function validateBossAndDeathContextIntegrity(
     issues.push(
       `${label}: gameplay.deathContext.bossHpRatio=${formatSafeValue(dcBossHp)} (must be null or finite number in [0, 1])`,
     );
+  }
+
+  if (dcBossAlive === true && Array.isArray(ownBossEncounters) && validFinalTide && ownBossEncountered !== false) {
+    const undefeatedAtFinalTide = validEncounters.filter(
+      (e) => e.tide === ownFinalTide && e.defeated === false,
+    );
+    if (undefeatedAtFinalTide.length === 0) {
+      issues.push(
+        `${label}: gameplay.deathContext.bossAlive=true requires an undefeated gameplay.bossEncounters entry at finalTide=${ownFinalTide}`,
+      );
+    } else {
+      const matchedEnc = isValidExactTrimmedNonEmptyString(dcBossName)
+        ? undefeatedAtFinalTide.find((e) => e.displayName === dcBossName) ?? null
+        : undefeatedAtFinalTide.length === 1
+          ? undefeatedAtFinalTide[0]!
+          : null;
+      if (isValidExactTrimmedNonEmptyString(dcBossName) && matchedEnc === null) {
+        issues.push(
+          `${label}: gameplay.deathContext.bossDisplayName=${formatSafeValue(dcBossName)} does not match any undefeated gameplay.bossEncounters entry at finalTide=${ownFinalTide}`,
+        );
+      }
+      if (matchedEnc !== null) {
+        if (
+          isValidSafeNonNegativeInt(dcBossForm) &&
+          dcBossForm >= 1 &&
+          dcBossForm > matchedEnc.maxFormSeen
+        ) {
+          issues.push(
+            `${label}: gameplay.deathContext.bossFormIndex=${dcBossForm} exceeds gameplay.bossEncounters[tide=${ownFinalTide}].maxFormSeen=${matchedEnc.maxFormSeen}`,
+          );
+        }
+        if (
+          matchedEnc.minHpRatio !== null &&
+          typeof dcBossHp === 'number' &&
+          Number.isFinite(dcBossHp) &&
+          dcBossHp > 0 &&
+          dcBossHp <= 1 &&
+          dcBossHp + 1e-4 < matchedEnc.minHpRatio
+        ) {
+          issues.push(
+            `${label}: gameplay.deathContext.bossHpRatio=${dcBossHp} is below gameplay.bossEncounters[tide=${ownFinalTide}].minHpRatio=${matchedEnc.minHpRatio} (tol=1e-4)`,
+          );
+        }
+      }
+    }
+  } else if (
+    ownOutcome === 'defeat' &&
+    dcBossAlive === false &&
+    Array.isArray(ownBossEncounters) &&
+    validFinalTide
+  ) {
+    const undefeatedAtFinalTide = validEncounters.filter(
+      (e) => e.tide === ownFinalTide && e.defeated === false,
+    );
+    if (undefeatedAtFinalTide.length > 0) {
+      issues.push(
+        `${label}: gameplay.deathContext.bossAlive=false contradicts undefeated gameplay.bossEncounters entry ("${undefeatedAtFinalTide[0]!.displayName}") at finalTide=${ownFinalTide}`,
+      );
+    }
   }
 
   const dcActiveByKind = readOwnField(ownDeathCtx, 'activeByKind');
@@ -2226,6 +2342,11 @@ export function validateBossAndDeathContextIntegrity(
         if (validActiveCount && sumByKind > dcActiveCount) {
           issues.push(
             `${label}: gameplay.deathContext.activeByKind sum=${sumByKind} exceeds activeAsherCount=${dcActiveCount}`,
+          );
+        }
+        if (dcBossAlive === true && sumByKind < 1) {
+          issues.push(
+            `${label}: gameplay.deathContext.activeByKind sum=${sumByKind} (must be >= 1 when bossAlive=true)`,
           );
         }
       }
@@ -2791,11 +2912,59 @@ export function validateDifficultyGateIntegrity(
  * delta integrity, and environment renderer/flags/viewport/dirty provenance invariants
  * enforced by BOTH `validateRunReport` and `validateRunProvenance`.
  */
+function collectZeroCombatNormalTimeoutIssues(
+  r: PlaytestRunReport,
+  label: string,
+): string[] {
+  if (readOwnField(r, 'mode') !== 'normal') {
+    return [];
+  }
+  const g = readOwnField(r, 'gameplay');
+  if (readOwnField(g, 'outcome') !== 'timeout') {
+    return [];
+  }
+  const p = readOwnField(r, 'performance');
+  const issues: string[] = [];
+  const ownCombatFrames = readOwnField(g, 'combatFrames');
+  const hasPositiveCombatFrames =
+    typeof ownCombatFrames === 'number' &&
+    Number.isSafeInteger(ownCombatFrames) &&
+    ownCombatFrames > 0;
+  if (!hasPositiveCombatFrames) {
+    issues.push(
+      `${label}: gameplay.combatFrames=${formatSafeValue(ownCombatFrames)} (normal-mode timeout requires observed combatFrames > 0)`,
+    );
+  }
+  const ownFinalTick = readOwnField(g, 'finalTick');
+  const hasPositiveFinalTick =
+    typeof ownFinalTick === 'number' &&
+    Number.isSafeInteger(ownFinalTick) &&
+    ownFinalTick > 0;
+  if (!hasPositiveFinalTick) {
+    issues.push(
+      `${label}: gameplay.finalTick=${formatSafeValue(ownFinalTick)} (normal-mode timeout requires observed finalTick > 0)`,
+    );
+  }
+  const cfw = readOwnField(p, 'combatFrameWorkMs');
+  const ownCfwCount = readOwnField(cfw, 'count');
+  const hasPositiveCfwCount =
+    typeof ownCfwCount === 'number' &&
+    Number.isSafeInteger(ownCfwCount) &&
+    ownCfwCount > 0;
+  if (!hasPositiveCfwCount) {
+    issues.push(
+      `${label}: performance.combatFrameWorkMs.count=${formatSafeValue(ownCfwCount)} (normal-mode timeout requires observed combatFrameWorkMs.count > 0)`,
+    );
+  }
+  return issues;
+}
+
 export function validateCoreSingleRunProvenance(
   r: PlaytestRunReport,
   label: string,
   options?: {
     readonly allowNormalTimeout?: boolean;
+    readonly requireObservedCombatOnTimeout?: boolean;
     readonly verboseTimeoutMessage?: boolean;
     readonly allowDirty?: boolean;
     readonly enforcePerfByTideSum?: boolean;
@@ -2944,6 +3113,8 @@ export function validateCoreSingleRunProvenance(
             ? `Run timed out at frame ${formatSafeValue(rawGameplayRenderedFrames)} (tide ${formatSafeValue(ownFinalTide)}, tick ${formatSafeValue(ownFinalTick)}). Pass --allow-timeout to allow incomplete runs.`
             : `${label}: gameplay.outcome=timeout (must not be timeout)`,
         );
+      } else if (readOwnField(options, 'requireObservedCombatOnTimeout') === true) {
+        issues.push(...collectZeroCombatNormalTimeoutIssues(r, label));
       }
     } else if (ownOutcome !== 'victory' && ownOutcome !== 'defeat') {
       issues.push(
@@ -3339,6 +3510,15 @@ export function validateCoreSingleRunProvenance(
     issues.push(
       `${label}: environment.gitDirty=${hasOwnGitDirty ? formatSafeValue(ownGitDirty) : '<missing>'} (must be null or boolean)`,
     );
+  } else if (
+    typeof ownGitDirty === 'boolean' &&
+    typeof ownGameDirty === 'boolean' &&
+    typeof ownQaHarnessDirty === 'boolean' &&
+    ownGitDirty !== Boolean(ownGameDirty || ownQaHarnessDirty)
+  ) {
+    issues.push(
+      `${label}: environment.gitDirty=${String(ownGitDirty)} mismatches Boolean(gameDirty=${String(ownGameDirty)} || qaHarnessDirty=${String(ownQaHarnessDirty)})`,
+    );
   }
   const ownGameTreeHash = readOwnField(env, 'gameTreeHash');
   if (typeof ownGameTreeHash !== 'string' || ownGameTreeHash.trim().length === 0) {
@@ -3375,7 +3555,7 @@ export function validateCoreSingleRunProvenance(
   }
   if (!isValidOwnNullableNonBlankString(env, 'webglVendor')) {
     issues.push(
-      `${label}: environment.webglVendor=${formatSafeValue(readOwnField(env, 'webglVendor'))} (must be null or non-empty string)`,
+      `${label}: environment.webglVendor=${formatSafeValue(readOwnField(env, 'webglVendor'))} (must be null or non-empty trimmed string)`,
     );
   }
   const ownChromeVersion = readOwnField(env, 'chromeVersion');
@@ -3413,12 +3593,25 @@ export function validateCoreSingleRunProvenance(
       `${label}: environment.phaserMode=${formatSafeValue(ownPhaserMode)} (must be slim or full)`,
     );
   }
-  // [R92-4 Part 2] Validate own environment.phaserSlimHash and environment.viteReusePath when present
+  // [R92-4 Part 2 / R106-5] Validate own environment.phaserSlimHash (format + phaserMode coupling) and environment.viteReusePath when present
   const phaserSlimHashMeta = readOwnPhaserSlimHash(env);
   if (!phaserSlimHashMeta.valid) {
     issues.push(
       `${label}: environment.phaserSlimHash=${formatSafeValue(phaserSlimHashMeta.raw)} (must be null, "missing", "full", or 16-hex /^[0-9a-f]{16}$/ when present)`,
     );
+  } else {
+    const hasValidGameTreeHash =
+      typeof ownGameTreeHash === 'string' &&
+      ownGameTreeHash.trim().length > 0 &&
+      ownGameTreeHash === ownGameTreeHash.trim();
+    const slimHashCouplingErr = validatePhaserSlimHashModeCoupling(
+      ownPhaserMode,
+      phaserSlimHashMeta,
+      hasValidGameTreeHash,
+    );
+    if (slimHashCouplingErr !== null) {
+      issues.push(`${label}: ${slimHashCouplingErr}`);
+    }
   }
   const viteReusePathMeta = readOwnViteReusePath(env);
   if (!viteReusePathMeta.valid) {
@@ -3428,10 +3621,11 @@ export function validateCoreSingleRunProvenance(
   }
   const ownChromeFlags = readOwnField(env, 'chromeFlags') as readonly string[] | null | undefined;
   if (!hasValidChromeFlags(ownChromeFlags)) {
-    issues.push(`${label}: environment.chromeFlags must be a non-empty array of strings`);
+    issues.push(`${label}: environment.chromeFlags must be a non-empty array of trimmed strings`);
   }
   const ownRendererType = readOwnField(env, 'rendererType');
   const ownWebglRenderer = readOwnField(env, 'webglRenderer');
+  const ownWebglVendor = readOwnField(env, 'webglVendor');
   if (
     ownRendererType !== 'webgl2' &&
     ownRendererType !== 'webgl' &&
@@ -3440,18 +3634,25 @@ export function validateCoreSingleRunProvenance(
     issues.push(
       `${label}: environment.rendererType=${formatSafeValue(ownRendererType)} (must be known renderer)`,
     );
-  } else if (
-    (ownRendererType === 'webgl2' || ownRendererType === 'webgl') &&
-    (typeof ownWebglRenderer !== 'string' || ownWebglRenderer.trim().length === 0)
-  ) {
-    issues.push(`${label}: environment.webglRenderer is missing for ${ownRendererType}`);
-  } else if (
-    ownRendererType === 'canvas2d' &&
-    (!hasOwnField(env, 'webglRenderer') || ownWebglRenderer !== null)
-  ) {
-    issues.push(
-      `${label}: environment.webglRenderer=${formatSafeValue(ownWebglRenderer)} (must be null for canvas2d)`,
-    );
+  } else if (ownRendererType === 'webgl2' || ownRendererType === 'webgl') {
+    if (typeof ownWebglRenderer !== 'string' || ownWebglRenderer.trim().length === 0) {
+      issues.push(`${label}: environment.webglRenderer is missing for ${ownRendererType}`);
+    } else if (ownWebglRenderer !== ownWebglRenderer.trim()) {
+      issues.push(
+        `${label}: environment.webglRenderer=${formatSafeValue(ownWebglRenderer)} (must be non-empty trimmed string for ${ownRendererType})`,
+      );
+    }
+  } else if (ownRendererType === 'canvas2d') {
+    if (!hasOwnField(env, 'webglRenderer') || ownWebglRenderer !== null) {
+      issues.push(
+        `${label}: environment.webglRenderer=${formatSafeValue(ownWebglRenderer)} (must be null for canvas2d)`,
+      );
+    }
+    if (hasOwnField(env, 'webglVendor') && ownWebglVendor !== null) {
+      issues.push(
+        `${label}: environment.webglVendor=${formatSafeValue(ownWebglVendor)} (must be null for canvas2d)`,
+      );
+    }
   }
   const ownViewport = readOwnField(env, 'viewport');
   if (!hasValidViewportBacking(ownViewport)) {
@@ -8544,6 +8745,8 @@ function compareDeathContext(
     typeof v === 'string' && v.trim().length > 0 && v === v.trim();
   const isUnitRatio = (v: unknown): boolean =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
+  const isPositiveUnitRatio = (v: unknown): boolean =>
+    typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 1;
 
   const aBossAlive = readOwnField(a, 'bossAlive');
   const bBossAlive = readOwnField(b, 'bossAlive');
@@ -8558,14 +8761,26 @@ function compareDeathContext(
   const bossHpRatioValidatorFor =
     (bossAliveVal: unknown) =>
     (v: unknown): boolean =>
-      bossAliveVal === false ? v === null : v === null || isUnitRatio(v);
+      bossAliveVal === false
+        ? v === null
+        : bossAliveVal === true
+          ? isPositiveUnitRatio(v)
+          : v === null || isUnitRatio(v);
 
   compareOwnValidatedField(mismatches, 'deathContext', a, b, 'tick', isNonNegSafeInt);
   compareOwnValidatedField(mismatches, 'deathContext', a, b, 'tide', isPositiveSafeInt);
   compareOwnValidatedField(mismatches, 'deathContext', a, b, 'turretOverheated', isBool);
   compareOwnValidatedField(mismatches, 'deathContext', a, b, 'turretHeatRatio', isNonNegFinite);
   compareOwnValidatedField(mismatches, 'deathContext', a, b, 'throttleTier', isThrottleTier);
-  compareOwnValidatedField(mismatches, 'deathContext', a, b, 'activeAsherCount', isNonNegSafeInt);
+  compareOwnValidatedField(
+    mismatches,
+    'deathContext',
+    a,
+    b,
+    'activeAsherCount',
+    (v) => isNonNegSafeInt(v) && (aBossAlive === true ? (v as number) >= 1 : true),
+    (v) => isNonNegSafeInt(v) && (bBossAlive === true ? (v as number) >= 1 : true),
+  );
   compareOwnValidatedField(mismatches, 'deathContext', a, b, 'reserveCount', isNonNegSafeInt);
   compareOwnValidatedField(mismatches, 'deathContext', a, b, 'bossAlive', isBool);
   compareOwnValidatedField(
@@ -8710,11 +8925,21 @@ function compareDeathContext(
         allBValid &&
         (!Number.isSafeInteger(sumB) ||
           (isNonNegSafeInt(bActiveAsherCount) && sumB > (bActiveAsherCount as number)));
-      if (aSumBad || bSumBad) {
+      const aBossEmptyActiveByKind = allAValid && aBossAlive === true && sumA < 1;
+      const bBossEmptyActiveByKind = allBValid && bBossAlive === true && sumB < 1;
+      if (aSumBad || bSumBad || aBossEmptyActiveByKind || bBossEmptyActiveByKind) {
         mismatches.push({
           field: 'deathContext.activeByKind',
-          run1: aSumBad ? `<sum-exceeds-activeAsherCount:${sumA}/${formatSafeValue(aActiveAsherCount)}>` : aActiveRaw,
-          run2: bSumBad ? `<sum-exceeds-activeAsherCount:${sumB}/${formatSafeValue(bActiveAsherCount)}>` : bActiveRaw,
+          run1: aSumBad
+            ? `<sum-exceeds-activeAsherCount:${sumA}/${formatSafeValue(aActiveAsherCount)}>`
+            : aBossEmptyActiveByKind
+              ? `<bossAlive-requires-activeByKind-sum>=1:${sumA}>`
+              : aActiveRaw,
+          run2: bSumBad
+            ? `<sum-exceeds-activeAsherCount:${sumB}/${formatSafeValue(bActiveAsherCount)}>`
+            : bBossEmptyActiveByKind
+              ? `<bossAlive-requires-activeByKind-sum>=1:${sumB}>`
+              : bActiveRaw,
         });
       }
     }
@@ -8957,8 +9182,6 @@ export function compareDeterminism(
     typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
   const isNonEmptyTrimmedString = (v: unknown): boolean =>
     typeof v === 'string' && v.trim().length > 0 && v === v.trim();
-  const isNullableNonEmptyString = (v: unknown): boolean =>
-    v === null || (typeof v === 'string' && v.trim().length > 0);
   const isNullableNonEmptyTrimmedString = (v: unknown): boolean =>
     v === null || isNonEmptyTrimmedString(v);
   const isNullableFiniteNumber = (v: unknown): boolean => v === null || isFiniteNumber(v);
@@ -9099,14 +9322,14 @@ export function compareDeterminism(
       left: e1Obj,
       right: e2Obj,
       key: 'webglVendor',
-      isValid: isNullableNonEmptyString,
+      isValid: isNullableNonEmptyTrimmedString,
     },
     {
       field: 'environment.webglRenderer',
       left: e1Obj,
       right: e2Obj,
       key: 'webglRenderer',
-      isValid: isNullableNonEmptyString,
+      isValid: isNullableNonEmptyTrimmedString,
     },
     {
       field: 'environment.crossOriginIsolated',
@@ -9722,6 +9945,25 @@ export function compareDeterminism(
     });
   }
 
+  const r1WebglVendor = readOwnField(e1Obj, 'webglVendor');
+  const r2WebglVendor = readOwnField(e2Obj, 'webglVendor');
+  const r1DisallowedCanvas2dVendor = r1RendererType === 'canvas2d' && r1WebglVendor !== null;
+  const r2DisallowedCanvas2dVendor = r2RendererType === 'canvas2d' && r2WebglVendor !== null;
+  if (
+    (r1DisallowedCanvas2dVendor || r2DisallowedCanvas2dVendor) &&
+    !mismatches.some((m) => m.field === 'environment.webglVendor')
+  ) {
+    mismatches.push({
+      field: 'environment.webglVendor',
+      run1: r1DisallowedCanvas2dVendor
+        ? `<disallowed-for-canvas2d:${formatSafeValue(r1WebglVendor)}>`
+        : r1WebglVendor,
+      run2: r2DisallowedCanvas2dVendor
+        ? `<disallowed-for-canvas2d:${formatSafeValue(r2WebglVendor)}>`
+        : r2WebglVendor,
+    });
+  }
+
   // [R85-2 / R90-6] Validate environment.timerResolutionMs against crossOriginIsolated on both runs
   // (fail-closed on paired invalid/missing) AND enforce symmetric cross-run <= 2.0x ratio parity.
   const leftHasTimerRes = hasOwnField(e1Obj, 'timerResolutionMs');
@@ -9890,29 +10132,87 @@ export function compareDeterminism(
     });
   }
 
-  // [R92-4 Part 2] Strict own-property format & cross-run parity on environment.phaserSlimHash,
-  // plus format validation (allowing legitimate cross-run differences) on environment.viteReusePath
+  // [R92-4 Part 2 / R106-5] Strict own-property format, phaserMode coupling & cross-run parity on environment.phaserSlimHash,
+  // plus environment.gitDirty <-> Boolean(gameDirty || qaHarnessDirty) coupling and format validation on environment.viteReusePath
   const sh1 = readOwnPhaserSlimHash(e1Obj);
   const sh2 = readOwnPhaserSlimHash(e2Obj);
-  if (!sh1.valid || !sh2.valid) {
+  const r1HasGameTreeHash = isNonEmptyTrimmedString(readOwnField(e1Obj, 'gameTreeHash'));
+  const r2HasGameTreeHash = isNonEmptyTrimmedString(readOwnField(e2Obj, 'gameTreeHash'));
+  const r1PhaserMode = readOwnField(e1Obj, 'phaserMode');
+  const r2PhaserMode = readOwnField(e2Obj, 'phaserMode');
+  const sh1CouplingErr = validatePhaserSlimHashModeCoupling(r1PhaserMode, sh1, r1HasGameTreeHash);
+  const sh2CouplingErr = validatePhaserSlimHashModeCoupling(r2PhaserMode, sh2, r2HasGameTreeHash);
+  const sh1Ok = sh1.valid && sh1CouplingErr === null;
+  const sh2Ok = sh2.valid && sh2CouplingErr === null;
+  if (!sh1Ok || !sh2Ok) {
     mismatches.push({
       field: 'environment.phaserSlimHash',
       run1: !sh1.present
         ? '<missing>'
-        : sh1.valid
+        : sh1Ok
           ? sh1.value
-          : `<invalid:${formatSafeValue(sh1.raw)}>`,
+          : !sh1.valid
+            ? `<invalid:${formatSafeValue(sh1.raw)}>`
+            : `<invalid-for-phaserMode-${formatSafeValue(r1PhaserMode)}:${formatSafeValue(sh1.value)}>`,
       run2: !sh2.present
         ? '<missing>'
-        : sh2.valid
+        : sh2Ok
           ? sh2.value
-          : `<invalid:${formatSafeValue(sh2.raw)}>`,
+          : !sh2.valid
+            ? `<invalid:${formatSafeValue(sh2.raw)}>`
+            : `<invalid-for-phaserMode-${formatSafeValue(r2PhaserMode)}:${formatSafeValue(sh2.value)}>`,
     });
   } else if (sh1.present !== sh2.present || sh1.value !== sh2.value) {
     mismatches.push({
       field: 'environment.phaserSlimHash',
       run1: sh1.present ? sh1.value : '<missing>',
       run2: sh2.present ? sh2.value : '<missing>',
+    });
+  }
+  const r1HasGitDirty = hasOwnField(e1Obj, 'gitDirty');
+  const r2HasGitDirty = hasOwnField(e2Obj, 'gitDirty');
+  const r1GitDirty = r1HasGitDirty ? readOwnField(e1Obj, 'gitDirty') : undefined;
+  const r2GitDirty = r2HasGitDirty ? readOwnField(e2Obj, 'gitDirty') : undefined;
+  const r1GameDirty = readOwnField(e1Obj, 'gameDirty');
+  const r2GameDirty = readOwnField(e2Obj, 'gameDirty');
+  const r1QaDirty = readOwnField(e1Obj, 'qaHarnessDirty');
+  const r2QaDirty = readOwnField(e2Obj, 'qaHarnessDirty');
+  const r1GitDirtyTypeBad =
+    r1HasGitDirty && r1GitDirty !== null && typeof r1GitDirty !== 'boolean';
+  const r2GitDirtyTypeBad =
+    r2HasGitDirty && r2GitDirty !== null && typeof r2GitDirty !== 'boolean';
+  const r1GitDirtyCouplingBad =
+    typeof r1GitDirty === 'boolean' &&
+    typeof r1GameDirty === 'boolean' &&
+    typeof r1QaDirty === 'boolean' &&
+    r1GitDirty !== Boolean(r1GameDirty || r1QaDirty);
+  const r2GitDirtyCouplingBad =
+    typeof r2GitDirty === 'boolean' &&
+    typeof r2GameDirty === 'boolean' &&
+    typeof r2QaDirty === 'boolean' &&
+    r2GitDirty !== Boolean(r2GameDirty || r2QaDirty);
+  if (
+    r1GitDirtyTypeBad ||
+    r2GitDirtyTypeBad ||
+    r1GitDirtyCouplingBad ||
+    r2GitDirtyCouplingBad
+  ) {
+    mismatches.push({
+      field: 'environment.gitDirty',
+      run1: r1GitDirtyTypeBad
+        ? `<invalid:${formatSafeValue(r1GitDirty)}>`
+        : r1GitDirtyCouplingBad
+          ? `<mismatches-dirty-flags:${String(r1GitDirty)}!=${String(Boolean(r1GameDirty || r1QaDirty))}>`
+          : r1HasGitDirty
+            ? r1GitDirty
+            : '<missing>',
+      run2: r2GitDirtyTypeBad
+        ? `<invalid:${formatSafeValue(r2GitDirty)}>`
+        : r2GitDirtyCouplingBad
+          ? `<mismatches-dirty-flags:${String(r2GitDirty)}!=${String(Boolean(r2GameDirty || r2QaDirty))}>`
+          : r2HasGitDirty
+            ? r2GitDirty
+            : '<missing>',
     });
   }
   const vr1 = readOwnViteReusePath(e1Obj);
@@ -10539,6 +10839,17 @@ export function compareDeterminism(
         run2: r2BossDeathIssues.length > 0 ? r2BossDeathIssues : null,
       });
     }
+  }
+
+  // [R106-6] Direct compareDeterminism MUST reject vacuous normal-mode timeout runs without observed combat execution
+  const r1TimeoutExecIssues = collectZeroCombatNormalTimeoutIssues(run1, 'run1');
+  const r2TimeoutExecIssues = collectZeroCombatNormalTimeoutIssues(run2, 'run2');
+  if (r1TimeoutExecIssues.length > 0 || r2TimeoutExecIssues.length > 0) {
+    mismatches.push({
+      field: 'timeoutObservedCombatExecution',
+      run1: r1TimeoutExecIssues.length > 0 ? r1TimeoutExecIssues : null,
+      run2: r2TimeoutExecIssues.length > 0 ? r2TimeoutExecIssues : null,
+    });
   }
 
   // [R86-4] Recomputed difficultyGate truth parity across paired determinism runs

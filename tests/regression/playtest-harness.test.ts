@@ -329,6 +329,12 @@ function makeSampleRunReport(overrides?: {
     resolvedBossEncounters.length > 0
       ? (resolvedBossEncounters[resolvedBossEncounters.length - 1]?.displayName ?? '铁脊执潮者')
       : null;
+  const defaultUndefeatedFinalBoss =
+    defaultOutcome === 'defeat'
+      ? (resolvedBossEncounters.find(
+          (enc) => enc.tide === defaultFinalTide && enc.defeated === false,
+        ) ?? null)
+      : null;
   const defaultDeathContext: PlaytestRunReport['gameplay']['deathContext'] =
     defaultOutcome === 'defeat'
       ? {
@@ -349,10 +355,15 @@ function makeSampleRunReport(overrides?: {
               shield: 0,
             },
           ],
-          bossAlive: false,
-          bossDisplayName: null,
-          bossFormIndex: 0,
-          bossHpRatio: null,
+          bossAlive: defaultUndefeatedFinalBoss !== null,
+          bossDisplayName: defaultUndefeatedFinalBoss?.displayName ?? null,
+          bossFormIndex: defaultUndefeatedFinalBoss?.maxFormSeen ?? 0,
+          bossHpRatio:
+            defaultUndefeatedFinalBoss !== null
+              ? defaultUndefeatedFinalBoss.minHpRatio > 0
+                ? defaultUndefeatedFinalBoss.minHpRatio
+                : 0.4
+              : null,
         }
       : null;
   const defaultKills =
