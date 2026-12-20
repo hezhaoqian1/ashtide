@@ -274,6 +274,10 @@ export const PHASER_SLIM_WEBGL_PIPELINE = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-webgl-pipeline.cjs',
 );
+export const PHASER_SLIM_MULTI_PIPELINE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-multi-pipeline.cjs',
+);
 export const PHASER_SLIM_WEBGL_SHADER = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-webgl-shader.cjs',
@@ -629,6 +633,7 @@ export function createPhaserSlimInternalsPlugin(
   const slimCanvasRenderer = resolveSlimTarget('tools/release/phaser-slim-canvas-renderer.cjs');
   const slimWebGLRenderer = resolveSlimTarget('tools/release/phaser-slim-webgl-renderer.cjs');
   const slimWebGLPipeline = resolveSlimTarget('tools/release/phaser-slim-webgl-pipeline.cjs');
+  const slimMultiPipeline = resolveSlimTarget('tools/release/phaser-slim-multi-pipeline.cjs');
   const slimWebGLShader = resolveSlimTarget('tools/release/phaser-slim-webgl-shader.cjs');
   const slimWebGLProgramWrapper = resolveSlimTarget(
     'tools/release/phaser-slim-webgl-program-wrapper.cjs',
@@ -729,6 +734,7 @@ export function createPhaserSlimInternalsPlugin(
     ['renderer/canvas/CanvasRenderer.js', slimCanvasRenderer],
     ['renderer/webgl/WebGLRenderer.js', slimWebGLRenderer],
     ['renderer/webgl/WebGLPipeline.js', slimWebGLPipeline],
+    ['renderer/webgl/pipelines/MultiPipeline.js', slimMultiPipeline],
     ['renderer/webgl/WebGLShader.js', slimWebGLShader],
     ['renderer/webgl/wrappers/WebGLProgramWrapper.js', slimWebGLProgramWrapper],
     ['renderer/webgl/wrappers/WebGLTextureWrapper.js', slimWebGLTextureWrapper],
