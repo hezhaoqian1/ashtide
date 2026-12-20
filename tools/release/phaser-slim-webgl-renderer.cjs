@@ -58,7 +58,7 @@ var CTX_LOST = 'webglcontextlost';
 var CTX_RESTORED = 'webglcontextrestored';
 var CTX_MSG = 'WebGL Context ';
 var NULL_KEYS = 'gl pipelines projectionMatrix blankTexture normalTexture whiteTexture currentProgram currentScissor supportedExtensions vaoExtension';
-var EMPTY_ARR_KEYS = 'fboStack maskStack scissorStack textureIndexes';
+var EMPTY_ARR_KEYS = 'fboStack maskStack scissorStack textureIndexes tempTextures';
 var WRAPPER_NAMES = 'Texture Buffer Program AttribLocation UniformLocation'.split(' ');
 var WRAPPER_KEYS = WRAPPER_NAMES.map(function (n) { return 'gl' + n + 'Wrappers'; });
 
@@ -182,18 +182,48 @@ function makeDeleter (idx)
     };
 }
 
-function detachContextListeners (canvas, lostFn, restoredFn)
+function deleteTemporaryTextures (renderer, g)
 {
-    if (canvas && typeof canvas.removeEventListener === 'function')
-    {
-        if (lostFn && lostFn !== NOOP)
-        {
-            canvas.removeEventListener(CTX_LOST, lostFn, false);
-        }
+    var list = renderer.tempTextures;
 
-        if (restoredFn && restoredFn !== NOOP)
+    if (!list || !list.length)
+    {
+        return;
+    }
+
+    var textures = list.splice(0);
+    var gl = renderer.gl;
+
+    if (!gl || (typeof gl.isContextLost === 'function' && gl.isContextLost()) || typeof gl.deleteTexture !== 'function')
+    {
+        return;
+    }
+
+    for (var tex of textures)
+    {
+        if (!tex) { continue; }
+        if (g) { g.run(gl.deleteTexture, gl, tex); }
+        else { try { gl.deleteTexture(tex); } catch (_err) {} }
+    }
+}
+
+function detachContextListeners (canvas, lostFn, restoredFn, g)
+{
+    if (!canvas || typeof canvas.removeEventListener !== 'function')
+    {
+        return;
+    }
+
+    var pairs = [ CTX_LOST, lostFn, CTX_RESTORED, restoredFn ];
+
+    for (var i = 0; i < 4; i += 2)
+    {
+        var fn = pairs[i + 1];
+
+        if (fn && fn !== NOOP)
         {
-            canvas.removeEventListener(CTX_RESTORED, restoredFn, false);
+            if (g) { g.run(canvas.removeEventListener, canvas, pairs[i], fn, false); }
+            else { canvas.removeEventListener(pairs[i], fn, false); }
         }
     }
 }
@@ -352,7 +382,7 @@ var WebGLRenderer = new Class({
         }
 
         setFields(s, 'width height maxTextures drawingBufferHeight maskCount projectionWidth projectionHeight', 0);
-        setFields(s, 'contextLost currentScissorEnabled newType nextTypeMatch finalType isBooted', false);
+        setFields(s, 'contextLost currentScissorEnabled newType nextTypeMatch finalType isBooted _booting _destroying _destroyed', false);
         setFields(s, 'contextLostHandler contextRestoredHandler previousContextLostHandler previousContextRestoredHandler', NOOP);
         setFields(s, NULL_KEYS, null);
         setFields(s, 'currentFramebuffer instancedArraysExtension mipmapFilter renderTarget maskSource maskTarget', null);
@@ -447,38 +477,52 @@ var WebGLRenderer = new Class({
     {
         var s = this;
 
-        if (s.isBooted || !s.game)
+        if (s._booting || s.isBooted || s._destroying || s._destroyed || !s.game)
         {
             return;
         }
 
-        var game = s.game;
-        var baseSize = game.scale.baseSize;
-        var width = baseSize.width;
-        var height = baseSize.height;
+        s._booting = true;
 
-        s.width = width;
-        s.height = height;
+        try
+        {
+            var game = s.game;
+            var baseSize = game.scale.baseSize;
+            var width = baseSize.width;
+            var height = baseSize.height;
 
-        var config = game.config;
+            s.width = width;
+            s.height = height;
 
-        s.pipelines.boot(config.pipeline, config.defaultPipeline, config.autoMobilePipeline);
+            var config = game.config;
 
-        var tex = game.textures;
+            s.pipelines.boot(config.pipeline, config.defaultPipeline, config.autoMobilePipeline);
 
-        s.blankTexture = tex.getFrame('__DEFAULT').glTexture;
-        s.normalTexture = tex.getFrame('__NORMAL').glTexture;
-        s.whiteTexture = tex.getFrame('__WHITE').glTexture;
+            if (s._destroying || s._destroyed || !s.gl || !s.game)
+            {
+                return;
+            }
 
-        var gl = s.gl;
+            var tex = game.textures;
 
-        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        gl.enable(gl.SCISSOR_TEST);
+            s.blankTexture = tex.getFrame('__DEFAULT').glTexture;
+            s.normalTexture = tex.getFrame('__NORMAL').glTexture;
+            s.whiteTexture = tex.getFrame('__WHITE').glTexture;
 
-        game.scale.on(ScaleEvents.RESIZE, s.onResize, s);
+            var gl = s.gl;
 
-        s.resize(width, height);
-        s.isBooted = true;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.enable(gl.SCISSOR_TEST);
+
+            game.scale.on(ScaleEvents.RESIZE, s.onResize, s);
+
+            s.isBooted = true;
+            s.resize(width, height);
+        }
+        finally
+        {
+            s._booting = false;
+        }
     },
 
     setExtensions: function ()
@@ -585,6 +629,8 @@ var WebGLRenderer = new Class({
 
     createTemporaryTextures: function ()
     {
+        deleteTemporaryTextures(this);
+
         var gl = this.gl;
         var pixel = new Uint8Array([ 0, 0, 255, 255 ]);
 
@@ -593,6 +639,11 @@ var WebGLRenderer = new Class({
         for (var index = 0; index < this.maxTextures; index++)
         {
             var tempTexture = gl.createTexture();
+
+            if (tempTexture)
+            {
+                this.tempTextures.push(tempTexture);
+            }
 
             gl.activeTexture(gl.TEXTURE0 + index);
             gl.bindTexture(gl.TEXTURE_2D, tempTexture);
@@ -1128,32 +1179,42 @@ var WebGLRenderer = new Class({
     destroy: function ()
     {
         var s = this;
+
+        if (s._destroying || s._destroyed)
+        {
+            return;
+        }
+
+        s._destroying = true;
+
         var game = s.game;
         var g = slimUnsupported.createGuard();
 
-        if (game)
-        {
-            g.off(game.textures, TextureEvents.READY, s.boot, s);
-            g.off(game.scale, ScaleEvents.RESIZE, s.onResize, s);
-        }
-
-        detachContextListeners(s.canvas, s.contextLostHandler, s.contextRestoredHandler);
-
-        s.contextLostHandler = s.contextRestoredHandler = s.previousContextLostHandler = s.previousContextRestoredHandler = NOOP;
-        s.contextLost = true;
-
         try
         {
+            if (game)
+            {
+                g.off(game.textures, TextureEvents.READY, s.boot, s);
+                g.off(game.scale, ScaleEvents.RESIZE, s.onResize, s);
+            }
+
+            detachContextListeners(s.canvas, s.contextLostHandler, s.contextRestoredHandler, g);
+
+            s.contextLostHandler = s.contextRestoredHandler = s.previousContextLostHandler = s.previousContextRestoredHandler = NOOP;
+            s.contextLost = true;
+
             if (s.pipelines)
             {
                 g.run(s.pipelines.destroy, s.pipelines);
             }
 
             runWrappers(s, 'destroy', true, g);
+
+            deleteTemporaryTextures(s, g);
         }
         finally
         {
-            s.removeAllListeners();
+            g.run(s.removeAllListeners, s);
 
             initArrays(s, EMPTY_ARR_KEYS);
             s.extensions = {};
@@ -1161,7 +1222,8 @@ var WebGLRenderer = new Class({
             setFields(s, NULL_KEYS, null);
             s.game = s.canvas = s.currentMask = s.currentCameraMask = null;
             s.contextLost = true;
-            s.isBooted = false;
+            s.isBooted = s._booting = s._destroying = false;
+            s._destroyed = true;
         }
 
         g.rethrow();
