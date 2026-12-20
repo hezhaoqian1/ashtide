@@ -920,7 +920,7 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2/R85-4 [P1] #20 mutual_fragi
     expect(s.turret.heat, '#22 redline lock MUST block #20 killHeatRefund at heat=75').toBe(75);
     expect(s.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
 
-    // 1b. Triple #02 + #20 + #22 inside Redline (heat = 72 >= 70): #02 vents first (<70), yet #20 STILL sees pre-kill Redline and refunds 0!
+    // 1b. [R90-2] Triple #02 + #20 + #22 inside Redline (heat = 72 >= 70): BOTH #02 and #20 are blocked by #22 Redline lock -> heat stays 72 & 0 budget spent!
     const sTri = createArenaState(
       83209,
       'ashlance',
@@ -934,7 +934,7 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2/R85-4 [P1] #20 mutual_fragi
     const tTri = injectAsher(sTri, { x: TURRET_X, y: 450, hp: 10, maxHp: 10 });
     stepSim(sTri, { aimX: TURRET_X, aimY: 450, holdFire: true });
     expect(tTri.hp).toBe(0);
-    expect(sTri.turret.heat).toBeCloseTo(72 - sTri.killHeatRefund, 4);
+    expect(sTri.turret.heat).toBeCloseTo(72, 4);
     expect(sTri.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
 
     // 2. Below Redline (heat = 50 < 70): kill STILL refunds normally!

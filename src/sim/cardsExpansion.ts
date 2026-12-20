@@ -512,6 +512,7 @@ export interface ExpansionShotMods {
   isShieldEmpowered: boolean;
   shieldEmpowerDamageMult?: number;
   shieldEmpowerArmorShredBonus?: number;
+  gearshiftSurgeDamageMult?: number;
   isAegisForgeShot: boolean;
   wallBouncesLeft: number;
   suppressRedlineDamageBonus: boolean;
@@ -534,6 +535,7 @@ export const expansionShotModsScratch: ExpansionShotMods = {
   isShieldEmpowered: false,
   shieldEmpowerDamageMult: 1,
   shieldEmpowerArmorShredBonus: 0,
+  gearshiftSurgeDamageMult: 1,
   isAegisForgeShot: false,
   wallBouncesLeft: 0,
   suppressRedlineDamageBonus: false,
@@ -3606,8 +3608,19 @@ export function onThrottleChangeExpansion(
       state.cardMods.ventBarrierArmed = false;
       const maxVent = sanitizeFinite(em.quenchMaxVentHeat, QUENCH_CFG.maxVentHeat, 0, 1_000_000);
       const minVent = clamp(sanitizeFinite(em.quenchMinVentHeat, QUENCH_CFG.minVentHeat, 0, maxVent), 0, maxVent);
-      const ventedHeat = round4(Math.min(curHeat, Math.min(maxVent, Math.max(minVent, Math.max(0, curHeat - maxHeat * 0.45) * 0.72))));
-      turret.heat = Math.max(0, round4(curHeat - ventedHeat));
+      const rawVentedHeat = round4(
+        Math.min(
+          curHeat,
+          Math.min(maxVent, Math.max(minVent, Math.max(0, curHeat - maxHeat * 0.45) * 0.72)),
+        ),
+      );
+      const ventedHeat =
+        rawVentedHeat > 0 && isExpansionCoolingRefundBlocked(state, rawVentedHeat)
+          ? 0
+          : rawVentedHeat;
+      if (ventedHeat > 0) {
+        turret.heat = Math.max(0, round4(curHeat - ventedHeat));
+      }
 
       const rangePx =
         sanitizeFinite(em.quenchRangeRoadUnits, QUENCH_CFG.rangeRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
@@ -4084,6 +4097,7 @@ export function computeExpansionShotMods(
   out.isShieldEmpowered = false;
   out.shieldEmpowerDamageMult = 1;
   out.shieldEmpowerArmorShredBonus = 0;
+  out.gearshiftSurgeDamageMult = 1;
   out.isAegisForgeShot = false;
   out.wallBouncesLeft = 0;
   out.suppressRedlineDamageBonus = false;
@@ -4144,7 +4158,9 @@ export function computeExpansionShotMods(
     if (surgeApplies) {
       out.heatMult *= sanitizeFinite(em.gearshiftSurgeHeatMult, 0.65, 0.05, 10);
       if (em.gearshiftSurgeOriginTier !== 4) {
-        out.directDamageMult *= sanitizeFinite(em.gearshiftSurgeDamageMult, 1.12, 0.1, 10);
+        const gearshiftDmgMult = sanitizeFinite(em.gearshiftSurgeDamageMult, 1.12, 0.1, 10);
+        out.gearshiftSurgeDamageMult = gearshiftDmgMult;
+        out.directDamageMult *= gearshiftDmgMult;
         out.bonusCritChance += sanitizeFinite(em.gearshiftBonusCritChance, 0.14, 0, 1);
       }
       const nextUsed = shotsUsed + 1;
