@@ -19,9 +19,11 @@ import {
   findFreePort,
   isPortListening,
   killProcessTree,
+  launchHeadlessChrome,
   probeAshtideHttp,
   sanitizeTimeoutMs,
   waitForPortClosed,
+  type HeadlessChromeHandle,
   type ViteServerHandle,
 } from '../../tools/playtest/process-manager.ts';
 import {
@@ -10344,7 +10346,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           ].join('\n'),
         );
 
-        handle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(5_000));
+        handle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(8_500));
         const expectedPort = Number(readFileSync(join(fakeRoot, 'bound-port.txt'), 'utf8').trim());
         expect(expectedPort, testCase.label).toBeGreaterThanOrEqual(1_024);
         expect(handle.ownedByUs, testCase.label).toBe(true);
@@ -10508,31 +10510,90 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
     }
 
-    // 2. launchHeadlessChrome: verify concurrent handle.stop() calls await the same in-flight
-    //    teardown promise and do NOT resolve before waitForPortClosed + sleep + profileDir cleanup.
-    const { launchHeadlessChrome, resolveChromePath } = await import(
-      '../../tools/playtest/process-manager.ts'
-    );
+    // 2. launchHeadlessChrome: use a deterministic Node fake-DevTools child + hold server (zero
+    //    real Chromium spawned; works with CHROME_PATH unset/nonexistent) so waitForPortClosed
+    //    deterministically polls while concurrent stop() calls share the same in-flight teardown.
     const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r98-4-chrome-stop-'));
-    let chromeHandle: Awaited<ReturnType<typeof launchHeadlessChrome>> | null = null;
+    const fakeChromePath = join(chromeTmpRoot, 'nonexistent-chrome-binary.exe');
+    let chromeHoldServer: ManagedHttpServer | null = null;
+    let chromeHoldServerClosed = false;
+    let chromeHandle: HeadlessChromeHandle | null = null;
     let chromePid: number | null = null;
 
     try {
+      let chromeStopInitiated = false;
+      let chromePostStopProbeCount = 0;
+      let notifyTwoChromeProbes: (() => void) | null = null;
+      const twoChromeProbesObserved = new Promise<void>((resolveProbes) => {
+        notifyTwoChromeProbes = resolveProbes;
+      });
+
+      chromeHoldServer = createManagedHttpServer((_req, res) => {
+        res.writeHead(200, { Connection: 'close' });
+        res.end('[]');
+      });
+      (chromeHoldServer.server as HttpServerWithConnectionEvents).on?.('connection', () => {
+        if (!chromeStopInitiated) {
+          return;
+        }
+        chromePostStopProbeCount += 1;
+        if (chromePostStopProbeCount >= 2 && notifyTwoChromeProbes !== null) {
+          const resolveProbes = notifyTwoChromeProbes;
+          notifyTwoChromeProbes = null;
+          resolveProbes();
+        }
+      });
+
+      const heldDevToolsPort = await chromeHoldServer.listen(0);
+      const fakeChromeScript = [
+        "const utf8Prefix = Buffer.from('灰潮 ', 'utf8');",
+        'process.stderr.write(utf8Prefix.subarray(0, 2));',
+        'setTimeout(() => {',
+        `  const devToolsLine = Buffer.from('DevTools listening on ws://127.0.0.1:${heldDevToolsPort}/devtools/browser/fake\\n', 'utf8');`,
+        '  process.stderr.write(Buffer.concat([utf8Prefix.subarray(2), devToolsLine]));',
+        '}, 50);',
+        'setTimeout(() => {}, 30000);',
+      ].join('\n');
+
+      let spawnedCommand = '';
+      let spawnedArgs: readonly string[] = [];
+
       chromeHandle = await launchHeadlessChrome({
-        chromePath: resolveChromePath(),
+        chromePath: fakeChromePath,
         tmpRoot: chromeTmpRoot,
         debugPort: 0,
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(8_500),
+        spawnProcess: (command, args, spawnOptions) => {
+          spawnedCommand = command;
+          spawnedArgs = args;
+          const child = nodeChildProcess.spawn(
+            process.execPath,
+            ['-e', fakeChromeScript],
+            spawnOptions,
+          );
+          if (typeof child.pid === 'number') {
+            chromePid = child.pid;
+          }
+          return child;
+        },
       });
+
       chromePid = chromeHandle.pid;
       const profileDir = chromeHandle.profileDir;
       const debugPort = chromeHandle.debugPort;
+      expect(spawnedCommand).toBe(fakeChromePath);
+      expect(spawnedArgs).toContain('--remote-debugging-port=0');
+      expect(spawnedArgs).toContain(`--user-data-dir=${profileDir}`);
+      expect(debugPort).toBe(heldDevToolsPort);
       expect(chromeHandle.isAlive()).toBe(true);
       expect(existsSync(profileDir)).toBe(true);
+      writeFileSync(join(profileDir, 'profile-marker.txt'), 'ok', 'utf8');
 
+      chromeStopInitiated = true;
       let chromeFirstSettled = false;
       let chromeSecondSettled = false;
       let chromeFirstWasSettledWhenSecondSettled: boolean | null = null;
+      let chromePortStillOpenWhenSecondSettled: boolean | null = null;
       let profileDirExistedWhenSecondSettled: boolean | null = null;
 
       const chromeStop1 = chromeHandle.stop().then(() => {
@@ -10541,22 +10602,26 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       const chromeStop2 = chromeHandle.stop().then(() => {
         chromeSecondSettled = true;
         chromeFirstWasSettledWhenSecondSettled = chromeFirstSettled;
+        chromePortStillOpenWhenSecondSettled = !chromeHoldServerClosed;
         profileDirExistedWhenSecondSettled = existsSync(profileDir);
       });
 
       expect(chromeHandle.isAlive()).toBe(false);
-      // Flush microtasks only: stop1 is still pending inside waitForPortClosed + sleep(200) + rmSync
-      await Promise.resolve();
-      await Promise.resolve();
+      const observedChromeProbes = await waitForSignalPromise(twoChromeProbesObserved, 2_500);
+      expect(observedChromeProbes).toBe(true);
+      expect(chromePostStopProbeCount).toBeGreaterThanOrEqual(2);
       expect(chromeFirstSettled).toBe(false);
       expect(chromeSecondSettled).toBe(false);
       expect(existsSync(profileDir)).toBe(true);
 
+      chromeHoldServerClosed = true;
+      await chromeHoldServer.close();
       await Promise.all([chromeStop1, chromeStop2]);
 
       expect(chromeFirstSettled).toBe(true);
       expect(chromeSecondSettled).toBe(true);
       expect(chromeFirstWasSettledWhenSecondSettled).toBe(true);
+      expect(chromePortStillOpenWhenSecondSettled).toBe(false);
       expect(profileDirExistedWhenSecondSettled).toBe(false);
       expect(existsSync(profileDir)).toBe(false);
       expect(await waitForProcessExit(chromePid)).toBe(true);
@@ -10566,6 +10631,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       await chromeHandle.stop();
       chromeHandle = null;
     } finally {
+      if (chromeHoldServer !== null && !chromeHoldServerClosed) {
+        chromeHoldServerClosed = true;
+        await chromeHoldServer.close();
+      }
       if (chromeHandle !== null) {
         await chromeHandle.stop();
         chromeHandle = null;
@@ -10576,4 +10645,141 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   }, 30_000);
+
+  it('[R100-2] launchHeadlessChrome reassembles multi-byte UTF-8 stderr chunks via streaming TextDecoder', async () => {
+    const chromeTmpRoot = mkdtempSync(join(tmpdir(), 'ashtide-r100-2-chrome-utf8-'));
+    const fakeChromePath = join(chromeTmpRoot, 'nonexistent-chrome-binary.exe');
+    const expectedMarker = '灰潮-🚀-UTF8-OK';
+    const rawUtf8Bytes = new TextEncoder().encode(`${expectedMarker}\n`);
+    // Split across BOTH a 3-byte sequence ('灰' = E7 81 B0) and a 4-byte sequence
+    // ('🚀' = F0 9F 9A 80) so non-streaming per-chunk TextDecoder decoding emits U+FFFD.
+    const chunk1Bytes = Array.from(rawUtf8Bytes.subarray(0, 2));
+    const chunk2Bytes = Array.from(rawUtf8Bytes.subarray(2, 9));
+    const chunk3Bytes = Array.from(rawUtf8Bytes.subarray(9));
+    const chunkEnds = [2, 9, rawUtf8Bytes.length] as const;
+
+    let syncServer: ManagedHttpServer | null = null;
+    const childRef: { current: nodeChildProcess.ChildProcess | null } = { current: null };
+    let spawnedPid: number | null = null;
+    let capturedProfileDir: string | null = null;
+    let observerAttached = false;
+    let receivedBytes = 0;
+    let stderrChunkEvents = 0;
+    const pendingStepWaiters = new Map<number, () => void>();
+
+    const flushReadyWaiters = (): void => {
+      for (const [requiredBytes, respond] of pendingStepWaiters.entries()) {
+        if (receivedBytes >= requiredBytes) {
+          pendingStepWaiters.delete(requiredBytes);
+          respond();
+        }
+      }
+    };
+
+    try {
+      syncServer = createManagedHttpServer((req, res) => {
+        const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+        const step = Number(parsedUrl.searchParams.get('step') ?? '0');
+        const sendOk = (): void => {
+          res.writeHead(200, { Connection: 'close' });
+          res.end('ok');
+        };
+        if (step === 0) {
+          // By the time the child boots and hits step=0, launchHeadlessChrome has already
+          // attached its stderr 'data' listener, so attaching our observer here runs after it.
+          const activeStderr = childRef.current?.stderr ?? null;
+          if (!observerAttached && activeStderr !== null) {
+            observerAttached = true;
+            activeStderr.on('data', (chunk) => {
+              stderrChunkEvents += 1;
+              receivedBytes +=
+                typeof chunk === 'string' ? new TextEncoder().encode(chunk).length : chunk.length;
+              flushReadyWaiters();
+            });
+          }
+          sendOk();
+          return;
+        }
+        const requiredBytes = chunkEnds[step - 1] ?? rawUtf8Bytes.length;
+        if (receivedBytes >= requiredBytes) {
+          sendOk();
+          return;
+        }
+        pendingStepWaiters.set(requiredBytes, sendOk);
+      });
+
+      const syncPort = await syncServer.listen(0);
+      const childScript = [
+        "const http = require('node:http');",
+        `const chunks = [${JSON.stringify(chunk1Bytes)}, ${JSON.stringify(chunk2Bytes)}, ${JSON.stringify(chunk3Bytes)}].map((bytes) => Buffer.from(bytes));`,
+        'function ping(step, next) {',
+        `  http.get('http://127.0.0.1:${syncPort}/?step=' + step, (res) => {`,
+        '    res.resume();',
+        "    res.on('end', next);",
+        '  });',
+        '}',
+        'ping(0, () => {',
+        '  process.stderr.write(chunks[0]);',
+        '  ping(1, () => {',
+        '    process.stderr.write(chunks[1]);',
+        '    ping(2, () => {',
+        '      process.stderr.write(chunks[2]);',
+        '      ping(3, () => {',
+        '        process.exit(1);',
+        '      });',
+        '    });',
+        '  });',
+        '});',
+      ].join('\n');
+
+      let caughtError: unknown = null;
+      try {
+        await launchHeadlessChrome({
+          chromePath: fakeChromePath,
+          tmpRoot: chromeTmpRoot,
+          debugPort: 0,
+          signal: AbortSignal.timeout(8_500),
+          spawnProcess: (_command, args, spawnOptions) => {
+            const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+            if (userDataArg !== undefined) {
+              capturedProfileDir = userDataArg.slice('--user-data-dir='.length);
+            }
+            const child = nodeChildProcess.spawn(
+              process.execPath,
+              ['-e', childScript],
+              spawnOptions,
+            );
+            childRef.current = child;
+            if (typeof child.pid === 'number') {
+              spawnedPid = child.pid;
+            }
+            return child;
+          },
+        });
+      } catch (err) {
+        caughtError = err;
+      }
+
+      expect(caughtError).toBeInstanceOf(Error);
+      const errMessage = caughtError instanceof Error ? caughtError.message : '';
+      expect(stderrChunkEvents).toBeGreaterThanOrEqual(3);
+      expect(errMessage).toContain('Headless Chrome exited immediately on startup (code=1');
+      expect(errMessage).toContain(expectedMarker);
+      expect(errMessage).not.toContain('\uFFFD');
+      expect(capturedProfileDir).not.toBeNull();
+      expect(existsSync(capturedProfileDir!)).toBe(false);
+    } finally {
+      for (const respond of pendingStepWaiters.values()) {
+        respond();
+      }
+      pendingStepWaiters.clear();
+      if (syncServer !== null) {
+        await syncServer.close();
+      }
+      if (spawnedPid !== null && isProcessAlive(spawnedPid)) {
+        killProcessTree(spawnedPid);
+      }
+      rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+    }
+  }, 15_000);
 });

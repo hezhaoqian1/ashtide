@@ -4,7 +4,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -12,7 +14,7 @@ import {
 import { Agent as HttpAgent, request as httpRequest } from 'node:http';
 import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
@@ -320,6 +322,118 @@ describe('tools/release/zip.ts deterministic PKZIP writer & safe reader', () => 
         /collides with symlink or non-directory/,
       );
       expect(existsSync(join(outside, 'nested'))).toBe(false);
+    });
+  });
+
+  it('[QA-1] extractZipSafe supports baseDir for POSIX colon/reserved tmpdir & rejects hazardous targets and invalid baseDir', () => {
+    const invalidZip = new Uint8Array([1, 2, 3]);
+    const validZip = createDeterministicZip([
+      { path: 'hello.txt', data: TEXT_ENCODER.encode('qa1-base-dir-ok') },
+    ]);
+
+    // 1. Mocked POSIX platform with colon + Windows-reserved TMPDIR ancestors
+    const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      const colonTmpDir = resolve('/tmp/job:123/aux');
+      const directColonRoot = resolve('/builds/org:ashtide');
+
+      // (a) Passing colonTmpDir as baseDir strips ambient POSIX colon/reserved ancestors cleanly
+      // and proceeds past path-safety (failing on archive validation, NOT raw-colon/raw-reserved)
+      let safeUnderColonErr: unknown = null;
+      try {
+        extractZipSafe(invalidZip, resolve(colonTmpDir, 'extract-dir'), {
+          baseDir: colonTmpDir,
+        });
+      } catch (err) {
+        safeUnderColonErr = err;
+      }
+      expect(safeUnderColonErr).toBeInstanceOf(Error);
+      const safeUnderColonMsg = (safeUnderColonErr as Error).message;
+      expect(safeUnderColonMsg).toMatch(/Invalid ZIP archive/i);
+      expect(safeUnderColonMsg).not.toMatch(
+        /Invalid ZIP extract destination|raw-colon|resolved-colon|raw-reserved|resolved-reserved/i,
+      );
+
+      // Relative destination under colonTmpDir and '.' under directly colon-named root also pass path-safety
+      expect(() =>
+        extractZipSafe(invalidZip, 'extract-dir', { baseDir: colonTmpDir }),
+      ).toThrow(/Invalid ZIP archive/i);
+      expect(() =>
+        extractZipSafe(invalidZip, '.', { baseDir: directColonRoot }),
+      ).toThrow(/Invalid ZIP archive/i);
+
+      // Without baseDir, ambient colon ancestor is still caught (proving baseDir is active)
+      expect(() => extractZipSafe(invalidZip, resolve(colonTmpDir, 'extract-dir'))).toThrow(
+        /Invalid ZIP extract destination.*raw-colon/i,
+      );
+
+      // Hazardous leaf/relative segments MUST STILL be rejected even when baseDir matches colonTmpDir
+      expect(() =>
+        extractZipSafe(invalidZip, resolve(colonTmpDir, 'extract-dir:ads'), {
+          baseDir: colonTmpDir,
+        }),
+      ).toThrow(/Invalid ZIP extract destination.*raw-colon/i);
+      expect(() =>
+        extractZipSafe(invalidZip, resolve(colonTmpDir, 'AUX'), {
+          baseDir: colonTmpDir,
+        }),
+      ).toThrow(/Invalid ZIP extract destination.*raw-reserved/i);
+      expect(() =>
+        extractZipSafe(invalidZip, 'aux/../extract-dir', {
+          baseDir: colonTmpDir,
+        }),
+      ).toThrow(/Invalid ZIP extract destination.*raw-reserved/i);
+
+      // (b) Invalid baseDir values reject fail-closed with Invalid baseDir
+      for (const badBaseDir of [
+        '',
+        '   ',
+        '/tmp/\nevil',
+        '/tmp/bad\x00',
+        '/tmp/bad\x7f',
+        '\\\\?\\C:\\tmp',
+        'C:rel',
+      ]) {
+        expect(() =>
+          extractZipSafe(invalidZip, 'extract-dir', { baseDir: badBaseDir }),
+        ).toThrow(/Invalid baseDir/i);
+      }
+    } finally {
+      if (origPlatformDesc !== undefined) {
+        Object.defineProperty(process, 'platform', origPlatformDesc);
+      }
+    }
+
+    // 2. Real filesystem extraction with baseDir (both absolute and relative destDir resolve under baseDir, never CWD)
+    withTempDir('ashtide-qa1-ext-', (tempRoot) => {
+      const absTarget = join(tempRoot, 'abs-extract');
+      const absExtracted = extractZipSafe(validZip, absTarget, { baseDir: tempRoot });
+      expect(absExtracted).toHaveLength(1);
+      expect(readFileSync(join(absTarget, 'hello.txt'), 'utf8')).toBe('qa1-base-dir-ok');
+
+      const relSubdir = 'ashtide-qa1-rel-extract';
+      const accidentalCwdDir = resolve(process.cwd(), relSubdir);
+      const existedInCwdBefore = existsSync(accidentalCwdDir);
+      try {
+        const relExtracted = extractZipSafe(validZip, relSubdir, { baseDir: tempRoot });
+        expect(relExtracted).toHaveLength(1);
+        expect(readFileSync(join(tempRoot, relSubdir, 'hello.txt'), 'utf8')).toBe('qa1-base-dir-ok');
+        expect(existsSync(accidentalCwdDir)).toBe(existedInCwdBefore);
+      } finally {
+        if (!existedInCwdBefore && existsSync(accidentalCwdDir)) {
+          rmSync(accidentalCwdDir, { recursive: true, force: true });
+        }
+      }
+
+      // Invalid baseDir also throws on host platform before creating destDir
+      const neverCreated = join(tempRoot, 'should-not-exist');
+      for (const badBaseDir of ['', '   ', '/tmp/\nevil']) {
+        expect(() =>
+          extractZipSafe(validZip, neverCreated, { baseDir: badBaseDir }),
+        ).toThrow(/Invalid baseDir/i);
+      }
+      expect(existsSync(neverCreated)).toBe(false);
     });
   });
 });
@@ -3267,6 +3381,190 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
           skipBrowser: true,
         }),
       ).rejects.toThrow(/Invalid zipPath/i);
+    });
+  });
+
+  it('[QA-1 & QA-5 audit] verifyReleaseArtifact forwards resolved tmpdir baseDir for POSIX/colon & relative TEMP without leaking, and rejects control-char subpath/chromePath', async () => {
+    await withTempDirAsync('ashtide-qa1-verify-caller-', async (rootDir) => {
+      const repoDir = join(rootDir, 'repo');
+      const distDir = join(repoDir, 'dist');
+      const releaseDir = join(repoDir, 'rel');
+      mkdirSync(join(distDir, 'assets'), { recursive: true });
+      writeFileSync(
+        join(repoDir, 'package.json'),
+        JSON.stringify({ name: 'ashtide', version: '0.1.0' }),
+        'utf8',
+      );
+      const identity = resolveBuildIdentity(repoDir, {
+        env: { SOURCE_DATE_EPOCH: '1740000000' },
+      });
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html>',
+          '<html><head>',
+          `<meta name="ashtide-version" content="${identity.versionTag}">`,
+          `<meta name="ashtide-commit" content="${identity.git.shortSha}">`,
+          `<meta name="ashtide-build-epoch" content="${identity.buildDateIso}">`,
+          '</head><body><div id="app"></div><script type="module" src="./assets/index-abc123.js"></script></body></html>',
+        ].join(''),
+        'utf8',
+      );
+      writeFileSync(join(distDir, 'assets', 'index-abc123.js'), 'console.log("ok");\n', 'utf8');
+
+      const pkg = assembleReleasePackage(repoDir, {
+        distDir,
+        releaseDir,
+        identity,
+        env: { SOURCE_DATE_EPOCH: '1740000000' },
+      });
+
+      // 1. Caller forwarding under POSIX/colon temp root (on Windows, mocked 'linux' + unrelated cwd drive exposes C:/D: drive colon deterministically)
+      const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+      const origCwd = process.cwd;
+      const origTmpDir = process.env.TMPDIR;
+      let posixColonTmp: string | null = null;
+      try {
+        if (process.platform === 'win32') {
+          const tmpDrive = resolve(tmpdir()).slice(0, 1).toUpperCase();
+          const unrelatedDrive = tmpDrive === 'Z' ? 'Y' : 'Z';
+          Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+          process.cwd = () => `${unrelatedDrive}:\\__ashtide_unrelated_cwd__`;
+        } else {
+          posixColonTmp = join(rootDir, 'job:123', 'aux');
+          mkdirSync(posixColonTmp, { recursive: true });
+          process.env.TMPDIR = posixColonTmp;
+        }
+        const colonReport = await verifyReleaseArtifact({
+          zipPath: pkg.zipPath,
+          skipBrowser: true,
+        });
+        expect(colonReport.ok, `errors: ${colonReport.errors.join('; ')}`).toBe(true);
+        expect(colonReport.checksumsOk).toBe(true);
+      } finally {
+        process.cwd = origCwd;
+        if (origPlatformDesc !== undefined) {
+          Object.defineProperty(process, 'platform', origPlatformDesc);
+        }
+        if (posixColonTmp !== null) {
+          if (origTmpDir === undefined) delete process.env.TMPDIR;
+          else process.env.TMPDIR = origTmpDir;
+        }
+      }
+
+      // 2. Relative TEMP/TMP/TMPDIR must NOT double-prefix or leak extracted directories (kept inside rootDir or gitignored .vite/)
+      const rootRelFromCwd = relative(process.cwd(), rootDir);
+      const useRootDirParent = !isAbsolute(rootRelFromCwd);
+      const viteFallbackDir = join(process.cwd(), '.vite');
+      const viteExistedBefore = existsSync(viteFallbackDir);
+      const relTmpParent = useRootDirParent ? rootDir : viteFallbackDir;
+      let absRelTmp = '';
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (!useRootDirParent) {
+          mkdirSync(viteFallbackDir, { recursive: true });
+        }
+        try {
+          absRelTmp = mkdtempSync(join(relTmpParent, 'qa1-verify-rel-'));
+          break;
+        } catch (err) {
+          if (
+            useRootDirParent ||
+            attempt === 2 ||
+            !(err && typeof err === 'object' && 'code' in err && (err as { code?: unknown }).code === 'ENOENT')
+          ) {
+            throw err;
+          }
+        }
+      }
+      const relTmp = relative(process.cwd(), absRelTmp);
+      const savedEnv = {
+        TEMP: process.env.TEMP,
+        TMP: process.env.TMP,
+        TMPDIR: process.env.TMPDIR,
+      };
+      try {
+        expect(isAbsolute(relTmp)).toBe(false);
+        process.env.TEMP = relTmp;
+        process.env.TMP = relTmp;
+        process.env.TMPDIR = relTmp;
+        const relReport = await verifyReleaseArtifact({
+          zipPath: pkg.zipPath,
+          skipBrowser: true,
+        });
+        expect(relReport.ok, `errors: ${relReport.errors.join('; ')}`).toBe(true);
+        expect(relReport.checksumsOk).toBe(true);
+        expect(readdirSync(absRelTmp)).toEqual([]);
+      } finally {
+        for (const [k, v] of Object.entries(savedEnv)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+        rmSync(absRelTmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+        if (!useRootDirParent && !viteExistedBefore) {
+          try {
+            rmdirSync(viteFallbackDir);
+          } catch {
+            // Atomic empty-dir check: ignore ENOTEMPTY/ENOENT/EBUSY under parallel workers
+          }
+        }
+      }
+
+      // 3. Control chars / blank in subpath, chromePath, and CHROME_PATH reject fail-closed before trimming
+      expect(() => normalizeVerifySubpath('\n/ashtide-playtest/\r')).toThrow(/control characters/i);
+      expect(() => normalizeVerifySubpath('/play\x00/')).toThrow(/control characters/i);
+      expect(() => resolveChromeExecutable('\n/usr/bin/chrome\r')).toThrow(/control characters/i);
+      expect(() => resolveChromeExecutable('')).toThrow(/Invalid chromePath/i);
+      expect(() => resolveChromeExecutable('   ')).toThrow(/Invalid chromePath/i);
+      const origChromeEnv = process.env.CHROME_PATH;
+      try {
+        process.env.CHROME_PATH = '\n/usr/bin/chrome\r';
+        expect(() => resolveChromeExecutable()).toThrow(/Invalid CHROME_PATH.*control characters/i);
+        process.env.CHROME_PATH = '/bad\x07chrome';
+        expect(() => resolveChromeExecutable()).toThrow(/Invalid CHROME_PATH.*control characters/i);
+        process.env.CHROME_PATH = '\t/usr/bin/chrome';
+        expect(() => resolveChromeExecutable()).toThrow(/Invalid CHROME_PATH.*control characters/i);
+        // Empty / space-only CHROME_PATH falls through identically to unset CHROME_PATH (asserted outside try/catch)
+        delete process.env.CHROME_PATH;
+        let baselineDetected: string | null = null;
+        try {
+          baselineDetected = resolveChromeExecutable();
+        } catch (err) {
+          expect(err instanceof Error ? err.message : String(err)).toMatch(
+            /Could not locate Chrome\/Edge executable/i,
+          );
+        }
+        for (const blankEnv of ['', '   ']) {
+          process.env.CHROME_PATH = blankEnv;
+          if (baselineDetected !== null) {
+            const detected = resolveChromeExecutable();
+            expect(detected).toBe(baselineDetected);
+            expect(detected.length).toBeGreaterThan(0);
+          } else {
+            expect(() => resolveChromeExecutable()).toThrow(
+              /Could not locate Chrome\/Edge executable/i,
+            );
+          }
+        }
+      } finally {
+        if (origChromeEnv === undefined) delete process.env.CHROME_PATH;
+        else process.env.CHROME_PATH = origChromeEnv;
+      }
+      await expect(
+        verifyReleaseArtifact({
+          zipPath: pkg.zipPath,
+          subpath: '\n/ashtide-playtest/\r',
+          skipBrowser: true,
+        }),
+      ).rejects.toThrow(/control characters/i);
+      for (const badChrome of ['', '   ', '\t\n', '\n/usr/bin/chrome\r', '/bad\x00chrome']) {
+        await expect(
+          verifyReleaseArtifact({
+            zipPath: pkg.zipPath,
+            chromePath: badChrome,
+            skipBrowser: true,
+          }),
+        ).rejects.toThrow(/Invalid chromePath/i);
+      }
     });
   });
 });

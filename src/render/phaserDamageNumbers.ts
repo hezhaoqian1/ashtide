@@ -73,6 +73,20 @@ export function resolveCritPlateInteriorFillScale(alpha: number): number {
   return t * t;
 }
 
+/**
+ * Computes the concave `#0E1116` dark backing alpha behind the protruding `'暴击'` tab.
+ * Preserves exact `0.90` peak parity at `alpha = 1` while holding firmer tail opacity
+ * (`0.90 * sqrt(alpha)`) across `[0.32, 1)` to cut bright tracer/lane-line bleed-through
+ * and keep `'暴击'` halo contrast >= 3.0:1 even directly over white tracer cores.
+ */
+export function resolveCritTabBackingAlpha(alpha: number): number {
+  if (!Number.isFinite(alpha) || alpha <= 0) {
+    return 0;
+  }
+  const safeAlpha = alpha >= 1 ? 1 : alpha;
+  return 0.9 * Math.sqrt(safeAlpha);
+}
+
 function hasValidWebGLTexture(
   tex: WebGLTextureLike | null | undefined,
 ): tex is WebGLTextureLike {
@@ -655,6 +669,53 @@ function strokeFlatPoly(
   }
   g.lineStyle(lineWidth, color, alpha);
   traceProjectedPoly(g, FAN_PROJ_SCRATCH, vertexCount);
+  g.strokePath();
+  return true;
+}
+
+function strokeOpenTopClippedPoly(
+  g: Phaser.GameObjects.Graphics,
+  cx: number,
+  cy: number,
+  cos: number,
+  sin: number,
+  scale: number,
+  coords: Float64Array,
+  vertexCount: number,
+  edge0StartU: number,
+  lineWidth: number,
+  color: number,
+  alpha: number,
+): boolean {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.lineStyle !== 'function' ||
+    !hasCanvas2DPath(g) ||
+    typeof g.strokePath !== 'function' ||
+    !(lineWidth > 0) ||
+    !Number.isFinite(lineWidth) ||
+    !Number.isFinite(color) ||
+    !(alpha > 0) ||
+    !Number.isFinite(alpha) ||
+    !projectLocalRing(cx, cy, cos, sin, scale, coords, vertexCount, FAN_PROJ_SCRATCH)
+  ) {
+    return false;
+  }
+  const verts = FAN_PROJ_SCRATCH;
+  const u = Number.isFinite(edge0StartU) ? Math.min(0.95, clamp01(edge0StartU)) : 0;
+  const startX = verts[0]! + (verts[2]! - verts[0]!) * u;
+  const startY = verts[1]! + (verts[3]! - verts[1]!) * u;
+  if (!isSafeCoord(startX) || !isSafeCoord(startY)) {
+    return false;
+  }
+  g.lineStyle(lineWidth, color, alpha);
+  g.beginPath();
+  g.moveTo(startX, startY);
+  for (let i = 1; i < vertexCount; i += 1) {
+    g.lineTo(verts[i * 2]!, verts[i * 2 + 1]!);
+  }
+  g.lineTo(verts[0]!, verts[1]!);
   g.strokePath();
   return true;
 }
@@ -2526,12 +2587,21 @@ export class PhaserDamageNumberRenderer {
       buf[5] = tabBottom + tabBackPad;
       buf[6] = tabLeft - tabBackPad;
       buf[7] = tabBottom + tabBackPad;
-      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, COLOR_STROKE, 0.9 * alpha);
+      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, COLOR_STROKE, resolveCritTabBackingAlpha(alpha));
     }
 
     if (pass !== 'backing') {
       if (validDraw) {
-        // Pass 2A: Outer scorching gold border (#FFE066) strictly after all Pass-1 dark backings
+        // Pass 2A: Outer scorching gold border (#FFE066) strictly after all Pass-1 dark backings.
+        // Clip top Edge 0 to begin cleanly at the slanted right edge of the '暴击' tab so the
+        // gold border never bleeds horizontally across the lower third of '暴击' during fade tails.
+        const tabRightAtTopEdge =
+          tabRight - 3 * ((-halfH - tabTop) / Math.max(1e-6, tabBottom - tabTop)) - 0.35;
+        const topEdgeLen = halfW - cBig - (-halfW + cSmall);
+        const edge0StartU =
+          topEdgeLen > 1e-6
+            ? Math.min(0.95, clamp01((tabRightAtTopEdge - (-halfW + cSmall)) / topEdgeLen))
+            : 0;
         if (hasFastTri) {
           if (!hasPlateProj) {
             writeChamferedOctagon(buf, halfW, halfH, cSmall, cBig);
@@ -2541,10 +2611,12 @@ export class PhaserDamageNumberRenderer {
             let borderStyled = false;
             for (let i = 0; i < 8; i += 1) {
               const nextIdx = (i + 1) & 7;
+              const x0 = i === 0 ? proj[0]! + (proj[2]! - proj[0]!) * edge0StartU : proj[i * 2]!;
+              const y0 = i === 0 ? proj[1]! + (proj[3]! - proj[1]!) * edge0StartU : proj[i * 2 + 1]!;
               borderStyled = tryEmitThickSegment(
                 g,
-                proj[i * 2]!,
-                proj[i * 2 + 1]!,
+                x0,
+                y0,
                 proj[nextIdx * 2]!,
                 proj[nextIdx * 2 + 1]!,
                 borderW,
@@ -2556,7 +2628,20 @@ export class PhaserDamageNumberRenderer {
           }
         } else {
           writeChamferedOctagon(buf, halfW, halfH, cSmall, cBig);
-          strokeFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, borderW, COLOR_CRIT_GOLD, alpha);
+          strokeOpenTopClippedPoly(
+            g,
+            cx,
+            cy,
+            cos,
+            sin,
+            scale,
+            buf,
+            8,
+            edge0StartU,
+            borderW,
+            COLOR_CRIT_GOLD,
+            alpha,
+          );
         }
 
         // Pass 2B: Left 2.8px incandescent orange energy bar (#FF6B2B); dissolves with interior slab

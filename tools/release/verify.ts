@@ -423,7 +423,7 @@ export interface VerifyReleaseArtifactOptions {
 export function resolveVerifyChecksumBaseDir(
   tempExtractDir: string | null,
   resolvedBaseDir: string,
-  tempRoot: string = tmpdir(),
+  tempRoot: string = resolve(tmpdir()),
 ): string {
   return tempExtractDir !== null ? tempRoot : resolvedBaseDir;
 }
@@ -456,6 +456,11 @@ export interface ParsedVerifyCliArgs {
 }
 
 export function normalizeVerifySubpath(rawSubpath: string): string {
+  if (typeof rawSubpath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(rawSubpath)) {
+    throw new Error(
+      `Invalid verify subpath ${JSON.stringify(rawSubpath)}: path must not contain ASCII control characters`,
+    );
+  }
   let trimmed = rawSubpath.trim();
   if (!trimmed.startsWith('/')) {
     trimmed = `/${trimmed}`;
@@ -987,8 +992,15 @@ function isRegularFilePath(filePath: string): boolean {
 }
 
 export function resolveChromeExecutable(explicitPath?: string): string {
-  if (explicitPath !== undefined && explicitPath.trim().length > 0) {
-    const resolved = resolve(explicitPath.trim());
+  if (explicitPath !== undefined) {
+    if (typeof explicitPath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(explicitPath)) {
+      throw new Error('Invalid chromePath: path must not contain ASCII control characters');
+    }
+    const trimmedExplicit = explicitPath.trim();
+    if (trimmedExplicit.length === 0) {
+      throw new Error('Invalid chromePath: expected a non-empty Chrome executable path');
+    }
+    const resolved = resolve(trimmedExplicit);
     if (!isRegularFilePath(resolved)) {
       throw new Error(`Explicit Chrome executable not found or not a file: ${resolved}`);
     }
@@ -996,12 +1008,18 @@ export function resolveChromeExecutable(explicitPath?: string): string {
   }
 
   const envPath = process.env['CHROME_PATH'];
-  if (typeof envPath === 'string' && envPath.trim().length > 0) {
-    const resolvedEnv = resolve(envPath.trim());
-    if (!isRegularFilePath(resolvedEnv)) {
-      throw new Error(`CHROME_PATH does not exist or is not a file: ${resolvedEnv}`);
+  if (typeof envPath === 'string') {
+    if (ASCII_CONTROL_CHAR_REGEX.test(envPath)) {
+      throw new Error('Invalid CHROME_PATH: path must not contain ASCII control characters');
     }
-    return resolvedEnv;
+    const trimmedEnv = envPath.trim();
+    if (trimmedEnv.length > 0) {
+      const resolvedEnv = resolve(trimmedEnv);
+      if (!isRegularFilePath(resolvedEnv)) {
+        throw new Error(`CHROME_PATH does not exist or is not a file: ${resolvedEnv}`);
+      }
+      return resolvedEnv;
+    }
   }
 
   const localAppData = process.env['LOCALAPPDATA'] ?? '';
@@ -2411,6 +2429,17 @@ export async function verifyReleaseArtifact(
   ) {
     throw new Error('Invalid zipPath: expected a non-empty ZIP archive path without control characters');
   }
+  if (options.chromePath !== undefined) {
+    if (
+      typeof options.chromePath !== 'string' ||
+      ASCII_CONTROL_CHAR_REGEX.test(options.chromePath)
+    ) {
+      throw new Error('Invalid chromePath: path must not contain ASCII control characters');
+    }
+    if (options.chromePath.trim().length === 0) {
+      throw new Error('Invalid chromePath: expected a non-empty Chrome executable path');
+    }
+  }
 
   let resolvedBaseDir = resolve(process.cwd());
   if (options.baseDir !== undefined) {
@@ -2463,6 +2492,7 @@ export async function verifyReleaseArtifact(
   const errors: string[] = [];
   let zipSha256Verified: boolean | null = null;
   let tempExtractDir: string | null = null;
+  let extractTempRoot: string | null = null;
   let checksumsOk = false;
   let verifiedFileCount = 0;
   let htmlAuditErrors: readonly string[] = [];
@@ -2533,8 +2563,9 @@ export async function verifyReleaseArtifact(
           }
 
           try {
-            tempExtractDir = mkdtempSync(join(tmpdir(), 'ashtide-rel-extract-'));
-            extractZipSafe(zipData, tempExtractDir);
+            extractTempRoot = resolve(tmpdir());
+            tempExtractDir = mkdtempSync(join(extractTempRoot, 'ashtide-rel-extract-'));
+            extractZipSafe(zipData, tempExtractDir, { baseDir: extractTempRoot });
             targetDir = tempExtractDir;
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
@@ -2552,7 +2583,11 @@ export async function verifyReleaseArtifact(
 
     if (targetDir !== null) {
       const checksumTargetDir = tempExtractDir !== null ? targetDir : options.dirPath!;
-      const checksumBaseDir = resolveVerifyChecksumBaseDir(tempExtractDir, resolvedBaseDir);
+      const checksumBaseDir = resolveVerifyChecksumBaseDir(
+        tempExtractDir,
+        resolvedBaseDir,
+        extractTempRoot ?? undefined,
+      );
       const {
         result: checksumResult,
         actualFiles,

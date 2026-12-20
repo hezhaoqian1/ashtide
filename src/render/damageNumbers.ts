@@ -85,6 +85,8 @@ const SOFT_AVOID_INFLIGHT_STEP_60HZ_PX = 3;
 const SOFT_AVOID_INFLIGHT_FRAME_MS = 1000 / 60;
 const SOFT_AVOID_INFLIGHT_MAX_STEP_PER_CALL_PX = 6;
 const SOFT_AVOID_INFLIGHT_CLEAR_PAD_PX = 0.5;
+const SOFT_AVOID_INFLIGHT_FRAME_DISP_CAP_PX = 39.5;
+const SOFT_AVOID_INFLIGHT_NAT_DISP_GUARD_PX = 12;
 const SOFT_AVOID_DIAG_FACTOR = 0.7071067811865476;
 const SOFT_BODY_MAX_RING = 2;
 const NON_BOSS_SOFT_BAR_MIN_TOP_Y = 105;
@@ -732,6 +734,7 @@ export class DamageNumberPool {
   private nonBossSoftAvoidMinY = Number.POSITIVE_INFINITY;
   private nonBossSoftAvoidMaxY = Number.NEGATIVE_INFINITY;
   private readonly softAvoidAreaScratch = { bodyArea: 0, barArea: 0 };
+  private readonly softAvoidPathScratch = { bodyArea: 0, barArea: 0, score: 0 };
   private relocAttemptsUsed = 0;
   private relocFailedUsed = 0;
   private readonly activeViewPool: MutableDamageNumberItem[] = [];
@@ -2205,7 +2208,7 @@ export class DamageNumberPool {
     out.barArea = barArea;
   }
 
-  private computeSoftAvoidPathScore(
+  private evaluateSoftAvoidPathScoreInto(
     cx: number,
     cy: number,
     halfW: number,
@@ -2213,16 +2216,21 @@ export class DamageNumberPool {
     risePx: number,
     entityAnchor: { readonly x: number; readonly y: number } | null,
     ownTargetId: string | null,
-  ): number {
+    out: { bodyArea: number; barArea: number; score: number },
+  ): void {
+    out.bodyArea = 0;
+    out.barArea = 0;
+    out.score = 0;
     if (this.nonBossSoftAvoidCount === 0) {
-      return 0;
+      return;
     }
     const hasOwn = entityAnchor !== null;
     const ownX = hasOwn ? entityAnchor.x : 0;
     const ownY = hasOwn ? entityAnchor.y : 0;
     const scratch = this.softAvoidAreaScratch;
     this.evaluateSoftAvoidOverlap(cx, cy, halfW, halfH, ownX, ownY, hasOwn, ownTargetId, scratch);
-    let score = scratch.bodyArea + NON_BOSS_SOFT_BAR_AREA_WEIGHT * scratch.barArea;
+    let bodyArea = scratch.bodyArea;
+    let barArea = scratch.barArea;
     if (risePx > 2) {
       this.evaluateSoftAvoidOverlap(
         cx,
@@ -2235,9 +2243,12 @@ export class DamageNumberPool {
         ownTargetId,
         scratch,
       );
-      score += 0.5 * (scratch.bodyArea + NON_BOSS_SOFT_BAR_AREA_WEIGHT * scratch.barArea);
+      bodyArea += 0.5 * scratch.bodyArea;
+      barArea += 0.5 * scratch.barArea;
     }
-    return score;
+    out.bodyArea = bodyArea;
+    out.barArea = barArea;
+    out.score = bodyArea + NON_BOSS_SOFT_BAR_AREA_WEIGHT * barArea;
   }
 
   private overlapsNearbyNonBossBody(
@@ -2358,7 +2369,8 @@ export class DamageNumberPool {
     const wideStepX = Math.min(116, Math.max(stepX + 26, halfW * 2 + 24));
     const stepYUp = Math.max(26, halfH + 14);
     const stepYDown = Math.max(22, halfH + 10);
-    const initialScore = this.computeSoftAvoidPathScore(
+    const pathScratch = this.softAvoidPathScratch;
+    this.evaluateSoftAvoidPathScoreInto(
       initialX,
       initialY,
       halfW,
@@ -2366,9 +2378,13 @@ export class DamageNumberPool {
       risePx,
       entityAnchor,
       ownTargetId,
+      pathScratch,
     );
+    const initialBodyArea = pathScratch.bodyArea;
+    const initialScore = pathScratch.score;
     let bestX = initialX;
     let bestY = initialY;
+    let bestBodyArea = initialBodyArea;
     let bestScore = initialScore;
 
     for (let probe = 0; probe < 18; probe += 1) {
@@ -2474,7 +2490,7 @@ export class DamageNumberPool {
       if (checkPackedOverlap && this.hasPackedOverlapFast(cx, cy)) {
         continue;
       }
-      const score = this.computeSoftAvoidPathScore(
+      this.evaluateSoftAvoidPathScoreInto(
         cx,
         cy,
         halfW,
@@ -2482,22 +2498,39 @@ export class DamageNumberPool {
         risePx,
         entityAnchor,
         ownTargetId,
+        pathScratch,
       );
+      const candBodyArea = pathScratch.bodyArea;
+      const score = pathScratch.score;
       if (score <= 1e-4) {
         this.resolvePosScratch.x = cx;
         this.resolvePosScratch.y = cy;
         return true;
       }
-      if (score < bestScore - 1e-4) {
+      if (candBodyArea > initialBodyArea + 1e-4) {
+        continue;
+      }
+      if (
+        candBodyArea < bestBodyArea - 1e-4 ||
+        (candBodyArea <= bestBodyArea + 1e-4 && score < bestScore - 1e-4)
+      ) {
+        if (candBodyArea < bestBodyArea) {
+          bestBodyArea = candBodyArea;
+        }
         bestScore = score;
         bestX = cx;
         bestY = cy;
       }
     }
 
+    const bodyImproved =
+      bestBodyArea < initialBodyArea - 1e-4 &&
+      (bestBodyArea <= initialBodyArea * 0.75 || initialBodyArea - bestBodyArea >= 32);
+    const scoreImproved = bestScore <= initialScore * 0.75 || initialScore - bestScore >= 32;
     if (
       (bestX !== initialX || bestY !== initialY) &&
-      (bestScore <= initialScore * 0.75 || initialScore - bestScore >= 32)
+      bestBodyArea <= initialBodyArea + 1e-4 &&
+      (bodyImproved || scoreImproved)
     ) {
       this.resolvePosScratch.x = bestX;
       this.resolvePosScratch.y = bestY;
@@ -2659,6 +2692,8 @@ export class DamageNumberPool {
     prevX: number,
     prevY: number,
     rect: SafeRect | null,
+    originX: number,
+    originY: number,
   ): void {
     const curX = slot.x;
     const curY = slot.y;
@@ -2682,6 +2717,12 @@ export class DamageNumberPool {
       return;
     }
 
+    const curOriginDist = Math.hypot(curX - originX, curY - originY);
+    const maxAllowedOriginDist =
+      curOriginDist > SOFT_AVOID_INFLIGHT_FRAME_DISP_CAP_PX
+        ? curOriginDist
+        : SOFT_AVOID_INFLIGHT_FRAME_DISP_CAP_PX;
+
     let bestX = curX;
     let bestY = curY;
     let bestScore = curScore - 1e-4;
@@ -2698,6 +2739,9 @@ export class DamageNumberPool {
           candY < rect.minY - 1e-4 ||
           candY > rect.maxY + 1e-4)
       ) {
+        continue;
+      }
+      if (Math.hypot(candX - originX, candY - originY) > maxAllowedOriginDist + 1e-4) {
         continue;
       }
       if (!this.canAcceptSoftAvoidNudge(slot, candX, candY, halfW, halfH)) {
@@ -2725,8 +2769,8 @@ export class DamageNumberPool {
     slot: DamageNumberSlot,
     activeDtMs: number,
     rect: SafeRect | null,
-    prevX: number,
-    prevY: number,
+    originX: number,
+    originY: number,
   ): void {
     const count = this.nonBossSoftAvoidCount;
     if (count === 0 || !Number.isFinite(activeDtMs) || activeDtMs <= 0) {
@@ -2827,9 +2871,9 @@ export class DamageNumberPool {
       curBodyArea <= 1e-4
         ? SOFT_AVOID_INFLIGHT_STEP_60HZ_PX
         : SOFT_AVOID_INFLIGHT_MAX_STEP_PER_CALL_PX;
-    const natDist = Math.hypot(curX - prevX, curY - prevY);
-    if (natDist > 12) {
-      const remBudget = 39.5 - natDist;
+    const natDist = Math.hypot(curX - originX, curY - originY);
+    if (natDist > SOFT_AVOID_INFLIGHT_NAT_DISP_GUARD_PX) {
+      const remBudget = Math.max(0, SOFT_AVOID_INFLIGHT_FRAME_DISP_CAP_PX - natDist - 1e-6);
       if (remBudget <= 1e-4) {
         return;
       }
@@ -2895,6 +2939,12 @@ export class DamageNumberPool {
       if (Math.abs(candX - curX) <= 1e-4 && Math.abs(candY - curY) <= 1e-4) {
         continue;
       }
+      if (
+        natDist > SOFT_AVOID_INFLIGHT_NAT_DISP_GUARD_PX &&
+        Math.hypot(candX - originX, candY - originY) > SOFT_AVOID_INFLIGHT_FRAME_DISP_CAP_PX + 1e-4
+      ) {
+        continue;
+      }
       if (!this.canAcceptSoftAvoidNudge(slot, candX, candY, halfW, halfH)) {
         continue;
       }
@@ -2950,6 +3000,12 @@ export class DamageNumberPool {
           candY = clamp(candY, rect.minY, rect.maxY);
         }
         if (Math.abs(candX - curX) <= 1e-4 && Math.abs(candY - curY) <= 1e-4) {
+          continue;
+        }
+        if (
+          natDist > SOFT_AVOID_INFLIGHT_NAT_DISP_GUARD_PX &&
+          Math.hypot(candX - originX, candY - originY) > SOFT_AVOID_INFLIGHT_FRAME_DISP_CAP_PX + 1e-4
+        ) {
           continue;
         }
         if (!this.canAcceptSoftAvoidNudge(slot, candX, candY, halfW, halfH)) {
@@ -4459,6 +4515,7 @@ export class DamageNumberPool {
     let softFbY = 0;
     let softFbDirX: 1 | -1 = preferredSide;
     let softFbBelow = false;
+    let softFbBodyArea = Number.POSITIVE_INFINITY;
     let softFbScore = Number.POSITIVE_INFINITY;
 
     for (let row = 0; row < shoulderRowCount; row += 1) {
@@ -4587,7 +4644,8 @@ export class DamageNumberPool {
         }
 
         if (checkSoftAvoid) {
-          const softScore = this.computeSoftAvoidPathScore(
+          const pathScratch = this.softAvoidPathScratch;
+          this.evaluateSoftAvoidPathScoreInto(
             finalX,
             finalY,
             halfW,
@@ -4595,10 +4653,19 @@ export class DamageNumberPool {
             risePx,
             entityAnchor,
             ownTargetId,
+            pathScratch,
           );
+          const softBodyArea = pathScratch.bodyArea;
+          const softScore = pathScratch.score;
           if (softScore > 1e-4) {
-            if (softScore < softFbScore - 1e-4) {
+            if (
+              softBodyArea < softFbBodyArea - 1e-4 ||
+              (softBodyArea <= softFbBodyArea + 1e-4 && softScore < softFbScore - 1e-4)
+            ) {
               hasSoftFb = true;
+              if (softBodyArea < softFbBodyArea) {
+                softFbBodyArea = softBodyArea;
+              }
               softFbScore = softScore;
               softFbX = finalX;
               softFbY = finalY;
@@ -4685,7 +4752,8 @@ export class DamageNumberPool {
             entityAnchor,
           );
           if (checkSoftAvoid) {
-            const softScore = this.computeSoftAvoidPathScore(
+            const pathScratch = this.softAvoidPathScratch;
+            this.evaluateSoftAvoidPathScoreInto(
               finalX,
               finalY,
               halfW,
@@ -4693,10 +4761,19 @@ export class DamageNumberPool {
               risePx,
               entityAnchor,
               ownTargetId,
+              pathScratch,
             );
+            const softBodyArea = pathScratch.bodyArea;
+            const softScore = pathScratch.score;
             if (softScore > 1e-4) {
-              if (softScore < softFbScore - 1e-4) {
+              if (
+                softBodyArea < softFbBodyArea - 1e-4 ||
+                (softBodyArea <= softFbBodyArea + 1e-4 && softScore < softFbScore - 1e-4)
+              ) {
                 hasSoftFb = true;
+                if (softBodyArea < softFbBodyArea) {
+                  softFbBodyArea = softBodyArea;
+                }
                 softFbScore = softScore;
                 softFbX = finalX;
                 softFbY = finalY;
@@ -4793,7 +4870,8 @@ export class DamageNumberPool {
             entityAnchor,
           );
           if (checkSoftAvoid) {
-            const softScore = this.computeSoftAvoidPathScore(
+            const pathScratch = this.softAvoidPathScratch;
+            this.evaluateSoftAvoidPathScoreInto(
               px,
               py,
               halfW,
@@ -4801,10 +4879,19 @@ export class DamageNumberPool {
               risePx,
               entityAnchor,
               ownTargetId,
+              pathScratch,
             );
+            const softBodyArea = pathScratch.bodyArea;
+            const softScore = pathScratch.score;
             if (softScore > 1e-4) {
-              if (softScore < softFbScore - 1e-4) {
+              if (
+                softBodyArea < softFbBodyArea - 1e-4 ||
+                (softBodyArea <= softFbBodyArea + 1e-4 && softScore < softFbScore - 1e-4)
+              ) {
                 hasSoftFb = true;
+                if (softBodyArea < softFbBodyArea) {
+                  softFbBodyArea = softBodyArea;
+                }
                 softFbScore = softScore;
                 softFbX = px;
                 softFbY = py;
@@ -5764,6 +5851,7 @@ export class DamageNumberPool {
       let hasCascadeSoftFb = false;
       let cascadeSoftFbX = 0;
       let cascadeSoftFbY = 0;
+      let cascadeSoftFbBodyArea = Number.POSITIVE_INFINITY;
       let cascadeSoftFbScore = Number.POSITIVE_INFINITY;
       for (let ci = 0; ci < 8; ci += 1) {
         let offX = 0;
@@ -5839,7 +5927,8 @@ export class DamageNumberPool {
         }
         if (!this.hasPackedOverlapFast(tx, ty)) {
           if (checkCascadeSoft) {
-            const softScore = this.computeSoftAvoidPathScore(
+            const pathScratch = this.softAvoidPathScratch;
+            this.evaluateSoftAvoidPathScoreInto(
               tx,
               ty,
               halfW,
@@ -5847,10 +5936,20 @@ export class DamageNumberPool {
               risePx,
               entityAnchor,
               ownTargetId,
+              pathScratch,
             );
+            const softBodyArea = pathScratch.bodyArea;
+            const softScore = pathScratch.score;
             if (softScore > 1e-4) {
-              if (softScore < cascadeSoftFbScore - 1e-4) {
+              if (
+                softBodyArea < cascadeSoftFbBodyArea - 1e-4 ||
+                (softBodyArea <= cascadeSoftFbBodyArea + 1e-4 &&
+                  softScore < cascadeSoftFbScore - 1e-4)
+              ) {
                 hasCascadeSoftFb = true;
+                if (softBodyArea < cascadeSoftFbBodyArea) {
+                  cascadeSoftFbBodyArea = softBodyArea;
+                }
                 cascadeSoftFbScore = softScore;
                 cascadeSoftFbX = tx;
                 cascadeSoftFbY = ty;
@@ -6008,6 +6107,7 @@ export class DamageNumberPool {
     let hasSoftBodyFallback = false;
     let softBodyFallbackX = initialX;
     let softBodyFallbackY = initialY;
+    let softBodyFallbackBodyArea = Number.POSITIVE_INFINITY;
     let softBodyFallbackScore = Number.POSITIVE_INFINITY;
     let hasFlippedBarFallback = false;
     let flippedBarFallbackX = initialX;
@@ -6094,7 +6194,8 @@ export class DamageNumberPool {
                   this.nonBossSoftAvoidCount > 0 &&
                   this.overlapsNearbyNonBossPath(ringBaseX, ty, halfW, halfH, risePx, entityAnchor, ownTargetId)
                 ) {
-                  const softScore = this.computeSoftAvoidPathScore(
+                  const pathScratch = this.softAvoidPathScratch;
+                  this.evaluateSoftAvoidPathScoreInto(
                     ringBaseX,
                     ty,
                     halfW,
@@ -6102,9 +6203,19 @@ export class DamageNumberPool {
                     risePx,
                     entityAnchor,
                     ownTargetId,
+                    pathScratch,
                   );
-                  if (softScore < softBodyFallbackScore - 1e-4) {
+                  const softBodyArea = pathScratch.bodyArea;
+                  const softScore = pathScratch.score;
+                  if (
+                    softBodyArea < softBodyFallbackBodyArea - 1e-4 ||
+                    (softBodyArea <= softBodyFallbackBodyArea + 1e-4 &&
+                      softScore < softBodyFallbackScore - 1e-4)
+                  ) {
                     hasSoftBodyFallback = true;
+                    if (softBodyArea < softBodyFallbackBodyArea) {
+                      softBodyFallbackBodyArea = softBodyArea;
+                    }
                     softBodyFallbackScore = softScore;
                     softBodyFallbackX = ringBaseX;
                     softBodyFallbackY = ty;
@@ -6183,7 +6294,8 @@ export class DamageNumberPool {
                   this.nonBossSoftAvoidCount > 0 &&
                   this.overlapsNearbyNonBossPath(tx1, ty, halfW, halfH, risePx, entityAnchor, ownTargetId)
                 ) {
-                  const softScore = this.computeSoftAvoidPathScore(
+                  const pathScratch = this.softAvoidPathScratch;
+                  this.evaluateSoftAvoidPathScoreInto(
                     tx1,
                     ty,
                     halfW,
@@ -6191,9 +6303,19 @@ export class DamageNumberPool {
                     risePx,
                     entityAnchor,
                     ownTargetId,
+                    pathScratch,
                   );
-                  if (softScore < softBodyFallbackScore - 1e-4) {
+                  const softBodyArea = pathScratch.bodyArea;
+                  const softScore = pathScratch.score;
+                  if (
+                    softBodyArea < softBodyFallbackBodyArea - 1e-4 ||
+                    (softBodyArea <= softBodyFallbackBodyArea + 1e-4 &&
+                      softScore < softBodyFallbackScore - 1e-4)
+                  ) {
                     hasSoftBodyFallback = true;
+                    if (softBodyArea < softBodyFallbackBodyArea) {
+                      softBodyFallbackBodyArea = softBodyArea;
+                    }
                     softBodyFallbackScore = softScore;
                     softBodyFallbackX = tx1;
                     softBodyFallbackY = ty;
@@ -6270,7 +6392,8 @@ export class DamageNumberPool {
                   this.nonBossSoftAvoidCount > 0 &&
                   this.overlapsNearbyNonBossPath(tx2, ty, halfW, halfH, risePx, entityAnchor, ownTargetId)
                 ) {
-                  const softScore = this.computeSoftAvoidPathScore(
+                  const pathScratch = this.softAvoidPathScratch;
+                  this.evaluateSoftAvoidPathScoreInto(
                     tx2,
                     ty,
                     halfW,
@@ -6278,9 +6401,19 @@ export class DamageNumberPool {
                     risePx,
                     entityAnchor,
                     ownTargetId,
+                    pathScratch,
                   );
-                  if (softScore < softBodyFallbackScore - 1e-4) {
+                  const softBodyArea = pathScratch.bodyArea;
+                  const softScore = pathScratch.score;
+                  if (
+                    softBodyArea < softBodyFallbackBodyArea - 1e-4 ||
+                    (softBodyArea <= softBodyFallbackBodyArea + 1e-4 &&
+                      softScore < softBodyFallbackScore - 1e-4)
+                  ) {
                     hasSoftBodyFallback = true;
+                    if (softBodyArea < softBodyFallbackBodyArea) {
+                      softBodyFallbackBodyArea = softBodyArea;
+                    }
                     softBodyFallbackScore = softScore;
                     softBodyFallbackX = tx2;
                     softBodyFallbackY = ty;
@@ -12436,8 +12569,18 @@ export class DamageNumberPool {
         this.holdSlotOutsideNonBossFlippedBars(slot, slotIdx, prevX, prevY, rect);
       }
       if (this.nonBossSoftAvoidCount > 0) {
-        this.holdSlotSoftAvoidNaturalMotion(slot, prevX, prevY, rect);
-        this.nudgeSlotAwayFromNonBossSoftAvoidBodies(slot, activeDt, rect, prevX, prevY);
+        const softOriginX =
+          this.hasFrameSyncOrigin[slotIdx] === 1 ? this.frameSyncOriginX[slotIdx]! : prevX;
+        const softOriginY =
+          this.hasFrameSyncOrigin[slotIdx] === 1 ? this.frameSyncOriginY[slotIdx]! : prevY;
+        this.holdSlotSoftAvoidNaturalMotion(slot, prevX, prevY, rect, softOriginX, softOriginY);
+        this.nudgeSlotAwayFromNonBossSoftAvoidBodies(
+          slot,
+          activeDt,
+          rect,
+          softOriginX,
+          softOriginY,
+        );
       }
       // Absorb clamp deficit into sepOffset so expiring a top/side neighbor never causes a sudden teleport
       if (slot.x !== rawX) {

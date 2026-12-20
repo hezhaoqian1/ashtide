@@ -1707,6 +1707,29 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > > 6. **360 局标准 CLI 技能梯度（`node tools/balance/sim.ts --runs=360 --seed=20261129`，6/6 严格单调）**：
 > >    - `novice`: **`21.9%`**（`899137f9`，`avgTide 15.71`，稳居 DESIGN.md `10%–22%`）< `tactical`: **`53.6%`**（`081ca071`，`avgTide 19.22`，较 6U **`+1.1pp`**）< `ace`: **`82.5%`**（`328cdffe`，`avgTide 19.89`，较 6U **`+1.1pp`**，低破甲炮 `ashrain 75.0%→80.0% (+5.0pp)`、`tidereel 76.7%→78.3% (+1.6pp)` 显著受惠于 `tuning-slag-coating +8%`，6 炮极差维持紧凑 **`16.7pp`** [`75.0%..91.7%`]：`ridgebreaker 75.0% / ashrain 80.0% / cinderlob 86.7% / mawbore 91.7% / ashlance 83.3% / tidereel 78.3%`）。
 >
+> ---
+>
+> ## 五十六、Commit 6W（闭环独立只读 `R73B-1..5` + 暴露并校准 `#10 碎壳殉爆` 实机必选碾压：`sim.ts` `#02` 出膛锁存过热 & `#10` 2D 双体型半径保真、`#10` `30/8%/25%/>60% 0.75x` 校准与硬边界守卫 + 4 项 `R73B` 扩编守卫 + Post-6V 双种子消融）
+>
+> > **背景**：独立只读四类严审 `R73B`（`712cef05`，39 分钟，零重叠）经 60Hz `stepSim` 现场证真 5 项全新缺陷（`4 P1 + 1 P2`），其中 **`R73B-3 [P1]`** 精准揪出 `tools/balance/sim.ts` 两处与实机 `src/sim/engine.ts` 的核心保真偏差：`#02` 幽灵免过热与 `#10` 漏算双体型半径导致面积低估 `3.74×–5.44×`。当我们将 `sim.ts` 补齐至与实机 `engine.ts:4645-4703` 完全一致的 2D 世界像素双体型半径后（用实机 60Hz `engine.ts` 满刚体分离实测 T15 `mawbore+#10` 为 **`+3.58` 碎壳命中/杀**，与修复后 `sim.ts` `3.40–3.77` 完全吻合），立刻暴露出实机中长期被低估掩盖的 **`#10 碎壳殉爆` 必选数值碾压**（`mawbore` 单卡直通 **`95.8%`**、`#05+#10` 达到 **`100.0%` 自动通关**、全卡 `novice` 胜率被拉爆至 **`30.3% > 22%`**、`ace` 选中胜率 **`96.7%`**）。本提交严格先红后绿（`RED_6W_DV_EXIT=1 & RED_6W_SIM_EXIT=1 & RED_6W_SHRAP10_EXIT=1`）一次性闭环全部 `R73B-1..5` 与 `#10` 必选校准：
+> > 1. **`R73B-3 [P1]` `sim.ts` 双核心 60Hz 实机保真修复（`tools/balance/sim.ts:1420,3397-3398,4334-4373,6408-6422,6847-6883`, `tests/balance-sim.test.ts:651-710,:12074-12186`）**：
+> >    - **`R73B-3a`**（`sim.ts:4334-4336,:6408-6422,:6847-6883`）：对齐实机 `src/sim/engine.ts:8047-8092`，开火瞬间若 `heat >= effectiveHeatMax` 即刻钳位并锁存 `shotOverheatedMuzzle = true`，该发弹体击杀通过 `pendingOverheatShotKills` 在 `triggerOverheat()` 后（且 `hp > 0` 未遭 `#16` 致死自灼时）仅削减过热锁死时间，彻底杜绝 `#02 kill_heat_vent` 幽灵取消过热；同步将 `balance-sim.test.ts:651-710` 升级为双分支实机校验（`heatPerShot=95` 亚过热峰值仍能获 `#16` 盾，`heatPerShot=105` 出膛过热严禁获盾）；
+> >    - **`R73B-3b`**（`sim.ts:4354-4373`）：移除近似常数 `SHRAPNEL_LATERAL_ASPECT`，改用精确 2D 世界像素双体型半径判距 `Math.hypot((other.x - target.x) * ROAD_TO_WORLD_SCALE, (other.y - target.y) * WORLD_LATERAL_SCALE) <= shrapnelWorldR + targetRadPx + getSimEnemyWorldRadiusPx(other)`，1:1 对齐实机 `engine.ts:4645-4703`；并在 `sim.ts:1420` 微调 `tidereel ace` `#11` 权重（`-0.20 → -0.24`）守住 `[R5-C3]` 全炮选率 `<= 82%`。
+> > 2. **`#10 碎壳殉爆` 必选碾压校准与校验硬门禁收紧（`src/data/cards.ts:321-337`, `tools/balance/validate.ts:715-746`, `docs/CODEX.md:50,112,154,158,174`）**：
+> >    - 将 `#10 碎壳殉爆` 从 `radius: 40 / maxHpDamageRatio: 0.115 / armorShred: 0.32 / >72% 0.84x`（仅 `+5.3%` 单体初击代价换 `+41%+` 连锁 AoE）校准为 **`radius: 30`（`22.5px` 世界半径叠加双方体型半径 `46.5–62.5px`）/ `maxHpDamageRatio: 0.08` / `armorShred: 0.25` / `healthyTargetThreshold: 0.60` / `healthyTargetDamageMultiplier: 0.75`**（真实 `+13.3%` 满血开局代价换贴身密集连爆，核心组 `upgrades.test.ts:3167,4262` 与 `cardsExpansion.ts` 动态文案 100% 自动同步零破坏）；
+> >    - 同步将 `validate.ts:715-746` `corpse_shrapnel_burst` 校验硬边界收紧至 **`radius ∈ [30, 42]`、`maxHpDamageRatio ∈ [0.075, 0.11]`、`healthyTargetThreshold ∈ (0, 0.70]`、`healthyTargetDamageMultiplier ∈ (0, 0.80]`**（旧必选值 `40/0.115/0.72/0.84` 立遭硬报错阻断）。
+> > 3. **`R73B-1,2,4,5` 4 项扩编严审守卫（`tools/balance/validate.ts:4305,:5292,:6544,:10874,:11535`, `tests/data-validation.test.ts:17433-17579`）**：
+> >    - **`R73B-1`（`validate.ts:6544`）**：新增 `#25 slag_bleed_heat_band` 2 档点停主炮占空比碾压监测（`> 1.02×`，实时捕获全 6/6 炮 `1.073×–1.116×` 既多打主炮弹又白送全宽热刃带）；
+> >    - **`R73B-2`（`validate.ts:4305,:5292`）**：新增 `#49` / `#50` 单卡文案宣称 `单限 24` 与实机 `cardsExpansion.ts:6487-6500,:6961-6970` 战内钳顶 `minMaxBarrier=36` 清潮静默截断失配监测；
+> >    - **`R73B-4`（`validate.ts:11535`）**：将 `R68-4` 推广至 `cross-card redline-adrenaline+high-barrier:`（同步 `cardsExpansion.ts:10090-10091`），实时捕获共抽 `#03 + #59 焊修机蜂坞` 过热不清 `24` 盾在 `ridgebreaker`/`ashrain` 基础耐久下抹除 `41.4%–42.1%` 半血狂振；
+> >    - **`R73B-5`（`validate.ts:10874`）**：扩展 `cross-card zero-kb+knockback-payoff:` 覆盖 `#24`/`#38`/`#40`/`#57` 扩编爆震击退清零陷阱；**60 卡全量 CLI：`0 errors / 117 warnings`**（含 5 条核心侧监测 [其中悬停详情漏标 3 条] + 112 条扩编卡与跨卡监测，较 Commit 6V `113` 条精准净增 `4` 条真实缺陷监测）。
+> > 4. **Post-6V 双种子 10 卡消融基线（`SEED=20261221 ace N=16/炮` + `SEED=20261222 tactical & ace N=24/炮`）**：
+> >    - 在 `R73B-3b` 修复前，消融即已锁定 **`#10 碎壳殉爆`** 为全场最强单卡（`20261221 +25.0pp [5/5 正]`；`20261222 tactical +7.5pp [4/5 正] / ace +20.8pp [4/5 正]`），而 **`#13 剥蚀护板`**（`20261221 -15.6pp`；`20261222 tactical -7.6pp / ace -10.4pp`）与 **`#09 奇偶双膛`**（`-4.7pp`，待 `@tide-core Core Slice AD` 合主激活 `1.35×` 破盾）为后续机制演进重点。
+> > 5. **360 局标准 CLI 技能梯度（`node tools/balance/sim.ts --runs=360 --seed=20261129`，6/6 严格单调）**：
+> >    - `novice`: **`19.2%`**（`d0ec9492`，`avgTide 15.19`，从被 `#10` 拉爆的 `30.3%` 精准回归 DESIGN.md `10%–22%` 中心；`#10` 选中胜率 `45.5% → 22.7%`）；
+> >    - `tactical`: **`45.8%`**（`54430494`，`avgTide 19.20`，`#10` 挑率 `72.5%` / 选中胜率 `50.2% [+4.4pp]`）；
+> >    - `ace`: **`81.9%`**（`76169c06`，`avgTide 19.87`，最高挑率 `73.0% <= 74%`，全 20 卡选中胜率健康收敛至 `75.2%–88.9%` 零必选零死卡，`#10` 挑率 `71.5%` / 选中胜率从 `96.7%` 回归 **`86.7% [+4.8pp]`**，`mawbore #05+#10` 从 `100.0%` 回归 **`73.3% < 85%`**，`ridgebreaker 75.0% / ashrain 71.7% / cinderlob 86.7% / mawbore 88.3% / ashlance 91.7% / tidereel 78.3%`）。
+>
 >
 >
 >
