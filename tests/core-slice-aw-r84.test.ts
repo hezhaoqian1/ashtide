@@ -899,8 +899,135 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
 
     expect(shieldedNeighbor.scorchBurnDps).toBeCloseTo(highShredZoneDps, 4);
     expect(shieldedNeighbor.scorchBurnArmorShred).toBeCloseTo(highShred, 4);
+    expect(shieldedNeighbor.scorchBurnTicksLeft).toBe(105);
     expect(bareNeighbor.scorchBurnDps).toBeCloseTo(kilnEff.burnDps, 4);
     expect(bareNeighbor.scorchBurnArmorShred).toBeCloseTo(kilnEff.burnArmorShred, 4);
+    expect(bareNeighbor.scorchBurnTicksLeft).toBe(180);
+
+    // 3A-ii [AW-R1-1]: Coupled duration invariants — loser's ticks NEVER leak onto winner's (dps, shred)
+    // Repro 1: carrier has 180t #27 + dying 10t high-shred BurnZone -> unburned slag-aegis gets (zone.dps, zone.shred, 10t)
+    const r1State = createCombatState(840308, 'cinderlob');
+    expect(applyUpgradeCard(r1State, 'tide-kiln-draft-bellows', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(r1State, 'ballistics-slag-contagion', FULL_CARD_POOL)).toBe(true);
+    const r1Carrier = injectAsher(r1State, {
+      x: TURRET_X,
+      y: 420,
+      hp: 0.2,
+      maxHp: 100,
+      scorchBurnTicksLeft: 180,
+      scorchBurnDps: kilnEff.burnDps,
+      scorchBurnArmorShred: kilnEff.burnArmorShred,
+    });
+    const r1Aegis = injectAsher(r1State, {
+      kind: slagAegis.id,
+      x: TURRET_X + 45,
+      y: 420,
+      hp: 4000,
+      maxHp: 4000,
+      shield: slagAegis.shield,
+      maxShield: slagAegis.shield,
+      shieldDamageReduction: aegisDr,
+      armor: 0,
+    });
+    r1State.burnZones.push({
+      id: r1State.nextEntityId++,
+      x: r1Carrier.x,
+      y: r1Carrier.y,
+      radius: 20,
+      dps: highShredZoneDps,
+      armorShred: highShred,
+      remainingTicks: 10,
+      maxTicks: 10,
+      createdAtTick: r1State.tick,
+    });
+    stepSim(r1State, IDLE_INPUT);
+    expect(r1Carrier.hp).toBeLessThanOrEqual(0);
+    expect(r1Aegis.scorchBurnDps).toBeCloseTo(highShredZoneDps, 4);
+    expect(r1Aegis.scorchBurnArmorShred).toBeCloseTo(highShred, 4);
+    expect(r1Aegis.scorchBurnTicksLeft).toBe(10);
+
+    // Repro 2: carrier has dying 10t #27 + fresh 105t lower-DPS BurnZone -> unburned crawler gets (42, 0.50, 10t), NEVER 105t!
+    const r2State = createCombatState(840309, 'cinderlob');
+    expect(applyUpgradeCard(r2State, 'tide-kiln-draft-bellows', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(r2State, 'ballistics-slag-contagion', FULL_CARD_POOL)).toBe(true);
+    const r2Carrier = injectAsher(r2State, {
+      x: TURRET_X,
+      y: 420,
+      hp: 0.2,
+      maxHp: 100,
+      scorchBurnTicksLeft: 10,
+      scorchBurnDps: kilnEff.burnDps,
+      scorchBurnArmorShred: kilnEff.burnArmorShred,
+    });
+    const r2Crawler = injectAsher(r2State, {
+      x: TURRET_X + 45,
+      y: 420,
+      hp: 4000,
+      maxHp: 4000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+    });
+    r2State.burnZones.push({
+      id: r2State.nextEntityId++,
+      x: r2Carrier.x,
+      y: r2Carrier.y,
+      radius: 20,
+      dps: 14,
+      armorShred: 0.35,
+      remainingTicks: 105,
+      maxTicks: 105,
+      createdAtTick: r2State.tick,
+    });
+    stepSim(r2State, IDLE_INPUT);
+    expect(r2Carrier.hp).toBeLessThanOrEqual(0);
+    expect(r2Crawler.scorchBurnDps).toBeCloseTo(kilnEff.burnDps, 4);
+    expect(r2Crawler.scorchBurnArmorShred).toBeCloseTo(kilnEff.burnArmorShred, 4);
+    expect(r2Crawler.scorchBurnTicksLeft).toBe(10);
+
+    // Repro 3: carrier ONLY in dying 10t high-shred BurnZone dies next to slag-aegis carrying 180t #27
+    // -> MUST NOT graft 180t onto dying 10t BurnZone AND MUST NOT truncate 180t #27 to 10t!
+    const r3State = createCombatState(840310, 'cinderlob');
+    expect(applyUpgradeCard(r3State, 'tide-kiln-draft-bellows', FULL_CARD_POOL)).toBe(true);
+    expect(applyUpgradeCard(r3State, 'ballistics-slag-contagion', FULL_CARD_POOL)).toBe(true);
+    const r3Carrier = injectAsher(r3State, {
+      x: TURRET_X,
+      y: 420,
+      hp: 0.2,
+      maxHp: 100,
+    });
+    const r3Aegis = injectAsher(r3State, {
+      kind: slagAegis.id,
+      x: TURRET_X + 45,
+      y: 420,
+      hp: 4000,
+      maxHp: 4000,
+      shield: slagAegis.shield,
+      maxShield: slagAegis.shield,
+      shieldDamageReduction: aegisDr,
+      armor: 0,
+      scorchBurnTicksLeft: 180,
+      scorchBurnDps: kilnEff.burnDps,
+      scorchBurnArmorShred: kilnEff.burnArmorShred,
+    });
+    r3State.burnZones.push({
+      id: r3State.nextEntityId++,
+      x: r3Carrier.x,
+      y: r3Carrier.y,
+      radius: 20,
+      dps: highShredZoneDps,
+      armorShred: highShred,
+      remainingTicks: 10,
+      maxTicks: 10,
+      createdAtTick: r3State.tick,
+    });
+    stepSim(r3State, IDLE_INPUT);
+    expect(r3Carrier.hp).toBeLessThanOrEqual(0);
+    // Existing 180t #27 total effective damage (25.62 * 180 = 4611.6) >> dying 10t zone (35.99 * 10 = 359.9)
+    // so slag-aegis keeps its coupled #27 tuple (179t after tick decay), never grafting 179t onto 37.15@0.96!
+    expect(r3Aegis.scorchBurnDps).toBeCloseTo(kilnEff.burnDps, 4);
+    expect(r3Aegis.scorchBurnArmorShred).toBeCloseTo(kilnEff.burnArmorShred, 4);
+    expect(r3Aegis.scorchBurnTicksLeft).toBe(179);
 
     // 3B: Existing-burn merge on contagion target NEVER creates Frankenstein (kilnEff.burnDps, highShred)
     const mergeState = createCombatState(840306, 'ridgebreaker');

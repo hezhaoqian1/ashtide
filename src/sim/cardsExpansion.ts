@@ -10468,6 +10468,60 @@ export function compareCoupledDotSourcesOnAsher(
   return 0;
 }
 
+function mergeCoupledScorchBurnOnTarget(
+  state: SimState,
+  target: Asher,
+  incomingDps: number,
+  incomingShred: number,
+  incomingTicks: number,
+): void {
+  if (!(incomingDps > 0) || !(incomingTicks > 0)) {
+    return;
+  }
+  const curTicks = sanitizeContagionTicks(target.scorchBurnTicksLeft);
+  const curDps =
+    curTicks > 0 && Number.isFinite(target.scorchBurnDps) && target.scorchBurnDps! > 0
+      ? sanitizeFinite(target.scorchBurnDps, 0, 0, 1_000_000)
+      : 0;
+  const curShred =
+    curTicks > 0 ? clamp(sanitizeFinite(target.scorchBurnArmorShred, 0.35, 0, 1), 0, 1) : 0;
+  if (curTicks <= 0 || !(curDps > 0)) {
+    target.scorchBurnDps = incomingDps;
+    target.scorchBurnArmorShred = incomingShred;
+    target.scorchBurnTicksLeft = incomingTicks;
+    if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
+    return;
+  }
+  if (
+    Math.abs(incomingDps - curDps) <= DOT_EFF_EPS &&
+    Math.abs(incomingShred - curShred) <= DOT_EFF_EPS
+  ) {
+    target.scorchBurnTicksLeft = Math.max(curTicks, incomingTicks);
+    if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
+    return;
+  }
+  if (
+    compareCoupledDotSourcesOnAsher(
+      state,
+      target,
+      incomingDps,
+      incomingShred,
+      incomingTicks,
+      curDps,
+      curShred,
+      curTicks,
+    ) >= 0 &&
+    (incomingTicks >= curTicks ||
+      computeDotEffectiveDpsOnAsher(state, target, incomingDps, incomingShred) * incomingTicks >=
+        computeDotEffectiveDpsOnAsher(state, target, curDps, curShred) * curTicks - DOT_EFF_EPS)
+  ) {
+    target.scorchBurnDps = incomingDps;
+    target.scorchBurnArmorShred = incomingShred;
+    target.scorchBurnTicksLeft = incomingTicks;
+    if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
+  }
+}
+
 export function didScorchWinBurnDedupThisTickExpansion(asherId: number): boolean {
   let lo = 0;
   let hi = scorchWonIdsScratch.length - 1;
@@ -11021,34 +11075,14 @@ function handleSlagContagionOnKill(
             incomingShred = cZoneShred;
             incomingTicks = cZoneTicks;
           }
-          const carrierMaxBurnTicks = Math.max(deadScorchTicks, cZoneTicks);
-          if (incomingDps > 0 && carrierMaxBurnTicks > 0) {
-            const curTicks = sanitizeContagionTicks(target.scorchBurnTicksLeft);
-            const curDps =
-              curTicks > 0 && Number.isFinite(target.scorchBurnDps) && target.scorchBurnDps! > 0
-                ? sanitizeFinite(target.scorchBurnDps, 0, 0, 1_000_000)
-                : 0;
-            const curShred =
-              curTicks > 0 ? clamp(sanitizeFinite(target.scorchBurnArmorShred, 0.35, 0, 1), 0, 1) : 0;
-            if (
-              curTicks <= 0 ||
-              !(curDps > 0) ||
-              compareCoupledDotSourcesOnAsher(
-                state,
-                target,
-                incomingDps,
-                incomingShred,
-                carrierMaxBurnTicks,
-                curDps,
-                curShred,
-                curTicks,
-              ) >= 0
-            ) {
-              target.scorchBurnDps = incomingDps;
-              target.scorchBurnArmorShred = incomingShred;
-              target.scorchBurnTicksLeft = Math.max(curTicks, carrierMaxBurnTicks);
-            }
-            if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
+          if (incomingDps > 0 && incomingTicks > 0) {
+            mergeCoupledScorchBurnOnTarget(
+              state,
+              target,
+              incomingDps,
+              incomingShred,
+              incomingTicks,
+            );
           }
         }
         if (hasArc) applyContagionArcAnchor(state, target, arcDur);
@@ -12908,33 +12942,7 @@ function applyKilnDraftBurnOnHit(
   if (!(burnDps > 0)) {
     return;
   }
-  const rawCurTicks = target.scorchBurnTicksLeft;
-  const curTicks =
-    typeof rawCurTicks === 'number' && Number.isFinite(rawCurTicks) && rawCurTicks > 0
-      ? Math.trunc(rawCurTicks)
-      : 0;
-  const curDps = curTicks > 0 ? sanitizeFinite(target.scorchBurnDps, 0, 0, 1_000_000) : 0;
-  const curShred =
-    curTicks > 0 ? clamp(sanitizeFinite(target.scorchBurnArmorShred, 0.35, 0, 1), 0, 1) : 0;
-  if (
-    curTicks <= 0 ||
-    !(curDps > 0) ||
-    compareCoupledDotSourcesOnAsher(
-      state,
-      target,
-      burnDps,
-      burnShred,
-      burnTicks,
-      curDps,
-      curShred,
-      curTicks,
-    ) >= 0
-  ) {
-    target.scorchBurnDps = burnDps;
-    target.scorchBurnArmorShred = burnShred;
-    target.scorchBurnTicksLeft = Math.max(curTicks, burnTicks);
-    if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
-  }
+  mergeCoupledScorchBurnOnTarget(state, target, burnDps, burnShred, burnTicks);
 }
 
 function evaluateEntryBandMinClearance(
