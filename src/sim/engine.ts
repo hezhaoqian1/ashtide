@@ -2095,9 +2095,124 @@ function round2(value: number): number {
   return rounded === 0 ? 0 : rounded;
 }
 
+const AEGIS_RECHARGE_CUT_ON_KILL_MAX_SEC = 1.5;
+const AEGIS_MIN_RECHARGE_FLOOR_SEC = 1.5;
+const AEGIS_MIN_RECHARGE_DEFAULT_SEC = 2.0;
+const AEGIS_HEAT_REFUND_ON_BLOCK_MAX = 40;
+
 function getAegisRechargeTicks(state: SimState): number {
   const sec = sanitizeFinite(state.cardMods.aegisRechargeSec, 0, 0, 1_000);
   return sec > 0 ? Math.max(1, Math.round(sec * TICK_RATE)) : 0;
+}
+
+function resetAegisKillCutUsedTicks(cm: CardModifiers): void {
+  if (cm.aegisKillCutUsedTicks !== undefined) {
+    cm.aegisKillCutUsedTicks = undefined;
+  }
+}
+
+function getAegisMinRechargeTicks(state: SimState, aegisTicks: number): number {
+  const rechargeSec = sanitizeFinite(state.cardMods.aegisRechargeSec, 0, 0, 1_000);
+  if (aegisTicks <= 0 || rechargeSec <= 0) {
+    return aegisTicks;
+  }
+  const minLower = Math.min(rechargeSec, AEGIS_MIN_RECHARGE_FLOOR_SEC);
+  const defaultMin = Math.min(rechargeSec, AEGIS_MIN_RECHARGE_DEFAULT_SEC);
+  const rawMin = state.cardMods.aegisMinRechargeSec;
+  const minSec =
+    rawMin === undefined
+      ? defaultMin
+      : sanitizeFinite(rawMin, defaultMin, minLower, rechargeSec);
+  const minTicks = Math.max(1, Math.round(minSec * TICK_RATE));
+  return Math.min(aegisTicks, minTicks);
+}
+
+function consumeAegisPlateBlock(state: SimState, aegisTicks: number): void {
+  const cm = state.cardMods;
+  cm.aegisReady = false;
+  cm.aegisCooldownTicks = aegisTicks;
+  resetAegisKillCutUsedTicks(cm);
+
+  const rawRefund = cm.aegisHeatRefundOnBlock;
+  if (rawRefund === undefined) {
+    return;
+  }
+  const refund = sanitizeFinite(rawRefund, 0, 0, AEGIS_HEAT_REFUND_ON_BLOCK_MAX);
+  if (refund <= 0) {
+    return;
+  }
+  const turret = state.turret;
+  // Match #02 kill_heat_vent and #15 hit_triggered_counter_salvo overheat semantics:
+  // only vent barrel heat while not overheated (never spuriously cancels/shaves overheat lock)
+  // and remain a strict zero-side-effect no-op when turret.heat <= 0.
+  if (turret.overheated) {
+    return;
+  }
+  const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
+  if (curHeat <= 0) {
+    return;
+  }
+  turret.heat = Math.max(0, curHeat - refund);
+  syncTurretThrottleDerived(turret, state);
+}
+
+function applyAegisKillRechargeCut(state: SimState): void {
+  if (state.phase !== 'combat' || state.hp <= 0) {
+    return;
+  }
+  const cm = state.cardMods;
+  if (cm.aegisReady) {
+    return;
+  }
+  const rawCutSec = cm.aegisRechargeCutOnKillSec;
+  if (rawCutSec === undefined) {
+    return;
+  }
+  const cutSec = sanitizeFinite(rawCutSec, 0, 0, AEGIS_RECHARGE_CUT_ON_KILL_MAX_SEC);
+  if (cutSec <= 0) {
+    return;
+  }
+  const aegisTicks = getAegisRechargeTicks(state);
+  if (aegisTicks <= 0) {
+    return;
+  }
+  const cutTicks = Math.round(cutSec * TICK_RATE);
+  if (cutTicks <= 0) {
+    return;
+  }
+  const curCd = Math.trunc(sanitizeFinite(cm.aegisCooldownTicks, aegisTicks, 0, 1_000_000));
+  if (curCd <= 0) {
+    return;
+  }
+  const minRechargeTicks = getAegisMinRechargeTicks(state, aegisTicks);
+  const maxKillCutTicks = Math.max(0, aegisTicks - minRechargeTicks);
+  if (maxKillCutTicks <= 0) {
+    return;
+  }
+  const rawUsed = cm.aegisKillCutUsedTicks;
+  const usedCutTicks =
+    rawUsed === undefined
+      ? 0
+      : Number.isFinite(rawUsed) && rawUsed >= 0
+        ? Math.min(maxKillCutTicks, Math.trunc(rawUsed))
+        : maxKillCutTicks;
+  const remainingCutBudget = Math.max(0, maxKillCutTicks - usedCutTicks);
+  if (remainingCutBudget <= 0) {
+    return;
+  }
+  const actualCut = Math.min(curCd, cutTicks, remainingCutBudget);
+  if (actualCut <= 0) {
+    return;
+  }
+  const nextCd = curCd - actualCut;
+  if (nextCd <= 0) {
+    cm.aegisReady = true;
+    cm.aegisCooldownTicks = 0;
+    resetAegisKillCutUsedTicks(cm);
+  } else {
+    cm.aegisCooldownTicks = nextCd;
+    cm.aegisKillCutUsedTicks = usedCutTicks + actualCut;
+  }
 }
 
 function fillEffectiveCritStats(state: SimState): void {
@@ -2352,6 +2467,7 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
           const aegisTicks = getAegisRechargeTicks(state);
           if (aegisTicks > 0) {
             cm.aegisCooldownTicks = aegisTicks;
+            resetAegisKillCutUsedTicks(cm);
           }
         }
         events.push({
@@ -4576,6 +4692,7 @@ function applyDamageToAsher(
     events.push(killEvent);
 
     applyKillHeatVent(state, events, params.fromOverheatBlast === true);
+    applyAegisKillRechargeCut(state);
     if (!asher.isBoss && asher.summonerBossId !== undefined) {
       notifySummonedEscortKilled(state, asher, events, handleBossTetherShieldBroken);
     }
@@ -8739,7 +8856,20 @@ function collectReservedPierceIds(
   if (proj.bouncedCount === 0 && proj.maxRange !== undefined && proj.maxRange > 0) {
     const ox = proj.originX ?? state.turret.x;
     const oy = proj.originY ?? state.turret.y;
-    const distAtHit = Math.hypot(candidate.hitX - ox, candidate.hitY - oy);
+    let distAtHit = Math.hypot(candidate.hitX - ox, candidate.hitY - oy);
+    if (
+      proj.hasWallBounced === true &&
+      proj.traveledDist !== undefined &&
+      Number.isFinite(proj.traveledDist)
+    ) {
+      const segStepDist = Math.hypot(proj.x - proj.prevX, proj.y - proj.prevY);
+      const distAtSegStart = Math.max(0, proj.traveledDist - segStepDist);
+      const pathDistAtHit =
+        distAtSegStart + Math.hypot(candidate.hitX - proj.prevX, candidate.hitY - proj.prevY);
+      if (pathDistAtHit > distAtHit) {
+        distAtHit = pathDistAtHit;
+      }
+    }
     maxForwardDist = Math.max(0, proj.maxRange - distAtHit);
     if (maxForwardDist <= 1e-6) {
       return 0;
@@ -9773,6 +9903,10 @@ function collectSweptProjectileCandidates(
   return count;
 }
 
+// Bounded re-check cap for pre-hit deployable triggers (#56 arc_pylon + #57 slag_mine_stake)
+// after mid-sweep candidate revalidation promotes a farther candidate along the same segment.
+const MAX_PRE_HIT_REVALIDATE_PASSES = 8;
+
 // Zero-allocation mid-sweep re-validation & deterministic re-sort when a prior hit triggers
 // charge_interrupt pushback + [P0-1] clearance: compacts out targets now off the sweep segment
 // and re-orders [startIndex .. end] by live (tHit, distSqFromStart, asher.id) so piercing never
@@ -10358,27 +10492,58 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             );
             for (let k = 0; k < candCount; k += 1) {
               let candidate = candidates[k]!;
-              const outboundPylonRes = checkProjectilePylonRelayExpansion(
-                state,
-                proj,
-                events,
-                PROJ_EXPANSION_CALLBACKS,
-                undefined,
-                candidate.tHit,
-              );
-              if (outboundPylonRes === 'consumed') {
-                break;
-              }
-              if (checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS, undefined, candidate.tHit) === 'consumed') {
-                break;
-              }
-              if (projExpPendingCandidateRevalidate) {
+              let stopSweep = false;
+              for (let recheck = 0; recheck < MAX_PRE_HIT_REVALIDATE_PASSES; recheck += 1) {
+                const outboundPylonRes = checkProjectilePylonRelayExpansion(
+                  state,
+                  proj,
+                  events,
+                  PROJ_EXPANSION_CALLBACKS,
+                  undefined,
+                  candidate.tHit,
+                );
+                if (outboundPylonRes === 'consumed') {
+                  projExpPendingCandidateRevalidate = false;
+                  stopSweep = true;
+                  break;
+                }
+                if (projExpPendingCandidateRevalidate) {
+                  projExpPendingCandidateRevalidate = false;
+                  candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
+                  if (k >= candCount) {
+                    stopSweep = true;
+                    break;
+                  }
+                  candidate = candidates[k]!;
+                  continue;
+                }
+                if (
+                  checkProjectileSlagMineDetonationExpansion(
+                    state,
+                    proj,
+                    events,
+                    PROJ_EXPANSION_CALLBACKS,
+                    undefined,
+                    candidate.tHit,
+                  ) === 'consumed'
+                ) {
+                  projExpPendingCandidateRevalidate = false;
+                  stopSweep = true;
+                  break;
+                }
+                if (!projExpPendingCandidateRevalidate) {
+                  break;
+                }
                 projExpPendingCandidateRevalidate = false;
                 candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
                 if (k >= candCount) {
+                  stopSweep = true;
                   break;
                 }
                 candidate = candidates[k]!;
+              }
+              if (stopSweep) {
+                break;
               }
               const asher = candidate.asher;
               if (asher.hp <= 0 || isAsherProtectedFromDamage(asher, state.tick)) {
@@ -10873,27 +11038,58 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             );
             for (let k = 0; k < candCount; k += 1) {
               let candidate = candidates[k]!;
-              const outboundPylonRes = checkProjectilePylonRelayExpansion(
-                state,
-                proj,
-                events,
-                PROJ_EXPANSION_CALLBACKS,
-                undefined,
-                candidate.tHit,
-              );
-              if (outboundPylonRes === 'consumed') {
-                break;
-              }
-              if (checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS, undefined, candidate.tHit) === 'consumed') {
-                break;
-              }
-              if (projExpPendingCandidateRevalidate) {
+              let stopSweep = false;
+              for (let recheck = 0; recheck < MAX_PRE_HIT_REVALIDATE_PASSES; recheck += 1) {
+                const returnPylonRes = checkProjectilePylonRelayExpansion(
+                  state,
+                  proj,
+                  events,
+                  PROJ_EXPANSION_CALLBACKS,
+                  undefined,
+                  candidate.tHit,
+                );
+                if (returnPylonRes === 'consumed') {
+                  projExpPendingCandidateRevalidate = false;
+                  stopSweep = true;
+                  break;
+                }
+                if (projExpPendingCandidateRevalidate) {
+                  projExpPendingCandidateRevalidate = false;
+                  candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
+                  if (k >= candCount) {
+                    stopSweep = true;
+                    break;
+                  }
+                  candidate = candidates[k]!;
+                  continue;
+                }
+                if (
+                  checkProjectileSlagMineDetonationExpansion(
+                    state,
+                    proj,
+                    events,
+                    PROJ_EXPANSION_CALLBACKS,
+                    undefined,
+                    candidate.tHit,
+                  ) === 'consumed'
+                ) {
+                  projExpPendingCandidateRevalidate = false;
+                  stopSweep = true;
+                  break;
+                }
+                if (!projExpPendingCandidateRevalidate) {
+                  break;
+                }
                 projExpPendingCandidateRevalidate = false;
                 candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
                 if (k >= candCount) {
+                  stopSweep = true;
                   break;
                 }
                 candidate = candidates[k]!;
+              }
+              if (stopSweep) {
+                break;
               }
               const asher = candidate.asher;
               if (asher.hp <= 0 || isAsherProtectedFromDamage(asher, state.tick)) {
@@ -11206,33 +11402,64 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       for (let k = 0; k < candCount; k += 1) {
         let candidate = candidates[k]!;
         if (proj.isDeployableShot !== true) {
-          const pylonRes = checkProjectilePylonRelayExpansion(
-            state,
-            proj,
-            events,
-            PROJ_EXPANSION_CALLBACKS,
-            undefined,
-            candidate.tHit,
-          );
-          if (pylonRes === 'consumed') {
-            consumed = true;
-            pylonChecked = true;
-            break;
-          }
-          if (pylonRes === 'relayed') {
-            pylonChecked = true;
-          }
-          if (checkProjectileSlagMineDetonationExpansion(state, proj, events, PROJ_EXPANSION_CALLBACKS, undefined, candidate.tHit) === 'consumed') {
-            consumed = true;
-            break;
-          }
-          if (projExpPendingCandidateRevalidate) {
+          let stopSweep = false;
+          for (let recheck = 0; recheck < MAX_PRE_HIT_REVALIDATE_PASSES; recheck += 1) {
+            const pylonRes = checkProjectilePylonRelayExpansion(
+              state,
+              proj,
+              events,
+              PROJ_EXPANSION_CALLBACKS,
+              undefined,
+              candidate.tHit,
+            );
+            if (pylonRes === 'consumed') {
+              projExpPendingCandidateRevalidate = false;
+              consumed = true;
+              pylonChecked = true;
+              stopSweep = true;
+              break;
+            }
+            if (pylonRes === 'relayed') {
+              pylonChecked = true;
+            }
+            if (projExpPendingCandidateRevalidate) {
+              projExpPendingCandidateRevalidate = false;
+              candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
+              if (k >= candCount) {
+                stopSweep = true;
+                break;
+              }
+              candidate = candidates[k]!;
+              continue;
+            }
+            if (
+              checkProjectileSlagMineDetonationExpansion(
+                state,
+                proj,
+                events,
+                PROJ_EXPANSION_CALLBACKS,
+                undefined,
+                candidate.tHit,
+              ) === 'consumed'
+            ) {
+              projExpPendingCandidateRevalidate = false;
+              consumed = true;
+              stopSweep = true;
+              break;
+            }
+            if (!projExpPendingCandidateRevalidate) {
+              break;
+            }
             projExpPendingCandidateRevalidate = false;
             candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
             if (k >= candCount) {
+              stopSweep = true;
               break;
             }
             candidate = candidates[k]!;
+          }
+          if (stopSweep) {
+            break;
           }
         }
         const asher = candidate.asher;
@@ -19958,8 +20185,7 @@ function applyRangedBarrageDamage(
   const safeBolts = Math.max(1, Math.trunc(sanitizeFinite(projectileCount, 1, 1, 32)));
   const aegisTicks = getAegisRechargeTicks(state);
   if (safeBolts > 1 && aegisTicks > 0 && state.cardMods.aegisReady) {
-    state.cardMods.aegisReady = false;
-    state.cardMods.aegisCooldownTicks = aegisTicks;
+    consumeAegisPlateBlock(state, aegisTicks);
     const singleBoltRaw = safeBase / safeBolts;
     const singleBoltDmg =
       effectiveBreachMult === 1 ? singleBoltRaw : round2(singleBoltRaw * effectiveBreachMult);
@@ -20621,8 +20847,7 @@ function resolveEnemyAttackOnTurret(
   }
 
   if (safeRawDamage > 0 && aegisTicks > 0 && cm.aegisReady) {
-    cm.aegisReady = false;
-    cm.aegisCooldownTicks = aegisTicks;
+    consumeAegisPlateBlock(state, aegisTicks);
     // Emit blockedByAegis event for self-destruct breaches (#10) and #8 scorch-hexer ranged spits
     // (preserving the ember-spitter zero-event invariant in rule-cards-batch2.test.ts).
     if (
@@ -20657,6 +20882,7 @@ function resolveEnemyAttackOnTurret(
 
   if (safeRawDamage > 0 && aegisTicks > 0) {
     cm.aegisCooldownTicks = aegisTicks;
+    resetAegisKillCutUsedTicks(cm);
   }
 
   let remainingDmg = safeRawDamage;
@@ -22133,6 +22359,7 @@ export function stepSim(
         if (nextCd <= 0) {
           cm.aegisReady = true;
           cm.aegisCooldownTicks = 0;
+          resetAegisKillCutUsedTicks(cm);
         } else {
           cm.aegisCooldownTicks = nextCd;
         }
