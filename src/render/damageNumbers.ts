@@ -2843,7 +2843,7 @@ export class DamageNumberPool {
     }
     if (
       this.isBossSilhouetteSubject(slot) &&
-      this.overlapsBossSilhouetteStrict(candX, candY, halfW, halfH)
+      this.overlapsPaddedBossSilhouette(candX, candY, halfW, halfH)
     ) {
       return false;
     }
@@ -3349,6 +3349,7 @@ export class DamageNumberPool {
     curRects: Float64Array,
     curCount: number,
     curMaxY: number,
+    allowPreexistingBossPad = false,
   ): boolean {
     if (
       rect !== null &&
@@ -3369,7 +3370,9 @@ export class DamageNumberPool {
     }
     if (
       this.isBossSilhouetteSubject(slot) &&
-      this.overlapsBossSilhouetteStrict(candX, candY, halfW, halfH)
+      (allowPreexistingBossPad
+        ? this.overlapsBossSilhouetteStrict(candX, candY, halfW, halfH)
+        : this.overlapsPaddedBossSilhouette(candX, candY, halfW, halfH))
     ) {
       return false;
     }
@@ -3615,6 +3618,7 @@ export class DamageNumberPool {
         curRects,
         curCount,
         curMaxY,
+        true,
       )
     ) {
       slot.x = prevX;
@@ -8609,7 +8613,7 @@ export class DamageNumberPool {
             ownBarHalfW,
           )
         ) &&
-        !(avoidBossSil && this.overlapsBossSilhouetteStrict(origX, floorY, halfW, halfH)) &&
+        !(avoidBossSil && this.overlapsPaddedBossSilhouette(origX, floorY, halfW, halfH)) &&
         !this.overlapsOtherRevealed(activeLen, slotOrderIdx, origX, floorY, m.boxWidth, m.boxHeight, minX, minY)
       ) {
         m.sepOffsetY += dyFloor;
@@ -10625,13 +10629,7 @@ export class DamageNumberPool {
     const paddedTopY = bossTopY - BOSS_CROWN_CLAMP_PAD_PX;
     const paddedBotY = bossBotY + BOSS_CROWN_CLAMP_PAD_PX;
 
-    const dx = slot.x - bx;
-    const absDx = dx < 0 ? -dx : dx;
-    const entersPadded =
-      absDx < bossHalfX + BOSS_CROWN_CLAMP_PAD_PX &&
-      slot.y > paddedTopY &&
-      slot.y < paddedBotY;
-    if (!entersPadded && !this.overlapsBossSilhouetteStrict(slot.x, slot.y, halfW, halfH)) {
+    if (!this.overlapsPaddedBossSilhouette(slot.x, slot.y, halfW, halfH)) {
       return;
     }
 
@@ -11831,7 +11829,7 @@ export class DamageNumberPool {
     }
     if (
       this.isBossSilhouetteSubject(slot) &&
-      this.overlapsBossSilhouetteStrict(x, y, halfW, halfH)
+      this.overlapsPaddedBossSilhouette(x, y, halfW, halfH)
     ) {
       return true;
     }
@@ -13392,7 +13390,7 @@ export class DamageNumberPool {
             !belowFloorHitsOwn &&
             !(
               this.isBossSilhouetteSubject(slot) &&
-              this.overlapsBossSilhouetteStrict(slot.x, belowFloorY, halfW, halfH)
+              this.overlapsPaddedBossSilhouette(slot.x, belowFloorY, halfW, halfH)
             )
           ) {
             slot.y = belowFloorY;

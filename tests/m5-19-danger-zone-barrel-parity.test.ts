@@ -1033,6 +1033,16 @@ describe('M5-19: 5 Specialized Turrets inDangerZone Barrel Visual Parity', () =>
         false,
       );
 
+      // [Audit R56 #1 P1] Omitted inDangerZone (undefined) at heat=0.95, inRedline=false MUST match
+      // explicit inDangerZone=true triangle-for-triangle (shroudMetal, barrelSteel & critical louvers — zero split-brain!)
+      const gOmittedCrit = new WebGLSpyGraphics();
+      const gExplicitCrit = new WebGLSpyGraphics();
+      drawTurretBarrelProfile(gOmittedCrit, cx, cy, angle, recoil, delivery, 0.95, false, false, 0, false);
+      drawTurretBarrelProfile(gExplicitCrit, cx, cy, angle, recoil, delivery, 0.95, false, false, 0, false, undefined, true);
+      expect(gOmittedCrit.triangles, `${delivery} R56-1 omitted inDangerZone @0.95 === explicit true`).toEqual(
+        gExplicitCrit.triangles,
+      );
+
       // 100% bit-identical output when inDangerZone is omitted vs false
       expect(gFalse.triangles, `${delivery}: omitted == explicit false`).toEqual(gOmitted.triangles);
       expect(gDanger.strokePathCalls, `${delivery}: 0 strokePath`).toBe(0);

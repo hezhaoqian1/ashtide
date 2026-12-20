@@ -1973,6 +1973,23 @@ describe('M5-27 6/6 Turret playTurretFire (>90% heat) Danger-Zone High-Pressure 
         expect(cW1.oscillators[oscDeg]!.frequency.ops[0]!.value).toBeCloseTo(1180, 3);
         eW1.dispose();
 
+        // [Audit R56 #4 P2] playRedlineWarnPulse must clamp finite heatRatio to [0, 1] before urgency division
+        // so large finite heatRatio (2e307, 1e308) stays at urgency=1.0 (1675.6Hz, 280ms) instead of overflowing to +Inf -> 0!
+        for (const hugeHeat of [2e307, 1e308] as const) {
+          const { ctx: cHuge, engine: eHuge } = createUnlockedHarness({ seed: 0x560401 });
+          expect(eHuge.playRedlineWarnPulse(hugeHeat)).toBe(true);
+          expect(
+            cHuge.oscillators[0]!.frequency.ops[0]!.value,
+            `R56-4 playRedlineWarnPulse(${hugeHeat}) pitch matches urgency=1.0 (1675.6Hz)`,
+          ).toBeCloseTo(1180 * 1.42, 1);
+          cHuge.advanceTime(0.3);
+          expect(
+            eHuge.playRedlineWarnPulse(hugeHeat),
+            `R56-4 playRedlineWarnPulse(${hugeHeat}) resumes at 300ms (>= 280ms, not collapsed to 520ms)`,
+          ).toBe(true);
+          eHuge.dispose();
+        }
+
         // [Audit R53B #2 P2] Legacy playFire('autocannon', heatRatio, undefined, undefined, redlineMaxRatio) &
         // consumeSimEvents({ type: 'fire', weaponId: 'autocannon', heatRatio, redlineMaxRatio }) MUST honor widened redlineMaxRatio!
         const { ctx: cAc1, engine: eAc1 } = createUnlockedHarness({ seed: 0x53b201 });

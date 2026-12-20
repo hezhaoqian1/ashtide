@@ -1980,8 +1980,8 @@ describe('[M5-30] Critical-Strike Projectile Visual Readability (Hero Turrets: a
       const tx = sim.turret.x;
       const ty = sim.turret.y;
 
-      for (const piercedCount of [4, 5] as const) {
-        for (const deg of [0, 15] as const) {
+      for (const piercedCount of [0, 1, 4, 5] as const) {
+        for (const deg of [0, 15, 25, 45] as const) {
           const rad = (-90 + deg) * (Math.PI / 180);
           const dx = Math.cos(rad);
           const dy = Math.sin(rad);
@@ -2041,6 +2041,15 @@ describe('[M5-30] Critical-Strike Projectile Visual Readability (Hero Turrets: a
             }
             return { minTurretFwd, maxRear };
           };
+
+          // [Audit R56 #2 P1] Sweep full emergence window fwd=34..140 so angled chevron backing wings NEVER back-bite past 57.5px!
+          for (const fwdProbe of [34, 55, 65, 75, 85, 100, 120, 140] as const) {
+            const mProbe = measureAtFwd(fwdProbe);
+            expect(
+              mProbe.minTurretFwd,
+              `R56-2 lance crit p=${piercedCount} deg=${deg} fwd=${fwdProbe} clears muzzle 57.5px (no chevron back-bite)`,
+            ).toBeGreaterThanOrEqual(57.5 - 1e-3);
+          }
 
           for (const [fA, fB] of [
             [125.49, 125.51],
