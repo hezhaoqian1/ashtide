@@ -390,6 +390,26 @@ export const PHASER_SLIM_MEASURE_TEXT = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-measure-text.cjs',
 );
+export const PHASER_SLIM_ALPHA = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-alpha.cjs',
+);
+export const PHASER_SLIM_ORIGIN = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-origin.cjs',
+);
+export const PHASER_SLIM_TINT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-tint.cjs',
+);
+export const PHASER_SLIM_DEPTH = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-depth.cjs',
+);
+export const PHASER_SLIM_GET_TEXT_SIZE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-text-size.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -708,6 +728,11 @@ export function createPhaserSlimInternalsPlugin(
   const slimGame = resolveSlimTarget('tools/release/phaser-slim-game.cjs');
   const slimCreateRenderer = resolveSlimTarget('tools/release/phaser-slim-create-renderer.cjs');
   const slimMeasureText = resolveSlimTarget('tools/release/phaser-slim-measure-text.cjs');
+  const slimAlpha = resolveSlimTarget('tools/release/phaser-slim-alpha.cjs');
+  const slimOrigin = resolveSlimTarget('tools/release/phaser-slim-origin.cjs');
+  const slimTint = resolveSlimTarget('tools/release/phaser-slim-tint.cjs');
+  const slimDepth = resolveSlimTarget('tools/release/phaser-slim-depth.cjs');
+  const slimGetTextSize = resolveSlimTarget('tools/release/phaser-slim-get-text-size.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -807,6 +832,11 @@ export function createPhaserSlimInternalsPlugin(
     ['core/Game.js', slimGame],
     ['core/CreateRenderer.js', slimCreateRenderer],
     ['gameobjects/text/MeasureText.js', slimMeasureText],
+    ['gameobjects/components/Alpha.js', slimAlpha],
+    ['gameobjects/components/Origin.js', slimOrigin],
+    ['gameobjects/components/Tint.js', slimTint],
+    ['gameobjects/components/Depth.js', slimDepth],
+    ['gameobjects/text/GetTextSize.js', slimGetTextSize],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
