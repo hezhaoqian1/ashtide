@@ -1561,7 +1561,7 @@ export function clampBossPushbackYAgainstBosses(
     ) {
       continue;
     }
-    if (o.y > prevY + 1e-6) {
+    if (o.y >= prevY) {
       continue;
     }
     const minDist = (bossR + Math.max(0, o.radius)) * ASHER_SEPARATION_RATIO;

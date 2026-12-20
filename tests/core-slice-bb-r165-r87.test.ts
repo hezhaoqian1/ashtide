@@ -945,6 +945,29 @@ describe('Core Slice BB — R165-2 [P1]: Prevent Boss-on-Boss stacking across al
       expect(bossA.y).toBeCloseTo(safeStandoffY, 3);
     }
 
+    // 2b. [BB-R1-1] Same-row (o.y === prevY) or sub-micron-lower Boss (prevY < o.y <= prevY + 1e-6)
+    //     MUST NOT cancel upward recoil, since moving upward strictly increases distance from every o.y >= prevY
+    {
+      const state = createArenaState(165_208, 'ridgebreaker', [], {}, 5);
+      const bossA = injectBoss(state, { x: 220, y: DEFENSE_LINE_Y, radius: bossR });
+      const bossSameRow = injectBoss(state, {
+        x: 220 + minDist - 2,
+        y: DEFENSE_LINE_Y,
+        radius: bossR,
+      });
+      const bossSubMicronLower = injectBoss(state, {
+        x: 220,
+        y: DEFENSE_LINE_Y + 5e-7,
+        radius: bossR,
+      });
+      expect(
+        clampBossPushbackYAgainstBosses([bossA, bossSameRow], bossA, 655, DEFENSE_LINE_Y),
+      ).toBe(655);
+      expect(
+        clampBossPushbackYAgainstBosses([bossA, bossSubMicronLower], bossA, 655, DEFENSE_LINE_Y),
+      ).toBe(655);
+    }
+
     // 3. 3-Boss order-invariance & NaN-safety in clampBossPushbackYAgainstBosses
     {
       const state = createArenaState(165_207, 'ridgebreaker', [], {}, 5);
