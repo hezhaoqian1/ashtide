@@ -15,7 +15,11 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  assertSafeBaseDir,
+  dirnameForPathPlatform,
   inspectPathColonAndReservedDevice,
+  resolveForPathPlatform,
+  validateChromePath,
   WINDOWS_DEVICE_PREFIX_REGEX,
   WINDOWS_DRIVE_RELATIVE_REGEX,
 } from './path-safety.ts';
@@ -326,6 +330,7 @@ export interface BenchSummary {
 export interface BenchLoadOptions {
   readonly dirPath?: string;
   readonly zipPath?: string;
+  readonly baseDir?: string;
   readonly runs?: number;
   readonly port?: number;
   readonly route?: BenchRouteKind;
@@ -1994,6 +1999,28 @@ async function runSingleBenchRun(params: {
   }
 }
 
+function validateBenchTargetPathSyntax(
+  rawPath: string,
+  label: 'dirPath' | 'zipPath',
+): string {
+  if (typeof rawPath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(rawPath)) {
+    throw new Error(`Invalid ${label}: path must not contain ASCII control characters`);
+  }
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) {
+    throw new Error(
+      `Invalid ${label}: expected a non-empty ${label === 'dirPath' ? 'directory' : 'ZIP archive'} path`,
+    );
+  }
+  if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmed)) {
+    throw new Error(`Invalid ${label}: Windows device prefix path is not allowed ("${trimmed}")`);
+  }
+  if (WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmed)) {
+    throw new Error(`Invalid ${label}: Windows drive-relative path is not allowed ("${trimmed}")`);
+  }
+  return trimmed;
+}
+
 export async function runLoadBenchmark(options: BenchLoadOptions): Promise<BenchLoadReport> {
   if (options.dirPath !== undefined && options.zipPath !== undefined) {
     throw new Error('Cannot specify both dirPath and zipPath');
@@ -2001,31 +2028,35 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
   if (options.dirPath === undefined && options.zipPath === undefined) {
     throw new Error('Either dirPath or zipPath must be provided to runLoadBenchmark');
   }
-  if (options.dirPath !== undefined) {
-    if (typeof options.dirPath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(options.dirPath)) {
-      throw new Error('Invalid dirPath: path must not contain ASCII control characters');
-    }
-    if (options.dirPath.trim().length === 0) {
-      throw new Error('Invalid dirPath: expected a non-empty directory path');
-    }
-  }
-  if (options.zipPath !== undefined) {
-    if (typeof options.zipPath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(options.zipPath)) {
-      throw new Error('Invalid zipPath: path must not contain ASCII control characters');
-    }
-    if (options.zipPath.trim().length === 0) {
-      throw new Error('Invalid zipPath: expected a non-empty ZIP archive path');
-    }
-  }
-  if (options.chromePath !== undefined) {
-    if (
-      typeof options.chromePath !== 'string' ||
-      ASCII_CONTROL_CHAR_REGEX.test(options.chromePath)
-    ) {
-      throw new Error('Invalid chromePath: path must not contain ASCII control characters');
-    }
-    if (options.chromePath.trim().length === 0) {
-      throw new Error('Invalid chromePath: expected a non-empty Chrome executable path');
+  const validatedDirPath =
+    options.dirPath !== undefined
+      ? validateBenchTargetPathSyntax(options.dirPath, 'dirPath')
+      : undefined;
+  const validatedZipPath =
+    options.zipPath !== undefined
+      ? validateBenchTargetPathSyntax(options.zipPath, 'zipPath')
+      : undefined;
+  const resolvedBaseDir =
+    options.baseDir !== undefined ? assertSafeBaseDir(options.baseDir) : resolve(process.cwd());
+  const validatedChromePath =
+    options.chromePath !== undefined
+      ? validateChromePath(options.chromePath, 'chromePath', resolvedBaseDir)
+      : undefined;
+
+  const sourceKind: 'dir' | 'zip' = validatedZipPath !== undefined ? 'zip' : 'dir';
+  const sourceLabel: 'dirPath' | 'zipPath' = sourceKind === 'zip' ? 'zipPath' : 'dirPath';
+  const rawSourcePath = validatedZipPath ?? validatedDirPath!;
+  const sourcePath = resolve(resolvedBaseDir, rawSourcePath);
+  if (!(sourceKind === 'zip' && rawSourcePath.toLowerCase() === 'latest')) {
+    const sourceHazard = inspectPathColonAndReservedDevice(
+      rawSourcePath,
+      sourcePath,
+      resolvedBaseDir,
+    );
+    if (sourceHazard !== null) {
+      throw new Error(
+        `Invalid ${sourceLabel}: contains forbidden colon/ADS or Windows reserved device segment (${sourceHazard})`,
+      );
     }
   }
   if (
@@ -2090,9 +2121,6 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
     throw new Error(`Invalid browserTimeoutMs=${String(timeoutMs)}: expected positive number`);
   }
 
-  const sourceKind: 'dir' | 'zip' = options.zipPath !== undefined ? 'zip' : 'dir';
-  const sourcePath = resolve((options.zipPath ?? options.dirPath!).trim());
-
   let tempExtractDir: string | null = null;
 
   try {
@@ -2118,7 +2146,7 @@ export async function runLoadBenchmark(options: BenchLoadOptions): Promise<Bench
       throw new Error(`Benchmark target does not contain index.html: ${targetDir}`);
     }
 
-    const chromeExecutable = resolveChromeExecutable(options.chromePath);
+    const chromeExecutable = resolveChromeExecutable(validatedChromePath, resolvedBaseDir);
 
     const server = await startStaticReleaseServer(targetDir, port, subpath, {
       enableBrotli: compression === 'br',
@@ -2367,7 +2395,10 @@ export function formatBenchCliUsage(): string {
   ].join('\n');
 }
 
-export function parseBenchCliArgs(argv: readonly string[]): ParsedBenchCliArgs {
+export function parseBenchCliArgs(
+  argv: readonly string[],
+  baseDir?: string,
+): ParsedBenchCliArgs {
   let help = false;
   let json = false;
   let dirPath: string | undefined;
@@ -2423,11 +2454,16 @@ export function parseBenchCliArgs(argv: readonly string[]): ParsedBenchCliArgs {
 
     switch (flag) {
       case '--dir':
-        dirPath = consumeValue();
+        dirPath = validateBenchTargetPathSyntax(consumeValue(), 'dirPath');
         break;
-      case '--zip':
-        zipPath = consumeValue();
+      case '--zip': {
+        const val = consumeValue();
+        zipPath =
+          val.toLowerCase() === 'latest'
+            ? val
+            : validateBenchTargetPathSyntax(val, 'zipPath');
         break;
+      }
       case '--runs': {
         const val = consumeValue();
         if (!/^\d+$/.test(val)) {
@@ -2506,7 +2542,7 @@ export function parseBenchCliArgs(argv: readonly string[]): ParsedBenchCliArgs {
         break;
       }
       case '--chrome-path':
-        chromePath = consumeValue();
+        chromePath = validateChromePath(consumeValue(), 'chromePath', baseDir);
         break;
       case '--out':
         outPath = consumeValue();
@@ -2578,9 +2614,9 @@ export function assertSafeOutputFilePath(
   ambientBaseDir?: string,
   platform: string = process.platform,
 ): string {
-  if (/[\x00-\x1f\x7f]/.test(rawOutPath)) {
+  if (typeof rawOutPath !== 'string' || /[\x00-\x1f\x7f]/.test(rawOutPath)) {
     throw new Error(
-      `Invalid --out path "${rawOutPath}": path must not contain NUL or control characters`,
+      `Invalid --out path "${String(rawOutPath)}": path must not contain NUL or control characters`,
     );
   }
   const trimmed = rawOutPath.trim();
@@ -2605,30 +2641,11 @@ export function assertSafeOutputFilePath(
     throw new Error(`Invalid --out path "${rawOutPath}": path must refer to a file, not a directory`);
   }
 
-  let resolvedBase = resolve(process.cwd());
-  if (ambientBaseDir !== undefined) {
-    if (typeof ambientBaseDir !== 'string' || /[\x00-\x1f\x7f]/.test(ambientBaseDir)) {
-      throw new Error(
-        `Invalid baseDir "${String(ambientBaseDir)}": path must not contain NUL or control characters`,
-      );
-    }
-    const trimmedBase = ambientBaseDir.trim();
-    if (trimmedBase.length === 0) {
-      throw new Error('Invalid baseDir: expected a non-empty directory path');
-    }
-    if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmedBase)) {
-      throw new Error(
-        `Invalid baseDir "${ambientBaseDir}": Windows device or verbatim path prefixes are not allowed`,
-      );
-    }
-    if (WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmedBase)) {
-      throw new Error(
-        `Invalid baseDir "${ambientBaseDir}": Windows drive-relative paths are not allowed`,
-      );
-    }
-    resolvedBase = resolve(trimmedBase);
-  }
-  const normalizedOut = resolve(resolvedBase, trimmed);
+  const resolvedBase =
+    ambientBaseDir !== undefined
+      ? assertSafeBaseDir(ambientBaseDir, platform)
+      : resolveForPathPlatform(platform, process.cwd());
+  const normalizedOut = resolveForPathPlatform(platform, resolvedBase, trimmed);
   const hazard = inspectPathColonAndReservedDevice(trimmed, normalizedOut, resolvedBase, platform);
   if (hazard === 'raw-colon') {
     throw new Error(
@@ -2650,10 +2667,15 @@ export function assertSafeOutputFilePath(
       `Invalid --out path "${rawOutPath}": resolved path contains a Windows reserved device name`,
     );
   }
-  const normKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
-  if (normKey(dirname(normalizedOut)) === normKey(normalizedOut)) {
+  const normKey = (p: string): string => (platform === 'win32' ? p.toLowerCase() : p);
+  if (normKey(dirnameForPathPlatform(platform, normalizedOut)) === normKey(normalizedOut)) {
     throw new Error(
       `Invalid --out path "${rawOutPath}": path must refer to a file, not a filesystem root`,
+    );
+  }
+  if (normKey(normalizedOut) === normKey(resolvedBase)) {
+    throw new Error(
+      `Invalid --out path "${rawOutPath}": path must refer to a file, not a directory`,
     );
   }
   try {
@@ -2702,9 +2724,10 @@ export function assertSafeOutputFilePath(
   }
   const darwinSystemLinks =
     process.platform === 'darwin' ? new Set(['/tmp', '/var', '/etc']) : null;
+  const hostNormKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
   const isStrictDescendantOf = (base: string, candidate: string): boolean => {
-    const b = normKey(resolve(base));
-    const c = normKey(resolve(candidate));
+    const b = hostNormKey(resolve(base));
+    const c = hostNormKey(resolve(candidate));
     return b !== c && isSameOrAncestorPath(base, candidate);
   };
   const isAmbientSystemPrefix = (p: string): boolean => {
@@ -2763,7 +2786,7 @@ export function assertSafeOutputFilePath(
     }
 
     const parent = dirname(probe);
-    if (normKey(parent) === normKey(probe)) {
+    if (hostNormKey(parent) === hostNormKey(probe)) {
       break;
     }
     probe = parent;
@@ -2788,9 +2811,15 @@ export async function runBenchCli(
   projectRoot = process.cwd(),
 ): Promise<number> {
   const wantsJson = argv.includes('--json');
+  let parseBaseDir: string | undefined;
+  try {
+    parseBaseDir = assertSafeBaseDir(projectRoot);
+  } catch {
+    parseBaseDir = undefined;
+  }
   let args: ParsedBenchCliArgs;
   try {
-    args = parseBenchCliArgs(argv);
+    args = parseBenchCliArgs(argv, parseBaseDir);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     emitBenchCliError(message, wantsJson);
@@ -2802,11 +2831,12 @@ export async function runBenchCli(
     return 0;
   }
 
-  const resolvedProjectRoot = resolve(projectRoot);
+  let resolvedProjectRoot: string | undefined;
   let resolvedOutPath: string | undefined;
   let skipFailureOutWrite = false;
 
   try {
+    resolvedProjectRoot = assertSafeBaseDir(projectRoot);
     if (args.outPath !== undefined) {
       try {
         resolvedOutPath = assertSafeOutputFilePath(args.outPath, resolvedProjectRoot);
@@ -2821,23 +2851,24 @@ export async function runBenchCli(
 
     if (args.zipPath !== undefined) {
       if (args.zipPath.toLowerCase() === 'latest') {
-        const discovered = findLatestReleaseZip(join(resolve(projectRoot), 'release'));
+        const discovered = findLatestReleaseZip(join(resolvedProjectRoot, 'release'));
         if (discovered === null) {
           throw new Error(
-            `No playable .zip archive found in ${join(resolve(projectRoot), 'release')}. Run "npm run release" first or pass --zip=<path>.`,
+            `No playable .zip archive found in ${join(resolvedProjectRoot, 'release')}. Run "npm run release" first or pass --zip=<path>.`,
           );
         }
         resolvedZipPath = discovered;
       } else {
-        resolvedZipPath = resolve(projectRoot, args.zipPath);
+        resolvedZipPath = args.zipPath;
       }
     } else {
-      resolvedDirPath = resolve(projectRoot, args.dirPath ?? DEFAULT_BENCH_DIR);
+      resolvedDirPath = args.dirPath ?? DEFAULT_BENCH_DIR;
     }
 
     const report = await runLoadBenchmark({
       ...(resolvedDirPath !== undefined ? { dirPath: resolvedDirPath } : {}),
       ...(resolvedZipPath !== undefined ? { zipPath: resolvedZipPath } : {}),
+      baseDir: resolvedProjectRoot,
       runs: args.runs,
       port: args.port,
       route: args.route,
@@ -2847,9 +2878,7 @@ export async function runBenchCli(
       compression: args.compression,
       device: args.device,
       ...(args.maxWebglPrograms !== undefined ? { maxWebglPrograms: args.maxWebglPrograms } : {}),
-      ...(args.chromePath !== undefined
-        ? { chromePath: resolve(resolvedProjectRoot, args.chromePath) }
-        : {}),
+      ...(args.chromePath !== undefined ? { chromePath: args.chromePath } : {}),
     });
 
     if (resolvedOutPath !== undefined) {
@@ -2876,7 +2905,11 @@ export async function runBenchCli(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const errorPayload = buildBenchCliErrorPayload(message);
-    if (resolvedOutPath !== undefined && !skipFailureOutWrite) {
+    if (
+      resolvedProjectRoot !== undefined &&
+      resolvedOutPath !== undefined &&
+      !skipFailureOutWrite
+    ) {
       try {
         writeBenchJsonFileSafe(resolvedOutPath, errorPayload, resolvedProjectRoot);
       } catch {
