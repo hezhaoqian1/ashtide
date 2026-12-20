@@ -249,8 +249,8 @@ function injectAsher(state: SimState, overrides: Partial<Asher>): Asher {
 // 1. [R59-CORE-1 · P1] #41 tide-volatile-ashfall breach vs #13 survival-ablative-plates Aegis
 // ---------------------------------------------------------------------------
 
-describe('Core Slice S — R59-CORE-1 [P1]: #41 volatile_ashfall breach honors #13 Aegis block (no same-tick blast bypass)', () => {
-  it('1A: #13 Aegis ready blocks BOTH contact breach and #41 volatile breach blast (0 hull dmg, 0 heat, 0 bypass blast) even with #20 incomingMult', () => {
+describe('Core Slice S — R59-CORE-1 / R79-4 [P1]: #41 volatile_ashfall breach honors #13 Aegis single-hit block (blocks contact+heat, separate blast still lands)', () => {
+  it('1A: #13 Aegis ready blocks contact breach + breach heat (0 contact dmg, 0 heat) while separate #41 volatile breach blast still lands (scaled by #20 incomingMult)', () => {
     const state = createArenaState(5901, 'ashrain');
     expect(applyUpgradeCard(state, 'survival-ablative-plates', FULL_CARD_POOL)).toBe(true);
     expect(applyUpgradeCard(state, 'tide-volatile-ashfall', FULL_CARD_POOL)).toBe(true);
@@ -277,18 +277,24 @@ describe('Core Slice S — R59-CORE-1 [P1]: #41 volatile_ashfall breach honors #
       (e): e is VolatileAshfallBlastEvent => e.type === 'volatile_ashfall_blast' && e.hitTurret,
     );
 
-    expect(state.hp, '#13 Aegis must prevent both contact & 32.5 volatile breach damage').toBe(100);
-    expect(state.cardMods.aegisReady, 'Aegis must be consumed by the blocked breach').toBe(false);
-    expect(state.turret.heat, 'Aegis-blocked breach must apply 0 heat').toBe(0);
-    expect(hitEvents, 'must emit only the single Aegis-blocked breach hit (never a second unblocked hit)').toHaveLength(1);
-    expect(hitEvents[0]!.targetId).toBe(breacher.id);
-    expect(hitEvents[0]!.blockedByAegis).toBe(true);
-    expect(hitEvents[0]!.damage).toBe(0);
-    expect(hitEvents[0]!.appliedHeat).toBe(0);
-    expect(blastEvents, 'must not emit hitTurret=true volatile_ashfall_blast when Aegis blocked the breach').toHaveLength(0);
+    // R79-4: #13 Aegis blocks contact breach (10 * 1.25 = 12.5) + 12 breach heat, while separate volatile blast (26 * 1.25 = 32.5) still lands!
+    expect(state.hp, '#13 Aegis blocks contact breach while 32.5 volatile breach blast lands').toBeCloseTo(67.5, 2);
+    expect(state.cardMods.aegisReady, 'Aegis must be consumed by the blocked contact breach').toBe(false);
+    expect(state.turret.heat, 'Aegis-blocked contact breach must apply 0 heat').toBe(0);
+    expect(hitEvents, 'emits Aegis-blocked contact breach hit + separate volatile blast hit').toHaveLength(2);
+    const breachEv = hitEvents.find((e) => e.attackKind === 'breach')!;
+    const volHitEv = hitEvents.find((e) => e.attackKind === undefined)!;
+    expect(breachEv.targetId).toBe(breacher.id);
+    expect(breachEv.blockedByAegis).toBe(true);
+    expect(breachEv.damage).toBe(0);
+    expect(breachEv.appliedHeat).toBe(0);
+    expect(volHitEv.blockedByAegis).not.toBe(true);
+    expect(volHitEv.damage).toBeCloseTo(32.5, 2);
+    expect(blastEvents, 'emits hitTurret=true volatile_ashfall_blast for separate volatile blast').toHaveLength(1);
+    expect(blastEvents[0]!.damage).toBeCloseTo(32.5, 2);
   });
 
-  it('1B: two #41 volatile ashers breaching on the same tick with #13 Aegis ready -> first is fully blocked, second hits normally once Aegis is on cooldown', () => {
+  it('1B: two #41 volatile ashers breaching on the same tick with #13 Aegis ready -> first has contact blocked (volatile 26 lands), second hits normally (10 + 26)', () => {
     const state = createArenaState(5902, 'ridgebreaker');
     expect(applyUpgradeCard(state, 'survival-ablative-plates', FULL_CARD_POOL)).toBe(true);
     expect(applyUpgradeCard(state, 'tide-volatile-ashfall', FULL_CARD_POOL)).toBe(true);
@@ -316,21 +322,24 @@ describe('Core Slice S — R59-CORE-1 [P1]: #41 volatile_ashfall breach honors #
 
     const events = stepSim(state, IDLE_INPUT);
 
-    // First volatile breacher blocked completely (0 dmg, 0 heat);
-    // Second volatile breacher deals 10 contact + 26 volatile = 36 dmg, 6 heat
-    expect(state.hp).toBe(64);
+    // R79-4: First volatile breacher has contact (10, 8 heat) blocked by #13 while volatile blast (26) lands;
+    // Second volatile breacher deals 10 contact + 26 volatile = 36 dmg, 6 heat -> 100 - 26 - 36 = 38!
+    expect(state.hp).toBe(38);
     expect(state.turret.heat).toBeCloseTo(6, 5);
     const firstHits = events.filter((e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === first.id);
     const secondHits = events.filter((e): e is TurretHitEvent => e.type === 'turret_hit' && e.targetId === second.id);
     const blasts = events.filter(
       (e): e is VolatileAshfallBlastEvent => e.type === 'volatile_ashfall_blast' && e.hitTurret,
     );
-    expect(firstHits).toHaveLength(1);
+    expect(firstHits).toHaveLength(2);
     expect(firstHits[0]!.blockedByAegis).toBe(true);
+    expect(firstHits[1]!.damage).toBe(26);
     expect(secondHits).toHaveLength(2);
-    expect(blasts).toHaveLength(1);
-    expect(blasts[0]!.targetId).toBe(second.id);
+    expect(blasts).toHaveLength(2);
+    expect(blasts[0]!.targetId).toBe(first.id);
     expect(blasts[0]!.damage).toBe(26);
+    expect(blasts[1]!.targetId).toBe(second.id);
+    expect(blasts[1]!.damage).toBe(26);
   });
 
   it('1C: control — when #13 Aegis is on cooldown, #41 volatile breacher still settles contact + 26 volatile blast normally', () => {

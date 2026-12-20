@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ALL_UPGRADE_CARDS } from '../src/data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import { TURRET_DELIVERIES, type TurretDelivery, type TurretId } from '../src/data/types.ts';
 import {
@@ -25,6 +26,7 @@ import {
 import {
   TURRET_X,
   TURRET_Y,
+  applyUpgradeCard,
   stepSim,
   type FireEvent,
   type SimEvent,
@@ -1889,17 +1891,21 @@ describe('M5-26: 6/6 Turret drawTurretMuzzleFlash inDangerZone Thermal Parity', 
       expect(subEpsSpy.fillStyleCalls, `${delivery} sub-epsilon backing emits 0 fillStyle calls`).toBe(0);
     }
 
-    // 4I. [Audit R46 P1-2 & P2-2] Direct fail-closed hardening of exported helpers:
-    // isMuzzleFlashDangerShot, resolveMuzzleFlashDangerOuterHex, applySceneMuzzleFlashForegroundOverrides
+    // 4I. [Audit R46 P1-2 & P2-2 + R158-3 P2] Direct fail-closed hardening of exported helpers:
+    // isMuzzleFlashDangerShot (strict `>` matching sim isInRedlineZone <=0.90, throttleRedline inCriticalZone >0.90,
+    // and soundEngine M5-27 >0.90 so exact 0.90 never splits visual vs audio!), resolveMuzzleFlashDangerOuterHex,
+    // and applySceneMuzzleFlashForegroundOverrides
     expect(isMuzzleFlashDangerShot(false, 0.899, 0.9)).toBe(false);
-    expect(isMuzzleFlashDangerShot(false, 0.9, 0.9)).toBe(true);
+    expect(isMuzzleFlashDangerShot(false, 0.9, 0.9)).toBe(false);
+    expect(isMuzzleFlashDangerShot(false, 0.9001, 0.9)).toBe(true);
     expect(isMuzzleFlashDangerShot(false, 0.94, 0.95)).toBe(false);
-    expect(isMuzzleFlashDangerShot(false, 0.95, 0.95)).toBe(true);
+    expect(isMuzzleFlashDangerShot(false, 0.95, 0.95)).toBe(false);
+    expect(isMuzzleFlashDangerShot(false, 0.9501, 0.95)).toBe(true);
     expect(isMuzzleFlashDangerShot(false, 0.92, -0.5)).toBe(true);
     expect(isMuzzleFlashDangerShot(false, 0.92, Number.NaN)).toBe(true);
     expect(isMuzzleFlashDangerShot(false, 0.92, undefined as unknown as number)).toBe(true);
     expect(isMuzzleFlashDangerShot(false, 0.99, 1.5)).toBe(false);
-    expect(isMuzzleFlashDangerShot(false, 1.0, 1.5)).toBe(true);
+    expect(isMuzzleFlashDangerShot(false, 1.0, 1.5)).toBe(false);
     expect(isMuzzleFlashDangerShot(true, 0.99, 0.9)).toBe(false);
     expect(isMuzzleFlashDangerShot(false, Number.NaN, 0.9)).toBe(false);
     expect(isMuzzleFlashDangerShot(false, Number.POSITIVE_INFINITY, 0.9)).toBe(false);
@@ -2175,8 +2181,8 @@ describe('M5-26: 6/6 Turret drawTurretMuzzleFlash inDangerZone Thermal Parity', 
         `${turretId} danger@0.94 Flash-OFF: 0 bright core`,
       ).toBe(false);
 
-      // Case D: Canonical widened redlineMaxRatio (0.94): heatRatio=0.91 < 0.94 stays redline (inDangerZone=false),
-      // while heatRatio=0.94 >= 0.94 enters inDangerZone=true (exact throttleRedline.ts SSOT parity!)
+      // Case D: [R158-3 P2] Canonical widened redlineMaxRatio (0.94): heatRatio=0.91 & exact boundary 0.94 stay redline
+      // (inDangerZone=false, matching sim isInRedlineZone <=0.94 & soundEngine M5-27 strict >), while 0.95 > 0.94 enters danger!
       const widenedBelow = fireAndRender({
         label: 'widened-0.91<0.94',
         preHeatRatio: 0.88,
@@ -2195,7 +2201,18 @@ describe('M5-26: 6/6 Turret drawTurretMuzzleFlash inDangerZone Thermal Parity', 
         flashOn: true,
         patchFireEv: (ev) => ({ ...ev, heatRatio: 0.94, inRedline: true }),
       });
-      expect(widenedEdge.muzzleFlash.inDangerZone, `${turretId} widened 0.94 >= 0.94: inDangerZone === true`).toBe(
+      expect(widenedEdge.muzzleFlash.inDangerZone, `${turretId} widened 0.94 == 0.94 stays redline (inDangerZone === false)`).toBe(
+        false,
+      );
+
+      const widenedAbove = fireAndRender({
+        label: 'widened-0.95>0.94',
+        preHeatRatio: 0.92,
+        redlineMaxRatio: 0.94,
+        flashOn: true,
+        patchFireEv: (ev) => ({ ...ev, heatRatio: 0.95, inRedline: false }),
+      });
+      expect(widenedAbove.muzzleFlash.inDangerZone, `${turretId} widened 0.95 > 0.94: inDangerZone === true`).toBe(
         true,
       );
 
@@ -2286,6 +2303,122 @@ describe('M5-26: 6/6 Turret drawTurretMuzzleFlash inDangerZone Thermal Parity', 
         fGfx.shapes.some((sh) => sh.color === MUZZLE_OUTER_DANGER_HEX),
         `${turretId} raw stepSim renderWorld(1): paints coral-danger outer plume`,
       ).toBe(true);
+    }
+
+    // [Audit R48-1 P1 & R48-4 P2] Real unpatched stepSim overheat-climax shots (heatRatio=1.0 + overheat(entered:true) in same tick)
+    // MUST preserve inDangerZone=true and 1.32x coral-danger muzzle flash (both 3-arg live call AND 1-arg call), NEVER snapping down to 1.0x cold amber!
+    for (const { turretId } of CANONICAL_TURRETS) {
+      for (const passExplicitBeforeFlag of [true, false] as const) {
+        const s = mountCleanScene(turretId, 6340 + turretId.length + (passExplicitBeforeFlag ? 100 : 0));
+        const maxHeat = s.sim.turret.spec.maxHeat;
+        s.sim.turret.heat = maxHeat - 0.05;
+        s.sim.turret.overheated = false;
+        s.sim.turret.fireCooldown = 0;
+        s.muzzleFlashBrightCooldownMs = 0;
+        s.renderInterp.captureBeforeTick(s.sim);
+        const overheatedBefore = s.sim.turret.overheated;
+        const events = stepSim(s.sim, { aimX: TURRET_X, aimY: 460, holdFire: true });
+        const fireEv = events.find((e): e is FireEvent => e.type === 'fire');
+        const ovEv = events.find((e) => e.type === 'overheat' && e.entered === true);
+        expect(fireEv, `${turretId} climax: fire event emitted`).toBeDefined();
+        expect(ovEv, `${turretId} climax: same-tick overheat(entered:true) emitted`).toBeDefined();
+        expect(s.sim.turret.overheated, `${turretId} climax: post-step turret.overheated is true`).toBe(true);
+
+        if (passExplicitBeforeFlag) {
+          (
+            s as unknown as {
+              consumeSimEvents: (evs: readonly SimEvent[], overheatedBefore?: boolean, phaseBefore?: string) => void;
+            }
+          ).consumeSimEvents(events, overheatedBefore, 'combat');
+        } else {
+          s.consumeSimEvents(events);
+        }
+        expect(
+          s.muzzleFlash.inDangerZone,
+          `${turretId} climax (explicit=${passExplicitBeforeFlag}): overheat-climax shot preserves inDangerZone=true`,
+        ).toBe(true);
+
+        s.sim.projectiles = [];
+        const wGfx = new SceneWebGLSpy(s.textures as never);
+        const fGfx = new SceneWebGLSpy(s.textures as never);
+        s.worldGfx = wGfx;
+        s.fxGfx = fGfx;
+        s.renderWorld(1);
+        expect(fGfx.strokePathCalls).toBe(0);
+        expect(
+          fGfx.shapes.some((sh) => sh.color === MUZZLE_OUTER_DANGER_HEX),
+          `${turretId} climax (explicit=${passExplicitBeforeFlag}): paints coral-danger outer 0xfec0a4 (not cold amber)`,
+        ).toBe(true);
+        expect(
+          fGfx.shapes.some((sh) => sh.color === MUZZLE_CORE_DANGER_HEX),
+          `${turretId} climax (explicit=${passExplicitBeforeFlag}): paints coral-danger core 0xfee2cc (not 0xffffff)`,
+        ).toBe(true);
+        expect(
+          fGfx.shapes.some((sh) => sh.color === MUZZLE_OUTER_NORMAL_HEX || sh.color === MUZZLE_CORE_NORMAL_HEX),
+          `${turretId} climax (explicit=${passExplicitBeforeFlag}): zero cold amber/white fallback`,
+        ).toBe(false);
+      }
+    }
+
+    // [Audit R48-1 P1] #22 chassis-redline-governor forces overheat at heat >= 0.90 on same tick -> danger coral MUST still fire!
+    {
+      const sGov = mountCleanScene('ashrain', 6360);
+      sGov.sim.tide = 3;
+      expect(
+        applyUpgradeCard(sGov.sim, 'chassis-redline-governor', ALL_UPGRADE_CARDS),
+        'apply #22 chassis-redline-governor',
+      ).toBe(true);
+      const maxHeat = sGov.sim.turret.spec.maxHeat;
+      sGov.sim.turret.heat = maxHeat * 0.895;
+      sGov.sim.turret.overheated = false;
+      sGov.sim.turret.fireCooldown = 0;
+      sGov.muzzleFlashBrightCooldownMs = 0;
+      const evsGov = stepSim(sGov.sim, { aimX: TURRET_X, aimY: 460, holdFire: true });
+      const fireGov = evsGov.find((e): e is FireEvent => e.type === 'fire');
+      const ovGov = evsGov.find((e) => e.type === 'overheat' && e.entered === true);
+      expect(fireGov, '#22 governor fire emitted').toBeDefined();
+      expect(fireGov!.heatRatio, '#22 governor heatRatio >= 0.90').toBeGreaterThanOrEqual(0.9);
+      expect(ovGov, '#22 governor forces same-tick overheat').toBeDefined();
+      expect(sGov.sim.turret.overheated).toBe(true);
+      (
+        sGov as unknown as {
+          consumeSimEvents: (evs: readonly SimEvent[], overheatedBefore?: boolean, phaseBefore?: string) => void;
+        }
+      ).consumeSimEvents(evsGov, false, 'combat');
+      expect(sGov.muzzleFlash.inDangerZone, '#22 governor danger shot preserves inDangerZone=true').toBe(true);
+    }
+
+    // [Audit R48-4 P2] #26 chassis-cryo-inversion-core (redline [0.10, 0.35]) live stepSim parity:
+    // 0.22 -> redline only, 0.60 -> warm normal, 0.94 -> danger coral (inDangerZone=true, inRedline=false)
+    {
+      const sCryo = mountCleanScene('ashrain', 6370);
+      sCryo.sim.tide = 5;
+      expect(
+        applyUpgradeCard(sCryo.sim, 'chassis-cryo-inversion-core', ALL_UPGRADE_CARDS),
+        'apply #26 chassis-cryo-inversion-core',
+      ).toBe(true);
+      const maxHeat = sCryo.sim.turret.spec.maxHeat;
+      const heatPerShot = sCryo.sim.turret.spec.heatPerShot;
+      for (const [label, targetPost, expRedline, expDanger] of [
+        ['cryo-redline', 0.22, true, false],
+        ['cryo-warm', 0.6, false, false],
+        ['cryo-danger', 0.94, false, true],
+      ] as const) {
+        sCryo.sim.turret.heat = Math.max(0, targetPost * maxHeat - heatPerShot);
+        sCryo.sim.turret.overheated = false;
+        sCryo.sim.turret.fireCooldown = 0;
+        sCryo.muzzleFlashBrightCooldownMs = 0;
+        const evs = stepSim(sCryo.sim, { aimX: TURRET_X, aimY: 460, holdFire: true });
+        const fireEv = evs.find((e): e is FireEvent => e.type === 'fire');
+        expect(fireEv, `#26 ${label}: real fire event emitted`).toBeDefined();
+        (
+          sCryo as unknown as {
+            consumeSimEvents: (evs: readonly SimEvent[], overheatedBefore?: boolean, phaseBefore?: string) => void;
+          }
+        ).consumeSimEvents(evs, false, 'combat');
+        expect(sCryo.muzzleFlash.inRedline, `${label} inRedline`).toBe(expRedline);
+        expect(sCryo.muzzleFlash.inDangerZone, `${label} inDangerZone`).toBe(expDanger);
+      }
     }
   });
 });

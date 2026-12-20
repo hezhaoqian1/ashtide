@@ -270,6 +270,14 @@ export const PHASER_SLIM_WEBGL_PROGRAM_WRAPPER = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-webgl-program-wrapper.cjs',
 );
+export const PHASER_SLIM_WEBGL_TEXTURE_WRAPPER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-webgl-texture-wrapper.cjs',
+);
+export const PHASER_SLIM_TEXTURE_SOURCE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-texture-source.cjs',
+);
 export const PHASER_SLIM_DEVICE_OS = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-device-os.cjs',
@@ -592,6 +600,10 @@ export function createPhaserSlimInternalsPlugin(
   const slimWebGLProgramWrapper = resolveSlimTarget(
     'tools/release/phaser-slim-webgl-program-wrapper.cjs',
   );
+  const slimWebGLTextureWrapper = resolveSlimTarget(
+    'tools/release/phaser-slim-webgl-texture-wrapper.cjs',
+  );
+  const slimTextureSource = resolveSlimTarget('tools/release/phaser-slim-texture-source.cjs');
   const slimDeviceOS = resolveSlimTarget('tools/release/phaser-slim-device-os.cjs');
   const slimDeviceBrowser = resolveSlimTarget('tools/release/phaser-slim-device-browser.cjs');
   const slimEarcut = resolveSlimTarget('tools/release/phaser-slim-earcut.cjs');
@@ -677,6 +689,8 @@ export function createPhaserSlimInternalsPlugin(
     ['renderer/webgl/WebGLPipeline.js', slimWebGLPipeline],
     ['renderer/webgl/WebGLShader.js', slimWebGLShader],
     ['renderer/webgl/wrappers/WebGLProgramWrapper.js', slimWebGLProgramWrapper],
+    ['renderer/webgl/wrappers/WebGLTextureWrapper.js', slimWebGLTextureWrapper],
+    ['textures/TextureSource.js', slimTextureSource],
     ['device/OS.js', slimDeviceOS],
     ['device/Browser.js', slimDeviceBrowser],
     ['geom/polygon/Earcut.js', slimEarcut],

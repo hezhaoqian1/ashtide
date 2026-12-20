@@ -10328,6 +10328,11 @@ export class AshtideScene extends Phaser.Scene {
   private rapidProjCoreW = new Float64Array(128);
   private rapidProjCoreColor = new Uint32Array(128);
   private rapidProjCoreAlpha = new Float64Array(128);
+  private nonRapidProjIdx = new Uint32Array(128);
+  private nonRapidProjX = new Float64Array(128);
+  private nonRapidProjY = new Float64Array(128);
+  private nonRapidProjClamp = new Float64Array(128);
+  private nonRapidProjFlags = new Uint8Array(128);
   private bossFlankCuePool: BossFlankCueFxEntry[] = [];
   private bossFlankCueCursor = 0;
   private bossInterruptRecoilTrails: BossInterruptRecoilTrailSlot[] = [];
@@ -23340,6 +23345,11 @@ export class AshtideScene extends Phaser.Scene {
       dst.set(src);
       return dst;
     };
+    const growU8 = (src: Uint8Array): Uint8Array<ArrayBuffer> => {
+      const dst = new Uint8Array(nextCap);
+      dst.set(src);
+      return dst;
+    };
     this.rapidProjTailX = growF64(this.rapidProjTailX);
     this.rapidProjTailY = growF64(this.rapidProjTailY);
     this.rapidProjHeadX = growF64(this.rapidProjHeadX);
@@ -23352,6 +23362,11 @@ export class AshtideScene extends Phaser.Scene {
     this.rapidProjCoreW = growF64(this.rapidProjCoreW);
     this.rapidProjCoreColor = growU32(this.rapidProjCoreColor);
     this.rapidProjCoreAlpha = growF64(this.rapidProjCoreAlpha);
+    this.nonRapidProjIdx = growU32(this.nonRapidProjIdx);
+    this.nonRapidProjX = growF64(this.nonRapidProjX);
+    this.nonRapidProjY = growF64(this.nonRapidProjY);
+    this.nonRapidProjClamp = growF64(this.nonRapidProjClamp);
+    this.nonRapidProjFlags = growU8(this.nonRapidProjFlags);
     this.rapidProjCap = nextCap;
   }
 
@@ -25728,15 +25743,16 @@ export class AshtideScene extends Phaser.Scene {
     return true;
   }
 
-  private fillDeliveryProjScratch(
+  private populateDeliveryProjCommonFields(
     p: Projectile,
-    px: number,
-    py: number,
+    x: number,
+    y: number,
     isRedlineShot: boolean,
-  ): DeliveryProjectileSnapshot {
+    includeFalloff: boolean,
+  ): void {
     const scratch = this.deliveryProjScratch;
-    scratch.x = px;
-    scratch.y = py;
+    scratch.x = x;
+    scratch.y = y;
     scratch.vx = p.vx;
     scratch.vy = p.vy;
     scratch.radius = p.radius;
@@ -25753,19 +25769,36 @@ export class AshtideScene extends Phaser.Scene {
     scratch.fuseRemainingTicks = p.fuseRemainingTicks;
     scratch.fuseTicks = p.fuseTicks;
     scratch.bladePhase = p.bladePhase;
-    scratch.traveledDist = p.traveledDist;
-    const hasSimRangeFalloff =
-      p.bouncedCount === 0 &&
-      typeof p.farRangeDamageMult === 'number' &&
-      Number.isFinite(p.farRangeDamageMult) &&
-      p.farRangeDamageMult < 1;
-    scratch.optimalRangeMax = hasSimRangeFalloff ? p.optimalRangeMax : undefined;
-    scratch.falloffMaxRange = hasSimRangeFalloff
-      ? typeof p.falloffMaxRange === 'number' && p.falloffMaxRange > 0
-        ? p.falloffMaxRange
-        : p.maxRange
-      : undefined;
-    scratch.farRangeDamageMult = p.farRangeDamageMult;
+    if (includeFalloff) {
+      scratch.traveledDist = p.traveledDist;
+      const hasSimRangeFalloff =
+        p.bouncedCount === 0 &&
+        typeof p.farRangeDamageMult === 'number' &&
+        Number.isFinite(p.farRangeDamageMult) &&
+        p.farRangeDamageMult < 1;
+      scratch.optimalRangeMax = hasSimRangeFalloff ? p.optimalRangeMax : undefined;
+      scratch.falloffMaxRange = hasSimRangeFalloff
+        ? typeof p.falloffMaxRange === 'number' && p.falloffMaxRange > 0
+          ? p.falloffMaxRange
+          : p.maxRange
+        : undefined;
+      scratch.farRangeDamageMult = p.farRangeDamageMult;
+    } else {
+      scratch.traveledDist = undefined;
+      scratch.optimalRangeMax = undefined;
+      scratch.falloffMaxRange = undefined;
+      scratch.farRangeDamageMult = undefined;
+    }
+  }
+
+  private fillDeliveryProjScratch(
+    p: Projectile,
+    px: number,
+    py: number,
+    isRedlineShot: boolean,
+  ): DeliveryProjectileSnapshot {
+    const scratch = this.deliveryProjScratch;
+    this.populateDeliveryProjCommonFields(p, px, py, isRedlineShot, true);
     // [M5-8A + M5-9A + M5-10 + M5-11 + R142-1 + R33] Smooth C0 axial launch projection (+ rear-tail clamp
     // for tailed deliveries) across all 6 canonical turrets (escalating_lance r=57.5, pierce_slug r=50.0, rapid_stream r=40.0,
     // breach_scatter r=38.5, delayed_mortar r=37.5, outbound returning_blade r=40.8) so tick-0 birth frames clear barrels
@@ -26821,7 +26854,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private consumeSimEvents(
     events: readonly SimEvent[],
-    overheatedBeforeTick = false,
+    overheatedBeforeTick?: boolean,
     phaseBeforeTick?: SimPhase,
   ): boolean {
     this.syncTurretHitstopConfig();
@@ -26839,7 +26872,7 @@ export class AshtideScene extends Phaser.Scene {
       return false;
     }
 
-    let turretOverheatedForHeatSpike = overheatedBeforeTick;
+    let turretOverheatedForHeatSpike = overheatedBeforeTick === true;
 
     if (this.freshHpTrailIdsScratch.size > 0) {
       this.freshHpTrailIdsScratch.clear();
@@ -26903,6 +26936,7 @@ export class AshtideScene extends Phaser.Scene {
     let hasExplicitFireRedline = false;
     let hasRedlineFireThisTick = false;
     let hasOverheatBlastThisTick = false;
+    let firstOverheatEnterIdx = -1;
     let overheatBlastMinIdx = -1;
     let overheatBlastMaxIdx = -1;
     let lastSectionBoundaryIdx = -1;
@@ -26962,6 +26996,9 @@ export class AshtideScene extends Phaser.Scene {
         this.recordPrePierceBlockShieldsInBand(ev0.y, ev0.radius + 30);
         lastSectionBoundaryIdx = i;
       } else if (ev0?.type === 'overheat') {
+        if (ev0.entered && firstOverheatEnterIdx < 0) {
+          firstOverheatEnterIdx = i;
+        }
         if (ev0.entered || i === 0 || events[i - 1]?.type !== 'kill') {
           lastSectionBoundaryIdx = i;
         }
@@ -28023,14 +28060,18 @@ export class AshtideScene extends Phaser.Scene {
           this.muzzleFlash.remainingMs = 52;
           this.muzzleFlash.totalMs = 52;
           this.muzzleFlashShotSeq = (this.muzzleFlashShotSeq + 1) & 0x7fffffff;
+          const overheatedAtFire =
+            overheatedBeforeTick !== undefined
+              ? turretOverheatedForHeatSpike
+              : turret.overheated && !(firstOverheatEnterIdx > i);
           this.muzzleFlash.inRedline =
             typeof ev.inRedline === 'boolean'
               ? ev.inRedline
-              : !turret.overheated &&
+              : !overheatedAtFire &&
                 ev.heatRatio >= turret.redlineMinRatio &&
                 ev.heatRatio <= turret.redlineMaxRatio;
           this.muzzleFlash.inDangerZone = isMuzzleFlashDangerShot(
-            turret.overheated,
+            overheatedAtFire,
             ev.heatRatio,
             turret.redlineMaxRatio,
           );
@@ -40039,7 +40080,7 @@ export class AshtideScene extends Phaser.Scene {
         : 0xd9cbb5;
       const coreAlpha = flashVisible ? 0.82 + 0.16 * worldFlashIntensity : 0.82;
       let rapidCount = 0;
-      let hasNonRapidProj = false;
+      let nonRapidCount = 0;
       let scatterProjCount = 0;
       for (let i = 0; i < projCount; i += 1) {
         const p = this.sim.projectiles[i]!;
@@ -40051,18 +40092,28 @@ export class AshtideScene extends Phaser.Scene {
           !isDeployableShot &&
           (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
         if (p.delivery !== undefined && p.delivery !== 'rapid_stream') {
-          hasNonRapidProj = true;
-          if (p.delivery === 'breach_scatter') {
+          const isScatter = p.delivery === 'breach_scatter';
+          const isMortar = p.delivery === 'delayed_mortar';
+          if (isScatter) {
             scatterProjCount += 1;
           }
+          const snap = this.fillDeliveryProjScratch(p, px, py, isRedlineShot);
+          const ni = nonRapidCount++;
+          this.nonRapidProjIdx[ni] = i;
+          this.nonRapidProjX[ni] = snap.x;
+          this.nonRapidProjY[ni] = snap.y;
+          this.nonRapidProjClamp[ni] =
+            snap.muzzleTailClampDist !== undefined ? snap.muzzleTailClampDist : Number.NaN;
+          this.nonRapidProjFlags[ni] =
+            (isRedlineShot ? 1 : 0) | (isScatter ? 2 : 0) | (isMortar ? 4 : 0);
           drawDeliveryProjectile(
             fx,
-            this.fillDeliveryProjScratch(p, px, py, isRedlineShot),
+            snap,
             flashVisible,
             worldFlashIntensity,
             this.visualTimeMs,
             WORLD_PROJECTILE_CLIP_BOUNDS,
-            p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
+            isMortar ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
             worldReducedMotion,
             'backing',
           );
@@ -40280,48 +40331,55 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      if (hasNonRapidProj) {
-        // [R37 Chrome P1 #1] When multiple breach_scatter pellets coexist, draw ALL yellow buckshot fan wakes & splinters
-        // (subpass 'glow') strictly BEFORE ALL tungsten-cyan diamond cores (subpass 'core') so forward pellets' yellow
-        // tails can never painter's-order erase rear pellets' cyan diamonds (0 extra tris, 0 GC, fewer fillStyle switches).
+      if (nonRapidCount > 0) {
+        // [R37 Chrome P1 #1 + R48-3] Reuse Pass-1 cached projection & clamp scalars in Pass 2 ('glow'/'all')
+        // and Pass 3 ('core') so multi-pellet breach_scatter resolves getProjectilePos & fillDeliveryProjScratch
+        // strictly 1x per pellet per frame (zero GC, ~67% less scatter hot-path projection/trig work).
         const splitScatterForeground = scatterProjCount > 1;
-        for (let i = 0; i < projCount; i += 1) {
-          const p = this.sim.projectiles[i]!;
-          if (p.delivery === undefined || p.delivery === 'rapid_stream') {
-            continue;
-          }
-          const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
-          const isDeployableShot = p.isDeployableShot === true;
-          const isRedlineShot =
-            !isDeployableShot &&
-            (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
+        const scratch = this.deliveryProjScratch;
+        for (let ni = 0; ni < nonRapidCount; ni += 1) {
+          const p = this.sim.projectiles[this.nonRapidProjIdx[ni]!]!;
+          const flags = this.nonRapidProjFlags[ni]!;
+          const clampVal = this.nonRapidProjClamp[ni]!;
+          this.populateDeliveryProjCommonFields(
+            p,
+            this.nonRapidProjX[ni]!,
+            this.nonRapidProjY[ni]!,
+            (flags & 1) !== 0,
+            true,
+          );
+          scratch.muzzleTailClampDist = Number.isNaN(clampVal) ? undefined : clampVal;
           drawDeliveryProjectile(
             fx,
-            this.fillDeliveryProjScratch(p, pos.x, pos.y, isRedlineShot),
+            scratch,
             flashVisible,
             worldFlashIntensity,
             this.visualTimeMs,
             WORLD_PROJECTILE_CLIP_BOUNDS,
-            p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
+            (flags & 4) !== 0 ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
             worldReducedMotion,
             'foreground',
-            splitScatterForeground && p.delivery === 'breach_scatter' ? 'glow' : 'all',
+            splitScatterForeground && (flags & 2) !== 0 ? 'glow' : 'all',
           );
         }
         if (splitScatterForeground) {
-          for (let i = 0; i < projCount; i += 1) {
-            const p = this.sim.projectiles[i]!;
-            if (p.delivery !== 'breach_scatter') {
+          for (let ni = 0; ni < nonRapidCount; ni += 1) {
+            const flags = this.nonRapidProjFlags[ni]!;
+            if ((flags & 2) === 0) {
               continue;
             }
-            const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
-            const isDeployableShot = p.isDeployableShot === true;
-            const isRedlineShot =
-              !isDeployableShot &&
-              (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
+            const p = this.sim.projectiles[this.nonRapidProjIdx[ni]!]!;
+            this.populateDeliveryProjCommonFields(
+              p,
+              this.nonRapidProjX[ni]!,
+              this.nonRapidProjY[ni]!,
+              (flags & 1) !== 0,
+              false,
+            );
+            scratch.muzzleTailClampDist = undefined;
             drawDeliveryProjectile(
               fx,
-              this.fillDeliveryProjScratch(p, pos.x, pos.y, isRedlineShot),
+              scratch,
               flashVisible,
               worldFlashIntensity,
               this.visualTimeMs,

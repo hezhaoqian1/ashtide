@@ -18,13 +18,16 @@ import {
   type StereoPannerNodeLike,
   type TurretDelivery,
 } from '../src/audio/types.ts';
+import { ALL_UPGRADE_CARDS } from '../src/data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { TurretId } from '../src/data/types.ts';
+import { isMuzzleFlashDangerShot } from '../src/render/turretVisuals.ts';
 import {
   DEFAULT_ASHER_SPEC,
   FIXED_DT_MS,
   TICK_RATE,
   TURRET_X,
+  applyUpgradeCard,
   createSimState,
   stepSim,
   turretDefToCreateSimOptions,
@@ -1213,7 +1216,10 @@ describe('M5-27 6/6 Turret playTurretFire (>90% heat) Danger-Zone High-Pressure 
         const meta = DELIVERY_META[delivery];
         const baseOscCount = meta.baseOscs(false);
 
-        // Exact threshold boundary: 0.90 has 0 danger tone, 0.901 has +1 danger tone
+        // [R158-3 P2] Exact unified threshold boundary across visual (M5-26) & audio (M5-27):
+        // 0.90 stays redline (0 danger tone, isMuzzleFlashDangerShot === false), 0.901 enters danger (+1 tone, true)
+        expect(isMuzzleFlashDangerShot(false, 0.9, 0.9)).toBe(false);
+        expect(isMuzzleFlashDangerShot(false, 0.901, 0.9)).toBe(true);
         const atThreshold = captureIsolated(
           (e) => e.playTurretFire(delivery, false, 0.9),
           0x527203,
@@ -1688,6 +1694,132 @@ describe('M5-27 6/6 Turret playTurretFire (>90% heat) Danger-Zone High-Pressure 
           danger.fireEv.heatRatio,
           `stepSim:${turretId}:danger`,
         );
+      }
+
+      // [Audit R48-4 P2] Same-tick overheat-climax fire(heatRatio=1.0) + overheat(entered:true) across all 6 turrets:
+      // both voices coexist cleanly within MAX_VOICES with bounded offline PCM (< 0.95) & 0 NaNs
+      for (const turretId of ALL_TURRET_IDS) {
+        const def = TURRET_BY_ID[turretId];
+        const opts = turretDefToCreateSimOptions(def);
+        const state = createSimState(7528, {
+          ...opts,
+          turretSpec: { ...opts.turretSpec, critChance: 0, spreadRad: 0, heatSpreadRad: 0 },
+          enableUpgrades: false,
+          totalTides: 2,
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 5000, speed: 0, radius: 16, kbResist: 1 },
+            1,
+          ),
+        });
+        stepSim(state, { aimX: TURRET_X, aimY: 220, holdFire: false });
+        if (state.ashers[0]) {
+          state.ashers[0].x = TURRET_X;
+          state.ashers[0].y = 120;
+        }
+        state.turret.heat = state.turret.spec.maxHeat - 0.05;
+        state.turret.fireCooldown = 0;
+        state.turret.overheated = false;
+
+        const { ctx, engine } = createUnlockedHarness({ seed: 0x527599 });
+        ctx.advanceTime(FIXED_DT_MS / 1000);
+        const evs = stepSim(state, { aimX: TURRET_X, aimY: 220, holdFire: true });
+        const fireEv = evs.find((e): e is FireEvent => e.type === 'fire');
+        const ovEv = evs.find((e) => e.type === 'overheat' && e.entered === true);
+        expect(fireEv, `${turretId} overheat-climax fire`).toBeDefined();
+        expect(ovEv, `${turretId} overheat-climax overheat(entered:true)`).toBeDefined();
+        expect(state.turret.overheated).toBe(true);
+
+        const osc0 = ctx.oscillators.length;
+        const buf0 = ctx.bufferSources.length;
+        const pan0 = ctx.panners.length;
+        engine.consumeSimEvents(evs);
+        expect(engine.getTelemetry().activeVoices).toBeLessThanOrEqual(MAX_VOICES);
+        const combinedSnap = sliceVoiceSnapshot(ctx, true, osc0, buf0, pan0);
+        // Must contain fire baseline + danger-strain triangle (+8ms) + overheat jam tones (square + sine)
+        expect(
+          combinedSnap.oscs.some((o) => o.type === 'triangle' && o.startedAt! - (1.0 + FIXED_DT_MS / 1000) > 0.005),
+          `${turretId} overheat-climax includes +8ms danger-strain triangle`,
+        ).toBe(true);
+        expect(
+          combinedSnap.oscs.some((o) => o.type === 'square'),
+          `${turretId} overheat-climax includes breach-jam square`,
+        ).toBe(true);
+        const pcm = renderVoiceOffline(ctx, 1.0 + FIXED_DT_MS / 1000, 0.35);
+        expect(pcm.hasNonFinite, `${turretId} climax PCM 0 NaN`).toBe(false);
+        expect(pcm.peakAbs, `${turretId} climax combined fire+overheat PCM peak < 0.95`).toBeLessThan(0.95);
+        engine.dispose();
+      }
+
+      // [Audit R48-4 P2] #26 chassis-cryo-inversion-core (redline [0.10, 0.35]) live stepSim:
+      // danger chirp stays silent in [0.10..0.35] & [0.36..0.90], triggers cleanly at 0.95 (> 0.90)
+      {
+        const opts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+        const state = createSimState(7530, {
+          ...opts,
+          turretSpec: { ...opts.turretSpec, critChance: 0, spreadRad: 0, heatSpreadRad: 0 },
+          enableUpgrades: false,
+          totalTides: 6,
+          tideProvider: makeStaticTideProvider(
+            { ...DEFAULT_ASHER_SPEC, maxHp: 5000, speed: 0, radius: 16, kbResist: 1 },
+            1,
+          ),
+        });
+        state.tide = 5;
+        expect(applyUpgradeCard(state, 'chassis-cryo-inversion-core', ALL_UPGRADE_CARDS)).toBe(true);
+        expect([state.turret.redlineMinRatio, state.turret.redlineMaxRatio]).toEqual([0.1, 0.35]);
+        state.phase = 'combat';
+        stepSim(state, { aimX: TURRET_X, aimY: 220, holdFire: false });
+        if (state.ashers[0]) {
+          state.ashers[0].x = TURRET_X;
+          state.ashers[0].y = 120;
+        }
+        const maxHeat = state.turret.spec.maxHeat;
+        const heatPerShot = state.turret.spec.heatPerShot;
+        for (const [label, targetPost, expectDanger] of [
+          ['cryo-redline-0.25', 0.25, false],
+          ['cryo-warm-0.60', 0.6, false],
+          ['cryo-danger-0.95', 0.95, true],
+        ] as const) {
+          state.turret.heat = Math.max(0, targetPost * maxHeat - heatPerShot);
+          state.turret.overheated = false;
+          state.turret.fireCooldown = 0;
+          const { ctx, engine } = createUnlockedHarness({ seed: 0x52759a });
+          ctx.advanceTime(FIXED_DT_MS / 1000);
+          const evs = stepSim(state, { aimX: TURRET_X, aimY: 220, holdFire: true });
+          const fireEv = evs.find((e): e is FireEvent => e.type === 'fire');
+          expect(fireEv, `#26 ${label}: real fire event emitted`).toBeDefined();
+          expect(
+            fireEv!.heatRatio > 0.9,
+            `#26 ${label}: heatRatio=${fireEv!.heatRatio.toFixed(3)} matches expectDanger=${expectDanger}`,
+          ).toBe(expectDanger);
+          const osc0 = ctx.oscillators.length;
+          engine.consumeSimEvents(evs);
+          const hasStrain = ctx.oscillators
+            .slice(osc0)
+            .some((o) => o.type === 'triangle' && o.startedAt! - (1.0 + FIXED_DT_MS / 1000) > 0.005);
+          expect(hasStrain, `#26 ${label} danger strain === ${expectDanger}`).toBe(expectDanger);
+          engine.dispose();
+        }
+      }
+
+      // [Audit R48-4 P2] Low-sample-rate (8000 Hz) Nyquist safety for 2250+420=2670Hz danger-strain bandpass sweep
+      {
+        const ctx8k = new MockAudioContext(8000);
+        const engine8k = new ProceduralSoundEngine({ contextFactory: () => ctx8k, seed: 0x527588 });
+        engine8k.unlock();
+        ctx8k.markGraphInitialized();
+        ctx8k.currentTime = 1.0;
+        expect(engine8k.playTurretFire('escalating_lance', true, 1.0)).toBe(true);
+        expect(ctx8k.filters.length, '8kHz danger fire allocates filters').toBeGreaterThan(0);
+        for (const f of ctx8k.filters) {
+          for (const op of f.frequency.ops) {
+            expect(op.value, '8kHz filter freq strictly below Nyquist (4000 Hz)').toBeLessThan(4000);
+          }
+        }
+        const pcm8k = renderVoiceOffline(ctx8k, 1.0, 0.25);
+        expect(pcm8k.hasNonFinite).toBe(false);
+        expect(pcm8k.peakAbs).toBeLessThan(0.95);
+        engine8k.dispose();
       }
     });
   });
