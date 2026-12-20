@@ -1584,84 +1584,195 @@ describe('[M5-36] rapid_stream (ashrain) Live Multi-Pierce (piercedCount 1..3+) 
       }
     }
 
-    // 4F. AshtideScene muzzle clearance (minTurretFwd >= 40.0px) & C0 handoff continuity for piercedCount=1..3 across deg=0°, 15°, 48°
+    // 4F. AshtideScene fast-batch muzzle clearance (minTurretFwd >= 40.0px) & C0 handoff continuity for piercedCount=1..3 across aimDeg=-165°/-90°/-15° x deg=0°, 15°, 48°
     {
       const sim = createSimState(53604, { turretSpec: turretDefToSimSpec(TURRET_BY_ID.ashrain) });
       sim.phase = 'combat';
       sim.turret.x = 270;
-      sim.turret.y = 840;
-      sim.turret.aimAngle = -Math.PI / 2;
+      sim.turret.y = 600;
       sim.turret.heat = 0;
       sim.turret.inRedlineZone = false;
       sim.turret.overheated = false;
       sim.ashers.length = 0;
       const scene = createScene(sim, true, 1);
-      const ax = Math.cos(sim.turret.aimAngle);
-      const ay = Math.sin(sim.turret.aimAngle);
 
-      for (const deg of [0, 15, 48] as const) {
-        const rad = (-90 + deg) * (Math.PI / 180);
-        const dirX = Math.cos(rad);
-        const dirY = Math.sin(rad);
-        const vx = dirX * 1050;
-        const vy = dirY * 1050;
+      for (const aimDeg of [-165, -90, -15] as const) {
+        sim.turret.aimAngle = aimDeg * (Math.PI / 180);
+        const ax = Math.cos(sim.turret.aimAngle);
+        const ay = Math.sin(sim.turret.aimAngle);
 
-        for (const tier of [1, 2, 3] as const) {
-          for (const inRedline of [false, true] as const) {
-            for (const isCrit of [false, true] as const) {
-              let prevTailLen = -1;
-              for (let fwd = 34; fwd <= 138; fwd += 2) {
-                const px = sim.turret.x + dirX * fwd;
-                const py = sim.turret.y + dirY * fwd;
-                const projTris = renderSceneProjTris(scene, [
-                  makeSceneRapidProj({
-                    x: px,
-                    y: py,
-                    prevX: px,
-                    prevY: py,
-                    vx,
-                    vy,
-                    inRedline,
-                    isCrit,
-                    bouncedCount: 0,
-                    hasWallBounced: false,
-                    piercedCount: tier,
-                  }),
-                ]);
-                expect(projTris.length).toBe(6);
+        for (const deg of [0, 15, 48] as const) {
+          const rad = (aimDeg + deg) * (Math.PI / 180);
+          const dirX = Math.cos(rad);
+          const dirY = Math.sin(rad);
+          const vx = dirX * 1050;
+          const vy = dirY * 1050;
 
-                // Every vertex (Pass-1 backing + Pass-2 outer + Pass-3 core) MUST clear r=40.0px rotary barrel plane
-                let minTurretFwd = Infinity;
-                for (const t of projTris) {
-                  for (const [x, y] of [
-                    [t.x0, t.y0],
-                    [t.x1, t.y1],
-                    [t.x2, t.y2],
-                  ] as const) {
-                    const tf = (x - sim.turret.x) * ax + (y - sim.turret.y) * ay;
-                    if (tf < minTurretFwd) minTurretFwd = tf;
+          for (const tier of [1, 2, 3] as const) {
+            for (const inRedline of [false, true] as const) {
+              for (const isCrit of [false, true] as const) {
+                let prevTailLen = -1;
+                for (let fwd = 34; fwd <= 138; fwd += 2) {
+                  const px = sim.turret.x + dirX * fwd;
+                  const py = sim.turret.y + dirY * fwd;
+                  const projTris = renderSceneProjTris(scene, [
+                    makeSceneRapidProj({
+                      x: px,
+                      y: py,
+                      prevX: px,
+                      prevY: py,
+                      vx,
+                      vy,
+                      inRedline,
+                      isCrit,
+                      bouncedCount: 0,
+                      hasWallBounced: false,
+                      piercedCount: tier,
+                    }),
+                  ]);
+                  expect(projTris.length).toBe(6);
+
+                  // Every vertex (Pass-1 backing + Pass-2 outer + Pass-3 core) MUST clear r=40.0px rotary barrel plane
+                  let minTurretFwd = Infinity;
+                  for (const t of projTris) {
+                    for (const [x, y] of [
+                      [t.x0, t.y0],
+                      [t.x1, t.y1],
+                      [t.x2, t.y2],
+                    ] as const) {
+                      const tf = (x - sim.turret.x) * ax + (y - sim.turret.y) * ay;
+                      if (tf < minTurretFwd) minTurretFwd = tf;
+                    }
                   }
-                }
-                expect(
-                  minTurretFwd,
-                  `deg=${deg} t${tier} red=${inRedline} crit=${isCrit} fwd=${fwd} minTurretFwd >= 40.0px`,
-                ).toBeGreaterThanOrEqual(40.0 - 1e-4);
+                  expect(
+                    minTurretFwd,
+                    `fastBatch aim=${aimDeg} deg=${deg} t${tier} red=${inRedline} crit=${isCrit} fwd=${fwd} minTurretFwd >= 40.0px`,
+                  ).toBeGreaterThanOrEqual(40.0 - 1e-4);
 
-                // Check smooth C0 tail growth (0 jump across handoff & maxFwd boundary)
-                const outerGeom = quadAxialAndWidth(projTris.slice(2, 4), px, py, dirX, dirY);
-                const actualLen = outerGeom.maxAx - outerGeom.minAx;
-                if (prevTailLen > 0) {
-                  expect(
-                    actualLen - prevTailLen,
-                    `deg=${deg} t${tier} red=${inRedline} crit=${isCrit} fwd=${fwd} C0 smooth (step <= 2.2px)`,
-                  ).toBeLessThanOrEqual(2.2);
-                  expect(
-                    actualLen,
-                    `deg=${deg} t${tier} red=${inRedline} crit=${isCrit} fwd=${fwd} non-decreasing tail`,
-                  ).toBeGreaterThanOrEqual(prevTailLen - 1e-4);
+                  // Check smooth C0 tail growth (0 jump across handoff & maxFwd boundary)
+                  const outerGeom = quadAxialAndWidth(projTris.slice(2, 4), px, py, dirX, dirY);
+                  const actualLen = outerGeom.maxAx - outerGeom.minAx;
+                  if (prevTailLen > 0) {
+                    expect(
+                      actualLen - prevTailLen,
+                      `fastBatch aim=${aimDeg} deg=${deg} t${tier} red=${inRedline} crit=${isCrit} fwd=${fwd} C0 smooth (step <= 2.2px)`,
+                    ).toBeLessThanOrEqual(2.2);
+                    expect(
+                      actualLen,
+                      `fastBatch aim=${aimDeg} deg=${deg} t${tier} red=${inRedline} crit=${isCrit} fwd=${fwd} non-decreasing tail`,
+                    ).toBeGreaterThanOrEqual(prevTailLen - 1e-4);
+                  }
+                  prevTailLen = actualLen;
                 }
-                prevTailLen = actualLen;
               }
+            }
+          }
+        }
+      }
+
+      // 4F-2. [Audit R58 #1 P2] AshtideScene.fillDeliveryProjScratch + drawDeliveryProjectile parity:
+      // rapid_stream piercedCount=1..3 (max fullTailLen=48px, outerW=6.8px) MUST keep minTurretFwd >= 40.0px
+      // and 0px C0 tail jump across fwd=34..136 (including exact fwd=83.99 -> 84.0 straddle), aimDeg=-165°/-90°/-15°, deg=0°/15°/48°,
+      // while preserving exact tier-0 baseline (fwd=84 -> muzzleTailClampDist === undefined).
+      const fillScratch = (
+        scene as unknown as {
+          fillDeliveryProjScratch: (
+            proj: Projectile,
+            px: number,
+            py: number,
+            isRedline: boolean,
+          ) => DeliveryProjectileSnapshot;
+        }
+      ).fillDeliveryProjScratch.bind(scene);
+
+      sim.turret.aimAngle = -Math.PI / 2;
+      const tier0At84 = makeSceneRapidProj({
+        x: 270,
+        y: sim.turret.y - 84,
+        prevX: 270,
+        prevY: sim.turret.y - 84,
+        vx: 0,
+        vy: -1050,
+        inRedline: true,
+        isCrit: true,
+        piercedCount: 0,
+      });
+      expect(
+        fillScratch(tier0At84, tier0At84.x, tier0At84.y, true).muzzleTailClampDist,
+        'fillDeliveryProjScratch tier-0 at fwd=84 preserves exact baseline undefined clamp',
+      ).toBeUndefined();
+
+      for (const aimDeg of [-165, -90, -15] as const) {
+        sim.turret.aimAngle = aimDeg * (Math.PI / 180);
+        const ax = Math.cos(sim.turret.aimAngle);
+        const ay = Math.sin(sim.turret.aimAngle);
+
+        for (const deg of [0, 15, 48] as const) {
+          const rad = (aimDeg + deg) * (Math.PI / 180);
+          const dirX = Math.cos(rad);
+          const dirY = Math.sin(rad);
+          const vx = dirX * 1050;
+          const vy = dirY * 1050;
+
+          for (const tier of [1, 2, 3] as const) {
+            let prevLen = -1;
+            const fwds: number[] = [];
+            for (let f = 34; f <= 136; f += 2) {
+              fwds.push(f);
+            }
+            fwds.push(83.99, 84.0, 84.01, 87.99, 88.0, 110.0, 112.0, 114.0);
+            fwds.sort((a, b) => a - b);
+
+            for (const fwd of fwds) {
+              const px = sim.turret.x + dirX * fwd;
+              const py = sim.turret.y + dirY * fwd;
+              const p = makeSceneRapidProj({
+                x: px,
+                y: py,
+                prevX: px,
+                prevY: py,
+                vx,
+                vy,
+                inRedline: true,
+                isCrit: true,
+                bouncedCount: 0,
+                hasWallBounced: false,
+                piercedCount: tier,
+              });
+              const snap = fillScratch(p, px, py, true);
+              const spy = new StrictWebGLSpy();
+              drawDeliveryProjectile(spy, snap, true, 1, 250);
+              expect(spy.triangles.length).toBe(6);
+
+              let minTurretFwd = Infinity;
+              for (const t of spy.triangles) {
+                for (const [x, y] of [
+                  [t.x0, t.y0],
+                  [t.x1, t.y1],
+                  [t.x2, t.y2],
+                ] as const) {
+                  const tf = (x - sim.turret.x) * ax + (y - sim.turret.y) * ay;
+                  if (tf < minTurretFwd) minTurretFwd = tf;
+                }
+              }
+              expect(
+                minTurretFwd,
+                `fillScratch aim=${aimDeg} deg=${deg} t${tier} fwd=${fwd} minTurretFwd >= 40.0px`,
+              ).toBeGreaterThanOrEqual(40.0 - 1e-4);
+
+              const outerGeom = quadAxialAndWidth(spy.triangles.slice(2, 4), snap.x, snap.y, dirX, dirY);
+              const actualLen = outerGeom.maxAx - outerGeom.minAx;
+              if (prevLen > 0) {
+                expect(
+                  actualLen - prevLen,
+                  `fillScratch aim=${aimDeg} deg=${deg} t${tier} fwd=${fwd} C0 smooth (step <= 2.2px)`,
+                ).toBeLessThanOrEqual(2.2);
+                expect(
+                  actualLen,
+                  `fillScratch aim=${aimDeg} deg=${deg} t${tier} fwd=${fwd} non-decreasing tail`,
+                ).toBeGreaterThanOrEqual(prevLen - 1e-4);
+              }
+              prevLen = actualLen;
             }
           }
         }

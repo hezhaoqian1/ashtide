@@ -26342,6 +26342,14 @@ export class AshtideScene extends Phaser.Scene {
                 p.piercedCount >= 1
                   ? Math.min(3, Math.trunc(p.piercedCount))
                   : 0;
+              const rapidPierceTier =
+                !isLance &&
+                !isSlug &&
+                typeof p.piercedCount === 'number' &&
+                Number.isFinite(p.piercedCount) &&
+                p.piercedCount >= 1
+                  ? Math.min(3, Math.trunc(p.piercedCount))
+                  : 0;
               const muzzleWallR = isLance ? 57.5 : isSlug ? 50.0 : 40.0;
               const safeR = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 5;
               const minRear = isSlug
@@ -26353,17 +26361,18 @@ export class AshtideScene extends Phaser.Scene {
                   1.6
                 : isLance
                   ? 7.8 + lancePierced * 0.6
-                  : 5.6;
+                  : 5.6 + rapidPierceTier * 0.2;
               // Supremum of handoffFwd & unclamped tail reach over all r & aimDot in [0.50, 1] (0 trig on downrange shots);
               // [M5-23 / R43 #1] scales with +slugPierceTier * 6 (86/92/98/104) while keeping tier 0 bit-identical to 86;
-              // [M5-30 / R52 #1] scales escalating_lance crit (+8px spearLen, +0.8px sheathW) from 68/5.0 to 76/5.4.
+              // [M5-30 / R52 #1] scales escalating_lance crit (+8px spearLen, +0.8px sheathW) from 68/5.0 to 76/5.4;
+              // [M5-36 / R58 #1] scales rapid_stream pierce (+4px fullTailLen, +0.2px halfW per tier) from 44/5.6 to 56/6.2.
               const tailReach = isSlug
                 ? Math.max(86 + slugPierceTier * 6, minRear * 4.2)
                 : isLance
                   ? isLanceHeroCrit
                     ? 76
                     : 68
-                  : 44;
+                  : 44 + rapidPierceTier * 4;
               const maxFwd =
                 muzzleWallR * 1.65 +
                 lat * 1.3 +
@@ -40666,15 +40675,18 @@ export class AshtideScene extends Phaser.Scene {
             : isRedlineShot
               ? lerpColor(0xf2a33c, 0xfeca64, rapidPierceT)
               : lerpColor(0xf2a844, 0xfeca66, rapidPierceT);
-          const outerFlash = isBounced
-            ? isRedlineShot
-              ? lerpColor(0x98ecfe, 0xb8f4fe, rapidPierceT)
-              : lerpColor(0x7ce0fc, 0xa2ecfe, rapidPierceT)
-            : isRedlineShot
-              ? lerpColor(0xfde047, 0xfef294, rapidPierceT)
-              : lerpColor(0xfccf4d, 0xfee68a, rapidPierceT);
           rapidOuterColor = flashVisible
-            ? lerpColor(outerSteady, outerFlash, rapidPierceEffFlash)
+            ? lerpColor(
+                outerSteady,
+                isBounced
+                  ? isRedlineShot
+                    ? lerpColor(0x98ecfe, 0xb8f4fe, rapidPierceT)
+                    : lerpColor(0x7ce0fc, 0xa2ecfe, rapidPierceT)
+                  : isRedlineShot
+                    ? lerpColor(0xfde047, 0xfef294, rapidPierceT)
+                    : lerpColor(0xfccf4d, 0xfee68a, rapidPierceT),
+                rapidPierceEffFlash,
+              )
             : outerSteady;
           const a0 = 0.84 + rapidPierceT * 0.06;
           const a1 = 0.94 + rapidPierceT * 0.04;
