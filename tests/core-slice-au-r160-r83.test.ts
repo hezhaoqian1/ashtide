@@ -1269,13 +1269,19 @@ describe('Core Slice AU — Suite 4: @tide-sys R83-3 [P1] #07 x #14 joint burst 
     for (const tid of nonMortarTurrets) {
       const basePierce = turretDefToCreateSimOptions(TURRET_BY_ID[tid]!).turretSpec.pierce;
 
-      // Cold shot (heat = 0 <= 28) -> basePierce + 1
+      // Cold shot (heat = 0 <= 28) -> center pellet gets basePierce + 1; multi-pellet outer pellets keep basePierce
       const sCold = createArenaState(83320, tid, [cPierce], { heatPerShot: 0, coolRate: 0 });
       expect(applyUpgradeCard(sCold, cPierce.id, [...FULL_POOL, cPierce])).toBe(true);
       stepSim(sCold, { aimX: TURRET_X, aimY: 240, holdFire: true });
       expect(sCold.projectiles.length).toBeGreaterThanOrEqual(1);
-      for (const p of sCold.projectiles) {
-        expect(p.pierceLeft, `${tid} cold shot must gain +1 pierce`).toBe(basePierce + 1);
+      const coldCenterIdx = Math.floor((sCold.projectiles.length - 1) / 2);
+      for (let pi = 0; pi < sCold.projectiles.length; pi += 1) {
+        const p = sCold.projectiles[pi]!;
+        const expectedColdPierce = pi === coldCenterIdx ? basePierce + 1 : basePierce;
+        expect(
+          p.pierceLeft,
+          `${tid} cold shot pellet[${pi}] must have pierceLeft=${expectedColdPierce}`,
+        ).toBe(expectedColdPierce);
         if (tid === 'tidereel') {
           expect(
             p.bladeMaxPierce,
