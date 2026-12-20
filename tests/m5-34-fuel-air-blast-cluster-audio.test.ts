@@ -1427,6 +1427,39 @@ describe('M5-34 #38 fuel_air_blast large-cluster (hitCount >= 4) thermobaric ove
         h.engine.dispose();
       }
 
+      // [Audit R57 #1 P2] Finite <= 0 radiusPx (rank 0) strictly beats non-finite NaN/±Infinity (rank -1) in BOTH orders,
+      // eliminating order-dependent 115px-default vs 60px-min boom & pan flips while preserving positive > 0 priority!
+      for (const nonFin of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const) {
+        for (const nonPos of [0, -10] as const) {
+          for (const hitCount of [0, 5] as const) {
+            const direct = captureIsolated((e) => {
+              e.setNextVoicePanFromX(420);
+              return e.playFuelAirBlast(nonPos, hitCount);
+            }, 0x534519);
+            const expectedSha = await sha256Json(direct.snap);
+            for (const batch of [
+              [
+                makeFuelAirEvent({ x: 110, radiusPx: nonFin, hitCount }),
+                makeFuelAirEvent({ x: 420, radiusPx: nonPos, hitCount }),
+              ],
+              [
+                makeFuelAirEvent({ x: 420, radiusPx: nonPos, hitCount }),
+                makeFuelAirEvent({ x: 110, radiusPx: nonFin, hitCount }),
+              ],
+            ]) {
+              const h = createUnlockedHarness({ seed: 0x534519 });
+              h.engine.consumeSimEvents(batch);
+              const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+              expect(
+                await sha256Json(snap),
+                `R57-1 fuel_air_blast [${String(nonFin)}, ${nonPos}] h=${hitCount} finite <=0 beats non-finite in both orders`,
+              ).toBe(expectedSha);
+              h.engine.dispose();
+            }
+          }
+        }
+      }
+
       // Sub-threshold with NaN radius: [radius=185, hitCount=2] beats [radius=NaN, hitCount=3]
       {
         const h = createUnlockedHarness({ seed: 0x534508 });

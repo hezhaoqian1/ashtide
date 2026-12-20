@@ -2556,10 +2556,11 @@ export class ProceduralSoundEngine {
               event.hitCount >= 4
                 ? Math.min(7, Math.trunc(event.hitCount))
                 : 0;
-            const okRadiusRank =
-              isFiniteNum(okRadius) && okRadius > 0
+            const okRadiusRank = isFiniteNum(okRadius)
+              ? okRadius > 0
                 ? clampFiniteRange(okRadius, 40, 180, 90)
-                : -1;
+                : 0
+              : -1;
             if (!hasOverkillBlast) {
               hasOverkillBlast = true;
               bestOverkillHitCount = okHitCount;
@@ -2631,10 +2632,11 @@ export class ProceduralSoundEngine {
               event.hitCount >= 4
                 ? Math.min(7, Math.trunc(event.hitCount))
                 : 0;
-            const fabRadiusRank =
-              isFiniteNum(fabRadius) && fabRadius > 0
+            const fabRadiusRank = isFiniteNum(fabRadius)
+              ? fabRadius > 0
                 ? clampFiniteRange(fabRadius, 60, 190, 115)
-                : -1;
+                : 0
+              : -1;
             if (!hasFuelAirBlast) {
               hasFuelAirBlast = true;
               bestFuelAirHitCount = fabHitCount;
