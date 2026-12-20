@@ -676,6 +676,11 @@ const FILAMENT_HALF_WIDTH_PX = 8;
 const shatterBreachTargetsScratch: Asher[] = [];
 const shatterBreachSurvivedScratch: Asher[] = [];
 let shatterBreachLoopActive = false;
+let expansionSideKillSeq = 0;
+
+export function getExpansionSideKillSeq(): number {
+  return expansionSideKillSeq;
+}
 const filamentTargetsScratch: Asher[] = [];
 const slagBleedTargetsScratch: Asher[] = [];
 const scorchBurnTargetsScratch: Asher[] = [];
@@ -2629,6 +2634,7 @@ export function applyExpansionCardEffect(
       const nextMaxHp = Math.max(1, Math.round(sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000) * hpMult));
       state.maxHp = nextMaxHp;
       if (state.hp > nextMaxHp) state.hp = normalizeHpLocal(nextMaxHp, nextMaxHp);
+      syncSlagPlateBarrierCapExpansion(state);
       break;
     }
 
@@ -2824,9 +2830,7 @@ export function applyExpansionCardEffect(
       em.slagPlateBarrierConvertedInTide = 0;
       em.slagPlateShieldCoolMult = round4(clamp(sanitizeFinite(effect.shieldedCoolMultiplier, SLAG_PLATE_CFG.shieldedCoolMultiplier, 0.1, 5), 0.1, 5));
       em.slagPlateTuningHealMult = round4(clamp(sanitizeFinite(effect.tuningHealMultiplier, SLAG_PLATE_CFG.tuningHealMultiplier, 0, 2), 0, 2));
-      const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
-      const slagCap = Math.max(1, Math.round(safeMaxHp * capRatio));
-      cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), slagCap);
+      syncSlagPlateBarrierCapExpansion(state);
       break;
     }
 
@@ -3586,6 +3590,7 @@ export function onThrottleChangeExpansion(
       );
 
       quenchTargetsScratch.length = 0;
+      const sideKillsBeforeQuench = expansionSideKillSeq;
       let anyKilled = false;
       let hitCount = 0;
       try {
@@ -3669,7 +3674,7 @@ export function onThrottleChangeExpansion(
         quenchTargetsScratch.length = 0;
       }
 
-      if (anyKilled) {
+      if (anyKilled || expansionSideKillSeq !== sideKillsBeforeQuench) {
         compactDeadAshersInPlace(state);
         pruneDeadPainShackles(state);
       }
@@ -4645,6 +4650,7 @@ export function stepTurretPostFireExpansion(
         emberMassChargesScratch.length = 0;
         emberMassCarrierIdsScratch.length = 0;
         emberTargetBlastCountScratch.clear();
+        const sideKillsBeforeEmber = expansionSideKillSeq;
         let anyKilled = false;
         try {
           const ashers = state.ashers;
@@ -4709,7 +4715,7 @@ export function stepTurretPostFireExpansion(
           emberTargetBlastCountScratch.clear();
         }
         em.emberHoldFireTicks = 0;
-        if (anyKilled) {
+        if (anyKilled || expansionSideKillSeq !== sideKillsBeforeEmber) {
           compactDeadAshersInPlace(state);
           pruneDeadPainShackles(state);
         }
@@ -6349,6 +6355,7 @@ function executeKineticBulwarkSlam(
   );
 
   bulwarkKbEntriesScratch.length = 0;
+  const sideKillsBeforeBulwark = expansionSideKillSeq;
   let hitCount = 0;
   let kbUsedCount = 0;
   let anyKilled = false;
@@ -6412,7 +6419,7 @@ function executeKineticBulwarkSlam(
     }
   }
 
-  if (compactDeadAshers && anyKilled) {
+  if (compactDeadAshers && (anyKilled || expansionSideKillSeq !== sideKillsBeforeBulwark)) {
     compactDeadAshersInPlace(state);
   }
   pruneDeadPainShackles(state);
@@ -7766,6 +7773,7 @@ export function stepDeployablesExpansion(
     1,
   );
 
+  const sideKillsBeforeDeployables = expansionSideKillSeq;
   let anyAsherKilled = false;
   let write = 0;
 
@@ -8035,7 +8043,7 @@ export function stepDeployablesExpansion(
 
   deployables.length = write;
 
-  if (anyAsherKilled) {
+  if (anyAsherKilled || expansionSideKillSeq !== sideKillsBeforeDeployables) {
     compactDeadAshersInPlace(state);
     pruneDeadPainShackles(state);
   }
@@ -9830,6 +9838,7 @@ function stepCinderletsExpansion(state: SimState, events: SimEvent[], callbacks:
     Math.trunc(sanitizeFinite(state.expansionMods?.cinderletArmingTicks, defaultArmingTicks, 0, 60 * TICK_RATE)),
   );
   const ashers = state.ashers;
+  const sideKillsBeforeCinderlets = expansionSideKillSeq;
   let anyKilled = false; let write = 0;
   cinderletOverlapIdsScratch.length = 0;
   cinderletOverlapCountsScratch.length = 0;
@@ -9873,7 +9882,7 @@ function stepCinderletsExpansion(state: SimState, events: SimEvent[], callbacks:
     cinderletOverlapCountsScratch.length = 0;
   }
   cinderlets.length = write;
-  if (anyKilled) { compactDeadAshersInPlace(state); pruneDeadPainShackles(state); }
+  if (anyKilled || expansionSideKillSeq !== sideKillsBeforeCinderlets) { compactDeadAshersInPlace(state); pruneDeadPainShackles(state); }
 }
 
 export function getTrenchBaffleIncomingMultExpansion(state: SimState, isMelee: boolean, isRanged: boolean): number {
@@ -10069,7 +10078,7 @@ function stepSlagBleedHeatBand(
     em.slagBleedActive = true; em.slagBleedHeatRatio = maxHeat > 0 ? round4(clamp(curHeat / maxHeat, 0, 1)) : 0; em.slagBleedCurrentDps = round2(bandDps);
   } else { em.slagBleedActive = false; em.slagBleedHeatRatio = 0; em.slagBleedCurrentDps = 0; }
   if (!(tickDmg > 0) || state.ashers.length === 0) return;
-  slagBleedTargetsScratch.length = 0; let anyKilled = false;
+  slagBleedTargetsScratch.length = 0; const sideKillsBeforeSlagBleed = expansionSideKillSeq; let anyKilled = false;
   try {
     for (let i = 0; i < state.ashers.length; i += 1) {
       const a = state.ashers[i]!;
@@ -10084,7 +10093,7 @@ function stepSlagBleedHeatBand(
       if (target.hp <= 0) { anyKilled = true; callbacks.markAsherKilled?.(); }
     }
   } finally { slagBleedTargetsScratch.length = 0; }
-  if (anyKilled) { compactDeadAshersInPlace(state); pruneDeadPainShackles(state); }
+  if (anyKilled || expansionSideKillSeq !== sideKillsBeforeSlagBleed) { compactDeadAshersInPlace(state); pruneDeadPainShackles(state); }
 }
 
 function queryBestActiveBurnZoneAtAsher(state: SimState, asher: Asher): boolean {
@@ -10169,7 +10178,7 @@ export function stepAsherScorchBurnsExpansion(
     state.ashers.length === 0 ||
     (state.expansionMods?.hasSlagContagion !== true && state.expansionMods?.hasKilnDraftBellows !== true)
   ) return;
-  scorchBurnTargetsScratch.length = 0; let anyKilled = false;
+  scorchBurnTargetsScratch.length = 0; const sideKillsBeforeScorch = expansionSideKillSeq; let anyKilled = false;
   const snareDirectDamageMult = sanitizeFinite(state.cardMods.snareDirectDamageMult, 1, 0, 100);
   try {
     for (let i = 0; i < state.ashers.length; i += 1) {
@@ -10221,7 +10230,7 @@ export function stepAsherScorchBurnsExpansion(
       }
     }
   } finally { scorchBurnTargetsScratch.length = 0; }
-  if (anyKilled) { compactDeadAshersInPlace(state); pruneDeadPainShackles(state); }
+  if (anyKilled || expansionSideKillSeq !== sideKillsBeforeScorch) { compactDeadAshersInPlace(state); pruneDeadPainShackles(state); }
 }
 
 export function flushDeferredAsherScorchBurnDecayExpansion(): void {
@@ -12140,17 +12149,7 @@ function resetBatch4ACombatState(
   }
   if (em.hasSlagPlateConverter === true && isBeginTide) {
     em.slagPlateBarrierConvertedInTide = 0;
-    const ratio = clamp(
-      sanitizeFinite(em.slagPlateBarrierCapRatio, SLAG_PLATE_CFG.barrierCapMaxHpRatio, 0.1, 2),
-      0.1,
-      2,
-    );
-    const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
-    const slagCap = Math.max(1, Math.round(safeMaxHp * ratio));
-    state.cardMods.ventBarrierMax = Math.max(
-      sanitizeFinite(state.cardMods.ventBarrierMax, 0, 0, 1_000_000),
-      slagCap,
-    );
+    syncSlagPlateBarrierCapExpansion(state);
     const retentionCap = getCrossTideBarrierRetentionCap(state);
     state.cardMods.ventBarrierHp = Math.min(
       state.cardMods.ventBarrierMax,
@@ -12812,9 +12811,10 @@ export function getShatterBreachShieldEfficiencyMultExpansion(state: SimState): 
 export function onAsherShieldBrokenExpansion(
   state: SimState,
   brokenAsher: Asher,
-  shrapnelDepth: number,
+  _shrapnelDepth: number,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  damageSource?: ExpansionDamageSource,
 ): void {
   const em = state.expansionMods;
   if (
@@ -12822,7 +12822,7 @@ export function onAsherShieldBrokenExpansion(
     em.hasShatterBreachCharge !== true ||
     state.phase !== 'combat' ||
     shatterBreachLoopActive ||
-    shrapnelDepth >= 2
+    damageSource === 'shatter_breach_cone'
   ) {
     return;
   }
@@ -12975,6 +12975,7 @@ export function onAsherShieldBrokenExpansion(
   });
 
   if (anyKilled) {
+    expansionSideKillSeq += 1;
     pruneDeadPainShackles(state);
   }
 }
@@ -13886,6 +13887,7 @@ function stepFilamentsExpansion(
     1,
   );
   const slowDurTicks = pulseInterval + 5;
+  const sideKillsBeforeFilaments = expansionSideKillSeq;
   let anyKilled = false;
   let write = 0;
 
@@ -13973,9 +13975,70 @@ function stepFilamentsExpansion(
   }
   filaments.length = write;
 
-  if (anyKilled) {
+  if (anyKilled || expansionSideKillSeq !== sideKillsBeforeFilaments) {
     compactDeadAshersInPlace(state);
     pruneDeadPainShackles(state);
+  }
+}
+
+/**
+ * #51 熔壳铸盾炉: synchronizes `cardMods.ventBarrierMax` (and clamps `ventBarrierHp`) with live
+ * `state.maxHp` so pick-order between #51 and maxHp-modifying cards/tunings (#13, #50, hull_plating)
+ * is strictly commutative and HUD barrier cap never drifts from live slagCap. Zero-GC.
+ */
+export function syncSlagPlateBarrierCapExpansion(state: SimState): void {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasSlagPlateConverter !== true) {
+    return;
+  }
+  const cm = state.cardMods;
+  const capRatio = clamp(
+    sanitizeFinite(
+      em.slagPlateBarrierCapRatio,
+      SLAG_PLATE_CFG.barrierCapMaxHpRatio,
+      0.1,
+      2,
+    ),
+    0.1,
+    2,
+  );
+  const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
+  const slagCap = Math.max(1, Math.round(safeMaxHp * capRatio));
+
+  let otherCap = 0;
+  if (cm.hasManualVentBarrier) {
+    const purgeEffect = CARD_BY_ID['survival-emergency-purge-shield']?.ruleHook.effects.find(
+      (e) => e.kind === 'manual_vent_barrier',
+    );
+    const purgeMax =
+      purgeEffect && purgeEffect.kind === 'manual_vent_barrier'
+        ? sanitizeFinite(purgeEffect.maxBarrier, 36, 0, 1_000_000)
+        : 36;
+    otherCap = Math.max(otherCap, purgeMax);
+  }
+  if (em.hasAegisDischarge === true) {
+    otherCap = Math.max(otherCap, sanitizeFinite(em.aegisMinMaxBarrier, 36, 1, 1_000_000));
+  }
+  if (em.hasBulwarkSlam === true) {
+    otherCap = Math.max(otherCap, sanitizeFinite(em.bulwarkMinMaxBarrier, 36, 1, 1_000_000));
+  }
+  if (em.hasWeldDroneBay === true) {
+    otherCap = Math.max(otherCap, sanitizeFinite(em.weldBarrierCap, WELD_CFG.barrierCap, 1, 1_000_000));
+  }
+  if (em.hasThermalShieldCapacitor === true) {
+    otherCap = Math.max(
+      otherCap,
+      sanitizeFinite(em.thermalShieldCap, THERMAL_SHIELD_CFG.shieldCap, 1, 1_000_000),
+    );
+  }
+
+  const nextMax = Math.max(slagCap, otherCap);
+  cm.ventBarrierMax = nextMax;
+  const rawBar = cm.ventBarrierHp;
+  if (!Number.isFinite(rawBar) || rawBar < 0) {
+    cm.ventBarrierHp = 0;
+  } else if (rawBar > nextMax) {
+    cm.ventBarrierHp = nextMax;
   }
 }
 
@@ -13993,6 +14056,7 @@ export function convertHullHealToBarrierExpansion(
   if (em === undefined || em.hasSlagPlateConverter !== true) {
     return -1;
   }
+  syncSlagPlateBarrierCapExpansion(state);
   const safeRaw = sanitizeFinite(rawHealAmount, 0, 0, 1_000_000);
   if (!(safeRaw > 0) || state.hp <= 0) {
     return 0;
@@ -14027,7 +14091,6 @@ export function convertHullHealToBarrierExpansion(
   const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
   const slagCap = Math.max(1, Math.round(safeMaxHp * capRatio));
   const cm = state.cardMods;
-  cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), slagCap);
   const effectiveCap = Math.min(cm.ventBarrierMax, slagCap);
   const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
   const room = Math.max(0, round2(effectiveCap - curBar));

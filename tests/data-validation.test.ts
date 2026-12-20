@@ -9387,8 +9387,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U–6W] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+4 R73B monitors on 50-card pool)
-    const warnCeiling5M = allExpansion30.length > 30 ? 122 : 70;
+    // 3. [R31A-3 / R35 / Commit 5U–7B] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (net +3 on 50-card pool after #705 AJ clear + R78-1..4 guards)
+    const warnCeiling5M = allExpansion30.length > 30 ? 129 : 76;
     expect(fullLive50.warnings.length).toBeLessThanOrEqual(warnCeiling5M);
     const runaway53 = validateGameData({
       ...cloneBundle(),
@@ -9593,6 +9593,15 @@ describe('Ashtide game data validation', () => {
         !w.includes('cardVisualMeta.detailSummary omits active coldShieldDamageMultiplier') &&
         !w.includes('cardVisualMeta.detailSummary omits active oddShieldDamageMultiplier') &&
         !w.includes('cardVisualMeta.detailSummary omits active farPierceBonus') &&
+        !w.includes('cardVisualMeta.detailSummary omits active Slice AF') &&
+        !w.includes('[mutual_fragility_pact]: continuous pressure') &&
+        !w.includes('[mutual_fragility_pact]: discrete STK') &&
+        !w.includes('[hit_triggered_counter_salvo]: non-overheat 60Hz stagger') &&
+        !w.includes('cross-card shatter-breach-shrapnel-depth:') &&
+        !w.includes('cross-card capacitor-strike+split-harvest:') &&
+        !w.includes('cross-card capacitor-strike+gearshift-window:') &&
+        !w.includes('cross-card terminal-execution+skewer-rupture:') &&
+        !w.includes('cross-card slag-plate-maxhp-order-desync:') &&
         !w.includes('[alternating_salvo_polarity]: deep-pierce 2-shot shielded DPS') &&
         !w.includes('[alternating_salvo_polarity]: pooled armor_penetration tuning') &&
         !w.includes('[cold_bore_burst]: Tier-0/cold-hover DPS') &&
@@ -9600,7 +9609,6 @@ describe('Ashtide game data validation', () => {
         !w.includes('cross-card cold-bore+polarity-shield-regression:') &&
         !w.includes('cross-card shatter-breach+polarity-shield:') &&
         !w.includes('cross-card terminal-execution+cinderlets:') &&
-        !w.includes('cross-card bankshot-pierce-reset:') &&
         !w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
         !w.includes('cross-card polarity+shred-resonance:') &&
         !w.includes('cross-card polarity+casing-bypass:') &&
@@ -9933,8 +9941,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6W] +4 real R73B-1/2/4 monitors on 50-card live pool (62 -> 66)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 122 : 70);
+    // [Commit 6W -> 7B] net +3 real R78 guards on 50-card live pool after #705 AJ clear (73 -> 76)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 129 : 76);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -10193,8 +10201,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6W] +4 real R73B-1/2/4 monitors on 50-card live pool (62 -> 66)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 122 : 70);
+    // [Commit 6W -> 7B] net +3 real R78 guards on 50-card live pool after #705 AJ clear (73 -> 76)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 129 : 76);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -17162,15 +17170,15 @@ describe('Ashtide game data validation', () => {
     const live60Res = validateGameData(baseStaged60());
     expect(live60Res.errors).toEqual([]);
 
-    // 1. [R70-2] tuning-slag-coating calibrated to armorShredBonus=0.08, maxStacks=4 (pooled 0.32, +1.30% ashrain T5-T20 weighted DPS) with anti-shield copy; regressing to 0.05 fails T5-T20 weighted DPS ROI hard guard
+    // 1. [R70-2 -> Commit 7A R77-4] tuning-slag-coating calibrated to armorShredBonus=0.06, maxStacks=4 (pooled 0.24, +0.99% ashrain T5-T20 weighted DPS >= 0.98% floor & 4.32x <= 5.0x carapace cap) with anti-shield copy; regressing to 0.05 fails T5-T20 weighted DPS ROI hard guard
     const slagTuning = FIELD_TUNINGS.find((t) => t.id === 'tuning-slag-coating')!;
     expect(slagTuning.maxStacks).toBe(4);
     expect(slagTuning.effect.kind).toBe('armor_penetration');
     if (slagTuning.effect.kind === 'armor_penetration') {
-      expect(slagTuning.effect.armorShredBonus).toBeCloseTo(0.08, 6);
+      expect(slagTuning.effect.armorShredBonus).toBeCloseTo(0.06, 6);
     }
     expect(slagTuning.summary).toContain('护盾');
-    expect(slagTuning.summary).toContain('+8%');
+    expect(slagTuning.summary).toContain('+6%');
     expect(slagTuning.summary).toContain('4 层');
 
     const regressedSlag = validateGameData({
@@ -17869,6 +17877,8 @@ describe('Ashtide game data validation', () => {
               ...c,
               ruleHook: {
                 ...c.ruleHook,
+                ruleChangeSummary:
+                  '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；击杀缩短 0.50 秒再生冷却（保底 2.0 秒），格挡排热 22 点；最大耐久降至 90%。',
                 effects: [
                   {
                     kind: 'regenerating_aegis_plate' as const,
@@ -17893,9 +17903,6 @@ describe('Ashtide game data validation', () => {
     const cardsExpMod = await import('../src/data/cardsExpansion.ts');
     const validateMod = await import('../tools/balance/validate.ts');
     const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
-    type StagedCard = (typeof stagedBundle.expansionCards)[number];
-    const patchStagedCard = (id: string, fn: (c: StagedCard) => StagedCard) =>
-      stagedBundle.expansionCards.map((c) => (c.id === id ? fn(c) : c));
     const baseStaged60 = () => ({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
@@ -17989,62 +17996,26 @@ describe('Ashtide game data validation', () => {
       '[R76-2] retaining even-shot shred (>=0.65x) on #09 must clear both shielded regression warnings',
     ).toBe(false);
 
-    // 3. [R76-3] #47 twin_beam_filament mortar blastRadius solo-target/Boss bypass monitor on cinderlob
-    const warn47Mortar = live60Res.warnings.find(
-      (w) =>
-        w.includes('chassis-twin-beam-filament') &&
-        w.includes('[twin_beam_filament]: mortar blastRadius') &&
-        w.includes('cinderlob'),
-    );
+    // 3. [R76-3 -> Commit 7B #705 Core Slice AJ Sync] #47 mortar solo-Boss bypass resolved via pre-sweep target-center anchoring; stale warning cleared
     expect(
-      warn47Mortar,
-      '[R76-3] live #47 eligible on delayed_mortar cinderlob (67px > 30px minDistance) must emit solo-target bypass warning',
-    ).toBeDefined();
-    const excl47Cinder = validateGameData({
-      ...baseStaged60(),
-      expansionCards: patchStagedCard('chassis-twin-beam-filament', (c) => ({
-        ...c,
-        draftPolicy: {
-          ...c.draftPolicy,
-          excludedTurrets: [...(c.draftPolicy.excludedTurrets ?? []), 'cinderlob'],
-        },
-      }) as StagedCard),
-    });
-    expect(
-      excl47Cinder.warnings.some((w) => w.includes('[twin_beam_filament]: mortar blastRadius')),
-      '[R76-3] excluding cinderlob from #47 must clear mortar solo-target bypass warning',
+      live60Res.warnings.some((w) => w.includes('[twin_beam_filament]: mortar blastRadius')),
+      '[R76-3 / #705 AJ] resolved #47 mortar solo-target bypass warning must remain cleared',
     ).toBe(false);
 
-    // 4. [R76-4] #28 guardrail_bankshot_ricochet proj.piercedCount=0 reset sabotaging co-draftable & recommended #29 and #31
-    const warn28Reset = live60Res.warnings.find(
-      (w) =>
-        w.includes('cross-card bankshot-pierce-reset:') &&
-        w.includes('ballistics-guardrail-bankshot') &&
-        w.includes('ballistics-skewer-rupture') &&
-        w.includes('ballistics-casing-bypass'),
-    );
+    // 4. [R76-4 -> Commit 7B #705 Core Slice AJ Sync] #29 bankshot cumulative totalPiercedCount restored #29 <-> #28/#31 synergy; stale warnings cleared
     expect(
-      warn28Reset,
-      '[R76-4] live #28 proj.piercedCount=0 reset must warn on sabotaging co-draftable #29 and #31',
-    ).toBeDefined();
+      live60Res.warnings.some((w) => w.includes('cross-card bankshot-pierce-reset:')),
+      '[R76-4 / #705 AJ] resolved #29 bankshot pierce-reset warning must remain cleared',
+    ).toBe(false);
     expect(
       live60Res.warnings.some(
         (w) =>
           w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
           w.includes('ballistics-guardrail-bankshot') &&
-          w.includes('ballistics-skewer-rupture'),
+          (w.includes('ballistics-skewer-rupture') || w.includes('ballistics-casing-bypass')),
       ),
-      '[R76-4] #28 <-> #29 contradictory synergyPartnerIds must warn',
-    ).toBe(true);
-    expect(
-      live60Res.warnings.some(
-        (w) =>
-          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
-          w.includes('ballistics-guardrail-bankshot') &&
-          w.includes('ballistics-casing-bypass'),
-      ),
-      '[R76-4] #28 <-> #31 contradictory synergyPartnerIds must warn',
-    ).toBe(true);
+      '[R76-4 / #705 AJ] restored #29 <-> #28/#31 synergy must not warn as anti-synergy trap',
+    ).toBe(false);
 
     // 5. [R76-5] #52 trench_baffle_thorns barrier-asymmetry & synergyPartnerIds trap guard covers #50 kinetic_bulwark_slam
     const warn52Barrier = live60Res.warnings.find((w) => w.includes('cross-card trench-baffle+barrier:'));
@@ -18168,5 +18139,458 @@ describe('Ashtide game data validation', () => {
       ),
       '[Commit 6Z] synced cardVisualMeta.detailSummary must clear farPierceBonus UI drift warning',
     ).toBe(false);
+  });
+
+  it('[Commit 7A / R77-1..5] guards #12 farPierce+#33 terminal clash, #20 discrete-STK & EHP monitors, #15 non-overheat & anti-synergy guards, tames tuning-slag-coating (0.06 + <=5.0x bottleneck cap), and monitors #13 Slice AF detailSummary drift', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    const baseStaged60 = () => ({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+
+    const live60Res = validateGameData(baseStaged60());
+    expect(live60Res.ok, `[Commit 7A] live 60-card bundle must have 0 errors: ${live60Res.errors.join('; ')}`).toBe(true);
+
+    // 1. [R77-1 -> Commit 7B #706 Core Slice AM Sync] #12 active farPierceBonus=1 now runs AFTER #33 isLinearTerminal (positive synergy); stale clash warning cleared
+    expect(
+      live60Res.warnings.some((w) => w.includes('cross-card sniper-far-pierce+terminal-execution:')),
+      '[R77-1 / #706 AM] live #12 farPierceBonus=1 + #33 is now positive synergy and must not emit stale clash warning',
+    ).toBe(false);
+
+    // 2. [R77-2] #20 tide-glass-bounty keeps live 1.10x (preserving CORE20 3bff820e & 97/97 balance-sim), monitors >=70% discrete-STK overkill traps (cinderlob/mawbore) & continuous EHP inversion (0.8580x > 0.8000x)
+    const glassCard = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!;
+    expect(glassCard.draftPolicy.excludedTurrets).toEqual(['ridgebreaker']);
+    const glassEff = glassCard.ruleHook.effects[0]!;
+    expect(glassEff.kind).toBe('mutual_fragility_pact');
+    if (glassEff.kind === 'mutual_fragility_pact') {
+      expect(glassEff.enemySpeedMultiplier).toBeCloseTo(1.1, 6);
+    }
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('card[tide-glass-bounty][mutual_fragility_pact]:') &&
+          w.includes('discrete STK') &&
+          w.includes('cinderlob') &&
+          w.includes('mawbore'),
+      ),
+      '[R77-2] live #20 must warn on >=70% discrete-STK zero-savings traps for cinderlob & mawbore',
+    ).toBe(true);
+    const exclGlass20 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'tide-glass-bounty'
+          ? c
+          : { ...c, draftPolicy: { ...c.draftPolicy, excludedTurrets: ['ridgebreaker', 'cinderlob', 'mawbore'] } },
+      ),
+    });
+    expect(
+      exclGlass20.warnings.some((w) => w.includes('tide-glass-bounty') && w.includes('discrete STK')),
+      '[R77-2] excluding cinderlob & mawbore clears the discrete-STK overkill warning',
+    ).toBe(false);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('card[tide-glass-bounty][mutual_fragility_pact]:') &&
+          w.includes('0.8580x') &&
+          w.includes('effective-hull'),
+      ),
+      '[R77-2] live #20 (0.8580 pressure > 0.8000 effective-hull) must emit continuous effective-hull-vs-pressure monitoring warning',
+    ).toBe(true);
+
+    // 3. [R77-3] #15 survival-reactive-counterbarrage monitors live 0.28s non-overheat DPS traps (mawbore + ashlance) & #15->#03/#05 anti-synergy recommendations
+    const counter15 = UPGRADE_CARDS.find((c) => c.id === 'survival-reactive-counterbarrage')!;
+    const eff15 = counter15.ruleHook.effects[0]!;
+    expect(eff15.kind).toBe('hit_triggered_counter_salvo');
+    if (eff15.kind === 'hit_triggered_counter_salvo') {
+      expect(eff15.fireStaggerSec).toBeCloseTo(0.28, 6);
+      expect(eff15.heatRefundOnHit).toBeCloseTo(3.0, 6);
+      expect(eff15.counterCooldownSec).toBeCloseTo(0.7, 6);
+      expect(eff15.counterDamageMultiplier).toBeCloseTo(0.68, 6);
+    }
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('card[survival-reactive-counterbarrage][hit_triggered_counter_salvo]:') &&
+          w.includes('mawbore(83.8%,1-pellet)') &&
+          w.includes('non-overheat'),
+      ),
+      '[R77-3] live #15 (0.28s) must warn on mawbore single-pellet / non-overheat stagger DPS trap (83.8%)',
+    ).toBe(true);
+    const highStagger15 = validateGameData({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'survival-reactive-counterbarrage'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'hit_triggered_counter_salvo' ? { ...e, fireStaggerSec: 0.4 } : e,
+                ),
+              },
+            },
+      ),
+    });
+    expect(
+      highStagger15.warnings.some(
+        (w) =>
+          w.includes('card[survival-reactive-counterbarrage][hit_triggered_counter_salvo]:') &&
+          w.includes('ashlance'),
+      ),
+      '[R77-3] raising #15 stagger to 0.40s must also catch ashlance single-shot stagger regression',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('survival-reactive-counterbarrage') &&
+          w.includes('survival-redline-adrenaline'),
+      ),
+      '[R77-3] #15 -> #03 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('survival-reactive-counterbarrage') &&
+          w.includes('ballistics-ricochet-edge'),
+      ),
+      '[R77-3] #15 -> #05 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+
+    // 4. [R77-4] tuning-slag-coating calibrated to armorShredBonus=0.06 (4x=0.24, +0.99% >= +0.98% R70-2 floor, 4.32x <= 5.0x carapace cap); regressing to 0.08 hard-errors
+    const slagTuning = FIELD_TUNINGS.find((t) => t.id === 'tuning-slag-coating')!;
+    expect(slagTuning.effect.kind).toBe('armor_penetration');
+    if (slagTuning.effect.kind === 'armor_penetration') {
+      expect(slagTuning.effect.armorShredBonus).toBeCloseTo(0.06, 6);
+    }
+    expect(slagTuning.summary).toContain('+6%');
+    const overDomSlag = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.id === 'tuning-slag-coating'
+          ? { ...t, effect: { kind: 'armor_penetration' as const, armorShredBonus: 0.08 } }
+          : t,
+      ),
+    });
+    expect(
+      overDomSlag.errors.some(
+        (e) => e.includes('tuning-slag-coating') && e.includes('shielded bottleneck') && e.includes('5.0'),
+      ),
+      '[R77-4] regressing tuning-slag-coating to 0.08 (5.76x > 5.0x barrel_damage on carapace) must hard-error',
+    ).toBe(true);
+
+    // 5. [R77-5] #13 active Core Slice AF fields (rechargeCutOnKillSec / heatRefundOnBlock) enforce ruleChangeSummary copy parity & monitor cardVisualMeta.detailSummary drift
+    const makeActiveAegis13 = (summary?: string) => ({
+      ...cloneBundle(),
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id !== 'survival-ablative-plates'
+          ? c
+          : {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                ruleChangeSummary:
+                  summary ??
+                  '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；每次击杀缩短 0.50 秒再生冷却（保底 2.0 秒），护板格挡同步排热 22 点；最大耐久降至 90%。',
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'regenerating_aegis_plate'
+                    ? { ...e, rechargeCutOnKillSec: 0.5, minRechargeSec: 2.0, heatRefundOnBlock: 22 }
+                    : e,
+                ),
+              },
+            },
+      ),
+    });
+    expect(validateGameData(makeActiveAegis13()).ok, '[R77-5] active #13 with honest copy must pass').toBe(true);
+    expect(
+      validateGameData(
+        makeActiveAegis13(
+          '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；每次击杀缩短 0.5 秒再生冷却（保底 2.0 秒），护板格挡同步排热 22.0 点；最大耐久降至 90%。',
+        ),
+      ).ok,
+      '[R77-5] active #13 with single-decimal integer formatting ("0.5" / "22.0") must pass',
+    ).toBe(true);
+    for (const badSummary13 of [
+      '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；最大耐久降至 90%。',
+      '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；击杀缩短 0.50 秒再生冷却（保底 2.0 秒），最大耐久降至 90%。',
+      '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；格挡排热 22 点，最大耐久降至 90%。',
+      '装备剥蚀护板抵消单次灰者攻击，7.8 秒未受击再生；击杀缩短 0.50 秒再生冷却，护板格挡同步排热 220 点；最大耐久降至 90%。',
+    ]) {
+      const bad13Res = validateGameData(makeActiveAegis13(badSummary13));
+      expect(
+        bad13Res.errors.some((e) => e.includes('survival-ablative-plates') && e.includes('ruleChangeSummary')),
+        `[R77-5] active #13 ruleChangeSummary "${badSummary13}" omitting kill-cut or heat-refund must hard-error`,
+      ).toBe(true);
+    }
+    const unsynced13Meta = validateGameData({
+      ...makeActiveAegis13(),
+      cardVisualMeta: {
+        ...cardsExpMod.BASE_CARD_VISUAL_META_BY_ID,
+        'survival-ablative-plates': {
+          ...cardsExpMod.BASE_CARD_VISUAL_META_BY_ID['survival-ablative-plates']!,
+          detailSummary: '完全抵消 1 次灰者攻击（不挡过热自灼）· 7.8 秒未受击再生 · 最大耐久降至 90%',
+        },
+      },
+    });
+    expect(
+      unsynced13Meta.warnings.some(
+        (w) =>
+          w.includes('survival-ablative-plates') &&
+          w.includes('cardVisualMeta.detailSummary omits active Slice AF'),
+      ),
+      '[R77-5] unsynced #13 cardVisualMeta.detailSummary must warn on missing kill-cut/heat-refund wording',
+    ).toBe(true);
+    const synced13Meta = validateGameData({
+      ...makeActiveAegis13(),
+      cardVisualMeta: {
+        ...cardsExpMod.BASE_CARD_VISUAL_META_BY_ID,
+        'survival-ablative-plates': {
+          ...cardsExpMod.BASE_CARD_VISUAL_META_BY_ID['survival-ablative-plates']!,
+          detailSummary:
+            '完全抵消 1 次灰者攻击（格挡排热 22）· 7.8 秒再生（击杀缩 0.5 秒、底 2 秒）· 最大耐久降至 90%',
+        },
+      },
+    });
+    expect(
+      synced13Meta.warnings.some(
+        (w) =>
+          w.includes('survival-ablative-plates') &&
+          w.includes('cardVisualMeta.detailSummary omits active Slice AF'),
+      ),
+      '[R77-5] synced #13 cardVisualMeta.detailSummary must clear UI drift warning',
+    ).toBe(false);
+  });
+
+  it('[Commit 7B / LIVE #12 farPierceBonus=1 + #705 AJ / #706 AM Sync + R78-1..4] activates #12 farPierceBonus=1 with honest copy, clears resolved #47/#29/#12+#33 warnings, and guards R78-1..4', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    const baseStaged60 = () => ({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+
+    const live60Res = validateGameData(baseStaged60());
+    expect(live60Res.ok, `[Commit 7B] live 60-card bundle must have 0 errors: ${live60Res.errors.join('; ')}`).toBe(true);
+
+    // 1. LIVE #12 ballistics-sniper-horizon activates farPierceBonus=1 (#682 Slice AI + #706 Slice AM green light) with honest copy & CORE20 bit-identical
+    const sniper12 = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!;
+    const eff12 = sniper12.ruleHook.effects[0]!;
+    expect(eff12.kind).toBe('long_range_acceleration');
+    if (eff12.kind === 'long_range_acceleration') {
+      expect(eff12.farPierceBonus).toBe(1);
+    }
+    expect(sniper12.ruleHook.ruleChangeSummary).toContain('+1');
+    expect(sniper12.ruleHook.ruleChangeSummary).toContain('贯穿');
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('ballistics-sniper-horizon') &&
+          w.includes('cardVisualMeta.detailSummary omits active farPierceBonus'),
+      ),
+      '[Commit 7B] live #12 farPierceBonus=1 must flag unsynced cardVisualMeta.detailSummary UI drift until @tide-cards syncs',
+    ).toBe(true);
+
+    // 2. Sync #705 Core Slice AJ (R76-3 #47 mortar anchor & R76-4 #29 cumulative pierce) & #706 Core Slice AM (R77-1 #12+#33 positive synergy): 0 stale warnings
+    expect(
+      live60Res.warnings.some((w) => w.includes('[twin_beam_filament]: mortar blastRadius')),
+      '[Commit 7B / #705 AJ] resolved #47 mortar anchor warning must be cleared',
+    ).toBe(false);
+    expect(
+      live60Res.warnings.some((w) => w.includes('cross-card bankshot-pierce-reset:')),
+      '[Commit 7B / #705 AJ] resolved #29 bankshot pierce-reset warning must be cleared',
+    ).toBe(false);
+    expect(
+      live60Res.warnings.some((w) => w.includes('cross-card sniper-far-pierce+terminal-execution:')),
+      '[Commit 7B / #706 AM] resolved #12+#33 clash warning must be cleared (now positive synergy)',
+    ).toBe(false);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('ballistics-guardrail-bankshot') &&
+          (w.includes('ballistics-skewer-rupture') || w.includes('ballistics-casing-bypass')),
+      ),
+      '[Commit 7B / #705 AJ] #29 <-> #28/#31 restored synergy must no longer warn as anti-synergy trap',
+    ).toBe(false);
+
+    // 3. [R78-1] #40 shatter_breach_charge shrapnelDepth>=2 silent swallow on expansion-proc shield breakers (#46/#35/#55/#58) & #40->#46/#35 anti-synergy recommendations
+    const warn40Depth = live60Res.warnings.find((w) =>
+      w.includes('cross-card shatter-breach-shrapnel-depth:'),
+    );
+    expect(
+      warn40Depth !== undefined &&
+        warn40Depth.includes('ballistics-shatter-breach-charge') &&
+        warn40Depth.includes('ballistics-shred-resonance') &&
+        warn40Depth.includes('ballistics-overkill-concussion'),
+      '[R78-1] live #40 must warn on shrapnelDepth>=2 silently swallowing #46/#35 expansion-proc shield breaks',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('ballistics-shatter-breach-charge') &&
+          w.includes('ballistics-shred-resonance'),
+      ),
+      '[R78-1] #40 -> #46 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('ballistics-shatter-breach-charge') &&
+          w.includes('ballistics-overkill-concussion'),
+      ),
+      '[R78-1] #40 -> #35 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+
+    // 4. [R78-2] #44 capacitor_five_hit_strike wiping #19 split-harvest crit payoff & #21 4-shot<5-hit window mismatch + bidirectional synergyPartnerIds traps
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card capacitor-strike+split-harvest:') &&
+          w.includes('ballistics-capacitor-strike') &&
+          w.includes('tide-split-harvest'),
+      ),
+      '[R78-2] live #44 + #19 co-draft must warn on crit payoff erasure (-88%..-96%)',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card capacitor-strike+gearshift-window:') &&
+          w.includes('ballistics-capacitor-strike') &&
+          w.includes('chassis-gearshift-surge'),
+      ),
+      '[R78-2] live #44 (hitsRequired=5) + #21 (maxShots=4) co-draft must warn on 0% crit conversion window mismatch',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('ballistics-capacitor-strike') &&
+          w.includes('tide-split-harvest'),
+      ),
+      '[R78-2] #44 <-> #19 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('ballistics-capacitor-strike') &&
+          w.includes('chassis-gearshift-surge'),
+      ),
+      '[R78-2] #44 <-> #21 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+
+    // 5. [R78-3] #33 terminal_pierce_execution + #28 skewer_rupture_ramp dual-regime failure & #33->#28/#29 synergyPartnerIds traps
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cross-card terminal-execution+skewer-rupture:') &&
+          w.includes('ballistics-terminal-execution') &&
+          w.includes('ballistics-skewer-rupture'),
+      ),
+      '[R78-3] live #33 + #28 co-draft must warn on n=3 stat-crush & n=6 pierce truncation collapse',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('ballistics-terminal-execution') &&
+          w.includes('ballistics-skewer-rupture'),
+      ),
+      '[R78-3] #33 -> #28 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+    expect(
+      live60Res.warnings.some(
+        (w) =>
+          w.includes('cardVisualMeta.synergyPartnerIds recommends anti-synergy trap') &&
+          w.includes('ballistics-terminal-execution') &&
+          w.includes('ballistics-guardrail-bankshot'),
+      ),
+      '[R78-3] #33 -> #29 contradictory synergyPartnerIds must warn',
+    ).toBe(true);
+
+    // 6. [R78-4] #51 slag_plate_converter co-draftable with maxHpMultiplier < 1 (#13/#53) ventBarrierMax order-desync monitor
+    const warn51Desync = live60Res.warnings.find((w) =>
+      w.includes('cross-card slag-plate-maxhp-order-desync:'),
+    );
+    expect(
+      warn51Desync !== undefined &&
+        warn51Desync.includes('survival-slag-plate-converter') &&
+        warn51Desync.includes('survival-ablative-plates') &&
+        warn51Desync.includes('survival-emergency-bulkhead'),
+      '[R78-4] live #51 co-draftable with #13/#53 must warn on pre-shrink ventBarrierMax freeze',
+    ).toBe(true);
+
+    // 7. Non-vacuous clear proofs: resolving each R78-1..4 trigger clears its respective cross-card monitor cleanly
+    const patchExp = (id: string, fn: (c: (typeof stagedBundle.expansionCards)[number]) => (typeof stagedBundle.expansionCards)[number]) =>
+      stagedBundle.expansionCards.map((c) => (c.id === id ? fn(c) : c));
+    const clearedR78 = validateGameData({
+      ...baseStaged60(),
+      expansionCards: patchExp('ballistics-shatter-breach-charge', (c) => ({
+        ...c,
+        draftPolicy: {
+          ...c.draftPolicy,
+          conflictsWithCardIds: [
+            ...(c.draftPolicy.conflictsWithCardIds ?? []),
+            'ballistics-shred-resonance',
+            'ballistics-overkill-concussion',
+            'chassis-shoulder-autocannon',
+            'chassis-thermal-sink-tower',
+          ],
+        },
+      }))
+        .map((c) =>
+          c.id === 'ballistics-capacitor-strike'
+            ? {
+                ...c,
+                draftPolicy: {
+                  ...c.draftPolicy,
+                  conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'tide-split-harvest', 'chassis-gearshift-surge'],
+                },
+              }
+            : c,
+        )
+        .map((c) =>
+          c.id === 'ballistics-terminal-execution'
+            ? {
+                ...c,
+                draftPolicy: {
+                  ...c.draftPolicy,
+                  conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'ballistics-skewer-rupture'],
+                },
+              }
+            : c,
+        )
+        .map((c) =>
+          c.id === 'survival-slag-plate-converter'
+            ? {
+                ...c,
+                draftPolicy: {
+                  ...c.draftPolicy,
+                  conflictsWithCardIds: [
+                    ...(c.draftPolicy.conflictsWithCardIds ?? []),
+                    'survival-ablative-plates',
+                    'survival-emergency-bulkhead',
+                  ],
+                },
+              }
+            : c,
+        ),
+    });
+    expect(clearedR78.warnings.some((w) => w.includes('cross-card shatter-breach-shrapnel-depth:'))).toBe(false);
+    expect(clearedR78.warnings.some((w) => w.includes('cross-card capacitor-strike+split-harvest:'))).toBe(false);
+    expect(clearedR78.warnings.some((w) => w.includes('cross-card capacitor-strike+gearshift-window:'))).toBe(false);
+    expect(clearedR78.warnings.some((w) => w.includes('cross-card terminal-execution+skewer-rupture:'))).toBe(false);
+    expect(clearedR78.warnings.some((w) => w.includes('cross-card slag-plate-maxhp-order-desync:'))).toBe(false);
   });
 });
