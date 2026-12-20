@@ -1941,10 +1941,12 @@ describe('M5-26: 6/6 Turret drawTurretMuzzleFlash inDangerZone Thermal Parity', 
         ).barrelGlowAlpha,
       ).toBeCloseTo(0.6, 6);
 
-      // [Audit R52-R2 #3 P1] resolveTurretThermalPalette exact 0.90 non-redline (#26) stays warm 0xf2a844 (NOT critical 0xfca474);
-      // strictly > 0.90 (0.901) switches to critical 0xfca474!
-      expect(resolveTurretThermalPalette(0.9, false, false, 0, false, false).color).toBe(0xf2a844);
-      expect(resolveTurretThermalPalette(0.901, false, false, 0, false, false).color).toBe(0xfca474);
+      // [Audit R52-R2 #3 P1 + R53B #1 P1] resolveTurretThermalPalette:
+      // - legacy 5-arg omitted: exact 0.90 stays warm 0xf2a844, strictly > 0.90 (0.901) promotes to critical 0xfca474
+      // - explicit inDangerZone=false: authoritative non-danger (e.g. widened redlineMaxRatio=0.95 + #26 at 0.92) stays warm 0xf2a844!
+      expect(resolveTurretThermalPalette(0.9, false, false, 0, false).color).toBe(0xf2a844);
+      expect(resolveTurretThermalPalette(0.901, false, false, 0, false).color).toBe(0xfca474);
+      expect(resolveTurretThermalPalette(0.92, false, false, 0, false, false).color).toBe(0xf2a844);
 
       // [Audit R52-R2 #4 P2] resolveThrottleRedlineState fails CLOSED on heatRatio = +Infinity (matching isMuzzleFlashDangerShot & soundEngine)
       const infTr = resolveThrottleRedlineState(mkThrottleIn(Number.POSITIVE_INFINITY, 0.9, false), a11yOn);

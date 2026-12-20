@@ -1972,6 +1972,36 @@ describe('M5-27 6/6 Turret playTurretFire (>90% heat) Danger-Zone High-Pressure 
         expect(eW1.playRedlineWarnPulse(1.0, 1.0)).toBe(true);
         expect(cW1.oscillators[oscDeg]!.frequency.ops[0]!.value).toBeCloseTo(1180, 3);
         eW1.dispose();
+
+        // [Audit R53B #2 P2] Legacy playFire('autocannon', heatRatio, undefined, undefined, redlineMaxRatio) &
+        // consumeSimEvents({ type: 'fire', weaponId: 'autocannon', heatRatio, redlineMaxRatio }) MUST honor widened redlineMaxRatio!
+        const { ctx: cAc1, engine: eAc1 } = createUnlockedHarness({ seed: 0x53b201 });
+        expect(eAc1.playFire('autocannon', 0.93, undefined, undefined, 0.95)).toBe(true);
+        expect(cAc1.oscillators.length, 'R53B-2 direct playFire(autocannon, 0.93, ..., 0.95) emits 2-osc redline overtone').toBe(2);
+        cAc1.advanceTime(0.2);
+        const oscAcBefore96 = cAc1.oscillators.length;
+        expect(eAc1.playFire('autocannon', 0.96, undefined, undefined, 0.95)).toBe(true);
+        expect(
+          cAc1.oscillators.length - oscAcBefore96,
+          'R53B-2 direct playFire(autocannon, 0.96, ..., 0.95) outside widened redline emits 1 osc',
+        ).toBe(1);
+        cAc1.advanceTime(0.2);
+        const oscAcBeforeEv = cAc1.oscillators.length;
+        eAc1.consumeSimEvents([
+          { type: 'fire', weaponId: 'autocannon', heatRatio: 0.93, redlineMaxRatio: 0.95 },
+        ]);
+        expect(
+          cAc1.oscillators.length - oscAcBeforeEv,
+          'R53B-2 consumeSimEvents(autocannon, 0.93, max=0.95) emits 2-osc redline overtone',
+        ).toBe(2);
+        cAc1.advanceTime(0.2);
+        const oscAcBeforeBad = cAc1.oscillators.length;
+        expect(eAc1.playFire('autocannon', 0.93, undefined, undefined, Number.NaN)).toBe(true);
+        expect(
+          cAc1.oscillators.length - oscAcBeforeBad,
+          'R53B-2 non-finite redlineMaxRatio falls back to 0.90 (0.93 outside redline -> 1 osc)',
+        ).toBe(1);
+        eAc1.dispose();
       }
     });
   });

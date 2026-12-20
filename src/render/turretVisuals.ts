@@ -1637,15 +1637,17 @@ function fillTurretThermalPalette(
   flashVisible: boolean,
   flashIntensity: number,
   overheated = false,
-  inDangerZone = false,
+  inDangerZone?: boolean,
 ): MutableTurretThermalVisualTone {
   const h = clamp01(finiteOr(heatRatio, 0));
   const effFlash = quantizeTurretFlash(effectiveFlash(flashVisible, flashIntensity));
   const overheatedActive = overheated === true;
   const redlineActive = inRedline === true;
-  const dangerActive = inDangerZone === true;
+  const dangerActive =
+    inDangerZone === true ||
+    (inDangerZone === undefined && !redlineActive && h > DEFAULT_REDLINE_MAX_RATIO);
 
-  if (overheatedActive || dangerActive || (!redlineActive && h > DEFAULT_REDLINE_MAX_RATIO)) {
+  if (overheatedActive || dangerActive) {
     out.color = lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_CRITICAL_FLASH, effFlash);
     out.alpha = lerp(0.84, 0.96, effFlash);
     out.accentColor = lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash);
@@ -1686,7 +1688,7 @@ export function resolveTurretThermalPalette(
   flashVisible: boolean,
   flashIntensity: number,
   overheated = false,
-  inDangerZone = false,
+  inDangerZone?: boolean,
 ): TurretThermalVisualTone {
   return fillTurretThermalPalette(
     { color: 0, alpha: 0, accentColor: 0, accentAlpha: 0 },
@@ -1829,7 +1831,7 @@ export function drawTurretBarrelProfile(
   flashIntensity: number,
   overheated = false,
   clipBounds?: TurretClipBounds,
-  inDangerZone = false,
+  inDangerZone?: boolean,
 ): void {
   if (
     !isUsableTurretGraphics(g) ||
@@ -1891,7 +1893,7 @@ export function drawTurretBarrelProfile(
       flashVisible,
       flashIntensity,
       overheatedActive,
-      dangerActive,
+      inDangerZone,
     );
     const hotTint = overheatedActive
       ? 0.62
@@ -3639,7 +3641,7 @@ const MUZZLE_CORE_NORMAL_HEX = 0xffffff;
 const MUZZLE_CORE_REDLINE_HEX = 0xfde047;
 const MUZZLE_EMBER_NORMAL_HEX = 0xd99226;
 const MUZZLE_EMBER_REDLINE_HEX = 0xe87a38;
-/** Scorching coral-crimson-orange danger-zone muzzle flash ramp (`heat >= 90%`, non-overheated; pureWhite255 = 0, WCAG >= 3.08:1 bare & >= 7.85:1 backed). */
+/** Scorching coral-crimson-orange danger-zone muzzle flash ramp (`heat > 90%`, non-overheated; pureWhite255 = 0, WCAG >= 3.08:1 bare & >= 7.85:1 backed). */
 export const MUZZLE_EMBER_DANGER_HEX = 0xfea88c;
 export const MUZZLE_OUTER_DANGER_HEX = 0xfec0a4;
 export const MUZZLE_CORE_DANGER_HEX = 0xfee2cc;

@@ -798,13 +798,15 @@ function minTriangleNormalClearance(backing: RecordedTri, fg: RecordedTri): numb
 describe('M5-19: 5 Specialized Turrets inDangerZone Barrel Visual Parity', () => {
   it('1. resolveTurretThermalPalette promotes inDangerZone=true to WCAG-certified THERMAL_CRITICAL while preserving 100% bit-exact backward compatibility when omitted or false', () => {
     // 1A. Default / false backward compatibility across every thermal regime & Flash tier
+    // [R53B #1 P1] Legacy 5-arg omitted (undefined) preserves h > 0.90 && !inRedline critical fallback,
+    // while explicit inDangerZone=false honors authoritative caller state (e.g. widened redlineMaxRatio=0.95 + #26 suppressed redline).
     const regimes = [
       { label: 'cool', heat: 0.15, inRedline: false, overheated: false },
       { label: 'warm', heat: 0.6, inRedline: false, overheated: false },
       { label: 'redline-mid', heat: 0.8, inRedline: true, overheated: false },
       { label: 'redline-edge', heat: 0.9, inRedline: true, overheated: false },
       { label: 'redline-widened', heat: 0.94, inRedline: true, overheated: false },
-      { label: 'critical-non-redline', heat: 0.95, inRedline: false, overheated: false },
+      { label: 'non-redline-edge90', heat: 0.9, inRedline: false, overheated: false },
       { label: 'overheated', heat: 1.0, inRedline: false, overheated: true },
     ] as const;
 
@@ -830,6 +832,15 @@ describe('M5-19: 5 Specialized Turrets inDangerZone Barrel Visual Parity', () =>
         expect(omitted.accentAlpha).toBeLessThan(MAX_SAFE_ALPHA_CEILING);
       }
     }
+
+    // [R53B #1 P1] Above 0.90 with inRedline=false & overheated=false:
+    // - legacy 5-arg omitted (undefined) promotes to THERMAL_CRITICAL (backward compat),
+    // - explicit inDangerZone=false stays THERMAL_WARM (0xf2a844 @ 0% flash, alpha 0.78) so widened redline + #26 never split-brains!
+    const legacyCrit92 = resolveTurretThermalPalette(0.92, false, false, 0, false);
+    const explicitSafe92 = resolveTurretThermalPalette(0.92, false, false, 0, false, false);
+    const warmRef = resolveTurretThermalPalette(0.6, false, false, 0, false, false);
+    expect(legacyCrit92.color, 'R53B-1 legacy omitted 0.92 promotes to THERMAL_CRITICAL').toBe(THERMAL_CRITICAL_STEADY);
+    expect(explicitSafe92, 'R53B-1 explicit inDangerZone=false at 0.92 stays THERMAL_WARM').toEqual(warmRef);
 
     // 1B. inDangerZone=true inside redline (h=0.90 and widened h=0.94) promotes to THERMAL_CRITICAL
     for (const heat of [0.9, 0.94] as const) {
@@ -1388,6 +1399,23 @@ describe('M5-19: 5 Specialized Turrets inDangerZone Barrel Visual Parity', () =>
       expect(
         trisWidenedSub.some((t) => t.color === SHROUD_DANGER),
         `${spec.id} widened h=91<max=94: does NOT prematurely enter danger shroud`,
+      ).toBe(false);
+
+      // Case D2: [R53B #1 P1] Widened redline + #26 suppressed redline (redlineMaxRatio=0.95, inRedlineZone=false, h=0.92 <= 0.95):
+      // AshtideScene passes explicit inDangerZone=false -> all 5 specialized barrels stay warm (ZERO SHROUD_DANGER, ZERO THERMAL_CRITICAL)!
+      const trisWidenedSuppressed = renderAt({
+        heat: 92,
+        inRedlineZone: false,
+        redlineMaxRatio: 0.95,
+        overheated: false,
+      });
+      expect(
+        trisWidenedSuppressed.some((t) => t.color === SHROUD_DANGER),
+        `${spec.id} R53B-1 widened+suppressed h=92<=max=95: zero SHROUD_DANGER`,
+      ).toBe(false);
+      expect(
+        trisWidenedSuppressed.some((t) => t.color === THERMAL_CRITICAL_STEADY),
+        `${spec.id} R53B-1 widened+suppressed h=92<=max=95: zero THERMAL_CRITICAL_STEADY (no split-brain)`,
       ).toBe(false);
 
       // Case E: Overheated (h=1.0, overheated=true) -> overheated shroud 0x7b3f3a (strictly distinct from danger 0x78413c)
