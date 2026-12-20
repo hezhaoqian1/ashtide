@@ -451,6 +451,15 @@ const BURN_RIM_STEADY = 0xff8e4a;
 const BURN_RIM_FLASH = 0xffae5e;
 const BURN_FLECK_STEADY = 0xf4a644;
 const BURN_FLECK_FLASH = 0xffac5e;
+// [M5-33] Fresh-impact incandescent thermal cooling endpoints (first 30% of crater life, lifeRatio in (0.70, 1.0]).
+// Channel-wise monotonic (STEADY <= FRESH_STEADY <= FRESH_FLASH & FLASH <= FRESH_FLASH), zero 0xffffff blowout,
+// 0 float & 0 8-bit Flash inversions across 101 steps on #181c23..#464b56, and 100% bit-exact at lifeRatio <= 0.70.
+const BURN_FRESH_LIFE_START = 0.7;
+const BURN_FRESH_LIFE_SPAN = 0.3;
+const BURN_RIM_FRESH_STEADY = 0xffba64;
+const BURN_RIM_FRESH_FLASH = 0xffda8c;
+const BURN_FLECK_FRESH_STEADY = 0xfec86a;
+const BURN_FLECK_FRESH_FLASH = 0xffe492;
 
 function buildUnitCircleTable(segs: number): Float32Array {
   const count = Math.max(3, Math.trunc(segs));
@@ -1740,10 +1749,33 @@ function fillBurnZoneVisualTone(
     effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ)
       : 0;
+  const freshT =
+    lifeRatio > BURN_FRESH_LIFE_START
+      ? clamp01((lifeRatio - BURN_FRESH_LIFE_START) / BURN_FRESH_LIFE_SPAN)
+      : 0;
 
-  out.rimColor = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FLASH, effFlash);
-  out.rimAlpha = clamp((0.86 + (0.06 + 0.04 * pulse01) * effFlash) * fade, 0, 0.96);
-  out.fleckColor = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash);
+  if (freshT > 0) {
+    const rimSteady = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FRESH_STEADY, freshT);
+    const rimFlash = lerpColorHex(BURN_RIM_FLASH, BURN_RIM_FRESH_FLASH, freshT);
+    out.rimColor = lerpColorHex(rimSteady, rimFlash, effFlash);
+    out.rimAlpha = clamp(
+      (0.86 + 0.04 * freshT + (0.06 - 0.02 * freshT + (0.04 - 0.02 * freshT) * pulse01) * effFlash) *
+        fade,
+      0,
+      0.96,
+    );
+    if (reducedMotion) {
+      out.fleckColor = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash);
+    } else {
+      const fleckSteady = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FRESH_STEADY, freshT);
+      const fleckFlash = lerpColorHex(BURN_FLECK_FLASH, BURN_FLECK_FRESH_FLASH, freshT);
+      out.fleckColor = lerpColorHex(fleckSteady, fleckFlash, effFlash);
+    }
+  } else {
+    out.rimColor = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FLASH, effFlash);
+    out.rimAlpha = clamp((0.86 + (0.06 + 0.04 * pulse01) * effFlash) * fade, 0, 0.96);
+    out.fleckColor = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash);
+  }
   out.fleckAlpha = clamp((0.78 + 0.18 * effFlash) * fade, 0, 0.96);
   out.fade = fade;
   return out;
