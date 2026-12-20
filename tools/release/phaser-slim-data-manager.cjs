@@ -94,10 +94,14 @@ slimUnsupported.attachPruned(
 
 Object.defineProperties(DataManager.prototype, {
     freeze: {
+        enumerable: true,
+        configurable: true,
         get () { return this._frozen; },
         set (value) { this._frozen = Boolean(value); }
     },
     count: {
+        enumerable: true,
+        configurable: true,
         get () { return 0; }
     }
 });
