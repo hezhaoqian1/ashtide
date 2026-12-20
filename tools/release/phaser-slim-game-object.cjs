@@ -145,19 +145,26 @@ var GameObject = new Class({
 
         try
         {
-            try
+            if (this.preDestroy)
             {
-                if (this.preDestroy)
+                try
                 {
                     this.preDestroy.call(this);
                 }
+                catch (err)
+                {
+                    hasErr = true;
+                    firstErr = err;
+                }
+            }
 
+            try
+            {
                 this.emit(Events.DESTROY, this, fromScene);
             }
             catch (err)
             {
-                hasErr = true;
-                firstErr = err;
+                if (!hasErr) { hasErr = true; firstErr = err; }
             }
 
             try
