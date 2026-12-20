@@ -8371,9 +8371,10 @@ function fireTurretVolley(
       : 0;
 
   const volleyStartProjIdx = state.projectiles.length;
-  const coldPierceCenterIdx = Math.floor((count - 1) / 2);
+  // [R168-4] Unified center-pellet index shared by #07 coldPierceBonus and #43 Pain Shackle isSplitSideBeam.
+  const volleyCenterIdx = Math.floor((count - 1) / 2);
   for (let i = 0; i < count; i += 1) {
-    const pelletColdBorePierceBonus = i === coldPierceCenterIdx ? coldBorePierceBonus : 0;
+    const pelletColdBorePierceBonus = i === volleyCenterIdx ? coldBorePierceBonus : 0;
     let spreadOffset = 0;
     if (count === 1) {
       if (effectiveSpreadRad > 0) {
@@ -8510,7 +8511,7 @@ function fireTurretVolley(
         ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
         ...(state.expansionMods?.hasPainShackle === true &&
         count > 1 &&
-        i !== Math.floor(count / 2)
+        i !== volleyCenterIdx
           ? { isSplitSideBeam: true }
           : {}),
         ...(stampedGearshiftCrit > 0 ? { gearshiftBonusCrit: stampedGearshiftCrit } : {}),
@@ -8679,7 +8680,7 @@ function fireTurretVolley(
         ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
         ...(state.expansionMods?.hasPainShackle === true &&
         count > 1 &&
-        i !== Math.floor(count / 2)
+        i !== volleyCenterIdx
           ? { isSplitSideBeam: true }
           : {}),
         ...(stampedGearshiftCrit > 0 ? { gearshiftBonusCrit: stampedGearshiftCrit } : {}),
@@ -8768,7 +8769,7 @@ function fireTurretVolley(
       ...(shotVolleyAimAngle !== undefined ? { volleyAimAngle: shotVolleyAimAngle } : {}),
       ...(state.expansionMods?.hasPainShackle === true &&
       count > 1 &&
-      i !== Math.floor(count / 2)
+      i !== volleyCenterIdx
         ? { isSplitSideBeam: true }
         : {}),
       ...(stampedGearshiftCrit > 0 ? { gearshiftBonusCrit: stampedGearshiftCrit } : {}),
