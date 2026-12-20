@@ -530,6 +530,156 @@ describe('tools/release/changelog.ts deterministic git categorization & renderin
       expect(changelog).toContain('fix(boss): clamp entrance engage depth');
     });
   }, 30_000);
+
+  it('[R175-5] validateGitRef rejects control characters before trimming, leading ^/~/slash/dash/dot/plus, and //', () => {
+    // Valid refs still accepted (including regular space trimming & @ / ~ / ^ / + in valid positions)
+    expect(validateGitRef('HEAD', 'to')).toBe('HEAD');
+    expect(validateGitRef('  HEAD  ', 'to')).toBe('HEAD');
+    expect(validateGitRef('HEAD~1', 'from')).toBe('HEAD~1');
+    expect(validateGitRef('HEAD^2', 'from')).toBe('HEAD^2');
+    expect(validateGitRef('@', 'to')).toBe('@');
+    expect(validateGitRef('@~1', 'from')).toBe('@~1');
+    expect(validateGitRef('refs/heads/main', 'to')).toBe('refs/heads/main');
+    expect(validateGitRef('v0.1.0+rc1', 'from')).toBe('v0.1.0+rc1');
+    expect(validateGitRef('_release/v1.0', 'from')).toBe('_release/v1.0');
+
+    // Control characters MUST be rejected BEFORE .trim() strips leading/trailing \t, \n, \r, \v, \f
+    for (const ctrlRef of [
+      'HEAD\n',
+      '\nHEAD',
+      'HEAD\r',
+      '\r\nHEAD',
+      '\tHEAD',
+      'HEAD\t',
+      'HEAD\0',
+      'v0.1.0\x1f',
+      'v0.1.0\x7f',
+    ]) {
+      expect(() => validateGitRef(ctrlRef, 'from'), `expected control-char reject for ${JSON.stringify(ctrlRef)}`).toThrow(
+        /Invalid git from ref/,
+      );
+      expect(() => validateGitRef(ctrlRef, 'from'), `expected control-char reason for ${JSON.stringify(ctrlRef)}`).toThrow(
+        /control characters/i,
+      );
+    }
+
+    // Disallowed leading characters (^, ~, /, -, ., +), trailing dot/slash (preventing git `...` smuggling), and consecutive slashes (//) MUST be rejected
+    for (const badRef of [
+      '^HEAD',
+      '^v0.1.0',
+      '~1',
+      '/refs/heads/main',
+      '/HEAD',
+      '-n0',
+      '.hidden',
+      '+v1',
+      'refs//heads/main',
+      'a//b',
+      'v0.1.0.',
+      'HEAD.',
+      'refs/heads/',
+    ]) {
+      expect(() => validateGitRef(badRef, 'to'), `expected reject for ${JSON.stringify(badRef)}`).toThrow(
+        /Invalid git to ref/,
+      );
+    }
+  });
+
+  it('[R175-3] assertSafeChangelogWritePath validates ambientBaseDir and refuses poisoned TMPDIR/TEMP/TMP symlink bypasses', () => {
+    // ambientBaseDir validation when explicitly provided
+    for (const [badBase, reasonPattern] of [
+      ['', /non-empty/i],
+      ['   ', /non-empty/i],
+      ['/tmp/bad\0dir', /control characters/i],
+      ['/tmp/bad\ndir', /control characters/i],
+      ['/tmp/bad\rdir', /control characters/i],
+      ['/tmp/bad\tdir', /control characters/i],
+      ['/tmp/bad\x7fdir', /control characters/i],
+      ['\\\\?\\C:\\tmp', /device or verbatim/i],
+      ['\\\\.\\pipe\\base', /device or verbatim/i],
+      ['//?/D:/tmp', /device or verbatim/i],
+      ['C:rel\\base', /drive-relative/i],
+      ['D:sub', /drive-relative/i],
+    ] as const) {
+      expect(
+        () => assertSafeChangelogWritePath('NOTES.md', badBase),
+        `expected reject for ambientBaseDir=${JSON.stringify(badBase)}`,
+      ).toThrow(reasonPattern);
+    }
+
+    withTempDir('ashtide-rel-r175-3-chg-', (sandbox) => {
+      const repoDir = join(sandbox, 'repo');
+      const outsideDir = join(sandbox, 'outside');
+      mkdirSync(repoDir, { recursive: true });
+      mkdirSync(outsideDir, { recursive: true });
+      const linkPath = join(repoDir, 'link-out');
+      symlinkSync(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+
+      // Workspace-local absolute TMPDIR/TEMP/TMP pointing at (or inside) a repo symlink MUST NOT whitelist it
+      const prevTemp = process.env.TEMP;
+      const prevTmp = process.env.TMP;
+      const prevTmpdir = process.env.TMPDIR;
+      try {
+        for (const poisonedTmp of [linkPath, join(linkPath, 'nested')]) {
+          process.env.TEMP = poisonedTmp;
+          process.env.TMP = poisonedTmp;
+          process.env.TMPDIR = poisonedTmp;
+          expect(
+            () => assertSafeChangelogWritePath('link-out/NOTES.md', repoDir),
+            `expected symlink rejection with TEMP=${poisonedTmp}`,
+          ).toThrow(/Invalid --write path.*symbolic link/i);
+        }
+      } finally {
+        if (prevTemp === undefined) delete process.env.TEMP;
+        else process.env.TEMP = prevTemp;
+        if (prevTmp === undefined) delete process.env.TMP;
+        else process.env.TMP = prevTmp;
+        if (prevTmpdir === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = prevTmpdir;
+      }
+
+      // Relative TMPDIR/TEMP/TMP = 'link-out' in a child process with cwd=repoDir MUST NOT whitelist symlink
+      const childEnv: NodeJS.ProcessEnv = {};
+      for (const [k, v] of Object.entries(process.env)) {
+        if (v === undefined) continue;
+        const upper = k.toUpperCase();
+        if (upper === 'TEMP' || upper === 'TMP' || upper === 'TMPDIR') continue;
+        childEnv[k] = v;
+      }
+      childEnv.TEMP = 'link-out';
+      childEnv.TMP = 'link-out';
+      childEnv.TMPDIR = 'link-out';
+      const changelogModPath = resolve(CONFIG_ROOT, 'tools', 'release', 'changelog.ts');
+      const relTmpChild = spawnSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import { pathToFileURL } from 'node:url';
+           const mod = await import(pathToFileURL(process.argv[1]).href);
+           mod.assertSafeChangelogWritePath(process.argv[2]);`,
+          changelogModPath,
+          'link-out/NOTES.md',
+        ],
+        {
+          cwd: repoDir,
+          env: childEnv,
+          encoding: 'utf8',
+          stdio: 'pipe',
+          windowsHide: true,
+          timeout: 15_000,
+        },
+      );
+      expect(relTmpChild.status).not.toBe(0);
+      expect(relTmpChild.stderr).toMatch(/Invalid --write path.*symbolic link/i);
+      expect(existsSync(join(outsideDir, 'NOTES.md'))).toBe(false);
+
+      // Positive regression guard: normal write path inside repoDir under system tmpdir() succeeds
+      expect(assertSafeChangelogWritePath('out/NOTES.md', repoDir)).toBe(
+        resolve(repoDir, 'out', 'NOTES.md'),
+      );
+    });
+  });
 });
 
 describe('tools/release/package.ts & verify.ts deterministic packaging, checksums & HTTP verification', () => {
@@ -1345,7 +1495,9 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         }),
       ).toThrow(/collides with reserved release metadata/);
 
-      // [DEF-08b] Canonical symlink/junction overlap between stageDir and distDir must be rejected BEFORE wiping distDir
+      // [DEF-08b & R175-1] Canonical symlink/junction overlap between stageDir and distDir must be rejected BEFORE wiping distDir:
+      // - External symlink releaseDir outside projectRoot is rejected immediately by resolveOutDirSafe (R175-1)
+      // - Symlinked ambient projectRoot whose lexical stageDir aliases real distDir is rejected by canonical overlap guard (DEF-08b)
       withTempDir('ashtide-rel-canon-overlap-', (extRoot) => {
         const realRelBase = join(extRoot, 'real-root', 'work', 'release');
         const realOverlapDist = join(realRelBase, identity.artifactSlug);
@@ -1360,6 +1512,13 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
           assembleReleasePackage(repoDir, {
             distDir: realOverlapDist,
             releaseDir: join(linkRoot, 'work', 'release'),
+            identity,
+          }),
+        ).toThrow(/traversing symbolic link/i);
+        expect(() =>
+          assembleReleasePackage(join(linkRoot, 'work'), {
+            distDir: realOverlapDist,
+            releaseDir: 'release',
             identity,
           }),
         ).toThrow(/must not overlap dist directory/);
