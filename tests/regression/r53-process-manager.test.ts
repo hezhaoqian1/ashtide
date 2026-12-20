@@ -2261,7 +2261,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(handle.port).toBe(boundPort);
       expect(handle.reusePath).toBe('preexisting');
       expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
-      expect(elapsedMs).toBeLessThan(1_000);
+      // [R107-5] Preexisting reuse executes sync computePhaserSlimFingerprint + TCP (400ms) +
+      // HTTP (2000ms) probe budgets; keep a non-flaky upper bound under parallel Windows Vitest
+      // load matching sibling r53 tests while preserving all deterministic zero-spawn invariants.
+      expect(elapsedMs).toBeLessThan(4_000);
       await handle.stop();
     } finally {
       await existingServer?.close();
@@ -11015,25 +11018,75 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   }, 10_000);
 
-  it('[R102-4][R105-4] launchHeadlessChrome awaits bounded stderr drain after exit before flushing TextDecoder (DI race + listener detach + stuck-pipe cap)', async () => {
+  it('[R102-4][R105-4][R107-5] launchHeadlessChrome awaits bounded stderr drain after exit before flushing TextDecoder (DI race + listener detach + stuck-pipe cap)', async () => {
+    type StreamDataListener = (chunk: string | Uint8Array) => void;
+    type StreamLifecycleListener = () => void;
+    type StreamEventListener = StreamDataListener | StreamLifecycleListener;
+
     interface FakeReadableStream {
       readableEnded: boolean;
       destroyed: boolean;
-      on(event: 'data', listener: (chunk: string | Uint8Array) => void): FakeReadableStream;
-      once(event: 'end' | 'close', listener: () => void): FakeReadableStream;
-      off(event: 'end' | 'close', listener: () => void): FakeReadableStream;
-      removeListener(event: 'end' | 'close', listener: () => void): FakeReadableStream;
+      on(event: 'data', listener: StreamDataListener): FakeReadableStream;
+      once(event: 'end' | 'close', listener: StreamLifecycleListener): FakeReadableStream;
+      off?(event: 'data' | 'end' | 'close', listener: StreamEventListener): FakeReadableStream;
+      removeListener(
+        event: 'data' | 'end' | 'close',
+        listener: StreamEventListener,
+      ): FakeReadableStream;
+      getDataListenerCount(): number;
       getEndListenerCount(): number;
       getCloseListenerCount(): number;
+      getOffCallCount(): number;
+      getRemoveListenerCallCount(): number;
       emitData(chunk: string | Uint8Array): void;
       emitEnd(): void;
       emitClose(): void;
     }
 
-    const createFakeReadableStream = (): FakeReadableStream => {
-      const dataListeners = new Set<(chunk: string | Uint8Array) => void>();
-      const endListeners = new Set<() => void>();
-      const closeListeners = new Set<() => void>();
+    const createFakeReadableStream = (
+      options?: { readonly omitOff?: boolean },
+    ): FakeReadableStream => {
+      const dataListeners = new Set<StreamDataListener>();
+      const endListeners = new Set<StreamLifecycleListener>();
+      const closeListeners = new Set<StreamLifecycleListener>();
+      let offCallCount = 0;
+      let removeListenerCallCount = 0;
+
+      const detach = (
+        event: 'data' | 'end' | 'close',
+        listener: StreamEventListener,
+        via: 'off' | 'removeListener',
+      ): void => {
+        if (via === 'off') {
+          offCallCount += 1;
+        } else {
+          removeListenerCallCount += 1;
+        }
+        if (event === 'data') {
+          dataListeners.delete(listener as StreamDataListener);
+        } else if (event === 'end') {
+          endListeners.delete(listener as StreamLifecycleListener);
+        } else {
+          closeListeners.delete(listener as StreamLifecycleListener);
+        }
+      };
+
+      const offFn = (
+        event: 'data' | 'end' | 'close',
+        listener: StreamEventListener,
+      ): FakeReadableStream => {
+        detach(event, listener, 'off');
+        return stream;
+      };
+
+      const removeListenerFn = (
+        event: 'data' | 'end' | 'close',
+        listener: StreamEventListener,
+      ): FakeReadableStream => {
+        detach(event, listener, 'removeListener');
+        return stream;
+      };
+
       const stream: FakeReadableStream = {
         readableEnded: false,
         destroyed: false,
@@ -11051,22 +11104,22 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           }
           return stream;
         },
-        off(event, listener) {
-          if (event === 'end') {
-            endListeners.delete(listener);
-          } else {
-            closeListeners.delete(listener);
-          }
-          return stream;
-        },
-        removeListener(event, listener) {
-          return stream.off(event, listener);
+        removeListener: removeListenerFn,
+        ...(options?.omitOff === true ? {} : { off: offFn }),
+        getDataListenerCount() {
+          return dataListeners.size;
         },
         getEndListenerCount() {
           return endListeners.size;
         },
         getCloseListenerCount() {
           return closeListeners.size;
+        },
+        getOffCallCount() {
+          return offCallCount;
+        },
+        getRemoveListenerCallCount() {
+          return removeListenerCallCount;
         },
         emitData(chunk) {
           for (const listener of [...dataListeners]) {
@@ -11112,7 +11165,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       onExitListenerAttached: (child: FakeChildProcess) => void,
       options?: { readonly omitOff?: boolean },
     ): FakeChildProcess => {
-      const fakeStderr = createFakeReadableStream();
+      const fakeStderr = createFakeReadableStream(options);
       const exitListeners = new Set<ChildExitCloseListener>();
       const errorListeners = new Set<ChildErrorListener>();
       const closeListeners = new Set<ChildExitCloseListener>();
@@ -11375,6 +11428,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(raceChild!.getCloseOffCallCount()).toBe(0);
       expect(raceChild!.getCloseRemoveListenerCallCount()).toBe(0);
       expect(raceChild!.getCloseDetachedCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getDataListenerCount()).toBe(1);
       expect(raceChild!.fakeStderr.getEndListenerCount()).toBe(1);
       expect(raceChild!.fakeStderr.getCloseListenerCount()).toBe(1);
 
@@ -11387,8 +11441,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(raceChild!.getCloseRemoveListenerCallCount()).toBe(0);
       expect(raceChild!.getCloseDetachedCount()).toBe(1);
       expect(raceChild!.getExitListenerCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getDataListenerCount()).toBe(0);
       expect(raceChild!.fakeStderr.getEndListenerCount()).toBe(0);
       expect(raceChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getOffCallCount()).toBeGreaterThanOrEqual(3);
+      expect(raceChild!.fakeStderr.getRemoveListenerCallCount()).toBe(0);
 
       // Subsequent stream/child 'close' events must remain harmless no-ops.
       raceChild!.fakeStderr.emitClose();
@@ -11399,6 +11456,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       await flushMicrotasks(16);
       expect(raceSettled).toBe(true);
       await raceCompletion;
+      expect(raceChild!.fakeStderr.getDataListenerCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getEndListenerCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+      expect(raceChild!.getCloseListenerCount()).toBe(0);
       expect(raceTimeoutSignal.aborted).toBe(false);
       expect(caughtRaceError).toBeInstanceOf(Error);
       const raceMessage = caughtRaceError instanceof Error ? caughtRaceError.message : '';
@@ -11454,6 +11515,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(fallbackChild!.getCloseOffCallCount()).toBe(0);
       expect(fallbackChild!.getCloseRemoveListenerCallCount()).toBe(0);
       expect(fallbackChild!.getCloseDetachedCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getDataListenerCount()).toBe(1);
       expect(fallbackChild!.fakeStderr.getEndListenerCount()).toBe(1);
       expect(fallbackChild!.fakeStderr.getCloseListenerCount()).toBe(1);
 
@@ -11464,8 +11526,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(fallbackChild!.getCloseRemoveListenerCallCount()).toBe(1);
       expect(fallbackChild!.getCloseDetachedCount()).toBe(1);
       expect(fallbackChild!.getExitListenerCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getDataListenerCount()).toBe(0);
       expect(fallbackChild!.fakeStderr.getEndListenerCount()).toBe(0);
       expect(fallbackChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getOffCallCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getRemoveListenerCallCount()).toBeGreaterThanOrEqual(3);
 
       fallbackChild!.fakeStderr.emitClose();
       fallbackChild!.emitClose(1, null);
@@ -11475,6 +11540,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       await flushMicrotasks(16);
       expect(fallbackSettled).toBe(true);
       await fallbackCompletion;
+      expect(fallbackChild!.fakeStderr.getDataListenerCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getEndListenerCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+      expect(fallbackChild!.getCloseListenerCount()).toBe(0);
       expect(fallbackTimeoutSignal.aborted).toBe(false);
       expect(caughtFallbackError).toBeInstanceOf(Error);
       const fallbackMessage =
@@ -11537,6 +11606,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(stuckSettled).toBe(false);
       expect(stuckChild!.getExitListenerCount()).toBe(0);
       expect(stuckChild!.getCloseListenerCount()).toBe(1);
+      expect(stuckChild!.getCloseOffCallCount()).toBe(0);
+      expect(stuckChild!.getCloseRemoveListenerCallCount()).toBe(0);
+      expect(stuckChild!.getCloseDetachedCount()).toBe(0);
+      expect(stuckChild!.fakeStderr.getDataListenerCount()).toBe(1);
       expect(stuckChild!.fakeStderr.getEndListenerCount()).toBe(1);
       expect(stuckChild!.fakeStderr.getCloseListenerCount()).toBe(1);
 
@@ -11552,8 +11625,22 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(stuckProfileDir).not.toBeNull();
       expect(existsSync(stuckProfileDir!)).toBe(false);
 
+      // [R107-5] IMMEDIATELY after bounded drain cap rejection — and BEFORE any late stream or
+      // child events fire — ALL stderr ('data'/'end'/'close') and child ('close') listeners must
+      // already be detached so stuck pipes never leak listeners.
+      expect(stuckChild!.fakeStderr.getDataListenerCount()).toBe(0);
+      expect(stuckChild!.fakeStderr.getEndListenerCount()).toBe(0);
+      expect(stuckChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+      expect(stuckChild!.fakeStderr.getOffCallCount()).toBeGreaterThanOrEqual(3);
+      expect(stuckChild!.fakeStderr.getRemoveListenerCallCount()).toBe(0);
+      expect(stuckChild!.getCloseListenerCount()).toBe(0);
+      expect(stuckChild!.getCloseOffCallCount()).toBe(1);
+      expect(stuckChild!.getCloseRemoveListenerCallCount()).toBe(0);
+      expect(stuckChild!.getCloseDetachedCount()).toBe(1);
+      expect(stuckChild!.getExitListenerCount()).toBe(0);
+
       // Post-cap late chunk2 / end / close idempotency: neither synchronous throws nor
-      // unhandled rejections may occur, and remaining stream/child listeners detach cleanly.
+      // unhandled rejections may occur, and remaining stream/child listeners stay detached cleanly.
       interface ProcessUnhandledRejectionEmitter {
         on(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
         off(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
@@ -11569,6 +11656,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           stuckChild!.fakeStderr.emitData(lateChunk2);
           stuckChild!.fakeStderr.emitEnd();
         }).not.toThrow();
+        expect(stuckChild!.fakeStderr.getDataListenerCount()).toBe(0);
         expect(stuckChild!.getCloseListenerCount()).toBe(0);
         expect(stuckChild!.getCloseOffCallCount()).toBe(1);
         expect(stuckChild!.getCloseDetachedCount()).toBe(1);
@@ -11588,6 +11676,90 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(postCapStuckMessage).not.toContain('late-after-cap');
       } finally {
         rejectionProcess.off('unhandledRejection', onUnhandledRejection);
+      }
+
+      // 2b. [R107-5] Signal-aborted stuck-pipe drain with removeListener() fallback ({ omitOff: true }):
+      //     aborting options.signal during awaitBoundedDrain detaches ALL stderr ('data'/'end'/'close')
+      //     and child ('close') listeners immediately before any late events fire.
+      let abortChild: FakeChildProcess | null = null;
+      let caughtAbortError: unknown = null;
+      let abortSettled = false;
+      let abortProfileDir: string | null = null;
+      const drainAbortController = new AbortController();
+
+      const abortPromise = launchHeadlessChrome({
+        chromePath: fakeChromePath,
+        tmpRoot: chromeTmpRoot,
+        debugPort: 0,
+        signal: drainAbortController.signal,
+        spawnProcess: (_command, args) => {
+          const userDataArg = args.find((arg) => arg.startsWith('--user-data-dir='));
+          if (userDataArg !== undefined) {
+            abortProfileDir = userDataArg.slice('--user-data-dir='.length);
+          }
+          return createFakeChild(
+            (child) => {
+              abortChild = child;
+              child.fakeStderr.emitData(stuckBytes);
+              child.emitExit(1, null);
+            },
+            { omitOff: true },
+          );
+        },
+      });
+      const abortCompletion = abortPromise.then(
+        () => {
+          abortSettled = true;
+        },
+        (err: unknown) => {
+          caughtAbortError = err;
+          abortSettled = true;
+        },
+      );
+
+      await flushMicrotasks(16);
+      expect(abortChild).not.toBeNull();
+      expect(abortSettled).toBe(false);
+      expect(abortChild!.fakeStderr.getDataListenerCount()).toBe(1);
+      expect(abortChild!.fakeStderr.getEndListenerCount()).toBe(1);
+      expect(abortChild!.fakeStderr.getCloseListenerCount()).toBe(1);
+      expect(abortChild!.getCloseListenerCount()).toBe(1);
+
+      drainAbortController.abort(new Error('r107-5 chrome drain abort'));
+      await abortCompletion;
+      expect(abortSettled).toBe(true);
+      expect(caughtAbortError).toBeInstanceOf(Error);
+      expect(abortProfileDir).not.toBeNull();
+      expect(existsSync(abortProfileDir!)).toBe(false);
+
+      expect(abortChild!.fakeStderr.getDataListenerCount()).toBe(0);
+      expect(abortChild!.fakeStderr.getEndListenerCount()).toBe(0);
+      expect(abortChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+      expect(abortChild!.fakeStderr.getOffCallCount()).toBe(0);
+      expect(abortChild!.fakeStderr.getRemoveListenerCallCount()).toBeGreaterThanOrEqual(3);
+      expect(abortChild!.getCloseListenerCount()).toBe(0);
+      expect(abortChild!.getCloseOffCallCount()).toBe(0);
+      expect(abortChild!.getCloseRemoveListenerCallCount()).toBe(1);
+      expect(abortChild!.getCloseDetachedCount()).toBe(1);
+      expect(abortChild!.getExitListenerCount()).toBe(0);
+
+      const abortUnhandledRejections: unknown[] = [];
+      const onAbortUnhandledRejection = (reason: unknown): void => {
+        abortUnhandledRejections.push(reason);
+      };
+      rejectionProcess.on('unhandledRejection', onAbortUnhandledRejection);
+      try {
+        expect(() => {
+          abortChild!.fakeStderr.emitData(lateChunk2);
+          abortChild!.fakeStderr.emitEnd();
+          abortChild!.fakeStderr.emitClose();
+          abortChild!.emitClose(1, null);
+        }).not.toThrow();
+        await flushMicrotasks(16);
+        await new Promise<void>((resolveTurn) => setTimeout(resolveTurn, 0));
+        expect(abortUnhandledRejections).toEqual([]);
+      } finally {
+        rejectionProcess.off('unhandledRejection', onAbortUnhandledRejection);
       }
     } finally {
       rmSync(chromeTmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
@@ -11659,22 +11831,75 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   }, 15_000);
 
-  it('[R102-4][R103-3] ensureViteServer flushes streaming TextDecoder and drains stdio after early exit (DI race + stuck-pipe cap + real child)', async () => {
+  it('[R102-4][R103-3][R107-5] ensureViteServer flushes streaming TextDecoder and drains stdio after early exit (DI race + listener detach + stuck-pipe cap + real child)', async () => {
+    type StreamDataListener = (chunk: string | Uint8Array) => void;
+    type StreamLifecycleListener = () => void;
+    type StreamEventListener = StreamDataListener | StreamLifecycleListener;
+
     interface FakeReadableStream {
       readableEnded: boolean;
       destroyed: boolean;
-      on(event: 'data', listener: (chunk: string | Uint8Array) => void): FakeReadableStream;
-      once(event: 'end' | 'close', listener: () => void): FakeReadableStream;
-      off(event: 'end' | 'close', listener: () => void): FakeReadableStream;
+      on(event: 'data', listener: StreamDataListener): FakeReadableStream;
+      once(event: 'end' | 'close', listener: StreamLifecycleListener): FakeReadableStream;
+      off?(event: 'data' | 'end' | 'close', listener: StreamEventListener): FakeReadableStream;
+      removeListener(
+        event: 'data' | 'end' | 'close',
+        listener: StreamEventListener,
+      ): FakeReadableStream;
+      getDataListenerCount(): number;
+      getEndListenerCount(): number;
+      getCloseListenerCount(): number;
+      getOffCallCount(): number;
+      getRemoveListenerCallCount(): number;
       emitData(chunk: string | Uint8Array): void;
       emitEnd(): void;
       emitClose(): void;
     }
 
-    const createFakeReadableStream = (): FakeReadableStream => {
-      const dataListeners = new Set<(chunk: string | Uint8Array) => void>();
-      const endListeners = new Set<() => void>();
-      const closeListeners = new Set<() => void>();
+    const createFakeReadableStream = (
+      options?: { readonly omitOff?: boolean },
+    ): FakeReadableStream => {
+      const dataListeners = new Set<StreamDataListener>();
+      const endListeners = new Set<StreamLifecycleListener>();
+      const closeListeners = new Set<StreamLifecycleListener>();
+      let offCallCount = 0;
+      let removeListenerCallCount = 0;
+
+      const detach = (
+        event: 'data' | 'end' | 'close',
+        listener: StreamEventListener,
+        via: 'off' | 'removeListener',
+      ): void => {
+        if (via === 'off') {
+          offCallCount += 1;
+        } else {
+          removeListenerCallCount += 1;
+        }
+        if (event === 'data') {
+          dataListeners.delete(listener as StreamDataListener);
+        } else if (event === 'end') {
+          endListeners.delete(listener as StreamLifecycleListener);
+        } else {
+          closeListeners.delete(listener as StreamLifecycleListener);
+        }
+      };
+
+      const offFn = (
+        event: 'data' | 'end' | 'close',
+        listener: StreamEventListener,
+      ): FakeReadableStream => {
+        detach(event, listener, 'off');
+        return stream;
+      };
+
+      const removeListenerFn = (
+        event: 'data' | 'end' | 'close',
+        listener: StreamEventListener,
+      ): FakeReadableStream => {
+        detach(event, listener, 'removeListener');
+        return stream;
+      };
+
       const stream: FakeReadableStream = {
         readableEnded: false,
         destroyed: false,
@@ -11692,13 +11917,22 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           }
           return stream;
         },
-        off(event, listener) {
-          if (event === 'end') {
-            endListeners.delete(listener);
-          } else {
-            closeListeners.delete(listener);
-          }
-          return stream;
+        removeListener: removeListenerFn,
+        ...(options?.omitOff === true ? {} : { off: offFn }),
+        getDataListenerCount() {
+          return dataListeners.size;
+        },
+        getEndListenerCount() {
+          return endListeners.size;
+        },
+        getCloseListenerCount() {
+          return closeListeners.size;
+        },
+        getOffCallCount() {
+          return offCallCount;
+        },
+        getRemoveListenerCallCount() {
+          return removeListenerCallCount;
         },
         emitData(chunk) {
           for (const listener of [...dataListeners]) {
@@ -11725,27 +11959,140 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       return stream;
     };
 
+    type ChildExitCloseListener = (code: number | null, signal: string | null) => void;
+    type ChildErrorListener = (err: Error) => void;
+    type ChildEventListener = ChildExitCloseListener | ChildErrorListener;
+
     interface FakeViteChildProcess extends nodeChildProcess.ChildProcess {
       readonly fakeStdout: FakeReadableStream;
       readonly fakeStderr: FakeReadableStream;
+      getExitListenerCount(): number;
+      getCloseListenerCount(): number;
+      getCloseOffCallCount(): number;
+      getCloseRemoveListenerCallCount(): number;
+      getCloseDetachedCount(): number;
       emitExit(code: number | null, signal: string | null): void;
       emitClose(code: number | null, signal: string | null): void;
     }
 
     const createFakeViteChild = (
       onExitListenerAttached: (child: FakeViteChildProcess) => void,
+      options?: { readonly omitOff?: boolean },
     ): FakeViteChildProcess => {
-      const fakeStdout = createFakeReadableStream();
-      const fakeStderr = createFakeReadableStream();
-      const exitListeners = new Set<(code: number | null, signal: string | null) => void>();
-      const errorListeners = new Set<(err: Error) => void>();
-      const closeListeners = new Set<(code: number | null, signal: string | null) => void>();
-      const closeWrapperByOriginal = new Map<
-        (code: number | null, signal: string | null) => void,
-        (code: number | null, signal: string | null) => void
+      const fakeStdout = createFakeReadableStream(options);
+      const fakeStderr = createFakeReadableStream(options);
+      const exitListeners = new Set<ChildExitCloseListener>();
+      const errorListeners = new Set<ChildErrorListener>();
+      const closeListeners = new Set<ChildExitCloseListener>();
+      const exitWrappersByOriginal = new Map<ChildExitCloseListener, Set<ChildExitCloseListener>>();
+      const errorWrappersByOriginal = new Map<ChildErrorListener, Set<ChildErrorListener>>();
+      const closeWrappersByOriginal = new Map<
+        ChildExitCloseListener,
+        Set<ChildExitCloseListener>
       >();
       let currentExitCode: number | null = null;
       let killed = false;
+      let closeOffCallCount = 0;
+      let closeRemoveListenerCallCount = 0;
+      let closeDetachedCount = 0;
+
+      const registerOnceWrapper = <L>(
+        wrappersByOriginal: Map<L, Set<L>>,
+        original: L,
+        wrapped: L,
+      ): void => {
+        let wrappers = wrappersByOriginal.get(original);
+        if (wrappers === undefined) {
+          wrappers = new Set<L>();
+          wrappersByOriginal.set(original, wrappers);
+        }
+        wrappers.add(wrapped);
+      };
+
+      const unregisterOnceWrapper = <L>(
+        wrappersByOriginal: Map<L, Set<L>>,
+        original: L,
+        wrapped: L,
+      ): void => {
+        const wrappers = wrappersByOriginal.get(original);
+        if (wrappers === undefined) {
+          return;
+        }
+        wrappers.delete(wrapped);
+        if (wrappers.size === 0) {
+          wrappersByOriginal.delete(original);
+        }
+      };
+
+      const removeMatchingListener = <L>(
+        listeners: Set<L>,
+        wrappersByOriginal: Map<L, Set<L>>,
+        listener: L,
+      ): boolean => {
+        let removed = listeners.delete(listener);
+        const wrappers = wrappersByOriginal.get(listener);
+        if (wrappers !== undefined) {
+          for (const wrapped of wrappers) {
+            if (listeners.delete(wrapped)) {
+              removed = true;
+            }
+          }
+          wrappersByOriginal.delete(listener);
+        }
+        return removed;
+      };
+
+      const detachListener = (
+        event: 'exit' | 'error' | 'close',
+        listener: ChildEventListener,
+        via: 'off' | 'removeListener',
+      ): void => {
+        if (event === 'close') {
+          if (via === 'off') {
+            closeOffCallCount += 1;
+          } else {
+            closeRemoveListenerCallCount += 1;
+          }
+          if (
+            removeMatchingListener(
+              closeListeners,
+              closeWrappersByOriginal,
+              listener as ChildExitCloseListener,
+            )
+          ) {
+            closeDetachedCount += 1;
+          }
+        } else if (event === 'exit') {
+          removeMatchingListener(
+            exitListeners,
+            exitWrappersByOriginal,
+            listener as ChildExitCloseListener,
+          );
+        } else {
+          removeMatchingListener(
+            errorListeners,
+            errorWrappersByOriginal,
+            listener as ChildErrorListener,
+          );
+        }
+      };
+
+      const offFn = (
+        event: 'exit' | 'error' | 'close',
+        listener: ChildEventListener,
+      ): FakeViteChildProcess => {
+        detachListener(event, listener, 'off');
+        return child;
+      };
+
+      const removeListenerFn = (
+        event: 'exit' | 'error' | 'close',
+        listener: ChildEventListener,
+      ): FakeViteChildProcess => {
+        detachListener(event, listener, 'removeListener');
+        return child;
+      };
+
       const child: FakeViteChildProcess = {
         get pid() {
           return undefined;
@@ -11764,74 +12111,64 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           killed = true;
           return true;
         },
-        on(
-          event: 'exit' | 'error' | 'close',
-          listener:
-            | ((code: number | null, signal: string | null) => void)
-            | ((err: Error) => void),
-        ) {
+        on(event: 'exit' | 'error' | 'close', listener: ChildEventListener) {
           if (event === 'exit') {
-            exitListeners.add(listener as (code: number | null, signal: string | null) => void);
+            exitListeners.add(listener as ChildExitCloseListener);
           } else if (event === 'close') {
-            closeListeners.add(listener as (code: number | null, signal: string | null) => void);
+            closeListeners.add(listener as ChildExitCloseListener);
           } else {
-            errorListeners.add(listener as (err: Error) => void);
+            errorListeners.add(listener as ChildErrorListener);
           }
           return child;
         },
-        once(
-          event: 'exit' | 'error' | 'close',
-          listener:
-            | ((code: number | null, signal: string | null) => void)
-            | ((err: Error) => void),
-        ) {
+        once(event: 'exit' | 'error' | 'close', listener: ChildEventListener) {
           if (event === 'exit') {
-            const fn = listener as (code: number | null, signal: string | null) => void;
-            const wrapped = (code: number | null, signal: string | null): void => {
+            const fn = listener as ChildExitCloseListener;
+            const wrapped: ChildExitCloseListener = (code, signal) => {
               exitListeners.delete(wrapped);
+              unregisterOnceWrapper(exitWrappersByOriginal, fn, wrapped);
               fn(code, signal);
             };
             exitListeners.add(wrapped);
+            registerOnceWrapper(exitWrappersByOriginal, fn, wrapped);
             onExitListenerAttached(child);
           } else if (event === 'close') {
-            const fn = listener as (code: number | null, signal: string | null) => void;
-            const wrapped = (code: number | null, signal: string | null): void => {
+            const fn = listener as ChildExitCloseListener;
+            const wrapped: ChildExitCloseListener = (code, signal) => {
               closeListeners.delete(wrapped);
-              closeWrapperByOriginal.delete(fn);
+              unregisterOnceWrapper(closeWrappersByOriginal, fn, wrapped);
               fn(code, signal);
             };
             closeListeners.add(wrapped);
-            closeWrapperByOriginal.set(fn, wrapped);
+            registerOnceWrapper(closeWrappersByOriginal, fn, wrapped);
           } else {
-            const fn = listener as (err: Error) => void;
-            const wrapped = (err: Error): void => {
+            const fn = listener as ChildErrorListener;
+            const wrapped: ChildErrorListener = (err) => {
               errorListeners.delete(wrapped);
+              unregisterOnceWrapper(errorWrappersByOriginal, fn, wrapped);
               fn(err);
             };
             errorListeners.add(wrapped);
+            registerOnceWrapper(errorWrappersByOriginal, fn, wrapped);
           }
           return child;
         },
-        off(
-          event: 'exit' | 'error' | 'close',
-          listener:
-            | ((code: number | null, signal: string | null) => void)
-            | ((err: Error) => void),
-        ) {
-          if (event === 'close') {
-            const fn = listener as (code: number | null, signal: string | null) => void;
-            const wrapped = closeWrapperByOriginal.get(fn);
-            if (wrapped !== undefined) {
-              closeListeners.delete(wrapped);
-              closeWrapperByOriginal.delete(fn);
-            }
-            closeListeners.delete(fn);
-          } else if (event === 'exit') {
-            exitListeners.delete(listener as (code: number | null, signal: string | null) => void);
-          } else {
-            errorListeners.delete(listener as (err: Error) => void);
-          }
-          return child;
+        removeListener: removeListenerFn,
+        ...(options?.omitOff === true ? {} : { off: offFn }),
+        getExitListenerCount(): number {
+          return exitListeners.size;
+        },
+        getCloseListenerCount(): number {
+          return closeListeners.size;
+        },
+        getCloseOffCallCount(): number {
+          return closeOffCallCount;
+        },
+        getCloseRemoveListenerCallCount(): number {
+          return closeRemoveListenerCallCount;
+        },
+        getCloseDetachedCount(): number {
+          return closeDetachedCount;
         },
         emitExit(code: number | null, signal: string | null): void {
           currentExitCode = code;
@@ -11923,28 +12260,67 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
       // Pure microtask barrier (16 ticks, >2x the async drain chain, zero timer advancement):
       // ensureViteServer must remain suspended in awaitBoundedDrain(stdioDrained, STDIO_DRAIN_BOUND_MS, signal) while pipes remain open.
-      await flushMicrotasks();
+      await flushMicrotasks(16);
       expect(raceSpawnCount).toBe(1);
       expect(raceChild).not.toBeNull();
       expect(raceSettled).toBe(false);
+      expect(raceChild!.getExitListenerCount()).toBe(0);
+      expect(raceChild!.getCloseListenerCount()).toBe(2);
+      expect(raceChild!.getCloseOffCallCount()).toBe(0);
+      expect(raceChild!.getCloseRemoveListenerCallCount()).toBe(0);
+      expect(raceChild!.getCloseDetachedCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getDataListenerCount()).toBe(1);
+      expect(raceChild!.fakeStderr.getEndListenerCount()).toBe(1);
+      expect(raceChild!.fakeStderr.getCloseListenerCount()).toBe(1);
+      expect(raceChild!.fakeStdout.getDataListenerCount()).toBe(1);
+      expect(raceChild!.fakeStdout.getEndListenerCount()).toBe(1);
+      expect(raceChild!.fakeStdout.getCloseListenerCount()).toBe(1);
 
-      // Drain stderr first; stdout is still open so stdioDrained must remain pending across 16 microtasks.
+      // Drain stderr first; stdout is still open so stdioDrained must remain pending across 16 microtasks,
+      // while stderr's stream/child listeners detach cleanly via off().
       raceChild!.fakeStderr.emitData(raceStderrChunk2);
       raceChild!.fakeStderr.emitEnd();
+      expect(raceChild!.fakeStderr.getDataListenerCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getEndListenerCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getOffCallCount()).toBeGreaterThanOrEqual(3);
+      expect(raceChild!.fakeStderr.getRemoveListenerCallCount()).toBe(0);
+      expect(raceChild!.getCloseListenerCount()).toBe(1);
+      expect(raceChild!.getCloseOffCallCount()).toBe(1);
+      expect(raceChild!.getCloseRemoveListenerCallCount()).toBe(0);
+      expect(raceChild!.getCloseDetachedCount()).toBe(1);
+      expect(raceChild!.fakeStdout.getDataListenerCount()).toBe(1);
+      expect(raceChild!.fakeStdout.getEndListenerCount()).toBe(1);
+      expect(raceChild!.fakeStdout.getCloseListenerCount()).toBe(1);
       raceChild!.fakeStderr.emitClose();
-      await flushMicrotasks();
+      await flushMicrotasks(16);
       expect(raceSettled).toBe(false);
 
-      // Deliver remaining stdout bytes + stream/child close; bounded drain must resolve immediately
-      // on the microtask queue before any 250ms drain-cap timer can fire.
+      // Deliver remaining stdout bytes + stream 'end' before any 'close'; bounded drain must
+      // detach stdout's stream/child listeners via off() and resolve immediately on microtasks.
       raceChild!.fakeStdout.emitData(raceStdoutChunk2);
       raceChild!.fakeStdout.emitEnd();
+      expect(raceChild!.fakeStdout.getDataListenerCount()).toBe(0);
+      expect(raceChild!.fakeStdout.getEndListenerCount()).toBe(0);
+      expect(raceChild!.fakeStdout.getCloseListenerCount()).toBe(0);
+      expect(raceChild!.fakeStdout.getOffCallCount()).toBeGreaterThanOrEqual(3);
+      expect(raceChild!.fakeStdout.getRemoveListenerCallCount()).toBe(0);
+      expect(raceChild!.getCloseListenerCount()).toBe(0);
+      expect(raceChild!.getCloseOffCallCount()).toBe(2);
+      expect(raceChild!.getCloseRemoveListenerCallCount()).toBe(0);
+      expect(raceChild!.getCloseDetachedCount()).toBe(2);
+      expect(raceChild!.getExitListenerCount()).toBe(0);
+
       raceChild!.fakeStdout.emitClose();
       raceChild!.emitClose(1, null);
+      expect(raceChild!.getCloseListenerCount()).toBe(0);
+      expect(raceChild!.getCloseOffCallCount()).toBe(2);
 
-      await flushMicrotasks();
+      await flushMicrotasks(16);
       expect(raceSettled).toBe(true);
       await raceCompletion;
+      expect(raceChild!.fakeStdout.getDataListenerCount()).toBe(0);
+      expect(raceChild!.fakeStderr.getDataListenerCount()).toBe(0);
       expect(raceTimeoutSignal.aborted).toBe(false);
       expect(raceError).toBeInstanceOf(Error);
       const raceMsg = raceError instanceof Error ? raceError.message : '';
@@ -11953,17 +12329,92 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(raceMsg).toContain(expectedRaceStdoutMarker);
       expect(raceMsg).not.toContain('\uFFFD');
 
-      // 3. [R103-3] Deterministic bounded stdio drain cap on ensureViteServer via spawnProcess DI:
-      //    emit incomplete trailing UTF-8 bytes (0xE7 0x81) + 'exit' and NEVER end/close stdout,
-      //    stderr, or child (simulating a grandchild keeping inherited stdio handles open).
-      //    ensureViteServer must enter awaitBoundedDrain (staying pending across microtasks), then
-      //    reject promptly at STDIO_DRAIN_BOUND_MS (before the 5s outer abort timeout) with a
-      //    single idempotent U+FFFD flush.
+      // 2b. [R107-5] Verify ensureViteServer also exercises the removeListener() fallback branch
+      //     across stdout, stderr, and child when emitters omit off ({ omitOff: true }).
+      let fallbackChild: FakeViteChildProcess | null = null;
+      let fallbackError: unknown = null;
+      let fallbackSettled = false;
+      const fallbackTimeoutSignal = AbortSignal.timeout(8_500);
+      const fallbackPromise = ensureViteServer(diFakeRoot, 0, fallbackTimeoutSignal, {
+        spawnProcess: () =>
+          createFakeViteChild(
+            (child) => {
+              fallbackChild = child;
+              child.fakeStderr.emitData(raceStderrChunk1);
+              child.fakeStdout.emitData(raceStdoutChunk1);
+              child.emitExit(1, null);
+            },
+            { omitOff: true },
+          ),
+      });
+      const fallbackCompletion = fallbackPromise.then(
+        () => {
+          fallbackSettled = true;
+        },
+        (err: unknown) => {
+          fallbackError = err;
+          fallbackSettled = true;
+        },
+      );
+
+      await flushMicrotasks(16);
+      expect(fallbackChild).not.toBeNull();
+      expect(fallbackSettled).toBe(false);
+      expect(fallbackChild!.getCloseListenerCount()).toBe(2);
+      expect(fallbackChild!.fakeStderr.getDataListenerCount()).toBe(1);
+      expect(fallbackChild!.fakeStderr.getEndListenerCount()).toBe(1);
+      expect(fallbackChild!.fakeStderr.getCloseListenerCount()).toBe(1);
+      expect(fallbackChild!.fakeStdout.getDataListenerCount()).toBe(1);
+      expect(fallbackChild!.fakeStdout.getEndListenerCount()).toBe(1);
+      expect(fallbackChild!.fakeStdout.getCloseListenerCount()).toBe(1);
+
+      fallbackChild!.fakeStderr.emitData(raceStderrChunk2);
+      fallbackChild!.fakeStderr.emitEnd();
+      fallbackChild!.fakeStdout.emitData(raceStdoutChunk2);
+      fallbackChild!.fakeStdout.emitEnd();
+      expect(fallbackChild!.fakeStderr.getDataListenerCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getEndListenerCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getOffCallCount()).toBe(0);
+      expect(fallbackChild!.fakeStderr.getRemoveListenerCallCount()).toBeGreaterThanOrEqual(3);
+      expect(fallbackChild!.fakeStdout.getDataListenerCount()).toBe(0);
+      expect(fallbackChild!.fakeStdout.getEndListenerCount()).toBe(0);
+      expect(fallbackChild!.fakeStdout.getCloseListenerCount()).toBe(0);
+      expect(fallbackChild!.fakeStdout.getOffCallCount()).toBe(0);
+      expect(fallbackChild!.fakeStdout.getRemoveListenerCallCount()).toBeGreaterThanOrEqual(3);
+      expect(fallbackChild!.getCloseListenerCount()).toBe(0);
+      expect(fallbackChild!.getCloseOffCallCount()).toBe(0);
+      expect(fallbackChild!.getCloseRemoveListenerCallCount()).toBe(2);
+      expect(fallbackChild!.getCloseDetachedCount()).toBe(2);
+      expect(fallbackChild!.getExitListenerCount()).toBe(0);
+
+      fallbackChild!.fakeStderr.emitClose();
+      fallbackChild!.fakeStdout.emitClose();
+      fallbackChild!.emitClose(1, null);
+      await flushMicrotasks(16);
+      expect(fallbackSettled).toBe(true);
+      await fallbackCompletion;
+      expect(fallbackTimeoutSignal.aborted).toBe(false);
+      expect(fallbackError).toBeInstanceOf(Error);
+      const fallbackMsg = fallbackError instanceof Error ? fallbackError.message : '';
+      expect(fallbackMsg).toContain('Vite exited early with code 1');
+      expect(fallbackMsg).toContain(expectedRaceStderrMarker);
+      expect(fallbackMsg).toContain(expectedRaceStdoutMarker);
+      expect(fallbackMsg).not.toContain('\uFFFD');
+
+      // 3. [R103-3][R107-5] Deterministic bounded stdio drain cap on ensureViteServer via
+      //    spawnProcess DI: emit incomplete trailing UTF-8 bytes (0xE7 0x81) + 'exit' and NEVER
+      //    end/close stdout, stderr, or child (simulating a grandchild keeping inherited stdio
+      //    handles open). ensureViteServer must enter awaitBoundedDrain (staying pending across
+      //    microtasks), then reject promptly at STDIO_DRAIN_BOUND_MS (before the 5s outer abort
+      //    timeout) with a single idempotent U+FFFD flush AND immediately detach ALL 8 listeners
+      //    (stdout/stderr data/end/close + 2 child close) BEFORE any late events fire.
       const stuckBytes = new Uint8Array([
         ...new TextEncoder().encode('vite-stuck-pipe:'),
         0xe7,
         0x81,
       ]);
+      const lateChunk2 = new Uint8Array([0xb0, ...new TextEncoder().encode('-late-after-cap\n')]);
       let stuckChild: FakeViteChildProcess | null = null;
       let stuckSpawnCount = 0;
       let stuckError: unknown = null;
@@ -11991,10 +12442,21 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         },
       );
 
-      await flushMicrotasks();
+      await flushMicrotasks(16);
       expect(stuckSpawnCount).toBe(1);
       expect(stuckChild).not.toBeNull();
       expect(stuckSettled).toBe(false);
+      expect(stuckChild!.getExitListenerCount()).toBe(0);
+      expect(stuckChild!.getCloseListenerCount()).toBe(2);
+      expect(stuckChild!.getCloseOffCallCount()).toBe(0);
+      expect(stuckChild!.getCloseRemoveListenerCallCount()).toBe(0);
+      expect(stuckChild!.getCloseDetachedCount()).toBe(0);
+      expect(stuckChild!.fakeStderr.getDataListenerCount()).toBe(1);
+      expect(stuckChild!.fakeStderr.getEndListenerCount()).toBe(1);
+      expect(stuckChild!.fakeStderr.getCloseListenerCount()).toBe(1);
+      expect(stuckChild!.fakeStdout.getDataListenerCount()).toBe(1);
+      expect(stuckChild!.fakeStdout.getEndListenerCount()).toBe(1);
+      expect(stuckChild!.fakeStdout.getCloseListenerCount()).toBe(1);
 
       await stuckCompletion;
       expect(stuckSettled).toBe(true);
@@ -12004,13 +12466,145 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(stuckMsg).toContain('Vite exited early with code 1');
       expect(stuckMsg).toContain('vite-stuck-pipe:\uFFFD');
       expect(stuckMsg).not.toContain('\uFFFD\uFFFD');
+      expect(stuckMsg).not.toContain('late-after-cap');
 
-      // Late stream/child close arriving after the bounded drain cap must remain an idempotent no-op.
-      stuckChild!.fakeStderr.emitEnd();
-      stuckChild!.fakeStderr.emitClose();
-      stuckChild!.fakeStdout.emitEnd();
-      stuckChild!.fakeStdout.emitClose();
-      stuckChild!.emitClose(1, null);
+      // [R107-5] IMMEDIATELY after bounded drain cap rejection — and BEFORE any late stream or
+      // child events fire — ALL stdout/stderr ('data'/'end'/'close') and child ('close') listeners
+      // must already be detached.
+      expect(stuckChild!.fakeStderr.getDataListenerCount()).toBe(0);
+      expect(stuckChild!.fakeStderr.getEndListenerCount()).toBe(0);
+      expect(stuckChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+      expect(stuckChild!.fakeStderr.getOffCallCount()).toBeGreaterThanOrEqual(3);
+      expect(stuckChild!.fakeStderr.getRemoveListenerCallCount()).toBe(0);
+      expect(stuckChild!.fakeStdout.getDataListenerCount()).toBe(0);
+      expect(stuckChild!.fakeStdout.getEndListenerCount()).toBe(0);
+      expect(stuckChild!.fakeStdout.getCloseListenerCount()).toBe(0);
+      expect(stuckChild!.fakeStdout.getOffCallCount()).toBeGreaterThanOrEqual(3);
+      expect(stuckChild!.fakeStdout.getRemoveListenerCallCount()).toBe(0);
+      expect(stuckChild!.getCloseListenerCount()).toBe(0);
+      expect(stuckChild!.getCloseOffCallCount()).toBe(2);
+      expect(stuckChild!.getCloseRemoveListenerCallCount()).toBe(0);
+      expect(stuckChild!.getCloseDetachedCount()).toBe(2);
+      expect(stuckChild!.getExitListenerCount()).toBe(0);
+
+      // Late post-cap chunk2 / end / close arriving after the bounded drain cap must remain
+      // throw-free, unhandled-rejection-free, error-immutable no-ops.
+      interface ProcessUnhandledRejectionEmitter {
+        on(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
+        off(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
+      }
+      const rejectionProcess = process as unknown as ProcessUnhandledRejectionEmitter;
+      const unhandledRejections: unknown[] = [];
+      const onUnhandledRejection = (reason: unknown): void => {
+        unhandledRejections.push(reason);
+      };
+      rejectionProcess.on('unhandledRejection', onUnhandledRejection);
+      try {
+        expect(() => {
+          stuckChild!.fakeStderr.emitData(lateChunk2);
+          stuckChild!.fakeStderr.emitEnd();
+          stuckChild!.fakeStderr.emitClose();
+          stuckChild!.fakeStdout.emitData(lateChunk2);
+          stuckChild!.fakeStdout.emitEnd();
+          stuckChild!.fakeStdout.emitClose();
+          stuckChild!.emitClose(1, null);
+        }).not.toThrow();
+        expect(stuckChild!.fakeStderr.getDataListenerCount()).toBe(0);
+        expect(stuckChild!.fakeStderr.getEndListenerCount()).toBe(0);
+        expect(stuckChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+        expect(stuckChild!.fakeStdout.getDataListenerCount()).toBe(0);
+        expect(stuckChild!.fakeStdout.getEndListenerCount()).toBe(0);
+        expect(stuckChild!.fakeStdout.getCloseListenerCount()).toBe(0);
+        expect(stuckChild!.getCloseListenerCount()).toBe(0);
+        expect(stuckChild!.getCloseOffCallCount()).toBe(2);
+        expect(stuckChild!.getCloseDetachedCount()).toBe(2);
+        await flushMicrotasks(16);
+        await new Promise<void>((resolveTurn) => setTimeout(resolveTurn, 0));
+        expect(unhandledRejections).toEqual([]);
+        const postCapStuckMsg = stuckError instanceof Error ? stuckError.message : '';
+        expect(postCapStuckMsg).toBe(stuckMsg);
+        expect(postCapStuckMsg).not.toContain('late-after-cap');
+      } finally {
+        rejectionProcess.off('unhandledRejection', onUnhandledRejection);
+      }
+
+      // 3b. [R107-5] Signal-aborted stuck-pipe drain on ensureViteServer with removeListener()
+      //     fallback ({ omitOff: true }): aborting signal during awaitBoundedDrain detaches ALL 8
+      //     listeners immediately before any late events fire.
+      let abortChild: FakeViteChildProcess | null = null;
+      let abortError: unknown = null;
+      let abortSettled = false;
+      const drainAbortController = new AbortController();
+      const abortPromise = ensureViteServer(diFakeRoot, 0, drainAbortController.signal, {
+        spawnProcess: () =>
+          createFakeViteChild(
+            (child) => {
+              abortChild = child;
+              child.fakeStderr.emitData(stuckBytes);
+              child.emitExit(1, null);
+            },
+            { omitOff: true },
+          ),
+      });
+      const abortCompletion = abortPromise.then(
+        () => {
+          abortSettled = true;
+        },
+        (err: unknown) => {
+          abortError = err;
+          abortSettled = true;
+        },
+      );
+
+      await flushMicrotasks(16);
+      expect(abortChild).not.toBeNull();
+      expect(abortSettled).toBe(false);
+      expect(abortChild!.getCloseListenerCount()).toBe(2);
+      expect(abortChild!.fakeStderr.getDataListenerCount()).toBe(1);
+      expect(abortChild!.fakeStdout.getDataListenerCount()).toBe(1);
+
+      drainAbortController.abort(new Error('r107-5 vite drain abort'));
+      await abortCompletion;
+      expect(abortSettled).toBe(true);
+      expect(abortError).toBeInstanceOf(Error);
+
+      expect(abortChild!.fakeStderr.getDataListenerCount()).toBe(0);
+      expect(abortChild!.fakeStderr.getEndListenerCount()).toBe(0);
+      expect(abortChild!.fakeStderr.getCloseListenerCount()).toBe(0);
+      expect(abortChild!.fakeStderr.getOffCallCount()).toBe(0);
+      expect(abortChild!.fakeStderr.getRemoveListenerCallCount()).toBeGreaterThanOrEqual(3);
+      expect(abortChild!.fakeStdout.getDataListenerCount()).toBe(0);
+      expect(abortChild!.fakeStdout.getEndListenerCount()).toBe(0);
+      expect(abortChild!.fakeStdout.getCloseListenerCount()).toBe(0);
+      expect(abortChild!.fakeStdout.getOffCallCount()).toBe(0);
+      expect(abortChild!.fakeStdout.getRemoveListenerCallCount()).toBeGreaterThanOrEqual(3);
+      expect(abortChild!.getCloseListenerCount()).toBe(0);
+      expect(abortChild!.getCloseOffCallCount()).toBe(0);
+      expect(abortChild!.getCloseRemoveListenerCallCount()).toBe(2);
+      expect(abortChild!.getCloseDetachedCount()).toBe(2);
+      expect(abortChild!.getExitListenerCount()).toBe(0);
+
+      const abortUnhandledRejections: unknown[] = [];
+      const onAbortUnhandledRejection = (reason: unknown): void => {
+        abortUnhandledRejections.push(reason);
+      };
+      rejectionProcess.on('unhandledRejection', onAbortUnhandledRejection);
+      try {
+        expect(() => {
+          abortChild!.fakeStderr.emitData(lateChunk2);
+          abortChild!.fakeStderr.emitEnd();
+          abortChild!.fakeStderr.emitClose();
+          abortChild!.fakeStdout.emitData(lateChunk2);
+          abortChild!.fakeStdout.emitEnd();
+          abortChild!.fakeStdout.emitClose();
+          abortChild!.emitClose(1, null);
+        }).not.toThrow();
+        await flushMicrotasks(16);
+        await new Promise<void>((resolveTurn) => setTimeout(resolveTurn, 0));
+        expect(abortUnhandledRejections).toEqual([]);
+      } finally {
+        rejectionProcess.off('unhandledRejection', onAbortUnhandledRejection);
+      }
 
       // 4. Real fast-exiting child writing split valid multi-byte UTF-8 directly to stderr and
       //    calling process.exit(1) immediately (no sync barrier).

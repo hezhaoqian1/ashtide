@@ -121,6 +121,11 @@ export const DEFAULT_TAIL_P95_WARN_THRESHOLD_RATIO = 0.25;
 export const DEFAULT_TAIL_P99_WARN_THRESHOLD_RATIO = 0.35;
 const MAX_COMPARABLE_COMBAT_FPS_SPREAD_RATIO = 0.35;
 const MAX_COMPARABLE_COMBAT_RAF_P50_SPREAD_RATIO = 0.35;
+const MAX_COMPARABLE_COMBAT_RAF_COUNT_RATIO = 1.5;
+const MAX_COMPARABLE_COMBAT_RAF_TAIL_RATIO = 2.5;
+const MIN_COMPARABLE_COMBAT_RAF_P95_DELTA_MS = 10;
+const MIN_COMPARABLE_COMBAT_RAF_P99_DELTA_MS = 15;
+const MIN_COMPARABLE_COMBAT_RAF_TAIL_DENOM_MS = 0.5;
 const PHASER_SLIM_HASH_HEX_REGEX = /^[0-9a-f]{16}$/;
 
 const VALID_PLAYTEST_SIM_PHASES: ReadonlySet<string> = new Set<PlaytestSimPhase>([
@@ -7372,8 +7377,15 @@ export function evaluateComparableMultiRunSpread(
   const combatFpsSummary: string[] = [];
   const combatRafP50Values: number[] = [];
   const combatRafP50Summary: string[] = [];
+  const combatRafP95Values: number[] = [];
+  const combatRafP95Summary: string[] = [];
+  const combatRafP99Values: number[] = [];
+  const combatRafP99Summary: string[] = [];
   let hasZeroCombatRafCount = false;
   let hasPositiveCombatRafCount = false;
+  let positiveCombatRafCountRuns = 0;
+  let minPositiveCombatRafCount = Number.POSITIVE_INFINITY;
+  let maxPositiveCombatRafCount = Number.NEGATIVE_INFINITY;
   const combatRafCountSummary: string[] = [];
   for (let i = 0; i < reports.length; i += 1) {
     if (!validOwnReportMask[i]) {
@@ -7408,15 +7420,28 @@ export function evaluateComparableMultiRunSpread(
     if (isPlainObject(rawCombatRaf)) {
       const rafCount = readOwnField(rawCombatRaf, 'count');
       const rafP50 = readOwnField(rawCombatRaf, 'p50');
+      const rafP95 = readOwnField(rawCombatRaf, 'p95');
+      const rafP99 = readOwnField(rawCombatRaf, 'p99');
       if (isValidNonNegativeInt(rafCount)) {
         combatRafCountSummary.push(`run[${i}]=${rafCount}`);
         if (rafCount === 0) {
           hasZeroCombatRafCount = true;
         } else {
           hasPositiveCombatRafCount = true;
+          positiveCombatRafCountRuns += 1;
+          if (rafCount < minPositiveCombatRafCount) minPositiveCombatRafCount = rafCount;
+          if (rafCount > maxPositiveCombatRafCount) maxPositiveCombatRafCount = rafCount;
           if (typeof rafP50 === 'number' && Number.isFinite(rafP50) && rafP50 > 0) {
             combatRafP50Values.push(rafP50);
             combatRafP50Summary.push(`run[${i}]=${rafP50}ms`);
+          }
+          if (typeof rafP95 === 'number' && Number.isFinite(rafP95) && rafP95 > 0) {
+            combatRafP95Values.push(rafP95);
+            combatRafP95Summary.push(`run[${i}]=${rafP95}ms`);
+          }
+          if (typeof rafP99 === 'number' && Number.isFinite(rafP99) && rafP99 > 0) {
+            combatRafP99Values.push(rafP99);
+            combatRafP99Summary.push(`run[${i}]=${rafP99}ms`);
           }
         }
       }
@@ -7481,6 +7506,17 @@ export function evaluateComparableMultiRunSpread(
       `performance.combatRafDtMs.count mismatch across runs (mixes 0 and >0 samples: ${combatRafCountSummary.join(', ')})`,
     );
   }
+  // [R101-4] Reject extreme positive combatRafDtMs.count disparity across runs
+  if (
+    positiveCombatRafCountRuns >= 2 &&
+    minPositiveCombatRafCount > 0 &&
+    maxPositiveCombatRafCount / minPositiveCombatRafCount >
+      MAX_COMPARABLE_COMBAT_RAF_COUNT_RATIO + 1e-9
+  ) {
+    issues.push(
+      `performance.combatRafDtMs.count divergence across runs: min=${minPositiveCombatRafCount}, max=${maxPositiveCombatRafCount} (ratio=${roundMetric(maxPositiveCombatRafCount / minPositiveCombatRafCount, 2)}x > ${MAX_COMPARABLE_COMBAT_RAF_COUNT_RATIO}x; ${combatRafCountSummary.join(', ')})`,
+    );
+  }
   if (combatRafP50Values.length >= 2) {
     let minRafP50 = combatRafP50Values[0]!;
     let maxRafP50 = combatRafP50Values[0]!;
@@ -7508,6 +7544,48 @@ export function evaluateComparableMultiRunSpread(
       );
     }
   }
+  // [R101-4] Reject severe sub-50ms compositor/vsync stutter divergence on combatRafDtMs.p95 / p99
+  const checkCombatRafTailDivergence = (
+    metricName: 'p95' | 'p99',
+    values: readonly number[],
+    summary: readonly string[],
+    minDeltaMs: number,
+  ): void => {
+    if (values.length < 2) {
+      return;
+    }
+    let minVal = values[0]!;
+    let maxVal = values[0]!;
+    for (let i = 1; i < values.length; i += 1) {
+      const v = values[i]!;
+      if (v < minVal) minVal = v;
+      if (v > maxVal) maxVal = v;
+    }
+    const deltaMs = maxVal - minVal;
+    const denomMs = Math.max(minVal, MIN_COMPARABLE_COMBAT_RAF_TAIL_DENOM_MS);
+    const ratio = maxVal / denomMs;
+    if (
+      !Number.isFinite(deltaMs) ||
+      !Number.isFinite(ratio) ||
+      (deltaMs >= minDeltaMs - 1e-9 && ratio >= MAX_COMPARABLE_COMBAT_RAF_TAIL_RATIO - 1e-9)
+    ) {
+      issues.push(
+        `performance.combatRafDtMs.${metricName} divergence across runs: min=${roundMetric(minVal, 3)}ms, max=${roundMetric(maxVal, 3)}ms (delta=${roundMetric(deltaMs, 3)}ms >= ${minDeltaMs}ms, ratio=${roundMetric(ratio, 2)}x >= ${MAX_COMPARABLE_COMBAT_RAF_TAIL_RATIO}x; ${summary.join(', ')})`,
+      );
+    }
+  };
+  checkCombatRafTailDivergence(
+    'p95',
+    combatRafP95Values,
+    combatRafP95Summary,
+    MIN_COMPARABLE_COMBAT_RAF_P95_DELTA_MS,
+  );
+  checkCombatRafTailDivergence(
+    'p99',
+    combatRafP99Values,
+    combatRafP99Summary,
+    MIN_COMPARABLE_COMBAT_RAF_P99_DELTA_MS,
+  );
 
   const samples: number[] = [];
   const p95Samples: number[] = [];
@@ -12529,12 +12607,14 @@ export function validatePlaytestDocHonesty(
     /(?<![A-Za-z0-9.])(?:zero|no|without(?:\sany)?|0)[-\s_]{1,2}(?:(?:(?:qa|playtest)[-\s_]{1,2})?(?:(?<![A-Za-z0-9])harness(?![A-Za-z0-9])|qa[-_]?harness(?:[-_]?tree[-_]?hash)?\b)[-\s_]{1,2}(?:diffs?|differences?|changes?|drift|deltas?|modifications?|updates?|mismatch(?:es)?|divergence)\b|(?:diffs?|differences?|changes?|drift|deltas?|modifications?)\s(?:in|to|on|for|across|between)\s(?:the\s)?(?:(?:qa|playtest)[-\s_]{1,2})?(?:(?<![A-Za-z0-9])harness(?![A-Za-z0-9])|qa[-_]?harness(?:[-_]?tree[-_]?hash)?\b))/gi;
   const explicitUnchangedEnZeroDiffPattern =
     /(?<![A-Za-z0-9.])(?:zero|no|without(?:\sany)?|0)[-\s_]{1,2}(?:(?:qa|playtest)[-\s_]{1,2})?(?:(?<![A-Za-z0-9])harness(?![A-Za-z0-9])|qa[-_]?harness(?:[-_]?tree[-_]?hash)?\b)[-\s_]{1,2}(?:diffs?|differences?|changes?|drift|deltas?|modifications?|updates?)\b/gi;
+  const enHarnessCopulaSource =
+    '(?:\\s(?:(?:is|are|was|were)(?:\\s(?:still|kept))?|(?:still\\s)?(?:remains?|remained|stays?|stayed|kept)|still|(?:has|have|had)\\s(?:remained|stayed|kept|been(?:\\s(?:kept|still))?)))?';
   const sameHarnessEnPredPattern = new RegExp(
-    `${qaHarnessSubjectSource}(?:[-\\s_]{1,2}(?:(?:tree[-\\s_]{1,2})?hash|version))?(?:\\s(?:is|are|was|were|remains?|stayed?|stays?))?[-\\s_]{1,2}(?:unchanged|identical|the\\ssame|matched|matches|aligned|consistent|unmodified|intact|zero[-\\s_]{1,2}diff|no[-\\s_]{1,2}diff)\\b`,
+    `${qaHarnessSubjectSource}(?:[-\\s_]{1,2}(?:(?:tree[-\\s_]{1,2})?hash|version))?${enHarnessCopulaSource}[-\\s_]{1,2}(?:unchanged|identical|the\\ssame|matched|matches|aligned|consistent|unmodified|intact|zero[-\\s_]{1,2}diff|no[-\\s_]{1,2}diff)\\b`,
     'gi',
   );
   const explicitUnchangedEnPredPattern = new RegExp(
-    `${qaHarnessSubjectSource}(?:[-\\s_]{1,2}(?:(?:tree[-\\s_]{1,2})?hash|version))?(?:\\s(?:is|are|was|were|remains?|stayed?|stays?))?[-\\s_]{1,2}(?:unchanged|unmodified|zero[-\\s_]{1,2}diff|no[-\\s_]{1,2}diff)\\b`,
+    `${qaHarnessSubjectSource}(?:[-\\s_]{1,2}(?:(?:tree[-\\s_]{1,2})?hash|version))?${enHarnessCopulaSource}[-\\s_]{1,2}(?:unchanged|unmodified|zero[-\\s_]{1,2}diff|no[-\\s_]{1,2}diff)\\b`,
     'gi',
   );
   const sameHarnessZhAdjPattern = new RegExp(
@@ -12545,12 +12625,14 @@ export function validatePlaytestDocHonesty(
     /(?:零|无|没有|未(?:发生|出现|存在)?|并无|不存在)\s?(?:任何\s?)?(?:(?:qa|playtest)\s?)?(?:qa[-_]?harness(?:[-_]?tree[-_]?hash)?\b|(?<![A-Za-z0-9])harness(?![A-Za-z0-9])|(?:试玩|测试|评测|压测)\s?框架|qa\s?框架)\s?(?:差异|变动|变化|变更|改动|漂移|不同|不一致|diff\b)/gi;
   const explicitUnchangedZhZeroDiffPattern =
     /(?:零|无|没有|未(?:发生|出现|存在)?|并无|不存在)\s?(?:任何\s?)?(?:(?:qa|playtest)\s?)?(?:qa[-_]?harness(?:[-_]?tree[-_]?hash)?\b|(?<![A-Za-z0-9])harness(?![A-Za-z0-9])|(?:试玩|测试|评测|压测)\s?框架|qa\s?框架)\s?(?:差异|变动|变化|变更|改动|漂移|diff\b)/gi;
+  const zhHarnessAspectSource =
+    '(?:仍(?:然)?|依然|一直|始终)?\\s?(?:保持|维持)?\\s?(?:完全|严格)?';
   const sameHarnessZhPredPattern = new RegExp(
-    `${qaHarnessSubjectSource}\\s?(?:(?:hash|版本)\\s?)?(?:完全|严格)?(?:一致|相同|对齐|匹配|未变|不变|未变更|未变化|未改动|未修改|无变化|无变更|无变动|无改动|无差异|没有变化|没有差异|零差异|zero[-\\s_]{1,2}diff|no[-\\s_]{1,2}diff)`,
+    `${qaHarnessSubjectSource}\\s?(?:(?:hash|版本)\\s?)?${zhHarnessAspectSource}(?:一致|相同|对齐|匹配|未变|不变|未变更|未变化|未改动|未修改|无变化|无变更|无变动|无改动|无差异|没有变化|没有差异|零差异|zero[-\\s_]{1,2}diff|no[-\\s_]{1,2}diff)`,
     'gi',
   );
   const explicitUnchangedZhPredPattern = new RegExp(
-    `${qaHarnessSubjectSource}\\s?(?:(?:hash|版本)\\s?)?(?:未变|不变|未变更|未变化|未改动|未修改|无变化|无变更|无变动|无改动|无差异|没有变化|没有差异|零差异|zero[-\\s_]{1,2}diff|no[-\\s_]{1,2}diff)`,
+    `${qaHarnessSubjectSource}\\s?(?:(?:hash|版本)\\s?)?${zhHarnessAspectSource}(?:未变|不变|未变更|未变化|未改动|未修改|无变化|无变更|无变动|无改动|无差异|没有变化|没有差异|零差异|zero[-\\s_]{1,2}diff|no[-\\s_]{1,2}diff)`,
     'gi',
   );
   const isBlockedSameHarnessAdjPrefix = (prefix: string): boolean =>
@@ -12687,6 +12769,44 @@ export function validatePlaytestDocHonesty(
     /(?:(?:本提交|当前提交|本次提交|本版本?|当前版本?|新版本?|本轮|本次)(?:\s?(?:提交|版本|构建|基线|commit|build|version|baseline))?(?:\s?[:=：＝@#（(])?\s?$|(?:^|[^A-Za-z0-9])(?:this|current|new)\s(?:commit|build|version|run|rev|revision|baseline)(?:\s?[:=@#(])?\s?$)/i;
   const hwCurrentNegPrefixPattern =
     /(?:(?:(?:并)?不代表|非|并非|不是|不等于|不同于|不属(?:于)?|不反映|不对应)\s?$|(?:^|[^A-Za-z0-9])(?:not(?:\s(?:representing|reflecting|for|from|of))?(?:\s(?:the|a|an))?\s|non[-\s])$)/i;
+  const findFirstUnblockedMatchStart = (
+    text: string,
+    pattern: RegExp,
+    isBlockedPrefix: (prefix: string, match: RegExpExecArray) => boolean,
+    prefixWindow = 64,
+  ): number => {
+    pattern.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = pattern.exec(text)) !== null) {
+      const start = m.index;
+      const prefix = text.slice(Math.max(0, start - prefixWindow), start);
+      if (!isBlockedPrefix(prefix, m)) {
+        return start;
+      }
+      if (m[0].length === 0) {
+        pattern.lastIndex += 1;
+      }
+    }
+    return -1;
+  };
+  const trailingHwSubclauseDelimPattern = /(?:[，,：:]|——|—|→|->)/;
+  const trailingHwConjunctionPattern =
+    /(?:(?:\s*(?:但是|然而|而且|不过|可是|并且|同时|另外|反观|至于|但|而|却|且))|(?:(?:^|\s)(?:while|whereas|whilst|although|though|however|meanwhile|but|yet|and|so|then)))\s*$/i;
+  const stripTrailingHwConjunctions = (text: string): string => {
+    let cur = text.trimEnd();
+    while (cur.length > 0) {
+      const next = cur.replace(trailingHwConjunctionPattern, '').trimEnd();
+      if (next.length === cur.length) {
+        break;
+      }
+      cur = next;
+    }
+    return cur;
+  };
+  const hwOtherMetricTokenPattern =
+    /(?:spreadRatio|highVarianceWarning|\b(?:comparable|issues)\s*[:=：＝]|\b(?:combatFrameWorkMs|simActiveCombatFrameWorkMs|frameWorkMs|rafDtMs|combatRafDtMs|effectiveFps|combatEffectiveFps|wallDurationMs|longTaskCount|qaHarnessTreeHash)\b|\b(?:p50|p95|p99|avg|min|max|median|fps)\s*[:=：＝≈~～为]\s*[-+]?(?:\d|\.\d)|\d+(?:\.\d+)?\s*(?:[%％]|ms\b|fps\b))/i;
+  const hwComparativeClausePattern =
+    /(?:(?<!比)较(?!小|大|低|高|稳|好|差|少|多|长|短|快|慢|轻|重|为)|相比|对比|比起|对照|相较|(?<!可|占|配|噪|宽|高|长|价|百分)比(?!例|率|值|如|分|性|特|较(?:小|大|低|高|稳|好|差|少|多|长|短|快|慢|轻|重|为))|相对(?!较?[小大低高稳好差少多长短快慢轻重])|优于|高于|低于|领先|超越|与\s*(?:(?=[0-9]{0,39}[a-f])(?=[a-f]{0,39}[0-9])[0-9a-f]{7,40}\b|上[一]?版|旧版|历史|基线)|\bvs\.?\b|\bversus\b|\bagainst\b|\brelative\s+to\b|\bcompared\s+(?:to|with)\b|\b(?:down|up|drop(?:ped|s)?|decreas(?:ed|es|ing)|increas(?:ed|es|ing)|reduc(?:ed|es|ing)|improv(?:ed|es|ing)|chang(?:ed|es|ing)|shift(?:ed|s)?|lower(?:ed)?|higher|faster|slower|better|worse)\s+(?:over|from|than)\s+(?:the\s+)?(?:(?=[0-9]{0,39}[a-f])(?=[a-f]{0,39}[0-9])[0-9a-f]{7,40}\b|baseline\b|previous\b|prior\b|legacy\b|old\b|historical\b)|\b(?:smaller|larger|less|more)\s+than\s+(?:the\s+)?(?:(?=[0-9]{0,39}[a-f])(?=[a-f]{0,39}[0-9])[0-9a-f]{7,40}\b|baseline\b|previous\b|prior\b|legacy\b|old\b|historical\b)|\bover\s+(?:the\s+)?(?:(?=[0-9]{0,39}[a-f])(?=[a-f]{0,39}[0-9])[0-9a-f]{7,40}\b|baseline\b|previous\b|prior\b|legacy\b|old\b|historical\b))/i;
   const findLastUnblockedMatchEnd = (
     text: string,
     pattern: RegExp,
@@ -12854,6 +12974,255 @@ export function validatePlaytestDocHonesty(
       return null;
     }
     return lastHist > lastCur ? 'historical' : 'current';
+  };
+  const leadingHwDelimOrNotePattern = /^(?:[\s,，:：—]+|(?:另?注|备注|说明|note)\s*[:：]\s*)/i;
+  const hwEmptyOrPunctTrailPattern = /^[\s,，:：—]*$/;
+  const hwNoteLabelPrefixPattern = /^(?:另?注|备注|说明|note)/i;
+  const peelMetaParensAndNotes = (raw: string): string => {
+    const s = normalizeSpaceRuns(raw).trim();
+    if (s.length === 0) {
+      return '';
+    }
+    const len = s.length;
+    const matchClose = new Int32Array(len);
+    const matchOpen = new Int32Array(len);
+    matchClose.fill(-1);
+    matchOpen.fill(-1);
+    const openStack: number[] = [];
+    for (let i = 0; i < len; i += 1) {
+      const ch = s[i]!;
+      if (ch === '(' || ch === '（') {
+        openStack.push(i);
+      } else if ((ch === ')' || ch === '）') && openStack.length > 0) {
+        const openIdx = openStack.pop()!;
+        matchClose[openIdx] = i;
+        matchOpen[i] = openIdx;
+      }
+    }
+    let left = 0;
+    let right = len;
+    let failedNoteLeft = -1;
+    const maxIters = len;
+    for (let iter = 0; iter < maxIters && left < right; iter += 1) {
+      let changed = false;
+      while (left < right) {
+        const ch = s[left]!;
+        if (
+          ch === ' ' ||
+          ch === '\n' ||
+          ch === ',' ||
+          ch === '，' ||
+          ch === ':' ||
+          ch === '：' ||
+          ch === '—'
+        ) {
+          left += 1;
+          changed = true;
+        } else {
+          break;
+        }
+      }
+      while (right > left) {
+        const ch = s[right - 1]!;
+        if (
+          ch === ' ' ||
+          ch === '\n' ||
+          ch === '。' ||
+          ch === '；' ||
+          ch === ';' ||
+          ch === '！' ||
+          ch === '!' ||
+          ch === '？' ||
+          ch === '?' ||
+          ch === '.' ||
+          ch === ',' ||
+          ch === '，' ||
+          ch === ':' ||
+          ch === '：' ||
+          ch === '—'
+        ) {
+          right -= 1;
+          changed = true;
+        } else {
+          break;
+        }
+      }
+      if (left >= right) {
+        break;
+      }
+      const firstCh = s[left]!;
+      const lastCh = s[right - 1]!;
+      // Unwrap outer matching paren pair enclosing the entire remaining slice
+      if ((firstCh === '(' || firstCh === '（') && matchClose[left]! === right - 1) {
+        left += 1;
+        right -= 1;
+        changed = true;
+        continue;
+      }
+      // Peel unmatched leading '(' / '（'
+      if (
+        (firstCh === '(' || firstCh === '（') &&
+        (matchClose[left]! === -1 || matchClose[left]! >= right)
+      ) {
+        left += 1;
+        changed = true;
+        continue;
+      }
+      // Peel unmatched trailing ')' / '）'
+      if (
+        (lastCh === ')' || lastCh === '）') &&
+        (matchOpen[right - 1]! === -1 || matchOpen[right - 1]! < left)
+      ) {
+        right -= 1;
+        changed = true;
+        continue;
+      }
+      // Peel leading note label with optional short meta-parens before colon, e.g. 注： / 注(n=3)(a=1)： / note(n=3):
+      if (left !== failedNoteLeft) {
+        const headChunk = s.slice(left, Math.min(right, left + 8));
+        const labelMatch = hwNoteLabelPrefixPattern.exec(headChunk);
+        if (labelMatch !== null) {
+          let pos = left + labelMatch[0].length;
+          while (pos < right && s[pos] === ' ') {
+            pos += 1;
+          }
+          while (pos < right && (s[pos] === '(' || s[pos] === '（')) {
+            const metaClose = matchClose[pos]!;
+            if (metaClose === -1 || metaClose >= right) {
+              break;
+            }
+            const metaInner = s.slice(pos + 1, metaClose);
+            if (
+              classifyHwSubject(metaInner) !== null ||
+              hwComparativeClausePattern.test(stripDisclaimerOnlyCompare(metaInner))
+            ) {
+              break;
+            }
+            pos = metaClose + 1;
+            while (pos < right && s[pos] === ' ') {
+              pos += 1;
+            }
+          }
+          if (pos < right && (s[pos] === ':' || s[pos] === '：')) {
+            left = pos + 1;
+            changed = true;
+            continue;
+          }
+          failedNoteLeft = left;
+        }
+      }
+      // Peel leading balanced meta-paren without stripping historical/current subject itself
+      if (firstCh === '(' || firstCh === '（') {
+        const closeIdx = matchClose[left]!;
+        if (closeIdx !== -1 && closeIdx < right - 1) {
+          const metaInner = s.slice(left + 1, closeIdx);
+          if (
+            classifyHwSubject(metaInner) === null &&
+            !hwComparativeClausePattern.test(stripDisclaimerOnlyCompare(metaInner))
+          ) {
+            left = closeIdx + 1;
+            changed = true;
+            continue;
+          }
+        }
+      }
+      // Peel trailing balanced meta-paren without stripping historical/current subject itself
+      if (lastCh === ')' || lastCh === '）') {
+        const openIdx = matchOpen[right - 1]!;
+        if (openIdx > left) {
+          const metaInner = s.slice(openIdx + 1, right - 1);
+          if (
+            classifyHwSubject(metaInner) === null &&
+            !hwComparativeClausePattern.test(stripDisclaimerOnlyCompare(metaInner))
+          ) {
+            right = openIdx;
+            changed = true;
+            continue;
+          }
+        }
+      }
+      if (!changed) {
+        break;
+      }
+    }
+    return left < right ? s.slice(left, right).trim() : '';
+  };
+  const extractParenLeadingSubclause = (inner: string): string => {
+    const len = inner.length;
+    if (len === 0) {
+      return '';
+    }
+    const matchClose = new Int32Array(len);
+    matchClose.fill(-1);
+    const openStack: number[] = [];
+    for (let i = 0; i < len; i += 1) {
+      const ch = inner[i]!;
+      if (ch === '(' || ch === '（') {
+        openStack.push(i);
+      } else if ((ch === ')' || ch === '）') && openStack.length > 0) {
+        matchClose[openStack.pop()!] = i;
+      }
+    }
+    let idx = 0;
+    while (idx < len) {
+      const ch = inner[idx]!;
+      if (ch === '(' || ch === '（') {
+        const closeIdx = matchClose[idx]!;
+        if (closeIdx !== -1) {
+          idx = closeIdx + 1;
+          continue;
+        }
+        // Unmatched leading '(' — descend instead of treating the entire tail as nested
+        idx += 1;
+        continue;
+      }
+      if (
+        ch === '，' ||
+        ch === ',' ||
+        ch === '；' ||
+        ch === ';' ||
+        ch === '。' ||
+        ch === '！' ||
+        ch === '!' ||
+        ch === '？' ||
+        ch === '?'
+      ) {
+        return inner.slice(0, idx);
+      }
+      if (ch === '.' && (idx + 1 >= len || /[\s)）]/.test(inner[idx + 1]!))) {
+        return inner.slice(0, idx);
+      }
+      idx += 1;
+    }
+    return inner;
+  };
+  const pureCurrentAttributionZhPattern =
+    /^(?:(?:该|此|上述|该项|此项|本项)?(?:高方差|告警|状态|字段|标记|数值|数据|结果|指标|记录)\s?)?(?:(?:(?:均|都|皆|全|亦|也)(?:仅|只)?|(?:仅|只))(?:限(?:于)?|针对|指|见于|属于?|为|系|乃|出自|源自|来自|源于|适用于?|仅限|只限|仅为|只为)?|(?:限(?:于)?|针对|指|见于|属于?|为|系|乃|出自|源自|来自|源于|适用于?|仅限|只限|仅为|只为))?\s?(?:本轮|本次|当前(?:版本?)?|新版本?|本版本?|本提交)(?:\s?(?:@|#)?(?:[0-9a-f]{7,40}|v\d+(?:\.\d+){0,3}))?(?:\s?(?:的)?(?:实测|压测|采样|复测|版本|构建|基线|记录|数据|数值|结果|指标|告警|状态|口径))?(?:\s?(?:@|#)?(?:[0-9a-f]{7,40}|v\d+(?:\.\d+){0,3}))?(?:\s?(?:仅此|如此|而已|罢了|限定|生效|适用))?$/i;
+  const pureCurrentAttributionEnPattern =
+    /^(?:(?:(?:this|that|the) (?:warning|flag|field|status|value|number|metric|figure|result|data)|this|that|it) )?(?:(?:only|solely|strictly|just|for|from|in|of|is|was|are|were|applies? to|limited to) ){0,3}(?:the )?(?:current|this|new)(?: (?:run|runs|build|version|commit|baseline|record|records|data|value|values|number|numbers|metric|metrics|figure|figures|warning|warnings|status|result|results|only|(?:@|#)?[0-9a-f]{7,40}|(?:@|#)?v\d+(?:\.\d+){0,3})){0,4}(?: only)?$/i;
+  const skipLeadingHwDelimOrNote = (raw: string): string => {
+    let cur = raw;
+    while (cur.length > 0) {
+      const skipMatch = leadingHwDelimOrNotePattern.exec(cur);
+      if (skipMatch === null || skipMatch[0].length === 0) {
+        break;
+      }
+      cur = cur.slice(skipMatch[0].length);
+    }
+    return cur;
+  };
+  const isPureCurrentAttributionClause = (raw: string): boolean => {
+    const cleaned = peelMetaParensAndNotes(raw);
+    if (
+      cleaned.length === 0 ||
+      findLastUnblockedMatchEnd(cleaned, hwCurrentSubjectPattern, isBlockedHwCurPrefix) === -1
+    ) {
+      return false;
+    }
+    return (
+      pureCurrentAttributionZhPattern.test(cleaned) ||
+      pureCurrentAttributionEnPattern.test(cleaned)
+    );
   };
   interface PrecomputedHwSubjectIndex {
     readonly norm: string;
@@ -13272,21 +13641,21 @@ export function validatePlaytestDocHonesty(
             );
             continue;
           }
+          const ctRow = getTableRowSpan(ct.start, ct.end);
+          if (ctRow !== null) {
+            const sameRowConflict =
+              findFirstInRange(compFalses, ctRow.start, ctRow.end) ??
+              findFirstInRange(issuesPositives, ctRow.start, ctRow.end);
+            if (sameRowConflict !== undefined) {
+              errors.push(
+                `Contradictory comparability declaration: cannot declare "${ct.raw}" alongside "${sameRowConflict.raw}" in the same table row`,
+              );
+            }
+            continue;
+          }
           const hasLocalIssuesZero =
             findFirstInRange(issuesZeros, ctClause.start, ctClause.end) !== undefined;
           if (!hasLocalIssuesZero) {
-            const ctRow = getTableRowSpan(ct.start, ct.end);
-            if (ctRow !== null) {
-              const sameRowConflict =
-                findFirstInRange(compFalses, ctRow.start, ctRow.end) ??
-                findFirstInRange(issuesPositives, ctRow.start, ctRow.end);
-              if (sameRowConflict !== undefined) {
-                errors.push(
-                  `Contradictory comparability declaration: cannot declare "${ct.raw}" alongside "${sameRowConflict.raw}" in the same table row`,
-                );
-                continue;
-              }
-            }
             const segIdx = upperBoundByEnd(segments, ct.start);
             const ctSeg =
               segIdx < segments.length && segments[segIdx]!.start <= ct.start
@@ -13585,6 +13954,339 @@ export function validatePlaytestDocHonesty(
         scopedBucket.citations.length > 0 &&
         scopedBucket.allLow
       ) {
+        // [R104-3] O(1) bounded inspection of an immediate trailing historical tag after spreadRatio
+        const hasTrailingHistoricalTag = (boundedTrail: string): boolean => {
+          const delimMatch = trailingHwSubclauseDelimPattern.exec(boundedTrail);
+          const head = delimMatch !== null ? boundedTrail.slice(0, delimMatch.index) : boundedTrail;
+          let headAllowsFallthrough = head.trim().length === 0;
+          if (!headAllowsFallthrough) {
+            const normHead = normalizeSpaceRuns(head);
+            const firstCurStart = findFirstUnblockedMatchStart(
+              normHead,
+              hwCurrentSubjectPattern,
+              isBlockedHwCurPrefix,
+            );
+            const headBeforeCur =
+              firstCurStart !== -1
+                ? stripTrailingHwConjunctions(normHead.slice(0, firstCurStart))
+                : normHead;
+            if (headBeforeCur.trim().length === 0) {
+              return false;
+            }
+            if (isPureHistoricalAttributionClause(headBeforeCur)) {
+              return true;
+            }
+            if (
+              classifyHwSubject(headBeforeCur) === 'historical' &&
+              !hwComparativeClausePattern.test(stripDisclaimerOnlyCompare(headBeforeCur))
+            ) {
+              return true;
+            }
+            headAllowsFallthrough =
+              firstCurStart === -1 &&
+              classifyHwSubject(normHead) === null &&
+              !hwOtherMetricTokenPattern.test(normHead);
+          }
+          if (
+            headAllowsFallthrough &&
+            delimMatch !== null &&
+            (delimMatch[0] === ',' ||
+              delimMatch[0] === '，' ||
+              delimMatch[0] === ':' ||
+              delimMatch[0] === '：' ||
+              delimMatch[0] === '——' ||
+              delimMatch[0] === '—')
+          ) {
+            const afterDelim = skipLeadingHwDelimOrNote(
+              boundedTrail.slice(delimMatch.index + delimMatch[0].length),
+            );
+            const nextDelimMatch = trailingHwSubclauseDelimPattern.exec(afterDelim);
+            const nextSub =
+              nextDelimMatch !== null ? afterDelim.slice(0, nextDelimMatch.index) : afterDelim;
+            const normNextSub = normalizeSpaceRuns(nextSub);
+            const firstCurStart = findFirstUnblockedMatchStart(
+              normNextSub,
+              hwCurrentSubjectPattern,
+              isBlockedHwCurPrefix,
+            );
+            const nextSubBeforeCur =
+              firstCurStart !== -1
+                ? stripTrailingHwConjunctions(normNextSub.slice(0, firstCurStart))
+                : normNextSub;
+            if (nextSubBeforeCur.trim().length === 0) {
+              return false;
+            }
+            return isPureHistoricalAttributionClause(nextSubBeforeCur);
+          }
+          return false;
+        };
+        const extractImmediateBoundedParenCandidates = (parenPos: number): readonly string[] => {
+          if (parenPos >= plainPara.length) {
+            return [];
+          }
+          const openCh = plainPara[parenPos]!;
+          if (openCh !== '(' && openCh !== '（') {
+            return [];
+          }
+          const scanEnd = Math.min(plainPara.length, parenPos + 96);
+          let depth = 1;
+          let closePos = -1;
+          let firstStopPos = -1;
+          let firstCloseAtDepth1 = -1;
+          let lastCloseBeforeStop = -1;
+          let sawNonLeadingContent = false;
+          let currentDepth2IsLeading = false;
+          for (let idx = parenPos + 1; idx < scanEnd; idx += 1) {
+            const ch = plainPara[idx]!;
+            if (ch === '\n' || ch === '|') {
+              if (firstStopPos === -1) {
+                firstStopPos = idx;
+              }
+              break;
+            }
+            if (
+              firstStopPos === -1 &&
+              (ch === '。' ||
+                ch === '！' ||
+                ch === '？' ||
+                ((ch === '.' || ch === '!' || ch === '?') &&
+                  (idx + 1 >= plainPara.length || /[\s)）]/.test(plainPara[idx + 1]!))))
+            ) {
+              firstStopPos = idx;
+            }
+            if (ch === '(' || ch === '（') {
+              if (depth === 1) {
+                currentDepth2IsLeading = !sawNonLeadingContent;
+              }
+              depth += 1;
+            } else if (ch === ')' || ch === '）') {
+              depth -= 1;
+              if (depth === 0) {
+                closePos = idx;
+                break;
+              }
+              if (firstStopPos === -1 && currentDepth2IsLeading) {
+                if (depth === 1 && firstCloseAtDepth1 === -1) {
+                  firstCloseAtDepth1 = idx;
+                }
+                lastCloseBeforeStop = idx;
+              }
+              if (depth === 1) {
+                currentDepth2IsLeading = false;
+              }
+            } else if (depth === 1 && !/\s/.test(ch)) {
+              sawNonLeadingContent = true;
+            }
+          }
+          if (closePos !== -1) {
+            return closePos > parenPos + 1 ? [plainPara.slice(parenPos + 1, closePos)] : [];
+          }
+          const resolvedEnd = firstStopPos !== -1 ? firstStopPos : scanEnd;
+          const out: string[] = [];
+          const pushCandidateEnd = (endPos: number): void => {
+            if (endPos <= parenPos + 1 || endPos > resolvedEnd) {
+              return;
+            }
+            const slice = plainPara.slice(parenPos + 1, endPos);
+            if (!out.includes(slice)) {
+              out.push(slice);
+            }
+          };
+          if (firstCloseAtDepth1 !== -1 && firstCloseAtDepth1 < resolvedEnd) {
+            pushCandidateEnd(firstCloseAtDepth1);
+          }
+          if (lastCloseBeforeStop !== -1 && lastCloseBeforeStop < resolvedEnd) {
+            pushCandidateEnd(lastCloseBeforeStop);
+          }
+          pushCandidateEnd(resolvedEnd);
+          return out;
+        };
+        const findLeadingBalancedParenClose = (s: string): number => {
+          if (s.length < 2) {
+            return -1;
+          }
+          const first = s[0]!;
+          if (first !== '(' && first !== '（') {
+            return -1;
+          }
+          let depth = 0;
+          for (let i = 0; i < s.length; i += 1) {
+            const ch = s[i]!;
+            if (ch === '(' || ch === '（') {
+              depth += 1;
+            } else if (ch === ')' || ch === '）') {
+              depth -= 1;
+              if (depth === 0) {
+                return i;
+              }
+            }
+          }
+          return -1;
+        };
+        const matchesPureParenAttribution = (
+          inner: string,
+          isPureAttribution: (raw: string) => boolean,
+        ): boolean => {
+          if (isPureAttribution(inner)) {
+            return true;
+          }
+          let cur = peelMetaParensAndNotes(inner);
+          while (cur.length > 0) {
+            if (isPureAttribution(cur)) {
+              return true;
+            }
+            const leadingSub = extractParenLeadingSubclause(cur);
+            if (leadingSub.length > 0) {
+              if (isPureAttribution(leadingSub)) {
+                return true;
+              }
+              const peeledLeading = peelMetaParensAndNotes(leadingSub);
+              if (peeledLeading.length > 0 && isPureAttribution(peeledLeading)) {
+                return true;
+              }
+            }
+            const closeIdx = findLeadingBalancedParenClose(cur);
+            if (closeIdx <= 0 || closeIdx >= cur.length - 1) {
+              break;
+            }
+            const headParenInner = cur.slice(1, closeIdx);
+            if (isPureAttribution(headParenInner)) {
+              return true;
+            }
+            const next = peelMetaParensAndNotes(headParenInner);
+            if (next.length >= cur.length) {
+              break;
+            }
+            cur = next;
+          }
+          return false;
+        };
+        const isHistoricalParenCandidate = (
+          inner: string,
+          pureAttributionOnly: boolean,
+        ): boolean => {
+          if (matchesPureParenAttribution(inner, isPureHistoricalAttributionClause)) {
+            return true;
+          }
+          if (pureAttributionOnly) {
+            return false;
+          }
+          return (
+            !hwOtherMetricTokenPattern.test(inner) &&
+            classifyHwSubject(inner) === 'historical' &&
+            !hwComparativeClausePattern.test(stripDisclaimerOnlyCompare(inner))
+          );
+        };
+        const hasImmediateHistoricalParenAt = (
+          parenPos: number,
+          pureAttributionOnly = false,
+        ): boolean => {
+          const candidates = extractImmediateBoundedParenCandidates(parenPos);
+          for (let ci = 0; ci < candidates.length; ci += 1) {
+            if (isHistoricalParenCandidate(candidates[ci]!, pureAttributionOnly)) {
+              return true;
+            }
+          }
+          return false;
+        };
+        const isCurrentParenCandidate = (
+          inner: string,
+          pureAttributionOnly: boolean,
+        ): boolean => {
+          if (matchesPureParenAttribution(inner, isPureCurrentAttributionClause)) {
+            return true;
+          }
+          if (pureAttributionOnly) {
+            return false;
+          }
+          return !hwOtherMetricTokenPattern.test(inner) && classifyHwSubject(inner) === 'current';
+        };
+        const hasTrailingCurrentTag = (
+          boundedTrail: string,
+          parenPos: number,
+          canCheckParen: boolean,
+        ): boolean => {
+          const delimMatch = trailingHwSubclauseDelimPattern.exec(boundedTrail);
+          const head = delimMatch !== null ? boundedTrail.slice(0, delimMatch.index) : boundedTrail;
+          let headAllowsFallthrough = head.trim().length === 0;
+          let headHadHistoricalSubject = false;
+          if (!headAllowsFallthrough) {
+            const normHead = normalizeSpaceRuns(head);
+            const firstHistStart = findFirstUnblockedMatchStart(
+              normHead,
+              hwHistoricalSubjectPattern,
+              isBlockedHwHistPrefix,
+            );
+            headHadHistoricalSubject = firstHistStart !== -1;
+            const headBeforeHist =
+              firstHistStart !== -1
+                ? stripTrailingHwConjunctions(normHead.slice(0, firstHistStart))
+                : normHead;
+            if (headBeforeHist.trim().length === 0) {
+              return false;
+            }
+            if (isPureCurrentAttributionClause(headBeforeHist)) {
+              return true;
+            }
+            if (
+              !hwOtherMetricTokenPattern.test(headBeforeHist) &&
+              classifyHwSubject(headBeforeHist) === 'current'
+            ) {
+              return true;
+            }
+            headAllowsFallthrough =
+              firstHistStart === -1 &&
+              classifyHwSubject(normHead) === null &&
+              !hwOtherMetricTokenPattern.test(normHead);
+          }
+          if (
+            headAllowsFallthrough &&
+            delimMatch !== null &&
+            (delimMatch[0] === ',' ||
+              delimMatch[0] === '，' ||
+              delimMatch[0] === ':' ||
+              delimMatch[0] === '：' ||
+              delimMatch[0] === '——' ||
+              delimMatch[0] === '—')
+          ) {
+            const afterDelim = skipLeadingHwDelimOrNote(
+              boundedTrail.slice(delimMatch.index + delimMatch[0].length),
+            );
+            const nextDelimMatch = trailingHwSubclauseDelimPattern.exec(afterDelim);
+            const nextSub =
+              nextDelimMatch !== null ? afterDelim.slice(0, nextDelimMatch.index) : afterDelim;
+            const normNextSub = normalizeSpaceRuns(nextSub);
+            const firstHistStart = findFirstUnblockedMatchStart(
+              normNextSub,
+              hwHistoricalSubjectPattern,
+              isBlockedHwHistPrefix,
+            );
+            const nextSubBeforeHist =
+              firstHistStart !== -1
+                ? stripTrailingHwConjunctions(normNextSub.slice(0, firstHistStart))
+                : normNextSub;
+            if (
+              nextSubBeforeHist.trim().length > 0 &&
+              isPureCurrentAttributionClause(nextSubBeforeHist)
+            ) {
+              return true;
+            }
+          }
+          if (
+            !headHadHistoricalSubject &&
+            canCheckParen &&
+            classifyHwSubject(boundedTrail) === null
+          ) {
+            const pureOnly = !hwEmptyOrPunctTrailPattern.test(boundedTrail);
+            const candidates = extractImmediateBoundedParenCandidates(parenPos);
+            for (let ci = 0; ci < candidates.length; ci += 1) {
+              if (isCurrentParenCandidate(candidates[ci]!, pureOnly)) {
+                return true;
+              }
+            }
+          }
+          return false;
+        };
         const scopedCitations = scopedBucket.citations;
         const winStart = upperBoundByEnd(scopedCitations, hwStart - 81);
         const winEnd = lowerBoundByStart(scopedCitations, hwEnd + 81, winStart);
@@ -13596,9 +14298,19 @@ export function validatePlaytestDocHonesty(
           }
           if (c.end <= hwStart) {
             const gapText = plainPara.slice(c.end, hwStart);
-            if (classifyHwSubject(gapText) !== 'current') {
+            const hwIsCurrent =
+              classifyHwSubject(gapText) === 'current' ||
+              hasTrailingCurrentTag(
+                plainPara.slice(hwEnd, Math.min(clauseEnd, hwEnd + 96)),
+                clauseEnd,
+                clauseEnd - hwEnd <= 96,
+              );
+            if (!hwIsCurrent) {
               pairedWithLocalLowSpread = true;
               break;
+            }
+            if (hasTrailingHistoricalTag(gapText)) {
+              continue;
             }
             let cSubject = classifyClauseHwSubjectPrefix(clauseEntry, c.start);
             if (cSubject === null) {
@@ -13613,10 +14325,19 @@ export function validatePlaytestDocHonesty(
             }
           } else {
             const gapText = plainPara.slice(hwEnd, c.start);
-            if (
-              classifyHwSubject(gapText) !== 'historical' ||
-              crossVersionComparePattern.test(stripDisclaimerOnlyCompare(gapText))
-            ) {
+            const cTrail = plainPara.slice(c.end, Math.min(clauseEnd, c.end + 96));
+            const gapHasHistorical =
+              classifyHwSubject(gapText) === 'historical' &&
+              !hwComparativeClausePattern.test(stripDisclaimerOnlyCompare(gapText));
+            const cTrailAllowsImmediateParen =
+              clauseEnd - c.end <= 96 && classifyHwSubject(cTrail) === null;
+            const cTrailPureParenOnly = !hwEmptyOrPunctTrailPattern.test(cTrail);
+            const cIsHistorical =
+              gapHasHistorical ||
+              hasTrailingHistoricalTag(cTrail) ||
+              (cTrailAllowsImmediateParen &&
+                hasImmediateHistoricalParenAt(clauseEnd, cTrailPureParenOnly));
+            if (!cIsHistorical) {
               pairedWithLocalLowSpread = true;
               break;
             }
