@@ -713,15 +713,16 @@ function validateCardEffect(
     }
 
     case 'corpse_shrapnel_burst': {
-      if (!isFiniteNum(effect.radius) || effect.radius < 38 - 1e-9 || effect.radius > 60) {
-        errors.push(`${cardContext}[corpse_shrapnel_burst]: radius must be in [38, 60] to remain mechanically viable`);
+      // [Commit 6W / R73B-3b] Bounds calibrated to live src/sim/engine.ts:4645-4703 dual-body-radius 2D world-px reach (radius*0.75 + targetRad + otherRad)
+      if (!isFiniteNum(effect.radius) || effect.radius < 30 - 1e-9 || effect.radius > 42 + 1e-9) {
+        errors.push(`${cardContext}[corpse_shrapnel_burst]: radius must be in [30, 42] under live dual-body-radius reach`);
       }
       if (
         !isFiniteNum(effect.maxHpDamageRatio) ||
-        effect.maxHpDamageRatio < 0.1 - 1e-9 ||
-        effect.maxHpDamageRatio > 0.15 + 1e-9
+        effect.maxHpDamageRatio < 0.075 - 1e-9 ||
+        effect.maxHpDamageRatio > 0.11 + 1e-9
       ) {
-        errors.push(`${cardContext}[corpse_shrapnel_burst]: maxHpDamageRatio must be in [0.10, 0.15]`);
+        errors.push(`${cardContext}[corpse_shrapnel_burst]: maxHpDamageRatio must be in [0.075, 0.11] under live dual-body-radius reach`);
       }
       if (!isFiniteNum(effect.armorShred) || effect.armorShred < 0 || effect.armorShred > 1) {
         errors.push(`${cardContext}[corpse_shrapnel_burst]: armorShred must be in [0, 1]`);
@@ -729,17 +730,17 @@ function validateCardEffect(
       if (
         !isFiniteNum(effect.healthyTargetThreshold) ||
         effect.healthyTargetThreshold <= 0 ||
-        effect.healthyTargetThreshold > 0.75 + 1e-9
+        effect.healthyTargetThreshold > 0.7 + 1e-9
       ) {
-        errors.push(`${cardContext}[corpse_shrapnel_burst]: healthyTargetThreshold must be in (0, 0.75]`);
+        errors.push(`${cardContext}[corpse_shrapnel_burst]: healthyTargetThreshold must be in (0, 0.70]`);
       }
       const hasDownside =
         isFiniteNum(effect.healthyTargetDamageMultiplier) &&
         effect.healthyTargetDamageMultiplier > 0 &&
-        effect.healthyTargetDamageMultiplier <= 0.85 + 1e-9;
+        effect.healthyTargetDamageMultiplier <= 0.8 + 1e-9;
       if (!hasDownside) {
         errors.push(
-          `${cardContext}[corpse_shrapnel_burst]: healthyTargetDamageMultiplier must be in (0, 0.85] to enforce trade-off`,
+          `${cardContext}[corpse_shrapnel_burst]: healthyTargetDamageMultiplier must be in (0, 0.80] to enforce trade-off`,
         );
       }
       return { hasDownside };
@@ -4301,6 +4302,16 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             );
           }
         }
+        // [Commit 6W / R73B-2] Detect copy claiming solo cap 24 while live runtime clamps in-combat forging to minMaxBarrier=36 then truncates to 24 on tide clear
+        if (isFiniteNum(effect.minMaxBarrier) && effect.minMaxBarrier > 24 + 1e-9) {
+          const cardObj49 = (bundle.expansionCards ?? []).find((c) => c !== null && c !== undefined && c.id === cardId);
+          const rc49 = cardObj49?.ruleHook?.ruleChangeSummary;
+          if (typeof rc49 === 'string' && /单持?限\s*24/.test(rc49) && !rc49.includes('战内')) {
+            warnings.push(
+              `${cardContext}[aegis_shield_discharge]: in-combat solo cap mismatch (copy claims solo cap 24 while live cardsExpansion.ts:6487-6500 clamps forging to minMaxBarrier=${effect.minMaxBarrier} then truncates to 24 on tide clear)`,
+            );
+          }
+        }
         return { hasDownside: hasUnemp && hasVuln };
       }
 
@@ -5277,6 +5288,16 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           warnings.push(
             `${cardContext}[kinetic_bulwark_slam]: maxCycleAbsorbCap (${effect.maxCycleAbsorbCap}) exceeds minMaxBarrier (${effect.minMaxBarrier})`,
           );
+        }
+        // [Commit 6W / R73B-2] Detect copy claiming solo cap 24 while live runtime clamps in-combat rebuild to minMaxBarrier=36 then truncates to 24 on tide clear
+        if (validMaxBar && effect.minMaxBarrier > 24 + 1e-9) {
+          const cardObj50 = (bundle.expansionCards ?? []).find((c) => c !== null && c !== undefined && c.id === cardId);
+          const rc50 = cardObj50?.ruleHook?.ruleChangeSummary;
+          if (typeof rc50 === 'string' && /单持?限\s*24/.test(rc50) && !rc50.includes('战内')) {
+            warnings.push(
+              `${cardContext}[kinetic_bulwark_slam]: in-combat solo cap mismatch (copy claims solo cap 24 while live cardsExpansion.ts:6961-6970 clamps rebuild to minMaxBarrier=${effect.minMaxBarrier} then truncates to 24 on tide clear)`,
+            );
+          }
         }
         return { hasDownside: validNormalKb && validDirectDmg };
       }
@@ -6519,6 +6540,51 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           errors.push(
             `${cardContext}[slag_bleed_heat_band]: draftPolicy.exclusiveGroup must be set to prevent stacking cooling overrides`,
           );
+        }
+        // [Commit 6W / R73B-1] Standalone Tier-2 burst-vent main-gun duty-cycle domination monitor (>1.02x = strictly more gun uptime + free AoE band)
+        {
+          const rawVentVal = rawSlagEffect.ventingCoolMultiplier ?? rawSlagEffect.ceasefireCoolMultiplier;
+          const ventCoolMult =
+            typeof rawVentVal === 'number' && isFiniteNum(rawVentVal) && rawVentVal > 0 ? rawVentVal : 1.45;
+          if (validFiringCoolTax && validDelay && typeof rawFiringCoolVal === 'number' && ventCoolMult > 0) {
+            const t2 = THROTTLE_TIERS[2];
+            const heatSwing = 78;
+            const dominatedTurrets: string[] = [];
+            for (const t of bundle.turrets) {
+              if (
+                excludedSet.has(t.id) ||
+                !isFiniteNum(t.stats.fireRate) ||
+                t.stats.fireRate <= 0 ||
+                !isFiniteNum(t.stats.heatPerShot) ||
+                t.stats.heatPerShot <= 0 ||
+                !isFiniteNum(t.stats.coolPerSec) ||
+                t.stats.coolPerSec <= 0
+              ) {
+                continue;
+              }
+              const t2HeatRate = t.stats.fireRate * t2.fireRateMult * t.stats.heatPerShot * t2.heatPerShotMult;
+              const baseNetFire = t2HeatRate - t.stats.coolPerSec;
+              const cardNetFire = t2HeatRate - t.stats.coolPerSec * rawFiringCoolVal;
+              if (!(baseNetFire > 1e-9) || !(cardNetFire > 1e-9)) continue;
+              const baseFireSec = heatSwing / baseNetFire;
+              const baseCoolSec = heatSwing / t.stats.coolPerSec;
+              const baseDuty = baseFireSec / (baseFireSec + baseCoolSec);
+              const cardFireSec = heatSwing / cardNetFire;
+              const delayCooled = Math.min(heatSwing, effect.ceaseFireDelaySec * t.stats.coolPerSec * rawFiringCoolVal);
+              const remHeat = Math.max(0, heatSwing - delayCooled);
+              const cardCoolSec = effect.ceaseFireDelaySec + remHeat / (t.stats.coolPerSec * ventCoolMult);
+              const cardDuty = cardFireSec / (cardFireSec + cardCoolSec);
+              const dutyRatio = baseDuty > 1e-9 ? cardDuty / baseDuty : 1;
+              if (dutyRatio > 1.02 + 1e-9) {
+                dominatedTurrets.push(`${t.id}(${dutyRatio.toFixed(3)}x)`);
+              }
+            }
+            if (dominatedTurrets.length > 0) {
+              warnings.push(
+                `${cardContext}[slag_bleed_heat_band]: burst-vent main-gun duty cycle exceeds 1.02x baseline (free AoE band + higher gun uptime) on [${dominatedTurrets.join(', ')}]`,
+              );
+            }
+          }
         }
         return { hasDownside: validFiringCoolTax };
       }
@@ -10805,6 +10871,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       'overheat_blast',
       'alternating_salvo_polarity',
       'charge_release_cadence',
+      // [Commit 6W / R73B-5] Live src/sim/cardsExpansion.ts also multiplies blast/cone/stake knockback by global zero-KB
+      'furnace_overpressure_chamber',
+      'resonance_crater_anchor',
+      'shatter_breach_charge',
+      'slag_mine_stake_deploy',
     ]);
     const rawHitTriggerKinds = new Set([
       'overkill_concussion_blast',
@@ -11461,7 +11532,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           }
         }
       }
-      // [Commit 6T / R68-4] Co-draftable #03 missing_hp_overdrive + high tide-start/cap barrier (#54) overdrive erasure guard
+      // [Commit 6T / R68-4 -> Commit 6W / R73B-4] Co-draftable #03 missing_hp_overdrive + high/un-wipeable barrier (#54 thermal_shield_capacitor & #59 weld_drone_bay) overdrive erasure guard
       const overdriveEff = srcCard.ruleHook.effects.find((e) => {
         if (e === null || typeof e !== 'object') return false;
         const rec = e as unknown as Record<string, unknown>;
@@ -11484,16 +11555,18 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             if (e === null || typeof e !== 'object') return false;
             const rec = e as unknown as Record<string, unknown>;
             return (
-              rec.kind === 'thermal_shield_capacitor' &&
-              isFiniteNum(rec.tideStartShield) &&
-              Number(rec.tideStartShield) > 0 &&
-              isFiniteNum(rec.shieldCap) &&
-              Number(rec.shieldCap) > 0
+              (rec.kind === 'thermal_shield_capacitor' &&
+                isFiniteNum(rec.tideStartShield) &&
+                Number(rec.tideStartShield) > 0 &&
+                isFiniteNum(rec.shieldCap) &&
+                Number(rec.shieldCap) > 0) ||
+              (rec.kind === 'weld_drone_bay' && isFiniteNum(rec.barrierCap) && Number(rec.barrierCap) > 0)
             );
           }) as unknown as Record<string, unknown> | undefined;
           if (capBarEff === undefined) continue;
-          const floorBar = Number(capBarEff.tideStartShield);
-          const capBar = Number(capBarEff.shieldCap);
+          const isWeld59 = capBarEff.kind === 'weld_drone_bay';
+          const floorBar = isWeld59 ? 0 : Number(capBarEff.tideStartShield);
+          const capBar = isWeld59 ? Number(capBarEff.barrierCap) : Number(capBarEff.shieldCap);
           const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
           const erasedTurrets: string[] = [];
           for (const t of bundle.turrets) {
@@ -11501,13 +11574,17 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const halfHp = t.hull.maxHp * 0.5;
             const floorErase = Math.min(1, floorBar / halfHp);
             const capErase = Math.min(1, capBar / halfHp);
-            if (floorErase >= 0.5 - 1e-9 || capErase >= 0.9 - 1e-9) {
-              erasedTurrets.push(`${t.id}(floor=${(floorErase * 100).toFixed(1)}%,cap=${(capErase * 100).toFixed(1)}%)`);
+            if (isWeld59 ? capErase >= 0.4 - 1e-9 : floorErase >= 0.5 - 1e-9 || capErase >= 0.9 - 1e-9) {
+              erasedTurrets.push(
+                isWeld59
+                  ? `${t.id}(unwipedCap=${(capErase * 100).toFixed(1)}%)`
+                  : `${t.id}(floor=${(floorErase * 100).toFixed(1)}%,cap=${(capErase * 100).toFixed(1)}%)`,
+              );
             }
           }
           if (erasedTurrets.length > 0) {
             warnings.push(
-              `cross-card redline-adrenaline+high-barrier: co-draftable ${other.id} erases 50%-HP overdrive on [${erasedTurrets.join(', ')}] (cardsExpansion.ts:9754-9755) while keeping both permanent taxes`,
+              `cross-card redline-adrenaline+high-barrier: co-draftable ${other.id} erases 50%-HP overdrive on [${erasedTurrets.join(', ')}] (cardsExpansion.ts:10090-10091) while keeping both permanent taxes`,
             );
           }
         }

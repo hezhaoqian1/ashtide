@@ -5071,6 +5071,13 @@ export class AshlingShieldShatterPool {
     const safeY = y;
     const safeR = clamp(radius, 8, 60);
 
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS
+    ) {
+      this.brightCooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS;
+    }
     const isBright = this.brightCooldownMs <= 0;
     if (isBright) {
       this.brightCooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS;
@@ -5144,16 +5151,34 @@ export class AshlingShieldShatterPool {
    */
   public tickBrightCooldown(dtMs: number): void {
     const dt = sanitizeCooldownDtMs(dtMs);
-    if (dt <= 0 || this.brightCooldownMs <= 0) {
+    if (!Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs < 0) {
+      this.brightCooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS;
       return;
     }
-    this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+    const clamped =
+      this.brightCooldownMs > ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS
+        ? ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS
+        : this.brightCooldownMs;
+    if (dt <= 0 || clamped <= 0) {
+      this.brightCooldownMs = clamped === 0 ? 0 : clamped;
+      return;
+    }
+    this.brightCooldownMs = Math.max(0, clamped - dt);
   }
 
   public update(effDtMs: number, tickCooldown = true): void {
     const dt = sanitizeCooldownDtMs(effDtMs);
-    if (tickCooldown && dt > 0 && this.brightCooldownMs > 0) {
-      this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+    if (tickCooldown) {
+      if (!Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs < 0) {
+        this.brightCooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS;
+      } else {
+        const clamped =
+          this.brightCooldownMs > ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS
+            ? ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS
+            : this.brightCooldownMs;
+        this.brightCooldownMs =
+          dt > 0 && clamped > 0 ? Math.max(0, clamped - dt) : clamped === 0 ? 0 : clamped;
+      }
     }
     if (this.activeCount <= 0) {
       return;
@@ -5724,10 +5749,19 @@ export class AshlingShieldShatterPool {
       slot.spawnSeq = 0;
     }
     this.activeCount = 0;
-    this.brightCooldownMs =
-      preserveCooldown && Number.isFinite(this.brightCooldownMs) && this.brightCooldownMs > 0
-        ? Math.min(this.brightCooldownMs, ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS)
-        : 0;
+    if (preserveCooldown) {
+      if (
+        !Number.isFinite(this.brightCooldownMs) ||
+        this.brightCooldownMs < 0 ||
+        this.brightCooldownMs > ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS
+      ) {
+        this.brightCooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS;
+      } else if (this.brightCooldownMs === 0) {
+        this.brightCooldownMs = 0;
+      }
+    } else {
+      this.brightCooldownMs = 0;
+    }
   }
 
   /**
@@ -5738,6 +5772,13 @@ export class AshlingShieldShatterPool {
   public notifyExternalBrightBurst(
     cooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS,
   ): void {
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS
+    ) {
+      this.brightCooldownMs = ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS;
+    }
     if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
       return;
     }
@@ -6582,6 +6623,13 @@ export class AshlingAuraCollapsePool {
     }
     const safeR = clamp(auraRadius, 24, 320);
 
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS
+    ) {
+      this.brightCooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
+    }
     const isBright = this.brightCooldownMs <= 0;
     if (isBright) {
       this.brightCooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
@@ -6646,16 +6694,34 @@ export class AshlingAuraCollapsePool {
    */
   public tickBrightCooldown(dtMs: number): void {
     const dt = sanitizeCooldownDtMs(dtMs);
-    if (dt <= 0 || this.brightCooldownMs <= 0) {
+    if (!Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs < 0) {
+      this.brightCooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
       return;
     }
-    this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+    const clamped =
+      this.brightCooldownMs > ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS
+        ? ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS
+        : this.brightCooldownMs;
+    if (dt <= 0 || clamped <= 0) {
+      this.brightCooldownMs = clamped === 0 ? 0 : clamped;
+      return;
+    }
+    this.brightCooldownMs = Math.max(0, clamped - dt);
   }
 
   public update(effDtMs: number, tickCooldown = true): void {
     const dt = sanitizeCooldownDtMs(effDtMs);
-    if (tickCooldown && dt > 0 && this.brightCooldownMs > 0) {
-      this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+    if (tickCooldown) {
+      if (!Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs < 0) {
+        this.brightCooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
+      } else {
+        const clamped =
+          this.brightCooldownMs > ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS
+            ? ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS
+            : this.brightCooldownMs;
+        this.brightCooldownMs =
+          dt > 0 && clamped > 0 ? Math.max(0, clamped - dt) : clamped === 0 ? 0 : clamped;
+      }
     }
     if (this.activeCount <= 0) {
       return;
@@ -6920,10 +6986,19 @@ export class AshlingAuraCollapsePool {
       slot.spawnSeq = 0;
     }
     this.activeCount = 0;
-    this.brightCooldownMs =
-      preserveCooldown && Number.isFinite(this.brightCooldownMs) && this.brightCooldownMs > 0
-        ? Math.min(this.brightCooldownMs, ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS)
-        : 0;
+    if (preserveCooldown) {
+      if (
+        !Number.isFinite(this.brightCooldownMs) ||
+        this.brightCooldownMs < 0 ||
+        this.brightCooldownMs > ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS
+      ) {
+        this.brightCooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
+      } else if (this.brightCooldownMs === 0) {
+        this.brightCooldownMs = 0;
+      }
+    } else {
+      this.brightCooldownMs = 0;
+    }
   }
 
   /**
@@ -6934,6 +7009,13 @@ export class AshlingAuraCollapsePool {
   public notifyExternalBrightBurst(
     cooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS,
   ): void {
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS
+    ) {
+      this.brightCooldownMs = ASHLING_AURA_COLLAPSE_BRIGHT_COOLDOWN_MS;
+    }
     if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
       return;
     }

@@ -396,8 +396,10 @@ export interface Projectile {
   isRicochetShot?: boolean;
   emberPlantsCount?: number;
   emberVolleyId?: number;
-  /** Shot volley identifier (shotsFired+1) stamped while #43/#38/#44 is active for single-volley caps & non-self-transfer. */
+  /** Shot volley identifier (shotsFired+1) stamped while #43/#38/#44/#47 is active for single-volley caps & non-self-transfer. */
   volleyId?: number;
+  /** Central turret aimAngle stamped on multi-pellet (count > 1) volleys while #47 twin_beam_filament is active (conditionally hashed). */
+  volleyAimAngle?: number;
   /** True on non-center #01 split side beams when #43 pain-shackle is active so outer beams never sever existing shackles. */
   isSplitSideBeam?: boolean;
   furnaceBlastStacks?: number;
@@ -960,6 +962,8 @@ export interface ExpansionCardModifiers {
   filamentSameSpotDamageMult?: number;
   filamentLastHitX?: number; filamentLastHitY?: number;
   filamentLastHitTick?: number; filamentLastVolleyId?: number; filamentLastVolleyPenalized?: boolean;
+  /** Bounded (<=16 records = 80 numbers) flat stride-5 [volleyId, x, y, tick, anchorRank] FIFO pending queue for #47 (zero-GC). */
+  filamentPendingVolleys?: number[];
   filamentPrevHitX?: number; filamentPrevHitY?: number; filamentPrevHitTick?: number;
   hasSlagPlateConverter?: boolean; slagPlateConversionMult?: number;
   slagPlateBarrierCapRatio?: number; slagPlateMaxBarrierPerTide?: number;

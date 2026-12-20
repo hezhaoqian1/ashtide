@@ -94,8 +94,6 @@ const ASHLANCE_NATIVE_RAMP_MAX_STACKS = 6;
 const MORTAR_LATERAL_ASPECT = 1.64;
 /** Lateral aspect ratio for returning_blade sweep swath (mirrors 14.3px+14px on 440px highway vs 20.3u on ±95u 1D corridor). */
 const BLADE_LATERAL_ASPECT = 1.22;
-/** Lateral aspect ratio for corpse_shrapnel_burst (mirrors 30px + dual body radii ~56px on 440px highway vs 40u on ±95u 1D corridor). */
-const SHRAPNEL_LATERAL_ASPECT = 1.72;
 /** Lateral aspect ratio for armor_break_salvage_surge shield pulse (mirrors 215*0.75 + body radius on 440px highway vs ±95u 1D corridor). */
 const SALVAGE_LATERAL_ASPECT = 1.92;
 const BLADE_MIN_APEX_DIST = 58;
@@ -1418,7 +1416,8 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.02 : 0.03;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.2 : -0.06;
+            // [Commit 6W] Slight ace pullback (-0.20 -> -0.24) keeps tidereel #11 pick rate <= 82% after #10 calibration
+            score += profile === 'ace' ? -0.24 : -0.06;
             break;
           case 'rapid_stream':
             score += profile === 'ace' ? -0.12 : 0.0;
@@ -3395,6 +3394,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     let heatFlareCeaseFireSec = 0;
     let lockCutRemainingThisOverheat = 0;
     let inOverheatBlastResolution = false;
+    let shotOverheatedMuzzle = false;
+    let pendingOverheatShotKills = 0;
     let fireCooldown = 0;
     let hasFiredThisTide = false;
     let isHeatVenting = false;
@@ -4330,6 +4331,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 fireCooldownTier = throttleTier;
               }
             }
+          } else if (shotOverheatedMuzzle) {
+            // [Commit 6W / R73B-3a] Mirror live src/sim/engine.ts:8047-8080: muzzle shot pushing heat>=max immediately enters overheat; kills on that shot shave lock instead of cancelling overheat
+            pendingOverheatShotKills += 1;
           } else {
             const vented = Math.min(heat, mods.killHeatRefund, killVentBudget);
             heat -= vented;
@@ -4348,16 +4352,21 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         }
 
         if (mods.hasCorpseShrapnel && shrapnelDepth < 2) {
+          // [Commit 6W / R73B-3b] Exact 2D world-px shrapnel reach with dual body radii (mirrors live src/sim/engine.ts:4645-4695)
           const shrapnelDmg = target.maxHp * mods.corpseShrapnelMaxHpRatio;
           const shrapnelShred = mods.corpseShrapnelArmorShred;
-          const shrapnelR = mods.corpseShrapnelRadius;
+          const shrapnelWorldR = mods.corpseShrapnelRadius * ROAD_TO_WORLD_SCALE;
+          const targetRadPx = getSimEnemyWorldRadiusPx(target);
           const snapshotLen = enemies.length;
           for (let k = 0; k < snapshotLen; k++) {
             const other = enemies[k];
             if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || other.id === target.id) {
               continue;
             }
-            if (Math.hypot(other.x - target.x, (other.y - target.y) * SHRAPNEL_LATERAL_ASPECT) <= shrapnelR) {
+            const dxPx = (other.x - target.x) * ROAD_TO_WORLD_SCALE;
+            const dyPx = (other.y - target.y) * WORLD_LATERAL_SCALE;
+            const hitReachPx = shrapnelWorldR + targetRadPx + getSimEnemyWorldRadiusPx(other);
+            if (Math.hypot(dxPx, dyPx) <= hitReachPx) {
               telemetry.corpseShrapnelHits += 1;
               applyDamage(other, shrapnelDmg, shrapnelShred, 0, false, false, 0, shrapnelDepth + 1);
             }
@@ -6396,7 +6405,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             shotKnockback *= mods.snareKnockbackMult;
             const baseProjDamage = turret.stats.damage * shotDamageMult;
 
-            // Add heat before hit resolution so kill_heat_vent can save an aggressive finishing shot
+            // [Commit 6W / R73B-3a] Mirror live src/sim/engine.ts:8047-8080: clamp heat and latch muzzle overheat before hit resolution so kill_heat_vent can only shave lock, never cancel overheat
             heat +=
               turret.stats.heatPerShot *
               tierSpec.heatPerShotMult *
@@ -6406,6 +6415,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               mods.chargeHeatPerShotMult *
               mods.overheatHeatPerShotMult;
             const postShotPeakHeat = heat;
+            shotOverheatedMuzzle = heat >= effectiveHeatMax;
+            pendingOverheatShotKills = 0;
+            if (shotOverheatedMuzzle) {
+              heat = effectiveHeatMax;
+            }
 
             switch (turret.delivery) {
               case 'delayed_mortar': {
@@ -6830,8 +6844,35 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               }
             }
 
-            if (heat >= effectiveHeatMax) {
+            const triggeredOverheatNow = shotOverheatedMuzzle || heat >= effectiveHeatMax;
+            const deferredOverheatKills = pendingOverheatShotKills;
+            shotOverheatedMuzzle = false;
+            pendingOverheatShotKills = 0;
+            if (triggeredOverheatNow) {
               triggerOverheat();
+              if (
+                hp > 0 &&
+                mods.hasKillHeatVent &&
+                deferredOverheatKills > 0 &&
+                overheatLockTimer > 0 &&
+                lockCutRemainingThisOverheat > 1e-9
+              ) {
+                const cut = Math.min(
+                  overheatLockTimer,
+                  deferredOverheatKills * mods.killOverheatLockCutSec,
+                  lockCutRemainingThisOverheat,
+                );
+                overheatLockTimer -= cut;
+                lockCutRemainingThisOverheat = Math.max(0, lockCutRemainingThisOverheat - cut);
+                telemetry.lockSecShavedOnKill += cut;
+                if (overheatLockTimer <= 1e-9) {
+                  overheatLockTimer = 0;
+                  exitedOverheatLastTick = true;
+                  heat = effectiveHeatMax * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
+                  fireCooldown = 0;
+                  fireCooldownTier = throttleTier;
+                }
+              }
               break;
             }
             if (
