@@ -404,6 +404,7 @@ import {
   drawBurnZone,
   drawDeliveryProjectile,
   drawTurretBarrelProfile,
+  drawTurretFieldRepairEmpowerCue,
   drawTurretMuzzleFlash,
   fillClippedTriangle,
   getTurretFeelProfile,
@@ -12908,7 +12909,20 @@ export class AshtideScene extends Phaser.Scene {
           this.hasPreStepLaw3Hot = true;
           this.preStepLaw3HotBeforeTick = law3HotBeforeTick;
           const phaseBeforeTick = this.sim.phase;
-          const killRefundBudgetBefore = this.sim.cardMods.killHeatRefundBudget;
+          const tideBeforeTick = this.sim.tide;
+          const stepCm = this.sim.cardMods;
+          const killRefundBudgetBefore = stepCm.killHeatRefundBudget;
+          const mBeforeRaw = stepCm.mutualFragilityHeatRefundBudgetUsed;
+          const mutualUsedBefore =
+            mBeforeRaw === undefined
+              ? 0
+              : Number.isFinite(mBeforeRaw)
+                ? clamp(mBeforeRaw, 0, 1)
+                : 2;
+          const hadPreStepBurnOrScorch =
+            this.sim.burnZones.length > 0 ||
+            this.sim.expansionMods?.hasSlagContagion === true ||
+            this.sim.expansionMods?.hasKilnDraftBellows === true;
           const simHoldFire = simInput.holdFire;
           const liveProjs = this.sim.projectiles;
           let hadRedlineLive = this.redlineProjectileIds.size > 0;
@@ -13104,12 +13118,38 @@ export class AshtideScene extends Phaser.Scene {
             this.zeroBossVerifiedTick = -1;
             this.zeroBossVerifiedAsherLen = -1;
           }
-          const killVentMaxPerSec = this.sim.cardMods.killHeatRefundMaxPerSec;
+          const killVentMaxPerSec = stepCm.killHeatRefundMaxPerSec;
+          const mRefund = stepCm.mutualFragilityKillHeatRefund ?? 0;
+          const mAfter = stepCm.mutualFragilityHeatRefundBudgetUsed ?? 0;
+          const mutualBudgetGrew =
+            mRefund > 0 &&
+            Number.isFinite(mRefund) &&
+            Number.isFinite(mAfter) &&
+            clamp(mAfter, 0, 1) > Math.max(0, mutualUsedBefore - 1 / TICK_RATE) + 1e-6;
+          const mutualRefundedClearedOrPreDecay =
+            !mutualBudgetGrew &&
+            hadKillEvent &&
+            phaseBeforeTick === 'combat' &&
+            mRefund > 0 &&
+            Number.isFinite(mRefund) &&
+            mAfter === 0 &&
+            this.canMutualFragilityKillRefundApply(
+              heatBeforeTick,
+              this.sim.turret.heat,
+              overheatedBeforeTick,
+              mutualUsedBefore,
+              mRefund,
+              this.sim.phase !== 'combat' || this.sim.tide !== tideBeforeTick,
+              hadPreStepBurnOrScorch,
+              this.sim.turret.shotsFired > shotsBeforeTick,
+            );
           const killVentRefunded =
             hadKillEvent &&
-            (killVentMaxPerSec > 0
-              ? killRefundBudgetBefore > this.sim.cardMods.killHeatRefundBudget + 1e-6
-              : this.sim.killHeatRefund > 0 && heatBeforeTick > 0);
+            ((killVentMaxPerSec > 0
+              ? killRefundBudgetBefore > stepCm.killHeatRefundBudget + 1e-6
+              : this.sim.killHeatRefund > 0 && heatBeforeTick > 0) ||
+              mutualBudgetGrew ||
+              mutualRefundedClearedOrPreDecay);
           this.recordSimHeatStep(
             heatBeforeTick,
             overheatedBeforeTick,
@@ -53858,6 +53898,19 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
 
+    // #14 hold_fire_field_repair diegetic post-hold empower cue (0-draw early exit when unset/inactive)
+    if (this.sim.phase === 'combat' && !this.armoryOpen && !turret.overheated) {
+      drawTurretFieldRepairEmpowerCue(
+        g,
+        turret.x,
+        turret.y,
+        this.sim.cardMods,
+        safeTurretTimeMs,
+        reducedMotion,
+        WORLD_PROJECTILE_CLIP_BOUNDS,
+      );
+    }
+
     // [M5-3] Overheat recovery pneumatic unlock FX foreground (Plan-A dark backing hoisted to unified Pass-1 / worldGfx end;
     // zero-GC, zero strokePath, strictly clipped to WORLD_PROJECTILE_CLIP_BOUNDS, WebGL + Canvas2D parity)
     if (overheatRecoveryVisible && !deferOverheatRecoveryFx) {
@@ -57053,15 +57106,17 @@ export class AshtideScene extends Phaser.Scene {
 
     // 1. Kill-vent refund cue: fires ONLY when kill-heat-refund actually deducted from leaky bucket / exceeded normal passive cool
     const rawCoolRate = Number.isFinite(turret.spec.coolRate) ? Math.max(0, turret.spec.coolRate) : 0;
-    const rawCoolBonus = Number.isFinite(this.sim.cardMods.tuningCoolRateBonus)
-      ? Math.max(0, this.sim.cardMods.tuningCoolRateBonus)
+    const heatCm = this.sim.cardMods;
+    const rawCoolBonus = Number.isFinite(heatCm.tuningCoolRateBonus)
+      ? Math.max(0, heatCm.tuningCoolRateBonus)
       : 0;
     const passiveCoolPerTick = (rawCoolRate * (1 + rawCoolBonus)) / TICK_RATE;
+    const mFallback = heatCm.mutualFragilityKillHeatRefund ?? 0;
     const actualKillVent =
       killVentRefunded !== undefined
         ? killVentRefunded
         : hadKillEvent &&
-          this.sim.killHeatRefund > 0 &&
+          (this.sim.killHeatRefund > 0 || (mFallback > 0 && Number.isFinite(mFallback))) &&
           heatBefore > 0 &&
           heatBefore - heatAfter > passiveCoolPerTick + 0.05;
 
@@ -57081,6 +57136,56 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     this.wasActivelyCooling = !isHoldingFire && phaseNow === 'combat' && deltaPerSec < -4;
+  }
+
+  private canMutualFragilityKillRefundApply(
+    heatBefore: number,
+    heatAfter: number,
+    overheatedBefore: boolean,
+    mutualUsedBefore: number,
+    rawRefund: number,
+    leftCombatOrTide: boolean,
+    hadPreStepBurnOrScorch: boolean,
+    firedThisTick: boolean,
+  ): boolean {
+    if (
+      this.sim.killHeatRefund > 0 ||
+      overheatedBefore ||
+      this.sim.turret.overheated ||
+      !Number.isFinite(heatBefore) ||
+      heatBefore <= 0 ||
+      mutualUsedBefore >= 1 - 1e-6
+    ) {
+      return false;
+    }
+    const turret = this.sim.turret;
+    const maxHeat = Number.isFinite(turret.spec.maxHeat) && turret.spec.maxHeat > 0 ? turret.spec.maxHeat : 0;
+    const safeAfter = Number.isFinite(heatAfter) ? Math.max(0, heatAfter) : heatBefore;
+    const checkMaxHeat = Math.max(heatBefore, safeAfter);
+    const em = this.sim.expansionMods;
+    if (em?.hasRedlineGovernor === true && maxHeat > 0) {
+      const rMin = Number.isFinite(turret.redlineMinRatio) ? clamp(turret.redlineMinRatio, 0, 1) : 0.7;
+      if (clamp(checkMaxHeat / maxHeat, 0, 1) >= rMin - 1e-9) {
+        return false;
+      }
+    }
+    const plannedRefund = Math.min(heatBefore, Math.min(1, rawRefund), Math.max(0, 1 - mutualUsedBefore));
+    if (!(plannedRefund > 0)) {
+      return false;
+    }
+    if (em?.hasCryoInversion === true && maxHeat > 0) {
+      const cMin = Number.isFinite(turret.redlineMinRatio) ? clamp(turret.redlineMinRatio, 0, 1) : 0.1;
+      const cMax = Number.isFinite(turret.redlineMaxRatio) ? clamp(turret.redlineMaxRatio, cMin, 1) : 0.35;
+      const cryoBase = firedThisTick ? checkMaxHeat : heatBefore;
+      const cryoFloor = maxHeat * cMax;
+      if (clamp(cryoBase / maxHeat, 0, 1) <= cMax + 1e-9 || cryoBase - plannedRefund <= cryoFloor + 1e-9) {
+        return false;
+      }
+    }
+    if (leftCombatOrTide) {
+      return true;
+    }
+    return hadPreStepBurnOrScorch && mutualUsedBefore + plannedRefund <= 1 / TICK_RATE + 1e-6;
   }
 
   private isLaw3RedlineBrinkmanshipHot(heatRatio: number, thresholdRatio: number): boolean {
