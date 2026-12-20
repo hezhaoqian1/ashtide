@@ -1091,6 +1091,132 @@ describe('Core Slice AR — Suite 3: R157-4 (returning_blade hover phase #56/#57
       'Boss pushed outside hoverRadius by closer #56 relay must take ONLY the 1 pylon relay hit (0 direct blade hit before or after)',
     ).toBe(1);
   });
+
+  it('R157-4f [AR-R1-1]: post-hit displacement inside hover (#40 shatter cone OR #10 -> Boss charge_interrupt) re-sorts remaining hoverTargets by live distSq so closer E3 beats farther #57 mine', () => {
+    // Subcase 1: #40 shatter_breach_cone pushes E2 (12px -> ~35px) farther than E3 (20px) and #57 mine (28px)
+    const { state: s1, bx: bx1, by: by1 } = setupHoverBlade(80508, 1, [
+      'ballistics-shatter-breach-charge',
+      'ballistics-slag-mine-stake',
+    ]);
+    const e1 = injectAsher(s1, {
+      x: bx1,
+      y: by1 - 5,
+      hp: 1_000,
+      maxHp: 1_000,
+      shield: 10,
+      maxShield: 10,
+      shieldBlocksPierce: false,
+      radius: 14,
+      kbResist: 1,
+    });
+    const e2 = injectAsher(s1, {
+      x: bx1,
+      y: by1 - 12,
+      hp: 1_000,
+      maxHp: 1_000,
+      radius: 14,
+      kbResist: 0.5,
+    });
+    const e3 = injectAsher(s1, {
+      x: bx1 + 20,
+      y: by1,
+      hp: 1_000,
+      maxHp: 1_000,
+      radius: 14,
+      kbResist: 1,
+    });
+    s1.deployables.push(makeSlagMine(9511, bx1 - 28, by1, 1, s1.tick - 5));
+
+    const ev1 = stepSim(s1, { aimX: TURRET_X, aimY: 280, holdFire: false });
+    const e2DistAfter1 = Math.hypot(e2.x - bx1, e2.y - by1);
+    expect(e2DistAfter1, '#40 shatter cone must knock E2 farther than E3 (20px) and mine (28px)').toBeGreaterThan(28);
+    expect(
+      ev1.some((e) => e.type === 'hit' && e.targetId === e1.id),
+      'E1 (5px) must be hit first',
+    ).toBe(true);
+    expect(
+      ev1.some((e) => e.type === 'hit' && e.targetId === e3.id),
+      'closer E3 (20px) MUST be hit before farther #57 mine (28px) after E2 was displaced',
+    ).toBe(true);
+    expect(
+      ev1.filter((e) => e.type === 'slag_mine_detonate').length,
+      'blade with pierce=1 expended on E1 (5px) and E3 (20px) must NOT detonate farther #57 mine (28px)',
+    ).toBe(0);
+    expect(s1.deployables.some((d) => d.id === 9511)).toBe(true);
+
+    // Subcase 2: Base #10 shrapnel -> Boss charge_interrupt pushes charging Boss (12px -> >40px) farther than E3 (20px) & #57 mine (28px)
+    const { state: s2, bx: bx2, by: by2 } = setupHoverBlade(80509, 1, [
+      'ballistics-shrapnel-deathburst',
+      'ballistics-slag-mine-stake',
+    ]);
+    const b1 = injectAsher(s2, {
+      x: bx2,
+      y: by2 - 5,
+      hp: 10,
+      maxHp: 400,
+      radius: 14,
+      kbResist: 1,
+    });
+    const boss = injectAsher(s2, {
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      archetype: 'warden',
+      x: bx2,
+      y: by2 - 12,
+      radius: 38,
+      hp: 500,
+      maxHp: 560,
+      shield: 0,
+      maxShield: 157,
+      armor: 0,
+      hardness: 0.45,
+      baseHardness: 0.45,
+      kbResist: 0.85,
+      isBoss: true,
+      entranceComplete: true,
+      formIndex: 3,
+      tidebringerId: 'tidebringer-ironspine',
+      summonCooldownTicks: 999,
+      pressureCooldownTicks: 999,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 30,
+      telegraphTotalTicks: 45,
+      telegraphDamageTaken: 33,
+      telegraphShieldDamageTaken: 0,
+      chargeInterruptThresholdRatio: 0.06,
+      chargeInterruptPushbackPx: 40,
+    });
+    const b3 = injectAsher(s2, {
+      x: bx2 + 20,
+      y: by2,
+      hp: 1_000,
+      maxHp: 1_000,
+      radius: 14,
+      kbResist: 1,
+    });
+    s2.deployables.push(makeSlagMine(9512, bx2 - 28, by2, 1, s2.tick - 5));
+
+    const ev2 = stepSim(s2, { aimX: TURRET_X, aimY: 280, holdFire: false });
+    expect(b1.hp).toBe(0);
+    expect(
+      ev2.some(
+        (e) =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'charge_interrupt' &&
+          e.phase === 'trigger',
+      ),
+      '#10 shrapnel from b1 kill must trigger Boss charge_interrupt',
+    ).toBe(true);
+    expect(Math.hypot(boss.x - bx2, boss.y - by2)).toBeGreaterThan(28);
+    expect(
+      ev2.some((e) => e.type === 'hit' && e.targetId === b3.id),
+      'closer b3 (20px) MUST be hit before farther #57 mine (28px) after Boss was displaced',
+    ).toBe(true);
+    expect(
+      ev2.filter((e) => e.type === 'slag_mine_detonate').length,
+      'blade with pierce=1 expended on b1 (5px) and b3 (20px) must NOT detonate farther #57 mine (28px)',
+    ).toBe(0);
+  });
 });
 
 describe('Core Slice AR — Suite 4: @tide-sys #20 mutual_fragility_pact optional killHeatRefund contract', () => {

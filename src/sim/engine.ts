@@ -11708,8 +11708,20 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             } else if (proj.knockback !== undefined && proj.knockback > 0) {
               queueProjectileKnockback(asher, proj.knockback, state.tick, state.world.defenseLineY);
             }
-            syncProjectileGridAdditions(ashers, events, state.tick);
+            const displaced =
+              syncProjectileGridAdditions(ashers, events, state.tick) ||
+              projExpPendingCandidateRevalidate;
             projExpPendingCandidateRevalidate = false;
+            if (
+              displaced &&
+              hoverHasInRangeDeployable &&
+              !hasShieldPierceBlocker &&
+              hoverTargetsScratch.length - (m + 1) > 1
+            ) {
+              hoverSortOriginX = proj.x;
+              hoverSortOriginY = proj.y;
+              insertionSortHoverTargetsByDistSq(m + 1);
+            }
             const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
             if (shieldBlockedPierce) {
               proj.pierceLeft = 0;
