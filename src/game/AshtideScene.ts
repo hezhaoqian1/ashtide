@@ -10155,6 +10155,7 @@ export class AshtideScene extends Phaser.Scene {
     inRedline: boolean;
     piercedCount: number;
     bouncedCount: number;
+    hasWallBounced: boolean;
     targetX: number | undefined;
     targetY: number | undefined;
     blastRadius: number | undefined;
@@ -10179,6 +10180,7 @@ export class AshtideScene extends Phaser.Scene {
     inRedline: false,
     piercedCount: 0,
     bouncedCount: 0,
+    hasWallBounced: false,
     targetX: undefined,
     targetY: undefined,
     blastRadius: undefined,
@@ -25762,6 +25764,7 @@ export class AshtideScene extends Phaser.Scene {
     scratch.inRedline = isRedlineShot;
     scratch.piercedCount = p.piercedCount;
     scratch.bouncedCount = p.bouncedCount;
+    scratch.hasWallBounced = p.hasWallBounced === true;
     scratch.targetX = p.targetX;
     scratch.targetY = p.targetY;
     scratch.blastRadius = p.blastRadius;
@@ -40144,7 +40147,11 @@ export class AshtideScene extends Phaser.Scene {
           nx = 0;
           ny = -1;
         }
-        const isBounced = p.bouncedCount > 0;
+        const isBounced =
+          (typeof p.bouncedCount === 'number' &&
+            Number.isFinite(p.bouncedCount) &&
+            Math.trunc(p.bouncedCount) >= 1) ||
+          p.hasWallBounced === true;
         const fullTailLen = isDeployableShot
           ? 20
           : isRedlineShot
