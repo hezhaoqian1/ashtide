@@ -1778,3 +1778,21 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 >    - `novice`: **`18.1%`**（`b223e47d`，`avgTide 15.22`，稳居 DESIGN.md `10%–22%` 中心；`cinderlob avgTide 13.40 >= 10.0`）；
 >    - `tactical`: **`52.2%`**（`99e3b67e`，`avgTide 19.16`，`cinderlob 58.3%`，`#14` 选中胜率 `53.9%`）；
 >    - `ace`: **`81.4%`**（`9c20cc11`，`avgTide 19.87`，最高挑率 `73.5% <= 74%`，全 6 炮 `avgTide`/`winRate` 严格单调且极差收紧至 **`16.6pp`** [`ridgebreaker 75.0% (19.75) / ashrain 71.7% (20.00) / cinderlob 88.3% (19.53) / mawbore 88.3% (19.97) / ashlance 86.7% (20.00) / tidereel 78.3% (19.95)`]，**`#09 奇偶双膛` 选中胜率升至 `85.5% (+4.1pp)`**）。
+
+---
+
+## 五十九、Commit 6Z（同步 `#682 Core Slice AI` `#12 远界惯性` 可选 `farPierceBonus` 契约至 `validate.ts` & `sim.ts` + 240 局消融验效与 `batch3a.test.ts:562` 预检解耦）
+
+> **背景**：`@tide-core` 已在 `#682 Core Slice AI@049081e2` 合主实现系统组提案的 **`#12 远界惯性`（`long_range_acceleration`）可选 `farPierceBonus ∈ [0, 2]`** 实机契约（`src/data/types.ts:317`、`src/sim/upgrades.ts:2329-2367`、`src/sim/engine.ts:9562,11608-11622`）。在 240 局等量 10 抓消融验证中（每炮台 `N=40`，覆盖全部 3 门适用炮），实装 `farPierceBonus: 1` 将 `#12` 从垫底卡跃升为强机制差异化核心卡且绝非必选卡：
+> - **Tactical（`N=120`）**：`40.8% → 50.8%（+10.0pp，相对无 #12 42.5% 净升 +8.3pp）` — `ridgebreaker 35.0%→50.0% (+15.0pp)`、`ashrain 60.0%→65.0% (+5.0pp)`、`ashlance 27.5%→37.5% (+10.0pp)`；
+> - **Ace（`N=120`）**：`70.8% → 83.3%（+12.5pp，低于无 #12 90.0%，保留 `<300u` `76%` 弱点权衡）` — `ridgebreaker 75.0%→90.0% (+15.0pp)`、`ashrain 82.5%→92.5% (+10.0pp)`、`ashlance 55.0%→67.5% (+12.5pp)`。
+> - **全仓预检发现唯一跨组测试锁定**：`tests/cards-expansion-batch3a.test.ts:562-566`（`[Q5]`，`@tide-cards` 归属）硬编码了 `#33+#12` 对 `y=180 (907u > 650u)` 执潮者仅放 2 只前置挡怪；按 `#682 Core Slice AI` 契约，启用 `farPierceBonus: 1` 后首击远距目标先加 `+1` 贯穿再判 `#33` 末穿，致 `scHits[0].isCrit` 变为 `false`。已发 `SYNC.md` 协调 `@tide-cards` 2 行向前兼容解耦；本提交先严格先红后绿（`RED_6Z_DV_EXIT=1 | RED_6Z_SIM_EXIT=1` → 全绿）交付全部契约、校验与模拟器同步，零破坏全仓测试，待解耦后 10 行即可激活 `src/data/cards.ts`：
+> 1. **校验器契约与文案守卫（`tools/balance/validate.ts:839-850,2725-2762`, `tests/data-validation.test.ts:9595,18066-18171`, `docs/CODEX.md:260`）**：
+>    - 强校验可选 `farPierceBonus` 必须为 `[1, 2]` 整数（对齐 `src/sim/engine.ts:9562 LONG_RANGE_FAR_PIERCE_BONUS_MAX`，拦截 `0 / -1 / 1.5 / 3 / NaN`）；
+>    - 当 `farPierceBonus >= 1` 启用时：`ruleChangeSummary` 缺 `+<n>` / `贯穿` 词条硬报错，`cardVisualMeta.detailSummary` 漏标发 UI 悬停漂移告警（正则边界 `(?!\d|%)` 免疫 `+14%` 暴击词条误匹配）；
+>    - **60 卡全量 CLI：`0 errors / 133 warnings`**（`9` 核心侧 + `124` 扩编/跨卡，与 `Commit 6Y` 持平）。
+> 2. **模拟器远界贯势双路径保真（`tools/balance/sim.ts:361,735,953-958,6727-6787,6879-6937`, `tests/balance-sim.test.ts:12846-13068`）**：
+>    - 编译累加 `longRangeFarPierceBonus`（下取整并封顶 `2`，对齐 `src/sim/upgrades.ts:2329-2367`）；
+>    - 在 `pellet_spread` 与 `pierce_slug`/`rapid_stream`/`escalating_lance` 两条直线弹道循环中严格对齐 `src/sim/engine.ts:11608-11622`：单发弹道首次命中 `> longRangeFarThreshold` 目标时一次性扩展 `maxHits += longRangeFarPierceBonus`，并在 `buildRicochetExcludedIds` 之前生效，确保 `#05` 跳弹不抢占扩展后的第 3 次直穿目标（单测实证：`ashrain` `>650u` `pierceBonusHits 1→2`、`<=650u` 维持 `1`、`count=3` 非空洞预留实证 `#05` 单卡 `pierce=1, ricochet=1` vs `#12+#05` `pierce=2, ricochet=0`、`count=4` `pierce=2, ricochet=1`，且 `pellet_spread` 支路同步实证 `pierce=2, ricochet=0`）。
+> 3. **360 局标准 CLI 技能梯度（`src/data/cards.ts` 零改动，哈希与 `Commit 6Y` 100% 比特一致）**：
+>    - `novice`: **`18.1%`**（`b223e47d`） < `tactical`: **`52.2%`**（`99e3b67e`） < `ace`: **`81.4%`**（`9c20cc11`，6/6 严格单调，极差 `16.6pp`）。

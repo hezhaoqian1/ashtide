@@ -18,6 +18,13 @@ declare namespace NodeJS {
     cwd(): string;
     exit(code?: number): never;
     kill(pid: number, signal?: string | number): boolean;
+    memoryUsage(): {
+      readonly rss: number;
+      readonly heapTotal: number;
+      readonly heapUsed: number;
+      readonly external: number;
+      readonly arrayBuffers: number;
+    };
   }
 }
 

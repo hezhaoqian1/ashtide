@@ -13,6 +13,10 @@ import {
 } from './budget.ts';
 import { validateGitRef } from './changelog.ts';
 import { assembleReleasePackage, type ReleasePackageResult } from './package.ts';
+import {
+  WINDOWS_DEVICE_PREFIX_REGEX,
+  WINDOWS_DRIVE_RELATIVE_REGEX,
+} from './path-safety.ts';
 import { isPrecompressiblePath } from './precompress.ts';
 import {
   buildGzipCacheFromInventory,
@@ -33,6 +37,23 @@ import {
 
 const MAX_SPAWN_BUFFER_BYTES = 16 * 1024 * 1024;
 const ASCII_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+
+function validateChromePath(rawChromePath: string): string {
+  if (typeof rawChromePath !== 'string' || ASCII_CONTROL_CHAR_REGEX.test(rawChromePath)) {
+    throw new Error('Invalid chromePath: path must not contain ASCII control characters');
+  }
+  const trimmed = rawChromePath.trim();
+  if (trimmed.length === 0) {
+    throw new Error('Invalid chromePath: expected a non-empty Chrome executable path');
+  }
+  if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmed)) {
+    throw new Error(`Invalid chromePath: Windows device prefix path is not allowed ("${trimmed}")`);
+  }
+  if (WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmed)) {
+    throw new Error(`Invalid chromePath: Windows drive-relative path is not allowed ("${trimmed}")`);
+  }
+  return trimmed;
+}
 
 export interface ParsedReleaseCliArgs {
   readonly help: boolean;
@@ -174,6 +195,8 @@ export async function runReleasePipeline(
   if (!args.smoke && skipMobile) {
     throw new Error('Cannot use --skip-mobile without --smoke');
   }
+  const validatedChromePath =
+    args.chromePath !== undefined ? validateChromePath(args.chromePath) : undefined;
   const maxMobileWebglPrograms =
     rawMaxMobileWebglPrograms === undefined
       ? undefined
@@ -507,8 +530,8 @@ export async function runReleasePipeline(
         skipBrowser: false,
         ...(skipMobile ? { skipMobile: true } : {}),
         ...(maxMobileWebglPrograms !== undefined ? { maxMobileWebglPrograms } : {}),
-        ...(args.chromePath !== undefined
-          ? { chromePath: resolve(resolvedRoot, args.chromePath) }
+        ...(validatedChromePath !== undefined
+          ? { chromePath: resolve(resolvedRoot, validatedChromePath) }
           : {}),
       });
     } catch (err) {
@@ -736,7 +759,7 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
         subpath = normalizeVerifySubpath(consumeValue());
         break;
       case '--chrome-path':
-        chromePath = consumeValue();
+        chromePath = validateChromePath(consumeValue());
         break;
       case '--max-mobile-webgl-programs': {
         const val = consumeValue();

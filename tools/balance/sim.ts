@@ -358,6 +358,7 @@ interface CompiledCardMods {
   longRangeFarThreshold: number;
   longRangeFarDamageMult: number;
   longRangeFarCritChanceBonus: number;
+  longRangeFarPierceBonus: number;
   longRangeNearThreshold: number;
   longRangeNearDamageMult: number;
 
@@ -731,6 +732,7 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
     longRangeFarThreshold: ROAD_LENGTH,
     longRangeFarDamageMult: 1,
     longRangeFarCritChanceBonus: 0,
+    longRangeFarPierceBonus: 0,
     longRangeNearThreshold: 0,
     longRangeNearDamageMult: 1,
 
@@ -948,6 +950,12 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
             1,
             mods.longRangeFarCritChanceBonus + effect.farCritChanceBonus,
           );
+          if (effect.farPierceBonus !== undefined && Number.isFinite(effect.farPierceBonus)) {
+            const nextFarPierce = clamp(Math.floor(effect.farPierceBonus), 0, 2);
+            if (nextFarPierce > 0) {
+              mods.longRangeFarPierceBonus = Math.min(2, mods.longRangeFarPierceBonus + nextFarPierce);
+            }
+          }
           mods.longRangeNearDamageMult *= effect.nearDamageMultiplier;
           break;
         case 'regenerating_aegis_plate':
@@ -6716,9 +6724,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   projHitIdsScratch.length = 0;
                   let pelletHasBounced = false;
                   let hitsLanded = 0;
+                  let pelletMaxHits = effectivePierce;
+                  let pelletFarPierceGranted = false;
                   for (
                     let idx = 0;
-                    idx < rayHitsScratch.length && hitsLanded < effectivePierce;
+                    idx < rayHitsScratch.length && hitsLanded < pelletMaxHits;
                     idx++
                   ) {
                     const hitEnemy = rayHitsScratch[idx];
@@ -6730,15 +6740,24 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     ) {
                       continue;
                     }
+                    const impactX = hitEnemy.x;
+                    const impactY = hitEnemy.y;
+                    const distPx = roadToWorldDistPx(impactX, impactY);
+                    if (
+                      mods.hasLongRangeAccel &&
+                      mods.longRangeFarPierceBonus > 0 &&
+                      !pelletFarPierceGranted &&
+                      distPx / ROAD_TO_WORLD_SCALE > mods.longRangeFarThreshold
+                    ) {
+                      pelletMaxHits += mods.longRangeFarPierceBonus;
+                      pelletFarPierceGranted = true;
+                    }
                     const h = hitsLanded;
                     hitsLanded += 1;
                     projHitIdsScratch.push(hitEnemy.id);
                     if (h >= 1) {
                       telemetry.pierceBonusHits += 1;
                     }
-                    const impactX = hitEnemy.x;
-                    const impactY = hitEnemy.y;
-                    const distPx = roadToWorldDistPx(impactX, impactY);
                     const distMult = computeDistanceDamageMult(distPx, turret.stats);
                     if (turret.stats.farRangeDamageMult < 1) {
                       if (distPx <= turret.stats.optimalRangeMax) {
@@ -6761,7 +6780,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                           projHitIdsScratch,
                           rayHitsScratch,
                           idx + 1,
-                          effectivePierce - hitsLanded,
+                          pelletMaxHits - hitsLanded,
                         ),
                         shotShieldDamageMult,
                       );
@@ -6857,10 +6876,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   projHitIdsScratch.length = 0;
                   let rayHasBounced = false;
                   let hitsLanded = 0;
+                  let rayMaxHits = effectivePierce;
+                  let rayFarPierceGranted = false;
 
                   for (
                     let idx = 0;
-                    idx < rayHitsScratch.length && hitsLanded < effectivePierce;
+                    idx < rayHitsScratch.length && hitsLanded < rayMaxHits;
                     idx++
                   ) {
                     const hitEnemy = rayHitsScratch[idx];
@@ -6871,6 +6892,17 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       (hitsLanded >= 1 && ricochetVisitedScratch.includes(hitEnemy.id))
                     ) {
                       continue;
+                    }
+                    const impactX = hitEnemy.x;
+                    const impactY = hitEnemy.y;
+                    if (
+                      mods.hasLongRangeAccel &&
+                      mods.longRangeFarPierceBonus > 0 &&
+                      !rayFarPierceGranted &&
+                      roadToWorldDistPx(impactX, impactY) / ROAD_TO_WORLD_SCALE > mods.longRangeFarThreshold
+                    ) {
+                      rayMaxHits += mods.longRangeFarPierceBonus;
+                      rayFarPierceGranted = true;
                     }
                     const h = hitsLanded;
                     hitsLanded += 1;
@@ -6885,8 +6917,6 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                         telemetry.escalatingPierceBonusDamage += hitDirectDmg - unRampedDirectDmg;
                       }
                     }
-                    const impactX = hitEnemy.x;
-                    const impactY = hitEnemy.y;
                     applyDirectWeaponHit(hitEnemy, hitBaseDmg, hitArmorShred, shotKnockback, shotShieldDamageMult);
                     if (mods.hasRicochet && !rayHasBounced) {
                       rayHasBounced = triggerRicochet(
@@ -6900,7 +6930,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                           projHitIdsScratch,
                           rayHitsScratch,
                           idx + 1,
-                          effectivePierce - hitsLanded,
+                          rayMaxHits - hitsLanded,
                         ),
                         shotShieldDamageMult,
                       );
