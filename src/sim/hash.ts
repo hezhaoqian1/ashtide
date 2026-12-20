@@ -479,6 +479,9 @@ export function hashSimState(state: SimState): string {
     if (p.farPierceGranted === true) {
       h = hashInt32(h, 0x4c525032);
     }
+    if (p.farZoneHitQualified === true) {
+      h = hashInt32(h, 0x4c525033);
+    }
     if (
       p.terminalExecutionsUsed !== undefined &&
       (!Number.isFinite(p.terminalExecutionsUsed) || p.terminalExecutionsUsed > 0)

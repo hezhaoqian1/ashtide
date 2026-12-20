@@ -1577,6 +1577,18 @@ function testSegmentCircle(
   cy: number,
   combinedRadius: number,
 ): boolean {
+  if (
+    !Number.isFinite(ax) ||
+    !Number.isFinite(ay) ||
+    !Number.isFinite(bx) ||
+    !Number.isFinite(by) ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(combinedRadius) ||
+    combinedRadius < 0
+  ) {
+    return false;
+  }
   const dx = bx - ax;
   const dy = by - ay;
   const fx = ax - cx;
@@ -1595,11 +1607,11 @@ function testSegmentCircle(
   }
   const b = 2 * (fx * dx + fy * dy);
   const disc = b * b - 4 * a * c;
-  if (disc < 0) {
+  if (!(disc >= 0)) {
     return false;
   }
   const tEntry = (-b - Math.sqrt(disc)) / (2 * a);
-  if (tEntry < 0 || tEntry > 1) {
+  if (!(tEntry >= 0 && tEntry <= 1)) {
     return false;
   }
   segmentCircleScratch.tHit = tEntry;
@@ -5293,6 +5305,10 @@ function triggerArcConductorChain(
           if (
             d.kind !== 'arc_pylon' ||
             (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) ||
+            !Number.isFinite(d.x) ||
+            !Number.isFinite(d.y) ||
+            !Number.isFinite(d.radius) ||
+            d.radius < 0 ||
             hasId(arcVisitedPylonIdsScratch, d.id)
           ) {
             continue;
@@ -5301,7 +5317,7 @@ function triggerArcConductorChain(
           const dy = d.y - curY;
           const distSq = dx * dx + dy * dy;
           const reach = searchRadiusPx + d.radius;
-          if (distSq <= reach * reach) {
+          if (Number.isFinite(reach) && reach >= 0 && Number.isFinite(distSq) && distSq <= reach * reach) {
             // Only hop to a pylon if there is at least one unvisited live engageable target within rebound radius
             if (
               findNearestLiveAsherNearPoint(
@@ -7960,22 +7976,38 @@ export function stepDeployablesExpansion(
     }
 
     if (d.kind === 'slag_mine_stake') {
-      if (d.createdAtTick !== state.tick) {
-        if (!d.permanent && d.remainingTicks >= 0) {
-          d.remainingTicks = Math.max(0, Math.trunc(d.remainingTicks) - 1);
-          if (d.remainingTicks <= 0) continue;
+      if (d.createdAtTick === state.tick) {
+        if (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) {
+          d.remainingTicks = 0;
+          continue;
         }
-        if (d.actionCooldownTicks > 0) d.actionCooldownTicks = Math.max(0, Math.trunc(d.actionCooldownTicks) - 1);
-        else {
-          const proxTrigRoad = sanitizeFinite(em?.slagMineProximityTriggerRoadUnits, SLAG_MINE_CFG.proximityTriggerRoadUnits, 1, 10_000);
-          if (hasEngageableAsherInRadius(state, d.x, d.y, proxTrigRoad * ROAD_TO_WORLD_SCALE)) {
-            d.remainingTicks = 0;
-            if (detonateSlagMineStake(state, d, false, events, callbacks)) anyAsherKilled = true;
-            continue;
-          }
+        deployables[write] = d;
+        write += 1;
+        continue;
+      }
+      if (!d.permanent) {
+        d.remainingTicks = decrementFiniteTicks(d.remainingTicks);
+        if (d.remainingTicks <= 0) continue;
+      }
+      if (Number.isFinite(d.actionCooldownTicks) && d.actionCooldownTicks > 0) {
+        d.actionCooldownTicks = Math.max(0, Math.trunc(d.actionCooldownTicks) - 1);
+      } else if (
+        Number.isFinite(d.actionCooldownTicks) &&
+        d.actionCooldownTicks <= 0 &&
+        Number.isFinite(d.x) &&
+        Number.isFinite(d.y) &&
+        Number.isFinite(d.radius) &&
+        d.radius >= 0
+      ) {
+        const proxTrigRoad = sanitizeFinite(em?.slagMineProximityTriggerRoadUnits, SLAG_MINE_CFG.proximityTriggerRoadUnits, 1, 10_000);
+        if (hasEngageableAsherInRadius(state, d.x, d.y, proxTrigRoad * ROAD_TO_WORLD_SCALE)) {
+          d.remainingTicks = 0;
+          if (detonateSlagMineStake(state, d, false, events, callbacks)) anyAsherKilled = true;
+          continue;
         }
       }
-      deployables[write] = d; write += 1;
+      deployables[write] = d;
+      write += 1;
       continue;
     }
 
@@ -8523,7 +8555,8 @@ export function peekEarliestProjectilePylonMetricExpansion(
     return Number.POSITIVE_INFINITY;
   }
   const em = state.expansionMods;
-  if (!((em?.pylonGlobalRelayCooldownTicks ?? 0) <= 0)) {
+  const globalCd = em?.pylonGlobalRelayCooldownTicks ?? 0;
+  if (!Number.isFinite(globalCd) || globalCd > 0) {
     return Number.POSITIVE_INFINITY;
   }
   const deployables = state.deployables;
@@ -8533,29 +8566,46 @@ export function peekEarliestProjectilePylonMetricExpansion(
   const relayRadiusPx =
     sanitizeFinite(em?.pylonRelayRadiusRoadUnits, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const projRadius = overrideCircleRadius ?? proj.radius;
+  if (
+    !Number.isFinite(projRadius) ||
+    projRadius < 0 ||
+    (overrideCircleRadius !== undefined && (!Number.isFinite(proj.x) || !Number.isFinite(proj.y)))
+  ) {
+    return Number.POSITIVE_INFINITY;
+  }
   let bestMetric = Number.POSITIVE_INFINITY;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
     if (
       d.kind !== 'arc_pylon' ||
       (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) ||
-      !(d.relayCooldownTicks <= 0)
+      !Number.isFinite(d.relayCooldownTicks) ||
+      d.relayCooldownTicks > 0 ||
+      !Number.isFinite(d.radius) ||
+      d.radius < 0 ||
+      !Number.isFinite(d.x) ||
+      !Number.isFinite(d.y)
     ) {
       continue;
     }
     const combinedR = projRadius + d.radius;
+    if (!Number.isFinite(combinedR) || combinedR < 0) {
+      continue;
+    }
     let hit: boolean;
     let metric: number;
     if (overrideCircleRadius !== undefined) {
-      const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
-      hit = distSq <= combinedR * combinedR;
-      if (hit && maxSegmentT !== undefined && distSq > maxSegmentT + 1e-9) {
+      const dx = proj.x - d.x;
+      const dy = proj.y - d.y;
+      const distSq = dx * dx + dy * dy;
+      hit = Number.isFinite(distSq) && distSq <= combinedR * combinedR;
+      if (hit && maxSegmentT !== undefined && !(distSq <= maxSegmentT + 1e-9)) {
         hit = false;
       }
       metric = distSq;
     } else {
       hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
-      if (hit && maxSegmentT !== undefined && segmentCircleScratch.tHit > maxSegmentT + 1e-9) {
+      if (hit && maxSegmentT !== undefined && !(segmentCircleScratch.tHit <= maxSegmentT + 1e-9)) {
         hit = false;
       }
       metric = segmentCircleScratch.tHit;
@@ -8590,7 +8640,8 @@ export function checkProjectilePylonRelayExpansion(
     return 'none';
   }
   const em = state.expansionMods;
-  if (!((em?.pylonGlobalRelayCooldownTicks ?? 0) <= 0)) {
+  const globalCd = em?.pylonGlobalRelayCooldownTicks ?? 0;
+  if (!Number.isFinite(globalCd) || globalCd > 0) {
     return 'none';
   }
   const deployables = state.deployables;
@@ -8600,6 +8651,13 @@ export function checkProjectilePylonRelayExpansion(
   const relayRadiusPx =
     sanitizeFinite(em?.pylonRelayRadiusRoadUnits, 160, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const projRadius = overrideCircleRadius ?? proj.radius;
+  if (
+    !Number.isFinite(projRadius) ||
+    projRadius < 0 ||
+    (overrideCircleRadius !== undefined && (!Number.isFinite(proj.x) || !Number.isFinite(proj.y)))
+  ) {
+    return 'none';
+  }
   let bestPylon: DeployableEntity | null = null;
   let bestMetric = Number.POSITIVE_INFINITY;
   for (let i = 0; i < deployables.length; i += 1) {
@@ -8607,23 +8665,33 @@ export function checkProjectilePylonRelayExpansion(
     if (
       d.kind !== 'arc_pylon' ||
       (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) ||
-      !(d.relayCooldownTicks <= 0)
+      !Number.isFinite(d.relayCooldownTicks) ||
+      d.relayCooldownTicks > 0 ||
+      !Number.isFinite(d.radius) ||
+      d.radius < 0 ||
+      !Number.isFinite(d.x) ||
+      !Number.isFinite(d.y)
     ) {
       continue;
     }
     const combinedR = projRadius + d.radius;
+    if (!Number.isFinite(combinedR) || combinedR < 0) {
+      continue;
+    }
     let hit: boolean;
     let metric: number;
     if (overrideCircleRadius !== undefined) {
-      const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
-      hit = distSq <= combinedR * combinedR;
-      if (hit && maxSegmentT !== undefined && distSq > maxSegmentT + 1e-9) {
+      const dx = proj.x - d.x;
+      const dy = proj.y - d.y;
+      const distSq = dx * dx + dy * dy;
+      hit = Number.isFinite(distSq) && distSq <= combinedR * combinedR;
+      if (hit && maxSegmentT !== undefined && !(distSq <= maxSegmentT + 1e-9)) {
         hit = false;
       }
       metric = distSq;
     } else {
       hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
-      if (hit && maxSegmentT !== undefined && segmentCircleScratch.tHit > maxSegmentT + 1e-9) {
+      if (hit && maxSegmentT !== undefined && !(segmentCircleScratch.tHit <= maxSegmentT + 1e-9)) {
         hit = false;
       }
       metric = segmentCircleScratch.tHit;
@@ -8673,7 +8741,8 @@ export function peekEarliestMortarPylonDistSqExpansion(
     return Number.POSITIVE_INFINITY;
   }
   const em = state.expansionMods;
-  if (!((em?.pylonGlobalRelayCooldownTicks ?? 0) <= 0)) {
+  const globalCd = em?.pylonGlobalRelayCooldownTicks ?? 0;
+  if (!Number.isFinite(globalCd) || globalCd > 0) {
     return Number.POSITIVE_INFINITY;
   }
   const deployables = state.deployables;
@@ -8688,8 +8757,12 @@ export function peekEarliestMortarPylonDistSqExpansion(
     if (
       d.kind !== 'arc_pylon' ||
       (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) ||
-      !(d.relayCooldownTicks <= 0) ||
-      !(d.radius >= 0)
+      !Number.isFinite(d.relayCooldownTicks) ||
+      d.relayCooldownTicks > 0 ||
+      !Number.isFinite(d.radius) ||
+      d.radius < 0 ||
+      !Number.isFinite(d.x) ||
+      !Number.isFinite(d.y)
     ) {
       continue;
     }
@@ -8726,7 +8799,8 @@ export function checkMortarPylonRelayExpansion(
     return;
   }
   const em = state.expansionMods;
-  if (!((em?.pylonGlobalRelayCooldownTicks ?? 0) <= 0)) {
+  const globalCd = em?.pylonGlobalRelayCooldownTicks ?? 0;
+  if (!Number.isFinite(globalCd) || globalCd > 0) {
     return;
   }
   const deployables = state.deployables;
@@ -8742,8 +8816,12 @@ export function checkMortarPylonRelayExpansion(
     if (
       d.kind !== 'arc_pylon' ||
       (!d.permanent && (!Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0)) ||
-      !(d.relayCooldownTicks <= 0) ||
-      !(d.radius >= 0)
+      !Number.isFinite(d.relayCooldownTicks) ||
+      d.relayCooldownTicks > 0 ||
+      !Number.isFinite(d.radius) ||
+      d.radius < 0 ||
+      !Number.isFinite(d.x) ||
+      !Number.isFinite(d.y)
     ) {
       continue;
     }
@@ -9730,25 +9808,47 @@ export function peekEarliestProjectileSlagMineMetricExpansion(
     return Number.POSITIVE_INFINITY;
   }
   const projRadius = overrideCircleRadius ?? proj.radius;
+  if (
+    !Number.isFinite(projRadius) ||
+    projRadius < 0 ||
+    (overrideCircleRadius !== undefined && (!Number.isFinite(proj.x) || !Number.isFinite(proj.y)))
+  ) {
+    return Number.POSITIVE_INFINITY;
+  }
   let bestMetric = Number.POSITIVE_INFINITY;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind !== 'slag_mine_stake' || d.remainingTicks <= 0 || d.actionCooldownTicks > 0) {
+    if (
+      d.kind !== 'slag_mine_stake' ||
+      !Number.isFinite(d.remainingTicks) ||
+      d.remainingTicks <= 0 ||
+      !Number.isFinite(d.actionCooldownTicks) ||
+      d.actionCooldownTicks > 0 ||
+      !Number.isFinite(d.radius) ||
+      d.radius < 0 ||
+      !Number.isFinite(d.x) ||
+      !Number.isFinite(d.y)
+    ) {
       continue;
     }
     const combinedR = projRadius + d.radius;
+    if (!Number.isFinite(combinedR) || combinedR < 0) {
+      continue;
+    }
     let hit: boolean;
     let metric: number;
     if (overrideCircleRadius !== undefined) {
-      const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
-      hit = distSq <= combinedR * combinedR;
-      if (hit && maxSegmentT !== undefined && distSq > maxSegmentT + 1e-9) {
+      const dx = proj.x - d.x;
+      const dy = proj.y - d.y;
+      const distSq = dx * dx + dy * dy;
+      hit = Number.isFinite(distSq) && distSq <= combinedR * combinedR;
+      if (hit && maxSegmentT !== undefined && !(distSq <= maxSegmentT + 1e-9)) {
         hit = false;
       }
       metric = distSq;
     } else {
       hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
-      if (hit && maxSegmentT !== undefined && segmentCircleScratch.tHit > maxSegmentT + 1e-9) {
+      if (hit && maxSegmentT !== undefined && !(segmentCircleScratch.tHit <= maxSegmentT + 1e-9)) {
         hit = false;
       }
       metric = segmentCircleScratch.tHit;
@@ -9766,20 +9866,40 @@ export function checkProjectileSlagMineDetonationExpansion(
   const deployables = state.deployables;
   if (proj.hasDetonatedSlagMine === true || proj.isDeployableShot === true || proj.isRicochetShot === true || proj.bouncedCount > 0 || (proj.delivery === 'returning_blade' && proj.pierceLeft < 0) || state.expansionMods?.hasSlagMineStake !== true || !Array.isArray(deployables) || deployables.length === 0) return 'none';
   const projRadius = overrideCircleRadius ?? proj.radius;
+  if (
+    !Number.isFinite(projRadius) ||
+    projRadius < 0 ||
+    (overrideCircleRadius !== undefined && (!Number.isFinite(proj.x) || !Number.isFinite(proj.y)))
+  ) {
+    return 'none';
+  }
   let bestIdx = -1; let bestMetric = Number.POSITIVE_INFINITY;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind !== 'slag_mine_stake' || d.remainingTicks <= 0 || d.actionCooldownTicks > 0) continue;
+    if (
+      d.kind !== 'slag_mine_stake' ||
+      !Number.isFinite(d.remainingTicks) ||
+      d.remainingTicks <= 0 ||
+      !Number.isFinite(d.actionCooldownTicks) ||
+      d.actionCooldownTicks > 0 ||
+      !Number.isFinite(d.radius) ||
+      d.radius < 0 ||
+      !Number.isFinite(d.x) ||
+      !Number.isFinite(d.y)
+    ) {
+      continue;
+    }
     const combinedR = projRadius + d.radius;
+    if (!Number.isFinite(combinedR) || combinedR < 0) continue;
     let hit: boolean; let metric: number;
     if (overrideCircleRadius !== undefined) {
-      const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
-      hit = distSq <= combinedR * combinedR;
-      if (hit && maxSegmentT !== undefined && distSq > maxSegmentT + 1e-9) hit = false;
+      const dx = proj.x - d.x; const dy = proj.y - d.y; const distSq = dx * dx + dy * dy;
+      hit = Number.isFinite(distSq) && distSq <= combinedR * combinedR;
+      if (hit && maxSegmentT !== undefined && !(distSq <= maxSegmentT + 1e-9)) hit = false;
       metric = distSq;
     } else {
       hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
-      if (hit && maxSegmentT !== undefined && segmentCircleScratch.tHit > maxSegmentT + 1e-9) hit = false;
+      if (hit && maxSegmentT !== undefined && !(segmentCircleScratch.tHit <= maxSegmentT + 1e-9)) hit = false;
       metric = segmentCircleScratch.tHit;
     }
     if (hit && (metric < bestMetric || (metric === bestMetric && bestIdx >= 0 && d.id < deployables[bestIdx]!.id))) { bestMetric = metric; bestIdx = i; }
@@ -9815,8 +9935,12 @@ export function peekEarliestMortarSlagMineDistSqExpansion(
       d.kind !== 'slag_mine_stake' ||
       !Number.isFinite(d.remainingTicks) ||
       d.remainingTicks <= 0 ||
-      !(d.actionCooldownTicks <= 0) ||
-      !(d.radius >= 0)
+      !Number.isFinite(d.actionCooldownTicks) ||
+      d.actionCooldownTicks > 0 ||
+      !Number.isFinite(d.radius) ||
+      d.radius < 0 ||
+      !Number.isFinite(d.x) ||
+      !Number.isFinite(d.y)
     ) {
       continue;
     }
@@ -9840,7 +9964,17 @@ export function checkMortarSlagMineDetonationExpansion(
   let bestIdx = -1; let bestDistSq = Number.POSITIVE_INFINITY;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind !== 'slag_mine_stake' || !Number.isFinite(d.remainingTicks) || d.remainingTicks <= 0 || !(d.actionCooldownTicks <= 0) || !(d.radius >= 0)) continue;
+    if (
+      d.kind !== 'slag_mine_stake' ||
+      !Number.isFinite(d.remainingTicks) ||
+      d.remainingTicks <= 0 ||
+      !Number.isFinite(d.actionCooldownTicks) ||
+      d.actionCooldownTicks > 0 ||
+      !Number.isFinite(d.radius) ||
+      d.radius < 0 ||
+      !Number.isFinite(d.x) ||
+      !Number.isFinite(d.y)
+    ) continue;
     const dx = d.x - tx; const dy = d.y - ty; const distSq = dx * dx + dy * dy; const reach = blastRadius + d.radius;
     if (Number.isFinite(reach) && reach >= 0 && Number.isFinite(distSq) && distSq <= reach * reach && (distSq < bestDistSq || (distSq === bestDistSq && bestIdx >= 0 && d.id < deployables[bestIdx]!.id))) { bestDistSq = distSq; bestIdx = i; }
   }
@@ -13261,8 +13395,11 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
 
   // Evaluate against the highest valid pending entry with volleyId < passKey
   // (strictly < passKey so V_k's center pellet skips V_k's own pending outer entry and compares to V_{k-1}).
+  // If V_k itself already holds a finalized rank <= 2 anchor in pending (blocked behind an older volley),
+  // reuse that locked anchor rather than recomputing against a pierced target's coordinates.
   const pending = em.filamentPendingVolleys;
   let pendingRefIdx = -1;
+  let pendingSelfFinalIdx = -1;
   let bestEntryId = lastVolleyId;
   if (Array.isArray(pending) && pending.length > 0) {
     normalizeTwinBeamPendingVolleys(pending);
@@ -13286,6 +13423,11 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
         if (intEntryId < passKey && intEntryId > bestEntryId) {
           bestEntryId = intEntryId;
           pendingRefIdx = i;
+        } else if (intEntryId === passKey) {
+          const entryRank = pending[i + 4]!;
+          if (Number.isFinite(entryRank) && entryRank >= 0 && entryRank <= 2) {
+            pendingSelfFinalIdx = i;
+          }
         }
       } else if (intEntryId > bestEntryId) {
         bestEntryId = intEntryId;
@@ -13294,31 +13436,41 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
     }
   }
 
+  let checkX = hitX;
+  let checkY = hitY;
+  let checkTick = state.tick;
   if (pendingRefIdx >= 0) {
     refX = pending![pendingRefIdx + 1]!;
     refY = pending![pendingRefIdx + 2]!;
     refTick = Math.trunc(pending![pendingRefIdx + 3]!);
+    if (pendingSelfFinalIdx >= 0) {
+      checkX = pending![pendingSelfFinalIdx + 1]!;
+      checkY = pending![pendingSelfFinalIdx + 2]!;
+      checkTick = Math.trunc(pending![pendingSelfFinalIdx + 3]!);
+    }
   } else if (
     (passKey !== 0 && passKey === lastVolleyId) ||
     (passKey === 0 && Number.isFinite(lastTick) && lastTick === state.tick)
   ) {
-    refX = em.filamentPrevHitX ?? Number.NaN;
-    refY = em.filamentPrevHitY ?? Number.NaN;
-    const rawPrevTick = em.filamentPrevHitTick;
-    refTick =
-      rawPrevTick !== undefined && Number.isFinite(rawPrevTick)
-        ? Math.trunc(rawPrevTick)
-        : Number.NaN;
+    return em.filamentLastVolleyPenalized === true ? sameSpotMult : 1;
   } else {
     refX = em.filamentLastHitX ?? Number.NaN;
     refY = em.filamentLastHitY ?? Number.NaN;
     refTick = lastTick;
+    if (pendingSelfFinalIdx >= 0) {
+      checkX = pending![pendingSelfFinalIdx + 1]!;
+      checkY = pending![pendingSelfFinalIdx + 2]!;
+      checkTick = Math.trunc(pending![pendingSelfFinalIdx + 3]!);
+    }
   }
   if (
     !Number.isFinite(refTick) ||
     refTick < 0 ||
     !Number.isFinite(refX) ||
-    !Number.isFinite(refY)
+    !Number.isFinite(refY) ||
+    !Number.isFinite(checkTick) ||
+    !Number.isFinite(checkX) ||
+    !Number.isFinite(checkY)
   ) {
     return 1;
   }
@@ -13334,7 +13486,7 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
       ),
     ),
   );
-  if (Math.abs(state.tick - refTick) > windowTicks) {
+  if (Math.abs(checkTick - refTick) > windowTicks) {
     return 1;
   }
   const minDistPx =
@@ -13344,8 +13496,8 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
       1,
       5_000,
     ) * ROAD_TO_WORLD_SCALE;
-  const dx = hitX - refX;
-  const dy = hitY - refY;
+  const dx = checkX - refX;
+  const dy = checkY - refY;
   return dx * dx + dy * dy < minDistPx * minDistPx - 1e-9 ? sameSpotMult : 1;
 }
 
