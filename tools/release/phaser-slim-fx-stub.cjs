@@ -51,27 +51,41 @@ var FX = new Class({
 
     clear ()
     {
-        if (this.isPost)
+        var g = slimUnsupported.createGuard();
+
+        try
         {
-            if (this.gameObject && typeof this.gameObject.resetPostPipeline === 'function')
+            if (this.isPost)
             {
-                this.gameObject.resetPostPipeline(true);
-            }
-        }
-        else
-        {
-            for (var item of this.list)
-            {
-                if (item && typeof item.destroy === 'function')
+                if (this.gameObject && typeof this.gameObject.resetPostPipeline === 'function')
                 {
-                    item.destroy();
+                    g.run(this.gameObject.resetPostPipeline, this.gameObject, true);
                 }
             }
+            else
+            {
+                var list = Array.isArray(this.list) ? this.list.slice() : null;
 
-            this.list = [];
+                this.list = [];
+
+                if (list)
+                {
+                    for (var item of list)
+                    {
+                        if (item && typeof item.destroy === 'function')
+                        {
+                            g.run(item.destroy, item);
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            this.enabled = false;
         }
 
-        this.enabled = false;
+        g.rethrow();
 
         return this.gameObject;
     },
@@ -100,8 +114,15 @@ var FX = new Class({
 
     destroy ()
     {
-        this.clear();
-        this.gameObject = null;
+        try
+        {
+            this.clear();
+        }
+        finally
+        {
+            this.gameObject = null;
+            this.enabled = false;
+        }
     }
 
 });

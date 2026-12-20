@@ -171,6 +171,11 @@ var CameraManager = new Class({
             initMain(this, this.systems);
         }
 
+        if (isTearingDown(this) || !this.systems)
+        {
+            return;
+        }
+
         var eventEmitter = this.systems.events;
 
         eventEmitter.on(SceneEvents.UPDATE, this.update, this);

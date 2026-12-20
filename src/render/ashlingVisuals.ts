@@ -3206,14 +3206,15 @@ export function drawSlagAegisDetailOverlay(
 ): void {
   if (
     !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
     !asher ||
+    typeof asher !== 'object' ||
     !Number.isFinite(r) ||
     r <= 0 ||
     r > MAX_SAFE_ASHLING_RADIUS ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
-    Math.abs(cx) > MAX_SAFE_ASHLING_COORD_ABS ||
-    Math.abs(cy) > MAX_SAFE_ASHLING_COORD_ABS
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy)
   ) {
     return;
   }
@@ -3435,7 +3436,7 @@ export function drawSlagAegisDetailOverlay(
     //    Twin symmetric warm-amber diagonal stress fractures (+4 tris, total 34 <= 38) strictly inside the
     //    0x1e293b dark-steel barricade backing between the center & flank bolts and strictly above the cyan bevel.
     if (isSlagAegisShieldCracking(asher)) {
-      const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+      const timeSec = sanitizeVisualTimeSec(visualTimeMs);
       const crackPulse01 =
         shieldFlash > 0 && !reducedMotion
           ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ)
@@ -3983,7 +3984,7 @@ export function computeScorchHexerSightPipGeometry(
 ): MutableScorchHexerSightPipGeometry {
   const safeApproach = clamp01(Number.isFinite(approach) ? approach : 0);
   const safeFlash = clamp01(Number.isFinite(effFlash) ? effFlash : 0);
-  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   const approachPulse =
     safeFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SCORCH_HEXER_APPROACH_PULSE_HZ)
@@ -4074,13 +4075,15 @@ export function drawScorchHexerDetailOverlay(
 ): void {
   if (
     !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !asher ||
+    typeof asher !== 'object' ||
     !Number.isFinite(r) ||
     r <= 0 ||
     r > MAX_SAFE_ASHLING_RADIUS ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
-    Math.abs(cx) > MAX_SAFE_ASHLING_COORD_ABS ||
-    Math.abs(cy) > MAX_SAFE_ASHLING_COORD_ABS
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy)
   ) {
     return;
   }
@@ -4104,7 +4107,7 @@ export function drawScorchHexerDetailOverlay(
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const rawApproach = computeScorchHexerApproachRatio(asher, charge, defenseLineY);
   const approach = rawApproach > SCORCH_HEXER_APPROACH_MIN_RATIO ? rawApproach : 0;
-  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   let pipY = 0;
   let pipRx = 0;
   let pipRy = 0;
@@ -4700,12 +4703,16 @@ export function drawScorchHexerThermalSightline(
   passMode: ScorchHexerSightlinePassMode = 'both',
 ): void {
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
     r <= 0 ||
-    !Number.isFinite(targetX) ||
-    !Number.isFinite(targetY) ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
+    !isSafeAshlingCoord(targetX) ||
+    !isSafeAshlingCoord(targetY) ||
     !Number.isFinite(chargeRatio) ||
     chargeRatio <= 0
   ) {
@@ -4728,10 +4735,10 @@ export function drawScorchHexerThermalSightline(
   const len = Math.sqrt(lenSq);
   const charge = clamp01(chargeRatio);
   const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
-  const safeTimeMs = Number.isFinite(visualTimeMs) ? visualTimeMs : 0;
+  const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
-      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * SCORCH_HEXER_SIGHTLINE_PULSE_HZ)
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SCORCH_HEXER_SIGHTLINE_PULSE_HZ)
       : 0;
   const widthPulse = 1 + 0.08 * pulse01 * effFlash;
   const fgStartHalf = (1.0 + 0.6 * charge) * widthPulse;
@@ -7128,13 +7135,13 @@ export function drawFlareSkitterDetailOverlay(
 ): void {
   if (
     !g ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
     r <= 0 ||
-    r > MAX_SAFE_ASHLING_RADIUS ||
-    Math.abs(cx) > MAX_SAFE_ASHLING_COORD_ABS ||
-    Math.abs(cy) > MAX_SAFE_ASHLING_COORD_ABS
+    r > MAX_SAFE_ASHLING_RADIUS
   ) {
     return;
   }
@@ -7168,7 +7175,7 @@ export function drawFlareSkitterDetailOverlay(
     effFlash,
     effectiveTimeMs,
   );
-  const safeTimeSec = Number.isFinite(effectiveTimeMs) ? effectiveTimeMs * 0.001 : 0;
+  const safeTimeSec = sanitizeVisualTimeSec(effectiveTimeMs);
   const pouncePulse01 =
     nearDetonation && effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * FLARE_SKITTER_POUNCE_PULSE_HZ)
@@ -7734,10 +7741,14 @@ export function drawFlareSkitterApproachFuseOverlay(
   hasHeavyFrontShield = false,
 ): void {
   if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
     r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(approachRatio) ||
     approachRatio <= 0
   ) {
@@ -7749,10 +7760,10 @@ export function drawFlareSkitterApproachFuseOverlay(
 
   const safeRatio = clamp01(approachRatio);
   const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
-  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
-      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * FLARE_SKITTER_APPROACH_PULSE_HZ)
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * FLARE_SKITTER_APPROACH_PULSE_HZ)
       : 0;
 
   const ratioScale = 0.72 + 0.28 * safeRatio;
@@ -8067,12 +8078,14 @@ export function drawCinderBroodDetailOverlay(
   if (
     !g ||
     typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
     !asher ||
     typeof asher !== 'object' ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
-    r <= 0
+    r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS
   ) {
     return;
   }
@@ -8109,7 +8122,7 @@ export function drawCinderBroodDetailOverlay(
   const resolvedPodCount = Number.isFinite(podCount) && Math.trunc(podCount) >= 3 ? 3 : 2;
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const qBroodFlash = quantizeAshWarderFlash(effFlash);
-  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * CINDER_BROOD_PULSE_HZ)
@@ -8636,7 +8649,16 @@ export function drawCinderBroodPreSplitOverlay(
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS
+  ) {
     return;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
@@ -8644,10 +8666,10 @@ export function drawCinderBroodPreSplitOverlay(
   }
 
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
-      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * CINDER_BROOD_PRESPLIT_PULSE_HZ)
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * CINDER_BROOD_PRESPLIT_PULSE_HZ)
       : 0;
   const pulseScale = 1 + (CINDER_BROOD_PRESPLIT_MAX_PULSE_SCALE - 1) * pulse01 * effFlash;
   const s = r * pulseScale;
@@ -9024,7 +9046,18 @@ export function drawKilnRamDetailOverlay(
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !asher ||
+    typeof asher !== 'object' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS
+  ) {
     return;
   }
   if (clipBounds !== undefined) {
@@ -9047,7 +9080,7 @@ export function drawKilnRamDetailOverlay(
   const isEnraged = isKilnRamVisualEnraged(asher);
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const preEnrage = isEnraged ? 0 : computeKilnRamPreEnrageRatio(asher);
-  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   const pulse01 =
     isEnraged && effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * KILN_RAM_ENRAGE_PULSE_HZ)
