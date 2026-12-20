@@ -1470,5 +1470,16 @@ describe('Vite slim-vs-full wiring and hygiene for GO Mixins Batch 2', () => {
       expect(src).not.toMatch(/require\s*\(\s*['"]eventemitter3['"]\s*\)/);
       expect(src).not.toMatch(localPathPattern);
     }
+
+    // [R225-4 P2] Method arity parity for AlphaSingle.setAlpha vs stock Phaser 3.90
+    const stockAlphaSingle = loadCjsModule(STOCK_ALPHA_SINGLE) as Record<
+      string,
+      (...a: unknown[]) => unknown
+    >;
+    const slimAlphaSingle = loadCjsModule(PHASER_SLIM_ALPHA_SINGLE) as Record<
+      string,
+      (...a: unknown[]) => unknown
+    >;
+    expect(slimAlphaSingle.setAlpha!.length).toBe(stockAlphaSingle.setAlpha!.length);
   });
 });

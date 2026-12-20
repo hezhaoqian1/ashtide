@@ -1,3 +1,4 @@
+import { Buffer as NodeBuffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -57,7 +58,7 @@ import {
   stripSharedBasePrefix,
   validateChromePath,
 } from '../tools/release/path-safety.ts';
-import { computeInventoryManifestSha256 } from '../tools/release/repro.ts';
+import { computeInventoryManifestSha256, resolveOutDirSafe } from '../tools/release/repro.ts';
 import { resolveBuildIdentity } from '../tools/release/version.ts';
 import {
   BOOT_SHELL_DISMISSED_SNIPPET,
@@ -5002,5 +5003,81 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         /non-directory/i,
       );
     });
+  });
+
+  it('[R225-1, R225-2 & R225-5] POSIX backslash bypass blocked, symmetric (posixFrom, winTo) isolated from host CWD drive, and verify.ts uses Buffer.compare for sidecar parity', async () => {
+    // [R225-1 P1] On POSIX, backslash is a literal filename character (not a separator)
+    expect(
+      stripSharedBasePrefix(
+        '/builds/org:ashtide',
+        '/builds/org:ashtide\\sub/../out.md',
+        'linux',
+      ),
+    ).toBe('org:ashtide\\sub/../out.md');
+    expect(
+      inspectPathColonAndReservedDevice(
+        '/builds/org:ashtide\\sub/../out.md',
+        '/builds/out.md',
+        '/builds/org:ashtide',
+        'linux',
+      ),
+    ).toBe('raw-colon');
+    expect(() =>
+      assertSafeChangelogWritePath(
+        '/builds/org:ashtide\\sub/../out.md',
+        '/builds/org:ashtide',
+        'linux',
+      ),
+    ).toThrow(/colons/i);
+    expect(() =>
+      assertSafeChangelogWritePath('/tmp/aux\\sub/../out.md', '/tmp/aux', 'linux'),
+    ).toThrow(/reserved device/i);
+
+    // [R225-2 P1] Symmetric (posixFrom, winTo) must NEVER rebase posixFrom onto Windows host CWD drive
+    expect(
+      relativeForPathPlatform('linux', '/learn-data', 'D:\\learn-data\\ashtide-rel'),
+    ).toBe('D:\\learn-data\\ashtide-rel');
+    if (process.platform === 'win32') {
+      const firstSeg = process
+        .cwd()
+        .replace(/^[A-Za-z]:[\\/]+/, '')
+        .split(/[\\/]+/)[0];
+      if (firstSeg && firstSeg.length > 0) {
+        const posixAncestorLookalike = `/${firstSeg}`;
+        expect(
+          relativeForPathPlatform('linux', posixAncestorLookalike, process.cwd()),
+        ).toBe(process.cwd());
+        expect(resolveOutDirSafe('myproj', posixAncestorLookalike, 'linux')).toBe(
+          posixAncestorLookalike,
+        );
+      }
+    }
+
+    // [R225-5 P2] verify.ts uses native Buffer.compare when validating precompressed sidecar payload parity
+    const compareSpy = vi.spyOn(NodeBuffer, 'compare');
+    try {
+      await withTempDirAsync('ashtide-r225-5-sidecar-compare-', async (tmpDir) => {
+        const raw = 'console.log("r225-sidecar-buffer-compare");\n'.repeat(64);
+        const jsPath = join(tmpDir, 'app.js');
+        writeFileSync(jsPath, raw, 'utf8');
+        const { gzipSync } = await import('node:zlib');
+        writeFileSync(`${jsPath}.gz`, gzipSync(raw));
+        const server = await startStaticReleaseServer(tmpDir, 0, '/ashtide-playtest/', {
+          enableGzip: true,
+        });
+        try {
+          const res = await fetch(`http://127.0.0.1:${server.port}/app.js`, {
+            headers: { 'Accept-Encoding': 'gzip' },
+          });
+          expect(res.status).toBe(200);
+          expect(await res.text()).toBe(raw);
+          expect(compareSpy).toHaveBeenCalled();
+        } finally {
+          await server.close();
+        }
+      });
+    } finally {
+      compareSpy.mockRestore();
+    }
   });
 });
