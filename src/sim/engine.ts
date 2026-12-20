@@ -20144,6 +20144,7 @@ function clampDirectXForHigherPriorityMovingBosses(
   candX: number,
   roadLeft: number,
   roadRight: number,
+  isCrownBraked: boolean,
 ): number {
   if (movingBossCount < 2) {
     return candX;
@@ -20170,9 +20171,11 @@ function clampDirectXForHigherPriorityMovingBosses(
     // Always respect strictly higher-priority moving Bosses (ob < selfOrderIdx in front-to-back order)
     // at full separation ratio. For lower-priority moving Bosses (ob > selfOrderIdx):
     // - If transitively chain-pinned along dirX (against the road wall, a stationary Boss, or another
-    //   chain-pinned moving Boss) and abreast/behind within the brake zone (dy < 0.45 * oMinDist),
-    //   respect full separation so a flanking Boss cannot intrude into their 0.98 circle and freeze
-    //   an open-lane neighbor column via brakeMovingBossesBehindMovingBosses.
+    //   chain-pinned moving Boss): use full lateral lane clearance within the brake zone
+    //   (dy < 0.65 * oMinDist when crown-braked, dy < 0.45 * oMinDist on an unbraked outer flank)
+    //   so a flanking Boss cannot intrude into their 0.98 circle and freeze an open-lane neighbor
+    //   column; beyond that dy band retain a 0.75 * oSumR circular floor so front Bosses never
+    //   crush (< 0.65 * oSumR) or staircase-deadlock a chain-pinned trailing Boss.
     // - Otherwise cap compression at 0.88 * oSumR so a faster-stepping front Boss paces itself with
     //   sepPass's lateral yield rate instead of compressing a neighboring moving Boss below 0.85.
     let effMinDist = oMinDist;
@@ -20245,7 +20248,8 @@ function clampDirectXForHigherPriorityMovingBosses(
               }
               const vx = mXScratch[vIdx]!;
               const uvDxAlong = dirX > 0 ? vx - ux : ux - vx;
-              if (uvDxAlong > 0 && uvDxAlong <= uvMinDist + uvSumR * 0.12) {
+              const uvPinDist = uvMinDist + uvSumR * 0.12;
+              if (uvDxAlong > 0 && uvDxAlong * uvDxAlong + uvDy * uvDy <= uvPinDist * uvPinDist) {
                 bossChainPinScratch[ou] = 1;
                 changed = true;
                 break;
@@ -20258,10 +20262,14 @@ function clampDirectXForHigherPriorityMovingBosses(
         }
       }
       if (bossChainPinScratch[ob] !== 0) {
-        if (dy >= oMinDist * 0.45) {
-          continue;
+        if (dy < oMinDist * (isCrownBraked ? 0.65 : 0.45)) {
+          useFullLaneClearance = true;
+        } else {
+          effMinDist = oSumR * 0.75;
+          if (dy >= effMinDist || dy <= -effMinDist) {
+            continue;
+          }
         }
-        useFullLaneClearance = true;
       } else {
         effMinDist = oSumR * 0.88;
         if (dy >= effMinDist || dy <= -effMinDist) {
@@ -20538,6 +20546,7 @@ function separateMovingBossesFromStationaryBosses(
           if (neededDx > 1e-6) {
             const stepX = neededDx < maxStep ? neededDx : maxStep;
             const rawCandX = ax + dirX * stepX;
+            const isCrownBraked = ay < sy && (dirX > 0 ? ax < sx - 1e-3 : ax > sx + 1e-3);
             const movClampedX = clampDirectXForHigherPriorityMovingBosses(
               bi,
               sbLen,
@@ -20548,6 +20557,7 @@ function separateMovingBossesFromStationaryBosses(
               rawCandX,
               roadLeft,
               roadRight,
+              isCrownBraked,
             );
             const candX = clampTargetXForStationaryBosses(
               sbLen,
@@ -20582,8 +20592,21 @@ function separateMovingBossesFromStationaryBosses(
     } else {
       // sbLen >= 2: Decompose active stationary Bosses into connected blocking components (zero-GC BFS)
       // so approaching Bosses steer consistently around multi-Boss V-pockets instead of ping-ponging.
+      let hasAnyActiveStatOverlap = false;
       for (let k = 0; k < sbLen; k += 1) {
         statVisitedScratch[k] = 0;
+        if (!hasAnyActiveStatOverlap) {
+          const sIdx = statChainScratch[k]!;
+          const sSumR = ar + statRScratch[sIdx]!;
+          if (sSumR > 0) {
+            const sMinDist = sSumR * ASHER_SEPARATION_RATIO;
+            const sdx = ax - statXScratch[sIdx]!;
+            const sdy = ay - statYScratch[sIdx]!;
+            if (sdx * sdx + sdy * sdy < sMinDist * sMinDist) {
+              hasAnyActiveStatOverlap = true;
+            }
+          }
+        }
       }
 
       for (let seed = 0; seed < sbLen; seed += 1) {
@@ -20668,6 +20691,7 @@ function separateMovingBossesFromStationaryBosses(
 
           const inWallAvoidLookahead =
             !isPostSepPass &&
+            !hasAnyActiveStatOverlap &&
             distSq >= minDistSq &&
             ay <= lookaheadMaxY &&
             ay >= sy - minDist - lookaheadPad &&
@@ -20737,6 +20761,7 @@ function separateMovingBossesFromStationaryBosses(
             if (neededDx > 1e-6) {
               const stepX = neededDx < maxStep ? neededDx : maxStep;
               const rawCandX = ax + dirX * stepX;
+              const isCrownBraked = ay < sy && (dirX > 0 ? ax < sx - 1e-3 : ax > sx + 1e-3);
               const movClampedX = clampDirectXForHigherPriorityMovingBosses(
                 bi,
                 sbLen,
@@ -20747,6 +20772,7 @@ function separateMovingBossesFromStationaryBosses(
                 rawCandX,
                 roadLeft,
                 roadRight,
+                isCrownBraked,
               );
               const candX = clampTargetXForStationaryBosses(
                 sbLen,
@@ -20764,17 +20790,21 @@ function separateMovingBossesFromStationaryBosses(
           let clusterLeft = Number.POSITIVE_INFINITY;
           let clusterRight = Number.NEGATIVE_INFINITY;
           let clusterMinCrownY = Number.POSITIVE_INFINITY;
-          let clusterMaxSy = Number.NEGATIVE_INFINITY;
           let leftBossSIdx = -1;
           let rightBossSIdx = -1;
           let anyOverlap = false;
+          let anyMemberHorizontallyAhead = false;
           for (let ci = 0; ci < cLen; ci += 1) {
             const sIdx = statChainScratch[statClusterScratch[ci]!]!;
             const sx = statXScratch[sIdx]!;
             const sy = statYScratch[sIdx]!;
             const minDist = (ar + statRScratch[sIdx]!) * ASHER_SEPARATION_RATIO;
-            const leftEdge = sx - minDist;
-            const rightEdge = sx + minDist;
+            const dx = ax - sx;
+            const dy = ay - sy;
+            const effHalfW =
+              ay >= sy ? Math.sqrt(Math.max(0, minDist * minDist - dy * dy)) : minDist;
+            const leftEdge = sx - effHalfW;
+            const rightEdge = sx + effHalfW;
             if (leftEdge < clusterLeft) {
               clusterLeft = leftEdge;
               leftBossSIdx = sIdx;
@@ -20783,15 +20813,15 @@ function separateMovingBossesFromStationaryBosses(
               clusterRight = rightEdge;
               rightBossSIdx = sIdx;
             }
-            const crownY = sy - minDist;
-            if (crownY < clusterMinCrownY) {
-              clusterMinCrownY = crownY;
+            if (sy > ay) {
+              const crownY = sy - minDist;
+              if (crownY < clusterMinCrownY) {
+                clusterMinCrownY = crownY;
+              }
+              if (ax > leftEdge && ax < rightEdge) {
+                anyMemberHorizontallyAhead = true;
+              }
             }
-            if (sy > clusterMaxSy) {
-              clusterMaxSy = sy;
-            }
-            const dx = ax - sx;
-            const dy = ay - sy;
             if (dx * dx + dy * dy < minDist * minDist) {
               anyOverlap = true;
             }
@@ -20800,9 +20830,10 @@ function separateMovingBossesFromStationaryBosses(
           const inClusterSpanX = ax > clusterLeft + 1e-3 && ax < clusterRight - 1e-3;
           const inClusterLookahead =
             !isPostSepPass &&
+            !hasAnyActiveStatOverlap &&
             !anyOverlap &&
             inClusterSpanX &&
-            ay <= clusterMaxSy &&
+            anyMemberHorizontallyAhead &&
             ay >= clusterMinCrownY - lookaheadPad;
           if (!anyOverlap && !inClusterLookahead) {
             continue;
@@ -20950,6 +20981,7 @@ function separateMovingBossesFromStationaryBosses(
                     rawCandX,
                     roadLeft,
                     roadRight,
+                    anyCrownBrakeAhead,
                   );
             const candX = clampTargetXForStationaryBosses(
               sbLen,

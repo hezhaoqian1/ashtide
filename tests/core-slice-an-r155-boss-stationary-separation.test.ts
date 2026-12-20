@@ -1772,4 +1772,338 @@ describe('Core Slice AN (R155-1): Moving-Boss vs Stationary-Boss separation & tr
       }
     }
   });
+
+  it('Case 14 [AN-R5-1/2/3] — [AN-R5-1]: chain-pinned moving Bosses retain circular clamp when dy >= 0.45 * oMinDist (no <0.65 crush or open-lane deadlock)', () => {
+    const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+    const minDist = bossR * 2 * EXPECTED_SEPARATION_RATIO;
+
+    const r51Cases: ReadonlyArray<{
+      label: string;
+      seed: number;
+      stationaryX: ReadonlyArray<number>;
+      moving: ReadonlyArray<{ name: string; x: number; y: number; speed: number }>;
+      requireOpenLaneFilled: boolean;
+      ticks: number;
+    }> = [
+      {
+        label: 'Repro A (crush 0.5947)',
+        seed: 100001,
+        stationaryX: [182, 320, 446],
+        moving: [
+          { name: '#4', x: 255, y: 730, speed: 40 },
+          { name: '#5', x: 170, y: 690, speed: 24 },
+          { name: '#6', x: 94, y: 640, speed: 20 },
+        ],
+        requireOpenLaneFilled: true,
+        ticks: 1500,
+      },
+      {
+        label: 'Repro B (right open-lane deadlock, seed 100026)',
+        seed: 100026,
+        stationaryX: [357.66, 131.37, 255.82],
+        moving: [
+          { name: '#4', x: 180.67, y: 651.18, speed: 53.2 },
+          { name: '#5', x: 351.03, y: 628.58, speed: 39.7 },
+          { name: '#6', x: 441.5, y: 617.8, speed: 20.6 },
+          { name: '#7', x: 270.45, y: 669.57, speed: 32.2 },
+        ],
+        requireOpenLaneFilled: true,
+        ticks: 1800,
+      },
+      {
+        label: 'Repro C (left mirror deadlock, seed 100104)',
+        seed: 100104,
+        stationaryX: [182.64, 388.1, 282.35],
+        moving: [
+          { name: '#4', x: 134.44, y: 606.49, speed: 24.2 },
+          { name: '#5', x: 245.54, y: 649.02, speed: 33.4 },
+          { name: '#6', x: 383.54, y: 703.07, speed: 24.2 },
+          { name: '#7', x: 327.81, y: 602.78, speed: 22.2 },
+        ],
+        requireOpenLaneFilled: true,
+        ticks: 1800,
+      },
+    ];
+
+    for (const tc of r51Cases) {
+      const state = createBossArenaState(tc.seed);
+      const defenseLineY = state.world.defenseLineY;
+      const minRoadX = state.world.roadLeft + bossR;
+      const maxRoadX = state.world.roadRight - bossR;
+
+      for (const sx of tc.stationaryX) {
+        injectBoss(state, {
+          x: sx,
+          y: defenseLineY,
+          vy: 0,
+          speed: 28,
+          radius: bossR,
+        });
+      }
+      const movers = tc.moving.map((m) => ({
+        name: m.name,
+        boss: injectBoss(state, {
+          x: m.x,
+          y: m.y,
+          vy: m.speed,
+          speed: m.speed,
+          radius: bossR,
+        }),
+      }));
+
+      const stats = createEmptyBossStats();
+      let maxTickDx = 0;
+      for (let t = 0; t < tc.ticks; t += 1) {
+        const prevXs = movers.map((m) => m.boss.x);
+        stepSim(state, CEASE_FIRE_INPUT);
+        for (let k = 0; k < movers.length; k += 1) {
+          const dx = Math.abs(movers[k]!.boss.x - prevXs[k]!);
+          if (dx > maxTickDx) {
+            maxTickDx = dx;
+          }
+        }
+        sampleBossSeparation(state, stats);
+      }
+
+      expect(stats.nanCount, tc.label).toBe(0);
+      expect(stats.oobCount, tc.label).toBe(0);
+      expect(maxTickDx, `${tc.label} maxTickDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+      expect(
+        stats.minRatio,
+        `${tc.label} overlap violated: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.65);
+
+      if (tc.requireOpenLaneFilled) {
+        const atLine = state.ashers
+          .filter((a) => a.hp > 0 && a.isBoss && a.y >= defenseLineY - 1e-6)
+          .map((a) => a.x)
+          .sort((a, b) => a - b);
+        expect(
+          atLine[0]! - minRoadX,
+          `${tc.label}: left open lane left unused (atLine=${atLine.map((x) => x.toFixed(1)).join(',')}, movers=${movers.map((m) => `${m.name}=(${m.boss.x.toFixed(1)},${m.boss.y.toFixed(1)})`).join(', ')})`,
+        ).toBeLessThan(minDist - 1e-3);
+        expect(
+          maxRoadX - atLine[atLine.length - 1]!,
+          `${tc.label}: right open lane left unused (atLine=${atLine.map((x) => x.toFixed(1)).join(',')}, movers=${movers.map((m) => `${m.name}=(${m.boss.x.toFixed(1)},${m.boss.y.toFixed(1)})`).join(', ')})`,
+        ).toBeLessThan(minDist - 1e-3);
+        for (let k = 0; k + 1 < atLine.length; k += 1) {
+          expect(
+            atLine[k + 1]! - atLine[k]!,
+            `${tc.label}: middle open lane between ${atLine[k]!.toFixed(1)} and ${atLine[k + 1]!.toFixed(1)} left unused`,
+          ).toBeLessThan(2 * minDist - 1e-3);
+        }
+      }
+    }
+  });
+
+  it('Case 14 [AN-R5-1/2/3] — [AN-R5-2]: already-passed non-overlapping ranged stationary Boss behind a moving melee Boss is excluded from cluster BFS', () => {
+    const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+    const cases: ReadonlyArray<{
+      label: string;
+      seed: number;
+      s1x: number;
+      m1x: number;
+      m2x: number;
+    }> = [
+      { label: 'right lane ranged halt behind melee', seed: 15621, s1x: 310, m1x: 444, m2x: 395 },
+      { label: 'left mirror ranged halt behind melee', seed: 15622, s1x: 230, m1x: 96, m2x: 145 },
+    ];
+
+    for (const tc of cases) {
+      const state = createBossArenaState(tc.seed);
+      const defenseLineY = state.world.defenseLineY;
+      injectBoss(state, { x: tc.s1x, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const m1 = injectBoss(state, { x: tc.m1x, y: 660, vy: 28, speed: 28, radius: bossR });
+      const m2 = injectBoss(state, {
+        x: tc.m2x,
+        y: 580,
+        vy: 28,
+        speed: 28,
+        stopRange: 110,
+        radius: bossR,
+      });
+
+      const stats = createEmptyBossStats();
+      let maxTickDx = 0;
+      for (let t = 0; t < 1200; t += 1) {
+        const prev1 = m1.x;
+        const prev2 = m2.x;
+        stepSim(state, CEASE_FIRE_INPUT);
+        maxTickDx = Math.max(maxTickDx, Math.abs(m1.x - prev1), Math.abs(m2.x - prev2));
+        sampleBossSeparation(state, stats);
+      }
+
+      expect(stats.nanCount, tc.label).toBe(0);
+      expect(stats.oobCount, tc.label).toBe(0);
+      expect(maxTickDx, `${tc.label} maxTickDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+      expect(
+        stats.minRatio,
+        `${tc.label} overlap violated: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.65);
+      expect(
+        m2.y,
+        `${tc.label}: M2 should halt at ranged stop line 710`,
+      ).toBeCloseTo(defenseLineY - 110, 4);
+      expect(
+        m1.y,
+        `${tc.label}: M1 froze at (${m1.x.toFixed(2)}, ${m1.y.toFixed(2)}) instead of reaching defenseLineY`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+  });
+
+  it('Case 14 [AN-R5-1/2/3] — [AN-R5-3]: staggered multi-Boss cluster lookahead requires a genuine ahead member and yields to active overlap resolution', () => {
+    const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+    const cases: ReadonlyArray<{
+      label: string;
+      seed: number;
+      s1x: number;
+      s2x: number;
+      s3x: number;
+      mx: number;
+    }> = [
+      {
+        label: 'staggered cluster ping-pong repro',
+        seed: 15631,
+        s1x: 300,
+        s2x: 170,
+        s3x: 100,
+        mx: 252,
+      },
+      {
+        label: 'staggered cluster ping-pong right mirror',
+        seed: 15632,
+        s1x: 240,
+        s2x: 370,
+        s3x: 440,
+        mx: 288,
+      },
+    ];
+
+    for (const tc of cases) {
+      const state = createBossArenaState(tc.seed);
+      const defenseLineY = state.world.defenseLineY;
+      injectBoss(state, {
+        x: tc.s1x,
+        y: 690,
+        vy: 0,
+        speed: 28,
+        stopRange: 130,
+        radius: bossR,
+      });
+      injectBoss(state, {
+        x: tc.s2x,
+        y: defenseLineY,
+        vy: 0,
+        speed: 28,
+        radius: bossR,
+      });
+      injectBoss(state, {
+        x: tc.s3x,
+        y: 750,
+        vy: 0,
+        speed: 28,
+        stopRange: 70,
+        radius: bossR,
+      });
+      const mover = injectBoss(state, {
+        x: tc.mx,
+        y: 560,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+
+      const stats = createEmptyBossStats();
+      let maxTickDx = 0;
+      for (let t = 0; t < 1200; t += 1) {
+        const prevX = mover.x;
+        stepSim(state, CEASE_FIRE_INPUT);
+        maxTickDx = Math.max(maxTickDx, Math.abs(mover.x - prevX));
+        sampleBossSeparation(state, stats);
+      }
+
+      expect(stats.nanCount, tc.label).toBe(0);
+      expect(stats.oobCount, tc.label).toBe(0);
+      expect(maxTickDx, `${tc.label} maxTickDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+      expect(
+        stats.minRatio,
+        `${tc.label} overlap violated: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.65);
+      expect(
+        mover.y,
+        `${tc.label}: M froze at (${mover.x.toFixed(2)}, ${mover.y.toFixed(2)}) instead of reaching defenseLineY`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+
+    // Connected 3-Boss staggered U-pocket (S1 at y=710 linked to S2/S3): mover must steer early over S1 crown
+    {
+      const state = createBossArenaState(15633);
+      const defenseLineY = state.world.defenseLineY;
+      injectBoss(state, { x: 300, y: 710, vy: 0, speed: 28, stopRange: 110, radius: bossR });
+      injectBoss(state, { x: 170, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      injectBoss(state, { x: 100, y: 750, vy: 0, speed: 28, stopRange: 70, radius: bossR });
+      const mover = injectBoss(state, { x: 170, y: 540, vy: 28, speed: 28, radius: bossR });
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 1200; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount).toBe(0);
+      expect(stats.oobCount).toBe(0);
+      expect(stats.minRatio, `connected staggered U-pocket: ${stats.worstDetail}`).toBeGreaterThanOrEqual(0.65);
+      expect(
+        mover.y,
+        `connected staggered U-pocket: M froze at (${mover.x.toFixed(2)}, ${mover.y.toFixed(2)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+
+    // Staggered ranged+melee cluster (R4 seed 500085): keeping behind-equator linked member with
+    // circular effHalfW prevents infinite BFS membership-toggle ping-pong (flips30 <= 6).
+    {
+      const state = createBossArenaState(500085);
+      const defenseLineY = state.world.defenseLineY;
+      injectBoss(state, { x: 241.58, y: defenseLineY, vy: 0, speed: 28, radius: 38 });
+      injectBoss(state, { x: 366.93, y: 727, vy: 0, speed: 28, stopRange: 93, radius: 44 });
+      const m3 = injectBoss(state, { x: 358.46, y: 495.98, vy: 48, speed: 48, radius: 44 });
+      const m4 = injectBoss(state, { x: 283.29, y: 570.34, vy: 23.1, speed: 23.1, radius: 44 });
+      const stats = createEmptyBossStats();
+      const pairMovers = [m3, m4];
+      const flipWin: number[][] = [[], []];
+      const lastDir: number[] = [0, 0];
+      let maxFlips30 = 0;
+      for (let t = 0; t < 1200; t += 1) {
+        const prevXs = [m3.x, m4.x];
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+        for (let k = 0; k < 2; k += 1) {
+          const dx = pairMovers[k]!.x - prevXs[k]!;
+          let flipped = 0;
+          if (Math.abs(dx) > 0.05) {
+            const dir = dx > 0 ? 1 : -1;
+            if (lastDir[k]! !== 0 && dir !== lastDir[k]!) {
+              flipped = 1;
+            }
+            lastDir[k] = dir;
+          }
+          const win = flipWin[k]!;
+          win.push(flipped);
+          if (win.length > 30) {
+            win.shift();
+          }
+          const sum = win.reduce((acc, v) => acc + v, 0);
+          if (sum > maxFlips30) {
+            maxFlips30 = sum;
+          }
+        }
+      }
+      expect(stats.nanCount).toBe(0);
+      expect(stats.oobCount).toBe(0);
+      expect(stats.minRatio, `staggered R4-500085: ${stats.worstDetail}`).toBeGreaterThanOrEqual(0.65);
+      expect(maxFlips30, `staggered R4-500085 ping-pong flips30=${maxFlips30}`).toBeLessThanOrEqual(6);
+      expect(
+        Math.max(m3.y, m4.y),
+        `staggered R4-500085: open left lane left unused (m3=${m3.y.toFixed(1)}, m4=${m4.y.toFixed(1)})`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+  });
 });
