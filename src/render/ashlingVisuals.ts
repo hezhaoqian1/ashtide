@@ -9626,10 +9626,12 @@ export function drawFissionEliteImminentSplitTelegraph(
   if (
     !g ||
     typeof g !== 'object' ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    typeof g.fillStyle !== 'function' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
-    r <= 0
+    r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS
   ) {
     return;
   }
@@ -9638,10 +9640,10 @@ export function drawFissionEliteImminentSplitTelegraph(
   }
 
   const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
-  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
-      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * FISSION_IMMINENT_SPLIT_PULSE_HZ)
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * FISSION_IMMINENT_SPLIT_PULSE_HZ)
       : 0;
   const pulseScale = 1 + 0.18 * pulse01 * effFlash;
   const pulseOutShift = 1.2 * pulse01 * effFlash;
@@ -9882,12 +9884,15 @@ export function drawBastionEliteShieldCrackOverlay(
   if (
     !g ||
     typeof g !== 'object' ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(shieldCy) ||
+    typeof g.fillStyle !== 'function' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(shieldCy) ||
     !Number.isFinite(shieldRadius) ||
     shieldRadius <= 0 ||
+    shieldRadius > MAX_SAFE_ASHLING_RADIUS ||
     !Number.isFinite(r) ||
-    r <= 0
+    r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS
   ) {
     return;
   }
@@ -9896,10 +9901,10 @@ export function drawBastionEliteShieldCrackOverlay(
   }
 
   const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
-  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
-      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * BASTION_ELITE_SHIELD_CRACK_PULSE_HZ)
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BASTION_ELITE_SHIELD_CRACK_PULSE_HZ)
       : 0;
   const pulseScale = 1 + 0.14 * pulse01 * effFlash;
   const pDepth = 0.2 * pulse01 * effFlash;
@@ -10325,10 +10330,12 @@ export function drawSurgeEliteRushWakeOverlay(
   if (
     !g ||
     typeof g !== 'object' ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    typeof g.fillStyle !== 'function' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
-    r <= 0
+    r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS
   ) {
     return;
   }
@@ -10337,10 +10344,10 @@ export function drawSurgeEliteRushWakeOverlay(
   }
 
   const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
-  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
-      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * SURGE_ELITE_RUSH_PULSE_HZ)
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SURGE_ELITE_RUSH_PULSE_HZ)
       : 0;
   const pulseScale = 1 + 0.14 * pulse01 * effFlash;
 
@@ -10647,10 +10654,12 @@ export function drawAshlingEliteAffixSigil(
   if (
     !g ||
     typeof g !== 'object' ||
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
+    typeof g.fillStyle !== 'function' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
     r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS ||
     typeof affixId !== 'string' ||
     !eliteHasOwn.call(ASHLING_ELITE_AFFIX_BY_ID, affixId)
   ) {
@@ -10678,10 +10687,10 @@ export function drawAshlingEliteAffixSigil(
 
   const affix = ASHLING_ELITE_AFFIX_BY_ID[affixId];
   const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
-  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
-      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * ASHLING_ELITE_AFFIX_PULSE_HZ)
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASHLING_ELITE_AFFIX_PULSE_HZ)
       : 0;
   const steadyHex = affix.sigilSteadyAccentHex ?? affix.steadyAccentHex;
   const flashHex = affix.sigilAccentHex ?? affix.accentHex;
@@ -10976,7 +10985,7 @@ export function drawAshlingEliteAffixSigil(
         r,
         flashEnabled,
         flashIntensity,
-        safeTimeMs,
+        timeMs,
         clipBounds,
         reducedMotion,
       );
@@ -11103,14 +11112,23 @@ export function drawScorchWakeNearDeathCorePulse(
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
 ): void {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !isSafeAshlingCoord(cx) ||
+    !isSafeAshlingCoord(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    r > MAX_SAFE_ASHLING_RADIUS
+  ) {
     return;
   }
   const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
-  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 =
     effFlash > 0 && !reducedMotion
-      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * SCORCH_WAKE_NEAR_ZONE_PULSE_HZ)
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SCORCH_WAKE_NEAR_ZONE_PULSE_HZ)
       : 0;
   const pulseScale = 1 + 0.08 * pulse01 * effFlash;
   // [35O-F2] Shift upward to the mid-dorsal corridor (cy - 0.21r) and bound compact (r <= 12)

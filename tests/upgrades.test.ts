@@ -1519,6 +1519,21 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     mutateAndCompare((s) => {
       s.cardMods.longRangeFarPierceBonus = 1;
     });
+    mutateAndCompare((s) => {
+      s.cardMods.fieldRepairPostHoldEmpowerSec = 1.5;
+    });
+    mutateAndCompare((s) => {
+      s.cardMods.fieldRepairPostHoldDamageMult = 1.28;
+    });
+    mutateAndCompare((s) => {
+      s.cardMods.fieldRepairPostHoldArmorShredBonus = 0.15;
+    });
+    mutateAndCompare((s) => {
+      s.cardMods.fieldRepairRepairedDuringCurrentHold = true;
+    });
+    mutateAndCompare((s) => {
+      s.cardMods.fieldRepairPostHoldEmpowerTicksLeft = 90;
+    });
   });
 
   it('orchestrates 5-lane highway formations across tides 1..5+, boss wardens, and non-finite sanitization across all 10 cards', () => {
@@ -5891,10 +5906,31 @@ describe('Wave-21 Commit49 Retro Audit Fixes (P1-1, P1-2, P1-3, P2-1)', () => {
     const bounceHugeProj = makeTestProjectile({
       wallBouncesLeft: 500,
       pierceLeft: 5_000,
+      piercedCount: 5_000,
     });
     commitGuardrailBounce(state, bounceHugeProj, 'left', []);
     expect(bounceHugeProj.wallBouncesLeft).toBe(99);
     expect(bounceHugeProj.pierceLeft).toBe(1_050);
+    expect(bounceHugeProj.piercedCount).toBe(0);
+    expect(bounceHugeProj.totalPiercedCount).toBe(1_000);
+
+    // 4b. Core Slice AJ (R76-4): commitGuardrailBounce sanitizes NaN/Infinity totalPiercedCount & hashSimState hashes divergent totalPiercedCount conditionally
+    const bounceDirtyTotal = makeTestProjectile({
+      piercedCount: Number.NaN,
+      totalPiercedCount: Number.POSITIVE_INFINITY,
+    });
+    commitGuardrailBounce(state, bounceDirtyTotal, 'right', []);
+    expect(bounceDirtyTotal.piercedCount).toBe(0);
+    expect(bounceDirtyTotal.totalPiercedCount).toBeUndefined();
+
+    const hashProbeState = createSimState(210040);
+    const hashProj = makeTestProjectile({ piercedCount: 0, hasWallBounced: true });
+    hashProbeState.projectiles.push(hashProj);
+    const hBase = hashSimState(hashProbeState);
+    hashProj.totalPiercedCount = 0;
+    expect(hashSimState(hashProbeState)).toBe(hBase);
+    hashProj.totalPiercedCount = 1;
+    expect(hashSimState(hashProbeState)).not.toBe(hBase);
 
     // 5. Wave-21 R1 P2: prepareGuardrailWallContact fails closed on NaN/Infinity wallBouncesLeft and NaN bouncedCount
     for (const badOverrides of [
