@@ -204,6 +204,7 @@ import type {
 } from './types.ts';
 
 export const MAX_BURN_ZONES = 16;
+export const MAX_JOINT_CARD_SHIELD_DAMAGE_MULT = 1.7;
 export {
   computeFlareSkitterPounceSpeedMult,
   FLARE_SKITTER_POUNCE_BASE_SPEED_MULT,
@@ -4365,13 +4366,12 @@ function applyDamageToAsher(
       params.oddShieldDamageMult > 1
         ? sanitizeFinite(params.oddShieldDamageMult, 1, 1, 1.6)
         : 1;
-    let shieldEffMult = baseShieldEffMult;
-    if (coldShieldMult > 1) {
-      shieldEffMult *= coldShieldMult;
-    }
-    if (oddShieldMult > 1) {
-      shieldEffMult *= oddShieldMult;
-    }
+    const cardShieldMult = Math.min(
+      MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+      coldShieldMult * oddShieldMult,
+    );
+    const shieldEffMult =
+      cardShieldMult > 1 ? baseShieldEffMult * cardShieldMult : baseShieldEffMult;
     if (applyCasingBypass) {
       const baseBypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.48, 0.48, 0, 1), 0, 1);
       const isTowerShield = asher.shieldBlocksPierce === true;

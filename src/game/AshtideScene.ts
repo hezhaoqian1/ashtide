@@ -9496,6 +9496,8 @@ export class AshtideScene extends Phaser.Scene {
   private nonBossSoftAvoidCacheTick = -1;
   private nonBossSoftAvoidCacheActiveCount = -1;
   private nonBossSoftAvoidCacheAlpha = Number.NaN;
+  private nonBossSoftAvoidCachePartingIntensity = Number.NaN;
+  private nonBossSoftAvoidCacheCorridorLaneX = Number.NaN;
   private damageNumberRenderer!: PhaserDamageNumberRenderer;
   private readonly killClusterer = new KillClusterer();
   private readonly clusterA11yScratch: {
@@ -57547,6 +57549,8 @@ export class AshtideScene extends Phaser.Scene {
     this.nonBossSoftAvoidCacheTick = -1;
     this.nonBossSoftAvoidCacheActiveCount = -1;
     this.nonBossSoftAvoidCacheAlpha = Number.NaN;
+    this.nonBossSoftAvoidCachePartingIntensity = Number.NaN;
+    this.nonBossSoftAvoidCacheCorridorLaneX = Number.NaN;
     this.nonBossSoftAvoidTargetIdScratch.fill(null);
     this.damageNumberPool?.setNonBossFlippedBarExclusions(null, 0);
     this.damageNumberPool?.setNonBossBodyAvoidance?.(null, 0, null);
@@ -57568,6 +57572,8 @@ export class AshtideScene extends Phaser.Scene {
       this.nonBossSoftAvoidCacheTick = -1;
       this.nonBossSoftAvoidCacheActiveCount = -1;
       this.nonBossSoftAvoidCacheAlpha = Number.NaN;
+      this.nonBossSoftAvoidCachePartingIntensity = Number.NaN;
+      this.nonBossSoftAvoidCacheCorridorLaneX = Number.NaN;
       this.nonBossSoftAvoidTargetIdScratch.fill(null);
       this.damageNumberPool.setNonBossBodyAvoidance?.(null, 0, null);
       return;
@@ -57575,11 +57581,36 @@ export class AshtideScene extends Phaser.Scene {
     const ashers = this.sim.ashers;
     const activeCount = ashers.length;
     const tick = this.sim.tick;
+    const bossState =
+      typeof this.bossPresentation?.getState === 'function'
+        ? this.bossPresentation.getState()
+        : undefined;
+    const bossWarn = bossState?.warning;
+    const tideState = this.sim.tideState;
+    const maybeParting =
+      bossWarn !== undefined &&
+      bossWarn.warningActive &&
+      Number.isFinite(bossWarn.warningIntensity) &&
+      bossWarn.warningIntensity > 0.01 &&
+      tideState !== undefined &&
+      tideState.bossWarningTicksLeft <= 0 &&
+      !tideState.bossWarningEmitted &&
+      !bossState!.walkIn?.active &&
+      typeof tideState.bossWarningName === 'string' &&
+      tideState.bossWarningName.length === 0;
+    const partingKeyIntensity = maybeParting ? bossWarn.warningIntensity : 0;
+    const partingKeyLaneX = maybeParting
+      ? Number.isFinite(bossWarn.corridorLaneX)
+        ? bossWarn.corridorLaneX
+        : Number.NaN
+      : 0;
     if (
       this.nonBossSoftAvoidCacheAshersRef === ashers &&
       this.nonBossSoftAvoidCacheTick === tick &&
       this.nonBossSoftAvoidCacheActiveCount === activeCount &&
-      this.nonBossSoftAvoidCacheAlpha === renderAlpha
+      this.nonBossSoftAvoidCacheAlpha === renderAlpha &&
+      this.nonBossSoftAvoidCachePartingIntensity === partingKeyIntensity &&
+      this.nonBossSoftAvoidCacheCorridorLaneX === partingKeyLaneX
     ) {
       return;
     }
@@ -57587,6 +57618,17 @@ export class AshtideScene extends Phaser.Scene {
     this.nonBossSoftAvoidCacheTick = tick;
     this.nonBossSoftAvoidCacheActiveCount = activeCount;
     this.nonBossSoftAvoidCacheAlpha = renderAlpha;
+    this.nonBossSoftAvoidCachePartingIntensity = partingKeyIntensity;
+    this.nonBossSoftAvoidCacheCorridorLaneX = partingKeyLaneX;
+
+    const partingIntensity =
+      maybeParting && !isBossCorridorActive(this.sim) ? bossWarn.warningIntensity : 0;
+    const world = this.sim.world;
+    const roadLeft =
+      world !== undefined && Number.isFinite(world.roadLeft) ? world.roadLeft : ROAD_LEFT;
+    const roadRight =
+      world !== undefined && Number.isFinite(world.roadRight) ? world.roadRight : ROAD_RIGHT;
+    const corridorLaneX = maybeParting ? bossWarn.corridorLaneX : 0;
 
     const dst = this.nonBossSoftAvoidScratch;
     const idDst = this.nonBossSoftAvoidTargetIdScratch;
@@ -57600,19 +57642,36 @@ export class AshtideScene extends Phaser.Scene {
       const pos = this.renderInterp
         ? this.renderInterp.getAsherPos(a, renderAlpha, this.interpPosScratch)
         : a;
-      if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || pos.y + a.radius <= TOP_ENGAGE_Y) {
+      let rx = pos.x;
+      const ry = pos.y;
+      if (!Number.isFinite(rx) || !Number.isFinite(ry) || ry + a.radius <= TOP_ENGAGE_Y) {
         continue;
       }
+      if (partingIntensity > 0.01) {
+        rx += computePartingVisualOffsetX(
+          rx,
+          ry,
+          false,
+          corridorLaneX,
+          partingIntensity,
+          roadLeft,
+          roadRight,
+          a.radius,
+        );
+        if (!Number.isFinite(rx)) {
+          continue;
+        }
+      }
       const base = count * 3;
-      dst[base] = pos.x;
-      dst[base + 1] = pos.y;
+      dst[base] = rx;
+      dst[base + 1] = ry;
       dst[base + 2] = a.radius;
       idDst[count] = this.getEntityIdKey(a.id);
       count += 1;
     }
 
     // Append active ranged & volatile breach telegraph danger circles (targetId = null, zero-GC)
-    const defY = this.sim.world?.defenseLineY;
+    const defY = world?.defenseLineY;
     if (
       defY !== undefined &&
       Number.isFinite(defY) &&
@@ -57633,8 +57692,25 @@ export class AshtideScene extends Phaser.Scene {
         const pos = this.renderInterp
           ? this.renderInterp.getAsherPos(a, renderAlpha, this.interpPosScratch)
           : a;
-        if (!Number.isFinite(pos.x) || !Number.isFinite(pos.y) || pos.y + a.radius <= TOP_ENGAGE_Y) {
+        let rx = pos.x;
+        const ry = pos.y;
+        if (!Number.isFinite(rx) || !Number.isFinite(ry) || ry + a.radius <= TOP_ENGAGE_Y) {
           continue;
+        }
+        if (partingIntensity > 0.01) {
+          rx += computePartingVisualOffsetX(
+            rx,
+            ry,
+            false,
+            corridorLaneX,
+            partingIntensity,
+            roadLeft,
+            roadRight,
+            a.radius,
+          );
+          if (!Number.isFinite(rx)) {
+            continue;
+          }
         }
         if (isSpitter) {
           const spitterTele = sampleEmberSpitterTelegraphInto(
@@ -57646,8 +57722,8 @@ export class AshtideScene extends Phaser.Scene {
           if (spitterTele.active) {
             const teleR = a.radius * (1.48 - 0.52 * spitterTele.chargeRatio) + 4;
             const base = count * 3;
-            dst[base] = pos.x;
-            dst[base + 1] = pos.y;
+            dst[base] = rx;
+            dst[base + 1] = ry;
             dst[base + 2] = teleR;
             idDst[count] = null;
             count += 1;
@@ -57658,8 +57734,8 @@ export class AshtideScene extends Phaser.Scene {
             const teleR = a.radius * (1.45 - 0.4 * hexerCharge) + 4;
             if (Number.isFinite(teleR) && teleR > 0) {
               const base = count * 3;
-              dst[base] = pos.x;
-              dst[base + 1] = pos.y;
+              dst[base] = rx;
+              dst[base + 1] = ry;
               dst[base + 2] = teleR;
               idDst[count] = null;
               count += 1;
@@ -57677,8 +57753,8 @@ export class AshtideScene extends Phaser.Scene {
           if (volTele.active) {
             const teleR = a.radius * (1.56 - 0.52 * volTele.urgency) + 4;
             const base = count * 3;
-            dst[base] = pos.x;
-            dst[base + 1] = pos.y;
+            dst[base] = rx;
+            dst[base + 1] = ry;
             dst[base + 2] = teleR;
             idDst[count] = null;
             count += 1;
