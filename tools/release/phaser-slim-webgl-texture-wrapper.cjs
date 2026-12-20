@@ -272,7 +272,7 @@ var WebGLTextureWrapper = new Class({
 
         var gl = s.gl;
         var tex = s.webGLTexture;
-        var borrowed = s._b || (s.pixels instanceof WebGLTextureWrapper);
+        var borrowed = Boolean(s._b);
 
         s._destroyed = true;
         s.pixels = s.webGLTexture = s.gl = null;

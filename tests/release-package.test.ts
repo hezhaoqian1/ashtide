@@ -1457,6 +1457,19 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(resolveForPathPlatform('linux', '/builds/org:ashtide', 'sub\\NOTES.md')).toBe(
         '/builds/org:ashtide/sub\\NOTES.md',
       );
+      // [R202-1 P1] Untrusted UNC/Windows trailing arg under POSIX base MUST NOT hijack dispatch into Windows path.resolve()
+      expect(
+        resolveForPathPlatform('linux', '/builds/org:ashtide', '\\\\server\\share\\notes.md'),
+      ).toBe('/builds/org:ashtide/\\\\server\\share\\notes.md');
+      expect(
+        assertSafeChangelogWritePath('\\\\server\\share\\notes.md', '/builds/org:ashtide', 'linux'),
+      ).toBe('/builds/org:ashtide/\\\\server\\share\\notes.md');
+      expect(resolveForPathPlatform('linux', '/builds/org:ashtide', 'C:\\evil.txt')).toBe(
+        '/builds/org:ashtide/C:\\evil.txt',
+      );
+      expect(() =>
+        assertSafeChangelogWritePath('C:\\evil.txt', '/builds/org:ashtide', 'linux'),
+      ).toThrow(/colon|alternate data stream/i);
 
       // Unprivileged Windows junction / POSIX dir-symlink parent & leaf tests
       withTempDir('ashtide-rel-chg-outside-', (outsideDir) => {

@@ -35923,20 +35923,23 @@ export class AshtideScene extends Phaser.Scene {
         const dtSec = effDtMs * 0.001;
         const outroAct = this.climaxVictoryOutro.getSnapshot().act;
         const fadeRate = outroAct === 'tide_recede' ? 0.52 : 0.24;
+        const reducedMotion = this.isReducedMotionActive();
         let alivePhantoms = 0;
         for (let i = 0; i < this.banishedAsherPhantoms.length; i += 1) {
           const ph = this.banishedAsherPhantoms[i]!;
           if (!ph.active) {
             continue;
           }
-          ph.phase += dtSec * 3.2;
-          ph.x = clamp(
-            ph.x + (ph.vx + Math.sin(ph.phase) * 18) * dtSec,
-            ROAD_LEFT + 6,
-            ROAD_RIGHT - 6,
-          );
-          ph.y += ph.vy * dtSec;
-          ph.vy -= 18 * dtSec;
+          if (!reducedMotion) {
+            ph.phase += dtSec * 3.2;
+            ph.x = clamp(
+              ph.x + (ph.vx + Math.sin(ph.phase) * 18) * dtSec,
+              ROAD_LEFT + 6,
+              ROAD_RIGHT - 6,
+            );
+            ph.y += ph.vy * dtSec;
+            ph.vy -= 18 * dtSec;
+          }
           ph.alpha -= fadeRate * dtSec;
           if (ph.alpha <= 0.02 || ph.y < TOP_ENGAGE_Y - 12) {
             ph.active = false;
@@ -44255,7 +44258,7 @@ export class AshtideScene extends Phaser.Scene {
     const r = asher.radius;
     const flashIntensity = flashVisible ? this.resolveSafeFlashIntensity() : 0;
     const reducedMotion = this.isReducedMotionActive();
-    const safeDrawTimeMs = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0;
+    const safeDrawTimeMs = this.resolveSafeVisualTimeMs();
     const pulseArg = safeDrawTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id;
     const pulse =
       flashIntensity > 0 && !reducedMotion && Number.isFinite(pulseArg)
@@ -44379,7 +44382,7 @@ export class AshtideScene extends Phaser.Scene {
     const drawCore = passMode === 'core';
     const r = computeBossVisualRadius(asher.radius);
     const reducedMotion = this.isReducedMotionActive();
-    const safeDrawTimeMs = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0;
+    const safeDrawTimeMs = this.resolveSafeVisualTimeMs();
     const strideArg = safeDrawTimeMs * 0.011 + asher.id * 1.7;
     const stride =
       reducedMotion ||
@@ -46023,7 +46026,7 @@ export class AshtideScene extends Phaser.Scene {
                   ? 0.5 +
                     0.5 *
                       Math.sin(
-                        (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
+                        this.resolveSafeVisualTimeMs() *
                           0.001 *
                           Math.PI *
                           2 *
@@ -46373,7 +46376,7 @@ export class AshtideScene extends Phaser.Scene {
                   ? 0.5 +
                     0.5 *
                       Math.sin(
-                        (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
+                        this.resolveSafeVisualTimeMs() *
                           0.001 *
                           Math.PI *
                           2 *
@@ -46579,7 +46582,7 @@ export class AshtideScene extends Phaser.Scene {
                 ? 0.5 +
                   0.5 *
                     Math.sin(
-                      (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
+                      this.resolveSafeVisualTimeMs() *
                         0.001 *
                         Math.PI *
                         2 *
@@ -47595,7 +47598,7 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
-    const safeDrawTimeMs = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0;
+    const safeDrawTimeMs = this.resolveSafeVisualTimeMs();
     const strideArg = safeDrawTimeMs * 0.011 + asher.id * 1.7;
     const stride =
       this.isReducedMotionActive() ||
@@ -61891,7 +61894,7 @@ export class AshtideScene extends Phaser.Scene {
       // Quantize relic breathing sheen to ~12Hz ONLY when Flash is ON and reducedMotion is OFF; strictly 0 redraws otherwise.
       const relicSheenTick =
         hasRelicChoice && flashVisible && !upgradeReducedMotion
-          ? Math.floor(this.visualTimeMs / 83)
+          ? Math.floor(this.resolveSafeVisualTimeMs() / 83)
           : 0;
       const appliedCount = this.sim.appliedUpgrades.length;
       const appliedHash = computeStringListFnv1aHash(this.sim.appliedUpgrades);

@@ -17991,3 +17991,608 @@ describe('[R108-2 / R108-3] formatRunSummary missing-timeline difficultyGate par
     }
   });
 });
+
+describe('[R109-6] Safe-integer count enforcement and unflagged !validSamples fail-closed symmetry across spread warning & summary formatters', () => {
+  type SpreadInput = Parameters<typeof formatComparableHighVarianceWarning>[0];
+
+  const cleanP50 = {
+    count: 3,
+    min: 1.5,
+    median: 1.55,
+    max: 1.6,
+    spreadRatio: 0.0645,
+    highVarianceWarning: false,
+  };
+  const cleanP95 = {
+    count: 3,
+    min: 2.0,
+    median: 2.1,
+    max: 2.2,
+    spreadRatio: 0.0952,
+    highVarianceWarning: false,
+  };
+  const cleanP99 = {
+    count: 3,
+    min: 3.0,
+    median: 3.1,
+    max: 3.2,
+    spreadRatio: 0.0645,
+    highVarianceWarning: false,
+  };
+
+  it('[R109-6] rejects non-safe-integer, fractional, negative, non-finite, non-number, and omitted count fail-closed across warning and summary formatters', () => {
+    const invalidCountCases: readonly [string, Record<string, unknown>, string, string][] = [
+      [
+        'fractional-2.5-forged-low',
+        { count: 2.5, min: 1, median: 2, max: 5, spreadRatio: 0.05, highVarianceWarning: false },
+        'p50(count=<invalid> (got 2.5))',
+        'count=<invalid:2.5>',
+      ],
+      [
+        'fractional-2.5-consistent-bounds',
+        { count: 2.5, min: 1.5, median: 1.55, max: 1.6, spreadRatio: 0.0645, highVarianceWarning: false },
+        'p50(count=<invalid> (got 2.5))',
+        'count=<invalid:2.5>',
+      ],
+      [
+        'fractional-1.5',
+        { count: 1.5, min: 1.5, median: 1.5, max: 1.5, spreadRatio: 0, highVarianceWarning: false },
+        'p50(count=<invalid> (got 1.5))',
+        'count=<invalid:1.5>',
+      ],
+      [
+        'unsafe-int-max-safe-plus-1',
+        {
+          count: Number.MAX_SAFE_INTEGER + 1,
+          min: 1.5,
+          median: 1.55,
+          max: 1.6,
+          spreadRatio: 0.0645,
+          highVarianceWarning: false,
+        },
+        `p50(count=<invalid> (got ${String(Number.MAX_SAFE_INTEGER + 1)}))`,
+        `count=<invalid:${String(Number.MAX_SAFE_INTEGER + 1)}>`,
+      ],
+      [
+        'unsafe-max-value',
+        {
+          count: Number.MAX_VALUE,
+          min: 1.5,
+          median: 1.55,
+          max: 1.6,
+          spreadRatio: 0.0645,
+          highVarianceWarning: false,
+        },
+        `p50(count=<invalid> (got ${String(Number.MAX_VALUE)}))`,
+        `count=<invalid:${String(Number.MAX_VALUE)}>`,
+      ],
+      [
+        'negative-count',
+        { count: -1, min: 0, median: 0, max: 0, spreadRatio: 0, highVarianceWarning: false },
+        'p50(count=<invalid> (got -1))',
+        'count=<invalid:-1>',
+      ],
+      [
+        'nan-count',
+        { count: Number.NaN, min: 1.5, median: 1.5, max: 1.5, spreadRatio: 0, highVarianceWarning: false },
+        'p50(count=<invalid> (got NaN))',
+        'count=<invalid:NaN>',
+      ],
+      [
+        'pos-inf-count',
+        {
+          count: Number.POSITIVE_INFINITY,
+          min: 1.5,
+          median: 1.5,
+          max: 1.5,
+          spreadRatio: 0,
+          highVarianceWarning: false,
+        },
+        'p50(count=<invalid> (got Infinity))',
+        'count=<invalid:Infinity>',
+      ],
+      [
+        'string-count',
+        { count: '3', min: 1.5, median: 1.5, max: 1.5, spreadRatio: 0, highVarianceWarning: false },
+        'p50(count=<invalid> (got 3))',
+        'count=<invalid:3>',
+      ],
+      [
+        'null-count',
+        { count: null, min: 1.5, median: 1.5, max: 1.5, spreadRatio: 0, highVarianceWarning: false },
+        'p50(count=<invalid> (got null))',
+        'count=<invalid:null>',
+      ],
+      [
+        'own-undefined-count',
+        { count: undefined, min: 1.5, median: 1.5, max: 1.5, spreadRatio: 0, highVarianceWarning: false },
+        'p50(count=<invalid> (got undefined))',
+        'count=<invalid:undefined>',
+      ],
+      [
+        'null-proto-count',
+        {
+          count: Object.create(null),
+          min: 1.5,
+          median: 1.5,
+          max: 1.5,
+          spreadRatio: 0,
+          highVarianceWarning: false,
+        },
+        'p50(count=<invalid> (got [object]))',
+        'count=<invalid:[object]>',
+      ],
+      [
+        'omitted-count',
+        { min: 1, median: 2, max: 5, spreadRatio: 0.05, highVarianceWarning: false },
+        'p50(count=<missing>)',
+        'count=n/a',
+      ],
+    ];
+
+    for (const [label, badSpread, expectedWarn, expectedCountToken] of invalidCountCases) {
+      const res = {
+        comparable: true,
+        issues: [],
+        thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+        spread: badSpread,
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const warn = formatComparableHighVarianceWarning(res);
+      expect(warn, `invalid count case=${label} must emit warning`).not.toBeNull();
+      expect(warn!, `invalid count case=${label} must cite invalid/missing count`).toContain(
+        `invalid sample(s): ${expectedWarn}`,
+      );
+      const summary = formatComparableMultiRunSpreadSummary(res);
+      expect(summary, `invalid count case=${label} summary must NOT print highVarianceWarning=false`).not.toContain(
+        'highVarianceWarning=false',
+      );
+      expect(summary, `invalid count case=${label} summary must print highVarianceWarning=<invalid>`).toContain(
+        'highVarianceWarning=<invalid>',
+      );
+      expect(summary, `invalid count case=${label} summary must mark count`).toContain(expectedCountToken);
+    }
+
+    // Invalid count (2.5) with omitted metric & top-level flags STILL fails closed
+    const omittedFlagBadCount = {
+      comparable: true,
+      issues: [],
+      spread: { count: 2.5, min: 1, median: 2, max: 5, spreadRatio: 0.05 },
+    } as unknown as SpreadInput;
+    const omittedFlagWarn = formatComparableHighVarianceWarning(omittedFlagBadCount);
+    expect(omittedFlagWarn).not.toBeNull();
+    expect(omittedFlagWarn!).toContain('invalid sample(s): p50(count=<invalid> (got 2.5))');
+    expect(formatComparableMultiRunSpreadSummary(omittedFlagBadCount)).toContain(
+      'highVarianceWarning=<invalid>',
+    );
+  });
+
+  it('[R109-6] fails closed symmetrically when metricFlag.value !== true and !validSamples (count=0/1/missing/invalid) carries corrupted bounds or ratios across all 6 metric slots', () => {
+    // 1. Exact R109-6 repros with highVarianceWarning: false AND with highVarianceWarning omitted
+    const unflaggedCorruptCases: readonly [string, Record<string, unknown>, readonly string[]][] = [
+      [
+        'count1-inverted-and-neg-ratio-false',
+        { count: 1, min: 5, median: 2, max: 1, spreadRatio: -0.5, highVarianceWarning: false },
+        [
+          'invalid sample(s): p50(min=5ms, median=2ms, max=1ms)',
+          'p50(spreadRatio=<invalid> (got -0.5), highVarianceWarning=false)',
+        ],
+      ],
+      [
+        'count1-inverted-and-neg-ratio-omitted',
+        { count: 1, min: 5, median: 2, max: 1, spreadRatio: -0.5 },
+        [
+          'invalid sample(s): p50(min=5ms, median=2ms, max=1ms)',
+          'p50(spreadRatio=<invalid> (got -0.5))',
+        ],
+      ],
+      [
+        'count1-nan-min-and-string-ratio-false',
+        { count: 1, min: Number.NaN, spreadRatio: 'bad', highVarianceWarning: false },
+        [
+          'invalid sample(s): p50(min=NaNms)',
+          'p50(spreadRatio=<invalid> (got bad), highVarianceWarning=false)',
+        ],
+      ],
+      [
+        'count1-unequal-bounds-and-nonzero-ratio',
+        { count: 1, min: 1, median: 2, max: 5, spreadRatio: 0.05, highVarianceWarning: false },
+        [
+          'invalid sample(s): p50(count=1, min=1ms, median=2ms, max=5ms)',
+          'p50(spreadRatio=5.0% != derived 0.0%, highVarianceWarning=false)',
+        ],
+      ],
+      [
+        'count1-pos-inf-ratio',
+        {
+          count: 1,
+          min: 2,
+          median: 2,
+          max: 2,
+          spreadRatio: Number.POSITIVE_INFINITY,
+          highVarianceWarning: false,
+        },
+        ['p50(spreadRatio=Infinity != derived 0.0%, highVarianceWarning=false)'],
+      ],
+      [
+        'count0-nan-min',
+        { count: 0, min: Number.NaN, median: 0, max: 0, spreadRatio: 0, highVarianceWarning: false },
+        ['invalid sample(s): p50(min=NaNms, median=0ms, max=0ms)'],
+      ],
+      [
+        'count0-inverted-bounds',
+        { count: 0, min: 5, median: 2, max: 1, spreadRatio: 0, highVarianceWarning: false },
+        ['invalid sample(s): p50(min=5ms, median=2ms, max=1ms)'],
+      ],
+      [
+        'count0-nonzero-bounds',
+        { count: 0, min: 1, median: 1, max: 1, spreadRatio: 0, highVarianceWarning: false },
+        ['invalid sample(s): p50(count=0, min=1ms, median=1ms, max=1ms)'],
+      ],
+      [
+        'count0-neg-ratio',
+        { count: 0, min: 0, median: 0, max: 0, spreadRatio: -0.5, highVarianceWarning: false },
+        ['p50(spreadRatio=<invalid> (got -0.5), highVarianceWarning=false)'],
+      ],
+      [
+        'count0-nan-ratio',
+        { count: 0, min: 0, median: 0, max: 0, spreadRatio: Number.NaN, highVarianceWarning: false },
+        ['p50(spreadRatio=<invalid> (got NaN), highVarianceWarning=false)'],
+      ],
+      [
+        'missing-count-inverted-and-neg-ratio',
+        { min: 5, median: 2, max: 1, spreadRatio: -0.5, highVarianceWarning: false },
+        [
+          'invalid sample(s): p50(count=<missing>, min=5ms, median=2ms, max=1ms)',
+          'p50(spreadRatio=<invalid> (got -0.5), highVarianceWarning=false)',
+        ],
+      ],
+      [
+        'count2.5-with-pos-inf-ratio',
+        {
+          count: 2.5,
+          min: 1,
+          median: 2,
+          max: 5,
+          spreadRatio: Number.POSITIVE_INFINITY,
+          highVarianceWarning: false,
+        },
+        [
+          'invalid sample(s): p50(count=<invalid> (got 2.5))',
+          'p50(spreadRatio=<invalid> (got Infinity), highVarianceWarning=false)',
+        ],
+      ],
+    ];
+
+    for (const [label, badSpread, expectedFragments] of unflaggedCorruptCases) {
+      const hasOwnFlag = Object.prototype.hasOwnProperty.call(badSpread, 'highVarianceWarning');
+      const res = {
+        comparable: true,
+        issues: [],
+        thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+        spread: badSpread,
+        ...(hasOwnFlag ? { p50HighVarianceWarning: false } : {}),
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const warn = formatComparableHighVarianceWarning(res);
+      expect(warn, `unflagged !validSamples case=${label} must emit warning`).not.toBeNull();
+      for (const frag of expectedFragments) {
+        expect(warn!, `unflagged !validSamples case=${label} missing fragment`).toContain(frag);
+      }
+      const summary = formatComparableMultiRunSpreadSummary(res);
+      expect(summary, `case=${label} must NOT print highVarianceWarning=false`).not.toContain(
+        'highVarianceWarning=false',
+      );
+      expect(summary, `case=${label} must print highVarianceWarning=<invalid>`).toContain(
+        'highVarianceWarning=<invalid>',
+      );
+    }
+
+    // 2. All 6 metric slots catch BOTH non-safe-integer count (2.5) AND unflagged count=1 corrupted bounds/ratio
+    const badCount25 = {
+      count: 2.5,
+      min: 1,
+      median: 2,
+      max: 5,
+      spreadRatio: 0.05,
+      highVarianceWarning: false,
+    };
+    const badCount1Corrupt = {
+      count: 1,
+      min: 5,
+      median: 2,
+      max: 1,
+      spreadRatio: -0.5,
+      highVarianceWarning: false,
+    };
+    const slotSpecs: readonly [
+      string,
+      'highVarianceWarning' | 'tailHighVarianceWarning',
+      string | null,
+      (bad: Record<string, unknown>) => SpreadInput,
+    ][] = [
+      [
+        'p50',
+        'highVarianceWarning',
+        null,
+        (bad) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: bad,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActive.p50',
+        'highVarianceWarning',
+        'simActiveSpreadRatio=',
+        (bad) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: bad,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'p95',
+        'tailHighVarianceWarning',
+        'p95SpreadRatio=',
+        (bad) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: bad, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'p99',
+        'tailHighVarianceWarning',
+        'p99SpreadRatio=',
+        (bad) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: bad },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActive.p95',
+        'tailHighVarianceWarning',
+        'simActiveP95SpreadRatio=',
+        (bad) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: bad, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActive.p99',
+        'tailHighVarianceWarning',
+        'simActiveP99SpreadRatio=',
+        (bad) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: bad },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+    ];
+
+    for (const [slotName, summaryFlag, ratioNotePrefix, build] of slotSpecs) {
+      const res25 = build(badCount25);
+      const warn25 = formatComparableHighVarianceWarning(res25);
+      expect(warn25, `${slotName} count=2.5 must warn`).not.toBeNull();
+      expect(warn25!).toContain(`invalid sample(s): ${slotName}(count=<invalid> (got 2.5))`);
+      const summary25 = formatComparableMultiRunSpreadSummary(res25);
+      expect(summary25, `${slotName} count=2.5 summary must mark ${summaryFlag}=<invalid>`).toContain(
+        `${summaryFlag}=<invalid>`,
+      );
+      expect(summary25, `${slotName} count=2.5 summary must NOT print ${summaryFlag}=false`).not.toContain(
+        `${summaryFlag}=false`,
+      );
+      if (ratioNotePrefix !== null) {
+        expect(
+          summary25,
+          `${slotName} count=2.5 must NOT emit ${ratioNotePrefix} via hasValidSpreadSamples`,
+        ).not.toContain(ratioNotePrefix);
+      }
+
+      const resC1 = build(badCount1Corrupt);
+      const warnC1 = formatComparableHighVarianceWarning(resC1);
+      expect(warnC1, `${slotName} count=1 corrupt must warn`).not.toBeNull();
+      expect(warnC1!).toContain(`invalid sample(s): ${slotName}(min=5ms, median=2ms, max=1ms)`);
+      expect(warnC1!).toContain(
+        `${slotName}(spreadRatio=<invalid> (got -0.5), highVarianceWarning=false)`,
+      );
+      const summaryC1 = formatComparableMultiRunSpreadSummary(resC1);
+      expect(summaryC1, `${slotName} count=1 corrupt summary must mark ${summaryFlag}=<invalid>`).toContain(
+        `${summaryFlag}=<invalid>`,
+      );
+      expect(summaryC1, `${slotName} count=1 corrupt summary must NOT print ${summaryFlag}=false`).not.toContain(
+        `${summaryFlag}=false`,
+      );
+    }
+  });
+
+  it('[R109-6] preserves zero false positives on legitimate clean count=0, count=1, MAX_SAFE_INTEGER, and prototype-polluted inputs', () => {
+    // 1. Clean count=0 and count=1 (full, evaluateMultiRunSpread-produced, and sparse)
+    const cleanZeroAndOne: readonly [string, SpreadInput, string][] = [
+      [
+        'explicit-count0-zero-bounds',
+        {
+          comparable: true,
+          issues: [],
+          thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+          spread: { count: 0, min: 0, median: 0, max: 0, spreadRatio: 0, highVarianceWarning: false },
+          simActiveSpread: evaluateMultiRunSpread([], 0.15),
+          tailSpread: {
+            p95: evaluateMultiRunSpread([], 0.25),
+            p99: evaluateMultiRunSpread([], 0.35),
+          },
+          simActiveTailSpread: {
+            p95: evaluateMultiRunSpread([], 0.25),
+            p99: evaluateMultiRunSpread([], 0.35),
+          },
+          p50HighVarianceWarning: false,
+          tailHighVarianceWarning: false,
+        } as unknown as SpreadInput,
+        'count=0',
+      ],
+      [
+        'explicit-count1-equal-bounds',
+        {
+          comparable: true,
+          issues: [],
+          thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+          spread: { count: 1, min: 2, median: 2, max: 2, spreadRatio: 0, highVarianceWarning: false },
+          simActiveSpread: evaluateMultiRunSpread([2], 0.15),
+          tailSpread: {
+            p95: evaluateMultiRunSpread([3], 0.25),
+            p99: evaluateMultiRunSpread([4], 0.35),
+          },
+          simActiveTailSpread: {
+            p95: evaluateMultiRunSpread([0], 0.25),
+            p99: evaluateMultiRunSpread([1.5], 0.35),
+          },
+          p50HighVarianceWarning: false,
+          tailHighVarianceWarning: false,
+        } as unknown as SpreadInput,
+        'count=1',
+      ],
+      [
+        'sparse-count1-clean',
+        {
+          comparable: true,
+          issues: [],
+          thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+          spread: { count: 1, spreadRatio: 0, highVarianceWarning: false },
+          p50HighVarianceWarning: false,
+          tailHighVarianceWarning: false,
+        } as unknown as SpreadInput,
+        'count=1',
+      ],
+      [
+        'max-safe-integer-clean',
+        {
+          comparable: true,
+          issues: [],
+          thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+          spread: {
+            count: Number.MAX_SAFE_INTEGER,
+            min: 1.5,
+            median: 1.55,
+            max: 1.6,
+            spreadRatio: 0.0645,
+            highVarianceWarning: false,
+          },
+          p50HighVarianceWarning: false,
+          tailHighVarianceWarning: false,
+        } as unknown as SpreadInput,
+        `count=${String(Number.MAX_SAFE_INTEGER)}`,
+      ],
+    ];
+
+    for (const [label, cleanInput, expectedCount] of cleanZeroAndOne) {
+      expect(
+        formatComparableHighVarianceWarning(cleanInput),
+        `clean control ${label} must return null`,
+      ).toBeNull();
+      const summary = formatComparableMultiRunSpreadSummary(cleanInput);
+      expect(summary, `clean control ${label} must preserve ${expectedCount}`).toContain(expectedCount);
+      expect(summary, `clean control ${label} must print clean false flags`).toContain(
+        'highVarianceWarning=false tailHighVarianceWarning=false',
+      );
+    }
+
+    // 2. Prototype-pollution guard: Object.prototype.count = 2.5 + poisoned bounds/ratio MUST NOT trigger false positives on clean entries or leak 2.5 into missing-count warnings
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'count', { value: 2.5, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'min', { value: Number.NaN, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'max', { value: -5, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'spreadRatio', { value: -0.5, configurable: true, writable: true });
+    try {
+      const protoCleanCount0 = {
+        comparable: true,
+        issues: [],
+        spread: { count: 0, min: 0, median: 0, max: 0, spreadRatio: 0, highVarianceWarning: false },
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      expect(formatComparableHighVarianceWarning(protoCleanCount0)).toBeNull();
+      expect(formatComparableMultiRunSpreadSummary(protoCleanCount0)).toContain(
+        'count=0 metric=combatFrameWorkMs.p50 min=0ms median=0ms max=0ms spreadRatio=0.0% highVarianceWarning=false tailHighVarianceWarning=false',
+      );
+
+      const protoCleanCount1Sparse = {
+        comparable: true,
+        issues: [],
+        spread: { count: 1, spreadRatio: 0, highVarianceWarning: false },
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      expect(formatComparableHighVarianceWarning(protoCleanCount1Sparse)).toBeNull();
+      expect(formatComparableMultiRunSpreadSummary(protoCleanCount1Sparse)).toContain(
+        'highVarianceWarning=false tailHighVarianceWarning=false',
+      );
+
+      const protoMissingOwnCount = {
+        comparable: true,
+        issues: [],
+        spread: { min: 1.5, median: 1.5, max: 1.5, spreadRatio: 0, highVarianceWarning: false },
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const protoMissingWarn = formatComparableHighVarianceWarning(protoMissingOwnCount);
+      expect(protoMissingWarn).not.toBeNull();
+      expect(protoMissingWarn!).toContain('invalid sample(s): p50(count=<missing>)');
+      expect(protoMissingWarn!).not.toContain('2.5');
+      const protoMissingSummary = formatComparableMultiRunSpreadSummary(protoMissingOwnCount);
+      expect(protoMissingSummary).toContain('count=n/a');
+      expect(protoMissingSummary).toContain('highVarianceWarning=<invalid>');
+      expect(protoMissingSummary).not.toContain('2.5');
+    } finally {
+      delete objProto['count'];
+      delete objProto['min'];
+      delete objProto['max'];
+      delete objProto['spreadRatio'];
+    }
+  });
+});

@@ -16242,35 +16242,60 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
     );
     expect(() => resolveOutDirSafe('/builds/org:ashtide/repo', 'dist', 'linux')).not.toThrow();
     expect(() =>
-      resolveOutDirSafe(
-        '/builds/org:ashtide/repo',
-        join(resolve('/builds/org:ashtide'), 'dist-out'),
-        'linux',
-      ),
+      resolveOutDirSafe('/builds/org:ashtide/repo', '/builds/org:ashtide/dist-out', 'linux'),
     ).not.toThrow();
     expect(() =>
-      resolveOutDirSafe('/tmp/aux/repo', join(resolve('/tmp/aux'), 'dist-out'), 'linux'),
+      resolveOutDirSafe('/tmp/aux/repo', '/tmp/aux/dist-out', 'linux'),
     ).not.toThrow();
     expect(() =>
-      resolveOutDirSafe(
-        '/builds/org:ashtide/repo',
-        join(resolve('/builds/org:ashtide'), 'bad:out'),
-        'linux',
-      ),
+      resolveOutDirSafe('/builds/org:ashtide/repo', '/builds/org:ashtide/bad:out', 'linux'),
     ).toThrow(/colon|alternate data stream/i);
     expect(() =>
-      resolveOutDirSafe('/tmp/aux/repo', join(resolve('/tmp/aux'), 'NUL'), 'linux'),
+      resolveOutDirSafe('/tmp/aux/repo', '/tmp/aux/NUL', 'linux'),
     ).toThrow(/reserved device/i);
     expect(() =>
-      resolveOutDirSafe('/builds/org:ashtide/repo', resolve('/builds/org:ashtide'), 'linux'),
+      resolveOutDirSafe('/builds/org:ashtide/repo', '/builds/org:ashtide', 'linux'),
     ).toThrow(/colon|alternate data stream/i);
     expect(() =>
-      resolveOutDirSafe('/tmp/aux/repo', resolve('/tmp/aux'), 'linux'),
+      resolveOutDirSafe('/tmp/aux/repo', '/tmp/aux', 'linux'),
     ).toThrow(/reserved device/i);
     expect(() => resolveOutDirSafe('/builds/org:ashtide/repo', 'dist', 'win32')).toThrow(
       /colon|alternate data stream/i,
     );
     expect(() => resolveOutDirSafe('/tmp/aux/repo', 'dist', 'win32')).toThrow(/reserved device/i);
+
+    // [R202-2 P1] Cross-OS resolveOutDirSafe uses target platform path semantics consistently
+    // (genuine POSIX strings on Windows hosts AND win32 case-insensitive/root guards on Linux/macOS hosts)
+    expect(resolveOutDirSafe('/builds/org:ashtide', '/builds/org:ashtide/dist', 'linux')).toBe(
+      '/builds/org:ashtide/dist',
+    );
+    expect(resolveOutDirSafe('/builds/org:ashtide/repo', '/builds/org:ashtide/dist-out', 'linux')).toBe(
+      '/builds/org:ashtide/dist-out',
+    );
+    expect(() =>
+      resolveOutDirSafe('/builds/org:ashtide/repo', '/builds/org:ashtide', 'linux'),
+    ).toThrow(/colon|alternate data stream/i);
+    const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      expect(resolveOutDirSafe('C:\\repo', 'dist', 'win32')).toBe('C:\\repo\\dist');
+      expect(() => resolveOutDirSafe('C:\\repo', 'C:\\REPO', 'win32')).toThrow(
+        /equal to projectRoot/i,
+      );
+      expect(() => resolveOutDirSafe('C:\\repo\\sub', 'C:\\REPO', 'win32')).toThrow(
+        /ancestor of projectRoot/i,
+      );
+      expect(() => resolveOutDirSafe('C:\\repo', 'C:\\', 'win32')).toThrow(
+        /ancestor of projectRoot|filesystem root/i,
+      );
+      expect(() => resolveOutDirSafe('C:\\repo', 'C:\\REPO\\src', 'win32')).toThrow(
+        /protected repository path/i,
+      );
+    } finally {
+      if (origPlatformDesc !== undefined) {
+        Object.defineProperty(process, 'platform', origPlatformDesc);
+      }
+    }
 
     withTempDir('ashtide-rel-out-guard-', (dir) => {
       const existingOut = join(dir, 'existing-dist');

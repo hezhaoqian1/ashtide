@@ -16,7 +16,10 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { decodeBasicHtmlEntities, isAsciiWhitespace, scanHtmlDocument } from './html-scanner.ts';
 import {
+  dirnameForPathPlatform,
   inspectPathColonAndReservedDevice,
+  relativeForPathPlatform,
+  resolveForPathPlatform,
   WINDOWS_DEVICE_PREFIX_REGEX,
   WINDOWS_DRIVE_RELATIVE_REGEX,
 } from './path-safety.ts';
@@ -125,12 +128,23 @@ export function compareCodePoint(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function isPathInsideDir(parentDir: string, candidatePath: string): boolean {
-  const rel = relative(parentDir, candidatePath);
+function isPathInsideDir(
+  parentDir: string,
+  candidatePath: string,
+  platform: string = process.platform,
+): boolean {
+  const rel = relativeForPathPlatform(platform, parentDir, candidatePath);
   if (rel.length === 0 || rel === '..') {
     return false;
   }
-  if (rel.startsWith('../') || rel.startsWith('..\\') || isAbsolute(rel)) {
+  if (
+    rel.startsWith('../') ||
+    rel.startsWith('..\\') ||
+    rel.startsWith('/') ||
+    rel.startsWith('\\\\') ||
+    /^[A-Za-z]:[\\/]/.test(rel) ||
+    isAbsolute(rel)
+  ) {
     return false;
   }
   return true;
@@ -1201,11 +1215,15 @@ export function compareInventories(
   };
 }
 
-function assertNotProtectedRepoPath(rootDir: string, candidateDir: string): void {
-  if (!isPathInsideDir(rootDir, candidateDir)) {
+function assertNotProtectedRepoPath(
+  rootDir: string,
+  candidateDir: string,
+  platform: string = process.platform,
+): void {
+  if (!isPathInsideDir(rootDir, candidateDir, platform)) {
     return;
   }
-  const rel = relative(rootDir, candidateDir);
+  const rel = relativeForPathPlatform(platform, rootDir, candidateDir);
   const firstSegment = rel.split(/[/\\]/, 1)[0] ?? '';
   const normalizedSegment = firstSegment.toLowerCase();
   if (PROTECTED_REPO_DIRS.has(normalizedSegment)) {
@@ -1220,7 +1238,7 @@ export function resolveOutDirSafe(
   outDirOption?: string,
   platform: string = process.platform,
 ): string {
-  const resolvedRoot = resolve(projectRoot);
+  const resolvedRoot = resolveForPathPlatform(platform, projectRoot);
   if (outDirOption !== undefined && /[\x00-\x1f\x7f]/.test(outDirOption)) {
     throw new Error('Refusing outDir containing NUL or control characters');
   }
@@ -1235,7 +1253,7 @@ export function resolveOutDirSafe(
     throw new Error(`Refusing Windows drive-relative path as outDir: ${rawOutDir}`);
   }
 
-  const resolvedOutDir = resolve(resolvedRoot, rawOutDir);
+  const resolvedOutDir = resolveForPathPlatform(platform, resolvedRoot, rawOutDir);
 
   const hazard = inspectPathColonAndReservedDevice(rawOutDir, resolvedOutDir, resolvedRoot, platform);
   if (hazard === 'raw-colon' || hazard === 'resolved-colon') {
@@ -1245,32 +1263,33 @@ export function resolveOutDirSafe(
     throw new Error(`Refusing outDir containing Windows reserved device name: ${rawOutDir}`);
   }
 
-  const normalizeKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const normalizeKey = (p: string): string => (platform === 'win32' ? p.toLowerCase() : p);
+  const hostNormalizeKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
   if (normalizeKey(resolvedOutDir) === normalizeKey(resolvedRoot)) {
     throw new Error(`Refusing to clean outDir equal to projectRoot: ${resolvedOutDir}`);
   }
-  if (isPathInsideDir(resolvedOutDir, resolvedRoot)) {
+  if (isPathInsideDir(resolvedOutDir, resolvedRoot, platform)) {
     throw new Error(`Refusing to clean outDir that is an ancestor of projectRoot: ${resolvedOutDir}`);
   }
-  if (normalizeKey(dirname(resolvedOutDir)) === normalizeKey(resolvedOutDir)) {
+  if (normalizeKey(dirnameForPathPlatform(platform, resolvedOutDir)) === normalizeKey(resolvedOutDir)) {
     throw new Error(`Refusing to clean filesystem root as outDir: ${resolvedOutDir}`);
   }
-  assertNotProtectedRepoPath(resolvedRoot, resolvedOutDir);
+  assertNotProtectedRepoPath(resolvedRoot, resolvedOutDir, platform);
 
   const realRoot = existsSync(resolvedRoot) ? realpathSync(resolvedRoot) : resolvedRoot;
   const assertCanonicalSafe = (candidatePath: string): void => {
-    if (normalizeKey(candidatePath) === normalizeKey(realRoot)) {
+    if (hostNormalizeKey(candidatePath) === hostNormalizeKey(realRoot)) {
       throw new Error(`Refusing to clean outDir equal to projectRoot: ${resolvedOutDir}`);
     }
-    if (isPathInsideDir(candidatePath, realRoot)) {
+    if (isPathInsideDir(candidatePath, realRoot, process.platform)) {
       throw new Error(
         `Refusing to clean outDir that is an ancestor of projectRoot: ${resolvedOutDir}`,
       );
     }
-    if (normalizeKey(dirname(candidatePath)) === normalizeKey(candidatePath)) {
+    if (hostNormalizeKey(dirname(candidatePath)) === hostNormalizeKey(candidatePath)) {
       throw new Error(`Refusing to clean filesystem root as outDir: ${resolvedOutDir}`);
     }
-    assertNotProtectedRepoPath(realRoot, candidatePath);
+    assertNotProtectedRepoPath(realRoot, candidatePath, process.platform);
   };
 
   let existingStat: ReturnType<typeof lstatSync> | null = null;
@@ -1300,8 +1319,8 @@ export function resolveOutDirSafe(
   const darwinSystemLinks =
     process.platform === 'darwin' ? new Set(['/tmp', '/var', '/etc']) : null;
   const isStrictDescendantOf = (base: string, candidate: string): boolean => {
-    const b = normalizeKey(resolve(base));
-    const c = normalizeKey(resolve(candidate));
+    const b = hostNormalizeKey(resolve(base));
+    const c = hostNormalizeKey(resolve(candidate));
     return b !== c && isSameOrAncestorPath(base, candidate);
   };
   const isAmbientSystemPrefix = (candidate: string): boolean => {
@@ -1349,7 +1368,7 @@ export function resolveOutDirSafe(
         throw new Error(`Refusing outDir under non-directory path: ${resolvedOutDir}`);
       }
       const parent = dirname(cur);
-      if (normalizeKey(parent) === normalizeKey(cur)) {
+      if (hostNormalizeKey(parent) === hostNormalizeKey(cur)) {
         break;
       }
       cur = parent;
@@ -1372,8 +1391,8 @@ export function resolveOutDirSafe(
     let probePath = resolvedOutDir;
     let ancestorStat: ReturnType<typeof lstatSync> | null = null;
     while (true) {
-      const parent = dirname(probePath);
-      const seg = relative(parent, probePath);
+      const parent = dirnameForPathPlatform(platform, probePath);
+      const seg = relativeForPathPlatform(platform, parent, probePath);
       if (seg.length > 0 && seg !== '.') {
         tailSegments.push(seg);
       }

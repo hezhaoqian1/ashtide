@@ -2096,6 +2096,19 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         ),
       );
 
+      if (effect.coldPierceBonus !== undefined) {
+        const nextColdPierce = Number.isFinite(effect.coldPierceBonus)
+          ? clamp(Math.floor(effect.coldPierceBonus), 0, 1)
+          : 0;
+        if (nextColdPierce > 0) {
+          const prevColdPierce =
+            cm.coldBorePierceBonus !== undefined && Number.isFinite(cm.coldBorePierceBonus)
+              ? clamp(Math.floor(cm.coldBorePierceBonus), 0, 1)
+              : 0;
+          cm.coldBorePierceBonus = Math.min(1, prevColdPierce + nextColdPierce);
+        }
+      }
+
       const baseHotDmg = sanitizeFinite(cm.coldBoreHotDamageMult, 1, 0, 100);
       cm.coldBoreHotDamageMult = round4(
         baseHotDmg * sanitizeFinite(effect.hotDamageMultiplier, 1, 0, 100),
@@ -2228,10 +2241,10 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       );
 
       if (effect.killHeatRefund !== undefined) {
-        const nextRefund = sanitizeFinite(effect.killHeatRefund, 0, 0, 6);
+        const nextRefund = sanitizeFinite(effect.killHeatRefund, 0, 0, 2.5);
         if (nextRefund > 0) {
-          const prevRefund = sanitizeFinite(cm.mutualFragilityKillHeatRefund ?? 0, 0, 0, 6);
-          cm.mutualFragilityKillHeatRefund = round4(clamp(prevRefund + nextRefund, 0, 6));
+          const prevRefund = sanitizeFinite(cm.mutualFragilityKillHeatRefund ?? 0, 0, 0, 2.5);
+          cm.mutualFragilityKillHeatRefund = round4(clamp(prevRefund + nextRefund, 0, 2.5));
         }
       }
       break;

@@ -526,6 +526,7 @@ describe('Synergy Audit Sim Fixes (RED -> GREEN)', () => {
     expect(state.turret.shotsFired).toBe(1);
     expect(state.tideState.hasFiredInTide).toBe(true);
     expect(hashSimState(state)).not.toBe(hashBeforeFire);
+    state.turret.fireCooldown = 0;
 
     for (let t = 0; t < holdDelayTicks + TICK_RATE; t += 1) {
       stepSim(state, { aimX: TURRET_X, aimY: 360, holdFire: false });

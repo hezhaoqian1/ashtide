@@ -20,6 +20,7 @@ import { basename, extname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url';
 import {
   brotliCompressSync,
+  brotliDecompressSync,
   constants as zlibConstants,
   gzipSync,
 } from 'node:zlib';
@@ -700,6 +701,43 @@ export async function startStaticReleaseServer(
     { readonly raw: Uint8Array; gzip?: Uint8Array; br?: Uint8Array }
   >();
   const gzipMagicCache = new Map<string, boolean>();
+  const brotliValidCache = new Map<string, boolean>();
+
+  const hasValidBrotliSidecar = (
+    filePath: string,
+    size: number,
+    mtimeMs: number,
+    expectedSourceSize: number,
+  ): boolean => {
+    const cacheKey = `${filePath}:${size}:${mtimeMs}:${expectedSourceSize}`;
+    const cachedValid = brotliValidCache.get(cacheKey);
+    if (cachedValid !== undefined) {
+      return cachedValid;
+    }
+    let valid = false;
+    let readOk = false;
+    try {
+      const assetKey = `${filePath}:${size}:${mtimeMs}`;
+      const bytes = assetCache.get(assetKey)?.raw ?? readFileSync(filePath);
+      readOk = true;
+      const decompressed = brotliDecompressSync(bytes, {
+        maxOutputLength: expectedSourceSize + 1,
+        info: true,
+      });
+      valid =
+        decompressed.buffer.byteLength === expectedSourceSize &&
+        decompressed.engine.bytesWritten === bytes.byteLength;
+    } catch {
+      valid = false;
+    }
+    if (readOk) {
+      if (brotliValidCache.size >= MAX_STATIC_CACHE_ENTRIES) {
+        brotliValidCache.clear();
+      }
+      brotliValidCache.set(cacheKey, valid);
+    }
+    return valid;
+  };
 
   const hasValidGzipMagic = (filePath: string, size: number, mtimeMs: number): boolean => {
     const cacheKey = `${filePath}:${size}:${mtimeMs}`;
@@ -783,6 +821,12 @@ export async function startStaticReleaseServer(
       return null;
     }
     if (encoding === 'gzip' && !hasValidGzipMagic(realSidecar, lstat.size, lstat.mtimeMs)) {
+      return null;
+    }
+    if (
+      encoding === 'br' &&
+      !hasValidBrotliSidecar(realSidecar, lstat.size, lstat.mtimeMs, sourceSize)
+    ) {
       return null;
     }
     return { filePath: realSidecar, size: lstat.size, mtimeMs: lstat.mtimeMs };

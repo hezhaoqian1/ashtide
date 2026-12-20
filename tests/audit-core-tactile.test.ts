@@ -685,6 +685,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       stepSim(state, { aimX: 105, aimY: 400, holdFire: true });
       state.ashers[0]!.y = 400;
       state.cardMods.fieldRepairHoldTicks = 0;
+      state.turret.fireCooldown = 0;
 
       for (let t = 0; t < delayTicks + TICK_RATE; t += 1) {
         stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
@@ -994,6 +995,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       state.ashers[0]!.y = 400;
       state.hp = 15.1;
       state.cardMods.fieldRepairHoldTicks = 0;
+      state.turret.fireCooldown = 0;
 
       for (let t = 0; t < delayTicks + TICK_RATE * 2; t += 1) {
         stepSim(state, { aimX: TURRET_X, aimY: 400, holdFire: false });
@@ -1266,9 +1268,10 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(mawState.cardMods.fieldRepairHoldTicks).toBe(0);
       expect(mawState.hp).toBe(60);
 
-      // Firing 1 off-lane shot sets hasFiredInTide = true -> holding fire heals +6.8 HP in 1.0s!
+      // Firing 1 off-lane shot sets hasFiredInTide = true -> holding fire once ready heals +6.8 HP in 1.0s!
       stepSim(mawState, { aimX: 60, aimY: 700, holdFire: true });
       expect(mawState.tideState.hasFiredInTide).toBe(true);
+      mawState.turret.fireCooldown = 0;
       for (let t = 0; t < delayTicks + TICK_RATE; t += 1) {
         stepSim(mawState, { aimX: TURRET_X, aimY: 600, holdFire: false });
       }
