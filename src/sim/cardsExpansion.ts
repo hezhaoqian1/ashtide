@@ -510,6 +510,8 @@ export interface ExpansionShotMods {
   mortarBlastMult: number;
   extraKnockbackPerProj: number;
   isShieldEmpowered: boolean;
+  shieldEmpowerDamageMult?: number;
+  shieldEmpowerArmorShredBonus?: number;
   isAegisForgeShot: boolean;
   wallBouncesLeft: number;
   suppressRedlineDamageBonus: boolean;
@@ -530,6 +532,8 @@ export const expansionShotModsScratch: ExpansionShotMods = {
   mortarBlastMult: 1,
   extraKnockbackPerProj: 0,
   isShieldEmpowered: false,
+  shieldEmpowerDamageMult: 1,
+  shieldEmpowerArmorShredBonus: 0,
   isAegisForgeShot: false,
   wallBouncesLeft: 0,
   suppressRedlineDamageBonus: false,
@@ -4066,6 +4070,8 @@ export function computeExpansionShotMods(
   out.mortarBlastMult = 1;
   out.extraKnockbackPerProj = 0;
   out.isShieldEmpowered = false;
+  out.shieldEmpowerDamageMult = 1;
+  out.shieldEmpowerArmorShredBonus = 0;
   out.isAegisForgeShot = false;
   out.wallBouncesLeft = 0;
   out.suppressRedlineDamageBonus = false;
@@ -4252,13 +4258,17 @@ export function computeExpansionShotMods(
   if (em.hasAegisDischarge === true) {
     const unempMult = sanitizeFinite(em.aegisUnempoweredDirectMult, 0.95, 0.05, 10);
     const applyAegisEmpower = (): void => {
-      out.isShieldEmpowered = true;
-      out.directDamageMult *= sanitizeFinite(em.aegisEmpoweredDamageMult, 1.32, 0.1, 10);
-      out.extraArmorShred += clamp(
+      const aegisDmgMult = sanitizeFinite(em.aegisEmpoweredDamageMult, 1.32, 0.1, 10);
+      const aegisShredBonus = clamp(
         sanitizeFinite(em.aegisEmpoweredArmorShredBonus, 0.18, 0, 1),
         0,
         1,
       );
+      out.isShieldEmpowered = true;
+      out.shieldEmpowerDamageMult = aegisDmgMult;
+      out.shieldEmpowerArmorShredBonus = aegisShredBonus;
+      out.directDamageMult *= aegisDmgMult;
+      out.extraArmorShred += aegisShredBonus;
       const totalKbPx =
         sanitizeFinite(em.aegisEmpoweredKnockbackRoadUnits, 15, 0, 10_000) *
         ROAD_TO_WORLD_SCALE;
@@ -11698,8 +11708,13 @@ function handleVolatileAshfallOnKill(
         });
       } else if (hopIndex === 0 && nearTurretDmg > 0 && state.hp > 0 && state.phase !== 'defeat') {
         const eventsStart = events.length;
+        const breachMult = sanitizeFinite(state.cardMods.breachDamageMultiplier, 1, 0, 100);
         const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
-        const fallbackReportedDmg = incomingMult === 1 ? nearTurretDmg : round2(nearTurretDmg * incomingMult);
+        const effectiveBreachMult = breachMult * incomingMult;
+        const fallbackReportedDmg =
+          effectiveBreachMult === 1
+            ? nearTurretDmg
+            : round2(nearTurretDmg * effectiveBreachMult);
         const extResult = callbacks.applyExternalTurretDamage?.(state, current, nearTurretDmg, events);
         const blocked =
           extResult !== undefined &&

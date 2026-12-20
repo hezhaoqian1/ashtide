@@ -3125,8 +3125,11 @@ function applyExpansionExternalTurretDamage(
   if (safeBase <= 0) {
     return out;
   }
+  const breachMult = sanitizeFinite(state.cardMods.breachDamageMultiplier, 1, 0, 100);
   const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
-  const effectiveDmg = incomingMult === 1 ? safeBase : round2(safeBase * incomingMult);
+  const effectiveBreachMult = breachMult * incomingMult;
+  const effectiveDmg =
+    effectiveBreachMult === 1 ? safeBase : round2(safeBase * effectiveBreachMult);
   if (effectiveDmg <= 0) {
     return out;
   }
@@ -8096,12 +8099,29 @@ function fireTurretVolley(
     cm.fieldRepairPostHoldVolleysLeft = undefined;
   }
 
-  // [R83-3] Joint #07 cold_bore_burst x #14 hold_fire_field_repair empower cap
+  // [R83-3 & R88-1] Joint #07 cold_bore_burst x (#14 hold_fire_field_repair | #49 aegis_shield_discharge) empower cap
   const coldBoreActiveOnShot =
     inColdBoreWindow &&
     (coldBoreDamageMult > 1 || coldBoreShieldDamageMult > 1 || coldBoreArmorShredBonus > 0);
   const postHoldActiveOnShot =
     fieldRepairPostHoldDamageMult > 1 || fieldRepairPostHoldArmorShred > 0;
+  const rawShieldEmpowerDmgMult =
+    expansionShotModsScratch.isShieldEmpowered === true
+      ? sanitizeFinite(expansionShotModsScratch.shieldEmpowerDamageMult ?? 1, 1, 0.1, 10)
+      : 1;
+  const rawShieldEmpowerShred =
+    expansionShotModsScratch.isShieldEmpowered === true
+      ? clamp(
+          sanitizeFinite(expansionShotModsScratch.shieldEmpowerArmorShredBonus ?? 0, 0, 0, 1),
+          0,
+          1,
+        )
+      : 0;
+  const shieldEmpowerActiveOnShot =
+    expansionShotModsScratch.isShieldEmpowered === true &&
+    (rawShieldEmpowerDmgMult > 1 || rawShieldEmpowerShred > 0);
+  const empowerActiveOnShot = postHoldActiveOnShot || shieldEmpowerActiveOnShot;
+
   let combinedColdPostHoldDamageMult = coldBoreDamageMult * fieldRepairPostHoldDamageMult;
   let combinedColdPostHoldArmorShred = coldBoreArmorShredBonus + fieldRepairPostHoldArmorShred;
   if (coldBoreActiveOnShot && postHoldActiveOnShot) {
@@ -8116,23 +8136,6 @@ function fireTurretVolley(
         fieldRepairPostHoldDamageMult,
       );
     }
-    if (coldBoreShieldDamageMult > 1) {
-      const soloColdTotalShieldMult = coldBoreDamageMult * coldBoreShieldDamageMult;
-      const jointTotalShieldCap = Math.max(
-        MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
-        soloColdTotalShieldMult,
-      );
-      if (
-        combinedColdPostHoldDamageMult > 0 &&
-        combinedColdPostHoldDamageMult * coldBoreShieldDamageMult > jointTotalShieldCap
-      ) {
-        coldBoreShieldDamageMult = clamp(
-          jointTotalShieldCap / combinedColdPostHoldDamageMult,
-          1,
-          1.6,
-        );
-      }
-    }
     if (
       coldBoreArmorShredBonus > 0 &&
       fieldRepairPostHoldArmorShred > 0 &&
@@ -8145,12 +8148,76 @@ function fireTurretVolley(
       );
     }
   }
-  let projArmorShredBonus = clamp(
-    combinedColdPostHoldArmorShred +
-      (expansionShotModsScratch.extraArmorShred > 0 ? expansionShotModsScratch.extraArmorShred : 0),
-    0,
-    1,
-  );
+
+  let combinedColdEmpowerDirectDamageMult = combinedColdPostHoldDamageMult;
+  let effectiveExpansionDirectMult = expansionShotModsScratch.directDamageMult;
+  let projArmorShredBonus: number;
+  if (coldBoreActiveOnShot && shieldEmpowerActiveOnShot) {
+    effectiveExpansionDirectMult =
+      rawShieldEmpowerDmgMult > 0
+        ? expansionShotModsScratch.directDamageMult / rawShieldEmpowerDmgMult
+        : expansionShotModsScratch.directDamageMult;
+    combinedColdEmpowerDirectDamageMult =
+      coldBoreDamageMult * fieldRepairPostHoldDamageMult * rawShieldEmpowerDmgMult;
+    if (
+      coldBoreDamageMult > 1 &&
+      (fieldRepairPostHoldDamageMult > 1 || rawShieldEmpowerDmgMult > 1) &&
+      combinedColdEmpowerDirectDamageMult > MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT
+    ) {
+      combinedColdEmpowerDirectDamageMult = Math.max(
+        MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+        coldBoreDamageMult,
+        fieldRepairPostHoldDamageMult,
+        rawShieldEmpowerDmgMult,
+      );
+    }
+    const otherExpansionExtraShred = Math.max(
+      0,
+      expansionShotModsScratch.extraArmorShred - rawShieldEmpowerShred,
+    );
+    let combinedColdEmpowerArmorShred =
+      coldBoreArmorShredBonus + fieldRepairPostHoldArmorShred + rawShieldEmpowerShred;
+    if (
+      coldBoreArmorShredBonus > 0 &&
+      (fieldRepairPostHoldArmorShred > 0 || rawShieldEmpowerShred > 0) &&
+      combinedColdEmpowerArmorShred > MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS
+    ) {
+      combinedColdEmpowerArmorShred = Math.max(
+        MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
+        coldBoreArmorShredBonus,
+        fieldRepairPostHoldArmorShred,
+        rawShieldEmpowerShred,
+      );
+    }
+    projArmorShredBonus = clamp(combinedColdEmpowerArmorShred + otherExpansionExtraShred, 0, 1);
+  } else {
+    projArmorShredBonus = clamp(
+      combinedColdPostHoldArmorShred +
+        (expansionShotModsScratch.extraArmorShred > 0
+          ? expansionShotModsScratch.extraArmorShred
+          : 0),
+      0,
+      1,
+    );
+  }
+
+  if (coldBoreActiveOnShot && empowerActiveOnShot && coldBoreShieldDamageMult > 1) {
+    const soloColdTotalShieldMult = coldBoreDamageMult * coldBoreShieldDamageMult;
+    const jointTotalShieldCap = Math.max(
+      MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+      soloColdTotalShieldMult,
+    );
+    if (
+      combinedColdEmpowerDirectDamageMult > 0 &&
+      combinedColdEmpowerDirectDamageMult * coldBoreShieldDamageMult > jointTotalShieldCap
+    ) {
+      coldBoreShieldDamageMult = clamp(
+        jointTotalShieldCap / combinedColdEmpowerDirectDamageMult,
+        1,
+        1.6,
+      );
+    }
+  }
 
   const baseSpreadRad = sanitizeFinite(
     spec.spreadRad,
@@ -8188,12 +8255,12 @@ function fireTurretVolley(
       projArmorShredMult = clamp(sanitizeFinite(cm.evenArmorShredMult, 1, 0, 1), 0, 1);
     }
   }
-  // [R85-5] Triple #07 cold_bore_burst x #14 postHoldEmpower x #09 oddShieldDamageMult cap:
+  // [R85-5 & R88-1] Triple #07 cold_bore_burst x (#14 postHoldEmpower | #49 aegis_shield_discharge) x #09 oddShieldDamageMult cap:
   // bound effective total shield multiplier to <= Math.max(2.25, soloColdTotalShieldMult)
-  // without affecting solo #07, solo #09, solo #14, or pair #07+#09.
+  // without affecting solo #07, solo #09, solo #14, solo #49, or pair #07+#09.
   if (
     coldBoreActiveOnShot &&
-    postHoldActiveOnShot &&
+    empowerActiveOnShot &&
     rawColdBoreShieldDamageMult > 1 &&
     oddShieldDamageMult > 1
   ) {
@@ -8202,7 +8269,7 @@ function fireTurretVolley(
       MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
       soloColdTotalShieldMult,
     );
-    const effTripleDmgMult = combinedColdPostHoldDamageMult * polarityDamageMult;
+    const effTripleDmgMult = combinedColdEmpowerDirectDamageMult * polarityDamageMult;
     const currentCardShieldMult = Math.min(
       MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
       coldBoreShieldDamageMult * oddShieldDamageMult,
@@ -8287,7 +8354,9 @@ function fireTurretVolley(
       : 0;
 
   const volleyStartProjIdx = state.projectiles.length;
+  const coldPierceCenterIdx = Math.floor((count - 1) / 2);
   for (let i = 0; i < count; i += 1) {
+    const pelletColdBorePierceBonus = i === coldPierceCenterIdx ? coldBorePierceBonus : 0;
     let spreadOffset = 0;
     if (count === 1) {
       if (effectiveSpreadRad > 0) {
@@ -8314,11 +8383,11 @@ function fireTurretVolley(
     const baseDamage =
       rawBaseDamage *
       activeDamageMult *
-      combinedColdPostHoldDamageMult *
+      combinedColdEmpowerDirectDamageMult *
       redlineDamageMult *
       lawHotDamageMult *
       polarityDamageMult *
-      expansionShotModsScratch.directDamageMult;
+      effectiveExpansionDirectMult;
     const damage = ricochetBounces > 0 ? baseDamage * ricochetDirectMult : baseDamage;
 
     const projId = state.nextEntityId;
@@ -8552,12 +8621,12 @@ function fireTurretVolley(
           ? Math.max(
               0,
               Math.min(
-                Math.max(0, specPierce + termDeltaBlade + coldBorePierceBonus),
+                Math.max(0, specPierce + termDeltaBlade + pelletColdBorePierceBonus),
                 terminalMaxStartBlade,
               ) +
                 (expansionShotModsScratch.extraPierce - termDeltaBlade),
             )
-          : Math.max(0, specPierce + expansionShotModsScratch.extraPierce + coldBorePierceBonus);
+          : Math.max(0, specPierce + expansionShotModsScratch.extraPierce + pelletColdBorePierceBonus);
 
       state.projectiles.push({
         id: projId,
@@ -8622,7 +8691,7 @@ function fireTurretVolley(
     }
 
     const shotAngle = clamp(turret.aimAngle + spreadOffset, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
-    // [R85-1] Apply coldBorePierceBonus BEFORE #33 terminalMaxStartingPierceLeft cap.
+    // [R85-1 & Slice BC] Apply center-pellet coldBorePierceBonus BEFORE #33 terminalMaxStartingPierceLeft cap.
     const emTerm = state.expansionMods;
     let linearPierceLeft: number;
     if (
@@ -8632,7 +8701,7 @@ function fireTurretVolley(
     ) {
       const termDelta = Math.trunc(emTerm.terminalInitialPierceDelta ?? -1);
       const cappedBase = Math.min(
-        Math.max(0, specPierce + termDelta + coldBorePierceBonus),
+        Math.max(0, specPierce + termDelta + pelletColdBorePierceBonus),
         Math.max(0, Math.trunc(emTerm.terminalMaxStartingPierceLeft)),
       );
       linearPierceLeft = Math.max(
@@ -8642,7 +8711,7 @@ function fireTurretVolley(
     } else {
       linearPierceLeft = Math.max(
         0,
-        specPierce + expansionShotModsScratch.extraPierce + coldBorePierceBonus,
+        specPierce + expansionShotModsScratch.extraPierce + pelletColdBorePierceBonus,
       );
     }
     const projectile: Projectile = {
@@ -23911,9 +23980,9 @@ function stepAshersAndBreaches(
               : 0;
             const scaledVolatileDmg =
               rawVolatileDmg > 0
-                ? incomingMult === 1
+                ? effectiveBreachMult === 1
                   ? rawVolatileDmg
-                  : round2(rawVolatileDmg * incomingMult)
+                  : round2(rawVolatileDmg * effectiveBreachMult)
                 : 0;
             const affixBreachHeatBonus =
               !isBoss && asher.eliteAffix === 'scorch-wake'
