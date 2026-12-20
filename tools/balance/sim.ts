@@ -74,6 +74,7 @@ import {
   computeHeatFlareVentCoolAmount,
   computeTidebringerChargeInterruptThreshold,
 } from '../../src/sim/tidebringer.ts';
+import { MAX_JOINT_CARD_SHIELD_DAMAGE_MULT } from '../../src/sim/engine.ts';
 import type { ThrottleTier } from '../../src/sim/types.ts';
 
 export const DT = 0.05;
@@ -362,6 +363,9 @@ interface CompiledCardMods {
 
   hasAegisPlate: boolean;
   aegisRechargeSec: number;
+  aegisRechargeCutOnKillSec: number;
+  aegisMinRechargeSec: number;
+  aegisHeatRefundOnBlock: number;
   maxHpMult: number;
 
   hasFieldRepair: boolean;
@@ -732,6 +736,9 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
 
     hasAegisPlate: false,
     aegisRechargeSec: Number.POSITIVE_INFINITY,
+    aegisRechargeCutOnKillSec: 0,
+    aegisMinRechargeSec: Number.POSITIVE_INFINITY,
+    aegisHeatRefundOnBlock: 0,
     maxHpMult: 1,
 
     hasFieldRepair: false,
@@ -947,6 +954,33 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
           mods.aegisRechargeSec = mods.hasAegisPlate
             ? Math.min(mods.aegisRechargeSec, effect.rechargeSec)
             : effect.rechargeSec;
+          if (
+            effect.rechargeCutOnKillSec !== undefined &&
+            Number.isFinite(effect.rechargeCutOnKillSec) &&
+            effect.rechargeCutOnKillSec > 0
+          ) {
+            mods.aegisRechargeCutOnKillSec = clamp(
+              mods.aegisRechargeCutOnKillSec + effect.rechargeCutOnKillSec,
+              0,
+              1.5,
+            );
+            const floorCandidate =
+              effect.minRechargeSec !== undefined && Number.isFinite(effect.minRechargeSec)
+                ? clamp(effect.minRechargeSec, 1.5, mods.aegisRechargeSec)
+                : Math.min(mods.aegisRechargeSec, 2.0);
+            mods.aegisMinRechargeSec = Math.min(mods.aegisMinRechargeSec, floorCandidate);
+          }
+          if (
+            effect.heatRefundOnBlock !== undefined &&
+            Number.isFinite(effect.heatRefundOnBlock) &&
+            effect.heatRefundOnBlock > 0
+          ) {
+            mods.aegisHeatRefundOnBlock = clamp(
+              mods.aegisHeatRefundOnBlock + effect.heatRefundOnBlock,
+              0,
+              40,
+            );
+          }
           mods.hasAegisPlate = true;
           mods.maxHpMult *= effect.maxHpMultiplier;
           break;
@@ -1416,8 +1450,8 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.02 : 0.03;
             break;
           case 'returning_blade':
-            // [Commit 6W] Slight ace pullback (-0.20 -> -0.24) keeps tidereel #11 pick rate <= 82% after #10 calibration
-            score += profile === 'ace' ? -0.24 : -0.06;
+            // [Commit 6W -> Commit 6X] Slight ace pullback (-0.24 -> -0.28) keeps tidereel #11 pick rate <= 82% ([R5-C3])
+            score += profile === 'ace' ? -0.28 : -0.06;
             break;
           case 'rapid_stream':
             score += profile === 'ace' ? -0.12 : 0.0;
@@ -1685,7 +1719,8 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.04 : 0.03;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.26 : -0.24;
+            // [Commit 6X] Slight ace pullback (-0.26 -> -0.29) keeps tidereel #20 pick rate <= 82% ([R5-C3])
+            score += profile === 'ace' ? -0.29 : -0.24;
             break;
           case 'breach_scatter':
             score -= 0.05;
@@ -3405,6 +3440,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     let anyEnemyDiedThisTick = false;
     let aegisReady = mods.hasAegisPlate;
     let timeSinceHullDamaged = 0;
+    let aegisKillCutUsedThisCycle = 0;
     barrier = mods.hasManualVentBarrier ? Math.min(barrier, mods.ventBarrierMax) : 0;
     let ventArmed = false;
     let ventBarriersThisTide = 0;
@@ -4351,6 +4387,25 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
         }
 
+        // [Commit 6X / #13 Core Slice AF Contract] Optional kill-reforge shaves active Aegis recharge timer while respecting minRechargeSec hit-free floor
+        if (mods.hasAegisPlate && !aegisReady && mods.aegisRechargeCutOnKillSec > 0) {
+          const minFloor = Number.isFinite(mods.aegisMinRechargeSec)
+            ? Math.min(mods.aegisRechargeSec, Math.max(1.5, mods.aegisMinRechargeSec))
+            : mods.aegisRechargeSec;
+          const maxCycleCut = Math.max(0, mods.aegisRechargeSec - minFloor);
+          const remainingCut = Math.max(0, maxCycleCut - aegisKillCutUsedThisCycle);
+          if (remainingCut > 1e-9) {
+            const cut = Math.min(mods.aegisRechargeCutOnKillSec, remainingCut);
+            aegisKillCutUsedThisCycle += cut;
+            timeSinceHullDamaged += cut;
+            if (timeSinceHullDamaged + 1e-9 >= mods.aegisRechargeSec) {
+              aegisReady = true;
+              timeSinceHullDamaged = 0;
+              aegisKillCutUsedThisCycle = 0;
+            }
+          }
+        }
+
         if (mods.hasCorpseShrapnel && shrapnelDepth < 2) {
           // [Commit 6W / R73B-3b] Exact 2D world-px shrapnel reach with dual body radii (mirrors live src/sim/engine.ts:4645-4695)
           const shrapnelDmg = target.maxHp * mods.corpseShrapnelMaxHpRatio;
@@ -4606,6 +4661,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           hp = Math.max(0, hp - selfDmg);
           breachedThisTide = true;
           timeSinceHullDamaged = 0;
+          aegisKillCutUsedThisCycle = 0;
           telemetry.hullDamageTaken += selfDmg;
           if (hp <= 0) {
             return;
@@ -4700,6 +4756,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         if (aegisReady) {
           aegisReady = false;
           timeSinceHullDamaged = 0;
+          aegisKillCutUsedThisCycle = 0;
+          if (mods.aegisHeatRefundOnBlock > 0 && overheatLockTimer <= 0) {
+            heat = Math.max(0, heat - mods.aegisHeatRefundOnBlock);
+          }
           telemetry.aegisBlocks += 1;
           return;
         }
@@ -4707,6 +4767,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           baseRawDamage * mods.breachIncomingDamageMult * mods.allIncomingDamageMult;
         // Any unblocked enemy hit (even if absorbed by barrier) resets Aegis recharge timer
         timeSinceHullDamaged = 0;
+        aegisKillCutUsedThisCycle = 0;
         let remainingDmg = dmgTaken;
         if (barrier > 0) {
           const absorbed = Math.min(barrier, remainingDmg);
@@ -4856,6 +4917,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         if (timeSinceHullDamaged + 1e-9 >= mods.aegisRechargeSec) {
           aegisReady = true;
           timeSinceHullDamaged = 0;
+          aegisKillCutUsedThisCycle = 0;
         }
       }
 
@@ -5171,6 +5233,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                         if (safeBolts > 1 && aegisReady) {
                           aegisReady = false;
                           timeSinceHullDamaged = 0;
+                          aegisKillCutUsedThisCycle = 0;
+                          if (mods.aegisHeatRefundOnBlock > 0 && overheatLockTimer <= 0) {
+                            heat = Math.max(0, heat - mods.aegisHeatRefundOnBlock);
+                          }
                           telemetry.aegisBlocks += 1;
                           applyEnemyIncomingAttack(e, (safeBolts - 1) * pr.damagePerHit);
                         } else {
@@ -6391,7 +6457,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               telemetry.polarityShotsFired += 1;
               if (salvoShotIndex % 2 === 1) {
                 shotDamageMult *= mods.polarityOddDamageMult;
-                shotShieldDamageMult *= mods.polarityOddShieldDamageMult;
+                // [Commit 6X / #665 Core Slice AG Parity] Mirror live src/sim/engine.ts:207,4485-4488 joint #07x#09 1.70x shield cap
+                shotShieldDamageMult = Math.min(
+                  MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+                  shotShieldDamageMult * mods.polarityOddShieldDamageMult,
+                );
                 shotArmorShred = Math.min(1, shotArmorShred + mods.polarityOddArmorShredBonus);
                 shotKnockback *= mods.polarityOddKnockbackMult;
               } else {
