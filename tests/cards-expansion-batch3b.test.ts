@@ -1176,12 +1176,14 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       scorchBurnArmorShred: 0.85,
     });
     s.ashers.push(victim, neighbor, survivor);
+    // [R166-1] Keep BurnZone total damage (2 * 60 = 120) strictly below final-tick scorchBurn (240 * 1 = 240)
+    // so [NEW-AUD-4] deferred-decay preservation & [AW-R1-1] zero tick-grafting are verified under total-damage selection.
     s.burnZones.push({
       id: 1,
       x: TURRET_X,
       y: 420,
       radius: 40,
-      dps: 120,
+      dps: 2,
       armorShred: 0.2,
       remainingTicks: 60,
       maxTicks: 60,
@@ -1189,7 +1191,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
 
     const evs = stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
     expect(evs.some((e) => e.type === 'slag_contagion'), '[NEW-AUD-4] same-tick scorch/BurnZone kill must trigger #45 contagion').toBe(true);
-    expect(neighbor.scorchBurnDps, '[NEW-AUD-4] contagion must inherit final-tick 240 DPS scorchBurn rather than downgrading to 120 DPS BurnZone').toBe(240);
+    expect(neighbor.scorchBurnDps, '[NEW-AUD-4] contagion must inherit final-tick 240 DPS scorchBurn rather than downgrading to weaker BurnZone').toBe(240);
     expect(neighbor.scorchBurnArmorShred, '[NEW-AUD-4] contagion must inherit final-tick 0.85 shred rather than downgrading to 0.20 BurnZone').toBe(0.85);
     expect(neighbor.scorchBurnTicksLeft, '[NEW-AUD-4 / AW-R1-1] newly-spread neighbor scorchBurn keeps coupled 1t duration without grafting losing BurnZone 60 ticks').toBe(1);
     expect(survivor.scorchBurnTicksLeft, '[NEW-AUD-4] surviving scorchBurnTicksLeft=1 asher must still expire to 0 after stepBurnZones').toBe(0);
