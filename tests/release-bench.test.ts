@@ -2875,5 +2875,10 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
     expect(() => assertSafeOutputFilePath('/tmp/CON.json', undefined, 'linux')).toThrow(
       /reserved device/i,
     );
+    if (process.platform === 'win32') {
+      expect(() =>
+        assertSafeOutputFilePath(join(process.cwd(), 'out.json'), undefined, 'linux'),
+      ).toThrow(/colons/i);
+    }
   });
 });

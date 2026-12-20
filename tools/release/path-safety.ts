@@ -308,8 +308,15 @@ export function stripSharedBasePrefix(
   rawPath: string,
   platform: string = process.platform,
 ): string {
-  const usePosixSeparators =
-    platform !== 'win32' && !isWinHostPath(resolvedBase) && !isWinHostPath(rawPath);
+  const isSpoofedWinHostPosix =
+    platform !== 'win32' &&
+    platform === process.platform &&
+    resolve('/') !== '/' &&
+    isWinHostPath(resolvedBase);
+  if (platform !== 'win32' && isWinHostPath(rawPath) && !isSpoofedWinHostPosix) {
+    return rawPath;
+  }
+  const usePosixSeparators = platform !== 'win32' && !isSpoofedWinHostPosix;
   if (usePosixSeparators) {
     if (!rawPath.startsWith('/')) {
       return rawPath;
