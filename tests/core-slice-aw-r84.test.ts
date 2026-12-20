@@ -848,6 +848,7 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
       knockback: 0,
     };
 
+    // [R166-1] Match duration (105t) so high-shred BurnZone genuinely beats #27 on slag-aegis in total effective damage.
     const carrier = injectAsher(state, {
       x: TURRET_X,
       y: 420,
@@ -855,7 +856,7 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
       maxHp: 100,
       shield: 0,
       armor: 0,
-      scorchBurnTicksLeft: 180,
+      scorchBurnTicksLeft: 105,
       scorchBurnDps: kilnEff.burnDps,
       scorchBurnArmorShred: kilnEff.burnArmorShred,
     });
@@ -902,10 +903,11 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
     expect(shieldedNeighbor.scorchBurnTicksLeft).toBe(105);
     expect(bareNeighbor.scorchBurnDps).toBeCloseTo(kilnEff.burnDps, 4);
     expect(bareNeighbor.scorchBurnArmorShred).toBeCloseTo(kilnEff.burnArmorShred, 4);
-    expect(bareNeighbor.scorchBurnTicksLeft).toBe(180);
+    expect(bareNeighbor.scorchBurnTicksLeft).toBe(105);
 
-    // 3A-ii [AW-R1-1]: Coupled duration invariants — loser's ticks NEVER leak onto winner's (dps, shred)
-    // Repro 1: carrier has 180t #27 + dying 10t high-shred BurnZone -> unburned slag-aegis gets (zone.dps, zone.shred, 10t)
+    // 3A-ii [AW-R1-1 + R166-1]: Coupled duration invariants — loser's ticks NEVER leak onto winner's (dps, shred)
+    // Repro 1: carrier has 120t #27 (25.62*120=3074.4) + shorter 90t high-shred BurnZone (35.99*90=3239.1)
+    // -> unburned slag-aegis gets coupled (zone.dps, zone.shred, 90t), NEVER grafting 120t!
     const r1State = createCombatState(840308, 'cinderlob');
     expect(applyUpgradeCard(r1State, 'tide-kiln-draft-bellows', FULL_CARD_POOL)).toBe(true);
     expect(applyUpgradeCard(r1State, 'ballistics-slag-contagion', FULL_CARD_POOL)).toBe(true);
@@ -914,7 +916,7 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
       y: 420,
       hp: 0.2,
       maxHp: 100,
-      scorchBurnTicksLeft: 180,
+      scorchBurnTicksLeft: 120,
       scorchBurnDps: kilnEff.burnDps,
       scorchBurnArmorShred: kilnEff.burnArmorShred,
     });
@@ -936,17 +938,18 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
       radius: 20,
       dps: highShredZoneDps,
       armorShred: highShred,
-      remainingTicks: 10,
-      maxTicks: 10,
+      remainingTicks: 90,
+      maxTicks: 90,
       createdAtTick: r1State.tick,
     });
     stepSim(r1State, IDLE_INPUT);
     expect(r1Carrier.hp).toBeLessThanOrEqual(0);
     expect(r1Aegis.scorchBurnDps).toBeCloseTo(highShredZoneDps, 4);
     expect(r1Aegis.scorchBurnArmorShred).toBeCloseTo(highShred, 4);
-    expect(r1Aegis.scorchBurnTicksLeft).toBe(10);
+    expect(r1Aegis.scorchBurnTicksLeft).toBe(90);
 
-    // Repro 2: carrier has dying 10t #27 + fresh 105t lower-DPS BurnZone -> unburned crawler gets (42, 0.50, 10t), NEVER 105t!
+    // Repro 2: carrier has shorter 40t #27 (42*40=1680) + longer 105t lower-DPS BurnZone (14*105=1470)
+    // -> unburned crawler gets coupled (42, 0.50, 40t), NEVER grafting 105t!
     const r2State = createCombatState(840309, 'cinderlob');
     expect(applyUpgradeCard(r2State, 'tide-kiln-draft-bellows', FULL_CARD_POOL)).toBe(true);
     expect(applyUpgradeCard(r2State, 'ballistics-slag-contagion', FULL_CARD_POOL)).toBe(true);
@@ -955,7 +958,7 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
       y: 420,
       hp: 0.2,
       maxHp: 100,
-      scorchBurnTicksLeft: 10,
+      scorchBurnTicksLeft: 40,
       scorchBurnDps: kilnEff.burnDps,
       scorchBurnArmorShred: kilnEff.burnArmorShred,
     });
@@ -983,7 +986,7 @@ describe('Core Slice AW — R84-2 [P1] + R162-2.1/2.2 [P2]: Coupled (dps, armorS
     expect(r2Carrier.hp).toBeLessThanOrEqual(0);
     expect(r2Crawler.scorchBurnDps).toBeCloseTo(kilnEff.burnDps, 4);
     expect(r2Crawler.scorchBurnArmorShred).toBeCloseTo(kilnEff.burnArmorShred, 4);
-    expect(r2Crawler.scorchBurnTicksLeft).toBe(10);
+    expect(r2Crawler.scorchBurnTicksLeft).toBe(40);
 
     // Repro 3: carrier ONLY in dying 10t high-shred BurnZone dies next to slag-aegis carrying 180t #27
     // -> MUST NOT graft 180t onto dying 10t BurnZone AND MUST NOT truncate 180t #27 to 10t!

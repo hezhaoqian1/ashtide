@@ -1732,6 +1732,8 @@ export function resolveTurretThermalPalette(
   );
 }
 
+let lastBurnZonePulse01 = 0;
+
 function fillBurnZoneVisualTone(
   out: MutableBurnZoneVisualTone,
   remainingTicks: number,
@@ -1744,6 +1746,7 @@ function fillBurnZoneVisualTone(
   const safeMax = finiteOr(maxTicks, 0);
   const safeRem = finiteOr(remainingTicks, 0);
   if (safeMax <= 0 || safeRem <= 0) {
+    lastBurnZonePulse01 = 0;
     out.rimColor = BURN_RIM_STEADY;
     out.rimAlpha = 0;
     out.fleckColor = BURN_FLECK_STEADY;
@@ -1760,6 +1763,7 @@ function fillBurnZoneVisualTone(
     effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ)
       : 0;
+  lastBurnZonePulse01 = pulse01;
   const freshT =
     lifeRatio > BURN_FRESH_LIFE_START
       ? clamp01((lifeRatio - BURN_FRESH_LIFE_START) / BURN_FRESH_LIFE_SPAN)
@@ -1767,8 +1771,10 @@ function fillBurnZoneVisualTone(
 
   if (freshT > 0) {
     const rimSteady = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FRESH_STEADY, freshT);
-    const rimFlash = lerpColorHex(BURN_RIM_FLASH, BURN_RIM_FRESH_FLASH, freshT);
-    out.rimColor = lerpColorHex(rimSteady, rimFlash, effFlash);
+    out.rimColor =
+      effFlash > 0
+        ? lerpColorHex(rimSteady, lerpColorHex(BURN_RIM_FLASH, BURN_RIM_FRESH_FLASH, freshT), effFlash)
+        : rimSteady;
     out.rimAlpha = clamp(
       (0.86 + 0.04 * freshT + (0.06 - 0.02 * freshT + (0.04 - 0.02 * freshT) * pulse01) * effFlash) *
         fade,
@@ -1776,16 +1782,25 @@ function fillBurnZoneVisualTone(
       0.96,
     );
     if (reducedMotion) {
-      out.fleckColor = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash);
+      out.fleckColor =
+        effFlash > 0 ? lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash) : BURN_FLECK_STEADY;
     } else {
       const fleckSteady = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FRESH_STEADY, freshT);
-      const fleckFlash = lerpColorHex(BURN_FLECK_FLASH, BURN_FLECK_FRESH_FLASH, freshT);
-      out.fleckColor = lerpColorHex(fleckSteady, fleckFlash, effFlash);
+      out.fleckColor =
+        effFlash > 0
+          ? lerpColorHex(
+              fleckSteady,
+              lerpColorHex(BURN_FLECK_FLASH, BURN_FLECK_FRESH_FLASH, freshT),
+              effFlash,
+            )
+          : fleckSteady;
     }
   } else {
-    out.rimColor = lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FLASH, effFlash);
+    out.rimColor =
+      effFlash > 0 ? lerpColorHex(BURN_RIM_STEADY, BURN_RIM_FLASH, effFlash) : BURN_RIM_STEADY;
     out.rimAlpha = clamp((0.86 + (0.06 + 0.04 * pulse01) * effFlash) * fade, 0, 0.96);
-    out.fleckColor = lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash);
+    out.fleckColor =
+      effFlash > 0 ? lerpColorHex(BURN_FLECK_STEADY, BURN_FLECK_FLASH, effFlash) : BURN_FLECK_STEADY;
   }
   out.fleckAlpha = clamp((0.78 + 0.18 * effFlash) * fade, 0, 0.96);
   out.fade = fade;
@@ -2453,13 +2468,6 @@ export function drawDeliveryProjectile(
             : isRedline
               ? THERMAL_REDLINE_STEADY
               : THERMAL_WARM_STEADY;
-          const baseOuterFlash = isDeflected
-            ? isRedline
-              ? RAPID_BOUNCED_OUTER_REDLINE_FLASH
-              : RAPID_BOUNCED_OUTER_FLASH
-            : isRedline
-              ? THERMAL_REDLINE_FLASH
-              : THERMAL_WARM_FLASH;
           const outerSteady =
             pierceTier > 0
               ? lerpColorHex(
@@ -2474,25 +2482,40 @@ export function drawDeliveryProjectile(
                   pierceT,
                 )
               : baseOuterSteady;
-          const outerFlash =
-            pierceTier > 0
-              ? lerpColorHex(
-                  baseOuterFlash,
-                  isDeflected
-                    ? isRedline
-                      ? RAPID_BOUNCED_PIERCE_OUTER_REDLINE_FLASH
-                      : RAPID_BOUNCED_PIERCE_OUTER_FLASH
-                    : isRedline
-                      ? RAPID_PIERCE_OUTER_REDLINE_FLASH
-                      : RAPID_PIERCE_OUTER_FLASH,
-                  pierceT,
-                )
-              : baseOuterFlash;
-          const outerColor = lerpColorHex(outerSteady, outerFlash, effFlash);
+          let outerColor = outerSteady;
+          if (effFlash > 0) {
+            const baseOuterFlash = isDeflected
+              ? isRedline
+                ? RAPID_BOUNCED_OUTER_REDLINE_FLASH
+                : RAPID_BOUNCED_OUTER_FLASH
+              : isRedline
+                ? THERMAL_REDLINE_FLASH
+                : THERMAL_WARM_FLASH;
+            const outerFlash =
+              pierceTier > 0
+                ? lerpColorHex(
+                    baseOuterFlash,
+                    isDeflected
+                      ? isRedline
+                        ? RAPID_BOUNCED_PIERCE_OUTER_REDLINE_FLASH
+                        : RAPID_BOUNCED_PIERCE_OUTER_FLASH
+                      : isRedline
+                        ? RAPID_PIERCE_OUTER_REDLINE_FLASH
+                        : RAPID_PIERCE_OUTER_FLASH,
+                    pierceT,
+                  )
+                : baseOuterFlash;
+            outerColor = lerpColorHex(outerSteady, outerFlash, effFlash);
+          }
           const outerAlpha = lerp(0.84 + pierceT * 0.06, 0.94 + pierceT * 0.04, effFlash);
-          const coreColor = isDeflected
-            ? lerpColorHex(RAPID_BOUNCED_CORE_STEADY, RAPID_BOUNCED_CORE_FLASH, effFlash)
-            : lerpColorHex(0xf4e3b8, 0xfffbeb, effFlash);
+          const coreColor =
+            effFlash > 0
+              ? isDeflected
+                ? lerpColorHex(RAPID_BOUNCED_CORE_STEADY, RAPID_BOUNCED_CORE_FLASH, effFlash)
+                : lerpColorHex(0xf4e3b8, 0xfffbeb, effFlash)
+              : isDeflected
+                ? RAPID_BOUNCED_CORE_STEADY
+                : 0xf4e3b8;
           const coreAlpha = isDeflected ? lerp(0.9, 0.98, effFlash) : lerp(0.9, 1.0, effFlash);
 
           // Pass 2: Foreground outer bolt + incandescent tracer core
@@ -2619,25 +2642,28 @@ export function drawDeliveryProjectile(
         if (drawForeground) {
           const baseWakeSteady = isDeflected ? PIERCE_BOUNCED_WAKE_STEADY : 0xf5a646;
           const tier3WakeSteady = isDeflected ? PIERCE_BOUNCED_WAKE_TIER3_STEADY : 0xfbc758;
-          const baseWakeFlash = isDeflected
-            ? isRedline
-              ? PIERCE_BOUNCED_WAKE_REDLINE_FLASH
-              : PIERCE_BOUNCED_WAKE_FLASH
-            : isRedline
-              ? PIERCE_WAKE_REDLINE_FLASH
-              : 0xfdce52;
-          const tier3WakeFlash = isDeflected
-            ? isRedline
-              ? PIERCE_BOUNCED_WAKE_TIER3_REDLINE_FLASH
-              : PIERCE_BOUNCED_WAKE_TIER3_FLASH
-            : isRedline
-              ? 0xfff0a0
-              : 0xffe678;
           const wakeSteadyColor =
             pierceTier > 0 ? lerpColorHex(baseWakeSteady, tier3WakeSteady, pierceTier / 3) : baseWakeSteady;
-          const wakeFlashColor =
-            pierceTier > 0 ? lerpColorHex(baseWakeFlash, tier3WakeFlash, pierceTier / 3) : baseWakeFlash;
-          const wakeColor = lerpColorHex(wakeSteadyColor, wakeFlashColor, effFlash);
+          let wakeColor = wakeSteadyColor;
+          if (effFlash > 0) {
+            const baseWakeFlash = isDeflected
+              ? isRedline
+                ? PIERCE_BOUNCED_WAKE_REDLINE_FLASH
+                : PIERCE_BOUNCED_WAKE_FLASH
+              : isRedline
+                ? PIERCE_WAKE_REDLINE_FLASH
+                : 0xfdce52;
+            const tier3WakeFlash = isDeflected
+              ? isRedline
+                ? PIERCE_BOUNCED_WAKE_TIER3_REDLINE_FLASH
+                : PIERCE_BOUNCED_WAKE_TIER3_FLASH
+              : isRedline
+                ? 0xfff0a0
+                : 0xffe678;
+            const wakeFlashColor =
+              pierceTier > 0 ? lerpColorHex(baseWakeFlash, tier3WakeFlash, pierceTier / 3) : baseWakeFlash;
+            wakeColor = lerpColorHex(wakeSteadyColor, wakeFlashColor, effFlash);
+          }
           const wakeAlpha =
             pierceTier > 0
               ? isRedline
@@ -2650,7 +2676,7 @@ export function drawDeliveryProjectile(
               : isRedline
                 ? lerp(0.92, 0.98, effFlash)
                 : lerp(0.84, 0.94, effFlash);
-          const coreColor = lerpColorHex(0xf7d88a, 0xfffdf2, effFlash);
+          const coreColor = effFlash > 0 ? lerpColorHex(0xf7d88a, 0xfffdf2, effFlash) : 0xf7d88a;
           const coreAlpha = lerp(0.92, 1.0, effFlash);
 
           // Pass 2: Tapered molten wake flare behind tungsten dart -> lifted dart alloy body (>= 3.05:1 over 2x Bulwark) -> recessed accelerator channel -> nosecone & spine
@@ -2822,18 +2848,22 @@ export function drawDeliveryProjectile(
           // Preserve exact single-call triangle order [fan, diamond, splinters] when scatterForegroundSubpass === 'all',
           // while allowing multi-pellet callers to emit all 'glow' (fan+splinters) strictly before all 'core' (cyan diamonds).
           if (drawScatterGlow) {
-            const baseGlowFlash = isRedline ? SCATTER_GLOW_REDLINE_FLASH : THERMAL_WARM_FLASH;
             const glowSteadyColor =
               falloffT > 0 ? lerpColorHex(SCATTER_GLOW_STEADY, SCATTER_GLOW_FAR_STEADY, falloffT) : SCATTER_GLOW_STEADY;
-            const glowFlashColor =
-              falloffT > 0
-                ? lerpColorHex(
-                    baseGlowFlash,
-                    isRedline ? SCATTER_GLOW_FAR_REDLINE_FLASH : SCATTER_GLOW_FAR_FLASH,
-                    falloffT,
-                  )
-                : baseGlowFlash;
-            glowColor = lerpColorHex(glowSteadyColor, glowFlashColor, effFlash);
+            if (effFlash > 0) {
+              const baseGlowFlash = isRedline ? SCATTER_GLOW_REDLINE_FLASH : THERMAL_WARM_FLASH;
+              const glowFlashColor =
+                falloffT > 0
+                  ? lerpColorHex(
+                      baseGlowFlash,
+                      isRedline ? SCATTER_GLOW_FAR_REDLINE_FLASH : SCATTER_GLOW_FAR_FLASH,
+                      falloffT,
+                    )
+                  : baseGlowFlash;
+              glowColor = lerpColorHex(glowSteadyColor, glowFlashColor, effFlash);
+            } else {
+              glowColor = glowSteadyColor;
+            }
             glowAlpha =
               falloffT > 0
                 ? isRedline
@@ -2846,7 +2876,8 @@ export function drawDeliveryProjectile(
             emitTriangle(g, fanAx, fanAy, fanBx, fanBy, fanCx, fanCy);
           }
           if (drawScatterCore) {
-            const coreColor = lerpColorHex(SCATTER_CORE_STEADY, SCATTER_CORE_FLASH, effFlash);
+            const coreColor =
+              effFlash > 0 ? lerpColorHex(SCATTER_CORE_STEADY, SCATTER_CORE_FLASH, effFlash) : SCATTER_CORE_STEADY;
             const coreAlpha = lerp(0.96, 1.0, effFlash);
             // Jagged primary tungsten-cyan diamond shard (exact -0.32px edge-normal inset inside unchanged Pass-1 backing)
             const fgDiamFront = diamFront - SCATTER_DIAMOND_FG_FRONT_INSET_PX;
@@ -2958,7 +2989,6 @@ export function drawDeliveryProjectile(
           const baseColorRamp = isRedline ? 0.35 + ramp * 0.65 : ramp;
           const colorRamp = isHeroCrit && !isDeflected ? Math.min(1, baseColorRamp + 0.25) : baseColorRamp;
           const outerStartSteady = isDeflected ? LANCE_BOUNCED_VIOLET_STEADY : LANCE_CYAN_STEADY;
-          const outerStartFlash = isDeflected ? LANCE_BOUNCED_VIOLET_FLASH : LANCE_CYAN_FLASH;
           const outerEndSteady = isDeflected
             ? isRedline
               ? LANCE_BOUNCED_ROSE_REDLINE_STEADY
@@ -2966,16 +2996,23 @@ export function drawDeliveryProjectile(
             : isRedline
               ? LANCE_GOLD_REDLINE_STEADY
               : LANCE_GOLD_STEADY;
-          const outerEndFlash = isDeflected
-            ? isRedline
-              ? LANCE_BOUNCED_ROSE_REDLINE_FLASH
-              : LANCE_BOUNCED_ROSE_FLASH
-            : isRedline
-              ? LANCE_GOLD_REDLINE_FLASH
-              : LANCE_GOLD_FLASH;
           const outerSteady = lerpColorHex(outerStartSteady, outerEndSteady, colorRamp);
-          const outerFlash = lerpColorHex(outerStartFlash, outerEndFlash, colorRamp);
-          const outerColor = lerpColorHex(outerSteady, outerFlash, effFlash);
+          let outerColor = outerSteady;
+          if (effFlash > 0) {
+            const outerStartFlash = isDeflected ? LANCE_BOUNCED_VIOLET_FLASH : LANCE_CYAN_FLASH;
+            const outerEndFlash = isDeflected
+              ? isRedline
+                ? LANCE_BOUNCED_ROSE_REDLINE_FLASH
+                : LANCE_BOUNCED_ROSE_FLASH
+              : isRedline
+                ? LANCE_GOLD_REDLINE_FLASH
+                : LANCE_GOLD_FLASH;
+            outerColor = lerpColorHex(
+              outerSteady,
+              lerpColorHex(outerStartFlash, outerEndFlash, colorRamp),
+              effFlash,
+            );
+          }
           const outerAlpha = isDeflected
             ? isRedline
               ? lerp(0.9, 0.98, effFlash)
@@ -2987,10 +3024,13 @@ export function drawDeliveryProjectile(
           const coreSteady = isDeflected
             ? lerpColorHex(LANCE_BOUNCED_CORE_VIOLET_STEADY, LANCE_BOUNCED_CORE_ROSE_STEADY, colorRamp)
             : lerpColorHex(LANCE_CORE_CYAN_STEADY, LANCE_CORE_GOLD_STEADY, colorRamp);
-          const coreFlash = isDeflected
-            ? lerpColorHex(LANCE_BOUNCED_CORE_VIOLET_FLASH, LANCE_BOUNCED_CORE_ROSE_FLASH, colorRamp)
-            : lerpColorHex(LANCE_CORE_CYAN_FLASH, LANCE_CORE_GOLD_FLASH, colorRamp);
-          const coreColor = lerpColorHex(coreSteady, coreFlash, effFlash);
+          let coreColor = coreSteady;
+          if (effFlash > 0) {
+            const coreFlash = isDeflected
+              ? lerpColorHex(LANCE_BOUNCED_CORE_VIOLET_FLASH, LANCE_BOUNCED_CORE_ROSE_FLASH, colorRamp)
+              : lerpColorHex(LANCE_CORE_CYAN_FLASH, LANCE_CORE_GOLD_FLASH, colorRamp);
+            coreColor = lerpColorHex(coreSteady, coreFlash, effFlash);
+          }
           const coreAlpha = isDeflected ? lerp(0.92, 0.98, effFlash) : lerp(0.92, 1.0, effFlash);
 
           // Pass 2: Bold magnetic needle sheath (+11 recessed inside spearhead) -> spearhead -> outerColor chevrons -> continuous incandescent coreColor spine
@@ -3355,21 +3395,24 @@ export function drawDeliveryProjectile(
                   cleaveT,
                 )
               : baseRimSteady;
-          const rimFlash =
-            cleaveT > 0
-              ? lerpColorHex(
-                  baseRimFlash,
-                  isHotPhase
-                    ? isRedline
-                      ? BLADE_HOT_REDLINE_CLEAVE_FLASH
-                      : BLADE_HOT_CLEAVE_FLASH
-                    : isRedline
-                      ? BLADE_OUTBOUND_REDLINE_CLEAVE_FLASH
-                      : BLADE_OUTBOUND_CLEAVE_FLASH,
-                  cleaveT,
-                )
-              : baseRimFlash;
-          const rimColor = lerpColorHex(rimSteady, rimFlash, effFlash);
+          let rimColor = rimSteady;
+          if (effFlash > 0) {
+            const rimFlash =
+              cleaveT > 0
+                ? lerpColorHex(
+                    baseRimFlash,
+                    isHotPhase
+                      ? isRedline
+                        ? BLADE_HOT_REDLINE_CLEAVE_FLASH
+                        : BLADE_HOT_CLEAVE_FLASH
+                      : isRedline
+                        ? BLADE_OUTBOUND_REDLINE_CLEAVE_FLASH
+                        : BLADE_OUTBOUND_CLEAVE_FLASH,
+                    cleaveT,
+                  )
+                : baseRimFlash;
+            rimColor = lerpColorHex(rimSteady, rimFlash, effFlash);
+          }
           const rimAlpha = isHotPhase
             ? isRedline
               ? lerp(0.88 + cleaveT * 0.04, 0.98, effFlash)
@@ -3400,9 +3443,13 @@ export function drawDeliveryProjectile(
             setPendingFillStyle(rimColor, rimAlpha);
             emitTriangle(g, wakeTailX, wakeTailY, wakeBaseLX, wakeBaseLY, wakeBaseRX, wakeBaseRY);
             setPendingFillStyle(
-              isRedline
-                ? lerpColorHex(0xfff0a4, 0xfffef0, effFlash)
-                : lerpColorHex(0xfde68a, 0xfffbeb, effFlash),
+              effFlash > 0
+                ? isRedline
+                  ? lerpColorHex(0xfff0a4, 0xfffef0, effFlash)
+                  : lerpColorHex(0xfde68a, 0xfffbeb, effFlash)
+                : isRedline
+                  ? 0xfff0a4
+                  : 0xfde68a,
               isRedline ? lerp(0.9, 0.98, effFlash) : lerp(0.86, 0.98, effFlash),
             );
             emitTriangle(
@@ -3576,25 +3623,36 @@ export function drawBurnZone(
   pendingStyleActive = false;
 
   try {
-    const tone = fillBurnZoneVisualTone(
-      burnZoneToneScratch,
-      zone.remainingTicks,
-      zone.maxTicks,
-      flashVisible,
-      flashIntensity,
-      timeMs,
-      reducedMotion,
-    );
-    if (tone.fade <= 0) {
-      return;
-    }
-
     const drawBacking = passMode !== 'foreground';
     const drawForeground = passMode !== 'backing';
 
-    const timeSec = reducedMotion ? 0 : sanitizeTurretVisualTimeSec(timeMs);
-    const effFlash = effectiveFlash(flashVisible, flashIntensity);
-    const seedBase = x * 0.013 + y * 0.007;
+    let fade: number;
+    let tone = burnZoneToneScratch;
+    if (!drawForeground) {
+      // [Audit R60 #3 P2] Backing-only pass only needs fade: skip fillBurnZoneVisualTone color/trig work
+      const safeMax = finiteOr(zone.maxTicks, 0);
+      const safeRem = finiteOr(zone.remainingTicks, 0);
+      if (safeMax <= 0 || safeRem <= 0) {
+        return;
+      }
+      const lifeRatio = clamp01(safeRem / safeMax);
+      fade = lifeRatio >= 0.15 ? 1 : lifeRatio / 0.15;
+    } else {
+      tone = fillBurnZoneVisualTone(
+        burnZoneToneScratch,
+        zone.remainingTicks,
+        zone.maxTicks,
+        flashVisible,
+        flashIntensity,
+        timeMs,
+        reducedMotion,
+      );
+      fade = tone.fade;
+      if (fade <= 0) {
+        return;
+      }
+    }
+
     const craterRot = (x * 0.017 + y * 0.011) % TWO_PI;
 
     const outerRimW = Math.min(3.2, radius * 0.45);
@@ -3609,17 +3667,17 @@ export function drawBurnZone(
     // Pass 1 (strict dark backing): crater char disks -> outer rim dark backing -> 4 slag vein dark recesses -> inner rim dark backing
     if (drawBacking) {
       // 1A. Dark charred scorch crater base (pure precomputed polygon triangle fan)
-      setPendingFillStyle(BURN_CHAR_OUTER, 0.56 * tone.fade);
+      setPendingFillStyle(BURN_CHAR_OUTER, 0.56 * fade);
       fillPolyDisk(g, x, y, radius, UNIT_CIRCLE_16);
-      setPendingFillStyle(BURN_CHAR_INNER, 0.44 * tone.fade);
+      setPendingFillStyle(BURN_CHAR_INNER, 0.44 * fade);
       fillPolyDisk(g, x, y, radius * 0.72, UNIT_CIRCLE_12);
 
       // 1B. Outer jagged ember rim 0x0d1015 dark backing ring
-      setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA * tone.fade);
+      setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA * fade);
       fillPolyRing(g, x, y, outerRimR, outerBackW, BURN_JAGGED_RING_16);
 
       // 1C. Batched dark scorched fracture recess backing for all 4 kinked 2-segment slag veins
-      const recessAlpha = 0.86 * tone.fade;
+      const recessAlpha = 0.86 * fade;
       if (recessAlpha > 0) {
         setPendingFillStyle(BURN_CHAR_OUTER, recessAlpha);
       }
@@ -3634,7 +3692,7 @@ export function drawBurnZone(
       }
 
       // 1D. Inner jagged ember rim 0x0d1015 dark backing ring
-      setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA * tone.fade);
+      setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA * fade);
       fillPolyRing(g, x, y, innerRimR, innerBackW, BURN_JAGGED_RING_16, 2);
     }
 
@@ -3643,10 +3701,10 @@ export function drawBurnZone(
     }
 
     // Pass 2 (strict bright foreground): inner molten ring -> slag vein cores/tips -> outer/inner ember rims -> sparks -> rising flecks
-    const pulse01 =
-      effFlash > 0 && !reducedMotion
-        ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ)
-        : 0;
+    const timeSec = reducedMotion ? 0 : sanitizeTurretVisualTimeSec(timeMs);
+    const effFlash = effectiveFlash(flashVisible, flashIntensity);
+    const seedBase = x * 0.013 + y * 0.007;
+    const pulse01 = lastBurnZonePulse01;
 
     // 2. Soft warm molten-ember inner ring (r * 0.56, monotonic <= 0.14 Flash-OFF / <= 0.24 Flash-ON)
     const innerRingAlpha = clamp((0.14 + (0.06 + 0.04 * pulse01) * effFlash) * tone.fade, 0, 0.24);
@@ -5475,6 +5533,7 @@ export function drawFieldRepairEmpowerCue(
   timeMs: number,
   reducedMotion: boolean,
   clipBounds?: TurretClipBounds,
+  flashIntensity = 1,
 ): 0 | 1 | 2 | 3 {
   if (
     empowerSec === undefined ||
@@ -5619,9 +5678,11 @@ export function drawFieldRepairEmpowerCue(
   if (isArmed) {
     const safeTimeSec =
       Number.isFinite(timeMs) && Math.abs(timeMs) <= 1e12 ? timeMs * 0.001 : 0;
-    const pulse = reducedMotion
-      ? 0.5
-      : 0.5 + 0.5 * Math.sin(safeTimeSec * FIELD_REPAIR_EMPOWER_PULSE_HZ * FIELD_REPAIR_EMPOWER_TWO_PI);
+    const effFlash = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
+    const pulse =
+      reducedMotion || effFlash <= 0
+        ? 0.5
+        : 0.5 + 0.5 * Math.sin(safeTimeSec * FIELD_REPAIR_EMPOWER_PULSE_HZ * FIELD_REPAIR_EMPOWER_TWO_PI) * effFlash;
     const cyanAlpha = 0.84 + 0.16 * pulse;
     const goldAlpha = 0.86 + 0.14 * pulse;
     const pipY = podY + 4.0;
@@ -5795,6 +5856,7 @@ export function drawTurretFieldRepairEmpowerCue(
   timeMs: number,
   reducedMotion: boolean,
   clipBounds?: TurretClipBounds,
+  flashIntensity = 1,
 ): 0 | 1 | 2 | 3 {
   if (!cardMods) {
     return 0;
@@ -5816,5 +5878,6 @@ export function drawTurretFieldRepairEmpowerCue(
     timeMs,
     reducedMotion,
     clipBounds,
+    flashIntensity,
   );
 }

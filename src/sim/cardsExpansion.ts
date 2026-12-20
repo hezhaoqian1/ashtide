@@ -510,6 +510,8 @@ export interface ExpansionShotMods {
   mortarBlastMult: number;
   extraKnockbackPerProj: number;
   isShieldEmpowered: boolean;
+  shieldEmpowerDamageMult?: number;
+  shieldEmpowerArmorShredBonus?: number;
   isAegisForgeShot: boolean;
   wallBouncesLeft: number;
   suppressRedlineDamageBonus: boolean;
@@ -530,6 +532,8 @@ export const expansionShotModsScratch: ExpansionShotMods = {
   mortarBlastMult: 1,
   extraKnockbackPerProj: 0,
   isShieldEmpowered: false,
+  shieldEmpowerDamageMult: 1,
+  shieldEmpowerArmorShredBonus: 0,
   isAegisForgeShot: false,
   wallBouncesLeft: 0,
   suppressRedlineDamageBonus: false,
@@ -4066,6 +4070,8 @@ export function computeExpansionShotMods(
   out.mortarBlastMult = 1;
   out.extraKnockbackPerProj = 0;
   out.isShieldEmpowered = false;
+  out.shieldEmpowerDamageMult = 1;
+  out.shieldEmpowerArmorShredBonus = 0;
   out.isAegisForgeShot = false;
   out.wallBouncesLeft = 0;
   out.suppressRedlineDamageBonus = false;
@@ -4252,13 +4258,17 @@ export function computeExpansionShotMods(
   if (em.hasAegisDischarge === true) {
     const unempMult = sanitizeFinite(em.aegisUnempoweredDirectMult, 0.95, 0.05, 10);
     const applyAegisEmpower = (): void => {
-      out.isShieldEmpowered = true;
-      out.directDamageMult *= sanitizeFinite(em.aegisEmpoweredDamageMult, 1.32, 0.1, 10);
-      out.extraArmorShred += clamp(
+      const aegisDmgMult = sanitizeFinite(em.aegisEmpoweredDamageMult, 1.32, 0.1, 10);
+      const aegisShredBonus = clamp(
         sanitizeFinite(em.aegisEmpoweredArmorShredBonus, 0.18, 0, 1),
         0,
         1,
       );
+      out.isShieldEmpowered = true;
+      out.shieldEmpowerDamageMult = aegisDmgMult;
+      out.shieldEmpowerArmorShredBonus = aegisShredBonus;
+      out.directDamageMult *= aegisDmgMult;
+      out.extraArmorShred += aegisShredBonus;
       const totalKbPx =
         sanitizeFinite(em.aegisEmpoweredKnockbackRoadUnits, 15, 0, 10_000) *
         ROAD_TO_WORLD_SCALE;
@@ -10576,6 +10586,43 @@ export function compareCoupledDotSourcesOnAsher(
   return 0;
 }
 
+/**
+ * Deterministic coupled-DoT total-damage ordering on `asher`: compares total remaining
+ * post-mitigation effective damage (`effDps * ticks`, with 1e-9 epsilon), falling back
+ * to `compareCoupledDotSourcesOnAsher` (effDps -> rawDps -> armorShred -> ticks) on ties.
+ */
+export function compareCoupledDotTotalDamageOnAsher(
+  state: SimState,
+  asher: Asher,
+  dpsA: number,
+  shredA: number,
+  ticksA: number,
+  dpsB: number,
+  shredB: number,
+  ticksB: number,
+): number {
+  const safeTicksA = Math.max(0, Math.trunc(sanitizeFinite(ticksA, 0, 0, 1_000_000)));
+  const safeTicksB = Math.max(0, Math.trunc(sanitizeFinite(ticksB, 0, 0, 1_000_000)));
+  const effA = computeDotEffectiveDpsOnAsher(state, asher, dpsA, shredA);
+  const effB = computeDotEffectiveDpsOnAsher(state, asher, dpsB, shredB);
+  const totalA = effA * safeTicksA;
+  const totalB = effB * safeTicksB;
+  if (totalA > totalB + DOT_EFF_EPS) return 1;
+  if (totalB > totalA + DOT_EFF_EPS) return -1;
+  return compareCoupledDotSourcesOnAsher(
+    state,
+    asher,
+    dpsA,
+    shredA,
+    safeTicksA,
+    dpsB,
+    shredB,
+    safeTicksB,
+  );
+}
+
+const MAX_CONTAGION_BURN_ZONE_TICKS = 120;
+
 function mergeCoupledScorchBurnOnTarget(
   state: SimState,
   target: Asher,
@@ -10611,23 +10658,17 @@ function mergeCoupledScorchBurnOnTarget(
     if (target.scorchBurnFromZone !== undefined) target.scorchBurnFromZone = undefined;
     return;
   }
-  const effIn = computeDotEffectiveDpsOnAsher(state, target, safeInDps, safeInShred);
-  const effCur = computeDotEffectiveDpsOnAsher(state, target, curDps, curShred);
-  const inTotal = effIn * safeInTicks;
-  const curTotal = effCur * curTicks;
   if (
-    inTotal > curTotal + DOT_EFF_EPS ||
-    (Math.abs(inTotal - curTotal) <= DOT_EFF_EPS &&
-      compareCoupledDotSourcesOnAsher(
-        state,
-        target,
-        safeInDps,
-        safeInShred,
-        safeInTicks,
-        curDps,
-        curShred,
-        curTicks,
-      ) >= 0)
+    compareCoupledDotTotalDamageOnAsher(
+      state,
+      target,
+      safeInDps,
+      safeInShred,
+      safeInTicks,
+      curDps,
+      curShred,
+      curTicks,
+    ) >= 0
   ) {
     target.scorchBurnDps = safeInDps;
     target.scorchBurnArmorShred = safeInShred;
@@ -10660,6 +10701,7 @@ function queryBestActiveBurnZoneAtPosForAsher(
   posY: number,
   posRadius: number,
   evalAsher: Asher,
+  totalDamageCapTicks = 0,
 ): boolean {
   burnZoneQueryDpsScratch = 0; burnZoneQueryShredScratch = 0; burnZoneQueryTicksLeftScratch = 0;
   const zones = state.burnZones;
@@ -10670,6 +10712,7 @@ function queryBestActiveBurnZoneAtPosForAsher(
     0,
     1,
   );
+  const useTotalDamage = totalDamageCapTicks > 0;
   let found = false;
   for (let i = 0; i < zones.length; i += 1) {
     const z = zones[i]!;
@@ -10699,19 +10742,33 @@ function queryBestActiveBurnZoneAtPosForAsher(
         0,
         1,
       );
-      const zTicks = Math.max(0, Math.trunc(sanitizeFinite(z.remainingTicks, 0, 0, 1_000_000)));
+      const rawZTicks = Math.max(0, Math.trunc(sanitizeFinite(z.remainingTicks, 0, 0, 1_000_000)));
+      const zTicks = useTotalDamage
+        ? Math.min(totalDamageCapTicks, rawZTicks > 0 ? rawZTicks : 1)
+        : rawZTicks;
       if (
         !found ||
-        compareCoupledDotSourcesOnAsher(
-          state,
-          evalAsher,
-          z.dps,
-          zShred,
-          zTicks,
-          burnZoneQueryDpsScratch,
-          burnZoneQueryShredScratch,
-          burnZoneQueryTicksLeftScratch,
-        ) > 0
+        (useTotalDamage
+          ? compareCoupledDotTotalDamageOnAsher(
+              state,
+              evalAsher,
+              z.dps,
+              zShred,
+              zTicks,
+              burnZoneQueryDpsScratch,
+              burnZoneQueryShredScratch,
+              burnZoneQueryTicksLeftScratch,
+            )
+          : compareCoupledDotSourcesOnAsher(
+              state,
+              evalAsher,
+              z.dps,
+              zShred,
+              zTicks,
+              burnZoneQueryDpsScratch,
+              burnZoneQueryShredScratch,
+              burnZoneQueryTicksLeftScratch,
+            )) > 0
       ) {
         burnZoneQueryDpsScratch = z.dps; burnZoneQueryShredScratch = zShred; burnZoneQueryTicksLeftScratch = zTicks;
       }
@@ -11160,21 +11217,20 @@ function handleSlagContagionOnKill(
               deadAsher.y,
               deadAsher.radius,
               target,
+              MAX_CONTAGION_BURN_ZONE_TICKS,
             );
           const cZoneDps = targetHasCarrierZone ? burnZoneQueryDpsScratch : 0;
           const cZoneShred = targetHasCarrierZone ? burnZoneQueryShredScratch : 0;
-          const cZoneTicks = targetHasCarrierZone
-            ? burnZoneQueryTicksLeftScratch > 0
-              ? Math.min(120, Math.trunc(burnZoneQueryTicksLeftScratch))
-              : 120
-            : 0;
+          const cZoneTicks = targetHasCarrierZone ? burnZoneQueryTicksLeftScratch : 0;
           let incomingDps = deadScorchDps;
           let incomingShred = deadScorchShred;
           let incomingTicks = deadScorchTicks;
           if (
             cZoneDps > 0 &&
+            cZoneTicks > 0 &&
             (!(incomingDps > 0) ||
-              compareCoupledDotSourcesOnAsher(
+              !(incomingTicks > 0) ||
+              compareCoupledDotTotalDamageOnAsher(
                 state,
                 target,
                 cZoneDps,
@@ -11698,8 +11754,13 @@ function handleVolatileAshfallOnKill(
         });
       } else if (hopIndex === 0 && nearTurretDmg > 0 && state.hp > 0 && state.phase !== 'defeat') {
         const eventsStart = events.length;
+        const breachMult = sanitizeFinite(state.cardMods.breachDamageMultiplier, 1, 0, 100);
         const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
-        const fallbackReportedDmg = incomingMult === 1 ? nearTurretDmg : round2(nearTurretDmg * incomingMult);
+        const effectiveBreachMult = breachMult * incomingMult;
+        const fallbackReportedDmg =
+          effectiveBreachMult === 1
+            ? nearTurretDmg
+            : round2(nearTurretDmg * effectiveBreachMult);
         const extResult = callbacks.applyExternalTurretDamage?.(state, current, nearTurretDmg, events);
         const blocked =
           extResult !== undefined &&
@@ -11828,29 +11889,48 @@ function handleStormPylonSurgeOnKill(
     0,
     1_000,
   );
-  if (
-    heatVent > 0 &&
-    !state.turret.overheated &&
-    !isExpansionCoolingRefundBlocked(state, heatVent, preKillHeat)
-  ) {
-    const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
-    if (curHeat > 0) {
-      state.turret.heat = Math.max(0, round4(curHeat - heatVent));
-      const maxHeat = sanitizeFinite(
-        state.turret.spec.maxHeat,
-        DEFAULT_TURRET_SPEC.maxHeat,
-        0,
-        1_000_000,
-      );
-      const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1), 0, 1);
-      const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
-      const suppressRedline =
-        em.hasFurnaceOverpressure === true &&
-        (state.turret.throttleTier === 3 ||
-          (em.furnaceOverpressureArmed === true && (em.furnaceStacks ?? 0) > 0));
-      state.turret.inRedlineZone =
-        !suppressRedline &&
-        isInRedlineZone(state.turret.heat, maxHeat, state.turret.overheated, rMin, rMax);
+  if (heatVent > 0 && !state.turret.overheated) {
+    const killVentRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
+    const sharesKillHeatBudget = killVentRefund > 0;
+    const maxKillRefundPerSec = sharesKillHeatBudget
+      ? sanitizeFinite(state.cardMods.killHeatRefundMaxPerSec, 0, 0, 1_000_000)
+      : 0;
+    const availKillBudget =
+      sharesKillHeatBudget && maxKillRefundPerSec > 0
+        ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxKillRefundPerSec)
+        : 0;
+    const effectiveHeatVent = sharesKillHeatBudget
+      ? availKillBudget > 1e-9
+        ? Math.min(heatVent, availKillBudget)
+        : 0
+      : heatVent;
+    if (
+      effectiveHeatVent > 1e-9 &&
+      !isExpansionCoolingRefundBlocked(state, effectiveHeatVent, preKillHeat)
+    ) {
+      const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+      if (curHeat > 0) {
+        const vented = Math.min(curHeat, effectiveHeatVent);
+        state.turret.heat = Math.max(0, round4(curHeat - vented));
+        if (sharesKillHeatBudget && maxKillRefundPerSec > 0 && vented > 0) {
+          state.cardMods.killHeatRefundBudget = Math.max(0, availKillBudget - vented);
+        }
+        const maxHeat = sanitizeFinite(
+          state.turret.spec.maxHeat,
+          DEFAULT_TURRET_SPEC.maxHeat,
+          0,
+          1_000_000,
+        );
+        const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1), 0, 1);
+        const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
+        const suppressRedline =
+          em.hasFurnaceOverpressure === true &&
+          (state.turret.throttleTier === 3 ||
+            (em.furnaceOverpressureArmed === true && (em.furnaceStacks ?? 0) > 0));
+        state.turret.inRedlineZone =
+          !suppressRedline &&
+          isInRedlineZone(state.turret.heat, maxHeat, state.turret.overheated, rMin, rMax);
+      }
     }
   }
 

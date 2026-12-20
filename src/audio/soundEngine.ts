@@ -1297,6 +1297,8 @@ export class ProceduralSoundEngine {
   private fabHits = 0;
   private blkHits = 0;
   private qchHits = 0;
+  private frnHits = 0;
+  private grvHits = 0;
 
   private isUnlocked = false;
   private unlTok = 0;
@@ -2187,6 +2189,16 @@ export class ProceduralSoundEngine {
     let bestBulwarkRadius = Number.NaN;
     let bestBulwarkRadiusRank = -1;
     let bestBulwarkX = Number.NaN;
+    let hasFurnaceBlast = false;
+    let bestFurnaceHitCount = 0;
+    let bestFurnaceStacks = Number.NaN;
+    let bestFurnaceStacksRank = -1;
+    let bestFurnaceX = Number.NaN;
+    let hasGravityBlast = false;
+    let bestGravityHitCount = 0;
+    let bestGravityRadius = Number.NaN;
+    let bestGravityRadiusRank = -1;
+    let bestGravityX = Number.NaN;
     let bossInterruptVariantRank: 0 | 1 | 2 | 3 = 0;
     let hasBossInterruptBackfireShield = false;
     let maxBossInterruptBackfireShield = 0;
@@ -2738,9 +2750,42 @@ export class ProceduralSoundEngine {
             }
             break;
           }
-          case 'furnace_blast':
-            coalesceSlot(sc, 5, event.stacks, event.x);
+          case 'furnace_blast': {
+            const frnX = typeof event.x === 'number' ? event.x : Number.NaN;
+            const frnStacks =
+              typeof event.stacks === 'number' ? event.stacks : Number.NaN;
+            const frnHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount >= 5
+                ? Math.min(8, Math.trunc(event.hitCount))
+                : 0;
+            const frnStacksRank = isFiniteNum(frnStacks)
+              ? frnStacks > 0
+                ? clampFiniteRange(frnStacks, 1, 8, 1)
+                : 0
+              : -1;
+            if (!hasFurnaceBlast) {
+              hasFurnaceBlast = true;
+              bestFurnaceHitCount = frnHitCount;
+              bestFurnaceStacks = frnStacks;
+              bestFurnaceStacksRank = frnStacksRank;
+              bestFurnaceX = frnX;
+            } else if (
+              frnHitCount > bestFurnaceHitCount ||
+              (frnHitCount === bestFurnaceHitCount && frnStacksRank > bestFurnaceStacksRank)
+            ) {
+              bestFurnaceHitCount = frnHitCount;
+              bestFurnaceStacks = frnStacks;
+              bestFurnaceStacksRank = frnStacksRank;
+              if (isFiniteNum(frnX) || !isFiniteNum(bestFurnaceX)) {
+                bestFurnaceX = frnX;
+              }
+            } else if (!isFiniteNum(bestFurnaceX) && isFiniteNum(frnX)) {
+              bestFurnaceX = frnX;
+            }
             break;
+          }
           case 'resonance_crater':
             coalesceSlot(sc, 6, event.hitCount, event.x);
             break;
@@ -2803,9 +2848,42 @@ export class ProceduralSoundEngine {
             );
             hasThermalShieldCapacitor = true;
             break;
-          case 'gravity_barricade_blast':
-            coalesceSlot(sc, 13, event.radiusPx, event.x);
+          case 'gravity_barricade_blast': {
+            const grvX = typeof event.x === 'number' ? event.x : Number.NaN;
+            const grvRadius =
+              typeof event.radiusPx === 'number' ? event.radiusPx : Number.NaN;
+            const grvHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount >= 5
+                ? Math.min(8, Math.trunc(event.hitCount))
+                : 0;
+            const grvRadiusRank = isFiniteNum(grvRadius)
+              ? grvRadius > 0
+                ? clampFiniteRange(grvRadius, 50, 240, 120)
+                : 0
+              : -1;
+            if (!hasGravityBlast) {
+              hasGravityBlast = true;
+              bestGravityHitCount = grvHitCount;
+              bestGravityRadius = grvRadius;
+              bestGravityRadiusRank = grvRadiusRank;
+              bestGravityX = grvX;
+            } else if (
+              grvHitCount > bestGravityHitCount ||
+              (grvHitCount === bestGravityHitCount && grvRadiusRank > bestGravityRadiusRank)
+            ) {
+              bestGravityHitCount = grvHitCount;
+              bestGravityRadius = grvRadius;
+              bestGravityRadiusRank = grvRadiusRank;
+              if (isFiniteNum(grvX) || !isFiniteNum(bestGravityX)) {
+                bestGravityX = grvX;
+              }
+            } else if (!isFiniteNum(bestGravityX) && isFiniteNum(grvX)) {
+              bestGravityX = grvX;
+            }
             break;
+          }
           case 'kiln_draft_wind':
             if (event.active === true) {
               maxKilnDraftDurationTicks = coalesceMaxFinite(
@@ -2915,9 +2993,10 @@ export class ProceduralSoundEngine {
         this.x(bx[9]!);
         this.playTrenchSpike(bv[9]!);
       }
-      if (bh[5] !== 0) {
-        this.x(bx[5]!);
-        this.playFurnaceBlast(bv[5]!);
+      if (hasFurnaceBlast) {
+        this.x(bestFurnaceX);
+        this.frnHits = bestFurnaceHitCount;
+        this.playFurnaceBlast(bestFurnaceStacks);
       }
       if (bh[6] !== 0) {
         this.x(bx[6]!);
@@ -2941,9 +3020,10 @@ export class ProceduralSoundEngine {
         this.x(chosenX);
         this.playVolatileAshfallBlast(chosenRadius, hitTurret);
       }
-      if (bh[13] !== 0) {
-        this.x(bx[13]!);
-        this.playGravityBarricadeBlast(bv[13]!);
+      if (hasGravityBlast) {
+        this.x(bestGravityX);
+        this.grvHits = bestGravityHitCount;
+        this.playGravityBarricadeBlast(bestGravityRadius);
       }
       if (bh[14] !== 0) {
         this.x(bx[14]!);
@@ -3064,6 +3144,8 @@ export class ProceduralSoundEngine {
       this.fabHits = 0;
       this.blkHits = 0;
       this.qchHits = 0;
+      this.frnHits = 0;
+      this.grvHits = 0;
       this.z();
     }
   }
@@ -5540,7 +5622,7 @@ export class ProceduralSoundEngine {
         T_TRI,
         620 + clusterNorm * 140,
         280 + clusterNorm * 60,
-        (0.115 + clusterNorm * 0.03) * durScale,
+        (0.098 + clusterNorm * 0.022) * durScale,
         0.002,
         (0.068 + clusterNorm * 0.032) * gainScale,
         F_BP,
@@ -5913,7 +5995,9 @@ export class ProceduralSoundEngine {
     return this.renderVoice(s.t[2], s.n[1], slot);
   }
 
-  playFurnaceBlast(stacks?: number): boolean {
+  playFurnaceBlast(stacks?: number, hitCount?: number): boolean {
+    const queuedHits = this.frnHits;
+    this.frnHits = 0;
     const slot = this.b('card:furnace_blast', FURNACE_BLAST_THROTTLE_MS, 3, 1);
     if (!slot) {
       return false;
@@ -5937,6 +6021,33 @@ export class ProceduralSoundEngine {
     putNoise(s, 0, N_WHITE, 0.18 * durScale, 0.002, 0.115 * gainScale, F_BP, 3400 + stackNorm * 650, 1150 - stackNorm * 150, 2.1, pitch);
     // Deep kiln firebox exhaust rumble (pink lowpass)
     putNoise(s, 1, N_PINK, 0.24 * durScale, 0.004, 0.11 * gainScale, F_LP, 880 + stackNorm * 180, 150, 1.1, pitch, 0.006);
+
+    const resolvedHitCount = hitCount !== undefined ? hitCount : queuedHits;
+    if (
+      typeof resolvedHitCount === 'number' &&
+      isFiniteNum(resolvedHitCount) &&
+      resolvedHitCount >= 5
+    ) {
+      const clusterNorm = Math.min(1, (Math.min(8, Math.trunc(resolvedHitCount)) - 5) / 3);
+      // Staggered (+22ms) blast-furnace overpressure slag-bell resonance for large clusters (5..8+)
+      putFilteredTone(
+        s,
+        3,
+        T_TRI,
+        560 + clusterNorm * 160,
+        275 + clusterNorm * 65,
+        (0.14 + clusterNorm * 0.025) * durScale,
+        0.002,
+        (0.064 + clusterNorm * 0.028) * gainScale,
+        F_BP,
+        1120 + clusterNorm * 320,
+        480 + clusterNorm * 110,
+        3.3,
+        pitch,
+        0.022,
+      );
+      return this.renderVoice(s.t[4], s.n[2], slot);
+    }
 
     return this.renderVoice(s.t[3], s.n[2], slot);
   }
@@ -6519,7 +6630,9 @@ export class ProceduralSoundEngine {
     );
   }
 
-  playGravityBarricadeBlast(radiusPx?: number): boolean {
+  playGravityBarricadeBlast(radiusPx?: number, hitCount?: number): boolean {
+    const queuedHits = this.grvHits;
+    this.grvHits = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -6618,6 +6731,33 @@ export class ProceduralSoundEngine {
       1.4,
       0.058,
     );
+
+    const resolvedHitCount = hitCount !== undefined ? hitCount : queuedHits;
+    if (
+      typeof resolvedHitCount === 'number' &&
+      isFiniteNum(resolvedHitCount) &&
+      resolvedHitCount >= 5
+    ) {
+      const clusterNorm = Math.min(1, (Math.min(8, Math.trunc(resolvedHitCount)) - 5) / 3);
+      // Staggered (+64ms) magnetic-collapse harmonic rail resonance for large clusters (5..8+)
+      putFilteredTone(
+        this.s,
+        4,
+        T_TRI,
+        780 + clusterNorm * 190,
+        410 + clusterNorm * 95,
+        (0.145 + clusterNorm * 0.028) * durScale,
+        0.002,
+        (0.062 + clusterNorm * 0.028) * gainScale,
+        F_BP,
+        1460 + clusterNorm * 340,
+        720 + clusterNorm * 160,
+        3.6,
+        pitch,
+        0.064,
+      );
+      return this.renderVoice(this.tonesViews[5], this.noisesViews[2], slot);
+    }
 
     return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
   }
@@ -6903,6 +7043,8 @@ export class ProceduralSoundEngine {
     this.fabHits = 0;
     this.blkHits = 0;
     this.qchHits = 0;
+    this.frnHits = 0;
+    this.grvHits = 0;
     this.musicHeavyDuckUntilSec = 0;
     this.dckRaw = 0;
     this.stopAllVoices();
@@ -6922,6 +7064,8 @@ export class ProceduralSoundEngine {
     this.fabHits = 0;
     this.blkHits = 0;
     this.qchHits = 0;
+    this.frnHits = 0;
+    this.grvHits = 0;
     this.clrPrev();
 
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
