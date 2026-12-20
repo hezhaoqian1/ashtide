@@ -636,19 +636,20 @@ describe('Core Slice AX — R85-3 [P1]: #14 weaponReadyToFire gated strictly on 
     postHoldArmorShredBonus: 0.15,
     postHoldMaxVolleys: 1,
   });
-  const pool = [...FULL_POOL, emp14, emp14Three, emp14One];
+  const base14 = makeFieldRepairCard('ax-r85-3-base14', {});
+  const pool = [...FULL_POOL, base14, emp14, emp14Three, emp14One];
 
-  it('R85-3a: live CORE20 base #14 (without postHoldEmpower) on cinderlob T0 begins healing right at holdDelaySec (0.50s) with ZERO reload delay and ZERO #59 pause-gate delay', () => {
+  it('R85-3a: un-empowered base #14 (without postHoldEmpower) on cinderlob T0 begins healing right at holdDelaySec (0.50s) with ZERO reload delay and ZERO #59 pause-gate delay', () => {
     const cinderMaxHp = TURRET_BY_ID.cinderlob.hull.maxHp;
     const startHp = cinderMaxHp - 20;
     const s = createArenaState(
       85301,
       'cinderlob',
-      [],
+      [base14],
       { heatPerShot: 0, coolRate: 0 },
       { maxHp: cinderMaxHp, hp: startHp },
     );
-    expect(applyUpgradeCard(s, 'survival-recoil-bulwark', FULL_POOL)).toBe(true);
+    expect(applyUpgradeCard(s, base14.id, pool)).toBe(true);
     expect(s.cardMods.fieldRepairPostHoldMaxVolleys).toBeUndefined();
     expect(s.cardMods.fieldRepairPostHoldVolleysLeft).toBeUndefined();
 
@@ -679,16 +680,16 @@ describe('Core Slice AX — R85-3 [P1]: #14 weaponReadyToFire gated strictly on 
       100;
     expect(s.hp - startHp).toBeCloseTo(expected2sHeal, 2);
 
-    // Verify #59 weld-drone pause gate engages right at 0.50s (tick 31) on cinderlob T0 with base #14!
+    // Verify #59 weld-drone pause gate engages right at 0.50s (tick 31) on cinderlob T0 with un-empowered base #14!
     const s59 = createArenaState(
       85302,
       'cinderlob',
-      [],
+      [base14],
       { heatPerShot: 0, coolRate: 0 },
       { maxHp: cinderMaxHp, hp: startHp },
     );
-    expect(applyUpgradeCard(s59, 'survival-recoil-bulwark', FULL_POOL)).toBe(true);
-    expect(applyUpgradeCard(s59, 'survival-weld-drone-bay', FULL_POOL)).toBe(true);
+    expect(applyUpgradeCard(s59, base14.id, pool)).toBe(true);
+    expect(applyUpgradeCard(s59, 'survival-weld-drone-bay', pool)).toBe(true);
     injectAsher(s59, { x: TURRET_X, y: aimY, hp: 50_000 });
     stepSim(s59, { aimX: TURRET_X, aimY, holdFire: true, throttleTier: 0 });
     for (let t = 1; t <= expectedDelayTicks; t += 1) {
@@ -1181,7 +1182,12 @@ describe('Core Slice AX — R85-5 [P2]: triple #07 + #14 + #09 odd-shot total sh
       100 * coldDmg * oddDmg * Math.min(MAX_JOINT_CARD_SHIELD_DAMAGE_MULT, coldShield * oddShield);
     expect(dmgPair0709).toBeCloseTo(expectedPair0709, 3);
 
-    // Pair #07 + #14 (100% unchanged: capped at max(1.70, soloColdTotalShieldMult))
+    // Pair #07 + #14 (100% unchanged: capped at min(jointDmg * coldShield, max(1.70, soloColdTotalShieldMult)))
+    const jointDmg0714 = Math.min(MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT, coldDmg * 1.28);
+    const expectedPair0714Mult = Math.min(
+      jointDmg0714 * coldShield,
+      Math.max(MAX_JOINT_CARD_SHIELD_DAMAGE_MULT, soloColdTotalShieldMult),
+    );
     const dmgPair0714 = measureShieldDamage(
       85505,
       'ashlance',
@@ -1189,10 +1195,7 @@ describe('Core Slice AX — R85-5 [P2]: triple #07 + #14 + #09 odd-shot total sh
       pool,
       { empower: true },
     );
-    expect(dmgPair0714).toBeCloseTo(
-      100 * Math.max(MAX_JOINT_CARD_SHIELD_DAMAGE_MULT, soloColdTotalShieldMult),
-      3,
-    );
+    expect(dmgPair0714).toBeCloseTo(100 * expectedPair0714Mult, 3);
 
     // Triple #07 + #14 + #09 ODD shot -> MUST be strictly <= Math.max(2.25, soloColdTotalShieldMult) (NOT 2.4684x!)
     const dmgTripleOdd = measureShieldDamage(
@@ -1203,9 +1206,23 @@ describe('Core Slice AX — R85-5 [P2]: triple #07 + #14 + #09 odd-shot total sh
       { empower: true, oddShot: true },
     );
     expect(dmgTripleOdd / 100).toBeLessThanOrEqual(expectedCap + 1e-6);
-    expect(dmgTripleOdd).toBeCloseTo(100 * expectedCap, 3);
 
-    // Triple #07 + #14 + #09 unshielded HP damage on odd shot stays untouched (1.65 * 0.88 = 1.452)
+    // Synthetic high-cold #07 (1.49x dmg, 1.45x shield) guarantees exact 2.25x triple shield cap binding even if live #07 is re-tuned
+    const cold149 = makeColdBoreCard('ax-cold-149', {
+      coldDamageMultiplier: 1.49,
+      coldShieldDamageMultiplier: 1.45,
+    });
+    const capPool = [...pool, cold149];
+    const dmgSynthTripleOdd = measureShieldDamage(
+      85516,
+      'ashlance',
+      [cold149.id, emp14.id, 'chassis-alternating-barrels'],
+      capPool,
+      { empower: true, oddShot: true },
+    );
+    expect(dmgSynthTripleOdd).toBeCloseTo(100 * 2.25, 3);
+
+    // Triple #07 + #14 + #09 unshielded HP damage on odd shot stays untouched (min(1.65, coldDmg*1.28) * oddDmg)
     const dmgTripleHp = measureShieldDamage(
       85507,
       'ashlance',
@@ -1213,7 +1230,7 @@ describe('Core Slice AX — R85-5 [P2]: triple #07 + #14 + #09 odd-shot total sh
       pool,
       { empower: true, oddShot: true, unshielded: true },
     );
-    expect(dmgTripleHp).toBeCloseTo(100 * MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT * oddDmg, 3);
+    expect(dmgTripleHp).toBeCloseTo(100 * jointDmg0714 * oddDmg, 3);
 
     // Triple #07 + #14 + #09 EVEN shot stays untouched (no oddShieldDamageMult)
     const dmgTripleEven = measureShieldDamage(
@@ -1223,10 +1240,7 @@ describe('Core Slice AX — R85-5 [P2]: triple #07 + #14 + #09 odd-shot total sh
       pool,
       { empower: true, oddShot: false },
     );
-    const expectedEven =
-      100 *
-      ALT_POLARITY_LIVE_EFF.evenDamageMultiplier *
-      Math.max(MAX_JOINT_CARD_SHIELD_DAMAGE_MULT, soloColdTotalShieldMult);
+    const expectedEven = 100 * ALT_POLARITY_LIVE_EFF.evenDamageMultiplier * expectedPair0714Mult;
     expect(dmgTripleEven).toBeCloseTo(expectedEven, 3);
   });
 
@@ -1251,7 +1265,11 @@ describe('Core Slice AX — R85-5 [P2]: triple #07 + #14 + #09 odd-shot total sh
       oddDamageMultiplier: 1.2,
       oddShieldDamageMultiplier: 1.35,
     });
-    const oddPool = [...pool, hiOdd];
+    const cold149Odd = makeColdBoreCard('ax-cold-149-odd', {
+      coldDamageMultiplier: 1.49,
+      coldShieldDamageMultiplier: 1.45,
+    });
+    const oddPool = [...pool, hiOdd, cold149Odd];
     const dmgHiOddTriple = measureShieldDamage(
       85511,
       'ashlance',
@@ -1260,7 +1278,14 @@ describe('Core Slice AX — R85-5 [P2]: triple #07 + #14 + #09 odd-shot total sh
       { empower: true, oddShot: true },
     );
     expect(dmgHiOddTriple / 100).toBeLessThanOrEqual(Math.max(2.25, soloColdTotalShieldMult) + 1e-6);
-    expect(dmgHiOddTriple).toBeCloseTo(100 * Math.max(2.25, soloColdTotalShieldMult), 3);
+    const dmgHiOddSynth = measureShieldDamage(
+      85517,
+      'ashlance',
+      [cold149Odd.id, emp14.id, hiOdd.id],
+      oddPool,
+      { empower: true, oddShot: true },
+    );
+    expect(dmgHiOddSynth).toBeCloseTo(100 * 2.25, 3);
 
     // 3. Mid-flight JSON round-trip determinism on triple #07 + #14 + #09 projectile
     const sLive = createArenaState(

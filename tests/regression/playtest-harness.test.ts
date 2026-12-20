@@ -25,6 +25,7 @@ import {
 } from '../../src/data/cardsExpansion.ts';
 import {
   computeEffectiveMissingTenPctForAdrenaline,
+  computeStormPylonSpitterStopRangeExpansion,
   computeSurvivalFireRateMultExpansion,
   getCryoHotFireRateMultExpansion,
 } from '../../src/sim/cardsExpansion.ts';
@@ -63,8 +64,8 @@ import {
   createSimState,
   stepSim,
 } from '../../src/sim/engine.ts';
-import { getBossEngageY, makeDataAsherSpec, spawnAsherFromSpec } from '../../src/sim/tide.ts';
-import { getActiveTidebringerRuleOverride } from '../../src/sim/tidebringer.ts';
+import { getBossEngageY, makeDataAsherSpec, makeTidebringerSpec, spawnAsherFromSpec } from '../../src/sim/tide.ts';
+import { getActiveTidebringerRuleOverride, isTidebringerAtPhaseGateFloor } from '../../src/sim/tidebringer.ts';
 import { turretDefToCreateSimOptions } from '../../src/sim/turretAdapter.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS,
@@ -39051,7 +39052,7 @@ describe('Playtest Harness Regression Suite', () => {
       const vmFactory = new Function(`return (${createBotPolicyRuntime.toString()});`)() as typeof createBotPolicyRuntime;
       const vmBot = vmFactory();
       expect(vmBot.CARD_CONSTANTS.stormPylonSpitterRangeBonusRoadUnits).toBe(40);
-      expect(Object.keys(liveConsts)).toHaveLength(112);
+      expect(Object.keys(liveConsts)).toHaveLength(116);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
       expectDefaultCardConstantsWithCommit6JTolerance(vmBot.CARD_CONSTANTS, liveConsts);
       expect(
@@ -40652,7 +40653,7 @@ describe('Playtest Harness Regression Suite', () => {
         createContext({}),
       ) as typeof createBotPolicyRuntime;
       const vmBot = vmFactory();
-      expect(Object.keys(liveConsts)).toHaveLength(112);
+      expect(Object.keys(liveConsts)).toHaveLength(116);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
       expectDefaultCardConstantsWithCommit6JTolerance(vmBot.CARD_CONSTANTS, liveConsts);
       expect(vmBot.CARD_CONSTANTS.bulwarkActiveVentHoldSec).toBeCloseTo(0.35, 6);
@@ -42495,7 +42496,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(defaultBot.CARD_CONSTANTS.shoulderAutocannonFireRateMult).toBeCloseTo(0.94, 6);
       expect(defaultBot.CARD_CONSTANTS.shoulderAutocannonHeatMult).toBeCloseTo(1.08, 6);
       expect(defaultBot.CARD_CONSTANTS.thermalSinkMaxHeatMultiplier).toBeCloseTo(0.85, 6);
-      expect(Object.keys(liveConsts)).toHaveLength(112);
+      expect(Object.keys(liveConsts)).toHaveLength(116);
 
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
         createContext({}),
@@ -43705,7 +43706,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(defaultBot.CARD_CONSTANTS.weldDroneMaxBarrierPerTide).toBe(24);
       expect(defaultBot.CARD_CONSTANTS.weldDroneMaxHullRepairPerTide).toBe(6);
       expect(liveBot.CARD_CONSTANTS).toEqual(liveConsts);
-      expect(Object.keys(liveConsts)).toHaveLength(112);
+      expect(Object.keys(liveConsts)).toHaveLength(116);
 
       for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -4] as const) {
         const sanitized = createBotPolicyRuntime({
@@ -45118,7 +45119,7 @@ describe('Playtest Harness Regression Suite', () => {
 
     it('[tsx-__name] defines local __name shim before embedded functions in buildBrowserHarnessScript (blank VM zero ReferenceError) and preserves 92-key blank-VM parity', () => {
       const liveConsts = readLiveBotCardConstants();
-      expect(Object.keys(liveConsts)).toHaveLength(112);
+      expect(Object.keys(liveConsts)).toHaveLength(116);
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
         createContext({}),
       ) as typeof createBotPolicyRuntime;
@@ -45227,7 +45228,7 @@ describe('Playtest Harness Regression Suite', () => {
         (c) => c.id === 'chassis-cold-bore-chamber',
       )?.ruleHook.effects.find((e) => e.kind === 'cold_bore_burst');
       expect(liveColdBore?.kind).toBe('cold_bore_burst');
-      expect(Object.keys(liveConsts)).toHaveLength(112);
+      expect(Object.keys(liveConsts)).toHaveLength(116);
       if (liveColdBore?.kind === 'cold_bore_burst') {
         expect(liveConsts.coldBoreColdShieldDamageMult).toBeCloseTo(
           liveColdBore.coldShieldDamageMultiplier ?? 1.45,
@@ -46738,7 +46739,7 @@ describe('Playtest Harness Regression Suite', () => {
         (c) => c.id === 'tide-narrow-choke',
       )?.ruleHook.effects.find((e) => e.kind === 'corridor_chokepoint_compression');
       expect(liveNarrowChoke?.kind).toBe('corridor_chokepoint_compression');
-      expect(Object.keys(liveConsts)).toHaveLength(112);
+      expect(Object.keys(liveConsts)).toHaveLength(116);
       if (liveNarrowChoke?.kind === 'corridor_chokepoint_compression') {
         expect(liveConsts.narrowChokeSpawnWidthMult).toBeCloseTo(
           liveNarrowChoke.spawnWidthMultiplier,
@@ -49556,7 +49557,7 @@ describe('Playtest Harness Regression Suite', () => {
       ) as typeof createBotPolicyRuntime;
       const vmBot = vmFactory(liveConsts);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
-      expect(Object.keys(vmBot.CARD_CONSTANTS).length).toBe(112);
+      expect(Object.keys(vmBot.CARD_CONSTANTS).length).toBe(116);
       expect(
         vmBot.selectUpgradeChoiceIndex('tactical', 'ashrain', [quenchChoice, emberChoice], {
           ...cleanCtx,
@@ -49921,7 +49922,7 @@ describe('Playtest Harness Regression Suite', () => {
         (c) => c.id === 'ballistics-trifurcate-prism',
       )?.ruleHook.effects.find((e) => e.kind === 'split_projectile');
       expect(liveTri?.kind).toBe('split_projectile');
-      expect(Object.keys(liveConsts)).toHaveLength(112);
+      expect(Object.keys(liveConsts)).toHaveLength(116);
       if (liveTri?.kind === 'split_projectile') {
         expect(liveConsts.trifurcatePierceDelta).toBe(liveTri.pierceDelta);
         expect(liveConsts.trifurcateSpreadAddDeg).toBeCloseTo(liveTri.spreadAddDeg, 6);
@@ -51655,7 +51656,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(liveSpeedMult).toBeCloseTo(1.05, 6);
 
       const liveConsts = readLiveBotCardConstants();
-      expect(Object.keys(liveConsts)).toHaveLength(112);
+      expect(Object.keys(liveConsts)).toHaveLength(116);
       expect(liveConsts.kilnDraftEnemySpeedMult).toBeCloseTo(liveSpeedMult, 6);
 
       const defaultBot = createBotPolicyRuntime();
@@ -57220,7 +57221,7 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBe(1);
 
       // (1B) Live SSOT wiring + 112-key blank-VM parity + NaN/negative sanitization
-      expect(Object.keys(liveConsts)).toHaveLength(112);
+      expect(Object.keys(liveConsts)).toHaveLength(116);
       expect(liveConsts.slagCoatingArmorShredBonus).toBeCloseTo(0.06, 6);
       expect(liveConsts.coldBoreArmorShredBonus).toBeCloseTo(0.35, 6);
       expect(liveConsts.casingBypassHeavyShredBonus).toBeCloseTo(0.25, 6);
@@ -59414,7 +59415,7 @@ describe('Playtest Harness Regression Suite', () => {
 
       // (1B) Live SSOT wiring + blank-VM serializability + NaN/bounds sanitization
       const liveConsts = readLiveBotCardConstants();
-      expect(Object.keys(liveConsts)).toHaveLength(112);
+      expect(Object.keys(liveConsts)).toHaveLength(116);
       expect(liveConsts.alternatingOddShieldDamageMult).toBeCloseTo(1.35, 6);
       expect(liveConsts.maxJointCardShieldDamageMult).toBeCloseTo(1.7, 6);
 
@@ -62564,7 +62565,7 @@ describe('Playtest Harness Regression Suite', () => {
 
       // Blank-VM zero-closure parity check for 112 SSOT constants (bot itself runs inside null-prototype VM)
       expect(Object.keys(bot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
-      expect(Object.keys(bot.CARD_CONSTANTS).length).toBe(112);
+      expect(Object.keys(bot.CARD_CONSTANTS).length).toBe(116);
 
       // (4B) Real 60Hz stepSim: ridgebreaker + #26 finishes real Tide-20 Ashencrown (simY=820, hp=148.1, heat=35.56)
       //      rapidly without dropping to T0 or overheating!
@@ -64077,24 +64078,25 @@ describe('Playtest Harness Regression Suite', () => {
         }
       }
 
-      // Bonus=2 symmetry check (5 targets per ray): BOSS@k=2 (Ray B) beats BOSS@k=4 (Ray A)
+      // Bonus=2 non-kill symmetry check (5 targets per ray, draggerHp=500 > killThresh):
+      // without a #33 kill refund at k=2, BOSS@k=2 (Ray B) beats BOSS@k=4 (Ray A)
       const rayABonus2 = [
-        makeAsher({ id: 109211, kind: 'ash-dragger', simX: lPts[0]!.x, simY: lPts[0]!.y, hp: 120, maxHp: 120 }),
-        makeAsher({ id: 109212, kind: 'ash-dragger', simX: lPts[1]!.x, simY: lPts[1]!.y, hp: 120, maxHp: 120 }),
-        makeAsher({ id: 109213, kind: 'ash-dragger', simX: lPts[2]!.x, simY: lPts[2]!.y, hp: 120, maxHp: 120 }),
-        makeAsher({ id: 109214, kind: 'ash-dragger', simX: lPts[3]!.x, simY: lPts[3]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 109211, kind: 'ash-dragger', simX: lPts[0]!.x, simY: lPts[0]!.y, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 109212, kind: 'ash-dragger', simX: lPts[1]!.x, simY: lPts[1]!.y, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 109213, kind: 'ash-dragger', simX: lPts[2]!.x, simY: lPts[2]!.y, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 109214, kind: 'ash-dragger', simX: lPts[3]!.x, simY: lPts[3]!.y, hp: 500, maxHp: 500 }),
         makeAsher({ id: 109215, kind: 'ash-dragger', isBoss: true, simX: lPts[4]!.x, simY: lPts[4]!.y, hp: 5000, maxHp: 5000 }),
       ];
       const rayBBonus2 = [
-        makeAsher({ id: 109216, kind: 'ash-dragger', simX: rPts[0]!.x, simY: rPts[0]!.y, hp: 120, maxHp: 120 }),
-        makeAsher({ id: 109217, kind: 'ash-dragger', simX: rPts[1]!.x, simY: rPts[1]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 109216, kind: 'ash-dragger', simX: rPts[0]!.x, simY: rPts[0]!.y, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 109217, kind: 'ash-dragger', simX: rPts[1]!.x, simY: rPts[1]!.y, hp: 500, maxHp: 500 }),
         makeAsher({ id: 109218, kind: 'ash-dragger', isBoss: true, simX: rPts[2]!.x, simY: rPts[2]!.y, hp: 5000, maxHp: 5000 }),
-        makeAsher({ id: 109219, kind: 'ash-dragger', simX: rPts[3]!.x, simY: rPts[3]!.y, hp: 120, maxHp: 120 }),
-        makeAsher({ id: 109220, kind: 'ash-dragger', simX: rPts[4]!.x, simY: rPts[4]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 109219, kind: 'ash-dragger', simX: rPts[3]!.x, simY: rPts[3]!.y, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 109220, kind: 'ash-dragger', simX: rPts[4]!.x, simY: rPts[4]!.y, hp: 500, maxHp: 500 }),
       ];
       expect(
         bot2.decideAim('tactical', 'ashlance', [...rayABonus2, ...rayBBonus2], sniperTermCards).aimX,
-        '[R109-2 bonus=2] ashlance must pick Ray B (BOSS@k=2 terminal) over Ray A (BOSS@k=4 non-terminal)',
+        '[R109-2 bonus=2 non-kill] ashlance must pick Ray B (BOSS@k=2 terminal) over Ray A (BOSS@k=4 non-terminal)',
       ).toBeGreaterThan(300);
 
       // (3) scoreUpgradeChoice #12 <-> #33 keeps reasonable positive synergy without double-terminal inflation
@@ -64625,6 +64627,91 @@ describe('Playtest Harness Regression Suite', () => {
         simBaseCritical.detonationHitCounts[1],
         '[R108-1 sim C base+#47 control] Shot 2 at dist=81.5 <= 67+16=83 hits BOTH E1 & E2 (2 targets)',
       ).toBe(2);
+
+      // [R111-3] Eliminate #37 fuelAirBlastRadiusMult=1.0 false coverage at live SSOT (67 * 0.95 = 63.65):
+      // (C1) decideCinderlobAim dual-hit midpoint boundary dist=131px (2*63.65=127.3 < 131 <= 2*67=134):
+      //      - Without #37: picks dual-hit midpoint aimX=265.5.
+      //      - With #37 (real 0.95): abandons midpoint -> aims directly at a single target (|aimX - 265.5| > 30).
+      //      - Mutation control (fuelAirBlastRadiusMult=1.0): reverts to midpoint aimX=265.5!
+      const fuelAirMutantBot = vmFactory({ ...liveConsts, fuelAirBlastRadiusMult: 1.0 });
+      const pair131 = [
+        makeAsher({ id: 108141, kind: 'ember-spitter', simX: 200, simY: 360, radius: 16, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 108142, kind: 'ember-spitter', simX: 331, simY: 360, radius: 16, hp: 500, maxHp: 500 }),
+      ];
+      expect(
+        vmBot.decideAim('tactical', 'cinderlob', pair131, []).aimX,
+        '[R111-3 C1 base] dist=131 <= 2*67=134 must pick dual-hit midpoint 265.5',
+      ).toBeCloseTo(265.5, 1);
+      expect(
+        Math.abs(vmBot.decideAim('tactical', 'cinderlob', pair131, ['ballistics-scorch-fuel-air']).aimX - 265.5),
+        '[R111-3 C1 #37 real 0.95] dist=131 > 2*63.65=127.3 must abandon midpoint and aim single target',
+      ).toBeGreaterThan(30);
+      expect(
+        fuelAirMutantBot.decideAim('tactical', 'cinderlob', pair131, ['ballistics-scorch-fuel-air']).aimX,
+        '[R111-3 C1 #37 mutant=1.0 control] mutated 1.0 bot must flip back to midpoint 265.5',
+      ).toBeCloseTo(265.5, 1);
+
+      // (C2) #47 twin-beam-filament diversion sensitivity at dist=131px with real SSOT 0.95 vs mutated 1.0:
+      //      E1@(200,415) (scorch-hexer, id=2, anchored) + E2@(331,415) (ember-spitter, id=1):
+      //      - Real 0.95 bot cannot dual-hit -> base picks E1 (0px from anchor) -> #47 diverts cleanly to E2@(331,415).
+      //      - Mutated 1.0 bot picks midpoint (265.5,415) -> tie-breaks to E2 (id=1, 131px from anchor) -> keeps 265.5!
+      const divert131Scene = [
+        makeAsher({ id: 108144, kind: 'scorch-hexer', simX: 200, simY: 415, radius: 16, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 108143, kind: 'ember-spitter', simX: 331, simY: 415, radius: 16, hp: 500, maxHp: 500 }),
+      ];
+      const ctrlDivertReal = vmBot.createControllerState();
+      ctrlDivertReal.filamentAnchorX = 200;
+      ctrlDivertReal.filamentAnchorY = 415;
+      ctrlDivertReal.filamentAnchorTick = 10;
+      ctrlDivertReal.lastSeenTick = 40;
+      const ctrlDivertMutant = fuelAirMutantBot.createControllerState();
+      ctrlDivertMutant.filamentAnchorX = 200;
+      ctrlDivertMutant.filamentAnchorY = 415;
+      ctrlDivertMutant.filamentAnchorTick = 10;
+      ctrlDivertMutant.lastSeenTick = 40;
+      const fuelAirFilamentCards = ['chassis-twin-beam-filament', 'ballistics-scorch-fuel-air'] as const;
+      expect(
+        vmBot.decideAim('tactical', 'cinderlob', divert131Scene, fuelAirFilamentCards, false, 30, ctrlDivertReal).aimX,
+        '[R111-3 C2 #37+#47 real 0.95] must abandon unreachable midpoint and divert directly to E2@(331,415)',
+      ).toBeCloseTo(331, 1);
+      expect(
+        fuelAirMutantBot.decideAim('tactical', 'cinderlob', divert131Scene, fuelAirFilamentCards, false, 30, ctrlDivertMutant).aimX,
+        '[R111-3 C2 #37+#47 mutant=1.0 control] mutated 1.0 bot falsely keeps midpoint 265.5',
+      ).toBeCloseTo(265.5, 1);
+
+      // (C3) resolveProjectedFirstHitPoint critical anchor reach 63.65+16=79.65 < d=81.5 <= 67+16=83:
+      //      Phase-gate-floor Ashencrown telegraphing ranged_barrage at (281.5,520) is skipped as mortar anchor,
+      //      leaving E_anchor@(200,520) (radius=16, dist=81.5px):
+      //      - Real 0.95 bot: 81.5 > 79.65 -> E_anchor outside blast -> pendingAimHitX falls back to 281.5.
+      //      - Mutated 1.0 bot: 81.5 <= 83 -> E_anchor inside blast -> pendingAimHitX snaps to 200!
+      const anchor815Scene = [
+        makeAsher({
+          id: 108145,
+          kind: 'tidebringer-ashencrown',
+          isBoss: true,
+          formIndex: 1,
+          simX: 281.5,
+          simY: 520,
+          radius: 44,
+          hp: Math.ceil(4500 * 0.66),
+          maxHp: 4500,
+          shield: 0,
+          telegraphKind: 'ranged_barrage',
+        }),
+        makeAsher({ id: 108146, kind: 'ember-spitter', simX: 200, simY: 520, radius: 16, hp: 500, maxHp: 500 }),
+      ];
+      const ctrlAnchorReal = vmBot.createControllerState();
+      vmBot.decideAim('tactical', 'cinderlob', anchor815Scene, fuelAirFilamentCards, false, 0, ctrlAnchorReal);
+      expect(
+        ctrlAnchorReal.pendingAimHitX,
+        '[R111-3 C3 #37 real 0.95] d=81.5 > 63.65+16=79.65 excludes E_anchor -> fallback pendingAimHitX=281.5',
+      ).toBeCloseTo(281.5, 1);
+      const ctrlAnchorMutant = fuelAirMutantBot.createControllerState();
+      fuelAirMutantBot.decideAim('tactical', 'cinderlob', anchor815Scene, fuelAirFilamentCards, false, 0, ctrlAnchorMutant);
+      expect(
+        ctrlAnchorMutant.pendingAimHitX,
+        '[R111-3 C3 #37 mutant=1.0 control] d=81.5 <= 67+16=83 includes E_anchor -> snaps pendingAimHitX=200',
+      ).toBeCloseTo(200, 1);
 
       // Case D: Real 60Hz stepSim with naturally moving ember-spitters approaching stopY=325 (NO coordinate pinning!):
       //         D1: E1@(200, 300) + E2@(290, 300) both move naturally at 127.5px/s and park at stopY=325.
@@ -66651,6 +66738,625 @@ describe('Playtest Harness Regression Suite', () => {
         expect(holdTicks, `[R109-5 sim] ${tid} ${cards.join('+')} must NOT stall 21t cease-fire`).toBeLessThan(10);
         expect(shots, `[R109-5 sim] ${tid} ${cards.join('+')} must sustain continuous gunfire`).toBeGreaterThanOrEqual(2);
       }
+    });
+  });
+
+  describe('76. Bot Wave B3C-10A: R111-1 (#33 Kill-Pierce Refund Cascade), R111-2 (cinderlob #47 Phase-Gate Floor Skip & #24 turretReachCap), & R111-3 (#37 Real Coverage)', () => {
+    const FULL_60_CARDS = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH3A_EXPANSION_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+    ] as const;
+
+    it('[R111-1] models #33 killPierceRefund=2 cascade to 2nd terminal crit at k=4 across real 60Hz stepSim and decidePiercingRayAim', () => {
+      // (1) Real 60Hz stepSim proof on ashlance + #12 + #33 with killable draggerHp=120:
+      //     Ray A (BOSS@k=4): k=2 kills dragger(120) -> refunds +2 pierce -> k=4 BOSS receives 2nd 135% terminal crit
+      //     (Boss dmg ~189.095 > 145.932, total dmg ~502.067 > 312.972, +1 kill vs Ray B BOSS@k=2)!
+      const runCascadeSim = (bossIdx: 2 | 4, extraCards: readonly string[]) => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+        const sim = createSimState(20261111, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        for (const cid of extraCards) {
+          expect(applyUpgradeCard(sim, cid, FULL_60_CARDS)).toBe(true);
+        }
+        sim.cardMods.longRangeFarCritBonus = 0;
+        sim.turret.spec = { ...sim.turret.spec, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+        sim.turret.heat = 0;
+        sim.turret.throttleTier = 1;
+
+        const ys = [350, 310, 270, 230, 190] as const; // dists 510..670px > 487.5px
+        const targets = ys.map((y, idx) => {
+          const a = spawnAsherFromSpec(sim, makeDataAsherSpec('ash-dragger', 8), TURRET_X, [], y);
+          a.hp = idx === bossIdx ? 5000 : 120;
+          a.maxHp = a.hp;
+          a.shield = 0;
+          a.maxShield = 0;
+          a.armor = 0;
+          a.hardness = 0;
+          a.speed = 0;
+          a.vy = 0;
+          a.kbResist = 1;
+          if (idx === bossIdx) {
+            a.isBoss = true;
+            a.entranceComplete = true;
+          }
+          return a;
+        });
+
+        let bossDamage = 0;
+        let totalDamage = 0;
+        const crits = [false, false, false, false, false];
+        for (let t = 0; t < 60; t += 1) {
+          const evs = stepSim(sim, { aimX: TURRET_X, aimY: ys[4], holdFire: t === 0, throttleTier: 1 });
+          for (const ev of evs) {
+            if (ev.type === 'hit') {
+              const idx = targets.findIndex((a) => a.id === ev.targetId);
+              if (idx >= 0) {
+                totalDamage += ev.damage;
+                if (idx === bossIdx) bossDamage += ev.damage;
+                if (ev.isCrit) crits[idx] = true;
+              }
+            }
+          }
+        }
+        const kills = targets.filter((a) => a.hp <= 0).length;
+        return { bossDamage, totalDamage, kills, crits };
+      };
+
+      const simA = runCascadeSim(4, ['ballistics-sniper-horizon', 'ballistics-terminal-execution']);
+      const simB = runCascadeSim(2, ['ballistics-sniper-horizon', 'ballistics-terminal-execution']);
+      expect(simA.crits[2], '[R111-1 sim Ray A] k=2 dragger receives 1st #33 terminal crit & dies').toBe(true);
+      expect(simA.crits[4], '[R111-1 sim Ray A] k=4 BOSS receives cascaded 2nd #33 terminal crit').toBe(true);
+      expect(simA.bossDamage, '[R111-1 sim Ray A] BOSS@k=4 takes ~189.095').toBeCloseTo(189.095, 2);
+      expect(simB.bossDamage, '[R111-1 sim Ray B] BOSS@k=2 takes ~145.932').toBeCloseTo(145.932, 2);
+      expect(simA.totalDamage, '[R111-1 sim Ray A] total dmg ~502.067').toBeCloseTo(502.067, 1);
+      expect(simB.totalDamage, '[R111-1 sim Ray B] total dmg ~312.972').toBeCloseTo(312.972, 1);
+      expect(simA.kills, '[R111-1 sim Ray A] kills k=2 dragger (+1 kill vs Ray B)').toBe(simB.kills + 1);
+
+      const simTermOnlyA = runCascadeSim(4, ['ballistics-terminal-execution']);
+      const simTermOnlyB = runCascadeSim(2, ['ballistics-terminal-execution']);
+      expect(simTermOnlyA.crits[2], '[R111-1 sim #33-only Ray A] k=2 terminal kill triggers refund').toBe(true);
+      expect(simTermOnlyA.crits[4], '[R111-1 sim #33-only Ray A] k=4 BOSS gets 2nd terminal crit').toBe(true);
+      expect(simTermOnlyA.bossDamage).toBeGreaterThan(simTermOnlyB.bossDamage + 30);
+      expect(simTermOnlyA.totalDamage).toBeGreaterThan(simTermOnlyB.totalDamage + 120);
+
+      // (2) Blank-VM bot-policy decidePiercingRayAim: symmetric Ray A (left, BOSS@k=4) vs Ray B (right, BOSS@k=2)
+      const liveConsts = readLiveBotCardConstants();
+      expect(liveConsts.terminalKillPierceRefund).toBe(2);
+      expect(liveConsts.terminalMaxRefundsPerProjectile).toBe(2);
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext(Object.create(null)),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(liveConsts);
+      const vmBotBonus2 = vmFactory({ ...liveConsts, sniperFarPierceBonus: 2 });
+      const vmBotNoRefund = vmFactory({ ...liveConsts, terminalMaxRefundsPerProjectile: 0 });
+      expect(vmBot.CARD_CONSTANTS.terminalKillPierceRefund).toBe(2);
+      expect(vmBot.CARD_CONSTANTS.terminalMaxRefundsPerProjectile).toBe(2);
+      expect(Object.is(vmBotNoRefund.CARD_CONSTANTS.terminalMaxRefundsPerProjectile, 0)).toBe(true);
+
+      // Defensive sanitization for terminalKillPierceRefund & terminalMaxRefundsPerProjectile
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, 0] as const) {
+        expect(
+          vmFactory({ ...liveConsts, terminalKillPierceRefund: bad }).CARD_CONSTANTS.terminalKillPierceRefund,
+          `[R111-1 sanitize refund=${String(bad)}]`,
+        ).toBe(2);
+      }
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1] as const) {
+        expect(
+          vmFactory({ ...liveConsts, terminalMaxRefundsPerProjectile: bad }).CARD_CONSTANTS
+            .terminalMaxRefundsPerProjectile,
+          `[R111-1 sanitize maxRefunds=${String(bad)}]`,
+        ).toBe(2);
+      }
+      expect(vmFactory({ ...liveConsts, terminalKillPierceRefund: 999 }).CARD_CONSTANTS.terminalKillPierceRefund).toBe(100);
+      expect(
+        vmFactory({ ...liveConsts, terminalMaxRefundsPerProjectile: 999 }).CARD_CONSTANTS
+          .terminalMaxRefundsPerProjectile,
+      ).toBe(100);
+
+      const mkRayPoint = (dirX: number, dirY: number, dist: number): { readonly x: number; readonly y: number } => ({
+        x: TURRET_X + dirX * dist,
+        y: TURRET_Y + dirY * dist,
+      });
+      const leftLen = Math.hypot(-110, -560);
+      const lDx = -110 / leftLen;
+      const lDy = -560 / leftLen;
+      const rightLen = Math.hypot(110, -560);
+      const rDx = 110 / rightLen;
+      const rDy = -560 / rightLen;
+      const lPts = [510, 560, 610, 660, 710].map((d) => mkRayPoint(lDx, lDy, d));
+      const rPts = [510, 560, 610, 660, 710].map((d) => mkRayPoint(rDx, rDy, d));
+
+      const rayA = [
+        makeAsher({ id: 111101, kind: 'ash-dragger', simX: lPts[0]!.x, simY: lPts[0]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 111102, kind: 'ash-dragger', simX: lPts[1]!.x, simY: lPts[1]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 111103, kind: 'ash-dragger', simX: lPts[2]!.x, simY: lPts[2]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 111104, kind: 'ash-dragger', simX: lPts[3]!.x, simY: lPts[3]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 111105, kind: 'ash-dragger', isBoss: true, simX: lPts[4]!.x, simY: lPts[4]!.y, hp: 5000, maxHp: 5000 }),
+      ];
+      const rayB = [
+        makeAsher({ id: 111106, kind: 'ash-dragger', simX: rPts[0]!.x, simY: rPts[0]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 111107, kind: 'ash-dragger', simX: rPts[1]!.x, simY: rPts[1]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 111108, kind: 'ash-dragger', isBoss: true, simX: rPts[2]!.x, simY: rPts[2]!.y, hp: 5000, maxHp: 5000 }),
+        makeAsher({ id: 111109, kind: 'ash-dragger', simX: rPts[3]!.x, simY: rPts[3]!.y, hp: 120, maxHp: 120 }),
+        makeAsher({ id: 111110, kind: 'ash-dragger', simX: rPts[4]!.x, simY: rPts[4]!.y, hp: 120, maxHp: 120 }),
+      ];
+
+      for (const [label, turretId, cards] of [
+        ['ashlance+#12+#33', 'ashlance', ['ballistics-sniper-horizon', 'ballistics-terminal-execution']],
+        ['ridgebreaker+#12+#33', 'ridgebreaker', ['ballistics-sniper-horizon', 'ballistics-terminal-execution']],
+        ['ashlance+#33', 'ashlance', ['ballistics-terminal-execution']],
+      ] as const) {
+        expect(
+          vmBot.decideAim('tactical', turretId, [...rayA, ...rayB], cards).aimX,
+          `[R111-1 ${label} A-first] kill-refund cascade must pick Ray A (BOSS@k=4 < 240)`,
+        ).toBeLessThan(240);
+        expect(
+          vmBot.decideAim('tactical', turretId, [...rayB, ...rayA], cards).aimX,
+          `[R111-1 ${label} B-first] kill-refund cascade must pick Ray A (BOSS@k=4 < 240)`,
+        ).toBeLessThan(240);
+      }
+      // Bonus=2 with killable draggerHp=120 also picks Ray A (2nd terminal crit on BOSS@k=4)
+      expect(
+        vmBotBonus2.decideAim(
+          'tactical',
+          'ashlance',
+          [...rayA, ...rayB],
+          ['ballistics-sniper-horizon', 'ballistics-terminal-execution'],
+        ).aimX,
+        '[R111-1 bonus=2 killable] ashlance+#12(bonus=2)+#33 must pick Ray A (BOSS@k=4 < 240)',
+      ).toBeLessThan(240);
+      // Mutation control: disabling kill refunds (terminalMaxRefundsPerProjectile=0) flips back to Ray B (BOSS@k=2 > 300)
+      expect(
+        vmBotNoRefund.decideAim(
+          'tactical',
+          'ashlance',
+          [...rayA, ...rayB],
+          ['ballistics-sniper-horizon', 'ballistics-terminal-execution'],
+        ).aimX,
+        '[R111-1 mutant maxRefunds=0] disabling #33 refund must revert to Ray B (BOSS@k=2 > 300)',
+      ).toBeGreaterThan(300);
+    });
+
+    it('[R111-2] skips phase-gate-floor Bosses in cinderlob #47 mortar anchor & candidate evaluation across real 60Hz stepSim (Ashencrown + Ironspine)', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext(Object.create(null)),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(liveConsts);
+
+      const runPhaseGateFloorMortarSim = (
+        tidebringerId: 'tidebringer-ashencrown' | 'tidebringer-ironspine',
+        startTide: number,
+        floorRatio: number,
+      ) => {
+        const cards = ['chassis-twin-beam-filament'] as const;
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.cinderlob);
+        const sim = createSimState(20261112, {
+          ...adapted,
+          startTide,
+          enableUpgrades: false,
+          maxHp: adapted.maxHp * 20,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tideState.pendingSpawns.length = 0;
+        sim.ashers.length = 0;
+        expect(applyUpgradeCard(sim, 'chassis-twin-beam-filament', FULL_60_CARDS)).toBe(true);
+        sim.turret.spec = {
+          ...sim.turret.spec,
+          spreadRad: 0,
+          heatSpreadRad: 0,
+          critChance: 0,
+          knockback: 0,
+        };
+        sim.turret.heat = 0;
+        sim.turret.throttleTier = 1;
+
+        const boss = spawnAsherFromSpec(sim, makeTidebringerSpec(TIDEBRINGER_BY_ID[tidebringerId], 1), 240, [], 521);
+        boss.entranceComplete = true;
+        boss.formIndex = 1;
+        boss.shield = 0;
+        boss.maxShield = 0;
+        const floorHp = Math.ceil(boss.maxHp * floorRatio);
+        boss.hp = floorHp;
+        boss.speed = 0;
+        boss.vy = 0;
+        boss.kbResist = 1;
+        boss.phaseTransitionTicks = 0;
+        boss.telegraphKind = null;
+        boss.telegraphTicksLeft = 0;
+        boss.summonCooldownTicks = 9999;
+        expect(isTidebringerAtPhaseGateFloor(boss), `[R111-2 precondition] ${tidebringerId} at phase-gate floor`).toBe(true);
+
+        const e1 = spawnAsherFromSpec(sim, makeDataAsherSpec('scorch-hexer', startTide), 200, [], 520);
+        const e2 = spawnAsherFromSpec(sim, makeDataAsherSpec('ember-spitter', startTide), 350, [], 520);
+        for (const e of [e1, e2]) {
+          e.hp = 500_000;
+          e.maxHp = 500_000;
+          e.shield = 0;
+          e.maxShield = 0;
+          e.armor = 0;
+          e.hardness = 0;
+          e.speed = 0;
+          e.vy = 0;
+          e.kbResist = 1;
+          e.radius = 16;
+        }
+
+        const ctrl = vmBot.createControllerState();
+        const penalizedAfterVolley: boolean[] = [];
+        const escortDetonationDamages: number[] = [];
+        let filamentSpawns = 0;
+
+        for (let t = 0; t < 200; t += 1) {
+          sim.turret.heat = Math.min(sim.turret.heat, 30);
+          sim.turret.overheated = false;
+          boss.x = 240;
+          boss.y = 521;
+          boss.formIndex = 1;
+          boss.shield = 0;
+          boss.hp = floorHp;
+          boss.phaseTransitionTicks = 0;
+          boss.telegraphKind = null;
+          boss.telegraphTicksLeft = 0;
+          boss.summonCooldownTicks = 9999;
+          e1.x = 200;
+          e1.y = 520;
+          e1.hp = 500_000;
+          e2.x = 350;
+          e2.y = 520;
+          e2.hp = 500_000;
+
+          const snaps: TelemetryAsherSnapshot[] = [
+            makeAsher({
+              id: boss.id,
+              kind: boss.kind,
+              name: boss.name,
+              isBoss: true,
+              formIndex: boss.formIndex,
+              simX: boss.x,
+              simY: boss.y,
+              radius: boss.radius,
+              hp: boss.hp,
+              maxHp: boss.maxHp,
+              shield: boss.shield,
+            }),
+            makeAsher({
+              id: e1.id,
+              kind: 'scorch-hexer',
+              simX: e1.x,
+              simY: e1.y,
+              radius: e1.radius,
+              hp: e1.hp,
+              maxHp: e1.maxHp,
+            }),
+            makeAsher({
+              id: e2.id,
+              kind: 'ember-spitter',
+              simX: e2.x,
+              simY: e2.y,
+              radius: e2.radius,
+              hp: e2.hp,
+              maxHp: e2.maxHp,
+            }),
+          ];
+          const idleTicksSinceShot =
+            ctrl.lastShotTick >= 0 && sim.tick >= ctrl.lastShotTick ? sim.tick - ctrl.lastShotTick : sim.tick;
+          const aim = vmBot.decideAim(
+            'tactical',
+            'cinderlob',
+            snaps,
+            cards,
+            sim.turret.inRedlineZone,
+            idleTicksSinceShot,
+            ctrl,
+            sim.turret.shotsFired,
+            sim.turret.heat / sim.turret.spec.maxHeat,
+          );
+          vmBot.decideThrottleAction(
+            'tactical',
+            'cinderlob',
+            {
+              tick: sim.tick,
+              tide: startTide,
+              hitstopMs: 0,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: aim.hasEngageable,
+              aimHoldFire: aim.holdFire,
+              aimX: aim.aimX,
+              aimY: aim.aimY,
+              ashers: snaps,
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            ctrl,
+            cards,
+          );
+          const evs = stepSim(sim, { aimX: aim.aimX, aimY: aim.aimY, holdFire: true, throttleTier: 1 });
+          let tickDirectDmg = 0;
+          for (const ev of evs) {
+            if (ev.type === 'filament_spawn') filamentSpawns += 1;
+            if (ev.type === 'hit' && ev.targetId !== boss.id && ev.damage >= 40) {
+              tickDirectDmg = Math.max(tickDirectDmg, ev.damage);
+            }
+          }
+          if (tickDirectDmg > 0) {
+            escortDetonationDamages.push(tickDirectDmg);
+            penalizedAfterVolley.push(sim.expansionMods?.filamentLastVolleyPenalized === true);
+          }
+        }
+        return { penalizedAfterVolley, escortDetonationDamages, filamentSpawns };
+      };
+
+      const ashenSim = runPhaseGateFloorMortarSim('tidebringer-ashencrown', 20, 0.66);
+      expect(ashenSim.penalizedAfterVolley.length, '[R111-2 Ashencrown] >= 3 mortar detonations').toBeGreaterThanOrEqual(3);
+      expect(ashenSim.penalizedAfterVolley[1], '[R111-2 Ashencrown] Shot 2 MUST avoid 0.80x same-spot tax').toBe(false);
+      expect(ashenSim.penalizedAfterVolley[2], '[R111-2 Ashencrown] Shot 3 MUST avoid 0.80x same-spot tax').toBe(false);
+      expect(ashenSim.filamentSpawns, '[R111-2 Ashencrown] MUST spawn >= 2 twin-beam filaments').toBeGreaterThanOrEqual(2);
+
+      const ironSim = runPhaseGateFloorMortarSim('tidebringer-ironspine', 10, 0.65);
+      expect(ironSim.penalizedAfterVolley.length, '[R111-2 Ironspine] >= 3 mortar detonations').toBeGreaterThanOrEqual(3);
+      expect(ironSim.penalizedAfterVolley[1], '[R111-2 Ironspine] Shot 2 MUST avoid 0.80x same-spot tax').toBe(false);
+      expect(ironSim.penalizedAfterVolley[2], '[R111-2 Ironspine] Shot 3 MUST avoid 0.80x same-spot tax').toBe(false);
+      expect(ironSim.filamentSpawns, '[R111-2 Ironspine] MUST spawn >= 2 twin-beam filaments').toBeGreaterThanOrEqual(2);
+
+      // Unit guardrails for isTidebringerAtPhaseGateFloorSnapshot & candidate filtering:
+      // (a) Isolated phase-gate-floor Boss candidate must be skipped in favor of real non-floor escort E2
+      const isolatedFloorScene = [
+        makeAsher({ id: 111201, kind: 'ember-spitter', simX: 200, simY: 520, radius: 16, hp: 500, maxHp: 500 }),
+        makeAsher({
+          id: 111202,
+          kind: 'tidebringer-ashencrown',
+          isBoss: true,
+          formIndex: 1,
+          simX: 295,
+          simY: 520,
+          radius: 44,
+          hp: Math.ceil(4500 * 0.66),
+          maxHp: 4500,
+          shield: 0,
+        }),
+        makeAsher({ id: 111203, kind: 'ash-dragger', simX: 350, simY: 520, radius: 16, hp: 500, maxHp: 500 }),
+      ];
+      const ctrlIso = vmBot.createControllerState();
+      ctrlIso.filamentAnchorX = 200;
+      ctrlIso.filamentAnchorY = 520;
+      ctrlIso.filamentAnchorTick = 10;
+      ctrlIso.lastSeenTick = 40;
+      const isoAim = vmBot.decideAim(
+        'tactical',
+        'cinderlob',
+        isolatedFloorScene,
+        ['chassis-twin-beam-filament'],
+        false,
+        30,
+        ctrlIso,
+      );
+      expect(
+        isoAim.aimX,
+        '[R111-2 isolated floor Boss] must skip 0-dmg floor Boss@(295) and divert to real E2@(350)',
+      ).toBeCloseTo(350, 1);
+      expect(ctrlIso.pendingAimHitX).toBeCloseTo(350, 1);
+
+      // (b) Boss with shield > 0, hp > floor, or final formIndex=3 is NOT at phase-gate floor -> stays anchorable
+      for (const [label, bossPatch] of [
+        ['shield>0', { shield: 50, hp: Math.ceil(4500 * 0.66), formIndex: 1 }],
+        ['hp=floor+1', { shield: 0, hp: Math.ceil(4500 * 0.66) + 1, formIndex: 1 }],
+        ['final formIndex=3', { shield: 0, hp: 100, formIndex: 3 }],
+      ] as const) {
+        const nonFloorScene = [
+          makeAsher({
+            id: 111211,
+            kind: 'tidebringer-ashencrown',
+            isBoss: true,
+            simX: 240,
+            simY: 521,
+            radius: 44,
+            maxHp: 4500,
+            ...bossPatch,
+          }),
+          makeAsher({ id: 111212, kind: 'scorch-hexer', simX: 200, simY: 520, radius: 16, hp: 500, maxHp: 500 }),
+        ];
+        const ctrlNonFloor = vmBot.createControllerState();
+        vmBot.decideAim(
+          'tactical',
+          'cinderlob',
+          nonFloorScene,
+          ['chassis-twin-beam-filament'],
+          false,
+          0,
+          ctrlNonFloor,
+        );
+        expect(
+          ctrlNonFloor.pendingAimHitX,
+          `[R111-2 non-floor ${label}] Boss must remain eligible mortar anchor (240, NOT skipped to 200)`,
+        ).toBeCloseTo(240, 1);
+      }
+
+      // (c) SSOT tidebringerPhaseHpThresholdRatios matches TIDEBRINGER_BY_ID 1:1 & sanitizes hostile keys
+      for (const [tbId, def] of Object.entries(TIDEBRINGER_BY_ID)) {
+        expect(liveConsts.tidebringerPhaseHpThresholdRatios[tbId]).toEqual(
+          def.phases.map((p) => p.hpThresholdRatio),
+        );
+        expect(vmBot.CARD_CONSTANTS.tidebringerPhaseHpThresholdRatios[tbId]).toEqual(
+          def.phases.map((p) => p.hpThresholdRatio),
+        );
+      }
+      const hostilePhaseBot = vmFactory({
+        ...liveConsts,
+        tidebringerPhaseHpThresholdRatios: {
+          'tidebringer-ironspine': [1, 0.7, Number.NaN, -0.5, 2],
+          constructor: [1, 0.5],
+        },
+      });
+      expect(hostilePhaseBot.CARD_CONSTANTS.tidebringerPhaseHpThresholdRatios['tidebringer-ironspine']).toEqual([
+        1, 0.7,
+      ]);
+      expect(
+        Object.prototype.hasOwnProperty.call(
+          hostilePhaseBot.CARD_CONSTANTS.tidebringerPhaseHpThresholdRatios,
+          'constructor',
+        ),
+      ).toBe(false);
+    });
+
+    it('[R111-2 / @tide-core R162-2.3] aligns #24 turretReachCap in resolveAsherStopY & estimateAsherWorldSpeed with src/sim/cardsExpansion.ts across mawbore vs cinderlob', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext(Object.create(null)),
+      ) as typeof createBotPolicyRuntime;
+      const vmDefaultBot = vmFactory();
+      const vmLiveBot = vmFactory(liveConsts);
+
+      // (1) Blank-VM 116-key SSOT parity including turretBaseRange
+      expect(Object.keys(liveConsts)).toHaveLength(116);
+      expect(Object.keys(vmDefaultBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
+      expect(Object.keys(vmLiveBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
+      for (const [tid, tdef] of Object.entries(TURRET_BY_ID)) {
+        expect(liveConsts.turretBaseRange[tid]).toBe(tdef.stats.range);
+        expect(vmDefaultBot.CARD_CONSTANTS.turretBaseRange[tid]).toBe(tdef.stats.range);
+      }
+
+      // (2) Exact 1:1 parity against src/sim/cardsExpansion.ts computeStormPylonSpitterStopRangeExpansion
+      //     across live ranges (mawbore=760, cinderlob=920, ashrain=860, tidereel=900, ashlance=980, ridgebreaker=980)
+      //     and synthetic short range (mawbore=740, cinderlob=580) under bonus=40 & bonus=300 road units
+      const unlockedCatalog = FULL_60_CARDS.map((card) => ({
+        ...card,
+        draftPolicy: { ...card.draftPolicy, excludedTurrets: [] as readonly TurretId[] },
+      }));
+      const checkParity = (
+        turretId: TurretId,
+        kind: 'ember-spitter' | 'scorch-hexer',
+        radius: number,
+        bonusRoadUnits: number,
+        rangeOverride?: number,
+      ): number => {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+        const sim = createSimState(20261623, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: unlockedCatalog,
+        });
+        sim.tide = 8;
+        expect(applyUpgradeCard(sim, 'tide-storm-pylon-surge', unlockedCatalog)).toBe(true);
+        sim.expansionMods!.stormPylonSpitterRangeBonusRoadUnits = bonusRoadUnits;
+        if (rangeOverride !== undefined) {
+          sim.turret.spec = { ...sim.turret.spec, range: rangeOverride };
+        }
+        const baseStopRange = kind === 'ember-spitter' ? 660 * ROAD_TO_WORLD_SCALE : 540 * ROAD_TO_WORLD_SCALE;
+        const simStopRange = computeStormPylonSpitterStopRangeExpansion(sim, baseStopRange, radius);
+        const simStopY = sim.world.defenseLineY - simStopRange;
+
+        const bot = vmFactory({
+          ...liveConsts,
+          stormPylonSpitterRangeBonusRoadUnits: bonusRoadUnits,
+          ...(rangeOverride !== undefined
+            ? { turretBaseRange: { ...liveConsts.turretBaseRange, [turretId]: rangeOverride } }
+            : {}),
+        });
+        const snap = makeAsher({ id: 162301, kind, simX: 270, simY: 120, radius });
+        const botStopY = bot.resolveAsherStopY(snap, ['tide-storm-pylon-surge'], turretId);
+        expect(
+          botStopY,
+          `[R162-2.3 parity ${turretId} ${kind} r=${radius} bonus=${bonusRoadUnits} range=${rangeOverride ?? TURRET_BY_ID[turretId].stats.range}]`,
+        ).toBeCloseTo(simStopY, 4);
+        return botStopY;
+      };
+
+      // Live ranges with max bonus=300: mawbore (range=760) clamps tighter than cinderlob (range=920)
+      const mawboreLiveStopY = checkParity('mawbore', 'ember-spitter', 14, 300);
+      const cinderlobLiveStopY = checkParity('cinderlob', 'ember-spitter', 14, 300);
+      expect(cinderlobLiveStopY, '[R162-2.3 cinderlob range=920 bonus=300] full 325-225=100').toBeCloseTo(100, 4);
+      expect(mawboreLiveStopY, '[R162-2.3 mawbore range=760 bonus=300] clamped by turretReachCap > 140').toBeGreaterThan(
+        140,
+      );
+      expect(mawboreLiveStopY).toBeGreaterThan(cinderlobLiveStopY + 35);
+
+      // Synthetic mawbore range=740 (explicit R162-2.3 benchmark) clamps even tighter (~161.25 vs 100)
+      const mawbore740StopY = checkParity('mawbore', 'ember-spitter', 14, 300, 740);
+      expect(mawbore740StopY).toBeGreaterThan(160);
+      checkParity('mawbore', 'scorch-hexer', 16, 300, 740);
+      checkParity('cinderlob', 'scorch-hexer', 16, 300);
+      checkParity('cinderlob', 'ember-spitter', 16, 40);
+      checkParity('ashrain', 'ember-spitter', 14, 300);
+      checkParity('tidereel', 'ember-spitter', 14, 300);
+      checkParity('ashlance', 'ember-spitter', 14, 300);
+      checkParity('ridgebreaker', 'ember-spitter', 14, 300);
+
+      // Ultra-short turret range=580 -> turretReachCap < baseStopRangePx -> stopY stays at base 325 (0 bonus)
+      const short580StopY = checkParity('cinderlob', 'ember-spitter', 14, 40, 580);
+      expect(short580StopY).toBeCloseTo(325, 4);
+
+      // Behavioral verification: estimateAsherWorldSpeed & cinderlob decideAim honor turretReachCap
+      const maxBonusBot = vmFactory({ ...liveConsts, stormPylonSpitterRangeBonusRoadUnits: 300 });
+      const spitter142 = makeAsher({ id: 162311, kind: 'ember-spitter', simX: 270, simY: 142, radius: 14 });
+      const spitter120 = makeAsher({ id: 162312, kind: 'ember-spitter', simX: 270, simY: 120, radius: 14 });
+      expect(
+        maxBonusBot.estimateAsherWorldSpeed(spitter142, ['tide-storm-pylon-surge'], 0, true, 'mawbore'),
+        '[R162-2.3 mawbore] y=142 >= mawbore stopY~140.45 -> parked (speed=0)',
+      ).toBe(0);
+      expect(
+        maxBonusBot.estimateAsherWorldSpeed(spitter120, ['tide-storm-pylon-surge'], 0, true, 'mawbore'),
+        '[R162-2.3 mawbore] y=120 < mawbore stopY~140.45 -> still marching (speed=127.5)',
+      ).toBeCloseTo(127.5, 4);
+      expect(
+        maxBonusBot.estimateAsherWorldSpeed(spitter120, ['tide-storm-pylon-surge'], 0, true, 'cinderlob'),
+        '[R162-2.3 cinderlob] y=120 >= cinderlob stopY=100 -> parked (speed=0)',
+      ).toBe(0);
+
+      // Synthetic short-range cinderlob (range=580): ember-spitter at y=296 marches to 325 (NOT stopped at 295!)
+      const shortCinderBot = vmFactory({
+        ...liveConsts,
+        turretBaseRange: { ...liveConsts.turretBaseRange, cinderlob: 580 },
+      });
+      const spitter296 = makeAsher({ id: 162313, kind: 'ember-spitter', simX: 200, simY: 296, radius: 14 });
+      expect(
+        vmLiveBot.decideAim('tactical', 'cinderlob', [spitter296], ['tide-storm-pylon-surge']).aimY,
+        '[R162-2.3 live cinderlob range=920] spitter@296 >= stopY=295 stays at 296',
+      ).toBeCloseTo(296, 1);
+      expect(
+        shortCinderBot.decideAim('tactical', 'cinderlob', [spitter296], ['tide-storm-pylon-surge']).aimY,
+        '[R162-2.3 short cinderlob range=580] turretReachCap clamps stopY=325 -> leads moving spitter@296 to 325',
+      ).toBeCloseTo(325, 1);
+
+      // Browser harness script embeds all 4 new SSOT keys cleanly
+      const harnessScript = buildBrowserHarnessScript({
+        mode: 'normal',
+        turretId: 'cinderlob',
+        policy: 'tactical',
+        maxFrames: 60,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+        metaSeed: {
+          primaryKey: 'ashtide_meta_v2',
+          backupKey: 'ashtide_meta_v2_backup',
+          serializedEnvelope: '{}',
+          selectedTurretId: 'cinderlob',
+          checksum: 'b3c-10a-checksum',
+        },
+      });
+      expect(() => new Script(harnessScript)).not.toThrow();
+      expect(harnessScript).toContain('"terminalKillPierceRefund":2');
+      expect(harnessScript).toContain('"terminalMaxRefundsPerProjectile":2');
+      expect(harnessScript).toContain('"turretBaseRange":{');
+      expect(harnessScript).toContain('"tidebringerPhaseHpThresholdRatios":{');
     });
   });
 });

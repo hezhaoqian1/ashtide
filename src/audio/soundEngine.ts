@@ -1294,6 +1294,8 @@ export class ProceduralSoundEngine {
   private roadR = DEFAULT_SPATIAL_ROAD_RIGHT;
   private nextVoicePan = 0;
   private ovrHits = 0;
+  private fabHits = 0;
+  private blkHits = 0;
 
   private isUnlocked = false;
   private unlTok = 0;
@@ -2169,6 +2171,16 @@ export class ProceduralSoundEngine {
     let bestOverkillRadius = Number.NaN;
     let bestOverkillRadiusRank = -1;
     let bestOverkillX = Number.NaN;
+    let hasFuelAirBlast = false;
+    let bestFuelAirHitCount = 0;
+    let bestFuelAirRadius = Number.NaN;
+    let bestFuelAirRadiusRank = -1;
+    let bestFuelAirX = Number.NaN;
+    let hasBulwarkSlam = false;
+    let bestBulwarkHitCount = 0;
+    let bestBulwarkRadius = Number.NaN;
+    let bestBulwarkRadiusRank = -1;
+    let bestBulwarkX = Number.NaN;
     let bossInterruptVariantRank: 0 | 1 | 2 | 3 = 0;
     let hasBossInterruptBackfireShield = false;
     let maxBossInterruptBackfireShield = 0;
@@ -2550,10 +2562,11 @@ export class ProceduralSoundEngine {
               event.hitCount >= 4
                 ? Math.min(7, Math.trunc(event.hitCount))
                 : 0;
-            const okRadiusRank =
-              isFiniteNum(okRadius) && okRadius > 0
+            const okRadiusRank = isFiniteNum(okRadius)
+              ? okRadius > 0
                 ? clampFiniteRange(okRadius, 40, 180, 90)
-                : -1;
+                : 0
+              : -1;
             if (!hasOverkillBlast) {
               hasOverkillBlast = true;
               bestOverkillHitCount = okHitCount;
@@ -2616,12 +2629,76 @@ export class ProceduralSoundEngine {
           case 'quench_cone':
             coalesceSlot(sc, 2, event.ventedHeat, event.x);
             break;
-          case 'fuel_air_blast':
-            coalesceSlot(sc, 3, event.radiusPx, event.x);
+          case 'fuel_air_blast': {
+            const fabX = typeof event.x === 'number' ? event.x : Number.NaN;
+            const fabRadius = typeof event.radiusPx === 'number' ? event.radiusPx : Number.NaN;
+            const fabHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount >= 4
+                ? Math.min(7, Math.trunc(event.hitCount))
+                : 0;
+            const fabRadiusRank = isFiniteNum(fabRadius)
+              ? fabRadius > 0
+                ? clampFiniteRange(fabRadius, 60, 190, 115)
+                : 0
+              : -1;
+            if (!hasFuelAirBlast) {
+              hasFuelAirBlast = true;
+              bestFuelAirHitCount = fabHitCount;
+              bestFuelAirRadius = fabRadius;
+              bestFuelAirRadiusRank = fabRadiusRank;
+              bestFuelAirX = fabX;
+            } else if (
+              fabHitCount > bestFuelAirHitCount ||
+              (fabHitCount === bestFuelAirHitCount && fabRadiusRank > bestFuelAirRadiusRank)
+            ) {
+              bestFuelAirHitCount = fabHitCount;
+              bestFuelAirRadius = fabRadius;
+              bestFuelAirRadiusRank = fabRadiusRank;
+              if (isFiniteNum(fabX) || !isFiniteNum(bestFuelAirX)) {
+                bestFuelAirX = fabX;
+              }
+            } else if (!isFiniteNum(bestFuelAirX) && isFiniteNum(fabX)) {
+              bestFuelAirX = fabX;
+            }
             break;
-          case 'bulwark_slam':
-            coalesceSlot(sc, 4, event.radiusPx, event.x);
+          }
+          case 'bulwark_slam': {
+            const blkX = typeof event.x === 'number' ? event.x : Number.NaN;
+            const blkRadius = typeof event.radiusPx === 'number' ? event.radiusPx : Number.NaN;
+            const blkHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount >= 6
+                ? Math.min(9, Math.trunc(event.hitCount))
+                : 0;
+            const blkRadiusRank = isFiniteNum(blkRadius)
+              ? blkRadius > 0
+                ? clampFiniteRange(blkRadius, 70, 200, 130)
+                : 0
+              : -1;
+            if (!hasBulwarkSlam) {
+              hasBulwarkSlam = true;
+              bestBulwarkHitCount = blkHitCount;
+              bestBulwarkRadius = blkRadius;
+              bestBulwarkRadiusRank = blkRadiusRank;
+              bestBulwarkX = blkX;
+            } else if (
+              blkHitCount > bestBulwarkHitCount ||
+              (blkHitCount === bestBulwarkHitCount && blkRadiusRank > bestBulwarkRadiusRank)
+            ) {
+              bestBulwarkHitCount = blkHitCount;
+              bestBulwarkRadius = blkRadius;
+              bestBulwarkRadiusRank = blkRadiusRank;
+              if (isFiniteNum(blkX) || !isFiniteNum(bestBulwarkX)) {
+                bestBulwarkX = blkX;
+              }
+            } else if (!isFiniteNum(bestBulwarkX) && isFiniteNum(blkX)) {
+              bestBulwarkX = blkX;
+            }
             break;
+          }
           case 'furnace_blast':
             coalesceSlot(sc, 5, event.stacks, event.x);
             break;
@@ -2784,13 +2861,15 @@ export class ProceduralSoundEngine {
         this.x(bx[2]!);
         this.playQuenchCone(bv[2]!);
       }
-      if (bh[3] !== 0) {
-        this.x(bx[3]!);
-        this.playFuelAirBlast(bv[3]!);
+      if (hasFuelAirBlast) {
+        this.x(bestFuelAirX);
+        this.fabHits = bestFuelAirHitCount;
+        this.playFuelAirBlast(bestFuelAirRadius);
       }
-      if (bh[4] !== 0) {
-        this.x(bx[4]!);
-        this.playBulwarkSlam(bv[4]!);
+      if (hasBulwarkSlam) {
+        this.x(bestBulwarkX);
+        this.blkHits = bestBulwarkHitCount;
+        this.playBulwarkSlam(bestBulwarkRadius);
       }
       if (bh[9] !== 0) {
         this.x(bx[9]!);
@@ -2942,6 +3021,8 @@ export class ProceduralSoundEngine {
       }
     } finally {
       this.ovrHits = 0;
+      this.fabHits = 0;
+      this.blkHits = 0;
       this.z();
     }
   }
@@ -4914,13 +4995,14 @@ export class ProceduralSoundEngine {
     }
 
     const hasHeatRatio = heatRatio !== undefined && isFiniteNum(heatRatio);
+    const clampedHeat = hasHeatRatio ? clamp01(heatRatio) : 0;
     const warnThreshold =
       redlineMaxRatio !== undefined && isFiniteNum(redlineMaxRatio)
         ? Math.max(clamp01(redlineMaxRatio), DANGER_HEAT_AUDIO_THRESHOLD)
         : DANGER_HEAT_AUDIO_THRESHOLD;
     const urgency =
       hasHeatRatio && warnThreshold < 1
-        ? clamp01((heatRatio - warnThreshold) / (1 - warnThreshold))
+        ? clamp01((clampedHeat - warnThreshold) / (1 - warnThreshold))
         : 0;
     const throttleMs = hasHeatRatio
       ? Math.round(520 - urgency * 240)
@@ -5607,7 +5689,9 @@ export class ProceduralSoundEngine {
     return this.renderVoice(s.t[3], s.n[1], slot);
   }
 
-  playFuelAirBlast(radiusPx?: number): boolean {
+  playFuelAirBlast(radiusPx?: number, hitCount?: number): boolean {
+    const queuedHits = this.fabHits;
+    this.fabHits = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -5639,10 +5723,39 @@ export class ProceduralSoundEngine {
     // Stage 2c: heavy lowpass thermobaric blast roar (+26ms pink noise, 211-264ms)
     putNoise(s, 1, N_PINK, 0.24 * durScale, 0.003, 0.112 * gainScale, F_LP, 1150 - radNorm * 220, 185 - radNorm * 35, 1.2, pitch, 0.026);
 
+    const resolvedHitCount = hitCount !== undefined ? hitCount : queuedHits;
+    if (
+      typeof resolvedHitCount === 'number' &&
+      isFiniteNum(resolvedHitCount) &&
+      resolvedHitCount >= 4
+    ) {
+      const clusterNorm = Math.min(1, (Math.min(7, Math.trunc(resolvedHitCount)) - 4) / 3);
+      // Stage 2d: staggered (+34ms) thermobaric overpressure ring resonance for large clusters (4..7+)
+      putFilteredTone(
+        s,
+        2,
+        T_TRI,
+        340 + clusterNorm * 95,
+        125 + clusterNorm * 35,
+        (0.16 + clusterNorm * 0.035) * durScale,
+        0.003,
+        (0.068 + clusterNorm * 0.032) * gainScale,
+        F_BP,
+        580 + clusterNorm * 160,
+        230 + clusterNorm * 55,
+        2.6,
+        pitch,
+        0.034,
+      );
+      return this.renderVoice(s.t[3], s.n[2], slot);
+    }
+
     return this.renderVoice(s.t[2], s.n[2], slot);
   }
 
-  playBulwarkSlam(radiusPx?: number): boolean {
+  playBulwarkSlam(radiusPx?: number, hitCount?: number): boolean {
+    const queuedHits = this.blkHits;
+    this.blkHits = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -5671,6 +5784,33 @@ export class ProceduralSoundEngine {
     putTone(s, 1, T_SINE, 540, 390, 0.145 * durScale, 0.001, 0.105 * gainScale, pitch);
     // Directional kinetic barrier pressure burst (white bandpass 1800 -> 520 Hz, 148-190ms)
     putNoise(s, 0, N_WHITE, 0.17 * durScale, 0.002, 0.125 * gainScale, F_BP, 1800, 520, 1.6, pitch, 0.002);
+
+    const resolvedHitCount = hitCount !== undefined ? hitCount : queuedHits;
+    if (
+      typeof resolvedHitCount === 'number' &&
+      isFiniteNum(resolvedHitCount) &&
+      resolvedHitCount >= 6
+    ) {
+      const clusterNorm = Math.min(1, (Math.min(9, Math.trunc(resolvedHitCount)) - 6) / 3);
+      // Staggered (+18ms) seismic barrier harmonic shock chime for massive 6..9+ defensive slams
+      putFilteredTone(
+        s,
+        2,
+        T_TRI,
+        290 + clusterNorm * 75,
+        165 + clusterNorm * 40,
+        (0.125 + clusterNorm * 0.024) * durScale,
+        0.002,
+        (0.072 + clusterNorm * 0.032) * gainScale,
+        F_BP,
+        640 + clusterNorm * 180,
+        380 + clusterNorm * 90,
+        3.2,
+        pitch,
+        0.018,
+      );
+      return this.renderVoice(s.t[3], s.n[1], slot);
+    }
 
     return this.renderVoice(s.t[2], s.n[1], slot);
   }
@@ -6690,6 +6830,8 @@ export class ProceduralSoundEngine {
     this.lastBunkerAlertTier = 0;
     this.nextVoicePan = 0;
     this.ovrHits = 0;
+    this.fabHits = 0;
+    this.blkHits = 0;
     this.musicHeavyDuckUntilSec = 0;
     this.dckRaw = 0;
     this.stopAllVoices();
@@ -6706,6 +6848,8 @@ export class ProceduralSoundEngine {
     this.resTok = 0;
     this.lastBunkerAlertTier = 0;
     this.ovrHits = 0;
+    this.fabHits = 0;
+    this.blkHits = 0;
     this.clrPrev();
 
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {

@@ -16,6 +16,7 @@ import {
   finalizeCliDeterminismVerification,
   formatComparableHighVarianceWarning,
   formatComparableMultiRunSpreadSummary,
+  formatMultiRunSpreadSummary,
   formatRunSummary,
   parseCliArgs,
   validateRunReport,
@@ -12155,16 +12156,16 @@ describe('[R101-5 R2 / R102-7] Monotonic thresholds, fail-closed corrupted thres
     );
   });
 
-  it('[R101-5 R3] treats explicit non-undefined malformed simActiveSpread / simActiveTailSpread (null, primitives, arrays) as n/a when top-level flags are omitted while preserving omitted and explicit undefined parity', () => {
-    const malformedOptionalCases: readonly [string, unknown][] = [
-      ['null', null],
-      ['string', 'corrupt'],
-      ['number', 123],
-      ['boolean', false],
-      ['array', []],
+  it('[R101-5 R3] treats explicit null simActiveSpread / simActiveTailSpread as n/a and non-plain corrupted primitives/arrays as <invalid> (never false, tightened by R110-5) when top-level flags are omitted while preserving omitted and explicit undefined parity', () => {
+    const malformedOptionalCases: readonly [string, unknown, 'n/a' | '<invalid>'][] = [
+      ['null', null, 'n/a'],
+      ['string', 'corrupt', '<invalid>'],
+      ['number', 123, '<invalid>'],
+      ['boolean', false, '<invalid>'],
+      ['array', [], '<invalid>'],
     ];
 
-    for (const [label, malformedValue] of malformedOptionalCases) {
+    for (const [label, malformedValue, expectedLabel] of malformedOptionalCases) {
       const malformedSimActiveP50 = {
         comparable: true,
         issues: [],
@@ -12175,8 +12176,8 @@ describe('[R101-5 R2 / R102-7] Monotonic thresholds, fail-closed corrupted thres
       const p50Summary = formatComparableMultiRunSpreadSummary(malformedSimActiveP50);
       expect(
         p50Summary,
-        `simActiveSpread=${label} with omitted p50HighVarianceWarning must emit n/a (not false)`,
-      ).toContain('highVarianceWarning=n/a tailHighVarianceWarning=false');
+        `simActiveSpread=${label} with omitted p50HighVarianceWarning must emit ${expectedLabel} (not false)`,
+      ).toContain(`highVarianceWarning=${expectedLabel} tailHighVarianceWarning=false`);
 
       const malformedSimActiveTail = {
         comparable: true,
@@ -12192,8 +12193,8 @@ describe('[R101-5 R2 / R102-7] Monotonic thresholds, fail-closed corrupted thres
       const tailSummary = formatComparableMultiRunSpreadSummary(malformedSimActiveTail);
       expect(
         tailSummary,
-        `simActiveTailSpread=${label} with omitted tailHighVarianceWarning must emit n/a (not false)`,
-      ).toContain('highVarianceWarning=false tailHighVarianceWarning=n/a');
+        `simActiveTailSpread=${label} with omitted tailHighVarianceWarning must emit ${expectedLabel} (not false)`,
+      ).toContain(`highVarianceWarning=false tailHighVarianceWarning=${expectedLabel}`);
     }
 
     // Positive controls: omitted optional simActiveSpread / simActiveTailSpread STILL emit false cleanly
@@ -18593,6 +18594,2733 @@ describe('[R109-6] Safe-integer count enforcement and unflagged !validSamples fa
       delete objProto['min'];
       delete objProto['max'];
       delete objProto['spreadRatio'];
+    }
+  });
+});
+
+describe('[R110-5] Fail-closed guard for negative !validSamples bounds and non-plain corrupted own sub-records across warning & summary formatters', () => {
+  type SpreadInput = Parameters<typeof formatComparableHighVarianceWarning>[0];
+
+  const cleanP50 = {
+    count: 3,
+    min: 1.5,
+    median: 1.55,
+    max: 1.6,
+    spreadRatio: 0.0645,
+    highVarianceWarning: false,
+  };
+  const cleanP95 = {
+    count: 3,
+    min: 2.0,
+    median: 2.1,
+    max: 2.2,
+    spreadRatio: 0.0952,
+    highVarianceWarning: false,
+  };
+  const cleanP99 = {
+    count: 3,
+    min: 3.0,
+    median: 3.1,
+    max: 3.2,
+    spreadRatio: 0.0645,
+    highVarianceWarning: false,
+  };
+
+  it('[R110-5] fails closed on strictly negative (< 0) !validSamples bounds across all 6 metric slots in warning and summary formatters', () => {
+    const slotSpecs: readonly [
+      string,
+      'highVarianceWarning' | 'tailHighVarianceWarning',
+      (bad: Record<string, unknown>, omitFlags?: boolean) => SpreadInput,
+    ][] = [
+      [
+        'p50',
+        'highVarianceWarning',
+        (bad, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: bad,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActive.p50',
+        'highVarianceWarning',
+        (bad, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: bad,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'p95',
+        'tailHighVarianceWarning',
+        (bad, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: bad, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'p99',
+        'tailHighVarianceWarning',
+        (bad, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: bad },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActive.p95',
+        'tailHighVarianceWarning',
+        (bad, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: bad, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActive.p99',
+        'tailHighVarianceWarning',
+        (bad, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: bad },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+    ];
+
+    const evalNegSingle = evaluateMultiRunSpread([-5], 0.15) as unknown as Record<string, unknown>;
+    const negativeCases: readonly [string, Record<string, unknown>, string, boolean][] = [
+      ['eval-single-neg5', evalNegSingle, 'min=-5ms, median=-5ms, max=-5ms', false],
+      [
+        'sparse-min-neg5',
+        { count: 1, min: -5, spreadRatio: 0, highVarianceWarning: false },
+        'min=-5ms',
+        false,
+      ],
+      [
+        'sparse-median-neg025',
+        { count: 1, median: -0.25, spreadRatio: 0, highVarianceWarning: false },
+        'median=-0.25ms',
+        false,
+      ],
+      [
+        'sparse-max-neg1',
+        { count: 1, max: -1, spreadRatio: 0, highVarianceWarning: false },
+        'max=-1ms',
+        false,
+      ],
+      [
+        'omitted-flags-neg5',
+        { count: 1, min: -5, median: -5, max: -5, spreadRatio: 0 },
+        'min=-5ms, median=-5ms, max=-5ms',
+        true,
+      ],
+    ];
+
+    for (const [slotName, summaryFlag, build] of slotSpecs) {
+      for (const [caseLabel, badEntry, expectedFields, omitFlags] of negativeCases) {
+        const res = build(badEntry, omitFlags);
+        const warn = formatComparableHighVarianceWarning(res);
+        expect(warn, `${slotName} / ${caseLabel} must emit warning`).not.toBeNull();
+        expect(warn!, `${slotName} / ${caseLabel} must report invalid sample(s)`).toContain(
+          `invalid sample(s): ${slotName}(${expectedFields})`,
+        );
+        const summary = formatComparableMultiRunSpreadSummary(res);
+        expect(
+          summary,
+          `${slotName} / ${caseLabel} summary must mark ${summaryFlag}=<invalid>`,
+        ).toContain(`${summaryFlag}=<invalid>`);
+        expect(
+          summary,
+          `${slotName} / ${caseLabel} summary must NOT print ${summaryFlag}=false`,
+        ).not.toContain(`${summaryFlag}=false`);
+      }
+    }
+  });
+
+  it('[R110-5] fails closed across all 8 own sub-record slots when injected with string/array/number/boolean/Symbol/function/Date corrupted values', () => {
+    const slotSpecs: readonly [
+      string,
+      string,
+      'highVarianceWarning' | 'tailHighVarianceWarning',
+      (corrupt: unknown, omitFlags?: boolean) => SpreadInput,
+    ][] = [
+      [
+        'spread',
+        'p50',
+        'highVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: corrupt,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActiveSpread',
+        'simActive.p50',
+        'highVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: corrupt,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'tailSpread',
+        'tailSpread',
+        'tailHighVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: corrupt,
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'tailSpread.p95',
+        'p95',
+        'tailHighVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: corrupt, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'tailSpread.p99',
+        'p99',
+        'tailHighVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: corrupt },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActiveTailSpread',
+        'simActiveTailSpread',
+        'tailHighVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: corrupt,
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActiveTailSpread.p95',
+        'simActive.p95',
+        'tailHighVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: corrupt, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActiveTailSpread.p99',
+        'simActive.p99',
+        'tailHighVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: corrupt },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+    ];
+
+    const corruptPayloads: readonly [string, unknown, string][] = [
+      ['string', 'corrupt', 'corrupt'],
+      ['array', [1, 2], '[array]'],
+      ['number', 123, '123'],
+      ['boolean', true, 'true'],
+      ['symbol', Symbol('bad'), 'Symbol(bad)'],
+      ['function', (): number => 1, '[function]'],
+      ['date', new Date('2026-01-01T00:00:00.000Z'), '[object]'],
+      [
+        'date-with-spoofed-tag-and-fields',
+        Object.assign(new Date('2026-01-01T00:00:00.000Z'), {
+          [Symbol.toStringTag]: 'Object',
+          count: 3,
+          min: 1.5,
+          median: 1.55,
+          max: 1.6,
+          spreadRatio: 0.0645,
+          highVarianceWarning: false,
+          p95: cleanP95,
+          p99: cleanP99,
+        }),
+        '[object]',
+      ],
+      ['map', new Map<string, number>(), '[object]'],
+      ['regexp', /bad/, '[object]'],
+    ];
+
+    for (const [slotKey, warnLabel, summaryFlag, build] of slotSpecs) {
+      for (const [payloadLabel, payload, expectedGot] of corruptPayloads) {
+        for (const omitFlags of [false, true]) {
+          const res = build(payload, omitFlags);
+          const warn = formatComparableHighVarianceWarning(res);
+          expect(
+            warn,
+            `${slotKey} / ${payloadLabel} (omitFlags=${String(omitFlags)}) must emit warning`,
+          ).not.toBeNull();
+          expect(
+            warn!,
+            `${slotKey} / ${payloadLabel} must cite invalid sub-record entry`,
+          ).toContain(`invalid sample(s): ${warnLabel}(entry=<invalid>, got ${expectedGot})`);
+
+          const summary = formatComparableMultiRunSpreadSummary(res);
+          expect(
+            summary,
+            `${slotKey} / ${payloadLabel} (omitFlags=${String(omitFlags)}) must mark ${summaryFlag}=<invalid>`,
+          ).toContain(`${summaryFlag}=<invalid>`);
+          expect(
+            summary,
+            `${slotKey} / ${payloadLabel} (omitFlags=${String(omitFlags)}) must NOT print ${summaryFlag}=false`,
+          ).not.toContain(`${summaryFlag}=false`);
+        }
+      }
+    }
+
+    // Verify section attribution: corrupted tailSpread marks tail section so top-level tailHighVarianceWarning=true is NOT duplicated into flagged metric(s)
+    const flaggedCorruptTail = {
+      comparable: true,
+      issues: [],
+      spread: cleanP50,
+      tailSpread: [1, 2],
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: true,
+    } as unknown as SpreadInput;
+    const flaggedCorruptTailWarn = formatComparableHighVarianceWarning(flaggedCorruptTail);
+    expect(flaggedCorruptTailWarn).not.toBeNull();
+    expect(flaggedCorruptTailWarn!).toContain(
+      'invalid sample(s): tailSpread(entry=<invalid>, got [array])',
+    );
+    expect(flaggedCorruptTailWarn!).not.toContain('flagged metric(s): tailHighVarianceWarning=true');
+    expect(formatComparableMultiRunSpreadSummary(flaggedCorruptTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=true',
+    );
+  });
+
+  it('[R110-5] preserves zero false positives for count=1 0ms clean controls, null/undefined/Object.create(null) sub-records, and Object.prototype pollution', () => {
+    // 1. Clean count=0 and count=1 0ms controls across all 6 slots
+    const cleanZeroSingle = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: evaluateMultiRunSpread([0], 0.15),
+      simActiveSpread: { count: 1, min: -0, median: 0, max: 0, spreadRatio: 0, highVarianceWarning: false },
+      tailSpread: {
+        p95: evaluateMultiRunSpread([0], 0.25),
+        p99: evaluateMultiRunSpread([], 0.35),
+      },
+      simActiveTailSpread: {
+        p95: { count: 1, min: 0, spreadRatio: 0, highVarianceWarning: false },
+        p99: evaluateMultiRunSpread([2.5], 0.35),
+      },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(cleanZeroSingle)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(cleanZeroSingle)).toContain(
+      'count=1 metric=combatFrameWorkMs.p50 min=0ms median=0ms max=0ms spreadRatio=0.0% highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+
+    // 2. null / undefined sub-record contract preservation (nullTail -> n/a, explicit undefined optional -> false)
+    const nullTail = {
+      comparable: true,
+      issues: [],
+      spread: cleanP50,
+      p50HighVarianceWarning: false,
+      tailSpread: null,
+      simActiveTailSpread: null,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(nullTail)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(nullTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    const nullInnerTail = {
+      comparable: true,
+      issues: [],
+      spread: cleanP50,
+      simActiveSpread: undefined,
+      p50HighVarianceWarning: false,
+      tailSpread: { p95: null, p99: undefined },
+      simActiveTailSpread: undefined,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(nullInnerTail)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(nullInnerTail)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=n/a',
+    );
+
+    // 3. Valid Object.create(null) sub-records work cleanly with zero false positives
+    const nullProtoTail = Object.assign(Object.create(null) as Record<string, unknown>, {
+      p95: Object.assign(Object.create(null) as Record<string, unknown>, cleanP95),
+      p99: Object.assign(Object.create(null) as Record<string, unknown>, cleanP99),
+    });
+    const nullProtoClean = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: Object.assign(Object.create(null) as Record<string, unknown>, cleanP50),
+      tailSpread: nullProtoTail,
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(nullProtoClean)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(nullProtoClean)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+
+    // 4. Prototype-pollution guard: poisoned Object.prototype sub-record keys and negative bounds MUST NOT trigger false positives
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'spread', { value: 'corrupt', configurable: true, writable: true });
+    Object.defineProperty(objProto, 'simActiveSpread', { value: [1, 2], configurable: true, writable: true });
+    Object.defineProperty(objProto, 'tailSpread', { value: [1], configurable: true, writable: true });
+    Object.defineProperty(objProto, 'simActiveTailSpread', {
+      value: new Date('2026-01-01T00:00:00.000Z'),
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(objProto, 'p95', { value: Symbol('proto-p95'), configurable: true, writable: true });
+    Object.defineProperty(objProto, 'p99', { value: 123, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'min', { value: -5, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'median', { value: -5, configurable: true, writable: true });
+    Object.defineProperty(objProto, 'max', { value: -5, configurable: true, writable: true });
+    try {
+      const protoSparseCount1 = {
+        comparable: true,
+        issues: [],
+        spread: { count: 1, spreadRatio: 0, highVarianceWarning: false },
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      expect(formatComparableHighVarianceWarning(protoSparseCount1)).toBeNull();
+      expect(formatComparableMultiRunSpreadSummary(protoSparseCount1)).toContain(
+        'highVarianceWarning=false tailHighVarianceWarning=false',
+      );
+
+      const protoEmptyTail = {
+        comparable: true,
+        issues: [],
+        spread: cleanP50,
+        tailSpread: {},
+        p50HighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      expect(formatComparableHighVarianceWarning(protoEmptyTail)).toBeNull();
+      expect(formatComparableMultiRunSpreadSummary(protoEmptyTail)).toContain(
+        'highVarianceWarning=false tailHighVarianceWarning=n/a',
+      );
+
+      const protoOmittedSpread = {
+        comparable: true,
+        issues: [],
+      } as unknown as SpreadInput;
+      expect(formatComparableHighVarianceWarning(protoOmittedSpread)).toBeNull();
+      expect(formatComparableMultiRunSpreadSummary(protoOmittedSpread)).toContain(
+        'highVarianceWarning=n/a tailHighVarianceWarning=n/a',
+      );
+    } finally {
+      delete objProto['spread'];
+      delete objProto['simActiveSpread'];
+      delete objProto['tailSpread'];
+      delete objProto['simActiveTailSpread'];
+      delete objProto['p95'];
+      delete objProto['p99'];
+      delete objProto['min'];
+      delete objProto['median'];
+      delete objProto['max'];
+    }
+  });
+
+  it('[R110-5 R2] fails closed without throwing on revoked Proxies across all 8 sub-record slots, top-level result, issues, thresholds, options, and scalar fields', () => {
+    const makeRevokedObjectProxy = (): unknown => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    };
+    const makeRevokedArrayProxy = (): unknown => {
+      const { proxy, revoke } = Proxy.revocable<unknown[]>([], {});
+      revoke();
+      return proxy;
+    };
+    const makeRevokedFunctionProxy = (): unknown => {
+      const { proxy, revoke } = Proxy.revocable((): number => 1, {});
+      revoke();
+      return proxy;
+    };
+
+    const slotSpecs: readonly [
+      string,
+      string,
+      'highVarianceWarning' | 'tailHighVarianceWarning',
+      (corrupt: unknown, omitFlags?: boolean) => SpreadInput,
+    ][] = [
+      [
+        'spread',
+        'p50',
+        'highVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: corrupt,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActiveSpread',
+        'simActive.p50',
+        'highVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: corrupt,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'tailSpread',
+        'tailSpread',
+        'tailHighVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: corrupt,
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'tailSpread.p95',
+        'p95',
+        'tailHighVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: corrupt, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'tailSpread.p99',
+        'p99',
+        'tailHighVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: corrupt },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActiveTailSpread',
+        'simActiveTailSpread',
+        'tailHighVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: corrupt,
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActiveTailSpread.p95',
+        'simActive.p95',
+        'tailHighVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: corrupt, p99: cleanP99 },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActiveTailSpread.p99',
+        'simActive.p99',
+        'tailHighVarianceWarning',
+        (corrupt, omitFlags = false) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: corrupt },
+            ...(omitFlags ? {} : { p50HighVarianceWarning: false, tailHighVarianceWarning: false }),
+          }) as unknown as SpreadInput,
+      ],
+    ];
+
+    const revokedPayloads: readonly [string, () => unknown, string][] = [
+      ['revoked-object-proxy', makeRevokedObjectProxy, '[object]'],
+      ['revoked-array-proxy', makeRevokedArrayProxy, '[object]'],
+      ['revoked-function-proxy', makeRevokedFunctionProxy, '[function]'],
+    ];
+
+    for (const [slotKey, warnLabel, summaryFlag, build] of slotSpecs) {
+      for (const [payloadLabel, makePayload, expectedGot] of revokedPayloads) {
+        for (const omitFlags of [false, true]) {
+          const res = build(makePayload(), omitFlags);
+          const warn = formatComparableHighVarianceWarning(res);
+          expect(
+            warn,
+            `${slotKey} / ${payloadLabel} (omitFlags=${String(omitFlags)}) must emit warning`,
+          ).not.toBeNull();
+          expect(
+            warn!,
+            `${slotKey} / ${payloadLabel} must report entry=<invalid>, got ${expectedGot}`,
+          ).toContain(`invalid sample(s): ${warnLabel}(entry=<invalid>, got ${expectedGot})`);
+
+          const summary = formatComparableMultiRunSpreadSummary(res);
+          expect(
+            summary,
+            `${slotKey} / ${payloadLabel} (omitFlags=${String(omitFlags)}) must mark ${summaryFlag}=<invalid>`,
+          ).toContain(`${summaryFlag}=<invalid>`);
+          expect(
+            summary,
+            `${slotKey} / ${payloadLabel} (omitFlags=${String(omitFlags)}) must NOT print ${summaryFlag}=false`,
+          ).not.toContain(`${summaryFlag}=false`);
+        }
+      }
+    }
+
+    // Top-level revoked Proxy as result (object / array / function targets)
+    const revokedTopObj = makeRevokedObjectProxy() as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(revokedTopObj)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(revokedTopObj)).toBe(
+      '[MultiRunSpread] <invalid result: object>',
+    );
+
+    const revokedTopArr = makeRevokedArrayProxy() as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(revokedTopArr)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(revokedTopArr)).toBe(
+      '[MultiRunSpread] <invalid result: object>',
+    );
+
+    const revokedTopFn = makeRevokedFunctionProxy() as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(revokedTopFn)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(revokedTopFn)).toBe(
+      '[MultiRunSpread] <invalid result: function>',
+    );
+
+    // Revoked Proxy in issues, thresholds, options, and scalar fields
+    const revokedIssues = {
+      comparable: true,
+      issues: makeRevokedObjectProxy(),
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: cleanP50,
+      tailSpread: { p95: cleanP95, p99: cleanP99 },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(revokedIssues)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(revokedIssues)).toContain('issues=n/a');
+
+    const throwingIssuesLen = {
+      comparable: true,
+      issues: new Proxy<unknown[]>([], {
+        get() {
+          throw new Error('boom-issues-length');
+        },
+      }),
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: cleanP50,
+      tailSpread: { p95: cleanP95, p99: cleanP99 },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(throwingIssuesLen)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(throwingIssuesLen)).toContain('issues=n/a');
+
+    const revokedThresholds = {
+      comparable: true,
+      issues: [],
+      thresholds: makeRevokedObjectProxy(),
+      spread: cleanP50,
+      tailSpread: { p95: cleanP95, p99: cleanP99 },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(revokedThresholds)).toContain(
+      'thresholds=<invalid>',
+    );
+    expect(formatComparableMultiRunSpreadSummary(revokedThresholds)).toContain(
+      'thresholds=<invalid:fallback-defaults>',
+    );
+
+    const cleanResult = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: cleanP50,
+      tailSpread: { p95: cleanP95, p99: cleanP99 },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const revokedOptions = makeRevokedObjectProxy() as unknown as Parameters<
+      typeof formatComparableHighVarianceWarning
+    >[2];
+    expect(formatComparableHighVarianceWarning(cleanResult, undefined, revokedOptions)).toContain(
+      'override=<invalid>',
+    );
+    expect(
+      formatComparableMultiRunSpreadSummary(cleanResult, undefined, revokedOptions),
+    ).toContain('thresholds=<invalid:fallback-defaults>');
+
+    const revokedScalars = {
+      comparable: makeRevokedObjectProxy(),
+      issues: [],
+      spread: {
+        count: makeRevokedObjectProxy(),
+        min: makeRevokedObjectProxy(),
+        median: makeRevokedObjectProxy(),
+        max: makeRevokedObjectProxy(),
+        spreadRatio: makeRevokedObjectProxy(),
+        highVarianceWarning: makeRevokedObjectProxy(),
+      },
+      p50HighVarianceWarning: makeRevokedObjectProxy(),
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const scalarWarn = formatComparableHighVarianceWarning(revokedScalars);
+    expect(scalarWarn).not.toBeNull();
+    expect(scalarWarn!).toContain('count=<invalid> (got [object])');
+    expect(scalarWarn!).toContain('p50HighVarianceWarning=<invalid> (got [object])');
+    const scalarSummary = formatComparableMultiRunSpreadSummary(revokedScalars);
+    expect(scalarSummary).toContain('comparable=[object]');
+    expect(scalarSummary).toContain('count=<invalid:[object]>');
+    expect(scalarSummary).toContain('highVarianceWarning=<invalid>');
+  });
+
+  it('[R110-5 R2] fails closed without throwing on throwing [Symbol.toStringTag] Proxy, throwing getPrototypeOf Proxy, and throwing own getters / Proxy traps', () => {
+    const makeThrowingToStringTagProxy = (): unknown =>
+      new Proxy(
+        { ...cleanP50, p95: cleanP95, p99: cleanP99 },
+        {
+          get(target, prop, receiver) {
+            if (prop === Symbol.toStringTag) {
+              throw new Error('boom-toStringTag');
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        },
+      );
+
+    const makeThrowingGetProtoProxy = (): unknown =>
+      new Proxy(
+        { ...cleanP50, p95: cleanP95, p99: cleanP99 },
+        {
+          getPrototypeOf() {
+            throw new Error('boom-getPrototypeOf');
+          },
+        },
+      );
+
+    const makeSelfRevokingOnGetProtoProxy = (): unknown => {
+      const { proxy, revoke } = Proxy.revocable(
+        { ...cleanP50, p95: cleanP95, p99: cleanP99 },
+        {
+          getPrototypeOf(target) {
+            revoke();
+            return Object.getPrototypeOf(target);
+          },
+        },
+      );
+      return proxy;
+    };
+
+    const slotSpecs: readonly [
+      string,
+      string,
+      'highVarianceWarning' | 'tailHighVarianceWarning',
+      (corrupt: unknown) => SpreadInput,
+    ][] = [
+      [
+        'spread',
+        'p50',
+        'highVarianceWarning',
+        (corrupt) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: corrupt,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActiveSpread',
+        'simActive.p50',
+        'highVarianceWarning',
+        (corrupt) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: corrupt,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'tailSpread',
+        'tailSpread',
+        'tailHighVarianceWarning',
+        (corrupt) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: corrupt,
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'tailSpread.p95',
+        'p95',
+        'tailHighVarianceWarning',
+        (corrupt) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: corrupt, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'tailSpread.p99',
+        'p99',
+        'tailHighVarianceWarning',
+        (corrupt) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: corrupt },
+            simActiveTailSpread: { p95: cleanP95, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActiveTailSpread',
+        'simActiveTailSpread',
+        'tailHighVarianceWarning',
+        (corrupt) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: corrupt,
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActiveTailSpread.p95',
+        'simActive.p95',
+        'tailHighVarianceWarning',
+        (corrupt) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: corrupt, p99: cleanP99 },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+      [
+        'simActiveTailSpread.p99',
+        'simActive.p99',
+        'tailHighVarianceWarning',
+        (corrupt) =>
+          ({
+            comparable: true,
+            issues: [],
+            thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+            spread: cleanP50,
+            simActiveSpread: cleanP50,
+            tailSpread: { p95: cleanP95, p99: cleanP99 },
+            simActiveTailSpread: { p95: cleanP95, p99: corrupt },
+            p50HighVarianceWarning: false,
+            tailHighVarianceWarning: false,
+          }) as unknown as SpreadInput,
+      ],
+    ];
+
+    const hostileProxies: readonly [string, () => unknown][] = [
+      ['throwing-toStringTag-proxy', makeThrowingToStringTagProxy],
+      ['throwing-getPrototypeOf-proxy', makeThrowingGetProtoProxy],
+      ['self-revoking-getPrototypeOf-proxy', makeSelfRevokingOnGetProtoProxy],
+    ];
+
+    for (const [slotKey, warnLabel, summaryFlag, build] of slotSpecs) {
+      for (const [proxyLabel, makeProxy] of hostileProxies) {
+        const res = build(makeProxy());
+        const warn = formatComparableHighVarianceWarning(res);
+        expect(warn, `${slotKey} / ${proxyLabel} must emit warning`).not.toBeNull();
+        expect(warn!, `${slotKey} / ${proxyLabel} must report entry=<invalid>, got [object]`).toContain(
+          `invalid sample(s): ${warnLabel}(entry=<invalid>, got [object])`,
+        );
+
+        const summary = formatComparableMultiRunSpreadSummary(res);
+        expect(summary, `${slotKey} / ${proxyLabel} must mark ${summaryFlag}=<invalid>`).toContain(
+          `${summaryFlag}=<invalid>`,
+        );
+        expect(summary, `${slotKey} / ${proxyLabel} must NOT print ${summaryFlag}=false`).not.toContain(
+          `${summaryFlag}=false`,
+        );
+      }
+    }
+
+    // Throwing own getters on sub-records, thresholds, flags, metric fields, and options
+    const throwingSubRecordGetters = {
+      comparable: true,
+      issues: [],
+      get spread() {
+        throw new Error('boom-spread');
+      },
+      get simActiveSpread() {
+        throw new Error('boom-simActiveSpread');
+      },
+      get tailSpread() {
+        throw new Error('boom-tailSpread');
+      },
+      get simActiveTailSpread() {
+        throw new Error('boom-simActiveTailSpread');
+      },
+      get thresholds() {
+        throw new Error('boom-thresholds');
+      },
+      get p50HighVarianceWarning() {
+        throw new Error('boom-p50Flag');
+      },
+      get tailHighVarianceWarning() {
+        throw new Error('boom-tailFlag');
+      },
+    } as unknown as SpreadInput;
+    const throwingOptions = {
+      get tailP95WarnThresholdRatio() {
+        throw new Error('boom-opt-p95');
+      },
+    } as unknown as Parameters<typeof formatComparableHighVarianceWarning>[2];
+    const getterWarn = formatComparableHighVarianceWarning(
+      throwingSubRecordGetters,
+      undefined,
+      throwingOptions,
+    );
+    expect(getterWarn).not.toBeNull();
+    expect(getterWarn!).toContain('p50(entry=<invalid>, got <thrown>)');
+    expect(getterWarn!).toContain('simActive.p50(entry=<invalid>, got <thrown>)');
+    expect(getterWarn!).toContain('tailSpread(entry=<invalid>, got <thrown>)');
+    expect(getterWarn!).toContain('simActiveTailSpread(entry=<invalid>, got <thrown>)');
+    expect(getterWarn!).toContain('thresholds=<invalid>');
+    expect(getterWarn!).toContain('override=<invalid>');
+    expect(getterWarn!).toContain('p50HighVarianceWarning=<invalid> (got <thrown>)');
+    expect(getterWarn!).toContain('tailHighVarianceWarning=<invalid> (got <thrown>)');
+    const getterSummary = formatComparableMultiRunSpreadSummary(
+      throwingSubRecordGetters,
+      undefined,
+      throwingOptions,
+    );
+    expect(getterSummary).toContain('highVarianceWarning=<invalid> tailHighVarianceWarning=<invalid>');
+    expect(getterSummary).toContain('thresholds=<invalid:fallback-defaults> (override=<invalid>)');
+
+    // Throwing own getters inside a metric entry (count / min / spreadRatio / highVarianceWarning)
+    const throwingMetricFields = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: {
+        get count() {
+          throw new Error('boom-count');
+        },
+        get min() {
+          throw new Error('boom-min');
+        },
+        median: 1.55,
+        max: 1.6,
+        get spreadRatio() {
+          throw new Error('boom-ratio');
+        },
+        get highVarianceWarning() {
+          throw new Error('boom-metric-flag');
+        },
+      },
+      tailSpread: { p95: cleanP95, p99: cleanP99 },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const fieldWarn = formatComparableHighVarianceWarning(throwingMetricFields);
+    expect(fieldWarn).not.toBeNull();
+    expect(fieldWarn!).toContain('count=<invalid> (got <thrown>)');
+    expect(fieldWarn!).toContain('p50.highVarianceWarning=<invalid> (got <thrown>)');
+    const fieldSummary = formatComparableMultiRunSpreadSummary(throwingMetricFields);
+    expect(fieldSummary).toContain('count=<invalid:<thrown>>');
+    expect(fieldSummary).toContain('highVarianceWarning=<invalid>');
+
+    // Proxy with throwing getOwnPropertyDescriptor trap on top-level result & on spread
+    const throwingOwnDescProxy = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor() {
+          throw new Error('boom-ownDesc');
+        },
+      },
+    ) as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(throwingOwnDescProxy)).toContain(
+      'p50(entry=<invalid>, got <thrown>)',
+    );
+    expect(formatComparableMultiRunSpreadSummary(throwingOwnDescProxy)).toContain(
+      'highVarianceWarning=<invalid> tailHighVarianceWarning=<invalid>',
+    );
+  });
+
+  it('[R110-5 R2] remains immune to temporary Object.prototype[Symbol.toStringTag] pollution while still rejecting exotic built-ins and class instances', () => {
+    const captureArguments = function (..._args: unknown[]): IArguments {
+      return arguments;
+    };
+
+    // Baseline check outside pollution: arguments object is intercepted as non-plain
+    const cleanWithArgs = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: captureArguments(1, 2),
+      tailSpread: { p95: cleanP95, p99: cleanP99 },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableHighVarianceWarning(cleanWithArgs)).toContain(
+      'invalid sample(s): p50(entry=<invalid>, got [object])',
+    );
+    expect(formatComparableMultiRunSpreadSummary(cleanWithArgs)).toContain(
+      'highVarianceWarning=<invalid>',
+    );
+
+    const objProto = Object.prototype as Record<PropertyKey, unknown>;
+    const hadOwnTag = Object.prototype.hasOwnProperty.call(objProto, Symbol.toStringTag);
+    const prevDescriptor = hadOwnTag
+      ? Object.getOwnPropertyDescriptor(objProto, Symbol.toStringTag)
+      : undefined;
+
+    Object.defineProperty(objProto, Symbol.toStringTag, {
+      value: 'PollutedObjectTag',
+      configurable: true,
+      writable: true,
+    });
+    try {
+      // 1. Plain objects, Object.create(null), chained null-proto, and plain-proto objects MUST pass with zero false positives
+      const chainedNullProtoSpread = Object.assign(
+        Object.create(Object.create(null)) as Record<string, unknown>,
+        cleanP50,
+      );
+      const plainProtoP99 = Object.assign(
+        Object.create({ highVarianceWarning: true }) as Record<string, unknown>,
+        cleanP99,
+      );
+      const cleanUnderPollution = {
+        comparable: true,
+        issues: [],
+        thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+        spread: cleanP50,
+        simActiveSpread: chainedNullProtoSpread,
+        tailSpread: {
+          p95: Object.assign(Object.create(null) as Record<string, unknown>, cleanP95),
+          p99: plainProtoP99,
+        },
+        simActiveTailSpread: Object.assign(Object.create(null) as Record<string, unknown>, {
+          p95: cleanP95,
+          p99: cleanP99,
+        }),
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      expect(formatComparableHighVarianceWarning(cleanUnderPollution)).toBeNull();
+      expect(formatComparableMultiRunSpreadSummary(cleanUnderPollution)).toContain(
+        'highVarianceWarning=false tailHighVarianceWarning=false',
+      );
+
+      // 2. Built-in exotic objects and class instances MUST still be rejected under Symbol.toStringTag pollution
+      class CustomSpread {
+        readonly count = 3;
+        readonly min = 1.5;
+        readonly median = 1.55;
+        readonly max = 1.6;
+        readonly spreadRatio = 0.0645;
+        readonly highVarianceWarning = false;
+      }
+      const nullProtoDate = Object.setPrototypeOf(new Date('2026-01-01T00:00:00.000Z'), null);
+      const nullProtoArgs = Object.setPrototypeOf(captureArguments(1, 2), null);
+      const exoticPayloads: readonly [string, unknown][] = [
+        ['Date', new Date('2026-01-01T00:00:00.000Z')],
+        ['RegExp', /bad/],
+        ['Map', new Map<string, number>()],
+        ['Set', new Set<number>()],
+        ['Error', new Error('boom')],
+        ['TypedArray', new Uint8Array(2)],
+        ['ClassInstance', new CustomSpread()],
+        ['NullProtoDate', nullProtoDate],
+        ['NullProtoArguments', nullProtoArgs],
+      ];
+      for (const [label, payload] of exoticPayloads) {
+        const res = {
+          comparable: true,
+          issues: [],
+          thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+          spread: payload,
+          tailSpread: { p95: cleanP95, p99: cleanP99 },
+          p50HighVarianceWarning: false,
+          tailHighVarianceWarning: false,
+        } as unknown as SpreadInput;
+        const warn = formatComparableHighVarianceWarning(res);
+        expect(warn, `${label} must be rejected under Symbol.toStringTag pollution`).not.toBeNull();
+        expect(warn!, `${label} must report invalid entry`).toContain(
+          'invalid sample(s): p50(entry=<invalid>, got [object])',
+        );
+        const summary = formatComparableMultiRunSpreadSummary(res);
+        expect(summary, `${label} summary must mark highVarianceWarning=<invalid>`).toContain(
+          'highVarianceWarning=<invalid>',
+        );
+      }
+    } finally {
+      if (hadOwnTag && prevDescriptor !== undefined) {
+        Object.defineProperty(objProto, Symbol.toStringTag, prevDescriptor);
+      } else {
+        delete objProto[Symbol.toStringTag];
+      }
+    }
+    expect(Object.prototype.toString.call({})).toBe('[object Object]');
+  });
+
+  it('[R110-5 R3] [P1-1] rejects exotic built-ins under Symbol.toStringTag pollution, forged tags, and Proxy wrappers, and never invokes throwing Object.prototype[Symbol.toStringTag] getter on plain records', () => {
+    const captureArguments = function (..._args: unknown[]): IArguments {
+      return arguments;
+    };
+    const buildSpreadSlot = (payload: unknown): SpreadInput =>
+      ({
+        comparable: true,
+        issues: [],
+        thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+        spread: payload,
+        tailSpread: { p95: cleanP95, p99: cleanP99 },
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      }) as unknown as SpreadInput;
+
+    const objProto = Object.prototype as Record<PropertyKey, unknown>;
+    const hadOwnTag = Object.prototype.hasOwnProperty.call(objProto, Symbol.toStringTag);
+    const prevDescriptor = hadOwnTag
+      ? Object.getOwnPropertyDescriptor(objProto, Symbol.toStringTag)
+      : undefined;
+
+    // 1. Under Object.prototype[Symbol.toStringTag] string pollution, native arguments and
+    //    Object.setPrototypeOf(new Date(), Object.prototype) MUST still be rejected.
+    Object.defineProperty(objProto, Symbol.toStringTag, {
+      value: 'PollutedObjectTag',
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const pollutedExotics: readonly [string, unknown][] = [
+        ['native-arguments', captureArguments(1, 2)],
+        [
+          'date-with-object-prototype',
+          Object.setPrototypeOf(new Date('2026-01-01T00:00:00.000Z'), Object.prototype),
+        ],
+        ['map-with-object-prototype', Object.setPrototypeOf(new Map<string, number>(), Object.prototype)],
+      ];
+      for (const [label, payload] of pollutedExotics) {
+        const res = buildSpreadSlot(payload);
+        const warn = formatComparableHighVarianceWarning(res);
+        expect(warn, `${label} must be rejected under PollutedObjectTag`).not.toBeNull();
+        expect(warn!, `${label} must report invalid sample entry`).toContain(
+          'invalid sample(s): p50(entry=<invalid>, got [object])',
+        );
+        const summary = formatComparableMultiRunSpreadSummary(res);
+        expect(summary, `${label} summary must mark highVarianceWarning=<invalid>`).toContain(
+          'highVarianceWarning=<invalid>',
+        );
+      }
+    } finally {
+      if (hadOwnTag && prevDescriptor !== undefined) {
+        Object.defineProperty(objProto, Symbol.toStringTag, prevDescriptor);
+      } else {
+        delete objProto[Symbol.toStringTag];
+      }
+    }
+
+    // 2. Without pollution, forged [Symbol.toStringTag]: 'Object' on arguments/null-proto Date
+    //    and Proxy(arguments) / Proxy(Date) MUST be rejected.
+    const forgedAndProxied: readonly [string, unknown][] = [
+      [
+        'forged-tag-arguments',
+        Object.assign(captureArguments(1, 2), { [Symbol.toStringTag]: 'Object', ...cleanP50 }),
+      ],
+      [
+        'forged-tag-null-proto-date',
+        Object.assign(Object.setPrototypeOf(new Date('2026-01-01T00:00:00.000Z'), null), {
+          [Symbol.toStringTag]: 'Object',
+          ...cleanP50,
+        }),
+      ],
+      ['proxy-arguments', new Proxy(captureArguments(1, 2), {})],
+      ['proxy-date', new Proxy(new Date('2026-01-01T00:00:00.000Z'), {})],
+      ['own-toStringTag-plain', Object.assign({}, cleanP50, { [Symbol.toStringTag]: 'CustomTag' })],
+      [
+        'proto-toStringTag-plain',
+        Object.assign(
+          Object.create({ [Symbol.toStringTag]: 'CustomTag' }) as Record<string, unknown>,
+          cleanP50,
+        ),
+      ],
+      [
+        'proto-exotic-null-date',
+        Object.assign(
+          Object.create(Object.setPrototypeOf(new Date('2026-01-01T00:00:00.000Z'), null)) as Record<
+            string,
+            unknown
+          >,
+          cleanP50,
+        ),
+      ],
+    ];
+    for (const [label, payload] of forgedAndProxied) {
+      const res = buildSpreadSlot(payload);
+      const warn = formatComparableHighVarianceWarning(res);
+      expect(warn, `${label} must be rejected`).not.toBeNull();
+      expect(warn!, `${label} must report invalid sample entry`).toContain(
+        'invalid sample(s): p50(entry=<invalid>, got [object])',
+      );
+      const summary = formatComparableMultiRunSpreadSummary(res);
+      expect(summary, `${label} summary must mark highVarianceWarning=<invalid>`).toContain(
+        'highVarianceWarning=<invalid>',
+      );
+    }
+
+    // 3. When Object.prototype[Symbol.toStringTag] is a throwing getter, all legitimate plain
+    //    records MUST pass cleanly with zero false positives while exotic objects still fail closed.
+    const argsSample = captureArguments(1, 2);
+    const dateSample = new Date('2026-01-01T00:00:00.000Z');
+    const proxyArgsSample = new Proxy(captureArguments(1, 2), {});
+    const cleanChainedNull = Object.assign(
+      Object.create(Object.create(null)) as Record<string, unknown>,
+      cleanP50,
+    );
+    const cleanPlainProto = Object.assign(
+      Object.create({ inheritedFlag: true }) as Record<string, unknown>,
+      cleanP99,
+    );
+    const cleanUnderThrowingGetter = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: { ...cleanP50 },
+      simActiveSpread: cleanChainedNull,
+      tailSpread: {
+        p95: Object.assign(Object.create(null) as Record<string, unknown>, cleanP95),
+        p99: cleanPlainProto,
+      },
+      simActiveTailSpread: { p95: { ...cleanP95 }, p99: { ...cleanP99 } },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+
+    Object.defineProperty(objProto, Symbol.toStringTag, {
+      get() {
+        throw new Error('boom-object-prototype-toStringTag');
+      },
+      configurable: true,
+    });
+    try {
+      expect(formatComparableHighVarianceWarning(cleanUnderThrowingGetter)).toBeNull();
+      expect(formatComparableMultiRunSpreadSummary(cleanUnderThrowingGetter)).toContain(
+        'highVarianceWarning=false tailHighVarianceWarning=false',
+      );
+
+      for (const [label, payload] of [
+        ['throwing-proto-tag/arguments', argsSample],
+        ['throwing-proto-tag/date', dateSample],
+        ['throwing-proto-tag/proxy-arguments', proxyArgsSample],
+      ] as const) {
+        const res = buildSpreadSlot(payload);
+        expect(formatComparableHighVarianceWarning(res), label).toContain(
+          'invalid sample(s): p50(entry=<invalid>, got [object])',
+        );
+        expect(formatComparableMultiRunSpreadSummary(res), label).toContain(
+          'highVarianceWarning=<invalid>',
+        );
+      }
+    } finally {
+      if (hadOwnTag && prevDescriptor !== undefined) {
+        Object.defineProperty(objProto, Symbol.toStringTag, prevDescriptor);
+      } else {
+        delete objProto[Symbol.toStringTag];
+      }
+    }
+  });
+
+  it('[R110-5 R3] [P1-2] reads entry.highVarianceWarning at most once with identical warning/summary semantics across stateful getter transitions', () => {
+    const makeStatefulFlagResult = (
+      slot: 'p50' | 'p95',
+      onRead: (callIndex: number) => unknown,
+    ): { readonly res: SpreadInput; readonly getReads: () => number } => {
+      let reads = 0;
+      const base = slot === 'p50' ? cleanP50 : cleanP95;
+      const entry: Record<string, unknown> = {
+        count: base.count,
+        min: base.min,
+        median: base.median,
+        max: base.max,
+        spreadRatio: base.spreadRatio,
+      };
+      Object.defineProperty(entry, 'highVarianceWarning', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads += 1;
+          return onRead(reads);
+        },
+      });
+      const res = {
+        comparable: true,
+        issues: [],
+        thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+        spread: slot === 'p50' ? entry : cleanP50,
+        tailSpread: {
+          p95: slot === 'p95' ? entry : cleanP95,
+          p99: cleanP99,
+        },
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      return { res, getReads: () => reads };
+    };
+
+    // Case 1: 1st throw -> 2nd false (must NOT fail-open in summary or diverge from warning)
+    for (const [slot, warnField, summaryField] of [
+      ['p50', 'p50.highVarianceWarning', 'highVarianceWarning'],
+      ['p95', 'p95.highVarianceWarning', 'tailHighVarianceWarning'],
+    ] as const) {
+      const warnCase = makeStatefulFlagResult(slot, (n) => {
+        if (n === 1) {
+          throw new Error('boom-first-read');
+        }
+        return false;
+      });
+      const warn = formatComparableHighVarianceWarning(warnCase.res);
+      expect(warn, `${slot} case1 warn`).not.toBeNull();
+      expect(warn!, `${slot} case1 warn text`).toContain(`${warnField}=<invalid> (got <thrown>)`);
+      expect(warnCase.getReads(), `${slot} case1 warn read count`).toBe(1);
+
+      const sumCase = makeStatefulFlagResult(slot, (n) => {
+        if (n === 1) {
+          throw new Error('boom-first-read');
+        }
+        return false;
+      });
+      const summary = formatComparableMultiRunSpreadSummary(sumCase.res);
+      expect(summary, `${slot} case1 summary`).toContain(`${summaryField}=<invalid>`);
+      expect(summary, `${slot} case1 summary must not fail-open`).not.toContain(
+        `${summaryField}=false`,
+      );
+      expect(sumCase.getReads(), `${slot} case1 summary read count`).toBe(1);
+    }
+
+    // Case 2: 1st true -> 2nd false (must NOT fail-open in summary; warning activeFlags must keep highVarianceWarning=true)
+    {
+      const warnCase = makeStatefulFlagResult('p50', (n) => n === 1);
+      const warn = formatComparableHighVarianceWarning(warnCase.res);
+      expect(warn).not.toBeNull();
+      expect(warn!).toContain('flagged metric(s): p50(spreadRatio=6.5%)');
+      expect(warn!).toContain('(highVarianceWarning=true;');
+      expect(warnCase.getReads()).toBe(1);
+
+      const sumCase = makeStatefulFlagResult('p50', (n) => n === 1);
+      const summary = formatComparableMultiRunSpreadSummary(sumCase.res);
+      expect(summary).toContain('highVarianceWarning=true');
+      expect(summary).not.toContain('highVarianceWarning=false');
+      expect(sumCase.getReads()).toBe(1);
+    }
+
+    // Case 3: 1st false -> 2nd throw (both warning and summary must observe only 1st read = false)
+    {
+      const warnCase = makeStatefulFlagResult('p50', (n) => {
+        if (n === 1) {
+          return false;
+        }
+        throw new Error('boom-second-read');
+      });
+      expect(formatComparableHighVarianceWarning(warnCase.res)).toBeNull();
+      expect(warnCase.getReads()).toBe(1);
+
+      const sumCase = makeStatefulFlagResult('p50', (n) => {
+        if (n === 1) {
+          return false;
+        }
+        throw new Error('boom-second-read');
+      });
+      expect(formatComparableMultiRunSpreadSummary(sumCase.res)).toContain(
+        'highVarianceWarning=false',
+      );
+      expect(sumCase.getReads()).toBe(1);
+    }
+
+    // Case 4: 3rd-read flip (1st true, 2nd true, 3rd false) on onlyFlaggedOnly path
+    {
+      const warnCase = makeStatefulFlagResult('p50', (n) => n < 3);
+      const warn = formatComparableHighVarianceWarning(warnCase.res);
+      expect(warn).not.toBeNull();
+      expect(warn!).toContain('(highVarianceWarning=true;');
+      expect(warnCase.getReads()).toBe(1);
+
+      const sumCase = makeStatefulFlagResult('p50', (n) => n < 3);
+      const summary = formatComparableMultiRunSpreadSummary(sumCase.res);
+      expect(summary).toContain('highVarianceWarning=true');
+      expect(sumCase.getReads()).toBe(1);
+    }
+
+    // Case 4b: top-level fallback path (topP50Warning=true, entry.highVarianceWarning 1st false -> 2nd true)
+    {
+      let reads = 0;
+      const entry: Record<string, unknown> = {
+        count: cleanP50.count,
+        min: cleanP50.min,
+        median: cleanP50.median,
+        max: cleanP50.max,
+        spreadRatio: cleanP50.spreadRatio,
+      };
+      Object.defineProperty(entry, 'highVarianceWarning', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads += 1;
+          return reads > 1;
+        },
+      });
+      const res = {
+        comparable: true,
+        issues: [],
+        thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+        spread: entry,
+        tailSpread: { p95: cleanP95, p99: cleanP99 },
+        p50HighVarianceWarning: true,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      const warn = formatComparableHighVarianceWarning(res);
+      expect(warn).not.toBeNull();
+      expect(warn!).toContain('p50 variance flagged (p50HighVarianceWarning=true;');
+      expect(reads).toBe(1);
+    }
+  });
+
+  it('[R110-5 R3] [P1-3] reads each metric property at most once across all 6 slots and avoids self-contradictory summary output on stateful getters', () => {
+    const metricProps = ['count', 'min', 'median', 'max', 'spreadRatio', 'highVarianceWarning'] as const;
+    type MetricProp = (typeof metricProps)[number];
+    type CounterMap = Record<MetricProp, number>;
+
+    const makeInstrumentedEntry = (
+      source: Readonly<Record<MetricProp, unknown>>,
+    ): { readonly entry: Record<string, unknown>; readonly counts: CounterMap } => {
+      const counts: CounterMap = {
+        count: 0,
+        min: 0,
+        median: 0,
+        max: 0,
+        spreadRatio: 0,
+        highVarianceWarning: 0,
+      };
+      const entry: Record<string, unknown> = {};
+      for (const prop of metricProps) {
+        Object.defineProperty(entry, prop, {
+          enumerable: true,
+          configurable: true,
+          get() {
+            counts[prop] += 1;
+            return source[prop];
+          },
+        });
+      }
+      return { entry, counts };
+    };
+
+    const buildInstrumentedResult = (): {
+      readonly res: SpreadInput;
+      readonly slotCounts: Readonly<Record<string, CounterMap>>;
+    } => {
+      const p50 = makeInstrumentedEntry(cleanP50);
+      const simP50 = makeInstrumentedEntry(cleanP50);
+      const p95 = makeInstrumentedEntry(cleanP95);
+      const p99 = makeInstrumentedEntry(cleanP99);
+      const simP95 = makeInstrumentedEntry(cleanP95);
+      const simP99 = makeInstrumentedEntry(cleanP99);
+      const res = {
+        comparable: true,
+        issues: [],
+        thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+        spread: p50.entry,
+        simActiveSpread: simP50.entry,
+        tailSpread: { p95: p95.entry, p99: p99.entry },
+        simActiveTailSpread: { p95: simP95.entry, p99: simP99.entry },
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      return {
+        res,
+        slotCounts: {
+          spread: p50.counts,
+          simActiveSpread: simP50.counts,
+          'tailSpread.p95': p95.counts,
+          'tailSpread.p99': p99.counts,
+          'simActiveTailSpread.p95': simP95.counts,
+          'simActiveTailSpread.p99': simP99.counts,
+        },
+      };
+    };
+
+    // Single-read audit for formatComparableHighVarianceWarning
+    const warnAudit = buildInstrumentedResult();
+    expect(formatComparableHighVarianceWarning(warnAudit.res)).toBeNull();
+    for (const [slotName, counts] of Object.entries(warnAudit.slotCounts)) {
+      for (const prop of metricProps) {
+        expect(counts[prop], `warning read count for ${slotName}.${prop}`).toBeLessThanOrEqual(1);
+      }
+    }
+
+    // Single-read audit for formatComparableMultiRunSpreadSummary
+    const summaryAudit = buildInstrumentedResult();
+    const summaryLine = formatComparableMultiRunSpreadSummary(summaryAudit.res);
+    expect(summaryLine).toContain('highVarianceWarning=false tailHighVarianceWarning=false');
+    expect(summaryLine).toContain('simActiveSpreadRatio=6.5%');
+    expect(summaryLine).toContain('p95SpreadRatio=9.5%');
+    expect(summaryLine).toContain('p99SpreadRatio=6.5%');
+    expect(summaryLine).toContain('simActiveP95SpreadRatio=9.5%');
+    expect(summaryLine).toContain('simActiveP99SpreadRatio=6.5%');
+    for (const [slotName, counts] of Object.entries(summaryAudit.slotCounts)) {
+      for (const prop of metricProps) {
+        expect(counts[prop], `summary read count for ${slotName}.${prop}`).toBeLessThanOrEqual(1);
+      }
+    }
+
+    // Stateful tailSpread.p95.spreadRatio getter (1st 0.0952 -> 2nd 9.99) must not print 999.0%
+    let p95RatioReads = 0;
+    const flippingP95: Record<string, unknown> = {
+      count: cleanP95.count,
+      min: cleanP95.min,
+      median: cleanP95.median,
+      max: cleanP95.max,
+      highVarianceWarning: false,
+    };
+    Object.defineProperty(flippingP95, 'spreadRatio', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        p95RatioReads += 1;
+        return p95RatioReads === 1 ? cleanP95.spreadRatio : 9.99;
+      },
+    });
+    const flippingP95Res = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: cleanP50,
+      tailSpread: { p95: flippingP95, p99: cleanP99 },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const flippingP95Summary = formatComparableMultiRunSpreadSummary(flippingP95Res);
+    expect(flippingP95Summary).toContain('tailHighVarianceWarning=false');
+    expect(flippingP95Summary).toContain('p95SpreadRatio=9.5%');
+    expect(flippingP95Summary).not.toContain('999.0%');
+    expect(p95RatioReads).toBe(1);
+
+    // Stateful simActiveSpread.count getter (1st 1 -> 2nd 3) must not emit simActiveSpreadRatio
+    let simActiveCountReads = 0;
+    const flippingSimActive: Record<string, unknown> = {
+      min: 1.5,
+      median: 1.5,
+      max: 1.5,
+      spreadRatio: 0,
+      highVarianceWarning: false,
+    };
+    Object.defineProperty(flippingSimActive, 'count', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        simActiveCountReads += 1;
+        return simActiveCountReads === 1 ? 1 : 3;
+      },
+    });
+    const flippingSimActiveRes = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: cleanP50,
+      simActiveSpread: flippingSimActive,
+      tailSpread: { p95: cleanP95, p99: cleanP99 },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    const flippingSimActiveSummary = formatComparableMultiRunSpreadSummary(flippingSimActiveRes);
+    expect(flippingSimActiveSummary).not.toContain('simActiveSpreadRatio=');
+    expect(simActiveCountReads).toBe(1);
+  });
+
+  it('[R110-5 R3] [P2-1] rejects exotic and non-plain options in resolveEffectiveComparableSpreadThresholds consistently with result.thresholds', () => {
+    const captureArguments = function (..._args: unknown[]): IArguments {
+      return arguments;
+    };
+    class CustomOptions {
+      readonly tailP95WarnThresholdRatio = 0.25;
+      readonly tailP99WarnThresholdRatio = 0.35;
+    }
+    const cleanResult = {
+      comparable: true,
+      issues: [],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: cleanP50,
+      tailSpread: { p95: cleanP95, p99: cleanP99 },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+
+    const invalidOptionPayloads: readonly [string, unknown][] = [
+      ['Date', new Date('2026-01-01T00:00:00.000Z')],
+      ['Map', new Map<string, number>()],
+      ['RegExp', /bad/],
+      ['arguments', captureArguments(1, 2)],
+      ['CustomClass', new CustomOptions()],
+      [
+        'throwing-proxy',
+        new Proxy(
+          {},
+          {
+            get() {
+              throw new Error('boom-options-proxy');
+            },
+          },
+        ),
+      ],
+    ];
+
+    for (const [label, badOpt] of invalidOptionPayloads) {
+      const typedOpt = badOpt as unknown as Parameters<
+        typeof formatComparableHighVarianceWarning
+      >[2];
+      const warn = formatComparableHighVarianceWarning(cleanResult, undefined, typedOpt);
+      expect(warn, `${label} options must emit warning`).not.toBeNull();
+      expect(warn!, `${label} options must report override=<invalid>`).toContain(
+        'override=<invalid>',
+      );
+      const summary = formatComparableMultiRunSpreadSummary(cleanResult, undefined, typedOpt);
+      expect(summary, `${label} options summary must report invalid fallback`).toContain(
+        'thresholds=<invalid:fallback-defaults>',
+      );
+    }
+
+    // Legitimate plain and null-prototype options still pass cleanly
+    const plainOpt = { tailP95WarnThresholdRatio: 0.25, tailP99WarnThresholdRatio: 0.35 };
+    expect(formatComparableHighVarianceWarning(cleanResult, undefined, plainOpt)).toBeNull();
+    expect(formatComparableMultiRunSpreadSummary(cleanResult, undefined, plainOpt)).toContain(
+      'highVarianceWarning=false tailHighVarianceWarning=false',
+    );
+    const nullProtoOpt = Object.assign(
+      Object.create(null) as Record<string, unknown>,
+      plainOpt,
+    ) as Parameters<typeof formatComparableHighVarianceWarning>[2];
+    expect(formatComparableHighVarianceWarning(cleanResult, undefined, nullProtoOpt)).toBeNull();
+  });
+
+  it('[R110-5 R3] [P2-2] safeArrayLength rejects non-integer and unsafe-integer lengths from Array Proxies', () => {
+    const forgedLengths: readonly [string, number][] = [
+      ['fractional-1.5', 1.5],
+      ['unsafe-integer', Number.MAX_SAFE_INTEGER + 2],
+      ['negative', -1],
+      ['NaN', Number.NaN],
+      ['Infinity', Number.POSITIVE_INFINITY],
+    ];
+
+    for (const [label, forgedLen] of forgedLengths) {
+      const forgedIssues = new Proxy<unknown[]>([], {
+        get(target, prop, receiver) {
+          if (prop === 'length') {
+            return forgedLen;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const res = {
+        comparable: true,
+        issues: forgedIssues,
+        thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+        spread: cleanP50,
+        tailSpread: { p95: cleanP95, p99: cleanP99 },
+        p50HighVarianceWarning: false,
+        tailHighVarianceWarning: false,
+      } as unknown as SpreadInput;
+      expect(formatComparableHighVarianceWarning(res), `${label} warning`).toBeNull();
+      const summary = formatComparableMultiRunSpreadSummary(res);
+      expect(summary, `${label} must print issues=n/a`).toContain('issues=n/a');
+      expect(summary, `${label} must not leak forged length`).not.toContain(
+        `issues=${String(forgedLen)}`,
+      );
+    }
+
+    // Valid integer array length still formats normally
+    const validIssuesRes = {
+      comparable: true,
+      issues: ['i1', 'i2'],
+      thresholds: { p50: 0.15, p95: 0.25, p99: 0.35 },
+      spread: cleanP50,
+      tailSpread: { p95: cleanP95, p99: cleanP99 },
+      p50HighVarianceWarning: false,
+      tailHighVarianceWarning: false,
+    } as unknown as SpreadInput;
+    expect(formatComparableMultiRunSpreadSummary(validIssuesRes)).toContain('issues=2');
+  });
+});
+
+describe('[R111-4B] formatMultiRunSpreadSummary prototype-pollution, bad-sample, exotic/proxy, single-read & threshold fail-closed hardening', () => {
+  type MultiRunReportInput = Parameters<typeof formatMultiRunSpreadSummary>[0];
+
+  const makePerfReport = (p50: unknown): Pick<PlaytestRunReport, 'performance'> =>
+    ({
+      performance: {
+        combatFrameWorkMs: { p50 },
+      },
+    }) as unknown as Pick<PlaytestRunReport, 'performance'>;
+
+  it('[R111-4B] blocks Object.prototype & Array.prototype pollution across p50, combatFrameWorkMs, performance, sparse indices, and Symbol.toStringTag', () => {
+    const objProto = Object.prototype as Record<string, unknown>;
+    const arrProto = Array.prototype as unknown as Record<string, unknown>;
+
+    // 1. Object.prototype.p50 pollution with empty combatFrameWorkMs objects
+    try {
+      Object.defineProperty(objProto, 'p50', {
+        value: 1.0,
+        configurable: true,
+        writable: true,
+      });
+      const poisonedP50 = [
+        { performance: { combatFrameWorkMs: {} } },
+        { performance: { combatFrameWorkMs: {} } },
+      ] as unknown as MultiRunReportInput;
+      const out = formatMultiRunSpreadSummary(poisonedP50);
+      expect(out).toBe(
+        '[MultiRunSpread] count=0 metric=combatFrameWorkMs.p50 min=<invalid> median=<invalid> max=<invalid> spreadRatio=<invalid> highVarianceWarning=<invalid> invalidReports=2',
+      );
+      expect(out).not.toContain('count=2');
+      expect(out).not.toContain('highVarianceWarning=false');
+
+      // Valid own p50 reports remain clean even while Object.prototype.p50 is polluted
+      expect(formatMultiRunSpreadSummary([makePerfReport(2.0), makePerfReport(2.04), makePerfReport(2.08)])).toBe(
+        '[MultiRunSpread] count=3 metric=combatFrameWorkMs.p50 min=2ms median=2.04ms max=2.08ms spreadRatio=3.9% highVarianceWarning=false',
+      );
+    } finally {
+      delete objProto['p50'];
+    }
+
+    // 2. Object.prototype.combatFrameWorkMs pollution with empty performance objects
+    try {
+      Object.defineProperty(objProto, 'combatFrameWorkMs', {
+        value: { p50: 1.0 },
+        configurable: true,
+        writable: true,
+      });
+      const poisonedCfw = [
+        { performance: {} },
+        { performance: {} },
+      ] as unknown as MultiRunReportInput;
+      const out = formatMultiRunSpreadSummary(poisonedCfw);
+      expect(out).toContain('count=0');
+      expect(out).toContain('highVarianceWarning=<invalid>');
+      expect(out).toContain('invalidReports=2');
+      expect(out).not.toContain('highVarianceWarning=false');
+    } finally {
+      delete objProto['combatFrameWorkMs'];
+    }
+
+    // 3. Object.prototype.performance pollution with empty report objects
+    try {
+      Object.defineProperty(objProto, 'performance', {
+        value: { combatFrameWorkMs: { p50: 1.0 } },
+        configurable: true,
+        writable: true,
+      });
+      const poisonedPerf = [{}, {}] as unknown as MultiRunReportInput;
+      const out = formatMultiRunSpreadSummary(poisonedPerf);
+      expect(out).toContain('count=0');
+      expect(out).toContain('highVarianceWarning=<invalid>');
+      expect(out).toContain('invalidReports=2');
+      expect(out).not.toContain('highVarianceWarning=false');
+    } finally {
+      delete objProto['performance'];
+    }
+
+    // 4. Object.prototype[1] & Array.prototype[1] pollution with sparse array tail hole
+    for (const [label, targetProto] of [
+      ['Object.prototype[1]', objProto],
+      ['Array.prototype[1]', arrProto],
+    ] as const) {
+      try {
+        Object.defineProperty(targetProto, '1', {
+          value: makePerfReport(1.5),
+          configurable: true,
+          writable: true,
+        });
+        const sparse = new Array<Pick<PlaytestRunReport, 'performance'>>(2);
+        sparse[0] = makePerfReport(1.5);
+        const out = formatMultiRunSpreadSummary(sparse);
+        expect(out, `${label} must keep valid count=1`).toContain('count=1');
+        expect(out, `${label} must mark highVarianceWarning=<invalid>`).toContain(
+          'highVarianceWarning=<invalid>',
+        );
+        expect(out, `${label} must disclose invalidReports=1`).toContain('invalidReports=1');
+        expect(out, `${label} must not emit highVarianceWarning=false`).not.toContain(
+          'highVarianceWarning=false',
+        );
+      } finally {
+        delete targetProto['1'];
+      }
+    }
+
+    // 5. Throwing Object.prototype[Symbol.toStringTag] getter must never be invoked on plain reports
+    let tagReads = 0;
+    const tagProto = Object.prototype as Record<PropertyKey, unknown>;
+    try {
+      Object.defineProperty(tagProto, Symbol.toStringTag, {
+        configurable: true,
+        get() {
+          tagReads += 1;
+          throw new Error('boom-proto-toStringTag');
+        },
+      });
+      const out = formatMultiRunSpreadSummary([
+        makePerfReport(2.0),
+        makePerfReport(2.04),
+        makePerfReport(2.08),
+      ]);
+      expect(out).toBe(
+        '[MultiRunSpread] count=3 metric=combatFrameWorkMs.p50 min=2ms median=2.04ms max=2.08ms spreadRatio=3.9% highVarianceWarning=false',
+      );
+      expect(tagReads).toBe(0);
+    } finally {
+      delete tagProto[Symbol.toStringTag];
+    }
+  });
+
+  it('[R111-4B] never silently drops NaN, negative, missing, non-plain, exotic, sparse-hole, revoked-Proxy, or throwing-getter reports', () => {
+    const validA = makePerfReport(2.0);
+    const validB = makePerfReport(2.0);
+
+    const revokedReport = Proxy.revocable({ performance: { combatFrameWorkMs: { p50: 2.0 } } }, {});
+    revokedReport.revoke();
+    const revokedPerf = Proxy.revocable({ combatFrameWorkMs: { p50: 2.0 } }, {});
+    revokedPerf.revoke();
+    const revokedCfw = Proxy.revocable({ p50: 2.0 }, {});
+    revokedCfw.revoke();
+
+    class CustomReport {
+      readonly performance = { combatFrameWorkMs: { p50: 2.0 } };
+    }
+    class CustomPerf {
+      readonly combatFrameWorkMs = { p50: 2.0 };
+    }
+    class CustomCfw {
+      readonly p50 = 2.0;
+    }
+
+    const throwingPerfReport: Record<string, unknown> = {};
+    Object.defineProperty(throwingPerfReport, 'performance', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom-perf');
+      },
+    });
+    const throwingCfwPerf: Record<string, unknown> = {};
+    Object.defineProperty(throwingCfwPerf, 'combatFrameWorkMs', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom-cfw');
+      },
+    });
+    const throwingP50Cfw: Record<string, unknown> = {};
+    Object.defineProperty(throwingP50Cfw, 'p50', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom-p50');
+      },
+    });
+
+    const badReportEntries: readonly [string, unknown][] = [
+      ['p50-NaN', makePerfReport(Number.NaN)],
+      ['p50-PosInf', makePerfReport(Number.POSITIVE_INFINITY)],
+      ['p50-NegInf', makePerfReport(Number.NEGATIVE_INFINITY)],
+      ['p50-negative-5', makePerfReport(-5)],
+      ['p50-negative-small', makePerfReport(-0.001)],
+      ['p50-string', makePerfReport('2.0')],
+      ['p50-boxed-number', makePerfReport(new Number(2.0))],
+      ['p50-bigint', makePerfReport(2n)],
+      ['p50-null', makePerfReport(null)],
+      ['p50-undefined', makePerfReport(undefined)],
+      ['p50-missing', { performance: { combatFrameWorkMs: {} } }],
+      [
+        'p50-inherited-plain-proto',
+        { performance: { combatFrameWorkMs: Object.create({ p50: 2.0 }) } },
+      ],
+      [
+        'report-throwing-proto-proxy',
+        new Proxy(
+          {},
+          {
+            getPrototypeOf() {
+              throw new Error('boom-getPrototypeOf');
+            },
+          },
+        ),
+      ],
+      ['cfw-null', { performance: { combatFrameWorkMs: null } }],
+      ['cfw-array', { performance: { combatFrameWorkMs: Object.assign([], { p50: 2.0 }) } }],
+      ['cfw-Date', { performance: { combatFrameWorkMs: Object.assign(new Date(), { p50: 2.0 }) } }],
+      ['cfw-Map', { performance: { combatFrameWorkMs: Object.assign(new Map(), { p50: 2.0 }) } }],
+      ['cfw-class', { performance: { combatFrameWorkMs: new CustomCfw() } }],
+      ['cfw-forged-tag', { performance: { combatFrameWorkMs: { [Symbol.toStringTag]: 'Fake', p50: 2.0 } } }],
+      ['cfw-live-proxy', { performance: { combatFrameWorkMs: new Proxy({ p50: 2.0 }, {}) } }],
+      ['cfw-revoked-proxy', { performance: { combatFrameWorkMs: revokedCfw.proxy } }],
+      ['perf-null', { performance: null }],
+      ['perf-Date', { performance: Object.assign(new Date(), { combatFrameWorkMs: { p50: 2.0 } }) }],
+      ['perf-class', { performance: new CustomPerf() }],
+      ['perf-live-proxy', { performance: new Proxy({ combatFrameWorkMs: { p50: 2.0 } }, {}) }],
+      ['perf-revoked-proxy', { performance: revokedPerf.proxy }],
+      ['report-null', null],
+      ['report-undefined', undefined],
+      ['report-number', 42],
+      ['report-array', Object.assign([], { performance: { combatFrameWorkMs: { p50: 2.0 } } })],
+      ['report-Date', Object.assign(new Date(), { performance: { combatFrameWorkMs: { p50: 2.0 } } })],
+      ['report-class', new CustomReport()],
+      ['report-live-proxy', new Proxy({ performance: { combatFrameWorkMs: { p50: 2.0 } } }, {})],
+      ['report-revoked-proxy', revokedReport.proxy],
+      ['throwing-perf-getter', throwingPerfReport],
+      ['throwing-cfw-getter', { performance: throwingCfwPerf }],
+      ['throwing-p50-getter', { performance: { combatFrameWorkMs: throwingP50Cfw } }],
+    ];
+
+    for (const [label, badEntry] of badReportEntries) {
+      const batch = [validA, validB, badEntry] as unknown as MultiRunReportInput;
+      let out = '';
+      expect(() => {
+        out = formatMultiRunSpreadSummary(batch);
+      }, `${label} must not throw`).not.toThrow();
+      expect(out, `${label} must report valid count=2`).toContain('count=2');
+      expect(out, `${label} must mark highVarianceWarning=<invalid>`).toContain(
+        'highVarianceWarning=<invalid>',
+      );
+      expect(out, `${label} must disclose invalidReports=1`).toContain('invalidReports=1');
+      expect(out, `${label} must not emit highVarianceWarning=false`).not.toContain(
+        'highVarianceWarning=false',
+      );
+    }
+
+    // Sparse array hole alongside 2 valid reports
+    const sparseMixed = new Array<Pick<PlaytestRunReport, 'performance'>>(3);
+    sparseMixed[0] = validA;
+    sparseMixed[1] = validB;
+    const sparseMixedOut = formatMultiRunSpreadSummary(sparseMixed);
+    expect(sparseMixedOut).toContain('count=2');
+    expect(sparseMixedOut).toContain('highVarianceWarning=<invalid>');
+    expect(sparseMixedOut).toContain('invalidReports=1');
+    expect(sparseMixedOut).not.toContain('highVarianceWarning=false');
+
+    // Throwing array element getter at index 2
+    const throwingElemArr: unknown[] = [validA, validB];
+    Object.defineProperty(throwingElemArr, '2', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw new Error('boom-array-element');
+      },
+    });
+    const throwingElemOut = formatMultiRunSpreadSummary(
+      throwingElemArr as unknown as MultiRunReportInput,
+    );
+    expect(throwingElemOut).toContain('count=2');
+    expect(throwingElemOut).toContain('highVarianceWarning=<invalid>');
+    expect(throwingElemOut).toContain('invalidReports=1');
+    expect(throwingElemOut).not.toContain('highVarianceWarning=false');
+
+    // Single negative p50 and all-invalid batches must never pretend count > 0 or emit fake 0ms/false
+    for (const [label, allBad, expectedInvalid] of [
+      ['single-neg5', [makePerfReport(-5)], 1],
+      ['all-NaN-and-neg', [makePerfReport(Number.NaN), makePerfReport(-5)], 2],
+      ['all-sparse-2', new Array<Pick<PlaytestRunReport, 'performance'>>(2), 2],
+      ['all-null-revoked', [null, revokedReport.proxy], 2],
+    ] as const) {
+      const out = formatMultiRunSpreadSummary(allBad as unknown as MultiRunReportInput);
+      expect(out, `${label} exact invalid summary`).toBe(
+        `[MultiRunSpread] count=0 metric=combatFrameWorkMs.p50 min=<invalid> median=<invalid> max=<invalid> spreadRatio=<invalid> highVarianceWarning=<invalid> invalidReports=${expectedInvalid}`,
+      );
+      expect(out, `${label} must not emit highVarianceWarning=false`).not.toContain(
+        'highVarianceWarning=false',
+      );
+    }
+
+    // Non-negative p50 === 0 controls preserve existing contract
+    expect(
+      formatMultiRunSpreadSummary([makePerfReport(0), makePerfReport(0), makePerfReport(3.0)]),
+    ).toBe(
+      '[MultiRunSpread] count=3 metric=combatFrameWorkMs.p50 min=0ms median=0ms max=3ms spreadRatio=Infinity highVarianceWarning=true',
+    );
+    expect(formatMultiRunSpreadSummary([makePerfReport(0), makePerfReport(0)])).toBe(
+      '[MultiRunSpread] count=2 metric=combatFrameWorkMs.p50 min=0ms median=0ms max=0ms spreadRatio=0.0% highVarianceWarning=true',
+    );
+    expect(formatMultiRunSpreadSummary([makePerfReport(0)])).toBe(
+      '[MultiRunSpread] count=1 metric=combatFrameWorkMs.p50 min=0ms median=0ms max=0ms spreadRatio=0.0% highVarianceWarning=false',
+    );
+    expect(formatMultiRunSpreadSummary([makePerfReport(-0)])).toBe(
+      '[MultiRunSpread] count=1 metric=combatFrameWorkMs.p50 min=0ms median=0ms max=0ms spreadRatio=0.0% highVarianceWarning=false',
+    );
+  });
+
+  it('[R111-4B] fails closed without throwing on non-array / Proxy top-level reports and invalid warnThresholdRatio', () => {
+    const revokedArr = Proxy.revocable([makePerfReport(2.0), makePerfReport(2.0)], {});
+    revokedArr.revoke();
+
+    const throwingLenProxy = new Proxy<unknown[]>([], {
+      get(_target, prop) {
+        if (prop === 'length') {
+          throw new Error('boom-length');
+        }
+        return undefined;
+      },
+    });
+    const hugeLenProxy = new Proxy<unknown[]>([], {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          return Number.MAX_SAFE_INTEGER;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const fractionalLenProxy = new Proxy<unknown[]>([], {
+      get(target, prop, receiver) {
+        if (prop === 'length') {
+          return 1.5;
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+    const liveArrayProxy = new Proxy([makePerfReport(2.0), makePerfReport(2.0)], {});
+
+    const invalidTopLevelReports: readonly [string, unknown][] = [
+      ['null', null],
+      ['undefined', undefined],
+      ['number', 123],
+      ['string', 'bad'],
+      ['plain-object', { 0: makePerfReport(2.0), length: 1 }],
+      ['Set', new Set([makePerfReport(2.0)])],
+      ['Float64Array', new Float64Array([2.0, 2.0])],
+      ['symbol', Symbol('reports')],
+      ['revoked-array-proxy', revokedArr.proxy],
+      ['throwing-length-proxy', throwingLenProxy],
+      ['huge-length-proxy', hugeLenProxy],
+      ['fractional-length-proxy', fractionalLenProxy],
+      ['live-array-proxy', liveArrayProxy],
+    ];
+
+    for (const [label, badReports] of invalidTopLevelReports) {
+      let out = '';
+      expect(() => {
+        out = formatMultiRunSpreadSummary(badReports as unknown as MultiRunReportInput);
+      }, `${label} must not throw`).not.toThrow();
+      expect(out, `${label} must report <invalid reports: ...>`).toMatch(
+        /^\[MultiRunSpread\] <invalid reports: [^>]+>$/,
+      );
+      expect(out, `${label} must not emit highVarianceWarning=false`).not.toContain(
+        'highVarianceWarning=false',
+      );
+      expect(out, `${label} must not emit count=`).not.toContain('count=');
+    }
+
+    // Invalid warnThresholdRatio values fail closed across valid batch, empty batch, mixed batch, and invalid top-level
+    const revokedThreshold = Proxy.revocable({}, {});
+    revokedThreshold.revoke();
+    const invalidThresholds: readonly [string, unknown][] = [
+      ['NaN', Number.NaN],
+      ['PosInf', Number.POSITIVE_INFINITY],
+      ['NegInf', Number.NEGATIVE_INFINITY],
+      ['zero', 0],
+      ['neg-zero', -0],
+      ['negative', -0.15],
+      ['null', null],
+      ['string', '0.15'],
+      ['object', {}],
+      [
+        'throwing-coercion-object',
+        {
+          valueOf() {
+            throw new Error('boom-valueOf');
+          },
+          toString() {
+            throw new Error('boom-toString');
+          },
+        },
+      ],
+      ['symbol', Symbol('threshold')],
+      ['revoked-proxy', revokedThreshold.proxy],
+    ];
+    const cleanBatch = [makePerfReport(2.0), makePerfReport(2.04), makePerfReport(2.08)];
+
+    for (const [label, badThreshold] of invalidThresholds) {
+      let out = '';
+      expect(() => {
+        out = formatMultiRunSpreadSummary(cleanBatch, badThreshold as unknown as number);
+      }, `threshold ${label} on clean batch must not throw`).not.toThrow();
+      expect(out, `threshold ${label} must mark highVarianceWarning=<invalid>`).toContain(
+        'highVarianceWarning=<invalid>',
+      );
+      expect(out, `threshold ${label} must disclose warnThresholdRatio=<invalid>`).toContain(
+        'warnThresholdRatio=<invalid>',
+      );
+      expect(out, `threshold ${label} must not emit highVarianceWarning=false`).not.toContain(
+        'highVarianceWarning=false',
+      );
+
+      const emptyOut = formatMultiRunSpreadSummary([], badThreshold as unknown as number);
+      expect(emptyOut, `threshold ${label} on empty batch`).toContain(
+        'highVarianceWarning=<invalid> warnThresholdRatio=<invalid>',
+      );
+      expect(emptyOut, `threshold ${label} on empty batch must not emit false`).not.toContain(
+        'highVarianceWarning=false',
+      );
+    }
+
+    // Combined invalid report + invalid threshold discloses both
+    const bothBadOut = formatMultiRunSpreadSummary(
+      [makePerfReport(2.0), makePerfReport(2.0), makePerfReport(Number.NaN)],
+      -0.1,
+    );
+    expect(bothBadOut).toContain('count=2');
+    expect(bothBadOut).toContain('highVarianceWarning=<invalid>');
+    expect(bothBadOut).toContain('invalidReports=1');
+    expect(bothBadOut).toContain('warnThresholdRatio=<invalid>');
+
+    // Combined invalid top-level + invalid threshold discloses both
+    const topAndThresholdBad = formatMultiRunSpreadSummary(
+      null as unknown as MultiRunReportInput,
+      Number.NaN,
+    );
+    expect(topAndThresholdBad).toBe(
+      '[MultiRunSpread] <invalid reports: null> warnThresholdRatio=<invalid>',
+    );
+  });
+
+  it('[R111-4B] reads each element and nested property at most once and preserves exact format for valid inputs', () => {
+    // 1. Single-read instrumentation across array index, performance, combatFrameWorkMs, and p50
+    const counts = {
+      elem0: 0,
+      elem1: 0,
+      perf0: 0,
+      perf1: 0,
+      cfw0: 0,
+      cfw1: 0,
+      p50_0: 0,
+      p50_1: 0,
+    };
+
+    const makeInstrumentedReport = (
+      p50Value: number,
+      keys: {
+        perf: 'perf0' | 'perf1';
+        cfw: 'cfw0' | 'cfw1';
+        p50: 'p50_0' | 'p50_1';
+      },
+    ): Record<string, unknown> => {
+      const cfw: Record<string, unknown> = {};
+      Object.defineProperty(cfw, 'p50', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          counts[keys.p50] += 1;
+          return p50Value;
+        },
+      });
+      const perf: Record<string, unknown> = {};
+      Object.defineProperty(perf, 'combatFrameWorkMs', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          counts[keys.cfw] += 1;
+          return cfw;
+        },
+      });
+      const report: Record<string, unknown> = {};
+      Object.defineProperty(report, 'performance', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          counts[keys.perf] += 1;
+          return perf;
+        },
+      });
+      return report;
+    };
+
+    const r0 = makeInstrumentedReport(2.0, { perf: 'perf0', cfw: 'cfw0', p50: 'p50_0' });
+    const r1 = makeInstrumentedReport(2.04, { perf: 'perf1', cfw: 'cfw1', p50: 'p50_1' });
+    const instrumentedReports: unknown[] = [];
+    Object.defineProperty(instrumentedReports, '0', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        counts.elem0 += 1;
+        return r0;
+      },
+    });
+    Object.defineProperty(instrumentedReports, '1', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        counts.elem1 += 1;
+        return r1;
+      },
+    });
+
+    const singleReadOut = formatMultiRunSpreadSummary(
+      instrumentedReports as unknown as MultiRunReportInput,
+    );
+    expect(singleReadOut).toBe(
+      '[MultiRunSpread] count=2 metric=combatFrameWorkMs.p50 min=2ms median=2.02ms max=2.04ms spreadRatio=2.0% highVarianceWarning=false',
+    );
+    for (const [key, readCount] of Object.entries(counts)) {
+      expect(readCount, `read count for ${key}`).toBe(1);
+    }
+
+    // 2. Stateful p50 getter: 1st valid -> 2nd throw succeeds; 1st throw -> 2nd valid fails closed
+    let validThenThrowReads = 0;
+    const validThenThrowCfw: Record<string, unknown> = {};
+    Object.defineProperty(validThenThrowCfw, 'p50', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        validThenThrowReads += 1;
+        if (validThenThrowReads === 1) {
+          return 2.04;
+        }
+        throw new Error('boom-second-read');
+      },
+    });
+    expect(
+      formatMultiRunSpreadSummary([
+        makePerfReport(2.0),
+        { performance: { combatFrameWorkMs: validThenThrowCfw } } as unknown as Pick<
+          PlaytestRunReport,
+          'performance'
+        >,
+      ]),
+    ).toBe(
+      '[MultiRunSpread] count=2 metric=combatFrameWorkMs.p50 min=2ms median=2.02ms max=2.04ms spreadRatio=2.0% highVarianceWarning=false',
+    );
+    expect(validThenThrowReads).toBe(1);
+
+    let throwThenValidReads = 0;
+    const throwThenValidCfw: Record<string, unknown> = {};
+    Object.defineProperty(throwThenValidCfw, 'p50', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throwThenValidReads += 1;
+        if (throwThenValidReads === 1) {
+          throw new Error('boom-first-read');
+        }
+        return 2.04;
+      },
+    });
+    const throwFirstOut = formatMultiRunSpreadSummary([
+      makePerfReport(2.0),
+      { performance: { combatFrameWorkMs: throwThenValidCfw } } as unknown as Pick<
+        PlaytestRunReport,
+        'performance'
+      >,
+    ]);
+    expect(throwFirstOut).toContain('count=1');
+    expect(throwFirstOut).toContain('highVarianceWarning=<invalid>');
+    expect(throwFirstOut).toContain('invalidReports=1');
+    expect(throwFirstOut).not.toContain('highVarianceWarning=false');
+    expect(throwThenValidReads).toBe(1);
+
+    // 3. Full-valid positive controls (default threshold, custom valid threshold, single, empty, Object.create(null))
+    expect(
+      formatMultiRunSpreadSummary([
+        makePerfReport(1.94),
+        makePerfReport(2.955),
+        makePerfReport(2.817),
+      ]),
+    ).toBe(
+      '[MultiRunSpread] count=3 metric=combatFrameWorkMs.p50 min=1.94ms median=2.817ms max=2.955ms spreadRatio=36.0% highVarianceWarning=true',
+    );
+    expect(
+      formatMultiRunSpreadSummary(
+        [makePerfReport(1.94), makePerfReport(2.955), makePerfReport(2.817)],
+        0.5,
+      ),
+    ).toBe(
+      '[MultiRunSpread] count=3 metric=combatFrameWorkMs.p50 min=1.94ms median=2.817ms max=2.955ms spreadRatio=36.0% highVarianceWarning=false',
+    );
+    expect(
+      formatMultiRunSpreadSummary(
+        [makePerfReport(2.0), makePerfReport(2.04), makePerfReport(2.08)],
+        0.02,
+      ),
+    ).toBe(
+      '[MultiRunSpread] count=3 metric=combatFrameWorkMs.p50 min=2ms median=2.04ms max=2.08ms spreadRatio=3.9% highVarianceWarning=true',
+    );
+    expect(formatMultiRunSpreadSummary([makePerfReport(2.5)])).toBe(
+      '[MultiRunSpread] count=1 metric=combatFrameWorkMs.p50 min=2.5ms median=2.5ms max=2.5ms spreadRatio=0.0% highVarianceWarning=false',
+    );
+    expect(formatMultiRunSpreadSummary([])).toBe(
+      '[MultiRunSpread] count=0 metric=combatFrameWorkMs.p50 min=0ms median=0ms max=0ms spreadRatio=0.0% highVarianceWarning=false',
+    );
+
+    const makeNullProtoReport = (p50: number): Pick<PlaytestRunReport, 'performance'> => {
+      const cfw = Object.assign(Object.create(null) as Record<string, unknown>, { p50 });
+      const perf = Object.assign(Object.create(null) as Record<string, unknown>, {
+        combatFrameWorkMs: cfw,
+      });
+      return Object.assign(Object.create(null) as Record<string, unknown>, {
+        performance: perf,
+      }) as unknown as Pick<PlaytestRunReport, 'performance'>;
+    };
+    expect(
+      formatMultiRunSpreadSummary([
+        makeNullProtoReport(2.0),
+        makeNullProtoReport(2.04),
+        makeNullProtoReport(2.08),
+      ]),
+    ).toBe(
+      '[MultiRunSpread] count=3 metric=combatFrameWorkMs.p50 min=2ms median=2.04ms max=2.08ms spreadRatio=3.9% highVarianceWarning=false',
+    );
+  });
+});
+
+describe('[R111-4B R2] formatMultiRunSpreadSummary sparse-array DoS, non-plain-array, and prototype index 0 pollution hardening', () => {
+  type MultiRunReportInput = Parameters<typeof formatMultiRunSpreadSummary>[0];
+
+  const makePerfReport = (p50: unknown): Pick<PlaytestRunReport, 'performance'> =>
+    ({
+      performance: {
+        combatFrameWorkMs: { p50 },
+      },
+    }) as unknown as Pick<PlaytestRunReport, 'performance'>;
+
+  it('[R111-4B R2] handles huge sparse arrays in O(ownKeys) (< 50ms) without CPU DoS and ignores non-index own properties', () => {
+    // 1. 10M sparse array (first check so pre-fix O(length) scan fails fast without hanging)
+    const sparse10M: unknown[] = [];
+    sparse10M[0] = makePerfReport(2.0);
+    sparse10M.length = 10_000_000;
+    const t10MStart = performance.now();
+    const out10M = formatMultiRunSpreadSummary(sparse10M as unknown as MultiRunReportInput);
+    const elapsed10M = performance.now() - t10MStart;
+    expect(elapsed10M, `10M sparse array took ${elapsed10M.toFixed(2)}ms`).toBeLessThan(150);
+    expect(out10M).toBe(
+      '[MultiRunSpread] count=1 metric=combatFrameWorkMs.p50 min=2ms median=2ms max=2ms spreadRatio=0.0% highVarianceWarning=<invalid> invalidReports=9999999',
+    );
+
+    // 2. 1e9 sparse array
+    const sparse1B: unknown[] = [];
+    sparse1B[0] = makePerfReport(2.0);
+    sparse1B.length = 1_000_000_000;
+    const t1BStart = performance.now();
+    const out1B = formatMultiRunSpreadSummary(sparse1B as unknown as MultiRunReportInput);
+    const elapsed1B = performance.now() - t1BStart;
+    expect(elapsed1B, `1e9 sparse array took ${elapsed1B.toFixed(2)}ms`).toBeLessThan(50);
+    expect(out1B).toBe(
+      '[MultiRunSpread] count=1 metric=combatFrameWorkMs.p50 min=2ms median=2ms max=2ms spreadRatio=0.0% highVarianceWarning=<invalid> invalidReports=999999999',
+    );
+
+    // 3. Max-length empty sparse array (2**32 - 1)
+    const sparseMax = new Array<Pick<PlaytestRunReport, 'performance'>>(2 ** 32 - 1);
+    const tMaxStart = performance.now();
+    const outMax = formatMultiRunSpreadSummary(sparseMax);
+    const elapsedMax = performance.now() - tMaxStart;
+    expect(elapsedMax, `2**32-1 sparse array took ${elapsedMax.toFixed(2)}ms`).toBeLessThan(50);
+    expect(outMax).toBe(
+      '[MultiRunSpread] count=0 metric=combatFrameWorkMs.p50 min=<invalid> median=<invalid> max=<invalid> spreadRatio=<invalid> highVarianceWarning=<invalid> invalidReports=4294967295',
+    );
+
+    // 4. Huge sparse array with two distant valid reports + extra non-index own properties
+    const sparseTwo: unknown[] = [];
+    sparseTwo[0] = makePerfReport(1.0);
+    sparseTwo[999_999_999] = makePerfReport(3.0);
+    const sparseTwoRec = sparseTwo as unknown as Record<string, unknown>;
+    sparseTwoRec['extra'] = makePerfReport(999);
+    sparseTwoRec['-1'] = makePerfReport(999);
+    sparseTwoRec['01'] = makePerfReport(999);
+    sparseTwoRec['1.5'] = makePerfReport(999);
+    sparseTwoRec['4294967295'] = makePerfReport(999);
+    const tTwoStart = performance.now();
+    const outTwo = formatMultiRunSpreadSummary(sparseTwo as unknown as MultiRunReportInput);
+    const elapsedTwo = performance.now() - tTwoStart;
+    expect(elapsedTwo, `distant sparse array took ${elapsedTwo.toFixed(2)}ms`).toBeLessThan(50);
+    expect(outTwo).toBe(
+      '[MultiRunSpread] count=2 metric=combatFrameWorkMs.p50 min=1ms median=2ms max=3ms spreadRatio=100.0% highVarianceWarning=<invalid> invalidReports=999999998',
+    );
+
+    // 5. Dense valid array with extra non-index own string properties ignores them cleanly
+    const denseExtra: unknown[] = [makePerfReport(2.0), makePerfReport(2.04), makePerfReport(2.08)];
+    const denseExtraRec = denseExtra as unknown as Record<string, unknown>;
+    denseExtraRec['extra'] = makePerfReport(999);
+    denseExtraRec['-1'] = makePerfReport(999);
+    denseExtraRec['01'] = makePerfReport(999);
+    denseExtraRec['1.5'] = makePerfReport(999);
+    denseExtraRec['4294967295'] = makePerfReport(999);
+    expect(formatMultiRunSpreadSummary(denseExtra as unknown as MultiRunReportInput)).toBe(
+      '[MultiRunSpread] count=3 metric=combatFrameWorkMs.p50 min=2ms median=2.04ms max=2.08ms spreadRatio=3.9% highVarianceWarning=false',
+    );
+
+    // 6. Larger dense batch (>1024 items) exercises Float64Array growth cleanly
+    const largeDense: Pick<PlaytestRunReport, 'performance'>[] = [];
+    for (let i = 0; i < 1200; i += 1) {
+      largeDense.push(makePerfReport(i === 0 ? 1.0 : i === 1199 ? 3.0 : 2.0));
+    }
+    expect(formatMultiRunSpreadSummary(largeDense)).toBe(
+      '[MultiRunSpread] count=1200 metric=combatFrameWorkMs.p50 min=1ms median=2ms max=3ms spreadRatio=100.0% highVarianceWarning=true',
+    );
+  });
+
+  it('[R111-4B R2] rejects Array subclasses, mutated-prototype arrays, and own Symbol.toStringTag arrays as non-plain-array', () => {
+    class MyArr extends Array<Pick<PlaytestRunReport, 'performance'>> {}
+    const subArr = new MyArr(makePerfReport(2.0), makePerfReport(2.04));
+
+    const customProtoArr = Object.setPrototypeOf(
+      [makePerfReport(2.0), makePerfReport(2.04)],
+      Object.create(Array.prototype),
+    );
+    const nullProtoArr = Object.setPrototypeOf(
+      [makePerfReport(2.0), makePerfReport(2.04)],
+      null,
+    );
+    const proxyProtoArr = Object.setPrototypeOf(
+      [makePerfReport(2.0), makePerfReport(2.04)],
+      new Proxy(Array.prototype, {}),
+    );
+    const revokedProto = Proxy.revocable(Array.prototype, {});
+    const revokedProtoArr = Object.setPrototypeOf(
+      [makePerfReport(2.0), makePerfReport(2.04)],
+      revokedProto.proxy,
+    );
+    revokedProto.revoke();
+
+    const taggedArr = [makePerfReport(2.0), makePerfReport(2.04)];
+    Object.defineProperty(taggedArr, Symbol.toStringTag, {
+      value: 'NotArray',
+      configurable: true,
+    });
+
+    let ownTagGetterCalls = 0;
+    const throwingTagArr = [makePerfReport(2.0), makePerfReport(2.04)];
+    Object.defineProperty(throwingTagArr, Symbol.toStringTag, {
+      configurable: true,
+      get() {
+        ownTagGetterCalls += 1;
+        throw new Error('boom-own-array-toStringTag');
+      },
+    });
+
+    const nonPlainCases: readonly [string, unknown][] = [
+      ['MyArr-subclass', subArr],
+      ['custom-proto', customProtoArr],
+      ['null-proto', nullProtoArr],
+      ['proxy-proto', proxyProtoArr],
+      ['revoked-proxy-proto', revokedProtoArr],
+      ['own-Symbol.toStringTag', taggedArr],
+      ['own-throwing-Symbol.toStringTag', throwingTagArr],
+    ];
+
+    for (const [label, arr] of nonPlainCases) {
+      let out = '';
+      expect(() => {
+        out = formatMultiRunSpreadSummary(arr as unknown as MultiRunReportInput);
+      }, `${label} must not throw`).not.toThrow();
+      expect(out, `${label} must fail closed as non-plain-array`).toBe(
+        '[MultiRunSpread] <invalid reports: non-plain-array>',
+      );
+      expect(
+        formatMultiRunSpreadSummary(arr as unknown as MultiRunReportInput, -0.1),
+        `${label} with invalid threshold must disclose both`,
+      ).toBe('[MultiRunSpread] <invalid reports: non-plain-array> warnThresholdRatio=<invalid>');
+    }
+    expect(ownTagGetterCalls).toBe(0);
+
+    // Distinction: live Array Proxy remains <invalid reports: proxy>, revoked Proxy remains proxy/object
+    const liveProxy = new Proxy([makePerfReport(2.0), makePerfReport(2.04)], {});
+    expect(formatMultiRunSpreadSummary(liveProxy as unknown as MultiRunReportInput)).toBe(
+      '[MultiRunSpread] <invalid reports: proxy>',
+    );
+    const revokedTop = Proxy.revocable([makePerfReport(2.0), makePerfReport(2.04)], {});
+    revokedTop.revoke();
+    expect(formatMultiRunSpreadSummary(revokedTop.proxy as unknown as MultiRunReportInput)).toMatch(
+      /^\[MultiRunSpread\] <invalid reports: (proxy|object)>$/,
+    );
+  });
+
+  it('[R111-4B R2] stays immune to Object.prototype["0"] and Array.prototype["0"] readonly/getter/noop-setter pollution', () => {
+    const objProto = Object.prototype as Record<string, unknown>;
+    const arrProto = Array.prototype as unknown as Record<string, unknown>;
+    const highVarBatch = [makePerfReport(1.0), makePerfReport(100.0)];
+    const expectedHighVar =
+      '[MultiRunSpread] count=2 metric=combatFrameWorkMs.p50 min=1ms median=50.5ms max=100ms spreadRatio=196.0% highVarianceWarning=true';
+
+    const pollutionCases: readonly {
+      readonly label: string;
+      readonly target: Record<string, unknown>;
+      readonly descriptor: PropertyDescriptor;
+    }[] = [
+      {
+        label: 'Object.prototype["0"] readonly data property',
+        target: objProto,
+        descriptor: {
+          value: 999,
+          writable: false,
+          configurable: true,
+        },
+      },
+      {
+        label: 'Array.prototype["0"] getter-only',
+        target: arrProto,
+        descriptor: {
+          get() {
+            return 100.0;
+          },
+          configurable: true,
+        },
+      },
+      {
+        label: 'Array.prototype["0"] getter + noop setter',
+        target: arrProto,
+        descriptor: {
+          get() {
+            return 100.0;
+          },
+          set() {
+            // intentionally swallows writes to index 0
+          },
+          configurable: true,
+        },
+      },
+      {
+        label: 'Object.prototype["0"] getter + noop setter',
+        target: objProto,
+        descriptor: {
+          get() {
+            return 100.0;
+          },
+          set() {
+            // intentionally swallows writes to index 0
+          },
+          configurable: true,
+        },
+      },
+    ];
+
+    const multiBatch: Pick<PlaytestRunReport, 'performance'>[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      multiBatch.push(makePerfReport(i === 0 ? 1.0 : i === 11 ? 100.0 : 50.5));
+    }
+
+    for (const { label, target, descriptor } of pollutionCases) {
+      let out = '';
+      let multiOut = '';
+      let caughtError: unknown = null;
+      try {
+        Object.defineProperty(target, '0', descriptor);
+        out = formatMultiRunSpreadSummary(highVarBatch);
+        multiOut = formatMultiRunSpreadSummary(multiBatch);
+      } catch (err) {
+        caughtError = err;
+      } finally {
+        delete target['0'];
+      }
+      expect(caughtError, `${label} must not throw`).toBeNull();
+      expect(out, `${label} must preserve exact highVarianceWarning=true output`).toBe(
+        expectedHighVar,
+      );
+      expect(multiOut, `${label} 12-item growth batch must stay exact`).toBe(
+        '[MultiRunSpread] count=12 metric=combatFrameWorkMs.p50 min=1ms median=50.5ms max=100ms spreadRatio=196.0% highVarianceWarning=true',
+      );
+    }
+
+    // 1:1 exact parity between Float64Array spread calculation and evaluateMultiRunSpread across edge series
+    const paritySeries: readonly [string, readonly number[], number][] = [
+      ['empty', [], 0.15],
+      ['single-zero', [0], 0.15],
+      ['single-neg-zero', [-0], 0.15],
+      ['two-zeros', [0, 0], 0.15],
+      ['zero-and-positive', [0, 0, 3.0], 0.15],
+      ['exact-threshold-boundary-pass', [1.85, 2.0, 2.15], 0.15],
+      ['just-above-threshold-warn', [1.849, 2.0, 2.15], 0.15],
+      ['even-unsorted', [5.1234, 2.9876, 4.5555, 3.1111], 0.15],
+      ['odd-unsorted-custom-threshold', [9.9999, 1.0001, 5.5, 3.3333, 7.7777], 1.5],
+      ['extreme-overflow-ratio', [0, 1e-308, 1e308], 0.15],
+      ['extreme-finite-diff', [1e307, 2e307, 3e307], 0.15],
+    ];
+    for (const [label, values, threshold] of paritySeries) {
+      const ref = evaluateMultiRunSpread(values, threshold);
+      const refPct =
+        Number.isFinite(ref.spreadRatio) && Number.isFinite(ref.spreadRatio * 100)
+          ? `${(ref.spreadRatio * 100).toFixed(1)}%`
+          : 'Infinity';
+      const expectedLine = `[MultiRunSpread] count=${ref.count} metric=combatFrameWorkMs.p50 min=${ref.min}ms median=${ref.median}ms max=${ref.max}ms spreadRatio=${refPct} highVarianceWarning=${String(ref.highVarianceWarning)}`;
+      const actualLine = formatMultiRunSpreadSummary(
+        values.map((v) => makePerfReport(v)),
+        threshold,
+      );
+      expect(actualLine, `1:1 parity with evaluateMultiRunSpread for ${label}`).toBe(expectedLine);
     }
   });
 });

@@ -1449,6 +1449,10 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(() =>
         assertSafeChangelogWritePath('C:\\repo\\ASHTIDE', 'C:\\repo\\ashtide', 'win32'),
       ).toThrow(/path must refer to a file, not a directory/i);
+      // [R211-1 & R211-4] Positive cross-OS win32 write path under mocked Linux must return cleanly without host FS probe
+      expect(
+        assertSafeChangelogWritePath('C:\\repo\\ashtide\\notes.md', 'C:\\repo\\ashtide', 'win32'),
+      ).toBe('C:\\repo\\ashtide\\notes.md');
 
       // [R193-R6-1 P2] Relative baseDir under platform='linux' on Windows MUST NOT corrupt via posix.resolve(cwd),
       // and backslash segments under genuine POSIX base MUST stay POSIX without injecting a Windows drive letter
@@ -4765,6 +4769,10 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(() =>
         assertSafeChangelogWritePath('C:\\repo\\ASHTIDE', 'C:\\repo\\ashtide', 'win32'),
       ).toThrow(/path must refer to a file, not a directory/i);
+      // [R211-1 & R211-4] Positive cross-OS win32 write path under mocked Linux must return cleanly without host FS probe
+      expect(
+        assertSafeChangelogWritePath('C:\\repo\\ashtide\\notes.md', 'C:\\repo\\ashtide', 'win32'),
+      ).toBe('C:\\repo\\ashtide\\notes.md');
 
       // [R191-R5-4] validateChromePath rejects invalid baseDir via assertSafeBaseDir
       for (const badBase of ['', '   ', '\\\\?\\C:\\evil', 'C:rel', '/tmp/\nevil', null] as const) {
@@ -4859,5 +4867,76 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
     expect(() =>
       assembleReleasePackage('C:repo-nonexistent-r209', { distDir: 'nonexistent-r209-dist' }),
     ).toThrow(/Invalid baseDir.*drive-relative/i);
+  });
+
+  it('[R211-1, R211-2 & R211-4] assertSafeChangelogWritePath skips host FS on foreign platform, and verifyReleaseArtifact/findLatestReleaseZip refuse symlinked ZIPs and directories', async () => {
+    // 1. [R211-1] Positive foreign-platform POSIX path containing ':' AND a POSIX path overlapping a real host file
+    //    on Windows host MUST succeed purely via POSIX lexical semantics without touching the host FS
+    expect(
+      assertSafeChangelogWritePath('/builds/org:ashtide/notes.md', '/builds/org:ashtide', 'linux'),
+    ).toBe('/builds/org:ashtide/notes.md');
+    if (process.platform === 'win32') {
+      const posixLikeRepo = `/${process.cwd().replace(/^[A-Za-z]:[\\/]+/, '').replace(/\\/g, '/')}`;
+      expect(
+        assertSafeChangelogWritePath(`${posixLikeRepo}/package.json/notes.md`, posixLikeRepo, 'linux'),
+      ).toBe(`${posixLikeRepo}/package.json/notes.md`);
+    }
+
+    await withTempDirAsync('ashtide-r211-2-verify-symlink-', async (tmpDir) => {
+      const repoDir = join(tmpDir, 'repo');
+      const distDir = join(repoDir, 'dist');
+      const releaseDir = join(repoDir, 'release');
+      mkdirSync(join(distDir, 'assets'), { recursive: true });
+      writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ name: 'ashtide', version: '0.1.0' }));
+      const identity = resolveBuildIdentity(repoDir, { env: { SOURCE_DATE_EPOCH: '1740000000' } });
+      const html = [
+        '<!doctype html><html><head>',
+        `<meta name="ashtide-version" content="${identity.versionTag}">`,
+        `<meta name="ashtide-commit" content="${identity.git.shortSha}">`,
+        `<meta name="ashtide-build-epoch" content="${identity.buildDateIso}">`,
+        '<script type="module" src="./assets/index-r211.js"></script>',
+        '</head><body><div id="app"></div></body></html>',
+      ].join('');
+      writeFileSync(join(distDir, 'index.html'), html, 'utf8');
+      writeFileSync(join(distDir, 'assets', 'index-r211.js'), 'console.log("r211");\n', 'utf8');
+
+      const pkg = assembleReleasePackage(repoDir, { distDir, releaseDir, identity });
+
+      // 2. [R211-2] Symlinked/junctioned releaseDir MUST return null in findLatestReleaseZip
+      const linkReleaseDir = join(tmpDir, 'linked-release');
+      symlinkSync(releaseDir, linkReleaseDir, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(findLatestReleaseZip(linkReleaseDir)).toBeNull();
+
+      // 3. [R211-2] Symlinked/junctioned package dirPath MUST be refused BEFORE touching buildInfo/HTML/browser
+      const linkStageDir = join(tmpDir, 'linked-stage');
+      symlinkSync(pkg.stageDir, linkStageDir, process.platform === 'win32' ? 'junction' : 'dir');
+      const linkedDirReport = await verifyReleaseArtifact({
+        dirPath: linkStageDir,
+        skipBrowser: false,
+      });
+      expect(linkedDirReport.ok).toBe(false);
+      expect(linkedDirReport.buildInfo).toBeNull();
+      expect(linkedDirReport.browserRoutes).toEqual([]);
+      expect(linkedDirReport.errors.some((e) => /symbolic link/i.test(e))).toBe(true);
+
+      // 4. [R211-2] Symlinked ZIP archive MUST be refused (when OS allows file symlinks)
+      const linkZipPath = join(tmpDir, 'linked-playable.zip');
+      let createdFileLink = false;
+      try {
+        symlinkSync(pkg.zipPath, linkZipPath, 'file');
+        createdFileLink = true;
+      } catch {
+        createdFileLink = false;
+      }
+      if (createdFileLink) {
+        const linkedZipReport = await verifyReleaseArtifact({
+          zipPath: linkZipPath,
+          skipBrowser: true,
+        });
+        expect(linkedZipReport.ok).toBe(false);
+        expect(linkedZipReport.buildInfo).toBeNull();
+        expect(linkedZipReport.errors.some((e) => /symbolic link/i.test(e))).toBe(true);
+      }
+    });
   });
 });

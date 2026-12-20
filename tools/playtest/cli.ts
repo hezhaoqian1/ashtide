@@ -20,13 +20,13 @@ import {
 import {
   compareDeterminism,
   evaluateComparableMultiRunSpread,
-  evaluateMultiRunSpread,
   evaluatePolicyPairGate,
   formatInvalidEntityIdListReason,
   isUint32Seed,
   isValidTimerResolutionMs,
   readOwnExactNonBlankString,
   resolveComparableSpreadThresholds,
+  roundMetric,
   validateCoreSingleRunProvenance,
   validateOutcomeHpBounds,
   validateSimActiveCombatFrameWorkMs,
@@ -34,6 +34,7 @@ import {
   type ComparableMultiRunSpreadOptions,
   type ComparableMultiRunSpreadResult,
   type ComparableSpreadThresholds,
+  type MultiRunSpreadEvaluation,
 } from './stats.ts';
 import type {
   BotPolicyName,
@@ -675,16 +676,47 @@ export function validateRunReport(
   };
 }
 
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+function safeArrayLength(value: unknown): number | null {
+  try {
+    if (!Array.isArray(value)) {
+      return null;
+    }
+    const len = value.length;
+    return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0 ? len : null;
+  } catch {
+    return null;
+  }
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && value !== undefined && typeof value === 'object' && !Array.isArray(value);
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  try {
+    return !Array.isArray(value);
+  } catch {
+    return false;
+  }
 }
 
 function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
   if (!isPlainRecord(value)) {
     return false;
   }
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
+  try {
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+  } catch {
+    return false;
+  }
 }
 
 function hasAnyDifficultyGateTide1To10Entry(timeline: readonly unknown[]): boolean {
@@ -846,7 +878,7 @@ function safeScalarString(value: unknown): string {
   if (typeof value === 'symbol') {
     return value.toString();
   }
-  return Array.isArray(value) ? '[array]' : `[${typeof value}]`;
+  return safeIsArray(value) ? '[array]' : `[${typeof value}]`;
 }
 
 function printConsoleErrors(label: string, report: PlaytestRunReport): void {
@@ -1224,33 +1256,202 @@ export function formatPolicyPairSummary(
   return `[PolicyPairGate] turret=${safeScalarString(g?.turretId ?? 'n/a')} passed=${safeScalarString(evalObj?.['passed'])} tacticalTier0Ratio=${formatDisplayRatioPct(tier0Ratio)} redline=${formatDisplayRatioPct(redlineRatio)} alarms=${alarmCount}`;
 }
 
+function isExoticObjectSafe(value: object): boolean {
+  try {
+    return isExoticObject(value);
+  } catch {
+    return true;
+  }
+}
+
+function isPlainArraySafe(value: unknown[]): boolean {
+  try {
+    return (
+      Object.getPrototypeOf(value) === Array.prototype &&
+      !Object.prototype.hasOwnProperty.call(value, Symbol.toStringTag)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isCanonicalArrayIndexKey(key: string, arrayLen: number): boolean {
+  if (key.length === 0) {
+    return false;
+  }
+  const firstCode = key.charCodeAt(0);
+  if (firstCode < 48 || firstCode > 57) {
+    return false;
+  }
+  const idx = Number(key);
+  return Number.isInteger(idx) && idx >= 0 && idx < arrayLen && String(idx) === key;
+}
+
+function pickMedianFromSortedFloat64(sorted: Float64Array): number {
+  if (sorted.length === 0) {
+    return 0;
+  }
+  const rank = 0.5 * (sorted.length - 1);
+  const lowIndex = Math.floor(rank);
+  const highIndex = Math.ceil(rank);
+  const low = sorted[lowIndex] ?? 0;
+  const high = sorted[highIndex] ?? low;
+  if (lowIndex === highIndex || low === high) {
+    return low;
+  }
+  const weight = rank - lowIndex;
+  const diff = high - low;
+  if (Number.isFinite(diff)) {
+    return low + diff * weight;
+  }
+  const blended = low * (1 - weight) + high * weight;
+  return blended < low ? low : blended > high ? high : blended;
+}
+
+function evaluateFloat64MultiRunSpread(
+  sampleBuf: Float64Array,
+  sampleCount: number,
+  warnThresholdRatio: number,
+): MultiRunSpreadEvaluation {
+  if (sampleCount <= 0) {
+    return {
+      count: 0,
+      min: 0,
+      median: 0,
+      max: 0,
+      spreadRatio: 0,
+      highVarianceWarning: false,
+    };
+  }
+  const sorted = sampleBuf.subarray(0, sampleCount).sort();
+  const minRaw = sorted[0] ?? 0;
+  const maxRaw = sorted[sampleCount - 1] ?? 0;
+  const medianRaw = pickMedianFromSortedFloat64(sorted);
+  const hasNonPositive = minRaw <= 0;
+  let spreadRatio: number;
+  if (medianRaw > 0) {
+    const diff = maxRaw - minRaw;
+    const rawRatio = Number.isFinite(diff)
+      ? diff / medianRaw
+      : maxRaw / medianRaw - minRaw / medianRaw;
+    spreadRatio = Number.isFinite(rawRatio) ? roundMetric(rawRatio, 4) : Number.POSITIVE_INFINITY;
+  } else if (sampleCount >= 2 && maxRaw > minRaw) {
+    spreadRatio = Number.POSITIVE_INFINITY;
+  } else {
+    spreadRatio = 0;
+  }
+  const safeThreshold =
+    Number.isFinite(warnThresholdRatio) && warnThresholdRatio >= 0 ? warnThresholdRatio : 0.15;
+  return {
+    count: sampleCount,
+    min: roundMetric(minRaw, 3),
+    median: roundMetric(medianRaw, 3),
+    max: roundMetric(maxRaw, 3),
+    spreadRatio,
+    highVarianceWarning:
+      sampleCount >= 2 &&
+      (hasNonPositive || !Number.isFinite(spreadRatio) || spreadRatio > safeThreshold),
+  };
+}
+
 export function formatMultiRunSpreadSummary(
   reports: readonly Pick<PlaytestRunReport, 'performance'>[],
   warnThresholdRatio = 0.15,
 ): string {
-  const samples: number[] = [];
-  if (Array.isArray(reports)) {
-    for (let i = 0; i < reports.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(reports, i)) {
-        continue;
-      }
-      const report: unknown = reports[i];
-      if (!isPlainRecord(report)) {
-        continue;
-      }
-      const perf = report['performance'];
-      const cfw = isPlainRecord(perf) ? perf['combatFrameWorkMs'] : undefined;
-      const p50 = isPlainRecord(cfw) ? cfw['p50'] : undefined;
-      if (typeof p50 === 'number' && Number.isFinite(p50)) {
-        samples.push(p50);
-      }
-    }
+  const validThreshold = isValidPositiveThresholdRatio(warnThresholdRatio);
+  const thresholdNote = validThreshold ? '' : ' warnThresholdRatio=<invalid>';
+  const reportsIsArray = safeIsArray(reports);
+  if (!reportsIsArray) {
+    const kind = reports === null ? 'null' : typeof reports;
+    return `[MultiRunSpread] <invalid reports: ${kind}>${thresholdNote}`;
   }
-  const spread = evaluateMultiRunSpread(samples, warnThresholdRatio);
-  const spreadPct = Number.isFinite(spread.spreadRatio)
-    ? `${(spread.spreadRatio * 100).toFixed(1)}%`
-    : 'Infinity';
-  return `[MultiRunSpread] count=${spread.count} metric=combatFrameWorkMs.p50 min=${spread.min}ms median=${spread.median}ms max=${spread.max}ms spreadRatio=${spreadPct} highVarianceWarning=${String(spread.highVarianceWarning)}`;
+  if (isExoticObjectSafe(reports)) {
+    return `[MultiRunSpread] <invalid reports: proxy>${thresholdNote}`;
+  }
+  if (!isPlainArraySafe(reports)) {
+    return `[MultiRunSpread] <invalid reports: non-plain-array>${thresholdNote}`;
+  }
+  const reportsLen = safeArrayLength(reports);
+  if (reportsLen === null) {
+    return `[MultiRunSpread] <invalid reports: non-plain-array>${thresholdNote}`;
+  }
+
+  let ownKeys: string[];
+  try {
+    ownKeys = Object.getOwnPropertyNames(reports);
+  } catch {
+    return `[MultiRunSpread] <invalid reports: non-plain-array>${thresholdNote}`;
+  }
+
+  const initialCap = ownKeys.length > 1024 ? 1024 : ownKeys.length > 8 ? ownKeys.length : 8;
+  let sampleBuf = new Float64Array(initialCap);
+  let sampleCount = 0;
+  let ownIndexCount = 0;
+  let invalidReportCount = 0;
+  const reportsRecord = reports as unknown as Record<string, unknown>;
+
+  for (let k = 0; k < ownKeys.length; k += 1) {
+    if (!Object.prototype.hasOwnProperty.call(ownKeys, k)) {
+      continue;
+    }
+    const key = ownKeys[k];
+    if (typeof key !== 'string' || !isCanonicalArrayIndexKey(key, reportsLen)) {
+      continue;
+    }
+    ownIndexCount += 1;
+    const reportProp = readOwnPropSafe(reportsRecord, key);
+    if (!reportProp.present || reportProp.threw || !isPlainSubRecord(reportProp.value)) {
+      invalidReportCount += 1;
+      continue;
+    }
+    const perfProp = readOwnPropSafe(reportProp.value, 'performance');
+    if (!perfProp.present || perfProp.threw || !isPlainSubRecord(perfProp.value)) {
+      invalidReportCount += 1;
+      continue;
+    }
+    const cfwProp = readOwnPropSafe(perfProp.value, 'combatFrameWorkMs');
+    if (!cfwProp.present || cfwProp.threw || !isPlainSubRecord(cfwProp.value)) {
+      invalidReportCount += 1;
+      continue;
+    }
+    const p50Prop = readOwnPropSafe(cfwProp.value, 'p50');
+    if (
+      !p50Prop.present ||
+      p50Prop.threw ||
+      typeof p50Prop.value !== 'number' ||
+      !Number.isFinite(p50Prop.value) ||
+      p50Prop.value < 0
+    ) {
+      invalidReportCount += 1;
+      continue;
+    }
+    if (sampleCount === sampleBuf.length) {
+      const nextBuf = new Float64Array(sampleBuf.length * 2);
+      nextBuf.set(sampleBuf);
+      sampleBuf = nextBuf;
+    }
+    sampleBuf[sampleCount] = p50Prop.value;
+    sampleCount += 1;
+  }
+
+  if (reportsLen > ownIndexCount) {
+    invalidReportCount += reportsLen - ownIndexCount;
+  }
+
+  if (reportsLen > 0 && sampleCount === 0) {
+    return `[MultiRunSpread] count=0 metric=combatFrameWorkMs.p50 min=<invalid> median=<invalid> max=<invalid> spreadRatio=<invalid> highVarianceWarning=<invalid> invalidReports=${invalidReportCount}${thresholdNote}`;
+  }
+
+  const effectiveThreshold = validThreshold ? warnThresholdRatio : 0.15;
+  const spread = evaluateFloat64MultiRunSpread(sampleBuf, sampleCount, effectiveThreshold);
+  const spreadPct =
+    Number.isFinite(spread.spreadRatio) && Number.isFinite(spread.spreadRatio * 100)
+      ? `${(spread.spreadRatio * 100).toFixed(1)}%`
+      : 'Infinity';
+  const hasInvalid = invalidReportCount > 0 || !validThreshold;
+  const highVarLabel = hasInvalid ? '<invalid>' : String(spread.highVarianceWarning);
+  const invalidNote = invalidReportCount > 0 ? ` invalidReports=${invalidReportCount}` : '';
+  return `[MultiRunSpread] count=${spread.count} metric=combatFrameWorkMs.p50 min=${spread.min}ms median=${spread.median}ms max=${spread.max}ms spreadRatio=${spreadPct} highVarianceWarning=${highVarLabel}${invalidNote}${thresholdNote}`;
 }
 
 function formatSpreadRatioPct(raw: unknown): string {
@@ -1263,33 +1464,158 @@ function formatSpreadRatioPct(raw: unknown): string {
   return Number.isNaN(raw) ? 'n/a' : String(raw);
 }
 
-function readOwnRecordProp(obj: Record<string, unknown>, key: string): unknown {
-  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+interface SafeOwnPropRead {
+  readonly present: boolean;
+  readonly value: unknown;
+  readonly threw: boolean;
 }
 
-function readOwnSubRecord(
+function readOwnPropSafe(obj: Record<string, unknown> | null, key: string): SafeOwnPropRead {
+  if (obj === null) {
+    return { present: false, value: undefined, threw: false };
+  }
+  try {
+    if (!Object.prototype.hasOwnProperty.call(obj, key)) {
+      return { present: false, value: undefined, threw: false };
+    }
+    return { present: true, value: obj[key], threw: false };
+  } catch {
+    return { present: true, value: undefined, threw: true };
+  }
+}
+
+function readOwnRecordProp(obj: Record<string, unknown>, key: string): unknown {
+  const prop = readOwnPropSafe(obj, key);
+  return prop.present && !prop.threw ? prop.value : undefined;
+}
+
+type ExoticObjectPredicate = (value: unknown) => boolean;
+
+function loadNodeUtilExoticPredicates(): readonly ExoticObjectPredicate[] {
+  try {
+    const loader: unknown =
+      typeof process === 'object' && process !== null
+        ? Reflect.get(process, 'getBuiltinModule')
+        : undefined;
+    if (typeof loader !== 'function') {
+      return [];
+    }
+    const utilMod: unknown = (loader as (id: string) => unknown).call(process, 'node:util');
+    if (typeof utilMod !== 'object' || utilMod === null) {
+      return [];
+    }
+    const typesObj: unknown = Reflect.get(utilMod, 'types');
+    if (typeof typesObj !== 'object' || typesObj === null) {
+      return [];
+    }
+    const predicateNames: readonly string[] = [
+      'isArgumentsObject',
+      'isDate',
+      'isRegExp',
+      'isMap',
+      'isSet',
+      'isNativeError',
+      'isArrayBufferView',
+      'isBoxedPrimitive',
+      'isPromise',
+      'isWeakMap',
+      'isWeakSet',
+      'isArrayBuffer',
+      'isSharedArrayBuffer',
+      'isGeneratorObject',
+      'isModuleNamespaceObject',
+      'isMapIterator',
+      'isSetIterator',
+      'isExternal',
+      'isCryptoKey',
+      'isKeyObject',
+      'isProxy',
+    ];
+    const predicates: ExoticObjectPredicate[] = [];
+    for (let i = 0; i < predicateNames.length; i += 1) {
+      const fn: unknown = Reflect.get(typesObj, predicateNames[i]!);
+      if (typeof fn === 'function') {
+        predicates.push(fn as ExoticObjectPredicate);
+      }
+    }
+    return predicates;
+  } catch {
+    return [];
+  }
+}
+
+const EXOTIC_OBJECT_PREDICATES: readonly ExoticObjectPredicate[] = loadNodeUtilExoticPredicates();
+
+function isExoticObject(value: object): boolean {
+  for (let i = 0; i < EXOTIC_OBJECT_PREDICATES.length; i += 1) {
+    if (EXOTIC_OBJECT_PREDICATES[i]!(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isPlainSubRecord(value: unknown): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+  try {
+    if (
+      isExoticObject(value) ||
+      Object.prototype.hasOwnProperty.call(value, Symbol.toStringTag)
+    ) {
+      return false;
+    }
+    let proto: unknown = Object.getPrototypeOf(value);
+    let depth = 0;
+    while (proto !== null && proto !== Object.prototype) {
+      depth += 1;
+      if (
+        depth > 16 ||
+        typeof proto !== 'object' ||
+        isExoticObject(proto) ||
+        Object.prototype.hasOwnProperty.call(proto, 'constructor') ||
+        Object.prototype.hasOwnProperty.call(proto, Symbol.toStringTag)
+      ) {
+        return false;
+      }
+      proto = Object.getPrototypeOf(proto);
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+interface OwnSubRecordRead {
+  readonly record: Record<string, unknown> | null;
+  readonly invalid: boolean;
+  readonly raw: unknown;
+}
+
+function readOwnSubRecordChecked(
   obj: Record<string, unknown> | null,
   key: string,
-): Record<string, unknown> | null {
-  if (obj === null) {
-    return null;
+): OwnSubRecordRead {
+  const prop = readOwnPropSafe(obj, key);
+  if (prop.threw) {
+    return { record: null, invalid: true, raw: '<thrown>' };
   }
-  const raw = readOwnRecordProp(obj, key);
-  return isPlainRecord(raw) ? raw : null;
+  if (!prop.present) {
+    return { record: null, invalid: false, raw: undefined };
+  }
+  const raw = prop.value;
+  if (raw === undefined || raw === null) {
+    return { record: null, invalid: false, raw };
+  }
+  if (!isPlainSubRecord(raw)) {
+    return { record: null, invalid: true, raw };
+  }
+  return { record: raw, invalid: false, raw };
 }
 
 function isValidSpreadSampleCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-}
-
-function hasValidSpreadSamples(
-  entry: Record<string, unknown> | null,
-): entry is Record<string, unknown> {
-  if (entry === null) {
-    return false;
-  }
-  const count = readOwnRecordProp(entry, 'count');
-  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 2;
 }
 
 function formatThresholdPct(threshold: number, maxDecimals = 2): string {
@@ -1362,7 +1688,9 @@ interface MetricSpreadInspection {
   readonly hasInvalidSampleValue: boolean;
   readonly hasInvertedBounds: boolean;
   readonly hasInsufficientCountBoundsMismatch: boolean;
+  readonly hasNegativeBound: boolean;
   readonly ratio: unknown;
+  readonly metricFlag: OwnFlagRead;
   readonly derivedRatio: number | null;
   readonly derivedMaxRatio: number | null;
   readonly isDerivedLowerBound: boolean;
@@ -1376,10 +1704,14 @@ interface MetricSpreadInspection {
 }
 
 function readOwnFlagProp(obj: Record<string, unknown> | null, key: string): OwnFlagRead {
-  if (obj === null || !Object.prototype.hasOwnProperty.call(obj, key)) {
+  const prop = readOwnPropSafe(obj, key);
+  if (prop.threw) {
+    return { present: true, value: '<thrown>' };
+  }
+  if (!prop.present) {
     return { present: false, value: undefined };
   }
-  return { present: true, value: obj[key] };
+  return { present: true, value: prop.value };
 }
 
 const DEFAULT_COMPARABLE_SPREAD_THRESHOLDS: ComparableSpreadThresholds =
@@ -1397,10 +1729,9 @@ function isValidPositiveThresholdRatio(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
-function readValidComparableSpreadThresholds(
-  result: Record<string, unknown>,
+function readValidComparableSpreadThresholdsFromRecord(
+  raw: Record<string, unknown> | null,
 ): ComparableSpreadThresholds | null {
-  const raw = readOwnSubRecord(result, 'thresholds');
   if (raw === null) {
     return null;
   }
@@ -1451,8 +1782,13 @@ function resolveEffectiveComparableSpreadThresholds(
   warnThresholdRatio?: number,
   options?: ComparableMultiRunSpreadOptions,
 ): EffectiveComparableSpreadThresholds {
-  const ownThresholdsPresent = Object.prototype.hasOwnProperty.call(result, 'thresholds');
-  const stored = readValidComparableSpreadThresholds(result);
+  const thresholdsProp = readOwnPropSafe(result, 'thresholds');
+  const ownThresholdsPresent = thresholdsProp.present;
+  const thresholdsRec =
+    thresholdsProp.present && !thresholdsProp.threw && isPlainSubRecord(thresholdsProp.value)
+      ? thresholdsProp.value
+      : null;
+  const stored = readValidComparableSpreadThresholdsFromRecord(thresholdsRec);
   const ownThresholdsInvalid = ownThresholdsPresent && stored === null;
 
   const hasWarnArg = warnThresholdRatio !== undefined;
@@ -1461,20 +1797,26 @@ function resolveEffectiveComparableSpreadThresholds(
 
   const validWarnArg = hasWarnArg && isValidPositiveThresholdRatio(warnThresholdRatio);
   const invalidWarnArg = hasWarnArg && !validWarnArg;
-  const optRec = isPlainRecord(options) ? options : null;
+  const optRec = isPlainSubRecord(options) ? options : null;
   const invalidOptionsArg = hasOptionsArg && optRec === null;
-  const hasOwnOptP95 =
-    optRec !== null && Object.prototype.hasOwnProperty.call(optRec, 'tailP95WarnThresholdRatio');
-  const rawOptP95 = hasOwnOptP95 ? optRec['tailP95WarnThresholdRatio'] : undefined;
+  const optP95Prop = readOwnPropSafe(optRec, 'tailP95WarnThresholdRatio');
+  const rawOptP95 = optP95Prop.value;
   const validOptP95 =
-    hasOwnOptP95 && rawOptP95 !== undefined && isValidPositiveThresholdRatio(rawOptP95);
-  const invalidOptP95 = hasOwnOptP95 && rawOptP95 !== undefined && !validOptP95;
-  const hasOwnOptP99 =
-    optRec !== null && Object.prototype.hasOwnProperty.call(optRec, 'tailP99WarnThresholdRatio');
-  const rawOptP99 = hasOwnOptP99 ? optRec['tailP99WarnThresholdRatio'] : undefined;
+    optP95Prop.present &&
+    !optP95Prop.threw &&
+    rawOptP95 !== undefined &&
+    isValidPositiveThresholdRatio(rawOptP95);
+  const invalidOptP95 =
+    optP95Prop.threw || (optP95Prop.present && rawOptP95 !== undefined && !validOptP95);
+  const optP99Prop = readOwnPropSafe(optRec, 'tailP99WarnThresholdRatio');
+  const rawOptP99 = optP99Prop.value;
   const validOptP99 =
-    hasOwnOptP99 && rawOptP99 !== undefined && isValidPositiveThresholdRatio(rawOptP99);
-  const invalidOptP99 = hasOwnOptP99 && rawOptP99 !== undefined && !validOptP99;
+    optP99Prop.present &&
+    !optP99Prop.threw &&
+    rawOptP99 !== undefined &&
+    isValidPositiveThresholdRatio(rawOptP99);
+  const invalidOptP99 =
+    optP99Prop.threw || (optP99Prop.present && rawOptP99 !== undefined && !validOptP99);
   const hasInvalidCallerField =
     invalidWarnArg || invalidOptionsArg || invalidOptP95 || invalidOptP99;
 
@@ -1550,7 +1892,8 @@ function formatInvalidSampleMetric(name: string, inspection: MetricSpreadInspect
   const hasBoundIssue =
     inspection.hasInvalidSampleValue ||
     inspection.hasInvertedBounds ||
-    inspection.hasInsufficientCountBoundsMismatch;
+    inspection.hasInsufficientCountBoundsMismatch ||
+    inspection.hasNegativeBound;
   if (
     !inspection.hasInvalidCount &&
     inspection.hasInsufficientCountBoundsMismatch &&
@@ -1603,7 +1946,9 @@ function inspectMetricSpread(
       hasInvalidSampleValue: false,
       hasInvertedBounds: false,
       hasInsufficientCountBoundsMismatch: false,
+      hasNegativeBound: false,
       ratio: undefined,
+      metricFlag: { present: false, value: undefined },
       derivedRatio: null,
       derivedMaxRatio: null,
       isDerivedLowerBound: false,
@@ -1616,20 +1961,26 @@ function inspectMetricSpread(
       max: undefined,
     };
   }
-  const hasOwnCount = Object.prototype.hasOwnProperty.call(entry, 'count');
-  const count = hasOwnCount ? entry['count'] : undefined;
-  const hasValidCount = hasOwnCount && isValidSpreadSampleCount(count);
+  const countProp = readOwnPropSafe(entry, 'count');
+  const hasOwnCount = countProp.present;
+  const count = countProp.threw ? '<thrown>' : countProp.value;
+  const hasValidCount = hasOwnCount && !countProp.threw && isValidSpreadSampleCount(count);
   const hasInvalidCount = !hasValidCount;
   const validSamples = hasValidCount && count >= 2;
-  const hasOwnRatio = Object.prototype.hasOwnProperty.call(entry, 'spreadRatio');
-  const ratio = hasOwnRatio ? entry['spreadRatio'] : undefined;
-  const hasOwnMetricFlag = Object.prototype.hasOwnProperty.call(entry, 'highVarianceWarning');
-  const hasOwnMin = Object.prototype.hasOwnProperty.call(entry, 'min');
-  const min = hasOwnMin ? entry['min'] : undefined;
-  const hasOwnMedian = Object.prototype.hasOwnProperty.call(entry, 'median');
-  const median = hasOwnMedian ? entry['median'] : undefined;
-  const hasOwnMax = Object.prototype.hasOwnProperty.call(entry, 'max');
-  const max = hasOwnMax ? entry['max'] : undefined;
+  const ratioProp = readOwnPropSafe(entry, 'spreadRatio');
+  const hasOwnRatio = ratioProp.present;
+  const ratio = ratioProp.threw ? '<thrown>' : ratioProp.value;
+  const metricFlag = readOwnFlagProp(entry, 'highVarianceWarning');
+  const hasOwnMetricFlag = metricFlag.present;
+  const minProp = readOwnPropSafe(entry, 'min');
+  const hasOwnMin = minProp.present;
+  const min = minProp.threw ? '<thrown>' : minProp.value;
+  const medianProp = readOwnPropSafe(entry, 'median');
+  const hasOwnMedian = medianProp.present;
+  const median = medianProp.threw ? '<thrown>' : medianProp.value;
+  const maxProp = readOwnPropSafe(entry, 'max');
+  const hasOwnMax = maxProp.present;
+  const max = maxProp.threw ? '<thrown>' : maxProp.value;
   const hasNonPositive =
     (hasOwnMin && isNonPositiveMetricSample(min)) ||
     (hasOwnMedian && isNonPositiveMetricSample(median)) ||
@@ -1667,6 +2018,10 @@ function inspectMetricSpread(
         (finiteMin !== null && finiteMedian !== null && finiteMin !== finiteMedian) ||
         (finiteMedian !== null && finiteMax !== null && finiteMedian !== finiteMax));
     const hasInsufficientCountBoundsMismatch = hasEmptyNonZeroBounds || hasSingleUnequalBounds;
+    const hasNegativeBound =
+      (finiteMin !== null && finiteMin < 0) ||
+      (finiteMedian !== null && finiteMedian < 0) ||
+      (finiteMax !== null && finiteMax < 0);
     const hasInsufficientCountRatioMismatch =
       hasValidCount &&
       hasOwnRatio &&
@@ -1688,11 +2043,14 @@ function inspectMetricSpread(
         hasMalformedOwnRatio || hasInsufficientCountRatioMismatch || hasInvalidCountPosInfRatio,
       hasMissingRatio: false,
       hasRatioMismatch: hasInsufficientCountRatioMismatch,
-      hasInvalidSample: hasBaseInvalidSample || hasInsufficientCountBoundsMismatch,
+      hasInvalidSample:
+        hasBaseInvalidSample || hasInsufficientCountBoundsMismatch || hasNegativeBound,
       hasInvalidSampleValue,
       hasInvertedBounds,
       hasInsufficientCountBoundsMismatch,
+      hasNegativeBound,
       ratio,
+      metricFlag,
       derivedRatio: hasInsufficientCountRatioMismatch ? 0 : null,
       derivedMaxRatio: null,
       isDerivedLowerBound: false,
@@ -1877,7 +2235,9 @@ function inspectMetricSpread(
     hasInvalidSampleValue,
     hasInvertedBounds,
     hasInsufficientCountBoundsMismatch: false,
+    hasNegativeBound: false,
     ratio,
+    metricFlag,
     derivedRatio,
     derivedMaxRatio,
     isDerivedLowerBound,
@@ -1977,14 +2337,14 @@ export function formatComparableHighVarianceWarning(
   if (!isPlainRecord(result)) {
     return null;
   }
-  const spread = readOwnSubRecord(result, 'spread');
-  const simActiveSpread = readOwnSubRecord(result, 'simActiveSpread');
-  const tailSpread = readOwnSubRecord(result, 'tailSpread');
-  const tailP95 = readOwnSubRecord(tailSpread, 'p95');
-  const tailP99 = readOwnSubRecord(tailSpread, 'p99');
-  const simTailSpread = readOwnSubRecord(result, 'simActiveTailSpread');
-  const simTailP95 = readOwnSubRecord(simTailSpread, 'p95');
-  const simTailP99 = readOwnSubRecord(simTailSpread, 'p99');
+  const spreadRead = readOwnSubRecordChecked(result, 'spread');
+  const simActiveSpreadRead = readOwnSubRecordChecked(result, 'simActiveSpread');
+  const tailSpreadRead = readOwnSubRecordChecked(result, 'tailSpread');
+  const tailP95Read = readOwnSubRecordChecked(tailSpreadRead.record, 'p95');
+  const tailP99Read = readOwnSubRecordChecked(tailSpreadRead.record, 'p99');
+  const simTailSpreadRead = readOwnSubRecordChecked(result, 'simActiveTailSpread');
+  const simTailP95Read = readOwnSubRecordChecked(simTailSpreadRead.record, 'p95');
+  const simTailP99Read = readOwnSubRecordChecked(simTailSpreadRead.record, 'p99');
 
   const resolved = resolveEffectiveComparableSpreadThresholds(
     result,
@@ -1994,16 +2354,16 @@ export function formatComparableHighVarianceWarning(
   const { thresholds } = resolved;
   const metrics: readonly (readonly [
     string,
-    Record<string, unknown> | null,
+    OwnSubRecordRead,
     number,
     'p50' | 'tail',
   ])[] = [
-    ['p50', spread, thresholds.p50, 'p50'],
-    ['p95', tailP95, thresholds.p95, 'tail'],
-    ['p99', tailP99, thresholds.p99, 'tail'],
-    ['simActive.p50', simActiveSpread, thresholds.p50, 'p50'],
-    ['simActive.p95', simTailP95, thresholds.p95, 'tail'],
-    ['simActive.p99', simTailP99, thresholds.p99, 'tail'],
+    ['p50', spreadRead, thresholds.p50, 'p50'],
+    ['p95', tailP95Read, thresholds.p95, 'tail'],
+    ['p99', tailP99Read, thresholds.p99, 'tail'],
+    ['simActive.p50', simActiveSpreadRead, thresholds.p50, 'p50'],
+    ['simActive.p95', simTailP95Read, thresholds.p95, 'tail'],
+    ['simActive.p99', simTailP99Read, thresholds.p99, 'tail'],
   ];
 
   const topP50Flag = readOwnFlagProp(result, 'p50HighVarianceWarning');
@@ -2046,22 +2406,46 @@ export function formatComparableHighVarianceWarning(
       hasTailSection = true;
     }
   };
+  if (tailSpreadRead.invalid) {
+    invalidSampleParts.push(
+      `tailSpread(entry=<invalid>, got ${safeScalarString(tailSpreadRead.raw)})`,
+    );
+    markMetricSection('tail');
+  }
+  if (simTailSpreadRead.invalid) {
+    invalidSampleParts.push(
+      `simActiveTailSpread(entry=<invalid>, got ${safeScalarString(simTailSpreadRead.raw)})`,
+    );
+    markMetricSection('tail');
+  }
+  const inspections: (MetricSpreadInspection | null)[] = new Array<MetricSpreadInspection | null>(
+    metrics.length,
+  ).fill(null);
   for (let i = 0; i < metrics.length; i += 1) {
-    const [name, entry, metricThreshold, group] = metrics[i]!;
-    if (entry === null) {
+    const [name, entryRead, metricThreshold, group] = metrics[i]!;
+    if (entryRead.invalid) {
+      invalidSampleParts.push(
+        `${name}(entry=<invalid>, got ${safeScalarString(entryRead.raw)})`,
+      );
+      markMetricSection(group);
       continue;
     }
-    const metricFlag = readOwnFlagProp(entry, 'highVarianceWarning');
-    if (metricFlag.present && typeof metricFlag.value !== 'boolean') {
-      invalidFlagParts.push(
-        `${name}.highVarianceWarning=<invalid> (got ${safeScalarString(metricFlag.value)})`,
-      );
+    const entry = entryRead.record;
+    if (entry === null) {
+      continue;
     }
     const inspection = inspectMetricSpread(
       entry,
       metricThreshold,
       group === 'p50' ? topP50Flag.present : topTailFlag.present,
     );
+    inspections[i] = inspection;
+    const metricFlag = inspection.metricFlag;
+    if (metricFlag.present && typeof metricFlag.value !== 'boolean') {
+      invalidFlagParts.push(
+        `${name}.highVarianceWarning=<invalid> (got ${safeScalarString(metricFlag.value)})`,
+      );
+    }
     if (inspection.hasInvalidSample || inspection.hasInvalidCount) {
       invalidSampleParts.push(formatInvalidSampleMetric(name, inspection));
       markMetricSection(group);
@@ -2243,7 +2627,7 @@ export function formatComparableHighVarianceWarning(
       if (topP50Warning) {
         activeFlags.push('p50HighVarianceWarning=true');
       }
-      if (spread !== null && readOwnRecordProp(spread, 'highVarianceWarning') === true) {
+      if (inspections[0]?.metricFlag.value === true) {
         activeFlags.push('highVarianceWarning=true');
       }
       if (topTailWarning) {
@@ -2260,11 +2644,10 @@ export function formatComparableHighVarianceWarning(
 
   const flaggedMetrics: string[] = [];
   for (let i = 0; i < metrics.length; i += 1) {
-    const [name, entry] = metrics[i]!;
-    if (entry !== null && readOwnRecordProp(entry, 'highVarianceWarning') === true) {
-      flaggedMetrics.push(
-        `${name}(spreadRatio=${formatSpreadRatioPct(readOwnRecordProp(entry, 'spreadRatio'))})`,
-      );
+    const [name] = metrics[i]!;
+    const inspection = inspections[i] ?? null;
+    if (inspection !== null && inspection.metricFlag.value === true) {
+      flaggedMetrics.push(`${name}(spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`);
     }
   }
   const thresholdSummary = formatComparableSpreadThresholdSummary(thresholds);
@@ -2283,7 +2666,7 @@ export function formatComparableHighVarianceWarning(
   if (topP50Warning) {
     activeFlags.push('p50HighVarianceWarning=true');
   }
-  if (spread !== null && readOwnRecordProp(spread, 'highVarianceWarning') === true) {
+  if (inspections[0]?.metricFlag.value === true) {
     activeFlags.push('highVarianceWarning=true');
   }
   if (topTailWarning) {
@@ -2301,23 +2684,29 @@ export function formatComparableMultiRunSpreadSummary(
   options?: ComparableMultiRunSpreadOptions,
 ): string {
   if (!isPlainRecord(result)) {
-    const kind = result === null ? 'null' : Array.isArray(result) ? 'array' : typeof result;
+    const kind = result === null ? 'null' : safeIsArray(result) ? 'array' : typeof result;
     return `[MultiRunSpread] <invalid result: ${kind}>`;
   }
-  const spread = readOwnSubRecord(result, 'spread');
+  const spreadRead = readOwnSubRecordChecked(result, 'spread');
+  const spread = spreadRead.record;
+  const simActiveSpreadRead = readOwnSubRecordChecked(result, 'simActiveSpread');
+  const simActiveSpread = simActiveSpreadRead.record;
   const hasOwnSimActiveSpread =
-    Object.prototype.hasOwnProperty.call(result, 'simActiveSpread') &&
-    result['simActiveSpread'] !== undefined;
-  const simActiveSpread = readOwnSubRecord(result, 'simActiveSpread');
-  const tailSpread = readOwnSubRecord(result, 'tailSpread');
-  const tailP95 = readOwnSubRecord(tailSpread, 'p95');
-  const tailP99 = readOwnSubRecord(tailSpread, 'p99');
+    simActiveSpreadRead.invalid || simActiveSpreadRead.raw !== undefined;
+  const tailSpreadRead = readOwnSubRecordChecked(result, 'tailSpread');
+  const tailSpread = tailSpreadRead.record;
+  const tailP95Read = readOwnSubRecordChecked(tailSpread, 'p95');
+  const tailP95 = tailP95Read.record;
+  const tailP99Read = readOwnSubRecordChecked(tailSpread, 'p99');
+  const tailP99 = tailP99Read.record;
+  const simTailSpreadRead = readOwnSubRecordChecked(result, 'simActiveTailSpread');
+  const simTailSpread = simTailSpreadRead.record;
   const hasOwnSimTailSpread =
-    Object.prototype.hasOwnProperty.call(result, 'simActiveTailSpread') &&
-    result['simActiveTailSpread'] !== undefined;
-  const simTailSpread = readOwnSubRecord(result, 'simActiveTailSpread');
-  const simTailP95 = readOwnSubRecord(simTailSpread, 'p95');
-  const simTailP99 = readOwnSubRecord(simTailSpread, 'p99');
+    simTailSpreadRead.invalid || simTailSpreadRead.raw !== undefined;
+  const simTailP95Read = readOwnSubRecordChecked(simTailSpread, 'p95');
+  const simTailP95 = simTailP95Read.record;
+  const simTailP99Read = readOwnSubRecordChecked(simTailSpread, 'p99');
+  const simTailP99 = simTailP99Read.record;
   const resolved = resolveEffectiveComparableSpreadThresholds(result, warnThresholdRatio, options);
   const { thresholds } = resolved;
   const hasKnownThresholds = resolved.ownThresholdsPresent || resolved.callerOverridePresent;
@@ -2349,15 +2738,27 @@ export function formatComparableMultiRunSpreadSummary(
         m.derivedRatio === Number.POSITIVE_INFINITY ||
         (hasKnownThresholds && m.ratioExceeded)),
   );
-  const p50MetricInvalid = p50Inspections.some(
-    (m) => m.hasInvalidCount || m.hasInvalidRatio || m.hasInvalidSample,
-  );
-  const tailMetricInvalid = tailInspections.some(
-    (m) => m.hasInvalidCount || m.hasInvalidRatio || m.hasInvalidSample,
-  );
+  const p50MetricInvalid =
+    spreadRead.invalid ||
+    simActiveSpreadRead.invalid ||
+    p50Inspections.some((m) => m.hasInvalidCount || m.hasInvalidRatio || m.hasInvalidSample);
+  const tailMetricInvalid =
+    tailSpreadRead.invalid ||
+    tailP95Read.invalid ||
+    tailP99Read.invalid ||
+    simTailSpreadRead.invalid ||
+    simTailP95Read.invalid ||
+    simTailP99Read.invalid ||
+    tailInspections.some((m) => m.hasInvalidCount || m.hasInvalidRatio || m.hasInvalidSample);
   const rawIssues = readOwnRecordProp(result, 'issues');
-  const issuesCount = Array.isArray(rawIssues) ? String(rawIssues.length) : 'n/a';
+  const issuesLen = safeArrayLength(rawIssues);
+  const issuesCount = issuesLen !== null ? String(issuesLen) : 'n/a';
   const spreadInspection = p50Inspections[0]!;
+  const simActiveInspection = p50Inspections[1]!;
+  const tailP95Inspection = tailInspections[0]!;
+  const tailP99Inspection = tailInspections[1]!;
+  const simTailP95Inspection = tailInspections[2]!;
+  const simTailP99Inspection = tailInspections[3]!;
   const countLabel =
     spread === null
       ? 'n/a'
@@ -2367,15 +2768,15 @@ export function formatComparableMultiRunSpreadSummary(
           : 'n/a'
         : safeScalarString(spreadInspection.count);
   const minLabel =
-    spread !== null ? safeScalarString(readOwnRecordProp(spread, 'min') ?? 'n/a') : 'n/a';
+    spread !== null ? safeScalarString(spreadInspection.min ?? 'n/a') : 'n/a';
   const medianLabel =
-    spread !== null ? safeScalarString(readOwnRecordProp(spread, 'median') ?? 'n/a') : 'n/a';
+    spread !== null ? safeScalarString(spreadInspection.median ?? 'n/a') : 'n/a';
   const maxLabel =
-    spread !== null ? safeScalarString(readOwnRecordProp(spread, 'max') ?? 'n/a') : 'n/a';
+    spread !== null ? safeScalarString(spreadInspection.max ?? 'n/a') : 'n/a';
   const spreadPct =
-    spread !== null ? formatSpreadRatioPct(readOwnRecordProp(spread, 'spreadRatio')) : 'n/a';
-  const spreadFlag = readOwnFlagProp(spread, 'highVarianceWarning');
-  const simActiveFlag = readOwnFlagProp(simActiveSpread, 'highVarianceWarning');
+    spread !== null ? formatSpreadRatioPct(spreadInspection.ratio) : 'n/a';
+  const spreadFlag = spreadInspection.metricFlag;
+  const simActiveFlag = simActiveInspection.metricFlag;
   const highVarLabel = resolveAggregateHighVarianceLabel(
     topP50Flag,
     [spreadFlag, simActiveFlag],
@@ -2383,10 +2784,10 @@ export function formatComparableMultiRunSpreadSummary(
     p50MetricHighVar,
     p50MetricInvalid,
   );
-  const tailP95Flag = readOwnFlagProp(tailP95, 'highVarianceWarning');
-  const tailP99Flag = readOwnFlagProp(tailP99, 'highVarianceWarning');
-  const simTailP95Flag = readOwnFlagProp(simTailP95, 'highVarianceWarning');
-  const simTailP99Flag = readOwnFlagProp(simTailP99, 'highVarianceWarning');
+  const tailP95Flag = tailP95Inspection.metricFlag;
+  const tailP99Flag = tailP99Inspection.metricFlag;
+  const simTailP95Flag = simTailP95Inspection.metricFlag;
+  const simTailP99Flag = simTailP99Inspection.metricFlag;
   const tailHighVarLabel = resolveAggregateHighVarianceLabel(
     topTailFlag,
     [tailP95Flag, tailP99Flag, simTailP95Flag, simTailP99Flag],
@@ -2396,20 +2797,20 @@ export function formatComparableMultiRunSpreadSummary(
     tailMetricHighVar,
     tailMetricInvalid,
   );
-  const simActiveNote = hasValidSpreadSamples(simActiveSpread)
-    ? ` simActiveSpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(simActiveSpread, 'spreadRatio'))}`
+  const simActiveNote = simActiveInspection.validSamples
+    ? ` simActiveSpreadRatio=${formatSpreadRatioPct(simActiveInspection.ratio)}`
     : '';
-  const tailP95Note = hasValidSpreadSamples(tailP95)
-    ? ` p95SpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(tailP95, 'spreadRatio'))}`
+  const tailP95Note = tailP95Inspection.validSamples
+    ? ` p95SpreadRatio=${formatSpreadRatioPct(tailP95Inspection.ratio)}`
     : '';
-  const tailP99Note = hasValidSpreadSamples(tailP99)
-    ? ` p99SpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(tailP99, 'spreadRatio'))}`
+  const tailP99Note = tailP99Inspection.validSamples
+    ? ` p99SpreadRatio=${formatSpreadRatioPct(tailP99Inspection.ratio)}`
     : '';
-  const simTailP95Note = hasValidSpreadSamples(simTailP95)
-    ? ` simActiveP95SpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(simTailP95, 'spreadRatio'))}`
+  const simTailP95Note = simTailP95Inspection.validSamples
+    ? ` simActiveP95SpreadRatio=${formatSpreadRatioPct(simTailP95Inspection.ratio)}`
     : '';
-  const simTailP99Note = hasValidSpreadSamples(simTailP99)
-    ? ` simActiveP99SpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(simTailP99, 'spreadRatio'))}`
+  const simTailP99Note = simTailP99Inspection.validSamples
+    ? ` simActiveP99SpreadRatio=${formatSpreadRatioPct(simTailP99Inspection.ratio)}`
     : '';
   const isNonDefaultThresholds = isNonDefaultComparableSpreadThresholds(thresholds);
   const thresholdSummary = formatComparableSpreadThresholdSummary(thresholds);

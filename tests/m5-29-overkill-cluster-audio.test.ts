@@ -1396,6 +1396,36 @@ describe('M5-29 #35 overkill_blast large-cluster (hitCount >= 4) harmonic shrapn
           await sha256Json(directPlatNan.snap),
         );
         hPlatNan.engine.dispose();
+
+        // [Audit R57 cross-ref] Finite <= 0 radiusPx (rank 0) strictly beats non-finite NaN/±Inf (rank -1) in BOTH orders!
+        for (const nonFin of [Number.NaN, Number.POSITIVE_INFINITY] as const) {
+          for (const nonPos of [0, -10] as const) {
+            const directFin = captureIsolated((e) => {
+              e.setNextVoicePanFromX(420);
+              return e.playOverkillBlast(nonPos, 5);
+            }, 0x529519);
+            const expectedSha = await sha256Json(directFin.snap);
+            for (const batch of [
+              [
+                makeOverkillEvent({ x: 110, radiusPx: nonFin, hitCount: 5 }),
+                makeOverkillEvent({ x: 420, radiusPx: nonPos, hitCount: 5 }),
+              ],
+              [
+                makeOverkillEvent({ x: 420, radiusPx: nonPos, hitCount: 5 }),
+                makeOverkillEvent({ x: 110, radiusPx: nonFin, hitCount: 5 }),
+              ],
+            ]) {
+              const hFin = createUnlockedHarness({ seed: 0x529519 });
+              hFin.engine.consumeSimEvents(batch);
+              const snapFin = sliceVoiceSnapshot(hFin.ctx, true, 0, 0, 0);
+              expect(
+                await sha256Json(snapFin),
+                `R57 overkill_blast [${String(nonFin)}, ${nonPos}] finite <=0 beats non-finite in both orders`,
+              ).toBe(expectedSha);
+              hFin.engine.dispose();
+            }
+          }
+        }
       }
     });
 
