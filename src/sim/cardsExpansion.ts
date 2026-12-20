@@ -16,8 +16,10 @@ import {
   isBossLungeSurging,
   isBossPendingPhase1ArrivalSync,
   isInRedlineZone,
+  MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
   MIN_MOVING_ASHER_SPEED,
   REDLINE_MIN_RATIO,
+  resolveColdBoreHeatFloor,
   resolveEffectiveKnockbackResist,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
@@ -1118,7 +1120,11 @@ for (const card of Object.values(CARD_BY_ID)) {
   }
 }
 
-function getChargeReleaseDamageMult(state: SimState): number {
+export function getChargeReleaseDamageMult(state: SimState): number {
+  const recorded = state.cardMods.chargeReleaseDamageMult;
+  if (recorded !== undefined && Number.isFinite(recorded) && recorded > 1) {
+    return sanitizeFinite(recorded, 1, 1, 100);
+  }
   const applied = state.appliedUpgrades;
   if (applied.length === 0) {
     return 1;
@@ -5066,7 +5072,31 @@ export function computePierceAndBankshotMult(
       0,
       5,
     );
-    mult *= 1 + Math.min(maxStacks, piercedSoFar) * perStack;
+    const rawChokeMult = 1 + Math.min(maxStacks, piercedSoFar) * perStack;
+    // [R91-2] Bound #07 cold_bore_burst x #32 choke_bore_sabot combined pierce-ramp direct mult
+    // under MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT without touching solo #07 or solo #32.
+    const bakedColdDirect =
+      proj.coldBoreJointDirectMult !== undefined &&
+      Number.isFinite(proj.coldBoreJointDirectMult) &&
+      proj.coldBoreJointDirectMult > 0
+        ? sanitizeFinite(proj.coldBoreJointDirectMult, 0, 0, 100)
+        : 0;
+    if (bakedColdDirect > 0 && rawChokeMult > 1) {
+      const soloColdDirect = sanitizeFinite(state.cardMods.coldBoreColdDamageMult, 1, 0, 100);
+      const directCap = Math.max(
+        MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+        bakedColdDirect,
+        soloColdDirect,
+        rawChokeMult,
+      );
+      if (bakedColdDirect * rawChokeMult > directCap) {
+        mult *= directCap / bakedColdDirect;
+      } else {
+        mult *= rawChokeMult;
+      }
+    } else {
+      mult *= rawChokeMult;
+    }
   }
 
   return mult;
@@ -6998,20 +7028,35 @@ export function onMainHitAsherExpansion(
         0.5,
       );
       if (paidHeatShare > 0 && refundRatio > 0) {
-        const refund = paidHeatShare * refundRatio;
+        const rawRefund = paidHeatShare * refundRatio;
         const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+        const maxHeat = sanitizeFinite(
+          state.turret.spec.maxHeat,
+          DEFAULT_TURRET_SPEC.maxHeat,
+          0,
+          1_000_000,
+        );
+        // [R91-2] Under #07 cold_bore_burst, #32 first-pierce heat refund cannot vent inside
+        // or pull turret heat down into the cold-bore band.
+        const coldFloorHeat = resolveColdBoreHeatFloor(
+          state.cardMods.coldBoreColdThreshold,
+          maxHeat,
+        );
+        const refund =
+          coldFloorHeat > 0
+            ? curHeat <= coldFloorHeat
+              ? 0
+              : Math.min(rawRefund, Math.max(0, curHeat - coldFloorHeat))
+            : rawRefund;
         if (
           refund > 0 &&
           curHeat > 0 &&
           !isExpansionCoolingRefundBlocked(state, refund, preHitHeat)
         ) {
-          state.turret.heat = Math.max(0, round4(curHeat - refund));
-          const maxHeat = sanitizeFinite(
-            state.turret.spec.maxHeat,
-            DEFAULT_TURRET_SPEC.maxHeat,
-            0,
-            1_000_000,
-          );
+          state.turret.heat =
+            coldFloorHeat > 0
+              ? Math.max(coldFloorHeat, round4(curHeat - refund))
+              : Math.max(0, round4(curHeat - refund));
           const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, 0.7, 0, 1), 0, 1);
           const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
           const suppressRedline =

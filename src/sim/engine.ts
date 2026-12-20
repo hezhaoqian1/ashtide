@@ -34,6 +34,7 @@ import {
   didScorchWinBurnDedupThisTickExpansion,
   endRailCorridorDrScope,
   expansionShotModsScratch,
+  getChargeReleaseDamageMult,
   getCrossTideBarrierRetentionCap,
   getCumulativePiercedCount,
   getExpansionSideKillSeq,
@@ -114,6 +115,11 @@ import {
   FLARE_SKITTER_POUNCE_SPEED_MULT,
   INTERMISSION_COOL_MULTIPLIER,
   MAX_AIM_ANGLE,
+  MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
+  MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+  MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+  MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+  MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
   MIN_AIM_ANGLE,
   MIN_BOSS_ENTRANCE_SPEED,
   MIN_MOVING_ASHER_SPEED,
@@ -140,6 +146,7 @@ import {
   isFlareSkitterPounceActive,
   isInRedlineZone,
   recordPendingBossArrivalId,
+  resolveColdBoreHeatFloor,
   resolveEffectiveKnockbackResist,
 } from './constants.ts';
 import { ASHLING_ELITE_AFFIX_BY_ID } from '../data/ashlingsExpansion.ts';
@@ -220,10 +227,6 @@ import type {
 } from './types.ts';
 
 export const MAX_BURN_ZONES = 16;
-export const MAX_JOINT_CARD_SHIELD_DAMAGE_MULT = 1.7;
-export const MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT = 1.65;
-export const MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS = 0.4;
-export const MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT = 2.25;
 export const MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS = 6;
 export {
   computeFlareSkitterPounceSpeedMult,
@@ -232,6 +235,12 @@ export {
   FLARE_SKITTER_POUNCE_MIN_Y,
   FLARE_SKITTER_POUNCE_SPEED_MULT,
   isFlareSkitterPounceActive,
+  MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
+  MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+  MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+  MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+  MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
+  resolveColdBoreHeatFloor,
   resolveEffectiveKnockbackResist,
 };
 
@@ -1109,6 +1118,15 @@ function clearFieldRepairEmpowerAll(cm: SimState['cardMods']): void {
   }
   if (cm.fieldRepairPostHoldVolleysLeft !== undefined) {
     cm.fieldRepairPostHoldVolleysLeft = undefined;
+  }
+}
+
+function clearOffspringCritPrimeState(cm: SimState['cardMods']): void {
+  if (cm.offspringKillCritPrimed !== undefined) {
+    cm.offspringKillCritPrimed = undefined;
+  }
+  if (cm.offspringKillCritPrimeCooldownTicks !== undefined) {
+    cm.offspringKillCritPrimeCooldownTicks = undefined;
   }
 }
 
@@ -2586,6 +2604,7 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
   turret.overheatCycleLockCutUsedSec = 0;
   cm.fieldRepairHoldTicks = 0;
   clearFieldRepairEmpowerAll(cm);
+  clearOffspringCritPrimeState(cm);
   cm.ventBarrierArmed = false;
   if (
     cm.hasManualVentBarrier ||
@@ -2746,6 +2765,30 @@ function applyKillHeatVent(
     let budget =
       maxPerSec > 0 ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec) : 0;
     const cappedRefund = maxPerSec > 0 ? Math.min(rawKillRefund, budget) : rawKillRefund;
+    const coldFloorHeat = resolveColdBoreHeatFloor(
+      state.cardMods.coldBoreColdThreshold,
+      maxHeat,
+    );
+    if (coldFloorHeat > 0) {
+      // [R91-1] Under #07 cold_bore_burst, #02 kill_heat_vent cannot refund inside/below the
+      // cold-bore band (preserving killHeatRefundBudget and queuing no deferred remainder)
+      // and clamps refunds from above strictly above the cold-bore threshold.
+      if (currentHeat <= coldFloorHeat) {
+        return;
+      }
+      const maxVentable = Math.max(0, currentHeat - coldFloorHeat);
+      const vented = Math.min(maxVentable, cappedRefund);
+      if (vented > 0 && isExpansionCoolingRefundBlocked(state, vented)) {
+        return;
+      }
+      turret.heat = Math.max(coldFloorHeat, currentHeat - vented);
+      if (maxPerSec > 0 && vented > 0) {
+        budget = Math.max(0, budget - vented);
+        state.cardMods.killHeatRefundBudget = budget;
+      }
+      syncTurretThrottleDerived(turret, state);
+      return;
+    }
     if (cappedRefund > 0 && isExpansionCoolingRefundBlocked(state, cappedRefund)) {
       return;
     }
@@ -4708,6 +4751,36 @@ function applyDamageToAsher(
       armorShred = clamp(armorShred + heavyShredBonus * armorShredMult, 0, 1);
     }
   }
+  const maxStackCritShredRaw = state.cardMods.offspringMaxStacksCritArmorShredBonus;
+  if (
+    isNonRicochetMainHit &&
+    params.isCrit === true &&
+    params.isDot !== true &&
+    maxStackCritShredRaw !== undefined &&
+    Number.isFinite(maxStackCritShredRaw) &&
+    maxStackCritShredRaw > 0 &&
+    armorShredMult > 0
+  ) {
+    const cmShred = state.cardMods;
+    const maxHarvestStacks = Math.max(
+      0,
+      Math.trunc(sanitizeFinite(cmShred.offspringMaxStacksPerTide, 0, 0, 1_000)),
+    );
+    if (maxHarvestStacks > 0) {
+      const curHarvestStacks = Math.max(
+        0,
+        Math.trunc(sanitizeFinite(cmShred.offspringHarvestStacks, 0, 0, maxHarvestStacks)),
+      );
+      if (curHarvestStacks >= maxHarvestStacks) {
+        const bonusCritShred = clamp(
+          maxStackCritShredRaw,
+          0,
+          MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+        );
+        armorShred = clamp(armorShred + bonusCritShred * armorShredMult, 0, 1);
+      }
+    }
+  }
   const escortDr = asher.isBoss ? 0 : computeEscortBulwarkReduction(state, asher);
   const railDr = asher.isBoss ? 0 : computeRailCorridorMutualDrExpansion(state, asher);
   const tetherDr = asher.isBoss ? computeShieldTetherReduction(state, asher) : 0;
@@ -5047,9 +5120,15 @@ function applyDamageToAsher(
         0,
         Math.trunc(sanitizeFinite(cm.offspringMaxStacksPerTide, 0, 0, 1_000)),
       );
+      const hasMaxStackCritShred =
+        cm.offspringMaxStacksCritArmorShredBonus !== undefined &&
+        Number.isFinite(cm.offspringMaxStacksCritArmorShredBonus) &&
+        cm.offspringMaxStacksCritArmorShredBonus > 0;
       if (
         maxStacks > 0 &&
-        (cm.offspringCritChancePerKill > 0 || cm.offspringCritMultPerKill > 0)
+        (cm.offspringCritChancePerKill > 0 ||
+          cm.offspringCritMultPerKill > 0 ||
+          hasMaxStackCritShred)
       ) {
         const curStacks = Math.max(
           0,
@@ -5057,6 +5136,37 @@ function applyDamageToAsher(
         );
         if (curStacks < maxStacks) {
           cm.offspringHarvestStacks = curStacks + 1;
+        }
+      }
+      // [Slice BJ] Optional #19 offspring-kill guaranteed crit prime (cooldown-gated, max 1 charge,
+      // strictly blocked by overheat & #44/#59 no-crit gates; opt-in via offspringKillCritPrimeCooldownSec > 0).
+      const primeCdSec =
+        cm.offspringKillCritPrimeCooldownSec !== undefined &&
+        Number.isFinite(cm.offspringKillCritPrimeCooldownSec)
+          ? clamp(cm.offspringKillCritPrimeCooldownSec, 0, 60)
+          : 0;
+      const critBlockedByCard =
+        state.expansionMods?.hasCapacitorStrike === true ||
+        (state.expansionMods?.hasWeldDroneBay === true &&
+          (state.expansionMods.weldCritChanceOverride ?? 0) <= 0);
+      if (
+        primeCdSec > 0 &&
+        state.phase === 'combat' &&
+        state.hp > 0 &&
+        !state.turret.overheated &&
+        !critBlockedByCard &&
+        cm.offspringKillCritPrimed !== true
+      ) {
+        const rawPrimeCdTicks = cm.offspringKillCritPrimeCooldownTicks;
+        const primeOnCooldown =
+          rawPrimeCdTicks !== undefined &&
+          (!Number.isFinite(rawPrimeCdTicks) || Math.trunc(rawPrimeCdTicks) > 0);
+        if (!primeOnCooldown) {
+          cm.offspringKillCritPrimed = true;
+          cm.offspringKillCritPrimeCooldownTicks = Math.max(
+            1,
+            Math.min(3600, Math.round(primeCdSec * TICK_RATE)),
+          );
         }
       }
     }
@@ -8119,7 +8229,7 @@ function fireTurretVolley(
     cm.fieldRepairPostHoldVolleysLeft = undefined;
   }
 
-  // [R83-3, R88-1 & R90-1] Joint #07 cold_bore_burst x (#14 hold_fire_field_repair | #49 aegis_shield_discharge | #21 throttle_gearshift_surge) empower cap
+  // [R83-3, R88-1, R90-1 & R91-2] Joint #07 cold_bore_burst x (#14 hold_fire_field_repair | #49 aegis_shield_discharge | #21 throttle_gearshift_surge | #08 charge_release_cadence) empower cap
   const coldBoreActiveOnShot =
     inColdBoreWindow &&
     (coldBoreDamageMult > 1 || coldBoreShieldDamageMult > 1 || coldBoreArmorShredBonus > 0);
@@ -8147,8 +8257,17 @@ function fireTurretVolley(
     10,
   );
   const gearshiftSurgeActiveOnShot = rawGearshiftSurgeDmgMult > 1 + 1e-6;
+  const rawChargeReleaseDamageMult = getChargeReleaseDamageMult(state);
+  const chargeReleaseDamageMult =
+    Number.isFinite(rawChargeReleaseDamageMult) && rawChargeReleaseDamageMult > 1
+      ? sanitizeFinite(rawChargeReleaseDamageMult, 1, 1, 100)
+      : 1;
+  const chargeEmpowerActiveOnShot = chargeReleaseDamageMult > 1;
   const empowerActiveOnShot =
-    postHoldActiveOnShot || shieldEmpowerActiveOnShot || gearshiftSurgeActiveOnShot;
+    postHoldActiveOnShot ||
+    shieldEmpowerActiveOnShot ||
+    gearshiftSurgeActiveOnShot ||
+    chargeEmpowerActiveOnShot;
 
   let combinedColdPostHoldDamageMult = coldBoreDamageMult * fieldRepairPostHoldDamageMult;
   let combinedColdPostHoldArmorShred = coldBoreArmorShredBonus + fieldRepairPostHoldArmorShred;
@@ -8178,9 +8297,13 @@ function fireTurretVolley(
   }
 
   let combinedColdEmpowerDirectDamageMult = combinedColdPostHoldDamageMult;
+  let effectiveTotalColdEmpowerDirectMult = combinedColdPostHoldDamageMult;
   let effectiveExpansionDirectMult = expansionShotModsScratch.directDamageMult;
   let projArmorShredBonus: number;
-  if (coldBoreActiveOnShot && (shieldEmpowerActiveOnShot || gearshiftSurgeActiveOnShot)) {
+  if (
+    coldBoreActiveOnShot &&
+    (shieldEmpowerActiveOnShot || gearshiftSurgeActiveOnShot || chargeEmpowerActiveOnShot)
+  ) {
     const extractedShieldDmgMult =
       shieldEmpowerActiveOnShot && rawShieldEmpowerDmgMult > 0 ? rawShieldEmpowerDmgMult : 1;
     const extractedGearshiftDmgMult =
@@ -8188,26 +8311,34 @@ function fireTurretVolley(
     effectiveExpansionDirectMult =
       expansionShotModsScratch.directDamageMult /
       (extractedShieldDmgMult * extractedGearshiftDmgMult);
-    combinedColdEmpowerDirectDamageMult =
+    const uncappedJointDirectMult =
       coldBoreDamageMult *
       fieldRepairPostHoldDamageMult *
       extractedShieldDmgMult *
-      extractedGearshiftDmgMult;
+      extractedGearshiftDmgMult *
+      chargeReleaseDamageMult;
+    effectiveTotalColdEmpowerDirectMult = uncappedJointDirectMult;
     if (
       coldBoreDamageMult > 1 &&
       (fieldRepairPostHoldDamageMult > 1 ||
         extractedShieldDmgMult > 1 ||
-        extractedGearshiftDmgMult > 1) &&
-      combinedColdEmpowerDirectDamageMult > MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT
+        extractedGearshiftDmgMult > 1 ||
+        chargeReleaseDamageMult > 1) &&
+      uncappedJointDirectMult > MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT
     ) {
-      combinedColdEmpowerDirectDamageMult = Math.max(
+      effectiveTotalColdEmpowerDirectMult = Math.max(
         MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
         coldBoreDamageMult,
         fieldRepairPostHoldDamageMult,
         extractedShieldDmgMult,
         extractedGearshiftDmgMult,
+        chargeReleaseDamageMult,
       );
     }
+    // #08 chargeReleaseDamageMult is already baked into turret.spec.damage, so divide it out
+    // from the shot-level multiplier while keeping effectiveTotalColdEmpowerDirectMult for shield/pierce caps.
+    combinedColdEmpowerDirectDamageMult =
+      effectiveTotalColdEmpowerDirectMult / chargeReleaseDamageMult;
     if (shieldEmpowerActiveOnShot) {
       const otherExpansionExtraShred = Math.max(
         0,
@@ -8256,16 +8387,21 @@ function fireTurretVolley(
       soloColdTotalShieldMult,
     );
     if (
-      combinedColdEmpowerDirectDamageMult > 0 &&
-      combinedColdEmpowerDirectDamageMult * coldBoreShieldDamageMult > jointTotalShieldCap
+      effectiveTotalColdEmpowerDirectMult > 0 &&
+      effectiveTotalColdEmpowerDirectMult * coldBoreShieldDamageMult > jointTotalShieldCap
     ) {
       coldBoreShieldDamageMult = clamp(
-        jointTotalShieldCap / combinedColdEmpowerDirectDamageMult,
+        jointTotalShieldCap / effectiveTotalColdEmpowerDirectMult,
         1,
         1.6,
       );
     }
   }
+
+  const stampColdBoreJointDirectMult =
+    coldBoreActiveOnShot && state.expansionMods?.hasChokeBoreSabot === true
+      ? effectiveTotalColdEmpowerDirectMult
+      : 0;
 
   const baseSpreadRad = sanitizeFinite(
     spec.spreadRad,
@@ -8317,7 +8453,7 @@ function fireTurretVolley(
       MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
       soloColdTotalShieldMult,
     );
-    const effTripleDmgMult = combinedColdEmpowerDirectDamageMult * polarityDamageMult;
+    const effTripleDmgMult = effectiveTotalColdEmpowerDirectMult * polarityDamageMult;
     const currentCardShieldMult = Math.min(
       MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
       coldBoreShieldDamageMult * oddShieldDamageMult,
@@ -8376,6 +8512,15 @@ function fireTurretVolley(
       ? rawCritChance * 0.5
       : rawCritChance;
   const effectiveCritMult = critStatsScratch.critMultiplier;
+  // [Slice BJ] Consume optional #19 offspring-kill guaranteed crit prime once per main-turret volley
+  // (strictly blocked by #44/#59 no-crit gates; never touched by #05 ricochet or #15 counter-salvo).
+  let volleyCritPrimed = false;
+  if (cm.offspringKillCritPrimed === true) {
+    cm.offspringKillCritPrimed = undefined;
+    if (!critZeroedByCard) {
+      volleyCritPrimed = true;
+    }
+  }
 
   const emberVolleyId =
     state.expansionMods?.hasEmberDetonator === true && count > 1
@@ -8420,7 +8565,10 @@ function fireTurretVolley(
       spreadOffset = fanOffset + jitter;
     }
 
-    const isCrit = nextFloat(state) < effectiveCritChance;
+    const naturalIsCrit = nextFloat(state) < effectiveCritChance;
+    const isCrit = naturalIsCrit || volleyCritPrimed;
+    const offspringPrimedCritMult =
+      volleyCritPrimed && !naturalIsCrit ? Math.max(1, effectiveCritMult) : 0;
     const stampedCritMult =
       isCrit &&
       (state.expansionMods?.hasKilnDraftBellows === true ||
@@ -8522,6 +8670,7 @@ function fireTurretVolley(
         baseDamage,
         isCrit,
         ...(stampedCritMult > 0 ? { critMultApplied: stampedCritMult } : {}),
+        ...(offspringPrimedCritMult > 0 ? { offspringPrimedCritMult } : {}),
         inRedline: effectiveInRedline,
         inLaw3Hot: effectiveInLaw3Hot,
         pierceLeft: 0,
@@ -8691,6 +8840,7 @@ function fireTurretVolley(
         baseDamage,
         isCrit,
         ...(stampedCritMult > 0 ? { critMultApplied: stampedCritMult } : {}),
+        ...(offspringPrimedCritMult > 0 ? { offspringPrimedCritMult } : {}),
         inRedline: effectiveInRedline,
         inLaw3Hot: effectiveInLaw3Hot,
         pierceLeft: bladeOutboundPierce,
@@ -8700,6 +8850,9 @@ function fireTurretVolley(
         armorShredBonus: projArmorShredBonus,
         ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
         ...(coldBoreShieldDamageMult > 1 ? { coldBoreShieldDamageMult } : {}),
+        ...(stampColdBoreJointDirectMult > 0
+          ? { coldBoreJointDirectMult: stampColdBoreJointDirectMult }
+          : {}),
         ...(oddShieldDamageMult > 1 ? { oddShieldDamageMult } : {}),
         ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
         ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
@@ -8777,6 +8930,7 @@ function fireTurretVolley(
       baseDamage,
       isCrit,
       ...(stampedCritMult > 0 ? { critMultApplied: stampedCritMult } : {}),
+      ...(offspringPrimedCritMult > 0 ? { offspringPrimedCritMult } : {}),
       inRedline: effectiveInRedline,
       inLaw3Hot: effectiveInLaw3Hot,
       pierceLeft: linearPierceLeft,
@@ -8786,6 +8940,9 @@ function fireTurretVolley(
       armorShredBonus: projArmorShredBonus,
       ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
       ...(coldBoreShieldDamageMult > 1 ? { coldBoreShieldDamageMult } : {}),
+      ...(stampColdBoreJointDirectMult > 0
+        ? { coldBoreJointDirectMult: stampColdBoreJointDirectMult }
+        : {}),
       ...(oddShieldDamageMult > 1 ? { oddShieldDamageMult } : {}),
       ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
       ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
@@ -10296,18 +10453,95 @@ function applyProjectileHitDamage(
     projHitOutcomeScratch.isCrit && projHitOutcomeScratch.critMultApplied > 1
       ? projHitOutcomeScratch.critMultApplied
       : undefined;
-  app.coldBoreShieldDamageMult =
+  let effColdShieldMult =
     coldBoreShieldDamageMult !== undefined &&
     Number.isFinite(coldBoreShieldDamageMult) &&
     coldBoreShieldDamageMult > 1
       ? sanitizeFinite(coldBoreShieldDamageMult, 1, 1, 1.6)
-      : undefined;
-  app.oddShieldDamageMult =
+      : 1;
+  let effOddShieldMult =
     oddShieldDamageMult !== undefined &&
     Number.isFinite(oddShieldDamageMult) &&
     oddShieldDamageMult > 1
       ? sanitizeFinite(oddShieldDamageMult, 1, 1, 1.6)
-      : undefined;
+      : 1;
+  if (
+    effColdShieldMult > 1 &&
+    killingProjectile !== undefined &&
+    killingProjectile.coldBoreJointDirectMult !== undefined &&
+    Number.isFinite(killingProjectile.coldBoreJointDirectMult) &&
+    killingProjectile.coldBoreJointDirectMult > 0 &&
+    state.expansionMods?.hasChokeBoreSabot === true &&
+    isRicochetShot !== true &&
+    killingProjectile.bouncedCount === 0 &&
+    piercedCount >= 1
+  ) {
+    const emChoke = state.expansionMods;
+    const chokeMaxStacks = Math.max(
+      0,
+      Math.trunc(sanitizeFinite(emChoke.chokeBorePierceDamageMaxStacks ?? 2, 2, 0, 20)),
+    );
+    const chokePerStack = clamp(
+      sanitizeFinite(emChoke.chokeBorePierceDamageBonusPerStack ?? 0.15, 0.15, 0, 5),
+      0,
+      5,
+    );
+    const rawChokeMult = 1 + Math.min(chokeMaxStacks, piercedCount) * chokePerStack;
+    if (rawChokeMult > 1) {
+      const bakedColdDirect = sanitizeFinite(killingProjectile.coldBoreJointDirectMult, 1, 0, 100);
+      const soloColdDirect = sanitizeFinite(state.cardMods.coldBoreColdDamageMult, 1, 0, 100);
+      const rawSoloColdShield = sanitizeFinite(
+        state.cardMods.coldBoreColdShieldDamageMult ?? 1,
+        1,
+        1,
+        1.6,
+      );
+      const directCap = Math.max(
+        MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+        bakedColdDirect,
+        soloColdDirect,
+        rawChokeMult,
+      );
+      const effectiveDirectOnPierce = Math.min(bakedColdDirect * rawChokeMult, directCap);
+      const soloColdTotalShieldMult = soloColdDirect * rawSoloColdShield;
+      const jointTotalShieldCap = Math.max(
+        MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+        soloColdTotalShieldMult,
+      );
+      if (
+        effectiveDirectOnPierce > 0 &&
+        effectiveDirectOnPierce * effColdShieldMult > jointTotalShieldCap
+      ) {
+        effColdShieldMult = clamp(jointTotalShieldCap / effectiveDirectOnPierce, 1, 1.6);
+      }
+      if (effOddShieldMult > 1) {
+        const polarityOddDmgMult = sanitizeFinite(state.cardMods.oddDamageMult, 1, 0, 100);
+        const tripleTotalShieldCap = Math.max(
+          MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
+          soloColdTotalShieldMult,
+        );
+        const effTripleDmgMult = effectiveDirectOnPierce * polarityOddDmgMult;
+        const currentCardShieldMult = Math.min(
+          MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+          effColdShieldMult * effOddShieldMult,
+        );
+        if (
+          effTripleDmgMult > 0 &&
+          effTripleDmgMult * currentCardShieldMult > tripleTotalShieldCap
+        ) {
+          const targetCardShieldMult = tripleTotalShieldCap / effTripleDmgMult;
+          if (targetCardShieldMult >= effOddShieldMult) {
+            effColdShieldMult = clamp(targetCardShieldMult / effOddShieldMult, 1, 1.6);
+          } else {
+            effColdShieldMult = 1;
+            effOddShieldMult = clamp(targetCardShieldMult, 1, 1.6);
+          }
+        }
+      }
+    }
+  }
+  app.coldBoreShieldDamageMult = effColdShieldMult > 1 ? effColdShieldMult : undefined;
+  app.oddShieldDamageMult = effOddShieldMult > 1 ? effOddShieldMult : undefined;
   projHitAppliedScratch.appliedDamage = 0;
   projHitAppliedScratch.clampedOrBlocked = false;
   projHitAppliedScratch.effectiveArmorShred = 0;
@@ -11517,8 +11751,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           );
           const childId = state.nextEntityId;
           state.nextEntityId += 1;
-          const childDamage =
-            sanitizeFinite(proj.baseDamage, proj.damage, 0) * ricochetBouncedMult;
+          const mortarPrimedMult =
+            proj.offspringPrimedCritMult !== undefined &&
+            Number.isFinite(proj.offspringPrimedCritMult) &&
+            proj.offspringPrimedCritMult > 0
+              ? Math.max(1, proj.offspringPrimedCritMult)
+              : 0;
+          const mortarChildBase =
+            mortarPrimedMult > 0
+              ? sanitizeFinite(proj.baseDamage, proj.damage, 0) / mortarPrimedMult
+              : sanitizeFinite(proj.baseDamage, proj.damage, 0);
+          const childDamage = mortarChildBase * ricochetBouncedMult;
+          const mortarChildIsCrit = mortarPrimedMult > 0 ? false : proj.isCrit;
           const childProj: Projectile = {
             id: childId,
             weaponId: proj.weaponId,
@@ -11530,9 +11774,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             vy: ny * bounceSpeed,
             radius: proj.radius,
             damage: childDamage,
-            baseDamage: proj.baseDamage,
-            isCrit: proj.isCrit,
-            ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+            baseDamage: mortarChildBase,
+            isCrit: mortarChildIsCrit,
+            ...(mortarChildIsCrit && proj.critMultApplied !== undefined && proj.critMultApplied > 1
               ? { critMultApplied: proj.critMultApplied }
               : {}),
             ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
@@ -11814,8 +12058,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 if (ricochetVel !== null) {
                   const childId = state.nextEntityId;
                   state.nextEntityId += 1;
-                  const childDamage =
-                    sanitizeFinite(proj.baseDamage, proj.damage, 0) * ricochetBouncedMult;
+                  const bladeOutPrimedMult =
+                    proj.offspringPrimedCritMult !== undefined &&
+                    Number.isFinite(proj.offspringPrimedCritMult) &&
+                    proj.offspringPrimedCritMult > 0
+                      ? Math.max(1, proj.offspringPrimedCritMult)
+                      : 0;
+                  const bladeOutChildBase =
+                    bladeOutPrimedMult > 0
+                      ? sanitizeFinite(proj.baseDamage, proj.damage, 0) / bladeOutPrimedMult
+                      : sanitizeFinite(proj.baseDamage, proj.damage, 0);
+                  const childDamage = bladeOutChildBase * ricochetBouncedMult;
+                  const bladeOutChildIsCrit = bladeOutPrimedMult > 0 ? false : proj.isCrit;
                   const childTarget = ricochetVel.target;
                   const childSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
                   const childProj: Projectile = {
@@ -11829,9 +12083,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     vy: ricochetVel.vy,
                     radius: proj.radius,
                     damage: childDamage,
-                    baseDamage: proj.baseDamage,
-                    isCrit: proj.isCrit,
-                    ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+                    baseDamage: bladeOutChildBase,
+                    isCrit: bladeOutChildIsCrit,
+                    ...(bladeOutChildIsCrit &&
+                    proj.critMultApplied !== undefined &&
+                    proj.critMultApplied > 1
                       ? { critMultApplied: proj.critMultApplied }
                       : {}),
                     ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
@@ -12465,8 +12721,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 if (ricochetVel !== null) {
                   const childId = state.nextEntityId;
                   state.nextEntityId += 1;
-                  const childDamage =
-                    sanitizeFinite(proj.baseDamage, proj.damage, 0) * ricochetBouncedMult;
+                  const bladeOutPrimedMult =
+                    proj.offspringPrimedCritMult !== undefined &&
+                    Number.isFinite(proj.offspringPrimedCritMult) &&
+                    proj.offspringPrimedCritMult > 0
+                      ? Math.max(1, proj.offspringPrimedCritMult)
+                      : 0;
+                  const bladeOutChildBase =
+                    bladeOutPrimedMult > 0
+                      ? sanitizeFinite(proj.baseDamage, proj.damage, 0) / bladeOutPrimedMult
+                      : sanitizeFinite(proj.baseDamage, proj.damage, 0);
+                  const childDamage = bladeOutChildBase * ricochetBouncedMult;
+                  const bladeOutChildIsCrit = bladeOutPrimedMult > 0 ? false : proj.isCrit;
                   const childTarget = ricochetVel.target;
                   const childSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
                   const childProj: Projectile = {
@@ -12480,9 +12746,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     vy: ricochetVel.vy,
                     radius: proj.radius,
                     damage: childDamage,
-                    baseDamage: proj.baseDamage,
-                    isCrit: proj.isCrit,
-                    ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+                    baseDamage: bladeOutChildBase,
+                    isCrit: bladeOutChildIsCrit,
+                    ...(bladeOutChildIsCrit &&
+                    proj.critMultApplied !== undefined &&
+                    proj.critMultApplied > 1
                       ? { critMultApplied: proj.critMultApplied }
                       : {}),
                     ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
@@ -12876,8 +13144,19 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             if (ricochetVel !== null) {
               const childId = state.nextEntityId;
               state.nextEntityId += 1;
-              const childBase = sanitizeFinite(proj.baseDamage, proj.damage, 0) * distMult;
+              const linearPrimedMult =
+                proj.offspringPrimedCritMult !== undefined &&
+                Number.isFinite(proj.offspringPrimedCritMult) &&
+                proj.offspringPrimedCritMult > 0
+                  ? Math.max(1, proj.offspringPrimedCritMult)
+                  : 0;
+              const linearUnprimedBase =
+                linearPrimedMult > 0
+                  ? sanitizeFinite(proj.baseDamage, proj.damage, 0) / linearPrimedMult
+                  : sanitizeFinite(proj.baseDamage, proj.damage, 0);
+              const childBase = linearUnprimedBase * distMult;
               const childDamage = childBase * ricochetBouncedMult;
+              const linearChildIsCrit = linearPrimedMult > 0 ? false : proj.isCrit;
               const childTarget = ricochetVel.target;
               const childSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
               const bankedShredToStrip =
@@ -12911,8 +13190,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 radius: proj.radius,
                 damage: childDamage,
                 baseDamage: childBase,
-                isCrit: proj.isCrit,
-                ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+                isCrit: linearChildIsCrit,
+                ...(linearChildIsCrit &&
+                proj.critMultApplied !== undefined &&
+                proj.critMultApplied > 1
                   ? { critMultApplied: proj.critMultApplied }
                   : {}),
                 ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
@@ -13031,7 +13312,21 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             proj.fissionExemptUntilTicks = undefined;
             proj.fissionExemptUntilTick = undefined;
             proj.ricochetTargetId = bounceTarget.id;
-            proj.baseDamage = sanitizeFinite(proj.baseDamage, proj.damage, 0) * distMult;
+            proj.coldBoreJointDirectMult = undefined;
+            if (
+              proj.offspringPrimedCritMult !== undefined &&
+              Number.isFinite(proj.offspringPrimedCritMult) &&
+              proj.offspringPrimedCritMult > 0
+            ) {
+              const inPlacePrimedMult = Math.max(1, proj.offspringPrimedCritMult);
+              proj.baseDamage =
+                (sanitizeFinite(proj.baseDamage, proj.damage, 0) / inPlacePrimedMult) * distMult;
+              proj.isCrit = false;
+              proj.critMultApplied = undefined;
+              proj.offspringPrimedCritMult = undefined;
+            } else {
+              proj.baseDamage = sanitizeFinite(proj.baseDamage, proj.damage, 0) * distMult;
+            }
             proj.damage = proj.baseDamage * ricochetBouncedMult;
             proj.maxRange = undefined;
             proj.optimalRangeMax = undefined;
@@ -22748,10 +23043,19 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
         maxPerSec > 0
           ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec)
           : Number.POSITIVE_INFINITY;
+      const coldFloorHeat = resolveColdBoreHeatFloor(
+        state.cardMods.coldBoreColdThreshold,
+        maxHeat,
+      );
+      const maxDeferredForColdFloor =
+        coldFloorHeat > 0
+          ? Math.max(0, curHeat + netHeat - coldFloorHeat)
+          : Number.POSITIVE_INFINITY;
       const deferredKillVent = Math.min(
         netHeat,
         pendingKillVentRemainderScratch,
         availableBudget,
+        maxDeferredForColdFloor,
       );
       if (
         deferredKillVent > 0 &&
@@ -24933,6 +25237,7 @@ export function stepSim(
     syncTurretThrottleDerived(state.turret, state);
     state.cardMods.fieldRepairHoldTicks = 0;
     clearFieldRepairEmpowerAll(state.cardMods);
+    clearOffspringCritPrimeState(state.cardMods);
     if (state.cardMods.mutualFragilityHeatRefundBudgetUsed !== undefined) {
       state.cardMods.mutualFragilityHeatRefundBudgetUsed = undefined;
     }
@@ -25070,6 +25375,19 @@ export function stepSim(
       const curSalvoCd = Math.trunc(sanitizeFinite(cm.counterSalvoCooldownTicks, 0, 0, 1_000_000));
       if (curSalvoCd > 0) {
         cm.counterSalvoCooldownTicks = curSalvoCd - 1;
+      }
+      if (cm.offspringKillCritPrimeCooldownTicks !== undefined) {
+        const rawPrimeCd = cm.offspringKillCritPrimeCooldownTicks;
+        if (!Number.isFinite(rawPrimeCd) || rawPrimeCd <= 1) {
+          cm.offspringKillCritPrimeCooldownTicks = undefined;
+        } else {
+          const curPrimeCd = Math.min(3600, Math.trunc(rawPrimeCd));
+          if (curPrimeCd > 1) {
+            cm.offspringKillCritPrimeCooldownTicks = curPrimeCd - 1;
+          } else {
+            cm.offspringKillCritPrimeCooldownTicks = undefined;
+          }
+        }
       }
       if (cm.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
         const rawEmpowerTicks = cm.fieldRepairPostHoldEmpowerTicksLeft;
@@ -25230,6 +25548,7 @@ export function stepSim(
       state.burnZones.length = 0;
       onLeaveCombatExpansion(state);
       clearFieldRepairEmpowerAll(state.cardMods);
+      clearOffspringCritPrimeState(state.cardMods);
       if (state.cardMods.mutualFragilityHeatRefundBudgetUsed !== undefined) {
         state.cardMods.mutualFragilityHeatRefundBudgetUsed = undefined;
       }

@@ -2275,6 +2275,12 @@ export function beginTide(
     cm.salvageHullHealUsedInTide = 0;
   }
   cm.offspringHarvestStacks = 0;
+  if (cm.offspringKillCritPrimed !== undefined) {
+    cm.offspringKillCritPrimed = undefined;
+  }
+  if (cm.offspringKillCritPrimeCooldownTicks !== undefined) {
+    cm.offspringKillCritPrimeCooldownTicks = undefined;
+  }
   const sanitizedKillRefundCap = sanitizeFinite(
     cm.killHeatRefundMaxPerSec,
     0,
