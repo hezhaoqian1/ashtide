@@ -2403,12 +2403,14 @@ export async function runPlaytest(
 }
 
 /**
- * [R83-2 / R85-2] Builds a DeterminismVerificationReport combining `compareDeterminism` with single-run
+ * [R83-2 / R85-2 / R98-3] Builds a DeterminismVerificationReport combining `compareDeterminism` with single-run
  * core provenance/HP/simActive/throttle/timerResolutionMs checks and requested `options.{turret,seed,mode}`
- * parity so paired invalid or drifted runs never report `verified: true`.
+ * parity so paired invalid, timed-out (unless own `allowNormalTimeout: true`), or drifted runs never report `verified: true`.
  */
 export function buildDeterminismVerificationReport(
-  options: Pick<PlaytestRunOptions, 'turret' | 'seed' | 'mode'>,
+  options: Pick<PlaytestRunOptions, 'turret' | 'seed' | 'mode'> & {
+    readonly allowNormalTimeout?: boolean;
+  },
   run1: PlaytestRunReport,
   run2: PlaytestRunReport,
 ): DeterminismVerificationReport {
@@ -2431,6 +2433,9 @@ export function buildDeterminismVerificationReport(
     return Array.isArray(v) ? '[array]' : `[${typeof v}]`;
   };
 
+  const optRec = isPlainRecord(options) ? options : null;
+  const allowNormalTimeout = readOwnProp(optRec, 'allowNormalTimeout') === true;
+
   const mismatches: DeterminismMismatch[] = [...compareDeterminism(run1, run2)];
   const collectSingleRunValidityIssues = (
     rep: PlaytestRunReport,
@@ -2447,7 +2452,7 @@ export function buildDeterminismVerificationReport(
     };
     pushUnique(
       validateCoreSingleRunProvenance(rep, label, {
-        allowNormalTimeout: true,
+        allowNormalTimeout,
         allowDirty: false,
         enforcePerfByTideSum: true,
       }),
@@ -2478,7 +2483,6 @@ export function buildDeterminismVerificationReport(
     mismatches.push({ field: 'run2.provenance', run1: null, run2: run2Issues });
   }
 
-  const optRec = isPlainRecord(options) ? options : null;
   const optTurret = readOwnProp(optRec, 'turret');
   const optSeed = readOwnProp(optRec, 'seed');
   const optMode = readOwnProp(optRec, 'mode');
@@ -2561,9 +2565,16 @@ export function buildDeterminismVerificationReport(
  * turret & seed configuration and verifies 100% identical deterministic gameplay metrics.
  */
 export async function runDeterminismVerification(
-  partialOptions: Partial<PlaytestRunOptions> = {},
+  partialOptions: Partial<PlaytestRunOptions> & { readonly allowNormalTimeout?: boolean } = {},
 ): Promise<DeterminismVerificationReport> {
   const options = normalizeRunOptions(partialOptions);
+  const allowNormalTimeout =
+    partialOptions !== null &&
+    partialOptions !== undefined &&
+    typeof partialOptions === 'object' &&
+    !Array.isArray(partialOptions) &&
+    Object.prototype.hasOwnProperty.call(partialOptions, 'allowNormalTimeout') &&
+    partialOptions.allowNormalTimeout === true;
   const projectRoot = getProjectRoot();
   let vite: ViteServerHandle | null = null;
   const abortController = new AbortController();
@@ -2600,7 +2611,7 @@ export async function runDeterminismVerification(
       projectRoot,
       abortController.signal,
     );
-    return buildDeterminismVerificationReport(options, run1, run2);
+    return buildDeterminismVerificationReport({ ...options, allowNormalTimeout }, run1, run2);
   } finally {
     process.off('SIGINT', onSigInt);
     process.off('SIGTERM', onSigTerm);
