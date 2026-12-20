@@ -13167,28 +13167,38 @@ describe('Headless balance simulator', () => {
       const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
       const carapaceBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
       const makeActive14Cards = (withEmpower: boolean) =>
-        withEmpower
-          ? UPGRADE_CARDS.map((c) =>
-              c.id !== 'survival-recoil-bulwark'
-                ? c
-                : {
-                    ...c,
-                    ruleHook: {
-                      ...c.ruleHook,
-                      effects: c.ruleHook.effects.map((e) =>
-                        e.kind === 'hold_fire_field_repair'
-                          ? {
-                              ...e,
-                              postHoldEmpowerSec: 1.5,
-                              postHoldDamageMultiplier: 1.28,
-                              postHoldArmorShredBonus: 0.15,
-                            }
-                          : e,
-                      ),
-                    },
-                  },
-            )
-          : UPGRADE_CARDS;
+        UPGRADE_CARDS.map((c) =>
+          c.id !== 'survival-recoil-bulwark'
+            ? c
+            : {
+                ...c,
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'hold_fire_field_repair'
+                      ? withEmpower
+                        ? {
+                            kind: 'hold_fire_field_repair' as const,
+                            holdDelaySec: e.holdDelaySec,
+                            repairPerSec: e.repairPerSec,
+                            tideRepairMultiplier: e.tideRepairMultiplier,
+                            maxRepairPerTide: e.maxRepairPerTide,
+                            postHoldEmpowerSec: 1.5,
+                            postHoldDamageMultiplier: 1.28,
+                            postHoldArmorShredBonus: 0.15,
+                          }
+                        : {
+                            kind: 'hold_fire_field_repair' as const,
+                            holdDelaySec: e.holdDelaySec,
+                            repairPerSec: e.repairPerSec,
+                            tideRepairMultiplier: e.tideRepairMultiplier,
+                            maxRepairPerTide: e.maxRepairPerTide,
+                          }
+                      : e,
+                  ),
+                },
+              },
+        );
       const makeEmpowerProbe = (withBite: boolean, withEmpower: boolean) => {
         const cards = makeActive14Cards(withEmpower);
         return simulateRun({
@@ -13345,6 +13355,255 @@ describe('Headless balance simulator', () => {
       expect(overheatLocked.telemetry.overheats, '[Commit 7C] novice 105-heat probe must trigger overheat').toBeGreaterThan(0);
       expect(overheatLocked.telemetry.fieldRepairHp, '[Commit 7C] overheat lock must not weld hull').toBe(0);
       expect(overheatLocked.telemetry.fieldRepairEmpowerShots, '[Commit 7C] overheat lock must grant 0 empower shots').toBe(0);
+    });
+
+    it('[Commit 7G / #735 Core Slice AR sim.ts parity] synthetic active #20 killHeatRefund vents non-overheated heat (<=8/s cap, never unlocks overheat) and synthetic active #14 requires ready-to-fire >=1.5 HP weld and clears empower on overheat', () => {
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const carapaceBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+      const ashrainBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+
+      // 1. Synthetic active #20 killHeatRefund: vents non-overheated heat on kills, enforces <=8/s leaky-bucket cap, and NEVER vents/unlocks while overheated
+      const make20Cards = (refund?: number) =>
+        UPGRADE_CARDS.map((c) =>
+          c.id !== 'tide-glass-bounty'
+            ? c
+            : {
+                ...c,
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'mutual_fragility_pact'
+                      ? {
+                          kind: 'mutual_fragility_pact' as const,
+                          enemyHpMultiplier: e.enemyHpMultiplier,
+                          incomingDamageMultiplier: e.incomingDamageMultiplier,
+                          enemySpeedMultiplier: e.enemySpeedMultiplier,
+                          ...(refund !== undefined ? { killHeatRefund: refund } : {}),
+                        }
+                      : e,
+                  ),
+                },
+              },
+        );
+      const runFragilityProbe = (refund?: number, intervalSec = 0.15) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            cards: make20Cards(refund),
+            turrets: TURRETS.map((t) =>
+              t.id === ashrainBase.id
+                ? {
+                    ...ashrainBase,
+                    stats: {
+                      ...ashrainBase.stats,
+                      damage: 60,
+                      fireRate: 5.0,
+                      pierce: 1,
+                      heatPerShot: 10,
+                      coolPerSec: 12,
+                      range: 900,
+                    },
+                  }
+                : t,
+            ),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === draggerBase.id
+                ? { ...draggerBase, hp: 20, shield: 0, speed: 30, attackRange: 0, contactDamage: 0 }
+                : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7G碎壳追击排热验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: draggerBase.id, count: 30, startDelaySec: 0, intervalSec }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashrain',
+          seed: 7,
+          profile: 'novice',
+          startingCardIds: ['tide-glass-bounty'],
+          enableDraft: false,
+        });
+
+      const noRefund = runFragilityProbe(undefined);
+      const withRefund = runFragilityProbe(2);
+      const cappedRefund = runFragilityProbe(6, 0.05);
+      expect(noRefund.telemetry.fragilityHeatRefunded).toBe(0);
+      expect(noRefund.telemetry.overheats, '[Commit 7G] no-refund baseline must genuinely overheat (>=1)').toBeGreaterThan(0);
+      expect(
+        withRefund.telemetry.fragilityHeatRefunded,
+        '[Commit 7G] synthetic active #20 killHeatRefund=2 must refund non-overheated heat on kills',
+      ).toBeGreaterThan(0);
+      expect(
+        withRefund.telemetry.overheats,
+        '[Commit 7G] synthetic active #20 killHeatRefund=2 must strictly reduce overheats vs no-refund baseline',
+      ).toBeLessThan(noRefund.telemetry.overheats);
+      expect(
+        cappedRefund.telemetry.fragilityHeatRefunded,
+        '[Commit 7G] <=8/s leaky-bucket cap must bound rapid 30-kill refund=6 strictly below uncapped 180 (30*6)',
+      ).toBeLessThan(120);
+      expect(cappedRefund.telemetry.fragilityHeatRefunded).toBeGreaterThan(0);
+
+      // 1b. Overheat-muzzle kills NEVER refund or cancel overheat lock (mirrors engine.ts:2814-2817)
+      const ohMuzzle20 = simulateRun({
+        data: {
+          ...DATA,
+          cards: make20Cards(6),
+          turrets: TURRETS.map((t) =>
+            t.id === ashrainBase.id
+              ? {
+                  ...ashrainBase,
+                  stats: {
+                    ...ashrainBase.stats,
+                    damage: 100,
+                    fireRate: 2.0,
+                    heatPerShot: 105,
+                    coolPerSec: 10,
+                    overheatLockSec: 2.0,
+                    range: 900,
+                  },
+                }
+              : t,
+          ),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === draggerBase.id
+              ? { ...draggerBase, hp: 20, shield: 0, speed: 15, attackRange: 0, contactDamage: 0 }
+              : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·7G过热禁返热验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: draggerBase.id, count: 2, startDelaySec: 0, intervalSec: 0.1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashrain',
+        seed: 7,
+        profile: 'novice',
+        startingCardIds: ['tide-glass-bounty'],
+        enableDraft: false,
+      });
+      expect(ohMuzzle20.telemetry.overheats, '[Commit 7G] 105-heat shot must still enter overheat even on kill').toBeGreaterThan(0);
+      expect(ohMuzzle20.telemetry.fragilityHeatRefunded, '[Commit 7G] overheat-entering kill must refund 0 heat').toBe(0);
+
+      // 2. Synthetic active #14 Core Slice AR >= 1.5 HP ready-to-fire weld gate (maxRepairPerTide=1.0 -> realized 1.0 HP < 1.5 HP -> 0 empower shots; maxRepairPerTide=18 -> >= 1.5 HP -> >= 1 empower shot) + overheat clears active empower!
+      const run14Threshold = (maxRepairPerTide: number, heatPerShot = 10, overheatLockSec = 2.0) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            cards: UPGRADE_CARDS.map((c) =>
+              c.id !== 'survival-recoil-bulwark'
+                ? c
+                : {
+                    ...c,
+                    ruleHook: {
+                      ...c.ruleHook,
+                      effects: c.ruleHook.effects.map((e) =>
+                        e.kind === 'hold_fire_field_repair'
+                          ? {
+                              ...e,
+                              maxRepairPerTide,
+                              postHoldEmpowerSec: 1.5,
+                              postHoldDamageMultiplier: 1.28,
+                              postHoldArmorShredBonus: 0.15,
+                            }
+                          : e,
+                      ),
+                    },
+                  },
+            ),
+            turrets: TURRETS.map((t) =>
+              t.id === ridgeBase.id
+                ? {
+                    ...ridgeBase,
+                    stats: {
+                      ...ridgeBase.stats,
+                      damage: 60,
+                      fireRate: 2.0,
+                      critChance: 0,
+                      heatPerShot,
+                      coolPerSec: 30,
+                      overheatLockSec,
+                      armorShred: 0.4,
+                      range: 900,
+                    },
+                  }
+                : t,
+            ),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === spitterBase.id
+                ? {
+                    ...spitterBase,
+                    hp: 100,
+                    shield: 0,
+                    speed: 250,
+                    attackRange: 950,
+                    attackCooldownSec: 0.05,
+                    contactDamage: 25,
+                    knockbackResist: 1,
+                  }
+                : a.id === carapaceBase.id
+                  ? {
+                      ...carapaceBase,
+                      hp: 160,
+                      shield: 180,
+                      shieldDamageReduction: 0.62,
+                      speed: 12,
+                      attackRange: 0,
+                      contactDamage: 0,
+                      knockbackResist: 1,
+                    }
+                  : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7G校膛门槛与过热清零验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [
+                  { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                  { ashlingId: carapaceBase.id, count: 1, startDelaySec: 1.5, intervalSec: 1 },
+                ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ridgebreaker',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: ['survival-recoil-bulwark'],
+          enableDraft: false,
+        });
+
+      const subThreshold14 = run14Threshold(1.0);
+      const aboveThreshold14 = run14Threshold(18);
+      expect(subThreshold14.telemetry.fieldRepairHp).toBeGreaterThan(0);
+      expect(subThreshold14.telemetry.fieldRepairHp).toBeLessThan(1.5);
+      expect(subThreshold14.telemetry.fieldRepairEmpowerShots, '[Commit 7G / R80-1] < 1.5 HP realized weld must arm 0 empower shots').toBe(0);
+      expect(aboveThreshold14.telemetry.fieldRepairHp).toBeGreaterThanOrEqual(1.5);
+      expect(aboveThreshold14.telemetry.fieldRepairEmpowerShots, '[Commit 7G / R80-1] >= 1.5 HP ready weld must arm >= 1 empower shot').toBeGreaterThan(0);
+
+      // 2b. Overheat clears active post-hold empower timer (mirrors engine.ts:2508 clearFieldRepairEmpowerAll)
+      const overheatClears14 = run14Threshold(18, 105, 0.25);
+      expect(overheatClears14.telemetry.overheats).toBeGreaterThan(0);
+      expect(
+        overheatClears14.telemetry.fieldRepairEmpowerShots,
+        '[Commit 7G / R80-2] overheating on the 1st empowered shot must clear the 1.50s empower timer (exact 1 empowered shot despite 0.25s short lock)',
+      ).toBe(1);
     });
   });
 });
