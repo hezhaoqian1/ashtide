@@ -2746,6 +2746,9 @@ function applyKillHeatVent(
     let budget =
       maxPerSec > 0 ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec) : 0;
     const cappedRefund = maxPerSec > 0 ? Math.min(rawKillRefund, budget) : rawKillRefund;
+    if (cappedRefund > 0 && isExpansionCoolingRefundBlocked(state, cappedRefund)) {
+      return;
+    }
     const vented = Math.min(currentHeat, cappedRefund);
     turret.heat = Math.max(0, currentHeat - vented);
     if (maxPerSec > 0 && vented > 0) {
@@ -8116,7 +8119,7 @@ function fireTurretVolley(
     cm.fieldRepairPostHoldVolleysLeft = undefined;
   }
 
-  // [R83-3 & R88-1] Joint #07 cold_bore_burst x (#14 hold_fire_field_repair | #49 aegis_shield_discharge) empower cap
+  // [R83-3, R88-1 & R90-1] Joint #07 cold_bore_burst x (#14 hold_fire_field_repair | #49 aegis_shield_discharge | #21 throttle_gearshift_surge) empower cap
   const coldBoreActiveOnShot =
     inColdBoreWindow &&
     (coldBoreDamageMult > 1 || coldBoreShieldDamageMult > 1 || coldBoreArmorShredBonus > 0);
@@ -8137,7 +8140,15 @@ function fireTurretVolley(
   const shieldEmpowerActiveOnShot =
     expansionShotModsScratch.isShieldEmpowered === true &&
     (rawShieldEmpowerDmgMult > 1 || rawShieldEmpowerShred > 0);
-  const empowerActiveOnShot = postHoldActiveOnShot || shieldEmpowerActiveOnShot;
+  const rawGearshiftSurgeDmgMult = sanitizeFinite(
+    expansionShotModsScratch.gearshiftSurgeDamageMult ?? 1,
+    1,
+    0.1,
+    10,
+  );
+  const gearshiftSurgeActiveOnShot = rawGearshiftSurgeDmgMult > 1 + 1e-6;
+  const empowerActiveOnShot =
+    postHoldActiveOnShot || shieldEmpowerActiveOnShot || gearshiftSurgeActiveOnShot;
 
   let combinedColdPostHoldDamageMult = coldBoreDamageMult * fieldRepairPostHoldDamageMult;
   let combinedColdPostHoldArmorShred = coldBoreArmorShredBonus + fieldRepairPostHoldArmorShred;
@@ -8169,44 +8180,64 @@ function fireTurretVolley(
   let combinedColdEmpowerDirectDamageMult = combinedColdPostHoldDamageMult;
   let effectiveExpansionDirectMult = expansionShotModsScratch.directDamageMult;
   let projArmorShredBonus: number;
-  if (coldBoreActiveOnShot && shieldEmpowerActiveOnShot) {
+  if (coldBoreActiveOnShot && (shieldEmpowerActiveOnShot || gearshiftSurgeActiveOnShot)) {
+    const extractedShieldDmgMult =
+      shieldEmpowerActiveOnShot && rawShieldEmpowerDmgMult > 0 ? rawShieldEmpowerDmgMult : 1;
+    const extractedGearshiftDmgMult =
+      gearshiftSurgeActiveOnShot && rawGearshiftSurgeDmgMult > 0 ? rawGearshiftSurgeDmgMult : 1;
     effectiveExpansionDirectMult =
-      rawShieldEmpowerDmgMult > 0
-        ? expansionShotModsScratch.directDamageMult / rawShieldEmpowerDmgMult
-        : expansionShotModsScratch.directDamageMult;
+      expansionShotModsScratch.directDamageMult /
+      (extractedShieldDmgMult * extractedGearshiftDmgMult);
     combinedColdEmpowerDirectDamageMult =
-      coldBoreDamageMult * fieldRepairPostHoldDamageMult * rawShieldEmpowerDmgMult;
+      coldBoreDamageMult *
+      fieldRepairPostHoldDamageMult *
+      extractedShieldDmgMult *
+      extractedGearshiftDmgMult;
     if (
       coldBoreDamageMult > 1 &&
-      (fieldRepairPostHoldDamageMult > 1 || rawShieldEmpowerDmgMult > 1) &&
+      (fieldRepairPostHoldDamageMult > 1 ||
+        extractedShieldDmgMult > 1 ||
+        extractedGearshiftDmgMult > 1) &&
       combinedColdEmpowerDirectDamageMult > MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT
     ) {
       combinedColdEmpowerDirectDamageMult = Math.max(
         MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
         coldBoreDamageMult,
         fieldRepairPostHoldDamageMult,
-        rawShieldEmpowerDmgMult,
+        extractedShieldDmgMult,
+        extractedGearshiftDmgMult,
       );
     }
-    const otherExpansionExtraShred = Math.max(
-      0,
-      expansionShotModsScratch.extraArmorShred - rawShieldEmpowerShred,
-    );
-    let combinedColdEmpowerArmorShred =
-      coldBoreArmorShredBonus + fieldRepairPostHoldArmorShred + rawShieldEmpowerShred;
-    if (
-      coldBoreArmorShredBonus > 0 &&
-      (fieldRepairPostHoldArmorShred > 0 || rawShieldEmpowerShred > 0) &&
-      combinedColdEmpowerArmorShred > MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS
-    ) {
-      combinedColdEmpowerArmorShred = Math.max(
-        MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
-        coldBoreArmorShredBonus,
-        fieldRepairPostHoldArmorShred,
-        rawShieldEmpowerShred,
+    if (shieldEmpowerActiveOnShot) {
+      const otherExpansionExtraShred = Math.max(
+        0,
+        expansionShotModsScratch.extraArmorShred - rawShieldEmpowerShred,
+      );
+      let combinedColdEmpowerArmorShred =
+        coldBoreArmorShredBonus + fieldRepairPostHoldArmorShred + rawShieldEmpowerShred;
+      if (
+        coldBoreArmorShredBonus > 0 &&
+        (fieldRepairPostHoldArmorShred > 0 || rawShieldEmpowerShred > 0) &&
+        combinedColdEmpowerArmorShred > MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS
+      ) {
+        combinedColdEmpowerArmorShred = Math.max(
+          MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
+          coldBoreArmorShredBonus,
+          fieldRepairPostHoldArmorShred,
+          rawShieldEmpowerShred,
+        );
+      }
+      projArmorShredBonus = clamp(combinedColdEmpowerArmorShred + otherExpansionExtraShred, 0, 1);
+    } else {
+      projArmorShredBonus = clamp(
+        combinedColdPostHoldArmorShred +
+          (expansionShotModsScratch.extraArmorShred > 0
+            ? expansionShotModsScratch.extraArmorShred
+            : 0),
+        0,
+        1,
       );
     }
-    projArmorShredBonus = clamp(combinedColdEmpowerArmorShred + otherExpansionExtraShred, 0, 1);
   } else {
     projArmorShredBonus = clamp(
       combinedColdPostHoldArmorShred +
@@ -8272,9 +8303,9 @@ function fireTurretVolley(
       projArmorShredMult = clamp(sanitizeFinite(cm.evenArmorShredMult, 1, 0, 1), 0, 1);
     }
   }
-  // [R85-5 & R88-1] Triple #07 cold_bore_burst x (#14 postHoldEmpower | #49 aegis_shield_discharge) x #09 oddShieldDamageMult cap:
+  // [R85-5, R88-1 & R90-1] Triple #07 cold_bore_burst x (#14 postHoldEmpower | #49 aegis_shield_discharge | #21 throttle_gearshift_surge) x #09 oddShieldDamageMult cap:
   // bound effective total shield multiplier to <= Math.max(2.25, soloColdTotalShieldMult)
-  // without affecting solo #07, solo #09, solo #14, solo #49, or pair #07+#09.
+  // without affecting solo #07, solo #09, solo #14, solo #21, solo #49, or pair #07+#09.
   if (
     coldBoreActiveOnShot &&
     empowerActiveOnShot &&
@@ -9169,7 +9200,7 @@ function stepTurret(
         Math.round(prevActiveSec * repairPerSec * 100);
       const deltaHp = deltaCents > 0 ? deltaCents / 100 : 0;
       const slagPlateActive = state.expansionMods?.hasSlagPlateConverter === true;
-      let healedAmount = 0;
+      let actualHpHealed = 0;
       if (deltaHp > 0 && state.hp > 0 && state.hp < state.maxHp) {
         const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
         const maxPerTide = sanitizeFinite(cm.fieldRepairMaxPerTide ?? 0, 0, 0, 1_000_000);
@@ -9182,7 +9213,8 @@ function stepTurret(
           if (slagPlateActive) {
             const consumedRaw = convertHullHealToBarrierExpansion(state, allowedHeal);
             if (consumedRaw > 0) {
-              healedAmount = consumedRaw;
+              // [R90-3] #51 barrier conversion leaves state.hp unchanged (actualHpHealed stays 0)
+              // so barrier forging stays intact without triggering #14 post-hold empower.
               if (maxPerTide > 0) {
                 cm.fieldRepairUsedInTide = Math.round((usedInTide + consumedRaw) * 100) / 100;
               }
@@ -9193,7 +9225,7 @@ function stepTurret(
             const realizedHeal = Math.max(0, Math.round((nextHp - hpBefore) * 100) / 100);
             state.hp = nextHp;
             if (realizedHeal > 0) {
-              healedAmount = realizedHeal;
+              actualHpHealed = realizedHeal;
               if (maxPerTide > 0) {
                 cm.fieldRepairUsedInTide = Math.round((usedInTide + realizedHeal) * 100) / 100;
               }
@@ -9203,13 +9235,13 @@ function stepTurret(
       }
       if (isFieldRepairPostHoldEmpowerEnabled(cm)) {
         cm.fieldRepairPostHoldReadyTicks = nextTicks;
-        if (healedAmount > 0 && nextTicks / TICK_RATE > holdDelaySec + 1e-9) {
+        if (actualHpHealed > 0 && nextTicks / TICK_RATE > holdDelaySec + 1e-9) {
           const prevRepairedHp =
             cm.fieldRepairCurrentHoldRepairedHp !== undefined &&
             Number.isFinite(cm.fieldRepairCurrentHoldRepairedHp)
               ? Math.max(0, cm.fieldRepairCurrentHoldRepairedHp)
               : 0;
-          const nextRepairedHp = Math.round((prevRepairedHp + healedAmount) * 100) / 100;
+          const nextRepairedHp = Math.round((prevRepairedHp + actualHpHealed) * 100) / 100;
           cm.fieldRepairCurrentHoldRepairedHp = nextRepairedHp;
           if (nextRepairedHp >= FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP - 1e-9) {
             cm.fieldRepairRepairedDuringCurrentHold = true;
@@ -22451,10 +22483,13 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
   if (netHeat <= 0) {
     return 0;
   }
+  const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
   if (pendingHeatRefundRemainderScratch > 0) {
     const used = Math.min(netHeat, pendingHeatRefundRemainderScratch);
-    netHeat = Math.max(0, netHeat - used);
-    pendingHeatRefundRemainderScratch = Math.max(0, pendingHeatRefundRemainderScratch - used);
+    if (!isExpansionCoolingRefundBlocked(state, used, curHeat + netHeat)) {
+      netHeat = Math.max(0, netHeat - used);
+      pendingHeatRefundRemainderScratch = Math.max(0, pendingHeatRefundRemainderScratch - used);
+    }
   }
   if (netHeat > 0 && !state.turret.overheated && pendingUntriggeredHeatRefundScratch > 0) {
     const cm = state.cardMods;
@@ -22467,13 +22502,15 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
     pendingUntriggeredSalvoCooldownTicksScratch = 0;
     if (cdTicksToArm <= 0 || curSalvoCdTicks <= 0) {
       const used = Math.min(netHeat, available);
-      netHeat = Math.max(0, netHeat - used);
-      const leftover = Math.max(0, available - used);
-      if (leftover > 0) {
-        pendingHeatRefundRemainderScratch += leftover;
-      }
-      if (cdTicksToArm > 0) {
-        cm.counterSalvoCooldownTicks = cdTicksToArm;
+      if (!isExpansionCoolingRefundBlocked(state, used, curHeat + netHeat)) {
+        netHeat = Math.max(0, netHeat - used);
+        const leftover = Math.max(0, available - used);
+        if (leftover > 0) {
+          pendingHeatRefundRemainderScratch += leftover;
+        }
+        if (cdTicksToArm > 0) {
+          cm.counterSalvoCooldownTicks = cdTicksToArm;
+        }
       }
     }
   }
@@ -22500,7 +22537,10 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
         pendingKillVentRemainderScratch,
         availableBudget,
       );
-      if (deferredKillVent > 0) {
+      if (
+        deferredKillVent > 0 &&
+        !isExpansionCoolingRefundBlocked(state, deferredKillVent, curHeat + netHeat)
+      ) {
         netHeat = Math.max(0, netHeat - deferredKillVent);
         pendingKillVentRemainderScratch = Math.max(
           0,
