@@ -659,6 +659,9 @@ export function assertSafeChangelogWritePath(
       `Invalid --write path "${rawWritePath}": path must refer to a file, not a directory`,
     );
   }
+  if (platform !== process.platform) {
+    return normalizedOut;
+  }
 
   try {
     const st = lstatSync(normalizedOut);

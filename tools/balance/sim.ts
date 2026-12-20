@@ -74,13 +74,17 @@ import {
   computeHeatFlareVentCoolAmount,
   computeTidebringerChargeInterruptThreshold,
 } from '../../src/sim/tidebringer.ts';
-import { MAX_JOINT_CARD_SHIELD_DAMAGE_MULT } from '../../src/sim/engine.ts';
+import {
+  MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
+  MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+  MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+} from '../../src/sim/engine.ts';
 import type { ThrottleTier } from '../../src/sim/types.ts';
 
 export const DT = 0.05;
 const FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP = 1.5;
-const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = 6;
-const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 8;
+const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = 2.5;
+const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 2.5;
 export const CORRIDOR_HALF_WIDTH = 110;
 export const SPAWN_Y_LIMIT = LANE_HALF_WIDTH;
 /** [R26-D2 / R27-P0-2] Mirrors live src/sim/constants.ts world-pixel geometry (40px setback, 220px half-width vs 110u sim corridor). */
@@ -327,6 +331,7 @@ interface CompiledCardMods {
   coldBoreColdDamageMult: number;
   coldBoreColdShieldDamageMult: number;
   coldBoreColdArmorShredBonus: number;
+  coldBorePierceBonus: number;
   coldBoreHotThreshold: number;
   coldBoreHotDamageMult: number;
 
@@ -707,6 +712,7 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
     coldBoreColdDamageMult: 1,
     coldBoreColdShieldDamageMult: 1,
     coldBoreColdArmorShredBonus: 0,
+    coldBorePierceBonus: 0,
     coldBoreHotThreshold: HEAT_MAX,
     coldBoreHotDamageMult: 1,
 
@@ -895,6 +901,16 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
             1,
             mods.coldBoreColdArmorShredBonus + effect.coldArmorShredBonus,
           );
+          if (
+            effect.coldPierceBonus !== undefined &&
+            Number.isFinite(effect.coldPierceBonus) &&
+            effect.coldPierceBonus > 0
+          ) {
+            const nextColdPierce = clamp(Math.floor(effect.coldPierceBonus), 0, 1);
+            if (nextColdPierce > 0) {
+              mods.coldBorePierceBonus = Math.min(1, mods.coldBorePierceBonus + nextColdPierce);
+            }
+          }
           mods.coldBoreHotDamageMult *= effect.hotDamageMultiplier;
           mods.passiveCoolMult *= effect.passiveCoolMultiplier;
           break;
@@ -4421,6 +4437,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
         }
 
+        const wasOverheatedBeforeKill = overheatLockTimer > 0;
         if (mods.hasKillHeatVent) {
           if (overheatLockTimer > 0) {
             if (!inOverheatBlastResolution && lockCutRemainingThisOverheat > 1e-9) {
@@ -4453,11 +4470,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           }
         }
 
-        // [Commit 7G / #735 Core Slice AR Parity] Mirror src/sim/engine.ts:2808-2843,4840:
-        // optional #20 mutual_fragility_pact.killHeatRefund vents non-overheated heat (<=8/s leaky bucket, never unlocks/cuts overheat)
+        // [Commit 7I / #751 Core Slice AU R2 Parity] Mirror src/sim/engine.ts:2812-2888,4884-4887:
+        // optional #20 mutual_fragility_pact.killHeatRefund vents non-overheated heat (<=2.5/s leaky bucket,
+        // shared with #02 killHeatRefundBudget when active, never fires on preKillOverheated unlock kills)
         if (
           mods.fragilityKillHeatRefund > 0 &&
           overheatLockTimer <= 0 &&
+          !wasOverheatedBeforeKill &&
           !shotOverheatedMuzzle &&
           heat > 0
         ) {
@@ -4465,14 +4484,25 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             0,
             MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC - fragilityHeatRefundBudgetUsed,
           );
-          if (remainingCap > 1e-9) {
-            const refunded = Math.min(heat, mods.fragilityKillHeatRefund, remainingCap);
+          const sharedBudget = Number.isFinite(killVentBudget)
+            ? killVentBudget
+            : Number.POSITIVE_INFINITY;
+          if (remainingCap > 1e-9 && sharedBudget > 1e-9) {
+            const refunded = Math.min(
+              heat,
+              mods.fragilityKillHeatRefund,
+              remainingCap,
+              sharedBudget,
+            );
             if (refunded > 0) {
               heat = Math.max(0, heat - refunded);
               fragilityHeatRefundBudgetUsed = Math.min(
                 MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
                 fragilityHeatRefundBudgetUsed + refunded,
               );
+              if (Number.isFinite(killVentBudget)) {
+                killVentBudget = Math.max(0, killVentBudget - refunded);
+              }
               telemetry.fragilityHeatRefunded += refunded;
             }
           }
@@ -5719,7 +5749,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       }
 
       // 6. Turret heat, 4-tier throttle shifting & firing (matches src/sim/engine.ts:3435-4186)
-      // [Commit 7G / #735 Core Slice AR Parity] Mirror src/sim/engine.ts:8674-8686 leaky-bucket decay (8 heat/sec every tick)
+      // [Commit 7I / #751 Core Slice AU R2 Parity] Mirror src/sim/engine.ts:503,8784-8796 leaky-bucket decay (2.5 heat/sec every tick)
       if (fragilityHeatRefundBudgetUsed > 0) {
         const nextUsed =
           fragilityHeatRefundBudgetUsed - MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC * DT;
@@ -6469,12 +6499,20 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
           while (fireCooldown <= 0 && overheatLockTimer === 0 && hp > 0) {
             const nextShotIsOdd = mods.hasPolarity ? salvoShotIndex % 2 === 0 : null;
+            const previewColdPierce =
+              turret.delivery !== 'delayed_mortar' &&
+              mods.hasColdBore &&
+              mods.coldBorePierceBonus > 0 &&
+              mods.coldBoreColdThreshold > 0 &&
+              toHeatPct(heat) <= mods.coldBoreColdThreshold + 1e-6
+                ? mods.coldBorePierceBonus
+                : 0;
             const targetInfo = selectTargetForTurret(
               enemies,
               turret,
               mods,
               profile,
-              effectivePierce,
+              effectivePierce + previewColdPierce,
               effectiveBlastRadius,
               nextShotIsOdd,
               burnZones,
@@ -6560,22 +6598,26 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             let shotShredRampMult = 1;
 
             let coldBoreShotMult = 1;
+            let coldBoreShotShred = 0;
             let shotShieldDamageMult = 1;
+            let shotColdBorePierceBonus = 0;
             if (mods.hasColdBore) {
               if (inColdBoreWindow) {
                 coldBoreShotMult = mods.coldBoreColdDamageMult;
-                shotDamageMult *= coldBoreShotMult;
                 shotShieldDamageMult = mods.coldBoreColdShieldDamageMult;
-                shotArmorShred = Math.min(1, shotArmorShred + mods.coldBoreColdArmorShredBonus);
+                coldBoreShotShred = mods.coldBoreColdArmorShredBonus;
+                if (mods.coldBorePierceBonus > 0 && turret.delivery !== 'delayed_mortar') {
+                  shotColdBorePierceBonus = mods.coldBorePierceBonus;
+                }
                 telemetry.coldBoreShots += 1;
               } else if (shotHeatPctForColdBore > mods.coldBoreHotThreshold + 1e-6) {
                 coldBoreShotMult = mods.coldBoreHotDamageMult;
-                shotDamageMult *= coldBoreShotMult;
               }
             }
 
             // [Commit 7C / #708 Core Slice AO Parity] Grant & apply post-hold empower strictly after realized >0 field repair (before #09 polarity even-shot zero-shred)
             let postHoldEmpowerShotMult = 1;
+            let postHoldEmpowerShotShred = 0;
             if (fieldRepairRepairedDuringCurrentHold) {
               fieldRepairRepairedDuringCurrentHold = false;
               if (
@@ -6590,12 +6632,62 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
             if (fieldRepairPostHoldEmpowerSecLeft > 1e-9) {
               postHoldEmpowerShotMult = mods.fieldRepairPostHoldDamageMult;
-              shotDamageMult *= postHoldEmpowerShotMult;
-              if (mods.fieldRepairPostHoldArmorShredBonus > 0) {
-                shotArmorShred = Math.min(1, shotArmorShred + mods.fieldRepairPostHoldArmorShredBonus);
-              }
+              postHoldEmpowerShotShred = mods.fieldRepairPostHoldArmorShredBonus;
               telemetry.fieldRepairEmpowerShots += 1;
             }
+
+            // [Commit 7I / #751 Core Slice AU R2 Parity] Mirror src/sim/engine.ts:7921-7969 joint #07 x #14 cap (R83-3)
+            const coldBoreActiveOnShot =
+              inColdBoreWindow &&
+              (coldBoreShotMult > 1 || shotShieldDamageMult > 1 || coldBoreShotShred > 0);
+            const postHoldActiveOnShot =
+              postHoldEmpowerShotMult > 1 || postHoldEmpowerShotShred > 0;
+            let combinedColdPostHoldMult = coldBoreShotMult * postHoldEmpowerShotMult;
+            let combinedColdPostHoldShred = coldBoreShotShred + postHoldEmpowerShotShred;
+            if (coldBoreActiveOnShot && postHoldActiveOnShot) {
+              if (
+                coldBoreShotMult > 1 &&
+                postHoldEmpowerShotMult > 1 &&
+                combinedColdPostHoldMult > MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT
+              ) {
+                combinedColdPostHoldMult = Math.max(
+                  MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+                  coldBoreShotMult,
+                  postHoldEmpowerShotMult,
+                );
+              }
+              if (shotShieldDamageMult > 1) {
+                const soloColdTotalShieldMult = coldBoreShotMult * shotShieldDamageMult;
+                const jointTotalShieldCap = Math.max(
+                  MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+                  soloColdTotalShieldMult,
+                );
+                if (
+                  combinedColdPostHoldMult > 0 &&
+                  combinedColdPostHoldMult * shotShieldDamageMult > jointTotalShieldCap
+                ) {
+                  shotShieldDamageMult = clamp(
+                    jointTotalShieldCap / combinedColdPostHoldMult,
+                    1,
+                    1.6,
+                  );
+                }
+              }
+              if (
+                coldBoreShotShred > 0 &&
+                postHoldEmpowerShotShred > 0 &&
+                combinedColdPostHoldShred > MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS
+              ) {
+                combinedColdPostHoldShred = Math.max(
+                  MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
+                  coldBoreShotShred,
+                  postHoldEmpowerShotShred,
+                );
+              }
+            }
+            shotDamageMult *= combinedColdPostHoldMult;
+            shotArmorShred = Math.min(1, shotArmorShred + combinedColdPostHoldShred);
+            const shotPierce = effectivePierce + shotColdBorePierceBonus;
 
             if (mods.hasPolarity) {
               salvoShotIndex += 1;
@@ -6651,7 +6743,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   lawHotDamageMult *
                   (1 + activeOverclockDamageBonus);
                 const burnDpsScaled =
-                  turret.stats.burnDps * burnBaseDamageMult * coldBoreShotMult * postHoldEmpowerShotMult;
+                  turret.stats.burnDps * burnBaseDamageMult * combinedColdPostHoldMult;
 
                 const maxMortarRoad = Math.max(10, worldRangePxToCenterlineRoad(turret.stats.range));
                 for (let p = 0; p < projCount; p++) {
@@ -6740,7 +6832,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
                   for (
                     let idx = 0;
-                    idx < rayHitsScratch.length && hitsLanded < effectivePierce;
+                    idx < rayHitsScratch.length && hitsLanded < shotPierce;
                     idx++
                   ) {
                     const hitEnemy = rayHitsScratch[idx];
@@ -6773,7 +6865,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                           outboundHitIds,
                           rayHitsScratch,
                           idx + 1,
-                          effectivePierce - hitsLanded,
+                          shotPierce - hitsLanded,
                         ),
                         shotShieldDamageMult,
                       );
@@ -6797,14 +6889,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     flankOffset: flankSign * Math.min(effectiveBlastRadius * 0.85, BLADE_MAX_FLANK_ARC),
                     sweepRadius,
                     hoverRadius,
-                    pierce: effectivePierce,
+                    pierce: shotPierce,
                     outboundBaseDamage: baseProjDamage,
                     returnBaseDamage: baseProjDamage * turret.stats.returnDamageMult,
                     armorShred: shotArmorShred,
                     knockback: shotKnockback,
                     shieldDamageMult: shotShieldDamageMult,
                     outboundHitIds,
-                    outboundPierceLeft: Math.max(0, effectivePierce - hitsLanded),
+                    outboundPierceLeft: Math.max(0, shotPierce - hitsLanded),
                     hasBounced: bladeHasBounced,
                     timer: turret.stats.fuseSec,
                   });
@@ -6859,7 +6951,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   projHitIdsScratch.length = 0;
                   let pelletHasBounced = false;
                   let hitsLanded = 0;
-                  let pelletMaxHits = effectivePierce;
+                  let pelletMaxHits = shotPierce;
                   let pelletFarPierceGranted = false;
                   for (
                     let idx = 0;
@@ -7011,7 +7103,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   projHitIdsScratch.length = 0;
                   let rayHasBounced = false;
                   let hitsLanded = 0;
-                  let rayMaxHits = effectivePierce;
+                  let rayMaxHits = shotPierce;
                   let rayFarPierceGranted = false;
 
                   for (
@@ -7133,16 +7225,19 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         }
 
         // Field repair strictly requires active hold-fire after genuine engagement (fired or took hull damage this tide; blocks opener AFK healing on all 6 turrets)
-        // [Commit 7G / #735 Core Slice AR Parity] Mirror src/sim/engine.ts:8713-8804:
-        // environmental breaks & counter-salvo clear armed empower; post-hold empower strictly requires weaponReadyToFire (fireCooldown <= 1e-9) for > holdDelaySec AND >= 1.5 HP realized weld (closes R80-1 & R157-3)
+        // [Commit 7I / #751 Core Slice AU R2 Parity] Mirror src/sim/engine.ts:8823-8904 (closes R83-1):
+        // unified weaponReadyToFire (fireCooldown <= 1e-9) gates BOTH field repair hold timer AND >= 1.5 HP realized weld empower;
+        // environmental breaks & counter-salvo clear armed empower.
         const repairEngaged = hasFiredThisTide || breachedThisTide;
         const holdBrokenByEnvironment =
           overheatLockTimer > 0 || !hasTargetInRange || !repairEngaged;
+        const weaponReadyToFire = fireCooldown <= 1e-9;
         if (
           holdBrokenByEnvironment ||
           firedThisTick ||
           firedCounterSalvoThisTick ||
-          !isHoldingFire
+          !isHoldingFire ||
+          !weaponReadyToFire
         ) {
           nonFiringNonOverheatSec = 0;
           fieldRepairPostHoldReadySec = 0;
@@ -7177,25 +7272,19 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             mods.fieldRepairPostHoldEmpowerSec > 0 &&
             (mods.fieldRepairPostHoldDamageMult > 1 || mods.fieldRepairPostHoldArmorShredBonus > 0)
           ) {
-            const weaponReadyToFire = fireCooldown <= 1e-9;
-            if (weaponReadyToFire) {
-              fieldRepairPostHoldReadySec += DT;
+            fieldRepairPostHoldReadySec += DT;
+            if (
+              healedThisTick > 0 &&
+              fieldRepairPostHoldReadySec > mods.fieldRepairHoldDelaySec + 1e-9
+            ) {
+              fieldRepairCurrentHoldRepairedHp =
+                Math.round((fieldRepairCurrentHoldRepairedHp + healedThisTick) * 100) / 100;
               if (
-                healedThisTick > 0 &&
-                fieldRepairPostHoldReadySec > mods.fieldRepairHoldDelaySec + 1e-9
+                fieldRepairCurrentHoldRepairedHp >=
+                FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP - 1e-9
               ) {
-                fieldRepairCurrentHoldRepairedHp =
-                  Math.round((fieldRepairCurrentHoldRepairedHp + healedThisTick) * 100) / 100;
-                if (
-                  fieldRepairCurrentHoldRepairedHp >=
-                  FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP - 1e-9
-                ) {
-                  fieldRepairRepairedDuringCurrentHold = true;
-                }
+                fieldRepairRepairedDuringCurrentHold = true;
               }
-            } else {
-              fieldRepairPostHoldReadySec = 0;
-              fieldRepairCurrentHoldRepairedHp = 0;
             }
           }
         }

@@ -647,7 +647,7 @@ describe('Core Slice AU — Suite 2: @tide-sys R83-1 [P1] #14 hold_fire_field_re
     expect(s.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
   });
 
-  it('R83-1b: reload-cooldown feathering on cinderlob T0/T1, ashlance T0, and mawbore+#08 T1 yields 0 holdTicks, 0 healing, and 0 empower on BOTH empowered and base #14', () => {
+  it('R83-1b: reload-cooldown feathering yields 0 holdTicks, 0 healing, and 0 empower on empowered #14, while base CORE20 #14 preserves exact canonical holdDelaySec = 0.50s weld timing (and empowered #14 caps ashrain <= 6 volleys)', () => {
     const scenarios: ReadonlyArray<{
       readonly label: string;
       readonly turretId: TurretId;
@@ -699,12 +699,45 @@ describe('Core Slice AU — Suite 2: @tide-sys R83-1 [P1] #14 hold_fire_field_re
 
       expect(sEmp.turret.shotsFired).toBeGreaterThanOrEqual(4);
       expect(holdTicksPeakEmp, `${sc.label} empowered feathering -> 0 holdTicks`).toBe(0);
-      expect(holdTicksPeakBase, `${sc.label} base feathering -> 0 holdTicks`).toBe(0);
       expect(sEmp.hp, `${sc.label} empowered feathering -> 0 reload healing`).toBe(60);
-      expect(sBase.hp, `${sc.label} base feathering -> 0 reload healing`).toBe(60);
       expect(sEmp.cardMods.fieldRepairRepairedDuringCurrentHold).toBeUndefined();
       expect(sEmp.cardMods.fieldRepairPostHoldEmpowerTicksLeft).toBeUndefined();
+      expect(sEmp.cardMods.fieldRepairPostHoldVolleysLeft).toBeUndefined();
+      // Base CORE20 #14 preserves exact canonical holdDelaySec = 0.50s weld timing (zero CORE20 regression!)
+      expect(holdTicksPeakBase, `${sc.label} base #14 counts canonical holdTicks`).toBeGreaterThan(0);
+      if (sc.label === 'cinderlob T0') {
+        expect(sBase.hp, 'cinderlob T0 base #14 heals during >0.50s pause').toBeGreaterThan(60);
+      }
+      expect(sBase.cardMods.fieldRepairPostHoldMaxVolleys).toBeUndefined();
+      expect(sBase.cardMods.fieldRepairPostHoldEmpowerTicksLeft).toBeUndefined();
     }
+
+    // [R85-3] Empowered #14 caps high-ROF ashrain strictly to <= 6 empowered volleys per activation!
+    const sRain = createArenaState(
+      83104,
+      'ashrain',
+      [empowerCard],
+      { damage: 100, projectileCount: 1, projectileSpeed: 40_000, pierce: 0, heatPerShot: 0, coolRate: 0 },
+      { maxHp: 100, hp: 70, baseArmorShred: 0 },
+    );
+    expect(applyUpgradeCard(sRain, empowerCard.id, pool)).toBe(true);
+    const rainTarget = injectAsher(sRain, { x: TURRET_X, y: roadDistToY(240), hp: 50_000, maxHp: 50_000 });
+    for (let t = 0; t < 45; t += 1) {
+      stepSim(sRain, { aimX: TURRET_X, aimY: roadDistToY(240), holdFire: false });
+    }
+    let empoweredShots = 0;
+    let totalShots = 0;
+    for (let t = 0; t < 90; t += 1) {
+      const prevShots = sRain.turret.shotsFired;
+      const hpBefore = rainTarget.hp;
+      stepSim(sRain, { aimX: TURRET_X, aimY: roadDistToY(240), holdFire: true, throttleTier: 1 });
+      if (sRain.turret.shotsFired > prevShots) {
+        totalShots += 1;
+        if (hpBefore - rainTarget.hp > 110) empoweredShots += 1;
+      }
+    }
+    expect(totalShots).toBeGreaterThanOrEqual(10);
+    expect(empoweredShots, 'ashrain empowered #14 MUST cap at strictly 6 volleys').toBe(6);
   });
 
   it('R83-1c: mid-reload and mid-ready-hold JSON round-trip preserves exact bit-identical hashes across arming and resumed fire', () => {
@@ -737,27 +770,27 @@ describe('Core Slice AU — Suite 2: @tide-sys R83-1 [P1] #14 hold_fire_field_re
   });
 });
 
-describe('Core Slice AU — Suite 3: @tide-sys R83-2 [P1] #20 mutual_fragility_pact <= 2.5/s cap, shared #02 bucket, and #22 redline lock guard', () => {
-  it('R83-2a: clamps killHeatRefund to [0, 2.5], caps sliding bucket strictly at <= 2.5/s, and prevents infinite Tier-1 firing on coldest legal turret tidereel at 4 kills/sec', () => {
+describe('Core Slice AU — Suite 3: @tide-sys R83-2/R85-4 [P1] #20 mutual_fragility_pact <= 1.0/s cap, #02 non-regression skip, and #22/#26 redline lock guards', () => {
+  it('R83-2a: clamps killHeatRefund to [0, 1.0], caps sliding bucket strictly at <= 1.0/s, and makes coldest legal turret tidereel overheat <= 38s at 4 kills/sec', () => {
     const overCard = makeFragilityCard('au-frag-over', { killHeatRefund: 6 });
     const sOver = createArenaState(83201, 'tidereel', [overCard]);
     expect(applyUpgradeCard(sOver, overCard.id, [...FULL_POOL, overCard])).toBe(true);
-    expect(sOver.cardMods.mutualFragilityKillHeatRefund).toBe(2.5);
+    expect(sOver.cardMods.mutualFragilityKillHeatRefund).toBe(1.0);
 
-    // Commutative additive stacking clamped to 2.5
-    const cA = makeFragilityCard('au-frag-a', { killHeatRefund: 1.5 });
-    const cB = makeFragilityCard('au-frag-b', { killHeatRefund: 1.8 });
+    // Commutative additive stacking clamped to 1.0
+    const cA = makeFragilityCard('au-frag-a', { killHeatRefund: 0.6 });
+    const cB = makeFragilityCard('au-frag-b', { killHeatRefund: 0.7 });
     const sAB = createArenaState(83202, 'ashrain', [cA, cB]);
     const sBA = createArenaState(83202, 'ashrain', [cA, cB]);
     expect(applyUpgradeCard(sAB, cA.id, [...FULL_POOL, cA, cB])).toBe(true);
     expect(applyUpgradeCard(sAB, cB.id, [...FULL_POOL, cA, cB])).toBe(true);
     expect(applyUpgradeCard(sBA, cB.id, [...FULL_POOL, cA, cB])).toBe(true);
     expect(applyUpgradeCard(sBA, cA.id, [...FULL_POOL, cA, cB])).toBe(true);
-    expect(sAB.cardMods.mutualFragilityKillHeatRefund).toBe(2.5);
-    expect(sBA.cardMods.mutualFragilityKillHeatRefund).toBe(2.5);
+    expect(sAB.cardMods.mutualFragilityKillHeatRefund).toBe(1.0);
+    expect(sBA.cardMods.mutualFragilityKillHeatRefund).toBe(1.0);
 
-    // Same-tick 5 kills at 80 heat -> capped strictly at 2.5 total refund (80 -> 77.5)!
-    const capCard = makeFragilityCard('au-frag-cap', { killHeatRefund: 2.5 });
+    // Same-tick 5 kills at 80 heat -> capped strictly at 1.0 total refund (80 -> 79.0)!
+    const capCard = makeFragilityCard('au-frag-cap', { killHeatRefund: 1.0 });
     const sCap = createArenaState(
       83203,
       'ashlance',
@@ -771,10 +804,10 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2 [P1] #20 mutual_fragility_p
     }
     stepSim(sCap, { aimX: TURRET_X, aimY: 200, holdFire: true });
     expect(sCap.kills).toBe(5);
-    expect(sCap.turret.heat).toBeCloseTo(77.5, 4);
-    expect(sCap.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(2.5, 4);
+    expect(sCap.turret.heat).toBeCloseTo(79.0, 4);
+    expect(sCap.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(1.0, 4);
 
-    // Sustained kills across 120 ticks (2.0s) after saturation -> strictly <= 5.0 (2.5/s)!
+    // Sustained kills across 120 ticks (2.0s) after saturation -> strictly <= 2.0 (1.0/s)!
     let totalAfterSat = 0;
     for (let t = 1; t <= 120; t += 1) {
       sCap.turret.heat = 80;
@@ -788,33 +821,34 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2 [P1] #20 mutual_fragility_p
         stepSim(sCap, { aimX: TURRET_X, aimY: 200, holdFire: false });
       }
     }
-    expect(totalAfterSat).toBeGreaterThan(4.5);
-    expect(totalAfterSat).toBeLessThanOrEqual(5.0 + 1e-6);
+    expect(totalAfterSat).toBeGreaterThan(1.8);
+    expect(totalAfterSat).toBeLessThanOrEqual(2.0 + 1e-6);
 
-    // Coldest legal turret (tidereel) in Tier 1 with #20 (killHeatRefund=2.5) at 4 kills/sec MUST overheat (never fires infinitely!)
+    // Coldest legal turret (tidereel) in Tier 1 with #20 (killHeatRefund=1.0) at 4 kills/sec MUST overheat <= 38s!
     const sReel = createArenaState(83204, 'tidereel', [capCard]);
     expect(applyUpgradeCard(sReel, capCard.id, [...FULL_POOL, capCard])).toBe(true);
-    let overheated = false;
-    for (let t = 0; t < TICK_RATE * 100; t += 1) {
+    let overheatSec = -1;
+    for (let t = 0; t < TICK_RATE * 50; t += 1) {
       // Inject 1 fragile fodder every 15 ticks (4 kills/sec) directly on the blade path
       if (t % 15 === 0) {
         injectAsher(sReel, { x: TURRET_X, y: 420, hp: 1, maxHp: 1 });
       }
       stepSim(sReel, { aimX: TURRET_X, aimY: 360, holdFire: true, throttleTier: 1 });
       if (sReel.turret.overheated) {
-        overheated = true;
+        overheatSec = (t + 1) / TICK_RATE;
         break;
       }
     }
-    expect(overheated, 'tidereel Tier-1 + #20 at 4 kills/sec MUST eventually overheat').toBe(true);
+    expect(overheatSec, 'tidereel Tier-1 + #20 at 4 kills/sec MUST overheat').toBeGreaterThan(0);
+    expect(overheatSec, 'tidereel Tier-1 + #20 at 4 kills/sec MUST overheat <= 38s').toBeLessThanOrEqual(38);
   });
 
-  it('R83-2b: #20 shares global kill-heat-refund rate bucket with #02 kill_heat_vent so #02 + #20 NEVER exceeds max(#02 cap, 2.5) per second', () => {
+  it('R83-2b: when #02 kill_heat_vent is active, #20 skips duplicate refund so #02 + #20 matches solo #02 cooling and NEVER exceeds #02 cap per second', () => {
     const kvCap = KILL_VENT_LIVE_EFF.maxHeatRefundPerSec!;
-    expect(kvCap).toBeGreaterThan(2.5);
-    const combinedExpectedCap = Math.max(kvCap, 2.5);
+    expect(kvCap).toBeGreaterThan(1.0);
+    const combinedExpectedCap = kvCap;
 
-    const fragCard = makeFragilityCard('au-frag-shared', { killHeatRefund: 2.5 });
+    const fragCard = makeFragilityCard('au-frag-shared', { killHeatRefund: 1.0 });
     const s = createArenaState(
       83205,
       'ashlance',
@@ -824,7 +858,7 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2 [P1] #20 mutual_fragility_p
     expect(applyUpgradeCard(s, 'chassis-kill-vent', [...FULL_POOL, fragCard])).toBe(true);
     expect(applyUpgradeCard(s, fragCard.id, [...FULL_POOL, fragCard])).toBe(true);
 
-    // 1. Same-tick 5 kills at 80 heat -> combined #02 + #20 refund strictly <= kvCap (NOT kvCap + 2.5!)
+    // 1. Same-tick 5 kills at 80 heat -> combined #02 + #20 refund strictly === kvCap and #20 budget untouched!
     s.turret.heat = 80;
     for (let i = 0; i < 5; i += 1) {
       injectAsher(s, { x: TURRET_X, y: 600 - i * 35, hp: 10, maxHp: 10 });
@@ -834,8 +868,9 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2 [P1] #20 mutual_fragility_p
     const sameTickRefund = 80 - s.turret.heat;
     expect(sameTickRefund).toBeCloseTo(combinedExpectedCap, 4);
     expect(sameTickRefund).toBeLessThanOrEqual(combinedExpectedCap + 1e-6);
+    expect(s.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
 
-    // 2. Sustained 4 kills/sec across 120 ticks (2.0s) after saturation -> strictly <= 2 * combinedExpectedCap!
+    // 2. Sustained 4 kills/sec across 120 ticks (2.0s) after saturation -> strictly <= 2 * kvCap!
     let totalSustained = 0;
     for (let t = 1; t <= 120; t += 1) {
       s.turret.heat = 80;
@@ -851,10 +886,11 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2 [P1] #20 mutual_fragility_p
     }
     expect(totalSustained).toBeGreaterThan(combinedExpectedCap * 1.8);
     expect(totalSustained).toBeLessThanOrEqual(combinedExpectedCap * 2 + 1e-6);
+    expect(s.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeUndefined();
   });
 
   it('R83-2c: #22 chassis-redline-governor blocks #20 killHeatRefund inside Redline (>= redlineMinRatio) so #20 + #22 at 3 kills/sec CANNOT sustain infinite redline', () => {
-    const fragCard = makeFragilityCard('au-frag-redline', { killHeatRefund: 2.5 });
+    const fragCard = makeFragilityCard('au-frag-redline', { killHeatRefund: 1.0 });
     const s = createArenaState(
       83206,
       'ashlance',
@@ -895,7 +931,7 @@ describe('Core Slice AU — Suite 3: @tide-sys R83-2 [P1] #20 mutual_fragility_p
     const tOut = injectAsher(s, { x: TURRET_X, y: 450, hp: 10, maxHp: 10 });
     stepSim(s, { aimX: TURRET_X, aimY: 450, holdFire: true });
     expect(tOut.hp).toBe(0);
-    expect(s.turret.heat, 'below Redline #20 killHeatRefund works normally').toBeCloseTo(47.5, 4);
+    expect(s.turret.heat, 'below Redline #20 killHeatRefund works normally').toBeCloseTo(49.0, 4);
 
     // 3. Real tidereel + #22 + #20 starting inside Redline (heat=72) firing Tier-1 at 3 kills/sec MUST overheat at forcedOverheatRatio!
     const sGov = createArenaState(83207, 'tidereel', [fragCard]);
@@ -1200,7 +1236,10 @@ describe('Core Slice AU — Suite 4: @tide-sys R83-3 [P1] #07 x #14 joint burst 
       for (const p of sCold.projectiles) {
         expect(p.pierceLeft, `${tid} cold shot must gain +1 pierce`).toBe(basePierce + 1);
         if (tid === 'tidereel') {
-          expect(p.bladeMaxPierce, 'tidereel cold bladeMaxPierce must gain +1').toBe(basePierce + 1);
+          expect(
+            p.bladeMaxPierce,
+            'tidereel cold bladeMaxPierce must stay at basePierce (outbound-only +1, no return-leg double-dip)',
+          ).toBe(basePierce);
         }
       }
 

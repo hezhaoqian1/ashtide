@@ -2237,6 +2237,9 @@ export function beginTide(
   if (cm.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
     cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
   }
+  if (cm.fieldRepairPostHoldVolleysLeft !== undefined) {
+    cm.fieldRepairPostHoldVolleysLeft = undefined;
+  }
   if (cm.fieldRepairPostHoldReadyTicks !== undefined) {
     cm.fieldRepairPostHoldReadyTicks = undefined;
   }

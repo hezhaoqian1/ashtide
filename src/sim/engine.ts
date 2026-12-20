@@ -219,6 +219,8 @@ export const MAX_BURN_ZONES = 16;
 export const MAX_JOINT_CARD_SHIELD_DAMAGE_MULT = 1.7;
 export const MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT = 1.65;
 export const MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS = 0.4;
+export const MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT = 2.25;
+export const MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS = 6;
 export {
   computeFlareSkitterPounceSpeedMult,
   FLARE_SKITTER_POUNCE_BASE_SPEED_MULT,
@@ -501,8 +503,8 @@ const childExcludeIdsScratch: number[] = [];
 const shrapnelTargetsScratch: readonly [Asher[], Asher[]] = [[], []];
 let activeShrapnelDepth = 0;
 const FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP = 1.5;
-const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = 2.5;
-const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 2.5;
+const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = 1.0;
+const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 1.0;
 let hoverSortOriginX = 0;
 let hoverSortOriginY = 0;
 const salvageIdxScratch: readonly [number[], number[]] = [[], []];
@@ -668,6 +670,7 @@ const damageAppScratch: readonly [
   makeMutableDamageAppScratch(),
   makeMutableDamageAppScratch(),
 ];
+const counterSalvoDamageAppScratch: MutableDamageApplication = makeMutableDamageAppScratch();
 const PROJ_KB_LINEAR_THRESHOLD = 8;
 const projKnockbackMapScratch = new Map<number, ProjKnockbackEntry>();
 let projKnockbackUsingMap = false;
@@ -1056,6 +1059,14 @@ function clearFieldRepairHoldEmpowerArmed(cm: SimState['cardMods']): void {
   if (cm.fieldRepairRepairedDuringCurrentHold !== undefined) {
     cm.fieldRepairRepairedDuringCurrentHold = undefined;
   }
+  if (
+    cm.fieldRepairPostHoldVolleysLeft !== undefined &&
+    (cm.fieldRepairPostHoldEmpowerTicksLeft === undefined ||
+      !Number.isFinite(cm.fieldRepairPostHoldEmpowerTicksLeft) ||
+      cm.fieldRepairPostHoldEmpowerTicksLeft <= 0)
+  ) {
+    cm.fieldRepairPostHoldVolleysLeft = undefined;
+  }
 }
 
 function clearFieldRepairEmpowerAll(cm: SimState['cardMods']): void {
@@ -1063,6 +1074,17 @@ function clearFieldRepairEmpowerAll(cm: SimState['cardMods']): void {
   if (cm.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
     cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
   }
+  if (cm.fieldRepairPostHoldVolleysLeft !== undefined) {
+    cm.fieldRepairPostHoldVolleysLeft = undefined;
+  }
+}
+
+function resolveFieldRepairPostHoldMaxVolleys(cm: SimState['cardMods']): number {
+  const raw = cm.fieldRepairPostHoldMaxVolleys;
+  if (raw === undefined || !Number.isFinite(raw) || raw < 1) {
+    return MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS;
+  }
+  return clamp(Math.floor(raw), 1, MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS);
 }
 
 function isFieldRepairPostHoldEmpowerEnabled(cm: SimState['cardMods']): boolean {
@@ -2821,6 +2843,12 @@ function applyMutualFragilityKillHeatRefund(
   if (rawRefund === undefined || !Number.isFinite(rawRefund) || rawRefund <= 0) {
     return;
   }
+  // [R85-4 / AX-R1-1] When #02 kill_heat_vent provides positive non-overheat kill refund, skip duplicate #20 refund
+  // without touching #02's killHeatRefundBudget so #02 + #20 matches solo #02 heat cooling with zero regression.
+  const killVentRefund = sanitizeFinite(state.killHeatRefund, 0, 0, 1_000_000);
+  if (killVentRefund > 0) {
+    return;
+  }
   const turret = state.turret;
   if (turret.overheated || preKillOverheated === true) {
     return;
@@ -2854,6 +2882,34 @@ function applyMutualFragilityKillHeatRefund(
       }
     }
   }
+  // [R85-4] #26 chassis-cryo-inversion-core inverts Redline into the low-heat band (<= redlineMaxRatio);
+  // never refund inside/below Cryo Redline or pull heat from above back down into it.
+  let cryoHeatFloor = 0;
+  if (em !== undefined && em.hasCryoInversion === true) {
+    const maxHeat = sanitizeFinite(
+      turret.spec.maxHeat,
+      DEFAULT_TURRET_SPEC.maxHeat,
+      0,
+      1_000_000,
+    );
+    if (maxHeat > 0) {
+      const checkHeat =
+        preKillHeat !== undefined && Number.isFinite(preKillHeat)
+          ? Math.min(curHeat, preKillHeat)
+          : curHeat;
+      const heatRatio = clamp(checkHeat / maxHeat, 0, 1);
+      const cryoMinRatio = clamp(sanitizeFinite(turret.redlineMinRatio, 0.1, 0, 1), 0, 1);
+      const cryoMaxRatio = clamp(
+        sanitizeFinite(turret.redlineMaxRatio, 0.35, cryoMinRatio, 1),
+        cryoMinRatio,
+        1,
+      );
+      if (heatRatio <= cryoMaxRatio + 1e-9) {
+        return;
+      }
+      cryoHeatFloor = maxHeat * cryoMaxRatio;
+    }
+  }
   const clampedRefund = Math.min(MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX, rawRefund);
   const rawUsed = cm.mutualFragilityHeatRefundBudgetUsed;
   const used =
@@ -2866,25 +2922,16 @@ function applyMutualFragilityKillHeatRefund(
   if (remainingCap <= 1e-9) {
     return;
   }
-  // Share global kill-heat-refund rate budget with #02 kill_heat_vent when #02 is active
-  const maxSharedPerSec = sanitizeFinite(cm.killHeatRefundMaxPerSec, 0, 0, 1_000_000);
-  const sharedBudget =
-    maxSharedPerSec > 0
-      ? sanitizeFinite(cm.killHeatRefundBudget, 0, 0, maxSharedPerSec)
-      : Number.POSITIVE_INFINITY;
-  if (sharedBudget <= 1e-9) {
+  const actualRefund = Math.min(curHeat, clampedRefund, remainingCap);
+  if (cryoHeatFloor > 0 && curHeat - actualRefund <= cryoHeatFloor + 1e-9) {
     return;
   }
-  const actualRefund = Math.min(curHeat, clampedRefund, remainingCap, sharedBudget);
   if (actualRefund > 0) {
     turret.heat = Math.max(0, curHeat - actualRefund);
     cm.mutualFragilityHeatRefundBudgetUsed = Math.min(
       MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
       used + actualRefund,
     );
-    if (maxSharedPerSec > 0) {
-      cm.killHeatRefundBudget = Math.max(0, sharedBudget - actualRefund);
-    }
     syncTurretThrottleDerived(turret, state);
   }
 }
@@ -4783,15 +4830,27 @@ function applyDamageToAsher(
     });
   }
 
+  // Snapshot params fields read across potentially re-entrant hooks (shield-break, kill-vent,
+  // escort tether break, expansion on-kill -> #41 volatile ashfall -> #15 counter-salvo)
+  // so no caller-owned scratch object mutation can ever corrupt outer damage state.
+  const origAngle = params.angle;
+  const origIsCrit = params.isCrit;
+  const origFromOverheatBlast = params.fromOverheatBlast;
+  const origDamageSource = params.damageSource;
+  const origIsRicochetShot = params.isRicochetShot;
+  const origVolleyId = params.volleyId;
+  const origCritMultApplied = params.critMultApplied;
+  const origShrapnelDepth = params.shrapnelDepth;
+
   if (shieldBroken && !isShieldBreakSuppressedExpansion(state)) {
     triggerArmorBreakSalvage(state, asher, events, 0);
     onAsherShieldBrokenExpansion(
       state,
       asher,
-      params.shrapnelDepth ?? 0,
+      origShrapnelDepth ?? 0,
       events,
       activeProjExpansionCallbacks ?? DEFAULT_EXPANSION_CALLBACKS,
-      params.damageSource,
+      origDamageSource,
     );
   }
 
@@ -4874,9 +4933,9 @@ function applyDamageToAsher(
       x: asher.x,
       y: asher.y,
       radius: asher.radius,
-      angle: params.angle,
+      angle: origAngle,
       overkillDamage,
-      isCrit: params.isCrit,
+      isCrit: origIsCrit,
       isBoss: asher.isBoss,
       isSplit: nativeIsSplit,
       reward: earnedReward,
@@ -4885,7 +4944,7 @@ function applyDamageToAsher(
 
     const turretOverheatedBeforeKill = state.turret.overheated;
     const turretHeatBeforeKill = state.turret.heat;
-    applyKillHeatVent(state, events, params.fromOverheatBlast === true);
+    applyKillHeatVent(state, events, origFromOverheatBlast === true);
     applyMutualFragilityKillHeatRefund(state, turretHeatBeforeKill, turretOverheatedBeforeKill);
     applyAegisKillRechargeCut(state);
     if (!asher.isBoss && asher.summonerBossId !== undefined) {
@@ -4952,19 +5011,20 @@ function applyDamageToAsher(
       state,
       asher,
       expansionOverkillDamage,
-      params.damageSource,
-      params.angle,
+      origDamageSource,
+      origAngle,
       events,
       activeProjExpansionCallbacks ?? DEFAULT_EXPANSION_CALLBACKS,
-      params.isCrit,
-      params.isRicochetShot === true,
-      params.volleyId ?? 0,
-      params.critMultApplied,
+      origIsCrit,
+      origIsRicochetShot === true,
+      origVolleyId ?? 0,
+      origCritMultApplied,
+      turretHeatBeforeKill,
     );
 
     const shrapnelDepth = Math.max(
       activeShrapnelDepth,
-      Math.max(0, Math.trunc(params.shrapnelDepth ?? 0)),
+      Math.max(0, Math.trunc(origShrapnelDepth ?? 0)),
     );
     const shrapnelRatio = sanitizeFinite(
       state.cardMods.corpseShrapnelMaxHpRatio,
@@ -4984,8 +5044,8 @@ function applyDamageToAsher(
           1,
         );
         const asherRadius = sanitizeFinite(asher.radius, 0, 0, 10_000);
-        const fallbackAngle = params.angle;
-        const fromOverheatBlast = params.fromOverheatBlast;
+        const fallbackAngle = origAngle;
+        const fromOverheatBlast = origFromOverheatBlast;
         const blastTargets = shrapnelTargetsScratch[shrapnelDepth]!;
         const shrapnelApp = damageAppScratch[shrapnelDepth + 1]!;
         blastTargets.length = 0;
@@ -5129,6 +5189,8 @@ function applyDamageToAsher(
             shrapnelApp.isRicochetShot = undefined;
             shrapnelApp.isHighThrottleShot = undefined;
             shrapnelApp.armorShredMult = undefined;
+            shrapnelApp.volleyId = undefined;
+            shrapnelApp.critMultApplied = undefined;
             shrapnelApp.coldBoreShieldDamageMult = undefined;
             shrapnelApp.oddShieldDamageMult = undefined;
             applyDamageToAsher(state, other, shrapnelApp, events, undefined, killingProjectile);
@@ -7497,6 +7559,7 @@ function triggerOverheatBlast(state: SimState, events: SimEvent[]): void {
         app.isHighThrottleShot = undefined;
         app.armorShredMult = undefined;
         app.volleyId = undefined;
+        app.critMultApplied = undefined;
         app.coldBoreShieldDamageMult = undefined;
         app.oddShieldDamageMult = undefined;
         applyDamageToAsher(state, asher, app, events);
@@ -7856,6 +7919,8 @@ function fireTurretVolley(
     coldBoreDamageMult = sanitizeFinite(cm.coldBoreHotDamageMult, 1, 0, 100);
   }
 
+  const rawColdBoreShieldDamageMult = coldBoreShieldDamageMult;
+
   let fieldRepairPostHoldDamageMult = 1;
   let fieldRepairPostHoldArmorShred = 0;
   if (cm.fieldRepairRepairedDuringCurrentHold === true) {
@@ -7886,38 +7951,67 @@ function fireTurretVolley(
         120,
         Math.max(curEmpowerTicks, grantTicks),
       );
+      cm.fieldRepairPostHoldVolleysLeft = resolveFieldRepairPostHoldMaxVolleys(cm);
     }
   }
   if (cm.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
     const rawEmpowerTicks = cm.fieldRepairPostHoldEmpowerTicksLeft;
     if (!Number.isFinite(rawEmpowerTicks) || rawEmpowerTicks <= 0) {
       cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+      if (cm.fieldRepairPostHoldVolleysLeft !== undefined) {
+        cm.fieldRepairPostHoldVolleysLeft = undefined;
+      }
     } else {
       const clampedEmpowerTicks = Math.min(120, Math.trunc(rawEmpowerTicks));
       if (clampedEmpowerTicks <= 0) {
         cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+        if (cm.fieldRepairPostHoldVolleysLeft !== undefined) {
+          cm.fieldRepairPostHoldVolleysLeft = undefined;
+        }
       } else {
         if (clampedEmpowerTicks !== rawEmpowerTicks) {
           cm.fieldRepairPostHoldEmpowerTicksLeft = clampedEmpowerTicks;
         }
-        const safeEmpowerDmgMult =
-          cm.fieldRepairPostHoldDamageMult !== undefined &&
-          Number.isFinite(cm.fieldRepairPostHoldDamageMult)
-            ? clamp(cm.fieldRepairPostHoldDamageMult, 1, 1.35)
-            : 1;
-        const safeEmpowerShred =
-          cm.fieldRepairPostHoldArmorShredBonus !== undefined &&
-          Number.isFinite(cm.fieldRepairPostHoldArmorShredBonus)
-            ? clamp(cm.fieldRepairPostHoldArmorShredBonus, 0, 0.25)
-            : 0;
-        if (safeEmpowerDmgMult > 1) {
-          fieldRepairPostHoldDamageMult = safeEmpowerDmgMult;
-        }
-        if (safeEmpowerShred > 0) {
-          fieldRepairPostHoldArmorShred = safeEmpowerShred;
+        const maxVolleys = resolveFieldRepairPostHoldMaxVolleys(cm);
+        const rawVolleysLeft = cm.fieldRepairPostHoldVolleysLeft;
+        const volleysLeft =
+          rawVolleysLeft === undefined
+            ? maxVolleys
+            : !Number.isFinite(rawVolleysLeft)
+              ? 0
+              : clamp(Math.trunc(rawVolleysLeft), 0, maxVolleys);
+        if (volleysLeft <= 0) {
+          cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+          cm.fieldRepairPostHoldVolleysLeft = undefined;
+        } else {
+          const safeEmpowerDmgMult =
+            cm.fieldRepairPostHoldDamageMult !== undefined &&
+            Number.isFinite(cm.fieldRepairPostHoldDamageMult)
+              ? clamp(cm.fieldRepairPostHoldDamageMult, 1, 1.35)
+              : 1;
+          const safeEmpowerShred =
+            cm.fieldRepairPostHoldArmorShredBonus !== undefined &&
+            Number.isFinite(cm.fieldRepairPostHoldArmorShredBonus)
+              ? clamp(cm.fieldRepairPostHoldArmorShredBonus, 0, 0.25)
+              : 0;
+          if (safeEmpowerDmgMult > 1) {
+            fieldRepairPostHoldDamageMult = safeEmpowerDmgMult;
+          }
+          if (safeEmpowerShred > 0) {
+            fieldRepairPostHoldArmorShred = safeEmpowerShred;
+          }
+          const nextVolleysLeft = volleysLeft - 1;
+          if (nextVolleysLeft <= 0) {
+            cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+            cm.fieldRepairPostHoldVolleysLeft = undefined;
+          } else {
+            cm.fieldRepairPostHoldVolleysLeft = nextVolleysLeft;
+          }
         }
       }
     }
+  } else if (cm.fieldRepairPostHoldVolleysLeft !== undefined) {
+    cm.fieldRepairPostHoldVolleysLeft = undefined;
   }
 
   // [R83-3] Joint #07 cold_bore_burst x #14 hold_fire_field_repair empower cap
@@ -8010,6 +8104,38 @@ function fireTurretVolley(
       polarityDamageMult = sanitizeFinite(cm.evenDamageMult, 1, 0, 100);
       polarityKnockbackMult = sanitizeFinite(cm.evenKnockbackMult, 1, 0, 100);
       projArmorShredMult = clamp(sanitizeFinite(cm.evenArmorShredMult, 1, 0, 1), 0, 1);
+    }
+  }
+  // [R85-5] Triple #07 cold_bore_burst x #14 postHoldEmpower x #09 oddShieldDamageMult cap:
+  // bound effective total shield multiplier to <= Math.max(2.25, soloColdTotalShieldMult)
+  // without affecting solo #07, solo #09, solo #14, or pair #07+#09.
+  if (
+    coldBoreActiveOnShot &&
+    postHoldActiveOnShot &&
+    rawColdBoreShieldDamageMult > 1 &&
+    oddShieldDamageMult > 1
+  ) {
+    const soloColdTotalShieldMult = coldBoreDamageMult * rawColdBoreShieldDamageMult;
+    const tripleTotalShieldCap = Math.max(
+      MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
+      soloColdTotalShieldMult,
+    );
+    const effTripleDmgMult = combinedColdPostHoldDamageMult * polarityDamageMult;
+    const currentCardShieldMult = Math.min(
+      MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+      coldBoreShieldDamageMult * oddShieldDamageMult,
+    );
+    if (
+      effTripleDmgMult > 0 &&
+      effTripleDmgMult * currentCardShieldMult > tripleTotalShieldCap
+    ) {
+      const targetCardShieldMult = tripleTotalShieldCap / effTripleDmgMult;
+      if (targetCardShieldMult >= oddShieldDamageMult) {
+        coldBoreShieldDamageMult = clamp(targetCardShieldMult / oddShieldDamageMult, 1, 1.6);
+      } else {
+        coldBoreShieldDamageMult = 1;
+        oddShieldDamageMult = clamp(targetCardShieldMult, 1, 1.6);
+      }
     }
   }
   const polarityAllowExtraKb = polarityKnockbackMult > 0 ? 1 : 0;
@@ -8329,13 +8455,25 @@ function fireTurretVolley(
         Number.isFinite(state.expansionMods.terminalMaxStartingPierceLeft)
           ? Math.max(0, Math.trunc(state.expansionMods.terminalMaxStartingPierceLeft))
           : undefined;
+      // [R85-2] bladeMaxPierce stores base (non-cold-bore) pierce reloaded on the return leg;
+      // [R85-1] outbound pierceLeft applies coldBorePierceBonus BEFORE #33 terminalMaxStartBlade cap.
       const bladeMaxPierce =
         terminalMaxStartBlade !== undefined
           ? Math.max(
               0,
               Math.min(Math.max(0, specPierce + termDeltaBlade), terminalMaxStartBlade) +
-                (expansionShotModsScratch.extraPierce - termDeltaBlade) +
-                coldBorePierceBonus,
+                (expansionShotModsScratch.extraPierce - termDeltaBlade),
+            )
+          : Math.max(0, specPierce + expansionShotModsScratch.extraPierce);
+      const bladeOutboundPierce =
+        terminalMaxStartBlade !== undefined
+          ? Math.max(
+              0,
+              Math.min(
+                Math.max(0, specPierce + termDeltaBlade + coldBorePierceBonus),
+                terminalMaxStartBlade,
+              ) +
+                (expansionShotModsScratch.extraPierce - termDeltaBlade),
             )
           : Math.max(0, specPierce + expansionShotModsScratch.extraPierce + coldBorePierceBonus);
 
@@ -8355,7 +8493,7 @@ function fireTurretVolley(
         ...(stampedCritMult > 0 ? { critMultApplied: stampedCritMult } : {}),
         inRedline: effectiveInRedline,
         inLaw3Hot: effectiveInLaw3Hot,
-        pierceLeft: bladeMaxPierce,
+        pierceLeft: bladeOutboundPierce,
         piercedCount: 0,
         bouncesLeft: ricochetBounces,
         bouncedCount: 0,
@@ -8402,6 +8540,29 @@ function fireTurretVolley(
     }
 
     const shotAngle = clamp(turret.aimAngle + spreadOffset, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
+    // [R85-1] Apply coldBorePierceBonus BEFORE #33 terminalMaxStartingPierceLeft cap.
+    const emTerm = state.expansionMods;
+    let linearPierceLeft: number;
+    if (
+      emTerm?.hasTerminalExecution === true &&
+      typeof emTerm.terminalMaxStartingPierceLeft === 'number' &&
+      Number.isFinite(emTerm.terminalMaxStartingPierceLeft)
+    ) {
+      const termDelta = Math.trunc(emTerm.terminalInitialPierceDelta ?? -1);
+      const cappedBase = Math.min(
+        Math.max(0, specPierce + termDelta + coldBorePierceBonus),
+        Math.max(0, Math.trunc(emTerm.terminalMaxStartingPierceLeft)),
+      );
+      linearPierceLeft = Math.max(
+        0,
+        cappedBase + (expansionShotModsScratch.extraPierce - termDelta),
+      );
+    } else {
+      linearPierceLeft = Math.max(
+        0,
+        specPierce + expansionShotModsScratch.extraPierce + coldBorePierceBonus,
+      );
+    }
     const projectile: Projectile = {
       id: projId,
       weaponId: spec.id,
@@ -8418,28 +8579,7 @@ function fireTurretVolley(
       ...(stampedCritMult > 0 ? { critMultApplied: stampedCritMult } : {}),
       inRedline: effectiveInRedline,
       inLaw3Hot: effectiveInLaw3Hot,
-      pierceLeft: (() => {
-        const emTerm = state.expansionMods;
-        if (
-          emTerm?.hasTerminalExecution === true &&
-          typeof emTerm.terminalMaxStartingPierceLeft === 'number' &&
-          Number.isFinite(emTerm.terminalMaxStartingPierceLeft)
-        ) {
-          const termDelta = Math.trunc(emTerm.terminalInitialPierceDelta ?? -1);
-          const cappedBase = Math.min(
-            Math.max(0, specPierce + termDelta),
-            Math.max(0, Math.trunc(emTerm.terminalMaxStartingPierceLeft)),
-          );
-          return Math.max(
-            0,
-            cappedBase + (expansionShotModsScratch.extraPierce - termDelta) + coldBorePierceBonus,
-          );
-        }
-        return Math.max(
-          0,
-          specPierce + expansionShotModsScratch.extraPierce + coldBorePierceBonus,
-        );
-      })(),
+      pierceLeft: linearPierceLeft,
       piercedCount: 0,
       bouncesLeft: ricochetBounces,
       bouncedCount: 0,
@@ -8822,15 +8962,19 @@ function stepTurret(
         }
       }
     }
+    const postHoldEmpowerEnabled = isFieldRepairPostHoldEmpowerEnabled(cm);
     const holdBrokenByEnvironment =
       state.phase !== 'combat' ||
       overheatedBeforeThrottle ||
       turret.overheated ||
       !repairEngaged ||
       !hasEngageableAsher;
-    const weaponReadyToFire =
-      Number.isFinite(turret.fireCooldown) && turret.fireCooldown <= FIRE_COOLDOWN_EPS;
-    if (holdBrokenByEnvironment || firedThisTick || wantsFire || !weaponReadyToFire) {
+    // [R85-3] Enforce weaponReadyToFire strictly when postHoldEmpower is active;
+    // base CORE20 #14 preserves exact canonical holdDelaySec = 0.50s weld timing & #59 pause gate.
+    const blockedByCooldown =
+      postHoldEmpowerEnabled &&
+      !(Number.isFinite(turret.fireCooldown) && turret.fireCooldown <= FIRE_COOLDOWN_EPS);
+    if (holdBrokenByEnvironment || firedThisTick || wantsFire || blockedByCooldown) {
       state.cardMods.fieldRepairHoldTicks = 0;
       if (holdBrokenByEnvironment) {
         clearFieldRepairHoldEmpowerArmed(cm);
@@ -9661,6 +9805,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
         app.isHighThrottleShot = undefined;
         app.armorShredMult = undefined;
         app.volleyId = undefined;
+        app.critMultApplied = undefined;
         app.coldBoreShieldDamageMult = undefined;
         app.oddShieldDamageMult = undefined;
         applyDamageToAsher(state, asher, app, events);
@@ -11380,6 +11525,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
               const preHitX = asher.x;
               const preHitY = asher.y;
+              const preHitHeat = state.turret.heat;
               applyProjectileHitDamage(
                 state,
                 asher,
@@ -11427,6 +11573,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 false,
                 false,
                 canRefundBladeOutKillPierce,
+                preHitHeat,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -11801,6 +11948,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
             const preHitX = asher.x;
             const preHitY = asher.y;
+            const preHitHeat = state.turret.heat;
             applyProjectileHitDamage(
               state,
               asher,
@@ -11848,6 +11996,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               false,
               false,
               canRefundHoverKillPierce,
+              preHitHeat,
             );
             proj.piercedCount += 1;
             if (asher.hp <= 0) {
@@ -12026,6 +12175,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               );
               const preHitX = asher.x;
               const preHitY = asher.y;
+              const preHitHeat = state.turret.heat;
               const shieldBeforeHit = asher.shield;
               applyProjectileHitDamage(
                 state,
@@ -12075,6 +12225,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 false,
                 false,
                 canRefundBladeRetKillPierce,
+                preHitHeat,
               );
               if (asher.hp <= 0) {
                 projExpAnyAsherKilled = true;
@@ -12421,6 +12572,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
 
         const preHitX = asher.x;
         const preHitY = asher.y;
+        const preHitHeat = state.turret.heat;
         applyProjectileHitDamage(
           state,
           asher,
@@ -12482,6 +12634,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             false,
             willGrantTerminalFarPierce,
             canRefundTerminalKillPierce,
+            preHitHeat,
           );
         }
         if (asher.hp <= 0) {
@@ -21944,8 +22097,10 @@ function separateMovingAshers(
     }
   }
 
-  if (movingBossCount >= 2 && statBossCount > 0) {
-    separateMovingBossesFromStationaryBosses(roadLeft, roadRight, midX, true);
+  if (movingBossCount >= 2) {
+    if (statBossCount > 0) {
+      separateMovingBossesFromStationaryBosses(roadLeft, roadRight, midX, true);
+    }
     brakeMovingBossesBehindMovingBosses();
   }
 
@@ -22342,7 +22497,7 @@ function applyCounterSalvoImpact(
     dmg *= critStatsScratch.critMultiplier;
   }
 
-  const app = damageAppScratch[0]!;
+  const app = counterSalvoDamageAppScratch;
   app.rawDamage = dmg;
   app.armorShred = ctx.activeArmorShred;
   app.hitX = hitTarget.x;
@@ -22360,6 +22515,7 @@ function applyCounterSalvoImpact(
   app.isHighThrottleShot = undefined;
   app.armorShredMult = undefined;
   app.volleyId = undefined;
+  app.critMultApplied = undefined;
   app.coldBoreShieldDamageMult = undefined;
   app.oddShieldDamageMult = undefined;
   applyDamageToAsher(state, hitTarget, app, events);
@@ -24395,11 +24551,22 @@ export function stepSim(
         const rawEmpowerTicks = cm.fieldRepairPostHoldEmpowerTicksLeft;
         if (!Number.isFinite(rawEmpowerTicks) || rawEmpowerTicks <= 1) {
           cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+          if (cm.fieldRepairPostHoldVolleysLeft !== undefined) {
+            cm.fieldRepairPostHoldVolleysLeft = undefined;
+          }
         } else {
           const curEmpowerTicks = Math.min(120, Math.trunc(rawEmpowerTicks));
-          cm.fieldRepairPostHoldEmpowerTicksLeft =
-            curEmpowerTicks > 1 ? curEmpowerTicks - 1 : undefined;
+          if (curEmpowerTicks > 1) {
+            cm.fieldRepairPostHoldEmpowerTicksLeft = curEmpowerTicks - 1;
+          } else {
+            cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+            if (cm.fieldRepairPostHoldVolleysLeft !== undefined) {
+              cm.fieldRepairPostHoldVolleysLeft = undefined;
+            }
+          }
         }
+      } else if (cm.fieldRepairPostHoldVolleysLeft !== undefined) {
+        cm.fieldRepairPostHoldVolleysLeft = undefined;
       }
     }
 
