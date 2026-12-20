@@ -383,6 +383,17 @@ const RAPID_BOUNCED_OUTER_REDLINE_STEADY = 0x6ad6fa;
 const RAPID_BOUNCED_OUTER_REDLINE_FLASH = 0x98ecfe;
 const RAPID_BOUNCED_CORE_STEADY = 0xf6e6b8;
 const RAPID_BOUNCED_CORE_FLASH = 0xfef4c8;
+// [M5-36] rapid_stream (ashrain) live multi-pierce (piercedCount 1..3+) thermal bolt escalation endpoints
+// (strictly channel-wise monotonic steady <= flash & base <= peak, max channel <= 0xfe, alpha <= 0.98,
+// WCAG >= 3.32:1 bare & over 2x Bulwark aura across all 101 Flash steps, M5-28 deflected dRGB >= 127):
+const RAPID_PIERCE_OUTER_STEADY = 0xfeca66;
+const RAPID_PIERCE_OUTER_FLASH = 0xfee68a;
+const RAPID_PIERCE_OUTER_REDLINE_STEADY = 0xfeca64;
+const RAPID_PIERCE_OUTER_REDLINE_FLASH = 0xfef294;
+const RAPID_BOUNCED_PIERCE_OUTER_STEADY = 0x76dcf8;
+const RAPID_BOUNCED_PIERCE_OUTER_FLASH = 0xa2ecfe;
+const RAPID_BOUNCED_PIERCE_OUTER_REDLINE_STEADY = 0x8ae6fc;
+const RAPID_BOUNCED_PIERCE_OUTER_REDLINE_FLASH = 0xb8f4fe;
 
 const PIERCE_BOUNCED_WAKE_STEADY = 0x54c6f0;
 const PIERCE_BOUNCED_WAKE_TIER3_STEADY = 0x72daf8;
@@ -2404,16 +2415,22 @@ export function drawDeliveryProjectile(
 
     switch (delivery) {
       case 'rapid_stream': {
-        // Crisp rapid autocannon tracer bolt
-        const fullTailLen = (isRedline ? 30 : 22) + (isCrit ? 6 : 0);
+        // Crisp rapid autocannon tracer bolt (+ M5-36 live multi-pierce thermal slipstream escalation for piercedCount 1..3+)
+        const rawRapidPierce = proj.piercedCount;
+        const pierceTier =
+          typeof rawRapidPierce === 'number' && Number.isFinite(rawRapidPierce) && rawRapidPierce >= 1
+            ? Math.min(3, Math.trunc(rawRapidPierce))
+            : 0;
+        const pierceT = pierceTier / 3;
+        const fullTailLen = (isRedline ? 30 : 22) + (isCrit ? 6 : 0) + pierceTier * 4;
         const rawClamp = proj.muzzleTailClampDist;
         const tailLen =
           rawClamp !== undefined && Number.isFinite(rawClamp)
             ? clamp(rawClamp, 4, fullTailLen)
             : fullTailLen;
         const coreTailLen = Math.min(fullTailLen * 0.58, tailLen);
-        const outerW = isRedline ? 6.2 : 4.4;
-        const coreW = isRedline ? 3.2 : 2.3;
+        const outerW = (isRedline ? 6.2 : 4.4) + pierceTier * 0.4;
+        const coreW = (isRedline ? 3.2 : 2.3) + pierceTier * 0.25;
 
         if (drawBacking) {
           // Pass 1: Batched 0x0d1015 dark backing underneath tracer bolt & core tip (single fillStyle, +2.0px)
@@ -2429,14 +2446,50 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const outerColor = isDeflected
+          const baseOuterSteady = isDeflected
             ? isRedline
-              ? lerpColorHex(RAPID_BOUNCED_OUTER_REDLINE_STEADY, RAPID_BOUNCED_OUTER_REDLINE_FLASH, effFlash)
-              : lerpColorHex(RAPID_BOUNCED_OUTER_STEADY, RAPID_BOUNCED_OUTER_FLASH, effFlash)
+              ? RAPID_BOUNCED_OUTER_REDLINE_STEADY
+              : RAPID_BOUNCED_OUTER_STEADY
             : isRedline
-              ? lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash)
-              : lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash);
-          const outerAlpha = lerp(0.84, 0.94, effFlash);
+              ? THERMAL_REDLINE_STEADY
+              : THERMAL_WARM_STEADY;
+          const baseOuterFlash = isDeflected
+            ? isRedline
+              ? RAPID_BOUNCED_OUTER_REDLINE_FLASH
+              : RAPID_BOUNCED_OUTER_FLASH
+            : isRedline
+              ? THERMAL_REDLINE_FLASH
+              : THERMAL_WARM_FLASH;
+          const outerSteady =
+            pierceTier > 0
+              ? lerpColorHex(
+                  baseOuterSteady,
+                  isDeflected
+                    ? isRedline
+                      ? RAPID_BOUNCED_PIERCE_OUTER_REDLINE_STEADY
+                      : RAPID_BOUNCED_PIERCE_OUTER_STEADY
+                    : isRedline
+                      ? RAPID_PIERCE_OUTER_REDLINE_STEADY
+                      : RAPID_PIERCE_OUTER_STEADY,
+                  pierceT,
+                )
+              : baseOuterSteady;
+          const outerFlash =
+            pierceTier > 0
+              ? lerpColorHex(
+                  baseOuterFlash,
+                  isDeflected
+                    ? isRedline
+                      ? RAPID_BOUNCED_PIERCE_OUTER_REDLINE_FLASH
+                      : RAPID_BOUNCED_PIERCE_OUTER_FLASH
+                    : isRedline
+                      ? RAPID_PIERCE_OUTER_REDLINE_FLASH
+                      : RAPID_PIERCE_OUTER_FLASH,
+                  pierceT,
+                )
+              : baseOuterFlash;
+          const outerColor = lerpColorHex(outerSteady, outerFlash, effFlash);
+          const outerAlpha = lerp(0.84 + pierceT * 0.06, 0.94 + pierceT * 0.04, effFlash);
           const coreColor = isDeflected
             ? lerpColorHex(RAPID_BOUNCED_CORE_STEADY, RAPID_BOUNCED_CORE_FLASH, effFlash)
             : lerpColorHex(0xf4e3b8, 0xfffbeb, effFlash);
