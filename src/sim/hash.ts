@@ -479,6 +479,15 @@ export function hashSimState(state: SimState): string {
     if (p.farPierceGranted === true) {
       h = hashInt32(h, 0x4c525032);
     }
+    if (
+      p.totalPiercedCount !== undefined &&
+      (!Number.isFinite(p.totalPiercedCount) ||
+        (p.totalPiercedCount > 0 &&
+          (!Number.isFinite(p.piercedCount) || p.totalPiercedCount > p.piercedCount)))
+    ) {
+      h = hashInt32(h, 0x54504331);
+      h = hashInt32(h, p.totalPiercedCount);
+    }
     if (Array.isArray(p.fissionExemptIds) && p.fissionExemptIds.length > 0) {
       h = hashInt32(hashInt32(h, 0x3a92), p.fissionExemptIds.length);
       for (let j = 0; j < p.fissionExemptIds.length; j += 1) {
