@@ -9387,8 +9387,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U–7E] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (+3 R81-2/3/4 on 50-card pool, +5 R81-1..5 on 60-card pool)
-    const warnCeiling5M = allExpansion30.length > 30 ? 139 : 84;
+    // 3. [R31A-3 / R35 / Commit 5U–7F] Live pool (no-meta) warning ceiling scales cleanly across 50->60 promotion (-1 R79-1 on 50-card, -2 R79-1/R79-4 on 60-card after Core Slice AQ)
+    const warnCeiling5M = allExpansion30.length > 30 ? 137 : 83;
     expect(fullLive50.warnings.length).toBeLessThanOrEqual(warnCeiling5M);
     const runaway53 = validateGameData({
       ...cloneBundle(),
@@ -9608,9 +9608,7 @@ describe('Ashtide game data validation', () => {
         !w.includes('cross-card capacitor-strike+split-harvest:') &&
         !w.includes('cross-card capacitor-strike+gearshift-window:') &&
         !w.includes('cross-card terminal-execution+skewer-rupture:') &&
-        !w.includes('cross-card sniper-far-pierce+terminal-double-crit:') &&
         !w.includes('cross-card barricade+rail-corridor-dr-collapse:') &&
-        !w.includes('cross-card volatile-ashfall+aegis-double-hit:') &&
         !w.includes('[guardrail_bankshot_ricochet]: stale pierce-reset copy') &&
         !w.includes('[alternating_salvo_polarity]: deep-pierce 2-shot shielded DPS') &&
         !w.includes('[alternating_salvo_polarity]: pooled armor_penetration tuning') &&
@@ -9952,8 +9950,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6W -> 7E] +3 real R81-2/3/4 monitors on 50-card live pool (81 -> 84), +5 R81-1..5 on 60-card (134 -> 139)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 139 : 84);
+    // [Commit 6W -> 7F] Core Slice AQ retires R79-1 (-1 on 50-card: 84 -> 83) and R79-1/R79-4 (-2 on 60-card: 139 -> 137)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 137 : 83);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -10212,8 +10210,8 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    // [Commit 6W -> 7E] +3 real R81-2/3/4 monitors on 50-card live pool (81 -> 84), +5 R81-1..5 on 60-card (134 -> 139)
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 139 : 84);
+    // [Commit 6W -> 7F] Core Slice AQ retires R79-1 (-1 on 50-card: 84 -> 83) and R79-1/R79-4 (-2 on 60-card: 139 -> 137)
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(allExpansion30.length > 30 ? 137 : 83);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -18668,18 +18666,11 @@ describe('Ashtide game data validation', () => {
       '[Commit 7C / #708 AO] active #14 empower omitting duration/damage/shred in ruleChangeSummary must hard-error',
     ).toBe(true);
 
-    // 2. [R79-1] #12 active farPierceBonus >= 1 + #33 terminal_pierce_execution non-kill double terminal crit monitor (engine.ts:11875-12024)
-    const warn791 = live60Res.warnings.find((w) =>
-      w.includes('cross-card sniper-far-pierce+terminal-double-crit:'),
-    );
+    // 2. [R79-1 -> Retired in Commit 7F by Core Slice AQ@998ccb5a] linear #12+#33 capped to 1 non-kill terminal execution (engine.ts:9701-9719,11933-11941)
     expect(
-      warn791 !== undefined &&
-        warn791.includes('ballistics-sniper-horizon') &&
-        warn791.includes('ballistics-terminal-execution') &&
-        warn791.includes('ridgebreaker') &&
-        warn791.includes('ashlance'),
-      '[R79-1] live #12 farPierceBonus=1 + co-draftable #33 must warn on non-kill double terminal crit',
-    ).toBe(true);
+      live60Res.warnings.some((w) => w.includes('cross-card sniper-far-pierce+terminal-double-crit:')),
+      '[Commit 7F / Core Slice AQ] retired R79-1 warning stays cleared',
+    ).toBe(false);
 
     // 3. [R79-2] #60 gravity_barricade_rig + #34 rail_corridor_protocol_tide dual-rail <60px DR deletion monitor
     const warn792 = live60Res.warnings.find((w) =>
@@ -18702,16 +18693,11 @@ describe('Ashtide game data validation', () => {
       '[R79-3] live #29 ruleChangeSummary claiming 重置贯穿递增计数 post-#705 AJ must warn on copy-vs-actual split',
     ).toBe(true);
 
-    // 5. [R79-4] #41 volatile_ashfall_tide + #13 regenerating_aegis_plate breach double-hit / single-aegis double-swallow monitor
-    const warn794 = live60Res.warnings.find((w) =>
-      w.includes('cross-card volatile-ashfall+aegis-double-hit:'),
-    );
+    // 5. [R79-4 -> Retired in Commit 7F by Core Slice AQ@998ccb5a] #13 blocks only contact breach while #41 blast lands separately (engine.ts:22083-22116)
     expect(
-      warn794 !== undefined &&
-        warn794.includes('tide-volatile-ashfall') &&
-        warn794.includes('survival-ablative-plates'),
-      '[R79-4] live #41 + #13 co-draft must warn on breach double-hit (contact+26) vs single-Aegis 0-damage swallow',
-    ).toBe(true);
+      live60Res.warnings.some((w) => w.includes('cross-card volatile-ashfall+aegis-double-hit:')),
+      '[Commit 7F / Core Slice AQ] retired R79-4 warning stays cleared',
+    ).toBe(false);
 
     // 6. [R79-5] #31 casing_bypass_core Relic discrete STK zero-shot-saved trap on shielded heavy-shell target (ridgebreaker/mawbore)
     const warn795 = live60Res.warnings.find(
@@ -19177,6 +19163,35 @@ describe('Ashtide game data validation', () => {
     expect(
       live60Res.warnings.filter((w) => (w.startsWith('card[') || w.startsWith('expansionCard[')) && w.includes('slag-carapace')),
       '[Commit 7E] card warnings must not leak ashling ID slag-carapace',
+    ).toEqual([]);
+  });
+
+  it('[Commit 7F / Core Slice AQ Sync] retires resolved R79-1 (#12+#33 non-kill double terminal) and R79-4 (#41 vs #13 double-swallow) while keeping R79-2/R79-3/R79-5 live', async () => {
+    const cardsExpMod = await import('../src/data/cardsExpansion.ts');
+    const validateMod = await import('../tools/balance/validate.ts');
+    const stagedBundle = validateMod.collectStagedExpansionBundle(cardsExpMod);
+    const live60Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: stagedBundle.expansionCards,
+      cardVisualMeta: stagedBundle.cardVisualMeta,
+    });
+    expect(live60Res.ok, `[Commit 7F] live 60-card bundle must have 0 errors: ${live60Res.errors.join('; ')}`).toBe(true);
+    expect(
+      live60Res.warnings.some((w) => w.includes('cross-card sniper-far-pierce+terminal-double-crit:')),
+      '[Commit 7F / Core Slice AQ] resolved R79-1 (#12+#33 single non-kill terminal via engine.ts:9701-9719,11933-11941) must be retired',
+    ).toBe(false);
+    expect(
+      live60Res.warnings.some((w) => w.includes('cross-card volatile-ashfall+aegis-double-hit:')),
+      '[Commit 7F / Core Slice AQ] resolved R79-4 (#41 vs #13 separate resolution via engine.ts:22083-22116) must be retired',
+    ).toBe(false);
+    // Unresolved R79-2, R79-3, R79-5 monitors remain active
+    expect(live60Res.warnings.some((w) => w.includes('cross-card barricade+rail-corridor-dr-collapse:'))).toBe(true);
+    expect(live60Res.warnings.some((w) => w.includes('ballistics-guardrail-bankshot') && w.includes('stale pierce-reset copy'))).toBe(true);
+    expect(live60Res.warnings.some((w) => w.includes('ballistics-casing-bypass') && w.includes('discrete STK saves 0 shots on shielded heavy-shell target'))).toBe(true);
+    expect(
+      live60Res.warnings.filter((w) => !w.startsWith('cross-card ') && w.includes('EHP')),
+      '[Commit 7F] zero non-cross-card warnings may contain uppercase EHP substring',
     ).toEqual([]);
   });
 });
