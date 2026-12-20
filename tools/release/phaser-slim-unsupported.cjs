@@ -133,10 +133,31 @@ function createGuard ()
     };
 }
 
+function seq (spec, target)
+{
+    var out = target || {};
+    var next = 0;
+
+    if (typeof spec === 'string')
+    {
+        for (var tok of spec.split(' '))
+        {
+            if (tok)
+            {
+                if (+tok == tok) next = +tok;
+                else out[tok] = next++;
+            }
+        }
+    }
+
+    return out;
+}
+
 module.exports = {
     unsupported,
     makePruned,
     attachPruned,
     attachPrunedAccessors,
-    createGuard
+    createGuard,
+    seq
 };
