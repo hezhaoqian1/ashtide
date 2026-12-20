@@ -2986,10 +2986,14 @@ export class ProceduralSoundEngine {
       case 'autocannon': {
         const base = dbToGain(-11);
         const clampedHeat = clamp01(heatRatio);
+        const redlineUpper =
+          redlineMaxRatio !== undefined && isFiniteNum(redlineMaxRatio)
+            ? clamp01(redlineMaxRatio)
+            : 0.9;
         const inRedline =
           typeof inRedlineOverride === 'boolean'
             ? inRedlineOverride
-            : clampedHeat >= 0.7 && clampedHeat <= 0.9;
+            : clampedHeat >= 0.7 && clampedHeat <= redlineUpper;
         const heatLift = clampedHeat > 0.7 ? 1 + ((clampedHeat - 0.7) / 0.3) * 0.22 : 1;
         const effectivePitch = pitch * heatLift;
         putTone(s, 0, T_TRI, 320, 120, 0.06, 0.001, base * (inRedline ? 0.88 : 0.8), effectivePitch);
