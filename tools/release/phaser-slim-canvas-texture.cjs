@@ -36,16 +36,37 @@ var CanvasTexture = new Class({
     {
         Texture.call(this, manager, key, source, width, height);
 
-        this.add('__BASE', 0, 0, 0, width, height);
+        try
+        {
+            this.add('__BASE', 0, 0, 0, width, height);
 
-        this._source = this.frames['__BASE'].source;
-        this.canvas = this._source.image;
-        this.context = this.canvas ? this.canvas.getContext('2d') : null;
-        this.width = width;
-        this.height = height;
+            this._source = this.frames['__BASE'].source;
+            this.canvas = this._source.image;
+            this.context = this.canvas ? this.canvas.getContext('2d') : null;
+            this.width = width;
+            this.height = height;
 
-        this.imageData = this.data = this.pixels = this.buffer = null;
-        this._destroyed = false;
+            this.imageData = this.data = this.pixels = this.buffer = null;
+            this._destroyed = false;
+        }
+        catch (err)
+        {
+            this._destroyed = true;
+            this.manager = null;
+
+            try
+            {
+                Texture.prototype.destroy.call(this);
+            }
+            catch (_cleanupErr)
+            {
+                // Preserve original constructor error.
+            }
+
+            this._source = this.canvas = this.context = this.imageData = this.data = this.pixels = this.buffer = null;
+
+            throw err;
+        }
     },
 
     refresh ()

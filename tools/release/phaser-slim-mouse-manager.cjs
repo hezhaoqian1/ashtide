@@ -212,6 +212,7 @@ function destroy (s, onTry, onFinally)
     {
         g.off(mgr && mgr.events, InputEvents.MANAGER_BOOT, s.boot, s);
         g.run(s.stopListeners, s);
+        if (s._l.length) clear(g, s._l);
         if (onTry) onTry(g, mgr);
         else offCtx(g, s);
     }

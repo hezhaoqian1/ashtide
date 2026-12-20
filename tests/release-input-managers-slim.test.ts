@@ -503,8 +503,32 @@ function loadModuleInDom(
       }
       if (id === 'phaser/src/input/Pointer.js') {
         return class MockPointer {
+          manager: { transformPointer(p: unknown, x: number, y: number, m: boolean): void } | null;
+          id: number;
+          active = false;
+          identifier = 0;
           smoothFactor = 0;
-          destroy(): void {}
+          position = { x: 0, y: 0 };
+          prevPosition = { x: 0, y: 0 };
+          constructor(
+            manager: { transformPointer(p: unknown, x: number, y: number, m: boolean): void },
+            id: number,
+          ) {
+            this.manager = manager;
+            this.id = id;
+          }
+          touchstart(touch: { identifier: number; pageX: number; pageY: number }): void {
+            this.active = true;
+            this.identifier = touch.identifier;
+            this.manager!.transformPointer(this, touch.pageX, touch.pageY, false);
+          }
+          touchmove(touch: { pageX: number; pageY: number }): void {
+            this.manager!.transformPointer(this, touch.pageX, touch.pageY, true);
+          }
+          destroy(): void {
+            this.active = false;
+            this.manager = null;
+          }
         };
       }
       if (id === 'phaser/src/input/mouse/MouseManager.js') {
@@ -1011,12 +1035,13 @@ describe('phaser-slim-mouse-manager.cjs (R190 parity, PointerLock prune & zero D
       expect(slimEv.preventDefaultCount).toBe(stockEv.preventDefaultCount);
       expect(slimEv.preventDefaultCount).toBe(1);
 
-      // Even if stopListeners() throws during destroy(), 'contextmenu' MUST still be detached
+      // Even if stopListeners() throws during destroy(), ALL DOM listeners (including 'contextmenu') MUST still be detached
       slim.stopListeners = () => {
         throw new Error('mouse-stop-boom');
       };
       expect(() => slim.destroy()).toThrow('mouse-stop-boom');
       expect(slimDom.canvas.liveCount('contextmenu')).toBe(0);
+      expect(slimDom.totalLiveListeners()).toBe(0);
     }
   });
 });
@@ -1250,6 +1275,7 @@ describe('phaser-slim-touch-manager.cjs (R190 parity & zero DOM leaks)', () => {
       };
       expect(() => slim.destroy()).toThrow('touch-stop-boom');
       expect(slimDom.canvas.liveCount('contextmenu')).toBe(0);
+      expect(slimDom.totalLiveListeners()).toBe(0);
     }
   });
 });
@@ -1516,6 +1542,25 @@ describe('phaser-slim-keyboard-manager.cjs (R190 parity, POST_STEP leak closure 
       expect(kb._destroyed).toBe(true);
       expect(kb._booted).toBe(false);
     }
+
+    // 5. [R193-5 P2] KeyboardManager destroy() MUST detach all DOM listeners even if stopListeners() is overridden and throws
+    {
+      const dom = createDomEnv();
+      const SlimKb = loadModuleInDom(PHASER_SLIM_KEYBOARD_MANAGER, dom) as new (
+        m: MockInputManager,
+      ) => KeyboardManagerInstance;
+      const mgr = createMockInputManager(dom);
+      const kb = new SlimKb(mgr);
+      kb.boot();
+      expect(dom.totalLiveListeners()).toBe(2);
+
+      kb.stopListeners = () => {
+        throw new Error('kb-stop-boom');
+      };
+      expect(() => kb.destroy()).toThrow('kb-stop-boom');
+      expect(dom.totalLiveListeners()).toBe(0);
+      expect(mgr.game.events.totalListeners()).toBe(0);
+    }
   });
 });
 
@@ -1574,6 +1619,192 @@ describe('InputManager + slim Mouse/Touch/Keyboard integration & Vite slim-vs-fu
     expect(dom.totalLiveListeners()).toBe(0);
     expect(game.events.totalListeners()).toBe(0);
     expect(inputMgr.events.totalListeners()).toBe(0);
+  });
+
+  it('[R193-2 P1] InputManager.boot() guards duplicate/re-entrant boot, rolls back PRE_RENDER/DESTROY on throw or mid-boot destroy, and onTouchMove() guards re-entrant GAME_OVER destroy', () => {
+    const makeConfig = () => ({
+      inputKeyboard: true,
+      inputKeyboardEventTarget: null,
+      inputKeyboardCapture: [],
+      inputMouse: true,
+      inputMouseEventTarget: null,
+      inputMousePreventDefaultDown: true,
+      inputMousePreventDefaultUp: true,
+      inputMousePreventDefaultMove: true,
+      inputMousePreventDefaultWheel: false,
+      inputTouch: true,
+      inputTouchEventTarget: null,
+      inputTouchCapture: true,
+      inputActivePointers: 2,
+      inputSmoothFactor: 0,
+      inputWindowEvents: true,
+      autoFocus: false,
+      disableContextMenu: false,
+    });
+
+    type SlimInputMgr = {
+      _booted: boolean;
+      _booting: boolean;
+      _destroyed: boolean;
+      isOver: boolean;
+      pointers: Array<{ active: boolean; identifier: number; manager: unknown }>;
+      activePointer: unknown;
+      events: MiniEmitter;
+      boot(): void;
+      onTouchStart(e: unknown): void;
+      onTouchMove(e: unknown): void;
+      destroy(): void;
+    };
+
+    // (a) Duplicate boot() + re-entrant boot() from MANAGER_BOOT stays at 1x PRE_RENDER and 1x DESTROY
+    {
+      const dom = createDomEnv();
+      const SlimInputManager = loadModuleInDom(PHASER_SLIM_INPUT_MANAGER, dom) as new (
+        game: unknown,
+        config: unknown,
+      ) => SlimInputMgr;
+      const config = makeConfig();
+      const game = {
+        canvas: dom.canvas,
+        scale: { transformX: (x: number) => x, transformY: (y: number) => y },
+        config,
+        events: new MiniEmitter(),
+      };
+      const mgr = new SlimInputManager(game, config);
+      let managerBootCount = 0;
+      mgr.events.on(INPUT_EVENTS.MANAGER_BOOT, () => {
+        managerBootCount += 1;
+        mgr.boot(); // re-entrant while _booting === true
+      });
+
+      game.events.emit(GAME_EVENTS.BOOT);
+      mgr.boot(); // duplicate while _booted === true
+      expect(managerBootCount).toBe(1);
+      expect(mgr._booted).toBe(true);
+      expect(mgr._booting).toBe(false);
+      expect(game.events.listenerCount(GAME_EVENTS.PRE_RENDER)).toBe(1);
+      expect(game.events.listenerCount(GAME_EVENTS.DESTROY)).toBe(1);
+      mgr.destroy();
+      expect(mgr._booted).toBe(false);
+      expect(game.events.totalListeners()).toBe(0);
+      expect(dom.totalLiveListeners()).toBe(0);
+    }
+
+    // (b) Throw inside game.events.once(DESTROY) rolls back PRE_RENDER (and DESTROY) cleanly and allows retry
+    {
+      const dom = createDomEnv();
+      const SlimInputManager = loadModuleInDom(PHASER_SLIM_INPUT_MANAGER, dom) as new (
+        game: unknown,
+        config: unknown,
+      ) => SlimInputMgr;
+      const config = makeConfig();
+      const events = new MiniEmitter();
+      const origOnce = events.once.bind(events);
+      let failDestroyOnce = true;
+      events.once = (ev, fn, ctx) => {
+        origOnce(ev, fn, ctx);
+        if (ev === GAME_EVENTS.DESTROY && failDestroyOnce) {
+          failDestroyOnce = false;
+          throw new Error('destroy-once-boom');
+        }
+        return events;
+      };
+      const game = {
+        canvas: dom.canvas,
+        scale: { transformX: (x: number) => x, transformY: (y: number) => y },
+        config,
+        events,
+      };
+      const mgr = new SlimInputManager(game, config);
+
+      expect(() => events.emit(GAME_EVENTS.BOOT)).toThrow('destroy-once-boom');
+      expect(mgr._booted).toBe(false);
+      expect(mgr._booting).toBe(false);
+      expect(events.listenerCount(GAME_EVENTS.PRE_RENDER)).toBe(0);
+      expect(events.listenerCount(GAME_EVENTS.DESTROY)).toBe(0);
+
+      // Clean retry succeeds with 1x listeners
+      expect(() => mgr.boot()).not.toThrow();
+      expect(mgr._booted).toBe(true);
+      expect(events.listenerCount(GAME_EVENTS.PRE_RENDER)).toBe(1);
+      expect(events.listenerCount(GAME_EVENTS.DESTROY)).toBe(1);
+      mgr.destroy();
+      expect(events.totalListeners()).toBe(0);
+      expect(dom.totalLiveListeners()).toBe(0);
+    }
+
+    // (c) Re-entrant destroy() inside game.events.on(PRE_RENDER) BEFORE register runs rolls back PRE_RENDER
+    {
+      const dom = createDomEnv();
+      const SlimInputManager = loadModuleInDom(PHASER_SLIM_INPUT_MANAGER, dom) as new (
+        game: unknown,
+        config: unknown,
+      ) => SlimInputMgr;
+      const config = makeConfig();
+      const events = new MiniEmitter();
+      const game = {
+        canvas: dom.canvas,
+        scale: { transformX: (x: number) => x, transformY: (y: number) => y },
+        config,
+        events,
+      };
+      const mgr = new SlimInputManager(game, config);
+      events.onHook = (ev, _fn, _ctx, register) => {
+        if (ev === GAME_EVENTS.PRE_RENDER) {
+          mgr.destroy();
+        }
+        register();
+      };
+
+      expect(() => events.emit(GAME_EVENTS.BOOT)).not.toThrow();
+      expect(mgr._destroyed).toBe(true);
+      expect(mgr._booted).toBe(false);
+      expect(mgr._booting).toBe(false);
+      expect(events.totalListeners()).toBe(0);
+      expect(dom.totalLiveListeners()).toBe(0);
+    }
+
+    // (d) onTouchMove() re-entrant destroy() from GAME_OVER listener MUST NOT crash on pointer.touchmove() or resurrect activePointer
+    {
+      const dom = createDomEnv();
+      const SlimInputManager = loadModuleInDom(PHASER_SLIM_INPUT_MANAGER, dom) as new (
+        game: unknown,
+        config: unknown,
+      ) => SlimInputMgr;
+      const config = makeConfig();
+      const game = {
+        canvas: dom.canvas,
+        scale: { transformX: (x: number) => x, transformY: (y: number) => y },
+        scene: { getScenes: () => [] },
+        config,
+        events: new MiniEmitter(),
+      };
+      const mgr = new SlimInputManager(game, config);
+      game.events.emit(GAME_EVENTS.BOOT);
+
+      mgr.onTouchStart({
+        timeStamp: 10,
+        changedTouches: [{ identifier: 7, clientX: 10, clientY: 10, pageX: 10, pageY: 10 }],
+      });
+      mgr.isOver = false;
+      let gameOverCalls = 0;
+      mgr.events.on(INPUT_EVENTS.GAME_OVER, () => {
+        gameOverCalls += 1;
+        mgr.destroy();
+      });
+
+      expect(() =>
+        mgr.onTouchMove({
+          timeStamp: 20,
+          changedTouches: [{ identifier: 7, clientX: 12, clientY: 14, pageX: 12, pageY: 14 }],
+        }),
+      ).not.toThrow();
+      expect(gameOverCalls).toBe(1);
+      expect(mgr._destroyed).toBe(true);
+      expect(mgr.activePointer).toBeNull();
+      expect(mgr.pointers).toEqual([]);
+      expect(dom.totalLiveListeners()).toBe(0);
+    }
   });
 
   it('intercepts MouseManager, TouchManager, and KeyboardManager ONLY in slim mode (build & optimizeDeps) and leaves full mode untouched', async () => {

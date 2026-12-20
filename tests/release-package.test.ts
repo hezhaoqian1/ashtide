@@ -52,6 +52,7 @@ import {
   assertSafeBaseDir,
   hasWindowsReservedDeviceSegment,
   inspectPathColonAndReservedDevice,
+  resolveForPathPlatform,
   stripSharedBasePrefix,
   validateChromePath,
 } from '../tools/release/path-safety.ts';
@@ -1383,21 +1384,30 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       }
       expect(runChangelogCli(['--mode=release-notes', '--write=CONTEST.md'], repoDir)).toBe(0);
 
-      // [Audit R57 P2-1] POSIX ambientBaseDir containing ':' or 'aux' must NOT break valid relative/in-base writes on non-Windows,
+      // [R193-4 P2] runChangelogCli MUST validate projectRoot via assertSafeBaseDir in BOTH --write and stdout modes
+      for (const badRoot of ['', '   ', 'C:rel', '\\\\?\\C:\\tmp', '/tmp/\nevil'] as const) {
+        expect(
+          () => runChangelogCli(['--mode=release-notes', '--write=NOTES.md'], badRoot),
+          `runChangelogCli --write should reject projectRoot=${JSON.stringify(badRoot)}`,
+        ).toThrow(/Invalid baseDir/i);
+        expect(
+          () => runChangelogCli(['--mode=release-notes'], badRoot),
+          `runChangelogCli stdout should reject projectRoot=${JSON.stringify(badRoot)}`,
+        ).toThrow(/Invalid baseDir/i);
+      }
+
+      // [Audit R57 P2-1 + R193-3 P1] POSIX ambientBaseDir containing ':' or 'aux' must NOT break valid relative/in-base writes on non-Windows
+      // (including genuine POSIX paths passed directly without host resolve() wrapping!),
       // while user-supplied colons/reserved devices are still blocked on all OSes and ambient hazards remain blocked on win32
-      expect(() =>
-        assertSafeChangelogWritePath('NOTES.md', '/builds/org:ashtide', 'linux'),
-      ).not.toThrow();
-      expect(() =>
-        assertSafeChangelogWritePath('NOTES.md', '/tmp/aux/ashtide', 'linux'),
-      ).not.toThrow();
-      expect(() =>
-        assertSafeChangelogWritePath(
-          join(resolve('/builds/org:ashtide'), 'NOTES.md'),
-          '/builds/org:ashtide',
-          'linux',
-        ),
-      ).not.toThrow();
+      expect(assertSafeChangelogWritePath('NOTES.md', '/builds/org:ashtide', 'linux')).toBe(
+        '/builds/org:ashtide/NOTES.md',
+      );
+      expect(assertSafeChangelogWritePath('NOTES.md', '/tmp/aux/ashtide', 'linux')).toBe(
+        '/tmp/aux/ashtide/NOTES.md',
+      );
+      expect(
+        assertSafeChangelogWritePath('/builds/org:ashtide/NOTES.md', '/builds/org:ashtide', 'linux'),
+      ).toBe('/builds/org:ashtide/NOTES.md');
       expect(() =>
         assertSafeChangelogWritePath('plain.txt:ads', '/builds/org:ashtide', 'linux'),
       ).toThrow(/colon|alternate data stream/i);
@@ -1407,27 +1417,19 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(() =>
         assertSafeChangelogWritePath('../NUL', '/tmp/aux/ashtide', 'linux'),
       ).toThrow(/reserved device/i);
-      // [Audit R62 + R191-2 + R191-R5-1] Targeting ambientBaseDir itself MUST fail as a directory (not silently succeed),
+      // [Audit R62 + R191-2 + R191-R5-1 + R193-3] Targeting ambientBaseDir itself MUST fail as a directory (not silently succeed),
       // while strict ancestor or explicit leaf containing ':' / reserved device MUST still be rejected with colon/reserved error
       expect(() =>
-        assertSafeChangelogWritePath(
-          resolve('/builds/org:ashtide'),
-          '/builds/org:ashtide',
-          'linux',
-        ),
+        assertSafeChangelogWritePath('/builds/org:ashtide', '/builds/org:ashtide', 'linux'),
       ).toThrow(/path must refer to a file, not a directory/i);
       expect(() =>
-        assertSafeChangelogWritePath(resolve('/tmp/aux'), '/tmp/aux', 'linux'),
+        assertSafeChangelogWritePath('/tmp/aux', '/tmp/aux', 'linux'),
       ).toThrow(/path must refer to a file, not a directory/i);
       expect(() =>
-        assertSafeChangelogWritePath(
-          resolve('/builds/org:ashtide'),
-          '/builds/org:ashtide/ashtide',
-          'linux',
-        ),
+        assertSafeChangelogWritePath('/builds/org:ashtide', '/builds/org:ashtide/ashtide', 'linux'),
       ).toThrow(/colon|alternate data stream/i);
       expect(() =>
-        assertSafeChangelogWritePath(resolve('/tmp/aux'), '/tmp/aux/ashtide', 'linux'),
+        assertSafeChangelogWritePath('/tmp/aux', '/tmp/aux/ashtide', 'linux'),
       ).toThrow(/reserved device/i);
       expect(() =>
         assertSafeChangelogWritePath('NOTES.md', '/builds/org:ashtide', 'win32'),
@@ -1447,6 +1449,14 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(() =>
         assertSafeChangelogWritePath('C:\\repo\\ASHTIDE', 'C:\\repo\\ashtide', 'win32'),
       ).toThrow(/path must refer to a file, not a directory/i);
+
+      // [R193-R6-1 P2] Relative baseDir under platform='linux' on Windows MUST NOT corrupt via posix.resolve(cwd),
+      // and backslash segments under genuine POSIX base MUST stay POSIX without injecting a Windows drive letter
+      const relBaseOut = assertSafeChangelogWritePath('NOTES.md', 'relative-workspace', 'linux');
+      expect(relBaseOut).toBe(resolve('relative-workspace', 'NOTES.md'));
+      expect(resolveForPathPlatform('linux', '/builds/org:ashtide', 'sub\\NOTES.md')).toBe(
+        '/builds/org:ashtide/sub\\NOTES.md',
+      );
 
       // Unprivileged Windows junction / POSIX dir-symlink parent & leaf tests
       withTempDir('ashtide-rel-chg-outside-', (outsideDir) => {
@@ -4701,10 +4711,11 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
     expect(validateChromePath('/usr/bin/chromium', 'chromePath', undefined, 'linux')).toBe(
       '/usr/bin/chromium',
     );
-    const colonBaseChrome = join(resolve('/builds/org:ashtide'), 'bin', 'chromium');
+    const colonBaseChrome = '/builds/org:ashtide/bin/chromium';
     expect(
       validateChromePath(colonBaseChrome, 'chromePath', '/builds/org:ashtide', 'linux'),
     ).toBe(colonBaseChrome);
+    expect(assertSafeBaseDir('/builds/org:ashtide', 'linux')).toBe('/builds/org:ashtide');
 
     const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
