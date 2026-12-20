@@ -2865,5 +2865,15 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         ).rejects.toThrow(/symbolic link/i);
       }
     });
+
+    // 4. [R221-3 P1] Omitted ambientBaseDir with POSIX absolute target on foreign platform must not inherit Windows drive letter
+    expect(assertSafeOutputFilePath('/tmp/bench.json', undefined, 'linux')).toBe('/tmp/bench.json');
+    expect(assertSafeOutputFilePath('//tmp/bench.json', undefined, 'linux')).toBe('/tmp/bench.json');
+    expect(() => assertSafeOutputFilePath('/tmp/bad:ads.json', undefined, 'linux')).toThrow(
+      /colons/i,
+    );
+    expect(() => assertSafeOutputFilePath('/tmp/CON.json', undefined, 'linux')).toThrow(
+      /reserved device/i,
+    );
   });
 });

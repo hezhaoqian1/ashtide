@@ -136,6 +136,8 @@ function VisibilityHandler (game)
         cleanup();
         throw err;
     }
+
+    return cleaned ? undefined : cleanup;
 }
 
 module.exports = VisibilityHandler;

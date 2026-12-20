@@ -963,6 +963,140 @@ describe('Slim Core.Game, Core.CreateRenderer & GameObjects.MeasureText parity, 
       expect(slimRes.pendingDestroy).toBe(false);
     });
 
+    it('[R221-1 P1] tears down VisibilityHandler DOM/window listeners and CacheManager even when an earlier Events.DESTROY listener throws', () => {
+      const boom = new Error('earlier destroy listener boom');
+      const docListeners = new Map<string, Array<{ fn: (...args: unknown[]) => void; capture: boolean }>>();
+      const mockDocument: Record<string, unknown> = {
+        readyState: 'complete',
+        hidden: false,
+        body: createMockElement('body'),
+        getElementById: () => null,
+        addEventListener(type: string, fn: (...args: unknown[]) => void, capture = false) {
+          const list = docListeners.get(type) ?? [];
+          list.push({ fn, capture: Boolean(capture) });
+          docListeners.set(type, list);
+        },
+        removeEventListener(type: string, fn: (...args: unknown[]) => void, capture = false) {
+          const list = docListeners.get(type);
+          if (!list) return;
+          const kept = list.filter((e) => e.fn !== fn || e.capture !== Boolean(capture));
+          if (kept.length === 0) docListeners.delete(type);
+          else docListeners.set(type, kept);
+        },
+      };
+      const mockWindow: Record<string, unknown> = {
+        onblur: null,
+        onfocus: null,
+        focus: () => undefined,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      };
+      const canvasPool = createMockCanvasPool();
+      const deviceStub = { os: { cordova: false } };
+      const realSlimVisibility = loadCjsModule(
+        resolve(CONFIG_ROOT, 'tools/release/phaser-slim-visibility-handler.cjs'),
+        {
+          globals: { document: mockDocument, window: mockWindow },
+          overrides: { 'phaser/src/core/events/index.js': CORE_EVENTS },
+        },
+      );
+      const realSlimCache = loadCjsModule(
+        resolve(CONFIG_ROOT, 'tools/release/phaser-slim-cache-manager.cjs'),
+      );
+
+      function StubConfig(this: Record<string, unknown>) {
+        this.parent = undefined;
+        this.domCreateContainer = false;
+        this.sceneConfig = [];
+        this.fps = {};
+        this.autoFocus = false;
+        this.renderType = PHASER_CONST.HEADLESS;
+        this.preBoot = () => undefined;
+        this.postBoot = () => undefined;
+      }
+      function StubManager(this: Record<string, unknown>, game: unknown) {
+        this.game = game;
+      }
+      function StubTextureManager(this: Record<string, unknown>, game: GameInstanceLike) {
+        const em = new MiniEmitter();
+        this.on = em.on.bind(em);
+        this.once = em.once.bind(em);
+        this.off = em.off.bind(em);
+        this.emit = em.emit.bind(em);
+        this.game = game;
+        game.events.once(CORE_EVENTS.BOOT, () => em.emit(TEXTURE_EVENTS.READY));
+      }
+      function StubTimeStep(this: Record<string, unknown>) {
+        this.start = () => undefined;
+        this.destroy = () => undefined;
+      }
+      function StubScale(this: Record<string, unknown>, game: unknown) {
+        this.game = game;
+        this.preBoot = () => undefined;
+        this.destroy = () => {
+          this.game = null;
+        };
+      }
+      function StubScene(this: Record<string, unknown>) {
+        this.destroy = () => undefined;
+      }
+
+      const SlimGame = loadCjsModule(PHASER_SLIM_GAME, {
+        globals: { document: mockDocument, window: mockWindow },
+        overrides: {
+          'eventemitter3': MiniEmitter,
+          'phaser/src/events/EventEmitter.js': MiniEmitter,
+          'phaser/src/animations/AnimationManager.js': StubManager,
+          'phaser/src/cache/CacheManager.js': realSlimCache,
+          'phaser/src/display/canvas/CanvasPool.js': canvasPool,
+          'phaser/src/core/Config.js': StubConfig,
+          'phaser/src/core/CreateRenderer.js': () => undefined,
+          'phaser/src/data/DataManager.js': StubManager,
+          'phaser/src/device/index.js': deviceStub,
+          'phaser/src/input/InputManager.js': StubManager,
+          'phaser/src/plugins/PluginCache.js': { hasCore: () => true },
+          'phaser/src/plugins/PluginManager.js': StubManager,
+          'phaser/src/scale/ScaleManager.js': StubScale,
+          'phaser/src/scene/SceneManager.js': StubScene,
+          'phaser/src/textures/TextureManager.js': StubTextureManager,
+          'phaser/src/core/TimeStep.js': StubTimeStep,
+          'phaser/src/core/VisibilityHandler.js': realSlimVisibility,
+        },
+      }) as new (cfg?: Record<string, unknown>) => GameInstanceLike;
+
+      // Register a throwing DESTROY listener BEFORE VisibilityHandler (and prepend ahead of CacheManager)
+      const game = new SlimGame({});
+      expect(docListeners.get('visibilitychange')?.length).toBe(1);
+      expect(typeof mockWindow.onblur).toBe('function');
+      expect(typeof mockWindow.onfocus).toBe('function');
+      expect(game.cache.game).toBe(game);
+
+      const destroyList = game.events.listeners.get(CORE_EVENTS.DESTROY) ?? [];
+      destroyList.unshift({
+        fn: () => {
+          throw boom;
+        },
+        ctx: undefined,
+        once: true,
+      });
+      game.events.listeners.set(CORE_EVENTS.DESTROY, destroyList);
+
+      game.destroy(true);
+      let caught: unknown = null;
+      try {
+        game.step(0, 0);
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBe(boom);
+      expect(docListeners.get('visibilitychange')?.length ?? 0).toBe(0);
+      expect(mockWindow.onblur).toBeNull();
+      expect(mockWindow.onfocus).toBeNull();
+      expect(game.cache.game).toBeNull();
+      expect(game.cache.json).toBeNull();
+    });
+
     it('proves slim runDestroy is idempotent & re-entrancy safe, aborts pre-boot & in-boot destroy cleanly, and guards all post-destroy calls', () => {
       // A. Repeat & re-entrant runDestroy (stock crashes on repeat loop.destroy)
       const hStock = createGameHarness(false, { autoTexturesReadyOnBoot: true });

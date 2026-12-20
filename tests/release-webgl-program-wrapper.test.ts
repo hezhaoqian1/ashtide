@@ -66,7 +66,8 @@ type GlMethodName =
   | 'getProgramInfoLog'
   | 'useProgram'
   | 'deleteShader'
-  | 'deleteProgram';
+  | 'deleteProgram'
+  | 'isProgram';
 
 interface MockGlOptions {
   contextLost?: boolean;
@@ -77,6 +78,7 @@ interface MockGlOptions {
   fragmentInfoLog?: string;
   programInfoLog?: string;
   omitDetachShader?: boolean;
+  omitIsProgram?: boolean;
   returnNullProgram?: boolean;
   returnNullShaderOnCall?: number;
   hooks?: Partial<Record<GlMethodName, (callCount: number, args: readonly unknown[]) => void>>;
@@ -102,6 +104,7 @@ interface MockWebGLContext {
   useProgram(program: MockProgramHandle | null): void;
   deleteShader(shader: MockShaderHandle | null): void;
   deleteProgram(program: MockProgramHandle | null): void;
+  isProgram?: (program: MockProgramHandle | null) => boolean;
 }
 
 interface MockGlHarness {
@@ -205,6 +208,7 @@ function createMockGl(options: MockGlOptions = {}): MockGlHarness {
     useProgram: 0,
     deleteShader: 0,
     deleteProgram: 0,
+    isProgram: 0,
   };
 
   const state = {
@@ -379,6 +383,13 @@ function createMockGl(options: MockGlOptions = {}): MockGlHarness {
         program.attached.delete(shader);
         detachedPairs.push({ program, shader });
       }
+    };
+  }
+
+  if (!options.omitIsProgram) {
+    gl.isProgram = function isProgram(program: MockProgramHandle | null): boolean {
+      track(this, 'isProgram', [program]);
+      return !state.contextLost && Boolean(program && liveProgramSet.has(program));
     };
   }
 
@@ -851,6 +862,47 @@ describe('phaser-slim-webgl-program-wrapper.cjs (R180-A GPU shader/program leak 
       wrapper.destroy();
       expect(harness.livePrograms()).toBe(0);
       expect(harness.liveShaders()).toBe(0);
+    });
+
+    it('[R221-5 P2] deletes the prior live WebGLProgram on repeat createResource() and handles re-entrant destroy() inside deleteProgram(prev)', () => {
+      for (const omitIsProgram of [false, true]) {
+        const harness = createMockGl({ omitIsProgram });
+        const wrapper = new SlimWebGLProgramWrapper(harness.gl, VERT_SRC, FRAG_SRC);
+        const firstProgram = wrapper.webGLProgram;
+        expect(firstProgram).not.toBeNull();
+        expect(harness.livePrograms()).toBe(1);
+
+        // Repeat live-context createResource() MUST delete firstProgram -> 1 live, 0 leaked
+        wrapper.createResource();
+        expect(wrapper.webGLProgram).not.toBe(firstProgram);
+        expect(wrapper.webGLProgram).toBe(harness.createdPrograms[1]);
+        expect(harness.createdPrograms).toHaveLength(2);
+        expect(harness.deletedPrograms).toEqual([firstProgram]);
+        expect(harness.livePrograms()).toBe(1);
+        expect(harness.liveShaders()).toBe(0);
+
+        wrapper.destroy();
+        expect(harness.livePrograms()).toBe(0);
+        expect(harness.deletedPrograms).toHaveLength(2);
+      }
+
+      // Re-entrant destroy() triggered inside gl.deleteProgram(prev) must leave 0 live programs with zero double-deletes
+      let wrapperRef: MockWebGLProgramWrapperInstance | null = null;
+      const reentrant = createMockGl({
+        hooks: {
+          deleteProgram(callCount) {
+            if (callCount === 1) {
+              wrapperRef?.destroy();
+            }
+          },
+        },
+      });
+      wrapperRef = new SlimWebGLProgramWrapper(reentrant.gl, VERT_SRC, FRAG_SRC);
+      wrapperRef.createResource();
+      expect(wrapperRef.webGLProgram).toBeNull();
+      expect(wrapperRef.gl).toBeNull();
+      expect(reentrant.livePrograms()).toBe(0);
+      expect(reentrant.deletedPrograms).toHaveLength(2);
     });
 
     it('skips cleanup GL calls if context is lost mid-compile and handles null createProgram safely', () => {

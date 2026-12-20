@@ -52,6 +52,7 @@ import {
   assertSafeBaseDir,
   hasWindowsReservedDeviceSegment,
   inspectPathColonAndReservedDevice,
+  relativeForPathPlatform,
   resolveForPathPlatform,
   stripSharedBasePrefix,
   validateChromePath,
@@ -4937,6 +4938,69 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         expect(linkedZipReport.buildInfo).toBeNull();
         expect(linkedZipReport.errors.some((e) => /symbolic link/i.test(e))).toBe(true);
       }
+    });
+  });
+
+  it('[R221-3 P1] resolveForPathPlatform/relativeForPathPlatform preserve POSIX absolute targets on Windows host when baseDir is omitted', () => {
+    expect(resolveForPathPlatform('linux', 'D:\\repo', '/tmp/notes.md')).toBe('/tmp/notes.md');
+    expect(resolveForPathPlatform('linux', 'D:\\repo', '//tmp/notes.md')).toBe('/tmp/notes.md');
+    expect(resolveForPathPlatform('linux', 'D:\\repo', '/tmp', 'sub/notes.md')).toBe(
+      '/tmp/sub/notes.md',
+    );
+    expect(relativeForPathPlatform('linux', 'D:\\repo', '/tmp/notes.md')).toBe('/tmp/notes.md');
+    expect(assertSafeChangelogWritePath('/tmp/notes.md', undefined, 'linux')).toBe('/tmp/notes.md');
+    expect(assertSafeChangelogWritePath('//tmp/notes.md', undefined, 'linux')).toBe('/tmp/notes.md');
+    expect(validateChromePath('/usr/bin/chromium', 'chromePath', undefined, 'linux')).toBe(
+      '/usr/bin/chromium',
+    );
+
+    // Hazardous colons & Windows reserved device names remain blocked on POSIX target
+    expect(() => assertSafeChangelogWritePath('/tmp/bad:ads.md', undefined, 'linux')).toThrow(
+      /colons/i,
+    );
+    expect(() => assertSafeChangelogWritePath('/tmp/CON.md', undefined, 'linux')).toThrow(
+      /reserved device/i,
+    );
+    expect(() => validateChromePath('/usr/bin/CON', 'chromePath', undefined, 'linux')).toThrow(
+      /reserved device/i,
+    );
+  });
+
+  it('[R221-4 P1] extractZipSafe refuses symlink/junction and non-directory ancestors under destDir', () => {
+    withTempDir('ashtide-r221-4-zip-ancestor-', (tmpDir) => {
+      const baseDir = join(tmpDir, 'base');
+      const outsideVictim = join(tmpDir, 'outside-victim');
+      const outsideExistingSub = join(outsideVictim, 'existing-sub');
+      mkdirSync(baseDir, { recursive: true });
+      mkdirSync(outsideExistingSub, { recursive: true });
+
+      const linkDir = join(baseDir, 'link');
+      symlinkSync(outsideVictim, linkDir, process.platform === 'win32' ? 'junction' : 'dir');
+
+      const plainFile = join(baseDir, 'plain-file');
+      writeFileSync(plainFile, 'not a dir', 'utf8');
+
+      const validZip = createDeterministicZip(
+        [{ path: 'index.html', data: TEXT_ENCODER.encode('<html>ok</html>') }],
+        { mtimeEpochSec: 1_740_000_000 },
+      );
+
+      // 1. Non-existent leaf under symlink/junction ancestor must fail and NEVER create outside directory
+      expect(() => extractZipSafe(validZip, 'link/unpacked', { baseDir })).toThrow(
+        /symbolic link/i,
+      );
+      expect(existsSync(join(outsideVictim, 'unpacked'))).toBe(false);
+
+      // 2. Existing leaf directory under symlink/junction ancestor must also fail without writing outside
+      expect(() => extractZipSafe(validZip, 'link/existing-sub', { baseDir })).toThrow(
+        /symbolic link/i,
+      );
+      expect(existsSync(join(outsideExistingSub, 'index.html'))).toBe(false);
+
+      // 3. Regular file ancestor must fail cleanly
+      expect(() => extractZipSafe(validZip, 'plain-file/unpacked', { baseDir })).toThrow(
+        /non-directory/i,
+      );
     });
   });
 });

@@ -1,6 +1,7 @@
 /// <reference path="./node-env.d.ts" />
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import {
   assertSafeBaseDir,
@@ -745,6 +746,102 @@ export function extractZipSafe(
       `Invalid ZIP extract destination "${trimmedDest}": forbidden colon/ADS or Windows reserved device segment (${destHazard})`,
     );
   }
+  // Walk upward through existing ancestors to block symlink/junction traversal and file-as-parent
+  // Run before lstatSync(resolvedDest) and step past ENOENT/ENOTDIR so nested paths under a regular
+  // file produce a deterministic non-directory ancestor error on both Windows and POSIX.
+  const normKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const isSameOrAncestorPath = (ancestor: string, target: string): boolean => {
+    const a = normKey(resolve(ancestor));
+    const t = normKey(resolve(target));
+    if (a === t) {
+      return true;
+    }
+    const rel = relative(a, t);
+    return (
+      rel.length > 0 &&
+      rel !== '..' &&
+      !rel.startsWith('../') &&
+      !rel.startsWith('..\\') &&
+      !isAbsolute(rel)
+    );
+  };
+  const isStrictDescendantOf = (base: string, candidate: string): boolean =>
+    normKey(resolve(base)) !== normKey(resolve(candidate)) && isSameOrAncestorPath(base, candidate);
+  const rawTmp = tmpdir();
+  const sysTmp =
+    isAbsolute(rawTmp) &&
+    !WINDOWS_DEVICE_PREFIX_REGEX.test(rawTmp) &&
+    !WINDOWS_DRIVE_RELATIVE_REGEX.test(rawTmp)
+      ? resolve(rawTmp)
+      : null;
+  const cwdPath = resolve(process.cwd());
+  let realCwd = cwdPath;
+  try {
+    realCwd = realpathSync(cwdPath);
+  } catch {
+    realCwd = cwdPath;
+  }
+  let realBaseDir = resolvedBaseDir;
+  try {
+    realBaseDir = realpathSync(resolvedBaseDir);
+  } catch {
+    realBaseDir = resolvedBaseDir;
+  }
+  const darwinSystemLinks =
+    process.platform === 'darwin' ? new Set(['/tmp', '/var', '/etc']) : null;
+  const isAmbientSystemPrefix = (p: string): boolean => {
+    if (darwinSystemLinks !== null && darwinSystemLinks.has(p)) {
+      return true;
+    }
+    if (
+      isSameOrAncestorPath(p, cwdPath) ||
+      isSameOrAncestorPath(p, realCwd) ||
+      isSameOrAncestorPath(p, resolvedBaseDir) ||
+      isSameOrAncestorPath(p, realBaseDir)
+    ) {
+      return true;
+    }
+    if (
+      sysTmp !== null &&
+      isSameOrAncestorPath(p, sysTmp) &&
+      !isStrictDescendantOf(cwdPath, p) &&
+      !isStrictDescendantOf(realCwd, p) &&
+      !isStrictDescendantOf(resolvedBaseDir, p) &&
+      !isStrictDescendantOf(realBaseDir, p)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  let probe = dirname(resolvedDest);
+  while (true) {
+    let ancestorStat: ReturnType<typeof lstatSync> | null = null;
+    try {
+      ancestorStat = lstatSync(probe);
+    } catch (err) {
+      const code = (err as { readonly code?: unknown } | null)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        throw err;
+      }
+      ancestorStat = null;
+    }
+    if (ancestorStat !== null) {
+      if (ancestorStat.isSymbolicLink()) {
+        if (!isAmbientSystemPrefix(probe)) {
+          throw new Error(`Refusing to extract ZIP through symbolic link ancestor: ${probe}`);
+        }
+      } else if (!ancestorStat.isDirectory()) {
+        throw new Error(`Refusing to extract ZIP under non-directory ancestor: ${probe}`);
+      }
+    }
+    const parent = dirname(probe);
+    if (parent === probe) {
+      break;
+    }
+    probe = parent;
+  }
+
   let destStat: ReturnType<typeof lstatSync> | null = null;
   try {
     destStat = lstatSync(resolvedDest);

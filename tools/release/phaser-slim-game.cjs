@@ -135,7 +135,7 @@ function Game (config)
     var s = this;
     var c = s.config = new Config(config);
 
-    s.renderer = s.domContainer = s.canvas = s.context = s.sound = s._c = null;
+    s.renderer = s.domContainer = s.canvas = s.context = s.sound = s._c = s._v = null;
     s.isBooted = s.isRunning = s.pendingDestroy = s.removeCanvas = s.noReturn = s.hasFocus = s.isPaused = false;
     s._d = s._r = 0;
 
@@ -205,7 +205,7 @@ Game.prototype = {
         s.loop.start((s.renderer ? s.step : s.headlessStep).bind(s));
         if (halt(s)) return;
 
-        VisibilityHandler(s);
+        s._v = VisibilityHandler(s) || null;
         if (halt(s)) return;
 
         var ev = s.events;
@@ -300,7 +300,8 @@ Game.prototype = {
         var rm = (o) => o?.parentNode && run(o.parentNode.removeChild, o.parentNode, o);
         var ev = s.events;
         var c = s._c;
-        s._c = null;
+        var v = s._v;
+        s._c = s._v = null;
 
         try
         {
@@ -314,7 +315,9 @@ Game.prototype = {
                 run(ev.removeAllListeners, ev);
             }
 
-            for (var m of [ s.plugins, s.anims, s.textures, s.input, s.scale ])
+            run(v);
+
+            for (var m of [ s.cache, s.plugins, s.anims, s.textures, s.input, s.scale ])
             {
                 if (m?.game && m.destroy) kill(m);
             }

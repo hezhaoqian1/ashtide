@@ -82,8 +82,17 @@ var CanvasRenderer = new Class({
     {
         var game = this.game;
 
-        game.events.once(GameEvents.BOOT, this.onGameBoot, this);
-        game.textures.once(TextureEvents.READY, this.boot, this);
+        try
+        {
+            game.events.once(GameEvents.BOOT, this.onGameBoot, this);
+            game.textures.once(TextureEvents.READY, this.boot, this);
+        }
+        catch (err)
+        {
+            try { this.destroy(); } catch (_e) {}
+
+            throw err;
+        }
     },
 
     onGameBoot ()
