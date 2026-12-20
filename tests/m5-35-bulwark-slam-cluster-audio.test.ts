@@ -1486,23 +1486,36 @@ describe('M5-35 #39 bulwark_slam large-cluster (hitCount >= 6) seismic-barrier h
         h.engine.dispose();
       }
 
-      // Equal hitCount=7: non-finite (-1) and non-positive (0) radiusPx both lose to valid positive radiusPx=70
+      // Equal hitCount=7: non-finite (-1) and non-positive (0) radiusPx both lose to valid positive radiusPx=70 in BOTH orders
       for (const badRadius of [Number.NaN, Number.POSITIVE_INFINITY, 0, -25] as const) {
-        const h = createUnlockedHarness({ seed: 0x535509 });
-        h.engine.consumeSimEvents([
-          makeBulwarkSlamEvent({ x: 110, radiusPx: badRadius, hitCount: 7 }),
-          makeBulwarkSlamEvent({ x: 420, radiusPx: 70, hitCount: 7 }),
-        ]);
-        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
-        expect(snap.oscs.length).toBe(3);
         const direct = captureIsolated((e) => {
           e.setNextVoicePanFromX(420);
           return e.playBulwarkSlam(70, 7);
         }, 0x535509);
-        expect(await sha256Json(snap), `badRadius=${String(badRadius)}`).toBe(
-          await sha256Json(direct.snap),
-        );
-        h.engine.dispose();
+        const expectedSha = await sha256Json(direct.snap);
+        for (const [ord, batch] of [
+          [
+            'bad-first',
+            [
+              makeBulwarkSlamEvent({ x: 110, radiusPx: badRadius, hitCount: 7 }),
+              makeBulwarkSlamEvent({ x: 420, radiusPx: 70, hitCount: 7 }),
+            ],
+          ],
+          [
+            'good-first',
+            [
+              makeBulwarkSlamEvent({ x: 420, radiusPx: 70, hitCount: 7 }),
+              makeBulwarkSlamEvent({ x: 110, radiusPx: badRadius, hitCount: 7 }),
+            ],
+          ],
+        ] as const) {
+          const h = createUnlockedHarness({ seed: 0x535509 });
+          h.engine.consumeSimEvents(batch);
+          const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+          expect(snap.oscs.length).toBe(3);
+          expect(await sha256Json(snap), `badRadius=${String(badRadius)} (${ord})`).toBe(expectedSha);
+          h.engine.dispose();
+        }
       }
     });
 
@@ -1680,6 +1693,56 @@ describe('M5-35 #39 bulwark_slam large-cluster (hitCount >= 6) seismic-barrier h
         internal.blkHits = 8;
         h.engine.dispose();
         expect(internal.blkHits).toBe(0);
+      }
+
+      // (viii) [Audit R60 #5 P2] Throwing spy inside consumeSimEvents clears blkHits in finally
+      {
+        const h = createUnlockedHarness({ seed: 0x535590 });
+        const spy = vi.spyOn(h.engine, 'playBulwarkSlam').mockImplementation(() => {
+          throw new Error('simulated bulwark spy error');
+        });
+        expect(() =>
+          h.engine.consumeSimEvents([makeBulwarkSlamEvent({ radiusPx: 175, hitCount: 9 })]),
+        ).toThrow('simulated bulwark spy error');
+        spy.mockRestore();
+        expect((h.engine as unknown as { blkHits: number }).blkHits).toBe(0);
+        expect(h.engine.playBulwarkSlam(145)).toBe(true);
+        expect(await sha256Json(sliceVoiceSnapshot(h.ctx, true, 0, 0, 0))).toBe(expectedBaselineSha);
+        h.engine.dispose();
+      }
+
+      // (ix) Direct 2-arg override (hitCount=0) overrides & clears pre-seeded blkHits
+      {
+        const h = createUnlockedHarness({ seed: 0x535590 });
+        const internal = h.engine as unknown as { blkHits: number };
+        internal.blkHits = 9;
+        expect(h.engine.playBulwarkSlam(145, 0)).toBe(true);
+        expect(internal.blkHits).toBe(0);
+        expect(await sha256Json(sliceVoiceSnapshot(h.ctx, true, 0, 0, 0))).toBe(expectedBaselineSha);
+        h.engine.dispose();
+      }
+
+      // (x) Direct muted / throttled / locked playBulwarkSlam clears pre-seeded blkHits before early return
+      {
+        const h = createUnlockedHarness({ seed: 0x535527 });
+        const internal = h.engine as unknown as { blkHits: number };
+        h.engine.setMuted(true);
+        internal.blkHits = 9;
+        expect(h.engine.playBulwarkSlam(145)).toBe(false);
+        expect(internal.blkHits).toBe(0);
+        h.engine.setMuted(false);
+        expect(h.engine.playBulwarkSlam(145)).toBe(true);
+        internal.blkHits = 9;
+        expect(h.engine.playBulwarkSlam(145)).toBe(false);
+        expect(internal.blkHits).toBe(0);
+        h.engine.dispose();
+
+        const lockedCtx = new MockAudioContext(44100);
+        const lockedEng = new ProceduralSoundEngine({ contextFactory: () => lockedCtx, seed: 0x535528 });
+        (lockedEng as unknown as { blkHits: number }).blkHits = 9;
+        expect(lockedEng.playBulwarkSlam(145)).toBe(false);
+        expect((lockedEng as unknown as { blkHits: number }).blkHits).toBe(0);
+        lockedEng.dispose();
       }
     });
   });

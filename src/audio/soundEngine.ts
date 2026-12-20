@@ -5581,7 +5581,7 @@ export class ProceduralSoundEngine {
         T_TRI,
         620 + clusterNorm * 140,
         280 + clusterNorm * 60,
-        (0.115 + clusterNorm * 0.03) * durScale,
+        (0.098 + clusterNorm * 0.022) * durScale,
         0.002,
         (0.068 + clusterNorm * 0.032) * gainScale,
         F_BP,

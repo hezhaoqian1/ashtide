@@ -40594,10 +40594,13 @@ export class AshtideScene extends Phaser.Scene {
           resetFillStyleBatch(batch);
           continue;
         }
-        // [R31 #1 P0] Reject corrupted non-finite or zero-velocity projectiles cleanly (0 fillStyle, 0 tris)
+        // [R31 #1 P0 + R60 #2 P2] Reject corrupted non-finite, out-of-range radius, or zero-velocity projectiles cleanly (0 fillStyle, 0 tris)
         if (
           !Number.isFinite(px) ||
           !Number.isFinite(py) ||
+          !Number.isFinite(p.radius) ||
+          p.radius < 0 ||
+          p.radius > 2048 ||
           !Number.isFinite(p.vx) ||
           !Number.isFinite(p.vy) ||
           (p.vx === 0 && p.vy === 0)

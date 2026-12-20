@@ -972,6 +972,83 @@ describe('M5-33: cinderlob / #27 Persistent Burn Zone Fresh-Impact Incandescent 
     expect((toneBody.match(/Math\.(sin|cos|tan|atan2)\s*\(/g) ?? []).length, '0 extra trig in fillBurnZoneVisualTone').toBe(1);
     expect(drawBody).not.toContain('resolveBurnZoneVisualTone(');
     expect(drawBody).not.toMatch(/\bnew\s+[A-Za-z_$]/);
+
+    // 2F. [Audit R60 #3 P2] drawBurnZone backing pass skips fillBurnZoneVisualTone/pulse trig, foreground avoids duplicate Math.sin,
+    // and fillBurnZoneVisualTone skips dead Flash-OFF lerpColorHex calls
+    expect(drawBody, 'R60-3 drawBurnZone has 0 duplicate BURN_ZONE_PULSE_HZ Math.sin').not.toContain(
+      'BURN_ZONE_PULSE_HZ',
+    );
+    expect(toneBody, 'R60-3 fillBurnZoneVisualTone gates Flash lerps on effFlash > 0').toContain('effFlash > 0');
+    expect(toneBody).not.toContain('out.rimColor = lerpColorHex(rimSteady, rimFlash, effFlash);');
+    const sinSpy = vi.spyOn(Math, 'sin');
+    try {
+      const gBackOff = new StrictWebGLSpy();
+      sinSpy.mockClear();
+      drawBurnZone(
+        gBackOff,
+        { x: 270, y: 360, radius: 70, remainingTicks: 156, maxTicks: 156 },
+        false,
+        0,
+        420,
+        undefined,
+        false,
+        'backing',
+      );
+      const backSinOff = sinSpy.mock.calls.length;
+
+      const gBackOn = new StrictWebGLSpy();
+      sinSpy.mockClear();
+      drawBurnZone(
+        gBackOn,
+        { x: 270, y: 360, radius: 70, remainingTicks: 156, maxTicks: 156 },
+        true,
+        1,
+        420,
+        undefined,
+        false,
+        'backing',
+      );
+      const backSinOn = sinSpy.mock.calls.length;
+      expect(backSinOn, 'R60-3 backing pass executes 0 pulse Math.sin even when flashVisible=true').toBe(backSinOff);
+      expect(gBackOn.triangles, 'R60-3 backing pass output identical regardless of flashVisible').toEqual(
+        gBackOff.triangles,
+      );
+
+      const gBothOff = new StrictWebGLSpy();
+      sinSpy.mockClear();
+      drawBurnZone(
+        gBothOff,
+        { x: 270, y: 360, radius: 70, remainingTicks: 156, maxTicks: 156 },
+        false,
+        0,
+        420,
+        undefined,
+        false,
+        'both',
+      );
+      const bothSinOff = sinSpy.mock.calls.length;
+
+      const gBothOn = new StrictWebGLSpy();
+      sinSpy.mockClear();
+      drawBurnZone(
+        gBothOn,
+        { x: 270, y: 360, radius: 70, remainingTicks: 156, maxTicks: 156 },
+        true,
+        1,
+        420,
+        undefined,
+        false,
+        'both',
+      );
+      const bothSinOn = sinSpy.mock.calls.length;
+      // Exact delta = 1 pulse sin + 5 orbiting-spark flicker sins = 6 (was 7 before R60-3 duplicate-sin fix)
+      expect(
+        bothSinOn - bothSinOff,
+        'R60-3 both pass computes 1 pulse Math.sin + 5 spark-flicker Math.sins = 6 (0 duplicate pulse sin)',
+      ).toBe(6);
+    } finally {
+      sinSpy.mockRestore();
+    }
   });
 
   it('3. enforces WCAG 1.4.11 >= 3.05:1 (float & 8-bit), 101-step Flash monotonicity (0 float & 0 8-bit inversions, smooth 0%->1% dL < 0.02) over bare asphalt + 1x/2x Bulwark peak/trough, fail-closed Flash, and audit-r22 underlay CR >= 3.0', () => {
