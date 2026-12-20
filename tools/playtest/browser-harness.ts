@@ -12,6 +12,7 @@ import {
   EXPANSION_CARD_BY_ID,
   getAnyKnownCardDef,
 } from '../../src/data/cardsExpansion.ts';
+import { TIDEBRINGER_BY_ID } from '../../src/data/tidebringers.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
 import { TURRET_BY_ID } from '../../src/data/turrets.ts';
 import type { TurretId } from '../../src/data/types.ts';
@@ -153,6 +154,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const turretBaseCoolRate: Record<string, number> = {};
   const turretBaseArmorShred: Record<string, number> = {};
   const turretBasePierceArmorShredRamp: Record<string, number> = {};
+  const turretBaseRange: Record<string, number> = {};
   for (let i = 0; i < turretIdsSorted.length; i += 1) {
     const tid = turretIdsSorted[i] as TurretId | undefined;
     if (!tid) {
@@ -167,6 +169,20 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     turretBaseCoolRate[tid] = turret.stats.coolPerSec;
     turretBaseArmorShred[tid] = turret.stats.armorShred;
     turretBasePierceArmorShredRamp[tid] = turret.stats.pierceArmorShredRamp;
+    turretBaseRange[tid] = turret.stats.range;
+  }
+  const tidebringerIdsSorted = Object.keys(TIDEBRINGER_BY_ID).sort();
+  const tidebringerPhaseHpThresholdRatios: Record<string, readonly number[]> = {};
+  for (let i = 0; i < tidebringerIdsSorted.length; i += 1) {
+    const tbId = tidebringerIdsSorted[i] as keyof typeof TIDEBRINGER_BY_ID | undefined;
+    if (!tbId) {
+      continue;
+    }
+    const def = TIDEBRINGER_BY_ID[tbId];
+    if (!def || !Array.isArray(def.phases)) {
+      continue;
+    }
+    tidebringerPhaseHpThresholdRatios[tbId] = def.phases.map((p) => p.hpThresholdRatio);
   }
   const scorchWakeAffix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
   const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
@@ -404,6 +420,20 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
           terminalExec.maxStartingPierceLeft >= 0
           ? Math.min(10, Math.trunc(terminalExec.maxStartingPierceLeft)) || 0
           : 10
+        : 2,
+    terminalKillPierceRefund:
+      terminalExec?.kind === 'terminal_pierce_execution' &&
+      typeof terminalExec.killPierceRefund === 'number' &&
+      Number.isFinite(terminalExec.killPierceRefund) &&
+      terminalExec.killPierceRefund >= 1
+        ? Math.min(100, Math.trunc(terminalExec.killPierceRefund))
+        : 2,
+    terminalMaxRefundsPerProjectile:
+      terminalExec?.kind === 'terminal_pierce_execution' &&
+      typeof terminalExec.maxRefundsPerProjectile === 'number' &&
+      Number.isFinite(terminalExec.maxRefundsPerProjectile) &&
+      terminalExec.maxRefundsPerProjectile >= 0
+        ? Math.min(100, Math.trunc(terminalExec.maxRefundsPerProjectile)) || 0
         : 2,
     emergencyBulkheadPostTriggerCoolMult:
       bulkhead?.kind === 'emergency_bulkhead_last_stand'
@@ -664,6 +694,8 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     turretBaseCoolRate,
     turretBaseArmorShred,
     turretBasePierceArmorShredRamp,
+    turretBaseRange,
+    tidebringerPhaseHpThresholdRatios,
     cardConflicts: buildCardConflictMap(fullCardCatalog),
     cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };
