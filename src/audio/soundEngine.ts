@@ -1303,6 +1303,7 @@ export class ProceduralSoundEngine {
   private qchHits = 0;
   private frnHits = 0;
   private grvHits = 0;
+  private vabHits = 0;
 
   private isUnlocked = false;
   private unlTok = 0;
@@ -2204,6 +2205,16 @@ export class ProceduralSoundEngine {
     let bestGravityRadius = Number.NaN;
     let bestGravityRadiusRank = -1;
     let bestGravityX = Number.NaN;
+    let hasVolatileTurret = false;
+    let bestVolatileTurretHitCount = 0;
+    let bestVolatileTurretRadius = Number.NaN;
+    let bestVolatileTurretRadiusRank = -1;
+    let bestVolatileTurretX = Number.NaN;
+    let hasVolatileNorm = false;
+    let bestVolatileNormHitCount = 0;
+    let bestVolatileNormRadius = Number.NaN;
+    let bestVolatileNormRadiusRank = -1;
+    let bestVolatileNormX = Number.NaN;
     let bossInterruptVariantRank: 0 | 1 | 2 | 3 = 0;
     let hasBossInterruptBackfireShield = false;
     let maxBossInterruptBackfireShield = 0;
@@ -2836,12 +2847,66 @@ export class ProceduralSoundEngine {
             );
             coalesceSlot(sc, 10, event.targetCount, event.x);
             break;
-          case 'volatile_ashfall_blast':
+          case 'volatile_ashfall_blast': {
+            const vabX = typeof event.x === 'number' ? event.x : Number.NaN;
+            const vabRadius =
+              typeof event.radiusPx === 'number' ? event.radiusPx : Number.NaN;
+            const vabHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount >= 6
+                ? Math.min(9, Math.trunc(event.hitCount))
+                : 0;
+            const vabRadiusRank = isFiniteNum(vabRadius)
+              ? vabRadius > 0
+                ? clampFiniteRange(vabRadius, 40, 220, 110)
+                : 0
+              : -1;
             if (event.hitTurret === true) {
-              coalesceSlot(sc, 12, event.radiusPx, event.x);
+              if (!hasVolatileTurret) {
+                hasVolatileTurret = true;
+                bestVolatileTurretHitCount = vabHitCount;
+                bestVolatileTurretRadius = vabRadius;
+                bestVolatileTurretRadiusRank = vabRadiusRank;
+                bestVolatileTurretX = vabX;
+              } else if (
+                vabHitCount > bestVolatileTurretHitCount ||
+                (vabHitCount === bestVolatileTurretHitCount &&
+                  vabRadiusRank > bestVolatileTurretRadiusRank)
+              ) {
+                bestVolatileTurretHitCount = vabHitCount;
+                bestVolatileTurretRadius = vabRadius;
+                bestVolatileTurretRadiusRank = vabRadiusRank;
+                if (isFiniteNum(vabX) || !isFiniteNum(bestVolatileTurretX)) {
+                  bestVolatileTurretX = vabX;
+                }
+              } else if (!isFiniteNum(bestVolatileTurretX) && isFiniteNum(vabX)) {
+                bestVolatileTurretX = vabX;
+              }
+            } else {
+              if (!hasVolatileNorm) {
+                hasVolatileNorm = true;
+                bestVolatileNormHitCount = vabHitCount;
+                bestVolatileNormRadius = vabRadius;
+                bestVolatileNormRadiusRank = vabRadiusRank;
+                bestVolatileNormX = vabX;
+              } else if (
+                vabHitCount > bestVolatileNormHitCount ||
+                (vabHitCount === bestVolatileNormHitCount &&
+                  vabRadiusRank > bestVolatileNormRadiusRank)
+              ) {
+                bestVolatileNormHitCount = vabHitCount;
+                bestVolatileNormRadius = vabRadius;
+                bestVolatileNormRadiusRank = vabRadiusRank;
+                if (isFiniteNum(vabX) || !isFiniteNum(bestVolatileNormX)) {
+                  bestVolatileNormX = vabX;
+                }
+              } else if (!isFiniteNum(bestVolatileNormX) && isFiniteNum(vabX)) {
+                bestVolatileNormX = vabX;
+              }
             }
-            coalesceSlot(sc, 11, event.radiusPx, event.x);
             break;
+          }
           case 'thermal_shield_capacitor':
             if (event.cancelledOverheat === true) {
               thermalShieldCancelledOverheat = true;
@@ -3018,12 +3083,23 @@ export class ProceduralSoundEngine {
           maxThermalShieldBarrier,
         );
       }
-      if (bh[11] !== 0) {
-        const hitTurret = bh[12] !== 0;
-        const chosenX = hitTurret && isFiniteNum(bx[12]!) ? bx[12]! : bx[11]!;
-        const chosenRadius = hitTurret && isFiniteNum(bv[12]!) ? bv[12]! : bv[11]!;
+      if (hasVolatileTurret || hasVolatileNorm) {
+        const chosenX =
+          hasVolatileTurret && isFiniteNum(bestVolatileTurretX)
+            ? bestVolatileTurretX
+            : bestVolatileNormX;
+        const chosenRadius = hasVolatileTurret
+          ? isFiniteNum(bestVolatileTurretRadius)
+            ? bestVolatileTurretRadius
+            : hasVolatileNorm
+              ? bestVolatileNormRadius
+              : bestVolatileTurretRadius
+          : bestVolatileNormRadius;
         this.x(chosenX);
-        this.playVolatileAshfallBlast(chosenRadius, hitTurret);
+        this.vabHits = hasVolatileTurret
+          ? bestVolatileTurretHitCount
+          : bestVolatileNormHitCount;
+        this.playVolatileAshfallBlast(chosenRadius, hasVolatileTurret);
       }
       if (hasGravityBlast) {
         this.x(bestGravityX);
@@ -3145,6 +3221,7 @@ export class ProceduralSoundEngine {
       this.qchHits = 0;
       this.frnHits = 0;
       this.grvHits = 0;
+      this.vabHits = 0;
       this.z();
     }
   }
@@ -6414,6 +6491,8 @@ export class ProceduralSoundEngine {
   }
 
   playVolatileAshfallBlast(radiusPx?: number, hitTurret?: boolean): boolean {
+    const rawHits = this.vabHits;
+    this.vabHits = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -6516,6 +6595,33 @@ export class ProceduralSoundEngine {
       2.8,
       0.028,
     );
+
+    const hasCluster = typeof rawHits === 'number' && isFiniteNum(rawHits) && rawHits >= 6;
+    if (hasCluster) {
+      const clusterNorm = (Math.min(9, Math.trunc(rawHits)) - 6) / 3;
+      // Staggered (+20ms) volcanic molten-bell overtone resonance for large clusters (6..9+)
+      putFilteredTone(
+        this.s,
+        isTurretHit ? 4 : 2,
+        T_TRI,
+        1240 + clusterNorm * 220,
+        860 + clusterNorm * 140,
+        (0.155 + clusterNorm * 0.025) * durScale,
+        0.001,
+        (0.072 + clusterNorm * 0.026) * gainScale,
+        F_BP,
+        1680 + clusterNorm * 320,
+        1040 + clusterNorm * 160,
+        4.2 + clusterNorm * 0.8,
+        pitch,
+        0.02,
+      );
+      return this.renderVoice(
+        isTurretHit ? this.tonesViews[5] : this.tonesViews[3],
+        this.noisesViews[2],
+        slot,
+      );
+    }
 
     return this.renderVoice(
       isTurretHit ? this.tonesViews[4] : this.tonesViews[2],
@@ -7044,6 +7150,7 @@ export class ProceduralSoundEngine {
     this.qchHits = 0;
     this.frnHits = 0;
     this.grvHits = 0;
+    this.vabHits = 0;
     this.musicHeavyDuckUntilSec = 0;
     this.dckRaw = 0;
     this.stopAllVoices();
@@ -7065,6 +7172,7 @@ export class ProceduralSoundEngine {
     this.qchHits = 0;
     this.frnHits = 0;
     this.grvHits = 0;
+    this.vabHits = 0;
     this.clrPrev();
 
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
