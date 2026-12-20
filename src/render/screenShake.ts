@@ -25,6 +25,7 @@ export const SHAKE_REFRACTORY_MS = 180;
 const CALM_RESET_MS = 150;
 // Exact joint period for both cos(phase * 1.65) (165 full cycles) and sin(phase * 1.91) (191 full cycles)
 const SHAKE_PHASE_PERIOD = Math.PI * 200;
+const MAX_SAFE_PHASE = 1e6;
 const MAX_PHASE_DT_SEC = 60;
 
 const ZERO_SHAKE: ShakeSample = {
@@ -64,7 +65,87 @@ export class ScreenShakeController {
     }
   }
 
+  private sanitizeState(): boolean {
+    if (!Number.isFinite(this.currentTrauma) || this.currentTrauma <= 0) {
+      this.currentTrauma = 0;
+    } else if (this.currentTrauma > 1) {
+      this.currentTrauma = 1;
+    }
+
+    if (!Number.isFinite(this.heavyTrauma) || this.heavyTrauma <= 0) {
+      this.heavyTrauma = 0;
+    } else if (this.heavyTrauma > this.currentTrauma) {
+      this.heavyTrauma = this.currentTrauma;
+    }
+
+    if (!Number.isFinite(this.biasX) || Math.abs(this.biasX) > 1e6 || this.biasX === 0) {
+      this.biasX = 0;
+    }
+    if (!Number.isFinite(this.biasY) || Math.abs(this.biasY) > 1e6 || this.biasY === 0) {
+      this.biasY = 0;
+    }
+
+    if (!Number.isFinite(this.phase) || this.phase < 0 || this.phase > MAX_SAFE_PHASE) {
+      this.phase = 0;
+    } else if (this.phase >= SHAKE_PHASE_PERIOD) {
+      this.phase %= SHAKE_PHASE_PERIOD;
+    }
+    if (this.phase === 0) {
+      this.phase = 0;
+    }
+
+    if (
+      !Number.isFinite(this.calmStreakMs) ||
+      this.calmStreakMs <= 0 ||
+      this.calmStreakMs > CALM_RESET_MS
+    ) {
+      this.calmStreakMs = 0;
+    }
+
+    let refractoryHealedFailClosed = false;
+    const badContinuousActive =
+      !Number.isFinite(this.continuousActiveMs) || this.continuousActiveMs < 0;
+    if (!Number.isFinite(this.refractoryCooldownMs) || this.refractoryCooldownMs < 0) {
+      this.currentTrauma = 0;
+      this.heavyTrauma = 0;
+      this.biasX = 0;
+      this.biasY = 0;
+      this.continuousActiveMs = 0;
+      this.calmStreakMs = 0;
+      this.refractoryCooldownMs = SHAKE_REFRACTORY_MS;
+      refractoryHealedFailClosed = true;
+    } else if (this.refractoryCooldownMs > SHAKE_REFRACTORY_MS) {
+      this.currentTrauma = 0;
+      this.heavyTrauma = 0;
+      this.biasX = 0;
+      this.biasY = 0;
+      this.continuousActiveMs = 0;
+      this.calmStreakMs = 0;
+      this.refractoryCooldownMs = SHAKE_REFRACTORY_MS;
+    } else if (this.refractoryCooldownMs === 0) {
+      this.refractoryCooldownMs = 0;
+    }
+
+    if (badContinuousActive) {
+      this.currentTrauma = 0;
+      this.heavyTrauma = 0;
+      this.biasX = 0;
+      this.biasY = 0;
+      this.continuousActiveMs = 0;
+      this.calmStreakMs = 0;
+      this.refractoryCooldownMs = SHAKE_REFRACTORY_MS;
+      refractoryHealedFailClosed = true;
+    } else if (this.continuousActiveMs > MAX_CONTINUOUS_SHAKE_MS) {
+      this.continuousActiveMs = MAX_CONTINUOUS_SHAKE_MS;
+    } else if (this.continuousActiveMs === 0) {
+      this.continuousActiveMs = 0;
+    }
+
+    return refractoryHealedFailClosed;
+  }
+
   addTrauma(amount: number, dirX?: number, dirY?: number, heavy?: boolean): void {
+    this.sanitizeState();
     if (this.refractoryCooldownMs > 0 || !Number.isFinite(amount) || amount <= 0) {
       return;
     }
@@ -100,16 +181,18 @@ export class ScreenShakeController {
 
     // Only randomize phase on wake from rest; during active trauma keep continuous 8.3-17.5Hz motion
     if (wasZero) {
-      this.phase += 1.17;
+      const nextPhase = this.phase + 1.17;
+      this.phase = nextPhase >= SHAKE_PHASE_PERIOD ? nextPhase % SHAKE_PHASE_PERIOD : nextPhase;
     }
   }
 
   update(dtMs: number): void {
+    const refractoryHealed = this.sanitizeState();
     const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
     if (dt === 0) {
       return;
     }
-    if (this.refractoryCooldownMs > 0) {
+    if (!refractoryHealed && this.refractoryCooldownMs > 0) {
       this.refractoryCooldownMs = Math.max(0, this.refractoryCooldownMs - dt);
     }
 
@@ -175,6 +258,7 @@ export class ScreenShakeController {
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
     out?: MutableShakeSample,
   ): ShakeSample {
+    this.sanitizeState();
     const validAcc = accessibility !== null && accessibility !== undefined && typeof accessibility === 'object';
     const rawIntensity = validAcc ? accessibility.shakeIntensity : 0;
     const intensity =
@@ -186,6 +270,7 @@ export class ScreenShakeController {
       accessibility.shakeEnabled !== true ||
       accessibility.reducedMotion === true ||
       intensity <= 0 ||
+      this.refractoryCooldownMs > 0 ||
       this.currentTrauma <= 0
     ) {
       if (out !== undefined) {
@@ -205,17 +290,17 @@ export class ScreenShakeController {
 
     // Linear directional damped oscillation along the recoil/impact axis (zero circular Lissajous swirl)
     const biasLen = Math.hypot(this.biasX, this.biasY);
-    const axisX = biasLen > 1e-6 ? this.biasX / biasLen : 0;
-    const axisY = biasLen > 1e-6 ? this.biasY / biasLen : 1;
+    const axisX = biasLen > 1e-6 && Number.isFinite(biasLen) ? this.biasX / biasLen : 0;
+    const axisY = biasLen > 1e-6 && Number.isFinite(biasLen) ? this.biasY / biasLen : 1;
     const osc = Math.cos(this.phase * 1.65);
     const offsetX = axisX * osc * maxAmpPx;
     const offsetY = axisY * osc * maxAmpPx;
     const rotNoise = clamp(Math.sin(this.phase * 1.91), -1, 1);
     // Reserve camera roll exclusively for heavy impacts (zero routine non-heavy roll)
     const rotationRad = rotNoise * this.config.maxRotationRad * heavyPower * intensity;
-    const cleanX = offsetX === 0 ? 0 : offsetX;
-    const cleanY = offsetY === 0 ? 0 : offsetY;
-    const cleanRot = rotationRad === 0 ? 0 : rotationRad;
+    const cleanX = Number.isFinite(offsetX) && offsetX !== 0 ? offsetX : 0;
+    const cleanY = Number.isFinite(offsetY) && offsetY !== 0 ? offsetY : 0;
+    const cleanRot = Number.isFinite(rotationRad) && rotationRad !== 0 ? rotationRad : 0;
 
     if (out !== undefined) {
       out.offsetX = cleanX;
@@ -232,19 +317,52 @@ export class ScreenShakeController {
   }
 
   get trauma(): number {
-    return this.currentTrauma;
+    if (
+      !Number.isFinite(this.refractoryCooldownMs) ||
+      this.refractoryCooldownMs !== 0 ||
+      !Number.isFinite(this.continuousActiveMs) ||
+      this.continuousActiveMs < 0 ||
+      !Number.isFinite(this.currentTrauma) ||
+      this.currentTrauma <= 0
+    ) {
+      return 0;
+    }
+    return this.currentTrauma > 1 ? 1 : this.currentTrauma;
   }
 
   get isHeavyActive(): boolean {
-    return this.heavyTrauma > 0;
+    if (this.trauma <= 0) {
+      return false;
+    }
+    return Number.isFinite(this.heavyTrauma) && this.heavyTrauma > 0;
   }
 
   get activeDurationMs(): number {
-    return this.continuousActiveMs;
+    if (
+      !Number.isFinite(this.refractoryCooldownMs) ||
+      this.refractoryCooldownMs < 0 ||
+      this.refractoryCooldownMs > SHAKE_REFRACTORY_MS ||
+      !Number.isFinite(this.continuousActiveMs) ||
+      this.continuousActiveMs <= 0
+    ) {
+      return 0;
+    }
+    return this.continuousActiveMs > MAX_CONTINUOUS_SHAKE_MS
+      ? MAX_CONTINUOUS_SHAKE_MS
+      : this.continuousActiveMs;
   }
 
   get refractoryRemainingMs(): number {
-    return this.refractoryCooldownMs;
+    if (
+      !Number.isFinite(this.refractoryCooldownMs) ||
+      this.refractoryCooldownMs < 0 ||
+      this.refractoryCooldownMs > SHAKE_REFRACTORY_MS ||
+      !Number.isFinite(this.continuousActiveMs) ||
+      this.continuousActiveMs < 0
+    ) {
+      return SHAKE_REFRACTORY_MS;
+    }
+    return this.refractoryCooldownMs === 0 ? 0 : this.refractoryCooldownMs;
   }
 
   reset(): void {
