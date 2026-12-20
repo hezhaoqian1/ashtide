@@ -3565,7 +3565,11 @@ export const MUZZLE_CORE_DANGER_HEX = 0xfee2cc;
  * to Flash-ON (`0xfec0a4`) across `[0, 1]` with zero float or 8-bit inversions.
  */
 export function resolveMuzzleFlashDangerOuterHex(flashIntensity: number): number {
-  if (!Number.isFinite(flashIntensity) || flashIntensity <= 0) {
+  if (
+    !Number.isFinite(flashIntensity) ||
+    flashIntensity <= 0 ||
+    flashIntensity > MAX_SAFE_TURRET_INTENSITY
+  ) {
     return MUZZLE_EMBER_DANGER_HEX;
   }
   if (flashIntensity >= 1) {
@@ -3604,30 +3608,48 @@ export function applySceneMuzzleFlashForegroundOverrides(
   muzzleT: number,
   normalColorOn: number,
 ): void {
-  if (bright) {
-    mf.outerColorOverride = inDangerZone
-      ? resolveMuzzleFlashDangerOuterHex(muzzleFi)
-      : inRedline
-        ? muzzleFi > 0
-          ? lerpColorHex(MUZZLE_EMBER_REDLINE_HEX, 0xff8c3a, muzzleFi)
+  if (!mf || typeof mf !== 'object') {
+    return;
+  }
+  const isDanger = inDangerZone === true;
+  const isRedline = inRedline === true;
+  const isBright = bright === true;
+  const safeFi = effectiveFlash(true, muzzleFi);
+  const safeMonoT =
+    Number.isFinite(muzzleMonoT) &&
+    muzzleMonoT > 0 &&
+    muzzleMonoT <= MAX_SAFE_TURRET_INTENSITY
+      ? clamp01(muzzleMonoT)
+      : 0;
+  const safeT = Number.isFinite(muzzleT) && muzzleT > 0 ? clamp01(muzzleT) : 0;
+  const safeNormalOn = Number.isFinite(normalColorOn)
+    ? normalColorOn
+    : MUZZLE_EMBER_NORMAL_HEX;
+
+  if (isBright) {
+    mf.outerColorOverride = isDanger
+      ? resolveMuzzleFlashDangerOuterHex(safeFi)
+      : isRedline
+        ? safeFi > 0
+          ? lerpColorHex(MUZZLE_EMBER_REDLINE_HEX, 0xff8c3a, safeFi)
           : MUZZLE_EMBER_REDLINE_HEX
-        : muzzleFi > 0
-          ? normalColorOn
+        : safeFi > 0
+          ? safeNormalOn
           : MUZZLE_EMBER_NORMAL_HEX;
     mf.outerAlphaOverride =
-      (inDangerZone
-        ? 0.9 + 0.06 * muzzleFi
-        : inRedline
-          ? 0.82 + 0.14 * muzzleFi
-          : 0.76 + 0.2 * muzzleMonoT) * muzzleT;
-    mf.coreAlphaOverride = muzzleFi > 0 ? 0.96 * muzzleFi * muzzleT : 0;
+      (isDanger
+        ? 0.9 + 0.06 * safeFi
+        : isRedline
+          ? 0.82 + 0.14 * safeFi
+          : 0.76 + 0.2 * safeMonoT) * safeT;
+    mf.coreAlphaOverride = safeFi > 0 ? 0.96 * safeFi * safeT : 0;
   } else {
-    mf.outerColorOverride = inDangerZone
+    mf.outerColorOverride = isDanger
       ? MUZZLE_EMBER_DANGER_HEX
-      : inRedline
+      : isRedline
         ? MUZZLE_EMBER_REDLINE_HEX
         : MUZZLE_EMBER_NORMAL_HEX;
-    mf.outerAlphaOverride = 0.14 * muzzleT;
+    mf.outerAlphaOverride = 0.14 * safeT;
     mf.coreAlphaOverride = 0;
   }
 }
@@ -4889,7 +4911,7 @@ export function drawTurretMuzzleFlash(
           ? clamp01(options.coreAlphaOverride)
           : 0;
     } else {
-      coreAlpha = (0.52 + 0.44 * intensity) * t;
+      coreAlpha = (inDangerZone ? 0.96 * intensity : 0.52 + 0.44 * intensity) * t;
     }
   }
 
@@ -5001,7 +5023,7 @@ export function drawTurretMuzzleFlash(
       }
       outerAlpha = clamp01(options.outerAlphaOverride);
     } else if (inDangerZone) {
-      outerAlpha = (isBrightFlash ? 0.9 + 0.06 * intensity : bright ? 0.9 : 0.35) * t;
+      outerAlpha = (isBrightFlash ? 0.9 + 0.06 * intensity : bright ? 0.9 : 0.24) * t;
     } else if (isBrightFlash) {
       outerAlpha = (inRedline ? 0.88 + 0.08 * intensity : 0.72 + 0.24 * intensity) * t;
     } else {

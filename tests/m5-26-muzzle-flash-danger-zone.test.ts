@@ -5,10 +5,13 @@ import {
   BULWARK_AURA_PULSE_HZ,
   DEFAULT_ACCESSIBILITY,
   DEFAULT_REDLINE_MAX_RATIO,
+  applySceneMuzzleFlashForegroundOverrides,
   createBulwarkAuraToneScratch,
   createTurretMuzzleFlashScratch,
   drawTurretMuzzleFlash,
   fillBulwarkAuraVisualTone,
+  isMuzzleFlashDangerShot,
+  resolveMuzzleFlashDangerOuterHex,
   type AccessibilitySettings,
   type BulwarkAuraTone,
   type MuzzleFlashGraphicsLike,
@@ -1188,7 +1191,24 @@ describe('M5-26: 6/6 Turret drawTurretMuzzleFlash inDangerZone Thermal Parity', 
             `${delivery} flash=${flashOn}: inDangerZone=true + inRedline=true identical to inDangerZone=true alone`,
           ).toEqual(dangerSpy.triangles);
 
-          // Exact geometry identity vs baseline, distinct coral-danger colors vs normal & redline
+          // Exact geometry identity (vertices + backing pass 0-extra-tri parity) vs baseline
+          const stripStyle = (t: RecordedTri) => ({
+            x0: t.x0, y0: t.y0, x1: t.x1, y1: t.y1, x2: t.x2, y2: t.y2,
+          });
+          expect(
+            dangerSpy.triangles.map(stripStyle),
+            `${delivery} flash=${flashOn}: exact vertex geometry identity vs baseline`,
+          ).toEqual(normSpy.triangles.map(stripStyle));
+          const normBkSpy = new WebGLMuzzleSpy();
+          const dangerBkSpy = new WebGLMuzzleSpy();
+          drawTurretMuzzleFlash(normBkSpy, { ...baseNormal, passMode: 'backing', backingPadPx: 2 });
+          drawTurretMuzzleFlash(dangerBkSpy, { ...dangerAlone, passMode: 'backing', backingPadPx: 2 });
+          expect(
+            dangerBkSpy.triangles,
+            `${delivery} flash=${flashOn}: passMode='backing' 100% identical to baseline (0 extra tris)`,
+          ).toEqual(normBkSpy.triangles);
+
+          // Distinct coral-danger colors vs normal & redline
           const expectedOuter = flashOn ? MUZZLE_OUTER_DANGER_HEX : MUZZLE_EMBER_DANGER_HEX;
           const colors = new Set(dangerSpy.triangles.map((t) => t.color));
           expect(
@@ -1546,8 +1566,40 @@ describe('M5-26: 6/6 Turret drawTurretMuzzleFlash inDangerZone Thermal Parity', 
       }
     };
 
-    verifyRamp('direct-drawTurretMuzzleFlash', directSamples, false);
+    verifyRamp('direct-drawTurretMuzzleFlash', directSamples, true);
     verifyRamp('scene-Pass2-override', sceneSamples, true);
+
+    // [Audit R46 P2-2] Verify all 6 deliveries satisfy smooth 0%->1% core & outer ramp and Pass-1 backing across all 6 silhouettes
+    for (const delivery of TURRET_DELIVERIES as readonly TurretDelivery[]) {
+      const s0 = new WebGLMuzzleSpy();
+      const s1 = new WebGLMuzzleSpy();
+      const s100 = new WebGLMuzzleSpy();
+      drawTurretMuzzleFlash(
+        s0,
+        makeMuzzleOpts(delivery, { inDangerZone: true, smoothMorph: true, flashVisible: false, flashIntensity: 0 }),
+      );
+      drawTurretMuzzleFlash(
+        s1,
+        makeMuzzleOpts(delivery, { inDangerZone: true, smoothMorph: true, flashVisible: true, flashIntensity: 0.01 }),
+      );
+      drawTurretMuzzleFlash(
+        s100,
+        makeMuzzleOpts(delivery, { inDangerZone: true, smoothMorph: true, flashVisible: true, flashIntensity: 1 }),
+      );
+      const core1 = s1.triangles.find((t) => t.color === MUZZLE_CORE_DANGER_HEX);
+      const core100 = s100.triangles.find((t) => t.color === MUZZLE_CORE_DANGER_HEX);
+      expect(core1, `${delivery}@1% emits smooth danger core`).toBeDefined();
+      expect(core100, `${delivery}@100% emits full danger core`).toBeDefined();
+      expect(core1!.alpha, `${delivery}@1% smooth core alpha <= 0.015`).toBeLessThanOrEqual(0.015);
+      expect(core100!.alpha, `${delivery}@100% exact 0.96 core alpha`).toBeCloseTo(0.96, 6);
+      const bg25 = unpackHex(0x25282f);
+      const out0 = s0.triangles[0]!;
+      const out1 = s1.triangles[0]!;
+      const dLCore01 =
+        rgbLum(blendFloat(unpackHex(core1!.color), core1!.alpha, blendFloat(unpackHex(out1.color), out1.alpha, bg25))) -
+        rgbLum(blendFloat(unpackHex(out0.color), out0.alpha, bg25));
+      expect(dLCore01, `${delivery} 0%->1% core ΔL < 0.02`).toBeLessThan(0.02);
+    }
   });
 
   it('4. Plan-A 2-Pass order, WebGL fast-batch vs reference & Canvas2D fallback parity, clipBounds parity, Flash fail-closed hardening, !bright throttled 0.14*t cap, and audit-r22 underlay CR >= 3.0', () => {
@@ -1752,10 +1804,190 @@ describe('M5-26: 6/6 Turret drawTurretMuzzleFlash inDangerZone Thermal Parity', 
         fGfx.shapes.every((sh) => Math.abs(sh.alpha - 0.14 * progress) < 1e-6),
         `!bright progress=${progress}: exact 0.14 * t alpha cap`,
       ).toBe(true);
-      // Verify anti-strobe deltaL < 0.085 over asphalt
-      const bg25 = unpackHex(0x25282f);
-      const dL = rgbLum(blendFloat(unpackHex(MUZZLE_EMBER_DANGER_HEX), 0.14 * progress, bg25)) - rgbLum(bg25);
-      expect(dL).toBeLessThan(0.085);
+      // Verify anti-strobe deltaL < 0.085 over all 5 asphalts, 2x Bulwark aura, and #685434 centerline
+      for (const surfHex of [0x25282f, 0x2c303a, 0x333845, 0x3b404d, 0x464b56, 0x416674, 0x685434] as const) {
+        const bg = unpackHex(surfHex);
+        const dL = rgbLum(blendFloat(unpackHex(MUZZLE_EMBER_DANGER_HEX), 0.14 * progress, bg)) - rgbLum(bg);
+        expect(dL, `scene !bright progress=${progress} over 0x${surfHex.toString(16)} ΔL < 0.085`).toBeLessThan(0.085);
+      }
+    }
+
+    // 4G. [Audit R46 P1-1] Direct drawTurretMuzzleFlash !bright danger-zone MUST clear ΔL < 0.085 across ALL 6 deliveries & 8 combat surfaces (incl. #685434)
+    for (const delivery of TURRET_DELIVERIES as readonly TurretDelivery[]) {
+      const directThrottledSpy = new WebGLMuzzleSpy();
+      drawTurretMuzzleFlash(
+        directThrottledSpy,
+        makeMuzzleOpts(delivery, {
+          inRedline: false,
+          inDangerZone: true,
+          flashVisible: true,
+          flashIntensity: 1,
+          bright: false,
+          progress: 1,
+        }),
+      );
+      expect(directThrottledSpy.triangles.length, `${delivery} direct !bright emits triangles`).toBeGreaterThan(0);
+      for (const tri of directThrottledSpy.triangles) {
+        expect(tri.color, `${delivery} direct !bright uses danger ember hex`).toBe(MUZZLE_EMBER_DANGER_HEX);
+        for (const surfHex of [0x25282f, 0x2c303a, 0x333845, 0x3b404d, 0x464b56, 0x416674, 0x685434] as const) {
+          const bg = unpackHex(surfHex);
+          const dL = rgbLum(blendFloat(unpackHex(tri.color), tri.alpha, bg)) - rgbLum(bg);
+          expect(
+            dL,
+            `${delivery} direct !bright alpha=${tri.alpha.toFixed(3)} over 0x${surfHex.toString(16)} ΔL < 0.085`,
+          ).toBeLessThan(0.085);
+        }
+      }
+    }
+
+    // 4H. [Audit R46 P2-2] Grazing-clip & sub-epsilon MUZZLE_PROBE_GFX zero-orphan-backing guard under inDangerZone=true
+    for (const delivery of TURRET_DELIVERIES as readonly TurretDelivery[]) {
+      const fgRefSpy = new WebGLMuzzleSpy();
+      drawTurretMuzzleFlash(
+        fgRefSpy,
+        makeMuzzleOpts(delivery, {
+          inDangerZone: true,
+          passMode: 'foreground',
+          flashVisible: true,
+          flashIntensity: 1,
+        }),
+      );
+      const fgBox = triBBox(fgRefSpy.triangles);
+      // Clip rectangle sits 0.5px outside unpadded foreground yet strictly inside the +2px backing pad -> 0 orphan tris & 0 fillStyle calls!
+      const grazingClip: TurretClipBounds = {
+        minX: fgBox.maxX + 0.5,
+        maxX: fgBox.maxX + 20,
+        minY: fgBox.minY - 4,
+        maxY: fgBox.maxY + 4,
+      };
+      const orphanClipSpy = new WebGLMuzzleSpy();
+      drawTurretMuzzleFlash(
+        orphanClipSpy,
+        makeMuzzleOpts(delivery, {
+          inDangerZone: true,
+          passMode: 'backing',
+          backingPadPx: 2,
+          flashVisible: true,
+          flashIntensity: 1,
+          clipBounds: grazingClip,
+        }),
+      );
+      expect(orphanClipSpy.triangles.length, `${delivery} grazing-clip backing emits 0 orphan tris`).toBe(0);
+      expect(orphanClipSpy.fillStyleCalls, `${delivery} grazing-clip backing emits 0 fillStyle calls`).toBe(0);
+
+      const subEpsSpy = new WebGLMuzzleSpy();
+      drawTurretMuzzleFlash(
+        subEpsSpy,
+        makeMuzzleOpts(delivery, {
+          inDangerZone: true,
+          passMode: 'backing',
+          backingPadPx: 2,
+          scale: 1e-9,
+        }),
+      );
+      expect(subEpsSpy.triangles.length, `${delivery} sub-epsilon backing emits 0 orphan tris`).toBe(0);
+      expect(subEpsSpy.fillStyleCalls, `${delivery} sub-epsilon backing emits 0 fillStyle calls`).toBe(0);
+    }
+
+    // 4I. [Audit R46 P1-2 & P2-2] Direct fail-closed hardening of exported helpers:
+    // isMuzzleFlashDangerShot, resolveMuzzleFlashDangerOuterHex, applySceneMuzzleFlashForegroundOverrides
+    expect(isMuzzleFlashDangerShot(false, 0.899, 0.9)).toBe(false);
+    expect(isMuzzleFlashDangerShot(false, 0.9, 0.9)).toBe(true);
+    expect(isMuzzleFlashDangerShot(false, 0.94, 0.95)).toBe(false);
+    expect(isMuzzleFlashDangerShot(false, 0.95, 0.95)).toBe(true);
+    expect(isMuzzleFlashDangerShot(false, 0.92, -0.5)).toBe(true);
+    expect(isMuzzleFlashDangerShot(false, 0.92, Number.NaN)).toBe(true);
+    expect(isMuzzleFlashDangerShot(false, 0.92, undefined as unknown as number)).toBe(true);
+    expect(isMuzzleFlashDangerShot(false, 0.99, 1.5)).toBe(false);
+    expect(isMuzzleFlashDangerShot(false, 1.0, 1.5)).toBe(true);
+    expect(isMuzzleFlashDangerShot(true, 0.99, 0.9)).toBe(false);
+    expect(isMuzzleFlashDangerShot(false, Number.NaN, 0.9)).toBe(false);
+    expect(isMuzzleFlashDangerShot(false, Number.POSITIVE_INFINITY, 0.9)).toBe(false);
+    expect(isMuzzleFlashDangerShot(false, Number.NEGATIVE_INFINITY, 0.9)).toBe(false);
+
+    // resolveMuzzleFlashDangerOuterHex MUST fail closed on 1e308 / MAX_VALUE / non-finite / <= 0
+    for (const badFi of [0, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1e7, 1e308, Number.MAX_VALUE] as const) {
+      expect(
+        resolveMuzzleFlashDangerOuterHex(badFi),
+        `resolveMuzzleFlashDangerOuterHex(${String(badFi)}) fails closed to Flash-OFF ember`,
+      ).toBe(MUZZLE_EMBER_DANGER_HEX);
+    }
+    expect(resolveMuzzleFlashDangerOuterHex(1)).toBe(MUZZLE_OUTER_DANGER_HEX);
+    expect(resolveMuzzleFlashDangerOuterHex(2.5)).toBe(MUZZLE_OUTER_DANGER_HEX);
+
+    // applySceneMuzzleFlashForegroundOverrides MUST handle null mf, strict === true booleans, and out-of-range/NaN/1e308 scalars
+    expect(() =>
+      applySceneMuzzleFlashForegroundOverrides(
+        null as unknown as TurretMuzzleFlashOptions,
+        true,
+        false,
+        true,
+        1,
+        1,
+        1,
+        MUZZLE_OUTER_NORMAL_HEX,
+      ),
+    ).not.toThrow();
+
+    // Non-boolean truthy inDangerZone ('true', 1, {}) must NOT leak danger color; non-boolean bright ('false') must stay !bright 0.14 cap
+    {
+      const mfHostile = createTurretMuzzleFlashScratch();
+      applySceneMuzzleFlashForegroundOverrides(
+        mfHostile,
+        'true' as unknown as boolean,
+        false,
+        true,
+        1,
+        1,
+        1,
+        MUZZLE_OUTER_NORMAL_HEX,
+      );
+      expect(mfHostile.outerColorOverride, "non-boolean inDangerZone='true' stays normal").toBe(MUZZLE_OUTER_NORMAL_HEX);
+
+      const mfHostileBright = createTurretMuzzleFlashScratch();
+      applySceneMuzzleFlashForegroundOverrides(
+        mfHostileBright,
+        true,
+        false,
+        'false' as unknown as boolean,
+        1,
+        1,
+        1,
+        MUZZLE_OUTER_NORMAL_HEX,
+      );
+      expect(mfHostileBright.outerAlphaOverride, "non-boolean bright='false' enforces 0.14 throttled cap").toBeCloseTo(
+        0.14,
+        6,
+      );
+      expect(mfHostileBright.coreAlphaOverride, "non-boolean bright='false' keeps 0 core").toBe(0);
+    }
+
+    // Scalar bounds: muzzleFi=2.5 clamps <= 0.96; muzzleFi=1e308 / NaN / -16 fails closed to Flash-OFF 0.90*t & 0 core; muzzleT=2.5 clamps to 1
+    {
+      const mfHi = createTurretMuzzleFlashScratch();
+      applySceneMuzzleFlashForegroundOverrides(mfHi, true, false, true, 2.5, 2.5, 2.5, MUZZLE_OUTER_NORMAL_HEX);
+      expect(mfHi.outerAlphaOverride, 'muzzleFi=2.5, muzzleT=2.5 outerAlpha <= 0.96').toBeLessThanOrEqual(0.96 + 1e-9);
+      expect(mfHi.coreAlphaOverride, 'muzzleFi=2.5, muzzleT=2.5 coreAlpha <= 0.96').toBeLessThanOrEqual(0.96 + 1e-9);
+
+      for (const badFi of [1e308, Number.NaN, -16] as const) {
+        const mfBad = createTurretMuzzleFlashScratch();
+        applySceneMuzzleFlashForegroundOverrides(mfBad, true, false, true, badFi, 1, 1, MUZZLE_OUTER_NORMAL_HEX);
+        expect(mfBad.outerColorOverride, `badFi=${String(badFi)} fails closed to Flash-OFF ember`).toBe(
+          MUZZLE_EMBER_DANGER_HEX,
+        );
+        expect(mfBad.outerAlphaOverride, `badFi=${String(badFi)} fails closed to 0.90`).toBeCloseTo(0.9, 6);
+        expect(mfBad.coreAlphaOverride, `badFi=${String(badFi)} fails closed to 0 core`).toBe(0);
+      }
+
+      const mfThrottledT = createTurretMuzzleFlashScratch();
+      applySceneMuzzleFlashForegroundOverrides(mfThrottledT, true, false, false, 1, 1, 2.5, MUZZLE_OUTER_NORMAL_HEX);
+      expect(mfThrottledT.outerAlphaOverride, '!bright muzzleT=2.5 clamps to 0.14').toBeCloseTo(0.14, 6);
+
+      const mfBadNormalColor = createTurretMuzzleFlashScratch();
+      applySceneMuzzleFlashForegroundOverrides(mfBadNormalColor, false, false, true, 0.5, 0.5, 1, Number.NaN);
+      expect(mfBadNormalColor.outerColorOverride, 'NaN normalColorOn falls back to normal ember hex').toBe(
+        MUZZLE_EMBER_NORMAL_HEX,
+      );
     }
 
     // 4G. audit-r22 underlay CR >= 3.0 across all dark chassis / recess / asphalt underlays
