@@ -930,10 +930,14 @@ describe('M5-29 #35 overkill_blast large-cluster (hitCount >= 4) harmonic shrapn
         expect(endHz).toBeCloseTo((280 + clusterNorm * 60) * pitch, 6);
         expect(fltStartHz).toBeCloseTo((980 + clusterNorm * 240) * pitch, 6);
         expect(fltEndHz).toBeCloseTo((440 + clusterNorm * 110) * pitch, 6);
-        expect(dur).toBeCloseTo((0.115 + clusterNorm * 0.03) * durScale, 6);
+        expect(dur).toBeCloseTo((0.098 + clusterNorm * 0.022) * durScale, 6);
         expect(peakGain).toBeCloseTo((0.068 + clusterNorm * 0.032) * gainScale, 6);
         expect(fltStartHz).toBeLessThan(2800);
         expect(fltEndHz).toBeLessThan(2800);
+        // [Audit R60 #1 P1] Voice-pool duration invariance: Tone 2 end (0.014 + dur) <= Tone 0 end (0.145 * durScale)
+        expect(0.014 + dur, `hitCount=${hits} Tone 2 ends strictly before Tone 0`).toBeLessThanOrEqual(
+          0.145 * durScale,
+        );
 
         expect(startHz).toBeGreaterThan(prevStartHz);
         expect(endHz).toBeGreaterThan(prevEndHz);
@@ -960,6 +964,27 @@ describe('M5-29 #35 overkill_blast large-cluster (hitCount >= 4) harmonic shrapn
       expect(
         await sha256Json(captureIsolated((e) => e.playOverkillBlast(radiusPx, 6.99), 0x529202).snap),
       ).toBe(await sha256Json(snaps[2]!));
+
+      // [Audit R60 #1 P1] Voice-pool duration invariance across ALL radiusPx in [40, 180] and hitCount in [4..10]:
+      // Tone 2 stop time NEVER exceeds baseline Tone 0 stop time (expiresAtSec invariant to cluster hitCount).
+      for (const r of [40, 90, 140, 180] as const) {
+        const baseDur = captureIsolated((e) => e.playOverkillBlast(r, 0), 0x529299).snap;
+        const baseMaxStop = Math.max(
+          ...baseDur.oscs.map((o) => o.stoppedAt ?? 0),
+          ...baseDur.noises.map((n) => n.stoppedAt ?? 0),
+        );
+        for (const h of [4, 5, 6, 7, 10] as const) {
+          const clSnap = captureIsolated((e) => e.playOverkillBlast(r, h), 0x529299).snap;
+          const clMaxStop = Math.max(
+            ...clSnap.oscs.map((o) => o.stoppedAt ?? 0),
+            ...clSnap.noises.map((n) => n.stoppedAt ?? 0),
+          );
+          expect(
+            clMaxStop,
+            `R60-1 r=${r} h=${h}: cluster voice stop <= baseline stop`,
+          ).toBeLessThanOrEqual(baseMaxStop + 1e-9);
+        }
+      }
 
       // Plateau clamp: 7 === 8 === 10 === 99 === 1e308 === Number.MAX_VALUE
       const tierMaxSha = await sha256Json(snaps[3]!);
@@ -1260,143 +1285,133 @@ describe('M5-29 #35 overkill_blast large-cluster (hitCount >= 4) harmonic shrapn
     });
 
     it('truncates fractional hitCount (4.9 vs 4.1; 3.9 vs 3.1; 0.9 vs NaN), breaks ties by largest valid clamped radiusPx, and prefers valid radiusPx over NaN/<=0', async () => {
-      // 4.9 vs 4.1 tie at truncated tier 4 -> radiusPx=155 at x=420 beats radiusPx=70 at x=110 (3-osc resonance)
-      {
-        const h = createUnlockedHarness({ seed: 0x529504 });
-        h.engine.consumeSimEvents([
+      // [Audit R60 #5 P2] Bidirectional order-independence across fractional ties, badRadius, and R51-1 cases
+      const bidirCases: ReadonlyArray<
+        readonly [string, number, OverkillBlastEvent, OverkillBlastEvent, number, number, number, number]
+      > = [
+        [
+          '4.9 vs 4.1 -> 155@420',
+          0x529504,
           makeOverkillEvent({ x: 110, radiusPx: 70, hitCount: 4.9 }),
           makeOverkillEvent({ x: 420, radiusPx: 155, hitCount: 4.1 }),
-        ]);
-        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
-        expect(snap.oscs.length).toBe(3);
-        const direct = captureIsolated((e) => {
-          e.setNextVoicePanFromX(420);
-          return e.playOverkillBlast(155, 4);
-        }, 0x529504);
-        expect(await sha256Json(snap)).toBe(await sha256Json(direct.snap));
-        h.engine.dispose();
-      }
-
-      // 3.9 vs 3.1 tie at truncated 3 (< 4) -> radiusPx=155 at x=420 wins, stays 2-osc baseline
-      {
-        const h = createUnlockedHarness({ seed: 0x529514 });
-        h.engine.consumeSimEvents([
+          3,
+          420,
+          155,
+          4,
+        ],
+        [
+          '3.9 vs 3.1 -> 155@420',
+          0x529514,
           makeOverkillEvent({ x: 110, radiusPx: 70, hitCount: 3.9 }),
           makeOverkillEvent({ x: 420, radiusPx: 155, hitCount: 3.1 }),
-        ]);
-        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
-        expect(snap.oscs.length).toBe(2);
-        const direct = captureIsolated((e) => {
-          e.setNextVoicePanFromX(420);
-          return e.playOverkillBlast(155, 3);
-        }, 0x529514);
-        expect(await sha256Json(snap)).toBe(await sha256Json(direct.snap));
-        h.engine.dispose();
-      }
-
-      // 0.9 vs NaN both clamp to 0 -> radiusPx=145 at x=420 beats radiusPx=65 at x=110
-      {
-        const h = createUnlockedHarness({ seed: 0x529505 });
-        h.engine.consumeSimEvents([
+          2,
+          420,
+          155,
+          3,
+        ],
+        [
+          '0.9 vs NaN -> 145@420',
+          0x529505,
           makeOverkillEvent({ x: 110, radiusPx: 65, hitCount: 0.9 }),
           makeOverkillEvent({ x: 420, radiusPx: 145, hitCount: Number.NaN }),
-        ]);
-        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
-        expect(snap.oscs.length).toBe(2);
+          2,
+          420,
+          145,
+          0,
+        ],
+        [
+          'R51-1 [180/h=1] vs [40/h=3]',
+          0x529515,
+          makeOverkillEvent({ x: 110, radiusPx: 180, hitCount: 1 }),
+          makeOverkillEvent({ x: 420, radiusPx: 40, hitCount: 3 }),
+          2,
+          110,
+          180,
+          0,
+        ],
+        [
+          'R51-1 [180/h=2] vs [NaN/h=3]',
+          0x529516,
+          makeOverkillEvent({ x: 110, radiusPx: 180, hitCount: 2 }),
+          makeOverkillEvent({ x: 420, radiusPx: Number.NaN, hitCount: 3 }),
+          2,
+          110,
+          180,
+          0,
+        ],
+        [
+          'R51-1 [180/h=7] vs [40/h=9]',
+          0x529517,
+          makeOverkillEvent({ x: 110, radiusPx: 180, hitCount: 7 }),
+          makeOverkillEvent({ x: 420, radiusPx: 40, hitCount: 9 }),
+          3,
+          110,
+          180,
+          7,
+        ],
+        [
+          'R51-1 [180/h=7] vs [NaN/h=11]',
+          0x529518,
+          makeOverkillEvent({ x: 110, radiusPx: 180, hitCount: 7 }),
+          makeOverkillEvent({ x: 420, radiusPx: Number.NaN, hitCount: 11 }),
+          3,
+          110,
+          180,
+          7,
+        ],
+      ];
+      for (const [label, seed, evA, evB, oscCount, winX, winR, winH] of bidirCases) {
         const direct = captureIsolated((e) => {
-          e.setNextVoicePanFromX(420);
-          return e.playOverkillBlast(145, 0);
-        }, 0x529505);
-        expect(await sha256Json(snap)).toBe(await sha256Json(direct.snap));
-        h.engine.dispose();
+          e.setNextVoicePanFromX(winX);
+          return e.playOverkillBlast(winR, winH);
+        }, seed);
+        const expectedSha = await sha256Json(direct.snap);
+        for (const [ord, batch] of [
+          ['AB', [evA, evB]],
+          ['BA', [evB, evA]],
+        ] as const) {
+          const h = createUnlockedHarness({ seed });
+          h.engine.consumeSimEvents(batch);
+          const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+          expect(snap.oscs.length, `${label} (${ord})`).toBe(oscCount);
+          expect(await sha256Json(snap), `${label} (${ord})`).toBe(expectedSha);
+          h.engine.dispose();
+        }
       }
 
-      // Equal hitCount=5: non-finite / non-positive radiusPx (-1 rank) loses to valid radiusPx=40
+      // Equal hitCount=5: non-finite (-1) and non-positive (0) radiusPx both lose to valid positive radiusPx=40 in BOTH orders
       for (const badRadius of [Number.NaN, Number.POSITIVE_INFINITY, 0, -25] as const) {
-        const h = createUnlockedHarness({ seed: 0x529506 });
-        h.engine.consumeSimEvents([
-          makeOverkillEvent({ x: 110, radiusPx: badRadius, hitCount: 5 }),
-          makeOverkillEvent({ x: 420, radiusPx: 40, hitCount: 5 }),
-        ]);
-        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
-        expect(snap.oscs.length).toBe(3);
         const direct = captureIsolated((e) => {
           e.setNextVoicePanFromX(420);
           return e.playOverkillBlast(40, 5);
         }, 0x529506);
-        expect(await sha256Json(snap), `badRadius=${String(badRadius)}`).toBe(
-          await sha256Json(direct.snap),
-        );
-        h.engine.dispose();
+        const expectedSha = await sha256Json(direct.snap);
+        for (const [ord, batch] of [
+          [
+            'bad-first',
+            [
+              makeOverkillEvent({ x: 110, radiusPx: badRadius, hitCount: 5 }),
+              makeOverkillEvent({ x: 420, radiusPx: 40, hitCount: 5 }),
+            ],
+          ],
+          [
+            'good-first',
+            [
+              makeOverkillEvent({ x: 420, radiusPx: 40, hitCount: 5 }),
+              makeOverkillEvent({ x: 110, radiusPx: badRadius, hitCount: 5 }),
+            ],
+          ],
+        ] as const) {
+          const h = createUnlockedHarness({ seed: 0x529506 });
+          h.engine.consumeSimEvents(batch);
+          const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+          expect(snap.oscs.length).toBe(3);
+          expect(await sha256Json(snap), `badRadius=${String(badRadius)} (${ord})`).toBe(expectedSha);
+          h.engine.dispose();
+        }
       }
 
-      // [Audit R51-1 P2] Rank by effective acoustic cluster tier (0 for <4, 4..7 capped at 7) so
-      // sub-threshold hitCount <= 3 and plateaued hitCount >= 7 NEVER downgrade a larger radiusPx!
       {
-        // Sub-threshold: [radius=180, hitCount=1] beats [radius=40, hitCount=3] (both tier 0 baseline)
-        const hSub = createUnlockedHarness({ seed: 0x529515 });
-        hSub.engine.consumeSimEvents([
-          makeOverkillEvent({ x: 110, radiusPx: 180, hitCount: 1 }),
-          makeOverkillEvent({ x: 420, radiusPx: 40, hitCount: 3 }),
-        ]);
-        const snapSub = sliceVoiceSnapshot(hSub.ctx, true, 0, 0, 0);
-        const directSub = captureIsolated((e) => {
-          e.setNextVoicePanFromX(110);
-          return e.playOverkillBlast(180, 0);
-        }, 0x529515);
-        expect(await sha256Json(snapSub), 'R51-1 [180/h=1] beats [40/h=3]').toBe(
-          await sha256Json(directSub.snap),
-        );
-        hSub.engine.dispose();
-
-        // Sub-threshold with NaN radius: [radius=180, hitCount=2] beats [radius=NaN, hitCount=3]
-        const hSubNan = createUnlockedHarness({ seed: 0x529516 });
-        hSubNan.engine.consumeSimEvents([
-          makeOverkillEvent({ x: 110, radiusPx: 180, hitCount: 2 }),
-          makeOverkillEvent({ x: 420, radiusPx: Number.NaN, hitCount: 3 }),
-        ]);
-        const snapSubNan = sliceVoiceSnapshot(hSubNan.ctx, true, 0, 0, 0);
-        const directSubNan = captureIsolated((e) => {
-          e.setNextVoicePanFromX(110);
-          return e.playOverkillBlast(180, 0);
-        }, 0x529516);
-        expect(await sha256Json(snapSubNan), 'R51-1 [180/h=2] beats [NaN/h=3]').toBe(
-          await sha256Json(directSubNan.snap),
-        );
-        hSubNan.engine.dispose();
-
-        // Plateau: [radius=180, hitCount=7] beats [radius=40, hitCount=9] (both tier 7 plateau)
-        const hPlat = createUnlockedHarness({ seed: 0x529517 });
-        hPlat.engine.consumeSimEvents([
-          makeOverkillEvent({ x: 110, radiusPx: 180, hitCount: 7 }),
-          makeOverkillEvent({ x: 420, radiusPx: 40, hitCount: 9 }),
-        ]);
-        const snapPlat = sliceVoiceSnapshot(hPlat.ctx, true, 0, 0, 0);
-        const directPlat = captureIsolated((e) => {
-          e.setNextVoicePanFromX(110);
-          return e.playOverkillBlast(180, 7);
-        }, 0x529517);
-        expect(await sha256Json(snapPlat), 'R51-1 [180/h=7] beats [40/h=9]').toBe(
-          await sha256Json(directPlat.snap),
-        );
-        hPlat.engine.dispose();
-
-        // Plateau with NaN radius: [radius=180, hitCount=7] beats [radius=NaN, hitCount=11]
-        const hPlatNan = createUnlockedHarness({ seed: 0x529518 });
-        hPlatNan.engine.consumeSimEvents([
-          makeOverkillEvent({ x: 110, radiusPx: 180, hitCount: 7 }),
-          makeOverkillEvent({ x: 420, radiusPx: Number.NaN, hitCount: 11 }),
-        ]);
-        const snapPlatNan = sliceVoiceSnapshot(hPlatNan.ctx, true, 0, 0, 0);
-        const directPlatNan = captureIsolated((e) => {
-          e.setNextVoicePanFromX(110);
-          return e.playOverkillBlast(180, 7);
-        }, 0x529518);
-        expect(await sha256Json(snapPlatNan), 'R51-1 [180/h=7] beats [NaN/h=11]').toBe(
-          await sha256Json(directPlatNan.snap),
-        );
-        hPlatNan.engine.dispose();
-
         // [Audit R57 cross-ref] Finite <= 0 radiusPx (rank 0) strictly beats non-finite NaN/±Inf (rank -1) in BOTH orders!
         for (const nonFin of [Number.NaN, Number.POSITIVE_INFINITY] as const) {
           for (const nonPos of [0, -10] as const) {
@@ -1559,6 +1574,72 @@ describe('M5-29 #35 overkill_blast large-cluster (hitCount >= 4) harmonic shrapn
         expect(h.engine.playOverkillBlast(120)).toBe(true);
         expect(h.ctx.oscillators.length - oBefore, 'voice-cap-full batch leaks 0 ovrHits').toBe(2);
         h.engine.dispose();
+      }
+
+      // (vi) [Audit R60 #5 P2] Throwing spy inside consumeSimEvents clears ovrHits in finally
+      {
+        const h = createUnlockedHarness({ seed: 0x529590 });
+        const spy = vi.spyOn(h.engine, 'playOverkillBlast').mockImplementation(() => {
+          throw new Error('simulated spy failure');
+        });
+        expect(() =>
+          h.engine.consumeSimEvents([makeOverkillEvent({ radiusPx: 150, hitCount: 7 })]),
+        ).toThrow('simulated spy failure');
+        spy.mockRestore();
+        expect((h.engine as unknown as { ovrHits: number }).ovrHits).toBe(0);
+        expect(h.engine.playOverkillBlast(120)).toBe(true);
+        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+        expect(snap.oscs.length).toBe(2);
+        expect(await sha256Json(snap)).toBe(expectedBaselineSha);
+        h.engine.dispose();
+      }
+
+      // (vii) resetRun() & dispose() clear pre-seeded ovrHits
+      {
+        const h = createUnlockedHarness({ seed: 0x529590 });
+        const internal = h.engine as unknown as { ovrHits: number };
+        internal.ovrHits = 7;
+        h.engine.resetRun();
+        expect(internal.ovrHits).toBe(0);
+        expect(h.engine.playOverkillBlast(120)).toBe(true);
+        expect(await sha256Json(sliceVoiceSnapshot(h.ctx, true, 0, 0, 0))).toBe(expectedBaselineSha);
+        internal.ovrHits = 6;
+        h.engine.dispose();
+        expect(internal.ovrHits).toBe(0);
+      }
+
+      // (viii) Direct 2-arg override (hitCount=0) overrides & clears pre-seeded ovrHits
+      {
+        const h = createUnlockedHarness({ seed: 0x529590 });
+        const internal = h.engine as unknown as { ovrHits: number };
+        internal.ovrHits = 7;
+        expect(h.engine.playOverkillBlast(120, 0)).toBe(true);
+        expect(internal.ovrHits).toBe(0);
+        expect(await sha256Json(sliceVoiceSnapshot(h.ctx, true, 0, 0, 0))).toBe(expectedBaselineSha);
+        h.engine.dispose();
+      }
+
+      // (ix) Direct muted / throttled / locked playOverkillBlast clears pre-seeded ovrHits before early return
+      {
+        const h = createUnlockedHarness({ seed: 0x529591 });
+        const internal = h.engine as unknown as { ovrHits: number };
+        h.engine.setMuted(true);
+        internal.ovrHits = 7;
+        expect(h.engine.playOverkillBlast(120)).toBe(false);
+        expect(internal.ovrHits).toBe(0);
+        h.engine.setMuted(false);
+        expect(h.engine.playOverkillBlast(120)).toBe(true);
+        internal.ovrHits = 7;
+        expect(h.engine.playOverkillBlast(120)).toBe(false); // throttled
+        expect(internal.ovrHits).toBe(0);
+        h.engine.dispose();
+
+        const lockedCtx = new MockAudioContext(44100);
+        const lockedEng = new ProceduralSoundEngine({ contextFactory: () => lockedCtx, seed: 0x529592 });
+        (lockedEng as unknown as { ovrHits: number }).ovrHits = 7;
+        expect(lockedEng.playOverkillBlast(120)).toBe(false);
+        expect((lockedEng as unknown as { ovrHits: number }).ovrHits).toBe(0);
+        lockedEng.dispose();
       }
     });
   });

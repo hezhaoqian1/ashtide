@@ -1939,4 +1939,76 @@ describe('[M5-36] rapid_stream (ashrain) Live Multi-Pierce (piercedCount 1..3+) 
       3,
     ]);
   });
+
+  it('6. [Audit R60 #2 & #4 P2] AshtideScene rapid_stream fast-batch rejects corrupted p.radius (parity with drawDeliveryProjectile) & drawDeliveryProjectile gates Flash lerps on effFlash > 0 across all 5 deliveries', () => {
+    // 6A. [Audit R60 #2 P2] AshtideScene fast-batch rejects negative / >2048 / non-finite p.radius with 0 tris & 0 styles
+    const sim = createSimState(53606, { turretSpec: turretDefToSimSpec(TURRET_BY_ID.ashrain) });
+    sim.phase = 'combat';
+    sim.turret.x = 270;
+    sim.turret.y = 840;
+    sim.turret.aimAngle = -Math.PI / 2;
+    sim.ashers.length = 0;
+    const scene = createScene(sim, false, 0);
+
+    for (const badRadius of [
+      -100,
+      -0.01,
+      2048.1,
+      5000,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      1e308,
+    ] as const) {
+      const tris = renderSceneProjTris(scene, [
+        makeSceneRapidProj({
+          x: 270,
+          y: 520,
+          prevX: 270,
+          prevY: 536,
+          vx: 0,
+          vy: -1050,
+          radius: badRadius,
+          piercedCount: 2,
+          inRedline: true,
+          isCrit: true,
+        }),
+      ]);
+      expect(tris.length, `R60-2 rapid_stream fast-batch rejects radius=${String(badRadius)}`).toBe(0);
+    }
+
+    // Valid inclusive boundaries [0, 2048] still render cleanly with 6 finite triangles
+    for (const okRadius of [0, 4.5, 2048] as const) {
+      const tris = renderSceneProjTris(scene, [
+        makeSceneRapidProj({
+          x: 270,
+          y: 520,
+          prevX: 270,
+          prevY: 536,
+          vx: 0,
+          vy: -1050,
+          radius: okRadius,
+          piercedCount: 1,
+        }),
+      ]);
+      expect(tris.length, `R60-2 valid boundary radius=${okRadius} emits 6 tris`).toBe(6);
+      for (const t of tris) {
+        expect(Number.isFinite(t.x0) && Number.isFinite(t.y0)).toBe(true);
+      }
+    }
+
+    // 6B. [Audit R60 #4 P2] drawDeliveryProjectile gates Flash color blends on effFlash > 0 across all 5 deliveries
+    const tvSrc = readFileSync(resolve(process.cwd(), 'src/render/turretVisuals.ts'), 'utf8');
+    const fnStart = tvSrc.indexOf('export function drawDeliveryProjectile(');
+    expect(fnStart).toBeGreaterThan(-1);
+    const fnEnd = tvSrc.indexOf('\nexport function ', fnStart + 1);
+    const fnBody = fnEnd > -1 ? tvSrc.slice(fnStart, fnEnd) : tvSrc.slice(fnStart);
+    expect(fnBody).not.toContain('const outerColor = lerpColorHex(outerSteady, outerFlash, effFlash);');
+    expect(fnBody).not.toContain('const wakeColor = lerpColorHex(wakeSteadyColor, wakeFlashColor, effFlash);');
+    expect(fnBody).not.toContain('const rimColor = lerpColorHex(rimSteady, rimFlash, effFlash);');
+    expect(fnBody).not.toContain('const coreColor = lerpColorHex(coreSteady, coreFlash, effFlash);');
+    // Verify breach_scatter glowFlashColor & all 5 delivery Flash branches are strictly gated inside `if (effFlash > 0)`
+    expect(fnBody).toMatch(/if\s*\(\s*effFlash\s*>\s*0\s*\)\s*\{\s*const baseGlowFlash\b/);
+    expect((fnBody.match(/if\s*\(\s*effFlash\s*>\s*0\s*\)/g) ?? []).length).toBeGreaterThanOrEqual(6);
+  });
 });

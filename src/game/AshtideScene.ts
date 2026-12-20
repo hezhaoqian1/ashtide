@@ -29076,6 +29076,18 @@ export class AshtideScene extends Phaser.Scene {
               }
             }
           }
+          const isBossTarget =
+            targetAsher !== undefined
+              ? targetAsher.isBoss === true
+              : this.preStepAsherById.get(ev.targetId)?.isBoss === true;
+          const deepPierceTier =
+            !isSecondaryLawExcluded &&
+            (ev as { readonly isDot?: boolean }).isDot !== true &&
+            typeof ev.piercedCount === 'number' &&
+            Number.isFinite(ev.piercedCount) &&
+            ev.piercedCount >= 2
+              ? Math.min(4, Math.trunc(ev.piercedCount) - 1)
+              : 0;
           if (
             !isPierceBlockedHit &&
             hitImpactRingsThisTick < 5 &&
@@ -29101,12 +29113,14 @@ export class AshtideScene extends Phaser.Scene {
               this.spawnImpactRing(
                 ev.x,
                 ev.y,
-                4,
-                ev.isCrit ? 26 + critRadiusBonus : 19,
+                4 + deepPierceTier * 0.5,
+                (ev.isCrit ? 26 + critRadiusBonus : 19) + deepPierceTier * 2.5,
                 0xff6b2b,
-                150,
-                0.72,
+                150 + deepPierceTier * 10,
+                Math.min(0.84, 0.72 + deepPierceTier * 0.03),
                 hitRingBright,
+                0,
+                isBossTarget,
               );
             }
             hitImpactRingsThisTick += 1;
@@ -29120,23 +29134,25 @@ export class AshtideScene extends Phaser.Scene {
           ) {
             critImpactRingsThisTick += 1;
             const hitRingBright = this.acquireHitImpactRingBright(ev.tick);
-            const startR =
+            const baseStartR =
               activeRecoilTier === 'heavy' ? 6 : activeRecoilTier === 'medium' ? 5 : 4;
-            const endR =
+            const baseEndR =
               activeRecoilTier === 'heavy' ? 27 : activeRecoilTier === 'medium' ? 22 : 18;
-            const lifeMs =
+            const baseLifeMs =
               activeRecoilTier === 'heavy' ? 155 : activeRecoilTier === 'medium' ? 140 : 125;
-            const ringAlpha =
+            const baseRingAlpha =
               activeRecoilTier === 'heavy' ? 0.8 : activeRecoilTier === 'medium' ? 0.74 : 0.68;
             this.spawnImpactRing(
               ev.x,
               ev.y,
-              startR,
-              endR,
+              baseStartR + deepPierceTier * 0.5,
+              baseEndR + deepPierceTier * 2.5,
               0xffe14d,
-              lifeMs,
-              ringAlpha,
+              baseLifeMs + deepPierceTier * 10,
+              Math.min(0.86, baseRingAlpha + deepPierceTier * 0.02),
               hitRingBright,
+              0,
+              isBossTarget,
             );
           }
           if (
@@ -29173,7 +29189,7 @@ export class AshtideScene extends Phaser.Scene {
               ringAlpha,
               pierceRingBright,
               0,
-              targetAsher?.isBoss === true,
+              isBossTarget,
             );
           }
           if (isPierceBlockedHit) {
@@ -40593,10 +40609,13 @@ export class AshtideScene extends Phaser.Scene {
           resetFillStyleBatch(batch);
           continue;
         }
-        // [R31 #1 P0] Reject corrupted non-finite or zero-velocity projectiles cleanly (0 fillStyle, 0 tris)
+        // [R31 #1 P0 + R60 #2 P2] Reject corrupted non-finite, out-of-range radius, or zero-velocity projectiles cleanly (0 fillStyle, 0 tris)
         if (
           !Number.isFinite(px) ||
           !Number.isFinite(py) ||
+          !Number.isFinite(p.radius) ||
+          p.radius < 0 ||
+          p.radius > 2048 ||
           !Number.isFinite(p.vx) ||
           !Number.isFinite(p.vy) ||
           (p.vx === 0 && p.vy === 0)

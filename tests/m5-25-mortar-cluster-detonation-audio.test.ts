@@ -1329,53 +1329,67 @@ describe('M5-25 Cinderlob large-cluster mortar detonation harmonic resonance aud
         }
       }
       {
-        // E8: [Audit R48-2 P2] Fractional hitCount truncates to integer tier (matching playMortarDetonate Math.trunc)
-        const h1 = createUnlockedHarness({ seed: 0x525421 });
-        h1.engine.consumeSimEvents([
-          { type: 'mortar_detonate', x: 120, y: 380, radius: 55, hitCount: 3.9 },
-          { type: 'mortar_detonate', x: 420, y: 380, radius: 95, hitCount: 3.1 },
-        ]);
-        const snap1 = sliceVoiceSnapshot(h1.ctx, true, 0, 0, 0);
-        const direct1 = captureIsolated((e) => {
-          e.setNextVoicePanFromX(420);
-          return e.playMortarDetonate(95, 3);
-        }, 0x525421);
-        expect(await sha256Json(snap1), '3.9 vs 3.1 tie at tier 3 -> radius=95 at x=420 wins').toBe(
-          await sha256Json(direct1.snap),
-        );
-        h1.engine.dispose();
-
-        const h2 = createUnlockedHarness({ seed: 0x525422 });
-        h2.engine.consumeSimEvents([
-          { type: 'mortar_detonate', x: 120, y: 380, radius: 55, hitCount: 0.5 },
-          { type: 'mortar_detonate', x: 420, y: 380, radius: 95, hitCount: 0 },
-        ]);
-        const snap2 = sliceVoiceSnapshot(h2.ctx, true, 0, 0, 0);
-        const direct2 = captureIsolated((e) => {
-          e.setNextVoicePanFromX(420);
-          return e.playMortarDetonate(95, 0);
-        }, 0x525422);
-        expect(await sha256Json(snap2), '0.5 vs 0 tie at 0 -> radius=95 at x=420 wins').toBe(
-          await sha256Json(direct2.snap),
-        );
-        h2.engine.dispose();
+        // E8: [Audit R48-2 + R60 #5 P2] Fractional hitCount truncates to integer tier (bidirectional order-independence)
+        const e8Cases = [
+          [
+            '3.9 vs 3.1 -> 95@420',
+            0x525421,
+            { type: 'mortar_detonate' as const, x: 120, y: 380, radius: 55, hitCount: 3.9 },
+            { type: 'mortar_detonate' as const, x: 420, y: 380, radius: 95, hitCount: 3.1 },
+            420,
+            95,
+            3,
+          ],
+          [
+            '0.5 vs 0 -> 95@420',
+            0x525422,
+            { type: 'mortar_detonate' as const, x: 120, y: 380, radius: 55, hitCount: 0.5 },
+            { type: 'mortar_detonate' as const, x: 420, y: 380, radius: 95, hitCount: 0 },
+            420,
+            95,
+            0,
+          ],
+        ] as const;
+        for (const [label, seed, a, b, winX, winR, winH] of e8Cases) {
+          const direct = captureIsolated((e) => {
+            e.setNextVoicePanFromX(winX);
+            return e.playMortarDetonate(winR, winH);
+          }, seed);
+          const expectedSha = await sha256Json(direct.snap);
+          for (const [ord, batch] of [
+            ['AB', [a, b]],
+            ['BA', [b, a]],
+          ] as const) {
+            const h = createUnlockedHarness({ seed });
+            h.engine.consumeSimEvents(batch);
+            expect(await sha256Json(sliceVoiceSnapshot(h.ctx, true, 0, 0, 0)), `E8 ${label} (${ord})`).toBe(
+              expectedSha,
+            );
+            h.engine.dispose();
+          }
+        }
       }
       {
-        // E9: [Audit R48-2 P2] Mixed radius vs intensity tie-break uses normalized scale (intensity=1.2 beats radius=50 -> 0.714)
-        const h = createUnlockedHarness({ seed: 0x525423 });
-        h.engine.consumeSimEvents([
-          { type: 'mortar_detonate', x: 120, y: 380, radius: 50, hitCount: 4 },
-          { type: 'mortar_detonate', x: 420, y: 380, intensity: 1.2, hitCount: 4 },
-        ]);
-        const snap = sliceVoiceSnapshot(h.ctx, true, 0, 0, 0);
+        // E9: [Audit R48-2 + R60 #5 P2] Mixed radius vs intensity tie-break (bidirectional)
         const direct = captureIsolated((e) => {
           e.setNextVoicePanFromX(420);
           return e.playMortarDetonate(1.2, 4);
         }, 0x525423);
-        expect(await sha256Json(snap), 'intensity=1.2 (scale 1.2) beats radius=50 (scale 0.714)').toBe(
-          await sha256Json(direct.snap),
-        );
-        h.engine.dispose();
+        const expectedSha = await sha256Json(direct.snap);
+        const evRad = { type: 'mortar_detonate' as const, x: 120, y: 380, radius: 50, hitCount: 4 };
+        const evInt = { type: 'mortar_detonate' as const, x: 420, y: 380, intensity: 1.2, hitCount: 4 };
+        for (const [ord, batch] of [
+          ['rad-first', [evRad, evInt]],
+          ['int-first', [evInt, evRad]],
+        ] as const) {
+          const h = createUnlockedHarness({ seed: 0x525423 });
+          h.engine.consumeSimEvents(batch);
+          expect(
+            await sha256Json(sliceVoiceSnapshot(h.ctx, true, 0, 0, 0)),
+            `E9 intensity=1.2 beats radius=50 (${ord})`,
+          ).toBe(expectedSha);
+          h.engine.dispose();
+        }
       }
       {
         // E10: [Audit R51-2 P2] Winning mortar_detonate with x=NaN MUST preserve finite pan x from other same-batch event (both orders)
@@ -1405,37 +1419,45 @@ describe('M5-25 Cinderlob large-cluster mortar detonation harmonic resonance aud
         }
       }
       {
-        // E11: [Audit R51-2 P2] Effective acoustic cluster tier (0 for <3, 3..6 capped at 6):
-        // sub-threshold (<3) and plateaued (>=6) hitCount NEVER downgrade a larger mortar blast scale!
-        const hSub = createUnlockedHarness({ seed: 0x525426 });
-        hSub.engine.consumeSimEvents([
-          { type: 'mortar_detonate', x: 120, y: 380, radius: 95, hitCount: 0 },
-          { type: 'mortar_detonate', x: 420, y: 380, radius: 40, hitCount: 2 },
-        ]);
-        const snapSub = sliceVoiceSnapshot(hSub.ctx, true, 0, 0, 0);
-        const directSub = captureIsolated((e) => {
-          e.setNextVoicePanFromX(120);
-          return e.playMortarDetonate(95, 0);
-        }, 0x525426);
-        expect(await sha256Json(snapSub), 'R51-2 E11 [radius=95/h=0] beats [radius=40/h=2]').toBe(
-          await sha256Json(directSub.snap),
-        );
-        hSub.engine.dispose();
-
-        const hPlat = createUnlockedHarness({ seed: 0x525427 });
-        hPlat.engine.consumeSimEvents([
-          { type: 'mortar_detonate', x: 120, y: 380, radius: 95, hitCount: 6 },
-          { type: 'mortar_detonate', x: 420, y: 380, radius: 40, hitCount: 9 },
-        ]);
-        const snapPlat = sliceVoiceSnapshot(hPlat.ctx, true, 0, 0, 0);
-        const directPlat = captureIsolated((e) => {
-          e.setNextVoicePanFromX(120);
-          return e.playMortarDetonate(95, 6);
-        }, 0x525427);
-        expect(await sha256Json(snapPlat), 'R51-2 E11 [radius=95/h=6] beats [radius=40/h=9]').toBe(
-          await sha256Json(directPlat.snap),
-        );
-        hPlat.engine.dispose();
+        // E11: [Audit R51-2 + R60 #5 P2] Effective acoustic cluster tier (0 for <3, 3..6 capped at 6) — bidirectional!
+        const e11Cases = [
+          [
+            '[radius=95/h=0] beats [radius=40/h=2]',
+            0x525426,
+            { type: 'mortar_detonate' as const, x: 120, y: 380, radius: 95, hitCount: 0 },
+            { type: 'mortar_detonate' as const, x: 420, y: 380, radius: 40, hitCount: 2 },
+            120,
+            95,
+            0,
+          ],
+          [
+            '[radius=95/h=6] beats [radius=40/h=9]',
+            0x525427,
+            { type: 'mortar_detonate' as const, x: 120, y: 380, radius: 95, hitCount: 6 },
+            { type: 'mortar_detonate' as const, x: 420, y: 380, radius: 40, hitCount: 9 },
+            120,
+            95,
+            6,
+          ],
+        ] as const;
+        for (const [label, seed, a, b, winX, winR, winH] of e11Cases) {
+          const direct = captureIsolated((e) => {
+            e.setNextVoicePanFromX(winX);
+            return e.playMortarDetonate(winR, winH);
+          }, seed);
+          const expectedSha = await sha256Json(direct.snap);
+          for (const [ord, batch] of [
+            ['AB', [a, b]],
+            ['BA', [b, a]],
+          ] as const) {
+            const h = createUnlockedHarness({ seed });
+            h.engine.consumeSimEvents(batch);
+            expect(await sha256Json(sliceVoiceSnapshot(h.ctx, true, 0, 0, 0)), `E11 ${label} (${ord})`).toBe(
+              expectedSha,
+            );
+            h.engine.dispose();
+          }
+        }
       }
     });
 
