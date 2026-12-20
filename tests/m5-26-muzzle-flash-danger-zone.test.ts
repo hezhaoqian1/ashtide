@@ -2420,5 +2420,81 @@ describe('M5-26: 6/6 Turret drawTurretMuzzleFlash inDangerZone Thermal Parity', 
         expect(sCryo.muzzleFlash.inDangerZone, `${label} inDangerZone`).toBe(expDanger);
       }
     }
+
+    // [Audit R50-1 P2] 1-arg vs 3-arg multi-transition overheat(true/false) interleaving & non-boolean ev.entered fail-closed
+    {
+      const mkFire = (tick: number, heatRatio: number, inRedline?: boolean): FireEvent => ({
+        type: 'fire',
+        tick,
+        weaponId: 'ridgebreaker',
+        delivery: 'pierce_slug',
+        muzzleX: TURRET_X,
+        muzzleY: TURRET_Y - 50,
+        angle: -Math.PI * 0.5,
+        heatRatio,
+        ...(inRedline !== undefined ? { inRedline } : {}),
+      });
+
+      // Repro A: [overheat(true), overheat(false), fire(0.95), overheat(true)] with post-step overheated=true
+      const sA1 = mountCleanScene('ridgebreaker', 6380);
+      const sA3 = mountCleanScene('ridgebreaker', 6381);
+      const batchA: SimEvent[] = [
+        { type: 'overheat', tick: 200, entered: true },
+        { type: 'overheat', tick: 200, entered: false },
+        mkFire(200, 0.95, false),
+        { type: 'overheat', tick: 200, entered: true },
+      ];
+      sA1.sim.turret.overheated = true;
+      sA3.sim.turret.overheated = true;
+      sA1.consumeSimEvents(batchA);
+      (sA3 as unknown as { consumeSimEvents: (e: readonly SimEvent[], ob?: boolean, pb?: string) => void }).consumeSimEvents(
+        batchA,
+        false,
+        'combat',
+      );
+      expect(sA3.muzzleFlash.inDangerZone, 'R50-1 Repro A 3-arg preserves inDangerZone=true').toBe(true);
+      expect(sA1.muzzleFlash.inDangerZone, 'R50-1 Repro A 1-arg matches 3-arg (inDangerZone=true)').toBe(true);
+
+      // Repro B1: [overheat(true), fire(0.95), overheat(false)] with post-step overheated=false
+      const sB1 = mountCleanScene('ridgebreaker', 6382);
+      const sB3 = mountCleanScene('ridgebreaker', 6383);
+      const batchB: SimEvent[] = [
+        { type: 'overheat', tick: 201, entered: true },
+        mkFire(201, 0.95, false),
+        { type: 'overheat', tick: 201, entered: false },
+      ];
+      sB1.sim.turret.overheated = false;
+      sB3.sim.turret.overheated = false;
+      sB1.consumeSimEvents(batchB);
+      (sB3 as unknown as { consumeSimEvents: (e: readonly SimEvent[], ob?: boolean, pb?: string) => void }).consumeSimEvents(
+        batchB,
+        false,
+        'combat',
+      );
+      expect(sB3.muzzleFlash.inDangerZone, 'R50-1 Repro B1 3-arg suppresses inDangerZone while overheated').toBe(false);
+      expect(sB1.muzzleFlash.inDangerZone, 'R50-1 Repro B1 1-arg matches 3-arg (inDangerZone=false)').toBe(false);
+
+      // Repro B2: [fire(0.95), overheat(false)] (turret was overheated before tick, unlocked after) -> inDangerZone=false
+      const sB2 = mountCleanScene('ridgebreaker', 6384);
+      const batchB2: SimEvent[] = [mkFire(202, 0.95, false), { type: 'overheat', tick: 202, entered: false }];
+      sB2.sim.turret.overheated = false;
+      sB2.consumeSimEvents(batchB2);
+      expect(sB2.muzzleFlash.inDangerZone, 'R50-1 Repro B2 1-arg infers pre-tick overheated=true -> false').toBe(false);
+
+      // Repro C: Non-boolean truthy ev.entered ('yes') MUST normalize via === true (no split between inRedline & inDangerZone)
+      const sC = mountCleanScene('ridgebreaker', 6385);
+      sC.sim.turret.overheated = false;
+      const batchC: SimEvent[] = [
+        { type: 'overheat', tick: 203, entered: 'yes' as unknown as boolean },
+        mkFire(203, 0.82),
+      ];
+      (sC as unknown as { consumeSimEvents: (e: readonly SimEvent[], ob?: boolean, pb?: string) => void }).consumeSimEvents(
+        batchC,
+        false,
+        'combat',
+      );
+      expect(sC.muzzleFlash.inRedline, 'R50-1 Repro C non-boolean entered=yes normalizes to false -> inRedline=true').toBe(true);
+      expect(sC.muzzleFlash.inDangerZone, 'R50-1 Repro C heat=0.82 -> inDangerZone=false').toBe(false);
+    }
   });
 });

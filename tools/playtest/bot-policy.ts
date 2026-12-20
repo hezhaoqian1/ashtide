@@ -4086,152 +4086,23 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       aligned.sort((x, y) => x.along - y.along);
 
-      let rayScore = 0;
-      let effectiveRayHitCap = maxHitsPerRay;
-      let farPierceGranted = false;
-      for (
-        let k = 0;
-        k < Math.min(effectiveRayHitCap + (hasHalfChanceRedlineExtraHit ? 1 : 0), aligned.length);
-        k += 1
-      ) {
-        const b = aligned[k]!.asher;
-        const hitBlocksPierce = blocksLinePierce(b);
-        const distToTarget = hasSniperHorizon
-          ? Math.hypot(b.simX - TURRET_X, b.simY - TURRET_Y)
-          : 0;
-        // [R105-3A / #706 Core Slice AM R2] #12 ballistics-sniper-horizon farPierceBonus:
-        // - Without #33: granted ONCE per linear ray on the first non-shieldBlocksPierce far hit.
-        // - With #33 (R77-1 positive synergy): deferred until the pre-bonus #33 terminal hit below
-        //   so BOTH the original terminal hit AND the extended follow-through final hit get #33 credit.
-        if (
-          hasSniperFarPierce &&
-          !hasTerminalExecution &&
-          !farPierceGranted &&
-          !hitBlocksPierce &&
-          distToTarget > SNIPER_FAR_WORLD_PX
-        ) {
-          farPierceGranted = true;
-          effectiveRayHitCap += SNIPER_FAR_PIERCE_BONUS;
-        }
-        const rampMult = isLance
-          ? 1 + 0.21 * k
-          : hasChokeBore
-            ? 1 + 0.15 * Math.min(2, k)
-            : 1;
-        let w = 1.0 * rampMult;
-        // [R41-A2 / R42-2 / R48-A1 / R49-3 / R50-3 / R50-5 / R54-2] Give flank #10 flare-skitter at simY >= 480 (+160px lead
-        // before 35U R2 y=600 0.60 KB floor & fuse sprint), enraged #12 kiln-ram at simY >= 560 (+80px lead),
-        // scorch-wake elites pre-zone >= 440 / urgent >= 540 (+100px/+105px lead), and E1 fission elites early intercept weights.
-        const isPreZoneScorchWake =
-          isScorchWakeEliteAsher(b) && b.simY >= SCORCH_WAKE_NEAR_DEATH_MIN_Y - 120;
-        const isNearScorchWake =
-          isScorchWakeEliteAsher(b) && b.simY >= SCORCH_WAKE_NEAR_DEATH_MIN_Y - 20;
-        const isSpecialUrgent =
-          b.kind === 'flare-skitter' || isKilnRamEnraged(b) || isNearScorchWake;
-        const baseUrgentY =
-          b.kind === 'flare-skitter'
-            ? b.simY + 160
-            : isKilnRamEnraged(b)
-              ? b.simY + 80
-              : b.simY;
-        const urgentY = isNearScorchWake
-          ? Math.max(baseUrgentY, b.simY + (isKilnRamEnraged(b) ? 105 : 100))
-          : baseUrgentY;
-        const urgentThreshold = hasTrenchBaffle && !isSpecialUrgent ? 680 : 640;
-        if (urgentY >= urgentThreshold) {
-          w += 8.0 + (urgentY - urgentThreshold) / 40;
-        }
-        if (b.kind === 'ember-spitter') {
-          w += hasTrenchBaffle ? 4.6 : 2.4;
-        } else if (b.kind === 'scorch-hexer') {
-          w += hasTrenchBaffle ? 5.0 : hasRedlineGov ? 15.5 : 2.8;
-        } else if (b.kind === 'ash-warder') {
-          w += 2.4;
-        } else if (b.kind === 'flare-skitter') {
-          w += 2.2;
-        } else if (b.kind === 'cinder-brood') {
-          w += 1.4;
-        } else if (b.kind === 'slag-aegis') {
-          w += isExposedSlagAegis(b) ? 1.5 : 1.2;
-        } else if (b.kind === 'kiln-ram') {
-          w += isKilnRamEnraged(b) ? 2.2 : 1.0;
-        }
-        if (isNearScorchWake) {
-          w += 1.6;
-        } else if (isPreZoneScorchWake) {
-          w += 1.2;
-        }
-        if (isFissionEliteAsher(b)) {
-          w += 1.1;
-        } else if (isSurgeShieldedEliteAsher(b)) {
-          w += 0.35;
-        }
-        if (hasSlagContagion && hasObservedNegativeStatus(b)) {
-          w += 1.4;
-        }
-        if (hasShredResonance && isShredResonanceTarget(b)) {
-          w += 1.4;
-        }
-        if (hasStormPylonSurge && isStormPylonTriggerTarget(b)) {
-          w += 1.6;
-        }
-        if (hasVolatileAshfall && isSafeVolatileAshfallTarget(b)) {
-          w += b.simY >= 520 ? 7.0 : 3.2;
-        }
-        if (hasShatterBreachCharge && b.shield > 0) {
-          w += 1.1 * computeShatterBreachWeightScale(b, engageable);
-        }
-        if (hasShrapnelDeathburst) {
-          w += 0.9 * computeCorpseShrapnelWeight(b, engageable, shrapnelWeightCache);
-        }
-        if (coldBoreShieldBonusRatio > 0 && b.shield > 0) {
-          w += 3.0 * coldBoreShieldBonusRatio;
-        } else if (alternatingEvenUnshieldedBonus > 0 && b.shield <= 0) {
-          w += 1.8 * alternatingEvenUnshieldedBonus;
-        }
-        if (isCommittedMutualTarget(b, railPlan)) {
-          w += 1.35;
-        }
-        const ashenBacklashRatio = ashencrownBacklashMap.get(b.id) ?? 0;
-        if (ashenBacklashRatio > 0) {
-          w += 3.2 + ashenBacklashRatio * 10.0;
-        }
-        if (b.isBoss) {
-          w += isLance ? (k >= 1 ? 4.2 : 2.4) : 2.6;
-        }
-        if (b.kind === 'slag-carapace') {
-          w += 0.8;
-        }
-        if (
-          hasTrenchBaffle &&
-          !b.isBoss &&
-          ashenBacklashRatio <= 0 &&
-          b.kind !== 'ember-spitter' &&
-          b.kind !== 'scorch-hexer' &&
-          !isSpecialUrgent &&
-          b.simY < 680
-        ) {
-          w *= 0.78;
-        }
-        // [R61-3 / R65-4] #12 ballistics-sniper-horizon: boost far targets (> SNIPER_FAR_WORLD_PX);
-        // never discount approaching defense-line targets (simY >= 560, which covers all < 255px near targets),
-        // and omit the fixed +1.2 bonus whenever any approaching target exists so a solo top-of-road spawn
-        // never outscores a near-wall multi-target piercing column.
-        if (hasSniperHorizon && distToTarget > SNIPER_FAR_WORLD_PX) {
-          w = hasApproachingThreat ? w * 1.2 : w * 1.35 + 0.6;
-        }
-        // [R49-3 / R105-3A / #706 Core Slice AM R2] #33 terminal-execution: guaranteed 135% crit + kill-refund bonus
-        // at terminal hit index (effectiveRayHitCap - 1). Under #12 farPierceBonus > 0, #706 grants the extra pierce
-        // AFTER firing #33 on the pre-bonus terminal hit (when far & unblocked), so both pre-bonus and follow-through
-        // final hits earn #33 terminal credit (double-terminal positive synergy).
-        if (hasTerminalExecution && k === effectiveRayHitCap - 1) {
-          w *= 1.55;
-          const killThresh = isLance ? 180 : 260;
-          if (!b.isBoss && b.hp + b.shield <= killThresh) {
-            w += aligned.length > effectiveRayHitCap ? 1.4 : 0.45;
-          }
+      const scoreAlignedWithBaseCap = (baseCap: number): number => {
+        let rayScore = 0;
+        let effectiveRayHitCap = baseCap;
+        let farPierceGranted = false;
+        for (let k = 0; k < Math.min(effectiveRayHitCap, aligned.length); k += 1) {
+          const b = aligned[k]!.asher;
+          const hitBlocksPierce = blocksLinePierce(b);
+          const distToTarget = hasSniperHorizon
+            ? Math.hypot(b.simX - TURRET_X, b.simY - TURRET_Y)
+            : 0;
+          // [R105-3A / #706 Core Slice AM R2] #12 ballistics-sniper-horizon farPierceBonus:
+          // - Without #33: granted ONCE per linear ray on the first non-shieldBlocksPierce far hit.
+          // - With #33 (R77-1 positive synergy): deferred until the pre-bonus #33 terminal hit below
+          //   so BOTH the original terminal hit AND the extended follow-through final hit get #33 credit.
           if (
             hasSniperFarPierce &&
+            !hasTerminalExecution &&
             !farPierceGranted &&
             !hitBlocksPierce &&
             distToTarget > SNIPER_FAR_WORLD_PX
@@ -4239,14 +4110,149 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             farPierceGranted = true;
             effectiveRayHitCap += SNIPER_FAR_PIERCE_BONUS;
           }
+          const rampMult = isLance
+            ? 1 + 0.21 * k
+            : hasChokeBore
+              ? 1 + 0.15 * Math.min(2, k)
+              : 1;
+          let w = 1.0 * rampMult;
+          // [R41-A2 / R42-2 / R48-A1 / R49-3 / R50-3 / R50-5 / R54-2] Give flank #10 flare-skitter at simY >= 480 (+160px lead
+          // before 35U R2 y=600 0.60 KB floor & fuse sprint), enraged #12 kiln-ram at simY >= 560 (+80px lead),
+          // scorch-wake elites pre-zone >= 440 / urgent >= 540 (+100px/+105px lead), and E1 fission elites early intercept weights.
+          const isPreZoneScorchWake =
+            isScorchWakeEliteAsher(b) && b.simY >= SCORCH_WAKE_NEAR_DEATH_MIN_Y - 120;
+          const isNearScorchWake =
+            isScorchWakeEliteAsher(b) && b.simY >= SCORCH_WAKE_NEAR_DEATH_MIN_Y - 20;
+          const isSpecialUrgent =
+            b.kind === 'flare-skitter' || isKilnRamEnraged(b) || isNearScorchWake;
+          const baseUrgentY =
+            b.kind === 'flare-skitter'
+              ? b.simY + 160
+              : isKilnRamEnraged(b)
+                ? b.simY + 80
+                : b.simY;
+          const urgentY = isNearScorchWake
+            ? Math.max(baseUrgentY, b.simY + (isKilnRamEnraged(b) ? 105 : 100))
+            : baseUrgentY;
+          const urgentThreshold = hasTrenchBaffle && !isSpecialUrgent ? 680 : 640;
+          if (urgentY >= urgentThreshold) {
+            w += 8.0 + (urgentY - urgentThreshold) / 40;
+          }
+          if (b.kind === 'ember-spitter') {
+            w += hasTrenchBaffle ? 4.6 : 2.4;
+          } else if (b.kind === 'scorch-hexer') {
+            w += hasTrenchBaffle ? 5.0 : hasRedlineGov ? 15.5 : 2.8;
+          } else if (b.kind === 'ash-warder') {
+            w += 2.4;
+          } else if (b.kind === 'flare-skitter') {
+            w += 2.2;
+          } else if (b.kind === 'cinder-brood') {
+            w += 1.4;
+          } else if (b.kind === 'slag-aegis') {
+            w += isExposedSlagAegis(b) ? 1.5 : 1.2;
+          } else if (b.kind === 'kiln-ram') {
+            w += isKilnRamEnraged(b) ? 2.2 : 1.0;
+          }
+          if (isNearScorchWake) {
+            w += 1.6;
+          } else if (isPreZoneScorchWake) {
+            w += 1.2;
+          }
+          if (isFissionEliteAsher(b)) {
+            w += 1.1;
+          } else if (isSurgeShieldedEliteAsher(b)) {
+            w += 0.35;
+          }
+          if (hasSlagContagion && hasObservedNegativeStatus(b)) {
+            w += 1.4;
+          }
+          if (hasShredResonance && isShredResonanceTarget(b)) {
+            w += 1.4;
+          }
+          if (hasStormPylonSurge && isStormPylonTriggerTarget(b)) {
+            w += 1.6;
+          }
+          if (hasVolatileAshfall && isSafeVolatileAshfallTarget(b)) {
+            w += b.simY >= 520 ? 7.0 : 3.2;
+          }
+          if (hasShatterBreachCharge && b.shield > 0) {
+            w += 1.1 * computeShatterBreachWeightScale(b, engageable);
+          }
+          if (hasShrapnelDeathburst) {
+            w += 0.9 * computeCorpseShrapnelWeight(b, engageable, shrapnelWeightCache);
+          }
+          if (coldBoreShieldBonusRatio > 0 && b.shield > 0) {
+            w += 3.0 * coldBoreShieldBonusRatio;
+          } else if (alternatingEvenUnshieldedBonus > 0 && b.shield <= 0) {
+            w += 1.8 * alternatingEvenUnshieldedBonus;
+          }
+          if (isCommittedMutualTarget(b, railPlan)) {
+            w += 1.35;
+          }
+          const ashenBacklashRatio = ashencrownBacklashMap.get(b.id) ?? 0;
+          if (ashenBacklashRatio > 0) {
+            w += 3.2 + ashenBacklashRatio * 10.0;
+          }
+          if (b.isBoss) {
+            w += isLance ? (k >= 1 ? 4.2 : 2.4) : 2.6;
+          }
+          if (b.kind === 'slag-carapace') {
+            w += 0.8;
+          }
+          if (
+            hasTrenchBaffle &&
+            !b.isBoss &&
+            ashenBacklashRatio <= 0 &&
+            b.kind !== 'ember-spitter' &&
+            b.kind !== 'scorch-hexer' &&
+            !isSpecialUrgent &&
+            b.simY < 680
+          ) {
+            w *= 0.78;
+          }
+          // [R61-3 / R65-4] #12 ballistics-sniper-horizon: boost far targets (> SNIPER_FAR_WORLD_PX);
+          // never discount approaching defense-line targets (simY >= 560, which covers all < 255px near targets),
+          // and omit the fixed +1.2 bonus whenever any approaching target exists so a solo top-of-road spawn
+          // never outscores a near-wall multi-target piercing column.
+          if (hasSniperHorizon && distToTarget > SNIPER_FAR_WORLD_PX) {
+            w = hasApproachingThreat ? w * 1.2 : w * 1.35 + 0.6;
+          }
+          // [R49-3 / R105-3A / #706 Core Slice AM R2] #33 terminal-execution: guaranteed 135% crit + kill-refund bonus
+          // at terminal hit index (effectiveRayHitCap - 1). Under #12 farPierceBonus > 0, #706 grants the extra pierce
+          // AFTER firing #33 on the pre-bonus terminal hit (when far & unblocked), so both pre-bonus and follow-through
+          // final hits earn #33 terminal credit (double-terminal positive synergy).
+          if (hasTerminalExecution && k === effectiveRayHitCap - 1) {
+            w *= 1.55;
+            const killThresh = isLance ? 180 : 260;
+            if (!b.isBoss && b.hp + b.shield <= killThresh) {
+              w += aligned.length > effectiveRayHitCap ? 1.4 : 0.45;
+            }
+            if (
+              hasSniperFarPierce &&
+              !farPierceGranted &&
+              !hitBlocksPierce &&
+              distToTarget > SNIPER_FAR_WORLD_PX
+            ) {
+              farPierceGranted = true;
+              effectiveRayHitCap += SNIPER_FAR_PIERCE_BONUS;
+            }
+          }
+          rayScore += w;
+          // [R29-D1-3] Shielded slag-aegis (shieldBlocksPierce) intercepts linear piercing rays
+          if (hitBlocksPierce) {
+            break;
+          }
         }
-        rayScore += hasHalfChanceRedlineExtraHit && k === effectiveRayHitCap ? w * 0.5 : w;
-        // [R29-D1-3] Shielded slag-aegis (shieldBlocksPierce) intercepts linear piercing rays
-        if (hitBlocksPierce) {
-          break;
-        }
-      }
-      return rayScore;
+        return rayScore;
+      };
+
+      // [R107-4] When ashrain+#22 shot parity is unknown, evaluate odd (maxHitsPerRay) and even
+      // (maxHitsPerRay + 1) branches separately so #12 farPierceBonus mutations never distort 50% EV
+      // weights or #33 terminal-hit placement (preserving #706 double-terminal synergy on both branches).
+      return hasHalfChanceRedlineExtraHit
+        ? 0.5 * scoreAlignedWithBaseCap(maxHitsPerRay) +
+            0.5 * scoreAlignedWithBaseCap(maxHitsPerRay + 1)
+        : scoreAlignedWithBaseCap(maxHitsPerRay);
     };
 
     let bestAnchor = engageable[0]!;
@@ -4684,38 +4690,59 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         continue;
       }
       aligned.sort((x, y) => x.along - y.along);
-      let pierceHits = 0;
-      let farPierceHits = 0;
-      let rayCap = maxHitsPerRay;
-      let farPierceGrantedOnRay = false;
-      for (
-        let k = 0;
-        k < Math.min(rayCap + (hasHalfChanceRedlineExtraHit ? 1 : 0), aligned.length);
-        k += 1
-      ) {
-        const hitAsher = aligned[k]!.asher;
-        const hitBlocksPierce = blocksLinePierce(hitAsher);
-        const isFarHit =
-          hasSniperHorizon &&
-          Math.hypot(hitAsher.simX - TURRET_X, hitAsher.simY - TURRET_Y) > SNIPER_FAR_WORLD_PX;
-        if (
-          hasSniperFarPierceActive &&
-          !farPierceGrantedOnRay &&
-          !hitBlocksPierce &&
-          isFarHit &&
-          (!hasTerminalExecution || k === rayCap - 1)
-        ) {
-          farPierceGrantedOnRay = true;
-          rayCap += SNIPER_FAR_PIERCE_BONUS;
+      const traceRayBranch = (
+        baseCap: number,
+      ): {
+        readonly hits: number;
+        readonly farHits: number;
+        readonly farPierceGranted: boolean;
+      } => {
+        let hits = 0;
+        let farHits = 0;
+        let rayCap = baseCap;
+        let farPierceGrantedOnBranch = false;
+        for (let k = 0; k < Math.min(rayCap, aligned.length); k += 1) {
+          const hitAsher = aligned[k]!.asher;
+          const hitBlocksPierce = blocksLinePierce(hitAsher);
+          const isFarHit =
+            hasSniperHorizon &&
+            Math.hypot(hitAsher.simX - TURRET_X, hitAsher.simY - TURRET_Y) > SNIPER_FAR_WORLD_PX;
+          if (
+            hasSniperFarPierceActive &&
+            !farPierceGrantedOnBranch &&
+            !hitBlocksPierce &&
+            isFarHit &&
+            (!hasTerminalExecution || k === rayCap - 1)
+          ) {
+            farPierceGrantedOnBranch = true;
+            rayCap += SNIPER_FAR_PIERCE_BONUS;
+          }
+          hits += 1;
+          if (isFarHit) {
+            farHits += 1;
+          }
+          if (hitBlocksPierce) {
+            break;
+          }
         }
-        const isHalfChanceHit = hasHalfChanceRedlineExtraHit && k === rayCap;
-        pierceHits += isHalfChanceHit ? 0.5 : 1;
-        if (isFarHit) {
-          farPierceHits += isHalfChanceHit ? 0.5 : 1;
-        }
-        if (hitBlocksPierce) {
-          break;
-        }
+        return { hits, farHits, farPierceGranted: farPierceGrantedOnBranch };
+      };
+      // [R107-4] Evaluate odd (maxHitsPerRay) and even (maxHitsPerRay + 1) parity branches cleanly
+      // so #12 farPierceBonus cap extension never distorts 50% expected hit counts or #33 terminal checks.
+      let pierceHits: number;
+      let farPierceHits: number;
+      let farPierceGrantedOnRay: boolean;
+      if (hasHalfChanceRedlineExtraHit) {
+        const oddBranch = traceRayBranch(maxHitsPerRay);
+        const evenBranch = traceRayBranch(maxHitsPerRay + 1);
+        pierceHits = 0.5 * oddBranch.hits + 0.5 * evenBranch.hits;
+        farPierceHits = 0.5 * oddBranch.farHits + 0.5 * evenBranch.farHits;
+        farPierceGrantedOnRay = oddBranch.farPierceGranted || evenBranch.farPierceGranted;
+      } else {
+        const singleBranch = traceRayBranch(maxHitsPerRay);
+        pierceHits = singleBranch.hits;
+        farPierceHits = singleBranch.farHits;
+        farPierceGrantedOnRay = singleBranch.farPierceGranted;
       }
       if (!hasBasePierceRayEnabler) {
         if (farPierceGrantedOnRay && pierceHits >= 2) {
@@ -10397,6 +10424,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const ownsTwinBeamFilament = hasCard(owned, 'chassis-twin-beam-filament');
     const ownsGravityBarricadeRig = hasCard(owned, 'tide-gravity-barricade-rig');
     const ownsThermalShieldCapacitor = hasCard(owned, 'survival-thermal-shield-capacitor');
+    const ownsSlagPlateConverter = hasCard(owned, 'survival-slag-plate-converter');
+    const ownsBarrierEngine =
+      ownsAegisDischarge ||
+      ownsPurgeShield ||
+      ownsKineticBulwarkSlam ||
+      ownsThermalShieldCapacitor ||
+      ownsWeldDroneBay ||
+      ownsSlagPlateConverter;
     const ownsStormPylonSurge = hasCard(owned, 'tide-storm-pylon-surge');
     const hasStatusEnabler =
       turretId === 'cinderlob' ||
@@ -10597,11 +10632,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       case 'survival-ablative-plates':
         return hpRatio < 0.7 ? 84 : 70;
       case 'survival-emergency-purge-shield': {
-        // [R25-1.3 / R29-D1-1 / R49-2 / R89-3] Manual vent barrier (56% -> <=47% grants +20 barrier, max 1/tide, cap 36 retained);
-        // incompatible with #26 cryo-inversion low-heat cruising ([10%, 30%]) and bidirectional anti-synergy with #03 adrenaline.
+        // [R25-1.3 / R29-D1-1 / R49-2 / R89-3 / R106-1] Manual vent barrier (56% -> <=47% grants +20 barrier, max 1/tide, cap 36 retained);
+        // incompatible with #26 cryo-inversion low-heat cruising ([10%, 30%]) and bidirectional anti-synergy with #03 adrenaline
+        // and #52 trench-baffle (1.45x ranged shreds shared ventBarrierHp before absorption while 0.72x melee DR only applies after barrier breaks).
         if (ownsCryoInversion) return 12;
-        const base = hpRatio < 0.7 ? 62 : 30;
-        return ownsRedlineAdrenaline ? Math.max(12, base - 20) : base;
+        let score = hpRatio < 0.7 ? 62 : 30;
+        if (ownsRedlineAdrenaline) score -= 20;
+        if (ownsTrenchBaffle) score -= 28;
+        return Math.max(12, score);
       }
       case 'tide-narrow-choke': {
         // [R25-1.3 / R32-3 / R42-3 / R44-3 / R47-D / R91-2] Turret exclusions (ashrain/mawbore/tidereel) &
@@ -10802,8 +10840,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return 84 + chokeSynergy - directTaxPenalty;
       }
       case 'survival-aegis-discharge': {
-        // [R95-5] Reciprocal anti-synergy with #03 redline-adrenaline (14..36 persistent shield suppresses missing-HP overdrive).
-        const base = (hpRatio < 0.75 ? 80 : 64) - (ownsRedlineAdrenaline ? 22 : 0);
+        // [R95-5 / R106-1] Reciprocal anti-synergy with #03 redline-adrenaline (14..36 persistent shield suppresses
+        // missing-HP overdrive) and #52 trench-baffle (1.45x ranged shreds barrier before absorption, and empty-shield
+        // 1.16x stacks to 1.682x ranged vulnerability while 0.72x melee DR only applies after barrier breaks).
+        const base =
+          (hpRatio < 0.75 ? 80 : 64) -
+          (ownsRedlineAdrenaline ? 22 : 0) -
+          (ownsTrenchBaffle ? 28 : 0);
         return Math.max(12, base - directTaxPenalty);
       }
       case 'chassis-shoulder-autocannon':
@@ -10855,9 +10898,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         return (turretId === 'ashrain' || turretId === 'tidereel' ? 80 : 70) - directTaxPenalty;
       case 'survival-kinetic-bulwark-slam': {
-        // [R51-2 / R95-5] Q5 tuned barrier 26->18 EHP; retains strong frontline slam survival value,
-        // with reciprocal anti-synergy when #03 redline-adrenaline is already owned.
-        const base = (hpRatio < 0.75 ? 84 : 76) - (ownsRedlineAdrenaline ? 18 : 0);
+        // [R51-2 / R95-5 / R106-1] Q5 tuned barrier 26->18 EHP; retains strong frontline slam survival value,
+        // with reciprocal anti-synergy when #03 redline-adrenaline or #52 trench-baffle (1.45x ranged before
+        // barrier, 0.72x melee DR only after barrier breaks) is already owned.
+        const base =
+          (hpRatio < 0.75 ? 84 : 76) -
+          (ownsRedlineAdrenaline ? 18 : 0) -
+          (ownsTrenchBaffle ? 28 : 0);
         return Math.max(12, base - directTaxPenalty);
       }
       // Batch 2B expansion cards ([R43-3 / R44-2 / R44-3 / R47-D] dynamic SSOT excludedTurrets, bidirectional #30 guard, #38/#57 calibration)
@@ -10935,8 +10982,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return Math.max(12, score);
       }
       case 'survival-trench-baffle': {
-        // Strong anti-melee/thorns survival card; heavily penalized with #20 tide-glass-bounty (1.45*1.25=1.8125x ranged taken)
-        // and #41 tide-storm-pylon-surge (+3 extra spitters/tide into 1.45x ranged vulnerability)
+        // [R106-1] Strong anti-melee/thorns survival card; heavily penalized with #20 tide-glass-bounty
+        // (1.45*1.25=1.8125x ranged taken), #41 tide-storm-pylon-surge (+3 extra spitters/tide into 1.45x
+        // ranged vulnerability), and barrier engines (#16/#49/#50/#54/#59/#60: 1.45x ranged shreds
+        // ventBarrierHp BEFORE absorption, #49 empty-shield 1.16x stacks to 1.682x ranged vulnerability,
+        // and 0.72x melee DR only applies AFTER barrier breaks).
         if (ownsGlassBounty) {
           return 18;
         }
@@ -10951,10 +11001,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (ownsStormPylonSurge) {
           base -= 26;
         }
+        if (ownsBarrierEngine) {
+          base -= 28;
+        }
         return Math.max(18, hpRatio < 0.75 ? base + 12 : base);
       }
       case 'survival-weld-drone-bay': {
-        // [R51-2 / Commit Q9] Hard SSOT conflicts (#16/#49/#50/#44/#39/#33/#19/#12/#21) return 5 via CARD_CONFLICTS above;
+        // [R51-2 / Commit Q9 / R106-1] Hard SSOT conflicts (#16/#49/#50/#44/#39/#33/#19/#12/#21) return 5 via CARD_CONFLICTS above;
         // retain fallback guards if synthetic test overrides cardConflicts.
         // Commit Q9 lowered barrierCap 32 -> 24; scale base sustain slightly with live WELD_DRONE_BARRIER_CAP.
         if (ownsCapacitorStrike || ownsSplitHarvest || ownsTerminalExecution || ownsClusterCinderlets) {
@@ -10974,6 +11027,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         if (ownsRedlineAdrenaline) {
           score -= 24;
+        }
+        if (ownsTrenchBaffle) {
+          score -= 28;
         }
         return Math.max(14, score);
       }
@@ -11071,7 +11127,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       case 'survival-thermal-shield-capacitor': {
         // Hard conflicts (#04/#16/#24/#26/#49/#50/#51/#59) enforced via CARD_CONFLICTS above; 30 tide-start shield + periodic recharge, 0.82x cooling
-        // [R86-1 / #532 R58-SYS-2] Moderate synergy bonus on fast turrets eligible for #22 redline-governor (full shield cancels 90% lock -> 55% heat)
+        // [R86-1 / #532 R58-SYS-2 / R106-1] Moderate synergy bonus on fast turrets eligible for #22 redline-governor (full shield cancels 90% lock -> 55% heat);
+        // reciprocal anti-synergy with #52 trench-baffle (1.45x ranged shreds barrier before absorption; 0.72x melee DR only applies after barrier breaks).
         let score = hpRatio < 0.75 ? 78 : 66;
         if (turretId === 'ashrain' || turretId === 'ashlance') score += 4;
         if (
@@ -11080,9 +11137,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ) {
           score += 10;
         }
-        if (ownsGearshiftSurge || ownsTrenchBaffle || hasCard(owned, 'survival-ablative-plates')) {
+        if (ownsGearshiftSurge || hasCard(owned, 'survival-ablative-plates')) {
           score += 4;
         }
+        if (ownsTrenchBaffle) score -= 28;
         if (ownsKillVent) score -= 14;
         if (ownsKilnDraftBellows) score -= 16;
         if (ownsColdBore) score -= 12;
@@ -11214,7 +11272,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return Math.max(10, score - directTaxPenalty);
       }
       case 'survival-slag-plate-converter': {
-        // Hard conflicts (#16/#49/#50/#54/#59/#03/#26) enforced via CARD_CONFLICTS above; converts tide/card heals 1.8x to cross-tide barrier + 6% shielded cooling
+        // [R106-1] Hard conflicts (#16/#49/#50/#54/#59/#03/#26) enforced via CARD_CONFLICTS above; converts tide/card heals 1.8x to cross-tide barrier + 6% shielded cooling;
+        // reciprocal anti-synergy with #52 trench-baffle (1.45x ranged shreds barrier before absorption; 0.72x melee DR only applies after barrier breaks).
         let score = hpRatio >= 0.7 ? 78 : hpRatio >= 0.45 ? 62 : 34;
         if (
           hasCard(owned, 'tide-armor-salvage-bounty') ||
@@ -11223,6 +11282,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           score += 8;
         }
         if (ownsRedlineGov) score -= 10;
+        if (ownsTrenchBaffle) score -= 28;
         return Math.max(16, score);
       }
       default:
