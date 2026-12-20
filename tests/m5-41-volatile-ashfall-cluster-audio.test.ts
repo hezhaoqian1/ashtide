@@ -1855,6 +1855,111 @@ describe('M5-41 #41 volatile_ashfall_blast large-cluster (hitCount >= 6) volcani
         expect(await sha256Json(res.snap)).toBe(expectedCrossFallbackSha);
       }
 
+      // 2b. [Audit R63 A1a/A1b P1] High-hitCount NaN radiusPx MUST NOT drop same-bucket finite radiusPx or steal norm radiusPx (all 6 permutations)
+      {
+        const tLo = makeVolatileAshfallBlastEvent({ x: 450, radiusPx: 180, hitCount: 2, hitTurret: true });
+        const tHi = makeVolatileAshfallBlastEvent({ x: 450, radiusPx: Number.NaN, hitCount: 7, hitTurret: true });
+        const nBig = makeVolatileAshfallBlastEvent({ x: 60, radiusPx: 220, hitCount: 9, hitTurret: false });
+        const expectedA1aSha = await sha256Json(
+          captureEventIsolated(
+            [makeVolatileAshfallBlastEvent({ x: 450, radiusPx: 180, hitCount: 7, hitTurret: true })],
+            0x541513,
+          ).snap,
+        );
+        const a1aPerms = [
+          [tLo, tHi, nBig],
+          [tLo, nBig, tHi],
+          [tHi, tLo, nBig],
+          [tHi, nBig, tLo],
+          [nBig, tLo, tHi],
+          [nBig, tHi, tLo],
+        ] as const;
+        for (let p = 0; p < a1aPerms.length; p += 1) {
+          const res = captureEventIsolated(a1aPerms[p]!, 0x541513);
+          expect(res.snap.oscs.length, `A1a perm ${p}: 5 oscs`).toBe(5);
+          expect(res.snap.pans[0]!, `A1a perm ${p}: right pan 450`).toBeCloseTo(computeSpatialPan(450), 6);
+          expect(await sha256Json(res.snap), `A1a perm ${p}: preserves turret radius 180 (not norm 220)`).toBe(
+            expectedA1aSha,
+          );
+        }
+
+        // A1b: same-bucket [tLo(h=2,r=180), tHi(h=7,r=NaN)] preserves finite radius=180 in BOTH orders for BOTH hitTurret tiers
+        for (const hitTurret of [false, true] as const) {
+          const lo = makeVolatileAshfallBlastEvent({ x: 450, radiusPx: 180, hitCount: 2, hitTurret });
+          const hi = makeVolatileAshfallBlastEvent({ x: 450, radiusPx: Number.NaN, hitCount: 7, hitTurret });
+          const expectedSameSha = await sha256Json(
+            captureEventIsolated(
+              [makeVolatileAshfallBlastEvent({ x: 450, radiusPx: 180, hitCount: 7, hitTurret })],
+              0x541514,
+            ).snap,
+          );
+          for (const pair of [
+            [lo, hi],
+            [hi, lo],
+          ] as const) {
+            const res = captureEventIsolated(pair, 0x541514);
+            expect(await sha256Json(res.snap), `A1b hitTurret=${String(hitTurret)}: preserves radius 180`).toBe(
+              expectedSameSha,
+            );
+          }
+        }
+
+        // A1b cross-bucket: [turret(h=7,r=NaN), normLo(h=2,r=200), normHi(h=7,r=NaN)] falls back to norm finite 200 in all 6 perms
+        const tNan = makeVolatileAshfallBlastEvent({ x: 450, radiusPx: Number.NaN, hitCount: 7, hitTurret: true });
+        const nLo = makeVolatileAshfallBlastEvent({ x: 60, radiusPx: 200, hitCount: 2, hitTurret: false });
+        const nHi = makeVolatileAshfallBlastEvent({ x: 60, radiusPx: Number.NaN, hitCount: 7, hitTurret: false });
+        const expectedCrossNormFinSha = await sha256Json(
+          captureEventIsolated(
+            [makeVolatileAshfallBlastEvent({ x: 450, radiusPx: 200, hitCount: 7, hitTurret: true })],
+            0x541515,
+          ).snap,
+        );
+        for (const perm of [
+          [tNan, nLo, nHi],
+          [tNan, nHi, nLo],
+          [nLo, tNan, nHi],
+          [nLo, nHi, tNan],
+          [nHi, tNan, nLo],
+          [nHi, nLo, tNan],
+        ] as const) {
+          const res = captureEventIsolated(perm, 0x541515);
+          expect(await sha256Json(res.snap), 'A1b cross-bucket norm finite 200 fallback').toBe(
+            expectedCrossNormFinSha,
+          );
+        }
+      }
+
+      // 2c. [Audit R63 A2 P2] 3-event same-bucket ranked finite pan x across ALL 6 permutations when winner has x=NaN
+      for (const hitTurret of [false, true] as const) {
+        const eA = makeVolatileAshfallBlastEvent({ x: 110, radiusPx: 100, hitCount: 2, hitTurret });
+        const eB = makeVolatileAshfallBlastEvent({ x: 450, radiusPx: 200, hitCount: 6, hitTurret });
+        const eC = makeVolatileAshfallBlastEvent({ x: Number.NaN, radiusPx: 140, hitCount: 8, hitTurret });
+        const expectedA2Sha = await sha256Json(
+          captureEventIsolated(
+            [makeVolatileAshfallBlastEvent({ x: 450, radiusPx: 140, hitCount: 8, hitTurret })],
+            0x541516,
+          ).snap,
+        );
+        const a2Perms = [
+          [eA, eB, eC],
+          [eA, eC, eB],
+          [eB, eA, eC],
+          [eB, eC, eA],
+          [eC, eA, eB],
+          [eC, eB, eA],
+        ] as const;
+        for (let p = 0; p < a2Perms.length; p += 1) {
+          const res = captureEventIsolated(a2Perms[p]!, 0x541516);
+          expect(res.snap.pans[0]!, `A2 hitTurret=${String(hitTurret)} perm ${p}: ranked x=450 wins`).toBeCloseTo(
+            computeSpatialPan(450),
+            6,
+          );
+          expect(await sha256Json(res.snap), `A2 hitTurret=${String(hitTurret)} perm ${p}: SHA matches`).toBe(
+            expectedA2Sha,
+          );
+        }
+      }
+
       // 3. Single x=NaN stays centered (0 panners, no throw) with resonance active
       const singleNaN = captureEventIsolated(
         [makeVolatileAshfallBlastEvent({ x: Number.NaN, radiusPx: 180, hitCount: 8, hitTurret: false })],

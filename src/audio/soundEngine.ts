@@ -697,23 +697,92 @@ interface ScratchPools {
   readonly bh: number[];
   readonly bv: number[];
   readonly bx: number[];
+  readonly bxv: number[];
+  readonly rh: number[];
+  readonly rc: number[];
+  readonly rfv: number[];
+  readonly rfvc: number[];
+  readonly rfvr: number[];
+  readonly rx: number[];
+  readonly rxc: number[];
+  readonly rxr: number[];
   readonly dh: number[];
   readonly dk: (DeployableKind | undefined)[];
   readonly dx: number[];
 }
 
 function coalesceSlot(s: ScratchPools, k: number, val: number, x: number): void {
-  const has = s.bh[k] !== 0;
-  const prev = s.bv[k]!;
+  if (s.bh[k] === 0) {
+    s.bh[k] = 1;
+    s.bv[k] = val;
+    s.bx[k] = x;
+    s.bxv[k] = isFiniteNum(x) ? val : Number.NaN;
+    return;
+  }
   if (
-    !has ||
-    (isFiniteNum(x) &&
-      (!isFiniteNum(s.bx[k]!) || (isFiniteNum(val) && (!isFiniteNum(prev) || val > prev))))
+    isFiniteNum(x) &&
+    (!isFiniteNum(s.bx[k]!) || (isFiniteNum(val) && (!isFiniteNum(s.bxv[k]!) || val > s.bxv[k]!)))
   ) {
     s.bx[k] = x;
+    s.bxv[k] = val;
   }
-  s.bv[k] = coalesceMaxFinite(has, prev, val);
-  s.bh[k] = 1;
+  s.bv[k] = coalesceMaxFinite(true, s.bv[k]!, val);
+}
+
+function coalesceRankedSlot(
+  s: ScratchPools,
+  k: number,
+  hitCount: number,
+  val: number,
+  valRank: number,
+  x: number,
+): void {
+  if (s.rh[k] === 0) {
+    s.rh[k] = 1;
+    s.rc[k] = hitCount;
+    if (isFiniteNum(val)) {
+      s.rfv[k] = val;
+      s.rfvc[k] = hitCount;
+      s.rfvr[k] = valRank;
+    } else {
+      s.rfv[k] = Number.NaN;
+      s.rfvc[k] = -1;
+      s.rfvr[k] = -2;
+    }
+    if (isFiniteNum(x)) {
+      s.rx[k] = x;
+      s.rxc[k] = hitCount;
+      s.rxr[k] = valRank;
+    } else {
+      s.rx[k] = Number.NaN;
+      s.rxc[k] = -1;
+      s.rxr[k] = -2;
+    }
+    return;
+  }
+  if (hitCount > s.rc[k]!) {
+    s.rc[k] = hitCount;
+  }
+  if (
+    isFiniteNum(val) &&
+    (!isFiniteNum(s.rfv[k]!) ||
+      hitCount > s.rfvc[k]! ||
+      (hitCount === s.rfvc[k]! && valRank > s.rfvr[k]!))
+  ) {
+    s.rfv[k] = val;
+    s.rfvc[k] = hitCount;
+    s.rfvr[k] = valRank;
+  }
+  if (
+    isFiniteNum(x) &&
+    (!isFiniteNum(s.rx[k]!) ||
+      hitCount > s.rxc[k]! ||
+      (hitCount === s.rxc[k]! && valRank > s.rxr[k]!))
+  ) {
+    s.rx[k] = x;
+    s.rxc[k] = hitCount;
+    s.rxr[k] = valRank;
+  }
 }
 
 function coalesceDeployable(
@@ -1547,9 +1616,18 @@ export class ProceduralSoundEngine {
     c: this.noiseScratchPool,
     t: this.tonesViews,
     n: this.noisesViews,
-    bh: new Array<number>(15).fill(0),
-    bv: new Array<number>(15).fill(0),
-    bx: new Array<number>(15).fill(Number.NaN),
+    bh: new Array<number>(7).fill(0),
+    bv: new Array<number>(7).fill(0),
+    bx: new Array<number>(7).fill(Number.NaN),
+    bxv: new Array<number>(7).fill(Number.NaN),
+    rh: new Array<number>(8).fill(0),
+    rc: new Array<number>(8).fill(0),
+    rfv: new Array<number>(8).fill(Number.NaN),
+    rfvc: new Array<number>(8).fill(-1),
+    rfvr: new Array<number>(8).fill(-2),
+    rx: new Array<number>(8).fill(Number.NaN),
+    rxc: new Array<number>(8).fill(-1),
+    rxr: new Array<number>(8).fill(-2),
     dh: [0, 0],
     dk: [undefined, undefined],
     dx: [Number.NaN, Number.NaN],
@@ -2111,8 +2189,11 @@ export class ProceduralSoundEngine {
     }
 
     const sc = this.s;
-    for (let k = 0; k < 15; k += 1) {
+    for (let k = 0; k < 7; k += 1) {
       sc.bh[k] = 0;
+    }
+    for (let k = 0; k < 8; k += 1) {
+      sc.rh[k] = 0;
     }
     sc.dh[0] = 0;
     sc.dh[1] = 0;
@@ -2142,7 +2223,7 @@ export class ProceduralSoundEngine {
     let hasKilnDraftWind = false;
     let maxKilnDraftDurationTicks = 0;
     let hasFilamentSpawn = false;
-    let filamentSpawnXSum = 0;
+    let filamentSpawnXMean = 0;
     let filamentSpawnXCount = 0;
     let piercedHitCount = 0;
     let piercedHitXMean = 0;
@@ -2173,48 +2254,11 @@ export class ProceduralSoundEngine {
     let bestMortarClusterTier = 0;
     let bestMortarHitCount = 0;
     let bestMortarIntensity: number | undefined = undefined;
+    let bestMortarIntensityCluster = -1;
     let bestMortarIntensityRank = -1;
     let bestMortarX = Number.NaN;
-    let hasOverkillBlast = false;
-    let bestOverkillHitCount = 0;
-    let bestOverkillRadius = Number.NaN;
-    let bestOverkillRadiusRank = -1;
-    let bestOverkillX = Number.NaN;
-    let hasQuenchCone = false;
-    let bestQuenchHitCount = 0;
-    let bestQuenchHeat = Number.NaN;
-    let bestQuenchHeatRank = -1;
-    let bestQuenchX = Number.NaN;
-    let hasFuelAirBlast = false;
-    let bestFuelAirHitCount = 0;
-    let bestFuelAirRadius = Number.NaN;
-    let bestFuelAirRadiusRank = -1;
-    let bestFuelAirX = Number.NaN;
-    let hasBulwarkSlam = false;
-    let bestBulwarkHitCount = 0;
-    let bestBulwarkRadius = Number.NaN;
-    let bestBulwarkRadiusRank = -1;
-    let bestBulwarkX = Number.NaN;
-    let hasFurnaceBlast = false;
-    let bestFurnaceHitCount = 0;
-    let bestFurnaceStacks = Number.NaN;
-    let bestFurnaceStacksRank = -1;
-    let bestFurnaceX = Number.NaN;
-    let hasGravityBlast = false;
-    let bestGravityHitCount = 0;
-    let bestGravityRadius = Number.NaN;
-    let bestGravityRadiusRank = -1;
-    let bestGravityX = Number.NaN;
-    let hasVolatileTurret = false;
-    let bestVolatileTurretHitCount = 0;
-    let bestVolatileTurretRadius = Number.NaN;
-    let bestVolatileTurretRadiusRank = -1;
-    let bestVolatileTurretX = Number.NaN;
-    let hasVolatileNorm = false;
-    let bestVolatileNormHitCount = 0;
-    let bestVolatileNormRadius = Number.NaN;
-    let bestVolatileNormRadiusRank = -1;
-    let bestVolatileNormX = Number.NaN;
+    let bestMortarXCluster = -1;
+    let bestMortarXRank = -2;
     let bossInterruptVariantRank: 0 | 1 | 2 | 3 = 0;
     let hasBossInterruptBackfireShield = false;
     let maxBossInterruptBackfireShield = 0;
@@ -2285,23 +2329,33 @@ export class ProceduralSoundEngine {
               hasMortarDetonate = true;
               bestMortarClusterTier = mortarClusterTier;
               bestMortarHitCount = rawHitCount;
-              bestMortarIntensity = detIntensity;
-              bestMortarIntensityRank = detIntensityRank;
-              bestMortarX = mortarX;
             } else if (
               mortarClusterTier > bestMortarClusterTier ||
-              (mortarClusterTier === bestMortarClusterTier &&
-                detIntensityRank > bestMortarIntensityRank)
+              (mortarClusterTier === bestMortarClusterTier && rawHitCount > bestMortarHitCount)
             ) {
               bestMortarClusterTier = mortarClusterTier;
               bestMortarHitCount = rawHitCount;
+            }
+            if (
+              detIntensity !== undefined &&
+              (bestMortarIntensity === undefined ||
+                mortarClusterTier > bestMortarIntensityCluster ||
+                (mortarClusterTier === bestMortarIntensityCluster &&
+                  detIntensityRank > bestMortarIntensityRank))
+            ) {
               bestMortarIntensity = detIntensity;
+              bestMortarIntensityCluster = mortarClusterTier;
               bestMortarIntensityRank = detIntensityRank;
-              if (isFiniteNum(mortarX) || !isFiniteNum(bestMortarX)) {
-                bestMortarX = mortarX;
-              }
-            } else if (!isFiniteNum(bestMortarX) && isFiniteNum(mortarX)) {
+            }
+            if (
+              isFiniteNum(mortarX) &&
+              (!isFiniteNum(bestMortarX) ||
+                mortarClusterTier > bestMortarXCluster ||
+                (mortarClusterTier === bestMortarXCluster && detIntensityRank > bestMortarXRank))
+            ) {
               bestMortarX = mortarX;
+              bestMortarXCluster = mortarClusterTier;
+              bestMortarXRank = detIntensityRank;
             }
             break;
           }
@@ -2601,29 +2655,11 @@ export class ProceduralSoundEngine {
                 ? clampFiniteRange(okRadius, 40, 180, 90)
                 : 0
               : -1;
-            if (!hasOverkillBlast) {
-              hasOverkillBlast = true;
-              bestOverkillHitCount = okHitCount;
-              bestOverkillRadius = okRadius;
-              bestOverkillRadiusRank = okRadiusRank;
-              bestOverkillX = okX;
-            } else if (
-              okHitCount > bestOverkillHitCount ||
-              (okHitCount === bestOverkillHitCount && okRadiusRank > bestOverkillRadiusRank)
-            ) {
-              bestOverkillHitCount = okHitCount;
-              bestOverkillRadius = okRadius;
-              bestOverkillRadiusRank = okRadiusRank;
-              if (isFiniteNum(okX) || !isFiniteNum(bestOverkillX)) {
-                bestOverkillX = okX;
-              }
-            } else if (!isFiniteNum(bestOverkillX) && isFiniteNum(okX)) {
-              bestOverkillX = okX;
-            }
+            coalesceRankedSlot(sc, 0, okHitCount, okRadius, okRadiusRank, okX);
             break;
           }
           case 'ember_detonate':
-            coalesceSlot(sc, 1, event.charges, event.x);
+            coalesceSlot(sc, 0, event.charges, event.x);
             break;
           case 'arc_chain': {
             const midX =
@@ -2675,25 +2711,7 @@ export class ProceduralSoundEngine {
                 ? clampFiniteRange(qchHeat, 5, 60, 25)
                 : 0
               : -1;
-            if (!hasQuenchCone) {
-              hasQuenchCone = true;
-              bestQuenchHitCount = qchHitCount;
-              bestQuenchHeat = qchHeat;
-              bestQuenchHeatRank = qchHeatRank;
-              bestQuenchX = qchX;
-            } else if (
-              qchHitCount > bestQuenchHitCount ||
-              (qchHitCount === bestQuenchHitCount && qchHeatRank > bestQuenchHeatRank)
-            ) {
-              bestQuenchHitCount = qchHitCount;
-              bestQuenchHeat = qchHeat;
-              bestQuenchHeatRank = qchHeatRank;
-              if (isFiniteNum(qchX) || !isFiniteNum(bestQuenchX)) {
-                bestQuenchX = qchX;
-              }
-            } else if (!isFiniteNum(bestQuenchX) && isFiniteNum(qchX)) {
-              bestQuenchX = qchX;
-            }
+            coalesceRankedSlot(sc, 1, qchHitCount, qchHeat, qchHeatRank, qchX);
             break;
           }
           case 'fuel_air_blast': {
@@ -2710,25 +2728,7 @@ export class ProceduralSoundEngine {
                 ? clampFiniteRange(fabRadius, 60, 190, 115)
                 : 0
               : -1;
-            if (!hasFuelAirBlast) {
-              hasFuelAirBlast = true;
-              bestFuelAirHitCount = fabHitCount;
-              bestFuelAirRadius = fabRadius;
-              bestFuelAirRadiusRank = fabRadiusRank;
-              bestFuelAirX = fabX;
-            } else if (
-              fabHitCount > bestFuelAirHitCount ||
-              (fabHitCount === bestFuelAirHitCount && fabRadiusRank > bestFuelAirRadiusRank)
-            ) {
-              bestFuelAirHitCount = fabHitCount;
-              bestFuelAirRadius = fabRadius;
-              bestFuelAirRadiusRank = fabRadiusRank;
-              if (isFiniteNum(fabX) || !isFiniteNum(bestFuelAirX)) {
-                bestFuelAirX = fabX;
-              }
-            } else if (!isFiniteNum(bestFuelAirX) && isFiniteNum(fabX)) {
-              bestFuelAirX = fabX;
-            }
+            coalesceRankedSlot(sc, 2, fabHitCount, fabRadius, fabRadiusRank, fabX);
             break;
           }
           case 'bulwark_slam': {
@@ -2745,25 +2745,7 @@ export class ProceduralSoundEngine {
                 ? clampFiniteRange(blkRadius, 70, 200, 130)
                 : 0
               : -1;
-            if (!hasBulwarkSlam) {
-              hasBulwarkSlam = true;
-              bestBulwarkHitCount = blkHitCount;
-              bestBulwarkRadius = blkRadius;
-              bestBulwarkRadiusRank = blkRadiusRank;
-              bestBulwarkX = blkX;
-            } else if (
-              blkHitCount > bestBulwarkHitCount ||
-              (blkHitCount === bestBulwarkHitCount && blkRadiusRank > bestBulwarkRadiusRank)
-            ) {
-              bestBulwarkHitCount = blkHitCount;
-              bestBulwarkRadius = blkRadius;
-              bestBulwarkRadiusRank = blkRadiusRank;
-              if (isFiniteNum(blkX) || !isFiniteNum(bestBulwarkX)) {
-                bestBulwarkX = blkX;
-              }
-            } else if (!isFiniteNum(bestBulwarkX) && isFiniteNum(blkX)) {
-              bestBulwarkX = blkX;
-            }
+            coalesceRankedSlot(sc, 3, blkHitCount, blkRadius, blkRadiusRank, blkX);
             break;
           }
           case 'furnace_blast': {
@@ -2781,32 +2763,14 @@ export class ProceduralSoundEngine {
                 ? clampFiniteRange(frnStacks, 1, 8, 1)
                 : 0
               : -1;
-            if (!hasFurnaceBlast) {
-              hasFurnaceBlast = true;
-              bestFurnaceHitCount = frnHitCount;
-              bestFurnaceStacks = frnStacks;
-              bestFurnaceStacksRank = frnStacksRank;
-              bestFurnaceX = frnX;
-            } else if (
-              frnHitCount > bestFurnaceHitCount ||
-              (frnHitCount === bestFurnaceHitCount && frnStacksRank > bestFurnaceStacksRank)
-            ) {
-              bestFurnaceHitCount = frnHitCount;
-              bestFurnaceStacks = frnStacks;
-              bestFurnaceStacksRank = frnStacksRank;
-              if (isFiniteNum(frnX) || !isFiniteNum(bestFurnaceX)) {
-                bestFurnaceX = frnX;
-              }
-            } else if (!isFiniteNum(bestFurnaceX) && isFiniteNum(frnX)) {
-              bestFurnaceX = frnX;
-            }
+            coalesceRankedSlot(sc, 4, frnHitCount, frnStacks, frnStacksRank, frnX);
             break;
           }
           case 'resonance_crater':
-            coalesceSlot(sc, 6, event.hitCount, event.x);
+            coalesceSlot(sc, 1, event.hitCount, event.x);
             break;
           case 'capacitor_strike':
-            coalesceSlot(sc, 7, event.hopCount, event.x);
+            coalesceSlot(sc, 2, event.hopCount, event.x);
             break;
           case 'slag_mine_detonate':
             if (!hasSlagMineDetonate) {
@@ -2823,13 +2787,13 @@ export class ProceduralSoundEngine {
             }
             break;
           case 'cinderlet_detonate':
-            coalesceSlot(sc, 8, event.hitCount, event.x);
+            coalesceSlot(sc, 3, event.hitCount, event.x);
             break;
           case 'trench_spike':
             if (event.hitCount !== undefined && event.hitCount <= 0) {
               break;
             }
-            coalesceSlot(sc, 9, event.hitCount, event.x);
+            coalesceSlot(sc, 4, event.hitCount, event.x);
             break;
           case 'emergency_bulkhead':
             maxEmergencyBulkheadInvulnTicks = coalesceMaxFinite(
@@ -2841,11 +2805,11 @@ export class ProceduralSoundEngine {
             break;
           case 'slag_contagion':
             maxSlagContagionChainDepth = coalesceMaxFinite(
-              sc.bh[10] !== 0,
+              sc.bh[5] !== 0,
               maxSlagContagionChainDepth,
               event.chainDepth,
             );
-            coalesceSlot(sc, 10, event.targetCount, event.x);
+            coalesceSlot(sc, 5, event.targetCount, event.x);
             break;
           case 'volatile_ashfall_blast': {
             const vabX = typeof event.x === 'number' ? event.x : Number.NaN;
@@ -2862,49 +2826,14 @@ export class ProceduralSoundEngine {
                 ? clampFiniteRange(vabRadius, 40, 220, 110)
                 : 0
               : -1;
-            if (event.hitTurret === true) {
-              if (!hasVolatileTurret) {
-                hasVolatileTurret = true;
-                bestVolatileTurretHitCount = vabHitCount;
-                bestVolatileTurretRadius = vabRadius;
-                bestVolatileTurretRadiusRank = vabRadiusRank;
-                bestVolatileTurretX = vabX;
-              } else if (
-                vabHitCount > bestVolatileTurretHitCount ||
-                (vabHitCount === bestVolatileTurretHitCount &&
-                  vabRadiusRank > bestVolatileTurretRadiusRank)
-              ) {
-                bestVolatileTurretHitCount = vabHitCount;
-                bestVolatileTurretRadius = vabRadius;
-                bestVolatileTurretRadiusRank = vabRadiusRank;
-                if (isFiniteNum(vabX) || !isFiniteNum(bestVolatileTurretX)) {
-                  bestVolatileTurretX = vabX;
-                }
-              } else if (!isFiniteNum(bestVolatileTurretX) && isFiniteNum(vabX)) {
-                bestVolatileTurretX = vabX;
-              }
-            } else {
-              if (!hasVolatileNorm) {
-                hasVolatileNorm = true;
-                bestVolatileNormHitCount = vabHitCount;
-                bestVolatileNormRadius = vabRadius;
-                bestVolatileNormRadiusRank = vabRadiusRank;
-                bestVolatileNormX = vabX;
-              } else if (
-                vabHitCount > bestVolatileNormHitCount ||
-                (vabHitCount === bestVolatileNormHitCount &&
-                  vabRadiusRank > bestVolatileNormRadiusRank)
-              ) {
-                bestVolatileNormHitCount = vabHitCount;
-                bestVolatileNormRadius = vabRadius;
-                bestVolatileNormRadiusRank = vabRadiusRank;
-                if (isFiniteNum(vabX) || !isFiniteNum(bestVolatileNormX)) {
-                  bestVolatileNormX = vabX;
-                }
-              } else if (!isFiniteNum(bestVolatileNormX) && isFiniteNum(vabX)) {
-                bestVolatileNormX = vabX;
-              }
-            }
+            coalesceRankedSlot(
+              sc,
+              event.hitTurret === true ? 6 : 7,
+              vabHitCount,
+              vabRadius,
+              vabRadiusRank,
+              vabX,
+            );
             break;
           }
           case 'thermal_shield_capacitor':
@@ -2933,25 +2862,7 @@ export class ProceduralSoundEngine {
                 ? clampFiniteRange(grvRadius, 50, 240, 120)
                 : 0
               : -1;
-            if (!hasGravityBlast) {
-              hasGravityBlast = true;
-              bestGravityHitCount = grvHitCount;
-              bestGravityRadius = grvRadius;
-              bestGravityRadiusRank = grvRadiusRank;
-              bestGravityX = grvX;
-            } else if (
-              grvHitCount > bestGravityHitCount ||
-              (grvHitCount === bestGravityHitCount && grvRadiusRank > bestGravityRadiusRank)
-            ) {
-              bestGravityHitCount = grvHitCount;
-              bestGravityRadius = grvRadius;
-              bestGravityRadiusRank = grvRadiusRank;
-              if (isFiniteNum(grvX) || !isFiniteNum(bestGravityX)) {
-                bestGravityX = grvX;
-              }
-            } else if (!isFiniteNum(bestGravityX) && isFiniteNum(grvX)) {
-              bestGravityX = grvX;
-            }
+            coalesceRankedSlot(sc, 5, grvHitCount, grvRadius, grvRadiusRank, grvX);
             break;
           }
           case 'kiln_draft_wind':
@@ -2965,14 +2876,18 @@ export class ProceduralSoundEngine {
             }
             break;
           case 'shatter_breach_cone':
-            coalesceSlot(sc, 14, event.hitCount, event.x);
+            coalesceSlot(sc, 6, event.hitCount, event.x);
             break;
           case 'filament_spawn': {
             hasFilamentSpawn = true;
             const midX = (event.x1 + event.x2) * 0.5;
             if (isFiniteNum(midX)) {
-              filamentSpawnXSum += midX;
               filamentSpawnXCount += 1;
+              filamentSpawnXMean = updateSpatialMean(
+                filamentSpawnXMean,
+                filamentSpawnXCount,
+                midX,
+              );
             }
             break;
           }
@@ -3044,33 +2959,37 @@ export class ProceduralSoundEngine {
       const bh = sc.bh;
       const bv = sc.bv;
       const bx = sc.bx;
-      if (hasQuenchCone) {
-        this.x(bestQuenchX);
-        this.qchHits = bestQuenchHitCount;
-        this.playQuenchCone(bestQuenchHeat);
+      const rh = sc.rh;
+      const rc = sc.rc;
+      const rfv = sc.rfv;
+      const rx = sc.rx;
+      if (rh[1] !== 0) {
+        this.x(rx[1]!);
+        this.qchHits = rc[1]!;
+        this.playQuenchCone(rfv[1]!);
       }
-      if (hasFuelAirBlast) {
-        this.x(bestFuelAirX);
-        this.fabHits = bestFuelAirHitCount;
-        this.playFuelAirBlast(bestFuelAirRadius);
+      if (rh[2] !== 0) {
+        this.x(rx[2]!);
+        this.fabHits = rc[2]!;
+        this.playFuelAirBlast(rfv[2]!);
       }
-      if (hasBulwarkSlam) {
-        this.x(bestBulwarkX);
-        this.blkHits = bestBulwarkHitCount;
-        this.playBulwarkSlam(bestBulwarkRadius);
+      if (rh[3] !== 0) {
+        this.x(rx[3]!);
+        this.blkHits = rc[3]!;
+        this.playBulwarkSlam(rfv[3]!);
       }
-      if (bh[9] !== 0) {
-        this.x(bx[9]!);
-        this.playTrenchSpike(bv[9]!);
+      if (bh[4] !== 0) {
+        this.x(bx[4]!);
+        this.playTrenchSpike(bv[4]!);
       }
-      if (hasFurnaceBlast) {
-        this.x(bestFurnaceX);
-        this.frnHits = bestFurnaceHitCount;
-        this.playFurnaceBlast(bestFurnaceStacks);
+      if (rh[4] !== 0) {
+        this.x(rx[4]!);
+        this.frnHits = rc[4]!;
+        this.playFurnaceBlast(rfv[4]!);
       }
-      if (bh[6] !== 0) {
-        this.x(bx[6]!);
-        this.playResonanceCrater(bv[6]!);
+      if (bh[1] !== 0) {
+        this.x(bx[1]!);
+        this.playResonanceCrater(bv[1]!);
       }
       if (hasShieldDischarge) {
         this.z();
@@ -3083,48 +3002,51 @@ export class ProceduralSoundEngine {
           maxThermalShieldBarrier,
         );
       }
-      if (hasVolatileTurret || hasVolatileNorm) {
-        const chosenX =
-          hasVolatileTurret && isFiniteNum(bestVolatileTurretX)
-            ? bestVolatileTurretX
-            : bestVolatileNormX;
-        const chosenRadius = hasVolatileTurret
-          ? isFiniteNum(bestVolatileTurretRadius)
-            ? bestVolatileTurretRadius
-            : hasVolatileNorm
-              ? bestVolatileNormRadius
-              : bestVolatileTurretRadius
-          : bestVolatileNormRadius;
+      if (rh[6] !== 0 || rh[7] !== 0) {
+        const hasVabTurret = rh[6] !== 0;
+        const hasVabNorm = rh[7] !== 0;
+        const chosenX = hasVabTurret
+          ? isFiniteNum(rx[6]!)
+            ? rx[6]!
+            : hasVabNorm
+              ? rx[7]!
+              : Number.NaN
+          : rx[7]!;
+        const chosenRadius = hasVabTurret
+          ? isFiniteNum(rfv[6]!)
+            ? rfv[6]!
+            : hasVabNorm
+              ? rfv[7]!
+              : Number.NaN
+          : rfv[7]!;
         this.x(chosenX);
-        this.vabHits = hasVolatileTurret
-          ? bestVolatileTurretHitCount
-          : bestVolatileNormHitCount;
-        this.playVolatileAshfallBlast(chosenRadius, hasVolatileTurret);
+        this.vabHits = hasVabTurret ? rc[6]! : rc[7]!;
+        this.playVolatileAshfallBlast(chosenRadius, hasVabTurret);
       }
-      if (hasGravityBlast) {
-        this.x(bestGravityX);
-        this.grvHits = bestGravityHitCount;
-        this.playGravityBarricadeBlast(bestGravityRadius);
+      if (rh[5] !== 0) {
+        this.x(rx[5]!);
+        this.grvHits = rc[5]!;
+        this.playGravityBarricadeBlast(rfv[5]!);
       }
-      if (bh[14] !== 0) {
-        this.x(bx[14]!);
-        this.playShatterBreachCone(bv[14]!);
+      if (bh[6] !== 0) {
+        this.x(bx[6]!);
+        this.playShatterBreachCone(bv[6]!);
       }
       if (sc.dh[0] !== 0) {
         this.x(sc.dx[0]!);
         this.playDeployableSpawn(sc.dk[0]);
       }
-      if (bh[1] !== 0) {
-        this.x(bx[1]!);
-        this.playEmberDetonate(bv[1]!);
+      if (bh[0] !== 0) {
+        this.x(bx[0]!);
+        this.playEmberDetonate(bv[0]!);
       }
       if (hasSlagMineDetonate) {
         this.x(isFiniteNum(slagMineEmpoweredX) ? slagMineEmpoweredX : slagMineX);
         this.playSlagMineDetonate(slagMineEmpowered);
       }
-      if (bh[8] !== 0) {
-        this.x(bx[8]!);
-        this.playCinderletDetonate(bv[8]!);
+      if (bh[3] !== 0) {
+        this.x(bx[3]!);
+        this.playCinderletDetonate(bv[3]!);
       }
       if (normalKillCount > 0 && this.canSynthesize()) {
         const killAvgX = normalKillXCount > 0 ? normalKillXMean : Number.NaN;
@@ -3147,22 +3069,22 @@ export class ProceduralSoundEngine {
           this.playKill(false, firstNormalKillKind);
         }
       }
-      if (bh[10] !== 0) {
-        this.x(bx[10]!);
-        this.playSlagContagion(bv[10]!, maxSlagContagionChainDepth);
+      if (bh[5] !== 0) {
+        this.x(bx[5]!);
+        this.playSlagContagion(bv[5]!, maxSlagContagionChainDepth);
       }
-      if (hasOverkillBlast) {
-        this.x(bestOverkillX);
-        this.ovrHits = bestOverkillHitCount;
-        this.playOverkillBlast(bestOverkillRadius);
+      if (rh[0] !== 0) {
+        this.x(rx[0]!);
+        this.ovrHits = rc[0]!;
+        this.playOverkillBlast(rfv[0]!);
       }
       if (hasArcChain) {
         this.x(arcChainXCount > 0 ? arcChainXMean : Number.NaN);
         this.playArcChain(arcChainViaPylon);
       }
-      if (bh[7] !== 0) {
-        this.x(bx[7]!);
-        this.playCapacitorStrike(bv[7]!);
+      if (bh[2] !== 0) {
+        this.x(bx[2]!);
+        this.playCapacitorStrike(bv[2]!);
       }
       if (hasPainShackle) {
         this.x(painShackleXCount > 0 ? painShackleXMean : Number.NaN);
@@ -3173,9 +3095,7 @@ export class ProceduralSoundEngine {
         this.playKilnDraftWind(maxKilnDraftDurationTicks);
       }
       if (hasFilamentSpawn) {
-        this.x(
-          filamentSpawnXCount > 0 ? filamentSpawnXSum / filamentSpawnXCount : Number.NaN,
-        );
+        this.x(filamentSpawnXCount > 0 ? filamentSpawnXMean : Number.NaN);
         this.playFilamentSpawn();
       }
       if (hasGuardrailBounce) {
