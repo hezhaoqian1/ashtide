@@ -27841,18 +27841,58 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'mortar_detonate': {
           const mortarFeel = getTurretFeelProfile('delayed_mortar');
-          const blastR = Math.max(24, Number.isFinite(ev.radius) ? ev.radius : 70);
-          const mortarRingBright = this.acquireHitImpactRingBright(ev.tick);
-          this.spawnImpactRing(
-            ev.x,
-            ev.y,
-            Math.max(12, blastR * 0.22),
-            blastR,
-            0xff6b2b,
-            280,
-            0.88,
-            mortarRingBright,
-          );
+          const hasValidMortarCoord =
+            Number.isFinite(ev.x) &&
+            Number.isFinite(ev.y) &&
+            Math.abs(ev.x) <= 1e6 &&
+            Math.abs(ev.y) <= 1e6;
+          if (hasValidMortarCoord) {
+            const blastR = clamp(Number.isFinite(ev.radius) ? ev.radius : 70, 24, 2048);
+            const mortarRingBright = this.acquireHitImpactRingBright(ev.tick);
+            this.spawnImpactRing(
+              ev.x,
+              ev.y,
+              Math.max(12, blastR * 0.22),
+              blastR,
+              0xff6b2b,
+              280,
+              0.88,
+              mortarRingBright,
+            );
+            // [M5-21] Large-cluster detonation (hitCount >= 3, unthrottled bright state): append a compact
+            // inner incandescent-gold confirmation ring (0xfde047) strictly inside the primary 0xff6b2b ring,
+            // guarded so secondary ring never self-evicts the primary outer ring when >=23/24 highPriority slots are full.
+            if (mortarRingBright && Number.isFinite(ev.hitCount) && ev.hitCount >= 3) {
+              let activeHighPriorityRings = 0;
+              const ringPoolLen = this.impactRings.length;
+              for (let ri = 0; ri < ringPoolLen; ri += 1) {
+                const r = this.impactRings[ri]!;
+                if (
+                  r.active &&
+                  r.highPriority === true &&
+                  Number.isFinite(r.lifeMs) &&
+                  r.lifeMs > 0 &&
+                  Number.isFinite(r.elapsedMs) &&
+                  r.elapsedMs >= 0 &&
+                  r.elapsedMs < r.lifeMs
+                ) {
+                  activeHighPriorityRings += 1;
+                }
+              }
+              if (ringPoolLen - activeHighPriorityRings >= 2) {
+                this.spawnImpactRing(
+                  ev.x,
+                  ev.y,
+                  Math.max(8, blastR * 0.14),
+                  Math.max(18, blastR * 0.62),
+                  0xfde047,
+                  200,
+                  0.84,
+                  true,
+                );
+              }
+            }
+          }
           // Empty-road misses emit 0 camera shake (no launch+miss double wobble); hits scale strictly < 5.0px
           // so mortar stays below boss_phase_change (5.0px) and obeys CameraShakeController's 175ms cooldown.
           if (ev.hitCount > 0) {
@@ -27863,42 +27903,44 @@ export class AshtideScene extends Phaser.Scene {
             const blastShakeMs = ev.hitCount < 3 ? 145 : 165;
             this.considerCustomShake(blastShakePx, Math.PI / 2, blastShakeMs);
           }
-          let mortarActiveCombat = this.countActiveCombatParticles();
-          if (
-            selectCombatParticleSlot(
-              this.particles,
-              this.particleCursor,
-              2,
-              false,
-              mortarActiveCombat,
-              COMBAT_PARTICLE_HARD_CAP,
-            ) >= 0
-          ) {
-            const mortarSparkBright = this.acquireSparkBright(ev.tick);
-            const mortarSparkCount = mortarSparkBright ? 12 : 3;
-            for (let s = 0; s < mortarSparkCount; s += 1) {
-              const ang =
-                (s / mortarSparkCount) * Math.PI * 2 +
-                (mortarSparkBright ? (this.nextVisualRand() - 0.5) * 0.25 : 0);
-              const spd = 110 + this.nextVisualRand() * 230;
-              const sparkColor =
-                s % 3 === 0 ? 0xfef08a : s % 3 === 1 ? 0xff6b2b : 0xfbbf24;
-              this.spawnParticle(
-                ev.x,
-                ev.y,
-                Math.cos(ang) * spd,
-                Math.sin(ang) * spd,
-                3.0 + this.nextVisualRand() * 2.6,
-                sparkColor,
-                210 + this.nextVisualRand() * 170,
-                'spark',
-                false,
-                mortarSparkBright,
-                0,
+          if (hasValidMortarCoord) {
+            let mortarActiveCombat = this.countActiveCombatParticles();
+            if (
+              selectCombatParticleSlot(
+                this.particles,
+                this.particleCursor,
                 2,
+                false,
                 mortarActiveCombat,
-              );
-              mortarActiveCombat += this.lastSpawnCombatDelta;
+                COMBAT_PARTICLE_HARD_CAP,
+              ) >= 0
+            ) {
+              const mortarSparkBright = this.acquireSparkBright(ev.tick);
+              const mortarSparkCount = mortarSparkBright ? 12 : 3;
+              for (let s = 0; s < mortarSparkCount; s += 1) {
+                const ang =
+                  (s / mortarSparkCount) * Math.PI * 2 +
+                  (mortarSparkBright ? (this.nextVisualRand() - 0.5) * 0.25 : 0);
+                const spd = 110 + this.nextVisualRand() * 230;
+                const sparkColor =
+                  s % 3 === 0 ? 0xfef08a : s % 3 === 1 ? 0xff6b2b : 0xfbbf24;
+                this.spawnParticle(
+                  ev.x,
+                  ev.y,
+                  Math.cos(ang) * spd,
+                  Math.sin(ang) * spd,
+                  3.0 + this.nextVisualRand() * 2.6,
+                  sparkColor,
+                  210 + this.nextVisualRand() * 170,
+                  'spark',
+                  false,
+                  mortarSparkBright,
+                  0,
+                  2,
+                  mortarActiveCombat,
+                );
+                mortarActiveCombat += this.lastSpawnCombatDelta;
+              }
             }
           }
           break;
@@ -37648,7 +37690,7 @@ export class AshtideScene extends Phaser.Scene {
       prev.blastRadius = effectiveBlast > 0 ? effectiveBlast : (spec.blastRadius ?? 70);
       const redlineState = this.sampleThrottleRedlineState();
       prev.shotsFired = turret.shotsFired;
-      prev.inRedline = turret.inRedlineZone && !turret.overheated;
+      prev.inRedline = redlineState.inRedlineZone;
       prev.overheated = turret.overheated;
       prev.inDangerZone = redlineState.inDangerZone;
       prev.flashVisible = flashVisible;
