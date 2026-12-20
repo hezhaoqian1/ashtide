@@ -1095,16 +1095,16 @@ export class KnockbackAfterimagePool {
       this.brightBurstTick = -1;
       this.brightBurstState = false;
     }
+    if (dt > 0) {
+      this.brightBurstTick = -1;
+      this.brightBurstState = false;
+    }
     if (dt <= 0 || clamped <= 0) {
       this.brightCooldownMs = clamped === 0 ? 0 : clamped;
       return;
     }
-    this.brightCooldownMs = Math.max(0, clamped - dt);
-    if (this.brightCooldownMs <= 0) {
-      this.brightCooldownMs = 0;
-      this.brightBurstTick = -1;
-      this.brightBurstState = false;
-    }
+    const next = clamped - dt;
+    this.brightCooldownMs = next <= 0 ? 0 : next;
   }
 
   /**
@@ -1149,17 +1149,22 @@ export class KnockbackAfterimagePool {
           this.brightBurstTick = -1;
           this.brightBurstState = false;
         }
-        if (dt > 0 && clamped > 0) {
-          this.brightCooldownMs = Math.max(0, clamped - dt);
-          if (this.brightCooldownMs <= 0) {
+        if (dt > 0) {
+          this.brightBurstTick = -1;
+          this.brightBurstState = false;
+          if (clamped > 0) {
+            const next = clamped - dt;
+            this.brightCooldownMs = next <= 0 ? 0 : next;
+          } else {
             this.brightCooldownMs = 0;
-            this.brightBurstTick = -1;
-            this.brightBurstState = false;
           }
         } else {
           this.brightCooldownMs = clamped === 0 ? 0 : clamped;
         }
       }
+    } else if (dt > 0) {
+      this.brightBurstTick = -1;
+      this.brightBurstState = false;
     }
     if (dt <= 0) {
       return;
