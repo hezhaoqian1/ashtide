@@ -19536,7 +19536,7 @@ function clampLookaheadTargetXForMovingBosses(
   return clamped;
 }
 
-function brakeMovingBossesBehindMovingBosses(): void {
+function sortMovingBossIndicesFrontToBack(): void {
   // Insertion-sort movingBossIndicesScratch[0..movingBossCount-1] front-to-back
   // (descending mYScratch, tie-break ascending mIdScratch) — zero-GC, tiny N (typically 2-6).
   for (let oi = 1; oi < movingBossCount; oi += 1) {
@@ -19556,6 +19556,122 @@ function brakeMovingBossesBehindMovingBosses(): void {
     }
     movingBossIndicesScratch[k + 1] = keyIdx;
   }
+}
+
+function clampDirectXForHigherPriorityMovingBosses(
+  selfOrderIdx: number,
+  ax: number,
+  ay: number,
+  ar: number,
+  dirX: number,
+  candX: number,
+  roadLeft: number,
+  roadRight: number,
+): number {
+  if (movingBossCount < 2) {
+    return candX;
+  }
+  let clamped = candX;
+  for (let ob = 0; ob < movingBossCount; ob += 1) {
+    if (ob === selfOrderIdx) {
+      continue;
+    }
+    const j = movingBossIndicesScratch[ob]!;
+    const jr = mRScratch[j]!;
+    const oSumR = ar + jr;
+    if (oSumR <= 0) {
+      continue;
+    }
+    const oMinDist = oSumR * ASHER_SEPARATION_RATIO;
+    const jy = mYScratch[j]!;
+    const dy = ay - jy;
+    if (dy >= oMinDist || dy <= -oMinDist) {
+      continue;
+    }
+    const ox = mXScratch[j]!;
+    // Always respect strictly higher-priority moving Bosses (ob < selfOrderIdx in front-to-back order)
+    // at full separation ratio. For lower-priority moving Bosses (ob > selfOrderIdx):
+    // - If abreast and pinned against the road wall along dirX, respect full separation so an
+    //   equal-Y/near-equal-Y flanking Boss cannot crush a wall-lane Boss that cannot escape laterally.
+    // - Otherwise cap compression at 0.88 * oSumR so a faster-stepping front Boss paces itself with
+    //   sepPass's lateral yield rate instead of compressing a neighboring moving Boss below 0.85.
+    let effMinDist = oMinDist;
+    if (ob > selfOrderIdx) {
+      const wallPinnedAlongDir =
+        dirX > 0 ? ox >= roadRight - jr - 1.0 : ox <= roadLeft + jr + 1.0;
+      if (wallPinnedAlongDir) {
+        if (dy >= oMinDist * 0.4) {
+          continue;
+        }
+      } else {
+        effMinDist = oSumR * 0.88;
+        if (dy >= effMinDist || dy <= -effMinDist) {
+          continue;
+        }
+      }
+    }
+    const reqDx = Math.sqrt(Math.max(0, effMinDist * effMinDist - dy * dy));
+    if (dirX > 0 && ox > ax) {
+      const limitX = ox - reqDx;
+      const safeX = limitX > ax ? limitX : ax;
+      if (clamped > safeX) {
+        clamped = safeX;
+      }
+    } else if (dirX < 0 && ox < ax) {
+      const limitX = ox + reqDx;
+      const safeX = limitX < ax ? limitX : ax;
+      if (clamped < safeX) {
+        clamped = safeX;
+      }
+    }
+  }
+  return clamped;
+}
+
+function clampTargetXForStationaryBosses(
+  sbLen: number,
+  ax: number,
+  ay: number,
+  ar: number,
+  dirX: number,
+  candX: number,
+): number {
+  let clamped = candX;
+  for (let k = 0; k < sbLen; k += 1) {
+    const sIdx = statChainScratch[k]!;
+    const sy = statYScratch[sIdx]!;
+    const sSumR = ar + statRScratch[sIdx]!;
+    if (sSumR <= 0) {
+      continue;
+    }
+    const sMinDist = sSumR * ASHER_SEPARATION_RATIO;
+    const dy = ay - sy;
+    // Never step laterally into any stationary Boss whose equator is at/above us (ay >= sy)
+    // or whose deep upper belly (sy - ay < 0.66 * sSumR) cannot be cleared over the crown.
+    if (dy >= sMinDist || dy <= -sSumR * 0.66) {
+      continue;
+    }
+    const sx = statXScratch[sIdx]!;
+    const reqDx = Math.sqrt(Math.max(0, sMinDist * sMinDist - dy * dy));
+    if (dirX > 0 && sx > ax) {
+      const limitX = sx - reqDx;
+      const safeX = limitX > ax ? limitX : ax;
+      if (clamped > safeX) {
+        clamped = safeX;
+      }
+    } else if (dirX < 0 && sx < ax) {
+      const limitX = sx + reqDx;
+      const safeX = limitX < ax ? limitX : ax;
+      if (clamped < safeX) {
+        clamped = safeX;
+      }
+    }
+  }
+  return clamped;
+}
+
+function brakeMovingBossesBehindMovingBosses(): void {
+  sortMovingBossIndicesFrontToBack();
 
   for (let oj = 1; oj < movingBossCount; oj += 1) {
     const j = movingBossIndicesScratch[oj]!;
@@ -19577,7 +19693,8 @@ function brakeMovingBossesBehindMovingBosses(): void {
     for (let oi = 0; oi < oj; oi += 1) {
       const i = movingBossIndicesScratch[oi]!;
       const ay = mYScratch[i]!;
-      if (by >= ay) {
+      const isEqualY = by >= ay - 1e-6 && by <= ay + 1e-6;
+      if (by > ay + 1e-6 || (isEqualY && mIdScratch[j]! <= mIdScratch[i]!)) {
         continue;
       }
       const sumR = mRScratch[i]! + br;
@@ -19587,7 +19704,10 @@ function brakeMovingBossesBehindMovingBosses(): void {
       const minDist = sumR * ASHER_SEPARATION_RATIO;
       const dx = bx - mXScratch[i]!;
       const absDx = dx < 0 ? -dx : dx;
-      if (absDx >= minDist) {
+      // For equal-Y pairs, require a genuine lateral convergence (< 0.95 * minDist) before braking
+      // so side-by-side grazing lanes (e.g. dx = 86.0 vs 86.24) resolve laterally via sepPass
+      // without artificially braking an open-lane Boss behind an adjacent slowed column.
+      if (absDx >= (isEqualY ? minDist * 0.95 : minDist)) {
         continue;
       }
       const dy = by - ay;
@@ -19626,6 +19746,10 @@ function separateMovingBossesFromStationaryBosses(
   }
   if (sbLen === 0) {
     return;
+  }
+
+  if (movingBossCount > 1) {
+    sortMovingBossIndicesFrontToBack();
   }
 
   for (let bi = 0; bi < movingBossCount; bi += 1) {
@@ -19682,7 +19806,22 @@ function separateMovingBossesFromStationaryBosses(
           if (neededDx > 1e-6) {
             const stepX = neededDx < maxStep ? neededDx : maxStep;
             const rawCandX = ax + dirX * stepX;
-            const candX = clampLookaheadTargetXForMovingBosses(i, ax, ay, ar, dirX, rawCandX);
+            const movClampedX = clampLookaheadTargetXForMovingBosses(
+              i,
+              ax,
+              ay,
+              ar,
+              dirX,
+              rawCandX,
+            );
+            const candX = clampTargetXForStationaryBosses(
+              sbLen,
+              ax,
+              ay,
+              ar,
+              dirX,
+              movClampedX,
+            );
             ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
           }
         } else if (distSq < minDistSq) {
@@ -19724,7 +19863,25 @@ function separateMovingBossesFromStationaryBosses(
 
           if (neededDx > 1e-6) {
             const stepX = neededDx < maxStep ? neededDx : maxStep;
-            const candX = ax + dirX * stepX;
+            const rawCandX = ax + dirX * stepX;
+            const movClampedX = clampDirectXForHigherPriorityMovingBosses(
+              bi,
+              ax,
+              ay,
+              ar,
+              dirX,
+              rawCandX,
+              roadLeft,
+              roadRight,
+            );
+            const candX = clampTargetXForStationaryBosses(
+              sbLen,
+              ax,
+              ay,
+              ar,
+              dirX,
+              movClampedX,
+            );
             ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
           }
 
@@ -19840,7 +19997,22 @@ function separateMovingBossesFromStationaryBosses(
             if (neededDx > 1e-6) {
               const stepX = neededDx < maxStep ? neededDx : maxStep;
               const rawCandX = ax + dirX * stepX;
-              const candX = clampLookaheadTargetXForMovingBosses(i, ax, ay, ar, dirX, rawCandX);
+              const movClampedX = clampLookaheadTargetXForMovingBosses(
+                i,
+                ax,
+                ay,
+                ar,
+                dirX,
+                rawCandX,
+              );
+              const candX = clampTargetXForStationaryBosses(
+                sbLen,
+                ax,
+                ay,
+                ar,
+                dirX,
+                movClampedX,
+              );
               ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
             }
           } else if (distSq < minDistSq) {
@@ -19882,7 +20054,25 @@ function separateMovingBossesFromStationaryBosses(
 
             if (neededDx > 1e-6) {
               const stepX = neededDx < maxStep ? neededDx : maxStep;
-              const candX = ax + dirX * stepX;
+              const rawCandX = ax + dirX * stepX;
+              const movClampedX = clampDirectXForHigherPriorityMovingBosses(
+                bi,
+                ax,
+                ay,
+                ar,
+                dirX,
+                rawCandX,
+                roadLeft,
+                roadRight,
+              );
+              const candX = clampTargetXForStationaryBosses(
+                sbLen,
+                ax,
+                ay,
+                ar,
+                dirX,
+                movClampedX,
+              );
               ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
             }
           }
@@ -19989,7 +20179,25 @@ function separateMovingBossesFromStationaryBosses(
             }
           }
 
-          const targetX =
+          let anyCrownBrakeAhead = false;
+          for (let ci = 0; ci < cLen; ci += 1) {
+            const sIdx = statChainScratch[statClusterScratch[ci]!]!;
+            const sx = statXScratch[sIdx]!;
+            const sy = statYScratch[sIdx]!;
+            if (ay >= sy) {
+              continue;
+            }
+            if (dirX > 0 ? ax >= sx - 1e-3 : ax <= sx + 1e-3) {
+              continue;
+            }
+            const minDist = (ar + statRScratch[sIdx]!) * ASHER_SEPARATION_RATIO;
+            if (sy - minDist < ay + 1e-3) {
+              anyCrownBrakeAhead = true;
+              break;
+            }
+          }
+
+          let targetX =
             dirX > 0
               ? committedNarrowRight && !canPassRightFull
                 ? maxRoadX
@@ -19997,13 +20205,75 @@ function separateMovingBossesFromStationaryBosses(
               : committedNarrowLeft && !canPassLeftFull
                 ? minRoadX
                 : clusterLeft;
+          // [AN-R2-3] Along any unbraked outer flank past the center(s) of every overlapped cluster
+          // member, target the exact circular arc of the overlapped member(s) instead of
+          // clusterRight/clusterLeft so flanking Bosses glide smoothly without sawtooth X-jitter
+          // oscillation while never freezing when crown-braked above another member ahead.
+          if (anyOverlap && !anyCrownBrakeAhead) {
+            let allOverlappedPastCenter = true;
+            let arcTargetX = ax;
+            for (let ci = 0; ci < cLen; ci += 1) {
+              const sIdx = statChainScratch[statClusterScratch[ci]!]!;
+              const sx = statXScratch[sIdx]!;
+              const sy = statYScratch[sIdx]!;
+              const minDist = (ar + statRScratch[sIdx]!) * ASHER_SEPARATION_RATIO;
+              const minDistSq = minDist * minDist;
+              const mdx = ax - sx;
+              const mdy = ay - sy;
+              if (mdx * mdx + mdy * mdy < minDistSq) {
+                if (dirX > 0) {
+                  if (ax < sx) {
+                    allOverlappedPastCenter = false;
+                    break;
+                  }
+                  const edgeX = sx + Math.sqrt(Math.max(0, minDistSq - mdy * mdy));
+                  if (edgeX > arcTargetX) {
+                    arcTargetX = edgeX;
+                  }
+                } else {
+                  if (ax > sx) {
+                    allOverlappedPastCenter = false;
+                    break;
+                  }
+                  const edgeX = sx - Math.sqrt(Math.max(0, minDistSq - mdy * mdy));
+                  if (edgeX < arcTargetX) {
+                    arcTargetX = edgeX;
+                  }
+                }
+              }
+            }
+            if (allOverlappedPastCenter) {
+              if (dirX > 0 ? arcTargetX < targetX : arcTargetX > targetX) {
+                targetX = arcTargetX;
+              }
+            }
+          }
+
           const neededDx = dirX > 0 ? Math.max(0, targetX - ax) : Math.max(0, ax - targetX);
           if (neededDx > 1e-6) {
             const stepX = neededDx < maxStep ? neededDx : maxStep;
             const rawCandX = ax + dirX * stepX;
-            const candX = inClusterLookahead
-              ? clampLookaheadTargetXForMovingBosses(i, ax, ay, ar, dirX, rawCandX)
-              : rawCandX;
+            const movClampedX =
+              inClusterLookahead && !anyCrownBrakeAhead
+                ? clampLookaheadTargetXForMovingBosses(i, ax, ay, ar, dirX, rawCandX)
+                : clampDirectXForHigherPriorityMovingBosses(
+                    bi,
+                    ax,
+                    ay,
+                    ar,
+                    dirX,
+                    rawCandX,
+                    roadLeft,
+                    roadRight,
+                  );
+            const candX = clampTargetXForStationaryBosses(
+              sbLen,
+              ax,
+              ay,
+              ar,
+              dirX,
+              movClampedX,
+            );
             ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
           }
 

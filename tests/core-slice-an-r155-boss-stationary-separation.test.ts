@@ -1077,4 +1077,274 @@ describe('Core Slice AN (R155-1): Moving-Boss vs Stationary-Boss separation & tr
       ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
     }
   });
+
+  it('Case 8 [AN-R2-1]: priority-aware direct-overlap clamp & equal-Y moving brake prevent crushes in head-on corridors, equal-Y flanks, and narrow #18 road', () => {
+    const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+
+    // 8a. Normal 440px head-on corridors: S1/S2 force equal-Y A & C inward toward center gap
+    for (const [s1x, s2x] of [
+      [180, 360],
+      [175, 365],
+      [170, 370],
+    ] as const) {
+      const state = createBossArenaState(15550 + s1x);
+      const defenseLineY = state.world.defenseLineY;
+      injectBoss(state, { x: s1x, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      injectBoss(state, { x: s2x, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const bossA = injectBoss(state, { x: s1x, y: 650, vy: 28, speed: 28, radius: bossR });
+      const bossC = injectBoss(state, { x: s2x, y: 650, vy: 28, speed: 28, radius: bossR });
+
+      const stats = createEmptyBossStats();
+      let maxTickDx = 0;
+      for (let t = 0; t < 540; t += 1) {
+        const prevAx = bossA.x;
+        const prevCx = bossC.x;
+        stepSim(state, CEASE_FIRE_INPUT);
+        maxTickDx = Math.max(maxTickDx, Math.abs(bossA.x - prevAx), Math.abs(bossC.x - prevCx));
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount, `head-on (${s1x},${s2x})`).toBe(0);
+      expect(stats.oobCount, `head-on (${s1x},${s2x})`).toBe(0);
+      expect(maxTickDx, `head-on (${s1x},${s2x}) maxTickDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+      expect(
+        stats.minRatio,
+        `head-on (${s1x},${s2x}) overlap violated: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.65);
+      expect(
+        Math.max(bossA.y, bossC.y),
+        `head-on (${s1x},${s2x}): at least one boss must clear center corridor to defenseLineY`,
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+
+    // 8b. Normal 440px Case 5c equal-Y: S=(345,820), A=(355,660), B=(446,660) & S=(335,820), A=(350,660), B=(446,660)
+    for (const [sX, aX] of [
+      [345, 355],
+      [335, 350],
+    ] as const) {
+      const state = createBossArenaState(15560 + sX);
+      const defenseLineY = state.world.defenseLineY;
+      const maxRoadX = state.world.roadRight - bossR;
+      injectBoss(state, { x: sX, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const bossA = injectBoss(state, { x: aX, y: 660, vy: 28, speed: 28, radius: bossR });
+      const bossB = injectBoss(state, { x: maxRoadX, y: 660, vy: 28, speed: 28, radius: bossR });
+
+      const stats = createEmptyBossStats();
+      let maxTickDx = 0;
+      for (let t = 0; t < 540; t += 1) {
+        const prevAx = bossA.x;
+        const prevBx = bossB.x;
+        stepSim(state, CEASE_FIRE_INPUT);
+        maxTickDx = Math.max(maxTickDx, Math.abs(bossA.x - prevAx), Math.abs(bossB.x - prevBx));
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount, `equal-Y sX=${sX}`).toBe(0);
+      expect(stats.oobCount, `equal-Y sX=${sX}`).toBe(0);
+      expect(maxTickDx, `equal-Y sX=${sX} maxTickDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+      expect(
+        stats.minRatio,
+        `equal-Y sX=${sX} overlap violated: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.65);
+      expect(bossA.y, `equal-Y sX=${sX}: A stuck`).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+      expect(bossB.y, `equal-Y sX=${sX}: B stuck`).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+
+    // 8c. Narrow #18 road (0.56x = 246.4px, roadLeft=146.8, roadRight=393.2): S=(240,820), A=(205,660), B=(335,660)
+    {
+      const state = createBossArenaState(15568);
+      const midX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+      const narrowHalfWidth = (state.world.roadRight - state.world.roadLeft) * 0.56 * 0.5;
+      state.world = {
+        ...state.world,
+        roadLeft: midX - narrowHalfWidth,
+        roadRight: midX + narrowHalfWidth,
+      };
+      const defenseLineY = state.world.defenseLineY;
+
+      injectBoss(state, { x: 240, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      const bossA = injectBoss(state, { x: 205, y: 660, vy: 28, speed: 28, radius: bossR });
+      const bossB = injectBoss(state, { x: 335, y: 660, vy: 28, speed: 28, radius: bossR });
+
+      const stats = createEmptyBossStats();
+      let maxTickDx = 0;
+      for (let t = 0; t < 540; t += 1) {
+        const prevAx = bossA.x;
+        const prevBx = bossB.x;
+        stepSim(state, CEASE_FIRE_INPUT);
+        maxTickDx = Math.max(maxTickDx, Math.abs(bossA.x - prevAx), Math.abs(bossB.x - prevBx));
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount, 'narrow #18').toBe(0);
+      expect(stats.oobCount, 'narrow #18').toBe(0);
+      expect(maxTickDx, 'narrow #18 maxTickDx').toBeLessThanOrEqual(4.0 + 1e-6);
+      expect(
+        stats.minRatio,
+        `narrow #18 overlap violated: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.65);
+      expect(
+        Math.max(bossA.y, bossB.y),
+        'narrow #18: front flanking boss must reach defenseLineY',
+      ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
+    }
+  });
+
+  it('Case 9 [AN-R2-2]: lateral clamping against stationary Bosses with ay >= sy prevents walking through staggered clusters & single stationary Boss', () => {
+    const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+
+    // 9a. S1=(130,820,vy=0), S2=(220,650,vy=28,stopRange=100), A=(130,660,vy=28)
+    {
+      const state = createBossArenaState(15571);
+      const defenseLineY = state.world.defenseLineY;
+      injectBoss(state, { x: 130, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      injectBoss(state, { x: 220, y: 650, vy: 28, speed: 28, stopRange: 100, radius: bossR });
+      injectBoss(state, { x: 130, y: 660, vy: 28, speed: 28, radius: bossR });
+
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 420; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount).toBe(0);
+      expect(stats.oobCount).toBe(0);
+      expect(
+        stats.minRatio,
+        `Case 9a staggered moving->stop cluster: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.90);
+    }
+
+    // 9b. S1=(130,820,vy=0), S2=(220,730,vy=0,stopRange=90), A=(130,730,vy=28) + right-wall mirror
+    for (const mirrored of [false, true] as const) {
+      const state = createBossArenaState(mirrored ? 15573 : 15572);
+      const defenseLineY = state.world.defenseLineY;
+      const midX = (state.world.roadLeft + state.world.roadRight) * 0.5;
+      const mapX = (x: number): number => (mirrored ? 2 * midX - x : x);
+      injectBoss(state, { x: mapX(130), y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      injectBoss(state, { x: mapX(220), y: 730, vy: 0, speed: 28, stopRange: 90, radius: bossR });
+      injectBoss(state, { x: mapX(130), y: 730, vy: 28, speed: 28, radius: bossR });
+
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 420; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+      const label = mirrored ? 'Case 9b right-wall mirror' : 'Case 9b left-wall staggered';
+      expect(stats.nanCount, label).toBe(0);
+      expect(stats.oobCount, label).toBe(0);
+      expect(stats.minRatio, `${label}: ${stats.worstDetail}`).toBeGreaterThanOrEqual(0.90);
+    }
+
+    // 9c. Mixed-radii S1=(314,675,r=51,stopRange=145), S2=(213,820,r=46), S3=(410,820,r=44), M=(434,691,r=51,vy=28)
+    {
+      const state = createBossArenaState(15574);
+      const defenseLineY = state.world.defenseLineY;
+      injectBoss(state, { x: 314, y: 675, vy: 0, speed: 28, stopRange: 145, radius: bossR + 7 });
+      injectBoss(state, { x: 213, y: defenseLineY, vy: 0, speed: 28, radius: bossR + 2 });
+      injectBoss(state, { x: 410, y: defenseLineY, vy: 0, speed: 28, radius: bossR });
+      injectBoss(state, { x: 434, y: 691, vy: 28, speed: 28, radius: bossR + 7 });
+
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 420; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount).toBe(0);
+      expect(stats.oobCount).toBe(0);
+      expect(
+        stats.minRatio,
+        `Case 9c mixed-radii staggered cluster: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.90);
+    }
+
+    // 9d. Single stationary S1=(130,700,vy=0,phaseTransitionTicks=200), A=(94,740,vy=28): never worsen initial ratio
+    {
+      const state = createBossArenaState(15575);
+      const minRoadX = state.world.roadLeft + bossR;
+      const bossS1 = injectBoss(state, {
+        x: 130,
+        y: 700,
+        vy: 0,
+        speed: 28,
+        radius: bossR,
+        phaseTransitionTicks: 200,
+      });
+      const bossA = injectBoss(state, {
+        x: minRoadX,
+        y: 740,
+        vy: 28,
+        speed: 28,
+        radius: bossR,
+      });
+      const initialRatio =
+        Math.hypot(bossA.x - bossS1.x, bossA.y - bossS1.y) / (bossA.radius + bossS1.radius);
+
+      const stats = createEmptyBossStats();
+      for (let t = 0; t < 260; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+      }
+      expect(stats.nanCount).toBe(0);
+      expect(stats.oobCount).toBe(0);
+      expect(
+        stats.minRatio,
+        `Case 9d single stationary ay>=sy worsened initial ratio ${initialRatio.toFixed(4)}: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(initialRatio - 1e-6);
+      expect(bossA.y, 'Case 9d: A should continue past S1 to defenseLineY').toBeGreaterThanOrEqual(
+        state.world.defenseLineY - 1e-6,
+      );
+    }
+  });
+
+  it('Case 10 [AN-R2-3]: outer-flank circular arc targeting eliminates sawtooth X-jitter oscillation in 6-Boss mixed-radii cluster layout', () => {
+    const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+    const state = createBossArenaState(15580);
+    const defenseLineY = state.world.defenseLineY;
+
+    injectBoss(state, { x: 183.8, y: defenseLineY, vy: 0, speed: 28, radius: bossR + 5 });
+    injectBoss(state, { x: 303.1, y: defenseLineY, vy: 0, speed: 28, radius: bossR + 2 });
+    injectBoss(state, { x: 233.7, y: 553.3, vy: 0, speed: 28, stopRange: 267, radius: bossR });
+    const movers = [
+      injectBoss(state, { x: 426.6, y: 538.6, vy: 28, speed: 28, radius: bossR + 5 }),
+      injectBoss(state, { x: 136.0, y: 695.8, vy: 28, speed: 28, radius: bossR + 2 }),
+      injectBoss(state, { x: 293.9, y: 681.5, vy: 28, speed: 28, radius: bossR }),
+    ];
+
+    const stats = createEmptyBossStats();
+    const prevX = movers.map((m) => m.x);
+    const prevDir = movers.map(() => 0);
+    const flips = movers.map(() => 0);
+    let maxTickDx = 0;
+
+    for (let t = 0; t < 400; t += 1) {
+      stepSim(state, CEASE_FIRE_INPUT);
+      sampleBossSeparation(state, stats);
+      for (let k = 0; k < movers.length; k += 1) {
+        const m = movers[k]!;
+        const dx = m.x - prevX[k]!;
+        prevX[k] = m.x;
+        const absDx = Math.abs(dx);
+        if (absDx > maxTickDx) {
+          maxTickDx = absDx;
+        }
+        if (absDx > 1e-4) {
+          const dir = dx > 0 ? 1 : -1;
+          if (prevDir[k]! !== 0 && prevDir[k]! !== dir) {
+            flips[k] = flips[k]! + 1;
+          }
+          prevDir[k] = dir;
+        }
+      }
+    }
+
+    const maxFlips = Math.max(...flips);
+    expect(stats.nanCount).toBe(0);
+    expect(stats.oobCount).toBe(0);
+    expect(maxTickDx).toBeLessThanOrEqual(4.0 + 1e-6);
+    expect(
+      stats.minRatio,
+      `6-Boss sawtooth cluster overlap violated: ${stats.worstDetail}`,
+    ).toBeGreaterThanOrEqual(0.85);
+    expect(
+      maxFlips,
+      `6-Boss sawtooth X-jitter flips=${JSON.stringify(flips)} exceeded <= 6`,
+    ).toBeLessThanOrEqual(6);
+  });
 });
