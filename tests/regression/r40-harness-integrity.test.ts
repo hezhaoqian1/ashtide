@@ -1041,9 +1041,9 @@ function makeSampleRunReport(overrides?: {
     maxHp: 120,
     lastRunAshEarned: 280,
     overheatCount: 0,
-    throttleDownCount: 100,
-    throttleUpCount: 100,
-    observedThrottleChanges: 200,
+    throttleDownCount: effectiveCombatFrames === 0 ? 0 : 100,
+    throttleUpCount: effectiveCombatFrames === 0 ? 0 : 100,
+    observedThrottleChanges: effectiveCombatFrames === 0 ? 0 : 200,
     combatFrames: effectiveCombatFrames,
     redlineFrames: defaultRedlineFrames,
     redlineFrameRatio: defaultRedlineRatio,
@@ -1286,6 +1286,16 @@ function makeSampleRunReport(overrides?: {
           },
         ]
       : [];
+  const defaultGameDirty = Object.prototype.hasOwnProperty.call(envRest, 'gameDirty')
+    ? envRest.gameDirty
+    : false;
+  const defaultQaHarnessDirty = Object.prototype.hasOwnProperty.call(envRest, 'qaHarnessDirty')
+    ? envRest.qaHarnessDirty
+    : false;
+  const defaultGitDirty =
+    typeof defaultGameDirty === 'boolean' && typeof defaultQaHarnessDirty === 'boolean'
+      ? Boolean(defaultGameDirty || defaultQaHarnessDirty)
+      : false;
   return {
     schemaVersion: 1,
     timestampIso: '2026-12-02T00:00:00.000Z',
@@ -1296,7 +1306,7 @@ function makeSampleRunReport(overrides?: {
     ticksPerFrame: overrides?.ticksPerFrame ?? 1,
     environment: {
       gitCommit: 'a61f4f8',
-      gitDirty: false,
+      gitDirty: defaultGitDirty,
       gameTreeHash: 'ba63dddd7bc6-de76233a',
       gameDirty: false,
       qaHarnessTreeHash: 'a2741b805e53',
@@ -34704,6 +34714,35 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           },
         },
       });
+      const defeatBossAliveForm1WithRatio = makeR90Report({
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 5,
+          finalHp: 0,
+          maxHp: 120,
+          seenAshlingKinds: { 'ash-dragger': 12, 'cinder-dart': 6 },
+          bossEncountered: true,
+          bossDisplayName: '执潮者',
+          bossEncounters: [
+            {
+              ...validBossEncounter,
+              tide: 5,
+              displayName: '执潮者',
+              defeated: false,
+              defeatedTick: null,
+              minHpRatio: 0.5,
+            },
+          ],
+          deathContext: {
+            ...validDeathCtx,
+            tide: 5,
+            bossAlive: true,
+            bossDisplayName: '执潮者',
+            bossFormIndex: 1,
+            bossHpRatio: 0.5,
+          },
+        },
+      });
       const defeatBossAliveNullRatio = makeR90Report({
         gameplay: {
           outcome: 'defeat',
@@ -34737,7 +34776,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       for (const [label, rep] of [
         ['defeat-boss-dead-overheat', defeatBossDeadOverheat],
         ['defeat-boss-alive-ratio-0.65', defeatBossAliveWithRatio],
-        ['defeat-boss-alive-ratio-null', defeatBossAliveNullRatio],
+        ['defeat-boss-alive-form1-ratio-0.5', defeatBossAliveForm1WithRatio],
       ] as const) {
         expect(compareDeterminism(rep, rep), `[R90-8a R2] compareDeterminism(${label})`).toEqual([]);
         const built = buildDeterminismVerificationReport(
@@ -34748,6 +34787,19 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         expect(built.verified, `[R90-8a R2] buildDeterminismVerificationReport(${label})`).toBe(true);
         expect(finalizeCliDeterminismVerification(built).report.verified, `[R90-8a R2] CLI(${label})`).toBe(true);
       }
+      // [R106-4] bossAlive:true with bossHpRatio:null MUST now fail closed across all 3 determinism gates
+      expect(
+        compareDeterminism(defeatBossAliveNullRatio, defeatBossAliveNullRatio).some(
+          (m) => m.field === 'deathContext.bossHpRatio',
+        ),
+      ).toBe(true);
+      expect(
+        buildDeterminismVerificationReport(
+          { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+          defeatBossAliveNullRatio,
+          defeatBossAliveNullRatio,
+        ).verified,
+      ).toBe(false);
 
       // Negative controls: paired wrong-typed / out-of-domain deathContext fields MUST fail all 3 determinism gates
       const makeBadDefeat = (
@@ -35527,25 +35579,30 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         viteReusePath: 'early-exit',
       });
 
-      // Positive controls: all valid phaserSlimHash & viteReusePath values pass
+      // Positive controls: mode-consistent phaserSlimHash & viteReusePath values pass ([R106-5] couples 'full' <-> phaserMode:'full' and 16-hex <-> phaserMode:'slim')
       const hashA = '0123456789abcdef';
       const hashB = 'fedcba9876543210';
-      for (const validHash of [hashA, 'missing', 'full', null] as const) {
+      for (const [phaserMode, validHash] of [
+        ['slim', hashA],
+        ['full', 'full'],
+        ['slim', null],
+        ['full', null],
+      ] as const) {
         const repSpawned = makeS2cStressReport({
-          environment: { phaserSlimHash: validHash, viteReusePath: 'spawned' },
+          environment: { phaserMode, phaserSlimHash: validHash, viteReusePath: 'spawned' },
         });
         const repPreexisting = makeS2cStressReport({
-          environment: { phaserSlimHash: validHash, viteReusePath: 'preexisting' },
+          environment: { phaserMode, phaserSlimHash: validHash, viteReusePath: 'preexisting' },
         });
         const repLivePoll = makeS2cStressReport({
-          environment: { phaserSlimHash: validHash, viteReusePath: 'live-poll' },
+          environment: { phaserMode, phaserSlimHash: validHash, viteReusePath: 'live-poll' },
         });
         const repEarlyExit = makeS2cStressReport({
-          environment: { phaserSlimHash: validHash, viteReusePath: 'early-exit' },
+          environment: { phaserMode, phaserSlimHash: validHash, viteReusePath: 'early-exit' },
         });
         for (const rep of [repSpawned, repPreexisting, repLivePoll, repEarlyExit]) {
-          expect(validateCoreSingleRunProvenance(rep, `valid-${String(validHash)}`)).toEqual([]);
-          expect(validateRunReport(`valid-${String(validHash)}`, rep).ok).toBe(true);
+          expect(validateCoreSingleRunProvenance(rep, `valid-${phaserMode}-${String(validHash)}`)).toEqual([]);
+          expect(validateRunReport(`valid-${phaserMode}-${String(validHash)}`, rep).ok).toBe(true);
         }
         // Legitimate cross-run viteReusePath difference ('spawned' vs 'preexisting' / 'live-poll' / 'early-exit') MUST NOT fail spread or determinism
         expect(evaluateComparableMultiRunSpread([repSpawned, repPreexisting]).comparable).toBe(true);
@@ -35558,6 +35615,32 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
             repSpawned,
             repPreexisting,
           ).verified,
+        ).toBe(true);
+      }
+
+      // [R106-5] Cross-mode mismatches ('full' on slim, 16-hex/'missing' on full, 'missing' on slim with valid gameTreeHash) MUST fail closed
+      for (const [label, phaserMode, badModeHash] of [
+        ['slim-with-full', 'slim', 'full'],
+        ['slim-with-missing', 'slim', 'missing'],
+        ['full-with-hex', 'full', hashA],
+        ['full-with-missing', 'full', 'missing'],
+      ] as const) {
+        const mismatchRep = makeS2cStressReport({
+          environment: { phaserMode, phaserSlimHash: badModeHash, viteReusePath: 'spawned' },
+        });
+        expect(
+          validateCoreSingleRunProvenance(mismatchRep, label).some((e) =>
+            e.includes('phaserSlimHash'),
+          ),
+          `[R106-5] core(${label}) must fail closed`,
+        ).toBe(true);
+        expect(validateRunReport(label, mismatchRep).ok).toBe(false);
+        expect(evaluateComparableMultiRunSpread([mismatchRep, mismatchRep]).comparable).toBe(false);
+        expect(
+          compareDeterminism(mismatchRep, mismatchRep).some(
+            (m) => m.field === 'environment.phaserSlimHash',
+          ),
+          `[R106-5] compareDeterminism(${label}) must fail closed`,
         ).toBe(true);
       }
 
@@ -38940,6 +39023,1541 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         expect(res.evaluated, `bogus startTide=${String(badStartTide)} must not bypass gate`).toBe(true);
         expect(res.passed, `bogus startTide=${String(badStartTide)} with empty timeline must fail closed`).toBe(false);
       }
+    });
+  });
+
+  describe('[Stats Wave S2D-2B] R104-2 same-row comparable/issues contradiction, R104-3 trailing-historical highVarianceWarning=false hijacking, R104-6 past/aspectual harness claims, and R101-4 combatRafDtMs count & sub-50ms p95/p99 stutter guards', () => {
+    const setupS2d2bDocFixture = (prefix: string) => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), prefix));
+      const tmpScreensDir = join(tmpRoot, 'tools', 'playtest', 'screens');
+      const tmpDocDir = join(tmpRoot, 'docs');
+      const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+      const expectedActive = totalCards - META_GATED_CARD_IDS.size;
+      const hash = '9bb4899';
+      const pngNames = [
+        `${hash}-ashrain-t15.png`,
+        `${hash}-ridgebreaker-t20.png`,
+        `${hash}-cinderlob-dumb-t11.png`,
+        `${hash}-cinderlob-t5-boss.png`,
+        `${hash}-stress200-horde.png`,
+        `${hash}-mobile-upgrade.png`,
+        `${hash}-mobile-t20-victory.png`,
+        `${hash}-ashlance-t15.png`,
+      ];
+      mkdirSync(tmpScreensDir, { recursive: true });
+      mkdirSync(tmpDocDir, { recursive: true });
+      for (let i = 0; i < pngNames.length; i += 1) {
+        writeFileSync(join(tmpScreensDir, pngNames[i]!), makeValidSyntheticPng(12_000));
+      }
+      const baseDoc = [
+        `# 灰潮 · 自动试玩基线报告（\`github/main@${hash}\`）`,
+        `> 12/12 全灰者（含 #10 ${EXPANSION_ASHLING_BY_ID['flare-skitter']!.name}、#11 ${EXPANSION_ASHLING_BY_ID['cinder-brood']!.name}、#12 ${EXPANSION_ASHLING_BY_ID['kiln-ram']!.name}）；\`unlockAllCards=false\`（\`${expectedActive}/${totalCards}\` 实时卡池）。`,
+        ...pngNames.map((name, idx) => `![实拍 ${idx + 1}](../tools/playtest/screens/${name})`),
+      ].join('\n\n');
+      const baseDocWithLowSpread = `${baseDoc}\n\n> 3 轮压测 spreadRatio=5.7%。`;
+      const opts: PlaytestDocHonestyOptions = {
+        requireFullExpansionRoster: true,
+        docDir: tmpDocDir,
+        checkScreenshots: false,
+      };
+      return { tmpRoot, tmpScreensDir, baseDoc, baseDocWithLowSpread, opts };
+    };
+
+    it('[R104-2] rejects same-table-row comparable=true + comparable=false / issues > 0 contradictions even when the comparable=true cell also contains issues=0', () => {
+      const { tmpRoot, tmpScreensDir, baseDocWithLowSpread, opts } =
+        setupS2d2bDocFixture('ashtide-s2d2b-r104-2-');
+      try {
+        const badRows = [
+          '| Build A | comparable=true, issues=0 | comparable=false | 不可比 |',
+          '| Build A | comparable=true, issues=0 | issues=3 | 不可比 |',
+          '| Build A | comparable=true, issues=0 (存在 issues=1) | spreadRatio=5.7% | 不可比 |',
+        ];
+        const missedRows: string[] = [];
+        for (const row of badRows) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${row}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (
+            res.ok ||
+            !res.errors.some((e) => e.includes('Contradictory comparability declaration'))
+          ) {
+            missedRows.push(`${row} => ok=${res.ok} errors=[${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          missedRows,
+          '[R104-2] must reject same-table-row comparable=true + issues=0 contradictions against another cell',
+        ).toEqual([]);
+
+        // Positive controls: distinct table rows & non-table multi-clause prose with local issues=0 MUST PASS
+        const validDocs = [
+          [
+            '| Build | Comparability | Result |',
+            '| --- | --- | --- |',
+            '| Build A | comparable=true, issues=0 | spreadRatio=5.7% |',
+            '| Build B | comparable=false, issues=3 | 不可比 |',
+          ].join('\n'),
+          '本轮压测（comparable=true, issues=0），另隔离对比批 issues=2（不可比）。',
+        ];
+        for (const snippet of validDocs) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${snippet}`,
+            tmpScreensDir,
+            opts,
+          );
+          expect(res.errors, `[R104-2] positive control must pass: ${snippet}`).toEqual([]);
+          expect(res.ok).toBe(true);
+        }
+
+        // O(n log n) scaling check on large multi-row tables with comparable=true, issues=0
+        const buildLargeTable = (rows: number): string => {
+          const lines = ['| Build | Comparability | Result |', '| --- | --- | --- |'];
+          for (let i = 0; i < rows; i += 1) {
+            lines.push(`| Build ${i} | comparable=true, issues=0 | spreadRatio=5.7% |`);
+          }
+          lines.push('| Bad | comparable=false, issues=1 | 不可比 |');
+          return `${baseDocWithLowSpread}\n\n${lines.join('\n')}`;
+        };
+        const smallTbl = buildLargeTable(200);
+        const largeTbl = buildLargeTable(800);
+        expect(validatePlaytestDocHonesty(smallTbl, tmpScreensDir, opts).ok).toBe(true);
+        const sRuns: number[] = [];
+        const lRuns: number[] = [];
+        for (let iter = 0; iter < 3; iter += 1) {
+          const t0 = performance.now();
+          expect(validatePlaytestDocHonesty(smallTbl, tmpScreensDir, opts).ok).toBe(true);
+          sRuns.push(performance.now() - t0);
+          const t1 = performance.now();
+          expect(validatePlaytestDocHonesty(largeTbl, tmpScreensDir, opts).ok).toBe(true);
+          lRuns.push(performance.now() - t1);
+        }
+        sRuns.sort((a, b) => a - b);
+        lRuns.sort((a, b) => a - b);
+        expect(lRuns[1]!).toBeLessThan(2_000);
+        expect(lRuns[1]! / Math.max(sRuns[1]!, 5)).toBeLessThan(12);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R104-3] rejects cross-subject highVarianceWarning=false hijacking when the historical tag trails spreadRatio while preserving honest current-run and comparative disclosures', () => {
+      const { tmpRoot, tmpScreensDir, baseDocWithLowSpread, opts } =
+        setupS2d2bDocFixture('ashtide-s2d2b-r104-3-');
+      try {
+        const badParas = [
+          '本轮 spreadRatio=35.0%（高方差，须交错 A/B 复测）。spreadRatio=5.0% 仅限历史旧版，本轮 highVarianceWarning=false。',
+          'Current run spreadRatio=35.0% (高方差，须交错 A/B 复测). spreadRatio=5.0% is from legacy build, current run highVarianceWarning=false.',
+          '本轮 spreadRatio=35.0%（高方差，须交错 A/B 复测）。本轮 highVarianceWarning=false，spreadRatio=5.0% 仅限历史旧版。',
+          'Current run spreadRatio=35.0% (高方差，须交错 A/B 复测). Current run highVarianceWarning=false, spreadRatio=5.0% is from legacy build.',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 仅限历史旧版。',
+          'spreadRatio=5.0% is from legacy build while current run highVarianceWarning=false.',
+          'spreadRatio=5.0%，仅限历史旧版，本轮 highVarianceWarning=false。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，仅限历史旧版。',
+          '本轮压测摘要：spreadRatio=5.0% 仅限历史旧版，本轮 highVarianceWarning=false。',
+          'Current run highVarianceWarning=false, from legacy build spreadRatio=5.0%.',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（仅限历史旧版）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（本轮）。',
+          // [R2 / P1(a)] afterDelim sub-clause before current-subject conjunctions
+          'spreadRatio=5.0%, is from legacy build while current run highVarianceWarning=false.',
+          'spreadRatio=5.0%，仅限历史旧版但本轮 highVarianceWarning=false。',
+          'spreadRatio=5.0% — 仅限历史旧版而本轮 highVarianceWarning=false。',
+          // [R2 / P1(b)] nested parentheses inside immediate trailing historical/current paren
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（注(n=3)：仅限历史旧版）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（() 仅限历史旧版）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(n=3) 本轮）。',
+          // [R2 / P1(c)] comma/filler token before immediate trailing historical paren
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，（仅限历史旧版）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测（仅限历史旧版）。',
+          // [R2 / P2] bare "from legacy build" / "is from legacy build" MUST remain strictly blocked
+          'Current run highVarianceWarning=false, spreadRatio=5.0% from legacy build.',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (is from the legacy build).',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (from legacy build).',
+          // [R3 / P1-2(1)] neutral filler before comma/colon/dash delimiter
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测，仅限历史旧版。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测：仅限历史旧版。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% measured, from legacy build.',
+          'spreadRatio=5.0% measured, is from legacy build while current run highVarianceWarning=false.',
+          // [R3 / P1-2(2)] note labels (注：/note:) and repeated delimiters in afterDelim
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，注：仅限历史旧版。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, note: from legacy build.',
+          'spreadRatio=5.0%，注：仅限历史旧版，本轮 highVarianceWarning=false。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，，仅限历史旧版。',
+          // [R3 / P1-2(3)] unattributed sibling metric before pure historical attribution paren
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，p50=1.725ms（仅限历史旧版）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，issues=0（仅限历史旧版）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, p50=1.725ms (from legacy build).',
+          // [R3 / P1-2(4)] hasTrailingCurrentTag parity for comma/filler/paren current tags
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false，本轮。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false，（本轮）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（本轮）。',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false, current run.',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false, (current run).',
+          // [R3 / P2-1] unbalanced inner '(' + CJK sentence stop & unclosed outer '('
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版。）',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮。）',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（仅限历史旧版。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (from legacy build.',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(n=3) 仅限历史旧版。',
+          // [R4 / P1-1] multi-clause paren with leading pure attribution + trailing metric/other-subject
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（仅限历史旧版，p50=1.725ms）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (from legacy build, p50=1.725ms).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（仅限历史旧版，issues=0）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（注(n=3)：仅限历史旧版，p50=1.725ms）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（本轮，p50=1.725ms）。',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false (current run, p50=1.725ms).',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（本轮，issues=0）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（仅限历史旧版，本轮复测中）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (from legacy build; current run pending).',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（本轮，历史旧版抖动）。',
+          // [R4 / P1-2] unbalanced nested inner paren + trailing non-attribution text & meta-paren peeling
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版）本轮无异常。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% ((from legacy build) current run ok.',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版）p50=1.725ms。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮）历史旧版正常。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮）p50=1.725ms。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测（注(n=3)：仅限历史旧版）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测（(n=3) 仅限历史旧版）。',
+          // [R4 / P1-3(1)] contrast hijack bypasses with trailing historical subject after current tag
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 本轮实测稳定而历史旧版抖动。',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false current run passed while legacy build had jitter.',
+          // [R4 / P1-3(2)] unattributed sibling metric before pure current attribution paren
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false，p50=1.725ms（本轮）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false，issues=0（本轮）。',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false, p50=1.725ms (current run).',
+          // [R4 / P1-3(3)] pureCurrentAttribution ZH/EN verb optionality, commit hash/version & meta-paren peeling
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（仅本轮）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（当前版本 9bb4899）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（本提交 9bb4899）。',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false measured (current build 9bb4899).',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false measured (current commit 9bb4899).',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（(n=3) 本轮）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（本轮(n=3)）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（注：(本轮)）。',
+          // [R5 / P1-1] nested note-label meta-paren bypasses
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（注((n=3))：仅限历史旧版，p50=1.725ms）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（注((n=3))：本轮，p50=1.725ms）。',
+          // [R5 / P1-2] unpeeled wrapped inner parens, balanced (attr) rest, and firstCloseAtDepth1 before trailing (n=3)
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版，p50=1.725ms)）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% ((from legacy build, p50=1.725ms)).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版，本轮复测中)）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮，p50=1.725ms)）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮，历史旧版抖动)）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（注：(仅限历史旧版，p50=1.725ms)）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（注：(本轮，p50=1.725ms)）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版）本轮无异常）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% ((from legacy build) current run ok).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版）p50=1.725ms）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮）p50=1.725ms）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮）历史旧版正常）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版）本轮无异常(n=3)。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(仅限历史旧版）p50=1.725ms(n=3)。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮）历史旧版正常(n=3)。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（(本轮）p50=1.725ms(n=3)。',
+          // [R5 / P1-3] current-subject pure attribution clauses carrying commit hashes
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（本轮实测 9bb4899）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（当前 9bb4899）。',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false measured (current 9bb4899).',
+          'spreadRatio=5.0% is from legacy build, highVarianceWarning=false measured (current run data 9bb4899).',
+          // [R5 / P2] peelMetaParensAndNotes bounded by len (no 16-iter or 32-char cliff)
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测（()()()()()()()()()()()()()()()()()仅限历史旧版）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测（(n=3, samples=1000, warmup=120, headless) 仅限历史旧版）。',
+          // [R6 / P2] multiple sibling meta-parens after note label before colon
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（注(n=3)(a=1)：仅限历史旧版，p50=1.725ms）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false（注(n=3)(a=1)：本轮，p50=1.725ms）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (note(n=3)(a=1): from legacy build, p50=1.725ms).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 实测（注(n=3)(a=1)：仅限历史旧版）。',
+          'spreadRatio=5.0% 仅限历史旧版，highVarianceWarning=false 实测（注(n=3)(a=1)：本轮）。',
+        ];
+        const missedParas: string[] = [];
+        for (const para of badParas) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${para}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (
+            res.ok ||
+            !res.errors.some((e) => e.includes('declare "highVarianceWarning=false"'))
+          ) {
+            missedParas.push(`${para} => ok=${res.ok} errors=[${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          missedParas,
+          '[R104-3] must reject all trailing-historical highVarianceWarning=false hijacking bypasses',
+        ).toEqual([]);
+
+        // Positive controls: honest current-run & comparative disclosures MUST PASS
+        const validParas = [
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 本轮实测。',
+          'spreadRatio=5.0% 本轮实测，本轮 highVarianceWarning=false。',
+          '本轮 spreadRatio=5.0%，较历史旧版 099c1c9 下降，本轮 highVarianceWarning=false。',
+          '本轮 spreadRatio=5.0% 较历史旧版 099c1c9 下降，本轮 highVarianceWarning=false。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0% 较历史旧版 099c1c9 下降。',
+          'Current run spreadRatio=5.0% down from legacy build 099c1c9, current run highVarianceWarning=false.',
+          '历史旧版 highVarianceWarning=false，spreadRatio=5.0% 仅限历史旧版。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，历史旧版 p95SpreadRatio=12.0%。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（较历史旧版 099c1c9 下降）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（本轮实测）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，较历史旧版 099c1c9 下降（此前基线为 1.725ms）。',
+          // [R2 / P2] honest English comparative disclosures (than / optional "the") MUST PASS
+          'Current run spreadRatio=5.0% lower than legacy build 099c1c9, current run highVarianceWarning=false.',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% lower than legacy build 099c1c9.',
+          'Current run spreadRatio=5.0% down from the legacy build 099c1c9, current run highVarianceWarning=false.',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (down from the legacy build 099c1c9).',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (better than previous build).',
+          // [R3 / P1-1] honest current-run disclosures with trailing non-attribution historical commentary MUST PASS
+          'Current run spreadRatio=5.0%, legacy build was noisy, current run highVarianceWarning=false.',
+          '本轮 spreadRatio=5.0%，历史旧版波动偏高，本轮 highVarianceWarning=false。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，历史旧版存在长任务。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, previous build had compositor stutter.',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, passed gate (legacy build 099c1c9 had jitter).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，详见附注（此前基线为 1.725ms）。',
+          // [R3 / P1-2(4)] honest historical disclosure followed by separate non-tag current-run clause MUST PASS
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false，本轮已复测无异常。',
+          // [R4 / P1-3(1)] honest historical disclosure with trailing contrast clause MUST PASS
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false 仅限历史旧版而本轮已复测。',
+          'Legacy build spreadRatio=5.0%, highVarianceWarning=false from legacy build while current run retested.',
+          'Legacy build spreadRatio=5.0%, highVarianceWarning=false is from legacy build whereas current build is pending.',
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false 为历史旧版结果但本轮待验证。',
+          // [R4 / P1-1] honest historical metric paren controls MUST PASS
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（此前基线为 1.725ms）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（历史旧版 p95SpreadRatio=12.0%）。',
+          // [R5 / P1-1] honest colon-labeled parenthetical notes & metrics MUST PASS
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（此前基线：1.725ms）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，详见附注（此前基线：1.725ms）。',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（历史旧版：p95SpreadRatio=12.0%）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (previous baseline: 1.725ms).',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (legacy build: p95SpreadRatio=12.0%).',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, passed gate (legacy build: 099c1c9 had jitter).',
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false，详见附注（本轮：已复测无异常）。',
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false，详见附注（当前版本：待复测）。',
+          // [R5 / P1-2 & P1-3] honest nested colon-labeled paren and non-current bare phrases MUST PASS
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（(此前基线：1.725ms) 本轮已复测）。',
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false，详见附注（this result）。',
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false，详见附注（this warning）。',
+          '历史旧版 spreadRatio=5.0%，highVarianceWarning=false，详见附注（new data）。',
+          // [R6 / P1] long/wrapped/colon/comparative honest parentheticals with non-leading inner parens MUST PASS
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, passed gate (legacy build (099c1c9) had compositor stutter (p95=28.0ms) while current run stays clean across 1000 stress frames).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%，详见附注（此前基线 (n=3) 实测 p50=1.725ms 且旧版存在偶发长任务与合成器抖动 (p95=28.0ms)，本轮经过渲染合批、热路径降分配与对象池复用优化后已连续三轮稳定通过全部 12 灰者全口径回归门禁）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, passed gate (previous baseline (n=3) had p50=1.725ms and compositor stutter (p95=28.0ms), whereas current build passes all 12-ashling regression gates cleanly).',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, passed gate (legacy build (099c1c9) had stutter (p95=28.0ms)\nwhile current run stays clean).',
+          '本轮 highVarianceWarning=false，spreadRatio=5.0%（此前基线 (n=3)：1.725ms，且旧版在 200 灰者压测场景下存在明显长任务与合成器抖动 (p95=28.0ms)，本轮合批与对象池优化后已彻底消除长任务并连续三轮稳定通过全部 12 灰者全口径回归门禁）。',
+          'Current run highVarianceWarning=false, spreadRatio=5.0% (legacy build (099c1c9) compared to current build had far worse compositor tail latency (p95=28.0ms) across 1000 stress frames).',
+          'Current run highVarianceWarning=false, spreadRatio=5.0%, passed gate (legacy build (099c1c9) had compositor stutter across all 200-entity stress runs without render batching or object pooling).',
+        ];
+        const falsePositives: string[] = [];
+        for (const para of validParas) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${para}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (!res.ok || res.errors.length > 0) {
+            falsePositives.push(`${para} => [${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          falsePositives,
+          '[R104-3] must preserve honest current-run and comparative disclosures',
+        ).toEqual([]);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R104-6] catches past-tense and aspectual unchanged QA harness claims (remained/kept/still/保持/维持/仍) while preserving negated and prescriptive phrases and O(n) scaling', () => {
+      const { tmpRoot, tmpScreensDir, baseDocWithLowSpread, opts } =
+        setupS2d2bDocFixture('ashtide-s2d2b-r104-6-');
+      try {
+        const badHarnessParas = [
+          '较 099c1c9 对比：qaHarnessTreeHash changed from 1111111 to 2222222, while the QA harness remained unchanged.',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，但测试框架保持一致。',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，但测试框架维持不变。',
+          '较 099c1c9 对比：qaHarnessTreeHash changed from 1111111 to 2222222, while the QA harness has remained unchanged.',
+          '较 099c1c9 对比：qaHarnessTreeHash changed from 1111111 to 2222222, while the QA harness was kept unchanged.',
+          '较 099c1c9 对比：qaHarnessTreeHash changed from 1111111 to 2222222, while the QA harness is still unchanged.',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，但测试框架仍保持完全一致。',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，但测试框架一直维持不变。',
+        ];
+        const missedHarness: string[] = [];
+        for (const para of badHarnessParas) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${para}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (res.ok || !res.errors.some((e) => e.includes('Contradictory methodology'))) {
+            missedHarness.push(`${para} => ok=${res.ok} errors=[${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          missedHarness,
+          '[R104-6] must reject past-tense and aspectual unchanged QA harness claims when harness differs',
+        ).toEqual([]);
+
+        // Negated & prescriptive disclosures MUST PASS
+        const validNegatedParas = [
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，测试框架未保持一致。',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，测试框架未维持相同。',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，测试框架并未保持不变。',
+          '较 099c1c9 对比：qaHarnessTreeHash changed from 1111111 to 2222222; the QA harness did not remain unchanged.',
+          '较 099c1c9 对比：qaHarnessTreeHash changed from 1111111 to 2222222; the QA harness was not kept unchanged.',
+          '较 099c1c9 对比：qaHarnessTreeHash 存在差异，须确保测试框架保持一致后复测。',
+        ];
+        const falsePositives: string[] = [];
+        for (const para of validNegatedParas) {
+          const res = validatePlaytestDocHonesty(
+            `${baseDocWithLowSpread}\n\n${para}`,
+            tmpScreensDir,
+            opts,
+          );
+          if (!res.ok || res.errors.length > 0) {
+            falsePositives.push(`${para} => [${res.errors.join('; ')}]`);
+          }
+        }
+        expect(
+          falsePositives,
+          '[R104-6] must preserve negated and prescriptive QA harness phrases',
+        ).toEqual([]);
+
+        // O(n) scaling guard on adversarial aspectual harness payloads
+        const buildAspectPayload = (n: number): string =>
+          `${baseDocWithLowSpread}\n\nqaHarnessTreeHash!=1 ${'测试框架仍保持 '.repeat(n)}未一致 ${'QA harness has remained '.repeat(n)}changed.`;
+        const smallDoc = buildAspectPayload(400);
+        const largeDoc = buildAspectPayload(1600);
+        expect(validatePlaytestDocHonesty(smallDoc, tmpScreensDir, opts).ok).toBe(true);
+        const sRuns: number[] = [];
+        const lRuns: number[] = [];
+        for (let iter = 0; iter < 3; iter += 1) {
+          const t0 = performance.now();
+          expect(validatePlaytestDocHonesty(smallDoc, tmpScreensDir, opts).ok).toBe(true);
+          sRuns.push(performance.now() - t0);
+          const t1 = performance.now();
+          expect(validatePlaytestDocHonesty(largeDoc, tmpScreensDir, opts).ok).toBe(true);
+          lRuns.push(performance.now() - t1);
+        }
+        sRuns.sort((a, b) => a - b);
+        lRuns.sort((a, b) => a - b);
+        expect(lRuns[1]!).toBeLessThan(2_000);
+        expect(lRuns[1]! / Math.max(sRuns[1]!, 5)).toBeLessThan(12);
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('[R101-4] rejects positive combatRafDtMs.count disparity and sub-50ms combatRafDtMs.p95/p99 compositor stutter divergence while allowing normal multi-run variance', () => {
+      const makeR101StressReport = (overrides?: {
+        readonly combatRafDtMs?: PercentileStats;
+        readonly rafDtMs?: PercentileStats;
+        readonly combatEffectiveFps?: number;
+        readonly combatWallDurationMs?: number;
+      }): PlaytestRunReport => {
+        const combatRaf: PercentileStats = overrides?.combatRafDtMs ?? {
+          count: 999,
+          min: 1.0,
+          avg: 1.8,
+          p50: 1.5,
+          p95: 2.5,
+          p99: 3.5,
+          max: 5.0,
+        };
+        const rafDt: PercentileStats = overrides?.rafDtMs ?? combatRaf;
+        const cfw: PercentileStats = {
+          count: 1000,
+          min: 1.0,
+          avg: 1.4,
+          p50: 1.4,
+          p95: 1.9,
+          p99: 2.3,
+          max: 2.8,
+        };
+        const safeAvg = Number.isFinite(combatRaf.avg) && combatRaf.avg > 0 ? combatRaf.avg : 1.8;
+        const combatFps = overrides?.combatEffectiveFps ?? roundMetric(1000 / safeAvg, 2);
+        const wallMs =
+          overrides?.combatWallDurationMs ??
+          Math.max(12_000, Math.ceil(1000 * Math.max(safeAvg, cfw.avg)) + 1_000);
+        return makeSampleRunReport({
+          mode: 'stress',
+          noHitstop: true,
+          environment: { screenshotsEnabled: false },
+          gameplay: {
+            outcome: 'stress_complete',
+            simTurretId: 'autocannon',
+            stressTargetCount: 200,
+            warmupFrames: 120,
+            measuredFrames: 1000,
+            combatFrames: 1000,
+            finalTick: 1120,
+            peakConcurrentByTide: { '1': 200 },
+          },
+          performance: {
+            wallDurationMs: wallMs,
+            combatWallDurationMs: wallMs,
+            warmupFrames: 120,
+            measuredFrames: 1000,
+            hitstopFrozenFrames: 0,
+            screenshotPauseMs: 0,
+            effectiveFps: roundMetric((1000 * 1000) / wallMs, 2),
+            combatEffectiveFps: combatFps,
+            rafDtMs: rafDt,
+            combatRafDtMs: combatRaf,
+            combatFrameWorkMs: cfw,
+            simActiveCombatFrameWorkMs: cfw,
+            combatLongTaskCount: 0,
+            combatMaxLongTaskMs: 0,
+            longTaskCount: 0,
+            maxLongTaskMs: 0,
+          },
+        });
+      };
+
+      const makeR101MultiTideNormalReport = (combatRafCount: number): PlaytestRunReport => {
+        // 25 tides * 4 frames = 100 frames -> maxCombatRafDrops = 3*25 = 75 -> allows count in [25..99] (up to 3.96x)
+        const nTides = 25;
+        const fPerTide = 4;
+        const frames = nTides * fPerTide;
+        const cfw: PercentileStats = {
+          count: frames,
+          min: 1.0,
+          avg: 1.5,
+          p50: 1.5,
+          p95: 2.0,
+          p99: 2.4,
+          max: 2.8,
+        };
+        const rafFull: PercentileStats = {
+          count: frames - 1,
+          min: 1.2,
+          avg: 2.0,
+          p50: 2.0,
+          p95: 2.8,
+          p99: 3.4,
+          max: 4.0,
+        };
+        const combatRaf: PercentileStats = {
+          count: combatRafCount,
+          min: 1.2,
+          avg: 2.0,
+          p50: 2.0,
+          p95: 2.8,
+          p99: 3.4,
+          max: 4.0,
+        };
+        const tideTimeline: Array<PlaytestRunReport['gameplay']['tideTimeline'][number]> = [];
+        const peakConcurrentByTide: Record<string, number> = {};
+        const perfByTide: Record<string, PlaytestRunReport['performance']['perfByTide'][string]> =
+          {};
+        const perTideStats: PercentileStats = {
+          count: fPerTide,
+          min: 1.0,
+          avg: 1.5,
+          p50: 1.5,
+          p95: 2.0,
+          p99: 2.4,
+          max: 2.8,
+        };
+        for (let t = 1; t <= nTides; t += 1) {
+          tideTimeline.push({
+            tide: t,
+            startTick: (t - 1) * fPerTide + 1,
+            endTick: t * fPerTide,
+            hpStart: 120,
+            hpEnd: 120,
+            hpLost: 0,
+            killsInTide: 4,
+            overheatsInTide: 0,
+            peakConcurrent: 10,
+            combatFrames: fPerTide,
+            redlineFrames: 0,
+            overheatedFrames: 0,
+            throttleTierFrames: [0, fPerTide, 0, 0],
+          });
+          peakConcurrentByTide[String(t)] = 10;
+          perfByTide[String(t)] = {
+            combatFrames: fPerTide,
+            simActiveCombatFrames: fPerTide,
+            peakConcurrent: 10,
+            frameWorkMs: perTideStats,
+            simActiveFrameWorkMs: perTideStats,
+          };
+        }
+        const wallMs = 12_000;
+        const gameplay: PlaytestRunReport['gameplay'] = {
+          outcome: 'victory',
+          turretId: 'ashrain',
+          simTurretId: 'ashrain',
+          policy: 'tactical',
+          selectedTurretConfirmed: 'ashrain',
+          unlockedCardCount: 16,
+          metaLoadStatus: 'ok',
+          seed: 20261129,
+          requestedSeed: 20261129,
+          startTide: null,
+          requestedStartTide: null,
+          stressTargetCount: null,
+          finalHp: 120,
+          maxHp: 120,
+          finalTide: nTides,
+          finalTick: frames,
+          renderedFrames: frames,
+          warmupFrames: 0,
+          measuredFrames: frames,
+          combatFrames: frames,
+          kills: nTides * 4,
+          overheatCount: 0,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [0, frames, 0, 0],
+          throttleDownCount: 0,
+          throttleUpCount: 0,
+          observedThrottleChanges: 0,
+          upgradesPickedCount: 0,
+          upgradesPicked: [],
+          appliedUpgrades: [],
+          preAppliedUpgrades: [],
+          bossEncountered: false,
+          bossDisplayName: null,
+          bossEncounters: [],
+          tideTimeline,
+          peakConcurrentByTide,
+          damageOverlapsPeak: 0,
+          consoleErrorCount: 0,
+          seenAshlingKinds: { crawler: nTides * 4 },
+          offeredCardIds: {},
+          unrecognizedAshlingKinds: [],
+          unrecognizedOfferedCardIds: [],
+          lastRunAshEarned: 0,
+          deathContext: null,
+        };
+        const report = makeSampleRunReport({
+          mode: 'normal',
+          policy: 'tactical',
+          noHitstop: false,
+          environment: { screenshotsEnabled: false },
+          gameplay,
+          performance: {
+            wallDurationMs: wallMs,
+            combatWallDurationMs: wallMs,
+            warmupFrames: 0,
+            measuredFrames: frames,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            screenshotPauseMs: 0,
+            effectiveFps: roundMetric((frames * 1000) / wallMs, 2),
+            combatEffectiveFps: 500,
+            rafDtMs: rafFull,
+            combatRafDtMs: combatRaf,
+            combatFrameWorkMs: cfw,
+            simActiveCombatFrameWorkMs: cfw,
+            perfByTide,
+            combatLongTaskCount: 0,
+            combatMaxLongTaskMs: 0,
+            longTaskCount: 0,
+            maxLongTaskMs: 0,
+          },
+        });
+        return {
+          ...report,
+          difficultyGate: evaluateDifficultyGate(gameplay, 'normal'),
+        };
+      };
+
+      // 1. Positive control: normal 10% combatRafDtMs.count variance (99 vs 90 = 1.1x) MUST pass
+      const normCount99 = makeR101MultiTideNormalReport(99);
+      const normCount90 = makeR101MultiTideNormalReport(90);
+      expect(validateRunProvenance(normCount99, 'normCount99')).toEqual([]);
+      expect(validateRunProvenance(normCount90, 'normCount90')).toEqual([]);
+      const normCountOk = evaluateComparableMultiRunSpread([normCount99, normCount90]);
+      expect(normCountOk.issues).toEqual([]);
+      expect(normCountOk.comparable).toBe(true);
+
+      // 2. Positive combatRafDtMs.count disparity: 99 vs 25 (3.96x > 1.5x) — BOTH provenance-clean — MUST fail
+      const normCount25 = makeR101MultiTideNormalReport(25);
+      expect(validateRunProvenance(normCount25, 'normCount25')).toEqual([]);
+      const countDisparityRes = evaluateComparableMultiRunSpread([normCount99, normCount25]);
+      expect(countDisparityRes.comparable).toBe(false);
+      expect(
+        countDisparityRes.issues.some((e) =>
+          e.includes('performance.combatRafDtMs.count divergence'),
+        ),
+        `[R101-4] expected combatRafDtMs.count divergence issue, got: [${countDisparityRes.issues.join(' | ')}]`,
+      ).toBe(true);
+
+      // 3. Direct 1000 vs 240 (4.17x) disparity ALSO emits combatRafDtMs.count divergence issue
+      const count1000 = makeR101StressReport({
+        combatRafDtMs: { count: 999, min: 1.0, avg: 1.8, p50: 1.5, p95: 2.5, p99: 3.5, max: 5.0 },
+      });
+      const count240 = makeR101StressReport({
+        combatRafDtMs: { count: 240, min: 1.0, avg: 1.8, p50: 1.5, p95: 2.5, p99: 3.5, max: 5.0 },
+      });
+      const count4xRes = evaluateComparableMultiRunSpread([count1000, count240]);
+      expect(count4xRes.comparable).toBe(false);
+      expect(
+        count4xRes.issues.some((e) => e.includes('performance.combatRafDtMs.count divergence')),
+      ).toBe(true);
+
+      // 4. Positive control: normal fast-mode p95/p99 jitter (2.5/3.5ms vs 3.5/5.2ms) MUST pass
+      const smoothRun = makeR101StressReport({
+        combatRafDtMs: { count: 999, min: 1.0, avg: 1.8, p50: 1.5, p95: 2.5, p99: 3.5, max: 5.0 },
+      });
+      const mildJitterRun = makeR101StressReport({
+        combatRafDtMs: { count: 999, min: 1.0, avg: 1.95, p50: 1.55, p95: 3.5, p99: 5.2, max: 8.0 },
+      });
+      expect(validateRunProvenance(smoothRun, 'smoothRun')).toEqual([]);
+      expect(validateRunProvenance(mildJitterRun, 'mildJitterRun')).toEqual([]);
+      const mildJitterRes = evaluateComparableMultiRunSpread([smoothRun, mildJitterRun]);
+      expect(mildJitterRes.issues).toEqual([]);
+      expect(mildJitterRes.comparable).toBe(true);
+
+      // 5. Sub-50ms compositor stutter on p95 & p99 (0 long tasks, identical p50=1.5ms, compatible FPS):
+      //    smooth (p95=2.5ms, p99=3.5ms) vs stutter (p95=28.0ms, p99=44.0ms, max=48.0ms) MUST fail BOTH p95 & p99!
+      const sub50StutterRun = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 1.0,
+          avg: 2.2,
+          p50: 1.5,
+          p95: 28.0,
+          p99: 44.0,
+          max: 48.0,
+        },
+      });
+      expect(validateRunProvenance(sub50StutterRun, 'sub50StutterRun')).toEqual([]);
+      const stutterRes = evaluateComparableMultiRunSpread([smoothRun, sub50StutterRun]);
+      expect(stutterRes.comparable).toBe(false);
+      expect(
+        stutterRes.issues.some((e) => e.includes('performance.combatRafDtMs.p95 divergence')),
+        `[R101-4] expected combatRafDtMs.p95 divergence issue, got: [${stutterRes.issues.join(' | ')}]`,
+      ).toBe(true);
+      expect(
+        stutterRes.issues.some((e) => e.includes('performance.combatRafDtMs.p99 divergence')),
+        `[R101-4] expected combatRafDtMs.p99 divergence issue, got: [${stutterRes.issues.join(' | ')}]`,
+      ).toBe(true);
+
+      // 6. Pure p99 sub-50ms compositor stutter (p95=3.5ms clean, p99=32.0ms stutter, 0 long tasks) MUST fail p99!
+      const pureP99StutterRun = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 1.0,
+          avg: 2.0,
+          p50: 1.5,
+          p95: 3.5,
+          p99: 32.0,
+          max: 45.0,
+        },
+      });
+      expect(validateRunProvenance(pureP99StutterRun, 'pureP99StutterRun')).toEqual([]);
+      const p99OnlyRes = evaluateComparableMultiRunSpread([smoothRun, pureP99StutterRun]);
+      expect(p99OnlyRes.comparable).toBe(false);
+      expect(
+        p99OnlyRes.issues.some((e) => e.includes('performance.combatRafDtMs.p99 divergence')),
+      ).toBe(true);
+
+      // 7. 60Hz vsync positive control vs severe sub-50ms stall (p95=17->42.5ms, p99=18->48ms, 0 long tasks)
+      const vsyncSmooth = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 16.0,
+          avg: 16.7,
+          p50: 16.67,
+          p95: 17.0,
+          p99: 18.0,
+          max: 20.0,
+        },
+      });
+      const vsyncMild = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 16.0,
+          avg: 17.2,
+          p50: 16.67,
+          p95: 22.0,
+          p99: 30.0,
+          max: 33.3,
+        },
+      });
+      const vsyncSevereStall = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 16.0,
+          avg: 18.5,
+          p50: 16.67,
+          p95: 42.5,
+          p99: 48.0,
+          max: 49.5,
+        },
+      });
+      expect(validateRunProvenance(vsyncSmooth, 'vsyncSmooth')).toEqual([]);
+      expect(validateRunProvenance(vsyncMild, 'vsyncMild')).toEqual([]);
+      expect(validateRunProvenance(vsyncSevereStall, 'vsyncSevereStall')).toEqual([]);
+      expect(evaluateComparableMultiRunSpread([vsyncSmooth, vsyncMild]).comparable).toBe(true);
+      const vsyncStallRes = evaluateComparableMultiRunSpread([vsyncSmooth, vsyncSevereStall]);
+      expect(vsyncStallRes.comparable).toBe(false);
+      expect(
+        vsyncStallRes.issues.some((e) => e.includes('performance.combatRafDtMs.p95 divergence')),
+      ).toBe(true);
+      expect(
+        vsyncStallRes.issues.some((e) => e.includes('performance.combatRafDtMs.p99 divergence')),
+      ).toBe(true);
+
+      // 8. Non-finite / non-positive combatRafDtMs p95/p99 MUST fail closed
+      const badNanP95Run = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 1.0,
+          avg: 1.8,
+          p50: 1.5,
+          p95: Number.NaN,
+          p99: 3.5,
+          max: 5.0,
+        },
+      });
+      const badZeroP99Run = makeR101StressReport({
+        combatRafDtMs: {
+          count: 999,
+          min: 1.0,
+          avg: 1.8,
+          p50: 1.5,
+          p95: 2.5,
+          p99: 0,
+          max: 5.0,
+        },
+      });
+      expect(evaluateComparableMultiRunSpread([smoothRun, badNanP95Run]).comparable).toBe(false);
+      expect(evaluateComparableMultiRunSpread([smoothRun, badZeroP99Run]).comparable).toBe(false);
+    });
+  });
+
+  describe('[Stats Wave S2D-3A] Renderer/GPU provenance (R105-2B), zero-combat throttle counts (R105-3B), boss/deathContext contradictions (R106-4), phaserSlimHash/gitDirty coupling (R106-5), and determinism zero-combat timeout guard (R106-6)', () => {
+    const zeroStats: PercentileStats = {
+      count: 0,
+      min: 0,
+      avg: 0,
+      p50: 0,
+      p95: 0,
+      p99: 0,
+      max: 0,
+    };
+
+    const makePair = (
+      envPatch?: Partial<PlaytestRunReport['environment']>,
+      tactGameplayPatch?: Partial<PlaytestRunReport['gameplay']>,
+    ): { readonly dumb: PlaytestRunReport; readonly tactical: PlaytestRunReport } => {
+      const dumb = makeSampleRunReport({
+        policy: 'dumb',
+        environment: { ...envPatch },
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 8,
+          finalHp: 0,
+          kills: 500,
+        },
+      });
+      const tactical = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { ...envPatch },
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 90,
+          kills: 2400,
+          ...tactGameplayPatch,
+        },
+      });
+      return { dumb, tactical };
+    };
+
+    it('[R105-2B] enforces canvas2d webglVendor===null and trimmed webglVendor/webglRenderer/chromeFlags across all 5 gates while preserving webgl/webgl2 webglVendor:null', () => {
+      // Positive controls: webgl2/webgl with webglVendor:null & canvas2d with both null pass all 5 gates
+      for (const validEnv of [
+        { rendererType: 'webgl2' as const, webglVendor: null, webglRenderer: 'ANGLE' },
+        { rendererType: 'webgl' as const, webglVendor: null, webglRenderer: 'ANGLE' },
+        { rendererType: 'canvas2d' as const, webglVendor: null, webglRenderer: null },
+      ]) {
+        const { dumb, tactical } = makePair(validEnv);
+        expect(validateCoreSingleRunProvenance(tactical, `pos-${validEnv.rendererType}`)).toEqual([]);
+        expect(validateRunProvenance(tactical, `pos-${validEnv.rendererType}`)).toEqual([]);
+        expect(validateRunReport(`pos-${validEnv.rendererType}`, tactical).ok).toBe(true);
+        expect(evaluateComparableMultiRunSpread([tactical, tactical]).comparable).toBe(true);
+        expect(compareDeterminism(tactical, tactical)).toEqual([]);
+        expect(evaluatePolicyPairGate(dumb, tactical).passed).toBe(true);
+      }
+
+      // Negative cases: canvas2d non-null webglVendor & leading/trailing whitespace in webglVendor/webglRenderer/chromeFlags
+      const badCases: readonly [string, Partial<PlaytestRunReport['environment']>, string, string][] = [
+        [
+          'canvas2d-non-null-webglVendor',
+          { rendererType: 'canvas2d', webglVendor: 'Google Inc.', webglRenderer: null },
+          'webglVendor',
+          'environment.webglVendor',
+        ],
+        [
+          'untrimmed-leading-webglVendor',
+          { rendererType: 'webgl2', webglVendor: ' Google Inc.', webglRenderer: 'ANGLE' },
+          'webglVendor',
+          'environment.webglVendor',
+        ],
+        [
+          'untrimmed-trailing-webglVendor',
+          { rendererType: 'webgl', webglVendor: 'Google Inc.\t', webglRenderer: 'ANGLE' },
+          'webglVendor',
+          'environment.webglVendor',
+        ],
+        [
+          'untrimmed-leading-webglRenderer',
+          { rendererType: 'webgl2', webglVendor: 'Google Inc.', webglRenderer: ' ANGLE' },
+          'webglRenderer',
+          'environment.webglRenderer',
+        ],
+        [
+          'untrimmed-trailing-webglRenderer',
+          { rendererType: 'webgl', webglVendor: null, webglRenderer: 'ANGLE ' },
+          'webglRenderer',
+          'environment.webglRenderer',
+        ],
+        [
+          'untrimmed-leading-chromeFlag',
+          { chromeFlags: ['--headless=new', ' --disable-gpu'] },
+          'chromeFlags',
+          'environment.chromeFlags',
+        ],
+        [
+          'untrimmed-trailing-chromeFlag',
+          { chromeFlags: ['--headless=new '] },
+          'chromeFlags',
+          'environment.chromeFlags',
+        ],
+      ];
+
+      for (const [caseName, envPatch, issueToken, detField] of badCases) {
+        const { dumb, tactical } = makePair(envPatch);
+
+        const coreIssues = validateCoreSingleRunProvenance(tactical, caseName);
+        expect(
+          coreIssues.some((e) => e.includes(issueToken)),
+          `[R105-2B] validateCoreSingleRunProvenance(${caseName}) must cite ${issueToken} (got: ${coreIssues.join(' | ')})`,
+        ).toBe(true);
+
+        const provIssues = validateRunProvenance(tactical, caseName);
+        expect(
+          provIssues.some((e) => e.includes(issueToken)),
+          `[R105-2B] validateRunProvenance(${caseName}) must cite ${issueToken} (got: ${provIssues.join(' | ')})`,
+        ).toBe(true);
+
+        expect(
+          validateRunReport(caseName, tactical).ok,
+          `[R105-2B] validateRunReport(${caseName}) must reject`,
+        ).toBe(false);
+
+        const spreadRes = evaluateComparableMultiRunSpread([tactical, tactical]);
+        expect(spreadRes.comparable, `[R105-2B] spread(${caseName}) must fail`).toBe(false);
+        expect(
+          spreadRes.issues.some((e) => e.includes(issueToken)),
+          `[R105-2B] spread(${caseName}) must cite ${issueToken}`,
+        ).toBe(true);
+
+        const detDiffs = compareDeterminism(tactical, tactical);
+        expect(
+          detDiffs.some((m) => m.field === detField),
+          `[R105-2B] compareDeterminism(${caseName}) must flag ${detField} (got: ${JSON.stringify(detDiffs)})`,
+        ).toBe(true);
+
+        const pairRes = evaluatePolicyPairGate(dumb, tactical);
+        expect(pairRes.passed, `[R105-2B] evaluatePolicyPairGate(${caseName}) must fail`).toBe(
+          false,
+        );
+        expect(
+          pairRes.alarms.some(
+            (a) => a.code === 'pair_provenance_mismatch' && a.message.includes(issueToken),
+          ),
+          `[R105-2B] pairGate(${caseName}) must cite ${issueToken}`,
+        ).toBe(true);
+      }
+    });
+
+    it('[R105-3B(stats)] rejects non-zero throttleDownCount/throttleUpCount/observedThrottleChanges when combatFrames === 0', () => {
+      const makeZeroCombatRun = (
+        counters: Partial<
+          Pick<
+            PlaytestRunReport['gameplay'],
+            'throttleDownCount' | 'throttleUpCount' | 'observedThrottleChanges'
+          >
+        >,
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          environment: { screenshotsEnabled: false },
+          gameplay: {
+            outcome: 'timeout',
+            finalTide: 1,
+            finalTick: 0,
+            finalHp: 120,
+            maxHp: 120,
+            kills: 0,
+            overheatCount: 0,
+            warmupFrames: 0,
+            measuredFrames: 10,
+            renderedFrames: 10,
+            combatFrames: 0,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            overheatedFrames: 0,
+            overheatedFrameRatio: 0,
+            throttleTierFrames: [0, 0, 0, 0],
+            throttleDownCount: counters.throttleDownCount ?? 0,
+            throttleUpCount: counters.throttleUpCount ?? 0,
+            observedThrottleChanges: counters.observedThrottleChanges ?? 0,
+            peakConcurrentByTide: {},
+            tideTimeline: [
+              {
+                tide: 1,
+                startTick: 0,
+                endTick: 0,
+                hpStart: 120,
+                hpEnd: 120,
+                hpLost: 0,
+                killsInTide: 0,
+                overheatsInTide: 0,
+                peakConcurrent: 0,
+                combatFrames: 0,
+                redlineFrames: 0,
+                overheatedFrames: 0,
+                throttleTierFrames: [0, 0, 0, 0],
+              },
+            ],
+          },
+          performance: {
+            warmupFrames: 0,
+            measuredFrames: 10,
+            wallDurationMs: 166.67,
+            combatWallDurationMs: 0,
+            effectiveFps: 60,
+            combatEffectiveFps: 0,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            rafDtMs: { count: 9, min: 15, avg: 16.6, p50: 16.6, p95: 17, p99: 18, max: 18 },
+            frameWorkMs: { count: 10, min: 0.5, avg: 1, p50: 1, p95: 1.5, p99: 2, max: 2 },
+            combatRafDtMs: zeroStats,
+            combatFrameWorkMs: zeroStats,
+            simActiveCombatFrameWorkMs: zeroStats,
+            perfByTide: {},
+          },
+          screenshots: [],
+        });
+
+      const cleanZero = makeZeroCombatRun({
+        throttleDownCount: 0,
+        throttleUpCount: 0,
+        observedThrottleChanges: 0,
+      });
+      expect(validateThrottleAndRedlineConsistency(cleanZero, 'cleanZero')).toEqual([]);
+
+      const badThrottleCases: readonly [
+        string,
+        Partial<
+          Pick<
+            PlaytestRunReport['gameplay'],
+            'throttleDownCount' | 'throttleUpCount' | 'observedThrottleChanges'
+          >
+        >,
+        string,
+      ][] = [
+        ['nonzero-throttleDownCount', { throttleDownCount: 1 }, 'throttleDownCount'],
+        ['nonzero-throttleUpCount', { throttleUpCount: 2 }, 'throttleUpCount'],
+        ['nonzero-observedThrottleChanges', { observedThrottleChanges: 3 }, 'observedThrottleChanges'],
+      ];
+
+      for (const [label, counters, token] of badThrottleCases) {
+        const rep = makeZeroCombatRun(counters);
+        const throttleIssues = validateThrottleAndRedlineConsistency(rep, label);
+        expect(
+          throttleIssues.some((e) => e.includes(token)),
+          `[R105-3B] validateThrottleAndRedlineConsistency(${label}) must cite ${token} (got: ${throttleIssues.join(' | ')})`,
+        ).toBe(true);
+        const coreIssues = validateCoreSingleRunProvenance(rep, label, {
+          allowNormalTimeout: true,
+        });
+        expect(
+          coreIssues.some((e) => e.includes(token)),
+          `[R105-3B] validateCoreSingleRunProvenance(${label}) must cite ${token}`,
+        ).toBe(true);
+        const detDiffs = compareDeterminism(rep, rep);
+        expect(
+          detDiffs.some((m) => m.field === 'throttleAndRedlineConsistency'),
+          `[R105-3B] compareDeterminism(${label}) must flag throttleAndRedlineConsistency`,
+        ).toBe(true);
+      }
+    });
+
+    it('[R106-4] closes all 4 boss/deathContext contradictions in validateBossAndDeathContextIntegrity and compareDeterminism/compareDeathContext', () => {
+      const t5Defeated: PlaytestRunReport['gameplay']['bossEncounters'][number] = {
+        tide: 5,
+        displayName: '执潮者 · 铁脊',
+        firstSeenTick: 6000,
+        defeatedTick: 7200,
+        defeated: true,
+        minHpRatio: 0,
+        maxFormSeen: 2,
+      };
+      const t10Undefeated: PlaytestRunReport['gameplay']['bossEncounters'][number] = {
+        tide: 10,
+        displayName: '执潮者 · 灰幕',
+        firstSeenTick: 13800,
+        defeatedTick: null,
+        defeated: false,
+        minHpRatio: 0.45,
+        maxFormSeen: 2,
+      };
+      const validBossAliveCtx: NonNullable<PlaytestRunReport['gameplay']['deathContext']> = {
+        tick: 15000,
+        tide: 10,
+        turretOverheated: false,
+        turretHeatRatio: 0.55,
+        throttleTier: 1,
+        activeAsherCount: 5,
+        reserveCount: 2,
+        activeByKind: { 'ash-dragger': 4, 'tidebringer-ashveil': 1 },
+        nearDefenseLineTop5: [
+          { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+        ],
+        bossAlive: true,
+        bossDisplayName: '执潮者 · 灰幕',
+        bossFormIndex: 2,
+        bossHpRatio: 0.45,
+      };
+      const makeBossDefeat = (
+        gameplayOverrides?: Partial<PlaytestRunReport['gameplay']>,
+        ctxOverrides?: Partial<NonNullable<PlaytestRunReport['gameplay']['deathContext']>>,
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          policy: 'dumb',
+          gameplay: {
+            outcome: 'defeat',
+            finalTide: 10,
+            finalTick: 15000,
+            finalHp: 0,
+            maxHp: 120,
+            seenAshlingKinds: { 'ash-dragger': 20, 'tidebringer-ashveil': 1 },
+            bossEncountered: true,
+            bossDisplayName: '执潮者 · 灰幕',
+            bossEncounters: [t5Defeated, t10Undefeated],
+            deathContext: {
+              ...validBossAliveCtx,
+              ...ctxOverrides,
+            },
+            ...gameplayOverrides,
+          },
+        });
+
+      // Positive controls: exact match & within 1e-4 rounding tolerance pass all gates
+      const cleanAlive = makeBossDefeat();
+      const withinRoundingTol = makeBossDefeat(undefined, { bossHpRatio: 0.44995 });
+      const deadBossDefeatedAtFinal = makeBossDefeat(
+        {
+          finalTide: 5,
+          finalTick: 7500,
+          bossDisplayName: '执潮者 · 铁脊',
+          bossEncounters: [t5Defeated],
+        },
+        {
+          tick: 7500,
+          tide: 5,
+          activeAsherCount: 4,
+          activeByKind: { 'ash-dragger': 4 },
+          bossAlive: false,
+          bossDisplayName: null,
+          bossFormIndex: 0,
+          bossHpRatio: null,
+        },
+      );
+      for (const [label, rep] of [
+        ['clean-boss-alive', cleanAlive],
+        ['within-1e-4-tol', withinRoundingTol],
+        ['defeated-boss-then-ashling-kill', deadBossDefeatedAtFinal],
+      ] as const) {
+        expect(validateBossAndDeathContextIntegrity(rep, label)).toEqual([]);
+        expect(validateCoreSingleRunProvenance(rep, label)).toEqual([]);
+        expect(validateRunProvenance(rep, label)).toEqual([]);
+        expect(validateRunReport(label, rep).ok).toBe(true);
+        expect(compareDeterminism(rep, rep)).toEqual([]);
+      }
+
+      // 4 Contradictions (6 concrete test vectors)
+      const contradictionCases: readonly [string, PlaytestRunReport, string][] = [
+        [
+          'C1a-bossAlive-null-hpRatio',
+          makeBossDefeat(undefined, { bossHpRatio: null }),
+          'bossHpRatio',
+        ],
+        [
+          'C1b-bossAlive-zero-hpRatio',
+          makeBossDefeat(undefined, { bossHpRatio: 0 }),
+          'bossHpRatio',
+        ],
+        [
+          'C2a-bossAlive-zero-activeAsherCount',
+          makeBossDefeat(undefined, {
+            activeAsherCount: 0,
+            activeByKind: {},
+            nearDefenseLineTop5: [],
+          }),
+          'activeAsherCount',
+        ],
+        [
+          'C2b-bossAlive-empty-activeByKind',
+          makeBossDefeat(undefined, {
+            activeAsherCount: 3,
+            activeByKind: {},
+            nearDefenseLineTop5: [],
+          }),
+          'activeByKind',
+        ],
+        [
+          'C3a-bossAlive-formIndex-exceeds-maxFormSeen',
+          makeBossDefeat(undefined, { bossFormIndex: 3 }),
+          'maxFormSeen',
+        ],
+        [
+          'C3b-bossAlive-hpRatio-below-minHpRatio',
+          makeBossDefeat(undefined, { bossHpRatio: 0.4 }),
+          'minHpRatio',
+        ],
+        [
+          'C4-defeat-bossAliveFalse-with-undefeated-boss-at-finalTide',
+          makeBossDefeat(undefined, {
+            bossAlive: false,
+            bossDisplayName: null,
+            bossFormIndex: 0,
+            bossHpRatio: null,
+          }),
+          'bossAlive=false',
+        ],
+      ];
+
+      for (const [label, rep, token] of contradictionCases) {
+        const bdIssues = validateBossAndDeathContextIntegrity(rep, label);
+        expect(
+          bdIssues.some((e) => e.includes(token)),
+          `[R106-4] validateBossAndDeathContextIntegrity(${label}) must cite ${token} (got: ${bdIssues.join(' | ')})`,
+        ).toBe(true);
+        expect(
+          validateCoreSingleRunProvenance(rep, label).some((e) => e.includes(token)),
+          `[R106-4] validateCoreSingleRunProvenance(${label}) must cite ${token}`,
+        ).toBe(true);
+        expect(
+          validateRunProvenance(rep, label).some((e) => e.includes(token)),
+          `[R106-4] validateRunProvenance(${label}) must cite ${token}`,
+        ).toBe(true);
+        expect(
+          validateRunReport(label, rep).ok,
+          `[R106-4] validateRunReport(${label}) must reject`,
+        ).toBe(false);
+        expect(
+          evaluateComparableMultiRunSpread([rep, rep]).comparable,
+          `[R106-4] spread(${label}) must reject`,
+        ).toBe(false);
+        const detDiffs = compareDeterminism(rep, rep);
+        expect(
+          detDiffs.length,
+          `[R106-4] compareDeterminism(${label}) must reject paired contradiction`,
+        ).toBeGreaterThan(0);
+      }
+    });
+
+    it('[R106-5] couples phaserSlimHash <-> phaserMode and gitDirty <-> Boolean(gameDirty || qaHarnessDirty) across all 5 gates', () => {
+      const validHex = '0123456789abcdef';
+
+      // Positive controls for phaserSlimHash <-> phaserMode
+      for (const [tag, envPatch] of [
+        ['full-mode-full-hash', { phaserMode: 'full' as const, phaserSlimHash: 'full' }],
+        ['full-mode-null-hash', { phaserMode: 'full' as const, phaserSlimHash: null }],
+        ['slim-mode-hex-hash', { phaserMode: 'slim' as const, phaserSlimHash: validHex }],
+        ['slim-mode-null-hash', { phaserMode: 'slim' as const, phaserSlimHash: null }],
+        ['gitDirty-null-unavailable', { gitDirty: null, gameDirty: false, qaHarnessDirty: false }],
+      ] as const) {
+        const { dumb, tactical } = makePair(envPatch);
+        expect(validateCoreSingleRunProvenance(tactical, tag)).toEqual([]);
+        expect(validateRunProvenance(tactical, tag)).toEqual([]);
+        expect(validateRunReport(tag, tactical).ok).toBe(true);
+        expect(evaluateComparableMultiRunSpread([tactical, tactical]).comparable).toBe(true);
+        expect(compareDeterminism(tactical, tactical)).toEqual([]);
+        expect(evaluatePolicyPairGate(dumb, tactical).passed).toBe(true);
+      }
+
+      // Negative cases for phaserSlimHash <-> phaserMode coupling across ALL 5 gates
+      for (const [tag, envPatch] of [
+        ['full-mode-hex-hash', { phaserMode: 'full' as const, phaserSlimHash: validHex }],
+        ['full-mode-missing-hash', { phaserMode: 'full' as const, phaserSlimHash: 'missing' }],
+        ['slim-mode-full-hash', { phaserMode: 'slim' as const, phaserSlimHash: 'full' }],
+        ['slim-mode-missing-with-gameTreeHash', { phaserMode: 'slim' as const, phaserSlimHash: 'missing' }],
+      ] as const) {
+        const { dumb, tactical } = makePair(envPatch);
+        expect(
+          validateCoreSingleRunProvenance(tactical, tag).some((e) => e.includes('phaserSlimHash')),
+          `[R106-5] core(${tag}) must cite phaserSlimHash`,
+        ).toBe(true);
+        expect(
+          validateRunProvenance(tactical, tag).some((e) => e.includes('phaserSlimHash')),
+          `[R106-5] prov(${tag}) must cite phaserSlimHash`,
+        ).toBe(true);
+        expect(validateRunReport(tag, tactical).ok, `[R106-5] cli(${tag}) must reject`).toBe(false);
+        expect(
+          evaluateComparableMultiRunSpread([tactical, tactical]).comparable,
+          `[R106-5] spread(${tag}) must reject`,
+        ).toBe(false);
+        expect(
+          compareDeterminism(tactical, tactical).some((m) => m.field === 'environment.phaserSlimHash'),
+          `[R106-5] compareDeterminism(${tag}) must flag environment.phaserSlimHash`,
+        ).toBe(true);
+        const pairRes = evaluatePolicyPairGate(dumb, tactical);
+        expect(pairRes.passed, `[R106-5] pairGate(${tag}) must reject`).toBe(false);
+        expect(
+          pairRes.alarms.some(
+            (a) => a.code === 'pair_provenance_mismatch' && a.message.includes('phaserSlimHash'),
+          ),
+        ).toBe(true);
+      }
+
+      // Negative cases for gitDirty <-> Boolean(gameDirty || qaHarnessDirty)
+      // 1. Clean gameDirty/qaHarnessDirty with gitDirty: true fails ALL 5 gates
+      {
+        const { dumb, tactical } = makePair({
+          gameDirty: false,
+          qaHarnessDirty: false,
+          gitDirty: true,
+        });
+        expect(
+          validateCoreSingleRunProvenance(tactical, 'gitDirty-true-on-clean').some((e) =>
+            e.includes('gitDirty'),
+          ),
+        ).toBe(true);
+        expect(
+          validateCoreSingleRunProvenance(tactical, 'gitDirty-true-on-clean-allowDirty', {
+            allowDirty: true,
+          }).some((e) => e.includes('gitDirty')),
+        ).toBe(true);
+        expect(
+          validateRunProvenance(tactical, 'gitDirty-true-on-clean').some((e) =>
+            e.includes('gitDirty'),
+          ),
+        ).toBe(true);
+        expect(validateRunReport('gitDirty-true-on-clean', tactical).ok).toBe(false);
+        expect(
+          validateRunReport('gitDirty-true-on-clean-allowDirty', tactical, { allowDirty: true }).ok,
+        ).toBe(false);
+        expect(evaluateComparableMultiRunSpread([tactical, tactical]).comparable).toBe(false);
+        expect(
+          compareDeterminism(tactical, tactical).some((m) => m.field === 'environment.gitDirty'),
+        ).toBe(true);
+        expect(
+          compareDeterminism(tactical, tactical, { allowDirty: true }).some(
+            (m) => m.field === 'environment.gitDirty',
+          ),
+        ).toBe(true);
+        const pairRes = evaluatePolicyPairGate(dumb, tactical);
+        expect(pairRes.passed).toBe(false);
+        expect(
+          pairRes.alarms.some(
+            (a) => a.code === 'pair_provenance_mismatch' && a.message.includes('gitDirty'),
+          ),
+        ).toBe(true);
+      }
+
+      // 2. Dirty gameDirty or qaHarnessDirty with gitDirty: false fails even with allowDirty: true
+      for (const [tag, envPatch] of [
+        ['gameDirty-true-gitDirty-false', { gameDirty: true, qaHarnessDirty: false, gitDirty: false }],
+        ['qaDirty-true-gitDirty-false', { gameDirty: false, qaHarnessDirty: true, gitDirty: false }],
+      ] as const) {
+        const rep = makeSampleRunReport({ environment: envPatch });
+        expect(
+          validateCoreSingleRunProvenance(rep, tag, { allowDirty: true }).some((e) =>
+            e.includes('gitDirty'),
+          ),
+          `[R106-5] core(${tag}, allowDirty:true) must cite gitDirty`,
+        ).toBe(true);
+        expect(validateRunReport(tag, rep, { allowDirty: true }).ok).toBe(false);
+        expect(
+          compareDeterminism(rep, rep, { allowDirty: true }).some(
+            (m) => m.field === 'environment.gitDirty',
+          ),
+          `[R106-5] compareDeterminism(${tag}, allowDirty:true) must flag environment.gitDirty`,
+        ).toBe(true);
+      }
+
+      // 3. Consistent dirty flags (gameDirty: true, qaHarnessDirty: false, gitDirty: true) pass under allowDirty: true
+      const consistentDirty = makeSampleRunReport({
+        environment: { gameDirty: true, qaHarnessDirty: false, gitDirty: true },
+      });
+      expect(
+        validateCoreSingleRunProvenance(consistentDirty, 'consistent-dirty', { allowDirty: true }),
+      ).toEqual([]);
+      expect(validateRunReport('consistent-dirty', consistentDirty, { allowDirty: true }).ok).toBe(
+        true,
+      );
+      expect(compareDeterminism(consistentDirty, consistentDirty, { allowDirty: true })).toEqual(
+        [],
+      );
+    });
+
+    it('[R106-6] rejects zero-combat normal-mode timeout runs directly in compareDeterminism', () => {
+      const makeNormalTimeout = (opts: {
+        readonly combatFrames: number;
+        readonly finalTick: number;
+        readonly cfwCount: number;
+      }): PlaytestRunReport => {
+        const cfwStats: PercentileStats =
+          opts.cfwCount > 0
+            ? { count: opts.cfwCount, min: 0.5, avg: 1, p50: 1, p95: 1.5, p99: 2, max: 2 }
+            : zeroStats;
+        return makeSampleRunReport({
+          mode: 'normal',
+          policy: 'tactical',
+          environment: { screenshotsEnabled: false },
+          gameplay: {
+            outcome: 'timeout',
+            finalTide: 1,
+            finalTick: opts.finalTick,
+            finalHp: 120,
+            maxHp: 120,
+            kills: 0,
+            overheatCount: 0,
+            warmupFrames: 0,
+            measuredFrames: 10,
+            renderedFrames: 10,
+            combatFrames: opts.combatFrames,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            overheatedFrames: 0,
+            overheatedFrameRatio: 0,
+            throttleTierFrames: [0, opts.combatFrames, 0, 0],
+            throttleDownCount: 0,
+            throttleUpCount: 0,
+            observedThrottleChanges: 0,
+            peakConcurrentByTide: opts.combatFrames > 0 ? { '1': 3 } : {},
+            tideTimeline: [
+              {
+                tide: 1,
+                startTick: 0,
+                endTick: opts.finalTick,
+                hpStart: 120,
+                hpEnd: 120,
+                hpLost: 0,
+                killsInTide: 0,
+                overheatsInTide: 0,
+                peakConcurrent: opts.combatFrames > 0 ? 3 : 0,
+                combatFrames: opts.combatFrames,
+                redlineFrames: 0,
+                overheatedFrames: 0,
+                throttleTierFrames: [0, opts.combatFrames, 0, 0],
+              },
+            ],
+          },
+          performance: {
+            warmupFrames: 0,
+            measuredFrames: 10,
+            wallDurationMs: 166.67,
+            combatWallDurationMs: opts.combatFrames > 0 ? 100 : 0,
+            effectiveFps: 60,
+            combatEffectiveFps: opts.combatFrames > 0 ? 60 : 0,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            rafDtMs: { count: 9, min: 15, avg: 16.6, p50: 16.6, p95: 17, p99: 18, max: 18 },
+            frameWorkMs: { count: 10, min: 0.5, avg: 1, p50: 1, p95: 1.5, p99: 2, max: 2 },
+            combatRafDtMs:
+              opts.combatFrames > 1
+                ? {
+                    count: opts.combatFrames - 1,
+                    min: 15,
+                    avg: 16.6,
+                    p50: 16.6,
+                    p95: 17,
+                    p99: 18,
+                    max: 18,
+                  }
+                : zeroStats,
+            combatFrameWorkMs: cfwStats,
+            simActiveCombatFrameWorkMs: cfwStats,
+            perfByTide:
+              opts.combatFrames > 0
+                ? {
+                    '1': {
+                      combatFrames: opts.combatFrames,
+                      frameWorkMs: cfwStats,
+                      simActiveCombatFrames: opts.combatFrames,
+                      simActiveFrameWorkMs: cfwStats,
+                      peakConcurrent: 3,
+                    },
+                  }
+                : {},
+          },
+          screenshots: [],
+        });
+      };
+
+      // Positive control: normal timeout WITH observed combat execution passes compareDeterminism and strict requireObservedCombatOnTimeout
+      const observedTimeout = makeNormalTimeout({ combatFrames: 6, finalTick: 6, cfwCount: 6 });
+      expect(compareDeterminism(observedTimeout, observedTimeout)).toEqual([]);
+      expect(
+        validateCoreSingleRunProvenance(observedTimeout, 'observed-timeout', {
+          allowNormalTimeout: true,
+          requireObservedCombatOnTimeout: true,
+        }),
+      ).toEqual([]);
+
+      // Negative cases: direct compareDeterminism(rZct, rZct) MUST NEVER return [],
+      // and validateCoreSingleRunProvenance with requireObservedCombatOnTimeout: true MUST reject while default false preserves [R65-2]
+      const zctAllZero = makeNormalTimeout({ combatFrames: 0, finalTick: 0, cfwCount: 0 });
+      const zctZeroCombatPosTick = makeNormalTimeout({ combatFrames: 0, finalTick: 6, cfwCount: 0 });
+      const zctPosCombatZeroTick = makeNormalTimeout({ combatFrames: 6, finalTick: 0, cfwCount: 6 });
+      const zctZeroCfw = makeNormalTimeout({ combatFrames: 6, finalTick: 6, cfwCount: 0 });
+
+      expect(
+        validateCoreSingleRunProvenance(zctAllZero, 'r65-2-default-ok', {
+          allowNormalTimeout: true,
+        }),
+      ).toEqual([]);
+      expect(
+        validateCoreSingleRunProvenance(zctAllZero, 'r65-2-explicit-false', {
+          allowNormalTimeout: true,
+          requireObservedCombatOnTimeout: false,
+        }),
+      ).toEqual([]);
+
+      for (const [label, rep, expectedToken] of [
+        ['zero-combat-zero-tick', zctAllZero, 'combatFrames'],
+        ['zero-combat-pos-tick', zctZeroCombatPosTick, 'combatFrames'],
+        ['pos-combat-zero-tick', zctPosCombatZeroTick, 'finalTick'],
+        ['pos-combat-zero-cfwCount', zctZeroCfw, 'combatFrameWorkMs.count'],
+      ] as const) {
+        const diffs = compareDeterminism(rep, rep);
+        expect(
+          diffs.length,
+          `[R106-6] compareDeterminism(${label}) must reject vacuous zero-combat timeout`,
+        ).toBeGreaterThan(0);
+
+        const strictCoreIssues = validateCoreSingleRunProvenance(rep, label, {
+          allowNormalTimeout: true,
+          requireObservedCombatOnTimeout: true,
+        });
+        expect(
+          strictCoreIssues.some((e) => e.includes(expectedToken)),
+          `[R106-6] validateCoreSingleRunProvenance(${label}, requireObservedCombatOnTimeout:true) must cite ${expectedToken} (got: ${strictCoreIssues.join(' | ')})`,
+        ).toBe(true);
+      }
+
+      // Prototype-polluted requireObservedCombatOnTimeout MUST NOT override own default false
+      const protoOpts = Object.create({ requireObservedCombatOnTimeout: true }) as {
+        allowNormalTimeout?: boolean;
+        requireObservedCombatOnTimeout?: boolean;
+      };
+      protoOpts.allowNormalTimeout = true;
+      expect(validateCoreSingleRunProvenance(zctAllZero, 'proto-opt-ignored', protoOpts)).toEqual(
+        [],
+      );
     });
   });
 });

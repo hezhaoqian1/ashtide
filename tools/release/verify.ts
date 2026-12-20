@@ -998,10 +998,12 @@ function isRegularFilePath(filePath: string): boolean {
   }
 }
 
-export function resolveChromeExecutable(explicitPath?: string): string {
+export function resolveChromeExecutable(explicitPath?: string, baseDir?: string): string {
+  const resolvedBase = baseDir !== undefined ? assertSafeBaseDir(baseDir) : undefined;
   if (explicitPath !== undefined) {
-    const trimmedExplicit = validateChromePath(explicitPath);
-    const resolved = resolve(trimmedExplicit);
+    const trimmedExplicit = validateChromePath(explicitPath, 'chromePath', resolvedBase);
+    const resolved =
+      resolvedBase !== undefined ? resolve(resolvedBase, trimmedExplicit) : resolve(trimmedExplicit);
     if (!isRegularFilePath(resolved)) {
       throw new Error(`Explicit Chrome executable not found or not a file: ${resolved}`);
     }
@@ -1015,8 +1017,9 @@ export function resolveChromeExecutable(explicitPath?: string): string {
     }
     const trimmedEnv = envPath.trim();
     if (trimmedEnv.length > 0) {
-      const safeEnv = validateChromePath(trimmedEnv, 'CHROME_PATH');
-      const resolvedEnv = resolve(safeEnv);
+      const safeEnv = validateChromePath(trimmedEnv, 'CHROME_PATH', resolvedBase);
+      const resolvedEnv =
+        resolvedBase !== undefined ? resolve(resolvedBase, safeEnv) : resolve(safeEnv);
       if (!isRegularFilePath(resolvedEnv)) {
         throw new Error(`CHROME_PATH does not exist or is not a file: ${resolvedEnv}`);
       }
@@ -2449,11 +2452,12 @@ export async function verifyReleaseArtifact(
     options.zipPath !== undefined
       ? validateVerifyTargetPathSyntax(options.zipPath, 'zipPath')
       : undefined;
-  const validatedChromePath =
-    options.chromePath !== undefined ? validateChromePath(options.chromePath) : undefined;
-
   const resolvedBaseDir =
     options.baseDir !== undefined ? assertSafeBaseDir(options.baseDir) : resolve(process.cwd());
+  const validatedChromePath =
+    options.chromePath !== undefined
+      ? validateChromePath(options.chromePath, 'chromePath', resolvedBaseDir)
+      : undefined;
 
   const sourceKind: 'zip' | 'dir' = validatedZipPath !== undefined ? 'zip' : 'dir';
   const sourceLabel: 'zipPath' | 'dirPath' = sourceKind === 'zip' ? 'zipPath' : 'dirPath';
@@ -2646,7 +2650,7 @@ export async function verifyReleaseArtifact(
       if (!skipBrowser) {
         let chromeExecutable: string | null = null;
         try {
-          chromeExecutable = resolveChromeExecutable(validatedChromePath);
+          chromeExecutable = resolveChromeExecutable(validatedChromePath, resolvedBaseDir);
         } catch (err) {
           errors.push(`Browser setup failed: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -2857,7 +2861,10 @@ export function formatVerifyCliUsage(): string {
   ].join('\n');
 }
 
-export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs {
+export function parseVerifyCliArgs(
+  argv: readonly string[],
+  baseDir?: string,
+): ParsedVerifyCliArgs {
   let help = false;
   let json = false;
   let skipBrowser = false;
@@ -2937,7 +2944,7 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
         subpath = normalizeVerifySubpath(consumeValue());
         break;
       case '--chrome-path':
-        chromePath = validateChromePath(consumeValue());
+        chromePath = validateChromePath(consumeValue(), 'chromePath', baseDir);
         break;
       case '--max-mobile-webgl-programs': {
         const val = consumeValue();
@@ -2989,9 +2996,15 @@ export async function runVerifyCli(
   projectRoot = process.cwd(),
 ): Promise<number> {
   const wantsJson = argv.includes('--json');
+  let parseBaseDir: string | undefined;
+  try {
+    parseBaseDir = assertSafeBaseDir(projectRoot);
+  } catch {
+    parseBaseDir = undefined;
+  }
   let args: ParsedVerifyCliArgs;
   try {
-    args = parseVerifyCliArgs(argv);
+    args = parseVerifyCliArgs(argv, parseBaseDir);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (wantsJson) {

@@ -1205,11 +1205,18 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         expect(() =>
           assertSafeOutputFilePath('../NUL', '/tmp/aux/ashtide', 'linux'),
         ).toThrow(/reserved device/i);
-        // [Audit R62] Leaf target filename equal to ambientBaseDir or an ancestor containing ':' / reserved device MUST still be rejected
+        // [Audit R62 + R191-2] Targeting ambientBaseDir itself fails as a directory, while targeting a strict ancestor containing ':' / reserved device fails with colon/reserved error
         expect(() =>
           assertSafeOutputFilePath(
             resolve('/builds/org:ashtide'),
             '/builds/org:ashtide',
+            'linux',
+          ),
+        ).toThrow(/path must refer to a file, not a directory/i);
+        expect(() =>
+          assertSafeOutputFilePath(
+            resolve('/builds/org:ashtide'),
+            '/builds/org:ashtide/ashtide',
             'linux',
           ),
         ).toThrow(/colon|alternate data stream/i);
@@ -1465,7 +1472,12 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
             process.env.TMPDIR = posixColonTmp;
           }
           await expect(
-            runLoadBenchmark({ zipPath: realZipPath, chromePath: missingChrome }),
+            runLoadBenchmark({
+              zipPath: realZipPath,
+              // Under mocked 'linux' on Windows, pass rootDir so ambient C:\ prefix on realZipPath/missingChrome is stripped while process.cwd() stays on unrelatedDrive
+              baseDir: rootDir,
+              chromePath: missingChrome,
+            }),
           ).rejects.toThrow(/Explicit Chrome executable not found/i);
         } finally {
           process.cwd = origCwd;
@@ -2589,6 +2601,216 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
         dirPath: 'dist',
         outPath: 'out/report.json',
       });
+    });
+
+    it('[R191-4] parseBenchCliArgs, runLoadBenchmark & runBenchCli enforce full path-safety parity across dirPath, zipPath, chromePath, baseDir & projectRoot', async () => {
+      // 1. parseBenchCliArgs rejects device-prefix & drive-relative paths on --dir, --zip, and --chrome-path
+      for (const badSyntaxPath of ['\\\\?\\C:\\tmp', '\\\\.\\pipe\\x', 'C:rel']) {
+        expect(
+          () => parseBenchCliArgs([`--dir=${badSyntaxPath}`]),
+          `parseBenchCliArgs should reject --dir=${badSyntaxPath}`,
+        ).toThrow(/Invalid dirPath/i);
+        expect(
+          () => parseBenchCliArgs(['--dir', badSyntaxPath]),
+          `parseBenchCliArgs should reject --dir ${badSyntaxPath}`,
+        ).toThrow(/Invalid dirPath/i);
+        expect(
+          () => parseBenchCliArgs([`--zip=${badSyntaxPath}`]),
+          `parseBenchCliArgs should reject --zip=${badSyntaxPath}`,
+        ).toThrow(/Invalid zipPath/i);
+        expect(
+          () => parseBenchCliArgs(['--zip', badSyntaxPath]),
+          `parseBenchCliArgs should reject --zip ${badSyntaxPath}`,
+        ).toThrow(/Invalid zipPath/i);
+        expect(
+          () => parseBenchCliArgs([`--chrome-path=${badSyntaxPath}`]),
+          `parseBenchCliArgs should reject --chrome-path=${badSyntaxPath}`,
+        ).toThrow(/Invalid chromePath/i);
+        expect(
+          () => parseBenchCliArgs(['--chrome-path', badSyntaxPath]),
+          `parseBenchCliArgs should reject --chrome-path ${badSyntaxPath}`,
+        ).toThrow(/Invalid chromePath/i);
+      }
+      // parseBenchCliArgs rejects ADS & reserved device segments on --chrome-path via validateChromePath
+      for (const badChromePath of ['pkg.zip::$DATA', 'CON', 'COM\u00b9']) {
+        expect(
+          () => parseBenchCliArgs([`--chrome-path=${badChromePath}`]),
+          `parseBenchCliArgs should reject --chrome-path=${badChromePath}`,
+        ).toThrow(/Invalid chromePath/i);
+      }
+      // Missing value errors preserved and --zip=latest still parses cleanly
+      expect(() => parseBenchCliArgs(['--dir='])).toThrow(/Missing value for flag --dir/i);
+      expect(() => parseBenchCliArgs(['--zip='])).toThrow(/Missing value for flag --zip/i);
+      expect(() => parseBenchCliArgs(['--chrome-path='])).toThrow(
+        /Missing value for flag --chrome-path/i,
+      );
+      expect(parseBenchCliArgs(['--zip=latest'])).toMatchObject({ zipPath: 'latest' });
+      expect(parseBenchCliArgs(['--zip', 'latest']).dirPath).toBeUndefined();
+
+      // 2. runLoadBenchmark rejects all unsafe vectors across dirPath, zipPath, chromePath & baseDir
+      const unsafePathVectors: readonly unknown[] = [
+        null as unknown as string,
+        '',
+        '   ',
+        '\\\\?\\C:\\tmp',
+        '\\\\.\\pipe\\x',
+        'C:rel',
+        'pkg.zip::$DATA',
+        'CON',
+        'COM\u00b9',
+      ];
+      for (const badPath of unsafePathVectors) {
+        await expect(
+          runLoadBenchmark({ dirPath: badPath as string }),
+          `runLoadBenchmark should reject dirPath=${JSON.stringify(badPath)}`,
+        ).rejects.toThrow(/Invalid dirPath/i);
+        await expect(
+          runLoadBenchmark({ zipPath: badPath as string }),
+          `runLoadBenchmark should reject zipPath=${JSON.stringify(badPath)}`,
+        ).rejects.toThrow(/Invalid zipPath/i);
+        await expect(
+          runLoadBenchmark({ dirPath: 'dist', chromePath: badPath as string }),
+          `runLoadBenchmark should reject chromePath=${JSON.stringify(badPath)}`,
+        ).rejects.toThrow(/Invalid chromePath/i);
+      }
+
+      const unsafeBaseVectors: readonly unknown[] = [
+        null as unknown as string,
+        '',
+        '   ',
+        '\\\\?\\C:\\tmp',
+        '\\\\.\\pipe\\x',
+        'C:rel',
+        ...(process.platform === 'win32' ? ['pkg.zip::$DATA', 'CON', 'COM\u00b9'] : []),
+      ];
+      for (const badBase of unsafeBaseVectors) {
+        await expect(
+          runLoadBenchmark({
+            dirPath: 'dist',
+            baseDir: badBase as string,
+          }),
+          `runLoadBenchmark should reject baseDir=${JSON.stringify(badBase)}`,
+        ).rejects.toThrow(/Invalid baseDir/i);
+      }
+
+      // POSIX colon baseDir forwarding in runLoadBenchmark & runBenchCli passes path-safety validation (reaches missing-dir error)
+      const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      try {
+        const colonBase = resolve('/builds/org:ashtide');
+        await expect(
+          runLoadBenchmark({
+            dirPath: colonBase,
+            baseDir: colonBase,
+            chromePath: resolve(colonBase, 'bin/chromium'),
+          }),
+        ).rejects.toThrow(/Benchmark target directory not found/i);
+
+        // [R191-R5-1/2] normKey & resolution in assertSafeOutputFilePath honor explicit platform='win32' even on non-win32 host
+        expect(() =>
+          assertSafeOutputFilePath('C:\\repo\\ASHTIDE', 'C:\\repo\\ashtide', 'win32'),
+        ).toThrow(/path must refer to a file, not a directory/i);
+
+        // [R191-R5-3] runBenchCli forwards projectRoot into parseBenchCliArgs so POSIX colon workspaces accept in-workspace --chrome-path
+        const benchLogs: string[] = [];
+        const benchSpy = vi.spyOn(console, 'log').mockImplementation((...a) => {
+          benchLogs.push(a.map(String).join(' '));
+        });
+        try {
+          benchLogs.length = 0;
+          const okCode = await runBenchCli(
+            ['--dir=dist', `--chrome-path=${resolve(colonBase, 'bin/chromium')}`, '--json'],
+            colonBase,
+          );
+          expect(okCode).toBe(1);
+          const okPayload = JSON.parse(benchLogs[0]!) as { ok: boolean; errors: string[] };
+          expect(okPayload.errors[0]).toMatch(/Benchmark target directory not found/i);
+
+          benchLogs.length = 0;
+          const badCode = await runBenchCli(
+            ['--dir=dist', `--chrome-path=${resolve(colonBase, 'CON')}`, '--json'],
+            colonBase,
+          );
+          expect(badCode).toBe(1);
+          const badPayload = JSON.parse(benchLogs[0]!) as { ok: boolean; errors: string[] };
+          expect(badPayload.errors[0]).toMatch(/Invalid chromePath/i);
+        } finally {
+          benchSpy.mockRestore();
+        }
+      } finally {
+        if (origPlatformDesc !== undefined) {
+          Object.defineProperty(process, 'platform', origPlatformDesc);
+        }
+      }
+
+      // 3. runBenchCli validates projectRoot via assertSafeBaseDir inside try/catch (exit 1 + structured JSON)
+      //    and rejects unsafe --dir, --zip & --chrome-path cleanly in --json mode
+      const stdoutLines: string[] = [];
+      const stderrLines: string[] = [];
+      const logSpy = vi.spyOn(console, 'log').mockImplementation((...args) => {
+        stdoutLines.push(args.map((a) => String(a)).join(' '));
+      });
+      const errSpy = vi.spyOn(console, 'error').mockImplementation((...args) => {
+        stderrLines.push(args.map((a) => String(a)).join(' '));
+      });
+      try {
+        for (const badRoot of unsafeBaseVectors) {
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const jsonCode = await runBenchCli(['--dir=dist', '--json'], badRoot as string);
+          expect(
+            jsonCode,
+            `runBenchCli --json should return 1 for projectRoot=${JSON.stringify(badRoot)}`,
+          ).toBe(1);
+          expect(stderrLines).toHaveLength(0);
+          expect(stdoutLines).toHaveLength(1);
+          const parsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+          expect(parsed.ok).toBe(false);
+          expect(parsed.errors[0]).toMatch(/Invalid baseDir/i);
+
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const plainCode = await runBenchCli(['--dir=dist'], badRoot as string);
+          expect(plainCode).toBe(1);
+          expect(stdoutLines).toHaveLength(0);
+          expect(stderrLines).toHaveLength(1);
+          expect(stderrLines[0]).toMatch(/Invalid baseDir/i);
+        }
+
+        for (const [flag, pattern] of [
+          ['--dir=\\\\?\\C:\\tmp', /Invalid dirPath/i],
+          ['--dir=\\\\.\\pipe\\x', /Invalid dirPath/i],
+          ['--dir=C:rel', /Invalid dirPath/i],
+          ['--dir=pkg.zip::$DATA', /Invalid dirPath/i],
+          ['--dir=CON', /Invalid dirPath/i],
+          ['--dir=COM\u00b9', /Invalid dirPath/i],
+          ['--zip=\\\\?\\C:\\tmp', /Invalid zipPath/i],
+          ['--zip=\\\\.\\pipe\\x', /Invalid zipPath/i],
+          ['--zip=C:rel', /Invalid zipPath/i],
+          ['--zip=pkg.zip::$DATA', /Invalid zipPath/i],
+          ['--zip=CON', /Invalid zipPath/i],
+          ['--zip=COM\u00b9', /Invalid zipPath/i],
+          ['--chrome-path=\\\\?\\C:\\tmp', /Invalid chromePath/i],
+          ['--chrome-path=\\\\.\\pipe\\x', /Invalid chromePath/i],
+          ['--chrome-path=C:rel', /Invalid chromePath/i],
+          ['--chrome-path=pkg.zip::$DATA', /Invalid chromePath/i],
+          ['--chrome-path=CON', /Invalid chromePath/i],
+          ['--chrome-path=COM\u00b9', /Invalid chromePath/i],
+        ] as const) {
+          stdoutLines.length = 0;
+          stderrLines.length = 0;
+          const code = await runBenchCli([flag, '--json']);
+          expect(code, `runBenchCli([${flag}, '--json']) should return 1`).toBe(1);
+          expect(stderrLines).toHaveLength(0);
+          expect(stdoutLines).toHaveLength(1);
+          const parsed = JSON.parse(stdoutLines[0]!) as { ok: boolean; errors: string[] };
+          expect(parsed.ok).toBe(false);
+          expect(parsed.errors[0]).toMatch(pattern);
+        }
+      } finally {
+        logSpy.mockRestore();
+        errSpy.mockRestore();
+      }
     });
   });
 });

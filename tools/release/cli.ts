@@ -179,7 +179,9 @@ export async function runReleasePipeline(
     throw new Error('Cannot use --skip-mobile without --smoke');
   }
   const validatedChromePath =
-    args.chromePath !== undefined ? validateChromePath(args.chromePath) : undefined;
+    args.chromePath !== undefined
+      ? validateChromePath(args.chromePath, 'chromePath', resolvedRoot)
+      : undefined;
   const maxMobileWebglPrograms =
     rawMaxMobileWebglPrograms === undefined
       ? undefined
@@ -607,7 +609,10 @@ export function formatReleasePipelineUsage(): string {
   ].join('\n');
 }
 
-export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliArgs {
+export function parseReleaseCliArgs(
+  argv: readonly string[],
+  baseDir?: string,
+): ParsedReleaseCliArgs {
   let help = false;
   let json = false;
   let skipChecks = false;
@@ -742,7 +747,7 @@ export function parseReleaseCliArgs(argv: readonly string[]): ParsedReleaseCliAr
         subpath = normalizeVerifySubpath(consumeValue());
         break;
       case '--chrome-path':
-        chromePath = validateChromePath(consumeValue());
+        chromePath = validateChromePath(consumeValue(), 'chromePath', baseDir);
         break;
       case '--max-mobile-webgl-programs': {
         const val = consumeValue();
@@ -837,9 +842,15 @@ export async function runReleaseCli(
   projectRoot = process.cwd(),
 ): Promise<number> {
   const wantsJson = argv.includes('--json');
+  let parseBaseDir: string | undefined;
+  try {
+    parseBaseDir = assertSafeBaseDir(projectRoot);
+  } catch {
+    parseBaseDir = undefined;
+  }
   let args: ParsedReleaseCliArgs;
   try {
-    args = parseReleaseCliArgs(argv);
+    args = parseReleaseCliArgs(argv, parseBaseDir);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (wantsJson) {
