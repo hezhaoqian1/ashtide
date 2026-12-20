@@ -27,6 +27,7 @@ import {
   applyUpgradeCard,
   createDefaultCardModifiers,
   createSimState,
+  getThrottleTierSpec,
   hashSimState,
   stepSim,
   turretDefToCreateSimOptions,
@@ -625,7 +626,7 @@ describe('Core Slice BH — R90-1 [P1]: Include #21 Gearshift Surge inside #07 C
     fireSingleVolleyAndDrain(sEven, TURRET_X, roadDistToY(240), 2);
     expect(5_000 - tEven.shield).toBeCloseTo(100 * evenDmg * expectedPairShield, 3);
 
-    // 6. #21 surge heat discount (0.65x) remains intact alongside capped #07+#21 damage
+    // 6. #21 surge heat discount (dynamic surgeHeatMultiplier) remains intact alongside capped #07+#21 damage
     const sHeat = setupShot(
       90125,
       'ashlance',
@@ -635,7 +636,50 @@ describe('Core Slice BH — R90-1 [P1]: Include #21 Gearshift Surge inside #07 C
     );
     const tHeat = injectAsher(sHeat, { hp: 5_000, maxHp: 5_000 });
     stepSim(sHeat, { aimX: TURRET_X, aimY: tHeat.y, holdFire: true, throttleTier: 2 });
-    expect(sHeat.turret.heat).toBeLessThan(10 * 1.22); // Tier 2 mult * 0.65 < Tier 2 mult * 1.0
+    const tier2Heat = 10 * getThrottleTierSpec(2).heatPerShotMult;
+    expect(sHeat.turret.heat).toBeCloseTo(
+      tier2Heat * GEARSHIFT_21_EFF.surgeHeatMultiplier,
+      4,
+    );
+    expect(sHeat.turret.heat).toBeLessThan(tier2Heat);
+
+    // 7. Multi-pellet (mawbore, projectileCount=3) sub-pellet cap + consecutive non-surged shot non-leak
+    const sMulti = setupShot(
+      90126,
+      'mawbore',
+      ['chassis-cold-bore-chamber', 'chassis-gearshift-surge'],
+      FULL_POOL,
+      {
+        throttleTier: 2,
+        armGearshift: true,
+        specOverrides: { damage: 100, projectileCount: 3, spreadRad: 0, heatPerShot: 0, coolRate: 0 },
+      },
+    );
+    const tMulti = injectAsher(sMulti, {
+      y: roadDistToY(220),
+      hp: 50_000,
+      maxHp: 50_000,
+      radius: 40,
+    });
+    fireSingleVolleyAndDrain(sMulti, TURRET_X, tMulti.y, 2);
+    const expectedMultiVolley =
+      3 *
+      100 *
+      Math.max(
+        MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+        coldDmg,
+        GEARSHIFT_21_EFF.surgeDamageMultiplier,
+      );
+    expect(50_000 - tMulti.hp).toBeCloseTo(expectedMultiVolley, 3);
+
+    // Expire #21 surge window and fire a consecutive cold-bore shot: gearshiftSurgeDamageMult scratch must NOT leak
+    const surgeTicks = Math.ceil(GEARSHIFT_21_EFF.windowSec * TICK_RATE) + 5;
+    for (let k = 0; k < surgeTicks; k += 1) {
+      stepSim(sMulti, IDLE_INPUT);
+    }
+    const hpBeforeNext = tMulti.hp;
+    fireSingleVolleyAndDrain(sMulti, TURRET_X, tMulti.y, 2);
+    expect(hpBeforeNext - tMulti.hp).toBeCloseTo(3 * 100 * coldDmg, 3);
   });
 });
 
