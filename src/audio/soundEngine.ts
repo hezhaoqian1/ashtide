@@ -4914,13 +4914,14 @@ export class ProceduralSoundEngine {
     }
 
     const hasHeatRatio = heatRatio !== undefined && isFiniteNum(heatRatio);
+    const clampedHeat = hasHeatRatio ? clamp01(heatRatio) : 0;
     const warnThreshold =
       redlineMaxRatio !== undefined && isFiniteNum(redlineMaxRatio)
         ? Math.max(clamp01(redlineMaxRatio), DANGER_HEAT_AUDIO_THRESHOLD)
         : DANGER_HEAT_AUDIO_THRESHOLD;
     const urgency =
       hasHeatRatio && warnThreshold < 1
-        ? clamp01((heatRatio - warnThreshold) / (1 - warnThreshold))
+        ? clamp01((clampedHeat - warnThreshold) / (1 - warnThreshold))
         : 0;
     const throttleMs = hasHeatRatio
       ? Math.round(520 - urgency * 240)
