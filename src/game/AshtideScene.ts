@@ -862,6 +862,25 @@ function raiseBrightCooldownMs(cur: number): number {
     : DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
 }
 
+function isCorruptOrOverCapCooldown(ms: number, capMs = 340): boolean {
+  return !Number.isFinite(ms) || ms < 0 || ms > capMs;
+}
+
+function decaySceneBrightCooldown(ms: number, dtMs: number, capMs = 340): number {
+  if (!Number.isFinite(ms) || ms < 0) {
+    return capMs;
+  }
+  const clamped = ms > capMs ? capMs : ms === 0 ? 0 : ms;
+  if (clamped === 0) {
+    return 0;
+  }
+  if (dtMs > 0) {
+    const next = clamped - dtMs;
+    return next > 0 ? next : 0;
+  }
+  return clamped;
+}
+
 function preserveStrobeCooldown(ms: number, maxMs = 340): number {
   return Number.isFinite(ms) && ms > 0 ? Math.min(ms, maxMs) : 0;
 }
@@ -946,6 +965,7 @@ const AEGIS_DISCHARGE_BRIGHT_COOLDOWN_MS = 340;
 const AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS = 340;
 const AEGIS_DEFLECTED_BOLT_IMPACT_START_MS = 171;
 const AEGIS_DEFLECTED_BOLT_WINDOW_MS = 1000;
+const AEGIS_DEFLECTED_BOLT_ONSET_INIT_MS = -10000;
 // WCAG 2.1 SC 2.3.1: hard-cap concurrent active !bright slots <= 2 in multi-slot FX pools so even
 // co-located 5x bursts stay max 2x-stacked (|ΔL| < 0.09 float & 8-bit) without GC allocations.
 const MAX_CONCURRENT_THROTTLED_FX_SLOTS = 2;
@@ -12235,16 +12255,13 @@ export class AshtideScene extends Phaser.Scene {
     }
     const safeShowcaseCooldownDecayMs =
       Number.isFinite(wallSafeDt) && wallSafeDt > 0 ? wallSafeDt : 0;
-    if (
-      !Number.isFinite(this.armoryShowcasePulseCooldownMs) ||
-      this.armoryShowcasePulseCooldownMs < 0
-    ) {
+    if (Number.isNaN(this.armoryShowcasePulseCooldownMs)) {
       this.armoryShowcasePulseCooldownMs = 0;
-    } else if (this.armoryShowcasePulseCooldownMs > 0) {
-      this.armoryShowcasePulseCooldownMs = Math.max(
-        0,
-        Math.min(SHOWCASE_PULSE_REFRACTORY_MS, this.armoryShowcasePulseCooldownMs) -
-          safeShowcaseCooldownDecayMs,
+    } else {
+      this.armoryShowcasePulseCooldownMs = decaySceneBrightCooldown(
+        this.armoryShowcasePulseCooldownMs,
+        safeShowcaseCooldownDecayMs,
+        SHOWCASE_PULSE_REFRACTORY_MS,
       );
     }
 
@@ -12314,25 +12331,18 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleCounterplayBreakKind = 0;
       this.reticleCounterplayBreakVisualActive = false;
       if (wasCounterplayBreakActive) {
-        this.reticleCounterplayBreakCooldownMs = Math.max(
-          Number.isFinite(this.reticleCounterplayBreakCooldownMs)
-            ? this.reticleCounterplayBreakCooldownMs
-            : 0,
-          RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
-        );
-      } else if (
-        !Number.isFinite(this.reticleCounterplayBreakCooldownMs) ||
-        this.reticleCounterplayBreakCooldownMs < 0
-      ) {
+        this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
+      } else if (Number.isNaN(this.reticleCounterplayBreakCooldownMs)) {
         this.reticleCounterplayBreakCooldownMs = 0;
-      } else if (this.reticleCounterplayBreakCooldownMs > 0) {
+      } else {
         const armoryCounterplayDecayMs =
           Number.isFinite(delta) && delta > 0 && Number.isFinite(wallSafeDt) && wallSafeDt > 0
             ? wallSafeDt
             : 0;
-        this.reticleCounterplayBreakCooldownMs = Math.max(
-          0,
-          this.reticleCounterplayBreakCooldownMs - armoryCounterplayDecayMs,
+        this.reticleCounterplayBreakCooldownMs = decaySceneBrightCooldown(
+          this.reticleCounterplayBreakCooldownMs,
+          armoryCounterplayDecayMs,
+          RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
         );
       }
       if (this.reticleThermalVisualBrink) {
@@ -15122,7 +15132,7 @@ export class AshtideScene extends Phaser.Scene {
     const csFin = Number.isFinite(csBefore);
     if (origin !== 'chainSweep') {
       if (!isDelayedSpitImpact || !csFin || csBefore <= 0) {
-        if (!isDelayedSpitImpact && origin === 'scene_fx' && csFin && csBefore <= 0) {
+        if (!isDelayedSpitImpact && origin === 'scene_fx' && csFin && csBefore === 0) {
           this.chainSweepBrightBurstTick = safeBurstTick;
           this.chainSweepBrightBurstState = true;
         }
@@ -15161,7 +15171,7 @@ export class AshtideScene extends Phaser.Scene {
       const bfBefore = this.bossFlankCueBrightCooldownMs;
       const bfFin = Number.isFinite(bfBefore);
       if (!isDelayedSpitImpact || !bfFin || bfBefore <= 0) {
-        if (!isDelayedSpitImpact && origin === 'scene_fx' && bfFin && bfBefore <= 0) {
+        if (!isDelayedSpitImpact && origin === 'scene_fx' && bfFin && bfBefore === 0) {
           this.bossFlankCueBrightBurstTick = safeBurstTick;
           this.bossFlankCueBrightBurstState = true;
         }
@@ -15183,7 +15193,7 @@ export class AshtideScene extends Phaser.Scene {
       const blBefore = this.bossLawSweepBrightCooldownMs;
       const blFin = Number.isFinite(blBefore);
       if (!isDelayedSpitImpact || !blFin || blBefore <= 0) {
-        if (!isDelayedSpitImpact && origin === 'scene_fx' && blFin && blBefore <= 0) {
+        if (!isDelayedSpitImpact && origin === 'scene_fx' && blFin && blBefore === 0) {
           this.bossLawSweepBrightBurstTick = safeBurstTick;
           this.bossLawSweepBrightBurstState = true;
         }
@@ -15234,14 +15244,14 @@ export class AshtideScene extends Phaser.Scene {
       const rFin = Number.isFinite(r);
       const spFin = Number.isFinite(sp);
       if (!isDelayedSpitImpact || !rFin || r <= 0) {
-        if (!isDelayedSpitImpact && rFin && r <= 0) {
+        if (!isDelayedSpitImpact && rFin && r === 0) {
           this.hitImpactRingBrightBurstTick = safeBurstTick;
           this.hitImpactRingBrightBurstState = true;
         }
         this.hitImpactRingBrightCooldownMs = raiseBrightCooldownMs(r);
       }
       if (!isDelayedSpitImpact || !spFin || sp <= 0) {
-        if (!isDelayedSpitImpact && spFin && sp <= 0) {
+        if (!isDelayedSpitImpact && spFin && sp === 0) {
           this.sparkBrightBurstTick = safeBurstTick;
           this.sparkBrightBurstState = true;
         }
@@ -15258,12 +15268,12 @@ export class AshtideScene extends Phaser.Scene {
       const sp = this.sparkBrightCooldownMs;
       const rFin = Number.isFinite(r);
       const spFin = Number.isFinite(sp);
-      if (rFin && r <= 0) {
+      if (rFin && r === 0) {
         this.hitImpactRingBrightBurstTick = safeBurstTick;
         this.hitImpactRingBrightBurstState = true;
       }
       this.hitImpactRingBrightCooldownMs = raiseBrightCooldownMs(r);
-      if (spFin && sp <= 0) {
+      if (spFin && sp === 0) {
         this.sparkBrightBurstTick = safeBurstTick;
         this.sparkBrightBurstState = true;
       }
@@ -21504,25 +21514,27 @@ export class AshtideScene extends Phaser.Scene {
       Number.isFinite(this.reticleCounterplayBreakMs) && this.reticleCounterplayBreakMs > 0
         ? this.reticleCounterplayBreakMs
         : 0;
-    const safeCooldown =
-      Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
-      this.reticleCounterplayBreakCooldownMs > 0
-        ? this.reticleCounterplayBreakCooldownMs
-        : 0;
+    const rawCooldown = this.reticleCounterplayBreakCooldownMs;
+    const cooldownInvalid = isCorruptOrOverCapCooldown(
+      rawCooldown,
+      RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+    );
+    if (cooldownInvalid) {
+      this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
+    } else if (rawCooldown === 0) {
+      this.reticleCounterplayBreakCooldownMs = 0;
+    }
     const alreadyVisible =
       this.reticleCounterplayBreakVisualActive &&
       safeMs > 0 &&
       this.reticleCounterplayBreakKind > 0;
-    if (!alreadyVisible && safeCooldown > 0) {
+    if (!alreadyVisible && (cooldownInvalid || this.reticleCounterplayBreakCooldownMs > 0)) {
       return;
     }
     this.reticleCounterplayBreakKind = kind;
     this.reticleCounterplayBreakMs = RETICLE_COUNTERPLAY_BREAK_BURST_MS;
     this.reticleCounterplayBreakVisualActive = true;
-    this.reticleCounterplayBreakCooldownMs = Math.max(
-      safeCooldown,
-      RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
-    );
+    this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
   }
 
   private computeReticleRecoilKickPx(renderRecoil: number): number {
@@ -24703,33 +24715,47 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     const safeTick = Number.isFinite(this.sim.tick) ? Math.trunc(this.sim.tick) : -1;
-    if (!Number.isFinite(this.externalSceneBrightLockMs)) {
+    const rawLock = this.externalSceneBrightLockMs;
+    const lockCorrupt = isCorruptOrOverCapCooldown(rawLock, CHAIN_SWEEP_BRIGHT_COOLDOWN_MS);
+    if (lockCorrupt) {
       this.externalSceneBrightLockMs = CHAIN_SWEEP_BRIGHT_COOLDOWN_MS;
+      this.sceneBrightBurstTick = -1;
+    } else if (rawLock === 0) {
+      this.externalSceneBrightLockMs = 0;
     }
     const cd = this.chainSweepBrightCooldownMs;
+    const cdCorrupt = isCorruptOrOverCapCooldown(cd, CHAIN_SWEEP_BRIGHT_COOLDOWN_MS);
     let bright = false;
-    if (!Number.isFinite(cd)) {
+    if (cdCorrupt) {
       this.chainSweepBrightCooldownMs = CHAIN_SWEEP_BRIGHT_COOLDOWN_MS;
       this.chainSweepBrightBurstTick = safeTick;
       this.chainSweepBrightBurstState = false;
-    } else if (!this.isSceneBrightLocked(safeTick)) {
-      if (cd <= 0) {
-        bright = true;
-        this.chainSweepBrightCooldownMs = CHAIN_SWEEP_BRIGHT_COOLDOWN_MS;
+    } else {
+      if (cd === 0) {
+        this.chainSweepBrightCooldownMs = 0;
+      }
+      if (lockCorrupt) {
         this.chainSweepBrightBurstTick = safeTick;
-        this.chainSweepBrightBurstState = true;
-        if (this.externalSceneBrightLockMs <= 0) {
-          this.notifyCrossPoolBrightBurstOpened('chainSweep', false, false, safeTick);
-        } else {
+        this.chainSweepBrightBurstState = false;
+      } else if (!this.isSceneBrightLocked(safeTick)) {
+        if (cd === 0) {
+          bright = true;
+          this.chainSweepBrightCooldownMs = CHAIN_SWEEP_BRIGHT_COOLDOWN_MS;
+          this.chainSweepBrightBurstTick = safeTick;
+          this.chainSweepBrightBurstState = true;
+          if (this.externalSceneBrightLockMs === 0) {
+            this.notifyCrossPoolBrightBurstOpened('chainSweep', false, false, safeTick);
+          } else {
+            this.sceneBrightOpenedThisFrame = true;
+          }
+        } else if (
+          safeTick >= 0 &&
+          safeTick === this.chainSweepBrightBurstTick &&
+          this.chainSweepBrightBurstState
+        ) {
+          bright = true;
           this.sceneBrightOpenedThisFrame = true;
         }
-      } else if (
-        safeTick >= 0 &&
-        safeTick === this.chainSweepBrightBurstTick &&
-        this.chainSweepBrightBurstState
-      ) {
-        bright = true;
-        this.sceneBrightOpenedThisFrame = true;
       }
     }
     let chosen: ChainSweepEffect | null = null;
@@ -24920,10 +24946,17 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private isSceneBrightLocked(safeTick: number): boolean {
-    return (
-      this.externalSceneBrightLockMs > 0 &&
-      !(safeTick >= 0 && safeTick === this.sceneBrightBurstTick)
-    );
+    const lockMs = this.externalSceneBrightLockMs;
+    if (isCorruptOrOverCapCooldown(lockMs, HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS)) {
+      this.externalSceneBrightLockMs = HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS;
+      this.sceneBrightBurstTick = -1;
+      return true;
+    }
+    if (lockMs === 0) {
+      this.externalSceneBrightLockMs = 0;
+      return false;
+    }
+    return !(safeTick >= 0 && safeTick === this.sceneBrightBurstTick);
   }
 
   private finishSceneFxBright(safeTick: number): void {
@@ -24953,36 +24986,36 @@ export class AshtideScene extends Phaser.Scene {
 
   private acquireHitImpactRingBright(tick: number): boolean {
     const safeTick = Number.isFinite(tick) ? Math.trunc(tick) : -1;
-    if (!Number.isFinite(this.externalSceneBrightLockMs)) {
-      this.externalSceneBrightLockMs = HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS;
-      this.hitImpactRingBrightBurstTick = safeTick;
-      this.hitImpactRingBrightBurstState = false;
-      return false;
-    }
     if (this.isSceneBrightLocked(safeTick)) {
       this.hitImpactRingBrightBurstTick = safeTick;
       this.hitImpactRingBrightBurstState = false;
       return false;
     }
+    const cd = this.hitImpactRingBrightCooldownMs;
+    if (isCorruptOrOverCapCooldown(cd, HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS)) {
+      this.hitImpactRingBrightCooldownMs = HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS;
+      this.hitImpactRingBrightBurstTick = safeTick;
+      this.hitImpactRingBrightBurstState = false;
+      return false;
+    }
+    if (cd === 0) {
+      this.hitImpactRingBrightCooldownMs = 0;
+    }
     if (safeTick >= 0 && safeTick === this.hitImpactRingBrightBurstTick) {
       return this.hitImpactRingBrightBurstState;
     }
-    const cd = this.hitImpactRingBrightCooldownMs;
-    if (Number.isFinite(cd) && cd <= 0) {
+    if (cd === 0) {
       this.hitImpactRingBrightCooldownMs = HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS;
       this.hitImpactRingBrightBurstTick = safeTick;
       this.hitImpactRingBrightBurstState = true;
       const sp = this.sparkBrightCooldownMs;
-      if (Number.isFinite(sp) && sp <= 0) {
+      if (Number.isFinite(sp) && sp === 0) {
         this.sparkBrightBurstTick = safeTick;
         this.sparkBrightBurstState = true;
       }
       this.sparkBrightCooldownMs = raiseBrightCooldownMs(sp);
       this.finishSceneFxBright(safeTick);
       return true;
-    }
-    if (!Number.isFinite(cd)) {
-      this.hitImpactRingBrightCooldownMs = HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS;
     }
     this.hitImpactRingBrightBurstTick = safeTick;
     this.hitImpactRingBrightBurstState = false;
@@ -24991,20 +25024,23 @@ export class AshtideScene extends Phaser.Scene {
 
   private acquireSparkBright(tick: number): boolean {
     const safeTick = Number.isFinite(tick) ? Math.trunc(tick) : -1;
-    if (!Number.isFinite(this.externalSceneBrightLockMs)) {
-      this.externalSceneBrightLockMs = SPARK_BRIGHT_COOLDOWN_MS;
+    const locked = this.isSceneBrightLocked(safeTick);
+    const cd = this.sparkBrightCooldownMs;
+    if (isCorruptOrOverCapCooldown(cd, SPARK_BRIGHT_COOLDOWN_MS)) {
+      this.sparkBrightCooldownMs = SPARK_BRIGHT_COOLDOWN_MS;
       this.sparkBrightBurstTick = safeTick;
       this.sparkBrightBurstState = false;
       return false;
     }
-    const locked = this.isSceneBrightLocked(safeTick);
-    const cd = this.sparkBrightCooldownMs;
-    if (!locked && Number.isFinite(cd) && cd <= 0) {
+    if (cd === 0) {
+      this.sparkBrightCooldownMs = 0;
+    }
+    if (!locked && cd === 0) {
       this.sparkBrightCooldownMs = SPARK_BRIGHT_COOLDOWN_MS;
       this.sparkBrightBurstTick = safeTick;
       this.sparkBrightBurstState = true;
       const r = this.hitImpactRingBrightCooldownMs;
-      if (Number.isFinite(r) && r <= 0) {
+      if (Number.isFinite(r) && r === 0) {
         this.hitImpactRingBrightBurstTick = safeTick;
         this.hitImpactRingBrightBurstState = true;
       }
@@ -25015,9 +25051,6 @@ export class AshtideScene extends Phaser.Scene {
     if (!locked && safeTick >= 0 && safeTick === this.sparkBrightBurstTick) {
       return this.sparkBrightBurstState;
     }
-    if (!Number.isFinite(cd)) {
-      this.sparkBrightCooldownMs = SPARK_BRIGHT_COOLDOWN_MS;
-    }
     this.sparkBrightBurstTick = safeTick;
     this.sparkBrightBurstState = false;
     return false;
@@ -25025,12 +25058,15 @@ export class AshtideScene extends Phaser.Scene {
 
   private canEmitBrightSpark(tick: number): boolean {
     const safeTick = Number.isFinite(tick) ? Math.trunc(tick) : -1;
-    if (!Number.isFinite(this.externalSceneBrightLockMs) || this.isSceneBrightLocked(safeTick)) {
+    if (this.isSceneBrightLocked(safeTick)) {
       return false;
     }
     const cd = this.sparkBrightCooldownMs;
+    if (isCorruptOrOverCapCooldown(cd, SPARK_BRIGHT_COOLDOWN_MS)) {
+      return false;
+    }
     return (
-      (Number.isFinite(cd) && cd <= 0) ||
+      cd === 0 ||
       (safeTick >= 0 && safeTick === this.sparkBrightBurstTick && this.sparkBrightBurstState)
     );
   }
@@ -27618,27 +27654,44 @@ export class AshtideScene extends Phaser.Scene {
                 ev.heatRatio >= turret.redlineMinRatio &&
                 ev.heatRatio <= turret.redlineMaxRatio;
           const fireSafeTick = Number.isFinite(ev.tick) ? Math.trunc(ev.tick) : -1;
-          if (!Number.isFinite(this.externalSceneBrightLockMs)) {
+          const rawMuzzleLock = this.externalSceneBrightLockMs;
+          const muzzleLockCorrupt = isCorruptOrOverCapCooldown(
+            rawMuzzleLock,
+            MUZZLE_FLASH_BRIGHT_COOLDOWN_MS,
+          );
+          if (muzzleLockCorrupt) {
             this.externalSceneBrightLockMs = MUZZLE_FLASH_BRIGHT_COOLDOWN_MS;
+            this.sceneBrightBurstTick = -1;
+          } else if (rawMuzzleLock === 0) {
+            this.externalSceneBrightLockMs = 0;
           }
           const muzzleCd = this.muzzleFlashBrightCooldownMs;
-          if (
-            Number.isFinite(muzzleCd) &&
-            muzzleCd <= 0 &&
-            !this.isSceneBrightLocked(fireSafeTick)
-          ) {
-            this.muzzleFlash.bright = true;
+          const muzzleCdCorrupt = isCorruptOrOverCapCooldown(
+            muzzleCd,
+            MUZZLE_FLASH_BRIGHT_COOLDOWN_MS,
+          );
+          if (muzzleCdCorrupt) {
             this.muzzleFlashBrightCooldownMs = MUZZLE_FLASH_BRIGHT_COOLDOWN_MS;
-            if (this.externalSceneBrightLockMs <= 0) {
-              this.notifyCrossPoolBrightBurstOpened('muzzleFlash', false, false, fireSafeTick);
-            } else {
-              this.sceneBrightOpenedThisFrame = true;
-            }
-          } else {
-            if (!Number.isFinite(muzzleCd)) {
-              this.muzzleFlashBrightCooldownMs = MUZZLE_FLASH_BRIGHT_COOLDOWN_MS;
-            }
             this.muzzleFlash.bright = false;
+          } else {
+            if (muzzleCd === 0) {
+              this.muzzleFlashBrightCooldownMs = 0;
+            }
+            if (
+              !muzzleLockCorrupt &&
+              muzzleCd === 0 &&
+              !this.isSceneBrightLocked(fireSafeTick)
+            ) {
+              this.muzzleFlash.bright = true;
+              this.muzzleFlashBrightCooldownMs = MUZZLE_FLASH_BRIGHT_COOLDOWN_MS;
+              if (this.externalSceneBrightLockMs === 0) {
+                this.notifyCrossPoolBrightBurstOpened('muzzleFlash', false, false, fireSafeTick);
+              } else {
+                this.sceneBrightOpenedThisFrame = true;
+              }
+            } else {
+              this.muzzleFlash.bright = false;
+            }
           }
           // Rapid stream / lance / blade rely purely on physical barrel recoil (zero camera shake);
           // slow heavy cannons (pierce_slug, breach_scatter, delayed_mortar) add a subtle, bounded kick
@@ -31154,7 +31207,7 @@ export class AshtideScene extends Phaser.Scene {
   private hasActiveExpansionBrightOwner(): boolean {
     if (
       !Number.isFinite(this.externalExpansionBrightLockMs) ||
-      this.externalExpansionBrightLockMs > 0
+      this.externalExpansionBrightLockMs !== 0
     ) {
       return true;
     }
@@ -31162,40 +31215,60 @@ export class AshtideScene extends Phaser.Scene {
     if (mask === 0) {
       return true;
     }
-    if ((mask & EXPANSION_OWNER_ARC_CHAIN) !== 0 && this.arcChainBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_BANKSHOT) !== 0 && this.bankshotBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_OVERKILL) !== 0 && this.overkillBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_EMBER) !== 0 && this.emberBurstBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_FUEL_AIR) !== 0 && this.fuelAirBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_BATCH2B) !== 0 && this.batch2bBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_VACUUM) !== 0 && this.vacuumLaneBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_AEGIS_DISCHARGE) !== 0 && this.aegisDischargeBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_QUENCH_CONE) !== 0 && this.quenchConeBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_BULWARK_SLAM) !== 0 && this.bulwarkSlamBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_TERMINAL_EXECUTION) !== 0 && this.terminalExecutionBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_CINDERLET_DETONATE) !== 0 && this.cinderletDetonateBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_TRENCH_SPIKE) !== 0 && this.trenchSpikeBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_SLAG_CONTAGION) !== 0 && this.slagContagionBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_SHRED_RESONANCE) !== 0 && this.shredResonanceBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_EMERGENCY_BULKHEAD) !== 0 && this.emergencyBulkheadBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_VOLATILE_ASHFALL) !== 0 && this.volatileAshfallBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_THERMAL_SHIELD) !== 0 && this.thermalShieldBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_GRAVITY_BARRICADE) !== 0 && this.gravityBarricadeBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_KILN_DRAFT) !== 0 && this.kilnDraftWindBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_SHATTER_BREACH) !== 0 && this.shatterBreachBrightCooldownMs > 0) return true;
-    if ((mask & EXPANSION_OWNER_FILAMENT) !== 0 && this.filamentSpawnBrightCooldownMs > 0) return true;
+    if ((mask & EXPANSION_OWNER_ARC_CHAIN) !== 0 && (!Number.isFinite(this.arcChainBrightCooldownMs) || this.arcChainBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_BANKSHOT) !== 0 && (!Number.isFinite(this.bankshotBrightCooldownMs) || this.bankshotBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_OVERKILL) !== 0 && (!Number.isFinite(this.overkillBrightCooldownMs) || this.overkillBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_EMBER) !== 0 && (!Number.isFinite(this.emberBurstBrightCooldownMs) || this.emberBurstBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_FUEL_AIR) !== 0 && (!Number.isFinite(this.fuelAirBrightCooldownMs) || this.fuelAirBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_BATCH2B) !== 0 && (!Number.isFinite(this.batch2bBrightCooldownMs) || this.batch2bBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_VACUUM) !== 0 && (!Number.isFinite(this.vacuumLaneBrightCooldownMs) || this.vacuumLaneBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_AEGIS_DISCHARGE) !== 0 && (!Number.isFinite(this.aegisDischargeBrightCooldownMs) || this.aegisDischargeBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_QUENCH_CONE) !== 0 && (!Number.isFinite(this.quenchConeBrightCooldownMs) || this.quenchConeBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_BULWARK_SLAM) !== 0 && (!Number.isFinite(this.bulwarkSlamBrightCooldownMs) || this.bulwarkSlamBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_TERMINAL_EXECUTION) !== 0 && (!Number.isFinite(this.terminalExecutionBrightCooldownMs) || this.terminalExecutionBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_CINDERLET_DETONATE) !== 0 && (!Number.isFinite(this.cinderletDetonateBrightCooldownMs) || this.cinderletDetonateBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_TRENCH_SPIKE) !== 0 && (!Number.isFinite(this.trenchSpikeBrightCooldownMs) || this.trenchSpikeBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_SLAG_CONTAGION) !== 0 && (!Number.isFinite(this.slagContagionBrightCooldownMs) || this.slagContagionBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_SHRED_RESONANCE) !== 0 && (!Number.isFinite(this.shredResonanceBrightCooldownMs) || this.shredResonanceBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_EMERGENCY_BULKHEAD) !== 0 && (!Number.isFinite(this.emergencyBulkheadBrightCooldownMs) || this.emergencyBulkheadBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_VOLATILE_ASHFALL) !== 0 && (!Number.isFinite(this.volatileAshfallBrightCooldownMs) || this.volatileAshfallBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_THERMAL_SHIELD) !== 0 && (!Number.isFinite(this.thermalShieldBrightCooldownMs) || this.thermalShieldBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_GRAVITY_BARRICADE) !== 0 && (!Number.isFinite(this.gravityBarricadeBrightCooldownMs) || this.gravityBarricadeBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_KILN_DRAFT) !== 0 && (!Number.isFinite(this.kilnDraftWindBrightCooldownMs) || this.kilnDraftWindBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_SHATTER_BREACH) !== 0 && (!Number.isFinite(this.shatterBreachBrightCooldownMs) || this.shatterBreachBrightCooldownMs !== 0)) return true;
+    if ((mask & EXPANSION_OWNER_FILAMENT) !== 0 && (!Number.isFinite(this.filamentSpawnBrightCooldownMs) || this.filamentSpawnBrightCooldownMs !== 0)) return true;
     return false;
   }
 
   private acquireExpansionBright(poolCooldownMs: number, tick: number, ownerBit: number): boolean {
-    if (poolCooldownMs > 0) {
+    if (!Number.isFinite(poolCooldownMs) || poolCooldownMs !== 0) {
       return false;
     }
     const safeTick = Number.isFinite(tick) ? Math.trunc(tick) : -1;
+    const rawExtLock = this.externalExpansionBrightLockMs;
+    const extLockCorrupt = isCorruptOrOverCapCooldown(rawExtLock, EXPANSION_BRIGHT_COOLDOWN_MS);
+    if (extLockCorrupt) {
+      this.externalExpansionBrightLockMs = EXPANSION_BRIGHT_COOLDOWN_MS;
+      this.sceneBrightBurstTick = -1;
+    } else if (rawExtLock === 0) {
+      this.externalExpansionBrightLockMs = 0;
+    }
+    const rawExpCd = this.expansionBrightCooldownMs;
+    const expCdCorrupt = isCorruptOrOverCapCooldown(rawExpCd, EXPANSION_BRIGHT_COOLDOWN_MS);
+    if (expCdCorrupt) {
+      this.expansionBrightCooldownMs = EXPANSION_BRIGHT_COOLDOWN_MS;
+      this.expansionBrightOwnerMask = 0;
+    } else if (rawExpCd === 0) {
+      this.expansionBrightCooldownMs = 0;
+    }
+    if (extLockCorrupt || expCdCorrupt) {
+      this.expansionBrightBurstTick = safeTick;
+      this.expansionBrightBurstState = false;
+      return false;
+    }
     if (
-      !Number.isFinite(this.externalExpansionBrightLockMs) ||
-      (this.externalExpansionBrightLockMs > 0 &&
-        !(safeTick >= 0 && safeTick === this.sceneBrightBurstTick))
+      this.externalExpansionBrightLockMs > 0 &&
+      !(safeTick >= 0 && safeTick === this.sceneBrightBurstTick)
     ) {
       this.expansionBrightBurstTick = safeTick;
       this.expansionBrightBurstState = false;
@@ -31217,12 +31290,12 @@ export class AshtideScene extends Phaser.Scene {
       }
       return this.expansionBrightBurstState;
     }
-    if (this.expansionBrightCooldownMs <= 0) {
+    if (this.expansionBrightCooldownMs === 0) {
       this.expansionBrightCooldownMs = EXPANSION_BRIGHT_COOLDOWN_MS;
       this.expansionBrightOwnerMask = ownerBit;
       this.expansionBrightBurstTick = safeTick;
       this.expansionBrightBurstState = true;
-      if (this.externalExpansionBrightLockMs <= 0) {
+      if (this.externalExpansionBrightLockMs === 0) {
         this.notifyCrossPoolBrightBurstOpened('expansion', false, false, safeTick);
       } else {
         this.sceneBrightOpenedThisFrame = true;
@@ -31315,10 +31388,32 @@ export class AshtideScene extends Phaser.Scene {
         const elapsedTicks = lane.maxTicks > 0 ? Math.max(0, lane.maxTicks - lane.remainingTicks) : 0;
         const preAgedElapsedMs = (elapsedTicks * 1000) / TICK_RATE;
         if (tickDelta >= 20 && preAgedElapsedMs >= EXPANSION_BRIGHT_COOLDOWN_MS) {
-          const externalLocked =
-            !Number.isFinite(this.externalExpansionBrightLockMs) ||
-            this.externalExpansionBrightLockMs > 0;
-          if (!externalLocked && this.expansionBrightCooldownMs > 0 && !this.hasActiveExpansionBrightOwner()) {
+          const rawExtLock = this.externalExpansionBrightLockMs;
+          const extLockInvalid = isCorruptOrOverCapCooldown(
+            rawExtLock,
+            EXPANSION_BRIGHT_COOLDOWN_MS,
+          );
+          if (extLockInvalid) {
+            this.externalExpansionBrightLockMs = EXPANSION_BRIGHT_COOLDOWN_MS;
+            this.sceneBrightBurstTick = -1;
+          } else if (rawExtLock === 0) {
+            this.externalExpansionBrightLockMs = 0;
+          }
+          const rawExpCd = this.expansionBrightCooldownMs;
+          const expCdInvalid = isCorruptOrOverCapCooldown(rawExpCd, EXPANSION_BRIGHT_COOLDOWN_MS);
+          if (expCdInvalid) {
+            this.expansionBrightCooldownMs = EXPANSION_BRIGHT_COOLDOWN_MS;
+            this.expansionBrightOwnerMask = 0;
+          } else if (rawExpCd === 0) {
+            this.expansionBrightCooldownMs = 0;
+          }
+          const externalLocked = extLockInvalid || this.externalExpansionBrightLockMs > 0;
+          if (
+            !externalLocked &&
+            !expCdInvalid &&
+            this.expansionBrightCooldownMs > 0 &&
+            !this.hasActiveExpansionBrightOwner()
+          ) {
             this.expansionBrightCooldownMs = 0;
             this.expansionBrightOwnerMask = 0;
             this.expansionBrightBurstTick = -1;
@@ -31326,9 +31421,10 @@ export class AshtideScene extends Phaser.Scene {
           }
           if (
             !externalLocked &&
+            !expCdInvalid &&
             !grantedPreAgedBright &&
             !hasBrightTrackedLane &&
-            this.expansionBrightCooldownMs <= 0
+            this.expansionBrightCooldownMs === 0
           ) {
             laneBright = true;
             grantedPreAgedBright = true;
@@ -31466,10 +31562,23 @@ export class AshtideScene extends Phaser.Scene {
 
   private resolveArcChainBright(tick: number): boolean {
     const safeTick = Number.isFinite(tick) ? Math.trunc(tick) : -1;
+    const rawArcCd = this.arcChainBrightCooldownMs;
+    if (isCorruptOrOverCapCooldown(rawArcCd, ARC_CHAIN_BRIGHT_COOLDOWN_MS)) {
+      this.arcChainBrightCooldownMs = ARC_CHAIN_BRIGHT_COOLDOWN_MS;
+      this.arcChainBrightBurstTick = safeTick;
+      this.arcChainBrightBurstState = false;
+      return false;
+    }
+    if (rawArcCd === 0) {
+      this.arcChainBrightCooldownMs = 0;
+    }
     if (safeTick >= 0 && safeTick === this.arcChainBrightBurstTick) {
       return this.arcChainBrightBurstState;
     }
-    if (this.arcChainBrightCooldownMs <= 0 && this.acquireExpansionBright(0, safeTick, EXPANSION_OWNER_ARC_CHAIN)) {
+    if (
+      this.arcChainBrightCooldownMs === 0 &&
+      this.acquireExpansionBright(0, safeTick, EXPANSION_OWNER_ARC_CHAIN)
+    ) {
       this.arcChainBrightCooldownMs = ARC_CHAIN_BRIGHT_COOLDOWN_MS;
       this.arcChainBrightBurstTick = safeTick;
       this.arcChainBrightBurstState = true;
@@ -31481,14 +31590,27 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private acquireBatch2bBurstBright(poolCooldownMs: number, tick: number): boolean {
-    if (poolCooldownMs > 0) {
+    if (!Number.isFinite(poolCooldownMs) || poolCooldownMs !== 0) {
       return false;
     }
     const safeTick = Number.isFinite(tick) ? Math.trunc(tick) : -1;
+    const rawBatchCd = this.batch2bBrightCooldownMs;
+    if (isCorruptOrOverCapCooldown(rawBatchCd, BATCH2B_BRIGHT_COOLDOWN_MS)) {
+      this.batch2bBrightCooldownMs = BATCH2B_BRIGHT_COOLDOWN_MS;
+      this.batch2bBrightBurstTick = safeTick;
+      this.batch2bBrightBurstState = false;
+      return false;
+    }
+    if (rawBatchCd === 0) {
+      this.batch2bBrightCooldownMs = 0;
+    }
     if (safeTick >= 0 && safeTick === this.batch2bBrightBurstTick) {
       return this.batch2bBrightBurstState;
     }
-    if (this.batch2bBrightCooldownMs <= 0 && this.acquireExpansionBright(0, safeTick, EXPANSION_OWNER_BATCH2B)) {
+    if (
+      this.batch2bBrightCooldownMs === 0 &&
+      this.acquireExpansionBright(0, safeTick, EXPANSION_OWNER_BATCH2B)
+    ) {
       this.batch2bBrightCooldownMs = BATCH2B_BRIGHT_COOLDOWN_MS;
       this.batch2bBrightBurstTick = safeTick;
       this.batch2bBrightBurstState = true;
@@ -33592,19 +33714,19 @@ export class AshtideScene extends Phaser.Scene {
         );
       }
     }
-    if (!Number.isFinite(this.externalExpansionBrightLockMs)) {
-      this.externalExpansionBrightLockMs = EXPANSION_BRIGHT_COOLDOWN_MS;
-    } else if (this.externalExpansionBrightLockMs > 0) {
-      if (this.externalExpansionBrightLockMs > EXPANSION_BRIGHT_COOLDOWN_MS) {
-        this.externalExpansionBrightLockMs = EXPANSION_BRIGHT_COOLDOWN_MS;
-      }
-      if (counterplayBreakDecayMs > 0) {
-        this.externalExpansionBrightLockMs = Math.max(
-          0,
-          this.externalExpansionBrightLockMs - counterplayBreakDecayMs,
-        );
-      }
+    if (
+      isCorruptOrOverCapCooldown(
+        this.externalExpansionBrightLockMs,
+        EXPANSION_BRIGHT_COOLDOWN_MS,
+      )
+    ) {
+      this.sceneBrightBurstTick = -1;
     }
+    this.externalExpansionBrightLockMs = decaySceneBrightCooldown(
+      this.externalExpansionBrightLockMs,
+      counterplayBreakDecayMs,
+      EXPANSION_BRIGHT_COOLDOWN_MS,
+    );
 
     if (this.bannerTimerMs > 0) {
       this.bannerTimerMs = Math.max(0, this.bannerTimerMs - rawDtMs);
@@ -33683,154 +33805,195 @@ export class AshtideScene extends Phaser.Scene {
     }
     const hadMuzzleCd =
       Number.isFinite(this.muzzleFlashBrightCooldownMs) && this.muzzleFlashBrightCooldownMs > 0;
-    if (hadMuzzleCd) {
-      this.muzzleFlashBrightCooldownMs = Math.max(
-        0,
-        this.muzzleFlashBrightCooldownMs - sceneStrobeDecayMs,
+    this.muzzleFlashBrightCooldownMs = decaySceneBrightCooldown(
+      this.muzzleFlashBrightCooldownMs,
+      sceneStrobeDecayMs,
+      MUZZLE_FLASH_BRIGHT_COOLDOWN_MS,
+    );
+    const rawExpCd = this.expansionBrightCooldownMs;
+    if (!Number.isFinite(rawExpCd) || rawExpCd < 0) {
+      this.expansionBrightCooldownMs = EXPANSION_BRIGHT_COOLDOWN_MS;
+      this.expansionBrightOwnerMask = 0;
+    } else {
+      if (rawExpCd > EXPANSION_BRIGHT_COOLDOWN_MS) {
+        this.expansionBrightOwnerMask = 0;
+      }
+      this.expansionBrightCooldownMs = decaySceneBrightCooldown(
+        rawExpCd,
+        poolStrobeDecayMs,
+        EXPANSION_BRIGHT_COOLDOWN_MS,
       );
+      if (this.expansionBrightCooldownMs === 0) {
+        this.expansionBrightOwnerMask = 0;
+      }
     }
+    this.vacuumLaneBrightCooldownMs = decaySceneBrightCooldown(
+      this.vacuumLaneBrightCooldownMs,
+      poolStrobeDecayMs,
+      EXPANSION_BRIGHT_COOLDOWN_MS,
+    );
+    this.arcChainBrightCooldownMs = decaySceneBrightCooldown(
+      this.arcChainBrightCooldownMs,
+      poolStrobeDecayMs,
+      ARC_CHAIN_BRIGHT_COOLDOWN_MS,
+    );
+    this.bankshotBrightCooldownMs = decaySceneBrightCooldown(
+      this.bankshotBrightCooldownMs,
+      poolStrobeDecayMs,
+      BANKSHOT_BRIGHT_COOLDOWN_MS,
+    );
+    this.overkillBrightCooldownMs = decaySceneBrightCooldown(
+      this.overkillBrightCooldownMs,
+      poolStrobeDecayMs,
+      OVERKILL_BRIGHT_COOLDOWN_MS,
+    );
+    this.emberBurstBrightCooldownMs = decaySceneBrightCooldown(
+      this.emberBurstBrightCooldownMs,
+      poolStrobeDecayMs,
+      EMBER_BURST_BRIGHT_COOLDOWN_MS,
+    );
+    this.fuelAirBrightCooldownMs = decaySceneBrightCooldown(
+      this.fuelAirBrightCooldownMs,
+      poolStrobeDecayMs,
+      FUEL_AIR_BRIGHT_COOLDOWN_MS,
+    );
+    this.aegisDischargeBrightCooldownMs = decaySceneBrightCooldown(
+      this.aegisDischargeBrightCooldownMs,
+      poolStrobeDecayMs,
+      AEGIS_DISCHARGE_BRIGHT_COOLDOWN_MS,
+    );
+    this.quenchConeBrightCooldownMs = decaySceneBrightCooldown(
+      this.quenchConeBrightCooldownMs,
+      poolStrobeDecayMs,
+      QUENCH_CONE_BRIGHT_COOLDOWN_MS,
+    );
+    this.bulwarkSlamBrightCooldownMs = decaySceneBrightCooldown(
+      this.bulwarkSlamBrightCooldownMs,
+      poolStrobeDecayMs,
+      BULWARK_SLAM_BRIGHT_COOLDOWN_MS,
+    );
+    this.batch2bBrightCooldownMs = decaySceneBrightCooldown(
+      this.batch2bBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH2B_BRIGHT_COOLDOWN_MS,
+    );
+    this.furnaceBlastBrightCooldownMs = decaySceneBrightCooldown(
+      this.furnaceBlastBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH2B_BRIGHT_COOLDOWN_MS,
+    );
+    this.resonanceCraterBrightCooldownMs = decaySceneBrightCooldown(
+      this.resonanceCraterBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH2B_BRIGHT_COOLDOWN_MS,
+    );
+    this.capacitorStrikeBrightCooldownMs = decaySceneBrightCooldown(
+      this.capacitorStrikeBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH2B_BRIGHT_COOLDOWN_MS,
+    );
+    this.slagMineBlastBrightCooldownMs = decaySceneBrightCooldown(
+      this.slagMineBlastBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH2B_BRIGHT_COOLDOWN_MS,
+    );
+    this.terminalExecutionBrightCooldownMs = decaySceneBrightCooldown(
+      this.terminalExecutionBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH3A_BRIGHT_COOLDOWN_MS,
+    );
+    this.cinderletDetonateBrightCooldownMs = decaySceneBrightCooldown(
+      this.cinderletDetonateBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH3A_BRIGHT_COOLDOWN_MS,
+    );
+    this.trenchSpikeBrightCooldownMs = decaySceneBrightCooldown(
+      this.trenchSpikeBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH3A_BRIGHT_COOLDOWN_MS,
+    );
+    this.slagContagionBrightCooldownMs = decaySceneBrightCooldown(
+      this.slagContagionBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH3B_BRIGHT_COOLDOWN_MS,
+    );
+    this.shredResonanceBrightCooldownMs = decaySceneBrightCooldown(
+      this.shredResonanceBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH3B_BRIGHT_COOLDOWN_MS,
+    );
+    this.emergencyBulkheadBrightCooldownMs = decaySceneBrightCooldown(
+      this.emergencyBulkheadBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH3B_BRIGHT_COOLDOWN_MS,
+    );
+    this.volatileAshfallBrightCooldownMs = decaySceneBrightCooldown(
+      this.volatileAshfallBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH4B_BRIGHT_COOLDOWN_MS,
+    );
+    this.thermalShieldBrightCooldownMs = decaySceneBrightCooldown(
+      this.thermalShieldBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH4B_BRIGHT_COOLDOWN_MS,
+    );
+    this.gravityBarricadeBrightCooldownMs = decaySceneBrightCooldown(
+      this.gravityBarricadeBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH4B_BRIGHT_COOLDOWN_MS,
+    );
+    this.kilnDraftWindBrightCooldownMs = decaySceneBrightCooldown(
+      this.kilnDraftWindBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH4A_BRIGHT_COOLDOWN_MS,
+    );
+    this.shatterBreachBrightCooldownMs = decaySceneBrightCooldown(
+      this.shatterBreachBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH4A_BRIGHT_COOLDOWN_MS,
+    );
+    this.filamentSpawnBrightCooldownMs = decaySceneBrightCooldown(
+      this.filamentSpawnBrightCooldownMs,
+      poolStrobeDecayMs,
+      BATCH4A_BRIGHT_COOLDOWN_MS,
+    );
+    this.aegisDeflectedBoltBrightCooldownMs = decaySceneBrightCooldown(
+      this.aegisDeflectedBoltBrightCooldownMs,
+      poolStrobeDecayMs,
+      AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
+    );
+    this.externalAegisDeflectedBoltBrightLockMs = decaySceneBrightCooldown(
+      this.externalAegisDeflectedBoltBrightLockMs,
+      poolStrobeDecayMs,
+      AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
+    );
+    this.bossExternalAegisImpactLockMs = decaySceneBrightCooldown(
+      this.bossExternalAegisImpactLockMs,
+      poolStrobeDecayMs,
+      AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
+    );
+    if (
+      isCorruptOrOverCapCooldown(
+        this.externalSceneBrightLockMs,
+        HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS,
+      )
+    ) {
+      this.sceneBrightBurstTick = -1;
+    }
+    this.externalSceneBrightLockMs = decaySceneBrightCooldown(
+      this.externalSceneBrightLockMs,
+      poolStrobeDecayMs,
+      HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS,
+    );
     if (poolStrobeDecayMs > 0) {
-      if (this.expansionBrightCooldownMs > 0) {
-        this.expansionBrightCooldownMs = Math.max(
-          0,
-          this.expansionBrightCooldownMs - poolStrobeDecayMs,
-        );
-        if (this.expansionBrightCooldownMs <= 0) {
-          this.expansionBrightOwnerMask = 0;
-        }
-      }
-      if (this.vacuumLaneBrightCooldownMs > 0) {
-        this.vacuumLaneBrightCooldownMs = Math.max(
-          0,
-          this.vacuumLaneBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.arcChainBrightCooldownMs > 0) {
-        this.arcChainBrightCooldownMs = Math.max(
-          0,
-          this.arcChainBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.bankshotBrightCooldownMs > 0) {
-        this.bankshotBrightCooldownMs = Math.max(
-          0,
-          this.bankshotBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.overkillBrightCooldownMs > 0) {
-        this.overkillBrightCooldownMs = Math.max(
-          0,
-          this.overkillBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.emberBurstBrightCooldownMs > 0) {
-        this.emberBurstBrightCooldownMs = Math.max(
-          0,
-          this.emberBurstBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.fuelAirBrightCooldownMs > 0) {
-        this.fuelAirBrightCooldownMs = Math.max(
-          0,
-          this.fuelAirBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.aegisDischargeBrightCooldownMs > 0) {
-        this.aegisDischargeBrightCooldownMs = Math.max(
-          0,
-          this.aegisDischargeBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.quenchConeBrightCooldownMs > 0) {
-        this.quenchConeBrightCooldownMs = Math.max(
-          0,
-          this.quenchConeBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.bulwarkSlamBrightCooldownMs > 0) {
-        this.bulwarkSlamBrightCooldownMs = Math.max(
-          0,
-          this.bulwarkSlamBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.batch2bBrightCooldownMs > 0) {
-        this.batch2bBrightCooldownMs = Math.max(
-          0,
-          this.batch2bBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.furnaceBlastBrightCooldownMs > 0) {
-        this.furnaceBlastBrightCooldownMs = Math.max(
-          0,
-          this.furnaceBlastBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.resonanceCraterBrightCooldownMs > 0) {
-        this.resonanceCraterBrightCooldownMs = Math.max(
-          0,
-          this.resonanceCraterBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.capacitorStrikeBrightCooldownMs > 0) {
-        this.capacitorStrikeBrightCooldownMs = Math.max(
-          0,
-          this.capacitorStrikeBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.slagMineBlastBrightCooldownMs > 0) {
-        this.slagMineBlastBrightCooldownMs = Math.max(
-          0,
-          this.slagMineBlastBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (this.terminalExecutionBrightCooldownMs > 0) this.terminalExecutionBrightCooldownMs = Math.max(0, this.terminalExecutionBrightCooldownMs - poolStrobeDecayMs);
-      if (this.cinderletDetonateBrightCooldownMs > 0) this.cinderletDetonateBrightCooldownMs = Math.max(0, this.cinderletDetonateBrightCooldownMs - poolStrobeDecayMs);
-      if (this.trenchSpikeBrightCooldownMs > 0) this.trenchSpikeBrightCooldownMs = Math.max(0, this.trenchSpikeBrightCooldownMs - poolStrobeDecayMs);
-      if (this.slagContagionBrightCooldownMs > 0) this.slagContagionBrightCooldownMs = Math.max(0, this.slagContagionBrightCooldownMs - poolStrobeDecayMs);
-      if (this.shredResonanceBrightCooldownMs > 0) this.shredResonanceBrightCooldownMs = Math.max(0, this.shredResonanceBrightCooldownMs - poolStrobeDecayMs);
-      if (this.emergencyBulkheadBrightCooldownMs > 0) this.emergencyBulkheadBrightCooldownMs = Math.max(0, this.emergencyBulkheadBrightCooldownMs - poolStrobeDecayMs);
-      if (this.volatileAshfallBrightCooldownMs > 0) this.volatileAshfallBrightCooldownMs = Math.max(0, this.volatileAshfallBrightCooldownMs - poolStrobeDecayMs);
-      if (this.thermalShieldBrightCooldownMs > 0) this.thermalShieldBrightCooldownMs = Math.max(0, this.thermalShieldBrightCooldownMs - poolStrobeDecayMs);
-      if (this.gravityBarricadeBrightCooldownMs > 0) this.gravityBarricadeBrightCooldownMs = Math.max(0, this.gravityBarricadeBrightCooldownMs - poolStrobeDecayMs);
-      if (this.kilnDraftWindBrightCooldownMs > 0) this.kilnDraftWindBrightCooldownMs = Math.max(0, this.kilnDraftWindBrightCooldownMs - poolStrobeDecayMs);
-      if (this.shatterBreachBrightCooldownMs > 0) this.shatterBreachBrightCooldownMs = Math.max(0, this.shatterBreachBrightCooldownMs - poolStrobeDecayMs);
-      if (this.filamentSpawnBrightCooldownMs > 0) this.filamentSpawnBrightCooldownMs = Math.max(0, this.filamentSpawnBrightCooldownMs - poolStrobeDecayMs);
-      this.aegisDeflectedBoltClockMs += poolStrobeDecayMs;
       if (
-        this.aegisDeflectedBoltBrightCooldownMs > 0 &&
-        Number.isFinite(this.aegisDeflectedBoltBrightCooldownMs)
+        Number.isFinite(this.aegisDeflectedBoltClockMs) &&
+        this.aegisDeflectedBoltClockMs >= 0 &&
+        this.aegisDeflectedBoltClockMs <= MAX_SAFE_VISUAL_TIME_MS
       ) {
-        this.aegisDeflectedBoltBrightCooldownMs = Math.max(
-          0,
-          this.aegisDeflectedBoltBrightCooldownMs - poolStrobeDecayMs,
-        );
-      }
-      if (
-        this.externalAegisDeflectedBoltBrightLockMs > 0 &&
-        Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs)
-      ) {
-        this.externalAegisDeflectedBoltBrightLockMs = Math.max(
-          0,
-          this.externalAegisDeflectedBoltBrightLockMs - poolStrobeDecayMs,
-        );
-      }
-      if (
-        this.bossExternalAegisImpactLockMs > 0 &&
-        Number.isFinite(this.bossExternalAegisImpactLockMs)
-      ) {
-        this.bossExternalAegisImpactLockMs = Math.max(
-          0,
-          this.bossExternalAegisImpactLockMs - poolStrobeDecayMs,
-        );
-      }
-      if (
-        this.externalSceneBrightLockMs > 0 &&
-        Number.isFinite(this.externalSceneBrightLockMs)
-      ) {
-        this.externalSceneBrightLockMs = Math.max(
-          0,
-          this.externalSceneBrightLockMs - poolStrobeDecayMs,
-        );
+        this.aegisDeflectedBoltClockMs =
+          (this.aegisDeflectedBoltClockMs === 0 ? 0 : this.aegisDeflectedBoltClockMs) +
+          poolStrobeDecayMs;
       }
       if (this.spitLockMs > 0 && Number.isFinite(this.spitLockMs)) {
         this.spitLockMs = Math.max(0, this.spitLockMs - poolStrobeDecayMs);
@@ -33887,18 +34050,6 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.overheatRecoveryFx.tickBrightCooldown(poolStrobeDecayMs);
     }
-    if (!Number.isFinite(this.aegisDeflectedBoltBrightCooldownMs)) {
-      this.aegisDeflectedBoltBrightCooldownMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
-    }
-    if (!Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs)) {
-      this.externalAegisDeflectedBoltBrightLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
-    }
-    if (!Number.isFinite(this.bossExternalAegisImpactLockMs)) {
-      this.bossExternalAegisImpactLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
-    }
-    if (!Number.isFinite(this.externalSceneBrightLockMs)) {
-      this.externalSceneBrightLockMs = HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS;
-    }
     if (!Number.isFinite(this.spitLockMs)) {
       this.externalSceneBrightLockMs = raiseBrightCooldownMs(this.externalSceneBrightLockMs);
       this.spitLockMs = 0;
@@ -33924,13 +34075,14 @@ export class AshtideScene extends Phaser.Scene {
     } else if (this.externalOverheatUnlockSpitLockMs < 0) {
       this.externalOverheatUnlockSpitLockMs = 0;
     }
-    const hadHitRingCd = this.hitImpactRingBrightCooldownMs > 0;
-    if (hadHitRingCd) {
-      this.hitImpactRingBrightCooldownMs = Math.max(
-        0,
-        this.hitImpactRingBrightCooldownMs - sceneStrobeDecayMs,
-      );
-    }
+    const hadHitRingCd =
+      Number.isFinite(this.hitImpactRingBrightCooldownMs) &&
+      this.hitImpactRingBrightCooldownMs > 0;
+    this.hitImpactRingBrightCooldownMs = decaySceneBrightCooldown(
+      this.hitImpactRingBrightCooldownMs,
+      sceneStrobeDecayMs,
+      HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS,
+    );
     if (!Number.isFinite(this.blastBandBrightCooldownMs) || this.blastBandBrightCooldownMs < 0) {
       this.blastBandBrightCooldownMs = BLAST_BAND_BRIGHT_COOLDOWN_MS;
     } else if (this.blastBandBrightCooldownMs > BLAST_BAND_BRIGHT_COOLDOWN_MS) {
@@ -33944,16 +34096,18 @@ export class AshtideScene extends Phaser.Scene {
     }
     const hadChainSweepCd =
       Number.isFinite(this.chainSweepBrightCooldownMs) && this.chainSweepBrightCooldownMs > 0;
-    if (hadChainSweepCd) {
-      this.chainSweepBrightCooldownMs = Math.max(
-        0,
-        this.chainSweepBrightCooldownMs - sceneStrobeDecayMs,
-      );
-    }
-    const hadSparkCd = this.sparkBrightCooldownMs > 0;
-    if (hadSparkCd) {
-      this.sparkBrightCooldownMs = Math.max(0, this.sparkBrightCooldownMs - sceneStrobeDecayMs);
-    }
+    this.chainSweepBrightCooldownMs = decaySceneBrightCooldown(
+      this.chainSweepBrightCooldownMs,
+      sceneStrobeDecayMs,
+      CHAIN_SWEEP_BRIGHT_COOLDOWN_MS,
+    );
+    const hadSparkCd =
+      Number.isFinite(this.sparkBrightCooldownMs) && this.sparkBrightCooldownMs > 0;
+    this.sparkBrightCooldownMs = decaySceneBrightCooldown(
+      this.sparkBrightCooldownMs,
+      sceneStrobeDecayMs,
+      SPARK_BRIGHT_COOLDOWN_MS,
+    );
     if (
       this.spitLockMs > 0 &&
       ((hadHitRingCd && this.hitImpactRingBrightCooldownMs <= 0) ||
@@ -34168,10 +34322,18 @@ export class AshtideScene extends Phaser.Scene {
         Number.isFinite(effDtMs) && effDtMs > 0 && !this.frameHitstopFrozen;
       this.syncReticleChamberState(chamberActiveStep, false, false);
     }
-    if (
+    let counterplayCooldownHealed = false;
+    if (Number.isNaN(this.reticleCounterplayBreakCooldownMs)) {
+      this.reticleCounterplayBreakCooldownMs = 0;
+    } else if (
       !Number.isFinite(this.reticleCounterplayBreakCooldownMs) ||
       this.reticleCounterplayBreakCooldownMs < 0
     ) {
+      this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
+      counterplayCooldownHealed = true;
+    } else if (this.reticleCounterplayBreakCooldownMs > RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS) {
+      this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
+    } else if (this.reticleCounterplayBreakCooldownMs === 0) {
       this.reticleCounterplayBreakCooldownMs = 0;
     }
     if (
@@ -34191,11 +34353,12 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleCounterplayBreakKind = 0;
       this.reticleCounterplayBreakVisualActive = false;
       if (wasBreakActive) {
-        this.reticleCounterplayBreakCooldownMs = Math.max(
-          this.reticleCounterplayBreakCooldownMs,
-          RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
-        );
-      } else if (this.reticleCounterplayBreakCooldownMs > 0 && counterplayBreakDecayMs > 0) {
+        this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
+      } else if (
+        !counterplayCooldownHealed &&
+        this.reticleCounterplayBreakCooldownMs > 0 &&
+        counterplayBreakDecayMs > 0
+      ) {
         this.reticleCounterplayBreakCooldownMs = Math.max(
           0,
           this.reticleCounterplayBreakCooldownMs - counterplayBreakDecayMs,
@@ -34209,17 +34372,15 @@ export class AshtideScene extends Phaser.Scene {
         this.reticleCounterplayBreakKind = 0;
         this.reticleCounterplayBreakVisualActive = false;
         if (wasBreakVisible) {
-          this.reticleCounterplayBreakCooldownMs = Math.max(
-            this.reticleCounterplayBreakCooldownMs,
-            RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
-          );
+          this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
         }
       } else if (wasBreakVisible) {
-        this.reticleCounterplayBreakCooldownMs = Math.max(
-          this.reticleCounterplayBreakCooldownMs,
-          RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
-        );
-      } else if (this.reticleCounterplayBreakCooldownMs > 0 && counterplayBreakDecayMs > 0) {
+        this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
+      } else if (
+        !counterplayCooldownHealed &&
+        this.reticleCounterplayBreakCooldownMs > 0 &&
+        counterplayBreakDecayMs > 0
+      ) {
         this.reticleCounterplayBreakCooldownMs = Math.max(
           0,
           this.reticleCounterplayBreakCooldownMs - counterplayBreakDecayMs,
@@ -34230,11 +34391,12 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleCounterplayBreakKind = 0;
       if (this.reticleCounterplayBreakVisualActive) {
         this.reticleCounterplayBreakVisualActive = false;
-        this.reticleCounterplayBreakCooldownMs = Math.max(
-          this.reticleCounterplayBreakCooldownMs,
-          RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
-        );
-      } else if (this.reticleCounterplayBreakCooldownMs > 0 && counterplayBreakDecayMs > 0) {
+        this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
+      } else if (
+        !counterplayCooldownHealed &&
+        this.reticleCounterplayBreakCooldownMs > 0 &&
+        counterplayBreakDecayMs > 0
+      ) {
         this.reticleCounterplayBreakCooldownMs = Math.max(
           0,
           this.reticleCounterplayBreakCooldownMs - counterplayBreakDecayMs,
@@ -35226,6 +35388,15 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (this.aegisDeflectedBoltActiveCount > 0 && controllerStrobeDtMs > 0) {
       this.updateAegisDeflectedBolts(controllerStrobeDtMs, false);
+    }
+    if (
+      !Number.isFinite(this.aegisDeflectedBoltClockMs) ||
+      this.aegisDeflectedBoltClockMs < 0 ||
+      this.aegisDeflectedBoltClockMs > MAX_SAFE_VISUAL_TIME_MS
+    ) {
+      this.sanitizeAegisDeflectedBoltClockOnCorruption();
+    } else if (this.aegisDeflectedBoltClockMs === 0) {
+      this.aegisDeflectedBoltClockMs = 0;
     }
   }
 
@@ -41494,28 +41665,25 @@ export class AshtideScene extends Phaser.Scene {
       if (!wantsCounterplayBreakVisual) {
         if (this.reticleCounterplayBreakVisualActive) {
           this.reticleCounterplayBreakVisualActive = false;
-          const prevBreakCooldown =
-            Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
-            this.reticleCounterplayBreakCooldownMs > 0
-              ? this.reticleCounterplayBreakCooldownMs
-              : 0;
-          this.reticleCounterplayBreakCooldownMs = Math.max(
-            prevBreakCooldown,
-            RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
-          );
+          this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
         }
       } else {
-        const breakCooldown =
-          Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
-          this.reticleCounterplayBreakCooldownMs > 0
-            ? this.reticleCounterplayBreakCooldownMs
-            : 0;
-        if (this.reticleCounterplayBreakVisualActive || breakCooldown <= 0) {
+        const rawBreakCd = this.reticleCounterplayBreakCooldownMs;
+        const breakCdInvalid = isCorruptOrOverCapCooldown(
+          rawBreakCd,
+          RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
+        );
+        if (breakCdInvalid) {
+          this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
+        } else if (rawBreakCd === 0) {
+          this.reticleCounterplayBreakCooldownMs = 0;
+        }
+        if (
+          this.reticleCounterplayBreakVisualActive ||
+          (!breakCdInvalid && this.reticleCounterplayBreakCooldownMs === 0)
+        ) {
           this.reticleCounterplayBreakVisualActive = true;
-          this.reticleCounterplayBreakCooldownMs = Math.max(
-            breakCooldown,
-            RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
-          );
+          this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
           const breakProgress =
             1 - clamp(safeCounterplayBreakMs / RETICLE_COUNTERPLAY_BREAK_BURST_MS, 0, 1);
           const reducedMotion = this.isReducedMotionActive();
@@ -42402,15 +42570,7 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleChamberVisualActive = false;
       if (this.reticleCounterplayBreakVisualActive) {
         this.reticleCounterplayBreakVisualActive = false;
-        const prevBreakCooldown =
-          Number.isFinite(this.reticleCounterplayBreakCooldownMs) &&
-          this.reticleCounterplayBreakCooldownMs > 0
-            ? this.reticleCounterplayBreakCooldownMs
-            : 0;
-        this.reticleCounterplayBreakCooldownMs = Math.max(
-          prevBreakCooldown,
-          RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS,
-        );
+        this.reticleCounterplayBreakCooldownMs = RETICLE_COUNTERPLAY_BREAK_COOLDOWN_MS;
       }
       this.syncReticleThermalVisualBrink(this.reticleThermalScratch, false);
       this.overheatReticleLabel.setVisible(false);
@@ -54450,39 +54610,59 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private sanitizeAegisDeflectedBoltClockOnCorruption(): void {
+    this.aegisDeflectedBoltClockMs = 0;
+    this.aegisDeflectedBoltOnsetCursor = 0;
+    const onsets = this.aegisDeflectedBoltOnsetTimesMs;
+    let allInit = true;
+    for (let i = 0; i < onsets.length; i += 1) {
+      if (onsets[i] !== AEGIS_DEFLECTED_BOLT_ONSET_INIT_MS) {
+        allInit = false;
+        break;
+      }
+    }
+    if (!allInit) {
+      onsets.fill(0);
+    }
+  }
+
   private tryConsumeAegisDeflectedBoltBrightOnset(): boolean {
     const onsets = this.aegisDeflectedBoltOnsetTimesMs;
     const nowMs = this.aegisDeflectedBoltClockMs;
-    if (!Number.isFinite(nowMs)) {
-      this.aegisDeflectedBoltClockMs = 0;
-      for (let i = 0; i < onsets.length; i += 1) {
-        if (!Number.isFinite(onsets[i]!)) {
-          onsets[i] = 0;
-        }
-      }
+    if (!Number.isFinite(nowMs) || nowMs < 0 || nowMs > MAX_SAFE_VISUAL_TIME_MS) {
+      this.sanitizeAegisDeflectedBoltClockOnCorruption();
       return false;
     }
-    let hadNonFiniteSlot = false;
+    const safeNowMs = nowMs === 0 ? 0 : nowMs;
+    if (nowMs === 0) {
+      this.aegisDeflectedBoltClockMs = 0;
+    }
+    let hadInvalidSlot = false;
     for (let i = 0; i < onsets.length; i += 1) {
-      if (!Number.isFinite(onsets[i]!)) {
-        onsets[i] = nowMs;
-        hadNonFiniteSlot = true;
+      const t = onsets[i]!;
+      if (
+        !Number.isFinite(t) ||
+        t > safeNowMs ||
+        (t < 0 && t !== AEGIS_DEFLECTED_BOLT_ONSET_INIT_MS)
+      ) {
+        onsets[i] = safeNowMs;
+        hadInvalidSlot = true;
       }
     }
-    if (hadNonFiniteSlot) {
+    if (hadInvalidSlot) {
       return false;
     }
     const cursor = this.aegisDeflectedBoltOnsetCursor;
     if (!Number.isInteger(cursor) || cursor < 0 || cursor >= onsets.length) {
       this.aegisDeflectedBoltOnsetCursor = 0;
-      onsets.fill(nowMs);
+      onsets.fill(safeNowMs);
       return false;
     }
     const oldestMs = onsets[cursor]!;
-    if (nowMs - oldestMs <= AEGIS_DEFLECTED_BOLT_WINDOW_MS + 1e-6) {
+    if (safeNowMs - oldestMs <= AEGIS_DEFLECTED_BOLT_WINDOW_MS + 1e-6) {
       return false;
     }
-    onsets[cursor] = nowMs;
+    onsets[cursor] = safeNowMs;
     this.aegisDeflectedBoltOnsetCursor = (cursor + 1) % onsets.length;
     return true;
   }
@@ -54505,22 +54685,35 @@ export class AshtideScene extends Phaser.Scene {
     if (slots.length === 0) {
       return false;
     }
+    const rawAegisCd = this.aegisDeflectedBoltBrightCooldownMs;
+    const rawExtAegisLock = this.externalAegisDeflectedBoltBrightLockMs;
+    const aegisCdInvalid = isCorruptOrOverCapCooldown(
+      rawAegisCd,
+      AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
+    );
+    const extAegisLockInvalid = isCorruptOrOverCapCooldown(
+      rawExtAegisLock,
+      AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
+    );
+    if (aegisCdInvalid) {
+      this.aegisDeflectedBoltBrightCooldownMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
+    } else if (rawAegisCd === 0) {
+      this.aegisDeflectedBoltBrightCooldownMs = 0;
+    }
+    if (extAegisLockInvalid) {
+      this.externalAegisDeflectedBoltBrightLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
+    } else if (rawExtAegisLock === 0) {
+      this.externalAegisDeflectedBoltBrightLockMs = 0;
+    }
     const bright =
-      Number.isFinite(this.aegisDeflectedBoltBrightCooldownMs) &&
-      this.aegisDeflectedBoltBrightCooldownMs <= 0 &&
-      Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs) &&
-      this.externalAegisDeflectedBoltBrightLockMs <= 0 &&
+      !aegisCdInvalid &&
+      !extAegisLockInvalid &&
+      this.aegisDeflectedBoltBrightCooldownMs === 0 &&
+      this.externalAegisDeflectedBoltBrightLockMs === 0 &&
       this.tryConsumeAegisDeflectedBoltBrightOnset();
     if (bright) {
       this.aegisDeflectedBoltBrightCooldownMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
       this.notifyCrossPoolBrightBurstOpened('aegis');
-    } else {
-      if (!Number.isFinite(this.aegisDeflectedBoltBrightCooldownMs)) {
-        this.aegisDeflectedBoltBrightCooldownMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
-      }
-      if (!Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs)) {
-        this.externalAegisDeflectedBoltBrightLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
-      }
     }
     let slotIdx = -1;
     if (!bright) {
@@ -54586,8 +54779,14 @@ export class AshtideScene extends Phaser.Scene {
     if (!Number.isFinite(dtMs) || dtMs <= 0) {
       return;
     }
-    if (advanceClock) {
-      this.aegisDeflectedBoltClockMs += dtMs;
+    if (
+      advanceClock &&
+      Number.isFinite(this.aegisDeflectedBoltClockMs) &&
+      this.aegisDeflectedBoltClockMs >= 0 &&
+      this.aegisDeflectedBoltClockMs <= MAX_SAFE_VISUAL_TIME_MS
+    ) {
+      this.aegisDeflectedBoltClockMs =
+        (this.aegisDeflectedBoltClockMs === 0 ? 0 : this.aegisDeflectedBoltClockMs) + dtMs;
     }
     const slots = this.aegisDeflectedBolts;
     let activeCount = 0;
@@ -54609,19 +54808,31 @@ export class AshtideScene extends Phaser.Scene {
           slot.elapsedMs >= AEGIS_DEFLECTED_BOLT_IMPACT_START_MS
         ) {
           slot.impactBrightEvaluated = true;
-          const externalLockValid = Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs);
-          const bossImpactLockValid = Number.isFinite(this.bossExternalAegisImpactLockMs);
-          const canOpenImpactBright =
-            externalLockValid &&
-            this.externalAegisDeflectedBoltBrightLockMs <= 0 &&
-            bossImpactLockValid &&
-            this.bossExternalAegisImpactLockMs <= 0;
-          if (!externalLockValid) {
+          const rawExtLock = this.externalAegisDeflectedBoltBrightLockMs;
+          const rawBossLock = this.bossExternalAegisImpactLockMs;
+          const externalLockInvalid = isCorruptOrOverCapCooldown(
+            rawExtLock,
+            AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
+          );
+          const bossImpactLockInvalid = isCorruptOrOverCapCooldown(
+            rawBossLock,
+            AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
+          );
+          if (externalLockInvalid) {
             this.externalAegisDeflectedBoltBrightLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
+          } else if (rawExtLock === 0) {
+            this.externalAegisDeflectedBoltBrightLockMs = 0;
           }
-          if (!bossImpactLockValid) {
+          if (bossImpactLockInvalid) {
             this.bossExternalAegisImpactLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
+          } else if (rawBossLock === 0) {
+            this.bossExternalAegisImpactLockMs = 0;
           }
+          const canOpenImpactBright =
+            !externalLockInvalid &&
+            !bossImpactLockInvalid &&
+            this.externalAegisDeflectedBoltBrightLockMs === 0 &&
+            this.bossExternalAegisImpactLockMs === 0;
           slot.impactBright =
             canOpenImpactBright && this.tryConsumeAegisDeflectedBoltBrightOnset();
           if (slot.impactBright) {
@@ -54632,6 +54843,14 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     this.aegisDeflectedBoltActiveCount = activeCount;
+    if (
+      advanceClock &&
+      (!Number.isFinite(this.aegisDeflectedBoltClockMs) ||
+        this.aegisDeflectedBoltClockMs < 0 ||
+        this.aegisDeflectedBoltClockMs > MAX_SAFE_VISUAL_TIME_MS)
+    ) {
+      this.sanitizeAegisDeflectedBoltClockOnCorruption();
+    }
   }
 
   private drawAegisDeflectedBolts(fx: Phaser.GameObjects.Graphics, flashVisible: boolean): void {
@@ -54758,19 +54977,31 @@ export class AshtideScene extends Phaser.Scene {
       if (elapsed >= impactStartMs) {
         if (!bolt.impactBrightEvaluated) {
           bolt.impactBrightEvaluated = true;
-          const externalLockValid = Number.isFinite(this.externalAegisDeflectedBoltBrightLockMs);
-          const bossImpactLockValid = Number.isFinite(this.bossExternalAegisImpactLockMs);
-          const canOpenImpactBright =
-            externalLockValid &&
-            this.externalAegisDeflectedBoltBrightLockMs <= 0 &&
-            bossImpactLockValid &&
-            this.bossExternalAegisImpactLockMs <= 0;
-          if (!externalLockValid) {
+          const rawExtLock = this.externalAegisDeflectedBoltBrightLockMs;
+          const rawBossLock = this.bossExternalAegisImpactLockMs;
+          const externalLockInvalid = isCorruptOrOverCapCooldown(
+            rawExtLock,
+            AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
+          );
+          const bossImpactLockInvalid = isCorruptOrOverCapCooldown(
+            rawBossLock,
+            AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS,
+          );
+          if (externalLockInvalid) {
             this.externalAegisDeflectedBoltBrightLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
+          } else if (rawExtLock === 0) {
+            this.externalAegisDeflectedBoltBrightLockMs = 0;
           }
-          if (!bossImpactLockValid) {
+          if (bossImpactLockInvalid) {
             this.bossExternalAegisImpactLockMs = AEGIS_DEFLECTED_BOLT_BRIGHT_COOLDOWN_MS;
+          } else if (rawBossLock === 0) {
+            this.bossExternalAegisImpactLockMs = 0;
           }
+          const canOpenImpactBright =
+            !externalLockInvalid &&
+            !bossImpactLockInvalid &&
+            this.externalAegisDeflectedBoltBrightLockMs === 0 &&
+            this.bossExternalAegisImpactLockMs === 0;
           bolt.impactBright =
             canOpenImpactBright && this.tryConsumeAegisDeflectedBoltBrightOnset();
           if (bolt.impactBright) {
@@ -62498,7 +62729,7 @@ export class AshtideScene extends Phaser.Scene {
   private canTriggerArmoryShowcasePulse(
     cooldownMs = this.armoryShowcasePulseCooldownMs,
   ): boolean {
-    return Number.isFinite(cooldownMs) && cooldownMs <= 0;
+    return Number.isFinite(cooldownMs) && cooldownMs === 0;
   }
 
   private armArmoryShowcasePulseCooldown(): void {
