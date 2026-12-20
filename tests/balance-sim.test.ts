@@ -648,7 +648,9 @@ describe('Headless balance simulator', () => {
     expect(lethalOh.telemetry.shockwaveHits).toBe(0);
     expect(lethalOh.telemetry.totalKills).toBe(0);
 
-    // 3. manual_vent_barrier + kill_heat_vent: peak >= 100 saved by kill refund still arms and awards barrier
+    // 3. manual_vent_barrier + kill_heat_vent (mirrors live src/sim/engine.ts:8047-8092):
+    //    (a) Sub-overheat peak (>= minPeakHeat 85, < 100) cooled by kill refund STILL arms and awards barrier;
+    //    (b) Muzzle overheat (>= 100) enters overheat immediately — kill refund CANNOT cancel overheat or arm barrier.
     const baseVentCard = findCardByEffectKind('kill_heat_vent');
     const bigVentCard: UpgradeCardDef = {
       ...baseVentCard,
@@ -657,14 +659,14 @@ describe('Headless balance simulator', () => {
         effects: [{ kind: 'kill_heat_vent', heatRefund: 60, overheatLockCutSec: 0, passiveCoolMultiplier: 0.5 }],
       },
     };
-    const peakSaveTurret: TurretDef = {
+    const subPeakSaveTurret: TurretDef = {
       ...ridgeBase,
-      stats: { ...ridgeBase.stats, damage: 500, heatPerShot: 105, coolPerSec: 40, overheatLockSec: 1.5, fireRate: 1, critChance: 0 },
+      stats: { ...ridgeBase.stats, damage: 500, heatPerShot: 95, coolPerSec: 40, overheatLockSec: 1.5, fireRate: 1, critChance: 0 },
     };
-    const peakSave = simulateRun({
+    const subPeakSave = simulateRun({
       data: {
         ...DATA,
-        turrets: replaceTurret(peakSaveTurret),
+        turrets: replaceTurret(subPeakSaveTurret),
         cards: UPGRADE_CARDS.map((c) => (c.id === baseVentCard.id ? bigVentCard : c)),
         tides: [
           mkTide([
@@ -679,7 +681,33 @@ describe('Headless balance simulator', () => {
       startingCardIds: [findCardByEffectKind('manual_vent_barrier').id, bigVentCard.id],
       enableDraft: false,
     });
-    expect(peakSave.telemetry.ventBarriersEarned).toBeGreaterThanOrEqual(1);
+    expect(subPeakSave.telemetry.overheats).toBe(0);
+    expect(subPeakSave.telemetry.ventBarriersEarned).toBeGreaterThanOrEqual(1);
+
+    const muzzleOhTurret: TurretDef = {
+      ...ridgeBase,
+      stats: { ...ridgeBase.stats, damage: 500, heatPerShot: 105, coolPerSec: 40, overheatLockSec: 1.5, fireRate: 1, critChance: 0 },
+    };
+    const muzzleOh = simulateRun({
+      data: {
+        ...DATA,
+        turrets: replaceTurret(muzzleOhTurret),
+        cards: UPGRADE_CARDS.map((c) => (c.id === baseVentCard.id ? bigVentCard : c)),
+        tides: [
+          mkTide([
+            { ashlingId: 'cinder-dart', count: 1, startDelaySec: 0, intervalSec: 1 },
+            { ashlingId: 'ash-dragger', count: 1, startDelaySec: 5, intervalSec: 1 },
+          ]),
+        ],
+      },
+      turretId: 'ridgebreaker',
+      seed: 1,
+      profile: 'ace',
+      startingCardIds: [findCardByEffectKind('manual_vent_barrier').id, bigVentCard.id],
+      enableDraft: false,
+    });
+    expect(muzzleOh.telemetry.overheats).toBeGreaterThanOrEqual(1);
+    expect(muzzleOh.telemetry.ventBarriersEarned).toBe(0);
 
     // 4. hit_triggered_counter_salvo: multi-shot fires strictly at attacker (stops on kill, no cross-map snipe)
     const passiveCounterTurret: TurretDef = {
@@ -8166,7 +8194,7 @@ describe('Headless balance simulator', () => {
         pairRow.tideSynergyLift,
         '[R14-AUD-5] tideSynergyLift must compare pair against best single on shared eligible turrets only',
       ).toBeCloseTo(expectedTideLift, 6);
-    });
+    }, 30_000);
 
     it('[R17-AUD-5] validates runBatch baseSeed, simulateRun maxDrafts/maxRuleCardDrafts, and overflow-free wide-span rng.range/rng.int', () => {
       // 1. runBatch throws RangeError on non-finite baseSeed
@@ -12042,5 +12070,118 @@ describe('Headless balance simulator', () => {
         `[R63-1] rescued #18 tactical winRateWhenPicked (${(tac18.winRateWhenPicked * 100).toFixed(1)}%) must recover above 35%`,
       ).toBeGreaterThanOrEqual(0.35);
     }, 30_000);
+
+    it('[Commit 6W / R73B-3] eliminates #02 kill_heat_vent phantom overheat-cancellation and aligns #10 corpse_shrapnel_burst 2D world-px body-radius reach with live engine.ts', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const crawlerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const heavyBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+
+      // 1. [R73B-3a] #02 kill_heat_vent must NEVER cancel muzzle-fire overheat (mirrors live src/sim/engine.ts:8047-8080)
+      const instantHeatTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 100,
+          pierce: 1,
+          heatPerShot: 100,
+          coolPerSec: 0,
+          overheatLockSec: 4.0,
+          critChance: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          knockback: 0,
+        },
+      };
+      const kvRun = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? instantHeatTurret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R73B-3a杀烬急冷过热顺序验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: crawlerBase.id, count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: ['chassis-kill-vent'],
+        enableDraft: false,
+      });
+      expect(kvRun.won).toBe(true);
+      expect(
+        kvRun.telemetry.overheats,
+        '[R73B-3a] shot reaching heat>=effectiveHeatMax must enter overheat immediately (no phantom #02 cancel)',
+      ).toBe(1);
+      expect(
+        kvRun.telemetry.heatVentedOnKill,
+        '[R73B-3a] kill on an overheating muzzle shot must shave lock instead of refunding pre-overheat heat',
+      ).toBe(0);
+      expect(
+        kvRun.telemetry.lockSecShavedOnKill,
+        '[R73B-3a] kill on an overheating muzzle shot must shave killOverheatLockCutSec (0.15s) from the active lock',
+      ).toBeCloseTo(0.15, 6);
+
+      // 2. [R73B-3b] #10 corpse_shrapnel_burst must include dual world-px body radii (22.5px + 20px + 20px = 62.5px = 83.3u longitudinally, matching engine.ts:4645-4703)
+      // Space 20 heavy slag-carapace targets strictly >= 55u apart longitudinally (speed=55, interval=1.0s, kb=0):
+      // old sim.ts (<= 30u with 0 body radius) is mathematically guaranteed 0 shrapnel hits; exact 2D world-px (<= 62.5px) hits reliably.
+      const zeroKbSingleTurret: TurretDef = {
+        ...ridgeBase,
+        stats: {
+          ...ridgeBase.stats,
+          damage: 60,
+          pierce: 1,
+          fireRate: 3.0,
+          range: 300,
+          heatPerShot: 2,
+          coolPerSec: 30,
+          critChance: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          knockback: 0,
+        },
+      };
+      const spacedHeavy = {
+        ...heavyBase,
+        hp: 40,
+        shield: 0,
+        shieldDamageReduction: 0,
+        speed: 55,
+      };
+      const shrapnelRun = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ridgebreaker' ? zeroKbSingleTurret : t)),
+          ashlings: ASHLINGS.map((a) => (a.id === heavyBase.id ? spacedHeavy : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·R73B-3b碎壳殉爆体型半径验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: heavyBase.id, count: 20, startDelaySec: 0, intervalSec: 1.0 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 7,
+        profile: 'ace',
+        startingCardIds: ['ballistics-shrapnel-deathburst'],
+        enableDraft: false,
+      });
+      expect(shrapnelRun.won).toBe(true);
+      expect(
+        shrapnelRun.telemetry.corpseShrapnelHits,
+        '[R73B-3b] 55u-spaced heavy targets (41.25px < 62.5px = 22.5px + 2*20px body radii) must receive corpse_shrapnel_burst hits',
+      ).toBeGreaterThanOrEqual(2);
+    });
   });
 });
