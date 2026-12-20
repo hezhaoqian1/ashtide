@@ -1906,3 +1906,19 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 >    - **`R83-4`（`validate.ts:13151-13198,13281`）**：实时监测 `cross-card cold-bore+manual-vent-barrier:`（`#07 hotThreshold=48% < #16 minPeakHeat=55%` 互斥热窗，`+1`，`engine.ts:7798-7799,8457-8468,8638-8653`）与 `#07 → #16` 悬停反协同推荐（`+1`）；
 >    - **`R83-5`（`validate.ts:13200-13257,13282-13283`）**：实时监测 `cross-card quench-discharge+gearshift-surge:`（`#23 0.70s 0.55×` 慢射覆盖 `#21 0.80s` 脉涌 `87.5%`，`+1`，`cardsExpansion.ts:956-976,3473-3499`）与 `#23 ↔ #21` 双向悬停反协同推荐（`+2`）；
 >    - **60 卡全量 CLI：`0 errors / 157 warnings`**（`17` 核心侧 [`14 card + 1 core + 2 core cardVisualMeta`] + `140` 扩编/跨卡 [`79 cross-card + 57 expansionCard + 1 expansion + 3 exp cardVisualMeta`]，较 `Commit 7F` 155 条：清退 `R80-3` `-3` + 新增 `R83-4/5` `+5` = 精准净增 `+2` 条；非 `cross-card` 大写 `EHP` `0` 条，灰者 ID 零泄漏）。
+
+
+---
+
+## 六十七、Commit 7H（同步 `Core Slice AS` / `Core Slice AT@807df57f` 清退 `R81-1` 与 `R82-1` 过期文案 + 补齐独立只读 `R82-2..5` 全 4 项跨卡与 8 项悬停反协同守卫）
+
+> **背景**：`@tide-core` 已在 **`#741 Core Slice AS`**（闭环我方 `R81-1`：`#47` 同轮多穿复用已提交齐射判定，`src/sim/cardsExpansion.ts:13352-13507`）与 **`#743 Core Slice AT@807df57f`**（闭环我方 `R82-1 [P1]`：`#27` 全源灼烧对活跃火带严格 `Math.max` 去重，`src/sim/cardsExpansion.ts:10469-10474`）全绿合主。本提交严格先红后绿（`RED_7H_DV_EXIT=1` → `core-slice-as 8/8` + `core-slice-at 5/5` + `data-validation 105/105` + `ashlings-expansion 12/12` 全绿），零改动 `src/data/` 与 `sim.ts`（`CORE20 3bff820e` 与 360 局 CLI 比特不变），同步清退 `R81-1`/`R82-1` 并补齐独立只读 **`R82`**（`b164235a`）剩余全部 4 项跨卡守卫与 8 项 `cardVisualMeta.synergyPartnerIds` 悬停反协同守卫：
+> 1. **同步 `Core Slice AS` / `Core Slice AT@807df57f`（`tools/balance/validate.ts:8560,11052-11071`, `tests/data-validation.test.ts:18893-18901`）**：
+>    - 清退已由 `Core Slice AS` 闭环的 `R81-1`（`#47` `same-volley multi-pierce re-evaluation`，`-1`）；
+>    - 同步 `R63-5`（`cross-card kiln-draft+slag-contagion:`）移除已由 `Core Slice AT` 闭环的 `& burn-zone dedup` 过期措辞，保留待闭环的 `2.0s contagion cap` 实时监测。
+> 2. **补齐独立只读 `R82-2..5` 全部 4 项跨卡监测与 6 组对称（8 条实时）悬停反协同守卫（`tools/balance/validate.ts:13245-13525,13552-13557`, `tests/data-validation.test.ts:19366-19590`）**：
+>    - **`R82-2`（`validate.ts:13245-13349,13552`）**：`cross-card emergency-bulkhead+redline-adrenaline:`（`+1`）与 `#53 → #03` 悬停反协同监测（`+1`），按实测触发项精确拼装 `2.50×` 射速截断与无敌中段/`0` 档过热描述，捕获 `#53` 63% 无敌加速被截断却放任 `+79.2%` 单发热 × `0.65×` 散热令全 `5/5` 炮在 `0.72s–0.98s` 无敌期中段过热并破坏 `0` 档零过热（`src/sim/cardsExpansion.ts:10907,10945-10954,10977-11006`）；
+>    - **`R82-3`（`validate.ts:13351-13408,13553`）**：`cross-card cluster-cinderlets+sniper-horizon:`（`+1`）与 `#39 → #12` 悬停反协同监测（`+1`），捕获 `#39` `1.28×` 暴伤封顶 + `0.40s` 冷却/平值上限在 `ridgebreaker`/`ashlance` 触发 `#12 farPierceBonus=+1` 远距多穿时反降 DPS（`src/sim/cardsExpansion.ts:1054,10039-10072`）；
+>    - **`R82-4`（`validate.ts:13410-13470,13554`）**：`cross-card trifurcate-prism+guardrail-bankshot:`（`+1`）与 `#01 → #29` 悬停反协同监测（`+1`），复用 `src/sim/constants.ts` `ROAD_LEFT`/`ROAD_RIGHT` 半宽精确验证 `11.50°` 外束触壁程 `1103.5px > 980px` 射程导致中心瞄准 `0/3` 反弹、全轮吃 `72%` 未反弹税（`src/sim/cardsExpansion.ts:4877-4888`）；
+>    - **`R82-5`（`validate.ts:13472-13525,13555-13557`）**：`cross-card pain-shackle+arc-tax:`（`+1`）与 `#48→#42`、`#43↔#42/#56` 悬停反协同监测（`+5`），捕获零相互触发及 `handlePainShackleMainHit`（`src/sim/cardsExpansion.ts:6149-6151`）仅还原 `#43` `0.98×` 税而漏偿 `#42/#56` `0.92×` 税（传递 `-8.0%/-15.4%`）及 `#48` `handleStormPylonSurgeOnKill`（`src/sim/cardsExpansion.ts:11365-11520`）零联动；
+>    - **60 卡全量 CLI：`0 errors / 168 warnings`**（`18` 核心侧 [`15 card + 1 core + 2 core cardVisualMeta`] + `150` 扩编/跨卡 [`83 cross-card + 63 expansionCard + 1 expansion + 3 exp cardVisualMeta`]，较 `Commit 7G` 157 条：清退 `R81-1` `-1` + 新增 `R82-2..5` 4 项跨卡 `+4` + 8 条悬停反协同 `+8` [`+1` 核心 `#01→#29` + `+7` 扩编] = 精准净增 `+11` 条；非 `cross-card` 大写 `EHP` `0` 条，灰者 ID 零泄漏）。
