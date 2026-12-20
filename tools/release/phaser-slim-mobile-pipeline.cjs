@@ -25,14 +25,14 @@ var WebGLPipeline = require('phaser/src/renderer/webgl/WebGLPipeline.js');
 
 function toSingle (src)
 {
-    return src.replace('MULTI_', 'SINGLE_').replace('varying float outTexId;\n', '');
+    return src.replace('MULTI_', 'SINGLE_').replace(/varying float outTexId;\n?/, '');
 }
 
 var ShaderSourceFS = toSingle(MultiFS)
     .replace('[%count%]', '')
-    .replace(';\n    %forloop%', ' = texture2D(uMainSampler, outTexCoord);');
+    .replace(/;\s*%forloop%/, ' = texture2D(uMainSampler, outTexCoord);');
 
-var ShaderSourceVS = toSingle(MultiVS).replace('    outTexId = inTexId;\n', '');
+var ShaderSourceVS = toSingle(MultiVS).replace(/ *outTexId ?= ?inTexId;\n?/, '');
 
 var MobilePipeline = new Class({
 
