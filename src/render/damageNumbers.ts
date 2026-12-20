@@ -3832,22 +3832,7 @@ export class DamageNumberPool {
       entityAnchor !== null &&
       this.isPlacedDirectlyBelowEntity(bestX, bestY, halfW, halfH, risePx, entityAnchor);
 
-    if (
-      checkSoftAvoid &&
-      bestBodyArea > 1e-4 &&
-      this.hasSeededSoftFb &&
-      isBetterSoftAvoidPathCandidate(
-        this.seededSoftFbT0BodyArea,
-        this.seededSoftFbBodyArea,
-        this.seededSoftFbScore,
-        this.seededSoftFbDistSq,
-        bestT0BodyArea,
-        bestBodyArea,
-        bestSoftScore,
-        bestDistSq,
-        true,
-      )
-    ) {
+    if (checkSoftAvoid && bestBodyArea > 1e-4) {
       this.considerSeededSoftFallback(
         bestX,
         bestY,
@@ -4739,6 +4724,7 @@ export class DamageNumberPool {
     canFitBelow: boolean,
     belowCorridorY: number,
     ownTargetId: string | null = null,
+    avoidPaddedBossSilhouette = false,
   ): boolean {
     const minX = safeRect.minX;
     const maxX = safeRect.maxX;
@@ -4884,7 +4870,9 @@ export class DamageNumberPool {
         if (
           !isLargeBoss &&
           this.bossSilhouetteActive &&
-          this.overlapsBossSilhouetteStrict(px, py, halfW, halfH)
+          (avoidPaddedBossSilhouette
+            ? this.overlapsPaddedBossSilhouette(px, py, halfW, halfH)
+            : this.overlapsBossSilhouetteStrict(px, py, halfW, halfH))
         ) {
           continue;
         }
@@ -5023,7 +5011,9 @@ export class DamageNumberPool {
         !(
           !isLargeBoss &&
           this.bossSilhouetteActive &&
-          this.overlapsBossSilhouetteStrict(px, py, halfW, halfH)
+          (avoidPaddedBossSilhouette
+            ? this.overlapsPaddedBossSilhouette(px, py, halfW, halfH)
+            : this.overlapsBossSilhouetteStrict(px, py, halfW, halfH))
         )
       ) {
         if (this.overlapsNonBossFlippedBar(px, py, halfW, halfH)) {
@@ -5183,7 +5173,9 @@ export class DamageNumberPool {
           if (
             !isLargeBoss &&
             this.bossSilhouetteActive &&
-            this.overlapsBossSilhouetteStrict(px, py, halfW, halfH)
+            (avoidPaddedBossSilhouette
+              ? this.overlapsPaddedBossSilhouette(px, py, halfW, halfH)
+              : this.overlapsBossSilhouetteStrict(px, py, halfW, halfH))
           ) {
             continue;
           }
@@ -5605,6 +5597,12 @@ export class DamageNumberPool {
         if (microSoftOk) {
           finalX = candX;
           finalY = candY;
+          if (checkSoftAvoid) {
+            const pathScratch = this.softAvoidPathScratch;
+            bestT0BodyArea = pathScratch.t0BodyArea;
+            bestBodyArea = pathScratch.bodyArea;
+            bestSoftScore = pathScratch.score;
+          }
         }
       }
     }
@@ -5625,22 +5623,7 @@ export class DamageNumberPool {
       entityAnchor !== null &&
       this.isPlacedDirectlyBelowEntity(finalX, finalY, halfW, halfH, risePx, entityAnchor);
 
-    if (
-      checkSoftAvoid &&
-      bestBodyArea > 1e-4 &&
-      this.hasSeededSoftFb &&
-      isBetterSoftAvoidPathCandidate(
-        this.seededSoftFbT0BodyArea,
-        this.seededSoftFbBodyArea,
-        this.seededSoftFbScore,
-        this.seededSoftFbDistSq,
-        bestT0BodyArea,
-        bestBodyArea,
-        bestSoftScore,
-        bestScore,
-        true,
-      )
-    ) {
+    if (checkSoftAvoid && bestBodyArea > 1e-4) {
       const sdx = finalX - clampedOrigX;
       const sdy = finalY - clampedOrigY;
       this.considerSeededSoftFallback(
@@ -6123,6 +6106,7 @@ export class DamageNumberPool {
       }
     }
 
+    let bossSilhouetteDodgeDeferred = false;
     if (
       avoidBossSilhouette &&
       this.overlapsPaddedBossSilhouette(initialX, initialY, halfW, halfH)
@@ -6168,6 +6152,8 @@ export class DamageNumberPool {
         )
       ) {
         return this.resolvePosScratch;
+      } else if (this.nonBossSoftAvoidCount > 0) {
+        bossSilhouetteDodgeDeferred = true;
       }
     }
 
@@ -6179,7 +6165,12 @@ export class DamageNumberPool {
       halfW,
       halfH,
     );
-    if (initialOverlapsFlippedBar && !initialOverlapsEntity && !initialOverlapsBossSilhouette) {
+    if (
+      initialOverlapsFlippedBar &&
+      !initialOverlapsEntity &&
+      !initialOverlapsBossSilhouette &&
+      !bossSilhouetteDodgeDeferred
+    ) {
       if (
         !this.overlapsNonBossFlippedBar(anchorX, anchorY, halfW, halfH) &&
         !(avoidCorridor && this.overlapsCorridor(anchorX, anchorY, halfW, halfH)) &&
@@ -6233,6 +6224,7 @@ export class DamageNumberPool {
     if (
       !initialOverlapsEntity &&
       !initialOverlapsBossSilhouette &&
+      !bossSilhouetteDodgeDeferred &&
       !initialOverlapsFlippedBar &&
       (packedCount === 0 || !this.hasPackedOverlapFast(initialX, initialY))
     ) {
@@ -6401,7 +6393,12 @@ export class DamageNumberPool {
         if (avoidCorridor && this.overlapsCorridor(tx, ty, halfW, halfH)) {
           continue;
         }
-        if (avoidBossSilhouette && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+        if (
+          avoidBossSilhouette &&
+          (bossSilhouetteDodgeDeferred
+            ? this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)
+            : this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH))
+        ) {
           continue;
         }
         if (
@@ -6569,6 +6566,7 @@ export class DamageNumberPool {
           canFitBelow,
           belowCorridorY,
           ownTargetId,
+          bossSilhouetteDodgeDeferred,
         )
       ) {
         return this.resolvePosScratch;
@@ -6618,7 +6616,12 @@ export class DamageNumberPool {
         ringBaseY = belowCorridorY;
       }
     }
-    if (avoidBossSilhouette && this.overlapsBossSilhouetteStrict(ringBaseX, ringBaseY, halfW, halfH)) {
+    if (
+      avoidBossSilhouette &&
+      (bossSilhouetteDodgeDeferred
+        ? this.overlapsPaddedBossSilhouette(ringBaseX, ringBaseY, halfW, halfH)
+        : this.overlapsBossSilhouetteStrict(ringBaseX, ringBaseY, halfW, halfH))
+    ) {
       const projBossX = this.projectOutsideBossSilhouetteX(
         ringBaseX,
         halfW,
@@ -6744,7 +6747,12 @@ export class DamageNumberPool {
             if (this.hasPackedOverlapFast(tx, ty)) {
               continue;
             }
-            if (avoidBossSilhouette && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+            if (
+              avoidBossSilhouette &&
+              (bossSilhouetteDodgeDeferred
+                ? this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)
+                : this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH))
+            ) {
               if (!hasBossSilhouetteFallback) {
                 hasBossSilhouetteFallback = true;
                 bossSilhouetteFallbackX = tx;
@@ -7116,7 +7124,12 @@ export class DamageNumberPool {
           const pruneFineByDist =
             !checkFineSoft || (fineBestBodyArea <= 1e-4 && fineBestSoftScore <= 1e-4);
           if ((!pruneFineByDist || distSq < fineBestDistSq) && !this.hasPackedOverlapFast(tx, ty)) {
-            if (avoidBossSilhouette && this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH)) {
+            if (
+              avoidBossSilhouette &&
+              (bossSilhouetteDodgeDeferred
+                ? this.overlapsPaddedBossSilhouette(tx, ty, halfW, halfH)
+                : this.overlapsBossSilhouetteStrict(tx, ty, halfW, halfH))
+            ) {
               if (!hasBossSilhouetteFallback) {
                 hasBossSilhouetteFallback = true;
                 bossSilhouetteFallbackX = tx;
