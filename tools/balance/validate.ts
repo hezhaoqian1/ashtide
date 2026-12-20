@@ -12659,63 +12659,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       }
     }
 
-    // [Commit 7C / R79-1] Cross-card #12 active farPierceBonus >= 1 + #33 terminal_pierce_execution non-kill double terminal crit (engine.ts:11875-12024)
-    for (const lrCard of combinedCards) {
-      if (
-        lrCard === null ||
-        typeof lrCard !== 'object' ||
-        lrCard.draftPolicy === null ||
-        typeof lrCard.draftPolicy !== 'object' ||
-        !Array.isArray(lrCard.ruleHook?.effects)
-      ) {
-        continue;
-      }
-      let farBonus791 = 0;
-      for (const e of lrCard.ruleHook.effects) {
-        if (e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'long_range_acceleration') {
-          const rb = (e as unknown as Record<string, unknown>).farPierceBonus;
-          if (typeof rb === 'number' && Number.isFinite(rb) && Math.floor(rb) >= 1) {
-            farBonus791 += Math.floor(rb);
-          }
-        }
-      }
-      if (farBonus791 < 1) continue;
-      const lrExcl791 = new Set<string>(
-        Array.isArray(lrCard.draftPolicy.excludedTurrets) ? lrCard.draftPolicy.excludedTurrets : [],
-      );
-      for (const termCard of combinedCards) {
-        if (
-          termCard === null ||
-          typeof termCard !== 'object' ||
-          termCard.id === lrCard.id ||
-          termCard.draftPolicy === null ||
-          typeof termCard.draftPolicy !== 'object' ||
-          !Array.isArray(termCard.ruleHook?.effects) ||
-          !canCoDraft(lrCard, termCard)
-        ) {
-          continue;
-        }
-        const hasGuaranteedTerm = termCard.ruleHook.effects.some(
-          (e) =>
-            e !== null &&
-            typeof e === 'object' &&
-            (e as unknown as Record<string, unknown>).kind === 'terminal_pierce_execution' &&
-            (e as unknown as Record<string, unknown>).terminalGuaranteedCrit === true,
-        );
-        if (!hasGuaranteedTerm) continue;
-        const termExcl791 = new Set<string>(
-          Array.isArray(termCard.draftPolicy.excludedTurrets) ? termCard.draftPolicy.excludedTurrets : [],
-        );
-        const sharedTurrets791 = bundle.turrets
-          .filter((t) => !lrExcl791.has(t.id) && !termExcl791.has(t.id))
-          .map((t) => t.id);
-        if (sharedTurrets791.length > 0) {
-          warnings.push(
-            `cross-card sniper-far-pierce+terminal-double-crit: ${lrCard.id} farPierceBonus (+${farBonus791}) + ${termCard.id} triggers 2x non-kill 135% guaranteed terminal crits on one shot via engine.ts:11875-12024 on [${sharedTurrets791.join(', ')}]`,
-          );
-        }
-      }
-    }
+    // [Commit 7F / Core Slice AQ@998ccb5a Sync]
+    // - R79-1 resolved (Core Slice AQ): canProjectileTriggerTerminalExecution / recordProjectileTerminalExecution (engine.ts:9701-9719,11933-11941) cap linear #12+#33 to 1 non-kill terminal crit.
+    // - R79-4 resolved (Core Slice AQ): engine.ts:22083-22116 removes !attackBlockedByAegis so ready #13 blocks only contact breach while #41 26-dmg blast still lands separately.
 
     // [Commit 7C / R79-2] Cross-card #60 gravity_barricade_rig + #34 rail_corridor_protocol_tide collapsing both rails <60px and shutting off 12% mutual DR while barricades stay alive
     for (const barCard of combinedCards) {
@@ -12759,50 +12705,6 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (sharedTurrets792.length > 0) {
           warnings.push(
             `cross-card barricade+rail-corridor-dr-collapse: co-draftable ${barCard.id} pulls living wing enemies past barricades into centerX=270 (dx=31.4px < 60px), shutting off ${railCard.id} ${(railEff.mutualDamageReduction * 100).toFixed(0)}% mutual DR on [${sharedTurrets792.join(', ')}] (cardsExpansion.ts:12055-12068,12650,12786)`,
-          );
-        }
-      }
-    }
-
-    // [Commit 7C / R79-4] Cross-card #41 volatile_ashfall_tide + #13 regenerating_aegis_plate breach double-hit (contact+26) vs single-Aegis 0-damage swallow (engine.ts:21973-22051)
-    for (const volCard of combinedCards) {
-      if (
-        volCard === null ||
-        typeof volCard !== 'object' ||
-        volCard.draftPolicy === null ||
-        typeof volCard.draftPolicy !== 'object' ||
-        !Array.isArray(volCard.ruleHook?.effects)
-      ) {
-        continue;
-      }
-      const volEff = volCard.ruleHook.effects.find(
-        (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'volatile_ashfall_tide',
-      ) as unknown as Record<string, unknown> | undefined;
-      if (!volEff || !isFiniteNum(volEff.nearBlastTurretDamage) || volEff.nearBlastTurretDamage <= 0) continue;
-      const volExcl = new Set<string>(
-        Array.isArray(volCard.draftPolicy.excludedTurrets) ? volCard.draftPolicy.excludedTurrets : [],
-      );
-      for (const aegisCard of combinedCards) {
-        if (
-          aegisCard === null ||
-          typeof aegisCard !== 'object' ||
-          aegisCard.id === volCard.id ||
-          aegisCard.draftPolicy === null ||
-          typeof aegisCard.draftPolicy !== 'object' ||
-          !Array.isArray(aegisCard.ruleHook?.effects) ||
-          !canCoDraft(volCard, aegisCard) ||
-          !aegisCard.ruleHook.effects.some(
-            (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'regenerating_aegis_plate',
-          )
-        ) {
-          continue;
-        }
-        const aegisExcl = new Set<string>(
-          Array.isArray(aegisCard.draftPolicy.excludedTurrets) ? aegisCard.draftPolicy.excludedTurrets : [],
-        );
-        if (bundle.turrets.some((t) => !volExcl.has(t.id) && !aegisExcl.has(t.id))) {
-          warnings.push(
-            `cross-card volatile-ashfall+aegis-double-hit: ${volCard.id} breach double-hits turret (contactDamage+${volEff.nearBlastTurretDamage}=44-55 vs copy ${volEff.nearBlastTurretDamage}) while single ${aegisCard.id} plate swallows both hits for 0 (engine.ts:21973-22051)`,
           );
         }
       }
