@@ -650,8 +650,14 @@ describe('R20 Strict 5-Class Audit Regressions (Findings 1, 2, 3, 4, 5A, 5B)', (
     // Structural/algorithmic complexity guards: spatial-grid lookup for mortar/hover-blade
     // and union bounding-box prefilter for burn-zone stepping (zero O(P*N) / O(Z*N) regressions).
     const engineSrc = readFileSync('src/sim/engine.ts', 'utf8');
-    expect(engineSrc.includes('hoverTargetsScratch.length = 0;')).toBe(true);
-    expect(engineSrc.includes('burnZoneTargetsScratch.length = 0;')).toBe(true);
+    expect(
+      engineSrc.includes('hoverTargetsScratch.length = 0;') ||
+        engineSrc.includes('clearScratchArray(hoverTargetsScratch);'),
+    ).toBe(true);
+    expect(
+      engineSrc.includes('burnZoneTargetsScratch.length = 0;') ||
+        engineSrc.includes('clearScratchArray(burnZoneTargetsScratch);'),
+    ).toBe(true);
     expect(engineSrc.includes('let zMinX = Number.POSITIVE_INFINITY;')).toBe(true);
 
     // Warm up JIT once, then verify determinism, active combat invariants, and CI/GC-safe ceiling (< 50ms/tick)

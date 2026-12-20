@@ -636,4 +636,75 @@ describe('Core Slice AZ: zero-GC hot-tick stepSim & scratch isolation', () => {
     expect(parsed.total).toBe(50);
     expect(parsed.surviving).toBe(0);
   }, 30_000);
+
+  it('R2 hardening: preserves raw stepSim return arrays across subsequent ticks, clears stepEventsScratch after mid-tick throw, and self-heals negative turret recoil', () => {
+    // 1. Negative recoil self-heals to 0 in a single idle tick (AZ-R1-3 parity)
+    const recoilState = buildScenarioState(99400, 0, 0);
+    recoilState.turret.recoil = -5;
+    stepSim(recoilState, {
+      aimX: TURRET_X,
+      aimY: 220,
+      holdFire: false,
+      throttleTier: 1,
+    });
+    expect(recoilState.turret.recoil).toBe(0);
+
+    // 2. Subsequent zero-event & non-empty ticks MUST NOT mutate or clear previously returned rawEv1
+    const state = buildScenarioState(99401, 1, 0);
+    const target = state.ashers[0]!;
+    const rawEv1 = stepSim(state, {
+      aimX: target.x,
+      aimY: target.y,
+      holdFire: true,
+      throttleTier: 1,
+    });
+    expect(rawEv1.length).toBeGreaterThan(0);
+    const ev1Snapshot = JSON.stringify(rawEv1);
+
+    const rawEv2 = stepSim(state, {
+      aimX: target.x,
+      aimY: target.y,
+      holdFire: false,
+      throttleTier: 1,
+    });
+    const rawEv3 = stepSim(state, {
+      aimX: target.x,
+      aimY: target.y,
+      holdFire: true,
+      throttleTier: 1,
+    });
+    expect(JSON.stringify(rawEv1)).toBe(ev1Snapshot);
+    expect(rawEv1).not.toBe(rawEv2);
+    expect(rawEv1).not.toBe(rawEv3);
+
+    // 3. Mid-tick throw after emitting a shot event MUST clear stepEventsScratch so next idle tick returns 0 events
+    const faultState = buildScenarioState(99402, 2, 0);
+    const throwingFaultAsher = faultState.ashers[1]!;
+    Object.defineProperty(throwingFaultAsher, 'stopRange', {
+      get() {
+        throw new Error('simulated mid-step event-leak fault');
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    expect(() =>
+      stepSim(faultState, {
+        aimX: faultState.ashers[0]!.x,
+        aimY: faultState.ashers[0]!.y,
+        holdFire: true,
+        throttleTier: 1,
+      }),
+    ).toThrow('simulated mid-step event-leak fault');
+    // Confirm the turret actually fired (pushing a 'shot' event into stepEventsScratch) before the throw
+    expect(faultState.turret.shotsFired).toBeGreaterThan(0);
+
+    const cleanIdleState = buildScenarioState(99403, 1, 0);
+    const nextEvents = stepSim(cleanIdleState, {
+      aimX: TURRET_X,
+      aimY: 220,
+      holdFire: false,
+      throttleTier: 1,
+    });
+    expect(nextEvents).toEqual([]);
+  });
 });

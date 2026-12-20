@@ -24652,7 +24652,7 @@ export function stepSim(
   try {
     beginKbTickAnchorScope(state);
     beginRailCorridorDrScope(state);
-    if (state.turret.recoil > 0) {
+    if (state.turret.recoil !== 0) {
       state.turret.recoil = Math.max(0, state.turret.recoil - FIXED_DT * 9);
     }
     clearScratchArray(stepRuleBossesScratch);
