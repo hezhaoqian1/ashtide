@@ -1373,6 +1373,7 @@ export class ProceduralSoundEngine {
   private frnHits = 0;
   private grvHits = 0;
   private vabHits = 0;
+  private smnHits = 0;
 
   private isUnlocked = false;
   private unlTok = 0;
@@ -1620,14 +1621,14 @@ export class ProceduralSoundEngine {
     bv: new Array<number>(7).fill(0),
     bx: new Array<number>(7).fill(Number.NaN),
     bxv: new Array<number>(7).fill(Number.NaN),
-    rh: new Array<number>(8).fill(0),
-    rc: new Array<number>(8).fill(0),
-    rfv: new Array<number>(8).fill(Number.NaN),
-    rfvc: new Array<number>(8).fill(-1),
-    rfvr: new Array<number>(8).fill(-2),
-    rx: new Array<number>(8).fill(Number.NaN),
-    rxc: new Array<number>(8).fill(-1),
-    rxr: new Array<number>(8).fill(-2),
+    rh: new Array<number>(10).fill(0),
+    rc: new Array<number>(10).fill(0),
+    rfv: new Array<number>(10).fill(Number.NaN),
+    rfvc: new Array<number>(10).fill(-1),
+    rfvr: new Array<number>(10).fill(-2),
+    rx: new Array<number>(10).fill(Number.NaN),
+    rxc: new Array<number>(10).fill(-1),
+    rxr: new Array<number>(10).fill(-2),
     dh: [0, 0],
     dk: [undefined, undefined],
     dx: [Number.NaN, Number.NaN],
@@ -2192,7 +2193,7 @@ export class ProceduralSoundEngine {
     for (let k = 0; k < 7; k += 1) {
       sc.bh[k] = 0;
     }
-    for (let k = 0; k < 8; k += 1) {
+    for (let k = 0; k < 10; k += 1) {
       sc.rh[k] = 0;
     }
     sc.dh[0] = 0;
@@ -2210,10 +2211,6 @@ export class ProceduralSoundEngine {
     let painShackleXCount = 0;
     let hasShieldDischarge = false;
     let maxShieldSpent = 0;
-    let hasSlagMineDetonate = false;
-    let slagMineEmpowered = false;
-    let slagMineX = Number.NaN;
-    let slagMineEmpoweredX = Number.NaN;
     let hasEmergencyBulkhead = false;
     let maxEmergencyBulkheadInvulnTicks = 0;
     let maxSlagContagionChainDepth = 0;
@@ -2772,20 +2769,17 @@ export class ProceduralSoundEngine {
           case 'capacitor_strike':
             coalesceSlot(sc, 2, event.hopCount, event.x);
             break;
-          case 'slag_mine_detonate':
-            if (!hasSlagMineDetonate) {
-              hasSlagMineDetonate = true;
-              slagMineX = event.x;
-            } else if (!isFiniteNum(slagMineX) && isFiniteNum(event.x)) {
-              slagMineX = event.x;
-            }
-            if (event.empowered === true) {
-              slagMineEmpowered = true;
-              if (!isFiniteNum(slagMineEmpoweredX) && isFiniteNum(event.x)) {
-                slagMineEmpoweredX = event.x;
-              }
-            }
+          case 'slag_mine_detonate': {
+            const smnX = typeof event.x === 'number' ? event.x : Number.NaN;
+            const smnHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount >= 5
+                ? Math.min(8, Math.trunc(event.hitCount))
+                : 0;
+            coalesceRankedSlot(sc, event.empowered === true ? 8 : 9, smnHitCount, 0, 0, smnX);
             break;
+          }
           case 'cinderlet_detonate':
             coalesceSlot(sc, 3, event.hitCount, event.x);
             break;
@@ -3040,9 +3034,19 @@ export class ProceduralSoundEngine {
         this.x(bx[0]!);
         this.playEmberDetonate(bv[0]!);
       }
-      if (hasSlagMineDetonate) {
-        this.x(isFiniteNum(slagMineEmpoweredX) ? slagMineEmpoweredX : slagMineX);
-        this.playSlagMineDetonate(slagMineEmpowered);
+      if (rh[8] !== 0 || rh[9] !== 0) {
+        const hasSmnEmp = rh[8] !== 0;
+        const hasSmnNorm = rh[9] !== 0;
+        const chosenX = hasSmnEmp
+          ? isFiniteNum(rx[8]!)
+            ? rx[8]!
+            : hasSmnNorm
+              ? rx[9]!
+              : Number.NaN
+          : rx[9]!;
+        this.x(chosenX);
+        this.smnHits = hasSmnEmp ? rc[8]! : rc[9]!;
+        this.playSlagMineDetonate(hasSmnEmp);
       }
       if (bh[3] !== 0) {
         this.x(bx[3]!);
@@ -3142,6 +3146,7 @@ export class ProceduralSoundEngine {
       this.frnHits = 0;
       this.grvHits = 0;
       this.vabHits = 0;
+      this.smnHits = 0;
       this.z();
     }
   }
@@ -6100,6 +6105,8 @@ export class ProceduralSoundEngine {
   }
 
   playSlagMineDetonate(empowered?: boolean): boolean {
+    const rawHits = this.smnHits;
+    this.smnHits = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -6130,6 +6137,33 @@ export class ProceduralSoundEngine {
     putNoise(s, 0, N_WHITE, 0.026, 0.001, 0.11, F_HP, 3400 * pitch, 0, 2.2);
     // Dirty mid-low slag shrapnel crunch wash (+16ms pink bandpass 840 -> 220 Hz)
     putNoise(s, 1, N_PINK, isEmpowered ? 0.195 : 0.16, 0.002, isEmpowered ? 0.17 : 0.14, F_BP, 840, 220, 1.4, pitch, 0.016);
+
+    const hasCluster = typeof rawHits === 'number' && isFiniteNum(rawHits) && rawHits >= 5;
+    if (hasCluster) {
+      const clusterNorm = (Math.min(8, Math.trunc(rawHits)) - 5) / 3;
+      // Staggered (+24ms) shrapnel molten-bell overtone resonance for large clusters (5..8+)
+      putFilteredTone(
+        s,
+        isEmpowered ? 3 : 2,
+        T_TRI,
+        isEmpowered ? 2280 + clusterNorm * 320 : 1440 + clusterNorm * 240,
+        isEmpowered ? 1620 + clusterNorm * 220 : 980 + clusterNorm * 160,
+        isEmpowered ? 0.148 + clusterNorm * 0.024 : 0.122 + clusterNorm * 0.022,
+        0.001,
+        (isEmpowered ? 0.082 : 0.088) + clusterNorm * 0.026,
+        F_BP,
+        isEmpowered ? 2620 + clusterNorm * 380 : 1780 + clusterNorm * 300,
+        isEmpowered ? 1740 + clusterNorm * 240 : 1120 + clusterNorm * 180,
+        4.6 + clusterNorm * 0.9,
+        pitch,
+        0.024,
+      );
+      return this.renderVoice(
+        isEmpowered ? s.t[4] : s.t[3],
+        s.n[2],
+        slot,
+      );
+    }
 
     return this.renderVoice(
       isEmpowered ? s.t[3] : s.t[2],
@@ -7071,6 +7105,7 @@ export class ProceduralSoundEngine {
     this.frnHits = 0;
     this.grvHits = 0;
     this.vabHits = 0;
+    this.smnHits = 0;
     this.musicHeavyDuckUntilSec = 0;
     this.dckRaw = 0;
     this.stopAllVoices();
@@ -7093,6 +7128,7 @@ export class ProceduralSoundEngine {
     this.frnHits = 0;
     this.grvHits = 0;
     this.vabHits = 0;
+    this.smnHits = 0;
     this.clrPrev();
 
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
@@ -7276,22 +7312,44 @@ export class ProceduralSoundEngine {
   }
 
   private sampleCurrentMasterGain(now: number): number {
-    if (now <= this.rmpT0) {
-      return this.rmpG0;
-    }
+    const fallback = clamp01(this.effGain());
     if (
-      now >= this.rmpT1 ||
-      this.rmpT1 <= this.rmpT0
+      !isFiniteNum(this.rmpG0) ||
+      !isFiniteNum(this.rmpG1) ||
+      !isFiniteNum(this.rmpT0) ||
+      !isFiniteNum(this.rmpT1)
     ) {
-      return this.rmpG1;
+      const anchor = sanitizeAudioTimeSec(now, MAX_SAFE_AUDIO_TIME_SEC);
+      this.rmpT0 = anchor;
+      this.rmpT1 = anchor;
+      this.rmpG0 = fallback;
+      this.rmpG1 = fallback;
+      return fallback;
     }
-    const progress =
-      (now - this.rmpT0) /
-      (this.rmpT1 - this.rmpT0);
-    return clamp01(
-      this.rmpG0 +
-        (this.rmpG1 - this.rmpG0) * progress,
-    );
+    const g0 = clamp01(this.rmpG0);
+    const g1 = clamp01(this.rmpG1);
+    if (g0 !== this.rmpG0) {
+      this.rmpG0 = g0;
+    }
+    if (g1 !== this.rmpG1) {
+      this.rmpG1 = g1;
+    }
+    if (!isFiniteNum(now)) {
+      return fallback;
+    }
+    if (now <= this.rmpT0) {
+      return g0;
+    }
+    if (now >= this.rmpT1 || this.rmpT1 <= this.rmpT0) {
+      return g1;
+    }
+    const span = this.rmpT1 - this.rmpT0;
+    if (!isFiniteNum(span) || span <= 0) {
+      return fallback;
+    }
+    const progress = (now - this.rmpT0) / span;
+    const interpolated = g0 + (g1 - g0) * progress;
+    return isFiniteNum(interpolated) ? clamp01(interpolated) : fallback;
   }
 
   private applyMasterGainRamp(): void {
@@ -7300,7 +7358,7 @@ export class ProceduralSoundEngine {
     }
     const now = this.safeNow();
     this.syncAudioClock(now, false);
-    const target = this.effGain();
+    const target = clamp01(this.effGain());
 
     if (this.ctx.state !== 'running') {
       try {
@@ -7965,29 +8023,40 @@ export class ProceduralSoundEngine {
   }
 
   private syncAudioClock(nowSec: number, reanchorMasterGain = true): void {
-    if (nowSec < this.lastObservedTimeSec) {
-      this.lastObservedTimeSec = nowSec;
+    const safeNow = sanitizeAudioTimeSec(nowSec, MAX_SAFE_AUDIO_TIME_SEC);
+    if (
+      !isFiniteNum(this.lastObservedTimeSec) ||
+      this.lastObservedTimeSec < 0 ||
+      this.lastObservedTimeSec > MAX_SAFE_AUDIO_TIME_SEC
+    ) {
+      this.lastObservedTimeSec = safeNow;
+      return;
+    }
+    if (safeNow < this.lastObservedTimeSec) {
+      this.lastObservedTimeSec = safeNow;
       this.lastPlayedMs.clear();
       this.lastBunkerAlertTier = 0;
       this.musicHeavyDuckUntilSec = 0;
       this.dckRaw = 0;
-      this.rmpT0 = nowSec;
-      this.rmpT1 = nowSec;
+      this.rmpT0 = safeNow;
+      this.rmpT1 = safeNow;
       if (reanchorMasterGain) {
-        const settledGain = this.effGain();
+        const settledGain = clamp01(this.effGain());
         this.rmpG0 = settledGain;
         this.rmpG1 = settledGain;
         if (this.masterGain !== null && this.ctx !== null && this.ctx.state !== 'closed') {
           try {
-            this.masterGain.gain.cancelScheduledValues(nowSec);
-            this.masterGain.gain.setValueAtTime(settledGain, nowSec);
+            this.masterGain.gain.cancelScheduledValues(safeNow);
+            this.masterGain.gain.setValueAtTime(settledGain, safeNow);
             this.masterGain.gain.value = settledGain;
           } catch {
             // Ignore scheduling errors on closed or invalid audio context state.
           }
         }
       } else {
-        this.rmpG0 = this.rmpG1;
+        const safeG1 = isFiniteNum(this.rmpG1) ? clamp01(this.rmpG1) : clamp01(this.effGain());
+        this.rmpG0 = safeG1;
+        this.rmpG1 = safeG1;
       }
       const fading = this.fadingVoiceHandles;
       for (let i = fading.length - 1; i >= 0; i -= 1) {
@@ -7997,10 +8066,10 @@ export class ProceduralSoundEngine {
         }
       }
       fading.length = 0;
-      this.pruneExpiredVoices(nowSec);
+      this.pruneExpiredVoices(safeNow);
       return;
     }
-    this.lastObservedTimeSec = nowSec;
+    this.lastObservedTimeSec = safeNow;
   }
 
   private addPan(
@@ -8688,7 +8757,12 @@ export class ProceduralSoundEngine {
     if (throttleMs > 0) {
       this.lastPlayedMs.set(throttleKey, nowMs);
     }
-    if (nowSec < this.lastObservedTimeSec) {
+    if (
+      !isFiniteNum(this.lastObservedTimeSec) ||
+      this.lastObservedTimeSec < 0 ||
+      this.lastObservedTimeSec > MAX_SAFE_AUDIO_TIME_SEC ||
+      nowSec < this.lastObservedTimeSec
+    ) {
       this.lastObservedTimeSec = nowSec;
     }
 
@@ -8718,11 +8792,27 @@ export class ProceduralSoundEngine {
             this.musicEngine.triggerDuck(0.3, 0.015, 0.22, 0.5, duckNowSec);
             this.musicHeavyDuckUntilSec = duckNowSec + 0.015 + 0.22 + 0.23;
             this.dckRaw = nowSec + 0.015 + 0.22 + 0.23;
-          } else if (
-            nowSec >= this.dckRaw &&
-            (nowSec > MAX_SAFE_MUSIC_TIME_SEC || duckNowSec >= this.musicHeavyDuckUntilSec)
-          ) {
-            this.musicEngine.triggerDuck(0.62, 0.015, 0.08, 0.26, duckNowSec);
+          } else {
+            if (
+              !isFiniteNum(this.dckRaw) ||
+              this.dckRaw < 0 ||
+              this.dckRaw > MAX_SAFE_SCHEDULE_TIME_SEC
+            ) {
+              this.dckRaw = 0;
+            }
+            if (
+              !isFiniteNum(this.musicHeavyDuckUntilSec) ||
+              this.musicHeavyDuckUntilSec < 0 ||
+              this.musicHeavyDuckUntilSec > MAX_SAFE_SCHEDULE_TIME_SEC
+            ) {
+              this.musicHeavyDuckUntilSec = 0;
+            }
+            if (
+              nowSec >= this.dckRaw &&
+              (nowSec > MAX_SAFE_MUSIC_TIME_SEC || duckNowSec >= this.musicHeavyDuckUntilSec)
+            ) {
+              this.musicEngine.triggerDuck(0.62, 0.015, 0.08, 0.26, duckNowSec);
+            }
           }
         }
       } catch {

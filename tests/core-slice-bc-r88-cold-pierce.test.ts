@@ -69,6 +69,10 @@ const ALT_09_EFF = getEffect(CARD_BY_ID['chassis-alternating-barrels']!, 'altern
 const BLOOD_06_EFF = getEffect(CARD_BY_ID['tide-blood-surge']!, 'tide_rush_wager');
 const GLASS_20_EFF = getEffect(CARD_BY_ID['tide-glass-bounty']!, 'mutual_fragility_pact');
 const AEGIS_49_EFF = getEffect(findCard('survival-aegis-discharge'), 'aegis_shield_discharge');
+const FURNACE_24_EFF = getEffect(
+  findCard('chassis-furnace-overpressure'),
+  'furnace_overpressure_chamber',
+);
 const GEARSHIFT_21_EFF = getEffect(findCard('chassis-gearshift-surge'), 'throttle_gearshift_surge');
 const OVERKILL_35_EFF = getEffect(findCard('ballistics-overkill-concussion'), 'overkill_concussion_blast');
 const TERMINAL_33_EFF = getEffect(findCard('ballistics-terminal-execution'), 'terminal_pierce_execution');
@@ -890,15 +894,33 @@ describe('Core Slice BC — Item 2 (R88-1 [P1]): #07 + #49 (and triple #07 + #49
     expect(5_000 - shTripleEven.shield).toBeCloseTo(100 * evenDmg * expectedPair0749ShieldMult, 3);
   });
 
-  it('BC-2c: other expansion shot multipliers (#21 gearshift, #35 overkill) are NOT squashed by #07+#49 cap, mortar burnDps is unaffected by #49, and mid-flight JSON round-trip is deterministic', () => {
+  it('BC-2c: non-capped expansion shot multipliers (#24 furnace, #35 overkill) are NOT squashed by #07+#49 cap, #21 gearshift IS jointly capped per R90-1, mortar burnDps is unaffected by #49, and mid-flight JSON round-trip is deterministic', () => {
     const cappedColdAegis = Math.min(
       Math.max(MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT, coldDmg, aegisDmg),
       coldDmg * aegisDmg,
     );
 
-    // 1. #07 + #49 (empowered) + #21 Gearshift Surge (1.12x) -> 1.65 * 1.12 (NOT squashed to 1.65!)
-    const s21 = setupShotState(
+    // 1a. #07 + #49 (empowered) + #24 Furnace Overpressure (armed 5 stacks -> 1 + 5*perStack) stays intact!
+    const s24 = setupShotState(
       88220,
+      'ashlance',
+      ['chassis-cold-bore-chamber', 'survival-aegis-discharge', 'chassis-furnace-overpressure'],
+      pool,
+      { throttleTier: 2, barrierHp: 20 },
+    );
+    s24.expansionMods!.furnaceOverpressureArmed = true;
+    s24.expansionMods!.furnaceStacks = FURNACE_24_EFF.maxStacks;
+    stepSim(s24, { aimX: TURRET_X, aimY: roadDistToY(240), holdFire: true, throttleTier: 2 });
+    expect(s24.projectiles.length).toBe(1);
+    const furnaceMult = 1 + FURNACE_24_EFF.maxStacks * FURNACE_24_EFF.directDamageBonusPerStack;
+    expect(
+      s24.projectiles[0]!.damage,
+      '#24 armed furnace multiplier must stay intact alongside capped #07+#49',
+    ).toBeCloseTo(100 * cappedColdAegis * furnaceMult, 3);
+
+    // 1b. [R90-1] #07 + #49 (empowered) + #21 Gearshift Surge -> jointly capped at 1.65 (NOT 1.65 * 1.12)
+    const s21 = setupShotState(
+      88225,
       'ashlance',
       ['chassis-cold-bore-chamber', 'survival-aegis-discharge', 'chassis-gearshift-surge'],
       pool,
@@ -909,12 +931,14 @@ describe('Core Slice BC — Item 2 (R88-1 [P1]): #07 + #49 (and triple #07 + #49
     s21.expansionMods!.gearshiftSurgeWindowTicks = 48;
     s21.expansionMods!.gearshiftSurgeExpireTicks = 48;
     s21.expansionMods!.gearshiftSurgeShotsUsed = 0;
+    s21.expansionMods!.gearshiftBonusCritChance = 0;
     const t21 = injectAsher(s21, { hp: 5_000, maxHp: 5_000, armor: 0 });
     fireSingleVolleyAndDrain(s21, TURRET_X, roadDistToY(240), 2);
+    expect(GEARSHIFT_21_EFF.surgeDamageMultiplier).toBeGreaterThan(1);
     expect(
       5_000 - t21.hp,
-      '#21 gearshift surge multiplier must stay intact alongside capped #07+#49',
-    ).toBeCloseTo(100 * cappedColdAegis * GEARSHIFT_21_EFF.surgeDamageMultiplier, 3);
+      '[R90-1] #07 + #49 + #21 gearshift surge MUST be jointly capped at <= 1.65x',
+    ).toBeCloseTo(100 * cappedColdAegis, 3);
 
     // 2. #07 + #49 (empowered) + #35 Overkill Concussion (0.90x direct tradeoff) -> 1.65 * 0.90
     const s35 = setupShotState(

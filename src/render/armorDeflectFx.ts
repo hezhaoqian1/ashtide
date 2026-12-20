@@ -216,6 +216,16 @@ function sanitizeSafeDtMs(dtMs: number): number {
   return dtMs;
 }
 
+function isPoisonedOrExpiredSlot(elapsedMs: number, lifeMs: number): boolean {
+  return (
+    !Number.isFinite(elapsedMs) ||
+    elapsedMs < 0 ||
+    !Number.isFinite(lifeMs) ||
+    lifeMs <= 0 ||
+    elapsedMs >= lifeMs
+  );
+}
+
 /**
  * Zero-GC accessibility flash resolver:
  * fails closed to `0` (Flash-OFF) for `null`/`undefined`, `flashEnabled === false`,
@@ -888,24 +898,31 @@ export class ArmorDeflectFxPool {
           dt > 0 && clamped > 0 ? Math.max(0, clamped - dt) : clamped === 0 ? 0 : clamped;
       }
     }
-    if (dt <= 0) {
-      return;
-    }
     if (this.count === 0) {
       return;
     }
+    let live = 0;
     for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
       const slot = this.slots[i]!;
       if (!slot.active) {
         continue;
       }
-      slot.elapsedMs += dt;
-      if (slot.elapsedMs >= slot.lifeMs) {
+      const prevElapsed = slot.elapsedMs;
+      const lifeMs = slot.lifeMs;
+      const nextElapsed = prevElapsed + dt;
+      if (
+        isPoisonedOrExpiredSlot(prevElapsed, lifeMs) ||
+        isPoisonedOrExpiredSlot(nextElapsed, lifeMs)
+      ) {
         slot.active = false;
         slot.elapsedMs = 0;
-        this.count -= 1;
+        slot.lifeMs = ARMOR_DEFLECT_MIN_LIFE_MS;
+        continue;
       }
+      slot.elapsedMs = nextElapsed;
+      live += 1;
     }
+    this.count = live;
   }
 
   public reset(preserveBrightCooldown = false): void {
