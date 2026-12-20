@@ -1295,6 +1295,7 @@ export class ProceduralSoundEngine {
   private nextVoicePan = 0;
   private ovrHits = 0;
   private fabHits = 0;
+  private blkHits = 0;
 
   private isUnlocked = false;
   private unlTok = 0;
@@ -2175,6 +2176,11 @@ export class ProceduralSoundEngine {
     let bestFuelAirRadius = Number.NaN;
     let bestFuelAirRadiusRank = -1;
     let bestFuelAirX = Number.NaN;
+    let hasBulwarkSlam = false;
+    let bestBulwarkHitCount = 0;
+    let bestBulwarkRadius = Number.NaN;
+    let bestBulwarkRadiusRank = -1;
+    let bestBulwarkX = Number.NaN;
     let bossInterruptVariantRank: 0 | 1 | 2 | 3 = 0;
     let hasBossInterruptBackfireShield = false;
     let maxBossInterruptBackfireShield = 0;
@@ -2658,9 +2664,41 @@ export class ProceduralSoundEngine {
             }
             break;
           }
-          case 'bulwark_slam':
-            coalesceSlot(sc, 4, event.radiusPx, event.x);
+          case 'bulwark_slam': {
+            const blkX = typeof event.x === 'number' ? event.x : Number.NaN;
+            const blkRadius = typeof event.radiusPx === 'number' ? event.radiusPx : Number.NaN;
+            const blkHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount >= 6
+                ? Math.min(9, Math.trunc(event.hitCount))
+                : 0;
+            const blkRadiusRank = isFiniteNum(blkRadius)
+              ? blkRadius > 0
+                ? clampFiniteRange(blkRadius, 70, 200, 130)
+                : 0
+              : -1;
+            if (!hasBulwarkSlam) {
+              hasBulwarkSlam = true;
+              bestBulwarkHitCount = blkHitCount;
+              bestBulwarkRadius = blkRadius;
+              bestBulwarkRadiusRank = blkRadiusRank;
+              bestBulwarkX = blkX;
+            } else if (
+              blkHitCount > bestBulwarkHitCount ||
+              (blkHitCount === bestBulwarkHitCount && blkRadiusRank > bestBulwarkRadiusRank)
+            ) {
+              bestBulwarkHitCount = blkHitCount;
+              bestBulwarkRadius = blkRadius;
+              bestBulwarkRadiusRank = blkRadiusRank;
+              if (isFiniteNum(blkX) || !isFiniteNum(bestBulwarkX)) {
+                bestBulwarkX = blkX;
+              }
+            } else if (!isFiniteNum(bestBulwarkX) && isFiniteNum(blkX)) {
+              bestBulwarkX = blkX;
+            }
             break;
+          }
           case 'furnace_blast':
             coalesceSlot(sc, 5, event.stacks, event.x);
             break;
@@ -2828,9 +2866,10 @@ export class ProceduralSoundEngine {
         this.fabHits = bestFuelAirHitCount;
         this.playFuelAirBlast(bestFuelAirRadius);
       }
-      if (bh[4] !== 0) {
-        this.x(bx[4]!);
-        this.playBulwarkSlam(bv[4]!);
+      if (hasBulwarkSlam) {
+        this.x(bestBulwarkX);
+        this.blkHits = bestBulwarkHitCount;
+        this.playBulwarkSlam(bestBulwarkRadius);
       }
       if (bh[9] !== 0) {
         this.x(bx[9]!);
@@ -2983,6 +3022,7 @@ export class ProceduralSoundEngine {
     } finally {
       this.ovrHits = 0;
       this.fabHits = 0;
+      this.blkHits = 0;
       this.z();
     }
   }
@@ -5713,7 +5753,9 @@ export class ProceduralSoundEngine {
     return this.renderVoice(s.t[2], s.n[2], slot);
   }
 
-  playBulwarkSlam(radiusPx?: number): boolean {
+  playBulwarkSlam(radiusPx?: number, hitCount?: number): boolean {
+    const queuedHits = this.blkHits;
+    this.blkHits = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -5742,6 +5784,33 @@ export class ProceduralSoundEngine {
     putTone(s, 1, T_SINE, 540, 390, 0.145 * durScale, 0.001, 0.105 * gainScale, pitch);
     // Directional kinetic barrier pressure burst (white bandpass 1800 -> 520 Hz, 148-190ms)
     putNoise(s, 0, N_WHITE, 0.17 * durScale, 0.002, 0.125 * gainScale, F_BP, 1800, 520, 1.6, pitch, 0.002);
+
+    const resolvedHitCount = hitCount !== undefined ? hitCount : queuedHits;
+    if (
+      typeof resolvedHitCount === 'number' &&
+      isFiniteNum(resolvedHitCount) &&
+      resolvedHitCount >= 6
+    ) {
+      const clusterNorm = Math.min(1, (Math.min(9, Math.trunc(resolvedHitCount)) - 6) / 3);
+      // Staggered (+18ms) seismic barrier harmonic shock chime for massive 6..9+ defensive slams
+      putFilteredTone(
+        s,
+        2,
+        T_TRI,
+        290 + clusterNorm * 75,
+        165 + clusterNorm * 40,
+        (0.125 + clusterNorm * 0.024) * durScale,
+        0.002,
+        (0.072 + clusterNorm * 0.032) * gainScale,
+        F_BP,
+        640 + clusterNorm * 180,
+        380 + clusterNorm * 90,
+        3.2,
+        pitch,
+        0.018,
+      );
+      return this.renderVoice(s.t[3], s.n[1], slot);
+    }
 
     return this.renderVoice(s.t[2], s.n[1], slot);
   }
@@ -6762,6 +6831,7 @@ export class ProceduralSoundEngine {
     this.nextVoicePan = 0;
     this.ovrHits = 0;
     this.fabHits = 0;
+    this.blkHits = 0;
     this.musicHeavyDuckUntilSec = 0;
     this.dckRaw = 0;
     this.stopAllVoices();
@@ -6779,6 +6849,7 @@ export class ProceduralSoundEngine {
     this.lastBunkerAlertTier = 0;
     this.ovrHits = 0;
     this.fabHits = 0;
+    this.blkHits = 0;
     this.clrPrev();
 
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
