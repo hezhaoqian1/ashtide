@@ -672,17 +672,15 @@ describe('Core Slice AD: #09 alternating_salvo_polarity optional oddShieldDamage
       oddShieldDamageMultiplier: 1.0,
       maxStacks: 1,
     });
-    const sCanon = createArenaState(9650, 'ashlance');
     const sDef = createArenaState(9650, 'ashlance', [cardDefault]);
     const sOne = createArenaState(9650, 'ashlance', [cardOne]);
-    expect(applyUpgradeCard(sCanon, 'chassis-alternating-barrels', UPGRADE_CARDS)).toBe(true);
     expect(applyUpgradeCard(sDef, cardDefault.id, [cardDefault])).toBe(true);
     expect(applyUpgradeCard(sOne, cardOne.id, [cardOne])).toBe(true);
     expect(hashSimState(sOne)).toBe(hashSimState(sDef));
-    expect(hashSimState(sOne)).toBe(hashSimState(sCanon));
 
-    // Also run 20 combat ticks with default vs 1.0 and confirm bit-identical hashes every tick
-    for (const s of [sCanon, sOne]) {
+    // Also run 20 combat ticks with synthetic omitted default vs explicit 1.0 and confirm bit-identical hashes every tick
+    // (decoupled from live UPGRADE_CARDS so @tide-sys can freely enable oddShieldDamageMultiplier in src/data/cards.ts)
+    for (const s of [sDef, sOne]) {
       injectAsher(s, {
         kind: 'slag-aegis',
         x: TURRET_X,
@@ -696,9 +694,9 @@ describe('Core Slice AD: #09 alternating_salvo_polarity optional oddShieldDamage
     }
     for (let tick = 0; tick < 20; tick += 1) {
       const inp: SimInput = { aimX: TURRET_X, aimY: 340, holdFire: tick % 5 === 0 };
-      stepSim(sCanon, inp);
+      stepSim(sDef, inp);
       stepSim(sOne, inp);
-      expect(hashSimState(sOne)).toBe(hashSimState(sCanon));
+      expect(hashSimState(sOne)).toBe(hashSimState(sDef));
     }
 
     // 2. Hash sensitivity on cardMods.oddShieldDamageMult and airborne odd proj.oddShieldDamageMult
