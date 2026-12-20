@@ -8309,7 +8309,7 @@ function triggerArcPylonRelay(
   }
 }
 
-function computeProjectileRangeFalloffMultAtDist(
+export function computeProjectileRangeFalloffMultAtDist(
   proj: Projectile,
   effectiveDist: number,
 ): number {
@@ -8317,27 +8317,33 @@ function computeProjectileRangeFalloffMultAtDist(
     proj.falloffMaxRange !== undefined && proj.falloffMaxRange > 0
       ? proj.falloffMaxRange
       : proj.maxRange;
+  const farMult =
+    proj.farRangeDamageMult !== undefined && Number.isFinite(proj.farRangeDamageMult)
+      ? proj.farRangeDamageMult <= 0
+        ? 0
+        : proj.farRangeDamageMult
+      : 1;
   if (
     proj.bouncedCount !== 0 ||
-    proj.farRangeDamageMult === undefined ||
-    !(proj.farRangeDamageMult < 1) ||
+    !(farMult < 1) ||
     falloffRange === undefined ||
     !Number.isFinite(falloffRange) ||
     proj.optimalRangeMax === undefined ||
     !Number.isFinite(proj.optimalRangeMax) ||
+    proj.optimalRangeMax < 0 ||
     !(proj.optimalRangeMax < falloffRange)
   ) {
     return 1;
   }
   if (!Number.isFinite(effectiveDist)) {
-    return clamp(proj.farRangeDamageMult, 0, 1);
+    return farMult;
   }
   if (effectiveDist <= proj.optimalRangeMax) {
     return 1;
   }
   const span = falloffRange - proj.optimalRangeMax;
   const t = span > 0 ? clamp((effectiveDist - proj.optimalRangeMax) / span, 0, 1) : 1;
-  return 1 - t * (1 - proj.farRangeDamageMult);
+  return clamp(1 - t * (1 - farMult), 0, 1);
 }
 
 /**
@@ -8356,12 +8362,20 @@ export function computeProjectileRangeFalloffMult(
     proj.falloffMaxRange !== undefined && proj.falloffMaxRange > 0
       ? proj.falloffMaxRange
       : proj.maxRange;
+  const farMult =
+    proj.farRangeDamageMult !== undefined && Number.isFinite(proj.farRangeDamageMult)
+      ? proj.farRangeDamageMult <= 0
+        ? 0
+        : proj.farRangeDamageMult
+      : 1;
   if (
     proj.bouncedCount !== 0 ||
-    proj.farRangeDamageMult === undefined ||
-    !(proj.farRangeDamageMult < 1) ||
+    !(farMult < 1) ||
     falloffRange === undefined ||
+    !Number.isFinite(falloffRange) ||
     proj.optimalRangeMax === undefined ||
+    !Number.isFinite(proj.optimalRangeMax) ||
+    proj.optimalRangeMax < 0 ||
     !(proj.optimalRangeMax < falloffRange)
   ) {
     return 1;
