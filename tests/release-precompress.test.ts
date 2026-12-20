@@ -1610,4 +1610,100 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
       }
     });
   });
+
+  it('[R211-3 P1] startStaticReleaseServer rejects stale same-byte-length .br/.gz sidecars and revalidates when source mtime changes in place', async () => {
+    await withTempDirAsync('ashtide-r211-3-same-len-sidecar-', async (dir) => {
+      mkdirSync(join(dir, 'assets'), { recursive: true });
+      const v1 = `export const ver = "v1.0.0"; const pad = "${'A'.repeat(1600)}";\n`;
+      const v2 = `export const ver = "v1.0.1"; const pad = "${'A'.repeat(1600)}";\n`;
+      const v3 = `export const ver = "v1.0.2"; const pad = "${'A'.repeat(1600)}";\n`;
+      expect(TEXT_ENCODER.encode(v1).byteLength).toBe(TEXT_ENCODER.encode(v2).byteLength);
+      expect(TEXT_ENCODER.encode(v2).byteLength).toBe(TEXT_ENCODER.encode(v3).byteLength);
+
+      const jsPath = join(dir, 'assets', 'app.js');
+      const brPath = `${jsPath}.br`;
+      const gzPath = `${jsPath}.gz`;
+      const v1Br = compressDeterministicBrotli(TEXT_ENCODER.encode(v1), 'assets/app.js');
+      const v1Gz = compressDeterministicGzip(TEXT_ENCODER.encode(v1));
+
+      // Case 1: Source already at v2 while sidecars hold v1 with sidecar.mtimeMs >= source.mtimeMs (same byte length!)
+      writeFileSync(jsPath, v2, 'utf8');
+      writeFileSync(brPath, v1Br);
+      writeFileSync(gzPath, v1Gz);
+      utimesSync(jsPath, 1_740_000_000, 1_740_000_000);
+      utimesSync(brPath, 1_740_000_010, 1_740_000_010);
+      utimesSync(gzPath, 1_740_000_010, 1_740_000_010);
+
+      const server = await startStaticReleaseServer(dir, 0, '/ashtide-playtest/', {
+        enableBrotli: true,
+        enableGzip: true,
+        servePrecompressed: true,
+      });
+      try {
+        const brRes = await rawHttpRequest({
+          port: server.port,
+          path: '/assets/app.js',
+          headers: { 'accept-encoding': 'br' },
+        });
+        expect(brRes.statusCode).toBe(200);
+        expect(brRes.headers['content-encoding']).toBe('br');
+        expect(new TextDecoder().decode(brotliDecompressSync(brRes.body))).toBe(v2);
+
+        const gzRes = await rawHttpRequest({
+          port: server.port,
+          path: '/assets/app.js',
+          headers: { 'accept-encoding': 'gzip' },
+        });
+        expect(gzRes.statusCode).toBe(200);
+        expect(gzRes.headers['content-encoding']).toBe('gzip');
+        expect(new TextDecoder().decode(gunzipSync(gzRes.body))).toBe(v2);
+
+        // Case 2: Warm sidecarValidCache with matching v2 sidecars, then edit source in-place to same-length v3
+        // while keeping sourceMtimeMs <= sidecar.mtimeMs -> cache MUST NOT serve stale v2 sidecars!
+        const livePath = join(dir, 'assets', 'live.js');
+        const liveBr = `${livePath}.br`;
+        const liveGz = `${livePath}.gz`;
+        writeFileSync(livePath, v2, 'utf8');
+        writeFileSync(liveBr, compressDeterministicBrotli(TEXT_ENCODER.encode(v2), 'assets/live.js'));
+        writeFileSync(liveGz, compressDeterministicGzip(TEXT_ENCODER.encode(v2)));
+        utimesSync(livePath, 1_740_000_000, 1_740_000_000);
+        utimesSync(liveBr, 1_740_000_020, 1_740_000_020);
+        utimesSync(liveGz, 1_740_000_020, 1_740_000_020);
+
+        const warmBr = await rawHttpRequest({
+          port: server.port,
+          path: '/assets/live.js',
+          headers: { 'accept-encoding': 'br' },
+        });
+        expect(new TextDecoder().decode(brotliDecompressSync(warmBr.body))).toBe(v2);
+
+        const warmGz = await rawHttpRequest({
+          port: server.port,
+          path: '/assets/live.js',
+          headers: { 'accept-encoding': 'gzip' },
+        });
+        expect(new TextDecoder().decode(gunzipSync(warmGz.body))).toBe(v2);
+
+        // Edit live.js in-place to same-length v3 with mtime still <= sidecar mtime
+        writeFileSync(livePath, v3, 'utf8');
+        utimesSync(livePath, 1_740_000_005, 1_740_000_005);
+
+        const afterEditBr = await rawHttpRequest({
+          port: server.port,
+          path: '/assets/live.js',
+          headers: { 'accept-encoding': 'br' },
+        });
+        expect(new TextDecoder().decode(brotliDecompressSync(afterEditBr.body))).toBe(v3);
+
+        const afterEditGz = await rawHttpRequest({
+          port: server.port,
+          path: '/assets/live.js',
+          headers: { 'accept-encoding': 'gzip' },
+        });
+        expect(new TextDecoder().decode(gunzipSync(afterEditGz.body))).toBe(v3);
+      } finally {
+        await server.close();
+      }
+    });
+  });
 });
