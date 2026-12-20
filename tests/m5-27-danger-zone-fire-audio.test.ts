@@ -1821,6 +1821,115 @@ describe('M5-27 6/6 Turret playTurretFire (>90% heat) Danger-Zone High-Pressure 
         expect(pcm8k.peakAbs).toBeLessThan(0.95);
         engine8k.dispose();
       }
+
+      // [Audit R50-2 P2] Widened redlineMaxRatio (> 0.90, e.g. 0.94) MUST sync audio danger-strain threshold
+      // 1:1 with visual isMuzzleFlashDangerShot (0.92/0.94 stay baseline, 0.96 triggers +1 strain escalating to 1.0;
+      // >= 1.0 suppresses cleanly with 0 NaN; <= 0.90 or malformed falls back to > 0.90 bit-identically)
+      {
+        const base092 = captureIsolated((e) => e.playTurretFire('pierce_slug', true, 0.9, 0.9), 0x52759c).snap;
+        const widened092 = captureIsolated((e) => e.playTurretFire('pierce_slug', true, 0.92, 0.94), 0x52759c).snap;
+        const widened094 = captureIsolated((e) => e.playTurretFire('pierce_slug', true, 0.94, 0.94), 0x52759c).snap;
+        const widened096 = captureIsolated((e) => e.playTurretFire('pierce_slug', true, 0.96, 0.94), 0x52759c).snap;
+        const widened100 = captureIsolated((e) => e.playTurretFire('pierce_slug', true, 1.0, 0.94), 0x52759c).snap;
+        const fullRedline100 = captureIsolated((e) => e.playTurretFire('pierce_slug', true, 1.0, 1.0), 0x52759c).snap;
+        const overFull150 = captureIsolated((e) => e.playTurretFire('pierce_slug', true, 1.0, 1.5), 0x52759c).snap;
+
+        expect(isMuzzleFlashDangerShot(false, 0.92, 0.94)).toBe(false);
+        expect(isMuzzleFlashDangerShot(false, 0.94, 0.94)).toBe(false);
+        expect(isMuzzleFlashDangerShot(false, 0.96, 0.94)).toBe(true);
+        expect(widened092.oscs.length, 'R50-2 widened 0.94 @ heat 0.92 stays 2-osc baseline').toBe(base092.oscs.length);
+        expect(widened094.oscs.length, 'R50-2 widened 0.94 @ heat 0.94 stays 2-osc baseline').toBe(base092.oscs.length);
+        expect(widened096.oscs.length, 'R50-2 widened 0.94 @ heat 0.96 emits +1 danger-strain osc').toBe(
+          base092.oscs.length + 1,
+        );
+        expect(widened100.oscs.length, 'R50-2 widened 0.94 @ heat 1.00 emits +1 danger-strain osc').toBe(
+          base092.oscs.length + 1,
+        );
+        expect(widened100.oscs[2]!.freqOps[0]!.value).toBeGreaterThan(widened096.oscs[2]!.freqOps[0]!.value);
+        expect(fullRedline100.oscs.length, 'R50-2 redlineMax=1.0 @ heat 1.0 stays baseline (no div-by-zero)').toBe(
+          base092.oscs.length,
+        );
+        expect(overFull150.oscs.length, 'R50-2 redlineMax=1.5 @ heat 1.0 stays baseline').toBe(base092.oscs.length);
+
+        // Via playFire & consumeSimEvents(events, 0.94) + FireEventLike.redlineMaxRatio
+        const viaPlayFireSilent = captureIsolated(
+          (e) => e.playFire('ridgebreaker', 0.92, true, 'pierce_slug', 0.94),
+          0x52759c,
+        ).snap;
+        const viaPlayFireDanger = captureIsolated(
+          (e) => e.playFire('ridgebreaker', 0.96, false, 'pierce_slug', 0.94),
+          0x52759c,
+        ).snap;
+        expect(viaPlayFireSilent.oscs.length).toBe(base092.oscs.length);
+        expect(viaPlayFireDanger.oscs.length).toBe(base092.oscs.length + 1);
+
+        const { ctx: c1, engine: e1 } = createUnlockedHarness({ seed: 0x52759d });
+        e1.consumeSimEvents(
+          [
+            {
+              type: 'fire',
+              tick: 1,
+              weaponId: 'ridgebreaker',
+              delivery: 'pierce_slug',
+              muzzleX: TURRET_X,
+              muzzleY: 810,
+              angle: -Math.PI / 2,
+              heatRatio: 0.92,
+              inRedline: true,
+            },
+          ],
+          0.94,
+        );
+        expect(c1.oscillators.length, 'R50-2 consumeSimEvents(events, 0.94) @ 0.92 stays 2-osc baseline').toBe(
+          base092.oscs.length,
+        );
+        e1.dispose();
+
+        // Also via FireEventLike.redlineMaxRatio on 1-arg consumeSimEvents
+        const { ctx: c2, engine: e2 } = createUnlockedHarness({ seed: 0x52759d });
+        e2.consumeSimEvents([
+          {
+            type: 'fire',
+            tick: 2,
+            weaponId: 'ridgebreaker',
+            delivery: 'pierce_slug',
+            heatRatio: 0.92,
+            inRedline: true,
+            redlineMaxRatio: 0.94,
+          },
+        ]);
+        expect(c2.oscillators.length, 'R50-2 FireEventLike.redlineMaxRatio=0.94 @ 0.92 stays 2-osc baseline').toBe(
+          base092.oscs.length,
+        );
+        c2.advanceTime(0.5);
+        const oscBeforeDanger = c2.oscillators.length;
+        e2.consumeSimEvents([
+          {
+            type: 'fire',
+            tick: 3,
+            weaponId: 'ridgebreaker',
+            delivery: 'pierce_slug',
+            heatRatio: 0.96,
+            inRedline: false,
+            redlineMaxRatio: 0.94,
+          },
+        ]);
+        expect(
+          c2.oscillators.length - oscBeforeDanger,
+          'R50-2 FireEventLike.redlineMaxRatio=0.94 @ 0.96 emits +1 danger-strain osc',
+        ).toBe(base092.oscs.length + 1);
+        e2.dispose();
+
+        // Cryo narrowed 0.35 & malformed NaN/Inf/-0.5 still respect >= 0.90 floor
+        for (const badMax of [0.35, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -0.5] as const) {
+          const snap95 = captureIsolated((e) => e.playTurretFire('pierce_slug', false, 0.95, badMax), 0x52759c).snap;
+          const snap90 = captureIsolated((e) => e.playTurretFire('pierce_slug', false, 0.9, badMax), 0x52759c).snap;
+          expect(snap90.oscs.length, `R50-2 floor(${String(badMax)}) @ 0.90 stays baseline`).toBe(base092.oscs.length);
+          expect(snap95.oscs.length, `R50-2 floor(${String(badMax)}) @ 0.95 triggers danger strain`).toBe(
+            base092.oscs.length + 1,
+          );
+        }
+      }
     });
   });
 

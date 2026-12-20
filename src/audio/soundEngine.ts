@@ -33,6 +33,7 @@ import type {
   BossWarningEventLike,
   CardAudioRarity,
   DynamicsCompressorNodeLike,
+  FireEventLike,
   GainNodeLike,
   HitImpactTier,
   MixPreviewCueKind,
@@ -74,6 +75,7 @@ export type BossInterruptAudioVariant = 'standard' | 'shield_shatter' | 'bare_co
 
 export type SoundEngineEvent =
   | SimEvent
+  | FireEventLike
   | BossWarningEventLike
   | BossAbilityEventLike
   | ThrottleChangeEventLike
@@ -909,13 +911,16 @@ function appendDangerStrainTone(
   base: number,
   pitch: number,
   clampedHeat: number,
+  redlineMaxRatio?: number,
 ): readonly ToneLayerSpec[] {
-  if (clampedHeat <= DANGER_HEAT_AUDIO_THRESHOLD) {
+  const dangerThreshold =
+    redlineMaxRatio !== undefined && isFiniteNum(redlineMaxRatio)
+      ? Math.max(clamp01(redlineMaxRatio), DANGER_HEAT_AUDIO_THRESHOLD)
+      : DANGER_HEAT_AUDIO_THRESHOLD;
+  if (clampedHeat <= dangerThreshold) {
     return s.t[baseToneCount];
   }
-  const dangerT = clamp01(
-    (clampedHeat - DANGER_HEAT_AUDIO_THRESHOLD) / (1 - DANGER_HEAT_AUDIO_THRESHOLD),
-  );
+  const dangerT = clamp01((clampedHeat - dangerThreshold) / (1 - dangerThreshold));
   putFilteredTone(
     s,
     baseToneCount,
@@ -2078,7 +2083,10 @@ export class ProceduralSoundEngine {
     this.playMixPreviewCue(kind, level);
   }
 
-  consumeSimEvents(events: readonly SoundEngineEvent[]): void {
+  consumeSimEvents(
+    events: readonly SoundEngineEvent[],
+    redlineMaxRatioOverride?: number,
+  ): void {
     if (
       events === null ||
       typeof events !== 'object' ||
@@ -2169,7 +2177,22 @@ export class ProceduralSoundEngine {
               'delivery' in event && isTurretDelivery((event as { readonly delivery?: unknown }).delivery)
                 ? (event as { readonly delivery: TurretDelivery }).delivery
                 : undefined;
-            this.playFire(event.weaponId, event.heatRatio, event.inRedline, eventDelivery);
+            const eventRedlineMax =
+              'redlineMaxRatio' in event &&
+              typeof (event as { readonly redlineMaxRatio?: unknown }).redlineMaxRatio === 'number'
+                ? (event as { readonly redlineMaxRatio: number }).redlineMaxRatio
+                : redlineMaxRatioOverride;
+            if (eventRedlineMax !== undefined) {
+              this.playFire(
+                event.weaponId,
+                event.heatRatio,
+                event.inRedline,
+                eventDelivery,
+                eventRedlineMax,
+              );
+            } else {
+              this.playFire(event.weaponId, event.heatRatio, event.inRedline, eventDelivery);
+            }
             break;
           }
           case 'mortar_detonate': {
@@ -2865,6 +2888,7 @@ export class ProceduralSoundEngine {
     heatRatio = 0,
     inRedlineOverride?: boolean,
     delivery?: TurretDelivery,
+    redlineMaxRatio?: number,
   ): boolean {
     if (!this.canSynthesize()) {
       return false;
@@ -2878,11 +2902,17 @@ export class ProceduralSoundEngine {
           : undefined;
     if (explicitDelivery !== undefined) {
       const clampedHeat = clamp01(heatRatio);
+      const redlineUpper =
+        redlineMaxRatio !== undefined && isFiniteNum(redlineMaxRatio)
+          ? clamp01(redlineMaxRatio)
+          : 0.9;
       const inRedline =
         typeof inRedlineOverride === 'boolean'
           ? inRedlineOverride
-          : clampedHeat >= 0.7 && clampedHeat <= 0.9;
-      return this.playTurretFire(explicitDelivery, inRedline, clampedHeat);
+          : clampedHeat >= 0.7 && clampedHeat <= redlineUpper;
+      return redlineMaxRatio !== undefined
+        ? this.playTurretFire(explicitDelivery, inRedline, clampedHeat, redlineMaxRatio)
+        : this.playTurretFire(explicitDelivery, inRedline, clampedHeat);
     }
 
     const kind = resolveAudioWeaponKind(weaponId);
@@ -2962,6 +2992,7 @@ export class ProceduralSoundEngine {
     delivery: TurretDelivery = 'rapid_stream',
     inRedline = false,
     heatRatio = 0,
+    redlineMaxRatio?: number,
   ): boolean {
     if (!this.canSynthesize()) {
       return false;
@@ -2995,7 +3026,7 @@ export class ProceduralSoundEngine {
         }
         putNoise(s, 0, N_WHITE, 0.06, 0.001, base * (redlineActive ? 0.66 : 0.55), F_HP, redlineActive ? 2350 : 1800, 0, redlineActive ? 1.3 : 0.9, effectivePitch);
         return this.renderVoice(
-          appendDangerStrainTone(s, redlineActive ? 2 : 1, base, pitch, clampedHeat),
+          appendDangerStrainTone(s, redlineActive ? 2 : 1, base, pitch, clampedHeat, redlineMaxRatio),
           s.n[1],
           slot,
         );
@@ -3007,7 +3038,7 @@ export class ProceduralSoundEngine {
         putTone(s, 0, T_SINE, 110, 42, 0.24, 0.002, base * (redlineActive ? 0.86 : 0.8), pitch);
         putFilteredTone(s, 1, T_TRI, 1950, 740, 0.042, 0.001, base * (redlineActive ? 0.42 : 0.34), F_BP, 2400, 1150, 4.8, pitch);
         putNoise(s, 0, N_WHITE, 0.095, 0.001, base * 0.46, F_BP, 1650, 520, 3.2, pitch);
-        return this.renderVoice(appendDangerStrainTone(s, 2, base, pitch, clampedHeat), s.n[1], slot);
+        return this.renderVoice(appendDangerStrainTone(s, 2, base, pitch, clampedHeat, redlineMaxRatio), s.n[1], slot);
       }
 
       case 'breach_scatter': {
@@ -3016,7 +3047,7 @@ export class ProceduralSoundEngine {
         putTone(s, 0, T_SINE, 140, 38, 0.19, 0.002, base * (redlineActive ? 0.82 : 0.76), pitch);
         putNoise(s, 0, N_WHITE, 0.175, 0.002, base * (redlineActive ? 0.68 : 0.62), F_BP, 1250, 340, 0.55, pitch);
         putNoise(s, 1, N_PINK, 0.15, 0.002, base * 0.34, F_LP, 580, 160, 0.8, pitch);
-        return this.renderVoice(appendDangerStrainTone(s, 1, base, pitch, clampedHeat), s.n[2], slot);
+        return this.renderVoice(appendDangerStrainTone(s, 1, base, pitch, clampedHeat, redlineMaxRatio), s.n[2], slot);
       }
 
       case 'escalating_lance': {
@@ -3025,7 +3056,7 @@ export class ProceduralSoundEngine {
         putFilteredTone(s, 0, T_SAW, 1400, 420, 0.115, 0.001, base * (redlineActive ? 0.72 : 0.65), F_BP, 2100, 680, 2.6, pitch);
         putFilteredTone(s, 1, T_SQR, 2800, 920, 0.075, 0.001, base * (redlineActive ? 0.38 : 0.32), F_HP, 1400, 0, 1.5, pitch);
         putNoise(s, 0, N_WHITE, 0.045, 0.001, base * 0.42, F_HP, 3400 * pitch, 0, 1.8);
-        return this.renderVoice(appendDangerStrainTone(s, 2, base, pitch, clampedHeat), s.n[1], slot);
+        return this.renderVoice(appendDangerStrainTone(s, 2, base, pitch, clampedHeat, redlineMaxRatio), s.n[1], slot);
       }
 
       case 'delayed_mortar': {
@@ -3034,7 +3065,7 @@ export class ProceduralSoundEngine {
         putTone(s, 0, T_SINE, 190, 68, 0.155, 0.002, base * (redlineActive ? 0.86 : 0.8), pitch);
         putFilteredTone(s, 1, T_TRI, 380, 165, 0.085, 0.002, base * 0.34, F_BP, 460, 0, 3.4, pitch);
         putNoise(s, 0, N_PINK, 0.095, 0.002, base * 0.38, F_BP, 950, 320, 1.6, pitch);
-        return this.renderVoice(appendDangerStrainTone(s, 2, base, pitch, clampedHeat), s.n[1], slot);
+        return this.renderVoice(appendDangerStrainTone(s, 2, base, pitch, clampedHeat, redlineMaxRatio), s.n[1], slot);
       }
 
       case 'returning_blade': {
@@ -3043,7 +3074,7 @@ export class ProceduralSoundEngine {
         putFilteredTone(s, 0, T_TRI, 760, 440, 0.185, 0.006, base * (redlineActive ? 0.56 : 0.48), F_BP, 1100, 620, 2.4, pitch);
         putTone(s, 1, T_SINE, 1880, 1240, 0.11, 0.003, base * (redlineActive ? 0.32 : 0.24), pitch);
         putNoise(s, 0, N_PINK, 0.195, 0.01, base * 0.72, F_BP, 420, 480, 3.0, pitch, 0, 0, 1280, 0.42);
-        return this.renderVoice(appendDangerStrainTone(s, 2, base, pitch, clampedHeat), s.n[1], slot);
+        return this.renderVoice(appendDangerStrainTone(s, 2, base, pitch, clampedHeat, redlineMaxRatio), s.n[1], slot);
       }
     }
   }
