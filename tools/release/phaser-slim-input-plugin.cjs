@@ -27,6 +27,23 @@ var PluginCache = require('phaser/src/plugins/PluginCache.js');
 var SceneEvents = require('phaser/src/scene/events/index.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+function resetManagerCursor (manager)
+{
+    if (!manager)
+    {
+        return;
+    }
+
+    if (typeof manager.resetCursor === 'function')
+    {
+        manager.resetCursor(null, true);
+    }
+    else if (manager.canvas && manager.canvas.style)
+    {
+        manager.canvas.style.cursor = manager.defaultCursor;
+    }
+}
+
 var InputPlugin = new Class({
 
     Extends: EventEmitter,
@@ -141,7 +158,11 @@ var InputPlugin = new Class({
     isActive: function ()
     {
         return Boolean(
+            !this._destroyed &&
+            !this._destroying &&
             this.manager &&
+            !this.manager._destroyed &&
+            this.manager.game &&
             this.manager.enabled &&
             this.enabled &&
             this.scene &&
@@ -152,19 +173,7 @@ var InputPlugin = new Class({
 
     resetCursor: function ()
     {
-        var manager = this.manager;
-
-        if (manager)
-        {
-            if (typeof manager.resetCursor === 'function')
-            {
-                manager.resetCursor(null, true);
-            }
-            else if (manager.canvas && manager.canvas.style)
-            {
-                manager.canvas.style.cursor = manager.defaultCursor;
-            }
-        }
+        resetManagerCursor(this.manager);
     },
 
     updatePoll: function (time, delta)
@@ -420,25 +429,7 @@ var InputPlugin = new Class({
             this._temp.length = 0;
 
             g.run(this.removeAllListeners, this);
-
-            if (manager)
-            {
-                try
-                {
-                    if (typeof manager.resetCursor === 'function')
-                    {
-                        manager.resetCursor(null, true);
-                    }
-                    else if (manager.canvas && manager.canvas.style)
-                    {
-                        manager.canvas.style.cursor = manager.defaultCursor;
-                    }
-                }
-                catch (err)
-                {
-                    g.capture(err);
-                }
-            }
+            g.run(resetManagerCursor, null, manager);
 
             g.off(systems && systems.events, [
                 SceneEvents.PRE_UPDATE, this.preUpdate,
