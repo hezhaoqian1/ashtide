@@ -1310,14 +1310,11 @@ function resolveEffectiveComparableSpreadThresholds(
     };
   }
 
-  const candidate: ComparableSpreadThresholds =
-    stored === null
-      ? resolveComparableSpreadThresholds(warnThresholdRatio, options)
-      : {
-          p50: validWarnArg ? warnThresholdRatio : stored.p50,
-          p95: validOptP95 ? rawOptP95 : stored.p95,
-          p99: validOptP99 ? rawOptP99 : stored.p99,
-        };
+  const base = stored ?? DEFAULT_COMPARABLE_SPREAD_THRESHOLDS;
+  const p50 = validWarnArg ? warnThresholdRatio : base.p50;
+  const p95 = validOptP95 ? rawOptP95 : Math.max(p50, base.p95);
+  const p99 = validOptP99 ? rawOptP99 : Math.max(p50, p95, base.p99);
+  const candidate: ComparableSpreadThresholds = { p50, p95, p99 };
 
   if (candidate.p95 < candidate.p50 || candidate.p99 < candidate.p95) {
     return {
@@ -1496,11 +1493,12 @@ export function formatComparableHighVarianceWarning(
   const simTailP95 = readOwnSubRecord(simTailSpread, 'p95');
   const simTailP99 = readOwnSubRecord(simTailSpread, 'p99');
 
-  const { thresholds } = resolveEffectiveComparableSpreadThresholds(
+  const resolved = resolveEffectiveComparableSpreadThresholds(
     result,
     warnThresholdRatio,
     options,
   );
+  const { thresholds } = resolved;
   const metrics: readonly (readonly [string, Record<string, unknown> | null, number])[] = [
     ['p50', spread, thresholds.p50],
     ['p95', tailP95, thresholds.p95],
@@ -1518,10 +1516,17 @@ export function formatComparableHighVarianceWarning(
   const ratioExceededParts: string[] = [];
   const nonPositiveParts: string[] = [];
   const invalidSampleParts: string[] = [];
+  const invalidRatioParts: string[] = [];
   const flaggedOnlyParts: string[] = [];
   const unflaggedMismatchParts: string[] = [];
   const invalidFlagParts: string[] = [];
 
+  if (resolved.ownThresholdsInvalid) {
+    invalidFlagParts.push('thresholds=<invalid>');
+  }
+  if (resolved.callerOverrideInvalid) {
+    invalidFlagParts.push('override=<invalid>');
+  }
   if (topP50Flag.present && typeof topP50Flag.value !== 'boolean') {
     invalidFlagParts.push(
       `p50HighVarianceWarning=<invalid> (got ${safeScalarString(topP50Flag.value)})`,
@@ -1560,17 +1565,27 @@ export function formatComparableHighVarianceWarning(
           metricThreshold,
         );
         ratioExceededParts.push(`${name}=${ratioText} (> ${thresholdText})`);
-      } else if (inspection.hasNonPositive) {
-        nonPositiveParts.push(
-          `${name}(${formatNonPositiveBounds(inspection)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`,
-        );
-      } else if (
-        !inspection.hasInvalidSample &&
-        typeof inspection.ratio === 'number' &&
-        Number.isFinite(inspection.ratio) &&
-        inspection.ratio > 0
-      ) {
-        flaggedOnlyParts.push(`${name}(spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`);
+      } else {
+        if (inspection.hasNonPositive) {
+          nonPositiveParts.push(
+            `${name}(${formatNonPositiveBounds(inspection)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`,
+          );
+        }
+        if (inspection.hasInvalidRatio) {
+          invalidRatioParts.push(
+            `${name}(spreadRatio=<invalid> (got ${safeScalarString(inspection.ratio)}))`,
+          );
+        }
+        if (
+          !inspection.hasNonPositive &&
+          !inspection.hasInvalidRatio &&
+          !inspection.hasInvalidSample &&
+          typeof inspection.ratio === 'number' &&
+          Number.isFinite(inspection.ratio) &&
+          inspection.ratio > 0
+        ) {
+          flaggedOnlyParts.push(`${name}(spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`);
+        }
       }
     } else if (inspection.validSamples) {
       const flagSuffix = metricFlag.present
@@ -1584,14 +1599,17 @@ export function formatComparableHighVarianceWarning(
         unflaggedMismatchParts.push(
           `${name}(spreadRatio=${ratioText} > ${thresholdText}${flagSuffix})`,
         );
-      } else if (inspection.hasNonPositive) {
-        unflaggedMismatchParts.push(
-          `${name}(${formatNonPositiveBounds(inspection)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)}${flagSuffix})`,
-        );
-      } else if (inspection.hasInvalidRatio) {
-        unflaggedMismatchParts.push(
-          `${name}(spreadRatio=<invalid> (got ${safeScalarString(inspection.ratio)})${flagSuffix})`,
-        );
+      } else {
+        if (inspection.hasNonPositive) {
+          unflaggedMismatchParts.push(
+            `${name}(${formatNonPositiveBounds(inspection)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)}${flagSuffix})`,
+          );
+        }
+        if (inspection.hasInvalidRatio) {
+          unflaggedMismatchParts.push(
+            `${name}(spreadRatio=<invalid> (got ${safeScalarString(inspection.ratio)})${flagSuffix})`,
+          );
+        }
       }
     }
   }
@@ -1601,6 +1619,7 @@ export function formatComparableHighVarianceWarning(
     !topTailWarning &&
     !anyMetricWarning &&
     invalidSampleParts.length === 0 &&
+    invalidRatioParts.length === 0 &&
     unflaggedMismatchParts.length === 0 &&
     invalidFlagParts.length === 0
   ) {
@@ -1616,6 +1635,9 @@ export function formatComparableHighVarianceWarning(
   }
   if (invalidSampleParts.length > 0) {
     sections.push(`invalid sample(s): ${invalidSampleParts.join(', ')}`);
+  }
+  if (invalidRatioParts.length > 0) {
+    sections.push(`invalid ratio(s): ${invalidRatioParts.join(', ')}`);
   }
   if (flaggedOnlyParts.length > 0) {
     sections.push(`flagged metric(s): ${flaggedOnlyParts.join(', ')}`);
