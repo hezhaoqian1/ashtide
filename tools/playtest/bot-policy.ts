@@ -1098,13 +1098,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     cardConstants.narrowChokeEnemyHpMult > 0
       ? Math.min(2, Math.max(1, cardConstants.narrowChokeEnemyHpMult))
       : 1.13;
-  // [R100-1] Dynamic SSOT armor-shred constants (tuning-slag-coating +8%/4x, #07 +35%, #31 +25% heavy, #09 odd +75% / even 0x)
+  // [R100-1 / #709 Commit 7A] Dynamic SSOT armor-shred constants (tuning-slag-coating +6%/4x, #07 +35%, #31 +25% heavy, #09 odd +75% / even 0x)
   const SLAG_COATING_ARMOR_SHRED_BONUS =
     typeof cardConstants?.slagCoatingArmorShredBonus === 'number' &&
     Number.isFinite(cardConstants.slagCoatingArmorShredBonus) &&
     cardConstants.slagCoatingArmorShredBonus >= 0
       ? Math.min(1, Math.max(0, cardConstants.slagCoatingArmorShredBonus))
-      : 0.08;
+      : 0.06;
   const COLD_BORE_ARMOR_SHRED_BONUS =
     typeof cardConstants?.coldBoreArmorShredBonus === 'number' &&
     Number.isFinite(cardConstants.coldBoreArmorShredBonus) &&
@@ -4007,10 +4007,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         const distToTarget = hasSniperHorizon
           ? Math.hypot(b.simX - TURRET_X, b.simY - TURRET_Y)
           : 0;
-        // [R105-3A] #12 ballistics-sniper-horizon farPierceBonus: granted ONCE per linear ray
-        // on the first non-shieldBlocksPierce hit beyond SNIPER_FAR_WORLD_PX BEFORE #33 terminal evaluation.
+        // [R105-3A / #706 Core Slice AM R2] #12 ballistics-sniper-horizon farPierceBonus:
+        // - Without #33: granted ONCE per linear ray on the first non-shieldBlocksPierce far hit.
+        // - With #33 (R77-1 positive synergy): deferred until the pre-bonus #33 terminal hit below
+        //   so BOTH the original terminal hit AND the extended follow-through final hit get #33 credit.
         if (
           hasSniperFarPierce &&
+          !hasTerminalExecution &&
           !farPierceGranted &&
           !hitBlocksPierce &&
           distToTarget > SNIPER_FAR_WORLD_PX
@@ -4125,13 +4128,24 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (hasSniperHorizon && distToTarget > SNIPER_FAR_WORLD_PX) {
           w = hasApproachingThreat ? w * 1.2 : w * 1.35 + 0.6;
         }
-        // [R49-3 / R105-3A] #33 terminal-execution: guaranteed 135% crit + kill-refund bonus at terminal hit index
-        // (effectiveRayHitCap - 1, dynamically shifted if #12 farPierceBonus extended the ray)
+        // [R49-3 / R105-3A / #706 Core Slice AM R2] #33 terminal-execution: guaranteed 135% crit + kill-refund bonus
+        // at terminal hit index (effectiveRayHitCap - 1). Under #12 farPierceBonus > 0, #706 grants the extra pierce
+        // AFTER firing #33 on the pre-bonus terminal hit (when far & unblocked), so both pre-bonus and follow-through
+        // final hits earn #33 terminal credit (double-terminal positive synergy).
         if (hasTerminalExecution && k === effectiveRayHitCap - 1) {
           w *= 1.55;
           const killThresh = isLance ? 180 : 260;
           if (!b.isBoss && b.hp + b.shield <= killThresh) {
             w += aligned.length > effectiveRayHitCap ? 1.4 : 0.45;
+          }
+          if (
+            hasSniperFarPierce &&
+            !farPierceGranted &&
+            !hitBlocksPierce &&
+            distToTarget > SNIPER_FAR_WORLD_PX
+          ) {
+            farPierceGranted = true;
+            effectiveRayHitCap += SNIPER_FAR_PIERCE_BONUS;
           }
         }
         rayScore += hasHalfChanceRedlineExtraHit && k === effectiveRayHitCap ? w * 0.5 : w;
@@ -4498,6 +4512,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       inRedline &&
       (!hasValidShotsFired || (Math.trunc(shotsFired) & 1) === 0);
     const hasSniperHorizon = hasCard(appliedCardIds, 'ballistics-sniper-horizon');
+    const hasTerminalExecution = hasCard(appliedCardIds, 'ballistics-terminal-execution');
     const hasSniperFarPierceActive =
       hasSniperHorizon &&
       !isCardExcludedForTurret('ballistics-sniper-horizon', 'ashrain') &&
@@ -4591,7 +4606,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         const isFarHit =
           hasSniperHorizon &&
           Math.hypot(hitAsher.simX - TURRET_X, hitAsher.simY - TURRET_Y) > SNIPER_FAR_WORLD_PX;
-        if (hasSniperFarPierceActive && !farPierceGrantedOnRay && !hitBlocksPierce && isFarHit) {
+        if (
+          hasSniperFarPierceActive &&
+          !farPierceGrantedOnRay &&
+          !hitBlocksPierce &&
+          isFarHit &&
+          (!hasTerminalExecution || k === rayCap - 1)
+        ) {
           farPierceGrantedOnRay = true;
           rayCap += SNIPER_FAR_PIERCE_BONUS;
         }
@@ -9614,7 +9635,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         case 'tuning-bulkhead-brace':
           return hpRatio < 0.65 ? 74 : 46;
         case 'tuning-slag-coating': {
-          // [R100-1] SSOT-driven armor-shred headroom & ROI scoring (Commit 6V +8%/4x):
+          // [R100-1 / #709 Commit 7A] SSOT-driven armor-shred headroom & ROI scoring (Commit 7A +6%/4x):
           // compute remaining useful shred headroom from live turretBaseArmorShred (+ pierceArmorShredRamp),
           // existing slag-coating stacks, #07 cold-bore (+35%), #31 casing-bypass (+25% heavy + 48% shield bypass),
           // #22 redline (+4%), and #09 alternating-barrels (odd +75% capped at 1.0, even *0 -> literal +0.00% DPS trap!).
@@ -9667,7 +9688,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             remainingHeadroom = Math.max(0, 1 - prePolarityShred);
             effectiveShredGain = Math.min(SLAG_COATING_ARMOR_SHRED_BONUS, remainingHeadroom);
           }
-          if (remainingHeadroom <= 0.01 || effectiveShredGain <= 0.005) {
+          if (remainingHeadroom <= 0.01 + 1e-9 || effectiveShredGain <= 0.005 + 1e-9) {
             return 12;
           }
           const bypassDiscount = ownsCasingBypass

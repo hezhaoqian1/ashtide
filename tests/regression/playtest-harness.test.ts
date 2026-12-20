@@ -57095,6 +57095,11 @@ describe('Playtest Harness Regression Suite', () => {
         name: '膛线精校',
         kind: 'field_tuning',
       };
+      const coolingFinsChoice: TelemetryUpgradeChoice = {
+        id: 'tuning-cooling-fins',
+        name: '散热扩容',
+        kind: 'field_tuning',
+      };
       const bulkheadChoice: TelemetryUpgradeChoice = {
         id: 'tuning-bulkhead-brace',
         name: '壁垒加固',
@@ -57102,13 +57107,22 @@ describe('Playtest Harness Regression Suite', () => {
       };
       const t8Ctx = { hp: 114, maxHp: 114, tide: 8, appliedCardIds: [] as readonly string[] };
 
-      // (1A) Live SSOT turret ranking:
-      // - Lowest base shred (ashrain=0.38) values stack-0 slag-coating ABOVE barrel-rifling (74)
-      // - High base shred (ridgebreaker=0.68, cinderlob=0.56, ashlance=0.44+0.16 ramp) MUST pick barrel-rifling (74) over slag-coating!
+      // (1A) Live SSOT turret ranking (Commit 7A +6% shred: ashrain +0.99% weighted DPS vs +1.4% barrel-rifling):
+      // - Lowest base shred (ashrain=0.38) scores stack-0 slag-coating (71) ABOVE cooling-fins (70) while legitimately
+      //   ranking below barrel-rifling (74); high-shred turrets (ridgebreaker=0.68 -> 62, cinderlob=0.56 -> 66,
+      //   ashlance=0.44+0.16 -> 64) score strictly below both cooling-fins (70/75) and barrel-rifling (74)!
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'ashrain', [slagChoice, coolingFinsChoice], t8Ctx),
+        '[R100-1 / #709] low-shred ashrain (0.38) stack-0 slag-coating (71) must beat cooling-fins (70)',
+      ).toBe(0);
       expect(
         bot.selectUpgradeChoiceIndex('tactical', 'ashrain', [slagChoice, riflingChoice], t8Ctx),
-        '[R100-1] low-shred ashrain (0.38) must pick stack-0 slag-coating over barrel-rifling (74)',
-      ).toBe(0);
+        '[R100-1 / #709] at live Commit 7A +6% shred (+0.99% weighted DPS), ashrain stack-0 (71) legitimately ranks below barrel-rifling (74)',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'ashlance', [slagChoice, coolingFinsChoice], t8Ctx),
+        '[R100-1 / #709] piercing-ramp ashlance (0.44+0.16 -> 64) must rank below cooling-fins (70) (strictly below ashrain)',
+      ).toBe(1);
       expect(
         bot.selectUpgradeChoiceIndex('tactical', 'ridgebreaker', [slagChoice, riflingChoice], t8Ctx),
         '[R100-1] high-shred ridgebreaker (0.68) must pick barrel-rifling (74) over slag-coating',
@@ -57122,9 +57136,9 @@ describe('Playtest Harness Regression Suite', () => {
         '[R100-1] piercing-ramp ashlance (0.44+0.16) must pick barrel-rifling (74) over slag-coating',
       ).toBe(1);
 
-      // (1B) Live SSOT wiring + 104-key blank-VM parity + NaN/negative sanitization
+      // (1B) Live SSOT wiring + 107-key blank-VM parity + NaN/negative sanitization
       expect(Object.keys(liveConsts)).toHaveLength(107);
-      expect(liveConsts.slagCoatingArmorShredBonus).toBeCloseTo(0.08, 6);
+      expect(liveConsts.slagCoatingArmorShredBonus).toBeCloseTo(0.06, 6);
       expect(liveConsts.coldBoreArmorShredBonus).toBeCloseTo(0.35, 6);
       expect(liveConsts.casingBypassHeavyShredBonus).toBeCloseTo(0.25, 6);
       expect(liveConsts.alternatingOddArmorShredBonus).toBeCloseTo(0.75, 6);
@@ -57148,11 +57162,20 @@ describe('Playtest Harness Regression Suite', () => {
         corpseShrapnelRadius: -10,
         corpseShrapnelHealthyDamageMult: Number.POSITIVE_INFINITY,
       });
-      expect(sanitizedBot.CARD_CONSTANTS.slagCoatingArmorShredBonus).toBeCloseTo(0.08, 6);
+      expect(sanitizedBot.CARD_CONSTANTS.slagCoatingArmorShredBonus).toBeCloseTo(0.06, 6);
       expect(sanitizedBot.CARD_CONSTANTS.corpseShrapnelRadius).toBeCloseTo(30, 6);
       expect(sanitizedBot.CARD_CONSTANTS.corpseShrapnelHealthyDamageMult).toBeCloseTo(0.75, 6);
 
       // (1C) Diminishing stacks + #07 cold-bore + #31 casing-bypass shred headroom
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'ashrain', [slagChoice, coolingFinsChoice], {
+          hp: 116,
+          maxHp: 116,
+          tide: 12,
+          appliedCardIds: ['tuning-slag-coating', 'tuning-slag-coating'],
+        }),
+        '[R100-1 / #709] ashrain with 2 existing slag-coating stacks (0.50 -> 67) must drop 3rd stack below cooling-fins (70)',
+      ).toBe(1);
       expect(
         bot.selectUpgradeChoiceIndex('tactical', 'ashrain', [slagChoice, riflingChoice], {
           hp: 116,
@@ -57160,7 +57183,7 @@ describe('Playtest Harness Regression Suite', () => {
           tide: 12,
           appliedCardIds: ['tuning-slag-coating', 'tuning-slag-coating'],
         }),
-        '[R100-1] ashrain with 2 existing slag-coating stacks (0.54) must rank 3rd stack below barrel-rifling (74)',
+        '[R100-1] ashrain with 2 existing slag-coating stacks (0.50) must rank 3rd stack below barrel-rifling (74)',
       ).toBe(1);
       expect(
         bot.selectUpgradeChoiceIndex('tactical', 'ridgebreaker', [slagChoice, bulkheadChoice], {
@@ -57178,7 +57201,7 @@ describe('Playtest Harness Regression Suite', () => {
           tide: 12,
           appliedCardIds: ['ballistics-casing-bypass', 'tuning-slag-coating'],
         }),
-        '[R100-1] ridgebreaker (0.68) + #31 (+0.25) + 1x slag (+0.08 = 1.01 >= 1.0) has 0 headroom -> dump tier (< bulkhead-brace 46)',
+        '[R100-1 / #709] ridgebreaker (0.68) + #31 (+0.25) + 1x slag (+0.06 = 0.99 -> <=1% headroom) drops to dump tier (< bulkhead-brace 46)',
       ).toBe(1);
 
       // (1D) Exact live #658 mawbore tactical T19 repro + all #09-eligible turrets:
@@ -57228,10 +57251,27 @@ describe('Playtest Harness Regression Suite', () => {
         '[R100-1] even synthetic 0-shred turret under #09 (even shots 0%, odd headroom 0.25) must rank below barrel-rifling (74)',
       ).toBe(1);
 
+      const buffedSlagBot = createBotPolicyRuntime({
+        ...liveConsts,
+        slagCoatingArmorShredBonus: 0.08,
+      });
+      expect(
+        buffedSlagBot.selectUpgradeChoiceIndex('tactical', 'ashrain', [slagChoice, riflingChoice], t8Ctx),
+        '[R100-1 / #709] synthetic buffed slag-coating (+8%) must lift low-shred ashrain stack-0 (80) above barrel-rifling (74)',
+      ).toBe(0);
+      expect(
+        buffedSlagBot.selectUpgradeChoiceIndex('tactical', 'ridgebreaker', [slagChoice, riflingChoice], t8Ctx),
+        '[R100-1 / #709] even at synthetic +8%, high-shred ridgebreaker (68) must stay below barrel-rifling (74)',
+      ).toBe(1);
+
       const nerfedSlagBot = createBotPolicyRuntime({
         ...liveConsts,
         slagCoatingArmorShredBonus: 0.04,
       });
+      expect(
+        nerfedSlagBot.selectUpgradeChoiceIndex('tactical', 'ashrain', [slagChoice, coolingFinsChoice], t8Ctx),
+        '[R100-1 / #709] synthetic nerfed slag-coating (+4% -> 62) must drop ashrain stack-0 below cooling-fins (70)',
+      ).toBe(1);
       expect(
         nerfedSlagBot.selectUpgradeChoiceIndex('tactical', 'ashrain', [slagChoice, riflingChoice], t8Ctx),
         '[R100-1] synthetic nerfed slag-coating (+4%) must drop ashrain stack-0 below barrel-rifling (74)',
@@ -59693,9 +59733,10 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('[R105-3A] wires #12 ballistics-sniper-horizon farPierceBonus [0, 2] SSOT, verifies real sim far-pierce before #33 terminal execution, enables ashrain ray mode, shifts #33 terminal hit index, and scales draft score', () => {
+    it('[R105-3A] wires #12 ballistics-sniper-horizon farPierceBonus [0, 2] SSOT, verifies real sim #12x#33 double-terminal positive synergy (#706), enables ashrain ray mode, models dual-terminal ray aim, and scales draft score', () => {
       // (2A) Real createSimState / stepSim proof of #12 farPierceBonus (clamped [0, 2], granted once beyond 650u=487.5px
-      //      on non-shieldBlocksPierce hits BEFORE #33 terminal-execution evaluation)
+      //      on non-shieldBlocksPierce hits; under #706 Core Slice AM R2, defers grant until #33 terminal hit so both
+      //      original terminal idx 2 and follow-through final idx 3 fire #33 terminal crits)
       const baseSniperCard = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!;
       const makeSyntheticSniperPool = (farPierceBonus: number): readonly AnyUpgradeCardDef[] => {
         const patched: UpgradeCardDef = {
@@ -59722,10 +59763,10 @@ describe('Playtest Harness Regression Suite', () => {
         expect(simClamp.cardMods.longRangeFarPierceBonus).toBe(2);
       }
 
-      // Live sim far-hit + #33 terminal-execution shift on ridgebreaker (eligible for both #12 and #33):
+      // Live sim far-hit + #33 terminal-execution double-terminal synergy (#706 Core Slice AM R2) on ridgebreaker:
       // Base #33 caps ridgebreaker starting pierceLeft at 2 (3 hits: idx 0, 1, 2 where idx 2 is terminal).
-      // With #12 farPierceBonus=1, hitting beyond 650u=487.5px grants +1 pierce ONCE BEFORE #33 evaluation ->
-      // hits 4 targets (idx 0..3), idx 2 is NO LONGER terminal crit, and idx 3 becomes the terminal crit!
+      // With #12 farPierceBonus=1, hitting beyond 650u=487.5px fires #33 terminal crit on idx 2 AND then grants +1
+      // pierce once -> hits 4 targets (idx 0..3) and idx 3 ALSO fires #33 follow-through terminal crit!
       const runRidgebreakerSniperTermSim = (opts: {
         readonly farPierceBonus: number;
         readonly ys: readonly [number, number, number, number];
@@ -59788,8 +59829,13 @@ describe('Playtest Harness Regression Suite', () => {
         true,
         true,
       ]);
-      expect(farSim.crits[2], '[R105-3A sim] idx 2 is NO LONGER terminal once farPierceBonus grants +1').toBe(false);
-      expect(farSim.crits[3], '[R105-3A sim] idx 3 becomes shifted #33 terminal crit hit').toBe(true);
+      expect(farSim.crits[0], '[R105-3A sim / #706] non-terminal idx 0 is not #33 terminal crit').toBe(false);
+      expect(farSim.crits[1], '[R105-3A sim / #706] non-terminal idx 1 is not #33 terminal crit').toBe(false);
+      expect(
+        farSim.crits[2],
+        '[R105-3A sim / #706] idx 2 fires #33 terminal crit before farPierceBonus extends pierce',
+      ).toBe(true);
+      expect(farSim.crits[3], '[R105-3A sim / #706] idx 3 ALSO fires follow-through #33 terminal crit').toBe(true);
 
       // Near targets (y=600, 550, 500, 450 -> dists 260..410px <= 487.5px): NO farPierceBonus -> stops at idx 2!
       const nearSim = runRidgebreakerSniperTermSim({ farPierceBonus: 1, ys: [600, 550, 500, 450] });
@@ -60025,6 +60071,32 @@ describe('Playtest Harness Regression Suite', () => {
         bot2.decideAim('tactical', 'ridgebreaker', oncePerRayScene, sniperTermCards).aimX,
         '[R105-3A] farPierceBonus=2 grants +2 once per ray (cap=5) so k=4 terminal spitter on right wins',
       ).toBeGreaterThan(300);
+
+      // #706 Core Slice AM R2 double-terminal positive synergy check in decidePiercingRayAim:
+      // 3-target far left column [dragger, dragger, backline boss(k=2)] vs 4-target far right column
+      // [dragger, dragger, dragger, slag-carapace(k=3)]. Under #706, k=2 boss KEEPS #33 terminal crit
+      // (12.363 > 11.619), whereas pre-#706 shift stripped k=2 terminal crit (9.36 < 10.5465) and mis-aimed right!
+      const dualTerminalBossScene = [
+        makeAsher({ id: 105331, kind: 'ash-dragger', simX: l0.x, simY: l0.y, hp: 300, maxHp: 300 }),
+        makeAsher({ id: 105332, kind: 'ash-dragger', simX: l1.x, simY: l1.y, hp: 300, maxHp: 300 }),
+        makeAsher({
+          id: 105333,
+          kind: 'ash-dragger',
+          isBoss: true,
+          simX: l2.x,
+          simY: l2.y,
+          hp: 5000,
+          maxHp: 5000,
+        }),
+        makeAsher({ id: 105334, kind: 'ash-dragger', simX: r0.x, simY: r0.y, hp: 300, maxHp: 300 }),
+        makeAsher({ id: 105335, kind: 'ash-dragger', simX: r1.x, simY: r1.y, hp: 300, maxHp: 300 }),
+        makeAsher({ id: 105336, kind: 'ash-dragger', simX: r2.x, simY: r2.y, hp: 300, maxHp: 300 }),
+        makeAsher({ id: 105337, kind: 'slag-carapace', simX: r3.x, simY: r3.y, hp: 300, maxHp: 300 }),
+      ];
+      expect(
+        bot1.decideAim('tactical', 'ridgebreaker', dualTerminalBossScene, sniperTermCards).aimX,
+        '[R105-3A / #706] backline boss at k=2 keeps #33 terminal crit under farPierceBonus=1 and beats 4-target right column',
+      ).toBeLessThan(240);
 
       // (2E) Draft score scaling with sniperFarPierceBonus: 0 extra at 0, strictly higher at 1 and 2
       const sniperChoice: TelemetryUpgradeChoice = {
