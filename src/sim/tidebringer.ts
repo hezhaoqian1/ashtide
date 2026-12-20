@@ -522,6 +522,14 @@ function restoreTidebringerPhaseDefenseStats(
   }
 }
 
+// Pop-clearing retains V8's PACKED_ELEMENTS FixedArray capacity across ticks while
+// releasing every element reference immediately (avoids EmptyFixedArray reallocs on push).
+function clearScratchArray<T>(arr: T[]): void {
+  while (arr.length > 0) {
+    arr.pop();
+  }
+}
+
 const tidebringerScratch: Asher[] = [];
 const tetherEscortScratch: Asher[] = [];
 const summonOffsetsScratch: number[] = [];
@@ -971,9 +979,9 @@ export function spawnTidebringerSummons(
       ? Math.max(minY, Math.min(baseMaxY, state.world.defenseLineY - escortStopRange))
       : baseMaxY;
 
-  summonOffsetsScratch.length = 0;
-  summonOccupiedScratch.length = 0;
-  summonCandidateRowsScratch.length = 0;
+  clearScratchArray(summonOffsetsScratch);
+  clearScratchArray(summonOccupiedScratch);
+  clearScratchArray(summonCandidateRowsScratch);
 
   const maxTetherLinks = Math.max(
     0,
@@ -1110,7 +1118,7 @@ export function spawnTidebringerSummons(
             : clamp(boss.y + 18, minY, maxY)
         : clamp(boss.y + 6, minY, maxY);
 
-      summonCandidateRowsScratch.length = 0;
+      clearScratchArray(summonCandidateRowsScratch);
       pushUniqueRow(summonCandidateRowsScratch, primaryY);
       if (rearRowSafe) {
         pushUniqueRow(summonCandidateRowsScratch, rearY);
@@ -1226,9 +1234,9 @@ export function spawnTidebringerSummons(
     }
   } finally {
     helpers.endPlacementBatch?.();
-    summonOffsetsScratch.length = 0;
-    summonOccupiedScratch.length = 0;
-    summonCandidateRowsScratch.length = 0;
+    clearScratchArray(summonOffsetsScratch);
+    clearScratchArray(summonOccupiedScratch);
+    clearScratchArray(summonCandidateRowsScratch);
   }
 
   boss.summonedInPhaseCount = alreadySummoned + count;
@@ -1329,9 +1337,9 @@ function clearOverlappedAshersAfterBossRecoil(
     return;
   }
 
-  recoilOverlappedScratch.length = 0;
-  summonOccupiedScratch.length = 0;
-  summonCandidateRowsScratch.length = 0;
+  clearScratchArray(recoilOverlappedScratch);
+  clearScratchArray(summonOccupiedScratch);
+  clearScratchArray(summonCandidateRowsScratch);
 
   try {
     for (let i = 0; i < asherLen; i += 1) {
@@ -1400,7 +1408,7 @@ function clearOverlappedAshersAfterBossRecoil(
       const rawBelowY32 = boss.y + bossClearY + 32;
       const preferBelow = other.y >= boss.y && rawBelowY <= belowMaxY;
 
-      summonCandidateRowsScratch.length = 0;
+      clearScratchArray(summonCandidateRowsScratch);
       pushUniqueRow(summonCandidateRowsScratch, baseY);
       if (preferBelow) {
         if (rawBelowY >= minY && rawBelowY <= belowMaxY) {
@@ -1523,9 +1531,9 @@ function clearOverlappedAshersAfterBossRecoil(
     }
   } finally {
     helpers.endPlacementBatch?.();
-    recoilOverlappedScratch.length = 0;
-    summonOccupiedScratch.length = 0;
-    summonCandidateRowsScratch.length = 0;
+    clearScratchArray(recoilOverlappedScratch);
+    clearScratchArray(summonOccupiedScratch);
+    clearScratchArray(summonCandidateRowsScratch);
   }
 }
 
@@ -2327,8 +2335,8 @@ export function stepTidebringerAbilities(
   if (activeBosses !== undefined && activeBosses.length === 0) {
     return;
   }
-  tidebringerScratch.length = 0;
-  tetherEscortScratch.length = 0;
+  clearScratchArray(tidebringerScratch);
+  clearScratchArray(tetherEscortScratch);
   try {
     if (activeBosses !== undefined) {
       let needsTetherEscortScan = false;
@@ -3038,12 +3046,12 @@ export function stepTidebringerAbilities(
             });
           }
         }
-      } else {
+      } else if (asher.vy !== asher.speed) {
         asher.vy = asher.speed;
       }
     }
   } finally {
-    tidebringerScratch.length = 0;
-    tetherEscortScratch.length = 0;
+    clearScratchArray(tidebringerScratch);
+    clearScratchArray(tetherEscortScratch);
   }
 }

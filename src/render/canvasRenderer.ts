@@ -53,6 +53,11 @@ import type { FeedbackPipeline } from './feedbackPipeline';
 import type { MutableHitFlashState } from './hitFlash';
 import { PALETTE } from './palette';
 import type { ParticleItem } from './particleBudget';
+import {
+  resolveCrispDamageNumberAlpha,
+  resolveCritPlateInteriorFillScale,
+  resolveCritTabBackingAlpha,
+} from './phaserDamageNumbers';
 import type { MutableShakeSample, ShakeSample } from './screenShake';
 
 const CANVAS_FLASH_SCRATCH: MutableHitFlashState = {
@@ -5518,7 +5523,12 @@ function drawDamageNumbers(
     if (!isSafeDamageItemCoords(item) || item.tier !== 'crit') {
       continue;
     }
-    const drawAlpha = safeBoundedUnitOr(item.alpha, 1);
+    const drawAlpha = resolveCrispDamageNumberAlpha(
+      safeBoundedUnitOr(item.alpha, 1),
+      item.ageMs,
+      item.lifetimeMs,
+      item.tier,
+    );
     const slashAlpha = safeBoundedUnitOr(item.slashAlpha, 0) * drawAlpha;
     if (slashAlpha <= 0.01) {
       continue;
@@ -5573,7 +5583,12 @@ function drawDamageNumbers(
     if (!isSafeDamageItemCoords(item) || item.tier !== 'crit') {
       continue;
     }
-    const drawAlpha = safeBoundedUnitOr(item.alpha, 1);
+    const drawAlpha = resolveCrispDamageNumberAlpha(
+      safeBoundedUnitOr(item.alpha, 1),
+      item.ageMs,
+      item.lifetimeMs,
+      item.tier,
+    );
     const slashAlpha = safeBoundedUnitOr(item.slashAlpha, 0) * drawAlpha;
     if (slashAlpha <= 0.01) {
       continue;
@@ -5608,6 +5623,15 @@ function drawDamageNumbers(
       if (!isSafeDamageItemCoords(item) || item.tier !== passTier) {
         continue;
       }
+      const drawAlpha = resolveCrispDamageNumberAlpha(
+        safeBoundedUnitOr(item.alpha, 1),
+        item.ageMs,
+        item.lifetimeMs,
+        item.tier,
+      );
+      if (!(drawAlpha > 0)) {
+        continue;
+      }
       const itemText = typeof item.text === 'string' ? item.text : '';
       const itemColor = typeof item.color === 'string' ? item.color : PALETTE.damageNumber.normal;
       const itemStrokeColor =
@@ -5618,7 +5642,6 @@ function drawDamageNumbers(
         2.5,
         Math.max(0.5, Number.isFinite(item.scale) && item.scale <= MAX_CANVAS_RADIUS ? item.scale : 1),
       );
-      const drawAlpha = safeBoundedUnitOr(item.alpha, 1);
       const drawTilt = isSafeCanvasAngle(item.tiltRad) ? item.tiltRad : 0;
       const fontSizePx = Math.min(
         48,
@@ -5663,17 +5686,20 @@ function drawDamageNumbers(
       const cSmall = 4;
       const cBig = 7.5;
       const gleamAlpha = CRIT_BACKING_ALPHA * drawAlpha;
+      const interiorScale = resolveCritPlateInteriorFillScale(drawAlpha);
       const tabLeft = -halfW + 3;
       const tabRight = -halfW + 39;
       const tabTop = -halfH - 11;
       const tabBottom = -halfH + 3.5;
 
       // Pass 1: ALL dark plates & #0E1116 backings strictly BEFORE #FFE066 gold border & bright foregrounds
-      // 1A. Lean translucent 45-degree chamfered obsidian plate (0.72 alpha so trailing ashers show through)
-      ctx.globalAlpha = 0.72 * drawAlpha;
-      ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
-      traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
-      ctx.fill();
+      // 1A. Lean translucent 45-degree chamfered obsidian plate (0.72 alpha in hold; dissolves across 0.65..0.75 & vanishes <= 0.65)
+      if (interiorScale > 0) {
+        ctx.globalAlpha = 0.72 * drawAlpha * interiorScale;
+        ctx.fillStyle = PALETTE.damageNumber.critPlateBg;
+        traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
+        ctx.fill();
+      }
 
       // 1B. Outer +2.0px #0E1116 chamfer contour backing (WCAG >= 4.82:1 over #bc8025/#fffdf7)
       ctx.globalAlpha = CRIT_PLATE_BACKING_ALPHA * drawAlpha;
@@ -5696,7 +5722,7 @@ function drawDamageNumbers(
       ctx.stroke();
 
       // 1D. Top-left slanted '暴击' micro-tab #0E1116 fill + outer +2.0px stroke backing
-      ctx.globalAlpha = CRIT_PLATE_BACKING_ALPHA * drawAlpha;
+      ctx.globalAlpha = resolveCritTabBackingAlpha(drawAlpha);
       ctx.fillStyle = PALETTE.damageNumber.stroke;
       ctx.strokeStyle = PALETTE.damageNumber.stroke;
       ctx.lineWidth = 1.4 + CRIT_BACKING_WIDTH_PAD_PX;
@@ -5716,9 +5742,12 @@ function drawDamageNumbers(
       traceCritChamferPlate(ctx, halfW, halfH, cSmall, cBig);
       ctx.stroke();
 
-      // Left incandescent orange energy bar
-      ctx.fillStyle = PALETTE.damageNumber.critAccent;
-      ctx.fillRect(-halfW + 2.5, -halfH + 4.5, 2.8, Math.max(4, plateH - 11.5));
+      // Left incandescent orange energy bar (dissolves with interior slab across 0.65..0.75 & vanishes <= 0.65)
+      if (interiorScale > 0) {
+        ctx.globalAlpha = drawAlpha * interiorScale;
+        ctx.fillStyle = PALETTE.damageNumber.critAccent;
+        ctx.fillRect(-halfW + 2.5, -halfH + 4.5, 2.8, Math.max(4, plateH - 11.5));
+      }
 
       // Crisp 4.5px diagonal corner gleams (WCAG >= 4.1:1 over 2x Bulwark/Warder & #bc8025)
       ctx.globalAlpha = gleamAlpha;
@@ -6969,7 +6998,13 @@ export class CanvasRenderer implements CanvasStrobeGate {
         const withinBaselineWindow =
           Number.isFinite(item.ageMs) && item.ageMs >= 0 && item.ageMs < 100;
         const baseAlpha = withinBaselineWindow
-          ? clamp01(1 - item.ageMs / 100) * safeBoundedUnitOr(item.alpha, 1)
+          ? clamp01(1 - item.ageMs / 100) *
+            resolveCrispDamageNumberAlpha(
+              safeBoundedUnitOr(item.alpha, 1),
+              item.ageMs,
+              item.lifetimeMs,
+              item.tier,
+            )
           : 0;
         if (baseAlpha > 0.01) {
           const isBright = this.resolveNormalBaselineBright(item.id);
@@ -6992,7 +7027,13 @@ export class CanvasRenderer implements CanvasStrobeGate {
         }
       } else if (item.tier === 'crit') {
         const slashAlpha =
-          safeBoundedUnitOr(item.slashAlpha, 0) * safeBoundedUnitOr(item.alpha, 1);
+          safeBoundedUnitOr(item.slashAlpha, 0) *
+          resolveCrispDamageNumberAlpha(
+            safeBoundedUnitOr(item.alpha, 1),
+            item.ageMs,
+            item.lifetimeMs,
+            item.tier,
+          );
         if (slashAlpha > 0.01) {
           const isBright = this.resolveCritSlashBright(item.id);
           if (idx < itemScratchCap) {

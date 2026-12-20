@@ -992,7 +992,7 @@ export function sanitizeFinite(
   min: number,
   max?: number,
 ): number {
-  const safe = Number.isFinite(value) ? value : fallback;
+  const safe = typeof value === 'number' && value - value === 0 ? value : fallback;
   const lowered = safe < min ? min : safe;
   const clamped = max !== undefined && lowered > max ? max : lowered;
   return clamped === 0 ? 0 : clamped;
