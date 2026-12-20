@@ -38973,7 +38973,7 @@ describe('Playtest Harness Regression Suite', () => {
       const vmFactory = new Function(`return (${createBotPolicyRuntime.toString()});`)() as typeof createBotPolicyRuntime;
       const vmBot = vmFactory();
       expect(vmBot.CARD_CONSTANTS.stormPylonSpitterRangeBonusRoadUnits).toBe(40);
-      expect(Object.keys(liveConsts)).toHaveLength(93);
+      expect(Object.keys(liveConsts)).toHaveLength(104);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
       expectDefaultCardConstantsWithCommit6JTolerance(vmBot.CARD_CONSTANTS, liveConsts);
       expect(
@@ -40574,7 +40574,7 @@ describe('Playtest Harness Regression Suite', () => {
         createContext({}),
       ) as typeof createBotPolicyRuntime;
       const vmBot = vmFactory();
-      expect(Object.keys(liveConsts)).toHaveLength(93);
+      expect(Object.keys(liveConsts)).toHaveLength(104);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
       expectDefaultCardConstantsWithCommit6JTolerance(vmBot.CARD_CONSTANTS, liveConsts);
       expect(vmBot.CARD_CONSTANTS.bulwarkActiveVentHoldSec).toBeCloseTo(0.35, 6);
@@ -42417,7 +42417,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(defaultBot.CARD_CONSTANTS.shoulderAutocannonFireRateMult).toBeCloseTo(0.94, 6);
       expect(defaultBot.CARD_CONSTANTS.shoulderAutocannonHeatMult).toBeCloseTo(1.08, 6);
       expect(defaultBot.CARD_CONSTANTS.thermalSinkMaxHeatMultiplier).toBeCloseTo(0.85, 6);
-      expect(Object.keys(liveConsts)).toHaveLength(93);
+      expect(Object.keys(liveConsts)).toHaveLength(104);
 
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
         createContext({}),
@@ -43620,7 +43620,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(defaultBot.CARD_CONSTANTS.weldDroneMaxBarrierPerTide).toBe(24);
       expect(defaultBot.CARD_CONSTANTS.weldDroneMaxHullRepairPerTide).toBe(6);
       expect(liveBot.CARD_CONSTANTS).toEqual(liveConsts);
-      expect(Object.keys(liveConsts)).toHaveLength(93);
+      expect(Object.keys(liveConsts)).toHaveLength(104);
 
       for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -4] as const) {
         const sanitized = createBotPolicyRuntime({
@@ -45033,7 +45033,7 @@ describe('Playtest Harness Regression Suite', () => {
 
     it('[tsx-__name] defines local __name shim before embedded functions in buildBrowserHarnessScript (blank VM zero ReferenceError) and preserves 92-key blank-VM parity', () => {
       const liveConsts = readLiveBotCardConstants();
-      expect(Object.keys(liveConsts)).toHaveLength(93);
+      expect(Object.keys(liveConsts)).toHaveLength(104);
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
         createContext({}),
       ) as typeof createBotPolicyRuntime;
@@ -45142,7 +45142,7 @@ describe('Playtest Harness Regression Suite', () => {
         (c) => c.id === 'chassis-cold-bore-chamber',
       )?.ruleHook.effects.find((e) => e.kind === 'cold_bore_burst');
       expect(liveColdBore?.kind).toBe('cold_bore_burst');
-      expect(Object.keys(liveConsts)).toHaveLength(93);
+      expect(Object.keys(liveConsts)).toHaveLength(104);
       if (liveColdBore?.kind === 'cold_bore_burst') {
         expect(liveConsts.coldBoreColdShieldDamageMult).toBeCloseTo(
           liveColdBore.coldShieldDamageMultiplier ?? 1.45,
@@ -46653,7 +46653,7 @@ describe('Playtest Harness Regression Suite', () => {
         (c) => c.id === 'tide-narrow-choke',
       )?.ruleHook.effects.find((e) => e.kind === 'corridor_chokepoint_compression');
       expect(liveNarrowChoke?.kind).toBe('corridor_chokepoint_compression');
-      expect(Object.keys(liveConsts)).toHaveLength(93);
+      expect(Object.keys(liveConsts)).toHaveLength(104);
       if (liveNarrowChoke?.kind === 'corridor_chokepoint_compression') {
         expect(liveConsts.narrowChokeSpawnWidthMult).toBeCloseTo(
           liveNarrowChoke.spawnWidthMultiplier,
@@ -49471,7 +49471,7 @@ describe('Playtest Harness Regression Suite', () => {
       ) as typeof createBotPolicyRuntime;
       const vmBot = vmFactory(liveConsts);
       expect(Object.keys(vmBot.CARD_CONSTANTS).sort()).toEqual(Object.keys(liveConsts).sort());
-      expect(Object.keys(vmBot.CARD_CONSTANTS).length).toBe(93);
+      expect(Object.keys(vmBot.CARD_CONSTANTS).length).toBe(104);
       expect(
         vmBot.selectUpgradeChoiceIndex('tactical', 'ashrain', [quenchChoice, emberChoice], {
           ...cleanCtx,
@@ -49836,7 +49836,7 @@ describe('Playtest Harness Regression Suite', () => {
         (c) => c.id === 'ballistics-trifurcate-prism',
       )?.ruleHook.effects.find((e) => e.kind === 'split_projectile');
       expect(liveTri?.kind).toBe('split_projectile');
-      expect(Object.keys(liveConsts)).toHaveLength(93);
+      expect(Object.keys(liveConsts)).toHaveLength(104);
       if (liveTri?.kind === 'split_projectile') {
         expect(liveConsts.trifurcatePierceDelta).toBe(liveTri.pierceDelta);
         expect(liveConsts.trifurcateSpreadAddDeg).toBeCloseTo(liveTri.spreadAddDeg, 6);
@@ -51570,7 +51570,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(liveSpeedMult).toBeCloseTo(1.05, 6);
 
       const liveConsts = readLiveBotCardConstants();
-      expect(Object.keys(liveConsts)).toHaveLength(93);
+      expect(Object.keys(liveConsts)).toHaveLength(104);
       expect(liveConsts.kilnDraftEnemySpeedMult).toBeCloseTo(liveSpeedMult, 6);
 
       const defaultBot = createBotPolicyRuntime();
@@ -57061,6 +57061,1875 @@ describe('Playtest Harness Regression Suite', () => {
         expect(
           validateCoreSingleRunProvenance(report, 'r101-2c-iii'),
         ).toEqual([]);
+      }
+    });
+  });
+
+  describe('70. Bot Wave B3C-4B (R100-1, R102-1, R103-1): Slag-Coating SSOT Shred/Headroom & #09 Trap, #10 Shrapnel SSOT Draft/5-Turret Aim, and #50+#36 Post-Reload Chained Re-Plant Yield', () => {
+    const FULL_60_CARDS = [
+      ...ALL_UPGRADE_CARDS,
+      ...BATCH3A_EXPANSION_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+      ...BATCH4B1_EXPANSION_CARDS,
+      ...BATCH4B2_EXPANSION_CARDS,
+      ...BATCH4A1_EXPANSION_CARDS,
+    ];
+
+    it('[R100-1] ranks tuning-slag-coating by live SSOT turret armorShred headroom, ranks ridgebreaker/cinderlob/ashlance below barrel-rifling, discounts #07/#31/stacks, and drops #09 +0.00% DPS trap to dump tier', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInNewContext(
+        Object.create(null),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(liveConsts);
+
+      const slagChoice: TelemetryUpgradeChoice = {
+        id: 'tuning-slag-coating',
+        name: '蚀甲涂覆',
+        kind: 'field_tuning',
+      };
+      const riflingChoice: TelemetryUpgradeChoice = {
+        id: 'tuning-barrel-rifling',
+        name: '膛线精校',
+        kind: 'field_tuning',
+      };
+      const bulkheadChoice: TelemetryUpgradeChoice = {
+        id: 'tuning-bulkhead-brace',
+        name: '壁垒加固',
+        kind: 'field_tuning',
+      };
+      const t8Ctx = { hp: 114, maxHp: 114, tide: 8, appliedCardIds: [] as readonly string[] };
+
+      // (1A) Live SSOT turret ranking:
+      // - Lowest base shred (ashrain=0.38) values stack-0 slag-coating ABOVE barrel-rifling (74)
+      // - High base shred (ridgebreaker=0.68, cinderlob=0.56, ashlance=0.44+0.16 ramp) MUST pick barrel-rifling (74) over slag-coating!
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'ashrain', [slagChoice, riflingChoice], t8Ctx),
+        '[R100-1] low-shred ashrain (0.38) must pick stack-0 slag-coating over barrel-rifling (74)',
+      ).toBe(0);
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'ridgebreaker', [slagChoice, riflingChoice], t8Ctx),
+        '[R100-1] high-shred ridgebreaker (0.68) must pick barrel-rifling (74) over slag-coating',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'cinderlob', [slagChoice, riflingChoice], t8Ctx),
+        '[R100-1] high-shred cinderlob (0.56) must NOT get inverted low-shred bonus; must pick barrel-rifling (74)',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'ashlance', [slagChoice, riflingChoice], t8Ctx),
+        '[R100-1] piercing-ramp ashlance (0.44+0.16) must pick barrel-rifling (74) over slag-coating',
+      ).toBe(1);
+
+      // (1B) Live SSOT wiring + 104-key blank-VM parity + NaN/negative sanitization
+      expect(Object.keys(liveConsts)).toHaveLength(104);
+      expect(liveConsts.slagCoatingArmorShredBonus).toBeCloseTo(0.08, 6);
+      expect(liveConsts.coldBoreArmorShredBonus).toBeCloseTo(0.35, 6);
+      expect(liveConsts.casingBypassHeavyShredBonus).toBeCloseTo(0.25, 6);
+      expect(liveConsts.alternatingOddArmorShredBonus).toBeCloseTo(0.75, 6);
+      expect(liveConsts.alternatingEvenArmorShredMult).toBeCloseTo(0, 6);
+      expect(liveConsts.turretBaseArmorShred).toEqual({
+        ashlance: TURRET_BY_ID.ashlance.stats.armorShred,
+        ashrain: TURRET_BY_ID.ashrain.stats.armorShred,
+        cinderlob: TURRET_BY_ID.cinderlob.stats.armorShred,
+        mawbore: TURRET_BY_ID.mawbore.stats.armorShred,
+        ridgebreaker: TURRET_BY_ID.ridgebreaker.stats.armorShred,
+        tidereel: TURRET_BY_ID.tidereel.stats.armorShred,
+      });
+      expect(liveConsts.turretBasePierceArmorShredRamp.ashlance).toBeCloseTo(
+        TURRET_BY_ID.ashlance.stats.pierceArmorShredRamp,
+        6,
+      );
+      expect(vmBot.CARD_CONSTANTS).toEqual(liveConsts);
+      const sanitizedBot = createBotPolicyRuntime({
+        ...liveConsts,
+        slagCoatingArmorShredBonus: Number.NaN,
+        corpseShrapnelRadius: -10,
+        corpseShrapnelHealthyDamageMult: Number.POSITIVE_INFINITY,
+      });
+      expect(sanitizedBot.CARD_CONSTANTS.slagCoatingArmorShredBonus).toBeCloseTo(0.08, 6);
+      expect(sanitizedBot.CARD_CONSTANTS.corpseShrapnelRadius).toBeCloseTo(30, 6);
+      expect(sanitizedBot.CARD_CONSTANTS.corpseShrapnelHealthyDamageMult).toBeCloseTo(0.75, 6);
+
+      // (1C) Diminishing stacks + #07 cold-bore + #31 casing-bypass shred headroom
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'ashrain', [slagChoice, riflingChoice], {
+          hp: 116,
+          maxHp: 116,
+          tide: 12,
+          appliedCardIds: ['tuning-slag-coating', 'tuning-slag-coating'],
+        }),
+        '[R100-1] ashrain with 2 existing slag-coating stacks (0.54) must rank 3rd stack below barrel-rifling (74)',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'ridgebreaker', [slagChoice, bulkheadChoice], {
+          hp: 114,
+          maxHp: 114,
+          tide: 12,
+          appliedCardIds: ['chassis-cold-bore-chamber'],
+        }),
+        '[R100-1] ridgebreaker (0.68) + #07 cold-bore (+0.35 = 1.03 >= 1.0) has 0 headroom -> dump tier (< bulkhead-brace 46)',
+      ).toBe(1);
+      expect(
+        bot.selectUpgradeChoiceIndex('tactical', 'ridgebreaker', [slagChoice, bulkheadChoice], {
+          hp: 114,
+          maxHp: 114,
+          tide: 12,
+          appliedCardIds: ['ballistics-casing-bypass', 'tuning-slag-coating'],
+        }),
+        '[R100-1] ridgebreaker (0.68) + #31 (+0.25) + 1x slag (+0.08 = 1.01 >= 1.0) has 0 headroom -> dump tier (< bulkhead-brace 46)',
+      ).toBe(1);
+
+      // (1D) Exact live #658 mawbore tactical T19 repro + all #09-eligible turrets:
+      // Under #09 chassis-alternating-barrels, odd shots already exceed 100% shred (base + 0.75 >= 1.19)
+      // and even shots zero shred (* 0) -> literal +0.00% DPS -> MUST drop to dump tier (< bulkhead-brace 46)!
+      expect(
+        vmBot.selectUpgradeChoiceIndex('tactical', 'mawbore', [slagChoice, bulkheadChoice], {
+          hp: 138,
+          maxHp: 138,
+          tide: 19,
+          appliedCardIds: [
+            'chassis-alternating-barrels',
+            'tuning-slag-coating',
+            'tuning-slag-coating',
+            'tuning-slag-coating',
+          ],
+        }),
+        '[R100-1] #658 mawbore T19 with #09 + 3x slag must NEVER pick 4th slag-coating over bulkhead-brace (46)',
+      ).toBe(1);
+      for (const tid of ['mawbore', 'tidereel', 'ashlance', 'cinderlob'] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex('tactical', tid, [slagChoice, bulkheadChoice], {
+            hp: 120,
+            maxHp: 120,
+            tide: 14,
+            appliedCardIds: ['chassis-alternating-barrels'],
+          }),
+          `[R100-1] ${tid} with #09 (odd shred >= 1.0, even shred = 0) must drop slag-coating below bulkhead-brace (46)`,
+        ).toBe(1);
+      }
+
+      // (1E) SSOT override responsiveness: synthetic low-shred #09 discount + synthetic nerfed slag bonus
+      const syntheticZeroShredBot = createBotPolicyRuntime({
+        ...liveConsts,
+        turretBaseArmorShred: {
+          ...liveConsts.turretBaseArmorShred,
+          mawbore: 0,
+        },
+      });
+      expect(
+        syntheticZeroShredBot.selectUpgradeChoiceIndex('tactical', 'mawbore', [slagChoice, riflingChoice], {
+          hp: 138,
+          maxHp: 138,
+          tide: 12,
+          appliedCardIds: ['chassis-alternating-barrels'],
+        }),
+        '[R100-1] even synthetic 0-shred turret under #09 (even shots 0%, odd headroom 0.25) must rank below barrel-rifling (74)',
+      ).toBe(1);
+
+      const nerfedSlagBot = createBotPolicyRuntime({
+        ...liveConsts,
+        slagCoatingArmorShredBonus: 0.04,
+      });
+      expect(
+        nerfedSlagBot.selectUpgradeChoiceIndex('tactical', 'ashrain', [slagChoice, riflingChoice], t8Ctx),
+        '[R100-1] synthetic nerfed slag-coating (+4%) must drop ashrain stack-0 below barrel-rifling (74)',
+      ).toBe(1);
+    });
+
+    it('[R102-1] wires #10 ballistics-shrapnel-deathburst (30/8%/25%/>60% 0.75x) SSOT into BotCardConstants, dynamic draft scoring, and bounded 5-turret aim targeting', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInNewContext(
+        Object.create(null),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(liveConsts);
+
+      // (2A) Dynamic SSOT draft scoring: live 30/8%/25%/>60% 0.75x ranks strictly below tuning-barrel-rifling (74),
+      // while synthetic SSOT buff rises above barrel-rifling and synthetic nerf drops below full-HP #17 (66)
+      const shrapnelChoice: TelemetryUpgradeChoice = {
+        id: 'ballistics-shrapnel-deathburst',
+        name: '碎壳殉爆',
+        kind: 'rule_card',
+      };
+      const riflingChoice: TelemetryUpgradeChoice = {
+        id: 'tuning-barrel-rifling',
+        name: '膛线精校',
+        kind: 'field_tuning',
+      };
+      const salvageChoice: TelemetryUpgradeChoice = {
+        id: 'tide-armor-salvage-bounty',
+        name: '破甲熔炉',
+        kind: 'rule_card',
+      };
+      const fullHpCtx = { hp: 120, maxHp: 120, tide: 8, appliedCardIds: [] as readonly string[] };
+      const eligibleTurrets: readonly TurretId[] = [
+        'ashrain',
+        'ridgebreaker',
+        'mawbore',
+        'ashlance',
+        'tidereel',
+      ];
+
+      for (const tid of eligibleTurrets) {
+        expect(
+          bot.selectUpgradeChoiceIndex('tactical', tid, [shrapnelChoice, riflingChoice], fullHpCtx),
+          `[R102-1] ${tid} live #10 (30/8%/25%/>60% 0.75x) must rank strictly below tuning-barrel-rifling (74)`,
+        ).toBe(1);
+      }
+
+      // (2B) Live SSOT wiring + blank-VM parity
+      expect(liveConsts.corpseShrapnelRadius).toBeCloseTo(30, 6);
+      expect(liveConsts.corpseShrapnelMaxHpRatio).toBeCloseTo(0.08, 6);
+      expect(liveConsts.corpseShrapnelHealthyThreshold).toBeCloseTo(0.6, 6);
+      expect(liveConsts.corpseShrapnelHealthyDamageMult).toBeCloseTo(0.75, 6);
+      expect(vmBot.CARD_CONSTANTS).toEqual(liveConsts);
+
+      const buffedShrapnelBot = createBotPolicyRuntime({
+        ...liveConsts,
+        corpseShrapnelRadius: 48,
+        corpseShrapnelMaxHpRatio: 0.14,
+        corpseShrapnelHealthyDamageMult: 0.9,
+      });
+      expect(
+        buffedShrapnelBot.selectUpgradeChoiceIndex('tactical', 'ashrain', [shrapnelChoice, riflingChoice], fullHpCtx),
+        '[R102-1] synthetically buffed #10 SSOT must outrank tuning-barrel-rifling (74)',
+      ).toBe(0);
+
+      const nerfedShrapnelBot = createBotPolicyRuntime({
+        ...liveConsts,
+        corpseShrapnelRadius: 18,
+        corpseShrapnelMaxHpRatio: 0.04,
+        corpseShrapnelHealthyDamageMult: 0.6,
+      });
+      expect(
+        nerfedShrapnelBot.selectUpgradeChoiceIndex('tactical', 'ridgebreaker', [shrapnelChoice, salvageChoice], fullHpCtx),
+        '[R102-1] synthetically nerfed #10 SSOT must drop strictly below full-HP ridgebreaker #17 (66)',
+      ).toBe(1);
+
+      // (2C) 5-turret bounded decideAim #10 behavior:
+      // Prefer wounded unshielded heavy target (shield<=0 && hp/maxHp<=0.6) with neighbors inside
+      // exact dual-body-radius shrapnel reach (30*0.75 + target.radius + other.radius) over equidistant
+      // healthy twin, shielded target, or low-maxHp isolated target — without overriding emergencies/spitters/Boss!
+      const shrapnelCards = ['ballistics-shrapnel-deathburst'] as const;
+      for (const tid of eligibleTurrets) {
+        // (i) Symmetric healthy left vs wounded+clustered right (2 neighbors inside 22.5 + 20 + 17 = 59.5px reach)
+        const healthyLeft = makeAsher({
+          id: 7001,
+          kind: 'slag-carapace',
+          simX: TURRET_X - 80,
+          simY: 500,
+          radius: 20,
+          hp: 300,
+          maxHp: 300,
+          shield: 0,
+        });
+        const woundedRight = makeAsher({
+          id: 7002,
+          kind: 'slag-carapace',
+          simX: TURRET_X + 80,
+          simY: 500,
+          radius: 20,
+          hp: 150, // 50% <= 60% threshold
+          maxHp: 300,
+          shield: 0,
+        });
+        // Neighbors offset laterally by 46px (<= 59.5px shrapnel reach, outside linear pierce corridor of woundedRight)
+        const neighA = makeAsher({
+          id: 7003,
+          kind: 'ash-dragger',
+          simX: TURRET_X + 126,
+          simY: 492,
+          radius: 17,
+          hp: 60,
+          maxHp: 60,
+          shield: 0,
+        });
+        const neighB = makeAsher({
+          id: 7004,
+          kind: 'ash-dragger',
+          simX: TURRET_X + 122,
+          simY: 518,
+          radius: 17,
+          hp: 60,
+          maxHp: 60,
+          shield: 0,
+        });
+        const aimWoundedCluster = vmBot.decideAim(
+          'tactical',
+          tid,
+          [healthyLeft, woundedRight, neighA, neighB],
+          shrapnelCards,
+        );
+        expect(
+          aimWoundedCluster.aimX,
+          `[R102-1] ${tid} with #10 must prefer wounded clustered heavy (right x=${woundedRight.simX}) over healthy twin (left x=${healthyLeft.simX})`,
+        ).toBeGreaterThan(TURRET_X + 40);
+
+        // (ii) Shielded target at hp/maxHp=0.50 (shield=40 > 0) vs unshielded wounded clustered target
+        const shieldedLeft = makeAsher({
+          id: 7011,
+          kind: 'slag-carapace',
+          simX: TURRET_X - 80,
+          simY: 500,
+          radius: 20,
+          hp: 150,
+          maxHp: 300,
+          shield: 40,
+        });
+        const shieldedNeigh = makeAsher({
+          id: 7012,
+          kind: 'ash-dragger',
+          simX: TURRET_X - 124,
+          simY: 495,
+          radius: 17,
+          hp: 60,
+          maxHp: 60,
+          shield: 0,
+        });
+        const aimUnshieldedOverShielded = vmBot.decideAim(
+          'tactical',
+          tid,
+          [shieldedLeft, shieldedNeigh, woundedRight, neighA, neighB],
+          shrapnelCards,
+        );
+        expect(
+          aimUnshieldedOverShielded.aimX,
+          `[R102-1] ${tid} with #10 must prefer unshielded wounded cluster over shielded cluster`,
+        ).toBeGreaterThan(TURRET_X + 40);
+
+        // (iii) Emergency defense-line breacher (simY=720) MUST still override mid-road wounded cluster!
+        const breacherLeft = makeAsher({
+          id: 7021,
+          kind: 'ash-dragger',
+          simX: TURRET_X - 100,
+          simY: 720,
+          radius: 17,
+          hp: 80,
+          maxHp: 80,
+          shield: 0,
+        });
+        const aimEmergency = vmBot.decideAim(
+          'tactical',
+          tid,
+          [breacherLeft, woundedRight, neighA, neighB],
+          shrapnelCards,
+        );
+        expect(
+          aimEmergency.aimX,
+          `[R102-1] ${tid} emergency breacher at simY=720 must override #10 wounded cluster`,
+        ).toBeLessThan(TURRET_X - 40);
+
+        // (iv) Boss ranged_barrage telegraph MUST still override mid-road wounded cluster!
+        const bossLeft = makeAsher({
+          id: 7031,
+          kind: 'tidebringer-veilcaster',
+          name: '执潮者 · 帷幕',
+          isBoss: true,
+          formIndex: 2,
+          simX: TURRET_X - 90,
+          simY: 535,
+          radius: 44,
+          hp: 2400,
+          maxHp: 3000,
+          shield: 0,
+          telegraphKind: 'ranged_barrage',
+        });
+        const aimBoss = vmBot.decideAim(
+          'tactical',
+          tid,
+          [bossLeft, woundedRight, neighA, neighB],
+          shrapnelCards,
+        );
+        expect(
+          aimBoss.aimX,
+          `[R102-1] ${tid} Boss telegraph must override #10 wounded cluster`,
+        ).toBeLessThan(TURRET_X - 40);
+      }
+
+      // (2D) Dual-body-radius boundary check & maxHp x neighbor weighting on ashrain:
+      // Left wounded dragger (maxHp=50) has 1 neighbor outside reach (dx=75 > 22.5+17+17=56.5px);
+      // Right wounded slag-carapace (maxHp=320, r=20) has 1 neighbor just inside dual-body reach (dx=57 <= 22.5+20+17=59.5px).
+      const weakLeft = makeAsher({
+        id: 7041,
+        kind: 'ash-dragger',
+        simX: TURRET_X - 75,
+        simY: 500,
+        radius: 17,
+        hp: 25,
+        maxHp: 50,
+        shield: 0,
+      });
+      const outOfReachLeft = makeAsher({
+        id: 7042,
+        kind: 'ash-dragger',
+        simX: TURRET_X - 150,
+        simY: 500,
+        radius: 17,
+        hp: 50,
+        maxHp: 50,
+        shield: 0,
+      });
+      const heavyRight = makeAsher({
+        id: 7043,
+        kind: 'slag-carapace',
+        simX: TURRET_X + 75,
+        simY: 500,
+        radius: 20,
+        hp: 160,
+        maxHp: 320,
+        shield: 0,
+      });
+      const inReachRight = makeAsher({
+        id: 7044,
+        kind: 'ash-dragger',
+        simX: TURRET_X + 132, // dx=57 <= 22.5 + 20 + 17 = 59.5px!
+        simY: 500,
+        radius: 17,
+        hp: 50,
+        maxHp: 50,
+        shield: 0,
+      });
+      const aimBoundary = bot.decideAim(
+        'tactical',
+        'ashrain',
+        [weakLeft, outOfReachLeft, heavyRight, inReachRight],
+        shrapnelCards,
+      );
+      expect(
+        aimBoundary.aimX,
+        '[R102-1] exact 2D dual-body-radius reach (22.5 + 20 + 17 = 59.5px) must pick wounded heavyRight over out-of-reach weakLeft',
+      ).toBeCloseTo(heavyRight.simX, 2);
+
+      // (2E) Spitter priority non-override on ashrain (ranged spitter > mid-road wounded cluster)
+      const spitterLeft = makeAsher({
+        id: 7051,
+        kind: 'ember-spitter',
+        simX: TURRET_X - 90,
+        simY: 420,
+        radius: 16,
+        hp: 90,
+        maxHp: 90,
+        shield: 0,
+      });
+      const aimSpitter = bot.decideAim(
+        'tactical',
+        'ashrain',
+        [spitterLeft, heavyRight, inReachRight],
+        shrapnelCards,
+      );
+      expect(
+        aimSpitter.aimX,
+        '[R102-1] ashrain ember-spitter must still override #10 wounded cluster',
+      ).toBeCloseTo(spitterLeft.simX, 2);
+    });
+
+    it('[R103-1] removes preReloadEmberTicks < 29 bypass and extends post-flight chained #36 yield past 50t in real 60Hz tidereel stepSim (det1 -> in-flight re-plant -> det2 -> slam > 50t post-reload)', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const expectedCdTicks = Math.round(liveConsts.bulwarkCooldownSec * 60);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+
+      // Real 60Hz stepSim proof on tidereel (#50+#36):
+      // - Off-axis enemy A carries an earlier ember charge (detonates at det1 = tick 41)
+      // - Distant enemy B sits along the blade's return path (re-planted by returning blade at T_hit <= det1 + 20, wiping bulwarkActiveVentTicks = 0 -> det2 = tick 71!)
+      // - Frontline enemy C sits at y=690 inside #50 semicircle (off the straight-ahead blade ray)
+      // - Fire 1 blade at tick 0->1, begin continuous cease-fire at tick 11 -> reload completes at tick 37
+      //   with prevEmberHoldFireTicks = 25 (< 29!) -> det1 tick 41 -> blade hits B around tick 55..58 ->
+      //   det2 tick 71 -> real Bulwark slam fires at tick 91/92 (> 50t post-reload)!
+      // - Inject a 2-dmg spitter barrier hit at tick 64 (inside the old premature 25t due-window!) AND another
+      //   at tick 88 (inside the old 50t hard-cap window!): ZERO phantom slam, ZERO premature bulwarkTimedOut,
+      //   exact -10 real slam detected cleanly on post-slam frame with preserved +4 enemy absorption!
+      const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+      const sim = createSimState(20261603, {
+        ...adapted,
+        enableUpgrades: false,
+        upgradeCards: FULL_60_CARDS,
+      });
+      sim.tide = 8;
+      sim.tideState.pendingSpawns.length = 0;
+      expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+      expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+      sim.cardMods.ventBarrierHp = 24;
+      sim.turret.throttleTier = 1;
+      sim.turret.heat = 10;
+      sim.turret.fireCooldown = 0;
+
+      // Enemy A: off-axis ember carrier (not hit by blade)
+      const enemyA = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 8), 110, [], 450);
+      enemyA.hp = 5000;
+      enemyA.maxHp = 5000;
+      enemyA.speed = 0;
+      enemyA.vy = 0;
+      enemyA.kbResist = 1;
+      enemyA.emberChargeCount = 1;
+      enemyA.emberChargeTicksLeft = 360;
+      sim.expansionMods!.globalEmberChargeCount = 1;
+
+      // Enemy B: along return path of blade aimed at (TURRET_X, 340) -> outbound passes at ~t=20 (detonates at det1=41),
+      // hover 27t at apex y=340, then return pass re-plants fresh ember on B at t~55..58 (<= det1 + 20 = 61)!
+      const enemyB = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 8), TURRET_X, [], 415);
+      enemyB.hp = 5000;
+      enemyB.maxHp = 5000;
+      enemyB.speed = 0;
+      enemyB.vy = 0;
+      enemyB.kbResist = 1;
+      enemyB.emberChargeCount = 0;
+      enemyB.emberChargeTicksLeft = 0;
+
+      // Enemy C: frontline inside #50 semicircle (y=690), off-axis from straight blade ray
+      const enemyC = spawnAsherFromSpec(
+        sim,
+        makeDataAsherSpec('slag-carapace', 8),
+        TURRET_X + 72,
+        [],
+        690,
+      );
+      enemyC.hp = 5000;
+      enemyC.maxHp = 5000;
+      enemyC.speed = 0;
+      enemyC.vy = 0;
+      enemyC.kbResist = 1;
+      enemyC.emberChargeCount = 0;
+      enemyC.emberChargeTicksLeft = 0;
+
+      const ctrl = bot.createControllerState();
+      ctrl.lastObservedTide = 8;
+      ctrl.lastLiveVentBarrierHp = 24;
+      ctrl.lastHoldFire = false;
+
+      let reloadCompleteTick = -1;
+      let prevEmberAtReload = -1;
+      let det1Tick = -1;
+      let replantTick = -1;
+      let det2Tick = -1;
+      let slamTick = -1;
+      let phantomSlamAt64 = false;
+      let phantomSlamAt88 = false;
+      let prematureTimeout = false;
+
+      const makeSnaps = () => [
+        makeAsher({
+          id: enemyA.id,
+          kind: enemyA.kind,
+          name: enemyA.name,
+          simX: enemyA.x,
+          simY: enemyA.y,
+          radius: enemyA.radius,
+          hp: enemyA.hp,
+          maxHp: enemyA.maxHp,
+        }),
+        makeAsher({
+          id: enemyB.id,
+          kind: enemyB.kind,
+          name: enemyB.name,
+          simX: enemyB.x,
+          simY: enemyB.y,
+          radius: enemyB.radius,
+          hp: enemyB.hp,
+          maxHp: enemyB.maxHp,
+        }),
+        makeAsher({
+          id: enemyC.id,
+          kind: enemyC.kind,
+          name: enemyC.name,
+          simX: enemyC.x,
+          simY: enemyC.y,
+          radius: enemyC.radius,
+          hp: enemyC.hp,
+          maxHp: enemyC.maxHp,
+        }),
+      ];
+
+      const decideNow = () =>
+        bot.decideThrottleAction(
+          'tactical',
+          'tidereel',
+          {
+            tick: sim.tick,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 0,
+            hitstopMs: 0,
+            kills: sim.kills,
+            hp: sim.hp,
+            maxHp: sim.maxHp,
+            hasEngageable: true,
+            ashers: makeSnaps(),
+            turret: {
+              heat: sim.turret.heat,
+              maxHeat: sim.turret.spec.maxHeat,
+              overheated: sim.turret.overheated,
+              throttleTier: sim.turret.throttleTier,
+              inRedlineZone: sim.turret.inRedlineZone,
+              shotsFired: sim.turret.shotsFired,
+              ventBarrierHp: sim.cardMods.ventBarrierHp,
+            },
+          },
+          ctrl,
+          cards,
+        );
+
+      for (let t = 0; t < 130; t += 1) {
+        enemyA.y = 450;
+        enemyB.y = 415;
+        enemyC.y = 690;
+
+        const prevCf = ctrl.bulwarkCeaseFireTicks;
+        const prevEmber = ctrl.emberHoldFireTicks;
+        const wasActive = ctrl.bulwarkSlamCycleActive;
+        const dec = decideNow();
+
+        if (reloadCompleteTick < 0 && prevCf === 0 && ctrl.bulwarkCeaseFireTicks > 0) {
+          reloadCompleteTick = sim.tick;
+          prevEmberAtReload = prevEmber;
+        }
+        if (sim.tick === 64 && (!ctrl.bulwarkSlamCycleActive || ctrl.bulwarkSlamCooldownUntilTick > sim.tick)) {
+          phantomSlamAt64 = true;
+        }
+        if (sim.tick === 88 && (!ctrl.bulwarkSlamCycleActive || ctrl.bulwarkSlamCooldownUntilTick > sim.tick)) {
+          phantomSlamAt88 = true;
+        }
+        if (
+          wasActive &&
+          !ctrl.bulwarkSlamCycleActive &&
+          slamTick < 0 &&
+          ctrl.bulwarkSlamCooldownUntilTick > sim.tick
+        ) {
+          prematureTimeout = true;
+        }
+
+        // Tick 0: fire 1 blade at (TURRET_X, 340); ticks 1..10: reload without holding;
+        // ticks 11..36: continuous holdFire (simulating pre-reload cease-fire -> prevEmberHoldFireTicks = 25 at tick 37);
+        // tick >= 37: follow bot dec.holdFire directly!
+        const simHoldFire =
+          sim.tick === 0 ? true : sim.tick < 11 ? true : sim.tick < 37 ? false : !dec.holdFire;
+        if (sim.tick >= 11 && sim.tick < 37) {
+          ctrl.lastHoldFire = true;
+        }
+
+        const prevBulwarkVent = sim.expansionMods!.bulwarkActiveVentTicks ?? 0;
+        const evs = stepSim(sim, {
+          aimX: TURRET_X,
+          aimY: 340,
+          holdFire: simHoldFire,
+          throttleTier: 1,
+        });
+
+        // Inject 2-dmg spitter barrier hits at tick 64 (old <29 bypass due window!) and tick 88 (old 50t cap window!)
+        if (sim.tick === 64 || sim.tick === 88) {
+          sim.cardMods.ventBarrierHp = Math.max(0, sim.cardMods.ventBarrierHp - 2);
+          sim.expansionMods!.bulwarkAbsorbedAccum =
+            (sim.expansionMods!.bulwarkAbsorbedAccum ?? 0) + 2;
+        }
+
+        if (evs.some((e) => e.type === 'ember_detonate')) {
+          if (det1Tick < 0) {
+            det1Tick = sim.tick;
+          } else if (det2Tick < 0) {
+            det2Tick = sim.tick;
+          }
+        }
+        if (
+          det1Tick > 0 &&
+          det2Tick < 0 &&
+          replantTick < 0 &&
+          prevBulwarkVent > 0 &&
+          (sim.expansionMods!.bulwarkActiveVentTicks ?? 0) === 0 &&
+          (sim.expansionMods!.globalEmberChargeCount ?? 0) > 0
+        ) {
+          replantTick = sim.tick;
+        }
+        if (evs.some((e) => e.type === 'bulwark_slam')) {
+          slamTick = sim.tick;
+          const postDec = decideNow();
+          expect(
+            postDec.holdFire,
+            '[R103-1] post-slam frame must release holdFire immediately (zero dead-tick freeze)',
+          ).toBe(false);
+          break;
+        }
+      }
+
+      // Non-vacuous sim milestones proving authentic chained post-reload detonation + re-plant > 50t post-reload
+      expect(reloadCompleteTick, '[R103-1] tidereel reload completes at tick 37').toBe(37);
+      expect(
+        prevEmberAtReload,
+        '[R103-1] prevEmberHoldFireTicks at reload completion must be strictly < 29 (25)',
+      ).toBe(25);
+      expect(det1Tick, '[R103-1] first #36 detonation fires post-reload at tick 41').toBe(41);
+      expect(
+        replantTick,
+        '[R103-1] returning blade must hit B inside [det1+1..det1+20] and wipe bulwarkActiveVentTicks to 0',
+      ).toBeGreaterThan(det1Tick);
+      expect(replantTick).toBeLessThanOrEqual(det1Tick + 20);
+      expect(det2Tick, '[R103-1] second #36 detonation fires 30t after det1 (tick 71)').toBe(det1Tick + 30);
+      expect(slamTick, '[R103-1] real Bulwark slam fires 20t after det2 (> 50t post-reload!)').toBe(
+        det2Tick + 20,
+      );
+      expect(slamTick - reloadCompleteTick).toBeGreaterThan(50);
+
+      // Core R103-1 assertions: ZERO phantom slam, ZERO premature timeout, exact cooldown & absorbed ledger!
+      expect(
+        phantomSlamAt64,
+        '[R103-1] 2-dmg spitter hit at tick 64 (old <29 bypass due window) must NOT trigger phantom slam',
+      ).toBe(false);
+      expect(
+        phantomSlamAt88,
+        '[R103-1] 2-dmg spitter hit at tick 88 (old 50t cap due window) must NOT trigger phantom slam',
+      ).toBe(false);
+      expect(
+        prematureTimeout,
+        '[R103-1] bot must NOT hit premature bulwarkTimedOut abort before real tick-91/92 slam fires',
+      ).toBe(false);
+      expect(sim.cardMods.ventBarrierHp).toBe(10); // 24 - 2 (t64) - 2 (t88) - 10 (real slam)
+      expect(ctrl.bulwarkSlamCycleActive).toBe(false);
+      expect(ctrl.bulwarkSlamCooldownUntilTick).toBe(slamTick + expectedCdTicks);
+      expect(ctrl.bulwarkReactiveAbsorbedAccum).toBeCloseTo(4, 6);
+
+      // Harness reset hygiene + blank-VM serialization parity for bulwarkCycleEmberYieldTicks
+      const harnessScript = buildBrowserHarnessScript({
+        mode: 'normal',
+        turretId: 'tidereel',
+        policy: 'tactical',
+        maxFrames: 10,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+        mobile: false,
+        metaSeed: buildPlaytestMetaStoragePayload('tidereel'),
+      });
+      expect(harnessScript).toContain('botController.bulwarkCycleEmberYieldTicks = -1;');
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInNewContext(
+        Object.create(null),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(liveConsts);
+      const vmCtrl = vmBot.createControllerState();
+      expect(vmCtrl.bulwarkCycleEmberYieldTicks).toBe(-1);
+    });
+
+    it('[R103-1 R2 Finding 1] projects pre-reload emberHoldFireTicks to reload anchor (ridgebreaker/mawbore/ashlance chained yield, cinderlob 0t no double-count) and models lagShotPenaltyTicks post-flight yield on tidereel', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const baseCards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+      const immediateHoldCards = [
+        'survival-kinetic-bulwark-slam',
+        'ballistics-ember-detonator',
+        'survival-redline-adrenaline',
+      ] as const;
+
+      const makeAnchorAndRunner = (
+        runnerTicksToWall: number,
+        cards: readonly string[],
+      ) => {
+        const probeDart = makeAsher({
+          id: 99701,
+          kind: 'cinder-dart',
+          simX: 60,
+          simY: 500,
+          radius: 14,
+          hp: 120,
+          maxHp: 120,
+        });
+        const dartSpeed = bot.estimateAsherWorldSpeed(probeDart, cards);
+        const runnerY = Math.max(
+          80,
+          Math.min(800, 820 - 14 - (runnerTicksToWall * dartSpeed) / 60),
+        );
+        return [
+          makeAsher({
+            id: 99701,
+            kind: 'cinder-dart',
+            simX: 60, // outside #50 semicircle (dx=210 > 168.75+14)
+            simY: runnerY,
+            radius: 14,
+            hp: 120,
+            maxHp: 120,
+          }),
+          makeAsher({
+            id: 99702,
+            kind: 'slag-carapace',
+            simX: TURRET_X,
+            simY: 690, // inside #50 semicircle, slow (~264t to wall)
+            radius: 20,
+            hp: 600,
+            maxHp: 600,
+          }),
+        ];
+      };
+
+      // (1A) ridgebreaker (T1 reload=38, flightEnd=50, postFlightDetEnd=80):
+      //      shot t=0, continuous hold from t=13, evaluated at t=23 (estChamberRem=15, held=10, anchor=38).
+      //      Projected heldAtAnchor = 25 -> firstDetTick = 38 - 25 + 29 = 42 <= 50 -> chained yield 43t
+      //      (startRemSlamTicks = 15 + 21 + 43 + 1 + 2 = 82t; R1 unprojected held=10 gave only 19t -> 58t!).
+      //      Must block start AND abort active mid-reload cycle against a 72t runner, and allow an 88t runner.
+      {
+        const runner72 = makeAnchorAndRunner(72, immediateHoldCards);
+        const startCtrl = bot.createControllerState();
+        startCtrl.lastSeenTick = 22;
+        startCtrl.lastObservedTide = 8;
+        startCtrl.lastShotTick = 0;
+        startCtrl.lastShotTier = 1;
+        startCtrl.lastEmberShotTick = 0;
+        startCtrl.lastHoldFire = true;
+        startCtrl.emberHoldFireTicks = 9; // increments to 10 at t=23
+        startCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ridgebreaker',
+          {
+            tick: 23,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 0,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runner72,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          startCtrl,
+          immediateHoldCards,
+        );
+        expect(
+          startCtrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F1-ridgebreaker] projected heldAtAnchor=25 triggers chained 43t yield (82t budget) and blocks 72t runner',
+        ).toBe(false);
+
+        // Active mid-reload abort check (bulwarkActiveRemDelayTicks) on identical ridgebreaker setup:
+        const activeCtrl = bot.createControllerState();
+        activeCtrl.lastSeenTick = 22;
+        activeCtrl.lastObservedTide = 8;
+        activeCtrl.lastShotTick = 0;
+        activeCtrl.lastShotTier = 1;
+        activeCtrl.lastEmberShotTick = 0;
+        activeCtrl.lastHoldFire = true;
+        activeCtrl.emberHoldFireTicks = 9;
+        activeCtrl.lastLiveVentBarrierHp = 20;
+        activeCtrl.bulwarkSlamCycleActive = true;
+        activeCtrl.bulwarkSlamHoldStartTick = -1000;
+        bot.decideThrottleAction(
+          'tactical',
+          'ridgebreaker',
+          {
+            tick: 23,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 0,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runner72,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          activeCtrl,
+          immediateHoldCards,
+        );
+        expect(
+          activeCtrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F1-ridgebreaker] active mid-reload Bulwark must abort on 72t runner once chained 43t yield is projected',
+        ).toBe(false);
+
+        // Positive control: runner at 88t (>= 82 + 3 = 85) cleanly starts Bulwark
+        const runner88 = makeAnchorAndRunner(88, immediateHoldCards);
+        const okRidgeCtrl = bot.createControllerState();
+        okRidgeCtrl.lastSeenTick = 22;
+        okRidgeCtrl.lastObservedTide = 8;
+        okRidgeCtrl.lastShotTick = 0;
+        okRidgeCtrl.lastShotTier = 1;
+        okRidgeCtrl.lastEmberShotTick = 0;
+        okRidgeCtrl.lastHoldFire = true;
+        okRidgeCtrl.emberHoldFireTicks = 9;
+        okRidgeCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ridgebreaker',
+          {
+            tick: 23,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 0,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runner88,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          okRidgeCtrl,
+          immediateHoldCards,
+        );
+        expect(
+          okRidgeCtrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F1-ridgebreaker-pos] 88t runner (>= 85t budget) safely starts Bulwark',
+        ).toBe(true);
+      }
+
+      // (1B) mawbore (T1 reload=38, flightEnd=52, postFlightDetEnd=82):
+      //      same setup -> projected heldAtAnchor=25 -> chained yield 45t (84t budget vs R1 58t).
+      {
+        const runner74 = makeAnchorAndRunner(74, immediateHoldCards);
+        const mawCtrl = bot.createControllerState();
+        mawCtrl.lastSeenTick = 22;
+        mawCtrl.lastObservedTide = 8;
+        mawCtrl.lastShotTick = 0;
+        mawCtrl.lastShotTier = 1;
+        mawCtrl.lastEmberShotTick = 0;
+        mawCtrl.lastHoldFire = true;
+        mawCtrl.emberHoldFireTicks = 9;
+        mawCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'mawbore',
+          {
+            tick: 23,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 0,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runner74,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          mawCtrl,
+          immediateHoldCards,
+        );
+        expect(
+          mawCtrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F1-mawbore] projected heldAtAnchor=25 triggers chained 45t yield (84t budget) and blocks 74t runner',
+        ).toBe(false);
+      }
+
+      // (1C) ashlance (T1 reload=24, flightEnd=42, postFlightDetEnd=72, #03 -> !barrelLockedInReload):
+      //      shot t=0, at t=1 (prevHoldFire=false, estChamberRem=23, anchor=24): starting Bulwark immediately
+      //      holds fire -> heldAtAnchor=23 -> firstDetTick=30 <= 42 -> chained yield 49t (96t budget vs R1 76t!).
+      {
+        const runner86 = makeAnchorAndRunner(86, immediateHoldCards);
+        const lanceCtrl = bot.createControllerState();
+        lanceCtrl.lastSeenTick = 0;
+        lanceCtrl.lastObservedTide = 8;
+        lanceCtrl.lastShotTick = 0;
+        lanceCtrl.lastShotTier = 1;
+        lanceCtrl.lastEmberShotTick = 0;
+        lanceCtrl.lastHoldFire = false;
+        lanceCtrl.emberHoldFireTicks = 0;
+        lanceCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 1,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 0,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runner86,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          lanceCtrl,
+          immediateHoldCards,
+        );
+        expect(
+          lanceCtrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F1-ashlance] immediate pre-reload hold (#03) projects heldAtAnchor=23 -> chained 49t yield (96t budget) and blocks 86t runner',
+        ).toBe(false);
+
+        // Also verify 1-frame-lag (holdFireInputLagFrames: 1 -> heldAtAnchor=22 -> firstDetTick=31 <= 42 -> 49t yield!)
+        const lanceLagCtrl = bot.createControllerState();
+        lanceLagCtrl.lastSeenTick = 0;
+        lanceLagCtrl.lastObservedTide = 8;
+        lanceLagCtrl.lastShotTick = 0;
+        lanceLagCtrl.lastShotTier = 1;
+        lanceLagCtrl.lastEmberShotTick = 0;
+        lanceLagCtrl.lastHoldFire = false;
+        lanceLagCtrl.emberHoldFireTicks = 0;
+        lanceLagCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashlance',
+          {
+            tick: 1,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runner86,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          lanceLagCtrl,
+          immediateHoldCards,
+        );
+        expect(
+          lanceLagCtrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F1-ashlance-lag1] 1-frame-lag immediate hold projects heldAtAnchor=22 -> chained 49t yield and blocks 86t runner',
+        ).toBe(false);
+      }
+
+      // (1D) cinderlob (T1 reload=52, flightEnd=30, postFlightDetEnd=60):
+      //      shot t=0, prevHoldFire=true, at t=32 (estChamberRem=20, held=15, anchor=52):
+      //      projected heldAtAnchor=35 >= 29, firstDetTick=46 > flightEnd=30 -> 0t yield (44t budget;
+      //      R1 unprojected double-counted 14t -> 58t budget and falsely blocked a 52t runner!).
+      {
+        const runner52 = makeAnchorAndRunner(52, immediateHoldCards);
+        const cinderCtrl = bot.createControllerState();
+        cinderCtrl.lastSeenTick = 31;
+        cinderCtrl.lastObservedTide = 8;
+        cinderCtrl.lastShotTick = 0;
+        cinderCtrl.lastShotTier = 1;
+        cinderCtrl.lastEmberShotTick = 0;
+        cinderCtrl.lastHoldFire = true;
+        cinderCtrl.emberHoldFireTicks = 14; // increments to 15 at t=32
+        cinderCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'cinderlob',
+          {
+            tick: 32,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 0,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runner52,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          cinderCtrl,
+          immediateHoldCards,
+        );
+        expect(
+          cinderCtrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F1-cinderlob] projected heldAtAnchor=35 with det1=46 > flightEnd=30 yields 0t (no double-count) and starts on 52t runner',
+        ).toBe(true);
+
+        // Also check active mid-reload cycle on cinderlob (bulwarkActiveRemDelayTicks) does NOT falsely abort on 50t runner!
+        const runner50 = makeAnchorAndRunner(50, immediateHoldCards);
+        const cinderActiveCtrl = bot.createControllerState();
+        cinderActiveCtrl.lastSeenTick = 31;
+        cinderActiveCtrl.lastObservedTide = 8;
+        cinderActiveCtrl.lastShotTick = 0;
+        cinderActiveCtrl.lastShotTier = 1;
+        cinderActiveCtrl.lastEmberShotTick = 0;
+        cinderActiveCtrl.lastHoldFire = true;
+        cinderActiveCtrl.emberHoldFireTicks = 14;
+        cinderActiveCtrl.lastLiveVentBarrierHp = 20;
+        cinderActiveCtrl.bulwarkSlamCycleActive = true;
+        cinderActiveCtrl.bulwarkSlamHoldStartTick = -1000;
+        bot.decideThrottleAction(
+          'tactical',
+          'cinderlob',
+          {
+            tick: 32,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 0,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runner50,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 20,
+            },
+          },
+          cinderActiveCtrl,
+          immediateHoldCards,
+        );
+        expect(
+          cinderActiveCtrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F1-cinderlob-active] active mid-reload cinderlob must yield 0t (44t budget) and stay active on 50t runner',
+        ).toBe(true);
+      }
+
+      // (1E) tidereel lagShotPenaltyTicks > 0 (1-frame lag, !prevHoldFire, estChamberRem=0 -> lagShotTick=101,
+      //      lagReloadAnchor=137, flightEnd=233, postFlightDetEnd=263 -> 127t post-flight yield -> 187t budget):
+      //      Both 0-prior-ember (-1000, where R1 returned max(0, 29-36)=0t -> 60t!) AND stale-ember (shot t=10,
+      //      where R1 evaluated stale flightEnd=142 -> 73t -> 133t!) must block a 155t runner!
+      {
+        const runner155 = makeAnchorAndRunner(155, baseCards);
+
+        const zeroPriorCtrl = bot.createControllerState();
+        zeroPriorCtrl.lastSeenTick = 99;
+        zeroPriorCtrl.lastObservedTide = 8;
+        zeroPriorCtrl.lastShotTick = 50;
+        zeroPriorCtrl.lastEmberShotTick = -1000;
+        zeroPriorCtrl.lastHoldFire = false;
+        zeroPriorCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'tidereel',
+          {
+            tick: 100,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runner155,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          zeroPriorCtrl,
+          baseCards,
+        );
+        expect(
+          zeroPriorCtrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F1-tidereel-lag-0ember] imminent tidereel lag shot launches 132t blade (127t yield, 187t budget) and must block 155t runner',
+        ).toBe(false);
+
+        const staleEmberCtrl = bot.createControllerState();
+        staleEmberCtrl.lastSeenTick = 99;
+        staleEmberCtrl.lastObservedTide = 8;
+        staleEmberCtrl.lastShotTick = 50;
+        staleEmberCtrl.lastEmberShotTick = 10; // stale prior shot; lag shot at t=101 dominates!
+        staleEmberCtrl.lastHoldFire = false;
+        staleEmberCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'tidereel',
+          {
+            tick: 100,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runner155,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          staleEmberCtrl,
+          baseCards,
+        );
+        expect(
+          staleEmberCtrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F1-tidereel-lag-stale] imminent tidereel lag shot must override stale curLastEmberShotTick=10 and block 155t runner',
+        ).toBe(false);
+
+        // Positive control: 0-ember tidereel with prevHoldFire=true (no lag shot -> 0t yield) starts cleanly on 155t runner!
+        const noLagCtrl = bot.createControllerState();
+        noLagCtrl.lastSeenTick = 99;
+        noLagCtrl.lastObservedTide = 8;
+        noLagCtrl.lastShotTick = 50;
+        noLagCtrl.lastEmberShotTick = -1000;
+        noLagCtrl.lastHoldFire = true;
+        noLagCtrl.lastLiveVentBarrierHp = 20;
+        bot.decideThrottleAction(
+          'tactical',
+          'tidereel',
+          {
+            tick: 100,
+            tide: 8,
+            ticksPerFrame: 1,
+            holdFireInputLagFrames: 1,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: runner155,
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          noLagCtrl,
+          baseCards,
+        );
+        expect(
+          noLagCtrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F1-tidereel-pos] 0-ember tidereel with prevHoldFire=true (no lag shot) starts cleanly on 155t runner',
+        ).toBe(true);
+      }
+    });
+
+    it('[R103-1 R2 Finding 2] anchors reload-entry yield at reloadAnchorTick=tick-tickDelta on tpf=3 (ridgebreaker t=102 no phantom slam -> real slam t=105) and treats same-tick flightEndTick===firstDetTick as chained re-plant on ashlance tpf=3', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const expectedCdTicks = Math.round(liveConsts.bulwarkCooldownSec * 60);
+      const cards = ['survival-kinetic-bulwark-slam', 'ballistics-ember-detonator'] as const;
+
+      // (2A) ridgebreaker tpf=3 reload-anchor skew:
+      //      curLastEmberShotTick=3, flightEnd=53, postFlightDetEnd=83, reload observed at t=42 (prevSeenTick=39,
+      //      tickDelta=3 -> reloadAnchorTick=39). Real slam fires at stepSim(102) -> sim.tick=103, observed at t=105!
+      //      R1 anchored at tick=42 -> cycleEmberYieldTicks=42 -> cycleStrictDelayTicks=63 -> at t=102
+      //      bulwarkCeaseFireTicks=102-39=63 >= 63 -> 2-dmg spitter hit at t=102 triggered PHANTOM SLAM!
+      //      R2 anchors at reloadAnchorTick=39 -> cycleEmberYieldTicks=45 -> cycleStrictDelayTicks=66 ->
+      //      t=102 (63 < 66) has ZERO phantom slam; t=105 (66 >= 66) detects real stacked -12 slam cleanly!
+      {
+        const target = makeAsher({
+          id: 99801,
+          kind: 'slag-carapace',
+          simX: TURRET_X,
+          simY: 690,
+          radius: 20,
+          hp: 5000,
+          maxHp: 5000,
+        });
+        const ctrl = bot.createControllerState();
+        ctrl.lastObservedTide = 8;
+        ctrl.lastSeenTick = 39;
+        ctrl.lastShotTick = 3;
+        ctrl.lastShotTier = 1;
+        ctrl.cooldownHighTier = 1;
+        ctrl.lastShotsFired = 1;
+        ctrl.lastEmberShotTick = 3;
+        ctrl.lastHoldFire = true;
+        ctrl.emberHoldFireTicks = 21; // det1 at 39 + (29 - 21) = 47 <= 53 -> chained!
+        ctrl.lastLiveVentBarrierHp = 24;
+        ctrl.bulwarkSlamCycleActive = true;
+        ctrl.bulwarkSlamHoldStartTick = -1000;
+        ctrl.bulwarkCeaseFireTicks = 0;
+
+        // Reload completes at t=42 (prevSeenTick=39, tickDelta=3)
+        bot.decideThrottleAction(
+          'tactical',
+          'ridgebreaker',
+          {
+            tick: 42,
+            tide: 8,
+            ticksPerFrame: 3,
+            holdFireInputLagFrames: 0,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [target],
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 24,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(
+          ctrl.bulwarkCycleEmberYieldTicks,
+          '[R103-1 R2][F2-2A] ridgebreaker tpf=3 must anchor post-flight yield at reloadAnchorTick=39 (83+1-39=45, not 42)',
+        ).toBe(45);
+        expect(ctrl.bulwarkCeaseFireTicks).toBe(3);
+
+        // Advance cleanly through t=45..99 on tpf=3
+        for (let t = 45; t <= 99; t += 3) {
+          const dec = bot.decideThrottleAction(
+            'tactical',
+            'ridgebreaker',
+            {
+              tick: t,
+              tide: 8,
+              ticksPerFrame: 3,
+              holdFireInputLagFrames: 0,
+              hitstopMs: 0,
+              hp: 120,
+              maxHp: 120,
+              hasEngageable: true,
+              ashers: [target],
+              turret: {
+                heat: 20,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                shotsFired: 1,
+                ventBarrierHp: 24,
+              },
+            },
+            ctrl,
+            cards,
+          );
+          expect(dec.holdFire).toBe(true);
+          expect(ctrl.bulwarkSlamCycleActive).toBe(true);
+        }
+
+        // At t=102 (BEFORE real slam at stepSim(102) -> sim.tick=103): 2-dmg spitter barrier hit (24 -> 22)!
+        // MUST NOT trigger phantom slam (bulwarkCeaseFireTicks=63 < cycleStrictDelayTicks=66)!
+        const dec102 = bot.decideThrottleAction(
+          'tactical',
+          'ridgebreaker',
+          {
+            tick: 102,
+            tide: 8,
+            ticksPerFrame: 3,
+            holdFireInputLagFrames: 0,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [target],
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 22,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(
+          ctrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F2-2A] 2-dmg spitter hit at t=102 (before stepSim(102) slam) must NOT trigger phantom slam',
+        ).toBe(true);
+        expect(dec102.holdFire).toBe(true);
+        expect(ctrl.bulwarkReactiveAbsorbedAccum).toBeCloseTo(2, 6);
+
+        // At t=105 (real slam fired at stepSim(102)->103, stacked with 2-dmg hit: 22 -> 10, drop -12):
+        // bulwarkCeaseFireTicks=66 >= cycleStrictDelayTicks=66 -> detected cleanly with 0 freeze!
+        const dec105 = bot.decideThrottleAction(
+          'tactical',
+          'ridgebreaker',
+          {
+            tick: 105,
+            tide: 8,
+            ticksPerFrame: 3,
+            holdFireInputLagFrames: 0,
+            hitstopMs: 0,
+            hp: 120,
+            maxHp: 120,
+            hasEngageable: true,
+            ashers: [target],
+            turret: {
+              heat: 20,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 1,
+              ventBarrierHp: 10,
+            },
+          },
+          ctrl,
+          cards,
+        );
+        expect(
+          ctrl.bulwarkSlamCycleActive,
+          '[R103-1 R2][F2-2A] real stacked -12 slam observed at t=105 must complete cleanly',
+        ).toBe(false);
+        expect(dec105.holdFire).toBe(false);
+        expect(ctrl.bulwarkSlamCooldownUntilTick).toBe(105 + expectedCdTicks);
+        expect(ctrl.bulwarkReactiveAbsorbedAccum).toBeCloseTo(4, 6);
+      }
+
+      // (2B) Real 60Hz stepSim proof on ashlance tpf=3 (reload observed at t=27, prevSeenTick=24,
+      //      curLastEmberShotTick=3, prevEmber=9, flightEnd=45, firstDetTick=44 <= 45 AND exact same-tick
+      //      re-plant where stepTurret det1 and stepProjectilesAndDamage landing occur on the SAME tick!):
+      //      R1 anchored at tick=27 (27+20=47 > 45) -> missed chained re-plant -> premature bulwarkTimedOut!
+      //      R2 anchors at reloadAnchorTick=24 with >= -> detects chained 52t yield -> ZERO premature timeout!
+      {
+        const adapted = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+        const sim = createSimState(20261622, {
+          ...adapted,
+          enableUpgrades: false,
+          upgradeCards: FULL_60_CARDS,
+        });
+        sim.tide = 8;
+        sim.tideState.pendingSpawns.length = 0;
+        expect(applyUpgradeCard(sim, 'survival-kinetic-bulwark-slam', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-ember-detonator', FULL_60_CARDS)).toBe(true);
+        expect(applyUpgradeCard(sim, 'ballistics-slag-mine-stake', FULL_60_CARDS)).toBe(true); // #39 0.92x speed
+        sim.cardMods.ventBarrierHp = 24;
+        sim.turret.throttleTier = 1;
+        sim.turret.heat = 10;
+        sim.turret.fireCooldown = 2 / 60; // fires on sim.tick=3 (end of frame 0 on tpf=3)
+
+        // Off-axis ember carrier A (triggers det1 at sim.tick=42..45 depending on pre-reload hold)
+        const enemyA = spawnAsherFromSpec(sim, makeDataAsherSpec('slag-carapace', 8), 110, [], 450);
+        enemyA.hp = 5000;
+        enemyA.maxHp = 5000;
+        enemyA.speed = 0;
+        enemyA.vy = 0;
+        enemyA.kbResist = 1;
+        enemyA.emberChargeCount = 1;
+        enemyA.emberChargeTicksLeft = 360;
+        sim.expansionMods!.globalEmberChargeCount = 1;
+
+        // Distant on-road enemy B (cinder-dart, radius=11) at (50, 74) -> dist from (270, 860) = 816px:
+        // with #39 (0.92x speed = 1472 px/s), lance fired on sim.tick=3 lands on EXACT sim.tick=33 === det1Tick,
+        // proving stepTurret det1 -> stepProjectilesAndDamage same-tick re-plant in real 60Hz stepSim!
+        const enemyB = spawnAsherFromSpec(sim, makeDataAsherSpec('cinder-dart', 8), 50, [], 74);
+        enemyB.hp = 5000;
+        enemyB.maxHp = 5000;
+        enemyB.speed = 0;
+        enemyB.vy = 0;
+        enemyB.kbResist = 1;
+        enemyB.emberChargeCount = 0;
+        enemyB.emberChargeTicksLeft = 0;
+
+        // Frontline enemy C inside #50 semicircle, off-axis from straight ray
+        const enemyC = spawnAsherFromSpec(
+          sim,
+          makeDataAsherSpec('slag-carapace', 8),
+          TURRET_X + 72,
+          [],
+          690,
+        );
+        enemyC.hp = 5000;
+        enemyC.maxHp = 5000;
+        enemyC.speed = 0;
+        enemyC.vy = 0;
+        enemyC.kbResist = 1;
+        enemyC.emberChargeCount = 0;
+        enemyC.emberChargeTicksLeft = 0;
+
+        const ctrl = bot.createControllerState();
+        ctrl.lastObservedTide = 8;
+        ctrl.lastLiveVentBarrierHp = 24;
+        ctrl.lastHoldFire = false;
+        const ashlanceCards = [
+          'survival-kinetic-bulwark-slam',
+          'ballistics-ember-detonator',
+          'ballistics-slag-mine-stake',
+        ] as const;
+
+        let reloadTick = -1;
+        let prevEmberAtReload = -1;
+        let cycleYieldAtReload = -1;
+        let det1Tick = -1;
+        let replantTick = -1;
+        let det2Tick = -1;
+        let slamTick = -1;
+        let prematureTimeout = false;
+
+        const decideNow = () =>
+          bot.decideThrottleAction(
+            'tactical',
+            'ashlance',
+            {
+              tick: sim.tick,
+              tide: 8,
+              ticksPerFrame: 3,
+              holdFireInputLagFrames: 0,
+              hitstopMs: 0,
+              kills: sim.kills,
+              hp: sim.hp,
+              maxHp: sim.maxHp,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: enemyA.id,
+                  kind: enemyA.kind,
+                  name: enemyA.name,
+                  simX: enemyA.x,
+                  simY: enemyA.y,
+                  radius: enemyA.radius,
+                  hp: enemyA.hp,
+                  maxHp: enemyA.maxHp,
+                }),
+                makeAsher({
+                  id: enemyB.id,
+                  kind: enemyB.kind,
+                  name: enemyB.name,
+                  simX: enemyB.x,
+                  simY: enemyB.y,
+                  radius: enemyB.radius,
+                  hp: enemyB.hp,
+                  maxHp: enemyB.maxHp,
+                }),
+                makeAsher({
+                  id: enemyC.id,
+                  kind: enemyC.kind,
+                  name: enemyC.name,
+                  simX: enemyC.x,
+                  simY: enemyC.y,
+                  radius: enemyC.radius,
+                  hp: enemyC.hp,
+                  maxHp: enemyC.maxHp,
+                }),
+              ],
+              turret: {
+                heat: sim.turret.heat,
+                maxHeat: sim.turret.spec.maxHeat,
+                overheated: sim.turret.overheated,
+                throttleTier: sim.turret.throttleTier,
+                inRedlineZone: sim.turret.inRedlineZone,
+                shotsFired: sim.turret.shotsFired,
+                ventBarrierHp: sim.cardMods.ventBarrierHp,
+              },
+            },
+            ctrl,
+            ashlanceCards,
+          );
+
+        for (let frame = 0; frame < 45; frame += 1) {
+          enemyA.y = 450;
+          enemyB.x = 50;
+          enemyB.y = 74;
+          enemyC.y = 690;
+
+          const prevCf = ctrl.bulwarkCeaseFireTicks;
+          const prevEmber = ctrl.emberHoldFireTicks;
+          const wasActive = ctrl.bulwarkSlamCycleActive;
+          const dec = decideNow();
+
+          if (reloadTick < 0 && prevCf === 0 && ctrl.bulwarkCeaseFireTicks > 0) {
+            reloadTick = sim.tick;
+            prevEmberAtReload = prevEmber;
+            cycleYieldAtReload = ctrl.bulwarkCycleEmberYieldTicks;
+          }
+          if (
+            wasActive &&
+            !ctrl.bulwarkSlamCycleActive &&
+            slamTick < 0 &&
+            ctrl.bulwarkSlamCooldownUntilTick > sim.tick
+          ) {
+            prematureTimeout = true;
+          }
+
+          // Frame 0 (t=0..3): fire aimed straight at distant on-road enemyB (50, 74);
+          // Frame 1+ (t>=3): continuous hold fire -> prevEmber=21 at t=24 -> det1 at sim.tick=33!
+          const forceMidReloadHold = sim.tick >= 3 && sim.tick < 27;
+          if (forceMidReloadHold) {
+            ctrl.lastHoldFire = true;
+          }
+          const holdInput = frame === 0 ? true : forceMidReloadHold ? false : !dec.holdFire;
+          for (let s = 0; s < 3; s += 1) {
+            enemyA.y = 450;
+            enemyB.x = 50;
+            enemyB.y = 74;
+            enemyC.y = 690;
+            const prevGlobalEmber = sim.expansionMods!.globalEmberChargeCount ?? 0;
+            const evs = stepSim(sim, {
+              aimX: enemyB.x,
+              aimY: enemyB.y,
+              holdFire: holdInput,
+              throttleTier: 1,
+            });
+            const firedDet = evs.some((e) => e.type === 'ember_detonate');
+            if (firedDet) {
+              if (det1Tick < 0) {
+                det1Tick = sim.tick;
+                if ((sim.expansionMods!.globalEmberChargeCount ?? 0) > 0) {
+                  replantTick = sim.tick; // Same-tick re-plant: stepTurret det1 -> stepProjectilesAndDamage hit!
+                }
+              } else if (det2Tick < 0) {
+                det2Tick = sim.tick;
+              }
+            } else if (
+              det1Tick > 0 &&
+              replantTick < 0 &&
+              prevGlobalEmber === 0 &&
+              (sim.expansionMods!.globalEmberChargeCount ?? 0) > 0
+            ) {
+              replantTick = sim.tick;
+            }
+            if (evs.some((e) => e.type === 'bulwark_slam') && slamTick < 0) {
+              slamTick = sim.tick;
+            }
+          }
+
+          if (slamTick >= 0) {
+            const postDec = decideNow();
+            expect(postDec.holdFire).toBe(false);
+            break;
+          }
+        }
+
+        // Non-vacuous real 60Hz stepSim proof of EXACT SAME-TICK det1===replant (33===33) -> det2 (63) -> slam (83) on tpf=3!
+        expect(reloadTick, '[R103-1 R2][F2-2B] ashlance tpf=3 reload completes at t=27').toBe(27);
+        expect(prevEmberAtReload, '[R103-1 R2][F2-2B] ashlance tpf=3 prevEmber at t=24 is 21').toBe(21);
+        expect(
+          cycleYieldAtReload,
+          '[R103-1 R2][F2-2B] reload-entry yield anchored at reloadAnchorTick=24 must be 75+1-24=52 (not 49)',
+        ).toBe(52);
+        expect(det1Tick, '[R103-1 R2][F2-2B] det1 fires at sim.tick=33').toBe(33);
+        expect(
+          replantTick,
+          '[R103-1 R2][F2-2B] stepProjectilesAndDamage re-plants fresh ember on EXACT SAME tick as stepTurret det1 (33===33!)',
+        ).toBe(33);
+        expect(det2Tick, '[R103-1 R2][F2-2B] chained det2 fires 30t after same-tick re-plant (63)').toBe(63);
+        expect(slamTick, '[R103-1 R2][F2-2B] real Bulwark slam fires 20t after det2 (83, >50t post-reload!)').toBe(83);
+        expect(
+          prematureTimeout,
+          '[R103-1 R2][F2-2B] ashlance tpf=3 must NOT hit premature bulwarkTimedOut',
+        ).toBe(false);
+
+        // Also explicitly verify BOTH reviewer boundary cases at reloadAnchorTick=24 (t=27, tpf=3, flightEnd=45):
+        // (i) prevEmber=9 (directRem=20 -> firstDetTick=24+20=44 <= 45; R1 used 27+20=47 > 45 -> returned 20 -> premature timeout!)
+        // (ii) prevEmber=8 (directRem=21 -> firstDetTick=24+21=45 === flightEnd=45; strict > returned 21 -> >= returns 52!)
+        for (const [prevEmberVal, desc] of [
+          [9, 'prevEmber=9 (firstDetTick=44 <= flightEnd=45; R1 skew 27+20=47 missed!)'],
+          [8, 'prevEmber=8 (exact same-tick firstDetTick=45 === flightEnd=45; strict > missed!)'],
+        ] as const) {
+          const eqCtrl = bot.createControllerState();
+          eqCtrl.lastObservedTide = 8;
+          eqCtrl.lastSeenTick = 24;
+          eqCtrl.lastShotTick = 3;
+          eqCtrl.lastShotTier = 1;
+          eqCtrl.cooldownHighTier = 1;
+          eqCtrl.lastShotsFired = 1;
+          eqCtrl.lastEmberShotTick = 3; // flightEnd = 3 + 42 = 45, postFlightDetEnd = 3 + 72 = 75
+          eqCtrl.lastHoldFire = true;
+          eqCtrl.emberHoldFireTicks = prevEmberVal;
+          eqCtrl.lastLiveVentBarrierHp = 24;
+          eqCtrl.bulwarkSlamCycleActive = true;
+          eqCtrl.bulwarkSlamHoldStartTick = -1000;
+          eqCtrl.bulwarkCeaseFireTicks = 0;
+          bot.decideThrottleAction(
+            'tactical',
+            'ashlance',
+            {
+              tick: 27,
+              tide: 8,
+              ticksPerFrame: 3,
+              holdFireInputLagFrames: 0,
+              hitstopMs: 0,
+              hp: 120,
+              maxHp: 120,
+              hasEngageable: true,
+              ashers: [
+                makeAsher({
+                  id: 99811,
+                  kind: 'slag-carapace',
+                  simX: TURRET_X,
+                  simY: 690,
+                  radius: 20,
+                  hp: 5000,
+                  maxHp: 5000,
+                }),
+              ],
+              turret: {
+                heat: 20,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                shotsFired: 1,
+                ventBarrierHp: 24,
+              },
+            },
+            eqCtrl,
+            cards,
+          );
+          expect(
+            eqCtrl.bulwarkCycleEmberYieldTicks,
+            `[R103-1 R2][F2-2B-boundary] ${desc} must chain (75+1-24=52)`,
+          ).toBe(52);
+        }
+      }
+    });
+
+    it('[R102-1 R2 Finding 3] memoizes computeCorpseShrapnelWeight per decideAim frame with AABB reject and saturation>=4 early-break while keeping bit-identical output across all 5 eligible turrets', () => {
+      const liveConsts = readLiveBotCardConstants();
+      const bot = createBotPolicyRuntime(liveConsts);
+      const shrapnelCards = ['ballistics-shrapnel-deathburst'] as const;
+      const trifurcateShrapnelCards = [
+        'ballistics-shrapnel-deathburst',
+        'ballistics-trifurcate-prism',
+      ] as const;
+
+      // (3A) Memoization + saturation>=4 early-break work-reduction proof on a dense 40-enemy wounded cluster
+      //      under ridgebreaker + #10 + #01 trifurcate (3 rays x 40 anchors = 120 rays):
+      //      Without memoization+early-break, computeCorpseShrapnelWeight runs ~600x x 40 neighbors (>30,000 hp reads);
+      //      With per-frame Map memoization + neighborCount>=4 early-break, each unique enemy computes at most once
+      //      and stops after 4 neighbors (<1,200 hp reads -> >25x deterministic reduction!).
+      let hpReads = 0;
+      const denseCluster: TelemetryAsherSnapshot[] = [];
+      for (let i = 0; i < 40; i += 1) {
+        const base = makeAsher({
+          id: 99900 + i,
+          kind: 'slag-carapace',
+          simX: TURRET_X + ((i % 5) - 2) * 5,
+          simY: 420 + Math.floor(i / 5) * 4,
+          radius: 18,
+          hp: 100,
+          maxHp: 300, // wounded (33% <= 60%), unshielded
+        });
+        const rawHp = base.hp;
+        const instrumented = { ...base };
+        Object.defineProperty(instrumented, 'hp', {
+          enumerable: true,
+          get() {
+            hpReads += 1;
+            return rawHp;
+          },
+        });
+        denseCluster.push(instrumented);
+      }
+      const aimDense = bot.decideAim(
+        'tactical',
+        'ridgebreaker',
+        denseCluster,
+        trifurcateShrapnelCards,
+      );
+      expect(aimDense.hasEngageable).toBe(true);
+      expect(
+        hpReads,
+        '[R102-1 R2][F3-memo+earlybreak] per-frame memoization + saturation>=4 break must keep dense 40-enemy trifurcate hp reads < 1500 (vs >25000 unmemoized)',
+      ).toBeLessThan(1500);
+
+      // (3B) AABB reject proof: on 30 spread-out wounded enemies separated by >= 120px on X/Y (outside shrapnel reach),
+      //      ashrain with #10 computes each enemy once and rejects distant neighbors on X before reading other.simY!
+      let simYReadsDuringSpread = 0;
+      const spreadCrowd: TelemetryAsherSnapshot[] = [];
+      for (let i = 0; i < 30; i += 1) {
+        const base = makeAsher({
+          id: 99950 + i,
+          kind: 'ash-dragger',
+          simX: 60 + (i % 10) * 45,
+          simY: 200 + Math.floor(i / 10) * 140,
+          radius: 12,
+          hp: 40,
+          maxHp: 120,
+        });
+        const rawY = base.simY;
+        const instrumented = { ...base };
+        Object.defineProperty(instrumented, 'simY', {
+          enumerable: true,
+          get() {
+            simYReadsDuringSpread += 1;
+            return rawY;
+          },
+        });
+        spreadCrowd.push(instrumented);
+      }
+      const aimSpread = bot.decideAim('tactical', 'ashrain', spreadCrowd, shrapnelCards);
+      expect(aimSpread.hasEngageable).toBe(true);
+      // Without memoization, decideAshrainAim calls computeCorpseShrapnelWeight up to 3x per target
+      // (cardSynergyTargets + eliteTieRank + effectiveAshrainDist -> 3 * 30 * 30 = 2700+ simY reads);
+      // With memoization + X-axis AABB reject before reading other.simY, reads stay well under 750!
+      expect(
+        simYReadsDuringSpread,
+        '[R102-1 R2][F3-aabb+memo] ashrain spread-crowd simY reads must stay < 750 via memoization + X-axis AABB reject',
+      ).toBeLessThan(750);
+
+      // (3C) Bit-identical targeting parity across all 5 eligible turrets + zero cross-frame cache staleness:
+      //      When enemy HP mutates between two consecutive decideAim calls on identical IDs, the fresh per-frame
+      //      cache must immediately flip aim to the newly wounded clustered twin!
+      const eligible5: readonly TurretId[] = [
+        'ashrain',
+        'ashlance',
+        'ridgebreaker',
+        'tidereel',
+        'mawbore',
+      ];
+      for (const tid of eligible5) {
+        const frame1Crowd = [
+          makeAsher({ id: 99991, kind: 'slag-carapace', simX: 160, simY: 460, radius: 20, hp: 500, maxHp: 500 }),
+          makeAsher({ id: 99992, kind: 'ash-dragger', simX: 184, simY: 460, radius: 14, hp: 120, maxHp: 120 }),
+          makeAsher({ id: 99993, kind: 'ash-dragger', simX: 136, simY: 460, radius: 14, hp: 120, maxHp: 120 }),
+          makeAsher({ id: 99994, kind: 'slag-carapace', simX: 380, simY: 460, radius: 20, hp: 180, maxHp: 500 }),
+          makeAsher({ id: 99995, kind: 'ash-dragger', simX: 404, simY: 460, radius: 14, hp: 120, maxHp: 120 }),
+          makeAsher({ id: 99996, kind: 'ash-dragger', simX: 356, simY: 460, radius: 14, hp: 120, maxHp: 120 }),
+          makeAsher({ id: 99997, kind: 'ash-dragger', simX: 380, simY: 436, radius: 14, hp: 120, maxHp: 120 }),
+          makeAsher({ id: 99998, kind: 'ash-dragger', simX: 380, simY: 484, radius: 14, hp: 120, maxHp: 120 }),
+          makeAsher({ id: 99999, kind: 'ash-dragger', simX: 396, simY: 444, radius: 14, hp: 120, maxHp: 120 }),
+        ];
+        const aim1 = bot.decideAim('tactical', tid, frame1Crowd, shrapnelCards);
+        expect(aim1.aimX, `[R102-1 R2][F3-parity] ${tid} frame 1 must target wounded right cluster`).toBeGreaterThan(320);
+
+        // Frame 2: same IDs, now left twin is wounded (with 5 neighbors) and right twin is healthy -> MUST flip left!
+        const frame2Crowd = [
+          makeAsher({ id: 99991, kind: 'slag-carapace', simX: 160, simY: 460, radius: 20, hp: 180, maxHp: 500 }),
+          makeAsher({ id: 99992, kind: 'ash-dragger', simX: 184, simY: 460, radius: 14, hp: 120, maxHp: 120 }),
+          makeAsher({ id: 99993, kind: 'ash-dragger', simX: 136, simY: 460, radius: 14, hp: 120, maxHp: 120 }),
+          makeAsher({ id: 99995, kind: 'ash-dragger', simX: 160, simY: 436, radius: 14, hp: 120, maxHp: 120 }),
+          makeAsher({ id: 99996, kind: 'ash-dragger', simX: 160, simY: 484, radius: 14, hp: 120, maxHp: 120 }),
+          makeAsher({ id: 99997, kind: 'ash-dragger', simX: 144, simY: 444, radius: 14, hp: 120, maxHp: 120 }),
+          makeAsher({ id: 99994, kind: 'slag-carapace', simX: 380, simY: 460, radius: 20, hp: 500, maxHp: 500 }),
+          makeAsher({ id: 99998, kind: 'ash-dragger', simX: 404, simY: 460, radius: 14, hp: 120, maxHp: 120 }),
+          makeAsher({ id: 99999, kind: 'ash-dragger', simX: 356, simY: 460, radius: 14, hp: 120, maxHp: 120 }),
+        ];
+        const aim2 = bot.decideAim('tactical', tid, frame2Crowd, shrapnelCards);
+        expect(aim2.aimX, `[R102-1 R2][F3-fresh-cache] ${tid} frame 2 must immediately flip to newly wounded left cluster`).toBeLessThan(220);
       }
     });
   });

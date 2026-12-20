@@ -139,10 +139,19 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const casingBypassRaw:
     | { readonly kind: 'casing_bypass_core'; readonly heatPerShotMultiplier?: number }
     | undefined = casingBypass?.kind === 'casing_bypass_core' ? casingBypass : undefined;
+  const slagCoating = FIELD_TUNINGS.find((t) => t.id === 'tuning-slag-coating')?.effect;
+  const alternatingBarrels = UPGRADE_CARDS.find(
+    (c) => c.id === 'chassis-alternating-barrels',
+  )?.ruleHook.effects.find((e) => e.kind === 'alternating_salvo_polarity');
+  const shrapnelDeathburst = UPGRADE_CARDS.find(
+    (c) => c.id === 'ballistics-shrapnel-deathburst',
+  )?.ruleHook.effects.find((e) => e.kind === 'corpse_shrapnel_burst');
   const turretIdsSorted = Object.keys(TURRET_BY_ID).sort();
   const turretBaseHeatPerShot: Record<string, number> = {};
   const turretBaseFireRate: Record<string, number> = {};
   const turretBaseCoolRate: Record<string, number> = {};
+  const turretBaseArmorShred: Record<string, number> = {};
+  const turretBasePierceArmorShredRamp: Record<string, number> = {};
   for (let i = 0; i < turretIdsSorted.length; i += 1) {
     const tid = turretIdsSorted[i] as TurretId | undefined;
     if (!tid) {
@@ -155,6 +164,8 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     turretBaseHeatPerShot[tid] = turret.stats.heatPerShot;
     turretBaseFireRate[tid] = turret.stats.fireRate;
     turretBaseCoolRate[tid] = turret.stats.coolPerSec;
+    turretBaseArmorShred[tid] = turret.stats.armorShred;
+    turretBasePierceArmorShredRamp[tid] = turret.stats.pierceArmorShredRamp;
   }
   const scorchWakeAffix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
   const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
@@ -546,9 +557,65 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       narrowChoke.enemyHpMultiplier > 0
         ? Math.min(2, Math.max(1, narrowChoke.enemyHpMultiplier))
         : 1.13,
+    slagCoatingArmorShredBonus:
+      slagCoating?.kind === 'armor_penetration' &&
+      Number.isFinite(slagCoating.armorShredBonus) &&
+      slagCoating.armorShredBonus >= 0
+        ? Math.min(1, Math.max(0, slagCoating.armorShredBonus))
+        : 0.08,
+    coldBoreArmorShredBonus:
+      coldBore?.kind === 'cold_bore_burst' &&
+      Number.isFinite(coldBore.coldArmorShredBonus) &&
+      coldBore.coldArmorShredBonus >= 0
+        ? Math.min(1, Math.max(0, coldBore.coldArmorShredBonus))
+        : 0.35,
+    casingBypassHeavyShredBonus:
+      casingBypass?.kind === 'casing_bypass_core' &&
+      Number.isFinite(casingBypass.heavyArmorShredBonus) &&
+      casingBypass.heavyArmorShredBonus >= 0
+        ? Math.min(1, Math.max(0, casingBypass.heavyArmorShredBonus))
+        : 0.25,
+    alternatingOddArmorShredBonus:
+      alternatingBarrels?.kind === 'alternating_salvo_polarity' &&
+      Number.isFinite(alternatingBarrels.oddArmorShredBonus) &&
+      alternatingBarrels.oddArmorShredBonus >= 0
+        ? Math.min(1, Math.max(0, alternatingBarrels.oddArmorShredBonus))
+        : 0.75,
+    alternatingEvenArmorShredMult:
+      alternatingBarrels?.kind === 'alternating_salvo_polarity' &&
+      Number.isFinite(alternatingBarrels.evenArmorShredMultiplier) &&
+      alternatingBarrels.evenArmorShredMultiplier >= 0
+        ? Math.min(1, Math.max(0, alternatingBarrels.evenArmorShredMultiplier))
+        : 0,
+    corpseShrapnelRadius:
+      shrapnelDeathburst?.kind === 'corpse_shrapnel_burst' &&
+      Number.isFinite(shrapnelDeathburst.radius) &&
+      shrapnelDeathburst.radius >= 0
+        ? Math.min(500, Math.max(0, shrapnelDeathburst.radius))
+        : 30,
+    corpseShrapnelMaxHpRatio:
+      shrapnelDeathburst?.kind === 'corpse_shrapnel_burst' &&
+      Number.isFinite(shrapnelDeathburst.maxHpDamageRatio) &&
+      shrapnelDeathburst.maxHpDamageRatio >= 0
+        ? Math.min(2, Math.max(0, shrapnelDeathburst.maxHpDamageRatio))
+        : 0.08,
+    corpseShrapnelHealthyThreshold:
+      shrapnelDeathburst?.kind === 'corpse_shrapnel_burst' &&
+      Number.isFinite(shrapnelDeathburst.healthyTargetThreshold) &&
+      shrapnelDeathburst.healthyTargetThreshold >= 0
+        ? Math.min(1, Math.max(0, shrapnelDeathburst.healthyTargetThreshold))
+        : 0.6,
+    corpseShrapnelHealthyDamageMult:
+      shrapnelDeathburst?.kind === 'corpse_shrapnel_burst' &&
+      Number.isFinite(shrapnelDeathburst.healthyTargetDamageMultiplier) &&
+      shrapnelDeathburst.healthyTargetDamageMultiplier > 0
+        ? Math.min(2, Math.max(0.05, shrapnelDeathburst.healthyTargetDamageMultiplier))
+        : 0.75,
     turretBaseHeatPerShot,
     turretBaseFireRate,
     turretBaseCoolRate,
+    turretBaseArmorShred,
+    turretBasePierceArmorShredRamp,
     cardConflicts: buildCardConflictMap(fullCardCatalog),
     cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };
@@ -1643,6 +1710,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     botController.bulwarkCeaseFireTicks = 0;
     botController.emberHoldFireTicks = 0;
     botController.bulwarkPreReloadEmberTicks = 0;
+    botController.bulwarkCycleEmberYieldTicks = -1;
     botController.lastEmberShotTick = -1000;
     botController.lastObservedKills = -1;
     botController.prevCloseDefenseAsherIds = [];
