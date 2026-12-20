@@ -2265,6 +2265,13 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         sanitizeFinite(cm.oddDamageMult, 1, 0, 100) *
           sanitizeFinite(effect.oddDamageMultiplier, 1, 0, 100),
       );
+      if (effect.oddShieldDamageMultiplier !== undefined) {
+        const nextOddShieldMult = sanitizeFinite(effect.oddShieldDamageMultiplier, 1, 1, 1.6);
+        if (nextOddShieldMult > 1) {
+          const baseOddShieldMult = sanitizeFinite(cm.oddShieldDamageMult ?? 1, 1, 1, 1.6);
+          cm.oddShieldDamageMult = round4(clamp(baseOddShieldMult * nextOddShieldMult, 1, 1.6));
+        }
+      }
       cm.oddArmorShredBonus = round4(
         clamp(
           sanitizeFinite(cm.oddArmorShredBonus, 0, 0, 1) +
