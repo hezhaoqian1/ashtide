@@ -51,9 +51,11 @@ function Extend (...args)
 
     if (length === i)
     {
-        target = this;
+        target = this == null ? globalThis : Object(this);
         --i;
     }
+
+    var isObj = target !== null && (typeof target === 'object' || typeof target === 'function');
 
     for (; i < length; i++)
     {
@@ -71,11 +73,16 @@ function Extend (...args)
 
                 if (deep && copy && (isArray(copy) ? (clone = isArray(src) ? src : []) : isPlain(copy) && (clone = isPlain(src) ? src : {})))
                 {
-                    target[name] = Extend(deep, clone, copy);
+                    var merged = Extend(deep, clone, copy);
+
+                    if (isObj)
+                    {
+                        Reflect.set(target, name, merged);
+                    }
                 }
-                else if (copy !== undefined)
+                else if (copy !== undefined && isObj)
                 {
-                    target[name] = copy;
+                    Reflect.set(target, name, copy);
                 }
             }
         }

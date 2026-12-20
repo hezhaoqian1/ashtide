@@ -41,17 +41,22 @@ var Frame = new Class({
         s.x = s.y = s.cutX = s.cutY = s.cutWidth = s.cutHeight =
             s.width = s.height = s.halfWidth = s.halfHeight =
             s.centerX = s.centerY = s.realWidth = s.realHeight =
-            s.u0 = s.v0 = s.u1 = s.v1 = 0;
+            s.radius = s.u0 = s.v0 = s.u1 = s.v1 = 0;
 
-        s.customPivot = false;
+        s.customPivot = s.scale9 = s.is3Slice = false;
 
         s.canvasData = { x: 0, y: 0, width: 0, height: 0 };
 
         s.setSize(width, height, x, y);
     },
 
-    setSize (width = 0, height = 0, x = 0, y = 0)
+    setSize (width, height, x, y)
     {
+        if (width === undefined) { width = 0; }
+        if (height === undefined) { height = 0; }
+        if (x === undefined) { x = 0; }
+        if (y === undefined) { y = 0; }
+
         var s = this;
 
         s.cutX = x;
@@ -60,6 +65,7 @@ var Frame = new Class({
         s.cutHeight = s.height = s.realHeight = height;
         s.halfWidth = s.centerX = Math.floor(width * 0.5);
         s.halfHeight = s.centerY = Math.floor(height * 0.5);
+        s.radius = 0.5 * Math.sqrt(width * width + height * height);
 
         return s.updateUVs();
     },
@@ -151,6 +157,7 @@ var Frame = new Class({
         clone.centerY = s.centerY;
         clone.realWidth = s.realWidth;
         clone.realHeight = s.realHeight;
+        clone.radius = s.radius;
         clone.customPivot = s.customPivot;
 
         return clone;
@@ -159,6 +166,10 @@ var Frame = new Class({
     destroy ()
     {
         this.texture = this.source = this.canvasData = null;
+    },
+
+    trimmed: {
+        get () { return false; }
     },
 
     glTexture: {

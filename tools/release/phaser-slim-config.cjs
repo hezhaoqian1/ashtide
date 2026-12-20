@@ -168,7 +168,8 @@ var Config = new Class({
 
         // Lifecycle callbacks & physics check
         assignOpts(s, readProp(config, 'callbacks'), 0, { preBoot: NOOP, postBoot: NOOP });
-        s.defaultPhysicsSystem = getOpt(readProp(config, 'physics'), 'default', false);
+        s.physics = getOpt(config, 'physics', {});
+        s.defaultPhysicsSystem = getOpt(s.physics, 'default', false);
 
         // Plugins
         s.installGlobalPlugins = [];

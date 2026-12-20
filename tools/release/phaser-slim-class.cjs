@@ -36,12 +36,12 @@ function extend (ctor, definition, isClassDescriptor, parent)
         {
             if (def.enumerable === undefined)
             {
-                def.enumerable = true;
+                Reflect.set(def, 'enumerable', true);
             }
 
             if (def.configurable === undefined)
             {
-                def.configurable = true;
+                Reflect.set(def, 'configurable', true);
             }
 
             var prop = gopd(parent ? parent.prototype : proto, k);
@@ -65,7 +65,7 @@ function extend (ctor, definition, isClassDescriptor, parent)
         }
         else
         {
-            proto[k] = definition[k];
+            Reflect.set(proto, k, definition[k]);
         }
     }
 }
@@ -97,7 +97,7 @@ function Class (definition)
             throw new Error('initialize must be a function');
         }
 
-        delete definition.initialize;
+        Reflect.deleteProperty(definition, 'initialize');
     }
 
     var base = definition.Extends;
@@ -112,22 +112,22 @@ function Class (definition)
             };
         }
 
-        initialize.prototype = Object.create(base.prototype);
+        Reflect.set(initialize, 'prototype', Object.create(base.prototype));
 
-        delete definition.Extends;
+        Reflect.deleteProperty(definition, 'Extends');
     }
     else if (!initialize)
     {
         initialize = function () {};
     }
 
-    initialize.prototype.constructor = initialize;
+    Reflect.set(initialize.prototype, 'constructor', initialize);
 
     var mixins = definition.Mixins;
 
     if (mixins)
     {
-        delete definition.Mixins;
+        Reflect.deleteProperty(definition, 'Mixins');
         mixin(initialize, mixins);
     }
 

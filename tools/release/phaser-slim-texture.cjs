@@ -41,9 +41,27 @@ var Texture = new Class({
         this.firstFrame = '__BASE';
         this.frameTotal = 0;
 
-        for (var i = 0; i < source.length; i++)
+        try
         {
-            this.source.push(new TextureSource(this, source[i], width, height));
+            for (var i = 0; i < source.length; i++)
+            {
+                this.source.push(new TextureSource(this, source[i], width, height));
+            }
+        }
+        catch (err)
+        {
+            var created = this.source;
+            var g = slimUnsupported.createGuard();
+
+            g.capture(err);
+            this.source = [];
+
+            for (var j = 0; j < created.length; j++)
+            {
+                if (created[j]) { g.run(created[j].destroy, created[j]); }
+            }
+
+            g.rethrow();
         }
     },
 

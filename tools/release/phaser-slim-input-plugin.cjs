@@ -88,7 +88,7 @@ var InputPlugin = new Class({
         s._pendingRemoval = [];
         s._draggable = [];
         s._dragState = [];
-        s._updatedThisFrame = s._shuttingDown = s._destroying = s._destroyed = false;
+        s._updatedThisFrame = s._booted = s._started = s._shuttingDown = s._destroying = s._destroyed = false;
 
         scene.sys.events.once(SceneEvents.BOOT, s.boot, s);
         scene.sys.events.on(SceneEvents.START, s.start, s);
@@ -96,7 +96,7 @@ var InputPlugin = new Class({
 
     boot ()
     {
-        if (this._destroyed || this._destroying || !this.systems)
+        if (this._destroyed || this._destroying || this._booted || !this.systems)
         {
             return;
         }
@@ -104,6 +104,7 @@ var InputPlugin = new Class({
         this.cameras = this.systems.cameras;
         this.displayList = this.systems.displayList;
         this.systems.events.once(SceneEvents.DESTROY, this.destroy, this);
+        this._booted = true;
         this.pluginEvents.emit(Events.BOOT);
     },
 
@@ -111,19 +112,39 @@ var InputPlugin = new Class({
     {
         var s = this;
 
-        if (s._destroyed || s._destroying || !s.systems || !s.manager)
+        if (s._destroyed || s._destroying || s._started || !s.systems || !s.manager)
         {
             return;
         }
 
         var eventEmitter = s.systems.events;
+        var managerEvents = s.manager.events;
 
-        eventEmitter.on(SceneEvents.PRE_UPDATE, s.preUpdate, s);
-        eventEmitter.once(SceneEvents.SHUTDOWN, s.shutdown, s);
+        try
+        {
+            eventEmitter.on(SceneEvents.PRE_UPDATE, s.preUpdate, s);
+            eventEmitter.once(SceneEvents.SHUTDOWN, s.shutdown, s);
 
-        s.manager.events.on(Events.GAME_OUT, s.onGameOut, s);
-        s.manager.events.on(Events.GAME_OVER, s.onGameOver, s);
+            managerEvents.on(Events.GAME_OUT, s.onGameOut, s);
+            managerEvents.on(Events.GAME_OVER, s.onGameOver, s);
+        }
+        catch (err)
+        {
+            var g = slimUnsupported.createGuard();
 
+            g.capture(err);
+            g.off(eventEmitter, [
+                SceneEvents.PRE_UPDATE, s.preUpdate,
+                SceneEvents.SHUTDOWN, s.shutdown
+            ], s);
+            g.off(managerEvents, [
+                Events.GAME_OUT, s.onGameOut,
+                Events.GAME_OVER, s.onGameOver
+            ], s);
+            g.rethrow();
+        }
+
+        s._started = true;
         s.enabled = true;
         s.pluginEvents.emit(Events.START);
     },
@@ -421,6 +442,7 @@ var InputPlugin = new Class({
         }
         finally
         {
+            s._started = false;
             s._shuttingDown = false;
             s._temp.length = 0;
 
@@ -466,6 +488,7 @@ var InputPlugin = new Class({
         }
         finally
         {
+            s._booted = s._started = false;
             s._destroyed = true;
             s._destroying = false;
 

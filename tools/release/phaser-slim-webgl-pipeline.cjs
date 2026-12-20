@@ -97,20 +97,23 @@ function rendererEvents (p)
 
 function makeUniform (method, arity3)
 {
-    return function (a, b, c, d)
-    {
-        var s = arity3 ? d : c;
-
-        if (s === undefined) { s = this.currentShader; }
-
-        if (s)
+    return arity3
+        ? function (a, b, c, s)
         {
-            if (arity3) { s[method](a, b, c); }
-            else { s[method](a, b); }
-        }
+            if (s === undefined) { s = this.currentShader; }
 
-        return this;
-    };
+            if (s) { s[method](a, b, c); }
+
+            return this;
+        }
+        : function (a, b, s)
+        {
+            if (s === undefined) { s = this.currentShader; }
+
+            if (s) { s[method](a, b); }
+
+            return this;
+        };
 }
 
 function cloneAttributeTree (value)
@@ -613,8 +616,10 @@ var WebGLPipeline = new Class({
         return idx;
     },
 
-    setGameObject (gameObject, frame = gameObject.frame)
+    setGameObject (gameObject, frame)
     {
+        if (frame === undefined) { frame = gameObject.frame; }
+
         return this.pushBatch(frame.source.glTexture);
     },
 
@@ -710,9 +715,11 @@ var WebGLPipeline = new Class({
         }
     },
 
-    bind (currentShader = this.currentShader)
+    bind (currentShader)
     {
         var s = this;
+
+        if (currentShader === undefined) { currentShader = s.currentShader; }
 
         if (s.glReset)
         {
@@ -816,9 +823,11 @@ var WebGLPipeline = new Class({
         }
     },
 
-    setVertexBuffer (buffer = this.vertexBuffer)
+    setVertexBuffer (buffer)
     {
         var s = this;
+
+        if (buffer === undefined) { buffer = s.vertexBuffer; }
 
         if (buffer && buffer !== s.activeBuffer)
         {
@@ -856,8 +865,10 @@ var WebGLPipeline = new Class({
         this.activeBuffer = null;
     },
 
-    flush (isPostFlush = false)
+    flush (isPostFlush)
     {
+        if (isPostFlush === undefined) { isPostFlush = false; }
+
         if (this.vertexCount > 0 && !this._destroyed && this.currentShader && this.gl)
         {
             this.emit(Events.BEFORE_FLUSH, this, isPostFlush);
@@ -890,7 +901,7 @@ var WebGLPipeline = new Class({
 
                 if (this.forceZero)
                 {
-                    gl.activeTexture(gl.TEXTURE0);
+                    var unitZeroActive = false;
 
                     for (i = 0; i < batch.length; i++)
                     {
@@ -899,6 +910,12 @@ var WebGLPipeline = new Class({
 
                         if (activeTextures[0] !== texture)
                         {
+                            if (!unitZeroActive)
+                            {
+                                gl.activeTexture(gl.TEXTURE0);
+                                unitZeroActive = true;
+                            }
+
                             gl.bindTexture(gl.TEXTURE_2D, texture.webGLTexture);
 
                             activeTextures[0] = texture;
@@ -988,8 +1005,10 @@ var WebGLPipeline = new Class({
         this.currentBatch.count = (this.vertexCount - this.currentBatch.start);
     },
 
-    batchQuad (gameObject, x0, y0, x1, y1, x2, y2, x3, y3, u0, v0, u1, v1, tintTL, tintTR, tintBL, tintBR, tintEffect, texture, unit = this.currentUnit)
+    batchQuad (gameObject, x0, y0, x1, y1, x2, y2, x3, y3, u0, v0, u1, v1, tintTL, tintTR, tintBL, tintBR, tintEffect, texture, unit)
     {
+        if (unit === undefined) { unit = this.currentUnit; }
+
         var hasFlushed = false;
 
         if (this.shouldFlush(6))
@@ -1065,8 +1084,10 @@ var WebGLPipeline = new Class({
         return hasFlushed;
     },
 
-    batchTri (gameObject, x0, y0, x1, y1, x2, y2, u0, v0, u1, v1, tintTL, tintTR, tintBL, tintEffect, texture, unit = this.currentUnit)
+    batchTri (gameObject, x0, y0, x1, y1, x2, y2, u0, v0, u1, v1, tintTL, tintTR, tintBL, tintEffect, texture, unit)
     {
+        if (unit === undefined) { unit = this.currentUnit; }
+
         var hasFlushed = false;
 
         if (this.shouldFlush(3))
@@ -1118,10 +1139,13 @@ var WebGLPipeline = new Class({
         return hasFlushed;
     },
 
-    drawFillRect (x, y, width, height, color, alpha, texture = this.renderer.whiteTexture, flipUV = true)
+    drawFillRect (x, y, width, height, color, alpha, texture, flipUV)
     {
         var s = this;
         var fl = Math.floor;
+
+        if (texture === undefined) { texture = s.renderer.whiteTexture; }
+        if (flipUV === undefined) { flipUV = true; }
 
         x = fl(x);
         y = fl(y);
@@ -1134,13 +1158,17 @@ var WebGLPipeline = new Class({
         s.batchQuad(null, x, y, x, yh, xw, yh, xw, y, 0, flipUV ? 1 : 0, 1, flipUV ? 0 : 1, tint, tint, tint, tint, 0, texture, unit);
     },
 
-    setTexture2D (texture = this.renderer.whiteTexture)
+    setTexture2D (texture)
     {
+        if (texture === undefined) { texture = this.renderer.whiteTexture; }
+
         return this.pushBatch(texture);
     },
 
-    bindTexture (texture, unit = 0)
+    bindTexture (texture, unit)
     {
+        if (unit === undefined) { unit = 0; }
+
         var gl = this.gl;
 
         gl.activeTexture(gl.TEXTURE0 + unit);

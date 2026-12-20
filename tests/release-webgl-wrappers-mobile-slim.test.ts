@@ -1887,4 +1887,69 @@ describe('Vite slim-vs-full wiring & hygiene for all 4 W212 modules', () => {
     expect(loadedIds.some((id) => id.endsWith('Single-frag.js'))).toBe(false);
     expect(loadedIds.some((id) => id.endsWith('Single-vert.js'))).toBe(false);
   });
+
+  it('[R232-1 P1] WebGLBufferWrapper skips gl.deleteBuffer on stale pre-loss handles via gl.isBuffer during context-restore createResource() and destroy()', () => {
+    const attachIsBuffer = (h: MockBufGlHarness): Set<MockGlBufferHandle> => {
+      const epochLive = new Set<MockGlBufferHandle>();
+      const origCreate = h.gl.createBuffer;
+      h.gl.createBuffer = function createBufferWithEpoch() {
+        const buf = origCreate.call(this);
+        if (buf) epochLive.add(buf);
+        return buf;
+      };
+      const origDelete = h.gl.deleteBuffer;
+      h.gl.deleteBuffer = function deleteBufferWithEpoch(buf: MockGlBufferHandle | null) {
+        if (buf) epochLive.delete(buf);
+        return origDelete.call(this, buf);
+      };
+      (h.gl as unknown as { isBuffer: (b: MockGlBufferHandle | null) => boolean }).isBuffer = (
+        b: MockGlBufferHandle | null,
+      ) => Boolean(b && !h.contextLost && epochLive.has(b));
+      return epochLive;
+    };
+
+    // Case A: context restore -> createResource() must NOT delete stale pre-loss buffer; subsequent live destroy() deletes the restored handle
+    const hA = createMockBufGl();
+    const liveA = attachIsBuffer(hA);
+    const wA = new SlimWebGLBufferWrapper(hA.gl, new Uint8Array(16), hA.gl.ARRAY_BUFFER, hA.gl.STATIC_DRAW);
+    const staleBuf = wA.webGLBuffer;
+    expect(staleBuf).not.toBeNull();
+    hA.simulateContextLoss();
+    liveA.clear();
+    hA.simulateContextRestore();
+
+    wA.createResource();
+    expect(hA.methodCounts.deleteBuffer).toBe(0);
+    expect(wA.webGLBuffer).not.toBeNull();
+    expect(wA.webGLBuffer).not.toBe(staleBuf);
+    wA.destroy();
+    expect(hA.methodCounts.deleteBuffer).toBe(1);
+    expect(hA.deleted).toEqual([hA.created[1]]);
+
+    // Case B: context restore -> destroy() directly without createResource() must NOT delete stale pre-loss handle
+    const hB = createMockBufGl();
+    const liveB = attachIsBuffer(hB);
+    const wB = new SlimWebGLBufferWrapper(hB.gl, new Uint8Array(16), hB.gl.ARRAY_BUFFER, hB.gl.STATIC_DRAW);
+    hB.simulateContextLoss();
+    liveB.clear();
+    hB.simulateContextRestore();
+
+    wB.destroy();
+    expect(hB.methodCounts.deleteBuffer).toBe(0);
+    expect(wB._destroyed).toBe(true);
+    expect(wB.webGLBuffer).toBeNull();
+    expect(wB.gl).toBeNull();
+    expect(wB.initialDataOrSize).toBeNull();
+
+    // Case C: live repeat createResource() (without context loss, isBuffer === true) still frees the previous handle
+    const hC = createMockBufGl();
+    attachIsBuffer(hC);
+    const wC = new SlimWebGLBufferWrapper(hC.gl, new Uint8Array(16), hC.gl.ARRAY_BUFFER, hC.gl.STATIC_DRAW);
+    const firstBuf = wC.webGLBuffer;
+    wC.createResource();
+    expect(hC.methodCounts.deleteBuffer).toBe(1);
+    expect(hC.deleted).toEqual([firstBuf]);
+    wC.destroy();
+    expect(hC.methodCounts.deleteBuffer).toBe(2);
+  });
 });

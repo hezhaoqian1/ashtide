@@ -175,8 +175,11 @@ var WebGLShader = new Class({
         this.attributes = result;
     },
 
-    bind (setAttributes = false, flush = false)
+    bind (setAttributes, flush)
     {
+        if (setAttributes === undefined) { setAttributes = false; }
+        if (flush === undefined) { flush = false; }
+
         if (flush)
         {
             this.pipeline.flush();
@@ -205,8 +208,10 @@ var WebGLShader = new Class({
         return this;
     },
 
-    setAttribPointers (reset = false)
+    setAttribPointers (reset)
     {
+        if (reset === undefined) { reset = false; }
+
         var gl = this.gl;
         var renderer = this.renderer;
         var vertexSize = this.vertexSize;
@@ -459,9 +464,11 @@ var WebGLShader = new Class({
         return this.gl ? this.setUniform2(this.gl.uniformMatrix4fv, name, transpose, matrix, true) : this;
     },
 
-    createProgram (vertSrc = this.vertSrc, fragSrc = this.fragSrc)
+    createProgram (vertSrc, fragSrc)
     {
         var s = this;
+        if (vertSrc === undefined) { vertSrc = s.vertSrc; }
+        if (fragSrc === undefined) { fragSrc = s.fragSrc; }
         var renderer = s.renderer;
         var newProgram = renderer.createProgram(vertSrc, fragSrc);
 

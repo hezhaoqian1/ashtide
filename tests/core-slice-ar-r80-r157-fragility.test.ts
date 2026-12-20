@@ -422,7 +422,7 @@ describe('Core Slice AR — Suite 1: R80-1 + R80-2 + R157-3 (#14 hold_fire_field
     }
   });
 
-  it('R80-1b: requires holdDelaySec of ready-to-fire hold PLUS >= 1.5 HP genuine repair (hull or #51 barrier); 1-tick micro-tap & <1.5 HP remaining budget NEVER arm', () => {
+  it('R80-1b: requires holdDelaySec of ready-to-fire hold PLUS >= 1.5 HP genuine hull repair; 1-tick micro-tap, <1.5 HP budget & #51 barrier conversion [R90-3] NEVER arm', () => {
     const s = createArenaState(
       80102,
       'ashrain',
@@ -469,7 +469,8 @@ describe('Core Slice AR — Suite 1: R80-1 + R80-2 + R157-3 (#14 hold_fire_field
     expect(sLowCap.cardMods.fieldRepairCurrentHoldRepairedHp).toBeCloseTo(1.0, 2);
     expect(sLowCap.cardMods.fieldRepairRepairedDuringCurrentHold).toBeUndefined();
 
-    // Subcase: #51 slag_plate_converter accumulates >= 1.5 raw HP into barrier -> ARMS cleanly!
+    // Subcase [R90-3]: #51 slag_plate_converter converts field repair into barrier (actual hull HP restored === 0)
+    // -> barrier forging stays intact while post-hold empower NEVER arms!
     const sSlag = createArenaState(
       80104,
       'ashrain',
@@ -480,11 +481,11 @@ describe('Core Slice AR — Suite 1: R80-1 + R80-2 + R157-3 (#14 hold_fire_field
     expect(applyUpgradeCard(sSlag, empowerCard.id, pool)).toBe(true);
     expect(applyUpgradeCard(sSlag, 'survival-slag-plate-converter', pool)).toBe(true);
     injectAsher(sSlag, { x: TURRET_X, y: roadDistToY(240), hp: 5_000, maxHp: 5_000 });
-    holdFireForTicks(sSlag, 32);
+    holdFireForTicks(sSlag, 44);
+    expect(sSlag.hp).toBe(70);
+    expect(sSlag.cardMods.ventBarrierHp).toBeGreaterThan(0);
+    expect(sSlag.cardMods.fieldRepairCurrentHoldRepairedHp).toBeUndefined();
     expect(sSlag.cardMods.fieldRepairRepairedDuringCurrentHold).toBeUndefined();
-    holdFireForTicks(sSlag, 12);
-    expect(sSlag.cardMods.fieldRepairCurrentHoldRepairedHp!).toBeGreaterThanOrEqual(1.5);
-    expect(sSlag.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
   });
 
   it('R80-1c: conditionally hashes fieldRepairPostHoldReadyTicks & fieldRepairCurrentHoldRepairedHp with 0 default drift and mid-hold JSON round-trip determinism', () => {

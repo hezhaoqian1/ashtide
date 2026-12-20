@@ -70,7 +70,7 @@ var KeyboardPlugin = new Class({
         s.keys = [];
         s.prevCode = s.prevType = s._managerEvents = null;
         s.prevTime = 0;
-        s._destroying = s._destroyed = false;
+        s._started = s._destroying = s._destroyed = false;
 
         sceneInputPlugin.pluginEvents.once(InputEvents.BOOT, s.boot, s);
         sceneInputPlugin.pluginEvents.on(InputEvents.START, s.start, s);
@@ -110,21 +110,47 @@ var KeyboardPlugin = new Class({
     {
         var s = this;
 
-        if (s._destroying || s._destroyed || !s.sceneInputPlugin || s.sceneInputPlugin._destroyed || !s.scene || !s.game)
+        if (s._destroying || s._destroyed || s._started || !s.sceneInputPlugin || s.sceneInputPlugin._destroyed || !s.scene || !s.game)
         {
             return;
         }
 
-        if (s.sceneInputPlugin.manager && s.sceneInputPlugin.manager.events)
-        {
-            s._managerEvents = s.sceneInputPlugin.manager.events;
-            s._managerEvents.on(InputEvents.MANAGER_PROCESS, s.update, s);
-        }
+        var managerEvents = (s.sceneInputPlugin.manager && s.sceneInputPlugin.manager.events) || null;
+        var pluginEvents = s.sceneInputPlugin.pluginEvents;
+        var gameEvents = s.game.events;
+        var sceneEvents = s.scene.sys && s.scene.sys.events;
 
-        s.sceneInputPlugin.pluginEvents.once(InputEvents.SHUTDOWN, s.shutdown, s);
-        s.game.events.on(GameEvents.BLUR, s.resetKeys, s);
-        s.scene.sys.events.on(SceneEvents.PAUSE, s.resetKeys, s);
-        s.scene.sys.events.on(SceneEvents.SLEEP, s.resetKeys, s);
+        try
+        {
+            if (managerEvents)
+            {
+                s._managerEvents = managerEvents;
+                managerEvents.on(InputEvents.MANAGER_PROCESS, s.update, s);
+            }
+
+            pluginEvents.once(InputEvents.SHUTDOWN, s.shutdown, s);
+            gameEvents.on(GameEvents.BLUR, s.resetKeys, s);
+            sceneEvents.on(SceneEvents.PAUSE, s.resetKeys, s);
+            sceneEvents.on(SceneEvents.SLEEP, s.resetKeys, s);
+            s._started = true;
+        }
+        catch (err)
+        {
+            s._managerEvents = null;
+            s._started = false;
+
+            var g = slimUnsupported.createGuard();
+
+            g.capture(err);
+            g.off(managerEvents, InputEvents.MANAGER_PROCESS, s.update, s);
+            g.off(pluginEvents, InputEvents.SHUTDOWN, s.shutdown, s);
+            g.off(gameEvents, GameEvents.BLUR, s.resetKeys, s);
+            g.off(sceneEvents, [
+                SceneEvents.PAUSE, s.resetKeys,
+                SceneEvents.SLEEP, s.resetKeys
+            ], s);
+            g.rethrow();
+        }
     },
 
     isActive ()
@@ -381,6 +407,7 @@ var KeyboardPlugin = new Class({
         }
 
         s._managerEvents = null;
+        s._started = false;
 
         var g = slimUnsupported.createGuard();
 
@@ -422,6 +449,7 @@ var KeyboardPlugin = new Class({
         }
         finally
         {
+            s._started = false;
             s._destroyed = true;
             s._destroying = false;
             s.keys = [];

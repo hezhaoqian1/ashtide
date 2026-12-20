@@ -17873,7 +17873,7 @@ describe('R168-C phaser-slim Config / WebGLPipeline / WebGLRenderer differential
       'antialias', 'antialiasGL', 'mipmapFilter', 'desynchronized', 'roundPixels', 'pixelArt',
       'transparent', 'clearBeforeRender', 'preserveDrawingBuffer', 'premultipliedAlpha',
       'failIfMajorPerformanceCaveat', 'powerPreference', 'batchSize', 'maxTextures', 'maxLights',
-      'backgroundColor', 'preBoot', 'postBoot', 'defaultPhysicsSystem', 'installGlobalPlugins',
+      'backgroundColor', 'preBoot', 'postBoot', 'physics', 'defaultPhysicsSystem', 'installGlobalPlugins',
       'installScenePlugins', 'defaultPlugins', 'defaultImage', 'missingImage', 'whiteImage',
     ] as const;
 
@@ -19165,6 +19165,83 @@ describe('R150-3 & R169-B slim WebGLRenderer/AnimationManager/TextureManager tea
     expect(proto.setScissor!.length).toBe(5);
     expect(proto.setBlendMode!.length).toBe(2);
     expect(proto.canvasToTexture!.length).toBe(4);
+  });
+
+  it('[R232-5a P2] WebGLRenderer.setTextureFilter guards destroyed/context-lost/null handles, restores null binding, and unwinds binding on texParameteri throw', () => {
+    const deps = loadCommonDeps();
+    class StubPM {
+      restoreContext() { return undefined; }
+      boot() { return undefined; }
+      flush() { return undefined; }
+      destroy() { return undefined; }
+    }
+    const SlimRenderer = loadSlimWebGLRenderer(
+      deps,
+      StubPM as unknown as new (r: unknown) => Record<string, unknown>,
+    );
+
+    const glT = createTrackingGl();
+    let boundTex: object | null = null;
+    let texParamCalls = 0;
+    let throwOnTexParam = false;
+    let bindCalls = 0;
+    glT.gl.TEXTURE0 = 0x84c0;
+    glT.gl.TEXTURE_2D = 0x0de1;
+    glT.gl.TEXTURE_BINDING_2D = 0x8069;
+    glT.gl.TEXTURE_MIN_FILTER = 0x2801;
+    glT.gl.TEXTURE_MAG_FILTER = 0x2800;
+    glT.gl.LINEAR = 0x2601;
+    glT.gl.NEAREST = 0x2600;
+    glT.gl.activeTexture = () => undefined;
+    glT.gl.getParameter = (pname: number) => (pname === 0x8069 ? boundTex : null);
+    glT.gl.bindTexture = (_target: number, tex: object | null) => {
+      bindCalls += 1;
+      boundTex = tex;
+    };
+    glT.gl.texParameteri = () => {
+      texParamCalls += 1;
+      if (throwOnTexParam) throw new Error('tex-param-boom');
+    };
+
+    const env = makeRendererGame(deps, glT.gl, 2);
+    const r = new SlimRenderer(env.game);
+    const setFilter = r.setTextureFilter as (tex: unknown, filter: number) => unknown;
+
+    // 1. Prior binding === null -> restores null instead of leaving target texture bound on TEXTURE0
+    const targetTex = { webGLTexture: { id: 'T1' }, minFilter: 0, magFilter: 0 };
+    boundTex = null;
+    bindCalls = 0;
+    expect(setFilter.call(r, targetTex, 0)).toBe(r);
+    expect(boundTex).toBeNull();
+    expect(targetTex.minFilter).toBe(0x2601);
+    expect(targetTex.magFilter).toBe(0x2601);
+
+    // 2. texParameteri throw -> restores prior bound texture in finally without mutating minFilter/magFilter
+    const prevTex = { id: 'PREV' };
+    boundTex = prevTex;
+    throwOnTexParam = true;
+    expect(() => setFilter.call(r, targetTex, 1)).toThrow('tex-param-boom');
+    expect(boundTex).toBe(prevTex);
+    expect(targetTex.minFilter).toBe(0x2601);
+    expect(targetTex.magFilter).toBe(0x2601);
+    throwOnTexParam = false;
+
+    // 3. Context lost or null/missing texture handle -> no-op returning this with 0 GL calls
+    bindCalls = 0;
+    texParamCalls = 0;
+    glT.setLost(true);
+    expect(setFilter.call(r, targetTex, 1)).toBe(r);
+    glT.setLost(false);
+    expect(setFilter.call(r, null, 1)).toBe(r);
+    expect(setFilter.call(r, { webGLTexture: null }, 1)).toBe(r);
+    expect(bindCalls).toBe(0);
+    expect(texParamCalls).toBe(0);
+
+    // 4. Post-destroy -> safe no-op returning this (zero TypeError)
+    (r.destroy as () => void)();
+    bindCalls = 0;
+    expect(() => expect(setFilter.call(r, targetTex, 0)).toBe(r)).not.toThrow();
+    expect(bindCalls).toBe(0);
   });
 });
 
@@ -22527,6 +22604,462 @@ describe('R184 & R154-3 slim regressions & teardown isolation', () => {
     expect(hostGo.hasPostPipeline).toBe(false);
     expect(preFX.enabled).toBe(false);
     expect(postFX.enabled).toBe(false);
+  });
+});
+
+describe('R232 cross-commit quality regressions (plugins, pipeline/shader/frame arity, forceZero, Texture rollback, Frame props)', () => {
+  const loadCjs = (absPath: string, reqFn: (id: string) => unknown) => {
+    const mod: { exports: unknown } = { exports: {} };
+    const ctx = createContext({
+      module: mod,
+      exports: mod.exports,
+      console,
+      Object,
+      Array,
+      Boolean,
+      Number,
+      String,
+      Math,
+      Error,
+      TypeError,
+      Float32Array,
+      Uint32Array,
+      Uint8Array,
+      ArrayBuffer,
+      require: (id: string) => {
+        if (id === './phaser-slim-unsupported.cjs') {
+          return loadCjs(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-unsupported.cjs'), () => {
+            throw new Error('Unexpected unsupported require');
+          });
+        }
+        return reqFn(id);
+      },
+    });
+    runInContext(readFileSync(absPath, 'utf8'), ctx);
+    return mod.exports;
+  };
+
+  it('[R232-3 P1] InputPlugin, KeyboardPlugin, UpdateList, and ScenePlugin guard repeat boot()/start() and roll back mid-start() throws', () => {
+    const RealClass = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    });
+    const RealEE = loadCjs(resolve(PROJECT_ROOT, 'node_modules/eventemitter3/index.js'), () => {
+      throw new Error('Unexpected EE require');
+    }) as new () => {
+      on(ev: string, fn: (...a: unknown[]) => void, ctx?: unknown): unknown;
+      once(ev: string, fn: (...a: unknown[]) => void, ctx?: unknown): unknown;
+      off(ev: string, fn?: (...a: unknown[]) => void, ctx?: unknown): unknown;
+      emit(ev: string, ...a: unknown[]): boolean;
+      listenerCount(ev: string): number;
+      removeAllListeners(): unknown;
+    };
+    const stubPluginCache = { register: () => undefined };
+    const stubInputPluginCache = { register: () => undefined, install: () => undefined };
+    const sceneEvents = {
+      BOOT: 'boot',
+      START: 'start',
+      PRE_UPDATE: 'preupdate',
+      SHUTDOWN: 'shutdown',
+      DESTROY: 'destroy',
+      PAUSE: 'pause',
+      SLEEP: 'sleep',
+      TRANSITION_OUT: 'transitionout',
+    };
+    const inputEvents = {
+      BOOT: 'boot',
+      START: 'start',
+      SHUTDOWN: 'shutdown',
+      DESTROY: 'destroy',
+      PRE_UPDATE: 'preupdate',
+      UPDATE: 'update',
+      GAME_OUT: 'gameout',
+      GAME_OVER: 'gameover',
+      MANAGER_PROCESS: 'process',
+    };
+
+    const SlimInputPlugin = loadCjs(PHASER_SLIM_INPUT_PLUGIN, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/input/const.js') return {};
+      if (id === 'phaser/src/events/EventEmitter.js') return RealEE;
+      if (id === 'phaser/src/input/events/index.js') return inputEvents;
+      if (id === 'phaser/src/scene/events/index.js') return sceneEvents;
+      if (id === 'phaser/src/plugins/PluginCache.js') return stubPluginCache;
+      if (id === 'phaser/src/input/InputPluginCache.js') return stubInputPluginCache;
+      if (id === 'phaser/src/utils/array/Remove.js') return () => null;
+      throw new Error(`Unexpected InputPlugin require: ${id}`);
+    }) as new (scene: unknown) => Record<string, unknown>;
+
+    const SlimKeyboardPlugin = loadCjs(PHASER_SLIM_KEYBOARD_PLUGIN, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/input/const.js') return {};
+      if (id === 'phaser/src/events/EventEmitter.js') return RealEE;
+      if (id === 'phaser/src/core/events/index.js') return { BLUR: 'blur' };
+      if (id === 'phaser/src/input/events/index.js') return inputEvents;
+      if (id === 'phaser/src/scene/events/index.js') return sceneEvents;
+      if (id === 'phaser/src/input/InputPluginCache.js') return stubInputPluginCache;
+      if (id === 'phaser/src/input/keyboard/events/index.js') return { ANY_KEY_DOWN: 'keydown', ANY_KEY_UP: 'keyup', KEY_DOWN: 'keydown-', KEY_UP: 'keyup-' };
+      if (id === 'phaser/src/input/keyboard/keys/Key.js') return function MockKey() {};
+      throw new Error(`Unexpected KeyboardPlugin require: ${id}`);
+    }) as new (ip: unknown) => Record<string, unknown>;
+
+    const SlimUpdateList = loadCjs(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-update-list.cjs'), (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/plugins/PluginCache.js') return stubPluginCache;
+      if (id === 'phaser/src/scene/events/index.js') return sceneEvents;
+      throw new Error(`Unexpected UpdateList require: ${id}`);
+    }) as new (scene: unknown) => Record<string, unknown>;
+
+    const SlimScenePlugin = loadCjs(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-scene-plugin.cjs'), (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/plugins/PluginCache.js') return stubPluginCache;
+      if (id === 'phaser/src/scene/events/index.js') return sceneEvents;
+      throw new Error(`Unexpected ScenePlugin require: ${id}`);
+    }) as new (scene: unknown) => Record<string, unknown>;
+
+    // 1. InputPlugin: repeat boot()/start() idempotency + single dispatch + mid-start throw rollback + shutdown/restart cycle
+    {
+      const sEv = new RealEE();
+      const mEv = new RealEE();
+      const mgr = {
+        events: mEv,
+        enabled: true,
+        game: { config: {} },
+        pointers: [],
+        mouse: null,
+        resetCursor: () => undefined,
+      };
+      const scene = {
+        sys: {
+          events: sEv,
+          settings: { key: 's1', input: {} },
+          game: { input: mgr, events: new RealEE(), config: {} },
+          cameras: {},
+          displayList: {},
+          canInput: () => true,
+        },
+      };
+      const ip = new SlimInputPlugin(scene);
+      (ip.boot as () => void)();
+      (ip.boot as () => void)();
+      expect(sEv.listenerCount('destroy')).toBe(1);
+
+      let outCalls = 0;
+      (ip.on as (e: string, fn: () => void) => void)('gameout', () => { outCalls += 1; });
+      (ip.start as () => void)();
+      (ip.start as () => void)();
+      expect(sEv.listenerCount('preupdate')).toBe(1);
+      expect(sEv.listenerCount('shutdown')).toBe(1);
+      expect(mEv.listenerCount('gameout')).toBe(1);
+      expect(mEv.listenerCount('gameover')).toBe(1);
+      mEv.emit('gameout', { timeStamp: 12 });
+      expect(outCalls).toBe(1);
+
+      // shutdown -> restart cleanly re-registers exactly 1 listener each
+      (ip.shutdown as () => void)();
+      expect(sEv.listenerCount('preupdate')).toBe(0);
+      expect(mEv.listenerCount('gameout')).toBe(0);
+
+      // Mid-start throw on GAME_OVER must unwind PRE_UPDATE, SHUTDOWN, and GAME_OUT
+      const origMgrOn = mEv.on.bind(mEv);
+      let failOnce = true;
+      mEv.on = (ev: string, fn: (...a: unknown[]) => void, ctx?: unknown) => {
+        if (failOnce && ev === 'gameover') {
+          failOnce = false;
+          throw new Error('ip-start-boom');
+        }
+        return origMgrOn(ev, fn, ctx);
+      };
+      expect(() => (ip.start as () => void)()).toThrow('ip-start-boom');
+      expect(sEv.listenerCount('preupdate')).toBe(0);
+      expect(sEv.listenerCount('shutdown')).toBe(0);
+      expect(mEv.listenerCount('gameout')).toBe(0);
+      expect(mEv.listenerCount('gameover')).toBe(0);
+      expect(ip._started).toBe(false);
+
+      // Retry after transient throw succeeds cleanly
+      (ip.start as () => void)();
+      expect(ip._started).toBe(true);
+      expect(sEv.listenerCount('preupdate')).toBe(1);
+      expect(mEv.listenerCount('gameover')).toBe(1);
+      (ip.destroy as () => void)();
+    }
+
+    // 2. KeyboardPlugin: repeat start() idempotency + mid-start throw rollback + shutdown/restart cycle
+    {
+      const sEv = new RealEE();
+      const gEv = new RealEE();
+      const mEv = new RealEE();
+      const pEv = new RealEE();
+      const fakeIp = {
+        scene: { sys: { events: sEv, canInput: () => true } },
+        systems: { game: { events: gEv, input: { keyboard: { addCapture: () => undefined, removeCapture: () => undefined } } }, settings: { input: {} } },
+        manager: { events: mEv, keyboard: { addCapture: () => undefined, removeCapture: () => undefined } },
+        pluginEvents: pEv,
+      };
+      const kp = new SlimKeyboardPlugin(fakeIp);
+      (kp.start as () => void)();
+      (kp.start as () => void)();
+      expect(mEv.listenerCount('process')).toBe(1);
+      expect(pEv.listenerCount('shutdown')).toBe(1);
+      expect(gEv.listenerCount('blur')).toBe(1);
+      expect(sEv.listenerCount('pause')).toBe(1);
+      expect(sEv.listenerCount('sleep')).toBe(1);
+
+      (kp.shutdown as () => void)();
+      expect(mEv.listenerCount('process')).toBe(0);
+      expect(gEv.listenerCount('blur')).toBe(0);
+
+      // Mid-start throw on game.events.on(BLUR) unwinds manager process + pluginEvents shutdown
+      const origGameOn = gEv.on.bind(gEv);
+      let failBlur = true;
+      gEv.on = (ev: string, fn: (...a: unknown[]) => void, ctx?: unknown) => {
+        if (failBlur && ev === 'blur') {
+          failBlur = false;
+          throw new Error('kp-start-boom');
+        }
+        return origGameOn(ev, fn, ctx);
+      };
+      expect(() => (kp.start as () => void)()).toThrow('kp-start-boom');
+      expect(mEv.listenerCount('process')).toBe(0);
+      expect(pEv.listenerCount('shutdown')).toBe(0);
+      expect(gEv.listenerCount('blur')).toBe(0);
+      expect(sEv.listenerCount('pause')).toBe(0);
+      expect(sEv.listenerCount('sleep')).toBe(0);
+
+      // Retry succeeds
+      (kp.start as () => void)();
+      expect(mEv.listenerCount('process')).toBe(1);
+      expect(sEv.listenerCount('sleep')).toBe(1);
+      (kp.destroy as () => void)();
+    }
+
+    // 3. UpdateList & ScenePlugin: repeat boot()/start() idempotency + shutdown/restart cycle
+    {
+      const sEvU = new RealEE();
+      const ul = new SlimUpdateList({ sys: { events: sEvU } });
+      (ul.boot as () => void)();
+      (ul.boot as () => void)();
+      (ul.start as () => void)();
+      (ul.start as () => void)();
+      expect(sEvU.listenerCount('destroy')).toBe(1);
+      expect(sEvU.listenerCount('shutdown')).toBe(1);
+      (ul.shutdown as () => void)();
+      expect(sEvU.listenerCount('shutdown')).toBe(0);
+      (ul.start as () => void)();
+      expect(sEvU.listenerCount('shutdown')).toBe(1);
+      (ul.destroy as () => void)();
+
+      const sEvP = new RealEE();
+      const sp = new SlimScenePlugin({
+        sys: { events: sEvP, settings: { key: 's1' }, game: { scene: {} } },
+      });
+      (sp.boot as () => void)();
+      (sp.boot as () => void)();
+      (sp.pluginStart as () => void)();
+      (sp.pluginStart as () => void)();
+      expect(sEvP.listenerCount('destroy')).toBe(1);
+      expect(sEvP.listenerCount('shutdown')).toBe(1);
+      (sp.shutdown as () => void)();
+      expect(sEvP.listenerCount('shutdown')).toBe(0);
+      (sp.pluginStart as () => void)();
+      expect(sEvP.listenerCount('shutdown')).toBe(1);
+      (sp.destroy as () => void)();
+    }
+  });
+
+  it('[R232-4 P2] WebGLPipeline.flush() skips redundant forceZero activeTexture, and WebGLPipeline/WebGLShader/Frame match stock Function.length arity', () => {
+    const RealClass = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    });
+    const RealEE = loadCjs(resolve(PROJECT_ROOT, 'node_modules/eventemitter3/index.js'), () => {
+      throw new Error('Unexpected EE require');
+    });
+    const RealGetFast = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/object/GetFastValue.js'), () => {
+      throw new Error('Unexpected GetFastValue require');
+    });
+    const noopFn = () => undefined;
+
+    const SlimPipeline = loadCjs(PHASER_SLIM_WEBGL_PIPELINE, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/input/const.js') return {};
+      if (id === 'phaser/src/events/EventEmitter.js') return RealEE;
+      if (id === 'phaser/src/utils/object/GetFastValue.js') return RealGetFast;
+      if (id === 'phaser/src/utils/NOOP.js') return noopFn;
+      if (id === 'phaser/src/math/Matrix4.js') return function MockM4(this: Record<string, unknown>) { this.ortho = noopFn; this.val = new Float32Array(16); };
+      if (id === 'phaser/src/renderer/webgl/WebGLShader.js') return function MockShader() {};
+      if (id === 'phaser/src/renderer/webgl/Utils.js') return { getTintAppendFloatAlphaAndSwap: () => 0xffffffff };
+      if (id === 'phaser/src/renderer/webgl/pipelines/events/index.js') return { BEFORE_FLUSH: 'bf', AFTER_FLUSH: 'af', BIND: 'b', REBIND: 'rb', RESIZE: 'r', DESTROY: 'd', BOOT: 'bt' };
+      if (id === 'phaser/src/renderer/events/index.js') return { RESIZE: 'r', PRE_RENDER: 'pr', RENDER: 'rn', POST_RENDER: 'po' };
+      if (id === 'phaser/src/renderer/webgl/pipelines/const.js') return { DEFAULT_SHADER_ATTRIBUTES: [] };
+      throw new Error(`Unexpected WebGLPipeline require: ${id}`);
+    }) as { prototype: Record<string, (...a: unknown[]) => unknown> };
+
+    const SlimShader = loadCjs(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-webgl-shader.cjs'), (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/utils/object/GetFastValue.js') return RealGetFast;
+      if (id === 'phaser/src/renderer/webgl/const.js') return {};
+      throw new Error(`Unexpected WebGLShader require: ${id}`);
+    }) as { prototype: Record<string, (...a: unknown[]) => unknown> };
+
+    const SlimFrame = loadCjs(PHASER_SLIM_FRAME, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/math/Clamp.js') return (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+      throw new Error(`Unexpected Frame require: ${id}`);
+    }) as { prototype: Record<string, (...a: unknown[]) => unknown> };
+
+    // 1. Hot-path forceZero flush: skip gl.activeTexture(TEXTURE0) when activeTextures[0] is already set
+    let activeTextureCalls = 0;
+    let drawCalls = 0;
+    const boundTexLog: unknown[] = [];
+    const gl = {
+      ARRAY_BUFFER: 0x8892,
+      DYNAMIC_DRAW: 0x88e8,
+      TEXTURE0: 0x84c0,
+      TEXTURE_2D: 0x0de1,
+      TRIANGLES: 4,
+      bufferData: noopFn,
+      bufferSubData: noopFn,
+      activeTexture: () => { activeTextureCalls += 1; },
+      bindTexture: (_t: number, tex: unknown) => { boundTexLog.push(tex); },
+      drawArrays: () => { drawCalls += 1; },
+    };
+    const tex1 = { webGLTexture: { id: 'T1' } };
+    const tex2 = { webGLTexture: { id: 'T2' } };
+    const fakePipe: Record<string, unknown> = {
+      gl,
+      active: true,
+      forceZero: true,
+      _destroyed: false,
+      vertexCount: 6,
+      vertexCapacity: 100,
+      vertexData: new ArrayBuffer(256),
+      bytes: new Uint8Array(256),
+      topology: 4,
+      currentShader: { vertexSize: 28 },
+      activeTextures: [] as unknown[],
+      batch: [{ start: 0, count: 6, texture: [tex1], maxUnit: 0 }],
+      emit: noopFn,
+      onBeforeFlush: noopFn,
+      onAfterFlush: noopFn,
+      setVertexBuffer: noopFn,
+    };
+
+    // First flush: activeTextures[0] unset -> 1 activeTexture call, binds tex1
+    SlimPipeline.prototype.flush!.call(fakePipe);
+    expect(activeTextureCalls).toBe(1);
+    expect(drawCalls).toBe(1);
+    expect(boundTexLog).toEqual([tex1.webGLTexture]);
+
+    // Second steady-state flush with same tex1 already in activeTextures[0] -> 0 extra activeTexture & 0 bindTexture calls
+    fakePipe.vertexCount = 6;
+    fakePipe.batch = [{ start: 0, count: 6, texture: [tex1], maxUnit: 0 }];
+    SlimPipeline.prototype.flush!.call(fakePipe);
+    expect(activeTextureCalls).toBe(1);
+    expect(drawCalls).toBe(2);
+    expect(boundTexLog).toEqual([tex1.webGLTexture]);
+
+    // Third flush switching to tex2 -> activates TEXTURE0 once (preserving R115 unit-1 safety) and binds tex2
+    fakePipe.vertexCount = 6;
+    fakePipe.batch = [{ start: 0, count: 6, texture: [tex2], maxUnit: 0 }];
+    SlimPipeline.prototype.flush!.call(fakePipe);
+    expect(activeTextureCalls).toBe(2);
+    expect(drawCalls).toBe(3);
+    expect(boundTexLog).toEqual([tex1.webGLTexture, tex2.webGLTexture]);
+
+    // 2. Exact Function.length arity parity vs stock Phaser 3.90
+    const expectedPipelineArities: Record<string, number> = {
+      setGameObject: 2,
+      bind: 1,
+      setVertexBuffer: 1,
+      flush: 1,
+      batchQuad: 20,
+      batchTri: 17,
+      drawFillRect: 8,
+      setTexture2D: 1,
+      bindTexture: 2,
+      set2f: 4,
+      set1iv: 3,
+      set1i: 3,
+      setMatrix4fv: 4,
+    };
+    for (const [method, arity] of Object.entries(expectedPipelineArities)) {
+      expect(SlimPipeline.prototype[method]!.length, `WebGLPipeline.${method}.length`).toBe(arity);
+    }
+    expect(SlimShader.prototype.bind!.length).toBe(2);
+    expect(SlimShader.prototype.setAttribPointers!.length).toBe(1);
+    expect(SlimShader.prototype.createProgram!.length).toBe(2);
+    expect(SlimFrame.prototype.setSize!.length).toBe(4);
+  });
+
+  it('[R232-5b & R232-6 P2] Texture rolls back allocated TextureSources on multi-source throw, and Frame matches stock trimmed/radius/scale9/is3Slice', () => {
+    const RealClass = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    });
+    const RealExtend = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/object/Extend.js'), (id) => {
+      if (id === './IsPlainObject') return loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/object/IsPlainObject.js'), () => { throw new Error('unexpected'); });
+      throw new Error(`Unexpected Extend require: ${id}`);
+    });
+    const clampFn = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+
+    // 1. Texture multi-source constructor throw rollback
+    const destroyedSources: string[] = [];
+    const MockTextureSource = function (this: Record<string, unknown>, _tex: unknown, img: { id: string; shouldThrow?: boolean }) {
+      if (img.shouldThrow) {
+        throw new Error('source-1-boom');
+      }
+      this.id = img.id;
+      this.destroy = () => {
+        destroyedSources.push(img.id);
+      };
+    };
+    const SlimTexture = loadCjs(PHASER_SLIM_TEXTURE, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/textures/Frame.js') return function MockFrame() {};
+      if (id === 'phaser/src/textures/TextureSource.js') return MockTextureSource;
+      throw new Error(`Unexpected Texture require: ${id}`);
+    }) as new (m: unknown, k: string, s: unknown[]) => unknown;
+
+    expect(() => new SlimTexture({}, 'multi', [{ id: 'src-0' }, { id: 'src-1', shouldThrow: true }])).toThrow(
+      'source-1-boom',
+    );
+    expect(destroyedSources).toEqual(['src-0']);
+
+    // 2. Frame trimmed / radius / scale9 / is3Slice differential parity vs stock Phaser 3.90 Frame.js
+    const SlimFrame = loadCjs(PHASER_SLIM_FRAME, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/math/Clamp.js') return clampFn;
+      throw new Error(`Unexpected SlimFrame require: ${id}`);
+    }) as new (t: unknown, n: string, i: number, x: number, y: number, w: number, h: number) => Record<string, unknown>;
+    const StockFrame = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/textures/Frame.js'), (id) => {
+      if (id === '../utils/Class') return RealClass;
+      if (id === '../math/Clamp') return clampFn;
+      if (id === '../utils/object/Extend') return RealExtend;
+      throw new Error(`Unexpected StockFrame require: ${id}`);
+    }) as new (t: unknown, n: string, i: number, x: number, y: number, w: number, h: number) => Record<string, unknown>;
+
+    const mockTex = { source: [{ width: 256, height: 256, glTexture: { id: 'gl' } }] };
+    for (const [w, h] of [[32, 48], [0, 0], [100, 200]] as const) {
+      const slimF = new SlimFrame(mockTex, '__BASE', 0, 0, 0, w, h);
+      const stockF = new StockFrame(mockTex, '__BASE', 0, 0, 0, w, h);
+      expect(slimF.trimmed).toBe(stockF.trimmed);
+      expect(slimF.radius).toBe(stockF.radius);
+      expect(slimF.scale9).toBe(stockF.scale9);
+      expect(slimF.is3Slice).toBe(stockF.is3Slice);
+    }
+
+    const slimF = new SlimFrame(mockTex, '__BASE', 0, 0, 0, 10, 20);
+    const stockF = new StockFrame(mockTex, '__BASE', 0, 0, 0, 10, 20);
+    (slimF.setSize as (w: number, h: number) => unknown)(60, 80);
+    (stockF.setSize as (w: number, h: number) => unknown)(60, 80);
+    expect(slimF.radius).toBe(stockF.radius);
+    const cloned = (slimF.clone as () => Record<string, unknown>)();
+    expect(cloned.radius).toBe(stockF.radius);
+    expect(cloned.trimmed).toBe(false);
+    expect(cloned.scale9).toBe(false);
+    expect(cloned.is3Slice).toBe(false);
+    const trimDesc = Object.getOwnPropertyDescriptor(SlimFrame.prototype, 'trimmed');
+    expect(trimDesc?.enumerable).toBe(true);
+    expect(trimDesc?.configurable).toBe(true);
   });
 });
 
