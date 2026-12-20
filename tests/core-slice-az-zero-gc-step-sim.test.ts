@@ -174,6 +174,7 @@ describe('Core Slice AZ: zero-GC hot-tick stepSim & scratch isolation', () => {
 
     const childScript = `
       import { pathToFileURL } from 'node:url';
+      import { PerformanceObserver, performance } from 'node:perf_hooks';
       const { TIDEBRINGER_BY_ID } = await import(pathToFileURL(${JSON.stringify(tidebringersPath)}).href);
       const { ASHLINGS } = await import(pathToFileURL(${JSON.stringify(enemiesPath)}).href);
       const {
@@ -185,6 +186,14 @@ describe('Core Slice AZ: zero-GC hot-tick stepSim & scratch isolation', () => {
         makeDataAsherSpec,
         stepSim,
       } = await import(pathToFileURL(${JSON.stringify(simEntryPath)}).href);
+
+      const observedGcStarts = [];
+      const gcObserver = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          observedGcStarts.push(entry.startTime);
+        }
+      });
+      gcObserver.observe({ entryTypes: ['gc'] });
 
       const TIDEBRINGER_DEFS = Object.values(TIDEBRINGER_BY_ID);
       const SPITTER_ID = (ASHLINGS.find((e) => e.archetype === 'spitter') ?? ASHLINGS[0]).id;
@@ -340,15 +349,19 @@ describe('Core Slice AZ: zero-GC hot-tick stepSim & scratch isolation', () => {
         globalThis.gc();
         globalThis.gc();
         const memBefore = process.memoryUsage().heapUsed;
+        const winStart = performance.now();
         for (let t = 0; t < measureTicks; t += 1) {
           if (t > 0 && t % 60 === 0) resetCoords();
           const evs = stepSim(state, INPUT);
           totalEvents += evs.length;
         }
+        const winEnd = performance.now();
         const memAfter = process.memoryUsage().heapUsed;
         return {
           bytesPerTick: (memAfter - memBefore) / measureTicks,
           eventsPerTick: totalEvents / measureTicks,
+          winStart,
+          winEnd,
         };
       }
 
@@ -356,7 +369,49 @@ describe('Core Slice AZ: zero-GC hot-tick stepSim & scratch isolation', () => {
       const fourBoss = measureScenario(0, 4, 0, 6000, 2000);
       const crowdWithBosses = measureScenario(150, 4, 0, 6000, 500);
 
-      console.log(JSON.stringify({ zeroAshers, fourBoss, crowdWithBosses }));
+      // [R115-3] Self-check: verify PerformanceObserver catches mid-window Scavenge wraparound
+      globalThis.gc();
+      globalThis.gc();
+      const probeRing = new Array(64);
+      const probeStart = performance.now();
+      let sink = 0;
+      for (let t = 0; t < 2000; t += 1) {
+        for (let k = 0; k < 1200; k += 1) {
+          const obj = { a: t, b: k, c: t + k, d: t - k, e: t * 2, f: k * 3 };
+          probeRing[k & 63] = obj;
+          sink += obj.c;
+        }
+      }
+      const probeEnd = performance.now();
+
+      await new Promise((r) => setTimeout(r, 30));
+      for (const entry of gcObserver.takeRecords()) {
+        observedGcStarts.push(entry.startTime);
+      }
+      gcObserver.disconnect();
+
+      const countGcInWindow = (start, end) =>
+        observedGcStarts.filter((ts) => ts >= start && ts <= end).length;
+
+      console.log(JSON.stringify({
+        zeroAshers: {
+          bytesPerTick: zeroAshers.bytesPerTick,
+          eventsPerTick: zeroAshers.eventsPerTick,
+          gcInWin: countGcInWindow(zeroAshers.winStart, zeroAshers.winEnd),
+        },
+        fourBoss: {
+          bytesPerTick: fourBoss.bytesPerTick,
+          eventsPerTick: fourBoss.eventsPerTick,
+          gcInWin: countGcInWindow(fourBoss.winStart, fourBoss.winEnd),
+        },
+        crowdWithBosses: {
+          bytesPerTick: crowdWithBosses.bytesPerTick,
+          eventsPerTick: crowdWithBosses.eventsPerTick,
+          gcInWin: countGcInWindow(crowdWithBosses.winStart, crowdWithBosses.winEnd),
+        },
+        scavengeProbeGcCount: countGcInWindow(probeStart, probeEnd),
+        sink,
+      }));
     `;
 
     const child = spawnSync(
@@ -377,14 +432,25 @@ describe('Core Slice AZ: zero-GC hot-tick stepSim & scratch isolation', () => {
       .split(/\r?\n/)
       .pop()!;
     const result = JSON.parse(jsonLine) as {
-      zeroAshers: { bytesPerTick: number; eventsPerTick: number };
-      fourBoss: { bytesPerTick: number; eventsPerTick: number };
-      crowdWithBosses: { bytesPerTick: number; eventsPerTick: number };
+      zeroAshers: { bytesPerTick: number; eventsPerTick: number; gcInWin: number };
+      fourBoss: { bytesPerTick: number; eventsPerTick: number; gcInWin: number };
+      crowdWithBosses: { bytesPerTick: number; eventsPerTick: number; gcInWin: number };
+      scavengeProbeGcCount: number;
     };
 
     expect(result.zeroAshers.eventsPerTick).toBe(0);
     expect(result.fourBoss.eventsPerTick).toBe(0);
     expect(result.crowdWithBosses.eventsPerTick).toBe(0);
+
+    // [R115-3] Close V8 Scavenge wraparound blindspot: confirm GC observer fires on synthetic
+    // churn and require zero GC events + non-negative heap delta inside every stepSim window
+    expect(result.scavengeProbeGcCount).toBeGreaterThan(0);
+    expect(result.zeroAshers.gcInWin).toBe(0);
+    expect(result.fourBoss.gcInWin).toBe(0);
+    expect(result.crowdWithBosses.gcInWin).toBe(0);
+    expect(result.zeroAshers.bytesPerTick).toBeGreaterThanOrEqual(0);
+    expect(result.fourBoss.bytesPerTick).toBeGreaterThanOrEqual(0);
+    expect(result.crowdWithBosses.bytesPerTick).toBeGreaterThanOrEqual(0);
 
     // Generous ceilings against V8 noise while guaranteeing dramatic drop from base
     // (base 8c79ea74: 0-ashers ~33 B/t, 4-boss ~912 B/t, 150-ashers + 4-boss ~4,916 B/t)
