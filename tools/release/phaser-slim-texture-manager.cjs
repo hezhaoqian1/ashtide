@@ -482,58 +482,24 @@ var TextureManager = new Class({
         this.game = null;
         this.stamp = null;
 
-        var hasErr = false;
-        var firstErr;
-        var capture = function (err)
-        {
-            if (!hasErr)
-            {
-                hasErr = true;
-                firstErr = err;
-            }
-        };
+        var g = slimUnsupported.createGuard();
 
-        if (game && game.events)
-        {
-            try
-            {
-                game.events.off(GameEvents.BOOT, this.boot, this);
-                game.events.off(GameEvents.DESTROY, this.destroy, this);
-            }
-            catch (err)
-            {
-                capture(err);
-            }
-        }
+        g.off(game && game.events, [
+            GameEvents.BOOT, this.boot,
+            GameEvents.DESTROY, this.destroy
+        ], this);
 
-        try
-        {
-            this.removeAllListeners();
-        }
-        catch (err)
-        {
-            capture(err);
-        }
+        g.run(this.removeAllListeners, this);
 
         for (var texture in list)
         {
             if (Object.prototype.hasOwnProperty.call(list, texture) && list[texture])
             {
-                try
-                {
-                    list[texture].destroy();
-                }
-                catch (err)
-                {
-                    capture(err);
-                }
+                g.run(list[texture].destroy, list[texture]);
             }
         }
 
-        if (hasErr)
-        {
-            throw firstErr;
-        }
+        g.rethrow();
     }
 
 });

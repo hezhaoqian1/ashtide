@@ -1381,6 +1381,12 @@ describe('vite.config.ts build hardening & determinism', () => {
         names: string | string[],
         enumerable?: boolean,
       ) => Record<string, unknown>;
+      createGuard: () => {
+        capture: (err: unknown) => void;
+        run: (fn: unknown, ctx?: unknown, ...args: unknown[]) => void;
+        off: (emitter: unknown, ev: unknown, fn?: unknown, ctx?: unknown) => void;
+        rethrow: () => void;
+      };
     };
     expect(() => slimUnsupportedUnit.unsupported('Demo.Feature')).toThrow(
       /\[Ashtide Phaser Slim\] Demo\.Feature is pruned in ASHTIDE_PHASER_MODE=slim[\s\S]*ASHTIDE_PHASER_MODE=full/,
@@ -1437,6 +1443,72 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(gammaDesc?.enumerable).toBe(false);
     expect(() => Object.assign({}, nonEnumAccTarget)).not.toThrow();
     expect(() => nonEnumAccTarget.gamma).toThrow(/Demo\.Proto\.gamma[\s\S]*ASHTIDE_PHASER_MODE=full/);
+
+    // [R162] Shared createGuard() cold-path error-isolation helper preserves exact arity, detaches single & paired listeners, and rethrows first error only
+    {
+      const gOk = slimUnsupportedUnit.createGuard();
+      const recordedCalls: Array<{ ctx: unknown; argc: number; args: unknown[] }> = [];
+      const recFn = function (this: unknown, ...args: unknown[]) {
+        recordedCalls.push({ ctx: this, argc: args.length, args });
+      };
+      const ctxTag = { id: 'ctx' };
+      gOk.run(recFn, ctxTag);
+      gOk.run(recFn, ctxTag, 'a');
+      gOk.run(recFn, ctxTag, 'a', 'b');
+      gOk.run(recFn, ctxTag, 'a', 'b', 'c');
+      gOk.run(null, ctxTag);
+      gOk.run(undefined, ctxTag);
+      expect(recordedCalls).toEqual([
+        { ctx: ctxTag, argc: 0, args: [] },
+        { ctx: ctxTag, argc: 1, args: ['a'] },
+        { ctx: ctxTag, argc: 2, args: ['a', 'b'] },
+        { ctx: ctxTag, argc: 3, args: ['a', 'b', 'c'] },
+      ]);
+      expect(() => gOk.rethrow()).not.toThrow();
+
+      const gErr = slimUnsupportedUnit.createGuard();
+      const offLog: Array<[unknown, unknown, unknown]> = [];
+      const flakyEmitter = {
+        off: (ev: unknown, fn: unknown, ctx: unknown) => {
+          offLog.push([ev, fn, ctx]);
+          if (ev === 'ev1') throw new Error('guard-ev1-boom');
+          if (ev === 'ev2') throw new Error('guard-ev2-secondary');
+        },
+      };
+      const fnA = () => undefined;
+      const fnB = () => undefined;
+      let ranAfterErr = 0;
+      gErr.off(null, 'ignored', fnA, ctxTag);
+      gErr.off(flakyEmitter, ['ev1', fnA, 'ev2', fnB, 'ev3', fnA], ctxTag);
+      gErr.off(flakyEmitter, 'ev4', fnB, ctxTag);
+      gErr.run(() => {
+        ranAfterErr += 1;
+        throw new Error('guard-run-secondary');
+      }, ctxTag);
+      gErr.capture(new Error('guard-capture-secondary'));
+      expect(ranAfterErr).toBe(1);
+      expect(offLog).toEqual([
+        ['ev1', fnA, ctxTag],
+        ['ev2', fnB, ctxTag],
+        ['ev3', fnA, ctxTag],
+        ['ev4', fnB, ctxTag],
+      ]);
+      expect(() => gErr.rethrow()).toThrow('guard-ev1-boom');
+
+      // Falsy first errors (undefined, '', 0) MUST still be captured and rethrown without being overwritten by later errors
+      for (const falsyErr of [undefined, '', 0]) {
+        const gFalsy = slimUnsupportedUnit.createGuard();
+        gFalsy.run(() => { throw falsyErr; });
+        gFalsy.run(() => { throw new Error('secondary-should-not-win'); });
+        let caught: unknown = Symbol('not-thrown');
+        try {
+          gFalsy.rethrow();
+        } catch (e) {
+          caught = e;
+        }
+        expect(Object.is(caught, falsyErr)).toBe(true);
+      }
+    }
 
     const pmSource = readFileSync(PHASER_SLIM_PIPELINE_MANAGER, 'utf8');
     const pmRequires: string[] = [];
@@ -4259,6 +4331,60 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(pmErr.plugins).toEqual([]);
     }
 
+    // [R162 B-1 P1] PluginManager.destroy() keeps this.game/plugins/scenePlugins intact during plugin.destroy(), snapshots plugins, guards re-entrancy via _destroyed, and clears refs in finally
+    {
+      const b1Ev = new TinyEmitter();
+      const b1Game = {
+        isBooted: false,
+        noReturn: true,
+        events: b1Ev,
+        config: { renderType: 1, installGlobalPlugins: [], installScenePlugins: [], defaultPlugins: [] },
+      };
+      const b1Pm = new SlimPluginManager(b1Game);
+      b1Ev.emit('boot');
+      (b1Pm.scenePlugins as string[]).push('CustomScenePlugin');
+      let sawGameDuringDestroy: unknown = 'unset';
+      let sawPluginsLenDuringDestroy = -1;
+      let sawScenePluginsLenDuringDestroy = -1;
+      let p1DestroyCalls = 0;
+      let p2DestroyCalls = 0;
+      (b1Pm.plugins as unknown[]).push(
+        {
+          plugin: {
+            destroy: () => {
+              p1DestroyCalls += 1;
+              sawGameDuringDestroy = b1Pm.game;
+              sawPluginsLenDuringDestroy = (b1Pm.plugins as unknown[]).length;
+              sawScenePluginsLenDuringDestroy = (b1Pm.scenePlugins as unknown[]).length;
+              // Re-entrant destroy() MUST be a no-op via _destroyed guard, and mutating this.plugins MUST NOT skip sibling plugin[1]
+              (b1Pm.destroy as () => void)();
+              (b1Pm.plugins as unknown[]).length = 0;
+              throw new Error('b1-plugin1-boom');
+            },
+          },
+        },
+        {
+          plugin: {
+            destroy: () => {
+              p2DestroyCalls += 1;
+              throw new Error('b1-plugin2-secondary');
+            },
+          },
+        },
+      );
+      expect(() => (b1Pm.destroy as () => void)()).toThrow('b1-plugin1-boom');
+      expect(sawGameDuringDestroy).toBe(b1Game);
+      expect(sawPluginsLenDuringDestroy).toBe(2);
+      expect(sawScenePluginsLenDuringDestroy).toBe(1);
+      expect(p1DestroyCalls).toBe(1);
+      expect(p2DestroyCalls).toBe(1);
+      expect(b1Pm.game).toBeNull();
+      expect(b1Pm.plugins).toEqual([]);
+      expect(b1Pm.scenePlugins).toEqual([]);
+      expect(() => (b1Pm.destroy as () => void)()).not.toThrow();
+      expect(() => (b1Pm.boot as () => void)()).not.toThrow();
+    }
+
     // 10c. phaser-slim-features.cjs (WebGL on, WebGL off/Canvas2D fallback, WebGL throws + finally cleanup, zero create2D/global mutations)
     const runFeaturesVm = (env: {
       hasWindow?: boolean;
@@ -6823,6 +6949,84 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(r42Kb.keys).toEqual([]);
     }
 
+    // [R162 B-8 P2] KeyboardPlugin.destroy() guards re-entrancy via _destroying/_destroyed during pluginEvents.off AND key.destroy()
+    {
+      // Case 1: Re-entrant destroy() inside pluginEvents.off while all refs are still non-null MUST NOT recurse or double-run shutdown()
+      const b8OffPlugEv = new TinyEmitter();
+      const b8OffMgrEv = new TinyEmitter();
+      const b8OffGameEv = new TinyEmitter();
+      const b8OffSceneEv = new TinyEmitter();
+      const b8OffKb = new SlimKeyboardPlugin({
+        systems: { game: { events: b8OffGameEv } },
+        scene: { sys: { settings: { input: {} }, events: b8OffSceneEv, canInput: () => true } },
+        manager: { keyboard: { queue: [], addCapture: () => {}, removeCapture: () => {} }, events: b8OffMgrEv },
+        pluginEvents: b8OffPlugEv,
+      });
+      b8OffPlugEv.emit('boot');
+      b8OffPlugEv.emit('start');
+      let b8ShutdownCount = 0;
+      const origB8Shutdown = b8OffKb.shutdown as () => void;
+      b8OffKb.shutdown = function (this: Record<string, unknown>) {
+        b8ShutdownCount += 1;
+        return origB8Shutdown.call(this);
+      };
+      const origB8Off = b8OffPlugEv.off.bind(b8OffPlugEv);
+      let b8Reentered = 0;
+      b8OffPlugEv.off = (ev: string, fn: (...args: unknown[]) => void, ctx?: unknown) => {
+        origB8Off(ev, fn, ctx);
+        if (b8Reentered < 5) {
+          b8Reentered += 1;
+          (b8OffKb.destroy as () => void)();
+        }
+        return b8OffPlugEv;
+      };
+      expect(() => (b8OffKb.destroy as () => void)()).not.toThrow();
+      expect(b8ShutdownCount).toBe(1);
+      expect(b8OffKb._destroyed).toBe(true);
+      expect(b8OffKb._destroying).toBe(false);
+      expect(b8OffKb.sceneInputPlugin).toBeNull();
+      expect(() => (b8OffKb.destroy as () => void)()).not.toThrow();
+      expect(() => (b8OffKb.boot as () => void)()).not.toThrow();
+      expect(() => (b8OffKb.start as () => void)()).not.toThrow();
+
+      // Case 2: Re-entrant destroy() inside keyA.destroy() during shutdown() MUST NOT recurse, still destroys keyB, nulls refs, and rethrows first error
+      const b8KeyPlugEv = new TinyEmitter();
+      const b8KeyKb = new SlimKeyboardPlugin({
+        systems: { game: { events: new TinyEmitter() } },
+        scene: { sys: { settings: { input: {} }, events: new TinyEmitter(), canInput: () => true } },
+        manager: { keyboard: { queue: [], addCapture: () => {}, removeCapture: () => {} }, events: new TinyEmitter() },
+        pluginEvents: b8KeyPlugEv,
+      });
+      b8KeyPlugEv.emit('boot');
+      b8KeyPlugEv.emit('start');
+      const b8KeyA = (b8KeyKb.addKey as (k: number, c: boolean) => MockKbKey)(65, false);
+      const b8KeyB = (b8KeyKb.addKey as (k: number, c: boolean) => MockKbKey)(66, false);
+      let b8KeyACalls = 0;
+      let b8KeyBCalls = 0;
+      let b8KeyShutdownCalls = 0;
+      const origB8KeyShutdown = b8KeyKb.shutdown as () => void;
+      b8KeyKb.shutdown = function (this: Record<string, unknown>) {
+        b8KeyShutdownCalls += 1;
+        return origB8KeyShutdown.call(this);
+      };
+      b8KeyA.destroy = () => {
+        b8KeyACalls += 1;
+        (b8KeyKb.destroy as () => void)();
+        throw new Error('b8-keyA-reentrant-boom');
+      };
+      b8KeyB.destroy = () => {
+        b8KeyBCalls += 1;
+      };
+      expect(() => (b8KeyKb.destroy as () => void)()).toThrow('b8-keyA-reentrant-boom');
+      expect(b8KeyACalls).toBe(1);
+      expect(b8KeyBCalls).toBe(1);
+      expect(b8KeyShutdownCalls).toBe(1);
+      expect(b8KeyKb._destroyed).toBe(true);
+      expect(b8KeyKb._destroying).toBe(false);
+      expect(b8KeyKb.manager).toBeNull();
+      expect(() => (b8KeyKb.destroy as () => void)()).not.toThrow();
+    }
+
     // 16. Round-4K-1: Execute phaser-slim-text-style.cjs & phaser-slim-text.cjs in VM
     const textSlimResolve = (
       createPhaserSlimInternalsPlugin(customRoot).resolveId as (
@@ -9269,6 +9473,32 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(glr.contextLost).toBe(true);
     expect(() => (glr.destroy as () => void)()).not.toThrow();
 
+    // [R162 B-5c P2] WebGLRenderer.deleteProgram() clears currentProgram when deleting the active program (including if program.destroy throws)
+    {
+      const b5rEnv = makeWebGLGame();
+      const b5Glr = new SlimWebGLRenderer(b5rEnv.game);
+      b5rEnv.textures.emit('ready');
+      const p1 = (b5Glr.createProgram as (v: string, f: string) => Record<string, unknown>)('vs1', 'fs1');
+      const p2 = (b5Glr.createProgram as (v: string, f: string) => Record<string, unknown>)('vs2', 'fs2');
+      (b5Glr.setProgram as (p: unknown) => boolean)(p1);
+      expect(b5Glr.currentProgram).toBe(p1);
+      // Deleting an inactive program MUST preserve currentProgram
+      (b5Glr.deleteProgram as (p: unknown) => unknown)(p2);
+      expect(b5Glr.currentProgram).toBe(p1);
+      // Deleting the active program MUST clear currentProgram to null
+      (b5Glr.deleteProgram as (p: unknown) => unknown)(p1);
+      expect(b5Glr.currentProgram).toBeNull();
+      // Even if program.destroy() throws, currentProgram MUST already be cleared
+      const p3 = (b5Glr.createProgram as (v: string, f: string) => Record<string, unknown>)('vs3', 'fs3');
+      p3.destroy = () => {
+        throw new Error('b5c-prog-destroy-boom');
+      };
+      (b5Glr.setProgram as (p: unknown) => boolean)(p3);
+      expect(() => (b5Glr.deleteProgram as (p: unknown) => unknown)(p3)).toThrow('b5c-prog-destroy-boom');
+      expect(b5Glr.currentProgram).toBeNull();
+      (b5Glr.destroy as () => void)();
+    }
+
     // 18c. WebGLPipeline VM + real WebGLShader + REAL src/render/fastGraphicsBatch.ts fast-path verification
     const SlimWebGLPipeline = runCjsStub(PHASER_SLIM_WEBGL_PIPELINE, (id) => {
       if (id === 'phaser/src/utils/Class.js') return realPhaserClass;
@@ -9469,6 +9699,184 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect((pipeRenderer.listeners as Map<string, unknown[]>).get('postrender')?.length ?? 0).toBe(0);
     expect(() => (pipe.destroy as () => unknown)()).not.toThrow();
     (pipeRenderer.destroy as () => void)();
+
+    // [R162 B-2 P1] WebGLPipeline.destroy() guards re-entrancy, isolates DESTROY emit / shaders / deleteBuffer / renderer.off / removeAllListeners, clears all fields in finally, and rethrows first error
+    {
+      const b2Env = makeWebGLGame();
+      const b2Glr = new SlimWebGLRenderer(b2Env.game);
+      b2Env.textures.emit('ready');
+      const b2Pipe = new SlimWebGLPipeline({
+        game: Object.assign({}, b2Env.game, { renderer: b2Glr }),
+        name: 'B2Pipe',
+        vertShader: 'void main() {}',
+        attributes: multiAttribs,
+        shaders: [
+          { name: 's0', fragShader: 'void main() {}' },
+          { name: 's1', fragShader: 'void main() {}' },
+        ],
+        batchSize: 4,
+      });
+      (b2Pipe.boot as () => void)();
+      let destroyEmitCalls = 0;
+      let customEvtCalls = 0;
+      (b2Pipe.on as (ev: string, fn: () => void) => void)('custom', () => {
+        customEvtCalls += 1;
+      });
+      (b2Pipe.on as (ev: string, fn: () => void) => void)('pipelinedestroy', () => {
+        destroyEmitCalls += 1;
+        // Re-entrant destroy() MUST return immediately without recursing
+        (b2Pipe.destroy as () => unknown)();
+        throw new Error('b2-destroy-event-boom');
+      });
+      const b2Shaders = b2Pipe.shaders as Array<Record<string, unknown>>;
+      let s0DestroyCalls = 0;
+      let s1DestroyCalls = 0;
+      const origS0Destroy = b2Shaders[0]!.destroy as () => void;
+      b2Shaders[0]!.destroy = function () {
+        s0DestroyCalls += 1;
+        origS0Destroy.call(this);
+        throw new Error('b2-shader0-secondary');
+      };
+      const origS1Destroy = b2Shaders[1]!.destroy as () => void;
+      b2Shaders[1]!.destroy = function () {
+        s1DestroyCalls += 1;
+        origS1Destroy.call(this);
+      };
+      const b2VertexBuf = b2Pipe.vertexBuffer;
+      const b2DeletedBufs: unknown[] = [];
+      const origDelBuf = b2Glr.deleteBuffer as (b: unknown) => unknown;
+      b2Glr.deleteBuffer = function (b: unknown) {
+        b2DeletedBufs.push(b);
+        origDelBuf.call(this, b);
+        throw new Error('b2-buf-secondary');
+      };
+      expect(() => (b2Pipe.destroy as () => unknown)()).toThrow('b2-destroy-event-boom');
+      expect(destroyEmitCalls).toBe(1);
+      expect(s0DestroyCalls).toBe(1);
+      expect(s1DestroyCalls).toBe(1);
+      expect(b2DeletedBufs).toEqual([b2VertexBuf]);
+      expect((b2Glr.listeners as Map<string, unknown[]>).get('resize')?.length ?? 0).toBe(0);
+      expect((b2Glr.listeners as Map<string, unknown[]>).get('prerender')?.length ?? 0).toBe(0);
+      expect((b2Glr.listeners as Map<string, unknown[]>).get('render')?.length ?? 0).toBe(0);
+      expect((b2Glr.listeners as Map<string, unknown[]>).get('postrender')?.length ?? 0).toBe(0);
+      (b2Pipe.emit as (ev: string) => void)('custom');
+      expect(customEvtCalls).toBe(0);
+      expect(b2Pipe.hasBooted).toBe(false);
+      expect(b2Pipe._destroyed).toBe(true);
+      expect(b2Pipe._destroying).toBe(false);
+      expect([b2Pipe.renderer, b2Pipe.game, b2Pipe.gl, b2Pipe.shaders, b2Pipe.vertexBuffer, b2Pipe.currentShader]).toEqual([
+        null, null, null, null, null, null,
+      ]);
+      expect(() => (b2Pipe.destroy as () => unknown)()).not.toThrow();
+      (b2Glr.destroy as () => void)();
+    }
+
+    // [R162 B-3 P1] WebGLPipeline.boot() accepts empty renderTarget: [] / 0 (stock parity) while rejecting true / >0 / non-empty array; setShadersFromConfig() clears old shaders and destroys partial newShaders on throw
+    {
+      const b3Env = makeWebGLGame();
+      const b3Glr = new SlimWebGLRenderer(b3Env.game);
+      b3Env.textures.emit('ready');
+
+      const emptyArrRtPipe = new SlimWebGLPipeline({
+        game: Object.assign({}, b3Env.game, { renderer: b3Glr }),
+        name: 'EmptyArrRT',
+        renderTarget: [],
+        vertShader: 'void main() {}',
+        fragShader: 'void main() {}',
+        attributes: multiAttribs,
+        batchSize: 4,
+      });
+      expect(() => (emptyArrRtPipe.boot as () => void)()).not.toThrow();
+      expect(emptyArrRtPipe.hasBooted).toBe(true);
+      expect(emptyArrRtPipe.renderTargets).toEqual([]);
+      (emptyArrRtPipe.destroy as () => unknown)();
+
+      const zeroRtPipe = new SlimWebGLPipeline({
+        game: Object.assign({}, b3Env.game, { renderer: b3Glr }),
+        name: 'ZeroRT',
+        renderTarget: 0,
+        vertShader: 'void main() {}',
+        fragShader: 'void main() {}',
+        attributes: multiAttribs,
+        batchSize: 4,
+      });
+      expect(() => (zeroRtPipe.boot as () => void)()).not.toThrow();
+      expect(zeroRtPipe.renderTargets).toEqual([]);
+      (zeroRtPipe.destroy as () => unknown)();
+
+      for (const badTarget of [true, 1, [{}]]) {
+        const badPipe = new SlimWebGLPipeline({
+          game: Object.assign({}, b3Env.game, { renderer: b3Glr }),
+          name: 'BadRT',
+          renderTarget: badTarget,
+        });
+        expect(() => (badPipe.boot as () => void)()).toThrow(
+          /Renderer\.WebGL\.WebGLPipeline\.renderTarget[\s\S]*ASHTIDE_PHASER_MODE=full/,
+        );
+        (badPipe.destroy as () => unknown)();
+      }
+
+      // setShadersFromConfig() partial-loop throw MUST clear old shaders & currentShader AND destroy already-created newShaders[j]
+      const b3Pipe = new SlimWebGLPipeline({
+        game: Object.assign({}, b3Env.game, { renderer: b3Glr }),
+        name: 'B3RollbackPipe',
+        vertShader: 'void main() {}',
+        fragShader: 'void main() {}',
+        attributes: multiAttribs,
+        batchSize: 4,
+      });
+      (b3Pipe.boot as () => void)();
+      const oldShader = b3Pipe.currentShader as Record<string, unknown>;
+      const oldProg = oldShader.program as { destroyed: number };
+      const createdProgs: Array<{ destroyed: number }> = [];
+      const origCreateProgram = b3Glr.createProgram as (v: string, f: string) => { destroyed: number };
+      b3Glr.createProgram = function (v: string, f: string) {
+        if (f.includes('BOOM')) {
+          throw new Error('b3-shader2-compile-boom');
+        }
+        const p = origCreateProgram.call(this, v, f);
+        createdProgs.push(p);
+        return p;
+      };
+      expect(() =>
+        (b3Pipe.setShadersFromConfig as (c: Record<string, unknown>) => unknown)({
+          vertShader: 'void main() {}',
+          attributes: multiAttribs,
+          shaders: [
+            { name: 'ok1', fragShader: 'void main() { /* ok */ }' },
+            { name: 'boom2', fragShader: 'void main() { /* BOOM */ }' },
+          ],
+        }),
+      ).toThrow('b3-shader2-compile-boom');
+      b3Glr.createProgram = origCreateProgram;
+      expect(oldProg.destroyed).toBe(1);
+      expect(b3Pipe.shaders).toEqual([]);
+      expect(b3Pipe.currentShader).toBeUndefined();
+      expect(createdProgs).toHaveLength(1);
+      expect(createdProgs[0]!.destroyed).toBe(1);
+      // [R165-1 P2] setShadersFromConfig() MUST isolate throwing old shader[0].destroy() so old shader[1].destroy() still runs before clearing shaders=[]
+      let s0OldDestroyed = 0;
+      let s1OldDestroyed = 0;
+      b3Pipe.shaders = [
+        { destroy: () => { s0OldDestroyed += 1; throw new Error('b3-old-s0-boom'); } },
+        { destroy: () => { s1OldDestroyed += 1; } },
+      ];
+      b3Pipe.currentShader = (b3Pipe.shaders as unknown[])[0];
+      expect(() =>
+        (b3Pipe.setShadersFromConfig as (c: Record<string, unknown>) => unknown)({
+          vertShader: 'void main() {}',
+          fragShader: 'void main() {}',
+          attributes: multiAttribs,
+        }),
+      ).toThrow('b3-old-s0-boom');
+      expect([s0OldDestroyed, s1OldDestroyed]).toEqual([1, 1]);
+      expect(b3Pipe.shaders).toEqual([]);
+      expect(b3Pipe.currentShader).toBeUndefined();
+      (b3Pipe.destroy as () => unknown)();
+      expect(oldProg.destroyed).toBe(1);
+      expect(createdProgs[0]!.destroyed).toBe(1);
+      (b3Glr.destroy as () => void)();
+    }
 
     // 18d. [Audit R113 RED->GREEN] Findings #1–#8 repros & edge-case coverage
     // Finding #1 (P1): Mid-frame context loss + restore with queued vertices MUST NOT flush stale GL handles before restore,
@@ -9679,6 +10087,66 @@ describe('vite.config.ts build hardening & determinism', () => {
     (multiShaderPipe.setShadersFromConfig as (c: Record<string, unknown>) => unknown)({});
     expect(multiShaderPipe.currentShader).toBeUndefined();
     (multiShaderPipe.destroy as () => unknown)();
+
+    // [R162 B-7 P2] WebGLPipeline.bind() MUST still call setAttribPointers() when ARRAY_BUFFER_BINDING === vertexBuffer.webGLBuffer after setShader(shader, false), custom-buffer draw, or unbind()
+    {
+      const b7Env = makeWebGLGame();
+      const b7Glr = new SlimWebGLRenderer(b7Env.game);
+      b7Env.textures.emit('ready');
+      const b7Pipe = new SlimWebGLPipeline({
+        game: Object.assign({}, b7Env.game, { renderer: b7Glr }),
+        name: 'B7BindPipe',
+        vertShader: 'void main() {}',
+        attributes: multiAttribs,
+        shaders: [
+          { name: 'shA', fragShader: 'void main() {}' },
+          { name: 'shB', fragShader: 'void main() {}' },
+        ],
+        batchSize: 4,
+      });
+      (b7Pipe.boot as () => void)();
+      const shB = (b7Pipe.getShaderByName as (n: string) => Record<string, unknown>)('shB');
+      expect((b7Env.gl.getParameter as (p: unknown) => unknown)(b7Env.gl.ARRAY_BUFFER_BINDING)).toBe(
+        (b7Pipe.vertexBuffer as Record<string, unknown>).webGLBuffer,
+      );
+      let shBAttribPointerCalls = 0;
+      const origShBSetAttribs = shB.setAttribPointers as (reset?: boolean) => unknown;
+      shB.setAttribPointers = function (reset?: boolean) {
+        shBAttribPointerCalls += 1;
+        return origShBSetAttribs.call(this, reset);
+      };
+      // Switch to shB with setAttributes=false while ARRAY_BUFFER_BINDING stays vertexBuffer.webGLBuffer
+      (b7Pipe.setShader as (s: unknown, sa?: boolean) => unknown)(shB, false);
+      expect(b7Pipe.currentShader).toBe(shB);
+      expect(shBAttribPointerCalls).toBe(0);
+      // bind() MUST invoke shB.setAttribPointers() even though ARRAY_BUFFER_BINDING already equals vertexBuffer.webGLBuffer
+      (b7Pipe.bind as () => unknown)();
+      expect(shBAttribPointerCalls).toBeGreaterThanOrEqual(1);
+      expect(b7Pipe.activeBuffer).toBe(b7Pipe.vertexBuffer);
+
+      // Custom-buffer draw followed by external rebind of vertexBuffer.webGLBuffer -> bind() MUST restore activeBuffer & call setAttribPointers()
+      const customBuf = new MockBufWrapper(b7Env.gl);
+      (b7Pipe.setVertexBuffer as (b: unknown) => boolean)(customBuf);
+      expect(b7Pipe.activeBuffer).toBe(customBuf);
+      (b7Env.gl.bindBuffer as (t: unknown, b: unknown) => void)(
+        b7Env.gl.ARRAY_BUFFER,
+        (b7Pipe.vertexBuffer as Record<string, unknown>).webGLBuffer,
+      );
+      const callsBeforeCustomRebind = shBAttribPointerCalls;
+      (b7Pipe.bind as () => unknown)();
+      expect(shBAttribPointerCalls).toBeGreaterThan(callsBeforeCustomRebind);
+      expect(b7Pipe.activeBuffer).toBe(b7Pipe.vertexBuffer);
+
+      // unbind() resets activeBuffer to null so subsequent bind() restores activeBuffer & sets attrib pointers
+      (b7Pipe.unbind as () => void)();
+      expect(b7Pipe.activeBuffer).toBeNull();
+      const callsBeforeUnbindRebind = shBAttribPointerCalls;
+      (b7Pipe.bind as () => unknown)();
+      expect(shBAttribPointerCalls).toBeGreaterThan(callsBeforeUnbindRebind);
+      expect(b7Pipe.activeBuffer).toBe(b7Pipe.vertexBuffer);
+      (b7Pipe.destroy as () => unknown)();
+      (b7Glr.destroy as () => void)();
+    }
 
     // Multi-texture pushBatch overflow (> maxTextures = 4) starts a new batch
     const overflowPipe = new SlimWebGLPipeline({
@@ -10225,6 +10693,163 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(() =>
       (slimShader.setMatrix4fv as (k: string, t: boolean, m: Float32Array) => unknown)('uProjectionMatrix', false, mat4),
     ).not.toThrow();
+
+    // [R162 B-5a & B-5b P2] WebGLShader.createUniforms() deletes overwritten uniform wrappers (zero leaks / zero double-delete) AND WebGLShader.destroy() isolates throws & re-entrancy
+    {
+      // B-5b: Repeated createUniforms() + same-call array/base alias overwrite deletes previous location wrappers cleanly
+      const b5uCreated: Array<{ name: string; webGLUniformLocation: symbol }> = [];
+      const b5uDeleted: Array<{ name: string; webGLUniformLocation: symbol }> = [];
+      const b5uGl = {
+        ...shaderGl,
+        getProgramParameter: (_p: unknown, pname: number) => (pname === 0x8b86 ? 3 : 0),
+        getActiveUniform: (_p: unknown, idx: number) => {
+          if (idx === 0) return { name: 'uProjectionMatrix' };
+          if (idx === 1) return { name: 'uMainSampler[0]' };
+          return { name: 'uMainSampler' };
+        },
+      };
+      const b5uRenderer = {
+        ...shaderRenderer,
+        gl: b5uGl,
+        createUniformLocation: (_p: unknown, name: string) => {
+          const w = { name, webGLUniformLocation: Symbol(`b5u:${name}`) };
+          b5uCreated.push(w);
+          return w;
+        },
+        deleteUniformLocation: (w: { name: string; webGLUniformLocation: symbol }) => {
+          b5uDeleted.push(w);
+        },
+        createAttribLocation: (_p: unknown, name: string) => ({ name, webGLAttribLocation: 0 }),
+        deleteAttribLocation: () => undefined,
+        deleteProgram: () => undefined,
+      };
+      const b5uShader = new SlimWebGLShader({ renderer: b5uRenderer, currentShader: null, flush: () => undefined }, 'B5U', 'v', 'f', [
+        { name: 'inPosition', size: 2, type: shaderWebGLConst.FLOAT },
+      ]);
+      // In call 1, uMainSampler[0] created uMainSampler alias, then index 2 'uMainSampler' overwrote it -> 1 wrapper MUST already be deleted
+      expect(b5uDeleted.length).toBe(1);
+      // Calling createUniforms() a 2nd time overwrites all 3 active entries -> all prior overwritten wrappers MUST be deleted
+      (b5uShader.createUniforms as () => unknown)();
+      (b5uShader.destroy as () => void)();
+      expect(b5uDeleted.length).toBe(b5uCreated.length);
+      expect(new Set(b5uDeleted).size).toBe(b5uDeleted.length);
+
+      // [R165-2 P2] If deleteUniformLocation(prevLoc) throws inside setUniformEntry(), the freshly allocated wrapper MUST already be stored in uniforms[key] so shader.destroy() cleans up EVERY wrapper (zero leak!)
+      {
+        const leakCreated: Array<{ name: string; id: number }> = [];
+        const leakDeleted: Array<{ name: string; id: number }> = [];
+        let nextId = 0;
+        let shouldThrowOnDelete = false;
+        const leakRenderer = {
+          ...b5uRenderer,
+          gl: {
+            ...shaderGl,
+            getProgramParameter: () => 1,
+            getActiveUniform: () => ({ name: 'uMat' }),
+          },
+          createUniformLocation: (_p: unknown, name: string) => {
+            const w = { name, id: ++nextId };
+            leakCreated.push(w);
+            return w;
+          },
+          deleteUniformLocation: (w: { name: string; id: number }) => {
+            leakDeleted.push(w);
+            if (shouldThrowOnDelete) {
+              shouldThrowOnDelete = false;
+              throw new Error('r165-prevloc-del-boom');
+            }
+          },
+        };
+        const leakShader = new SlimWebGLShader({ renderer: leakRenderer, currentShader: null, flush: () => undefined }, 'B5Leak', 'v', 'f', [
+          { name: 'inPosition', size: 2, type: shaderWebGLConst.FLOAT },
+        ]);
+        expect(leakCreated).toHaveLength(1);
+        shouldThrowOnDelete = true;
+        expect(() => (leakShader.createUniforms as () => unknown)()).toThrow('r165-prevloc-del-boom');
+        expect(leakCreated).toHaveLength(2);
+        (leakShader.destroy as () => void)();
+        expect(leakDeleted.length).toBe(leakCreated.length);
+        expect(new Set(leakDeleted).size).toBe(leakCreated.length);
+      }
+
+      // Shared wrapper returned by createUniformLocation MUST NOT be double-deleted when overwriting itself
+      const sharedLoc = { name: 'uShared', webGLUniformLocation: Symbol('shared') };
+      let sharedDelCount = 0;
+      const b5sRenderer = {
+        ...b5uRenderer,
+        gl: {
+          ...shaderGl,
+          getProgramParameter: () => 1,
+          getActiveUniform: () => ({ name: 'uShared' }),
+        },
+        createUniformLocation: () => sharedLoc,
+        deleteUniformLocation: () => {
+          sharedDelCount += 1;
+        },
+      };
+      const b5sShader = new SlimWebGLShader({ renderer: b5sRenderer, currentShader: null, flush: () => undefined }, 'B5S', 'v', 'f', []);
+      (b5sShader.createUniforms as () => unknown)();
+      expect(sharedDelCount).toBe(0);
+      (b5sShader.destroy as () => void)();
+      expect(sharedDelCount).toBe(1);
+
+      // B-5a: WebGLShader.destroy() isolates uniform/attrib/program deletion throws, guards re-entrancy, nulls all refs in finally, and rethrows first error
+      const b5dDelUniforms: unknown[] = [];
+      const b5dDelAttribs: unknown[] = [];
+      const b5dDelProgs: unknown[] = [];
+      let b5dAttribCounter = 0;
+      const b5dRenderer = {
+        gl: shaderGl,
+        currentProgram: null as unknown,
+        setProgram: function (prog: unknown) {
+          this.currentProgram = prog;
+        },
+        createProgram: () => ({ id: 99, webGLProgram: Symbol('b5dProg') }),
+        deleteProgram: (p: unknown) => {
+          b5dDelProgs.push(p);
+        },
+        createUniformLocation: (_p: unknown, name: string) => ({ name, webGLUniformLocation: Symbol(`b5d:${name}`) }),
+        deleteUniformLocation: (w: unknown) => {
+          b5dDelUniforms.push(w);
+          if (b5dDelUniforms.length === 1) {
+            // Re-entrant destroy() MUST NOT recurse or double-delete
+            (b5dShader.destroy as () => void)();
+            throw new Error('b5a-uniform0-boom');
+          }
+        },
+        createAttribLocation: (_p: unknown, name: string) => ({ name, webGLAttribLocation: b5dAttribCounter++ }),
+        deleteAttribLocation: (w: unknown) => {
+          b5dDelAttribs.push(w);
+          if (b5dDelAttribs.length === 1) {
+            throw new Error('b5a-attrib0-secondary');
+          }
+        },
+      };
+      const b5dShader = new SlimWebGLShader(
+        { renderer: b5dRenderer, currentShader: null, flush: () => undefined },
+        'B5D',
+        'v',
+        'f',
+        [
+          { name: 'inPosition', size: 2, type: shaderWebGLConst.FLOAT },
+          { name: 'inTexCoord', size: 2, type: shaderWebGLConst.FLOAT },
+        ],
+      );
+      (b5dShader.rebind as () => unknown)();
+      expect(() => (b5dShader.destroy as () => void)()).toThrow('b5a-uniform0-boom');
+      expect(b5dDelUniforms.length).toBe(5);
+      expect(b5dDelAttribs.length).toBe(2);
+      expect(b5dDelProgs.length).toBe(1);
+      expect([
+        b5dShader.uniforms,
+        b5dShader.attributes,
+        b5dShader.pipeline,
+        b5dShader.renderer,
+        b5dShader.gl,
+        b5dShader.program,
+      ]).toEqual([null, null, null, null, null, null]);
+      expect(() => (b5dShader.destroy as () => void)()).not.toThrow();
+    }
 
     // 19b. phaser-slim-device-os.cjs VM matrix + exact 20-key shape parity with stock Phaser OS.js
     const runDeviceOsInEnv = (filePath: string, globals: Record<string, unknown>): Record<string, unknown> => {

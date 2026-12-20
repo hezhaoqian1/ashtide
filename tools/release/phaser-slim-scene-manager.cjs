@@ -772,62 +772,26 @@ var SceneManager = new Class({
         this.game = null;
         this.systemScene = null;
 
-        var hasErr = false;
-        var firstErr;
-        var capture = function (err)
-        {
-            if (!hasErr)
-            {
-                hasErr = true;
-                firstErr = err;
-            }
-        };
+        var g = slimUnsupported.createGuard();
 
-        if (game && game.events)
-        {
-            try
-            {
-                game.events.off(GameEvents.READY, this.bootQueue, this);
-            }
-            catch (err)
-            {
-                capture(err);
-            }
-        }
+        g.off(game && game.events, GameEvents.READY, this.bootQueue, this);
 
         for (var i = 0; i < scenes.length; i++)
         {
             if (scenes[i] && scenes[i].sys)
             {
-                try
-                {
-                    scenes[i].sys.destroy();
-                }
-                catch (err)
-                {
-                    capture(err);
-                }
+                g.run(scenes[i].sys.destroy, scenes[i].sys);
             }
         }
 
         if (systemScene && systemScene.sys)
         {
-            try
-            {
-                systemScene.sys.destroy();
-            }
-            catch (err)
-            {
-                capture(err);
-            }
+            g.run(systemScene.sys.destroy, systemScene.sys);
         }
 
         this.customViewports = 0;
 
-        if (hasErr)
-        {
-            throw firstErr;
-        }
+        g.rethrow();
     }
 
 });

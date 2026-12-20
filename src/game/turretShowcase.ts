@@ -1,5 +1,6 @@
 import { TURRETS, TURRET_BY_ID } from '../data/turrets.ts';
 import type { TurretDef, TurretDelivery, TurretId } from '../data/types.ts';
+import { sanitizeCooldownDtMs } from '../render/config.ts';
 import type { TurretSpecBonuses } from '../sim/turretAdapter.ts';
 import {
   getTurretFeelProfile,
@@ -27,7 +28,8 @@ export const SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS = 350;
 
 const SHOWCASE_MUZZLE_COOLDOWN_FLASH_ALPHA = 0.25;
 const SHOWCASE_HIT_COOLDOWN_FLASH_ALPHA = 0.22;
-// Showcase-wide WCAG 2.1 SC 2.3.1 sliding 1100ms span (<= 3 merged muzzle+hit bright onsets => < 3.0 Hz).
+const SHOWCASE_RING_COOLDOWN_ALPHA = 0.25;
+// Showcase-wide WCAG 2.1 SC 2.3.1 sliding 1100ms span (<= 3 merged muzzle+hit+ring bright onsets => < 3.0 Hz).
 const SHOWCASE_BRIGHT_SPAN_MS = 1100;
 const SHOWCASE_BRIGHT_SPAN_EPS_MS = 1e-6;
 const SHOWCASE_BRIGHT_ONSET_INIT_MS = -10000;
@@ -899,7 +901,9 @@ export class TurretShowcaseController {
   private muzzleFlashAlpha = 0;
   private muzzleBrightCooldownMs = 0;
   private hitBrightCooldownFloorMs = 0;
+  private ringBrightCooldownMs = 0;
   private hitBrightBurstThisStep = false;
+  private brightOnsetThisStep = false;
   private knockedDummyThisStep = false;
   private brightClockMs = 0;
   private readonly brightOnsetTimesMs = new Float64Array(SHOWCASE_MAX_BRIGHT_PER_SPAN).fill(
@@ -958,6 +962,7 @@ export class TurretShowcaseController {
     this.recoilPx = this.heatRatio = this.muzzleFlashAlpha = this.elapsedMs = this.burnTickAccumMs = 0;
     this.venting = false;
     this.hitBrightBurstThisStep = false;
+    this.brightOnsetThisStep = false;
     this.knockedDummyThisStep = false;
     this.fireCooldownMs = INITIAL_FIRE_COOLDOWN_MS;
     this.shotSequence = 0;
@@ -1104,6 +1109,14 @@ export class TurretShowcaseController {
     if (this.hitBrightCooldownFloorMs > 0) {
       this.hitBrightCooldownFloorMs = Math.max(0, this.hitBrightCooldownFloorMs - clampedDtMs);
     }
+    if (!Number.isFinite(this.ringBrightCooldownMs) || this.ringBrightCooldownMs < 0) {
+      this.ringBrightCooldownMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
+    } else if (this.ringBrightCooldownMs > 0) {
+      this.ringBrightCooldownMs = Math.max(
+        0,
+        Math.min(SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS, this.ringBrightCooldownMs) - clampedDtMs,
+      );
+    }
   }
 
   private canOpenShowcaseBrightOnset(): boolean {
@@ -1139,24 +1152,28 @@ export class TurretShowcaseController {
    * No-op while Showcase is open (where `stepInto()` already owns cooldown decay).
    */
   public decayBrightCooldowns(dtMs: number): void {
-    if (this.openState || !Number.isFinite(dtMs) || dtMs <= 0) return;
-    this.decayControllerBrightCooldowns(Math.min(MAX_STEP_DT_MS, dtMs));
+    if (this.openState) return;
+    const safeDtMs = sanitizeCooldownDtMs(dtMs);
+    if (safeDtMs <= 0) return;
+    this.decayControllerBrightCooldowns(Math.min(MAX_STEP_DT_MS, safeDtMs));
   }
 
   public stepInto(dtMs: number, outCues: ShowcaseAudioCue[]): readonly ShowcaseAudioCue[] {
     outCues.length = 0;
     this.fireCueCursor = this.hitCueCursor = this.mortarCueCursor = this.bladeCueCursor = 0;
     this.hitBrightBurstThisStep = false;
+    this.brightOnsetThisStep = false;
     this.knockedDummyThisStep = false;
-    if (!Number.isFinite(dtMs) || dtMs <= 0) {
+    const safeDtMs = sanitizeCooldownDtMs(dtMs);
+    if (safeDtMs <= 0) {
       return outCues;
     }
     if (!this.openState || this.turretDef === null) {
-      this.decayBrightCooldowns(dtMs);
+      this.decayBrightCooldowns(safeDtMs);
       return outCues;
     }
 
-    const clampedDtMs = Math.min(MAX_STEP_DT_MS, dtMs);
+    const clampedDtMs = Math.min(MAX_STEP_DT_MS, safeDtMs);
     const dtSec = clampedDtMs * 0.001;
     const def = this.turretDef;
     this.elapsedMs += clampedDtMs;
@@ -1413,11 +1430,12 @@ export class TurretShowcaseController {
     this.recoilPx = Math.min(14, Math.max(this.recoilPx * 0.45, recoilImpulse));
     if (
       this.muzzleBrightCooldownMs <= 0 &&
-      (this.hitBrightBurstThisStep || this.canOpenShowcaseBrightOnset())
+      (this.brightOnsetThisStep || this.canOpenShowcaseBrightOnset())
     ) {
       this.muzzleFlashAlpha = 1;
       this.muzzleBrightCooldownMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
-      if (!this.hitBrightBurstThisStep) {
+      if (!this.brightOnsetThisStep) {
+        this.brightOnsetThisStep = true;
         this.recordShowcaseBrightOnset();
       }
     } else {
@@ -1871,6 +1889,7 @@ export class TurretShowcaseController {
       dummy.hitBrightCooldownMs <= 0 &&
       (this.hitBrightCooldownFloorMs <= 0 || this.hitBrightBurstThisStep) &&
       (this.hitBrightBurstThisStep ||
+        this.brightOnsetThisStep ||
         coalescedWithActiveMuzzle ||
         this.canOpenShowcaseBrightOnset());
     if (canFlashBright) {
@@ -1879,7 +1898,8 @@ export class TurretShowcaseController {
       this.hitBrightCooldownFloorMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
       if (!this.hitBrightBurstThisStep) {
         this.hitBrightBurstThisStep = true;
-        if (!coalescedWithActiveMuzzle) {
+        if (!this.brightOnsetThisStep && !coalescedWithActiveMuzzle) {
+          this.brightOnsetThisStep = true;
           this.recordShowcaseBrightOnset();
         }
       }
@@ -1959,6 +1979,30 @@ export class TurretShowcaseController {
     const maxAllowed = Math.min(cx - LANE_LEFT, LANE_RIGHT - cx, cy - LANE_TOP, LANE_BOTTOM - cy);
     if (!(maxAllowed > 0) || !(maxRadius > 0)) return;
 
+    const safeStartAlpha = clamp01(finiteNonNeg(startAlpha));
+    let resolvedAlpha = safeStartAlpha;
+    if (safeStartAlpha > SHOWCASE_RING_COOLDOWN_ALPHA) {
+      if (
+        !Number.isFinite(this.ringBrightCooldownMs) ||
+        this.ringBrightCooldownMs < 0 ||
+        this.ringBrightCooldownMs > SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS
+      ) {
+        this.ringBrightCooldownMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
+      }
+      if (
+        this.ringBrightCooldownMs <= 0 &&
+        (this.brightOnsetThisStep || this.canOpenShowcaseBrightOnset())
+      ) {
+        this.ringBrightCooldownMs = SHOWCASE_BRIGHT_FLASH_COOLDOWN_MS;
+        if (!this.brightOnsetThisStep) {
+          this.brightOnsetThisStep = true;
+          this.recordShowcaseBrightOnset();
+        }
+      } else {
+        resolvedAlpha = SHOWCASE_RING_COOLDOWN_ALPHA;
+      }
+    }
+
     const clampedMax = Math.min(maxRadius, maxAllowed);
     const clampedStart = Math.max(0, Math.min(finiteNonNeg(startRadius), clampedMax));
     const safeDuration = Math.max(1, finiteNonNeg(durationMs));
@@ -1971,7 +2015,7 @@ export class TurretShowcaseController {
       slot = this.rings[findMostExpiredSlotIndex(this.rings)]!;
     }
     slot.x = cx; slot.y = cy; slot.startRadius = clampedStart; slot.maxRadius = clampedMax;
-    slot.startAlpha = startAlpha; slot.color = color; slot.lineWidth = lineWidth;
+    slot.startAlpha = resolvedAlpha; slot.color = color; slot.lineWidth = lineWidth;
     slot.ageMs = 0; slot.durationMs = safeDuration; slot.spawnOrder = spawnOrder;
   }
 
