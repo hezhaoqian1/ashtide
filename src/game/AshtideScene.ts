@@ -26296,6 +26296,13 @@ export class AshtideScene extends Phaser.Scene {
             if (fwd > 0 && lat < 42) {
               const isLance = p.delivery === 'escalating_lance';
               const isLanceHeroCrit = isLance && p.isCrit === true;
+              const lancePierced =
+                isLance &&
+                typeof p.piercedCount === 'number' &&
+                Number.isFinite(p.piercedCount) &&
+                p.piercedCount >= 1
+                  ? Math.min(5, Math.trunc(p.piercedCount))
+                  : 0;
               const isSlug = p.delivery === 'pierce_slug';
               const slugPierceTier =
                 isSlug &&
@@ -26314,9 +26321,7 @@ export class AshtideScene extends Phaser.Scene {
                     ((isRedlineShot ? 1.5 : 1.35) + slugPierceTier * 0.08) +
                   1.6
                 : isLance
-                  ? isLanceHeroCrit
-                    ? 5.4
-                    : 5.0
+                  ? 7.8 + lancePierced * 0.6
                   : 5.6;
               // Supremum of handoffFwd & unclamped tail reach over all r & aimDot in [0.50, 1] (0 trig on downrange shots);
               // [M5-23 / R43 #1] scales with +slugPierceTier * 6 (86/92/98/104) while keeping tier 0 bit-identical to 86;

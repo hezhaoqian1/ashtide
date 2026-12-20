@@ -89,6 +89,7 @@ vi.mock('../src/render/fastGraphicsBatch', async (importOriginal) => {
 import {
   getFastWebGLGraphicsBatchStats,
   installFastWebGLGraphicsBatch,
+  tryFillConvexPolyFanFastBatch,
 } from '../src/render/fastGraphicsBatch';
 import {
   VISUAL_CARD_ARCHETYPES,
@@ -514,11 +515,22 @@ describe('[M5-9B / #361 Part 6] Direct WebGL Fast-Batch Fans: cardFaceVisuals, a
     expect(res.triCount).toBe((6 - 2) + (8 - 2) + (12 - 2) + (16 - 2) + (24 - 2));
     expect(res.refFillTriangleCalls).toBe(res.triCount);
 
-    // High-coordinate (> 65_536) gracefully falls back to fillTriangle without dropping triangles
+    // [Audit R56 #3 P1] High-coordinate (> 65_536) fails closed cleanly in fillPolyDisk (cardFaceVisuals.ts b14483b2)
+    // with 0 triangles & 0 legacy fallback segments, and tryFillConvexPolyFanFastBatch rejects > 65_536 directly.
     const highH = createWebGLFastHarness();
     highH.gfx.fillStyle(0xf59e0b, 1);
     fillPolyDisk(highH.gfx as unknown as ProceduralGraphicsLike, 70_000, 200, 16, 8);
-    expect(getFastWebGLGraphicsBatchStats(highH.gfx)!.hasLegacySeg).toBe(true);
+    const highStats = getFastWebGLGraphicsBatchStats(highH.gfx)!;
+    expect(highStats.hasLegacySeg).toBe(false);
+    expect(highStats.triCount).toBe(0);
+    expect(highH.counters.fillTriangleWrapperCalls).toBe(0);
+    expect(
+      tryFillConvexPolyFanFastBatch(
+        highH.gfx,
+        new Float64Array([70_000, 200, 70_016, 200, 70_000, 216]),
+        3,
+      ),
+    ).toBe(false);
   });
 
   it('2. cardFaceVisuals.ts: drawArchetypeVectorIcon routes all 6 archetypes (fillPolyDisk, pierce spearhead quad, fillFlatHex, fillConvexQuad, fillDiamond, fillConvexTablePoly) with bit-for-bit parity', () => {

@@ -1928,7 +1928,9 @@ export function drawTurretBarrelProfile(
     const effFlash = effectiveFlash(flashVisible, flashIntensity);
     const overheatedActive = overheated === true;
     const redlineActive = inRedline === true;
-    const dangerActive = inDangerZone === true;
+    const dangerActive =
+      inDangerZone === true ||
+      (inDangerZone === undefined && !redlineActive && safeHeat > DEFAULT_REDLINE_MAX_RATIO);
     const thermal = fillTurretThermalPalette(
       barrelThermalScratch,
       safeHeat,
@@ -3642,30 +3644,38 @@ export function drawBurnZone(
 
     // 5. Five tiny orbiting/flickering ember sparks (< 2.0 Hz flicker, Flash-OFF steady, WCAG >= 3.0:1)
     const maxOrbitSparkSize = Math.min(radius * 0.24, innerCraterLimit);
+    const staticOrbitSparkStyle = effFlash === 0 || reducedMotion;
+    if (staticOrbitSparkStyle) {
+      setPendingFillStyle(
+        tone.fleckColor,
+        clamp((0.72 + 0.14 * effFlash) * tone.fade, 0, 0.96),
+      );
+    }
     for (let k = 0; k < BURN_ZONE_ORBIT_SPARK_COUNT; k += 1) {
       const off = k * 5;
       const orbAngle =
         craterRot + BURN_ORBIT_SPARK_TABLE[off]! + timeSec * BURN_ORBIT_SPARK_TABLE[off + 2]!;
       const sparkHz = BURN_ORBIT_SPARK_TABLE[off + 3]!;
-      const sparkFlicker01 =
-        effFlash > 0 && !reducedMotion
-          ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * sparkHz + seedBase * 3.7 + k * 1.9)
-          : 0;
+      const sparkFlicker01 = !staticOrbitSparkStyle
+        ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * sparkHz + seedBase * 3.7 + k * 1.9)
+        : 0;
       const sparkSize = Math.min(
         BURN_ORBIT_SPARK_TABLE[off + 4]! * (0.85 + 0.25 * sparkFlicker01 * effFlash),
         maxOrbitSparkSize,
       );
       const maxOrbR = Math.max(0, innerCraterLimit - sparkSize);
       const orbR = Math.min(radius * BURN_ORBIT_SPARK_TABLE[off + 1]!, maxOrbR);
-      const sparkAlpha = clamp(
-        (0.72 + (0.14 + 0.1 * sparkFlicker01) * effFlash) * tone.fade,
-        0,
-        0.96,
-      );
       const sx = x + Math.cos(orbAngle) * orbR;
       const sy = y + Math.sin(orbAngle) * orbR * 0.88;
 
-      setPendingFillStyle(tone.fleckColor, sparkAlpha);
+      if (!staticOrbitSparkStyle) {
+        const sparkAlpha = clamp(
+          (0.72 + (0.14 + 0.1 * sparkFlicker01) * effFlash) * tone.fade,
+          0,
+          0.96,
+        );
+        setPendingFillStyle(tone.fleckColor, sparkAlpha);
+      }
       fillQuad(
         g,
         sx,

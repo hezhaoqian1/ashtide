@@ -928,6 +928,25 @@ describe('M5-33: cinderlob / #27 Persistent Burn Zone Fresh-Impact Incandescent 
     expect(gFresh.styles.length, '0 extra fillStyle vs settled').toBe(gSettled.styles.length);
     expect(gFresh.styles.length).toBeLessThanOrEqual(25);
 
+    // [Audit R56 #5 P2] Zero consecutive duplicate (color, alpha) fillStyle switches under Flash-OFF & reducedMotion=true
+    for (const [tag, fv, fi, rm] of [
+      ['Flash-OFF', false, 0, false],
+      ['Flash-OFF RM', false, 0, true],
+      ['Flash-ON RM', true, 1, true],
+    ] as const) {
+      const gNoDup = new StrictWebGLSpy();
+      drawBurnZone(gNoDup, { x: 270, y: 360, radius: 70, remainingTicks: 156, maxTicks: 156 }, fv, fi, 420, undefined, rm);
+      let dupCount = 0;
+      for (let i = 1; i < gNoDup.styles.length; i += 1) {
+        const prev = gNoDup.styles[i - 1]!;
+        const curr = gNoDup.styles[i]!;
+        if (prev.color === curr.color && Math.abs(prev.alpha - curr.alpha) < 1e-12) {
+          dupCount += 1;
+        }
+      }
+      expect(dupCount, `R56-5 ${tag}: 0 consecutive duplicate fillStyle calls`).toBe(0);
+    }
+
     // 2D. Pre-existing R74 (120/156 fleckAlpha=0.78) & RM showcase lock (0xf4a644 @ 0.72 orbiting sparks) preserved
     const r74Tone = resolveBurnZoneVisualTone(120, 156, false, 0, 0, false);
     expect(r74Tone.fleckAlpha, 'R74 lock: 120/156 Flash-OFF fleckAlpha === 0.78').toBeCloseTo(0.78, 9);
