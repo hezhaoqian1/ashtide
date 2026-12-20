@@ -73,7 +73,7 @@ export interface TurretMuzzleFlashOptions {
   scale: number;
   delivery: TurretDelivery;
   inRedline: boolean;
-  /** True when the shot fired in the overheat danger zone (`heatRatio >= dangerThreshold`, non-overheated). */
+  /** True when the shot fired in the overheat danger zone (`heatRatio > dangerThreshold`, non-overheated). */
   inDangerZone?: boolean | undefined;
   /** True when accessibility Flash is enabled and flashIntensity > 0. */
   flashVisible: boolean;
@@ -1645,7 +1645,7 @@ function fillTurretThermalPalette(
   const redlineActive = inRedline === true;
   const dangerActive = inDangerZone === true;
 
-  if (overheatedActive || dangerActive || (!redlineActive && h >= 0.9)) {
+  if (overheatedActive || dangerActive || (!redlineActive && h > DEFAULT_REDLINE_MAX_RATIO)) {
     out.color = lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_CRITICAL_FLASH, effFlash);
     out.alpha = lerp(0.84, 0.96, effFlash);
     out.accentColor = lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash);

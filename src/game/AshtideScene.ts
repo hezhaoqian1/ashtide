@@ -35114,7 +35114,11 @@ export class AshtideScene extends Phaser.Scene {
       !this.sim.turret.overheated &&
       (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
     ) {
-      this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio);
+      if (redlineState.redlineMaxRatio > 0.9) {
+        this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio, redlineState.redlineMaxRatio);
+      } else {
+        this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio);
+      }
     }
 
     if (!this.isMetaPersistenceDisabled() && !this.onboardingFlow.isDisabled()) {

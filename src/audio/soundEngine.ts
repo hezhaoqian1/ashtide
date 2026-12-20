@@ -4860,14 +4860,21 @@ export class ProceduralSoundEngine {
     return this.renderVoice(s.t[2], s.n[0], slot);
   }
 
-  playRedlineWarnPulse(heatRatio?: number): boolean {
+  playRedlineWarnPulse(heatRatio?: number, redlineMaxRatio?: number): boolean {
     this.z();
     if (!this.canSynthesize()) {
       return false;
     }
 
     const hasHeatRatio = heatRatio !== undefined && isFiniteNum(heatRatio);
-    const urgency = hasHeatRatio ? clamp01((heatRatio - 0.9) / 0.1) : 0;
+    const warnThreshold =
+      redlineMaxRatio !== undefined && isFiniteNum(redlineMaxRatio)
+        ? Math.max(clamp01(redlineMaxRatio), DANGER_HEAT_AUDIO_THRESHOLD)
+        : DANGER_HEAT_AUDIO_THRESHOLD;
+    const urgency =
+      hasHeatRatio && warnThreshold < 1
+        ? clamp01((heatRatio - warnThreshold) / (1 - warnThreshold))
+        : 0;
     const throttleMs = hasHeatRatio
       ? Math.round(520 - urgency * 240)
       : REDLINE_WARN_COOLDOWN_MS;

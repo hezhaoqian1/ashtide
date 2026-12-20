@@ -14,6 +14,7 @@ import {
   isMuzzleFlashDangerShot,
   resolveMuzzleFlashDangerOuterHex,
   resolveThrottleRedlineState,
+  resolveTurretThermalPalette,
   type AccessibilitySettings,
   type BulwarkAuraTone,
   type MuzzleFlashGraphicsLike,
@@ -1926,6 +1927,30 @@ describe('M5-26: 6/6 Turret drawTurretMuzzleFlash inDangerZone Thermal Parity', 
         expect(tr.inDangerZone, `R160-4 strict parity(${hr}, max=${rm})`).toBe(isMuzzleFlashDangerShot(false, hr, rm));
       }
       expect(resolveThrottleRedlineState(mkThrottleIn(0.95, 0.9, true), a11yOn).inDangerZone).toBe(false);
+
+      // [Audit R52-R2 #2 P1] throttleRedline barrelGlowAlpha stays at redline end (0.600) at exact 0.90 (and 1.0/1.0, #26 0.90),
+      // NEVER jumping to danger start (0.602) while inDangerZone === false!
+      const a11yOff = { flashEnabled: false, flashIntensity: 0 };
+      expect(resolveThrottleRedlineState(mkThrottleIn(0.9, 0.9, false), a11yOff).barrelGlowAlpha).toBeCloseTo(0.6, 6);
+      expect(resolveThrottleRedlineState(mkThrottleIn(0.901, 0.9, false), a11yOff).barrelGlowAlpha).toBeGreaterThan(0.602);
+      expect(resolveThrottleRedlineState(mkThrottleIn(1.0, 1.0, false), a11yOff).barrelGlowAlpha).toBeCloseTo(0.6, 6);
+      expect(
+        resolveThrottleRedlineState(
+          { ...mkThrottleIn(0.9, 0.3, false), redlineMinRatio: 0.1 },
+          a11yOff,
+        ).barrelGlowAlpha,
+      ).toBeCloseTo(0.6, 6);
+
+      // [Audit R52-R2 #3 P1] resolveTurretThermalPalette exact 0.90 non-redline (#26) stays warm 0xf2a844 (NOT critical 0xfca474);
+      // strictly > 0.90 (0.901) switches to critical 0xfca474!
+      expect(resolveTurretThermalPalette(0.9, false, false, 0, false, false).color).toBe(0xf2a844);
+      expect(resolveTurretThermalPalette(0.901, false, false, 0, false, false).color).toBe(0xfca474);
+
+      // [Audit R52-R2 #4 P2] resolveThrottleRedlineState fails CLOSED on heatRatio = +Infinity (matching isMuzzleFlashDangerShot & soundEngine)
+      const infTr = resolveThrottleRedlineState(mkThrottleIn(Number.POSITIVE_INFINITY, 0.9, false), a11yOn);
+      expect(infTr.heatRatio).toBe(0);
+      expect(infTr.inDangerZone).toBe(false);
+      expect(infTr.zone).toBe('cool');
     }
     expect(isMuzzleFlashDangerShot(false, 0.94, 0.95)).toBe(false);
     expect(isMuzzleFlashDangerShot(false, 0.95, 0.95)).toBe(false);
