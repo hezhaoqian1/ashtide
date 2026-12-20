@@ -14,9 +14,10 @@ import {
   getFastWebGLGraphicsBatchStats,
   installFastWebGLGraphicsBatch,
 } from '../src/render/fastGraphicsBatch.ts';
-import { createSimState } from '../src/sim/engine.ts';
+import { TURRET_BY_ID } from '../src/data/turrets.ts';
+import { createSimState, stepSim, turretDefToSimSpec } from '../src/sim/index.ts';
 import { DEFAULT_TURRET_SPEC } from '../src/sim/constants.ts';
-import type { Projectile, SimState } from '../src/sim/types.ts';
+import type { Asher, Projectile, SimState } from '../src/sim/types.ts';
 
 vi.mock('phaser', () => {
   class MockScene {
@@ -1565,5 +1566,150 @@ describe('[M5-23] Ridgebreaker (pierce_slug) Mid-Flight Penetration Superheat Wa
     expect(renderedWakeLens[1]!).toBeCloseTo(52, 4);
     expect(renderedWakeLens[2]!).toBeCloseTo(58, 4);
     expect(renderedWakeLens[3]!).toBeCloseTo(64, 4);
+
+    // 8C. [Audit R44 M5-23-R44-2 P2] rawLatHalf algebraic redline parity: isRedlineShot ? 1.5 : 1.35 widens plane-clearance margin on oblique shots
+    const obliqueRad = -Math.PI / 2 + (12.88 * Math.PI) / 180;
+    const obliqueDx = Math.cos(obliqueRad);
+    const obliqueDy = Math.sin(obliqueRad);
+    const obliquePx = tx + obliqueDx * 37;
+    const obliquePy = ty + obliqueDy * 37;
+    const coldOblique = scene.fillDeliveryProjScratch(
+      makeLiveSlug({
+        x: obliquePx,
+        y: obliquePy,
+        vx: obliqueDx * 1350,
+        vy: obliqueDy * 1350,
+        radius: 12,
+        piercedCount: 3,
+        inRedline: false,
+        isCrit: false,
+        traveledDist: 37,
+      }),
+      obliquePx,
+      obliquePy,
+      false,
+    );
+    const coldObliqueY = coldOblique.y;
+    const redOblique = scene.fillDeliveryProjScratch(
+      makeLiveSlug({
+        x: obliquePx,
+        y: obliquePy,
+        vx: obliqueDx * 1350,
+        vy: obliqueDy * 1350,
+        radius: 12,
+        piercedCount: 3,
+        inRedline: true,
+        isCrit: false,
+        traveledDist: 37,
+      }),
+      obliquePx,
+      obliquePy,
+      true,
+    );
+    expect(
+      coldObliqueY - redOblique.y,
+      'oblique +12.88deg r=12 tier=3 redline slug projects strictly further forward via isRedlineShot?1.5:1.35 rawLatHalf parity',
+    ).toBeGreaterThan(0.15);
+
+    // 8D. [Audit R44 M5-23-R44-1 P2] Real stepSim ridgebreaker 4-asher column penetration E2E onto fxGfx
+    const makeColumnAsher = (id: number, y: number): Asher =>
+      ({
+        id,
+        kind: 'ash-runner',
+        archetype: 'fast',
+        x: tx,
+        y,
+        vx: 0,
+        vy: 0,
+        radius: 16,
+        hp: 5000,
+        maxHp: 5000,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        speed: 0,
+        contactDamage: 1,
+        threatWeight: 1,
+        isBoss: false,
+        hitFlashMs: 0,
+        burnTicks: 0,
+        burnDps: 0,
+        slowTicks: 0,
+        slowFactor: 1,
+      }) as unknown as Asher;
+
+    const simLive = createSimState(5234, { turretSpec: turretDefToSimSpec(TURRET_BY_ID.ridgebreaker) });
+    simLive.phase = 'combat';
+    simLive.turret.x = tx;
+    simLive.turret.y = ty;
+    simLive.turret.aimAngle = -Math.PI / 2;
+    simLive.turret.heat = 0;
+    simLive.turret.inRedlineZone = false;
+    simLive.turret.overheated = false;
+    simLive.turret.fireCooldown = 0;
+    simLive.ashers.length = 0;
+    // 4 stationary ashers along the turret axis (spacing 100px, first at y=620 so tier=0 is already unclamped at y=680)
+    for (const [idx, ay] of [620, 520, 420, 320].entries()) {
+      simLive.ashers.push(makeColumnAsher(9200 + idx, ay));
+    }
+    scene.sim = simLive;
+    scene.accessibility = {
+      flashEnabled: false,
+      flashIntensity: 0,
+      shakeEnabled: false,
+      shakeIntensity: 0,
+      reducedMotion: false,
+    };
+
+    const observedTiers = new Map<number, { hex: number; wakeLen: number; expectedLen: number }>();
+    for (let step = 0; step < 35; step += 1) {
+      stepSim(simLive, { aimX: tx, aimY: 100, holdFire: step === 0 });
+      const liveSlug = simLive.projectiles.find((p) => p.delivery === 'pierce_slug');
+      if (!liveSlug) continue;
+      const tier = Math.min(3, Math.trunc(liveSlug.piercedCount));
+      // Wait until slug is cleanly past muzzle clamp (fwd >= 180) before sampling tier=0..3
+      if (ty - liveSlug.y < 180 || observedTiers.has(tier)) continue;
+
+      scene.worldGfx = new StrictWebGLSpy();
+      scene.fxGfx = new StrictWebGLSpy();
+      scene.renderWorld(1);
+      expect(scene.fxGfx.strokePathCalls, `real stepSim ridgebreaker tier=${tier}: 0 strokePath`).toBe(0);
+      expect(
+        scene.fxGfx.triangles.every(
+          (t) =>
+            Number.isFinite(t.x0) &&
+            Number.isFinite(t.y0) &&
+            Number.isFinite(t.x1) &&
+            Number.isFinite(t.y1) &&
+            Number.isFinite(t.x2) &&
+            Number.isFinite(t.y2),
+        ),
+        `real stepSim ridgebreaker tier=${tier}: all vertices finite`,
+      ).toBe(true);
+      const expectedHex = expectedOffWakeHex[tier]!;
+      const wakeTri = scene.fxGfx.triangles.find((t) => t.color === expectedHex);
+      expect(
+        wakeTri,
+        `real stepSim ridgebreaker tier=${tier} (live piercedCount=${liveSlug.piercedCount}): paints 0x${expectedHex.toString(16)}`,
+      ).toBeDefined();
+      const expectedLen = (liveSlug.inRedline ? 56 : 46) + (liveSlug.isCrit ? 10 : 0) + tier * 6;
+      const measuredLen = -minAxialOfTris([wakeTri!], liveSlug.x, liveSlug.y, 0, -1);
+      observedTiers.set(tier, { hex: expectedHex, wakeLen: measuredLen, expectedLen });
+      if (observedTiers.size === 4) break;
+    }
+
+    expect(Array.from(observedTiers.keys()).sort((a, b) => a - b), 'real stepSim observed all 4 pierce tiers 0,1,2,3').toEqual([
+      0, 1, 2, 3,
+    ]);
+    for (let tier = 0; tier <= 3; tier += 1) {
+      const sample = observedTiers.get(tier)!;
+      expect(sample.wakeLen, `real stepSim ridgebreaker tier=${tier} exact escalated wakeLen`).toBeCloseTo(
+        sample.expectedLen,
+        3,
+      );
+    }
+    expect(observedTiers.get(1)!.wakeLen - observedTiers.get(0)!.wakeLen).toBeCloseTo(6, 3);
+    expect(observedTiers.get(2)!.wakeLen - observedTiers.get(1)!.wakeLen).toBeCloseTo(6, 3);
+    expect(observedTiers.get(3)!.wakeLen - observedTiers.get(2)!.wakeLen).toBeCloseTo(6, 3);
   });
 });

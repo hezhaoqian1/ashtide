@@ -18,6 +18,8 @@ var Effects = require('./phaser-slim-camera-effects.cjs');
 var Vector2 = require('./phaser-slim-vector2.cjs');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+var EFFECT_KEYS = 'rotateToEffect panEffect zoomEffect shakeEffect flashEffect fadeEffect'.split(' ');
+
 var Camera = new Class({
 
     Extends: BaseCamera,
@@ -57,6 +59,11 @@ var Camera = new Class({
 
     preRender ()
     {
+        if (this._destroyed || this._destroying)
+        {
+            return;
+        }
+
         this.renderList.length = 0;
 
         var width = this.width;
@@ -112,23 +119,25 @@ var Camera = new Class({
 
         matrix.translate(-originX, -originY);
 
-        this.shakeEffect.preRender();
+        if (this.shakeEffect)
+        {
+            this.shakeEffect.preRender();
+        }
     },
 
     resetFX ()
     {
-        this.rotateToEffect.reset();
-        this.panEffect.reset();
-        this.shakeEffect.reset();
-        this.flashEffect.reset();
-        this.fadeEffect.reset();
+        for (var k of EFFECT_KEYS)
+        {
+            if (this[k]) { this[k].reset(); }
+        }
 
         return this;
     },
 
     update (time, delta)
     {
-        if (this.visible)
+        if (this.visible && !this._destroyed && !this._destroying)
         {
             this.rotateToEffect.update(time, delta);
             this.panEffect.update(time, delta);
@@ -141,11 +150,56 @@ var Camera = new Class({
 
     destroy ()
     {
-        this.resetFX();
+        var s = this;
 
-        BaseCamera.prototype.destroy.call(this);
+        if (s._destroyed || s._destroying)
+        {
+            return;
+        }
 
-        this._follow = this.deadzone = null;
+        var g = slimUnsupported.createGuard();
+
+        try
+        {
+            g.run(BaseCamera.prototype.destroy, s);
+
+            s._destroying = true;
+
+            for (var k of EFFECT_KEYS)
+            {
+                var fx = s[k];
+
+                if (fx) { g.run(fx.destroy, fx); }
+            }
+
+            if (s.postFX)
+            {
+                g.run(s.postFX.destroy, s.postFX);
+            }
+
+            if (s.postPipelines)
+            {
+                g.run(s.resetPostPipeline, s, true);
+            }
+
+            if (s.preFX)
+            {
+                g.run(s.preFX.destroy, s.preFX);
+            }
+        }
+        finally
+        {
+            for (var k2 of EFFECT_KEYS)
+            {
+                s[k2] = null;
+            }
+
+            s.postFX = s.preFX = s._follow = s.deadzone = null;
+            s._destroyed = true;
+            s._destroying = false;
+        }
+
+        g.rethrow();
     }
 
 });

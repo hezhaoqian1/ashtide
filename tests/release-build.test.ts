@@ -3261,9 +3261,15 @@ describe('vite.config.ts build hardening & determinism', () => {
         new RegExp(`Display\\.Color\\.${prunedColorMethod}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
       );
     }
-    // [Audit R85 P2 #3 + R132 #3] Pruned HSV accessors h/s/v MUST fail loudly on both read and write while remaining non-enumerable on Color.prototype
-    expect(() => Object.assign({}, SlimColor.prototype)).not.toThrow();
+    // [Audit R85 P2 #3 + R132 #3 + R187-2] Pruned HSV accessors h/s/v MUST fail loudly on both read and write while remaining non-enumerable on Color.prototype (so `for..in` on a Color instance reads all 11 stock-enumerable accessors without triggering pruned h/s/v)
+    expect(() => {
+      for (const k in c) {
+        void (c as Record<string, unknown>)[k];
+      }
+    }).not.toThrow();
     for (const hsvProp of ['h', 's', 'v'] as const) {
+      expect(Object.getOwnPropertyDescriptor(SlimColor.prototype, hsvProp)?.enumerable).toBe(false);
+      expect(Object.keys(SlimColor.prototype)).not.toContain(hsvProp);
       expect(() => c[hsvProp]).toThrow(
         new RegExp(`Display\\.Color\\.${hsvProp}[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
       );
@@ -21898,6 +21904,80 @@ describe('R184 & R154-3 slim regressions & teardown isolation', () => {
     expect(list.sort('z')).toBe(list);
     expect(stableSortCalls).toBe(1);
     expect(list.list).toEqual([{ z: 1 }, { z: 2 }]);
+  });
+
+  it('[R187-2 P1] Color, Geom.Rectangle & DataManager prototype accessors are enumerable & configurable for stock Phaser.Class subclassing parity', () => {
+    const RealClass = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    }) as new (def: Record<string, unknown>) => new (...args: unknown[]) => Record<string, unknown>;
+    const RealRectContains = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/geom/rectangle/Contains.js'), () => {
+      throw new Error('Unexpected Contains require');
+    });
+    const RealGeomConst = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/geom/const.js'), () => {
+      throw new Error('Unexpected GeomConst require');
+    });
+    const SlimColor = loadCjs(PHASER_SLIM_COLOR, (id) => {
+      throw new Error(`Unexpected R187-2 Color require: ${id}`);
+    }) as { prototype: Record<string, unknown> };
+    const SlimRect = loadCjs(PHASER_SLIM_GEOM_RECTANGLE, (id) => {
+      if (id === 'phaser/src/geom/rectangle/Contains.js') return RealRectContains;
+      if (id === 'phaser/src/geom/const.js') return RealGeomConst;
+      throw new Error(`Unexpected R187-2 Rectangle require: ${id}`);
+    }) as { prototype: Record<string, unknown> };
+    const SlimDataManager = loadCjs(PHASER_SLIM_DATA_MANAGER, (id) => {
+      if (id === 'phaser/src/data/events/index.js') return {};
+      if (id === 'phaser/src/scene/events/index.js') return { DESTROY: 'destroy' };
+      throw new Error(`Unexpected R187-2 DataManager require: ${id}`);
+    }) as { prototype: Record<string, unknown> };
+
+    const checks: ReadonlyArray<{
+      readonly label: string;
+      readonly ctor: { prototype: Record<string, unknown> };
+      readonly props: readonly string[];
+      readonly overrideProp: string;
+    }> = [
+      {
+        label: 'Color',
+        ctor: SlimColor,
+        props: ['color', 'color32', 'rgba', 'redGL', 'greenGL', 'blueGL', 'alphaGL', 'red', 'green', 'blue', 'alpha'],
+        overrideProp: 'red',
+      },
+      {
+        label: 'Geom.Rectangle',
+        ctor: SlimRect,
+        props: ['left', 'right', 'top', 'bottom', 'centerX', 'centerY'],
+        overrideProp: 'left',
+      },
+      {
+        label: 'DataManager',
+        ctor: SlimDataManager,
+        props: ['freeze', 'count'],
+        overrideProp: 'freeze',
+      },
+    ];
+
+    for (const check of checks) {
+      for (const prop of check.props) {
+        const desc = Object.getOwnPropertyDescriptor(check.ctor.prototype, prop);
+        expect(desc, `${check.label}.${prop} descriptor`).toBeDefined();
+        expect(desc?.enumerable, `${check.label}.${prop} enumerable`).toBe(true);
+        expect(desc?.configurable, `${check.label}.${prop} configurable`).toBe(true);
+      }
+
+      // Stock Phaser.Class subclassing MUST override accessors without throwing "cannot override final property"
+      expect(() => {
+        const Sub = new RealClass({
+          Extends: check.ctor,
+          [check.overrideProp]: {
+            get(this: Record<string, unknown>) { return this._overrideVal ?? 77; },
+            set(this: Record<string, unknown>, v: unknown) { this._overrideVal = v; },
+          },
+        });
+        const inst = new Sub();
+        inst[check.overrideProp] = 77;
+        expect(inst[check.overrideProp]).toBe(77);
+      }).not.toThrow();
+    }
   });
 });
 
