@@ -30458,12 +30458,22 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
     });
 
     it('[R83-2 / R78-1b] runner/CLI --verify-determinism rejects paired-invalid & timeout runs before PASS/JSON write, and ensureViteServer stamps verified phaserMode', async () => {
-      // 1. Paired timeout without allowTimeout MUST produce verified=false in CLI finalizer (never PASS / verified:true)
+      // 1. Paired timeout without allowNormalTimeout MUST fail closed in buildDeterminismVerificationReport (R98-3),
+      //    and without allowTimeout MUST produce verified=false in CLI finalizer (never PASS / verified:true)
       const timeoutRep = makeSampleRunReport({
         gameplay: { outcome: 'timeout' },
       });
-      const rawDet = buildDeterminismVerificationReport(
+      const rawDetStrict = buildDeterminismVerificationReport(
         { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        timeoutRep,
+        timeoutRep,
+      );
+      expect(rawDetStrict.verified).toBe(false);
+      expect(rawDetStrict.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+      expect(rawDetStrict.mismatches.some((m) => m.field === 'run2.provenance')).toBe(true);
+
+      const rawDet = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal', allowNormalTimeout: true },
         timeoutRep,
         timeoutRep,
       );

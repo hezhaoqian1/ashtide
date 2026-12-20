@@ -1832,6 +1832,24 @@ export function finalizeCliDeterminismVerification(
   };
 }
 
+/**
+ * [R98-3] Builds the option object forwarded from CLI `--verify-determinism` to
+ * `runDeterminismVerification`, propagating explicit own `allowTimeout: true` as
+ * `allowNormalTimeout: true` while keeping normal-mode timeouts fail-closed by default.
+ */
+export function buildCliDeterminismRunOptions(
+  args: Pick<ParsedCliArgs, 'allowTimeout'>,
+  runOptions: Partial<PlaytestRunOptions>,
+): Partial<PlaytestRunOptions> & { readonly allowNormalTimeout: boolean } {
+  const argsRec = isPlainRecord(args) ? args : null;
+  const allowTimeout =
+    argsRec !== null && readOwnRecordProp(argsRec, 'allowTimeout') === true;
+  return {
+    ...runOptions,
+    allowNormalTimeout: allowTimeout,
+  };
+}
+
 function writeJsonReport(outPath: string, data: PlaytestRunReport | DeterminismVerificationReport): void {
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
@@ -1905,7 +1923,9 @@ async function main(): Promise<void> {
   };
 
   if (args.verifyDeterminism) {
-    const rawVerification = await runDeterminismVerification(runOptions);
+    const rawVerification = await runDeterminismVerification(
+      buildCliDeterminismRunOptions(args, runOptions),
+    );
     const {
       report: verification,
       run1Validation: v1,
