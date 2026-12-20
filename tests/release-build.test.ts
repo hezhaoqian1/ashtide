@@ -2343,8 +2343,6 @@ describe('vite.config.ts build hardening & determinism', () => {
     // 4. Execute Phaser Slim Round-3A stubs in VM & verify deps, lifecycle, and fail-loudly guards
     const parsersModule: { exports: Record<string, unknown> } = { exports: {} };
     const parserRequires: string[] = [];
-    const mockCanvasParser = () => 'canvas-parsed';
-    const mockImageParser = () => 'image-parsed';
     const parsersVmCtx = createContext({});
     const parsersFactory = runInContext(
       `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_TEXTURE_PARSERS, 'utf8')}\n})`,
@@ -2354,21 +2352,28 @@ describe('vite.config.ts build hardening & determinism', () => {
       (id: string) => {
         parserRequires.push(id);
         if (id === './phaser-slim-unsupported.cjs') return loadSlimUnsupportedInContext(parsersVmCtx);
-        expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
-        if (id.endsWith('/textures/parsers/Canvas.js')) return mockCanvasParser;
-        if (id.endsWith('/textures/parsers/Image.js')) return mockImageParser;
         throw new Error(`Unexpected require in phaser-slim-texture-parsers.cjs: ${id}`);
       },
       parsersModule,
       parsersModule.exports,
     );
-    expect(parserRequires.sort()).toEqual([
-      './phaser-slim-unsupported.cjs',
-      'phaser/src/textures/parsers/Canvas.js',
-      'phaser/src/textures/parsers/Image.js',
-    ]);
-    expect(parsersModule.exports.Canvas).toBe(mockCanvasParser);
-    expect(parsersModule.exports.Image).toBe(mockImageParser);
+    expect(parserRequires).toEqual(['./phaser-slim-unsupported.cjs']);
+    expect(typeof parsersModule.exports.Canvas).toBe('function');
+    expect(typeof parsersModule.exports.Image).toBe('function');
+    expect(parsersModule.exports.Canvas).toBe(parsersModule.exports.Image);
+    expect((parsersModule.exports.Canvas as (...args: unknown[]) => unknown).length).toBe(2);
+    for (const key of ['Canvas', 'Image'] as const) {
+      const addCalls: unknown[][] = [];
+      const mockTex = {
+        source: [{ width: 32, height: 16 }, { width: 64, height: 48 }],
+        add: (...args: unknown[]) => {
+          addCalls.push(args);
+        },
+      };
+      const ret = (parsersModule.exports[key] as (t: unknown, idx: number) => unknown)(mockTex, 1);
+      expect(ret).toBe(mockTex);
+      expect(addCalls).toEqual([['__BASE', 1, 0, 0, 64, 48]]);
+    }
     for (const prunedParser of [
       'AtlasXML',
       'JSONArray',
