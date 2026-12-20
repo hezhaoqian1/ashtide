@@ -4495,6 +4495,58 @@ function emitRadialRibbonFast(
 // Batch 1 World Deployables Renderer (#55 Shoulder Autocannon, #56 Arc Pylon)
 // ---------------------------------------------------------------------------
 
+interface MutableThermalSinkTowerOptions {
+  x: number;
+  y: number;
+  radiusPx: number;
+  auraRadiusPx: number;
+  remainingRatio: number;
+  pulseRatio: number | undefined;
+  timeSec: number | undefined;
+  flashEnabled: boolean;
+  flashIntensity: number;
+  reducedMotion: boolean | undefined;
+}
+
+const THERMAL_SINK_DRAW_SCRATCH: MutableThermalSinkTowerOptions = {
+  x: 0,
+  y: 0,
+  radiusPx: 0,
+  auraRadiusPx: 0,
+  remainingRatio: 1,
+  pulseRatio: 0,
+  timeSec: 0,
+  flashEnabled: false,
+  flashIntensity: 0,
+  reducedMotion: undefined,
+};
+
+interface MutableGravityBarricadeUnitOptions {
+  x: number;
+  y: number;
+  radiusPx: number;
+  side: -1 | 1;
+  hpRatio: number;
+  funnelRadiusPx: number;
+  timeSec: number | undefined;
+  flashEnabled: boolean;
+  flashIntensity: number;
+  reducedMotion: boolean | undefined;
+}
+
+const GRAVITY_BARRICADE_DRAW_SCRATCH: MutableGravityBarricadeUnitOptions = {
+  x: 0,
+  y: 0,
+  radiusPx: 0,
+  side: 1,
+  hpRatio: 1,
+  funnelRadiusPx: 0,
+  timeSec: 0,
+  flashEnabled: false,
+  flashIntensity: 0,
+  reducedMotion: undefined,
+};
+
 export function drawWorldDeployable(
   g: ProceduralGraphicsLike,
   dep: WorldDeployableDrawInput,
@@ -4914,18 +4966,17 @@ export function drawWorldDeployable(
       dep.actionCooldownTicks !== undefined && Number.isFinite(dep.actionCooldownTicks)
         ? clamp01(1 - dep.actionCooldownTicks / 15)
         : 0;
-    drawThermalSinkTower(g, {
-      x: dep.x,
-      y: dep.y,
-      radiusPx: r,
-      auraRadiusPx: auraR,
-      remainingRatio: lifeRatio,
-      pulseRatio,
-      timeSec,
-      flashEnabled: opts.flashEnabled,
-      flashIntensity: opts.flashIntensity,
-      reducedMotion: opts.reducedMotion,
-    });
+    THERMAL_SINK_DRAW_SCRATCH.x = dep.x;
+    THERMAL_SINK_DRAW_SCRATCH.y = dep.y;
+    THERMAL_SINK_DRAW_SCRATCH.radiusPx = r;
+    THERMAL_SINK_DRAW_SCRATCH.auraRadiusPx = auraR;
+    THERMAL_SINK_DRAW_SCRATCH.remainingRatio = lifeRatio;
+    THERMAL_SINK_DRAW_SCRATCH.pulseRatio = pulseRatio;
+    THERMAL_SINK_DRAW_SCRATCH.timeSec = timeSec;
+    THERMAL_SINK_DRAW_SCRATCH.flashEnabled = opts.flashEnabled;
+    THERMAL_SINK_DRAW_SCRATCH.flashIntensity = opts.flashIntensity;
+    THERMAL_SINK_DRAW_SCRATCH.reducedMotion = opts.reducedMotion;
+    drawThermalSinkTower(g, THERMAL_SINK_DRAW_SCRATCH);
     return;
   }
 
@@ -4936,18 +4987,17 @@ export function drawWorldDeployable(
       dep.auraRadiusPx !== undefined && Number.isFinite(dep.auraRadiusPx) && dep.auraRadiusPx > 0
         ? dep.auraRadiusPx
         : 150 * 0.75;
-    drawGravityBarricadeUnit(g, {
-      x: dep.x,
-      y: dep.y,
-      radiusPx: r,
-      side: dep.side < 0 ? -1 : 1,
-      hpRatio: clamp01(hp / maxHp),
-      funnelRadiusPx: funnelR,
-      timeSec,
-      flashEnabled: opts.flashEnabled,
-      flashIntensity: opts.flashIntensity,
-      reducedMotion: opts.reducedMotion,
-    });
+    GRAVITY_BARRICADE_DRAW_SCRATCH.x = dep.x;
+    GRAVITY_BARRICADE_DRAW_SCRATCH.y = dep.y;
+    GRAVITY_BARRICADE_DRAW_SCRATCH.radiusPx = r;
+    GRAVITY_BARRICADE_DRAW_SCRATCH.side = dep.side < 0 ? -1 : 1;
+    GRAVITY_BARRICADE_DRAW_SCRATCH.hpRatio = clamp01(hp / maxHp);
+    GRAVITY_BARRICADE_DRAW_SCRATCH.funnelRadiusPx = funnelR;
+    GRAVITY_BARRICADE_DRAW_SCRATCH.timeSec = timeSec;
+    GRAVITY_BARRICADE_DRAW_SCRATCH.flashEnabled = opts.flashEnabled;
+    GRAVITY_BARRICADE_DRAW_SCRATCH.flashIntensity = opts.flashIntensity;
+    GRAVITY_BARRICADE_DRAW_SCRATCH.reducedMotion = opts.reducedMotion;
+    drawGravityBarricadeUnit(g, GRAVITY_BARRICADE_DRAW_SCRATCH);
     return;
   }
 
