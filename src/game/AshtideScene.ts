@@ -25812,6 +25812,7 @@ export class AshtideScene extends Phaser.Scene {
     if (
       p.isDeployableShot !== true &&
       p.bouncedCount === 0 &&
+      p.hasWallBounced !== true &&
       (p.delivery === 'escalating_lance' ||
         p.delivery === 'pierce_slug' ||
         p.delivery === 'rapid_stream' ||
@@ -26939,7 +26940,8 @@ export class AshtideScene extends Phaser.Scene {
     let hasExplicitFireRedline = false;
     let hasRedlineFireThisTick = false;
     let hasOverheatBlastThisTick = false;
-    let firstOverheatEnterIdx = -1;
+    let firstOverheatIdx = -1;
+    let firstOverheatEntered = false;
     let overheatBlastMinIdx = -1;
     let overheatBlastMaxIdx = -1;
     let lastSectionBoundaryIdx = -1;
@@ -26999,10 +27001,12 @@ export class AshtideScene extends Phaser.Scene {
         this.recordPrePierceBlockShieldsInBand(ev0.y, ev0.radius + 30);
         lastSectionBoundaryIdx = i;
       } else if (ev0?.type === 'overheat') {
-        if (ev0.entered && firstOverheatEnterIdx < 0) {
-          firstOverheatEnterIdx = i;
+        const entered = ev0.entered === true;
+        if (firstOverheatIdx < 0) {
+          firstOverheatIdx = i;
+          firstOverheatEntered = entered;
         }
-        if (ev0.entered || i === 0 || events[i - 1]?.type !== 'kill') {
+        if (entered || i === 0 || events[i - 1]?.type !== 'kill') {
           lastSectionBoundaryIdx = i;
         }
       } else if (ev0?.type === 'mortar_detonate') {
@@ -28034,6 +28038,12 @@ export class AshtideScene extends Phaser.Scene {
     let ashencrownEscortBacklashBossId2 = -1;
     let bossDeathBrightOpenedThisBatch = false;
     this.bdDefer = hasBossKillInBatch ? 1 : 0;
+    let overheatedAtEvent =
+      overheatedBeforeTick !== undefined
+        ? overheatedBeforeTick === true
+        : firstOverheatIdx >= 0
+          ? !firstOverheatEntered
+          : this.sim.turret.overheated === true;
     try {
       for (let i = 0; i < events.length; i += 1) {
       const ev = events[i]!;
@@ -28063,10 +28073,7 @@ export class AshtideScene extends Phaser.Scene {
           this.muzzleFlash.remainingMs = 52;
           this.muzzleFlash.totalMs = 52;
           this.muzzleFlashShotSeq = (this.muzzleFlashShotSeq + 1) & 0x7fffffff;
-          const overheatedAtFire =
-            overheatedBeforeTick !== undefined
-              ? turretOverheatedForHeatSpike
-              : turret.overheated && !(firstOverheatEnterIdx > i);
+          const overheatedAtFire = overheatedAtEvent;
           this.muzzleFlash.inRedline =
             typeof ev.inRedline === 'boolean'
               ? ev.inRedline
@@ -29139,8 +29146,10 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'overheat': {
-          turretOverheatedForHeatSpike = ev.entered;
-          if (ev.entered) {
+          const entered = ev.entered === true;
+          turretOverheatedForHeatSpike = entered;
+          overheatedAtEvent = entered;
+          if (entered) {
             this.funnelTideOverheats += 1;
             this.onboardingFunnel.recordOverheat(this.sessionFunnelElapsedMs);
             enteredOverheatThisTick = true;
@@ -33538,7 +33547,12 @@ export class AshtideScene extends Phaser.Scene {
       !hasSuppressedHits &&
       !hasSuppressedBossAbilities
     ) {
-      this.soundEngine.consumeSimEvents(events);
+      const rm = this.sim?.turret?.redlineMaxRatio;
+      if (typeof rm === 'number' && Number.isFinite(rm) && rm > 0.9) {
+        this.soundEngine.consumeSimEvents(events, rm);
+      } else {
+        this.soundEngine.consumeSimEvents(events);
+      }
       return;
     }
     // Suppress simultaneous tide_start chime on card pick, avoid double-triggering upgrade_picked & charge_interrupt SFX,
@@ -33606,7 +33620,12 @@ export class AshtideScene extends Phaser.Scene {
     suppressedTurretHits.length = 0;
     suppressedHits.length = 0;
     suppressedBossAbilities.length = 0;
-    this.soundEngine.consumeSimEvents(filtered);
+    const rmFiltered = this.sim?.turret?.redlineMaxRatio;
+    if (typeof rmFiltered === 'number' && Number.isFinite(rmFiltered) && rmFiltered > 0.9) {
+      this.soundEngine.consumeSimEvents(filtered, rmFiltered);
+    } else {
+      this.soundEngine.consumeSimEvents(filtered);
+    }
   }
 
   private resolveBossStaggerRatio(asher: Asher): number {
@@ -40170,7 +40189,7 @@ export class AshtideScene extends Phaser.Scene {
         let renderPx = px;
         let renderPy = py;
         let tailLen = fullTailLen;
-        if (!isDeployableShot && !isBounced) {
+        if (!isDeployableShot && p.bouncedCount === 0 && p.hasWallBounced !== true) {
           const turret = this.sim?.turret;
           if (
             turret !== undefined &&

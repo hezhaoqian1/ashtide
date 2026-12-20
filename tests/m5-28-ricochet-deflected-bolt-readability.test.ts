@@ -1758,6 +1758,42 @@ describe('[M5-28] Ricochet & Wall-Bankshot Deflected-Bolt Visual Readability', (
         scene.fxGfx.triangles.some((t) => t.color === 0x68c4e4),
         'rapid_stream fast-batch bouncedCount=0.5 does NOT trigger deflected cyan',
       ).toBe(false);
+
+      // [Audit R50-3 P2] Muzzle-clearance projection guard parity between fillDeliveryProjScratch & rapid_stream fast-batch:
+      // #28 wall-banked (bouncedCount=0, hasWallBounced=true) inside near-barrel band MUST skip forward projection & tail clamp!
+      const nearSlug: Projectile = {
+        id: 92891,
+        x: 270,
+        y: 860 - 36,
+        prevX: 270,
+        prevY: 860 - 20,
+        vx: 0,
+        vy: -920,
+        radius: 5,
+        damage: 45,
+        baseDamage: 45,
+        isCrit: false,
+        inRedline: false,
+        delivery: 'pierce_slug',
+        weaponId: 'ridgebreaker',
+        pierceLeft: 1,
+        piercedCount: 0,
+        bouncedCount: 0,
+        bouncesLeft: 0,
+        hitIds: [],
+        hasWallBounced: true,
+        traveledDist: 420,
+        maxRange: 900,
+        lifeTicks: 30,
+      };
+      const snapBanked = scene.fillDeliveryProjScratch(nearSlug, nearSlug.x, nearSlug.y, false);
+      expect(snapBanked.y, 'R50-3 fillDeliveryProjScratch skips muzzle projection when hasWallBounced=true').toBe(860 - 36);
+      expect(snapBanked.muzzleTailClampDist, 'R50-3 fillDeliveryProjScratch skips tail clamp when hasWallBounced=true').toBeUndefined();
+
+      // Unbanked normal birth slug (bouncedCount=0, hasWallBounced=false) still receives muzzle-clearance projection & tail clamp
+      const snapNormal = scene.fillDeliveryProjScratch({ ...nearSlug, hasWallBounced: false }, nearSlug.x, nearSlug.y, false);
+      expect(snapNormal.y, 'R50-3 normal birth slug still projects forward past muzzle').toBeLessThan(860 - 36);
+      expect(snapNormal.muzzleTailClampDist, 'R50-3 normal birth slug still gets muzzleTailClampDist').toBeDefined();
     }
   });
 });
