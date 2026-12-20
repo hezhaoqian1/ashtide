@@ -1003,6 +1003,24 @@ function makeSampleRunReport(overrides?: {
     ...overrides?.environment?.viewport,
   };
   const { viewport: _viewportOverride, ...envRest } = overrides?.environment ?? {};
+  const defaultDeathContext: PlaytestRunReport['gameplay']['deathContext'] =
+    effectiveOutcome === 'defeat'
+      ? {
+          tick: defaultFinalTickForTimeline,
+          tide: defaultFinalTideForTimeline,
+          turretOverheated: false,
+          turretHeatRatio: 0.45,
+          throttleTier: 1,
+          activeAsherCount: 0,
+          reserveCount: 0,
+          activeByKind: {},
+          nearDefenseLineTop5: [],
+          bossAlive: false,
+          bossDisplayName: null,
+          bossFormIndex: 0,
+          bossHpRatio: null,
+        }
+      : null;
   const gameplay: PlaytestRunReport['gameplay'] = {
     outcome: effectiveOutcome,
     turretId,
@@ -1047,7 +1065,7 @@ function makeSampleRunReport(overrides?: {
       overrides.gameplay.bossEncounters.length > 0,
     bossDisplayName: null,
     bossEncounters: [],
-    deathContext: null,
+    deathContext: defaultDeathContext,
     damageOverlapsPeak: 0,
     consoleErrorCount: 0,
     metaLoadStatus: 'ok',
@@ -9511,8 +9529,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(compareDeterminism(makeWithGameplay({ deathContext: null }), makeWithGameplay({ deathContext: null }))).toEqual([]);
       expect(
         compareDeterminism(
-          makeWithGameplay({ outcome: 'defeat', finalHp: 0, deathContext: validDeathCtx }),
-          makeWithGameplay({ outcome: 'defeat', finalHp: 0, deathContext: { ...validDeathCtx, activeByKind: { ...validDeathCtx.activeByKind }, nearDefenseLineTop5: [{ ...validDeathCtx.nearDefenseLineTop5[0]! }] } }),
+          makeWithGameplay({ outcome: 'defeat', finalTide: 8, finalHp: 0, seenAshlingKinds: { 'ash-dragger': 12, 'cinder-dart': 6 }, deathContext: validDeathCtx }),
+          makeWithGameplay({ outcome: 'defeat', finalTide: 8, finalHp: 0, seenAshlingKinds: { 'ash-dragger': 12, 'cinder-dart': 6 }, deathContext: { ...validDeathCtx, activeByKind: { ...validDeathCtx.activeByKind }, nearDefenseLineTop5: [{ ...validDeathCtx.nearDefenseLineTop5[0]! }] } }),
         ),
       ).toEqual([]);
 
@@ -32039,8 +32057,10 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       const cleanDefeat = makeR85Report({
         gameplay: {
           outcome: 'defeat',
+          finalTide: 8,
           finalHp: 0,
           maxHp: 120,
+          seenAshlingKinds: { 'ash-dragger': 12, 'cinder-dart': 6 },
           deathContext: validDeathCtx,
           bossEncountered: true,
           bossDisplayName: '铁脊执潮者',
@@ -34584,8 +34604,10 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       const validDefeat = makeR90Report({
         gameplay: {
           outcome: 'defeat',
+          finalTide: 8,
           finalHp: 0,
           maxHp: 120,
+          seenAshlingKinds: { 'ash-dragger': 12, 'cinder-dart': 6 },
           deathContext: validDeathCtx,
         },
       });
@@ -34632,16 +34654,18 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       const defeatBossDeadOverheat = makeR90Report({
         gameplay: {
           outcome: 'defeat',
+          finalTide: 8,
           finalHp: 0,
           maxHp: 120,
+          seenAshlingKinds: { 'ash-dragger': 12, 'cinder-dart': 6 },
           deathContext: {
             ...validDeathCtx,
             turretOverheated: true,
             turretHeatRatio: 1.05,
             throttleTier: 3,
-            activeAsherCount: 0,
+            activeAsherCount: 1,
             reserveCount: 0,
-            activeByKind: {},
+            activeByKind: { 'ash-dragger': 1 },
             nearDefenseLineTop5: [
               { kind: 'ash-dragger', simX: 220.5, simY: -12.5, hp: 0, shield: 0 },
             ],
@@ -34655,13 +34679,24 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       const defeatBossAliveWithRatio = makeR90Report({
         gameplay: {
           outcome: 'defeat',
+          finalTide: 5,
           finalHp: 0,
           maxHp: 120,
+          seenAshlingKinds: { 'ash-dragger': 12, 'cinder-dart': 6 },
           bossEncountered: true,
           bossDisplayName: '铁脊执潮者',
-          bossEncounters: [validBossEncounter],
+          bossEncounters: [
+            {
+              ...validBossEncounter,
+              tide: 5,
+              defeated: false,
+              defeatedTick: null,
+              minHpRatio: 0.65,
+            },
+          ],
           deathContext: {
             ...validDeathCtx,
+            tide: 5,
             bossAlive: true,
             bossDisplayName: '铁脊执潮者',
             bossFormIndex: 2,
@@ -34672,13 +34707,25 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       const defeatBossAliveNullRatio = makeR90Report({
         gameplay: {
           outcome: 'defeat',
+          finalTide: 5,
           finalHp: 0,
           maxHp: 120,
+          seenAshlingKinds: { 'ash-dragger': 12, 'cinder-dart': 6 },
           bossEncountered: true,
           bossDisplayName: '执潮者',
-          bossEncounters: [{ ...validBossEncounter, displayName: '执潮者' }],
+          bossEncounters: [
+            {
+              ...validBossEncounter,
+              tide: 5,
+              displayName: '执潮者',
+              defeated: false,
+              defeatedTick: null,
+              minHpRatio: 0.5,
+            },
+          ],
           deathContext: {
             ...validDeathCtx,
+            tide: 5,
             bossAlive: true,
             bossDisplayName: '执潮者',
             bossFormIndex: 1,
@@ -35766,6 +35813,7 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           finalTick: 9822,
           finalHp: 0,
           maxHp: 120,
+          seenAshlingKinds: { 'ash-dragger': 12, 'cinder-dart': 6 },
           bossEncountered: true,
           bossDisplayName: '执潮者 · 铁脊',
           bossEncounters: [validBossEnc],
@@ -38081,6 +38129,816 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
         }
       } finally {
         rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('[Stats Wave S2D-2A] R100-4 Boss/DeathContext 5-Hole Closure & R100-5 Dumb T10+ DifficultyGate Missing-Timeline Fail-Closed', () => {
+    const t5BossDefeated: PlaytestRunReport['gameplay']['bossEncounters'][number] = {
+      tide: 5,
+      displayName: '执潮者 · 铁脊',
+      firstSeenTick: 4900,
+      defeatedTick: 7060,
+      defeated: true,
+      minHpRatio: 0,
+      maxFormSeen: 3,
+    };
+
+    const t10BossUndefeated: PlaytestRunReport['gameplay']['bossEncounters'][number] = {
+      tide: 10,
+      displayName: '执潮者 · 灰幕',
+      firstSeenTick: 13800,
+      defeatedTick: null,
+      defeated: false,
+      minHpRatio: 0.45,
+      maxFormSeen: 2,
+    };
+
+    const makeContiguousTimeline = (
+      upToTide: number,
+      losses: Readonly<Record<number, number>> = {},
+      totalCombatFrames = 28000,
+      finalHp = 0,
+      maxHp = 120,
+    ): PlaytestRunReport['gameplay']['tideTimeline'] => {
+      let runningHp = maxHp;
+      return Array.from({ length: upToTide }, (_, idx) => {
+        const tide = idx + 1;
+        const loss = losses[tide] ?? 0;
+        const hpStart = runningHp;
+        const hpEnd = idx === upToTide - 1 ? finalHp : Math.max(0, runningHp - loss);
+        runningHp = hpEnd;
+        const isFirst = idx === 0;
+        return {
+          tide,
+          startTick: idx * 1000 + 1,
+          endTick: (idx + 1) * 1000,
+          hpStart,
+          hpEnd,
+          hpLost: Math.max(loss, Math.max(0, hpStart - hpEnd)),
+          killsInTide: isFirst ? 500 : 0,
+          overheatsInTide: 0,
+          peakConcurrent: isFirst ? 12 : 0,
+          combatFrames: isFirst ? totalCombatFrames : 0,
+          redlineFrames: 0,
+          overheatedFrames: 0,
+          throttleTierFrames: isFirst
+            ? ([0, totalCombatFrames, 0, 0] as const)
+            : ([0, 0, 0, 0] as const),
+        };
+      });
+    };
+
+    const baseDefeatCtx: NonNullable<PlaytestRunReport['gameplay']['deathContext']> = {
+      tick: 9822,
+      tide: 7,
+      turretOverheated: false,
+      turretHeatRatio: 0.42,
+      throttleTier: 1,
+      activeAsherCount: 12,
+      reserveCount: 3,
+      activeByKind: { 'ash-dragger': 8, 'cinder-dart': 4 },
+      nearDefenseLineTop5: [
+        { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+        { kind: 'cinder-dart', simX: 290, simY: 760, hp: 15, shield: 5 },
+      ],
+      bossAlive: false,
+      bossDisplayName: null,
+      bossFormIndex: 0,
+      bossHpRatio: null,
+    };
+
+    const makeR100DefeatReport = (overrides?: {
+      readonly gameplay?: Partial<PlaytestRunReport['gameplay']>;
+      readonly difficultyGate?: PlaytestRunReport['difficultyGate'];
+    }): PlaytestRunReport => {
+      const base = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 7,
+          finalTick: 9822,
+          finalHp: 0,
+          maxHp: 120,
+          seenAshlingKinds: { 'ash-dragger': 20, 'cinder-dart': 10 },
+          bossEncountered: true,
+          bossDisplayName: '执潮者 · 铁脊',
+          bossEncounters: [t5BossDefeated],
+          deathContext: baseDefeatCtx,
+          ...overrides?.gameplay,
+        },
+      });
+      return overrides?.difficultyGate !== undefined
+        ? { ...base, difficultyGate: overrides.difficultyGate }
+        : base;
+    };
+
+    it('[R100-4] closes all 5 fail-open holes in validateBossAndDeathContextIntegrity, validateCoreSingleRunProvenance, validateRunReport, and compareDeterminism', () => {
+      // Positive controls: authentic defeat (T7), boss-alive defeat (T10), multi-encounter earlier bossDisplayName, and victory (T20)
+      const cleanDefeat = makeR100DefeatReport();
+      expect(validateBossAndDeathContextIntegrity(cleanDefeat, 'R100-CleanDefeat')).toEqual([]);
+      expect(validateCoreSingleRunProvenance(cleanDefeat, 'R100-CleanDefeat')).toEqual([]);
+      expect(validateRunProvenance(cleanDefeat, 'R100-CleanDefeat')).toEqual([]);
+      expect(validateRunReport('R100-CleanDefeat', cleanDefeat).ok).toBe(true);
+      expect(compareDeterminism(cleanDefeat, cleanDefeat)).toEqual([]);
+
+      const cleanBossAliveDefeat = makeR100DefeatReport({
+        gameplay: {
+          finalTide: 10,
+          finalTick: 15000,
+          bossEncountered: true,
+          bossDisplayName: '执潮者 · 灰幕',
+          bossEncounters: [t5BossDefeated, t10BossUndefeated],
+          deathContext: {
+            ...baseDefeatCtx,
+            tick: 15000,
+            tide: 10,
+            bossAlive: true,
+            bossDisplayName: '执潮者 · 灰幕',
+            bossFormIndex: 2,
+            bossHpRatio: 0.45,
+          },
+        },
+      });
+      expect(validateBossAndDeathContextIntegrity(cleanBossAliveDefeat, 'R100-BossAliveOk')).toEqual([]);
+      expect(validateCoreSingleRunProvenance(cleanBossAliveDefeat, 'R100-BossAliveOk')).toEqual([]);
+      expect(validateRunReport('R100-BossAliveOk', cleanBossAliveDefeat).ok).toBe(true);
+      expect(compareDeterminism(cleanBossAliveDefeat, cleanBossAliveDefeat)).toEqual([]);
+
+      // Multi-encounter report where gameplay.bossDisplayName retains an earlier encounter's specific title (matching browser-harness)
+      const earlierNameMultiEnc = makeR100DefeatReport({
+        gameplay: {
+          finalTide: 10,
+          finalTick: 15000,
+          bossEncountered: true,
+          bossDisplayName: '执潮者 · 铁脊',
+          bossEncounters: [t5BossDefeated, t10BossUndefeated],
+          deathContext: {
+            ...baseDefeatCtx,
+            tick: 15000,
+            tide: 10,
+            bossAlive: true,
+            bossDisplayName: '执潮者 · 灰幕',
+            bossFormIndex: 2,
+            bossHpRatio: 0.45,
+          },
+        },
+      });
+      expect(validateBossAndDeathContextIntegrity(earlierNameMultiEnc, 'R100-EarlierNameOk')).toEqual([]);
+
+      // Hole 1: Defeat with deathContext: null MUST fail standalone, core, provenance, report, and determinism!
+      const nullDeathDefeat = makeR100DefeatReport({
+        gameplay: { deathContext: null },
+      });
+      expect(
+        validateBossAndDeathContextIntegrity(nullDeathDefeat, 'R100-4-Hole1').some((e) =>
+          e.includes('gameplay.deathContext=null'),
+        ),
+        '[R100-4 Hole 1] standalone validateBossAndDeathContextIntegrity must default requireDeathContextOnDefeat=true',
+      ).toBe(true);
+      expect(
+        validateCoreSingleRunProvenance(nullDeathDefeat, 'R100-4-Hole1').some((e) =>
+          e.includes('gameplay.deathContext=null'),
+        ),
+        '[R100-4 Hole 1] validateCoreSingleRunProvenance must reject defeat with deathContext=null',
+      ).toBe(true);
+      expect(validateRunReport('R100-4-Hole1', nullDeathDefeat).ok).toBe(false);
+
+      // Hole 2: bossDisplayName uncoupled from bossEncounters
+      const uncoupledBossName = makeR100DefeatReport({
+        gameplay: {
+          bossEncountered: true,
+          bossDisplayName: '执潮者 · 伪造名',
+          bossEncounters: [t5BossDefeated],
+        },
+      });
+      const nonNullNameEmptyEncounters = makeR100DefeatReport({
+        gameplay: {
+          bossEncountered: false,
+          bossDisplayName: '执潮者 · 铁脊',
+          bossEncounters: [],
+        },
+      });
+      const nullNameWithEncounters = makeR100DefeatReport({
+        gameplay: {
+          bossEncountered: true,
+          bossDisplayName: null,
+          bossEncounters: [t5BossDefeated],
+        },
+      });
+
+      // Hole 3: bossEncounters defeated/minHpRatio, victory undefeated, past-tide undefeated, tick monotonicity
+      const defeatedNonZeroMinHp = makeR100DefeatReport({
+        gameplay: {
+          bossEncounters: [{ ...t5BossDefeated, defeated: true, minHpRatio: 0.95 }],
+        },
+      });
+      const victoryUndefeatedBoss = makeSampleRunReport({
+        gameplay: {
+          outcome: 'victory',
+          finalTide: 20,
+          finalTick: 32000,
+          bossEncountered: true,
+          bossDisplayName: '执潮者 · 终烬',
+          bossEncounters: [
+            t5BossDefeated,
+            {
+              tide: 20,
+              displayName: '执潮者 · 终烬',
+              firstSeenTick: 28000,
+              defeatedTick: null,
+              defeated: false,
+              minHpRatio: 0.2,
+              maxFormSeen: 3,
+            },
+          ],
+          deathContext: null,
+        },
+      });
+      const pastTideUndefeated = makeR100DefeatReport({
+        gameplay: {
+          finalTide: 12,
+          finalTick: 16000,
+          bossEncounters: [
+            {
+              ...t5BossDefeated,
+              tide: 5,
+              defeated: false,
+              defeatedTick: null,
+              minHpRatio: 0.3,
+            },
+          ],
+          deathContext: { ...baseDefeatCtx, tick: 16000, tide: 12 },
+        },
+      });
+      const nonMonotonicBossTicks = makeR100DefeatReport({
+        gameplay: {
+          finalTide: 10,
+          finalTick: 15000,
+          bossDisplayName: '执潮者 · 灰幕',
+          bossEncounters: [
+            t5BossDefeated, // firstSeenTick: 4900, defeatedTick: 7060
+            {
+              ...t10BossUndefeated,
+              firstSeenTick: 6500, // BEFORE T5 Boss was defeated at 7060!
+            },
+          ],
+          deathContext: {
+            ...baseDefeatCtx,
+            tick: 15000,
+            tide: 10,
+            bossAlive: true,
+            bossDisplayName: '执潮者 · 灰幕',
+            bossFormIndex: 2,
+            bossHpRatio: 0.45,
+          },
+        },
+      });
+
+      // Hole 4: deathContext.tide === finalTide & bossAlive/bossFormIndex/bossDisplayName consistency
+      const staleDeathTide = makeR100DefeatReport({
+        gameplay: {
+          finalTide: 12,
+          finalTick: 16000,
+          deathContext: { ...baseDefeatCtx, tick: 16000, tide: 1 },
+        },
+      });
+      const bossAliveZeroForm = makeR100DefeatReport({
+        gameplay: {
+          finalTide: 10,
+          finalTick: 15000,
+          bossDisplayName: '执潮者 · 灰幕',
+          bossEncounters: [t5BossDefeated, t10BossUndefeated],
+          deathContext: {
+            ...baseDefeatCtx,
+            tick: 15000,
+            tide: 10,
+            bossAlive: true,
+            bossDisplayName: '执潮者 · 灰幕',
+            bossFormIndex: 0,
+            bossHpRatio: 0.45,
+          },
+        },
+      });
+      const bossAliveNoUndefeatedAtFinalTide = makeR100DefeatReport({
+        gameplay: {
+          finalTide: 7,
+          finalTick: 9822,
+          bossDisplayName: '执潮者 · 铁脊',
+          bossEncounters: [t5BossDefeated],
+          deathContext: {
+            ...baseDefeatCtx,
+            tick: 9822,
+            tide: 7,
+            bossAlive: true,
+            bossDisplayName: '执潮者 · 铁脊',
+            bossFormIndex: 2,
+            bossHpRatio: 0.5,
+          },
+        },
+      });
+      const bossAliveWrongNameAtFinalTide = makeR100DefeatReport({
+        gameplay: {
+          finalTide: 10,
+          finalTick: 15000,
+          bossDisplayName: '执潮者 · 灰幕',
+          bossEncounters: [t5BossDefeated, t10BossUndefeated],
+          deathContext: {
+            ...baseDefeatCtx,
+            tick: 15000,
+            tide: 10,
+            bossAlive: true,
+            bossDisplayName: '执潮者 · 铁脊',
+            bossFormIndex: 2,
+            bossHpRatio: 0.45,
+          },
+        },
+      });
+      const bossDeadNonNullHp = makeR100DefeatReport({
+        gameplay: {
+          deathContext: {
+            ...baseDefeatCtx,
+            bossAlive: false,
+            bossFormIndex: 0,
+            bossDisplayName: null,
+            bossHpRatio: 0.5,
+          },
+        },
+      });
+
+      // Hole 5: Ghost nearDefenseLineTop5 kinds & activeByKind vs seenAshlingKinds
+      const ghostTop5MissingKind = makeR100DefeatReport({
+        gameplay: {
+          deathContext: {
+            ...baseDefeatCtx,
+            activeAsherCount: 4,
+            activeByKind: { 'ash-dragger': 4 },
+            nearDefenseLineTop5: [
+              { kind: 'ghost-stalker', simX: 250, simY: 780, hp: 20, shield: 0 },
+            ],
+          },
+        },
+      });
+      const ghostTop5ExceedsPerKindCount = makeR100DefeatReport({
+        gameplay: {
+          deathContext: {
+            ...baseDefeatCtx,
+            activeAsherCount: 4,
+            activeByKind: { 'ash-dragger': 1, 'cinder-dart': 3 },
+            nearDefenseLineTop5: [
+              { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+              { kind: 'ash-dragger', simX: 260, simY: 770, hp: 18, shield: 0 },
+            ],
+          },
+        },
+      });
+      const ghostActiveKindNotInSeen = makeR100DefeatReport({
+        gameplay: {
+          seenAshlingKinds: { 'ash-dragger': 20 },
+          deathContext: {
+            ...baseDefeatCtx,
+            activeAsherCount: 4,
+            activeByKind: { 'ash-dragger': 2, 'ghost-stalker': 2 },
+            nearDefenseLineTop5: [
+              { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+            ],
+          },
+        },
+      });
+      const activeKindExceedsSeenCount = makeR100DefeatReport({
+        gameplay: {
+          seenAshlingKinds: { 'ash-dragger': 3 },
+          deathContext: {
+            ...baseDefeatCtx,
+            activeAsherCount: 5,
+            activeByKind: { 'ash-dragger': 5 },
+            nearDefenseLineTop5: [
+              { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+            ],
+          },
+        },
+      });
+
+      const holeCases: readonly [string, PlaytestRunReport, string][] = [
+        ['H2-uncoupled-bossDisplayName', uncoupledBossName, 'bossDisplayName'],
+        ['H2-nonnull-name-empty-encounters', nonNullNameEmptyEncounters, 'bossDisplayName'],
+        ['H2-null-name-with-encounters', nullNameWithEncounters, 'bossDisplayName'],
+        ['H3-defeated-nonzero-minHpRatio', defeatedNonZeroMinHp, 'minHpRatio'],
+        ['H3-victory-undefeated-boss', victoryUndefeatedBoss, 'defeated'],
+        ['H3-past-tide-undefeated-boss', pastTideUndefeated, 'defeated'],
+        ['H3-nonmonotonic-boss-ticks', nonMonotonicBossTicks, 'firstSeenTick'],
+        ['H4-stale-deathContext-tide', staleDeathTide, 'deathContext.tide'],
+        ['H4-bossAlive-zero-formIndex', bossAliveZeroForm, 'bossFormIndex'],
+        ['H4-bossAlive-no-undefeated-at-finalTide', bossAliveNoUndefeatedAtFinalTide, 'bossAlive'],
+        ['H4-bossAlive-wrong-name-at-finalTide', bossAliveWrongNameAtFinalTide, 'bossDisplayName'],
+        ['H4-bossDead-nonnull-hpRatio', bossDeadNonNullHp, 'bossHpRatio'],
+        ['H5-ghost-top5-missing-kind', ghostTop5MissingKind, 'nearDefenseLineTop5'],
+        ['H5-ghost-top5-exceeds-per-kind-count', ghostTop5ExceedsPerKindCount, 'nearDefenseLineTop5'],
+        ['H5-ghost-activeByKind-not-in-seen', ghostActiveKindNotInSeen, 'seenAshlingKinds'],
+        ['H5-activeByKind-exceeds-seen-count', activeKindExceedsSeenCount, 'seenAshlingKinds'],
+      ];
+
+      for (const [label, badRep, expectedFragment] of holeCases) {
+        const directIssues = validateBossAndDeathContextIntegrity(badRep, label);
+        expect(
+          directIssues.some((e) => e.includes(expectedFragment)),
+          `[R100-4] validateBossAndDeathContextIntegrity(${label}) must cite ${expectedFragment} (got: ${directIssues.join(' | ')})`,
+        ).toBe(true);
+        const coreIssues = validateCoreSingleRunProvenance(badRep, label);
+        expect(
+          coreIssues.some((e) => e.includes(expectedFragment)),
+          `[R100-4] validateCoreSingleRunProvenance(${label}) must cite ${expectedFragment} (got: ${coreIssues.join(' | ')})`,
+        ).toBe(true);
+        const reportRes = validateRunReport(label, badRep);
+        expect(reportRes.ok, `[R100-4] validateRunReport(${label}) must reject`).toBe(false);
+        const detDiffs = compareDeterminism(badRep, badRep);
+        expect(
+          detDiffs.length,
+          `[R100-4] compareDeterminism(${label}) must fail closed`,
+        ).toBeGreaterThan(0);
+      }
+
+      // Prototype-pollution resistance on seenAshlingKinds check
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        objProto['ghost-stalker'] = 99;
+        expect(
+          validateBossAndDeathContextIntegrity(ghostActiveKindNotInSeen, 'R100-4-ProtoSeen').some(
+            (e) => e.includes('seenAshlingKinds'),
+          ),
+        ).toBe(true);
+      } finally {
+        delete objProto['ghost-stalker'];
+      }
+
+      // Warmup/zero-combat empty seenAshlingKinds leak & explicit requireSeenAshlingKinds: true
+      const zeroCombatLeak = makeR100DefeatReport({
+        gameplay: {
+          combatFrames: 0,
+          measuredFrames: 0,
+          kills: 0,
+          seenAshlingKinds: {},
+          deathContext: {
+            ...baseDefeatCtx,
+            activeAsherCount: 2,
+            activeByKind: { 'ash-dragger': 2 },
+            nearDefenseLineTop5: [
+              { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+            ],
+          },
+        },
+      });
+      expect(
+        validateBossAndDeathContextIntegrity(zeroCombatLeak, 'R100-4-ZeroCombatLeak').some((e) =>
+          e.includes('seenAshlingKinds'),
+        ),
+      ).toBe(true);
+
+      const emptySeenExplicitStrict = makeR100DefeatReport({
+        gameplay: {
+          seenAshlingKinds: {},
+          deathContext: {
+            ...baseDefeatCtx,
+            activeAsherCount: 2,
+            activeByKind: { 'ash-dragger': 2 },
+            nearDefenseLineTop5: [
+              { kind: 'ash-dragger', simX: 250, simY: 780, hp: 20, shield: 0 },
+            ],
+          },
+        },
+      });
+      expect(
+        validateBossAndDeathContextIntegrity(emptySeenExplicitStrict, 'R100-4-StrictSeen', {
+          requireSeenAshlingKinds: true,
+        }).some((e) => e.includes('seenAshlingKinds')),
+      ).toBe(true);
+
+      // [R100-4 R2 P1]: Normal defeat run (combatFrames=1000, measuredFrames=1000, kills=50) with
+      // seenAshlingKinds: {} and activeByKind: { 'ghost-stalker': 10 } MUST be rejected across all 4 entrypoints
+      // without needing an opt-in flag; AND activeAsherCount: 0 with phantom zero-count activeByKind: { 'ghost-stalker': 0 } MUST also be rejected!
+      const r2EmptySeenNormalDefeat = makeR100DefeatReport({
+        gameplay: {
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          kills: 50,
+          seenAshlingKinds: {},
+          deathContext: {
+            ...baseDefeatCtx,
+            activeAsherCount: 10,
+            activeByKind: { 'ghost-stalker': 10 },
+            nearDefenseLineTop5: [
+              { kind: 'ghost-stalker', simX: 250, simY: 780, hp: 20, shield: 0 },
+            ],
+          },
+        },
+      });
+      // Also check P2 directly first so RED proves both P2 and P1!
+      const p2Hole1Issues = (() => {
+        try {
+          objProto['requireDeathContextOnDefeat'] = false;
+          return validateBossAndDeathContextIntegrity(nullDeathDefeat, 'R100-4-R2-P2-Hole1', {});
+        } finally {
+          delete objProto['requireDeathContextOnDefeat'];
+        }
+      })();
+      expect(
+        p2Hole1Issues.some((e) => e.includes('gameplay.deathContext=null')),
+        '[R100-4 R2 P2] Object.prototype.requireDeathContextOnDefeat=false must NOT bypass Hole 1',
+      ).toBe(true);
+
+      const p2Hole5Issues = (() => {
+        try {
+          objProto['requireSeenAshlingKinds'] = false;
+          return validateBossAndDeathContextIntegrity(r2EmptySeenNormalDefeat, 'R100-4-R2-P2-Hole5', {});
+        } finally {
+          delete objProto['requireSeenAshlingKinds'];
+        }
+      })();
+      expect(
+        p2Hole5Issues.some((e) => e.includes('seenAshlingKinds')),
+        '[R100-4 R2 P2] Object.prototype.requireSeenAshlingKinds=false must NOT bypass Hole 5',
+      ).toBe(true);
+
+      expect(
+        validateBossAndDeathContextIntegrity(r2EmptySeenNormalDefeat, 'R100-4-R2-P1-EmptySeen').some((e) =>
+          e.includes('seenAshlingKinds'),
+        ),
+        '[R100-4 R2 P1] validateBossAndDeathContextIntegrity must reject seenAshlingKinds={} with non-empty activeByKind',
+      ).toBe(true);
+      expect(
+        validateCoreSingleRunProvenance(r2EmptySeenNormalDefeat, 'R100-4-R2-P1-EmptySeen').some((e) =>
+          e.includes('seenAshlingKinds'),
+        ),
+        '[R100-4 R2 P1] validateCoreSingleRunProvenance must reject seenAshlingKinds={} with non-empty activeByKind',
+      ).toBe(true);
+      expect(
+        validateRunReport('R100-4-R2-P1-EmptySeen', r2EmptySeenNormalDefeat).ok,
+        '[R100-4 R2 P1] validateRunReport must reject seenAshlingKinds={} with non-empty activeByKind',
+      ).toBe(false);
+      expect(
+        compareDeterminism(r2EmptySeenNormalDefeat, r2EmptySeenNormalDefeat).length,
+        '[R100-4 R2 P1] compareDeterminism must reject seenAshlingKinds={} with non-empty activeByKind',
+      ).toBeGreaterThan(0);
+
+      const r2PhantomZeroCountKind = makeR100DefeatReport({
+        gameplay: {
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          kills: 50,
+          seenAshlingKinds: {},
+          deathContext: {
+            ...baseDefeatCtx,
+            activeAsherCount: 0,
+            activeByKind: { 'ghost-stalker': 0 },
+            nearDefenseLineTop5: [],
+          },
+        },
+      });
+      expect(
+        validateBossAndDeathContextIntegrity(r2PhantomZeroCountKind, 'R100-4-R2-P1-PhantomZero').some((e) =>
+          e.includes('seenAshlingKinds'),
+        ),
+        '[R100-4 R2 P1] validateBossAndDeathContextIntegrity must reject phantom zero-count activeByKind key when activeAsherCount=0',
+      ).toBe(true);
+      expect(
+        validateCoreSingleRunProvenance(r2PhantomZeroCountKind, 'R100-4-R2-P1-PhantomZero').some((e) =>
+          e.includes('seenAshlingKinds'),
+        ),
+        '[R100-4 R2 P1] validateCoreSingleRunProvenance must reject phantom zero-count activeByKind key when activeAsherCount=0',
+      ).toBe(true);
+      expect(
+        validateRunReport('R100-4-R2-P1-PhantomZero', r2PhantomZeroCountKind).ok,
+        '[R100-4 R2 P1] validateRunReport must reject phantom zero-count activeByKind key when activeAsherCount=0',
+      ).toBe(false);
+      expect(
+        compareDeterminism(r2PhantomZeroCountKind, r2PhantomZeroCountKind).length,
+        '[R100-4 R2 P1] compareDeterminism must reject phantom zero-count activeByKind key when activeAsherCount=0',
+      ).toBeGreaterThan(0);
+
+      // Optional lastSeenTick bounds & defeatedTick <= lastSeenTick
+      const badLastSeenTick = makeR100DefeatReport({
+        gameplay: {
+          bossEncounters: [
+            {
+              ...t5BossDefeated,
+              lastSeenTick: 6000, // < defeatedTick=7060
+            } as unknown as PlaytestRunReport['gameplay']['bossEncounters'][number],
+          ],
+        },
+      });
+      expect(
+        validateBossAndDeathContextIntegrity(badLastSeenTick, 'R100-4-BadLastSeen').some((e) =>
+          e.includes('exceeds lastSeenTick=6000'),
+        ),
+      ).toBe(true);
+    });
+
+    it('[R100-5] evaluateDifficultyGate and validateDifficultyGateIntegrity fail closed on dumb T10+ runs missing or corrupting T1..T10 tideTimeline evidence', () => {
+      // Positive control 1: healthy dumb normal T12 run with complete contiguous T1..T12 timeline & 18 HP lost on T7
+      const healthyT12Timeline = makeContiguousTimeline(12, { 7: 18 }, 1000, 0, 120);
+      const healthyDumbT12 = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          outcome: 'defeat',
+          finalTide: 12,
+          finalTick: 12000,
+          finalHp: 0,
+          maxHp: 120,
+          kills: 500,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [0, 1000, 0, 0],
+          peakConcurrentByTide: { '1': 12 },
+          tideTimeline: healthyT12Timeline,
+          deathContext: {
+            ...baseDefeatCtx,
+            tick: 12000,
+            tide: 12,
+            activeAsherCount: 0,
+            activeByKind: {},
+            nearDefenseLineTop5: [],
+          },
+        },
+        performance: {
+          measuredFrames: 1000,
+          perfByTide: {
+            '1': {
+              combatFrames: 1000,
+              frameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+              simActiveCombatFrames: 1000,
+              simActiveFrameWorkMs: { count: 1000, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+              peakConcurrent: 12,
+            },
+          },
+        },
+      });
+      expect(healthyDumbT12.difficultyGate.evaluated).toBe(true);
+      expect(healthyDumbT12.difficultyGate.passed).toBe(true);
+      expect(healthyDumbT12.difficultyGate.alarms).toEqual([]);
+      expect(healthyDumbT12.difficultyGate.hpLostThroughTide9).toBe(18);
+      expect(healthyDumbT12.difficultyGate.hpLostThroughTide10).toBe(18);
+      expect(validateDifficultyGateIntegrity(healthyDumbT12, 'R100-5-HealthyT12')).toEqual([]);
+      expect(validateCoreSingleRunProvenance(healthyDumbT12, 'R100-5-HealthyT12')).toEqual([]);
+      expect(validateRunReport('R100-5-HealthyT12', healthyDumbT12).ok).toBe(true);
+
+      // Fail-closed cases in evaluateDifficultyGate on dumb T10+ normal runs missing/corrupting T1..T10 tideTimeline
+      const makeEntry = (
+        tide: number,
+        hpStart: number | null,
+        hpEnd: number | null,
+        hpLost: number,
+      ): PlaytestRunReport['gameplay']['tideTimeline'][number] => ({
+        tide,
+        startTick: (tide - 1) * 1000 + 1,
+        endTick: tide * 1000,
+        hpStart,
+        hpEnd,
+        hpLost,
+        killsInTide: 50,
+        overheatsInTide: 0,
+        peakConcurrent: 10,
+        combatFrames: 100,
+        redlineFrames: 0,
+        overheatedFrames: 0,
+        throttleTierFrames: [0, 100, 0, 0] as const,
+      });
+
+      const missingTimelineCases: readonly [
+        string,
+        number,
+        PlaytestRunReport['gameplay']['tideTimeline'],
+      ][] = [
+        ['empty-timeline-t12', 12, []],
+        ['only-t10-zero-loss', 12, [makeEntry(10, 120, 120, 0)]],
+        ['only-t10-high-loss-missing-t1-t9', 12, [makeEntry(10, 120, 80, 40)]],
+        ['sparse-t5-t10-missing-others', 12, [makeEntry(5, 120, 80, 40), makeEntry(10, 80, 60, 20)]],
+        ['t10-defeat-missing-t10', 10, makeContiguousTimeline(9, { 5: 25 }, 1000, 95, 120)],
+        [
+          't10-defeat-missing-t9',
+          10,
+          [...makeContiguousTimeline(8, { 5: 25 }, 1000, 95, 120), makeEntry(10, 95, 0, 95)],
+        ],
+        [
+          't12-corrupted-t3-nan-hpLost',
+          12,
+          makeContiguousTimeline(12, { 7: 25 }, 1000, 0, 120).map((e) =>
+            e.tide === 3 ? { ...e, hpLost: Number.NaN } : e,
+          ),
+        ],
+        [
+          't12-corrupted-t4-null-hpStart',
+          12,
+          makeContiguousTimeline(12, { 7: 25 }, 1000, 0, 120).map((e) =>
+            e.tide === 4 ? { ...e, hpStart: null } : e,
+          ),
+        ],
+      ];
+
+      for (const [label, finalTide, badTimeline] of missingTimelineCases) {
+        const evalRes = evaluateDifficultyGate(
+          {
+            ...healthyDumbT12.gameplay,
+            finalTide,
+            tideTimeline: badTimeline,
+          },
+          'normal',
+        );
+        expect(evalRes.evaluated, `[R100-5] ${label} must remain evaluated=true`).toBe(true);
+        expect(evalRes.passed, `[R100-5] ${label} must fail closed (passed=false)`).toBe(false);
+        expect(
+          evalRes.alarms.length,
+          `[R100-5] ${label} must emit >=1 fail-closed alarm`,
+        ).toBeGreaterThan(0);
+        expect(
+          evalRes.alarms.some((a) => a.message.includes('missing tideTimeline evidence')),
+          `[R100-5] ${label} alarm must cite missing tideTimeline evidence (got: ${evalRes.alarms.map((a) => a.message).join(' | ')})`,
+        ).toBe(true);
+
+        // Forging difficultyGate: { evaluated: true, passed: true, alarms: [] } MUST be rejected by validateDifficultyGateIntegrity, validateCoreSingleRunProvenance, validateRunReport, and compareDeterminism!
+        const forgedPassReport: PlaytestRunReport = {
+          ...healthyDumbT12,
+          gameplay: {
+            ...healthyDumbT12.gameplay,
+            finalTide,
+            tideTimeline: badTimeline,
+            deathContext: {
+              ...healthyDumbT12.gameplay.deathContext!,
+              tide: finalTide,
+            },
+          },
+          difficultyGate: {
+            evaluated: true,
+            passed: true,
+            alarms: [],
+            hpLostThroughTide9: evalRes.hpLostThroughTide9,
+            hpLostThroughTide10: evalRes.hpLostThroughTide10,
+            hpByTide: evalRes.hpByTide,
+          },
+        };
+        const dgIssues = validateDifficultyGateIntegrity(forgedPassReport, `R100-5-Forged-${label}`);
+        expect(
+          dgIssues.some((e) => e.includes('difficultyGate.passed') || e.includes('tideTimeline')),
+          `[R100-5] validateDifficultyGateIntegrity(${label}) must reject forged passed=true (got: ${dgIssues.join(' | ')})`,
+        ).toBe(true);
+        expect(
+          validateCoreSingleRunProvenance(forgedPassReport, `R100-5-Core-${label}`).some((e) =>
+            e.includes('difficultyGate'),
+          ),
+        ).toBe(true);
+        expect(validateRunReport(`R100-5-Report-${label}`, forgedPassReport).ok).toBe(false);
+        expect(
+          compareDeterminism(forgedPassReport, forgedPassReport).some((m) =>
+            m.field.includes('difficultyGate'),
+          ),
+        ).toBe(true);
+      }
+
+      // Tampered hpLostThroughTide10 disagreeing with summed tideTimeline entries on a passing report MUST fail validateDifficultyGateIntegrity
+      const tamperedHp10Report: PlaytestRunReport = {
+        ...healthyDumbT12,
+        difficultyGate: {
+          ...healthyDumbT12.difficultyGate,
+          hpLostThroughTide10: 99,
+        },
+      };
+      expect(
+        validateDifficultyGateIntegrity(tamperedHp10Report, 'R100-5-TamperedHp10').some((e) =>
+          e.includes('difficultyGate.hpLostThroughTide10'),
+        ),
+      ).toBe(true);
+
+      // Non-array tideTimeline with forged passed=true MUST fail standalone validateDifficultyGateIntegrity
+      const nonArrayTimelineReport: PlaytestRunReport = {
+        ...healthyDumbT12,
+        gameplay: {
+          ...healthyDumbT12.gameplay,
+          tideTimeline: null as unknown as PlaytestRunReport['gameplay']['tideTimeline'],
+        },
+      };
+      expect(
+        validateDifficultyGateIntegrity(nonArrayTimelineReport, 'R100-5-NonArrayTl').some((e) =>
+          e.includes('tideTimeline'),
+        ),
+      ).toBe(true);
+
+      // Bogus startTide (0 / NaN) must NOT skip evaluateDifficultyGate
+      for (const badStartTide of [0, Number.NaN] as unknown[]) {
+        const res = evaluateDifficultyGate(
+          {
+            ...healthyDumbT12.gameplay,
+            startTide: badStartTide as number | null,
+            requestedStartTide: null,
+            tideTimeline: [],
+          },
+          'normal',
+        );
+        expect(res.evaluated, `bogus startTide=${String(badStartTide)} must not bypass gate`).toBe(true);
+        expect(res.passed, `bogus startTide=${String(badStartTide)} with empty timeline must fail closed`).toBe(false);
       }
     });
   });

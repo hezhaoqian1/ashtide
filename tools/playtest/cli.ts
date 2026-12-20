@@ -9,8 +9,13 @@ import {
   DEFAULT_NORMAL_MAX_FRAMES,
   DEFAULT_STRESS_MAX_FRAMES,
   DEFAULT_STRESS_WARMUP_FRAMES,
+  collectDeterminismExpectedOptionMismatches,
+  normalizeRunOptions,
+  resolveEffectiveDeterminismExpectedOptions,
   runDeterminismVerification,
   runPlaytest,
+  validateDeterminismObservedCombatExecution,
+  type DeterminismExpectedOptions,
 } from './runner.ts';
 import {
   compareDeterminism,
@@ -77,6 +82,10 @@ export interface RunValidationOptions {
   readonly allowUnrecognizedEntities?: boolean;
   readonly allowDirty?: boolean;
   readonly enforcePerfByTideSum?: boolean;
+}
+
+export interface CliDeterminismValidationOptions extends RunValidationOptions {
+  readonly expectedOptions?: DeterminismExpectedOptions;
 }
 
 export interface RunValidationResult {
@@ -1799,14 +1808,17 @@ function canonicalizeMismatchValue(
 }
 
 /**
- * [R83-2 / R85-5 / R90-7 / R90-8] Finalizes `--verify-determinism` by running full `validateRunReport` on
- * both runs, independently re-running `compareDeterminism` (respecting explicit own opt-in options while
- * staying fail-closed by default), and verifying top-level `{turret, seed, mode}` parity against `run1/run2`
+ * [R83-2 / R85-5 / R90-7 / R90-8 / R102-6] Finalizes `--verify-determinism` by running full
+ * `validateRunReport` on both runs, independently re-running `compareDeterminism` (respecting explicit
+ * own opt-in options while staying fail-closed by default), enforcing observed combat execution
+ * (`combatFrames > 0 && finalTick > 0` even with `allowTimeout: true`), verifying top-level
+ * `{turret, seed, mode}` parity against `run1/run2`, and enforcing any supplied `expectedOptions`
  * BEFORE reporting PASS/FAIL or writing the JSON report.
  */
 export function finalizeCliDeterminismVerification(
   verification: DeterminismVerificationReport,
-  options?: RunValidationOptions,
+  options?: CliDeterminismValidationOptions,
+  expectedOptions?: DeterminismExpectedOptions,
 ): {
   readonly report: DeterminismVerificationReport;
   readonly run1Validation: RunValidationResult;
@@ -2089,6 +2101,90 @@ export function finalizeCliDeterminismVerification(
     }
   }
 
+  // [R102-6] Determinism verification MUST NEVER certify verified=true without observed combat execution
+  // (combatFrames > 0 && finalTick > 0, plus combatFrameWorkMs.count > 0) even when allowTimeout === true.
+  const appendUncoveredProvenanceIssues = (
+    field: 'run1.provenance' | 'run2.provenance',
+    side: 'run1' | 'run2',
+    issues: readonly string[],
+  ): void => {
+    if (issues.length === 0) {
+      return;
+    }
+    const existingMessages = new Set<string>();
+    for (let i = 0; i < combinedMismatches.length; i += 1) {
+      const entry = combinedMismatches[i]!;
+      if (entry.field !== field) {
+        continue;
+      }
+      const list = side === 'run1' ? entry.run1 : entry.run2;
+      if (Array.isArray(list)) {
+        for (let j = 0; j < list.length; j += 1) {
+          if (Object.prototype.hasOwnProperty.call(list, j) && typeof list[j] === 'string') {
+            existingMessages.add(list[j]!);
+          }
+        }
+      }
+    }
+    const uncovered: string[] = [];
+    for (let i = 0; i < issues.length; i += 1) {
+      const msg = issues[i]!;
+      if (!existingMessages.has(msg)) {
+        uncovered.push(msg);
+      }
+    }
+    if (uncovered.length > 0) {
+      pushUniqueMismatch(
+        side === 'run1'
+          ? { field, run1: uncovered, run2: null }
+          : { field, run1: null, run2: uncovered },
+      );
+    }
+  };
+  appendUncoveredProvenanceIssues(
+    'run1.provenance',
+    'run1',
+    validateDeterminismObservedCombatExecution(rawRun1 as PlaytestRunReport, 'run1'),
+  );
+  appendUncoveredProvenanceIssues(
+    'run2.provenance',
+    'run2',
+    validateDeterminismObservedCombatExecution(rawRun2 as PlaytestRunReport, 'run2'),
+  );
+
+  // [R102-6] Enforce optional caller-supplied expected run options (via 3rd arg and/or own options.expectedOptions)
+  const enforceExpectedOptionsSource = (sourceField: string, rawExpected: unknown): void => {
+    if (!isPlainRecord(rawExpected)) {
+      const kind =
+        rawExpected === null ? 'null' : Array.isArray(rawExpected) ? 'array' : typeof rawExpected;
+      pushUniqueMismatch({
+        field: sourceField,
+        run1: `<invalid:${kind}>`,
+        run2: null,
+      });
+      return;
+    }
+    const optionMismatches = collectDeterminismExpectedOptionMismatches(
+      rawExpected,
+      rawRun1 as PlaytestRunReport,
+      rawRun2 as PlaytestRunReport,
+      { requireCoreOptions: false },
+    );
+    for (let i = 0; i < optionMismatches.length; i += 1) {
+      pushUniqueMismatch(optionMismatches[i]!);
+    }
+  };
+  if (expectedOptions !== undefined) {
+    enforceExpectedOptionsSource('options', expectedOptions);
+  }
+  if (
+    optRec !== null &&
+    Object.prototype.hasOwnProperty.call(optRec, 'expectedOptions') &&
+    optRec['expectedOptions'] !== undefined
+  ) {
+    enforceExpectedOptionsSource('options.expectedOptions', optRec['expectedOptions']);
+  }
+
   if (!run1Validation.ok) {
     pushUniqueMismatch({
       field: 'run1.validation',
@@ -2157,6 +2253,20 @@ export function buildCliDeterminismRunOptions(
     ...runOptions,
     allowNormalTimeout: allowTimeout,
   };
+}
+
+/**
+ * [R102-6] Computes the full effective expected option set from CLI `runOptions` for
+ * `finalizeCliDeterminismVerification`, matching the exact normalized configuration
+ * executed by `runDeterminismVerification`.
+ */
+export function buildCliDeterminismExpectedOptions(
+  runOptions: Partial<PlaytestRunOptions>,
+): DeterminismExpectedOptions {
+  const safeRunOptions: Partial<PlaytestRunOptions> = isPlainRecord(runOptions)
+    ? (Object.assign(Object.create(null) as Record<string, unknown>, runOptions) as Partial<PlaytestRunOptions>)
+    : (Object.create(null) as Partial<PlaytestRunOptions>);
+  return resolveEffectiveDeterminismExpectedOptions(normalizeRunOptions(safeRunOptions));
 }
 
 function writeJsonReport(outPath: string, data: PlaytestRunReport | DeterminismVerificationReport): void {
@@ -2233,17 +2343,21 @@ async function main(): Promise<void> {
   };
 
   if (args.verifyDeterminism) {
-    const rawVerification = await runDeterminismVerification(
-      buildCliDeterminismRunOptions(args, runOptions),
-    );
+    const determinismRunOptions = buildCliDeterminismRunOptions(args, runOptions);
+    const expectedDeterminismOptions = buildCliDeterminismExpectedOptions(runOptions);
+    const rawVerification = await runDeterminismVerification(determinismRunOptions);
     const {
       report: verification,
       run1Validation: v1,
       run2Validation: v2,
-    } = finalizeCliDeterminismVerification(rawVerification, {
-      allowTimeout: args.allowTimeout,
-      enforcePerfByTideSum: true,
-    });
+    } = finalizeCliDeterminismVerification(
+      rawVerification,
+      {
+        allowTimeout: args.allowTimeout,
+        enforcePerfByTideSum: true,
+      },
+      expectedDeterminismOptions,
+    );
     console.log(formatRunSummary('Run 1', verification.run1));
     console.log(formatRunSummary('Run 2', verification.run2));
     if (verification.verified) {
