@@ -9103,18 +9103,33 @@ function canProjectileReachResonanceAnchor(
   anchorR: number,
   maxEnemyR = 28,
   isCurrentHittingProj = false,
+  currentProjWillContinuePierce = false,
+  curHitX?: number,
+  curHitY?: number,
 ): boolean {
   const pRadius = sanitizeFinite(p.radius, 5, 0, 100);
   const reach = anchorR + pRadius + maxEnemyR;
   const reachSq = reach * reach;
+  const hasCurHit =
+    isCurrentHittingProj &&
+    curHitX !== undefined &&
+    curHitY !== undefined &&
+    Number.isFinite(curHitX) &&
+    Number.isFinite(curHitY);
   if (p.delivery === 'returning_blade') {
     const apexX = p.targetX ?? p.x;
     const apexY = p.targetY ?? p.y;
     const phase = p.bladePhase ?? 'outbound';
     const blastR = sanitizeFinite(p.blastRadius, 0, 0, 10_000);
-    const canHitPreReturn = isCurrentHittingProj ? p.pierceLeft > 0 : p.pierceLeft >= 0;
-    if (phase === 'outbound' && canHitPreReturn && distSqPointToSegment(ax, ay, p.x, p.y, apexX, apexY) <= reachSq) {
-      return true;
+    const canHitPreReturn = isCurrentHittingProj
+      ? p.pierceLeft > 0 || currentProjWillContinuePierce
+      : p.pierceLeft >= 0;
+    if (phase === 'outbound' && canHitPreReturn) {
+      const segStartX = hasCurHit ? curHitX! : p.x;
+      const segStartY = hasCurHit ? curHitY! : p.y;
+      if (distSqPointToSegment(ax, ay, segStartX, segStartY, apexX, apexY) <= reachSq) {
+        return true;
+      }
     }
     if ((phase === 'outbound' || phase === 'hover') && canHitPreReturn) {
       const hoverReach = anchorR + Math.max(pRadius, blastR) + maxEnemyR;
@@ -9139,6 +9154,11 @@ function canProjectileReachResonanceAnchor(
     const maxClampedX = state.world.roadRight - pRadius;
     const arcReach = reach + 0.5;
     const arcReachSq = arcReach * arcReach;
+    if (phase === 'return' && hasCurHit) {
+      if (distSqPointToSegment(ax, ay, curHitX!, curHitY!, p.x, p.y) <= arcReachSq) {
+        return true;
+      }
+    }
     let prevQx = phase === 'return' ? p.x : sx;
     let prevQy = phase === 'return' ? p.y : sy;
     const segs = 8;
@@ -9169,8 +9189,16 @@ function canProjectileReachResonanceAnchor(
   const wallX = vx < 0 ? state.world.roadLeft : state.world.roadRight;
   const tWall = canWallBounce ? (wallX - p.x) / vx : -1;
   const t1Max = canWallBounce && tWall >= 0 && tWall < tMax ? tWall : tMax;
+  let tMin = 0;
+  if (hasCurHit && Number.isFinite(p.prevX) && Number.isFinite(p.prevY)) {
+    const tPrev = ((p.prevX - p.x) * vx + (p.prevY - p.y) * vy) / vSq;
+    if (tPrev < 0) {
+      const tHit = ((curHitX! - p.x) * vx + (curHitY! - p.y) * vy) / vSq;
+      tMin = clamp(tHit, tPrev, 0);
+    }
+  }
   const rawT = ((ax - p.x) * vx + (ay - p.y) * vy) / vSq;
-  const t = clamp(rawT, 0, t1Max);
+  const t = clamp(rawT, tMin, Math.max(tMin, t1Max));
   const cx = p.x + vx * t; const cy = p.y + vy * t;
   const dx = ax - cx; const dy = ay - cy;
   if (dx * dx + dy * dy <= reachSq) return true;
@@ -9206,7 +9234,7 @@ function canProjectileReachResonanceAnchor(
 
 function hasResonanceVolleyContinuePotential(
   state: SimState, proj: Projectile | undefined, volleyId: number, ax?: number, ay?: number, anchorR?: number,
-  sourceProjWillContinuePierce = false,
+  sourceProjWillContinuePierce = false, curHitX?: number, curHitY?: number,
 ): boolean {
   if (volleyId <= 0) return false;
   const hasGeo = ax !== undefined && ay !== undefined && anchorR !== undefined;
@@ -9228,7 +9256,23 @@ function hasResonanceVolleyContinuePotential(
   const maxEnemyR = hasGeo ? getMaxLiveAsherRadius(state) : 28;
   if (proj !== undefined && canResonanceProjectileStillHit(proj, true, sourceProjWillContinuePierce)) {
     if (proj.delivery === 'delayed_mortar') return true;
-    if (!hasGeo || canProjectileReachResonanceAnchor(state, proj, ax, ay, anchorR, maxEnemyR, true)) return true;
+    if (
+      !hasGeo ||
+      canProjectileReachResonanceAnchor(
+        state,
+        proj,
+        ax,
+        ay,
+        anchorR,
+        maxEnemyR,
+        true,
+        sourceProjWillContinuePierce,
+        curHitX,
+        curHitY,
+      )
+    ) {
+      return true;
+    }
   }
   for (let i = 0; i < state.projectiles.length; i += 1) {
     const p = state.projectiles[i]!;
@@ -9306,7 +9350,7 @@ function handleResonanceCraterHit(
   const dx = hitX - ax; const dy = hitY - ay;
   if (dx * dx + dy * dy > anchorR * anchorR + 1e-6) {
     if (volleyId > 0 && volleyId < newestMatched) return;
-    if (hasResonanceVolleyContinuePotential(state, proj, volleyId, ax, ay, anchorR, sourceProjWillContinuePierce)) {
+    if (hasResonanceVolleyContinuePotential(state, proj, volleyId, ax, ay, anchorR, sourceProjWillContinuePierce, hitX, hitY)) {
       if ((em.resonancePendingVolleyId ?? 0) !== volleyId && volleyId >= (em.resonancePendingVolleyId ?? 0)) {
         em.resonancePendingVolleyId = volleyId; em.resonancePendingX = hitX; em.resonancePendingY = hitY;
       }
@@ -9783,13 +9827,31 @@ function resetBatch3ACombatState(state: SimState, em: ExpansionCardModifiers, is
   }
 }
 
-export function tryRefundTerminalPierceExpansion(state: SimState, proj: Projectile): boolean {
+export function canRefundTerminalPierceExpansion(state: SimState, proj: Projectile): boolean {
   const em = state.expansionMods;
   if (em === undefined || em.hasTerminalExecution !== true) return false;
-  const maxRefunds = Math.max(0, Math.trunc(em.terminalMaxRefundsPerProj ?? TERMINAL_CFG.maxRefundsPerProjectile));
-  const used = Math.max(0, Math.trunc(proj.terminalRefundsUsed ?? 0));
-  if (used >= maxRefunds) return false;
-  proj.pierceLeft += Math.max(1, Math.trunc(em.terminalKillPierceRefund ?? TERMINAL_CFG.killPierceRefund));
+  const maxRefunds = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(em.terminalMaxRefundsPerProj, TERMINAL_CFG.maxRefundsPerProjectile, 0, 100)),
+  );
+  const used = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(proj.terminalRefundsUsed, 0, 0, 100)),
+  );
+  return used < maxRefunds;
+}
+
+export function tryRefundTerminalPierceExpansion(state: SimState, proj: Projectile): boolean {
+  if (!canRefundTerminalPierceExpansion(state, proj)) return false;
+  const em = state.expansionMods!;
+  const used = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(proj.terminalRefundsUsed, 0, 0, 100)),
+  );
+  proj.pierceLeft += Math.max(
+    1,
+    Math.trunc(sanitizeFinite(em.terminalKillPierceRefund, TERMINAL_CFG.killPierceRefund, 1, 100)),
+  );
   proj.terminalRefundsUsed = used + 1;
   return true;
 }
