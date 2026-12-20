@@ -1612,13 +1612,18 @@ function scoreCardForAi(
         } else if (turret.delivery === 'returning_blade') {
           score += profile === 'ace' ? -0.22 : -0.16;
         } else if (turret.delivery === 'delayed_mortar' && profile === 'ace') {
-          score -= 0.22;
+          score -= 0.28;
         }
         if (ownedKinds.has('tide_rush_wager') || ownedKinds.has('mutual_fragility_pact')) {
           score += 0.05;
         }
         break;
-      case 'hold_fire_field_repair':
+      case 'hold_fire_field_repair': {
+        const hasActivePostHoldEmpower =
+          eff.postHoldEmpowerSec !== undefined &&
+          eff.postHoldEmpowerSec > 0 &&
+          ((eff.postHoldDamageMultiplier !== undefined && eff.postHoldDamageMultiplier > 1) ||
+            (eff.postHoldArmorShredBonus !== undefined && eff.postHoldArmorShredBonus > 0));
         switch (turret.delivery) {
           case 'breach_scatter':
             score += 0.04;
@@ -1627,7 +1632,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.06 : 0.1;
             break;
           case 'delayed_mortar':
-            score += profile === 'ace' ? -0.14 : 0.09;
+            score += profile === 'ace' ? (hasActivePostHoldEmpower ? -0.08 : -0.14) : 0.09;
             break;
           case 'escalating_lance':
             score += profile === 'ace' ? 0.06 : 0.1;
@@ -1650,6 +1655,7 @@ function scoreCardForAi(
           score -= 0.16;
         }
         break;
+      }
       case 'hit_triggered_counter_salvo':
         switch (turret.delivery) {
           case 'pierce_slug':

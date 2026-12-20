@@ -22,8 +22,10 @@ import {
 } from '../src/render/turretVisuals.ts';
 import {
   DEFENSE_LINE_Y,
+  MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
   ROAD_LEFT,
   ROAD_RIGHT,
+  TICK_RATE,
   TURRET_X,
   TURRET_Y,
   createSimState,
@@ -1203,7 +1205,7 @@ describe('Feature #124 — #20 Mutual Fragility Pact Kill-Heat-Vent Audio Sync',
 
     expect(scene2.sim.ashers).toHaveLength(1);
     expect(scene2.sim.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(
-      0.5 - 1 / 60 + 0.01,
+      0.5 - MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC / TICK_RATE + 0.01,
       5,
     );
     const smallRefundCalls = ventSpy2.mock.calls.filter((c) => c[0] === true);
@@ -1302,7 +1304,11 @@ describe('Feature #124 — #20 Mutual Fragility Pact Kill-Heat-Vent Audio Sync',
       const ventSpy = vi.spyOn(scene.soundEngine, 'playHeatVent');
       stepOneSceneTick(scene, 1020);
       expect(scene.sim.ashers).toHaveLength(1);
-      expect(scene.sim.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(0.8 - 1 / 60, 5);
+      expect(scene.sim.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(
+        Math.min(MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC, 0.8) -
+          MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC / TICK_RATE,
+        5,
+      );
       expect(ventSpy.mock.calls.filter((c) => c[0] === true)).toHaveLength(0);
     }
 
@@ -1474,11 +1480,11 @@ describe('Feature #124 — #20 Mutual Fragility Pact Kill-Heat-Vent Audio Sync',
       expect(ventSpy.mock.calls.filter((c) => c[0] === true)).toHaveLength(1);
     }
 
-    // 4. Pre-decay stepBurnZones kill with mRefund=0.5 & tiny turret heat=0.015 (actualRefund=0.015 <= 1/60) -> fires!
+    // 4. Pre-decay stepBurnZones kill with mRefund=0.5 & tiny turret heat=0.01 (actualRefund=0.01 <= cap/60) -> fires!
     {
       const scene = createTestScene(12433);
       scene.sim.cardMods.mutualFragilityKillHeatRefund = 0.5;
-      scene.sim.turret.heat = 0.015;
+      scene.sim.turret.heat = 0.01;
       const burningTarget = makeTestAsher(305, TURRET_X, 420, 0.5);
       const survivor = makeTestAsher(306, TURRET_X + 120, 220, 500);
       scene.sim.ashers = [burningTarget, survivor];

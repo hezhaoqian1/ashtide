@@ -1679,32 +1679,32 @@ function fillTurretThermalPalette(
     (inDangerZone === undefined && !redlineActive && h > DEFAULT_REDLINE_MAX_RATIO);
 
   if (overheatedActive || dangerActive) {
-    out.color = lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_CRITICAL_FLASH, effFlash);
+    out.color = effFlash > 0 ? lerpColorHex(THERMAL_CRITICAL_STEADY, THERMAL_CRITICAL_FLASH, effFlash) : THERMAL_CRITICAL_STEADY;
     out.alpha = lerp(0.84, 0.96, effFlash);
-    out.accentColor = lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash);
+    out.accentColor = effFlash > 0 ? lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash) : THERMAL_REDLINE_STEADY;
     out.accentAlpha = lerp(0.78, 0.94, effFlash);
     return out;
   }
 
   if (redlineActive) {
-    out.color = lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash);
+    out.color = effFlash > 0 ? lerpColorHex(THERMAL_REDLINE_STEADY, THERMAL_REDLINE_FLASH, effFlash) : THERMAL_REDLINE_STEADY;
     out.alpha = lerp(0.8, 0.96, effFlash);
-    out.accentColor = lerpColorHex(THERMAL_WARM_STEADY, THERMAL_REDLINE_FLASH, effFlash);
+    out.accentColor = effFlash > 0 ? lerpColorHex(THERMAL_WARM_STEADY, THERMAL_REDLINE_FLASH, effFlash) : THERMAL_WARM_STEADY;
     out.accentAlpha = lerp(0.78, 0.92, effFlash);
     return out;
   }
 
   if (h >= 0.45) {
-    out.color = lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash);
+    out.color = effFlash > 0 ? lerpColorHex(THERMAL_WARM_STEADY, THERMAL_WARM_FLASH, effFlash) : THERMAL_WARM_STEADY;
     out.alpha = lerp(0.78, 0.92, effFlash);
-    out.accentColor = lerpColorHex(THERMAL_WARM_STEADY, THERMAL_REDLINE_FLASH, effFlash);
+    out.accentColor = effFlash > 0 ? lerpColorHex(THERMAL_WARM_STEADY, THERMAL_REDLINE_FLASH, effFlash) : THERMAL_WARM_STEADY;
     out.accentAlpha = lerp(0.78, 0.92, effFlash);
     return out;
   }
 
-  out.color = lerpColorHex(THERMAL_COOL_STEADY, THERMAL_COOL_FLASH, effFlash);
+  out.color = effFlash > 0 ? lerpColorHex(THERMAL_COOL_STEADY, THERMAL_COOL_FLASH, effFlash) : THERMAL_COOL_STEADY;
   out.alpha = lerp(0.8, 0.92, effFlash);
-  out.accentColor = lerpColorHex(THERMAL_COOL_STEADY, THERMAL_COOL_FLASH, effFlash);
+  out.accentColor = effFlash > 0 ? lerpColorHex(THERMAL_COOL_STEADY, THERMAL_COOL_FLASH, effFlash) : THERMAL_COOL_STEADY;
   out.accentAlpha = lerp(0.8, 0.9, effFlash);
   return out;
 }
@@ -1979,16 +1979,22 @@ export function drawTurretBarrelProfile(
       thermal.color,
       overheatedActive ? 0.52 : dangerActive ? 0.5 : redlineActive ? 0.46 : safeHeat * 0.35,
     );
-    const barrelSteelTrim = lerpColorHex(
-      TURRET_BARREL_STEEL_TRIM_STEADY_HEX,
-      TURRET_BARREL_STEEL_TRIM_FLASH_HEX,
-      effFlash,
-    );
-    const barrelCrownLip = lerpColorHex(
-      TURRET_BARREL_MORTAR_LIP_STEADY_HEX,
-      TURRET_BARREL_MORTAR_LIP_FLASH_HEX,
-      effFlash,
-    );
+    const barrelSteelTrim =
+      effFlash > 0
+        ? lerpColorHex(
+            TURRET_BARREL_STEEL_TRIM_STEADY_HEX,
+            TURRET_BARREL_STEEL_TRIM_FLASH_HEX,
+            effFlash,
+          )
+        : TURRET_BARREL_STEEL_TRIM_STEADY_HEX;
+    const barrelCrownLip =
+      effFlash > 0
+        ? lerpColorHex(
+            TURRET_BARREL_MORTAR_LIP_STEADY_HEX,
+            TURRET_BARREL_MORTAR_LIP_FLASH_HEX,
+            effFlash,
+          )
+        : TURRET_BARREL_MORTAR_LIP_STEADY_HEX;
 
     switch (delivery) {
       case 'rapid_stream': {
@@ -3106,20 +3112,26 @@ export function drawDeliveryProjectile(
         const targetX = finiteOr(proj.targetX, px);
         const targetY = finiteOr(proj.targetY, py);
 
-        const reticleColor = drawForeground
-          ? lerpColorHex(
-              isRedline ? MORTAR_RETICLE_REDLINE_STEADY : MORTAR_RETICLE_STEADY,
-              isRedline ? MORTAR_RETICLE_REDLINE_FLASH : MORTAR_RETICLE_FLASH,
-              effFlash,
-            )
-          : MORTAR_RETICLE_STEADY;
-        const terminalPeakColor = drawForeground
-          ? lerpColorHex(
-              isRedline ? MORTAR_TERMINAL_REDLINE_STEADY : MORTAR_TERMINAL_STEADY,
-              isRedline ? MORTAR_TERMINAL_REDLINE_FLASH : MORTAR_TERMINAL_FLASH,
-              effFlash,
-            )
+        const reticleSteady = isRedline ? MORTAR_RETICLE_REDLINE_STEADY : MORTAR_RETICLE_STEADY;
+        const reticleColor =
+          drawForeground && effFlash > 0
+            ? lerpColorHex(
+                reticleSteady,
+                isRedline ? MORTAR_RETICLE_REDLINE_FLASH : MORTAR_RETICLE_FLASH,
+                effFlash,
+              )
+            : reticleSteady;
+        const terminalPeakSteady = isRedline
+          ? MORTAR_TERMINAL_REDLINE_STEADY
           : MORTAR_TERMINAL_STEADY;
+        const terminalPeakColor =
+          drawForeground && (isRedline || critTerminalT > 0) && effFlash > 0
+            ? lerpColorHex(
+                terminalPeakSteady,
+                isRedline ? MORTAR_TERMINAL_REDLINE_FLASH : MORTAR_TERMINAL_FLASH,
+                effFlash,
+              )
+            : terminalPeakSteady;
         const terminalColor =
           drawForeground && critTerminalT > 0
             ? lerpColorHex(reticleColor, terminalPeakColor, critTerminalT)
@@ -3648,9 +3660,9 @@ export function drawBurnZone(
         reducedMotion,
       );
       fade = tone.fade;
-      if (fade <= 0) {
-        return;
-      }
+    }
+    if (fade <= 0) {
+      return;
     }
 
     const craterRot = (x * 0.017 + y * 0.011) % TWO_PI;
@@ -5678,7 +5690,7 @@ export function drawFieldRepairEmpowerCue(
   if (isArmed) {
     const safeTimeSec =
       Number.isFinite(timeMs) && Math.abs(timeMs) <= 1e12 ? timeMs * 0.001 : 0;
-    const effFlash = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
+    const effFlash = effectiveFlash(true, flashIntensity);
     const pulse =
       reducedMotion || effFlash <= 0
         ? 0.5

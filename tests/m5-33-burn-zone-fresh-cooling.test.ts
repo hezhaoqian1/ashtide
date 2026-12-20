@@ -1046,6 +1046,25 @@ describe('M5-33: cinderlob / #27 Persistent Burn Zone Fresh-Impact Incandescent 
         bothSinOn - bothSinOff,
         'R60-3 both pass computes 1 pulse Math.sin + 5 spark-flicker Math.sins = 6 (0 duplicate pulse sin)',
       ).toBe(6);
+
+      // [Audit R62 #1 P2] Subnormal remainingTicks/maxTicks underflowing lifeRatio -> 0 -> fade === 0 MUST emit 0 styles & 0 tris in 'backing' (matching 'both' & 'foreground')
+      for (const [rem, max] of [
+        [1e-320, 10000],
+        [Number.MIN_VALUE, 100],
+        [1e-300, 1e30],
+      ] as const) {
+        const gBothZero = new StrictWebGLSpy();
+        const gBackZero = new StrictWebGLSpy();
+        const gFgZero = new StrictWebGLSpy();
+        const zZero = { x: 270, y: 360, radius: 70, remainingTicks: rem, maxTicks: max };
+        drawBurnZone(gBothZero, zZero, true, 1, 420, undefined, false, 'both');
+        drawBurnZone(gBackZero, zZero, true, 1, 420, undefined, false, 'backing');
+        drawBurnZone(gFgZero, zZero, true, 1, 420, undefined, false, 'foreground');
+        expect(gBothZero.triangles.length, `R62-1 both (${rem}/${max}) emits 0 tris`).toBe(0);
+        expect(gFgZero.triangles.length, `R62-1 fg (${rem}/${max}) emits 0 tris`).toBe(0);
+        expect(gBackZero.triangles.length, `R62-1 backing (${rem}/${max}) emits 0 tris`).toBe(0);
+        expect(gBackZero.styles.length, `R62-1 backing (${rem}/${max}) emits 0 fillStyle`).toBe(0);
+      }
     } finally {
       sinSpy.mockRestore();
     }

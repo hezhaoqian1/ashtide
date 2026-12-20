@@ -14,6 +14,7 @@ import {
   DEFAULT_ASHER_SPEC,
   MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
   MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+  MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
   TURRET_X,
@@ -933,7 +934,9 @@ describe('Core Slice AX — R85-4 [P1]: #20 killHeatRefund <= 1.0/s, #26 Cryo Re
       { damage: 200, pierce: 10, projectileSpeed: 40_000, maxHeat: 100, heatPerShot: 0, coolRate: 0 },
     );
     expect(applyUpgradeCard(sClamp, fragCard.id, pool)).toBe(true);
-    expect(sClamp.cardMods.mutualFragilityKillHeatRefund).toBe(1.0);
+    expect(sClamp.cardMods.mutualFragilityKillHeatRefund).toBe(
+      MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+    );
 
     sClamp.turret.heat = 80;
     for (let i = 0; i < 5; i += 1) {
@@ -941,8 +944,11 @@ describe('Core Slice AX — R85-4 [P1]: #20 killHeatRefund <= 1.0/s, #26 Cryo Re
     }
     stepSim(sClamp, { aimX: TURRET_X, aimY: 200, holdFire: true });
     expect(sClamp.kills).toBe(5);
-    expect(sClamp.turret.heat).toBeCloseTo(79.0, 4);
-    expect(sClamp.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(1.0, 4);
+    expect(sClamp.turret.heat).toBeCloseTo(80 - MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC, 4);
+    expect(sClamp.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(
+      MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+      4,
+    );
 
     // 2. tidereel 0-tuning Tier-1 at 4 kills/sec overheats <= 38s
     const runOverheatSec = (turretId: TurretId, coolingFinsCount: number, maxSec: number): number => {
@@ -1024,17 +1030,17 @@ describe('Core Slice AX — R85-4 [P1]: #20 killHeatRefund <= 1.0/s, #26 Cryo Re
         `${tid} #20 + #26 MUST NOT pull heat from ${cryoMaxPct + 0.4}% back into <= ${cryoMaxPct}% Cryo Redline`,
       ).toBeGreaterThan(cryoMaxPct + 1e-6);
 
-      // Safely in hot zone (60% > 35%) -> refunds full 1.0 cleanly (60 -> 59)!
+      // Safely in hot zone (60% > 35%) -> refunds full cap cleanly!
       s.cardMods.mutualFragilityHeatRefundBudgetUsed = undefined;
       s.turret.heat = 60;
       s.turret.fireCooldown = 0;
       const hotTarget = injectAsher(s, { x: TURRET_X, y: 450, hp: 5, maxHp: 5 });
       stepSim(s, { aimX: TURRET_X, aimY: 450, holdFire: true });
       expect(hotTarget.hp).toBe(0);
-      expect(s.turret.heat, `${tid} #20 + #26 still refunds 1.0 in hot zone (60 -> 59)`).toBeCloseTo(
-        59.0,
-        4,
-      );
+      expect(
+        s.turret.heat,
+        `${tid} #20 + #26 still refunds ${MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC} in hot zone`,
+      ).toBeCloseTo(60 - MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC, 4);
     }
   });
 
@@ -1389,8 +1395,11 @@ describe('Core Slice AX — R85-5 [P2]: triple #07 + #14 + #09 odd-shot total sh
     sZeroKv.turret.heat = 60;
     injectAsher(sZeroKv, { x: TURRET_X, y: 450, hp: 5, maxHp: 5 });
     stepSim(sZeroKv, { aimX: TURRET_X, aimY: 450, holdFire: true });
-    expect(sZeroKv.turret.heat).toBeCloseTo(59.0, 4);
-    expect(sZeroKv.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(1.0, 4);
+    expect(sZeroKv.turret.heat).toBeCloseTo(60 - MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC, 4);
+    expect(sZeroKv.cardMods.mutualFragilityHeatRefundBudgetUsed).toBeCloseTo(
+      MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+      4,
+    );
 
     // 3. [AX-R1-2] fieldRepairPostHoldMaxVolleys = 0 vs undefined MUST have identical hash AND identical runtime!
     const sUndef = createArenaState(85603, 'ashrain', [emp14], {

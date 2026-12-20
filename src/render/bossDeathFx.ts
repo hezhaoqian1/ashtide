@@ -105,6 +105,16 @@ const SCRAP_SETTLE_ANGULAR_VEL = 0.35;
 const SCRAP_WALL_RESTITUTION = 0.42;
 const TWO_PI = Math.PI * 2;
 
+function isPoolSlotTimePoisonedOrExpired(elapsedMs: number, lifeMs: number): boolean {
+  return (
+    !Number.isFinite(elapsedMs) ||
+    elapsedMs < 0 ||
+    !Number.isFinite(lifeMs) ||
+    !(lifeMs > 0) ||
+    elapsedMs >= lifeMs
+  );
+}
+
 export interface BossDeathRoadBounds {
   readonly left: number;
   readonly right: number;
@@ -1284,7 +1294,28 @@ export class ScrapDebrisPool {
 
   update(dtMs: number): void {
     const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
-    if (dt === 0 || this.activeCount === 0) {
+    if (this.activeCount === 0) {
+      return;
+    }
+    if (dt === 0) {
+      let expiredAny = false;
+      for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
+        const m = this.meta[i];
+        const slot = this.slots[i];
+        if (!m || !slot || !m.active) {
+          continue;
+        }
+        if (isPoolSlotTimePoisonedOrExpired(slot.elapsedMs, slot.lifeMs)) {
+          m.active = false;
+          slot.elapsedMs = Number.isFinite(slot.lifeMs) && slot.lifeMs > 0 ? slot.lifeMs : 0;
+          slot.alpha = 0;
+          slot.heatRatio = 0;
+          expiredAny = true;
+        }
+      }
+      if (expiredAny) {
+        this.rebuildActiveView();
+      }
       return;
     }
 
@@ -1301,6 +1332,9 @@ export class ScrapDebrisPool {
         const m = this.meta[i];
         const slot = this.slots[i];
         if (!m || !slot || !m.active) {
+          continue;
+        }
+        if (isPoolSlotTimePoisonedOrExpired(slot.elapsedMs, slot.lifeMs)) {
           continue;
         }
         const rem = slot.lifeMs - slot.elapsedMs;
@@ -1337,7 +1371,6 @@ export class ScrapDebrisPool {
       const airDamp = Math.exp(-SCRAP_AIR_DRAG_PER_SEC * subDtSec);
       const groundDamp = Math.exp(-SCRAP_GROUND_FRICTION_PER_SEC * subDtSec);
       const spinDamp = Math.exp(-SCRAP_SPIN_FRICTION_PER_SEC * subDtSec);
-      let anyActive = false;
 
       anyActive = false;
       for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
@@ -1347,15 +1380,21 @@ export class ScrapDebrisPool {
           continue;
         }
 
+        if (isPoolSlotTimePoisonedOrExpired(slot.elapsedMs, slot.lifeMs)) {
+          m.active = false;
+          slot.elapsedMs = Number.isFinite(slot.lifeMs) && slot.lifeMs > 0 ? slot.lifeMs : 0;
+          slot.alpha = 0;
+          slot.heatRatio = 0;
+          continue;
+        }
+
         slot.elapsedMs += subDtMs;
-        if (slot.elapsedMs >= slot.lifeMs) {
+        if (!Number.isFinite(slot.elapsedMs) || slot.elapsedMs >= slot.lifeMs) {
           m.active = false;
           slot.alpha = 0;
           slot.heatRatio = 0;
           continue;
         }
-        anyActive = true;
-
         anyActive = true;
 
         if (!slot.settled) {
@@ -1461,7 +1500,7 @@ export class ScrapDebrisPool {
         continue;
       }
       m.active = false;
-      slot.elapsedMs = slot.lifeMs;
+      slot.elapsedMs = Number.isFinite(slot.lifeMs) && slot.lifeMs > 0 ? slot.lifeMs : 0;
       slot.alpha = 0;
       slot.heatRatio = 0;
       slot.settled = true;
@@ -1957,6 +1996,11 @@ export class BossDeathFxController {
     this.advanceSmoke(dt, flashAllowed, flashIntensity);
     this.scrapPool.update(dt);
 
+    if (!Number.isFinite(this.sequenceElapsedMs) || this.sequenceElapsedMs < 0) {
+      this.sequenceElapsedMs = 0;
+    } else if (this.sequenceElapsedMs > MAX_SEQUENCE_ELAPSED_MS) {
+      this.sequenceElapsedMs = MAX_SEQUENCE_ELAPSED_MS;
+    }
     this.sequenceElapsedMs = Math.min(MAX_SEQUENCE_ELAPSED_MS, this.sequenceElapsedMs + dt);
 
     // Evaluate staggered multi-stage detonations (4..6 stages depending on Boss tier)
@@ -2055,6 +2099,13 @@ export class BossDeathFxController {
       const m = this.blastMeta[i];
       const slot = this.blastSlots[i];
       if (m && slot && m.active) {
+        if (isPoolSlotTimePoisonedOrExpired(slot.elapsedMs, slot.lifeMs)) {
+          m.active = false;
+          slot.elapsedMs = 0;
+          slot.alpha = 0;
+          slot.flashAlpha = 0;
+          continue;
+        }
         this.syncBlastVisuals(slot, m, flashAllowed, flashIntensity);
       }
     }
@@ -2062,6 +2113,12 @@ export class BossDeathFxController {
       const m = this.ringMeta[i];
       const slot = this.ringSlots[i];
       if (m && slot && m.active) {
+        if (isPoolSlotTimePoisonedOrExpired(slot.elapsedMs, slot.lifeMs)) {
+          m.active = false;
+          slot.elapsedMs = 0;
+          slot.alpha = 0;
+          continue;
+        }
         this.syncRingVisuals(slot, m, flashAllowed, flashIntensity);
       }
     }
@@ -2069,6 +2126,13 @@ export class BossDeathFxController {
       const m = this.smokeMeta[i];
       const slot = this.smokeSlots[i];
       if (m && slot && m.active) {
+        if (isPoolSlotTimePoisonedOrExpired(slot.elapsedMs, slot.lifeMs)) {
+          m.active = false;
+          slot.elapsedMs = 0;
+          slot.alpha = 0;
+          slot.emberAlpha = 0;
+          continue;
+        }
         this.syncSmokeVisuals(slot, m, flashAllowed, flashIntensity);
       }
     }
@@ -2083,9 +2147,13 @@ export class BossDeathFxController {
     flashAllowed: boolean,
     flashIntensity: number,
   ): void {
-    const withinEnvelope = this.sequenceElapsedMs < BOSS_DEATH_CORE_GLOW_DURATION_MS;
+    const safeElapsedMs =
+      Number.isFinite(this.sequenceElapsedMs) && this.sequenceElapsedMs >= 0
+        ? this.sequenceElapsedMs
+        : BOSS_DEATH_CORE_GLOW_DURATION_MS;
+    const withinEnvelope = safeElapsedMs < BOSS_DEATH_CORE_GLOW_DURATION_MS;
     const glowProgress = withinEnvelope
-      ? clamp01(this.sequenceElapsedMs / BOSS_DEATH_CORE_GLOW_DURATION_MS)
+      ? clamp01(safeElapsedMs / BOSS_DEATH_CORE_GLOW_DURATION_MS)
       : 1;
     const envelopeDecay = withinEnvelope ? Math.pow(1 - glowProgress, 3.6) : 0;
     const startGlowRadius = clamp(this.originVisualRadius * 1.05, 24, 48);
@@ -2484,8 +2552,15 @@ export class BossDeathFxController {
       if (!m || !slot || !m.active) {
         continue;
       }
+      if (isPoolSlotTimePoisonedOrExpired(slot.elapsedMs, slot.lifeMs)) {
+        m.active = false;
+        slot.elapsedMs = 0;
+        slot.alpha = 0;
+        slot.flashAlpha = 0;
+        continue;
+      }
       slot.elapsedMs += dtMs;
-      if (slot.elapsedMs >= slot.lifeMs) {
+      if (!Number.isFinite(slot.elapsedMs) || slot.elapsedMs >= slot.lifeMs) {
         m.active = false;
         slot.alpha = 0;
         slot.flashAlpha = 0;
@@ -2532,8 +2607,14 @@ export class BossDeathFxController {
       if (!m || !slot || !m.active) {
         continue;
       }
+      if (isPoolSlotTimePoisonedOrExpired(slot.elapsedMs, slot.lifeMs)) {
+        m.active = false;
+        slot.elapsedMs = 0;
+        slot.alpha = 0;
+        continue;
+      }
       slot.elapsedMs += dtMs;
-      if (slot.elapsedMs >= slot.lifeMs) {
+      if (!Number.isFinite(slot.elapsedMs) || slot.elapsedMs >= slot.lifeMs) {
         m.active = false;
         slot.alpha = 0;
         continue;
@@ -2592,8 +2673,15 @@ export class BossDeathFxController {
       if (!m || !slot || !m.active) {
         continue;
       }
+      if (isPoolSlotTimePoisonedOrExpired(slot.elapsedMs, slot.lifeMs)) {
+        m.active = false;
+        slot.elapsedMs = 0;
+        slot.alpha = 0;
+        slot.emberAlpha = 0;
+        continue;
+      }
       slot.elapsedMs += dtMs;
-      if (slot.elapsedMs >= slot.lifeMs) {
+      if (!Number.isFinite(slot.elapsedMs) || slot.elapsedMs >= slot.lifeMs) {
         m.active = false;
         slot.alpha = 0;
         slot.emberAlpha = 0;
