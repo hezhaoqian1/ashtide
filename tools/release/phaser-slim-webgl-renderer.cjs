@@ -416,59 +416,77 @@ var WebGLRenderer = new Class({
 
         s.gl = gl;
 
-        s.setExtensions();
+        var prevContext = game.context;
+        var contextAssigned = false;
 
-        s.setContextHandlers();
-
-        game.context = gl;
-
-        var bm = s.blendModes;
-        var inv = gl.ONE_MINUS_SRC_ALPHA;
-
-        for (var i = 0; i <= 27; i++)
+        try
         {
-            bm.push({ func: [ gl.ONE, inv ], equation: gl.FUNC_ADD });
+            s.setExtensions();
+
+            s.setContextHandlers();
+
+            game.context = gl;
+            contextAssigned = true;
+
+            var bm = s.blendModes;
+            var inv = gl.ONE_MINUS_SRC_ALPHA;
+
+            for (var i = 0; i <= 27; i++)
+            {
+                bm.push({ func: [ gl.ONE, inv ], equation: gl.FUNC_ADD });
+            }
+
+            //  ADD / MULTIPLY / SCREEN / ERASE
+            bm[1].func = [ gl.ONE, gl.DST_ALPHA ];
+            bm[2].func = [ gl.DST_COLOR, inv ];
+            bm[3].func = [ gl.ONE, gl.ONE_MINUS_SRC_COLOR ];
+            bm[17] = { func: [ gl.ZERO, inv ], equation: gl.FUNC_REVERSE_SUBTRACT };
+
+            if (!config.maxTextures || config.maxTextures === -1)
+            {
+                config.maxTextures = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS);
+            }
+
+            if (!config.maxTextureSize)
+            {
+                config.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+            }
+
+            gl.disable(gl.DEPTH_TEST);
+            gl.disable(gl.CULL_FACE);
+            gl.enable(gl.BLEND);
+
+            gl.clearColor(clearColor.redGL, clearColor.greenGL, clearColor.blueGL, clearColor.alphaGL);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+
+            if (typeof config.mipmapFilter === 'string' && /^(NEAREST|LINEAR)(_MIPMAP_(NEAREST|LINEAR))?$/.test(config.mipmapFilter))
+            {
+                s.mipmapFilter = gl[config.mipmapFilter];
+            }
+
+            s.maxTextures = Utils.checkShaderMax(gl, config.maxTextures);
+
+            s.createTemporaryTextures();
+
+            s.pipelines = new PipelineManager(s);
+
+            s.setBlendMode(CONST.BlendModes.NORMAL);
+
+            s.projectionMatrix = new Matrix4().identity();
+
+            game.textures.once(TextureEvents.READY, s.boot, s);
         }
-
-        //  ADD / MULTIPLY / SCREEN / ERASE
-        bm[1].func = [ gl.ONE, gl.DST_ALPHA ];
-        bm[2].func = [ gl.DST_COLOR, inv ];
-        bm[3].func = [ gl.ONE, gl.ONE_MINUS_SRC_COLOR ];
-        bm[17] = { func: [ gl.ZERO, inv ], equation: gl.FUNC_REVERSE_SUBTRACT };
-
-        if (!config.maxTextures || config.maxTextures === -1)
+        catch (err)
         {
-            config.maxTextures = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS);
+            if (contextAssigned && game.context === gl)
+            {
+                game.context = prevContext;
+            }
+
+            try { s.destroy(); } catch (_e) {}
+
+            throw err;
         }
-
-        if (!config.maxTextureSize)
-        {
-            config.maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
-        }
-
-        gl.disable(gl.DEPTH_TEST);
-        gl.disable(gl.CULL_FACE);
-        gl.enable(gl.BLEND);
-
-        gl.clearColor(clearColor.redGL, clearColor.greenGL, clearColor.blueGL, clearColor.alphaGL);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-
-        if (typeof config.mipmapFilter === 'string' && /^(NEAREST|LINEAR)(_MIPMAP_(NEAREST|LINEAR))?$/.test(config.mipmapFilter))
-        {
-            s.mipmapFilter = gl[config.mipmapFilter];
-        }
-
-        s.maxTextures = Utils.checkShaderMax(gl, config.maxTextures);
-
-        s.createTemporaryTextures();
-
-        s.pipelines = new PipelineManager(s);
-
-        s.setBlendMode(CONST.BlendModes.NORMAL);
-
-        s.projectionMatrix = new Matrix4().identity();
-
-        game.textures.once(TextureEvents.READY, s.boot, s);
 
         return s;
     },
