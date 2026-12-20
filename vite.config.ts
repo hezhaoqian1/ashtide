@@ -426,6 +426,30 @@ export const PHASER_SLIM_MOBILE_PIPELINE = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-mobile-pipeline.cjs',
 );
+export const PHASER_SLIM_SIZE_COMPONENT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-size-component.cjs',
+);
+export const PHASER_SLIM_COMPUTED_SIZE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-computed-size.cjs',
+);
+export const PHASER_SLIM_CROP = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-crop.cjs',
+);
+export const PHASER_SLIM_FLIP = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-flip.cjs',
+);
+export const PHASER_SLIM_ALPHA_SINGLE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-alpha-single.cjs',
+);
+export const PHASER_SLIM_BLEND_MODE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-blend-mode.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -759,6 +783,12 @@ export function createPhaserSlimInternalsPlugin(
     'tools/release/phaser-slim-webgl-attrib-location-wrapper.cjs',
   );
   const slimMobilePipeline = resolveSlimTarget('tools/release/phaser-slim-mobile-pipeline.cjs');
+  const slimSizeComponent = resolveSlimTarget('tools/release/phaser-slim-size-component.cjs');
+  const slimComputedSize = resolveSlimTarget('tools/release/phaser-slim-computed-size.cjs');
+  const slimCrop = resolveSlimTarget('tools/release/phaser-slim-crop.cjs');
+  const slimFlip = resolveSlimTarget('tools/release/phaser-slim-flip.cjs');
+  const slimAlphaSingle = resolveSlimTarget('tools/release/phaser-slim-alpha-single.cjs');
+  const slimBlendMode = resolveSlimTarget('tools/release/phaser-slim-blend-mode.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -867,6 +897,12 @@ export function createPhaserSlimInternalsPlugin(
     ['renderer/webgl/wrappers/WebGLUniformLocationWrapper.js', slimWebGLUniformLocationWrapper],
     ['renderer/webgl/wrappers/WebGLAttribLocationWrapper.js', slimWebGLAttribLocationWrapper],
     ['renderer/webgl/pipelines/MobilePipeline.js', slimMobilePipeline],
+    ['gameobjects/components/Size.js', slimSizeComponent],
+    ['gameobjects/components/ComputedSize.js', slimComputedSize],
+    ['gameobjects/components/Crop.js', slimCrop],
+    ['gameobjects/components/Flip.js', slimFlip],
+    ['gameobjects/components/AlphaSingle.js', slimAlphaSingle],
+    ['gameobjects/components/BlendMode.js', slimBlendMode],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
