@@ -1278,6 +1278,10 @@ function readOwnSubRecord(
   return isPlainRecord(raw) ? raw : null;
 }
 
+function isValidSpreadSampleCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
 function hasValidSpreadSamples(
   entry: Record<string, unknown> | null,
 ): entry is Record<string, unknown> {
@@ -1285,7 +1289,7 @@ function hasValidSpreadSamples(
     return false;
   }
   const count = readOwnRecordProp(entry, 'count');
-  return typeof count === 'number' && Number.isFinite(count) && count >= 2;
+  return typeof count === 'number' && Number.isSafeInteger(count) && count >= 2;
 }
 
 function formatThresholdPct(threshold: number, maxDecimals = 2): string {
@@ -1344,6 +1348,9 @@ interface OwnFlagRead {
 
 interface MetricSpreadInspection {
   readonly validSamples: boolean;
+  readonly hasOwnCount: boolean;
+  readonly count: unknown;
+  readonly hasInvalidCount: boolean;
   readonly ratioExceeded: boolean;
   readonly reportedRatioExceeded: boolean;
   readonly derivedRatioExceeded: boolean;
@@ -1354,6 +1361,7 @@ interface MetricSpreadInspection {
   readonly hasInvalidSample: boolean;
   readonly hasInvalidSampleValue: boolean;
   readonly hasInvertedBounds: boolean;
+  readonly hasInsufficientCountBoundsMismatch: boolean;
   readonly ratio: unknown;
   readonly derivedRatio: number | null;
   readonly derivedMaxRatio: number | null;
@@ -1532,21 +1540,43 @@ function formatNonPositiveBounds(inspection: MetricSpreadInspection): string {
 
 function formatInvalidSampleMetric(name: string, inspection: MetricSpreadInspection): string {
   const fields: string[] = [];
-  const includeMissing = !inspection.hasInvalidSampleValue && !inspection.hasInvertedBounds;
-  if (inspection.hasOwnMin) {
-    fields.push(`min=${safeScalarString(inspection.min)}ms`);
-  } else if (includeMissing) {
-    fields.push('min=<missing>');
+  if (inspection.hasInvalidCount) {
+    fields.push(
+      inspection.hasOwnCount
+        ? `count=<invalid> (got ${safeScalarString(inspection.count)})`
+        : 'count=<missing>',
+    );
   }
-  if (inspection.hasOwnMedian) {
-    fields.push(`median=${safeScalarString(inspection.median)}ms`);
-  } else if (includeMissing) {
-    fields.push('median=<missing>');
+  const hasBoundIssue =
+    inspection.hasInvalidSampleValue ||
+    inspection.hasInvertedBounds ||
+    inspection.hasInsufficientCountBoundsMismatch;
+  if (
+    !inspection.hasInvalidCount &&
+    inspection.hasInsufficientCountBoundsMismatch &&
+    !inspection.hasInvalidSampleValue &&
+    !inspection.hasInvertedBounds
+  ) {
+    fields.push(`count=${safeScalarString(inspection.count)}`);
   }
-  if (inspection.hasOwnMax) {
-    fields.push(`max=${safeScalarString(inspection.max)}ms`);
-  } else if (includeMissing) {
-    fields.push('max=<missing>');
+  const includeMissingBounds =
+    inspection.validSamples && !hasBoundIssue && inspection.hasInvalidSample;
+  if (hasBoundIssue || includeMissingBounds) {
+    if (inspection.hasOwnMin) {
+      fields.push(`min=${safeScalarString(inspection.min)}ms`);
+    } else if (includeMissingBounds) {
+      fields.push('min=<missing>');
+    }
+    if (inspection.hasOwnMedian) {
+      fields.push(`median=${safeScalarString(inspection.median)}ms`);
+    } else if (includeMissingBounds) {
+      fields.push('median=<missing>');
+    }
+    if (inspection.hasOwnMax) {
+      fields.push(`max=${safeScalarString(inspection.max)}ms`);
+    } else if (includeMissingBounds) {
+      fields.push('max=<missing>');
+    }
   }
   return `${name}(${fields.join(', ')})`;
 }
@@ -1559,6 +1589,9 @@ function inspectMetricSpread(
   if (entry === null) {
     return {
       validSamples: false,
+      hasOwnCount: false,
+      count: undefined,
+      hasInvalidCount: false,
       ratioExceeded: false,
       reportedRatioExceeded: false,
       derivedRatioExceeded: false,
@@ -1569,6 +1602,7 @@ function inspectMetricSpread(
       hasInvalidSample: false,
       hasInvalidSampleValue: false,
       hasInvertedBounds: false,
+      hasInsufficientCountBoundsMismatch: false,
       ratio: undefined,
       derivedRatio: null,
       derivedMaxRatio: null,
@@ -1582,6 +1616,11 @@ function inspectMetricSpread(
       max: undefined,
     };
   }
+  const hasOwnCount = Object.prototype.hasOwnProperty.call(entry, 'count');
+  const count = hasOwnCount ? entry['count'] : undefined;
+  const hasValidCount = hasOwnCount && isValidSpreadSampleCount(count);
+  const hasInvalidCount = !hasValidCount;
+  const validSamples = hasValidCount && count >= 2;
   const hasOwnRatio = Object.prototype.hasOwnProperty.call(entry, 'spreadRatio');
   const ratio = hasOwnRatio ? entry['spreadRatio'] : undefined;
   const hasOwnMetricFlag = Object.prototype.hasOwnProperty.call(entry, 'highVarianceWarning');
@@ -1614,21 +1653,47 @@ function inspectMetricSpread(
       ratio === Number.NEGATIVE_INFINITY ||
       (Number.isFinite(ratio) && ratio < 0));
 
-  if (!hasValidSpreadSamples(entry)) {
+  if (!validSamples) {
+    const hasEmptyNonZeroBounds =
+      hasValidCount &&
+      count === 0 &&
+      ((finiteMin !== null && finiteMin !== 0) ||
+        (finiteMedian !== null && finiteMedian !== 0) ||
+        (finiteMax !== null && finiteMax !== 0));
+    const hasSingleUnequalBounds =
+      hasValidCount &&
+      count === 1 &&
+      ((finiteMin !== null && finiteMax !== null && finiteMin !== finiteMax) ||
+        (finiteMin !== null && finiteMedian !== null && finiteMin !== finiteMedian) ||
+        (finiteMedian !== null && finiteMax !== null && finiteMedian !== finiteMax));
+    const hasInsufficientCountBoundsMismatch = hasEmptyNonZeroBounds || hasSingleUnequalBounds;
+    const hasInsufficientCountRatioMismatch =
+      hasValidCount &&
+      hasOwnRatio &&
+      !hasMalformedOwnRatio &&
+      typeof ratio === 'number' &&
+      ratio !== 0;
+    const hasInvalidCountPosInfRatio =
+      !hasValidCount && hasOwnRatio && ratio === Number.POSITIVE_INFINITY;
     return {
       validSamples: false,
+      hasOwnCount,
+      count,
+      hasInvalidCount,
       ratioExceeded: false,
       reportedRatioExceeded: false,
       derivedRatioExceeded: false,
       hasNonPositive: false,
-      hasInvalidRatio: hasMalformedOwnRatio,
+      hasInvalidRatio:
+        hasMalformedOwnRatio || hasInsufficientCountRatioMismatch || hasInvalidCountPosInfRatio,
       hasMissingRatio: false,
-      hasRatioMismatch: false,
-      hasInvalidSample: hasBaseInvalidSample,
+      hasRatioMismatch: hasInsufficientCountRatioMismatch,
+      hasInvalidSample: hasBaseInvalidSample || hasInsufficientCountBoundsMismatch,
       hasInvalidSampleValue,
       hasInvertedBounds,
+      hasInsufficientCountBoundsMismatch,
       ratio,
-      derivedRatio: null,
+      derivedRatio: hasInsufficientCountRatioMismatch ? 0 : null,
       derivedMaxRatio: null,
       isDerivedLowerBound: false,
       ratioExceedsDerivedMax: false,
@@ -1798,6 +1863,9 @@ function inspectMetricSpread(
 
   return {
     validSamples: true,
+    hasOwnCount,
+    count,
+    hasInvalidCount: false,
     ratioExceeded,
     reportedRatioExceeded,
     derivedRatioExceeded,
@@ -1808,6 +1876,7 @@ function inspectMetricSpread(
     hasInvalidSample,
     hasInvalidSampleValue,
     hasInvertedBounds,
+    hasInsufficientCountBoundsMismatch: false,
     ratio,
     derivedRatio,
     derivedMaxRatio,
@@ -1993,21 +2062,18 @@ export function formatComparableHighVarianceWarning(
       metricThreshold,
       group === 'p50' ? topP50Flag.present : topTailFlag.present,
     );
-    if (inspection.validSamples && inspection.hasInvalidSample) {
+    if (inspection.hasInvalidSample || inspection.hasInvalidCount) {
       invalidSampleParts.push(formatInvalidSampleMetric(name, inspection));
       markMetricSection(group);
     }
     if (metricFlag.value === true) {
       anyMetricWarning = true;
       if (!inspection.validSamples) {
-        if (inspection.hasInvalidSample) {
-          invalidSampleParts.push(formatInvalidSampleMetric(name, inspection));
-        }
         if (inspection.hasInvalidRatio) {
           invalidRatioParts.push(formatFlaggedInvalidRatio(name, inspection));
         }
         flaggedOnlyParts.push(
-          `${name}(count=${safeScalarString(readOwnRecordProp(entry, 'count'))}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`,
+          `${name}(count=${safeScalarString(inspection.count)}, spreadRatio=${formatSpreadRatioPct(inspection.ratio)})`,
         );
         markMetricSection(group);
         continue;
@@ -2102,6 +2168,12 @@ export function formatComparableHighVarianceWarning(
         unflaggedMismatchParts.push(formatUnflaggedInvalidRatio(name, inspection, flagSuffix));
         markMetricSection(group);
       }
+    } else if (inspection.hasInvalidRatio) {
+      const flagSuffix = metricFlag.present
+        ? `, highVarianceWarning=${typeof metricFlag.value === 'boolean' ? String(metricFlag.value) : '<invalid>'}`
+        : '';
+      unflaggedMismatchParts.push(formatUnflaggedInvalidRatio(name, inspection, flagSuffix));
+      markMetricSection(group);
     }
   }
 
@@ -2278,15 +2350,22 @@ export function formatComparableMultiRunSpreadSummary(
         (hasKnownThresholds && m.ratioExceeded)),
   );
   const p50MetricInvalid = p50Inspections.some(
-    (m) => m.validSamples && (m.hasInvalidRatio || m.hasInvalidSample),
+    (m) => m.hasInvalidCount || m.hasInvalidRatio || m.hasInvalidSample,
   );
   const tailMetricInvalid = tailInspections.some(
-    (m) => m.validSamples && (m.hasInvalidRatio || m.hasInvalidSample),
+    (m) => m.hasInvalidCount || m.hasInvalidRatio || m.hasInvalidSample,
   );
   const rawIssues = readOwnRecordProp(result, 'issues');
   const issuesCount = Array.isArray(rawIssues) ? String(rawIssues.length) : 'n/a';
+  const spreadInspection = p50Inspections[0]!;
   const countLabel =
-    spread !== null ? safeScalarString(readOwnRecordProp(spread, 'count') ?? 'n/a') : 'n/a';
+    spread === null
+      ? 'n/a'
+      : spreadInspection.hasInvalidCount
+        ? spreadInspection.hasOwnCount
+          ? `<invalid:${safeScalarString(spreadInspection.count)}>`
+          : 'n/a'
+        : safeScalarString(spreadInspection.count);
   const minLabel =
     spread !== null ? safeScalarString(readOwnRecordProp(spread, 'min') ?? 'n/a') : 'n/a';
   const medianLabel =
