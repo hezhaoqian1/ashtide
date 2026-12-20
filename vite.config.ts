@@ -462,6 +462,30 @@ export const PHASER_SLIM_TEXT_WEBGL_RENDERER = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-text-webgl-renderer.cjs',
 );
+export const PHASER_SLIM_CLASS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-class.cjs',
+);
+export const PHASER_SLIM_PLUGIN_CACHE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-plugin-cache.cjs',
+);
+export const PHASER_SLIM_INPUT_PLUGIN_CACHE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-input-plugin-cache.cjs',
+);
+export const PHASER_SLIM_GET_VALUE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-value.cjs',
+);
+export const PHASER_SLIM_EXTEND = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-extend.cjs',
+);
+export const PHASER_SLIM_GET_INNER_HEIGHT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-inner-height.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -806,6 +830,14 @@ export function createPhaserSlimInternalsPlugin(
   const slimTextWebGLRenderer = resolveSlimTarget(
     'tools/release/phaser-slim-text-webgl-renderer.cjs',
   );
+  const slimClass = resolveSlimTarget('tools/release/phaser-slim-class.cjs');
+  const slimPluginCache = resolveSlimTarget('tools/release/phaser-slim-plugin-cache.cjs');
+  const slimInputPluginCache = resolveSlimTarget(
+    'tools/release/phaser-slim-input-plugin-cache.cjs',
+  );
+  const slimGetValue = resolveSlimTarget('tools/release/phaser-slim-get-value.cjs');
+  const slimExtend = resolveSlimTarget('tools/release/phaser-slim-extend.cjs');
+  const slimGetInnerHeight = resolveSlimTarget('tools/release/phaser-slim-get-inner-height.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -923,6 +955,12 @@ export function createPhaserSlimInternalsPlugin(
     ['gameobjects/image/Image.js', slimImage],
     ['gameobjects/GetCalcMatrix.js', slimGetCalcMatrix],
     ['gameobjects/text/TextWebGLRenderer.js', slimTextWebGLRenderer],
+    ['utils/Class.js', slimClass],
+    ['plugins/PluginCache.js', slimPluginCache],
+    ['input/InputPluginCache.js', slimInputPluginCache],
+    ['utils/object/GetValue.js', slimGetValue],
+    ['utils/object/Extend.js', slimExtend],
+    ['dom/GetInnerHeight.js', slimGetInnerHeight],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),
