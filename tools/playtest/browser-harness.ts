@@ -876,6 +876,30 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const trimmed = value.trim();
     return trimmed.length > 0 ? trimmed : null;
   }
+  // [R107-2] Rank-aware renderer merge: upgrades strictly higher rank (webgl2 > webgl > canvas2d > unknown)
+  // and backfills null vendor/renderer strings on same-rank updates while preserving existing non-null fields.
+  function mergeRendererInfo(prev, next) {
+    if (!prev) {
+      return next;
+    }
+    const prevRank = getRendererTypeRank(prev.type);
+    const nextRank = getRendererTypeRank(next.type);
+    if (nextRank > prevRank) {
+      return next;
+    }
+    if (nextRank === prevRank && nextRank > 0) {
+      const mergedVendor = prev.vendor !== null ? prev.vendor : next.vendor;
+      const mergedRenderer = prev.renderer !== null ? prev.renderer : next.renderer;
+      if (mergedVendor !== prev.vendor || mergedRenderer !== prev.renderer) {
+        return {
+          type: prev.type,
+          vendor: mergedVendor,
+          renderer: mergedRenderer,
+        };
+      }
+    }
+    return prev;
+  }
   try {
     const origGetContext = HTMLCanvasElement.prototype.getContext;
     if (typeof origGetContext === 'function') {
@@ -894,6 +918,18 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
             let vendor = null;
             let renderer = null;
             if (detectedType === 'webgl2' || detectedType === 'webgl') {
+              // [R107-2a] Skip recording lost (or broken/throwing) WebGL contexts fail-closed so a
+              // lost WebGL probe falling back to WebGL1/Canvas2D never poisons canvasContextMap or
+              // fallbackRendererInfo. Minimal mocks omitting isContextLost stay unaffected.
+              let contextLost = false;
+              try {
+                contextLost = typeof ctx.isContextLost === 'function' && Boolean(ctx.isContextLost());
+              } catch {
+                contextLost = true;
+              }
+              if (contextLost) {
+                return ctx;
+              }
               try {
                 let dbg = null;
                 try {
@@ -935,17 +971,12 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
               }
             }
             const info = { type: detectedType, vendor, renderer };
-            const detectedRank = getRendererTypeRank(detectedType);
-            const prev = canvasContextMap.get(this);
-            if (!prev || detectedRank > getRendererTypeRank(prev.type)) {
-              canvasContextMap.set(this, info);
+            const prevCanvasInfo = canvasContextMap.get(this) || null;
+            const nextCanvasInfo = mergeRendererInfo(prevCanvasInfo, info);
+            if (nextCanvasInfo !== prevCanvasInfo) {
+              canvasContextMap.set(this, nextCanvasInfo);
             }
-            if (
-              fallbackRendererInfo === null ||
-              detectedRank > getRendererTypeRank(fallbackRendererInfo.type)
-            ) {
-              fallbackRendererInfo = info;
-            }
+            fallbackRendererInfo = mergeRendererInfo(fallbackRendererInfo, info);
           }
         }
         return ctx;
@@ -956,25 +987,41 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   }
 
   function resolveMountedRendererInfo() {
-    if (rendererResolvedFromDisplayCanvas) {
-      return;
-    }
     const displayCanvas =
       document.querySelector('#app canvas') || document.querySelector('canvas');
     if (displayCanvas) {
       const info = canvasContextMap.get(displayCanvas);
       if (info) {
-        rendererType = info.type;
-        webglVendor = info.vendor;
-        webglRenderer = info.renderer;
-        rendererResolvedFromDisplayCanvas = true;
+        if (rendererResolvedFromDisplayCanvas) {
+          const merged = mergeRendererInfo(
+            { type: rendererType, vendor: webglVendor, renderer: webglRenderer },
+            info,
+          );
+          rendererType = merged.type;
+          webglVendor = merged.vendor;
+          webglRenderer = merged.renderer;
+        } else {
+          rendererType = info.type;
+          webglVendor = info.vendor;
+          webglRenderer = info.renderer;
+          rendererResolvedFromDisplayCanvas = true;
+        }
         return;
       }
     }
-    if (rendererType === 'unknown' && fallbackRendererInfo !== null) {
-      rendererType = fallbackRendererInfo.type;
-      webglVendor = fallbackRendererInfo.vendor;
-      webglRenderer = fallbackRendererInfo.renderer;
+    if (rendererResolvedFromDisplayCanvas) {
+      return;
+    }
+    // [R107-2c] While not resolved from a mounted display canvas, allow rank-aware upgrade or
+    // same-rank vendor/renderer backfill so an early frame-0 'canvas2d' latch never blocks WebGL.
+    if (fallbackRendererInfo !== null) {
+      const merged = mergeRendererInfo(
+        { type: rendererType, vendor: webglVendor, renderer: webglRenderer },
+        fallbackRendererInfo,
+      );
+      rendererType = merged.type;
+      webglVendor = merged.vendor;
+      webglRenderer = merged.renderer;
     }
   }
 
@@ -1449,6 +1496,12 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return lastTide;
     }
     return fallbackStartTide;
+  }
+
+  function normalizeThrottleTierOrNull(raw) {
+    return typeof raw === 'number' && Number.isFinite(raw)
+      ? Math.max(0, Math.min(3, Math.trunc(raw)))
+      : null;
   }
 
   function notifyHost(payload) {
@@ -2617,27 +2670,36 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     );
 
     let countedMeasuredOverheatThisFrame = false;
-    if (t.turret && !wasInEndPhase) {
-      if (!t.turret.overheated) {
-        measuredOverheatEpisodeCounted = false;
-      } else if (
-        !isWarmupFrame &&
-        !measuredOverheatEpisodeCounted &&
-        (!isEndPhaseFrame || (!prevOverheated && hasMeasuredHistory))
-      ) {
-        overheatCount += 1;
-        measuredOverheatEpisodeCounted = true;
-        countedMeasuredOverheatThisFrame = true;
+    if (!wasInEndPhase) {
+      if (t.turret) {
+        if (!t.turret.overheated) {
+          measuredOverheatEpisodeCounted = false;
+        } else if (
+          !isWarmupFrame &&
+          !measuredOverheatEpisodeCounted &&
+          (!isEndPhaseFrame || (!prevOverheated && hasMeasuredHistory))
+        ) {
+          overheatCount += 1;
+          measuredOverheatEpisodeCounted = true;
+          countedMeasuredOverheatThisFrame = true;
+        }
       }
 
+      // [R107-1] Gate observedThrottleChanges strictly on active measured combat frames
+      // (matching throttleUpCount/throttleDownCount) and normalize throttleTier to 0|1|2|3|null
+      // across all !wasInEndPhase frames (including null/undefined turret or NaN/missing tier)
+      // so prevThrottleTier never retains stale pre-upgrade tiers or undefined/NaN poison.
+      const currentThrottleTier = t.turret ? normalizeThrottleTierOrNull(t.turret.throttleTier) : null;
       if (
+        currentThrottleTier !== null &&
         prevThrottleTier !== null &&
-        t.turret.throttleTier !== prevThrottleTier &&
-        isActiveMeasuredFrame
+        currentThrottleTier !== prevThrottleTier &&
+        isActiveMeasuredFrame &&
+        t.phase === 'combat'
       ) {
         observedThrottleChanges += 1;
       }
-      prevThrottleTier = t.turret.throttleTier;
+      prevThrottleTier = currentThrottleTier;
     }
 
     const killDelta = Math.max(0, (Number.isFinite(t.kills) ? t.kills : 0) - prevKills);
@@ -3096,12 +3158,9 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         if (typeof bootTelemetry.turret.id === 'string' && bootTelemetry.turret.id.length > 0) {
           reportedSimTurretId = bootTelemetry.turret.id;
         }
-        if (
-          typeof bootTelemetry.turret.throttleTier === 'number' &&
-          Number.isFinite(bootTelemetry.turret.throttleTier)
-        ) {
-          prevThrottleTier = bootTelemetry.turret.throttleTier;
-        }
+        prevThrottleTier = normalizeThrottleTierOrNull(bootTelemetry.turret.throttleTier);
+      } else {
+        prevThrottleTier = null;
       }
       if (
         bootTelemetry &&
