@@ -13401,7 +13401,7 @@ describe('Headless balance simulator', () => {
                       damage: 60,
                       fireRate: 5.0,
                       pierce: 1,
-                      heatPerShot: 10,
+                      heatPerShot: 9.4,
                       coolPerSec: 12,
                       range: 900,
                     },
@@ -13433,22 +13433,22 @@ describe('Headless balance simulator', () => {
         });
 
       const noRefund = runFragilityProbe(undefined);
-      const withRefund = runFragilityProbe(2);
-      const cappedRefund = runFragilityProbe(6, 0.05);
+      const withRefund = runFragilityProbe(1.0);
+      const cappedRefund = runFragilityProbe(1.0, 0.05);
       expect(noRefund.telemetry.fragilityHeatRefunded).toBe(0);
       expect(noRefund.telemetry.overheats, '[Commit 7G] no-refund baseline must genuinely overheat (>=1)').toBeGreaterThan(0);
       expect(
         withRefund.telemetry.fragilityHeatRefunded,
-        '[Commit 7G] synthetic active #20 killHeatRefund=2 must refund non-overheated heat on kills',
+        '[Commit 7G->7J] active #20 killHeatRefund=1.0 must refund non-overheated heat on kills',
       ).toBeGreaterThan(0);
       expect(
         withRefund.telemetry.overheats,
-        '[Commit 7G] synthetic active #20 killHeatRefund=2 must strictly reduce overheats vs no-refund baseline',
+        '[Commit 7G->7J] active #20 killHeatRefund=1.0 (<=1.0/s) must strictly reduce overheats vs no-refund baseline',
       ).toBeLessThan(noRefund.telemetry.overheats);
       expect(
         cappedRefund.telemetry.fragilityHeatRefunded,
-        '[Commit 7G] <=8/s leaky-bucket cap must bound rapid 30-kill refund=6 strictly below uncapped 180 (30*6)',
-      ).toBeLessThan(120);
+        '[Commit 7G->7J] <=1.0/s leaky-bucket cap must bound rapid 30-kill refund=1.0 strictly below uncapped 30',
+      ).toBeLessThan(15);
       expect(cappedRefund.telemetry.fragilityHeatRefunded).toBeGreaterThan(0);
 
       // 1b. Overheat-muzzle kills NEVER refund or cancel overheat lock (mirrors engine.ts:2814-2817)
@@ -14006,6 +14006,450 @@ describe('Headless balance simulator', () => {
         auR11UnlockProbe.telemetry.fragilityHeatRefunded,
         '[Commit 7I / AU-R1-1] wasOverheatedBeforeKill must block #20 refund on #02 overheat-unlock kill',
       ).toBe(0);
+    });
+
+    it('[Commit 7J / #766 Core Slice AX R2 sim.ts parity] mirrors #07 tidereel outbound-only pierce (R85-2), #14 base no-reload-gate + <=6 volley cap (R85-3a/b), #20 <=1.0/s cap + skip when #02 active (R85-4), and triple #07x#14x#09 <=2.25x shield cap (R85-5)', () => {
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const carapaceBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+      const ashrainBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const cinderlobBase = TURRETS.find((t) => t.id === 'cinderlob')!;
+      const tidereelBase = TURRETS.find((t) => t.id === 'tidereel')!;
+
+      // 1. [R85-2] tidereel #07 coldPierceBonus=+1 is OUTBOUND-ONLY (return leg stays at base pierce=1 -> kills 1/shot, NOT 2/shot!)
+      const runTidereel07Return = (coldPierceBonus: number) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            cards: UPGRADE_CARDS.map((c) =>
+              c.id !== 'chassis-cold-bore-chamber'
+                ? c
+                : {
+                    ...c,
+                    ruleHook: {
+                      ...c.ruleHook,
+                      effects: c.ruleHook.effects.map((e) =>
+                        e.kind === 'cold_bore_burst'
+                          ? { ...e, coldThreshold: 50, coldDamageMultiplier: 1.0, coldPierceBonus }
+                          : e,
+                      ),
+                    },
+                  },
+            ),
+            turrets: TURRETS.map((t) =>
+              t.id === tidereelBase.id
+                ? {
+                    ...tidereelBase,
+                    stats: {
+                      ...tidereelBase.stats,
+                      damage: 100, // outbound never kills 950-HP draggers; return (10x=1000) kills up to blade.pierce!
+                      returnDamageMult: 10.0,
+                      fuseSec: 0.2,
+                      fireRate: 0.5,
+                      pierce: 1,
+                      critChance: 0,
+                      heatPerShot: 0,
+                      coolPerSec: 10,
+                      range: 900,
+                      blastRadius: 40,
+                    },
+                  }
+                : t,
+            ),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === draggerBase.id
+                ? { ...draggerBase, hp: 950, shield: 0, speed: 0.5, attackRange: 0, contactDamage: 0, knockbackResist: 1 }
+                : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7J折潮去程单享穿刺验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: draggerBase.id, count: 10, startDelaySec: 0, intervalSec: 0 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'tidereel',
+          seed: 7,
+          profile: 'ace',
+          startingCardIds: ['chassis-cold-bore-chamber'],
+          enableDraft: false,
+        });
+      const trBase = runTidereel07Return(0);
+      const trColdPierce = runTidereel07Return(1);
+      expect(trBase.telemetry.pierceBonusHits).toBe(0);
+      expect(
+        trColdPierce.telemetry.pierceBonusHits,
+        '[Commit 7J / R85-2] tidereel outbound leg gets +1 pierce bonus hit on multi-target shots',
+      ).toBeGreaterThan(0);
+      expect(
+        trColdPierce.telemetry.returnBladeHits,
+        '[Commit 7J / R85-2] tidereel return leg MUST reload base pierce=1 (equal returnBladeHits, NOT +1 per return)',
+      ).toBe(trBase.telemetry.returnBladeHits);
+      expect(
+        trColdPierce.telemetry.shotsFired,
+        '[Commit 7J / R85-2] tidereel return leg MUST reload base pierce=1 (same shotsFired as base, NOT halved by dual-leg +2)',
+      ).toBe(trBase.telemetry.shotsFired);
+
+      // 2a. [R85-3a] Base #14 (without postHoldEmpower) welds during slow-reload cooldown (NO reload delay),
+      //     whereas empowered #14 (with postHoldEmpowerSec) blocks welding until fireCooldown <= 0!
+      const run14ReloadContrast = (withEmpower: boolean) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            cards: UPGRADE_CARDS.map((c) =>
+              c.id !== 'survival-recoil-bulwark'
+                ? c
+                : {
+                    ...c,
+                    ruleHook: {
+                      ...c.ruleHook,
+                      effects: c.ruleHook.effects.map((e) =>
+                        e.kind === 'hold_fire_field_repair'
+                          ? {
+                              kind: 'hold_fire_field_repair' as const,
+                              holdDelaySec: 0.5,
+                              repairPerSec: 6.8,
+                              tideRepairMultiplier: 0.7,
+                              maxRepairPerTide: 18,
+                              ...(withEmpower
+                                ? {
+                                    postHoldEmpowerSec: 1.5,
+                                    postHoldDamageMultiplier: 1.28,
+                                    postHoldArmorShredBonus: 0.15,
+                                  }
+                                : {}),
+                            }
+                          : e,
+                      ),
+                    },
+                  },
+            ),
+            turrets: TURRETS.map((t) =>
+              t.id === cinderlobBase.id
+                ? {
+                    ...cinderlobBase,
+                    stats: {
+                      ...cinderlobBase.stats,
+                      damage: 500,
+                      fireRate: 0.2, // 5.0s reload cooldown (3.8s still remaining after spitter dies at 1.2s fuse!)
+                      fuseSec: 1.2,
+                      burnDps: 0,
+                      burnDurationSec: 0,
+                      critChance: 0,
+                      heatPerShot: 5,
+                      coolPerSec: 20,
+                      range: 900,
+                    },
+                  }
+                : t,
+            ),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === spitterBase.id
+                ? { ...spitterBase, hp: 100, shield: 0, speed: 50, attackRange: 950, attackCooldownSec: 0.4, contactDamage: 15, knockbackResist: 1 }
+                : a.id === carapaceBase.id
+                  ? { ...carapaceBase, hp: 400, shield: 0, armor: 0, speed: 120, attackRange: 0, contactDamage: 1, knockbackResist: 1 }
+                  : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7J原版14零回膛延迟对比验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [
+                  { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                  { ashlingId: carapaceBase.id, count: 1, startDelaySec: 1.25, intervalSec: 1 },
+                ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'cinderlob',
+          seed: 7,
+          profile: 'ace',
+          startingCardIds: ['survival-recoil-bulwark'],
+          enableDraft: false,
+        });
+      const base14ReloadProbe = run14ReloadContrast(false);
+      const emp14ReloadProbe = run14ReloadContrast(true);
+      expect(base14ReloadProbe.telemetry.hullDamageTaken).toBeGreaterThan(0);
+      expect(
+        base14ReloadProbe.telemetry.fieldRepairHp,
+        '[Commit 7J / R85-3a] base #14 (without postHoldEmpower) must weld >0 HP during slow-reload cooldown (zero reload delay)',
+      ).toBeGreaterThan(0);
+      expect(
+        emp14ReloadProbe.telemetry.fieldRepairHp,
+        '[Commit 7J / R85-3a] empowered #14 must block mid-reload welding while fireCooldown > 0',
+      ).toBe(0);
+
+      // 2b. [R85-3b] Empowered #14 caps each activation at <= postHoldMaxVolleys (default 6, custom 3) on high-ROF ashrain
+      const runAshrainVolleyCap = (postHoldMaxVolleys?: number) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            cards: UPGRADE_CARDS.map((c) =>
+              c.id !== 'survival-recoil-bulwark'
+                ? c
+                : {
+                    ...c,
+                    ruleHook: {
+                      ...c.ruleHook,
+                      effects: c.ruleHook.effects.map((e) =>
+                        e.kind === 'hold_fire_field_repair'
+                          ? {
+                              ...e,
+                              holdDelaySec: 0.5,
+                              repairPerSec: 20,
+                              maxRepairPerTide: 18,
+                              postHoldEmpowerSec: 1.5,
+                              postHoldDamageMultiplier: 1.28,
+                              postHoldArmorShredBonus: 0.15,
+                              ...(postHoldMaxVolleys !== undefined ? { postHoldMaxVolleys } : {}),
+                            }
+                          : e,
+                      ),
+                    },
+                  },
+            ),
+            turrets: TURRETS.map((t) =>
+              t.id === ashrainBase.id
+                ? {
+                    ...ashrainBase,
+                    stats: {
+                      ...ashrainBase.stats,
+                      damage: 25,
+                      fireRate: 10, // 15 shots in 1.5s without volley cap!
+                      critChance: 0,
+                      heatPerShot: 0.5,
+                      coolPerSec: 40,
+                      range: 900,
+                    },
+                  }
+                : t,
+            ),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === spitterBase.id
+                ? { ...spitterBase, hp: 150, shield: 0, speed: 250, attackRange: 950, attackCooldownSec: 0.2, contactDamage: 25, knockbackResist: 1 }
+                : a.id === carapaceBase.id
+                  ? { ...carapaceBase, hp: 300, shield: 0, armor: 0, speed: 12, attackRange: 0, contactDamage: 0, knockbackResist: 1 }
+                  : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7J校膛封顶6发验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [
+                  { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                  { ashlingId: carapaceBase.id, count: 1, startDelaySec: 1.3, intervalSec: 1 },
+                ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashrain',
+          seed: 7,
+          profile: 'ace',
+          startingCardIds: ['survival-recoil-bulwark'],
+          enableDraft: false,
+        });
+      const capDefault = runAshrainVolleyCap(undefined);
+      const capThree = runAshrainVolleyCap(3);
+      expect(capDefault.telemetry.fieldRepairHp).toBeGreaterThanOrEqual(1.5);
+      expect(capDefault.telemetry.shotsFired).toBeGreaterThan(8);
+      expect(
+        capDefault.telemetry.fieldRepairEmpowerShots,
+        '[Commit 7J / R85-3b] default postHoldMaxVolleys must cap high-ROF ashrain at exact 6 empowered volleys (not 15)',
+      ).toBe(6);
+      expect(
+        capThree.telemetry.fieldRepairEmpowerShots,
+        '[Commit 7J / R85-3b] explicit postHoldMaxVolleys=3 must cap empowered volleys at exact 3',
+      ).toBe(3);
+
+      // 3. [R85-4] #20 killHeatRefund tightened to <=1.0/s AND skipped completely when #02 kill_heat_vent is active (zero budget debit!)
+      const makeAx20Cards = (killHeatRefund: number) =>
+        UPGRADE_CARDS.map((c) =>
+          c.id !== 'tide-glass-bounty'
+            ? c
+            : {
+                ...c,
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'mutual_fragility_pact' ? { ...e, killHeatRefund } : e,
+                  ),
+                },
+              },
+        );
+      const runRapid30Ax = (startingCardIds: readonly string[], killHeatRefund: number) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            cards: makeAx20Cards(killHeatRefund),
+            turrets: TURRETS.map((t) =>
+              t.id === ashrainBase.id
+                ? {
+                    ...ashrainBase,
+                    stats: {
+                      ...ashrainBase.stats,
+                      damage: 500,
+                      fireRate: 6.0,
+                      pierce: 4,
+                      critChance: 0,
+                      heatPerShot: 5.0,
+                      coolPerSec: 1.0,
+                      range: 900,
+                    },
+                  }
+                : t,
+            ),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === draggerBase.id
+                ? { ...draggerBase, hp: 5, shield: 0, speed: 10, attackRange: 0, contactDamage: 0, knockbackResist: 1 }
+                : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7J薄壳1.0每秒及02跳过验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: draggerBase.id, count: 30, startDelaySec: 0, intervalSec: 0.1 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashrain',
+          seed: 7,
+          profile: 'novice',
+          startingCardIds,
+          enableDraft: false,
+        });
+      const solo20Ax = runRapid30Ax(['tide-glass-bounty'], 2.5);
+      const solo02Ax = runRapid30Ax(['chassis-kill-vent'], 1.0);
+      const both0220Ax = runRapid30Ax(['chassis-kill-vent', 'tide-glass-bounty'], 1.0);
+      expect(solo20Ax.telemetry.fragilityHeatRefunded).toBeGreaterThan(0);
+      expect(
+        solo20Ax.telemetry.fragilityHeatRefunded,
+        '[Commit 7J / R85-4] <=1.0/s cap must bound 30-kill ~3.5s wave refund strictly < 6.0 (old 2.5/s was ~11+)',
+      ).toBeLessThan(6.0);
+      expect(
+        both0220Ax.telemetry.fragilityHeatRefunded,
+        '[Commit 7J / R85-4 / AX-R1-1] when #02 kill_heat_vent is active, #20 MUST skip refund (0 fragilityHeatRefunded)',
+      ).toBe(0);
+      expect(
+        both0220Ax.telemetry.heatVentedOnKill,
+        '[Commit 7J / R85-4 / AX-R1-1] #02 + #20 must preserve full #02 kill-vent heat refund with zero budget theft',
+      ).toBeGreaterThanOrEqual(solo02Ax.telemetry.heatVentedOnKill - 0.5);
+
+      // 4. [R85-5] Triple #07 + #14 + #09 odd-shot total shield multiplier capped <= Math.max(2.25, soloColdTotalShieldMult)
+      //    With damage=100, shDR=0, shield=235: uncapped 1.65*0.88*1.70 = 246.84 would 1-shot break 235 shield,
+      //    while AX R2 2.25x cap deals 225.0 (< 235) leaving 10 shield intact (needs 2 shots)!
+      const ashlanceBase = TURRETS.find((t) => t.id === 'ashlance')!;
+      const tripleShieldProbe = simulateRun({
+        data: {
+          ...DATA,
+          cards: UPGRADE_CARDS.map((c) => {
+            if (c.id === 'chassis-cold-bore-chamber') {
+              return {
+                ...c,
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'cold_bore_burst'
+                      ? { ...e, coldDamageMultiplier: 1.49, coldShieldDamageMultiplier: 1.45, coldThreshold: 50 }
+                      : e,
+                  ),
+                },
+              };
+            }
+            if (c.id === 'survival-recoil-bulwark') {
+              return {
+                ...c,
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'hold_fire_field_repair'
+                      ? {
+                          ...e,
+                          holdDelaySec: 0.5,
+                          repairPerSec: 20,
+                          maxRepairPerTide: 18,
+                          postHoldEmpowerSec: 1.5,
+                          postHoldDamageMultiplier: 1.28,
+                          postHoldArmorShredBonus: 0.15,
+                        }
+                      : e,
+                  ),
+                },
+              };
+            }
+            return c;
+          }),
+          turrets: TURRETS.map((t) =>
+            t.id === ashlanceBase.id
+              ? {
+                  ...ashlanceBase,
+                  stats: {
+                    ...ashlanceBase.stats,
+                    damage: 100,
+                    fireRate: 2.0,
+                    pierce: 1,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    critChance: 0,
+                    heatPerShot: 5,
+                    coolPerSec: 40,
+                    range: 900,
+                  },
+                }
+              : t,
+          ),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === spitterBase.id
+              ? { ...spitterBase, hp: 150, shield: 0, speed: 250, attackRange: 950, attackCooldownSec: 0.05, contactDamage: 8, knockbackResist: 1 }
+              : a.id === carapaceBase.id
+                ? { ...carapaceBase, hp: 180, shield: 235, armor: 0, shieldDamageReduction: 0, speed: 12, attackRange: 0, contactDamage: 0, knockbackResist: 1 }
+                : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·7J三卡破盾2.25封顶验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: carapaceBase.id, count: 1, startDelaySec: 1.5, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashlance',
+        seed: 7,
+        profile: 'ace',
+        startingCardIds: ['chassis-cold-bore-chamber', 'survival-recoil-bulwark', 'chassis-alternating-barrels'],
+        enableDraft: false,
+      });
+      // Shots 1 & 2 kill the 150-HP spitter; after >=1.5 HP weld, shot 3 is ODD + cold + empowered:
+      // uncapped 246.84 would shatter 235 shield + 7 HP -> shot 4 (184.8) kills in 4 total shots;
+      // AX R2 2.25x cap deals 225.0 (< 235), leaving 10 shield + 180 HP -> shot 4 leaves ~5 HP -> needs 5 shots!
+      expect(tripleShieldProbe.telemetry.fieldRepairEmpowerShots).toBeGreaterThanOrEqual(2);
+      expect(
+        tripleShieldProbe.telemetry.shotsFired,
+        '[Commit 7J / R85-5] 2.25x triple odd-shot shield cap must leave 10 shield intact on 235-shield/180-HP carapace (5 shots vs uncapped 4 shots)',
+      ).toBe(5);
     });
   });
 });
