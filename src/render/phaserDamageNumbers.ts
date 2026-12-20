@@ -3662,28 +3662,49 @@ export class PhaserDamageNumberRenderer {
     if (this.destroyed || safeDt <= 0) {
       return;
     }
+
+    const rawPending = this.pendingExternalBrightCdMs;
+    const pendingFailClosed =
+      !Number.isNaN(rawPending) && (!Number.isFinite(rawPending) || rawPending < 0);
     const safePending =
-      Number.isFinite(this.pendingExternalBrightCdMs) && this.pendingExternalBrightCdMs > 0
-        ? this.pendingExternalBrightCdMs
+      Number.isFinite(rawPending) && rawPending > 0
+        ? Math.min(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS, rawPending)
         : 0;
-    if (!Number.isFinite(this.globalBrightCdMs) || safePending > this.globalBrightCdMs) {
-      this.globalBrightCdMs = safePending;
-    }
     this.pendingExternalBrightCdMs = 0;
-    if (this.globalBrightCdMs > 0) {
-      this.globalBrightCdMs = Math.max(0, this.globalBrightCdMs - safeDt);
-    } else if (this.globalBrightCdMs < 0) {
-      this.globalBrightCdMs = 0;
+
+    const rawGlobal = this.globalBrightCdMs;
+    const globalFailClosed =
+      !Number.isNaN(rawGlobal) && (!Number.isFinite(rawGlobal) || rawGlobal < 0);
+    if (globalFailClosed || pendingFailClosed) {
+      this.globalBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+    } else {
+      const safeGlobal =
+        Number.isFinite(rawGlobal) && rawGlobal > 0
+          ? Math.min(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS, rawGlobal)
+          : 0;
+      const mergedGlobal = safePending > safeGlobal ? safePending : safeGlobal;
+      const nextGlobal = mergedGlobal > 0 ? mergedGlobal - safeDt : 0;
+      this.globalBrightCdMs = nextGlobal > 0 ? nextGlobal : 0;
     }
-    if (!Number.isFinite(this.critSlashBrightCdMs) || this.critSlashBrightCdMs < 0) {
+
+    const rawCrit = this.critSlashBrightCdMs;
+    if (!Number.isNaN(rawCrit) && (!Number.isFinite(rawCrit) || rawCrit < 0)) {
+      this.critSlashBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+    } else if (Number.isFinite(rawCrit) && rawCrit > 0) {
+      const nextCrit = Math.min(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS, rawCrit) - safeDt;
+      this.critSlashBrightCdMs = nextCrit > 0 ? nextCrit : 0;
+    } else {
       this.critSlashBrightCdMs = 0;
-    } else if (this.critSlashBrightCdMs > 0) {
-      this.critSlashBrightCdMs = Math.max(0, this.critSlashBrightCdMs - safeDt);
     }
-    if (!Number.isFinite(this.normalBaselineBrightCdMs) || this.normalBaselineBrightCdMs < 0) {
+
+    const rawBase = this.normalBaselineBrightCdMs;
+    if (!Number.isNaN(rawBase) && (!Number.isFinite(rawBase) || rawBase < 0)) {
+      this.normalBaselineBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+    } else if (Number.isFinite(rawBase) && rawBase > 0) {
+      const nextBase = Math.min(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS, rawBase) - safeDt;
+      this.normalBaselineBrightCdMs = nextBase > 0 ? nextBase : 0;
+    } else {
       this.normalBaselineBrightCdMs = 0;
-    } else if (this.normalBaselineBrightCdMs > 0) {
-      this.normalBaselineBrightCdMs = Math.max(0, this.normalBaselineBrightCdMs - safeDt);
     }
   }
 
