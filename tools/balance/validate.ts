@@ -8209,23 +8209,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             );
           }
         }
-        // [Commit 6Y / R76-3] Monitor #47 mortar detonation-center anchoring (engine.ts:10457-10469) bypassing -20% same-spot tax on solo targets/Bosses
-        if (isFiniteNum(effect.minDistanceRoadUnits) && effect.minDistanceRoadUnits > 0) {
-          const minDistWorldPx = effect.minDistanceRoadUnits * ROAD_TO_WORLD_SCALE;
-          const mortarBypassTurrets: string[] = [];
-          for (const t of bundle.turrets) {
-            if (excludedSet.has(t.id) || t.delivery !== 'delayed_mortar') continue;
-            const blastPx = isFiniteNum(t.stats.blastRadius) ? t.stats.blastRadius : 0;
-            if (blastPx > minDistWorldPx + 1e-9) {
-              mortarBypassTurrets.push(`${t.id}(blast=${blastPx.toFixed(0)}px>minDist=${minDistWorldPx.toFixed(0)}px)`);
-            }
-          }
-          if (mortarBypassTurrets.length > 0) {
-            warnings.push(
-              `${cardContext}[twin_beam_filament]: mortar blastRadius exceeds minDistanceRoadUnits (${minDistWorldPx.toFixed(0)}px), letting aim-weaving bypass sameSpotDamageMultiplier on solo targets/Bosses on [${mortarBypassTurrets.join(', ')}] (engine.ts:10457-10469)`,
-            );
-          }
-        }
+        // [Commit 7B / #705 Core Slice AJ Sync] R76-3 resolved: delayed_mortar now anchors twin-beam filaments on pre-sweep target center (no solo-Boss same-spot bypass)
         return { hasDownside: validSameSpot };
       }
 
@@ -12284,108 +12268,239 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
       }
     }
-    // [Commit 6Y / R76-4] Cross-card #28 guardrail_bankshot_ricochet proj.piercedCount=0 reset (cardsExpansion.ts:5029) sabotaging co-draftable #29 & #31
-    for (const bankCard of combinedCards) {
+    // [Commit 7B / #705 Core Slice AJ & #706 Core Slice AM Sync]
+    // - R76-4 resolved (#705 AJ): #29 guardrail_bankshot_ricochet preserves cumulative totalPiercedCount across wall bounce, restoring #29 <-> #28/#31 synergy.
+    // - R77-1 resolved (#706 AM): #33 isLinearTerminal now runs BEFORE #12 farPierceBonus follow-through, making #12 + #33 a positive synergy.
+
+    // [Commit 7B / R78-1] Cross-card #40 shatter_breach_charge shrapnelDepth>=2 (cardsExpansion.ts:12812-12828) silently swallowing expansion-proc shield breaks
+    for (const breachCard of combinedCards) {
       if (
-        bankCard === null ||
-        typeof bankCard !== 'object' ||
-        bankCard.draftPolicy === null ||
-        typeof bankCard.draftPolicy !== 'object' ||
-        !Array.isArray(bankCard.ruleHook?.effects) ||
-        !bankCard.ruleHook.effects.some(
-          (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'guardrail_bankshot_ricochet',
+        breachCard === null ||
+        typeof breachCard !== 'object' ||
+        breachCard.draftPolicy === null ||
+        typeof breachCard.draftPolicy !== 'object' ||
+        !Array.isArray(breachCard.ruleHook?.effects) ||
+        !breachCard.ruleHook.effects.some(
+          (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'shatter_breach_charge',
         )
       ) {
         continue;
       }
-      const bankExcl = new Set<string>(bankCard.draftPolicy.excludedTurrets ?? []);
-      const sabotagedPartners: string[] = [];
+      const breachExcl = new Set<string>(
+        Array.isArray(breachCard.draftPolicy.excludedTurrets) ? breachCard.draftPolicy.excludedTurrets : [],
+      );
+      const suppressedSources: string[] = [];
       for (const other of combinedCards) {
         if (
           other === null ||
           typeof other !== 'object' ||
-          other.id === bankCard.id ||
+          other.id === breachCard.id ||
           other.draftPolicy === null ||
           typeof other.draftPolicy !== 'object' ||
           !Array.isArray(other.ruleHook?.effects) ||
-          !canCoDraft(bankCard, other)
+          !canCoDraft(breachCard, other)
         ) {
           continue;
         }
-        const hitsPierceCountPartner = other.ruleHook.effects.some((e) => {
+        const isDepth2ProcBreaker = other.ruleHook.effects.some((e) => {
           if (e === null || typeof e !== 'object') return false;
           const k = (e as unknown as Record<string, unknown>).kind;
-          return k === 'skewer_rupture_ramp' || k === 'casing_bypass_core';
+          return (
+            k === 'shred_resonance_arc' ||
+            k === 'overkill_concussion_blast' ||
+            k === 'shoulder_autocannon_pair' ||
+            k === 'thermal_sink_tower_deploy'
+          );
         });
-        if (!hitsPierceCountPartner) continue;
-        const otherExcl = new Set<string>(other.draftPolicy.excludedTurrets ?? []);
-        if (bundle.turrets.some((t) => !bankExcl.has(t.id) && !otherExcl.has(t.id))) {
-          sabotagedPartners.push(other.id);
+        if (!isDepth2ProcBreaker) continue;
+        const otherExcl = new Set<string>(
+          Array.isArray(other.draftPolicy.excludedTurrets) ? other.draftPolicy.excludedTurrets : [],
+        );
+        if (bundle.turrets.some((t) => !breachExcl.has(t.id) && !otherExcl.has(t.id))) {
+          suppressedSources.push(other.id);
         }
       }
-      if (sabotagedPartners.length > 0) {
+      if (suppressedSources.length > 0) {
         warnings.push(
-          `cross-card bankshot-pierce-reset: ${bankCard.id} resets proj.piercedCount=0 on wall bounce (cardsExpansion.ts:5029), breaking post-bounce pierce triggers on co-draftable [${sabotagedPartners.join(', ')}]`,
+          `cross-card shatter-breach-shrapnel-depth: ${breachCard.id} shrapnelDepth>=2 guard (cardsExpansion.ts:12812-12828) silently drops shatter cones on expansion-proc shield breaks from co-draftable [${suppressedSources.join(', ')}] while charging shield efficiency tax`,
         );
       }
     }
-    // [Commit 7A / R77-1] Cross-card #12 active farPierceBonus >= 1 running BEFORE #33 isLinearTerminal (engine.ts:11608-11627)
-    for (const lrCard of combinedCards) {
+
+    // [Commit 7B / R78-2] Cross-card #44 capacitor_five_hit_strike wiping #19 split-harvest crit payoff & #21 4-shot<5-hit window mismatch
+    for (const capCard of combinedCards) {
       if (
-        lrCard === null ||
-        typeof lrCard !== 'object' ||
-        lrCard.draftPolicy === null ||
-        typeof lrCard.draftPolicy !== 'object' ||
-        !Array.isArray(lrCard.ruleHook?.effects)
+        capCard === null ||
+        typeof capCard !== 'object' ||
+        capCard.draftPolicy === null ||
+        typeof capCard.draftPolicy !== 'object' ||
+        !Array.isArray(capCard.ruleHook?.effects)
       ) {
         continue;
       }
-      let farPierceBonus = 0;
-      for (const e of lrCard.ruleHook.effects) {
-        if (
-          e !== null &&
-          typeof e === 'object' &&
-          (e as unknown as Record<string, unknown>).kind === 'long_range_acceleration'
-        ) {
-          const rawBonus = (e as unknown as Record<string, unknown>).farPierceBonus;
-          if (typeof rawBonus === 'number' && Number.isFinite(rawBonus) && Math.floor(rawBonus) >= 1) {
-            farPierceBonus += Math.floor(rawBonus);
-          }
-        }
-      }
-      if (farPierceBonus < 1) continue;
-      const lrExcl = new Set<string>(
-        Array.isArray(lrCard.draftPolicy.excludedTurrets) ? lrCard.draftPolicy.excludedTurrets : [],
+      const capEff = capCard.ruleHook.effects.find(
+        (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'capacitor_five_hit_strike',
+      ) as unknown as Record<string, unknown> | undefined;
+      if (!capEff) continue;
+      const capHitsReq = isFiniteNum(capEff.hitsRequired) ? capEff.hitsRequired : 5;
+      const capExcl = new Set<string>(
+        Array.isArray(capCard.draftPolicy.excludedTurrets) ? capCard.draftPolicy.excludedTurrets : [],
       );
-      for (const termCard of combinedCards) {
+      for (const other of combinedCards) {
         if (
-          termCard === null ||
-          typeof termCard !== 'object' ||
-          termCard.id === lrCard.id ||
-          termCard.draftPolicy === null ||
-          typeof termCard.draftPolicy !== 'object' ||
-          !Array.isArray(termCard.ruleHook?.effects) ||
-          !canCoDraft(lrCard, termCard) ||
-          !termCard.ruleHook.effects.some(
-            (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'terminal_pierce_execution',
-          )
+          other === null ||
+          typeof other !== 'object' ||
+          other.id === capCard.id ||
+          other.draftPolicy === null ||
+          typeof other.draftPolicy !== 'object' ||
+          !Array.isArray(other.ruleHook?.effects) ||
+          !canCoDraft(capCard, other)
         ) {
           continue;
         }
-        const termExcl = new Set<string>(
-          Array.isArray(termCard.draftPolicy.excludedTurrets) ? termCard.draftPolicy.excludedTurrets : [],
+        const otherExcl = new Set<string>(
+          Array.isArray(other.draftPolicy.excludedTurrets) ? other.draftPolicy.excludedTurrets : [],
         );
         const sharedTurrets = bundle.turrets
-          .filter((t) => !lrExcl.has(t.id) && !termExcl.has(t.id))
+          .filter((t) => !capExcl.has(t.id) && !otherExcl.has(t.id))
           .map((t) => t.id);
-        if (sharedTurrets.length > 0) {
+        if (sharedTurrets.length === 0) continue;
+        if (
+          other.ruleHook.effects.some(
+            (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'splitter_frenzy_harvest',
+          )
+        ) {
           warnings.push(
-            `cross-card sniper-far-pierce+terminal-execution: ${lrCard.id} farPierceBonus (+${farPierceBonus}) runs BEFORE ${termCard.id} isLinearTerminal (engine.ts:11608-11627), cancelling far backline terminal crit & breaking 3-hit maxStartingPierceLeft on [${sharedTurrets.join(', ')}]`,
+            `cross-card capacitor-strike+split-harvest: ${capCard.id} zero-crit rule wipes ~88%-96% of ${other.id} 12-stack crit payoff while retaining extra-splitter tax on [${sharedTurrets.join(', ')}]`,
+          );
+        }
+        const gsEff = other.ruleHook.effects.find(
+          (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'throttle_gearshift_surge',
+        ) as unknown as Record<string, unknown> | undefined;
+        if (gsEff && isFiniteNum(gsEff.maxShots) && gsEff.maxShots < capHitsReq) {
+          warnings.push(
+            `cross-card capacitor-strike+gearshift-window: ${other.id} maxShots=${gsEff.maxShots} expires before ${capCard.id} hitsRequired=${capHitsReq} triggering hit (0% crit conversion on [${sharedTurrets.join(', ')}])`,
           );
         }
       }
     }
-    // [Commit 6X / R75-4 -> Commit 6Y / R76-4,5 -> Commit 7A / R77-3] Generalized cardVisualMeta.synergyPartnerIds anti-synergy trap recommendation guard
+
+    // [Commit 7B / R78-3] Cross-card #33 terminal_pierce_execution + #28 skewer_rupture_ramp dual-regime failure (n=3 1.72x-1.86x stat-crush + tidereel double terminal crit vs n=6 pierce cap collapse)
+    for (const termCard of combinedCards) {
+      if (
+        termCard === null ||
+        typeof termCard !== 'object' ||
+        termCard.draftPolicy === null ||
+        typeof termCard.draftPolicy !== 'object' ||
+        !Array.isArray(termCard.ruleHook?.effects)
+      ) {
+        continue;
+      }
+      const termEff = termCard.ruleHook.effects.find(
+        (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'terminal_pierce_execution',
+      ) as unknown as Record<string, unknown> | undefined;
+      if (
+        !termEff ||
+        !isFiniteNum(termEff.maxStartingPierceLeft) ||
+        termEff.maxStartingPierceLeft > 2 ||
+        !isFiniteNum(termEff.terminalDamageMultiplier) ||
+        termEff.terminalDamageMultiplier < 1.3 - 1e-9 ||
+        termEff.terminalGuaranteedCrit !== true
+      ) {
+        continue;
+      }
+      const termExcl = new Set<string>(
+        Array.isArray(termCard.draftPolicy.excludedTurrets) ? termCard.draftPolicy.excludedTurrets : [],
+      );
+      for (const skewCard of combinedCards) {
+        if (
+          skewCard === null ||
+          typeof skewCard !== 'object' ||
+          skewCard.id === termCard.id ||
+          skewCard.draftPolicy === null ||
+          typeof skewCard.draftPolicy !== 'object' ||
+          !Array.isArray(skewCard.ruleHook?.effects) ||
+          !canCoDraft(termCard, skewCard)
+        ) {
+          continue;
+        }
+        const skewEff = skewCard.ruleHook.effects.find(
+          (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'skewer_rupture_ramp',
+        ) as unknown as Record<string, unknown> | undefined;
+        if (!skewEff || !isFiniteNum(skewEff.perPierceDamageBonus) || skewEff.perPierceDamageBonus <= 0) continue;
+        const skewExcl = new Set<string>(
+          Array.isArray(skewCard.draftPolicy.excludedTurrets) ? skewCard.draftPolicy.excludedTurrets : [],
+        );
+        const sharedTurrets = bundle.turrets
+          .filter((t) => !termExcl.has(t.id) && !skewExcl.has(t.id))
+          .map((t) => t.id);
+        if (sharedTurrets.length > 0) {
+          warnings.push(
+            `cross-card terminal-execution+skewer-rupture: ${termCard.id} + ${skewCard.id} causes n=3 stat-crush (1.72x-1.86x + tidereel double terminal crit) while maxStartingPierceLeft=${termEff.maxStartingPierceLeft} collapses n=6 pierce scaling on [${sharedTurrets.join(', ')}]`,
+          );
+        }
+      }
+    }
+
+    // [Commit 7B / R78-4] Cross-card #51 slag_plate_converter pre-shrink ventBarrierMax freeze when co-drafted before maxHpMultiplier < 1 cards (#13/#53)
+    for (const slagCard of combinedCards) {
+      if (
+        slagCard === null ||
+        typeof slagCard !== 'object' ||
+        slagCard.draftPolicy === null ||
+        typeof slagCard.draftPolicy !== 'object' ||
+        !Array.isArray(slagCard.ruleHook?.effects)
+      ) {
+        continue;
+      }
+      const slagEff = slagCard.ruleHook.effects.find(
+        (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'slag_plate_converter',
+      ) as unknown as Record<string, unknown> | undefined;
+      if (!slagEff || !isFiniteNum(slagEff.barrierCapMaxHpRatio) || slagEff.barrierCapMaxHpRatio <= 0) continue;
+      const slagExcl = new Set<string>(
+        Array.isArray(slagCard.draftPolicy.excludedTurrets) ? slagCard.draftPolicy.excludedTurrets : [],
+      );
+      const shrinkPartners: string[] = [];
+      let combinedShrinkMult = 1;
+      for (const other of combinedCards) {
+        if (
+          other === null ||
+          typeof other !== 'object' ||
+          other.id === slagCard.id ||
+          other.draftPolicy === null ||
+          typeof other.draftPolicy !== 'object' ||
+          !Array.isArray(other.ruleHook?.effects) ||
+          !canCoDraft(slagCard, other)
+        ) {
+          continue;
+        }
+        const otherExcl = new Set<string>(
+          Array.isArray(other.draftPolicy.excludedTurrets) ? other.draftPolicy.excludedTurrets : [],
+        );
+        if (!bundle.turrets.some((t) => !slagExcl.has(t.id) && !otherExcl.has(t.id))) continue;
+        let cardShrink = 1;
+        for (const e of other.ruleHook.effects) {
+          if (e !== null && typeof e === 'object') {
+            const mh = (e as unknown as Record<string, unknown>).maxHpMultiplier;
+            if (isFiniteNum(mh) && mh > 0 && mh < 1) {
+              cardShrink *= mh;
+            }
+          }
+        }
+        if (cardShrink < 1 - 1e-9) {
+          shrinkPartners.push(`${other.id}(${(cardShrink * 100).toFixed(0)}%)`);
+          combinedShrinkMult *= cardShrink;
+        }
+      }
+      if (shrinkPartners.length > 0 && combinedShrinkMult > 0) {
+        const worstOvershootPct = ((1 / combinedShrinkMult) - 1) * 100;
+        warnings.push(
+          `cross-card slag-plate-maxhp-order-desync: drafting ${slagCard.id} before maxHp-shrinking [${shrinkPartners.join(', ')}] freezes cm.ventBarrierMax at pre-shrink cap (+${worstOvershootPct.toFixed(1)}% max phantom HUD cap, cardsExpansion.ts:2827-2829,14027-14031)`,
+        );
+      }
+    }
+
+    // [Commit 6X / R75-4 -> Commit 7B / #705 AJ Sync + R78-1..3] Generalized cardVisualMeta.synergyPartnerIds anti-synergy trap recommendation guard
     if (
       bundle.cardVisualMeta !== undefined &&
       bundle.cardVisualMeta !== null &&
@@ -12399,10 +12514,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ['slag_plate_converter', 'trench_baffle_thorns', 'barrier build vs pre-barrier 1.45x ranged / post-barrier 0.72x melee'],
         ['kinetic_bulwark_slam', 'trench_baffle_thorns', 'barrier build vs pre-barrier 1.45x ranged / post-barrier 0.72x melee'],
         ['terminal_pierce_execution', 'cluster_cinderlets_on_crit', 'guaranteed terminal crit clamped to 1.28x while halving non-terminal crit'],
-        ['guardrail_bankshot_ricochet', 'skewer_rupture_ramp', 'wall-bounce proj.piercedCount=0 re-applies 0.94x first-hit tax & skips Rupture mark'],
-        ['guardrail_bankshot_ricochet', 'casing_bypass_core', 'wall-bounce proj.piercedCount=0 erases T0/T1 pierce-gated 48% shield bypass'],
         ['hit_triggered_counter_salvo', 'missing_hp_overdrive', 'fixed fireStaggerSec punishes high-RoF missing-HP overdrive volleys'],
         ['hit_triggered_counter_salvo', 'ricochet_on_hit', '0.64x direct tax cuts isolated single-pellet counter-shots with no bounce target'],
+        ['shatter_breach_charge', 'shred_resonance_arc', 'shrapnelDepth>=2 silently swallows expansion-proc shield-break cones (cardsExpansion.ts:12825)'],
+        ['shatter_breach_charge', 'overkill_concussion_blast', 'shrapnelDepth>=2 silently swallows overkill-cone shield-break cones (cardsExpansion.ts:12825)'],
+        ['capacitor_five_hit_strike', 'splitter_frenzy_harvest', 'zero-crit rule erases 88%-96% of 12-stack crit payoff while paying extra-splitter tax'],
+        ['capacitor_five_hit_strike', 'throttle_gearshift_surge', '4-shot gearshift window expires before 5th triggering capacitor hit (0% crit conversion)'],
+        ['terminal_pierce_execution', 'skewer_rupture_ramp', 'n=3 stat-crush vs n=6 maxStartingPierceLeft=2 collapse'],
+        ['terminal_pierce_execution', 'guardrail_bankshot_ricochet', 'direct-shot 0.72x tax regresses 3-target terminal execution by -28% without bank geometry'],
       ];
       const cardByIdCombined = new Map<string, DraftableCardDef>();
       for (const c of combinedCards) {

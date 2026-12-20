@@ -1325,7 +1325,8 @@ describe('Headless balance simulator', () => {
         tides: [
           mkTide([
             { ashlingId: 'ember-spitter', count: 1, startDelaySec: 0, intervalSec: 1 },
-            { ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 },
+            // 2 draggers so live #12 farPierceBonus=1 pierces the 1st dragger while #05 ricochet bounces onto the 2nd
+            { ashlingId: 'ash-dragger', count: 2, startDelaySec: 0, intervalSec: 1 },
           ]),
         ],
       },
@@ -13065,6 +13066,99 @@ describe('Headless balance simulator', () => {
         pelletRes.telemetry.ricochetHits,
         '[Commit 6Z] pellet_spread + #12+#05 on 3 enemies steals 0 reserved pierce hits',
       ).toBe(0);
+    });
+
+    it('[Commit 7B / LIVE #12 farPierceBonus=1] live UPGRADE_CARDS sniper-horizon grants +1 far pierce beyond 650u without synthetic mutation and reserves pierce before #05 ricochet', () => {
+      const sniperLive = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')!;
+      const eff12 = sniperLive.ruleHook.effects[0]!;
+      expect(eff12.kind).toBe('long_range_acceleration');
+      if (eff12.kind === 'long_range_acceleration') {
+        expect(eff12.farPierceBonus).toBe(1);
+      }
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const ashrainBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const chokeBase = UPGRADE_CARDS.find((c) => c.id === 'tide-narrow-choke')!;
+      const zeroWidthChoke = {
+        ...chokeBase,
+        ruleHook: {
+          ...chokeBase.ruleHook,
+          effects: [{ kind: 'corridor_chokepoint_compression' as const, spawnWidthMultiplier: 0.01, enemyHpMultiplier: 1 }],
+        },
+      };
+      const runLive12 = (cards: string[], enemySpeed: number, count: number) =>
+        simulateRun({
+          data: {
+            ...DATA,
+            cards: UPGRADE_CARDS.map((c) => (c.id === chokeBase.id ? zeroWidthChoke : c)),
+            turrets: TURRETS.map((t) =>
+              t.id === ashrainBase.id
+                ? {
+                    ...ashrainBase,
+                    stats: {
+                      ...ashrainBase.stats,
+                      damage: 50,
+                      fireRate: 0.15,
+                      pierce: 2,
+                      critChance: 0,
+                      spreadRad: 0,
+                      range: 950,
+                    },
+                  }
+                : t,
+            ),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === draggerBase.id
+                ? {
+                    ...draggerBase,
+                    hp: 20,
+                    shield: 0,
+                    speed: enemySpeed,
+                    attackRange: 0,
+                    contactDamage: 0,
+                    knockbackResist: 1,
+                  }
+                : a.id === spitterBase.id
+                  ? {
+                      ...spitterBase,
+                      hp: 100_000,
+                      shield: 0,
+                      speed: 1000,
+                      attackRange: 950,
+                      attackCooldownSec: 0.05,
+                      contactDamage: 99_999,
+                      knockbackResist: 1,
+                    }
+                  : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7B实盘远界贯势验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [
+                  { ashlingId: draggerBase.id, count, startDelaySec: 0, intervalSec: 0 },
+                  { ashlingId: spitterBase.id, count: 1, startDelaySec: 1.0, intervalSec: 1 },
+                ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashrain',
+          seed: 1,
+          profile: 'ace',
+          startingCardIds: ['tide-narrow-choke', ...cards],
+          enableDraft: false,
+        });
+      // Far (>650u): live #12 expands ashrain pierce 2->3 (pierceBonusHits=2) and reserves all 3 before #05 ricochet
+      const liveFar12 = runLive12(['ballistics-sniper-horizon'], 150, 4);
+      expect(liveFar12.telemetry.shotsFired).toBe(1);
+      expect(liveFar12.telemetry.pierceBonusHits).toBe(2);
+      const liveFar12And05 = runLive12(['ballistics-sniper-horizon', 'ballistics-ricochet-edge'], 150, 3);
+      expect(liveFar12And05.telemetry.pierceBonusHits).toBe(2);
+      expect(liveFar12And05.telemetry.ricochetHits).toBe(0);
     });
   });
 });
