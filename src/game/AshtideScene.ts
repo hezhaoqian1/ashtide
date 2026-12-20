@@ -26409,6 +26409,14 @@ export class AshtideScene extends Phaser.Scene {
                 p.piercedCount >= 1
                   ? Math.min(3, Math.trunc(p.piercedCount))
                   : 0;
+              const rapidPierceTier =
+                !isLance &&
+                !isSlug &&
+                typeof p.piercedCount === 'number' &&
+                Number.isFinite(p.piercedCount) &&
+                p.piercedCount >= 1
+                  ? Math.min(3, Math.trunc(p.piercedCount))
+                  : 0;
               const muzzleWallR = isLance ? 57.5 : isSlug ? 50.0 : 40.0;
               const safeR = Number.isFinite(p.radius) ? Math.max(2, Math.min(2048, p.radius)) : 5;
               const minRear = isSlug
@@ -26420,17 +26428,18 @@ export class AshtideScene extends Phaser.Scene {
                   1.6
                 : isLance
                   ? 7.8 + lancePierced * 0.6
-                  : 5.6;
+                  : 5.6 + rapidPierceTier * 0.2;
               // Supremum of handoffFwd & unclamped tail reach over all r & aimDot in [0.50, 1] (0 trig on downrange shots);
               // [M5-23 / R43 #1] scales with +slugPierceTier * 6 (86/92/98/104) while keeping tier 0 bit-identical to 86;
-              // [M5-30 / R52 #1] scales escalating_lance crit (+8px spearLen, +0.8px sheathW) from 68/5.0 to 76/5.4.
+              // [M5-30 / R52 #1] scales escalating_lance crit (+8px spearLen, +0.8px sheathW) from 68/5.0 to 76/5.4;
+              // [M5-36 / R58 #1] scales rapid_stream pierce (+4px fullTailLen, +0.2px halfW per tier) from 44/5.6 to 56/6.2.
               const tailReach = isSlug
                 ? Math.max(86 + slugPierceTier * 6, minRear * 4.2)
                 : isLance
                   ? isLanceHeroCrit
                     ? 76
                     : 68
-                  : 44;
+                  : 44 + rapidPierceTier * 4;
               const maxFwd =
                 muzzleWallR * 1.65 +
                 lat * 1.3 +
@@ -40527,6 +40536,7 @@ export class AshtideScene extends Phaser.Scene {
         ? lerpColor(0xd9cbb5, 0xffffff, worldFlashIntensity)
         : 0xd9cbb5;
       const coreAlpha = flashVisible ? 0.82 + 0.16 * worldFlashIntensity : 0.82;
+      const rapidPierceEffFlash = flashVisible ? Math.round(worldFlashIntensity * 12) / 12 : 0;
       let rapidCount = 0;
       let nonRapidCount = 0;
       let scatterProjCount = 0;
@@ -40597,21 +40607,31 @@ export class AshtideScene extends Phaser.Scene {
             Number.isFinite(p.bouncedCount) &&
             Math.trunc(p.bouncedCount) >= 1) ||
           p.hasWallBounced === true;
+        // [M5-36] Fail-closed multi-pierce tier (0 for deployables or < 1 / non-finite / non-number)
+        const rawRapidPierce = p.piercedCount;
+        const rapidPierceTier =
+          !isDeployableShot &&
+          typeof rawRapidPierce === 'number' &&
+          Number.isFinite(rawRapidPierce) &&
+          rawRapidPierce >= 1
+            ? Math.min(3, Math.trunc(rawRapidPierce))
+            : 0;
+        const rapidPierceT = rapidPierceTier / 3;
         const fullTailLen = isDeployableShot
           ? 20
-          : isRedlineShot
-            ? p.isCrit
-              ? 42
-              : isBounced
-                ? 36
-                : 34
-            : p.isCrit
-              ? 30
-              : isBounced
-                ? 28
-                : 22;
-        // [M5-9A + R33 #1/#2/#3] Project & clamp emerging main-turret rapid_stream bolts cleanly outside the
-        // r=40.0 rotary muzzle plane (clearing 39.25px backing & angled ±8deg+ Redline+Crit corners from renderAlpha=0).
+          : (isRedlineShot
+              ? p.isCrit
+                ? 42
+                : isBounced
+                  ? 36
+                  : 34
+              : p.isCrit
+                ? 30
+                : isBounced
+                  ? 28
+                  : 22) + rapidPierceTier * 4;
+        // [M5-9A + R33 #1/#2/#3 + M5-36] Project & clamp emerging main-turret rapid_stream bolts cleanly outside the
+        // r=40.0 rotary muzzle plane (clearing 39.25px backing & angled ±8deg+ Redline+Crit+Pierce corners from renderAlpha=0).
         let renderPx = px;
         let renderPy = py;
         let tailLen = fullTailLen;
@@ -40627,7 +40647,7 @@ export class AshtideScene extends Phaser.Scene {
             const fwd = rx * nx + ry * ny;
             const lat = Math.abs(rx * -ny + ry * nx);
             if (fwd > 0 && lat < 42) {
-              const maxFwd = 118 + lat * 1.3;
+              const maxFwd = 118 + rapidPierceTier * 4 + lat * 1.3;
               if (fwd < maxFwd) {
                 const muzzleWallR = 40.0;
                 const clearStartRay = 44.0;
@@ -40639,7 +40659,7 @@ export class AshtideScene extends Phaser.Scene {
                   const aimSin = Math.abs(-ny * ax + nx * ay);
                   if (aimDot > 0.5 && aimSin > 1e-4) {
                     const baseTurretFwd = rx * ax + ry * ay;
-                    const latMargin = 5.6 * aimSin;
+                    const latMargin = (5.6 + rapidPierceTier * 0.2) * aimSin;
                     const rayLag = fwd - baseTurretFwd / aimDot;
                     const clearStartPlane = rayLag + (muzzleWallR + latMargin) / aimDot + 4;
                     if (clearStartPlane > clearStartRay) {
@@ -40672,19 +40692,19 @@ export class AshtideScene extends Phaser.Scene {
         const headY = renderPy + ny * tipR * 1.1;
         const outerWidth = isDeployableShot
           ? 4.4
-          : isRedlineShot
-            ? p.isCrit
-              ? 8.6
-              : isBounced
-                ? 7.6
-                : 6.6
-            : isBounced
+          : (isRedlineShot
               ? p.isCrit
-                ? 7
-                : 5.5
-              : p.isCrit
-                ? 6
-                : 4;
+                ? 8.6
+                : isBounced
+                  ? 7.6
+                  : 6.6
+              : isBounced
+                ? p.isCrit
+                  ? 7
+                  : 5.5
+                : p.isCrit
+                  ? 6
+                  : 4) + rapidPierceTier * 0.4;
         const backingAlpha = isRedlineShot ? 0.9 : 0.85;
         fillThickLineBatched(
           fx,
@@ -40709,31 +40729,60 @@ export class AshtideScene extends Phaser.Scene {
         this.rapidProjCoreTailX[idx] = renderPx - nx * coreTailLen;
         this.rapidProjCoreTailY[idx] = renderPy - ny * coreTailLen;
         this.rapidProjOuterW[idx] = outerWidth;
-        this.rapidProjOuterColor[idx] = isDeployableShot
-          ? deployOuterColor
-          : isBounced
+        let rapidOuterColor: number;
+        let rapidOuterAlpha: number;
+        if (isDeployableShot) {
+          rapidOuterColor = deployOuterColor;
+          rapidOuterAlpha = deployOuterAlpha;
+        } else if (rapidPierceTier > 0) {
+          const outerSteady = isBounced
+            ? isRedlineShot
+              ? lerpColor(0x6ad6fa, 0x8ae6fc, rapidPierceT)
+              : lerpColor(0x56c8f2, 0x76dcf8, rapidPierceT)
+            : isRedlineShot
+              ? lerpColor(0xf2a33c, 0xfeca64, rapidPierceT)
+              : lerpColor(0xf2a844, 0xfeca66, rapidPierceT);
+          rapidOuterColor = flashVisible
+            ? lerpColor(
+                outerSteady,
+                isBounced
+                  ? isRedlineShot
+                    ? lerpColor(0x98ecfe, 0xb8f4fe, rapidPierceT)
+                    : lerpColor(0x7ce0fc, 0xa2ecfe, rapidPierceT)
+                  : isRedlineShot
+                    ? lerpColor(0xfde047, 0xfef294, rapidPierceT)
+                    : lerpColor(0xfccf4d, 0xfee68a, rapidPierceT),
+                rapidPierceEffFlash,
+              )
+            : outerSteady;
+          const a0 = 0.84 + rapidPierceT * 0.06;
+          const a1 = 0.94 + rapidPierceT * 0.04;
+          rapidOuterAlpha = a0 + (a1 - a0) * rapidPierceEffFlash;
+        } else {
+          rapidOuterColor = isBounced
             ? bouncedOuterColor
             : isRedlineShot
               ? redlineOuterColor
               : 0xfbbf24;
-        this.rapidProjOuterAlpha[idx] = isDeployableShot
-          ? deployOuterAlpha
-          : isBounced
+          rapidOuterAlpha = isBounced
             ? bouncedOuterAlpha
             : isRedlineShot
               ? 0.86
               : normalOuterAlpha;
+        }
+        this.rapidProjOuterColor[idx] = rapidOuterColor;
+        this.rapidProjOuterAlpha[idx] = rapidOuterAlpha;
         this.rapidProjCoreW[idx] = isDeployableShot
           ? 2.4
-          : isRedlineShot
-            ? p.isCrit
-              ? 4.6
-              : 3.8
-            : p.isCrit
-              ? 3.4
-              : isBounced
-                ? 2.8
-                : 2.4;
+          : (isRedlineShot
+              ? p.isCrit
+                ? 4.6
+                : 3.8
+              : p.isCrit
+                ? 3.4
+                : isBounced
+                  ? 2.8
+                  : 2.4) + rapidPierceTier * 0.25;
         this.rapidProjCoreColor[idx] = isDeployableShot
           ? deployCoreColor
           : isBounced

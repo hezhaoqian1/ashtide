@@ -675,10 +675,9 @@ describe('[M5-32] tidereel (returning_blade) Live Multi-Cleave Thermal Escalatio
       }
     }
 
-    // All other 5 deliveries remain 100% untouched (rapid_stream, breach_scatter, delayed_mortar stay invariant to piercedCount;
-    // pierce_slug & escalating_lance keep their exact pre-existing pierce semantics)
+    // Non-pierce deliveries remain 100% untouched (breach_scatter & delayed_mortar stay invariant to piercedCount;
+    // rapid_stream now escalates via M5-36, while pierce_slug & escalating_lance keep their pre-existing pierce semantics)
     const nonPierceDeliveries: ReadonlyArray<DeliveryProjectileSnapshot> = [
-      { x: PX, y: PY, vx: 0, vy: -1050, radius: 4.5, delivery: 'rapid_stream', weaponId: 'ashrain', inRedline: true, isCrit: false },
       { x: PX, y: PY, vx: 0, vy: -980, radius: 5.5, delivery: 'breach_scatter', weaponId: 'mawbore', inRedline: true, isCrit: false },
       {
         x: PX,
