@@ -737,7 +737,7 @@ export function assertSafeChangelogWritePath(
     return false;
   };
 
-  let probe = dirname(normalizedOut);
+  let probe = dirnameForPathPlatform(platform, normalizedOut);
   while (true) {
     let st: ReturnType<typeof lstatSync> | null = null;
     try {
@@ -767,8 +767,8 @@ export function assertSafeChangelogWritePath(
       }
     }
 
-    const parent = dirname(probe);
-    if (hostNormKey(parent) === hostNormKey(probe)) {
+    const parent = dirnameForPathPlatform(platform, probe);
+    if (normKey(parent) === normKey(probe)) {
       break;
     }
     probe = parent;
@@ -784,7 +784,7 @@ export function runChangelogCli(argv: readonly string[], projectRoot = process.c
     return 0;
   }
 
-  const resolvedRoot = resolve(projectRoot);
+  const resolvedRoot = assertSafeBaseDir(projectRoot);
   const validatedOutPath =
     args.writePath !== undefined
       ? assertSafeChangelogWritePath(args.writePath, resolvedRoot)

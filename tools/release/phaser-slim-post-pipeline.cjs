@@ -87,8 +87,12 @@ var PostPipeline = {
 
     clearFX ()
     {
-        if (this.preFX) { this.preFX.clear(); }
-        if (this.postFX) { this.postFX.clear(); }
+        var g = slimUnsupported.createGuard();
+
+        if (this.preFX) { g.run(this.preFX.clear, this.preFX); }
+        if (this.postFX) { g.run(this.postFX.clear, this.postFX); }
+
+        g.rethrow();
 
         return this;
     }

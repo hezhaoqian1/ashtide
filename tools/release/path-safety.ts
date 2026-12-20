@@ -1,14 +1,40 @@
 /// <reference path="./node-env.d.ts" />
-import { dirname, relative, resolve, win32 as win32Path } from 'node:path';
+import { dirname, posix as posixPath, relative, resolve, win32 as win32Path } from 'node:path';
 
 const ASCII_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
 
+function isWinHostPath(p: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
+}
+
 export function resolveForPathPlatform(platform: string, ...paths: string[]): string {
-  return platform === 'win32' ? win32Path.resolve(...paths) : resolve(...paths);
+  if (platform === 'win32') {
+    return win32Path.resolve(...paths);
+  }
+  const hasPosixRoot = paths.some((p) => p.startsWith('/'));
+  const hasWinHost = paths.some(isWinHostPath);
+  return hasPosixRoot && !hasWinHost ? posixPath.resolve(...paths) : resolve(...paths);
 }
 
 export function dirnameForPathPlatform(platform: string, pathValue: string): string {
-  return platform === 'win32' ? win32Path.dirname(pathValue) : dirname(pathValue);
+  if (platform === 'win32') {
+    return win32Path.dirname(pathValue);
+  }
+  return pathValue.startsWith('/') && !isWinHostPath(pathValue)
+    ? posixPath.dirname(pathValue)
+    : dirname(pathValue);
+}
+
+export function relativeForPathPlatform(platform: string, from: string, to: string): string {
+  if (platform === 'win32') {
+    return win32Path.relative(from, to);
+  }
+  return from.startsWith('/') &&
+    to.startsWith('/') &&
+    !isWinHostPath(from) &&
+    !isWinHostPath(to)
+    ? posixPath.relative(from, to)
+    : relative(from, to);
 }
 
 export const WINDOWS_DEVICE_PREFIX_REGEX = /^[\\/]{2}[?.][\\/]/;
@@ -318,7 +344,9 @@ export function inspectPathColonAndReservedDevice(
 ): PathHazardKind | null {
   const isWin32 = platform === 'win32';
   const rawInspect = isWin32 ? rawPath : stripSharedBasePrefix(resolvedBase, rawPath);
-  const resolvedInspect = isWin32 ? resolvedPath : relative(resolvedBase, resolvedPath);
+  const resolvedInspect = isWin32
+    ? resolvedPath
+    : relativeForPathPlatform(platform, resolvedBase, resolvedPath);
   const hasColon = (p: string): boolean => (isWin32 ? p.replace(/^[A-Za-z]:/, '') : p).includes(':');
 
   if (hasColon(rawInspect)) {

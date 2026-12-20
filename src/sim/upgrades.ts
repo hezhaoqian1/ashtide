@@ -2226,6 +2226,14 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
       cm.enemySpeedMultiplier = round4(
         baseSpeedMult * sanitizeFinite(effect.enemySpeedMultiplier, 1, 0.01, 100),
       );
+
+      if (effect.killHeatRefund !== undefined) {
+        const nextRefund = sanitizeFinite(effect.killHeatRefund, 0, 0, 6);
+        if (nextRefund > 0) {
+          const prevRefund = sanitizeFinite(cm.mutualFragilityKillHeatRefund ?? 0, 0, 0, 6);
+          cm.mutualFragilityKillHeatRefund = round4(clamp(prevRefund + nextRefund, 0, 6));
+        }
+      }
       break;
     }
 

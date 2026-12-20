@@ -681,6 +681,10 @@ let expansionSideKillSeq = 0;
 export function getExpansionSideKillSeq(): number {
   return expansionSideKillSeq;
 }
+
+export function notifyExpansionSideKill(): void {
+  expansionSideKillSeq += 1;
+}
 const filamentTargetsScratch: Asher[] = [];
 const slagBleedTargetsScratch: Asher[] = [];
 const scorchBurnTargetsScratch: Asher[] = [];
@@ -4452,7 +4456,7 @@ function detonateEmberAtPosition(
         angle,
         'ember_detonate',
         events,
-        2,
+        1,
       );
       hitCount += 1;
       if (target.hp <= 0) {
@@ -6720,6 +6724,7 @@ export function onMainHitAsherExpansion(
   hitOutcome?: ExpansionDamageOutcome,
   skipTwinBeamFilament = false,
   sourceProjWillContinuePierce = false,
+  canRefundTerminalOnKill = false,
 ): void {
   const em = state.expansionMods;
   if (em === undefined) {
@@ -7101,7 +7106,6 @@ export function onMainHitAsherExpansion(
     const bossInvulnPostHit = asher.hp > 0 && asher.isBoss && !isAsherEngageable(asher, state.tick);
     if (!bossInvulnPostHit) {
       if (em.hasVacuumSlipstream === true && isLinearOrBlade && sourceProjectile !== undefined) handleVacuumSlipstreamHit(state, sourceProjectile, asher.id, asher.isBoss, impactX, impactY);
-      if (em.hasResonanceCrater === true) handleResonanceCraterHit(state, asher, sourceProjectile, impactX, impactY, volleyId, events, callbacks, sourceProjWillContinuePierce);
       if (em.hasCapacitorStrike === true) handleCapacitorStrikeHit(state, asher, sourceProjectile, impactX, impactY, volleyId, piercedBeforeHit, events, callbacks);
     }
     // #39 集束裂渣子雷: non-ricochet main-gun crit spawns delayed cinderlet mines (cooldown 0.40s; breach_scatter applies distance falloff; skipped on 0-damage Boss phase-gate invuln hits)
@@ -7138,6 +7142,13 @@ export function onMainHitAsherExpansion(
     ) {
       applyKilnDraftBurnOnHit(state, em, asher);
     }
+    // #34 同点共振坑: evaluate after all damage-dealing on-hit procs (#36/#42/#37/#43/#26/#30/#46) so
+    // `canRefundTerminalOnKill && asher.hp <= 0` matches post-call `tryRefundTerminalPierceExpansion` 1:1.
+    if (!bossInvulnPostHit && em.hasResonanceCrater === true) {
+      const projWillContinueForResonance =
+        sourceProjWillContinuePierce || (canRefundTerminalOnKill && asher.hp <= 0);
+      handleResonanceCraterHit(state, asher, sourceProjectile, impactX, impactY, volleyId, events, callbacks, projWillContinueForResonance);
+    }
     // #47 跨发弧丝: record first hit per monotonic volley (or aim-closest first-contact hit on multi-pellet volleys)
     // anchored strictly at the hit target's pre-hit center (never mortar blast center targetX/targetY)
     if (
@@ -7146,6 +7157,8 @@ export function onMainHitAsherExpansion(
       state.phase === 'combat' &&
       (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
     ) {
+      const projWillContinueForFilament =
+        sourceProjWillContinuePierce || (canRefundTerminalOnKill && asher.hp <= 0);
       handleTwinBeamFilamentHit(
         state,
         em,
@@ -7154,7 +7167,7 @@ export function onMainHitAsherExpansion(
         volleyId,
         events,
         sourceProjectile,
-        sourceProjWillContinuePierce,
+        projWillContinueForFilament,
       );
     }
   }
@@ -7383,7 +7396,7 @@ export function onAsherKilledExpansion(
             angle,
             'overkill_blast',
             events,
-            2,
+            1,
           );
           hitCount += 1;
           if (target.hp <= 0) {
@@ -8536,6 +8549,9 @@ export function peekEarliestProjectilePylonMetricExpansion(
     if (overrideCircleRadius !== undefined) {
       const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
       hit = distSq <= combinedR * combinedR;
+      if (hit && maxSegmentT !== undefined && distSq > maxSegmentT + 1e-9) {
+        hit = false;
+      }
       metric = distSq;
     } else {
       hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
@@ -8601,6 +8617,9 @@ export function checkProjectilePylonRelayExpansion(
     if (overrideCircleRadius !== undefined) {
       const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
       hit = distSq <= combinedR * combinedR;
+      if (hit && maxSegmentT !== undefined && distSq > maxSegmentT + 1e-9) {
+        hit = false;
+      }
       metric = distSq;
     } else {
       hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
@@ -9103,18 +9122,53 @@ function canProjectileReachResonanceAnchor(
   anchorR: number,
   maxEnemyR = 28,
   isCurrentHittingProj = false,
+  currentProjWillContinuePierce = false,
+  curHitX?: number,
+  curHitY?: number,
 ): boolean {
   const pRadius = sanitizeFinite(p.radius, 5, 0, 100);
   const reach = anchorR + pRadius + maxEnemyR;
   const reachSq = reach * reach;
+  const hasCurHit =
+    isCurrentHittingProj &&
+    curHitX !== undefined &&
+    curHitY !== undefined &&
+    Number.isFinite(curHitX) &&
+    Number.isFinite(curHitY);
   if (p.delivery === 'returning_blade') {
     const apexX = p.targetX ?? p.x;
     const apexY = p.targetY ?? p.y;
     const phase = p.bladePhase ?? 'outbound';
     const blastR = sanitizeFinite(p.blastRadius, 0, 0, 10_000);
-    const canHitPreReturn = isCurrentHittingProj ? p.pierceLeft > 0 : p.pierceLeft >= 0;
-    if (phase === 'outbound' && canHitPreReturn && distSqPointToSegment(ax, ay, p.x, p.y, apexX, apexY) <= reachSq) {
-      return true;
+    const canHitPreReturn = isCurrentHittingProj
+      ? p.pierceLeft > 0 || currentProjWillContinuePierce
+      : p.pierceLeft >= 0;
+    let bladeSweepStartX = p.x;
+    let bladeSweepStartY = p.y;
+    let hasBladeSameTickSweep = false;
+    if (hasCurHit && Number.isFinite(p.prevX) && Number.isFinite(p.prevY)) {
+      const stepX = p.x - p.prevX;
+      const stepY = p.y - p.prevY;
+      const stepLenSq = stepX * stepX + stepY * stepY;
+      if (stepLenSq > 1e-9) {
+        const uHit = clamp(
+          ((curHitX! - p.prevX) * stepX + (curHitY! - p.prevY) * stepY) / stepLenSq,
+          0,
+          1,
+        );
+        bladeSweepStartX = p.prevX + stepX * uHit;
+        bladeSweepStartY = p.prevY + stepY * uHit;
+        hasBladeSameTickSweep = uHit < 1 - 1e-9;
+      }
+    }
+    if (phase === 'outbound' && canHitPreReturn) {
+      if (
+        distSqPointToSegment(ax, ay, p.x, p.y, apexX, apexY) <= reachSq ||
+        (hasBladeSameTickSweep &&
+          distSqPointToSegment(ax, ay, bladeSweepStartX, bladeSweepStartY, p.x, p.y) <= reachSq)
+      ) {
+        return true;
+      }
     }
     if ((phase === 'outbound' || phase === 'hover') && canHitPreReturn) {
       const hoverReach = anchorR + Math.max(pRadius, blastR) + maxEnemyR;
@@ -9139,6 +9193,13 @@ function canProjectileReachResonanceAnchor(
     const maxClampedX = state.world.roadRight - pRadius;
     const arcReach = reach + 0.5;
     const arcReachSq = arcReach * arcReach;
+    if (phase === 'return' && hasBladeSameTickSweep) {
+      if (
+        distSqPointToSegment(ax, ay, bladeSweepStartX, bladeSweepStartY, p.x, p.y) <= arcReachSq
+      ) {
+        return true;
+      }
+    }
     let prevQx = phase === 'return' ? p.x : sx;
     let prevQy = phase === 'return' ? p.y : sy;
     const segs = 8;
@@ -9169,8 +9230,16 @@ function canProjectileReachResonanceAnchor(
   const wallX = vx < 0 ? state.world.roadLeft : state.world.roadRight;
   const tWall = canWallBounce ? (wallX - p.x) / vx : -1;
   const t1Max = canWallBounce && tWall >= 0 && tWall < tMax ? tWall : tMax;
+  let tMin = 0;
+  if (hasCurHit && Number.isFinite(p.prevX) && Number.isFinite(p.prevY)) {
+    const tPrev = ((p.prevX - p.x) * vx + (p.prevY - p.y) * vy) / vSq;
+    if (tPrev < 0) {
+      const tHit = ((curHitX! - p.x) * vx + (curHitY! - p.y) * vy) / vSq;
+      tMin = clamp(tHit, tPrev, 0);
+    }
+  }
   const rawT = ((ax - p.x) * vx + (ay - p.y) * vy) / vSq;
-  const t = clamp(rawT, 0, t1Max);
+  const t = clamp(rawT, tMin, Math.max(tMin, t1Max));
   const cx = p.x + vx * t; const cy = p.y + vy * t;
   const dx = ax - cx; const dy = ay - cy;
   if (dx * dx + dy * dy <= reachSq) return true;
@@ -9206,7 +9275,7 @@ function canProjectileReachResonanceAnchor(
 
 function hasResonanceVolleyContinuePotential(
   state: SimState, proj: Projectile | undefined, volleyId: number, ax?: number, ay?: number, anchorR?: number,
-  sourceProjWillContinuePierce = false,
+  sourceProjWillContinuePierce = false, curHitX?: number, curHitY?: number,
 ): boolean {
   if (volleyId <= 0) return false;
   const hasGeo = ax !== undefined && ay !== undefined && anchorR !== undefined;
@@ -9228,7 +9297,23 @@ function hasResonanceVolleyContinuePotential(
   const maxEnemyR = hasGeo ? getMaxLiveAsherRadius(state) : 28;
   if (proj !== undefined && canResonanceProjectileStillHit(proj, true, sourceProjWillContinuePierce)) {
     if (proj.delivery === 'delayed_mortar') return true;
-    if (!hasGeo || canProjectileReachResonanceAnchor(state, proj, ax, ay, anchorR, maxEnemyR, true)) return true;
+    if (
+      !hasGeo ||
+      canProjectileReachResonanceAnchor(
+        state,
+        proj,
+        ax,
+        ay,
+        anchorR,
+        maxEnemyR,
+        true,
+        sourceProjWillContinuePierce,
+        curHitX,
+        curHitY,
+      )
+    ) {
+      return true;
+    }
   }
   for (let i = 0; i < state.projectiles.length; i += 1) {
     const p = state.projectiles[i]!;
@@ -9306,7 +9391,7 @@ function handleResonanceCraterHit(
   const dx = hitX - ax; const dy = hitY - ay;
   if (dx * dx + dy * dy > anchorR * anchorR + 1e-6) {
     if (volleyId > 0 && volleyId < newestMatched) return;
-    if (hasResonanceVolleyContinuePotential(state, proj, volleyId, ax, ay, anchorR, sourceProjWillContinuePierce)) {
+    if (hasResonanceVolleyContinuePotential(state, proj, volleyId, ax, ay, anchorR, sourceProjWillContinuePierce, hitX, hitY)) {
       if ((em.resonancePendingVolleyId ?? 0) !== volleyId && volleyId >= (em.resonancePendingVolleyId ?? 0)) {
         em.resonancePendingVolleyId = volleyId; em.resonancePendingX = hitX; em.resonancePendingY = hitY;
       }
@@ -9657,6 +9742,9 @@ export function peekEarliestProjectileSlagMineMetricExpansion(
     if (overrideCircleRadius !== undefined) {
       const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
       hit = distSq <= combinedR * combinedR;
+      if (hit && maxSegmentT !== undefined && distSq > maxSegmentT + 1e-9) {
+        hit = false;
+      }
       metric = distSq;
     } else {
       hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
@@ -9686,7 +9774,9 @@ export function checkProjectileSlagMineDetonationExpansion(
     let hit: boolean; let metric: number;
     if (overrideCircleRadius !== undefined) {
       const distSq = (proj.x - d.x) * (proj.x - d.x) + (proj.y - d.y) * (proj.y - d.y);
-      hit = distSq <= combinedR * combinedR; metric = distSq;
+      hit = distSq <= combinedR * combinedR;
+      if (hit && maxSegmentT !== undefined && distSq > maxSegmentT + 1e-9) hit = false;
+      metric = distSq;
     } else {
       hit = testSegmentCircle(proj.prevX, proj.prevY, proj.x, proj.y, d.x, d.y, combinedR);
       if (hit && maxSegmentT !== undefined && segmentCircleScratch.tHit > maxSegmentT + 1e-9) hit = false;
@@ -9783,13 +9873,31 @@ function resetBatch3ACombatState(state: SimState, em: ExpansionCardModifiers, is
   }
 }
 
-export function tryRefundTerminalPierceExpansion(state: SimState, proj: Projectile): boolean {
+export function canRefundTerminalPierceExpansion(state: SimState, proj: Projectile): boolean {
   const em = state.expansionMods;
   if (em === undefined || em.hasTerminalExecution !== true) return false;
-  const maxRefunds = Math.max(0, Math.trunc(em.terminalMaxRefundsPerProj ?? TERMINAL_CFG.maxRefundsPerProjectile));
-  const used = Math.max(0, Math.trunc(proj.terminalRefundsUsed ?? 0));
-  if (used >= maxRefunds) return false;
-  proj.pierceLeft += Math.max(1, Math.trunc(em.terminalKillPierceRefund ?? TERMINAL_CFG.killPierceRefund));
+  const maxRefunds = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(em.terminalMaxRefundsPerProj, TERMINAL_CFG.maxRefundsPerProjectile, 0, 100)),
+  );
+  const used = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(proj.terminalRefundsUsed, 0, 0, 100)),
+  );
+  return used < maxRefunds;
+}
+
+export function tryRefundTerminalPierceExpansion(state: SimState, proj: Projectile): boolean {
+  if (!canRefundTerminalPierceExpansion(state, proj)) return false;
+  const em = state.expansionMods!;
+  const used = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(proj.terminalRefundsUsed, 0, 0, 100)),
+  );
+  proj.pierceLeft += Math.max(
+    1,
+    Math.trunc(sanitizeFinite(em.terminalKillPierceRefund, TERMINAL_CFG.killPierceRefund, 1, 100)),
+  );
   proj.terminalRefundsUsed = used + 1;
   return true;
 }

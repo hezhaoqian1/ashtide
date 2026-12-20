@@ -388,10 +388,19 @@ var WebGLPipeline = new Class({
     setShadersFromConfig (config)
     {
         var s = this;
+
+        if (s._destroying || s._destroyed || !s.renderer)
+        {
+            return s;
+        }
+
         var i;
         var shaders = s.shaders ? s.shaders.slice() : [];
         var renderer = s.renderer;
         var g = slimUnsupported.createGuard();
+
+        s.shaders = [];
+        s.currentShader = undefined;
 
         try
         {
@@ -405,11 +414,16 @@ var WebGLPipeline = new Class({
         }
         finally
         {
-            s.shaders = [];
-            s.currentShader = undefined;
+            s.shaders = s._destroyed ? null : [];
+            s.currentShader = s._destroyed ? null : undefined;
         }
 
         g.rethrow();
+
+        if (s._destroying || s._destroyed || !s.renderer)
+        {
+            return s;
+        }
 
         var vName = 'vertShader';
         var fName = 'fragShader';
@@ -422,22 +436,55 @@ var WebGLPipeline = new Class({
         var defaultAttribs = GetFastValue(config, aName, null);
         var configShaders = GetFastValue(config, 'shaders', []);
         var len = configShaders.length;
+        var newShaders = [];
 
-        if (len === 0)
+        function cleanupNewShaders ()
         {
-            if (defaultVertShader && defaultFragShader)
+            var cg = slimUnsupported.createGuard();
+
+            for (var j = 0; j < newShaders.length; j++)
             {
-                s.shaders = [ new WebGLShader(s, 'default', defaultVertShader, defaultFragShader, cloneAttributeTree(defaultAttribs)) ];
+                if (newShaders[j])
+                {
+                    cg.run(newShaders[j].destroy, newShaders[j]);
+                }
             }
-        }
-        else
-        {
-            var newShaders = [];
 
-            try
+            newShaders.length = 0;
+
+            return cg;
+        }
+
+        try
+        {
+            if (len === 0)
+            {
+                if (defaultVertShader && defaultFragShader)
+                {
+                    if (s._destroying || s._destroyed || !s.renderer)
+                    {
+                        return s;
+                    }
+
+                    newShaders.push(new WebGLShader(s, 'default', defaultVertShader, defaultFragShader, cloneAttributeTree(defaultAttribs)));
+
+                    if (s._destroying || s._destroyed || !s.renderer)
+                    {
+                        cleanupNewShaders().rethrow();
+                        return s;
+                    }
+                }
+            }
+            else
             {
                 for (i = 0; i < len; i++)
                 {
+                    if (s._destroying || s._destroyed || !s.renderer)
+                    {
+                        cleanupNewShaders().rethrow();
+                        return s;
+                    }
+
                     var shaderEntry = configShaders[i];
                     var name;
                     var vertShader;
@@ -471,30 +518,36 @@ var WebGLPipeline = new Class({
 
                     if (vertShader && fragShader)
                     {
+                        if (s._destroying || s._destroyed || !s.renderer)
+                        {
+                            cleanupNewShaders().rethrow();
+                            return s;
+                        }
+
                         newShaders.push(new WebGLShader(s, name, vertShader, fragShader, cloneAttributeTree(attributes)));
+
+                        if (s._destroying || s._destroyed || !s.renderer)
+                        {
+                            cleanupNewShaders().rethrow();
+                            return s;
+                        }
                     }
                 }
             }
-            catch (err)
-            {
-                for (var j = 0; j < newShaders.length; j++)
-                {
-                    try
-                    {
-                        newShaders[j].destroy();
-                    }
-                    catch (_cleanupErr)
-                    {
-                        // Preserve original shader creation error.
-                    }
-                }
-
-                throw err;
-            }
-
-            s.shaders = newShaders;
+        }
+        catch (err)
+        {
+            cleanupNewShaders();
+            throw err;
         }
 
+        if (s._destroying || s._destroyed || !s.renderer)
+        {
+            cleanupNewShaders().rethrow();
+            return s;
+        }
+
+        s.shaders = newShaders;
         s.currentShader = s.shaders[0];
 
         if (!s.currentShader)
