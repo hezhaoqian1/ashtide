@@ -421,6 +421,17 @@ const BLADE_HOT_STEADY = 0xf5a646;
 const BLADE_HOT_FLASH = 0xfef08a;
 const BLADE_HOT_REDLINE_STEADY = 0xffca5a;
 const BLADE_HOT_REDLINE_FLASH = 0xfff8b8;
+// [M5-32] Live multi-cleave thermal escalation endpoints (strictly channel-wise monotonic steady <= flash
+// and base <= cleavePeak; outbound stays cool B > R distinct from amber hot-phase baseline; WCAG >= 3.05:1):
+const BLADE_OUTBOUND_CLEAVE_STEADY = 0xb0eee8;
+const BLADE_OUTBOUND_CLEAVE_FLASH = 0xd8f8fe;
+const BLADE_OUTBOUND_REDLINE_CLEAVE_STEADY = 0xc2f0f6;
+const BLADE_OUTBOUND_REDLINE_CLEAVE_FLASH = 0xe4faff;
+const BLADE_HOT_CLEAVE_STEADY = 0xfecc72;
+const BLADE_HOT_CLEAVE_FLASH = 0xfef8be;
+const BLADE_HOT_REDLINE_CLEAVE_STEADY = 0xffe492;
+const BLADE_HOT_REDLINE_CLEAVE_FLASH = 0xfffce4;
+const BLADE_HUB_CLEAVE_WARM = 0xfee08c;
 
 const SCATTER_GLOW_STEADY = 0xf2ab44;
 const SCATTER_GLOW_REDLINE_FLASH = 0xffe65c;
@@ -3114,9 +3125,16 @@ export function drawDeliveryProjectile(
 
       case 'returning_blade': {
         // 折潮: rotating 4-tooth industrial sawblade with WCAG-safe < 3.0 Hz tooth-pass rate,
-        // glowing visibly hotter (1.34x sweep boost) and spinning faster during 'hover' and 'return' phases
+        // glowing visibly hotter (1.34x sweep boost) and spinning faster during 'hover' and 'return' phases,
+        // plus [M5-32] live multi-cleave thermal escalation keyed strictly to finite piercedCount >= 1 (0..4).
         const phase = resolveBladePhase(proj);
         const isHotPhase = phase === 'hover' || phase === 'return';
+        const rawBladePierce = proj.piercedCount;
+        const cleaveTier =
+          typeof rawBladePierce === 'number' && Number.isFinite(rawBladePierce) && rawBladePierce >= 1
+            ? Math.min(4, Math.trunc(rawBladePierce))
+            : 0;
+        const cleaveT = cleaveTier * 0.25;
         const spinRateRadPerMs = isHotPhase
           ? BLADE_HOT_SPIN_RAD_PER_MS
           : BLADE_OUTBOUND_SPIN_RAD_PER_MS;
@@ -3127,7 +3145,7 @@ export function drawDeliveryProjectile(
         const outerRingW = (isHotPhase ? 3.2 : 2.0) + (isHeroCrit ? 0.6 : 0);
         const toothOuterR = bladeR + (isHotPhase ? 5.2 : 3.8);
         const toothInnerR = bladeR * 0.64;
-        // [M5-16C] Moving return-phase blades (1.34x behind-shield cleave) trail a swept 2-Pass molten slipstream wake
+        // [M5-16C + M5-32] Moving return-phase blades (1.34x behind-shield cleave) trail a swept 2-Pass molten slipstream wake
         // along -dir using precomputed (dirX, dirY, perpX, perpY) (0 extra trig, 0 GC, distinct from stationary hover).
         const hasReturnWake = phase === 'return' && (!Number.isFinite(speed) || speed > 1e-4);
         let wakeTailX = 0;
@@ -3145,10 +3163,16 @@ export function drawDeliveryProjectile(
         if (hasReturnWake) {
           const wakeBaseDist = outerRingR;
           const wakeTailDist =
-            outerRingR + Math.max(isRedline ? 24 : 20, bladeR * (isRedline ? 2.38 : 1.95)) + (isHeroCrit ? 6 : 0);
+            outerRingR +
+            Math.max(isRedline ? 24 : 20, bladeR * (isRedline ? 2.38 : 1.95)) +
+            (isHeroCrit ? 6 : 0) +
+            cleaveTier * 2.5;
           const wakeHalfW = Math.max(4.6, bladeR * 0.46);
           const wakeCoreTailDist =
-            outerRingR + Math.max(isRedline ? 16 : 13, bladeR * (isRedline ? 1.62 : 1.3)) + (isHeroCrit ? 4 : 0);
+            outerRingR +
+            Math.max(isRedline ? 16 : 13, bladeR * (isRedline ? 1.62 : 1.3)) +
+            (isHeroCrit ? 4 : 0) +
+            cleaveTier * 1.75;
           const wakeCoreHalfW = wakeHalfW * 0.46;
           const baseCx = px - dirX * wakeBaseDist;
           const baseCy = py - dirY * wakeBaseDist;
@@ -3216,24 +3240,56 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const rimColor = isHotPhase
-            ? lerpColorHex(
-                isRedline ? BLADE_HOT_REDLINE_STEADY : BLADE_HOT_STEADY,
-                isRedline ? BLADE_HOT_REDLINE_FLASH : BLADE_HOT_FLASH,
-                effFlash,
-              )
-            : lerpColorHex(
-                isRedline ? BLADE_OUTBOUND_REDLINE_STEADY : BLADE_OUTBOUND_STEADY,
-                isRedline ? BLADE_OUTBOUND_REDLINE_FLASH : BLADE_OUTBOUND_FLASH,
-                effFlash,
-              );
+          const baseRimSteady = isHotPhase
+            ? isRedline
+              ? BLADE_HOT_REDLINE_STEADY
+              : BLADE_HOT_STEADY
+            : isRedline
+              ? BLADE_OUTBOUND_REDLINE_STEADY
+              : BLADE_OUTBOUND_STEADY;
+          const baseRimFlash = isHotPhase
+            ? isRedline
+              ? BLADE_HOT_REDLINE_FLASH
+              : BLADE_HOT_FLASH
+            : isRedline
+              ? BLADE_OUTBOUND_REDLINE_FLASH
+              : BLADE_OUTBOUND_FLASH;
+          const rimSteady =
+            cleaveT > 0
+              ? lerpColorHex(
+                  baseRimSteady,
+                  isHotPhase
+                    ? isRedline
+                      ? BLADE_HOT_REDLINE_CLEAVE_STEADY
+                      : BLADE_HOT_CLEAVE_STEADY
+                    : isRedline
+                      ? BLADE_OUTBOUND_REDLINE_CLEAVE_STEADY
+                      : BLADE_OUTBOUND_CLEAVE_STEADY,
+                  cleaveT,
+                )
+              : baseRimSteady;
+          const rimFlash =
+            cleaveT > 0
+              ? lerpColorHex(
+                  baseRimFlash,
+                  isHotPhase
+                    ? isRedline
+                      ? BLADE_HOT_REDLINE_CLEAVE_FLASH
+                      : BLADE_HOT_CLEAVE_FLASH
+                    : isRedline
+                      ? BLADE_OUTBOUND_REDLINE_CLEAVE_FLASH
+                      : BLADE_OUTBOUND_CLEAVE_FLASH,
+                  cleaveT,
+                )
+              : baseRimFlash;
+          const rimColor = lerpColorHex(rimSteady, rimFlash, effFlash);
           const rimAlpha = isHotPhase
             ? isRedline
-              ? lerp(0.88, 0.98, effFlash)
-              : lerp(0.84, 0.98, effFlash)
+              ? lerp(0.88 + cleaveT * 0.04, 0.98, effFlash)
+              : lerp(0.84 + cleaveT * 0.06, 0.98, effFlash)
             : isRedline
-              ? lerp(0.84, 0.96, effFlash)
-              : lerp(0.78, 0.9, effFlash);
+              ? lerp(0.84 + cleaveT * 0.04, 0.96 + cleaveT * 0.02, effFlash)
+              : lerp(0.78 + cleaveT * 0.06, 0.9 + cleaveT * 0.06, effFlash);
           const baseHubFill = isHotPhase
             ? lerpColorHex(
                 COLOR_CHASSIS_STEEL,
@@ -3243,9 +3299,13 @@ export function drawDeliveryProjectile(
             : isRedline
               ? lerpColorHex(COLOR_CHASSIS_STEEL, THERMAL_REDLINE_STEADY, 0.3)
               : COLOR_CHASSIS_STEEL;
-          const hubFill = isHeroCrit
+          const critHubFill = isHeroCrit
             ? lerpColorHex(baseHubFill, BLADE_HOT_REDLINE_STEADY, isHotPhase ? 0.42 : 0.35)
             : baseHubFill;
+          const hubFill =
+            cleaveT > 0
+              ? lerpColorHex(critHubFill, BLADE_HUB_CLEAVE_WARM, 0.16 + cleaveT * 0.32)
+              : critHubFill;
 
           // [R38 #4 P2] Pass 2: Draw full 2-layer return-cleave molten slipstream (outer wake + inner bright core)
           // strictly BEFORE outer cutting-arc ring & 4 sawblade teeth so the wake never paints over the spinning blade.
@@ -3289,7 +3349,14 @@ export function drawDeliveryProjectile(
           setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
           fillPolyRing(g, px, py, bladeR * 0.5, isHotPhase ? 3.8 : 3.0, UNIT_CIRCLE_8);
           setPendingFillStyle(rimColor, rimAlpha);
-          fillPolyRing(g, px, py, bladeR * 0.5, isHotPhase ? 2.2 : 1.5, UNIT_CIRCLE_8);
+          fillPolyRing(
+            g,
+            px,
+            py,
+            bladeR * 0.5,
+            isHotPhase ? 2.2 + cleaveT * 0.7 : 1.5 + cleaveT * 0.6,
+            UNIT_CIRCLE_8,
+          );
           setPendingFillStyle(COLOR_CHASSIS_DARK, 1);
           fillPolyDisk(g, px, py, bladeR * 0.26, UNIT_CIRCLE_8);
         }
