@@ -1920,6 +1920,30 @@ describe('M5-27 6/6 Turret playTurretFire (>90% heat) Danger-Zone High-Pressure 
         ).toBe(base092.oscs.length + 1);
         e2.dispose();
 
+        // [Audit R51-3 P2] Non-finite event.redlineMaxRatio (NaN / ±Infinity) MUST NOT shadow valid redlineMaxRatioOverride (0.94)
+        for (const badEvMax of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY] as const) {
+          const { ctx: cBad, engine: eBad } = createUnlockedHarness({ seed: 0x52759e });
+          eBad.consumeSimEvents(
+            [
+              {
+                type: 'fire',
+                tick: 4,
+                weaponId: 'ridgebreaker',
+                delivery: 'pierce_slug',
+                heatRatio: 0.92,
+                inRedline: true,
+                redlineMaxRatio: badEvMax,
+              },
+            ],
+            0.94,
+          );
+          expect(
+            cBad.oscillators.length,
+            `R51-3 bad event.redlineMaxRatio=${String(badEvMax)} falls back to override 0.94 (2-osc baseline)`,
+          ).toBe(base092.oscs.length);
+          eBad.dispose();
+        }
+
         // Cryo narrowed 0.35 & malformed NaN/Inf/-0.5 still respect >= 0.90 floor
         for (const badMax of [0.35, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -0.5] as const) {
           const snap95 = captureIsolated((e) => e.playTurretFire('pierce_slug', false, 0.95, badMax), 0x52759c).snap;

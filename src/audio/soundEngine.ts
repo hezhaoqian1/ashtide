@@ -2157,6 +2157,7 @@ export class ProceduralSoundEngine {
     let hasExplicitCounterplayTetherBreak = false;
     let hasCounterplayHeatFlareVent = false;
     let hasMortarDetonate = false;
+    let bestMortarClusterTier = 0;
     let bestMortarHitCount = 0;
     let bestMortarIntensity: number | undefined = undefined;
     let bestMortarIntensityRank = -1;
@@ -2183,10 +2184,13 @@ export class ProceduralSoundEngine {
               'delivery' in event && isTurretDelivery((event as { readonly delivery?: unknown }).delivery)
                 ? (event as { readonly delivery: TurretDelivery }).delivery
                 : undefined;
+            const rawEventRedlineMax =
+              'redlineMaxRatio' in event
+                ? (event as { readonly redlineMaxRatio?: unknown }).redlineMaxRatio
+                : undefined;
             const eventRedlineMax =
-              'redlineMaxRatio' in event &&
-              typeof (event as { readonly redlineMaxRatio?: unknown }).redlineMaxRatio === 'number'
-                ? (event as { readonly redlineMaxRatio: number }).redlineMaxRatio
+              typeof rawEventRedlineMax === 'number' && isFiniteNum(rawEventRedlineMax)
+                ? rawEventRedlineMax
                 : redlineMaxRatioOverride;
             if (eventRedlineMax !== undefined) {
               this.playFire(
@@ -2228,23 +2232,27 @@ export class ProceduralSoundEngine {
               event.hitCount >= 1
                 ? Math.trunc(event.hitCount)
                 : 0;
+            const mortarClusterTier = rawHitCount >= 3 ? Math.min(6, rawHitCount) : 0;
             if (!hasMortarDetonate) {
               hasMortarDetonate = true;
+              bestMortarClusterTier = mortarClusterTier;
               bestMortarHitCount = rawHitCount;
               bestMortarIntensity = detIntensity;
               bestMortarIntensityRank = detIntensityRank;
               bestMortarX = mortarX;
             } else if (
-              rawHitCount > bestMortarHitCount ||
-              (rawHitCount === bestMortarHitCount &&
-                (detIntensityRank > bestMortarIntensityRank ||
-                  (detIntensityRank === bestMortarIntensityRank &&
-                    !isFiniteNum(bestMortarX) &&
-                    isFiniteNum(mortarX))))
+              mortarClusterTier > bestMortarClusterTier ||
+              (mortarClusterTier === bestMortarClusterTier &&
+                detIntensityRank > bestMortarIntensityRank)
             ) {
+              bestMortarClusterTier = mortarClusterTier;
               bestMortarHitCount = rawHitCount;
               bestMortarIntensity = detIntensity;
               bestMortarIntensityRank = detIntensityRank;
+              if (isFiniteNum(mortarX) || !isFiniteNum(bestMortarX)) {
+                bestMortarX = mortarX;
+              }
+            } else if (!isFiniteNum(bestMortarX) && isFiniteNum(mortarX)) {
               bestMortarX = mortarX;
             }
             break;
@@ -2527,8 +2535,8 @@ export class ProceduralSoundEngine {
             const okHitCount =
               typeof event.hitCount === 'number' &&
               isFiniteNum(event.hitCount) &&
-              event.hitCount >= 1
-                ? Math.trunc(event.hitCount)
+              event.hitCount >= 4
+                ? Math.min(7, Math.trunc(event.hitCount))
                 : 0;
             const okRadiusRank =
               isFiniteNum(okRadius) && okRadius > 0
@@ -6627,6 +6635,7 @@ export class ProceduralSoundEngine {
     this.lastPlayedMs.clear();
     this.lastBunkerAlertTier = 0;
     this.nextVoicePan = 0;
+    this.ovrHits = 0;
     this.musicHeavyDuckUntilSec = 0;
     this.dckRaw = 0;
     this.stopAllVoices();

@@ -1329,6 +1329,74 @@ describe('M5-29 #35 overkill_blast large-cluster (hitCount >= 4) harmonic shrapn
         );
         h.engine.dispose();
       }
+
+      // [Audit R51-1 P2] Rank by effective acoustic cluster tier (0 for <4, 4..7 capped at 7) so
+      // sub-threshold hitCount <= 3 and plateaued hitCount >= 7 NEVER downgrade a larger radiusPx!
+      {
+        // Sub-threshold: [radius=180, hitCount=1] beats [radius=40, hitCount=3] (both tier 0 baseline)
+        const hSub = createUnlockedHarness({ seed: 0x529515 });
+        hSub.engine.consumeSimEvents([
+          makeOverkillEvent({ x: 110, radiusPx: 180, hitCount: 1 }),
+          makeOverkillEvent({ x: 420, radiusPx: 40, hitCount: 3 }),
+        ]);
+        const snapSub = sliceVoiceSnapshot(hSub.ctx, true, 0, 0, 0);
+        const directSub = captureIsolated((e) => {
+          e.setNextVoicePanFromX(110);
+          return e.playOverkillBlast(180, 0);
+        }, 0x529515);
+        expect(await sha256Json(snapSub), 'R51-1 [180/h=1] beats [40/h=3]').toBe(
+          await sha256Json(directSub.snap),
+        );
+        hSub.engine.dispose();
+
+        // Sub-threshold with NaN radius: [radius=180, hitCount=2] beats [radius=NaN, hitCount=3]
+        const hSubNan = createUnlockedHarness({ seed: 0x529516 });
+        hSubNan.engine.consumeSimEvents([
+          makeOverkillEvent({ x: 110, radiusPx: 180, hitCount: 2 }),
+          makeOverkillEvent({ x: 420, radiusPx: Number.NaN, hitCount: 3 }),
+        ]);
+        const snapSubNan = sliceVoiceSnapshot(hSubNan.ctx, true, 0, 0, 0);
+        const directSubNan = captureIsolated((e) => {
+          e.setNextVoicePanFromX(110);
+          return e.playOverkillBlast(180, 0);
+        }, 0x529516);
+        expect(await sha256Json(snapSubNan), 'R51-1 [180/h=2] beats [NaN/h=3]').toBe(
+          await sha256Json(directSubNan.snap),
+        );
+        hSubNan.engine.dispose();
+
+        // Plateau: [radius=180, hitCount=7] beats [radius=40, hitCount=9] (both tier 7 plateau)
+        const hPlat = createUnlockedHarness({ seed: 0x529517 });
+        hPlat.engine.consumeSimEvents([
+          makeOverkillEvent({ x: 110, radiusPx: 180, hitCount: 7 }),
+          makeOverkillEvent({ x: 420, radiusPx: 40, hitCount: 9 }),
+        ]);
+        const snapPlat = sliceVoiceSnapshot(hPlat.ctx, true, 0, 0, 0);
+        const directPlat = captureIsolated((e) => {
+          e.setNextVoicePanFromX(110);
+          return e.playOverkillBlast(180, 7);
+        }, 0x529517);
+        expect(await sha256Json(snapPlat), 'R51-1 [180/h=7] beats [40/h=9]').toBe(
+          await sha256Json(directPlat.snap),
+        );
+        hPlat.engine.dispose();
+
+        // Plateau with NaN radius: [radius=180, hitCount=7] beats [radius=NaN, hitCount=11]
+        const hPlatNan = createUnlockedHarness({ seed: 0x529518 });
+        hPlatNan.engine.consumeSimEvents([
+          makeOverkillEvent({ x: 110, radiusPx: 180, hitCount: 7 }),
+          makeOverkillEvent({ x: 420, radiusPx: Number.NaN, hitCount: 11 }),
+        ]);
+        const snapPlatNan = sliceVoiceSnapshot(hPlatNan.ctx, true, 0, 0, 0);
+        const directPlatNan = captureIsolated((e) => {
+          e.setNextVoicePanFromX(110);
+          return e.playOverkillBlast(180, 7);
+        }, 0x529518);
+        expect(await sha256Json(snapPlatNan), 'R51-1 [180/h=7] beats [NaN/h=11]').toBe(
+          await sha256Json(directPlatNan.snap),
+        );
+        hPlatNan.engine.dispose();
+      }
     });
 
     it('preserves exact spatial pan parity (x=NaN on winning event keeps prior valid x; radiusPx=NaN first promotes winning x; tie adopts finite x)', async () => {
