@@ -1866,3 +1866,15 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 >    - **`R80-3`（`validate.ts:12796-12844,12927-12928`）**：`cross-card shrapnel-depth-swallow:`（`+1`）与 `#10 → #35/#36` 两条悬停反协同监测（`+2`），捕获 `#35/#36/#55` 传 `shrapnelDepth=2`（`cardsExpansion.ts:4444-4456,7375-7387` / `engine.ts:9664`）被 `engine.ts:4812` 100% 吞没 `#10` 碎壳殉爆；
 >    - **`R80-4`（`validate.ts:12846-12909`）**：`cross-card sniper-far-pierce+linear-pierce-amp:`（`+1`）监测实机 `#12 farPierceBonus=1` 共抽 `#32/#28/#30` 远距直线 5–7 目标乘法放大（`ashrain #32+#12 = 3.02×`，`ashlance #28+#12 = 2.37× / #30+#12 = 1.93×`）；
 >    - **60 卡全量 CLI：`0 errors / 151 warnings`**（`18` 核心侧 [`15 card + 1 core + 2 core cardVisualMeta`] + `133` 扩编/跨卡 [`77 cross-card + 52 expansionCard + 1 expansion + 3 exp cardVisualMeta`]，清退 `#714 AP` 4 条 + 新增 `R80-3/4` 4 条 = 总数持平 `151`，非 `cross-card` 大写 `EHP` 子串 `0` 条，灰者 ID 零泄漏）。
+
+---
+
+## 六十四、Commit 7E（闭环独立只读 60Hz 严审 `R81-1..5` 全 5 项守卫）
+
+> **背景**：独立只读 60Hz 严审 **`R81`**（`f71e4f47`，26 分钟交卷，零重叠 `R76–R80` 与全部 151 条既有告警）实证 4 项 `[P1]` + 1 项 `[P2]` 真缺陷，已第一时间通过 `SYNC.md [21:57]` 分流给 `@tide-core` 与 `@tide-cards`。本提交严格先红后绿（`RED_7E_DV_EXIT=1` → `data-validation 102/102 PASS` + `ashlings-expansion validateGameData 12/12 PASS`），零改动 `src/data/` 与 `sim.ts`（`CORE20 3bff820e` 与 360 局 CLI 比特不变）：
+> 1. **`R81-1`（`tools/balance/validate.ts:8464-8483`）**：监测 `#47 跨发弧丝` 同轮多穿在 `cardsExpansion.ts:13191-13241` 逐目标重算距离导致原地穿透炮（`ridgebreaker/ashrain/mawbore/ashlance/tidereel`）第 2+ 目标逃避 `0.80×` 同点惩罚、而真实换点拉丝穿透旧锚点反被误罚 `0.80×`；
+> 2. **`R81-2`（`tools/balance/validate.ts:12985-13035`）**：`cross-card skewer-rupture+vacuum-slipstream:` 监测 `#28`（`hardCap=2.75×`, `+18%` 易伤）与 `#30`（槽内 `+35%` 在 `engine.ts:9540` 独立乘出 `2.75×` 贯穿硬顶达 `4.38×` 并自动聚怪，实测 `ashlance` 散射波次 `5.131×`）；
+> 3. **`R81-3`（`tools/balance/validate.ts:13037-13086,13177`）**：`cross-card shred-resonance+slag-contagion:`（`+1`）与 `#46 → #45` 悬停反协同监测（`+1`），捕获 `#46` 跳过主命中目标（`cardsExpansion.ts:10607`）却在 `draft.ts:644` 独立解锁 `#45` 且标为 `#1` 推荐协同导致软怪 `0.748×`、独行重甲 STK `+15%–25%` 负收益陷阱；
+> 4. **`R81-4`（`tools/balance/validate.ts:5210-5267`）**：监测 `#56 公路导电塔` 准星直放零穿耗折射+脉冲（`cardsExpansion.ts:4248-4274,8140-8317`）令全 `6/6` 炮单目标均严格 `> 1.00×` 且 3 目标集群超 `1.35×`（`ridgebreaker`/`ashlance`）；
+> 5. **`R81-5`（`tools/balance/validate.ts:13088-13153`）**：`cross-card slag-plate+tide-clear-repair-truncation:` 监测 `#51` 共抽 `#14/#17`（战内可转 `54.0 >= 48` 盾）在 `beginTide` 清零前（`tide.ts:2865`; `cardsExpansion.ts:12151,14086-14106`）无声蒸发潮间修复（`+0` 盾且 `+0` HP）；
+> 6. **60 卡全量 CLI & 测试（`tests/data-validation.test.ts:19022-19181`）**：`validate --pool=all` **`0 errors / 157 warnings`**（`18` 核心侧 [`15 card + 1 core + 2 core cardVisualMeta`] + `139` 扩编/跨卡 [`80 cross-card + 55 expansionCard + 1 expansion + 3 exp cardVisualMeta`]，较 `Commit 7D` 151 条精准净增 `+6` 条 = `R81-1..5` 5 项 + `#46→#45` 悬停反协同 1 条；非 `cross-card` 大写 `EHP` `0` 条，灰者 ID 零泄漏）。

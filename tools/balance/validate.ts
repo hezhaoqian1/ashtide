@@ -5207,6 +5207,63 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               `${cardContext}[arc_pylon_beacon_deploy]: multi-pellet 1-target relay DPS drops below 1.00x (single-pellet CD trap) on [${relayTrapTurrets.join(', ')}]`,
             );
           }
+          // [Commit 7E / R81-4] Aim-point pylon spawn (cardsExpansion.ts:4248-4274,8140-8317) gives 1-target net-gain (>1.00x) across ALL eligible turrets + 3-target cluster domination (>1.35x)
+          if (
+            isFiniteNum(effect.pulseDamage) &&
+            effect.pulseDamage > 0 &&
+            isFiniteNum(effect.pulseIntervalSec) &&
+            effect.pulseIntervalSec > 0 &&
+            isFiniteNum(effect.relayMaxTargets) &&
+            effect.relayMaxTargets >= 1 &&
+            isFiniteNum(effect.pulseMaxTargets) &&
+            effect.pulseMaxTargets >= 1
+          ) {
+            const elig56 = bundle.turrets.filter(
+              (t) =>
+                !excludedSet.has(t.id) &&
+                isFiniteNum(t.stats.fireRate) &&
+                t.stats.fireRate > 0 &&
+                isFiniteNum(t.stats.damage) &&
+                t.stats.damage > 0,
+            );
+            const pulseDps1 = effect.pulseDamage / effect.pulseIntervalSec;
+            const relayTargets3 = Math.min(3, Math.trunc(effect.relayMaxTargets));
+            const pulseTargets3 = Math.min(3, Math.trunc(effect.pulseMaxTargets));
+            let oneTargetGainCount = 0;
+            const clusterDomTurrets: string[] = [];
+            for (const t of elig56) {
+              const pelletsPerVolley =
+                isFiniteNum(t.stats.projectileCount) && t.stats.projectileCount > 1
+                  ? Math.round(t.stats.projectileCount)
+                  : 1;
+              const nativeScatterCloseMult =
+                t.delivery === 'breach_scatter' && pelletsPerVolley > 1
+                  ? Math.min(2.875, 1 + (pelletsPerVolley - 1) * 0.46875)
+                  : 1;
+              const shotTicks = Math.max(1, Math.ceil(60 / t.stats.fireRate));
+              const relayProcRate = 1 / Math.max(1, Math.ceil(cdTicks / shotTicks));
+              const baseDps = t.stats.damage * pelletsPerVolley * t.stats.fireRate;
+              const oneTargetMult =
+                effect.mainTurretDirectDamageMultiplier +
+                ((effect.relayDamageRatio * nativeScatterCloseMult) / pelletsPerVolley) * relayProcRate +
+                pulseDps1 / baseDps;
+              if (oneTargetMult > 1.0 + 1e-9) {
+                oneTargetGainCount += 1;
+              }
+              const threeTargetMult =
+                effect.mainTurretDirectDamageMultiplier +
+                ((effect.relayDamageRatio * nativeScatterCloseMult * relayTargets3) / pelletsPerVolley) * relayProcRate +
+                (pulseDps1 * pulseTargets3) / baseDps;
+              if (threeTargetMult > 1.35 + 1e-9) {
+                clusterDomTurrets.push(`${t.id}(3t=${threeTargetMult.toFixed(2)}x)`);
+              }
+            }
+            if (elig56.length > 0 && oneTargetGainCount === elig56.length && clusterDomTurrets.length > 0) {
+              warnings.push(
+                `${cardContext}[arc_pylon_beacon_deploy]: aim-point pylon relay + pulse beats 1.00x on 1 target across all ${oneTargetGainCount}/${elig56.length} turrets & exceeds 1.35x on 3-target clusters [${clusterDomTurrets.join(', ')}] (cardsExpansion.ts:4248-4274,8140-8317)`,
+              );
+            }
+          }
         }
         return { hasDownside };
       }
@@ -8404,6 +8461,23 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           }
         }
         // [Commit 7B / #705 Core Slice AJ Sync] R76-3 resolved: delayed_mortar now anchors twin-beam filaments on pre-sweep target center (no solo-Boss same-spot bypass)
+        // [Commit 7E / R81-1] Same-volley multi-pierce re-evaluation (cardsExpansion.ts:13191-13241): stationary piercing bypasses sameSpotDamageMultiplier on targets #2+, while filament-weaving pierces falsely penalize prior anchor
+        if (validSameSpot) {
+          const piercing47 = bundle.turrets
+            .filter(
+              (t) =>
+                !excludedSet.has(t.id) &&
+                t.delivery !== 'delayed_mortar' &&
+                isFiniteNum(t.stats.pierce) &&
+                t.stats.pierce >= 2,
+            )
+            .map((t) => t.id);
+          if (piercing47.length > 0) {
+            warnings.push(
+              `${cardContext}[twin_beam_filament]: same-volley multi-pierce re-evaluation (cardsExpansion.ts:13191-13241) lets stationary piercing shots bypass sameSpotDamageMultiplier=${effect.sameSpotDamageMultiplier} on targets #2+ while falsely penalizing filament-weaving pierces on [${piercing47.join(', ')}]`,
+            );
+          }
+        }
         return { hasDownside: validSameSpot };
       }
 
@@ -12908,7 +12982,177 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       }
     }
 
-    // [Commit 6X / R75-4 -> Commit 7D / #714 AP Sync + R80-3] Generalized cardVisualMeta.synergyPartnerIds anti-synergy trap recommendation guard
+    // [Commit 7E / R81-2] Cross-card #28 skewer_rupture_ramp + #30 vacuum_slipstream_lane multiplying +35% outside 2.75x pierce hard cap (engine.ts:9540; cardsExpansion.ts:4852-4854,8901-8982)
+    for (const skewCard of combinedCards) {
+      if (
+        skewCard === null ||
+        typeof skewCard !== 'object' ||
+        skewCard.draftPolicy === null ||
+        typeof skewCard.draftPolicy !== 'object' ||
+        !Array.isArray(skewCard.ruleHook?.effects)
+      ) {
+        continue;
+      }
+      const skewEff = skewCard.ruleHook.effects.find(
+        (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'skewer_rupture_ramp',
+      ) as unknown as Record<string, unknown> | undefined;
+      if (!skewEff || !isFiniteNum(skewEff.totalPierceRampHardCap) || skewEff.totalPierceRampHardCap <= 1) continue;
+      const hardCap = skewEff.totalPierceRampHardCap;
+      const ruptureBonus = isFiniteNum(skewEff.ruptureIncomingBonus) ? Math.max(0, skewEff.ruptureIncomingBonus) : 0;
+      const skewExcl = new Set<string>(
+        Array.isArray(skewCard.draftPolicy.excludedTurrets) ? skewCard.draftPolicy.excludedTurrets : [],
+      );
+      for (const vacCard of combinedCards) {
+        if (
+          vacCard === null ||
+          typeof vacCard !== 'object' ||
+          vacCard.id === skewCard.id ||
+          vacCard.draftPolicy === null ||
+          typeof vacCard.draftPolicy !== 'object' ||
+          !Array.isArray(vacCard.ruleHook?.effects) ||
+          !canCoDraft(skewCard, vacCard)
+        ) {
+          continue;
+        }
+        const vacEff = vacCard.ruleHook.effects.find(
+          (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'vacuum_slipstream_lane',
+        ) as unknown as Record<string, unknown> | undefined;
+        if (!vacEff || !isFiniteNum(vacEff.bossInLaneDamageBonus) || vacEff.bossInLaneDamageBonus <= 0) continue;
+        const combinedPeak = hardCap * (1 + ruptureBonus) * (1 + vacEff.bossInLaneDamageBonus);
+        if (combinedPeak <= 3.5 + 1e-9) continue;
+        const vacExcl = new Set<string>(
+          Array.isArray(vacCard.draftPolicy.excludedTurrets) ? vacCard.draftPolicy.excludedTurrets : [],
+        );
+        const sharedTurrets812 = bundle.turrets
+          .filter((t) => !skewExcl.has(t.id) && !vacExcl.has(t.id))
+          .map((t) => t.id);
+        if (sharedTurrets812.length > 0) {
+          warnings.push(
+            `cross-card skewer-rupture+vacuum-slipstream: ${skewCard.id} (hardCap=${hardCap.toFixed(2)}x, +${(ruptureBonus * 100).toFixed(0)}% rupture) * ${vacCard.id} (+${(vacEff.bossInLaneDamageBonus * 100).toFixed(0)}% in-lane pierce outside cap = ${combinedPeak.toFixed(2)}x, engine.ts:9540) + auto-funneling on [${sharedTurrets812.join(', ')}]`,
+          );
+        }
+      }
+    }
+
+    // [Commit 7E / R81-3] Cross-card #46 shred_resonance_arc skipping primary struck target (cardsExpansion.ts:10607) yet unlocking #45 slag_contagion_spread (draft.ts:644)
+    for (const shredCard of combinedCards) {
+      if (
+        shredCard === null ||
+        typeof shredCard !== 'object' ||
+        shredCard.draftPolicy === null ||
+        typeof shredCard.draftPolicy !== 'object' ||
+        !Array.isArray(shredCard.ruleHook?.effects)
+      ) {
+        continue;
+      }
+      const shredEff = shredCard.ruleHook.effects.find(
+        (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'shred_resonance_arc',
+      ) as unknown as Record<string, unknown> | undefined;
+      if (!shredEff) continue;
+      const softMult = isFiniteNum(shredEff.softTargetDamageMultiplier) ? shredEff.softTargetDamageMultiplier : 0.88;
+      const shredExcl = new Set<string>(
+        Array.isArray(shredCard.draftPolicy.excludedTurrets) ? shredCard.draftPolicy.excludedTurrets : [],
+      );
+      for (const contCard of combinedCards) {
+        if (
+          contCard === null ||
+          typeof contCard !== 'object' ||
+          contCard.id === shredCard.id ||
+          contCard.draftPolicy === null ||
+          typeof contCard.draftPolicy !== 'object' ||
+          !Array.isArray(contCard.ruleHook?.effects) ||
+          !canCoDraft(shredCard, contCard)
+        ) {
+          continue;
+        }
+        const contEff = contCard.ruleHook.effects.find(
+          (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'slag_contagion_spread',
+        ) as unknown as Record<string, unknown> | undefined;
+        if (!contEff) continue;
+        const cleanMult = isFiniteNum(contEff.cleanTargetDamageMultiplier) ? contEff.cleanTargetDamageMultiplier : 0.85;
+        if (!(softMult < 1 && cleanMult < 1)) continue;
+        const contExcl = new Set<string>(
+          Array.isArray(contCard.draftPolicy.excludedTurrets) ? contCard.draftPolicy.excludedTurrets : [],
+        );
+        const sharedTurrets813 = bundle.turrets
+          .filter((t) => !shredExcl.has(t.id) && !contExcl.has(t.id))
+          .map((t) => t.id);
+        if (sharedTurrets813.length > 0) {
+          warnings.push(
+            `cross-card shred-resonance+slag-contagion: ${shredCard.id} skips primary struck target (cardsExpansion.ts:10607) yet unlocks ${contCard.id} (draft.ts:644), compounding ${(softMult * cleanMult).toFixed(3)}x on soft targets & ${((cleanMult - 1) * 100).toFixed(0)}% on lone heavies across [${sharedTurrets813.join(', ')}]`,
+          );
+        }
+      }
+    }
+
+    // [Commit 7E / R81-5] Cross-card #51 slag_plate_converter shared maxBarrierPerTide truncating/annihilating end-of-tide repair before beginTide reset (tide.ts:2865; cardsExpansion.ts:12151,14086-14106)
+    for (const slagCard of combinedCards) {
+      if (
+        slagCard === null ||
+        typeof slagCard !== 'object' ||
+        slagCard.draftPolicy === null ||
+        typeof slagCard.draftPolicy !== 'object' ||
+        !Array.isArray(slagCard.ruleHook?.effects)
+      ) {
+        continue;
+      }
+      const slagEff = slagCard.ruleHook.effects.find(
+        (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'slag_plate_converter',
+      ) as unknown as Record<string, unknown> | undefined;
+      if (
+        !slagEff ||
+        !isFiniteNum(slagEff.conversionMultiplier) ||
+        slagEff.conversionMultiplier <= 0 ||
+        !isFiniteNum(slagEff.maxBarrierPerTide) ||
+        slagEff.maxBarrierPerTide <= 0
+      ) {
+        continue;
+      }
+      const slagExcl = new Set<string>(
+        Array.isArray(slagCard.draftPolicy.excludedTurrets) ? slagCard.draftPolicy.excludedTurrets : [],
+      );
+      const healerIds: string[] = [];
+      let totalCombatHealCap = 0;
+      for (const other of combinedCards) {
+        if (
+          other === null ||
+          typeof other !== 'object' ||
+          other.id === slagCard.id ||
+          other.draftPolicy === null ||
+          typeof other.draftPolicy !== 'object' ||
+          !Array.isArray(other.ruleHook?.effects) ||
+          !canCoDraft(slagCard, other)
+        ) {
+          continue;
+        }
+        const otherExcl = new Set<string>(
+          Array.isArray(other.draftPolicy.excludedTurrets) ? other.draftPolicy.excludedTurrets : [],
+        );
+        if (!bundle.turrets.some((t) => !slagExcl.has(t.id) && !otherExcl.has(t.id))) continue;
+        let cardHealCap = 0;
+        for (const e of other.ruleHook.effects) {
+          if (e === null || typeof e !== 'object') continue;
+          const rec = e as unknown as Record<string, unknown>;
+          if (rec.kind === 'hold_fire_field_repair' && isFiniteNum(rec.maxRepairPerTide) && rec.maxRepairPerTide > 0) {
+            cardHealCap += rec.maxRepairPerTide;
+          } else if (rec.kind === 'armor_break_salvage_surge' && isFiniteNum(rec.maxHealPerTide) && rec.maxHealPerTide > 0) {
+            cardHealCap += rec.maxHealPerTide;
+          }
+        }
+        if (cardHealCap > 0) {
+          healerIds.push(other.id);
+          totalCombatHealCap += cardHealCap;
+        }
+      }
+      const maxCombatBar = totalCombatHealCap * slagEff.conversionMultiplier;
+      if (healerIds.length > 0 && maxCombatBar >= slagEff.maxBarrierPerTide - 1e-9) {
+        warnings.push(
+          `cross-card slag-plate+tide-clear-repair-truncation: ${slagCard.id} maxBarrierPerTide=${slagEff.maxBarrierPerTide} is shared with end-of-tide repair before beginTide reset (tide.ts:2865; cardsExpansion.ts:12151,14086-14106); combat heals from [${healerIds.join(', ')}] (up to ${maxCombatBar.toFixed(1)} >= ${slagEff.maxBarrierPerTide}) silently annihilate tide-clear repair (+0 barrier, +0 HP)`,
+        );
+      }
+    }
+
+    // [Commit 6X / R75-4 -> Commit 7E / R81-3] Generalized cardVisualMeta.synergyPartnerIds anti-synergy trap recommendation guard
     if (
       bundle.cardVisualMeta !== undefined &&
       bundle.cardVisualMeta !== null &&
@@ -12930,6 +13174,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ['capacitor_five_hit_strike', 'throttle_gearshift_surge', '4-shot gearshift window expires before 5th triggering capacitor hit (0% crit conversion)'],
         ['terminal_pierce_execution', 'skewer_rupture_ramp', 'n=3 stat-crush vs n=6 maxStartingPierceLeft=2 collapse'],
         ['terminal_pierce_execution', 'guardrail_bankshot_ricochet', 'direct-shot 0.72x tax regresses 3-target terminal execution by -28% without bank geometry'],
+        ['shred_resonance_arc', 'slag_contagion_spread', 'primary target never debuffed (cardsExpansion.ts:10607), causing 0.748x soft-pack & lone-heavy STK trap'],
       ];
       const cardByIdCombined = new Map<string, DraftableCardDef>();
       for (const c of combinedCards) {
