@@ -675,7 +675,7 @@ export function assembleReleasePackage(
   projectRoot: string,
   options: AssembleReleasePackageOptions = {},
 ): ReleasePackageResult {
-  const resolvedRoot = resolve(projectRoot);
+  const resolvedRoot = assertSafeBaseDir(projectRoot);
   const resolvedDistDir = resolveOutDirSafe(resolvedRoot, options.distDir ?? 'dist');
   const resolvedReleaseDir = resolveOutDirSafe(resolvedRoot, options.releaseDir ?? 'release');
 
