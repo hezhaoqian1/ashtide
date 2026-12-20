@@ -11777,7 +11777,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         const isLinearHighThrottle = proj.isHighThrottleShot === true;
         const shieldBeforeHit = asher.shield;
         const shieldBlockedPierce = shouldShieldBlockPierce(asher, shieldBeforeHit);
+        const hasTerminalExec = state.expansionMods?.hasTerminalExecution === true;
+        const isLinearTerminal =
+          hasTerminalExec &&
+          !isDeployableShot &&
+          !isLinearRicochet &&
+          proj.pierceLeft === 0;
         if (
+          !hasTerminalExec &&
           !isDeployableShot &&
           !isLinearRicochet &&
           proj.bouncedCount === 0 &&
@@ -11792,11 +11799,6 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             proj.farPierceGranted = true;
           }
         }
-        const isLinearTerminal =
-          state.expansionMods?.hasTerminalExecution === true &&
-          !isDeployableShot &&
-          !isLinearRicochet &&
-          proj.pierceLeft === 0;
         let hitArmorShred: number;
         let linearArmorShredMult = 1;
         if (isDeployableShot) {
@@ -11868,6 +11870,16 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           isDeployableShot ? undefined : proj.oddShieldDamageMult,
           cumulativePiercedSoFar,
         );
+        const willGrantTerminalFarPierce =
+          hasTerminalExec &&
+          isLinearTerminal &&
+          !shieldBlockedPierce &&
+          proj.bouncedCount === 0 &&
+          proj.pierceLeft === 0 &&
+          projTickModsScratch.longRangeFarPierceBonus > 0 &&
+          proj.farPierceGranted !== true &&
+          Math.hypot(preHitX - state.turret.x, preHitY - state.turret.y) / ROAD_TO_WORLD_SCALE >
+            projTickModsScratch.longRangeFarThreshold;
         if (!isDeployableShot) {
           onMainHitAsherExpansion(
             state,
@@ -11888,6 +11900,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             preHitY,
             projHitAppliedScratch.clampedOrBlocked ? projHitAppliedScratch.appliedDamage : undefined,
             projHitAppliedScratch,
+            false,
+            willGrantTerminalFarPierce,
           );
         }
         if (asher.hp <= 0) {
@@ -11908,6 +11922,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         }
         if (!shieldBlockedPierce && isLinearTerminal && asher.hp <= 0) {
           tryRefundTerminalPierceExpansion(state, proj);
+        }
+        if (willGrantTerminalFarPierce && proj.pierceLeft === 0) {
+          proj.pierceLeft += projTickModsScratch.longRangeFarPierceBonus;
+          proj.farPierceGranted = true;
         }
 
         if (proj.pierceLeft > 0) {

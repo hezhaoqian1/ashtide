@@ -6712,6 +6712,7 @@ export function onMainHitAsherExpansion(
   clampedAppliedDamage?: number,
   hitOutcome?: ExpansionDamageOutcome,
   skipTwinBeamFilament = false,
+  sourceProjWillContinuePierce = false,
 ): void {
   const em = state.expansionMods;
   if (em === undefined) {
@@ -7093,7 +7094,7 @@ export function onMainHitAsherExpansion(
     const bossInvulnPostHit = asher.hp > 0 && asher.isBoss && !isAsherEngageable(asher, state.tick);
     if (!bossInvulnPostHit) {
       if (em.hasVacuumSlipstream === true && isLinearOrBlade && sourceProjectile !== undefined) handleVacuumSlipstreamHit(state, sourceProjectile, asher.id, asher.isBoss, impactX, impactY);
-      if (em.hasResonanceCrater === true) handleResonanceCraterHit(state, asher, sourceProjectile, impactX, impactY, volleyId, events, callbacks);
+      if (em.hasResonanceCrater === true) handleResonanceCraterHit(state, asher, sourceProjectile, impactX, impactY, volleyId, events, callbacks, sourceProjWillContinuePierce);
       if (em.hasCapacitorStrike === true) handleCapacitorStrikeHit(state, asher, sourceProjectile, impactX, impactY, volleyId, piercedBeforeHit, events, callbacks);
     }
     // #39 集束裂渣子雷: non-ricochet main-gun crit spawns delayed cinderlet mines (cooldown 0.40s; breach_scatter applies distance falloff; skipped on 0-damage Boss phase-gate invuln hits)
@@ -7146,6 +7147,7 @@ export function onMainHitAsherExpansion(
         volleyId,
         events,
         sourceProjectile,
+        sourceProjWillContinuePierce,
       );
     }
   }
@@ -9069,16 +9071,20 @@ function getMaxLiveAsherRadius(state: SimState): number {
   return maxEnemyR;
 }
 
-function canResonanceProjectileStillHit(p: Projectile, isCurrentHittingProj: boolean): boolean {
+function canResonanceProjectileStillHit(
+  p: Projectile,
+  isCurrentHittingProj: boolean,
+  currentProjWillContinuePierce = false,
+): boolean {
   if (p.consumed === true) return false;
   if (p.delivery === 'delayed_mortar') return true;
   if (p.delivery === 'returning_blade') {
     if (p.bladePhase === 'return') {
-      return isCurrentHittingProj ? p.pierceLeft > 0 : p.pierceLeft >= 0;
+      return isCurrentHittingProj ? p.pierceLeft > 0 || currentProjWillContinuePierce : p.pierceLeft >= 0;
     }
     return true;
   }
-  return isCurrentHittingProj ? p.pierceLeft > 0 : p.pierceLeft >= 0;
+  return isCurrentHittingProj ? p.pierceLeft > 0 || currentProjWillContinuePierce : p.pierceLeft >= 0;
 }
 
 function canProjectileReachResonanceAnchor(
@@ -9192,6 +9198,7 @@ function canProjectileReachResonanceAnchor(
 
 function hasResonanceVolleyContinuePotential(
   state: SimState, proj: Projectile | undefined, volleyId: number, ax?: number, ay?: number, anchorR?: number,
+  sourceProjWillContinuePierce = false,
 ): boolean {
   if (volleyId <= 0) return false;
   const hasGeo = ax !== undefined && ay !== undefined && anchorR !== undefined;
@@ -9211,7 +9218,7 @@ function hasResonanceVolleyContinuePotential(
     if (!hasAnchorTarget) return false;
   }
   const maxEnemyR = hasGeo ? getMaxLiveAsherRadius(state) : 28;
-  if (proj !== undefined && canResonanceProjectileStillHit(proj, true)) {
+  if (proj !== undefined && canResonanceProjectileStillHit(proj, true, sourceProjWillContinuePierce)) {
     if (proj.delivery === 'delayed_mortar') return true;
     if (!hasGeo || canProjectileReachResonanceAnchor(state, proj, ax, ay, anchorR, maxEnemyR, true)) return true;
   }
@@ -9265,7 +9272,7 @@ export function computeResonanceDirectDamageMult(
 
 function handleResonanceCraterHit(
   state: SimState, asher: Asher, proj: Projectile | undefined, hitX: number, hitY: number, volleyId: number,
-  events: SimEvent[], callbacks: ExpansionDamageCallbacks,
+  events: SimEvent[], callbacks: ExpansionDamageCallbacks, sourceProjWillContinuePierce = false,
 ): void {
   const em = state.expansionMods;
   if (em?.hasResonanceCrater !== true || isResonanceVolleyResolved(em, volleyId)) return;
@@ -9291,7 +9298,7 @@ function handleResonanceCraterHit(
   const dx = hitX - ax; const dy = hitY - ay;
   if (dx * dx + dy * dy > anchorR * anchorR + 1e-6) {
     if (volleyId > 0 && volleyId < newestMatched) return;
-    if (hasResonanceVolleyContinuePotential(state, proj, volleyId, ax, ay, anchorR)) {
+    if (hasResonanceVolleyContinuePotential(state, proj, volleyId, ax, ay, anchorR, sourceProjWillContinuePierce)) {
       if ((em.resonancePendingVolleyId ?? 0) !== volleyId && volleyId >= (em.resonancePendingVolleyId ?? 0)) {
         em.resonancePendingVolleyId = volleyId; em.resonancePendingX = hitX; em.resonancePendingY = hitY;
       }
@@ -13299,6 +13306,7 @@ function hasBetterInFlightVolleyPellet(
   volleyId: number,
   currentRank: number,
   excludeProjectile: Projectile | undefined,
+  excludeProjWillContinuePierce = false,
 ): boolean {
   if (volleyId <= 0 || !Number.isFinite(currentRank) || currentRank <= 2) {
     return false;
@@ -13325,7 +13333,10 @@ function hasBetterInFlightVolleyPellet(
     const isExcludedSelf =
       q === excludeProjectile ||
       (excludeProjId !== undefined && q.id === excludeProjId);
-    if (isExcludedSelf && !(q.pierceLeft > 0 && currentBaseRank > 2)) {
+    if (
+      isExcludedSelf &&
+      !((q.pierceLeft > 0 || excludeProjWillContinuePierce) && currentBaseRank > 2)
+    ) {
       continue;
     }
     const qTier = computeProjectileTier(q);
@@ -13595,6 +13606,7 @@ function drainReadyTwinBeamPendingVolleys(
   em: ExpansionCardModifiers,
   events: SimEvent[],
   excludeProjectile: Projectile | undefined,
+  excludeProjWillContinuePierce = false,
 ): void {
   const pending = em.filamentPendingVolleys;
   if (!Array.isArray(pending) || pending.length === 0) {
@@ -13628,7 +13640,15 @@ function drainReadyTwinBeamPendingVolleys(
       0,
       MAX_TWIN_BEAM_ANCHOR_RANK,
     );
-    if (hasBetterInFlightVolleyPellet(state, headVolleyId, headRank, excludeProjectile)) {
+    if (
+      hasBetterInFlightVolleyPellet(
+        state,
+        headVolleyId,
+        headRank,
+        excludeProjectile,
+        excludeProjWillContinuePierce,
+      )
+    ) {
       break;
     }
     const headX = sanitizeFinite(pending[drainedEnd + 1], 0, -100_000, 100_000);
@@ -13694,6 +13714,7 @@ function handleTwinBeamFilamentHit(
   volleyId: number,
   events: SimEvent[],
   sourceProjectile?: Projectile,
+  sourceProjWillContinuePierce = false,
 ): void {
   if (!Number.isFinite(hitX) || !Number.isFinite(hitY)) {
     return;
@@ -13742,7 +13763,13 @@ function handleTwinBeamFilamentHit(
   if (!hasPending) {
     if (
       isMultiPellet &&
-      hasBetterInFlightVolleyPellet(state, passKey, anchorRank, sourceProjectile)
+      hasBetterInFlightVolleyPellet(
+        state,
+        passKey,
+        anchorRank,
+        sourceProjectile,
+        sourceProjWillContinuePierce,
+      )
     ) {
       upsertTwinBeamPendingVolley(em, passKey, hitX, hitY, state.tick, anchorRank);
       return;
@@ -13764,7 +13791,13 @@ function handleTwinBeamFilamentHit(
     ? MAX_TWIN_BEAM_PENDING_LEN
     : MAX_TWIN_BEAM_PENDING_LEN - TWIN_BEAM_PENDING_STRIDE;
   if (pending.length > maxLenBeforeUpsert) {
-    drainReadyTwinBeamPendingVolleys(state, em, events, sourceProjectile);
+    drainReadyTwinBeamPendingVolleys(
+      state,
+      em,
+      events,
+      sourceProjectile,
+      sourceProjWillContinuePierce,
+    );
     while (pending.length > maxLenBeforeUpsert) {
       forceFlushOldestTwinBeamPendingVolley(state, em, events);
     }
@@ -13779,7 +13812,13 @@ function handleTwinBeamFilamentHit(
   }
 
   upsertTwinBeamPendingVolley(em, passKey, hitX, hitY, state.tick, anchorRank);
-  drainReadyTwinBeamPendingVolleys(state, em, events, sourceProjectile);
+  drainReadyTwinBeamPendingVolleys(
+    state,
+    em,
+    events,
+    sourceProjectile,
+    sourceProjWillContinuePierce,
+  );
   while (pending.length > MAX_TWIN_BEAM_PENDING_LEN) {
     forceFlushOldestTwinBeamPendingVolley(state, em, events);
   }
