@@ -20282,3 +20282,640 @@ describe('R151-3 & R151-4b slim WebGLShader & WebGLPipeline GPU leak fixes', () 
   });
 });
 
+
+describe('R175-4 & R175-6 slim CanvasTexture/CanvasRenderer/List teardown fixes', () => {
+  const loadCjsInVm = (absPath: string, reqFn: (id: string) => unknown) => {
+    const mod: { exports: unknown } = { exports: {} };
+    const ctx = createContext({
+      module: mod,
+      exports: mod.exports,
+      console,
+      ArrayBuffer,
+      Uint8Array,
+      Float32Array,
+      Uint32Array,
+      require: (id: string) => {
+        if (id === './phaser-slim-unsupported.cjs') {
+          return loadCjsInVm(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-unsupported.cjs'), () => {
+            throw new Error('Unexpected nested require in phaser-slim-unsupported.cjs');
+          });
+        }
+        return reqFn(id);
+      },
+    });
+    runInContext(readFileSync(absPath, 'utf8'), ctx);
+    return mod.exports;
+  };
+
+  it('R175-4: CanvasTexture.destroy() nulls all refs in finally even when Texture.prototype.destroy throws, keeping post-destroy refresh/setSize/clear safe', () => {
+    const realClass = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    });
+    const realBlendModes = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/renderer/BlendModes.js'), () => ({}));
+    const realScaleModes = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/renderer/ScaleModes.js'), () => ({}));
+    const realConst = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/const.js'), (id) => {
+      if (id === './renderer/BlendModes') return realBlendModes;
+      if (id === './renderer/ScaleModes') return realScaleModes;
+      throw new Error(`Unexpected const require: ${id}`);
+    }) as Record<string, unknown>;
+    const realIsPow2 = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/math/pow2/IsSizePowerOfTwo.js'), () => {
+      throw new Error('Unexpected IsSizePowerOfTwo require');
+    });
+    const realClamp = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/math/Clamp.js'), () => {
+      throw new Error('Unexpected Clamp require');
+    });
+    const SlimFrame = loadCjsInVm(PHASER_SLIM_FRAME, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realClass;
+      if (id === 'phaser/src/math/Clamp.js') return realClamp;
+      throw new Error(`Unexpected Frame require: ${id}`);
+    });
+
+    let sourceDestroyCalls = 0;
+    let sourceUpdateCalls = 0;
+    // Mirrors stock Phaser TextureSource: destroy() nulls renderer/image; update() reads this.renderer.gl and throws TypeError if called post-destroy
+    class RealisticTextureSource {
+      texture: unknown;
+      source: unknown;
+      image: unknown;
+      width: number;
+      height: number;
+      resolution = 1;
+      isPowerOf2 = false;
+      renderer: { gl: Record<string, unknown> } | null = { gl: {} };
+      glTexture: unknown = { id: 1 };
+      constructor(texture: unknown, source: unknown, width: number, height: number) {
+        this.texture = texture;
+        this.source = source;
+        this.image = source;
+        this.width = width;
+        this.height = height;
+      }
+      update(): void {
+        sourceUpdateCalls += 1;
+        // Exact crash mode of stock TextureSource.update(): var gl = this.renderer.gl;
+        void (this.renderer as { gl: Record<string, unknown> }).gl;
+      }
+      destroy(): void {
+        sourceDestroyCalls += 1;
+        this.renderer = null;
+        this.texture = null;
+        this.source = null;
+        this.image = null;
+        this.glTexture = null;
+      }
+    }
+
+    const SlimTexture = loadCjsInVm(PHASER_SLIM_TEXTURE, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realClass;
+      if (id === 'phaser/src/textures/Frame.js') return SlimFrame;
+      if (id === 'phaser/src/textures/TextureSource.js') return RealisticTextureSource;
+      throw new Error(`Unexpected Texture require: ${id}`);
+    });
+    const SlimCanvasTexture = loadCjsInVm(PHASER_SLIM_CANVAS_TEXTURE, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realClass;
+      if (id === 'phaser/src/const.js') return realConst;
+      if (id === 'phaser/src/math/pow2/IsSizePowerOfTwo.js') return realIsPow2;
+      if (id === 'phaser/src/textures/Texture.js') return SlimTexture;
+      throw new Error(`Unexpected CanvasTexture require: ${id}`);
+    }) as new (m: unknown, k: string, s: unknown, w: number, h: number) => Record<string, unknown>;
+
+    const makeMockCanvas = (width = 64, height = 32) => {
+      let clearRectCalls = 0;
+      const ctx = {
+        clearRect: () => {
+          clearRectCalls += 1;
+        },
+      };
+      const canvas = {
+        width,
+        height,
+        getContext: () => ctx,
+      };
+      return { canvas, ctx, getClearRectCalls: () => clearRectCalls };
+    };
+
+    // (1) manager.removeKey throws -> CanvasTexture MUST still null all 7 fields & make post-destroy refresh/setSize/clear/destroy safe
+    {
+      const { canvas, getClearRectCalls } = makeMockCanvas();
+      let removeKeyCalls = 0;
+      const manager = {
+        game: { config: { renderType: realConst.WEBGL } },
+        removeKey: () => {
+          removeKeyCalls += 1;
+          throw new Error('removeKey-boom');
+        },
+      };
+      const tex = new SlimCanvasTexture(manager, 'hud-badge', canvas, 64, 32);
+      tex.imageData = { tag: 'imgData' };
+      tex.data = new Uint8Array(4);
+      tex.pixels = new Uint32Array(1);
+      tex.buffer = new ArrayBuffer(4);
+      const beforeDestroySources = sourceDestroyCalls;
+
+      expect(() => (tex.destroy as () => void)()).toThrow('removeKey-boom');
+      expect(removeKeyCalls).toBe(1);
+      expect(sourceDestroyCalls).toBe(beforeDestroySources + 1);
+      expect(tex._destroyed).toBe(true);
+      expect(tex._source).toBeNull();
+      expect(tex.canvas).toBeNull();
+      expect(tex.context).toBeNull();
+      expect(tex.imageData).toBeNull();
+      expect(tex.data).toBeNull();
+      expect(tex.pixels).toBeNull();
+      expect(tex.buffer).toBeNull();
+      expect((tex.getCanvas as () => unknown)()).toBeNull();
+      expect((tex.getContext as () => unknown)()).toBeNull();
+
+      // Post-destroy operations MUST NOT crash with TypeError or mutate detached canvas/context
+      const updatesBefore = sourceUpdateCalls;
+      expect(() => (tex.refresh as () => unknown)()).not.toThrow();
+      expect(() => (tex.setSize as (w: number, h: number) => unknown)(128, 128)).not.toThrow();
+      expect(() => (tex.clear as () => unknown)()).not.toThrow();
+      expect(() => (tex.destroy as () => void)()).not.toThrow();
+      expect(sourceUpdateCalls).toBe(updatesBefore);
+      expect(getClearRectCalls()).toBe(0);
+      expect(canvas.width).toBe(64);
+      expect(removeKeyCalls).toBe(1);
+    }
+
+    // (2) frame.destroy() throws AND manager.removeKey() also throws -> rethrows first error, still nulls all 7 fields
+    {
+      const { canvas } = makeMockCanvas();
+      let removeKeyCalls = 0;
+      const manager = {
+        game: { config: { renderType: realConst.WEBGL } },
+        removeKey: () => {
+          removeKeyCalls += 1;
+          throw new Error('removeKey-second');
+        },
+      };
+      const tex = new SlimCanvasTexture(manager, 'hud-frame-err', canvas, 32, 32);
+      const baseFrame = (tex.frames as Record<string, Record<string, unknown>>).__BASE!;
+      baseFrame.destroy = () => {
+        throw new Error('frame-destroy-boom');
+      };
+
+      expect(() => (tex.destroy as () => void)()).toThrow('frame-destroy-boom');
+      expect(removeKeyCalls).toBe(1);
+      expect(tex._source).toBeNull();
+      expect(tex.canvas).toBeNull();
+      expect(tex.context).toBeNull();
+      expect(tex.imageData).toBeNull();
+      expect(tex.data).toBeNull();
+      expect(tex.pixels).toBeNull();
+      expect(tex.buffer).toBeNull();
+      expect(() => (tex.refresh as () => unknown)()).not.toThrow();
+      expect(() => (tex.setSize as (w: number, h: number) => unknown)(16, 16)).not.toThrow();
+    }
+
+    // (3) Mid-destroy re-entrancy inside manager.removeKey() calling destroy(), refresh(), clear(), and setSize()
+    {
+      const { canvas, getClearRectCalls } = makeMockCanvas(48, 24);
+      let removeKeyCalls = 0;
+      let texRef: Record<string, unknown> | null = null;
+      const manager = {
+        game: { config: { renderType: realConst.WEBGL } },
+        removeKey: () => {
+          removeKeyCalls += 1;
+          if (texRef) {
+            (texRef.destroy as () => void)();
+            (texRef.refresh as () => unknown)();
+            (texRef.clear as () => unknown)();
+            (texRef.setSize as (w: number, h: number) => unknown)(99, 99);
+          }
+        },
+      };
+      const tex = new SlimCanvasTexture(manager, 'hud-reentrant', canvas, 48, 24);
+      texRef = tex;
+      const updatesBefore = sourceUpdateCalls;
+
+      expect(() => (tex.destroy as () => void)()).not.toThrow();
+      expect(removeKeyCalls).toBe(1);
+      expect(sourceUpdateCalls).toBe(updatesBefore);
+      expect(getClearRectCalls()).toBe(0);
+      expect(canvas.width).toBe(48);
+      expect(canvas.height).toBe(24);
+      expect(tex._source).toBeNull();
+      expect(tex.canvas).toBeNull();
+      expect(tex.context).toBeNull();
+    }
+  });
+
+  it('R175-6a: CanvasRenderer.destroy() guards re-entrancy and isolates throwing .off() / removeAllListeners() via createGuard() + try/finally', () => {
+    const realClass = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    });
+    const realBlendModes = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/renderer/BlendModes.js'), () => ({}));
+    const realScaleModes = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/renderer/ScaleModes.js'), () => ({}));
+    const realConst = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/const.js'), (id) => {
+      if (id === './renderer/BlendModes') return realBlendModes;
+      if (id === './renderer/ScaleModes') return realScaleModes;
+      throw new Error(`Unexpected const require: ${id}`);
+    }) as Record<string, unknown>;
+    const realEventEmitter = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/eventemitter3/index.js'), () => {
+      throw new Error('Unexpected eventemitter3 require');
+    }) as new () => Record<string, unknown>;
+    const realTransformMatrix = loadCjsInVm(PHASER_SLIM_TRANSFORM_MATRIX, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realClass;
+      throw new Error(`Unexpected TransformMatrix require: ${id}`);
+    });
+    const SlimCanvasRenderer = loadCjsInVm(PHASER_SLIM_CANVAS_RENDERER, (id) => {
+      if (id === 'phaser/src/cameras/2d/events/index.js') return PHASER_SLIM_EVENT_BARRELS['cameras/2d/events/index.js'];
+      if (id === 'phaser/src/utils/Class.js') return realClass;
+      if (id === 'phaser/src/const.js') return realConst;
+      if (id === 'phaser/src/events/EventEmitter.js') return realEventEmitter;
+      if (id === 'phaser/src/renderer/events/index.js') return PHASER_SLIM_EVENT_BARRELS['renderer/events/index.js'];
+      if (id === 'phaser/src/core/events/index.js') return PHASER_SLIM_EVENT_BARRELS['core/events/index.js'];
+      if (id === 'phaser/src/scale/events/index.js') return PHASER_SLIM_EVENT_BARRELS['scale/events/index.js'];
+      if (id === 'phaser/src/textures/events/index.js') return PHASER_SLIM_EVENT_BARRELS['textures/events/index.js'];
+      if (id === 'phaser/src/gameobjects/components/TransformMatrix.js') return realTransformMatrix;
+      throw new Error(`Unexpected CanvasRenderer require: ${id}`);
+    }) as new (game: unknown) => Record<string, unknown>;
+
+    const makeCanvasGame = () => {
+      let fillRectCalls = 0;
+      const ctx = {
+        globalAlpha: 1,
+        globalCompositeOperation: 'source-over',
+        fillStyle: '',
+        setTransform: () => {},
+        clearRect: () => {},
+        fillRect: () => {
+          fillRectCalls += 1;
+        },
+        save: () => {},
+        restore: () => {},
+      };
+      const events = new realEventEmitter();
+      const textures = new realEventEmitter();
+      const scale = Object.assign(new realEventEmitter(), { baseSize: { width: 540, height: 960 } });
+      const gameCanvas = {
+        width: 540,
+        height: 960,
+        getContext: () => ctx,
+      };
+      const game = {
+        canvas: gameCanvas,
+        config: {
+          clearBeforeRender: true,
+          backgroundColor: { rgba: 'rgba(18,20,26,1)' },
+          antialias: true,
+          roundPixels: false,
+          transparent: false,
+          desynchronized: false,
+          context: null,
+        },
+        events,
+        textures,
+        scale,
+        scene: { customViewports: false },
+      };
+      return { game, ctx, events, textures, scale, getFillRectCalls: () => fillRectCalls };
+    };
+
+    // (1) Throwing game.events.off, game.textures.off, game.scale.off, and removeAllListeners all execute, refs nulled, first error rethrown, second destroy() is no-op
+    {
+      const env = makeCanvasGame();
+      const cr = new SlimCanvasRenderer(env.game);
+      expect(cr._destroying).toBe(false);
+      expect(cr._destroyed).toBe(false);
+
+      (env.events.emit as (e: string) => void)('boot');
+      (env.textures.emit as (e: string) => void)('ready');
+      expect(cr.isBooted).toBe(true);
+      expect((env.scale.listenerCount as (e: string) => number)('resize')).toBe(1);
+
+      let rendererResizeEmits = 0;
+      (cr.on as (e: string, fn: () => void) => void)('resize', () => {
+        rendererResizeEmits += 1;
+      });
+
+      const order: string[] = [];
+      const origEventsOff = env.events.off as (...a: unknown[]) => unknown;
+      env.events.off = function (...args: unknown[]) {
+        order.push('events.off');
+        origEventsOff.apply(this, args);
+        throw new Error('events-off-boom');
+      };
+      const origTexturesOff = env.textures.off as (...a: unknown[]) => unknown;
+      env.textures.off = function (...args: unknown[]) {
+        order.push('textures.off');
+        origTexturesOff.apply(this, args);
+        throw new Error('textures-off-boom');
+      };
+      const origScaleOff = env.scale.off as (...a: unknown[]) => unknown;
+      env.scale.off = function (...args: unknown[]) {
+        order.push('scale.off');
+        origScaleOff.apply(this, args);
+        throw new Error('scale-off-boom');
+      };
+      const origRemoveAll = cr.removeAllListeners as (...a: unknown[]) => unknown;
+      cr.removeAllListeners = function (...args: unknown[]) {
+        order.push('removeAllListeners');
+        origRemoveAll.apply(this, args);
+        throw new Error('removeAll-boom');
+      };
+
+      expect(() => (cr.destroy as () => void)()).toThrow('events-off-boom');
+      expect(order).toEqual(['events.off', 'textures.off', 'scale.off', 'removeAllListeners']);
+      expect((env.scale.listenerCount as (e: string) => number)('resize')).toBe(0);
+      expect((cr.listenerCount as (e: string) => number)('resize')).toBe(0);
+      expect(cr._destroying).toBe(false);
+      expect(cr._destroyed).toBe(true);
+      expect(cr.isBooted).toBe(false);
+      expect(cr.game).toBeNull();
+      expect(cr.gameCanvas).toBeNull();
+      expect(cr.gameContext).toBeNull();
+      expect(cr.currentContext).toBeNull();
+
+      // Idempotent second destroy() MUST NOT re-run teardown or throw
+      expect(() => (cr.destroy as () => void)()).not.toThrow();
+      expect(order).toEqual(['events.off', 'textures.off', 'scale.off', 'removeAllListeners']);
+
+      // Post-destroy lifecycle methods remain safe no-ops
+      expect(() => (cr.preRender as () => void)()).not.toThrow();
+      expect(() => (cr.postRender as () => void)()).not.toThrow();
+      expect(() => (cr.onGameBoot as () => void)()).not.toThrow();
+      expect(() => (cr.boot as () => void)()).not.toThrow();
+      expect(() => (cr.onResize as (g: unknown, b: unknown) => void)(null, { width: 999, height: 999 })).not.toThrow();
+      expect(cr.width).toBe(540);
+      expect(rendererResizeEmits).toBe(0);
+    }
+
+    // (2) Re-entrant destroy() invoked inside game.events.off MUST be blocked by _destroying and NOT double-detach
+    {
+      const env = makeCanvasGame();
+      const cr = new SlimCanvasRenderer(env.game);
+      (env.textures.emit as (e: string) => void)('ready');
+      expect(cr.isBooted).toBe(true);
+
+      let eventsOffCalls = 0;
+      let texturesOffCalls = 0;
+      let scaleOffCalls = 0;
+      let removeAllCalls = 0;
+      let sawDestroyingFlag: boolean | null = null;
+      let sawDestroyedFlag: boolean | null = null;
+
+      const origEventsOff = env.events.off as (...a: unknown[]) => unknown;
+      env.events.off = function (...args: unknown[]) {
+        eventsOffCalls += 1;
+        sawDestroyingFlag = Boolean(cr._destroying);
+        sawDestroyedFlag = Boolean(cr._destroyed);
+        if (eventsOffCalls === 1) {
+          (cr.destroy as () => void)();
+        }
+        return origEventsOff.apply(this, args);
+      };
+      const origTexturesOff = env.textures.off as (...a: unknown[]) => unknown;
+      env.textures.off = function (...args: unknown[]) {
+        texturesOffCalls += 1;
+        return origTexturesOff.apply(this, args);
+      };
+      const origScaleOff = env.scale.off as (...a: unknown[]) => unknown;
+      env.scale.off = function (...args: unknown[]) {
+        scaleOffCalls += 1;
+        return origScaleOff.apply(this, args);
+      };
+      const origRemoveAll = cr.removeAllListeners as (...a: unknown[]) => unknown;
+      cr.removeAllListeners = function (...args: unknown[]) {
+        removeAllCalls += 1;
+        return origRemoveAll.apply(this, args);
+      };
+
+      expect(() => (cr.destroy as () => void)()).not.toThrow();
+      expect(sawDestroyingFlag).toBe(true);
+      expect(sawDestroyedFlag).toBe(false);
+      expect(eventsOffCalls).toBe(1);
+      expect(texturesOffCalls).toBe(1);
+      expect(scaleOffCalls).toBe(1);
+      expect(removeAllCalls).toBe(1);
+      expect((env.events.listenerCount as (e: string) => number)('boot')).toBe(0);
+      expect((env.scale.listenerCount as (e: string) => number)('resize')).toBe(0);
+      expect(cr._destroying).toBe(false);
+      expect(cr._destroyed).toBe(true);
+      expect(cr.isBooted).toBe(false);
+      expect(cr.game).toBeNull();
+      expect(cr.gameCanvas).toBeNull();
+      expect(cr.gameContext).toBeNull();
+      expect(cr.currentContext).toBeNull();
+    }
+
+    // (3) Pre-boot destroy() where game.events.off throws before detaching still detaches READY and prevents subsequent boot/fillRect
+    {
+      const env = makeCanvasGame();
+      const cr = new SlimCanvasRenderer(env.game);
+      env.events.off = () => {
+        throw new Error('preboot-events-off');
+      };
+
+      expect(() => (cr.destroy as () => void)()).toThrow('preboot-events-off');
+      expect((env.textures.listenerCount as (e: string) => number)('ready')).toBe(0);
+      expect(() => (env.events.emit as (e: string) => void)('boot')).not.toThrow();
+      expect(() => (env.textures.emit as (e: string) => void)('ready')).not.toThrow();
+      expect(env.getFillRectCalls()).toBe(0);
+      expect(cr.isBooted).toBe(false);
+    }
+  });
+
+  it('R175-6b: List.removeAll() / shutdown() / destroy() isolate removeCallback throws, notify all items, drain list, and clear parent/callbacks', () => {
+    const realClass = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    });
+    const realNoop = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/NOOP.js'), () => {
+      throw new Error('Unexpected NOOP require');
+    });
+    const realSpliceOne = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/array/SpliceOne.js'), () => {
+      throw new Error('Unexpected SpliceOne require');
+    });
+    const realRemove = loadCjsInVm(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/array/Remove.js'), (id) => {
+      if (id === './SpliceOne') return realSpliceOne;
+      throw new Error(`Unexpected Remove require: ${id}`);
+    });
+    const slimArrayUtils = loadCjsInVm(PHASER_SLIM_ARRAY_UTILS, (id) => {
+      if (id === 'phaser/src/utils/array/Remove.js') return realRemove;
+      throw new Error(`Unexpected ArrayUtils require: ${id}`);
+    });
+    const slimStableSort = loadCjsInVm(PHASER_SLIM_STABLE_SORT, () => {
+      throw new Error('Unexpected StableSort require');
+    });
+    const SlimList = loadCjsInVm(PHASER_SLIM_LIST, (id) => {
+      if (id === './phaser-slim-array-utils.cjs') return slimArrayUtils;
+      if (id === './phaser-slim-stable-sort.cjs') return slimStableSort;
+      if (id === 'phaser/src/utils/Class.js') return realClass;
+      if (id === 'phaser/src/utils/NOOP.js') return realNoop;
+      throw new Error(`Unexpected List require: ${id}`);
+    }) as new (parent: unknown) => {
+      parent: unknown;
+      list: unknown[];
+      length: number;
+      addCallback: ((c: unknown) => void) | null;
+      removeCallback: ((c: unknown) => void) | null;
+      add(c: unknown, skip?: boolean): unknown;
+      remove(c: unknown, skip?: boolean): unknown;
+      removeAll(skip?: boolean): unknown;
+      shutdown(): void;
+      destroy(): void;
+    };
+
+    // (1) destroy(): removeCallback throws on first-removed item (item2) and last-removed item (item0) ->
+    //     ALL items still receive removeCallback in reverse order, list drained, parent/callbacks nulled, first error rethrown
+    {
+      const parentObj = { tag: 'scene-destroy' };
+      const list = new SlimList(parentObj);
+      const item0 = { id: 'item0' };
+      const item1 = { id: 'item1' };
+      const item2 = { id: 'item2' };
+      list.add([item0, item1, item2]);
+
+      const visited: string[] = [];
+      const errFirst = new Error('remove-item2-boom');
+      const errLast = new Error('remove-item0-boom');
+      list.addCallback = () => {};
+      list.removeCallback = (item: unknown) => {
+        const id = (item as { id: string }).id;
+        visited.push(id);
+        if (item === item2) throw errFirst;
+        if (item === item0) throw errLast;
+      };
+
+      let caught: unknown = null;
+      try {
+        list.destroy();
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBe(errFirst);
+      expect(visited).toEqual(['item2', 'item1', 'item0']);
+      expect(list.length).toBe(0);
+      expect(list.list).toEqual([]);
+      expect(list.parent).toBeNull();
+      expect(list.addCallback).toBeNull();
+      expect(list.removeCallback).toBeNull();
+
+      // Second destroy() is a clean idempotent no-op
+      expect(() => list.destroy()).not.toThrow();
+      expect(visited).toEqual(['item2', 'item1', 'item0']);
+    }
+
+    // (2) destroy() with 2 items [item0, item1]: throwing on item0 (or item1) still drains & nulls parent/callbacks
+    for (const throwTarget of ['item1', 'item0'] as const) {
+      const list = new SlimList({ tag: `two-${throwTarget}` });
+      const item0 = { id: 'item0' };
+      const item1 = { id: 'item1' };
+      list.add([item0, item1]);
+      const visited: string[] = [];
+      list.addCallback = () => {};
+      list.removeCallback = (item: unknown) => {
+        const id = (item as { id: string }).id;
+        visited.push(id);
+        if (id === throwTarget) {
+          throw new Error(`boom-${throwTarget}`);
+        }
+      };
+
+      expect(() => list.destroy()).toThrow(`boom-${throwTarget}`);
+      expect(visited).toEqual(['item1', 'item0']);
+      expect(list.length).toBe(0);
+      expect(list.parent).toBeNull();
+      expect(list.addCallback).toBeNull();
+      expect(list.removeCallback).toBeNull();
+    }
+
+    // (3) shutdown(): removeCallback throws on item1 -> item0 still notified, old list drained, fresh list allocated, parent/callbacks preserved for reuse
+    {
+      const parentObj = { tag: 'scene-shutdown' };
+      const list = new SlimList(parentObj);
+      const item0 = { id: 'item0' };
+      const item1 = { id: 'item1' };
+      list.add([item0, item1]);
+      const oldArr = list.list;
+
+      const visited: string[] = [];
+      const addCb = () => {};
+      const remCb = (item: unknown) => {
+        const id = (item as { id: string }).id;
+        visited.push(id);
+        if (item === item1) {
+          throw new Error('shutdown-item1-boom');
+        }
+      };
+      list.addCallback = addCb;
+      list.removeCallback = remCb;
+
+      expect(() => list.shutdown()).toThrow('shutdown-item1-boom');
+      expect(visited).toEqual(['item1', 'item0']);
+      expect(oldArr.length).toBe(0);
+      expect(list.list).not.toBe(oldArr);
+      expect(list.length).toBe(0);
+      expect(list.parent).toBe(parentObj);
+      expect(list.addCallback).toBe(addCb);
+      expect(list.removeCallback).toBe(remCb);
+    }
+
+    // (4) direct removeAll() throw isolation + re-entrant destroy() & item insertion inside removeCallback
+    {
+      const list = new SlimList({ tag: 'direct-removeAll' });
+      const a = { id: 'a' };
+      const b = { id: 'b' };
+      const c = { id: 'c' };
+      list.add([a, b, c]);
+      const visited: string[] = [];
+      list.removeCallback = (item: unknown) => {
+        const id = (item as { id: string }).id;
+        visited.push(id);
+        if (item === c) throw new Error('direct-c-boom');
+      };
+
+      expect(() => list.removeAll()).toThrow('direct-c-boom');
+      expect(visited).toEqual(['c', 'b', 'a']);
+      expect(list.length).toBe(0);
+    }
+
+    {
+      const list = new SlimList({ tag: 'reentrant-destroy' });
+      const a = { id: 'a' };
+      const b = { id: 'b' };
+      const extra = { id: 'extra' };
+      list.add([a, b]);
+      const visited: string[] = [];
+      list.removeCallback = (item: unknown) => {
+        const id = (item as { id: string }).id;
+        visited.push(id);
+        if (item === b) {
+          list.add(extra, true);
+          list.destroy();
+        }
+      };
+
+      expect(() => list.destroy()).not.toThrow();
+      expect(visited).toEqual(['b', 'extra', 'a']);
+      expect(list.length).toBe(0);
+      expect(list.parent).toBeNull();
+      expect(list.addCallback).toBeNull();
+      expect(list.removeCallback).toBeNull();
+    }
+
+    // (5) Non-reentrant item insertion inside removeCallback during destroy() MUST still leave list empty via finally
+    {
+      const list = new SlimList({ tag: 'insert-during-destroy' });
+      const a = { id: 'a' };
+      const b = { id: 'b' };
+      const zombie = { id: 'zombie' };
+      list.add([a, b]);
+      list.removeCallback = (item: unknown) => {
+        if (item === b) {
+          list.add(zombie, true);
+          throw new Error('insert-and-throw');
+        }
+      };
+
+      expect(() => list.destroy()).toThrow('insert-and-throw');
+      expect(list.length).toBe(0);
+      expect(list.parent).toBeNull();
+      expect(list.addCallback).toBeNull();
+      expect(list.removeCallback).toBeNull();
+    }
+  });
+});
+
+

@@ -44,16 +44,13 @@ var CanvasTexture = new Class({
         this.width = width;
         this.height = height;
 
-        this.imageData = null;
-        this.data = null;
-        this.pixels = null;
-        this.buffer = null;
+        this.imageData = this.data = this.pixels = this.buffer = null;
         this._destroyed = false;
     },
 
     refresh: function ()
     {
-        if (this._source)
+        if (!this._destroyed && this._source)
         {
             this._source.update();
         }
@@ -73,6 +70,11 @@ var CanvasTexture = new Class({
 
     clear: function (x, y, width, height, update)
     {
+        if (this._destroyed)
+        {
+            return this;
+        }
+
         if (x === undefined) { x = 0; }
         if (y === undefined) { y = 0; }
         if (width === undefined) { width = this.width; }
@@ -96,7 +98,7 @@ var CanvasTexture = new Class({
     {
         if (height === undefined) { height = width; }
 
-        if (!this.canvas || !this._source || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
+        if (this._destroyed || !this.canvas || !this._source || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
         {
             return this;
         }
@@ -130,15 +132,14 @@ var CanvasTexture = new Class({
 
         this._destroyed = true;
 
-        Texture.prototype.destroy.call(this);
-
-        this._source = null;
-        this.canvas = null;
-        this.context = null;
-        this.imageData = null;
-        this.data = null;
-        this.pixels = null;
-        this.buffer = null;
+        try
+        {
+            Texture.prototype.destroy.call(this);
+        }
+        finally
+        {
+            this._source = this.canvas = this.context = this.imageData = this.data = this.pixels = this.buffer = null;
+        }
     }
 
 });
