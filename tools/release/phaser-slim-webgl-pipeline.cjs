@@ -61,8 +61,27 @@ function releaseVertexBuffer (p, renderer)
             p.activeBuffer = null;
         }
 
-        p.vertexBuffer = undefined;
+        p.vertexBuffer = p._destroyed ? null : undefined;
         renderer.deleteBuffer(buf);
+    }
+}
+
+function destroyShaders (p, g)
+{
+    var shaders = p.shaders ? p.shaders.slice() : null;
+
+    p.shaders = p._destroyed ? null : [];
+    p.currentShader = p._destroyed ? null : undefined;
+
+    if (shaders)
+    {
+        for (var i = 0; i < shaders.length; i++)
+        {
+            if (shaders[i])
+            {
+                g.run(shaders[i].destroy, shaders[i]);
+            }
+        }
     }
 }
 
@@ -191,63 +210,87 @@ var WebGLPipeline = new Class({
                 s.projectionMatrix = new Matrix4().identity();
             }
 
-            s.setShadersFromConfig(config);
-
-            if (s._destroying || s._destroyed || !s.renderer)
-            {
-                return;
-            }
-
-            var shaders = s.shaders;
-            var vertexSize = 0;
-
-            for (i = 0; i < shaders.length; i++)
-            {
-                if (shaders[i].vertexSize > vertexSize)
-                {
-                    vertexSize = shaders[i].vertexSize;
-                }
-            }
-
-            s.vertexCapacity = batchSize * 6;
-
-            var configVerts = GetFastValue(config, 'vertices', null);
-            var byteLength = s.vertexCapacity * vertexSize;
-
-            if (configVerts && configVerts.length * 4 > byteLength)
-            {
-                byteLength = configVerts.length * 4;
-            }
-
-            var data = new ArrayBuffer(byteLength);
-
-            s.vertexData = data;
-            s.bytes = new Uint8Array(data);
-            s.vertexViewF32 = new Float32Array(data);
-            s.vertexViewU32 = new Uint32Array(data);
-
-            if (configVerts && s.vertexViewF32.length >= configVerts.length)
-            {
-                s.vertexViewF32.set(configVerts);
-            }
-
-            releaseVertexBuffer(s, renderer);
-
-            s.vertexBuffer = renderer.createVertexBuffer(
-                configVerts ? data : data.byteLength,
-                configVerts ? gl.STATIC_DRAW : gl.DYNAMIC_DRAW
-            );
-
             var ev = rendererEvents(s);
+
+            function rollbackBoot (orphanVbo)
+            {
+                var g = slimUnsupported.createGuard();
+
+                if (orphanVbo && orphanVbo !== s.vertexBuffer)
+                {
+                    g.run(renderer.deleteBuffer, renderer, orphanVbo);
+                }
+
+                g.run(releaseVertexBuffer, null, s, renderer);
+                destroyShaders(s, g);
+                g.off(renderer, ev, s);
+            }
 
             try
             {
+                s.setShadersFromConfig(config);
+
+                if (s._destroying || s._destroyed || !s.renderer)
+                {
+                    rollbackBoot();
+                    return;
+                }
+
+                var shaders = s.shaders;
+                var vertexSize = 0;
+
+                for (i = 0; i < shaders.length; i++)
+                {
+                    if (shaders[i].vertexSize > vertexSize)
+                    {
+                        vertexSize = shaders[i].vertexSize;
+                    }
+                }
+
+                s.vertexCapacity = batchSize * 6;
+
+                var configVerts = GetFastValue(config, 'vertices', null);
+                var byteLength = s.vertexCapacity * vertexSize;
+
+                if (configVerts && configVerts.length * 4 > byteLength)
+                {
+                    byteLength = configVerts.length * 4;
+                }
+
+                var data = new ArrayBuffer(byteLength);
+
+                s.vertexData = data;
+                s.bytes = new Uint8Array(data);
+                s.vertexViewF32 = new Float32Array(data);
+                s.vertexViewU32 = new Uint32Array(data);
+
+                if (configVerts && s.vertexViewF32.length >= configVerts.length)
+                {
+                    s.vertexViewF32.set(configVerts);
+                }
+
+                releaseVertexBuffer(s, renderer);
+
+                var vbo = renderer.createVertexBuffer(
+                    configVerts ? data : data.byteLength,
+                    configVerts ? gl.STATIC_DRAW : gl.DYNAMIC_DRAW
+                );
+
+                if (s._destroying || s._destroyed || !s.renderer)
+                {
+                    rollbackBoot(vbo);
+                    return;
+                }
+
+                s.vertexBuffer = vbo;
+
                 s.setVertexBuffer();
 
                 for (i = shaders.length - 1; i >= 0; i--)
                 {
                     if (s._destroying || s._destroyed || !s.renderer)
                     {
+                        rollbackBoot();
                         return;
                     }
 
@@ -256,6 +299,7 @@ var WebGLPipeline = new Class({
 
                 if (s._destroying || s._destroyed || !s.renderer)
                 {
+                    rollbackBoot();
                     return;
                 }
 
@@ -267,15 +311,17 @@ var WebGLPipeline = new Class({
                     }
 
                     renderer.on(ev[i], ev[i + 1], s);
+
+                    if (s._destroying || s._destroyed || !s.renderer)
+                    {
+                        rollbackBoot();
+                        return;
+                    }
                 }
             }
             catch (err)
             {
-                var g = slimUnsupported.createGuard();
-
-                g.run(releaseVertexBuffer, null, s, renderer);
-                g.off(renderer, ev, s);
-
+                rollbackBoot();
                 throw err;
             }
 
