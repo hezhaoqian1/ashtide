@@ -51,6 +51,7 @@ import {
   hasSlagContagionFiredForAsherExpansion,
   isBulkheadInvulnerableExpansion,
   isShieldBreakSuppressedExpansion,
+  notifyExpansionSideKill,
   onAsherKilledExpansion,
   onAsherShieldBrokenExpansion,
   onBarrierAbsorbedExpansion,
@@ -493,6 +494,12 @@ const mortarContagionKilledScratch: Asher[] = [];
 const blastHitIdsScratch: number[] = [];
 const childExcludeIdsScratch: number[] = [];
 const shrapnelTargetsScratch: readonly [Asher[], Asher[]] = [[], []];
+let activeShrapnelDepth = 0;
+const FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP = 1.5;
+const MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX = 6;
+const MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC = 8;
+let hoverSortOriginX = 0;
+let hoverSortOriginY = 0;
 const salvageIdxScratch: readonly [number[], number[]] = [[], []];
 const hoverTargetsScratch: Asher[] = [];
 const burnZoneTargetsScratch: Asher[] = [];
@@ -1003,6 +1010,76 @@ function compareHoverTargetsFrontToBack(a: Asher, b: Asher): number {
     return b.y - a.y;
   }
   return a.id - b.id;
+}
+
+function compareHoverTargetsByDistSq(a: Asher, b: Asher): number {
+  const adx = a.x - hoverSortOriginX;
+  const ady = a.y - hoverSortOriginY;
+  const bdx = b.x - hoverSortOriginX;
+  const bdy = b.y - hoverSortOriginY;
+  const aDistSq = adx * adx + ady * ady;
+  const bDistSq = bdx * bdx + bdy * bdy;
+  if (Math.abs(aDistSq - bDistSq) > 1e-9) {
+    return aDistSq - bDistSq;
+  }
+  return a.id - b.id;
+}
+
+function insertionSortHoverTargetsByDistSq(start: number): void {
+  for (let i = start + 1; i < hoverTargetsScratch.length; i += 1) {
+    const key = hoverTargetsScratch[i]!;
+    let j = i - 1;
+    while (j >= start && compareHoverTargetsByDistSq(hoverTargetsScratch[j]!, key) > 0) {
+      hoverTargetsScratch[j + 1] = hoverTargetsScratch[j]!;
+      j -= 1;
+    }
+    hoverTargetsScratch[j + 1] = key;
+  }
+}
+
+function clearFieldRepairHoldEmpowerProgress(cm: SimState['cardMods']): void {
+  if (cm.fieldRepairPostHoldReadyTicks !== undefined) {
+    cm.fieldRepairPostHoldReadyTicks = undefined;
+  }
+  if (cm.fieldRepairCurrentHoldRepairedHp !== undefined) {
+    cm.fieldRepairCurrentHoldRepairedHp = undefined;
+  }
+}
+
+function clearFieldRepairHoldEmpowerArmed(cm: SimState['cardMods']): void {
+  clearFieldRepairHoldEmpowerProgress(cm);
+  if (cm.fieldRepairRepairedDuringCurrentHold !== undefined) {
+    cm.fieldRepairRepairedDuringCurrentHold = undefined;
+  }
+}
+
+function clearFieldRepairEmpowerAll(cm: SimState['cardMods']): void {
+  clearFieldRepairHoldEmpowerArmed(cm);
+  if (cm.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
+    cm.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+  }
+}
+
+function isFieldRepairPostHoldEmpowerEnabled(cm: SimState['cardMods']): boolean {
+  const empowerSec =
+    cm.fieldRepairPostHoldEmpowerSec !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldEmpowerSec)
+      ? clamp(cm.fieldRepairPostHoldEmpowerSec, 0, 2.0)
+      : 0;
+  if (!(empowerSec > 0)) {
+    return false;
+  }
+  const empowerDmgMult =
+    cm.fieldRepairPostHoldDamageMult !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldDamageMult)
+      ? clamp(cm.fieldRepairPostHoldDamageMult, 1, 1.35)
+      : 1;
+  const empowerShred =
+    cm.fieldRepairPostHoldArmorShredBonus !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldArmorShredBonus)
+      ? clamp(cm.fieldRepairPostHoldArmorShredBonus, 0, 0.25)
+      : 0;
+  return empowerDmgMult > 1 || empowerShred > 0;
 }
 
 function compareSweptHitCandidates(a: SweptHitCandidate, b: SweptHitCandidate): number {
@@ -2428,9 +2505,7 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
   turret.overheatCycleInitialLockSec = baseCoolSec + extraLockTicks / TICK_RATE;
   turret.overheatCycleLockCutUsedSec = 0;
   cm.fieldRepairHoldTicks = 0;
-  if (cm.fieldRepairRepairedDuringCurrentHold !== undefined) {
-    cm.fieldRepairRepairedDuringCurrentHold = undefined;
-  }
+  clearFieldRepairEmpowerAll(cm);
   cm.ventBarrierArmed = false;
   if (
     cm.hasManualVentBarrier ||
@@ -2728,6 +2803,43 @@ function applyKillHeatVent(
     });
   }
   syncTurretThrottleDerived(turret, state);
+}
+
+function applyMutualFragilityKillHeatRefund(state: SimState): void {
+  const cm = state.cardMods;
+  const rawRefund = cm.mutualFragilityKillHeatRefund;
+  if (rawRefund === undefined || !Number.isFinite(rawRefund) || rawRefund <= 0) {
+    return;
+  }
+  const turret = state.turret;
+  if (turret.overheated) {
+    return;
+  }
+  const curHeat = turret.heat;
+  if (!Number.isFinite(curHeat) || curHeat <= 0) {
+    return;
+  }
+  const clampedRefund = Math.min(MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX, rawRefund);
+  const rawUsed = cm.mutualFragilityHeatRefundBudgetUsed;
+  const used =
+    rawUsed === undefined
+      ? 0
+      : !Number.isFinite(rawUsed)
+        ? MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC
+        : clamp(rawUsed, 0, MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC);
+  const remainingCap = Math.max(0, MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC - used);
+  if (remainingCap <= 1e-9) {
+    return;
+  }
+  const actualRefund = Math.min(curHeat, clampedRefund, remainingCap);
+  if (actualRefund > 0) {
+    turret.heat = Math.max(0, curHeat - actualRefund);
+    cm.mutualFragilityHeatRefundBudgetUsed = Math.min(
+      MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
+      used + actualRefund,
+    );
+    syncTurretThrottleDerived(turret, state);
+  }
 }
 
 interface DamageApplication {
@@ -4725,6 +4837,7 @@ function applyDamageToAsher(
     events.push(killEvent);
 
     applyKillHeatVent(state, events, params.fromOverheatBlast === true);
+    applyMutualFragilityKillHeatRefund(state);
     applyAegisKillRechargeCut(state);
     if (!asher.isBoss && asher.summonerBossId !== undefined) {
       notifySummonedEscortKilled(state, asher, events, handleBossTetherShieldBroken);
@@ -4800,7 +4913,10 @@ function applyDamageToAsher(
       params.critMultApplied,
     );
 
-    const shrapnelDepth = Math.max(0, Math.trunc(params.shrapnelDepth ?? 0));
+    const shrapnelDepth = Math.max(
+      activeShrapnelDepth,
+      Math.max(0, Math.trunc(params.shrapnelDepth ?? 0)),
+    );
     const shrapnelRatio = sanitizeFinite(
       state.cardMods.corpseShrapnelMaxHpRatio,
       0,
@@ -4824,6 +4940,8 @@ function applyDamageToAsher(
         const blastTargets = shrapnelTargetsScratch[shrapnelDepth]!;
         const shrapnelApp = damageAppScratch[shrapnelDepth + 1]!;
         blastTargets.length = 0;
+        const prevActiveShrapnelDepth = activeShrapnelDepth;
+        activeShrapnelDepth = shrapnelDepth + 1;
         try {
           const ashers = state.ashers;
           const asherLen = ashers.length;
@@ -4965,8 +5083,13 @@ function applyDamageToAsher(
             shrapnelApp.coldBoreShieldDamageMult = undefined;
             shrapnelApp.oddShieldDamageMult = undefined;
             applyDamageToAsher(state, other, shrapnelApp, events, undefined, killingProjectile);
+            if (other.hp <= 0) {
+              notifyExpansionSideKill();
+              activeProjExpansionCallbacks?.markAsherKilled?.();
+            }
           }
         } finally {
+          activeShrapnelDepth = prevActiveShrapnelDepth;
           blastTargets.length = 0;
         }
       }
@@ -7685,7 +7808,7 @@ function fireTurretVolley(
 
   let fieldRepairPostHoldDamageMult = 1;
   if (cm.fieldRepairRepairedDuringCurrentHold === true) {
-    cm.fieldRepairRepairedDuringCurrentHold = undefined;
+    clearFieldRepairHoldEmpowerArmed(cm);
     const rawEmpowerSec =
       cm.fieldRepairPostHoldEmpowerSec !== undefined &&
       Number.isFinite(cm.fieldRepairPostHoldEmpowerSec)
@@ -8548,6 +8671,20 @@ function stepTurret(
     );
   }
 
+  if (cm.mutualFragilityHeatRefundBudgetUsed !== undefined) {
+    const rawUsed = cm.mutualFragilityHeatRefundBudgetUsed;
+    if (!Number.isFinite(rawUsed)) {
+      cm.mutualFragilityHeatRefundBudgetUsed = MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC;
+    } else if (rawUsed <= 0) {
+      cm.mutualFragilityHeatRefundBudgetUsed = undefined;
+    } else {
+      const nextUsed =
+        Math.min(MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC, rawUsed) -
+        MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC * FIXED_DT;
+      cm.mutualFragilityHeatRefundBudgetUsed = nextUsed > 1e-9 ? nextUsed : undefined;
+    }
+  }
+
   const repairPerSec = sanitizeFinite(state.cardMods.fieldRepairPerSec, 0, 0, 1_000_000);
   if (repairPerSec > 0) {
     const repairEngaged =
@@ -8573,16 +8710,19 @@ function stepTurret(
         }
       }
     }
-    if (
+    const holdBrokenByEnvironment =
       state.phase !== 'combat' ||
       overheatedBeforeThrottle ||
       turret.overheated ||
-      firedThisTick ||
-      wantsFire ||
       !repairEngaged ||
-      !hasEngageableAsher
-    ) {
+      !hasEngageableAsher;
+    if (holdBrokenByEnvironment || firedThisTick || wantsFire) {
       state.cardMods.fieldRepairHoldTicks = 0;
+      if (holdBrokenByEnvironment) {
+        clearFieldRepairHoldEmpowerArmed(cm);
+      } else {
+        clearFieldRepairHoldEmpowerProgress(cm);
+      }
     } else {
       const holdDelaySec = sanitizeFinite(
         state.cardMods.fieldRepairHoldDelaySec,
@@ -8603,6 +8743,7 @@ function stepTurret(
         Math.round(prevActiveSec * repairPerSec * 100);
       const deltaHp = deltaCents > 0 ? deltaCents / 100 : 0;
       const slagPlateActive = state.expansionMods?.hasSlagPlateConverter === true;
+      let healedAmount = 0;
       if (deltaHp > 0 && state.hp > 0 && state.hp < state.maxHp) {
         const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
         const maxPerTide = sanitizeFinite(cm.fieldRepairMaxPerTide ?? 0, 0, 0, 1_000_000);
@@ -8612,7 +8753,6 @@ function stepTurret(
             ? Math.min(deltaHp, Math.max(0, Math.round((maxPerTide - usedInTide) * 100) / 100))
             : deltaHp;
         if (allowedHeal > 0) {
-          let healedAmount = 0;
           if (slagPlateActive) {
             const consumedRaw = convertHullHealToBarrierExpansion(state, allowedHeal);
             if (consumedRaw > 0) {
@@ -8633,26 +8773,33 @@ function stepTurret(
               }
             }
           }
-          if (healedAmount > 0) {
-            const empowerSec =
-              cm.fieldRepairPostHoldEmpowerSec !== undefined &&
-              Number.isFinite(cm.fieldRepairPostHoldEmpowerSec)
-                ? clamp(cm.fieldRepairPostHoldEmpowerSec, 0, 2.0)
+        }
+      }
+      if (isFieldRepairPostHoldEmpowerEnabled(cm)) {
+        const weaponReadyToFire =
+          Number.isFinite(turret.fireCooldown) && turret.fireCooldown <= FIRE_COOLDOWN_EPS;
+        if (weaponReadyToFire) {
+          const prevReadyTicks =
+            cm.fieldRepairPostHoldReadyTicks !== undefined &&
+            Number.isFinite(cm.fieldRepairPostHoldReadyTicks)
+              ? Math.max(0, Math.trunc(cm.fieldRepairPostHoldReadyTicks))
+              : 0;
+          const nextReadyTicks = prevReadyTicks + 1;
+          cm.fieldRepairPostHoldReadyTicks = nextReadyTicks;
+          if (healedAmount > 0 && nextReadyTicks / TICK_RATE > holdDelaySec + 1e-9) {
+            const prevRepairedHp =
+              cm.fieldRepairCurrentHoldRepairedHp !== undefined &&
+              Number.isFinite(cm.fieldRepairCurrentHoldRepairedHp)
+                ? Math.max(0, cm.fieldRepairCurrentHoldRepairedHp)
                 : 0;
-            const empowerDmgMult =
-              cm.fieldRepairPostHoldDamageMult !== undefined &&
-              Number.isFinite(cm.fieldRepairPostHoldDamageMult)
-                ? clamp(cm.fieldRepairPostHoldDamageMult, 1, 1.35)
-                : 1;
-            const empowerShred =
-              cm.fieldRepairPostHoldArmorShredBonus !== undefined &&
-              Number.isFinite(cm.fieldRepairPostHoldArmorShredBonus)
-                ? clamp(cm.fieldRepairPostHoldArmorShredBonus, 0, 0.25)
-                : 0;
-            if (empowerSec > 0 && (empowerDmgMult > 1 || empowerShred > 0)) {
+            const nextRepairedHp = Math.round((prevRepairedHp + healedAmount) * 100) / 100;
+            cm.fieldRepairCurrentHoldRepairedHp = nextRepairedHp;
+            if (nextRepairedHp >= FIELD_REPAIR_POST_HOLD_MIN_HEAL_HP - 1e-9) {
               cm.fieldRepairRepairedDuringCurrentHold = true;
             }
           }
+        } else {
+          clearFieldRepairHoldEmpowerProgress(cm);
         }
       }
     }
@@ -9662,7 +9809,7 @@ function applyProjectileHitDamage(
   app.isCrit = projHitOutcomeScratch.isCrit;
   app.piercedCount = piercedCount;
   app.cumulativePiercedCount = cumulativePiercedCount;
-  app.shrapnelDepth = damageSource === 'deployable_shot' ? 2 : undefined;
+  app.shrapnelDepth = damageSource === 'deployable_shot' ? 1 : undefined;
   app.fromOverheatBlast = undefined;
   app.isDot = undefined;
   app.isCounterSalvo = undefined;
@@ -11293,6 +11440,15 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.radius,
           sanitizeFinite(proj.blastRadius ?? 0, 0, 0, 10_000),
         );
+        let hoverAllowPylon = true;
+        const hoverMayHitDeployable =
+          proj.isDeployableShot !== true &&
+          proj.isRicochetShot !== true &&
+          proj.bouncedCount === 0 &&
+          Array.isArray(state.deployables) &&
+          state.deployables.length > 0 &&
+          (state.expansionMods?.hasSlagMineStake === true ||
+            (state.expansionMods?.pylonGlobalRelayCooldownTicks ?? 0) <= 0);
         if (proj.pierceLeft >= 0) {
           hoverTargetsScratch.length = 0;
           let hasShieldPierceBlocker = false;
@@ -11330,10 +11486,22 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               }
             }
           }
+          const hoverHasInRangeDeployable =
+            hoverMayHitDeployable &&
+            (peekEarliestProjectileSlagMineMetricExpansion(state, proj, hoverRadius) <
+              Number.POSITIVE_INFINITY ||
+              peekEarliestProjectilePylonMetricExpansion(state, proj, hoverRadius) <
+                Number.POSITIVE_INFINITY);
           if (hoverTargetsScratch.length > 1) {
-            hoverTargetsScratch.sort(
-              hasShieldPierceBlocker ? compareHoverTargetsFrontToBack : compareAshersById,
-            );
+            if (hasShieldPierceBlocker) {
+              hoverTargetsScratch.sort(compareHoverTargetsFrontToBack);
+            } else if (hoverHasInRangeDeployable) {
+              hoverSortOriginX = proj.x;
+              hoverSortOriginY = proj.y;
+              hoverTargetsScratch.sort(compareHoverTargetsByDistSq);
+            } else {
+              hoverTargetsScratch.sort(compareAshersById);
+            }
           }
 
           const projArmorShredMult = clamp(
@@ -11351,15 +11519,119 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             if (proj.pierceLeft < 0) {
               break;
             }
-            const asher = hoverTargetsScratch[m]!;
+            let asher = hoverTargetsScratch[m]!;
             if (asher.hp <= 0 || isAsherProtectedFromDamage(asher, state.tick)) {
               continue;
             }
-            const dx = asher.x - proj.x;
-            const dy = asher.y - proj.y;
-            const hoverReach = hoverRadius + asher.radius;
-            if (dx * dx + dy * dy > hoverReach * hoverReach + 1e-6) {
+            let dx = asher.x - proj.x;
+            let dy = asher.y - proj.y;
+            let hoverReach = hoverRadius + asher.radius;
+            let enemyDistSq = dx * dx + dy * dy;
+            if (enemyDistSq > hoverReach * hoverReach + 1e-6) {
               continue;
+            }
+            if (hoverHasInRangeDeployable) {
+              let skipHoverEnemy = false;
+              for (let recheck = 0; recheck < MAX_PRE_HIT_REVALIDATE_PASSES; recheck += 1) {
+                if (
+                  proj.pierceLeft < 0 ||
+                  asher.hp <= 0 ||
+                  isAsherProtectedFromDamage(asher, state.tick)
+                ) {
+                  skipHoverEnemy = true;
+                  break;
+                }
+                dx = asher.x - proj.x;
+                dy = asher.y - proj.y;
+                hoverReach = hoverRadius + asher.radius;
+                enemyDistSq = dx * dx + dy * dy;
+                if (enemyDistSq > hoverReach * hoverReach + 1e-6) {
+                  skipHoverEnemy = true;
+                  break;
+                }
+                const mineDistSq = peekEarliestProjectileSlagMineMetricExpansion(
+                  state,
+                  proj,
+                  hoverRadius,
+                  enemyDistSq,
+                );
+                const pylonDistSq = hoverAllowPylon
+                  ? peekEarliestProjectilePylonMetricExpansion(
+                      state,
+                      proj,
+                      hoverRadius,
+                      enemyDistSq,
+                    )
+                  : Number.POSITIVE_INFINITY;
+                if (
+                  mineDistSq === Number.POSITIVE_INFINITY &&
+                  pylonDistSq === Number.POSITIVE_INFINITY
+                ) {
+                  break;
+                }
+                if (mineDistSq < pylonDistSq - 1e-9) {
+                  const mineRes = checkProjectileSlagMineDetonationExpansion(
+                    state,
+                    proj,
+                    events,
+                    PROJ_EXPANSION_CALLBACKS,
+                    hoverRadius,
+                    enemyDistSq,
+                  );
+                  if (mineRes === 'consumed') {
+                    projExpPendingCandidateRevalidate = false;
+                    skipHoverEnemy = true;
+                    break;
+                  }
+                  if (mineRes === 'none') {
+                    break;
+                  }
+                } else {
+                  const pylonRes = checkProjectilePylonRelayExpansion(
+                    state,
+                    proj,
+                    events,
+                    PROJ_EXPANSION_CALLBACKS,
+                    hoverRadius,
+                    enemyDistSq,
+                  );
+                  if (pylonRes === 'consumed') {
+                    projExpPendingCandidateRevalidate = false;
+                    hoverAllowPylon = false;
+                    skipHoverEnemy = true;
+                    break;
+                  }
+                  if (pylonRes === 'relayed') {
+                    hoverAllowPylon = false;
+                  } else {
+                    break;
+                  }
+                }
+                if (projExpPendingCandidateRevalidate) {
+                  projExpPendingCandidateRevalidate = false;
+                  if (!hasShieldPierceBlocker && hoverTargetsScratch.length - m > 1) {
+                    hoverSortOriginX = proj.x;
+                    hoverSortOriginY = proj.y;
+                    insertionSortHoverTargetsByDistSq(m);
+                    asher = hoverTargetsScratch[m]!;
+                  }
+                }
+              }
+              if (proj.pierceLeft < 0) {
+                break;
+              }
+              if (skipHoverEnemy) {
+                continue;
+              }
+              if (asher.hp <= 0 || isAsherProtectedFromDamage(asher, state.tick)) {
+                continue;
+              }
+              dx = asher.x - proj.x;
+              dy = asher.y - proj.y;
+              hoverReach = hoverRadius + asher.radius;
+              if (dx * dx + dy * dy > hoverReach * hoverReach + 1e-6) {
+                continue;
+              }
             }
             const priorHitCount = proj.hitIds.length;
             const piercedSoFar = proj.piercedCount;
@@ -11452,8 +11724,20 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             } else if (proj.knockback !== undefined && proj.knockback > 0) {
               queueProjectileKnockback(asher, proj.knockback, state.tick, state.world.defenseLineY);
             }
-            syncProjectileGridAdditions(ashers, events, state.tick);
+            const displaced =
+              syncProjectileGridAdditions(ashers, events, state.tick) ||
+              projExpPendingCandidateRevalidate;
             projExpPendingCandidateRevalidate = false;
+            if (
+              displaced &&
+              hoverHasInRangeDeployable &&
+              !hasShieldPierceBlocker &&
+              hoverTargetsScratch.length - (m + 1) > 1
+            ) {
+              hoverSortOriginX = proj.x;
+              hoverSortOriginY = proj.y;
+              insertionSortHoverTargetsByDistSq(m + 1);
+            }
             if (shieldBlockedPierce) {
               proj.pierceLeft = 0;
             }
@@ -11470,7 +11754,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           hoverTargetsScratch.length = 0;
         }
 
-        runSpatiallyOrderedDeployablePass(state, proj, events, hoverRadius, true);
+        runSpatiallyOrderedDeployablePass(state, proj, events, hoverRadius, hoverAllowPylon);
 
         const nextHover = Math.max(
           0,
@@ -21074,9 +21358,10 @@ function triggerHitCounterSalvoBody(
             break;
           }
           firedCounterShot = true;
-          // Counter shot counts as firing and resets hold-fire field repair timer
+          // Counter shot counts as firing and resets hold-fire field repair timer & empower hold state
           state.tideState.hasFiredInTide = true;
           cm.fieldRepairHoldTicks = 0;
+          clearFieldRepairHoldEmpowerArmed(cm);
 
           const dx = target.x - turret.x;
           const dy = target.y - turret.y;
@@ -21916,6 +22201,8 @@ function stepAshersAndBreaches(
                       ev.abilityKind === 'charge_interrupt' &&
                       ev.phase === 'trigger') ||
                       ev.type === 'bulwark_slam' ||
+                      ev.type === 'shatter_breach_cone' ||
+                      ev.type === 'overkill_blast' ||
                       ev.type === 'boss_phase_change')
                   ) {
                     for (let k = 0; k < i; k += 1) {
@@ -21927,6 +22214,8 @@ function stepAshersAndBreaches(
                   if (
                     (ev.type === 'boss_phase_change' && ev.targetId === asher.id) ||
                     ev.type === 'bulwark_slam' ||
+                    ev.type === 'shatter_breach_cone' ||
+                    ev.type === 'overkill_blast' ||
                     (ev.type === 'boss_ability' &&
                       ev.abilityKind === 'charge_interrupt' &&
                       ev.phase === 'trigger')
@@ -22125,6 +22414,8 @@ function stepAshersAndBreaches(
                   ev.abilityKind === 'charge_interrupt' &&
                   ev.phase === 'trigger') ||
                   ev.type === 'bulwark_slam' ||
+                  ev.type === 'shatter_breach_cone' ||
+                  ev.type === 'overkill_blast' ||
                   ev.type === 'boss_phase_change')
               ) {
                 for (let k = 0; k < i; k += 1) {
@@ -22136,6 +22427,8 @@ function stepAshersAndBreaches(
               if (
                 (ev.type === 'boss_phase_change' && ev.targetId === asher.id) ||
                 ev.type === 'bulwark_slam' ||
+                ev.type === 'shatter_breach_cone' ||
+                ev.type === 'overkill_blast' ||
                 (ev.type === 'boss_ability' &&
                   ev.abilityKind === 'charge_interrupt' &&
                   ev.phase === 'trigger')
@@ -22726,11 +23019,9 @@ export function stepSim(
     state.turret.recoil = 0;
     syncTurretThrottleDerived(state.turret, state);
     state.cardMods.fieldRepairHoldTicks = 0;
-    if (state.cardMods.fieldRepairRepairedDuringCurrentHold !== undefined) {
-      state.cardMods.fieldRepairRepairedDuringCurrentHold = undefined;
-    }
-    if (state.cardMods.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
-      state.cardMods.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+    clearFieldRepairEmpowerAll(state.cardMods);
+    if (state.cardMods.mutualFragilityHeatRefundBudgetUsed !== undefined) {
+      state.cardMods.mutualFragilityHeatRefundBudgetUsed = undefined;
     }
     const sanitizedKillRefundCap = sanitizeFinite(
       state.cardMods.killHeatRefundMaxPerSec,
@@ -23010,11 +23301,9 @@ export function stepSim(
     if (state.phase !== 'combat' || state.tide !== prevTide) {
       state.burnZones.length = 0;
       onLeaveCombatExpansion(state);
-      if (state.cardMods.fieldRepairRepairedDuringCurrentHold !== undefined) {
-        state.cardMods.fieldRepairRepairedDuringCurrentHold = undefined;
-      }
-      if (state.cardMods.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
-        state.cardMods.fieldRepairPostHoldEmpowerTicksLeft = undefined;
+      clearFieldRepairEmpowerAll(state.cardMods);
+      if (state.cardMods.mutualFragilityHeatRefundBudgetUsed !== undefined) {
+        state.cardMods.mutualFragilityHeatRefundBudgetUsed = undefined;
       }
     }
 

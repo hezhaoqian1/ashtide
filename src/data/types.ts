@@ -419,6 +419,8 @@ export type CardEffect =
       readonly incomingDamageMultiplier: number;
       /** Global Ashling movement speed multiplier (> 1 raises pace). */
       readonly enemySpeedMultiplier: number;
+      /** Optional non-overheated turret heat refunded per enemy kill (clamped to [0, 6], default 0 = disabled; capped at <= 8 heat/sec, NEVER unlocks or cuts overheat). */
+      readonly killHeatRefund?: number;
     };
 
 export interface RuleHook {
