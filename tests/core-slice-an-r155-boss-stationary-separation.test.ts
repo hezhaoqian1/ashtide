@@ -2106,4 +2106,157 @@ describe('Core Slice AN (R155-1): Moving-Boss vs Stationary-Boss separation & tr
       ).toBeGreaterThanOrEqual(defenseLineY - 1e-6);
     }
   });
+
+  const r6Cases: ReadonlyArray<{
+    label: string;
+    seed: number;
+    stationaryX: ReadonlyArray<number>;
+    moving: ReadonlyArray<{ name: string; x: number; y: number; speed: number }>;
+    ticks: number;
+    checkFlips30?: boolean;
+  }> = [
+    {
+      label: 'Case 15 [AN-R6-1/2] — Repro A [AN-R6-1] (seed 77875, crown-braked staircase r=44)',
+      seed: 77875,
+      stationaryX: [182, 320, 446],
+      moving: [
+        { name: '#4', x: 255, y: 733, speed: 45 },
+        { name: '#5', x: 170, y: 675, speed: 20 },
+        { name: '#6', x: 94, y: 630, speed: 18 },
+      ],
+      ticks: 1800,
+    },
+    {
+      label: 'Case 15 [AN-R6-1/2] — Repro B [AN-R6-1] (seed 100139, unbraked outer flank r=44)',
+      seed: 100139,
+      stationaryX: [388.42],
+      moving: [
+        { name: '#2', x: 443.76, y: 613.95, speed: 48.9 },
+        { name: '#3', x: 261.52, y: 596.69, speed: 29.2 },
+        { name: '#4', x: 193.95, y: 661.55, speed: 35.3 },
+        { name: '#5', x: 385.95, y: 703.3, speed: 31.8 },
+      ],
+      ticks: 1800,
+    },
+    {
+      label: 'Case 15 [AN-R6-1/2] — Repro C [AN-R6-2] (seed 500151, pure melee higher-priority pin & sawtooth)',
+      seed: 500151,
+      stationaryX: [145.31, 261.54],
+      moving: [
+        { name: '#3', x: 444.65, y: 693.16, speed: 26.3 },
+        { name: '#4', x: 230.71, y: 676.62, speed: 18.4 },
+        { name: '#5', x: 321.81, y: 596.5, speed: 46.5 },
+        { name: '#6', x: 102.38, y: 665.58, speed: 37.6 },
+      ],
+      ticks: 1800,
+      checkFlips30: true,
+    },
+  ];
+
+  for (const tc of r6Cases) {
+    it(tc.label, () => {
+      const bossR = BOSS_MIN_COLOSSAL_RADIUS;
+      const minDist = bossR * 2 * EXPECTED_SEPARATION_RATIO;
+      const state = createBossArenaState(tc.seed);
+      const defenseLineY = state.world.defenseLineY;
+      const minRoadX = state.world.roadLeft + bossR;
+      const maxRoadX = state.world.roadRight - bossR;
+
+      for (const sx of tc.stationaryX) {
+        injectBoss(state, {
+          x: sx,
+          y: defenseLineY,
+          vy: 0,
+          speed: 28,
+          radius: bossR,
+        });
+      }
+      const movers = tc.moving.map((m) => ({
+        name: m.name,
+        boss: injectBoss(state, {
+          x: m.x,
+          y: m.y,
+          vy: m.speed,
+          speed: m.speed,
+          radius: bossR,
+        }),
+      }));
+
+      const stats = createEmptyBossStats();
+      const flipWin: number[][] = movers.map(() => []);
+      const lastDir: number[] = movers.map(() => 0);
+      let maxTickDx = 0;
+      let maxFlips30 = 0;
+
+      for (let t = 0; t < tc.ticks; t += 1) {
+        const prevXs = movers.map((m) => m.boss.x);
+        stepSim(state, CEASE_FIRE_INPUT);
+        sampleBossSeparation(state, stats);
+        for (let k = 0; k < movers.length; k += 1) {
+          const dx = movers[k]!.boss.x - prevXs[k]!;
+          const absDx = Math.abs(dx);
+          if (absDx > maxTickDx) {
+            maxTickDx = absDx;
+          }
+          let flipped = 0;
+          if (absDx > 0.05) {
+            const dir = dx > 0 ? 1 : -1;
+            if (lastDir[k]! !== 0 && dir !== lastDir[k]!) {
+              flipped = 1;
+            }
+            lastDir[k] = dir;
+          }
+          const win = flipWin[k]!;
+          win.push(flipped);
+          if (win.length > 30) {
+            win.shift();
+          }
+          let sum = 0;
+          for (let wi = 0; wi < win.length; wi += 1) {
+            sum += win[wi]!;
+          }
+          if (sum > maxFlips30) {
+            maxFlips30 = sum;
+          }
+        }
+      }
+
+      expect(stats.nanCount, tc.label).toBe(0);
+      expect(stats.oobCount, tc.label).toBe(0);
+      expect(maxTickDx, `${tc.label} maxTickDx`).toBeLessThanOrEqual(4.0 + 1e-6);
+      expect(
+        stats.minRatio,
+        `${tc.label} overlap violated: ${stats.worstDetail}`,
+      ).toBeGreaterThanOrEqual(0.65);
+
+      if (tc.checkFlips30) {
+        expect(
+          maxFlips30,
+          `${tc.label}: sawtooth limit cycle flips30=${maxFlips30} exceeded <= 6`,
+        ).toBeLessThanOrEqual(6);
+      }
+
+      const atLine = state.ashers
+        .filter((a) => a.hp > 0 && a.isBoss && a.y >= defenseLineY - 1e-6)
+        .map((a) => a.x)
+        .sort((a, b) => a - b);
+      const moversSummary = movers
+        .map((m) => `${m.name}=(${m.boss.x.toFixed(1)},${m.boss.y.toFixed(1)})`)
+        .join(', ');
+      expect(
+        atLine[0]! - minRoadX,
+        `${tc.label}: left open lane left unused (atLine=${atLine.map((x) => x.toFixed(1)).join(',')}, movers=${moversSummary})`,
+      ).toBeLessThan(minDist - 1e-3);
+      expect(
+        maxRoadX - atLine[atLine.length - 1]!,
+        `${tc.label}: right open lane left unused (atLine=${atLine.map((x) => x.toFixed(1)).join(',')}, movers=${moversSummary})`,
+      ).toBeLessThan(minDist - 1e-3);
+      for (let k = 0; k + 1 < atLine.length; k += 1) {
+        expect(
+          atLine[k + 1]! - atLine[k]!,
+          `${tc.label}: middle open lane between ${atLine[k]!.toFixed(1)} and ${atLine[k + 1]!.toFixed(1)} left unused (atLine=${atLine.map((x) => x.toFixed(1)).join(',')}, movers=${moversSummary})`,
+        ).toBeLessThan(2 * minDist - 1e-3);
+      }
+    });
+  }
 });

@@ -20151,6 +20151,7 @@ function clampDirectXForHigherPriorityMovingBosses(
   roadLeft: number,
   roadRight: number,
   isCrownBraked: boolean,
+  allowPinnedYield: boolean,
 ): number {
   if (movingBossCount < 2) {
     return candX;
@@ -20176,16 +20177,18 @@ function clampDirectXForHigherPriorityMovingBosses(
     const ox = mXScratch[j]!;
     // Always respect strictly higher-priority moving Bosses (ob < selfOrderIdx in front-to-back order)
     // at full separation ratio. For lower-priority moving Bosses (ob > selfOrderIdx):
-    // - If transitively chain-pinned along dirX (against the road wall, a stationary Boss, or another
-    //   chain-pinned moving Boss): use full lateral lane clearance within the brake zone
-    //   (dy < 0.65 * oMinDist when crown-braked, dy < 0.45 * oMinDist on an unbraked outer flank)
-    //   so a flanking Boss cannot intrude into their 0.98 circle and freeze an open-lane neighbor
-    //   column; beyond that dy band retain a 0.75 * oSumR circular floor so front Bosses never
-    //   crush (< 0.65 * oSumR) or staircase-deadlock a chain-pinned trailing Boss.
-    // - Otherwise cap compression at 0.88 * oSumR so a faster-stepping front Boss paces itself with
-    //   sepPass's lateral yield rate instead of compressing a neighboring moving Boss below 0.85.
+    // - If transitively chain-pinned along dirX (against the road wall, a stationary Boss, a strictly
+    //   higher-priority moving Boss, or another chain-pinned moving Boss): enforce full lateral lane
+    //   clearance (oMinDist + 1e-4) whenever crown-braked (zero vertical escape slope) or within the
+    //   tangent-lock zone (dy < 0.85 * oMinDist, below the sqrt(3)/2 equal-circle escape slope), and
+    //   yield no lateral clamp when directly ahead in the same lane on an unbraked flank
+    //   (dy >= 0.85 * oMinDist, where dist >= dy >= 0.833 * oSumR is guaranteed crush-free).
+    // - Otherwise cap compression at 0.88 * oSumR (and pace advance to <= 0.75px/tick once within
+    //   oMinDist) so a faster-stepping front Boss paces itself with sepPass's lateral yield rate
+    //   without bouncing backward into sawtooth oscillation.
     let effMinDist = oMinDist;
     let useFullLaneClearance = false;
+    let paceUnpinnedContact = false;
     if (ob > selfOrderIdx) {
       if (!(dirX > 0 ? ox > ax : ox < ax)) {
         continue;
@@ -20200,7 +20203,9 @@ function clampDirectXForHigherPriorityMovingBosses(
           const uIdx = movingBossIndicesScratch[ou]!;
           const ux = mXScratch[uIdx]!;
           const ur = mRScratch[uIdx]!;
-          let pinned = dirX > 0 ? ux >= roadRight - ur - 1.0 : ux <= roadLeft + ur + 1.0;
+          let pinned =
+            ou < selfOrderIdx ||
+            (dirX > 0 ? ux >= roadRight - ur - 1.0 : ux <= roadLeft + ur + 1.0);
           if (!pinned && sbLen > 0) {
             const uy = mYScratch[uIdx]!;
             for (let k = 0; k < sbLen; k += 1) {
@@ -20248,13 +20253,13 @@ function clampDirectXForHigherPriorityMovingBosses(
                 continue;
               }
               const uvMinDist = uvSumR * ASHER_SEPARATION_RATIO;
+              const uvPinDist = uvMinDist + uvSumR * 0.12;
               const uvDy = uy - mYScratch[vIdx]!;
-              if (uvDy >= uvMinDist || uvDy <= -uvMinDist) {
+              if (uvDy >= uvPinDist || uvDy <= -uvPinDist) {
                 continue;
               }
               const vx = mXScratch[vIdx]!;
               const uvDxAlong = dirX > 0 ? vx - ux : ux - vx;
-              const uvPinDist = uvMinDist + uvSumR * 0.12;
               if (uvDxAlong > 0 && uvDxAlong * uvDxAlong + uvDy * uvDy <= uvPinDist * uvPinDist) {
                 bossChainPinScratch[ou] = 1;
                 changed = true;
@@ -20268,38 +20273,109 @@ function clampDirectXForHigherPriorityMovingBosses(
         }
       }
       if (bossChainPinScratch[ob] !== 0) {
-        if (dy < oMinDist * (isCrownBraked ? 0.65 : 0.45)) {
-          useFullLaneClearance = true;
-        } else {
-          effMinDist = oSumR * 0.75;
-          if (dy >= effMinDist || dy <= -effMinDist) {
-            continue;
-          }
+        if (!isCrownBraked && dy >= oMinDist * 0.85) {
+          continue;
         }
+        useFullLaneClearance = true;
       } else {
+        const curDx = dirX > 0 ? ox - ax : ax - ox;
+        if (curDx * curDx + dy * dy < oMinDist * oMinDist) {
+          paceUnpinnedContact = true;
+        }
         effMinDist = oSumR * 0.88;
-        if (dy >= effMinDist || dy <= -effMinDist) {
+        if (!paceUnpinnedContact && (dy >= effMinDist || dy <= -effMinDist)) {
           continue;
         }
       }
     }
     const reqDx = useFullLaneClearance
       ? effMinDist + 1e-4
-      : Math.sqrt(Math.max(0, effMinDist * effMinDist - dy * dy));
+      : dy < effMinDist && dy > -effMinDist
+        ? Math.sqrt(Math.max(0, effMinDist * effMinDist - dy * dy))
+        : 0;
     if (dirX > 0 && ox > ax) {
-      const limitX = ox - reqDx;
+      let limitX = ox - reqDx;
+      if (paceUnpinnedContact && limitX > ax + 0.75) {
+        limitX = ax + 0.75;
+      }
       const safeX = limitX > ax ? limitX : ax;
       if (clamped > safeX) {
         clamped = safeX;
       }
     } else if (dirX < 0 && ox < ax) {
-      const limitX = ox + reqDx;
+      let limitX = ox + reqDx;
+      if (paceUnpinnedContact && limitX < ax - 0.75) {
+        limitX = ax - 0.75;
+      }
       const safeX = limitX < ax ? limitX : ax;
       if (clamped < safeX) {
         clamped = safeX;
       }
     }
   }
+
+  // If completely blocked along dirX while already occupying a chain-pinned trailing Boss's
+  // vertical braking corridor (absDx < 0.95 * oMinDist) in contact, smoothly yield away in -dirX
+  // with a continuous proportional ramp so open-lane neighbors clear cleanly without bang-bang jitter.
+  if (allowPinnedYield && chainPinComputed && clamped === ax) {
+    const yieldDirX = -dirX;
+    let yieldStep = 0;
+    for (let ob = selfOrderIdx + 1; ob < movingBossCount; ob += 1) {
+      if (bossChainPinScratch[ob] === 0) {
+        continue;
+      }
+      const j = movingBossIndicesScratch[ob]!;
+      const ox = mXScratch[j]!;
+      if (!(dirX > 0 ? ox > ax : ox < ax)) {
+        continue;
+      }
+      const oSumR = ar + mRScratch[j]!;
+      if (oSumR <= 0) {
+        continue;
+      }
+      const oMinDist = oSumR * ASHER_SEPARATION_RATIO;
+      const dy = ay - mYScratch[j]!;
+      if (dy >= oMinDist || dy < -1e-6 || (!isCrownBraked && dy >= oMinDist * 0.85)) {
+        continue;
+      }
+      const absDx = dirX > 0 ? ox - ax : ax - ox;
+      const clearDx = oMinDist * 0.95 + 0.5;
+      if (absDx >= clearDx) {
+        continue;
+      }
+      const yieldZone = oMinDist + 3.0;
+      const distSq = absDx * absDx + dy * dy;
+      if (distSq >= yieldZone * yieldZone) {
+        continue;
+      }
+      const dist = Math.sqrt(distSq);
+      const rawRamp = (yieldZone - dist) / 3.0;
+      const ramp = rawRamp > 1 ? 1 : rawRamp;
+      const remainDx = clearDx - absDx;
+      const candStep = remainDx < ramp * 0.65 ? remainDx : ramp * 0.65;
+      if (candStep > yieldStep) {
+        yieldStep = candStep;
+      }
+    }
+    if (yieldStep > 1e-6) {
+      const rawYieldX = ax + yieldDirX * yieldStep;
+      const movYieldX = clampDirectXForHigherPriorityMovingBosses(
+        selfOrderIdx,
+        sbLen,
+        ax,
+        ay,
+        ar,
+        yieldDirX,
+        rawYieldX,
+        roadLeft,
+        roadRight,
+        isCrownBraked,
+        false,
+      );
+      return clampTargetXForStationaryBosses(sbLen, ax, ay, ar, yieldDirX, movYieldX, -1);
+    }
+  }
+
   return clamped;
 }
 
@@ -20564,6 +20640,7 @@ function separateMovingBossesFromStationaryBosses(
               roadLeft,
               roadRight,
               isCrownBraked,
+              !isPostSepPass,
             );
             const candX = clampTargetXForStationaryBosses(
               sbLen,
@@ -20779,6 +20856,7 @@ function separateMovingBossesFromStationaryBosses(
                 roadLeft,
                 roadRight,
                 isCrownBraked,
+                !isPostSepPass,
               );
               const candX = clampTargetXForStationaryBosses(
                 sbLen,
@@ -20988,6 +21066,7 @@ function separateMovingBossesFromStationaryBosses(
                     roadLeft,
                     roadRight,
                     anyCrownBrakeAhead,
+                    !isPostSepPass,
                   );
             const candX = clampTargetXForStationaryBosses(
               sbLen,
