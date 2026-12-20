@@ -142,6 +142,8 @@ export interface DeliveryProjectileSnapshot {
   readonly optimalRangeMax?: number | undefined;
   /** Optional far attenuation range ceiling in px (e.g. 760px for mawbore). */
   readonly falloffMaxRange?: number | undefined;
+  /** Optional far-range damage multiplier (< 1 enables falloff; >= 1 or non-finite disables falloff matching sim). */
+  readonly farRangeDamageMult?: number | undefined;
 }
 
 export interface BurnZoneSnapshot {
@@ -2528,96 +2530,111 @@ export function drawDeliveryProjectile(
         const diamFront = shardR * SCATTER_DIAMOND_FRONT_RATIO;
         const diamBack = shardR * SCATTER_DIAMOND_BACK_RATIO;
         const diamHalfW = shardR * SCATTER_DIAMOND_HALF_W_RATIO;
-        const diamBkHalfW = diamHalfW + SCATTER_DIAMOND_SIDE_LATERAL_EXTEND_PX;
-        const fanFront = shardR * 1.2;
-        const fullFanHalfW = shardR * 1.25;
 
         let falloffT = 0;
-        const rawTraveled = proj.traveledDist;
-        const rawOpt = proj.optimalRangeMax;
-        const rawFalloffMax = proj.falloffMaxRange;
-        if (
-          typeof rawTraveled === 'number' &&
-          typeof rawOpt === 'number' &&
-          typeof rawFalloffMax === 'number' &&
-          Number.isFinite(rawTraveled) &&
-          Number.isFinite(rawOpt) &&
-          Number.isFinite(rawFalloffMax) &&
-          rawOpt > 0 &&
-          rawFalloffMax > rawOpt &&
-          rawTraveled > rawOpt
-        ) {
-          falloffT = clamp01((rawTraveled - rawOpt) / (rawFalloffMax - rawOpt));
-        }
-
-        const targetFanRear =
-          falloffT > 0 ? SCATTER_FAN_REAR_PX * (1 - 0.38 * falloffT) : SCATTER_FAN_REAR_PX;
-        let fanRear = targetFanRear;
-        let fanHalfW =
-          falloffT > 0
-            ? fullFanHalfW * ((fanFront + targetFanRear) / (fanFront + SCATTER_FAN_REAR_PX))
-            : fullFanHalfW;
-        let showS1 = true;
-        let showS2 = true;
-        const rawClamp = proj.muzzleTailClampDist;
-        if (rawClamp !== undefined && Number.isFinite(rawClamp)) {
-          const diamBackLimit = diamBack + SCATTER_DIAMOND_BACK_EXTEND_PX;
-          const effectiveClamp = Math.max(diamBackLimit, rawClamp);
-          // Short-circuit large finite clamps (incl. >= 17.5, 1e155, 1e308) and large-radius diamonds that already clear full fan + splinters
-          if (effectiveClamp < SCATTER_FAN_REAR_BACKING_PX) {
-            const clampedFanRear = Math.max(0, effectiveClamp - BACKING_TRIANGLE_PAD_PX);
-            if (clampedFanRear < fanRear) {
-              fanRear = clampedFanRear;
-              // Keep exact fan cone opening angle (W / H = const) so Pass-1 base-corner miter backing never spikes laterally
-              fanHalfW = fullFanHalfW * ((fanFront + fanRear) / (fanFront + SCATTER_FAN_REAR_PX));
-            }
-            showS1 = effectiveClamp >= SCATTER_S1_REAR_BACKING_PX;
-            showS2 = effectiveClamp >= SCATTER_S2_REAR_BACKING_PX;
-          }
-        }
-
-        const fanAx = px - dirX * fanRear + perpX * fanHalfW;
-        const fanAy = py - dirY * fanRear + perpY * fanHalfW;
-        const fanBx = px + dirX * fanFront;
-        const fanBy = py + dirY * fanFront;
-        const fanCx = px - dirX * fanRear - perpX * fanHalfW;
-        const fanCy = py - dirY * fanRear - perpY * fanHalfW;
-
+        let showS1 = false;
+        let showS2 = false;
+        let fanAx = 0;
+        let fanAy = 0;
+        let fanBx = 0;
+        let fanBy = 0;
+        let fanCx = 0;
+        let fanCy = 0;
         let s1Ax = 0;
         let s1Ay = 0;
         let s1Bx = 0;
         let s1By = 0;
         let s1Cx = 0;
         let s1Cy = 0;
-        if (showS1) {
-          const s1x = px - dirX * 8.5 + perpX * (shardR * 0.95);
-          const s1y = py - dirY * 8.5 + perpY * (shardR * 0.95);
-          s1Ax = s1x + dirX * 3.8;
-          s1Ay = s1y + dirY * 3.8;
-          s1Bx = s1x - dirX * 3.0 + perpX * 2.2;
-          s1By = s1y - dirY * 3.0 + perpY * 2.2;
-          s1Cx = s1x - dirX * 3.0 - perpX * 2.2;
-          s1Cy = s1y - dirY * 3.0 - perpY * 2.2;
-        }
         let s2Ax = 0;
         let s2Ay = 0;
         let s2Bx = 0;
         let s2By = 0;
         let s2Cx = 0;
         let s2Cy = 0;
-        if (showS2) {
-          const s2x = px - dirX * 11.5 - perpX * (shardR * 0.9);
-          const s2y = py - dirY * 11.5 - perpY * (shardR * 0.9);
-          s2Ax = s2x + dirX * 3.5;
-          s2Ay = s2y + dirY * 3.5;
-          s2Bx = s2x - dirX * 2.8 + perpX * 2.0;
-          s2By = s2y - dirY * 2.8 + perpY * 2.0;
-          s2Cx = s2x - dirX * 2.8 - perpX * 2.0;
-          s2Cy = s2y - dirY * 2.8 - perpY * 2.0;
+
+        if (drawBacking || drawScatterGlow) {
+          const fanFront = shardR * 1.2;
+          const fullFanHalfW = shardR * 1.25;
+          const rawTraveled = proj.traveledDist;
+          const rawOpt = proj.optimalRangeMax;
+          const rawFalloffMax = proj.falloffMaxRange;
+          const rawFarMult = proj.farRangeDamageMult;
+          if (
+            (proj.bouncedCount === undefined || proj.bouncedCount === 0) &&
+            (rawFarMult === undefined ||
+              (typeof rawFarMult === 'number' && Number.isFinite(rawFarMult) && rawFarMult < 1)) &&
+            typeof rawTraveled === 'number' &&
+            typeof rawOpt === 'number' &&
+            typeof rawFalloffMax === 'number' &&
+            Number.isFinite(rawTraveled) &&
+            Number.isFinite(rawOpt) &&
+            Number.isFinite(rawFalloffMax) &&
+            rawOpt >= 0 &&
+            rawFalloffMax > rawOpt &&
+            rawTraveled > rawOpt
+          ) {
+            falloffT = clamp01((rawTraveled - rawOpt) / (rawFalloffMax - rawOpt));
+          }
+
+          const targetFanRear =
+            falloffT > 0 ? SCATTER_FAN_REAR_PX * (1 - 0.38 * falloffT) : SCATTER_FAN_REAR_PX;
+          let fanRear = targetFanRear;
+          let fanHalfW =
+            falloffT > 0
+              ? fullFanHalfW * ((fanFront + targetFanRear) / (fanFront + SCATTER_FAN_REAR_PX))
+              : fullFanHalfW;
+          showS1 = true;
+          showS2 = true;
+          const rawClamp = proj.muzzleTailClampDist;
+          if (rawClamp !== undefined && Number.isFinite(rawClamp)) {
+            const diamBackLimit = diamBack + SCATTER_DIAMOND_BACK_EXTEND_PX;
+            const effectiveClamp = Math.max(diamBackLimit, rawClamp);
+            // Short-circuit large finite clamps (incl. >= 17.5, 1e155, 1e308) and large-radius diamonds that already clear full fan + splinters
+            if (effectiveClamp < SCATTER_FAN_REAR_BACKING_PX) {
+              const clampedFanRear = Math.max(0, effectiveClamp - BACKING_TRIANGLE_PAD_PX);
+              if (clampedFanRear < fanRear) {
+                fanRear = clampedFanRear;
+                // Keep exact fan cone opening angle (W / H = const) so Pass-1 base-corner miter backing never spikes laterally
+                fanHalfW = fullFanHalfW * ((fanFront + fanRear) / (fanFront + SCATTER_FAN_REAR_PX));
+              }
+              showS1 = effectiveClamp >= SCATTER_S1_REAR_BACKING_PX;
+              showS2 = effectiveClamp >= SCATTER_S2_REAR_BACKING_PX;
+            }
+          }
+
+          fanAx = px - dirX * fanRear + perpX * fanHalfW;
+          fanAy = py - dirY * fanRear + perpY * fanHalfW;
+          fanBx = px + dirX * fanFront;
+          fanBy = py + dirY * fanFront;
+          fanCx = px - dirX * fanRear - perpX * fanHalfW;
+          fanCy = py - dirY * fanRear - perpY * fanHalfW;
+
+          if (showS1) {
+            const s1x = px - dirX * 8.5 + perpX * (shardR * 0.95);
+            const s1y = py - dirY * 8.5 + perpY * (shardR * 0.95);
+            s1Ax = s1x + dirX * 3.8;
+            s1Ay = s1y + dirY * 3.8;
+            s1Bx = s1x - dirX * 3.0 + perpX * 2.2;
+            s1By = s1y - dirY * 3.0 + perpY * 2.2;
+            s1Cx = s1x - dirX * 3.0 - perpX * 2.2;
+            s1Cy = s1y - dirY * 3.0 - perpY * 2.2;
+          }
+          if (showS2) {
+            const s2x = px - dirX * 11.5 - perpX * (shardR * 0.9);
+            const s2y = py - dirY * 11.5 - perpY * (shardR * 0.9);
+            s2Ax = s2x + dirX * 3.5;
+            s2Ay = s2y + dirY * 3.5;
+            s2Bx = s2x - dirX * 2.8 + perpX * 2.0;
+            s2By = s2y - dirY * 2.8 + perpY * 2.0;
+            s2Cx = s2x - dirX * 2.8 - perpX * 2.0;
+            s2Cy = s2y - dirY * 2.8 - perpY * 2.0;
+          }
         }
 
         if (drawBacking) {
           // Pass 1: Batched 0x0d1015 dark backing underneath buckshot fan, primary diamond & splinters (exact +1.2px edge-normal offset)
+          const diamBkHalfW = diamHalfW + SCATTER_DIAMOND_SIDE_LATERAL_EXTEND_PX;
           setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA);
           emitOffsetBackingTriangle(g, fanAx, fanAy, fanBx, fanBy, fanCx, fanCy, BACKING_TRIANGLE_PAD_PX);
           fillQuad(
@@ -2640,36 +2657,37 @@ export function drawDeliveryProjectile(
         }
 
         if (drawForeground) {
-          const baseGlowFlash = isRedline ? SCATTER_GLOW_REDLINE_FLASH : THERMAL_WARM_FLASH;
-          const glowSteadyColor =
-            falloffT > 0 ? lerpColorHex(SCATTER_GLOW_STEADY, SCATTER_GLOW_FAR_STEADY, falloffT) : SCATTER_GLOW_STEADY;
-          const glowFlashColor =
-            falloffT > 0
-              ? lerpColorHex(
-                  baseGlowFlash,
-                  isRedline ? SCATTER_GLOW_FAR_REDLINE_FLASH : SCATTER_GLOW_FAR_FLASH,
-                  falloffT,
-                )
-              : baseGlowFlash;
-          const glowColor = lerpColorHex(glowSteadyColor, glowFlashColor, effFlash);
-          const glowAlpha =
-            falloffT > 0
-              ? isRedline
-                ? lerp(0.86 - 0.04 * falloffT, 0.98 - 0.06 * falloffT, effFlash)
-                : lerp(0.78, 0.94 - 0.06 * falloffT, effFlash)
-              : isRedline
-                ? lerp(0.86, 0.98, effFlash)
-                : lerp(0.78, 0.94, effFlash);
-          const coreColor = lerpColorHex(SCATTER_CORE_STEADY, SCATTER_CORE_FLASH, effFlash);
-          const coreAlpha = lerp(0.96, 1.0, effFlash);
-
+          let glowColor = 0;
+          let glowAlpha = 0;
           // Preserve exact single-call triangle order [fan, diamond, splinters] when scatterForegroundSubpass === 'all',
           // while allowing multi-pellet callers to emit all 'glow' (fan+splinters) strictly before all 'core' (cyan diamonds).
           if (drawScatterGlow) {
+            const baseGlowFlash = isRedline ? SCATTER_GLOW_REDLINE_FLASH : THERMAL_WARM_FLASH;
+            const glowSteadyColor =
+              falloffT > 0 ? lerpColorHex(SCATTER_GLOW_STEADY, SCATTER_GLOW_FAR_STEADY, falloffT) : SCATTER_GLOW_STEADY;
+            const glowFlashColor =
+              falloffT > 0
+                ? lerpColorHex(
+                    baseGlowFlash,
+                    isRedline ? SCATTER_GLOW_FAR_REDLINE_FLASH : SCATTER_GLOW_FAR_FLASH,
+                    falloffT,
+                  )
+                : baseGlowFlash;
+            glowColor = lerpColorHex(glowSteadyColor, glowFlashColor, effFlash);
+            glowAlpha =
+              falloffT > 0
+                ? isRedline
+                  ? lerp(0.86 - 0.04 * falloffT, 0.98 - 0.06 * falloffT, effFlash)
+                  : lerp(0.78, 0.94 - 0.06 * falloffT, effFlash)
+                : isRedline
+                  ? lerp(0.86, 0.98, effFlash)
+                  : lerp(0.78, 0.94, effFlash);
             setPendingFillStyle(glowColor, glowAlpha);
             emitTriangle(g, fanAx, fanAy, fanBx, fanBy, fanCx, fanCy);
           }
           if (drawScatterCore) {
+            const coreColor = lerpColorHex(SCATTER_CORE_STEADY, SCATTER_CORE_FLASH, effFlash);
+            const coreAlpha = lerp(0.96, 1.0, effFlash);
             // Jagged primary tungsten-cyan diamond shard (exact -0.32px edge-normal inset inside unchanged Pass-1 backing)
             const fgDiamFront = diamFront - SCATTER_DIAMOND_FG_FRONT_INSET_PX;
             const fgDiamBack = diamBack - SCATTER_DIAMOND_FG_BACK_INSET_PX;
@@ -2689,7 +2707,9 @@ export function drawDeliveryProjectile(
           }
           // Two staggered trailing hot slag splinters (gated identically to Pass-1 backing)
           if (drawScatterGlow && (showS1 || showS2)) {
-            setPendingFillStyle(glowColor, glowAlpha);
+            if (drawScatterCore) {
+              setPendingFillStyle(glowColor, glowAlpha);
+            }
             if (showS1) {
               emitTriangle(g, s1Ax, s1Ay, s1Bx, s1By, s1Cx, s1Cy);
             }
