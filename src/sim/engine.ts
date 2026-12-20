@@ -10377,6 +10377,16 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                   stopSweep = true;
                   break;
                 }
+                if (projExpPendingCandidateRevalidate) {
+                  projExpPendingCandidateRevalidate = false;
+                  candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
+                  if (k >= candCount) {
+                    stopSweep = true;
+                    break;
+                  }
+                  candidate = candidates[k]!;
+                  continue;
+                }
                 if (
                   checkProjectileSlagMineDetonationExpansion(
                     state,
@@ -10913,6 +10923,16 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                   stopSweep = true;
                   break;
                 }
+                if (projExpPendingCandidateRevalidate) {
+                  projExpPendingCandidateRevalidate = false;
+                  candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
+                  if (k >= candCount) {
+                    stopSweep = true;
+                    break;
+                  }
+                  candidate = candidates[k]!;
+                  continue;
+                }
                 if (
                   checkProjectileSlagMineDetonationExpansion(
                     state,
@@ -11271,6 +11291,16 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             }
             if (pylonRes === 'relayed') {
               pylonChecked = true;
+            }
+            if (projExpPendingCandidateRevalidate) {
+              projExpPendingCandidateRevalidate = false;
+              candCount = revalidateRemainingSweptCandidates(proj, k, state.tick);
+              if (k >= candCount) {
+                stopSweep = true;
+                break;
+              }
+              candidate = candidates[k]!;
+              continue;
             }
             if (
               checkProjectileSlagMineDetonationExpansion(

@@ -1075,5 +1075,271 @@ describe('Core Slice AE — R150-1 & R150-2 organic ballistics fixes', () => {
       expect(continuous.deployables.some((d) => d.id === 964)).toBe(true);
       expect(eventsRestored.some((e) => e.type === 'slag_mine_detonate')).toBe(true);
     });
+
+    it('[AE-R1-1] tidereel return (vy>0, pierceLeft=0): #56 relay -> #40 pushes Boss #305 from t=0.68 to t<0.55 IN FRONT of #57 mine -> direct blade hit lands on Boss and mine does NOT prematurely detonate', () => {
+      const cards = [
+        'ballistics-arc-pylon-beacon',
+        'ballistics-slag-mine-stake',
+        'ballistics-shatter-breach-charge',
+      ] as const;
+      const probe = probeSingleShotSegments(15028, 'tidereel', cards, TURRET_X, 240, 180);
+      const returnSegs = probe.segments.filter((s) => s.bladePhase === 'return');
+      expect(returnSegs.length).toBeGreaterThan(15);
+
+      const preSeg1 = returnSegs[2]!;
+      const preSeg2 = returnSegs[5]!;
+      const preSeg3 = returnSegs[8]!;
+      const targetSeg = returnSegs[13]!;
+      expect(targetSeg.y).toBeGreaterThan(targetSeg.prevY);
+
+      const pylonPos = pointAtEntryT(targetSeg, 18, 0.05);
+      const minePos = pointAtEntryT(targetSeg, 14, 0.55);
+      const bossPos = pointAtEntryT(targetSeg, 38, 0.68);
+
+      const s = makeTurretSim(15028, 'tidereel', cards, 5);
+      const allEvents: SimEvent[] = [];
+      let placedReturnEntities = false;
+      let bossRef: Asher | null = null;
+      for (let t = 0; t < targetSeg.tick; t += 1) {
+        if (!placedReturnEntities && s.projectiles[0]?.bladePhase === 'return') {
+          placedReturnEntities = true;
+          const remainingTicksToTarget = targetSeg.tick - s.tick;
+          const p1 = pointAtEntryT(preSeg1, 10, 0.5);
+          const p2 = pointAtEntryT(preSeg2, 10, 0.5);
+          const p3 = pointAtEntryT(preSeg3, 10, 0.5);
+          const boss305 = makeIronspineBoss({
+            id: 305,
+            x: bossPos.x,
+            y: bossPos.y,
+            radius: 38,
+            hp: 500,
+            maxHp: 560,
+            formIndex: 3,
+            kbResist: 0.75,
+          });
+          bossRef = boss305;
+          const offRayShieldedBoss = makeIronspineBoss({
+            id: 570,
+            kind: 'tidebringer-veilcaster',
+            tidebringerId: 'tidebringer-veilcaster',
+            x: bossPos.x,
+            y: bossPos.y + 82,
+            radius: 38,
+            hp: 500,
+            maxHp: 560,
+            shield: 26,
+            maxShield: 120,
+            formIndex: 2,
+            telegraphKind: 'ranged_barrage',
+            telegraphTicksLeft: 30,
+            telegraphTotalTicks: 45,
+            telegraphDamageTaken: 35,
+            telegraphShieldDamageTaken: 0,
+            chargeInterruptThresholdRatio: 0.06,
+            chargeInterruptPushbackPx: 0,
+          });
+          s.ashers.push(
+            makeAsher({ id: 571, x: p1.x, y: p1.y, radius: 10, hp: 500, maxHp: 500 }),
+            makeAsher({ id: 572, x: p2.x, y: p2.y, radius: 10, hp: 500, maxHp: 500 }),
+            makeAsher({ id: 573, x: p3.x, y: p3.y, radius: 10, hp: 500, maxHp: 500 }),
+            boss305,
+            offRayShieldedBoss,
+          );
+          s.deployables.push(
+            {
+              id: 971,
+              kind: 'arc_pylon',
+              x: pylonPos.x,
+              y: pylonPos.y,
+              radius: 18,
+              permanent: false,
+              remainingTicks: 600,
+              maxTicks: 600,
+              actionCooldownTicks: 999,
+              relayCooldownTicks: 0,
+              hp: 0,
+              maxHp: 0,
+              createdAtTick: s.tick - 5,
+              side: 0,
+            },
+            {
+              id: 972,
+              kind: 'slag_mine_stake',
+              x: minePos.x,
+              y: minePos.y,
+              radius: 14,
+              permanent: false,
+              remainingTicks: 1080,
+              maxTicks: 1080,
+              actionCooldownTicks: remainingTicksToTarget,
+              relayCooldownTicks: 0,
+              hp: 0,
+              maxHp: 0,
+              createdAtTick: s.tick - 5,
+              side: 0,
+            },
+          );
+        }
+        allEvents.push(...stepSim(s, { aimX: TURRET_X, aimY: 240, holdFire: t > 0 }));
+      }
+
+      expect(placedReturnEntities).toBe(true);
+      expect(allEvents.some((e) => e.type === 'shatter_breach_cone' && e.tick === targetSeg.tick)).toBe(true);
+      expect(bossRef!.y, 'Boss #305 pushed upward strictly in front of #57 slag mine').toBeLessThan(bossPos.y - 5);
+
+      const directBossHits = allEvents.filter(
+        (e): e is HitEvent =>
+          e.type === 'hit' &&
+          e.targetId === 305 &&
+          e.tick === targetSeg.tick &&
+          e.piercedCount === 3,
+      );
+      const mineDets = allEvents.filter(
+        (e): e is SlagMineDetonateEvent => e.type === 'slag_mine_detonate' && e.deployableId === 972,
+      );
+
+      expect(
+        directBossHits.length,
+        'AE-R1-1 (pierceLeft=0): direct blade hit MUST land on upward-displaced Boss #305 before #57 mine',
+      ).toBe(1);
+      expect(
+        mineDets.length,
+        'AE-R1-1 (pierceLeft=0): #57 slag mine behind displaced Boss #305 must NOT prematurely detonate',
+      ).toBe(0);
+      expect(s.deployables.some((d) => d.id === 972)).toBe(true);
+    });
+
+    it('[AE-R1-1] tidereel return (vy>0, pierceLeft=1): #56 relay -> #40 pushes Boss #305 in front of #57 -> direct blade hit lands FIRST and #57 detonates AFTERWARD in spatial order', () => {
+      const cards = [
+        'ballistics-arc-pylon-beacon',
+        'ballistics-slag-mine-stake',
+        'ballistics-shatter-breach-charge',
+      ] as const;
+      const probe = probeSingleShotSegments(15029, 'tidereel', cards, TURRET_X, 240, 180);
+      const returnSegs = probe.segments.filter((s) => s.bladePhase === 'return');
+      expect(returnSegs.length).toBeGreaterThan(15);
+
+      // Spend only 2 return pierces (3 -> 1) so blade can hit displaced Boss #305 FIRST and then detonate #57 AFTERWARD
+      const preSeg1 = returnSegs[2]!;
+      const preSeg2 = returnSegs[5]!;
+      const targetSeg = returnSegs[13]!;
+      expect(targetSeg.y).toBeGreaterThan(targetSeg.prevY);
+
+      const pylonPos = pointAtEntryT(targetSeg, 18, 0.05);
+      const minePos = pointAtEntryT(targetSeg, 14, 0.55);
+      const bossPos = pointAtEntryT(targetSeg, 38, 0.68);
+
+      const s = makeTurretSim(15029, 'tidereel', cards, 5);
+      const allEvents: SimEvent[] = [];
+      let placedReturnEntities = false;
+      let bossRef: Asher | null = null;
+      for (let t = 0; t < targetSeg.tick; t += 1) {
+        if (!placedReturnEntities && s.projectiles[0]?.bladePhase === 'return') {
+          placedReturnEntities = true;
+          const remainingTicksToTarget = targetSeg.tick - s.tick;
+          const p1 = pointAtEntryT(preSeg1, 10, 0.5);
+          const p2 = pointAtEntryT(preSeg2, 10, 0.5);
+          const boss305 = makeIronspineBoss({
+            id: 305,
+            x: bossPos.x,
+            y: bossPos.y,
+            radius: 38,
+            hp: 500,
+            maxHp: 560,
+            formIndex: 3,
+            kbResist: 0.75,
+          });
+          bossRef = boss305;
+          const offRayShieldedBoss = makeIronspineBoss({
+            id: 580,
+            kind: 'tidebringer-veilcaster',
+            tidebringerId: 'tidebringer-veilcaster',
+            x: bossPos.x,
+            y: bossPos.y + 82,
+            radius: 38,
+            hp: 500,
+            maxHp: 560,
+            shield: 26,
+            maxShield: 120,
+            formIndex: 2,
+            telegraphKind: 'ranged_barrage',
+            telegraphTicksLeft: 30,
+            telegraphTotalTicks: 45,
+            telegraphDamageTaken: 35,
+            telegraphShieldDamageTaken: 0,
+            chargeInterruptThresholdRatio: 0.06,
+            chargeInterruptPushbackPx: 0,
+          });
+          s.ashers.push(
+            makeAsher({ id: 581, x: p1.x, y: p1.y, radius: 10, hp: 500, maxHp: 500 }),
+            makeAsher({ id: 582, x: p2.x, y: p2.y, radius: 10, hp: 500, maxHp: 500 }),
+            boss305,
+            offRayShieldedBoss,
+          );
+          s.deployables.push(
+            {
+              id: 981,
+              kind: 'arc_pylon',
+              x: pylonPos.x,
+              y: pylonPos.y,
+              radius: 18,
+              permanent: false,
+              remainingTicks: 600,
+              maxTicks: 600,
+              actionCooldownTicks: 999,
+              relayCooldownTicks: 0,
+              hp: 0,
+              maxHp: 0,
+              createdAtTick: s.tick - 5,
+              side: 0,
+            },
+            {
+              id: 982,
+              kind: 'slag_mine_stake',
+              x: minePos.x,
+              y: minePos.y,
+              radius: 14,
+              permanent: false,
+              remainingTicks: 1080,
+              maxTicks: 1080,
+              actionCooldownTicks: remainingTicksToTarget,
+              relayCooldownTicks: 0,
+              hp: 0,
+              maxHp: 0,
+              createdAtTick: s.tick - 5,
+              side: 0,
+            },
+          );
+        }
+        allEvents.push(...stepSim(s, { aimX: TURRET_X, aimY: 240, holdFire: t > 0 }));
+      }
+
+      expect(placedReturnEntities).toBe(true);
+      expect(allEvents.some((e) => e.type === 'shatter_breach_cone' && e.tick === targetSeg.tick)).toBe(true);
+      expect(bossRef!.y, 'Boss #305 pushed upward strictly in front of #57 slag mine').toBeLessThan(bossPos.y - 5);
+
+      const directBossHitIdx = allEvents.findIndex(
+        (e) =>
+          e.type === 'hit' &&
+          e.targetId === 305 &&
+          e.tick === targetSeg.tick &&
+          e.piercedCount === 2,
+      );
+      const detIdx = allEvents.findIndex(
+        (e) =>
+          e.type === 'slag_mine_detonate' &&
+          e.deployableId === 982 &&
+          e.empowered === true &&
+          e.tick === targetSeg.tick,
+      );
+
+      expect(directBossHitIdx, 'direct blade hit on Boss #305 must land').toBeGreaterThanOrEqual(0);
+      expect(detIdx, '#57 slag mine must still detonate with remaining pierce').toBeGreaterThanOrEqual(0);
+      expect(
+        directBossHitIdx,
+        'AE-R1-1 (pierceLeft=1): direct blade hit on displaced Boss #305 MUST precede #57 slag mine detonation in spatial order',
+      ).toBeLessThan(detIdx);
+      expect(s.deployables.some((d) => d.id === 982)).toBe(false);
+    });
   });
 });
