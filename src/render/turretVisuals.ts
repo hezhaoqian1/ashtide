@@ -5327,3 +5327,441 @@ export function drawTurretMuzzleFlash(
     pendingStyleAlpha = prevPendingAlpha;
   }
 }
+
+export const FIELD_REPAIR_EMPOWER_DARK_BACK_HEX = 0x0b0e14;
+export const FIELD_REPAIR_EMPOWER_CHARGE_HEX = 0x34d399;
+export const FIELD_REPAIR_EMPOWER_ARMED_CYAN_HEX = 0x38bdf8;
+export const FIELD_REPAIR_EMPOWER_ARMED_GOLD_HEX = 0xfef08a;
+export const FIELD_REPAIR_EMPOWER_ACTIVE_AMBER_HEX = 0xfbbf24;
+export const FIELD_REPAIR_EMPOWER_SLOT_RIM_HEX = 0x8a9cb3;
+export const FIELD_REPAIR_EMPOWER_MIN_HEAL_HP = 1.5;
+export const FIELD_REPAIR_EMPOWER_PULSE_HZ = 1.5;
+
+const FIELD_REPAIR_EMPOWER_MAX_VOLLEYS = 6;
+const FIELD_REPAIR_EMPOWER_MAX_SEC = 2.0;
+const FIELD_REPAIR_EMPOWER_MAX_TICKS = 120;
+const FIELD_REPAIR_EMPOWER_TICK_RATE = 60;
+const FIELD_REPAIR_EMPOWER_MAX_COORD = 65_000;
+const FIELD_REPAIR_EMPOWER_TWO_PI = Math.PI * 2;
+
+function emitFieldRepairEmpowerRect(
+  g: GraphicsLike,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  hasClip: boolean,
+  clipMinX: number,
+  clipMaxX: number,
+  clipMinY: number,
+  clipMaxY: number,
+  color: number,
+  alpha: number,
+  styleSubmitted: boolean,
+): boolean {
+  if (!(w > 1e-4) || !(h > 1e-4)) {
+    return styleSubmitted;
+  }
+  let rx0 = x;
+  let ry0 = y;
+  let rx1 = x + w;
+  let ry1 = y + h;
+  if (hasClip) {
+    if (rx1 <= clipMinX || rx0 >= clipMaxX || ry1 <= clipMinY || ry0 >= clipMaxY) {
+      return styleSubmitted;
+    }
+    if (rx0 < clipMinX) rx0 = clipMinX;
+    if (rx1 > clipMaxX) rx1 = clipMaxX;
+    if (ry0 < clipMinY) ry0 = clipMinY;
+    if (ry1 > clipMaxY) ry1 = clipMaxY;
+    if (!(rx1 - rx0 > 1e-4) || !(ry1 - ry0 > 1e-4)) {
+      return styleSubmitted;
+    }
+  }
+  if (!styleSubmitted) {
+    g.fillStyle(color, alpha);
+  }
+  if (tryFillQuadFastBatch(g, rx0, ry0, rx1, ry0, rx1, ry1, rx0, ry1)) {
+    return true;
+  }
+  if (typeof g.fillRect === 'function') {
+    g.fillRect(rx0, ry0, rx1 - rx0, ry1 - ry0);
+    return true;
+  }
+  if (hasFastFillTriangle(g)) {
+    g.fillTriangle(rx0, ry0, rx1, ry0, rx1, ry1);
+    g.fillTriangle(rx0, ry0, rx1, ry1, rx0, ry1);
+    return true;
+  }
+  return true;
+}
+
+/**
+ * Diegetic 3-state turret tactical cue for #14 hold_fire_field_repair post-hold empower:
+ * - State 0: disabled (empowerSec unset/<=0), all 3 states inactive, or fully clipped -> 0 draws & 0 fillStyle
+ * - State 1 (Charging): emerald-cyan horizontal progress bar scaling with clamp(repairedHp / 1.5, 0, 1)
+ * - State 2 (Armed): cyan-gold lock-corner brackets + full-lit ready volley pips (1..6),
+ *   breathing <= 2.0 Hz when !reducedMotion and strictly 0 Hz static under reducedMotion
+ * - State 3 (Active): amber-gold volley pips (volleysLeft / maxVolleys) + remaining-duration progress bar
+ *
+ * Strictly zero-GC, zero strokePath, FastGraphicsBatch pure fill, 2-Pass dark backing 0x0b0e14
+ * (WCAG 1.4.11 >= 3.0:1 at actual rendered alpha), unified inside the lower-shoulder clearance pod
+ * (y in [cy + 16, cy + 32], hypot(48, 16) = 50.6px > 44.55px -> clear of #51 vents, all turret rings,
+ * low-elevation -0.16 rad barrels, tagBox, #24/#44 strips, touch cool pad, defense line, and bottom bar).
+ */
+export function drawFieldRepairEmpowerCue(
+  g: GraphicsLike,
+  cx: number,
+  cy: number,
+  empowerSec: number | undefined,
+  repairedHp: number | undefined,
+  armed: boolean | undefined,
+  ticksLeft: number | undefined,
+  volleysLeft: number | undefined,
+  maxVolleys: number | undefined,
+  timeMs: number,
+  reducedMotion: boolean,
+  clipBounds?: TurretClipBounds,
+): 0 | 1 | 2 | 3 {
+  if (
+    empowerSec === undefined ||
+    !Number.isFinite(empowerSec) ||
+    empowerSec <= 0 ||
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    (typeof g.fillRect !== 'function' && !hasFastFillTriangle(g)) ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    Math.abs(cx) > FIELD_REPAIR_EMPOWER_MAX_COORD ||
+    Math.abs(cy) > FIELD_REPAIR_EMPOWER_MAX_COORD
+  ) {
+    return 0;
+  }
+
+  let hasClip = false;
+  let cMinX = 0;
+  let cMaxX = 0;
+  let cMinY = 0;
+  let cMaxY = 0;
+  if (clipBounds !== undefined) {
+    if (
+      isInvalidTurretClipBounds(
+        clipBounds.minX,
+        clipBounds.maxX,
+        clipBounds.minY,
+        clipBounds.maxY,
+      )
+    ) {
+      return 0;
+    }
+    hasClip = true;
+    cMinX = clipBounds.minX;
+    cMaxX = clipBounds.maxX;
+    cMinY = clipBounds.minY;
+    cMaxY = clipBounds.maxY;
+  }
+
+  const safeEmpowerSec = clamp(empowerSec, 0, FIELD_REPAIR_EMPOWER_MAX_SEC);
+  const safeMaxVolleys =
+    maxVolleys !== undefined && Number.isFinite(maxVolleys) && maxVolleys >= 1
+      ? clamp(Math.floor(maxVolleys), 1, FIELD_REPAIR_EMPOWER_MAX_VOLLEYS)
+      : FIELD_REPAIR_EMPOWER_MAX_VOLLEYS;
+  const safeTicksLeft =
+    ticksLeft !== undefined && Number.isFinite(ticksLeft) && ticksLeft > 0
+      ? clamp(Math.trunc(ticksLeft), 0, FIELD_REPAIR_EMPOWER_MAX_TICKS)
+      : 0;
+  const safeVolleysLeft =
+    volleysLeft !== undefined && Number.isFinite(volleysLeft) && volleysLeft > 0
+      ? clamp(Math.trunc(volleysLeft), 0, safeMaxVolleys)
+      : 0;
+  const isActive = safeTicksLeft > 0 && safeVolleysLeft > 0;
+  const isArmed = !isActive && armed === true;
+  const safeRepairedHp =
+    !isActive &&
+    !isArmed &&
+    repairedHp !== undefined &&
+    Number.isFinite(repairedHp) &&
+    repairedHp > 0
+      ? repairedHp
+      : 0;
+
+  if (!isActive && !isArmed && !(safeRepairedHp > 0)) {
+    return 0;
+  }
+
+  // Unified lower-shoulder tactical pod beneath tagBox (standard (270,860): x=318..370, y=876..892;
+  // auto-flips to left shoulder or clamps inside clipBounds when turret approaches right boundary)
+  const pipW = 6.0;
+  const pipH = 5.0;
+  const pipStep = 8.0;
+  const podPadX = 3.0;
+  const innerPipsW = safeMaxVolleys * pipW + (safeMaxVolleys - 1) * 2.0;
+  const podW = Math.max(22.0, innerPipsW + podPadX * 2.0);
+  const podH = isActive ? 16.0 : isArmed ? 13.0 : 11.0;
+  const podY = cy + 16.0;
+  let podX = cx + 48.0;
+  if (hasClip && cx >= cMinX && cx <= cMaxX && podX + podW > cMaxX - 2.0) {
+    const leftPodX = cx - 48.0 - podW;
+    if (leftPodX >= cMinX + 2.0) {
+      podX = leftPodX;
+    } else if (cMaxX - cMinX >= podW + 4.0) {
+      podX = clamp(podX, cMinX + 2.0, cMaxX - podW - 2.0);
+    } else {
+      podX = (cMinX + cMaxX - podW) * 0.5;
+    }
+  }
+  if (
+    hasClip &&
+    (podX + podW <= cMinX + 1e-4 ||
+      podX >= cMaxX - 1e-4 ||
+      podY + podH <= cMinY + 1e-4 ||
+      podY >= cMaxY - 1e-4)
+  ) {
+    return 0;
+  }
+
+  const pipsStartX = podX + (podW - innerPipsW) * 0.5;
+  const innerBarW = podW - podPadX * 2.0;
+
+  if (!isActive && !isArmed) {
+    const chargeRatio = clamp01(safeRepairedHp / FIELD_REPAIR_EMPOWER_MIN_HEAL_HP);
+    const barX = podX + podPadX;
+    const barY = podY + 3.0;
+    const barH = 5.0;
+    const fillW = Math.max(1.5, innerBarW * chargeRatio);
+
+    // Pass 1: 0x0b0e14 dark backing strictly before foreground
+    const drewBack = emitFieldRepairEmpowerRect(
+      g, podX, podY, podW, podH, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_DARK_BACK_HEX, 0.94, false,
+    );
+    if (!drewBack) {
+      return 0;
+    }
+
+    // Pass 2: high-contrast slate hollow track rim + 100% right-cap calibration target tick (WCAG 1.4.11 > 5.4:1)
+    let rimSet = false;
+    rimSet = emitFieldRepairEmpowerRect(
+      g, barX, barY, innerBarW, 1.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_SLOT_RIM_HEX, 0.92, rimSet,
+    );
+    rimSet = emitFieldRepairEmpowerRect(
+      g, barX, barY + barH - 1.0, innerBarW, 1.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_SLOT_RIM_HEX, 0.92, rimSet,
+    );
+    emitFieldRepairEmpowerRect(
+      g, barX + innerBarW - 1.5, barY + 1.0, 1.5, barH - 2.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_SLOT_RIM_HEX, 0.92, rimSet,
+    );
+
+    // Pass 3: emerald-cyan left-to-right charging bar
+    emitFieldRepairEmpowerRect(
+      g, barX, barY + 1.0, fillW, barH - 2.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_CHARGE_HEX, 0.96, false,
+    );
+    return 1;
+  }
+
+  if (isArmed) {
+    const safeTimeSec =
+      Number.isFinite(timeMs) && Math.abs(timeMs) <= 1e12 ? timeMs * 0.001 : 0;
+    const pulse = reducedMotion
+      ? 0.5
+      : 0.5 + 0.5 * Math.sin(safeTimeSec * FIELD_REPAIR_EMPOWER_PULSE_HZ * FIELD_REPAIR_EMPOWER_TWO_PI);
+    const cyanAlpha = 0.84 + 0.16 * pulse;
+    const goldAlpha = 0.86 + 0.14 * pulse;
+    const pipY = podY + 4.0;
+
+    // Pass 1: unified 0x0b0e14 dark backing for tactical lock-bracket pod
+    const drewBack = emitFieldRepairEmpowerRect(
+      g, podX, podY, podW, podH, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_DARK_BACK_HEX, 0.94, false,
+    );
+    if (!drewBack) {
+      return 0;
+    }
+
+    // Pass 2: sky-cyan 4 corner aiming lock brackets + bottom lock rail inside pod
+    let cyanSet = false;
+    // Left-top & left-bottom L-brackets
+    cyanSet = emitFieldRepairEmpowerRect(
+      g, podX + 1.0, podY + 1.0, 1.5, 4.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_CYAN_HEX, cyanAlpha, cyanSet,
+    );
+    cyanSet = emitFieldRepairEmpowerRect(
+      g, podX + 1.0, podY + 1.0, 4.5, 1.5, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_CYAN_HEX, cyanAlpha, cyanSet,
+    );
+    cyanSet = emitFieldRepairEmpowerRect(
+      g, podX + 1.0, podY + podH - 5.0, 1.5, 4.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_CYAN_HEX, cyanAlpha, cyanSet,
+    );
+    cyanSet = emitFieldRepairEmpowerRect(
+      g, podX + 1.0, podY + podH - 2.5, 4.5, 1.5, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_CYAN_HEX, cyanAlpha, cyanSet,
+    );
+    // Right-top & right-bottom L-brackets
+    cyanSet = emitFieldRepairEmpowerRect(
+      g, podX + podW - 2.5, podY + 1.0, 1.5, 4.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_CYAN_HEX, cyanAlpha, cyanSet,
+    );
+    cyanSet = emitFieldRepairEmpowerRect(
+      g, podX + podW - 5.5, podY + 1.0, 4.5, 1.5, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_CYAN_HEX, cyanAlpha, cyanSet,
+    );
+    cyanSet = emitFieldRepairEmpowerRect(
+      g, podX + podW - 2.5, podY + podH - 5.0, 1.5, 4.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_CYAN_HEX, cyanAlpha, cyanSet,
+    );
+    cyanSet = emitFieldRepairEmpowerRect(
+      g, podX + podW - 5.5, podY + podH - 2.5, 4.5, 1.5, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_CYAN_HEX, cyanAlpha, cyanSet,
+    );
+    // Bottom cyan lock rail
+    emitFieldRepairEmpowerRect(
+      g, podX + 6.5, podY + podH - 2.0, Math.max(2.0, podW - 13.0), 1.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_CYAN_HEX, cyanAlpha, cyanSet,
+    );
+
+    // Pass 3: warm pale-gold lock corner tips + full-lit ready volley pips (1..6)
+    let goldSet = false;
+    goldSet = emitFieldRepairEmpowerRect(
+      g, podX + 1.0, podY + 1.0, 1.5, 1.5, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_GOLD_HEX, goldAlpha, goldSet,
+    );
+    goldSet = emitFieldRepairEmpowerRect(
+      g, podX + 1.0, podY + podH - 2.5, 1.5, 1.5, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_GOLD_HEX, goldAlpha, goldSet,
+    );
+    goldSet = emitFieldRepairEmpowerRect(
+      g, podX + podW - 2.5, podY + 1.0, 1.5, 1.5, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_GOLD_HEX, goldAlpha, goldSet,
+    );
+    goldSet = emitFieldRepairEmpowerRect(
+      g, podX + podW - 2.5, podY + podH - 2.5, 1.5, 1.5, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_GOLD_HEX, goldAlpha, goldSet,
+    );
+    for (let i = 0; i < safeMaxVolleys; i += 1) {
+      goldSet = emitFieldRepairEmpowerRect(
+        g, pipsStartX + i * pipStep, pipY, pipW, pipH, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+        FIELD_REPAIR_EMPOWER_ARMED_GOLD_HEX, goldAlpha, goldSet,
+      );
+    }
+    return 2;
+  }
+
+  // State 3 (Active): amber-gold volley pips + compact remaining-duration progress bar
+  const totalTicks = Math.max(1, safeEmpowerSec * FIELD_REPAIR_EMPOWER_TICK_RATE);
+  const durationRatio = clamp01(safeTicksLeft / totalTicks);
+  const podBarFillW = Math.max(1.5, innerBarW * durationRatio);
+  const pipY = podY + 3.0;
+  const podBarY = podY + 10.5;
+  const podBarH = 3.0;
+
+  // Pass 1: unified 0x0b0e14 dark backing for tactical pip/duration pod
+  const drewBack = emitFieldRepairEmpowerRect(
+    g, podX, podY, podW, podH, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+    FIELD_REPAIR_EMPOWER_DARK_BACK_HEX, 0.94, false,
+  );
+  if (!drewBack) {
+    return 0;
+  }
+
+  // Pass 2: high-contrast hollow slate rim frames around spent volley slots (zero dark-after-bright, WCAG >= 5.4:1)
+  if (safeVolleysLeft < safeMaxVolleys) {
+    let rimSet = false;
+    for (let i = safeVolleysLeft; i < safeMaxVolleys; i += 1) {
+      const sx = pipsStartX + i * pipStep;
+      rimSet = emitFieldRepairEmpowerRect(
+        g, sx, pipY, pipW, 1.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+        FIELD_REPAIR_EMPOWER_SLOT_RIM_HEX, 0.92, rimSet,
+      );
+      rimSet = emitFieldRepairEmpowerRect(
+        g, sx, pipY + pipH - 1.0, pipW, 1.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+        FIELD_REPAIR_EMPOWER_SLOT_RIM_HEX, 0.92, rimSet,
+      );
+      rimSet = emitFieldRepairEmpowerRect(
+        g, sx, pipY + 1.0, 1.0, pipH - 2.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+        FIELD_REPAIR_EMPOWER_SLOT_RIM_HEX, 0.92, rimSet,
+      );
+      rimSet = emitFieldRepairEmpowerRect(
+        g, sx + pipW - 1.0, pipY + 1.0, 1.0, pipH - 2.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+        FIELD_REPAIR_EMPOWER_SLOT_RIM_HEX, 0.92, rimSet,
+      );
+    }
+  }
+
+  // Pass 3: amber-gold lit volley pips and remaining-duration progress bar
+  let amberSet = false;
+  for (let i = 0; i < safeVolleysLeft; i += 1) {
+    amberSet = emitFieldRepairEmpowerRect(
+      g, pipsStartX + i * pipStep, pipY, pipW, pipH, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ACTIVE_AMBER_HEX, 0.96, amberSet,
+    );
+  }
+  emitFieldRepairEmpowerRect(
+    g, podX + podPadX, podBarY, podBarFillW, podBarH, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+    FIELD_REPAIR_EMPOWER_ACTIVE_AMBER_HEX, 0.96, amberSet,
+  );
+
+  // Pass 4: pale-gold gleams on lit pips + leading edge of duration bar
+  let goldSet = false;
+  for (let i = 0; i < safeVolleysLeft; i += 1) {
+    goldSet = emitFieldRepairEmpowerRect(
+      g, pipsStartX + i * pipStep + 1.0, pipY, pipW - 2.0, 1.5, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      FIELD_REPAIR_EMPOWER_ARMED_GOLD_HEX, 0.98, goldSet,
+    );
+  }
+  const tipW = Math.min(2.0, podBarFillW);
+  emitFieldRepairEmpowerRect(
+    g, podX + podPadX + Math.max(0, podBarFillW - tipW), podBarY, tipW, podBarH, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+    FIELD_REPAIR_EMPOWER_ARMED_GOLD_HEX, 0.98, goldSet,
+  );
+  return 3;
+}
+
+export interface FieldRepairEmpowerCardModsLike {
+  readonly fieldRepairPostHoldEmpowerSec?: number;
+  readonly fieldRepairCurrentHoldRepairedHp?: number;
+  readonly fieldRepairRepairedDuringCurrentHold?: boolean;
+  readonly fieldRepairPostHoldEmpowerTicksLeft?: number;
+  readonly fieldRepairPostHoldVolleysLeft?: number;
+  readonly fieldRepairPostHoldMaxVolleys?: number;
+}
+
+/**
+ * Zero-GC scene adapter that reads #14 post-hold empower fields inside the `game-render` chunk,
+ * early-exiting immediately with 0 draws when unset or inactive.
+ */
+export function drawTurretFieldRepairEmpowerCue(
+  g: GraphicsLike,
+  cx: number,
+  cy: number,
+  cardMods: FieldRepairEmpowerCardModsLike | null | undefined,
+  timeMs: number,
+  reducedMotion: boolean,
+  clipBounds?: TurretClipBounds,
+): 0 | 1 | 2 | 3 {
+  if (!cardMods) {
+    return 0;
+  }
+  const sec = cardMods.fieldRepairPostHoldEmpowerSec;
+  if (sec === undefined || !(sec > 0)) {
+    return 0;
+  }
+  return drawFieldRepairEmpowerCue(
+    g,
+    cx,
+    cy,
+    sec,
+    cardMods.fieldRepairCurrentHoldRepairedHp,
+    cardMods.fieldRepairRepairedDuringCurrentHold,
+    cardMods.fieldRepairPostHoldEmpowerTicksLeft,
+    cardMods.fieldRepairPostHoldVolleysLeft,
+    cardMods.fieldRepairPostHoldMaxVolleys,
+    timeMs,
+    reducedMotion,
+    clipBounds,
+  );
+}
