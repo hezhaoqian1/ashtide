@@ -1087,17 +1087,40 @@ describe('Core Slice AU — Suite 4: @tide-sys R83-3 [P1] #07 x #14 joint burst 
     const exp14 =
       (100 * 1.28 * ARMOR_MITIGATION_SCALE) /
       (ARMOR_MITIGATION_SCALE + 50 * (1 - 0.15));
+    const expJointDmg = Math.min(1.65, COLD_BORE_LIVE_EFF.coldDamageMultiplier * 1.28);
+    const expJointShred = Math.min(0.4, COLD_BORE_LIVE_EFF.coldArmorShredBonus + 0.15);
     const expJoint =
-      (100 * 1.65 * ARMOR_MITIGATION_SCALE) /
-      (ARMOR_MITIGATION_SCALE + 50 * (1 - 0.4));
+      (100 * expJointDmg * ARMOR_MITIGATION_SCALE) /
+      (ARMOR_MITIGATION_SCALE + 50 * (1 - expJointShred));
 
     expect(5_000 - t07.hp, 'solo #07 stays 100% untouched').toBeCloseTo(exp07, 3);
     expect(5_000 - t14.hp, 'solo #14 stays 100% untouched').toBeCloseTo(exp14, 3);
-    expect(5_000 - tJoint.hp, 'joint #07 + #14 caps at 1.65x dmg & +0.40 shred').toBeCloseTo(expJoint, 3);
+    expect(5_000 - tJoint.hp, 'joint #07 + #14 respects <=1.65x dmg & <=+0.40 shred cap').toBeCloseTo(expJoint, 3);
+
+    // 1b. Synthetic high-cold #07 (1.49x dmg, +0.28 shred) guarantees exact 1.65x & +0.40 cap binding regardless of live #07 tuning
+    const coldHighCap = makeColdBoreCard('au-cold-high-cap', {
+      coldDamageMultiplier: 1.49,
+      coldShieldDamageMultiplier: 1.45,
+      coldArmorShredBonus: 0.28,
+    });
+    const sJointCap = createArenaState(
+      83305,
+      'ashlance',
+      [coldHighCap, emp14],
+      { damage: 100, projectileCount: 1, projectileSpeed: 40_000, pierce: 0, heatPerShot: 0, coolRate: 0 },
+      { maxHp: 100, hp: 70, baseArmorShred: 0 },
+    );
+    const capPool = [...FULL_POOL, coldHighCap, emp14];
+    expect(applyUpgradeCard(sJointCap, coldHighCap.id, capPool)).toBe(true);
+    expect(applyUpgradeCard(sJointCap, emp14.id, capPool)).toBe(true);
+    sJointCap.cardMods.fieldRepairPostHoldEmpowerTicksLeft = 90;
+    const tJointCap = injectAsher(sJointCap, { x: TURRET_X, y: roadDistToY(240), hp: 5_000, maxHp: 5_000, armor: 50, hardness: 0.5 });
+    fireOneShot(sJointCap);
+    const expSynthCap = (100 * 1.65 * ARMOR_MITIGATION_SCALE) / (ARMOR_MITIGATION_SCALE + 50 * (1 - 0.4));
+    expect(5_000 - tJointCap.hp, 'synthetic high #07 + #14 binds exact 1.65x dmg & +0.40 shred cap').toBeCloseTo(expSynthCap, 3);
 
     // 2. Shielded target (0 armor, 0 shieldDR -> raw shield damage reveals exact total shield multiplier):
-    //    solo #07 = coldDmg * coldShield (1.49 * 1.45 = 2.1605x)
-    //    joint #07 + #14 MUST NOT blow up to 2.7654x or 1.65 * 1.45 = 2.3925x, AND MUST NOT nerf solo #07!
+    //    solo #07 = coldDmg * coldShield; joint #07 + #14 MUST stay <= max(1.70, soloColdTotalShieldMult) AND never nerf solo #07!
     const sSh07 = makePair(83302, ['chassis-cold-bore-chamber']);
     const sShJoint = makePair(83302, ['chassis-cold-bore-chamber', emp14.id]);
     sShJoint.cardMods.fieldRepairPostHoldEmpowerTicksLeft = 90;
@@ -1111,6 +1134,7 @@ describe('Core Slice AU — Suite 4: @tide-sys R83-3 [P1] #07 x #14 joint burst 
     const jointShieldDmg = 5_000 - shJoint.shield;
     const expectedSoloShieldMult =
       COLD_BORE_LIVE_EFF.coldDamageMultiplier * (COLD_BORE_LIVE_EFF.coldShieldDamageMultiplier ?? 1);
+    const expectedJointShieldCap = Math.max(MAX_JOINT_CARD_SHIELD_DAMAGE_MULT, expectedSoloShieldMult);
     expect(soloShieldDmg).toBeCloseTo(100 * expectedSoloShieldMult, 3);
     expect(
       jointShieldDmg,
@@ -1118,8 +1142,25 @@ describe('Core Slice AU — Suite 4: @tide-sys R83-3 [P1] #07 x #14 joint burst 
     ).toBeGreaterThanOrEqual(soloShieldDmg - 1e-6);
     expect(
       jointShieldDmg,
-      'joint #07 + #14 must NOT produce un-capped 1.65 * 1.45 = 2.3925x shield nuke',
-    ).toBeLessThan(100 * 1.65 * (COLD_BORE_LIVE_EFF.coldShieldDamageMultiplier ?? 1) - 10);
+      'joint #07 + #14 must stay within <= max(1.70, soloShieldMult) cap',
+    ).toBeLessThanOrEqual(100 * expectedJointShieldCap + 1e-6);
+
+    const sShCap = createArenaState(
+      83306,
+      'ashlance',
+      [coldHighCap, emp14],
+      { damage: 100, projectileCount: 1, projectileSpeed: 40_000, pierce: 0, heatPerShot: 0, coolRate: 0 },
+      { maxHp: 100, hp: 70, baseArmorShred: 0 },
+    );
+    expect(applyUpgradeCard(sShCap, coldHighCap.id, capPool)).toBe(true);
+    expect(applyUpgradeCard(sShCap, emp14.id, capPool)).toBe(true);
+    sShCap.cardMods.fieldRepairPostHoldEmpowerTicksLeft = 90;
+    const shCap = injectAsher(sShCap, { x: TURRET_X, y: roadDistToY(240), hp: 5_000, maxHp: 5_000, shield: 5_000, maxShield: 5_000, armor: 0, shieldDamageReduction: 0 });
+    fireOneShot(sShCap);
+    expect(
+      5_000 - shCap.shield,
+      'synthetic high #07 + #14 must NOT produce un-capped 1.65 * 1.45 = 2.3925x shield nuke',
+    ).toBeLessThan(100 * 1.65 * 1.45 - 10);
 
     // 3. Isolated shield-only #07 (coldDmg=1.0, coldShield=1.45) + #14 (1.28) caps at exact MAX_JOINT_CARD_SHIELD_DAMAGE_MULT (1.70x)!
     const coldShieldOnly = makeColdBoreCard('au-cold-shield-only', {
