@@ -580,19 +580,23 @@ export interface CardModifiers {
   fieldRepairPostHoldDamageMult?: number;
   /** Optional post-hold empower additive armor shred bonus (clamped to [0, 0.25], unset/<=0 means disabled) for #14 hold_fire_field_repair. */
   fieldRepairPostHoldArmorShredBonus?: number;
+  /** Optional cap on empowered main-turret volleys per #14 post-hold activation (integer in [1, 6], only set when postHoldEmpowerSec > 0; conditionally hashed when > 0). */
+  fieldRepairPostHoldMaxVolleys?: number;
   /** Transient per-hold flag set true ONLY when #14 hold_fire_field_repair heals >= 1.5 HP (or barrier via #51) during voluntary ready-to-fire hold pause while empower is enabled (conditionally hashed when true). */
   fieldRepairRepairedDuringCurrentHold?: boolean;
-  /** Remaining combat ticks of active #14 post-hold empower burst (in [1, 120] while active, cleared to undefined on expiry/overheat/tide reset; conditionally hashed when > 0). */
+  /** Remaining combat ticks of active #14 post-hold empower burst (in [1, 120] while active, cleared to undefined on expiry/depletion/overheat/tide reset; conditionally hashed when > 0). */
   fieldRepairPostHoldEmpowerTicksLeft?: number;
+  /** Remaining empowered main-turret volleys in the current #14 post-hold activation (integer in [1, 6] while active, cleared to undefined on expiry/depletion/overheat/tide reset; conditionally hashed when > 0). */
+  fieldRepairPostHoldVolleysLeft?: number;
   /** Transient voluntary ready-to-fire hold ticks for #14 post-hold empower gating (only set when > 0 and empower enabled; cleared on fire/cooldown/overheat/break/tide reset; conditionally hashed when > 0). */
   fieldRepairPostHoldReadyTicks?: number;
   /** Transient cumulative hull/barrier HP repaired during the current voluntary ready-to-fire hold past holdDelaySec (only set when > 0 and empower enabled; arms empower at >= 1.5 HP; conditionally hashed when > 0). */
   fieldRepairCurrentHoldRepairedHp?: number;
   enemyHpMultiplier: number;
   incomingDamageMultiplier: number;
-  /** Optional non-overheated turret heat refunded per kill for #20 mutual_fragility_pact (clamped to [0, 6], unset/<=0 means disabled; capped at <= 8 heat/sec, never unlocks overheat; conditionally hashed when > 0). */
+  /** Optional non-overheated turret heat refunded per kill for #20 mutual_fragility_pact (clamped to [0, 1.0], unset/<=0 means disabled; capped at <= 1.0 heat/sec, never unlocks overheat, skipped when #02 is active, blocked in #22/#26 Redline; conditionally hashed when > 0). */
   mutualFragilityKillHeatRefund?: number;
-  /** Sliding token-bucket heat refund used by #20 mutual_fragility_pact (decays by 8/60 per tick, cleared to undefined when <= 0 or on tide/phase reset; conditionally hashed when > 0). */
+  /** Sliding token-bucket heat refund used by #20 mutual_fragility_pact (decays by 1.0/60 per tick, cleared to undefined when <= 0 or on tide/phase reset; conditionally hashed when > 0). */
   mutualFragilityHeatRefundBudgetUsed?: number;
   hasAlternatingPolarity: boolean;
   oddDamageMult: number;

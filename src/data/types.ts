@@ -347,6 +347,8 @@ export type CardEffect =
       readonly postHoldDamageMultiplier?: number;
       /** Optional additive armor shred bonus during the post-hold empower window (clamped to [0, 0.25], default 0). */
       readonly postHoldArmorShredBonus?: number;
+      /** Optional maximum empowered main-turret volleys per post-hold activation (integer clamped to [1, 6], defaults to 6 whenever postHoldEmpowerSec > 0). */
+      readonly postHoldMaxVolleys?: number;
     }
   | {
       readonly kind: 'hit_triggered_counter_salvo';
@@ -421,7 +423,7 @@ export type CardEffect =
       readonly incomingDamageMultiplier: number;
       /** Global Ashling movement speed multiplier (> 1 raises pace). */
       readonly enemySpeedMultiplier: number;
-      /** Optional non-overheated turret heat refunded per enemy kill (clamped to [0, 6], default 0 = disabled; capped at <= 8 heat/sec, NEVER unlocks or cuts overheat). */
+      /** Optional non-overheated turret heat refunded per enemy kill (clamped to [0, 1.0], default 0 = disabled; capped at <= 1.0 heat/sec, NEVER unlocks or cuts overheat, skipped when #02 kill_heat_vent is active, blocked in #22/#26 Redline). */
       readonly killHeatRefund?: number;
     };
 

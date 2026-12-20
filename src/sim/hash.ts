@@ -724,6 +724,26 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, 0x46525037);
     h = hashFloat64(h, cm.fieldRepairCurrentHoldRepairedHp);
   }
+  if (
+    cm.fieldRepairPostHoldMaxVolleys !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldMaxVolleys)
+  ) {
+    const maxVolleys = Math.trunc(cm.fieldRepairPostHoldMaxVolleys);
+    if (maxVolleys > 0) {
+      h = hashInt32(h, 0x46525038);
+      h = hashInt32(h, maxVolleys);
+    }
+  }
+  if (
+    cm.fieldRepairPostHoldVolleysLeft !== undefined &&
+    Number.isFinite(cm.fieldRepairPostHoldVolleysLeft)
+  ) {
+    const volleysLeft = Math.trunc(cm.fieldRepairPostHoldVolleysLeft);
+    if (volleysLeft > 0) {
+      h = hashInt32(h, 0x46525039);
+      h = hashInt32(h, volleysLeft);
+    }
+  }
   h = hashFloat64(h, cm.enemyHpMultiplier);
   h = hashFloat64(h, cm.incomingDamageMultiplier);
   if (
