@@ -2811,6 +2811,31 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               );
             }
           }
+          // [Commit 7D / R80-1] Reload-cooldown feathering monitor: engine.ts:8575-8657 counts fireCooldownTicks>0 toward holdDelaySec & arms empower on 1-tick >0 heal
+          const t0Mult14 = THROTTLE_TIERS[0]?.fireRateMult ?? 0.65;
+          const t1Mult14 = THROTTLE_TIERS[1]?.fireRateMult ?? 1;
+          const excl14 = new Set<string>(
+            Array.isArray(card.draftPolicy?.excludedTurrets) ? card.draftPolicy.excludedTurrets : [],
+          );
+          const elig14 = bundle.turrets.filter((t) => !excl14.has(t.id));
+          const featherable14: string[] = [];
+          for (const t of elig14) {
+            if (!isFiniteNum(t.stats.fireRate) || t.stats.fireRate <= 0) continue;
+            const t0Interval = 1 / (t.stats.fireRate * t0Mult14);
+            const t1Interval = 1 / (t.stats.fireRate * t1Mult14);
+            if (t0Interval > eff.holdDelaySec + 1e-6) {
+              featherable14.push(
+                t1Interval > eff.holdDelaySec + 1e-6
+                  ? `${t.id}(T0=${t0Interval.toFixed(2)}s,T1=${t1Interval.toFixed(2)}s)`
+                  : `${t.id}(T0=${t0Interval.toFixed(2)}s)`,
+              );
+            }
+          }
+          if (featherable14.length > 0) {
+            warnings.push(
+              `card[${card.id}][hold_fire_field_repair]: reload-cooldown feathering exploit (${featherable14.length}/${elig14.length} turrets have reload > holdDelaySec=${eff.holdDelaySec.toFixed(2)}s: [${featherable14.join(', ')}]; engine.ts:8575-8657 counts fireCooldownTicks>0 toward hold)`,
+            );
+          }
         }
       }
       if (
@@ -12440,61 +12465,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     // [Commit 7B / #705 Core Slice AJ & #706 Core Slice AM Sync]
     // - R76-4 resolved (#705 AJ): #29 guardrail_bankshot_ricochet preserves cumulative totalPiercedCount across wall bounce, restoring #29 <-> #28/#31 synergy.
     // - R77-1 resolved (#706 AM): #33 isLinearTerminal now runs BEFORE #12 farPierceBonus follow-through, making #12 + #33 a positive synergy.
-
-    // [Commit 7B / R78-1] Cross-card #40 shatter_breach_charge shrapnelDepth>=2 (cardsExpansion.ts:12812-12828) silently swallowing expansion-proc shield breaks
-    for (const breachCard of combinedCards) {
-      if (
-        breachCard === null ||
-        typeof breachCard !== 'object' ||
-        breachCard.draftPolicy === null ||
-        typeof breachCard.draftPolicy !== 'object' ||
-        !Array.isArray(breachCard.ruleHook?.effects) ||
-        !breachCard.ruleHook.effects.some(
-          (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'shatter_breach_charge',
-        )
-      ) {
-        continue;
-      }
-      const breachExcl = new Set<string>(
-        Array.isArray(breachCard.draftPolicy.excludedTurrets) ? breachCard.draftPolicy.excludedTurrets : [],
-      );
-      const suppressedSources: string[] = [];
-      for (const other of combinedCards) {
-        if (
-          other === null ||
-          typeof other !== 'object' ||
-          other.id === breachCard.id ||
-          other.draftPolicy === null ||
-          typeof other.draftPolicy !== 'object' ||
-          !Array.isArray(other.ruleHook?.effects) ||
-          !canCoDraft(breachCard, other)
-        ) {
-          continue;
-        }
-        const isDepth2ProcBreaker = other.ruleHook.effects.some((e) => {
-          if (e === null || typeof e !== 'object') return false;
-          const k = (e as unknown as Record<string, unknown>).kind;
-          return (
-            k === 'shred_resonance_arc' ||
-            k === 'overkill_concussion_blast' ||
-            k === 'shoulder_autocannon_pair' ||
-            k === 'thermal_sink_tower_deploy'
-          );
-        });
-        if (!isDepth2ProcBreaker) continue;
-        const otherExcl = new Set<string>(
-          Array.isArray(other.draftPolicy.excludedTurrets) ? other.draftPolicy.excludedTurrets : [],
-        );
-        if (bundle.turrets.some((t) => !breachExcl.has(t.id) && !otherExcl.has(t.id))) {
-          suppressedSources.push(other.id);
-        }
-      }
-      if (suppressedSources.length > 0) {
-        warnings.push(
-          `cross-card shatter-breach-shrapnel-depth: ${breachCard.id} shrapnelDepth>=2 guard (cardsExpansion.ts:12812-12828) silently drops shatter cones on expansion-proc shield breaks from co-draftable [${suppressedSources.join(', ')}] while charging shield efficiency tax`,
-        );
-      }
-    }
+    // [Commit 7D / #714 Core Slice AP@670c43b2 Sync]
+    // - R78-1 resolved (#714 AP): #40 shatter_breach_charge now guards recursion via damageSource==='shatter_breach_cone' (cardsExpansion.ts:12825) instead of shrapnelDepth>=2.
+    // - R78-3 tidereel portion resolved (#714 AP): canReturningBladeTriggerTerminal (engine.ts:9700-9718,11081,11369,11579) caps single-blade terminal executions.
+    // - R78-4 resolved (#714 AP): syncSlagPlateBarrierCapExpansion (cardsExpansion.ts:2637,2833,12152,13989-14043,14059; upgrades.ts:2470,2854) makes #51 + maxHpMultiplier<1 strictly commutative.
 
     // [Commit 7B / R78-2] Cross-card #44 capacitor_five_hit_strike wiping #19 split-harvest crit payoff & #21 4-shot<5-hit window mismatch
     for (const capCard of combinedCards) {
@@ -12554,7 +12528,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       }
     }
 
-    // [Commit 7B / R78-3] Cross-card #33 terminal_pierce_execution + #28 skewer_rupture_ramp dual-regime failure (n=3 1.72x-1.86x stat-crush + tidereel double terminal crit vs n=6 pierce cap collapse)
+    // [Commit 7B / R78-3 -> Commit 7D / #714 AP Sync] Cross-card #33 terminal_pierce_execution + #28 skewer_rupture_ramp dual-regime failure (n=3 1.72x-1.86x stat-crush vs n=6 pierce cap collapse; tidereel double terminal closed in #714 AP)
     for (const termCard of combinedCards) {
       if (
         termCard === null ||
@@ -12605,67 +12579,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           .map((t) => t.id);
         if (sharedTurrets.length > 0) {
           warnings.push(
-            `cross-card terminal-execution+skewer-rupture: ${termCard.id} + ${skewCard.id} causes n=3 stat-crush (1.72x-1.86x + tidereel double terminal crit) while maxStartingPierceLeft=${termEff.maxStartingPierceLeft} collapses n=6 pierce scaling on [${sharedTurrets.join(', ')}]`,
+            `cross-card terminal-execution+skewer-rupture: ${termCard.id} + ${skewCard.id} causes n=3 stat-crush (1.72x-1.86x) while maxStartingPierceLeft=${termEff.maxStartingPierceLeft} collapses n=6 pierce scaling on [${sharedTurrets.join(', ')}]`,
           );
         }
-      }
-    }
-
-    // [Commit 7B / R78-4] Cross-card #51 slag_plate_converter pre-shrink ventBarrierMax freeze when co-drafted before maxHpMultiplier < 1 cards (#13/#53)
-    for (const slagCard of combinedCards) {
-      if (
-        slagCard === null ||
-        typeof slagCard !== 'object' ||
-        slagCard.draftPolicy === null ||
-        typeof slagCard.draftPolicy !== 'object' ||
-        !Array.isArray(slagCard.ruleHook?.effects)
-      ) {
-        continue;
-      }
-      const slagEff = slagCard.ruleHook.effects.find(
-        (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'slag_plate_converter',
-      ) as unknown as Record<string, unknown> | undefined;
-      if (!slagEff || !isFiniteNum(slagEff.barrierCapMaxHpRatio) || slagEff.barrierCapMaxHpRatio <= 0) continue;
-      const slagExcl = new Set<string>(
-        Array.isArray(slagCard.draftPolicy.excludedTurrets) ? slagCard.draftPolicy.excludedTurrets : [],
-      );
-      const shrinkPartners: string[] = [];
-      let combinedShrinkMult = 1;
-      for (const other of combinedCards) {
-        if (
-          other === null ||
-          typeof other !== 'object' ||
-          other.id === slagCard.id ||
-          other.draftPolicy === null ||
-          typeof other.draftPolicy !== 'object' ||
-          !Array.isArray(other.ruleHook?.effects) ||
-          !canCoDraft(slagCard, other)
-        ) {
-          continue;
-        }
-        const otherExcl = new Set<string>(
-          Array.isArray(other.draftPolicy.excludedTurrets) ? other.draftPolicy.excludedTurrets : [],
-        );
-        if (!bundle.turrets.some((t) => !slagExcl.has(t.id) && !otherExcl.has(t.id))) continue;
-        let cardShrink = 1;
-        for (const e of other.ruleHook.effects) {
-          if (e !== null && typeof e === 'object') {
-            const mh = (e as unknown as Record<string, unknown>).maxHpMultiplier;
-            if (isFiniteNum(mh) && mh > 0 && mh < 1) {
-              cardShrink *= mh;
-            }
-          }
-        }
-        if (cardShrink < 1 - 1e-9) {
-          shrinkPartners.push(`${other.id}(${(cardShrink * 100).toFixed(0)}%)`);
-          combinedShrinkMult *= cardShrink;
-        }
-      }
-      if (shrinkPartners.length > 0 && combinedShrinkMult > 0) {
-        const worstOvershootPct = ((1 / combinedShrinkMult) - 1) * 100;
-        warnings.push(
-          `cross-card slag-plate-maxhp-order-desync: drafting ${slagCard.id} before maxHp-shrinking [${shrinkPartners.join(', ')}] freezes cm.ventBarrierMax at pre-shrink cap (+${worstOvershootPct.toFixed(1)}% max phantom HUD cap, cardsExpansion.ts:2827-2829,14027-14031)`,
-        );
       }
     }
 
@@ -12818,7 +12734,181 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       }
     }
 
-    // [Commit 6X / R75-4 -> Commit 7B / #705 AJ Sync + R78-1..3] Generalized cardVisualMeta.synergyPartnerIds anti-synergy trap recommendation guard
+    // [Commit 7D / R80-2] Cross-card active #14 hold_fire_field_repair post-hold empower surviving enterTurretOverheat (engine.ts:2429-2432) past shortened lock
+    for (const hrCard of combinedCards) {
+      if (
+        hrCard === null ||
+        typeof hrCard !== 'object' ||
+        hrCard.draftPolicy === null ||
+        typeof hrCard.draftPolicy !== 'object' ||
+        !Array.isArray(hrCard.ruleHook?.effects)
+      ) {
+        continue;
+      }
+      const hrEff = hrCard.ruleHook.effects.find(
+        (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'hold_fire_field_repair',
+      ) as unknown as Record<string, unknown> | undefined;
+      if (!hrEff) continue;
+      const empSec802 = isFiniteNum(hrEff.postHoldEmpowerSec) ? hrEff.postHoldEmpowerSec : 0;
+      const empDmg802 = isFiniteNum(hrEff.postHoldDamageMultiplier) ? hrEff.postHoldDamageMultiplier : 1;
+      const empShred802 = isFiniteNum(hrEff.postHoldArmorShredBonus) ? hrEff.postHoldArmorShredBonus : 0;
+      if (!(empSec802 > 0 && (empDmg802 > 1 + 1e-9 || empShred802 > 1e-9))) continue;
+      const hrExcl = new Set<string>(
+        Array.isArray(hrCard.draftPolicy.excludedTurrets) ? hrCard.draftPolicy.excludedTurrets : [],
+      );
+      const lockCutPartners: string[] = [];
+      for (const other of combinedCards) {
+        if (
+          other === null ||
+          typeof other !== 'object' ||
+          other.id === hrCard.id ||
+          other.draftPolicy === null ||
+          typeof other.draftPolicy !== 'object' ||
+          !Array.isArray(other.ruleHook?.effects) ||
+          !canCoDraft(hrCard, other)
+        ) {
+          continue;
+        }
+        const cutsOverheatLock = other.ruleHook.effects.some((e) => {
+          if (e === null || typeof e !== 'object') return false;
+          const rec = e as unknown as Record<string, unknown>;
+          return (
+            (rec.kind === 'kill_heat_vent' && isFiniteNum(rec.overheatLockCutSec) && rec.overheatLockCutSec > 0) ||
+            rec.kind === 'furnace_overpressure_chamber' ||
+            rec.kind === 'thermal_shield_capacitor'
+          );
+        });
+        if (!cutsOverheatLock) continue;
+        const otherExcl = new Set<string>(
+          Array.isArray(other.draftPolicy.excludedTurrets) ? other.draftPolicy.excludedTurrets : [],
+        );
+        if (bundle.turrets.some((t) => !hrExcl.has(t.id) && !otherExcl.has(t.id))) {
+          lockCutPartners.push(other.id);
+        }
+      }
+      if (lockCutPartners.length > 0) {
+        warnings.push(
+          `cross-card hold-fire-empower+overheat-lock-cut: ${hrCard.id} active empower (${empSec802.toFixed(2)}s) survives enterTurretOverheat (engine.ts:2429-2432) past shortened lock on co-draftable [${lockCutPartners.join(', ')}]`,
+        );
+      }
+    }
+
+    // [Commit 7D / R80-3] Cross-card #10 corpse_shrapnel_burst silently swallowed by shrapnelDepth=2 sources (#35/#36/#55 -> engine.ts:4812,9664; cardsExpansion.ts:4444-4456,7375-7387)
+    for (const shrapCard of combinedCards) {
+      if (
+        shrapCard === null ||
+        typeof shrapCard !== 'object' ||
+        shrapCard.draftPolicy === null ||
+        typeof shrapCard.draftPolicy !== 'object' ||
+        !Array.isArray(shrapCard.ruleHook?.effects) ||
+        !shrapCard.ruleHook.effects.some(
+          (e) => e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'corpse_shrapnel_burst',
+        )
+      ) {
+        continue;
+      }
+      const shrapExcl = new Set<string>(
+        Array.isArray(shrapCard.draftPolicy.excludedTurrets) ? shrapCard.draftPolicy.excludedTurrets : [],
+      );
+      const swallowPartners: string[] = [];
+      for (const other of combinedCards) {
+        if (
+          other === null ||
+          typeof other !== 'object' ||
+          other.id === shrapCard.id ||
+          other.draftPolicy === null ||
+          typeof other.draftPolicy !== 'object' ||
+          !Array.isArray(other.ruleHook?.effects) ||
+          !canCoDraft(shrapCard, other)
+        ) {
+          continue;
+        }
+        const passesDepth2 = other.ruleHook.effects.some((e) => {
+          if (e === null || typeof e !== 'object') return false;
+          const k = (e as unknown as Record<string, unknown>).kind;
+          return k === 'overkill_concussion_blast' || k === 'ember_detonator_charges' || k === 'shoulder_autocannon_pair';
+        });
+        if (!passesDepth2) continue;
+        const otherExcl = new Set<string>(
+          Array.isArray(other.draftPolicy.excludedTurrets) ? other.draftPolicy.excludedTurrets : [],
+        );
+        if (bundle.turrets.some((t) => !shrapExcl.has(t.id) && !otherExcl.has(t.id))) {
+          swallowPartners.push(other.id);
+        }
+      }
+      if (swallowPartners.length > 0) {
+        warnings.push(
+          `cross-card shrapnel-depth-swallow: ${shrapCard.id} corpse shrapnel (engine.ts:4812 shrapnelDepth<2) is 100% swallowed on kills by co-draftable shrapnelDepth=2 sources [${swallowPartners.join(', ')}] (cardsExpansion.ts:4444-4456,7375-7387; engine.ts:9664)`,
+        );
+      }
+    }
+
+    // [Commit 7D / R80-4] Cross-card active #12 farPierceBonus>=1 + linear multi-pierce amplifiers (#32/#28/#30) far-range queue amplification
+    for (const lrCard of combinedCards) {
+      if (
+        lrCard === null ||
+        typeof lrCard !== 'object' ||
+        lrCard.draftPolicy === null ||
+        typeof lrCard.draftPolicy !== 'object' ||
+        !Array.isArray(lrCard.ruleHook?.effects)
+      ) {
+        continue;
+      }
+      let farBonus804 = 0;
+      for (const e of lrCard.ruleHook.effects) {
+        if (e !== null && typeof e === 'object' && (e as unknown as Record<string, unknown>).kind === 'long_range_acceleration') {
+          const rb = (e as unknown as Record<string, unknown>).farPierceBonus;
+          if (typeof rb === 'number' && Number.isFinite(rb) && Math.floor(rb) >= 1) {
+            farBonus804 += Math.floor(rb);
+          }
+        }
+      }
+      if (farBonus804 < 1) continue;
+      const lrExcl804 = new Set<string>(
+        Array.isArray(lrCard.draftPolicy.excludedTurrets) ? lrCard.draftPolicy.excludedTurrets : [],
+      );
+      const ampPartners: string[] = [];
+      for (const other of combinedCards) {
+        if (
+          other === null ||
+          typeof other !== 'object' ||
+          other.id === lrCard.id ||
+          other.draftPolicy === null ||
+          typeof other.draftPolicy !== 'object' ||
+          !Array.isArray(other.ruleHook?.effects) ||
+          !canCoDraft(lrCard, other)
+        ) {
+          continue;
+        }
+        const isLinearPierceAmp = other.ruleHook.effects.some((e) => {
+          if (e === null || typeof e !== 'object') return false;
+          const k = (e as unknown as Record<string, unknown>).kind;
+          return k === 'choke_bore_sabot' || k === 'skewer_rupture_ramp' || k === 'vacuum_slipstream_lane';
+        });
+        if (!isLinearPierceAmp) continue;
+        const otherExcl = new Set<string>(
+          Array.isArray(other.draftPolicy.excludedTurrets) ? other.draftPolicy.excludedTurrets : [],
+        );
+        if (
+          bundle.turrets.some(
+            (t) =>
+              t.delivery !== 'delayed_mortar' &&
+              t.delivery !== 'returning_blade' &&
+              !lrExcl804.has(t.id) &&
+              !otherExcl.has(t.id),
+          )
+        ) {
+          ampPartners.push(other.id);
+        }
+      }
+      if (ampPartners.length > 0) {
+        warnings.push(
+          `cross-card sniper-far-pierce+linear-pierce-amp: ${lrCard.id} farPierceBonus (+${farBonus804}) multiplies linear far-range multi-target DPS with co-draftable [${ampPartners.join(', ')}] (60Hz 5-7 target line: ashrain #32+#12=3.02x, ashlance #28+#12=2.37x / #30+#12=1.93x)`,
+        );
+      }
+    }
+
+    // [Commit 6X / R75-4 -> Commit 7D / #714 AP Sync + R80-3] Generalized cardVisualMeta.synergyPartnerIds anti-synergy trap recommendation guard
     if (
       bundle.cardVisualMeta !== undefined &&
       bundle.cardVisualMeta !== null &&
@@ -12834,8 +12924,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ['terminal_pierce_execution', 'cluster_cinderlets_on_crit', 'guaranteed terminal crit clamped to 1.28x while halving non-terminal crit'],
         ['hit_triggered_counter_salvo', 'missing_hp_overdrive', 'fixed fireStaggerSec punishes high-RoF missing-HP overdrive volleys'],
         ['hit_triggered_counter_salvo', 'ricochet_on_hit', '0.64x direct tax cuts isolated single-pellet counter-shots with no bounce target'],
-        ['shatter_breach_charge', 'shred_resonance_arc', 'shrapnelDepth>=2 silently swallows expansion-proc shield-break cones (cardsExpansion.ts:12825)'],
-        ['shatter_breach_charge', 'overkill_concussion_blast', 'shrapnelDepth>=2 silently swallows overkill-cone shield-break cones (cardsExpansion.ts:12825)'],
+        ['corpse_shrapnel_burst', 'overkill_concussion_blast', 'shrapnelDepth=2 (cardsExpansion.ts:7375-7387) silently swallows 100% of #10 corpse shrapnel (engine.ts:4812)'],
+        ['corpse_shrapnel_burst', 'ember_detonator_charges', 'shrapnelDepth=2 (cardsExpansion.ts:4444-4456) silently swallows 100% of #10 corpse shrapnel (engine.ts:4812)'],
         ['capacitor_five_hit_strike', 'splitter_frenzy_harvest', 'zero-crit rule erases 88%-96% of 12-stack crit payoff while paying extra-splitter tax'],
         ['capacitor_five_hit_strike', 'throttle_gearshift_surge', '4-shot gearshift window expires before 5th triggering capacitor hit (0% crit conversion)'],
         ['terminal_pierce_execution', 'skewer_rupture_ramp', 'n=3 stat-crush vs n=6 maxStartingPierceLeft=2 collapse'],
