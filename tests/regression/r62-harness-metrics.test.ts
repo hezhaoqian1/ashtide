@@ -11,13 +11,17 @@ import {
 } from '../../tools/playtest/browser-harness.ts';
 import type { CdpCloseListener, CdpEventListener } from '../../tools/playtest/cdp.ts';
 import {
+  buildCliDeterminismRunOptions,
+  finalizeCliDeterminismVerification,
   formatComparableHighVarianceWarning,
   formatComparableMultiRunSpreadSummary,
   formatRunSummary,
+  parseCliArgs,
   validateRunReport,
 } from '../../tools/playtest/cli.ts';
 import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
 import {
+  buildDeterminismVerificationReport,
   buildPerfByTide,
   captureEndPhaseHeapSnapshot,
   handleScreenshotBridgeEvent,
@@ -10471,5 +10475,551 @@ describe('[R97-3] mockRunnerDependencies eliminates real git subprocess spawns a
       vi.doUnmock('node:child_process');
       vi.resetModules();
     }
+  });
+});
+
+describe('[R98-3] buildDeterminismVerificationReport & runDeterminismVerification fail closed on normal-mode timeouts unless own allowNormalTimeout: true', () => {
+  const makeDeterminismFixture = (overrides?: {
+    readonly mode?: 'normal' | 'stress';
+    readonly outcome?: 'victory' | 'defeat' | 'timeout' | 'stress_complete';
+  }): PlaytestRunReport => {
+    const mode = overrides?.mode ?? 'normal';
+    const outcome =
+      overrides?.outcome ?? (mode === 'stress' ? 'stress_complete' : 'victory');
+    const frames = 10;
+    const cfw = { count: frames, min: 1.0, avg: 1.5, p50: 1.5, p95: 2.0, p99: 2.5, max: 3.0 };
+    const rafDtMs = { count: frames - 1, min: 4.0, avg: 4.0, p50: 4.0, p95: 4.0, p99: 4.0, max: 4.0 };
+    const wallDurationMs = frames * 4;
+    const isDefeat = outcome === 'defeat';
+    const finalHp = isDefeat ? 0 : outcome === 'timeout' ? 60 : 90;
+    const gameplay: PlaytestRunReport['gameplay'] = {
+      outcome,
+      turretId: 'ashrain',
+      simTurretId: mode === 'stress' ? 'autocannon' : 'ashrain',
+      policy: 'tactical',
+      selectedTurretConfirmed: 'ashrain',
+      unlockedCardCount: 16,
+      metaLoadStatus: 'ok',
+      seed: 20261129,
+      requestedSeed: 20261129,
+      startTide: null,
+      requestedStartTide: null,
+      stressTargetCount: mode === 'stress' ? 200 : null,
+      finalHp,
+      maxHp: 100,
+      finalTide: 1,
+      finalTick: frames,
+      renderedFrames: frames,
+      warmupFrames: 0,
+      measuredFrames: frames,
+      combatFrames: frames,
+      kills: 4,
+      overheatCount: 0,
+      redlineFrames: 0,
+      redlineFrameRatio: 0,
+      overheatedFrames: 0,
+      overheatedFrameRatio: 0,
+      throttleTierFrames: [0, frames, 0, 0],
+      throttleDownCount: 0,
+      throttleUpCount: 0,
+      observedThrottleChanges: 0,
+      upgradesPickedCount: 0,
+      upgradesPicked: [],
+      appliedUpgrades: [],
+      preAppliedUpgrades: [],
+      bossEncountered: false,
+      bossDisplayName: null,
+      bossEncounters: [],
+      tideTimeline: [
+        {
+          tide: 1,
+          startTick: 0,
+          endTick: frames,
+          hpStart: 100,
+          hpEnd: finalHp,
+          hpLost: 100 - finalHp,
+          killsInTide: 4,
+          overheatsInTide: 0,
+          peakConcurrent: 4,
+          combatFrames: frames,
+          redlineFrames: 0,
+          overheatedFrames: 0,
+          throttleTierFrames: [0, frames, 0, 0],
+        },
+      ],
+      peakConcurrentByTide: { '1': 4 },
+      damageOverlapsPeak: 0,
+      consoleErrorCount: 0,
+      seenAshlingKinds: { crawler: 4 },
+      offeredCardIds: {},
+      unrecognizedAshlingKinds: [],
+      unrecognizedOfferedCardIds: [],
+      lastRunAshEarned: 0,
+      deathContext: isDefeat
+        ? {
+            tick: frames,
+            tide: 1,
+            turretOverheated: false,
+            turretHeatRatio: 0.3,
+            throttleTier: 1,
+            activeAsherCount: 2,
+            reserveCount: 0,
+            activeByKind: { crawler: 2 },
+            nearDefenseLineTop5: [],
+            bossAlive: false,
+            bossDisplayName: null,
+            bossFormIndex: 0,
+            bossHpRatio: null,
+          }
+        : null,
+    };
+
+    return {
+      schemaVersion: 1,
+      timestampIso: '2026-12-20T00:00:00.000Z',
+      url: 'http://127.0.0.1:4173/?seed=20261129',
+      mode,
+      policy: 'tactical',
+      noHitstop: mode === 'stress',
+      ticksPerFrame: 1,
+      environment: {
+        gitCommit: '01234567',
+        gitDirty: false,
+        gameTreeHash: 'abcdef123456',
+        gameDirty: false,
+        qaHarnessTreeHash: '123456abcdef',
+        qaHarnessDirty: false,
+        phaserMode: 'slim',
+        unlockAllCards: false,
+        startTide: null,
+        screenshotsEnabled: false,
+        pace: mode === 'stress' ? 'uncapped' : 'fast',
+        policy: 'tactical',
+        policyVersion: 'tactical-v1',
+        chromeFlags: ['--headless=new'],
+        chromeVersion: 'HeadlessChrome/158.0.0.0',
+        rendererType: 'webgl2',
+        webglVendor: 'Google Inc.',
+        webglRenderer: 'ANGLE',
+        crossOriginIsolated: true,
+        timerResolutionMs: 0.005,
+        reducedMotion: false,
+        nodeVersion: 'v22.0.0',
+        platform: 'win32',
+        viewport: {
+          width: 1280,
+          height: 720,
+          dpr: 1,
+          mobile: false,
+          backingWidth: 1280,
+          backingHeight: 720,
+          textResolution: 1,
+        },
+      },
+      gameplay,
+      difficultyGate: evaluateDifficultyGate(gameplay, mode),
+      performance: {
+        wallDurationMs,
+        combatWallDurationMs: wallDurationMs,
+        screenshotPauseMs: 0,
+        warmupFrames: 0,
+        measuredFrames: frames,
+        hitstopFrozenFrames: 0,
+        hitstopFrozenFrameRatio: 0,
+        effectiveFps: 250,
+        combatEffectiveFps: 250,
+        rafDtMs,
+        frameWorkMs: cfw,
+        combatRafDtMs: rafDtMs,
+        combatFrameWorkMs: cfw,
+        simActiveCombatFrameWorkMs: cfw,
+        perfByTide: {
+          '1': {
+            combatFrames: frames,
+            simActiveCombatFrames: frames,
+            peakConcurrent: 4,
+            frameWorkMs: cfw,
+            simActiveFrameWorkMs: cfw,
+          },
+        },
+        longTaskCount: 0,
+        maxLongTaskMs: 0,
+        bootLongTaskCount: 0,
+        bootMaxLongTaskMs: 0,
+        combatLongTaskCount: 0,
+        combatMaxLongTaskMs: 0,
+        combatLongTasks: [],
+        heapSamplesMb: [],
+        heapTimeline: [],
+        heapPeakMb: null,
+        cdpJsHeapUsedMb: 20,
+        cdpJsHeapTotalMb: 32,
+        cdpPostGcStartMb: 18,
+        cdpPostGcStartFrame: 0,
+        cdpPostGcEndMb: 20,
+        cdpPostGcEndFrame: frames,
+        cdpRetainedDeltaMb: 2,
+        cdpHeapTimeline: [
+          { frame: 0, tide: 1, usedMb: 18 },
+          { frame: frames, tide: 1, usedMb: 20 },
+        ],
+        heapSummarySource: 'cdp_timeline',
+        heapSummary: computeHeapSummary([
+          { frame: 0, usedMb: 18 },
+          { frame: frames, usedMb: 20 },
+        ]),
+        cdpHeapSummary: computeHeapSummary([
+          { frame: 0, usedMb: 18 },
+          { frame: frames, usedMb: 20 },
+        ]),
+      },
+      screenshots: [],
+      consoleErrors: [],
+    };
+  };
+
+  it('rejects paired normal-mode outcome="timeout" runs by default (fail-closed) with run1.provenance & run2.provenance timeout errors', () => {
+    const run1 = makeDeterminismFixture({ mode: 'normal', outcome: 'timeout' });
+    const run2 = makeDeterminismFixture({ mode: 'normal', outcome: 'timeout' });
+
+    const report = buildDeterminismVerificationReport(
+      { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+      run1,
+      run2,
+    );
+    expect(report.verified).toBe(false);
+    const run1Prov = report.mismatches.find((m) => m.field === 'run1.provenance');
+    const run2Prov = report.mismatches.find((m) => m.field === 'run2.provenance');
+    expect(run1Prov).toBeDefined();
+    expect(run2Prov).toBeDefined();
+    expect(Array.isArray(run1Prov?.run1)).toBe(true);
+    expect(Array.isArray(run2Prov?.run2)).toBe(true);
+    expect(
+      (run1Prov?.run1 as readonly string[]).some((msg) => msg.includes('gameplay.outcome=timeout')),
+    ).toBe(true);
+    expect(
+      (run2Prov?.run2 as readonly string[]).some((msg) => msg.includes('gameplay.outcome=timeout')),
+    ).toBe(true);
+  });
+
+  it('rejects prototype-polluted and non-boolean allowNormalTimeout values (strict own === true guard)', () => {
+    const run1 = makeDeterminismFixture({ mode: 'normal', outcome: 'timeout' });
+    const run2 = makeDeterminismFixture({ mode: 'normal', outcome: 'timeout' });
+
+    // 1. Prototype-inherited allowNormalTimeout on options object (own turret/seed/mode valid)
+    const protoInheritedOpts = Object.assign(
+      Object.create({ allowNormalTimeout: true }) as Record<string, unknown>,
+      { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+    ) as Parameters<typeof buildDeterminismVerificationReport>[0];
+    const inheritedRes = buildDeterminismVerificationReport(protoInheritedOpts, run1, run2);
+    expect(inheritedRes.verified).toBe(false);
+    expect(inheritedRes.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+    expect(inheritedRes.mismatches.some((m) => m.field === 'run2.provenance')).toBe(true);
+
+    // 2. Pure Object.create({ allowNormalTimeout: true }) fails closed
+    const bareProtoOpts = Object.create({
+      allowNormalTimeout: true,
+    }) as Parameters<typeof buildDeterminismVerificationReport>[0];
+    const bareProtoRes = buildDeterminismVerificationReport(bareProtoOpts, run1, run2);
+    expect(bareProtoRes.verified).toBe(false);
+    expect(bareProtoRes.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+    expect(bareProtoRes.mismatches.some((m) => m.field === 'run2.provenance')).toBe(true);
+
+    // 3. Global Object.prototype.allowNormalTimeout = true pollution fails closed
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'allowNormalTimeout', {
+      value: true,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const pollutedRes = buildDeterminismVerificationReport(
+        { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+        run1,
+        run2,
+      );
+      expect(pollutedRes.verified).toBe(false);
+      expect(pollutedRes.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+      expect(pollutedRes.mismatches.some((m) => m.field === 'run2.provenance')).toBe(true);
+    } finally {
+      delete objProto['allowNormalTimeout'];
+    }
+
+    // 4. Non-boolean truthy own values ('true', 1) fail closed
+    for (const badFlag of ['true', 1, {}] as unknown[]) {
+      const truthyRes = buildDeterminismVerificationReport(
+        {
+          turret: 'ashrain',
+          seed: 20261129,
+          mode: 'normal',
+          allowNormalTimeout: badFlag as boolean,
+        } as Parameters<typeof buildDeterminismVerificationReport>[0],
+        run1,
+        run2,
+      );
+      expect(truthyRes.verified).toBe(false);
+      expect(truthyRes.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+    }
+  });
+
+  it('accepts matched normal timeouts with explicit own allowNormalTimeout: true, while keeping stress timeouts rejected', () => {
+    const normalTimeout1 = makeDeterminismFixture({ mode: 'normal', outcome: 'timeout' });
+    const normalTimeout2 = makeDeterminismFixture({ mode: 'normal', outcome: 'timeout' });
+
+    const optedIn = buildDeterminismVerificationReport(
+      {
+        turret: 'ashrain',
+        seed: 20261129,
+        mode: 'normal',
+        allowNormalTimeout: true,
+      },
+      normalTimeout1,
+      normalTimeout2,
+    );
+    expect(optedIn.verified).toBe(true);
+    expect(optedIn.mismatches).toEqual([]);
+
+    // Stress-mode timeout MUST still fail closed even with allowNormalTimeout: true
+    const stressTimeout1 = makeDeterminismFixture({ mode: 'stress', outcome: 'timeout' });
+    const stressTimeout2 = makeDeterminismFixture({ mode: 'stress', outcome: 'timeout' });
+    const stressOptedIn = buildDeterminismVerificationReport(
+      {
+        turret: 'ashrain',
+        seed: 20261129,
+        mode: 'stress',
+        allowNormalTimeout: true,
+      },
+      stressTimeout1,
+      stressTimeout2,
+    );
+    expect(stressOptedIn.verified).toBe(false);
+    expect(stressOptedIn.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+    expect(stressOptedIn.mismatches.some((m) => m.field === 'run2.provenance')).toBe(true);
+  });
+
+  it('preserves verified=true, mismatches=[] for normal victory, normal defeat, and stress stress_complete pairs', () => {
+    const victory1 = makeDeterminismFixture({ mode: 'normal', outcome: 'victory' });
+    const victory2 = makeDeterminismFixture({ mode: 'normal', outcome: 'victory' });
+    const victoryRes = buildDeterminismVerificationReport(
+      { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+      victory1,
+      victory2,
+    );
+    expect(victoryRes.verified).toBe(true);
+    expect(victoryRes.mismatches).toEqual([]);
+
+    const defeat1 = makeDeterminismFixture({ mode: 'normal', outcome: 'defeat' });
+    const defeat2 = makeDeterminismFixture({ mode: 'normal', outcome: 'defeat' });
+    const defeatRes = buildDeterminismVerificationReport(
+      { turret: 'ashrain', seed: 20261129, mode: 'normal' },
+      defeat1,
+      defeat2,
+    );
+    expect(defeatRes.verified).toBe(true);
+    expect(defeatRes.mismatches).toEqual([]);
+
+    const stress1 = makeDeterminismFixture({ mode: 'stress', outcome: 'stress_complete' });
+    const stress2 = makeDeterminismFixture({ mode: 'stress', outcome: 'stress_complete' });
+    const stressRes = buildDeterminismVerificationReport(
+      { turret: 'ashrain', seed: 20261129, mode: 'stress' },
+      stress1,
+      stress2,
+    );
+    expect(stressRes.verified).toBe(true);
+    expect(stressRes.mismatches).toEqual([]);
+
+    // CLI finalizer parity sanity check with parseCliArgs defaults
+    const cliDefaultArgs = parseCliArgs(['--verify-determinism']);
+    expect(cliDefaultArgs.allowTimeout).toBe(false);
+    expect(finalizeCliDeterminismVerification(victoryRes).report.verified).toBe(true);
+  });
+
+  it('forwards CLI --allow-timeout cleanly via buildCliDeterminismRunOptions while staying fail-closed by default and under prototype pollution', () => {
+    const run1 = makeDeterminismFixture({ mode: 'normal', outcome: 'timeout' });
+    const run2 = makeDeterminismFixture({ mode: 'normal', outcome: 'timeout' });
+    const baseRunOpts = {
+      turret: 'ashrain' as const,
+      seed: 20261129,
+      mode: 'normal' as const,
+    };
+
+    // 1. Default CLI `--verify-determinism` omits --allow-timeout -> allowNormalTimeout=false -> both layers fail closed
+    const strictArgs = parseCliArgs(['--verify-determinism']);
+    const strictDetOpts = buildCliDeterminismRunOptions(strictArgs, baseRunOpts);
+    expect(Object.hasOwn(strictDetOpts, 'allowNormalTimeout')).toBe(true);
+    expect(strictDetOpts.allowNormalTimeout).toBe(false);
+    const strictRaw = buildDeterminismVerificationReport(
+      {
+        turret: strictDetOpts.turret ?? 'ashrain',
+        seed: strictDetOpts.seed ?? 20261129,
+        mode: strictDetOpts.mode ?? 'normal',
+        allowNormalTimeout: strictDetOpts.allowNormalTimeout,
+      },
+      run1,
+      run2,
+    );
+    expect(strictRaw.verified).toBe(false);
+    expect(
+      finalizeCliDeterminismVerification(strictRaw, { allowTimeout: strictArgs.allowTimeout })
+        .report.verified,
+    ).toBe(false);
+
+    // 2. CLI `--verify-determinism --allow-timeout` -> allowNormalTimeout=true -> both runner & CLI finalizer pass
+    const allowArgs = parseCliArgs(['--verify-determinism', '--allow-timeout']);
+    const allowDetOpts = buildCliDeterminismRunOptions(allowArgs, baseRunOpts);
+    expect(Object.hasOwn(allowDetOpts, 'allowNormalTimeout')).toBe(true);
+    expect(allowDetOpts.allowNormalTimeout).toBe(true);
+    const allowRaw = buildDeterminismVerificationReport(
+      {
+        turret: allowDetOpts.turret ?? 'ashrain',
+        seed: allowDetOpts.seed ?? 20261129,
+        mode: allowDetOpts.mode ?? 'normal',
+        allowNormalTimeout: allowDetOpts.allowNormalTimeout,
+      },
+      run1,
+      run2,
+    );
+    expect(allowRaw.verified).toBe(true);
+    expect(allowRaw.mismatches).toEqual([]);
+    const allowFinalized = finalizeCliDeterminismVerification(allowRaw, {
+      allowTimeout: allowArgs.allowTimeout,
+      enforcePerfByTideSum: true,
+    });
+    expect(allowFinalized.report.verified).toBe(true);
+    expect(allowFinalized.report.mismatches).toEqual([]);
+
+    // 3. Prototype-polluted allowTimeout MUST NOT flip allowNormalTimeout on (and MUST override stray runOptions flag)
+    const objProto = Object.prototype as Record<string, unknown>;
+    Object.defineProperty(objProto, 'allowTimeout', {
+      value: true,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const protoArgs = Object.create({
+        allowTimeout: true,
+      }) as Parameters<typeof buildCliDeterminismRunOptions>[0];
+      const protoDetOpts = buildCliDeterminismRunOptions(protoArgs, {
+        ...baseRunOpts,
+        allowNormalTimeout: true,
+      } as Parameters<typeof buildCliDeterminismRunOptions>[1]);
+      expect(Object.hasOwn(protoDetOpts, 'allowNormalTimeout')).toBe(true);
+      expect(protoDetOpts.allowNormalTimeout).toBe(false);
+    } finally {
+      delete objProto['allowTimeout'];
+    }
+  });
+
+  it('enforces default fail-closed, prototype-pollution immunity, and explicit own allowNormalTimeout: true end-to-end in runDeterminismVerification', async () => {
+    const createTimeoutHarness = (): ManagedMockCdpHarness =>
+      createManagedMockCdpHarness({
+        initialHeapUsedMb: 20,
+        onCollectGarbage: () => 20,
+        setupGame: ({ box, setCurrentFrame }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              maxHp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(4),
+            }),
+          );
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            box.setTelemetry(
+              makeTelemetrySnapshot({
+                tick: step,
+                tide: 1,
+                phase: 'combat',
+                hp: 100,
+                maxHp: 100,
+                turret: makeTurret(1, false),
+                horde: makeHorde(4),
+              }),
+            );
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+    const runMockedDeterminism = async (
+      opts: Parameters<typeof import('../../tools/playtest/runner.ts').runDeterminismVerification>[0],
+    ) => {
+      vi.resetModules();
+      const mocks: readonly ManagedMockCdpHarness[] = [
+        createTimeoutHarness(),
+        createTimeoutHarness(),
+      ];
+      let nextIdx = 0;
+      function PairedMockCdpClient() {
+        const harness = mocks[nextIdx];
+        nextIdx += 1;
+        if (harness === undefined) {
+          throw new Error(`Unexpected CdpClient instantiation #${nextIdx}`);
+        }
+        return new harness.CdpClientClass();
+      }
+      mockRunnerDependencies(
+        PairedMockCdpClient as unknown as ManagedMockCdpHarness['CdpClientClass'],
+      );
+      try {
+        const { runDeterminismVerification } = await import('../../tools/playtest/runner.ts');
+        return await runDeterminismVerification(opts);
+      } finally {
+        for (const m of mocks) {
+          m.closeActiveClient();
+          await m.waitForSimExit();
+        }
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.doUnmock('node:child_process');
+        vi.resetModules();
+      }
+    };
+
+    const baseOpts = {
+      turret: 'ashrain' as const,
+      seed: 20261129,
+      mode: 'normal' as const,
+      policy: 'dumb' as const,
+      warmupFrames: 0,
+      maxFrames: 6,
+      ticksPerFrame: 1,
+    };
+
+    // 1. Default runDeterminismVerification rejects matched normal-mode timeouts
+    const strictReport = await runMockedDeterminism(baseOpts);
+    expect(strictReport.run1.gameplay.outcome).toBe('timeout');
+    expect(strictReport.run2.gameplay.outcome).toBe('timeout');
+    expect(strictReport.verified).toBe(false);
+    expect(strictReport.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+    expect(strictReport.mismatches.some((m) => m.field === 'run2.provenance')).toBe(true);
+
+    // 2. Prototype-polluted allowNormalTimeout MUST still fail closed
+    const protoOpts = Object.assign(
+      Object.create({ allowNormalTimeout: true }) as Record<string, unknown>,
+      baseOpts,
+    ) as Parameters<typeof import('../../tools/playtest/runner.ts').runDeterminismVerification>[0];
+    const protoReport = await runMockedDeterminism(protoOpts);
+    expect(protoReport.verified).toBe(false);
+    expect(protoReport.mismatches.some((m) => m.field === 'run1.provenance')).toBe(true);
+    expect(protoReport.mismatches.some((m) => m.field === 'run2.provenance')).toBe(true);
+
+    // 3. Explicit own allowNormalTimeout: true passes matched normal-mode timeouts cleanly
+    const allowedReport = await runMockedDeterminism({
+      ...baseOpts,
+      allowNormalTimeout: true,
+    });
+    expect(allowedReport.run1.gameplay.outcome).toBe('timeout');
+    expect(allowedReport.run2.gameplay.outcome).toBe('timeout');
+    expect(allowedReport.verified).toBe(true);
+    expect(allowedReport.mismatches).toEqual([]);
   });
 });

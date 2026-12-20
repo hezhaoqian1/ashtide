@@ -6640,7 +6640,10 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect([partialScaleCfg.minWidth, partialScaleCfg.minHeight]).toEqual([640, 180]);
     expect([partialScaleCfg.maxWidth, partialScaleCfg.maxHeight]).toEqual([1920, 1080]);
     expect([partialScaleCfg.snapWidth, partialScaleCfg.snapHeight]).toEqual([8, 16]);
-    expect(partialScaleCfg.scaleMode).toBe(3);
+    // Stock Config.js:76 looks up key 'mode' (not 'scaleMode') whenever config.scale is present -> 0;
+    // top-level scaleMode applies only when config.scale is absent -> 3.
+    expect(partialScaleCfg.scaleMode).toBe(0);
+    expect(new SlimConfig({ scaleMode: 3 }).scaleMode).toBe(3);
     expect([partialScaleCfg.antialias, partialScaleCfg.pixelArt]).toEqual([false, false]);
     expect(partialScaleCfg.defaultPlugins).toEqual(['CustomOnly']);
     const zoomPixelArtCfg = new SlimConfig({ zoom: 2 });
@@ -16885,4 +16888,338 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       rmSync(cacheDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
     }
   }, 60_000);
+});
+
+describe('R168-C phaser-slim Config / WebGLPipeline / WebGLRenderer differential parity', () => {
+  it('matches stock Phaser 3.90 core/Config.js across all 68 live properties and edge cases', () => {
+    const loadModule = (absPath: string, extraWindow: Record<string, unknown>, reqMap: Record<string, unknown>) => {
+      const mod: { exports: unknown } = { exports: {} };
+      const ctx = createContext({
+        module: mod,
+        exports: mod.exports,
+        window: extraWindow,
+        require: (id: string) => {
+          if (id in reqMap) return reqMap[id];
+          throw new Error(`Unexpected require(${id}) in ${absPath}`);
+        },
+      });
+      runInContext(readFileSync(absPath, 'utf8'), ctx);
+      return mod.exports as new (cfg?: unknown) => Record<string, unknown>;
+    };
+
+    const realClass = loadModule(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), {}, {});
+    const realGetFast = loadModule(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/object/GetFastValue.js'), {}, {});
+    const realGetValue = loadModule(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/object/GetValue.js'), {}, {});
+    const realIsPlain = loadModule(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/object/IsPlainObject.js'), {}, {});
+    const noopFn = () => undefined;
+    const sharedWin: Record<string, unknown> = {};
+    const sharedDevice = { input: { touch: true }, os: { android: false }, browser: { es2019: true }, features: { stableSort: 1 } };
+    const sharedConst = { AUTO: 0, CANVAS: 1, WEBGL: 2, LOG_VERSION: '3.90.0' };
+    const sharedDefaultPlugins = { DefaultScene: ['InputPlugin', 'Clock'] };
+    const sharedPipelineConst = { MULTI_PIPELINE: 'MultiPipeline' };
+    const sharedValueToColor = (v: unknown) => ({ value: v, alpha: 255 });
+
+    const SlimConfig = loadModule(PHASER_SLIM_CONFIG, sharedWin, {
+      'phaser/src/utils/Class.js': realClass,
+      'phaser/src/const.js': sharedConst,
+      'phaser/src/plugins/DefaultPlugins.js': sharedDefaultPlugins,
+      'phaser/src/device/index.js': sharedDevice,
+      'phaser/src/utils/NOOP.js': noopFn,
+      'phaser/src/renderer/webgl/pipelines/const.js': sharedPipelineConst,
+      'phaser/src/display/color/ValueToColor.js': sharedValueToColor,
+    });
+    const StockConfig = loadModule(resolve(PROJECT_ROOT, 'node_modules/phaser/src/core/Config.js'), sharedWin, {
+      '../utils/Class': realClass,
+      '../const': sharedConst,
+      '../plugins/DefaultPlugins': sharedDefaultPlugins,
+      '../device': sharedDevice,
+      '../utils/object/GetFastValue': realGetFast,
+      '../utils/object/GetValue': realGetValue,
+      '../utils/object/IsPlainObject': realIsPlain,
+      '../utils/NOOP': noopFn,
+      '../math/': { RandomDataGenerator: function () {} },
+      '../renderer/webgl/pipelines/const': sharedPipelineConst,
+      '../display/color/ValueToColor': sharedValueToColor,
+    });
+
+    const LIVE_PROPS = [
+      'width', 'height', 'zoom', 'parent', 'scaleMode', 'expandParent', 'autoRound', 'autoCenter',
+      'resizeInterval', 'minWidth', 'minHeight', 'maxWidth', 'maxHeight', 'snapWidth', 'snapHeight',
+      'renderType', 'canvas', 'context', 'canvasStyle', 'customEnvironment', 'sceneConfig', 'autoFocus',
+      'disableContextMenu', 'fps', 'domCreateContainer', 'inputKeyboard', 'inputKeyboardEventTarget',
+      'inputKeyboardCapture', 'inputMouse', 'inputMouseEventTarget', 'inputMousePreventDefaultDown',
+      'inputMousePreventDefaultUp', 'inputMousePreventDefaultMove', 'inputMousePreventDefaultWheel',
+      'inputTouch', 'inputTouchEventTarget', 'inputTouchCapture', 'inputActivePointers',
+      'inputSmoothFactor', 'inputWindowEvents', 'pipeline', 'autoMobilePipeline', 'defaultPipeline',
+      'antialias', 'antialiasGL', 'mipmapFilter', 'desynchronized', 'roundPixels', 'pixelArt',
+      'transparent', 'clearBeforeRender', 'preserveDrawingBuffer', 'premultipliedAlpha',
+      'failIfMajorPerformanceCaveat', 'powerPreference', 'batchSize', 'maxTextures', 'maxLights',
+      'backgroundColor', 'preBoot', 'postBoot', 'defaultPhysicsSystem', 'installGlobalPlugins',
+      'installScenePlugins', 'defaultPlugins', 'defaultImage', 'missingImage', 'whiteImage',
+    ] as const;
+
+    const customPre = () => 'pre';
+    const customPost = () => 'post';
+    const customTarget = { id: 'custom-el' };
+    const nullProtoPlugins = Object.assign(Object.create(null), {
+      global: [{ key: 'NullProtoG' }],
+      scene: [{ key: 'NullProtoS' }],
+      defaultMerge: ['Merged'],
+    });
+
+    const cases: Array<Record<string, unknown> | undefined> = [
+      undefined,
+      {},
+      {
+        type: 2,
+        width: 800,
+        height: 600,
+        zoom: 2,
+        scaleMode: 3,
+        dom: { createContainer: true },
+        input: {
+          activePointers: 4,
+          smoothFactor: 0.25,
+          windowEvents: false,
+          keyboard: { target: customTarget, capture: [32, 38] },
+          mouse: {
+            target: customTarget,
+            preventDefaultDown: false,
+            preventDefaultUp: false,
+            preventDefaultMove: false,
+            preventDefaultWheel: false,
+          },
+          touch: { target: customTarget, capture: false },
+        },
+        render: {
+          antialias: false,
+          antialiasGL: false,
+          mipmapFilter: 'LINEAR_MIPMAP_LINEAR',
+          desynchronized: true,
+          roundPixels: true,
+          transparent: true,
+          clearBeforeRender: false,
+          preserveDrawingBuffer: true,
+          premultipliedAlpha: false,
+          failIfMajorPerformanceCaveat: true,
+          powerPreference: 'high-performance',
+          batchSize: 2048,
+          maxTextures: 8,
+          maxLights: 5,
+        },
+        backgroundColor: '#123456',
+        callbacks: { preBoot: customPre, postBoot: customPost },
+        physics: { default: 'arcade' },
+        plugins: { global: [{ key: 'G' }], scene: [{ key: 'S' }], default: ['OnlyA'] },
+        images: { default: 'd', missing: 'm', white: 'w' },
+      },
+      {
+        mode: 2,
+        scale: { width: 640, height: 360, mode: 0, min: { width: 320 }, max: { height: 720 }, snap: { width: 4 } },
+        min: { width: 100, height: 200 },
+        max: { width: 1920, height: 1080 },
+        snap: { width: 8, height: 16 },
+        input: { keyboard: false, mouse: false, touch: false },
+        plugins: { global: [{ key: 'MergeG' }], scene: [{ key: 'MergeS' }], defaultMerge: ['Merged'] },
+      },
+      {
+        zoom: 2,
+        render: { pixelArt: false },
+        plugins: new Date(),
+      },
+      // Stock Config.js:76 conditional secondary fallback: top-level `mode` applies ONLY when `scale` is present and lacks `mode`,
+      // and top-level `scaleMode` is ignored when `scale` is present (key becomes 'mode', default 0)
+      { mode: 2 },
+      { scale: { width: 640 }, mode: 2 },
+      { scale: { width: 640 }, scaleMode: 3 },
+    ];
+
+    for (const cfg of cases) {
+      const slim = new SlimConfig(cfg);
+      const stock = new StockConfig(cfg);
+      for (const prop of LIVE_PROPS) {
+        expect(slim[prop], `Config.${prop} mismatch`).toEqual(stock[prop]);
+      }
+    }
+
+    // SlimConfig also safely handles null-prototype plugins objects via Object.hasOwn
+    const nullProtoCfg = new SlimConfig({ plugins: nullProtoPlugins });
+    expect(nullProtoCfg.installGlobalPlugins).toEqual([{ key: 'NullProtoG' }]);
+    expect(nullProtoCfg.installScenePlugins).toEqual([{ key: 'NullProtoS' }]);
+    expect(nullProtoCfg.defaultPlugins).toEqual(['InputPlugin', 'Clock', 'Merged']);
+  });
+
+  it('preserves WebGLPipeline uniform helper semantics (explicit null/custom shader + this chaining) and WebGLRenderer mipmapFilter validation', () => {
+    const loadCjs = (absPath: string, reqFn: (id: string) => unknown) => {
+      const mod: { exports: unknown } = { exports: {} };
+      const ctx = createContext({
+        module: mod,
+        exports: mod.exports,
+        console,
+        require: (id: string) => {
+          if (id === './phaser-slim-unsupported.cjs') {
+            return loadCjs(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-unsupported.cjs'), () => {
+              throw new Error('unexpected nested require');
+            });
+          }
+          return reqFn(id);
+        },
+      });
+      runInContext(readFileSync(absPath, 'utf8'), ctx);
+      return mod.exports as new (cfg: Record<string, unknown>) => Record<string, unknown>;
+    };
+
+    const realClass = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('unexpected');
+    });
+    const realGetFast = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/object/GetFastValue.js'), () => {
+      throw new Error('unexpected');
+    });
+    function MiniEmitter(this: unknown) {
+      return undefined;
+    }
+    MiniEmitter.prototype.on = function () { return this; };
+    MiniEmitter.prototype.once = function () { return this; };
+    MiniEmitter.prototype.off = function () { return this; };
+    MiniEmitter.prototype.emit = function () { return true; };
+    MiniEmitter.prototype.removeAllListeners = function () { return this; };
+
+    const SlimPipeline = loadCjs(PHASER_SLIM_WEBGL_PIPELINE, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return realClass;
+      if (id === 'phaser/src/events/EventEmitter.js') return MiniEmitter;
+      if (id === 'phaser/src/renderer/webgl/pipelines/events/index.js') {
+        return PHASER_SLIM_EVENT_BARRELS['renderer/webgl/pipelines/events/index.js'];
+      }
+      if (id === 'phaser/src/utils/object/GetFastValue.js') return realGetFast;
+      if (id === 'phaser/src/math/Matrix4.js') return function () { return { identity: () => ({}) }; };
+      if (id === 'phaser/src/renderer/events/index.js') return PHASER_SLIM_EVENT_BARRELS['renderer/events/index.js'];
+      if (id === 'phaser/src/renderer/webgl/Utils.js') return {};
+      if (id === 'phaser/src/renderer/webgl/WebGLShader.js') return function () {};
+      throw new Error(`Unexpected require: ${id}`);
+    });
+
+    const pipe = new SlimPipeline({
+      game: { canvas: {}, renderer: { gl: { TRIANGLES: 4 } } },
+    });
+    const curCalls: unknown[][] = [];
+    const altCalls: unknown[][] = [];
+    const makeMockShader = (sink: unknown[][]) => ({
+      set1i: (...a: unknown[]) => sink.push(['set1i', ...a]),
+      set1iv: (...a: unknown[]) => sink.push(['set1iv', ...a]),
+      set2f: (...a: unknown[]) => sink.push(['set2f', ...a]),
+      setMatrix4fv: (...a: unknown[]) => sink.push(['setMatrix4fv', ...a]),
+    });
+    pipe.currentShader = makeMockShader(curCalls);
+    const altShader = makeMockShader(altCalls);
+
+    // Explicit null shader MUST NOT fall back to currentShader and MUST return pipe
+    expect((pipe.set1i as (...a: unknown[]) => unknown)('uA', 1, null)).toBe(pipe);
+    expect((pipe.set1iv as (...a: unknown[]) => unknown)('uB', [0], null)).toBe(pipe);
+    expect((pipe.set2f as (...a: unknown[]) => unknown)('uC', 2, 3, null)).toBe(pipe);
+    expect((pipe.setMatrix4fv as (...a: unknown[]) => unknown)('uM', false, [1], null)).toBe(pipe);
+    expect(curCalls).toEqual([]);
+
+    // Explicit custom shader routes strictly to custom shader
+    expect((pipe.set1i as (...a: unknown[]) => unknown)('uA', 1, altShader)).toBe(pipe);
+    expect((pipe.set1iv as (...a: unknown[]) => unknown)('uB', [0, 1], altShader)).toBe(pipe);
+    expect((pipe.set2f as (...a: unknown[]) => unknown)('uC', 4, 5, altShader)).toBe(pipe);
+    expect((pipe.setMatrix4fv as (...a: unknown[]) => unknown)('uM', true, [2], altShader)).toBe(pipe);
+    expect(curCalls).toEqual([]);
+    expect(altCalls).toEqual([
+      ['set1i', 'uA', 1],
+      ['set1iv', 'uB', [0, 1]],
+      ['set2f', 'uC', 4, 5],
+      ['setMatrix4fv', 'uM', true, [2]],
+    ]);
+
+    // Omitted (undefined) shader MUST fall back to this.currentShader and return pipe
+    expect((pipe.set1i as (...a: unknown[]) => unknown)('uA', 1)).toBe(pipe);
+    expect((pipe.set1iv as (...a: unknown[]) => unknown)('uB', [0, 1])).toBe(pipe);
+    expect((pipe.set2f as (...a: unknown[]) => unknown)('uC', 4, 5)).toBe(pipe);
+    expect((pipe.setMatrix4fv as (...a: unknown[]) => unknown)('uM', false, [2])).toBe(pipe);
+    expect(curCalls).toEqual([
+      ['set1i', 'uA', 1],
+      ['set1iv', 'uB', [0, 1]],
+      ['set2f', 'uC', 4, 5],
+      ['setMatrix4fv', 'uM', false, [2]],
+    ]);
+
+    // All 14 lifecycle hooks remain callable functions returning undefined
+    for (const hook of [
+      'onBoot', 'onResize', 'onDraw', 'onActive', 'onBind', 'onRebind', 'onBatch',
+      'onPreBatch', 'onPostBatch', 'onPreRender', 'onRender', 'onPostRender', 'onBeforeFlush', 'onAfterFlush',
+    ]) {
+      expect(typeof pipe[hook]).toBe('function');
+      expect((pipe[hook] as () => unknown)()).toBeUndefined();
+    }
+
+    // WebGLRenderer mipmapFilter strict validation (all 6 valid constants accepted; non-strings & invalid strings rejected)
+    const SlimRenderer = loadCjs(PHASER_SLIM_WEBGL_RENDERER, (id) => {
+      if (id === 'phaser/src/utils/array/Remove.js') return () => undefined;
+      if (id === 'phaser/src/cameras/2d/events/index.js') return PHASER_SLIM_EVENT_BARRELS['cameras/2d/events/index.js'];
+      if (id === 'phaser/src/utils/Class.js') return realClass;
+      if (id === 'phaser/src/const.js') return { WEBGL: 2, BlendModes: { NORMAL: 0, SKIP_CHECK: -1 }, ScaleModes: { LINEAR: 0 } };
+      if (id === 'phaser/src/events/EventEmitter.js') return MiniEmitter;
+      if (id === 'phaser/src/renderer/events/index.js') return PHASER_SLIM_EVENT_BARRELS['renderer/events/index.js'];
+      if (id === 'phaser/src/math/pow2/IsSizePowerOfTwo.js') return () => true;
+      if (id === 'phaser/src/math/Matrix4.js') return function () { return { identity: () => ({ ortho: () => undefined }) }; };
+      if (id === 'phaser/src/utils/NOOP.js') return () => undefined;
+      if (id === 'phaser/src/renderer/webgl/PipelineManager.js') return function () { return { flush: () => undefined, destroy: () => undefined }; };
+      if (id === 'phaser/src/scale/events/index.js') return PHASER_SLIM_EVENT_BARRELS['scale/events/index.js'];
+      if (id === 'phaser/src/textures/events/index.js') return PHASER_SLIM_EVENT_BARRELS['textures/events/index.js'];
+      if (id === 'phaser/src/renderer/webgl/Utils.js') return { checkShaderMax: (_gl: unknown, m: number) => m };
+      if (id.startsWith('phaser/src/renderer/webgl/wrappers/')) return function () { return { destroy: () => undefined }; };
+      throw new Error(`Unexpected Renderer require: ${id}`);
+    });
+
+    const mkGl = () => ({
+      ONE: 1, ZERO: 0, ONE_MINUS_SRC_ALPHA: 771, DST_ALPHA: 772, DST_COLOR: 774, ONE_MINUS_SRC_COLOR: 769,
+      FUNC_ADD: 32774, FUNC_REVERSE_SUBTRACT: 32779, DEPTH_TEST: 2929, CULL_FACE: 2884, BLEND: 3042,
+      COLOR_BUFFER_BIT: 16384, MAX_TEXTURE_IMAGE_UNITS: 34930, MAX_TEXTURE_SIZE: 3379,
+      TEXTURE0: 33984, TEXTURE_2D: 3553, RGBA: 6408, UNSIGNED_BYTE: 5121,
+      NEAREST: 9728, LINEAR: 9729, NEAREST_MIPMAP_NEAREST: 9984, LINEAR_MIPMAP_NEAREST: 9985,
+      NEAREST_MIPMAP_LINEAR: 9986, LINEAR_MIPMAP_LINEAR: 9987,
+      isContextLost: () => false,
+      getSupportedExtensions: () => [],
+      getParameter: () => 4,
+      disable: () => undefined,
+      enable: () => undefined,
+      clearColor: () => undefined,
+      clear: () => undefined,
+      createTexture: () => ({}),
+      activeTexture: () => undefined,
+      bindTexture: () => undefined,
+      texImage2D: () => undefined,
+      blendEquation: () => undefined,
+      blendFunc: () => undefined,
+    });
+    const MiniEmitterCtor = MiniEmitter as unknown as new () => Record<string, unknown>;
+    const probeMipmap = (mipmapFilter: unknown) => {
+      const gl = mkGl();
+      const r = new SlimRenderer({
+        canvas: { addEventListener: () => undefined, removeEventListener: () => undefined },
+        textures: new MiniEmitterCtor(),
+        config: {
+          context: gl,
+          backgroundColor: { redGL: 0, greenGL: 0, blueGL: 0, alphaGL: 1 },
+          maxTextures: 2,
+          maxTextureSize: 1024,
+          mipmapFilter,
+        },
+      });
+      const out = r.mipmapFilter;
+      (r.destroy as () => void)();
+      return out;
+    };
+
+    expect(probeMipmap('NEAREST')).toBe(9728);
+    expect(probeMipmap('LINEAR')).toBe(9729);
+    expect(probeMipmap('NEAREST_MIPMAP_NEAREST')).toBe(9984);
+    expect(probeMipmap('LINEAR_MIPMAP_NEAREST')).toBe(9985);
+    expect(probeMipmap('NEAREST_MIPMAP_LINEAR')).toBe(9986);
+    expect(probeMipmap('LINEAR_MIPMAP_LINEAR')).toBe(9987);
+    expect(probeMipmap('')).toBeNull();
+    expect(probeMipmap('LINEAR_MIPMAP')).toBeNull();
+    expect(probeMipmap({ toString: () => 'LINEAR' })).toBeNull();
+  });
 });
