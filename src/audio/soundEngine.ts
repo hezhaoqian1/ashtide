@@ -894,6 +894,15 @@ function clamp01(value: number): number {
 
 const DANGER_HEAT_AUDIO_THRESHOLD = 0.9;
 
+function normalizeMortarScale(intensityOrRadius: number | undefined): number {
+  if (intensityOrRadius !== undefined && isFiniteNum(intensityOrRadius) && intensityOrRadius > 0) {
+    return intensityOrRadius > 2
+      ? Math.min(1.2, Math.max(0.55, intensityOrRadius / 70))
+      : Math.min(1.2, Math.max(0.4, intensityOrRadius));
+  }
+  return 1;
+}
+
 function appendDangerStrainTone(
   s: ScratchPools,
   baseToneCount: 1 | 2,
@@ -2168,21 +2177,27 @@ export class ProceduralSoundEngine {
               'x' in event && typeof (event as { readonly x?: unknown }).x === 'number'
                 ? (event as { readonly x: number }).x
                 : Number.NaN;
-            const detIntensity =
-              'intensity' in event && typeof event.intensity === 'number'
-                ? event.intensity
-                : typeof event.radius === 'number'
-                  ? event.radius
-                  : undefined;
+            const hasValidIntensity =
+              'intensity' in event &&
+              typeof event.intensity === 'number' &&
+              isFiniteNum(event.intensity) &&
+              event.intensity > 0;
+            const hasValidRadius =
+              typeof event.radius === 'number' &&
+              isFiniteNum(event.radius) &&
+              event.radius > 0;
+            const detIntensity = hasValidIntensity
+              ? event.intensity
+              : hasValidRadius
+                ? event.radius
+                : undefined;
             const detIntensityRank =
-              detIntensity !== undefined && isFiniteNum(detIntensity) && detIntensity > 0
-                ? detIntensity
-                : -1;
+              detIntensity !== undefined ? normalizeMortarScale(detIntensity) : -1;
             const rawHitCount =
               typeof event.hitCount === 'number' &&
               isFiniteNum(event.hitCount) &&
-              event.hitCount > 0
-                ? event.hitCount
+              event.hitCount >= 1
+                ? Math.trunc(event.hitCount)
                 : 0;
             if (!hasMortarDetonate) {
               hasMortarDetonate = true;
@@ -3040,13 +3055,7 @@ export class ProceduralSoundEngine {
     }
 
     const pitch = this.p();
-    let normalizedScale = 1;
-    if (isFiniteNum(intensityOrRadius) && intensityOrRadius > 0) {
-      normalizedScale =
-        intensityOrRadius > 2
-          ? Math.min(1.2, Math.max(0.55, intensityOrRadius / 70))
-          : Math.min(1.2, Math.max(0.4, intensityOrRadius));
-    }
+    const normalizedScale = normalizeMortarScale(intensityOrRadius);
     const base = dbToGain(-5.5) * Math.min(1.0, 0.75 + 0.25 * normalizedScale);
 
     // Deep resonant sub-bass blast drop (96Hz -> 30Hz)
