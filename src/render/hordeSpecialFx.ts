@@ -684,6 +684,29 @@ function isSafeHordeRadius(v: number): boolean {
   return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_HORDE_RADIUS;
 }
 
+function healHordeBrightCooldown(cd: number): number {
+  if (!Number.isFinite(cd) || cd < 0 || cd > HORDE_BRIGHT_COOLDOWN_MS) {
+    return HORDE_BRIGHT_COOLDOWN_MS;
+  }
+  return cd === 0 ? 0 : cd;
+}
+
+function tickHordeBrightCooldown(cd: number, dt: number): number {
+  if (!Number.isFinite(cd) || cd < 0) {
+    return HORDE_BRIGHT_COOLDOWN_MS;
+  }
+  const clamped = cd > HORDE_BRIGHT_COOLDOWN_MS ? HORDE_BRIGHT_COOLDOWN_MS : cd;
+  if (dt <= 0 || clamped <= 0) {
+    return clamped === 0 ? 0 : clamped;
+  }
+  const next = clamped - dt;
+  return next <= 0 ? 0 : next;
+}
+
+function isHordeBrightCooldownActiveOrCorrupt(cd: number): boolean {
+  return !Number.isFinite(cd) || cd !== 0;
+}
+
 function resolveFlashIntensity(accessibility: AccessibilitySettings | null | undefined): number {
   if (
     !accessibility ||
@@ -1248,8 +1271,33 @@ export class HordeSpecialFxController {
     this.lastRecordedOnsetClockMs = this.clockMs;
   }
 
+  private healGlobalAndExternalCooldowns(): void {
+    if (
+      !Number.isFinite(this.globalBrightCooldownMs) ||
+      this.globalBrightCooldownMs < 0 ||
+      this.globalBrightCooldownMs > HORDE_BRIGHT_COOLDOWN_MS
+    ) {
+      this.globalBrightCooldownMs = HORDE_BRIGHT_COOLDOWN_MS;
+      this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+    } else if (this.globalBrightCooldownMs === 0) {
+      this.globalBrightCooldownMs = 0;
+    }
+
+    if (
+      !Number.isFinite(this.externalBrightCooldownMs) ||
+      this.externalBrightCooldownMs < 0 ||
+      this.externalBrightCooldownMs > HORDE_BRIGHT_COOLDOWN_MS
+    ) {
+      this.externalBrightCooldownMs = HORDE_BRIGHT_COOLDOWN_MS;
+      this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+    } else if (this.externalBrightCooldownMs === 0) {
+      this.externalBrightCooldownMs = 0;
+    }
+  }
+
   private consumeBrightBurst(poolCooldownMs: number): boolean {
-    if (poolCooldownMs > 0) {
+    this.healGlobalAndExternalCooldowns();
+    if (poolCooldownMs > 0 || this.externalBrightCooldownMs > 0) {
       return false;
     }
     if (this.globalBrightCooldownMs <= 0) {
@@ -1281,6 +1329,7 @@ export class HordeSpecialFxController {
       return;
     }
 
+    this.spitBrightCdMs = healHordeBrightCooldown(this.spitBrightCdMs);
     const isBright = this.consumeBrightBurst(this.spitBrightCdMs);
     if (isBright) {
       this.spitBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
@@ -1331,6 +1380,7 @@ export class HordeSpecialFxController {
 
     const safeRadius = radius > 0 ? clamp(radius, 2, 160) : SPLIT_POD_DEFAULT_RADIUS;
 
+    this.splitBrightCdMs = healHordeBrightCooldown(this.splitBrightCdMs);
     const isBright = this.consumeBrightBurst(this.splitBrightCdMs);
     if (isBright) {
       this.splitBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
@@ -1379,6 +1429,7 @@ export class HordeSpecialFxController {
     const safeRadius = radius > 0 ? clamp(radius, 4, 220) : VOLATILE_DETONATE_DEFAULT_RADIUS;
     const hasHeatSpike = Number.isFinite(heatAdded) && heatAdded > 0;
 
+    this.volatileBrightCdMs = healHordeBrightCooldown(this.volatileBrightCdMs);
     const isBright = this.consumeBrightBurst(this.volatileBrightCdMs);
     if (isBright) {
       this.volatileBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
@@ -1423,6 +1474,7 @@ export class HordeSpecialFxController {
 
     const safeRadius = radius > 0 ? clamp(radius, 4, 220) : ENRAGE_IGNITION_DEFAULT_RADIUS;
 
+    this.enrageBrightCdMs = healHordeBrightCooldown(this.enrageBrightCdMs);
     const isBright = this.consumeBrightBurst(this.enrageBrightCdMs);
     if (isBright) {
       this.enrageBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
@@ -1460,35 +1512,32 @@ export class HordeSpecialFxController {
    */
   tickBrightCooldowns(dtMs: number): void {
     const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
-    if (dt <= 0) {
-      return;
-    }
-    if (!Number.isFinite(this.clockMs + dt)) {
-      this.clockMs = 0;
+    if (
+      !Number.isFinite(this.globalBrightCooldownMs) ||
+      this.globalBrightCooldownMs < 0 ||
+      this.globalBrightCooldownMs > HORDE_BRIGHT_COOLDOWN_MS ||
+      !Number.isFinite(this.externalBrightCooldownMs) ||
+      this.externalBrightCooldownMs < 0 ||
+      this.externalBrightCooldownMs > HORDE_BRIGHT_COOLDOWN_MS
+    ) {
       this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
-      this.lastRecordedOnsetClockMs = Number.NEGATIVE_INFINITY;
-      this.brightOnsetTimesMs.fill(BRIGHT_ONSET_INIT_MS);
-    } else {
-      this.clockMs += dt;
     }
-    if (this.globalBrightCooldownMs > 0) {
-      this.globalBrightCooldownMs = Math.max(0, this.globalBrightCooldownMs - dt);
+    if (dt > 0) {
+      if (!Number.isFinite(this.clockMs + dt)) {
+        this.clockMs = 0;
+        this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+        this.lastRecordedOnsetClockMs = Number.NEGATIVE_INFINITY;
+        this.brightOnsetTimesMs.fill(BRIGHT_ONSET_INIT_MS);
+      } else {
+        this.clockMs += dt;
+      }
     }
-    if (this.externalBrightCooldownMs > 0) {
-      this.externalBrightCooldownMs = Math.max(0, this.externalBrightCooldownMs - dt);
-    }
-    if (this.spitBrightCdMs > 0) {
-      this.spitBrightCdMs = Math.max(0, this.spitBrightCdMs - dt);
-    }
-    if (this.splitBrightCdMs > 0) {
-      this.splitBrightCdMs = Math.max(0, this.splitBrightCdMs - dt);
-    }
-    if (this.volatileBrightCdMs > 0) {
-      this.volatileBrightCdMs = Math.max(0, this.volatileBrightCdMs - dt);
-    }
-    if (this.enrageBrightCdMs > 0) {
-      this.enrageBrightCdMs = Math.max(0, this.enrageBrightCdMs - dt);
-    }
+    this.globalBrightCooldownMs = tickHordeBrightCooldown(this.globalBrightCooldownMs, dt);
+    this.externalBrightCooldownMs = tickHordeBrightCooldown(this.externalBrightCooldownMs, dt);
+    this.spitBrightCdMs = tickHordeBrightCooldown(this.spitBrightCdMs, dt);
+    this.splitBrightCdMs = tickHordeBrightCooldown(this.splitBrightCdMs, dt);
+    this.volatileBrightCdMs = tickHordeBrightCooldown(this.volatileBrightCdMs, dt);
+    this.enrageBrightCdMs = tickHordeBrightCooldown(this.enrageBrightCdMs, dt);
   }
 
   update(
@@ -1497,7 +1546,7 @@ export class HordeSpecialFxController {
     tickCooldowns = true,
   ): void {
     const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
-    if (tickCooldowns && dt > 0) {
+    if (tickCooldowns === true) {
       this.tickBrightCooldowns(dt);
     }
 
@@ -1535,8 +1584,9 @@ export class HordeSpecialFxController {
           clamp01(meta.elapsedMs / ACID_SPIT_TRAVEL_MS) >= ACID_SPIT_IMPACT_TRIGGER_PROGRESS
         ) {
           meta.impactBrightEvaluated = true;
+          this.healGlobalAndExternalCooldowns();
+          this.spitBrightCdMs = healHordeBrightCooldown(this.spitBrightCdMs);
           if (
-            Number.isFinite(this.externalBrightCooldownMs) &&
             this.externalBrightCooldownMs <= 0 &&
             meta.spawnSeq === this.nextSpitSeq &&
             this.canOpenBrightOnset(2)
@@ -1544,12 +1594,8 @@ export class HordeSpecialFxController {
             meta.impactBright = true;
             slot.impactBright = true;
             this.recordBrightOnset();
-            if (this.globalBrightCooldownMs < HORDE_BRIGHT_COOLDOWN_MS) {
-              this.globalBrightCooldownMs = HORDE_BRIGHT_COOLDOWN_MS;
-            }
-            if (this.spitBrightCdMs < HORDE_BRIGHT_COOLDOWN_MS) {
-              this.spitBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
-            }
+            this.globalBrightCooldownMs = HORDE_BRIGHT_COOLDOWN_MS;
+            this.spitBrightCdMs = HORDE_BRIGHT_COOLDOWN_MS;
             this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
           } else {
             meta.impactBright = false;
@@ -1717,12 +1763,12 @@ export class HordeSpecialFxController {
 
   hasActiveBrightCooldown(): boolean {
     return (
-      this.globalBrightCooldownMs > 0 ||
-      this.externalBrightCooldownMs > 0 ||
-      this.spitBrightCdMs > 0 ||
-      this.splitBrightCdMs > 0 ||
-      this.volatileBrightCdMs > 0 ||
-      this.enrageBrightCdMs > 0 ||
+      isHordeBrightCooldownActiveOrCorrupt(this.globalBrightCooldownMs) ||
+      isHordeBrightCooldownActiveOrCorrupt(this.externalBrightCooldownMs) ||
+      isHordeBrightCooldownActiveOrCorrupt(this.spitBrightCdMs) ||
+      isHordeBrightCooldownActiveOrCorrupt(this.splitBrightCdMs) ||
+      isHordeBrightCooldownActiveOrCorrupt(this.volatileBrightCdMs) ||
+      isHordeBrightCooldownActiveOrCorrupt(this.enrageBrightCdMs) ||
       !this.canOpenBrightOnset(1)
     );
   }
@@ -1730,22 +1776,25 @@ export class HordeSpecialFxController {
   /**
    * [R76-D2 / R117-1] Cross-channel WCAG 2.3.1 anti-strobe bright-gate interlock hook:
    * monotonically raises the horde-wide and external bright refractory cooldowns (clamped to
-   * `[0, 340]ms`, recovering non-finite cooldowns fail-closed, ignoring non-finite or `<= 0`
-   * inputs, recording distinct-timestamp onsets for the 1000ms <=3Hz window, zero heap allocations).
+   * `[0, 340]ms`, recovering non-finite/negative/over-ceiling cooldowns fail-closed, ignoring
+   * non-finite or `<= 0` inputs, recording distinct-timestamp onsets for the 1000ms <=3Hz window,
+   * zero heap allocations).
    */
   notifyExternalBrightBurst(cooldownMs = HORDE_BRIGHT_COOLDOWN_MS): void {
+    this.healGlobalAndExternalCooldowns();
+    this.spitBrightCdMs = healHordeBrightCooldown(this.spitBrightCdMs);
+    this.splitBrightCdMs = healHordeBrightCooldown(this.splitBrightCdMs);
+    this.volatileBrightCdMs = healHordeBrightCooldown(this.volatileBrightCdMs);
+    this.enrageBrightCdMs = healHordeBrightCooldown(this.enrageBrightCdMs);
     if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
       return;
     }
     const clamped = Math.min(cooldownMs, HORDE_BRIGHT_COOLDOWN_MS);
-    const hadActiveCooldown =
-      Number.isFinite(this.globalBrightCooldownMs) && this.globalBrightCooldownMs > 0;
-    if (!hadActiveCooldown || clamped > this.globalBrightCooldownMs) {
+    const hadActiveCooldown = this.globalBrightCooldownMs > 0;
+    if (clamped > this.globalBrightCooldownMs) {
       this.globalBrightCooldownMs = clamped;
     }
-    const hadExtCooldown =
-      Number.isFinite(this.externalBrightCooldownMs) && this.externalBrightCooldownMs > 0;
-    if (!hadExtCooldown || clamped > this.externalBrightCooldownMs) {
+    if (clamped > this.externalBrightCooldownMs) {
       this.externalBrightCooldownMs = clamped;
     }
     this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
@@ -1755,6 +1804,7 @@ export class HordeSpecialFxController {
   }
 
   reset(preserveCooldown = false): void {
+    const preserve = preserveCooldown === true;
     for (let i = 0; i < MAX_ACID_SPIT_BOLTS; i += 1) {
       const meta = this.spitMeta[i];
       const slot = this.spitSlots[i];
@@ -1779,10 +1829,7 @@ export class HordeSpecialFxController {
     this.activeSpitCount = 0;
     this.activeSpitsView.length = 0;
     this.nextSpitSeq = 0;
-    this.spitBrightCdMs =
-      preserveCooldown && Number.isFinite(this.spitBrightCdMs) && this.spitBrightCdMs > 0
-        ? Math.min(this.spitBrightCdMs, HORDE_BRIGHT_COOLDOWN_MS)
-        : 0;
+    this.spitBrightCdMs = preserve ? healHordeBrightCooldown(this.spitBrightCdMs) : 0;
 
     for (let i = 0; i < MAX_SPLIT_POD_BURSTS; i += 1) {
       const meta = this.splitMeta[i];
@@ -1803,10 +1850,7 @@ export class HordeSpecialFxController {
     this.activeSplitCount = 0;
     this.activeSplitsView.length = 0;
     this.nextSplitSeq = 0;
-    this.splitBrightCdMs =
-      preserveCooldown && Number.isFinite(this.splitBrightCdMs) && this.splitBrightCdMs > 0
-        ? Math.min(this.splitBrightCdMs, HORDE_BRIGHT_COOLDOWN_MS)
-        : 0;
+    this.splitBrightCdMs = preserve ? healHordeBrightCooldown(this.splitBrightCdMs) : 0;
     this.lastTriggeredSplitBurst = null;
 
     for (let i = 0; i < MAX_VOLATILE_DETONATIONS; i += 1) {
@@ -1829,10 +1873,7 @@ export class HordeSpecialFxController {
     this.activeVolatileCount = 0;
     this.activeVolatilesView.length = 0;
     this.nextVolatileSeq = 0;
-    this.volatileBrightCdMs =
-      preserveCooldown && Number.isFinite(this.volatileBrightCdMs) && this.volatileBrightCdMs > 0
-        ? Math.min(this.volatileBrightCdMs, HORDE_BRIGHT_COOLDOWN_MS)
-        : 0;
+    this.volatileBrightCdMs = preserve ? healHordeBrightCooldown(this.volatileBrightCdMs) : 0;
 
     for (let i = 0; i < MAX_ENRAGE_IGNITIONS; i += 1) {
       const meta = this.enrageMeta[i];
@@ -1852,19 +1893,10 @@ export class HordeSpecialFxController {
     this.activeEnrageCount = 0;
     this.activeEnragesView.length = 0;
     this.nextEnrageSeq = 0;
-    if (preserveCooldown) {
-      this.enrageBrightCdMs =
-        Number.isFinite(this.enrageBrightCdMs) && this.enrageBrightCdMs > 0
-          ? Math.min(this.enrageBrightCdMs, HORDE_BRIGHT_COOLDOWN_MS)
-          : 0;
-      this.globalBrightCooldownMs =
-        Number.isFinite(this.globalBrightCooldownMs) && this.globalBrightCooldownMs > 0
-          ? Math.min(this.globalBrightCooldownMs, HORDE_BRIGHT_COOLDOWN_MS)
-          : 0;
-      this.externalBrightCooldownMs =
-        Number.isFinite(this.externalBrightCooldownMs) && this.externalBrightCooldownMs > 0
-          ? Math.min(this.externalBrightCooldownMs, HORDE_BRIGHT_COOLDOWN_MS)
-          : 0;
+    if (preserve) {
+      this.enrageBrightCdMs = healHordeBrightCooldown(this.enrageBrightCdMs);
+      this.globalBrightCooldownMs = healHordeBrightCooldown(this.globalBrightCooldownMs);
+      this.externalBrightCooldownMs = healHordeBrightCooldown(this.externalBrightCooldownMs);
       this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
     } else {
       this.enrageBrightCdMs = 0;
