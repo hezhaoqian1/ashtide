@@ -896,6 +896,17 @@ export class KnockbackAfterimagePool {
     tick: number | undefined,
     explicitBright: boolean | undefined,
   ): boolean {
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS
+    ) {
+      this.brightCooldownMs = KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS;
+      this.brightBurstTick = -1;
+      this.brightBurstState = false;
+    } else if (this.brightCooldownMs === 0) {
+      this.brightCooldownMs = 0;
+    }
     if (explicitBright !== undefined && explicitBright !== true) {
       return false;
     }
@@ -1072,11 +1083,25 @@ export class KnockbackAfterimagePool {
    */
   public tickBrightCooldown(dtMs: number): void {
     const dt = sanitizeCooldownDtMs(dtMs);
-    if (dt <= 0 || this.brightCooldownMs <= 0) {
+    if (!Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs < 0) {
+      this.brightCooldownMs = KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS;
+      this.brightBurstTick = -1;
+      this.brightBurstState = false;
       return;
     }
-    this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
+    let clamped = this.brightCooldownMs;
+    if (clamped > KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS) {
+      clamped = KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS;
+      this.brightBurstTick = -1;
+      this.brightBurstState = false;
+    }
+    if (dt <= 0 || clamped <= 0) {
+      this.brightCooldownMs = clamped === 0 ? 0 : clamped;
+      return;
+    }
+    this.brightCooldownMs = Math.max(0, clamped - dt);
     if (this.brightCooldownMs <= 0) {
+      this.brightCooldownMs = 0;
       this.brightBurstTick = -1;
       this.brightBurstState = false;
     }
@@ -1088,6 +1113,17 @@ export class KnockbackAfterimagePool {
    * pool opens a bright burst and clears same-tick burst reuse so combined flashes stay <= 2.94 Hz.
    */
   public notifyExternalBrightBurst(cooldownMs = KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS): void {
+    if (
+      !Number.isFinite(this.brightCooldownMs) ||
+      this.brightCooldownMs < 0 ||
+      this.brightCooldownMs > KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS
+    ) {
+      this.brightCooldownMs = KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS;
+      this.brightBurstTick = -1;
+      this.brightBurstState = false;
+    } else if (this.brightCooldownMs === 0) {
+      this.brightCooldownMs = 0;
+    }
     if (!Number.isFinite(cooldownMs) || cooldownMs <= 0) {
       return;
     }
@@ -1101,15 +1137,32 @@ export class KnockbackAfterimagePool {
 
   public update(dtMs: number, tickCooldown = true): void {
     const dt = sanitizeCooldownDtMs(dtMs);
-    if (dt <= 0) {
-      return;
-    }
-    if (tickCooldown === true && this.brightCooldownMs > 0) {
-      this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
-      if (this.brightCooldownMs <= 0) {
+    if (tickCooldown === true) {
+      if (!Number.isFinite(this.brightCooldownMs) || this.brightCooldownMs < 0) {
+        this.brightCooldownMs = KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS;
         this.brightBurstTick = -1;
         this.brightBurstState = false;
+      } else {
+        let clamped = this.brightCooldownMs;
+        if (clamped > KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS) {
+          clamped = KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS;
+          this.brightBurstTick = -1;
+          this.brightBurstState = false;
+        }
+        if (dt > 0 && clamped > 0) {
+          this.brightCooldownMs = Math.max(0, clamped - dt);
+          if (this.brightCooldownMs <= 0) {
+            this.brightCooldownMs = 0;
+            this.brightBurstTick = -1;
+            this.brightBurstState = false;
+          }
+        } else {
+          this.brightCooldownMs = clamped === 0 ? 0 : clamped;
+        }
       }
+    }
+    if (dt <= 0) {
+      return;
     }
     if (this.count === 0) {
       return;
@@ -1499,12 +1552,19 @@ export class KnockbackAfterimagePool {
     }
     this.count = 0;
     this.nextSeq = 1;
-    this.brightCooldownMs =
-      preserveBrightCooldown === true &&
-      Number.isFinite(this.brightCooldownMs) &&
-      this.brightCooldownMs > 0
-        ? Math.min(this.brightCooldownMs, KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS)
-        : 0;
+    if (preserveBrightCooldown === true) {
+      if (
+        !Number.isFinite(this.brightCooldownMs) ||
+        this.brightCooldownMs < 0 ||
+        this.brightCooldownMs > KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS
+      ) {
+        this.brightCooldownMs = KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS;
+      } else if (this.brightCooldownMs === 0) {
+        this.brightCooldownMs = 0;
+      }
+    } else {
+      this.brightCooldownMs = 0;
+    }
     this.brightBurstTick = -1;
     this.brightBurstState = false;
   }
