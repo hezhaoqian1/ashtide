@@ -31,6 +31,51 @@ var Pointer = require('phaser/src/input/Pointer.js');
 var Touch = require('phaser/src/input/touch/TouchManager.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+function dispatchMouse (mgr, event, method, type, move)
+{
+    var mousePointer = mgr.mousePointer;
+
+    if (!mousePointer)
+    {
+        return;
+    }
+
+    mousePointer[method](event);
+
+    if (move)
+    {
+        mousePointer.updateMotion();
+    }
+
+    mgr.activePointer = mousePointer;
+    mgr.updateInputPlugins(type, mgr.mousePointerContainer);
+}
+
+function dispatchTouchEnd (mgr, event, method, type)
+{
+    var pointers = mgr.pointers;
+    var changed = [];
+
+    for (var c = 0; c < event.changedTouches.length; c++)
+    {
+        var changedTouch = event.changedTouches[c];
+
+        for (var i = 1; i < pointers.length; i++)
+        {
+            var pointer = pointers[i];
+
+            if (pointer.active && pointer.identifier === changedTouch.identifier)
+            {
+                pointer[method](changedTouch, event);
+                changed.push(pointer);
+                break;
+            }
+        }
+    }
+
+    mgr.updateInputPlugins(type, changed);
+}
+
 var InputManager = new Class({
 
     initialize:
@@ -200,13 +245,18 @@ var InputManager = new Class({
 
         for (var i = 0; i < scenes.length; i++)
         {
+            if (this._destroyed || !this.game)
+            {
+                return;
+            }
+
             var scene = scenes[i];
 
-            if (scene.sys.input)
+            if (scene && scene.sys && scene.sys.input)
             {
                 var capture = scene.sys.input.update(type, pointers);
 
-                if ((capture && this.globalTopOnly) || this._tempSkip)
+                if (this._destroyed || !this.game || (capture && this.globalTopOnly) || this._tempSkip)
                 {
                     return;
                 }
@@ -286,115 +336,32 @@ var InputManager = new Class({
 
     onTouchEnd: function (event)
     {
-        var pointers = this.pointers;
-        var changed = [];
-
-        for (var c = 0; c < event.changedTouches.length; c++)
-        {
-            var changedTouch = event.changedTouches[c];
-
-            for (var i = 1; i < pointers.length; i++)
-            {
-                var pointer = pointers[i];
-
-                if (pointer.active && pointer.identifier === changedTouch.identifier)
-                {
-                    pointer.touchend(changedTouch, event);
-                    changed.push(pointer);
-                    break;
-                }
-            }
-        }
-
-        this.updateInputPlugins(CONST.TOUCH_END, changed);
+        dispatchTouchEnd(this, event, 'touchend', CONST.TOUCH_END);
     },
 
     onTouchCancel: function (event)
     {
-        var pointers = this.pointers;
-        var changed = [];
-
-        for (var c = 0; c < event.changedTouches.length; c++)
-        {
-            var changedTouch = event.changedTouches[c];
-
-            for (var i = 1; i < pointers.length; i++)
-            {
-                var pointer = pointers[i];
-
-                if (pointer.active && pointer.identifier === changedTouch.identifier)
-                {
-                    pointer.touchcancel(changedTouch, event);
-                    changed.push(pointer);
-                    break;
-                }
-            }
-        }
-
-        this.updateInputPlugins(CONST.TOUCH_CANCEL, changed);
+        dispatchTouchEnd(this, event, 'touchcancel', CONST.TOUCH_CANCEL);
     },
 
     onMouseDown: function (event)
     {
-        var mousePointer = this.mousePointer;
-
-        if (!mousePointer)
-        {
-            return;
-        }
-
-        mousePointer.down(event);
-        mousePointer.updateMotion();
-        this.activePointer = mousePointer;
-
-        this.updateInputPlugins(CONST.MOUSE_DOWN, this.mousePointerContainer);
+        dispatchMouse(this, event, 'down', CONST.MOUSE_DOWN, true);
     },
 
     onMouseMove: function (event)
     {
-        var mousePointer = this.mousePointer;
-
-        if (!mousePointer)
-        {
-            return;
-        }
-
-        mousePointer.move(event);
-        mousePointer.updateMotion();
-        this.activePointer = mousePointer;
-
-        this.updateInputPlugins(CONST.MOUSE_MOVE, this.mousePointerContainer);
+        dispatchMouse(this, event, 'move', CONST.MOUSE_MOVE, true);
     },
 
     onMouseUp: function (event)
     {
-        var mousePointer = this.mousePointer;
-
-        if (!mousePointer)
-        {
-            return;
-        }
-
-        mousePointer.up(event);
-        mousePointer.updateMotion();
-        this.activePointer = mousePointer;
-
-        this.updateInputPlugins(CONST.MOUSE_UP, this.mousePointerContainer);
+        dispatchMouse(this, event, 'up', CONST.MOUSE_UP, true);
     },
 
     onMouseWheel: function (event)
     {
-        var mousePointer = this.mousePointer;
-
-        if (!mousePointer)
-        {
-            return;
-        }
-
-        mousePointer.wheel(event);
-        this.activePointer = mousePointer;
-
-        this.updateInputPlugins(CONST.MOUSE_WHEEL, this.mousePointerContainer);
+        dispatchMouse(this, event, 'wheel', CONST.MOUSE_WHEEL, false);
     },
 
     onPointerLockChange: function (event)
@@ -476,6 +443,7 @@ var InputManager = new Class({
         }
         finally
         {
+            this.enabled = false;
             this.pointers = [];
             this.mousePointerContainer = [];
             this.mousePointer = this.activePointer = this.keyboard = this.mouse =
