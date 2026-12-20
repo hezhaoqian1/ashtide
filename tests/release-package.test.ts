@@ -48,7 +48,13 @@ import {
   verifyDirectoryChecksums,
   verifyDirectoryChecksumsWithInventory,
 } from '../tools/release/package.ts';
-import { hasWindowsReservedDeviceSegment } from '../tools/release/path-safety.ts';
+import {
+  assertSafeBaseDir,
+  hasWindowsReservedDeviceSegment,
+  inspectPathColonAndReservedDevice,
+  stripSharedBasePrefix,
+  validateChromePath,
+} from '../tools/release/path-safety.ts';
 import { computeInventoryManifestSha256 } from '../tools/release/repro.ts';
 import { resolveBuildIdentity } from '../tools/release/version.ts';
 import {
@@ -1401,11 +1407,22 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(() =>
         assertSafeChangelogWritePath('../NUL', '/tmp/aux/ashtide', 'linux'),
       ).toThrow(/reserved device/i);
-      // [Audit R62] Leaf target filename equal to ambientBaseDir or an ancestor containing ':' / reserved device MUST still be rejected
+      // [Audit R62 + R191-2 + R191-R5-1] Targeting ambientBaseDir itself MUST fail as a directory (not silently succeed),
+      // while strict ancestor or explicit leaf containing ':' / reserved device MUST still be rejected with colon/reserved error
       expect(() =>
         assertSafeChangelogWritePath(
           resolve('/builds/org:ashtide'),
           '/builds/org:ashtide',
+          'linux',
+        ),
+      ).toThrow(/path must refer to a file, not a directory/i);
+      expect(() =>
+        assertSafeChangelogWritePath(resolve('/tmp/aux'), '/tmp/aux', 'linux'),
+      ).toThrow(/path must refer to a file, not a directory/i);
+      expect(() =>
+        assertSafeChangelogWritePath(
+          resolve('/builds/org:ashtide'),
+          '/builds/org:ashtide/ashtide',
           'linux',
         ),
       ).toThrow(/colon|alternate data stream/i);
@@ -1414,10 +1431,22 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       ).toThrow(/reserved device/i);
       expect(() =>
         assertSafeChangelogWritePath('NOTES.md', '/builds/org:ashtide', 'win32'),
-      ).toThrow(/colon|alternate data stream/i);
+      ).toThrow(/Invalid baseDir/i);
       expect(() =>
         assertSafeChangelogWritePath('NOTES.md', '/tmp/aux/ashtide', 'win32'),
-      ).toThrow(/reserved device/i);
+      ).toThrow(/Invalid baseDir/i);
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', 'C:\\repo\\CON', 'win32'),
+      ).toThrow(/Invalid baseDir/i);
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', 'C:\\repo\\foo::$DATA', 'win32'),
+      ).toThrow(/Invalid baseDir/i);
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', 'C:\\repo\\COM\u00b9', 'win32'),
+      ).toThrow(/Invalid baseDir/i);
+      expect(() =>
+        assertSafeChangelogWritePath('C:\\repo\\ASHTIDE', 'C:\\repo\\ashtide', 'win32'),
+      ).toThrow(/path must refer to a file, not a directory/i);
 
       // Unprivileged Windows junction / POSIX dir-symlink parent & leaf tests
       withTempDir('ashtide-rel-chg-outside-', (outsideDir) => {
@@ -4195,10 +4224,12 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
     }
     expect(() => parseVerifyCliArgs(['--chrome-path='])).toThrow(/Missing value for flag --chrome-path/i);
     expect(parseVerifyCliArgs(['--chrome-path= /usr/bin/chrome ']).chromePath).toBe('/usr/bin/chrome');
-    expect(
-      parseVerifyCliArgs(['--chrome-path=C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'])
-        .chromePath,
-    ).toBe('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+    if (process.platform === 'win32') {
+      expect(
+        parseVerifyCliArgs(['--chrome-path=C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'])
+          .chromePath,
+      ).toBe('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+    }
 
     // 4. resolveChromeExecutable rejects device-prefix & drive-relative paths in both explicitPath and CHROME_PATH env
     const origChromeEnv = process.env.CHROME_PATH;
@@ -4220,12 +4251,15 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
           `resolveChromeExecutable should reject CHROME_PATH=${badChrome}`,
         ).toThrow(/Invalid CHROME_PATH/i);
       }
-      // Valid absolute Windows path passes validation (fails only on file existence)
-      const validMissingWinPath = 'C:\\Program Files\\AshtideNonExistentBrowser\\chrome.exe';
-      expect(() => resolveChromeExecutable(validMissingWinPath)).toThrow(
+      // Valid absolute platform path passes validation (fails only on file existence)
+      const validMissingPlatformPath =
+        process.platform === 'win32'
+          ? 'C:\\Program Files\\AshtideNonExistentBrowser\\chrome.exe'
+          : '/usr/local/bin/ashtide-nonexistent-browser';
+      expect(() => resolveChromeExecutable(validMissingPlatformPath)).toThrow(
         /Explicit Chrome executable not found or not a file/i,
       );
-      process.env.CHROME_PATH = validMissingWinPath;
+      process.env.CHROME_PATH = validMissingPlatformPath;
       expect(() => resolveChromeExecutable()).toThrow(/CHROME_PATH does not exist or is not a file/i);
     } finally {
       if (origChromeEnv === undefined) delete process.env.CHROME_PATH;
@@ -4473,6 +4507,321 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
     } finally {
       logSpy.mockRestore();
       errSpy.mockRestore();
+    }
+  });
+
+  it('[R191-2] stripSharedBasePrefix & inspectPathColonAndReservedDevice allow POSIX target === baseDir while still rejecting hazardous leaves', async () => {
+    expect(stripSharedBasePrefix('/builds/org:ashtide', '/builds/org:ashtide')).toBe('');
+    expect(stripSharedBasePrefix('/builds/org:ashtide', '/builds/org:ashtide/')).toBe('');
+    expect(stripSharedBasePrefix('/builds/org:ashtide/', '/builds/org:ashtide')).toBe('');
+    expect(stripSharedBasePrefix('/tmp/aux', '/tmp/aux')).toBe('');
+    expect(stripSharedBasePrefix('/tmp/aux', '/tmp/aux/')).toBe('');
+    expect(stripSharedBasePrefix('/builds/org:ashtide', '/builds/org:ashtide/CON')).toBe('CON');
+    expect(stripSharedBasePrefix('/builds/org:ashtide', '/builds/org:ashtide/a:b')).toBe('a:b');
+
+    expect(
+      inspectPathColonAndReservedDevice(
+        '/builds/org:ashtide',
+        '/builds/org:ashtide',
+        '/builds/org:ashtide',
+        'linux',
+      ),
+    ).toBeNull();
+    expect(
+      inspectPathColonAndReservedDevice(
+        '/builds/org:ashtide/',
+        '/builds/org:ashtide',
+        '/builds/org:ashtide',
+        'linux',
+      ),
+    ).toBeNull();
+    expect(
+      inspectPathColonAndReservedDevice('/tmp/aux', '/tmp/aux', '/tmp/aux', 'linux'),
+    ).toBeNull();
+    expect(
+      inspectPathColonAndReservedDevice('/tmp/aux/', '/tmp/aux', '/tmp/aux', 'linux'),
+    ).toBeNull();
+    expect(
+      inspectPathColonAndReservedDevice(
+        '/builds/org:ashtide/CON',
+        '/builds/org:ashtide/CON',
+        '/builds/org:ashtide',
+        'linux',
+      ),
+    ).toBe('raw-reserved');
+    expect(
+      inspectPathColonAndReservedDevice(
+        '/builds/org:ashtide/a:b',
+        '/builds/org:ashtide/a:b',
+        '/builds/org:ashtide',
+        'linux',
+      ),
+    ).toBe('raw-colon');
+
+    const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      const colonDir = resolve('/builds/org:ashtide');
+      const auxDir = resolve('/tmp/aux');
+
+      const colonRes = await verifyReleaseArtifact({
+        dirPath: colonDir,
+        baseDir: colonDir,
+        skipBrowser: true,
+      });
+      expect(colonRes.ok).toBe(false);
+      expect(colonRes.errors[0]).toMatch(/Release package directory not found/i);
+
+      const auxRes = await verifyReleaseArtifact({
+        dirPath: auxDir,
+        baseDir: auxDir,
+        skipBrowser: true,
+      });
+      expect(auxRes.ok).toBe(false);
+      expect(auxRes.errors[0]).toMatch(/Release package directory not found/i);
+
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: resolve(colonDir, 'CON'),
+          baseDir: colonDir,
+          skipBrowser: true,
+        }),
+      ).rejects.toThrow(/Invalid dirPath/i);
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: resolve(colonDir, 'a:b'),
+          baseDir: colonDir,
+          skipBrowser: true,
+        }),
+      ).rejects.toThrow(/Invalid dirPath/i);
+    } finally {
+      if (origPlatformDesc !== undefined) {
+        Object.defineProperty(process, 'platform', origPlatformDesc);
+      }
+    }
+  });
+
+  it('[R191-8] assertSafeBaseDir blocks win32 NTFS ADS and Windows reserved device segments while allowing POSIX colon/reserved workspaces', () => {
+    for (const badWinBase of [
+      'C:\\repo\\foo::$DATA',
+      'C:\\repo\\bar:ads',
+      'CON',
+      'C:\\repo\\COM\u00b9',
+      'sub/LPT\u00b2/ws',
+      '/builds/org:ashtide',
+      '/tmp/aux',
+    ]) {
+      expect(
+        () => assertSafeBaseDir(badWinBase, 'win32'),
+        `assertSafeBaseDir(${JSON.stringify(badWinBase)}, 'win32') should throw`,
+      ).toThrow(/Invalid baseDir/i);
+    }
+
+    expect(() => assertSafeBaseDir('C:\\repo\\ashtide', 'win32')).not.toThrow();
+    expect(() => assertSafeBaseDir('/builds/org:ashtide', 'linux')).not.toThrow();
+    expect(() => assertSafeBaseDir('/tmp/aux', 'linux')).not.toThrow();
+    expect(() => assertSafeBaseDir('/builds/org:ashtide', 'darwin')).not.toThrow();
+  });
+
+  it('[R191-3] validateChromePath, resolveChromeExecutable, verifyReleaseArtifact, parseVerifyCliArgs & parseReleaseCliArgs reject NTFS ADS and Windows reserved device segments', async () => {
+    const hazardousChromePaths = [
+      'chrome.exe::$DATA',
+      'C:\\chrome.exe::$DATA',
+      'CON',
+      'COM\u00b9',
+      'sub/LPT\u00b2/chrome',
+    ] as const;
+
+    for (const badChrome of hazardousChromePaths) {
+      expect(
+        () => validateChromePath(badChrome, 'chromePath', undefined, 'win32'),
+        `validateChromePath(${badChrome}, win32) should throw`,
+      ).toThrow(/Invalid chromePath/i);
+      expect(
+        () => validateChromePath(badChrome, 'chromePath', undefined, 'linux'),
+        `validateChromePath(${badChrome}, linux) should throw`,
+      ).toThrow(/Invalid chromePath/i);
+      expect(
+        () => parseVerifyCliArgs([`--chrome-path=${badChrome}`]),
+        `parseVerifyCliArgs(${badChrome}) should throw`,
+      ).toThrow(/Invalid chromePath/i);
+      expect(
+        () => parseReleaseCliArgs([`--chrome-path=${badChrome}`]),
+        `parseReleaseCliArgs(${badChrome}) should throw`,
+      ).toThrow(/Invalid chromePath/i);
+      await expect(
+        verifyReleaseArtifact({
+          dirPath: 'dist',
+          chromePath: badChrome,
+          skipBrowser: true,
+        }),
+        `verifyReleaseArtifact(${badChrome}) should reject`,
+      ).rejects.toThrow(/Invalid chromePath/i);
+    }
+
+    // resolveChromeExecutable (explicit & CHROME_PATH)
+    const origChromeEnv = process.env.CHROME_PATH;
+    try {
+      for (const badChrome of hazardousChromePaths) {
+        expect(
+          () => resolveChromeExecutable(badChrome),
+          `resolveChromeExecutable(${badChrome}) should throw`,
+        ).toThrow(/Invalid chromePath/i);
+        process.env.CHROME_PATH = badChrome;
+        expect(
+          () => resolveChromeExecutable(),
+          `resolveChromeExecutable(CHROME_PATH=${badChrome}) should throw`,
+        ).toThrow(/Invalid CHROME_PATH/i);
+      }
+    } finally {
+      if (origChromeEnv === undefined) delete process.env.CHROME_PATH;
+      else process.env.CHROME_PATH = origChromeEnv;
+    }
+
+    // runReleasePipeline rejects hazardous chromePath before running builds
+    await withTempDirAsync('ashtide-r191-3-cli-', async (fixtureRoot) => {
+      const baseArgs = parseReleaseCliArgs(['--skip-checks', '--no-repro', '--smoke']);
+      for (const badChrome of hazardousChromePaths) {
+        await expect(
+          runReleasePipeline(fixtureRoot, { ...baseArgs, chromePath: badChrome }),
+          `runReleasePipeline(${badChrome}) should reject`,
+        ).rejects.toThrow(/Invalid chromePath/i);
+      }
+    });
+
+    // Valid Chrome paths succeed on their respective platforms (and POSIX colon baseDir forwarding works)
+    expect(
+      validateChromePath(
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'chromePath',
+        undefined,
+        'win32',
+      ),
+    ).toBe('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+    expect(validateChromePath('/usr/bin/chromium', 'chromePath', undefined, 'linux')).toBe(
+      '/usr/bin/chromium',
+    );
+    const colonBaseChrome = join(resolve('/builds/org:ashtide'), 'bin', 'chromium');
+    expect(
+      validateChromePath(colonBaseChrome, 'chromePath', '/builds/org:ashtide', 'linux'),
+    ).toBe(colonBaseChrome);
+
+    const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    try {
+      const colonBase = resolve('/builds/org:ashtide');
+      const okMissing = await verifyReleaseArtifact({
+        dirPath: resolve(colonBase, 'dist'),
+        baseDir: colonBase,
+        chromePath: resolve(colonBase, 'bin/chromium'),
+        skipBrowser: true,
+      });
+      expect(okMissing.ok).toBe(false);
+      expect(okMissing.errors[0]).toMatch(/Release package directory not found/i);
+
+      // [R191-R5-2] Cross-OS win32 resolution under non-win32 host must NOT prepend POSIX cwd to C:\ paths,
+      // and normKey must honor explicit platform='win32' (case-insensitive) even when process.platform==='linux'
+      expect(assertSafeBaseDir('C:\\repo\\ashtide', 'win32')).toBe('C:\\repo\\ashtide');
+      expect(
+        validateChromePath(
+          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+          'chromePath',
+          undefined,
+          'win32',
+        ),
+      ).toBe('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+      expect(
+        validateChromePath(
+          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+          'chromePath',
+          'C:\\repo\\ashtide',
+          'win32',
+        ),
+      ).toBe('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe');
+      expect(() =>
+        assertSafeChangelogWritePath('C:\\repo\\ASHTIDE', 'C:\\repo\\ashtide', 'win32'),
+      ).toThrow(/path must refer to a file, not a directory/i);
+
+      // [R191-R5-4] validateChromePath rejects invalid baseDir via assertSafeBaseDir
+      for (const badBase of ['', '   ', '\\\\?\\C:\\evil', 'C:rel', '/tmp/\nevil', null] as const) {
+        expect(
+          () => validateChromePath('/usr/bin/chromium', 'chromePath', badBase as string, 'linux'),
+          `validateChromePath should reject invalid baseDir=${JSON.stringify(badBase)}`,
+        ).toThrow(/Invalid baseDir/i);
+      }
+      for (const badWinBase of ['C:\\repo\\CON', 'C:\\repo\\foo::$DATA', '/builds/org:ashtide'] as const) {
+        expect(
+          () =>
+            validateChromePath(
+              'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+              'chromePath',
+              badWinBase,
+              'win32',
+            ),
+          `validateChromePath(win32) should reject invalid baseDir=${JSON.stringify(badWinBase)}`,
+        ).toThrow(/Invalid baseDir/i);
+      }
+
+      // [R191-R5-3] runVerifyCli & runReleaseCli forward projectRoot into parse*CliArgs so POSIX
+      // colon workspaces (projectRoot !== process.cwd()) accept in-workspace --chrome-path while blocking hazardous leaves
+      const colonChrome = resolve(colonBase, 'bin/chromium');
+      const badLeafChrome = resolve(colonBase, 'CON');
+      const capturedLogs: string[] = [];
+      const origLog = console.log;
+      console.log = (...a: unknown[]) => {
+        capturedLogs.push(a.map(String).join(' '));
+      };
+      try {
+        capturedLogs.length = 0;
+        const verifyExitOkChrome = await runVerifyCli(
+          ['--dir=dist', `--chrome-path=${colonChrome}`, '--skip-browser', '--json'],
+          colonBase,
+        );
+        expect(verifyExitOkChrome).toBe(1);
+        const verifyPayloadOk = JSON.parse(capturedLogs.join('\n')) as { ok: boolean; errors: string[] };
+        expect(verifyPayloadOk.errors[0]).toMatch(/Release package directory not found/i);
+
+        capturedLogs.length = 0;
+        const verifyExitBadChrome = await runVerifyCli(
+          ['--dir=dist', `--chrome-path=${badLeafChrome}`, '--skip-browser', '--json'],
+          colonBase,
+        );
+        expect(verifyExitBadChrome).toBe(1);
+        const verifyPayloadBad = JSON.parse(capturedLogs.join('\n')) as { ok: boolean; errors: string[] };
+        expect(verifyPayloadBad.errors[0]).toMatch(/Invalid chromePath/i);
+
+        capturedLogs.length = 0;
+        const relExitOkChrome = await runReleaseCli(
+          [
+            '--skip-checks',
+            '--no-repro',
+            '--smoke',
+            '--dist-dir=CON',
+            `--chrome-path=${colonChrome}`,
+            '--json',
+          ],
+          colonBase,
+        );
+        expect(relExitOkChrome).toBe(1);
+        const relPayloadOk = JSON.parse(capturedLogs.join('\n')) as { ok: boolean; errors: string[] };
+        expect(relPayloadOk.errors[0]).not.toMatch(/Invalid chromePath/i);
+        expect(relPayloadOk.errors[0]).toMatch(/Build verification failed|reserved device/i);
+
+        capturedLogs.length = 0;
+        const relExitBadChrome = await runReleaseCli(
+          ['--skip-checks', '--no-repro', '--smoke', `--chrome-path=${badLeafChrome}`, '--json'],
+          colonBase,
+        );
+        expect(relExitBadChrome).toBe(1);
+        const relPayloadBad = JSON.parse(capturedLogs.join('\n')) as { ok: boolean; errors: string[] };
+        expect(relPayloadBad.errors[0]).toMatch(/Invalid chromePath/i);
+      } finally {
+        console.log = origLog;
+      }
+    } finally {
+      if (origPlatformDesc !== undefined) {
+        Object.defineProperty(process, 'platform', origPlatformDesc);
+      }
     }
   });
 });
