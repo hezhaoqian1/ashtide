@@ -1305,6 +1305,9 @@ describe('vite.config.ts build hardening & determinism', () => {
     ).toBe(expectSlimTarget('tools/release/phaser-slim-unsupported.cjs'));
     expect(
       await invokeResolve('D:/repo/node_modules/phaser/src/core/Game.js', undefined),
+    ).toBe(expectSlimTarget('tools/release/phaser-slim-game.cjs'));
+    expect(
+      await invokeResolve('D:/repo/node_modules/phaser/src/geom/rectangle/Contains.js', undefined),
     ).toBeNull();
     // Rollup/Rolldown virtual `\0` helper IDs MUST never be intercepted
     expect(
@@ -17260,7 +17263,8 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       .filter(([, count]) => count > 1)
       .map(([canonical, count]) => `${canonical} (${count}x)`);
     expect(duplicateModuleIds, 'expected zero duplicate normalized moduleIds in phaser-engine').toEqual([]);
-    expect(normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/core/Game.js'))).toBe(true);
+    expect(normalizedModuleIds.some((id) => id.endsWith('/tools/release/phaser-slim-game.cjs'))).toBe(true);
+    expect(normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/core/Game.js'))).toBe(false);
     expect(
       normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/geom/rectangle/Contains.js')),
     ).toBe(true);
@@ -17644,8 +17648,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('Input.Pointer');
       expect(allDepsBody).toContain('// tools/release/phaser-slim-unsupported.cjs');
       // [Audit R84 P1 #4 & R93 P2-2] Exact Rolldown source-header checks in dev optimizeDeps prove individual files
-      // (including Round-4A/4B/4C/4D/4E/4F/4G/4H pruned modules) are excluded while core/Game.js & rectangle/Contains.js stay
-      expect(allDepsBody).toContain('// node_modules/phaser/src/core/Game.js');
+      // (including Round-4A/4B/4C/4D/4E/4F/4G/4H & W205 slim Game) are intercepted while rectangle/Contains.js stays
+      expect(allDepsBody).toContain('// tools/release/phaser-slim-game.cjs');
+      expect(allDepsBody).not.toContain('// node_modules/phaser/src/core/Game.js');
       expect(allDepsBody).toContain('// node_modules/phaser/src/geom/rectangle/Contains.js');
       // Verify each slim CJS module header appears at most once across dev optimizeDeps chunks (no Windows path duplication)
       const devSlimHeaders = [...allDepsBody.matchAll(/^\/\/ (tools\/release\/phaser-slim-[^.\r\n]+\.cjs)$/gm)].map(
