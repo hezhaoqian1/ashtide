@@ -33,18 +33,18 @@ var GameEvents = require('phaser/src/core/events/index.js');
 var Texture = require('phaser/src/textures/Texture.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 var hasOwn = Object.hasOwn;
+var guard = slimUnsupported.createGuard;
+var BOOT_KEYS = [ '__DEFAULT', '__MISSING', '__WHITE', '__NORMAL' ];
+var BOOT_CFG = [ 'defaultImage', 'missingImage', 'whiteImage' ];
 
 function isDead (mgr)
 {
     return mgr._destroyed || mgr._destroying || !mgr.game;
 }
 
-function removePooledCanvas (canvas)
+function badKey (mgr, key)
 {
-    if (canvas && CanvasPool && typeof CanvasPool.remove === 'function')
-    {
-        slimUnsupported.createGuard().run(CanvasPool.remove, CanvasPool, canvas);
-    }
+    return !key || typeof key !== 'string' || key === '__proto__' || mgr.exists(key);
 }
 
 function rollbackTexture (mgr, key, texture, origList)
@@ -65,7 +65,7 @@ function rollbackTexture (mgr, key, texture, origList)
     var list = mgr.list;
     var curKey = texture.key;
     var displaced;
-    var hasDisplaced = false;
+    var hasDisplaced;
 
     if (list)
     {
@@ -76,16 +76,13 @@ function rollbackTexture (mgr, key, texture, origList)
 
         if (typeof curKey === 'string' && hasOwn(list, curKey))
         {
-            if (list[curKey] === texture)
-            {
-                delete list[curKey];
-            }
-            else
+            if (list[curKey] !== texture)
             {
                 displaced = list[curKey];
-                hasDisplaced = true;
-                delete list[curKey];
+                hasDisplaced = 1;
             }
+
+            delete list[curKey];
         }
     }
 
@@ -93,7 +90,7 @@ function rollbackTexture (mgr, key, texture, origList)
     {
         if (!alreadyDestroyedByMgr && !texture._destroyed && texture.manager !== null)
         {
-            slimUnsupported.createGuard().run(texture.destroy, texture);
+            guard().run(texture.destroy, texture);
         }
     }
     finally
@@ -105,38 +102,44 @@ function rollbackTexture (mgr, key, texture, origList)
     }
 }
 
-function emitAdd (mgr, key, texture)
-{
-    mgr.emit(Events.ADD, key, texture);
-
-    if (!isDead(mgr))
-    {
-        mgr.emit(Events.ADD_KEY + key, texture);
-    }
-
-    return isDead(mgr) ? null : texture;
-}
-
-function commitBaseTexture (mgr, key, texture, origList, width, height)
+function commitTexture (mgr, key, texture, origList, addBase, width, height)
 {
     try
     {
-        if (width === undefined)
+        if (addBase)
         {
-            var src = texture.source[0];
-            width = src.width;
-            height = src.height;
+            if (width === undefined)
+            {
+                var src = texture.source[0];
+                width = src.width;
+                height = src.height;
+            }
+
+            texture.add('__BASE', 0, 0, 0, width, height);
         }
 
-        texture.add('__BASE', 0, 0, 0, width, height);
+        mgr.emit(Events.ADD, key, texture);
 
-        return emitAdd(mgr, key, texture);
+        if (!isDead(mgr))
+        {
+            mgr.emit(Events.ADD_KEY + key, texture);
+        }
+
+        return isDead(mgr) ? null : texture;
     }
     catch (err)
     {
         rollbackTexture(mgr, key, texture, origList);
         throw err;
     }
+}
+
+function createAndCommit (mgr, key, source, width, height)
+{
+    var origList = mgr.list;
+    var texture = mgr.create(key, source, width, height);
+
+    return texture ? commitTexture(mgr, key, texture, origList, 1, width, height) : null;
 }
 
 function enqueueBase64 (s, key, data, bootGen, ensureListeners)
@@ -148,10 +151,7 @@ function enqueueBase64 (s, key, data, bootGen, ensureListeners)
 
     if (bootGen)
     {
-        if (ensureListeners)
-        {
-            ensureListeners();
-        }
+        ensureListeners?.();
 
         if (isDead(s))
         {
@@ -188,27 +188,17 @@ function enqueueBase64 (s, key, data, bootGen, ensureListeners)
         }
     }
 
-    image.onerror = function ()
-    {
-        runCallback(function ()
-        {
-            s.emit(Events.ERROR, key);
-        });
-    };
+    image.onerror = () => runCallback(() => s.emit(Events.ERROR, key));
 
-    image.onload = function ()
+    image.onload = () => runCallback(() =>
     {
-        runCallback(function ()
-        {
-            var origList = s.list;
-            var texture = s.create(key, image);
+        var texture = createAndCommit(s, key, image);
 
-            if (texture && commitBaseTexture(s, key, texture, origList) && !isDead(s))
-            {
-                s.emit(Events.LOAD, key, texture);
-            }
-        });
-    };
+        if (texture)
+        {
+            s.emit(Events.LOAD, key, texture);
+        }
+    });
 
     if (bootGen)
     {
@@ -239,10 +229,7 @@ var TextureManager = new Class({
         s._pending = s._bootGen = 0;
         s.silentWarnings = s._booted = s._booting = s._destroying = s._destroyed = false;
 
-        if (game && game.events)
-        {
-            game.events.once(GameEvents.BOOT, s.boot, s);
-        }
+        game?.events?.once(GameEvents.BOOT, s.boot, s);
     },
 
     boot ()
@@ -259,24 +246,13 @@ var TextureManager = new Class({
         var game = s.game;
         var config = game.config;
         var bootGen = ++s._bootGen;
-        var pairs = [
-            [ '__DEFAULT', config && config.defaultImage ],
-            [ '__MISSING', config && config.missingImage ],
-            [ '__WHITE', config && config.whiteImage ]
-        ];
-        var preKeys = [ '__DEFAULT', '__MISSING', '__WHITE', '__NORMAL' ];
-        var preExist = [
-            s.exists('__DEFAULT'),
-            s.exists('__MISSING'),
-            s.exists('__WHITE'),
-            s.exists('__NORMAL')
-        ];
+        var preExist = BOOT_KEYS.map((k) => s.exists(k));
         var shouldFinish = false;
         var g;
 
         function rollback ()
         {
-            var rg = slimUnsupported.createGuard();
+            var rg = guard();
 
             s._bootGen++;
             s._pending = 0;
@@ -286,19 +262,19 @@ var TextureManager = new Class({
                 Events.LOAD, s.updatePending,
                 Events.ERROR, s.updatePending
             ], s);
-            rg.off(game && game.events, GameEvents.DESTROY, s.destroy, s);
+            rg.off(game?.events, GameEvents.DESTROY, s.destroy, s);
 
             if (!isDead(s) && s.list)
             {
-                for (var i = 0; i < preKeys.length; i++)
+                for (var i = 0; i < 4; i++)
                 {
-                    var k = preKeys[i];
+                    var k = BOOT_KEYS[i];
 
                     if (!preExist[i] && hasOwn(s.list, k))
                     {
                         var t = s.list[k];
                         delete s.list[k];
-                        rg.run(t && t.destroy, t);
+                        rg.run(t?.destroy, t);
                     }
                 }
             }
@@ -308,17 +284,14 @@ var TextureManager = new Class({
 
         try
         {
-            if (game.events)
-            {
-                game.events.once(GameEvents.DESTROY, s.destroy, s);
-            }
+            game.events?.once(GameEvents.DESTROY, s.destroy, s);
 
             if (!isDead(s))
             {
                 s._pending = 1;
 
                 var listening = false;
-                var ensureListeners = function ()
+                var ensureListeners = () =>
                 {
                     if (!listening)
                     {
@@ -328,27 +301,25 @@ var TextureManager = new Class({
                     }
                 };
 
-                for (var i = 0; i < pairs.length; i++)
+                for (var i = 0; i < 3; i++)
                 {
-                    var pair = pairs[i];
+                    var img = config?.[BOOT_CFG[i]];
 
-                    if (pair[1] == null)
+                    if (img != null)
                     {
-                        continue;
-                    }
+                        enqueueBase64(s, BOOT_KEYS[i], img, bootGen, ensureListeners);
 
-                    enqueueBase64(s, pair[0], pair[1], bootGen, ensureListeners);
-
-                    if (isDead(s))
-                    {
-                        break;
+                        if (isDead(s))
+                        {
+                            break;
+                        }
                     }
                 }
             }
 
-            if (!isDead(s) && game.renderer && game.renderer.gl)
+            if (!isDead(s) && game.renderer?.gl)
             {
-                s.addUint8Array('__NORMAL', new Uint8Array([ 127, 127, 255, 255 ]), 1, 1);
+                s.addUint8Array(BOOT_KEYS[3], new Uint8Array([ 127, 127, 255, 255 ]), 1, 1);
             }
 
             if (isDead(s))
@@ -371,10 +342,7 @@ var TextureManager = new Class({
             s._booting = false;
         }
 
-        if (g)
-        {
-            g.rethrow();
-        }
+        g?.rethrow();
 
         if (shouldFinish && !isDead(s) && s._bootGen === bootGen)
         {
@@ -384,29 +352,29 @@ var TextureManager = new Class({
 
     updatePending ()
     {
-        if (isDead(this) || this._pending <= 0)
+        var s = this;
+
+        if (isDead(s) || s._pending <= 0)
         {
             return;
         }
 
-        if (this._bootSettleTok)
+        if (s._bootSettleTok)
         {
-            this._bootSettleTok.done = true;
+            s._bootSettleTok.done = true;
         }
 
-        this._pending--;
-
-        if (this._pending === 0)
+        if (--s._pending === 0)
         {
-            this.off(Events.LOAD, this.updatePending, this);
-            this.off(Events.ERROR, this.updatePending, this);
-            this.emit(Events.READY);
+            s.off(Events.LOAD, s.updatePending, s);
+            s.off(Events.ERROR, s.updatePending, s);
+            s.emit(Events.READY);
         }
     },
 
     checkKey (key)
     {
-        if (!key || typeof key !== 'string' || key === '__proto__' || this.exists(key))
+        if (badKey(this, key))
         {
             if (!this.silentWarnings)
             {
@@ -422,56 +390,56 @@ var TextureManager = new Class({
 
     remove (key)
     {
-        if (isDead(this))
+        var s = this;
+
+        if (isDead(s))
         {
-            return this;
+            return s;
         }
 
         if (typeof key === 'string')
         {
-            if (this.exists(key))
+            if (s.exists(key))
             {
-                key = this.get(key);
+                key = s.get(key);
             }
             else
             {
-                if (!this.silentWarnings)
+                if (!s.silentWarnings)
                 {
                     console.warn('No texture found matching key: ' + key);
                 }
 
-                return this;
+                return s;
             }
         }
 
-        if (!key)
+        if (key)
         {
-            return this;
-        }
+            var textureKey = key.key;
 
-        var textureKey = key.key;
-
-        if (hasOwn(this.list, textureKey) && this.list[textureKey] === key)
-        {
-            key.destroy();
-
-            if (!isDead(this))
+            if (hasOwn(s.list, textureKey) && s.list[textureKey] === key)
             {
-                this.emit(Events.REMOVE, textureKey);
-            }
+                key.destroy();
 
-            if (!isDead(this))
-            {
-                this.emit(Events.REMOVE_KEY + textureKey);
+                if (!isDead(s))
+                {
+                    s.emit(Events.REMOVE, textureKey);
+                }
+
+                if (!isDead(s))
+                {
+                    s.emit(Events.REMOVE_KEY + textureKey);
+                }
             }
         }
 
-        return this;
+        return s;
     },
 
     removeKey (key)
     {
-        if (this.list && hasOwn(this.list, key))
+        if (this.exists(key))
         {
             delete this.list[key];
         }
@@ -488,7 +456,9 @@ var TextureManager = new Class({
 
     addImage (key, source, dataSource)
     {
-        if (isDead(this) || !this.checkKey(key))
+        var s = this;
+
+        if (isDead(s) || !s.checkKey(key))
         {
             return null;
         }
@@ -498,146 +468,118 @@ var TextureManager = new Class({
             slimUnsupported.unsupported('Textures.Texture.setDataSource');
         }
 
-        var origList = this.list;
-        var texture = this.create(key, source);
-
-        return texture ? commitBaseTexture(this, key, texture, origList) : null;
+        return createAndCommit(s, key, source);
     },
 
-    createCanvas (key, width = 256, height = 256)
+    createCanvas (key, width, height)
     {
-        if (isDead(this) || !this.checkKey(key))
+        if (width === undefined) { width = 256; }
+        if (height === undefined) { height = 256; }
+
+        var s = this;
+
+        if (isDead(s) || !s.checkKey(key))
         {
             return null;
         }
 
-        var canvas = CanvasPool.create(this, width, height, CONST.CANVAS, true);
+        var canvas = CanvasPool.create(s, width, height, CONST.CANVAS, true);
 
         if (!canvas)
         {
             return null;
         }
 
-        var prevTok = this._poolTok;
+        var prevTok = s._poolTok;
         var tok = { c: canvas, owned: false };
+        var texture;
 
-        this._poolTok = tok;
+        s._poolTok = tok;
 
         try
         {
-            var texture = this.addCanvas(key, canvas);
-
-            if (!texture && !tok.owned)
-            {
-                removePooledCanvas(canvas);
-            }
+            texture = s.addCanvas(key, canvas);
 
             return texture;
         }
-        catch (err)
-        {
-            if (!tok.owned)
-            {
-                removePooledCanvas(canvas);
-            }
-
-            throw err;
-        }
         finally
         {
-            this._poolTok = prevTok;
+            s._poolTok = prevTok;
+
+            if (!texture && !tok.owned)
+            {
+                guard().run(CanvasPool?.remove, CanvasPool, canvas);
+            }
         }
     },
 
-    addCanvas (key, source, skipCache = false)
+    addCanvas (key, source, skipCache)
     {
-        if (isDead(this) || !source)
+        if (skipCache === undefined) { skipCache = false; }
+
+        var s = this;
+
+        if (isDead(s) || !source || (!skipCache && !s.checkKey(key)))
         {
+            return null;
+        }
+
+        var origList = s.list;
+        var texture = new CanvasTexture(s, key, source, source.width, source.height);
+
+        if (s._poolTok?.c === source)
+        {
+            s._poolTok.owned = true;
+        }
+
+        if (isDead(s) || (!skipCache && hasOwn(s.list, key)))
+        {
+            rollbackTexture(s, key, texture, null);
+
             return null;
         }
 
         if (skipCache)
         {
-            var uncached = new CanvasTexture(this, key, source, source.width, source.height);
-
-            if (this._poolTok && this._poolTok.c === source)
-            {
-                this._poolTok.owned = true;
-            }
-
-            if (isDead(this))
-            {
-                rollbackTexture(this, key, uncached, null);
-
-                return null;
-            }
-
-            return uncached;
+            return texture;
         }
 
-        if (!this.checkKey(key))
-        {
-            return null;
-        }
+        s.list[key] = texture;
 
-        var origList = this.list;
-        var texture = new CanvasTexture(this, key, source, source.width, source.height);
-
-        if (this._poolTok && this._poolTok.c === source)
-        {
-            this._poolTok.owned = true;
-        }
-
-        if (isDead(this) || hasOwn(this.list, key))
-        {
-            rollbackTexture(this, key, texture, null);
-
-            return null;
-        }
-
-        this.list[key] = texture;
-
-        try
-        {
-            return emitAdd(this, key, texture);
-        }
-        catch (err)
-        {
-            rollbackTexture(this, key, texture, origList);
-            throw err;
-        }
+        return commitTexture(s, key, texture, origList);
     },
 
     addUint8Array (key, data, width, height)
     {
-        if (isDead(this) || !data || typeof data.length !== 'number' || !this.checkKey(key) || data.length / 4 !== width * height)
+        var s = this;
+
+        if (isDead(s) || !data || typeof data.length !== 'number' || !s.checkKey(key) || data.length / 4 !== width * height)
         {
             return null;
         }
 
-        var origList = this.list;
-        var texture = this.create(key, data, width, height);
-
-        return texture ? commitBaseTexture(this, key, texture, origList, width, height) : null;
+        return createAndCommit(s, key, data, width, height);
     },
 
     create (key, source, width, height)
     {
-        if (isDead(this) || !this.checkKey(key))
+        var s = this;
+
+        if (isDead(s) || !s.checkKey(key))
         {
             return null;
         }
 
-        var texture = new Texture(this, key, source, width, height);
+        var texture = new Texture(s, key, source, width, height);
 
-        if (isDead(this) || hasOwn(this.list, key))
+        if (isDead(s) || hasOwn(s.list, key))
         {
-            rollbackTexture(this, key, texture, null);
+            rollbackTexture(s, key, texture, null);
 
             return null;
         }
 
-        this.list[key] = texture;
+        s.list[key] = texture;
 
         return texture;
     },
@@ -647,24 +589,16 @@ var TextureManager = new Class({
         return !!(this.list && hasOwn(this.list, key));
     },
 
-    get (key = '__DEFAULT')
+    get (key)
     {
-        if (hasOwn(this.list, key))
-        {
-            return this.list[key];
-        }
+        if (key === undefined) { key = BOOT_KEYS[0]; }
 
-        if (key instanceof Texture)
-        {
-            return key;
-        }
+        var list = this.list;
 
-        if (key instanceof Frame)
-        {
-            return key.texture;
-        }
-
-        return this.list.__MISSING;
+        return hasOwn(list, key) ? list[key]
+            : key instanceof Texture ? key
+            : key instanceof Frame ? key.texture
+            : list.__MISSING;
     },
 
     cloneFrame (key, frame)
@@ -685,10 +619,7 @@ var TextureManager = new Class({
 
     getTextureKeys ()
     {
-        return Object.keys(this.list).filter(function (k)
-        {
-            return k !== '__DEFAULT' && k !== '__MISSING' && k !== '__WHITE' && k !== '__NORMAL';
-        });
+        return Object.keys(this.list).filter((k) => !BOOT_KEYS.includes(k));
     },
 
     setTexture (gameObject, key, frame)
@@ -704,26 +635,21 @@ var TextureManager = new Class({
 
     renameTexture (currentKey, newKey)
     {
-        if (
-            isDead(this) ||
-            typeof newKey !== 'string' ||
-            newKey.length === 0 ||
-            newKey === '__proto__' ||
-            currentKey === newKey ||
-            this.exists(newKey) ||
-            !hasOwn(this.list, currentKey)
-        )
+        var s = this;
+        var list = s.list;
+
+        if (isDead(s) || badKey(s, newKey) || !hasOwn(list, currentKey))
         {
             return false;
         }
 
-        var texture = this.list[currentKey];
+        var texture = list[currentKey];
 
         if (texture)
         {
             texture.key = newKey;
-            this.list[newKey] = texture;
-            delete this.list[currentKey];
+            list[newKey] = texture;
+            delete list[currentKey];
 
             return true;
         }
@@ -733,7 +659,9 @@ var TextureManager = new Class({
 
     each (callback, scope)
     {
-        if (isDead(this))
+        var s = this;
+
+        if (isDead(s))
         {
             return;
         }
@@ -742,14 +670,14 @@ var TextureManager = new Class({
 
         for (var i = 1; i < arguments.length; i++)
         {
-            args.push(arguments[i]);
+            args[i] = arguments[i];
         }
 
-        var list = this.list;
+        var list = s.list;
 
         for (var key in list)
         {
-            if (isDead(this))
+            if (isDead(s))
             {
                 break;
             }
@@ -775,7 +703,7 @@ var TextureManager = new Class({
 
         var list = s.list;
         var game = s.game;
-        var g = slimUnsupported.createGuard();
+        var g = guard();
 
         try
         {
@@ -783,7 +711,7 @@ var TextureManager = new Class({
             s._pending = 0;
             s._bootGen++;
 
-            g.off(game && game.events, [
+            g.off(game?.events, [
                 GameEvents.BOOT, s.boot,
                 GameEvents.DESTROY, s.destroy
             ], s);
@@ -792,11 +720,11 @@ var TextureManager = new Class({
 
             if (list)
             {
-                for (var key of Object.keys(list))
+                for (var t of Object.values(list))
                 {
-                    if (list[key])
+                    if (t)
                     {
-                        g.run(list[key].destroy, list[key]);
+                        g.run(t.destroy, t);
                     }
                 }
             }

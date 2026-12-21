@@ -89,8 +89,14 @@ var CanvasTexture = new Class({
         return this.context;
     },
 
-    clear (x = 0, y = 0, width = this.width, height = this.height, update = true)
+    clear (x, y, width, height, update)
     {
+        if (x === undefined) { x = 0; }
+        if (y === undefined) { y = 0; }
+        if (width === undefined) { width = this.width; }
+        if (height === undefined) { height = this.height; }
+        if (update === undefined) { update = true; }
+
         if (this._destroyed)
         {
             return this;
@@ -109,8 +115,10 @@ var CanvasTexture = new Class({
         return this;
     },
 
-    setSize (width, height = width)
+    setSize (width, height)
     {
+        if (height === undefined) { height = width; }
+
         if (this._destroyed || !this.canvas || !this._source || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0)
         {
             return this;

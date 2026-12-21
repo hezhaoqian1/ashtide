@@ -633,6 +633,47 @@ function safeClearOnEnded(
   }
 }
 
+function isMusicExpiryPoisoned(voice: ActiveMusicVoice): boolean {
+  const exp = voice.expiresAtSec;
+  const start = voice.startedAtSec;
+  return !Number.isFinite(exp) || exp < 0 || !Number.isFinite(start) || start < 0 || exp < start;
+}
+
+function isMusicEndPoisoned(voice: ActiveMusicVoice): boolean {
+  const end = voice.endTimeSec;
+  return !Number.isFinite(end) || end < 0 || end < voice.startedAtSec;
+}
+
+function isEarlierMusicExpiry(candidate: ActiveMusicVoice, current: ActiveMusicVoice): boolean {
+  const candPoisoned = isMusicExpiryPoisoned(candidate) || isMusicEndPoisoned(candidate);
+  const currPoisoned = isMusicExpiryPoisoned(current) || isMusicEndPoisoned(current);
+  if (candPoisoned !== currPoisoned) {
+    return candPoisoned;
+  }
+  if (candPoisoned) {
+    return false;
+  }
+  return candidate.expiresAtSec < current.expiresAtSec;
+}
+
+function isBetterActiveMusicVictim(
+  candidate: ActiveMusicVoice,
+  current: ActiveMusicVoice,
+): boolean {
+  const candPoisoned = isMusicExpiryPoisoned(candidate) || isMusicEndPoisoned(candidate);
+  const currPoisoned = isMusicExpiryPoisoned(current) || isMusicEndPoisoned(current);
+  if (candPoisoned !== currPoisoned) {
+    return candPoisoned;
+  }
+  if (candPoisoned) {
+    return false;
+  }
+  if (candidate.priority !== current.priority) {
+    return candidate.priority < current.priority;
+  }
+  return candidate.expiresAtSec < current.expiresAtSec;
+}
+
 export class ProceduralMusicEngine {
   private readonly baseSeed: number;
   private rngState: number;
@@ -3653,14 +3694,13 @@ export class ProceduralMusicEngine {
     const voices = this.activeVoices;
     for (let i = 0; i < voices.length; i += 1) {
       const voice = voices[i];
-      if (voice === undefined || voice.priority > priority) {
+      if (
+        voice === undefined ||
+        (voice.priority > priority && !isMusicExpiryPoisoned(voice) && !isMusicEndPoisoned(voice))
+      ) {
         continue;
       }
-      if (
-        candidate === null ||
-        voice.priority < candidate.priority ||
-        (voice.priority === candidate.priority && voice.expiresAtSec < candidate.expiresAtSec)
-      ) {
+      if (candidate === null || isBetterActiveMusicVictim(voice, candidate)) {
         candidate = voice;
       }
     }
@@ -3743,7 +3783,7 @@ export class ProceduralMusicEngine {
         if (candidate === undefined) {
           continue;
         }
-        if (oldest === undefined || candidate.expiresAtSec < oldest.expiresAtSec) {
+        if (oldest === undefined || isEarlierMusicExpiry(candidate, oldest)) {
           oldest = candidate;
         }
       }
@@ -3767,12 +3807,7 @@ export class ProceduralMusicEngine {
         if (candidate === undefined) {
           continue;
         }
-        if (
-          oldestActive === undefined ||
-          candidate.priority < oldestActive.priority ||
-          (candidate.priority === oldestActive.priority &&
-            candidate.expiresAtSec < oldestActive.expiresAtSec)
-        ) {
+        if (oldestActive === undefined || isBetterActiveMusicVictim(candidate, oldestActive)) {
           oldestActive = candidate;
         }
       }
@@ -3893,7 +3928,13 @@ export class ProceduralMusicEngine {
     if (voice.released) {
       return;
     }
-    if (this.disposed || this.ctx === null || this.ctx.state === 'closed') {
+    if (
+      this.disposed ||
+      this.ctx === null ||
+      this.ctx.state === 'closed' ||
+      isMusicExpiryPoisoned(voice) ||
+      isMusicEndPoisoned(voice)
+    ) {
       this.releaseVoiceImmediate(voice, true);
       return;
     }
@@ -3997,7 +4038,7 @@ export class ProceduralMusicEngine {
         if (candidate === undefined) {
           continue;
         }
-        if (oldest === undefined || candidate.expiresAtSec < oldest.expiresAtSec) {
+        if (oldest === undefined || isEarlierMusicExpiry(candidate, oldest)) {
           oldest = candidate;
         }
       }
@@ -4070,14 +4111,16 @@ export class ProceduralMusicEngine {
   }
 
   private pruneExpiredVoices(nowSec: number): void {
+    const hasFiniteNow = Number.isFinite(nowSec) && nowSec >= 0;
     const voices = this.activeVoices;
     let i = voices.length - 1;
     while (i >= 0) {
       const voice = voices[i];
       if (voice !== undefined) {
-        if (voice.expiresAtSec <= nowSec) {
-          this.releaseVoiceImmediate(voice, false);
-        } else if (voice.endTimeSec + STOP_PAD_SEC <= nowSec) {
+        const poisoned = isMusicExpiryPoisoned(voice) || isMusicEndPoisoned(voice);
+        if (poisoned || (hasFiniteNow && voice.expiresAtSec <= nowSec)) {
+          this.releaseVoiceImmediate(voice, poisoned);
+        } else if (hasFiniteNow && voice.endTimeSec + STOP_PAD_SEC <= nowSec) {
           this.retireStoppedVoice(voice);
         }
       }
@@ -4088,8 +4131,18 @@ export class ProceduralMusicEngine {
     let j = fading.length - 1;
     while (j >= 0) {
       const voice = fading[j];
-      if (voice !== undefined && voice.expiresAtSec <= nowSec) {
-        this.finalizeFadingVoice(voice);
+      if (voice !== undefined) {
+        if (isMusicExpiryPoisoned(voice) || isMusicEndPoisoned(voice)) {
+          voice.fading = false;
+          const source = voice.source;
+          if (source !== null) {
+            safeClearOnEnded(source);
+            safeStop(source);
+          }
+          this.finalizeFadingVoice(voice);
+        } else if (hasFiniteNow && voice.expiresAtSec <= nowSec) {
+          this.finalizeFadingVoice(voice);
+        }
       }
       j -= 1;
     }
@@ -4115,7 +4168,13 @@ export class ProceduralMusicEngine {
         fading.pop();
         continue;
       }
-      if (this.disposed || this.ctx === null || this.ctx.state === 'closed') {
+      if (
+        this.disposed ||
+        this.ctx === null ||
+        this.ctx.state === 'closed' ||
+        isMusicExpiryPoisoned(voice) ||
+        isMusicEndPoisoned(voice)
+      ) {
         voice.fading = false;
         const src = voice.source;
         if (src !== null) {

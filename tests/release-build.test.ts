@@ -2783,7 +2783,26 @@ describe('vite.config.ts build hardening & determinism', () => {
       );
     }
 
-    const slimVideo = runCjsStub(PHASER_SLIM_DEVICE_VIDEO) as Record<string, unknown>;
+    const loadSlimDeviceIndex = (extraGlobals: Record<string, unknown> = {}) =>
+      runCjsStub(
+        resolve(CONFIG_ROOT, 'tools/release/phaser-slim-device-index.cjs'),
+        (id) => {
+          if (id === 'phaser/src/device/OS.js') return { desktop: true };
+          if (id === 'phaser/src/device/Browser.js') return { chrome: true };
+          if (id === 'phaser/src/device/Features.js') return { webGL: true };
+          if (id === 'phaser/src/device/Input.js') return { touch: false };
+          throw new Error(`Unexpected require in phaser-slim-device-index.cjs: ${id}`);
+        },
+        extraGlobals,
+      ) as Record<string, unknown>;
+    const sharedSlimDevice = loadSlimDeviceIndex();
+    const resolveDeviceIndex = (id: string) => {
+      if (id === 'phaser/src/device/index.js') return sharedSlimDevice;
+      throw new Error(`Unexpected device stub require: ${id}`);
+    };
+
+    const slimVideo = runCjsStub(PHASER_SLIM_DEVICE_VIDEO, resolveDeviceIndex) as Record<string, unknown>;
+    expect(slimVideo).toBe(sharedSlimDevice.video);
     expect(Object.keys(slimVideo).sort()).toEqual([
       'getVideoURL',
       'h264',
@@ -2798,9 +2817,11 @@ describe('vite.config.ts build hardening & determinism', () => {
     for (const k of ['h264', 'hls', 'mp4', 'm4v', 'ogg', 'vp9', 'webm', 'hasRequestVideoFrame'] as const) {
       expect(slimVideo[k]).toBe(false);
     }
+    expect((slimVideo.getVideoURL as (u: string) => unknown).length).toBe(1);
     expect((slimVideo.getVideoURL as (u: string) => unknown)('test.mp4')).toBeNull();
 
-    const slimAudio = runCjsStub(PHASER_SLIM_DEVICE_AUDIO) as Record<string, unknown>;
+    const slimAudio = runCjsStub(PHASER_SLIM_DEVICE_AUDIO, resolveDeviceIndex) as Record<string, unknown>;
+    expect(slimAudio).toBe(sharedSlimDevice.audio);
     expect(Object.keys(slimAudio).sort()).toEqual([
       'aac',
       'audioData',
@@ -3428,30 +3449,29 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(sm.keys()).toEqual([]);
 
     // Round-4C VM contract tests (CanvasFeatures, StableSort, Structs.List, LoaderEvents, GetPhysicsPlugins, CreateDOMContainer)
-    const canvasFeatNode = runCjsStub(PHASER_SLIM_CANVAS_FEATURES) as {
+    const canvasFeatNode = runCjsStub(PHASER_SLIM_CANVAS_FEATURES, resolveDeviceIndex) as {
       supportInverseAlpha: boolean;
       supportNewBlendModes: boolean;
     };
+    expect(canvasFeatNode).toBe(sharedSlimDevice.canvasFeatures);
     expect(canvasFeatNode).toEqual({ supportInverseAlpha: false, supportNewBlendModes: false });
-    const canvasFeatBrowserMod = { exports: {} as unknown };
-    (
-      runInContext(
-        `(function(module, exports) { ${readFileSync(PHASER_SLIM_CANVAS_FEATURES, 'utf8')} })`,
-        createContext({ document: {} }),
-      ) as (mod: unknown, exp: unknown) => void
-    )(canvasFeatBrowserMod, canvasFeatBrowserMod.exports);
-    expect(canvasFeatBrowserMod.exports).toEqual({
+    const browserDevice = loadSlimDeviceIndex({ document: {} });
+    const canvasFeatBrowser = runCjsStub(PHASER_SLIM_CANVAS_FEATURES, (id) => {
+      if (id === 'phaser/src/device/index.js') return browserDevice;
+      throw new Error(`Unexpected require: ${id}`);
+    }) as { supportInverseAlpha: boolean; supportNewBlendModes: boolean };
+    expect(canvasFeatBrowser).toBe(browserDevice.canvasFeatures);
+    expect(canvasFeatBrowser).toEqual({
       supportInverseAlpha: true,
       supportNewBlendModes: true,
     });
-    const canvasFeatWorkerMod = { exports: {} as unknown };
-    (
-      runInContext(
-        `(function(module, exports) { ${readFileSync(PHASER_SLIM_CANVAS_FEATURES, 'utf8')} })`,
-        createContext({ document: {}, importScripts: () => {} }),
-      ) as (mod: unknown, exp: unknown) => void
-    )(canvasFeatWorkerMod, canvasFeatWorkerMod.exports);
-    expect(canvasFeatWorkerMod.exports).toEqual({
+    const workerDevice = loadSlimDeviceIndex({ document: {}, importScripts: () => {} });
+    const canvasFeatWorker = runCjsStub(PHASER_SLIM_CANVAS_FEATURES, (id) => {
+      if (id === 'phaser/src/device/index.js') return workerDevice;
+      throw new Error(`Unexpected require: ${id}`);
+    }) as { supportInverseAlpha: boolean; supportNewBlendModes: boolean };
+    expect(canvasFeatWorker).toBe(workerDevice.canvasFeatures);
+    expect(canvasFeatWorker).toEqual({
       supportInverseAlpha: false,
       supportNewBlendModes: false,
     });
@@ -3715,7 +3735,8 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(ulOffs).toEqual(['shutdown', 'boot', 'start', 'destroy']);
     expect(() => ul.destroy()).not.toThrow();
 
-    const slimFullscreen = runCjsStub(PHASER_SLIM_FULLSCREEN) as Record<string, unknown>;
+    const slimFullscreen = runCjsStub(PHASER_SLIM_FULLSCREEN, resolveDeviceIndex) as Record<string, unknown>;
+    expect(slimFullscreen).toBe(sharedSlimDevice.fullscreen);
     expect(slimFullscreen).toEqual({
       available: false,
       active: false,
@@ -19246,6 +19267,113 @@ describe('R150-3 & R169-B slim WebGLRenderer/AnimationManager/TextureManager tea
     expect(() => expect(setFilter.call(r, targetTex, 0)).toBe(r)).not.toThrow();
     expect(bindCalls).toBe(0);
   });
+
+  it('[R241-1 P1] WebGLRenderer.dispatchContextRestored aborts cleanly when destroyed pre-restore or mid-restore, and preRender/render/postRender guard destroyed state', () => {
+    const deps = loadCommonDeps();
+    class StubPM {
+      restoreContext() { return undefined; }
+      boot() { return undefined; }
+      flush() { return undefined; }
+      destroy() { return undefined; }
+    }
+    const SlimRenderer = loadSlimWebGLRenderer(
+      deps,
+      StubPM as unknown as new (r: unknown) => Record<string, unknown>,
+    );
+
+    const makeRestorableGl = () => {
+      const glT = createTrackingGl();
+      glT.gl.DEPTH_TEST = 0x0b71;
+      glT.gl.CULL_FACE = 0x0b44;
+      glT.gl.SCISSOR_TEST = 0x0c11;
+      glT.gl.FRAMEBUFFER = 0x8d40;
+      glT.gl.BLEND = 0x0be2;
+      glT.gl.SRC_ALPHA = 0x0302;
+      glT.gl.ONE_MINUS_SRC_ALPHA = 0x0303;
+      glT.gl.FUNC_ADD = 0x8006;
+      glT.gl.disable = () => undefined;
+      glT.gl.enable = () => undefined;
+      glT.gl.blendEquation = () => undefined;
+      glT.gl.blendFunc = () => undefined;
+      glT.gl.blendFuncSeparate = () => undefined;
+      glT.gl.blendEquationSeparate = () => undefined;
+      glT.gl.viewport = () => undefined;
+      glT.gl.scissor = () => undefined;
+      glT.gl.clearColor = () => undefined;
+      glT.gl.clear = () => undefined;
+      glT.gl.bindFramebuffer = () => undefined;
+      glT.gl.getSupportedExtensions = () => [];
+      glT.gl.getExtension = () => null;
+      return glT;
+    };
+
+    // Case A: RESIZE listener destroys renderer during dispatchContextRestored -> MUST keep contextLost=true, skip RESTORE_WEBGL, and not crash in preRender/render/postRender
+    {
+      const glT = makeRestorableGl();
+      const env = makeRendererGame(deps, glT.gl, 2);
+      const r = new SlimRenderer(env.game);
+      let restoredEvents = 0;
+      (r.on as (e: string, fn: () => void) => void)('restorewebgl', () => {
+        restoredEvents += 1;
+      });
+      (r.once as (e: string, fn: () => void) => void)('resize', () => {
+        (r.destroy as () => void)();
+      });
+      (r.dispatchContextRestored as (ev?: unknown) => void)({ preventDefault() {} });
+      expect(r._destroyed).toBe(true);
+      expect(r.contextLost).toBe(true);
+      expect(r.gl).toBeNull();
+      expect(restoredEvents).toBe(0);
+      expect(() => (r.preRender as () => void)()).not.toThrow();
+      expect(() => (r.render as (s: unknown, c: unknown[], cam: unknown) => void)({}, [], {})).not.toThrow();
+      expect(() => (r.postRender as () => void)()).not.toThrow();
+    }
+
+    // Case B: Already-destroyed renderer receiving dispatchContextRestored -> safe no-op with 0 RESTORE_WEBGL
+    {
+      const glT = makeRestorableGl();
+      const env = makeRendererGame(deps, glT.gl, 2);
+      const r = new SlimRenderer(env.game);
+      let restoredEvents = 0;
+      (r.on as (e: string, fn: () => void) => void)('restorewebgl', () => {
+        restoredEvents += 1;
+      });
+      (r.destroy as () => void)();
+      const createdBefore = glT.created.length;
+      (r.dispatchContextRestored as (ev?: unknown) => void)({ preventDefault() {} });
+      expect(r.contextLost).toBe(true);
+      expect(restoredEvents).toBe(0);
+      expect(glT.created.length).toBe(createdBefore);
+    }
+
+    // Case C: pipelines.restoreContext() destroys renderer mid-restore -> aborts before resize/RESTORE_WEBGL
+    {
+      let ref: Record<string, unknown> | null = null;
+      let resizeCalls = 0;
+      class DestroyingPM extends StubPM {
+        override restoreContext() {
+          (ref?.destroy as (() => void) | undefined)?.();
+          return undefined;
+        }
+      }
+      const SlimRendererC = loadSlimWebGLRenderer(
+        deps,
+        DestroyingPM as unknown as new (r: unknown) => Record<string, unknown>,
+      );
+      const glT = makeRestorableGl();
+      const env = makeRendererGame(deps, glT.gl, 2);
+      const r = new SlimRendererC(env.game);
+      ref = r;
+      let restoredEvents = 0;
+      (r.on as (e: string, fn: () => void) => void)('resize', () => { resizeCalls += 1; });
+      (r.on as (e: string, fn: () => void) => void)('restorewebgl', () => { restoredEvents += 1; });
+      (r.dispatchContextRestored as (ev?: unknown) => void)({ preventDefault() {} });
+      expect(r._destroyed).toBe(true);
+      expect(r.contextLost).toBe(true);
+      expect(resizeCalls).toBe(0);
+      expect(restoredEvents).toBe(0);
+    }
+  });
 });
 
 
@@ -23064,6 +23192,408 @@ describe('R232 cross-commit quality regressions (plugins, pipeline/shader/frame 
     const trimDesc = Object.getOwnPropertyDescriptor(SlimFrame.prototype, 'trimmed');
     expect(trimDesc?.enumerable).toBe(true);
     expect(trimDesc?.configurable).toBe(true);
+  });
+
+  it('[R241-2 P1] InputPlugin/KeyboardPlugin/UpdateList/ScenePlugin roll back child START throws and guard re-entrant destroy() during boot()/start()', () => {
+    const RealClass = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    });
+    const RealEE = loadCjs(resolve(PROJECT_ROOT, 'node_modules/eventemitter3/index.js'), () => {
+      throw new Error('Unexpected EE require');
+    }) as new () => {
+      on(ev: string, fn: (...a: unknown[]) => void, ctx?: unknown): unknown;
+      once(ev: string, fn: (...a: unknown[]) => void, ctx?: unknown): unknown;
+      off(ev: string, fn?: (...a: unknown[]) => void, ctx?: unknown): unknown;
+      emit(ev: string, ...a: unknown[]): boolean;
+      listenerCount(ev: string): number;
+      removeAllListeners(): unknown;
+    };
+    const stubPluginCache = { register: () => undefined };
+    const stubInputPluginCache = { register: () => undefined, install: () => undefined };
+    const sceneEvents = {
+      BOOT: 'boot',
+      START: 'start',
+      PRE_UPDATE: 'preupdate',
+      SHUTDOWN: 'shutdown',
+      DESTROY: 'destroy',
+      PAUSE: 'pause',
+      SLEEP: 'sleep',
+      TRANSITION_OUT: 'transitionout',
+    };
+    const inputEvents = {
+      BOOT: 'boot',
+      START: 'start',
+      SHUTDOWN: 'shutdown',
+      DESTROY: 'destroy',
+      PRE_UPDATE: 'preupdate',
+      UPDATE: 'update',
+      GAME_OUT: 'gameout',
+      GAME_OVER: 'gameover',
+      MANAGER_PROCESS: 'process',
+    };
+
+    const SlimInputPlugin = loadCjs(PHASER_SLIM_INPUT_PLUGIN, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/input/const.js') return {};
+      if (id === 'phaser/src/events/EventEmitter.js') return RealEE;
+      if (id === 'phaser/src/input/events/index.js') return inputEvents;
+      if (id === 'phaser/src/scene/events/index.js') return sceneEvents;
+      if (id === 'phaser/src/plugins/PluginCache.js') return stubPluginCache;
+      if (id === 'phaser/src/input/InputPluginCache.js') return stubInputPluginCache;
+      if (id === 'phaser/src/utils/array/Remove.js') return () => null;
+      throw new Error(`Unexpected InputPlugin require: ${id}`);
+    }) as new (scene: unknown) => Record<string, unknown>;
+
+    const SlimKeyboardPlugin = loadCjs(PHASER_SLIM_KEYBOARD_PLUGIN, (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/events/EventEmitter.js') return RealEE;
+      if (id === 'phaser/src/core/events/index.js') return { BLUR: 'blur' };
+      if (id === 'phaser/src/input/events/index.js') return inputEvents;
+      if (id === 'phaser/src/scene/events/index.js') return sceneEvents;
+      if (id === 'phaser/src/input/InputPluginCache.js') return stubInputPluginCache;
+      if (id === 'phaser/src/input/keyboard/events/index.js') return { ANY_KEY_DOWN: 'keydown', ANY_KEY_UP: 'keyup', KEY_DOWN: 'keydown-', KEY_UP: 'keyup-' };
+      if (id === 'phaser/src/input/keyboard/keys/Key.js') return function MockKey() {};
+      throw new Error(`Unexpected KeyboardPlugin require: ${id}`);
+    }) as new (ip: unknown) => Record<string, unknown>;
+
+    const SlimUpdateList = loadCjs(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-update-list.cjs'), (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/plugins/PluginCache.js') return stubPluginCache;
+      if (id === 'phaser/src/scene/events/index.js') return sceneEvents;
+      throw new Error(`Unexpected UpdateList require: ${id}`);
+    }) as new (scene: unknown) => Record<string, unknown>;
+
+    const SlimScenePlugin = loadCjs(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-scene-plugin.cjs'), (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/plugins/PluginCache.js') return stubPluginCache;
+      if (id === 'phaser/src/scene/events/index.js') return sceneEvents;
+      throw new Error(`Unexpected ScenePlugin require: ${id}`);
+    }) as new (scene: unknown) => Record<string, unknown>;
+
+    // Case A: InputPlugin.start() child START listener throws -> must unwind all 4 listeners & reset _started = false so retry works
+    {
+      const sEv = new RealEE();
+      const mEv = new RealEE();
+      const mgr = { events: mEv, enabled: true, game: { config: {} }, pointers: [], mouse: null, resetCursor: () => undefined };
+      const scene = { sys: { events: sEv, settings: { key: 'sA', input: {} }, game: { input: mgr, events: new RealEE(), config: {} }, cameras: {}, displayList: {}, canInput: () => true } };
+      const ip = new SlimInputPlugin(scene);
+      (ip.pluginEvents as InstanceType<typeof RealEE>).once('start', () => {
+        throw new Error('child-start-boom');
+      });
+      expect(() => (ip.start as () => void)()).toThrow('child-start-boom');
+      expect(ip._started).toBe(false);
+      expect(sEv.listenerCount('preupdate')).toBe(0);
+      expect(sEv.listenerCount('shutdown')).toBe(0);
+      expect(mEv.listenerCount('gameout')).toBe(0);
+      expect(mEv.listenerCount('gameover')).toBe(0);
+
+      // Retry after transient child failure succeeds cleanly
+      (ip.start as () => void)();
+      expect(ip._started).toBe(true);
+      expect(sEv.listenerCount('preupdate')).toBe(1);
+      (ip.destroy as () => void)();
+    }
+
+    // Case B: InputPlugin.start() & boot() re-entrant destroy() inside listener registration -> 0 leaked listeners & _started/_booted stay false
+    {
+      const sEv = new RealEE();
+      const mEv = new RealEE();
+      const mgr = { events: mEv, enabled: true, game: { config: {} }, pointers: [], mouse: null, resetCursor: () => undefined };
+      const scene = { sys: { events: sEv, settings: { key: 'sB', input: {} }, game: { input: mgr, events: new RealEE(), config: {} }, cameras: {}, displayList: {}, canInput: () => true } };
+      const ip = new SlimInputPlugin(scene);
+      const origOn = sEv.on.bind(sEv);
+      sEv.on = (ev: string, fn: (...a: unknown[]) => void, ctx?: unknown) => {
+        origOn(ev, fn, ctx);
+        if (ev === 'preupdate') (ip.destroy as () => void)();
+        return sEv;
+      };
+      (ip.start as () => void)();
+      expect(ip._destroyed).toBe(true);
+      expect(ip._started).toBe(false);
+      expect(sEv.listenerCount('preupdate')).toBe(0);
+      expect(sEv.listenerCount('shutdown')).toBe(0);
+      expect(mEv.listenerCount('gameout')).toBe(0);
+      expect(mEv.listenerCount('gameover')).toBe(0);
+    }
+
+    // Case C: KeyboardPlugin.start() re-entrant destroy() inside managerEvents.on('process') -> 0 leaked listeners & _started=false
+    {
+      const sEv = new RealEE();
+      const gEv = new RealEE();
+      const mEv = new RealEE();
+      const pEv = new RealEE();
+      const fakeIp = {
+        scene: { sys: { events: sEv, canInput: () => true } },
+        systems: { game: { events: gEv, input: { keyboard: { addCapture: () => undefined, removeCapture: () => undefined } } }, settings: { input: {} } },
+        manager: { events: mEv, keyboard: { addCapture: () => undefined, removeCapture: () => undefined } },
+        pluginEvents: pEv,
+      };
+      const kp = new SlimKeyboardPlugin(fakeIp);
+      const origMgrOn = mEv.on.bind(mEv);
+      mEv.on = (ev: string, fn: (...a: unknown[]) => void, ctx?: unknown) => {
+        origMgrOn(ev, fn, ctx);
+        if (ev === 'process') (kp.destroy as () => void)();
+        return mEv;
+      };
+      (kp.start as () => void)();
+      expect(kp._destroyed).toBe(true);
+      expect(kp._started).toBe(false);
+      expect(mEv.listenerCount('process')).toBe(0);
+      expect(pEv.listenerCount('shutdown')).toBe(0);
+      expect(gEv.listenerCount('blur')).toBe(0);
+      expect(sEv.listenerCount('pause')).toBe(0);
+      expect(sEv.listenerCount('sleep')).toBe(0);
+    }
+
+    // Case D: UpdateList & ScenePlugin re-entrant destroy() inside once(SHUTDOWN/DESTROY) keeps _booted/_started false
+    {
+      const sEvU = new RealEE();
+      const ul = new SlimUpdateList({ sys: { events: sEvU } });
+      const origOnceU = sEvU.once.bind(sEvU);
+      sEvU.once = (ev: string, fn: (...a: unknown[]) => void, ctx?: unknown) => {
+        origOnceU(ev, fn, ctx);
+        if (ev === 'shutdown') (ul.destroy as () => void)();
+        return sEvU;
+      };
+      (ul.start as () => void)();
+      expect(ul._destroyed).toBe(true);
+      expect(ul._started).toBe(false);
+      expect(sEvU.listenerCount('shutdown')).toBe(0);
+
+      const sEvP = new RealEE();
+      const sp = new SlimScenePlugin({ sys: { events: sEvP, settings: { key: 'sD' }, game: { scene: {} } } });
+      const origOnceP = sEvP.once.bind(sEvP);
+      sEvP.once = (ev: string, fn: (...a: unknown[]) => void, ctx?: unknown) => {
+        origOnceP(ev, fn, ctx);
+        if (ev === 'shutdown') (sp.destroy as () => void)();
+        return sEvP;
+      };
+      (sp.pluginStart as () => void)();
+      expect(sp._destroyed).toBe(true);
+      expect(sp._started).toBe(false);
+      expect(sEvP.listenerCount('shutdown')).toBe(0);
+    }
+  });
+
+  it('[R241-4 P2] all slim Phaser runtime modules preserve exact stock Phaser 3.90 Function.length arity across constructors, prototype methods, and static/object methods', () => {
+    const viteSrc = readFileSync(resolve(PROJECT_ROOT, 'vite.config.ts'), 'utf8');
+    const varToFile = new Map<string, string>();
+    for (const m of viteSrc.matchAll(/const (\w+) = resolveSlimTarget\(\s*'([^']+)'/g)) {
+      varToFile.set(m[1]!, m[2]!);
+    }
+    const pairs: Array<[string, string]> = [];
+    const subpathToSlim = new Map<string, string>();
+    for (const m of viteSrc.matchAll(/\['([^']+)',\s*(\w+)\]/g)) {
+      const rel = varToFile.get(m[2]!);
+      if (rel) {
+        pairs.push([m[1]!, rel]);
+        subpathToSlim.set(m[1]!, resolve(PROJECT_ROOT, rel));
+      }
+    }
+    expect(pairs.length).toBeGreaterThan(100);
+
+    const stubCanvas = () => ({
+      width: 1,
+      height: 1,
+      style: {},
+      getContext: () => ({
+        fillRect() {},
+        getImageData() { return { data: [0, 0, 0, 0] }; },
+        measureText() { return { width: 1 }; },
+        putImageData() {},
+        drawImage() {},
+        save() {},
+        restore() {},
+      }),
+      addEventListener() {},
+      removeEventListener() {},
+    });
+
+    const loadInIsolatedVm = (absFile: string, isSlim: boolean): unknown => {
+      const cache = new Map<string, unknown>();
+      const sandbox: Record<string, unknown> = {
+        console,
+        Object,
+        Array,
+        Boolean,
+        Number,
+        String,
+        Math,
+        Symbol,
+        Date,
+        RegExp,
+        Error,
+        TypeError,
+        RangeError,
+        ArrayBuffer,
+        Float32Array,
+        Uint32Array,
+        Uint16Array,
+        Uint8Array,
+        Int32Array,
+        Set,
+        Map,
+        WeakMap,
+        Proxy,
+        Reflect,
+        isFinite,
+        isNaN,
+        parseInt,
+        parseFloat,
+        document: {
+          createElement: stubCanvas,
+          documentElement: {},
+          body: { appendChild() {}, removeChild() {} },
+          addEventListener() {},
+          removeEventListener() {},
+          readyState: 'complete',
+        },
+        navigator: { userAgent: '', maxTouchPoints: 0 },
+        screen: {},
+        Image: function () {},
+        HTMLCanvasElement: function () {},
+        HTMLImageElement: function () {},
+        HTMLVideoElement: function () {},
+        Element: function () {},
+        HTMLElement: function () {},
+      };
+      sandbox.window = sandbox;
+      sandbox.self = sandbox;
+      sandbox.globalThis = sandbox;
+      const vmCtx = createContext(sandbox);
+
+      const resolveFile = (spec: string, fromFile: string): string => {
+        if (spec === 'phaser3spectorjs') return '__SPECTOR_STUB__';
+        if (spec === 'eventemitter3') return resolve(PROJECT_ROOT, 'node_modules/eventemitter3/index.js');
+        let base: string;
+        if (spec.startsWith('phaser/src/')) {
+          const sub = spec.slice('phaser/src/'.length);
+          if (isSlim && subpathToSlim.has(sub)) return subpathToSlim.get(sub)!;
+          base = resolve(PROJECT_ROOT, 'node_modules', spec);
+        } else {
+          base = resolve(dirname(fromFile), spec);
+        }
+        for (const cand of [base, `${base}.js`, `${base}.cjs`, join(base, 'index.js')]) {
+          if (existsSync(cand) && statSync(cand).isFile()) return cand;
+        }
+        throw new Error(`Cannot resolve ${spec} from ${fromFile}`);
+      };
+
+      const loadFile = (target: string): unknown => {
+        if (target === '__SPECTOR_STUB__') return {};
+        if (cache.has(target)) return cache.get(target);
+        const mod: { exports: unknown } = { exports: {} };
+        cache.set(target, mod.exports);
+        const src = readFileSync(target, 'utf8');
+        const fn = runInContext(
+          `(function(exports, require, module, __filename, __dirname) {\n${src}\n})`,
+          vmCtx,
+        ) as (e: unknown, r: (id: string) => unknown, m: { exports: unknown }, f: string, d: string) => void;
+        fn(mod.exports, (id) => loadFile(resolveFile(id, target)), mod, target, dirname(target));
+        cache.set(target, mod.exports);
+        return mod.exports;
+      };
+      void isSlim;
+      return loadFile(absFile);
+    };
+
+    const isPurePrunedStub = (fn: (...a: unknown[]) => unknown): boolean => {
+      const s = fn.toString().replace(/\s+/g, ' ').trim();
+      return /^function\s*\(\)\s*\{\s*(?:return\s+)?(?:slimUnsupported\.)?unsupported\(/.test(s);
+    };
+
+    const mismatches: string[] = [];
+    for (const [subpath, slimRel] of pairs) {
+      const stockPath = resolve(PROJECT_ROOT, 'node_modules/phaser/src', subpath);
+      const slimPath = resolve(PROJECT_ROOT, slimRel);
+      if (!existsSync(stockPath) || !existsSync(slimPath)) continue;
+      const stock = loadInIsolatedVm(stockPath, false);
+      const slim = loadInIsolatedVm(slimPath, true);
+      const checkFn = (label: string, a: unknown, b: unknown) => {
+        if (typeof a !== 'function' || typeof b !== 'function') return;
+        if (isPurePrunedStub(b as (...x: unknown[]) => unknown)) return;
+        if (a.length !== b.length) {
+          mismatches.push(`${slimRel}::${label} (slim=${b.length}, stock=${a.length})`);
+        }
+      };
+      if (typeof stock === 'function' && typeof slim === 'function') {
+        checkFn('<ctor/fn>', stock, slim);
+        if (stock.prototype && slim.prototype) {
+          for (const k of Object.getOwnPropertyNames(slim.prototype)) {
+            if (k === 'constructor') continue;
+            const sd = Object.getOwnPropertyDescriptor(stock.prototype, k);
+            const ld = Object.getOwnPropertyDescriptor(slim.prototype, k);
+            checkFn(`prototype.${k}`, sd?.value, ld?.value);
+          }
+        }
+        for (const k of Object.getOwnPropertyNames(slim)) {
+          if (k === 'length' || k === 'name' || k === 'prototype') continue;
+          const sd = Object.getOwnPropertyDescriptor(stock, k);
+          const ld = Object.getOwnPropertyDescriptor(slim, k);
+          checkFn(`static.${k}`, sd?.value, ld?.value);
+        }
+      } else if (stock && slim && typeof stock === 'object' && typeof slim === 'object') {
+        for (const k of Object.getOwnPropertyNames(slim)) {
+          const sd = Object.getOwnPropertyDescriptor(stock, k);
+          const ld = Object.getOwnPropertyDescriptor(slim, k);
+          checkFn(`.${k}`, sd?.value, ld?.value);
+          if (
+            sd?.value &&
+            ld?.value &&
+            typeof sd.value === 'object' &&
+            typeof ld.value === 'object'
+          ) {
+            for (const nk of Object.getOwnPropertyNames(ld.value)) {
+              const nsd = Object.getOwnPropertyDescriptor(sd.value, nk);
+              const nld = Object.getOwnPropertyDescriptor(ld.value, nk);
+              checkFn(`.${k}.${nk}`, nsd?.value, nld?.value);
+            }
+          }
+        }
+      }
+    }
+    expect(mismatches).toEqual([]);
+  }, 30_000);
+
+  it('[R242-1 P2] PipelineManager.preBatch reverse iteration continues to index 0 when a preBatch callback shrinks postPipelines by >=2 entries', () => {
+    const RealClass = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    });
+    const SlimPM = loadCjs(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-pipeline-manager.cjs'), (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/renderer/webgl/pipelines/const.js') return { MULTI_PIPELINE: 'MultiPipeline', MOBILE_PIPELINE: 'MobilePipeline' };
+      if (id === './phaser-slim-map.cjs') return function MockMap() {};
+      if (id === 'phaser/src/device/index.js') return { os: { desktop: true } };
+      if (id === 'phaser/src/renderer/webgl/pipelines/MultiPipeline.js') return function MockMulti() {};
+      if (id === 'phaser/src/renderer/webgl/pipelines/MobilePipeline.js') return function MockMobile() {};
+      if (id === 'phaser/src/utils/array/Remove.js') return () => null;
+      throw new Error(`Unexpected PipelineManager require: ${id}`);
+    }) as { prototype: { preBatch: (go: unknown) => void; postBatch: (go: unknown) => void } };
+
+    const ran: string[] = [];
+    const target: { hasPostPipeline: boolean; postPipelines: Array<{ active: boolean; preBatch: (t: unknown) => void; postBatch: (t: unknown) => void }> } = {
+      hasPostPipeline: true,
+      postPipelines: [],
+    };
+    target.postPipelines.push(
+      { active: true, preBatch: () => { ran.push('p0'); }, postBatch: () => { ran.push('post0'); } },
+      { active: true, preBatch: () => { ran.push('p1'); }, postBatch: () => { ran.push('post1'); } },
+      {
+        active: true,
+        preBatch: () => {
+          ran.push('p2');
+          target.postPipelines.splice(1, 2);
+        },
+        postBatch: () => { ran.push('post2'); },
+      },
+    );
+    const fakeMgr = { flush: () => undefined };
+    SlimPM.prototype.preBatch.call(fakeMgr, target);
+    expect(ran).toEqual(['p2', 'p0']);
+
+    ran.length = 0;
+    SlimPM.prototype.postBatch.call(fakeMgr, target);
+    expect(ran).toEqual(['post0']);
   });
 });
 

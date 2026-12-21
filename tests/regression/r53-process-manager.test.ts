@@ -13073,4 +13073,319 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
     }
   }, 15_000);
+
+  it('[R114-note] computePhaserSlimFingerprint fails closed with error when intermediate tools or tools/playtest is a non-directory file instead of swallowing ENOTDIR', () => {
+    const makeFsError = (code: string): Error & { readonly code: string } => {
+      const err = new Error(`simulated ${code}`) as Error & { code: string };
+      err.code = code;
+      return err;
+    };
+
+    const virtualRoot = resolve(join(tmpdir(), 'ashtide-r114-note-intermediate-file-virtual'));
+    const viteConfigPath = join(virtualRoot, 'vite.config.ts');
+    const toolsPath = join(virtualRoot, 'tools');
+    const playtestPath = join(toolsPath, 'playtest');
+    const viteQaConfigPath = join(playtestPath, 'vite-qa.config.ts');
+    const releasePath = join(toolsPath, 'release');
+    const viteBytes = new TextEncoder().encode('export default {};\n');
+
+    // 1. Virtual FS: regular file (and non-directory special file) at tools or tools/playtest
+    //    must fail-closed with 'error' instead of letting downstream ENOTDIR be ignored as missing.
+    for (const badKind of ['regular-file', 'special-non-dir'] as const) {
+      const badStat = () => ({
+        isDirectory: () => false,
+        isFile: () => badKind === 'regular-file',
+        isSymbolicLink: () => false,
+      });
+
+      const makeToolsFileFs = () => {
+        const inspect = (p: string) => {
+          if (p === virtualRoot) {
+            return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+          }
+          if (p === viteConfigPath) {
+            return { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false };
+          }
+          if (p === toolsPath) {
+            return badStat();
+          }
+          if (p === playtestPath || p === viteQaConfigPath || p === releasePath) {
+            throw makeFsError('ENOTDIR');
+          }
+          throw makeFsError('ENOENT');
+        };
+        return {
+          statSync: inspect,
+          lstatSync: inspect,
+          readdirSync: () => {
+            throw makeFsError('ENOTDIR');
+          },
+          readFileSync: (p: string) => {
+            if (p === viteConfigPath) {
+              return viteBytes;
+            }
+            throw makeFsError('ENOENT');
+          },
+        };
+      };
+
+      const makePlaytestFileFs = () => {
+        const inspect = (p: string) => {
+          if (p === virtualRoot || p === toolsPath) {
+            return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+          }
+          if (p === viteConfigPath) {
+            return { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false };
+          }
+          if (p === playtestPath) {
+            return badStat();
+          }
+          if (p === viteQaConfigPath) {
+            throw makeFsError('ENOTDIR');
+          }
+          throw makeFsError('ENOENT');
+        };
+        return {
+          statSync: inspect,
+          lstatSync: inspect,
+          readdirSync: () => {
+            throw makeFsError('ENOENT');
+          },
+          readFileSync: (p: string) => {
+            if (p === viteConfigPath) {
+              return viteBytes;
+            }
+            throw makeFsError('ENOENT');
+          },
+        };
+      };
+
+      const toolsFs = makeToolsFileFs();
+      expect(
+        computePhaserSlimFingerprint(virtualRoot, 'slim', toolsFs),
+        `lstatSync ${badKind} at tools`,
+      ).toBe('error');
+      expect(
+        computePhaserSlimFingerprint(virtualRoot, 'slim', {
+          statSync: toolsFs.statSync,
+          readdirSync: toolsFs.readdirSync,
+          readFileSync: toolsFs.readFileSync,
+        }),
+        `statSync-only ${badKind} at tools`,
+      ).toBe('error');
+
+      const playtestFs = makePlaytestFileFs();
+      expect(
+        computePhaserSlimFingerprint(virtualRoot, 'slim', playtestFs),
+        `lstatSync ${badKind} at tools/playtest`,
+      ).toBe('error');
+      expect(
+        computePhaserSlimFingerprint(virtualRoot, 'slim', {
+          statSync: playtestFs.statSync,
+          readdirSync: playtestFs.readdirSync,
+          readFileSync: playtestFs.readFileSync,
+        }),
+        `statSync-only ${badKind} at tools/playtest`,
+      ).toBe('error');
+    }
+
+    // 2. Real on-disk verification: regular file replacing tools or tools/playtest MUST return 'error',
+    //    while absent tools/ or absent tools/playtest/ still produces a valid 16-hex fingerprint.
+    let toolsFileRoot: string | null = null;
+    let playtestFileRoot: string | null = null;
+    let absentToolsRoot: string | null = null;
+    try {
+      toolsFileRoot = mkdtempSync(join(tmpdir(), 'ashtide-r114-note-tools-file-'));
+      writeFileSync(join(toolsFileRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      writeFileSync(join(toolsFileRoot, 'tools'), 'not a directory\n', 'utf8');
+      expect(
+        computePhaserSlimFingerprint(resolve(toolsFileRoot), 'slim'),
+        'real on-disk regular file at tools must fail-closed with error',
+      ).toBe('error');
+
+      playtestFileRoot = mkdtempSync(join(tmpdir(), 'ashtide-r114-note-playtest-file-'));
+      writeFileSync(join(playtestFileRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      mkdirSync(join(playtestFileRoot, 'tools'), { recursive: true });
+      writeFileSync(join(playtestFileRoot, 'tools', 'playtest'), 'not a directory\n', 'utf8');
+      expect(
+        computePhaserSlimFingerprint(resolve(playtestFileRoot), 'slim'),
+        'real on-disk regular file at tools/playtest must fail-closed with error',
+      ).toBe('error');
+
+      // Positive controls: missing tools/ or missing tools/playtest/ remains valid 16-hex
+      absentToolsRoot = mkdtempSync(join(tmpdir(), 'ashtide-r114-note-absent-tools-'));
+      writeFileSync(join(absentToolsRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      expect(computePhaserSlimFingerprint(resolve(absentToolsRoot), 'slim')).toMatch(/^[0-9a-f]{16}$/);
+      mkdirSync(join(absentToolsRoot, 'tools', 'release'), { recursive: true });
+      writeFileSync(join(absentToolsRoot, 'tools', 'release', 'clean.cjs'), 'module.exports = 1;\n', 'utf8');
+      expect(computePhaserSlimFingerprint(resolve(absentToolsRoot), 'slim')).toMatch(/^[0-9a-f]{16}$/);
+    } finally {
+      if (toolsFileRoot !== null) {
+        rmSync(toolsFileRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+      if (playtestFileRoot !== null) {
+        rmSync(playtestFileRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+      if (absentToolsRoot !== null) {
+        rmSync(absentToolsRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
+
+  it('[R115-4] computePhaserSlimFingerprint rejects node_modules/phaser symlink or non-directory and non-directory node_modules while preserving legitimate Windows worktree node_modules junctions', () => {
+    const dirLinkType: 'junction' | 'dir' = process.platform === 'win32' ? 'junction' : 'dir';
+    const tempDirs: string[] = [];
+    const makeTempDir = (prefix: string): string => {
+      const dir = mkdtempSync(join(tmpdir(), prefix));
+      tempDirs.push(dir);
+      return dir;
+    };
+
+    try {
+      // 1. node_modules/phaser is a junction/symlink to an external directory -> MUST fail-closed with 'error'
+      const phaserSymlinkRoot = makeTempDir('ashtide-r115-4-phaser-symlink-');
+      const externalPhaserTarget = makeTempDir('ashtide-r115-4-ext-phaser-');
+      writeFileSync(join(phaserSymlinkRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      writeFileSync(join(externalPhaserTarget, 'package.json'), '{"name":"phaser","version":"3.90.0"}\n', 'utf8');
+      mkdirSync(join(phaserSymlinkRoot, 'node_modules'), { recursive: true });
+      symlinkSync(externalPhaserTarget, join(phaserSymlinkRoot, 'node_modules', 'phaser'), dirLinkType);
+      expect(
+        computePhaserSlimFingerprint(resolve(phaserSymlinkRoot), 'slim'),
+        'real on-disk junction/symlink at node_modules/phaser must return error',
+      ).toBe('error');
+
+      // 2. node_modules/phaser is a regular file (triggers ENOTDIR for package.json) -> MUST return 'error'
+      const phaserFileRoot = makeTempDir('ashtide-r115-4-phaser-file-');
+      writeFileSync(join(phaserFileRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      mkdirSync(join(phaserFileRoot, 'node_modules'), { recursive: true });
+      writeFileSync(join(phaserFileRoot, 'node_modules', 'phaser'), 'not a directory\n', 'utf8');
+      expect(
+        computePhaserSlimFingerprint(resolve(phaserFileRoot), 'slim'),
+        'real on-disk regular file at node_modules/phaser must return error',
+      ).toBe('error');
+
+      // 3. node_modules is a regular file (triggers ENOTDIR for phaser/package.json) -> MUST return 'error'
+      const nodeModulesFileRoot = makeTempDir('ashtide-r115-4-nm-file-');
+      writeFileSync(join(nodeModulesFileRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      writeFileSync(join(nodeModulesFileRoot, 'node_modules'), 'not a directory\n', 'utf8');
+      expect(
+        computePhaserSlimFingerprint(resolve(nodeModulesFileRoot), 'slim'),
+        'real on-disk regular file at node_modules must return error',
+      ).toBe('error');
+
+      // 4. Dangling node_modules junction/symlink (target removed) -> MUST fail-closed with 'error'
+      const danglingNmRoot = makeTempDir('ashtide-r115-4-nm-dangling-');
+      const goneNmTarget = mkdtempSync(join(tmpdir(), 'ashtide-r115-4-nm-gone-'));
+      writeFileSync(join(danglingNmRoot, 'vite.config.ts'), 'export default {};\n', 'utf8');
+      symlinkSync(goneNmTarget, join(danglingNmRoot, 'node_modules'), dirLinkType);
+      rmSync(goneNmTarget, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      expect(
+        computePhaserSlimFingerprint(resolve(danglingNmRoot), 'slim'),
+        'dangling junction/symlink at node_modules must return error',
+      ).toBe('error');
+
+      // 5. Legitimate node_modules junction/dir-symlink pointing to a real directory containing
+      //    real phaser/package.json -> MUST return valid 16-hex matching a direct directory copy!
+      const realNmRoot = makeTempDir('ashtide-r115-4-nm-real-');
+      const sharedNmStore = makeTempDir('ashtide-r115-4-nm-shared-');
+      const junctionNmRoot = makeTempDir('ashtide-r115-4-nm-junction-');
+      const viteContent = 'export default {};\n';
+      const phaserPkgContent = '{"name":"phaser","version":"3.90.0"}\n';
+      writeFileSync(join(realNmRoot, 'vite.config.ts'), viteContent, 'utf8');
+      mkdirSync(join(realNmRoot, 'node_modules', 'phaser'), { recursive: true });
+      writeFileSync(join(realNmRoot, 'node_modules', 'phaser', 'package.json'), phaserPkgContent, 'utf8');
+
+      mkdirSync(join(sharedNmStore, 'phaser'), { recursive: true });
+      writeFileSync(join(sharedNmStore, 'phaser', 'package.json'), phaserPkgContent, 'utf8');
+      writeFileSync(join(junctionNmRoot, 'vite.config.ts'), viteContent, 'utf8');
+      symlinkSync(sharedNmStore, join(junctionNmRoot, 'node_modules'), dirLinkType);
+
+      const directFp = computePhaserSlimFingerprint(resolve(realNmRoot), 'slim');
+      const junctionFp = computePhaserSlimFingerprint(resolve(junctionNmRoot), 'slim');
+      expect(directFp).toMatch(/^[0-9a-f]{16}$/);
+      expect(junctionFp, 'legitimate node_modules junction must produce valid 16-hex').toMatch(/^[0-9a-f]{16}$/);
+      expect(junctionFp).toBe(directFp);
+
+      // 6. Positive controls: missing node_modules, missing node_modules/phaser, and real project root -> valid 16-hex
+      const missingNmRoot = makeTempDir('ashtide-r115-4-nm-missing-');
+      writeFileSync(join(missingNmRoot, 'vite.config.ts'), viteContent, 'utf8');
+      expect(
+        computePhaserSlimFingerprint(resolve(missingNmRoot), 'slim'),
+        'missing node_modules must return valid 16-hex',
+      ).toMatch(/^[0-9a-f]{16}$/);
+
+      mkdirSync(join(missingNmRoot, 'node_modules'), { recursive: true });
+      expect(
+        computePhaserSlimFingerprint(resolve(missingNmRoot), 'slim'),
+        'missing node_modules/phaser must return valid 16-hex',
+      ).toMatch(/^[0-9a-f]{16}$/);
+
+      expect(
+        computePhaserSlimFingerprint(getProjectRoot(), 'slim'),
+        'real workspace root (including Windows node_modules junction) must return valid 16-hex',
+      ).toMatch(/^[0-9a-f]{16}$/);
+
+      // 7. Nested junction attack: legitimate node_modules junction whose inner phaser is ALSO a junction -> 'error'
+      const nestedLinkStore = makeTempDir('ashtide-r115-4-nested-nm-store-');
+      const nestedLinkRoot = makeTempDir('ashtide-r115-4-nested-nm-root-');
+      symlinkSync(externalPhaserTarget, join(nestedLinkStore, 'phaser'), dirLinkType);
+      writeFileSync(join(nestedLinkRoot, 'vite.config.ts'), viteContent, 'utf8');
+      symlinkSync(nestedLinkStore, join(nestedLinkRoot, 'node_modules'), dirLinkType);
+      expect(
+        computePhaserSlimFingerprint(resolve(nestedLinkRoot), 'slim'),
+        'symlinked phaser inside junctioned node_modules must still return error',
+      ).toBe('error');
+
+      // 8. Virtual FS: node_modules symlink pointing to regular file -> 'error'; lstatSync-only node_modules symlink -> 'error'
+      const vRoot = resolve(join(tmpdir(), 'ashtide-r115-4-virtual-nm-file-link'));
+      const vVite = join(vRoot, 'vite.config.ts');
+      const vNm = join(vRoot, 'node_modules');
+      const makeFsError = (code: string): Error & { readonly code: string } => {
+        const err = new Error(code) as Error & { code: string };
+        err.code = code;
+        return err;
+      };
+      const vBytes = new TextEncoder().encode(viteContent);
+      const vLstat = (p: string) => {
+        if (p === vRoot) return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+        if (p === vVite) return { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false };
+        if (p === vNm) return { isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true };
+        throw makeFsError('ENOENT');
+      };
+      expect(
+        computePhaserSlimFingerprint(vRoot, 'slim', {
+          lstatSync: vLstat,
+          statSync: (p: string) =>
+            p === vNm
+              ? { isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false }
+              : vLstat(p),
+          readdirSync: () => {
+            throw makeFsError('ENOENT');
+          },
+          readFileSync: (p: string) => {
+            if (p === vVite) return vBytes;
+            throw makeFsError('ENOENT');
+          },
+        }),
+        'node_modules symlink resolving to regular file must return error',
+      ).toBe('error');
+      expect(
+        computePhaserSlimFingerprint(vRoot, 'slim', {
+          lstatSync: vLstat,
+          readdirSync: () => {
+            throw makeFsError('ENOENT');
+          },
+          readFileSync: (p: string) => {
+            if (p === vVite) return vBytes;
+            throw makeFsError('ENOENT');
+          },
+        }),
+        'lstatSync-only mock with node_modules symlink must fail-closed with error',
+      ).toBe('error');
+    } finally {
+      for (let i = tempDirs.length - 1; i >= 0; i -= 1) {
+        rmSync(tempDirs[i]!, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
 });

@@ -11,9 +11,4 @@
 
 'use strict';
 
-var isBrowser = typeof importScripts !== 'function' && typeof document !== 'undefined';
-
-module.exports = {
-    supportInverseAlpha: isBrowser,
-    supportNewBlendModes: isBrowser
-};
+module.exports = require('phaser/src/device/index.js').canvasFeatures;

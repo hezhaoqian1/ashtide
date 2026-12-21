@@ -372,19 +372,6 @@ describe('5. phaser-slim-device-index.cjs vs stock device/index.js & slim device
     const featuresStub = { canvas: true, webGL: true };
     const inputStub = { touch: false };
 
-    const stockDevice = loadCjsModule(STOCK_DEVICE_INDEX, {
-      overrides: {
-        './OS': osStub,
-        './Browser': browserStub,
-        './Features': featuresStub,
-        './Input': inputStub,
-        './Audio': loadCjsModule(PHASER_SLIM_DEVICE_AUDIO),
-        './Video': loadCjsModule(PHASER_SLIM_DEVICE_VIDEO),
-        './Fullscreen': loadCjsModule(PHASER_SLIM_FULLSCREEN),
-        './CanvasFeatures': loadCjsModule(PHASER_SLIM_CANVAS_FEATURES),
-      },
-    }) as Record<string, unknown>;
-
     const reqs: string[] = [];
     const slimNode = loadCjsModule(PHASER_SLIM_DEVICE_INDEX, {
       overrides: {
@@ -394,6 +381,22 @@ describe('5. phaser-slim-device-index.cjs vs stock device/index.js & slim device
         'phaser/src/device/Input.js': inputStub,
       },
       onRequire: (spec) => reqs.push(spec),
+    }) as Record<string, unknown>;
+
+    const sharedDeviceOverrides = { 'phaser/src/device/index.js': slimNode };
+    const stockDevice = loadCjsModule(STOCK_DEVICE_INDEX, {
+      overrides: {
+        './OS': osStub,
+        './Browser': browserStub,
+        './Features': featuresStub,
+        './Input': inputStub,
+        './Audio': loadCjsModule(PHASER_SLIM_DEVICE_AUDIO, { overrides: sharedDeviceOverrides }),
+        './Video': loadCjsModule(PHASER_SLIM_DEVICE_VIDEO, { overrides: sharedDeviceOverrides }),
+        './Fullscreen': loadCjsModule(PHASER_SLIM_FULLSCREEN, { overrides: sharedDeviceOverrides }),
+        './CanvasFeatures': loadCjsModule(PHASER_SLIM_CANVAS_FEATURES, {
+          overrides: sharedDeviceOverrides,
+        }),
+      },
     }) as Record<string, unknown>;
 
     expect(reqs).toEqual([
@@ -422,6 +425,15 @@ describe('5. phaser-slim-device-index.cjs vs stock device/index.js & slim device
       'device.canvasFeatures (Node)',
       slimNode.canvasFeatures as Record<string, unknown>,
       stockDevice.canvasFeatures as Record<string, unknown>,
+    );
+
+    // [R241-3 P2] Preserve stock Device.<subprop> singleton reference identity & Video.getVideoURL.length === 1
+    expect((slimNode.video as { getVideoURL: (...a: unknown[]) => unknown }).getVideoURL.length).toBe(1);
+    expect(loadCjsModule(PHASER_SLIM_DEVICE_AUDIO, { overrides: sharedDeviceOverrides })).toBe(slimNode.audio);
+    expect(loadCjsModule(PHASER_SLIM_DEVICE_VIDEO, { overrides: sharedDeviceOverrides })).toBe(slimNode.video);
+    expect(loadCjsModule(PHASER_SLIM_FULLSCREEN, { overrides: sharedDeviceOverrides })).toBe(slimNode.fullscreen);
+    expect(loadCjsModule(PHASER_SLIM_CANVAS_FEATURES, { overrides: sharedDeviceOverrides })).toBe(
+      slimNode.canvasFeatures,
     );
     expect(slimNode.canvasFeatures).toEqual({
       supportInverseAlpha: false,
@@ -591,6 +603,18 @@ describe('6. Vite slim-vs-full wiring, optimizeDeps parity, Rolldown graph & hyg
 
     // Control module geom/rectangle/Contains.js must NOT be intercepted
     expect(await resolveId('phaser/src/geom/rectangle/Contains.js')).toBeNull();
+
+    // [R241-3 P2] Direct imports of renderer/BlendModes.js & renderer/ScaleModes.js resolve to virtual singleton re-exports of phaser/src/const.js
+    const loadFn = (plugin as { load?: (id: string) => string | null }).load!;
+    for (const [subpath, prop] of [
+      ['renderer/BlendModes.js', 'BlendModes'],
+      ['renderer/ScaleModes.js', 'ScaleModes'],
+    ] as const) {
+      const virtId = await resolveId(`phaser/src/${subpath}`);
+      expect(virtId).toBe(`\0ashtide-phaser-slim-const:${subpath}`);
+      expect(loadFn(virtId!)).toBe(`module.exports=require('phaser/src/const.js').${prop};\n`);
+      expect(phaserTest.test(virtId!)).toBe(true);
+    }
 
     // Slim-to-slim relative helper resolution stays POSIX-canonical
     const expectedUnsupportedNorm = PHASER_SLIM_UNSUPPORTED.replace(/\\/g, '/');

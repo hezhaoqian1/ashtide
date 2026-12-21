@@ -10,10 +10,4 @@
 
 'use strict';
 
-module.exports = {
-    available: false,
-    active: false,
-    cancel: '',
-    keyboard: false,
-    request: ''
-};
+module.exports = require('phaser/src/device/index.js').fullscreen;

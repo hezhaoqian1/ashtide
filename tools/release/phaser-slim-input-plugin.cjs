@@ -44,7 +44,20 @@ function resetManagerCursor (manager)
     }
 }
 
-var InputPlugin = new Class({
+function offRuntime (g, s, sysEvents, mgrEvents)
+{
+    g.off(sysEvents, [
+        SceneEvents.PRE_UPDATE, s.preUpdate,
+        SceneEvents.SHUTDOWN, s.shutdown
+    ], s);
+
+    g.off(mgrEvents, [
+        Events.GAME_OUT, s.onGameOut,
+        Events.GAME_OVER, s.onGameOver
+    ], s);
+}
+
+var def = {
 
     Extends: EventEmitter,
 
@@ -53,13 +66,14 @@ var InputPlugin = new Class({
     function InputPlugin (scene)
     {
         var s = this;
+        var sys = scene.sys;
 
         EventEmitter.call(s);
 
         s.scene = scene;
-        s.systems = scene.sys;
-        s.settings = scene.sys.settings;
-        s.manager = scene.sys.game.input;
+        s.systems = sys;
+        s.settings = sys.settings;
+        s.manager = sys.game.input;
         s.pluginEvents = new EventEmitter();
         s.enabled = s.topOnly = true;
         s.displayList = s.cameras = undefined;
@@ -90,22 +104,29 @@ var InputPlugin = new Class({
         s._dragState = [];
         s._updatedThisFrame = s._booted = s._started = s._shuttingDown = s._destroying = s._destroyed = false;
 
-        scene.sys.events.once(SceneEvents.BOOT, s.boot, s);
-        scene.sys.events.on(SceneEvents.START, s.start, s);
+        sys.events.once(SceneEvents.BOOT, s.boot, s);
+        sys.events.on(SceneEvents.START, s.start, s);
     },
 
     boot ()
     {
-        if (this._destroyed || this._destroying || this._booted || !this.systems)
+        var s = this;
+        var sys = s.systems;
+
+        if (s._destroyed || s._destroying || s._booted || !sys)
         {
             return;
         }
 
-        this.cameras = this.systems.cameras;
-        this.displayList = this.systems.displayList;
-        this.systems.events.once(SceneEvents.DESTROY, this.destroy, this);
-        this._booted = true;
-        this.pluginEvents.emit(Events.BOOT);
+        s.cameras = sys.cameras;
+        s.displayList = sys.displayList;
+        sys.events.once(SceneEvents.DESTROY, s.destroy, s);
+
+        if (!s._destroyed && !s._destroying)
+        {
+            s._booted = true;
+            s.pluginEvents.emit(Events.BOOT);
+        }
     },
 
     start ()
@@ -123,30 +144,33 @@ var InputPlugin = new Class({
         try
         {
             eventEmitter.on(SceneEvents.PRE_UPDATE, s.preUpdate, s);
-            eventEmitter.once(SceneEvents.SHUTDOWN, s.shutdown, s);
+            if (!s._destroyed && !s._destroying) { eventEmitter.once(SceneEvents.SHUTDOWN, s.shutdown, s); }
+            if (!s._destroyed && !s._destroying) { managerEvents.on(Events.GAME_OUT, s.onGameOut, s); }
+            if (!s._destroyed && !s._destroying) { managerEvents.on(Events.GAME_OVER, s.onGameOver, s); }
 
-            managerEvents.on(Events.GAME_OUT, s.onGameOut, s);
-            managerEvents.on(Events.GAME_OVER, s.onGameOver, s);
+            if (s._destroyed || s._destroying)
+            {
+                var dg = slimUnsupported.createGuard();
+
+                s._started = false;
+                offRuntime(dg, s, eventEmitter, managerEvents);
+                dg.rethrow();
+
+                return;
+            }
+
+            s._started = s.enabled = true;
+            s.pluginEvents.emit(Events.START);
         }
         catch (err)
         {
             var g = slimUnsupported.createGuard();
 
             g.capture(err);
-            g.off(eventEmitter, [
-                SceneEvents.PRE_UPDATE, s.preUpdate,
-                SceneEvents.SHUTDOWN, s.shutdown
-            ], s);
-            g.off(managerEvents, [
-                Events.GAME_OUT, s.onGameOut,
-                Events.GAME_OVER, s.onGameOver
-            ], s);
+            s._started = false;
+            offRuntime(g, s, eventEmitter, managerEvents);
             g.rethrow();
         }
-
-        s._started = true;
-        s.enabled = true;
-        s.pluginEvents.emit(Events.START);
     },
 
     onGameOver (event)
@@ -173,14 +197,15 @@ var InputPlugin = new Class({
     isActive ()
     {
         var s = this;
+        var m = s.manager;
 
         return Boolean(
             !s._destroyed &&
             !s._destroying &&
-            s.manager &&
-            !s.manager._destroyed &&
-            s.manager.game &&
-            s.manager.enabled &&
+            m &&
+            !m._destroyed &&
+            m.game &&
+            m.enabled &&
             s.enabled &&
             s.scene &&
             s.scene.sys &&
@@ -231,13 +256,8 @@ var InputPlugin = new Class({
             return false;
         }
 
-        for (var i = 0; i < pointers.length; i++)
+        for (var i = 0; i < pointers.length && this.isActive(); i++)
         {
-            if (!this.isActive())
-            {
-                break;
-            }
-
             var pointer = pointers[i];
 
             switch (type)
@@ -335,7 +355,7 @@ var InputPlugin = new Class({
         return 0;
     },
 
-    clear (gameObject)
+    clear (gameObject, _skipQueue)
     {
         if (gameObject && gameObject.input)
         {
@@ -345,7 +365,7 @@ var InputPlugin = new Class({
         return gameObject;
     },
 
-    getDragState ()
+    getDragState (_pointer)
     {
         return 0;
     },
@@ -406,7 +426,7 @@ var InputPlugin = new Class({
 
     resetPointers ()
     {
-        var pointers = this.manager ? this.manager.pointers : null;
+        var pointers = this.manager && this.manager.pointers;
 
         if (pointers)
         {
@@ -442,22 +462,12 @@ var InputPlugin = new Class({
         }
         finally
         {
-            s._started = false;
-            s._shuttingDown = false;
+            s._started = s._shuttingDown = false;
             s._temp.length = 0;
 
             g.run(s.removeAllListeners, s);
             g.run(resetManagerCursor, null, manager);
-
-            g.off(systems && systems.events, [
-                SceneEvents.PRE_UPDATE, s.preUpdate,
-                SceneEvents.SHUTDOWN, s.shutdown
-            ], s);
-
-            g.off(manager && manager.events, [
-                Events.GAME_OUT, s.onGameOut,
-                Events.GAME_OVER, s.onGameOver
-            ], s);
+            offRuntime(g, s, systems && systems.events, manager && manager.events);
         }
 
         g.rethrow();
@@ -488,24 +498,18 @@ var InputPlugin = new Class({
         }
         finally
         {
-            s._booted = s._started = false;
+            s._booted = s._started = s._destroying = false;
             s._destroyed = true;
-            s._destroying = false;
 
             g.run(s.pluginEvents.removeAllListeners, s.pluginEvents);
 
             g.off(systems && systems.events, [
                 SceneEvents.BOOT, s.boot,
                 SceneEvents.START, s.start,
-                SceneEvents.PRE_UPDATE, s.preUpdate,
-                SceneEvents.SHUTDOWN, s.shutdown,
                 SceneEvents.DESTROY, s.destroy
             ], s);
 
-            g.off(manager && manager.events, [
-                Events.GAME_OUT, s.onGameOut,
-                Events.GAME_OVER, s.onGameOver
-            ], s);
+            offRuntime(g, s, systems && systems.events, manager && manager.events);
 
             s.scene = s.systems = s.settings = s.cameras =
                 s.displayList = s.manager = s.mouse = null;
@@ -534,22 +538,22 @@ var InputPlugin = new Class({
         get () { return this.manager.activePointer; }
     }
 
-});
+};
+
+for (let idx = 1; idx <= 10; idx++)
+{
+    def['pointer' + idx] = {
+        get () { return this.manager.pointers[idx]; }
+    };
+}
+
+var InputPlugin = new Class(def);
 
 slimUnsupported.attachPruned(
     InputPlugin.prototype,
     'Input.InputPlugin',
     'setCursor disable enable hitTestPointer setDragState forceDownState forceUpState forceOverState forceOutState queueForInsertion queueForRemoval setDraggable makePixelPerfect setHitArea setHitAreaCircle setHitAreaEllipse setHitAreaFromTexture setHitAreaRectangle setHitAreaTriangle enableDebug removeDebug sortGameObjects sortDropZones'
 );
-
-for (let idx = 1; idx <= 10; idx++)
-{
-    Object.defineProperty(InputPlugin.prototype, 'pointer' + idx, {
-        get () { return this.manager.pointers[idx]; },
-        enumerable: true,
-        configurable: true
-    });
-}
 
 PluginCache.register('InputPlugin', InputPlugin, 'input');
 
