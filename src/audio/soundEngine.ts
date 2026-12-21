@@ -6306,6 +6306,29 @@ export class ProceduralSoundEngine {
     // Compact hot-ash puff (+8ms pink bandpass)
     putNoise(s, 1, N_PINK, 0.155 * durScale, 0.002, 0.125 * gainScale, F_BP, 1280 + hitNorm * 260, 290, 1.3, pitch, 0.008);
 
+    const clusterHits = Math.trunc(clampedHits);
+    if (clusterHits >= 4) {
+      const clusterNorm = (clusterHits - 4) / 2;
+      // Staggered (+24ms) pyro-cinder crystal harmonic bell for large clusters (4..6+)
+      putFilteredTone(
+        s,
+        3,
+        T_TRI,
+        1940 + clusterNorm * 340,
+        1340 + clusterNorm * 240,
+        (0.112 + clusterNorm * 0.018) * durScale,
+        0.001,
+        (0.068 + clusterNorm * 0.024) * gainScale,
+        F_BP,
+        2260 + clusterNorm * 380,
+        1520 + clusterNorm * 260,
+        4.8 + clusterNorm * 0.9,
+        pitch,
+        0.024,
+      );
+      return this.renderVoice(s.t[4], s.n[2], slot);
+    }
+
     return this.renderVoice(s.t[3], s.n[2], slot);
   }
 
