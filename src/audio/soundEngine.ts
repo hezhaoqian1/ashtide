@@ -6470,6 +6470,29 @@ export class ProceduralSoundEngine {
     // Bubbling molten-slag boil wash (+12ms pink bandpass)
     putNoise(s, 1, N_PINK, 0.195 * durScale, 0.006, 0.125 * gainScale, F_BP, 1180 + targetNorm * 240, 360, 2.6, pitch, 0.012);
 
+    const clusterTargets = Math.trunc(clampedTargets);
+    if (clusterTargets >= 4) {
+      const clusterNorm = (clusterTargets - 4) / 2;
+      // Staggered (+30ms) molten-slag crystalline harmonic overtone for multi-target outbreaks (4..6+)
+      putFilteredTone(
+        s,
+        3,
+        T_TRI,
+        (1840 + clusterNorm * 320) * chainPitchMult,
+        (1260 + clusterNorm * 220) * chainPitchMult,
+        (0.132 + clusterNorm * 0.022) * durScale,
+        0.002,
+        (0.058 + clusterNorm * 0.024 + depthNorm * 0.01) * gainScale,
+        F_BP,
+        (2180 + clusterNorm * 360) * chainPitchMult,
+        (1440 + clusterNorm * 240) * chainPitchMult,
+        4.6 + clusterNorm * 0.8 + depthNorm * 0.4,
+        pitch,
+        0.03,
+      );
+      return this.renderVoice(s.t[4], s.n[2], slot);
+    }
+
     return this.renderVoice(s.t[3], s.n[2], slot);
   }
 
