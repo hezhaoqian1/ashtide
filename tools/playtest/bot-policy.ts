@@ -710,8 +710,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     Number.isFinite(cardConstants.vacuumSlipstreamHeatMult)
       ? cardConstants.vacuumSlipstreamHeatMult
       : 1.08;
-  // [R46-5 / R47-A / R76-D6 / Commit 5M / R89-2 / Commit 6L] #07 chassis-cold-bore-chamber SSOT defaults
-  // (28% cold, 48% hot, 0.92x passive cool, 1.45x cold shield damage -> 2.16x cold shield break)
+  // [R46-5 / R47-A / R76-D6 / Commit 5M / R89-2 / Commit 6L / #826 Commit 7L] #07 chassis-cold-bore-chamber SSOT defaults
+  // (28% cold, 48% hot, 0.88x passive cool, 1.45x cold shield damage -> 2.16x cold shield break)
   const COLD_BORE_COLD_THRESHOLD =
     typeof cardConstants?.coldBoreColdThreshold === 'number' &&
     Number.isFinite(cardConstants.coldBoreColdThreshold)
@@ -726,7 +726,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     typeof cardConstants?.coldBorePassiveCoolMult === 'number' &&
     Number.isFinite(cardConstants.coldBorePassiveCoolMult)
       ? Math.min(2, Math.max(0.1, cardConstants.coldBorePassiveCoolMult))
-      : 0.92;
+      : 0.88;
   const COLD_BORE_COLD_SHIELD_DMG_MULT =
     typeof cardConstants?.coldBoreColdShieldDamageMult === 'number' &&
     Number.isFinite(cardConstants.coldBoreColdShieldDamageMult) &&
@@ -9332,14 +9332,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       hasThermalShieldCapacitor ||
       kilnWindCycleActiveOrImminent;
     const midReloadFrac = reducedCoolMidReload ? 0.65 : 0.82;
-    const midReloadMarginTicks = reducedCoolMidReload ? 9 : 6;
+    const midReloadMarginTicks =
+      (reducedCoolMidReload ? 9 : 6) + 3 * Math.max(0, effectiveTpf - 1);
     const midReloadBaseTicks =
-      controller.lastShotTier === currentTier
-        ? reloadTicks
-        : controller.lastShotTier > currentTier &&
-            controller.cooldownHighTier <= controller.lastShotTier
-          ? lastReloadTicks
-          : 0;
+      controller.cooldownHighTier > Math.max(controller.lastShotTier, currentTier)
+        ? minTotalCdTicks
+        : controller.lastShotTier === currentTier
+          ? reloadTicks
+          : controller.lastShotTier > currentTier
+            ? lastReloadTicks
+            : 0;
     const safeMidReloadWindow = Math.min(
       Math.floor(midReloadBaseTicks * midReloadFrac),
       midReloadBaseTicks - midReloadMarginTicks,
@@ -9358,7 +9360,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       (!hasHeatFlareTelegraph || guaranteedEarlyFlareVent) &&
       !prevHadHeatFlare &&
       !prevHadBreachfangP3Lunge &&
-      effectiveImminentFloor === 0 &&
+      // [#807 / R89-2 Q807] Only live imminent heat spikes (active lunge_surge or imminent heat ashers;
+      // non-ventable heat_flare is already gated above) block mid-reload cooling — non-telegraph preFlareReserve
+      // (>=54t away) must not permanently kill inSafeMidReload on ridgebreaker/tidereel+#26 (18.45/18.18 vs 18.46/s).
+      // Under #26, exit mid-reload once >=45% hot penalty so the next T0 shot lands back inside [10%, 35%] Cryo Redline.
+      breachfangLungeHeatMargin === 0 &&
+      imminentAsherMargin === 0 &&
+      !(hasCryoInversion && heatRatio >= CRYO_HOT_PENALTY_START_RATIO) &&
       heatRatio + flareMargin < overheatLimit - 0.02;
 
     // [R79-3] #50 survival-kinetic-bulwark-slam proactive 0.35s (21t) active-vent slam:
@@ -9494,8 +9502,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.bulwarkRebuiltInTide = 0;
     }
 
-    // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3 / R46-5 / R51-2 / R52-11 / Commit 5M / #304 / R69-3]
-    // Cold-bore-chamber (<=28% heat = 1.49x dmg + 35% shred, >48% heat = 0.73x, 0.92x passiveCool).
+    // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3 / R46-5 / R51-2 / R52-11 / Commit 5M / #304 / R69-3 / #826 Commit 7L]
+    // Cold-bore-chamber (<=28% heat = 1.49x dmg + 35% shred, >48% heat = 0.73x, 0.88x passiveCool).
     // Keep active during Ashencrown P3 Law 3 (#304 Core Slice J: cold shots <=coldThreshold qualify
     // for Law 3 +50% -> 1.49 * 1.50 = 2.235x + 35% shred, strictly beating Redline 1.58775x and (28%, 48%] 1.00x).
     if (hasColdBoreActive) {
@@ -9504,6 +9512,35 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         0.38,
         Math.max(coldBoreColdRatio + 0.005, coldBoreHotRatio - 0.14),
       );
+      // [Q826 / #826 Commit 7L] For light rapid-fire #07 turrets (nextShot1 < 0.08, e.g. ashrain)
+      // where T0 continuous fire is net-cooling while T1 continuous fire exceeds passive cooling
+      // (e.g. 0.88x cool & Ashencrown P3 1.18x heat), proactively step T1->T0 before crossing
+      // coldBoreColdRatio and cruise T0/T1 inside the cold window instead of T1 RMB tap-holding
+      // (0.45x T0 heat/shot sustains continuous cold-bore fire while cooling with zero post-recovery holdFire).
+      const coldBoreT0HeatPerSec =
+        effFireRate * effectiveTierRateMult(0) * nextShot0 * maxHeatSafe;
+      const coldBoreT1HeatPerSec =
+        effFireRate * effectiveTierRateMult(1) * nextShot1 * maxHeatSafe;
+      const coldBoreRapidT0Cycle =
+        nextShot1 < 0.08 &&
+        coldBoreT0HeatPerSec < effCoolPerSec * 0.85 &&
+        coldBoreT1HeatPerSec > effCoolPerSec * 1.05;
+      const coldBoreRapidLagShots = Math.max(
+        1,
+        Math.ceil((effectiveTpf + 1) / reloadTicksT1ForColdBore),
+      );
+      const coldBoreEffectiveT1Down = coldBoreRapidT0Cycle
+        ? Math.min(
+            coldBoreT1DownThreshold,
+            Math.max(0.08, coldBoreColdRatio - nextShot1 * coldBoreRapidLagShots - 0.01),
+          )
+        : coldBoreT1DownThreshold;
+      const coldBoreRapidT0UpTarget = coldBoreRapidT0Cycle
+        ? Math.min(
+            coldTarget,
+            Math.max(0.06, coldBoreEffectiveT1Down - Math.max(0.055, nextShot1 * 1.8)),
+          )
+        : coldTarget;
       const coldBoreDownImminent =
         heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.03;
       const coldBoreHighTierEmergency = coldBoreDownImminent || heatRatio >= safeCeiling;
@@ -9529,13 +9566,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           downHold ? 'other' : shouldHoldForColdBore ? 'cold_bore' : 'none',
         );
       }
+      const coldBoreRapidProactiveDown =
+        coldBoreRapidT0Cycle &&
+        heatRatio >= coldBoreEffectiveT1Down &&
+        heatRatio < coldBoreHoldStart;
       const coldBoreT1Emergency = heatRatio >= safeCeiling || coldBoreDownImminent;
       if (
         currentTier === 1 &&
         (coldBoreT1Emergency ||
           (!coldBoreCrisisBypass &&
             !inSafeMidReload &&
-            heatRatio >= coldBoreT1DownThreshold &&
+            (heatRatio >= coldBoreT1DownThreshold || coldBoreRapidProactiveDown) &&
             !wouldStripGearshiftOrigin(0))) &&
         canEmitShift &&
         !isBlockedByShiftDwell('down', coldBoreT1Emergency)
@@ -9554,7 +9595,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       // [R72-3] Allow T0 -> T1 upshift during crisis bypass when safe so #07 cruising in T0 at heat >= 34%
       // does not remain trapped at 0.65x fire rate through lunge_surge or wall breach.
       const canColdBoreUpshiftT1 =
-        (heatRatio <= coldTarget &&
+        (heatRatio <= coldBoreRapidT0UpTarget &&
           heatRatio + estimateUpshiftSurcharge(1) < coldBoreUpshiftCap) ||
         (coldBoreCrisisBypass && canSafelyUpshiftTo(1));
       if (
@@ -9569,11 +9610,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.pendingTargetTier = 1;
         return finish('up', shouldHoldFireOnUpshift(1), false, bypassColdBoreHoldDwell);
       }
+      const coldBoreT2UpshiftCap =
+        coldBoreRapidT0Cycle && !coldBoreCrisisBypass
+          ? Math.max(0.06, coldBoreEffectiveT1Down - nextShot2)
+          : coldTarget;
       if (
         currentTier === 1 &&
         snapshot.hasEngageable &&
         !wouldStripGearshiftOrigin(2) &&
-        heatRatio + nextShot2 + estimateUpshiftSurcharge(2) < coldTarget &&
+        heatRatio + nextShot2 + estimateUpshiftSurcharge(2) < coldBoreT2UpshiftCap &&
         canSafelyUpshiftTo(2) &&
         canEmitShift &&
         !isBlockedByShiftDwell('up')
