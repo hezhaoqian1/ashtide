@@ -34341,22 +34341,22 @@ export class AshtideScene extends Phaser.Scene {
     }
     const em = this.sim.expansionMods;
     if (em !== undefined && (em.hasRedlineGovernor === true || em.hasCryoInversion === true)) {
+      const curHeat = Number.isFinite(this.sim.turret.heat)
+        ? Math.max(0, this.sim.turret.heat)
+        : 0;
       if (heatBeforeTick !== undefined && Number.isFinite(heatBeforeTick)) {
         const safePreHeat = Math.max(0, heatBeforeTick);
         const clampedRefund = Math.min(safePreHeat, rawVentCool);
         if (
           isExpansionCoolingRefundBlocked(this.sim, clampedRefund, safePreHeat) &&
-          safePreHeat - this.sim.turret.heat < clampedRefund - 1e-3
+          (safePreHeat <= 1e-3 ||
+            isExpansionCoolingRefundBlocked(this.sim, 0, curHeat) ||
+            safePreHeat - curHeat < rawVentCool - 1e-3)
         ) {
           return 0;
         }
-      } else {
-        const curHeat = Number.isFinite(this.sim.turret.heat)
-          ? Math.max(0, this.sim.turret.heat)
-          : 0;
-        if (isExpansionCoolingRefundBlocked(this.sim, Math.min(curHeat, rawVentCool))) {
-          return 0;
-        }
+      } else if (isExpansionCoolingRefundBlocked(this.sim, Math.min(curHeat, rawVentCool))) {
+        return 0;
       }
     }
     return rawVentCool;
