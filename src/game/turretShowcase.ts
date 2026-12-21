@@ -103,6 +103,7 @@ const POPUP_CANDIDATE_OFFSETS: readonly number[] = Object.freeze([
 ]);
 
 const MAX_STEP_DT_MS = 50;
+const MAX_RECOIL_PX = 14;
 const MAX_CACHED_DUMMY_BARS = 4;
 const MAX_CACHED_DUMMY_OBSTACLES = MAX_CACHED_DUMMY_BARS * 2;
 const POPUP_FADE_HOLD_RATIO = 0.72;
@@ -474,7 +475,7 @@ function hasOwn(obj: object, key: PropertyKey): boolean {
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
-  return value < min ? min : value > max ? max : value;
+  return value <= min ? min : value > max ? max : value;
 }
 
 function clamp01(value: number): number {
@@ -653,16 +654,26 @@ function compareSegmentHits(a: SegmentHitSlot, b: SegmentHitSlot): number {
   return (a.dummy?.id ?? 0) - (b.dummy?.id ?? 0);
 }
 
+function isValidShowcaseSlotTiming(ageMs: number, durMs: number): boolean {
+  return Number.isFinite(ageMs) && ageMs >= 0 && Number.isFinite(durMs) && durMs > 0 && ageMs < durMs;
+}
+
+function slotExpiryFrac(ageMs: number, durMs: number): number {
+  return Number.isFinite(ageMs) && ageMs >= 0 && Number.isFinite(durMs) && durMs > 0
+    ? ageMs / durMs
+    : Number.POSITIVE_INFINITY;
+}
+
 function findMostExpiredSlotIndex<
   T extends { readonly ageMs: number; readonly durationMs: number; readonly spawnOrder: number },
 >(list: readonly T[]): number {
   let evictIdx = 0;
   let best = list[0]!;
-  let maxFrac = best.ageMs / best.durationMs;
+  let maxFrac = slotExpiryFrac(best.ageMs, best.durationMs);
   let bestOrder = best.spawnOrder;
   for (let i = 1; i < list.length; i += 1) {
     const item = list[i]!;
-    const frac = item.ageMs / item.durationMs;
+    const frac = slotExpiryFrac(item.ageMs, item.durationMs);
     if (frac > maxFrac || (frac === maxFrac && item.spawnOrder < bestOrder)) {
       maxFrac = frac;
       bestOrder = item.spawnOrder;
@@ -1277,6 +1288,13 @@ export class TurretShowcaseController {
       this.burnTickAccumMs,
       MAX_BURN_TICK_ACCUM_MS,
     );
+    this.muzzleFlashAlpha = clamp01(this.muzzleFlashAlpha);
+    this.recoilPx = clamp(this.recoilPx, 0, MAX_RECOIL_PX);
+    for (let i = 0; i < this.dummies.length; i += 1) {
+      const dummy = this.dummies[i]!;
+      dummy.flashAlpha = clamp01(dummy.flashAlpha);
+      dummy.respawnMs = clamp(dummy.respawnMs, 0, SHOWCASE_DUMMY_RESPAWN_MS);
+    }
   }
 
   public stepInto(dtMs: number, outCues: ShowcaseAudioCue[]): readonly ShowcaseAudioCue[] {
@@ -1289,6 +1307,10 @@ export class TurretShowcaseController {
     if (safeDtMs <= 0) {
       this.sanitizeShowcaseBrightClock();
       this.sanitizeShowcaseTimers();
+      this.stepRings(0);
+      this.stepSparks(0, 0);
+      this.stepHitPopups(0, 0);
+      this.stepProjectiles(0, 0, outCues);
       return outCues;
     }
     if (!this.openState || this.turretDef === null) {
@@ -1369,8 +1391,8 @@ export class TurretShowcaseController {
     if (pools === undefined) { pools = createScratchPools(); RENDER_SCRATCH_POOLS.set(out, pools); }
 
     out.open = true; out.mode = this.mode; out.turretDef = this.turretDef;
-    out.aimAngle = this.aimAngle; out.recoilPx = this.recoilPx; out.heatRatio = this.heatRatio;
-    out.muzzleFlashAlpha = this.muzzleFlashAlpha;
+    out.aimAngle = this.aimAngle; out.recoilPx = clamp(this.recoilPx, 0, MAX_RECOIL_PX); out.heatRatio = this.heatRatio;
+    out.muzzleFlashAlpha = clamp01(this.muzzleFlashAlpha);
     out.elapsedMs = sanitizeShowcaseScalarTimerMs(this.elapsedMs, MAX_SHOWCASE_ELAPSED_MS);
     syncViewList(this.dummies, out.dummies, pools.dummies, createDummySlot, writeDummyView);
     syncViewList(this.projectiles, out.projectiles, pools.projectiles, createProjectileSlot, writeProjectileSnapshot);
@@ -1387,8 +1409,8 @@ export class TurretShowcaseController {
 
     return {
       open: true, mode: this.mode, turretDef: this.turretDef,
-      aimAngle: this.aimAngle, recoilPx: this.recoilPx, heatRatio: this.heatRatio,
-      muzzleFlashAlpha: this.muzzleFlashAlpha,
+      aimAngle: this.aimAngle, recoilPx: clamp(this.recoilPx, 0, MAX_RECOIL_PX), heatRatio: this.heatRatio,
+      muzzleFlashAlpha: clamp01(this.muzzleFlashAlpha),
       elapsedMs: sanitizeShowcaseScalarTimerMs(this.elapsedMs, MAX_SHOWCASE_ELAPSED_MS),
       dummies: mapViewList(this.dummies, createDummySlot, writeDummyView),
       projectiles: mapViewList(this.projectiles, createProjectileSlot, writeProjectileSnapshot),
@@ -1562,7 +1584,7 @@ export class TurretShowcaseController {
     this.shotSequence += 1;
     const delivery = def.delivery;
     const recoilImpulse = getTurretFeelProfile(delivery).recoilImpulsePx;
-    this.recoilPx = Math.min(14, Math.max(this.recoilPx * 0.45, recoilImpulse));
+    this.recoilPx = Math.min(MAX_RECOIL_PX, Math.max(clamp(this.recoilPx, 0, MAX_RECOIL_PX) * 0.45, recoilImpulse));
     this.sanitizeShowcaseBrightClock();
     this.muzzleBrightCooldownMs = sanitizeShowcaseCooldownMs(this.muzzleBrightCooldownMs);
     if (
@@ -1576,7 +1598,7 @@ export class TurretShowcaseController {
         this.recordShowcaseBrightOnset();
       }
     } else {
-      this.muzzleFlashAlpha = Math.max(this.muzzleFlashAlpha, SHOWCASE_MUZZLE_COOLDOWN_FLASH_ALPHA);
+      this.muzzleFlashAlpha = Math.max(clamp01(this.muzzleFlashAlpha), SHOWCASE_MUZZLE_COOLDOWN_FLASH_ALPHA);
     }
 
     this.heatRatio = clamp(this.heatRatio + (finiteNonNeg(def.stats.heatPerShot) / 100) * 1.35, 0, 0.88);
@@ -1677,10 +1699,10 @@ export class TurretShowcaseController {
     const springFactor = Math.min(1, dtSec * 5.2);
     for (let i = 0; i < this.dummies.length; i += 1) {
       const dummy = this.dummies[i]!;
-      dummy.flashAlpha = Math.max(0, dummy.flashAlpha - dtSec * 4.5);
+      dummy.flashAlpha = Math.max(0, clamp01(dummy.flashAlpha) - dtSec * 4.5);
       dummy.hitBrightCooldownMs = decayShowcaseCooldownMs(dummy.hitBrightCooldownMs, dtMs);
       if (!dummy.alive) {
-        dummy.respawnMs -= dtMs;
+        dummy.respawnMs = clamp(dummy.respawnMs, 0, SHOWCASE_DUMMY_RESPAWN_MS) - dtMs;
         if (dummy.respawnMs <= 0) {
           dummy.alive = true;
           dummy.respawnMs = 0;
@@ -1701,34 +1723,53 @@ export class TurretShowcaseController {
   }
 
   private stepProjectiles(dtMs: number, dtSec: number, cues: ShowcaseAudioCue[]): void {
+    const active = dtMs > 0;
     let write = 0;
     for (let i = 0; i < this.projectiles.length; i += 1) {
       const p = this.projectiles[i]!;
-      p.ageMs += dtMs;
-      let keep = false;
+      let keep = isValidShowcaseSlotTiming(p.ageMs, p.maxAgeMs);
 
-      if (p.delivery === 'delayed_mortar') {
-        const progress = clamp01(p.ageMs / Math.max(1, p.fuseDurationMs));
-        p.fuseProgress = progress;
-        p.x = p.originX + (p.targetX - p.originX) * progress;
-        p.y = p.originY + (p.targetY - p.originY) * progress;
-        if (progress >= 1) this.detonateMortar(p, cues);
-        else keep = true;
-      } else if (p.delivery === 'returning_blade') {
-        keep = this.stepReturningBlade(p, dtMs, dtSec, cues) && p.ageMs < p.maxAgeMs;
-      } else {
-        p.prevX = p.x;
-        p.prevY = p.y;
-        p.x += p.vx * dtSec;
-        p.y += p.vy * dtSec;
-        const consumed = this.resolveBallisticHits(p, cues);
-        keep =
-          !consumed &&
-          p.ageMs < p.maxAgeMs &&
-          p.x - p.radius >= LANE_LEFT &&
-          p.x + p.radius <= LANE_RIGHT &&
-          p.y - p.radius >= LANE_TOP &&
-          p.y + p.radius <= LANE_BOTTOM;
+      if (keep) {
+        if (p.delivery === 'delayed_mortar') {
+          keep = isValidShowcaseSlotTiming(p.ageMs, p.fuseDurationMs);
+          if (keep && active) {
+            p.ageMs += dtMs;
+            const progress = clampRatio01(p.ageMs / p.fuseDurationMs);
+            p.fuseProgress = progress;
+            p.x = p.originX + (p.targetX - p.originX) * progress;
+            p.y = p.originY + (p.targetY - p.originY) * progress;
+            if (p.ageMs >= p.fuseDurationMs || progress >= 1) {
+              p.fuseProgress = 1;
+              p.x = p.targetX;
+              p.y = p.targetY;
+              this.detonateMortar(p, cues);
+              keep = false;
+            } else {
+              keep = isValidShowcaseSlotTiming(p.ageMs, p.maxAgeMs);
+            }
+          }
+        } else if (p.delivery === 'returning_blade') {
+          if (active) p.ageMs += dtMs;
+          keep =
+            this.stepReturningBlade(p, dtMs, dtSec, cues) &&
+            isValidShowcaseSlotTiming(p.ageMs, p.maxAgeMs);
+        } else {
+          if (active) {
+            p.ageMs += dtMs;
+            p.prevX = p.x;
+            p.prevY = p.y;
+            p.x += p.vx * dtSec;
+            p.y += p.vy * dtSec;
+          }
+          const consumed = active && this.resolveBallisticHits(p, cues);
+          keep =
+            !consumed &&
+            isValidShowcaseSlotTiming(p.ageMs, p.maxAgeMs) &&
+            p.x - p.radius >= LANE_LEFT &&
+            p.x + p.radius <= LANE_RIGHT &&
+            p.y - p.radius >= LANE_TOP &&
+            p.y + p.radius <= LANE_BOTTOM;
+        }
       }
 
       if (keep) {
@@ -1743,13 +1784,18 @@ export class TurretShowcaseController {
   }
 
   private stepReturningBlade(p: ShowcaseProjectile, dtMs: number, dtSec: number, cues: ShowcaseAudioCue[]): boolean {
-    p.prevX = p.x;
-    p.prevY = p.y;
+    const active = dtMs > 0;
+    if (active) {
+      p.prevX = p.x;
+      p.prevY = p.y;
+    }
 
     if (p.bladePhase === 'outbound') {
       const toApexX = p.targetX - p.x;
       const toApexY = p.targetY - p.y;
       const dist = Math.hypot(toApexX, toApexY);
+      if (!Number.isFinite(dist)) return false;
+      if (!active) return true;
       const stepDist = DELIVERY_PHYSICS.returning_blade.speed * dtSec;
       const reachedApex = dist <= stepDist + 1e-4;
       if (reachedApex) { p.x = p.targetX; p.y = p.targetY; }
@@ -1767,12 +1813,22 @@ export class TurretShowcaseController {
     }
 
     if (p.bladePhase === 'hover') {
+      if (
+        !Number.isFinite(p.hoverRemainingMs) ||
+        p.hoverRemainingMs <= 0 ||
+        !Number.isFinite(p.x) ||
+        !Number.isFinite(p.y)
+      ) {
+        return false;
+      }
+      if (!active) return true;
       p.hoverRemainingMs -= dtMs;
       this.resolveBladeSweepHits(p, 1.0, false, cues);
       if (p.hoverRemainingMs <= 0) {
         const chordX = SHOWCASE_TURRET_X - p.x;
         const chordY = BLADE_RETURN_Y - p.y;
         const length = Math.hypot(chordX, chordY);
+        if (!Number.isFinite(length)) return false;
         const perpX = length > 1e-4 ? -chordY / length : 1;
         const perpY = length > 1e-4 ? chordX / length : 0;
         const durationMs = Math.max(260, (length / DELIVERY_PHYSICS.returning_blade.speed) * 1000);
@@ -1803,7 +1859,15 @@ export class TurretShowcaseController {
 
     if (!p.hasReturnArc) return false;
     const arc = p.returnArc;
-    const nextProgress = clamp01(arc.progress + dtMs / Math.max(1, arc.durationMs));
+    if (
+      !Number.isFinite(arc.durationMs) ||
+      arc.durationMs <= 0 ||
+      !isValidShowcaseSlotTiming(arc.progress, 1)
+    ) {
+      return false;
+    }
+    if (!active) return true;
+    const nextProgress = clampRatio01(arc.progress + dtMs / arc.durationMs);
     arc.progress = nextProgress;
     const arcScale = 4 * nextProgress * (1 - nextProgress) * p.returnFlankSign * BLADE_FLANK_ARC_PX;
     const nextX = clamp(arc.startX + arc.chordX * nextProgress + arc.perpX * arcScale, LANE_LEFT + 16, LANE_RIGHT - 16);
@@ -2049,6 +2113,8 @@ export class TurretShowcaseController {
     this.sanitizeShowcaseBrightClock();
     this.hitBrightCooldownFloorMs = sanitizeShowcaseCooldownMs(this.hitBrightCooldownFloorMs);
     dummy.hitBrightCooldownMs = sanitizeShowcaseCooldownMs(dummy.hitBrightCooldownMs);
+    this.muzzleFlashAlpha = clamp01(this.muzzleFlashAlpha);
+    dummy.flashAlpha = clamp01(dummy.flashAlpha);
     const coalescedWithActiveMuzzle =
       this.muzzleFlashAlpha > SHOWCASE_MUZZLE_COOLDOWN_FLASH_ALPHA;
     const canFlashBright =
@@ -2186,7 +2252,7 @@ export class TurretShowcaseController {
   ): void {
     const sx = clamp(x, LANE_LEFT + size, LANE_RIGHT - size);
     const sy = clamp(y, LANE_TOP + size, LANE_BOTTOM - size);
-    const safeDuration = Math.max(1, durationMs);
+    const safeDuration = Math.max(1, finiteNonNeg(durationMs));
     for (let i = 0; i < count; i += 1) {
       this.sparkSeed += 1;
       const frac = count > 1 ? i / (count - 1) - 0.5 : 0;
@@ -2422,9 +2488,14 @@ export class TurretShowcaseController {
     let write = 0;
     for (let i = 0; i < this.rings.length; i += 1) {
       const r = this.rings[i]!;
-      r.ageMs += dtMs;
-      if (r.ageMs < r.durationMs) this.rings[write++] = r;
-      else this.ringFreePool.push(r);
+      if (isValidShowcaseSlotTiming(r.ageMs, r.durationMs)) {
+        if (dtMs > 0) r.ageMs += dtMs;
+        if (isValidShowcaseSlotTiming(r.ageMs, r.durationMs)) {
+          this.rings[write++] = r;
+          continue;
+        }
+      }
+      this.ringFreePool.push(r);
     }
     this.rings.length = write;
   }
@@ -2434,15 +2505,21 @@ export class TurretShowcaseController {
     let write = 0;
     for (let i = 0; i < this.sparks.length; i += 1) {
       const s = this.sparks[i]!;
-      s.ageMs += dtMs;
-      if (s.ageMs >= s.durationMs) {
+      if (!isValidShowcaseSlotTiming(s.ageMs, s.durationMs)) {
         this.sparkFreePool.push(s);
         continue;
       }
-      s.x += s.vx * dtSec;
-      s.y += s.vy * dtSec;
-      s.vx *= drag;
-      s.vy *= drag;
+      if (dtMs > 0) {
+        s.ageMs += dtMs;
+        if (!isValidShowcaseSlotTiming(s.ageMs, s.durationMs)) {
+          this.sparkFreePool.push(s);
+          continue;
+        }
+        s.x += s.vx * dtSec;
+        s.y += s.vy * dtSec;
+        s.vx *= drag;
+        s.vy *= drag;
+      }
       if (
         s.x - s.size >= LANE_LEFT && s.x + s.size <= LANE_RIGHT &&
         s.y - s.size >= LANE_TOP && s.y + s.size <= LANE_BOTTOM
@@ -2459,13 +2536,15 @@ export class TurretShowcaseController {
     let write = 0;
     for (let i = 0; i < this.hitPopups.length; i += 1) {
       const h = this.hitPopups[i]!;
-      h.ageMs += dtMs;
-      if (h.ageMs < h.durationMs) {
-        h.y = Math.max(LANE_TOP + 12, h.y - 28 * dtSec);
-        this.hitPopups[write++] = h;
-      } else {
-        this.hitPopupFreePool.push(h);
+      if (isValidShowcaseSlotTiming(h.ageMs, h.durationMs)) {
+        if (dtMs > 0) h.ageMs += dtMs;
+        if (isValidShowcaseSlotTiming(h.ageMs, h.durationMs)) {
+          if (dtMs > 0) h.y = Math.max(LANE_TOP + 12, h.y - 28 * dtSec);
+          this.hitPopups[write++] = h;
+          continue;
+        }
       }
+      this.hitPopupFreePool.push(h);
     }
     this.hitPopups.length = write;
   }
