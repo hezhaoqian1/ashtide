@@ -918,6 +918,10 @@ function isSafeFxScalar(v: number | undefined): boolean {
   return v === undefined || (Number.isFinite(v) && Math.abs(v) <= 1e6);
 }
 
+function isLiveElapsedFxTiming(active: boolean, elapsedMs: number, lifeMs: number): boolean {
+  return active && Number.isFinite(elapsedMs) && elapsedMs >= 0 && isPosTimerMs(lifeMs) && elapsedMs < lifeMs;
+}
+
 function countThrottledFxPool(
   pool: readonly {
     readonly active: boolean;
@@ -18112,7 +18116,7 @@ export class AshtideScene extends Phaser.Scene {
           zoomY: this.viewportZoomY,
           textResolution: this.textResolution,
         },
-        accessibility: { ...this.accessibility },
+        accessibility: { ...this.accessibility, reducedMotion: this.isReducedMotionActive() },
         ashers,
         projectilesCount: this.sim.projectiles.length,
         stressTargetCount: this.stressTargetCount,
@@ -24657,6 +24661,7 @@ export class AshtideScene extends Phaser.Scene {
       readonly active: boolean;
       readonly bright: boolean;
       readonly remainingMs: number;
+      readonly lifeMs: number;
     }[],
     cursor: number,
     incomingBright: boolean,
@@ -24664,7 +24669,7 @@ export class AshtideScene extends Phaser.Scene {
     const len = pool.length;
     for (let step = 0; step < len; step += 1) {
       const idx = (cursor + step) % len;
-      if (!pool[idx]!.active) {
+      if (!isLiveExpansionFxEntry(pool[idx]!)) {
         return idx;
       }
     }
@@ -25423,8 +25428,12 @@ export class AshtideScene extends Phaser.Scene {
         if (!s.active || s.bright !== false) {
           continue;
         }
+        if (!isLiveElapsedFxTiming(s.active, s.elapsedMs, s.lifeMs)) {
+          s.active = false;
+          continue;
+        }
         activeThrottled += 1;
-        const remainingMs = Math.max(0, s.lifeMs - s.elapsedMs);
+        const remainingMs = s.lifeMs - s.elapsedMs;
         if (
           oldestThrottled === null ||
           remainingMs < lowestRemainingMs ||
@@ -25445,7 +25454,7 @@ export class AshtideScene extends Phaser.Scene {
     if (chosen === null) {
       for (let i = 0; i < this.chainSweeps.length; i += 1) {
         const s = this.chainSweeps[i]!;
-        if (!s.active) {
+        if (!isLiveElapsedFxTiming(s.active, s.elapsedMs, s.lifeMs)) {
           chosen = s;
           break;
         }
@@ -38995,7 +39004,7 @@ export class AshtideScene extends Phaser.Scene {
     // Batch 2B ground overlays (#30 vacuum slipstream lanes & #38 live resonance anchor reticle)
     let hasActiveBulkheadPoolFx = false;
     for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) {
-      if (this.emergencyBulkheadFxPool[i]!.active) { hasActiveBulkheadPoolFx = true; break; }
+      if (isLiveExpansionFxEntry(this.emergencyBulkheadFxPool[i]!)) { hasActiveBulkheadPoolFx = true; break; }
     }
     const steadyBulkheadActive =
       !hasActiveBulkheadPoolFx && this.sim.phase === 'combat' && !this.armoryOpen &&
@@ -56114,8 +56123,15 @@ export class AshtideScene extends Phaser.Scene {
         if (!candidate.active || candidate.bright !== false) {
           continue;
         }
+        if (!isLiveElapsedFxTiming(candidate.active, candidate.elapsedMs, candidate.durationMs)) {
+          candidate.active = false;
+          candidate.elapsedMs = 0;
+          candidate.impactBrightEvaluated = false;
+          candidate.impactBright = false;
+          continue;
+        }
         activeThrottled += 1;
-        const remainingMs = Math.max(0, candidate.durationMs - candidate.elapsedMs);
+        const remainingMs = candidate.durationMs - candidate.elapsedMs;
         const prevOldest = oldestThrottledIdx >= 0 ? slots[oldestThrottledIdx]! : null;
         if (
           prevOldest === null ||
@@ -56135,7 +56151,8 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (slotIdx < 0) {
       for (let i = 0; i < slots.length; i += 1) {
-        if (!slots[i]!.active) {
+        const candidate = slots[i]!;
+        if (!isLiveElapsedFxTiming(candidate.active, candidate.elapsedMs, candidate.durationMs)) {
           slotIdx = i;
           break;
         }
