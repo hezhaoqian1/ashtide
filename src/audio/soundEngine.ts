@@ -7107,6 +7107,30 @@ export class ProceduralSoundEngine {
       0.032,
     );
 
+    const clusterHits = Math.trunc(clampedHits);
+    if (clusterHits >= 5) {
+      const clusterNorm = (clusterHits - 5) / 5;
+      // Staggered (+28ms) crystalline shard harmonic bell resonance for large clusters (5..10)
+      this.setScratchTone(
+        3,
+        OSC_SHAPES[T_TRI]!,
+        (2760 + clusterNorm * 440) * pitch,
+        (1880 + clusterNorm * 320) * pitch,
+        (0.115 + clusterNorm * 0.022) * durScale,
+        0.001,
+        (0.068 + clusterNorm * 0.026) * gainScale,
+        0.028,
+      );
+      this.setScratchToneFilter(
+        3,
+        FLT_TYPES[F_BP]!,
+        (3150 + clusterNorm * 520) * pitch,
+        (2040 + clusterNorm * 340) * pitch,
+        5.4 + clusterNorm * 1.0,
+      );
+      return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+    }
+
     return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
   }
 
