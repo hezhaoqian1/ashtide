@@ -663,9 +663,6 @@ describe('vite.config.ts build hardening & determinism', () => {
       'phaser/src/gameobjects/graphics/Graphics.js',
       'phaser/src/gameobjects/image/Image.js',
       'phaser/src/gameobjects/text/Text.js',
-      'phaser/src/gameobjects/graphics/GraphicsFactory.js',
-      'phaser/src/gameobjects/image/ImageFactory.js',
-      'phaser/src/gameobjects/text/TextFactory.js',
       'phaser/src/input/InputManager.js',
       'phaser/src/input/InputPlugin.js',
       'phaser/src/input/keyboard/KeyboardPlugin.js',
@@ -674,6 +671,14 @@ describe('vite.config.ts build hardening & determinism', () => {
       'phaser/src/textures/index.js',
     ]) {
       expect(slimSource, `phaser-slim.js must import ${requiredImport}`).toContain(requiredImport);
+    }
+
+    for (const inlinedFactory of [
+      'phaser/src/gameobjects/graphics/GraphicsFactory.js',
+      'phaser/src/gameobjects/image/ImageFactory.js',
+      'phaser/src/gameobjects/text/TextFactory.js',
+    ]) {
+      expect(slimSource, `phaser-slim.js must inline ${inlinedFactory}`).not.toContain(inlinedFactory);
     }
 
     // Cross-check ACTUAL exported Phaser object (stripped of comments/imports) against ALL dotted runtime Phaser.* paths across src/**/*.ts
@@ -744,14 +749,62 @@ describe('vite.config.ts build hardening & determinism', () => {
       }
     }
 
-    const exportBodyMatch = /const\s+Phaser\s*=\s*([\s\S]+?);\s*export\s+default\s+Phaser\s*;/.exec(
-      strippedSlim,
-    );
-    expect(exportBodyMatch, 'phaser-slim.js must assign const Phaser = ...; export default Phaser;').not.toBeNull();
+    // Verify inlined GameObjectFactory.register('graphics'|'image'|'text', ...) registrations, exact stock arities (1, 4, 4), and displayList.add(new Ctor(...)) behavior
+    const registeredFactories = new Map<string, (...args: unknown[]) => unknown>();
+    const makeTrackedCtor = (tag: string) =>
+      function TrackedCtor(this: Record<string, unknown>, ...args: unknown[]) {
+        this.tag = tag;
+        this.args = args;
+      };
+    const factoryBindings: Record<string, unknown> = {
+      ...evalBindings,
+      GameObjectFactory: {
+        register: (type: string, fn: (...args: unknown[]) => unknown) => {
+          registeredFactories.set(type, fn);
+        },
+      },
+      Graphics: makeTrackedCtor('Graphics'),
+      Image: makeTrackedCtor('Image'),
+      Text: makeTrackedCtor('Text'),
+    };
+    const slimRuntimeBody = strippedSlim
+      .replace(/^\s*import\s+[\s\S]*?;\s*$/gm, '')
+      .replace(/export\s+default\s+Phaser\s*;/, 'Phaser;');
     const exportedPhaser = runInContext(
-      `(${exportBodyMatch![1]!})`,
-      createContext(evalBindings),
+      `(() => { ${slimRuntimeBody.replace(/Phaser;\s*$/, 'return Phaser;')} })()`,
+      createContext(factoryBindings),
     ) as Record<string, unknown>;
+    expect([...registeredFactories.keys()].sort()).toEqual(['graphics', 'image', 'text']);
+    const fakeScene = { id: 'scene-1' };
+    const added: unknown[] = [];
+    const fakeFactoryCtx = {
+      scene: fakeScene,
+      displayList: {
+        add(obj: unknown) {
+          added.push(obj);
+          return obj;
+        },
+      },
+    };
+    const gfxFn = registeredFactories.get('graphics')!;
+    const imgFn = registeredFactories.get('image')!;
+    const txtFn = registeredFactories.get('text')!;
+    expect(gfxFn.length).toBe(1);
+    expect(imgFn.length).toBe(4);
+    expect(txtFn.length).toBe(4);
+    expect(gfxFn.name).toBe('');
+    expect(imgFn.name).toBe('');
+    expect(txtFn.name).toBe('');
+    expect(gfxFn.call(fakeFactoryCtx, { x: 7 })).toEqual({ tag: 'Graphics', args: [fakeScene, { x: 7 }] });
+    expect(imgFn.call(fakeFactoryCtx, 1, 2, 'tex', 'f0')).toEqual({
+      tag: 'Image',
+      args: [fakeScene, 1, 2, 'tex', 'f0'],
+    });
+    expect(txtFn.call(fakeFactoryCtx, 3, 4, 'hi', { color: '#fff' })).toEqual({
+      tag: 'Text',
+      args: [fakeScene, 3, 4, 'hi', { color: '#fff' }],
+    });
+    expect(added).toHaveLength(3);
 
     // Excluded subsystems mentioned in header comments MUST NOT exist on the real exported Phaser object
     for (const excluded of ['Tweens', 'Physics', 'Tilemaps', 'Sound', 'Loader', 'Time', 'Actions', 'Curves', 'FX']) {

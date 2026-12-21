@@ -101,6 +101,7 @@ const MIN_EXP_VALUE = 0.0001;
 const MIN_FREQ_HZ = 20;
 const MAX_AUDIO_FREQ_HZ = 20000;
 const MAX_SAFE_AUDIO_TIME_SEC = 31_536_000;
+const MAX_SAFE_MUSIC_VOICE_END_SEC = MAX_SAFE_AUDIO_TIME_SEC + 60;
 const MAX_SAFE_INPUT_TIME_SEC = MAX_SAFE_AUDIO_TIME_SEC - 60;
 const MAX_VOICE_DURATION_SEC = 30;
 const MAX_SAFE_VOICE_START_SEC = MAX_SAFE_AUDIO_TIME_SEC - MAX_VOICE_DURATION_SEC - 5;
@@ -636,12 +637,25 @@ function safeClearOnEnded(
 function isMusicExpiryPoisoned(voice: ActiveMusicVoice): boolean {
   const exp = voice.expiresAtSec;
   const start = voice.startedAtSec;
-  return !Number.isFinite(exp) || exp < 0 || !Number.isFinite(start) || start < 0 || exp < start;
+  return (
+    !Number.isFinite(exp) ||
+    exp < 0 ||
+    exp > MAX_SAFE_MUSIC_VOICE_END_SEC ||
+    !Number.isFinite(start) ||
+    start < 0 ||
+    start > MAX_SAFE_AUDIO_TIME_SEC ||
+    exp < start
+  );
 }
 
 function isMusicEndPoisoned(voice: ActiveMusicVoice): boolean {
   const end = voice.endTimeSec;
-  return !Number.isFinite(end) || end < 0 || end < voice.startedAtSec;
+  return (
+    !Number.isFinite(end) ||
+    end < 0 ||
+    end > MAX_SAFE_MUSIC_VOICE_END_SEC ||
+    end < voice.startedAtSec
+  );
 }
 
 function isEarlierMusicExpiry(candidate: ActiveMusicVoice, current: ActiveMusicVoice): boolean {
