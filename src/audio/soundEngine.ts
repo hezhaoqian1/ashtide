@@ -6899,6 +6899,29 @@ export class ProceduralSoundEngine {
       0.004,
     );
 
+    const heavyBarrier = Math.trunc(clampedBarrier);
+    if (!isCancelled && heavyBarrier >= 60) {
+      const heavyNorm = (heavyBarrier - 60) / 60;
+      // Staggered (+42ms) crystalline thermal-condenser harmonic bell for heavy barrier dumps (60..120)
+      putFilteredTone(
+        this.s,
+        3,
+        T_TRI,
+        1520 + heavyNorm * 280,
+        2140 + heavyNorm * 380,
+        (0.165 + heavyNorm * 0.025) * durScale,
+        0.003,
+        (0.052 + heavyNorm * 0.024) * gainScale,
+        F_BP,
+        1860 + heavyNorm * 340,
+        2580 + heavyNorm * 440,
+        4.4 + heavyNorm * 0.8,
+        pitch,
+        0.042,
+      );
+      return this.renderVoice(this.tonesViews[4], this.noisesViews[1], slot);
+    }
+
     return this.renderVoice(
       isCancelled ? this.tonesViews[4] : this.tonesViews[3],
       this.noisesViews[1],
@@ -7116,6 +7139,29 @@ export class ProceduralSoundEngine {
       3150 * pitch,
       0.52,
     );
+
+    const longTicks = Math.trunc(clampedTicks);
+    if (longTicks >= 240) {
+      const draftNorm = (longTicks - 240) / 120;
+      // Staggered (+36ms) warm forge-ember harmonic resonance for long updraft (240..360)
+      putFilteredTone(
+        this.s,
+        2,
+        T_TRI,
+        740 + draftNorm * 140,
+        1110 + draftNorm * 210,
+        (0.26 + draftNorm * 0.04) * durScale,
+        0.022,
+        (0.056 + draftNorm * 0.024) * gainScale,
+        F_BP,
+        980 + draftNorm * 180,
+        1560 + draftNorm * 260,
+        3.8 + draftNorm * 0.7,
+        pitch,
+        0.036,
+      );
+      return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+    }
 
     return this.renderVoice(this.tonesViews[2], this.noisesViews[2], slot);
   }
