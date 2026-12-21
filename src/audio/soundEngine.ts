@@ -7117,6 +7117,29 @@ export class ProceduralSoundEngine {
       0.52,
     );
 
+    const longTicks = Math.trunc(clampedTicks);
+    if (longTicks >= 240) {
+      const draftNorm = (longTicks - 240) / 120;
+      // Staggered (+36ms) warm forge-ember harmonic resonance for long updraft (240..360)
+      putFilteredTone(
+        this.s,
+        2,
+        T_TRI,
+        740 + draftNorm * 140,
+        1110 + draftNorm * 210,
+        (0.26 + draftNorm * 0.04) * durScale,
+        0.022,
+        (0.056 + draftNorm * 0.024) * gainScale,
+        F_BP,
+        980 + draftNorm * 180,
+        1560 + draftNorm * 260,
+        3.8 + draftNorm * 0.7,
+        pitch,
+        0.036,
+      );
+      return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+    }
+
     return this.renderVoice(this.tonesViews[2], this.noisesViews[2], slot);
   }
 
