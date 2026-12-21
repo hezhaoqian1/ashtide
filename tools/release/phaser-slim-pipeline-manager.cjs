@@ -179,7 +179,7 @@ var PipelineManager = new Class({
             s.UTILITY_PIPELINE = s.FX_PIPELINE = s.fullFrame1 = s.fullFrame2 =
             s.halfFrame1 = s.halfFrame2 = s._materializingBuiltIn = null;
 
-        s._booted = s._booting = s._multiPipelineExplicit = s._mobilePipelineExplicit = false;
+        s._booted = s._booting = s._destroying = s._multiPipelineExplicit = s._mobilePipelineExplicit = false;
 
         s.maxDimension = s.targetIndex = 0;
         s.frameInc = 32;
@@ -706,19 +706,50 @@ var PipelineManager = new Class({
 
     restoreContext ()
     {
-        var active = this.current || this.previous;
+        var s = this;
+        var alive = function () { return !s._destroying && s.pipelines && s.renderer && s.renderer.gl; };
 
-        this.pipelines.each(function (_, pipeline)
+        if (!alive())
         {
+            return;
+        }
+
+        var active = s.current || s.previous;
+
+        s.pipelines.each(function (_, pipeline)
+        {
+            if (!alive())
+            {
+                return false;
+            }
+
             pipeline.restoreContext();
         });
 
-        for (var pipeline of this.postPipelineInstances)
+        if (!alive())
         {
-            pipeline.restoreContext();
+            return;
         }
 
-        this.rebind(active);
+        var posts = s.postPipelineInstances;
+
+        if (posts && posts.length)
+        {
+            for (var pipeline of posts.slice())
+            {
+                if (!alive())
+                {
+                    return;
+                }
+
+                pipeline.restoreContext();
+            }
+        }
+
+        if (alive())
+        {
+            s.rebind(active);
+        }
     },
 
     rebind (pipeline)
@@ -726,6 +757,12 @@ var PipelineManager = new Class({
         if (pipeline === undefined) { pipeline = this.previous; }
 
         var renderer = this.renderer;
+
+        if (this._destroying || !this.pipelines || !renderer || !renderer.gl)
+        {
+            return;
+        }
+
         var gl = renderer.gl;
 
         gl.disable(gl.DEPTH_TEST);
@@ -781,36 +818,38 @@ var PipelineManager = new Class({
     {
         var s = this;
 
-        if (!s.pipelines)
+        if (s._destroying || !s.pipelines)
         {
             return;
         }
 
+        s._destroying = true;
+
         var g = slimUnsupported.createGuard();
-
-        g.run(s.flush, s);
-
-        var toDestroy = Object.values(s.pipelines.entries);
-
-        if (s.postPipelineInstances)
-        {
-            toDestroy.push(...s.postPipelineInstances);
-        }
-
-        for (var m of [ s.classes, s.postPipelineClasses, s.pipelines ])
-        {
-            if (m) { m.clear(); }
-        }
-
-        s.postPipelineInstances = [];
-        s.renderTargets = [];
-
-        s._booted = s._booting = s._multiPipelineExplicit = s._mobilePipelineExplicit = false;
-        s._activeBootRollback = s._lazyBuiltIns = s._materializingBuiltIn =
-            s.default = s.current = s.previous = s._multiPipeline = s._mobilePipeline = null;
 
         try
         {
+            g.run(s.flush, s);
+
+            var toDestroy = s.pipelines ? Object.values(s.pipelines.entries) : [];
+
+            if (s.postPipelineInstances)
+            {
+                toDestroy.push(...s.postPipelineInstances);
+            }
+
+            for (var m of [ s.classes, s.postPipelineClasses, s.pipelines ])
+            {
+                if (m) { m.clear(); }
+            }
+
+            s.postPipelineInstances = [];
+            s.renderTargets = [];
+
+            s._booted = s._booting = s._multiPipelineExplicit = s._mobilePipelineExplicit = false;
+            s._activeBootRollback = s._lazyBuiltIns = s._materializingBuiltIn =
+                s.default = s.current = s.previous = s._multiPipeline = s._mobilePipeline = null;
+
             for (var item of toDestroy)
             {
                 if (item)
@@ -821,6 +860,7 @@ var PipelineManager = new Class({
         }
         finally
         {
+            s._destroying = false;
             s.renderer = s.game = s.classes = s.postPipelineClasses =
                 s.pipelines = s.BITMAPMASK_PIPELINE = s.UTILITY_PIPELINE = s.FX_PIPELINE = null;
         }
