@@ -25806,6 +25806,15 @@ export class AshtideScene extends Phaser.Scene {
     return this.transientFxCongestionScratch;
   }
 
+  private isValidWorldFxCoord(x: number, y: number): boolean {
+    return (
+      Number.isFinite(x) &&
+      Number.isFinite(y) &&
+      Math.abs(x) <= 1e6 &&
+      Math.abs(y) <= 1e6
+    );
+  }
+
   private spawnImpactRing(
     x: number,
     y: number,
@@ -25822,10 +25831,18 @@ export class AshtideScene extends Phaser.Scene {
     const len = this.impactRings.length;
     if (
       len === 0 ||
-      !Number.isFinite(x) ||
-      !Number.isFinite(y) ||
-      Math.abs(x) > 1e6 ||
-      Math.abs(y) > 1e6
+      !this.isValidWorldFxCoord(x, y) ||
+      !Number.isFinite(startRadius) ||
+      startRadius < 0 ||
+      startRadius > 1e4 ||
+      !Number.isFinite(endRadius) ||
+      endRadius <= 0 ||
+      endRadius > 1e4 ||
+      !Number.isFinite(lifeMs) ||
+      lifeMs <= 0 ||
+      !Number.isFinite(alpha) ||
+      alpha <= 0 ||
+      !Number.isFinite(color)
     ) {
       return;
     }
@@ -26044,7 +26061,17 @@ export class AshtideScene extends Phaser.Scene {
     ventPlume = false,
   ): boolean {
     const len = this.particles.length;
-    if (len === 0) {
+    if (
+      len === 0 ||
+      !this.isValidWorldFxCoord(x, y) ||
+      !Number.isFinite(vx) ||
+      !Number.isFinite(vy) ||
+      !Number.isFinite(size) ||
+      !(size > 0) ||
+      !Number.isFinite(lifeMs) ||
+      !(lifeMs > 0) ||
+      !Number.isFinite(color)
+    ) {
       this.lastSpawnCombatDelta = 0;
       return false;
     }
@@ -26911,6 +26938,9 @@ export class AshtideScene extends Phaser.Scene {
     priorityOverride?: CombatParticlePriority,
     recoilTier: RecoilTier = 'medium',
   ): boolean {
+    if (!this.isValidWorldFxCoord(x, y) || !Number.isFinite(angle)) {
+      return false;
+    }
     this.syncHitSparkTickBudget(tick);
     const sparkPriority: CombatParticlePriority =
       priorityOverride ?? (isLawCounter ? 3 : isCrit || isRedline ? 2 : 1);
@@ -27039,6 +27069,9 @@ export class AshtideScene extends Phaser.Scene {
     flashVisible: boolean,
     tick = this.sim.tick,
   ): void {
+    if (!this.isValidWorldFxCoord(hitX, defenseLineY)) {
+      return;
+    }
     const deflectRingBright = this.acquireHitImpactRingBright(tick);
     this.spawnImpactRing(
       hitX,
@@ -27104,6 +27137,9 @@ export class AshtideScene extends Phaser.Scene {
     tick = this.sim.tick,
     priorityOverride: CombatParticlePriority = 2,
   ): boolean {
+    if (!this.isValidWorldFxCoord(x, y) || !Number.isFinite(angle)) {
+      return false;
+    }
     this.syncHitSparkTickBudget(tick);
     const willBeBright = this.canEmitBrightSpark(tick);
     const rawBaseCount = willBeBright ? 6 : 2;
@@ -27182,6 +27218,15 @@ export class AshtideScene extends Phaser.Scene {
     tick = this.sim.tick,
     priorityOverride?: CombatParticlePriority,
   ): void {
+    if (
+      !this.isValidWorldFxCoord(x, y) ||
+      !Number.isFinite(radius) ||
+      radius < 0 ||
+      radius > 1e4 ||
+      !Number.isFinite(angle)
+    ) {
+      return;
+    }
     const shardPriority: CombatParticlePriority = priorityOverride ?? (isCrit ? 2 : 1);
     const defaultCount = isCrit ? 18 : 13;
     const requestedCount =
@@ -29048,15 +29093,11 @@ export class AshtideScene extends Phaser.Scene {
                       0.5,
                     )));
 
-          const hasValidHitRingCoord =
-            Number.isFinite(ev.x) &&
-            Number.isFinite(ev.y) &&
-            Math.abs(ev.x) <= 1e6 &&
-            Math.abs(ev.y) <= 1e6;
+          const hasValidHitRingCoord = this.isValidWorldFxCoord(ev.x, ev.y);
           // Hard-cap total hit-spark emissions per tick (even on 25-crit AoE blasts) so particle pool never floods;
           // cap throttled (!sparkBright) ticks to <= 2 bursts so same-tick stacking stays max 2x (|ΔL| <= 0.045 < 0.09).
           const hitSparkBurstCap = this.canEmitBrightSpark(ev.tick) ? 7 : 2;
-          if (sparkBurstsThisTick < hitSparkBurstCap) {
+          if (hasValidHitRingCoord && sparkBurstsThisTick < hitSparkBurstCap) {
             if (isPierceBlockedHit) {
               const pierceBlockPriority: CombatParticlePriority =
                 targetAsher?.isBoss === true ? 3 : 2;
@@ -30322,7 +30363,7 @@ export class AshtideScene extends Phaser.Scene {
           }
           this.considerShake('boss_phase_change', Math.PI / 2);
           const boss = this.findAsherById(ev.targetId);
-          if (boss !== null) {
+          if (boss !== null && this.isValidWorldFxCoord(boss.x, boss.y)) {
             const bossVisualR = computeBossVisualRadius(boss.radius);
             const phaseChangeRingBright = this.acquireHitImpactRingBright(ev.tick);
             this.spawnImpactRing(
@@ -30826,33 +30867,37 @@ export class AshtideScene extends Phaser.Scene {
               }
             } else if (ev.abilityKind === 'lunge_surge') {
               this.considerShake('boss_ability', Math.PI / 2);
-              const lungeRingBright = this.acquireHitImpactRingBright(ev.tick);
-              this.spawnImpactRing(
-                ev.x,
-                ev.y,
-                20,
-                74,
-                lerpColor(0xb8864b, 0xef4444, bossFxFi),
-                180,
-                0.72,
-                lungeRingBright,
-                0xef4444,
-                true,
-              );
+              if (this.isValidWorldFxCoord(ev.x, ev.y)) {
+                const lungeRingBright = this.acquireHitImpactRingBright(ev.tick);
+                this.spawnImpactRing(
+                  ev.x,
+                  ev.y,
+                  20,
+                  74,
+                  lerpColor(0xb8864b, 0xef4444, bossFxFi),
+                  180,
+                  0.72,
+                  lungeRingBright,
+                  0xef4444,
+                  true,
+                );
+              }
             } else if (ev.abilityKind === 'summon') {
-              const summonRingBright = this.acquireHitImpactRingBright(ev.tick);
-              this.spawnImpactRing(
-                ev.x,
-                ev.y,
-                22,
-                64,
-                lerpColor(0xb8864b, 0xf59e0b, bossFxFi),
-                160,
-                0.72,
-                summonRingBright,
-                0xf59e0b,
-                true,
-              );
+              if (this.isValidWorldFxCoord(ev.x, ev.y)) {
+                const summonRingBright = this.acquireHitImpactRingBright(ev.tick);
+                this.spawnImpactRing(
+                  ev.x,
+                  ev.y,
+                  22,
+                  64,
+                  lerpColor(0xb8864b, 0xf59e0b, bossFxFi),
+                  160,
+                  0.72,
+                  summonRingBright,
+                  0xf59e0b,
+                  true,
+                );
+              }
               // [Commit #49/#51] Zero-GC wing-to-escort flank deployment cues for newly summoned #9 ash-warder, #10 flare-skitter, & T10 Veilcaster fissure-husk/ember-spitter
               const maxExpected =
                 Number.isFinite(ev.value) && ev.value > 0 ? Math.min(4, Math.trunc(ev.value)) : 4;
@@ -30962,29 +31007,31 @@ export class AshtideScene extends Phaser.Scene {
                   this.considerCustomShake(2.6, Math.PI / 2, 130);
                   const shatterColor = lerpColor(0x5ea3cc, 0x7dd3fc, bossFxFi);
                   const shatterAltColor = lerpColor(0x5ea3cc, 0x38bdf8, bossFxFi);
-                  const tetherBreakRingBright = this.acquireHitImpactRingBright(ev.tick);
-                  const tetherBreakShardBright = this.acquireSparkBright(ev.tick);
-                  this.spawnImpactRing(ev.x, ev.y, 26, 98, shatterColor, 260, 0.9, tetherBreakRingBright, 0x7dd3fc, true);
-                  let tetherBreakActiveCombat = this.countActiveCombatParticles();
-                  for (let s = 0; s < 10; s += 1) {
-                    const ang = (s / 10) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.2;
-                    const spd = 110 + this.nextVisualRand() * 140;
-                    this.spawnParticle(
-                      ev.x,
-                      ev.y,
-                      Math.cos(ang) * spd,
-                      Math.sin(ang) * spd,
-                      3.2 + this.nextVisualRand() * 2.0,
-                      s % 2 === 0 ? shatterColor : shatterAltColor,
-                      200 + this.nextVisualRand() * 120,
-                      'shard',
-                      true,
-                      tetherBreakShardBright,
-                      0x7dd3fc,
-                      3,
-                      tetherBreakActiveCombat,
-                    );
-                    tetherBreakActiveCombat += this.lastSpawnCombatDelta;
+                  if (this.isValidWorldFxCoord(ev.x, ev.y)) {
+                    const tetherBreakRingBright = this.acquireHitImpactRingBright(ev.tick);
+                    const tetherBreakShardBright = this.acquireSparkBright(ev.tick);
+                    this.spawnImpactRing(ev.x, ev.y, 26, 98, shatterColor, 260, 0.9, tetherBreakRingBright, 0x7dd3fc, true);
+                    let tetherBreakActiveCombat = this.countActiveCombatParticles();
+                    for (let s = 0; s < 10; s += 1) {
+                      const ang = (s / 10) * Math.PI * 2 + (this.nextVisualRand() - 0.5) * 0.2;
+                      const spd = 110 + this.nextVisualRand() * 140;
+                      this.spawnParticle(
+                        ev.x,
+                        ev.y,
+                        Math.cos(ang) * spd,
+                        Math.sin(ang) * spd,
+                        3.2 + this.nextVisualRand() * 2.0,
+                        s % 2 === 0 ? shatterColor : shatterAltColor,
+                        200 + this.nextVisualRand() * 120,
+                        'shard',
+                        true,
+                        tetherBreakShardBright,
+                        0x7dd3fc,
+                        3,
+                        tetherBreakActiveCombat,
+                      );
+                      tetherBreakActiveCombat += this.lastSpawnCombatDelta;
+                    }
                   }
                   const tetherShieldBackfired =
                     typeof ev.backfireShieldDamage === 'number' &&
@@ -31015,9 +31062,16 @@ export class AshtideScene extends Phaser.Scene {
             } else if (ev.abilityKind === 'ranged_barrage') {
               this.considerShake('boss_ability', Math.PI / 2);
               const barrageColor = lerpColor(0xd99226, 0xfbbf24, bossFxFi);
-              const barrageLaunchRingBright = this.acquireHitImpactRingBright(ev.tick);
-              const barrageLaunchSparkBright = this.acquireSparkBright(ev.tick);
-              this.spawnImpactRing(ev.x, ev.y, 24, 92, barrageColor, 220, 0.88, barrageLaunchRingBright, 0xfbbf24, true);
+              const hasValidBarrageCoord = this.isValidWorldFxCoord(ev.x, ev.y);
+              const barrageLaunchRingBright = hasValidBarrageCoord
+                ? this.acquireHitImpactRingBright(ev.tick)
+                : false;
+              const barrageLaunchSparkBright = hasValidBarrageCoord
+                ? this.acquireSparkBright(ev.tick)
+                : false;
+              if (hasValidBarrageCoord) {
+                this.spawnImpactRing(ev.x, ev.y, 24, 92, barrageColor, 220, 0.88, barrageLaunchRingBright, 0xfbbf24, true);
+              }
               const livingBoss = this.findAsherById(ev.targetId);
               const preStep = this.preStepAsherById.get(ev.targetId);
               const bossR = computeBossVisualRadius(livingBoss?.radius ?? preStep?.radius ?? 46);
@@ -31083,8 +31137,13 @@ export class AshtideScene extends Phaser.Scene {
               hasHandledChargeInterruptAudio = true;
               const cyanSparkColor = lerpColor(0x5ea3cc, 0x7dd3fc, bossFxFi);
               const amberSparkColor = lerpColor(0xd99226, 0xfbbf24, bossFxFi);
-              const chargeIntRingBright = this.acquireHitImpactRingBright(ev.tick);
-              const chargeIntSparkBright = this.acquireSparkBright(ev.tick);
+              const hasValidChargeIntCoord = this.isValidWorldFxCoord(ev.x, ev.y);
+              const chargeIntRingBright = hasValidChargeIntCoord
+                ? this.acquireHitImpactRingBright(ev.tick)
+                : false;
+              const chargeIntSparkBright = hasValidChargeIntCoord
+                ? this.acquireSparkBright(ev.tick)
+                : false;
               this.spawnImpactRing(
                 ev.x,
                 ev.y,
@@ -33796,7 +33855,7 @@ export class AshtideScene extends Phaser.Scene {
           this.sim.tick,
           singleKillPriority,
         );
-        if (cluster.ringCount > 0) {
+        if (cluster.ringCount > 0 && this.isValidWorldFxCoord(cluster.x, cluster.y)) {
           const acquiredRingBright = this.acquireHitImpactRingBright(this.sim.tick);
           const singleRingBright = cluster.isBoss ? true : acquiredRingBright;
           this.spawnImpactRing(
@@ -33825,7 +33884,7 @@ export class AshtideScene extends Phaser.Scene {
       } else {
         // Merged horde sweep / mass ash-collapse detonation (hard-capped particles + chain fracture)
         this.emitAshCollapsePlume(cluster, flashVisible);
-        if (cluster.ringCount > 0) {
+        if (cluster.ringCount > 0 && this.isValidWorldFxCoord(cluster.x, cluster.y)) {
           const acquiredRingBright = this.acquireHitImpactRingBright(this.sim.tick);
           const clusterRingBright = cluster.isBoss ? true : acquiredRingBright;
           this.spawnImpactRing(
@@ -40685,6 +40744,8 @@ export class AshtideScene extends Phaser.Scene {
         if (
           !Number.isFinite(px) ||
           !Number.isFinite(py) ||
+          Math.abs(px) > 1e6 ||
+          Math.abs(py) > 1e6 ||
           !Number.isFinite(p.radius) ||
           p.radius < 0 ||
           p.radius > 2048 ||
@@ -40849,19 +40910,20 @@ export class AshtideScene extends Phaser.Scene {
             : isRedlineShot
               ? lerpColor(0xf2a33c, 0xfeca64, rapidPierceT)
               : lerpColor(0xf2a844, 0xfeca66, rapidPierceT);
-          rapidOuterColor = flashVisible
-            ? lerpColor(
-                outerSteady,
-                isBounced
-                  ? isRedlineShot
-                    ? lerpColor(0x98ecfe, 0xb8f4fe, rapidPierceT)
-                    : lerpColor(0x7ce0fc, 0xa2ecfe, rapidPierceT)
-                  : isRedlineShot
-                    ? lerpColor(0xfde047, 0xfef294, rapidPierceT)
-                    : lerpColor(0xfccf4d, 0xfee68a, rapidPierceT),
-                rapidPierceEffFlash,
-              )
-            : outerSteady;
+          rapidOuterColor =
+            rapidPierceEffFlash > 0
+              ? lerpColor(
+                  outerSteady,
+                  isBounced
+                    ? isRedlineShot
+                      ? lerpColor(0x98ecfe, 0xb8f4fe, rapidPierceT)
+                      : lerpColor(0x7ce0fc, 0xa2ecfe, rapidPierceT)
+                    : isRedlineShot
+                      ? lerpColor(0xfde047, 0xfef294, rapidPierceT)
+                      : lerpColor(0xfccf4d, 0xfee68a, rapidPierceT),
+                  rapidPierceEffFlash,
+                )
+              : outerSteady;
           const a0 = 0.84 + rapidPierceT * 0.06;
           const a1 = 0.94 + rapidPierceT * 0.04;
           rapidOuterAlpha = a0 + (a1 - a0) * rapidPierceEffFlash;
