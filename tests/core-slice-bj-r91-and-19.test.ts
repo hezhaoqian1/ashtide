@@ -957,16 +957,24 @@ describe('Core Slice BJ — R91-2 (#07x#08 & #07x#32 cold-bore joint cap + #32 h
 });
 
 describe('Core Slice BJ — #19 裂殖悬赏 optional sim contract', () => {
-  it('BJ-3.1 live #19 has 0 behavior change when optional fields are omitted and createDefaultCardModifiers() remains exact 98 keys', () => {
+  it('BJ-3.1 #19 has 0 extra crit-prime/shred behavior when optional fields are omitted and createDefaultCardModifiers() remains exact 98 keys', () => {
     expect(Object.keys(createDefaultCardModifiers()).length).toBe(98);
 
-    const state = makeTestState('ashrain', 9301, {
-      damage: 100,
-      critChance: 0,
-      critMultiplier: 2,
-      heatPerShot: 0,
-    });
-    expect(applyUpgradeCard(state, 'tide-split-harvest', FULL_POOL)).toBe(true);
+    // Use a synthetic omitted-fields #19 card so @tide-sys can freely live-activate #19 optional fields
+    const synOmitted19 = makeSyntheticSplitterCard('syn-19-omitted-contract');
+    const pool = [...FULL_POOL, synOmitted19];
+    const state = makeTestState(
+      'ashrain',
+      9301,
+      {
+        damage: 100,
+        critChance: 0,
+        critMultiplier: 2,
+        heatPerShot: 0,
+      },
+      pool,
+    );
+    expect(applyUpgradeCard(state, synOmitted19.id, pool)).toBe(true);
     expect(state.cardMods.offspringKillCritPrimeCooldownSec).toBeUndefined();
     expect(state.cardMods.offspringMaxStacksCritArmorShredBonus).toBeUndefined();
 
