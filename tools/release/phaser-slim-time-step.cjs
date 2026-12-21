@@ -20,6 +20,11 @@ var NOOP = require('phaser/src/utils/NOOP.js');
 var RequestAnimationFrame = require('./phaser-slim-raf.cjs');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+function perfNow ()
+{
+    return window.performance.now();
+}
+
 function startRaf (ts)
 {
     ts.raf.start((ts.hasFpsLimit ? ts.stepLimitFPS : ts.step).bind(ts), ts.forceSetTimeOut, ts._target);
@@ -80,32 +85,32 @@ var TimeStep = new Class({
         this.smoothStep = GetValue(config, 'smoothStep', true);
     },
 
-    blur: function ()
+    blur ()
     {
         this.inFocus = false;
     },
 
-    focus: function ()
+    focus ()
     {
         this.inFocus = true;
         this.resetDelta();
     },
 
-    pause: function ()
+    pause ()
     {
-        this._pauseTime = window.performance.now();
+        this._pauseTime = perfNow();
     },
 
-    resume: function ()
+    resume ()
     {
         this.resetDelta();
         this.pauseDuration = this.time - this._pauseTime;
         this.startTime += this.pauseDuration;
     },
 
-    resetDelta: function ()
+    resetDelta ()
     {
-        var now = window.performance.now();
+        var now = perfNow();
         this.time = this.lastTime = now;
         this.nextFpsUpdate = now + 1000;
         this.framesThisSecond = this.delta = this.deltaIndex = 0;
@@ -118,7 +123,7 @@ var TimeStep = new Class({
         this._coolDown = this.panicMax;
     },
 
-    start: function (callback)
+    start (callback)
     {
         if (this.started || this._destroyed || !this.raf) return this;
 
@@ -130,14 +135,14 @@ var TimeStep = new Class({
         }
 
         this.resetDelta();
-        this.startTime = window.performance.now();
+        this.startTime = perfNow();
         this.callback = callback;
 
         try { startRaf(this); }
         catch (err) { this.started = this.running = false; this.callback = NOOP; throw err; }
     },
 
-    smoothDelta: function (delta)
+    smoothDelta (delta)
     {
         var idx = this.deltaIndex;
         var history = this.deltaHistory;
@@ -158,43 +163,43 @@ var TimeStep = new Class({
         return avg / max;
     },
 
-    updateFPS: function (time)
+    updateFPS (time)
     {
         this.actualFps = 0.25 * this.framesThisSecond + 0.75 * this.actualFps;
         this.nextFpsUpdate = time + 1000;
         this.framesThisSecond = 0;
     },
 
-    stepLimitFPS: function (time)
+    stepLimitFPS (time)
     {
         runStep(this, time, 1);
     },
 
-    step: function (time)
+    step (time)
     {
         runStep(this, time, 0);
     },
 
-    tick: function ()
+    tick ()
     {
         if (this._destroyed) return;
-        var now = window.performance.now();
+        var now = perfNow();
         if (this.hasFpsLimit) this.stepLimitFPS(now);
         else this.step(now);
     },
 
-    sleep: function ()
+    sleep ()
     {
         if (this._destroyed || !this.running) return;
         this.running = false;
         if (this.raf) this.raf.stop();
     },
 
-    wake: function (seamless)
+    wake (seamless)
     {
         if (this._destroyed || this.running || !this.raf) return;
 
-        var now = window.performance.now();
+        var now = perfNow();
         var prevStart = this.startTime;
         if (seamless) this.startTime += -this.lastTime + (this.lastTime + now);
 
@@ -210,24 +215,24 @@ var TimeStep = new Class({
         this.tick();
     },
 
-    getDuration: function ()
+    getDuration ()
     {
         return this.getDurationMS() / 1000;
     },
 
-    getDurationMS: function ()
+    getDurationMS ()
     {
         return Math.round(this.lastTime - this.startTime);
     },
 
-    stop: function ()
+    stop ()
     {
         this.running = this.started = false;
         if (this.raf) this.raf.stop();
         return this;
     },
 
-    destroy: function ()
+    destroy ()
     {
         if (this._destroyed) return;
         this._destroyed = true;

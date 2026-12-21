@@ -1,6 +1,6 @@
 /// <reference path="./node-env.d.ts" />
 import { createHash, type Hash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Plugin, UserConfig } from 'vite';
 import {
@@ -219,8 +219,10 @@ export function computePhaserSlimFingerprint(
   }
   const inspectStat: (path: string) => SlimFingerprintStat =
     fsOps?.lstatSync ?? fsOps?.statSync ?? ((targetPath: string) => lstatSync(targetPath));
+  const followStat: ((path: string) => SlimFingerprintStat) | null =
+    fsOps?.statSync ?? (fsOps?.lstatSync ? null : (targetPath: string) => statSync(targetPath));
   const fs: SlimFingerprintFsOps = {
-    statSync: inspectStat,
+    statSync: followStat ?? inspectStat,
     lstatSync: inspectStat,
     readdirSync: fsOps?.readdirSync ?? ((targetPath: string) => readdirSync(targetPath)),
     readFileSync: fsOps?.readFileSync ?? ((targetPath: string) => readFileSync(targetPath)),
@@ -245,10 +247,54 @@ export function computePhaserSlimFingerprint(
       try {
         const intermediateStat = inspectStat(intermediateAbsPath);
         assertNotSymlink(intermediateStat, intermediateSegments.join('/'));
+        if (!intermediateStat.isDirectory()) {
+          return 'error';
+        }
       } catch (err) {
         if (!isMissingFsError(err)) {
           return 'error';
         }
+      }
+    }
+
+    // [R115-4] Validate node_modules and node_modules/phaser so regular files (ENOTDIR) or
+    // symlinked node_modules/phaser cannot silently skip node_modules/phaser/package.json,
+    // while still permitting legitimate Windows worktree directory junctions at node_modules.
+    const nodeModulesAbsPath = join(normalizedRoot, 'node_modules');
+    try {
+      const nodeModulesStat = inspectStat(nodeModulesAbsPath);
+      if (nodeModulesStat.isSymbolicLink?.() === true) {
+        if (followStat === null) {
+          return 'error';
+        }
+        let resolvedNodeModulesStat: SlimFingerprintStat;
+        try {
+          resolvedNodeModulesStat = followStat(nodeModulesAbsPath);
+        } catch {
+          return 'error';
+        }
+        if (!resolvedNodeModulesStat.isDirectory()) {
+          return 'error';
+        }
+      } else if (!nodeModulesStat.isDirectory()) {
+        return 'error';
+      }
+    } catch (err) {
+      if (!isMissingFsError(err)) {
+        return 'error';
+      }
+    }
+
+    const phaserDirAbsPath = join(nodeModulesAbsPath, 'phaser');
+    try {
+      const phaserDirStat = inspectStat(phaserDirAbsPath);
+      assertNotSymlink(phaserDirStat, 'node_modules/phaser');
+      if (!phaserDirStat.isDirectory()) {
+        return 'error';
+      }
+    } catch (err) {
+      if (!isMissingFsError(err)) {
+        return 'error';
       }
     }
 

@@ -703,16 +703,16 @@ describe('Core Slice BA — R164-3 [P1]: #26 Cryo Redline [10%, 35%] cooling loc
       expect(r.state.turret.heat, `#26+#48 must not vent at heat=${h}`).toBeCloseTo(h, 4);
     }
 
-    // 2. Just above cryoFloor (would cross down into Cryo Redline) & exact floor landing -> ZERO vent, storm chain still fires!
+    // 2. [R93-4] Just above cryoFloor (within (cryoFloor, cryoFloor+ventAmt]): smoothly clamps just above cryoFloor (never enters Cryo Redline), storm chain still fires!
     for (const h of [cryoFloor + ventAmt * 0.35, cryoFloor + ventAmt]) {
       const r = runSpitterKill(h);
       expect(r.spitter.hp).toBeLessThanOrEqual(0);
       expect(r.arcs.length).toBe(1);
       expect(r.neighbor.hp).toBeLessThan(500);
-      expect(r.state.turret.heat, `#26+#48 must not pull heat=${h} into Cryo Redline`).toBeCloseTo(
-        h,
-        4,
+      expect(r.state.turret.heat, `#26+#48 must not pull heat=${h} into Cryo Redline`).toBeGreaterThan(
+        cryoFloor,
       );
+      expect(r.state.turret.heat).toBeLessThan(cryoFloor + 0.01);
     }
 
     // 3. Well above Cryo Redline (hotSafeRatio -> post-vent strictly > cryoFloor) -> vents exact heatVentOnKill!
@@ -782,8 +782,7 @@ describe('Core Slice BA — R164-3 [P1]: #26 Cryo Redline [10%, 35%] cooling loc
     );
     expect(inCryo2.state.turret.heat).toBeCloseTo(inCryo1.state.turret.heat, 4);
 
-    // 2. Crossing into Cryo Redline: measure actual single-shot heat gain first, then start so post-shot heat is
-    //    barely above cryoFloor and post-bleed would dip <= cryoFloor -> MUST block bleed!
+    // 2. [R93-4] Crossing into Cryo Redline: smoothly clamps just above cryoFloor (never enters Cryo Redline)
     const paidHeat = inCryo1.state.turret.heat - inCryo1.startHeat;
     expect(paidHeat).toBeGreaterThan(0);
     const expectedBleed = paidHeat * CHOKE_32_EFF.firstPierceHeatRefundRatio;
@@ -793,7 +792,9 @@ describe('Core Slice BA — R164-3 [P1]: #26 Cryo Redline [10%, 35%] cooling loc
     expect(cross1.state.turret.heat).toBeGreaterThan(cryoFloor);
     expect(cross1.state.turret.heat - expectedBleed).toBeLessThanOrEqual(cryoFloor);
     expect(cross2.hits.length).toBe(2);
-    expect(cross2.state.turret.heat).toBeCloseTo(cross1.state.turret.heat, 4);
+    expect(cross2.state.turret.heat).toBeGreaterThan(cryoFloor);
+    expect(cross2.state.turret.heat).toBeLessThan(cryoFloor + 0.01);
+    expect(cross2.state.turret.heat).toBeLessThan(cross1.state.turret.heat);
 
     // 3. Well above Cryo Redline (hotSafeRatio): #32 first-pierce heat bleed works cleanly!
     const hotHeat = maxHeat * hotSafeRatio;
@@ -847,8 +848,9 @@ describe('Core Slice BA — R164-3 [P1]: #26 Cryo Redline [10%, 35%] cooling loc
       return { state, events, soak };
     };
 
-    // 1. Inside Cryo Redline (mid & upper boundary) & crossing into Cryo Redline (cryoFloor + 1.0)
-    for (const h of [maxHeat * cryoMidRatio, cryoFloor, cryoFloor + Math.min(1, refundAmt * 0.4)]) {
+    // 1. Inside Cryo Redline (mid & upper boundary): ZERO refund;
+    //    [R93-4] crossing from above (cryoFloor + 1.0): smoothly clamps just above cryoFloor!
+    for (const h of [maxHeat * cryoMidRatio, cryoFloor]) {
       const r = runHit(h);
       expect(
         r.events.some((e): e is HitEvent => e.type === 'hit' && e.isCounterSalvo === true),
@@ -856,6 +858,16 @@ describe('Core Slice BA — R164-3 [P1]: #26 Cryo Redline [10%, 35%] cooling loc
       expect(r.soak.hp).toBeLessThan(20_000);
       expect(r.state.turret.fireCooldown).toBeCloseTo(COUNTER_15_EFF.fireStaggerSec, 4);
       expect(r.state.turret.heat, `#26+#15 must not refund at heat=${h}`).toBeCloseTo(h, 4);
+    }
+    {
+      const hCross = cryoFloor + Math.min(1, refundAmt * 0.4);
+      const rCross = runHit(hCross);
+      expect(
+        rCross.events.some((e): e is HitEvent => e.type === 'hit' && e.isCounterSalvo === true),
+      ).toBe(true);
+      expect(rCross.soak.hp).toBeLessThan(20_000);
+      expect(rCross.state.turret.heat).toBeGreaterThan(cryoFloor);
+      expect(rCross.state.turret.heat).toBeLessThan(cryoFloor + 0.01);
     }
 
     // 2. Same-tick heat flare inside Cryo Redline: unspentHeatRefund MUST be 0 (no silent flare absorption)
@@ -902,12 +914,21 @@ describe('Core Slice BA — R164-3 [P1]: #26 Cryo Redline [10%, 35%] cooling loc
       return { state, startHp };
     };
 
-    // 1. Inside Cryo Redline & crossing into Cryo Redline -> block works, ZERO heat refunded!
-    for (const h of [maxHeat * cryoMidRatio, cryoFloor, cryoFloor + aegisRefundAmt * 0.4]) {
+    // 1. Inside Cryo Redline -> block works, ZERO heat refunded;
+    //    [R93-4] crossing from above -> block works & smoothly clamps just above cryoFloor!
+    for (const h of [maxHeat * cryoMidRatio, cryoFloor]) {
       const r = runBlock(h);
       expect(r.state.hp).toBe(r.startHp);
       expect(r.state.cardMods.aegisReady).toBe(false);
       expect(r.state.turret.heat, `#26+#13 must not refund at heat=${h}`).toBeCloseTo(h, 4);
+    }
+    {
+      const hCross = cryoFloor + aegisRefundAmt * 0.4;
+      const rCross = runBlock(hCross);
+      expect(rCross.state.hp).toBe(rCross.startHp);
+      expect(rCross.state.cardMods.aegisReady).toBe(false);
+      expect(rCross.state.turret.heat).toBeGreaterThan(cryoFloor);
+      expect(rCross.state.turret.heat).toBeLessThan(cryoFloor + 0.01);
     }
 
     // 2. Well above Cryo Redline -> block works AND full aegisRefundAmt refunds cleanly!

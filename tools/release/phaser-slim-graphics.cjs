@@ -33,6 +33,11 @@ var GraphicsCanvasRenderer = require('phaser/src/gameobjects/graphics/GraphicsCa
 var GraphicsWebGLRenderer = require('phaser/src/gameobjects/graphics/GraphicsWebGLRenderer.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+function strokeSeg (g, x0, y0, x1, y1)
+{
+    g.beginPath().moveTo(x0, y0).lineTo(x1, y1).strokePath();
+}
+
 var Graphics = new Class({
 
     Extends: GameObject,
@@ -133,27 +138,14 @@ var Graphics = new Class({
     {
         var lineWidthHalf = this._lineWidth / 2;
         var minx = x - lineWidthHalf;
-        var maxx = x + lineWidthHalf;
+        var maxx = x + lineWidthHalf + width;
+        var x2 = x + width;
+        var y2 = y + height;
 
-        this.beginPath();
-        this.moveTo(x, y);
-        this.lineTo(x, y + height);
-        this.strokePath();
-
-        this.beginPath();
-        this.moveTo(x + width, y);
-        this.lineTo(x + width, y + height);
-        this.strokePath();
-
-        this.beginPath();
-        this.moveTo(minx, y);
-        this.lineTo(maxx + width, y);
-        this.strokePath();
-
-        this.beginPath();
-        this.moveTo(minx, y + height);
-        this.lineTo(maxx + width, y + height);
-        this.strokePath();
+        strokeSeg(this, x, y, x, y2);
+        strokeSeg(this, x2, y, x2, y2);
+        strokeSeg(this, minx, y, maxx, y);
+        strokeSeg(this, minx, y2, maxx, y2);
 
         return this;
     },
@@ -198,22 +190,16 @@ var Graphics = new Class({
 
     generateTexture (key, width, height)
     {
-        if (!this.scene || !this.scene.sys)
-        {
-            return this;
-        }
+        var sys = this.scene && this.scene.sys;
+        if (!sys) return this;
 
-        var sys = this.scene.sys;
-        var renderer = sys.game.renderer;
-
-        if (width === undefined) { width = sys.scale.width; }
-        if (height === undefined) { height = sys.scale.height; }
+        if (width === undefined) width = sys.scale.width;
+        if (height === undefined) height = sys.scale.height;
 
         var cam = Graphics.TargetCamera;
         var texture = null;
         var createdKey = false;
-        var ctx = null;
-        var willRead = { willReadFrequently: true };
+        var done = false;
 
         try
         {
@@ -222,64 +208,46 @@ var Graphics = new Class({
             cam.scrollX = this.x;
             cam.scrollY = this.y;
 
-            var src = null;
+            var src = key;
 
             if (typeof key === 'string')
             {
-                if (sys.textures.exists(key))
+                var tex = sys.textures;
+                if (tex.exists(key))
                 {
-                    texture = sys.textures.get(key);
+                    texture = tex.get(key);
                 }
                 else
                 {
-                    texture = sys.textures.createCanvas(key, width, height);
+                    texture = tex.createCanvas(key, width, height);
                     createdKey = Boolean(texture);
                 }
 
                 src = texture ? texture.getSourceImage() : null;
             }
-            else
-            {
-                src = key;
-            }
 
-            if (src && typeof src.getContext === 'function')
-            {
-                ctx = src.getContext('2d', willRead);
-            }
+            var ctx = src && typeof src.getContext === 'function' ? src.getContext('2d', { willReadFrequently: true }) : null;
 
             if (ctx)
             {
-                this.renderCanvas(renderer, this, cam, null, ctx, false);
+                this.renderCanvas(sys.game.renderer, this, cam, null, ctx, false);
 
-                if (texture && typeof texture.refresh === 'function')
-                {
-                    texture.refresh();
-                }
-            }
-            else if (createdKey && texture && typeof texture.destroy === 'function')
-            {
-                texture.destroy();
-            }
-        }
-        catch (err)
-        {
-            if (createdKey && texture && typeof texture.destroy === 'function')
-            {
-                texture.destroy();
-            }
+                if (texture && typeof texture.refresh === 'function') texture.refresh();
 
-            throw err;
+                done = true;
+            }
         }
         finally
         {
-            if (cam.renderList)
-            {
-                cam.renderList.length = 0;
-            }
+            if (cam.renderList) cam.renderList.length = 0;
 
             cam._customViewport = cam.isSceneCamera = false;
             cam.scene = cam.sceneManager = cam.scaleManager = cam.cameraManager = null;
+
+            if (!done && createdKey && texture && typeof texture.destroy === 'function')
+            {
+                texture.destroy();
+            }
         }
 
         return this;

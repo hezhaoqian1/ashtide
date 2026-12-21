@@ -31,7 +31,7 @@ function reset (s)
 
 function off (g, t, ev, fn)
 {
-    if (t && t.removeEventListener)
+    if (t?.removeEventListener)
     {
         if (g) g.run(t.removeEventListener, t, ev, fn, false);
         else { try { t.removeEventListener(ev, fn, false); } catch (_e) {} }
@@ -48,22 +48,28 @@ function add (s, l, t, ev, fn, opt)
 {
     if (dead(s)) return;
     l.push(t, ev, fn);
+    var ok;
     try
     {
         if (opt !== undefined) t.addEventListener(ev, fn, opt);
         else t.addEventListener(ev, fn);
+        ok = !dead(s);
     }
-    catch (err)
+    finally
     {
-        off(0, t, ev, fn);
-        throw err;
+        if (!ok) off(0, t, ev, fn);
     }
-    if (dead(s)) off(0, t, ev, fn);
 }
 
 function offCtx (g, s)
 {
-    if (s._onContextMenu) off(g, s._c || s.target, 'contextmenu', s._onContextMenu);
+    var fn = s._onContextMenu;
+    if (fn)
+    {
+        var t = s._c || s.target;
+        s._c = s._onContextMenu = null;
+        off(g, t, 'contextmenu', fn);
+    }
 }
 
 function detach (s, ctx)
@@ -97,10 +103,7 @@ function init (s, inputManager, resetFn, isPtr)
         s._windowTarget = s._c = s._onContextMenu = null;
     }
     resetFn(s);
-    if (inputManager && inputManager.events)
-    {
-        inputManager.events.once(InputEvents.MANAGER_BOOT, s.boot, s);
-    }
+    inputManager?.events?.once(InputEvents.MANAGER_BOOT, s.boot, s);
 }
 
 function boot (s, body, onRollback)
@@ -129,7 +132,7 @@ function bootPtr (s, applyConfig)
     boot(s, (s, c) => {
         var t = applyConfig(s, c);
         s.target = !t
-            ? (s.manager.game && s.manager.game.canvas)
+            ? s.manager.game?.canvas
             : (typeof t === 'string' ? (typeof document !== 'undefined' ? document.getElementById(t) : null) : t);
         if (c.disableContextMenu) s.disableContextMenu();
         if (!dead(s) && s.enabled && s.target) s.startListeners();
@@ -140,11 +143,8 @@ function disableContextMenu ()
 {
     var s = this;
     var t = s.target;
-    if (dead(s) || !t || !t.addEventListener || (s._onContextMenu && s._c === t)) return s;
-    var prev = s._onContextMenu;
-    var prevT = s._c;
-    s._c = s._onContextMenu = null;
-    if (prev) off(0, prevT, 'contextmenu', prev);
+    if (dead(s) || !t?.addEventListener || (s._onContextMenu && s._c === t)) return s;
+    offCtx(0, s);
     var fn = (e) => (e.preventDefault(), false);
     add(s, [], t, 'contextmenu', fn);
     if (!dead(s)) { s._onContextMenu = fn; s._c = t; }
@@ -156,17 +156,17 @@ function start (s, bindBody)
     if (dead(s) || !s.manager) return;
     detach(s, 0);
     var t = s.target;
-    if (!t || !t.addEventListener) return;
+    if (!t?.addEventListener) return;
     var mgr = s.manager;
     var canvas = mgr.canvas;
     var win = (typeof window !== 'undefined') ? window : null;
-    var gcfg = mgr.game && mgr.game.config;
-    var focus = Boolean(win && win.focus && gcfg && gcfg.autoFocus);
+    var gcfg = mgr.game?.config;
+    var focus = Boolean(win?.focus && gcfg?.autoFocus);
     var ok = (e) => !e.defaultPrevented && s.enabled && mgr && mgr.enabled;
     var l = s._l;
     var on = (ev, fn, opt) => add(s, l, t, ev, fn, opt);
     var onWin = (pairs, opt) => {
-        if (!win || !gcfg || !gcfg.inputWindowEvents || dead(s)) return;
+        if (!win || !gcfg?.inputWindowEvents || dead(s)) return;
         var bind = (out, wt) => {
             for (var i = 0; i < pairs.length; i += 2) add(s, out, wt, pairs[i], pairs[i + 1], opt);
         };
@@ -184,16 +184,15 @@ function start (s, bindBody)
             if (!dead(s)) { s.isTop = false; s._windowTarget = win; bind(l, win); }
         }
     };
+    var okEnd;
     try
     {
         bindBody(on, mgr, canvas, win, focus, ok, onWin);
-        if (dead(s)) { try { detach(s, 0); } catch (_e) {} return; }
-        s.enabled = true;
+        if (!dead(s)) s.enabled = okEnd = true;
     }
-    catch (err)
+    finally
     {
-        try { detach(s, 0); } catch (_e) {}
-        throw err;
+        if (!okEnd) { try { detach(s, 0); } catch (_e) {} }
     }
 }
 
@@ -210,7 +209,7 @@ function destroy (s, onTry, onFinally)
     var g = slimUnsupported.createGuard();
     try
     {
-        g.off(mgr && mgr.events, InputEvents.MANAGER_BOOT, s.boot, s);
+        g.off(mgr?.events, InputEvents.MANAGER_BOOT, s.boot, s);
         g.run(s.stopListeners, s);
         if (s._l.length) clear(g, s._l);
         if (onTry) onTry(g, mgr);
@@ -267,27 +266,19 @@ var MouseManager = new Class({
                 if (ok(e)) { mgr[m](e); if (s[p] && e.target === canvas) e.preventDefault(); }
             };
             var onW = (m) => (e) => {
-                if (!(e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) && ok(e) && e.target !== canvas) mgr[m](e);
-            };
-            s.onMouseMove = (e) => { if (ok(e)) { mgr.onMouseMove(e); if (s.preventDefaultMove) e.preventDefault(); } };
-            s.onMouseDown = btn('onMouseDown', 'preventDefaultDown', focus);
-            s.onMouseUp = btn('onMouseUp', 'preventDefaultUp');
-            s.onMouseDownWindow = onW('onMouseDown');
-            s.onMouseUpWindow = onW('onMouseUp');
-            s.onMouseOver = (e) => { if (ok(e)) mgr.setCanvasOver(e); };
-            s.onMouseOut = (e) => { if (ok(e)) mgr.setCanvasOut(e); };
-            s.onMouseWheel = (e) => {
-                if (ok(e)) mgr.onMouseWheel(e);
-                if (s.preventDefaultWheel && e.target === canvas) e.preventDefault();
+                if (!e.sourceCapabilities?.firesTouchEvents && ok(e) && e.target !== canvas) mgr[m](e);
             };
             var p = { passive: true };
-            on('mousemove', s.onMouseMove);
-            on('mousedown', s.onMouseDown);
-            on('mouseup', s.onMouseUp);
-            on('mouseover', s.onMouseOver, p);
-            on('mouseout', s.onMouseOut, p);
-            on('wheel', s.onMouseWheel, s.preventDefaultWheel ? { passive: false } : p);
-            onWin([ 'mousedown', s.onMouseDownWindow, 'mouseup', s.onMouseUpWindow ], p);
+            on('mousemove', s.onMouseMove = (e) => { if (ok(e)) { mgr.onMouseMove(e); if (s.preventDefaultMove) e.preventDefault(); } });
+            on('mousedown', s.onMouseDown = btn('onMouseDown', 'preventDefaultDown', focus));
+            on('mouseup', s.onMouseUp = btn('onMouseUp', 'preventDefaultUp'));
+            on('mouseover', s.onMouseOver = (e) => { if (ok(e)) mgr.setCanvasOver(e); }, p);
+            on('mouseout', s.onMouseOut = (e) => { if (ok(e)) mgr.setCanvasOut(e); }, p);
+            on('wheel', s.onMouseWheel = (e) => {
+                if (ok(e)) mgr.onMouseWheel(e);
+                if (s.preventDefaultWheel && e.target === canvas) e.preventDefault();
+            }, s.preventDefaultWheel ? { passive: false } : p);
+            onWin([ 'mousedown', s.onMouseDownWindow = onW('onMouseDown'), 'mouseup', s.onMouseUpWindow = onW('onMouseUp') ], p);
         });
     },
 

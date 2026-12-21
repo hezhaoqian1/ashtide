@@ -5570,6 +5570,8 @@ export function drawFieldRepairEmpowerCue(
   let cMaxY = 0;
   if (clipBounds !== undefined) {
     if (
+      clipBounds === null ||
+      typeof clipBounds !== 'object' ||
       isInvalidTurretClipBounds(
         clipBounds.minX,
         clipBounds.maxX,

@@ -37,6 +37,13 @@ function resetState (s)
     s.active = (s.id === 0);
 }
 
+function mouseSync (s, event, isMove)
+{
+    if ('buttons' in event) s.buttons = event.buttons;
+    s.event = event;
+    s.manager.transformPointer(s, event.pageX, event.pageY, isMove);
+}
+
 function endTouch (s, touch, event, canceled)
 {
     s.buttons = 0;
@@ -97,13 +104,9 @@ var Pointer = new Class({
     {
         var s = this;
 
-        if ('buttons' in event) { s.buttons = event.buttons; }
-
-        s.event = event;
         s.button = event.button;
         s.upElement = event.target;
-
-        s.manager.transformPointer(s, event.pageX, event.pageY, false);
+        mouseSync(s, event, false);
 
         if (event.button === 0)
         {
@@ -123,13 +126,9 @@ var Pointer = new Class({
     {
         var s = this;
 
-        if ('buttons' in event) { s.buttons = event.buttons; }
-
-        s.event = event;
         s.button = event.button;
         s.downElement = event.target;
-
-        s.manager.transformPointer(s, event.pageX, event.pageY, false);
+        mouseSync(s, event, false);
 
         if (event.button === 0)
         {
@@ -157,11 +156,7 @@ var Pointer = new Class({
     {
         var s = this;
 
-        if ('buttons' in event) { s.buttons = event.buttons; }
-
-        s.event = event;
-
-        s.manager.transformPointer(s, event.pageX, event.pageY, true);
+        mouseSync(s, event, true);
 
         if (s.locked)
         {
@@ -177,11 +172,7 @@ var Pointer = new Class({
     {
         var s = this;
 
-        if ('buttons' in event) { s.buttons = event.buttons; }
-
-        s.event = event;
-
-        s.manager.transformPointer(s, event.pageX, event.pageY, false);
+        mouseSync(s, event, false);
 
         s.deltaX = event.deltaX;
         s.deltaY = event.deltaY;
@@ -193,10 +184,7 @@ var Pointer = new Class({
     {
         var s = this;
 
-        if (touch.pointerId)
-        {
-            s.pointerId = touch.pointerId;
-        }
+        if (touch.pointerId) s.pointerId = touch.pointerId;
 
         s.identifier = touch.identifier;
         s.target = s.downElement = touch.target;
@@ -241,10 +229,10 @@ var Pointer = new Class({
 
         s.event = s.downElement = s.upElement = s.target = null;
 
-        if (s.position) { s.position.set(0, 0); }
-        if (s.prevPosition) { s.prevPosition.set(0, 0); }
-        if (s.midPoint) { s.midPoint.set(-1, -1); }
-        if (s.velocity) { s.velocity.set(0, 0); }
+        s.position?.set(0, 0);
+        s.prevPosition?.set(0, 0);
+        s.midPoint?.set(-1, -1);
+        s.velocity?.set(0, 0);
 
         resetState(s);
     },
@@ -271,27 +259,26 @@ var Pointer = new Class({
 
 });
 
-for (let [ name, mask, code ] of [
-    [ 'left', 1, 0 ],
-    [ 'right', 2, 2 ],
-    [ 'middle', 4, 1 ],
-    [ 'back', 8, 3 ],
-    [ 'forward', 16, 4 ]
-])
+var proto = Pointer.prototype;
+
+'left right middle back forward'.split(' ').forEach(function (name, i)
 {
-    Pointer.prototype[name + 'ButtonDown'] = function ()
+    var mask = 1 << i;
+    var code = [ 0, 2, 1, 3, 4 ][i];
+
+    proto[name + 'ButtonDown'] = function ()
     {
         return Boolean(this.buttons & mask);
     };
 
-    Pointer.prototype[name + 'ButtonReleased'] = function ()
+    proto[name + 'ButtonReleased'] = function ()
     {
         return this.button === code && (this.buttons !== 0 || !this.isDown);
     };
-}
+});
 
 slimUnsupported.attachPruned(
-    Pointer.prototype,
+    proto,
     'Input.Pointer',
     'getDistance getDistanceX getDistanceY getDuration getAngle getInterpolatedPosition'
 );
