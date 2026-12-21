@@ -128,8 +128,9 @@ var ScaleManager = new Class({
         }
 
         var scaleMode = s.scaleMode;
+        var SM = CONST.SCALE_MODE;
 
-        if (scaleMode === CONST.SCALE_MODE.EXPAND)
+        if (scaleMode === SM.EXPAND)
         {
             slimUnsupported.unsupported('Scale.ScaleManager.EXPAND');
         }
@@ -143,12 +144,12 @@ var ScaleManager = new Class({
             s.canvas = game.canvas;
             s.fullscreen = game.device.fullscreen;
 
-            if (scaleMode !== CONST.SCALE_MODE.RESIZE)
+            if (scaleMode !== SM.RESIZE)
             {
                 s.displaySize.setAspectMode(scaleMode);
             }
 
-            if (scaleMode === CONST.SCALE_MODE.NONE)
+            if (scaleMode === SM.NONE)
             {
                 s.resize(s.width, s.height);
             }
@@ -156,9 +157,11 @@ var ScaleManager = new Class({
             {
                 s.getParentBounds();
 
-                if (s.parentSize.width > 0 && s.parentSize.height > 0)
+                var ps = s.parentSize;
+
+                if (ps.width > 0 && ps.height > 0)
                 {
-                    s.displaySize.setParent(s.parentSize);
+                    s.displaySize.setParent(ps);
                 }
 
                 s.refresh();
@@ -166,9 +169,11 @@ var ScaleManager = new Class({
 
             if (s.game)
             {
-                game.events.on(GameEvents.PRE_STEP, s.step, s);
-                game.events.once(GameEvents.READY, s.refresh, s);
-                game.events.once(GameEvents.DESTROY, s.destroy, s);
+                var ev = game.events;
+
+                ev.on(GameEvents.PRE_STEP, s.step, s);
+                ev.once(GameEvents.READY, s.refresh, s);
+                ev.once(GameEvents.DESTROY, s.destroy, s);
 
                 s.startListeners();
             }
@@ -238,21 +243,23 @@ var ScaleManager = new Class({
         s.baseSize.setSize(width, height);
         floorBase(s);
 
+        var ds = s.displaySize;
+
         if (config.minWidth > 0)
         {
-            s.displaySize.setMin(config.minWidth * zoom, config.minHeight * zoom);
+            ds.setMin(config.minWidth * zoom, config.minHeight * zoom);
         }
 
         if (config.maxWidth > 0)
         {
-            s.displaySize.setMax(config.maxWidth * zoom, config.maxHeight * zoom);
+            ds.setMax(config.maxWidth * zoom, config.maxHeight * zoom);
         }
 
-        s.displaySize.setSize(width, height);
+        ds.setSize(width, height);
 
         if (config.snapWidth > 0 || config.snapHeight > 0)
         {
-            s.displaySize.setSnap(config.snapWidth, config.snapHeight);
+            ds.setSnap(config.snapWidth, config.snapHeight);
         }
 
         s.orientation = GetScreenOrientation(width, height);
@@ -267,22 +274,24 @@ var ScaleManager = new Class({
             return;
         }
 
-        this.parent = GetTarget(parent);
-        this.parentIsWindow = (this.parent === document.body);
+        var p = this.parent = GetTarget(parent);
+
+        this.parentIsWindow = (p === document.body);
 
         if (config.expandParent && config.scaleMode !== CONST.SCALE_MODE.NONE)
         {
-            var DOMRect = this.parent.getBoundingClientRect();
+            var DOMRect = p.getBoundingClientRect();
 
             if (this.parentIsWindow || DOMRect.height === 0)
             {
                 document.documentElement.style.height = document.body.style.height = '100%';
 
-                DOMRect = this.parent.getBoundingClientRect();
+                DOMRect = p.getBoundingClientRect();
 
                 if (!this.parentIsWindow && DOMRect.height === 0)
                 {
-                    var st = this.parent.style;
+                    var st = p.style;
+
                     st.overflow = 'hidden';
                     st.width = st.height = '100%';
                 }
@@ -384,15 +393,15 @@ var ScaleManager = new Class({
         s.baseSize.resize(width, height);
         floorBase(s);
 
-        s.displaySize.setSize(width * zoom, height * zoom);
+        var styleWidth = width * zoom;
+        var styleHeight = height * zoom;
+
+        s.displaySize.setSize(styleWidth, styleHeight);
 
         if (s.canvas)
         {
             s.canvas.width = s.baseSize.width;
             s.canvas.height = s.baseSize.height;
-
-            var styleWidth = width * zoom;
-            var styleHeight = height * zoom;
 
             if (autoRound)
             {
@@ -445,14 +454,16 @@ var ScaleManager = new Class({
         s.updateBounds();
         s.updateOrientation();
 
-        if (!s.game || !s.canvasBounds || !s.displayScale)
+        var cb = s.canvasBounds;
+
+        if (!s.game || !cb || !s.displayScale)
         {
             return s;
         }
 
         s.displayScale.set(
-            s.canvasBounds.width > 0 ? s.baseSize.width / s.canvasBounds.width : 1,
-            s.canvasBounds.height > 0 ? s.baseSize.height / s.canvasBounds.height : 1
+            cb.width > 0 ? s.baseSize.width / cb.width : 1,
+            cb.height > 0 ? s.baseSize.height / cb.height : 1
         );
 
         s.emit(Events.RESIZE, s.gameSize, s.baseSize, s.displaySize, previousWidth, previousHeight);
@@ -480,15 +491,17 @@ var ScaleManager = new Class({
     {
         var s = this;
         var mode = s.scaleMode;
-        var style = s.canvas ? s.canvas.style : null;
+        var SM = CONST.SCALE_MODE;
+        var canvas = s.canvas;
+        var style = canvas ? canvas.style : null;
         var ds = s.displaySize;
 
-        if (mode === CONST.SCALE_MODE.EXPAND)
+        if (mode === SM.EXPAND)
         {
             slimUnsupported.unsupported('Scale.ScaleManager.EXPAND');
         }
 
-        if (mode === CONST.SCALE_MODE.NONE)
+        if (mode === SM.NONE)
         {
             ds.setSize(s.gameSize.width * s.zoom, s.gameSize.height * s.zoom);
         }
@@ -496,7 +509,7 @@ var ScaleManager = new Class({
         {
             ds.setSize(s.parentSize.width, s.parentSize.height);
 
-            if (mode === CONST.SCALE_MODE.RESIZE)
+            if (mode === SM.RESIZE)
             {
                 s.gameSize.setSize(ds.width, ds.height);
                 s.baseSize.setSize(ds.width, ds.height);
@@ -512,15 +525,15 @@ var ScaleManager = new Class({
             styleHeight = Math.floor(styleHeight);
         }
 
-        if (mode === CONST.SCALE_MODE.RESIZE)
+        if (mode === SM.RESIZE)
         {
-            if (s.canvas)
+            if (canvas)
             {
-                s.canvas.width = styleWidth;
-                s.canvas.height = styleHeight;
+                canvas.width = styleWidth;
+                canvas.height = styleHeight;
             }
         }
-        else if (mode !== CONST.SCALE_MODE.NONE || s._resetZoom)
+        else if (mode !== SM.NONE || s._resetZoom)
         {
             if (style)
             {
@@ -528,7 +541,7 @@ var ScaleManager = new Class({
                 style.height = styleHeight + 'px';
             }
 
-            if (mode === CONST.SCALE_MODE.NONE)
+            if (mode === SM.NONE)
             {
                 s._resetZoom = false;
             }
@@ -603,6 +616,7 @@ var ScaleManager = new Class({
 
         var ori = typeof screen !== 'undefined' && screen.orientation;
         var win = typeof window !== 'undefined' ? window : null;
+        var hasWinAdd = win && win.addEventListener;
 
         try
         {
@@ -612,14 +626,14 @@ var ScaleManager = new Class({
                 listeners.orientationChange = onOrientationChange;
                 s._orientationTarget = ori;
             }
-            else if (win && win.addEventListener)
+            else if (hasWinAdd)
             {
                 win.addEventListener('orientationchange', onOrientationChange, false);
                 listeners.orientationChange = onOrientationChange;
                 s._orientationTarget = win;
             }
 
-            if (win && win.addEventListener)
+            if (hasWinAdd)
             {
                 win.addEventListener('resize', onWindowResize, false);
                 listeners.windowResize = onWindowResize;
@@ -723,8 +737,7 @@ var ScaleManager = new Class({
         finally
         {
             s._destroyed = true;
-            s._destroying = false;
-            s._booted = false;
+            s._destroying = s._booted = false;
             s.game = s.canvas = s.canvasBounds = s.parent = s.fullscreenTarget = null;
         }
 

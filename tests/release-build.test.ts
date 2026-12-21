@@ -23554,6 +23554,47 @@ describe('R232 cross-commit quality regressions (plugins, pipeline/shader/frame 
     }
     expect(mismatches).toEqual([]);
   }, 30_000);
+
+  it('[R242-1 P2] PipelineManager.preBatch reverse iteration continues to index 0 when a preBatch callback shrinks postPipelines by >=2 entries', () => {
+    const RealClass = loadCjs(resolve(PROJECT_ROOT, 'node_modules/phaser/src/utils/Class.js'), () => {
+      throw new Error('Unexpected Class require');
+    });
+    const SlimPM = loadCjs(resolve(PROJECT_ROOT, 'tools/release/phaser-slim-pipeline-manager.cjs'), (id) => {
+      if (id === 'phaser/src/utils/Class.js') return RealClass;
+      if (id === 'phaser/src/renderer/webgl/pipelines/const.js') return { MULTI_PIPELINE: 'MultiPipeline', MOBILE_PIPELINE: 'MobilePipeline' };
+      if (id === './phaser-slim-map.cjs') return function MockMap() {};
+      if (id === 'phaser/src/device/index.js') return { os: { desktop: true } };
+      if (id === 'phaser/src/renderer/webgl/pipelines/MultiPipeline.js') return function MockMulti() {};
+      if (id === 'phaser/src/renderer/webgl/pipelines/MobilePipeline.js') return function MockMobile() {};
+      if (id === 'phaser/src/utils/array/Remove.js') return () => null;
+      throw new Error(`Unexpected PipelineManager require: ${id}`);
+    }) as { prototype: { preBatch: (go: unknown) => void; postBatch: (go: unknown) => void } };
+
+    const ran: string[] = [];
+    const target: { hasPostPipeline: boolean; postPipelines: Array<{ active: boolean; preBatch: (t: unknown) => void; postBatch: (t: unknown) => void }> } = {
+      hasPostPipeline: true,
+      postPipelines: [],
+    };
+    target.postPipelines.push(
+      { active: true, preBatch: () => { ran.push('p0'); }, postBatch: () => { ran.push('post0'); } },
+      { active: true, preBatch: () => { ran.push('p1'); }, postBatch: () => { ran.push('post1'); } },
+      {
+        active: true,
+        preBatch: () => {
+          ran.push('p2');
+          target.postPipelines.splice(1, 2);
+        },
+        postBatch: () => { ran.push('post2'); },
+      },
+    );
+    const fakeMgr = { flush: () => undefined };
+    SlimPM.prototype.preBatch.call(fakeMgr, target);
+    expect(ran).toEqual(['p2', 'p0']);
+
+    ran.length = 0;
+    SlimPM.prototype.postBatch.call(fakeMgr, target);
+    expect(ran).toEqual(['post0']);
+  });
 });
 
 
