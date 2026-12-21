@@ -5895,3 +5895,259 @@ export function drawTurretFieldRepairEmpowerCue(
     flashIntensity,
   );
 }
+
+export const OFFSPRING_CRIT_PRIME_DARK_BACK_HEX = FIELD_REPAIR_EMPOWER_DARK_BACK_HEX;
+export const OFFSPRING_CRIT_PRIME_RIM_HEX = 0xfacc15;
+export const OFFSPRING_CRIT_PRIME_MAGENTA_HEX = 0xf0abfc;
+export const OFFSPRING_CRIT_PRIME_CORE_HEX = FIELD_REPAIR_EMPOWER_ARMED_GOLD_HEX;
+export const OFFSPRING_CRIT_SHRED_RIM_HEX = 0xd8b4fe;
+export const OFFSPRING_CRIT_SHRED_HEX = FIELD_REPAIR_EMPOWER_ACTIVE_AMBER_HEX;
+export const OFFSPRING_CRIT_PRIME_PULSE_HZ = FIELD_REPAIR_EMPOWER_PULSE_HZ;
+
+function emitOffspringDiamond(
+  g: GraphicsLike,
+  dx: number,
+  dy: number,
+  rx: number,
+  ry: number,
+  color: number,
+  alpha: number,
+): void {
+  setPendingFillStyle(color, alpha);
+  emitTriangle(g, dx, dy - ry, dx + rx, dy, dx - rx, dy);
+  emitTriangle(g, dx, dy + ry, dx - rx, dy, dx + rx, dy);
+}
+
+function hasFinitePositive(v: unknown): boolean {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0;
+}
+
+function normalizeOffspringStacks(v: number | undefined): number {
+  return typeof v === 'number' && Number.isFinite(v)
+    ? Math.trunc(Math.min(1_000, Math.max(0, v)))
+    : 0;
+}
+
+/**
+ * Diegetic 2-state turret tactical cue for #19 splitter_frenzy_harvest on the left lower shoulder
+ * (cx - 48 - podW, cy + 26; auto-flips to cx + 102 clear of #14 near left clip edge):
+ * - State 0: neither guaranteed-crit prime nor max-stack harvest active, zero-crit gated, or clipped -> 0 draws
+ * - State 1: max-stack harvest active (18x14 steady 0Hz violet rim + amber shatter diamond)
+ * - State 2: guaranteed crit primed (26x14 crit-gold rim + magenta-gold diamond prism, optional
+ *   flanking amber max-stack wings, 1.5 Hz breathing strictly >= Flash-OFF baseline when !reducedMotion)
+ */
+export function drawOffspringCritPrimeCue(
+  g: GraphicsLike,
+  cx: number,
+  cy: number,
+  critPrimed: boolean | undefined,
+  harvestStacks: number | undefined,
+  maxStacksPerTide: number | undefined,
+  maxStacksBonus: number | boolean | undefined,
+  timeMs: number,
+  reducedMotion: boolean,
+  clipBounds?: TurretClipBounds,
+  flashIntensity = 1,
+): 0 | 1 | 2 {
+  const isPrimed = critPrimed === true;
+  const maxS = normalizeOffspringStacks(maxStacksPerTide);
+  const stacks = normalizeOffspringStacks(harvestStacks);
+  const isMaxStackActive =
+    (maxStacksBonus === true || hasFinitePositive(maxStacksBonus)) && maxS > 0 && stacks >= maxS;
+  if (
+    (!isPrimed && !isMaxStackActive) ||
+    !isUsableTurretGraphics(g) ||
+    (typeof g.fillRect !== 'function' && !hasFastFillTriangle(g)) ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    Math.abs(cx) > FIELD_REPAIR_EMPOWER_MAX_COORD ||
+    Math.abs(cy) > FIELD_REPAIR_EMPOWER_MAX_COORD
+  ) {
+    return 0;
+  }
+
+  let hasClip = false;
+  let cMinX = 0;
+  let cMaxX = 0;
+  let cMinY = 0;
+  let cMaxY = 0;
+  if (clipBounds !== undefined) {
+    if (
+      clipBounds === null ||
+      typeof clipBounds !== 'object' ||
+      isInvalidTurretClipBounds(
+        clipBounds.minX,
+        clipBounds.maxX,
+        clipBounds.minY,
+        clipBounds.maxY,
+      )
+    ) {
+      return 0;
+    }
+    hasClip = true;
+    cMinX = clipBounds.minX;
+    cMaxX = clipBounds.maxX;
+    cMinY = clipBounds.minY;
+    cMaxY = clipBounds.maxY;
+  }
+
+  const podW = isPrimed ? 26.0 : 18.0;
+  const podY = cy + 26.0;
+  let podX = cx - 48.0 - podW;
+  if (hasClip && cx >= cMinX && cx <= cMaxX && podX < cMinX + 2.0) {
+    const rightClearPodX = cx + 102.0;
+    const rightPodX = cx + 48.0;
+    if (rightClearPodX + podW <= cMaxX - 2.0) {
+      podX = rightClearPodX;
+    } else if (rightPodX + podW <= cMaxX - 2.0) {
+      podX = rightPodX;
+    } else if (cMaxX - cMinX >= podW + 4.0) {
+      podX = clamp(podX, cMinX + 2.0, cMaxX - podW - 2.0);
+    } else {
+      podX = (cMinX + cMaxX - podW) * 0.5;
+    }
+  }
+
+  // Pass 1: obsidian dark backing strictly before all bright foregrounds (also handles full-clip 0-draw exit)
+  if (
+    !emitFieldRepairEmpowerRect(
+      g, podX, podY, podW, 14.0, hasClip, cMinX, cMaxX, cMinY, cMaxY,
+      OFFSPRING_CRIT_PRIME_DARK_BACK_HEX, 0.94, false,
+    )
+  ) {
+    return 0;
+  }
+
+  const midX = podX + podW * 0.5;
+  const midY = podY + 7.0;
+  let trimColor = OFFSPRING_CRIT_SHRED_RIM_HEX;
+  let trimAlpha = 0.9;
+  let coreAlpha = 0.9;
+  if (isPrimed) {
+    const effFlash = reducedMotion ? 0 : effectiveFlash(true, flashIntensity);
+    const pulse =
+      effFlash > 0
+        ? (0.5 +
+            0.5 *
+              Math.sin(sanitizeVisualTimeSec(timeMs) * OFFSPRING_CRIT_PRIME_PULSE_HZ * FIELD_REPAIR_EMPOWER_TWO_PI)) *
+          effFlash
+        : 0;
+    trimColor = OFFSPRING_CRIT_PRIME_RIM_HEX;
+    trimAlpha = 0.88 + 0.12 * pulse;
+    coreAlpha = 0.9 + 0.1 * pulse;
+  }
+
+  // Pass 2: crisp 1px outer border trim (shared lazy-style rects)
+  let s = emitFieldRepairEmpowerRect(g, podX, podY, podW, 1.0, hasClip, cMinX, cMaxX, cMinY, cMaxY, trimColor, trimAlpha, false);
+  s = emitFieldRepairEmpowerRect(g, podX, podY + 13.0, podW, 1.0, hasClip, cMinX, cMaxX, cMinY, cMaxY, trimColor, trimAlpha, s);
+  s = emitFieldRepairEmpowerRect(g, podX, podY + 1.0, 1.0, 12.0, hasClip, cMinX, cMaxX, cMinY, cMaxY, trimColor, trimAlpha, s);
+  emitFieldRepairEmpowerRect(g, podX + podW - 1.0, podY + 1.0, 1.0, 12.0, hasClip, cMinX, cMaxX, cMinY, cMaxY, trimColor, trimAlpha, s);
+
+  const prevClip = activeClipEnabled;
+  const prevMinX = activeClipMinX;
+  const prevMaxX = activeClipMaxX;
+  const prevMinY = activeClipMinY;
+  const prevMaxY = activeClipMaxY;
+  const prevPending = pendingStyleActive;
+  const prevColor = pendingStyleColor;
+  const prevAlpha = pendingStyleAlpha;
+  activeClipEnabled = hasClip;
+  activeClipMinX = cMinX;
+  activeClipMaxX = cMaxX;
+  activeClipMinY = cMinY;
+  activeClipMaxY = cMaxY;
+  try {
+    if (!isPrimed) {
+      emitOffspringDiamond(g, midX, midY, 4.5, 4.0, OFFSPRING_CRIT_SHRED_HEX, 0.92);
+      return 1;
+    }
+    emitOffspringDiamond(g, midX, midY, 5.0, 4.5, OFFSPRING_CRIT_PRIME_MAGENTA_HEX, trimAlpha);
+    emitOffspringDiamond(g, midX, midY, 2.6, 2.4, OFFSPRING_CRIT_PRIME_CORE_HEX, coreAlpha);
+    if (isMaxStackActive) {
+      setPendingFillStyle(OFFSPRING_CRIT_SHRED_HEX, trimAlpha);
+      emitTriangle(g, podX + 2.5, midY, podX + 6.5, midY - 3.0, podX + 6.5, midY + 3.0);
+      emitTriangle(g, podX + 23.5, midY, podX + 19.5, midY - 3.0, podX + 19.5, midY + 3.0);
+    }
+    return 2;
+  } finally {
+    activeClipEnabled = prevClip;
+    activeClipMinX = prevMinX;
+    activeClipMaxX = prevMaxX;
+    activeClipMinY = prevMinY;
+    activeClipMaxY = prevMaxY;
+    pendingStyleActive = prevPending;
+    pendingStyleColor = prevColor;
+    pendingStyleAlpha = prevAlpha;
+  }
+}
+
+export interface OffspringCritPrimeExpansionModsLike {
+  readonly hasCapacitorStrike?: boolean;
+  readonly hasWeldDroneBay?: boolean;
+  readonly weldCritChanceOverride?: number;
+}
+
+export interface OffspringCritPrimeCardModsLike extends OffspringCritPrimeExpansionModsLike {
+  readonly offspringCritChancePerKill?: number;
+  readonly offspringCritMultPerKill?: number;
+  readonly offspringKillCritPrimed?: boolean;
+  readonly offspringHarvestStacks?: number;
+  readonly offspringMaxStacksPerTide?: number;
+  readonly offspringMaxStacksCritArmorShredBonus?: number;
+}
+
+function isOffspringCritZeroed(
+  mods: OffspringCritPrimeExpansionModsLike | null | undefined,
+): boolean {
+  return Boolean(
+    mods &&
+      typeof mods === 'object' &&
+      (mods.hasCapacitorStrike === true ||
+        (mods.hasWeldDroneBay === true && !hasFinitePositive(mods.weldCritChanceOverride))),
+  );
+}
+
+/**
+ * Zero-GC scene adapter for #19 splitter_frenzy_harvest turret crit-prime & max-stack cue.
+ */
+export function drawTurretOffspringCritPrimeCue(
+  g: GraphicsLike,
+  cx: number,
+  cy: number,
+  cardMods: OffspringCritPrimeCardModsLike | null | undefined,
+  timeMs: number,
+  reducedMotion: boolean,
+  clipBounds?: TurretClipBounds,
+  flashIntensity = 1,
+  expansionMods?: OffspringCritPrimeExpansionModsLike | null,
+): 0 | 1 | 2 {
+  if (
+    !cardMods ||
+    typeof cardMods !== 'object' ||
+    isOffspringCritZeroed(cardMods) ||
+    isOffspringCritZeroed(expansionMods)
+  ) {
+    return 0;
+  }
+  const primed = cardMods.offspringKillCritPrimed === true;
+  const hasMaxBonus =
+    hasFinitePositive(cardMods.offspringCritChancePerKill) ||
+    hasFinitePositive(cardMods.offspringCritMultPerKill) ||
+    hasFinitePositive(cardMods.offspringMaxStacksCritArmorShredBonus);
+  if (!primed && !hasMaxBonus) {
+    return 0;
+  }
+  return drawOffspringCritPrimeCue(
+    g,
+    cx,
+    cy,
+    primed,
+    cardMods.offspringHarvestStacks,
+    cardMods.offspringMaxStacksPerTide,
+    hasMaxBonus,
+    timeMs,
+    reducedMotion,
+    clipBounds,
+    flashIntensity,
+  );
+}
