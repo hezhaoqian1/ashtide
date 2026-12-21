@@ -469,6 +469,20 @@ export function hashSimState(state: SimState): string {
       h = hashFloat64(h, p.coldBoreShieldDamageMult);
     }
     if (
+      p.coldBoreJointDirectMult !== undefined &&
+      (!Number.isFinite(p.coldBoreJointDirectMult) || p.coldBoreJointDirectMult > 0)
+    ) {
+      h = hashInt32(h, 0x43424a31);
+      h = hashFloat64(h, p.coldBoreJointDirectMult);
+    }
+    if (
+      p.offspringPrimedCritMult !== undefined &&
+      (!Number.isFinite(p.offspringPrimedCritMult) || p.offspringPrimedCritMult > 0)
+    ) {
+      h = hashInt32(h, 0x4f435035);
+      h = hashFloat64(h, p.offspringPrimedCritMult);
+    }
+    if (
       p.oddShieldDamageMult !== undefined &&
       Number.isFinite(p.oddShieldDamageMult) &&
       p.oddShieldDamageMult > 1
@@ -840,6 +854,13 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, cm.permanentPassiveCoolPenaltyMult);
   }
   if (
+    cm.chargeReleaseDamageMult !== undefined &&
+    (!Number.isFinite(cm.chargeReleaseDamageMult) || cm.chargeReleaseDamageMult > 1)
+  ) {
+    h = hashInt32(h, 0x43524431);
+    h = hashFloat64(h, cm.chargeReleaseDamageMult);
+  }
+  if (
     cm.maxHeatMultiplier !== undefined &&
     (!Number.isFinite(cm.maxHeatMultiplier) || cm.maxHeatMultiplier !== 1)
   ) {
@@ -880,6 +901,33 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.offspringCritMultPerKill);
   h = hashInt32(h, cm.offspringMaxStacksPerTide);
   h = hashInt32(h, cm.offspringHarvestStacks);
+  if (
+    cm.offspringKillCritPrimeCooldownSec !== undefined &&
+    (!Number.isFinite(cm.offspringKillCritPrimeCooldownSec) ||
+      cm.offspringKillCritPrimeCooldownSec > 0)
+  ) {
+    h = hashInt32(h, 0x4f435031);
+    h = hashFloat64(h, cm.offspringKillCritPrimeCooldownSec);
+  }
+  if (
+    cm.offspringMaxStacksCritArmorShredBonus !== undefined &&
+    (!Number.isFinite(cm.offspringMaxStacksCritArmorShredBonus) ||
+      cm.offspringMaxStacksCritArmorShredBonus > 0)
+  ) {
+    h = hashInt32(h, 0x4f435032);
+    h = hashFloat64(h, cm.offspringMaxStacksCritArmorShredBonus);
+  }
+  if (cm.offspringKillCritPrimed === true) {
+    h = hashInt32(h, 0x4f435033);
+  }
+  if (
+    cm.offspringKillCritPrimeCooldownTicks !== undefined &&
+    (!Number.isFinite(cm.offspringKillCritPrimeCooldownTicks) ||
+      cm.offspringKillCritPrimeCooldownTicks > 0)
+  ) {
+    h = hashInt32(h, 0x4f435034);
+    h = hashInt32(h, cm.offspringKillCritPrimeCooldownTicks);
+  }
   h = hashFloat64(h, cm.fieldRepairMaxPerTide ?? 0);
   h = hashFloat64(h, cm.fieldRepairUsedInTide ?? 0);
   h = hashInt32(h, cm.ventBarrierMaxGrantsPerTide ?? 0);
