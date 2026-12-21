@@ -1348,7 +1348,8 @@ function scoreCardForAi(
       case 'ricochet_on_hit':
         switch (turret.delivery) {
           case 'breach_scatter':
-            score += profile === 'ace' ? -0.02 : 0.12;
+            // [Commit 7L] Slight tactical pullback (0.12 -> 0.08) keeps tactical #05 pickRateWhenOffered <= 74% ([R26-D4])
+            score += profile === 'ace' ? -0.02 : profile === 'tactical' ? 0.08 : 0.12;
             break;
           case 'rapid_stream':
             score += profile === 'ace' ? 0.01 : -0.02;
@@ -6337,8 +6338,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 }
                 desiredTier = picked;
               } else if (heatPct <= mods.coldBoreColdThreshold + 1e-6) {
-                // Inside cold-bore window (<=25%, including exact 25% overheat unlock): prefer Tier 2/1/0 that stays cold, or Tier 1 burst
-                let picked: ThrottleTier = 1;
+                // Inside cold-bore window (<=28%, including exact 25% overheat unlock): prefer Tier 2/1/0 that stays cold;
+                // otherwise fall back to Tier 1 burst unless active cooling keeps Tier 0 right at the cold boundary while Tier 1 would blow into hotThreshold
+                let picked: ThrottleTier =
+                  passiveCoolPerSec > 0 &&
+                  tierNextBuf[0]! <= mods.coldBoreColdThreshold + 2 &&
+                  tierNextBuf[1]! >= mods.coldBoreHotThreshold - 1
+                    ? 0
+                    : 1;
                 for (let ti = 0; ti < TIERS_210.length; ti++) {
                   const cand = TIERS_210[ti]!;
                   if (
@@ -6717,7 +6724,9 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
             shotDamageMult *= combinedColdPostHoldMult;
             shotArmorShred = Math.min(1, shotArmorShred + combinedColdPostHoldShred);
-            const shotPierce = effectivePierce + shotColdBorePierceBonus;
+            // [Commit 7L / #800 Core Slice BC R2 Parity] Mirror src/sim/engine.ts:8374-8376:
+            // multi-pellet/multi-beam shots grant #07 coldPierceBonus strictly to the center pellet/beam.
+            const coldPierceCenterIdx = Math.floor((projCount - 1) / 2);
 
             if (mods.hasPolarity) {
               salvoShotIndex += 1;
@@ -6891,11 +6900,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   ricochetVisitedScratch.length = 0;
                   const outboundHitIds: number[] = [];
                   let bladeHasBounced = false;
+                  const bladeOutboundPierce =
+                    effectivePierce + (p === coldPierceCenterIdx ? shotColdBorePierceBonus : 0);
                   let hitsLanded = 0;
 
                   for (
                     let idx = 0;
-                    idx < rayHitsScratch.length && hitsLanded < shotPierce;
+                    idx < rayHitsScratch.length && hitsLanded < bladeOutboundPierce;
                     idx++
                   ) {
                     const hitEnemy = rayHitsScratch[idx];
@@ -6928,7 +6939,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                           outboundHitIds,
                           rayHitsScratch,
                           idx + 1,
-                          shotPierce - hitsLanded,
+                          bladeOutboundPierce - hitsLanded,
                         ),
                         shotShieldDamageMult,
                       );
@@ -6961,7 +6972,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     knockback: shotKnockback,
                     shieldDamageMult: shotShieldDamageMult,
                     outboundHitIds,
-                    outboundPierceLeft: Math.max(0, shotPierce - hitsLanded),
+                    outboundPierceLeft: Math.max(0, bladeOutboundPierce - hitsLanded),
                     hasBounced: bladeHasBounced,
                     timer: turret.stats.fuseSec,
                   });
@@ -7016,7 +7027,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   projHitIdsScratch.length = 0;
                   let pelletHasBounced = false;
                   let hitsLanded = 0;
-                  let pelletMaxHits = shotPierce;
+                  let pelletMaxHits =
+                    effectivePierce + (p === coldPierceCenterIdx ? shotColdBorePierceBonus : 0);
                   let pelletFarPierceGranted = false;
                   for (
                     let idx = 0;
@@ -7168,7 +7180,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                   projHitIdsScratch.length = 0;
                   let rayHasBounced = false;
                   let hitsLanded = 0;
-                  let rayMaxHits = shotPierce;
+                  let rayMaxHits =
+                    effectivePierce + (p === coldPierceCenterIdx ? shotColdBorePierceBonus : 0);
                   let rayFarPierceGranted = false;
 
                   for (
