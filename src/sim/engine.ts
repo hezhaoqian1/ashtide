@@ -17845,7 +17845,8 @@ function partPocketPinchedSpitters(
       continue;
     }
     if (usedExtWallHit) {
-      const pUMin = (ar + statRScratch[pinchIdx]!) * ASHER_SEPARATION_RATIO;
+      const pR = statRScratch[pinchIdx]!;
+      const pUMin = (ar + pR) * ASHER_SEPARATION_RATIO;
       const wUMin = (ar + wallWR) * ASHER_SEPARATION_RATIO;
       const maxPairDy = Math.min(
         STATIONARY_CLUSTER_MAX_BAND_Y,
@@ -17853,6 +17854,11 @@ function partPocketPinchedSpitters(
       );
       const wpDy = statYScratch[wallWIdx]! - statYScratch[pinchIdx]!;
       if (wpDy < -maxPairDy || wpDy > maxPairDy) {
+        continue;
+      }
+      const maxLinkDy =
+        (pUMin < wUMin ? pUMin : wUMin) + (pR < wallWR ? pR : wallWR);
+      if (wpDy < -maxLinkDy || wpDy > maxLinkDy) {
         continue;
       }
       const linkDist = pUMin + wUMin + 0.5;
@@ -19569,6 +19575,17 @@ function runSepPassStationaryClusters(
           }
 
           const obstacleIdx = dirX < 0 ? leftUIdx : rightUIdx;
+          const immovWallSqueeze =
+            (leftUIdx >= 0 &&
+              rightUIdx < 0 &&
+              !canPassRight &&
+              statCanSepScratch[leftUIdx] === 0 &&
+              localMinRatio >= 0.655) ||
+            (rightUIdx >= 0 &&
+              leftUIdx < 0 &&
+              !canPassLeft &&
+              statCanSepScratch[rightUIdx] === 0 &&
+              localMinRatio >= 0.655);
           const inCollapsingVise =
             sepPass === 0 &&
             leftUIdx >= 0 &&
@@ -19581,11 +19598,15 @@ function runSepPassStationaryClusters(
           if (
             sepPass === 0 &&
             obstacleIdx >= 0 &&
-            (localMinRatio >= 0.70 || inCollapsingVise)
+            (localMinRatio >= 0.70 || immovWallSqueeze || inCollapsingVise)
           ) {
             const crossRatio =
               Math.abs(ay - statYScratch[obstacleIdx]!) / (ar + statRScratch[obstacleIdx]!);
-            if (inCollapsingVise || localMinRatio > crossRatio + 0.02) {
+            if (
+              inCollapsingVise ||
+              localMinRatio > crossRatio + 0.02 ||
+              (immovWallSqueeze && crossRatio < 0.665 * ASHER_SEPARATION_RATIO)
+            ) {
               // R24-1: Do not yank a trailing mover into a local gap throat already occupied
               // by a leading mover (nor exempt it from Y-braking), preventing <0.55 sumR crushes.
               let gapOccupiedByLeader = false;
@@ -19757,26 +19778,28 @@ function runSepPassStationaryClusters(
                 // Synchronized 0.665 * uMinDist upper-arc threshold with sepPass > 0 penU guard:
                 // eliminates the sepPass=0 vs sepPass=1 cancellation dead zone while
                 // guaranteeing >= 0.6517 sumR (> 0.65) clearance even directly over a stationary member.
-                // When uIdx is an immovable wall blocker (stunned spitter / stationary Boss) whose
-                // wall gap < 0.70 * sumR cannot be widened and this mover is already trapped on the
-                // blocked-wall side above uIdx's upper half (-udy >= 0.48 * uMinDist), permit inward
-                // escape over uIdx's upper arc rather than shoving into the dead-end road boundary.
+                // Only when ALREADY geometrically violating < 0.65 * uSumR on the blocked-wall side
+                // of an immovable wall blocker (stunned spitter / stationary Boss) with a dead-end
+                // wall gap (< 0.65 * uSumR) above its upper half (-udy >= 0.48 * uMinDist), permit
+                // inward escape over its upper arc; legal (>= 0.65 * uSumR) movers are NEVER dragged
+                // below 0.65 (and [0.655, 0.70) immovable wall gaps pass via immovWallSqueeze above).
                 if (Math.abs(udy) < uMinDist * 0.665 && (ux - ax) * dirX > 0) {
                   const uSumR = ar + statRScratch[uIdx]!;
                   const trappedOnImmovWallSide =
                     statCanSepScratch[uIdx] === 0 &&
                     udy < 0 &&
                     -udy >= uMinDist * 0.48 &&
+                    udSq < (uSumR * 0.65) * (uSumR * 0.65) &&
                     ((!canPassRight &&
                       canPassLeft &&
                       dirX < 0 &&
                       ax >= ux - 1e-3 &&
-                      maxRoadX - ux < uSumR * 0.70) ||
+                      maxRoadX - ux < uSumR * 0.65) ||
                       (!canPassLeft &&
                         canPassRight &&
                         dirX > 0 &&
                         ax <= ux + 1e-3 &&
-                        ux - minRoadX < uSumR * 0.70));
+                        ux - minRoadX < uSumR * 0.65));
                   if (!trappedOnImmovWallSide) {
                     const clearDx = Math.sqrt(Math.max(0, uMinDist * uMinDist - udy * udy));
                     const safeGap = Math.abs(ux - ax) - clearDx;
@@ -19899,16 +19922,17 @@ function runSepPassStationaryClusters(
                 statCanSepScratch[uIdx] === 0 &&
                 udy < 0 &&
                 -udy >= uMinDist * 0.48 &&
+                udSq < (uSumR * 0.65) * (uSumR * 0.65) &&
                 ((!canPassRight &&
                   canPassLeft &&
                   dirX < 0 &&
                   ax >= ux - 1e-3 &&
-                  maxRoadX - ux < uSumR * 0.70) ||
+                  maxRoadX - ux < uSumR * 0.65) ||
                   (!canPassLeft &&
                     canPassRight &&
                     dirX > 0 &&
                     ax <= ux + 1e-3 &&
-                    ux - minRoadX < uSumR * 0.70));
+                    ux - minRoadX < uSumR * 0.65));
               if (
                 udSq < (uMinDist * 0.72) * (uMinDist * 0.72) &&
                 !(udy < 0 && -udy >= uMinDist * 0.665) &&

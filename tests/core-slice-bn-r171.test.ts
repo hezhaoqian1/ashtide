@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ASHLINGS } from '../src/data/enemies.ts';
 import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
+import { makeWardenSpec } from '../src/sim/tide.ts';
 import {
   ASHER_SEPARATION_RATIO,
   ROAD_LEFT,
@@ -24,6 +25,11 @@ const ALL_NON_BOSS_MOVER_SPECS = ASHLINGS.filter((e) => e.archetype !== 'spitter
   makeDataAsherSpec(e.id, 10),
 );
 const IRONSPINE_DEF = TIDEBRINGER_BY_ID['tidebringer-ironspine']!;
+const LIVE_BOSS_TIDES = [5, 10, 15, 20] as const;
+const LIVE_BOSS_SPECS = LIVE_BOSS_TIDES.map((tide) => ({
+  tide,
+  spec: makeWardenSpec(tide),
+}));
 
 const CEASE_FIRE_INPUT: SimInput = {
   aimX: TURRET_X,
@@ -149,6 +155,56 @@ function injectMoverFromSpec(
   };
   state.ashers.push(mover);
   return mover;
+}
+
+function injectBossFromWardenSpec(
+  state: SimState,
+  tide: number,
+  x: number,
+  y: number,
+  overrides: Partial<Asher> = {},
+): Asher {
+  const spec = makeWardenSpec(tide);
+  const id = overrides.id ?? state.nextEntityId++;
+  if (id >= state.nextEntityId) {
+    state.nextEntityId = id + 1;
+  }
+  const maxHp = overrides.maxHp ?? 200_000;
+  const boss: Asher = {
+    id,
+    kind: spec.id,
+    name: spec.name,
+    archetype: spec.archetype,
+    isBoss: true,
+    tidebringerId: spec.tidebringerId,
+    formIndex: 1,
+    entranceComplete: true,
+    phase1SummonTriggered: true,
+    summonCooldownTicks: 999_999,
+    pressureCooldownTicks: 999_999,
+    meleeAttackIntervalTicks: 999_999,
+    meleeAttackCooldownTicks: 999_999,
+    x,
+    y,
+    vx: 0,
+    vy: overrides.vy ?? 0,
+    speed: overrides.speed ?? 0,
+    stopRange: overrides.stopRange,
+    radius: overrides.radius ?? spec.radius,
+    hp: maxHp,
+    maxHp,
+    shield: 0,
+    maxShield: 0,
+    hardness: spec.hardness ?? 0,
+    armor: spec.armor ?? 0,
+    kbResist: spec.kbResist ?? 0,
+    contactDamage: spec.contactDamage,
+    reward: spec.reward,
+    hitFlashMs: 0,
+    ...overrides,
+  };
+  state.ashers.push(boss);
+  return boss;
 }
 
 function injectStationaryIronspine(
@@ -444,6 +500,7 @@ describe('Core Slice BN — R171-2 [P1]: immovable wall blocker (stunned spitter
         let oobTotal = 0;
         let nanTotal = 0;
         let wallMoved = false;
+        let minRatioAllTicks = Number.POSITIVE_INFINITY;
         let minRatioAfterRecovery = Number.POSITIVE_INFINITY;
         let stuckTicks = 0;
 
@@ -461,6 +518,9 @@ describe('Core Slice BN — R171-2 [P1]: immovable wall blocker (stunned spitter
             prevY - 1e-9,
           );
           expect(p.y).toBeCloseTo(pY, 9);
+          if (snap.minRatio < minRatioAllTicks) {
+            minRatioAllTicks = snap.minRatio;
+          }
           if (t >= 90 && snap.minRatio < minRatioAfterRecovery) {
             minRatioAfterRecovery = snap.minRatio;
           }
@@ -481,10 +541,11 @@ describe('Core Slice BN — R171-2 [P1]: immovable wall blocker (stunned spitter
           oobTotal > 0 ||
           pInwardShift <= 1 ||
           m.y <= clearTargetY ||
+          minRatioAllTicks < 0.53 ||
           minRatioAfterRecovery < 0.65
         ) {
           failures.push(
-            `${blocker.label} side=${side}: final=(${m.x.toFixed(2)},${m.y.toFixed(2)}) targetY>${clearTargetY} stuck=${stuckTicks}/300 pShift=${pInwardShift.toFixed(2)} wallMoved=${wallMoved} postRecMinRatio=${minRatioAfterRecovery.toFixed(4)} oob=${oobTotal} nan=${nanTotal}`,
+            `${blocker.label} side=${side}: final=(${m.x.toFixed(2)},${m.y.toFixed(2)}) targetY>${clearTargetY} stuck=${stuckTicks}/300 pShift=${pInwardShift.toFixed(2)} wallMoved=${wallMoved} allTicksMin=${minRatioAllTicks.toFixed(4)} postRecMinRatio=${minRatioAfterRecovery.toFixed(4)} oob=${oobTotal} nan=${nanTotal}`,
           );
         }
       }
@@ -684,5 +745,187 @@ describe('Core Slice BN — R171-2 [P1]: immovable wall blocker (stunned spitter
     const h2 = runR171_2(null);
     expect(runR171_2(null)).toBe(h2);
     expect(runR171_2(150)).toBe(h2);
+  });
+
+  it('R171-2d [BN-R1 P1]: live colossal Boss-halt (T5/T10/T15/T20) at wallGap=0.68 never drags legal movers below 0.65 and clears cleanly across all 5 movers × both walls', () => {
+    const failures: string[] = [];
+    let totalCases = 0;
+
+    for (let bi = 0; bi < LIVE_BOSS_SPECS.length; bi += 1) {
+      const { tide, spec: bSpec } = LIVE_BOSS_SPECS[bi]!;
+      const bR = bSpec.radius;
+
+      for (let si = 0; si < ALL_NON_BOSS_MOVER_SPECS.length; si += 1) {
+        const mSpec = ALL_NON_BOSS_MOVER_SPECS[si]!;
+        const ar = mSpec.radius;
+        const sumR = ar + bR;
+        const wallGap = 0.68 * sumR;
+
+        for (const side of [1, -1] as const) {
+          totalCases += 1;
+          const bX = side > 0 ? ROAD_RIGHT - ar - wallGap : ROAD_LEFT + ar + wallGap;
+          const wallX = side > 0 ? ROAD_RIGHT - ar : ROAD_LEFT + ar;
+          const stopY = 380;
+          const bTravelTicks = Math.ceil((stopY - 340) / (bSpec.speed / 60));
+          const mStartY =
+            stopY - 0.52 * sumR * ASHER_SEPARATION_RATIO - bTravelTicks * (mSpec.speed / 60);
+          const state = createArenaState(171700 + totalCases, tide);
+          const boss = injectBossFromWardenSpec(state, tide, bX, 340, {
+            id: 1010,
+            speed: bSpec.speed,
+            vy: bSpec.speed,
+            stopRange: state.world.defenseLineY - stopY,
+          });
+          injectSpitter(state, bX - side * (bR + 22), stopY, { id: 1011 });
+          const m = injectMoverFromSpec(state, mSpec, wallX, mStartY, { id: 1020 });
+
+          const initSnap = checkBoundsAndMinRatio(state);
+          expect(initSnap.minRatio).toBeGreaterThanOrEqual(0.65);
+
+          let minRatioAllTicks = initSnap.minRatio;
+          let oobTotal = 0;
+          let nanTotal = 0;
+          const clearY = stopY + bR + ar;
+          for (let t = 1; t <= 400; t += 1) {
+            stepSim(state, CEASE_FIRE_INPUT);
+            const snap = checkBoundsAndMinRatio(state);
+            oobTotal += snap.oob;
+            nanTotal += snap.nan;
+            if (snap.minRatio < minRatioAllTicks) minRatioAllTicks = snap.minRatio;
+            if (m.y > clearY) break;
+          }
+
+          if (
+            nanTotal > 0 ||
+            oobTotal > 0 ||
+            minRatioAllTicks < 0.65 ||
+            m.y <= clearY
+          ) {
+            failures.push(
+              `T${tide}(r=${bR}) ${mSpec.id} side=${side}: final=(${m.x.toFixed(2)},${m.y.toFixed(2)}) bossY=${boss.y.toFixed(2)} targetY>${clearY} minRatioAllTicks=${minRatioAllTicks.toFixed(4)} oob=${oobTotal} nan=${nanTotal}`,
+            );
+          }
+        }
+      }
+    }
+
+    expect(totalCases).toBe(40);
+    expect(failures, `R171-2d live Boss-halt failures (${failures.length}/${totalCases}):\n${failures.slice(0, 15).join('\n')}`).toEqual([]);
+  });
+
+  it('R171-2e [BN-R1 P1]: legal-start movers across all 5 archetypes × 4 immovable blockers × wg=0.68 & 0.55 never drop below 0.65 on any tick (and wg=0.68 clears cleanly)', () => {
+    const blockers: ReadonlyArray<{
+      readonly label: string;
+      readonly kind: 'stunned-spitter' | 'boss';
+      readonly tide: number;
+      readonly radius: number;
+    }> = [
+      { label: 'stunned-spitter', kind: 'stunned-spitter', tide: 10, radius: SPITTER_SPEC.radius },
+      { label: 'T5-ironspine', kind: 'boss', tide: 5, radius: makeWardenSpec(5).radius },
+      { label: 'T10-veilcaster', kind: 'boss', tide: 10, radius: makeWardenSpec(10).radius },
+      { label: 'T20-ashencrown', kind: 'boss', tide: 20, radius: makeWardenSpec(20).radius },
+    ];
+    const failures: string[] = [];
+    let totalCases = 0;
+
+    for (let si = 0; si < ALL_NON_BOSS_MOVER_SPECS.length; si += 1) {
+      const mSpec = ALL_NON_BOSS_MOVER_SPECS[si]!;
+      const ar = mSpec.radius;
+
+      for (let bi = 0; bi < blockers.length; bi += 1) {
+        const blocker = blockers[bi]!;
+        const wR = blocker.radius;
+        const sumR = ar + wR;
+        const uMinW = sumR * ASHER_SEPARATION_RATIO;
+
+        for (const wgR of [0.68, 0.55] as const) {
+          for (const side of [1, -1] as const) {
+            totalCases += 1;
+            const rawWX =
+              side > 0 ? ROAD_RIGHT - ar - wgR * sumR : ROAD_LEFT + ar + wgR * sumR;
+            const wX =
+              side > 0
+                ? Math.min(rawWX, ROAD_RIGHT - wR - 0.5)
+                : Math.max(rawWX, ROAD_LEFT + wR + 0.5);
+            const wallX = side > 0 ? ROAD_RIGHT - ar : ROAD_LEFT + ar;
+            const state = createArenaState(171800 + totalCases, blocker.tide);
+            if (blocker.kind === 'stunned-spitter') {
+              injectSpitter(state, wX, 325, { id: 1010, stunTicksLeft: 600 });
+            } else {
+              injectBossFromWardenSpec(state, blocker.tide, wX, 325, { id: 1010 });
+            }
+            injectSpitter(state, wX - side * (wR + 18), 325, { id: 1011 });
+            const m = injectMoverFromSpec(state, mSpec, wallX, 325 - 0.49 * uMinW, {
+              id: 1020,
+            });
+
+            const initSnap = checkBoundsAndMinRatio(state);
+            expect(initSnap.minRatio).toBeGreaterThanOrEqual(0.65);
+
+            let minRatioAllTicks = initSnap.minRatio;
+            let oobTotal = 0;
+            let nanTotal = 0;
+            const clearY = 325 + wR + ar;
+            for (let t = 1; t <= 300; t += 1) {
+              stepSim(state, CEASE_FIRE_INPUT);
+              const snap = checkBoundsAndMinRatio(state);
+              oobTotal += snap.oob;
+              nanTotal += snap.nan;
+              if (snap.minRatio < minRatioAllTicks) minRatioAllTicks = snap.minRatio;
+              if (wgR >= 0.655 && m.y > clearY) break;
+            }
+
+            const actualWallGapRatio = Math.abs(wallX - wX) / sumR;
+            const mustClear = actualWallGapRatio >= 0.655;
+            if (
+              nanTotal > 0 ||
+              oobTotal > 0 ||
+              minRatioAllTicks < 0.65 ||
+              (mustClear && m.y <= clearY)
+            ) {
+              failures.push(
+                `${mSpec.id} ${blocker.label} wg=${wgR}(actual=${actualWallGapRatio.toFixed(3)}) side=${side}: final=(${m.x.toFixed(2)},${m.y.toFixed(2)}) minRatioAllTicks=${minRatioAllTicks.toFixed(4)} mustClear=${mustClear} targetY>${clearY} oob=${oobTotal} nan=${nanTotal}`,
+              );
+            }
+          }
+        }
+      }
+    }
+
+    expect(totalCases).toBe(80);
+    expect(failures, `R171-2e legal-start failures (${failures.length}/${totalCases}):\n${failures.slice(0, 15).join('\n')}`).toEqual([]);
+  });
+
+  it('R171-1d [BN-R1 P2]: usedExtWallHit mirrors maxLinkDy from precomputeStationaryClusters (zero spurious early parting on unclustered Boss + spitter)', () => {
+    const miteSpec = makeDataAsherSpec('ash-mite', 20);
+    const bossSpec = makeWardenSpec(20);
+    const ar = miteSpec.radius;
+    const wR = bossSpec.radius;
+    const pR = SPITTER_SPEC.radius;
+    const pUMin = (ar + pR) * ASHER_SEPARATION_RATIO;
+    const wUMin = (ar + wR) * ASHER_SEPARATION_RATIO;
+    const maxLinkDy = Math.min(pUMin, wUMin) + Math.min(pR, wR);
+    const wpDy = Math.ceil(maxLinkDy + 7);
+    const stepY = miteSpec.speed / 60;
+
+    for (const side of [1, -1] as const) {
+      const bX = side > 0 ? ROAD_RIGHT - wR - 1 : ROAD_LEFT + wR + 1;
+      const pX = bX - side * 48;
+      const bY = 360;
+      const pY = bY - wpDy;
+      // Place mover so post-move ay is in (pY - 0.665*pUMin, bY - wUMin) => enters usedExtWallHit
+      const targetAy = bY - wUMin - 0.4;
+      const mY = targetAy - stepY;
+      const state = createArenaState(171950 + (side > 0 ? 0 : 1), 20);
+      injectBossFromWardenSpec(state, 20, bX, bY, { id: 1010 });
+      const p = injectSpitter(state, pX, pY, { id: 1011 });
+      injectMoverFromSpec(state, miteSpec, pX + side * (pUMin * 0.5), mY, { id: 1020 });
+
+      stepSim(state, CEASE_FIRE_INPUT);
+      expect(
+        p.x,
+        `side=${side} wpDy=${wpDy} > maxLinkDy=${maxLinkDy.toFixed(2)} must NOT trigger early parting`,
+      ).toBeCloseTo(pX, 9);
+    }
   });
 });
