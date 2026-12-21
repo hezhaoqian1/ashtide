@@ -482,7 +482,14 @@ interface PooledVoiceRecord {
 function isActiveVoiceTimePoisoned(handle: PooledVoiceRecord): boolean {
   const start = handle.startedAtSec;
   const exp = handle.expiresAtSec;
-  return !isFiniteNum(start) || start < 0 || !isFiniteNum(exp) || exp < start;
+  return (
+    !isFiniteNum(start) ||
+    start < 0 ||
+    start > MAX_SAFE_AUDIO_TIME_SEC ||
+    !isFiniteNum(exp) ||
+    exp < start ||
+    exp > MAX_SAFE_SCHEDULE_TIME_SEC
+  );
 }
 
 function isFadingVoiceTimePoisoned(handle: PooledVoiceRecord): boolean {
@@ -492,10 +499,13 @@ function isFadingVoiceTimePoisoned(handle: PooledVoiceRecord): boolean {
   return (
     !isFiniteNum(fadeStart) ||
     fadeStart < 0 ||
+    fadeStart > MAX_SAFE_AUDIO_TIME_SEC ||
     !isFiniteNum(exp) ||
     exp < fadeStart ||
+    exp > MAX_SAFE_SCHEDULE_TIME_SEC ||
     !isFiniteNum(start) ||
     start < 0 ||
+    start > MAX_SAFE_AUDIO_TIME_SEC ||
     exp < start
   );
 }
