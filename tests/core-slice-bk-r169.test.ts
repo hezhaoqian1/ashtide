@@ -53,6 +53,9 @@ const SPITTER_ID = (ASHLINGS.find((e) => e.archetype === 'spitter') ?? ASHLINGS[
 const SPITTER_SPEC = makeDataAsherSpec(SPITTER_ID, 10);
 const DRAGGER_SPEC = makeDataAsherSpec('ash-dragger', 10);
 const MITE_SPEC = makeDataAsherSpec('ash-mite', 10);
+const ALL_NON_BOSS_MOVER_SPECS = ASHLINGS.filter((e) => e.archetype !== 'spitter').map((e) =>
+  makeDataAsherSpec(e.id, 10),
+);
 
 const FULL_POOL: readonly AnyUpgradeCardDef[] = [
   ...ALL_UPGRADE_CARDS,
@@ -572,6 +575,110 @@ describe('Core Slice BK — R169-2 [P1]: partPocketPinchedSpitters [0.88, 1.0)*u
     expect(severeOverlaps, `R169-2 sweep severe overlaps:\n${severeOverlaps.slice(0, 10).join('\n')}`).toEqual([]);
   });
 
+  it('R169-2c [BK-R1-1 & BK-R1-2]: all 5 non-boss archetypes clear [0.725, 0.98)*sumR wall-gaps & upper-cap [0.68, 1.0)*uMin + pre-brake pinchIdx deadlocks across both walls', () => {
+    const exactRepros: ReadonlyArray<{
+      readonly label: string;
+      readonly id: string;
+      readonly wx: number;
+      readonly wy: number;
+      readonly px: number;
+      readonly py: number;
+      readonly mx: number;
+      readonly my: number;
+    }> = [
+      { label: 'BK-R1-1 slag-carapace L', id: 'slag-carapace', wx: 96.52, wy: 420, px: 144.834, py: 382, mx: 96.52, my: 260 },
+      { label: 'BK-R1-1 slag-carapace R', id: 'slag-carapace', wx: 443.48, wy: 420, px: 395.166, py: 382, mx: 443.48, my: 260 },
+      { label: 'BK-R1-1 fissure-husk L', id: 'fissure-husk', wx: 87.62, wy: 420, px: 117.461, py: 390, mx: 87.62, my: 260 },
+      { label: 'BK-R1-1 cinder-dart L', id: 'cinder-dart', wx: 83.5, wy: 420, px: 114.1, py: 394, mx: 83.5, my: 260 },
+      { label: 'BK-R1-2 cinder-dart', id: 'cinder-dart', wx: 72.3, wy: 420, px: 87.0, py: 380, mx: 72.3, my: 260 },
+      { label: 'BK-R1-2 ash-dragger', id: 'ash-dragger', wx: 73.7, wy: 420, px: 92.81, py: 378, mx: 73.7, my: 260 },
+      { label: 'BK-R1-2 ash-mite', id: 'ash-mite', wx: 70.8, wy: 420, px: 90.8, py: 380, mx: 70.8, my: 260 },
+      { label: 'BK-R1-2 fissure-husk', id: 'fissure-husk', wx: 78.0, wy: 420, px: 99.4, py: 372, mx: 78.0, my: 260 },
+      { label: 'BK-R1-2 slag-carapace', id: 'slag-carapace', wx: 85.3, wy: 420, px: 110.3, py: 364, mx: 85.3, my: 260 },
+    ];
+
+    for (let i = 0; i < exactRepros.length; i += 1) {
+      const c = exactRepros[i]!;
+      const spec = makeDataAsherSpec(c.id, 10);
+      const state = createArenaState(169260 + i);
+      const w = injectSpitter(state, c.wx, c.wy, { id: 1010 });
+      const p = injectSpitter(state, c.px, c.py, { id: 1011 });
+      const m = injectMoverFromSpec(state, spec, c.mx, c.my, { id: 1020 });
+      let minRatio = Number.POSITIVE_INFINITY;
+      let oobTotal = 0;
+      let nanTotal = 0;
+      for (let t = 1; t <= 700; t += 1) {
+        stepSim(state, CEASE_FIRE_INPUT);
+        const snap = checkBoundsAndMinRatio(state);
+        oobTotal += snap.oob;
+        nanTotal += snap.nan;
+        if (snap.minRatio < minRatio) minRatio = snap.minRatio;
+        if (m.y > c.wy + 40) break;
+      }
+      expect(nanTotal, `${c.label} NaN`).toBe(0);
+      expect(oobTotal, `${c.label} OOB`).toBe(0);
+      expect(minRatio, `${c.label} minRatio=${minRatio.toFixed(4)}`).toBeGreaterThanOrEqual(0.55);
+      expect(
+        m.y,
+        `${c.label}: stuck@(${m.x.toFixed(2)}, ${m.y.toFixed(2)}), Wx=${w.x.toFixed(2)}, Px=${p.x.toFixed(2)}`,
+      ).toBeGreaterThan(c.wy + 40);
+    }
+
+    // 5-archetype x 2-wall x [0.45..0.95]*sumR x upper-pinchIdx natural descent sweep
+    const deadlocks: string[] = [];
+    const severeOverlaps: string[] = [];
+    let cases = 0;
+    for (let si = 0; si < ALL_NON_BOSS_MOVER_SPECS.length; si += 1) {
+      const spec = ALL_NON_BOSS_MOVER_SPECS[si]!;
+      const sumR = spec.radius + SPITTER_SPEC.radius;
+      const uMin = sumR * ASHER_SEPARATION_RATIO;
+      for (const side of [-1, 1] as const) {
+        for (const gapR of [0.45, 0.72, 0.85, 0.95] as const) {
+          const wx =
+            side < 0
+              ? Math.max(ROAD_LEFT + SPITTER_SPEC.radius, ROAD_LEFT + spec.radius + gapR * sumR)
+              : Math.min(ROAD_RIGHT - SPITTER_SPEC.radius, ROAD_RIGHT - spec.radius - gapR * sumR);
+          for (const dyMul of [1.15, 1.65, 1.8] as const) {
+            const py = 420 - dyMul * uMin;
+            for (const dxMul of [0.6, 1.15, 1.45] as const) {
+              const px = wx - side * dxMul * uMin;
+              const ddx = px - wx;
+              const ddy = py - 420;
+              if (ddx * ddx + ddy * ddy < (SPITTER_SPEC.radius * 2 * 1.02) ** 2) continue;
+              cases += 1;
+              const state = createArenaState(169300 + cases);
+              injectSpitter(state, wx, 420, { id: 1010 });
+              injectSpitter(state, px, py, { id: 1011 });
+              const m = injectMoverFromSpec(state, spec, wx, 260, { id: 1020 });
+              let minRatio = Number.POSITIVE_INFINITY;
+              for (let t = 1; t <= 700; t += 1) {
+                stepSim(state, CEASE_FIRE_INPUT);
+                const snap = checkBoundsAndMinRatio(state);
+                if (snap.oob > 0 || snap.nan > 0) {
+                  deadlocks.push(`OOB/NaN ${spec.id} side=${side} gapR=${gapR} dy=${dyMul} dx=${dxMul}`);
+                  break;
+                }
+                if (snap.minRatio < minRatio) minRatio = snap.minRatio;
+                if (m.y > 460) break;
+              }
+              if (m.y <= 460) {
+                deadlocks.push(
+                  `${spec.id} side=${side} gapR=${gapR} dy=${dyMul} dx=${dxMul} stuck@(${m.x.toFixed(2)},${m.y.toFixed(2)})`,
+                );
+              }
+              if (minRatio < 0.55) {
+                severeOverlaps.push(`${spec.id} side=${side} gapR=${gapR} minRatio=${minRatio.toFixed(4)}`);
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(cases).toBeGreaterThanOrEqual(250);
+    expect(deadlocks, `BK-R1 sweep deadlocks (${deadlocks.length}/${cases}):\n${deadlocks.slice(0, 10).join('\n')}`).toEqual([]);
+    expect(severeOverlaps).toEqual([]);
+  });
+
   it('R169-1/2 determinism: twin-run & mid-battle JSON round-trip hash match + 98 CardModifiers contract', () => {
     expect(Object.keys(createDefaultCardModifiers()).length).toBe(98);
 
@@ -736,8 +843,8 @@ describe('Core Slice BK — R169-3 [P1]: resolveHeatFlareVentCoolAmountForEvent 
         ).toBe(0);
       }
 
-      // Unlocked hot-zone control: heatBeforeTick = 50 -> 50 - 12 = 38 > 35% (and 50 - 8 = 42 > 35%) MUST return rawVent!
-      const hotHeats = [50, 80] as const;
+      // Unlocked hot-zone control: heat strictly above cryoMaxPct + rawVent MUST return rawVent!
+      const hotHeats = [cryoMaxPct + bc.rawVent + 3, cryoMaxPct + bc.rawVent + 33] as const;
       for (let hi = 0; hi < hotHeats.length; hi += 1) {
         const h0 = hotHeats[hi]!;
         const resHot = runHeatFlareTickAndResolveCallout(

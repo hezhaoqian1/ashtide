@@ -17085,7 +17085,7 @@ function partPocketPinchedSpitters(
     const ar = mRScratch[mIdx]!;
     const ax = mXScratch[mIdx]!;
     const maxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.72;
-    const nearWallReach = (ar + statMaxR) * 1.75;
+    const nearWallReach = (ar + statMaxR) * 2.05;
     const nearLeftWall = ax - (roadLeft + ar) < nearWallReach;
     const nearRightWall = roadRight - ar - ax < nearWallReach;
     const nearWallCheck = nearLeftWall || nearRightWall;
@@ -17143,7 +17143,7 @@ function partPocketPinchedSpitters(
           if (nearWallCheck && -dy < uMin) {
             const ux = statXScratch[sIdx]!;
             const dx = ax - ux;
-            const wallGapThreshold = 0.725 * (ar + statR) - 1e-3;
+            const wallGapThreshold = uMin - 1e-3;
             if (nearLeftWall && dx < uMin && ux - (roadLeft + ar) < wallGapThreshold) {
               if (ux > wallHitLX || (ux === wallHitLX && sIdx < wallHitL)) {
                 wallHitLX = ux;
@@ -17256,10 +17256,11 @@ function partPocketPinchedSpitters(
       continue;
     }
     // R167-7 & R169-2: Near-wall staggered pocket — mover is blocked below by a single wall-side
-    // spitter wIdx (cannot pass between wIdx and that road boundary, across the full (0, 1.0)*uMin
-    // circle-cap band without letting an interior hitR/hitL shadow a valid wallHitL/wallHitR) AND
-    // pinched on its inward flank by an upper-staggered or lower-staggered separable spitter
-    // (-0.665 * uMin < dy < uMin * 0.68, synchronized with blockedByMember/pocketTopFloorY).
+    // spitter wIdx (cannot pass between wIdx and that road boundary, synchronized with
+    // precomputeStationaryClusters < uMin - 1e-3 across the full (0, 1.0)*uMin circle-cap band
+    // without letting an interior hitR/hitL shadow a valid wallHitL/wallHitR) AND pinched on its
+    // inward flank by an upper-staggered or lower-staggered separable spitter
+    // (-0.665 * uMin < dy < uMin, matching P's full circular repulsion envelope).
     // Shift the inward spitter away from the wall (-wallDir), respecting road bounds, Boss parting,
     // and other stationary spitters, so the pocketed mover cleanly escapes inward and clears wIdx.
     let wallWIdx = -1;
@@ -17267,14 +17268,16 @@ function partPocketPinchedSpitters(
     if (
       hitR >= 0 &&
       nearRightWall &&
-      roadRight - ar - statXScratch[hitR]! < 0.725 * (ar + statRScratch[hitR]!) - 1e-3
+      roadRight - ar - statXScratch[hitR]! <
+        (ar + statRScratch[hitR]!) * ASHER_SEPARATION_RATIO - 1e-3
     ) {
       wallWIdx = hitR;
       wallDir = 1;
     } else if (
       hitL >= 0 &&
       nearLeftWall &&
-      statXScratch[hitL]! - (roadLeft + ar) < 0.725 * (ar + statRScratch[hitL]!) - 1e-3
+      statXScratch[hitL]! - (roadLeft + ar) <
+        (ar + statRScratch[hitL]!) * ASHER_SEPARATION_RATIO - 1e-3
     ) {
       wallWIdx = hitL;
       wallDir = -1;
@@ -17290,13 +17293,15 @@ function partPocketPinchedSpitters(
     const wallWX = statXScratch[wallWIdx]!;
     const wallWR = statRScratch[wallWIdx]!;
     const sameWallGap = wallDir > 0 ? roadRight - ar - wallWX : wallWX - (roadLeft + ar);
-    if (sameWallGap >= 0.725 * (ar + wallWR) - 1e-3) {
+    if (sameWallGap >= (ar + wallWR) * ASHER_SEPARATION_RATIO - 1e-3) {
       continue;
     }
     const inwardDir = -wallDir;
-    const upperMaxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.68;
+    const preAY = movingPreYScratch[mIdx]!;
+    const minPinchRefY = preAY < ay ? preAY : ay;
+    const upperMaxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO;
     const lowerMaxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.665;
-    const uBMin = yBandIdx(ay - upperMaxDy - 1e-9);
+    const uBMin = yBandIdx(minPinchRefY - upperMaxDy - 1e-9);
     const uBMax = yBandIdx(ay + lowerMaxDy + 1e-9);
     let pinchIdx = -1;
     let pinchDistX = Infinity;
@@ -17304,9 +17309,11 @@ function partPocketPinchedSpitters(
       let sIdx = statYBandHead[b]!;
       while (sIdx !== -1) {
         if (sIdx !== wallWIdx) {
-          const dy = ay - statYScratch[sIdx]!;
+          const statY = statYScratch[sIdx]!;
+          const rawDy = ay - statY;
+          const dy = rawDy > 0 && preAY < ay ? Math.max(0, preAY - statY) : rawDy;
           const uMin = (ar + statRScratch[sIdx]!) * ASHER_SEPARATION_RATIO;
-          if (dy > -uMin * 0.665 && dy < uMin * 0.68) {
+          if (dy > -uMin * 0.665 && dy < uMin) {
             const inwardDx = (ax - statXScratch[sIdx]!) * wallDir;
             if (inwardDx >= 0) {
               const padU = uMin + 1;
