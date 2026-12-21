@@ -318,7 +318,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     coldBoreHotThreshold:
       coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : 48,
     coldBorePassiveCoolMult:
-      coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.92,
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.88,
     coldBoreColdShieldDamageMult:
       coldBore?.kind === 'cold_bore_burst' &&
       typeof coldBore.coldShieldDamageMultiplier === 'number' &&
@@ -326,6 +326,13 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       coldBore.coldShieldDamageMultiplier > 0
         ? Math.min(2, Math.max(1, coldBore.coldShieldDamageMultiplier))
         : 1.45,
+    coldBoreColdPierceBonus:
+      coldBore?.kind === 'cold_bore_burst'
+        ? typeof coldBore.coldPierceBonus === 'number' &&
+          Number.isFinite(coldBore.coldPierceBonus)
+          ? Math.min(1, Math.max(0, Math.floor(coldBore.coldPierceBonus))) || 0
+          : 0
+        : 1,
     aegisShieldCost:
       aegis?.kind === 'aegis_shield_discharge' ? aegis.shieldCostPerTrigger : 4,
     aegisMinMaxBarrier:
