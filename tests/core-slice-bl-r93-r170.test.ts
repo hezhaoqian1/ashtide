@@ -647,6 +647,100 @@ describe('Core Slice BL — R170-6 [P2]: Single heat-flaring attack crossing #22
     const sStormGov = runStormSpitter(true);
     expect(sStormGov.turret.heat).toBeCloseTo(startHeat + flareAmt, 3);
     expect(sStormGov.turret.inRedlineZone).toBe(true);
+
+    // (d) [BL R2 #1] #13 Aegis Plate blocking a heat-flaring attack MUST still apply its block heat refund
+    //     (aegisHeatRefundOnBlock) when curHeat=65 < 70 because Aegis nullified the incoming +15 flare!
+    const base13 = CARD_BY_ID['survival-ablative-plates']!;
+    const synAegis13: AnyUpgradeCardDef = {
+      ...base13,
+      id: 'syn-bl-r2-aegis-13',
+      name: 'Synthetic Aegis Block Refund',
+      ruleHook: {
+        ...base13.ruleHook,
+        effects: [
+          {
+            ...getEffect(base13, 'regenerating_aegis_plate'),
+            heatRefundOnBlock: 10,
+          },
+        ],
+      },
+    };
+    const poolAegis = [...FULL_POOL, synAegis13];
+    const sAegis = createArenaState(93504, 'ashlance', { coolRate: 0, heatPerShot: 0 }, poolAegis);
+    expect(applyUpgradeCard(sAegis, synAegis13.id, poolAegis)).toBe(true);
+    expect(applyUpgradeCard(sAegis, 'chassis-redline-governor', poolAegis)).toBe(true);
+    sAegis.turret.heat = startHeat; // 65 (< 70 Redline)
+    injectAsher(sAegis, {
+      archetype: 'spitter',
+      kind: 'scorch-hexer',
+      x: TURRET_X,
+      y: DEFENSE_LINE_Y - 220,
+      hp: 500,
+      maxHp: 500,
+      stopRange: 220,
+      rangedCooldownTicks: 1,
+      rangedAttackIntervalTicks: 120,
+      contactDamage: 12,
+      turretHeatOnHit: flareAmt, // +15 blocked by Aegis!
+    });
+    stepSim(sAegis, IDLE_INPUT);
+    expect(sAegis.cardMods.aegisReady).toBe(false);
+    expect(sAegis.turret.heat, '#13 Aegis block refund must NOT be blocked by the flare Aegis itself nullified').toBeCloseTo(
+      startHeat - 10,
+      3,
+    );
+
+    // (e) [BL R2 #4 & #5] Mid-cooldown Tier 0 -> Tier 3 upshift under #07+#21 in cold-bore obeys >= 0.85x floor,
+    //     and synthetic #21 with surgeHeatMultiplier=0.50 yields exact 0.85x (NOT 1.105x over-compensation)!
+    const sUpshift = createArenaState(93505, 'ashlance', {
+      damage: 100,
+      heatPerShot: 10,
+      fireRate: 1,
+      coolRate: 0,
+    });
+    expect(applyUpgradeCard(sUpshift, 'chassis-cold-bore-chamber', FULL_POOL)).toBe(true);
+    expect(applyUpgradeCard(sUpshift, 'chassis-gearshift-surge', FULL_POOL)).toBe(true);
+    sUpshift.turret.throttleTier = 0;
+    sUpshift.turret.heat = 0;
+    stepSim(sUpshift, { aimX: TURRET_X, aimY: roadDistToY(240), holdFire: true, throttleTier: 0 });
+    const heatAfterT0 = sUpshift.turret.heat;
+    stepSim(sUpshift, { aimX: TURRET_X, aimY: roadDistToY(240), holdFire: false, throttleTier: 3 });
+    const upshiftDelta = sUpshift.turret.heat - heatAfterT0;
+    const rawT0ToT3Delta =
+      10 * (getThrottleTierSpec(3).heatPerShotMult - getThrottleTierSpec(0).heatPerShotMult);
+    expect(upshiftDelta).toBeGreaterThanOrEqual(rawT0ToT3Delta * 0.85 - 0.15);
+
+    const sSynth50 = createArenaState(93506, 'ashlance', {
+      damage: 100,
+      heatPerShot: 10,
+      coolRate: 0,
+    });
+    expect(applyUpgradeCard(sSynth50, 'chassis-cold-bore-chamber', FULL_POOL)).toBe(true);
+    expect(applyUpgradeCard(sSynth50, 'chassis-gearshift-surge', FULL_POOL)).toBe(true);
+    sSynth50.expansionMods!.gearshiftSurgeHeatMult = 0.5;
+    sSynth50.turret.throttleTier = 2;
+    sSynth50.turret.heat = 0;
+    armGearshiftSurge(sSynth50, 0);
+    stepSim(sSynth50, { aimX: TURRET_X, aimY: roadDistToY(240), holdFire: true, throttleTier: 2 });
+    const t2Heat = 10 * getThrottleTierSpec(2).heatPerShotMult;
+    expect(sSynth50.turret.heat).toBeCloseTo(t2Heat * 0.85, 4);
+
+    // (f) [BL R2 #7] #23 at maxHeat=85 barely above cryoFloor (29.75018) never nudges heat upward via round4
+    const sNoBump = createArenaState(93507, 'ashlance', {
+      maxHeat: 85,
+      coolRate: 0,
+      heatPerShot: 0,
+    });
+    expect(applyUpgradeCard(sNoBump, 'chassis-quench-discharge', FULL_POOL)).toBe(true);
+    sNoBump.expansionMods!.hasCryoInversion = true;
+    sNoBump.turret.redlineMinRatio = CRYO_26_EFF.lowRedlineMinRatio;
+    sNoBump.turret.redlineMaxRatio = CRYO_26_EFF.lowRedlineMaxRatio;
+    sNoBump.expansionMods!.quenchMinHeatRatio = 0.2;
+    sNoBump.turret.throttleTier = 2;
+    sNoBump.turret.heat = 29.75018;
+    stepSim(sNoBump, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 0 });
+    expect(sNoBump.turret.heat).toBeLessThanOrEqual(29.75018);
+    expect(sNoBump.turret.heat).toBeGreaterThan(85 * CRYO_26_EFF.lowRedlineMaxRatio);
   });
 
   it('BL-4.2 preserves exact 98 CardModifiers keys & twin-run determinism across #22/#23/#26/#07+#21', () => {

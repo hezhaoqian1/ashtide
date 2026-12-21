@@ -18,6 +18,7 @@ import {
   isBossPendingPhase1ArrivalSync,
   isInRedlineZone,
   MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+  MIN_COLD_BORE_GEARSHIFT_HEAT_MULT,
   MIN_MOVING_ASHER_SPEED,
   REDLINE_MIN_RATIO,
   resolveColdBoreHeatFloor,
@@ -3642,7 +3643,7 @@ export function onThrottleChangeExpansion(
         const cryoFloor = resolveCryoInversionHeatFloor(state);
         turret.heat =
           cryoFloor > 0
-            ? Math.max(cryoFloor, round4(curHeat - ventedHeat))
+            ? Math.min(curHeat, Math.max(cryoFloor, round4(curHeat - ventedHeat)))
             : Math.max(0, round4(curHeat - ventedHeat));
       }
 
@@ -4117,6 +4118,34 @@ export function computeExpansionPassiveCoolMult(state: SimState, forContinuousFi
 }
 
 /**
+ * Returns true when #07 cold_bore_burst is actively empowering a shot at `heatRatio`
+ * (not overheated, `heatRatio * 100 <= coldThreshold + 1e-6`, and at least one positive
+ * cold-bore multiplier/shred effect is present). Shared SSOT across #21 shot/upshift heat
+ * flooring and #44 non-projectile fallback crit conversion.
+ */
+function isColdBoreActiveAtHeatRatio(state: SimState, heatRatio: number): boolean {
+  const cm = state.cardMods;
+  if (state.turret.overheated) {
+    return false;
+  }
+  const coldThreshold = sanitizeFinite(cm.coldBoreColdThreshold, 0, 0, 100);
+  if (!(coldThreshold > 0)) {
+    return false;
+  }
+  const shotHeatPct = clamp(heatRatio, 0, 1) * 100;
+  if (shotHeatPct > coldThreshold + 1e-6) {
+    return false;
+  }
+  const coldDmg = sanitizeFinite(cm.coldBoreColdDamageMult, 1, 0, 100);
+  const coldShield =
+    cm.coldBoreColdShieldDamageMult !== undefined
+      ? sanitizeFinite(cm.coldBoreColdShieldDamageMult, 1, 1, 1.6)
+      : 1;
+  const coldShred = clamp(sanitizeFinite(cm.coldBoreColdArmorShredBonus, 0, 0, 1), 0, 1);
+  return coldDmg > 1 || coldShield > 1 || coldShred > 0;
+}
+
+/**
  * Computes the combined #21 x #22 heat multiplier (clamped >= EXPANSION_HEAT_MULT_FLOOR)
  * for mid-cooldown throttle upshift heatUpgradeDelta.
  * Pure baseline runs (state.expansionMods === undefined) return 1.
@@ -4132,28 +4161,30 @@ export function computeExpansionUpshiftHeatMult(
 
   let mult = 1;
   let reduced = false;
+  const maxHeat = sanitizeFinite(
+    state.turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  const heatRatio =
+    maxHeat > 0 ? clamp(sanitizeFinite(state.turret.heat, 0, 0, maxHeat) / maxHeat, 0, 1) : 0;
 
   if (
     em.hasGearshiftSurge === true &&
     (gearshiftSurgeTriggered || em.gearshiftSurgeActive === true)
   ) {
-    mult *= sanitizeFinite(em.gearshiftSurgeHeatMult, 0.65, 0.05, 10);
+    const rawGearshiftHeatMult = sanitizeFinite(em.gearshiftSurgeHeatMult, 0.65, 0.05, 10);
+    // [R93-2] Enforce >= MIN_COLD_BORE_GEARSHIFT_HEAT_MULT on mid-cooldown upshift delta inside #07 cold-bore
+    const effGearshiftHeatMult = isColdBoreActiveAtHeatRatio(state, heatRatio)
+      ? Math.max(rawGearshiftHeatMult, MIN_COLD_BORE_GEARSHIFT_HEAT_MULT)
+      : rawGearshiftHeatMult;
+    mult *= effGearshiftHeatMult;
     reduced = true;
   }
 
   if (em.hasRedlineGovernor === true && !state.turret.overheated) {
-    const maxHeat = sanitizeFinite(
-      state.turret.spec.maxHeat,
-      DEFAULT_TURRET_SPEC.maxHeat,
-      0,
-      1_000_000,
-    );
     if (maxHeat > 0) {
-      const heatRatio = clamp(
-        sanitizeFinite(state.turret.heat, 0, 0, maxHeat) / maxHeat,
-        0,
-        1,
-      );
       const redlineMinRatio = clamp(
         sanitizeFinite(state.turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1),
         0,
@@ -4258,14 +4289,22 @@ export function computeExpansionShotMods(
       (spanTicks > 0 || shotsUsed < minShots);
 
     if (surgeApplies) {
-      const gearshiftHeatMult = sanitizeFinite(em.gearshiftSurgeHeatMult, 0.65, 0.05, 10);
+      const coldBoreActiveNow = isColdBoreActiveAtHeatRatio(state, heatRatioBeforeShot);
+      const rawGearshiftHeatMult = sanitizeFinite(em.gearshiftSurgeHeatMult, 0.65, 0.05, 10);
+      // [R93-2] Inside #07 cold-bore band, raise #21 surge heat floor to >= 0.85 BEFORE
+      // EXPANSION_HEAT_MULT_FLOOR clamping and suppress #21 bonus crit to 0.
+      const gearshiftHeatMult = coldBoreActiveNow
+        ? Math.max(rawGearshiftHeatMult, MIN_COLD_BORE_GEARSHIFT_HEAT_MULT)
+        : rawGearshiftHeatMult;
       out.heatMult *= gearshiftHeatMult;
       out.gearshiftSurgeHeatMult = gearshiftHeatMult;
       if (em.gearshiftSurgeOriginTier !== 4) {
         const gearshiftDmgMult = sanitizeFinite(em.gearshiftSurgeDamageMult, 1.12, 0.1, 10);
         out.gearshiftSurgeDamageMult = gearshiftDmgMult;
         out.directDamageMult *= gearshiftDmgMult;
-        const gearshiftCrit = sanitizeFinite(em.gearshiftBonusCritChance, 0.14, 0, 1);
+        const gearshiftCrit = coldBoreActiveNow
+          ? 0
+          : sanitizeFinite(em.gearshiftBonusCritChance, 0.14, 0, 1);
         out.gearshiftSurgeBonusCrit = gearshiftCrit;
         out.bonusCritChance += gearshiftCrit;
       }
@@ -7157,7 +7196,7 @@ export function onMainHitAsherExpansion(
           const minFloor = Math.max(coldFloorHeat, cryoFloor);
           state.turret.heat =
             minFloor > 0
-              ? Math.max(minFloor, round4(curHeat - allowedRefund))
+              ? Math.min(curHeat, Math.max(minFloor, round4(curHeat - allowedRefund)))
               : Math.max(0, round4(curHeat - allowedRefund));
           const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, 0.7, 0, 1), 0, 1);
           const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
@@ -9898,9 +9937,22 @@ function getCapacitorConvertedCritChance(state: SimState, targetDistRoad: number
   const em = state.expansionMods; const cm = state.cardMods;
   const maxStacks = Math.max(0, Math.trunc(sanitizeFinite(cm.offspringMaxStacksPerTide, 0, 0, 1_000)));
   const stacks = maxStacks > 0 ? Math.max(0, Math.trunc(sanitizeFinite(cm.offspringHarvestStacks, 0, 0, maxStacks))) : 0;
+  const maxHeatCap = sanitizeFinite(
+    state.turret.spec.maxHeat,
+    DEFAULT_TURRET_SPEC.maxHeat,
+    0,
+    1_000_000,
+  );
+  const curHeatRatioCap =
+    maxHeatCap > 0 ? clamp(sanitizeFinite(state.turret.heat, 0, 0, maxHeatCap) / maxHeatCap, 0, 1) : 0;
   const gearshift = proj !== undefined
     ? clamp(sanitizeFinite(proj.gearshiftBonusCrit, 0, 0, 1), 0, 1)
-    : (em?.hasGearshiftSurge === true && em.gearshiftSurgeActive === true && em.gearshiftSurgeOriginTier !== 4 ? clamp(sanitizeFinite(em.gearshiftBonusCritChance, 0, 0, 1), 0, 1) : 0);
+    : (em?.hasGearshiftSurge === true &&
+      em.gearshiftSurgeActive === true &&
+      em.gearshiftSurgeOriginTier !== 4 &&
+      !isColdBoreActiveAtHeatRatio(state, curHeatRatioCap)
+        ? clamp(sanitizeFinite(em.gearshiftBonusCritChance, 0, 0, 1), 0, 1)
+        : 0);
   const farThreshold = sanitizeFinite(cm.longRangeFarThreshold, 0, 0, 10_000);
   const farCrit = farThreshold > 0 && targetDistRoad > farThreshold ? clamp(sanitizeFinite(cm.longRangeFarCritBonus, 0, 0, 1), 0, 1) : 0;
   return clamp(

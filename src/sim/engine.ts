@@ -123,7 +123,6 @@ import {
   MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
   MIN_AIM_ANGLE,
   MIN_BOSS_ENTRANCE_SPEED,
-  MIN_COLD_BORE_GEARSHIFT_HEAT_MULT,
   MIN_MOVING_ASHER_SPEED,
   MIN_OVERHEAT_COOL_RATE,
   MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
@@ -8315,32 +8314,6 @@ function fireTurretVolley(
     10,
   );
   const gearshiftSurgeActiveOnShot = rawGearshiftSurgeDmgMult > 1 + 1e-6;
-  // [R93-2] Inside #07 cold-bore window, clamp #21 Gearshift Surge's bonus crit to 0 and
-  // raise its surge heat multiplier floor to >= 0.85 so #07+#21 cannot bypass joint caps or
-  // sustain indefinite zero-overheat cold hovering over optimal Redline.
-  if (coldBoreActiveOnShot) {
-    const rawGearshiftHeatMult = sanitizeFinite(
-      expansionShotModsScratch.gearshiftSurgeHeatMult ?? 1,
-      1,
-      0.05,
-      10,
-    );
-    if (rawGearshiftHeatMult < MIN_COLD_BORE_GEARSHIFT_HEAT_MULT) {
-      expansionShotModsScratch.heatMult *=
-        MIN_COLD_BORE_GEARSHIFT_HEAT_MULT / rawGearshiftHeatMult;
-    }
-    const rawGearshiftBonusCrit = clamp(
-      sanitizeFinite(expansionShotModsScratch.gearshiftSurgeBonusCrit ?? 0, 0, 0, 1),
-      0,
-      1,
-    );
-    if (rawGearshiftBonusCrit > 0) {
-      expansionShotModsScratch.bonusCritChance = Math.max(
-        0,
-        expansionShotModsScratch.bonusCritChance - rawGearshiftBonusCrit,
-      );
-    }
-  }
   const rawChargeReleaseDamageMult = getChargeReleaseDamageMult(state);
   const chargeReleaseDamageMult =
     Number.isFinite(rawChargeReleaseDamageMult) && rawChargeReleaseDamageMult > 1
@@ -24045,6 +24018,7 @@ function resolveEnemyAttackOnTurret(
   cardPoolOverride?: readonly AnyUpgradeCardDef[],
   suppressBreachCount = false,
   suppressUnshieldedMult = false,
+  incomingHeatOnHit = 0,
 ): {
   readonly blockedByAegis: boolean;
   readonly blockedByInvuln: boolean;
@@ -24147,6 +24121,19 @@ function resolveEnemyAttackOnTurret(
     resetAegisKillCutUsedTicks(cm);
   }
 
+  // [R170-6 & BL R2 #1] Only after clearing bulkhead-invuln & #13 Aegis Plate blocks
+  // (where Aegis nullifies this attack's heatOnHit), fold incomingHeatOnHit into
+  // pendingIncomingHeatInAsherStep so barrier-absorb / trench-baffle / #15 / #02 / #48 / #20
+  // cannot vent pre-flare to dodge #22 Redline.
+  const prevPendingIncomingHeat = pendingIncomingHeatInAsherStep;
+  const safeIncomingHeat =
+    deferKillVentInAsherStep && Number.isFinite(incomingHeatOnHit) && incomingHeatOnHit > 0
+      ? incomingHeatOnHit
+      : 0;
+  if (safeIncomingHeat > 0) {
+    pendingIncomingHeatInAsherStep = prevPendingIncomingHeat + safeIncomingHeat;
+  }
+  try {
   let remainingDmg = safeRawDamage;
   let prevBarrier = 0;
   let barrierAbsorbed = 0;
@@ -24285,6 +24272,9 @@ function resolveEnemyAttackOnTurret(
   out.unspentHeatRefund = unspentHeatRefund;
   out.emittedHitEvent = emittedHitEvent;
   return out;
+  } finally {
+    pendingIncomingHeatInAsherStep = prevPendingIncomingHeat;
+  }
 }
 
 // Zero-GC Y-band spatial bucket scratch buffers for dampClosingVacuumPullOverlap (AUD3-C3-01)
@@ -24673,7 +24663,7 @@ function stepAshersAndBreaches(
                 }
                 const evLenBeforeAttack = events.length;
                 anyDeadInAsherStep = true;
-                pendingIncomingHeatInAsherStep = pendingHeatOnHit + heatOnHit;
+                pendingIncomingHeatInAsherStep = pendingHeatOnHit;
                 const attackResult = resolveEnemyAttackOnTurret(
                   state,
                   asher,
@@ -24682,6 +24672,9 @@ function stepAshersAndBreaches(
                   events,
                   'spit',
                   cardPoolOverride,
+                  false,
+                  false,
+                  heatOnHit,
                 );
                 pendingIncomingHeatInAsherStep =
                   pendingHeatOnHit + (!attackResult.blockedByAegis && state.hp > 0 ? heatOnHit : 0);
@@ -24852,7 +24845,7 @@ function stepAshersAndBreaches(
             const hadBarrierBeforeBreach =
               sanitizeFinite(state.cardMods.ventBarrierHp, 0, 0, 1_000_000_000) > 0;
             anyDeadInAsherStep = true;
-            pendingIncomingHeatInAsherStep = pendingHeatOnHit + heatOnHit;
+            pendingIncomingHeatInAsherStep = pendingHeatOnHit;
             const attackResult = resolveEnemyAttackOnTurret(
               state,
               asher,
@@ -24861,6 +24854,9 @@ function stepAshersAndBreaches(
               events,
               isBoss ? 'melee' : 'breach',
               cardPoolOverride,
+              false,
+              false,
+              heatOnHit,
             );
             const attackBlockedByAegis = attackResult.blockedByAegis;
             const attackBlockedByInvuln = attackResult.blockedByInvuln;
