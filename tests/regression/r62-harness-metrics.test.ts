@@ -18726,36 +18726,61 @@ describe('[R110-5] Fail-closed guard for negative !validSamples bounds and non-p
     ];
 
     const evalNegSingle = evaluateMultiRunSpread([-5], 0.15) as unknown as Record<string, unknown>;
-    const negativeCases: readonly [string, Record<string, unknown>, string, boolean][] = [
-      ['eval-single-neg5', evalNegSingle, 'min=-5ms, median=-5ms, max=-5ms', false],
+    // [R111-4A] Producer evaluateMultiRunSpread([-5], 0.15) now flags highVarianceWarning=true on negative single sample
+    expect(evalNegSingle['highVarianceWarning']).toBe(true);
+    const negativeCases: readonly [
+      string,
+      Record<string, unknown>,
+      string,
+      boolean,
+      'true' | '<invalid>',
+    ][] = [
+      ['eval-single-neg5', evalNegSingle, 'min=-5ms, median=-5ms, max=-5ms', false, 'true'],
+      [
+        'unflagged-single-neg5',
+        { count: 1, min: -5, median: -5, max: -5, spreadRatio: 0, highVarianceWarning: false },
+        'min=-5ms, median=-5ms, max=-5ms',
+        false,
+        '<invalid>',
+      ],
       [
         'sparse-min-neg5',
         { count: 1, min: -5, spreadRatio: 0, highVarianceWarning: false },
         'min=-5ms',
         false,
+        '<invalid>',
       ],
       [
         'sparse-median-neg025',
         { count: 1, median: -0.25, spreadRatio: 0, highVarianceWarning: false },
         'median=-0.25ms',
         false,
+        '<invalid>',
       ],
       [
         'sparse-max-neg1',
         { count: 1, max: -1, spreadRatio: 0, highVarianceWarning: false },
         'max=-1ms',
         false,
+        '<invalid>',
       ],
       [
         'omitted-flags-neg5',
         { count: 1, min: -5, median: -5, max: -5, spreadRatio: 0 },
         'min=-5ms, median=-5ms, max=-5ms',
         true,
+        '<invalid>',
       ],
     ];
 
     for (const [slotName, summaryFlag, build] of slotSpecs) {
-      for (const [caseLabel, badEntry, expectedFields, omitFlags] of negativeCases) {
+      for (const [
+        caseLabel,
+        badEntry,
+        expectedFields,
+        omitFlags,
+        expectedSummaryFlag,
+      ] of negativeCases) {
         const res = build(badEntry, omitFlags);
         const warn = formatComparableHighVarianceWarning(res);
         expect(warn, `${slotName} / ${caseLabel} must emit warning`).not.toBeNull();
@@ -18765,8 +18790,8 @@ describe('[R110-5] Fail-closed guard for negative !validSamples bounds and non-p
         const summary = formatComparableMultiRunSpreadSummary(res);
         expect(
           summary,
-          `${slotName} / ${caseLabel} summary must mark ${summaryFlag}=<invalid>`,
-        ).toContain(`${summaryFlag}=<invalid>`);
+          `${slotName} / ${caseLabel} summary must mark ${summaryFlag}=${expectedSummaryFlag}`,
+        ).toContain(`${summaryFlag}=${expectedSummaryFlag}`);
         expect(
           summary,
           `${slotName} / ${caseLabel} summary must NOT print ${summaryFlag}=false`,

@@ -3982,7 +3982,7 @@ describe('Regression Guardian 12: R114-2 Browser-Harness defeat-frame Boss & dea
     return {
       schemaVersion: 1,
       timestampIso: '2026-12-20T21:00:00.000Z',
-      url: `http://127.0.0.1:16786/?playtest=1&seed=20261220&tide=${startTide}&turret=ashrain`,
+      url: `http://127.0.0.1:16786/?playtest=1&seed=${gameplay.requestedSeed}&tide=${startTide}&turret=ashrain`,
       mode: 'normal',
       policy: 'tactical',
       noHitstop: false,

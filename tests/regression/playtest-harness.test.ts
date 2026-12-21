@@ -478,10 +478,17 @@ function makeSampleRunReport(overrides?: {
       : gameplay.outcome === 'victory'
         ? 'victory'
         : 'combat';
+  const defaultUrlSeed =
+    typeof gameplay.requestedSeed === 'number' &&
+    Number.isInteger(gameplay.requestedSeed) &&
+    gameplay.requestedSeed >= 0 &&
+    gameplay.requestedSeed <= 0xffffffff
+      ? gameplay.requestedSeed
+      : 424242;
   return {
     schemaVersion: 1,
     timestampIso: '2026-11-30T00:00:00.000Z',
-    url: 'http://127.0.0.1:16786/?seed=424242',
+    url: `http://127.0.0.1:16786/?seed=${defaultUrlSeed}`,
     mode,
     policy,
     noHitstop: overrides?.noHitstop ?? false,
