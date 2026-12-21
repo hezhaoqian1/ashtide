@@ -80,9 +80,11 @@ import {
   type BrowserHarnessConfig,
 } from '../../tools/playtest/browser-harness.ts';
 import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
+import { resolveEffectiveReducedMotion } from '../../tools/playtest/runner.ts';
 import {
   computeHeapSummary,
   computePercentiles,
+  evaluateComparableMultiRunSpread,
   evaluateDifficultyGate,
   validateBossAndDeathContextIntegrity,
   validateCoreSingleRunProvenance,
@@ -5628,5 +5630,1035 @@ describe('Regression Guardian 12: R114-2 Browser-Harness defeat-frame Boss & dea
       expect(bossIssues).toEqual([]);
       expect(provenanceIssues).toEqual([]);
     }
+  });
+});
+
+describe('[R120-4] Browser harness accessibility.reducedMotion sticky latch & runner effective reducedMotion comparability', () => {
+  type R120TelemetrySnapshot = TelemetrySnapshot & {
+    readonly accessibility?:
+      | {
+          readonly shakeEnabled?: boolean;
+          readonly shakeIntensity?: number;
+          readonly flashEnabled?: boolean;
+          readonly flashIntensity?: number;
+          readonly reducedMotion?: unknown;
+        }
+      | null;
+  };
+
+  function makeR120TelemetrySnapshot(
+    overrides: Partial<R120TelemetrySnapshot> = {},
+  ): R120TelemetrySnapshot {
+    const ashers = overrides.ashers ?? [];
+    const base: R120TelemetrySnapshot = {
+      seed: 20261221,
+      tick: 100,
+      tide: 1,
+      devStartTide: null,
+      phase: 'combat',
+      hp: 100,
+      maxHp: 100,
+      activeDraftKind: null,
+      kills: 0,
+      hitstopMs: 0,
+      renderAlpha: 1,
+      audioMuted: true,
+      projectilesCount: 0,
+      damageNumbers: [],
+      pendingDamageNumbers: 0,
+      damageOverlaps: 0,
+      upgradeChoices: [],
+      appliedUpgrades: [],
+      turret: {
+        id: 'ashrain',
+        heat: 20,
+        maxHeat: 100,
+        overheated: false,
+        throttleTier: 1,
+        throttleLabel: '一档',
+        inRedlineZone: false,
+        redlineDamageBonus: 0,
+        shotsFired: 10,
+      },
+      horde: {
+        activeCount: ashers.length,
+        reserveCount: 0,
+        horizonPressure: 0.2,
+        swarmLodCount: 0,
+        eliteCount: 0,
+        lastKillClusterTier: null,
+        lastKillClusterCount: 0,
+        lastAggregatedHits: 0,
+        lastAggregatedSpawns: 0,
+      },
+      boss: {
+        warningActive: false,
+        barVisible: false,
+        displayName: '执潮者',
+        formIndex: 1,
+        formLabel: '一阶',
+        hpRatio: 1,
+        visualRadius: 36,
+        fullyInFrame: true,
+        scrapCount: 0,
+        deathFxActive: false,
+      },
+      ashers,
+      viewport: {
+        backingWidth: 540,
+        backingHeight: 960,
+        zoomX: 1,
+        zoomY: 1,
+        textResolution: 2,
+      },
+      meta: {
+        ash: 100,
+        totalAshEarned: 100,
+        selectedTurretId: 'ashrain',
+        unlockedTurretCount: 6,
+        unlockedCardCount: 6,
+        loadStatus: 'ok',
+        armoryOpen: false,
+        lastRunAshEarned: 100,
+        settlementOpen: false,
+        settlementRollMs: 0,
+        settlementRollComplete: false,
+      },
+    };
+    return { ...base, ...overrides };
+  }
+
+  function createR120HarnessSandbox(configOverrides: Partial<BrowserHarnessConfig> = {}) {
+    const turretId = configOverrides.turretId ?? 'ashrain';
+    const metaSeed = buildPlaytestMetaStoragePayload(turretId);
+    const script = buildBrowserHarnessScript({
+      mode: configOverrides.mode ?? 'normal',
+      turretId,
+      policy: configOverrides.policy ?? 'tactical',
+      maxFrames: configOverrides.maxFrames ?? 10,
+      warmupFrames: configOverrides.warmupFrames ?? 0,
+      ticksPerFrame: configOverrides.ticksPerFrame ?? 1,
+      screenshotsEnabled: configOverrides.screenshotsEnabled ?? false,
+      mobile: configOverrides.mobile === true,
+      metaSeed,
+    });
+
+    let wallMs = 500;
+    let currentTelemetry: R120TelemetrySnapshot = makeR120TelemetrySnapshot();
+    const notifications: Array<Record<string, unknown>> = [];
+    const nativeRafQueue = new Map<number, () => void>();
+    let nextNativeRafId = 1;
+
+    class FakeMouseEvent {
+      public readonly type: string;
+      public readonly button: number;
+      public readonly buttons: number;
+      public constructor(type: string, init?: { button?: number; buttons?: number }) {
+        this.type = type;
+        this.button = init?.button ?? 0;
+        this.buttons = init?.buttons ?? 0;
+      }
+    }
+    class FakeKeyboardEvent {
+      public readonly type: string;
+      public readonly key: string;
+      public readonly code: string;
+      public constructor(type: string, init?: { key?: string; code?: string }) {
+        this.type = type;
+        this.key = init?.key ?? '';
+        this.code = init?.code ?? '';
+      }
+    }
+    class FakeHTMLCanvasElement {
+      public isConnected = true;
+      public parentElement: { readonly id: string } | null = { id: 'app' };
+      public getContext(type: string): unknown {
+        if (type === 'webgl2' || type === 'webgl') {
+          return {
+            VENDOR: 0x1f00,
+            RENDERER: 0x1f01,
+            getExtension: () => null,
+            getParameter: () => 'R120GL',
+          };
+        }
+        return null;
+      }
+      public getBoundingClientRect(): { left: number; top: number; width: number; height: number } {
+        return { left: 100, top: 0, width: 540, height: 960 };
+      }
+      public dispatchEvent(): boolean {
+        return true;
+      }
+    }
+    class FakePerformanceObserver {
+      public observe(): void {
+        // no-op
+      }
+      public takeRecords(): readonly unknown[] {
+        return [];
+      }
+    }
+    class FakeResizeObserver {
+      public observe(): void {
+        // no-op
+      }
+      public disconnect(): void {
+        // no-op
+      }
+    }
+
+    const canvas = new FakeHTMLCanvasElement();
+    const storage = createMemoryStorage();
+    interface R120Window {
+      location: { protocol: string };
+      localStorage: StorageLike;
+      crossOriginIsolated: boolean;
+      performance: { now: () => number; memory: { usedJSHeapSize: number } };
+      requestAnimationFrame: (cb: (now: number) => void) => number;
+      cancelAnimationFrame: (id: number) => void;
+      addEventListener: () => void;
+      dispatchEvent: () => boolean;
+      __playtestNotify: (raw: string) => void;
+      __ashtideTelemetry?: () => R120TelemetrySnapshot;
+      __playtestResume?: () => void;
+      __playtestGetResult?: () => HarnessResultPayload;
+    }
+
+    const fakeWindow: R120Window = {
+      location: { protocol: 'http:' },
+      localStorage: storage,
+      crossOriginIsolated: true,
+      performance: {
+        now: () => {
+          wallMs += 0.005;
+          return wallMs;
+        },
+        memory: { usedJSHeapSize: 40 * 1024 * 1024 },
+      },
+      requestAnimationFrame: (cb: (now: number) => void): number => {
+        const id = nextNativeRafId;
+        nextNativeRafId += 1;
+        nativeRafQueue.set(id, () => cb(wallMs));
+        return id;
+      },
+      cancelAnimationFrame: (id: number): void => {
+        nativeRafQueue.delete(id);
+      },
+      addEventListener: (): void => {
+        // no-op
+      },
+      dispatchEvent: (): boolean => true,
+      __playtestNotify: (raw: string): void => {
+        notifications.push(JSON.parse(raw) as Record<string, unknown>);
+      },
+    };
+
+    const fakeDocument = {
+      querySelector: (sel: string): FakeHTMLCanvasElement | null =>
+        sel === '#app canvas' || sel === 'canvas' ? canvas : null,
+      dispatchEvent: (): boolean => true,
+    };
+
+    const runner = new Function(
+      'window',
+      'document',
+      'HTMLCanvasElement',
+      'MouseEvent',
+      'KeyboardEvent',
+      'PerformanceObserver',
+      'ResizeObserver',
+      script,
+    ) as (
+      w: R120Window,
+      d: typeof fakeDocument,
+      h: typeof FakeHTMLCanvasElement,
+      m: typeof FakeMouseEvent,
+      k: typeof FakeKeyboardEvent,
+      p: typeof FakePerformanceObserver,
+      r: typeof FakeResizeObserver,
+    ) => void;
+    runner(
+      fakeWindow,
+      fakeDocument,
+      FakeHTMLCanvasElement,
+      FakeMouseEvent,
+      FakeKeyboardEvent,
+      FakePerformanceObserver,
+      FakeResizeObserver,
+    );
+    canvas.getContext('webgl2');
+    fakeWindow.__ashtideTelemetry = (): R120TelemetrySnapshot => currentTelemetry;
+
+    return {
+      notifications,
+      setTelemetry: (next: R120TelemetrySnapshot): void => {
+        currentTelemetry = next;
+      },
+      setTelemetryGetter: (getter: () => R120TelemetrySnapshot): void => {
+        fakeWindow.__ashtideTelemetry = getter;
+      },
+      advanceWallMs: (deltaMs: number): void => {
+        wallMs += deltaMs;
+      },
+      registerGameRaf: (cb: (ts: number) => void): number =>
+        fakeWindow.requestAnimationFrame(cb),
+      pumpOneNativeRaf: (): boolean => {
+        const first = nativeRafQueue.entries().next();
+        if (first.done) return false;
+        const [id, cb] = first.value;
+        nativeRafQueue.delete(id);
+        wallMs += 16.67;
+        cb();
+        return true;
+      },
+      resumeFromPause: (): void => {
+        fakeWindow.__playtestResume?.();
+      },
+      getResult: (): HarnessResultPayload => {
+        if (!fakeWindow.__playtestGetResult) {
+          throw new Error('Harness __playtestGetResult not mounted');
+        }
+        return fakeWindow.__playtestGetResult();
+      },
+    };
+  }
+
+  function driveR120Sandbox(
+    makeFrame: (step: number) => R120TelemetrySnapshot,
+    configOverrides: Partial<BrowserHarnessConfig> = {},
+    maxPumps = 40,
+  ): HarnessResultPayload {
+    const box = createR120HarnessSandbox(configOverrides);
+    let step = 0;
+    box.setTelemetry(makeFrame(0));
+    const loop = (): void => {
+      step += 1;
+      box.advanceWallMs(2);
+      box.setTelemetry(makeFrame(step));
+      box.registerGameRaf(loop);
+    };
+    box.registerGameRaf(loop);
+    let cursor = 0;
+    for (let i = 0; i < maxPumps; i += 1) {
+      if (!box.pumpOneNativeRaf()) break;
+      while (cursor < box.notifications.length) {
+        const n = box.notifications[cursor]!;
+        cursor += 1;
+        if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+          box.resumeFromPause();
+        }
+      }
+      if (box.notifications.some((n) => n['type'] === 'done')) break;
+    }
+    return box.getResult();
+  }
+
+  function buildR120ComparableReport(
+    res: HarnessResultPayload,
+    probeReducedMotion: boolean | undefined,
+  ): PlaytestRunReport {
+    const effectiveReducedMotion = resolveEffectiveReducedMotion(
+      probeReducedMotion,
+      res.observedReducedMotion,
+    );
+    const rafDtStats = computePercentiles(res.rafDtMs);
+    const frameWorkStats = computePercentiles(res.frameWorkMs);
+    const combatRafStats = computePercentiles(res.combatRafDtMs);
+    const combatFrameWorkStats = computePercentiles(res.combatFrameWorkMs);
+    const simActiveCombatFrameWorkStats = computePercentiles(res.simActiveCombatFrameWorkMs);
+    const wallDurationMs = Math.max(1, Number(res.wallDurationMs.toFixed(2)));
+    const combatWallDurationMs = Math.max(1, Number(res.combatWallDurationMs.toFixed(2)));
+    const effectiveFps = Number(((res.measuredFrames * 1000) / wallDurationMs).toFixed(2));
+    const combatEffectiveFps =
+      combatRafStats.count > 0 && combatRafStats.avg > 0
+        ? Number((1000 / combatRafStats.avg).toFixed(2))
+        : Number(((res.combatFrames * 1000) / combatWallDurationMs).toFixed(2));
+    const perfByTide: Record<
+      string,
+      {
+        readonly combatFrames: number;
+        readonly frameWorkMs: ReturnType<typeof computePercentiles>;
+        readonly simActiveCombatFrames: number;
+        readonly simActiveFrameWorkMs: ReturnType<typeof computePercentiles>;
+        readonly peakConcurrent: number;
+      }
+    > = {};
+    for (const [k, vals] of Object.entries(res.combatFrameWorkByTide)) {
+      const activeVals = res.simActiveCombatFrameWorkByTide[k] ?? [];
+      perfByTide[k] = {
+        combatFrames: vals.length,
+        frameWorkMs: computePercentiles(vals),
+        simActiveCombatFrames: activeVals.length,
+        simActiveFrameWorkMs: computePercentiles(activeVals),
+        peakConcurrent: res.peakConcurrentByTide[k] ?? 0,
+      };
+    }
+    const cdpHeapTimeline = [
+      { frame: res.warmupFrames, tide: 1, usedMb: 40 },
+      { frame: res.renderedFrames, tide: Math.max(1, res.finalTide), usedMb: 40 },
+    ];
+    const hasPerfHeap = res.heapTimeline.length > 0 && res.heapSamplesMb.length > 0;
+    const perfHeapSummary = computeHeapSummary(res.heapTimeline);
+    const cdpHeapSummary = computeHeapSummary(cdpHeapTimeline);
+    const gameplay: PlaytestRunReport['gameplay'] = {
+      outcome: res.outcome,
+      turretId: 'ashrain',
+      simTurretId: res.simTurretId ?? 'ashrain',
+      policy: 'tactical',
+      requestedSeed: res.reportedSeed ?? 20261221,
+      seed: res.reportedSeed ?? 20261221,
+      requestedStartTide: null,
+      startTide: null,
+      finalTide: res.finalTide,
+      finalTick: res.finalTick,
+      renderedFrames: res.renderedFrames,
+      warmupFrames: res.warmupFrames,
+      measuredFrames: res.measuredFrames,
+      kills: res.kills,
+      finalHp: res.finalHp,
+      maxHp: res.maxHp,
+      lastRunAshEarned: res.lastRunAshEarned,
+      overheatCount: res.overheatCount,
+      throttleDownCount: res.throttleDownCount,
+      throttleUpCount: res.throttleUpCount,
+      observedThrottleChanges: res.observedThrottleChanges,
+      combatFrames: res.combatFrames,
+      redlineFrames: res.redlineFrames,
+      redlineFrameRatio:
+        res.combatFrames > 0 ? Number((res.redlineFrames / res.combatFrames).toFixed(4)) : 0,
+      overheatedFrames: res.overheatedFrames,
+      overheatedFrameRatio:
+        res.combatFrames > 0 ? Number((res.overheatedFrames / res.combatFrames).toFixed(4)) : 0,
+      throttleTierFrames: res.throttleTierFrames,
+      upgradesPickedCount: res.upgradesPicked.length,
+      upgradesPicked: res.upgradesPicked,
+      appliedUpgrades: res.appliedUpgrades,
+      preAppliedUpgrades: res.preAppliedUpgrades,
+      seenAshlingKinds: res.seenAshlingKinds,
+      offeredCardIds: res.offeredCardIds,
+      unrecognizedAshlingKinds: res.unrecognizedAshlingKinds,
+      unrecognizedOfferedCardIds: res.unrecognizedOfferedCardIds,
+      peakConcurrentByTide: res.peakConcurrentByTide,
+      tideTimeline: res.tideTimeline,
+      bossEncountered: res.bossEncountered,
+      bossDisplayName: res.bossDisplayName,
+      bossEncounters: res.bossEncounters,
+      deathContext: res.deathContext,
+      damageOverlapsPeak: res.damageOverlapsPeak,
+      consoleErrorCount: 0,
+      metaLoadStatus: res.metaLoadStatus,
+      selectedTurretConfirmed: res.selectedTurretConfirmed,
+      unlockedCardCount: res.unlockedCardCount,
+    };
+    return {
+      schemaVersion: 1,
+      timestampIso: '2026-12-21T04:00:00.000Z',
+      url: 'http://127.0.0.1:16786/?playtest=1&seed=20261221&turret=ashrain',
+      mode: 'normal',
+      policy: 'tactical',
+      noHitstop: false,
+      ticksPerFrame: 1,
+      environment: {
+        gitCommit: '5d09af7c00000000000000000000000000000000',
+        gitDirty: false,
+        gameTreeHash: '5d09af7c00000000000000000000000000000000',
+        gameDirty: false,
+        qaHarnessTreeHash: '5d09af7c00000000000000000000000000000000',
+        qaHarnessDirty: false,
+        phaserMode: 'slim',
+        phaserSlimHash: '0123456789abcdef',
+        viteReusePath: 'preexisting',
+        unlockAllCards: false,
+        startTide: null,
+        screenshotsEnabled: false,
+        pace: 'uncapped',
+        policy: 'tactical',
+        policyVersion: 'test',
+        chromeFlags: ['--headless=new'],
+        chromeVersion: 'Chrome/131.0.0.0',
+        rendererType: res.rendererType,
+        webglVendor: res.webglVendor,
+        webglRenderer: res.webglRenderer,
+        viewport: {
+          width: 540,
+          height: 960,
+          dpr: 1,
+          mobile: false,
+          backingWidth: res.viewportBackingWidth,
+          backingHeight: res.viewportBackingHeight,
+          textResolution: res.textResolution,
+        },
+        crossOriginIsolated: res.crossOriginIsolated,
+        timerResolutionMs: res.timerResolutionMs,
+        ...(effectiveReducedMotion !== undefined ? { reducedMotion: effectiveReducedMotion } : {}),
+        mobileUserAgent: null,
+        nodeVersion: process.version,
+        platform: process.platform,
+      },
+      gameplay,
+      difficultyGate: evaluateDifficultyGate(gameplay, 'normal'),
+      performance: {
+        wallDurationMs,
+        combatWallDurationMs,
+        screenshotPauseMs: res.screenshotPauseMs,
+        warmupFrames: res.warmupFrames,
+        measuredFrames: res.measuredFrames,
+        hitstopFrozenFrames: res.hitstopFrozenFrames,
+        hitstopFrozenFrameRatio: 0,
+        effectiveFps,
+        combatEffectiveFps,
+        rafDtMs: rafDtStats,
+        frameWorkMs: frameWorkStats,
+        combatRafDtMs: combatRafStats,
+        combatFrameWorkMs: combatFrameWorkStats,
+        simActiveCombatFrameWorkMs: simActiveCombatFrameWorkStats,
+        perfByTide,
+        longTaskCount: 0,
+        maxLongTaskMs: 0,
+        bootLongTaskCount: 0,
+        bootMaxLongTaskMs: 0,
+        combatLongTaskCount: 0,
+        combatMaxLongTaskMs: 0,
+        combatLongTasks: [],
+        heapSamplesMb: res.heapSamplesMb,
+        heapTimeline: res.heapTimeline,
+        heapPeakMb: hasPerfHeap ? perfHeapSummary.peakMb : cdpHeapSummary.peakMb,
+        cdpJsHeapUsedMb: 40,
+        cdpJsHeapTotalMb: 60,
+        cdpPostGcStartMb: 40,
+        cdpPostGcStartFrame: res.warmupFrames,
+        cdpPostGcEndMb: 40,
+        cdpPostGcEndFrame: res.renderedFrames,
+        cdpRetainedDeltaMb: 0,
+        cdpHeapTimeline,
+        heapSummarySource: hasPerfHeap ? 'performance_memory' : 'cdp_timeline',
+        heapSummary: hasPerfHeap ? perfHeapSummary : cdpHeapSummary,
+        cdpHeapSummary,
+      },
+      screenshots: [],
+      consoleErrors: [],
+    };
+  }
+
+  it('records sticky observedReducedMotion across measured frames, transient mid-run flips, frame-0/early-defeat, warmup isolation, and legacy telemetry', () => {
+    // (a) 100% accessibility.reducedMotion === true during measured frames
+    {
+      const res = driveR120Sandbox(
+        (step) =>
+          makeR120TelemetrySnapshot({
+            tick: 100 + step,
+            accessibility: {
+              shakeEnabled: true,
+              shakeIntensity: 1,
+              flashEnabled: true,
+              flashIntensity: 1,
+              reducedMotion: true,
+            },
+          }),
+        { mode: 'normal', maxFrames: 6, warmupFrames: 0 },
+      );
+      expect(res.measuredFrames).toBe(6);
+      expect(res.observedReducedMotion).toBe(true);
+    }
+
+    // (b) Mid-run transient flip (reducedMotion: true on measured frame 3, reverting to false before run ends)
+    {
+      const res = driveR120Sandbox(
+        (step) =>
+          makeR120TelemetrySnapshot({
+            tick: 100 + step,
+            accessibility: {
+              shakeEnabled: true,
+              shakeIntensity: 1,
+              flashEnabled: true,
+              flashIntensity: 1,
+              reducedMotion: step === 3,
+            },
+          }),
+        { mode: 'normal', maxFrames: 6, warmupFrames: 0 },
+      );
+      expect(res.measuredFrames).toBe(6);
+      expect(res.observedReducedMotion).toBe(true);
+    }
+
+    // (c) Normal full-FX run (accessibility.reducedMotion === false across all measured frames)
+    {
+      const res = driveR120Sandbox(
+        (step) =>
+          makeR120TelemetrySnapshot({
+            tick: 100 + step,
+            accessibility: {
+              shakeEnabled: true,
+              shakeIntensity: 1,
+              flashEnabled: true,
+              flashIntensity: 1,
+              reducedMotion: false,
+            },
+          }),
+        { mode: 'normal', maxFrames: 6, warmupFrames: 0 },
+      );
+      expect(res.measuredFrames).toBe(6);
+      expect(res.observedReducedMotion).toBe(false);
+    }
+
+    // (d) Legacy telemetry lacking accessibility + malformed accessibility payloads -> null
+    {
+      const legacyRes = driveR120Sandbox(
+        (step) => makeR120TelemetrySnapshot({ tick: 100 + step }),
+        { mode: 'normal', maxFrames: 5, warmupFrames: 0 },
+      );
+      expect(legacyRes.measuredFrames).toBe(5);
+      expect(legacyRes.observedReducedMotion).toBeNull();
+
+      const nullA11yRes = driveR120Sandbox(
+        (step) => makeR120TelemetrySnapshot({ tick: 100 + step, accessibility: null }),
+        { mode: 'normal', maxFrames: 4, warmupFrames: 0 },
+      );
+      expect(nullA11yRes.observedReducedMotion).toBeNull();
+
+      const nonBoolRes = driveR120Sandbox(
+        (step) =>
+          makeR120TelemetrySnapshot({
+            tick: 100 + step,
+            accessibility: { reducedMotion: 'true' },
+          }),
+        { mode: 'normal', maxFrames: 4, warmupFrames: 0 },
+      );
+      expect(nonBoolRes.observedReducedMotion).toBeNull();
+    }
+
+    // (e) Frame-0 / early-defeat (measuredFrames === 0), stress warmup isolation, & post-end settlement freeze
+    {
+      // Frame-0 __playtestGetResult() before any frame pumps
+      const box = createR120HarnessSandbox({ mode: 'normal', maxFrames: 5, warmupFrames: 0 });
+      box.setTelemetry(
+        makeR120TelemetrySnapshot({
+          tick: 0,
+          accessibility: { reducedMotion: true },
+        }),
+      );
+      const frame0Res = box.getResult();
+      expect(frame0Res.measuredFrames).toBe(0);
+      expect(frame0Res.observedReducedMotion).toBe(true);
+
+      // Early frame-1 defeat (measuredFrames === 0)
+      const earlyDefeatRes = driveR120Sandbox(
+        (step) =>
+          makeR120TelemetrySnapshot({
+            tick: 10 + step,
+            phase: step >= 1 ? 'defeat' : 'combat',
+            hp: step >= 1 ? 0 : 10,
+            accessibility: { reducedMotion: true },
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: step >= 1,
+              settlementRollMs: step >= 3 ? 900 : 0,
+              settlementRollComplete: step >= 3,
+            },
+          }),
+        { mode: 'normal', maxFrames: 10, warmupFrames: 0 },
+      );
+      expect(earlyDefeatRes.outcome).toBe('defeat');
+      expect(earlyDefeatRes.measuredFrames).toBe(0);
+      expect(earlyDefeatRes.observedReducedMotion).toBe(true);
+
+      // Stress warmup isolation: warmup-only true does not poison full-FX measured frames
+      const warmupIsolatedRes = driveR120Sandbox(
+        (step) =>
+          makeR120TelemetrySnapshot({
+            tick: 100 + step,
+            accessibility: { reducedMotion: step <= 3 },
+          }),
+        { mode: 'stress', maxFrames: 5, warmupFrames: 3 },
+      );
+      expect(warmupIsolatedRes.warmupFrames).toBe(3);
+      expect(warmupIsolatedRes.measuredFrames).toBe(5);
+      expect(warmupIsolatedRes.observedReducedMotion).toBe(false);
+
+      // Stress measured-frame transient flip: warmup false, measured frame 5 true, later false -> true
+      const stressFlipRes = driveR120Sandbox(
+        (step) =>
+          makeR120TelemetrySnapshot({
+            tick: 100 + step,
+            accessibility: { reducedMotion: step === 5 },
+          }),
+        { mode: 'stress', maxFrames: 5, warmupFrames: 3 },
+      );
+      expect(stressFlipRes.measuredFrames).toBe(5);
+      expect(stressFlipRes.observedReducedMotion).toBe(true);
+
+      // Post-end settlement linger frame (wasInEndPhase === true) cannot poison full-FX measured combat
+      const settlementFreezeRes = driveR120Sandbox(
+        (step) => {
+          const isDefeat = step >= 3;
+          const isSettlementLinger = step >= 4;
+          return makeR120TelemetrySnapshot({
+            tick: 200 + step,
+            phase: isDefeat ? 'defeat' : 'combat',
+            hp: isDefeat ? 0 : 50,
+            accessibility: { reducedMotion: isSettlementLinger },
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: isDefeat,
+              settlementRollMs: step >= 5 ? 900 : 0,
+              settlementRollComplete: step >= 5,
+            },
+          });
+        },
+        { mode: 'normal', maxFrames: 20, warmupFrames: 0 },
+      );
+      expect(settlementFreezeRes.outcome).toBe('defeat');
+      expect(settlementFreezeRes.measuredFrames).toBe(2);
+      expect(settlementFreezeRes.observedReducedMotion).toBe(false);
+
+      // Final end-phase entry frame flip: frames 1..9 full-FX (false), flips to true on defeat entry frame 10
+      const defeatEntryFlipRes = driveR120Sandbox(
+        (step) => {
+          const isDefeat = step >= 10;
+          return makeR120TelemetrySnapshot({
+            tick: 300 + step,
+            phase: isDefeat ? 'defeat' : 'combat',
+            hp: isDefeat ? 0 : 40,
+            accessibility: { reducedMotion: step === 10 },
+            meta: {
+              ash: 100,
+              totalAshEarned: 100,
+              selectedTurretId: 'ashrain',
+              unlockedTurretCount: 6,
+              unlockedCardCount: 6,
+              loadStatus: 'ok',
+              armoryOpen: false,
+              lastRunAshEarned: 100,
+              settlementOpen: isDefeat,
+              settlementRollMs: step >= 12 ? 900 : 0,
+              settlementRollComplete: step >= 12,
+            },
+          });
+        },
+        { mode: 'normal', maxFrames: 20, warmupFrames: 0 },
+      );
+      expect(defeatEntryFlipRes.outcome).toBe('defeat');
+      expect(defeatEntryFlipRes.measuredFrames).toBe(9);
+      expect(defeatEntryFlipRes.observedReducedMotion).toBe(true);
+    }
+  });
+
+  it('guards readReducedMotionFromTelemetry against prototype pollution, array payloads, throwing getters, and keeps frame-0/warmup __playtestGetResult reads pure', () => {
+    // (a) Object.prototype pollution + array payload + throwing getters on accessibility/reducedMotion -> null
+    {
+      let protoA11yRes: HarnessResultPayload;
+      try {
+        Object.defineProperty(Object.prototype, 'accessibility', {
+          value: { reducedMotion: true },
+          configurable: true,
+          writable: true,
+          enumerable: true,
+        });
+        protoA11yRes = driveR120Sandbox(
+          (step) => makeR120TelemetrySnapshot({ tick: 100 + step }),
+          { mode: 'normal', maxFrames: 4, warmupFrames: 0 },
+        );
+      } finally {
+        Reflect.deleteProperty(Object.prototype, 'accessibility');
+      }
+      expect(protoA11yRes.measuredFrames).toBe(4);
+      expect(protoA11yRes.observedReducedMotion).toBeNull();
+
+      let protoRmRes: HarnessResultPayload;
+      try {
+        Object.defineProperty(Object.prototype, 'reducedMotion', {
+          value: true,
+          configurable: true,
+          writable: true,
+          enumerable: true,
+        });
+        protoRmRes = driveR120Sandbox(
+          (step) => makeR120TelemetrySnapshot({ tick: 100 + step, accessibility: {} }),
+          { mode: 'normal', maxFrames: 4, warmupFrames: 0 },
+        );
+      } finally {
+        Reflect.deleteProperty(Object.prototype, 'reducedMotion');
+      }
+      expect(protoRmRes.measuredFrames).toBe(4);
+      expect(protoRmRes.observedReducedMotion).toBeNull();
+
+      let protoBothRes: HarnessResultPayload;
+      try {
+        Object.defineProperty(Object.prototype, 'accessibility', {
+          value: { reducedMotion: true },
+          configurable: true,
+          writable: true,
+          enumerable: true,
+        });
+        Object.defineProperty(Object.prototype, 'reducedMotion', {
+          value: true,
+          configurable: true,
+          writable: true,
+          enumerable: true,
+        });
+        protoBothRes = driveR120Sandbox(
+          (step) => makeR120TelemetrySnapshot({ tick: 100 + step }),
+          { mode: 'normal', maxFrames: 3, warmupFrames: 0 },
+        );
+      } finally {
+        Reflect.deleteProperty(Object.prototype, 'accessibility');
+        Reflect.deleteProperty(Object.prototype, 'reducedMotion');
+      }
+      expect(protoBothRes.measuredFrames).toBe(3);
+      expect(protoBothRes.observedReducedMotion).toBeNull();
+
+      // Array telemetry payload at frame 0 with own accessibility.reducedMotion=true -> null
+      const arrayTelemetryBox = createR120HarnessSandbox({
+        mode: 'normal',
+        maxFrames: 4,
+        warmupFrames: 0,
+      });
+      const arrayPayload = Object.assign([], { accessibility: { reducedMotion: true } });
+      arrayTelemetryBox.setTelemetryGetter(
+        () => arrayPayload as unknown as R120TelemetrySnapshot,
+      );
+      expect(arrayTelemetryBox.getResult().observedReducedMotion).toBeNull();
+
+      // Throwing own getter on telemetry.accessibility -> null without throwing
+      const throwingA11yRes = driveR120Sandbox(
+        (step) => {
+          const snap = makeR120TelemetrySnapshot({ tick: 100 + step });
+          Object.defineProperty(snap, 'accessibility', {
+            enumerable: true,
+            configurable: true,
+            get(): never {
+              throw new Error('accessibility getter failure');
+            },
+          });
+          return snap;
+        },
+        { mode: 'normal', maxFrames: 4, warmupFrames: 0 },
+      );
+      expect(throwingA11yRes.measuredFrames).toBe(4);
+      expect(throwingA11yRes.observedReducedMotion).toBeNull();
+
+      // Throwing own getter on telemetry.accessibility.reducedMotion -> null without throwing
+      const throwingRmRes = driveR120Sandbox(
+        (step) => {
+          const a11y: { readonly reducedMotion?: unknown } = {};
+          Object.defineProperty(a11y, 'reducedMotion', {
+            enumerable: true,
+            configurable: true,
+            get(): never {
+              throw new Error('reducedMotion getter failure');
+            },
+          });
+          return makeR120TelemetrySnapshot({ tick: 100 + step, accessibility: a11y });
+        },
+        { mode: 'normal', maxFrames: 4, warmupFrames: 0 },
+      );
+      expect(throwingRmRes.measuredFrames).toBe(4);
+      expect(throwingRmRes.observedReducedMotion).toBeNull();
+    }
+
+    // (b) Pure frame-0 & warmup __playtestGetResult() reads do NOT mutate sticky latch + throw-safe frame-0 fallback
+    {
+      // Frame-0 read with reducedMotion=true returns true, then 5 full-FX measured frames return false
+      const frame0Box = createR120HarnessSandbox({
+        mode: 'normal',
+        maxFrames: 5,
+        warmupFrames: 0,
+      });
+      frame0Box.setTelemetry(
+        makeR120TelemetrySnapshot({ tick: 0, accessibility: { reducedMotion: true } }),
+      );
+      const frame0Snap = frame0Box.getResult();
+      expect(frame0Snap.measuredFrames).toBe(0);
+      expect(frame0Snap.observedReducedMotion).toBe(true);
+
+      let frame0Step = 0;
+      const frame0Loop = (): void => {
+        frame0Step += 1;
+        frame0Box.advanceWallMs(2);
+        frame0Box.setTelemetry(
+          makeR120TelemetrySnapshot({
+            tick: 100 + frame0Step,
+            accessibility: { reducedMotion: false },
+          }),
+        );
+        frame0Box.registerGameRaf(frame0Loop);
+      };
+      frame0Box.registerGameRaf(frame0Loop);
+      let frame0Cursor = 0;
+      for (let i = 0; i < 30; i += 1) {
+        if (!frame0Box.pumpOneNativeRaf()) break;
+        while (frame0Cursor < frame0Box.notifications.length) {
+          const n = frame0Box.notifications[frame0Cursor]!;
+          frame0Cursor += 1;
+          if (n['type'] === 'warmup-complete' || n['type'] === 'end-phase-enter') {
+            frame0Box.resumeFromPause();
+          }
+        }
+        if (frame0Box.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      const afterFrame0Res = frame0Box.getResult();
+      expect(afterFrame0Res.measuredFrames).toBe(5);
+      expect(afterFrame0Res.observedReducedMotion).toBe(false);
+
+      // Warmup-phase __playtestGetResult() with reducedMotion=true returns true, then 5 full-FX measured frames return false
+      const warmupBox = createR120HarnessSandbox({
+        mode: 'stress',
+        maxFrames: 5,
+        warmupFrames: 3,
+      });
+      let warmupStep = 0;
+      warmupBox.setTelemetry(
+        makeR120TelemetrySnapshot({ tick: 50, accessibility: { reducedMotion: true } }),
+      );
+      const warmupLoop = (): void => {
+        warmupStep += 1;
+        warmupBox.advanceWallMs(2);
+        warmupBox.setTelemetry(
+          makeR120TelemetrySnapshot({
+            tick: 100 + warmupStep,
+            accessibility: { reducedMotion: warmupStep <= 3 },
+          }),
+        );
+        warmupBox.registerGameRaf(warmupLoop);
+      };
+      warmupBox.registerGameRaf(warmupLoop);
+      let warmupCursor = 0;
+      let warmupSnapObserved: boolean | null | undefined;
+      for (let i = 0; i < 30; i += 1) {
+        if (!warmupBox.pumpOneNativeRaf()) break;
+        while (warmupCursor < warmupBox.notifications.length) {
+          const n = warmupBox.notifications[warmupCursor]!;
+          warmupCursor += 1;
+          if (n['type'] === 'warmup-complete') {
+            const warmupSnap = warmupBox.getResult();
+            expect(warmupSnap.warmupFrames).toBe(3);
+            expect(warmupSnap.measuredFrames).toBe(0);
+            warmupSnapObserved = warmupSnap.observedReducedMotion;
+            warmupBox.resumeFromPause();
+          }
+        }
+        if (warmupBox.notifications.some((n) => n['type'] === 'done')) break;
+      }
+      expect(warmupSnapObserved).toBe(true);
+      const afterWarmupRes = warmupBox.getResult();
+      expect(afterWarmupRes.warmupFrames).toBe(3);
+      expect(afterWarmupRes.measuredFrames).toBe(5);
+      expect(afterWarmupRes.observedReducedMotion).toBe(false);
+
+      // Throwing window.__ashtideTelemetry at frame 0 returns observedReducedMotion === null without throwing
+      const throwingBootBox = createR120HarnessSandbox({
+        mode: 'normal',
+        maxFrames: 5,
+        warmupFrames: 0,
+      });
+      throwingBootBox.setTelemetryGetter(() => {
+        throw new Error('telemetry getter crashed at frame 0');
+      });
+      const throwingBootRes = throwingBootBox.getResult();
+      expect(throwingBootRes.measuredFrames).toBe(0);
+      expect(throwingBootRes.observedReducedMotion).toBeNull();
+    }
+  });
+
+  it('resolves effective reducedMotion across probe/harness matrix and flags scene-active reducedMotion as incomparable in evaluateComparableMultiRunSpread', () => {
+    // (a) Scene reducedMotion active while OS matchMedia probe is false -> true
+    expect(resolveEffectiveReducedMotion(false, true)).toBe(true);
+
+    // (b) Post-run emulation probe timed out / failed (undefined) -> falls back to harness telemetry
+    expect(resolveEffectiveReducedMotion(undefined, true)).toBe(true);
+    expect(resolveEffectiveReducedMotion(undefined, false)).toBe(false);
+    expect(resolveEffectiveReducedMotion(undefined, null)).toBeUndefined();
+    expect(resolveEffectiveReducedMotion(undefined, undefined)).toBeUndefined();
+
+    // (c) OS matchMedia probe true -> always true regardless of harness observation
+    expect(resolveEffectiveReducedMotion(true, true)).toBe(true);
+    expect(resolveEffectiveReducedMotion(true, false)).toBe(true);
+    expect(resolveEffectiveReducedMotion(true, null)).toBe(true);
+    expect(resolveEffectiveReducedMotion(true, undefined)).toBe(true);
+
+    // (d) Full-FX probe false + non-true harness observation -> false
+    expect(resolveEffectiveReducedMotion(false, false)).toBe(false);
+    expect(resolveEffectiveReducedMotion(false, null)).toBe(false);
+    expect(resolveEffectiveReducedMotion(false, undefined)).toBe(false);
+
+    // (e) End-to-end comparability check via evaluateComparableMultiRunSpread
+    const makeComparableEndToEndFrame = (step: number, reducedMotion: boolean) => {
+      const isDefeat = step >= 7;
+      return makeR120TelemetrySnapshot({
+        tick: 100 + step,
+        phase: isDefeat ? 'defeat' : 'combat',
+        hp: isDefeat ? 0 : 80,
+        accessibility: { reducedMotion },
+        meta: {
+          ash: 100,
+          totalAshEarned: 100,
+          selectedTurretId: 'ashrain',
+          unlockedTurretCount: 6,
+          unlockedCardCount: 6,
+          loadStatus: 'ok',
+          armoryOpen: false,
+          lastRunAshEarned: 100,
+          settlementOpen: isDefeat,
+          settlementRollMs: step >= 9 ? 900 : 0,
+          settlementRollComplete: step >= 9,
+        },
+      });
+    };
+    const baselineRes = driveR120Sandbox(
+      (step) => makeComparableEndToEndFrame(step, false),
+      { mode: 'normal', maxFrames: 30, warmupFrames: 0 },
+    );
+    const sceneReducedMotionRes = driveR120Sandbox(
+      (step) => makeComparableEndToEndFrame(step, step === 3),
+      { mode: 'normal', maxFrames: 30, warmupFrames: 0 },
+    );
+    expect(baselineRes.outcome).toBe('defeat');
+    expect(sceneReducedMotionRes.outcome).toBe('defeat');
+    expect(baselineRes.observedReducedMotion).toBe(false);
+    expect(sceneReducedMotionRes.observedReducedMotion).toBe(true);
+
+    const baselineReport = buildR120ComparableReport(baselineRes, false);
+    const sceneReducedMotionReport = buildR120ComparableReport(sceneReducedMotionRes, false);
+    const timedOutProbeFullFxReport = buildR120ComparableReport(baselineRes, undefined);
+
+    expect(baselineReport.environment.reducedMotion).toBe(false);
+    expect(sceneReducedMotionReport.environment.reducedMotion).toBe(true);
+    expect(timedOutProbeFullFxReport.environment.reducedMotion).toBe(false);
+    expect(validateCoreSingleRunProvenance(baselineReport, 'baseline')).toEqual([]);
+    expect(validateCoreSingleRunProvenance(sceneReducedMotionReport, 'scene-rm')).toEqual([]);
+    expect(validateCoreSingleRunProvenance(timedOutProbeFullFxReport, 'probe-timeout')).toEqual([]);
+
+    const mismatchSpread = evaluateComparableMultiRunSpread([
+      baselineReport,
+      sceneReducedMotionReport,
+    ]);
+    expect(mismatchSpread.comparable).toBe(false);
+    expect(
+      mismatchSpread.issues.some((issue) => issue.includes('environment.reducedMotion mismatch')),
+    ).toBe(true);
+    expect(
+      mismatchSpread.issues.some((issue) => issue.includes('environment.reducedMotion=true')),
+    ).toBe(true);
+
+    const probeFallbackSpread = evaluateComparableMultiRunSpread([
+      baselineReport,
+      timedOutProbeFullFxReport,
+    ]);
+    expect(probeFallbackSpread.comparable).toBe(true);
+    expect(probeFallbackSpread.issues).toEqual([]);
   });
 });

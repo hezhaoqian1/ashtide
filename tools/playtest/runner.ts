@@ -960,6 +960,25 @@ export async function readRuntimeEmulationProbe(
   }
 }
 
+/**
+ * [R120-4] Combines the post-run OS `prefers-reduced-motion` emulation probe with the live
+ * `AshtideScene` `accessibility.reducedMotion` sticky latch observed during measured frames.
+ * Either source reporting `true` latches effective `reducedMotion` to `true`; otherwise falls
+ * back to `false` if either source observed `false`, and `undefined` only when both are unknown.
+ */
+export function resolveEffectiveReducedMotion(
+  probeReducedMotion: boolean | undefined,
+  harnessObservedReducedMotion: boolean | null | undefined,
+): boolean | undefined {
+  if (probeReducedMotion === true || harnessObservedReducedMotion === true) {
+    return true;
+  }
+  if (probeReducedMotion === false || harnessObservedReducedMotion === false) {
+    return false;
+  }
+  return undefined;
+}
+
 export function resolveLiveSimTurretId(
   rawSimTurretId: unknown,
   _mode?: PlaytestMode,
@@ -1998,6 +2017,12 @@ async function executeIsolatedChromeRun(
       throw new Error('Browser harness did not return a valid result payload');
     }
     const runtimeEmulationProbe = await readRuntimeEmulationProbe(cdp, options.mobile);
+    const effectiveReducedMotion = resolveEffectiveReducedMotion(
+      runtimeEmulationProbe.reducedMotion,
+      Object.prototype.hasOwnProperty.call(rawResult, 'observedReducedMotion')
+        ? rawResult.observedReducedMotion
+        : undefined,
+    );
     const cdpHeap = await resolveFinalPreGcCdpHeapMb(endPhaseHeap, () =>
       readCdpHeapMetricsMb(cdp),
     );
@@ -2175,8 +2200,8 @@ async function executeIsolatedChromeRun(
         },
         crossOriginIsolated: Boolean(rawResult.crossOriginIsolated),
         timerResolutionMs: roundMetric(rawResult.timerResolutionMs ?? 0, 4),
-        ...(runtimeEmulationProbe.reducedMotion !== undefined
-          ? { reducedMotion: runtimeEmulationProbe.reducedMotion }
+        ...(effectiveReducedMotion !== undefined
+          ? { reducedMotion: effectiveReducedMotion }
           : {}),
         ...(runtimeEmulationProbe.mobileUserAgent !== undefined
           ? { mobileUserAgent: runtimeEmulationProbe.mobileUserAgent }
