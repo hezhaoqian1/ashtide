@@ -13401,7 +13401,7 @@ describe('Headless balance simulator', () => {
                       damage: 60,
                       fireRate: 5.0,
                       pierce: 1,
-                      heatPerShot: 9.4,
+                      heatPerShot: 9.2,
                       coolPerSec: 12,
                       range: 900,
                     },
@@ -13433,21 +13433,21 @@ describe('Headless balance simulator', () => {
         });
 
       const noRefund = runFragilityProbe(undefined);
-      const withRefund = runFragilityProbe(1.0);
-      const cappedRefund = runFragilityProbe(1.0, 0.05);
+      const withRefund = runFragilityProbe(0.75);
+      const cappedRefund = runFragilityProbe(0.75, 0.05);
       expect(noRefund.telemetry.fragilityHeatRefunded).toBe(0);
       expect(noRefund.telemetry.overheats, '[Commit 7G] no-refund baseline must genuinely overheat (>=1)').toBeGreaterThan(0);
       expect(
         withRefund.telemetry.fragilityHeatRefunded,
-        '[Commit 7G->7J] active #20 killHeatRefund=1.0 must refund non-overheated heat on kills',
+        '[Commit 7G->7M] active #20 killHeatRefund=0.75 must refund non-overheated heat on kills',
       ).toBeGreaterThan(0);
       expect(
         withRefund.telemetry.overheats,
-        '[Commit 7G->7J] active #20 killHeatRefund=1.0 (<=1.0/s) must strictly reduce overheats vs no-refund baseline',
+        '[Commit 7G->7M] active #20 killHeatRefund=0.75 (<=0.75/s) must strictly reduce overheats vs no-refund baseline',
       ).toBeLessThan(noRefund.telemetry.overheats);
       expect(
         cappedRefund.telemetry.fragilityHeatRefunded,
-        '[Commit 7G->7J] <=1.0/s leaky-bucket cap must bound rapid 30-kill refund=1.0 strictly below uncapped 30',
+        '[Commit 7G->7M] <=0.75/s leaky-bucket cap must bound rapid 30-kill refund=0.75 strictly below uncapped 22.5',
       ).toBeLessThan(15);
       expect(cappedRefund.telemetry.fragilityHeatRefunded).toBeGreaterThan(0);
 
@@ -14776,6 +14776,124 @@ describe('Headless balance simulator', () => {
         live0107Linear.telemetry.shotsFired,
         '[Commit 7L / BC #01+#07] rear 90-HP target must survive Shot 1 center-only pierce (31.29 dmg) and die on Shot 2 (2 shots, not 1)',
       ).toBe(2);
+    });
+
+    it('[Commit 7M / #807 Core Slice BE R2 + LIVE #20 0.75/s + LIVE #19 1/2%/4%] enforces 0.75/s leaky-bucket cap on live #20 and rescues live #19 (extraSplittersPerTide=1, 2%/4% x 12)', () => {
+      // 1. Live #20 tide-glass-bounty killHeatRefund tightened to 0.75/s (matching #807 BE R2 MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC=0.75)
+      const live20 = UPGRADE_CARDS.find((c) => c.id === 'tide-glass-bounty')!;
+      const eff20 = live20.ruleHook.effects[0]!;
+      expect(eff20.kind).toBe('mutual_fragility_pact');
+      if (eff20.kind === 'mutual_fragility_pact') {
+        expect(eff20.killHeatRefund).toBeCloseTo(0.75, 6);
+      }
+      // 5 simultaneous 1-HP mites killed in 1 mortar blast -> exact 0.75 heat refunded (NOT 1.0!)
+      const cinderBase = TURRETS.find((t) => t.id === 'cinderlob')!;
+      const miteBase = ASHLINGS.find((a) => a.id === 'ash-mite')!;
+      const be075Probe = simulateRun({
+        data: {
+          turrets: TURRETS.map((t) =>
+            t.id !== 'cinderlob'
+              ? t
+              : {
+                  ...cinderBase,
+                  stats: {
+                    ...cinderBase.stats,
+                    damage: 100,
+                    fireRate: 2.0,
+                    heatPerShot: 20,
+                    coolPerSec: 0,
+                    fuseSec: 0.05,
+                    blastRadius: 150,
+                    range: 900,
+                  },
+                },
+          ),
+          cards: UPGRADE_CARDS,
+          tunings: [],
+          ashlings: ASHLINGS.map((a) =>
+            a.id === miteBase.id
+              ? { ...miteBase, hp: 1, shield: 0, speed: 5, attackRange: 0, contactDamage: 0 }
+              : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·7M薄壳0.75返热封顶验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: miteBase.id, count: 5, startDelaySec: 0, intervalSec: 0 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'cinderlob',
+        seed: 77,
+        profile: 'ace',
+        startingCardIds: ['tide-glass-bounty'],
+        enableDraft: false,
+      });
+      expect(
+        be075Probe.telemetry.fragilityHeatRefunded,
+        '[Commit 7M / BE R2] 5 simultaneous kills with live #20 must cap refund strictly at 0.75 (not 1.0)',
+      ).toBeCloseTo(0.75, 4);
+
+      // 2. Live #19 tide-split-harvest rescued to extraSplittersPerTide=1, critChance=0.02, critMult=0.04 (maxStacks=12)
+      const live19 = UPGRADE_CARDS.find((c) => c.id === 'tide-split-harvest')!;
+      const eff19 = live19.ruleHook.effects[0]!;
+      expect(eff19.kind).toBe('splitter_frenzy_harvest');
+      if (eff19.kind === 'splitter_frenzy_harvest') {
+        expect(eff19.extraOffspringPerSplit).toBe(1);
+        expect(eff19.extraSplittersPerTide).toBe(1);
+        expect(eff19.critChancePerOffspringKill).toBeCloseTo(0.02, 6);
+        expect(eff19.critMultPerOffspringKill).toBeCloseTo(0.04, 6);
+        expect(eff19.maxStacksPerTide).toBe(12);
+      }
+      // Behavioral check on Tide 3 with 0 native splitters: live #19 spawns exact 1 extra fissure-husk -> 4 offspring kills = 4 stacks (not 8)
+      const huskBase = ASHLINGS.find((a) => a.id === 'fissure-husk')!;
+      const live19Probe = simulateRun({
+        data: {
+          turrets: TURRETS.map((t) =>
+            t.id !== 'ashrain'
+              ? t
+              : {
+                  ...t,
+                  stats: {
+                    ...t.stats,
+                    damage: 100,
+                    fireRate: 6.0,
+                    heatPerShot: 0,
+                    coolPerSec: 20,
+                    range: 900,
+                  },
+                },
+          ),
+          cards: UPGRADE_CARDS,
+          tunings: [],
+          ashlings: ASHLINGS.map((a) =>
+            a.id === huskBase.id
+              ? { ...huskBase, hp: 50, shield: 0, speed: 20, contactDamage: 0 }
+              : a.id === miteBase.id
+                ? { ...miteBase, hp: 10, shield: 0, speed: 20, contactDamage: 0 }
+                : a,
+          ),
+          tides: [
+            { tideNumber: 1, label: 'T1', phase: 'onboarding' as const, isEliteTide: false, hpScale: 1, groups: [{ ashlingId: miteBase.id, count: 1, startDelaySec: 0, intervalSec: 0 }] },
+            { tideNumber: 2, label: 'T2', phase: 'onboarding' as const, isEliteTide: false, hpScale: 1, groups: [{ ashlingId: miteBase.id, count: 1, startDelaySec: 0, intervalSec: 0 }] },
+            { tideNumber: 3, label: 'T3', phase: 'onboarding' as const, isEliteTide: false, hpScale: 1, groups: [{ ashlingId: miteBase.id, count: 1, startDelaySec: 0, intervalSec: 0 }] },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ashrain',
+        seed: 78,
+        profile: 'ace',
+        startingCardIds: ['tide-split-harvest'],
+        enableDraft: false,
+      });
+      expect(
+        live19Probe.telemetry.offspringHarvestStacks,
+        '[Commit 7M / LIVE #19] Tide 3 with extraSplittersPerTide=1 must spawn 1 extra husk -> 4 offspring harvest stacks (not 8)',
+      ).toBe(4);
     });
   });
 });
