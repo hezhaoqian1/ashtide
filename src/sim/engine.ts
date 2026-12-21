@@ -16,7 +16,6 @@ import {
   checkProjectilePylonRelayExpansion,
   checkProjectileSlagMineDetonationExpansion,
   commitGuardrailBounce,
-  compareCoupledDotSourcesOnAsher,
   computeCombinedCardFireRateMultExpansion,
   computeEffectiveMissingTenPctForAdrenaline,
   computeExpansionPassiveCoolMult,
@@ -34,6 +33,7 @@ import {
   didScorchWinBurnDedupThisTickExpansion,
   endRailCorridorDrScope,
   expansionShotModsScratch,
+  getChargeReleaseDamageMult,
   getCrossTideBarrierRetentionCap,
   getCumulativePiercedCount,
   getExpansionSideKillSeq,
@@ -114,6 +114,11 @@ import {
   FLARE_SKITTER_POUNCE_SPEED_MULT,
   INTERMISSION_COOL_MULTIPLIER,
   MAX_AIM_ANGLE,
+  MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
+  MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+  MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+  MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+  MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
   MIN_AIM_ANGLE,
   MIN_BOSS_ENTRANCE_SPEED,
   MIN_MOVING_ASHER_SPEED,
@@ -133,6 +138,7 @@ import {
   TURRET_Y,
   clampThrottleTier,
   clearPendingBossArrivalIds,
+  clearScratchArray,
   computeFlareSkitterPounceSpeedMult,
   getThrottleTierSpec,
   hasPendingBossArrivalIds,
@@ -140,6 +146,7 @@ import {
   isFlareSkitterPounceActive,
   isInRedlineZone,
   recordPendingBossArrivalId,
+  resolveColdBoreHeatFloor,
   resolveEffectiveKnockbackResist,
 } from './constants.ts';
 import { ASHLING_ELITE_AFFIX_BY_ID } from '../data/ashlingsExpansion.ts';
@@ -148,13 +155,14 @@ import {
   SCORCH_HEXER_STOP_TOLERANCE_PX,
   clampRangedReentryCooldown,
   computeAshlingEffectiveHardness,
+  computeAshlingEffectiveHardnessIntoScratch,
+  hardnessScratchF64,
   isHeatRangedChargingBraced,
   shouldShieldBlockPierce,
 } from './ashlings.ts';
 import { initRngState, nextFloat, nextRange } from './rng.ts';
 import {
   beginTide,
-  computeHardness,
   computeHitFlashMs,
   fastForwardSimToTide,
   getBossEngageY,
@@ -220,10 +228,6 @@ import type {
 } from './types.ts';
 
 export const MAX_BURN_ZONES = 16;
-export const MAX_JOINT_CARD_SHIELD_DAMAGE_MULT = 1.7;
-export const MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT = 1.65;
-export const MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS = 0.4;
-export const MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT = 2.25;
 export const MAX_FIELD_REPAIR_POST_HOLD_VOLLEYS = 6;
 export {
   computeFlareSkitterPounceSpeedMult,
@@ -232,6 +236,12 @@ export {
   FLARE_SKITTER_POUNCE_MIN_Y,
   FLARE_SKITTER_POUNCE_SPEED_MULT,
   isFlareSkitterPounceActive,
+  MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
+  MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+  MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+  MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+  MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
+  resolveColdBoreHeatFloor,
   resolveEffectiveKnockbackResist,
 };
 
@@ -335,16 +345,9 @@ function awardManualVentBarrierIfAllowed(cm: CardModifiers): void {
   }
 }
 
-// Pop-clearing retains V8's PACKED_ELEMENTS FixedArray capacity across ticks while
-// releasing every element reference immediately (avoids EmptyFixedArray reallocs on push).
-function clearScratchArray<T>(arr: T[]): void {
-  while (arr.length > 0) {
-    arr.pop();
-  }
-}
-
 const EMPTY_SIM_EVENTS: SimEvent[] = Object.freeze([]) as unknown as SimEvent[];
 const stepEventsScratch: SimEvent[] = [];
+let stepEventsScratchInUse = false;
 const sepHelperF64Scratch = new Float64Array(8);
 
 // Deterministic fixed-cell uniform spatial grid (zero per-tick allocation via flat typed arrays)
@@ -379,6 +382,7 @@ const yBandCursorsScratch = new Int32Array(YBAND_COUNT);
 const movingFineGridHead = new Int32Array(FINE_GRID_COUNT);
 let movingFineGridNext = new Int32Array(512);
 let movingBossIndicesScratch = new Int32Array(512);
+let movingBossStepYScratch = new Float64Array(512);
 let bossChainPinScratch = new Uint8Array(512);
 let immovStatIndicesScratch = new Int32Array(512);
 let movingBandOuterScratch = new Int32Array(512);
@@ -1112,6 +1116,15 @@ function clearFieldRepairEmpowerAll(cm: SimState['cardMods']): void {
   }
 }
 
+function clearOffspringCritPrimeState(cm: SimState['cardMods']): void {
+  if (cm.offspringKillCritPrimed !== undefined) {
+    cm.offspringKillCritPrimed = undefined;
+  }
+  if (cm.offspringKillCritPrimeCooldownTicks !== undefined) {
+    cm.offspringKillCritPrimeCooldownTicks = undefined;
+  }
+}
+
 function resolveFieldRepairPostHoldMaxVolleys(cm: SimState['cardMods']): number {
   const raw = cm.fieldRepairPostHoldMaxVolleys;
   if (raw === undefined || !Number.isFinite(raw) || raw < 1) {
@@ -1261,6 +1274,27 @@ function ensureUniqueRadiiCapacity(needed: number): void {
   groupClusterEndScratch = nextEnd;
 }
 
+function growInt32Scratch(src: Int32Array<ArrayBuffer>, cap: number): Int32Array<ArrayBuffer> {
+  const dst = new Int32Array(cap);
+  dst.set(src);
+  return dst;
+}
+
+function growFloat64Scratch(
+  src: Float64Array<ArrayBuffer>,
+  cap: number,
+): Float64Array<ArrayBuffer> {
+  const dst = new Float64Array(cap);
+  dst.set(src);
+  return dst;
+}
+
+function growUint8Scratch(src: Uint8Array<ArrayBuffer>, cap: number): Uint8Array<ArrayBuffer> {
+  const dst = new Uint8Array(cap);
+  dst.set(src);
+  return dst;
+}
+
 function ensureClusterCapacity(needed: number): void {
   if (needed <= clusterLeftScratch.length) {
     return;
@@ -1269,31 +1303,16 @@ function ensureClusterCapacity(needed: number): void {
   while (cap < needed) {
     cap *= 2;
   }
-  const growI32 = (src: Int32Array<ArrayBuffer>): Int32Array<ArrayBuffer> => {
-    const dst = new Int32Array(cap);
-    dst.set(src);
-    return dst;
-  };
-  const growF64 = (src: Float64Array<ArrayBuffer>): Float64Array<ArrayBuffer> => {
-    const dst = new Float64Array(cap);
-    dst.set(src);
-    return dst;
-  };
-  const growU8 = (src: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> => {
-    const dst = new Uint8Array(cap);
-    dst.set(src);
-    return dst;
-  };
-  clusterMemberOffsetScratch = growI32(clusterMemberOffsetScratch);
-  clusterMemberLenScratch = growI32(clusterMemberLenScratch);
-  clusterLeftScratch = growF64(clusterLeftScratch);
-  clusterRightScratch = growF64(clusterRightScratch);
-  clusterTopYScratch = growF64(clusterTopYScratch);
-  clusterMaxYScratch = growF64(clusterMaxYScratch);
-  clusterMinIdScratch = growI32(clusterMinIdScratch);
-  clusterFlagsScratch = growU8(clusterFlagsScratch);
-  clusterGapOffsetScratch = growI32(clusterGapOffsetScratch);
-  clusterGapCountScratch = growI32(clusterGapCountScratch);
+  clusterMemberOffsetScratch = growInt32Scratch(clusterMemberOffsetScratch, cap);
+  clusterMemberLenScratch = growInt32Scratch(clusterMemberLenScratch, cap);
+  clusterLeftScratch = growFloat64Scratch(clusterLeftScratch, cap);
+  clusterRightScratch = growFloat64Scratch(clusterRightScratch, cap);
+  clusterTopYScratch = growFloat64Scratch(clusterTopYScratch, cap);
+  clusterMaxYScratch = growFloat64Scratch(clusterMaxYScratch, cap);
+  clusterMinIdScratch = growInt32Scratch(clusterMinIdScratch, cap);
+  clusterFlagsScratch = growUint8Scratch(clusterFlagsScratch, cap);
+  clusterGapOffsetScratch = growInt32Scratch(clusterGapOffsetScratch, cap);
+  clusterGapCountScratch = growInt32Scratch(clusterGapCountScratch, cap);
 }
 
 function ensureClusterMembersCapacity(needed: number): void {
@@ -1395,6 +1414,7 @@ function ensureGridCapacity(size: number): void {
   statYBandNext = new Int32Array(cap);
   movingFineGridNext = new Int32Array(cap);
   movingBossIndicesScratch = new Int32Array(cap);
+  movingBossStepYScratch = new Float64Array(cap);
   bossChainPinScratch = new Uint8Array(cap);
   immovStatIndicesScratch = new Int32Array(cap);
   movingBandOuterScratch = new Int32Array(cap);
@@ -1464,7 +1484,7 @@ function yBandIdx(y: number): number {
   if (!(b > 0)) {
     return 0;
   }
-  return b >= YBAND_COUNT ? YBAND_COUNT - 1 : b;
+  return b >= YBAND_COUNT ? YBAND_COUNT - 1 : b | 0;
 }
 
 function fineGridCellX(x: number): number {
@@ -1472,7 +1492,7 @@ function fineGridCellX(x: number): number {
   if (!(c > 0)) {
     return 0;
   }
-  return c >= FINE_GRID_COLS ? FINE_GRID_COLS - 1 : c;
+  return c >= FINE_GRID_COLS ? FINE_GRID_COLS - 1 : c | 0;
 }
 
 function fineGridCellY(y: number): number {
@@ -1480,7 +1500,7 @@ function fineGridCellY(y: number): number {
   if (!(c > 0)) {
     return 0;
   }
-  return c >= FINE_GRID_ROWS ? FINE_GRID_ROWS - 1 : c;
+  return c >= FINE_GRID_ROWS ? FINE_GRID_ROWS - 1 : c | 0;
 }
 
 function bumpPackedBoundCacheGen(): void {
@@ -2586,6 +2606,7 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
   turret.overheatCycleLockCutUsedSec = 0;
   cm.fieldRepairHoldTicks = 0;
   clearFieldRepairEmpowerAll(cm);
+  clearOffspringCritPrimeState(cm);
   cm.ventBarrierArmed = false;
   if (
     cm.hasManualVentBarrier ||
@@ -2746,6 +2767,30 @@ function applyKillHeatVent(
     let budget =
       maxPerSec > 0 ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec) : 0;
     const cappedRefund = maxPerSec > 0 ? Math.min(rawKillRefund, budget) : rawKillRefund;
+    const coldFloorHeat = resolveColdBoreHeatFloor(
+      state.cardMods.coldBoreColdThreshold,
+      maxHeat,
+    );
+    if (coldFloorHeat > 0) {
+      // [R91-1] Under #07 cold_bore_burst, #02 kill_heat_vent cannot refund inside/below the
+      // cold-bore band (preserving killHeatRefundBudget and queuing no deferred remainder)
+      // and clamps refunds from above strictly above the cold-bore threshold.
+      if (currentHeat <= coldFloorHeat) {
+        return;
+      }
+      const maxVentable = Math.max(0, currentHeat - coldFloorHeat);
+      const vented = Math.min(maxVentable, cappedRefund);
+      if (vented > 0 && isExpansionCoolingRefundBlocked(state, vented)) {
+        return;
+      }
+      turret.heat = Math.max(coldFloorHeat, currentHeat - vented);
+      if (maxPerSec > 0 && vented > 0) {
+        budget = Math.max(0, budget - vented);
+        state.cardMods.killHeatRefundBudget = budget;
+      }
+      syncTurretThrottleDerived(turret, state);
+      return;
+    }
     if (cappedRefund > 0 && isExpansionCoolingRefundBlocked(state, cappedRefund)) {
       return;
     }
@@ -4317,7 +4362,7 @@ function flushScorchWakeNearDeathHeat(state: SimState, events: SimEvent[]): void
 }
 
 export function computeEffectiveHardness(target: Asher): number {
-  return computeAshlingEffectiveHardness(target, computeHardness);
+  return computeAshlingEffectiveHardness(target);
 }
 
 function triggerArmorBreakSalvage(
@@ -4672,8 +4717,16 @@ function applyDamageToAsher(
     return;
   }
 
-  const hardnessAtHit = computeEffectiveHardness(asher);
-  const flashMs = computeHitFlashMs(hardnessAtHit);
+  const isDotHit = params.isDot === true;
+  let hardnessAtHit = 0;
+  let flashMs = 0;
+  if (!isDotHit || outOutcome !== undefined) {
+    computeAshlingEffectiveHardnessIntoScratch(asher);
+    hardnessAtHit = hardnessScratchF64[0]!;
+    if (!isDotHit) {
+      flashMs = computeHitFlashMs(hardnessAtHit);
+    }
+  }
 
   let rawDamage = sanitizeFinite(params.rawDamage, 0, 0);
   if ((asher.ruptureMarkTicksLeft ?? 0) > 0) {
@@ -4706,6 +4759,36 @@ function applyDamageToAsher(
     );
     if (heavyShredBonus > 0) {
       armorShred = clamp(armorShred + heavyShredBonus * armorShredMult, 0, 1);
+    }
+  }
+  const maxStackCritShredRaw = state.cardMods.offspringMaxStacksCritArmorShredBonus;
+  if (
+    isNonRicochetMainHit &&
+    params.isCrit === true &&
+    params.isDot !== true &&
+    maxStackCritShredRaw !== undefined &&
+    Number.isFinite(maxStackCritShredRaw) &&
+    maxStackCritShredRaw > 0 &&
+    armorShredMult > 0
+  ) {
+    const cmShred = state.cardMods;
+    const maxHarvestStacks = Math.max(
+      0,
+      Math.trunc(sanitizeFinite(cmShred.offspringMaxStacksPerTide, 0, 0, 1_000)),
+    );
+    if (maxHarvestStacks > 0) {
+      const curHarvestStacks = Math.max(
+        0,
+        Math.trunc(sanitizeFinite(cmShred.offspringHarvestStacks, 0, 0, maxHarvestStacks)),
+      );
+      if (curHarvestStacks >= maxHarvestStacks) {
+        const bonusCritShred = clamp(
+          maxStackCritShredRaw,
+          0,
+          MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
+        );
+        armorShred = clamp(armorShred + bonusCritShred * armorShredMult, 0, 1);
+      }
     }
   }
   const escortDr = asher.isBoss ? 0 : computeEscortBulwarkReduction(state, asher);
@@ -4861,7 +4944,11 @@ function applyDamageToAsher(
     invalidateRailCorridorDrCache();
   }
   if (asher.tidebringerId === undefined) {
-    asher.hardness = computeEffectiveHardness(asher);
+    computeAshlingEffectiveHardnessIntoScratch(asher);
+    const nextHardness = hardnessScratchF64[0]!;
+    if (asher.hardness !== nextHardness) {
+      asher.hardness = nextHardness;
+    }
     maybeTriggerAsherEnrage(asher);
   }
   if (params.isDot !== true) {
@@ -5047,9 +5134,15 @@ function applyDamageToAsher(
         0,
         Math.trunc(sanitizeFinite(cm.offspringMaxStacksPerTide, 0, 0, 1_000)),
       );
+      const hasMaxStackCritShred =
+        cm.offspringMaxStacksCritArmorShredBonus !== undefined &&
+        Number.isFinite(cm.offspringMaxStacksCritArmorShredBonus) &&
+        cm.offspringMaxStacksCritArmorShredBonus > 0;
       if (
         maxStacks > 0 &&
-        (cm.offspringCritChancePerKill > 0 || cm.offspringCritMultPerKill > 0)
+        (cm.offspringCritChancePerKill > 0 ||
+          cm.offspringCritMultPerKill > 0 ||
+          hasMaxStackCritShred)
       ) {
         const curStacks = Math.max(
           0,
@@ -5057,6 +5150,37 @@ function applyDamageToAsher(
         );
         if (curStacks < maxStacks) {
           cm.offspringHarvestStacks = curStacks + 1;
+        }
+      }
+      // [Slice BJ] Optional #19 offspring-kill guaranteed crit prime (cooldown-gated, max 1 charge,
+      // strictly blocked by overheat & #44/#59 no-crit gates; opt-in via offspringKillCritPrimeCooldownSec > 0).
+      const primeCdSec =
+        cm.offspringKillCritPrimeCooldownSec !== undefined &&
+        Number.isFinite(cm.offspringKillCritPrimeCooldownSec)
+          ? clamp(cm.offspringKillCritPrimeCooldownSec, 0, 60)
+          : 0;
+      const critBlockedByCard =
+        state.expansionMods?.hasCapacitorStrike === true ||
+        (state.expansionMods?.hasWeldDroneBay === true &&
+          (state.expansionMods.weldCritChanceOverride ?? 0) <= 0);
+      if (
+        primeCdSec > 0 &&
+        state.phase === 'combat' &&
+        state.hp > 0 &&
+        !state.turret.overheated &&
+        !critBlockedByCard &&
+        cm.offspringKillCritPrimed !== true
+      ) {
+        const rawPrimeCdTicks = cm.offspringKillCritPrimeCooldownTicks;
+        const primeOnCooldown =
+          rawPrimeCdTicks !== undefined &&
+          (!Number.isFinite(rawPrimeCdTicks) || Math.trunc(rawPrimeCdTicks) > 0);
+        if (!primeOnCooldown) {
+          cm.offspringKillCritPrimed = true;
+          cm.offspringKillCritPrimeCooldownTicks = Math.max(
+            1,
+            Math.min(3600, Math.round(primeCdSec * TICK_RATE)),
+          );
         }
       }
     }
@@ -8119,7 +8243,7 @@ function fireTurretVolley(
     cm.fieldRepairPostHoldVolleysLeft = undefined;
   }
 
-  // [R83-3, R88-1 & R90-1] Joint #07 cold_bore_burst x (#14 hold_fire_field_repair | #49 aegis_shield_discharge | #21 throttle_gearshift_surge) empower cap
+  // [R83-3, R88-1, R90-1 & R91-2] Joint #07 cold_bore_burst x (#14 hold_fire_field_repair | #49 aegis_shield_discharge | #21 throttle_gearshift_surge | #08 charge_release_cadence) empower cap
   const coldBoreActiveOnShot =
     inColdBoreWindow &&
     (coldBoreDamageMult > 1 || coldBoreShieldDamageMult > 1 || coldBoreArmorShredBonus > 0);
@@ -8147,8 +8271,17 @@ function fireTurretVolley(
     10,
   );
   const gearshiftSurgeActiveOnShot = rawGearshiftSurgeDmgMult > 1 + 1e-6;
+  const rawChargeReleaseDamageMult = getChargeReleaseDamageMult(state);
+  const chargeReleaseDamageMult =
+    Number.isFinite(rawChargeReleaseDamageMult) && rawChargeReleaseDamageMult > 1
+      ? sanitizeFinite(rawChargeReleaseDamageMult, 1, 1, 100)
+      : 1;
+  const chargeEmpowerActiveOnShot = chargeReleaseDamageMult > 1;
   const empowerActiveOnShot =
-    postHoldActiveOnShot || shieldEmpowerActiveOnShot || gearshiftSurgeActiveOnShot;
+    postHoldActiveOnShot ||
+    shieldEmpowerActiveOnShot ||
+    gearshiftSurgeActiveOnShot ||
+    chargeEmpowerActiveOnShot;
 
   let combinedColdPostHoldDamageMult = coldBoreDamageMult * fieldRepairPostHoldDamageMult;
   let combinedColdPostHoldArmorShred = coldBoreArmorShredBonus + fieldRepairPostHoldArmorShred;
@@ -8178,9 +8311,13 @@ function fireTurretVolley(
   }
 
   let combinedColdEmpowerDirectDamageMult = combinedColdPostHoldDamageMult;
+  let effectiveTotalColdEmpowerDirectMult = combinedColdPostHoldDamageMult;
   let effectiveExpansionDirectMult = expansionShotModsScratch.directDamageMult;
   let projArmorShredBonus: number;
-  if (coldBoreActiveOnShot && (shieldEmpowerActiveOnShot || gearshiftSurgeActiveOnShot)) {
+  if (
+    coldBoreActiveOnShot &&
+    (shieldEmpowerActiveOnShot || gearshiftSurgeActiveOnShot || chargeEmpowerActiveOnShot)
+  ) {
     const extractedShieldDmgMult =
       shieldEmpowerActiveOnShot && rawShieldEmpowerDmgMult > 0 ? rawShieldEmpowerDmgMult : 1;
     const extractedGearshiftDmgMult =
@@ -8188,26 +8325,34 @@ function fireTurretVolley(
     effectiveExpansionDirectMult =
       expansionShotModsScratch.directDamageMult /
       (extractedShieldDmgMult * extractedGearshiftDmgMult);
-    combinedColdEmpowerDirectDamageMult =
+    const uncappedJointDirectMult =
       coldBoreDamageMult *
       fieldRepairPostHoldDamageMult *
       extractedShieldDmgMult *
-      extractedGearshiftDmgMult;
+      extractedGearshiftDmgMult *
+      chargeReleaseDamageMult;
+    effectiveTotalColdEmpowerDirectMult = uncappedJointDirectMult;
     if (
       coldBoreDamageMult > 1 &&
       (fieldRepairPostHoldDamageMult > 1 ||
         extractedShieldDmgMult > 1 ||
-        extractedGearshiftDmgMult > 1) &&
-      combinedColdEmpowerDirectDamageMult > MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT
+        extractedGearshiftDmgMult > 1 ||
+        chargeReleaseDamageMult > 1) &&
+      uncappedJointDirectMult > MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT
     ) {
-      combinedColdEmpowerDirectDamageMult = Math.max(
+      effectiveTotalColdEmpowerDirectMult = Math.max(
         MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
         coldBoreDamageMult,
         fieldRepairPostHoldDamageMult,
         extractedShieldDmgMult,
         extractedGearshiftDmgMult,
+        chargeReleaseDamageMult,
       );
     }
+    // #08 chargeReleaseDamageMult is already baked into turret.spec.damage, so divide it out
+    // from the shot-level multiplier while keeping effectiveTotalColdEmpowerDirectMult for shield/pierce caps.
+    combinedColdEmpowerDirectDamageMult =
+      effectiveTotalColdEmpowerDirectMult / chargeReleaseDamageMult;
     if (shieldEmpowerActiveOnShot) {
       const otherExpansionExtraShred = Math.max(
         0,
@@ -8256,16 +8401,21 @@ function fireTurretVolley(
       soloColdTotalShieldMult,
     );
     if (
-      combinedColdEmpowerDirectDamageMult > 0 &&
-      combinedColdEmpowerDirectDamageMult * coldBoreShieldDamageMult > jointTotalShieldCap
+      effectiveTotalColdEmpowerDirectMult > 0 &&
+      effectiveTotalColdEmpowerDirectMult * coldBoreShieldDamageMult > jointTotalShieldCap
     ) {
       coldBoreShieldDamageMult = clamp(
-        jointTotalShieldCap / combinedColdEmpowerDirectDamageMult,
+        jointTotalShieldCap / effectiveTotalColdEmpowerDirectMult,
         1,
         1.6,
       );
     }
   }
+
+  const stampColdBoreJointDirectMult =
+    coldBoreActiveOnShot && state.expansionMods?.hasChokeBoreSabot === true
+      ? effectiveTotalColdEmpowerDirectMult
+      : 0;
 
   const baseSpreadRad = sanitizeFinite(
     spec.spreadRad,
@@ -8317,7 +8467,7 @@ function fireTurretVolley(
       MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
       soloColdTotalShieldMult,
     );
-    const effTripleDmgMult = combinedColdEmpowerDirectDamageMult * polarityDamageMult;
+    const effTripleDmgMult = effectiveTotalColdEmpowerDirectMult * polarityDamageMult;
     const currentCardShieldMult = Math.min(
       MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
       coldBoreShieldDamageMult * oddShieldDamageMult,
@@ -8376,6 +8526,15 @@ function fireTurretVolley(
       ? rawCritChance * 0.5
       : rawCritChance;
   const effectiveCritMult = critStatsScratch.critMultiplier;
+  // [Slice BJ] Consume optional #19 offspring-kill guaranteed crit prime once per main-turret volley
+  // (strictly blocked by #44/#59 no-crit gates; never touched by #05 ricochet or #15 counter-salvo).
+  let volleyCritPrimed = false;
+  if (cm.offspringKillCritPrimed === true) {
+    cm.offspringKillCritPrimed = undefined;
+    if (!critZeroedByCard) {
+      volleyCritPrimed = true;
+    }
+  }
 
   const emberVolleyId =
     state.expansionMods?.hasEmberDetonator === true && count > 1
@@ -8420,7 +8579,10 @@ function fireTurretVolley(
       spreadOffset = fanOffset + jitter;
     }
 
-    const isCrit = nextFloat(state) < effectiveCritChance;
+    const naturalIsCrit = nextFloat(state) < effectiveCritChance;
+    const isCrit = naturalIsCrit || volleyCritPrimed;
+    const offspringPrimedCritMult =
+      volleyCritPrimed && !naturalIsCrit ? Math.max(1, effectiveCritMult) : 0;
     const stampedCritMult =
       isCrit &&
       (state.expansionMods?.hasKilnDraftBellows === true ||
@@ -8522,6 +8684,7 @@ function fireTurretVolley(
         baseDamage,
         isCrit,
         ...(stampedCritMult > 0 ? { critMultApplied: stampedCritMult } : {}),
+        ...(offspringPrimedCritMult > 0 ? { offspringPrimedCritMult } : {}),
         inRedline: effectiveInRedline,
         inLaw3Hot: effectiveInLaw3Hot,
         pierceLeft: 0,
@@ -8691,6 +8854,7 @@ function fireTurretVolley(
         baseDamage,
         isCrit,
         ...(stampedCritMult > 0 ? { critMultApplied: stampedCritMult } : {}),
+        ...(offspringPrimedCritMult > 0 ? { offspringPrimedCritMult } : {}),
         inRedline: effectiveInRedline,
         inLaw3Hot: effectiveInLaw3Hot,
         pierceLeft: bladeOutboundPierce,
@@ -8700,6 +8864,9 @@ function fireTurretVolley(
         armorShredBonus: projArmorShredBonus,
         ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
         ...(coldBoreShieldDamageMult > 1 ? { coldBoreShieldDamageMult } : {}),
+        ...(stampColdBoreJointDirectMult > 0
+          ? { coldBoreJointDirectMult: stampColdBoreJointDirectMult }
+          : {}),
         ...(oddShieldDamageMult > 1 ? { oddShieldDamageMult } : {}),
         ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
         ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
@@ -8777,6 +8944,7 @@ function fireTurretVolley(
       baseDamage,
       isCrit,
       ...(stampedCritMult > 0 ? { critMultApplied: stampedCritMult } : {}),
+      ...(offspringPrimedCritMult > 0 ? { offspringPrimedCritMult } : {}),
       inRedline: effectiveInRedline,
       inLaw3Hot: effectiveInLaw3Hot,
       pierceLeft: linearPierceLeft,
@@ -8786,6 +8954,9 @@ function fireTurretVolley(
       armorShredBonus: projArmorShredBonus,
       ...(projArmorShredMult !== 1 ? { armorShredMult: projArmorShredMult } : {}),
       ...(coldBoreShieldDamageMult > 1 ? { coldBoreShieldDamageMult } : {}),
+      ...(stampColdBoreJointDirectMult > 0
+        ? { coldBoreJointDirectMult: stampColdBoreJointDirectMult }
+        : {}),
       ...(oddShieldDamageMult > 1 ? { oddShieldDamageMult } : {}),
       ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
       ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
@@ -9892,6 +10063,8 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
   const ashers = state.ashers;
   clearScratchArray(burnZoneTargetsScratch);
   if (hasActiveZone) {
+    let targetsSortedById = true;
+    let prevTargetId = Number.NEGATIVE_INFINITY;
     for (let i = 0; i < ashers.length; i += 1) {
       const a = ashers[i]!;
       if (
@@ -9903,19 +10076,31 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
         a.y + a.radius + AABB_ULP_PAD >= zMinY &&
         a.y - a.radius - AABB_ULP_PAD <= zMaxY
       ) {
+        if (a.id < prevTargetId) {
+          targetsSortedById = false;
+        }
+        prevTargetId = a.id;
         burnZoneTargetsScratch.push(a);
       }
     }
-    if (burnZoneTargetsScratch.length > 1) {
+    if (burnZoneTargetsScratch.length > 1 && !targetsSortedById) {
       burnZoneTargetsScratch.sort(compareAshersById);
     }
   }
 
+  let zoneWrite = 0;
+  let maxDps = 0;
+  let bestShred = activeArmorShred;
+  let bestTicks = 0;
+  let zoneDps = 0;
+  let zoneShred = 0;
+  let zoneTicks = 0;
   const sideKillsBeforeBurnZones = getExpansionSideKillSeq();
   let anyAsherKilled = false;
   const acquiredAuras =
     burnZoneTargetsScratch.length > 0 ? collectActiveAuraEmitters(state) : false;
   try {
+    const zoneCount = burnZones.length;
     for (let i = 0; i < burnZoneTargetsScratch.length; i += 1) {
       const asher = burnZoneTargetsScratch[i]!;
       if (
@@ -9929,26 +10114,65 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
         continue;
       }
 
-      let maxDps = 0;
-      let bestShred = activeArmorShred;
-      let bestTicks = 0;
-      for (let z = 0; z < burnZones.length; z += 1) {
+      maxDps = 0;
+      bestShred = activeArmorShred;
+      bestTicks = 0;
+      let bestEffDps = 0;
+      const rawArmor = asher.armor;
+      const safeArmor = rawArmor - rawArmor === 0 && rawArmor > 0 ? rawArmor : 0;
+      const hasShield = asher.shield > 0;
+      let debuffedShieldDr = 0;
+      if (hasShield) {
+        const rawDr = asher.shieldDamageReduction;
+        const rawShieldDr =
+          typeof rawDr === 'number' && rawDr - rawDr === 0
+            ? rawDr < 0
+              ? 0
+              : rawDr > 0.95
+                ? 0.95
+                : rawDr
+            : 0;
+        const rawResTicks = asher.shredResonanceTicksLeft;
+        let shredResDebuff = 0;
+        if (rawResTicks !== undefined && rawResTicks > 0) {
+          const rawRes = asher.shredResonanceReduction;
+          shredResDebuff =
+            typeof rawRes === 'number' && rawRes - rawRes === 0
+              ? rawRes < 0
+                ? 0
+                : rawRes > 1
+                  ? 1
+                  : rawRes
+              : 0;
+        }
+        const debRaw = shredResDebuff > 0 ? rawShieldDr * (1 - shredResDebuff) : rawShieldDr;
+        debuffedShieldDr = debRaw < 0 ? 0 : debRaw > 0.95 ? 0.95 : debRaw;
+      }
+      const ax = asher.x;
+      const ay = asher.y;
+      const ar = asher.radius;
+      for (let z = 0; z < zoneCount; z += 1) {
         const zone = burnZones[z]!;
+        const zRem = zone.remainingTicks;
+        const zDps = zone.dps;
+        const zRad = zone.radius;
+        const zX = zone.x;
+        const zY = zone.y;
         if (
-          !Number.isFinite(zone.remainingTicks) ||
-          !(zone.remainingTicks > 0) ||
-          !Number.isFinite(zone.dps) ||
-          !(zone.dps > 0) ||
-          !Number.isFinite(zone.radius) ||
-          !(zone.radius > 0) ||
-          !Number.isFinite(zone.x) ||
-          !Number.isFinite(zone.y)
+          !(zRem > 0) ||
+          zRem - zRem !== 0 ||
+          !(zDps > 0) ||
+          zDps - zDps !== 0 ||
+          !(zRad > 0) ||
+          zRad - zRad !== 0 ||
+          zX - zX !== 0 ||
+          zY - zY !== 0
         ) {
           continue;
         }
-        const dx = asher.x - zone.x;
-        const dy = asher.y - zone.y;
-        const reach = zone.radius + asher.radius;
+        const dx = ax - zX;
+        const dy = ay - zY;
+        const reach = zRad + ar;
         if (
           reach >= 0 &&
           dx >= -reach &&
@@ -9957,31 +10181,52 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
           dy <= reach &&
           dx * dx + dy * dy <= reach * reach
         ) {
-          const zoneShred = clamp(
-            sanitizeFinite(zone.armorShred ?? activeArmorShred, activeArmorShred, 0, 1),
-            0,
-            1,
-          );
-          const zoneTicks = Math.max(
-            0,
-            Math.trunc(sanitizeFinite(zone.remainingTicks, 0, 0, 1_000_000)),
-          );
-          if (
-            !(maxDps > 0) ||
-            compareCoupledDotSourcesOnAsher(
-              state,
-              asher,
-              zone.dps,
-              zoneShred,
-              zoneTicks,
-              maxDps,
-              bestShred,
-              bestTicks,
-            ) > 0
-          ) {
-            maxDps = zone.dps;
+          const rawZoneShred = zone.armorShred;
+          const sVal =
+            typeof rawZoneShred === 'number' && rawZoneShred - rawZoneShred === 0
+              ? rawZoneShred
+              : activeArmorShred;
+          zoneShred = sVal < 0 ? 0 : sVal > 1 ? 1 : sVal;
+          const clampedRem = zRem > 1_000_000 ? 1_000_000 : zRem;
+          zoneTicks = clampedRem >= 1 ? Math.trunc(clampedRem) : 0;
+          zoneDps = zDps > 1_000_000 ? 1_000_000 : zDps;
+          const effArmor = safeArmor * (1 - zoneShred);
+          const afterArmor =
+            zoneDps * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effArmor));
+          let candEffDps = afterArmor;
+          if (hasShield && debuffedShieldDr > 0) {
+            const effSdrRaw = debuffedShieldDr * (1 - zoneShred);
+            const effSdr = effSdrRaw < 0 ? 0 : effSdrRaw > 0.95 ? 0.95 : effSdrRaw;
+            candEffDps = afterArmor * (1 - effSdr);
+          }
+          if (!(maxDps > 0)) {
+            maxDps = zDps;
             bestShred = zoneShred;
             bestTicks = zoneTicks;
+            bestEffDps = candEffDps;
+          } else {
+            let better = false;
+            if (candEffDps > bestEffDps + 1e-9) {
+              better = true;
+            } else if (!(bestEffDps > candEffDps + 1e-9)) {
+              if (zDps > maxDps + 1e-9) {
+                better = true;
+              } else if (!(maxDps > zDps + 1e-9)) {
+                if (zoneShred > bestShred + 1e-9) {
+                  better = true;
+                } else if (!(bestShred > zoneShred + 1e-9)) {
+                  if (zoneTicks > bestTicks) {
+                    better = true;
+                  }
+                }
+              }
+            }
+            if (better) {
+              maxDps = zDps;
+              bestShred = zoneShred;
+              bestTicks = zoneTicks;
+              bestEffDps = candEffDps;
+            }
           }
         }
       }
@@ -10035,7 +10280,7 @@ function stepBurnZones(state: SimState, events: SimEvent[]): void {
     pruneDeadPainShackles(state);
   }
 
-  let zoneWrite = 0;
+  zoneWrite = 0;
   for (let z = 0; z < burnZones.length; z += 1) {
     const zone = burnZones[z]!;
     const zoneValid =
@@ -10296,18 +10541,98 @@ function applyProjectileHitDamage(
     projHitOutcomeScratch.isCrit && projHitOutcomeScratch.critMultApplied > 1
       ? projHitOutcomeScratch.critMultApplied
       : undefined;
-  app.coldBoreShieldDamageMult =
+  let effColdShieldMult =
     coldBoreShieldDamageMult !== undefined &&
     Number.isFinite(coldBoreShieldDamageMult) &&
     coldBoreShieldDamageMult > 1
       ? sanitizeFinite(coldBoreShieldDamageMult, 1, 1, 1.6)
-      : undefined;
-  app.oddShieldDamageMult =
+      : 1;
+  let effOddShieldMult =
     oddShieldDamageMult !== undefined &&
     Number.isFinite(oddShieldDamageMult) &&
     oddShieldDamageMult > 1
       ? sanitizeFinite(oddShieldDamageMult, 1, 1, 1.6)
-      : undefined;
+      : 1;
+  if (
+    (effColdShieldMult > 1 || effOddShieldMult > 1) &&
+    killingProjectile !== undefined &&
+    killingProjectile.coldBoreJointDirectMult !== undefined &&
+    Number.isFinite(killingProjectile.coldBoreJointDirectMult) &&
+    killingProjectile.coldBoreJointDirectMult > 0 &&
+    state.expansionMods?.hasChokeBoreSabot === true &&
+    isRicochetShot !== true &&
+    killingProjectile.bouncedCount === 0 &&
+    piercedCount >= 1
+  ) {
+    const rawSoloColdShield = sanitizeFinite(
+      state.cardMods.coldBoreColdShieldDamageMult ?? 1,
+      1,
+      1,
+      1.6,
+    );
+    if (effColdShieldMult > 1 || (effOddShieldMult > 1 && rawSoloColdShield > 1)) {
+      const emChoke = state.expansionMods;
+      const chokeMaxStacks = Math.max(
+        0,
+        Math.trunc(sanitizeFinite(emChoke.chokeBorePierceDamageMaxStacks ?? 2, 2, 0, 20)),
+      );
+      const chokePerStack = clamp(
+        sanitizeFinite(emChoke.chokeBorePierceDamageBonusPerStack ?? 0.15, 0.15, 0, 5),
+        0,
+        5,
+      );
+      const rawChokeMult = 1 + Math.min(chokeMaxStacks, piercedCount) * chokePerStack;
+      if (rawChokeMult > 1) {
+        const bakedColdDirect = sanitizeFinite(killingProjectile.coldBoreJointDirectMult, 1, 0, 100);
+        const soloColdDirect = sanitizeFinite(state.cardMods.coldBoreColdDamageMult, 1, 0, 100);
+        const directCap = Math.max(
+          MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+          bakedColdDirect,
+          soloColdDirect,
+          rawChokeMult,
+        );
+        const effectiveDirectOnPierce = Math.min(bakedColdDirect * rawChokeMult, directCap);
+        const soloColdTotalShieldMult = soloColdDirect * rawSoloColdShield;
+        const jointTotalShieldCap = Math.max(
+          MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+          soloColdTotalShieldMult,
+        );
+        if (
+          effColdShieldMult > 1 &&
+          effectiveDirectOnPierce > 0 &&
+          effectiveDirectOnPierce * effColdShieldMult > jointTotalShieldCap
+        ) {
+          effColdShieldMult = clamp(jointTotalShieldCap / effectiveDirectOnPierce, 1, 1.6);
+        }
+        if (effOddShieldMult > 1 && (rawSoloColdShield > 1 || effColdShieldMult > 1)) {
+          const polarityOddDmgMult = sanitizeFinite(state.cardMods.oddDamageMult, 1, 0, 100);
+          const tripleTotalShieldCap = Math.max(
+            MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
+            soloColdTotalShieldMult,
+          );
+          const effTripleDmgMult = effectiveDirectOnPierce * polarityOddDmgMult;
+          const currentCardShieldMult = Math.min(
+            MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+            effColdShieldMult * effOddShieldMult,
+          );
+          if (
+            effTripleDmgMult > 0 &&
+            effTripleDmgMult * currentCardShieldMult > tripleTotalShieldCap
+          ) {
+            const targetCardShieldMult = tripleTotalShieldCap / effTripleDmgMult;
+            if (targetCardShieldMult >= effOddShieldMult) {
+              effColdShieldMult = clamp(targetCardShieldMult / effOddShieldMult, 1, 1.6);
+            } else {
+              effColdShieldMult = 1;
+              effOddShieldMult = clamp(targetCardShieldMult, 1, 1.6);
+            }
+          }
+        }
+      }
+    }
+  }
+  app.coldBoreShieldDamageMult = effColdShieldMult > 1 ? effColdShieldMult : undefined;
+  app.oddShieldDamageMult = effOddShieldMult > 1 ? effOddShieldMult : undefined;
   projHitAppliedScratch.appliedDamage = 0;
   projHitAppliedScratch.clampedOrBlocked = false;
   projHitAppliedScratch.effectiveArmorShred = 0;
@@ -11517,8 +11842,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           );
           const childId = state.nextEntityId;
           state.nextEntityId += 1;
-          const childDamage =
-            sanitizeFinite(proj.baseDamage, proj.damage, 0) * ricochetBouncedMult;
+          const mortarPrimedMult =
+            proj.offspringPrimedCritMult !== undefined &&
+            Number.isFinite(proj.offspringPrimedCritMult) &&
+            proj.offspringPrimedCritMult > 0
+              ? Math.max(1, proj.offspringPrimedCritMult)
+              : 0;
+          const mortarChildBase =
+            mortarPrimedMult > 0
+              ? sanitizeFinite(proj.baseDamage, proj.damage, 0) / mortarPrimedMult
+              : sanitizeFinite(proj.baseDamage, proj.damage, 0);
+          const childDamage = mortarChildBase * ricochetBouncedMult;
+          const mortarChildIsCrit = mortarPrimedMult > 0 ? false : proj.isCrit;
           const childProj: Projectile = {
             id: childId,
             weaponId: proj.weaponId,
@@ -11530,9 +11865,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             vy: ny * bounceSpeed,
             radius: proj.radius,
             damage: childDamage,
-            baseDamage: proj.baseDamage,
-            isCrit: proj.isCrit,
-            ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+            baseDamage: mortarChildBase,
+            isCrit: mortarChildIsCrit,
+            ...(mortarChildIsCrit && proj.critMultApplied !== undefined && proj.critMultApplied > 1
               ? { critMultApplied: proj.critMultApplied }
               : {}),
             ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
@@ -11814,8 +12149,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 if (ricochetVel !== null) {
                   const childId = state.nextEntityId;
                   state.nextEntityId += 1;
-                  const childDamage =
-                    sanitizeFinite(proj.baseDamage, proj.damage, 0) * ricochetBouncedMult;
+                  const bladeOutPrimedMult =
+                    proj.offspringPrimedCritMult !== undefined &&
+                    Number.isFinite(proj.offspringPrimedCritMult) &&
+                    proj.offspringPrimedCritMult > 0
+                      ? Math.max(1, proj.offspringPrimedCritMult)
+                      : 0;
+                  const bladeOutChildBase =
+                    bladeOutPrimedMult > 0
+                      ? sanitizeFinite(proj.baseDamage, proj.damage, 0) / bladeOutPrimedMult
+                      : sanitizeFinite(proj.baseDamage, proj.damage, 0);
+                  const childDamage = bladeOutChildBase * ricochetBouncedMult;
+                  const bladeOutChildIsCrit = bladeOutPrimedMult > 0 ? false : proj.isCrit;
                   const childTarget = ricochetVel.target;
                   const childSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
                   const childProj: Projectile = {
@@ -11829,9 +12174,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     vy: ricochetVel.vy,
                     radius: proj.radius,
                     damage: childDamage,
-                    baseDamage: proj.baseDamage,
-                    isCrit: proj.isCrit,
-                    ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+                    baseDamage: bladeOutChildBase,
+                    isCrit: bladeOutChildIsCrit,
+                    ...(bladeOutChildIsCrit &&
+                    proj.critMultApplied !== undefined &&
+                    proj.critMultApplied > 1
                       ? { critMultApplied: proj.critMultApplied }
                       : {}),
                     ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
@@ -12465,8 +12812,18 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 if (ricochetVel !== null) {
                   const childId = state.nextEntityId;
                   state.nextEntityId += 1;
-                  const childDamage =
-                    sanitizeFinite(proj.baseDamage, proj.damage, 0) * ricochetBouncedMult;
+                  const bladeOutPrimedMult =
+                    proj.offspringPrimedCritMult !== undefined &&
+                    Number.isFinite(proj.offspringPrimedCritMult) &&
+                    proj.offspringPrimedCritMult > 0
+                      ? Math.max(1, proj.offspringPrimedCritMult)
+                      : 0;
+                  const bladeOutChildBase =
+                    bladeOutPrimedMult > 0
+                      ? sanitizeFinite(proj.baseDamage, proj.damage, 0) / bladeOutPrimedMult
+                      : sanitizeFinite(proj.baseDamage, proj.damage, 0);
+                  const childDamage = bladeOutChildBase * ricochetBouncedMult;
+                  const bladeOutChildIsCrit = bladeOutPrimedMult > 0 ? false : proj.isCrit;
                   const childTarget = ricochetVel.target;
                   const childSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
                   const childProj: Projectile = {
@@ -12480,9 +12837,11 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                     vy: ricochetVel.vy,
                     radius: proj.radius,
                     damage: childDamage,
-                    baseDamage: proj.baseDamage,
-                    isCrit: proj.isCrit,
-                    ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+                    baseDamage: bladeOutChildBase,
+                    isCrit: bladeOutChildIsCrit,
+                    ...(bladeOutChildIsCrit &&
+                    proj.critMultApplied !== undefined &&
+                    proj.critMultApplied > 1
                       ? { critMultApplied: proj.critMultApplied }
                       : {}),
                     ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
@@ -12876,8 +13235,19 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             if (ricochetVel !== null) {
               const childId = state.nextEntityId;
               state.nextEntityId += 1;
-              const childBase = sanitizeFinite(proj.baseDamage, proj.damage, 0) * distMult;
+              const linearPrimedMult =
+                proj.offspringPrimedCritMult !== undefined &&
+                Number.isFinite(proj.offspringPrimedCritMult) &&
+                proj.offspringPrimedCritMult > 0
+                  ? Math.max(1, proj.offspringPrimedCritMult)
+                  : 0;
+              const linearUnprimedBase =
+                linearPrimedMult > 0
+                  ? sanitizeFinite(proj.baseDamage, proj.damage, 0) / linearPrimedMult
+                  : sanitizeFinite(proj.baseDamage, proj.damage, 0);
+              const childBase = linearUnprimedBase * distMult;
               const childDamage = childBase * ricochetBouncedMult;
+              const linearChildIsCrit = linearPrimedMult > 0 ? false : proj.isCrit;
               const childTarget = ricochetVel.target;
               const childSpeed = Math.hypot(ricochetVel.vx, ricochetVel.vy);
               const bankedShredToStrip =
@@ -12911,8 +13281,10 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 radius: proj.radius,
                 damage: childDamage,
                 baseDamage: childBase,
-                isCrit: proj.isCrit,
-                ...(proj.critMultApplied !== undefined && proj.critMultApplied > 1
+                isCrit: linearChildIsCrit,
+                ...(linearChildIsCrit &&
+                proj.critMultApplied !== undefined &&
+                proj.critMultApplied > 1
                   ? { critMultApplied: proj.critMultApplied }
                   : {}),
                 ...(proj.gearshiftBonusCrit !== undefined && proj.gearshiftBonusCrit > 0
@@ -13031,7 +13403,21 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             proj.fissionExemptUntilTicks = undefined;
             proj.fissionExemptUntilTick = undefined;
             proj.ricochetTargetId = bounceTarget.id;
-            proj.baseDamage = sanitizeFinite(proj.baseDamage, proj.damage, 0) * distMult;
+            proj.coldBoreJointDirectMult = undefined;
+            if (
+              proj.offspringPrimedCritMult !== undefined &&
+              Number.isFinite(proj.offspringPrimedCritMult) &&
+              proj.offspringPrimedCritMult > 0
+            ) {
+              const inPlacePrimedMult = Math.max(1, proj.offspringPrimedCritMult);
+              proj.baseDamage =
+                (sanitizeFinite(proj.baseDamage, proj.damage, 0) / inPlacePrimedMult) * distMult;
+              proj.isCrit = false;
+              proj.critMultApplied = undefined;
+              proj.offspringPrimedCritMult = undefined;
+            } else {
+              proj.baseDamage = sanitizeFinite(proj.baseDamage, proj.damage, 0) * distMult;
+            }
             proj.damage = proj.baseDamage * ricochetBouncedMult;
             proj.maxRange = undefined;
             proj.optimalRangeMax = undefined;
@@ -13212,7 +13598,7 @@ function shouldDepartingBossYield(
       continue;
     }
     const m2SumR = s.radius + m2.radius;
-    const m2StepY = computeBossEffectiveStepY(m2);
+    const m2StepY = movingBossStepYScratch[bi]!;
     const m2Band = m2SumR * ASHER_SEPARATION_RATIO + Math.max(24, m2StepY * 45) + 40;
     if (m2.y <= s.y + m2SumR * 0.62 && m2.y >= s.y - m2Band) {
       return true;
@@ -13226,14 +13612,15 @@ function clampStationarySepStep(
   partnerIdx: number,
   s: Asher,
   dir: number,
-  step: number,
   stationary: readonly Asher[],
   stationaryLen: number,
   moving: readonly Asher[],
   movingLen: number,
-): number {
+): void {
+  const step = sepHelperF64Scratch[0]!;
   if (step <= 1e-6 || dir === 0) {
-    return 0;
+    sepHelperF64Scratch[0] = 0;
+    return;
   }
   let clamped = step;
   const sx = s.x;
@@ -13254,7 +13641,7 @@ function clampStationarySepStep(
         dy < 0 &&
         -dy <=
           sumR * ASHER_SEPARATION_RATIO +
-            Math.max(24, computeBossEffectiveStepY(m) * 45) +
+            Math.max(24, movingBossStepYScratch[bi]! * 45) +
             40;
       if ((dy < reqDist && dy > -reqDist) || inBossCorridor) {
         const dxDir = (m.x - sx) * dir;
@@ -13266,7 +13653,8 @@ function clampStationarySepStep(
           if (avail < clamped) {
             clamped = avail > 0 ? avail : 0;
             if (clamped <= 1e-6) {
-              return 0;
+              sepHelperF64Scratch[0] = 0;
+              return;
             }
           }
         }
@@ -13301,7 +13689,8 @@ function clampStationarySepStep(
                     if (avail < clamped) {
                       clamped = avail > 0 ? avail : 0;
                       if (clamped <= 1e-6) {
-                        return 0;
+                        sepHelperF64Scratch[0] = 0;
+                        return;
                       }
                     }
                   }
@@ -13340,7 +13729,8 @@ function clampStationarySepStep(
                     if (avail < clamped) {
                       clamped = avail > 0 ? avail : 0;
                       if (clamped <= 1e-6) {
-                        return 0;
+                        sepHelperF64Scratch[0] = 0;
+                        return;
                       }
                     }
                   }
@@ -13353,7 +13743,7 @@ function clampStationarySepStep(
       }
     }
   }
-  return clamped;
+  sepHelperF64Scratch[0] = clamped;
 }
 
 function separateStationaryRangedAshers(
@@ -13468,8 +13858,8 @@ function separateStationaryRangedAshers(
         let weightA = canA && !canB ? 1 : !canA && canB ? 0 : b.radius / sumR;
         let weightB = canA && !canB ? 0 : !canA && canB ? 1 : a.radius / sumR;
 
-        let dirX: number;
-        let neededDx: number;
+        let dirX = 0;
+        let neededDx = 0;
         if (weightA === 1 && weightB === 0) {
           const canPassLeft = b.x - targetAbsDx >= roadLeft + a.radius - 1e-3;
           const canPassRight = b.x + targetAbsDx <= roadRight - a.radius + 1e-3;
@@ -13511,7 +13901,7 @@ function separateStationaryRangedAshers(
           const dxBA = -dx;
           const canPassLeft = a.x - targetAbsDx >= roadLeft + b.radius - 1e-3;
           const canPassRight = a.x + targetAbsDx <= roadRight - b.radius + 1e-3;
-          let bDirX: number;
+          let bDirX = 0;
           if (!canPassLeft && canPassRight) {
             bDirX = 1;
             neededDx = Math.max(0, targetAbsDx - dxBA);
@@ -13748,34 +14138,36 @@ function separateStationaryRangedAshers(
           const preXB = stationaryPreXs[j]!;
           const rawStepA = weightA > 0 ? pushX * weightA : 0;
           const rawStepB = weightB > 0 ? pushX * weightB : 0;
-          const safeStepA =
-            rawStepA > 0
-              ? clampStationarySepStep(
-                  i,
-                  j,
-                  a,
-                  dirX,
-                  rawStepA,
-                  stationary,
-                  stationaryLen,
-                  moving,
-                  movingLen,
-                )
-              : 0;
-          const safeStepB =
-            rawStepB > 0
-              ? clampStationarySepStep(
-                  j,
-                  i,
-                  b,
-                  -dirX,
-                  rawStepB,
-                  stationary,
-                  stationaryLen,
-                  moving,
-                  movingLen,
-                )
-              : 0;
+          let safeStepA = 0;
+          if (rawStepA > 0) {
+            sepHelperF64Scratch[0] = rawStepA;
+            clampStationarySepStep(
+              i,
+              j,
+              a,
+              dirX,
+              stationary,
+              stationaryLen,
+              moving,
+              movingLen,
+            );
+            safeStepA = sepHelperF64Scratch[0]!;
+          }
+          let safeStepB = 0;
+          if (rawStepB > 0) {
+            sepHelperF64Scratch[0] = rawStepB;
+            clampStationarySepStep(
+              j,
+              i,
+              b,
+              -dirX,
+              stationary,
+              stationaryLen,
+              moving,
+              movingLen,
+            );
+            safeStepB = sepHelperF64Scratch[0]!;
+          }
           const nextAX = a.x + dirX * rawStepA;
           const nextBX = b.x - dirX * rawStepB;
           const clampedAX =
@@ -13792,34 +14184,36 @@ function separateStationaryRangedAshers(
           b.x = clampedBX;
           if (weightA > 0 && Math.abs(blockedB) > 1e-6) {
             const rebDirA = -blockedB > 0 ? 1 : -1;
-            const rebStepA = clampStationarySepStep(
+            sepHelperF64Scratch[0] = Math.abs(blockedB);
+            clampStationarySepStep(
               i,
               j,
               a,
               rebDirA,
-              Math.abs(blockedB),
               stationary,
               stationaryLen,
               moving,
               movingLen,
             );
+            const rebStepA = sepHelperF64Scratch[0]!;
             if (rebStepA > 1e-6) {
               a.x = clampMoverX(a.x + rebDirA * rebStepA, a.radius, preXA, roadLeft, roadRight);
             }
           }
           if (weightB > 0 && Math.abs(blockedA) > 1e-6) {
             const rebDirB = -blockedA > 0 ? 1 : -1;
-            const rebStepB = clampStationarySepStep(
+            sepHelperF64Scratch[0] = Math.abs(blockedA);
+            clampStationarySepStep(
               j,
               i,
               b,
               rebDirB,
-              Math.abs(blockedA),
               stationary,
               stationaryLen,
               moving,
               movingLen,
             );
+            const rebStepB = sepHelperF64Scratch[0]!;
             if (rebStepB > 1e-6) {
               b.x = clampMoverX(b.x + rebDirB * rebStepB, b.radius, preXB, roadLeft, roadRight);
             }
@@ -13842,11 +14236,11 @@ function computeStationaryPackedBound(
   moving: readonly Asher[],
   _movingLen: number,
   bossId: number,
-  bossX: number,
   hasOtherActiveBoss: boolean,
-  roadLeft: number,
-  roadRight: number,
-): number {
+): void {
+  const bossX = sepHelperF64Scratch[0]!;
+  const roadLeft = sepHelperF64Scratch[1]!;
+  const roadRight = sepHelperF64Scratch[2]!;
   const sy = s.y;
   const sx = s.x;
   const sr = s.radius;
@@ -13967,7 +14361,7 @@ function computeStationaryPackedBound(
       // Tick+Boss-scoped zero-GC cache for (mEffMaxX, mOuterBoss) — bit-identical across all spitters
       // sharing (sy, sr) because (m.x - sx) * dir > 1e-6 guarantees w = s is never included in mPackedOuter.
       const slot = (mi << 1) | dirBit;
-      let mEffMaxX: number;
+      let mEffMaxX = 0;
       let mOuterBoss: Asher | null;
       if (
         packedBoundSlotGen[slot] === packedBoundCacheGen &&
@@ -14023,7 +14417,7 @@ function computeStationaryPackedBound(
             if (omSumR <= 0 || (o.x - mX) * dir <= 1e-6) {
               continue;
             }
-            const oStepY = computeBossEffectiveStepY(o);
+            const oStepY = movingBossStepYScratch[ob]!;
             const oBand = omSumR * ASHER_SEPARATION_RATIO + Math.max(24, oStepY * 45) + 40;
             if (o.y < Math.min(mY, sy) - oBand || o.y > Math.max(mY, sy) + omSumR) {
               continue;
@@ -14142,7 +14536,7 @@ function computeStationaryPackedBound(
     if (dxDir <= 1e-6) {
       continue;
     }
-    const mStepY = computeBossEffectiveStepY(m);
+    const mStepY = movingBossStepYScratch[bi]!;
     const mBand = sumR * ASHER_SEPARATION_RATIO + Math.max(24, mStepY * 45) + 40;
     if (m.y < sy - mBand) {
       continue;
@@ -14249,7 +14643,7 @@ function computeStationaryPackedBound(
         if (m2SumR <= 0) {
           continue;
         }
-        const m2StepY = computeBossEffectiveStepY(m2);
+        const m2StepY = movingBossStepYScratch[bi]!;
         const m2Band = m2SumR * ASHER_SEPARATION_RATIO + Math.max(24, m2StepY * 45) + 40;
         if (m2.y > sy + m2SumR * ASHER_SEPARATION_RATIO || m2.y < sy - m2Band) {
           continue;
@@ -14284,10 +14678,16 @@ function computeStationaryPackedBound(
       let relayableWidth = 0;
       const hbDy = sy - hopBoss.y;
       if (hbDy > 0) {
-        const hbStepY = computeBossEffectiveStepY(hopBoss);
+        let hbStepY = 0;
+        for (let hbi = 0; hbi < movingBossCount; hbi += 1) {
+          if (moving[movingBossIndicesScratch[hbi]!] === hopBoss) {
+            hbStepY = movingBossStepYScratch[hbi]!;
+            break;
+          }
+        }
         const hbMinDist = hbSumR * ASHER_SEPARATION_RATIO;
         const hbFastStepX = Math.max(MAX_SEPARATION_X_STEP, Math.min(3.9, hbStepY * 2.2));
-        const hbInvCrossHypot = 1 / Math.hypot(hbFastStepX, hbStepY);
+        const hbInvCrossHypot = 1 / Math.sqrt(hbFastStepX * hbFastStepX + hbStepY * hbStepY);
         const hbSafeClear = hbSumR * 0.62;
         for (let si = 0; si < partStatSYLen; si += 1) {
           const k = cachedOuterStatBandScratch[si]!;
@@ -14356,7 +14756,7 @@ function computeStationaryPackedBound(
     }
   }
 
-  return anchorEdgeX - dir * (sepWidth + innerMoverSepWidth);
+  sepHelperF64Scratch[0] = anchorEdgeX - dir * (sepWidth + innerMoverSepWidth);
 }
 
 function computeMoverEffectiveOuterStopX(
@@ -14369,9 +14769,9 @@ function computeMoverEffectiveOuterStopX(
   stationaryLen: number,
   moving: readonly Asher[],
   _movingLen: number,
-  roadLeft: number,
-  roadRight: number,
-): number {
+): void {
+  const roadLeft = sepHelperF64Scratch[6]!;
+  const roadRight = sepHelperF64Scratch[7]!;
   const mMaxX = dir > 0 ? roadRight - m.radius : roadLeft + m.radius;
   let mEffMaxX = mMaxX;
   let outerAnchorEdgeX = mMaxX;
@@ -14427,7 +14827,7 @@ function computeMoverEffectiveOuterStopX(
       ody < 0 &&
       -ody <=
         omSumR * ASHER_SEPARATION_RATIO +
-          Math.max(24, computeBossEffectiveStepY(o) * 45) +
+          Math.max(24, movingBossStepYScratch[bi]! * 45) +
           40;
     if ((ody >= oReq || ody <= -oReq) && !inOtherBossCorridor) {
       continue;
@@ -14567,7 +14967,7 @@ function computeMoverEffectiveOuterStopX(
     }
   }
 
-  return mEffMaxX;
+  sepHelperF64Scratch[5] = mEffMaxX;
 }
 
 function computeRailPinnedMoverDirectOverlapRoom(
@@ -14582,20 +14982,20 @@ function computeRailPinnedMoverDirectOverlapRoom(
   stationaryLen: number,
   moving: readonly Asher[],
   movingLen: number,
-  roadLeft: number,
-  roadRight: number,
-): number {
+): void {
   const mSumR = u.radius + m.radius;
   const mFloorDist = mSumR * 0.60;
   const mdy = m.y - u.y;
   if (mdy >= mFloorDist || mdy <= -mFloorDist) {
-    return Number.POSITIVE_INFINITY;
+    sepHelperF64Scratch[4] = Number.POSITIVE_INFINITY;
+    return;
   }
   const mdx = (m.x - u.x) * dir;
   if (mdx <= -1e-3) {
-    return Number.POSITIVE_INFINITY;
+    sepHelperF64Scratch[4] = Number.POSITIVE_INFINITY;
+    return;
   }
-  const mEffMaxX = computeMoverEffectiveOuterStopX(
+  computeMoverEffectiveOuterStopX(
     m,
     mi,
     uIdx,
@@ -14605,9 +15005,8 @@ function computeRailPinnedMoverDirectOverlapRoom(
     stationaryLen,
     moving,
     movingLen,
-    roadLeft,
-    roadRight,
   );
+  const mEffMaxX = sepHelperF64Scratch[5]!;
   let reqDxM = Math.sqrt(Math.max(0, mFloorDist * mFloorDist - mdy * mdy));
   if (mdy < 0 && -mdy < mSumR * 0.55) {
     const upperFloor = mSumR * 0.58;
@@ -14621,7 +15020,8 @@ function computeRailPinnedMoverDirectOverlapRoom(
       : Math.max(mEffMaxX, m.x - MAX_SEPARATION_X_STEP * 0.75);
   const effDx = (effTargetMX - u.x) * dir;
   if (effDx - reqDxM >= MAX_TICK_LATERAL_STEP) {
-    return effDx - reqDxM;
+    sepHelperF64Scratch[4] = effDx - reqDxM;
+    return;
   }
   const corridor = (mEffMaxX - boss.x) * dir;
   if (corridor > 1e-3) {
@@ -14688,13 +15088,12 @@ function computeRailPinnedMoverDirectOverlapRoom(
       }
     }
   }
-  return effDx - reqDxM;
+  sepHelperF64Scratch[4] = effDx - reqDxM;
 }
 
 function tryCompressStationaryChainForBoss(
   sourceIdx: number,
   dir: number,
-  chainNeed: number,
   boss: Asher,
   sourceDirectOverlap: boolean,
   stationary: readonly Asher[],
@@ -14702,11 +15101,13 @@ function tryCompressStationaryChainForBoss(
   stationaryPreXs: Float64Array,
   moving: readonly Asher[],
   movingLen: number,
-  roadLeft: number,
-  roadRight: number,
-): number {
+): void {
+  const chainNeed = sepHelperF64Scratch[3]!;
+  const roadLeft = sepHelperF64Scratch[6]!;
+  const roadRight = sepHelperF64Scratch[7]!;
   if (chainNeed <= 1e-4 || stationaryLen < 2) {
-    return 0;
+    sepHelperF64Scratch[3] = 0;
+    return;
   }
 
   for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
@@ -14748,7 +15149,8 @@ function tryCompressStationaryChainForBoss(
     }
   }
   if (chainLen === 0) {
-    return 0;
+    sepHelperF64Scratch[3] = 0;
+    return;
   }
 
   // BFS-collect downstream partable neighbors within 0.68*sumR + chainNeed, bridging across
@@ -14926,7 +15328,7 @@ function tryCompressStationaryChainForBoss(
         mdy < 0 &&
         -mdy <=
           mSumR * ASHER_SEPARATION_RATIO +
-            Math.max(24, computeBossEffectiveStepY(m) * 45) +
+            Math.max(24, movingBossStepYScratch[bi]! * 45) +
             40;
       if ((mdy < minClear && mdy > -minClear) || inBossCorridor) {
         const mdx = (m.x - u.x) * dir;
@@ -15041,7 +15443,7 @@ function tryCompressStationaryChainForBoss(
           const m = moving[mi]!;
           if (m.id !== boss.id) {
             if (sourceDirectOverlap) {
-              const moverRoom = computeRailPinnedMoverDirectOverlapRoom(
+              computeRailPinnedMoverDirectOverlapRoom(
                 uIdx,
                 u,
                 m,
@@ -15053,9 +15455,8 @@ function tryCompressStationaryChainForBoss(
                 stationaryLen,
                 moving,
                 movingLen,
-                roadLeft,
-                roadRight,
               );
+              const moverRoom = sepHelperF64Scratch[4]!;
               if (moverRoom < step) {
                 step = moverRoom > 0 ? moverRoom : 0;
                 if (step <= 1e-6) {
@@ -15071,7 +15472,7 @@ function tryCompressStationaryChainForBoss(
                 if (mdx > -1e-3) {
                   let reqDx = Math.sqrt(Math.max(0, minClear * minClear - mdy * mdy));
                   if (mdy < 0 && -mdy < mSumR * 0.55) {
-                    const mEffMaxX = computeMoverEffectiveOuterStopX(
+                    computeMoverEffectiveOuterStopX(
                       m,
                       mi,
                       uIdx,
@@ -15081,9 +15482,8 @@ function tryCompressStationaryChainForBoss(
                       stationaryLen,
                       moving,
                       movingLen,
-                      roadLeft,
-                      roadRight,
                     );
+                    const mEffMaxX = sepHelperF64Scratch[5]!;
                     const mRailRoom = Math.max(0, (mEffMaxX - m.x) * dir);
                     if (mRailRoom < mSumR * 0.35) {
                       const upperFloor = Math.min(minClear, mSumR * 0.64);
@@ -15144,11 +15544,24 @@ function tryCompressStationaryChainForBoss(
     }
 
     if (step > 1e-6) {
-      u.x = clampMoverX(u.x + dir * step, u.radius, preXU, roadLeft, roadRight);
+      const roadMinU = roadLeft + u.radius;
+      const roadMaxU = roadRight - u.radius;
+      const rawNextU = u.x + dir * step;
+      if (roadMinU > roadMaxU) {
+        u.x = (roadLeft + roadRight) * 0.5;
+      } else {
+        const minXU = Math.max(roadMinU, preXU - MAX_TICK_LATERAL_STEP);
+        const maxXU = Math.min(roadMaxU, preXU + MAX_TICK_LATERAL_STEP);
+        if (minXU > maxXU) {
+          u.x = rawNextU < roadMinU ? roadMinU : rawNextU > roadMaxU ? roadMaxU : rawNextU;
+        } else {
+          u.x = rawNextU < minXU ? minXU : rawNextU > maxXU ? maxXU : rawNextU;
+        }
+      }
       shiftedAny = true;
     }
   }
-  return shiftedAny ? partPackRatio : partPackRatio < 0.68 ? -partPackRatio : 0;
+  sepHelperF64Scratch[3] = shiftedAny ? partPackRatio : partPackRatio < 0.68 ? -partPackRatio : 0;
 }
 
 function partStationarySpittersForMovingBosses(
@@ -15185,7 +15598,7 @@ function partStationarySpittersForMovingBosses(
       continue;
     }
     bumpPackedBoundCacheGen();
-    const bossStepY = computeBossEffectiveStepY(boss);
+    const bossStepY = movingBossStepYScratch[bi]!;
     const rawBossStepY =
       (boss.phaseTransitionTicks ?? 0) > 0 || (boss.chargeInterruptStaggerTicks ?? 0) > 0
         ? 0
@@ -15249,7 +15662,7 @@ function partStationarySpittersForMovingBosses(
         ? Math.sqrt(Math.max(0, minDist * minDist - dy * dy))
         : minDist;
 
-      let dirX: number;
+      let dirX = 0;
       let isCrossing = false;
       let multiBossRelay = false;
       if (dy >= 0) {
@@ -15259,50 +15672,52 @@ function partStationarySpittersForMovingBosses(
         // spitters never oscillate back into the guardrail and cross through the Boss's center.
         const safeBossClear = sumR * 0.62;
         const needPackedBound = stationaryLen > 1 || moving.length > 1;
-        const effMinX = needPackedBound
-          ? computeStationaryPackedBound(
-              sIdx,
-              s,
-              -1,
-              stationary,
-              stationaryLen,
-              moving,
-              moving.length,
-              boss.id,
-              boss.x,
-              hasOtherActiveBoss,
-              roadLeft,
-              roadRight,
-            )
-          : minRoadX;
-        const effMaxX = needPackedBound
-          ? computeStationaryPackedBound(
-              sIdx,
-              s,
-              1,
-              stationary,
-              stationaryLen,
-              moving,
-              moving.length,
-              boss.id,
-              boss.x,
-              hasOtherActiveBoss,
-              roadLeft,
-              roadRight,
-            )
-          : maxRoadX;
+        let effMinX = minRoadX;
+        let effMaxX = maxRoadX;
+        if (needPackedBound) {
+          sepHelperF64Scratch[0] = boss.x;
+          sepHelperF64Scratch[1] = roadLeft;
+          sepHelperF64Scratch[2] = roadRight;
+          computeStationaryPackedBound(
+            sIdx,
+            s,
+            -1,
+            stationary,
+            stationaryLen,
+            moving,
+            moving.length,
+            boss.id,
+            hasOtherActiveBoss,
+          );
+          effMinX = sepHelperF64Scratch[0]!;
+          sepHelperF64Scratch[0] = boss.x;
+          sepHelperF64Scratch[1] = roadLeft;
+          sepHelperF64Scratch[2] = roadRight;
+          computeStationaryPackedBound(
+            sIdx,
+            s,
+            1,
+            stationary,
+            stationaryLen,
+            moving,
+            moving.length,
+            boss.id,
+            hasOtherActiveBoss,
+          );
+          effMaxX = sepHelperF64Scratch[0]!;
+        }
         const leftAvailDx = Math.max(0, boss.x - effMinX);
         const rightAvailDx = Math.max(0, effMaxX - boss.x);
         const fitLeft = leftAvailDx >= safeBossClear - 1e-3;
         const fitRight = rightAvailDx >= safeBossClear - 1e-3;
         multiBossRelay = hasOtherActiveBoss && (!fitLeft || !fitRight);
         const crossStepX = multiBossRelay ? Math.max(fastStepX, 3.85) : fastStepX;
-        let crossInvHypot: number;
+        let crossInvHypot = 0;
         if (multiBossRelay) {
-          crossInvHypot = 1 / Math.hypot(crossStepX, bossStepY);
+          crossInvHypot = 1 / Math.sqrt(crossStepX * crossStepX + bossStepY * bossStepY);
         } else {
           if (invCrossHypot === 0) {
-            invCrossHypot = 1 / Math.hypot(fastStepX, bossStepY);
+            invCrossHypot = 1 / Math.sqrt(fastStepX * fastStepX + bossStepY * bossStepY);
           }
           crossInvHypot = invCrossHypot;
         }
@@ -15499,6 +15914,8 @@ function partStationarySpittersForMovingBosses(
 
     // Apply right-moving spitters rightmost-first, then left-moving spitters leftmost-first so
     // packed rows shift in lockstep without inter-spitter lag or tunneling.
+    sepHelperF64Scratch[6] = roadLeft;
+    sepHelperF64Scratch[7] = roadRight;
     for (let pass = 0; pass < 2; pass += 1) {
       const targetDir = pass === 0 ? 1 : -1;
       const start = pass === 0 ? affectedCount - 1 : 0;
@@ -15532,7 +15949,7 @@ function partStationarySpittersForMovingBosses(
               mdy < 0 &&
               -mdy <=
                 mSumR * ASHER_SEPARATION_RATIO +
-                  Math.max(24, computeBossEffectiveStepY(m) * 45) +
+                  Math.max(24, movingBossStepYScratch[ob]! * 45) +
                   40;
             if ((mdy < minClear && mdy > -minClear) || inOtherBossCorridor) {
               const mdx = (m.x - s.x) * dirX;
@@ -15566,7 +15983,7 @@ function partStationarySpittersForMovingBosses(
                     // Never crush a rail-pinned non-boss mover against the road guardrail during Boss
                     // directOverlap; maintain a >= 0.60 * mSumR floor (equalizing corridor ratios or
                     // yielding under a vertically-clear stalled mover when the corridor is tight).
-                    const room = computeRailPinnedMoverDirectOverlapRoom(
+                    computeRailPinnedMoverDirectOverlapRoom(
                       sIdx,
                       s,
                       m,
@@ -15578,9 +15995,8 @@ function partStationarySpittersForMovingBosses(
                       stationaryLen,
                       moving,
                       moving.length,
-                      roadLeft,
-                      roadRight,
                     );
+                    const room = sepHelperF64Scratch[4]!;
                     if (room < pushX) {
                       pushX = room > 0 ? room : 0;
                       if (pushX <= 1e-6) {
@@ -15596,7 +16012,7 @@ function partStationarySpittersForMovingBosses(
                       if (mdx > -1e-3) {
                         let reqDx = Math.sqrt(Math.max(0, minClear * minClear - mdy * mdy));
                         if (mdy < 0 && -mdy < mSumR * 0.55) {
-                          const mEffMaxX = computeMoverEffectiveOuterStopX(
+                          computeMoverEffectiveOuterStopX(
                             m,
                             mi,
                             sIdx,
@@ -15606,9 +16022,8 @@ function partStationarySpittersForMovingBosses(
                             stationaryLen,
                             moving,
                             moving.length,
-                            roadLeft,
-                            roadRight,
                           );
+                          const mEffMaxX = sepHelperF64Scratch[5]!;
                           const mRailRoom = Math.max(0, (mEffMaxX - m.x) * dirX);
                           if (mRailRoom < mSumR * 0.35) {
                             const upperFloor = Math.min(minClear, mSumR * 0.64);
@@ -15678,10 +16093,10 @@ function partStationarySpittersForMovingBosses(
           if (hasPartableBlocker && maxPushFromImmov > 1e-4) {
             const chainNeed = maxPushFromImmov - (minPartableRoom > 0 ? minPartableRoom : 0);
             if (chainNeed > 1e-4) {
-              const compressedRatio = tryCompressStationaryChainForBoss(
+              sepHelperF64Scratch[3] = chainNeed;
+              tryCompressStationaryChainForBoss(
                 sIdx,
                 dirX,
-                chainNeed,
                 boss,
                 directOverlap,
                 stationary,
@@ -15689,9 +16104,8 @@ function partStationarySpittersForMovingBosses(
                 stationaryPreXs,
                 moving,
                 moving.length,
-                roadLeft,
-                roadRight,
               );
+              const compressedRatio = sepHelperF64Scratch[3]!;
               if (compressedRatio > 0) {
                 shiftedAny = true;
                 partClampRatio = compressedRatio;
@@ -15737,13 +16151,21 @@ function partStationarySpittersForMovingBosses(
           }
         }
         if (pushX > 1e-6) {
-          s.x = clampMoverX(
-            s.x + dirX * pushX,
-            s.radius,
-            stationaryPreXs[sIdx]!,
-            roadLeft,
-            roadRight,
-          );
+          const roadMinS = roadLeft + s.radius;
+          const roadMaxS = roadRight - s.radius;
+          const preXS = stationaryPreXs[sIdx]!;
+          const rawNextS = s.x + dirX * pushX;
+          if (roadMinS > roadMaxS) {
+            s.x = (roadLeft + roadRight) * 0.5;
+          } else {
+            const minXS = Math.max(roadMinS, preXS - MAX_TICK_LATERAL_STEP);
+            const maxXS = Math.min(roadMaxS, preXS + MAX_TICK_LATERAL_STEP);
+            if (minXS > maxXS) {
+              s.x = rawNextS < roadMinS ? roadMinS : rawNextS > roadMaxS ? roadMaxS : rawNextS;
+            } else {
+              s.x = rawNextS < minXS ? minXS : rawNextS > maxXS ? maxXS : rawNextS;
+            }
+          }
           shiftedAny = true;
         }
       }
@@ -15792,7 +16214,7 @@ function computeStunnedUnitObstacleRoom(
       mdy < 0 &&
       -mdy <=
         mSumR * ASHER_SEPARATION_RATIO +
-          Math.max(24, computeBossEffectiveStepY(m) * 45) +
+          Math.max(24, movingBossStepYScratch[ob]! * 45) +
           40;
     if ((mdy < minClear && mdy > -minClear) || inOtherCorridor) {
       const mdx = (m.x - u.x) * dir;
@@ -16623,18 +17045,19 @@ function shuntStunnedStationaryForMovingBosses(
 function tryShiftStationaryChain(
   startIdx: number,
   dir: number,
-  desiredStep: number,
   stationary: readonly Asher[],
   stationaryLen: number,
   stationaryPreXs: Float64Array,
   moving: readonly Asher[],
   _movingLen: number,
   pocketMoverIdx: number,
-  roadLeft: number,
-  roadRight: number,
-): number {
+): void {
+  const desiredStep = sepHelperF64Scratch[0]!;
+  const roadLeft = sepHelperF64Scratch[1]!;
+  const roadRight = sepHelperF64Scratch[2]!;
   if (desiredStep <= 1e-4) {
-    return 0;
+    sepHelperF64Scratch[0] = 0;
+    return;
   }
   const first = stationary[startIdx]!;
   if (
@@ -16642,7 +17065,8 @@ function tryShiftStationaryChain(
     statPartDirScratch[startIdx] === -dir ||
     statPartDirScratch[startIdx] === 2
   ) {
-    return 0;
+    sepHelperF64Scratch[0] = 0;
+    return;
   }
 
   for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
@@ -16663,7 +17087,8 @@ function tryShiftStationaryChain(
       statPartDirScratch[uIdx] === -dir ||
       statPartDirScratch[uIdx] === 2
     ) {
-      return 0;
+      sepHelperF64Scratch[0] = 0;
+      return;
     }
 
     const preXU = stationaryPreXs[uIdx]!;
@@ -16673,7 +17098,8 @@ function tryShiftStationaryChain(
     if (roadRoom < avail) avail = roadRoom;
     if (tickRoom < avail) avail = tickRoom;
     if (avail <= 1e-4) {
-      return 0;
+      sepHelperF64Scratch[0] = 0;
+      return;
     }
 
     // Verify all-mover clearance (>= 0.72 * sumR for regular movers, full separation ratio for moving Bosses)
@@ -16692,7 +17118,7 @@ function tryShiftStationaryChain(
         mdy < 0 &&
         -mdy <=
           mSumR * ASHER_SEPARATION_RATIO +
-            Math.max(24, computeBossEffectiveStepY(m) * 45) +
+            Math.max(24, movingBossStepYScratch[bi]! * 45) +
             40;
       if ((mdy < minClear && mdy > -minClear) || inBossCorridor) {
         const mdx = (m.x - u.x) * dir;
@@ -16704,7 +17130,8 @@ function tryShiftStationaryChain(
           if (moverRoom < avail) {
             avail = moverRoom;
             if (avail <= 1e-4) {
-              return 0;
+              sepHelperF64Scratch[0] = 0;
+              return;
             }
           }
         }
@@ -16735,7 +17162,8 @@ function tryShiftStationaryChain(
                   if (moverRoom < avail) {
                     avail = moverRoom;
                     if (avail <= 1e-4) {
-                      return 0;
+                      sepHelperF64Scratch[0] = 0;
+                      return;
                     }
                   }
                 }
@@ -16782,7 +17210,8 @@ function tryShiftStationaryChain(
       if (gap < avail - 1e-4) {
         if (canStationaryLateralSeparate(w)) {
           if (statPartDirScratch[wIdx] === -dir || statPartDirScratch[wIdx] === 2) {
-            return 0;
+            sepHelperF64Scratch[0] = 0;
+            return;
           }
           statVisitedScratch[wIdx] = 1;
           statChainScratch[chainLen] = wIdx;
@@ -16791,7 +17220,8 @@ function tryShiftStationaryChain(
           if (gap < avail) {
             avail = gap;
             if (avail <= 1e-4) {
-              return 0;
+              sepHelperF64Scratch[0] = 0;
+              return;
             }
           }
         }
@@ -16800,15 +17230,30 @@ function tryShiftStationaryChain(
   }
 
   if (avail <= 1e-4) {
-    return 0;
+    sepHelperF64Scratch[0] = 0;
+    return;
   }
   for (let ci = 0; ci < chainLen; ci += 1) {
     const uIdx = statChainScratch[ci]!;
     const u = stationary[uIdx]!;
-    u.x = clampMoverX(u.x + dir * avail, u.radius, stationaryPreXs[uIdx]!, roadLeft, roadRight);
+    const roadMinU = roadLeft + u.radius;
+    const roadMaxU = roadRight - u.radius;
+    const preXU = stationaryPreXs[uIdx]!;
+    const rawNextU = u.x + dir * avail;
+    if (roadMinU > roadMaxU) {
+      u.x = (roadLeft + roadRight) * 0.5;
+    } else {
+      const minXU = Math.max(roadMinU, preXU - MAX_TICK_LATERAL_STEP);
+      const maxXU = Math.min(roadMaxU, preXU + MAX_TICK_LATERAL_STEP);
+      if (minXU > maxXU) {
+        u.x = rawNextU < roadMinU ? roadMinU : rawNextU > roadMaxU ? roadMaxU : rawNextU;
+      } else {
+        u.x = rawNextU < minXU ? minXU : rawNextU > maxXU ? maxXU : rawNextU;
+      }
+    }
     statPartDirScratch[uIdx] = dir;
   }
-  return avail;
+  sepHelperF64Scratch[0] = avail;
 }
 
 function partStationarySpittersForPocketedMovers(
@@ -16907,64 +17352,66 @@ function partStationarySpittersForPocketedMovers(
       if (span < reqSpan + 1.5 && inDeepPocketY) {
         const needed = reqSpan + 1.5 - span;
         const halfStep = Math.min(1.4, needed * 0.55);
-        const movedL = tryShiftStationaryChain(
+        sepHelperF64Scratch[0] = halfStep;
+        sepHelperF64Scratch[1] = roadLeft;
+        sepHelperF64Scratch[2] = roadRight;
+        tryShiftStationaryChain(
           leftIdx,
           -1,
-          halfStep,
           stationary,
           stationaryLen,
           stationaryPreXs,
           moving,
           movingLen,
           mi,
-          roadLeft,
-          roadRight,
         );
-        const movedR = tryShiftStationaryChain(
+        const movedL = sepHelperF64Scratch[0]!;
+        sepHelperF64Scratch[0] = halfStep;
+        sepHelperF64Scratch[1] = roadLeft;
+        sepHelperF64Scratch[2] = roadRight;
+        tryShiftStationaryChain(
           rightIdx,
           1,
-          halfStep,
           stationary,
           stationaryLen,
           stationaryPreXs,
           moving,
           movingLen,
           mi,
-          roadLeft,
-          roadRight,
         );
+        const movedR = sepHelperF64Scratch[0]!;
         if (movedL > 0 || movedR > 0) {
           shiftedAny = true;
         }
         const rem = needed - movedL - movedR;
         if (rem > 0.1) {
           if (movedL <= 1e-4 && movedR > 1e-4) {
+            sepHelperF64Scratch[0] = Math.min(1.8 - movedR, rem);
+            sepHelperF64Scratch[1] = roadLeft;
+            sepHelperF64Scratch[2] = roadRight;
             tryShiftStationaryChain(
               rightIdx,
               1,
-              Math.min(1.8 - movedR, rem),
               stationary,
               stationaryLen,
               stationaryPreXs,
               moving,
               movingLen,
               mi,
-              roadLeft,
-              roadRight,
             );
           } else if (movedR <= 1e-4 && movedL > 1e-4) {
+            sepHelperF64Scratch[0] = Math.min(1.8 - movedL, rem);
+            sepHelperF64Scratch[1] = roadLeft;
+            sepHelperF64Scratch[2] = roadRight;
             tryShiftStationaryChain(
               leftIdx,
               -1,
-              Math.min(1.8 - movedL, rem),
               stationary,
               stationaryLen,
               stationaryPreXs,
               moving,
               movingLen,
               mi,
-              roadLeft,
-              roadRight,
             );
           }
         }
@@ -16979,20 +17426,20 @@ function partStationarySpittersForPocketedMovers(
         (a.x <= minRoadX + 2.5 && rightU.y - a.y < minR * 0.76);
       if (wallGap < minR - 0.5 && nearLeftRail && inRailPocketY) {
         const needed = minR - wallGap;
-        const movedR = tryShiftStationaryChain(
+        sepHelperF64Scratch[0] = Math.min(1.6, needed);
+        sepHelperF64Scratch[1] = roadLeft;
+        sepHelperF64Scratch[2] = roadRight;
+        tryShiftStationaryChain(
           rightIdx,
           1,
-          Math.min(1.6, needed),
           stationary,
           stationaryLen,
           stationaryPreXs,
           moving,
           movingLen,
           mi,
-          roadLeft,
-          roadRight,
         );
-        if (movedR > 0) {
+        if (sepHelperF64Scratch[0]! > 0) {
           shiftedAny = true;
         }
       }
@@ -17006,20 +17453,20 @@ function partStationarySpittersForPocketedMovers(
         (a.x >= maxRoadX - 2.5 && leftU.y - a.y < minL * 0.76);
       if (wallGap < minL - 0.5 && nearRightRail && inRailPocketY) {
         const needed = minL - wallGap;
-        const movedL = tryShiftStationaryChain(
+        sepHelperF64Scratch[0] = Math.min(1.6, needed);
+        sepHelperF64Scratch[1] = roadLeft;
+        sepHelperF64Scratch[2] = roadRight;
+        tryShiftStationaryChain(
           leftIdx,
           -1,
-          Math.min(1.6, needed),
           stationary,
           stationaryLen,
           stationaryPreXs,
           moving,
           movingLen,
           mi,
-          roadLeft,
-          roadRight,
         );
-        if (movedL > 0) {
+        if (sepHelperF64Scratch[0]! > 0) {
           shiftedAny = true;
         }
       }
@@ -17085,12 +17532,12 @@ function partPocketPinchedSpitters(
     const ar = mRScratch[mIdx]!;
     const ax = mXScratch[mIdx]!;
     const maxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.72;
-    const nearWallReach = (ar + statMaxR) * 1.6;
+    const nearWallReach = (ar + statMaxR) * 2.05;
     const nearLeftWall = ax - (roadLeft + ar) < nearWallReach;
     const nearRightWall = roadRight - ar - ax < nearWallReach;
     const nearWallCheck = nearLeftWall || nearRightWall;
     const effectiveMaxDy = nearWallCheck
-      ? (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.88
+      ? (ar + statMaxR) * ASHER_SEPARATION_RATIO
       : maxDy;
     if (ay + effectiveMaxDy <= statMinY || ay >= statMaxY) {
       continue;
@@ -17140,22 +17587,20 @@ function partPocketPinchedSpitters(
               }
             }
           }
-          if (nearWallCheck && -dy >= uMin * 0.665 && -dy < uMin * 0.88) {
+          if (nearWallCheck && -dy < uMin) {
             const ux = statXScratch[sIdx]!;
             const dx = ax - ux;
-            if (dx * dx + dy * dy < uMin * uMin) {
-              const wallGapThreshold = 0.725 * (ar + statR) - 1e-3;
-              if (nearLeftWall && ux - (roadLeft + ar) < wallGapThreshold) {
-                if (ux > wallHitLX || (ux === wallHitLX && sIdx < wallHitL)) {
-                  wallHitLX = ux;
-                  wallHitL = sIdx;
-                }
+            const wallGapThreshold = uMin - 1e-3;
+            if (nearLeftWall && dx < uMin && ux - (roadLeft + ar) < wallGapThreshold) {
+              if (ux > wallHitLX || (ux === wallHitLX && sIdx < wallHitL)) {
+                wallHitLX = ux;
+                wallHitL = sIdx;
               }
-              if (nearRightWall && roadRight - ar - ux < wallGapThreshold) {
-                if (ux < wallHitRX || (ux === wallHitRX && sIdx < wallHitR)) {
-                  wallHitRX = ux;
-                  wallHitR = sIdx;
-                }
+            }
+            if (nearRightWall && dx > -uMin && roadRight - ar - ux < wallGapThreshold) {
+              if (ux < wallHitRX || (ux === wallHitRX && sIdx < wallHitR)) {
+                wallHitRX = ux;
+                wallHitR = sIdx;
               }
             }
           }
@@ -17257,18 +17702,30 @@ function partPocketPinchedSpitters(
     if (handledLowerPocket || (hitL >= 0 && hitR >= 0)) {
       continue;
     }
-    // R167-7: Near-wall staggered pocket — mover is blocked below by a single wall-side spitter wIdx
-    // (cannot pass between wIdx and that road boundary, across co-planar hit or [0.665..0.88)*uMin
-    // near-wall fallback) AND pinched on its inward flank by an upper-staggered separable spitter
-    // (0 <= dy < uMin * 0.68). Shift the upper-staggered inward spitter away from the wall (-wallDir),
-    // respecting road bounds, Boss parting, and other stationary spitters, so the pocketed mover
-    // cleanly escapes inward and clears wIdx.
+    // R167-7 & R169-2: Near-wall staggered pocket — mover is blocked below by a single wall-side
+    // spitter wIdx (cannot pass between wIdx and that road boundary, synchronized with
+    // precomputeStationaryClusters < uMin - 1e-3 across the full (0, 1.0)*uMin circle-cap band
+    // without letting an interior hitR/hitL shadow a valid wallHitL/wallHitR) AND pinched on its
+    // inward flank by an upper-staggered or lower-staggered separable spitter
+    // (-0.665 * uMin < dy < uMin, matching P's full circular repulsion envelope).
+    // Shift the inward spitter away from the wall (-wallDir), respecting road bounds, Boss parting,
+    // and other stationary spitters, so the pocketed mover cleanly escapes inward and clears wIdx.
     let wallWIdx = -1;
     let wallDir = 0;
-    if (hitR >= 0) {
+    if (
+      hitR >= 0 &&
+      nearRightWall &&
+      roadRight - ar - statXScratch[hitR]! <
+        (ar + statRScratch[hitR]!) * ASHER_SEPARATION_RATIO - 1e-3
+    ) {
       wallWIdx = hitR;
       wallDir = 1;
-    } else if (hitL >= 0) {
+    } else if (
+      hitL >= 0 &&
+      nearLeftWall &&
+      statXScratch[hitL]! - (roadLeft + ar) <
+        (ar + statRScratch[hitL]!) * ASHER_SEPARATION_RATIO - 1e-3
+    ) {
       wallWIdx = hitL;
       wallDir = -1;
     } else if (wallHitR >= 0 && wallHitL < 0) {
@@ -17283,31 +17740,34 @@ function partPocketPinchedSpitters(
     const wallWX = statXScratch[wallWIdx]!;
     const wallWR = statRScratch[wallWIdx]!;
     const sameWallGap = wallDir > 0 ? roadRight - ar - wallWX : wallWX - (roadLeft + ar);
-    if (sameWallGap >= 0.725 * (ar + wallWR) - 1e-3) {
+    if (sameWallGap >= (ar + wallWR) * ASHER_SEPARATION_RATIO - 1e-3) {
       continue;
     }
     const inwardDir = -wallDir;
-    const upperMaxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.68;
-    const uBMin = yBandIdx(ay - upperMaxDy - 1e-9);
-    const uBMax = yBandIdx(ay + 1e-9);
+    const preAY = movingPreYScratch[mIdx]!;
+    const minPinchRefY = preAY < ay ? preAY : ay;
+    const upperMaxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO;
+    const lowerMaxDy = (ar + statMaxR) * ASHER_SEPARATION_RATIO * 0.665;
+    const uBMin = yBandIdx(minPinchRefY - upperMaxDy - 1e-9);
+    const uBMax = yBandIdx(ay + lowerMaxDy + 1e-9);
     let pinchIdx = -1;
     let pinchDistX = Infinity;
     for (let b = uBMin; b <= uBMax; b += 1) {
       let sIdx = statYBandHead[b]!;
       while (sIdx !== -1) {
         if (sIdx !== wallWIdx) {
-          const dy = ay - statYScratch[sIdx]!;
-          if (dy >= 0) {
-            const uMin = (ar + statRScratch[sIdx]!) * ASHER_SEPARATION_RATIO;
-            if (dy < uMin * 0.68) {
-              const inwardDx = (ax - statXScratch[sIdx]!) * wallDir;
-              if (inwardDx >= 0) {
-                const padU = uMin + 1;
-                if (inwardDx * inwardDx + dy * dy <= padU * padU) {
-                  if (inwardDx < pinchDistX || (inwardDx === pinchDistX && sIdx < pinchIdx)) {
-                    pinchDistX = inwardDx;
-                    pinchIdx = sIdx;
-                  }
+          const statY = statYScratch[sIdx]!;
+          const rawDy = ay - statY;
+          const dy = rawDy > 0 && preAY < ay ? Math.max(0, preAY - statY) : rawDy;
+          const uMin = (ar + statRScratch[sIdx]!) * ASHER_SEPARATION_RATIO;
+          if (dy > -uMin * 0.665 && dy < uMin) {
+            const inwardDx = (ax - statXScratch[sIdx]!) * wallDir;
+            if (inwardDx >= 0) {
+              const padU = uMin + 1;
+              if (inwardDx * inwardDx + dy * dy <= padU * padU) {
+                if (inwardDx < pinchDistX || (inwardDx === pinchDistX && sIdx < pinchIdx)) {
+                  pinchDistX = inwardDx;
+                  pinchIdx = sIdx;
                 }
               }
             }
@@ -17892,6 +18352,7 @@ function clampLateralStepAgainstMovers(
 function clampLateralStepAgainstStationary(
   dirX: number,
   stationaryLen: number,
+  skipStatIdx = -1,
 ): void {
   const ax = sepHelperF64Scratch[0]!;
   const ay = sepHelperF64Scratch[1]!;
@@ -17912,7 +18373,7 @@ function clampLateralStepAgainstStationary(
   const minX = posDir ? ax - 1e-3 : ax - stepX - maxReq - 1e-6;
   let maxX = posDir ? ax + stepX + maxReq + 1e-6 : ax + 1e-3;
   const b0 = minX > 0 ? (minX < 1016 ? (minX * 0.125) | 0 : 127) : 0;
-  if (statUniformYR) {
+  if (statUniformYR && skipStatIdx < 0) {
     const udy = statIndexMinY - ay;
     if (udy >= maxReq || udy <= -maxReq) {
       sepHelperF64Scratch[0] = stepX;
@@ -17977,6 +18438,9 @@ function clampLateralStepAgainstStationary(
       if (ux > maxX) {
         break;
       }
+      if (skipStatIdx >= 0 && statSortedByXScratch[k] === skipStatIdx) {
+        continue;
+      }
       const udx = ux - ax;
       if (udx <= -1e-3) {
         continue;
@@ -18013,6 +18477,9 @@ function clampLateralStepAgainstStationary(
         break;
       }
       if (ux > maxX) {
+        continue;
+      }
+      if (skipStatIdx >= 0 && statSortedByXScratch[k] === skipStatIdx) {
         continue;
       }
       const udx = ax - ux;
@@ -18063,8 +18530,8 @@ function clampMoverStepAgainstStationary68(
     clampLateralStepAgainstStationary(dirX, stationaryLen);
     return;
   }
-  let reqSqMinusDySq: number;
-  let reqDx: number;
+  let reqSqMinusDySq = 0;
+  let reqDx = 0;
   if (mStat68YScratch[mIdx] === ay) {
     reqDx = mStat68ReqDxScratch[mIdx]!;
     if (reqDx < 0) {
@@ -18088,7 +18555,7 @@ function clampMoverStepAgainstStationary68(
   }
   const sX = statSortedXScratch;
   const maxReq = (ar + statIndexMaxR) * 0.68;
-  let udx: number;
+  let udx = 0;
   if (dirX > 0) {
     const minX = ax - 1e-3;
     const maxX = ax + stepX + maxReq + 1e-6;
@@ -18134,9 +18601,9 @@ function clampMoverStepAgainstStationary68(
       return;
     }
   }
-  const delta = udx! - stepX;
+  const delta = udx - stepX;
   if (delta <= 0 || delta * delta <= reqSqMinusDySq + 1e-9) {
-    const avail = udx! - reqDx;
+    const avail = udx - reqDx;
     if (avail < stepX) {
       const nextClamped = avail > 0 ? avail : 0;
       sepHelperF64Scratch[0] = nextClamped <= 1e-6 ? 0 : nextClamped;
@@ -18382,11 +18849,9 @@ function precomputeStationaryClusters(
           const rightU = stationaryScratch[clusterMembersScratch[memberCursor + ci + 1]!]!;
           const leftEdge = leftU.x + (r + leftU.radius) * ASHER_SEPARATION_RATIO;
           const rightEdge = rightU.x - (r + rightU.radius) * ASHER_SEPARATION_RATIO;
-          clusterGapXScratch[gapCursor + 1 + ci] = clamp(
-            (leftEdge + rightEdge) * 0.5,
-            minRoadX,
-            maxRoadX,
-          );
+          const rawGapX = (leftEdge + rightEdge) * 0.5;
+          clusterGapXScratch[gapCursor + 1 + ci] =
+            rawGapX < minRoadX ? minRoadX : rawGapX > maxRoadX ? maxRoadX : rawGapX;
           clusterGapClearanceScratch[gapCursor + 1 + ci] = (rightEdge - leftEdge) * 0.5;
         }
 
@@ -18711,7 +19176,19 @@ function runSepPassStationaryClusters(
         sepHelperF64Scratch[4] = maxRadius;
         sepHelperF64Scratch[5] = !seedDirectOverlap ? 0.80 : seedDeepOverlap ? 0.73 : 0.76;
         clampLateralStepAgainstMovers(i, dirX, movingLen);
-        const pushX = sepHelperF64Scratch[0]!;
+        let pushX = sepHelperF64Scratch[0]!;
+        // R169-1: Yield speculative wallBlockedApproach pre-push (!seedDirectOverlap) against
+        // other stationary spitters so a lower wall-side spitter never shoves a mover into an
+        // upper staggered spitter's flank and creates a 0-motion force-balance deadlock.
+        if (!seedDirectOverlap && pushX > 1e-6 && stationaryLen >= 2) {
+          sepHelperF64Scratch[0] = ax;
+          sepHelperF64Scratch[1] = ay;
+          sepHelperF64Scratch[2] = ar;
+          sepHelperF64Scratch[3] = pushX;
+          sepHelperF64Scratch[4] = ASHER_SEPARATION_RATIO;
+          clampLateralStepAgainstStationary(dirX, stationaryLen, sIdx);
+          pushX = sepHelperF64Scratch[0]!;
+        }
         if (pushX > 0) {
           const candX = ax + dirX * pushX;
           ax = candX < minXA ? minXA : candX > maxXA ? maxXA : candX;
@@ -22101,6 +22578,7 @@ function separateMovingAshers(
       mIsBossScratch[i] = 1;
       mFwdCapYScratch[i] = m.y;
       movingBossIndicesScratch[movingBossCount] = i;
+      movingBossStepYScratch[movingBossCount] = computeBossEffectiveStepY(m);
       movingBossCount += 1;
     } else {
       mIsBossScratch[i] = 0;
@@ -22748,10 +23226,19 @@ function consumeDeferredHeatRefundsInAsherStep(state: SimState, rawHeatAdd: numb
         maxPerSec > 0
           ? sanitizeFinite(state.cardMods.killHeatRefundBudget, 0, 0, maxPerSec)
           : Number.POSITIVE_INFINITY;
+      const coldFloorHeat = resolveColdBoreHeatFloor(
+        state.cardMods.coldBoreColdThreshold,
+        maxHeat,
+      );
+      const maxDeferredForColdFloor =
+        coldFloorHeat > 0
+          ? Math.max(0, curHeat + netHeat - coldFloorHeat)
+          : Number.POSITIVE_INFINITY;
       const deferredKillVent = Math.min(
         netHeat,
         pendingKillVentRemainderScratch,
         availableBudget,
+        maxDeferredForColdFloor,
       );
       if (
         deferredKillVent > 0 &&
@@ -24933,6 +25420,7 @@ export function stepSim(
     syncTurretThrottleDerived(state.turret, state);
     state.cardMods.fieldRepairHoldTicks = 0;
     clearFieldRepairEmpowerAll(state.cardMods);
+    clearOffspringCritPrimeState(state.cardMods);
     if (state.cardMods.mutualFragilityHeatRefundBudgetUsed !== undefined) {
       state.cardMods.mutualFragilityHeatRefundBudgetUsed = undefined;
     }
@@ -24990,8 +25478,12 @@ export function stepSim(
 
   advanceSimTickClock(state);
 
-  clearScratchArray(stepEventsScratch);
-  const events = stepEventsScratch;
+  const usingScratchEvents = !stepEventsScratchInUse;
+  if (usingScratchEvents) {
+    stepEventsScratchInUse = true;
+    clearScratchArray(stepEventsScratch);
+  }
+  const events: SimEvent[] = usingScratchEvents ? stepEventsScratch : [];
   resetSameTickOffspringIds();
 
   try {
@@ -25070,6 +25562,19 @@ export function stepSim(
       const curSalvoCd = Math.trunc(sanitizeFinite(cm.counterSalvoCooldownTicks, 0, 0, 1_000_000));
       if (curSalvoCd > 0) {
         cm.counterSalvoCooldownTicks = curSalvoCd - 1;
+      }
+      if (cm.offspringKillCritPrimeCooldownTicks !== undefined) {
+        const rawPrimeCd = cm.offspringKillCritPrimeCooldownTicks;
+        if (!Number.isFinite(rawPrimeCd) || rawPrimeCd <= 1) {
+          cm.offspringKillCritPrimeCooldownTicks = undefined;
+        } else {
+          const curPrimeCd = Math.min(3600, Math.trunc(rawPrimeCd));
+          if (curPrimeCd > 1) {
+            cm.offspringKillCritPrimeCooldownTicks = curPrimeCd - 1;
+          } else {
+            cm.offspringKillCritPrimeCooldownTicks = undefined;
+          }
+        }
       }
       if (cm.fieldRepairPostHoldEmpowerTicksLeft !== undefined) {
         const rawEmpowerTicks = cm.fieldRepairPostHoldEmpowerTicksLeft;
@@ -25230,16 +25735,25 @@ export function stepSim(
       state.burnZones.length = 0;
       onLeaveCombatExpansion(state);
       clearFieldRepairEmpowerAll(state.cardMods);
+      clearOffspringCritPrimeState(state.cardMods);
       if (state.cardMods.mutualFragilityHeatRefundBudgetUsed !== undefined) {
         state.cardMods.mutualFragilityHeatRefundBudgetUsed = undefined;
       }
     }
 
-    const outEvents = events.length === 0 ? EMPTY_SIM_EVENTS : events.slice();
+    const outEvents =
+      events.length === 0
+        ? EMPTY_SIM_EVENTS
+        : usingScratchEvents
+          ? events.slice()
+          : events;
     state.lastEvents = outEvents;
     return outEvents;
   } finally {
-    clearScratchArray(stepEventsScratch);
+    if (usingScratchEvents) {
+      clearScratchArray(stepEventsScratch);
+      stepEventsScratchInUse = false;
+    }
     clearPendingBossArrivalIds();
     inHitCounterSalvo = false;
     deferKillVentInAsherStep = false;

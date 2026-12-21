@@ -119,21 +119,13 @@ function all6Perms<T>(a: T, b: T, c: T): ReadonlyArray<readonly [T, T, T]> {
 }
 
 describe('[Audit R63] Coalescing Hardening Across All Audio Buckets (B1..B4)', () => {
-  it('B1 [P2]: coalesceSlot keeps order-independent spatial pan across all 6 permutations of [low@110, mid@450, high@NaN] for all 7 active coalesceSlot events', () => {
+  it('B1 [P2]: coalesceSlot keeps order-independent spatial pan across all 6 permutations of [low@110, mid@450, high@NaN] for all 6 active coalesceSlot events', () => {
     const expectedRightPan = computeSpatialPan(450);
 
     const batches: ReadonlyArray<{
       readonly label: string;
       readonly events: readonly [SimEvent, SimEvent, SimEvent];
     }> = [
-      {
-        label: 'ember_detonate',
-        events: [
-          { type: 'ember_detonate', tick: 10, x: 110, y: 360, radiusPx: 72, charges: 1, damage: 30, hitCount: 1 },
-          { type: 'ember_detonate', tick: 10, x: 450, y: 360, radiusPx: 72, charges: 3, damage: 60, hitCount: 2 },
-          { type: 'ember_detonate', tick: 10, x: Number.NaN, y: 360, radiusPx: 72, charges: 5, damage: 90, hitCount: 3 },
-        ],
-      },
       {
         label: 'resonance_crater',
         events: [
@@ -199,7 +191,7 @@ describe('[Audit R63] Coalescing Hardening Across All Audio Buckets (B1..B4)', (
     }
   });
 
-  it('B2 [P2]: all 7 single-bucket ranked coalescers preserve finite secondary metric & ranked finite pan x across all 6 permutations when winner has NaN metric & NaN x', () => {
+  it('B2 [P2]: all 8 single-bucket ranked coalescers preserve finite secondary metric & ranked finite pan x across all 6 permutations when winner has NaN metric & NaN x', () => {
     const expectedRightPan = computeSpatialPan(450);
 
     // 1. gravity_barricade_blast: gA(h=2, r=100, x=110), gB(h=6, r=200, x=450), gC(h=8, r=NaN, x=NaN)
@@ -307,11 +299,26 @@ describe('[Audit R63] Coalescing Hardening Across All Audio Buckets (B1..B4)', (
         engine.dispose();
       }
     }
+
+    // 8. ember_detonate
+    {
+      const eA: SimEvent = { type: 'ember_detonate', tick: 10, x: 110, y: 360, radiusPx: 72, charges: 1, damage: 30, hitCount: 2 };
+      const eB: SimEvent = { type: 'ember_detonate', tick: 10, x: 450, y: 360, radiusPx: 72, charges: 4, damage: 90, hitCount: 6 };
+      const eC: SimEvent = { type: 'ember_detonate', tick: 10, x: Number.NaN, y: 360, radiusPx: 72, charges: Number.NaN, damage: 120, hitCount: 8 };
+      for (const [idx, perm] of all6Perms(eA, eB, eC).entries()) {
+        const { ctx, engine } = createHarness(0x63270 + idx);
+        const spy = vi.spyOn(engine, 'playEmberDetonate');
+        engine.consumeSimEvents(perm);
+        expect(spy, `ember perm ${idx}: preserves finite charges=4`).toHaveBeenLastCalledWith(4);
+        expect(ctx.panners[0]!.pan.value, `ember perm ${idx}: ranked x=450 wins`).toBeCloseTo(expectedRightPan, 6);
+        engine.dispose();
+      }
+    }
   });
 
-  it('B3/A4 [P3]: ScratchPools compacts bh/bv/bx from 15 to 7 active coalesceSlot entries (zero orphaned slots)', () => {
+  it('B3/A4 [P3]: ScratchPools compacts bh/bv/bx from 15 to 6 active coalesceSlot entries (zero orphaned slots)', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/audio/soundEngine.ts'), 'utf8');
-    expect(src).toContain('bh: new Array<number>(7).fill(0)');
+    expect(src).toContain('bh: new Array<number>(6).fill(0)');
     expect(src).not.toContain('new Array<number>(15)');
     expect(src).not.toContain('for (let k = 0; k < 15; k += 1)');
   });

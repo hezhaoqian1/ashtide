@@ -2112,9 +2112,9 @@ describe('M5-42 #57 slag_mine_detonate large-cluster (hitCount >= 5) shrapnel mo
       // Exact 1-arg signature preserved (NO 2nd parameter!)
       expect(soundSrc).toContain('\n  playSlagMineDetonate(empowered?: boolean): boolean {');
 
-      // ScratchPools compacted bh=7 preserved, rh expanded to 10
-      expect(soundSrc).toContain('bh: new Array<number>(7).fill(0)');
-      expect(soundSrc).toContain('rh: new Array<number>(10).fill(0)');
+      // ScratchPools compacted bh=6 preserved, rh expanded to 11
+      expect(soundSrc).toContain('bh: new Array<number>(6).fill(0)');
+      expect(soundSrc).toContain('rh: new Array<number>(11).fill(0)');
 
       const smnBody = extractMethodBody(soundSrc, 'playSlagMineDetonate(');
       expect(smnBody).toContain('s.t[4]');
@@ -2143,7 +2143,7 @@ describe('M5-42 #57 slag_mine_detonate large-cluster (hitCount >= 5) shrapnel mo
 
       const consumeBody = extractMethodBody(soundSrc, 'consumeSimEvents(');
       expect(consumeBody).toContain('this.smnHits = 0;');
-      expect(consumeBody).toContain('for (let k = 0; k < 10; k += 1)');
+      expect(consumeBody).toContain('for (let k = 0; k < 11; k += 1)');
       expect(consumeBody).toContain('coalesceRankedSlot(sc, event.empowered === true ? 8 : 9,');
       expect(consumeBody).not.toContain('hasSlagMineDetonate');
       expect(consumeBody).not.toContain('slagMineEmpowered');
