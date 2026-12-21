@@ -5467,6 +5467,29 @@ const FIELD_REPAIR_EMPOWER_TICK_RATE = 60;
 const FIELD_REPAIR_EMPOWER_MAX_COORD = 65_000;
 const FIELD_REPAIR_EMPOWER_TWO_PI = Math.PI * 2;
 
+function rectSurvivesFieldRepairClip(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  clipMinX: number,
+  clipMaxX: number,
+  clipMinY: number,
+  clipMaxY: number,
+): boolean {
+  if (!(w > 1e-4) || !(h > 1e-4)) {
+    return false;
+  }
+  const rx0 = x < clipMinX ? clipMinX : x;
+  const rx1 = x + w > clipMaxX ? clipMaxX : x + w;
+  if (!(rx1 - rx0 > 1e-4)) {
+    return false;
+  }
+  const ry0 = y < clipMinY ? clipMinY : y;
+  const ry1 = y + h > clipMaxY ? clipMaxY : y + h;
+  return ry1 - ry0 > 1e-4;
+}
+
 function emitFieldRepairEmpowerRect(
   g: GraphicsLike,
   x: number,
@@ -5657,6 +5680,16 @@ export function drawFieldRepairEmpowerCue(
     const barH = 5.0;
     const fillW = Math.max(1.5, innerBarW * chargeRatio);
 
+    if (
+      hasClip &&
+      !rectSurvivesFieldRepairClip(barX, barY, innerBarW, 1.0, cMinX, cMaxX, cMinY, cMaxY) &&
+      !rectSurvivesFieldRepairClip(barX, barY + barH - 1.0, innerBarW, 1.0, cMinX, cMaxX, cMinY, cMaxY) &&
+      !rectSurvivesFieldRepairClip(barX + innerBarW - 1.5, barY + 1.0, 1.5, barH - 2.0, cMinX, cMaxX, cMinY, cMaxY) &&
+      !rectSurvivesFieldRepairClip(barX, barY + 1.0, fillW, barH - 2.0, cMinX, cMaxX, cMinY, cMaxY)
+    ) {
+      return 0;
+    }
+
     // Pass 1: 0x0b0e14 dark backing strictly before foreground
     const drewBack = emitFieldRepairEmpowerRect(
       g, podX, podY, podW, podH, hasClip, cMinX, cMaxX, cMinY, cMaxY,
@@ -5690,6 +5723,35 @@ export function drawFieldRepairEmpowerCue(
   }
 
   if (isArmed) {
+    const pipY = podY + 4.0;
+    if (hasClip) {
+      let fgSurvives =
+        rectSurvivesFieldRepairClip(podX + 1.0, podY + 1.0, 1.5, 4.0, cMinX, cMaxX, cMinY, cMaxY) ||
+        rectSurvivesFieldRepairClip(podX + 1.0, podY + 1.0, 4.5, 1.5, cMinX, cMaxX, cMinY, cMaxY) ||
+        rectSurvivesFieldRepairClip(podX + 1.0, podY + podH - 5.0, 1.5, 4.0, cMinX, cMaxX, cMinY, cMaxY) ||
+        rectSurvivesFieldRepairClip(podX + 1.0, podY + podH - 2.5, 4.5, 1.5, cMinX, cMaxX, cMinY, cMaxY) ||
+        rectSurvivesFieldRepairClip(podX + podW - 2.5, podY + 1.0, 1.5, 4.0, cMinX, cMaxX, cMinY, cMaxY) ||
+        rectSurvivesFieldRepairClip(podX + podW - 5.5, podY + 1.0, 4.5, 1.5, cMinX, cMaxX, cMinY, cMaxY) ||
+        rectSurvivesFieldRepairClip(podX + podW - 2.5, podY + podH - 5.0, 1.5, 4.0, cMinX, cMaxX, cMinY, cMaxY) ||
+        rectSurvivesFieldRepairClip(podX + podW - 5.5, podY + podH - 2.5, 4.5, 1.5, cMinX, cMaxX, cMinY, cMaxY) ||
+        rectSurvivesFieldRepairClip(podX + 6.5, podY + podH - 2.0, Math.max(2.0, podW - 13.0), 1.0, cMinX, cMaxX, cMinY, cMaxY);
+      for (let i = 0; !fgSurvives && i < safeMaxVolleys; i += 1) {
+        fgSurvives = rectSurvivesFieldRepairClip(
+          pipsStartX + i * pipStep,
+          pipY,
+          pipW,
+          pipH,
+          cMinX,
+          cMaxX,
+          cMinY,
+          cMaxY,
+        );
+      }
+      if (!fgSurvives) {
+        return 0;
+      }
+    }
+
     const safeTimeSec =
       Number.isFinite(timeMs) && Math.abs(timeMs) <= 1e12 ? timeMs * 0.001 : 0;
     const effFlash = effectiveFlash(true, flashIntensity);
@@ -5699,7 +5761,6 @@ export function drawFieldRepairEmpowerCue(
         : 0.5 + 0.5 * Math.sin(safeTimeSec * FIELD_REPAIR_EMPOWER_PULSE_HZ * FIELD_REPAIR_EMPOWER_TWO_PI) * effFlash;
     const cyanAlpha = 0.84 + 0.16 * pulse;
     const goldAlpha = 0.86 + 0.14 * pulse;
-    const pipY = podY + 4.0;
 
     // Pass 1: unified 0x0b0e14 dark backing for tactical lock-bracket pod
     const drewBack = emitFieldRepairEmpowerRect(
@@ -5786,6 +5847,42 @@ export function drawFieldRepairEmpowerCue(
   const pipY = podY + 3.0;
   const podBarY = podY + 10.5;
   const podBarH = 3.0;
+
+  if (hasClip) {
+    let fgSurvives = rectSurvivesFieldRepairClip(
+      podX + podPadX,
+      podBarY,
+      podBarFillW,
+      podBarH,
+      cMinX,
+      cMaxX,
+      cMinY,
+      cMaxY,
+    );
+    for (let i = 0; !fgSurvives && i < safeVolleysLeft; i += 1) {
+      fgSurvives = rectSurvivesFieldRepairClip(
+        pipsStartX + i * pipStep,
+        pipY,
+        pipW,
+        pipH,
+        cMinX,
+        cMaxX,
+        cMinY,
+        cMaxY,
+      );
+    }
+    for (let i = safeVolleysLeft; !fgSurvives && i < safeMaxVolleys; i += 1) {
+      const sx = pipsStartX + i * pipStep;
+      fgSurvives =
+        rectSurvivesFieldRepairClip(sx, pipY, pipW, 1.0, cMinX, cMaxX, cMinY, cMaxY) ||
+        rectSurvivesFieldRepairClip(sx, pipY + pipH - 1.0, pipW, 1.0, cMinX, cMaxX, cMinY, cMaxY) ||
+        rectSurvivesFieldRepairClip(sx, pipY + 1.0, 1.0, pipH - 2.0, cMinX, cMaxX, cMinY, cMaxY) ||
+        rectSurvivesFieldRepairClip(sx + pipW - 1.0, pipY + 1.0, 1.0, pipH - 2.0, cMinX, cMaxX, cMinY, cMaxY);
+    }
+    if (!fgSurvives) {
+      return 0;
+    }
+  }
 
   // Pass 1: unified 0x0b0e14 dark backing for tactical pip/duration pod
   const drewBack = emitFieldRepairEmpowerRect(
