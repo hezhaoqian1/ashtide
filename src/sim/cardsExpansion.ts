@@ -10637,29 +10637,6 @@ export function compareCoupledDotSourcesOnAsher(
   return 0;
 }
 
-export const coupledDotCmpF64Scratch = new Float64Array(6);
-
-/**
- * Zero-GC Float64Array-ABI wrapper for `compareCoupledDotSourcesOnAsher` on hot BurnZone loops:
- * reads [dpsA, shredA, ticksA, dpsB, shredB, ticksB] from `coupledDotCmpF64Scratch` and returns
- * a Smi (-1 | 0 | 1) with zero HeapNumber argument boxing across cross-module call boundaries.
- */
-export function compareCoupledDotSourcesOnAsherFromScratch(
-  state: SimState,
-  asher: Asher,
-): number {
-  return compareCoupledDotSourcesOnAsher(
-    state,
-    asher,
-    coupledDotCmpF64Scratch[0]!,
-    coupledDotCmpF64Scratch[1]!,
-    coupledDotCmpF64Scratch[2]!,
-    coupledDotCmpF64Scratch[3]!,
-    coupledDotCmpF64Scratch[4]!,
-    coupledDotCmpF64Scratch[5]!,
-  );
-}
-
 /**
  * Deterministic coupled-DoT total-damage ordering on `asher`: compares total remaining
  * post-mitigation effective damage (`effDps * ticks`, with 1e-9 epsilon), falling back

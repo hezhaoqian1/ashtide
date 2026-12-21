@@ -1107,4 +1107,138 @@ describe('Core Slice BF: R167-1 residual DoT & stationary+Boss GC + R167-4 stepE
     expect(hashSimState(interA)).toBe(hashSimState(refA));
     expect(hashSimState(interB)).toBe(hashSimState(refB));
   });
+
+  it('BF-5: preserves tick-1 unshielded DoT hardness parity (BF-R1-1) and out-of-bounds preX guardrail clamping (BF-R1-2)', () => {
+    // 5A [BF-R1-1]: Unshielded Ashling taking tick-1 BurnZone DoT must update hardness to baseHardness * 0.75
+    const unshieldedSpec =
+      ASHLINGS.map((e) => makeDataAsherSpec(e.id, 1)).find(
+        (sp) => (sp.hardness ?? 0) > 0 && (sp.maxShield ?? 0) === 0,
+      ) ?? makeDataAsherSpec(ASHLINGS[0]!.id, 1);
+    const sDot = buildCombinedScenarioState(167_501, {
+      movingAsherCount: 0,
+      stationarySpitterCount: 0,
+      bossCount: 0,
+      enableScorchBurn: false,
+      burnZoneCount: 0,
+    });
+    const unshieldedHardness = unshieldedSpec.hardness ?? 0;
+    expect(unshieldedHardness).toBeGreaterThan(0);
+    const dotTarget: Asher = {
+      id: 9001,
+      kind: unshieldedSpec.id,
+      name: unshieldedSpec.name,
+      archetype: unshieldedSpec.archetype,
+      isBoss: false,
+      formIndex: 0,
+      x: TURRET_X,
+      y: 300,
+      vx: 0,
+      vy: 0,
+      speed: 0,
+      radius: unshieldedSpec.radius,
+      hp: Math.max(unshieldedSpec.maxHp, 500),
+      maxHp: Math.max(unshieldedSpec.maxHp, 500),
+      shield: 0,
+      maxShield: 0,
+      hardness: unshieldedHardness,
+      baseHardness: unshieldedHardness,
+      armor: unshieldedSpec.armor ?? 0,
+      kbResist: unshieldedSpec.kbResist ?? 0,
+      contactDamage: unshieldedSpec.contactDamage,
+      reward: unshieldedSpec.reward,
+      hitFlashMs: 0,
+    };
+    sDot.ashers.push(dotTarget);
+    sDot.burnZones.push({
+      id: 9002,
+      x: TURRET_X,
+      y: 300,
+      radius: 80,
+      dps: 30,
+      armorShred: 0,
+      remainingTicks: 60,
+      maxTicks: 60,
+      createdAtTick: sDot.tick,
+    });
+    stepSim(sDot, { aimX: TURRET_X, aimY: 220, holdFire: false });
+    expect(dotTarget.hardness).toBeCloseTo(unshieldedHardness * 0.75, 6);
+
+    // 5B [BF-R1-2]: Stationary spitter starting beyond roadRight - r (so minX > maxX in clampMoverX)
+    // pushed inward by an approaching Boss must clamp strictly inside [ROAD_LEFT + r, ROAD_RIGHT - r]
+    const sClamp = buildCombinedScenarioState(167_502, {
+      movingAsherCount: 0,
+      stationarySpitterCount: 0,
+      bossCount: 0,
+      enableScorchBurn: false,
+      burnZoneCount: 0,
+    });
+    const stopRange = SPITTER_SPEC.stopRange ?? 240;
+    const spitterY = sClamp.world.defenseLineY - stopRange;
+    const spitterR = SPITTER_SPEC.radius;
+    const roadMaxX = ROAD_RIGHT - spitterR;
+    const roadMinX = ROAD_LEFT + spitterR;
+    const bossDef = TIDEBRINGER_DEFS[0]!;
+    const p1 = bossDef.phases[0]!;
+
+    const oobSpitterRight: Asher = {
+      id: 9101,
+      kind: SPITTER_SPEC.id,
+      name: SPITTER_SPEC.name,
+      archetype: SPITTER_SPEC.archetype,
+      isBoss: false,
+      formIndex: 0,
+      x: roadMaxX + 10,
+      y: spitterY,
+      vx: 0,
+      vy: 0,
+      speed: SPITTER_SPEC.speed,
+      stopRange,
+      rangedAttackIntervalTicks: 999_999,
+      rangedCooldownTicks: 999_999,
+      radius: spitterR,
+      hp: 500_000,
+      maxHp: 500_000,
+      shield: 0,
+      maxShield: 0,
+      hardness: SPITTER_SPEC.hardness ?? 0,
+      armor: SPITTER_SPEC.armor ?? 0,
+      kbResist: SPITTER_SPEC.kbResist ?? 0,
+      contactDamage: SPITTER_SPEC.contactDamage,
+      reward: SPITTER_SPEC.reward,
+      hitFlashMs: 0,
+    };
+    const rightBoss: Asher = {
+      id: 9102,
+      kind: bossDef.id,
+      name: bossDef.name,
+      archetype: 'armored',
+      isBoss: true,
+      tidebringerId: bossDef.id,
+      formIndex: 1,
+      entranceComplete: true,
+      phase1SummonTriggered: true,
+      summonCooldownTicks: 999_999,
+      pressureCooldownTicks: 999_999,
+      x: roadMaxX + 15,
+      y: spitterY - 20,
+      vx: 0,
+      vy: p1.speed,
+      speed: p1.speed,
+      radius: bossDef.bodyRadius,
+      hp: 1_000_000,
+      maxHp: 1_000_000,
+      shield: 0,
+      maxShield: 0,
+      hardness: p1.armorHardness,
+      armor: p1.armorHardness,
+      kbResist: p1.knockbackResist,
+      contactDamage: bossDef.contactDamage,
+      reward: bossDef.reward,
+      hitFlashMs: 0,
+    };
+    sClamp.ashers.push(oobSpitterRight, rightBoss);
+    stepSim(sClamp, { aimX: TURRET_X, aimY: 220, holdFire: false });
+    expect(oobSpitterRight.x).toBeLessThanOrEqual(roadMaxX + 1e-6);
+    expect(oobSpitterRight.x).toBeGreaterThanOrEqual(roadMinX - 1e-6);
+  });
 });

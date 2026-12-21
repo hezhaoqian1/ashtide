@@ -4868,12 +4868,10 @@ function applyDamageToAsher(
     invalidateRailCorridorDrCache();
   }
   if (asher.tidebringerId === undefined) {
-    if (!isDotHit || shieldBroken || prevShield > 0) {
-      computeAshlingEffectiveHardnessIntoScratch(asher);
-      const nextHardness = hardnessScratchF64[0]!;
-      if (asher.hardness !== nextHardness) {
-        asher.hardness = nextHardness;
-      }
+    computeAshlingEffectiveHardnessIntoScratch(asher);
+    const nextHardness = hardnessScratchF64[0]!;
+    if (asher.hardness !== nextHardness) {
+      asher.hardness = nextHardness;
     }
     maybeTriggerAsherEnrage(asher);
   }
@@ -15224,7 +15222,11 @@ function tryCompressStationaryChainForBoss(
       } else {
         const minXU = Math.max(roadMinU, preXU - MAX_TICK_LATERAL_STEP);
         const maxXU = Math.min(roadMaxU, preXU + MAX_TICK_LATERAL_STEP);
-        u.x = rawNextU < minXU ? minXU : rawNextU > maxXU ? maxXU : rawNextU;
+        if (minXU > maxXU) {
+          u.x = rawNextU < roadMinU ? roadMinU : rawNextU > roadMaxU ? roadMaxU : rawNextU;
+        } else {
+          u.x = rawNextU < minXU ? minXU : rawNextU > maxXU ? maxXU : rawNextU;
+        }
       }
       shiftedAny = true;
     }
@@ -15828,7 +15830,11 @@ function partStationarySpittersForMovingBosses(
           } else {
             const minXS = Math.max(roadMinS, preXS - MAX_TICK_LATERAL_STEP);
             const maxXS = Math.min(roadMaxS, preXS + MAX_TICK_LATERAL_STEP);
-            s.x = rawNextS < minXS ? minXS : rawNextS > maxXS ? maxXS : rawNextS;
+            if (minXS > maxXS) {
+              s.x = rawNextS < roadMinS ? roadMinS : rawNextS > roadMaxS ? roadMaxS : rawNextS;
+            } else {
+              s.x = rawNextS < minXS ? minXS : rawNextS > maxXS ? maxXS : rawNextS;
+            }
           }
           shiftedAny = true;
         }
@@ -16909,7 +16915,11 @@ function tryShiftStationaryChain(
     } else {
       const minXU = Math.max(roadMinU, preXU - MAX_TICK_LATERAL_STEP);
       const maxXU = Math.min(roadMaxU, preXU + MAX_TICK_LATERAL_STEP);
-      u.x = rawNextU < minXU ? minXU : rawNextU > maxXU ? maxXU : rawNextU;
+      if (minXU > maxXU) {
+        u.x = rawNextU < roadMinU ? roadMinU : rawNextU > roadMaxU ? roadMaxU : rawNextU;
+      } else {
+        u.x = rawNextU < minXU ? minXU : rawNextU > maxXU ? maxXU : rawNextU;
+      }
     }
     statPartDirScratch[uIdx] = dir;
   }
