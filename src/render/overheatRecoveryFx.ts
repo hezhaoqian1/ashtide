@@ -1085,7 +1085,7 @@ export class OverheatRecoveryFxController {
     if (!this.slot.active) {
       return;
     }
-    if (!Number.isFinite(this.slot.elapsedMs) || this.slot.elapsedMs < 0) {
+    if (!this.isSlotLive()) {
       this.slot.active = false;
       this.slot.elapsedMs = 0;
       return;
@@ -1094,10 +1094,7 @@ export class OverheatRecoveryFxController {
       return;
     }
     this.slot.elapsedMs += dt;
-    if (
-      !Number.isFinite(this.slot.elapsedMs) ||
-      this.slot.elapsedMs >= OVERHEAT_RECOVERY_DURATION_MS
-    ) {
+    if (!this.isSlotLive()) {
       this.slot.active = false;
       this.slot.elapsedMs = 0;
     }
@@ -1131,8 +1128,18 @@ export class OverheatRecoveryFxController {
     this.reset(false);
   }
 
+  private isSlotLive(): boolean {
+    const slot = this.slot;
+    return (
+      slot.active === true &&
+      Number.isFinite(slot.elapsedMs) &&
+      slot.elapsedMs >= 0 &&
+      slot.elapsedMs < OVERHEAT_RECOVERY_DURATION_MS
+    );
+  }
+
   public isActive(): boolean {
-    return this.slot.active;
+    return this.isSlotLive();
   }
 
   public hasActiveBrightCooldown(): boolean {
@@ -1155,10 +1162,10 @@ export class OverheatRecoveryFxController {
    * When a caller-supplied `out` scratch object is provided, mutates `out` in-place with zero GC.
    */
   public getSnapshot(out?: MutableOverheatRecoverySnapshot): OverheatRecoverySnapshot | null {
-    const slot = this.slot;
-    if (!slot.active || !Number.isFinite(slot.elapsedMs) || slot.elapsedMs < 0) {
+    if (!this.isSlotLive()) {
       return null;
     }
+    const slot = this.slot;
     const progress = clamp01(slot.elapsedMs / OVERHEAT_RECOVERY_DURATION_MS);
     if (out !== undefined && out !== null && typeof out === 'object') {
       out.x = slot.x;
@@ -1206,9 +1213,7 @@ export class OverheatRecoveryFxController {
   ): void {
     const slot = this.slot;
     if (
-      !slot.active ||
-      !Number.isFinite(slot.elapsedMs) ||
-      slot.elapsedMs < 0 ||
+      !this.isSlotLive() ||
       g === null ||
       g === undefined ||
       typeof g !== 'object' ||
