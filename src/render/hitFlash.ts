@@ -48,7 +48,19 @@ const SUPPRESSED_NON_FLASH_CUE_ALPHA_CAP = 0.11;
 const SCENE_WHITE_DRAW_CUTOFF = 0.01;
 const MAX_CONCURRENT_BRIGHT_FLASHES = 8;
 const MAX_ENTRY_POOL_SIZE = 256;
+const MAX_HIT_FLASH_DURATION_MS = 60_000;
 const BURST_TIME_EPS_MS = 1e-6;
+
+function isCorruptedOrExpiredEntry(entry: HitFlashEntry): boolean {
+  return (
+    !Number.isFinite(entry.elapsedMs) ||
+    entry.elapsedMs < 0 ||
+    !Number.isFinite(entry.durationMs) ||
+    entry.durationMs <= 0 ||
+    entry.durationMs > MAX_HIT_FLASH_DURATION_MS ||
+    entry.elapsedMs >= entry.durationMs
+  );
+}
 
 function isCorruptedClockMs(clockMs: number): boolean {
   return !Number.isFinite(clockMs) || clockMs < 0 || clockMs > MAX_SAFE_VISUAL_TIME_MS;
@@ -96,14 +108,24 @@ export class HitFlashController {
     this.lastBrightFlashMs.set(targetId, brightTime - this.pendingRebaseShiftMs);
   };
 
+  private expireEntry(entry: HitFlashEntry, targetId: string): void {
+    if (entry.peakScale > 0.5 && this.brightActiveCount > 0) {
+      this.brightActiveCount -= 1;
+    }
+    this.entries.delete(targetId);
+    this.releaseEntry(entry);
+  }
+
   private readonly advanceEntry = (entry: HitFlashEntry, targetId: string): void => {
-    entry.elapsedMs += this.activeUpdateDt;
-    if (entry.elapsedMs >= entry.durationMs) {
-      if (entry.peakScale > 0.5 && this.brightActiveCount > 0) {
-        this.brightActiveCount -= 1;
+    if (isCorruptedOrExpiredEntry(entry)) {
+      this.expireEntry(entry, targetId);
+      return;
+    }
+    if (this.activeUpdateDt > 0) {
+      entry.elapsedMs += this.activeUpdateDt;
+      if (!Number.isFinite(entry.elapsedMs) || entry.elapsedMs >= entry.durationMs) {
+        this.expireEntry(entry, targetId);
       }
-      this.entries.delete(targetId);
-      this.releaseEntry(entry);
     }
   };
 
@@ -216,9 +238,10 @@ export class HitFlashController {
     const safeArmorMitigated = armorMitigated === true;
     const newDurationMs = resolveHitFlashDurationMs(safeHardness, safeArmorMitigated, this.config);
     const existing = this.entries.get(targetId);
-    const existingRemainingMs = existing
-      ? Math.max(0, existing.durationMs - existing.elapsedMs)
-      : 0;
+    const existingRemainingMs =
+      existing !== undefined && !isCorruptedOrExpiredEntry(existing)
+        ? Math.max(0, existing.durationMs - existing.elapsedMs)
+        : 0;
     const durationMs = Math.max(existingRemainingMs, newDurationMs);
     const isHardHit =
       existing && existingRemainingMs > newDurationMs
@@ -346,6 +369,10 @@ export class HitFlashController {
     const healedCorruption = this.sanitizeClockAndBursts();
     const dt = Math.min(sanitizeCooldownDtMs(dtMs), 60_000);
     if (dt === 0) {
+      if (this.entries.size > 0) {
+        this.activeUpdateDt = 0;
+        this.entries.forEach(this.advanceEntry);
+      }
       return;
     }
     this.pruneMaxValidClockMs = this.clockMs;
@@ -400,7 +427,7 @@ export class HitFlashController {
     out?: MutableHitFlashState,
   ): HitFlashState {
     const entry = this.entries.get(targetId);
-    if (!entry) {
+    if (!entry || isCorruptedOrExpiredEntry(entry)) {
       if (out !== undefined) {
         out.active = false;
         out.alpha = 0;

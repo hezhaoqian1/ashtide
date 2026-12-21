@@ -479,6 +479,27 @@ interface PooledVoiceRecord {
   panRecentered: boolean;
 }
 
+function isActiveVoiceTimePoisoned(handle: PooledVoiceRecord): boolean {
+  const start = handle.startedAtSec;
+  const exp = handle.expiresAtSec;
+  return !isFiniteNum(start) || start < 0 || !isFiniteNum(exp) || exp < start;
+}
+
+function isFadingVoiceTimePoisoned(handle: PooledVoiceRecord): boolean {
+  const fadeStart = handle.fadeStartedAtSec;
+  const exp = handle.expiresAtSec;
+  const start = handle.startedAtSec;
+  return (
+    !isFiniteNum(fadeStart) ||
+    fadeStart < 0 ||
+    !isFiniteNum(exp) ||
+    exp < fadeStart ||
+    !isFiniteNum(start) ||
+    start < 0 ||
+    exp < start
+  );
+}
+
 interface MutablePreparedVoiceSlot {
   throttleKey: string;
   throttleMs: number;
@@ -1377,6 +1398,7 @@ export class ProceduralSoundEngine {
   private grvHits = 0;
   private vabHits = 0;
   private smnHits = 0;
+  private embHits = 0;
 
   private isUnlocked = false;
   private unlTok = 0;
@@ -1620,18 +1642,18 @@ export class ProceduralSoundEngine {
     c: this.noiseScratchPool,
     t: this.tonesViews,
     n: this.noisesViews,
-    bh: new Array<number>(7).fill(0),
-    bv: new Array<number>(7).fill(0),
-    bx: new Array<number>(7).fill(Number.NaN),
-    bxv: new Array<number>(7).fill(Number.NaN),
-    rh: new Array<number>(10).fill(0),
-    rc: new Array<number>(10).fill(0),
-    rfv: new Array<number>(10).fill(Number.NaN),
-    rfvc: new Array<number>(10).fill(-1),
-    rfvr: new Array<number>(10).fill(-2),
-    rx: new Array<number>(10).fill(Number.NaN),
-    rxc: new Array<number>(10).fill(-1),
-    rxr: new Array<number>(10).fill(-2),
+    bh: new Array<number>(6).fill(0),
+    bv: new Array<number>(6).fill(0),
+    bx: new Array<number>(6).fill(Number.NaN),
+    bxv: new Array<number>(6).fill(Number.NaN),
+    rh: new Array<number>(11).fill(0),
+    rc: new Array<number>(11).fill(0),
+    rfv: new Array<number>(11).fill(Number.NaN),
+    rfvc: new Array<number>(11).fill(-1),
+    rfvr: new Array<number>(11).fill(-2),
+    rx: new Array<number>(11).fill(Number.NaN),
+    rxc: new Array<number>(11).fill(-1),
+    rxr: new Array<number>(11).fill(-2),
     dh: [0, 0],
     dk: [undefined, undefined],
     dx: [Number.NaN, Number.NaN],
@@ -2194,10 +2216,10 @@ export class ProceduralSoundEngine {
     }
 
     const sc = this.s;
-    for (let k = 0; k < 7; k += 1) {
+    for (let k = 0; k < 6; k += 1) {
       sc.bh[k] = 0;
     }
-    for (let k = 0; k < 10; k += 1) {
+    for (let k = 0; k < 11; k += 1) {
       sc.rh[k] = 0;
     }
     sc.dh[0] = 0;
@@ -2659,9 +2681,23 @@ export class ProceduralSoundEngine {
             coalesceRankedSlot(sc, 0, okHitCount, okRadius, okRadiusRank, okX);
             break;
           }
-          case 'ember_detonate':
-            coalesceSlot(sc, 0, event.charges, event.x);
+          case 'ember_detonate': {
+            const embX = typeof event.x === 'number' ? event.x : Number.NaN;
+            const embCharges = typeof event.charges === 'number' ? event.charges : Number.NaN;
+            const embHitCount =
+              typeof event.hitCount === 'number' &&
+              isFiniteNum(event.hitCount) &&
+              event.hitCount >= 5
+                ? Math.min(8, Math.trunc(event.hitCount))
+                : 0;
+            const embChargeRank = isFiniteNum(embCharges)
+              ? embCharges > 0
+                ? clampFiniteRange(embCharges, 1, 4, 1)
+                : 0
+              : -1;
+            coalesceRankedSlot(sc, 10, embHitCount, embCharges, embChargeRank, embX);
             break;
+          }
           case 'arc_chain': {
             const midX =
               isFiniteNum(event.fromX) && isFiniteNum(event.toX)
@@ -2768,10 +2804,10 @@ export class ProceduralSoundEngine {
             break;
           }
           case 'resonance_crater':
-            coalesceSlot(sc, 1, event.hitCount, event.x);
+            coalesceSlot(sc, 0, event.hitCount, event.x);
             break;
           case 'capacitor_strike':
-            coalesceSlot(sc, 2, event.hopCount, event.x);
+            coalesceSlot(sc, 1, event.hopCount, event.x);
             break;
           case 'slag_mine_detonate': {
             const smnX = typeof event.x === 'number' ? event.x : Number.NaN;
@@ -2785,13 +2821,13 @@ export class ProceduralSoundEngine {
             break;
           }
           case 'cinderlet_detonate':
-            coalesceSlot(sc, 3, event.hitCount, event.x);
+            coalesceSlot(sc, 2, event.hitCount, event.x);
             break;
           case 'trench_spike':
             if (event.hitCount !== undefined && event.hitCount <= 0) {
               break;
             }
-            coalesceSlot(sc, 4, event.hitCount, event.x);
+            coalesceSlot(sc, 3, event.hitCount, event.x);
             break;
           case 'emergency_bulkhead':
             maxEmergencyBulkheadInvulnTicks = coalesceMaxFinite(
@@ -2803,11 +2839,11 @@ export class ProceduralSoundEngine {
             break;
           case 'slag_contagion':
             maxSlagContagionChainDepth = coalesceMaxFinite(
-              sc.bh[5] !== 0,
+              sc.bh[4] !== 0,
               maxSlagContagionChainDepth,
               event.chainDepth,
             );
-            coalesceSlot(sc, 5, event.targetCount, event.x);
+            coalesceSlot(sc, 4, event.targetCount, event.x);
             break;
           case 'volatile_ashfall_blast': {
             const vabX = typeof event.x === 'number' ? event.x : Number.NaN;
@@ -2874,7 +2910,7 @@ export class ProceduralSoundEngine {
             }
             break;
           case 'shatter_breach_cone':
-            coalesceSlot(sc, 6, event.hitCount, event.x);
+            coalesceSlot(sc, 5, event.hitCount, event.x);
             break;
           case 'filament_spawn': {
             hasFilamentSpawn = true;
@@ -2976,18 +3012,18 @@ export class ProceduralSoundEngine {
         this.blkHits = rc[3]!;
         this.playBulwarkSlam(rfv[3]!);
       }
-      if (bh[4] !== 0) {
-        this.x(bx[4]!);
-        this.playTrenchSpike(bv[4]!);
+      if (bh[3] !== 0) {
+        this.x(bx[3]!);
+        this.playTrenchSpike(bv[3]!);
       }
       if (rh[4] !== 0) {
         this.x(rx[4]!);
         this.frnHits = rc[4]!;
         this.playFurnaceBlast(rfv[4]!);
       }
-      if (bh[1] !== 0) {
-        this.x(bx[1]!);
-        this.playResonanceCrater(bv[1]!);
+      if (bh[0] !== 0) {
+        this.x(bx[0]!);
+        this.playResonanceCrater(bv[0]!);
       }
       if (hasShieldDischarge) {
         this.z();
@@ -3026,17 +3062,18 @@ export class ProceduralSoundEngine {
         this.grvHits = rc[5]!;
         this.playGravityBarricadeBlast(rfv[5]!);
       }
-      if (bh[6] !== 0) {
-        this.x(bx[6]!);
-        this.playShatterBreachCone(bv[6]!);
+      if (bh[5] !== 0) {
+        this.x(bx[5]!);
+        this.playShatterBreachCone(bv[5]!);
       }
       if (sc.dh[0] !== 0) {
         this.x(sc.dx[0]!);
         this.playDeployableSpawn(sc.dk[0]);
       }
-      if (bh[0] !== 0) {
-        this.x(bx[0]!);
-        this.playEmberDetonate(bv[0]!);
+      if (rh[10] !== 0) {
+        this.x(rx[10]!);
+        this.embHits = rc[10]!;
+        this.playEmberDetonate(rfv[10]!);
       }
       if (rh[8] !== 0 || rh[9] !== 0) {
         const hasSmnEmp = rh[8] !== 0;
@@ -3052,9 +3089,9 @@ export class ProceduralSoundEngine {
         this.smnHits = hasSmnEmp ? rc[8]! : rc[9]!;
         this.playSlagMineDetonate(hasSmnEmp);
       }
-      if (bh[3] !== 0) {
-        this.x(bx[3]!);
-        this.playCinderletDetonate(bv[3]!);
+      if (bh[2] !== 0) {
+        this.x(bx[2]!);
+        this.playCinderletDetonate(bv[2]!);
       }
       if (normalKillCount > 0 && this.canSynthesize()) {
         const killAvgX = normalKillXCount > 0 ? normalKillXMean : Number.NaN;
@@ -3077,9 +3114,9 @@ export class ProceduralSoundEngine {
           this.playKill(false, firstNormalKillKind);
         }
       }
-      if (bh[5] !== 0) {
-        this.x(bx[5]!);
-        this.playSlagContagion(bv[5]!, maxSlagContagionChainDepth);
+      if (bh[4] !== 0) {
+        this.x(bx[4]!);
+        this.playSlagContagion(bv[4]!, maxSlagContagionChainDepth);
       }
       if (rh[0] !== 0) {
         this.x(rx[0]!);
@@ -3090,9 +3127,9 @@ export class ProceduralSoundEngine {
         this.x(arcChainXCount > 0 ? arcChainXMean : Number.NaN);
         this.playArcChain(arcChainViaPylon);
       }
-      if (bh[2] !== 0) {
-        this.x(bx[2]!);
-        this.playCapacitorStrike(bv[2]!);
+      if (bh[1] !== 0) {
+        this.x(bx[1]!);
+        this.playCapacitorStrike(bv[1]!);
       }
       if (hasPainShackle) {
         this.x(painShackleXCount > 0 ? painShackleXMean : Number.NaN);
@@ -3151,6 +3188,7 @@ export class ProceduralSoundEngine {
       this.grvHits = 0;
       this.vabHits = 0;
       this.smnHits = 0;
+      this.embHits = 0;
       this.z();
     }
   }
@@ -5644,6 +5682,8 @@ export class ProceduralSoundEngine {
   }
 
   playEmberDetonate(charges?: number): boolean {
+    const rawHits = this.embHits;
+    this.embHits = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -5672,6 +5712,30 @@ export class ProceduralSoundEngine {
     putTone(s, 1, T_SINE, 132 * weightDrop, 36 * weightDrop, 0.205 * durScale, 0.002, 0.195 * gainScale, pitch, 0.014);
     // Delayed (+14ms) lowpass thermite combustion bloom (pink noise lowpass)
     putNoise(s, 0, N_PINK, 0.215 * durScale, 0.003, 0.145 * gainScale, F_LP, 1450 - chargeNorm * 280, 240 - chargeNorm * 50, 1.3 + chargeNorm * 0.5, pitch, 0.014);
+
+    const hasCluster = typeof rawHits === 'number' && isFiniteNum(rawHits) && rawHits >= 5;
+    if (hasCluster) {
+      const clusterNorm = (Math.min(8, Math.trunc(rawHits)) - 5) / 3;
+      // Staggered (+22ms) thermite-crystal harmonic bell resonance for large clusters (5..8+)
+      putFilteredTone(
+        s,
+        2,
+        T_TRI,
+        1540 + clusterNorm * 280,
+        1020 + clusterNorm * 180,
+        (0.155 + clusterNorm * 0.025) * durScale,
+        0.001,
+        (0.08 + clusterNorm * 0.026) * gainScale,
+        F_BP,
+        1920 + clusterNorm * 340,
+        1180 + clusterNorm * 180,
+        4.4 + clusterNorm * 0.9,
+        pitch,
+        0.022,
+      );
+      return this.renderVoice(s.t[3], s.n[1], slot);
+    }
+
     return this.renderVoice(s.t[2], s.n[1], slot);
   }
 
@@ -6079,6 +6143,29 @@ export class ProceduralSoundEngine {
     putFilteredTone(s, 2, T_SINE, 1495 * ringScale, 1280 * ringScale, 0.185 * durScale, 0.001, (0.055 + hitNorm * 0.035) * gainScale, F_BP, 1580 * ringScale, 1260 * ringScale, 5.4, pitch, 0.01);
     // Seismic slag-bed impact crunch (pink bandpass 980 -> 240 Hz)
     putNoise(s, 0, N_PINK, 0.16 * durScale, 0.002, 0.13 * gainScale, F_BP, 980, 240, 1.5, pitch);
+
+    const clusterHits = Math.trunc(clampedHits);
+    if (clusterHits >= 5) {
+      const clusterNorm = (clusterHits - 5) / 3;
+      // Staggered (+26ms) seismic steel-anvil upper harmonic ring for large clusters (5..8+)
+      putFilteredTone(
+        s,
+        3,
+        T_TRI,
+        2180 + clusterNorm * 360,
+        1580 + clusterNorm * 280,
+        (0.155 + clusterNorm * 0.025) * durScale,
+        0.001,
+        (0.068 + clusterNorm * 0.024) * gainScale,
+        F_BP,
+        2460 + clusterNorm * 400,
+        1720 + clusterNorm * 300,
+        5.2 + clusterNorm * 0.9,
+        pitch,
+        0.026,
+      );
+      return this.renderVoice(s.t[4], s.n[1], slot);
+    }
 
     return this.renderVoice(s.t[3], s.n[1], slot);
   }
@@ -7110,6 +7197,7 @@ export class ProceduralSoundEngine {
     this.grvHits = 0;
     this.vabHits = 0;
     this.smnHits = 0;
+    this.embHits = 0;
     this.musicHeavyDuckUntilSec = 0;
     this.dckRaw = 0;
     this.stopAllVoices();
@@ -7133,6 +7221,7 @@ export class ProceduralSoundEngine {
     this.grvHits = 0;
     this.vabHits = 0;
     this.smnHits = 0;
+    this.embHits = 0;
     this.clrPrev();
 
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
@@ -7928,13 +8017,20 @@ export class ProceduralSoundEngine {
   private findOldestFadingVoiceHandle(): PooledVoiceRecord | null {
     const handles = this.fadingVoiceHandles;
     let oldest: PooledVoiceRecord | null = null;
+    let oldestPoisoned = false;
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i];
       if (handle === undefined) {
         continue;
       }
-      if (oldest === null || handle.expiresAtSec < oldest.expiresAtSec) {
+      const poisoned = isFadingVoiceTimePoisoned(handle);
+      if (
+        oldest === null ||
+        (poisoned && !oldestPoisoned) ||
+        (!poisoned && !oldestPoisoned && handle.expiresAtSec < oldest.expiresAtSec)
+      ) {
         oldest = handle;
+        oldestPoisoned = poisoned;
       }
     }
     return oldest;
@@ -7942,6 +8038,11 @@ export class ProceduralSoundEngine {
 
   private fadeOutVoiceRecord(record: PooledVoiceRecord, nowSec: number): void {
     if (record.released || !record.inUse || record.fadingOut) {
+      return;
+    }
+    if (isActiveVoiceTimePoisoned(record)) {
+      this.preemptCount += 1;
+      this.releaseVoiceRecord(record, true);
       return;
     }
     const safeNow = isFiniteNum(nowSec) && nowSec >= 0 ? nowSec : 0;
@@ -8102,15 +8203,16 @@ export class ProceduralSoundEngine {
   }
 
   private pruneExpiredVoices(nowSec: number): void {
+    const hasFiniteNow = isFiniteNum(nowSec) && nowSec >= 0;
     const handles = this.activeVoiceHandles;
     for (let i = handles.length - 1; i >= 0; i -= 1) {
       const handle = handles[i];
       if (handle === undefined) {
         continue;
       }
-      if (nowSec < handle.startedAtSec) {
+      if (isActiveVoiceTimePoisoned(handle) || (hasFiniteNow && nowSec < handle.startedAtSec)) {
         this.releaseVoiceRecord(handle, true);
-      } else if (nowSec >= handle.expiresAtSec) {
+      } else if (hasFiniteNow && nowSec >= handle.expiresAtSec) {
         this.releaseVoiceRecord(handle, false);
       }
     }
@@ -8120,7 +8222,10 @@ export class ProceduralSoundEngine {
       if (handle === undefined) {
         continue;
       }
-      if (nowSec < handle.fadeStartedAtSec || nowSec >= handle.expiresAtSec) {
+      if (
+        isFadingVoiceTimePoisoned(handle) ||
+        (hasFiniteNow && (nowSec < handle.fadeStartedAtSec || nowSec >= handle.expiresAtSec))
+      ) {
         this.releaseVoiceRecord(handle, true);
       }
     }
@@ -8132,6 +8237,14 @@ export class ProceduralSoundEngine {
   ): boolean {
     if (current === null) {
       return true;
+    }
+    const handlePoisoned = isActiveVoiceTimePoisoned(handle);
+    const currentPoisoned = isActiveVoiceTimePoisoned(current);
+    if (handlePoisoned !== currentPoisoned) {
+      return handlePoisoned;
+    }
+    if (handlePoisoned) {
+      return false;
     }
     if (handle.priority !== current.priority) {
       return handle.priority < current.priority;
@@ -8167,7 +8280,7 @@ export class ProceduralSoundEngine {
 
       for (let i = 0; i < handles.length; i += 1) {
         const handle = handles[i];
-        if (handle === undefined || handle.priority >= priority) {
+        if (handle === undefined || (!isActiveVoiceTimePoisoned(handle) && handle.priority >= priority)) {
           continue;
         }
         const isOverBudget =
@@ -8182,14 +8295,17 @@ export class ProceduralSoundEngine {
       }
 
       return overBudgetCandidate !== null &&
-        (fallbackCandidate === null || overBudgetCandidate.priority <= fallbackCandidate.priority)
+        (fallbackCandidate === null ||
+          (!isActiveVoiceTimePoisoned(fallbackCandidate) &&
+            (isActiveVoiceTimePoisoned(overBudgetCandidate) ||
+              overBudgetCandidate.priority <= fallbackCandidate.priority)))
         ? overBudgetCandidate
         : fallbackCandidate;
     }
 
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i];
-      if (handle === undefined || handle.priority >= priority) {
+      if (handle === undefined || (!isActiveVoiceTimePoisoned(handle) && handle.priority >= priority)) {
         continue;
       }
       if (this.betPre(handle, fallbackCandidate)) {

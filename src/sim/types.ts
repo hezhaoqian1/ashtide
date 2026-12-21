@@ -357,6 +357,10 @@ export interface Projectile {
   armorShredMult?: number;
   /** Optional shield-only damage multiplier stamped by #07 cold_bore_burst when fired inside the cold band (only set when > 1; conditionally hashed). */
   coldBoreShieldDamageMult?: number;
+  /** Baked #07 cold-bore joint direct damage multiplier stamped ONLY on cold-bore projectiles while #32 choke_bore_sabot is active (conditionally hashed when > 0). */
+  coldBoreJointDirectMult?: number;
+  /** Effective crit multiplier applied specifically by #19 offspring-kill guaranteed crit prime (unset for natural crits & baseline; stripped on #05 ricochet; conditionally hashed when > 0). */
+  offspringPrimedCritMult?: number;
   /** Optional shield-only damage multiplier stamped by #09 alternating_salvo_polarity on odd volleys (only set when > 1; conditionally hashed). */
   oddShieldDamageMult?: number;
   /** True once #12 long_range_acceleration farPierceBonus has been granted to this projectile (conditionally hashed only when true). */
@@ -524,6 +528,14 @@ export interface ElectricFilament {
 
 export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐' | '野战整备';
 
+/** Optional sim-contract fields accepted on `#19 splitter_frenzy_harvest` rule-hook effects (default undefined = zero behavior change). */
+export interface SplitterHarvestOptionalEffectFields {
+  /** Cooldown in seconds (>= 0; 0/undefined disabled) gating guaranteed-crit priming on killing any `isOffspring === true` enemy. */
+  readonly offspringKillCritPrimeCooldownSec?: number;
+  /** Extra armor shred bonus (clamped to [0, 0.30]) granted to main-turret crit hits while `offspringHarvestStacks >= offspringMaxStacksPerTide`. */
+  readonly critArmorShredBonusAtMaxStacks?: number;
+}
+
 export interface CardModifiers {
   killOverheatCutSec: number;
   killOverheatMaxLockCutRatio: number;
@@ -632,6 +644,8 @@ export interface CardModifiers {
   aegisKillCutUsedTicks?: number;
   /** Multiplicative permanent passive cooling penalty accumulated from cards that scale spec.coolRate by < 1 (e.g. #02/#07/#26/#54); undefined means 1. */
   permanentPassiveCoolPenaltyMult?: number;
+  /** Multiplicative permanent per-shot damage scale accumulated from #08 charge_release_cadence (> 1, unset means 1; conditionally hashed when > 1). */
+  chargeReleaseDamageMult?: number;
   maxHpMultiplier: number;
   /** Multiplicative permanent maxHeat scale accumulated from cards (e.g. #58 thermal_sink_tower_deploy 0.85x) so cooling_capacity tunings stay pick-order commutative; undefined means 1. */
   maxHeatMultiplier?: number;
@@ -667,6 +681,14 @@ export interface CardModifiers {
   offspringCritMultPerKill: number;
   offspringMaxStacksPerTide: number;
   offspringHarvestStacks: number;
+  /** Optional cooldown (sec, > 0) configured by #19 splitter_frenzy_harvest for offspring-kill guaranteed crit priming (conditionally hashed when > 0). */
+  offspringKillCritPrimeCooldownSec?: number;
+  /** Optional extra armor shred bonus (clamped [0, 0.30]) configured by #19 splitter_frenzy_harvest for main-turret crits at max stacks (conditionally hashed when > 0). */
+  offspringMaxStacksCritArmorShredBonus?: number;
+  /** Transient #19 guaranteed crit prime charge (max 1; cleared on volley fire, overheat, tide clear, or run reset; conditionally hashed when true). */
+  offspringKillCritPrimed?: boolean;
+  /** Remaining combat ticks on #19 offspring-kill guaranteed crit prime cooldown (cleared when <= 0, on overheat, tide clear, or run reset; conditionally hashed when > 0). */
+  offspringKillCritPrimeCooldownTicks?: number;
 }
 
 export interface ExpansionCardModifiers {

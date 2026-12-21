@@ -57,6 +57,7 @@ var RENDERER_NAME = 'Renderer.WebGL.WebGLRenderer';
 var CTX_LOST = 'webglcontextlost';
 var CTX_RESTORED = 'webglcontextrestored';
 var CTX_MSG = 'WebGL Context ';
+var CTX_HANDLER_KEYS = 'contextLostHandler contextRestoredHandler previousContextLostHandler previousContextRestoredHandler';
 var NULL_KEYS = 'gl pipelines projectionMatrix blankTexture normalTexture whiteTexture currentProgram currentScissor supportedExtensions vaoExtension';
 var EMPTY_ARR_KEYS = 'fboStack maskStack scissorStack textureIndexes tempTextures';
 var WRAPPER_NAMES = 'Texture Buffer Program AttribLocation UniformLocation'.split(' ');
@@ -71,15 +72,7 @@ function setFields (target, keys, val)
 {
     for (var k of keys.split(' '))
     {
-        target[k] = val;
-    }
-}
-
-function initArrays (target, keys)
-{
-    for (var k of keys.split(' '))
-    {
-        target[k] = [];
+        target[k] = val === undefined ? [] : val;
     }
 }
 
@@ -109,6 +102,11 @@ function resolveTexParams (renderer, width, height, noRepeat, allowLinear)
     return [ minF, magF, (pow && !noRepeat) ? gl.REPEAT : gl.CLAMP_TO_EDGE ];
 }
 
+function createTexWithParams (renderer, params, pixels, width, height, pma, forceSize, flipY)
+{
+    return renderer.createTexture2D(0, params[0], params[1], params[2], params[2], renderer.gl.RGBA, pixels, width, height, pma, forceSize, flipY);
+}
+
 function runWrappers (renderer, method, clear, guard)
 {
     var len = WRAPPER_KEYS.length;
@@ -122,22 +120,18 @@ function runWrappers (renderer, method, clear, guard)
             continue;
         }
 
-        for (var i = 0; i < list.length; i++)
+        for (var item of list)
         {
-            var item = list[i];
-
-            if (!item)
+            if (item)
             {
-                continue;
-            }
-
-            if (guard)
-            {
-                guard.run(item[method], item);
-            }
-            else
-            {
-                item[method]();
+                if (guard)
+                {
+                    guard.run(item[method], item);
+                }
+                else
+                {
+                    item[method]();
+                }
             }
         }
 
@@ -153,33 +147,6 @@ function trackWrapper (renderer, idx, wrapper)
     renderer[WRAPPER_KEYS[idx]].push(wrapper);
 
     return wrapper;
-}
-
-function makeCreator (Ctor, idx)
-{
-    return function (a, b)
-    {
-        return trackWrapper(this, idx, new Ctor(this.gl, a, b));
-    };
-}
-
-function makeDeleter (idx)
-{
-    return function (item)
-    {
-        if (item && typeof item.destroy === 'function')
-        {
-            if (idx === 2 && this.currentProgram === item)
-            {
-                this.currentProgram = null;
-            }
-
-            ArrayRemove(this[WRAPPER_KEYS[idx]], item);
-            item.destroy();
-        }
-
-        return this;
-    };
 }
 
 function deleteTemporaryTextures (renderer, g)
@@ -209,7 +176,9 @@ function deleteTemporaryTextures (renderer, g)
 
 function detachContextListeners (canvas, lostFn, restoredFn, g)
 {
-    if (!canvas || typeof canvas.removeEventListener !== 'function')
+    var rm = canvas && canvas.removeEventListener;
+
+    if (typeof rm !== 'function')
     {
         return;
     }
@@ -222,8 +191,8 @@ function detachContextListeners (canvas, lostFn, restoredFn, g)
 
         if (fn && fn !== NOOP)
         {
-            if (g) { g.run(canvas.removeEventListener, canvas, pairs[i], fn, false); }
-            else { canvas.removeEventListener(pairs[i], fn, false); }
+            if (g) { g.run(rm, canvas, pairs[i], fn, false); }
+            else { rm.call(canvas, pairs[i], fn, false); }
         }
     }
 }
@@ -252,32 +221,27 @@ function restoreTopScissorNoFlush (renderer)
 {
     var scissor = renderer.scissorStack[renderer.scissorStack.length - 1];
 
-    if (!renderer.gl)
+    if (renderer.gl && scissor)
     {
-        renderer.currentScissor = scissor;
-        return;
-    }
+        var prevLost = renderer.contextLost;
 
-    var prevLost = renderer.contextLost;
+        renderer.contextLost = true;
 
-    renderer.contextLost = true;
-
-    try
-    {
-        if (scissor)
+        try
         {
             renderer.setScissor(scissor[0], scissor[1], scissor[2], scissor[3]);
         }
+        catch (_restoreErr)
+        {
+            // Preserve original render error.
+        }
+        finally
+        {
+            renderer.contextLost = prevLost;
+        }
     }
-    catch (_restoreErr)
-    {
-        // Preserve original render error.
-    }
-    finally
-    {
-        renderer.currentScissor = scissor;
-        renderer.contextLost = prevLost;
-    }
+
+    renderer.currentScissor = scissor;
 }
 
 function unwindCameraOnError (renderer, camera)
@@ -364,8 +328,6 @@ var WebGLRenderer = new Class({
         s.game = game;
         s.type = CONST.WEBGL;
         s.canvas = game.canvas;
-        s.blendModes = [];
-        s.glFramebufferWrappers = [];
         s.extensions = {};
         s.compression = { IMG: true };
         s.currentMask = { mask: null, camera: null };
@@ -374,18 +336,12 @@ var WebGLRenderer = new Class({
         s.currentType = '';
         s.currentBlendMode = Infinity;
 
-        initArrays(s, EMPTY_ARR_KEYS);
-
-        for (var w = 0; w < WRAPPER_KEYS.length; w++)
-        {
-            s[WRAPPER_KEYS[w]] = [];
-        }
+        setFields(s, EMPTY_ARR_KEYS + ' blendModes glFramebufferWrappers ' + WRAPPER_KEYS.join(' '));
 
         setFields(s, 'width height maxTextures drawingBufferHeight maskCount projectionWidth projectionHeight', 0);
         setFields(s, 'contextLost currentScissorEnabled newType nextTypeMatch finalType isBooted _booting _destroying _destroyed', false);
-        setFields(s, 'contextLostHandler contextRestoredHandler previousContextLostHandler previousContextRestoredHandler', NOOP);
-        setFields(s, NULL_KEYS, null);
-        setFields(s, 'currentFramebuffer instancedArraysExtension mipmapFilter renderTarget maskSource maskTarget', null);
+        setFields(s, CTX_HANDLER_KEYS, NOOP);
+        setFields(s, NULL_KEYS + ' currentFramebuffer instancedArraysExtension mipmapFilter renderTarget maskSource maskTarget', null);
 
         s.init(s.config);
     },
@@ -393,19 +349,10 @@ var WebGLRenderer = new Class({
     init (config)
     {
         var s = this;
-        var gl;
         var game = s.game;
         var canvas = s.canvas;
         var clearColor = config.backgroundColor;
-
-        if (game.config.context)
-        {
-            gl = game.config.context;
-        }
-        else
-        {
-            gl = canvas.getContext('webgl', config.contextCreation) || canvas.getContext('experimental-webgl', config.contextCreation);
-        }
+        var gl = game.config.context || canvas.getContext('webgl', config.contextCreation) || canvas.getContext('experimental-webgl', config.contextCreation);
 
         if (!gl || gl.isContextLost())
         {
@@ -429,17 +376,18 @@ var WebGLRenderer = new Class({
             contextAssigned = true;
 
             var bm = s.blendModes;
+            var one = gl.ONE;
             var inv = gl.ONE_MINUS_SRC_ALPHA;
 
             for (var i = 0; i <= 27; i++)
             {
-                bm.push({ func: [ gl.ONE, inv ], equation: gl.FUNC_ADD });
+                bm.push({ func: [ one, inv ], equation: gl.FUNC_ADD });
             }
 
             //  ADD / MULTIPLY / SCREEN / ERASE
-            bm[1].func = [ gl.ONE, gl.DST_ALPHA ];
+            bm[1].func = [ one, gl.DST_ALPHA ];
             bm[2].func = [ gl.DST_COLOR, inv ];
-            bm[3].func = [ gl.ONE, gl.ONE_MINUS_SRC_COLOR ];
+            bm[3].func = [ one, gl.ONE_MINUS_SRC_COLOR ];
             bm[17] = { func: [ gl.ZERO, inv ], equation: gl.FUNC_REVERSE_SUBTRACT };
 
             if (!config.maxTextures || config.maxTextures === -1)
@@ -569,8 +517,7 @@ var WebGLRenderer = new Class({
         var restored = (typeof contextRestored === 'function' ? contextRestored : s.dispatchContextRestored).bind(s);
 
         detachContextListeners(canvas, s.previousContextLostHandler, s.previousContextRestoredHandler);
-
-        s.contextLostHandler = s.previousContextLostHandler = s.contextRestoredHandler = s.previousContextRestoredHandler = NOOP;
+        setFields(s, CTX_HANDLER_KEYS, NOOP);
 
         canvas.addEventListener(CTX_LOST, lost, false);
         s.contextLostHandler = s.previousContextLostHandler = lost;
@@ -598,6 +545,11 @@ var WebGLRenderer = new Class({
         var s = this;
         var gl = s.gl;
 
+        if (s._destroying || s._destroyed)
+        {
+            return;
+        }
+
         if (!gl || gl.isContextLost())
         {
             if (console)
@@ -616,21 +568,29 @@ var WebGLRenderer = new Class({
         gl.disable(gl.CULL_FACE);
 
         runWrappers(s, 'createResource', false);
+        if (s._destroying || s._destroyed || !s.gl) { return; }
 
         s.createTemporaryTextures();
+        if (s._destroying || s._destroyed || !s.gl) { return; }
 
         s.setExtensions();
+        if (s._destroying || s._destroyed || !s.gl) { return; }
 
         if (s.pipelines)
         {
             s.pipelines.restoreContext();
+            if (s._destroying || s._destroyed || !s.gl) { return; }
         }
 
         s.setBlendMode(CONST.BlendModes.NORMAL, true);
+        if (s._destroying || s._destroyed || !s.gl) { return; }
 
         if (s.game && s.game.scale)
         {
-            s.resize(s.game.scale.baseSize.width, s.game.scale.baseSize.height);
+            var bs = s.game.scale.baseSize;
+
+            s.resize(bs.width, bs.height);
+            if (s._destroying || s._destroyed || !s.gl) { return; }
         }
 
         s.contextLost = false;
@@ -650,9 +610,11 @@ var WebGLRenderer = new Class({
         deleteTemporaryTextures(this);
 
         var gl = this.gl;
+        var T2D = gl.TEXTURE_2D;
         var pixel = new Uint8Array([ 0, 0, 255, 255 ]);
+        var idxs = this.textureIndexes;
 
-        this.textureIndexes.length = 0;
+        idxs.length = 0;
 
         for (var index = 0; index < this.maxTextures; index++)
         {
@@ -664,10 +626,10 @@ var WebGLRenderer = new Class({
             }
 
             gl.activeTexture(gl.TEXTURE0 + index);
-            gl.bindTexture(gl.TEXTURE_2D, tempTexture);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+            gl.bindTexture(T2D, tempTexture);
+            gl.texImage2D(T2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
 
-            this.textureIndexes.push(index);
+            idxs.push(index);
         }
     },
 
@@ -827,11 +789,6 @@ var WebGLRenderer = new Class({
 
     setBlendMode (blendModeId, force)
     {
-        if (force === undefined)
-        {
-            force = false;
-        }
-
         var gl = this.gl;
         var blendMode = this.blendModes[blendModeId];
 
@@ -847,13 +804,15 @@ var WebGLRenderer = new Class({
             gl.enable(gl.BLEND);
             gl.blendEquation(blendMode.equation);
 
-            if (blendMode.func.length > 2)
+            var f = blendMode.func;
+
+            if (f.length > 2)
             {
-                gl.blendFuncSeparate(blendMode.func[0], blendMode.func[1], blendMode.func[2], blendMode.func[3]);
+                gl.blendFuncSeparate(f[0], f[1], f[2], f[3]);
             }
             else
             {
-                gl.blendFunc(blendMode.func[0], blendMode.func[1]);
+                gl.blendFunc(f[0], f[1]);
             }
 
             this.currentBlendMode = blendModeId;
@@ -889,14 +848,17 @@ var WebGLRenderer = new Class({
             unsupported('createTextureFromSource(compressed)');
         }
 
-        width = source ? source.width : width;
-        height = source ? source.height : height;
+        if (source)
+        {
+            width = source.width;
+            height = source.height;
+        }
 
         var p = resolveTexParams(this, width, height, forceClamp, scaleMode === CONST.ScaleModes.LINEAR);
         var hasSize = !source && typeof width === 'number' && typeof height === 'number';
 
-        return this.createTexture2D(
-            0, p[0], p[1], p[2], p[2], this.gl.RGBA,
+        return createTexWithParams(
+            this, p,
             hasSize ? null : source,
             hasSize ? width : undefined,
             hasSize ? height : undefined
@@ -1020,7 +982,7 @@ var WebGLRenderer = new Class({
 
     preRender ()
     {
-        if (this.contextLost)
+        if (this.contextLost || this._destroying || this._destroyed || !this.gl)
         {
             return;
         }
@@ -1053,8 +1015,7 @@ var WebGLRenderer = new Class({
             gl.scissor(0, (this.drawingBufferHeight - this.height), this.width, this.height);
         }
 
-        this.currentMask.mask = null;
-        this.currentCameraMask.mask = null;
+        this.currentMask.mask = this.currentCameraMask.mask = null;
         this.maskStack.length = 0;
 
         this.emit(Events.PRE_RENDER);
@@ -1062,7 +1023,7 @@ var WebGLRenderer = new Class({
 
     render (scene, children, camera)
     {
-        if (this.contextLost)
+        if (this.contextLost || this._destroying || this._destroyed || !this.gl)
         {
             return;
         }
@@ -1081,7 +1042,9 @@ var WebGLRenderer = new Class({
 
                 for (var i = 0; i < childCount; i++)
                 {
-                    this.finalType = (i === childCount - 1);
+                    var isFinal = (i === childCount - 1);
+
+                    this.finalType = isFinal;
 
                     var child = children[i];
 
@@ -1103,7 +1066,7 @@ var WebGLRenderer = new Class({
                         this.currentType = type;
                     }
 
-                    this.nextTypeMatch = !this.finalType && (children[i + 1].type === this.currentType);
+                    this.nextTypeMatch = !isFinal && (children[i + 1].type === type);
 
                     child.renderWebGL(this, child, camera);
 
@@ -1125,7 +1088,7 @@ var WebGLRenderer = new Class({
 
     postRender ()
     {
-        if (this.contextLost)
+        if (this.contextLost || this._destroying || this._destroyed || !this.gl)
         {
             return;
         }
@@ -1148,7 +1111,7 @@ var WebGLRenderer = new Class({
 
         if (!dstTexture)
         {
-            return this.createTexture2D(0, p[0], p[1], p[2], p[2], this.gl.RGBA, srcCanvas, width, height, true, false, flipY);
+            return createTexWithParams(this, p, srcCanvas, width, height, true, false, flipY);
         }
 
         if (width > 0 && height > 0)
@@ -1171,10 +1134,7 @@ var WebGLRenderer = new Class({
 
     createUint8ArrayTexture (data, width, height)
     {
-        var gl = this.gl;
-        var wrap = IsSizePowerOfTwo(width, height) ? gl.REPEAT : gl.CLAMP_TO_EDGE;
-
-        return this.createTexture2D(0, gl.NEAREST, gl.NEAREST, wrap, wrap, gl.RGBA, data, width, height);
+        return createTexWithParams(this, resolveTexParams(this, width, height), data, width, height);
     },
 
     setTextureFilter (texture, filter)
@@ -1186,6 +1146,7 @@ var WebGLRenderer = new Class({
             return this;
         }
 
+        var T2D = gl.TEXTURE_2D;
         var glFilter = (filter === 0) ? gl.LINEAR : gl.NEAREST;
 
         gl.activeTexture(gl.TEXTURE0);
@@ -1194,18 +1155,17 @@ var WebGLRenderer = new Class({
 
         try
         {
-            gl.bindTexture(gl.TEXTURE_2D, texture.webGLTexture);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, glFilter);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, glFilter);
+            gl.bindTexture(T2D, texture.webGLTexture);
+            gl.texParameteri(T2D, gl.TEXTURE_MIN_FILTER, glFilter);
+            gl.texParameteri(T2D, gl.TEXTURE_MAG_FILTER, glFilter);
 
-            texture.minFilter = glFilter;
-            texture.magFilter = glFilter;
+            texture.minFilter = texture.magFilter = glFilter;
         }
         finally
         {
             try
             {
-                gl.bindTexture(gl.TEXTURE_2D, currentTexture || null);
+                gl.bindTexture(T2D, currentTexture || null);
             }
             catch (_e) {}
         }
@@ -1242,7 +1202,7 @@ var WebGLRenderer = new Class({
 
             detachContextListeners(s.canvas, s.contextLostHandler, s.contextRestoredHandler, g);
 
-            s.contextLostHandler = s.contextRestoredHandler = s.previousContextLostHandler = s.previousContextRestoredHandler = NOOP;
+            setFields(s, CTX_HANDLER_KEYS, NOOP);
             s.contextLost = true;
 
             if (s.pipelines)
@@ -1258,14 +1218,12 @@ var WebGLRenderer = new Class({
         {
             g.run(s.removeAllListeners, s);
 
-            initArrays(s, EMPTY_ARR_KEYS);
+            setFields(s, EMPTY_ARR_KEYS);
             s.extensions = {};
 
-            setFields(s, NULL_KEYS, null);
-            s.game = s.canvas = s.currentMask = s.currentCameraMask = null;
-            s.contextLost = true;
+            setFields(s, NULL_KEYS + ' game canvas currentMask currentCameraMask', null);
+            s.contextLost = s._destroyed = true;
             s.isBooted = s._booting = s._destroying = false;
-            s._destroyed = true;
         }
 
         g.rethrow();
@@ -1273,20 +1231,40 @@ var WebGLRenderer = new Class({
 
 });
 
+var proto = WebGLRenderer.prototype;
 var WRAPPER_CTORS = [ null, null, WebGLProgramWrapper, WebGLAttribLocationWrapper, WebGLUniformLocationWrapper ];
 
-for (var wi = 0; wi < WRAPPER_NAMES.length; wi++)
+WRAPPER_NAMES.forEach(function (name, wi)
 {
-    WebGLRenderer.prototype['delete' + WRAPPER_NAMES[wi]] = makeDeleter(wi);
+    var Ctor = WRAPPER_CTORS[wi];
 
-    if (WRAPPER_CTORS[wi])
+    proto['delete' + name] = function (item)
     {
-        WebGLRenderer.prototype['create' + WRAPPER_NAMES[wi]] = makeCreator(WRAPPER_CTORS[wi], wi);
+        if (item && typeof item.destroy === 'function')
+        {
+            if (wi === 2 && this.currentProgram === item)
+            {
+                this.currentProgram = null;
+            }
+
+            ArrayRemove(this[WRAPPER_KEYS[wi]], item);
+            item.destroy();
+        }
+
+        return this;
+    };
+
+    if (Ctor)
+    {
+        proto['create' + name] = function (a, b)
+        {
+            return trackWrapper(this, wi, new Ctor(this.gl, a, b));
+        };
     }
-}
+});
 
 slimUnsupported.attachPruned(
-    WebGLRenderer.prototype,
+    proto,
     RENDERER_NAME,
     'captureFrame captureNextFrame getFps log startCapture stopCapture onCapture beginCapture endCapture getCompressedTextures getCompressedTextureName supportsCompressedTexture getAspectRatio hasExtension getExtension addBlendMode updateBlendMode removeBlendMode pushFramebuffer setFramebuffer popFramebuffer restoreFramebuffer resetProgram createFramebuffer beginBitmapMask drawBitmapMask createIndexBuffer deleteFramebuffer getCurrentStencilMask clearStencilMask restoreStencilMask snapshot snapshotArea snapshotPixel snapshotFramebuffer videoToTexture createVideoTexture updateVideoTexture'
 );

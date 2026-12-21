@@ -29,11 +29,30 @@ var TextureEvents = require('phaser/src/textures/events/index.js');
 var TransformMatrix = require('phaser/src/gameobjects/components/TransformMatrix.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+var RENDERER_NAME = 'Renderer.Canvas.CanvasRenderer';
 var BLEND_MODES = 'source-over lighter multiply screen overlay darken lighten color-dodge color-burn hard-light soft-light difference exclusion hue saturation color luminosity destination-out source-in source-out source-atop destination-over destination-in destination-out destination-atop lighter copy xor'.split(' ');
+
+function unsupported (suffix)
+{
+    slimUnsupported.unsupported(RENDERER_NAME + '.' + suffix);
+}
 
 function isDead (r)
 {
     return r._destroying || r._destroyed;
+}
+
+function resetCtx (ctx)
+{
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+}
+
+function fillBg (ctx, color, x, y, width, height)
+{
+    ctx.fillStyle = color.rgba;
+    ctx.fillRect(x, y, width, height);
 }
 
 var CanvasRenderer = new Class({
@@ -98,14 +117,12 @@ var CanvasRenderer = new Class({
     onGameBoot ()
     {
         var config = this.config;
+        var ctx = this.gameContext;
+        var gameCanvas = this.gameCanvas;
 
-        if (!isDead(this) && !config.transparent && this.gameContext && this.gameCanvas)
+        if (!isDead(this) && !config.transparent && ctx && gameCanvas)
         {
-            var ctx = this.gameContext;
-            var gameCanvas = this.gameCanvas;
-
-            ctx.fillStyle = config.backgroundColor.rgba;
-            ctx.fillRect(0, 0, gameCanvas.width, gameCanvas.height);
+            fillBg(ctx, config.backgroundColor, 0, 0, gameCanvas.width, gameCanvas.height);
         }
     },
 
@@ -189,9 +206,7 @@ var CanvasRenderer = new Class({
         var width = this.width;
         var height = this.height;
 
-        ctx.globalAlpha = 1;
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        resetCtx(ctx);
 
         this.emit(Events.PRE_RENDER_CLEAR);
 
@@ -201,8 +216,7 @@ var CanvasRenderer = new Class({
 
             if (!config.transparent)
             {
-                ctx.fillStyle = config.backgroundColor.rgba;
-                ctx.fillRect(0, 0, width, height);
+                fillBg(ctx, config.backgroundColor, 0, 0, width, height);
             }
         }
 
@@ -217,12 +231,12 @@ var CanvasRenderer = new Class({
     {
         if (camera.renderToTexture)
         {
-            slimUnsupported.unsupported('Renderer.Canvas.CanvasRenderer.renderToTexture');
+            unsupported('renderToTexture');
         }
 
         if (camera.mask)
         {
-            slimUnsupported.unsupported('Renderer.Canvas.CanvasRenderer.mask');
+            unsupported('mask');
         }
 
         var childCount = children.length;
@@ -252,8 +266,7 @@ var CanvasRenderer = new Class({
 
             if (!camera.transparent)
             {
-                ctx.fillStyle = camera.backgroundColor.rgba;
-                ctx.fillRect(cx, cy, cw, ch);
+                fillBg(ctx, camera.backgroundColor, cx, cy, cw, ch);
             }
 
             ctx.globalAlpha = camera.alpha;
@@ -269,15 +282,13 @@ var CanvasRenderer = new Class({
 
                 if (child.mask)
                 {
-                    slimUnsupported.unsupported('Renderer.Canvas.CanvasRenderer.mask');
+                    unsupported('mask');
                 }
 
                 child.renderCanvas(this, child, camera);
             }
 
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.globalCompositeOperation = 'source-over';
-            ctx.globalAlpha = 1;
+            resetCtx(ctx);
 
             if (camera.flashEffect)
             {
@@ -317,7 +328,7 @@ var CanvasRenderer = new Class({
     {
         if (sprite.mask)
         {
-            slimUnsupported.unsupported('Renderer.Canvas.CanvasRenderer.mask');
+            unsupported('mask');
         }
 
         var alpha = camera.alpha * sprite.alpha;
@@ -336,19 +347,22 @@ var CanvasRenderer = new Class({
         var frameWidth = frame.cutWidth;
         var frameHeight = frame.cutHeight;
         var customPivot = frame.customPivot;
-        var res = frame.source.resolution;
+        var source = frame.source;
+        var res = source.resolution;
         var displayOriginX = sprite.displayOriginX;
         var displayOriginY = sprite.displayOriginY;
         var x = -displayOriginX + frame.x;
         var y = -displayOriginY + frame.y;
+        var sfx = sprite.flipX;
+        var sfy = sprite.flipY;
 
         if (sprite.isCropped)
         {
             var crop = sprite._crop;
 
-            if (crop.flipX !== sprite.flipX || crop.flipY !== sprite.flipY)
+            if (crop.flipX !== sfx || crop.flipY !== sfy)
             {
-                frame.updateCropUVs(crop, sprite.flipX, sprite.flipY);
+                frame.updateCropUVs(crop, sfx, sfy);
             }
 
             frameWidth = crop.cw;
@@ -358,38 +372,28 @@ var CanvasRenderer = new Class({
             x = -displayOriginX + crop.x;
             y = -displayOriginY + crop.y;
 
-            if (sprite.flipX)
+            if (sfx)
             {
-                x = x >= 0 ? -(x + frameWidth) : (Math.abs(x) - frameWidth);
+                x = -x - frameWidth;
             }
 
-            if (sprite.flipY)
+            if (sfy)
             {
-                y = y >= 0 ? -(y + frameHeight) : (Math.abs(y) - frameHeight);
+                y = -y - frameHeight;
             }
         }
 
-        var flipX = 1;
-        var flipY = 1;
-
-        if (sprite.flipX)
+        if (!customPivot)
         {
-            if (!customPivot)
+            if (sfx)
             {
                 x += (-frame.realWidth + (displayOriginX * 2));
             }
 
-            flipX = -1;
-        }
-
-        if (sprite.flipY)
-        {
-            if (!customPivot)
+            if (sfy)
             {
                 y += (-frame.realHeight + (displayOriginY * 2));
             }
-
-            flipY = -1;
         }
 
         var gx = sprite.x;
@@ -401,20 +405,23 @@ var CanvasRenderer = new Class({
             gy = Math.floor(gy);
         }
 
-        spriteMatrix.applyITRS(gx, gy, sprite.rotation, sprite.scaleX * flipX, sprite.scaleY * flipY);
+        spriteMatrix.applyITRS(gx, gy, sprite.rotation, sfx ? -sprite.scaleX : sprite.scaleX, sfy ? -sprite.scaleY : sprite.scaleY);
 
         camMatrix.copyFrom(camera.matrix);
 
+        var sx = camera.scrollX * sprite.scrollFactorX;
+        var sy = camera.scrollY * sprite.scrollFactorY;
+
         if (parentTransformMatrix)
         {
-            camMatrix.multiplyWithOffset(parentTransformMatrix, -camera.scrollX * sprite.scrollFactorX, -camera.scrollY * sprite.scrollFactorY);
+            camMatrix.multiplyWithOffset(parentTransformMatrix, -sx, -sy);
             spriteMatrix.e = gx;
             spriteMatrix.f = gy;
         }
         else
         {
-            spriteMatrix.e -= camera.scrollX * sprite.scrollFactorX;
-            spriteMatrix.f -= camera.scrollY * sprite.scrollFactorY;
+            spriteMatrix.e -= sx;
+            spriteMatrix.f -= sy;
         }
 
         camMatrix.multiply(spriteMatrix);
@@ -433,7 +440,7 @@ var CanvasRenderer = new Class({
 
             ctx.globalCompositeOperation = this.blendModes[sprite.blendMode];
             ctx.globalAlpha = alpha;
-            ctx.imageSmoothingEnabled = !frame.source.scaleMode;
+            ctx.imageSmoothingEnabled = !source.scaleMode;
 
             if (frameWidth > 0 && frameHeight > 0)
             {
@@ -449,7 +456,7 @@ var CanvasRenderer = new Class({
                 }
 
                 ctx.drawImage(
-                    frame.source.image,
+                    source.image,
                     frameX, frameY,
                     frameWidth, frameHeight,
                     x, y,
@@ -502,7 +509,7 @@ var CanvasRenderer = new Class({
 
 slimUnsupported.attachPruned(
     CanvasRenderer.prototype,
-    'Renderer.Canvas.CanvasRenderer',
+    RENDERER_NAME,
     'snapshot snapshotArea snapshotPixel snapshotCanvas'
 );
 

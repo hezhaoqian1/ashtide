@@ -30,8 +30,10 @@ var FX = new Class({
         this.padding = 0;
     },
 
-    setPadding (padding = 0)
+    setPadding (padding)
     {
+        if (padding === undefined) { padding = 0; }
+
         this.padding = padding;
 
         return this.gameObject;
@@ -41,7 +43,7 @@ var FX = new Class({
 
     onFX () {},
 
-    enable ()
+    enable (_padding)
     {
         if (!this.isPost)
         {
@@ -90,13 +92,15 @@ var FX = new Class({
         return this.gameObject;
     },
 
-    remove ()
+    remove (_fx)
     {
         return this.gameObject;
     },
 
-    disable (clear = false)
+    disable (clear)
     {
+        if (clear === undefined) { clear = false; }
+
         if (!this.isPost && this.gameObject && typeof this.gameObject.resetPipeline === 'function')
         {
             this.gameObject.resetPipeline();

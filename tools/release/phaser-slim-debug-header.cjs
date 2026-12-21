@@ -9,7 +9,7 @@
 
 'use strict';
 
-module.exports = function DebugHeader ()
+module.exports = function DebugHeader (_game)
 {
     // Intentional no-op in ASHTIDE_PHASER_MODE=slim.
 };

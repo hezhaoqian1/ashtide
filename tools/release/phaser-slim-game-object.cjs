@@ -109,8 +109,10 @@ var GameObject = new Class({
         return this.parentContainer ? this.parentContainer.list : (this.displayList ? this.displayList.list : null);
     },
 
-    destroy (fromScene = false)
+    destroy (fromScene)
     {
+        if (fromScene === undefined) { fromScene = false; }
+
         var s = this;
 
         if (s._destroying || !s.scene || s.ignoreDestroy)

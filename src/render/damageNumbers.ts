@@ -588,6 +588,23 @@ interface DamageNumberSlot {
   overrideBoundsBuf: MutableRoadBounds;
 }
 
+const MAX_SAFE_REVEAL_DELAY_MS = 60_000;
+const MAX_SAFE_SLOT_LIFETIME_MS = 60_000;
+
+function isSlotPoisonedOrExpired(slot: DamageNumberSlot): boolean {
+  return (
+    !Number.isFinite(slot.revealDelayMs) ||
+    slot.revealDelayMs < 0 ||
+    slot.revealDelayMs > MAX_SAFE_REVEAL_DELAY_MS ||
+    !Number.isFinite(slot.ageMs) ||
+    slot.ageMs < 0 ||
+    !Number.isFinite(slot.lifetimeMs) ||
+    slot.lifetimeMs <= 0 ||
+    slot.lifetimeMs > MAX_SAFE_SLOT_LIFETIME_MS ||
+    slot.ageMs >= slot.lifetimeMs
+  );
+}
+
 function createEmptySlot(): DamageNumberSlot {
   return {
     active: false,
@@ -7671,7 +7688,7 @@ export class DamageNumberPool {
       params.revealDelayMs !== undefined &&
       Number.isFinite(params.revealDelayMs) &&
       params.revealDelayMs > 0
-        ? params.revealDelayMs
+        ? Math.min(MAX_SAFE_REVEAL_DELAY_MS, params.revealDelayMs)
         : 0;
 
     slot.active = true;
@@ -8107,15 +8124,71 @@ export class DamageNumberPool {
     }
   }
 
+  private expireSlotAt(slot: DamageNumberSlot, slotIdx: number): void {
+    slot.active = false;
+    slot.rendered = false;
+    slot.revealDelayMs = 0;
+    slot.ageMs = 0;
+    slot.slashElapsedMs = 0;
+    slot.entityTopClearancePx = 0;
+    slot.entityBottomClearancePx = 0;
+    slot.entityBarHalfWidthPx = 0;
+    this.relocBackoffFrames[slotIdx] = 0;
+    this.corridorBackoffFrames[slotIdx] = 0;
+    this.bossSilhouetteBackoffFrames[slotIdx] = 0;
+    this.nonBossFlippedBarBackoffFrames[slotIdx] = 0;
+    this.hasFrameSyncOrigin[slotIdx] = 0;
+    this.largeFrameSyncOrigin[slotIdx] = 0;
+  }
+
+  private finishExpiredSlots(): void {
+    this.relocBackoffFrames.fill(0);
+    this.corridorBackoffFrames.fill(0);
+    this.bossSilhouetteBackoffFrames.fill(0);
+    this.nonBossFlippedBarBackoffFrames.fill(0);
+    if (!this.hasActiveSlot()) {
+      this.corridorJustActivated = false;
+      this.bossSilhouetteJustActivated = false;
+    }
+  }
+
+  private purgePoisonedSlots(): void {
+    let expiredAny = false;
+    for (let slotIdx = 0; slotIdx < this.slots.length; slotIdx += 1) {
+      const slot = this.slots[slotIdx]!;
+      if (slot.active && isSlotPoisonedOrExpired(slot)) {
+        this.expireSlotAt(slot, slotIdx);
+        expiredAny = true;
+      }
+    }
+    if (expiredAny) {
+      this.finishExpiredSlots();
+      this.collisionsDirty = true;
+      this.snapshotDirty = true;
+    }
+  }
+
   advancePendingReveals(rawDtMs: number): void {
     const dt = sanitizeCooldownDtMs(rawDtMs);
     if (dt === 0) {
+      this.purgePoisonedSlots();
       return;
     }
 
-    let revealedAny = false;
-    for (const slot of this.slots) {
-      if (!slot.active || slot.revealDelayMs <= 0) {
+    let changed = false;
+    let expiredAny = false;
+    for (let slotIdx = 0; slotIdx < this.slots.length; slotIdx += 1) {
+      const slot = this.slots[slotIdx]!;
+      if (!slot.active) {
+        continue;
+      }
+      if (isSlotPoisonedOrExpired(slot)) {
+        this.expireSlotAt(slot, slotIdx);
+        changed = true;
+        expiredAny = true;
+        continue;
+      }
+      if (slot.revealDelayMs <= 0) {
         continue;
       }
       const consumed = Math.min(dt, slot.revealDelayMs);
@@ -8126,11 +8199,14 @@ export class DamageNumberPool {
         if (slot.tier === 'crit') {
           slot.slashAlpha = clamp01(1 - slot.slashElapsedMs / CRIT_SLASH_DURATION_MS);
         }
-        revealedAny = true;
+        changed = true;
       }
     }
 
-    if (revealedAny) {
+    if (expiredAny) {
+      this.finishExpiredSlots();
+    }
+    if (changed) {
       this.collisionsDirty = true;
       this.snapshotDirty = true;
     }
@@ -13231,6 +13307,7 @@ export class DamageNumberPool {
   update(dtMs: number): void {
     const rawDt = sanitizeDtMs(dtMs);
     if (rawDt === 0) {
+      this.purgePoisonedSlots();
       return;
     }
     const dt = Math.min(rawDt, 60_000);
@@ -13265,6 +13342,12 @@ export class DamageNumberPool {
     for (let slotIdx = 0; slotIdx < this.slots.length; slotIdx += 1) {
       const slot = this.slots[slotIdx]!;
       if (!slot.active) {
+        continue;
+      }
+      if (isSlotPoisonedOrExpired(slot)) {
+        this.expireSlotAt(slot, slotIdx);
+        changed = true;
+        expiredAny = true;
         continue;
       }
       if (backoff[slotIdx]! > 0) {
@@ -13302,18 +13385,8 @@ export class DamageNumberPool {
       changed = true;
       slot.ageMs += activeDt;
       slot.slashElapsedMs += activeDt;
-      if (slot.ageMs >= slot.lifetimeMs) {
-        slot.active = false;
-        slot.rendered = false;
-        slot.entityTopClearancePx = 0;
-        slot.entityBottomClearancePx = 0;
-        slot.entityBarHalfWidthPx = 0;
-        backoff[slotIdx] = 0;
-        corridorBackoff[slotIdx] = 0;
-        bossSilBackoff[slotIdx] = 0;
-        flippedBarBackoff[slotIdx] = 0;
-        this.hasFrameSyncOrigin[slotIdx] = 0;
-        this.largeFrameSyncOrigin[slotIdx] = 0;
+      if (!Number.isFinite(slot.ageMs) || slot.ageMs >= slot.lifetimeMs) {
+        this.expireSlotAt(slot, slotIdx);
         expiredAny = true;
         continue;
       }
@@ -13467,14 +13540,7 @@ export class DamageNumberPool {
     }
 
     if (expiredAny) {
-      backoff.fill(0);
-      corridorBackoff.fill(0);
-      bossSilBackoff.fill(0);
-      flippedBarBackoff.fill(0);
-      if (!this.hasActiveSlot()) {
-        this.corridorJustActivated = false;
-        this.bossSilhouetteJustActivated = false;
-      }
+      this.finishExpiredSlots();
     }
     if (changed) {
       this.collisionsDirty = true;

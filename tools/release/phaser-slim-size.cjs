@@ -53,8 +53,13 @@ var Size = new Class({
 
     initialize:
 
-    function Size (width = 0, height = width, aspectMode = 0, parent = null)
+    function Size (width, height, aspectMode, parent)
     {
+        if (width === undefined) { width = 0; }
+        if (height === undefined) { height = width; }
+        if (aspectMode === undefined) { aspectMode = 0; }
+        if (parent === undefined) { parent = null; }
+
         this._width = width;
         this._height = height;
         this._parent = parent;
@@ -65,15 +70,20 @@ var Size = new Class({
         this.snapTo = { x: 0, y: 0, set: setSnapPair };
     },
 
-    setAspectMode (value = 0)
+    setAspectMode (value)
     {
+        if (value === undefined) { value = 0; }
+
         this.aspectMode = value;
 
         return this.setSize(this._width, this._height);
     },
 
-    setSnap (snapWidth = 0, snapHeight = snapWidth)
+    setSnap (snapWidth, snapHeight)
     {
+        if (snapWidth === undefined) { snapWidth = 0; }
+        if (snapHeight === undefined) { snapHeight = snapWidth; }
+
         if (this.snapTo)
         {
             this.snapTo.set(snapWidth, snapHeight);
@@ -89,24 +99,33 @@ var Size = new Class({
         return this.setSize(this._width, this._height);
     },
 
-    setMin (width = 0, height = width)
+    setMin (width, height)
     {
+        if (width === undefined) { width = 0; }
+        if (height === undefined) { height = width; }
+
         this.minWidth = Clamp(width, 0, this.maxWidth);
         this.minHeight = Clamp(height, 0, this.maxHeight);
 
         return this.setSize(this._width, this._height);
     },
 
-    setMax (width = Number.MAX_VALUE, height = width)
+    setMax (width, height)
     {
+        if (width === undefined) { width = Number.MAX_VALUE; }
+        if (height === undefined) { height = width; }
+
         this.maxWidth = Clamp(width, this.minWidth, Number.MAX_VALUE);
         this.maxHeight = Clamp(height, this.minHeight, Number.MAX_VALUE);
 
         return this.setSize(this._width, this._height);
     },
 
-    setSize (width = 0, height = width)
+    setSize (width, height)
     {
+        if (width === undefined) { width = 0; }
+        if (height === undefined) { height = width; }
+
         var snap = this.snapTo;
         var sx = snap ? snap.x : 0;
         var sy = snap ? snap.y : 0;
@@ -158,18 +177,26 @@ var Size = new Class({
         return this;
     },
 
-    getNewWidth (value, checkParent = true)
+    getNewWidth (value, checkParent)
     {
+        if (checkParent === undefined) { checkParent = true; }
+
         return clampDim(value, this.minWidth, this.maxWidth, this._parent, 'width', checkParent);
     },
 
-    getNewHeight (value, checkParent = true)
+    getNewHeight (value, checkParent)
     {
+        if (checkParent === undefined) { checkParent = true; }
+
         return clampDim(value, this.minHeight, this.maxHeight, this._parent, 'height', checkParent);
     },
 
-    constrain (width = 0, height = width, fit = true)
+    constrain (width, height, fit)
     {
+        if (width === undefined) { width = 0; }
+        if (height === undefined) { height = width; }
+        if (fit === undefined) { fit = true; }
+
         width = this.getNewWidth(width);
         height = this.getNewHeight(height);
 

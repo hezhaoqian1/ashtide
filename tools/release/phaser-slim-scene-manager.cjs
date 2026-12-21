@@ -283,8 +283,11 @@ var SceneManager = new Class({
         }
     },
 
-    add (key, sceneConfig, autoStart = false, data = {})
+    add (key, sceneConfig, autoStart, data)
     {
+        if (autoStart === undefined) { autoStart = false; }
+        if (data === undefined) { data = {}; }
+
         var s = this;
 
         if (isDead(s))
@@ -593,8 +596,11 @@ var SceneManager = new Class({
         return key;
     },
 
-    getScenes (isActive = true, inReverse = false)
+    getScenes (isActive, inReverse)
     {
+        if (isActive === undefined) { isActive = true; }
+        if (inReverse === undefined) { inReverse = false; }
+
         var out = [];
         var scenes = this.scenes;
 

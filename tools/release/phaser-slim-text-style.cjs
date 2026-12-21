@@ -88,8 +88,11 @@ var TextStyle = new Class({
         this.setStyle(style, false, true);
     },
 
-    setStyle (style, updateText = true, setDefaults = false)
+    setStyle (style, updateText, setDefaults)
     {
+        if (updateText === undefined) { updateText = true; }
+        if (setDefaults === undefined) { setDefaults = false; }
+
         var font = GetValue(style, 'font', null);
 
         if (font != null)

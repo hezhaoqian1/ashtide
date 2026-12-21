@@ -298,9 +298,51 @@ export function computeFlareSkitterPounceSpeedMult(
  */
 export const BOSS_SURGE_SNARE_FLOOR_MULT = 0.9;
 
+export const MAX_JOINT_CARD_SHIELD_DAMAGE_MULT = 1.7;
+export const MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT = 1.65;
+export const MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS = 0.4;
+export const MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT = 2.25;
+export const MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS = 0.3;
+
+/**
+ * Computes the exclusive heat floor (in raw heat units) strictly above `#07 cold_bore_burst`'s
+ * cold-bore threshold (`shotHeatPct <= coldThreshold + 1e-6`), preserved across `round4` rounding
+ * so `#02 kill_heat_vent` and `#32 choke_bore_sabot` heat refunds can never pull turret heat
+ * from above the threshold down into the `#07` cold-bore band. Returns `0` when `#07` is inactive.
+ * Lives in leaf `constants.ts` so `engine.ts` and `cardsExpansion.ts` share one SSOT.
+ */
+export function resolveColdBoreHeatFloor(
+  coldBoreColdThreshold: number,
+  maxHeat: number,
+): number {
+  if (
+    !Number.isFinite(coldBoreColdThreshold) ||
+    !(coldBoreColdThreshold > 0) ||
+    !Number.isFinite(maxHeat) ||
+    !(maxHeat > 0)
+  ) {
+    return 0;
+  }
+  const clampedThreshold = coldBoreColdThreshold > 100 ? 100 : coldBoreColdThreshold;
+  const rawThresholdHeat = (maxHeat * clampedThreshold) / 100;
+  const eps = Math.max(1e-4, (maxHeat * 2e-6) / 100);
+  const floorHeat = rawThresholdHeat + eps;
+  return floorHeat > maxHeat ? maxHeat : floorHeat;
+}
+
 export function isBossLungeSurging(
   asher: Pick<Asher, 'isBoss' | 'surgeTicksLeft'>,
 ): boolean {
   const ticks = asher.surgeTicksLeft;
   return asher.isBoss === true && ticks !== undefined && Number.isFinite(ticks) && ticks > 0;
+}
+
+/**
+ * Pop-clears a reusable scratch array while preserving V8's PACKED_ELEMENTS backing capacity
+ * across ticks and immediately releasing every element reference (zero GC retention).
+ */
+export function clearScratchArray<T>(arr: T[]): void {
+  while (arr.length > 0) {
+    arr.pop();
+  }
 }

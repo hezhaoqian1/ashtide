@@ -274,6 +274,10 @@ const MAX_HITSTOP_FROZEN_MS_PER_SEC = 10_000;
 const MAX_SCREEN_SHAKE_OFFSET_PX = 128;
 const MAX_SCREEN_SHAKE_ROTATION_RAD = 1.0;
 const MAX_SCREEN_SHAKE_DECAY_PER_SEC = 1000;
+const MAX_HIT_FLASH_DURATION_MS = 60_000;
+const MAX_DAMAGE_NUMBER_LIFETIME_MS = 60_000;
+const MAX_DAMAGE_NUMBER_POP_DURATION_MS = 10_000;
+const MAX_DAMAGE_NUMBER_OFFSET_PX = 1000;
 
 function positiveIntOr(
   value: number | undefined,
@@ -340,10 +344,18 @@ function normalizeTierConfig(
 ): DamageNumberTierConfig {
   return {
     fontSizePx: Math.min(48, Math.max(8, Math.round(finiteOr(partial?.fontSizePx, base.fontSizePx)))),
-    risePx: nonNegativeOr(partial?.risePx, base.risePx),
-    lifetimeMs: Math.max(50, finiteOr(partial?.lifetimeMs, base.lifetimeMs)),
+    risePx: boundedNonNegativeOr(partial?.risePx, base.risePx, MAX_DAMAGE_NUMBER_OFFSET_PX),
+    lifetimeMs: clamp(
+      finiteOr(partial?.lifetimeMs, base.lifetimeMs),
+      50,
+      MAX_DAMAGE_NUMBER_LIFETIME_MS,
+    ),
     popScaleStart: Math.min(2.5, Math.max(0.5, finiteOr(partial?.popScaleStart, base.popScaleStart))),
-    popDurationMs: nonNegativeOr(partial?.popDurationMs, base.popDurationMs),
+    popDurationMs: boundedNonNegativeOr(
+      partial?.popDurationMs,
+      base.popDurationMs,
+      MAX_DAMAGE_NUMBER_POP_DURATION_MS,
+    ),
   };
 }
 
@@ -373,10 +385,18 @@ export function normalizeFeelConfig(
       ? safePartial.particles
       : undefined;
 
-  const softDurationMs = Math.max(1, finiteOr(hf?.softDurationMs, base.hitFlash.softDurationMs));
+  const softDurationMs = clamp(
+    finiteOr(hf?.softDurationMs, base.hitFlash.softDurationMs),
+    1,
+    MAX_HIT_FLASH_DURATION_MS,
+  );
   const hardDurationMs = Math.min(
     softDurationMs,
-    Math.max(1, finiteOr(hf?.hardDurationMs, base.hitFlash.hardDurationMs)),
+    clamp(
+      finiteOr(hf?.hardDurationMs, base.hitFlash.hardDurationMs),
+      1,
+      MAX_HIT_FLASH_DURATION_MS,
+    ),
   );
   const minMs = boundedNonNegativeOr(hs?.minMs, base.hitstop.minMs, MAX_HITSTOP_DURATION_MS);
   const maxMs = Math.max(
@@ -457,10 +477,26 @@ export function normalizeFeelConfig(
         1,
         MAX_DAMAGE_NUMBERS_ACTIVE,
       ),
-      jitterX: nonNegativeOr(dn?.jitterX, base.damageNumbers.jitterX),
-      jitterY: nonNegativeOr(dn?.jitterY, base.damageNumbers.jitterY),
-      minSpacingX: nonNegativeOr(dn?.minSpacingX, base.damageNumbers.minSpacingX),
-      minSpacingY: nonNegativeOr(dn?.minSpacingY, base.damageNumbers.minSpacingY),
+      jitterX: boundedNonNegativeOr(
+        dn?.jitterX,
+        base.damageNumbers.jitterX,
+        MAX_DAMAGE_NUMBER_OFFSET_PX,
+      ),
+      jitterY: boundedNonNegativeOr(
+        dn?.jitterY,
+        base.damageNumbers.jitterY,
+        MAX_DAMAGE_NUMBER_OFFSET_PX,
+      ),
+      minSpacingX: boundedNonNegativeOr(
+        dn?.minSpacingX,
+        base.damageNumbers.minSpacingX,
+        MAX_DAMAGE_NUMBER_OFFSET_PX,
+      ),
+      minSpacingY: boundedNonNegativeOr(
+        dn?.minSpacingY,
+        base.damageNumbers.minSpacingY,
+        MAX_DAMAGE_NUMBER_OFFSET_PX,
+      ),
       fadeOutStartRatio: clamp01(
         finiteOr(dn?.fadeOutStartRatio, base.damageNumbers.fadeOutStartRatio),
       ),
@@ -566,10 +602,10 @@ export function resolveHitFlashDurationMs(
 ): number {
   const flashConfig = 'hitFlash' in config ? config.hitFlash : config;
   const softMs = Number.isFinite(flashConfig.softDurationMs)
-    ? Math.max(1, flashConfig.softDurationMs)
+    ? clamp(flashConfig.softDurationMs, 1, MAX_HIT_FLASH_DURATION_MS)
     : DEFAULT_FEEL_CONFIG.hitFlash.softDurationMs;
   const rawHardMs = Number.isFinite(flashConfig.hardDurationMs)
-    ? Math.max(1, flashConfig.hardDurationMs)
+    ? clamp(flashConfig.hardDurationMs, 1, MAX_HIT_FLASH_DURATION_MS)
     : DEFAULT_FEEL_CONFIG.hitFlash.hardDurationMs;
   const hardMs = Math.min(softMs, rawHardMs);
   const floor = Number.isFinite(flashConfig.armorMitigatedHardnessFloor)

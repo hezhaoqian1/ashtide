@@ -251,8 +251,13 @@ var CameraManager = new Class({
         }
     },
 
-    add (x = 0, y = 0, width, height, makeMain = false, name = '')
+    add (x, y, width, height, makeMain, name)
     {
+        if (x === undefined) { x = 0; }
+        if (y === undefined) { y = 0; }
+        if (makeMain === undefined) { makeMain = false; }
+        if (name === undefined) { name = ''; }
+
         if (isTearingDown(this) || !this.scene || !this.systems)
         {
             return null;
@@ -326,8 +331,10 @@ var CameraManager = new Class({
         return 0;
     },
 
-    getTotal (isVisible = false)
+    getTotal (isVisible)
     {
+        if (isVisible === undefined) { isVisible = false; }
+
         var total = 0;
         var cameras = this.cameras;
 
