@@ -14895,5 +14895,469 @@ describe('Headless balance simulator', () => {
         '[Commit 7M / LIVE #19] Tide 3 with extraSplittersPerTide=1 must spawn 1 extra husk -> 4 offspring harvest stacks (not 8)',
       ).toBe(4);
     });
+
+    it('[Commit 7N / LIVE #13 Active Kill-Reforge + #831 Core Slice BJ R2 sim.ts parity] activates live #13 (8.4s / 0.30s/kill / 4.8s floor), mirrors BJ R2 #07+#02 cold-bore floor & #07+#08 1.65x cap, and wires #19 optional prime+shred contract', () => {
+      // 1. Live #13 survival-ablative-plates activates Core Slice AF active kill-reforge with passive tradeoff (8.4s / 0.30s/kill / 4.8s floor)
+      const live13 = UPGRADE_CARDS.find((c) => c.id === 'survival-ablative-plates')!;
+      const eff13 = live13.ruleHook.effects[0]!;
+      expect(eff13.kind).toBe('regenerating_aegis_plate');
+      if (eff13.kind === 'regenerating_aegis_plate') {
+        expect(eff13.rechargeSec).toBeCloseTo(8.4, 6);
+        expect(eff13.rechargeCutOnKillSec).toBeCloseTo(0.3, 6);
+        expect(eff13.minRechargeSec).toBeCloseTo(4.8, 6);
+        expect(eff13.maxHpMultiplier).toBeCloseTo(0.9, 6);
+      }
+      // Behavioral proof on live UPGRADE_CARDS #13: repeated 5.5s attacks + fodder kills between hits reforges plate at 4.8s (<5.5s), blocking >1 hits, whereas 0 kills takes 8.4s (>5.5s) and 4.0s attacks (<4.8s floor) stay capped at 1 block
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const spitterBase = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const miteBase = ASHLINGS.find((a) => a.id === 'ash-mite')!;
+      const runLive13Probe = (withFodderKills: boolean, spitterCdSec: number) =>
+        simulateRun({
+          data: {
+            turrets: TURRETS.map((t) =>
+              t.id !== 'ridgebreaker'
+                ? t
+                : {
+                    ...ridgeBase,
+                    stats: {
+                      ...ridgeBase.stats,
+                      damage: 25,
+                      fireRate: 6.0,
+                      pierce: 4,
+                      heatPerShot: 0,
+                      coolPerSec: 20,
+                      range: 950,
+                      knockback: 0,
+                      critChance: 0,
+                    },
+                  },
+            ),
+            cards: UPGRADE_CARDS,
+            tunings: [],
+            ashlings: ASHLINGS.map((a) => {
+              if (a.id === spitterBase.id) {
+                return { ...spitterBase, hp: 6000, shield: 0, speed: 5000, attackRange: 650, contactDamage: 12, attackCooldownSec: spitterCdSec };
+              }
+              if (a.id === miteBase.id) {
+                return { ...miteBase, hp: 10, shield: 0, speed: 220, attackRange: 0, contactDamage: 1 };
+              }
+              return a;
+            }),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7N实盘#13击杀铸盾验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [
+                  { ashlingId: spitterBase.id, count: 1, startDelaySec: 0, intervalSec: 0 },
+                  ...(withFodderKills
+                    ? [{ ashlingId: miteBase.id, count: 48, startDelaySec: 0.2, intervalSec: 0.25 }]
+                    : []),
+                ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ridgebreaker',
+          seed: 79,
+          profile: 'ace',
+          startingCardIds: ['survival-ablative-plates'],
+          enableDraft: false,
+        });
+      const passive13 = runLive13Probe(false, 5.5);
+      const active13 = runLive13Probe(true, 5.5);
+      const floor13 = runLive13Probe(true, 4.0);
+      expect(
+        active13.telemetry.aegisBlocks,
+        '[Commit 7N / LIVE #13] fodder kills must reforge live #13 plate at 4.8s floor (<5.5s spitter CD), blocking strictly more hits than 0-kill passive 8.4s',
+      ).toBeGreaterThan(passive13.telemetry.aegisBlocks);
+      expect(
+        floor13.telemetry.aegisBlocks,
+        '[Commit 7N / LIVE #13] minRechargeSec=4.8s floor must block reforging between 4.0s attacks regardless of kill rate',
+      ).toBe(1);
+
+      // 2. [#831 BJ R2 R91-1 sim.ts parity] Under #07 + #02, kills while heat <= 28% must NOT vent heat inside cold-bore (clamped at coldFloorHeat)
+      const ashrainBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const run0702Floor = (withColdBore: boolean) =>
+        simulateRun({
+          data: {
+            turrets: TURRETS.map((t) =>
+              t.id !== 'ashrain'
+                ? t
+                : {
+                    ...ashrainBase,
+                    stats: {
+                      ...ashrainBase.stats,
+                      damage: 50,
+                      fireRate: 5.0,
+                      heatPerShot: 5.0,
+                      coolPerSec: 0,
+                      range: 900,
+                      critChance: 0,
+                    },
+                  },
+            ),
+            cards: UPGRADE_CARDS,
+            tunings: [],
+            ashlings: ASHLINGS.map((a) =>
+              a.id === miteBase.id
+                ? { ...miteBase, hp: 1, shield: 0, speed: 5, attackRange: 0, contactDamage: 0 }
+                : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7N_BJ冷膛底线验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: miteBase.id, count: 6, startDelaySec: 0, intervalSec: 0.25 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashrain',
+          seed: 80,
+          profile: 'ace',
+          startingCardIds: withColdBore
+            ? ['chassis-cold-bore-chamber', 'chassis-kill-vent']
+            : ['chassis-kill-vent'],
+          enableDraft: false,
+        });
+      const solo02 = run0702Floor(false);
+      const pair0702 = run0702Floor(true);
+      expect(
+        solo02.telemetry.heatVentedOnKill,
+        '[Commit 7N / BJ R91-1] solo #02 vents heat freely down to 0',
+      ).toBeGreaterThan(20);
+      expect(
+        pair0702.telemetry.heatVentedOnKill,
+        '[Commit 7N / BJ R91-1] #07+#02 must block/clamp #02 kill-vent at #07 28% cold-bore floor (strictly less vented than solo #02)',
+      ).toBeLessThan(solo02.telemetry.heatVentedOnKill * 0.35);
+
+      // 3. [#831 BJ R2 #19 optional contract sim.ts parity] Synthetic #19 with offspringKillCritPrimeCooldownSec & critArmorShredBonusAtMaxStacks primes guaranteed crit and grants max-stack crit armor shred
+      const huskBase = ASHLINGS.find((a) => a.id === 'fissure-husk')!;
+      const armoredBase = ASHLINGS.find((a) => a.id === 'slag-carapace')!;
+      const runSyn19 = (withOptionalHooks: boolean) =>
+        simulateRun({
+          data: {
+            turrets: TURRETS.map((t) =>
+              t.id !== 'ashrain'
+                ? t
+                : {
+                    ...ashrainBase,
+                    stats: {
+                      ...ashrainBase.stats,
+                      damage: 40,
+                      fireRate: 2.0,
+                      heatPerShot: 0,
+                      coolPerSec: 20,
+                      critChance: 0,
+                      critMultiplier: 2.0,
+                      armorShred: 0,
+                      pierce: 1,
+                      range: 900,
+                    },
+                  },
+            ),
+            cards: UPGRADE_CARDS.map((c) =>
+              c.id !== 'tide-split-harvest'
+                ? c
+                : {
+                    ...c,
+                    ruleHook: {
+                      ...c.ruleHook,
+                      effects: c.ruleHook.effects.map((e) =>
+                        e.kind === 'splitter_frenzy_harvest'
+                          ? {
+                              ...e,
+                              extraSplittersPerTide: 1,
+                              minExtraTide: 1,
+                              critChancePerOffspringKill: 0,
+                              critMultPerOffspringKill: 0,
+                              maxStacksPerTide: 4,
+                              ...(withOptionalHooks
+                                ? { offspringKillCritPrimeCooldownSec: 0.5, critArmorShredBonusAtMaxStacks: 0.25 }
+                                : {}),
+                            }
+                          : e,
+                      ),
+                    },
+                  },
+            ),
+            tunings: [],
+            ashlings: ASHLINGS.map((a) => {
+              if (a.id === huskBase.id) return { ...huskBase, hp: 30, shield: 0, speed: 15, contactDamage: 0 };
+              if (a.id === miteBase.id) return { ...miteBase, hp: 10, shield: 0, speed: 15, contactDamage: 0 };
+              if (a.id === armoredBase.id) return { ...armoredBase, hp: 100, shield: 200, shieldDamageReduction: 0.8, speed: 10, contactDamage: 0 };
+              return a;
+            }),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7N_BJ_#19连暴满层破甲验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [{ ashlingId: armoredBase.id, count: 1, startDelaySec: 4.5, intervalSec: 0 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: 'ashrain',
+          seed: 81,
+          profile: 'ace',
+          startingCardIds: ['tide-split-harvest'],
+          enableDraft: false,
+        });
+      const base19 = runSyn19(false);
+      const hooked19 = runSyn19(true);
+      expect(
+        hooked19.telemetry.shotsFired,
+        '[Commit 7N / BJ #19] synthetic offspringKillCritPrimeCooldownSec + critArmorShredBonusAtMaxStacks must strictly reduce shots needed to kill armored target',
+      ).toBeLessThan(base19.telemetry.shotsFired);
+
+      // 4. [#831 BJ R2 #07+#08 1.65x joint cap, #07+#14+#08 1.65x cap, & #07+#08+#09 2.25x triple shield cap parity]
+      const runCapProbe = (opts: {
+        turretId: 'ashrain' | 'mawbore';
+        cards: readonly string[];
+        targetHp: number;
+        targetShield: number;
+        seed: number;
+        withDamageToTrigger14?: boolean;
+      }) => {
+        const baseTurret = TURRETS.find((t) => t.id === opts.turretId)!;
+        const hpTarget = { ...armoredBase, hp: opts.targetHp, shield: opts.targetShield, shieldDamageReduction: 0, speed: 12, contactDamage: 0 };
+        const hitter = { ...miteBase, hp: 500, shield: 0, speed: 500, contactDamage: 12 };
+        return simulateRun({
+          data: {
+            turrets: TURRETS.map((t) =>
+              t.id !== opts.turretId
+                ? t
+                : {
+                    ...baseTurret,
+                    stats: {
+                      ...baseTurret.stats,
+                      damage: 100,
+                      projectileCount: 1,
+                      fireRate: 1.0,
+                      heatPerShot: 1,
+                      coolPerSec: 30,
+                      critChance: 0,
+                      armorShred: 0,
+                      pierce: 1,
+                      knockback: 0,
+                      range: 900,
+                    },
+                  },
+            ),
+            cards: UPGRADE_CARDS,
+            tunings: [],
+            ashlings: ASHLINGS.map((a) => {
+              if (a.id === armoredBase.id) return hpTarget;
+              if (a.id === miteBase.id) return hitter;
+              return a;
+            }),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7N_BJ_#07x#08封顶验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: opts.withDamageToTrigger14
+                  ? [
+                      { ashlingId: miteBase.id, count: 1, startDelaySec: 0, intervalSec: 0 },
+                      { ashlingId: armoredBase.id, count: 1, startDelaySec: 3.5, intervalSec: 0 },
+                    ]
+                  : [{ ashlingId: armoredBase.id, count: 1, startDelaySec: 0.2, intervalSec: 0 }],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: opts.turretId,
+          seed: opts.seed,
+          profile: 'ace',
+          startingCardIds: [...opts.cards],
+          enableDraft: false,
+        });
+      };
+      // (a) #07 + #08 bare HP: 100 * 1.65 = 165/shot (uncapped 100 * 1.49 * 1.38 = 205.62). A 170-HP target must take 2 shots, NOT 1!
+      const cap0708 = runCapProbe({
+        turretId: 'ashrain',
+        cards: ['chassis-cold-bore-chamber', 'chassis-charge-capacitor'],
+        targetHp: 170,
+        targetShield: 0,
+        seed: 82,
+      });
+      expect(
+        cap0708.telemetry.shotsFired,
+        '[Commit 7N / BJ R91-2] #07+#08 must cap cold direct damage at 1.65x (165 < 170 HP -> 2 shots, not uncapped 205.6 -> 1 shot)',
+      ).toBe(2);
+      // (b) #07 + #14 + #08 bare HP with GENUINE #14 post-hold empower active:
+      // Direct damage must stay capped at 1.65x (165/shot -> 2 shots on 167-HP target), NOT 1.22 * 1.38 = 1.6836x (168.36 -> 1 shot)!
+      const spitterBase7N = ASHLINGS.find((a) => a.id === 'ember-spitter')!;
+      const runTripleEmpowerCap = (opts: {
+        turretId: 'ashrain' | 'mawbore';
+        cards: readonly string[];
+        targetHp: number;
+        targetShield: number;
+        seed: number;
+      }) => {
+        const baseTurret = TURRETS.find((t) => t.id === opts.turretId)!;
+        return simulateRun({
+          data: {
+            ...DATA,
+            turrets: TURRETS.map((t) =>
+              t.id !== opts.turretId
+                ? t
+                : {
+                    ...baseTurret,
+                    stats: {
+                      ...baseTurret.stats,
+                      damage: 100,
+                      projectileCount: 1,
+                      fireRate: 10.0,
+                      pierce: 1,
+                      spreadDeg: 0,
+                      heatSpreadDeg: 0,
+                      critChance: 0,
+                      armorShred: 0,
+                      knockback: 0,
+                      heatPerShot: 0.5,
+                      coolPerSec: 40,
+                      range: 900,
+                    },
+                  },
+            ),
+            ashlings: ASHLINGS.map((a) =>
+              a.id === spitterBase7N.id
+                ? { ...spitterBase7N, hp: 450, shield: 0, speed: 250, attackRange: 950, attackCooldownSec: 0.1, contactDamage: 25, knockbackResist: 1 }
+                : a.id === armoredBase.id
+                  ? { ...armoredBase, hp: opts.targetHp, shield: opts.targetShield, shieldDamageReduction: 0, armor: 0, speed: 12, attackRange: 0, contactDamage: 0, knockbackResist: 1 }
+                  : a,
+            ),
+            tides: [
+              {
+                tideNumber: 1,
+                label: '第1潮·7N_BJ_#07x#14x#08封顶验真',
+                phase: 'onboarding' as const,
+                isEliteTide: false,
+                hpScale: 1,
+                groups: [
+                  { ashlingId: spitterBase7N.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                  { ashlingId: armoredBase.id, count: 1, startDelaySec: 1.5, intervalSec: 1 },
+                ],
+              },
+            ],
+            tidebringers: [],
+          },
+          turretId: opts.turretId,
+          seed: opts.seed,
+          profile: 'ace',
+          startingCardIds: [...opts.cards],
+          enableDraft: false,
+        });
+      };
+      // Spitter (450 HP) hits turret once (25 dmg) & dies in 3 cold shots (3*165=495); turret welds >=1.5 HP once armored enters range, then fires empowered cold shots at 167-HP target.
+      // At 1.65x cap (165 < 167) target takes 2 shots (3 + 2 = 5 total shots); uncapped 1.6836x (168.36 >= 167) would take only 1 shot on target (4 total)!
+      const cap071408 = runTripleEmpowerCap({
+        turretId: 'ashrain',
+        cards: ['chassis-cold-bore-chamber', 'chassis-charge-capacitor', 'survival-recoil-bulwark'],
+        targetHp: 167,
+        targetShield: 0,
+        seed: 83,
+      });
+      expect(cap071408.telemetry.fieldRepairHp).toBeGreaterThanOrEqual(1.5);
+      expect(cap071408.telemetry.fieldRepairEmpowerShots).toBeGreaterThanOrEqual(1);
+      expect(
+        cap071408.telemetry.shotsFired,
+        '[Commit 7N / BJ R91-2] #07+#14+#08 with live #14 empower must cap direct damage at 1.65x (3 spitter + 2 target = 5 shots, NOT 1.6836x -> 4 shots)',
+      ).toBe(5);
+      // (c) #07 + #08 + #09 odd shot vs shield: capped at 2.25x (225 shield dmg, NOT 1.65 * 0.88 * 1.70 = 246.84).
+      // A 230-shield + 1-HP target must survive shot 1 (225 < 230) and require 2 shots!
+      const cap070809 = runCapProbe({
+        turretId: 'mawbore',
+        cards: ['chassis-cold-bore-chamber', 'chassis-charge-capacitor', 'chassis-alternating-barrels'],
+        targetHp: 1,
+        targetShield: 230,
+        seed: 84,
+      });
+      expect(
+        cap070809.telemetry.shotsFired,
+        '[Commit 7N / BJ R91-2] #07+#08+#09 odd shot must obey 2.25x triple shield cap (225 < 230 shield -> 2 shots, not uncapped 246.8 -> 1 shot)',
+      ).toBe(2);
+      // (d) #07 + #14 + #08 + #09 (mawbore) with live #14 empower: spitter (600 HP) hits turret once (25 dmg) & dies on shot 4 (2 odd*145.2 + 2 even*184.8 = 660);
+      // turret welds >=1.5 HP once armored enters range, then shot 5 (odd, empowered!) hits 230-shield+1-HP target!
+      // Under 2.25x triple cap, odd shot 5 deals 225 < 230 shield -> requires shot 6 (6 total shots, NOT uncapped 251.9 -> 5 total shots)!
+      const cap07140809 = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id !== 'mawbore'
+              ? t
+              : {
+                  ...TURRETS.find((x) => x.id === 'mawbore')!,
+                  stats: {
+                    ...TURRETS.find((x) => x.id === 'mawbore')!.stats,
+                    damage: 100,
+                    projectileCount: 1,
+                    fireRate: 10.0,
+                    pierce: 1,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    critChance: 0,
+                    armorShred: 0,
+                    knockback: 0,
+                    heatPerShot: 0.5,
+                    coolPerSec: 40,
+                    range: 900,
+                    optimalRangeMax: 900,
+                    farRangeDamageMult: 1,
+                  },
+                },
+          ),
+          ashlings: ASHLINGS.map((a) =>
+            a.id === spitterBase7N.id
+              ? { ...spitterBase7N, hp: 600, shield: 0, speed: 250, attackRange: 950, attackCooldownSec: 0.1, contactDamage: 25, knockbackResist: 1 }
+              : a.id === armoredBase.id
+                ? { ...armoredBase, hp: 1, shield: 230, shieldDamageReduction: 0, armor: 0, speed: 12, attackRange: 0, contactDamage: 0, knockbackResist: 1 }
+                : a,
+          ),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·7N_BJ_四卡三重破盾封顶验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [
+                { ashlingId: spitterBase7N.id, count: 1, startDelaySec: 0, intervalSec: 1 },
+                { ashlingId: armoredBase.id, count: 1, startDelaySec: 1.5, intervalSec: 1 },
+              ],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'mawbore',
+        seed: 85,
+        profile: 'ace',
+        startingCardIds: [
+          'chassis-cold-bore-chamber',
+          'chassis-charge-capacitor',
+          'survival-recoil-bulwark',
+          'chassis-alternating-barrels',
+        ],
+        enableDraft: false,
+      });
+      expect(cap07140809.telemetry.fieldRepairHp).toBeGreaterThanOrEqual(1.5);
+      expect(cap07140809.telemetry.fieldRepairEmpowerShots).toBeGreaterThanOrEqual(1);
+      expect(
+        cap07140809.telemetry.shotsFired,
+        '[Commit 7N / BJ R91-2] #07+#14+#08+#09 empowered odd shot must obey 2.25x triple shield cap (4 spitter + 2 target = 6 shots, not 251.9 -> 5 shots)',
+      ).toBe(6);
+    });
   });
 });
