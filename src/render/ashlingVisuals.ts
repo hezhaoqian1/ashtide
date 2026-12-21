@@ -5118,7 +5118,7 @@ export class AshlingShieldShatterPool {
     let oldestDimSeq = Number.POSITIVE_INFINITY;
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
-      if (!slot.active) {
+      if (!slot.active || isPoisonedOrExpiredSlot(slot.elapsedMs, SHIELD_SHATTER_LIFE_MS)) {
         chosenIdx = i;
         break;
       }
@@ -5265,7 +5265,11 @@ export class AshlingShieldShatterPool {
     if (drawBacking) {
       for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
         const slot = this.slots[i]!;
-        if (!slot.active || !slot.bright) {
+        if (
+          !slot.active ||
+          !slot.bright ||
+          isPoisonedOrExpiredSlot(slot.elapsedMs, SHIELD_SHATTER_LIFE_MS)
+        ) {
           continue;
         }
         const isBrood = slot.variant === 'brood';
@@ -5411,7 +5415,11 @@ export class AshlingShieldShatterPool {
     let activeThrottledCount = 0;
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
-      if (!slot.active || slot.bright) {
+      if (
+        !slot.active ||
+        slot.bright ||
+        isPoisonedOrExpiredSlot(slot.elapsedMs, SHIELD_SHATTER_LIFE_MS)
+      ) {
         continue;
       }
       const lifeT = clamp01(slot.elapsedMs / SHIELD_SHATTER_LIFE_MS);
@@ -5428,7 +5436,7 @@ export class AshlingShieldShatterPool {
     // Pass-1 (pool-wide foregrounds): throttled soft cues + bright shatter rings & 3-pass shard plates
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
-      if (!slot.active) {
+      if (!slot.active || isPoisonedOrExpiredSlot(slot.elapsedMs, SHIELD_SHATTER_LIFE_MS)) {
         continue;
       }
       const isBrood = slot.variant === 'brood';
@@ -5826,7 +5834,11 @@ export class AshlingShieldShatterPool {
     let count = 0;
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
-      if (slot.active && slot.bright) {
+      if (
+        slot.active &&
+        slot.bright &&
+        !isPoisonedOrExpiredSlot(slot.elapsedMs, SHIELD_SHATTER_LIFE_MS)
+      ) {
         count += 1;
       }
     }
@@ -6688,7 +6700,7 @@ export class AshlingAuraCollapsePool {
     let oldestDimSeq = Number.POSITIVE_INFINITY;
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
-      if (!slot.active) {
+      if (!slot.active || isPoisonedOrExpiredSlot(slot.elapsedMs, AURA_COLLAPSE_LIFE_MS)) {
         chosenIdx = i;
         break;
       }
@@ -6822,7 +6834,11 @@ export class AshlingAuraCollapsePool {
     if (drawBacking) {
       for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
         const slot = this.slots[i]!;
-        if (!slot.active || !slot.bright) {
+        if (
+          !slot.active ||
+          !slot.bright ||
+          isPoisonedOrExpiredSlot(slot.elapsedMs, AURA_COLLAPSE_LIFE_MS)
+        ) {
           continue;
         }
         const lifeT = clamp01(slot.elapsedMs / AURA_COLLAPSE_LIFE_MS);
@@ -6922,7 +6938,11 @@ export class AshlingAuraCollapsePool {
     let activeThrottledCount = 0;
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
-      if (!slot.active || slot.bright) {
+      if (
+        !slot.active ||
+        slot.bright ||
+        isPoisonedOrExpiredSlot(slot.elapsedMs, AURA_COLLAPSE_LIFE_MS)
+      ) {
         continue;
       }
       const lifeT = clamp01(slot.elapsedMs / AURA_COLLAPSE_LIFE_MS);
@@ -6940,7 +6960,7 @@ export class AshlingAuraCollapsePool {
     // Pass 2 (pool-wide foregrounds): inward-collapsing 6-sided hex ring & 6 vertex diamond shards
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
-      if (!slot.active) {
+      if (!slot.active || isPoisonedOrExpiredSlot(slot.elapsedMs, AURA_COLLAPSE_LIFE_MS)) {
         continue;
       }
       const lifeT = clamp01(slot.elapsedMs / AURA_COLLAPSE_LIFE_MS);
@@ -7081,7 +7101,11 @@ export class AshlingAuraCollapsePool {
     let count = 0;
     for (let i = 0; i < MAX_AURA_COLLAPSE_BURSTS; i += 1) {
       const slot = this.slots[i]!;
-      if (slot.active && slot.bright) {
+      if (
+        slot.active &&
+        slot.bright &&
+        !isPoisonedOrExpiredSlot(slot.elapsedMs, AURA_COLLAPSE_LIFE_MS)
+      ) {
         count += 1;
       }
     }
