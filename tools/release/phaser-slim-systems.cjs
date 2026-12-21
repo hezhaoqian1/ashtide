@@ -31,6 +31,7 @@ var NOOP = require('phaser/src/utils/NOOP.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var hasOwn = Object.hasOwn;
+var SHARED = 'game renderer anims cache plugins registry scale sound textures events cameras add make input';
 var INJECTION_MAP = {
     scenePlugin: 'scene',
     displayList: 'children',
@@ -38,48 +39,67 @@ var INJECTION_MAP = {
     impactPhysics: 'impact',
     matterPhysics: 'matter'
 };
-for (var k of 'game renderer anims cache plugins registry scale sound textures events cameras add make lights data input load time tweens'.split(' '))
+for (var k of (SHARED + ' lights data load time tweens').split(' '))
 {
     INJECTION_MAP[k] = k;
 }
 
-var DESTROY_PROPS = 'scene game renderer canvas context anims cache plugins registry scale sound textures add cameras displayList events make scenePlugin updateList input'.split(' ');
+var DESTROY_PROPS = (SHARED + ' scene canvas context displayList scenePlugin updateList').split(' ');
 
-var UNSET = {};
+function isDead (s)
+{
+    return s._destroyed || s._destroying;
+}
+
+function setState (set, st, on)
+{
+    set.status = st;
+    set.active = set.visible = on;
+}
 
 function createSettings (config)
 {
     var c = typeof config === 'string' ? { key: config } : (config || {});
-    var get = (key, def) => hasOwn(c, key) ? c[key] : def;
-    var map = get('map', UNSET);
+    var map;
 
-    if (map === UNSET)
+    if (hasOwn(c, 'map'))
+    {
+        map = c.map;
+    }
+    else
     {
         map = { ...INJECTION_MAP };
-        var mapAdd = get('mapAdd', null);
+        var mapAdd = hasOwn(c, 'mapAdd') && c.mapAdd;
 
         if (mapAdd) for (var key in mapAdd) if (!hasOwn(map, key)) map[key] = mapAdd[key];
     }
 
-    return {
+    var out = {
         status: CONST.PENDING,
-        key: get('key', ''),
-        active: get('active', false),
-        visible: get('visible', true),
+        key: '',
+        active: false,
+        visible: true,
         isBooted: false,
         isTransition: false,
         transitionFrom: null,
         transitionDuration: 0,
         transitionAllowInput: true,
         data: {},
-        pack: get('pack', false),
-        cameras: get('cameras', null),
+        pack: false,
+        cameras: null,
         map,
-        physics: get('physics', {}),
-        loader: get('loader', {}),
-        plugins: get('plugins', false),
-        input: get('input', {})
+        physics: {},
+        loader: {},
+        plugins: false,
+        input: {}
     };
+
+    for (var prop of 'key active visible pack cameras physics loader plugins input'.split(' '))
+    {
+        if (hasOwn(c, prop)) out[prop] = c[prop];
+    }
+
+    return out;
 }
 
 function pauseOrSleep (sys, isSleep, data)
@@ -108,20 +128,22 @@ var Systems = new Class({
 
     function Systems (scene, config)
     {
-        this.scene = scene;
-        this.config = config;
-        this.settings = createSettings(config);
-        this.sceneUpdate = NOOP;
-        this._destroying = this._destroyed = false;
+        var s = this;
+        s.scene = scene;
+        s.config = config;
+        s.settings = createSettings(config);
+        s.sceneUpdate = NOOP;
+        s._destroying = s._destroyed = false;
     },
 
     init (game)
     {
         var s = this;
         var plugins = game.plugins;
-        var sp = s.settings.plugins;
+        var set = s.settings;
+        var sp = set.plugins;
 
-        s.settings.status = CONST.INIT;
+        set.status = CONST.INIT;
         s.sceneUpdate = NOOP;
         s.game = game;
         s.renderer = game.renderer;
@@ -136,7 +158,7 @@ var Systems = new Class({
         ]);
 
         s.events.emit(Events.BOOT, s);
-        s.settings.isBooted = true;
+        set.isBooted = true;
     },
 
     step (time, delta)
@@ -184,8 +206,7 @@ var Systems = new Class({
         var ev = this.events;
         var set = this.settings;
 
-        set.status = CONST.RUNNING;
-        set.active = set.visible = true;
+        setState(set, CONST.RUNNING, true);
         ev.emit(Events.WAKE, this, data);
 
         if (set.isTransition) ev.emit(Events.TRANSITION_WAKE, set.transitionFrom, set.transitionDuration);
@@ -200,7 +221,7 @@ var Systems = new Class({
     isActive () { return this.settings.status === CONST.RUNNING; },
     isPaused () { return this.settings.status === CONST.PAUSED; },
     isTransitioning () { return this.settings.isTransition || this.scenePlugin._target !== null; },
-    isTransitionOut () { return this.scenePlugin._target !== null && this.scenePlugin._duration > 0; },
+    isTransitionOut () { var sp = this.scenePlugin; return sp._target !== null && sp._duration > 0; },
     isTransitionIn () { return this.settings.isTransition; },
     isVisible () { return this.settings.visible; },
     setVisible (value) { this.settings.visible = value; return this; },
@@ -213,8 +234,7 @@ var Systems = new Class({
 
         if (data) set.data = data;
 
-        set.status = CONST.START;
-        set.active = set.visible = true;
+        setState(set, CONST.START, true);
         ev.emit(Events.START, this);
         ev.emit(Events.READY, this, data);
     },
@@ -223,22 +243,20 @@ var Systems = new Class({
     {
         var s = this;
 
-        if (s._destroyed || s._destroying) return;
+        if (isDead(s)) return;
 
         var ev = s.events;
-        var set = s.settings;
         var g = slimUnsupported.createGuard();
 
         if (ev)
         {
-            for (var evName of [ Events.TRANSITION_INIT, Events.TRANSITION_START, Events.TRANSITION_COMPLETE, Events.TRANSITION_OUT ])
+            for (var name of 'INIT START COMPLETE OUT'.split(' '))
             {
-                g.off(ev, evName);
+                g.off(ev, Events['TRANSITION_' + name]);
             }
         }
 
-        set.status = CONST.SHUTDOWN;
-        set.active = set.visible = false;
+        setState(s.settings, CONST.SHUTDOWN, false);
 
         if (ev) g.run(ev.emit, ev, Events.SHUTDOWN, s, data);
 
@@ -249,18 +267,16 @@ var Systems = new Class({
     {
         var s = this;
 
-        if (s._destroyed || s._destroying) return;
+        if (isDead(s)) return;
 
         s._destroying = true;
 
         var ev = s.events;
-        var set = s.settings;
         var g = slimUnsupported.createGuard();
 
         try
         {
-            set.status = CONST.DESTROYED;
-            set.active = set.visible = false;
+            setState(s.settings, CONST.DESTROYED, false);
 
             if (ev)
             {

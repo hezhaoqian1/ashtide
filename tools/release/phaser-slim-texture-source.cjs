@@ -99,7 +99,7 @@ var TextureSource = new Class({
                 var h = s.height;
                 var sm = s.scaleMode;
 
-                owned = !(!rt && s.isGLTexture);
+                owned = rt || !s.isGLTexture;
                 tex = s.isCanvas
                     ? r.createCanvasTexture(img, false, s.flipY)
                     : s.isVideo
@@ -112,10 +112,7 @@ var TextureSource = new Class({
 
                 if (isDead(s))
                 {
-                    if (owned && tex)
-                    {
-                        slimUnsupported.createGuard().run(r.deleteTexture, r, tex);
-                    }
+                    if (owned && tex) slimUnsupported.createGuard().run(r.deleteTexture, r, tex);
 
                     return;
                 }
@@ -130,7 +127,7 @@ var TextureSource = new Class({
 
         try
         {
-            if (r?.gl && (typeof WEBGL_DEBUG === true || (typeof WEBGL_DEBUG && typeof WEBGL_DEBUG !== 'undefined' && WEBGL_DEBUG)) && s.glTexture)
+            if ((typeof WEBGL_DEBUG === true || (typeof WEBGL_DEBUG && typeof WEBGL_DEBUG !== 'undefined' && WEBGL_DEBUG)) && r?.gl && s.glTexture)
             {
                 s.glTexture.spectorMetadata = { textureKey: s.texture ? s.texture.key : '' };
             }
@@ -229,15 +226,8 @@ var TextureSource = new Class({
 
         try
         {
-            if (tex)
-            {
-                g.run(r?.deleteTexture, r, tex);
-            }
-
-            if (img)
-            {
-                g.run(CanvasPool.remove, CanvasPool, img);
-            }
+            if (tex) g.run(r?.deleteTexture, r, tex);
+            if (img) g.run(CanvasPool.remove, CanvasPool, img);
         }
         finally
         {

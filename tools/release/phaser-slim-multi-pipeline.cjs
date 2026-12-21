@@ -31,6 +31,13 @@ var WEBGL_CONST = require('phaser/src/renderer/webgl/const.js');
 var WebGLPipeline = require('phaser/src/renderer/webgl/WebGLPipeline.js');
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
+var MATS = '_tempMatrix1 _tempMatrix2 _tempMatrix3 calcMatrix'.split(' ');
+
+function isDead (p)
+{
+    return p._destroying || p._destroyed;
+}
+
 function buildQuad (p, gx, gy, rot, sx, sy, sfx, sfy, x, y, w, h, camera, parentMatrix)
 {
     var camMatrix = p._tempMatrix1;
@@ -47,17 +54,20 @@ function buildQuad (p, gx, gy, rot, sx, sy, sfx, sfy, x, y, w, h, camera, parent
 
     camMatrix.copyFrom(camera.matrix);
 
+    var scrollX = camera.scrollX * sfx;
+    var scrollY = camera.scrollY * sfy;
+
     if (parentMatrix)
     {
-        camMatrix.multiplyWithOffset(parentMatrix, -camera.scrollX * sfx, -camera.scrollY * sfy);
+        camMatrix.multiplyWithOffset(parentMatrix, -scrollX, -scrollY);
 
         spriteMatrix.e = gx;
         spriteMatrix.f = gy;
     }
     else
     {
-        spriteMatrix.e -= camera.scrollX * sfx;
-        spriteMatrix.f -= camera.scrollY * sfy;
+        spriteMatrix.e -= scrollX;
+        spriteMatrix.f -= scrollY;
     }
 
     camMatrix.multiply(spriteMatrix, calcMatrix);
@@ -79,9 +89,21 @@ function prepShape (p, currentMatrix, parentMatrix)
     return m;
 }
 
-function emitTexQuad (p, go, q, u0, v0, u1, v1, tl, tr, bl, br, eff, tex, unit)
+function emitTexQuad (p, go, q, u0, v0, u1, v1, tl, tr, bl, br, eff, tex, unit, skipPrePost)
 {
+    var mgr = go && !skipPrePost && p.manager;
+
+    if (mgr)
+    {
+        mgr.preBatch(go);
+    }
+
     p.batchQuad(go, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], u0, v0, u1, v1, tl, tr, bl, br, eff, tex, unit);
+
+    if (mgr)
+    {
+        mgr.postBatch(go);
+    }
 }
 
 function emitSolidQuad (p, x0, y0, x1, y1, x2, y2, x3, y3, tint)
@@ -101,13 +123,20 @@ function emitFillTri (p, m, x0, y0, x1, y1, x2, y2, tint)
     );
 }
 
-function setQuadCache (q, x0, y0, x1, y1)
+function joinQuad (p, cond, src, dst, x0, y0, x1, y1, tint)
 {
-    q[0] = x0;
-    q[1] = y0;
-    q[2] = x1;
-    q[3] = y1;
-    q[4] = 1;
+    if (cond && src[4])
+    {
+        emitSolidQuad(p, x0, y0, x1, y1, src[0], src[1], src[2], src[3], tint);
+    }
+    else
+    {
+        dst[0] = x0;
+        dst[1] = y0;
+        dst[2] = x1;
+        dst[3] = y1;
+        dst[4] = 1;
+    }
 }
 
 var MultiPipeline = new Class({
@@ -137,11 +166,12 @@ var MultiPipeline = new Class({
 
         WebGLPipeline.call(s, config);
 
-        s._tempMatrix1 = new TransformMatrix();
-        s._tempMatrix2 = new TransformMatrix();
-        s._tempMatrix3 = new TransformMatrix();
-        s.calcMatrix = new TransformMatrix();
-        s.tempTriangle = [ 0, 0, 0, 0 ].map(function () { return { x: 0, y: 0, width: 0 }; });
+        for (var k of MATS)
+        {
+            s[k] = new TransformMatrix();
+        }
+
+        s.tempTriangle = [ 0, 0, 0, 0 ].map(() => ({ x: 0, y: 0, width: 0 }));
         s.strokeTint = { TL: 0, TR: 0, BL: 0, BR: 0 };
         s.fillTint = { TL: 0, TR: 0, BL: 0, BR: 0 };
         s.currentFrame = { u0: 0, v0: 0, u1: 1, v1: 1 };
@@ -154,7 +184,7 @@ var MultiPipeline = new Class({
     {
         var s = this;
 
-        if (s._booting || s.hasBooted || s._destroying || s._destroyed || !s.renderer)
+        if (s._booting || s.hasBooted || isDead(s) || !s.renderer)
         {
             return;
         }
@@ -163,13 +193,11 @@ var MultiPipeline = new Class({
 
         var renderer = s.renderer;
 
-        if (!s.hasBooted || s._destroying || s._destroyed || !renderer)
+        if (s.hasBooted && !isDead(s) && renderer)
         {
-            return;
+            s.set1iv('uMainSampler', renderer.textureIndexes);
+            s.set2f('uResolution', renderer.width, renderer.height);
         }
-
-        s.set1iv('uMainSampler', renderer.textureIndexes);
-        s.set2f('uResolution', renderer.width, renderer.height);
     },
 
     batchSprite (gameObject, camera, parentTransformMatrix)
@@ -243,8 +271,6 @@ var MultiPipeline = new Class({
 
         var unit = s.setGameObject(gameObject, frame);
 
-        s.manager.preBatch(gameObject);
-
         emitTexQuad(
             s, gameObject, quad,
             src.u0, src.v0, src.u1, src.v1,
@@ -254,8 +280,6 @@ var MultiPipeline = new Class({
             getTint(gameObject.tintBottomRight, camAlpha * gameObject._alphaBR),
             gameObject.tintFill, frame.glTexture, unit
         );
-
-        s.manager.postBatch(gameObject);
     },
 
     batchTexture (
@@ -283,12 +307,6 @@ var MultiPipeline = new Class({
 
         s.manager.set(s, gameObject);
 
-        var ox = frameX;
-        var oy = frameY;
-        var uw = frameWidth;
-        var uh = frameHeight;
-        var w = srcWidth;
-        var h = srcHeight;
         var x = -displayOriginX;
         var y = -displayOriginY;
 
@@ -297,32 +315,34 @@ var MultiPipeline = new Class({
             var crop = gameObject._crop;
             var cx = crop.x;
             var cy = crop.y;
+            var cw = crop.width;
+            var ch = crop.height;
 
-            uw = w = srcWidth = crop.width;
-            uh = h = srcHeight = crop.height;
-            ox = flipX ? (frameWidth - cx - uw) : cx;
-            oy = flipY ? (frameHeight - cy - uh) : cy;
+            frameX = flipX ? (frameWidth - cx - cw) : cx;
+            frameY = flipY ? (frameHeight - cy - ch) : cy;
+            frameWidth = srcWidth = cw;
+            frameHeight = srcHeight = ch;
             x += cx;
             y += cy;
         }
 
-        var u0 = (ox / textureWidth) + uOffset;
-        var v0 = (oy / textureHeight) + vOffset;
-        var u1 = (ox + uw) / textureWidth + uOffset;
-        var v1 = (oy + uh) / textureHeight + vOffset;
+        var u0 = (frameX / textureWidth) + uOffset;
+        var v0 = (frameY / textureHeight) + vOffset;
+        var u1 = (frameX + frameWidth) / textureWidth + uOffset;
+        var v1 = (frameY + frameHeight) / textureHeight + vOffset;
 
-        flipY = flipY ^ (!skipFlip && texture.isRenderTexture ? 1 : 0);
+        flipY ^= !skipFlip && !!texture.isRenderTexture;
 
         if (flipX)
         {
-            w = -w;
             x += srcWidth;
+            srcWidth = -srcWidth;
         }
 
         if (flipY)
         {
-            h = -h;
             y += srcHeight;
+            srcHeight = -srcHeight;
         }
 
         var quad = buildQuad(
@@ -331,28 +351,16 @@ var MultiPipeline = new Class({
             rotation,
             scaleX, scaleY,
             scrollFactorX, scrollFactorY,
-            x, y, w, h,
+            x, y, srcWidth, srcHeight,
             camera, parentTransformMatrix
         );
 
-        if (textureUnit === undefined || textureUnit === null)
+        if (textureUnit == null)
         {
             textureUnit = s.setTexture2D(texture);
         }
 
-        var runPrePost = gameObject && !skipPrePost;
-
-        if (runPrePost)
-        {
-            s.manager.preBatch(gameObject);
-        }
-
-        emitTexQuad(s, gameObject, quad, u0, v0, u1, v1, tintTL, tintTR, tintBL, tintBR, tintEffect, texture, textureUnit);
-
-        if (runPrePost)
-        {
-            s.manager.postBatch(gameObject);
-        }
+        emitTexQuad(s, gameObject, quad, u0, v0, u1, v1, tintTL, tintTR, tintBL, tintBR, tintEffect, texture, textureUnit, skipPrePost);
     },
 
     batchTextureFrame (frame, x, y, tint, alpha, transformMatrix, parentTransformMatrix)
@@ -361,13 +369,11 @@ var MultiPipeline = new Class({
 
         s.manager.set(s);
 
-        var spriteMatrix = s._tempMatrix1.copyFrom(transformMatrix);
-        var calcMatrix = spriteMatrix;
+        var calcMatrix = s._tempMatrix1.copyFrom(transformMatrix);
 
         if (parentTransformMatrix)
         {
-            calcMatrix = s._tempMatrix2;
-            spriteMatrix.multiply(parentTransformMatrix, calcMatrix);
+            calcMatrix.multiply(parentTransformMatrix, calcMatrix = s._tempMatrix2);
         }
 
         var quad = calcMatrix.setQuad(x, y, x + frame.width, y + frame.height);
@@ -509,30 +515,13 @@ var MultiPipeline = new Class({
 
         emitSolidQuad(s, tlX, tlY, blX, blY, brX, brY, trX, trY, tint);
 
-        if (lineWidth <= 2)
+        if (lineWidth > 2)
         {
-            return;
-        }
+            var prev = s.prevQuad;
+            var first = s.firstQuad;
 
-        var prev = s.prevQuad;
-        var first = s.firstQuad;
-
-        if (index > 0 && prev[4])
-        {
-            emitSolidQuad(s, tlX, tlY, blX, blY, prev[0], prev[1], prev[2], prev[3], tint);
-        }
-        else
-        {
-            setQuadCache(first, tlX, tlY, blX, blY);
-        }
-
-        if (closePath && first[4])
-        {
-            emitSolidQuad(s, brX, brY, trX, trY, first[0], first[1], first[2], first[3], tint);
-        }
-        else
-        {
-            setQuadCache(prev, brX, brY, trX, trY);
+            joinQuad(s, index > 0, prev, first, tlX, tlY, blX, blY, tint);
+            joinQuad(s, closePath, first, prev, brX, brY, trX, trY, tint);
         }
     },
 
@@ -540,26 +529,26 @@ var MultiPipeline = new Class({
     {
         var s = this;
 
-        if (s._destroying || s._destroyed)
+        if (isDead(s))
         {
             return s;
         }
 
         var g = slimUnsupported.createGuard();
-        var m1 = s._tempMatrix1;
-        var m2 = s._tempMatrix2;
-        var m3 = s._tempMatrix3;
-        var cm = s.calcMatrix;
+        var mats = MATS.map((k) => {
+            var m = s[k];
+            s[k] = null;
+            return m;
+        });
 
-        s._tempMatrix1 = s._tempMatrix2 = s._tempMatrix3 = s.calcMatrix = null;
         s._destroying = true;
 
         try
         {
-            g.run(m1 && m1.destroy, m1);
-            g.run(m2 && m2.destroy, m2);
-            g.run(m3 && m3.destroy, m3);
-            g.run(cm && cm.destroy, cm);
+            for (var m of mats)
+            {
+                g.run(m?.destroy, m);
+            }
 
             s._destroying = false;
 
