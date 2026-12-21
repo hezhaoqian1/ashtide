@@ -21101,38 +21101,155 @@ describe('[R111-4B R2] formatMultiRunSpreadSummary sparse-array DoS, non-plain-a
       },
     }) as unknown as Pick<PlaytestRunReport, 'performance'>;
 
-  it('[R111-4B R2] handles huge sparse arrays in O(ownKeys) (< 50ms) without CPU DoS and ignores non-index own properties', () => {
+  it('[R111-4B R2] handles huge sparse arrays in O(ownKeys) deterministically without CPU DoS and ignores non-index own properties', () => {
+    // Warm up JIT/module paths before checking the secondary anti-DoS wall-clock ceiling.
+    formatMultiRunSpreadSummary([makePerfReport(2.0)]);
+
+    // Deterministic O(ownKeys) complexity probe:
+    // - Non-enumerable getters on unpopulated hole indices of Array.prototype catch any O(length)
+    //   prototype-traversing index scan (reports[i], for..of, forEach) with zero wall-clock noise.
+    // - Own-key enumeration & own-property check counters catch any O(length) hasOwnProperty /
+    //   getOwnPropertyDescriptor scan while proving O(ownKeys) invariance as array.length scales.
+    const runSparseWithDeterministicGuards = (
+      sparseInput: readonly unknown[],
+      holeProbeKeys: readonly string[],
+    ): {
+      readonly output: string;
+      readonly holeAccesses: number;
+      readonly ownKeyEnumCalls: number;
+      readonly ownPropCheckCalls: number;
+      readonly elapsedMs: number;
+    } => {
+      const arrProto = Array.prototype as unknown as Record<string, unknown>;
+      const priorHoleDescriptors = new Map<string, PropertyDescriptor | undefined>();
+      const origHasOwnProperty = Object.prototype.hasOwnProperty;
+      const origHasOwn = Object.hasOwn;
+      const origGetOwnPropertyNames = Object.getOwnPropertyNames;
+      const origObjectKeys = Object.keys;
+      const origReflectOwnKeys = Reflect.ownKeys;
+      const origGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+
+      let holeAccesses = 0;
+      let ownKeyEnumCalls = 0;
+      let ownPropCheckCalls = 0;
+
+      try {
+        for (const key of holeProbeKeys) {
+          priorHoleDescriptors.set(key, origGetOwnPropertyDescriptor(arrProto, key));
+          Object.defineProperty(arrProto, key, {
+            configurable: true,
+            enumerable: false,
+            get() {
+              holeAccesses += 1;
+              return makePerfReport(999);
+            },
+          });
+        }
+
+        Object.prototype.hasOwnProperty = function trackedHasOwnProperty(
+          this: unknown,
+          prop: PropertyKey,
+        ): boolean {
+          if (this === sparseInput) {
+            ownPropCheckCalls += 1;
+          }
+          return origHasOwnProperty.call(this, prop);
+        };
+        Object.hasOwn = function trackedHasOwn(obj: object, prop: PropertyKey): boolean {
+          if (obj === sparseInput) {
+            ownPropCheckCalls += 1;
+          }
+          return origHasOwn(obj, prop);
+        };
+        Object.getOwnPropertyNames = function trackedGetOwnPropertyNames(obj: unknown): string[] {
+          if (obj === sparseInput) {
+            ownKeyEnumCalls += 1;
+          }
+          return origGetOwnPropertyNames(obj);
+        };
+        Object.keys = function trackedObjectKeys(obj: NonNullable<unknown>): string[] {
+          if (obj === sparseInput) {
+            ownKeyEnumCalls += 1;
+          }
+          return origObjectKeys(obj);
+        };
+        Reflect.ownKeys = function trackedReflectOwnKeys(obj: object): (string | symbol)[] {
+          if (obj === sparseInput) {
+            ownKeyEnumCalls += 1;
+          }
+          return origReflectOwnKeys(obj);
+        };
+        Object.getOwnPropertyDescriptor = function trackedGetOwnPropertyDescriptor(
+          obj: unknown,
+          prop: PropertyKey,
+        ): PropertyDescriptor | undefined {
+          if (obj === sparseInput) {
+            ownPropCheckCalls += 1;
+          }
+          return origGetOwnPropertyDescriptor(obj, prop);
+        };
+
+        const startMs = performance.now();
+        const output = formatMultiRunSpreadSummary(sparseInput as unknown as MultiRunReportInput);
+        const elapsedMs = performance.now() - startMs;
+        return { output, holeAccesses, ownKeyEnumCalls, ownPropCheckCalls, elapsedMs };
+      } finally {
+        Object.getOwnPropertyDescriptor = origGetOwnPropertyDescriptor;
+        Reflect.ownKeys = origReflectOwnKeys;
+        Object.keys = origObjectKeys;
+        Object.getOwnPropertyNames = origGetOwnPropertyNames;
+        Object.hasOwn = origHasOwn;
+        Object.prototype.hasOwnProperty = origHasOwnProperty;
+        for (const [key, prior] of priorHoleDescriptors) {
+          if (prior === undefined) {
+            delete arrProto[key];
+          } else {
+            Object.defineProperty(arrProto, key, prior);
+          }
+        }
+      }
+    };
+
     // 1. 10M sparse array (first check so pre-fix O(length) scan fails fast without hanging)
     const sparse10M: unknown[] = [];
     sparse10M[0] = makePerfReport(2.0);
     sparse10M.length = 10_000_000;
-    const t10MStart = performance.now();
-    const out10M = formatMultiRunSpreadSummary(sparse10M as unknown as MultiRunReportInput);
-    const elapsed10M = performance.now() - t10MStart;
-    expect(elapsed10M, `10M sparse array took ${elapsed10M.toFixed(2)}ms`).toBeLessThan(150);
-    expect(out10M).toBe(
+    const res10M = runSparseWithDeterministicGuards(sparse10M, ['1', '500000']);
+    expect(res10M.holeAccesses, '10M sparse array must not probe unpopulated holes').toBe(0);
+    expect(res10M.ownKeyEnumCalls, '10M sparse array must enumerate own keys once').toBe(1);
+    expect(res10M.ownPropCheckCalls, '10M sparse array own-prop checks must stay O(ownKeys)').toBeLessThanOrEqual(3);
+    expect(res10M.output).toBe(
       '[MultiRunSpread] count=1 metric=combatFrameWorkMs.p50 min=2ms median=2ms max=2ms spreadRatio=0.0% highVarianceWarning=<invalid> invalidReports=9999999',
     );
 
-    // 2. 1e9 sparse array
+    // 2. 1e9 sparse array (100x larger length with identical ownKeys -> identical O(ownKeys) work)
     const sparse1B: unknown[] = [];
     sparse1B[0] = makePerfReport(2.0);
     sparse1B.length = 1_000_000_000;
-    const t1BStart = performance.now();
-    const out1B = formatMultiRunSpreadSummary(sparse1B as unknown as MultiRunReportInput);
-    const elapsed1B = performance.now() - t1BStart;
-    expect(elapsed1B, `1e9 sparse array took ${elapsed1B.toFixed(2)}ms`).toBeLessThan(50);
-    expect(out1B).toBe(
+    const res1B = runSparseWithDeterministicGuards(sparse1B, ['1', '500000', '999999998']);
+    expect(res1B.holeAccesses, '1e9 sparse array must not probe unpopulated holes').toBe(0);
+    expect(res1B.ownKeyEnumCalls, '1e9 sparse array must enumerate own keys once').toBe(1);
+    expect(
+      res1B.ownPropCheckCalls,
+      '1e9 sparse array own-prop checks must stay invariant to 100x length growth',
+    ).toBe(res10M.ownPropCheckCalls);
+    expect(res1B.output).toBe(
       '[MultiRunSpread] count=1 metric=combatFrameWorkMs.p50 min=2ms median=2ms max=2ms spreadRatio=0.0% highVarianceWarning=<invalid> invalidReports=999999999',
     );
 
     // 3. Max-length empty sparse array (2**32 - 1)
     const sparseMax = new Array<Pick<PlaytestRunReport, 'performance'>>(2 ** 32 - 1);
-    const tMaxStart = performance.now();
-    const outMax = formatMultiRunSpreadSummary(sparseMax);
-    const elapsedMax = performance.now() - tMaxStart;
-    expect(elapsedMax, `2**32-1 sparse array took ${elapsedMax.toFixed(2)}ms`).toBeLessThan(50);
-    expect(outMax).toBe(
+    const resMax = runSparseWithDeterministicGuards(sparseMax, [
+      '0',
+      '1',
+      '500000',
+      '999999998',
+      '4294967294',
+    ]);
+    expect(resMax.holeAccesses, '2**32-1 sparse array must not probe unpopulated holes').toBe(0);
+    expect(resMax.ownKeyEnumCalls, '2**32-1 sparse array must enumerate own keys once').toBe(1);
+    expect(resMax.ownPropCheckCalls, '2**32-1 sparse array own-prop checks must stay O(1)').toBeLessThanOrEqual(2);
+    expect(resMax.output).toBe(
       '[MultiRunSpread] count=0 metric=combatFrameWorkMs.p50 min=<invalid> median=<invalid> max=<invalid> spreadRatio=<invalid> highVarianceWarning=<invalid> invalidReports=4294967295',
     );
 
@@ -21146,13 +21263,24 @@ describe('[R111-4B R2] formatMultiRunSpreadSummary sparse-array DoS, non-plain-a
     sparseTwoRec['01'] = makePerfReport(999);
     sparseTwoRec['1.5'] = makePerfReport(999);
     sparseTwoRec['4294967295'] = makePerfReport(999);
-    const tTwoStart = performance.now();
-    const outTwo = formatMultiRunSpreadSummary(sparseTwo as unknown as MultiRunReportInput);
-    const elapsedTwo = performance.now() - tTwoStart;
-    expect(elapsedTwo, `distant sparse array took ${elapsedTwo.toFixed(2)}ms`).toBeLessThan(50);
-    expect(outTwo).toBe(
+    const resTwo = runSparseWithDeterministicGuards(sparseTwo, ['1', '500000', '999999998']);
+    expect(resTwo.holeAccesses, 'distant sparse array must not probe unpopulated holes').toBe(0);
+    expect(resTwo.ownKeyEnumCalls, 'distant sparse array must enumerate own keys once').toBe(1);
+    expect(
+      resTwo.ownPropCheckCalls,
+      'distant sparse array own-prop checks must stay O(ownKeys)',
+    ).toBeLessThanOrEqual(4);
+    expect(resTwo.output).toBe(
       '[MultiRunSpread] count=2 metric=combatFrameWorkMs.p50 min=1ms median=2ms max=3ms spreadRatio=100.0% highVarianceWarning=<invalid> invalidReports=999999998',
     );
+
+    // Generous secondary anti-DoS wall-clock ceiling across all 4 sparse arrays (~6.3B total length).
+    const totalSparseElapsedMs =
+      res10M.elapsedMs + res1B.elapsedMs + resMax.elapsedMs + resTwo.elapsedMs;
+    expect(
+      totalSparseElapsedMs,
+      `combined sparse-array DoS backstop took ${totalSparseElapsedMs.toFixed(2)}ms`,
+    ).toBeLessThan(2000);
 
     // 5. Dense valid array with extra non-index own string properties ignores them cleanly
     const denseExtra: unknown[] = [makePerfReport(2.0), makePerfReport(2.04), makePerfReport(2.08)];
@@ -24193,7 +24321,7 @@ describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single
     expect(joinedErrs).not.toContain('mutated-on-second-read');
   });
 
-  it('[R115-2 R2 / P1-3 & P1-4] fails closed in <5ms on huge sparse arrays across all 6 CLI entry points and blocks consoleErrors Proxy bypass with 0 Proxy traps', async () => {
+  it('[R115-2 R2 / P1-3 & P1-4] fails closed in O(1) deterministically on huge sparse arrays across all 6 CLI entry points and blocks consoleErrors Proxy bypass with 0 Proxy traps', async () => {
     const baseRep = makeValidRunReport();
     const cliMod = await import('../../tools/playtest/cli.ts');
     const printConsoleErrorsFn = (cliMod as unknown as {
@@ -24277,40 +24405,215 @@ describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single
     } as unknown as PolicyPairEvalInput);
     expect(proxyTraps, 'all CLI entry points must trigger 0 traps on Proxy arrays').toEqual([]);
 
-    // 2. Huge sparse arrays (length=1e9 and length=200_000) fail-closed <5ms across all 6 CLI entry points
+    // 2. Huge sparse arrays (length=1e9 and length=200_000) fail-closed in O(1) deterministically across all 6 CLI entry points
+    // Warm up finalizeCliDeterminismVerification JIT/module path before checking the secondary anti-DoS wall-clock backstop.
+    const warmVerif = buildDeterminismVerificationReport(
+      { turret: 'ashrain', seed: 20261220, mode: 'normal' },
+      baseRep,
+      makeValidRunReport(),
+    );
+    expect(finalizeCliDeterminismVerification(warmVerif).report.verified).toBe(true);
+
+    interface HugeSparseGuardResult<T> {
+      readonly result: T;
+      readonly holeAccesses: number;
+      readonly ownKeyEnumCalls: number;
+      readonly ownIndexPropChecks: number;
+      readonly ownPropCheckCalls: number;
+      readonly elapsedMs: number;
+    }
+
+    const runWithHugeSparseArrayGuards = <T>(
+      trackedTargets: ReadonlySet<object>,
+      fn: () => T,
+    ): HugeSparseGuardResult<T> => {
+      const holeProbeKeys = ['0', '1', '100000', '199999'] as const;
+      const arrProto = Array.prototype as unknown as Record<string, unknown>;
+      const priorHoleDescriptors = new Map<string, PropertyDescriptor | undefined>();
+      const origHasOwnProperty = Object.prototype.hasOwnProperty;
+      const origHasOwn = Object.hasOwn;
+      const origGetOwnPropertyNames = Object.getOwnPropertyNames;
+      const origObjectKeys = Object.keys;
+      const origReflectOwnKeys = Reflect.ownKeys;
+      const origGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+
+      let holeAccesses = 0;
+      let ownKeyEnumCalls = 0;
+      let ownIndexPropChecks = 0;
+      let ownPropCheckCalls = 0;
+
+      try {
+        for (const key of holeProbeKeys) {
+          priorHoleDescriptors.set(key, origGetOwnPropertyDescriptor(arrProto, key));
+          Object.defineProperty(arrProto, key, {
+            configurable: true,
+            enumerable: false,
+            get(this: unknown) {
+              if (typeof this === 'object' && this !== null && trackedTargets.has(this)) {
+                holeAccesses += 1;
+              }
+              return undefined;
+            },
+            set(this: unknown, value: unknown) {
+              if (typeof this === 'object' && this !== null) {
+                Object.defineProperty(this, key, {
+                  value,
+                  writable: true,
+                  enumerable: true,
+                  configurable: true,
+                });
+              }
+            },
+          });
+        }
+
+        Object.prototype.hasOwnProperty = function trackedHasOwnProperty(
+          this: unknown,
+          prop: PropertyKey,
+        ): boolean {
+          if (typeof this === 'object' && this !== null && trackedTargets.has(this)) {
+            ownPropCheckCalls += 1;
+            if (prop !== Symbol.toStringTag) {
+              ownIndexPropChecks += 1;
+            }
+          }
+          return origHasOwnProperty.call(this, prop);
+        };
+        Object.hasOwn = function trackedHasOwn(obj: object, prop: PropertyKey): boolean {
+          if (trackedTargets.has(obj)) {
+            ownPropCheckCalls += 1;
+            if (prop !== Symbol.toStringTag) {
+              ownIndexPropChecks += 1;
+            }
+          }
+          return origHasOwn(obj, prop);
+        };
+        Object.getOwnPropertyNames = function trackedGetOwnPropertyNames(obj: unknown): string[] {
+          if (typeof obj === 'object' && obj !== null && trackedTargets.has(obj)) {
+            ownKeyEnumCalls += 1;
+          }
+          return origGetOwnPropertyNames(obj);
+        };
+        Object.keys = function trackedObjectKeys(obj: NonNullable<unknown>): string[] {
+          if (typeof obj === 'object' && trackedTargets.has(obj)) {
+            ownKeyEnumCalls += 1;
+          }
+          return origObjectKeys(obj);
+        };
+        Reflect.ownKeys = function trackedReflectOwnKeys(obj: object): (string | symbol)[] {
+          if (trackedTargets.has(obj)) {
+            ownKeyEnumCalls += 1;
+          }
+          return origReflectOwnKeys(obj);
+        };
+        Object.getOwnPropertyDescriptor = function trackedGetOwnPropertyDescriptor(
+          obj: unknown,
+          prop: PropertyKey,
+        ): PropertyDescriptor | undefined {
+          if (typeof obj === 'object' && obj !== null && trackedTargets.has(obj)) {
+            ownPropCheckCalls += 1;
+            if (prop !== Symbol.toStringTag) {
+              ownIndexPropChecks += 1;
+            }
+          }
+          return origGetOwnPropertyDescriptor(obj, prop);
+        };
+
+        const startMs = performance.now();
+        const result = fn();
+        const elapsedMs = performance.now() - startMs;
+        return {
+          result,
+          holeAccesses,
+          ownKeyEnumCalls,
+          ownIndexPropChecks,
+          ownPropCheckCalls,
+          elapsedMs,
+        };
+      } finally {
+        Object.getOwnPropertyDescriptor = origGetOwnPropertyDescriptor;
+        Reflect.ownKeys = origReflectOwnKeys;
+        Object.keys = origObjectKeys;
+        Object.getOwnPropertyNames = origGetOwnPropertyNames;
+        Object.hasOwn = origHasOwn;
+        Object.prototype.hasOwnProperty = origHasOwnProperty;
+        for (const [key, prior] of priorHoleDescriptors) {
+          if (prior === undefined) {
+            delete arrProto[key];
+          } else {
+            Object.defineProperty(arrProto, key, prior);
+          }
+        }
+      }
+    };
+
+    const assertHugeSparseO1 = (
+      entryLabel: string,
+      guarded: HugeSparseGuardResult<unknown>,
+      trackedCount: number,
+    ): void => {
+      expect(
+        guarded.holeAccesses,
+        `${entryLabel} must not probe unpopulated sparse holes`,
+      ).toBe(0);
+      expect(
+        guarded.ownKeyEnumCalls,
+        `${entryLabel} must reject oversized sparse array before own-key enumeration`,
+      ).toBe(0);
+      expect(
+        guarded.ownIndexPropChecks,
+        `${entryLabel} must not scan sparse array indices via hasOwnProperty/hasOwn/getOwnPropertyDescriptor`,
+      ).toBe(0);
+      expect(
+        guarded.ownPropCheckCalls,
+        `${entryLabel} total own-prop checks must remain O(1) per tracked sparse array`,
+      ).toBeLessThanOrEqual(trackedCount * 2);
+      expect(
+        guarded.elapsedMs,
+        `${entryLabel} anti-DoS backstop took ${guarded.elapsedMs.toFixed(2)}ms`,
+      ).toBeLessThan(2000);
+    };
+
     for (const sparseLen of [1_000_000_000, 200_000] as const) {
       const makeHugeSparse = (): unknown[] => new Array<unknown>(sparseLen);
 
       // Entry 1: validateRunReport
       {
+        const sparseCe = makeHugeSparse();
+        const sparseAshlings = makeHugeSparse();
+        const sparseCards = makeHugeSparse();
+        const tracked = new Set<object>([sparseCe, sparseAshlings, sparseCards]);
         const badRep: PlaytestRunReport = {
           ...baseRep,
-          consoleErrors: makeHugeSparse() as unknown as PlaytestRunReport['consoleErrors'],
+          consoleErrors: sparseCe as unknown as PlaytestRunReport['consoleErrors'],
           gameplay: {
             ...baseRep.gameplay,
-            unrecognizedAshlingKinds: makeHugeSparse() as unknown as readonly string[],
-            unrecognizedOfferedCardIds: makeHugeSparse() as unknown as readonly string[],
+            unrecognizedAshlingKinds: sparseAshlings as unknown as readonly string[],
+            unrecognizedOfferedCardIds: sparseCards as unknown as readonly string[],
           },
         };
-        const t0 = performance.now();
-        const res = validateRunReport(`huge-sparse-${sparseLen}`, badRep);
-        const elapsedMs = performance.now() - t0;
-        expect(res.ok).toBe(false);
-        expect(elapsedMs, `validateRunReport sparse(${sparseLen}) took ${elapsedMs}ms`).toBeLessThan(5);
+        const guarded = runWithHugeSparseArrayGuards(tracked, () =>
+          validateRunReport(`huge-sparse-${sparseLen}`, badRep),
+        );
+        expect(guarded.result.ok).toBe(false);
+        expect(guarded.result.errors.join(' | ')).toContain('exceeds safety limit');
+        assertHugeSparseO1(`validateRunReport sparse(${sparseLen})`, guarded, tracked.size);
       }
 
       // Entry 2: printConsoleErrors
       {
+        const sparseCe = makeHugeSparse();
+        const tracked = new Set<object>([sparseCe]);
         const badRep: PlaytestRunReport = {
           ...baseRep,
-          consoleErrors: makeHugeSparse() as unknown as PlaytestRunReport['consoleErrors'],
+          consoleErrors: sparseCe as unknown as PlaytestRunReport['consoleErrors'],
         };
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {
-          const t0 = performance.now();
-          printConsoleErrorsFn(`huge-sparse-${sparseLen}`, badRep);
-          const elapsedMs = performance.now() - t0;
-          expect(elapsedMs, `printConsoleErrors sparse(${sparseLen}) took ${elapsedMs}ms`).toBeLessThan(5);
+          const guarded = runWithHugeSparseArrayGuards(tracked, () =>
+            printConsoleErrorsFn(`huge-sparse-${sparseLen}`, badRep),
+          );
+          assertHugeSparseO1(`printConsoleErrors sparse(${sparseLen})`, guarded, tracked.size);
           expect(errSpy).toHaveBeenCalledTimes(1);
         } finally {
           errSpy.mockRestore();
@@ -24319,30 +24622,42 @@ describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single
 
       // Entry 3 & 4: formatRunSummary (tideTimeline, difficultyGate.alarms, bossEncounters, screenshots, throttleTierFrames) & missing-timeline gate
       {
+        const sparseShots = makeHugeSparse();
+        const sparseAlarms = makeHugeSparse();
+        const sparseTimeline = makeHugeSparse();
+        const sparseBosses = makeHugeSparse();
+        const sparseTiers = makeHugeSparse();
+        const tracked = new Set<object>([
+          sparseShots,
+          sparseAlarms,
+          sparseTimeline,
+          sparseBosses,
+          sparseTiers,
+        ]);
         const badRep: PlaytestRunReport = {
           ...baseRep,
-          screenshots: makeHugeSparse() as unknown as PlaytestRunReport['screenshots'],
+          screenshots: sparseShots as unknown as PlaytestRunReport['screenshots'],
           difficultyGate: {
             evaluated: true,
             passed: true,
             hpLostThroughTide10: null,
-            alarms: makeHugeSparse(),
+            alarms: sparseAlarms,
           } as unknown as PlaytestRunReport['difficultyGate'],
           gameplay: {
             ...baseRep.gameplay,
-            tideTimeline: makeHugeSparse() as unknown as PlaytestRunReport['gameplay']['tideTimeline'],
-            bossEncounters: makeHugeSparse() as unknown as PlaytestRunReport['gameplay']['bossEncounters'],
-            throttleTierFrames: makeHugeSparse() as unknown as PlaytestRunReport['gameplay']['throttleTierFrames'],
+            tideTimeline: sparseTimeline as unknown as PlaytestRunReport['gameplay']['tideTimeline'],
+            bossEncounters: sparseBosses as unknown as PlaytestRunReport['gameplay']['bossEncounters'],
+            throttleTierFrames: sparseTiers as unknown as PlaytestRunReport['gameplay']['throttleTierFrames'],
           },
         };
-        const t0 = performance.now();
-        const out = formatRunSummary(`huge-sparse-${sparseLen}`, badRep);
-        const elapsedMs = performance.now() - t0;
-        expect(elapsedMs, `formatRunSummary sparse(${sparseLen}) took ${elapsedMs}ms`).toBeLessThan(5);
-        expect(out).toContain('hpByTide: <invalid>');
-        expect(out).toContain('difficultyGate: <invalid>');
-        expect(out).toContain('boss=<invalid>');
-        expect(out).toContain('screenshots (<invalid>): <invalid>');
+        const guarded = runWithHugeSparseArrayGuards(tracked, () =>
+          formatRunSummary(`huge-sparse-${sparseLen}`, badRep),
+        );
+        assertHugeSparseO1(`formatRunSummary sparse(${sparseLen})`, guarded, tracked.size);
+        expect(guarded.result).toContain('hpByTide: <invalid>');
+        expect(guarded.result).toContain('difficultyGate: <invalid>');
+        expect(guarded.result).toContain('boss=<invalid>');
+        expect(guarded.result).toContain('screenshots (<invalid>): <invalid>');
       }
 
       // Entry 5: finalizeCliDeterminismVerification (rawMismatches & appendUncoveredProvenanceIssues)
@@ -24352,46 +24667,60 @@ describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single
           baseRep,
           makeValidRunReport(),
         );
+        const sparseMismatches = makeHugeSparse();
+        const tracked1 = new Set<object>([sparseMismatches]);
         const badVerif1 = {
           ...verif,
-          mismatches: makeHugeSparse() as unknown as typeof verif.mismatches,
+          mismatches: sparseMismatches as unknown as typeof verif.mismatches,
         };
-        const t0 = performance.now();
-        const res1 = finalizeCliDeterminismVerification(badVerif1);
-        const elapsed1 = performance.now() - t0;
-        expect(res1.report.verified).toBe(false);
-        expect(elapsed1, `finalizeCliDeterminismVerification mismatches sparse(${sparseLen})`).toBeLessThan(5);
+        const guarded1 = runWithHugeSparseArrayGuards(tracked1, () =>
+          finalizeCliDeterminismVerification(badVerif1),
+        );
+        expect(guarded1.result.report.verified).toBe(false);
+        assertHugeSparseO1(
+          `finalizeCliDeterminismVerification mismatches sparse(${sparseLen})`,
+          guarded1,
+          tracked1.size,
+        );
 
+        const sparseProvList = makeHugeSparse();
+        const tracked2 = new Set<object>([sparseProvList]);
         const badVerif2 = {
           ...verif,
           run1: { ...baseRep, gameplay: { ...baseRep.gameplay, combatFrames: 0 } },
           mismatches: [
             {
               field: 'run1.provenance',
-              run1: makeHugeSparse(),
+              run1: sparseProvList,
               run2: null,
             },
           ],
         };
-        const t1 = performance.now();
-        const res2 = finalizeCliDeterminismVerification(badVerif2);
-        const elapsed2 = performance.now() - t1;
-        expect(res2.report.verified).toBe(false);
-        expect(elapsed2, `finalizeCliDeterminismVerification provenance list sparse(${sparseLen})`).toBeLessThan(5);
+        const guarded2 = runWithHugeSparseArrayGuards(tracked2, () =>
+          finalizeCliDeterminismVerification(badVerif2),
+        );
+        expect(guarded2.result.report.verified).toBe(false);
+        assertHugeSparseO1(
+          `finalizeCliDeterminismVerification provenance list sparse(${sparseLen})`,
+          guarded2,
+          tracked2.size,
+        );
       }
 
       // Entry 6: formatPolicyPairSummary alarms
       {
+        const sparseAlarms = makeHugeSparse();
+        const tracked = new Set<object>([sparseAlarms]);
         const badEval = {
           passed: false,
           tacticalTier0Ratio: 0.25,
-          alarms: makeHugeSparse(),
+          alarms: sparseAlarms,
         } as unknown as PolicyPairEvalInput;
-        const t0 = performance.now();
-        const out = formatPolicyPairSummary(baseRep, badEval);
-        const elapsedMs = performance.now() - t0;
-        expect(elapsedMs, `formatPolicyPairSummary sparse(${sparseLen}) took ${elapsedMs}ms`).toBeLessThan(5);
-        expect(out).toContain('alarms=<invalid>');
+        const guarded = runWithHugeSparseArrayGuards(tracked, () =>
+          formatPolicyPairSummary(baseRep, badEval),
+        );
+        assertHugeSparseO1(`formatPolicyPairSummary sparse(${sparseLen})`, guarded, tracked.size);
+        expect(guarded.result).toContain('alarms=<invalid>');
       }
     }
   });
@@ -24455,7 +24784,7 @@ describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single
     }
   });
 
-  it('[R115-2 R3 / P1-1] finalizeCliDeterminismVerification passes sanitized run1/run2 to compareDeterminism & observed-combat validators (0 Proxy traps, <10ms on huge dense/Proxy arrays)', () => {
+  it('[R115-2 R3 / P1-1] finalizeCliDeterminismVerification passes sanitized run1/run2 to compareDeterminism & observed-combat validators (0 Proxy traps and O(1) deterministic guards on huge dense/Proxy arrays)', () => {
     const baseRep1 = makeValidRunReport();
     const baseRep2 = makeValidRunReport();
     const baseVerif = buildDeterminismVerificationReport(
@@ -24494,7 +24823,107 @@ describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single
         },
       });
 
+    let denseElementReads = 0;
     const denseHuge = new Array<string>(200_000).fill('x');
+    for (const probeIdx of ['0', '100000', '199999'] as const) {
+      Object.defineProperty(denseHuge, probeIdx, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          denseElementReads += 1;
+          return 'x';
+        },
+      });
+    }
+
+    const runWithDenseScanGuards = <T>(
+      target: object,
+      fn: () => T,
+    ): {
+      readonly result: T;
+      readonly ownKeyEnumCalls: number;
+      readonly ownIndexPropChecks: number;
+      readonly ownPropCheckCalls: number;
+      readonly elapsedMs: number;
+    } => {
+      const origHasOwnProperty = Object.prototype.hasOwnProperty;
+      const origHasOwn = Object.hasOwn;
+      const origGetOwnPropertyNames = Object.getOwnPropertyNames;
+      const origObjectKeys = Object.keys;
+      const origReflectOwnKeys = Reflect.ownKeys;
+      const origGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
+
+      let ownKeyEnumCalls = 0;
+      let ownIndexPropChecks = 0;
+      let ownPropCheckCalls = 0;
+
+      try {
+        Object.prototype.hasOwnProperty = function trackedHasOwnProperty(
+          this: unknown,
+          prop: PropertyKey,
+        ): boolean {
+          if (this === target) {
+            ownPropCheckCalls += 1;
+            if (prop !== Symbol.toStringTag) {
+              ownIndexPropChecks += 1;
+            }
+          }
+          return origHasOwnProperty.call(this, prop);
+        };
+        Object.hasOwn = function trackedHasOwn(obj: object, prop: PropertyKey): boolean {
+          if (obj === target) {
+            ownPropCheckCalls += 1;
+            if (prop !== Symbol.toStringTag) {
+              ownIndexPropChecks += 1;
+            }
+          }
+          return origHasOwn(obj, prop);
+        };
+        Object.getOwnPropertyNames = function trackedGetOwnPropertyNames(obj: unknown): string[] {
+          if (obj === target) {
+            ownKeyEnumCalls += 1;
+          }
+          return origGetOwnPropertyNames(obj);
+        };
+        Object.keys = function trackedObjectKeys(obj: NonNullable<unknown>): string[] {
+          if (obj === target) {
+            ownKeyEnumCalls += 1;
+          }
+          return origObjectKeys(obj);
+        };
+        Reflect.ownKeys = function trackedReflectOwnKeys(obj: object): (string | symbol)[] {
+          if (obj === target) {
+            ownKeyEnumCalls += 1;
+          }
+          return origReflectOwnKeys(obj);
+        };
+        Object.getOwnPropertyDescriptor = function trackedGetOwnPropertyDescriptor(
+          obj: unknown,
+          prop: PropertyKey,
+        ): PropertyDescriptor | undefined {
+          if (obj === target) {
+            ownPropCheckCalls += 1;
+            if (prop !== Symbol.toStringTag) {
+              ownIndexPropChecks += 1;
+            }
+          }
+          return origGetOwnPropertyDescriptor(obj, prop);
+        };
+
+        const startMs = performance.now();
+        const result = fn();
+        const elapsedMs = performance.now() - startMs;
+        return { result, ownKeyEnumCalls, ownIndexPropChecks, ownPropCheckCalls, elapsedMs };
+      } finally {
+        Object.getOwnPropertyDescriptor = origGetOwnPropertyDescriptor;
+        Reflect.ownKeys = origReflectOwnKeys;
+        Object.keys = origObjectKeys;
+        Object.getOwnPropertyNames = origGetOwnPropertyNames;
+        Object.hasOwn = origHasOwn;
+        Object.prototype.hasOwnProperty = origHasOwnProperty;
+      }
+    };
+
     const arrayCases: readonly [string, () => unknown][] = [
       ['proxy-len-0', () => makeArraySpyProxy([{ source: 'exception', text: 'CRASH' }], 0)],
       ['proxy-len-100k', () => makeArraySpyProxy([], 100_000)],
@@ -24514,13 +24943,37 @@ describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single
             consoleErrors: makeBadArr() as unknown as PlaytestRunReport['consoleErrors'],
           },
         };
-        const t0 = performance.now();
-        const res = finalizeCliDeterminismVerification(tampered);
-        const elapsedMs = performance.now() - t0;
-        expect(res.report.verified, `consoleErrors ${label} must set verified=false`).toBe(false);
-        expect(res.run1Validation.ok, `consoleErrors ${label} must fail run1Validation`).toBe(false);
+        const guarded = runWithDenseScanGuards(denseHuge, () =>
+          finalizeCliDeterminismVerification(tampered),
+        );
+        expect(guarded.result.report.verified, `consoleErrors ${label} must set verified=false`).toBe(
+          false,
+        );
+        expect(
+          guarded.result.run1Validation.ok,
+          `consoleErrors ${label} must fail run1Validation`,
+        ).toBe(false);
         expect(proxyTraps, `consoleErrors ${label} must trigger 0 Proxy traps`).toEqual([]);
-        expect(elapsedMs, `consoleErrors ${label} took ${elapsedMs.toFixed(2)}ms`).toBeLessThan(10);
+        if (label === 'dense-200k') {
+          expect(denseElementReads, 'consoleErrors dense-200k must read 0 array elements').toBe(0);
+          expect(
+            guarded.ownKeyEnumCalls,
+            'consoleErrors dense-200k must reject before own-key enumeration',
+          ).toBe(0);
+          expect(
+            guarded.ownIndexPropChecks,
+            'consoleErrors dense-200k must perform 0 index property checks',
+          ).toBe(0);
+          expect(
+            guarded.ownPropCheckCalls,
+            'consoleErrors dense-200k total own-prop checks must remain O(1)',
+          ).toBeLessThanOrEqual(2);
+          expect(guarded.result.run1Validation.errors.join(' | ')).toContain('exceeds safety limit');
+        }
+        expect(
+          guarded.elapsedMs,
+          `consoleErrors ${label} anti-DoS backstop took ${guarded.elapsedMs.toFixed(2)}ms`,
+        ).toBeLessThan(2000);
       }
 
       // 2. det.run1.gameplay.unrecognizedAshlingKinds
@@ -24538,25 +24991,44 @@ describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single
             },
           },
         };
-        const t0 = performance.now();
-        const res = finalizeCliDeterminismVerification(tampered);
-        const elapsedMs = performance.now() - t0;
+        const guarded = runWithDenseScanGuards(denseHuge, () =>
+          finalizeCliDeterminismVerification(tampered),
+        );
         expect(
-          res.report.verified,
+          guarded.result.report.verified,
           `unrecognizedAshlingKinds ${label} must set verified=false`,
         ).toBe(false);
         expect(
-          res.run1Validation.ok,
+          guarded.result.run1Validation.ok,
           `unrecognizedAshlingKinds ${label} must fail run1Validation`,
         ).toBe(false);
         expect(
           proxyTraps,
           `unrecognizedAshlingKinds ${label} must trigger 0 Proxy traps`,
         ).toEqual([]);
+        if (label === 'dense-200k') {
+          expect(
+            denseElementReads,
+            'unrecognizedAshlingKinds dense-200k must read 0 array elements',
+          ).toBe(0);
+          expect(
+            guarded.ownKeyEnumCalls,
+            'unrecognizedAshlingKinds dense-200k must reject before own-key enumeration',
+          ).toBe(0);
+          expect(
+            guarded.ownIndexPropChecks,
+            'unrecognizedAshlingKinds dense-200k must perform 0 index property checks',
+          ).toBe(0);
+          expect(
+            guarded.ownPropCheckCalls,
+            'unrecognizedAshlingKinds dense-200k total own-prop checks must remain O(1)',
+          ).toBeLessThanOrEqual(2);
+          expect(guarded.result.run1Validation.errors.join(' | ')).toContain('exceeds safety limit');
+        }
         expect(
-          elapsedMs,
-          `unrecognizedAshlingKinds ${label} took ${elapsedMs.toFixed(2)}ms`,
-        ).toBeLessThan(10);
+          guarded.elapsedMs,
+          `unrecognizedAshlingKinds ${label} anti-DoS backstop took ${guarded.elapsedMs.toFixed(2)}ms`,
+        ).toBeLessThan(2000);
       }
 
       // 3. det.run1.gameplay.unrecognizedOfferedCardIds
@@ -24574,25 +25046,44 @@ describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single
             },
           },
         };
-        const t0 = performance.now();
-        const res = finalizeCliDeterminismVerification(tampered);
-        const elapsedMs = performance.now() - t0;
+        const guarded = runWithDenseScanGuards(denseHuge, () =>
+          finalizeCliDeterminismVerification(tampered),
+        );
         expect(
-          res.report.verified,
+          guarded.result.report.verified,
           `unrecognizedOfferedCardIds ${label} must set verified=false`,
         ).toBe(false);
         expect(
-          res.run1Validation.ok,
+          guarded.result.run1Validation.ok,
           `unrecognizedOfferedCardIds ${label} must fail run1Validation`,
         ).toBe(false);
         expect(
           proxyTraps,
           `unrecognizedOfferedCardIds ${label} must trigger 0 Proxy traps`,
         ).toEqual([]);
+        if (label === 'dense-200k') {
+          expect(
+            denseElementReads,
+            'unrecognizedOfferedCardIds dense-200k must read 0 array elements',
+          ).toBe(0);
+          expect(
+            guarded.ownKeyEnumCalls,
+            'unrecognizedOfferedCardIds dense-200k must reject before own-key enumeration',
+          ).toBe(0);
+          expect(
+            guarded.ownIndexPropChecks,
+            'unrecognizedOfferedCardIds dense-200k must perform 0 index property checks',
+          ).toBe(0);
+          expect(
+            guarded.ownPropCheckCalls,
+            'unrecognizedOfferedCardIds dense-200k total own-prop checks must remain O(1)',
+          ).toBeLessThanOrEqual(2);
+          expect(guarded.result.run1Validation.errors.join(' | ')).toContain('exceeds safety limit');
+        }
         expect(
-          elapsedMs,
-          `unrecognizedOfferedCardIds ${label} took ${elapsedMs.toFixed(2)}ms`,
-        ).toBeLessThan(10);
+          guarded.elapsedMs,
+          `unrecognizedOfferedCardIds ${label} anti-DoS backstop took ${guarded.elapsedMs.toFixed(2)}ms`,
+        ).toBeLessThan(2000);
       }
     }
 
@@ -24869,21 +25360,29 @@ describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single
     expect(revokedRes.errors.join(' | ')).toContain('Invalid report object (got object)');
   });
 
-  it('[R115-2 R3 / P2-4] makeSafeForV8HeaderProbePredicate rejects oversized boxed String and RegExp.source inside frozen objects in <5ms while allowing small ones', () => {
+  it('[R115-2 R3 / P2-4] makeSafeForV8HeaderProbePredicate rejects oversized boxed String and RegExp.source inside frozen objects deterministically before V8 serialization while allowing small ones', () => {
     const bigPayload = 'a'.repeat(2_000_000);
     const boxedBigStr = new String(bigPayload);
     const bigRegex = new RegExp(bigPayload);
 
     // Shadow valueOf / source to ensure cached intrinsics are used rather than own properties
+    let shadowedValueOfCalls = 0;
     const shadowedBoxedStr = new String(bigPayload);
     Object.defineProperty(shadowedBoxedStr, 'valueOf', {
-      value: () => '',
+      value: () => {
+        shadowedValueOfCalls += 1;
+        return '';
+      },
       enumerable: false,
       configurable: true,
     });
+    let shadowedSourceCalls = 0;
     const shadowedBigRegex = new RegExp(bigPayload);
     Object.defineProperty(shadowedBigRegex, 'source', {
-      value: '',
+      get: () => {
+        shadowedSourceCalls += 1;
+        return '';
+      },
       enumerable: false,
       configurable: true,
     });
@@ -24893,14 +25392,6 @@ describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single
       s: new String('ok'),
       r: /ok/i,
     });
-    // Warm up JIT & confirm small boxed String / small RegExp are NOT falsely rejected
-    expect(
-      formatComparableHighVarianceWarning({
-        ...makeCleanResult(),
-        spread: frozenSmall,
-      } as unknown as SpreadInput),
-      'small boxed String and RegExp inside frozen object must not false-positive',
-    ).toBeNull();
 
     const oversizedCases: readonly [string, Record<string, unknown>][] = [
       ['frozen-boxed-string-2MB', Object.freeze({ ...cleanP50, s: boxedBigStr })],
@@ -24909,25 +25400,85 @@ describe('[R115-2 R2] Zero-side-effect DefaultSerializer V8 header probe, single
       ['frozen-shadowed-regexp-2MB', Object.freeze({ ...cleanP50, r: shadowedBigRegex })],
     ];
 
-    for (const [label, payload] of oversizedCases) {
-      const t0 = performance.now();
-      const warn = formatComparableHighVarianceWarning({
-        ...makeCleanResult(),
-        spread: payload,
-      } as unknown as SpreadInput);
-      const elapsedMs = performance.now() - t0;
-      expect(warn, `${label} warning must fail closed`).toContain(
-        'invalid sample(s): p50(entry=<invalid>, got [object])',
-      );
-      expect(elapsedMs, `${label} took ${elapsedMs.toFixed(2)}ms (must be <5ms)`).toBeLessThan(5);
-
-      const summary = formatComparableMultiRunSpreadSummary({
-        ...makeCleanResult(),
-        spread: payload,
-      } as unknown as SpreadInput);
-      expect(summary, `${label} summary must fail closed`).toContain(
-        'highVarianceWarning=<invalid>',
-      );
+    // Deterministic serialization guard: verify the live V8 DefaultSerializer.writeValue path is
+    // invoked for small frozen objects (positive control) and strictly bypassed (0 calls) for every
+    // oversized frozen boxed String / RegExp payload.
+    interface V8SerializerPrototypeLike {
+      writeValue: (value: unknown) => boolean;
     }
+    const getBuiltinModule: unknown =
+      typeof process === 'object' && process !== null
+        ? Reflect.get(process, 'getBuiltinModule')
+        : undefined;
+    expect(
+      typeof getBuiltinModule,
+      'Node runtime must expose process.getBuiltinModule for deterministic V8 serializer spy',
+    ).toBe('function');
+    const v8Mod: unknown = (getBuiltinModule as (id: string) => unknown).call(process, 'node:v8');
+    expect(v8Mod !== null && typeof v8Mod === 'object').toBe(true);
+    const serializerCtor: unknown = Reflect.get(v8Mod as object, 'Serializer');
+    expect(typeof serializerCtor).toBe('function');
+    const serializerProto: unknown = Reflect.get(serializerCtor as object, 'prototype');
+    expect(serializerProto !== null && typeof serializerProto === 'object').toBe(true);
+
+    const writeValueSpy = vi.spyOn(
+      serializerProto as V8SerializerPrototypeLike,
+      'writeValue',
+    );
+    try {
+      // Warm up JIT & confirm small boxed String / small RegExp are NOT falsely rejected
+      expect(
+        formatComparableHighVarianceWarning({
+          ...makeCleanResult(),
+          spread: frozenSmall,
+        } as unknown as SpreadInput),
+        'small boxed String and RegExp inside frozen object must not false-positive',
+      ).toBeNull();
+      const smallSerializeCalls = writeValueSpy.mock.calls.filter(
+        ([arg]) => arg === frozenSmall,
+      ).length;
+      expect(
+        smallSerializeCalls,
+        'small frozen object must reach V8 DefaultSerializer.writeValue (proving spy intercepts live probe)',
+      ).toBeGreaterThanOrEqual(1);
+
+      for (const [label, payload] of oversizedCases) {
+        writeValueSpy.mockClear();
+        const t0 = performance.now();
+        const warn = formatComparableHighVarianceWarning({
+          ...makeCleanResult(),
+          spread: payload,
+        } as unknown as SpreadInput);
+        const elapsedMs = performance.now() - t0;
+        expect(warn, `${label} warning must fail closed`).toContain(
+          'invalid sample(s): p50(entry=<invalid>, got [object])',
+        );
+        expect(
+          writeValueSpy.mock.calls.filter(([arg]) => arg === payload).length,
+          `${label} warning must reject before V8 DefaultSerializer.writeValue is invoked`,
+        ).toBe(0);
+        expect(
+          elapsedMs,
+          `${label} anti-DoS backstop took ${elapsedMs.toFixed(2)}ms`,
+        ).toBeLessThan(2000);
+
+        writeValueSpy.mockClear();
+        const summary = formatComparableMultiRunSpreadSummary({
+          ...makeCleanResult(),
+          spread: payload,
+        } as unknown as SpreadInput);
+        expect(summary, `${label} summary must fail closed`).toContain(
+          'highVarianceWarning=<invalid>',
+        );
+        expect(
+          writeValueSpy.mock.calls.filter(([arg]) => arg === payload).length,
+          `${label} summary must reject before V8 DefaultSerializer.writeValue is invoked`,
+        ).toBe(0);
+      }
+    } finally {
+      writeValueSpy.mockRestore();
+    }
+    expect(shadowedValueOfCalls, 'shadowed boxed String.valueOf must never be invoked').toBe(0);
+    expect(shadowedSourceCalls, 'shadowed RegExp.source must never be invoked').toBe(0);
   });
 });
