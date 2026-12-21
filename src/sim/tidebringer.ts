@@ -7,6 +7,7 @@ import type {
   TidebringerSummonDef,
 } from '../data/types.ts';
 import { clampRangedReentryCooldown } from './ashlings.ts';
+import { isExpansionCoolingRefundBlocked } from './cardsExpansion.ts';
 import {
   ASHER_SEPARATION_RATIO,
   BOSS_ENGAGE_Y,
@@ -2205,7 +2206,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     if (rawCool > 0) {
       const currentHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
       const cooledAmount = Math.min(currentHeat, rawCool);
-      if (cooledAmount > 0) {
+      if (cooledAmount > 0 && !isExpansionCoolingRefundBlocked(state, cooledAmount)) {
         state.turret.heat = Math.max(0, currentHeat - cooledAmount);
         syncTurretRedlineZoneAfterVent(state);
         turretHeatCooled = true;
@@ -2664,8 +2665,10 @@ export function stepTidebringerAbilities(
             if (heatFlareVentDeflected) {
               const currentHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
               const ventCool = Math.min(currentHeat, rawVentCool);
-              turret.heat = Math.max(0, currentHeat - ventCool);
-              syncTurretRedlineZoneAfterVent(state);
+              if (ventCool > 0 && !isExpansionCoolingRefundBlocked(state, ventCool)) {
+                turret.heat = Math.max(0, currentHeat - ventCool);
+                syncTurretRedlineZoneAfterVent(state);
+              }
               applyHeatFlareVentBackwashSnare(state.ashers, state.tick);
               let shieldBrokenByBackfire = false;
               let actualShieldDrain = 0;

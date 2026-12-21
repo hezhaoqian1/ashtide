@@ -1977,8 +1977,9 @@ describe('[M5-36] rapid_stream (ashrain) Live Multi-Pierce (piercedCount 1..3+) 
       expect(tris.length, `R60-2 rapid_stream fast-batch rejects radius=${String(badRadius)}`).toBe(0);
     }
 
-    // Valid inclusive boundaries [0, 2048] still render cleanly with 6 finite triangles
-    for (const okRadius of [0, 4.5, 2048] as const) {
+    // Valid inclusive boundaries [0, 2048] still render cleanly with 6 finite triangles,
+    // and [Audit R62 #3 P3] radius=2048 clamps visual tipR to MAX_DELIVERY_VISUAL_RADIUS=128 (parity with drawDeliveryProjectile)
+    for (const okRadius of [0, 4.5, 128, 2048] as const) {
       const tris = renderSceneProjTris(scene, [
         makeSceneRapidProj({
           x: 270,
@@ -1989,15 +1990,45 @@ describe('[M5-36] rapid_stream (ashrain) Live Multi-Pierce (piercedCount 1..3+) 
           vy: -1050,
           radius: okRadius,
           piercedCount: 1,
+          inRedline: true,
+          isCrit: true,
         }),
       ]);
       expect(tris.length, `R60-2 valid boundary radius=${okRadius} emits 6 tris`).toBe(6);
       for (const t of tris) {
         expect(Number.isFinite(t.x0) && Number.isFinite(t.y0)).toBe(true);
       }
+      if (okRadius === 2048) {
+        const minY = Math.min(...tris.flatMap((t) => [t.y0, t.y1, t.y2]));
+        // With clamped safeRadius=128, Redline+Crit tipR = 128*0.9*1.25 = 144 -> headY = 520 - 144*1.1 = 361.6 (never a -2014px beam!)
+        expect(minY, 'R62-3 radius=2048 caps tipR at safeRadius=128 (minY > 340)').toBeGreaterThan(340);
+      }
     }
 
-    // 6B. [Audit R60 #4 P2] drawDeliveryProjectile gates Flash color blends on effFlash > 0 across all 5 deliveries
+    // [Audit R64 #5 P2] Extreme coordinates (|px| > 1e6 or |py| > 1e6) fail closed with 0 triangles (parity with drawDeliveryProjectile)
+    for (const [bx, by] of [
+      [1e308, 520],
+      [2e6, 520],
+      [270, -1e6 - 1],
+    ] as const) {
+      const tris = renderSceneProjTris(scene, [
+        makeSceneRapidProj({
+          x: bx,
+          y: by,
+          prevX: bx,
+          prevY: by,
+          vx: 0,
+          vy: -1050,
+          radius: 5,
+          piercedCount: 2,
+          inRedline: true,
+          isCrit: true,
+        }),
+      ]);
+      expect(tris.length, `R64-5 rapid_stream fast-batch rejects extreme coord (${bx}, ${by})`).toBe(0);
+    }
+
+    // 6B. [Audit R60 #4 + R62 #2 P2] drawDeliveryProjectile gates Flash color blends on effFlash > 0 across ALL 6/6 deliveries (incl. delayed_mortar & unused terminalPeakColor)
     const tvSrc = readFileSync(resolve(process.cwd(), 'src/render/turretVisuals.ts'), 'utf8');
     const fnStart = tvSrc.indexOf('export function drawDeliveryProjectile(');
     expect(fnStart).toBeGreaterThan(-1);
@@ -2007,8 +2038,16 @@ describe('[M5-36] rapid_stream (ashrain) Live Multi-Pierce (piercedCount 1..3+) 
     expect(fnBody).not.toContain('const wakeColor = lerpColorHex(wakeSteadyColor, wakeFlashColor, effFlash);');
     expect(fnBody).not.toContain('const rimColor = lerpColorHex(rimSteady, rimFlash, effFlash);');
     expect(fnBody).not.toContain('const coreColor = lerpColorHex(coreSteady, coreFlash, effFlash);');
-    // Verify breach_scatter glowFlashColor & all 5 delivery Flash branches are strictly gated inside `if (effFlash > 0)`
+    expect(fnBody).not.toContain('const reticleColor = drawForeground\n          ? lerpColorHex(');
+    expect(fnBody).not.toContain('const reticleColor = drawForeground\r\n          ? lerpColorHex(');
+    expect(fnBody).not.toContain('const terminalPeakColor = drawForeground\n          ? lerpColorHex(');
+    expect(fnBody).not.toContain('const terminalPeakColor = drawForeground\r\n          ? lerpColorHex(');
+    // Verify breach_scatter glowFlashColor, delayed_mortar reticleColor/terminalPeakColor & all 6/6 delivery Flash branches are strictly gated on effFlash > 0
     expect(fnBody).toMatch(/if\s*\(\s*effFlash\s*>\s*0\s*\)\s*\{\s*const baseGlowFlash\b/);
+    expect(fnBody).toMatch(/const reticleColor\s*=\s*drawForeground\s*&&\s*effFlash\s*>\s*0\b/);
+    expect(fnBody).toMatch(
+      /const terminalPeakColor\s*=\s*drawForeground\s*&&\s*\(isRedline\s*\|\|\s*critTerminalT\s*>\s*0\)\s*&&\s*effFlash\s*>\s*0\b/,
+    );
     expect((fnBody.match(/if\s*\(\s*effFlash\s*>\s*0\s*\)/g) ?? []).length).toBeGreaterThanOrEqual(6);
   });
 });

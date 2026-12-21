@@ -510,6 +510,90 @@ export const PHASER_SLIM_GET_TARGET = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-get-target.cjs',
 );
+export const PHASER_SLIM_SCALE_CONST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-scale-const.cjs',
+);
+export const PHASER_SLIM_SCALE_INDEX = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-scale-index.cjs',
+);
+export const PHASER_SLIM_TEXTURES_INDEX = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-textures-index.cjs',
+);
+export const PHASER_SLIM_DEFAULT_PLUGINS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-default-plugins.cjs',
+);
+export const PHASER_SLIM_GET_FAST_VALUE = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-fast-value.cjs',
+);
+export const PHASER_SLIM_UUID = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-uuid.cjs',
+);
+export const PHASER_SLIM_IS_SIZE_POWER_OF_TWO = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-is-size-power-of-two.cjs',
+);
+export const PHASER_SLIM_GET_SCREEN_ORIENTATION = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-get-screen-orientation.cjs',
+);
+export const PHASER_SLIM_DEVICE_INPUT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-device-input.cjs',
+);
+export const PHASER_SLIM_MULTI_FRAG = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-multi-frag.cjs',
+);
+export const PHASER_SLIM_MULTI_VERT = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-multi-vert.cjs',
+);
+export const PHASER_SLIM_KEY_CODES = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-key-codes.cjs',
+);
+export const PHASER_SLIM_CONST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-const.cjs',
+);
+export const PHASER_SLIM_PIPELINES_CONST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-pipelines-const.cjs',
+);
+export const PHASER_SLIM_WEBGL_CONST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-webgl-const.cjs',
+);
+export const PHASER_SLIM_GRAPHICS_COMMANDS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-graphics-commands.cjs',
+);
+export const PHASER_SLIM_MATH_CONST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-math-const.cjs',
+);
+export const PHASER_SLIM_INPUT_CONST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-input-const.cjs',
+);
+export const PHASER_SLIM_SCENE_CONST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-scene-const.cjs',
+);
+export const PHASER_SLIM_GEOM_CONST = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-geom-const.cjs',
+);
+export const PHASER_SLIM_DEVICE_INDEX = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-device-index.cjs',
+);
 export { PHASER_SLIM_EVENT_BARRELS, PHASER_SLIM_EVENT_VIRTUAL_PREFIX };
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SRC_MARKER = '/node_modules/phaser/src/';
@@ -868,6 +952,33 @@ export function createPhaserSlimInternalsPlugin(
   const slimVisible = resolveSlimTarget('tools/release/phaser-slim-visible.cjs');
   const slimScrollFactor = resolveSlimTarget('tools/release/phaser-slim-scroll-factor.cjs');
   const slimGetTarget = resolveSlimTarget('tools/release/phaser-slim-get-target.cjs');
+  const slimScaleConst = resolveSlimTarget('tools/release/phaser-slim-scale-const.cjs');
+  const slimScaleIndex = resolveSlimTarget('tools/release/phaser-slim-scale-index.cjs');
+  const slimTexturesIndex = resolveSlimTarget('tools/release/phaser-slim-textures-index.cjs');
+  const slimDefaultPlugins = resolveSlimTarget('tools/release/phaser-slim-default-plugins.cjs');
+  const slimGetFastValue = resolveSlimTarget('tools/release/phaser-slim-get-fast-value.cjs');
+  const slimUuid = resolveSlimTarget('tools/release/phaser-slim-uuid.cjs');
+  const slimIsSizePowerOfTwo = resolveSlimTarget(
+    'tools/release/phaser-slim-is-size-power-of-two.cjs',
+  );
+  const slimGetScreenOrientation = resolveSlimTarget(
+    'tools/release/phaser-slim-get-screen-orientation.cjs',
+  );
+  const slimDeviceInput = resolveSlimTarget('tools/release/phaser-slim-device-input.cjs');
+  const slimMultiFrag = resolveSlimTarget('tools/release/phaser-slim-multi-frag.cjs');
+  const slimMultiVert = resolveSlimTarget('tools/release/phaser-slim-multi-vert.cjs');
+  const slimKeyCodes = resolveSlimTarget('tools/release/phaser-slim-key-codes.cjs');
+  const slimConst = resolveSlimTarget('tools/release/phaser-slim-const.cjs');
+  const slimPipelinesConst = resolveSlimTarget('tools/release/phaser-slim-pipelines-const.cjs');
+  const slimWebGLConst = resolveSlimTarget('tools/release/phaser-slim-webgl-const.cjs');
+  const slimGraphicsCommands = resolveSlimTarget(
+    'tools/release/phaser-slim-graphics-commands.cjs',
+  );
+  const slimMathConst = resolveSlimTarget('tools/release/phaser-slim-math-const.cjs');
+  const slimInputConst = resolveSlimTarget('tools/release/phaser-slim-input-const.cjs');
+  const slimSceneConst = resolveSlimTarget('tools/release/phaser-slim-scene-const.cjs');
+  const slimGeomConst = resolveSlimTarget('tools/release/phaser-slim-geom-const.cjs');
+  const slimDeviceIndex = resolveSlimTarget('tools/release/phaser-slim-device-index.cjs');
 
   const slimTargetMap = new Map<string, string>([
     ['renderer/webgl/PipelineManager.js', slimPipelineManager],
@@ -997,6 +1108,27 @@ export function createPhaserSlimInternalsPlugin(
     ['gameobjects/components/Visible.js', slimVisible],
     ['gameobjects/components/ScrollFactor.js', slimScrollFactor],
     ['dom/GetTarget.js', slimGetTarget],
+    ['scale/const/index.js', slimScaleConst],
+    ['scale/index.js', slimScaleIndex],
+    ['textures/index.js', slimTexturesIndex],
+    ['plugins/DefaultPlugins.js', slimDefaultPlugins],
+    ['utils/object/GetFastValue.js', slimGetFastValue],
+    ['utils/string/UUID.js', slimUuid],
+    ['math/pow2/IsSizePowerOfTwo.js', slimIsSizePowerOfTwo],
+    ['dom/GetScreenOrientation.js', slimGetScreenOrientation],
+    ['device/Input.js', slimDeviceInput],
+    ['renderer/webgl/shaders/Multi-frag.js', slimMultiFrag],
+    ['renderer/webgl/shaders/Multi-vert.js', slimMultiVert],
+    ['input/keyboard/keys/KeyCodes.js', slimKeyCodes],
+    ['const.js', slimConst],
+    ['renderer/webgl/pipelines/const.js', slimPipelinesConst],
+    ['renderer/webgl/const.js', slimWebGLConst],
+    ['gameobjects/graphics/Commands.js', slimGraphicsCommands],
+    ['math/const.js', slimMathConst],
+    ['input/const.js', slimInputConst],
+    ['scene/const.js', slimSceneConst],
+    ['geom/const.js', slimGeomConst],
+    ['device/index.js', slimDeviceIndex],
     ...Object.keys(PHASER_SLIM_EVENT_BARRELS).map(
       (subpath): [string, string] => [subpath, `${PHASER_SLIM_EVENT_VIRTUAL_PREFIX}${subpath}`],
     ),

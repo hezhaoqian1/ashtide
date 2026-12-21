@@ -120,6 +120,10 @@ const MORTAR_BLAST_RADIUS_PX = 60;
 const MORTAR_TARGET_MARGIN_PX = MORTAR_BLAST_RADIUS_PX + 4;
 const MORTAR_BURN_DURATION_MS = 2400;
 const MORTAR_BURN_TICK_INTERVAL_MS = 250;
+const MORTAR_MAX_BURN_TICKS_PER_STEP = 4;
+const MAX_BURN_TICK_ACCUM_MS = MORTAR_BURN_TICK_INTERVAL_MS * MORTAR_MAX_BURN_TICKS_PER_STEP;
+const MAX_SHOWCASE_ELAPSED_MS = 1e12;
+const MAX_SHOWCASE_FIRE_COOLDOWN_MS = 60_000;
 const BLADE_HOVER_DURATION_MS = 450;
 const BLADE_FLANK_ARC_PX = 58;
 const BLADE_RETURN_Y = SHOWCASE_TURRET_Y - 18;
@@ -494,6 +498,13 @@ function sanitizeShowcaseCooldownMs(cd: number): number {
   return cd === 0 ? 0 : cd;
 }
 
+function sanitizeShowcaseScalarTimerMs(value: number, maxMs: number): number {
+  if (!Number.isFinite(value) || value < 0 || value > maxMs) {
+    return 0;
+  }
+  return value === 0 ? 0 : value;
+}
+
 function decayShowcaseCooldownMs(cd: number, clampedDtMs: number): number {
   const safeCd = sanitizeShowcaseCooldownMs(cd);
   return safeCd > 0 ? Math.max(0, safeCd - clampedDtMs) : 0;
@@ -808,7 +819,7 @@ function writeProjectileSnapshot(dst: MutableDeliveryProjectileSnapshot, p: Show
 
 function writeBurnZoneSnapshot(dst: MutableView<BurnZoneSnapshot>, z: ShowcaseBurnZone): void {
   dst.x = z.x; dst.y = z.y; dst.radius = z.radius;
-  dst.remainingTicks = Math.max(0, z.remainingMs * 0.001 * BURN_TICKS_PER_SEC);
+  dst.remainingTicks = finiteNonNeg(z.remainingMs) * 0.001 * BURN_TICKS_PER_SEC;
   dst.maxTicks = z.maxTicks;
 }
 
@@ -1252,6 +1263,22 @@ export class TurretShowcaseController {
     this.decayControllerBrightCooldowns(Math.min(MAX_STEP_DT_MS, safeDtMs));
   }
 
+  private sanitizeShowcaseTimers(): void {
+    this.elapsedMs = sanitizeShowcaseScalarTimerMs(this.elapsedMs, MAX_SHOWCASE_ELAPSED_MS);
+    this.fireCooldownMs = sanitizeShowcaseScalarTimerMs(
+      this.fireCooldownMs,
+      MAX_SHOWCASE_FIRE_COOLDOWN_MS,
+    );
+    this.manualAimRemainingMs = sanitizeShowcaseScalarTimerMs(
+      this.manualAimRemainingMs,
+      SHOWCASE_MANUAL_AIM_HOLD_MS,
+    );
+    this.burnTickAccumMs = sanitizeShowcaseScalarTimerMs(
+      this.burnTickAccumMs,
+      MAX_BURN_TICK_ACCUM_MS,
+    );
+  }
+
   public stepInto(dtMs: number, outCues: ShowcaseAudioCue[]): readonly ShowcaseAudioCue[] {
     outCues.length = 0;
     this.fireCueCursor = this.hitCueCursor = this.mortarCueCursor = this.bladeCueCursor = 0;
@@ -1261,6 +1288,7 @@ export class TurretShowcaseController {
     const safeDtMs = sanitizeCooldownDtMs(dtMs);
     if (safeDtMs <= 0) {
       this.sanitizeShowcaseBrightClock();
+      this.sanitizeShowcaseTimers();
       return outCues;
     }
     if (!this.openState || this.turretDef === null) {
@@ -1271,7 +1299,9 @@ export class TurretShowcaseController {
     const clampedDtMs = Math.min(MAX_STEP_DT_MS, safeDtMs);
     const dtSec = clampedDtMs * 0.001;
     const def = this.turretDef;
-    this.elapsedMs += clampedDtMs;
+    this.sanitizeShowcaseTimers();
+    const nextElapsedMs = this.elapsedMs + clampedDtMs;
+    this.elapsedMs = nextElapsedMs > MAX_SHOWCASE_ELAPSED_MS ? 0 : nextElapsedMs;
 
     this.recoilPx = Math.max(0, this.recoilPx - this.recoilPx * Math.min(1, dtSec * 14) - dtSec * 12);
     this.muzzleFlashAlpha = Math.max(0, this.muzzleFlashAlpha - dtSec * 11);
@@ -1294,6 +1324,10 @@ export class TurretShowcaseController {
     }
     this.stepAim(def, clampedDtMs, dtSec);
 
+    this.fireCooldownMs = sanitizeShowcaseScalarTimerMs(
+      this.fireCooldownMs,
+      MAX_SHOWCASE_FIRE_COOLDOWN_MS,
+    );
     if (this.venting) {
       this.fireCooldownMs = Math.max(0, this.fireCooldownMs - clampedDtMs);
     } else {
@@ -1336,7 +1370,8 @@ export class TurretShowcaseController {
 
     out.open = true; out.mode = this.mode; out.turretDef = this.turretDef;
     out.aimAngle = this.aimAngle; out.recoilPx = this.recoilPx; out.heatRatio = this.heatRatio;
-    out.muzzleFlashAlpha = this.muzzleFlashAlpha; out.elapsedMs = this.elapsedMs;
+    out.muzzleFlashAlpha = this.muzzleFlashAlpha;
+    out.elapsedMs = sanitizeShowcaseScalarTimerMs(this.elapsedMs, MAX_SHOWCASE_ELAPSED_MS);
     syncViewList(this.dummies, out.dummies, pools.dummies, createDummySlot, writeDummyView);
     syncViewList(this.projectiles, out.projectiles, pools.projectiles, createProjectileSlot, writeProjectileSnapshot);
     syncViewList(this.burnZones, out.burnZones, pools.burnZones, createBurnZoneSlot, writeBurnZoneSnapshot);
@@ -1353,7 +1388,8 @@ export class TurretShowcaseController {
     return {
       open: true, mode: this.mode, turretDef: this.turretDef,
       aimAngle: this.aimAngle, recoilPx: this.recoilPx, heatRatio: this.heatRatio,
-      muzzleFlashAlpha: this.muzzleFlashAlpha, elapsedMs: this.elapsedMs,
+      muzzleFlashAlpha: this.muzzleFlashAlpha,
+      elapsedMs: sanitizeShowcaseScalarTimerMs(this.elapsedMs, MAX_SHOWCASE_ELAPSED_MS),
       dummies: mapViewList(this.dummies, createDummySlot, writeDummyView),
       projectiles: mapViewList(this.projectiles, createProjectileSlot, writeProjectileSnapshot),
       burnZones: mapViewList(this.burnZones, createBurnZoneSlot, writeBurnZoneSnapshot),
@@ -1365,6 +1401,10 @@ export class TurretShowcaseController {
   }
 
   private stepAim(def: TurretDef, dtMs: number, dtSec: number): void {
+    this.manualAimRemainingMs = sanitizeShowcaseScalarTimerMs(
+      this.manualAimRemainingMs,
+      SHOWCASE_MANUAL_AIM_HOLD_MS,
+    );
     if (this.manualAimRemainingMs > 0) {
       this.manualAimRemainingMs = Math.max(0, this.manualAimRemainingMs - dtMs);
       this.aimAngle = this.manualAimAngle;
@@ -1912,16 +1952,32 @@ export class TurretShowcaseController {
     let write = 0;
     for (let i = 0; i < this.burnZones.length; i += 1) {
       const zone = this.burnZones[i]!;
+      if (!Number.isFinite(zone.remainingMs) || zone.remainingMs <= 0) {
+        this.burnZoneFreePool.push(zone);
+        continue;
+      }
       zone.remainingMs -= dtMs;
-      if (zone.remainingMs > 0) this.burnZones[write++] = zone;
+      if (Number.isFinite(zone.remainingMs) && zone.remainingMs > 0) this.burnZones[write++] = zone;
       else this.burnZoneFreePool.push(zone);
     }
     this.burnZones.length = write;
     if (write === 0) { this.burnTickAccumMs = 0; return; }
 
+    this.burnTickAccumMs = sanitizeShowcaseScalarTimerMs(
+      this.burnTickAccumMs,
+      MAX_BURN_TICK_ACCUM_MS,
+    );
     this.burnTickAccumMs += dtMs;
-    while (this.burnTickAccumMs >= MORTAR_BURN_TICK_INTERVAL_MS) {
+    if (!Number.isFinite(this.burnTickAccumMs) || this.burnTickAccumMs < 0) {
+      this.burnTickAccumMs = 0;
+    }
+    let burnTicks = 0;
+    while (
+      this.burnTickAccumMs >= MORTAR_BURN_TICK_INTERVAL_MS &&
+      burnTicks < MORTAR_MAX_BURN_TICKS_PER_STEP
+    ) {
       this.burnTickAccumMs -= MORTAR_BURN_TICK_INTERVAL_MS;
+      burnTicks += 1;
       const tickSec = MORTAR_BURN_TICK_INTERVAL_MS * 0.001;
       for (let dIdx = 0; dIdx < this.dummies.length; dIdx += 1) {
         const dummy = this.dummies[dIdx]!;
@@ -1932,7 +1988,13 @@ export class TurretShowcaseController {
           const dx = dummy.x - z.x;
           const dy = dummy.y - z.y;
           const reach = z.radius + dummy.radius;
-          if (dx * dx + dy * dy <= reach * reach && z.burnDps > bestBurnDps) bestBurnDps = z.burnDps;
+          if (
+            dx * dx + dy * dy <= reach * reach &&
+            Number.isFinite(z.burnDps) &&
+            z.burnDps > bestBurnDps
+          ) {
+            bestBurnDps = z.burnDps;
+          }
         }
         if (bestBurnDps > 0) {
           this.applyHitToDummy(
@@ -1941,6 +2003,12 @@ export class TurretShowcaseController {
           );
         }
       }
+    }
+    if (
+      !Number.isFinite(this.burnTickAccumMs) ||
+      this.burnTickAccumMs >= MORTAR_BURN_TICK_INTERVAL_MS
+    ) {
+      this.burnTickAccumMs = 0;
     }
   }
 

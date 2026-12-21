@@ -1123,6 +1123,327 @@ describe('Slim Core.Game, Core.CreateRenderer & GameObjects.MeasureText parity, 
       expect(hSlim.winListeners.get('load')?.length ?? 0).toBe(0);
     });
 
+    it('[R230-1 & R230-2 P1] cleans up VisibilityHandler if runDestroy finishes inside window.focus() after throwing DESTROY, and halts boot() after scale.preBoot/CreateRenderer/addToDOM', () => {
+      // [R230-1] Synchronous destroy()+step(0,0) inside window.focus() with an earlier throwing Events.DESTROY listener (isolated by browser focus)
+      const docListeners = new Map<string, Array<{ fn: (...args: unknown[]) => void; capture: boolean }>>();
+      const mockDocument: Record<string, unknown> = {
+        readyState: 'complete',
+        hidden: false,
+        body: createMockElement('body'),
+        getElementById: () => null,
+        addEventListener(type: string, fn: (...args: unknown[]) => void, capture = false) {
+          const list = docListeners.get(type) ?? [];
+          list.push({ fn, capture: Boolean(capture) });
+          docListeners.set(type, list);
+        },
+        removeEventListener(type: string, fn: (...args: unknown[]) => void, capture = false) {
+          const list = docListeners.get(type);
+          if (!list) return;
+          const kept = list.filter((e) => e.fn !== fn || e.capture !== Boolean(capture));
+          if (kept.length === 0) docListeners.delete(type);
+          else docListeners.set(type, kept);
+        },
+      };
+      let gameRef: GameInstanceLike | null = null;
+      const mockWindow: Record<string, unknown> = {
+        onblur: null,
+        onfocus: null,
+        focus: () => {
+          try {
+            gameRef?.destroy(true, false);
+            gameRef?.step(0, 0);
+          } catch {
+            // Browsers isolate exceptions thrown by focus listeners from window.focus()
+          }
+        },
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      };
+      const realSlimVisibility = loadCjsModule(
+        resolve(CONFIG_ROOT, 'tools/release/phaser-slim-visibility-handler.cjs'),
+        {
+          globals: { document: mockDocument, window: mockWindow },
+          overrides: { 'phaser/src/core/events/index.js': CORE_EVENTS },
+        },
+      );
+      const canvasPool1 = createMockCanvasPool();
+      function StubConfig1(this: Record<string, unknown>) {
+        this.parent = undefined;
+        this.domCreateContainer = false;
+        this.sceneConfig = [];
+        this.fps = {};
+        this.autoFocus = true;
+        this.renderType = PHASER_CONST.HEADLESS;
+        this.preBoot = () => undefined;
+        this.postBoot = (g: GameInstanceLike) => {
+          gameRef = g;
+          g.events.once(CORE_EVENTS.DESTROY, () => {
+            throw new Error('r230-1-earlier-destroy-boom');
+          });
+        };
+      }
+      function StubMgr(this: Record<string, unknown>, game: unknown) {
+        this.game = game;
+      }
+      function StubTexMgr(this: Record<string, unknown>, game: GameInstanceLike) {
+        const em = new MiniEmitter();
+        this.on = em.on.bind(em);
+        this.once = em.once.bind(em);
+        this.off = em.off.bind(em);
+        this.emit = em.emit.bind(em);
+        this.game = game;
+        game.events.once(CORE_EVENTS.BOOT, () => em.emit(TEXTURE_EVENTS.READY));
+      }
+      function StubLoop(this: Record<string, unknown>) {
+        this.start = () => undefined;
+        this.destroy = () => undefined;
+      }
+      function StubScale(this: Record<string, unknown>, game: unknown) {
+        this.game = game;
+        this.preBoot = () => undefined;
+        this.destroy = () => {
+          this.game = null;
+        };
+      }
+      function StubScene(this: Record<string, unknown>) {
+        this.destroy = () => undefined;
+      }
+      const SlimGame1 = loadCjsModule(PHASER_SLIM_GAME, {
+        globals: { document: mockDocument, window: mockWindow },
+        overrides: {
+          'eventemitter3': MiniEmitter,
+          'phaser/src/events/EventEmitter.js': MiniEmitter,
+          'phaser/src/animations/AnimationManager.js': StubMgr,
+          'phaser/src/cache/CacheManager.js': StubMgr,
+          'phaser/src/display/canvas/CanvasPool.js': canvasPool1,
+          'phaser/src/core/Config.js': StubConfig1,
+          'phaser/src/core/CreateRenderer.js': () => undefined,
+          'phaser/src/data/DataManager.js': StubMgr,
+          'phaser/src/device/index.js': { os: { cordova: false } },
+          'phaser/src/input/InputManager.js': StubMgr,
+          'phaser/src/plugins/PluginCache.js': { hasCore: () => true },
+          'phaser/src/plugins/PluginManager.js': StubMgr,
+          'phaser/src/scale/ScaleManager.js': StubScale,
+          'phaser/src/scene/SceneManager.js': StubScene,
+          'phaser/src/textures/TextureManager.js': StubTexMgr,
+          'phaser/src/core/TimeStep.js': StubLoop,
+          'phaser/src/core/VisibilityHandler.js': realSlimVisibility,
+        },
+      }) as new (cfg?: Record<string, unknown>) => GameInstanceLike & Record<string, unknown>;
+
+      const g1 = new SlimGame1({});
+      expect(g1._d).toBe(2);
+      expect(g1._v).toBeNull();
+      expect(docListeners.get('visibilitychange')?.length ?? 0).toBe(0);
+      expect(mockWindow.onblur).toBeNull();
+      expect(mockWindow.onfocus).toBeNull();
+
+      // [R230-2a] Synchronous destroy()+runDestroy() inside scale.preBoot() must abort boot() before CreateRenderer/addToDOM/textures.once
+      let rendererCreated2a = 0;
+      let texReadyListeners2a = 0;
+      const body2a = createMockElement('body');
+      const SlimGame2a = loadCjsModule(PHASER_SLIM_GAME, {
+        globals: {
+          document: { readyState: 'complete', body: body2a, getElementById: () => null },
+          window: {},
+        },
+        overrides: {
+          'eventemitter3': MiniEmitter,
+          'phaser/src/events/EventEmitter.js': MiniEmitter,
+          'phaser/src/animations/AnimationManager.js': StubMgr,
+          'phaser/src/cache/CacheManager.js': StubMgr,
+          'phaser/src/display/canvas/CanvasPool.js': createMockCanvasPool(),
+          'phaser/src/core/Config.js': StubConfig1,
+          'phaser/src/core/CreateRenderer.js': (g: GameInstanceLike) => {
+            rendererCreated2a += 1;
+            g.canvas = createMockElement('leaked-canvas');
+          },
+          'phaser/src/data/DataManager.js': StubMgr,
+          'phaser/src/device/index.js': { os: { cordova: false } },
+          'phaser/src/input/InputManager.js': StubMgr,
+          'phaser/src/plugins/PluginCache.js': { hasCore: () => true },
+          'phaser/src/plugins/PluginManager.js': StubMgr,
+          'phaser/src/scale/ScaleManager.js': function ScaleDestroyInPreBoot(
+            this: Record<string, unknown>,
+            g: GameInstanceLike,
+          ) {
+            this.game = g;
+            this.preBoot = () => {
+              g.destroy(true, false);
+              g.runDestroy();
+            };
+            this.destroy = () => {
+              this.game = null;
+            };
+          },
+          'phaser/src/scene/SceneManager.js': StubScene,
+          'phaser/src/textures/TextureManager.js': function TexSpy(
+            this: Record<string, unknown>,
+            g: GameInstanceLike,
+          ) {
+            this.game = g;
+            this.once = () => {
+              texReadyListeners2a += 1;
+            };
+            this.off = () => undefined;
+          },
+          'phaser/src/core/TimeStep.js': StubLoop,
+          'phaser/src/core/VisibilityHandler.js': () => undefined,
+        },
+      }) as new (cfg?: Record<string, unknown>) => GameInstanceLike & Record<string, unknown>;
+
+      const g2a = new SlimGame2a({});
+      expect(g2a._d).toBe(2);
+      expect(rendererCreated2a).toBe(0);
+      expect(body2a.children).toHaveLength(0);
+      expect(texReadyListeners2a).toBe(0);
+
+      // [R230-2b] Synchronous runDestroy() inside CreateRenderer BEFORE game.renderer is assigned must destroy the newly attached renderer & release CanvasPool
+      let rendererDestroyed2b = 0;
+      const pool2b = createMockCanvasPool();
+      const body2b = createMockElement('body');
+      const SlimGame2b = loadCjsModule(PHASER_SLIM_GAME, {
+        globals: {
+          document: { readyState: 'complete', body: body2b, getElementById: () => null },
+          window: {},
+        },
+        overrides: {
+          'eventemitter3': MiniEmitter,
+          'phaser/src/events/EventEmitter.js': MiniEmitter,
+          'phaser/src/animations/AnimationManager.js': StubMgr,
+          'phaser/src/cache/CacheManager.js': StubMgr,
+          'phaser/src/display/canvas/CanvasPool.js': pool2b,
+          'phaser/src/core/Config.js': StubConfig1,
+          'phaser/src/core/CreateRenderer.js': (g: GameInstanceLike) => {
+            g.destroy(true, false);
+            g.runDestroy();
+            g.canvas = pool2b.create(g, 100, 100, PHASER_CONST.WEBGL);
+            g.renderer = {
+              destroy() {
+                rendererDestroyed2b += 1;
+              },
+            };
+          },
+          'phaser/src/data/DataManager.js': StubMgr,
+          'phaser/src/device/index.js': { os: { cordova: false } },
+          'phaser/src/input/InputManager.js': StubMgr,
+          'phaser/src/plugins/PluginCache.js': { hasCore: () => true },
+          'phaser/src/plugins/PluginManager.js': StubMgr,
+          'phaser/src/scale/ScaleManager.js': StubScale,
+          'phaser/src/scene/SceneManager.js': StubScene,
+          'phaser/src/textures/TextureManager.js': function TexSpy2b(
+            this: Record<string, unknown>,
+            g: GameInstanceLike,
+          ) {
+            this.game = g;
+            this.once = () => {
+              throw new Error('textures.once must not be called after CreateRenderer destroy');
+            };
+            this.off = () => undefined;
+          },
+          'phaser/src/core/TimeStep.js': StubLoop,
+          'phaser/src/core/VisibilityHandler.js': () => undefined,
+        },
+      }) as new (cfg?: Record<string, unknown>) => GameInstanceLike & Record<string, unknown>;
+
+      const g2b = new SlimGame2b({});
+      expect(g2b._d).toBe(2);
+      expect(rendererDestroyed2b).toBe(1);
+      expect(pool2b.total()).toBe(0);
+      expect(body2b.children).toHaveLength(0);
+    });
+
+    it('[R232-2 P1] Game.runDestroy() destroys real slim DataManager game.registry so parent and separate EventEmitter listeners do not leak', () => {
+      const SlimDataManager = loadCjsModule(
+        resolve(CONFIG_ROOT, 'tools/release/phaser-slim-data-manager.cjs'),
+        {
+          overrides: {
+            'phaser/src/utils/Class.js': loadCjsModule(
+              resolve(CONFIG_ROOT, 'node_modules/phaser/src/utils/Class.js'),
+            ),
+            'phaser/src/data/events/index.js': {
+              CHANGE_DATA: 'changedata',
+              CHANGE_DATA_KEY: 'changedata-',
+              REMOVE_DATA: 'removedata',
+              SET_DATA: 'setdata',
+            },
+          },
+        },
+      );
+      const StubMgr = function (this: Record<string, unknown>, g: unknown) {
+        this.game = g;
+        this.destroyed = 0;
+        this.destroy = () => {
+          this.destroyed = (this.destroyed as number) + 1;
+        };
+      };
+      let loopDestroyed = 0;
+      const StubLoop = function (this: Record<string, unknown>, g: unknown) {
+        this.game = g;
+        this.start = () => undefined;
+        this.destroy = () => {
+          loopDestroyed += 1;
+        };
+      };
+      const StubConfig = function (this: Record<string, unknown>) {
+        this.sceneConfig = null;
+        this.fps = {};
+        this.parent = null;
+        this.domCreateContainer = false;
+        this.preBoot = () => undefined;
+        this.postBoot = () => undefined;
+      };
+      const SlimGameReg = loadCjsModule(PHASER_SLIM_GAME, {
+        globals: {
+          document: { readyState: 'loading', addEventListener: () => undefined, removeEventListener: () => undefined },
+          window: { addEventListener: () => undefined, removeEventListener: () => undefined },
+        },
+        overrides: {
+          'eventemitter3': MiniEmitter,
+          'phaser/src/events/EventEmitter.js': MiniEmitter,
+          'phaser/src/animations/AnimationManager.js': StubMgr,
+          'phaser/src/cache/CacheManager.js': StubMgr,
+          'phaser/src/display/canvas/CanvasPool.js': createMockCanvasPool(),
+          'phaser/src/core/Config.js': StubConfig,
+          'phaser/src/core/CreateRenderer.js': () => undefined,
+          'phaser/src/data/DataManager.js': SlimDataManager,
+          'phaser/src/device/index.js': { os: { cordova: false } },
+          'phaser/src/input/InputManager.js': StubMgr,
+          'phaser/src/plugins/PluginCache.js': { hasCore: () => true },
+          'phaser/src/plugins/PluginManager.js': StubMgr,
+          'phaser/src/scale/ScaleManager.js': StubMgr,
+          'phaser/src/scene/SceneManager.js': StubMgr,
+          'phaser/src/textures/TextureManager.js': StubMgr,
+          'phaser/src/core/TimeStep.js': StubLoop,
+          'phaser/src/core/VisibilityHandler.js': () => undefined,
+        },
+      }) as new (cfg?: Record<string, unknown>) => GameInstanceLike & Record<string, unknown>;
+
+      const g = new SlimGameReg({});
+      const reg = g.registry as {
+        parent: unknown;
+        events: InstanceType<typeof MiniEmitter> | null;
+        destroy: () => void;
+      };
+      const regEvents = reg.events!;
+      expect(reg.parent).toBe(g);
+      expect(regEvents.listenerCount('destroy')).toBe(1);
+
+      g.runDestroy();
+      expect(reg.parent).toBeNull();
+      expect(reg.events).toBeNull();
+      expect(regEvents.listenerCount('destroy')).toBe(0);
+      expect(loopDestroyed).toBe(1);
+
+      // Throwing registry.destroy must still complete loop teardown and rethrow
+      const gFail = new SlimGameReg({});
+      (gFail.registry as { destroy: () => void }).destroy = () => {
+        throw new Error('registry-destroy-boom');
+      };
+      expect(() => gFail.runDestroy()).toThrow('registry-destroy-boom');
+      expect(loopDestroyed).toBe(2);
+    });
+
     it('proves slim runDestroy is idempotent & re-entrancy safe, aborts pre-boot & in-boot destroy cleanly, and guards all post-destroy calls', () => {
       // A. Repeat & re-entrant runDestroy (stock crashes on repeat loop.destroy)
       const hStock = createGameHarness(false, { autoTexturesReadyOnBoot: true });

@@ -457,6 +457,13 @@ export class KillClusterer {
       return this.outputView;
     }
 
+    if (
+      !Number.isFinite(this.pendingElapsedMs) ||
+      this.pendingElapsedMs < 0 ||
+      this.pendingElapsedMs === 0
+    ) {
+      this.pendingElapsedMs = 0;
+    }
     const dt = sanitizeDtMs(dtMs);
     this.pendingElapsedMs += dt;
 

@@ -513,7 +513,7 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
     expect(bDmgEmp / bDmgBase).toBeCloseTo(expectedRatio, 3);
   });
 
-  it('enforces strict anti-macro gates: full-HP idle, exhausted maxRepairPerTide, unengaged tide, overheated idle, and short hold (<holdDelaySec) NEVER arm or grant empower; #51 slag_plate_converter barrier conversion counts as real repair', () => {
+  it('enforces strict anti-macro gates: full-HP idle, exhausted maxRepairPerTide, unengaged tide, overheated idle, short hold (<holdDelaySec), and #51 slag_plate_converter barrier conversion [R90-3] NEVER arm or grant empower', () => {
     const empowerCard = makeFieldRepairCard('test-fr-antimacro', {
       holdDelaySec: 0.5,
       repairPerSec: 6.8,
@@ -642,7 +642,8 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
     expect(sOvClear.cardMods.fieldRepairRepairedDuringCurrentHold).toBeUndefined();
     expect(sOvClear.cardMods.fieldRepairPostHoldEmpowerTicksLeft).toBeGreaterThan(0);
 
-    // 6. #51 slag_plate_converter converts field repair into barrier (consumedRaw > 0) -> DOES arm empower!
+    // 6. [R90-3] #51 slag_plate_converter converts field repair into barrier (actual hull HP restored === 0)
+    //    -> barrier forging stays intact while #14 post-hold empower NEVER arms!
     const sSlag = createArenaState(
       9916,
       'ashrain',
@@ -656,7 +657,7 @@ describe('Core Slice AO — #14 hold_fire_field_repair optional post-hold empowe
     const barBefore = sSlag.cardMods.ventBarrierHp;
     holdFireForTicks(sSlag, 45);
     expect(sSlag.cardMods.ventBarrierHp).toBeGreaterThan(barBefore);
-    expect(sSlag.cardMods.fieldRepairRepairedDuringCurrentHold).toBe(true);
+    expect(sSlag.cardMods.fieldRepairRepairedDuringCurrentHold).toBeUndefined();
 
     // 7. Unengaged tide (hasFiredInTide=false && breachedInTide=0) NEVER heals and NEVER arms empower
     const sUnengaged = createArenaState(

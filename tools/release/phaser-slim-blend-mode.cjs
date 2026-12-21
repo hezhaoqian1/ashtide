@@ -10,7 +10,7 @@
 
 'use strict';
 
-var BlendModes = require('phaser/src/renderer/BlendModes.js');
+var BlendModes = require('phaser/src/const.js').BlendModes;
 
 module.exports = {
 

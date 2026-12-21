@@ -172,7 +172,7 @@ proto.destroy = function ()
 
     this.webGLProgram = this.gl = null;
 
-    if (program && gl && !isLost(gl) && gl.deleteProgram)
+    if (program && gl && !isLost(gl) && (!gl.isProgram || gl.isProgram(program)) && gl.deleteProgram)
     {
         gl.deleteProgram(program);
     }

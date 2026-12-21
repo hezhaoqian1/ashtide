@@ -32,7 +32,7 @@ var ScenePlugin = new Class({
         s.transitionProgress = s._elapsed = s._duration = 0;
         s._target = null;
         s._onUpdate = s._onUpdateScope = undefined;
-        s._willSleep = s._willRemove = s._destroying = s._destroyed = false;
+        s._willSleep = s._willRemove = s._booted = s._started = s._destroying = s._destroyed = false;
 
         scene.sys.events.once(Events.BOOT, s.boot, s);
         scene.sys.events.on(Events.START, s.pluginStart, s);
@@ -40,15 +40,16 @@ var ScenePlugin = new Class({
 
     boot ()
     {
-        if (!this._destroyed && !this._destroying && this.systems && this.systems.events)
+        if (!this._destroyed && !this._destroying && !this._booted && this.systems && this.systems.events)
         {
             this.systems.events.once(Events.DESTROY, this.destroy, this);
+            this._booted = true;
         }
     },
 
     pluginStart ()
     {
-        if (this._destroyed || this._destroying)
+        if (this._destroyed || this._destroying || this._started)
         {
             return;
         }
@@ -58,6 +59,7 @@ var ScenePlugin = new Class({
         if (this.systems && this.systems.events)
         {
             this.systems.events.once(Events.SHUTDOWN, this.shutdown, this);
+            this._started = true;
         }
     },
 
@@ -78,6 +80,7 @@ var ScenePlugin = new Class({
 
     shutdown ()
     {
+        this._started = false;
         var ev = this.systems && this.systems.events;
 
         if (ev)
@@ -119,6 +122,7 @@ var ScenePlugin = new Class({
         }
         finally
         {
+            s._booted = s._started = false;
             s._destroyed = true;
             s._destroying = false;
             s.scene = s.systems = s.settings = s.manager = null;

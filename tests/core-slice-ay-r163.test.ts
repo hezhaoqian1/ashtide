@@ -838,17 +838,13 @@ describe('Core Slice AY — R163-4 [P2]: #22 Redline Governor cooling lock on #3
       4,
     );
 
-    // 4. Combined #02 + #22 + #48 right above Redline: #02 runs first and drops heat below Redline,
-    //    yet #48 MUST inspect preKillHeat (>= redlineMinRatio) and NOT piggyback-vent on the same kill!
+    // 4. [R90-2] Combined #02 + #22 + #48 right above Redline: BOTH #02 and #48 are blocked by #22 Redline lock!
     const edgeStartRatio = redlineMin + 0.01;
     const comboWith48 = runSpitterKill(true, edgeStartRatio, true);
     expect(comboWith48.spitter.hp).toBeLessThanOrEqual(0);
     expect(comboWith48.arcs.length).toBe(1);
-    // Heat drop MUST equal ONLY #02's killHeatRefund (not #02 + #48!)
-    expect(comboWith48.startHeat - comboWith48.state.turret.heat).toBeCloseTo(
-      KILL_VENT_02_EFF.heatRefund,
-      4,
-    );
+    expect(KILL_VENT_02_EFF.heatRefund).toBeGreaterThan(0);
+    expect(comboWith48.startHeat - comboWith48.state.turret.heat).toBeCloseTo(0, 4);
   });
 });
 

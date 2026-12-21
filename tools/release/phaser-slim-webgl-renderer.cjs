@@ -201,7 +201,7 @@ function deleteTemporaryTextures (renderer, g)
 
     for (var tex of textures)
     {
-        if (!tex) { continue; }
+        if (!tex || (typeof gl.isTexture === 'function' && !gl.isTexture(tex))) { continue; }
         if (g) { g.run(gl.deleteTexture, gl, tex); }
         else { try { gl.deleteTexture(tex); } catch (_err) {} }
     }
@@ -673,7 +673,7 @@ var WebGLRenderer = new Class({
 
     onResize (gameSize, baseSize)
     {
-        if (!baseSize)
+        if (!baseSize || this._destroying || this._destroyed || !this.gl || !this.projectionMatrix)
         {
             return;
         }
@@ -733,8 +733,13 @@ var WebGLRenderer = new Class({
         }
     },
 
-    pushScissor (x, y, width, height, drawingBufferHeight = this.drawingBufferHeight)
+    pushScissor (x, y, width, height, drawingBufferHeight)
     {
+        if (drawingBufferHeight === undefined)
+        {
+            drawingBufferHeight = this.drawingBufferHeight;
+        }
+
         var scissor = [ x, y, width, height ];
 
         this.scissorStack.push(scissor);
@@ -746,8 +751,13 @@ var WebGLRenderer = new Class({
         return scissor;
     },
 
-    setScissor (x, y, width, height, drawingBufferHeight = this.drawingBufferHeight)
+    setScissor (x, y, width, height, drawingBufferHeight)
     {
+        if (drawingBufferHeight === undefined)
+        {
+            drawingBufferHeight = this.drawingBufferHeight;
+        }
+
         var gl = this.gl;
         var current = this.currentScissor;
         var setScissor = (width > 0 && height > 0);
@@ -815,8 +825,13 @@ var WebGLRenderer = new Class({
         this.drawingBufferHeight = gl.drawingBufferHeight;
     },
 
-    setBlendMode (blendModeId, force = false)
+    setBlendMode (blendModeId, force)
     {
+        if (force === undefined)
+        {
+            force = false;
+        }
+
         var gl = this.gl;
         var blendMode = this.blendModes[blendModeId];
 
@@ -1120,8 +1135,13 @@ var WebGLRenderer = new Class({
         this.emit(Events.POST_RENDER);
     },
 
-    canvasToTexture (srcCanvas, dstTexture, noRepeat, flipY = false)
+    canvasToTexture (srcCanvas, dstTexture, noRepeat, flipY)
     {
+        if (flipY === undefined)
+        {
+            flipY = false;
+        }
+
         var width = srcCanvas.width;
         var height = srcCanvas.height;
         var p = resolveTexParams(this, width, height, noRepeat, true);
@@ -1160,22 +1180,34 @@ var WebGLRenderer = new Class({
     setTextureFilter (texture, filter)
     {
         var gl = this.gl;
+
+        if (this._destroying || this._destroyed || !gl || gl.isContextLost?.() || !texture || !texture.webGLTexture)
+        {
+            return this;
+        }
+
         var glFilter = (filter === 0) ? gl.LINEAR : gl.NEAREST;
 
         gl.activeTexture(gl.TEXTURE0);
 
         var currentTexture = gl.getParameter(gl.TEXTURE_BINDING_2D);
 
-        gl.bindTexture(gl.TEXTURE_2D, texture.webGLTexture);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, glFilter);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, glFilter);
-
-        texture.minFilter = glFilter;
-        texture.magFilter = glFilter;
-
-        if (currentTexture)
+        try
         {
-            gl.bindTexture(gl.TEXTURE_2D, currentTexture);
+            gl.bindTexture(gl.TEXTURE_2D, texture.webGLTexture);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, glFilter);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, glFilter);
+
+            texture.minFilter = glFilter;
+            texture.magFilter = glFilter;
+        }
+        finally
+        {
+            try
+            {
+                gl.bindTexture(gl.TEXTURE_2D, currentTexture || null);
+            }
+            catch (_e) {}
         }
 
         return this;

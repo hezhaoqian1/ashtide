@@ -29,7 +29,7 @@ var UpdateList = new Class({
         this._active = [];
         this._destroy = [];
         this._toProcess = 0;
-        this._destroying = this._destroyed = false;
+        this._booted = this._started = this._destroying = this._destroyed = false;
 
         scene.sys.events.once(SceneEvents.BOOT, this.boot, this);
         scene.sys.events.on(SceneEvents.START, this.start, this);
@@ -37,17 +37,19 @@ var UpdateList = new Class({
 
     boot ()
     {
-        if (!this._destroyed && !this._destroying && this.systems && this.systems.events)
+        if (!this._destroyed && !this._destroying && !this._booted && this.systems && this.systems.events)
         {
             this.systems.events.once(SceneEvents.DESTROY, this.destroy, this);
+            this._booted = true;
         }
     },
 
     start ()
     {
-        if (!this._destroyed && !this._destroying && this.systems && this.systems.events)
+        if (!this._destroyed && !this._destroying && !this._started && this.systems && this.systems.events)
         {
             this.systems.events.once(SceneEvents.SHUTDOWN, this.shutdown, this);
+            this._started = true;
         }
     },
 
@@ -67,6 +69,7 @@ var UpdateList = new Class({
 
     shutdown ()
     {
+        this._started = false;
         this._toProcess = 0;
         this._pending = [];
         this._active = [];
@@ -108,6 +111,7 @@ var UpdateList = new Class({
         }
         finally
         {
+            s._booted = s._started = false;
             s._destroyed = true;
             s._destroying = false;
             s.scene = s.systems = null;

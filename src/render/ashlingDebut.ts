@@ -743,6 +743,8 @@ export class AshlingDebutBannerController {
     const interruptedId = this.viewScratch.ashlingId;
     const shouldRequeue =
       interruptedId.length > 0 &&
+      Number.isFinite(this.elapsedMs) &&
+      this.elapsedMs >= 0 &&
       this.elapsedMs < ASHLING_DEBUT_FADE_IN_MS + ASHLING_DEBUT_HOLD_MS * 0.5;
     if (shouldRequeue) {
       this.shownAshlingIds.delete(interruptedId);
@@ -773,6 +775,10 @@ export class AshlingDebutBannerController {
       this.reducedMotion = resolvedRm;
     }
     if (!this.active) {
+      return;
+    }
+    if (!Number.isFinite(this.elapsedMs) || this.elapsedMs < 0) {
+      this.dismiss();
       return;
     }
     const dt = sanitizeCooldownDtMs(rawDtMs);
@@ -821,6 +827,10 @@ export class AshlingDebutBannerController {
       this.viewScratch.slideOffsetY = 0;
       this.viewScratch.plateY = ASHLING_DEBUT_PLATE_BASE_Y;
       this.viewScratch.plateHeight = ASHLING_DEBUT_PLATE_HEIGHT;
+      return;
+    }
+    if (!Number.isFinite(this.elapsedMs) || this.elapsedMs < 0) {
+      this.dismiss();
       return;
     }
 

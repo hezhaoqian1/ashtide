@@ -1082,14 +1082,22 @@ export class OverheatRecoveryFxController {
           dt > 0 && clamped > 0 ? Math.max(0, clamped - dt) : clamped === 0 ? 0 : clamped;
       }
     }
-    if (dt <= 0) {
-      return;
-    }
     if (!this.slot.active) {
       return;
     }
+    if (!Number.isFinite(this.slot.elapsedMs) || this.slot.elapsedMs < 0) {
+      this.slot.active = false;
+      this.slot.elapsedMs = 0;
+      return;
+    }
+    if (dt <= 0) {
+      return;
+    }
     this.slot.elapsedMs += dt;
-    if (this.slot.elapsedMs >= OVERHEAT_RECOVERY_DURATION_MS) {
+    if (
+      !Number.isFinite(this.slot.elapsedMs) ||
+      this.slot.elapsedMs >= OVERHEAT_RECOVERY_DURATION_MS
+    ) {
       this.slot.active = false;
       this.slot.elapsedMs = 0;
     }
@@ -1148,7 +1156,7 @@ export class OverheatRecoveryFxController {
    */
   public getSnapshot(out?: MutableOverheatRecoverySnapshot): OverheatRecoverySnapshot | null {
     const slot = this.slot;
-    if (!slot.active) {
+    if (!slot.active || !Number.isFinite(slot.elapsedMs) || slot.elapsedMs < 0) {
       return null;
     }
     const progress = clamp01(slot.elapsedMs / OVERHEAT_RECOVERY_DURATION_MS);
@@ -1199,6 +1207,8 @@ export class OverheatRecoveryFxController {
     const slot = this.slot;
     if (
       !slot.active ||
+      !Number.isFinite(slot.elapsedMs) ||
+      slot.elapsedMs < 0 ||
       g === null ||
       g === undefined ||
       typeof g !== 'object' ||
