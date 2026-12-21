@@ -99,7 +99,7 @@ var Text = new Class({
             s.frame = s.texture.get();
             s.frame.source.resolution = s.style.resolution;
 
-            if (s.renderer && s.renderer.gl)
+            if (s.renderer?.gl)
             {
                 if (s.frame.source.glTexture)
                 {
@@ -111,12 +111,12 @@ var Text = new Class({
 
             s.canvas.dir = s.context.direction = 'ltr';
 
-            if (style && style.padding)
+            if (style?.padding)
             {
                 s._applyPadding(style.padding);
             }
 
-            if (style && style.lineSpacing)
+            if (style?.lineSpacing)
             {
                 s.lineSpacing = style.lineSpacing;
             }
@@ -125,14 +125,7 @@ var Text = new Class({
         }
         catch (err)
         {
-            try
-            {
-                s.preDestroy();
-            }
-            catch (_cleanupErr)
-            {
-                // Preserve original constructor failure while guaranteeing canvas/texture/style cleanup
-            }
+            try { s.preDestroy(); } catch (_e) {}
 
             throw err;
         }
@@ -151,7 +144,7 @@ var Text = new Class({
 
         if (style.wordWrapWidth)
         {
-            slimUnsupported.unsupported(style.wordWrapUseAdvanced ? 'GameObjects.Text.advancedWordWrap' : 'GameObjects.Text.basicWordWrap');
+            slimUnsupported.unsupported('GameObjects.Text.' + (style.wordWrapUseAdvanced ? 'advanced' : 'basic') + 'WordWrap');
         }
 
         return text;
@@ -256,7 +249,7 @@ var Text = new Class({
             resolution = style.resolution = 1;
         }
 
-        if (s.frame && s.frame.source)
+        if (s.frame?.source)
         {
             s.frame.source.resolution = resolution;
         }
@@ -299,9 +292,7 @@ var Text = new Class({
         {
             canvas.width = w;
             canvas.height = h;
-
             s.frame.setSize(w, h);
-
             style.syncFont(canvas, context);
         }
         else
@@ -319,7 +310,6 @@ var Text = new Class({
         }
 
         style.syncStyle(canvas, context);
-
         context.translate(padding.left, padding.top);
 
         for (var i = 0; i < textSize.lines; i++)
@@ -362,7 +352,7 @@ var Text = new Class({
 
         context.restore();
 
-        if (s.renderer && s.renderer.gl)
+        if (s.renderer?.gl)
         {
             s.frame.source.glTexture = s.renderer.canvasToTexture(canvas, s.frame.source.glTexture, true);
         }
@@ -400,26 +390,17 @@ var Text = new Class({
 
         try
         {
-            if (canvas)
-            {
-                CanvasPool.remove(canvas);
-            }
+            if (canvas) CanvasPool.remove(canvas);
         }
         finally
         {
             try
             {
-                if (texture)
-                {
-                    texture.destroy();
-                }
+                texture?.destroy();
             }
             finally
             {
-                if (this.style)
-                {
-                    this.style.destroy();
-                }
+                this.style?.destroy();
             }
         }
     },

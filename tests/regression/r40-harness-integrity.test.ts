@@ -43185,6 +43185,463 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       }
     });
   });
+
+  describe('[R119-2] Cold-Bore Chamber (#07) victory-aware bot_tier0_starvation gate in evaluatePolicyPairGate', () => {
+    const coldBoreId = 'chassis-cold-bore-chamber';
+    const coldBorePick = {
+      frame: 300,
+      tick: 300,
+      tide: 2,
+      slotIndex: 0,
+      draftKind: 'rule_card' as const,
+      cardId: coldBoreId,
+      cardName: '冷膛稳压',
+    };
+    const killVentPick = {
+      frame: 300,
+      tick: 300,
+      tide: 2,
+      slotIndex: 0,
+      draftKind: 'rule_card' as const,
+      cardId: 'chassis-kill-vent',
+      cardName: '杀烬急冷',
+    };
+
+    const makeSpyProxy13Local = <T extends object>(target: T) => {
+      const traps: string[] = [];
+      const record = (trapName: string, prop?: string | symbol): void => {
+        if (typeof prop === 'symbol') {
+          traps.push(`${trapName}(${String(prop)})`);
+        } else if (prop !== undefined) {
+          traps.push(`${trapName}(${prop})`);
+        } else {
+          traps.push(trapName);
+        }
+      };
+      const proxy = new Proxy(target, {
+        get(t, p, r) {
+          record('get', p);
+          return Reflect.get(t, p, r);
+        },
+        set(t, p, v, r) {
+          record('set', p);
+          return Reflect.set(t, p, v, r);
+        },
+        has(t, p) {
+          record('has', p);
+          return Reflect.has(t, p);
+        },
+        ownKeys(t) {
+          record('ownKeys');
+          return Reflect.ownKeys(t);
+        },
+        getOwnPropertyDescriptor(t, p) {
+          record('getOwnPropertyDescriptor', p);
+          return Reflect.getOwnPropertyDescriptor(t, p);
+        },
+        getPrototypeOf(t) {
+          record('getPrototypeOf');
+          return Reflect.getPrototypeOf(t);
+        },
+        setPrototypeOf(t, proto) {
+          record('setPrototypeOf');
+          return Reflect.setPrototypeOf(t, proto);
+        },
+        isExtensible(t) {
+          record('isExtensible');
+          return Reflect.isExtensible(t);
+        },
+        preventExtensions(t) {
+          record('preventExtensions');
+          return Reflect.preventExtensions(t);
+        },
+        defineProperty(t, p, desc) {
+          record('defineProperty', p);
+          return Reflect.defineProperty(t, p, desc);
+        },
+        deleteProperty(t, p) {
+          record('deleteProperty', p);
+          return Reflect.deleteProperty(t, p);
+        },
+        apply(t, thisArg, argArray) {
+          record('apply');
+          return Reflect.apply(t as (...args: readonly unknown[]) => unknown, thisArg, argArray);
+        },
+        construct(t, argArray, newTarget) {
+          record('construct');
+          return Reflect.construct(
+            t as new (...args: readonly unknown[]) => object,
+            argArray,
+            newTarget,
+          );
+        },
+      });
+      return { proxy, traps };
+    };
+
+    const dumbAshrainNormal = makeSampleRunReport({
+      policy: 'dumb',
+      gameplay: {
+        turretId: 'ashrain',
+        policy: 'dumb',
+        outcome: 'defeat',
+        finalTide: 8,
+        finalHp: 0,
+        maxHp: 116,
+        kills: 620,
+        overheatCount: 12,
+        combatFrames: 1200,
+      },
+    });
+
+    const dumbAshrainBossColdBore = makeSampleRunReport({
+      policy: 'dumb',
+      environment: { startTide: 20, unlockAllCards: true },
+      gameplay: {
+        turretId: 'ashrain',
+        policy: 'dumb',
+        outcome: 'defeat',
+        requestedStartTide: 20,
+        startTide: 20,
+        finalTide: 20,
+        finalHp: 0,
+        maxHp: 116,
+        kills: 80,
+        overheatCount: 4,
+        combatFrames: 1200,
+        upgradesPickedCount: 0,
+        upgradesPicked: [],
+        preAppliedUpgrades: [coldBoreId],
+        appliedUpgrades: [coldBoreId],
+      },
+    });
+
+    it('PASSES healthy Q826 ashrain + #07 victories at 68.7% T0 (T=[824,322,54,0]) and exact 75.0% boundary with 0% Redline and observedThrottleChanges > 0', () => {
+      // 1. Jump-start Boss isolation run (preAppliedUpgrades=['chassis-cold-bore-chamber'])
+      const bossColdBoreWin = makeSampleRunReport({
+        policy: 'tactical',
+        environment: { startTide: 20, unlockAllCards: true },
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'victory',
+          requestedStartTide: 20,
+          startTide: 20,
+          finalTide: 20,
+          finalHp: 116,
+          maxHp: 116,
+          kills: 340,
+          overheatCount: 0,
+          overheatedFrames: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [824, 322, 54, 0],
+          observedThrottleChanges: 48,
+          upgradesPickedCount: 0,
+          upgradesPicked: [],
+          preAppliedUpgrades: [coldBoreId],
+          appliedUpgrades: [coldBoreId],
+        },
+      });
+      const bossRes = evaluatePolicyPairGate(dumbAshrainBossColdBore, bossColdBoreWin);
+      expect(bossRes.alarms).toEqual([]);
+      expect(bossRes.passed).toBe(true);
+      expect(bossRes.tacticalTier0Ratio).toBeCloseTo(824 / 1200, 4);
+
+      // 2. Normal T1-T20 drafted #07 run at 68.7% T0 and exact 75.0% boundary (0% Redline)
+      const normalColdBoreWin = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 116,
+          maxHp: 116,
+          kills: 2450,
+          overheatCount: 0,
+          overheatedFrames: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [824, 322, 54, 0],
+          observedThrottleChanges: 64,
+          upgradesPickedCount: 1,
+          upgradesPicked: [coldBorePick],
+          preAppliedUpgrades: [],
+          appliedUpgrades: [coldBoreId],
+        },
+      });
+      const normalRes = evaluatePolicyPairGate(dumbAshrainNormal, normalColdBoreWin);
+      expect(normalRes.passed).toBe(true);
+      expect(normalRes.alarms).toEqual([]);
+
+      const boundary75Win = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 116,
+          maxHp: 116,
+          kills: 2450,
+          overheatCount: 0,
+          overheatedFrames: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [900, 250, 50, 0],
+          observedThrottleChanges: 32,
+          upgradesPickedCount: 1,
+          upgradesPicked: [coldBorePick],
+          preAppliedUpgrades: [],
+          appliedUpgrades: Object.freeze([coldBoreId]),
+        },
+      });
+      const boundaryRes = evaluatePolicyPairGate(dumbAshrainNormal, boundary75Win);
+      expect(boundaryRes.passed).toBe(true);
+      expect(boundaryRes.alarms).toEqual([]);
+      expect(boundaryRes.tacticalTier0Ratio).toBeCloseTo(0.75, 4);
+    });
+
+    it('STILL FAILS ashrain + #07 victory above 75% T0 (77.2%, e.g. #07+#02 starvation), #07 defeat at 68.7% T0, #07 victory with observedThrottleChanges===0, and non-#07 victory at 68.7% T0', () => {
+      // 1. #07 victory at 77.2% T0 (> 0.75) -> bot_tier0_starvation
+      const coldBoreStarved77 = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 116,
+          maxHp: 116,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [926, 224, 50, 0],
+          observedThrottleChanges: 28,
+          upgradesPickedCount: 1,
+          upgradesPicked: [coldBorePick],
+          preAppliedUpgrades: [],
+          appliedUpgrades: [coldBoreId],
+        },
+      });
+      const starved77Res = evaluatePolicyPairGate(dumbAshrainNormal, coldBoreStarved77);
+      expect(starved77Res.passed).toBe(false);
+      expect(starved77Res.alarms.map((a) => a.code)).toEqual(['bot_tier0_starvation']);
+      expect(starved77Res.alarms[0]!.message).toContain('> 75%');
+      expect(starved77Res.alarms[0]!.message).toContain('Cold-Bore #07');
+
+      // 2. #07 defeat at 68.7% T0 -> STILL triggers bot_tier0_starvation
+      const coldBoreDefeat68 = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'defeat',
+          finalTide: 15,
+          finalHp: 0,
+          maxHp: 116,
+          kills: 1500,
+          overheatCount: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [824, 322, 54, 0],
+          observedThrottleChanges: 40,
+          upgradesPickedCount: 1,
+          upgradesPicked: [coldBorePick],
+          preAppliedUpgrades: [],
+          appliedUpgrades: [coldBoreId],
+        },
+      });
+      const defeat68Res = evaluatePolicyPairGate(dumbAshrainNormal, coldBoreDefeat68);
+      expect(defeat68Res.passed).toBe(false);
+      expect(defeat68Res.alarms.map((a) => a.code)).toEqual(['bot_tier0_starvation']);
+      expect(defeat68Res.alarms[0]!.message).toContain('> 65%');
+
+      // 3. #07 victory with observedThrottleChanges === 0 at 68.7% T0 -> STILL triggers bot_tier0_starvation
+      const coldBoreZeroChanges = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 116,
+          maxHp: 116,
+          kills: 2400,
+          overheatCount: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [824, 322, 54, 0],
+          observedThrottleChanges: 0,
+          upgradesPickedCount: 1,
+          upgradesPicked: [coldBorePick],
+          preAppliedUpgrades: [],
+          appliedUpgrades: [coldBoreId],
+        },
+      });
+      const zeroChangesRes = evaluatePolicyPairGate(dumbAshrainNormal, coldBoreZeroChanges);
+      expect(zeroChangesRes.passed).toBe(false);
+      expect(zeroChangesRes.alarms.map((a) => a.code)).toEqual(['bot_tier0_starvation']);
+      expect(zeroChangesRes.alarms[0]!.message).toContain('> 65%');
+
+      // 4. Non-#07 victory at 68.7% T0 with 0% Redline -> STILL triggers bot_tier0_starvation
+      const nonColdBoreWin = makeSampleRunReport({
+        policy: 'tactical',
+        gameplay: {
+          turretId: 'ashrain',
+          policy: 'tactical',
+          outcome: 'victory',
+          finalTide: 20,
+          finalHp: 116,
+          maxHp: 116,
+          kills: 2450,
+          overheatCount: 0,
+          combatFrames: 1200,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          throttleTierFrames: [824, 322, 54, 0],
+          observedThrottleChanges: 48,
+          upgradesPickedCount: 1,
+          upgradesPicked: [killVentPick],
+          preAppliedUpgrades: [],
+          appliedUpgrades: ['chassis-kill-vent'],
+        },
+      });
+      const nonColdBoreRes = evaluatePolicyPairGate(dumbAshrainNormal, nonColdBoreWin);
+      expect(nonColdBoreRes.passed).toBe(false);
+      expect(nonColdBoreRes.alarms.map((a) => a.code)).toEqual(['bot_tier0_starvation']);
+      expect(nonColdBoreRes.alarms[0]!.message).toContain('> 65%');
+      expect(nonColdBoreRes.alarms[0]!.message).toContain('check Redline upshift logic!');
+    });
+
+    it('fails closed with 0 Proxy traps on spoofed appliedUpgrades (live/revoked Proxy, prototype-polluted "0", sparse array, non-plain Array, getter element, or provenance forgery)', () => {
+      const makeSpoofableTact = (
+        appliedOverride: unknown,
+        extraGameplay?: Partial<PlaytestRunReport['gameplay']>,
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          policy: 'tactical',
+          gameplay: {
+            turretId: 'ashrain',
+            policy: 'tactical',
+            outcome: 'victory',
+            finalTide: 20,
+            finalHp: 116,
+            maxHp: 116,
+            kills: 2450,
+            overheatCount: 0,
+            combatFrames: 1200,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            throttleTierFrames: [824, 322, 54, 0],
+            observedThrottleChanges: 48,
+            upgradesPickedCount: 1,
+            upgradesPicked: [coldBorePick],
+            preAppliedUpgrades: [],
+            ...extraGameplay,
+            appliedUpgrades: appliedOverride as readonly string[],
+          },
+        });
+
+      // 1. Live 13-trap Proxy on appliedUpgrades -> fails closed with 0 Proxy traps!
+      const liveProxy = makeSpyProxy13Local([coldBoreId]);
+      const liveProxyRes = evaluatePolicyPairGate(dumbAshrainNormal, makeSpoofableTact(liveProxy.proxy));
+      expect(liveProxyRes.passed).toBe(false);
+      expect(liveProxyRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+      expect(liveProxy.traps, '[R119-2] Proxy appliedUpgrades must fire 0 traps').toEqual([]);
+
+      // 2. Revoked Proxy on appliedUpgrades -> fails closed with 0 throws
+      const revoked = Proxy.revocable([coldBoreId], {});
+      revoked.revoke();
+      const revokedRes = evaluatePolicyPairGate(dumbAshrainNormal, makeSpoofableTact(revoked.proxy));
+      expect(revokedRes.passed).toBe(false);
+      expect(revokedRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+
+      // 3. Prototype-polluted "0": 'chassis-cold-bore-chamber' on Array.prototype and Object.prototype
+      for (const [label, protoTarget] of [
+        ['Array.prototype', Array.prototype as unknown as Record<string, unknown>],
+        ['Object.prototype', Object.prototype as unknown as Record<string, unknown>],
+      ] as const) {
+        Object.defineProperty(protoTarget, '0', {
+          value: coldBoreId,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+        try {
+          const sparseArr = new Array<string>(1);
+          const sparseRes = evaluatePolicyPairGate(dumbAshrainNormal, makeSpoofableTact(sparseArr));
+          expect(sparseRes.passed, `[R119-2] ${label} sparse spoof must fail`).toBe(false);
+          expect(
+            sparseRes.alarms.map((a) => a.code),
+            `[R119-2] ${label} sparse spoof must still trigger bot_tier0_starvation`,
+          ).toContain('bot_tier0_starvation');
+
+          const emptyRes = evaluatePolicyPairGate(
+            dumbAshrainNormal,
+            makeSpoofableTact([], { upgradesPickedCount: 0, upgradesPicked: [] }),
+          );
+          expect(emptyRes.passed, `[R119-2] ${label} empty spoof must fail`).toBe(false);
+          expect(
+            emptyRes.alarms.map((a) => a.code),
+            `[R119-2] ${label} empty spoof must still trigger bot_tier0_starvation`,
+          ).toContain('bot_tier0_starvation');
+        } finally {
+          Reflect.deleteProperty(protoTarget, '0');
+        }
+      }
+
+      // 4. Non-plain Array subclass & Symbol.toStringTag-spoofed array
+      class SpoofArray extends Array<string> {}
+      const subclassArr = new SpoofArray(coldBoreId);
+      const subclassRes = evaluatePolicyPairGate(dumbAshrainNormal, makeSpoofableTact(subclassArr));
+      expect(subclassRes.passed).toBe(false);
+      expect(subclassRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+
+      const taggedArr = [coldBoreId];
+      Object.defineProperty(taggedArr, Symbol.toStringTag, {
+        value: 'SpoofArray',
+        configurable: true,
+      });
+      const taggedRes = evaluatePolicyPairGate(dumbAshrainNormal, makeSpoofableTact(taggedArr));
+      expect(taggedRes.passed).toBe(false);
+      expect(taggedRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+
+      // 5. Getter-spoofed index 0 on appliedUpgrades
+      const getterArr = ['placeholder'];
+      Object.defineProperty(getterArr, 0, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          return coldBoreId;
+        },
+      });
+      const getterRes = evaluatePolicyPairGate(dumbAshrainNormal, makeSpoofableTact(getterArr));
+      expect(getterRes.passed).toBe(false);
+      expect(getterRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+
+      // 6. Forged appliedUpgrades mismatching upgradesPicked / preAppliedUpgrades
+      const forgedRes = evaluatePolicyPairGate(
+        dumbAshrainNormal,
+        makeSpoofableTact([coldBoreId], {
+          upgradesPickedCount: 0,
+          upgradesPicked: [],
+          preAppliedUpgrades: [],
+        }),
+      );
+      expect(forgedRes.passed).toBe(false);
+      expect(forgedRes.alarms.map((a) => a.code)).toContain('pair_provenance_mismatch');
+      expect(forgedRes.alarms.map((a) => a.code)).toContain('bot_tier0_starvation');
+    });
+  });
 });
 
 function makeValidSyntheticPng(totalBytes = 12_000): Uint8Array {

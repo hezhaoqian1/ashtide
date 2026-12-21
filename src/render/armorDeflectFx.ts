@@ -743,31 +743,26 @@ export class ArmorDeflectFxPool {
     const isCrit = Boolean(input.isCrit);
     const isRedline = Boolean(input.isRedline);
 
-    let slotIndex = 0;
-    let reusingInactive = false;
-    if (this.count < MAX_ARMOR_DEFLECT_CUES) {
-      for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
-        if (!this.slots[i]!.active) {
-          slotIndex = i;
-          reusingInactive = true;
-          break;
-        }
+    let slotIndex = -1;
+    let oldestElapsed = -1;
+    let oldestSeq = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
+      const candidate = this.slots[i]!;
+      if (!candidate.active || isPoisonedOrExpiredSlot(candidate.elapsedMs, candidate.lifeMs)) {
+        slotIndex = i;
+        break;
       }
-    } else {
-      // Oldest-slot eviction: highest elapsedMs first, tie-broken by earliest insertion sequence.
-      let oldestElapsed = -1;
-      let oldestSeq = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
-        const candidate = this.slots[i]!;
-        if (
-          candidate.elapsedMs > oldestElapsed ||
-          (candidate.elapsedMs === oldestElapsed && candidate.seq < oldestSeq)
-        ) {
-          oldestElapsed = candidate.elapsedMs;
-          oldestSeq = candidate.seq;
-          slotIndex = i;
-        }
+      if (
+        candidate.elapsedMs > oldestElapsed ||
+        (candidate.elapsedMs === oldestElapsed && candidate.seq < oldestSeq)
+      ) {
+        oldestElapsed = candidate.elapsedMs;
+        oldestSeq = candidate.seq;
+        slotIndex = i;
       }
+    }
+    if (slotIndex === -1) {
+      slotIndex = 0;
     }
 
     if (
@@ -810,6 +805,7 @@ export class ArmorDeflectFxPool {
     );
 
     const slot = this.slots[slotIndex]!;
+    const reusingInactive = !slot.active;
     slot.active = true;
     slot.x = x === 0 ? 0 : x;
     slot.y = y === 0 ? 0 : y;
@@ -834,7 +830,7 @@ export class ArmorDeflectFxPool {
     slot.elapsedMs = 0;
     slot.lifeMs = lifeMs;
 
-    if (reusingInactive) {
+    if (reusingInactive && this.count < MAX_ARMOR_DEFLECT_CUES) {
       this.count += 1;
     }
     return true;
@@ -980,7 +976,7 @@ export class ArmorDeflectFxPool {
     const snapshots: ArmorDeflectCueSnapshot[] = [];
     for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
       const slot = this.slots[i]!;
-      if (!slot.active) {
+      if (!slot.active || isPoisonedOrExpiredSlot(slot.elapsedMs, slot.lifeMs)) {
         continue;
       }
       snapshots.push({
@@ -1050,10 +1046,10 @@ export class ArmorDeflectFxPool {
     let hasBrightSlot = false;
     for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
       const slot = this.slots[i]!;
-      if (!slot.active) {
+      if (!slot.active || isPoisonedOrExpiredSlot(slot.elapsedMs, slot.lifeMs)) {
         continue;
       }
-      const progress = clamp01(slot.lifeMs > 0 ? slot.elapsedMs / slot.lifeMs : 1);
+      const progress = clamp01(slot.elapsedMs / slot.lifeMs);
       if (1 - progress <= 0) {
         continue;
       }
@@ -1070,7 +1066,7 @@ export class ArmorDeflectFxPool {
     if (hasBrightSlot) {
       for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
         const slot = this.slots[i]!;
-        if (!slot.active || !slot.bright) {
+        if (!slot.active || !slot.bright || isPoisonedOrExpiredSlot(slot.elapsedMs, slot.lifeMs)) {
           continue;
         }
         const progress = clamp01(slot.lifeMs > 0 ? slot.elapsedMs / slot.lifeMs : 1);
@@ -1280,7 +1276,7 @@ export class ArmorDeflectFxPool {
     // Pool-level Pass-2: ALL bright metallic steel + crit gold foregrounds & !bright unbacked single-streak cues.
     for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {
       const slot = this.slots[i]!;
-      if (!slot.active) {
+      if (!slot.active || isPoisonedOrExpiredSlot(slot.elapsedMs, slot.lifeMs)) {
         continue;
       }
 

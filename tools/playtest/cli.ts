@@ -21,10 +21,8 @@ import {
   compareDeterminism,
   evaluateComparableMultiRunSpread,
   evaluatePolicyPairGate,
-  formatInvalidEntityIdListReason,
   isUint32Seed,
   isValidTimerResolutionMs,
-  readOwnExactNonBlankString,
   resolveComparableSpreadThresholds,
   roundMetric,
   validateCoreSingleRunProvenance,
@@ -483,20 +481,43 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
  * - Zero captured runtime/console errors
  * - Every captured screenshot meets `MIN_VALID_SCREENSHOT_BYTES` (rejects blank/corrupt PNGs)
  */
+interface RunValidationWithSanitized {
+  readonly validation: RunValidationResult;
+  readonly sanitizedReport: PlaytestRunReport | null;
+}
+
 export function validateRunReport(
   label: string,
   report: PlaytestRunReport,
   options?: RunValidationOptions,
 ): RunValidationResult {
+  return validateRunReportWithSanitized(label, report, options).validation;
+}
+
+function validateRunReportWithSanitized(
+  label: string,
+  report: PlaytestRunReport,
+  options?: RunValidationOptions,
+): RunValidationWithSanitized {
   const safeLabel = safeScalarString(label);
-  if (!isPlainRecord(report)) {
-    const kind = report === null ? 'null' : safeIsArray(report) ? 'array' : typeof report;
+  if (!isSafePlainRecord(report)) {
+    const kind =
+      report === null
+        ? 'null'
+        : isLiveProxyObjectSafe(report)
+          ? 'proxy'
+          : safeIsArray(report)
+            ? 'array'
+            : typeof report;
     return {
-      ok: false,
-      errors: [`[${safeLabel}] Invalid report object (got ${kind})`],
+      validation: {
+        ok: false,
+        errors: [`[${safeLabel}] Invalid report object (got ${kind})`],
+      },
+      sanitizedReport: null,
     };
   }
-  const optRec = isPlainRecord(options) ? options : null;
+  const optRec = isSafePlainRecord(options) ? options : null;
   const allowTimeout = optRec !== null && readOwnRecordProp(optRec, 'allowTimeout') === true;
   const allowDirty = optRec !== null && readOwnRecordProp(optRec, 'allowDirty') === true;
   const allowUnrecognizedEntities =
@@ -505,28 +526,40 @@ export function validateRunReport(
     optRec !== null ? readOwnRecordProp(optRec, 'enforcePerfByTideSum') : undefined;
   const enforcePerfByTideSum =
     typeof rawEnforcePerfByTideSum === 'boolean' ? rawEnforcePerfByTideSum : true;
+  const reportRecord = report;
+  const rawGameplayProp = readOwnPropSafe(reportRecord, 'gameplay');
+  const rawPerformanceProp = readOwnPropSafe(reportRecord, 'performance');
+  const rawEnvironmentProp = readOwnPropSafe(reportRecord, 'environment');
+  const rawGameplay =
+    rawGameplayProp.present && !rawGameplayProp.threw ? rawGameplayProp.value : undefined;
+  const rawPerformance =
+    rawPerformanceProp.present && !rawPerformanceProp.threw ? rawPerformanceProp.value : undefined;
+  const rawEnvironment =
+    rawEnvironmentProp.present && !rawEnvironmentProp.threw ? rawEnvironmentProp.value : undefined;
   const missingSections: string[] = [];
-  if (!isPlainRecord(readOwnRecordProp(report, 'gameplay'))) {
+  if (!isSafePlainRecord(rawGameplay)) {
     missingSections.push('gameplay');
   }
-  if (!isPlainRecord(readOwnRecordProp(report, 'performance'))) {
+  if (!isSafePlainRecord(rawPerformance)) {
     missingSections.push('performance');
   }
-  if (!isPlainRecord(readOwnRecordProp(report, 'environment'))) {
+  if (!isSafePlainRecord(rawEnvironment)) {
     missingSections.push('environment');
   }
   if (missingSections.length > 0) {
     return {
-      ok: false,
-      errors: [
-        `[${safeLabel}] Invalid report object (missing/malformed ${missingSections.join(', ')})`,
-      ],
+      validation: {
+        ok: false,
+        errors: [
+          `[${safeLabel}] Invalid report object (missing/malformed ${missingSections.join(', ')})`,
+        ],
+      },
+      sanitizedReport: null,
     };
   }
 
-  const reportRecord = report as unknown as Record<string, unknown>;
-  const gRecord = readOwnRecordProp(reportRecord, 'gameplay') as Record<string, unknown>;
-  const envRecord = readOwnRecordProp(reportRecord, 'environment') as Record<string, unknown>;
+  const gRecord = rawGameplay as Record<string, unknown>;
+  const envRecord = rawEnvironment as Record<string, unknown>;
   const errors: string[] = [];
   const pushUniqueError = (msg: string): void => {
     if (!errors.includes(msg)) {
@@ -534,26 +567,235 @@ export function validateRunReport(
     }
   };
 
-  // [R63-7] Own-property reads for all top-level and gameplay scalars to block Object.prototype pollution bypasses
-  const ownMetaLoadStatus = readOwnRecordProp(gRecord, 'metaLoadStatus');
+  // [R63-7 / R115-2 R3] Single-read own-property snapshots for all top-level, gameplay, and
+  // environment scalars checked here, overridden as plain data properties in sanitizedReport so
+  // one-shot throwing/switching getters can never re-execute or fail open in downstream validators.
+  const ownMetaLoadStatusProp = readOwnPropSafe(gRecord, 'metaLoadStatus');
+  const ownMetaLoadStatus =
+    ownMetaLoadStatusProp.present && !ownMetaLoadStatusProp.threw
+      ? ownMetaLoadStatusProp.value
+      : undefined;
   if (ownMetaLoadStatus !== 'ok') {
     errors.push(
       `[${safeLabel}] Meta save load status mismatch: expected "ok", got "${safeScalarString(ownMetaLoadStatus)}"`,
     );
   }
-  const ownMode = readOwnRecordProp(reportRecord, 'mode');
-  const ownTurretId = readOwnExactNonBlankString(gRecord, 'turretId');
-  const ownSelectedTurret = readOwnExactNonBlankString(gRecord, 'selectedTurretConfirmed');
+  const ownModeProp = readOwnPropSafe(reportRecord, 'mode');
+  const ownMode = ownModeProp.present && !ownModeProp.threw ? ownModeProp.value : undefined;
+  if (ownModeProp.threw) {
+    errors.push(`[${safeLabel}] Invalid mode: unreadable/throwing property`);
+  }
+  const ownTurretProp = readOwnPropSafe(gRecord, 'turretId');
+  const rawTurret = ownTurretProp.present && !ownTurretProp.threw ? ownTurretProp.value : undefined;
+  if (ownTurretProp.threw) {
+    errors.push(`[${safeLabel}] Invalid gameplay.turretId: unreadable/throwing property`);
+  }
+  const ownSelectedProp = readOwnPropSafe(gRecord, 'selectedTurretConfirmed');
+  const rawSelected =
+    ownSelectedProp.present && !ownSelectedProp.threw ? ownSelectedProp.value : undefined;
+  if (ownSelectedProp.threw) {
+    errors.push(
+      `[${safeLabel}] Invalid gameplay.selectedTurretConfirmed: unreadable/throwing property`,
+    );
+  }
+  const ownTurretId =
+    typeof rawTurret === 'string' && rawTurret.trim().length > 0 && rawTurret === rawTurret.trim()
+      ? rawTurret
+      : null;
+  const ownSelectedTurret =
+    typeof rawSelected === 'string' &&
+    rawSelected.trim().length > 0 &&
+    rawSelected === rawSelected.trim()
+      ? rawSelected
+      : null;
   if (
     ownMode === 'normal' &&
     (ownTurretId === null || ownSelectedTurret === null || ownSelectedTurret !== ownTurretId)
   ) {
-    const rawTurret = readOwnRecordProp(gRecord, 'turretId');
-    const rawSelected = readOwnRecordProp(gRecord, 'selectedTurretConfirmed');
     errors.push(
       `[${safeLabel}] Selected turret mismatch: requested "${safeScalarString(rawTurret)}", confirmed "${safeScalarString(rawSelected)}"`,
     );
   }
+
+  // [R115-2 R2 / R3] Single-scan entity ID lists, consoleErrors, and scalar invariants BEFORE
+  // delegated stats validators so hostile Proxy arrays (0 traps), length=1e9 sparse arrays
+  // (O(1) fail-closed), and one-shot throwing/switching getters (reads === 1) never reach
+  // raw accesses inside delegated validators or compareDeterminism.
+  const ashlingListInsp = inspectEntityIdListSafe(
+    readOwnPropSafe(gRecord, 'unrecognizedAshlingKinds'),
+  );
+  const cardListInsp = inspectEntityIdListSafe(
+    readOwnPropSafe(gRecord, 'unrecognizedOfferedCardIds'),
+  );
+  const ownConsoleErrorsProp = readOwnPropSafe(reportRecord, 'consoleErrors');
+  const ownConsoleErrors =
+    ownConsoleErrorsProp.present && !ownConsoleErrorsProp.threw
+      ? ownConsoleErrorsProp.value
+      : undefined;
+  const consoleErrorsInsp = ownConsoleErrorsProp.threw
+    ? null
+    : inspectCliDenseArraySafe(ownConsoleErrors, { allowNullProto: true });
+  const consoleErrorsErrors: string[] = [];
+  let consoleErrorsSnapshot: unknown[] = [];
+  let consoleErrorsLen = 0;
+  if (ownConsoleErrorsProp.threw) {
+    consoleErrorsErrors.push(`[${safeLabel}] Invalid consoleErrors: unreadable/throwing property`);
+  } else if (consoleErrorsInsp === null || !consoleErrorsInsp.ok) {
+    if (consoleErrorsInsp === null || consoleErrorsInsp.reason === 'non-array') {
+      const kind = ownConsoleErrors === null ? 'null' : typeof ownConsoleErrors;
+      consoleErrorsErrors.push(
+        `[${safeLabel}] Invalid consoleErrors: expected array (got ${kind})`,
+      );
+    } else if (consoleErrorsInsp.reason === 'proxy') {
+      consoleErrorsErrors.push(`[${safeLabel}] Invalid consoleErrors: expected array (got proxy)`);
+    } else if (consoleErrorsInsp.reason === 'non-plain-array') {
+      consoleErrorsErrors.push(
+        `[${safeLabel}] Invalid consoleErrors: expected plain array (got non-plain-array)`,
+      );
+    } else if (consoleErrorsInsp.reason === 'too-large') {
+      consoleErrorsErrors.push(
+        `[${safeLabel}] Invalid consoleErrors: array length ${consoleErrorsInsp.length} exceeds safety limit (${MAX_CLI_ARRAY_LENGTH})`,
+      );
+    } else {
+      consoleErrorsErrors.push(
+        `[${safeLabel}] Invalid consoleErrors: sparse hole (${consoleErrorsInsp.ownIndexCount}/${consoleErrorsInsp.length} elements present)`,
+      );
+    }
+  } else {
+    consoleErrorsLen = consoleErrorsInsp.length;
+    consoleErrorsSnapshot = [];
+    for (let i = 0; i < consoleErrorsInsp.length; i += 1) {
+      const entryProp = readOwnIndexSafe(consoleErrorsInsp.arr, i, consoleErrorsInsp.length);
+      if (entryProp.threw) {
+        consoleErrorsErrors.push(
+          `[${safeLabel}] Invalid consoleErrors[${i}]: unreadable/throwing element`,
+        );
+        consoleErrorsSnapshot.push(null);
+        continue;
+      }
+      if (!entryProp.present) {
+        consoleErrorsErrors.push(`[${safeLabel}] Invalid consoleErrors[${i}]: sparse hole`);
+        consoleErrorsSnapshot.push(null);
+        continue;
+      }
+      const entry: unknown = entryProp.value;
+      if (!isSafePlainRecord(entry)) {
+        const kind =
+          entry === null
+            ? 'null'
+            : isLiveProxyObjectSafe(entry)
+              ? 'proxy'
+              : safeIsArray(entry)
+                ? 'array'
+                : typeof entry;
+        consoleErrorsErrors.push(
+          `[${safeLabel}] Invalid consoleErrors[${i}]: expected object (got ${kind})`,
+        );
+        consoleErrorsSnapshot.push(null);
+        continue;
+      }
+      const entrySourceProp = readOwnPropSafe(entry, 'source');
+      const entryTextProp = readOwnPropSafe(entry, 'text');
+      const entrySource =
+        entrySourceProp.present && !entrySourceProp.threw ? entrySourceProp.value : undefined;
+      const entryText =
+        entryTextProp.present && !entryTextProp.threw ? entryTextProp.value : undefined;
+      if (typeof entrySource !== 'string' || typeof entryText !== 'string') {
+        consoleErrorsErrors.push(
+          `[${safeLabel}] Invalid consoleErrors[${i}]: expected string source and text fields`,
+        );
+        consoleErrorsSnapshot.push(null);
+      } else {
+        consoleErrorsSnapshot.push({ source: entrySource, text: entryText });
+      }
+    }
+  }
+
+  const ownCrossOriginIsolatedProp = readOwnPropSafe(envRecord, 'crossOriginIsolated');
+  const ownCrossOriginIsolated =
+    ownCrossOriginIsolatedProp.present && !ownCrossOriginIsolatedProp.threw
+      ? ownCrossOriginIsolatedProp.value
+      : undefined;
+  const ownTimerResolutionMsProp = readOwnPropSafe(envRecord, 'timerResolutionMs');
+  const ownTimerResolutionMs =
+    ownTimerResolutionMsProp.present && !ownTimerResolutionMsProp.threw
+      ? ownTimerResolutionMsProp.value
+      : undefined;
+  const ownRequestedSeedProp = readOwnPropSafe(gRecord, 'requestedSeed');
+  const ownRequestedSeed =
+    ownRequestedSeedProp.present && !ownRequestedSeedProp.threw
+      ? ownRequestedSeedProp.value
+      : undefined;
+  const ownSeedProp = readOwnPropSafe(gRecord, 'seed');
+  const ownSeed = ownSeedProp.present && !ownSeedProp.threw ? ownSeedProp.value : undefined;
+  const ownRequestedStartTideProp = readOwnPropSafe(gRecord, 'requestedStartTide');
+  const ownStartTideProp = readOwnPropSafe(gRecord, 'startTide');
+  const hasOwnRequestedStartTide =
+    ownRequestedStartTideProp.present && !ownRequestedStartTideProp.threw;
+  const hasOwnStartTide = ownStartTideProp.present && !ownStartTideProp.threw;
+  const ownRequestedStartTide = hasOwnRequestedStartTide
+    ? ownRequestedStartTideProp.value
+    : undefined;
+  const ownStartTide = hasOwnStartTide ? ownStartTideProp.value : undefined;
+  const ownConsoleErrorCountProp = readOwnPropSafe(gRecord, 'consoleErrorCount');
+  const ownConsoleErrorCount =
+    ownConsoleErrorCountProp.present && !ownConsoleErrorCountProp.threw
+      ? ownConsoleErrorCountProp.value
+      : undefined;
+
+  const gameplayOverrides: Record<string, unknown> = {
+    unrecognizedAshlingKinds: ashlingListInsp.ok ? ashlingListInsp.items : [],
+    unrecognizedOfferedCardIds: cardListInsp.ok ? cardListInsp.items : [],
+  };
+  if (ownMetaLoadStatusProp.present) {
+    gameplayOverrides['metaLoadStatus'] = ownMetaLoadStatus;
+  }
+  if (ownTurretProp.present) {
+    gameplayOverrides['turretId'] = rawTurret;
+  }
+  if (ownSelectedProp.present) {
+    gameplayOverrides['selectedTurretConfirmed'] = rawSelected;
+  }
+  if (ownRequestedSeedProp.present) {
+    gameplayOverrides['requestedSeed'] = ownRequestedSeed;
+  }
+  if (ownSeedProp.present) {
+    gameplayOverrides['seed'] = ownSeed;
+  }
+  if (ownRequestedStartTideProp.present) {
+    gameplayOverrides['requestedStartTide'] = ownRequestedStartTide;
+  }
+  if (ownStartTideProp.present) {
+    gameplayOverrides['startTide'] = ownStartTide;
+  }
+  if (ownConsoleErrorCountProp.present) {
+    gameplayOverrides['consoleErrorCount'] = ownConsoleErrorCount;
+  }
+  const sanitizedGameplay = cloneOwnDescriptorsWithOverrides(gRecord, gameplayOverrides);
+
+  const environmentOverrides: Record<string, unknown> = {};
+  if (ownCrossOriginIsolatedProp.present) {
+    environmentOverrides['crossOriginIsolated'] = ownCrossOriginIsolated;
+  }
+  if (ownTimerResolutionMsProp.present) {
+    environmentOverrides['timerResolutionMs'] = ownTimerResolutionMs;
+  }
+  const sanitizedEnvironment = cloneOwnDescriptorsWithOverrides(envRecord, environmentOverrides);
+
+  const reportOverrides: Record<string, unknown> = {
+    gameplay: sanitizedGameplay,
+    performance: rawPerformance,
+    environment: sanitizedEnvironment,
+    consoleErrors: consoleErrorsSnapshot,
+  };
+  if (ownModeProp.present) {
+    reportOverrides['mode'] = ownModeProp.threw ? undefined : ownMode;
+  }
+  const sanitizedReport = cloneOwnDescriptorsWithOverrides(
+    reportRecord,
+    reportOverrides,
+  ) as unknown as PlaytestRunReport;
+
   const collectSafeDelegatedIssues = (
     validatorName: string,
     run: () => readonly string[],
@@ -571,7 +813,7 @@ export function validateRunReport(
   };
   // [R55-3 / R65-7] Enforce perfByTide sum parity & full screenshot evidence chain via shared core validator
   collectSafeDelegatedIssues('validateCoreSingleRunProvenance', () =>
-    validateCoreSingleRunProvenance(report, safeLabel, {
+    validateCoreSingleRunProvenance(sanitizedReport, safeLabel, {
       allowNormalTimeout: allowTimeout,
       verboseTimeoutMessage: true,
       allowDirty,
@@ -579,51 +821,41 @@ export function validateRunReport(
     }),
   );
   collectSafeDelegatedIssues('validateOutcomeHpBounds', () =>
-    validateOutcomeHpBounds(report, safeLabel, {
+    validateOutcomeHpBounds(sanitizedReport, safeLabel, {
       enforceDefeatZeroHp: true,
     }),
   );
   collectSafeDelegatedIssues('validateSimActiveCombatFrameWorkMs', () =>
-    validateSimActiveCombatFrameWorkMs(report, safeLabel),
+    validateSimActiveCombatFrameWorkMs(sanitizedReport, safeLabel),
   );
   collectSafeDelegatedIssues('validateThrottleAndRedlineConsistency', () =>
-    validateThrottleAndRedlineConsistency(report, safeLabel),
+    validateThrottleAndRedlineConsistency(sanitizedReport, safeLabel),
   );
-  const ownUnrecognizedAshlings = readOwnRecordProp(gRecord, 'unrecognizedAshlingKinds');
-  const badAshlingReason = safeFormatInvalidEntityIdListReason(ownUnrecognizedAshlings);
-  if (badAshlingReason !== null) {
-    errors.push(`[${safeLabel}] Invalid gameplay.unrecognizedAshlingKinds: ${badAshlingReason}`);
-  } else if (
-    safeIsArray(ownUnrecognizedAshlings) &&
-    (safeArrayLength(ownUnrecognizedAshlings) ?? 0) > 0 &&
-    !allowUnrecognizedEntities
-  ) {
+  if (!ashlingListInsp.ok) {
     errors.push(
-      `[${safeLabel}] Unrecognized ashling kind(s): [${Array.prototype.join.call(ownUnrecognizedAshlings, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
+      `[${safeLabel}] Invalid gameplay.unrecognizedAshlingKinds: ${ashlingListInsp.reason}`,
+    );
+  } else if (ashlingListInsp.items.length > 0 && !allowUnrecognizedEntities) {
+    const joined = safeJoinStringArray(ashlingListInsp.items, ', ') ?? ashlingListInsp.items.join(', ');
+    errors.push(
+      `[${safeLabel}] Unrecognized ashling kind(s): [${joined}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
     );
   }
-  const ownUnrecognizedCards = readOwnRecordProp(gRecord, 'unrecognizedOfferedCardIds');
-  const badCardReason = safeFormatInvalidEntityIdListReason(ownUnrecognizedCards);
-  if (badCardReason !== null) {
-    errors.push(`[${safeLabel}] Invalid gameplay.unrecognizedOfferedCardIds: ${badCardReason}`);
-  } else if (
-    safeIsArray(ownUnrecognizedCards) &&
-    (safeArrayLength(ownUnrecognizedCards) ?? 0) > 0 &&
-    !allowUnrecognizedEntities
-  ) {
+  if (!cardListInsp.ok) {
     errors.push(
-      `[${safeLabel}] Unrecognized offered card/tuning ID(s): [${Array.prototype.join.call(ownUnrecognizedCards, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
+      `[${safeLabel}] Invalid gameplay.unrecognizedOfferedCardIds: ${cardListInsp.reason}`,
+    );
+  } else if (cardListInsp.items.length > 0 && !allowUnrecognizedEntities) {
+    const joined = safeJoinStringArray(cardListInsp.items, ', ') ?? cardListInsp.items.join(', ');
+    errors.push(
+      `[${safeLabel}] Unrecognized offered card/tuning ID(s): [${joined}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
     );
   }
-  const ownCrossOriginIsolated = readOwnRecordProp(envRecord, 'crossOriginIsolated');
-  const ownTimerResolutionMs = readOwnRecordProp(envRecord, 'timerResolutionMs');
   if (!isValidTimerResolutionMs(ownCrossOriginIsolated, ownTimerResolutionMs)) {
     errors.push(
       `[${safeLabel}] Invalid environment.timerResolutionMs=${safeScalarString(ownTimerResolutionMs)} for crossOriginIsolated=${safeScalarString(ownCrossOriginIsolated)}`,
     );
   }
-  const ownRequestedSeed = readOwnRecordProp(gRecord, 'requestedSeed');
-  const ownSeed = readOwnRecordProp(gRecord, 'seed');
   if (
     !isUint32Seed(ownRequestedSeed) ||
     !isUint32Seed(ownSeed) ||
@@ -633,15 +865,6 @@ export function validateRunReport(
       `[${safeLabel}] Seed mismatch: requested ${safeScalarString(ownRequestedSeed)}, reported ${safeScalarString(ownSeed)} (must be uint32 integer in [0, 4294967295])`,
     );
   }
-  const ownRequestedStartTideProp = readOwnPropSafe(gRecord, 'requestedStartTide');
-  const ownStartTideProp = readOwnPropSafe(gRecord, 'startTide');
-  const hasOwnRequestedStartTide =
-    ownRequestedStartTideProp.present && !ownRequestedStartTideProp.threw;
-  const hasOwnStartTide = ownStartTideProp.present && !ownStartTideProp.threw;
-  const ownRequestedStartTide = hasOwnRequestedStartTide
-    ? ownRequestedStartTideProp.value
-    : undefined;
-  const ownStartTide = hasOwnStartTide ? ownStartTideProp.value : undefined;
   if (
     !hasOwnRequestedStartTide ||
     !hasOwnStartTide ||
@@ -651,41 +874,9 @@ export function validateRunReport(
       `[${safeLabel}] Start tide mismatch: requested ${safeScalarString(ownRequestedStartTide)}, reported ${safeScalarString(ownStartTide)}`,
     );
   }
-  const ownConsoleErrors = readOwnRecordProp(reportRecord, 'consoleErrors');
-  const ownConsoleErrorsLen = safeArrayLength(ownConsoleErrors);
-  const consoleErrorsIsArray = safeIsArray(ownConsoleErrors) && ownConsoleErrorsLen !== null;
-  if (!consoleErrorsIsArray) {
-    const kind =
-      ownConsoleErrors === null
-        ? 'null'
-        : safeIsArray(ownConsoleErrors)
-          ? 'array'
-          : typeof ownConsoleErrors;
-    errors.push(`[${safeLabel}] Invalid consoleErrors: expected array (got ${kind})`);
-  } else {
-    for (let i = 0; i < ownConsoleErrorsLen; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(ownConsoleErrors, i)) {
-        errors.push(`[${safeLabel}] Invalid consoleErrors[${i}]: sparse hole`);
-        continue;
-      }
-      const entry: unknown = ownConsoleErrors[i];
-      if (!isPlainRecord(entry)) {
-        const kind = entry === null ? 'null' : safeIsArray(entry) ? 'array' : typeof entry;
-        errors.push(`[${safeLabel}] Invalid consoleErrors[${i}]: expected object (got ${kind})`);
-        continue;
-      }
-      if (
-        typeof readOwnRecordProp(entry, 'source') !== 'string' ||
-        typeof readOwnRecordProp(entry, 'text') !== 'string'
-      ) {
-        errors.push(
-          `[${safeLabel}] Invalid consoleErrors[${i}]: expected string source and text fields`,
-        );
-      }
-    }
+  for (let i = 0; i < consoleErrorsErrors.length; i += 1) {
+    errors.push(consoleErrorsErrors[i]!);
   }
-  const consoleErrorsLen = consoleErrorsIsArray ? ownConsoleErrorsLen : 0;
-  const ownConsoleErrorCount = readOwnRecordProp(gRecord, 'consoleErrorCount');
   if (
     typeof ownConsoleErrorCount !== 'number' ||
     !Number.isFinite(ownConsoleErrorCount) ||
@@ -702,9 +893,233 @@ export function validateRunReport(
   }
 
   return {
-    ok: errors.length === 0,
-    errors,
+    validation: {
+      ok: errors.length === 0,
+      errors,
+    },
+    sanitizedReport,
   };
+}
+
+const MAX_CLI_ARRAY_LENGTH = 65_536;
+
+type DenseCliArrayInspection =
+  | {
+      readonly ok: true;
+      readonly arr: readonly unknown[];
+      readonly length: number;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: 'non-array' | 'proxy' | 'non-plain-array' | 'too-large' | 'sparse';
+      readonly arr: readonly unknown[] | null;
+      readonly length: number;
+      readonly ownIndexCount: number;
+    };
+
+function inspectCliDenseArraySafe(
+  value: unknown,
+  options?: { readonly allowNullProto?: boolean; readonly maxLength?: number },
+): DenseCliArrayInspection {
+  if (!safeIsArray(value)) {
+    return { ok: false, reason: 'non-array', arr: null, length: 0, ownIndexCount: 0 };
+  }
+  if (isNodeUtilExoticObjectSafe(value)) {
+    return { ok: false, reason: 'proxy', arr: null, length: 0, ownIndexCount: 0 };
+  }
+  const allowNullProto = options?.allowNullProto === true;
+  if (allowNullProto) {
+    try {
+      const proto: unknown = Object.getPrototypeOf(value);
+      if (
+        (proto !== Array.prototype && proto !== null) ||
+        Object.prototype.hasOwnProperty.call(value, Symbol.toStringTag)
+      ) {
+        return { ok: false, reason: 'non-plain-array', arr: null, length: 0, ownIndexCount: 0 };
+      }
+    } catch {
+      return { ok: false, reason: 'non-plain-array', arr: null, length: 0, ownIndexCount: 0 };
+    }
+  } else if (!isPlainArraySafe(value)) {
+    return { ok: false, reason: 'non-plain-array', arr: null, length: 0, ownIndexCount: 0 };
+  }
+  const len = safeArrayLength(value);
+  if (len === null) {
+    return { ok: false, reason: 'non-plain-array', arr: null, length: 0, ownIndexCount: 0 };
+  }
+  const maxLength = options?.maxLength ?? MAX_CLI_ARRAY_LENGTH;
+  if (len > maxLength) {
+    return { ok: false, reason: 'too-large', arr: null, length: len, ownIndexCount: 0 };
+  }
+  let ownNames: string[];
+  try {
+    ownNames = Object.getOwnPropertyNames(value);
+  } catch {
+    return { ok: false, reason: 'non-plain-array', arr: null, length: len, ownIndexCount: 0 };
+  }
+  let ownIndexCount = 0;
+  for (let i = 0; i < ownNames.length; i += 1) {
+    if (isCanonicalArrayIndexKey(ownNames[i]!, len)) {
+      ownIndexCount += 1;
+    }
+  }
+  if (ownIndexCount < len) {
+    return { ok: false, reason: 'sparse', arr: value, length: len, ownIndexCount };
+  }
+  return { ok: true, arr: value, length: len };
+}
+
+type EntityIdListInspection =
+  | { readonly ok: true; readonly reason: null; readonly items: readonly string[] }
+  | { readonly ok: false; readonly reason: string; readonly items: null };
+
+function inspectEntityIdListSafe(prop: SafeOwnPropRead): EntityIdListInspection {
+  if (prop.threw) {
+    return {
+      ok: false,
+      reason: 'expected array of non-empty strings (got <thrown>)',
+      items: null,
+    };
+  }
+  const value = prop.present ? prop.value : undefined;
+  const arrInsp = inspectCliDenseArraySafe(value, { allowNullProto: true });
+  if (!arrInsp.ok) {
+    if (arrInsp.reason === 'non-array') {
+      const kind = value === null ? 'null' : typeof value;
+      return {
+        ok: false,
+        reason: `expected array of non-empty strings (got ${kind})`,
+        items: null,
+      };
+    }
+    if (arrInsp.reason === 'proxy') {
+      return {
+        ok: false,
+        reason: 'expected array of non-empty strings (got proxy)',
+        items: null,
+      };
+    }
+    if (arrInsp.reason === 'non-plain-array') {
+      return {
+        ok: false,
+        reason: 'expected array of non-empty strings (got non-plain-array)',
+        items: null,
+      };
+    }
+    if (arrInsp.reason === 'too-large') {
+      return {
+        ok: false,
+        reason: `expected array of non-empty strings (array length ${arrInsp.length} exceeds safety limit ${MAX_CLI_ARRAY_LENGTH})`,
+        items: null,
+      };
+    }
+    return {
+      ok: false,
+      reason: `expected array of non-empty strings (sparse hole: ${arrInsp.ownIndexCount}/${arrInsp.length} elements present)`,
+      items: null,
+    };
+  }
+  const items: string[] = [];
+  for (let i = 0; i < arrInsp.length; i += 1) {
+    const entryProp = readOwnIndexSafe(arrInsp.arr, i, arrInsp.length);
+    if (entryProp.threw) {
+      return {
+        ok: false,
+        reason: `expected array of non-empty strings (invalid entry at index ${i}: <thrown>)`,
+        items: null,
+      };
+    }
+    if (!entryProp.present) {
+      return {
+        ok: false,
+        reason: `expected array of non-empty strings (invalid entry at index ${i}: sparse hole)`,
+        items: null,
+      };
+    }
+    const entry: unknown = entryProp.value;
+    if (typeof entry !== 'string' || entry.trim().length === 0 || entry !== entry.trim()) {
+      const entryKind =
+        entry === null
+          ? 'null'
+          : typeof entry === 'string'
+            ? entry.trim().length === 0
+              ? 'empty/whitespace string'
+              : 'untrimmed string'
+            : typeof entry;
+      return {
+        ok: false,
+        reason: `expected array of non-empty strings (invalid entry at index ${i}: ${entryKind})`,
+        items: null,
+      };
+    }
+    items.push(entry);
+  }
+  return { ok: true, reason: null, items };
+}
+
+function buildSafeOverrideShell(
+  overrides: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const shell: Record<string, unknown> = {};
+  const overrideKeys = Object.keys(overrides);
+  for (let i = 0; i < overrideKeys.length; i += 1) {
+    const key = overrideKeys[i]!;
+    Object.defineProperty(shell, key, {
+      value: overrides[key],
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return shell;
+}
+
+function cloneOwnDescriptorsWithOverrides(
+  source: Record<string, unknown>,
+  overrides: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  if (isProxyObjectSafe(source) || isNodeUtilExoticObjectSafe(source)) {
+    return buildSafeOverrideShell(overrides);
+  }
+  try {
+    const proto: unknown = Object.getPrototypeOf(source);
+    const safeProto = proto === null ? null : Object.prototype;
+    const target = Object.create(safeProto) as Record<string, unknown>;
+    const ownKeys = Reflect.ownKeys(source);
+    for (let i = 0; i < ownKeys.length; i += 1) {
+      const key = ownKeys[i]!;
+      if (typeof key === 'string' && Object.prototype.hasOwnProperty.call(overrides, key)) {
+        continue;
+      }
+      const desc = Object.getOwnPropertyDescriptor(source, key);
+      if (desc !== undefined) {
+        Object.defineProperty(target, key, desc);
+      }
+    }
+    const overrideKeys = Object.keys(overrides);
+    for (let i = 0; i < overrideKeys.length; i += 1) {
+      const key = overrideKeys[i]!;
+      Object.defineProperty(target, key, {
+        value: overrides[key],
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    return target;
+  } catch {
+    return buildSafeOverrideShell(overrides);
+  }
+}
+
+function isSafePlainRecord(value: unknown): value is Record<string, unknown> {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return false;
+  }
+  if (isProxyObjectSafe(value) || isNodeUtilExoticObjectSafe(value)) {
+    return false;
+  }
+  return isPlainRecord(value);
 }
 
 function safeIsArray(value: unknown): value is unknown[] {
@@ -724,21 +1139,6 @@ function safeArrayLength(value: unknown): number | null {
     return typeof len === 'number' && Number.isSafeInteger(len) && len >= 0 ? len : null;
   } catch {
     return null;
-  }
-}
-
-function safeFormatInvalidEntityIdListReason(value: unknown): string | null {
-  if (!safeIsArray(value)) {
-    const kind = value === null ? 'null' : typeof value;
-    return `expected array of non-empty strings (got ${kind})`;
-  }
-  if (safeArrayLength(value) === null) {
-    return 'expected array of non-empty strings (got invalid-array)';
-  }
-  try {
-    return formatInvalidEntityIdListReason(value);
-  } catch {
-    return 'expected array of non-empty strings (got <thrown>)';
   }
 }
 
@@ -765,16 +1165,36 @@ function isStrictPlainRecord(value: unknown): value is Record<string, unknown> {
   }
 }
 
-function hasAnyDifficultyGateTide1To10Entry(timeline: readonly unknown[]): boolean {
-  const len = safeArrayLength(timeline);
-  if (len === null) {
-    return false;
+function safeJoinStringArray(arr: unknown, separator: string): string | null {
+  const insp = inspectCliDenseArraySafe(arr, { allowNullProto: true });
+  if (!insp.ok) {
+    return null;
   }
-  for (let i = 0; i < len; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(timeline, i)) {
+  const parts: string[] = [];
+  for (let i = 0; i < insp.length; i += 1) {
+    const itemProp = readOwnIndexSafe(insp.arr, i, insp.length);
+    if (itemProp.threw || !itemProp.present) {
+      return null;
+    }
+    parts.push(safeScalarString(itemProp.value));
+  }
+  return parts.join(separator);
+}
+
+function hasAnyDifficultyGateTide1To10Entry(timeline: readonly unknown[]): boolean {
+  const insp = inspectCliDenseArraySafe(timeline, { allowNullProto: true });
+  if (!insp.ok) {
+    return true;
+  }
+  for (let i = 0; i < insp.length; i += 1) {
+    const entryProp = readOwnIndexSafe(insp.arr, i, insp.length);
+    if (entryProp.threw) {
+      return true;
+    }
+    if (!entryProp.present) {
       continue;
     }
-    const entry: unknown = timeline[i];
+    const entry: unknown = entryProp.value;
     if (!isStrictPlainRecord(entry)) {
       continue;
     }
@@ -791,61 +1211,82 @@ function hasAnyDifficultyGateTide1To10Entry(timeline: readonly unknown[]): boole
   return false;
 }
 
+interface SnapshotDifficultyGateAlarmEntry {
+  readonly ok: boolean;
+  readonly alarm: Record<string, unknown> | null;
+  readonly msg: unknown;
+}
+
+interface DifficultyGateMissingTimelineSnapshot {
+  readonly reportMode: unknown;
+  readonly gRec: Record<string, unknown>;
+  readonly gate: Record<string, unknown>;
+  readonly evaluated: unknown;
+  readonly passed: unknown;
+  readonly hasOwnHpLostT10: boolean;
+  readonly hpLostT10: unknown;
+  readonly startTideVal: unknown;
+  readonly finalTideVal: unknown;
+  readonly outcomeVal: unknown;
+  readonly tideTimelineValid: boolean;
+  readonly tideTimelineEntryThrew: boolean;
+  readonly timelineTideSnapshot: readonly Record<string, unknown>[];
+  readonly alarmEntries: readonly SnapshotDifficultyGateAlarmEntry[];
+}
+
 function isValidMissingTimelineDifficultyGateNull(
-  report: Record<string, unknown>,
-  gate: Record<string, unknown>,
-  alarms: readonly unknown[],
+  snapshot: DifficultyGateMissingTimelineSnapshot,
 ): boolean {
-  if (readOwnRecordProp(report, 'mode') !== 'normal') {
+  if (snapshot.reportMode !== 'normal') {
     return false;
   }
-  if (readOwnRecordProp(gate, 'evaluated') !== true) {
+  if (snapshot.evaluated !== true) {
     return false;
   }
-  if (
-    !Object.prototype.hasOwnProperty.call(gate, 'hpLostThroughTide10') ||
-    gate['hpLostThroughTide10'] !== null
-  ) {
+  if (!snapshot.hasOwnHpLostT10 || snapshot.hpLostT10 !== null) {
     return false;
   }
-  if (
-    Object.prototype.hasOwnProperty.call(gate, 'hpLostThroughTide9') &&
-    gate['hpLostThroughTide9'] !== null
-  ) {
+  const { gate, gRec } = snapshot;
+  const hpLost9Prop = readOwnPropSafe(gate, 'hpLostThroughTide9');
+  if (hpLost9Prop.threw || (hpLost9Prop.present && hpLost9Prop.value !== null)) {
     return false;
   }
-  if (Object.prototype.hasOwnProperty.call(gate, 'hpByTide')) {
-    const ownHpByTide = gate['hpByTide'];
+  const hpByTideProp = readOwnPropSafe(gate, 'hpByTide');
+  if (hpByTideProp.threw) {
+    return false;
+  }
+  if (hpByTideProp.present) {
+    const ownHpByTide = hpByTideProp.value;
     if (!isStrictPlainRecord(ownHpByTide)) {
       return false;
     }
-    for (let t = 1; t <= 10; t += 1) {
-      if (Object.prototype.hasOwnProperty.call(ownHpByTide, String(t))) {
-        return false;
+    try {
+      for (let t = 1; t <= 10; t += 1) {
+        if (Object.prototype.hasOwnProperty.call(ownHpByTide, String(t))) {
+          return false;
+        }
       }
+    } catch {
+      return false;
     }
   }
-  const ownGameplay = readOwnRecordProp(report, 'gameplay');
-  if (!isPlainRecord(ownGameplay)) {
-    return false;
-  }
-  const ownPolicy = readOwnRecordProp(ownGameplay, 'policy');
+  const ownPolicy = readOwnRecordProp(gRec, 'policy');
   if (ownPolicy !== 'dumb' && ownPolicy !== 'tactical') {
     return false;
   }
   const isJumpStart = (value: unknown): boolean =>
     typeof value === 'number' && Number.isSafeInteger(value) && value >= 2 && value <= 20;
   if (
-    isJumpStart(readOwnRecordProp(ownGameplay, 'startTide')) ||
-    isJumpStart(readOwnRecordProp(ownGameplay, 'requestedStartTide'))
+    isJumpStart(snapshot.startTideVal) ||
+    isJumpStart(readOwnRecordProp(gRec, 'requestedStartTide'))
   ) {
     return false;
   }
-  const ownWarmupFrames = readOwnRecordProp(ownGameplay, 'warmupFrames');
+  const ownWarmupFrames = readOwnRecordProp(gRec, 'warmupFrames');
   if (ownWarmupFrames !== 0) {
     return false;
   }
-  const ownFinalTide = readOwnRecordProp(ownGameplay, 'finalTide');
+  const ownFinalTide = snapshot.finalTideVal;
   if (
     typeof ownFinalTide !== 'number' ||
     !Number.isSafeInteger(ownFinalTide) ||
@@ -853,16 +1294,14 @@ function isValidMissingTimelineDifficultyGateNull(
   ) {
     return false;
   }
-  const ownOutcome = readOwnRecordProp(ownGameplay, 'outcome');
+  const ownOutcome = snapshot.outcomeVal;
   if (ownOutcome !== 'victory' && ownOutcome !== 'defeat' && ownOutcome !== 'timeout') {
     return false;
   }
-  const ownTimeline = readOwnRecordProp(ownGameplay, 'tideTimeline');
-  const ownTimelineLen = safeArrayLength(ownTimeline);
   if (
-    !safeIsArray(ownTimeline) ||
-    ownTimelineLen === null ||
-    hasAnyDifficultyGateTide1To10Entry(ownTimeline)
+    !snapshot.tideTimelineValid ||
+    snapshot.tideTimelineEntryThrew ||
+    hasAnyDifficultyGateTide1To10Entry(snapshot.timelineTideSnapshot)
   ) {
     return false;
   }
@@ -885,24 +1324,20 @@ function isValidMissingTimelineDifficultyGateNull(
     expectedCodes.push('tactical_died_before_t8');
   }
   const expectedPassed = expectedCodes.length === 0;
-  if (readOwnRecordProp(gate, 'passed') !== expectedPassed) {
+  if (snapshot.passed !== expectedPassed) {
     return false;
   }
-  const alarmsLen = safeArrayLength(alarms);
-  if (alarmsLen === null || alarmsLen !== expectedCodes.length) {
+  if (snapshot.alarmEntries.length !== expectedCodes.length) {
     return false;
   }
   for (let i = 0; i < expectedCodes.length; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(alarms, i)) {
+    const alarmEntry = snapshot.alarmEntries[i]!;
+    if (!alarmEntry.ok || alarmEntry.alarm === null || !isStrictPlainRecord(alarmEntry.alarm)) {
       return false;
     }
-    const alarm: unknown = alarms[i];
-    if (!isStrictPlainRecord(alarm)) {
-      return false;
-    }
-    const code = readOwnRecordProp(alarm, 'code');
-    const notify = readOwnRecordProp(alarm, 'notify');
-    const msg = readOwnRecordProp(alarm, 'message');
+    const code = readOwnRecordProp(alarmEntry.alarm, 'code');
+    const notify = readOwnRecordProp(alarmEntry.alarm, 'notify');
+    const msg = alarmEntry.msg;
     if (
       code !== expectedCodes[i] ||
       notify !== '@tide-sys' ||
@@ -937,43 +1372,60 @@ function safeScalarString(value: unknown): string {
   return safeIsArray(value) ? '[array]' : `[${typeof value}]`;
 }
 
-function printConsoleErrors(label: string, report: PlaytestRunReport): void {
+export function printConsoleErrors(label: string, report: PlaytestRunReport): void {
   const safeLabel = safeScalarString(label);
   if (!isPlainRecord(report)) {
     return;
   }
-  const rawConsoleErrors = readOwnRecordProp(report, 'consoleErrors');
-  const errLenRaw = safeArrayLength(rawConsoleErrors);
-  const errorsArr = safeIsArray(rawConsoleErrors) && errLenRaw !== null ? rawConsoleErrors : null;
-  const errLen = errLenRaw ?? 0;
-  const rawGameplay = readOwnRecordProp(report, 'gameplay');
+  const reportRecord = report as unknown as Record<string, unknown>;
+  const rawConsoleErrorsProp = readOwnPropSafe(reportRecord, 'consoleErrors');
+  const rawConsoleErrors =
+    rawConsoleErrorsProp.present && !rawConsoleErrorsProp.threw
+      ? rawConsoleErrorsProp.value
+      : undefined;
+  const consoleErrInsp = rawConsoleErrorsProp.threw
+    ? null
+    : inspectCliDenseArraySafe(rawConsoleErrors, { allowNullProto: true });
+  const errLen = consoleErrInsp !== null && consoleErrInsp.ok ? consoleErrInsp.length : 0;
+  const rawGameplay = readOwnRecordProp(reportRecord, 'gameplay');
   const rawCount = isPlainRecord(rawGameplay)
     ? readOwnRecordProp(rawGameplay, 'consoleErrorCount')
     : undefined;
   const validCount = typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0;
-  if (errorsArr !== null && errLen === 0 && rawCount === 0) {
+  if (consoleErrInsp !== null && consoleErrInsp.ok && errLen === 0 && rawCount === 0) {
     return;
   }
   const countLabel = validCount ? String(Math.max(rawCount, errLen)) : safeScalarString(rawCount);
-  if (errorsArr === null) {
-    const kind =
-      rawConsoleErrors === null
-        ? 'null'
-        : safeIsArray(rawConsoleErrors)
-          ? 'array'
-          : typeof rawConsoleErrors;
+  if (consoleErrInsp === null || !consoleErrInsp.ok) {
+    const kind = rawConsoleErrorsProp.threw
+      ? '<thrown>'
+      : consoleErrInsp === null || consoleErrInsp.reason === 'non-array'
+        ? rawConsoleErrors === null
+          ? 'null'
+          : typeof rawConsoleErrors
+        : consoleErrInsp.reason === 'too-large'
+          ? `array-too-large:${consoleErrInsp.length}`
+          : consoleErrInsp.reason === 'sparse'
+            ? `sparse-array:${consoleErrInsp.ownIndexCount}/${consoleErrInsp.length}`
+            : consoleErrInsp.reason;
     console.error(
       `[${safeLabel}] [Console Errors] ${countLabel} error(s) captured (invalid consoleErrors: ${kind})`,
     );
     return;
   }
+  const errorsArr = consoleErrInsp.arr;
   console.error(`[${safeLabel}] [Console Errors] ${countLabel} error(s) captured:`);
   for (let i = 0; i < errLen; i += 1) {
-    if (!Object.prototype.hasOwnProperty.call(errorsArr, i)) {
+    const errProp = readOwnIndexSafe(errorsArr, i, errLen);
+    if (errProp.threw) {
+      console.error(`  - [${safeLabel}] <invalid: unreadable/throwing element at index ${i}>`);
+      continue;
+    }
+    if (!errProp.present) {
       console.error(`  - [${safeLabel}] <invalid: sparse hole at index ${i}>`);
       continue;
     }
-    const err: unknown = errorsArr[i];
+    const err: unknown = errProp.value;
     if (!isPlainRecord(err)) {
       const kind = err === null ? 'null' : safeIsArray(err) ? 'array' : typeof err;
       console.error(`  - [${safeLabel}] <invalid: expected object at index ${i} (got ${kind})>`);
@@ -986,9 +1438,9 @@ function printConsoleErrors(label: string, report: PlaytestRunReport): void {
 }
 
 function computeDisplayRatio(
-  rawCount: number,
-  combatFrames: number,
-  storedRatio: number,
+  rawCount: unknown,
+  combatFrames: unknown,
+  storedRatio: unknown,
 ): number | null {
   if (
     typeof combatFrames === 'number' &&
@@ -1016,28 +1468,30 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
   }
   const reportRecord = report as unknown as Record<string, unknown>;
   const rawGameplay = readOwnRecordProp(reportRecord, 'gameplay');
-  const g = isPlainRecord(rawGameplay)
-    ? (rawGameplay as unknown as PlaytestRunReport['gameplay'])
-    : null;
+  const gRec = isPlainRecord(rawGameplay) ? rawGameplay : null;
   const rawPerformance = readOwnRecordProp(reportRecord, 'performance');
-  const p = isPlainRecord(rawPerformance)
-    ? (rawPerformance as unknown as PlaytestRunReport['performance'])
-    : null;
+  const pRecord = isPlainRecord(rawPerformance) ? rawPerformance : null;
   const rawEnvironment = readOwnRecordProp(reportRecord, 'environment');
-  const env = isPlainRecord(rawEnvironment)
-    ? (rawEnvironment as unknown as PlaytestRunReport['environment'])
-    : null;
-  if (g === null) {
+  const envRecord = isPlainRecord(rawEnvironment) ? rawEnvironment : null;
+  if (gRec === null) {
     const missing: string[] = ['gameplay'];
-    if (p === null) missing.push('performance');
-    if (env === null) missing.push('environment');
+    if (pRecord === null) missing.push('performance');
+    if (envRecord === null) missing.push('environment');
     return `[${safeLabel}] <invalid report: missing/malformed ${missing.join(', ')}>`;
   }
+  const readOptField = (rec: Record<string, unknown> | null, key: string): unknown =>
+    rec !== null ? readOwnRecordProp(rec, key) : undefined;
+
   let peaks: string;
-  if (isPlainRecord(g.peakConcurrentByTide)) {
+  const peakConcurrentProp = readOwnPropSafe(gRec, 'peakConcurrentByTide');
+  if (
+    peakConcurrentProp.present &&
+    !peakConcurrentProp.threw &&
+    isPlainRecord(peakConcurrentProp.value)
+  ) {
     try {
       peaks =
-        Object.entries(g.peakConcurrentByTide)
+        Object.entries(peakConcurrentProp.value)
           .sort((a, b) => Number(a[0]) - Number(b[0]))
           .map(([tide, count]) => `T${tide}:${safeScalarString(count)}`)
           .join(', ') || 'none';
@@ -1047,78 +1501,136 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
   } else {
     peaks = '<invalid>';
   }
+  const screenshotPauseMs = readOptField(pRecord, 'screenshotPauseMs');
   const pauseNote =
-    typeof p?.screenshotPauseMs === 'number' &&
-    Number.isFinite(p.screenshotPauseMs) &&
-    p.screenshotPauseMs > 0
-      ? ` (shotPause=${p.screenshotPauseMs}ms)`
+    typeof screenshotPauseMs === 'number' &&
+    Number.isFinite(screenshotPauseMs) &&
+    screenshotPauseMs > 0
+      ? ` (shotPause=${screenshotPauseMs}ms)`
       : '';
+  const perfWarmupFrames = readOptField(pRecord, 'warmupFrames');
   const warmupNote =
-    typeof p?.warmupFrames === 'number' && Number.isFinite(p.warmupFrames) && p.warmupFrames > 0
-      ? ` warmup=${p.warmupFrames}`
+    typeof perfWarmupFrames === 'number' &&
+    Number.isFinite(perfWarmupFrames) &&
+    perfWarmupFrames > 0
+      ? ` warmup=${perfWarmupFrames}`
       : '';
 
+  const reportMode = readOwnRecordProp(reportRecord, 'mode');
+  const startTideVal = readOwnRecordProp(gRec, 'startTide');
+  const finalTideVal = readOwnRecordProp(gRec, 'finalTide');
+  const outcomeVal = readOwnRecordProp(gRec, 'outcome');
+
   let hpCurve: string;
-  const tideTimelineLen = safeArrayLength(g.tideTimeline);
-  if (!safeIsArray(g.tideTimeline) || tideTimelineLen === null) {
+  const tideTimelineProp = readOwnPropSafe(gRec, 'tideTimeline');
+  const tideTimelineVal =
+    tideTimelineProp.present && !tideTimelineProp.threw ? tideTimelineProp.value : undefined;
+  const tideTimelineInsp = tideTimelineProp.threw
+    ? null
+    : inspectCliDenseArraySafe(tideTimelineVal, { allowNullProto: true });
+  const tideTimelineValid = tideTimelineInsp !== null && tideTimelineInsp.ok;
+  let tideTimelineEntryThrew = false;
+  const timelineTideSnapshot: Record<string, unknown>[] = [];
+  if (!tideTimelineValid) {
     hpCurve = '<invalid>';
-  } else if (tideTimelineLen === 0) {
+  } else if (tideTimelineInsp.length === 0) {
     hpCurve = 'none';
   } else {
     const timelineParts: string[] = [];
-    for (let i = 0; i < tideTimelineLen; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(g.tideTimeline, i)) {
+    for (let i = 0; i < tideTimelineInsp.length; i += 1) {
+      const entryProp = readOwnIndexSafe(tideTimelineInsp.arr, i, tideTimelineInsp.length);
+      if (entryProp.threw) {
+        tideTimelineEntryThrew = true;
         timelineParts.push('<invalid>');
         continue;
       }
-      const entry: unknown = g.tideTimeline[i];
-      if (!isPlainRecord(entry)) {
+      if (!entryProp.present || !isPlainRecord(entryProp.value)) {
         timelineParts.push('<invalid>');
         continue;
+      }
+      const entry = entryProp.value;
+      const rawTide = readOwnRecordProp(entry, 'tide');
+      if (isStrictPlainRecord(entry)) {
+        timelineTideSnapshot.push({ tide: rawTide });
       }
       const hpEnd = readOwnRecordProp(entry, 'hpEnd');
       const hpEndLabel = hpEnd === null || hpEnd === undefined ? 'n/a' : safeScalarString(hpEnd);
       timelineParts.push(
-        `T${safeScalarString(readOwnRecordProp(entry, 'tide'))}:${hpEndLabel}(-${safeScalarString(readOwnRecordProp(entry, 'hpLost'))})`,
+        `T${safeScalarString(rawTide)}:${hpEndLabel}(-${safeScalarString(readOwnRecordProp(entry, 'hpLost'))})`,
       );
     }
     hpCurve = timelineParts.join(', ');
   }
 
   let diffGateLines: string[];
-  const rawDiffGate = readOwnRecordProp(
-    report as unknown as Record<string, unknown>,
-    'difficultyGate',
-  );
-  const rawDiffAlarms = isPlainRecord(rawDiffGate)
-    ? readOwnRecordProp(rawDiffGate, 'alarms')
-    : undefined;
-  const rawDiffAlarmsLen = safeArrayLength(rawDiffAlarms);
-  if (!isPlainRecord(rawDiffGate) || !safeIsArray(rawDiffAlarms) || rawDiffAlarmsLen === null) {
+  const rawDiffGate = readOwnRecordProp(reportRecord, 'difficultyGate');
+  const rawDiffAlarmsProp = isPlainRecord(rawDiffGate)
+    ? readOwnPropSafe(rawDiffGate, 'alarms')
+    : { present: false, value: undefined, threw: false };
+  const rawDiffAlarms =
+    rawDiffAlarmsProp.present && !rawDiffAlarmsProp.threw ? rawDiffAlarmsProp.value : undefined;
+  const rawDiffAlarmsInsp = rawDiffAlarmsProp.threw
+    ? null
+    : inspectCliDenseArraySafe(rawDiffAlarms, { allowNullProto: true });
+  const rawDiffAlarmsArr =
+    rawDiffAlarmsInsp !== null &&
+    (rawDiffAlarmsInsp.ok || (rawDiffAlarmsInsp.reason === 'sparse' && rawDiffAlarmsInsp.length <= 64))
+      ? rawDiffAlarmsInsp.arr
+      : null;
+  if (!isPlainRecord(rawDiffGate) || rawDiffAlarmsInsp === null || rawDiffAlarmsArr === null) {
     diffGateLines = ['  difficultyGate: <invalid>'];
   } else {
+    const rawDiffAlarmsLen = rawDiffAlarmsInsp.length;
+    const alarmEntries: SnapshotDifficultyGateAlarmEntry[] = [];
+    for (let i = 0; i < rawDiffAlarmsLen; i += 1) {
+      const alarmProp = readOwnIndexSafe(rawDiffAlarmsArr, i, rawDiffAlarmsLen);
+      if (alarmProp.threw || !alarmProp.present) {
+        alarmEntries.push({ ok: false, alarm: null, msg: undefined });
+        continue;
+      }
+      const alarmVal: unknown = alarmProp.value;
+      if (!isPlainRecord(alarmVal)) {
+        alarmEntries.push({ ok: false, alarm: null, msg: undefined });
+        continue;
+      }
+      alarmEntries.push({
+        ok: true,
+        alarm: alarmVal,
+        msg: readOwnRecordProp(alarmVal, 'message'),
+      });
+    }
     const evaluated = readOwnRecordProp(rawDiffGate, 'evaluated');
     const passed = readOwnRecordProp(rawDiffGate, 'passed');
-    const hasOwnHpLostT10 = Object.prototype.hasOwnProperty.call(
-      rawDiffGate,
-      'hpLostThroughTide10',
-    );
-    const hpLostT10 = hasOwnHpLostT10 ? rawDiffGate['hpLostThroughTide10'] : undefined;
+    const hpLostT10Prop = readOwnPropSafe(rawDiffGate, 'hpLostThroughTide10');
+    const hasOwnHpLostT10 = hpLostT10Prop.present && !hpLostT10Prop.threw;
+    const hpLostT10 = hasOwnHpLostT10 ? hpLostT10Prop.value : undefined;
     const isValidHpLostNum =
       typeof hpLostT10 === 'number' && Number.isFinite(hpLostT10) && hpLostT10 >= 0;
-    const hpLostLabel =
-      !hasOwnHpLostT10 || hpLostT10 === null || hpLostT10 === undefined
+    const hpLostLabel = hpLostT10Prop.threw
+      ? '<invalid>'
+      : !hasOwnHpLostT10 || hpLostT10 === null || hpLostT10 === undefined
         ? 'n/a'
         : safeScalarString(hpLostT10);
+    const missingTimelineSnapshot: DifficultyGateMissingTimelineSnapshot = {
+      reportMode,
+      gRec,
+      gate: rawDiffGate,
+      evaluated,
+      passed,
+      hasOwnHpLostT10,
+      hpLostT10,
+      startTideVal,
+      finalTideVal,
+      outcomeVal,
+      tideTimelineValid,
+      tideTimelineEntryThrew,
+      timelineTideSnapshot,
+      alarmEntries,
+    };
     if (rawDiffAlarmsLen > 0) {
       diffGateLines = [];
       const allowMissingTimelineNullHp =
-        hpLostT10 === null &&
-        isValidMissingTimelineDifficultyGateNull(
-          report as unknown as Record<string, unknown>,
-          rawDiffGate,
-          rawDiffAlarms,
-        );
+        hpLostT10 === null && isValidMissingTimelineDifficultyGateNull(missingTimelineSnapshot);
       if (evaluated !== true || passed !== false) {
         diffGateLines.push(
           `  difficultyGate: <invalid> (inconsistent: alarms=${rawDiffAlarmsLen} with evaluated=${safeScalarString(evaluated)}, passed=${safeScalarString(passed)})`,
@@ -1128,15 +1640,16 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
           `  difficultyGate: <invalid> (inconsistent: evaluated=true with invalid hpLostThroughTide10=${hpLostLabel})`,
         );
       }
-      for (let i = 0; i < rawDiffAlarmsLen; i += 1) {
-        if (!Object.prototype.hasOwnProperty.call(rawDiffAlarms, i)) {
+      for (let i = 0; i < alarmEntries.length; i += 1) {
+        const entry = alarmEntries[i]!;
+        if (!entry.ok) {
           diffGateLines.push('  <invalid>');
           continue;
         }
-        const alarm: unknown = rawDiffAlarms[i];
-        const msg = isPlainRecord(alarm) ? readOwnRecordProp(alarm, 'message') : undefined;
         diffGateLines.push(
-          typeof msg === 'string' && msg.trim().length > 0 ? `  ${msg}` : '  <invalid>',
+          typeof entry.msg === 'string' && entry.msg.trim().length > 0
+            ? `  ${entry.msg}`
+            : '  <invalid>',
         );
       }
     } else {
@@ -1145,11 +1658,7 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
         if (passed === true) {
           const allowMissingTimelineNullHp =
             hpLostT10 === null &&
-            isValidMissingTimelineDifficultyGateNull(
-              report as unknown as Record<string, unknown>,
-              rawDiffGate,
-              rawDiffAlarms,
-            );
+            isValidMissingTimelineDifficultyGateNull(missingTimelineSnapshot);
           gateStatus =
             hasOwnHpLostT10 && (isValidHpLostNum || allowMissingTimelineNullHp)
               ? 'PASS'
@@ -1178,14 +1687,18 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
   }
 
   const startTideNote =
-    (g.startTide ?? null) !== null ? ` startTide=T${safeScalarString(g.startTide)}` : '';
-  const preAppliedCount = safeArrayLength(g.preAppliedUpgrades) ?? 0;
+    (startTideVal ?? null) !== null ? ` startTide=T${safeScalarString(startTideVal)}` : '';
+  const preAppliedInsp = inspectCliDenseArraySafe(readOwnRecordProp(gRec, 'preAppliedUpgrades'), {
+    allowNullProto: true,
+  });
+  const preAppliedCount = preAppliedInsp.ok ? preAppliedInsp.length : 0;
   const preAppliedNote = preAppliedCount > 0 ? `(pre=${preAppliedCount})` : '';
   let seenKindsStr: string;
-  if (isPlainRecord(g.seenAshlingKinds)) {
+  const seenKindsProp = readOwnPropSafe(gRec, 'seenAshlingKinds');
+  if (seenKindsProp.present && !seenKindsProp.threw && isPlainRecord(seenKindsProp.value)) {
     try {
       seenKindsStr =
-        Object.entries(g.seenAshlingKinds)
+        Object.entries(seenKindsProp.value)
           .map(([kind, count]) => `${kind}:${safeScalarString(count)}`)
           .join(', ') || 'none';
     } catch {
@@ -1195,79 +1708,105 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
     seenKindsStr = '<invalid>';
   }
   const coverageWarnings: string[] = [];
-  const appendEntityCoverageWarning = (labelKey: string, value: unknown): void => {
-    const badReason = safeFormatInvalidEntityIdListReason(value);
-    if (badReason !== null) {
-      coverageWarnings.push(`${labelKey}=<invalid: ${badReason}>`);
-    } else if (safeIsArray(value) && (safeArrayLength(value) ?? 0) > 0) {
-      coverageWarnings.push(`${labelKey}=[${Array.prototype.join.call(value, ', ')}]`);
+  const appendEntityCoverageWarning = (labelKey: string, prop: SafeOwnPropRead): void => {
+    const listInsp = inspectEntityIdListSafe(prop);
+    if (!listInsp.ok) {
+      coverageWarnings.push(`${labelKey}=<invalid: ${listInsp.reason}>`);
+    } else if (listInsp.items.length > 0) {
+      const joined = safeJoinStringArray(listInsp.items, ', ') ?? listInsp.items.join(', ');
+      coverageWarnings.push(`${labelKey}=[${joined}]`);
     }
   };
-  appendEntityCoverageWarning('unrecognizedAshlings', g.unrecognizedAshlingKinds);
-  appendEntityCoverageWarning('unrecognizedCards', g.unrecognizedOfferedCardIds);
+  appendEntityCoverageWarning(
+    'unrecognizedAshlings',
+    readOwnPropSafe(gRec, 'unrecognizedAshlingKinds'),
+  );
+  appendEntityCoverageWarning(
+    'unrecognizedCards',
+    readOwnPropSafe(gRec, 'unrecognizedOfferedCardIds'),
+  );
   const coverageLine = `  coverage: seenKinds=${seenKindsStr}${coverageWarnings.length > 0 ? ` WARN(${coverageWarnings.join('; ')})` : ''}`;
-  const gameHashStr = `${safeScalarString(env?.gameTreeHash ?? 'n/a')}${env?.gameDirty === true ? '(dirty)' : ''}`;
-  const qaHashStr = `${safeScalarString(env?.qaHarnessTreeHash ?? 'n/a')}${env?.qaHarnessDirty === true ? '(dirty)' : ''}`;
+  const gameHashStr = `${safeScalarString(readOptField(envRecord, 'gameTreeHash') ?? 'n/a')}${readOptField(envRecord, 'gameDirty') === true ? '(dirty)' : ''}`;
+  const qaHashStr = `${safeScalarString(readOptField(envRecord, 'qaHarnessTreeHash') ?? 'n/a')}${readOptField(envRecord, 'qaHarnessDirty') === true ? '(dirty)' : ''}`;
   const stressTargetsNote =
-    report.mode === 'stress'
-      ? ` stressTargets=${safeScalarString(g.stressTargetCount ?? 'n/a')}`
+    reportMode === 'stress'
+      ? ` stressTargets=${safeScalarString(readOwnRecordProp(gRec, 'stressTargetCount') ?? 'n/a')}`
       : '';
-  const redlineRatio = computeDisplayRatio(g.redlineFrames, g.combatFrames, g.redlineFrameRatio);
+  const combatFramesVal = readOwnRecordProp(gRec, 'combatFrames');
+  const redlineRatio = computeDisplayRatio(
+    readOwnRecordProp(gRec, 'redlineFrames'),
+    combatFramesVal,
+    readOwnRecordProp(gRec, 'redlineFrameRatio'),
+  );
   const overheatedRatio = computeDisplayRatio(
-    g.overheatedFrames,
-    g.combatFrames,
-    g.overheatedFrameRatio,
+    readOwnRecordProp(gRec, 'overheatedFrames'),
+    combatFramesVal,
+    readOwnRecordProp(gRec, 'overheatedFrameRatio'),
   );
   let tier0Ratio: number | null = null;
+  const throttleTierProp = readOwnPropSafe(gRec, 'throttleTierFrames');
+  const throttleTierVal =
+    throttleTierProp.present && !throttleTierProp.threw ? throttleTierProp.value : undefined;
+  const throttleTierInsp = throttleTierProp.threw
+    ? null
+    : inspectCliDenseArraySafe(throttleTierVal, { allowNullProto: true, maxLength: 4 });
   if (
-    safeIsArray(g.throttleTierFrames) &&
-    safeArrayLength(g.throttleTierFrames) === 4 &&
-    typeof g.combatFrames === 'number' &&
-    Number.isInteger(g.combatFrames) &&
-    g.combatFrames > 0
+    throttleTierInsp !== null &&
+    throttleTierInsp.ok &&
+    throttleTierInsp.length === 4 &&
+    typeof combatFramesVal === 'number' &&
+    Number.isInteger(combatFramesVal) &&
+    combatFramesVal > 0
   ) {
     let tierSum = 0;
+    let tier0Count = 0;
     let allValidTiers = true;
     for (let ti = 0; ti < 4; ti += 1) {
-      if (!Object.prototype.hasOwnProperty.call(g.throttleTierFrames, ti)) {
+      const countProp = readOwnIndexSafe(throttleTierInsp.arr, ti, 4);
+      if (countProp.threw || !countProp.present) {
         allValidTiers = false;
         break;
       }
-      const count: unknown = g.throttleTierFrames[ti];
+      const count: unknown = countProp.value;
       if (typeof count !== 'number' || !Number.isInteger(count) || count < 0) {
         allValidTiers = false;
         break;
       }
+      if (ti === 0) {
+        tier0Count = count;
+      }
       tierSum += count;
     }
     if (allValidTiers && Number.isFinite(tierSum) && tierSum > 0) {
-      tier0Ratio = (g.throttleTierFrames[0] as number) / tierSum;
+      tier0Ratio = tier0Count / tierSum;
     }
   }
   const hitstopFrozenRatio = computeDisplayRatio(
-    p?.hitstopFrozenFrames ?? Number.NaN,
-    g.combatFrames,
-    p?.hitstopFrozenFrameRatio ?? Number.NaN,
+    readOptField(pRecord, 'hitstopFrozenFrames') ?? Number.NaN,
+    combatFramesVal,
+    readOptField(pRecord, 'hitstopFrozenFrameRatio') ?? Number.NaN,
   );
 
   let bossStr: string;
-  const bossLen = safeArrayLength(g.bossEncounters);
-  if (!safeIsArray(g.bossEncounters) || bossLen === null) {
+  const bossEncountersProp = readOwnPropSafe(gRec, 'bossEncounters');
+  const bossEncountersVal =
+    bossEncountersProp.present && !bossEncountersProp.threw ? bossEncountersProp.value : undefined;
+  const bossInsp = bossEncountersProp.threw
+    ? null
+    : inspectCliDenseArraySafe(bossEncountersVal, { allowNullProto: true });
+  if (bossInsp === null || !bossInsp.ok) {
     bossStr = '<invalid>';
-  } else if (bossLen === 0) {
+  } else if (bossInsp.length === 0) {
     bossStr = 'no';
   } else {
     const bossParts: string[] = [];
-    for (let i = 0; i < bossLen; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(g.bossEncounters, i)) {
+    for (let i = 0; i < bossInsp.length; i += 1) {
+      const bProp = readOwnIndexSafe(bossInsp.arr, i, bossInsp.length);
+      if (bProp.threw || !bProp.present || !isPlainRecord(bProp.value)) {
         bossParts.push('<invalid>');
         continue;
       }
-      const b: unknown = g.bossEncounters[i];
-      if (!isPlainRecord(b)) {
-        bossParts.push('<invalid>');
-        continue;
-      }
+      const b = bProp.value;
       bossParts.push(
         `T${safeScalarString(readOwnRecordProp(b, 'tide'))}:${readOwnRecordProp(b, 'defeated') ? 'defeated' : 'alive'}`,
       );
@@ -1276,50 +1815,50 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
   }
 
   let screenshotsLine: string;
-  const screenshotsLen = safeArrayLength(report.screenshots);
-  if (!safeIsArray(report.screenshots) || screenshotsLen === null) {
+  const screenshotsProp = readOwnPropSafe(reportRecord, 'screenshots');
+  const screenshotsVal =
+    screenshotsProp.present && !screenshotsProp.threw ? screenshotsProp.value : undefined;
+  const screenshotsInsp = screenshotsProp.threw
+    ? null
+    : inspectCliDenseArraySafe(screenshotsVal, { allowNullProto: true });
+  if (screenshotsInsp === null || !screenshotsInsp.ok) {
     screenshotsLine = '  screenshots (<invalid>): <invalid>';
-  } else if (screenshotsLen === 0) {
+  } else if (screenshotsInsp.length === 0) {
     screenshotsLine = '  screenshots (0): none';
   } else {
     const shotParts: string[] = [];
-    for (let i = 0; i < screenshotsLen; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(report.screenshots, i)) {
+    for (let i = 0; i < screenshotsInsp.length; i += 1) {
+      const sProp = readOwnIndexSafe(screenshotsInsp.arr, i, screenshotsInsp.length);
+      if (sProp.threw || !sProp.present || !isPlainRecord(sProp.value)) {
         shotParts.push('<invalid>');
         continue;
       }
-      const s: unknown = report.screenshots[i];
-      if (!isPlainRecord(s)) {
-        shotParts.push('<invalid>');
-        continue;
-      }
+      const s = sProp.value;
       shotParts.push(
         `${safeScalarString(readOwnRecordProp(s, 'key'))}=${safeScalarString(readOwnRecordProp(s, 'path'))}(${safeScalarString(readOwnRecordProp(s, 'bytes'))}B)`,
       );
     }
-    screenshotsLine = `  screenshots (${screenshotsLen}): ${shotParts.join(' | ')}`;
+    screenshotsLine = `  screenshots (${screenshotsInsp.length}): ${shotParts.join(' | ')}`;
   }
 
+  const wallDurationMs = readOptField(pRecord, 'wallDurationMs');
   const wallSecLabel =
-    typeof p?.wallDurationMs === 'number' && Number.isFinite(p.wallDurationMs)
-      ? `${(p.wallDurationMs / 1000).toFixed(2)}s`
+    typeof wallDurationMs === 'number' && Number.isFinite(wallDurationMs)
+      ? `${(wallDurationMs / 1000).toFixed(2)}s`
       : 'n/a';
-  const pRecord = p as unknown as Record<string, unknown> | null;
-  const envRecord = env as unknown as Record<string, unknown> | null;
-  const rawViewport = envRecord !== null ? readOwnRecordProp(envRecord, 'viewport') : undefined;
+  const rawViewport = readOptField(envRecord, 'viewport');
   const viewport = isPlainRecord(rawViewport) ? rawViewport : null;
   const vpWidth = viewport !== null ? readOwnRecordProp(viewport, 'width') : undefined;
   const vpHeight = viewport !== null ? readOwnRecordProp(viewport, 'height') : undefined;
   const vpDpr = viewport !== null ? readOwnRecordProp(viewport, 'dpr') : undefined;
   const vpMobileNote =
     viewport !== null && readOwnRecordProp(viewport, 'mobile') === true ? '(mobile)' : '';
-  const rawRafDtMs = pRecord !== null ? readOwnRecordProp(pRecord, 'rafDtMs') : undefined;
+  const rawRafDtMs = readOptField(pRecord, 'rafDtMs');
   const rafDtMs = isPlainRecord(rawRafDtMs) ? rawRafDtMs : null;
   const rafDtP50 = rafDtMs !== null ? readOwnRecordProp(rafDtMs, 'p50') : undefined;
   const rafDtP95 = rafDtMs !== null ? readOwnRecordProp(rafDtMs, 'p95') : undefined;
   const rafDtP99 = rafDtMs !== null ? readOwnRecordProp(rafDtMs, 'p99') : undefined;
-  const rawCombatFrameWorkMs =
-    pRecord !== null ? readOwnRecordProp(pRecord, 'combatFrameWorkMs') : undefined;
+  const rawCombatFrameWorkMs = readOptField(pRecord, 'combatFrameWorkMs');
   const combatFrameWorkMs = isPlainRecord(rawCombatFrameWorkMs) ? rawCombatFrameWorkMs : null;
   const combatWorkP50 =
     combatFrameWorkMs !== null ? readOwnRecordProp(combatFrameWorkMs, 'p50') : undefined;
@@ -1327,8 +1866,7 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
     combatFrameWorkMs !== null ? readOwnRecordProp(combatFrameWorkMs, 'p95') : undefined;
   const combatWorkP99 =
     combatFrameWorkMs !== null ? readOwnRecordProp(combatFrameWorkMs, 'p99') : undefined;
-  const rawSimActiveCombatFrameWorkMs =
-    pRecord !== null ? readOwnRecordProp(pRecord, 'simActiveCombatFrameWorkMs') : undefined;
+  const rawSimActiveCombatFrameWorkMs = readOptField(pRecord, 'simActiveCombatFrameWorkMs');
   const simActiveCombatFrameWorkMs = isPlainRecord(rawSimActiveCombatFrameWorkMs)
     ? rawSimActiveCombatFrameWorkMs
     : null;
@@ -1344,30 +1882,28 @@ export function formatRunSummary(label: string, report: PlaytestRunReport): stri
     simActiveCombatFrameWorkMs !== null
       ? readOwnRecordProp(simActiveCombatFrameWorkMs, 'p99')
       : undefined;
-  const rawHeapSummary = pRecord !== null ? readOwnRecordProp(pRecord, 'heapSummary') : undefined;
+  const rawHeapSummary = readOptField(pRecord, 'heapSummary');
   const heapSummary = isPlainRecord(rawHeapSummary) ? rawHeapSummary : null;
   const heapSlope =
     heapSummary !== null ? readOwnRecordProp(heapSummary, 'slopeMbPer1kFrames') : undefined;
-  const ownPhaserMode = envRecord !== null ? readOwnRecordProp(envRecord, 'phaserMode') : undefined;
+  const ownPhaserMode = readOptField(envRecord, 'phaserMode');
   const phaserModeStr = safeScalarString(ownPhaserMode ?? 'n/a');
-  const ownReducedMotion =
-    envRecord !== null ? readOwnRecordProp(envRecord, 'reducedMotion') : undefined;
+  const ownReducedMotion = readOptField(envRecord, 'reducedMotion');
   const reducedMotionNote = ownReducedMotion === true ? ' WARN(reducedMotion=true)' : '';
-  const ownSteadyStartMb =
-    pRecord !== null ? readOwnRecordProp(pRecord, 'cdpPostGcSteadyStartMb') : undefined;
+  const ownSteadyStartMb = readOptField(pRecord, 'cdpPostGcSteadyStartMb');
   const steadyHeapNote =
     pRecord !== null && typeof ownSteadyStartMb === 'number' && Number.isFinite(ownSteadyStartMb)
       ? ` steadyDelta=${safeScalarString(readOwnRecordProp(pRecord, 'cdpSteadyRetainedDeltaMb') ?? 'n/a')}MB(lazy=${safeScalarString(readOwnRecordProp(pRecord, 'cdpLazyHydrationDeltaMb') ?? 'n/a')}MB@f${safeScalarString(readOwnRecordProp(pRecord, 'cdpPostGcSteadyStartFrame') ?? 'n/a')})`
       : '';
 
   return [
-    `[${safeLabel}] outcome=${safeScalarString(g.outcome)} turret=${safeScalarString(g.turretId)} (sim=${safeScalarString(g.simTurretId)}, confirmed=${safeScalarString(g.selectedTurretConfirmed ?? 'n/a')}, load=${safeScalarString(g.metaLoadStatus ?? 'n/a')}) policy=${safeScalarString(env?.policyVersion)} seed=${safeScalarString(g.seed)}/${safeScalarString(g.requestedSeed)}${startTideNote} hp=${safeScalarString(g.finalHp ?? 'n/a')}/${safeScalarString(g.maxHp ?? 'n/a')} ash=+${safeScalarString(g.lastRunAshEarned ?? 'n/a')} vp=${safeScalarString(vpWidth)}x${safeScalarString(vpHeight)}@${safeScalarString(vpDpr)}x${vpMobileNote} pace=${safeScalarString(env?.pace)} tpf=${safeScalarString(report.ticksPerFrame)} noHitstop=${safeScalarString(report.noHitstop)} game=${gameHashStr} qa=${qaHashStr} phaser=${phaserModeStr}${stressTargetsNote}${reducedMotionNote}`,
-    `  gameplay: tide=${safeScalarString(g.finalTide)} tick=${safeScalarString(g.finalTick)} frames=${safeScalarString(g.renderedFrames)}(measured=${safeScalarString(g.measuredFrames)}${warmupNote}) kills=${safeScalarString(g.kills)} redline=${formatDisplayRatioPct(redlineRatio)} overheated=${formatDisplayRatioPct(overheatedRatio)} t0=${formatDisplayRatioPct(tier0Ratio)} overheats=${safeScalarString(g.overheatCount)} throttleDown=${safeScalarString(g.throttleDownCount)} throttleUp=${safeScalarString(g.throttleUpCount)}(obs=${safeScalarString(g.observedThrottleChanges)}) upgrades=${safeScalarString(g.upgradesPickedCount)}${preAppliedNote} boss=${bossStr} damageOverlapsPeak=${safeScalarString(g.damageOverlapsPeak)} consoleErrors=${safeScalarString(g.consoleErrorCount)}`,
+    `[${safeLabel}] outcome=${safeScalarString(outcomeVal)} turret=${safeScalarString(readOwnRecordProp(gRec, 'turretId'))} (sim=${safeScalarString(readOwnRecordProp(gRec, 'simTurretId'))}, confirmed=${safeScalarString(readOwnRecordProp(gRec, 'selectedTurretConfirmed') ?? 'n/a')}, load=${safeScalarString(readOwnRecordProp(gRec, 'metaLoadStatus') ?? 'n/a')}) policy=${safeScalarString(readOptField(envRecord, 'policyVersion'))} seed=${safeScalarString(readOwnRecordProp(gRec, 'seed'))}/${safeScalarString(readOwnRecordProp(gRec, 'requestedSeed'))}${startTideNote} hp=${safeScalarString(readOwnRecordProp(gRec, 'finalHp') ?? 'n/a')}/${safeScalarString(readOwnRecordProp(gRec, 'maxHp') ?? 'n/a')} ash=+${safeScalarString(readOwnRecordProp(gRec, 'lastRunAshEarned') ?? 'n/a')} vp=${safeScalarString(vpWidth)}x${safeScalarString(vpHeight)}@${safeScalarString(vpDpr)}x${vpMobileNote} pace=${safeScalarString(readOptField(envRecord, 'pace'))} tpf=${safeScalarString(readOwnRecordProp(reportRecord, 'ticksPerFrame'))} noHitstop=${safeScalarString(readOwnRecordProp(reportRecord, 'noHitstop'))} game=${gameHashStr} qa=${qaHashStr} phaser=${phaserModeStr}${stressTargetsNote}${reducedMotionNote}`,
+    `  gameplay: tide=${safeScalarString(finalTideVal)} tick=${safeScalarString(readOwnRecordProp(gRec, 'finalTick'))} frames=${safeScalarString(readOwnRecordProp(gRec, 'renderedFrames'))}(measured=${safeScalarString(readOwnRecordProp(gRec, 'measuredFrames'))}${warmupNote}) kills=${safeScalarString(readOwnRecordProp(gRec, 'kills'))} redline=${formatDisplayRatioPct(redlineRatio)} overheated=${formatDisplayRatioPct(overheatedRatio)} t0=${formatDisplayRatioPct(tier0Ratio)} overheats=${safeScalarString(readOwnRecordProp(gRec, 'overheatCount'))} throttleDown=${safeScalarString(readOwnRecordProp(gRec, 'throttleDownCount'))} throttleUp=${safeScalarString(readOwnRecordProp(gRec, 'throttleUpCount'))}(obs=${safeScalarString(readOwnRecordProp(gRec, 'observedThrottleChanges'))}) upgrades=${safeScalarString(readOwnRecordProp(gRec, 'upgradesPickedCount'))}${preAppliedNote} boss=${bossStr} damageOverlapsPeak=${safeScalarString(readOwnRecordProp(gRec, 'damageOverlapsPeak'))} consoleErrors=${safeScalarString(readOwnRecordProp(gRec, 'consoleErrorCount'))}`,
     `  hpByTide: ${hpCurve}`,
     ...diffGateLines,
     `  peaksByTide: ${peaks}`,
     coverageLine,
-    `  perf: wall=${wallSecLabel}${pauseNote} combatFps=${safeScalarString(p?.combatEffectiveFps)} allFps=${safeScalarString(p?.effectiveFps)} rafDt(p50/p95/p99)=${safeScalarString(rafDtP50)}/${safeScalarString(rafDtP95)}/${safeScalarString(rafDtP99)}ms combatWork(p50/p95/p99)=${safeScalarString(combatWorkP50)}/${safeScalarString(combatWorkP95)}/${safeScalarString(combatWorkP99)}ms simActive=${safeScalarString(simActiveWorkP50)}/${safeScalarString(simActiveWorkP95)}/${safeScalarString(simActiveWorkP99)}ms frz=${formatDisplayRatioPct(hitstopFrozenRatio)} longTasks(boot=${safeScalarString(p?.bootLongTaskCount)}/combat=${safeScalarString(p?.combatLongTaskCount)}, combatMax=${safeScalarString(p?.combatMaxLongTaskMs)}ms) heapSlope=${safeScalarString(heapSlope ?? 'n/a')}MB/1kf gcDelta=${safeScalarString(p?.cdpRetainedDeltaMb ?? 'n/a')}MB${steadyHeapNote} cdpHeap=${safeScalarString(p?.cdpJsHeapUsedMb ?? 'n/a')}MB coi=${safeScalarString(env?.crossOriginIsolated)} timerRes=${safeScalarString(env?.timerResolutionMs)}ms renderer=${safeScalarString(env?.rendererType)}`,
+    `  perf: wall=${wallSecLabel}${pauseNote} combatFps=${safeScalarString(readOptField(pRecord, 'combatEffectiveFps'))} allFps=${safeScalarString(readOptField(pRecord, 'effectiveFps'))} rafDt(p50/p95/p99)=${safeScalarString(rafDtP50)}/${safeScalarString(rafDtP95)}/${safeScalarString(rafDtP99)}ms combatWork(p50/p95/p99)=${safeScalarString(combatWorkP50)}/${safeScalarString(combatWorkP95)}/${safeScalarString(combatWorkP99)}ms simActive=${safeScalarString(simActiveWorkP50)}/${safeScalarString(simActiveWorkP95)}/${safeScalarString(simActiveWorkP99)}ms frz=${formatDisplayRatioPct(hitstopFrozenRatio)} longTasks(boot=${safeScalarString(readOptField(pRecord, 'bootLongTaskCount'))}/combat=${safeScalarString(readOptField(pRecord, 'combatLongTaskCount'))}, combatMax=${safeScalarString(readOptField(pRecord, 'combatMaxLongTaskMs'))}ms) heapSlope=${safeScalarString(heapSlope ?? 'n/a')}MB/1kf gcDelta=${safeScalarString(readOptField(pRecord, 'cdpRetainedDeltaMb') ?? 'n/a')}MB${steadyHeapNote} cdpHeap=${safeScalarString(readOptField(pRecord, 'cdpJsHeapUsedMb') ?? 'n/a')}MB coi=${safeScalarString(readOptField(envRecord, 'crossOriginIsolated'))} timerRes=${safeScalarString(readOptField(envRecord, 'timerResolutionMs'))}ms renderer=${safeScalarString(readOptField(envRecord, 'rendererType'))}`,
     screenshotsLine,
   ].join('\n');
 }
@@ -1376,20 +1912,50 @@ export function formatPolicyPairSummary(
   tacticalReport: PlaytestRunReport,
   pairEval: PolicyPairGateEvaluation,
 ): string {
-  const g =
-    isPlainRecord(tacticalReport) && isPlainRecord(tacticalReport['gameplay'])
-      ? (tacticalReport['gameplay'] as unknown as PlaytestRunReport['gameplay'])
+  const reportRec = isPlainSubRecord(tacticalReport) ? tacticalReport : null;
+  const gameplayProp = readOwnPropSafe(reportRec, 'gameplay');
+  const gRec =
+    !gameplayProp.threw && gameplayProp.present && isPlainSubRecord(gameplayProp.value)
+      ? gameplayProp.value
       : null;
   const redlineRatio =
-    g !== null ? computeDisplayRatio(g.redlineFrames, g.combatFrames, g.redlineFrameRatio) : null;
-  const evalObj = isPlainRecord(pairEval) ? pairEval : null;
-  const rawTier0 = evalObj?.['tacticalTier0Ratio'];
+    gRec !== null
+      ? computeDisplayRatio(
+          readOwnRecordProp(gRec, 'redlineFrames'),
+          readOwnRecordProp(gRec, 'combatFrames'),
+          readOwnRecordProp(gRec, 'redlineFrameRatio'),
+        )
+      : null;
+  const evalRec = isPlainSubRecord(pairEval) ? pairEval : null;
+  const passedProp = readOwnPropSafe(evalRec, 'passed');
+  const passedLabel = passedProp.threw
+    ? '<invalid>'
+    : safeScalarString(passedProp.present ? passedProp.value : undefined);
+  const tier0Prop = readOwnPropSafe(evalRec, 'tacticalTier0Ratio');
+  const rawTier0 = tier0Prop.present && !tier0Prop.threw ? tier0Prop.value : undefined;
   const tier0Ratio =
     typeof rawTier0 === 'number' && Number.isFinite(rawTier0) ? rawTier0 : null;
-  const rawAlarms = evalObj?.['alarms'];
-  const alarmLen = safeArrayLength(rawAlarms);
-  const alarmCount = alarmLen !== null ? String(alarmLen) : 'n/a';
-  return `[PolicyPairGate] turret=${safeScalarString(g?.turretId ?? 'n/a')} passed=${safeScalarString(evalObj?.['passed'])} tacticalTier0Ratio=${formatDisplayRatioPct(tier0Ratio)} redline=${formatDisplayRatioPct(redlineRatio)} alarms=${alarmCount}`;
+  const alarmsProp = readOwnPropSafe(evalRec, 'alarms');
+  let alarmCount = 'n/a';
+  if (alarmsProp.present && !alarmsProp.threw) {
+    const rawAlarms = alarmsProp.value;
+    const alarmInsp = inspectCliDenseArraySafe(rawAlarms, { allowNullProto: false });
+    if (alarmInsp.ok) {
+      let validAlarms = true;
+      for (let i = 0; i < alarmInsp.length; i += 1) {
+        const entryProp = readOwnIndexSafe(alarmInsp.arr, i, alarmInsp.length);
+        if (entryProp.threw || !entryProp.present || !isPlainSubRecord(entryProp.value)) {
+          validAlarms = false;
+          break;
+        }
+      }
+      alarmCount = validAlarms ? String(alarmInsp.length) : '<invalid>';
+    } else if (alarmInsp.reason === 'sparse' || alarmInsp.reason === 'too-large') {
+      alarmCount = '<invalid>';
+    }
+  }
+  const turretVal = gRec !== null ? readOwnRecordProp(gRec, 'turretId') : undefined;
+  return `[PolicyPairGate] turret=${safeScalarString(turretVal ?? 'n/a')} passed=${passedLabel} tacticalTier0Ratio=${formatDisplayRatioPct(tier0Ratio)} redline=${formatDisplayRatioPct(redlineRatio)} alarms=${alarmCount}`;
 }
 
 function isNodeUtilExoticObjectSafe(value: object): boolean {
@@ -1464,16 +2030,21 @@ function evaluateFloat64MultiRunSpread(
   const maxRaw = sorted[sampleCount - 1] ?? 0;
   const medianRaw = pickMedianFromSortedFloat64(sorted);
   const hasNonPositive = minRaw <= 0;
+  let rawSpreadRatio: number;
   let spreadRatio: number;
   if (medianRaw > 0) {
     const diff = maxRaw - minRaw;
-    const rawRatio = Number.isFinite(diff)
+    rawSpreadRatio = Number.isFinite(diff)
       ? diff / medianRaw
       : maxRaw / medianRaw - minRaw / medianRaw;
-    spreadRatio = Number.isFinite(rawRatio) ? roundMetric(rawRatio, 4) : Number.POSITIVE_INFINITY;
+    spreadRatio = Number.isFinite(rawSpreadRatio)
+      ? roundMetric(rawSpreadRatio, 4)
+      : Number.POSITIVE_INFINITY;
   } else if (sampleCount >= 2 && maxRaw > minRaw) {
+    rawSpreadRatio = Number.POSITIVE_INFINITY;
     spreadRatio = Number.POSITIVE_INFINITY;
   } else {
+    rawSpreadRatio = 0;
     spreadRatio = 0;
   }
   const safeThreshold =
@@ -1486,7 +2057,7 @@ function evaluateFloat64MultiRunSpread(
     spreadRatio,
     highVarianceWarning:
       sampleCount >= 2 &&
-      (hasNonPositive || !Number.isFinite(spreadRatio) || spreadRatio > safeThreshold),
+      (hasNonPositive || !Number.isFinite(rawSpreadRatio) || rawSpreadRatio > safeThreshold),
   };
 }
 
@@ -1625,35 +2196,77 @@ function readOwnRecordProp(obj: Record<string, unknown>, key: string): unknown {
   return prop.present && !prop.threw ? prop.value : undefined;
 }
 
+function readOwnIndexSafe(
+  arr: unknown,
+  index: number,
+  knownLength?: number,
+): SafeOwnPropRead {
+  if (!Number.isSafeInteger(index) || index < 0) {
+    return { present: false, value: undefined, threw: false };
+  }
+  try {
+    if (!Array.isArray(arr)) {
+      return { present: false, value: undefined, threw: false };
+    }
+    if (knownLength !== undefined) {
+      if (!Number.isSafeInteger(knownLength) || knownLength < 0) {
+        return { present: true, value: undefined, threw: true };
+      }
+      if (index >= knownLength) {
+        return { present: false, value: undefined, threw: false };
+      }
+    } else {
+      const len = arr.length;
+      if (typeof len !== 'number' || !Number.isSafeInteger(len) || len < 0) {
+        return { present: true, value: undefined, threw: true };
+      }
+      if (index >= len) {
+        return { present: false, value: undefined, threw: false };
+      }
+    }
+    if (!Object.prototype.hasOwnProperty.call(arr, index)) {
+      return { present: false, value: undefined, threw: false };
+    }
+    return { present: true, value: arr[index], threw: false };
+  } catch {
+    return { present: true, value: undefined, threw: true };
+  }
+}
+
 type ExoticObjectPredicate = (value: unknown) => boolean;
 
 const REFLECT_APPLY = Reflect.apply;
 const FINALIZATION_UNREGISTER_DUMMY_TOKEN: Readonly<Record<string, never>> = Object.freeze({});
 const EMPTY_PROBE_ARGS: readonly unknown[] = Object.freeze([]);
 const HEADER_PROBE_ARGS: readonly unknown[] = Object.freeze(['x']);
+const ZERO_ARG_PROBE_ARGS: readonly unknown[] = Object.freeze([0]);
 const UNREGISTER_PROBE_ARGS: readonly unknown[] = Object.freeze([
   FINALIZATION_UNREGISTER_DUMMY_TOKEN,
 ]);
 
-function loadNodeUtilExoticInfo(): {
+interface NodeUtilExoticInfo {
   readonly predicates: readonly ExoticObjectPredicate[];
   readonly isProxy: ExoticObjectPredicate | null;
-} {
+  readonly byName: Readonly<Record<string, ExoticObjectPredicate | undefined>>;
+}
+
+function loadNodeUtilExoticInfo(): NodeUtilExoticInfo {
+  const emptyInfo: NodeUtilExoticInfo = { predicates: [], isProxy: null, byName: {} };
   try {
     const loader: unknown =
       typeof process === 'object' && process !== null
         ? Reflect.get(process, 'getBuiltinModule')
         : undefined;
     if (typeof loader !== 'function') {
-      return { predicates: [], isProxy: null };
+      return emptyInfo;
     }
     const utilMod: unknown = (loader as (id: string) => unknown).call(process, 'node:util');
     if (typeof utilMod !== 'object' || utilMod === null) {
-      return { predicates: [], isProxy: null };
+      return emptyInfo;
     }
     const typesObj: unknown = Reflect.get(utilMod, 'types');
     if (typeof typesObj !== 'object' || typesObj === null) {
-      return { predicates: [], isProxy: null };
+      return emptyInfo;
     }
     // Place isProxy FIRST so Proxies are caught in V8 C++ before any JS brand probe can run.
     const predicateNames: readonly string[] = [
@@ -1680,6 +2293,7 @@ function loadNodeUtilExoticInfo(): {
       'isKeyObject',
     ];
     const predicates: ExoticObjectPredicate[] = [];
+    const byName: Record<string, ExoticObjectPredicate | undefined> = {};
     let isProxy: ExoticObjectPredicate | null = null;
     for (let i = 0; i < predicateNames.length; i += 1) {
       const name = predicateNames[i]!;
@@ -1687,14 +2301,23 @@ function loadNodeUtilExoticInfo(): {
       if (typeof fn === 'function') {
         const pred = fn as ExoticObjectPredicate;
         predicates.push(pred);
+        byName[name] = pred;
         if (name === 'isProxy') {
           isProxy = pred;
         }
       }
     }
-    return { predicates, isProxy };
+    const extraByNameOnly: readonly string[] = ['isStringObject'];
+    for (let i = 0; i < extraByNameOnly.length; i += 1) {
+      const name = extraByNameOnly[i]!;
+      const fn: unknown = Reflect.get(typesObj, name);
+      if (typeof fn === 'function') {
+        byName[name] = fn as ExoticObjectPredicate;
+      }
+    }
+    return { predicates, isProxy, byName };
   } catch {
-    return { predicates: [], isProxy: null };
+    return emptyInfo;
   }
 }
 
@@ -1797,11 +2420,481 @@ function makeEventTargetBrandProbe(root: object): ExoticObjectPredicate | null {
   }
 }
 
+function makeWebStreamBrandProbe(root: object): ExoticObjectPredicate | null {
+  try {
+    const ctor = readGlobalConstructor(root, ['ReadableStream']);
+    if (typeof ctor !== 'function') {
+      return null;
+    }
+    const sample: unknown = Reflect.construct(ctor as new () => object, []);
+    if (typeof sample !== 'object' || sample === null) {
+      return null;
+    }
+    const kTypeSym = Object.getOwnPropertySymbols(sample).find(
+      (sym) => sym.description === 'kType',
+    );
+    if (kTypeSym === undefined) {
+      return null;
+    }
+    return (value: unknown): boolean =>
+      typeof value === 'object' &&
+      value !== null &&
+      Object.prototype.hasOwnProperty.call(value, kTypeSym);
+  } catch {
+    return null;
+  }
+}
+
+function makeMessageChannelBrandProbe(root: object): ExoticObjectPredicate | null {
+  // Only probe when MessageChannel.prototype exposes a native WebIDL getter for `port1`.
+  // In Node.js (e.g. v26), MessageChannel has no C++ internal brand slot or prototype getter;
+  // do NOT duck-type `{ port1, port2 }` data properties, which would falsely reject plain DTOs
+  // carrying real MessagePort references. Non-reparented `new MessageChannel()` instances are
+  // still caught in Phase 1 (`proto !== Object.prototype`), and reparented `port1`/`port2`
+  // instances are still caught by the `MessagePort` brand probe.
+  return makeGetterBrandProbe(root, ['MessageChannel'], 'port1');
+}
+
+function makeIntlSegmentsBrandProbe(root: object): ExoticObjectPredicate | null {
+  try {
+    const segCtor = readGlobalConstructor(root, ['Intl', 'Segmenter']);
+    if (typeof segCtor !== 'function') {
+      return null;
+    }
+    const segmenter: unknown = Reflect.construct(segCtor as new () => object, []);
+    if (typeof segmenter !== 'object' || segmenter === null) {
+      return null;
+    }
+    const segFn: unknown = Reflect.get(segmenter, 'segment');
+    if (typeof segFn !== 'function') {
+      return null;
+    }
+    const sample: unknown = REFLECT_APPLY(segFn as (input: string) => unknown, segmenter, ['a']);
+    if (typeof sample !== 'object' || sample === null) {
+      return null;
+    }
+    const proto: unknown = Object.getPrototypeOf(sample);
+    if (typeof proto !== 'object' || proto === null) {
+      return null;
+    }
+    const desc = Object.getOwnPropertyDescriptor(proto, 'containing');
+    return makeBrandProbe(desc?.value, ZERO_ARG_PROBE_ARGS);
+  } catch {
+    return null;
+  }
+}
+
+function makeStaticMethodArgBrandProbe(
+  root: object,
+  ctorPath: readonly string[],
+  methodName: string,
+): ExoticObjectPredicate | null {
+  try {
+    const ctor = readGlobalConstructor(root, ctorPath);
+    if (ctor === null) {
+      return null;
+    }
+    const fn: unknown = Reflect.get(ctor, methodName);
+    if (typeof fn !== 'function') {
+      return null;
+    }
+    const probeFn = fn as (arg: unknown) => unknown;
+    return (value: unknown): boolean => {
+      try {
+        REFLECT_APPLY(probeFn, ctor, [value]);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+  } catch {
+    return null;
+  }
+}
+
+interface NodeV8SerializerInstance {
+  writeHeader(): void;
+  writeValue(value: unknown): boolean;
+  releaseBuffer(): Uint8Array;
+}
+
+type NodeV8SerializerCtor = new () => NodeV8SerializerInstance;
+
+function loadNodeV8DefaultSerializer(): NodeV8SerializerCtor | null {
+  try {
+    const loader: unknown =
+      typeof process === 'object' && process !== null
+        ? Reflect.get(process, 'getBuiltinModule')
+        : undefined;
+    if (typeof loader !== 'function') {
+      return null;
+    }
+    const v8Mod: unknown = (loader as (id: string) => unknown).call(process, 'node:v8');
+    if (typeof v8Mod !== 'object' || v8Mod === null) {
+      return null;
+    }
+    const ctor: unknown = Reflect.get(v8Mod, 'DefaultSerializer');
+    return typeof ctor === 'function' ? (ctor as NodeV8SerializerCtor) : null;
+  } catch {
+    return null;
+  }
+}
+
+const MAX_V8_HEADER_PROBE_NODES = 64;
+const MAX_V8_HEADER_PROBE_PROPS = 64;
+const MAX_V8_HEADER_PROBE_STRING_LEN = 4096;
+const MAX_V8_HEADER_PROBE_BYTE_LEN = 4096;
+
+function makeSafeForV8HeaderProbePredicate(
+  utilByName: Readonly<Record<string, ExoticObjectPredicate | undefined>>,
+): (root: object) => boolean {
+  const isNativeError = utilByName['isNativeError'];
+  const isCryptoKey = utilByName['isCryptoKey'];
+  const isKeyObject = utilByName['isKeyObject'];
+  const isDate = utilByName['isDate'];
+  const isRegExp = utilByName['isRegExp'];
+  const isBoxedPrimitive = utilByName['isBoxedPrimitive'];
+  const isStringObject = utilByName['isStringObject'];
+  const isArrayBuffer = utilByName['isArrayBuffer'];
+  const isSharedArrayBuffer = utilByName['isSharedArrayBuffer'];
+  const isArrayBufferView = utilByName['isArrayBufferView'];
+  const isMap = utilByName['isMap'];
+  const isSet = utilByName['isSet'];
+  const stringValueOfFn = Object.getOwnPropertyDescriptor(String.prototype, 'valueOf')?.value as
+    | (() => string)
+    | undefined;
+  const regExpSourceGet = Object.getOwnPropertyDescriptor(RegExp.prototype, 'source')?.get;
+  const isImmediateThrowLeaf = (obj: object): boolean =>
+    utilByName['isPromise']?.(obj) === true ||
+    utilByName['isWeakMap']?.(obj) === true ||
+    utilByName['isWeakSet']?.(obj) === true ||
+    utilByName['isGeneratorObject']?.(obj) === true ||
+    utilByName['isMapIterator']?.(obj) === true ||
+    utilByName['isSetIterator']?.(obj) === true ||
+    utilByName['isModuleNamespaceObject']?.(obj) === true ||
+    utilByName['isExternal']?.(obj) === true;
+
+  const abByteLenGet = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength')?.get;
+  const sabProto = readPrototypeObject(readGlobalConstructor(globalThis, ['SharedArrayBuffer']));
+  const sabByteLenGet =
+    sabProto !== null ? Object.getOwnPropertyDescriptor(sabProto, 'byteLength')?.get : undefined;
+  const dvByteLenGet = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength')?.get;
+  const typedArrayProto = Object.getPrototypeOf(Uint8Array.prototype) as object | null;
+  const taByteLenGet =
+    typedArrayProto !== null
+      ? Object.getOwnPropertyDescriptor(typedArrayProto, 'byteLength')?.get
+      : undefined;
+  const mapSizeGet = Object.getOwnPropertyDescriptor(Map.prototype, 'size')?.get;
+  const mapEntriesFn = Object.getOwnPropertyDescriptor(Map.prototype, 'entries')?.value as
+    | (() => IterableIterator<[unknown, unknown]>)
+    | undefined;
+  const setSizeGet = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get;
+  const setValuesFn = Object.getOwnPropertyDescriptor(Set.prototype, 'values')?.value as
+    | (() => IterableIterator<unknown>)
+    | undefined;
+
+  const readSmallByteLengthSafe = (obj: object): boolean => {
+    const getters = [abByteLenGet, sabByteLenGet, dvByteLenGet, taByteLenGet];
+    for (let i = 0; i < getters.length; i += 1) {
+      const getter = getters[i];
+      if (typeof getter !== 'function') {
+        continue;
+      }
+      try {
+        const len: unknown = REFLECT_APPLY(getter, obj, EMPTY_PROBE_ARGS);
+        if (typeof len === 'number' && Number.isFinite(len) && len >= 0) {
+          return len <= MAX_V8_HEADER_PROBE_BYTE_LEN;
+        }
+      } catch {
+        // Receiver did not match this buffer/view getter; try next
+      }
+    }
+    return false;
+  };
+
+  return (root: object): boolean => {
+    try {
+      const visited = new Set<object>();
+      const stack: object[] = [root];
+      while (stack.length > 0) {
+        const curr = stack.pop()!;
+        if (visited.has(curr)) {
+          continue;
+        }
+        if (visited.size >= MAX_V8_HEADER_PROBE_NODES) {
+          return false;
+        }
+        visited.add(curr);
+        if (isProxyObjectSafe(curr)) {
+          if (curr === root) {
+            return false;
+          }
+          // V8 ValueSerializer immediately throws DataCloneError on nested Proxies with 0 traps.
+          continue;
+        }
+        if (curr !== root) {
+          if (
+            isNativeError?.(curr) === true ||
+            isCryptoKey?.(curr) === true ||
+            isKeyObject?.(curr) === true
+          ) {
+            return false;
+          }
+          if (isImmediateThrowLeaf(curr) || isDate?.(curr) === true) {
+            continue;
+          }
+          if (isRegExp?.(curr) === true) {
+            if (typeof regExpSourceGet !== 'function') {
+              return false;
+            }
+            const src: unknown = REFLECT_APPLY(regExpSourceGet, curr, EMPTY_PROBE_ARGS);
+            if (typeof src !== 'string' || src.length > MAX_V8_HEADER_PROBE_STRING_LEN) {
+              return false;
+            }
+            continue;
+          }
+          if (isBoxedPrimitive?.(curr) === true) {
+            if (isStringObject === undefined) {
+              return false;
+            }
+            if (isStringObject(curr) === true) {
+              if (typeof stringValueOfFn !== 'function') {
+                return false;
+              }
+              const rawStr: unknown = REFLECT_APPLY(stringValueOfFn, curr, EMPTY_PROBE_ARGS);
+              if (typeof rawStr !== 'string' || rawStr.length > MAX_V8_HEADER_PROBE_STRING_LEN) {
+                return false;
+              }
+            }
+            continue;
+          }
+          if (
+            isArrayBuffer?.(curr) === true ||
+            isSharedArrayBuffer?.(curr) === true ||
+            isArrayBufferView?.(curr) === true
+          ) {
+            if (!readSmallByteLengthSafe(curr)) {
+              return false;
+            }
+            continue;
+          }
+          if (isMap?.(curr) === true) {
+            if (typeof mapSizeGet !== 'function' || typeof mapEntriesFn !== 'function') {
+              return false;
+            }
+            const sz: unknown = REFLECT_APPLY(mapSizeGet, curr, EMPTY_PROBE_ARGS);
+            if (typeof sz !== 'number' || sz > MAX_V8_HEADER_PROBE_PROPS) {
+              return false;
+            }
+            const iter = REFLECT_APPLY(mapEntriesFn, curr, EMPTY_PROBE_ARGS);
+            let step = iter.next();
+            while (!step.done) {
+              const pair = step.value;
+              for (let j = 0; j < 2; j += 1) {
+                const elem: unknown = pair[j];
+                if (typeof elem === 'string' && elem.length > MAX_V8_HEADER_PROBE_STRING_LEN) {
+                  return false;
+                }
+                if (typeof elem === 'object' && elem !== null) {
+                  stack.push(elem);
+                }
+              }
+              step = iter.next();
+            }
+            continue;
+          }
+          if (isSet?.(curr) === true) {
+            if (typeof setSizeGet !== 'function' || typeof setValuesFn !== 'function') {
+              return false;
+            }
+            const sz: unknown = REFLECT_APPLY(setSizeGet, curr, EMPTY_PROBE_ARGS);
+            if (typeof sz !== 'number' || sz > MAX_V8_HEADER_PROBE_PROPS) {
+              return false;
+            }
+            const iter = REFLECT_APPLY(setValuesFn, curr, EMPTY_PROBE_ARGS);
+            let step = iter.next();
+            while (!step.done) {
+              const elem: unknown = step.value;
+              if (typeof elem === 'string' && elem.length > MAX_V8_HEADER_PROBE_STRING_LEN) {
+                return false;
+              }
+              if (typeof elem === 'object' && elem !== null) {
+                stack.push(elem);
+              }
+              step = iter.next();
+            }
+            continue;
+          }
+          if (Array.isArray(curr) && curr.length > MAX_V8_HEADER_PROBE_PROPS) {
+            return false;
+          }
+        }
+        const names = Object.getOwnPropertyNames(curr);
+        if (names.length > MAX_V8_HEADER_PROBE_PROPS) {
+          return false;
+        }
+        for (let i = 0; i < names.length; i += 1) {
+          const desc = Object.getOwnPropertyDescriptor(curr, names[i]!);
+          if (desc === undefined || !desc.enumerable) {
+            continue;
+          }
+          if (!('value' in desc)) {
+            // Enumerable accessor (getter/setter): abort so DefaultSerializer never invokes user getter.
+            return false;
+          }
+          const v: unknown = desc.value;
+          if (v === null || v === undefined) {
+            continue;
+          }
+          const t = typeof v;
+          if (
+            t === 'boolean' ||
+            t === 'number' ||
+            t === 'bigint' ||
+            t === 'symbol' ||
+            t === 'function'
+          ) {
+            continue;
+          }
+          if (t === 'string') {
+            if ((v as string).length > MAX_V8_HEADER_PROBE_STRING_LEN) {
+              return false;
+            }
+            continue;
+          }
+          if (t === 'object') {
+            stack.push(v as object);
+          }
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+const V8_PROBE_UNCLONEABLE_SYMBOL: symbol = Symbol('v8-header-probe');
+
+function makeIteratorAndV8SlotBrandProbe(
+  utilByName: Readonly<Record<string, ExoticObjectPredicate | undefined>>,
+): ExoticObjectPredicate | null {
+  const DefaultSerializerCtor = loadNodeV8DefaultSerializer();
+  if (DefaultSerializerCtor === null) {
+    return null;
+  }
+  let headerLen: number;
+  let plainObjectTag: number;
+  try {
+    const emptySer = new DefaultSerializerCtor();
+    emptySer.writeHeader();
+    headerLen = emptySer.releaseBuffer().length;
+    const plainSer = new DefaultSerializerCtor();
+    plainSer.writeHeader();
+    plainSer.writeValue({});
+    const plainBuf = plainSer.releaseBuffer();
+    if (headerLen <= 0 || plainBuf.length <= headerLen) {
+      return null;
+    }
+    plainObjectTag = plainBuf[headerLen]!;
+  } catch {
+    return null;
+  }
+  const isSafeForHeaderProbe = makeSafeForV8HeaderProbePredicate(utilByName);
+  const runHeaderCheck = (target: object): boolean => {
+    const serializer = new DefaultSerializerCtor();
+    serializer.writeHeader();
+    try {
+      serializer.writeValue(target);
+    } catch {
+      // Expected on uncloneable properties (functions/symbols/proxies) or non-JS_OBJECT_TYPE slots
+    }
+    const buf = serializer.releaseBuffer();
+    return buf.length <= headerLen || buf[headerLen] !== plainObjectTag;
+  };
+  return (value: unknown): boolean => {
+    if (typeof value !== 'object' || value === null) {
+      return false;
+    }
+    try {
+      // Phase 1 has already verified `value` is not a Proxy or util.types exotic object.
+      const enumKeys = Object.keys(value);
+      if (enumKeys.length === 0) {
+        return runHeaderCheck(value);
+      }
+      const k0 = enumKeys[0]!;
+      const desc0 = Object.getOwnPropertyDescriptor(value, k0);
+      if (
+        desc0 !== undefined &&
+        (desc0.configurable === true || ('value' in desc0 && desc0.writable === true))
+      ) {
+        // O(1) zero-side-effect short-circuit: temporarily replace the first enumerable own key
+        // with an uncloneable Symbol so plain JS_OBJECT_TYPE emits `0x6f` and aborts immediately
+        // before invoking any getter or traversing Map/Set/deep subtrees, while any non-JS_OBJECT_TYPE
+        // fails before emitting `0x6f` (even with own getters or thousands of properties).
+        let patched = false;
+        try {
+          if (desc0.configurable === true) {
+            Object.defineProperty(value, k0, {
+              value: V8_PROBE_UNCLONEABLE_SYMBOL,
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+          } else {
+            Object.defineProperty(value, k0, { value: V8_PROBE_UNCLONEABLE_SYMBOL });
+          }
+          patched = true;
+          return runHeaderCheck(value);
+        } finally {
+          if (patched) {
+            if (desc0.configurable === true) {
+              Object.defineProperty(value, k0, desc0);
+            } else {
+              Object.defineProperty(value, k0, { value: desc0.value });
+            }
+          }
+        }
+      }
+      if (!Object.prototype.hasOwnProperty.call(value, '0') && Object.isExtensible(value)) {
+        // When `k0` is non-configurable & non-writable (e.g. `Object.defineProperty(o, 'x', { enumerable: true, get })`)
+        // on an extensible object, array index `'0'` precedes every other enumerable key in ES
+        // OrdinaryOwnPropertyKeys / V8 ValueSerializer order, giving the same O(1) 0-getter-call abort.
+        let addedSentinel = false;
+        try {
+          Object.defineProperty(value, '0', {
+            value: V8_PROBE_UNCLONEABLE_SYMBOL,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          });
+          addedSentinel = true;
+          return runHeaderCheck(value);
+        } finally {
+          if (addedSentinel) {
+            Reflect.deleteProperty(value, '0');
+          }
+        }
+      }
+      // Read-only fallback for frozen / non-extensible objects with non-configurable non-writable k0:
+      // walk bounded graph (including Map/Set) and fail closed (`true`) on any non-configurable
+      // getter or budget overflow so attackers cannot bypass with frozen getters or oversized graphs.
+      if (!isSafeForHeaderProbe(value)) {
+        return true;
+      }
+      return runHeaderCheck(value);
+    } catch {
+      return true;
+    }
+  };
+}
+
 function loadNativeBrandProbes(): readonly ExoticObjectPredicate[] {
   const root: object = globalThis;
   const candidates: readonly (ExoticObjectPredicate | null)[] = [
     makeGetterBrandProbe(root, ['URL'], 'href'),
     makeGetterBrandProbe(root, ['URLSearchParams'], 'size'),
+    makeGetterBrandProbe(root, ['URLPattern'], 'protocol'),
     makeMethodBrandProbe(root, ['WeakRef'], 'deref'),
     makeMethodBrandProbe(root, ['FinalizationRegistry'], 'unregister', UNREGISTER_PROBE_ARGS),
     makeGetterBrandProbe(root, ['TextEncoder'], 'encoding'),
@@ -1816,16 +2909,37 @@ function loadNativeBrandProbes(): readonly ExoticObjectPredicate[] {
     makeMethodBrandProbe(root, ['FormData'], 'has', HEADER_PROBE_ARGS),
     makeGetterBrandProbe(root, ['Blob'], 'size'),
     makeGetterBrandProbe(root, ['MessagePort'], 'onmessage'),
+    makeMessageChannelBrandProbe(root),
     makeGetterBrandProbe(root, ['BroadcastChannel'], 'name'),
+    makeWebStreamBrandProbe(root),
     makeGetterBrandProbe(root, ['ReadableStream'], 'locked'),
     makeGetterBrandProbe(root, ['WritableStream'], 'locked'),
+    makeGetterBrandProbe(root, ['WritableStreamDefaultWriter'], 'desiredSize'),
     makeGetterBrandProbe(root, ['TransformStream'], 'readable'),
+    makeGetterBrandProbe(root, ['ByteLengthQueuingStrategy'], 'highWaterMark'),
+    makeGetterBrandProbe(root, ['CountQueuingStrategy'], 'highWaterMark'),
     makeGetterBrandProbe(root, ['DOMException'], 'code'),
     makeGetterBrandProbe(root, ['TextEncoderStream'], 'encoding'),
     makeGetterBrandProbe(root, ['TextDecoderStream'], 'encoding'),
     makeGetterBrandProbe(root, ['CompressionStream'], 'readable'),
     makeGetterBrandProbe(root, ['DecompressionStream'], 'readable'),
+    makeGetterBrandProbe(root, ['PerformanceEntry'], 'entryType'),
+    makeGetterBrandProbe(root, ['PerformanceMark'], 'detail'),
+    makeGetterBrandProbe(root, ['PerformanceMeasure'], 'detail'),
     makeGetterBrandProbe(root, ['Crypto'], 'subtle'),
+    makeGetterBrandProbe(root, ['WebAssembly', 'Memory'], 'buffer'),
+    makeGetterBrandProbe(root, ['WebAssembly', 'Table'], 'length'),
+    makeGetterBrandProbe(root, ['WebAssembly', 'Global'], 'value'),
+    makeGetterBrandProbe(root, ['WebAssembly', 'Instance'], 'exports'),
+    makeStaticMethodArgBrandProbe(root, ['WebAssembly', 'Module'], 'exports'),
+    makeGetterBrandProbe(root, ['Temporal', 'PlainDate'], 'year'),
+    makeGetterBrandProbe(root, ['Temporal', 'Instant'], 'epochNanoseconds'),
+    makeGetterBrandProbe(root, ['Temporal', 'Duration'], 'years'),
+    makeGetterBrandProbe(root, ['Temporal', 'PlainTime'], 'hour'),
+    makeGetterBrandProbe(root, ['Temporal', 'PlainDateTime'], 'year'),
+    makeGetterBrandProbe(root, ['Temporal', 'ZonedDateTime'], 'epochNanoseconds'),
+    makeGetterBrandProbe(root, ['Temporal', 'PlainYearMonth'], 'year'),
+    makeGetterBrandProbe(root, ['Temporal', 'PlainMonthDay'], 'monthCode'),
     makeMethodBrandProbe(root, ['Intl', 'DateTimeFormat'], 'resolvedOptions'),
     makeMethodBrandProbe(root, ['Intl', 'NumberFormat'], 'resolvedOptions'),
     makeMethodBrandProbe(root, ['Intl', 'Collator'], 'resolvedOptions'),
@@ -1833,9 +2947,11 @@ function loadNativeBrandProbes(): readonly ExoticObjectPredicate[] {
     makeMethodBrandProbe(root, ['Intl', 'RelativeTimeFormat'], 'resolvedOptions'),
     makeMethodBrandProbe(root, ['Intl', 'ListFormat'], 'resolvedOptions'),
     makeMethodBrandProbe(root, ['Intl', 'Segmenter'], 'resolvedOptions'),
+    makeIntlSegmentsBrandProbe(root),
     makeMethodBrandProbe(root, ['Intl', 'DisplayNames'], 'resolvedOptions'),
     makeGetterBrandProbe(root, ['Intl', 'Locale'], 'baseName'),
     makeMethodBrandProbe(root, ['Intl', 'DurationFormat'], 'resolvedOptions'),
+    makeIteratorAndV8SlotBrandProbe(NODE_UTIL_EXOTIC_INFO.byName),
   ];
   const probes: ExoticObjectPredicate[] = [];
   for (let i = 0; i < candidates.length; i += 1) {
@@ -3235,6 +4351,9 @@ function canonicalizeMismatchValue(
   if (typeof value === 'string') return `s:${JSON.stringify(value)}`;
   if (typeof value === 'symbol' || typeof value === 'function') return null;
   if (typeof value === 'object') {
+    if (isNodeUtilExoticObjectSafe(value)) {
+      return null;
+    }
     if (depth >= MAX_MISMATCH_CANONICAL_DEPTH || seen.has(value)) {
       return null;
     }
@@ -3335,7 +4454,7 @@ export function finalizeCliDeterminismVerification(
   readonly run1Validation: RunValidationResult;
   readonly run2Validation: RunValidationResult;
 } {
-  const optRec = isPlainRecord(options) ? options : null;
+  const optRec = isSafePlainRecord(options) ? options : null;
   const rawAllowTimeout = optRec !== null ? readOwnRecordProp(optRec, 'allowTimeout') : undefined;
   const rawAllowUnrec =
     optRec !== null ? readOwnRecordProp(optRec, 'allowUnrecognizedEntities') : undefined;
@@ -3350,9 +4469,15 @@ export function finalizeCliDeterminismVerification(
       typeof rawEnforcePerfByTideSum === 'boolean' ? rawEnforcePerfByTideSum : true,
   };
 
-  if (!isPlainRecord(verification)) {
+  if (!isSafePlainRecord(verification)) {
     const kind =
-      verification === null ? 'null' : safeIsArray(verification) ? 'array' : typeof verification;
+      verification === null
+        ? 'null'
+        : isLiveProxyObjectSafe(verification)
+          ? 'proxy'
+          : safeIsArray(verification)
+            ? 'array'
+            : typeof verification;
     const missingRun = undefined as unknown as PlaytestRunReport;
     const run1Validation = validateRunReport('Run 1', missingRun, validationOptions);
     const run2Validation = validateRunReport('Run 2', missingRun, validationOptions);
@@ -3392,8 +4517,10 @@ export function finalizeCliDeterminismVerification(
 
   const rawRun1 = readOwnRecordProp(verification, 'run1');
   const rawRun2 = readOwnRecordProp(verification, 'run2');
-  const run1Validation = validateRunReport('Run 1', rawRun1 as PlaytestRunReport, validationOptions);
-  const run2Validation = validateRunReport('Run 2', rawRun2 as PlaytestRunReport, validationOptions);
+  const { validation: run1Validation, sanitizedReport: sanitizedRun1 } =
+    validateRunReportWithSanitized('Run 1', rawRun1 as PlaytestRunReport, validationOptions);
+  const { validation: run2Validation, sanitizedReport: sanitizedRun2 } =
+    validateRunReportWithSanitized('Run 2', rawRun2 as PlaytestRunReport, validationOptions);
 
   const combinedMismatches: DeterminismMismatch[] = [];
   const seenCanonicalKeys = new Set<string>();
@@ -3425,55 +4552,65 @@ export function finalizeCliDeterminismVerification(
 
   let rawMismatchesValid = true;
   const rawMismatches = readOwnRecordProp(verification, 'mismatches');
-  const rawMismatchesLen = safeArrayLength(rawMismatches);
-  if (!safeIsArray(rawMismatches) || rawMismatchesLen === null) {
+  const rawMismatchesInsp = inspectCliDenseArraySafe(rawMismatches, { allowNullProto: true });
+  if (!rawMismatchesInsp.ok) {
     rawMismatchesValid = false;
     const kind =
-      rawMismatches === null ? 'null' : safeIsArray(rawMismatches) ? 'array' : typeof rawMismatches;
+      rawMismatchesInsp.reason === 'non-array'
+        ? rawMismatches === null
+          ? 'null'
+          : typeof rawMismatches
+        : rawMismatchesInsp.reason === 'too-large'
+          ? `array-too-large:${rawMismatchesInsp.length}`
+          : rawMismatchesInsp.reason === 'sparse'
+            ? `sparse-array:${rawMismatchesInsp.ownIndexCount}/${rawMismatchesInsp.length}`
+            : rawMismatchesInsp.reason;
     pushUniqueMismatch({
       field: 'verification.mismatches',
       run1: `<invalid:${kind}>`,
       run2: null,
     });
   } else {
+    const rawMismatchesLen = rawMismatchesInsp.length;
     for (let i = 0; i < rawMismatchesLen; i += 1) {
-      try {
-        if (!Object.prototype.hasOwnProperty.call(rawMismatches, i)) {
-          rawMismatchesValid = false;
-          pushUniqueMismatch({
-            field: `verification.mismatches[${i}]`,
-            run1: '<sparse-hole>',
-            run2: null,
-          });
-          continue;
-        }
-        const entry: unknown = rawMismatches[i];
-        if (!isPlainRecord(entry)) {
-          rawMismatchesValid = false;
-          pushUniqueMismatch({
-            field: `verification.mismatches[${i}]`,
-            run1: `<invalid:${safeScalarString(entry)}>`,
-            run2: null,
-          });
-          continue;
-        }
-        const rawField = readOwnRecordProp(entry, 'field');
-        pushUniqueMismatch({
-          field:
-            typeof rawField === 'string' && rawField.length > 0
-              ? rawField
-              : `<invalid-field:${safeScalarString(rawField)}>`,
-          run1: readOwnRecordProp(entry, 'run1'),
-          run2: readOwnRecordProp(entry, 'run2'),
-        });
-      } catch {
+      const entryProp = readOwnIndexSafe(rawMismatchesInsp.arr, i, rawMismatchesLen);
+      if (entryProp.threw) {
         rawMismatchesValid = false;
         pushUniqueMismatch({
           field: `verification.mismatches[${i}]`,
           run1: '<unreadable-entry>',
           run2: null,
         });
+        continue;
       }
+      if (!entryProp.present) {
+        rawMismatchesValid = false;
+        pushUniqueMismatch({
+          field: `verification.mismatches[${i}]`,
+          run1: '<sparse-hole>',
+          run2: null,
+        });
+        continue;
+      }
+      const entry: unknown = entryProp.value;
+      if (!isSafePlainRecord(entry)) {
+        rawMismatchesValid = false;
+        pushUniqueMismatch({
+          field: `verification.mismatches[${i}]`,
+          run1: `<invalid:${safeScalarString(entry)}>`,
+          run2: null,
+        });
+        continue;
+      }
+      const rawField = readOwnRecordProp(entry, 'field');
+      pushUniqueMismatch({
+        field:
+          typeof rawField === 'string' && rawField.length > 0
+            ? rawField
+            : `<invalid-field:${safeScalarString(rawField)}>`,
+        run1: readOwnRecordProp(entry, 'run1'),
+        run2: readOwnRecordProp(entry, 'run2'),
+      });
     }
   }
 
@@ -3507,16 +4644,18 @@ export function finalizeCliDeterminismVerification(
     });
   }
 
-  const r1Rec = isPlainRecord(rawRun1) ? rawRun1 : null;
-  const r2Rec = isPlainRecord(rawRun2) ? rawRun2 : null;
+  const r1Rec =
+    sanitizedRun1 !== null ? (sanitizedRun1 as unknown as Record<string, unknown>) : null;
+  const r2Rec =
+    sanitizedRun2 !== null ? (sanitizedRun2 as unknown as Record<string, unknown>) : null;
   const g1Raw = r1Rec !== null ? readOwnRecordProp(r1Rec, 'gameplay') : undefined;
   const g2Raw = r2Rec !== null ? readOwnRecordProp(r2Rec, 'gameplay') : undefined;
   const e1Raw = r1Rec !== null ? readOwnRecordProp(r1Rec, 'environment') : undefined;
   const e2Raw = r2Rec !== null ? readOwnRecordProp(r2Rec, 'environment') : undefined;
-  const g1Rec = isPlainRecord(g1Raw) ? g1Raw : null;
-  const g2Rec = isPlainRecord(g2Raw) ? g2Raw : null;
-  const e1Rec = isPlainRecord(e1Raw) ? e1Raw : null;
-  const e2Rec = isPlainRecord(e2Raw) ? e2Raw : null;
+  const g1Rec = isSafePlainRecord(g1Raw) ? g1Raw : null;
+  const g2Rec = isSafePlainRecord(g2Raw) ? g2Raw : null;
+  const e1Rec = isSafePlainRecord(e1Raw) ? e1Raw : null;
+  const e2Rec = isSafePlainRecord(e2Raw) ? e2Raw : null;
 
   const ownTurret = readOwnRecordProp(verification, 'turret');
   const validTurret = isSupportedPlaytestTurret(ownTurret);
@@ -3598,18 +4737,22 @@ export function finalizeCliDeterminismVerification(
     }
   }
 
-  // [R90-7] Independently re-run compareDeterminism whenever both runs have gameplay & environment sections
-  // so tampered `{ verified: true, mismatches: [] }` payloads can never hide cross-run divergence or paired invalidity.
-  if (g1Rec !== null && g2Rec !== null && e1Rec !== null && e2Rec !== null) {
+  // [R90-7 / R115-2 R3] Independently re-run compareDeterminism on sanitized runs whenever both
+  // runs passed structural section validation, so hostile Proxy/huge arrays and one-shot switching
+  // getters never reach compareDeterminism while tampered payloads cannot hide divergence.
+  if (
+    sanitizedRun1 !== null &&
+    sanitizedRun2 !== null &&
+    g1Rec !== null &&
+    g2Rec !== null &&
+    e1Rec !== null &&
+    e2Rec !== null
+  ) {
     try {
-      const recomputedMismatches = compareDeterminism(
-        rawRun1 as PlaytestRunReport,
-        rawRun2 as PlaytestRunReport,
-        {
-          allowDirty: validationOptions.allowDirty === true,
-          allowUnrecognizedEntities: validationOptions.allowUnrecognizedEntities === true,
-        },
-      );
+      const recomputedMismatches = compareDeterminism(sanitizedRun1, sanitizedRun2, {
+        allowDirty: validationOptions.allowDirty === true,
+        allowUnrecognizedEntities: validationOptions.allowUnrecognizedEntities === true,
+      });
       for (let i = 0; i < recomputedMismatches.length; i += 1) {
         pushUniqueMismatch(recomputedMismatches[i]!);
       }
@@ -3639,18 +4782,12 @@ export function finalizeCliDeterminismVerification(
         continue;
       }
       const list = side === 'run1' ? entry.run1 : entry.run2;
-      const listLen = safeArrayLength(list);
-      if (safeIsArray(list) && listLen !== null) {
-        for (let j = 0; j < listLen; j += 1) {
-          try {
-            if (Object.prototype.hasOwnProperty.call(list, j)) {
-              const item: unknown = list[j];
-              if (typeof item === 'string') {
-                existingMessages.add(item);
-              }
-            }
-          } catch {
-            // Ignore unreadable entries from hostile arrays/proxies
+      const listInsp = inspectCliDenseArraySafe(list, { allowNullProto: true });
+      if (listInsp.ok) {
+        for (let j = 0; j < listInsp.length; j += 1) {
+          const itemProp = readOwnIndexSafe(listInsp.arr, j, listInsp.length);
+          if (itemProp.present && !itemProp.threw && typeof itemProp.value === 'string') {
+            existingMessages.add(itemProp.value);
           }
         }
       }
@@ -3670,25 +4807,19 @@ export function finalizeCliDeterminismVerification(
       );
     }
   };
-  if (r1Rec !== null) {
+  if (sanitizedRun1 !== null) {
     let run1ObservedIssues: readonly string[];
     try {
-      run1ObservedIssues = validateDeterminismObservedCombatExecution(
-        rawRun1 as PlaytestRunReport,
-        'run1',
-      );
+      run1ObservedIssues = validateDeterminismObservedCombatExecution(sanitizedRun1, 'run1');
     } catch {
       run1ObservedIssues = ['run1: unreadable/corrupted report field during observed combat check'];
     }
     appendUncoveredProvenanceIssues('run1.provenance', 'run1', run1ObservedIssues);
   }
-  if (r2Rec !== null) {
+  if (sanitizedRun2 !== null) {
     let run2ObservedIssues: readonly string[];
     try {
-      run2ObservedIssues = validateDeterminismObservedCombatExecution(
-        rawRun2 as PlaytestRunReport,
-        'run2',
-      );
+      run2ObservedIssues = validateDeterminismObservedCombatExecution(sanitizedRun2, 'run2');
     } catch {
       run2ObservedIssues = ['run2: unreadable/corrupted report field during observed combat check'];
     }
@@ -3697,9 +4828,15 @@ export function finalizeCliDeterminismVerification(
 
   // [R102-6] Enforce optional caller-supplied expected run options (via 3rd arg and/or own options.expectedOptions)
   const enforceExpectedOptionsSource = (sourceField: string, rawExpected: unknown): void => {
-    if (!isPlainRecord(rawExpected)) {
+    if (!isSafePlainRecord(rawExpected)) {
       const kind =
-        rawExpected === null ? 'null' : safeIsArray(rawExpected) ? 'array' : typeof rawExpected;
+        rawExpected === null
+          ? 'null'
+          : isLiveProxyObjectSafe(rawExpected)
+            ? 'proxy'
+            : safeIsArray(rawExpected)
+              ? 'array'
+              : typeof rawExpected;
       pushUniqueMismatch({
         field: sourceField,
         run1: `<invalid:${kind}>`,
@@ -3708,10 +4845,11 @@ export function finalizeCliDeterminismVerification(
       return;
     }
     try {
+      const missingRunSentinel = undefined as unknown as PlaytestRunReport;
       const optionMismatches = collectDeterminismExpectedOptionMismatches(
         rawExpected,
-        rawRun1 as PlaytestRunReport,
-        rawRun2 as PlaytestRunReport,
+        sanitizedRun1 ?? missingRunSentinel,
+        sanitizedRun2 ?? missingRunSentinel,
         { requireCoreOptions: false },
       );
       for (let i = 0; i < optionMismatches.length; i += 1) {
