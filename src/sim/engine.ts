@@ -10466,7 +10466,7 @@ function applyProjectileHitDamage(
       ? sanitizeFinite(oddShieldDamageMult, 1, 1, 1.6)
       : 1;
   if (
-    effColdShieldMult > 1 &&
+    (effColdShieldMult > 1 || effOddShieldMult > 1) &&
     killingProjectile !== undefined &&
     killingProjectile.coldBoreJointDirectMult !== undefined &&
     Number.isFinite(killingProjectile.coldBoreJointDirectMult) &&
@@ -10476,65 +10476,68 @@ function applyProjectileHitDamage(
     killingProjectile.bouncedCount === 0 &&
     piercedCount >= 1
   ) {
-    const emChoke = state.expansionMods;
-    const chokeMaxStacks = Math.max(
-      0,
-      Math.trunc(sanitizeFinite(emChoke.chokeBorePierceDamageMaxStacks ?? 2, 2, 0, 20)),
+    const rawSoloColdShield = sanitizeFinite(
+      state.cardMods.coldBoreColdShieldDamageMult ?? 1,
+      1,
+      1,
+      1.6,
     );
-    const chokePerStack = clamp(
-      sanitizeFinite(emChoke.chokeBorePierceDamageBonusPerStack ?? 0.15, 0.15, 0, 5),
-      0,
-      5,
-    );
-    const rawChokeMult = 1 + Math.min(chokeMaxStacks, piercedCount) * chokePerStack;
-    if (rawChokeMult > 1) {
-      const bakedColdDirect = sanitizeFinite(killingProjectile.coldBoreJointDirectMult, 1, 0, 100);
-      const soloColdDirect = sanitizeFinite(state.cardMods.coldBoreColdDamageMult, 1, 0, 100);
-      const rawSoloColdShield = sanitizeFinite(
-        state.cardMods.coldBoreColdShieldDamageMult ?? 1,
-        1,
-        1,
-        1.6,
+    if (effColdShieldMult > 1 || (effOddShieldMult > 1 && rawSoloColdShield > 1)) {
+      const emChoke = state.expansionMods;
+      const chokeMaxStacks = Math.max(
+        0,
+        Math.trunc(sanitizeFinite(emChoke.chokeBorePierceDamageMaxStacks ?? 2, 2, 0, 20)),
       );
-      const directCap = Math.max(
-        MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
-        bakedColdDirect,
-        soloColdDirect,
-        rawChokeMult,
+      const chokePerStack = clamp(
+        sanitizeFinite(emChoke.chokeBorePierceDamageBonusPerStack ?? 0.15, 0.15, 0, 5),
+        0,
+        5,
       );
-      const effectiveDirectOnPierce = Math.min(bakedColdDirect * rawChokeMult, directCap);
-      const soloColdTotalShieldMult = soloColdDirect * rawSoloColdShield;
-      const jointTotalShieldCap = Math.max(
-        MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
-        soloColdTotalShieldMult,
-      );
-      if (
-        effectiveDirectOnPierce > 0 &&
-        effectiveDirectOnPierce * effColdShieldMult > jointTotalShieldCap
-      ) {
-        effColdShieldMult = clamp(jointTotalShieldCap / effectiveDirectOnPierce, 1, 1.6);
-      }
-      if (effOddShieldMult > 1) {
-        const polarityOddDmgMult = sanitizeFinite(state.cardMods.oddDamageMult, 1, 0, 100);
-        const tripleTotalShieldCap = Math.max(
-          MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
+      const rawChokeMult = 1 + Math.min(chokeMaxStacks, piercedCount) * chokePerStack;
+      if (rawChokeMult > 1) {
+        const bakedColdDirect = sanitizeFinite(killingProjectile.coldBoreJointDirectMult, 1, 0, 100);
+        const soloColdDirect = sanitizeFinite(state.cardMods.coldBoreColdDamageMult, 1, 0, 100);
+        const directCap = Math.max(
+          MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+          bakedColdDirect,
+          soloColdDirect,
+          rawChokeMult,
+        );
+        const effectiveDirectOnPierce = Math.min(bakedColdDirect * rawChokeMult, directCap);
+        const soloColdTotalShieldMult = soloColdDirect * rawSoloColdShield;
+        const jointTotalShieldCap = Math.max(
+          MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
           soloColdTotalShieldMult,
         );
-        const effTripleDmgMult = effectiveDirectOnPierce * polarityOddDmgMult;
-        const currentCardShieldMult = Math.min(
-          MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
-          effColdShieldMult * effOddShieldMult,
-        );
         if (
-          effTripleDmgMult > 0 &&
-          effTripleDmgMult * currentCardShieldMult > tripleTotalShieldCap
+          effColdShieldMult > 1 &&
+          effectiveDirectOnPierce > 0 &&
+          effectiveDirectOnPierce * effColdShieldMult > jointTotalShieldCap
         ) {
-          const targetCardShieldMult = tripleTotalShieldCap / effTripleDmgMult;
-          if (targetCardShieldMult >= effOddShieldMult) {
-            effColdShieldMult = clamp(targetCardShieldMult / effOddShieldMult, 1, 1.6);
-          } else {
-            effColdShieldMult = 1;
-            effOddShieldMult = clamp(targetCardShieldMult, 1, 1.6);
+          effColdShieldMult = clamp(jointTotalShieldCap / effectiveDirectOnPierce, 1, 1.6);
+        }
+        if (effOddShieldMult > 1 && (rawSoloColdShield > 1 || effColdShieldMult > 1)) {
+          const polarityOddDmgMult = sanitizeFinite(state.cardMods.oddDamageMult, 1, 0, 100);
+          const tripleTotalShieldCap = Math.max(
+            MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
+            soloColdTotalShieldMult,
+          );
+          const effTripleDmgMult = effectiveDirectOnPierce * polarityOddDmgMult;
+          const currentCardShieldMult = Math.min(
+            MAX_JOINT_CARD_SHIELD_DAMAGE_MULT,
+            effColdShieldMult * effOddShieldMult,
+          );
+          if (
+            effTripleDmgMult > 0 &&
+            effTripleDmgMult * currentCardShieldMult > tripleTotalShieldCap
+          ) {
+            const targetCardShieldMult = tripleTotalShieldCap / effTripleDmgMult;
+            if (targetCardShieldMult >= effOddShieldMult) {
+              effColdShieldMult = clamp(targetCardShieldMult / effOddShieldMult, 1, 1.6);
+            } else {
+              effColdShieldMult = 1;
+              effOddShieldMult = clamp(targetCardShieldMult, 1, 1.6);
+            }
           }
         }
       }

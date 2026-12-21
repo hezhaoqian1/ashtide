@@ -770,6 +770,189 @@ describe('Core Slice BJ — R91-2 (#07x#08 & #07x#32 cold-bore joint cap + #32 h
       soloColdTotalShield,
     );
     expect(hTriple32[1]!.shieldDamage).toBeLessThanOrEqual(baseDmg * tripleShieldCap + 0.05);
+
+    // (g) [BJ R2] Fire-time triple cap already clamped coldBoreShieldDamageMult -> 1 while leaving oddShieldDamageMult > 1:
+    // #32 pierced hits (pierced=1, 2) must STILL enforce the triple shield cap on effOddShieldMult
+    const makeSynCold07 = (id: string, coldDmg: number, coldShield: number): UpgradeCardDef => {
+      const base07 = CARD_BY_ID['chassis-cold-bore-chamber']!;
+      return {
+        ...base07,
+        id,
+        name: `Synthetic Cold07 (${id})`,
+        draftPolicy: {
+          ...base07.draftPolicy,
+          excludedTurrets: [],
+          conflictsWithCardIds: [],
+          exclusiveGroup: undefined,
+        },
+        ruleHook: {
+          ...base07.ruleHook,
+          effects: [
+            {
+              kind: 'cold_bore_burst',
+              coldThreshold: COLD_07_EFF.coldThreshold,
+              coldDamageMultiplier: coldDmg,
+              coldShieldDamageMultiplier: coldShield,
+              coldArmorShredBonus: COLD_07_EFF.coldArmorShredBonus,
+              hotThreshold: COLD_07_EFF.hotThreshold,
+              hotDamageMultiplier: COLD_07_EFF.hotDamageMultiplier,
+              passiveCoolMultiplier: COLD_07_EFF.passiveCoolMultiplier,
+            },
+          ],
+        },
+      };
+    };
+    const makeSynAlt09 = (id: string, oddDmg: number, oddShield: number): UpgradeCardDef => {
+      const base09 = CARD_BY_ID['chassis-alternating-barrels']!;
+      return {
+        ...base09,
+        id,
+        name: `Synthetic Alt09 (${id})`,
+        draftPolicy: {
+          ...base09.draftPolicy,
+          excludedTurrets: [],
+          conflictsWithCardIds: [],
+          exclusiveGroup: undefined,
+        },
+        ruleHook: {
+          ...base09.ruleHook,
+          effects: [
+            {
+              kind: 'alternating_salvo_polarity',
+              oddDamageMultiplier: oddDmg,
+              oddArmorShredBonus: ALT_09_EFF.oddArmorShredBonus,
+              oddShieldDamageMultiplier: oddShield,
+              oddKnockbackMultiplier: ALT_09_EFF.oddKnockbackMultiplier,
+              evenDamageMultiplier: ALT_09_EFF.evenDamageMultiplier,
+              evenKnockbackMultiplier: ALT_09_EFF.evenKnockbackMultiplier,
+              evenArmorShredMultiplier: ALT_09_EFF.evenArmorShredMultiplier,
+            },
+          ],
+        },
+      };
+    };
+
+    const synColdWithShield = makeSynCold07('syn-cold-r2-shield', 1.15, 1.45);
+    const synColdNoShield = makeSynCold07('syn-cold-r2-noshield', 1.15, 1.0);
+    const synChargeSmall = makeSyntheticChargeCard('syn-charge-r2-115', 1.15);
+    const synAlt130 = makeSynAlt09('syn-alt-r2-130', 1.3, 1.35);
+    const synAlt140 = makeSynAlt09('syn-alt-r2-140', 1.4, 1.35);
+    const r2Pool = [
+      ...pool,
+      synColdWithShield,
+      synColdNoShield,
+      synChargeSmall,
+      synAlt130,
+      synAlt140,
+    ];
+
+    // Case g1: oddDamageMultiplier=1.30 -> direct after 2 pierces is 1.65*1.30=2.145 < 2.25;
+    // both T2 and T3 must clamp strictly to <= 225 (NOT 258.75 / 280.72)
+    const sR2Cap130 = makeTestState(
+      'ashrain',
+      9226,
+      { damage: baseDmg, heatPerShot: 0, pierce: 2, projectileCount: 1 },
+      r2Pool,
+    );
+    expect(applyUpgradeCard(sR2Cap130, synColdWithShield.id, r2Pool)).toBe(true);
+    expect(applyUpgradeCard(sR2Cap130, synChargeSmall.id, r2Pool)).toBe(true);
+    expect(applyUpgradeCard(sR2Cap130, synAlt130.id, r2Pool)).toBe(true);
+    expect(applyUpgradeCard(sR2Cap130, synChoke.id, r2Pool)).toBe(true);
+    spawnTarget(sR2Cap130, { hp: 10_000, maxHp: 10_000, y: roadDistToY(120) });
+    spawnTarget(sR2Cap130, {
+      hp: 10_000,
+      maxHp: 10_000,
+      shield: 10_000,
+      maxShield: 10_000,
+      shieldBlocksPierce: false,
+      y: roadDistToY(200),
+    });
+    spawnTarget(sR2Cap130, {
+      hp: 10_000,
+      maxHp: 10_000,
+      shield: 10_000,
+      maxShield: 10_000,
+      shieldBlocksPierce: false,
+      y: roadDistToY(280),
+    });
+    const hR2Cap130 = fireSingleVolleyAndCollectHits(sR2Cap130, TURRET_X, roadDistToY(280));
+    expect(hR2Cap130.length).toBe(3);
+    expect(hR2Cap130[1]!.shieldDamage).toBeCloseTo(
+      baseDmg * MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
+      1,
+    );
+    expect(hR2Cap130[2]!.shieldDamage).toBeCloseTo(
+      baseDmg * MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
+      1,
+    );
+
+    // Case g2: oddDamageMultiplier=1.40 -> T2 clamps to 225, T3 floors card shield mult at 1.0x (231, NOT 280.72)
+    const sR2Cap140 = makeTestState(
+      'ashrain',
+      9227,
+      { damage: baseDmg, heatPerShot: 0, pierce: 2, projectileCount: 1 },
+      r2Pool,
+    );
+    expect(applyUpgradeCard(sR2Cap140, synColdWithShield.id, r2Pool)).toBe(true);
+    expect(applyUpgradeCard(sR2Cap140, synChargeSmall.id, r2Pool)).toBe(true);
+    expect(applyUpgradeCard(sR2Cap140, synAlt140.id, r2Pool)).toBe(true);
+    expect(applyUpgradeCard(sR2Cap140, synChoke.id, r2Pool)).toBe(true);
+    spawnTarget(sR2Cap140, { hp: 10_000, maxHp: 10_000, y: roadDistToY(120) });
+    spawnTarget(sR2Cap140, {
+      hp: 10_000,
+      maxHp: 10_000,
+      shield: 10_000,
+      maxShield: 10_000,
+      shieldBlocksPierce: false,
+      y: roadDistToY(200),
+    });
+    spawnTarget(sR2Cap140, {
+      hp: 10_000,
+      maxHp: 10_000,
+      shield: 10_000,
+      maxShield: 10_000,
+      shieldBlocksPierce: false,
+      y: roadDistToY(280),
+    });
+    const hR2Cap140 = fireSingleVolleyAndCollectHits(sR2Cap140, TURRET_X, roadDistToY(280));
+    expect(hR2Cap140.length).toBe(3);
+    expect(hR2Cap140[1]!.shieldDamage).toBeCloseTo(
+      baseDmg * MAX_TRIPLE_COLD_POST_HOLD_ODD_SHIELD_MULT,
+      1,
+    );
+    expect(hR2Cap140[2]!.shieldDamage).toBeCloseTo(
+      baseDmg * MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT * 1.4,
+      1,
+    );
+
+    // Case g3: control — when #07 has NO shield multiplier (1.0), #09 oddShieldDamageMult stays intact
+    const sR2NoColdShield = makeTestState(
+      'ashrain',
+      9228,
+      { damage: baseDmg, heatPerShot: 0, pierce: 2, projectileCount: 1 },
+      r2Pool,
+    );
+    expect(applyUpgradeCard(sR2NoColdShield, synColdNoShield.id, r2Pool)).toBe(true);
+    expect(applyUpgradeCard(sR2NoColdShield, synChargeSmall.id, r2Pool)).toBe(true);
+    expect(applyUpgradeCard(sR2NoColdShield, synAlt130.id, r2Pool)).toBe(true);
+    expect(applyUpgradeCard(sR2NoColdShield, synChoke.id, r2Pool)).toBe(true);
+    spawnTarget(sR2NoColdShield, { hp: 10_000, maxHp: 10_000, y: roadDistToY(120) });
+    spawnTarget(sR2NoColdShield, {
+      hp: 10_000,
+      maxHp: 10_000,
+      shield: 10_000,
+      maxShield: 10_000,
+      shieldBlocksPierce: false,
+      y: roadDistToY(200),
+    });
+    const hR2NoColdShield = fireSingleVolleyAndCollectHits(
+      sR2NoColdShield,
+      TURRET_X,
+      roadDistToY(260),
+    );
+    expect(hR2NoColdShield.length).toBe(2);
+    const expectedDirectT2 = Math.min(1.15 * 1.15 * choke1, MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT);
+    expect(hR2NoColdShield[1]!.shieldDamage).toBeCloseTo(baseDmg * expectedDirectT2 * 1.3 * 1.35, 1);
   });
 });
 
