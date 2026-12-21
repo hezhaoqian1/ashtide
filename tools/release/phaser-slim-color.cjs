@@ -15,8 +15,13 @@
 
 var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
-function Color (red = 0, green = 0, blue = 0, alpha = 255)
+function Color (red, green, blue, alpha)
 {
+    if (red === undefined) { red = 0; }
+    if (green === undefined) { green = 0; }
+    if (blue === undefined) { blue = 0; }
+    if (alpha === undefined) { alpha = 255; }
+
     this.r = this.g = this.b = this._color = this._color32 = 0;
     this.a = 255;
     this._locked = false;
@@ -35,8 +40,10 @@ Color.prototype = {
         return this.setTo(0, 0, 0, 0);
     },
 
-    setTo (red, green, blue, alpha = 255)
+    setTo (red, green, blue, alpha, _updateHSV)
     {
+        if (alpha === undefined) { alpha = 255; }
+
         this._locked = true;
         this.red = red;
         this.green = green;
@@ -47,8 +54,10 @@ Color.prototype = {
         return this.update();
     },
 
-    setGLTo (red, green, blue, alpha = 1)
+    setGLTo (red, green, blue, alpha)
     {
+        if (alpha === undefined) { alpha = 1; }
+
         this._locked = true;
         this.redGL = red;
         this.greenGL = green;
@@ -76,7 +85,7 @@ Color.prototype = {
         return this.update();
     },
 
-    update ()
+    update (_updateHSV)
     {
         if (this._locked)
         {

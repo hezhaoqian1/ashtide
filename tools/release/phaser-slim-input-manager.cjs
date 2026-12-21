@@ -246,8 +246,10 @@ var InputManager = new Class({
         }
     },
 
-    addPointer (quantity = 1)
+    addPointer (quantity)
     {
+        if (quantity === undefined) { quantity = 1; }
+
         var output = [];
 
         if (this.pointersTotal + quantity > 10)

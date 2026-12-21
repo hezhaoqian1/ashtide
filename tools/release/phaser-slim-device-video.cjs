@@ -10,17 +10,4 @@
 
 'use strict';
 
-module.exports = {
-    h264: false,
-    hls: false,
-    mp4: false,
-    m4v: false,
-    ogg: false,
-    vp9: false,
-    webm: false,
-    hasRequestVideoFrame: false,
-    getVideoURL: function ()
-    {
-        return null;
-    }
-};
+module.exports = require('phaser/src/device/index.js').video;

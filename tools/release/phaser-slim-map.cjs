@@ -135,8 +135,10 @@ SlimMap.prototype = {
         return false;
     },
 
-    merge (map, override = false)
+    merge (map, override)
     {
+        if (override === undefined) { override = false; }
+
         if (!map || !map.entries)
         {
             return this;

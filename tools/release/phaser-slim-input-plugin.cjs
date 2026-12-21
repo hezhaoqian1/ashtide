@@ -104,8 +104,12 @@ var InputPlugin = new Class({
         this.cameras = this.systems.cameras;
         this.displayList = this.systems.displayList;
         this.systems.events.once(SceneEvents.DESTROY, this.destroy, this);
-        this._booted = true;
-        this.pluginEvents.emit(Events.BOOT);
+
+        if (!this._destroyed && !this._destroying)
+        {
+            this._booted = true;
+            this.pluginEvents.emit(Events.BOOT);
+        }
     },
 
     start ()
@@ -120,19 +124,9 @@ var InputPlugin = new Class({
         var eventEmitter = s.systems.events;
         var managerEvents = s.manager.events;
 
-        try
+        function unwind (g)
         {
-            eventEmitter.on(SceneEvents.PRE_UPDATE, s.preUpdate, s);
-            eventEmitter.once(SceneEvents.SHUTDOWN, s.shutdown, s);
-
-            managerEvents.on(Events.GAME_OUT, s.onGameOut, s);
-            managerEvents.on(Events.GAME_OVER, s.onGameOver, s);
-        }
-        catch (err)
-        {
-            var g = slimUnsupported.createGuard();
-
-            g.capture(err);
+            s._started = false;
             g.off(eventEmitter, [
                 SceneEvents.PRE_UPDATE, s.preUpdate,
                 SceneEvents.SHUTDOWN, s.shutdown
@@ -141,12 +135,37 @@ var InputPlugin = new Class({
                 Events.GAME_OUT, s.onGameOut,
                 Events.GAME_OVER, s.onGameOver
             ], s);
-            g.rethrow();
         }
 
-        s._started = true;
-        s.enabled = true;
-        s.pluginEvents.emit(Events.START);
+        try
+        {
+            eventEmitter.on(SceneEvents.PRE_UPDATE, s.preUpdate, s);
+            if (!s._destroyed && !s._destroying) { eventEmitter.once(SceneEvents.SHUTDOWN, s.shutdown, s); }
+            if (!s._destroyed && !s._destroying) { managerEvents.on(Events.GAME_OUT, s.onGameOut, s); }
+            if (!s._destroyed && !s._destroying) { managerEvents.on(Events.GAME_OVER, s.onGameOver, s); }
+
+            if (s._destroyed || s._destroying)
+            {
+                var dg = slimUnsupported.createGuard();
+
+                unwind(dg);
+                dg.rethrow();
+
+                return;
+            }
+
+            s._started = true;
+            s.enabled = true;
+            s.pluginEvents.emit(Events.START);
+        }
+        catch (err)
+        {
+            var g = slimUnsupported.createGuard();
+
+            g.capture(err);
+            unwind(g);
+            g.rethrow();
+        }
     },
 
     onGameOver (event)
@@ -335,7 +354,7 @@ var InputPlugin = new Class({
         return 0;
     },
 
-    clear (gameObject)
+    clear (gameObject, _skipQueue)
     {
         if (gameObject && gameObject.input)
         {
@@ -345,7 +364,7 @@ var InputPlugin = new Class({
         return gameObject;
     },
 
-    getDragState ()
+    getDragState (_pointer)
     {
         return 0;
     },

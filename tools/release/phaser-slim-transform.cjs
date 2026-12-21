@@ -134,8 +134,13 @@ var Transform = {
 
     },
 
-    setPosition (x = 0, y = x, z = 0, w = 0)
+    setPosition (x, y, z, w)
     {
+        if (x === undefined) { x = 0; }
+        if (y === undefined) { y = x; }
+        if (z === undefined) { z = 0; }
+        if (w === undefined) { w = 0; }
+
         this.x = x;
         this.y = y;
         this.z = z;
@@ -144,15 +149,20 @@ var Transform = {
         return this;
     },
 
-    setRotation (radians = 0)
+    setRotation (radians)
     {
+        if (radians === undefined) { radians = 0; }
+
         this.rotation = radians;
 
         return this;
     },
 
-    setScale (x = 1, y = x)
+    setScale (x, y)
     {
+        if (x === undefined) { x = 1; }
+        if (y === undefined) { y = x; }
+
         this.scaleX = x;
         this.scaleY = y;
 

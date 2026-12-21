@@ -598,6 +598,11 @@ var WebGLRenderer = new Class({
         var s = this;
         var gl = s.gl;
 
+        if (s._destroying || s._destroyed)
+        {
+            return;
+        }
+
         if (!gl || gl.isContextLost())
         {
             if (console)
@@ -616,21 +621,27 @@ var WebGLRenderer = new Class({
         gl.disable(gl.CULL_FACE);
 
         runWrappers(s, 'createResource', false);
+        if (s._destroying || s._destroyed || !s.gl) { return; }
 
         s.createTemporaryTextures();
+        if (s._destroying || s._destroyed || !s.gl) { return; }
 
         s.setExtensions();
+        if (s._destroying || s._destroyed || !s.gl) { return; }
 
         if (s.pipelines)
         {
             s.pipelines.restoreContext();
+            if (s._destroying || s._destroyed || !s.gl) { return; }
         }
 
         s.setBlendMode(CONST.BlendModes.NORMAL, true);
+        if (s._destroying || s._destroyed || !s.gl) { return; }
 
         if (s.game && s.game.scale)
         {
             s.resize(s.game.scale.baseSize.width, s.game.scale.baseSize.height);
+            if (s._destroying || s._destroyed || !s.gl) { return; }
         }
 
         s.contextLost = false;
@@ -1020,7 +1031,7 @@ var WebGLRenderer = new Class({
 
     preRender ()
     {
-        if (this.contextLost)
+        if (this.contextLost || this._destroying || this._destroyed || !this.gl)
         {
             return;
         }
@@ -1062,7 +1073,7 @@ var WebGLRenderer = new Class({
 
     render (scene, children, camera)
     {
-        if (this.contextLost)
+        if (this.contextLost || this._destroying || this._destroyed || !this.gl)
         {
             return;
         }
@@ -1125,7 +1136,7 @@ var WebGLRenderer = new Class({
 
     postRender ()
     {
-        if (this.contextLost)
+        if (this.contextLost || this._destroying || this._destroyed || !this.gl)
         {
             return;
         }

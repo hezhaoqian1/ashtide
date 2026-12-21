@@ -23,8 +23,10 @@ var CONST = require('phaser/src/const.js');
 var pool = [];
 var noSmooth = false;
 
-function first (type = CONST.CANVAS)
+function first (type)
 {
+    if (type === undefined) { type = CONST.CANVAS; }
+
     if (type !== CONST.WEBGL)
     {
         for (var c of pool)
@@ -36,8 +38,12 @@ function first (type = CONST.CANVAS)
     return null;
 }
 
-function create (parent, width = 1, height = 1, type = CONST.CANVAS, selfParent)
+function create (parent, width, height, type, selfParent)
 {
+    if (width === undefined) { width = 1; }
+    if (height === undefined) { height = 1; }
+    if (type === undefined) { type = CONST.CANVAS; }
+
     var entry = first(type);
 
     if (entry === null)

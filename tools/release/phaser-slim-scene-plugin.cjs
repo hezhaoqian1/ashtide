@@ -43,7 +43,7 @@ var ScenePlugin = new Class({
         if (!this._destroyed && !this._destroying && !this._booted && this.systems && this.systems.events)
         {
             this.systems.events.once(Events.DESTROY, this.destroy, this);
-            this._booted = true;
+            if (!this._destroyed && !this._destroying) { this._booted = true; }
         }
     },
 
@@ -59,7 +59,7 @@ var ScenePlugin = new Class({
         if (this.systems && this.systems.events)
         {
             this.systems.events.once(Events.SHUTDOWN, this.shutdown, this);
-            this._started = true;
+            if (!this._destroyed && !this._destroying) { this._started = true; }
         }
     },
 
@@ -135,8 +135,10 @@ var ScenePlugin = new Class({
 
 for (let m of 'getIndex isSleeping isActive isPaused isVisible'.split(' '))
 {
-    ScenePlugin.prototype[m] = function (key = this.key)
+    ScenePlugin.prototype[m] = function (key)
     {
+        if (key === undefined) { key = this.key; }
+
         return this.manager[m](key);
     };
 }

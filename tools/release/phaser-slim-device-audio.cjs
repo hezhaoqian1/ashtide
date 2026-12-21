@@ -11,16 +11,4 @@
 
 'use strict';
 
-module.exports = {
-    flac: false,
-    aac: false,
-    audioData: false,
-    dolby: false,
-    m4a: false,
-    mp3: false,
-    ogg: false,
-    opus: false,
-    wav: false,
-    webAudio: false,
-    webm: false
-};
+module.exports = require('phaser/src/device/index.js').audio;

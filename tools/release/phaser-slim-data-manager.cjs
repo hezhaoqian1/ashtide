@@ -47,11 +47,11 @@ DataManager.prototype = {
 
     getAll () { return {}; },
 
-    query () { return {}; },
+    query (_search) { return {}; },
 
-    has () { return false; },
+    has (_key) { return false; },
 
-    each () { return this; },
+    each (_callback, _context) { return this; },
 
     setFreeze (value)
     {

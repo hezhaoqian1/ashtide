@@ -41,7 +41,7 @@ module.exports = {
         vp9: false,
         webm: false,
         hasRequestVideoFrame: false,
-        getVideoURL: function ()
+        getVideoURL: function (_urls)
         {
             return null;
         }

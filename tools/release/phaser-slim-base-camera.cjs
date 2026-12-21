@@ -40,8 +40,13 @@ var BaseCamera = new Class({
 
     initialize:
 
-    function BaseCamera (x = 0, y = 0, width = 0, height = 0)
+    function BaseCamera (x, y, width, height)
     {
+        if (x === undefined) { x = 0; }
+        if (y === undefined) { y = 0; }
+        if (width === undefined) { width = 0; }
+        if (height === undefined) { height = 0; }
+
         var s = this;
 
         EventEmitter.call(s);
@@ -72,16 +77,21 @@ var BaseCamera = new Class({
         this.renderList.push(child);
     },
 
-    setOrigin (x = 0.5, y = x)
+    setOrigin (x, y)
     {
+        if (x === undefined) { x = 0.5; }
+        if (y === undefined) { y = x; }
+
         this.originX = x;
         this.originY = y;
 
         return this;
     },
 
-    getWorldPoint (x, y, output = new Vector2())
+    getWorldPoint (x, y, output)
     {
+        if (output === undefined) { output = new Vector2(); }
+
         var cameraMatrix = this.matrix.matrix;
         var mva = cameraMatrix[0];
         var mvb = cameraMatrix[1];
@@ -121,38 +131,48 @@ var BaseCamera = new Class({
         return output;
     },
 
-    setAngle (value = 0)
+    setAngle (value)
     {
+        if (value === undefined) { value = 0; }
+
         this.rotation = DegToRad(value);
 
         return this;
     },
 
-    setBackgroundColor (color = 'rgba(0,0,0,0)')
+    setBackgroundColor (color)
     {
+        if (color === undefined) { color = 'rgba(0,0,0,0)'; }
+
         this.backgroundColor = ValueToColor(color);
         this.transparent = (this.backgroundColor.alpha === 0);
 
         return this;
     },
 
-    setName (value = '')
+    setName (value)
     {
+        if (value === undefined) { value = ''; }
+
         this.name = value;
 
         return this;
     },
 
-    setPosition (x, y = x)
+    setPosition (x, y)
     {
+        if (y === undefined) { y = x; }
+
         this.x = x;
         this.y = y;
 
         return this;
     },
 
-    setRotation (value = 0)
+    setRotation (value)
     {
+        if (value === undefined) { value = 0; }
+
         this.rotation = value;
 
         return this;
@@ -165,8 +185,10 @@ var BaseCamera = new Class({
         return this;
     },
 
-    setScene (scene, isSceneCamera = true)
+    setScene (scene, isSceneCamera)
     {
+        if (isSceneCamera === undefined) { isSceneCamera = true; }
+
         var s = this;
 
         if (s.scene && s._customViewport && s.sceneManager)
@@ -189,16 +211,20 @@ var BaseCamera = new Class({
         return s;
     },
 
-    setScroll (x, y = x)
+    setScroll (x, y)
     {
+        if (y === undefined) { y = x; }
+
         this.scrollX = x;
         this.scrollY = y;
 
         return this;
     },
 
-    setSize (width, height = width)
+    setSize (width, height)
     {
+        if (height === undefined) { height = width; }
+
         this._width = width;
         this._height = height;
         this.updateSystem();
@@ -217,8 +243,11 @@ var BaseCamera = new Class({
         return this;
     },
 
-    setZoom (x = 1, y = x)
+    setZoom (x, y)
     {
+        if (x === undefined) { x = 1; }
+        if (y === undefined) { y = x; }
+
         this.zoomX = x === 0 ? 0.001 : x;
         this.zoomY = y === 0 ? 0.001 : y;
 
