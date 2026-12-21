@@ -923,6 +923,12 @@ function isLiveElapsedFxTiming(active: boolean, elapsedMs: number, lifeMs: numbe
   return active && Number.isFinite(elapsedMs) && elapsedMs >= 0 && isPosTimerMs(lifeMs) && elapsedMs < lifeMs;
 }
 
+function safePoolCursor(c: number, len: number): number {
+  return Number.isInteger(len) && len > 0 && Number.isFinite(c)
+    ? ((Math.trunc(c) % len) + len) % len
+    : 0;
+}
+
 function countThrottledFxPool(
   pool: readonly {
     readonly active: boolean;
@@ -23714,26 +23720,28 @@ export class AshtideScene extends Phaser.Scene {
     const len = this.barrageBoltPool.length;
     if (
       len === 0 ||
-      !Number.isFinite(sx) ||
-      !Number.isFinite(sy) ||
-      !Number.isFinite(tx) ||
-      !Number.isFinite(ty)
+      !this.isValidWorldFxCoord(sx, sy) ||
+      !this.isValidWorldFxCoord(tx, ty)
     ) {
       return;
     }
+    const base = safePoolCursor(this.barrageBoltCursor, len);
     let slot: BarrageBoltFxEntry | null = null;
     for (let step = 0; step < len; step += 1) {
-      const idx = (this.barrageBoltCursor + step) % len;
+      const idx = (base + step) % len;
       const entry = this.barrageBoltPool[idx]!;
-      if (!entry.active) {
-        slot = entry;
-        this.barrageBoltCursor = (idx + 1) % len;
-        break;
+      if (!isLiveElapsedFxTiming(entry.active, entry.elapsedMs, entry.lifeMs)) {
+        if (slot === null) {
+          slot = entry;
+          this.barrageBoltCursor = (idx + 1) % len;
+        } else {
+          entry.active = false;
+        }
       }
     }
     if (slot === null) {
-      slot = this.barrageBoltPool[this.barrageBoltCursor]!;
-      this.barrageBoltCursor = (this.barrageBoltCursor + 1) % len;
+      slot = this.barrageBoltPool[base]!;
+      this.barrageBoltCursor = (base + 1) % len;
     }
     slot.active = true;
     slot.bossId = Number.isFinite(bossId) ? Math.trunc(bossId) : -1;
@@ -23811,16 +23819,9 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < poolLen; i += 1) {
       const b = this.barrageBoltPool[i]!;
       if (
-        !b.active ||
-        !Number.isFinite(b.elapsedMs) ||
-        b.elapsedMs < 0 ||
-        !Number.isFinite(b.lifeMs) ||
-        !(b.lifeMs > 0) ||
-        b.elapsedMs >= b.lifeMs ||
-        !Number.isFinite(b.sx) ||
-        !Number.isFinite(b.sy) ||
-        !Number.isFinite(b.tx) ||
-        !Number.isFinite(b.ty)
+        !isLiveElapsedFxTiming(b.active, b.elapsedMs, b.lifeMs) ||
+        !this.isValidWorldFxCoord(b.sx, b.sy) ||
+        !this.isValidWorldFxCoord(b.tx, b.ty)
       ) {
         continue;
       }
@@ -24065,19 +24066,24 @@ export class AshtideScene extends Phaser.Scene {
     ) {
       return;
     }
+    const base = safePoolCursor(this.bossFlankCueCursor, len);
     let slot: BossFlankCueFxEntry | null = null;
     for (let step = 0; step < len; step += 1) {
-      const idx = (this.bossFlankCueCursor + step) % len;
+      const idx = (base + step) % len;
       const entry = this.bossFlankCuePool[idx]!;
-      if (!entry.active) {
-        slot = entry;
-        this.bossFlankCueCursor = (idx + 1) % len;
-        break;
+      if (!isLiveElapsedFxTiming(entry.active, entry.elapsedMs, entry.lifeMs)) {
+        if (slot === null) {
+          slot = entry;
+          this.bossFlankCueCursor = (idx + 1) % len;
+        } else {
+          entry.active = false;
+          entry.bossId = -1;
+        }
       }
     }
     if (slot === null) {
-      slot = this.bossFlankCuePool[this.bossFlankCueCursor]!;
-      this.bossFlankCueCursor = (this.bossFlankCueCursor + 1) % len;
+      slot = this.bossFlankCuePool[base]!;
+      this.bossFlankCueCursor = (base + 1) % len;
     }
     const side = tx < sx ? -1 : 1;
     slot.active = true;
@@ -24280,35 +24286,35 @@ export class AshtideScene extends Phaser.Scene {
     const len = this.bossInterruptRecoilTrails.length;
     if (
       len === 0 ||
-      !Number.isFinite(x) ||
-      !Number.isFinite(fromY) ||
-      !Number.isFinite(toY) ||
+      !this.isValidWorldFxCoord(x, fromY) ||
+      !this.isValidWorldFxCoord(x, toY) ||
       fromY - toY < BOSS_INTERRUPT_RECOIL_MIN_PUSHBACK_PX
     ) {
       return;
     }
+    const base = safePoolCursor(this.bossInterruptRecoilCursor, len);
     let slot: BossInterruptRecoilTrailSlot | null = null;
+    let oldestIdx = -1;
+    let maxElapsed = -1;
     for (let step = 0; step < len; step += 1) {
-      const idx = (this.bossInterruptRecoilCursor + step) % len;
+      const idx = (base + step) % len;
       const entry = this.bossInterruptRecoilTrails[idx]!;
-      if (!entry.active) {
-        slot = entry;
-        this.bossInterruptRecoilCursor = (idx + 1) % len;
-        break;
+      if (!isLiveElapsedFxTiming(entry.active, entry.elapsedMs, entry.durationMs)) {
+        if (slot === null) {
+          slot = entry;
+          this.bossInterruptRecoilCursor = (idx + 1) % len;
+        } else {
+          entry.active = false;
+        }
+      } else if (oldestIdx < 0 || entry.elapsedMs > maxElapsed) {
+        maxElapsed = entry.elapsedMs;
+        oldestIdx = idx;
       }
     }
     if (slot === null) {
-      let oldestIdx = this.bossInterruptRecoilCursor % len;
-      let maxElapsed = this.bossInterruptRecoilTrails[oldestIdx]!.elapsedMs;
-      for (let i = 0; i < len; i += 1) {
-        const candidate = this.bossInterruptRecoilTrails[i]!;
-        if (candidate.elapsedMs > maxElapsed) {
-          maxElapsed = candidate.elapsedMs;
-          oldestIdx = i;
-        }
-      }
-      slot = this.bossInterruptRecoilTrails[oldestIdx]!;
-      this.bossInterruptRecoilCursor = (oldestIdx + 1) % len;
+      const evictIdx = oldestIdx >= 0 ? oldestIdx : base;
+      slot = this.bossInterruptRecoilTrails[evictIdx]!;
+      this.bossInterruptRecoilCursor = (evictIdx + 1) % len;
     }
     slot.active = true;
     slot.bossId = bossId;
@@ -25574,28 +25580,26 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     let chosen: BlastBandEffect | null = null;
-    let oldest = this.blastBands[0]!;
+    let oldest: BlastBandEffect | null = null;
     let recentBrightCount = 0;
     for (let i = 0; i < this.blastBands.length; i += 1) {
       const band = this.blastBands[i]!;
-      if (!band.active) {
+      if (!isLiveElapsedFxTiming(band.active, band.elapsedMs, band.lifeMs)) {
         if (chosen === null) {
           chosen = band;
+        } else {
+          band.active = false;
         }
         continue;
       }
-      if (band.elapsedMs > oldest.elapsedMs) {
+      if (oldest === null || band.elapsedMs > oldest.elapsedMs) {
         oldest = band;
       }
-      if (
-        band.bright !== false &&
-        Number.isFinite(band.elapsedMs) &&
-        band.elapsedMs < BLAST_BAND_BRIGHT_COOLDOWN_MS
-      ) {
+      if (band.bright !== false && band.elapsedMs < BLAST_BAND_BRIGHT_COOLDOWN_MS) {
         recentBrightCount += 1;
       }
     }
-    const target = chosen ?? oldest;
+    const target = chosen ?? oldest ?? this.blastBands[0]!;
     const rawCd = this.blastBandBrightCooldownMs;
     const hasInvalidCooldown = !Number.isFinite(rawCd) || rawCd < 0;
     if (hasInvalidCooldown || rawCd > BLAST_BAND_BRIGHT_COOLDOWN_MS) {
@@ -35150,9 +35154,7 @@ export class AshtideScene extends Phaser.Scene {
         HIT_IMPACT_RING_BRIGHT_COOLDOWN_MS,
       );
     }
-    if (poolStrobeDecayMs > 0) {
-      this.overheatRecoveryFx.tickBrightCooldown(poolStrobeDecayMs);
-    }
+    this.overheatRecoveryFx.tickBrightCooldown(poolStrobeDecayMs);
     if (
       isCorruptOrOverCapCooldown(
         this.externalBossSpitBrightLockMs,
