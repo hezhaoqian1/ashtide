@@ -6226,6 +6226,29 @@ export class ProceduralSoundEngine {
     // Pitch-stepped electric crackle tail (+28ms white bandpass)
     putNoise(s, 1, N_WHITE, 0.078 + hopNorm * 0.042, 0.001, (0.095 + hopNorm * 0.04) * gainScale, F_BP, 3600 * stepScale, 1950 * stepScale, 3.8, pitch, 0.028);
 
+    const clusterHops = Math.trunc(clampedHops);
+    if (clusterHops >= 4) {
+      const clusterNorm = (clusterHops - 4) / 2;
+      // Staggered (+26ms) high-voltage Tesla crystalline harmonic chime for multi-hop chains (4..6)
+      putFilteredTone(
+        s,
+        2,
+        T_TRI,
+        2420 + clusterNorm * 420,
+        1740 + clusterNorm * 300,
+        0.088 + clusterNorm * 0.024,
+        0.001,
+        (0.062 + clusterNorm * 0.024) * gainScale,
+        F_BP,
+        2780 + clusterNorm * 480,
+        1920 + clusterNorm * 340,
+        5.0 + clusterNorm * 0.9,
+        pitch,
+        0.026,
+      );
+      return this.renderVoice(s.t[3], s.n[2], slot);
+    }
+
     return this.renderVoice(s.t[2], s.n[2], slot);
   }
 
