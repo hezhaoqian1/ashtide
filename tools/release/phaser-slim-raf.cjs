@@ -20,6 +20,11 @@
 var Class = require('phaser/src/utils/Class.js');
 var NOOP = require('phaser/src/utils/NOOP.js');
 
+function live (raf)
+{
+    return raf.isRunning && !raf._destroyed;
+}
+
 function cancelId (isSetTimeOut, id)
 {
     if (isSetTimeOut)
@@ -42,14 +47,13 @@ function schedule (raf, fn, delay)
     {
         var id = isTo ? window.setTimeout(fn, delay) : window.requestAnimationFrame(fn);
 
-        if (raf._gen !== gen || !raf.isRunning || raf._destroyed)
+        if (raf._gen !== gen || !live(raf))
         {
             if (id != null) cancelId(isTo, id);
             return null;
         }
 
-        raf.timeOutID = id;
-        return id;
+        return (raf.timeOutID = id);
     }
     catch (err)
     {
@@ -68,84 +72,86 @@ var RequestAnimationFrame = new Class({
 
     function RequestAnimationFrame ()
     {
-        this.isRunning = false;
-        this.callback = NOOP;
-        this.isSetTimeOut = false;
-        this.timeOutID = null;
-        this.delay = 0;
-        this._destroyed = false;
-        this._gen = 0;
+        var s = this;
+        s.isRunning = s.isSetTimeOut = s._destroyed = false;
+        s.callback = NOOP;
+        s.timeOutID = null;
+        s.delay = s._gen = 0;
 
-        var _this = this;
-
-        this.step = function step (time)
+        s.step = function step (time)
         {
-            if (!_this.isRunning || _this._destroyed) return;
-            var gen = _this._gen;
-            _this.timeOutID = null;
+            if (!live(s)) return;
+            var gen = s._gen;
+            s.timeOutID = null;
 
-            try { _this.callback(time); }
+            try { s.callback(time); }
             catch (err)
             {
-                if (_this._gen === gen && _this.timeOutID === null) _this.isRunning = false;
+                if (s._gen === gen && s.timeOutID === null) s.isRunning = false;
                 throw err;
             }
 
-            if (_this._gen === gen && _this.isRunning && !_this._destroyed && _this.timeOutID === null)
+            if (s._gen === gen && live(s) && s.timeOutID === null)
             {
-                schedule(_this, step);
+                schedule(s, step);
             }
         };
 
-        this.stepTimeout = function stepTimeout ()
+        s.stepTimeout = function stepTimeout ()
         {
-            if (!_this.isRunning || _this._destroyed) return;
-            var gen = _this._gen;
-            var id = schedule(_this, stepTimeout, _this.delay);
-            if (_this._gen !== gen || !_this.isRunning || _this._destroyed) return;
+            if (!live(s)) return;
+            var gen = s._gen;
+            var id = schedule(s, stepTimeout, s.delay);
+            if (s._gen !== gen || !live(s)) return;
 
-            try { _this.callback(window.performance.now()); }
+            try { s.callback(window.performance.now()); }
             catch (err)
             {
-                if (_this._gen === gen && _this.timeOutID === id) { try { _this.stop(); } catch (_e) {} }
+                if (s._gen === gen && s.timeOutID === id) { try { s.stop(); } catch (_e) {} }
                 throw err;
             }
-            finally { if (_this._gen === gen && (!_this.isRunning || _this._destroyed) && _this.timeOutID === id) _this.stop(); }
+            finally
+            {
+                if (s._gen === gen && !live(s) && s.timeOutID === id) s.stop();
+            }
         };
     },
 
-    start: function (callback, forceSetTimeOut, delay)
+    start (callback, forceSetTimeOut, delay)
     {
-        if (this.isRunning || this._destroyed) return;
+        var s = this;
+        if (s.isRunning || s._destroyed) return;
 
-        this._gen++;
-        this.callback = callback;
-        this.isSetTimeOut = !!forceSetTimeOut;
-        this.delay = delay;
-        this.isRunning = true;
-        schedule(this, this.isSetTimeOut ? this.stepTimeout : this.step, 0);
+        s._gen++;
+        s.callback = callback;
+        s.isSetTimeOut = !!forceSetTimeOut;
+        s.delay = delay;
+        s.isRunning = true;
+        schedule(s, s.isSetTimeOut ? s.stepTimeout : s.step, 0);
     },
 
-    stop: function ()
+    stop ()
     {
-        this._gen++;
-        this.isRunning = false;
-        var id = this.timeOutID;
+        var s = this;
+        s._gen++;
+        s.isRunning = false;
+        var id = s.timeOutID;
 
         if (id != null)
         {
-            this.timeOutID = null;
-            cancelId(this.isSetTimeOut, id);
+            s.timeOutID = null;
+            cancelId(s.isSetTimeOut, id);
         }
     },
 
-    destroy: function ()
+    destroy ()
     {
-        this._gen++;
-        this._destroyed = true;
+        var s = this;
+        s._gen++;
+        s._destroyed = true;
 
-        try { this.stop(); }
-        finally { this.callback = NOOP; }
+        try { s.stop(); }
+        finally { s.callback = NOOP; }
     }
 
 });
