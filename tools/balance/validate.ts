@@ -7,6 +7,7 @@
 import { isExecutedDirectly, setCliExitCode } from './cli-utils.ts';
 import {
   DEFAULT_TURRET_SPEC,
+  MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS,
   MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC,
   MUTUAL_FRAGILITY_KILL_HEAT_REFUND_MAX,
   REDLINE_MAX_RATIO,
@@ -1267,6 +1268,29 @@ function validateCardEffect(
           `${cardContext}[splitter_frenzy_harvest]: extraSplittersPerTide must be an integer >= 1 to enforce trade-off`,
         );
       }
+      // [Commit 7N / #831 Core Slice BJ R2] Optional #19 offspring-kill crit prime & max-stack crit armor shred contract bounds
+      if (effect.offspringKillCritPrimeCooldownSec !== undefined) {
+        if (
+          !isFiniteNum(effect.offspringKillCritPrimeCooldownSec) ||
+          effect.offspringKillCritPrimeCooldownSec < 0 ||
+          effect.offspringKillCritPrimeCooldownSec > 60 + 1e-9
+        ) {
+          errors.push(
+            `${cardContext}[splitter_frenzy_harvest]: offspringKillCritPrimeCooldownSec must be in [0, 60]`,
+          );
+        }
+      }
+      if (effect.critArmorShredBonusAtMaxStacks !== undefined) {
+        if (
+          !isFiniteNum(effect.critArmorShredBonusAtMaxStacks) ||
+          effect.critArmorShredBonusAtMaxStacks < 0 ||
+          effect.critArmorShredBonusAtMaxStacks > MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS + 1e-9
+        ) {
+          errors.push(
+            `${cardContext}[splitter_frenzy_harvest]: critArmorShredBonusAtMaxStacks must be in [0, ${MAX_OFFSPRING_MAX_STACK_CRIT_ARMOR_SHRED_BONUS.toFixed(2)}]`,
+          );
+        }
+      }
       return { hasDownside: hasExtraOffspringDownside && hasExtraSplittersDownside };
     }
 
@@ -2466,6 +2490,20 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
           }
         }
+        // [Commit 7N / R94-4] Post-#831 Core Slice BJ R2: #07 must unconditionally disclose #08/#32 165% joint cap & cold-bore refund floor
+        {
+          const summaryText07Bj = typeof card.ruleHook.ruleChangeSummary === 'string' ? card.ruleHook.ruleChangeSummary : '';
+          if (
+            !summaryText07Bj.includes('蓄压重发') ||
+            !summaryText07Bj.includes('缩膛收束套') ||
+            !(summaryText07Bj.includes('165%') || summaryText07Bj.includes('1.65')) ||
+            !(summaryText07Bj.includes('退热') || summaryText07Bj.includes('冷膛窗'))
+          ) {
+            errors.push(
+              `card[${card.id}][cold_bore_burst]: ruleChangeSummary must disclose #831 BJ #08 蓄压重发 / #32 缩膛收束套 165% joint cap and cold-bore refund floor (退热/冷膛窗)`,
+            );
+          }
+        }
         // [Commit 6Y / R76-1] Monitor #07 cold_bore_burst Tier-0 infinite zero-heat full-auto & <=coldThreshold cold-hover vs optimal zero-overheat Redline hover
         if (
           isFiniteNum(eff.coldDamageMultiplier) &&
@@ -3197,12 +3235,17 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             );
           }
         }
-        // [Commit 7M / R93-3] Post-#819 BH R2: #02 kill_heat_vent is blocked inside #22/#26 lock-cool windows (src/sim/engine.ts:2749);
+        // [Commit 7M / R93-3 + Commit 7N / R94-4] Post-#819 BH R2 & #831 BJ R2: #02 kill_heat_vent is blocked inside #22/#26 lock-cool & #07 cold-bore floor (src/sim/engine.ts:2769-2797);
         // enforce core ruleChangeSummary disclosure & monitor cardVisualMeta.detailSummary UI drift.
         const summary02 = typeof card.ruleHook.ruleChangeSummary === 'string' ? card.ruleHook.ruleChangeSummary : '';
         if (!summary02.includes('锁冷')) {
           errors.push(
             `card[${card.id}][kill_heat_vent]: ruleChangeSummary must disclose #22/#26 lock-cool suppression (锁冷) after #819 Core Slice BH R2`,
+          );
+        }
+        if (!summary02.includes('冷膛')) {
+          errors.push(
+            `card[${card.id}][kill_heat_vent]: ruleChangeSummary must disclose #07 cold-bore heat-floor suppression (冷膛) after #831 Core Slice BJ R2`,
           );
         }
         const visualMeta02 =
@@ -3512,6 +3555,95 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             if (missingDetailParts.length > 0) {
               warnings.push(
                 `card[${card.id}][regenerating_aegis_plate]: cardVisualMeta.detailSummary omits active Slice AF fields [${missingDetailParts.join(', ')}] (UI hover mismatch)`,
+              );
+            }
+          }
+        }
+      }
+      // [Commit 7N / R94-4] Post-#831 Core Slice BJ R2: #08 charge_release_cadence core copy & hover detailSummary disclosure of #07 165% joint cap
+      if (eff.kind === 'charge_release_cadence' && isFiniteNum(eff.damageMultiplier) && eff.damageMultiplier > 1) {
+        const summary08 = typeof card.ruleHook.ruleChangeSummary === 'string' ? card.ruleHook.ruleChangeSummary : '';
+        if (!summary08.includes('冷膛') || !(summary08.includes('165%') || summary08.includes('1.65'))) {
+          errors.push(
+            `card[${card.id}][charge_release_cadence]: ruleChangeSummary must disclose #831 BJ #07 冷膛首弹 165% joint cap`,
+          );
+        }
+        const visualMeta08 =
+          bundle.cardVisualMeta !== undefined &&
+          bundle.cardVisualMeta !== null &&
+          typeof bundle.cardVisualMeta === 'object' &&
+          !Array.isArray(bundle.cardVisualMeta) &&
+          Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, card.id)
+            ? bundle.cardVisualMeta[card.id]
+            : undefined;
+        if (
+          visualMeta08 !== undefined &&
+          visualMeta08 !== null &&
+          typeof visualMeta08 === 'object' &&
+          !Array.isArray(visualMeta08) &&
+          typeof visualMeta08.detailSummary === 'string' &&
+          (!visualMeta08.detailSummary.includes('冷膛') ||
+            !(visualMeta08.detailSummary.includes('165%') || visualMeta08.detailSummary.includes('1.65')))
+        ) {
+          warnings.push(
+            `card[${card.id}][charge_release_cadence]: cardVisualMeta.detailSummary omits #831 BJ #07 165% joint cap (UI hover mismatch; src/data/cardsExpansion.ts:136; src/sim/engine.ts:8275-8413)`,
+          );
+        }
+      }
+      // [Commit 7N / #831 Core Slice BJ R2] #19 splitter_frenzy_harvest optional crit-prime & max-stack armor-shred copy/hover guards
+      if (eff.kind === 'splitter_frenzy_harvest') {
+        const primeCd19 =
+          eff.offspringKillCritPrimeCooldownSec !== undefined &&
+          isFiniteNum(eff.offspringKillCritPrimeCooldownSec) &&
+          eff.offspringKillCritPrimeCooldownSec > 0
+            ? eff.offspringKillCritPrimeCooldownSec
+            : 0;
+        const maxShred19 =
+          eff.critArmorShredBonusAtMaxStacks !== undefined &&
+          isFiniteNum(eff.critArmorShredBonusAtMaxStacks) &&
+          eff.critArmorShredBonusAtMaxStacks > 0
+            ? eff.critArmorShredBonusAtMaxStacks
+            : 0;
+        if (primeCd19 > 0 || maxShred19 > 0) {
+          const summary19 = typeof card.ruleHook.ruleChangeSummary === 'string' ? card.ruleHook.ruleChangeSummary : '';
+          const missing19: string[] = [];
+          if (primeCd19 > 0 && (!summary19.includes('必暴') && !summary19.includes('连暴'))) {
+            missing19.push(`offspringKillCritPrimeCooldownSec=${primeCd19}`);
+          }
+          if (maxShred19 > 0 && !summary19.includes('破甲')) {
+            missing19.push(`critArmorShredBonusAtMaxStacks=${maxShred19}`);
+          }
+          if (missing19.length > 0) {
+            errors.push(
+              `card[${card.id}][splitter_frenzy_harvest]: ruleChangeSummary must disclose active Core Slice BJ fields [${missing19.join(', ')}]`,
+            );
+          }
+          const visualMeta19 =
+            bundle.cardVisualMeta !== undefined &&
+            bundle.cardVisualMeta !== null &&
+            typeof bundle.cardVisualMeta === 'object' &&
+            !Array.isArray(bundle.cardVisualMeta) &&
+            Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, card.id)
+              ? bundle.cardVisualMeta[card.id]
+              : undefined;
+          if (
+            visualMeta19 !== undefined &&
+            visualMeta19 !== null &&
+            typeof visualMeta19 === 'object' &&
+            !Array.isArray(visualMeta19) &&
+            typeof visualMeta19.detailSummary === 'string'
+          ) {
+            const d19 = visualMeta19.detailSummary;
+            const missing19Detail: string[] = [];
+            if (primeCd19 > 0 && !d19.includes('必暴') && !d19.includes('连暴')) {
+              missing19Detail.push(`offspringKillCritPrimeCooldownSec=${primeCd19}`);
+            }
+            if (maxShred19 > 0 && !d19.includes('破甲')) {
+              missing19Detail.push(`critArmorShredBonusAtMaxStacks=${maxShred19}`);
+            }
+            if (missing19Detail.length > 0) {
+              warnings.push(
+                `card[${card.id}][splitter_frenzy_harvest]: cardVisualMeta.detailSummary omits active Slice BJ fields [${missing19Detail.join(', ')}] (UI hover mismatch)`,
               );
             }
           }
@@ -7897,13 +8029,21 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ) {
           errors.push(`${cardContext}[choke_bore_sabot]: firstPierceHeatRefundRatio must be in [0, 0.20]`);
         }
-        // [Commit 7L / R90-5] Monitor undisclosed #787 Core Slice BA #22/#26 lock-cool suppression on first-pierce heat refund (src/sim/cardsExpansion.ts:6972-6986)
+        // [Commit 7L / R90-5 + Commit 7N / R94-4] Monitor undisclosed #787 BA lock-cool & #831 BJ #07 1.65x cap + 28% cold-bore floor (src/sim/cardsExpansion.ts:5083-5105,7046-7065)
         if (firstPierceRefund !== undefined && isFiniteNum(firstPierceRefund) && firstPierceRefund > 0) {
           const cardObj32 = (bundle.expansionCards ?? []).find((c) => c !== null && c !== undefined && c.id === cardId);
           const rc32 = cardObj32?.ruleHook?.ruleChangeSummary;
           if (typeof rc32 === 'string' && !rc32.includes('锁冷')) {
             warnings.push(
-              `${cardContext}[choke_bore_sabot]: ruleChangeSummary omits #22/#26 lock-cool suppression of first-pierce heat refund (src/data/cardsExpansion.ts:1848; src/sim/cardsExpansion.ts:6972-6986)`,
+              `${cardContext}[choke_bore_sabot]: ruleChangeSummary omits #22/#26 lock-cool suppression of first-pierce heat refund (src/data/cardsExpansion.ts:1848; src/sim/cardsExpansion.ts:7015-7065)`,
+            );
+          }
+          if (
+            typeof rc32 === 'string' &&
+            (!rc32.includes('冷膛') || !(rc32.includes('165%') || rc32.includes('1.65')))
+          ) {
+            warnings.push(
+              `${cardContext}[choke_bore_sabot]: ruleChangeSummary omits #831 BJ #07 1.65x cap & 28% cold-bore floor on pierce-ramp/refund (src/data/cardsExpansion.ts:1848; src/sim/cardsExpansion.ts:5083-5105,7046-7065)`,
             );
           }
         }
@@ -13713,18 +13853,19 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
           }
 
-          // R91-1: #07 cold_bore_burst + #02 kill_heat_vent — additive +9.2/s kill-vent lifts cold-zone net cooling above 100% baseline
-          const kvEff911 = findEffKind7K(b, 'kill_heat_vent');
+          // [Commit 7N / #831 Core Slice BJ R2] Retired pre-BJ R91-1 (#07+#02 over-cooling) & R91-2 (#07+#08/#32 uncapped amps);
+          // replaced with post-BJ R94-2 anti-synergy trap & 4-target split guards + R94-1 remaining cold-bore floor bypasses (#48/#20/#15/#58).
+          // R94-2A: Post-#831 BJ #07 + #02 — resolveColdBoreHeatFloor blocks #02 inside <=28% while 0.88x * 0.71x = 0.6248x passive cool cuts Tier-1 cooling by -29.0% & 4-tier cold-hover DPS by -11.2%..-12.5%
+          const kvEff942 = findEffKind7K(b, 'kill_heat_vent');
           if (
-            kvEff911 &&
-            isFiniteNum(kvEff911.maxHeatRefundPerSec) &&
-            kvEff911.maxHeatRefundPerSec > 0 &&
-            isFiniteNum(kvEff911.passiveCoolMultiplier) &&
-            kvEff911.passiveCoolMultiplier > 0
+            kvEff942 &&
+            isFiniteNum(kvEff942.passiveCoolMultiplier) &&
+            kvEff942.passiveCoolMultiplier > 0 &&
+            kvEff942.passiveCoolMultiplier < 1
           ) {
-            const kvCap = kvEff911.maxHeatRefundPerSec;
-            const kvCool = kvEff911.passiveCoolMultiplier;
-            const dom911: string[] = [];
+            const kvCool = kvEff942.passiveCoolMultiplier;
+            const coolCutPct = (1 - kvCool) * 100;
+            const trapped942Kv: string[] = [];
             for (const t of bundle.turrets) {
               if (
                 !sharedIds.includes(t.id) ||
@@ -13738,143 +13879,151 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               ) {
                 continue;
               }
-              const netCool = t.stats.coolPerSec * cbCool * kvCool + kvCap;
-              if (netCool <= t.stats.coolPerSec + 1e-9) continue;
               const baseGross = t.stats.fireRate * t.stats.heatPerShot;
-              const baseRedFr = calc4TierSustainedFr(baseGross, t.stats.coolPerSec, 1, 1);
-              const coldHovFr = calc4TierSustainedFr(baseGross, netCool, 1, 1);
-              if (!(baseRedFr > 1e-9)) continue;
-              const ratio1t = (coldHovFr * cbDmg) / (baseRedFr * 1.45);
-              if (ratio1t > 1.03 + 1e-9) {
-                dom911.push(`${t.id}(cool=${((netCool / t.stats.coolPerSec) * 100).toFixed(1)}%,1t=${ratio1t.toFixed(3)}x)`);
+              const soloHov = calc4TierSustainedFr(baseGross, t.stats.coolPerSec * cbCool, 1, 1);
+              const pairHov = calc4TierSustainedFr(baseGross, t.stats.coolPerSec * cbCool * kvCool, 1, 1);
+              if (soloHov > 1e-9) {
+                const dpsDropPct = (1 - pairHov / soloHov) * 100;
+                if (dpsDropPct >= 10 - 1e-9) {
+                  trapped942Kv.push(`${t.id}(-${dpsDropPct.toFixed(1)}%)`);
+                }
               }
             }
-            if (dom911.length > 0) {
+            if (trapped942Kv.length > 0) {
               warnings.push(
-                `cross-card cold-bore+kill-vent: ${a.id} + ${b.id} additive ${kvCap}/s kill-vent lifts cold-zone net cooling above 100% baseline and dominates optimal Redline at 0% overheat on [${dom911.join(', ')}] (src/sim/engine.ts:2719-2765,8123-8408)`,
+                `cross-card cold-bore+kill-vent-trap: post-#831 BJ resolveColdBoreHeatFloor blocks ${b.id} inside ${a.id} <=${cbThr.toFixed(0)}% band while stacking ${(cbCool * kvCool).toFixed(4)}x passive cool tax (-${coolCutPct.toFixed(1)}% Tier-1 cool), collapsing 4-tier cold-hover DPS on [${trapped942Kv.join(', ')}] (src/sim/engine.ts:2769-2795)`,
               );
             }
           }
 
-          // R91-2: #07 cold_bore_burst + #08 charge_release_cadence / #32 choke_bore_sabot uncapped amps bypassing #800 BC joint cap
-          const chEff912 = findEffKind7K(b, 'charge_release_cadence');
+          // R94-2B: Post-#831 BJ #07 + #08 — 1.65x joint cap clips 71.6% of #08 +38% damage while paying 100% of 0.72x RoF & 1.42x heat/shot (-20.3%..-29.6% DPS trap)
+          const chEff942 = findEffKind7K(b, 'charge_release_cadence');
           if (
-            chEff912 &&
-            isFiniteNum(chEff912.damageMultiplier) &&
-            chEff912.damageMultiplier > 1 &&
-            isFiniteNum(chEff912.fireRateMultiplier) &&
-            chEff912.fireRateMultiplier > 0 &&
-            isFiniteNum(chEff912.heatPerShotMultiplier) &&
-            chEff912.heatPerShotMultiplier > 0
+            chEff942 &&
+            isFiniteNum(chEff942.damageMultiplier) &&
+            chEff942.damageMultiplier > 1 &&
+            isFiniteNum(chEff942.fireRateMultiplier) &&
+            chEff942.fireRateMultiplier > 0 &&
+            isFiniteNum(chEff942.heatPerShotMultiplier) &&
+            chEff942.heatPerShotMultiplier > 0
           ) {
-            const rawMult = cbDmg * chEff912.damageMultiplier;
-            if (rawMult > MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT + 1e-9) {
-              const chPierce = isFiniteNum(chEff912.pierceBonus) ? Math.max(0, Math.trunc(chEff912.pierceBonus)) : 0;
-              const dom912Ch: string[] = [];
-              for (const t of bundle.turrets) {
-                if (
-                  !sharedIds.includes(t.id) ||
-                  t.delivery === 'delayed_mortar' ||
-                  !isFiniteNum(t.stats.fireRate) ||
-                  !isFiniteNum(t.stats.heatPerShot) ||
-                  !isFiniteNum(t.stats.coolPerSec) ||
-                  !isFiniteNum(t.stats.pierce) ||
-                  t.stats.pierce < 1
-                ) {
-                  continue;
-                }
-                const baseGross = t.stats.fireRate * t.stats.heatPerShot;
-                const baseRedDps = calc4TierSustainedFr(baseGross, t.stats.coolPerSec, 1, 1) * 1.45;
-                if (!(baseRedDps > 1e-9)) continue;
-                const modGross = baseGross * chEff912.fireRateMultiplier * chEff912.heatPerShotMultiplier;
-                const coldCool = t.stats.coolPerSec * cbCool;
-                const pellets = Math.max(1, Math.trunc(t.stats.projectileCount));
-                const baseHits = pellets * Math.max(1, Math.trunc(t.stats.pierce));
-                const pierceGain = (baseHits + pellets * chPierce + cbCp) / baseHits;
-                const t0Ratio =
-                  modGross * t0Tier.fireRateMult * t0Tier.heatPerShotMult <= coldCool + 1e-9
-                    ? (t0Tier.fireRateMult * chEff912.fireRateMultiplier * rawMult * pierceGain) / baseRedDps
-                    : 0;
-                const hovRatio =
-                  (calc4TierSustainedFr(modGross, coldCool, 1, 1) * chEff912.fireRateMultiplier * rawMult * pierceGain) /
-                  baseRedDps;
-                if (t0Ratio > 1.05 + 1e-9 || hovRatio > 1.25 + 1e-9) {
-                  dom912Ch.push(`${t.id}(T0=${t0Ratio.toFixed(3)}x,hov=${hovRatio.toFixed(3)}x)`);
-                }
+            const cappedDirect = Math.min(cbDmg * chEff942.damageMultiplier, Math.max(MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT, cbDmg, chEff942.damageMultiplier));
+            const trapped942Ch: string[] = [];
+            for (const t of bundle.turrets) {
+              if (
+                !sharedIds.includes(t.id) ||
+                t.delivery === 'delayed_mortar' ||
+                !isFiniteNum(t.stats.fireRate) ||
+                !isFiniteNum(t.stats.heatPerShot) ||
+                !isFiniteNum(t.stats.coolPerSec)
+              ) {
+                continue;
               }
-              if (dom912Ch.length > 0) {
-                warnings.push(
-                  `cross-card cold-bore+uncapped-amp: ${a.id} + ${b.id} stacks uncapped ${rawMult.toFixed(3)}x direct amp (>${MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT.toFixed(2)}x cap) bypassing #800 BC on [${dom912Ch.join(', ')}] (src/sim/upgrades.ts:2279; src/sim/engine.ts:8123-8408)`,
-                );
+              const baseGross = t.stats.fireRate * t.stats.heatPerShot;
+              const coldCool = t.stats.coolPerSec * cbCool;
+              const soloHov = calc4TierSustainedFr(baseGross, coldCool, 1, 1) * cbDmg;
+              const pairHov =
+                calc4TierSustainedFr(
+                  baseGross * chEff942.fireRateMultiplier * chEff942.heatPerShotMultiplier,
+                  coldCool,
+                  1,
+                  1,
+                ) *
+                chEff942.fireRateMultiplier *
+                cappedDirect;
+              if (soloHov > 1e-9 && pairHov / soloHov < 0.85) {
+                trapped942Ch.push(`${t.id}(${((pairHov / soloHov - 1) * 100).toFixed(1)}%)`);
               }
+            }
+            if (trapped942Ch.length > 0) {
+              warnings.push(
+                `cross-card cold-bore+charge-cap-trap: post-#831 BJ ${MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT.toFixed(2)}x cap clips ${a.id} + ${b.id} damage while retaining ${chEff942.fireRateMultiplier}x RoF & ${chEff942.heatPerShotMultiplier}x heat tax, regressing 1-target cold-hover DPS on [${trapped942Ch.join(', ')}] (src/sim/engine.ts:8275-8413)`,
+              );
             }
           }
-          const sabEff912 = findEffKind7K(b, 'choke_bore_sabot');
+
+          // R94-2C: Post-#831 BJ #07 + #32 — 1-target cold-hover drops -21.9% while 4-target pierce lines still beat both solo parents under 1.65x cap
+          const sabEff942 = findEffKind7K(b, 'choke_bore_sabot');
           if (
-            sabEff912 &&
-            isFiniteNum(sabEff912.fireRateMultiplier) &&
-            sabEff912.fireRateMultiplier > 0 &&
-            isFiniteNum(sabEff912.heatPerShotMultiplier) &&
-            sabEff912.heatPerShotMultiplier > 0
+            sabEff942 &&
+            isFiniteNum(sabEff942.fireRateMultiplier) &&
+            sabEff942.fireRateMultiplier > 0 &&
+            isFiniteNum(sabEff942.heatPerShotMultiplier) &&
+            sabEff942.heatPerShotMultiplier > 0
           ) {
-            const sabBonus = isFiniteNum(sabEff912.pierceDamageBonusPerStack) ? sabEff912.pierceDamageBonusPerStack : 0.15;
-            const sabStacks = isFiniteNum(sabEff912.pierceDamageMaxStacks) ? Math.max(0, Math.trunc(sabEff912.pierceDamageMaxStacks)) : 2;
-            const sabPierce = isFiniteNum(sabEff912.pierceBonus) ? Math.max(0, Math.trunc(sabEff912.pierceBonus)) : 0;
-            const peakMult = cbDmg * (1 + sabBonus * sabStacks);
-            if (peakMult > MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT + 1e-9) {
-              const dom912Sab: string[] = [];
-              for (const t of bundle.turrets) {
-                if (
-                  !sharedIds.includes(t.id) ||
-                  t.delivery === 'delayed_mortar' ||
-                  !isFiniteNum(t.stats.fireRate) ||
-                  !isFiniteNum(t.stats.heatPerShot) ||
-                  !isFiniteNum(t.stats.coolPerSec) ||
-                  !isFiniteNum(t.stats.pierce) ||
-                  t.stats.pierce < 1
-                ) {
-                  continue;
-                }
-                const baseGross = t.stats.fireRate * t.stats.heatPerShot;
-                const baseRedDps = calc4TierSustainedFr(baseGross, t.stats.coolPerSec, 1, 1) * 1.45;
-                if (!(baseRedDps > 1e-9)) continue;
-                const modGross = baseGross * sabEff912.fireRateMultiplier * sabEff912.heatPerShotMultiplier;
-                const coldCool = t.stats.coolPerSec * cbCool;
-                const pellets = Math.max(1, Math.trunc(t.stats.projectileCount));
-                const basePierce = Math.max(1, Math.trunc(t.stats.pierce));
-                const baseHits = pellets * basePierce;
-                const outerHits = basePierce + sabPierce;
-                const centerHits = basePierce + sabPierce + cbCp;
-                const totalHits = (pellets - 1) * outerHits + centerHits;
-                const sumPelletRamp = (hits: number): number => {
-                  let s = 0;
-                  for (let k = 0; k < hits; k += 1) {
-                    s += 1 + sabBonus * Math.min(k, sabStacks);
-                  }
-                  return s;
-                };
-                const avgRamp =
-                  totalHits > 0
-                    ? ((pellets - 1) * sumPelletRamp(outerHits) + sumPelletRamp(centerHits)) / totalHits
-                    : 1;
-                const lineGain = (totalHits / baseHits) * avgRamp;
-                const t0Ratio =
-                  modGross * t0Tier.fireRateMult * t0Tier.heatPerShotMult <= coldCool + 1e-9
-                    ? (t0Tier.fireRateMult * sabEff912.fireRateMultiplier * cbDmg * lineGain) / baseRedDps
-                    : 0;
-                const hovRatio =
-                  (calc4TierSustainedFr(modGross, coldCool, 1, 1) * sabEff912.fireRateMultiplier * cbDmg * lineGain) /
-                  baseRedDps;
-                if (t0Ratio > 1.25 + 1e-9 || hovRatio > 1.50 + 1e-9) {
-                  dom912Sab.push(`${t.id}(T0=${t0Ratio.toFixed(3)}x,hov=${hovRatio.toFixed(3)}x)`);
-                }
+            const sabBonus = isFiniteNum(sabEff942.pierceDamageBonusPerStack) ? sabEff942.pierceDamageBonusPerStack : 0.15;
+            const sabStacks = isFiniteNum(sabEff942.pierceDamageMaxStacks) ? Math.max(0, Math.trunc(sabEff942.pierceDamageMaxStacks)) : 2;
+            const sabPierce = isFiniteNum(sabEff942.pierceBonus) ? Math.max(0, Math.trunc(sabEff942.pierceBonus)) : 0;
+            const split942Sab: string[] = [];
+            for (const t of bundle.turrets) {
+              if (
+                !sharedIds.includes(t.id) ||
+                t.delivery === 'delayed_mortar' ||
+                !isFiniteNum(t.stats.fireRate) ||
+                !isFiniteNum(t.stats.heatPerShot) ||
+                !isFiniteNum(t.stats.coolPerSec) ||
+                !isFiniteNum(t.stats.pierce) ||
+                t.stats.pierce < 1
+              ) {
+                continue;
               }
-              if (dom912Sab.length > 0) {
-                warnings.push(
-                  `cross-card cold-bore+uncapped-amp: ${a.id} + ${b.id} stacks uncapped ${peakMult.toFixed(3)}x pierce-ramp peak (>${MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT.toFixed(2)}x cap) & 8% pierce-refund bypassing #800 BC on [${dom912Sab.join(', ')}] (src/sim/cardsExpansion.ts:5062-5070,6975-7022; src/sim/engine.ts:8123-8408)`,
-                );
+              const baseGross = t.stats.fireRate * t.stats.heatPerShot;
+              const coldCool = t.stats.coolPerSec * cbCool;
+              const modGross = baseGross * sabEff942.fireRateMultiplier * sabEff942.heatPerShotMultiplier;
+              const solo07Fr = calc4TierSustainedFr(baseGross, coldCool, 1, 1);
+              const pairFr = calc4TierSustainedFr(modGross, coldCool, 1, 1) * sabEff942.fireRateMultiplier;
+              const pellets = Math.max(1, Math.trunc(t.stats.projectileCount));
+              const basePierce = Math.max(1, Math.trunc(t.stats.pierce));
+              const solo07Hits = pellets * basePierce + cbCp;
+              const outerHits = basePierce + sabPierce;
+              const centerHits = basePierce + sabPierce + cbCp;
+              const sumCappedPellet = (hits: number): number => {
+                let s = 0;
+                for (let k = 0; k < hits; k += 1) {
+                  const rawChoke = 1 + sabBonus * Math.min(k, sabStacks);
+                  s += Math.min(cbDmg * rawChoke, Math.max(MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT, cbDmg, rawChoke));
+                }
+                return s;
+              };
+              const pairLineSum = (pellets - 1) * sumCappedPellet(outerHits) + sumCappedPellet(centerHits);
+              const solo07LineDps = solo07Fr * cbDmg * solo07Hits;
+              const pairLineDps = pairFr * pairLineSum;
+              const t1Ratio = solo07Fr > 1e-9 ? pairFr / solo07Fr : 1;
+              if (solo07LineDps > 1e-9 && t1Ratio < 0.85 && pairLineDps / solo07LineDps > 1.08) {
+                split942Sab.push(`${t.id}(1t=${((t1Ratio - 1) * 100).toFixed(1)}%,line=${(pairLineDps / solo07LineDps).toFixed(2)}x)`);
               }
             }
+            if (split942Sab.length > 0) {
+              warnings.push(
+                `cross-card cold-bore+choke-bore-split: post-#831 BJ ${a.id} + ${b.id} splits into 1-target regression vs multi-target pierce-line domination under ${MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT.toFixed(2)}x cap on [${split942Sab.join(', ')}] (src/sim/cardsExpansion.ts:5083-5105,7046-7065)`,
+              );
+            }
+          }
+
+          // R94-1: Post-#831 BJ remaining cold-bore heat-floor bypasses (#48/#20/#15/#58 omit resolveColdBoreHeatFloor)
+          const spEff941 = findEffKind7K(b, 'storm_pylon_surge_tide');
+          if (spEff941 && isFiniteNum(spEff941.heatVentOnKill) && spEff941.heatVentOnKill > 0) {
+            warnings.push(
+              `cross-card cold-bore-floor-bypass: ${b.id} (${spEff941.heatVentOnKill} vent/kill) omits #831 BJ resolveColdBoreHeatFloor (vents inside ${a.id} <=${cbThr.toFixed(0)}% band up to 146%-154% baseline cool & steals untouched #02 9.2/s budget on [${sharedIds.join(', ')}]; src/sim/cardsExpansion.ts:12037-12116)`,
+            );
+          }
+          const mfEff941 = findEffKind7K(b, 'mutual_fragility_pact');
+          if (mfEff941 && isFiniteNum(mfEff941.killHeatRefund) && mfEff941.killHeatRefund > 0) {
+            warnings.push(
+              `cross-card cold-bore-floor-bypass: ${b.id} (${Math.min(MUTUAL_FRAGILITY_HEAT_REFUND_CAP_PER_SEC, mfEff941.killHeatRefund).toFixed(2)}/s) omits #831 BJ resolveColdBoreHeatFloor and pulls heat into ${a.id} <=${cbThr.toFixed(0)}% band on [${sharedIds.join(', ')}] (src/sim/engine.ts:2936-3037)`,
+            );
+          }
+          const csEff941 = findEffKind7K(b, 'hit_triggered_counter_salvo');
+          if (csEff941 && isFiniteNum(csEff941.heatRefundOnHit) && csEff941.heatRefundOnHit > 0) {
+            warnings.push(
+              `cross-card cold-bore-floor-bypass: ${b.id} (${csEff941.heatRefundOnHit} vent/hit) omits #831 BJ resolveColdBoreHeatFloor and pulls heat into ${a.id} <=${cbThr.toFixed(0)}% band on [${sharedIds.join(', ')}] (src/sim/engine.ts:23626-23640)`,
+            );
+          }
+          const tsEff941 = findEffKind7K(b, 'thermal_sink_tower_deploy');
+          if (tsEff941 && isFiniteNum(tsEff941.bonusCoolPerSecPerTower) && tsEff941.bonusCoolPerSecPerTower > 0) {
+            warnings.push(
+              `cross-card cold-bore-floor-bypass: ${b.id} (+${tsEff941.bonusCoolPerSecPerTower}/s/tower) omits #831 BJ #07 cold-bore gate and injects extra cooling inside ${a.id} <=${cbThr.toFixed(0)}% band on [${sharedIds.join(', ')}] (src/sim/cardsExpansion.ts:12516-12555)`,
+            );
           }
 
           // R92-1: Live #07 coldPierceBonus>=1 + #12/#28/#30 zero-overheat cold-hover multi-target domination vs solo partner Redline hover

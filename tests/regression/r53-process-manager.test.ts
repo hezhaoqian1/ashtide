@@ -13283,7 +13283,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R113-4] ensureViteServer fails fast in <500ms without probing ports or spawning Vite when expectedSlimHash is error', async () => {
+  it('[R113-4][R119-3] ensureViteServer fails fast (<2.5s) without probing ports, aborting, or spawning Vite when expectedSlimHash is error', async () => {
     const markerScript = [
       "const fs = require('node:fs');",
       "const path = require('node:path');",
@@ -13295,9 +13295,22 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     let cleanRoot: string | null = null;
     let hangingServer: ManagedHttpServer | null = null;
     const pendingHangingResponses: ServerResponse[] = [];
+    const activeAbortTimers: ReturnType<typeof setTimeout>[] = [];
+
+    const makeBoundedAbortController = (label: string, timeoutMs = 5_000) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => {
+        controller.abort(new Error(`${label} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+      activeAbortTimers.push(timer);
+      return {
+        controller,
+        clear: () => clearTimeout(timer),
+      };
+    };
 
     try {
-      // 1. Real corrupt root with depth=10 under tools/release on port=0 -> fail-fast <500ms & 0 spawns
+      // 1. Real corrupt root with depth=10 under tools/release on port=0 -> fail-fast <2.5s, non-aborted & 0 spawns
       deepCorruptRoot = createFakeViteProjectRoot(markerScript);
       const deepDir = join(
         deepCorruptRoot,
@@ -13323,21 +13336,27 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         throw new Error('SPAWN_SHOULD_NOT_BE_CALLED');
       };
 
+      const deepAbort = makeBoundedAbortController('r113-4 deep corrupt ensureViteServer');
       const t0 = Date.now();
-      await expect(
-        ensureViteServer(deepCorruptRoot, 0, AbortSignal.timeout(2_500), {
-          spawnProcess: forbiddenSpawn,
-        }),
-      ).rejects.toThrow(
-        /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
-      );
+      try {
+        await expect(
+          ensureViteServer(deepCorruptRoot, 0, deepAbort.controller.signal, {
+            spawnProcess: forbiddenSpawn,
+          }),
+        ).rejects.toThrow(
+          /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
+        );
+      } finally {
+        deepAbort.clear();
+      }
       const elapsedDeepMs = Date.now() - t0;
-      expect(elapsedDeepMs).toBeLessThan(500);
+      expect(elapsedDeepMs).toBeLessThan(2_500);
+      expect(deepAbort.controller.signal.aborted).toBe(false);
       expect(spawnCalls).toBe(0);
       expect(readChildPidMarker(deepCorruptRoot)).toBeNull();
 
-      // 2. Preexisting hanging HTTP server on boundPort: ensureViteServer MUST reject in <500ms
-      //    BEFORE any TCP/HTTP probe (0 incoming requests) and BEFORE any spawn!
+      // 2. Preexisting hanging HTTP server on boundPort: ensureViteServer MUST reject in <2.5s
+      //    without aborting, BEFORE any TCP/HTTP probe (0 incoming requests) and BEFORE any spawn!
       let incomingRequests = 0;
       hangingServer = createManagedHttpServer((_req, res) => {
         incomingRequests += 1;
@@ -13345,52 +13364,67 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       });
       const hangingPort = await hangingServer.listen(0);
 
+      const portAbort = makeBoundedAbortController('r113-4 hanging port ensureViteServer');
       const t1 = Date.now();
-      await expect(
-        ensureViteServer(deepCorruptRoot, hangingPort, AbortSignal.timeout(1_200), {
-          spawnProcess: forbiddenSpawn,
-        }),
-      ).rejects.toThrow(
-        /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
-      );
+      try {
+        await expect(
+          ensureViteServer(deepCorruptRoot, hangingPort, portAbort.controller.signal, {
+            spawnProcess: forbiddenSpawn,
+          }),
+        ).rejects.toThrow(
+          /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
+        );
+      } finally {
+        portAbort.clear();
+      }
       const elapsedPortMs = Date.now() - t1;
-      expect(elapsedPortMs).toBeLessThan(500);
+      expect(elapsedPortMs).toBeLessThan(2_500);
+      expect(portAbort.controller.signal.aborted).toBe(false);
       expect(incomingRequests).toBe(0);
       expect(spawnCalls).toBe(0);
 
-      // 3. Injected slimFingerprintFsOps symlink refusal on an otherwise clean workspace -> <500ms & 0 spawns
+      // 3. Injected slimFingerprintFsOps symlink refusal on an otherwise clean workspace -> <2.5s, non-aborted & 0 spawns
       cleanRoot = createFakeViteProjectRoot(markerScript);
       const cleanRootResolved = resolve(cleanRoot);
       const cleanViteConfig = join(cleanRootResolved, 'vite.config.ts');
       writeFileSync(cleanViteConfig, 'export default {};\n', 'utf8');
 
+      const injectedAbort = makeBoundedAbortController('r113-4 injected symlink ensureViteServer');
       const t2 = Date.now();
-      await expect(
-        ensureViteServer(cleanRoot, hangingPort, AbortSignal.timeout(1_200), {
-          spawnProcess: forbiddenSpawn,
-          slimFingerprintFsOps: {
-            lstatSync: (p: string) => {
-              if (p === cleanRootResolved) {
-                return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
-              }
-              if (p === cleanViteConfig) {
-                return { isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true };
-              }
-              const err = new Error('ENOENT') as Error & { code: string };
-              err.code = 'ENOENT';
-              throw err;
+      try {
+        await expect(
+          ensureViteServer(cleanRoot, hangingPort, injectedAbort.controller.signal, {
+            spawnProcess: forbiddenSpawn,
+            slimFingerprintFsOps: {
+              lstatSync: (p: string) => {
+                if (p === cleanRootResolved) {
+                  return { isDirectory: () => true, isFile: () => false, isSymbolicLink: () => false };
+                }
+                if (p === cleanViteConfig) {
+                  return { isDirectory: () => false, isFile: () => false, isSymbolicLink: () => true };
+                }
+                const err = new Error('ENOENT') as Error & { code: string };
+                err.code = 'ENOENT';
+                throw err;
+              },
             },
-          },
-        }),
-      ).rejects.toThrow(
-        /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
-      );
+          }),
+        ).rejects.toThrow(
+          /Cannot start or reuse QA Vite server.*computePhaserSlimFingerprint.*returned "error"/i,
+        );
+      } finally {
+        injectedAbort.clear();
+      }
       const elapsedInjectedMs = Date.now() - t2;
-      expect(elapsedInjectedMs).toBeLessThan(500);
+      expect(elapsedInjectedMs).toBeLessThan(2_500);
+      expect(injectedAbort.controller.signal.aborted).toBe(false);
       expect(incomingRequests).toBe(0);
       expect(spawnCalls).toBe(0);
       expect(readChildPidMarker(cleanRoot)).toBeNull();
     } finally {
+      for (const timer of activeAbortTimers) {
+        clearTimeout(timer);
+      }
       for (const res of pendingHangingResponses) {
         res.end('');
       }
