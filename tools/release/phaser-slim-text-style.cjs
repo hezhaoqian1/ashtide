@@ -29,12 +29,11 @@ var slimUnsupported = require('./phaser-slim-unsupported.cjs');
 
 var PROP_KEYS = 'fontFamily fontSize fontStyle backgroundColor color stroke strokeThickness shadowOffsetX shadowOffsetY shadowColor shadowBlur shadowStroke shadowFill align maxLines fixedWidth fixedHeight resolution rtl testString baselineX baselineY wordWrapWidth wordWrapCallback wordWrapCallbackScope wordWrapUseAdvanced'.split(' ');
 
-var PROP_PATHS = PROP_KEYS.map(function (k)
-{
-    return k === 'wordWrapUseAdvanced'
+var PROP_PATHS = PROP_KEYS.map((k) =>
+    k === 'wordWrapUseAdvanced'
         ? 'wordWrap.useAdvancedWrap'
-        : k.replace(/^(shadow|wordWrap)([A-Z])/, function (_, p, c) { return p + '.' + c.toLowerCase(); });
-});
+        : k.replace(/^(shadow|wordWrap)([A-Z])/, (_, p, c) => p + '.' + c.toLowerCase())
+);
 
 var PROP_DEFAULTS = [
     'Courier', '16px', '', null, '#fff', '#fff', 0, 0, 0, '#000', 0, false, false,
@@ -61,10 +60,7 @@ function getStyleValue (source, key, defaultValue)
 {
     var value = GetValue(source, key, null);
 
-    if (value === null || value === undefined)
-    {
-        return defaultValue;
-    }
+    if (value == null) return defaultValue;
 
     if (
         typeof value === 'function' ||
@@ -210,17 +206,10 @@ var TextStyle = new Class({
 
     syncShadow (context, enabled)
     {
-        if (enabled)
-        {
-            context.shadowOffsetX = this.shadowOffsetX;
-            context.shadowOffsetY = this.shadowOffsetY;
-            context.shadowColor = this.shadowColor;
-            context.shadowBlur = this.shadowBlur;
-        }
-        else
-        {
-            context.shadowOffsetX = context.shadowOffsetY = context.shadowColor = context.shadowBlur = 0;
-        }
+        context.shadowOffsetX = enabled ? this.shadowOffsetX : 0;
+        context.shadowOffsetY = enabled ? this.shadowOffsetY : 0;
+        context.shadowColor = enabled ? this.shadowColor : 0;
+        context.shadowBlur = enabled ? this.shadowBlur : 0;
     },
 
     update (recalculateMetrics)
