@@ -99,6 +99,10 @@ function isPoisonedOrExpiredSlot(elapsedMs: number, lifeMs: number): boolean {
   );
 }
 
+function isPoisonedOrExpiredParticleSlot(slot: ParticleSlot): boolean {
+  return !Number.isFinite(slot.priority) || isPoisonedOrExpiredSlot(slot.ageMs, slot.lifetimeMs);
+}
+
 function createEmptySlot(): ParticleSlot {
   return {
     active: false,
@@ -174,12 +178,7 @@ export class ParticleBudgetPool {
     const nextCapacity = this.config.maxParticles;
     if (nextCapacity !== prevCapacity) {
       const activeSlots = this.slots
-        .filter(
-          (slot) =>
-            slot.active &&
-            !isPoisonedOrExpiredSlot(slot.ageMs, slot.lifetimeMs) &&
-            Number.isFinite(slot.priority),
-        )
+        .filter((slot) => slot.active && !isPoisonedOrExpiredParticleSlot(slot))
         .sort((a, b) => {
           if (b.priority !== a.priority) {
             return b.priority - a.priority;
@@ -221,12 +220,7 @@ export class ParticleBudgetPool {
     let acquired: ParticleSlot | null = null;
     for (let i = 0; i < this.slots.length; i += 1) {
       const slot = this.slots[i];
-      if (
-        slot &&
-        (!slot.active ||
-          isPoisonedOrExpiredSlot(slot.ageMs, slot.lifetimeMs) ||
-          !Number.isFinite(slot.priority))
-      ) {
+      if (slot && (!slot.active || isPoisonedOrExpiredParticleSlot(slot))) {
         if (!slot.active) {
           slot.active = true;
           this.activeCount += 1;
@@ -534,15 +528,15 @@ export class ParticleBudgetPool {
       if (!slot || !slot.active) {
         continue;
       }
-      const prevAge = slot.ageMs;
       const lifeMs = slot.lifetimeMs;
-      const nextAge = prevAge + dt;
+      const nextAge = slot.ageMs + dt;
       if (
-        isPoisonedOrExpiredSlot(prevAge, lifeMs) ||
+        isPoisonedOrExpiredParticleSlot(slot) ||
         isPoisonedOrExpiredSlot(nextAge, lifeMs)
       ) {
         slot.active = false;
         slot.ageMs = 0;
+        slot.priority = 0;
         changed = true;
         continue;
       }
@@ -596,7 +590,7 @@ export class ParticleBudgetPool {
         if (!slot || !slot.active) {
           continue;
         }
-        if (isPoisonedOrExpiredSlot(slot.ageMs, slot.lifetimeMs)) {
+        if (isPoisonedOrExpiredParticleSlot(slot)) {
           poisonedFound = true;
           break;
         }
@@ -608,7 +602,7 @@ export class ParticleBudgetPool {
     }
     const active: ParticleItem[] = [];
     for (const slot of this.slots) {
-      if (!slot.active || isPoisonedOrExpiredSlot(slot.ageMs, slot.lifetimeMs)) {
+      if (!slot.active || isPoisonedOrExpiredParticleSlot(slot)) {
         continue;
       }
       active.push({
@@ -644,7 +638,7 @@ export class ParticleBudgetPool {
     let poolIdx = 0;
     for (let i = 0; i < this.slots.length; i += 1) {
       const slot = this.slots[i];
-      if (!slot || !slot.active || isPoisonedOrExpiredSlot(slot.ageMs, slot.lifetimeMs)) {
+      if (!slot || !slot.active || isPoisonedOrExpiredParticleSlot(slot)) {
         continue;
       }
       let item = this.activeViewPool[poolIdx];
