@@ -11969,10 +11969,179 @@ export function evaluateDifficultyGate(
   };
 }
 
+const MAX_VERIFIED_UPGRADE_LIST_LENGTH = 4096;
+const COLD_BORE_CHAMBER_UPGRADE_ID = 'chassis-cold-bore-chamber';
+
+function readOwnDataField(
+  obj: unknown,
+  key: string,
+): { readonly present: boolean; readonly value: unknown } {
+  if (!isPlainObject(obj)) {
+    return { present: false, value: undefined };
+  }
+  try {
+    const desc = Object.getOwnPropertyDescriptor(obj, key);
+    if (desc === undefined || !Object.prototype.hasOwnProperty.call(desc, 'value')) {
+      return { present: false, value: undefined };
+    }
+    return { present: true, value: desc.value };
+  } catch {
+    return { present: false, value: undefined };
+  }
+}
+
+function readVerifiedOwnNonEmptyStringArray(value: unknown): readonly string[] | null {
+  if (!isSafePlainArray(value) || !isPlainArraySafe(value)) {
+    return null;
+  }
+  const len = safeArrayLength(value);
+  if (len === null || len > MAX_VERIFIED_UPGRADE_LIST_LENGTH) {
+    return null;
+  }
+  const ownIndexCount = countOwnArrayIndexKeys(value, len);
+  if (ownIndexCount === null || ownIndexCount !== len) {
+    return null;
+  }
+  const out: string[] = [];
+  for (let i = 0; i < len; i += 1) {
+    let desc: PropertyDescriptor | undefined;
+    try {
+      desc = Object.getOwnPropertyDescriptor(value, i);
+    } catch {
+      return null;
+    }
+    if (desc === undefined || !Object.prototype.hasOwnProperty.call(desc, 'value')) {
+      return null;
+    }
+    const item: unknown = desc.value;
+    if (typeof item !== 'string' || item.trim().length === 0 || item !== item.trim()) {
+      return null;
+    }
+    safeAppendArray(out, item);
+  }
+  return out;
+}
+
 /**
- * Cross-policy sanity gate (C4-1 / R26-3.3 / R26-4.1): validates pair provenance parity
+ * [R119-2] Safely verifies upgrade ownership on `gameplay.appliedUpgrades` using strict
+ * own-data-property, plain-dense-array, and `[...preAppliedUpgrades, ...upgradesPicked]`
+ * sequence-parity checks so Proxies (0 traps), prototype pollution, sparse arrays,
+ * non-plain Array subclasses, accessor getters, and forged lists fail closed.
+ */
+function hasVerifiedAppliedUpgrade(
+  gameplay: unknown,
+  upgradeId: string,
+  envStartTide: unknown,
+): boolean {
+  const appliedField = readOwnDataField(gameplay, 'appliedUpgrades');
+  if (!appliedField.present) {
+    return false;
+  }
+  const applied = readVerifiedOwnNonEmptyStringArray(appliedField.value);
+  if (applied === null || applied.length === 0) {
+    return false;
+  }
+  let foundInApplied = false;
+  for (let i = 0; i < applied.length; i += 1) {
+    if (applied[i] === upgradeId) {
+      foundInApplied = true;
+      break;
+    }
+  }
+  if (!foundInApplied) {
+    return false;
+  }
+
+  const preAppliedField = readOwnDataField(gameplay, 'preAppliedUpgrades');
+  if (!preAppliedField.present) {
+    return false;
+  }
+  const preApplied = readVerifiedOwnNonEmptyStringArray(preAppliedField.value);
+  if (preApplied === null) {
+    return false;
+  }
+  const startTideField = readOwnDataField(gameplay, 'startTide');
+  const requestedStartTideField = readOwnDataField(gameplay, 'requestedStartTide');
+  if (!startTideField.present || !requestedStartTideField.present) {
+    return false;
+  }
+  const startTideVal = startTideField.value;
+  const validStartTide =
+    startTideVal === null ||
+    (typeof startTideVal === 'number' &&
+      Number.isInteger(startTideVal) &&
+      startTideVal >= 2 &&
+      startTideVal <= 20);
+  if (
+    !validStartTide ||
+    requestedStartTideField.value !== startTideVal ||
+    envStartTide !== startTideVal
+  ) {
+    return false;
+  }
+  if (startTideVal === null && preApplied.length > 0) {
+    return false;
+  }
+
+  const picksField = readOwnDataField(gameplay, 'upgradesPicked');
+  if (!picksField.present) {
+    return false;
+  }
+  const rawPicks = picksField.value;
+  if (!isSafePlainArray(rawPicks) || !isPlainArraySafe(rawPicks)) {
+    return false;
+  }
+  const picksLen = safeArrayLength(rawPicks);
+  if (picksLen === null || picksLen > MAX_VERIFIED_UPGRADE_LIST_LENGTH) {
+    return false;
+  }
+  const picksOwnIndexCount = countOwnArrayIndexKeys(rawPicks, picksLen);
+  if (picksOwnIndexCount === null || picksOwnIndexCount !== picksLen) {
+    return false;
+  }
+  const picksCountField = readOwnDataField(gameplay, 'upgradesPickedCount');
+  if (!picksCountField.present || picksCountField.value !== picksLen) {
+    return false;
+  }
+  if (preApplied.length + picksLen !== applied.length) {
+    return false;
+  }
+  for (let i = 0; i < preApplied.length; i += 1) {
+    if (applied[i] !== preApplied[i]) {
+      return false;
+    }
+  }
+  for (let i = 0; i < picksLen; i += 1) {
+    let pickDesc: PropertyDescriptor | undefined;
+    try {
+      pickDesc = Object.getOwnPropertyDescriptor(rawPicks, i);
+    } catch {
+      return false;
+    }
+    if (pickDesc === undefined || !Object.prototype.hasOwnProperty.call(pickDesc, 'value')) {
+      return false;
+    }
+    const pickEntry = pickDesc.value;
+    if (!isPlainSubRecord(pickEntry)) {
+      return false;
+    }
+    const cardIdField = readOwnDataField(pickEntry, 'cardId');
+    if (
+      !cardIdField.present ||
+      typeof cardIdField.value !== 'string' ||
+      cardIdField.value !== applied[preApplied.length + i]
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Cross-policy sanity gate (C4-1 / R26-3.3 / R26-4.1 / R119-2): validates pair provenance parity
  * (policy roles, normal mode, turret, seed, hitstop, card pool, gameTreeHash), flags bot
- * regressions where `tactical` underperforms `dumb`, starves in Tier 0 (> 65%), or overheats.
+ * regressions where `tactical` underperforms `dumb`, starves in Tier 0 (> 65%, or > 75% for
+ * active Cold-Bore Chamber #07 victories), or overheats.
  */
 export function evaluatePolicyPairGate(
   dumbReport: PlaytestRunReport,
@@ -12367,21 +12536,48 @@ export function evaluatePolicyPairGate(
         ? t.redlineFrameRatio
         : Number.NaN;
 
+  const ownTacticalOutcome = readOwnDataField(t, 'outcome');
+  const tacticalOwnVictory = ownTacticalOutcome.present && ownTacticalOutcome.value === 'victory';
+  const ownObservedThrottleChanges = readOwnDataField(t, 'observedThrottleChanges');
+  const tacticalHasObservedThrottleChanges =
+    ownObservedThrottleChanges.present &&
+    isValidSafeNonNegativeInt(ownObservedThrottleChanges.value) &&
+    ownObservedThrottleChanges.value > 0;
+  const tacticalOwnsColdBore = hasVerifiedAppliedUpgrade(
+    t,
+    COLD_BORE_CHAMBER_UPGRADE_ID,
+    tactEnvStartTide,
+  );
+  const redlineVictoryExemption =
+    tacticalOwnVictory &&
+    Number.isFinite(effectiveRedlineRatio) &&
+    effectiveRedlineRatio >= 0.65 &&
+    tacticalTier0Ratio <= 0.8;
+  const coldBoreThresholdApplies =
+    tacticalOwnsColdBore && tacticalOwnVictory && tacticalHasObservedThrottleChanges;
+  const coldBoreVictoryExemption = coldBoreThresholdApplies && tacticalTier0Ratio <= 0.75;
+
   if (
     combatFrames > 0 &&
     tacticalTier0Ratio > 0.65 &&
-    (!Number.isFinite(effectiveRedlineRatio) ||
-      effectiveRedlineRatio < 0.65 ||
-      tacticalTier0Ratio > 0.8 ||
-      t.outcome !== 'victory')
+    !redlineVictoryExemption &&
+    !coldBoreVictoryExemption
   ) {
     const redlineLabel = Number.isFinite(effectiveRedlineRatio)
       ? `${(effectiveRedlineRatio * 100).toFixed(1)}%`
       : 'n/a';
+    const thresholdNote = coldBoreThresholdApplies ? '> 75%, Cold-Bore #07' : '> 65%';
+    const detailNote =
+      tacticalOwnsColdBore && !coldBoreThresholdApplies
+        ? `redline ${redlineLabel}, Cold-Bore #07${!tacticalOwnVictory ? ' defeat' : ', observedThrottleChanges=0'}`
+        : `redline ${redlineLabel}`;
+    const upshiftHint = tacticalOwnsColdBore
+      ? 'check Cold-Bore / Redline upshift logic!'
+      : 'check Redline upshift logic!';
     safeAppendArray(alarms, {
       code: 'bot_tier0_starvation',
       notify: '@tide-qa',
-      message: `[BOT GATE ALARM] ${formatSafeValue(t.turretId)} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (> 65%) of combat frames starved in Tier 0 (redline ${redlineLabel}) — check Redline upshift logic!`,
+      message: `[BOT GATE ALARM] ${formatSafeValue(t.turretId)} tactical spent ${(tacticalTier0Ratio * 100).toFixed(1)}% (${thresholdNote}) of combat frames starved in Tier 0 (${detailNote}) — ${upshiftHint}`,
     });
   }
 
