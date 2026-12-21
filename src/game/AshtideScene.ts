@@ -36836,10 +36836,11 @@ export class AshtideScene extends Phaser.Scene {
       .setDepth(45)
       .setScrollFactor(0);
 
-    this.remainLabel = this.createManagedText(16, 33, '', {
+    this.remainLabel = this.createManagedText(16, 34, '', {
       fontFamily,
-      fontSize: '13px',
-      color: '#b4bcc8',
+      fontSize: '15px',
+      fontStyle: 'bold',
+      color: '#cbd5e1',
     })
       .setDepth(45)
       .setScrollFactor(0);
@@ -36854,9 +36855,9 @@ export class AshtideScene extends Phaser.Scene {
       .setDepth(45)
       .setScrollFactor(0);
 
-    this.hpLabel = this.createManagedText(WORLD_WIDTH - 16, 35, '', {
+    this.hpLabel = this.createManagedText(WORLD_WIDTH - 16, 34, '', {
       fontFamily,
-      fontSize: '13px',
+      fontSize: '14px',
       fontStyle: 'bold',
       color: '#d9cbb5',
     })
@@ -36912,11 +36913,11 @@ export class AshtideScene extends Phaser.Scene {
     const throttleBadgeRect = DEFAULT_THROTTLE_CONTROLS_LAYOUT.badge;
     this.throttleTierLabel = this.createManagedText(
       throttleBadgeRect.x + throttleBadgeRect.w * 0.5,
-      throttleBadgeRect.y + 11,
+      throttleBadgeRect.y + 12,
       '',
       {
         fontFamily,
-        fontSize: '11px',
+        fontSize: '12px',
         fontStyle: 'bold',
         color: '#e2e8f0',
       },
@@ -58234,7 +58235,7 @@ export class AshtideScene extends Phaser.Scene {
       downPressed ? 1 : downEnabled ? switchRimAlpha : 1,
     );
     g.fillStyle(downEnabled ? 0xf4efe6 : downPressed ? 0x9aa6b8 : 0x8490a3, 1);
-    g.fillRect(layout.down.x + layout.down.w * 0.5 - 6, layout.down.y + layout.down.h * 0.5 - 1.2, 12, 2.4);
+    g.fillRect(layout.down.x + layout.down.w * 0.5 - 7, layout.down.y + layout.down.h * 0.5 - 1.5, 14, 3);
 
     // Center 4-pip tier readout badge (unlit pips 0x606c80 = 3.35:1 over #141820; flash boost 0x606c80->0x8896ad >= 3.30:1 over peak 20.8% tier tint; pressed 0x8896ad >= 3.44:1)
     const badgeSwitchFlashAlpha =
@@ -58304,8 +58305,8 @@ export class AshtideScene extends Phaser.Scene {
     g.fillStyle(upEnabled ? 0xf4efe6 : upPressed ? 0x9aa6b8 : 0x8490a3, 1);
     const upCx = layout.up.x + layout.up.w * 0.5;
     const upCy = layout.up.y + layout.up.h * 0.5;
-    g.fillRect(upCx - 6, upCy - 1.2, 12, 2.4);
-    g.fillRect(upCx - 1.2, upCy - 6, 2.4, 12);
+    g.fillRect(upCx - 7, upCy - 1.5, 14, 3);
+    g.fillRect(upCx - 1.5, upCy - 7, 3, 14);
 
     // #21 换档脉涌 compact surge-active (cyan-gold) / stale-tax-active (crimson-orange) accent bar next to throttle pill (0 alloc, 0 new Text)
     const gsEm = this.sim.expansionMods;
