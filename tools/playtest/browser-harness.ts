@@ -32,6 +32,12 @@ import {
 import type { SeededMetaStoragePayload } from './meta-seed.ts';
 import type { BotPolicyName, PlaytestMode } from './types.ts';
 
+declare module './types.ts' {
+  interface HarnessResultPayload {
+    readonly observedReducedMotion?: boolean | null;
+  }
+}
+
 /**
  * [R34-1A] Reads live SSOT card & field-tuning constants from `src/data/`
  * so browser-harness injection and regression tests never drift across balance updates.
@@ -1224,6 +1230,8 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   let textResolution = null;
   let reportedSimTurretId = null;
   let reportedStressTargetCount = null;
+  let observedReducedMotionTrue = false;
+  let observedReducedMotionKnown = false;
 
   const upgradesPicked = [];
   const seenAsherIds = new Set();
@@ -2655,6 +2663,44 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
   }
 
+  // [R120-4] Pure reader for AshtideScene live 'accessibility.reducedMotion' with own-property,
+  // array, and throwing-getter guards (zero closure mutation so frame-0/warmup snapshots stay pure).
+  function readReducedMotionFromTelemetry(t) {
+    if (t === null || typeof t !== 'object' || Array.isArray(t)) {
+      return null;
+    }
+    try {
+      if (!Object.prototype.hasOwnProperty.call(t, 'accessibility')) {
+        return null;
+      }
+      const a11y = t.accessibility;
+      if (
+        a11y !== null &&
+        typeof a11y === 'object' &&
+        !Array.isArray(a11y) &&
+        Object.prototype.hasOwnProperty.call(a11y, 'reducedMotion')
+      ) {
+        const rm = a11y.reducedMotion;
+        return typeof rm === 'boolean' ? rm : null;
+      }
+    } catch {
+      // Ignore malformed or throwing telemetry accessibility getters
+    }
+    return null;
+  }
+
+  // [R120-4] Sticky latch for AshtideScene live 'accessibility.reducedMotion' across measured frames
+  // so in-game reducedMotion or mid-run flips never slip past post-run matchMedia comparability checks.
+  function observeReducedMotionFromTelemetry(t) {
+    const rm = readReducedMotionFromTelemetry(t);
+    if (rm !== null) {
+      observedReducedMotionKnown = true;
+      if (rm === true) {
+        observedReducedMotionTrue = true;
+      }
+    }
+  }
+
   function recordPostFrameMetrics(t, isWarmupFrame, wasInEndPhase) {
     const prevOverheated = Boolean(
       lastTelemetry && lastTelemetry.turret && lastTelemetry.turret.overheated,
@@ -2731,6 +2777,17 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const isEndPhaseFrame = t.phase === 'victory' || t.phase === 'defeat';
     const isActiveMeasuredFrame = !isWarmupFrame && !isEndPhaseFrame && !wasInEndPhase;
     const hasMeasuredHistory = measuredFrames > 0;
+
+    // [R120-4] Latch live 'accessibility.reducedMotion' during active measured frames and on
+    // end-phase entry (including frame-1 / warmup early-defeat with measuredFrames === 0),
+    // while freezing post-entry settlement linger frames (wasInEndPhase === true) and
+    // excluding non-terminal warmup frames from poisoning full-FX measured runs.
+    if (
+      (!isWarmupFrame && !wasInEndPhase) ||
+      (!wasInEndPhase && isEndPhaseFrame && !hasMeasuredHistory)
+    ) {
+      observeReducedMotionFromTelemetry(t);
+    }
 
     if (pendingThrottleAction !== null) {
       if (isActiveMeasuredFrame && t.phase === 'combat') {
@@ -3842,9 +3899,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
     classifyBufferedLongTasks();
     resolveMountedRendererInfo();
-    const t =
-      lastTelemetry ??
-      (typeof window.__ashtideTelemetry === 'function' ? window.__ashtideTelemetry() : null);
+    let t = lastTelemetry;
+    if (t === null || t === undefined) {
+      try {
+        t = typeof window.__ashtideTelemetry === 'function' ? window.__ashtideTelemetry() : null;
+      } catch {
+        t = null;
+      }
+    }
+    const finalObservedReducedMotion = observedReducedMotionKnown
+      ? observedReducedMotionTrue
+      : measuredFrames === 0 && !inEndPhase
+        ? readReducedMotionFromTelemetry(t)
+        : null;
     const endWall = endPhaseEnteredWallMs ?? finishedWallMs ?? realPerfNow();
     // [R65-2] When measuredFrames === 0 (e.g., defeat/victory before warmup completes or on the
     // first post-warmup frame), wallDurationMs MUST be strictly 0 instead of falling back to
@@ -4010,6 +4077,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       viewportBackingWidth,
       viewportBackingHeight,
       textResolution,
+      observedReducedMotion: finalObservedReducedMotion,
     };
   };
 })(${serializedConfig});`;
