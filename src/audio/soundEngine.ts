@@ -479,6 +479,27 @@ interface PooledVoiceRecord {
   panRecentered: boolean;
 }
 
+function isActiveVoiceTimePoisoned(handle: PooledVoiceRecord): boolean {
+  const start = handle.startedAtSec;
+  const exp = handle.expiresAtSec;
+  return !isFiniteNum(start) || start < 0 || !isFiniteNum(exp) || exp < start;
+}
+
+function isFadingVoiceTimePoisoned(handle: PooledVoiceRecord): boolean {
+  const fadeStart = handle.fadeStartedAtSec;
+  const exp = handle.expiresAtSec;
+  const start = handle.startedAtSec;
+  return (
+    !isFiniteNum(fadeStart) ||
+    fadeStart < 0 ||
+    !isFiniteNum(exp) ||
+    exp < fadeStart ||
+    !isFiniteNum(start) ||
+    start < 0 ||
+    exp < start
+  );
+}
+
 interface MutablePreparedVoiceSlot {
   throttleKey: string;
   throttleMs: number;
@@ -7973,13 +7994,20 @@ export class ProceduralSoundEngine {
   private findOldestFadingVoiceHandle(): PooledVoiceRecord | null {
     const handles = this.fadingVoiceHandles;
     let oldest: PooledVoiceRecord | null = null;
+    let oldestPoisoned = false;
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i];
       if (handle === undefined) {
         continue;
       }
-      if (oldest === null || handle.expiresAtSec < oldest.expiresAtSec) {
+      const poisoned = isFadingVoiceTimePoisoned(handle);
+      if (
+        oldest === null ||
+        (poisoned && !oldestPoisoned) ||
+        (!poisoned && !oldestPoisoned && handle.expiresAtSec < oldest.expiresAtSec)
+      ) {
         oldest = handle;
+        oldestPoisoned = poisoned;
       }
     }
     return oldest;
@@ -7987,6 +8015,11 @@ export class ProceduralSoundEngine {
 
   private fadeOutVoiceRecord(record: PooledVoiceRecord, nowSec: number): void {
     if (record.released || !record.inUse || record.fadingOut) {
+      return;
+    }
+    if (isActiveVoiceTimePoisoned(record)) {
+      this.preemptCount += 1;
+      this.releaseVoiceRecord(record, true);
       return;
     }
     const safeNow = isFiniteNum(nowSec) && nowSec >= 0 ? nowSec : 0;
@@ -8147,15 +8180,16 @@ export class ProceduralSoundEngine {
   }
 
   private pruneExpiredVoices(nowSec: number): void {
+    const hasFiniteNow = isFiniteNum(nowSec) && nowSec >= 0;
     const handles = this.activeVoiceHandles;
     for (let i = handles.length - 1; i >= 0; i -= 1) {
       const handle = handles[i];
       if (handle === undefined) {
         continue;
       }
-      if (nowSec < handle.startedAtSec) {
+      if (isActiveVoiceTimePoisoned(handle) || (hasFiniteNow && nowSec < handle.startedAtSec)) {
         this.releaseVoiceRecord(handle, true);
-      } else if (nowSec >= handle.expiresAtSec) {
+      } else if (hasFiniteNow && nowSec >= handle.expiresAtSec) {
         this.releaseVoiceRecord(handle, false);
       }
     }
@@ -8165,7 +8199,10 @@ export class ProceduralSoundEngine {
       if (handle === undefined) {
         continue;
       }
-      if (nowSec < handle.fadeStartedAtSec || nowSec >= handle.expiresAtSec) {
+      if (
+        isFadingVoiceTimePoisoned(handle) ||
+        (hasFiniteNow && (nowSec < handle.fadeStartedAtSec || nowSec >= handle.expiresAtSec))
+      ) {
         this.releaseVoiceRecord(handle, true);
       }
     }
@@ -8177,6 +8214,14 @@ export class ProceduralSoundEngine {
   ): boolean {
     if (current === null) {
       return true;
+    }
+    const handlePoisoned = isActiveVoiceTimePoisoned(handle);
+    const currentPoisoned = isActiveVoiceTimePoisoned(current);
+    if (handlePoisoned !== currentPoisoned) {
+      return handlePoisoned;
+    }
+    if (handlePoisoned) {
+      return false;
     }
     if (handle.priority !== current.priority) {
       return handle.priority < current.priority;
@@ -8212,7 +8257,7 @@ export class ProceduralSoundEngine {
 
       for (let i = 0; i < handles.length; i += 1) {
         const handle = handles[i];
-        if (handle === undefined || handle.priority >= priority) {
+        if (handle === undefined || (!isActiveVoiceTimePoisoned(handle) && handle.priority >= priority)) {
           continue;
         }
         const isOverBudget =
@@ -8227,14 +8272,17 @@ export class ProceduralSoundEngine {
       }
 
       return overBudgetCandidate !== null &&
-        (fallbackCandidate === null || overBudgetCandidate.priority <= fallbackCandidate.priority)
+        (fallbackCandidate === null ||
+          (!isActiveVoiceTimePoisoned(fallbackCandidate) &&
+            (isActiveVoiceTimePoisoned(overBudgetCandidate) ||
+              overBudgetCandidate.priority <= fallbackCandidate.priority)))
         ? overBudgetCandidate
         : fallbackCandidate;
     }
 
     for (let i = 0; i < handles.length; i += 1) {
       const handle = handles[i];
-      if (handle === undefined || handle.priority >= priority) {
+      if (handle === undefined || (!isActiveVoiceTimePoisoned(handle) && handle.priority >= priority)) {
         continue;
       }
       if (this.betPre(handle, fallbackCandidate)) {
