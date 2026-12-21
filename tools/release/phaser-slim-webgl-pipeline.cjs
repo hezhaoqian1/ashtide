@@ -771,6 +771,12 @@ var WebGLPipeline = new Class({
     restoreContext ()
     {
         var s = this;
+
+        if (isDead(s) || !s.gl || !s.shaders)
+        {
+            return;
+        }
+
         var hasVertexBuffer = !!s.vertexBuffer;
 
         s.vertexCount = s.currentUnit = s.activeTextures.length = s.batch.length = 0;
@@ -783,9 +789,14 @@ var WebGLPipeline = new Class({
 
         for (var shader of s.shaders)
         {
+            if (isDead(s) || !s.gl)
+            {
+                return;
+            }
+
             shader.syncUniforms();
 
-            if (hasVertexBuffer)
+            if (hasVertexBuffer && !isDead(s) && s.gl)
             {
                 shader.rebind();
             }

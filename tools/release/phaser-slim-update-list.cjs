@@ -55,7 +55,7 @@ var UpdateList = new Class({
 
     add: slimUnsupported.makePruned('GameObjects.UpdateList.add'),
 
-    remove () { return this; },
+    remove (_item) { return this; },
 
     removeAll () { return this; },
 
@@ -65,7 +65,7 @@ var UpdateList = new Class({
 
     getActive () { return this._active; },
 
-    removeAllListeners () { return this; },
+    removeAllListeners (_event) { return this; },
 
     shutdown ()
     {
