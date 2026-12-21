@@ -46,6 +46,13 @@ export interface BotControllerState {
   aegisDischargeCooldownUntilTick: number;
   aegisEmpoweredEndTick: number;
   aegisEmpoweredShotsLeft: number;
+  aegisLastT0ShotTick: number;
+  aegisNoGainT0Ticks: number;
+  aegisForgeCycleT0Ticks: number;
+  aegisT0BarrierDamageSeen: boolean;
+  aegisForgeExhaustedForTide: boolean;
+  aegisForgeBackoffUntilTick: number;
+  aegisRecentShiftTicks: number[];
   lastShiftAction: 'up' | 'down' | 'none';
   lastThrottleHoldFire: boolean;
   lastThrottleHoldReason: BotThrottleHoldReason;
@@ -141,6 +148,7 @@ export interface BotCardConstants {
   readonly coldBoreHotThreshold?: number;
   readonly coldBorePassiveCoolMult?: number;
   readonly coldBoreColdShieldDamageMult?: number;
+  readonly coldBoreColdPierceBonus?: number;
   readonly aegisShieldCost?: number;
   readonly aegisMinMaxBarrier?: number;
   readonly bulwarkActiveVentHoldSec?: number;
@@ -235,6 +243,7 @@ export interface BotColdBoreCardConstants {
   readonly coldBoreColdThreshold?: number;
   readonly coldBoreHotThreshold?: number;
   readonly coldBorePassiveCoolMult?: number;
+  readonly coldBoreColdPierceBonus?: number;
 }
 
 export interface BotCardConstantsInput extends BotCardConstants, BotColdBoreCardConstants {}
@@ -372,6 +381,7 @@ export interface BotPolicyRuntime {
     appliedCardIds: readonly string[],
     inRedline?: boolean,
     shotsFired?: number,
+    inColdBoreWindow?: boolean,
   ): number;
   decideAim(
     policy: BotPolicyName,
@@ -733,6 +743,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     cardConstants.coldBoreColdShieldDamageMult > 0
       ? Math.min(2, Math.max(1, cardConstants.coldBoreColdShieldDamageMult))
       : 1.45;
+  // [R118-1 / #826 Commit 7L] #07 chassis-cold-bore-chamber center-pellet coldPierceBonus SSOT default (1, clamped [0, 1])
+  const COLD_BORE_COLD_PIERCE_BONUS =
+    typeof cardConstants?.coldBoreColdPierceBonus === 'number' &&
+    Number.isFinite(cardConstants.coldBoreColdPierceBonus)
+      ? Math.min(1, Math.max(0, Math.floor(cardConstants.coldBoreColdPierceBonus))) || 0
+      : 1;
   // [R47-A] #49 survival-aegis-discharge shieldCostPerTrigger SSOT default (4 on main@af78093)
   const AEGIS_SHIELD_COST =
     typeof cardConstants?.aegisShieldCost === 'number' &&
@@ -1960,6 +1976,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       aegisDischargeCooldownUntilTick: -1000,
       aegisEmpoweredEndTick: -1000,
       aegisEmpoweredShotsLeft: 0,
+      aegisLastT0ShotTick: -1000,
+      aegisNoGainT0Ticks: 0,
+      aegisForgeCycleT0Ticks: 0,
+      aegisT0BarrierDamageSeen: false,
+      aegisForgeExhaustedForTide: false,
+      aegisForgeBackoffUntilTick: -1000,
+      aegisRecentShiftTicks: [],
       lastShiftAction: 'none',
       lastThrottleHoldFire: false,
       lastThrottleHoldReason: 'none',
@@ -3446,6 +3469,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
     shrapnelWeightCache?: Map<number, number>,
     alternatingEvenUnshieldedBonus = 0,
+    inColdBoreWindow = false,
   ): BotAimDecision {
     const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
@@ -3642,11 +3666,19 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       return score;
     };
 
-    // [R64-3] With #32 chassis-choke-bore-sabot (15% narrow beam + +2 pierce), score a pierce-capped
+    // [R64-3 / R118-1] With #32 chassis-choke-bore-sabot (15% narrow beam + +2 pierce), score a pierce-capped
     // linear ray corridor within 740px with blocksLinePierce (shielded slag-aegis) truncation so targets
     // behind a tower shield never inflate score, while preserving CHOKE_BORE_OPT_RANGE_PX priority weights.
+    // Under #07 cold-bore (#826 Commit 7L), only the center pellet (1/5 of volley) gains +coldPierceBonus.
+    const baseMaxHitsPerRay = computePiercingRayCap('mawbore', appliedCardIds, inRedline, undefined, false);
+    const centerMaxHitsPerRay = computePiercingRayCap(
+      'mawbore',
+      appliedCardIds,
+      inRedline,
+      undefined,
+      inColdBoreWindow,
+    );
     if (hasChokeBore) {
-      const maxHitsPerRay = computePiercingRayCap('mawbore', appliedCardIds, inRedline);
       for (let i = 0; i < inRange.length; i += 1) {
         const a = inRange[i]!;
         const rx = a.simX - TURRET_X;
@@ -3674,12 +3706,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         aligned.sort((x, y) => x.along - y.along);
         let score = 0;
-        const maxHits = Math.min(maxHitsPerRay, aligned.length);
+        const maxHits = Math.min(centerMaxHitsPerRay, aligned.length);
         for (let k = 0; k < maxHits; k += 1) {
           const b = aligned[k]!.asher;
           const bDist = Math.hypot(b.simX - TURRET_X, b.simY - TURRET_Y);
           const rampMult = 1 + 0.15 * Math.min(2, k);
-          score += scoreMawboreTarget(b, bDist) * rampMult;
+          const pelletShare = k < baseMaxHitsPerRay ? 1 : 0.2;
+          score += scoreMawboreTarget(b, bDist) * rampMult * pelletShare;
           if (blocksLinePierce(b)) {
             break;
           }
@@ -3698,6 +3731,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
 
     const spreadConeRad = (14 * Math.PI) / 180;
     const secondaryConeMaxDist = 420;
+    const hasColdCenterExtraPierce = centerMaxHitsPerRay > baseMaxHitsPerRay;
     for (let i = 0; i < inRange.length; i += 1) {
       const a = inRange[i]!;
       const dist = Math.hypot(a.simX - TURRET_X, a.simY - TURRET_Y);
@@ -3715,6 +3749,37 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (angleDiff <= spreadConeRad) {
           const otherTaperNorm = (computeMawboreScatterTaperMult(otherDist) - 1) / 1.875;
           score += 35 + 40 * otherTaperNorm * computeMawboreRangeFalloffMult(otherDist);
+        }
+      }
+      if (hasColdCenterExtraPierce && dist > 1e-6) {
+        const dx = (a.simX - TURRET_X) / dist;
+        const dy = (a.simY - TURRET_Y) / dist;
+        const centerAligned: Array<{ readonly asher: TelemetryAsherSnapshot; readonly along: number }> = [];
+        for (let j = 0; j < inRange.length; j += 1) {
+          const b = inRange[j]!;
+          const vx = b.simX - TURRET_X;
+          const vy = b.simY - TURRET_Y;
+          const along = vx * dx + vy * dy;
+          if (along <= 0 || along > 740) {
+            continue;
+          }
+          const perp = Math.abs(vx * dy - vy * dx);
+          const hitCorridor = (Number.isFinite(b.radius) ? b.radius : 16) + 12;
+          if (perp <= hitCorridor) {
+            centerAligned.push({ asher: b, along });
+          }
+        }
+        centerAligned.sort((x, y) => x.along - y.along);
+        const maxCenterHits = Math.min(centerMaxHitsPerRay, centerAligned.length);
+        for (let k = 0; k < maxCenterHits; k += 1) {
+          const b = centerAligned[k]!.asher;
+          if (k >= baseMaxHitsPerRay) {
+            const bDist = Math.hypot(b.simX - TURRET_X, b.simY - TURRET_Y);
+            score += 0.2 * scoreMawboreTarget(b, bDist);
+          }
+          if (blocksLinePierce(b)) {
+            break;
+          }
         }
       }
       if (
@@ -4024,10 +4089,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
     shrapnelWeightCache?: Map<number, number>,
     alternatingEvenUnshieldedBonus = 0,
+    inColdBoreWindow = false,
   ): BotAimDecision {
     const CORRIDOR_HALF_WIDTH = 28;
     const MAX_APEX_DIST = 880;
-    // [R49-3 / R79-1 / R80-1] Dynamic effective pierce cap delegated to computePiercingRayCap('tidereel', appliedCardIds, inRedline)
+    // [R49-3 / R79-1 / R80-1 / R118-1] Dynamic effective outbound pierce cap delegated to
+    // computePiercingRayCap('tidereel', appliedCardIds, inRedline, undefined, inColdBoreWindow)
+    // (#07 coldPierceBonus applies to outbound blade only, strictly before #33 cap).
     const hasTerminalExecution = hasCard(appliedCardIds, 'ballistics-terminal-execution');
     const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
     const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
@@ -4037,7 +4105,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const hasVolatileAshfall = hasCard(appliedCardIds, 'tide-volatile-ashfall');
     const hasShatterBreachCharge = hasCard(appliedCardIds, 'ballistics-shatter-breach-charge');
     const hasShrapnelDeathburst = hasCard(appliedCardIds, 'ballistics-shrapnel-deathburst');
-    const maxHitsPerRay = computePiercingRayCap('tidereel', appliedCardIds, inRedline);
+    const maxHitsPerRay = computePiercingRayCap(
+      'tidereel',
+      appliedCardIds,
+      inRedline,
+      undefined,
+      inColdBoreWindow,
+    );
     let bestScore = Number.NEGATIVE_INFINITY;
     let bestDx = 0;
     let bestDy = -1;
@@ -4217,9 +4291,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     appliedCardIds: readonly string[],
     inRedline = false,
     shotsFired?: number,
+    inColdBoreWindow = false,
   ): number {
     // [R80-1 / R79-1] Delayed mortar (cinderlob) hardcodes pierceLeft = 0 (1 total hit) in src/sim/engine.ts:7582,7664,
-    // ignoring #08/#32/#01 specPierce and #22/#33 extraPierce.
+    // ignoring #08/#32/#01 specPierce and #22/#33/#07 extraPierce.
     if (turretId === 'cinderlob') {
       return 1;
     }
@@ -4228,11 +4303,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const hasTrifurcate = hasCard(appliedCardIds, 'ballistics-trifurcate-prism');
     const hasTerminalExecution = hasCard(appliedCardIds, 'ballistics-terminal-execution');
     const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
-    // [R30-4 / R49-3 / R59-1 / R64-3 / R79-1 / R80-1 / R83-5] Exact parity with src/sim/turretAdapter.ts:255
+    const hasColdBore =
+      hasCard(appliedCardIds, 'chassis-cold-bore-chamber') &&
+      !isCardExcludedForTurret('chassis-cold-bore-chamber', turretId);
+    // [R30-4 / R49-3 / R59-1 / R64-3 / R79-1 / R80-1 / R83-5 / R118-1] Exact parity with src/sim/turretAdapter.ts:255
     // (specPierce = stats.pierce - 1), src/sim/cardsExpansion.ts:3765-3770 (ashrain rapid_stream grants #22
-    // +1 pierce ONLY on even shotsFired: `(Math.trunc(shotsFired) & 1) === 0`), and src/sim/engine.ts:7782-7799:
-    // permanent specPierce modifiers (#08/#32/#01), then #33 cappedBase vs terminalMaxStartingPierceLeft
-    // plus non-#33 per-shot extraPierce, converted to total hits (pierceLeft + 1).
+    // +1 pierce ONLY on even shotsFired: `(Math.trunc(shotsFired) & 1) === 0`), and src/sim/engine.ts:8836,8920:
+    // permanent specPierce modifiers (#08/#32/#01), plus center-pellet #07 coldBorePierceBonus applied STRICTLY
+    // BEFORE #33 terminalMaxStartingPierceLeft cap, plus non-#33 per-shot extraPierce, converted to total hits (pierceLeft + 1).
     const baseSpecPierce =
       turretId === 'ashrain' || turretId === 'mawbore'
         ? 1
@@ -4254,18 +4332,22 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       (turretId !== 'ashrain' || (hasValidShotsFired && (Math.trunc(shotsFired) & 1) === 0))
         ? 1
         : 0;
+    const coldBorePierceBonus =
+      hasColdBore && inColdBoreWindow && COLD_BORE_COLD_PIERCE_BONUS > 0
+        ? COLD_BORE_COLD_PIERCE_BONUS
+        : 0;
     const termDelta = hasTerminalExecution ? TERMINAL_INITIAL_PIERCE_DELTA : 0;
     const extraPierce = termDelta + redlinePierceBonus;
     const pierceLeft = hasTerminalExecution
       ? Math.max(
           0,
           Math.min(
-            Math.max(0, specPierce + termDelta),
+            Math.max(0, specPierce + termDelta + coldBorePierceBonus),
             TERMINAL_MAX_STARTING_PIERCE_LEFT,
           ) +
             (extraPierce - termDelta),
         )
-      : Math.max(0, specPierce + extraPierce);
+      : Math.max(0, specPierce + extraPierce + coldBorePierceBonus);
     return pierceLeft + 1;
   }
 
@@ -4285,6 +4367,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
     shrapnelWeightCache?: Map<number, number>,
     alternatingEvenUnshieldedBonus = 0,
+    inColdBoreWindow = false,
   ): BotAimDecision {
     const isLance = turretId === 'ashlance';
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
@@ -4314,7 +4397,21 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     }
     const hasValidShotsFired =
       typeof shotsFired === 'number' && Number.isFinite(shotsFired) && shotsFired >= 0;
-    const maxHitsPerRay = computePiercingRayCap(turretId, appliedCardIds, inRedline, shotsFired);
+    // [R118-1 / #826 Commit 7L] Center ray receives #07 coldPierceBonus; #01 trifurcate side rays do NOT.
+    const centerMaxHitsPerRay = computePiercingRayCap(
+      turretId,
+      appliedCardIds,
+      inRedline,
+      shotsFired,
+      inColdBoreWindow,
+    );
+    const sideMaxHitsPerRay = computePiercingRayCap(
+      turretId,
+      appliedCardIds,
+      inRedline,
+      shotsFired,
+      false,
+    );
     // [R83-5] When ashrain+#22 shot parity is unknown (e.g. live Chrome without shotsFired),
     // discount the even-only bonus hit to its 50% expected value instead of assuming 100% pierce.
     const hasHalfChanceRedlineExtraHit =
@@ -4323,7 +4420,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const fanCos = Math.cos(fanHalfAngleRad);
     const fanSin = Math.sin(fanHalfAngleRad);
 
-    const scoreRay = (dx: number, dy: number): number => {
+    const scoreRay = (dx: number, dy: number, rayBaseCap: number): number => {
       const aligned: Array<{ readonly asher: TelemetryAsherSnapshot; readonly along: number }> = [];
       for (let j = 0; j < engageable.length; j += 1) {
         const b = engageable[j]!;
@@ -4524,13 +4621,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return rayScore;
       };
 
-      // [R107-4 / R109-2] When ashrain+#22 shot parity is unknown, evaluate odd (maxHitsPerRay) and even
-      // (maxHitsPerRay + 1) branches separately so #12 farPierceBonus mutations never distort 50% EV
+      // [R107-4 / R109-2] When ashrain+#22 shot parity is unknown, evaluate odd (rayBaseCap) and even
+      // (rayBaseCap + 1) branches separately so #12 farPierceBonus mutations never distort 50% EV
       // weights or primary #33 terminal-hit placement on either branch.
       return hasHalfChanceRedlineExtraHit
-        ? 0.5 * scoreAlignedWithBaseCap(maxHitsPerRay) +
-            0.5 * scoreAlignedWithBaseCap(maxHitsPerRay + 1)
-        : scoreAlignedWithBaseCap(maxHitsPerRay);
+        ? 0.5 * scoreAlignedWithBaseCap(rayBaseCap) +
+            0.5 * scoreAlignedWithBaseCap(rayBaseCap + 1)
+        : scoreAlignedWithBaseCap(rayBaseCap);
     };
 
     let bestAnchor = engageable[0]!;
@@ -4547,13 +4644,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const dx = rx / len;
       const dy = ry / len;
 
-      let score = scoreRay(dx, dy);
+      let score = scoreRay(dx, dy, centerMaxHitsPerRay);
       if (hasTrifurcate) {
         const leftDx = dx * fanCos - dy * fanSin;
         const leftDy = dx * fanSin + dy * fanCos;
         const rightDx = dx * fanCos + dy * fanSin;
         const rightDy = -dx * fanSin + dy * fanCos;
-        score = (score + scoreRay(leftDx, leftDy) + scoreRay(rightDx, rightDy)) * TRIFURCATE_DMG_MULT;
+        score =
+          (score +
+            scoreRay(leftDx, leftDy, sideMaxHitsPerRay) +
+            scoreRay(rightDx, rightDy, sideMaxHitsPerRay)) *
+          TRIFURCATE_DMG_MULT;
       }
 
       if (
@@ -4878,10 +4979,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     appliedCardIds: readonly string[],
     inRedline: boolean,
     shotsFired?: number,
+    inColdBoreWindow = false,
   ): boolean {
     const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
     const hasChargeCapacitor = hasCard(appliedCardIds, 'chassis-charge-capacitor');
     const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
+    const hasColdBorePierceActive =
+      inColdBoreWindow &&
+      hasCard(appliedCardIds, 'chassis-cold-bore-chamber') &&
+      !isCardExcludedForTurret('chassis-cold-bore-chamber', 'ashrain') &&
+      COLD_BORE_COLD_PIERCE_BONUS > 0;
     const hasValidShotsFired =
       typeof shotsFired === 'number' && Number.isFinite(shotsFired) && shotsFired >= 0;
     const hasHalfChanceRedlineExtraHit =
@@ -4897,7 +5004,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       !isCardExcludedForTurret('ballistics-sniper-horizon', 'ashrain') &&
       SNIPER_FAR_PIERCE_BONUS > 0;
     const hasBasePierceRayEnabler =
-      hasChokeBore || hasChargeCapacitor || hasRedlinePierceActive;
+      hasChokeBore || hasChargeCapacitor || hasRedlinePierceActive || hasColdBorePierceActive;
     if ((!hasBasePierceRayEnabler && !hasSniperFarPierceActive) || engageable.length < 2) {
       return false;
     }
@@ -4937,7 +5044,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         hasFarSniperTarget = true;
       }
     }
-    const maxHitsPerRay = computePiercingRayCap('ashrain', appliedCardIds, inRedline, shotsFired);
+    const maxHitsPerRay = computePiercingRayCap(
+      'ashrain',
+      appliedCardIds,
+      inRedline,
+      shotsFired,
+      inColdBoreWindow,
+    );
     const effectiveMaxHitsPerRay = maxHitsPerRay + (hasHalfChanceRedlineExtraHit ? 1 : 0);
     if (effectiveMaxHitsPerRay + (hasSniperFarPierceActive ? SNIPER_FAR_PIERCE_BONUS : 0) < 2) {
       return false;
@@ -5060,6 +5173,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     appliedCardIds: readonly string[] = [],
     inRedline = false,
     ashencrownForm = 0,
+    inColdBoreWindow = false,
   ): { readonly x: number; readonly y: number; readonly asher: TelemetryAsherSnapshot | null } {
     if (engageable.length === 0 || !Number.isFinite(aimX) || !Number.isFinite(aimY)) {
       return { x: aimX, y: aimY, asher: null };
@@ -5185,7 +5299,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (centerRayHits.length > 0) {
         centerRayHits.sort((a, b) => a.along - b.along);
-        const maxHitsPerRay = computePiercingRayCap(turretId, appliedCardIds, inRedline);
+        const maxHitsPerRay = computePiercingRayCap(
+          turretId,
+          appliedCardIds,
+          inRedline,
+          undefined,
+          inColdBoreWindow,
+        );
         const limit = Math.min(maxHitsPerRay, centerRayHits.length);
         let bestCenter = centerRayHits[0]!;
         for (let k = 0; k < limit; k += 1) {
@@ -5334,6 +5454,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     },
     ashencrownBacklashMap: ReadonlyMap<number, number> = EMPTY_NUMBER_MAP,
     inRedline = false,
+    inColdBoreWindow = false,
   ): BotAimDecision {
     if (
       controller === undefined ||
@@ -5357,6 +5478,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       appliedCardIds,
       inRedline,
       rawAshencrownForm,
+      inColdBoreWindow,
     );
     const recordAndReturn = (
       dec: BotAimDecision,
@@ -5478,6 +5600,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         appliedCardIds,
         inRedline,
         rawAshencrownForm,
+        inColdBoreWindow,
       );
       if (turretId === 'cinderlob' && candHit.asher === null) {
         continue;
@@ -5808,12 +5931,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
             controller.lastShotsFired >= 0
           ? Math.trunc(controller.lastShotsFired)
           : undefined;
-    const coldBoreActiveForShield =
+    const inColdBoreWindow =
       hasCard(appliedCardIds, 'chassis-cold-bore-chamber') &&
       !isCardExcludedForTurret('chassis-cold-bore-chamber', turretId) &&
       resolvedAimHeatRatio !== null &&
-      resolvedAimHeatRatio <= COLD_BORE_COLD_THRESHOLD / 100 + 1e-6 &&
-      COLD_BORE_COLD_SHIELD_DMG_MULT > 1 + 1e-6;
+      resolvedAimHeatRatio <= COLD_BORE_COLD_THRESHOLD / 100 + 1e-6;
+    const coldBoreActiveForShield =
+      inColdBoreWindow && COLD_BORE_COLD_SHIELD_DMG_MULT > 1 + 1e-6;
     const alternatingActiveForAim =
       hasCard(appliedCardIds, 'chassis-alternating-barrels') &&
       !isCardExcludedForTurret('chassis-alternating-barrels', turretId) &&
@@ -5855,6 +5979,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           ashencrownBacklashMap,
           shrapnelWeightCache,
           alternatingEvenUnshieldedBonus,
+          inColdBoreWindow,
         );
         break;
       case 'cinderlob':
@@ -5879,6 +6004,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           ashencrownBacklashMap,
           shrapnelWeightCache,
           alternatingEvenUnshieldedBonus,
+          inColdBoreWindow,
         );
         break;
       case 'ridgebreaker':
@@ -5894,6 +6020,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           ashencrownBacklashMap,
           shrapnelWeightCache,
           alternatingEvenUnshieldedBonus,
+          inColdBoreWindow,
         );
         break;
       case 'ashrain': {
@@ -5902,6 +6029,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           appliedCardIds,
           Boolean(inRedline),
           knownShotsFired,
+          inColdBoreWindow,
         )
           ? decidePiercingRayAim(
               turretId,
@@ -5914,6 +6042,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
               ashencrownBacklashMap,
               shrapnelWeightCache,
               alternatingEvenUnshieldedBonus,
+              inColdBoreWindow,
             )
           : decideAshrainAim(
               engageable,
@@ -5951,6 +6080,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       railPlan,
       ashencrownBacklashMap,
       Boolean(inRedline),
+      inColdBoreWindow,
     );
   }
 
@@ -6480,6 +6610,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.ventBarrierCycleActive = false;
       controller.ventBarrierArmed = false;
       controller.lastLiveVentBarrierHp = -1;
+      controller.aegisLastT0ShotTick = -1000;
+      controller.aegisNoGainT0Ticks = 0;
+      controller.aegisForgeCycleT0Ticks = 0;
+      controller.aegisT0BarrierDamageSeen = false;
+      controller.aegisForgeExhaustedForTide = false;
+      controller.aegisForgeBackoffUntilTick = -1000;
+      controller.aegisRecentShiftTicks = [];
+      if (isBackwardTickReset) {
+        controller.aegisForgedInTide = 0;
+      }
       controller.lastAimHitX = -1;
       controller.lastAimHitY = -1;
       controller.filamentAnchorX = -1;
@@ -6621,6 +6761,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.aegisForgedShots = 0;
         controller.aegisForgeCooldownUntilTick = -1000;
         controller.aegisForgedInTide = 0;
+        controller.aegisLastT0ShotTick = -1000;
+        controller.aegisNoGainT0Ticks = 0;
+        controller.aegisForgeCycleT0Ticks = 0;
+        controller.aegisT0BarrierDamageSeen = false;
+        controller.aegisForgeExhaustedForTide = false;
+        controller.aegisForgeBackoffUntilTick = -1000;
+        controller.aegisRecentShiftTicks = [];
         controller.aegisBarrierBudget =
           liveVentBarrierHp !== null
             ? liveVentBarrierHp
@@ -6655,6 +6802,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         controller.aegisBarrierBudget = 0;
         controller.aegisEmpoweredEndTick = -1000;
         controller.aegisEmpoweredShotsLeft = 0;
+        controller.aegisNoGainT0Ticks = 0;
+        controller.aegisForgeCycleT0Ticks = 0;
+        controller.aegisT0BarrierDamageSeen = false;
+        controller.aegisRecentShiftTicks = [];
       } else if (
         controller.aegisEmpoweredShotsLeft > 0 &&
         tick > controller.aegisEmpoweredEndTick
@@ -6670,6 +6821,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.aegisDischargeCooldownUntilTick = -1000;
       controller.aegisEmpoweredEndTick = -1000;
       controller.aegisEmpoweredShotsLeft = 0;
+      controller.aegisLastT0ShotTick = -1000;
+      controller.aegisNoGainT0Ticks = 0;
+      controller.aegisForgeCycleT0Ticks = 0;
+      controller.aegisT0BarrierDamageSeen = false;
+      controller.aegisForgeExhaustedForTide = false;
+      controller.aegisForgeBackoffUntilTick = -1000;
+      controller.aegisRecentShiftTicks = [];
     }
 
     // [R64-1] Pre-shot active barrier for #03 survival-redline-adrenaline effective HP (live ventBarrierHp,
@@ -6681,8 +6839,21 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           ? Math.max(0, controller.aegisBarrierBudget)
           : null;
 
-    // [R33-2 / R34-1B / R36-5 / R41-1 / R41-A1] Track #23 chassis-quench-discharge cooldown (live SSOT QUENCH_COOLDOWN_TICKS = 288t / 4.8s)
-    // & 0.70s (42t) 0.55x fire-rate recovery; cardsExpansion.ts skips quench when overheated, clears ventBarrierArmed, and ignores cross-tide resets.
+    // [R118-3 / #845 Core Slice BL R2 / src/sim/cardsExpansion.ts:3608-3614,3817-3968]
+    // #23 quench invokes clampExpansionHeatRefund(state, rawVentedHeat) and returns early (skipping
+    // quench_cone, 288t CD, 42t 0.55x recovery, and #16 ventBarrierArmed disarm) whenever ventedHeat <= 0:
+    //   - #22 Redline Governor cooling lock: heatRatio >= 0.70 - 1e-9
+    //   - #26 Cryo Inversion heat floor: curHeat <= maxHeat * CRYO_LOW_REDLINE_MAX_RATIO + max(1e-4, maxHeat * 2e-6)
+    const cryoQuenchBlockUpper =
+      CRYO_LOW_REDLINE_MAX_RATIO + Math.max(1e-4 / maxHeatSafe, 2e-6) + 1e-6;
+    const isQuenchCoolingBlockedAt = (ratio: number): boolean =>
+      (hasRedlineGov && ratio >= 0.7 - 1e-6) ||
+      (hasCryoInversion && ratio <= cryoQuenchBlockUpper);
+
+    // [R33-2 / R34-1B / R36-5 / R41-1 / R41-A1 / R118-3] Track #23 chassis-quench-discharge cooldown
+    // (live SSOT QUENCH_COOLDOWN_TICKS = 288t / 4.8s) & 0.70s (42t) 0.55x fire-rate recovery; cardsExpansion.ts
+    // skips quench when overheated, when cooling is blocked to 0 by #22/#26 (#845 BL R2), clears ventBarrierArmed
+    // only on actual trigger, and ignores cross-tide resets.
     let quenchTriggeredThisTick = false;
     if (hasQuenchDischarge) {
       const isCrossTideQuench =
@@ -6696,6 +6867,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         !isCrossTideQuench &&
         !turret.overheated &&
         prevHeatRatio >= 0.6 &&
+        !isQuenchCoolingBlockedAt(prevHeatRatio) &&
         prevObservedTier >= 1 &&
         currentTier === 0 &&
         tick >= controller.quenchCooldownUntilTick
@@ -7388,6 +7560,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     ) {
       controller.lastEmberShotTick = -1000;
     }
+    let aegisDischargedThisTick = false;
     if (detectedBarrelShot) {
       controller.detectedShotCount += detectedShotsCount;
       controller.lastShotTick = tick;
@@ -7451,6 +7624,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         if (hasAegisDischarge) {
           if (currentTier === 0) {
+            controller.aegisLastT0ShotTick = tick;
             if (controller.aegisForgedInTide < 36 && tick >= controller.aegisForgeCooldownUntilTick) {
               controller.aegisForgedShots += 1;
               if (controller.aegisForgedShots >= 2 && controller.aegisForgedShots % 2 === 0) {
@@ -7483,6 +7657,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
               aegisDischargeReadyForShot &&
               tick >= controller.aegisDischargeCooldownUntilTick
             ) {
+              aegisDischargedThisTick = true;
               if (liveVentBarrierHp === null) {
                 controller.aegisBarrierBudget = Math.max(
                   0,
@@ -7788,6 +7963,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       if (action === 'up' || action === 'down') {
         controller.lastShiftAction = action;
+        if (hasAegisDischarge && hasColdBoreActive) {
+          if (!Array.isArray(controller.aegisRecentShiftTicks)) {
+            controller.aegisRecentShiftTicks = [];
+          }
+          controller.aegisRecentShiftTicks.push(tick);
+          if (controller.aegisRecentShiftTicks.length > 3) {
+            controller.aegisRecentShiftTicks.shift();
+          }
+        }
       }
       controller.lastHoldFire = Boolean(holdFire || snapshot.aimHoldFire);
       return { action, holdFire, safeCeiling };
@@ -8048,7 +8232,45 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (currentTide !== null) {
         controller.ventBarrierGrantedTide = currentTide;
       }
-    } else if (
+    }
+    // [R116-2 / R116-2 R2] Track live #49 Tier-0 forge barrier gains (+4 or cap-clamped <=4) into aegisForgedInTide,
+    // including simultaneous -4 T2 discharge + +4 T0-projectile forge landings on the same tpf>=2 frame
+    // while a recently fired T0 shot could still be in flight (<=45t).
+    let observedAegisBarrierGainThisTick = false;
+    if (
+      hasAegisDischarge &&
+      !turret.overheated &&
+      !isNewAegisTide &&
+      !isTideTransition &&
+      !isBackwardTickReset &&
+      liveVentBarrierHp !== null &&
+      prevLiveVentBarrierHp >= 0 &&
+      !ventBarrierCompletedThisTick &&
+      !ventBarrierIncidentalGrantThisTick
+    ) {
+      const rawBarrierDelta = liveVentBarrierHp - prevLiveVentBarrierHp;
+      if (rawBarrierDelta > 1e-6) {
+        observedAegisBarrierGainThisTick = true;
+      }
+      const recentT0ForgeFlight =
+        controller.aegisLastT0ShotTick >= 0 &&
+        tick - controller.aegisLastT0ShotTick <= 45;
+      const expectedPreForgeBarrier =
+        aegisDischargedThisTick &&
+        recentT0ForgeFlight &&
+        prevLiveVentBarrierHp >= AEGIS_SHIELD_COST - 1e-9
+          ? Math.max(0, prevLiveVentBarrierHp - AEGIS_SHIELD_COST)
+          : prevLiveVentBarrierHp;
+      const aegisForgeGain = liveVentBarrierHp - expectedPreForgeBarrier;
+      if (aegisForgeGain > 1e-6 && aegisForgeGain <= 4 + 1e-6) {
+        controller.aegisForgedInTide = Math.min(
+          36,
+          Math.round((controller.aegisForgedInTide + aegisForgeGain) * 100) / 100,
+        );
+      }
+    }
+    if (
+      !ventBarrierIncidentalGrantThisTick &&
       hasPurgeShield &&
       !turret.overheated &&
       controller.ventBarrierArmed &&
@@ -8882,6 +9104,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.aegisBarrierBudget = 0;
       controller.aegisEmpoweredEndTick = -1000;
       controller.aegisEmpoweredShotsLeft = 0;
+      controller.aegisNoGainT0Ticks = 0;
+      controller.aegisForgeCycleT0Ticks = 0;
+      controller.aegisT0BarrierDamageSeen = false;
+      controller.aegisRecentShiftTicks = [];
       controller.lastShiftAction = 'none';
       controller.lastThrottleHoldFire = false;
       controller.lastThrottleHoldReason = 'none';
@@ -9027,6 +9253,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           hasQuenchDischarge &&
           currentTier === 1 &&
           heatRatio >= 0.6 &&
+          !isQuenchCoolingBlockedAt(heatRatio) &&
           tick >= controller.quenchCooldownUntilTick &&
           heatRatio + imminentExternalHeat >= overheatLimit - 0.025;
         if (!needInstantQuenchVent && elapsed < COLD_SAME_SHIFT_MIN_GAP_TICKS) {
@@ -9502,12 +9729,130 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.bulwarkRebuiltInTide = 0;
     }
 
-    // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3 / R46-5 / R51-2 / R52-11 / Commit 5M / #304 / R69-3 / #826 Commit 7L]
-    // Cold-bore-chamber (<=28% heat = 1.49x dmg + 35% shred, >48% heat = 0.73x, 0.88x passiveCool).
+    // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3 / R46-5 / R51-2 / R52-11 / Commit 5M / #304 / R69-3 / #826 Commit 7L / R116-2]
+    // Cold-bore-chamber (<=28% heat = 1.49x dmg + 35% shred + 1 center-pellet cold pierce, >48% heat = 0.73x, 0.88x passiveCool).
     // Keep active during Ashencrown P3 Law 3 (#304 Core Slice J: cold shots <=coldThreshold qualify
     // for Law 3 +50% -> 1.49 * 1.50 = 2.235x + 35% shred, strictly beating Redline 1.58775x and (28%, 48%] 1.00x).
+    // [R116-2 / #800 Core Slice BC R2] Never let the #07 early return short-circuit #49 Tier-0 barrier forging or
+    // spend unempowered T2 heat with 0 barrier: drop/stay in Tier 0 to forge barrier while forge budget remains,
+    // and only upshift T1->T2 when #49 barrier/empower is ready.
     if (hasColdBoreActive) {
       const coldTarget = coldBoreTarget;
+      const reloadTicksT0ForAegis = Math.max(
+        1,
+        Math.floor(60 / (effFireRate * effectiveTierRateMult(0))),
+      );
+      const aegisForgeStallTicks = Math.max(90, reloadTicksT0ForAegis * 3 + 24);
+      const aegisCurrentBarrier =
+        liveVentBarrierHp !== null ? liveVentBarrierHp : Math.max(0, controller.aegisBarrierBudget);
+      const aegisForgeBudgetLeft = Math.max(0, 36 - controller.aegisForgedInTide);
+      const aegisForgeTargetBarrier = Math.min(
+        AEGIS_MIN_MAX_BARRIER,
+        Math.min(AEGIS_SHIELD_COST * 3, aegisCurrentBarrier + aegisForgeBudgetLeft),
+      );
+      // [R116-2 R2] Live T0 forge-stall / cap-exhaustion detector: if active T0 firing produces 0 net barrier
+      // gain over >= max(90, 3*T0_reload + 24) ticks, either the authoritative 36/tide forge cap was reached
+      // despite frame-delta undercounts (e.g., simultaneous +4/-4 or enemy damage) or incoming DPS strips
+      // barrier faster than forging -> mark forge exhausted for the tide so T0 never deadlocks. Also back off
+      // if enemy damage repeatedly strips barrier during a T0 forge cycle so bot exits T0 to kill spitters.
+      if (
+        hasAegisDischarge &&
+        liveVentBarrierHp !== null &&
+        !isNewAegisTide &&
+        !isTideTransition &&
+        !isBackwardTickReset
+      ) {
+        const activelyForgingInT0 =
+          currentTier === 0 &&
+          snapshot.hasEngageable &&
+          !prevHoldFire &&
+          !snapshot.aimHoldFire &&
+          liveVentBarrierHp < AEGIS_MIN_MAX_BARRIER - 1e-9;
+        if (activelyForgingInT0) {
+          const stepTicks = tickDelta > 0 ? tickDelta : 1;
+          if (observedAegisBarrierGainThisTick) {
+            controller.aegisNoGainT0Ticks = 0;
+          } else {
+            controller.aegisNoGainT0Ticks += stepTicks;
+          }
+          const tookDamageInT0 =
+            (prevLiveVentBarrierHp >= 0 && liveVentBarrierHp < prevLiveVentBarrierHp - 1e-6) ||
+            (prevLiveTurretHp >= 0 && liveTurretHp !== null && liveTurretHp < prevLiveTurretHp - 1e-6);
+          if (tookDamageInT0) {
+            controller.aegisT0BarrierDamageSeen = true;
+          }
+          if (liveVentBarrierHp < aegisForgeTargetBarrier - 1e-9) {
+            controller.aegisForgeCycleT0Ticks += stepTicks;
+          } else {
+            controller.aegisForgeCycleT0Ticks = 0;
+            controller.aegisT0BarrierDamageSeen = false;
+          }
+          if (controller.aegisNoGainT0Ticks >= aegisForgeStallTicks) {
+            controller.aegisForgeExhaustedForTide = true;
+          } else if (
+            controller.aegisT0BarrierDamageSeen &&
+            controller.aegisForgeCycleT0Ticks >= aegisForgeStallTicks
+          ) {
+            controller.aegisForgeBackoffUntilTick = tick + Math.max(180, reloadTicksT0ForAegis * 4);
+            controller.aegisForgeCycleT0Ticks = 0;
+            controller.aegisT0BarrierDamageSeen = false;
+          }
+        } else {
+          controller.aegisNoGainT0Ticks = 0;
+          controller.aegisForgeCycleT0Ticks = 0;
+          controller.aegisT0BarrierDamageSeen = false;
+        }
+      }
+      const hasColdBoreAegisEmpoweredWindow =
+        hasAegisDischarge &&
+        controller.aegisEmpoweredShotsLeft > 0 &&
+        tick <= controller.aegisEmpoweredEndTick;
+      const hasColdBoreAegisReadyBarrier =
+        hasAegisDischarge &&
+        (liveVentBarrierHp !== null
+          ? liveVentBarrierHp >= AEGIS_SHIELD_COST - 1e-9
+          : controller.aegisForgedShots >= 2 &&
+            controller.aegisBarrierBudget >= AEGIS_SHIELD_COST - 1e-9);
+      const aegisForgeActiveAllowed =
+        hasAegisDischarge &&
+        snapshot.hasEngageable &&
+        !hasColdBoreAegisEmpoweredWindow &&
+        !coldBoreCrisisBypass &&
+        !controller.aegisForgeExhaustedForTide &&
+        tick >= controller.aegisForgeBackoffUntilTick &&
+        aegisForgeBudgetLeft > 1e-9 &&
+        aegisCurrentBarrier + aegisForgeBudgetLeft >= AEGIS_SHIELD_COST - 1e-9 &&
+        aegisCurrentBarrier < AEGIS_MIN_MAX_BARRIER - 1e-9;
+      // [R116-2 R2] Forge/spend hysteresis: enter T0 forge ONLY when barrier < AEGIS_SHIELD_COST (<4, cannot
+      // empower T2), and stay in T0 until barrier >= aegisForgeTargetBarrier (12, or cap-clamped remaining cap,
+      // or >= 4 under urgent frontline pressure maxAsherSimY >= 640 / urgent close special).
+      const coldBoreAegisNeedsEnterForge =
+        aegisForgeActiveAllowed && aegisCurrentBarrier < AEGIS_SHIELD_COST - 1e-9;
+      const coldBoreAegisStayInT0Forge =
+        aegisForgeActiveAllowed &&
+        currentTier === 0 &&
+        (aegisCurrentBarrier < AEGIS_SHIELD_COST - 1e-9 ||
+          (aegisCurrentBarrier < aegisForgeTargetBarrier - 1e-9 &&
+            maxAsherSimY < 640 &&
+            !hasUrgentCloseSpecial));
+      // [R116-2 R2] Non-emergency 1-second shift-rate budget (<= 3 shifts per 60t sliding window, padded by
+      // effectiveTpf + 2 for lag=1/tpf=1..3 alignment) so T0->T1->T2->T1->T0 or rapid T1<->T0 thermal bounces
+      // under #07+#49 never emit 4-5 shifts/sec; emergency overheat downshifts and crisis bypass never wait.
+      const recentAegisShifts = Array.isArray(controller.aegisRecentShiftTicks)
+        ? controller.aegisRecentShiftTicks
+        : [];
+      const coldBoreAegisShiftWindowFull =
+        hasAegisDischarge &&
+        recentAegisShifts.length >= 3 &&
+        tick - recentAegisShifts[0]! < 60 + effectiveTpf + 2;
+      const coldBoreAegisT2EmpowerReady =
+        !hasAegisDischarge ||
+        hasColdBoreAegisEmpoweredWindow ||
+        (hasColdBoreAegisReadyBarrier && tick >= controller.aegisDischargeCooldownUntilTick);
+      const coldBoreAegisUnempoweredT2 =
+        hasAegisDischarge &&
+        !hasColdBoreAegisEmpoweredWindow &&
+        !hasColdBoreAegisReadyBarrier;
       const coldBoreT1DownThreshold = Math.min(
         0.38,
         Math.max(coldBoreColdRatio + 0.005, coldBoreHotRatio - 0.14),
@@ -9550,7 +9895,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         currentTier > 1 &&
         (coldBoreHighTierEmergency ||
           (!coldBoreCrisisBypass &&
-            heatRatio >= coldBoreHoldStart &&
+            !coldBoreAegisShiftWindowFull &&
+            (heatRatio >= coldBoreHoldStart || coldBoreAegisUnempoweredT2) &&
             !wouldStripGearshiftOrigin(currentTier - 1))) &&
         canEmitShift &&
         !isBlockedByShiftDwell('down', coldBoreHighTierEmergency)
@@ -9575,8 +9921,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         currentTier === 1 &&
         (coldBoreT1Emergency ||
           (!coldBoreCrisisBypass &&
+            !coldBoreAegisShiftWindowFull &&
             !inSafeMidReload &&
-            (heatRatio >= coldBoreT1DownThreshold || coldBoreRapidProactiveDown) &&
+            (heatRatio >= coldBoreT1DownThreshold ||
+              coldBoreRapidProactiveDown ||
+              coldBoreAegisNeedsEnterForge) &&
             !wouldStripGearshiftOrigin(0))) &&
         canEmitShift &&
         !isBlockedByShiftDwell('down', coldBoreT1Emergency)
@@ -9592,10 +9941,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           downHold ? 'other' : shouldHoldForColdBore ? 'cold_bore' : 'none',
         );
       }
-      // [R72-3] Allow T0 -> T1 upshift during crisis bypass when safe so #07 cruising in T0 at heat >= 34%
-      // does not remain trapped at 0.65x fire rate through lunge_surge or wall breach.
+      // [R72-3 / R116-2 / R116-2 R2] Allow T0 -> T1 upshift during crisis bypass when safe so #07 cruising
+      // in T0 at heat >= 34% does not remain trapped at 0.65x fire rate through lunge_surge or wall breach;
+      // hold T0 while #49 is building its forge buffer to aegisForgeTargetBarrier.
       const canColdBoreUpshiftT1 =
-        (heatRatio <= coldBoreRapidT0UpTarget &&
+        (!coldBoreAegisStayInT0Forge &&
+          !coldBoreAegisShiftWindowFull &&
+          heatRatio <= coldBoreRapidT0UpTarget &&
           heatRatio + estimateUpshiftSurcharge(1) < coldBoreUpshiftCap) ||
         (coldBoreCrisisBypass && canSafelyUpshiftTo(1));
       if (
@@ -9612,11 +9964,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
       const coldBoreT2UpshiftCap =
         coldBoreRapidT0Cycle && !coldBoreCrisisBypass
-          ? Math.max(0.06, coldBoreEffectiveT1Down - nextShot2)
+          ? hasAegisDischarge && coldBoreAegisT2EmpowerReady
+            ? Math.max(0.08, coldTarget - nextShot2 * 2)
+            : Math.max(0.06, coldBoreEffectiveT1Down - nextShot2)
           : coldTarget;
       if (
         currentTier === 1 &&
         snapshot.hasEngageable &&
+        !coldBoreAegisNeedsEnterForge &&
+        !coldBoreAegisShiftWindowFull &&
+        coldBoreAegisT2EmpowerReady &&
         !wouldStripGearshiftOrigin(2) &&
         heatRatio + nextShot2 + estimateUpshiftSurcharge(2) < coldBoreT2UpshiftCap &&
         canSafelyUpshiftTo(2) &&
@@ -10067,19 +10424,25 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       );
     }
 
-    // [R33-2 / R34-1B / R35-3 / R36-5] Under #23 chassis-quench-discharge, shifting 1->0 at >=60% heat off cooldown
-    // dumps dynamic 10-22 heat out of Redline and locks all tiers to 0.55x fire rate for 0.70s (42t). Unless an
-    // engageable enemy lies inside the directional +-12 deg 255px cryo cone or a flare/heat threat requires emergency
-    // vent, stay in Tier 1 & feather RMB.
+    // [R33-2 / R34-1B / R35-3 / R36-5 / R118-3 / #845 Core Slice BL R2] Under #23 chassis-quench-discharge,
+    // shifting 1->0 at >=60% heat off cooldown normally dumps dynamic 10-22 heat out of Redline and locks all
+    // tiers to 0.55x fire rate for 0.70s (42t). Unless an engageable enemy lies inside the directional +-12 deg
+    // 255px cryo cone or a flare/heat threat requires emergency vent, stay in Tier 1 & feather RMB.
+    // Under #845 Core Slice BL R2 (#22+#23), inside Redline (heatRatio >= 0.70), #23 returns early completely:
+    // it vents 0 heat AND skips firing quench_cone even when an enemy is in the cone (no emergency quench vent,
+    // no cone payload, only dropping into T0's 0.55x fire rate) -> keep avoidBlindQuenchDump=true whenever
+    // redlineZeroVentQuenchBlocked is true (regardless of cone target or heat threats).
+    const redlineZeroVentQuenchBlocked = hasRedlineGov && heatRatio >= 0.7 - 1e-6;
     const avoidBlindQuenchDump =
       hasQuenchDischarge &&
       currentTier === 1 &&
       heatRatio >= 0.6 &&
       tick >= controller.quenchCooldownUntilTick &&
-      (hasRedlineGov || !hasEnemyInQuenchCone) &&
-      !hasHeatFlareTelegraph &&
-      !(hasBreachfangP3LungeHeat && heatRatio + imminentExternalHeat >= overheatLimit - 0.025) &&
-      asherHeatMargin === 0;
+      (redlineZeroVentQuenchBlocked ||
+        ((hasRedlineGov || !hasEnemyInQuenchCone) &&
+          !hasHeatFlareTelegraph &&
+          !(hasBreachfangP3LungeHeat && heatRatio + imminentExternalHeat >= overheatLimit - 0.025) &&
+          asherHeatMargin === 0));
 
     const rescaledT2RemReloadTicks = Math.ceil(
       remFrac * lastReloadTicks * (curRateMult / effectiveTierRateMult(2)),
@@ -10257,10 +10620,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (avoidBlindQuenchDump) {
           return finish('none', true);
         }
-        // [R51-A R4] Under #22 redline-governor facing a single parked scorch-hexer (+9 spit), heavy cannons
-        // (nextShot1 >= 0.08, e.g. tidereel/ashlance) must NOT panic-drop T1->T0 mid-reload or stretch cooldown
-        // into a sub-Redline (<70%) spiral; stay in T1 (skipping phantom RMB while barrel is locked in reload,
-        // and briefly pausing RMB before next shot when heat >= safeCeiling) unless urgent T0 fire is needed.
+        // [R51-A R4 / R118-3 / #845 Core Slice BL R2] Under #22 redline-governor facing a single parked
+        // scorch-hexer (+9 spit), heavy cannons (nextShot1 >= 0.08, e.g. tidereel/ashlance) must NOT panic-drop
+        // T1->T0 mid-reload or stretch cooldown into a sub-Redline (<70%) spiral; stay in T1 (skipping phantom
+        // RMB while barrel is locked in reload, and briefly pausing RMB before next shot when heat >= safeCeiling)
+        // unless urgent T0 fire is needed. Under #845 BL R2, #23 quench is completely skipped at >=70% Redline
+        // (0 heat vented, no cone), so allow holding T1 under #22+#23 whenever heatRatio >= 0.70.
         const holdTier1UnderSingleHexerGov =
           singleHexerOnlyUnderGov &&
           currentTier === 1 &&
@@ -10268,7 +10633,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           !hasUrgentT0FireNeed &&
           !hasGearshiftSurge &&
           !hasAegisDischarge &&
-          !hasQuenchDischarge &&
+          (!hasQuenchDischarge || heatRatio >= 0.7 - 1e-6) &&
           !hasSlagBleedCooler;
         if (holdTier1UnderSingleHexerGov) {
           const singleHexerHoldCeiling =
@@ -10910,6 +11275,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ownsWeldDroneBay ||
       ownsSlagPlateConverter;
     const ownsStormPylonSurge = hasCard(owned, 'tide-storm-pylon-surge');
+    const ownsBloodSurge = hasCard(owned, 'tide-blood-surge');
+    const ownsVolatileAshfall = hasCard(owned, 'tide-volatile-ashfall');
     const hasStatusEnabler =
       turretId === 'cinderlob' ||
       ownsQuench ||
@@ -11008,6 +11375,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const rawRuleScore = ((): number => {
       switch (id) {
         case 'chassis-kill-vent': {
+          // [R118-2 / #819 R90-2] isExpansionCoolingRefundBlocked blocks #02 kill-vent inside #26 Cryo Redline (<=35%)
+          // and #22 Redline Governor (>=70%), leaving #02 with 0.0 heat vented and permanent 0.71x passive cooling.
+          if (ownsCryoInversion || ownsRedlineGov) {
+            return 12;
+          }
           // [R83-5] Commit 6H calibration: slow-cadence cinderlob (1.16/s, 8.4s overheat lock) pays a steep
           // permanent 0.66x passive-cool tax during low-kill / solo-Boss phases; keep in 42..52 (48) so core
           // damage/cooling/cadence tunings outrank it while fast-cadence turrets retain 94 / 86.
@@ -11017,11 +11389,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
               : turretId === 'cinderlob'
                 ? 48
                 : 86;
-          // [R28-D1.4 / R35-6 / R44-2 / R46-6 / R93-1] Monotonic worst-conflict penalty across cold-bore (-45),
-          // slag-bleed-cooler (0.66x passive cool slashes #25 firing/venting cooling & band DPS by -34%), and symmetric ashlance #30 guard (34)
+          // [R28-D1.4 / R35-6 / R44-2 / R46-6 / R93-1 / R116-3] Monotonic worst-conflict penalty across cold-bore (-45),
+          // slag-bleed-cooler (0.66x passive cool slashes #25 firing/venting cooling & band DPS by -34%),
+          // #48 storm-pylon-surge shared killHeatRefundBudget (-6), and symmetric ashlance #30 guard (34)
           const coldScore = ownsColdBore ? Math.max(8, base - 45) : base;
           const slagScore = ownsSlagBleedCooler ? Math.min(24, Math.max(12, base - 64)) : base;
           let resolved = Math.min(coldScore, slagScore);
+          if (ownsStormPylonSurge) {
+            resolved = Math.max(12, resolved - 6);
+          }
           if (turretId === 'ashlance' && ownsVacuumSlipstream) {
             resolved = Math.min(34, resolved);
           }
@@ -11205,7 +11581,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         // [R25-1.3 / R35-6 / R36-5 / R39-4] Commit 4G (5052883) tuned to 0.50s hold / -40% tide-clear heal (0.6x), still a trap without hold-fire repair camping
         return 10;
       case 'tide-blood-surge':
-        return 40;
+        // [R116-4 / #800 Core Slice BC R2 R88-4] #06 amplifies #41 near-line volatile blasts by 1.46x (26 -> 37.96 HP)
+        // while breaking #06's 8% clean-clear wager and stacking enemy speed -> strong bidirectional anti-synergy.
+        return ownsVolatileAshfall ? 14 : 40;
       case 'survival-redline-adrenaline': {
         // [R89-3 / R95-5 / #547 Commit 6L] Persistent/high-cap barrier engines (#54/#49/#59/#16/#50) count toward #03
         // effective vitality (hp + barrier) and suppress missing-HP overdrive -> bidirectional anti-synergy.
@@ -11267,7 +11645,26 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
                 )
             : Math.max(0, coldOwnMult - 1);
         const shieldBreakBonus = Math.round(coldMarginalShieldGain * 40);
-        let score = 24 + shieldBreakBonus;
+        // [R118-1 / #826 Commit 7L] Factor in center-pellet coldBoreColdPierceBonus when not capped out by #33
+        const basePierceCapNoCold = computePiercingRayCap(turretId, owned, false);
+        const coldPierceCapWithCard = computePiercingRayCap(
+          turretId,
+          owned.concat('chassis-cold-bore-chamber'),
+          false,
+          undefined,
+          true,
+        );
+        const marginalColdPierceGain = Math.max(0, coldPierceCapWithCard - basePierceCapNoCold);
+        const coldPierceBonusPerHit =
+          turretId === 'ashrain'
+            ? 14
+            : turretId === 'ashlance' || turretId === 'ridgebreaker'
+              ? 12
+              : turretId === 'tidereel' || turretId === 'mawbore'
+                ? 10
+                : 0;
+        const coldPierceScoreBonus = marginalColdPierceGain * coldPierceBonusPerHit;
+        let score = 24 + shieldBreakBonus + coldPierceScoreBonus;
         if (hasCard(owned, 'ballistics-shatter-breach-charge')) {
           score += 14;
         }
@@ -11277,13 +11674,21 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (ownsPurgeShield || ownsKilnDraftBellows) {
           score -= 14;
         }
+        // [R116-2 / #800 Core Slice BC R2 R88-1] Joint #07x#49 cap (1.65x direct, +0.40 shred, solo-#07 shield cap)
+        if (ownsAegisDischarge) {
+          score -= 16;
+        }
         return Math.max(8, Math.min(72, score));
       }
       // Batch 1 expansion cards (3d91855 / 1e36192 / 546bbb8 / 919d0f7 / R44-2 / R44-3 / R47-D)
       case 'chassis-redline-governor': {
-        // [R51-2 / R86-1] Q5 Redline cruise (+1 pierce/+15% blast, +4% shred, 0.88x redline heat, 0.70x sub-Redline, ashrain halved);
-        // #07 cold-bore conflict & turret exclusions return 5 above; keep quench anti-synergy (18) strictly before ashlance #30 guard (34).
+        // [R51-2 / R86-1 / R118-2] Q5 Redline cruise (+1 pierce/+15% blast, +4% shred, 0.88x redline heat, 0.70x sub-Redline, ashrain halved);
+        // #07 cold-bore conflict & turret exclusions return 5 above; #02 kill-vent is blocked inside Redline (0.0 heat vented + 0.71x cool -> 14);
+        // keep quench anti-synergy (18) strictly before ashlance #30 guard (34).
         // #532 R58-SYS-2 synergy: full #54 shield cancels #22 90% forced lock and resets heat to 55% on fast turrets.
+        if (ownsKillVent) {
+          return 14;
+        }
         if (ownsQuench) {
           return 18;
         }
@@ -11322,13 +11727,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         return 84 + chokeSynergy - directTaxPenalty;
       }
       case 'survival-aegis-discharge': {
-        // [R95-5 / R106-1] Reciprocal anti-synergy with #03 redline-adrenaline (14..36 persistent shield suppresses
-        // missing-HP overdrive) and #52 trench-baffle (1.45x ranged shreds barrier before absorption, and empty-shield
-        // 1.16x stacks to 1.682x ranged vulnerability while 0.72x melee DR only applies after barrier breaks).
+        // [R95-5 / R106-1 / R116-2] Reciprocal anti-synergy with #03 redline-adrenaline (14..36 persistent shield suppresses
+        // missing-HP overdrive), #52 trench-baffle (1.45x ranged shreds barrier before absorption, and empty-shield
+        // 1.16x stacks to 1.682x ranged vulnerability while 0.72x melee DR only applies after barrier breaks),
+        // and #07 cold-bore-chamber (#800 Core Slice BC R2 R88-1 joint cap: 1.65x direct, +0.40 shred, solo-#07 shield cap).
         const base =
           (hpRatio < 0.75 ? 80 : 64) -
           (ownsRedlineAdrenaline ? 22 : 0) -
-          (ownsTrenchBaffle ? 28 : 0);
+          (ownsTrenchBaffle ? 28 : 0) -
+          (ownsColdBore ? 18 : 0);
         return Math.max(12, base - directTaxPenalty);
       }
       case 'chassis-shoulder-autocannon':
@@ -11427,6 +11834,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       // Batch 3A expansion cards ([R49-2] explicit scoring, synergy & anti-synergy calibration)
       case 'chassis-cryo-inversion-core': {
         // #22/#07/#04/#24/#25/#16/#23 conflicts return 5 via CARD_CONFLICTS above (Commit Q9); retain fallback guard for synthetic overrides
+        // [R118-2 / #819 R90-2] #26 blocks #02 kill-vent inside/into Cryo Redline (<=35%), leaving #02 with 0.0 heat vented
+        // and a permanent 0.71x passive cooling tax (-29% cool rate) -> strong anti-synergy (12).
+        if (ownsKillVent) {
+          return 12;
+        }
         if (ownsQuench || ownsPurgeShield) {
           return 28;
         }
@@ -11435,7 +11847,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         const base =
           turretId === 'ashrain' || turretId === 'ashlance' || turretId === 'tidereel' ? 84 : 80;
-        return ownsKillVent || ownsGearshiftSurge ? base + 4 : base;
+        return ownsGearshiftSurge ? base + 4 : base;
       }
       case 'ballistics-terminal-execution': {
         // [R54-2 / R109-2 / #730 Core Slice AQ R2] Exclusions (ashrain/cinderlob/mawbore) & conflicts (#44/#59)
@@ -11582,6 +11994,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       // Batch 4B-1 / 4B-2 / 4A-1 expansion cards (50 -> 60 readiness)
       case 'tide-volatile-ashfall': {
         // Excluded on mawbore via CARD_EXCLUDED_TURRETS above; strong on long-range turrets that detonate volatiles >150u safely
+        // [R116-4 / #800 Core Slice BC R2 R88-4] #06 blood-surge amplifies near-line volatile blast by 1.46x (26 -> 37.96 HP)
+        // and shatters #06's 8% clean-clear wager -> strong bidirectional anti-synergy (-36).
         let score =
           turretId === 'ashlance' || turretId === 'ridgebreaker'
             ? 74
@@ -11596,21 +12010,25 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ) {
           score += 6;
         }
+        if (ownsBloodSurge) score -= 36;
         if (ownsGlassBounty) score -= 28;
         if (hpRatio < 0.6) score -= 14;
         return Math.max(16, score);
       }
       case 'tide-storm-pylon-surge': {
         // Excluded on mawbore via CARD_EXCLUDED_TURRETS above; +3 spitters/tide -> 3-hop storm chain + 6 heat vent on spitter/escort kill
+        // [R116-3 / #799 Core Slice BB R2 R87-1] #48 shares #02's killHeatRefundBudget (9.2/s cap), so owning #02 yields
+        // diminishing heat-vent returns (-6) instead of additive synergy (+6).
         let score =
           turretId === 'ashrain' || turretId === 'ashlance' || turretId === 'ridgebreaker'
             ? 78
             : turretId === 'tidereel'
               ? 74
               : 60;
-        if (ownsSniperHorizon || ownsKillVent || hasCard(owned, 'ballistics-arc-conductor')) {
+        if (ownsSniperHorizon || hasCard(owned, 'ballistics-arc-conductor')) {
           score += 6;
         }
+        if (ownsKillVent) score -= 6;
         if (ownsTrenchBaffle) score -= 34;
         if (ownsGlassBounty) score -= 18;
         return Math.max(16, score);
@@ -11851,6 +12269,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       coldBoreHotThreshold: COLD_BORE_HOT_THRESHOLD,
       coldBorePassiveCoolMult: COLD_BORE_PASSIVE_COOL_MULT,
       coldBoreColdShieldDamageMult: COLD_BORE_COLD_SHIELD_DMG_MULT,
+      coldBoreColdPierceBonus: COLD_BORE_COLD_PIERCE_BONUS,
       aegisShieldCost: AEGIS_SHIELD_COST,
       aegisMinMaxBarrier: AEGIS_MIN_MAX_BARRIER,
       bulwarkActiveVentHoldSec: BULWARK_ACTIVE_VENT_HOLD_SEC,
@@ -11944,6 +12363,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       coldBoreColdThreshold: COLD_BORE_COLD_THRESHOLD,
       coldBoreHotThreshold: COLD_BORE_HOT_THRESHOLD,
       coldBorePassiveCoolMult: COLD_BORE_PASSIVE_COOL_MULT,
+      coldBoreColdPierceBonus: COLD_BORE_COLD_PIERCE_BONUS,
     },
     KNOWN_RULE_CARD_IDS,
     KNOWN_TUNING_IDS,
