@@ -4158,7 +4158,8 @@ function isColdBoreActiveAtHeatRatio(state: SimState, heatRatio: number): boolea
       ? sanitizeFinite(cm.coldBoreColdShieldDamageMult, 1, 1, 1.6)
       : 1;
   const coldShred = clamp(sanitizeFinite(cm.coldBoreColdArmorShredBonus, 0, 0, 1), 0, 1);
-  return coldDmg > 1 || coldShield > 1 || coldShred > 0;
+  const coldPierce = Math.max(0, Math.trunc(sanitizeFinite(cm.coldBorePierceBonus ?? 0, 0, 0, 10)));
+  return coldDmg > 1 || coldShield > 1 || coldShred > 0 || coldPierce > 0;
 }
 
 /**

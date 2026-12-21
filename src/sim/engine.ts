@@ -8429,7 +8429,7 @@ function fireTurretVolley(
   let effectiveExpansionDirectMult = expansionShotModsScratch.directDamageMult;
   let bakedColdEmpowerArmorShred = coldBoreActiveOnShot
     ? combinedColdPostHoldArmorShred
-    : fieldRepairPostHoldArmorShred;
+    : 0;
   let projArmorShredBonus: number;
   if (
     coldBoreActiveOnShot &&
@@ -9063,29 +9063,37 @@ function fireTurretVolley(
     }
 
     const shotAngle = clamp(turret.aimAngle + spreadOffset, MIN_AIM_ANGLE, MAX_AIM_ANGLE);
-    // [R85-1 & Slice BC] Apply center-pellet coldBorePierceBonus BEFORE #33 terminalMaxStartingPierceLeft cap.
+    // [R85-1 & Slice BC & BM R2] Apply center-pellet coldBorePierceBonus BEFORE #33
+    // terminalMaxStartingPierceLeft cap and track realized extra pierce for #07 + #12 parity.
     const emTerm = state.expansionMods;
     let linearPierceLeft: number;
+    let linearPierceWithoutCold: number;
     if (
       emTerm?.hasTerminalExecution === true &&
       typeof emTerm.terminalMaxStartingPierceLeft === 'number' &&
       Number.isFinite(emTerm.terminalMaxStartingPierceLeft)
     ) {
       const termDelta = Math.trunc(emTerm.terminalInitialPierceDelta ?? -1);
+      const maxStart = Math.max(0, Math.trunc(emTerm.terminalMaxStartingPierceLeft));
+      const extraNonTerm = expansionShotModsScratch.extraPierce - termDelta;
       const cappedBase = Math.min(
         Math.max(0, specPierce + termDelta + pelletColdBorePierceBonus),
-        Math.max(0, Math.trunc(emTerm.terminalMaxStartingPierceLeft)),
+        maxStart,
       );
-      linearPierceLeft = Math.max(
-        0,
-        cappedBase + (expansionShotModsScratch.extraPierce - termDelta),
-      );
+      const cappedBaseWithoutCold = Math.min(Math.max(0, specPierce + termDelta), maxStart);
+      linearPierceLeft = Math.max(0, cappedBase + extraNonTerm);
+      linearPierceWithoutCold = Math.max(0, cappedBaseWithoutCold + extraNonTerm);
     } else {
       linearPierceLeft = Math.max(
         0,
         specPierce + expansionShotModsScratch.extraPierce + pelletColdBorePierceBonus,
       );
+      linearPierceWithoutCold = Math.max(
+        0,
+        specPierce + expansionShotModsScratch.extraPierce,
+      );
     }
+    const realizedColdPierce = Math.max(0, linearPierceLeft - linearPierceWithoutCold);
     const projectile: Projectile = {
       id: projId,
       weaponId: spec.id,
@@ -9117,10 +9125,10 @@ function fireTurretVolley(
         ? { coldBoreArmorShredBaked: stampColdBoreArmorShredBaked }
         : {}),
       ...(oddShieldDamageMult > 1 ? { oddShieldDamageMult } : {}),
-      ...(pelletColdBorePierceBonus > 0 &&
-      sanitizedFarPierceBonus > 0 &&
-      pelletColdBorePierceBonus >= sanitizedFarPierceBonus
-        ? { farPierceGranted: true }
+      ...(realizedColdPierce > 0 && sanitizedFarPierceBonus > 0
+        ? realizedColdPierce >= sanitizedFarPierceBonus
+          ? { farPierceGranted: true }
+          : { coldBoreRealizedPierceBonus: realizedColdPierce }
         : {}),
       ...(expansionShotModsScratch.isShieldEmpowered ? { isShieldEmpowered: true } : {}),
       ...(expansionShotModsScratch.isAegisForgeShot ? { isAegisForgeShot: true } : {}),
@@ -9390,10 +9398,34 @@ function stepTurret(
       );
       const thermalSinkFlatCool = getThermalSinkBonusCoolRateExpansion(state);
       // #58 flat cooling scales with lawCoolMult, permanent coolRate penalties (#02/#07/#26/#54),
-      // and penalty-only expansion cooling (<= 1), never amplified by >1x boosts like #51
-      const rawPassiveCoolRate =
-        coolRate * tuningCoolMult * coolMult * lawCoolMult * expCoolMult +
+      // and penalty-only expansion cooling (<= 1), never amplified by >1x boosts like #51.
+      // [BM R2 / R94-1] Also clamp #58's per-tick cooling at #07 coldFloorHeat so a crossing
+      // tick never pulls heat across coldThreshold into cold-bore via #58.
+      const basePassiveCoolRate =
+        coolRate * tuningCoolMult * coolMult * lawCoolMult * expCoolMult;
+      let effThermalSinkCoolRate =
         thermalSinkFlatCool * lawCoolMult * permCoolPenaltyMult * expCoolPenaltyMult;
+      if (effThermalSinkCoolRate > 0) {
+        const coldFloorHeat = resolveColdBoreHeatFloor(
+          state.cardMods.coldBoreColdThreshold,
+          maxHeat,
+        );
+        if (coldFloorHeat > 0) {
+          const heatAfterBase = Math.max(
+            0,
+            currentHeat + (kilnForcedHeatPerSec - basePassiveCoolRate) * FIXED_DT,
+          );
+          if (heatAfterBase <= coldFloorHeat) {
+            effThermalSinkCoolRate = 0;
+          } else {
+            const maxSinkDelta = heatAfterBase - coldFloorHeat;
+            if (effThermalSinkCoolRate * FIXED_DT > maxSinkDelta) {
+              effThermalSinkCoolRate = maxSinkDelta / FIXED_DT;
+            }
+          }
+        }
+      }
+      const rawPassiveCoolRate = basePassiveCoolRate + effThermalSinkCoolRate;
       if (kilnForcedHeatPerSec > 0) {
         if (currentHeat > 0) {
           // Preserve true passive cool rate for #25 slag-bleed-cooler without silent kiln-wind DPS reduction
@@ -11874,11 +11906,16 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           ? Math.max(1, proj.offspringPrimedCritMult)
           : 0;
       let mortarPrimedTargetId = -1;
+      let mortarPrimeRemainingMult = pendingMortarPrimedMult;
       if (pendingMortarPrimedMult > 0 && blastTargetsScratch.length > 0) {
         let bestPrimedDistSq = Number.POSITIVE_INFINITY;
         for (let m = 0; m < blastTargetsScratch.length; m += 1) {
           const cand = blastTargetsScratch[m]!;
-          if (cand.hp <= 0 || isAsherProtectedFromDamage(cand, state.tick)) {
+          if (
+            cand.hp <= 0 ||
+            isAsherProtectedFromDamage(cand, state.tick) ||
+            isTidebringerAtPhaseGateFloor(cand)
+          ) {
             continue;
           }
           const cdx = cand.x - tx;
@@ -11910,6 +11947,35 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
       for (let m = 0; m < blastTargetsScratch.length; m += 1) {
         const asher = blastTargetsScratch[m]!;
         if (asher.hp <= 0 || isAsherProtectedFromDamage(asher, state.tick)) {
+          if (mortarPrimeRemainingMult > 0 && asher.id === mortarPrimedTargetId) {
+            mortarPrimedTargetId = -1;
+            let fallbackDistSq = Number.POSITIVE_INFINITY;
+            for (let k = m + 1; k < blastTargetsScratch.length; k += 1) {
+              const fb = blastTargetsScratch[k]!;
+              if (
+                fb.hp <= 0 ||
+                isAsherProtectedFromDamage(fb, state.tick) ||
+                isTidebringerAtPhaseGateFloor(fb)
+              ) {
+                continue;
+              }
+              const fdx = fb.x - tx;
+              const fdy = fb.y - ty;
+              const fdSq = fdx * fdx + fdy * fdy;
+              const fReach = blastR + fb.radius;
+              if (fdSq > fReach * fReach + 1e-6) {
+                continue;
+              }
+              if (
+                fdSq < fallbackDistSq ||
+                (fdSq === fallbackDistSq &&
+                  (mortarPrimedTargetId < 0 || fb.id < mortarPrimedTargetId))
+              ) {
+                fallbackDistSq = fdSq;
+                mortarPrimedTargetId = fb.id;
+              }
+            }
+          }
           continue;
         }
         const dx = asher.x - tx;
@@ -11933,7 +11999,12 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         const isMortarRicochet = isMortarRicochetShot;
         const isMortarHighThrottle = proj.isHighThrottleShot === true;
         const mortarHitPrimedMult =
-          asher.id === mortarPrimedTargetId ? pendingMortarPrimedMult : 0;
+          mortarPrimeRemainingMult > 0 && asher.id === mortarPrimedTargetId
+            ? mortarPrimeRemainingMult
+            : 0;
+        if (mortarHitPrimedMult > 0) {
+          mortarPrimeRemainingMult = 0;
+        }
         resolveProjectileImpact(
           state,
           asher,
@@ -13405,12 +13476,22 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
         if (isLinearTerminal) {
           recordProjectileTerminalExecution(proj);
         }
+        const projColdPierceBaked =
+          proj.coldBoreRealizedPierceBonus !== undefined &&
+          Number.isFinite(proj.coldBoreRealizedPierceBonus) &&
+          proj.coldBoreRealizedPierceBonus > 0
+            ? Math.trunc(proj.coldBoreRealizedPierceBonus)
+            : 0;
+        const effectiveFarPierceDelta = Math.max(
+          0,
+          projTickModsScratch.longRangeFarPierceBonus - projColdPierceBaked,
+        );
         if (
           !isDeployableShot &&
           !isLinearRicochet &&
           proj.bouncedCount === 0 &&
           !shieldBlockedPierce &&
-          projTickModsScratch.longRangeFarPierceBonus > 0 &&
+          effectiveFarPierceDelta > 0 &&
           proj.farPierceGranted !== true
         ) {
           const fpDx = asher.x - state.turret.x;
@@ -13418,7 +13499,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           const distRoad = Math.sqrt(fpDx * fpDx + fpDy * fpDy) / ROAD_TO_WORLD_SCALE;
           if (distRoad > projTickModsScratch.longRangeFarThreshold) {
             if (!hasTerminalExec) {
-              proj.pierceLeft += projTickModsScratch.longRangeFarPierceBonus;
+              proj.pierceLeft += effectiveFarPierceDelta;
               proj.farPierceGranted = true;
             } else {
               proj.farZoneHitQualified = true;
@@ -13521,7 +13602,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           !shieldBlockedPierce &&
           proj.bouncedCount === 0 &&
           proj.pierceLeft === 0 &&
-          projTickModsScratch.longRangeFarPierceBonus > 0 &&
+          effectiveFarPierceDelta > 0 &&
           proj.farPierceGranted !== true &&
           (proj.farZoneHitQualified === true ||
             Math.hypot(preHitX - state.turret.x, preHitY - state.turret.y) / ROAD_TO_WORLD_SCALE >
@@ -13576,7 +13657,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           tryRefundTerminalPierceExpansion(state, proj);
         }
         if (willGrantTerminalFarPierce && proj.pierceLeft === 0) {
-          proj.pierceLeft += projTickModsScratch.longRangeFarPierceBonus;
+          proj.pierceLeft += effectiveFarPierceDelta;
           proj.farPierceGranted = true;
         }
 

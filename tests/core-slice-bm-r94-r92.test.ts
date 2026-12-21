@@ -1469,3 +1469,268 @@ describe('Core Slice BM — R92-1 [P1]: #07 cold-bore joint direct/shield/pierce
     expect(hashSimState(sClone)).toBe(hashSimState(sA));
   });
 });
+
+describe('Core Slice BM R2 — Red-Team R1 regression closures (P1 #1/#2 & P2 #3/#4)', () => {
+  it('BM-R2.1 [P1 #1]: #07+#12 pierce cap tracks realized cold pierce (preserves #07+#33+#12 terminal far-pierce & prevents +3 over-stack on farPierceBonus=2)', () => {
+    const farDist = SNIPER_12_EFF.farThreshold + 80;
+    // (a) #07 + #33 + #12 on ridgebreaker: #33 caps starting pierce at 2 so realizedColdPierce=0 -> #12 terminal far-pierce still fires!
+    const sTerm = makeTestState('ridgebreaker', 94401, {
+      damage: 40,
+      heatPerShot: 0,
+      coolRate: 0,
+      spreadRad: 0,
+      critChance: 0,
+      range: 1_500,
+    });
+    expect(applyUpgradeCard(sTerm, 'chassis-cold-bore-chamber', FULL_POOL)).toBe(true);
+    expect(applyUpgradeCard(sTerm, 'ballistics-terminal-execution', FULL_POOL)).toBe(true);
+    expect(applyUpgradeCard(sTerm, 'ballistics-sniper-horizon', FULL_POOL)).toBe(true);
+    sTerm.turret.heat = 0;
+    const t1 = spawnTarget(sTerm, { hp: 10_000, maxHp: 10_000, y: roadDistToY(360) });
+    const t2 = spawnTarget(sTerm, { hp: 10_000, maxHp: 10_000, y: roadDistToY(440) });
+    const t3 = spawnTarget(sTerm, { hp: 10_000, maxHp: 10_000, y: roadDistToY(farDist) });
+    const t4 = spawnTarget(sTerm, { hp: 10_000, maxHp: 10_000, y: roadDistToY(farDist + 70) });
+    const hTerm = fireSingleVolleyAndCollectHits(sTerm, TURRET_X, t4.y, 120);
+    expect(hTerm.length).toBe(4);
+    expect(t1.hp).toBeLessThan(10_000);
+    expect(t2.hp).toBeLessThan(10_000);
+    expect(t3.hp).toBeLessThan(10_000);
+    expect(t4.hp).toBeLessThan(10_000);
+
+    // (b) ashrain (pierce=0, no #33) + #07 (+1) + synthetic #12 (farPierceBonus=2):
+    // realizedColdPierce=1 < 2 -> far-zone adds ONLY delta (2 - 1 = +1), capping total bonus pierce at max(1,2)=+2 (3 hits, not 4!)
+    const baseSniper12 = CARD_BY_ID['ballistics-sniper-horizon']!;
+    const synSniper2: AnyUpgradeCardDef = {
+      ...baseSniper12,
+      id: 'syn-bm-r2-sniper-p2',
+      ruleHook: {
+        ...baseSniper12.ruleHook,
+        effects: baseSniper12.ruleHook.effects.map((e) =>
+          e.kind === 'long_range_acceleration' ? { ...e, farPierceBonus: 2 } : e,
+        ),
+      },
+    };
+    const poolP2 = [...FULL_POOL, synSniper2];
+    const sOver = makeTestState(
+      'ashrain',
+      94402,
+      { damage: 40, heatPerShot: 0, coolRate: 0, spreadRad: 0, critChance: 0, pierce: 0, range: 1_500 },
+      poolP2,
+    );
+    expect(applyUpgradeCard(sOver, 'chassis-cold-bore-chamber', poolP2)).toBe(true);
+    expect(applyUpgradeCard(sOver, synSniper2.id, poolP2)).toBe(true);
+    sOver.turret.heat = 0;
+    for (let k = 0; k < 4; k += 1) {
+      spawnTarget(sOver, { hp: 10_000, maxHp: 10_000, y: roadDistToY(farDist + k * 70) });
+    }
+    const hOver = fireSingleVolleyAndCollectHits(
+      sOver,
+      TURRET_X,
+      roadDistToY(farDist + 210),
+      120,
+    );
+    expect(hOver.length).toBe(3);
+  });
+
+  it('BM-R2.2 [P1 #2]: standalone #14+#19 and warm #07+#14+#49+#19 preserve full warm shred while cold #07+#14+#49+#19 caps at 0.40', () => {
+    const syn19 = makeSyntheticSplitterCard('syn-bm-r2-shred-19', {
+      critChancePerOffspringKill: 0,
+      critMultPerOffspringKill: 0,
+      critArmorShredBonusAtMaxStacks: 0.3,
+    });
+    const aegis49 = findCard('survival-aegis-discharge');
+    const aegis49Eff = getEffect(aegis49, 'aegis_shield_discharge');
+    const pool = [...FULL_POOL, syn19];
+    const baseDmg = 100;
+    const critMult = 1.6;
+    const armor = 100;
+    const expectedMit = (raw: number, shred: number): number => {
+      const effArmor = armor * (1 - Math.min(1, Math.max(0, shred)));
+      return raw / (1 + effArmor / ARMOR_MITIGATION_SCALE);
+    };
+    const repairShred = REPAIR_14_EFF.postHoldArmorShredBonus ?? 0;
+    const repairDmg = REPAIR_14_EFF.postHoldDamageMultiplier ?? 1;
+    const shieldShred = aegis49Eff.empoweredArmorShredBonus;
+    const shieldDmg = aegis49Eff.empoweredDamageMultiplier;
+
+    // (a) Standalone #14 + #19 (NO #07): full shred baseArmorShred + repairShred + 0.30 (not clamped to 0.40!)
+    const s1419 = makeTestState(
+      'ashrain',
+      94411,
+      { damage: baseDmg, critChance: 1, critMultiplier: critMult, heatPerShot: 0, coolRate: 0, spreadRad: 0 },
+      pool,
+    );
+    expect(applyUpgradeCard(s1419, 'survival-recoil-bulwark', pool)).toBe(true);
+    expect(applyUpgradeCard(s1419, syn19.id, pool)).toBe(true);
+    s1419.cardMods.offspringHarvestStacks = s1419.cardMods.offspringMaxStacksPerTide;
+    s1419.cardMods.fieldRepairPostHoldEmpowerTicksLeft = 60;
+    s1419.cardMods.fieldRepairPostHoldVolleysLeft = 4;
+    const targetA = spawnTarget(s1419, { hp: 10_000, maxHp: 10_000, armor, y: roadDistToY(240) });
+    const h1419 = fireSingleVolleyAndCollectHits(s1419, TURRET_X, targetA.y, 40);
+    expect(h1419.length).toBe(1);
+    expect(h1419[0]!.damage).toBeCloseTo(
+      expectedMit(baseDmg * critMult * repairDmg, s1419.cardMods.baseArmorShred + repairShred + 0.3),
+      2,
+    );
+
+    // (b) Warm #07 (heat=38%) + #14 + #49 + #19: warm zone preserves full shred (baseArmorShred + repairShred + shieldShred + 0.30)
+    const sWarm = makeTestState(
+      'ashrain',
+      94413,
+      { damage: baseDmg, critChance: 1, critMultiplier: critMult, heatPerShot: 0, coolRate: 0, spreadRad: 0 },
+      pool,
+    );
+    expect(applyUpgradeCard(sWarm, 'chassis-cold-bore-chamber', pool)).toBe(true);
+    expect(applyUpgradeCard(sWarm, 'survival-recoil-bulwark', pool)).toBe(true);
+    expect(applyUpgradeCard(sWarm, aegis49.id, pool)).toBe(true);
+    expect(applyUpgradeCard(sWarm, syn19.id, pool)).toBe(true);
+    sWarm.turret.heat = (sWarm.turret.spec.maxHeat * (COLD_07_EFF.coldThreshold + 10)) / 100;
+    sWarm.cardMods.offspringHarvestStacks = sWarm.cardMods.offspringMaxStacksPerTide;
+    sWarm.cardMods.fieldRepairPostHoldEmpowerTicksLeft = 60;
+    sWarm.cardMods.fieldRepairPostHoldVolleysLeft = 4;
+    sWarm.cardMods.ventBarrierHp = Math.max(sWarm.cardMods.ventBarrierHp, aegis49Eff.shieldCostPerTrigger * 2);
+    sWarm.turret.throttleTier = 2;
+    const targetW = spawnTarget(sWarm, { hp: 10_000, maxHp: 10_000, armor, y: roadDistToY(240) });
+    const hWarm = fireSingleVolleyAndCollectHits(sWarm, TURRET_X, targetW.y, 40);
+    expect(hWarm.length).toBe(1);
+    expect(hWarm[0]!.damage).toBeCloseTo(
+      expectedMit(
+        baseDmg * critMult * repairDmg * shieldDmg,
+        sWarm.cardMods.baseArmorShred + repairShred + shieldShred + 0.3,
+      ),
+      2,
+    );
+
+    // (c) Cold #07 + #14 + #49 + #19: combined card shred capped at MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS (0.40)
+    const sCold = makeTestState(
+      'ashrain',
+      94412,
+      { damage: baseDmg, critChance: 1, critMultiplier: critMult, heatPerShot: 0, coolRate: 0, spreadRad: 0 },
+      pool,
+    );
+    expect(applyUpgradeCard(sCold, 'chassis-cold-bore-chamber', pool)).toBe(true);
+    expect(applyUpgradeCard(sCold, 'survival-recoil-bulwark', pool)).toBe(true);
+    expect(applyUpgradeCard(sCold, aegis49.id, pool)).toBe(true);
+    expect(applyUpgradeCard(sCold, syn19.id, pool)).toBe(true);
+    sCold.turret.heat = 0;
+    sCold.cardMods.offspringHarvestStacks = sCold.cardMods.offspringMaxStacksPerTide;
+    sCold.cardMods.fieldRepairPostHoldEmpowerTicksLeft = 60;
+    sCold.cardMods.fieldRepairPostHoldVolleysLeft = 4;
+    sCold.cardMods.ventBarrierHp = Math.max(sCold.cardMods.ventBarrierHp, aegis49Eff.shieldCostPerTrigger * 2);
+    sCold.turret.throttleTier = 2;
+    const targetB = spawnTarget(sCold, { hp: 10_000, maxHp: 10_000, armor, y: roadDistToY(240) });
+    const hCold = fireSingleVolleyAndCollectHits(sCold, TURRET_X, targetB.y, 40);
+    expect(hCold.length).toBe(1);
+    const expectedColdDirect = Math.min(
+      COLD_07_EFF.coldDamageMultiplier * repairDmg * shieldDmg,
+      Math.max(
+        MAX_COLD_BORE_POST_HOLD_DAMAGE_MULT,
+        COLD_07_EFF.coldDamageMultiplier,
+        repairDmg,
+        shieldDmg,
+      ),
+    );
+    const expectedColdCardShred = Math.max(
+      MAX_COLD_BORE_POST_HOLD_ARMOR_SHRED_BONUS,
+      COLD_07_EFF.coldArmorShredBonus,
+      repairShred,
+      shieldShred,
+    );
+    expect(hCold[0]!.damage).toBeCloseTo(
+      expectedMit(
+        baseDmg * critMult * expectedColdDirect,
+        sCold.cardMods.baseArmorShred + expectedColdCardShred,
+      ),
+      2,
+    );
+  });
+
+  it('BM-R2.3 [P2 #3]: #58 Thermal Sink extra cooling never pulls turret heat across #07 coldThreshold into cold-bore on the crossing tick', () => {
+    const s = makeTestState('ashrain', 94421, {
+      maxHeat: 100,
+      coolRate: 10,
+      heatPerShot: 0,
+    });
+    expect(applyUpgradeCard(s, 'chassis-cold-bore-chamber', FULL_POOL)).toBe(true);
+    expect(applyUpgradeCard(s, 'chassis-thermal-sink-tower', FULL_POOL)).toBe(true);
+    // Inject 2 active #58 thermal sink towers directly
+    for (let i = 0; i < 2; i += 1) {
+      s.deployables.push({
+        id: 9500 + i,
+        kind: 'thermal_sink_tower',
+        x: TURRET_X + (i === 0 ? -40 : 40),
+        y: roadDistToY(180),
+        radius: 95 * ROAD_TO_WORLD_SCALE,
+        permanent: false,
+        remainingTicks: 300,
+        maxTicks: 300,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 0,
+        side: 0,
+      });
+    }
+    const coldHeat = (s.turret.spec.maxHeat * COLD_07_EFF.coldThreshold) / 100;
+    s.turret.heat = coldHeat + 0.15;
+    expect(getThermalSinkBonusCoolRateExpansion(s)).toBeGreaterThan(0);
+    stepSim(s, IDLE_INPUT);
+    // Base passive cool (8.8/60 = 0.14667) leaves coldHeat + 0.00333 > coldHeat; #58 must clamp at coldFloor (> coldHeat), NOT cross <= coldHeat!
+    expect(s.turret.heat).toBeGreaterThan(coldHeat);
+
+    // Zero base coolRate: #58 alone starting at coldHeat + 0.01 must NOT cross <= coldHeat
+    const sZero = makeTestState('ashrain', 94422, {
+      maxHeat: 100,
+      coolRate: 0,
+      heatPerShot: 0,
+    });
+    expect(applyUpgradeCard(sZero, 'chassis-cold-bore-chamber', FULL_POOL)).toBe(true);
+    expect(applyUpgradeCard(sZero, 'chassis-thermal-sink-tower', FULL_POOL)).toBe(true);
+    sZero.deployables.push({
+      id: 9510,
+      kind: 'thermal_sink_tower',
+      x: TURRET_X,
+      y: roadDistToY(180),
+      radius: 95 * ROAD_TO_WORLD_SCALE,
+      permanent: false,
+      remainingTicks: 300,
+      maxTicks: 300,
+      actionCooldownTicks: 0,
+      relayCooldownTicks: 0,
+      hp: 0,
+      maxHp: 0,
+      createdAtTick: 0,
+      side: 0,
+    });
+    const coldHeatZero = (sZero.turret.spec.maxHeat * COLD_07_EFF.coldThreshold) / 100;
+    sZero.turret.heat = coldHeatZero + 0.01;
+    stepSim(sZero, IDLE_INPUT);
+    expect(sZero.turret.heat).toBeGreaterThan(coldHeatZero);
+    expect(sZero.turret.heat).toBeLessThan(coldHeatZero + 0.01);
+  });
+
+  it('BM-R2.4 [P2 #4]: #19 primed cinderlob mortar transfers primed crit cleanly when an earlier blast target death-proc kills the closest target', () => {
+    const syn19 = makeSyntheticSplitterCard('syn-bm-r2-mortar-19', {
+      offspringKillCritPrimeCooldownSec: 0.5,
+    });
+    const pool = [...FULL_POOL, syn19];
+    const s = makeTestState(
+      'cinderlob',
+      94431,
+      { damage: 100, critChance: 0, critMultiplier: 2, heatPerShot: 0, coolRate: 0, spreadRad: 0, blastRadius: 80 },
+      pool,
+    );
+    expect(applyUpgradeCard(s, syn19.id, pool)).toBe(true);
+    expect(applyUpgradeCard(s, 'tide-storm-pylon-surge', pool)).toBe(true);
+    s.cardMods.offspringKillCritPrimed = true;
+    const aimY = roadDistToY(240);
+    // id order: aFar (spitter, hp=10 -> dies first & triggers #48 chain killing aClose), aClose (closest, hp=5), aThird (hp=10000)
+    spawnTarget(s, { archetype: 'spitter', hp: 10, maxHp: 10, x: TURRET_X + 25, y: aimY });
+    spawnTarget(s, { hp: 5, maxHp: 5, x: TURRET_X + 2, y: aimY });
+    spawnTarget(s, { hp: 10_000, maxHp: 10_000, x: TURRET_X - 25, y: aimY });
+    const hits = fireSingleVolleyAndCollectHits(s, TURRET_X, aimY, 80);
+    const mortarDirectCrits = hits.filter((h) => h.isCrit);
+    expect(mortarDirectCrits.length).toBe(1);
+  });
+});

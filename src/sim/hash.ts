@@ -500,6 +500,13 @@ export function hashSimState(state: SimState): string {
     if (p.farPierceGranted === true) {
       h = hashInt32(h, 0x4c525032);
     }
+    if (
+      p.coldBoreRealizedPierceBonus !== undefined &&
+      (!Number.isFinite(p.coldBoreRealizedPierceBonus) || p.coldBoreRealizedPierceBonus > 0)
+    ) {
+      h = hashInt32(h, 0x4c525034);
+      h = hashFloat64(h, p.coldBoreRealizedPierceBonus);
+    }
     if (p.farZoneHitQualified === true) {
       h = hashInt32(h, 0x4c525033);
     }
